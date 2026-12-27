@@ -40,16 +40,16 @@ fn Vm.warn_with(mut vm: Vm, how: str, text: str) needs { Os } fails { Rb } {
 /// Call a method only if the object has it, as `to_ary` and its kind are called. UNDEF when it does not.
 pub fn Vm.maybe_call(mut vm: Vm, v: u64, id: u32) -> u64 needs { Os } fails { Rb } {
     let cls = vm.class_of(v)
-    let r = vm.find(cls, vm.n.respond_to, 0)
+    let r = vm.find_cached(cls, vm.n.respond_to)
     let sure = r != 0 && vm.methods[r.to_u64()].how != .Native
     if sure && !vm.asks_responds(v, r, id, true)? { return UNDEF }
-    if vm.find(cls, id, 0) != 0 { return vm.call(v, id, [], NIL)? }
-    let rm = vm.find(cls, vm.n.respond_to_missing, 0)
+    if vm.find_cached(cls, id) != 0 { return vm.call(v, id, [], NIL)? }
+    let rm = vm.find_cached(cls, vm.n.respond_to_missing)
     if rm != 0 && vm.methods[rm.to_u64()].how != .Native {
         if !truthy(vm.call(v, vm.n.respond_to_missing, [sym(id), TRUE], NIL)?) { return UNDEF }
         sure = true
     }
-    let mm = vm.find(cls, vm.n.method_missing, 0)
+    let mm = vm.find_cached(cls, vm.n.method_missing)
     if mm == 0 || vm.methods[mm.to_u64()].how == .Native { return UNDEF }
     // An object that never said it has the method may still say that it knows no such method.
     let r = try { vm.call(v, id, [], NIL)? } catch { Rb { .. } => UNDEF }
@@ -167,13 +167,13 @@ fn Vm.arr_store(mut vm: Vm, v: u64, i: i64, x: u64) needs { Os } fails { Rb } {
 fn Vm.range_like(mut vm: Vm, v: u64) -> Option<(u64, u64, bool)> needs { Os } fails { Rb } {
     if kind(v) == K_RANGE { let r = slot(v); return .Some((vm.rngs[r].a, vm.rngs[r].b, vm.rngs[r].open)) }
     if kind(v) != K_OBJECT { return .None }
-    let seq = vm.intern("__seq?")
-    if vm.find(vm.class_of(v), seq, 0) != 0 { return .None }
-    let first = vm.maybe_call(v, vm.intern("begin"))?
+    let seq = if vm.fast.op_seq_q != 0 { vm.fast.op_seq_q } else { vm.intern("__seq?") }
+    if vm.find_cached(vm.class_of(v), seq) != 0 { return .None }
+    let first = vm.maybe_call(v, if vm.fast.op_begin != 0 { vm.fast.op_begin } else { vm.intern("begin") })?
     if first == UNDEF { return .None }
-    let last = vm.maybe_call(v, vm.intern("end"))?
+    let last = vm.maybe_call(v, if vm.fast.op_end != 0 { vm.fast.op_end } else { vm.intern("end") })?
     if last == UNDEF { return .None }
-    let open = vm.maybe_call(v, vm.intern("exclude_end?"))?
+    let open = vm.maybe_call(v, if vm.fast.op_exclude_end != 0 { vm.fast.op_exclude_end } else { vm.intern("exclude_end?") })?
     if open == UNDEF { return .None }
     .Some((first, last, truthy(open)))
 }
@@ -281,8 +281,8 @@ fn arr_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let c = vm.cover(k, vm.count_of(me), false)?
         if c.hit { return if c.from < 0 { NIL } else { vm.arr_part(me, c.from.to_u64(), c.n.to_u64()) } }
         if kind(k) == K_OBJECT {
-            let seq = vm.intern("__seq?")
-            if vm.find(vm.class_of(k), seq, 0) != 0 { return vm.go_on(a, "__every")? }
+            let seq = if vm.fast.op_seq_q != 0 { vm.fast.op_seq_q } else { vm.intern("__seq?") }
+            if vm.find_cached(vm.class_of(k), seq) != 0 { return vm.go_on(a, "__every")? }
         }
         let i = vm.want_int(k)?
         return vm.arr_entry(me, i)

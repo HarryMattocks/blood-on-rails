@@ -72,12 +72,12 @@ fn class_new_obj(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         return MOVED
     }
     if vm.classes[c].single { vm.raise("TypeError", "can't create instance of singleton class")? }
-    let alloc_m = vm.find(vm.class_of(vm.st[a.at]), vm.n.allocate, 0)
+    let alloc_m = vm.find_cached(vm.class_of(vm.st[a.at]), vm.n.allocate)
     if alloc_m == 0 { return vm.no_method(vm.st[a.at], vm.n.new, 0, false, [])? }
     let v = vm.allocate(cls)?
     vm.st[a.at] = v
     let kw = vm.take_kw(a.at + 1)
-    let m = vm.find(cls, vm.n.initialize, 0)
+    let m = vm.find_cached(cls, vm.n.initialize)
     if !vm.capi.on && cls != vm.c.class && vm.classes[c].base == K_OBJECT && !vm.classes[c].mro.contains(vm.c.module)
         && vm.methods[alloc_m.to_u64()].how == .Native && vm.methods[alloc_m.to_u64()].owner == vm.c.class && m != 0 {
         vm.classes[c].new_init = m
@@ -105,7 +105,7 @@ fn obj_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn obj_missing(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_name(vm.st[a.at + 1])?
     let me = vm.st[a.at]
-    let m = vm.find(vm.class_of(me), id, 0)
+    let m = vm.find_cached(vm.class_of(me), id)
     let args = vm.st[a.at + 2..a.at + 1 + a.n].to_vec()
     vm.no_method(me, id, if m == 0 { 0 } else { vm.methods[m.to_u64()].vis }, false, args)?
 }
@@ -470,6 +470,7 @@ fn Vm.copy_class(mut vm: Vm, id: u64) -> u64 {
     vm.classes[n.to_u64()].consts = move consts
     vm.classes[n.to_u64()].cvars = move cvars
     vm.classes[n.to_u64()].iv = move iv
+    vm.fast.civ_epoch = vm.fast.civ_epoch + 1
     vm.classes[n.to_u64()].base = base
     vm.copy_methods(id.to_u32(), n)
     cls_val(n)
@@ -529,7 +530,7 @@ fn obj_iv_remove(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let old = vm.iv_get(v, id)
     if vm.is_frozen(v) { let _ = vm.frozen_error(v)? }
     if old == UNDEF { let t = vm.inspect(v)?; vm.name_error("instance variable ${vm.syms[id.to_u64()]} not defined for $t", id, v)? }
-    if kind(v) == K_CLASS { let _ = vm.classes[slot(v)].iv.remove(id) } else { vm.iv_set(v, id, UNDEF)? }
+    if kind(v) == K_CLASS { let _ = vm.classes[slot(v)].iv.remove(id); vm.fast.civ_epoch = vm.fast.civ_epoch + 1 } else { vm.iv_set(v, id, UNDEF)? }
     old
 }
 fn Vm.want_ivar(mut vm: Vm, v: u64, me: u64) -> u32 needs { Os } fails { Rb } {
@@ -585,13 +586,15 @@ fn mod_name(mut vm: Vm, a: Args) -> u64 {
     let c = slot(vm.st[a.at])
     if vm.classes[c].single || vm.classes[c].name.len() == 0 { return NIL }
     // The same string each time.
-    let at_text = vm.intern("@__text")
-    let old = vm.classes[c].iv.lookup(at_text) ?? NIL
+    let at_text = if vm.fast.op_at_text != 0 { vm.fast.op_at_text } else { vm.intern("@__text") }
+    let old = vm.civ_get(c.to_u32(), at_text)
+    if old == UNDEF { old = NIL }
     let now: [u8] = vm.classes[c].name
     if old != NIL && vm.strs[slot(old)].b == now { return old }
     let r = vm.text(vm.classes[c].name.clone())
     vm.strs[slot(r)].frozen = true
     vm.classes[c].iv.insert(at_text, r)
+    vm.fast.civ_epoch = vm.fast.civ_epoch + 1
     r
 }
 /// rb: Module#to_s/0 Module#inspect/0

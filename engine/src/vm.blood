@@ -112,6 +112,8 @@ pub struct Class {
     blk: u64 = NIL,
     ep: u32 = 0,
     drop: u32 = 0,
+    /// Cached offset into `vm.fast.code` (0 = look up from vm.iseqs).
+    cbase: u32 = 0,
 }
 pub const F_NEW: u8 = 1
 pub const F_BLOCK: u8 = 2
@@ -126,10 +128,17 @@ pub const F_DROP: u8 = 16
 /// `target` is a frame's serial, or 0 for the nearest frame that can take it.
 @derive(Copy) pub struct Pending { kind: Kind, val: u64, target: u64, iseq: u32 }
 
-pub struct Site { mid: u32, flags: u32, argc: u32, keys: Vec<u64>, cls: u32, epoch: u32, meth: u32,
-    c1: u32 = 0, m1: u32 = 0, c2: u32 = 0, m2: u32 = 0, c3: u32 = 0, m3: u32 = 0, next: u8 = 0,
-    iv_cls: u32 = 0, iv_idx: u32 = 0, kw_plan: u32 = 0,
-    fk: u8 = 0, f_iseq: u32 = 0, f_pc: u32 = 0, f_nloc: u32 = 0, f_cref: u32 = 0, f_a: u32 = 0, f_env: u64 = NIL, f_flags: u8 = 0, f_from: u32 = 0 }
+/// Compact 64-byte inline call-site cache (1 cache line). Cold data lives in `vm.fast.site_extra`.
+pub struct Site {
+    epoch: u32, cls: u32, meth: u32, mid: u32,
+    flags: u32, argc: u32,
+    /// Callee iseq/pc for FK_CODE/FK_PROC/etc., or cached (iv_cls, iv_idx) for FK_READER/FK_WRITER/FK_IV_*.
+    f_iseq: u32 = 0, f_pc: u32 = 0,
+    f_cref: u32 = 0, f_a: u32 = 0, f_from: u32 = 0,
+    c1: u32 = 0, m1: u32 = 0,
+    extra: u32 = 0, kw_plan: u32 = 0,
+    f_nloc: u16 = 0, fk: u8 = 0, f_flags: u8 = 0,
+}
 
 /// Methods and names the engine itself uses, looked up once.
 pub struct Names {
@@ -365,6 +374,7 @@ fn Vm.spread(vm: Vm, m: u32, mut out: Vec<u32>, below: u32) {
 pub fn Vm.relink(mut vm: Vm, id: u32) {
     vm.epoch = vm.epoch + 1
     vm.fast.const_epoch = vm.fast.const_epoch + 1
+    vm.fast.civ_epoch = vm.fast.civ_epoch + 1
     let mro: Vec<u32> = []
     let up = vm.classes[id.to_u64()].up
     let c = vm.classes[id.to_u64()]
@@ -396,13 +406,18 @@ pub fn Vm.relink_users(mut vm: Vm, m: u32) {
     vm.class_of_slow(v)
 }
 
-@inline(never) @overflow(wrap) fn Vm.class_of_slow(vm: Vm, v: u64) -> u32 {
+@inline(never) @overflow(wrap) pub fn Vm.class_of_slow(vm: Vm, v: u64) -> u32 {
+    if v & 1 == 1 { return vm.c.integer }
     if v & 3 == 2 { return vm.c.float }
     match v >> 2 & 63 {
+        K_OBJECT => vm.objs[v >> 8].cls,
+        K_STR => { let c = vm.strs[v >> 8].cls; if c == 0 { vm.c.string } else { c } },
         K_ARRAY => { let c = vm.arrs[v >> 8].cls; if c == 0 { vm.c.array } else { c } },
         K_HASH => { let c = vm.hshs[v >> 8].cls; if c == 0 { vm.c.hash } else { c } },
         K_SYM => vm.c.symbol,
         K_CLASS => {
+            let meta = vm.classes[v >> 8].meta
+            if meta != 0 { return meta }
             if vm.classes[v >> 8].module { return vm.c.module }
             let up = vm.classes[v >> 8].up
             while up != 0 {
@@ -582,7 +597,7 @@ pub fn Vm.iv_put(mut vm: Vm, v: u64, name: u32, x: u64) {
             while vm.objs[slot(v)].iv.len() <= at { vm.objs[slot(v)].iv.push(UNDEF) }
             vm.objs[slot(v)].iv[at] = x
         },
-        K_CLASS => { vm.classes[slot(v)].iv.insert(name, x) },
+        K_CLASS => { vm.classes[slot(v)].iv.insert(name, x); vm.fast.civ_epoch = vm.fast.civ_epoch + 1 },
         _ => {
             let i = vm.extra.ensure(v, Map.new<u32, u64>())
             vm.extra.with_value_mut(i) { mut m => m.insert(name, x) }

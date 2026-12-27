@@ -129,7 +129,7 @@ fn Vm.stop_at(vm: Vm, s: u64, at: u64) -> u32 {
     }
     0
 }
-fn Vm.mark(mut vm: Vm, s: u32, at: u32) { let i = s.to_u64(); let k = at.to_u64(); if k < vm.iseqs[i].code.len() { vm.iseqs[i].code[k] = vm.iseqs[i].code[k] | TRACED } }
+fn Vm.mark(mut vm: Vm, s: u32, at: u32) { let i = s.to_u64(); let k = at.to_u64(); if k < vm.iseqs[i].code.len() { vm.set_code(i, k, vm.iseqs[i].code[k] | TRACED) } }
 
 /// Mark a piece of code, number `i` of the image. The marks go on a plain copy: the interpreter's own has instructions that
 /// do the work of several, though both keep their places. Called for all code when tracing starts, and then for what is new.
@@ -142,7 +142,7 @@ pub fn Vm.mark_code(mut vm: Vm, s: u64, i: u32) needs { Os } {
     raw.code.push(55)
     raw.code.push(0)
     let fast = vm.iseqs[s].code.clone()
-    vm.iseqs[s].code = raw.code.clone()
+    vm.replace_code(s, raw.code)
     vm.evals.tracing.fast.push((s.to_u32(), move fast))
     vm.mark_places(s)
 }
@@ -151,7 +151,7 @@ fn Vm.mark_places(mut vm: Vm, s: u64) {
     let pc: u64 = 0
     while pc < n {
         let op = vm.iseqs[s].code[pc] & ~TRACED
-        vm.iseqs[s].code[pc] = if vm.eventful(s, pc, op) { op | TRACED } else { op }
+        vm.set_code(s, pc, if vm.eventful(s, pc, op) { op | TRACED } else { op })
         pc = pc + 1 + operands(op).len()
     }
     for i in 0..vm.iseqs[s].catches.len() { let at = vm.iseqs[s].catches[i].cont; vm.mark(s.to_u32(), at) }
@@ -169,7 +169,7 @@ fn Vm.remark(mut vm: Vm) needs { Os } {
     if kinds == 0 {
         for k in 0..vm.evals.tracing.fast.len() {
             let s = vm.evals.tracing.fast[k].0.to_u64()
-            vm.iseqs[s].code = vm.evals.tracing.fast[k].1.clone()
+            vm.replace_code(s, vm.evals.tracing.fast[k].1)
         }
         for k in 0..vm.evals.tracing.short.len() { let (s, t) = vm.evals.tracing.short[k]; vm.iseqs[s.to_u64()].trivial = t }
         vm.evals.tracing.fast = []
@@ -227,7 +227,7 @@ fn Vm.remark(mut vm: Vm) needs { Os } {
     vm.frames[fi].pc = at.to_u32()
     if vm.evals.tracing.marked == 0 { return at }
     if op == 55 { return vm.iseqs[s].code.len() - 2 }
-    vm.iseqs[s].code[at] = op
+    vm.set_code(s, at, op)
     if vm.eventful(s, at, op) { vm.evals.tracing.off = .Some((s.to_u32(), at.to_u32())) }
     // Come back at whatever is run next here, to put the mark back.
     let next = at + 1 + operands(op).len()
@@ -240,7 +240,7 @@ fn Vm.remark(mut vm: Vm) needs { Os } {
 fn Vm.trace_send(mut vm: Vm, fi: u64, s: u64, at: u64, op: u32) needs { Os } fails { Rb } {
     let si = vm.iseqs[s].code[at + 1].to_u64()
     let flags = vm.sites[si].flags
-    let under = vm.sites[si].argc.to_u64() + vm.sites[si].keys.len() + if flags & 2 != 0 { 1 } else { 0 }
+    let under = vm.sites[si].argc.to_u64() + vm.site_keys_len(si) + if flags & 2 != 0 { 1 } else { 0 }
     if vm.st.len() < under + 1 { return }
     let me = vm.st[vm.st.len() - 1 - under]
     let mid = vm.sites[si].mid

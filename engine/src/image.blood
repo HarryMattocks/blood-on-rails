@@ -22,6 +22,8 @@ pub struct Iseq {
     /// Trivial body optimization: 0 none, 1 ivar, 2 self, 3 const, 4 arg0.
     trivial: u8 = 0,
     triv_a: u32 = 0,
+    /// Offset in `vm.fast.code` flat bytecode buffer (0 = unpacked).
+    code_at: u32 = 0,
 }
 
 pub struct Call { mid: u32, flags: u32, argc: u32, keys: Vec<u32> }

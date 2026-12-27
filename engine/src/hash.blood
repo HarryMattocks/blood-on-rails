@@ -489,9 +489,9 @@ pub fn Vm.hash_get_at(mut vm: Vm, h: u64, k: u64) -> u64 needs { Os } fails { Rb
 fn hash_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_get_at(vm.st[a.at], vm.st[a.at + 1])? }
 fn Vm.hash_default(mut vm: Vm, h: u64, k: u64) -> u64 needs { Os } fails { Rb } {
     if vm.hshs[slot(h)].cls != 0 {
-        let id = vm.intern("default")
-        let m = vm.find(vm.class_of(h), id, 0)
-        if vm.methods[m.to_u64()].how != .Native { return vm.call(h, id, [k], NIL)? }
+        let id = if vm.fast.op_default != 0 { vm.fast.op_default } else { vm.intern("default") }
+        let m = vm.find_cached(vm.class_of(h), id)
+        if m != 0 && vm.methods[m.to_u64()].how != .Native { return vm.call(h, id, [k], NIL)? }
     }
     if vm.hshs[slot(h)].maker != NIL { vm.call_proc(vm.hshs[slot(h)].maker, [h, k])? } else { vm.hshs[slot(h)].preset }
 }
@@ -545,7 +545,7 @@ fn hash_fetch(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if a.n == 2 { vm.st[a.at + 2] } else { vm.no_key(vm.st[a.at], vm.st[a.at + 1])? }
 }
 pub fn Vm.no_key(mut vm: Vm, h: u64, k: u64) -> u64 needs { Os } fails { Rb } {
-    let id = vm.intern("__no_key")
+    let id = if vm.fast.op_no_key != 0 { vm.fast.op_no_key } else { vm.intern("__no_key") }
     vm.call(vm.main, id, [h, k], NIL)?
 }
 /// rb: Hash#dig/-2
