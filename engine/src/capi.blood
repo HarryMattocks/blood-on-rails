@@ -970,13 +970,14 @@ fn c_park(mut vm: Vm, fd: u64, events: u64, ns: u64) -> u64 needs { Os } fails {
 /// c: source
 fn c_source(mut vm: Vm, to: u64) -> u64 needs { Os } {
     let at = vm.here()
-    if at == NIL { poke(to, NIL); return 0 }
+    if at == NIL { if to != 0 { poke(to, NIL) }; return 0 }
     let x = to_int(at)
     let s = (x >> 25).to_u32()
-    let path = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s.to_u64()].path))
-    let p = vm.text(path)
-    vm.hold_on(p)
-    poke(to, p)
+    if to != 0 {
+        let p = vm.text(std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s.to_u64()].path)))
+        vm.hold_on(p)
+        poke(to, p)
+    }
     vm.line_of(s, (x >> 1 & 16777215).to_u32()).to_u64()
 }
 /// `$~`
