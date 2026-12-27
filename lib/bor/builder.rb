@@ -25,7 +25,8 @@ module Bor
       }
     BLOOD
 
-    Result = Struct.new(:route, :source, :reason)
+    # `partial` lists why some paths through a native route go to Rails.
+    Result = Struct.new(:route, :source, :reason, :partial)
 
     attr_reader :results
 
@@ -38,7 +39,8 @@ module Bor
       whole = @app.blockers.first
       @results = @app.routes.each_with_index.map do |r, i|
         next Result.new(r, nil, whole) if whole
-        Result.new(r, RouteCompiler.new(@app, r, i, @models).compile)
+        c = RouteCompiler.new(@app, r, i, @models)
+        Result.new(r, c.compile, nil, c.partial)
       rescue Unsupported => e
         at = e.node.respond_to?(:location) && !e.message.include?(".erb") ? " (line #{e.node.location.start_line})" : ""
         Result.new(r, nil, e.message + at)
@@ -82,7 +84,16 @@ module Bor
 
     def save
       put("app.blood", main)
-      put("m.blood", "/// The app's models, written by `bor build`.\nnamespace m\n\n@derive(sql.Row)\npub struct NewId { id: i64 }\n\n" + @models.values.map(&:source).join)
+      put("m.blood", "/// The app's models, written by `bor build`.\nnamespace m\n\n@derive(sql.Row)\npub struct NewId { id: i64 }\n\n" + model_source)
+    end
+
+    # Writing one model can bring in others it depends on.
+    def model_source
+      done = {}
+      while (k = (@models.keys - done.keys).first)
+        done[k] = @models[k].source
+      end
+      done.values.join
     end
 
     def put(name, text)
@@ -152,10 +163,12 @@ module Bor
                 let .Some(port) = number("BOR_PORT") else { return fatal("BOR_PORT is not set. Start this with `bor server`.") }
                 let .Some(rails) = number("BOR_RAILS_PORT") else { return fatal("BOR_RAILS_PORT is not set") }
                 let .Some(hex) = std.sys.Env.var("BOR_COOKIE_KEY") else { return fatal("BOR_COOKIE_KEY is not set") }
+                let .Some(signed) = std.sys.Env.var("BOR_SIGNED_KEY") else { return fatal("BOR_SIGNED_KEY is not set") }
                 let .Some(db) = std.sys.Env.var("BOR_DATABASE") else { return fatal("BOR_DATABASE is not set") }
                 let public = std.sys.Env.var("BOR_BIND") is .Some(_)
                 let keys = bor.Keys {
                     cookie_key: std.enc.hex_decode_vec(hex) ?? return fatal("BOR_COOKIE_KEY is not hex"),
+                    signed_key: std.enc.hex_decode_vec(signed) ?? return fatal("BOR_SIGNED_KEY is not hex"),
                     session_name: #{Bor.str(@app.session_name)}, https: #{@app.https?},
                     defaults: #{Bor.str(@app.default_headers)},
                 }

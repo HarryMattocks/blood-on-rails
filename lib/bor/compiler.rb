@@ -22,14 +22,23 @@ module Bor
     IMPURE = %i[current_page? link_to_unless_current cycle reset_cycle current_cycle image_submit_tag concat capture csp_meta_tag
                 csrf_meta_tags csrf_meta_tag token_tag].freeze
 
+    # A call made by the compiler itself rather than written in the source.
+    Call = Struct.new(:name, :arguments, :block, :location, :receiver) do
+      def variable_call? = false
+      def safe_navigation? = false
+    end
+
+    # Why some branches of this route are handed to Rails.
+    attr_reader :partial
+
     def initialize(app, route, index, models)
       @app, @route, @index, @models = app, route, index, models
       @controller = "#{route.controller.camelize}Controller".constantize
       @view = app.view_for(@controller)
       @code, @hoist, @env, @slots, @depth = [], [], {}, 0, 0
       @performed, @sink, @blocks = :no, nil, {}
-      @self = :controller
-      @stack = []
+      @stack, @partial, @known = [], [], {}
+      @wrote = false
     end
 
     def compile
@@ -47,6 +56,7 @@ module Bor
       end
       implicit_render
       flush
+      no "every path is handed to Rails" if @performed == :gone
       "/// #{@route.verb} #{@route.spec} (#{@route.controller}##{@route.action})\nfn route_#{@index}(mut cx: bor.Cx) needs { sql.Db, std.sys.Clock, std.sys.Random } fails { bor.Punt, sql.Error } {\n" +
         (@hoist + @code).map { |l| "    #{l}\n" }.join + "}\n"
     end
@@ -59,7 +69,10 @@ module Bor
 
     def check_controller
       no "rescue_from handlers" if @controller.rescue_handlers.any?
-      no "around or after callbacks" if @controller._process_action_callbacks.any? { |c| c.kind != :before && c.filter != :verify_same_origin_request }
+      @controller._process_action_callbacks.each do |c|
+        next if c.kind == :before || inert?(c.filter) || applies?(c) == false
+        no "#{c.kind} callback #{c.filter.is_a?(Symbol) ? c.filter : "block"}"
+      end
       no "customised process_action" if @app.in_app?(@controller.instance_method(:process_action))
     end
 
@@ -82,6 +95,16 @@ module Bor
         else no "callback object #{cb.filter.class}"
         end
       end
+    end
+
+    # Callbacks from the gems of a new Rails app that change nothing on a full HTML page: a script
+    # check, the renderer for rich text, and the request id Turbo keeps for broadcasts. Requests for
+    # a Turbo frame never get this far.
+    INERT = %w[action_controller/metal/request_forgery_protection.rb action_text/engine.rb turbo/request_id_tracking.rb].freeze
+
+    def inert?(filter)
+      file = (filter.is_a?(Proc) ? filter : @controller.instance_method(filter)).source_location&.first.to_s
+      INERT.any? { |f| file.end_with?(f) }
     end
 
     def applies?(cb)
@@ -107,8 +130,14 @@ module Bor
       when :yes then @done = true
       when :maybe
         line "if cx.performed { return }"
-        @performed = :no
+        still_open
       end
+    end
+
+    # From here on nothing has been sent, so variables hold what the paths that sent nothing gave them.
+    def still_open
+      @performed = :no
+      @env.transform_values! { |v| v&.type == :if_open ? v.const : v }
     end
 
     # ---------- emitting ----------
@@ -153,7 +182,7 @@ module Bor
       end
     end
 
-    def model(klass) = @models[klass] ||= Model.new(klass)
+    def model(klass) = @models[klass] ||= Model.new(klass) { |k| model(k) }
 
     # An owned copy, for storing.
     def own(v)
@@ -187,51 +216,104 @@ module Bor
     # ---------- variables ----------
 
     def assign(name, v, node)
-      if v.const? || v.type.is_a?(Array) && %i[rel permitted model form errors error].include?(v.type[0]) || %i[html yield].include?(v.type)
+      if v.const? || v.type.is_a?(Array) && %i[rel permitted model form errors error].include?(v.type[0]) || %i[html yield mixed].include?(v.type)
         @env[name] = v
         return v
       end
       # Ruby variables share a record; they never copy it.
-      return @env[name] = v if v.rec?
+      return @env[name] = v if record?(v)
       n = slot(name, v.type)
       line "#{n} = #{own(v)}"
       @env[name] = V.new(v.type, n)
     end
 
-    def branch(cond, yes, other)
-      flush
-      before, perf = @env.dup, @performed
-      arms = [yes, other].map do |blk|
-        @env, @performed, saved, @code = before.dup, perf, @code, []
-        blk.call
+    def record?(v) = v.rec? || v.opt? && v.base.is_a?(Array)
+
+    # Runs `blk` as one arm. An arm that cannot be compiled becomes a hand-over to Rails, which is
+    # only possible while nothing has been written.
+    def arm(before, perf, wrote, stored, known)
+      saved, depth, stack, receiver, sink = @code, @depth, @stack.dup, @receiver, @sink
+      @env, @performed, @wrote, @blocks, @known, @code = before.dup, perf, wrote, stored.dup, known, []
+      begin
+        yield
         flush
-        got = [@code, @env, @performed]
-        @code = saved
-        got
+        [@code, @env, @performed, @wrote, @blocks]
+      rescue Unsupported => e
+        raise if wrote
+        @pending = nil
+        @depth, @stack, @receiver, @sink = depth, stack, receiver, sink
+        @partial |= [e.message]
+        @first_refusal = e
+        [["fail bor.Punt { why: #{Bor.str(e.message[0, 90])} }"], before, :gone, wrote, stored]
       end
-      merged = {}
-      (arms[0][1].keys | arms[1][1].keys).each { |k| merged[k] = merge(k, arms) }
-      @env = merged
-      a, b = arms.map { |x| x[2] }
-      @performed = a == b ? a : :maybe
+    ensure
+      @code = saved
+    end
+
+    # `sure` is what a true condition proves is not nil.
+    def branch(cond, yes, other, sure: nil)
+      flush
+      before, perf, wrote, stored, known = @env, @performed, @wrote, @blocks, @known
+      arms = [[yes, sure ? known.merge(sure => true) : known], [other, known]].map { |blk, k| arm(before, perf, wrote, stored, k, &blk) }
+      raise @first_refusal if arms.all? { |x| x[2] == :gone }
+      @known = known
+      @wrote = arms.any? { |x| x[3] }
+      live = arms.reject { |x| x[2] == :gone }
+      @env = live.size == 1 ? live[0][1] : (arms[0][1].keys | arms[1][1].keys).to_h { |k| [k, merge(k, arms)] }
+      @blocks = live.size == 1 || arms[0][4] == arms[1][4] ? live[0][4] : stored.merge(changed(stored, arms)) 
+      states = live.map { |x| x[2] }.uniq
+      @performed = states.size == 1 ? states[0] : :maybe
       @code << "if #{cond} {" << arms[0][0].map { |l| "    #{l}" }
       @code << "} else {" << arms[1][0].map { |l| "    #{l}" } if arms[1][0].any?
       @code << "}"
       @code.flatten!
     end
 
+    # content_for that differs between two paths cannot be used afterwards.
+    def changed(stored, arms)
+      keys = arms.flat_map { |x| x[4].reject { |k, v| stored[k].equal?(v) }.keys }.uniq
+      keys.to_h { |k| [k, -> { no "content_for :#{k} depends on the path taken" }] }
+    end
+
     def merge(name, arms)
       a, b = arms.map { |x| x[1][name] }
       return a if a == b
-      gone = arms.map { |x| x[2] == :yes }
-      return b if gone[0] && !gone[1]
-      return a if gone[1] && !gone[0]
-      ta, tb = [a, b].map { |v| v.nil? ? nil : v.const? ? const_type(v.const) : v.type }
-      shared = ta.is_a?(Array) && ta[0] == :rec && arms.any? { |x| x[1].count { |k, v| k != :"%value" && v&.code == x[1][name]&.code } > 1 }
-      return V.new(:mixed, name.to_s) unless ta && ta == tb && !shared && (ta.is_a?(Symbol) || %i[rec list opt].include?(ta[0]))
-      n = slot(name, ta)
-      arms.each_with_index { |x, i| x[0] << "#{n} = #{own([a, b][i])}" }
-      V.new(ta, n)
+      sent = arms.map { |x| x[2] == :yes }
+      if sent[0] ^ sent[1]
+        v = sent[0] ? b : a
+        return V.new(:if_open, name.to_s, v)
+      end
+      # A variable the other path never set is nil there. A remembered association is just forgotten.
+      return V.new(:mixed, name.to_s) if name.start_with?("@%") && (a.nil? || b.nil?)
+      both = [a || const(nil), b || const(nil)]
+      records = both.reject { |v| v.const? && v.const.nil? }
+      return merge_records(name, both, records, arms) if records.all? { |v| record?(v) } && records.map { |v| v.base == v.type ? v.type : v.base }.uniq.size == 1
+      kinds = both.map { |v| v.const? ? const_type(v.const) || (:nil if v.const.nil?) : v.type }
+      return V.new(:mixed, name.to_s) if kinds.any? { |k| k.nil? || k.is_a?(Symbol) && k != :nil && !BLOOD_TYPE[k] || k.is_a?(Array) && !%i[opt list].include?(k[0]) }
+      plain = kinds.map { |k| k.is_a?(Array) && k[0] == :opt ? k[1] : k }.reject { |k| k == :nil }.uniq
+      return V.new(:mixed, name.to_s) unless plain.size == 1
+      optional = kinds.uniq.size > 1
+      n = slot(name, optional ? [:opt, plain[0]] : plain[0])
+      arms.each_with_index do |x, i|
+        x[0] << "#{n} = #{optional && !both[i].opt? && kinds[i] != :nil ? ".Some(#{own(both[i])})" : own(both[i])}"
+      end
+      V.new(optional ? [:opt, plain[0]] : plain[0], n)
+    end
+
+    # A record that may be nil is a record slot plus a flag that says whether it is there.
+    def merge_records(name, both, records, arms)
+      klass = records[0].rec? ? records[0].type[1] : records[0].base[1]
+      codes = records.map(&:code).uniq
+      code = codes[0]
+      if codes.size > 1
+        return V.new(:mixed, name.to_s) if arms.any? { |x| x[1].count { |k, v| k != :"%value" && k != name && v && record?(v) && v.code == x[1][name]&.code } > 0 }
+        code = slot(name, [:rec, klass])
+        arms.each_with_index { |x, i| x[0] << "#{code} = #{both[i].code}.clone()" if both[i].code }
+      end
+      return V.new([:rec, klass], code) if both.all?(&:rec?)
+      flag = slot("#{name}_there", :bool)
+      arms.each_with_index { |x, i| x[0] << "#{flag} = #{both[i].rec? ? "true" : both[i].opt? ? both[i].extra : "false"}" }
+      V.new([:opt, [:rec, klass]], code, nil, flag)
     end
 
     # ---------- statements ----------
@@ -240,33 +322,32 @@ module Bor
       return const(nil) unless node
       last = const(nil)
       node.body.each do |n|
-        no "code after a response was sent", n if @performed == :yes && !harmless?(n)
         last = statement(n)
       end
       last
     end
 
-    def harmless?(n) = n.is_a?(Prism::ReturnNode) && n.arguments.nil?
-
     def statement(n)
-      case n
-      when Prism::ReturnNode
+      if n.is_a?(Prism::ReturnNode)
         no "return with a value or before a response", n if n.arguments || @performed != :yes || @depth > 1
         line "return"
-        const(nil)
-      when Prism::AndNode
-        if n.right.is_a?(Prism::ReturnNode) && @performed == :no
-          statement(n.left)
-          statement(n.right)
-        else expr(n)
-        end
-      else expr(n)
+        return const(nil)
       end
+      expr(n)
     end
 
     # Inlines a Ruby method from the app: arguments become locals, its value is its last expression.
     def inline(meth, args, receiver: nil)
       no "#{meth.name} is recursive" if @stack.include?(meth)
+      if (to = @app.delegation(meth))
+        target = on(receiver || no("delegate outside an object"), Call.new(to[:to], nil, nil, nil))
+        return const(nil) if to[:allow_nil] && target.const? && target.const.nil?
+        call = Call.new(meth.name, nil, nil, nil)
+        no "delegated call with arguments" if args.any?
+        return on(target, call) unless target.opt?
+        return on(insist(target), call) unless to[:allow_nil]
+        return choose(truth(target, nil), -> { on(sure(target), call) }, -> { const(nil) }, sure: target.code)
+      end
       d = @app.method_node(meth)
       ps = d.parameters
       no "#{meth.name} takes keyword, block or rest arguments", d if ps && (ps.keywords.any? || ps.rest || ps.block || ps.posts.any? || ps.keyword_rest)
@@ -290,6 +371,21 @@ module Bor
     # ---------- expressions ----------
 
     def expr(n)
+      v = value(n)
+      v.opt? && @known[v.code] ? sure(v) : v
+    end
+
+    # The value inside an optional that is known to be there.
+    def sure(v) = record?(v) ? V.new(v.base, v.code) : V.new(v.base, "(#{v.code} ?? fail bor.Punt { why: \"nil\" })")
+
+    # Ruby raises on nil here. Rails gets the request, and raises the same way.
+    def insist(v)
+      return sure(v) unless record?(v)
+      line "if !#{v.extra} { fail bor.Punt { why: \"nil\" } }"
+      V.new(v.base, v.code)
+    end
+
+    def value(n)
       case n
       when nil then const(nil)
       when Prism::StatementsNode then statements(n)
@@ -307,6 +403,13 @@ module Bor
       when Prism::InstanceVariableWriteNode, Prism::LocalVariableWriteNode
         no "template-local variable named #{n.name}", n if n.name == :@output_buffer
         assign(n.name, expr(n.value), n)
+      when Prism::InstanceVariableOrWriteNode, Prism::LocalVariableOrWriteNode
+        assign(n.name, either(read(@env[n.name] || const(nil), n), n) { expr(n.value) }, n)
+      when Prism::CallOrWriteNode
+        r = expr(n.receiver)
+        v = either(on(r, Call.new(n.read_name, nil, nil, n.location)), n) { expr(n.value) }
+        attribute_write(r, n.read_name, v, n)
+      when Prism::SelfNode then @receiver || no("self", n)
       when Prism::ConstantReadNode, Prism::ConstantPathNode then constant(n)
       when Prism::IfNode then conditional(n, n.predicate, n.statements, n.subsequent)
       when Prism::UnlessNode then conditional(n, n.predicate, n.else_clause, n.statements)
@@ -319,14 +422,15 @@ module Bor
     end
 
     def read(v, n)
-      no "#{v.code} may hold different kinds of value here", n if v.type == :mixed
+      no "#{v.code} may hold different kinds of value here", n if %i[mixed if_open].include?(v.type)
       v
     end
 
     def constant(n)
       name = n.slice
       k = (@controller.const_get(name) rescue no("unknown constant #{name}", n))
-      return V.new([:model, k], nil, nil, nil) if k.is_a?(Class) && k < ActiveRecord::Base
+      return V.new([:model, k]) if k.is_a?(Class) && k < ActiveRecord::Base
+      return V.new([:current, k]) if k.is_a?(Class) && k < ActiveSupport::CurrentAttributes
       no "constant #{name}", n unless [String, Symbol, Integer, TrueClass, FalseClass, NilClass, Array, Hash].any? { |c| k.is_a?(c) } && Ractor.shareable?(k.dup.freeze)
       const(k)
     end
@@ -380,6 +484,7 @@ module Bor
       in :bool then v.code
       in :int | :str | :dec | :time | :html then true
       in [:opt, :bool] then "(#{v.code} ?? false)"
+      in [:opt, [:rec, _]] then v.extra
       in [:opt, _] then "#{v.code}.is_some()"
       in [:rec | :list | :rel | :errors, *] then true
       else no "cannot test this value", node
@@ -387,18 +492,28 @@ module Bor
     end
 
     def conditional(n, pred, yes, other)
-      c = truth(expr(pred), pred)
+      p = expr(pred)
+      c = truth(p, pred)
       return yes ? expr(yes) : const(nil) if c == true
       return other ? expr(other) : const(nil) if c == false
-      vals = []
-      branch(c, -> { vals << (yes ? expr(yes) : const(nil)); note(vals) }, -> { vals << (other ? expr(other) : const(nil)); note(vals) })
-      @env.delete(:"%value")&.then { |v| v.type == :mixed ? V.new(:mixed, "this value") : v } || const(nil)
+      choose(c, -> { yes ? expr(yes) : const(nil) }, -> { other ? expr(other) : const(nil) }, sure: (p.code if p.opt?))
     end
 
-    # Carries a branch's value through the variable merge.
-    def note(vals)
-      v = vals.last
-      @env[:"%value"] = v.const? && v.const.nil? ? const(nil) : v
+    # A branch that has a value.
+    def choose(cond, yes, other, sure: nil)
+      keep = ->(blk) { -> { @env[:"%value"] = blk.call } }
+      branch(cond, keep.(yes), keep.(other), sure: sure)
+      v = @env.delete(:"%value") || const(nil)
+      return v.const if v.type == :if_open
+      v.type == :mixed ? V.new(:mixed, "this value") : v
+    end
+
+    # l || r, with r only worked out when it is needed.
+    def either(l, n)
+      t = truth(l, n)
+      return l if t == true
+      return yield if t == false
+      choose(t, -> { l.opt? ? sure(l) : l }, -> { yield }, sure: (l.code if l.opt?))
     end
 
     def logic(n)
@@ -407,12 +522,35 @@ module Bor
       and_ = n.is_a?(Prism::AndNode)
       return and_ ? expr(n.right) : l if t == true
       return and_ ? l : expr(n.right) if t == false
-      mark = @code.size
-      r = expr(n.right)
-      no "right side of && or || needs its own statements", n if @code.size != mark || @pending
-      return V.new(:bool, "(#{t} #{and_ ? "&&" : "||"} #{truth(r, n.right)})") if [l, r].all? { |v| v.type == :bool || v.const? && [true, false].include?(v.const) }
-      return V.new(:str, "(#{l.code} ?? #{own(r)})") if !and_ && l.type == [:opt, :str] && (r.type == :str || r.const.is_a?(String))
-      no "&& or || on these values", n
+      quick = simple(n, l, t, and_) and return quick
+      return either(l, n) { expr(n.right) } unless and_
+      choose(t, -> { statement(n.right) }, -> { l.type == :bool ? const(false) : const(nil) }, sure: (l.code if l.opt?))
+    end
+
+    # Both sides as one Blood expression, when the right side needs no statements of its own.
+    def simple(n, l, t, and_)
+      return if n.right.is_a?(Prism::ReturnNode)
+      flush
+      size, hoisted, env, known, blocks, partial = @code.size, @hoist.size, @env.dup, @known, @blocks.dup, @partial.dup
+      stack, depth, receiver = @stack.dup, @depth, @receiver
+      @known = known.merge(l.code => true) if and_ && l.opt?
+      r = begin
+        expr(n.right)
+      rescue Unsupported
+        @stack, @depth, @receiver = stack, depth, receiver
+        nil
+      end
+      @known = known
+      clean = r && @code.size == size && @pending.nil? && @env == env
+      if clean
+        flags = [l, r].all? { |v| v.type == :bool || v.const? && [true, false].include?(v.const) }
+        return V.new(:bool, "(#{t} #{and_ ? "&&" : "||"} #{truth(r, n.right)})") if flags
+        return V.new(:str, "(#{l.code} ?? #{own(r)})") if !and_ && l.type == [:opt, :str] && (r.type == :str || r.const.is_a?(String))
+      end
+      @code.slice!(size..)
+      @hoist.slice!(hoisted..)
+      @pending, @env, @blocks, @partial = nil, env, blocks, partial
+      nil
     end
 
     # ---------- calls ----------
@@ -420,11 +558,19 @@ module Bor
     def call(n)
       name = n.name
       return output(n) if n.receiver.is_a?(Prism::InstanceVariableReadNode) && n.receiver.name == :@output_buffer
-      return const(expr(n.receiver).const) if %i[freeze html_safe].include?(name) && n.receiver.is_a?(Prism::StringNode) && name == :freeze
-      no "safe navigation", n if n.safe_navigation?
+      return const(expr(n.receiver).const) if name == :freeze && n.receiver.is_a?(Prism::StringNode)
+      return safely(n) if n.safe_navigation?
       no "block argument", n if n.block.is_a?(Prism::BlockArgumentNode)
       return self_call(n) if n.receiver.nil? || n.receiver.is_a?(Prism::SelfNode)
       on(expr(n.receiver), n)
+    end
+
+    # receiver&.name
+    def safely(n)
+      r = expr(n.receiver)
+      return const(nil) if r.const? && r.const.nil?
+      return on(r, n) unless r.opt?
+      choose(truth(r, n), -> { on(sure(r), n) }, -> { const(nil) }, sure: r.code)
     end
 
     def args(n) = (n.arguments&.arguments || []).map { |a| expr(a) }
@@ -448,7 +594,13 @@ module Bor
       in [:form, *] then form_call(r, n)
       in [:params] then params_call(n)
       in [:opt, _] if %i[nil? present? blank? to_s].include?(name) then optional_call(r, n)
-      in [:opt, _] then no("#{name} on a value that may be nil", n)
+      in [:opt, _] then on(insist(r), n)
+      in [:current, k] then current_call(r, k, n)
+      in [:cookies] then name == :signed ? V.new([:signed]) : no("cookies.#{name}", n)
+      in [:signed] then name == :[] ? V.new([:opt, :int], "cx.signed_int(#{Bor.str(key(args(n)[0], n))})?") : no("cookies.signed.#{name}", n)
+      in [:format] then format_call(r, n)
+      in [:flash] then name == :[] ? V.new([:opt, :str], "cx.flash_get(#{Bor.str(key(args(n)[0], n))})") : no("flash.#{name}", n)
+      in [:tag] then helper(n) { |m, *a, **o| @view.tag.public_send(m, *a, **o) }
       else scalar_call(r, n)
       end
     end
@@ -460,12 +612,33 @@ module Bor
 
     def optional_call(r, n)
       case n.name
-      when :nil? then V.new(:bool, "#{r.code}.is_none()")
+      when :nil? then V.new(:bool, record?(r) ? "!#{r.extra}" : "#{r.code}.is_none()")
+      when :present?, :blank? then return V.new(:bool, name_flag(r, n.name)) if record?(r)
+        text_present(r, n)
       when :to_s then V.new(:str, "(#{to_s(r).code} ?? \"\")")
-      else
-        no "#{n.name} on #{r.base}", n unless r.base == :str
-        V.new(:bool, "#{"!" if n.name == :present?}(bor.is_blank(#{r.code})?)")
       end
+    end
+
+    def name_flag(r, name) = name == :present? ? r.extra : "!#{r.extra}"
+
+    def text_present(r, n)
+      no "#{n.name} on #{r.base}", n unless r.base == :str
+      V.new(:bool, "#{"!" if n.name == :present?}(bor.is_blank(#{r.code})?)")
+    end
+
+    # ActiveSupport::CurrentAttributes: values that live as long as the request.
+    def current_call(r, k, n)
+      return @env[:"@#{k}.#{n.name}"] || const(nil) if attribute?(k, n.name)
+      return attribute_write(r, n.name.to_s.chomp("=").to_sym, args(n)[0], n) if n.name.end_with?("=") && attribute?(k, n.name.to_s.chomp("=").to_sym)
+      no "#{k}.#{n.name}", n unless k.method_defined?(n.name) && @app.in_app?(k.instance_method(n.name))
+      inline(k.instance_method(n.name), args(n), receiver: r)
+    end
+
+    def attribute?(k, name) = k.method_defined?(name) && k.method_defined?("#{name}=") && k.instance_method(name).source_location[0].end_with?("current_attributes.rb") && k.instance_method("#{name}=").source_location[0].end_with?("current_attributes.rb")
+
+    def attribute_write(r, name, v, n)
+      no "assigning #{name}", n unless r.type[0] == :current && attribute?(r.type[1], name)
+      assign(:"@#{r.type[1]}.#{name}", v, n)
     end
 
     def scalar_call(r, n)
@@ -487,19 +660,13 @@ module Bor
 
     # ---------- models and queries ----------
 
-    QUERY_VALUES = { int: 918_100_000, str: "borarg" }.freeze
-
     # Runs `op` once on the live app with markers in place of run-time values and returns the SQL
     # ActiveRecord really sends, with the Blood expression for each bound value.
-    def capture(klass, holes, node)
-      seen = []
-      sub = ActiveSupport::Notifications.subscribe("sql.active_record") { |*, p| seen << p unless %w[SCHEMA TRANSACTION].include?(p[:name]) || p[:cached] }
-      ActiveRecord::Base.uncached { ActiveRecord::Base.transaction(requires_new: true) { yield; raise ActiveRecord::Rollback } }
-      queries = seen.reject { |p| p[:sql].match?(/\A(SAVEPOINT|RELEASE|ROLLBACK|BEGIN|COMMIT)/i) }
+    def capture(klass, holes, node, required: [])
+      queries = Bor.sql { yield }
       no "this needs #{queries.size} queries", node unless queries.size == 1
-      q = queries.first
-      no "this query writes", node unless q[:sql].match?(/\ASELECT/i)
-      binds = Array(q[:type_casted_binds].respond_to?(:call) ? q[:type_casted_binds].call : q[:type_casted_binds])
+      text, binds = queries.first
+      no "this query writes", node unless text.match?(/\ASELECT/i)
       used = []
       vals = binds.map do |b|
         if holes.key?(b) then used << b; holes[b]
@@ -509,20 +676,18 @@ module Bor
         else no "bound #{b.class}", node
         end
       end
-      no "a run-time value did not reach the query unchanged", node if (holes.keys - used).any? && !holes.empty? && @strict
-      text = q[:sql]
-      no "a run-time value is written into the SQL text", node if holes.keys.any? { |h| text.include?(h.to_s) }
+      no "a run-time value did not reach the query unchanged", node if ((required | (@required || [])) & holes.keys - used).any?
+      no "a run-time value is written into the SQL text", node if holes.keys.any? { |h| text.downcase.include?(h.to_s.strip.downcase) }
       [text, vals]
-    ensure
-      ActiveSupport::Notifications.unsubscribe(sub) if sub
     end
 
-    # A marker for a run-time argument plus how to bind the real value.
+    # A marker for a run-time argument plus how to bind the real value. Text markers have capitals
+    # and outer spaces, so a normalised attribute or a lower-casing scope shows itself.
     def marker(v, node)
       @marks = (@marks || 0) + 1
       case v.type
       when :int then [918_100_000 + @marks, "sql.Val.Int(#{v.code})"]
-      when :str then ["borarg#{@marks}z", "sql.Val.Text(#{own(v)})"]
+      when :str then [" BorArg#{@marks}Z ", "sql.Val.Text(#{own(v)})"]
       else no "query value that may be nil or is not text or a number", node
       end
     end
@@ -532,6 +697,7 @@ module Bor
       return v.extra.transform_values { |x| live(x, holes, node) } if v.type == [:hash]
       m, bind = marker(v, node)
       holes[m] = bind
+      (@required ||= []) << m
       m
     end
 
@@ -564,8 +730,8 @@ module Bor
       V.new([:rel, klass], nil, rel, holes)
     end
 
-    def query(klass, holes, node, &op)
-      sql, vals = capture(klass, holes, node, &op)
+    def query(klass, holes, node, required: [], &op)
+      sql, vals = capture(klass, holes, node, required: required, &op)
       no "query selects something other than #{klass.table_name} columns", node unless sql.match?(/\ASELECT (DISTINCT )?"#{klass.table_name}"\.\* FROM/)
       t = fresh(:binds)
       line "let #{t}: Vec<sql.Val> = [#{vals.join(", ")}]"
@@ -573,7 +739,9 @@ module Bor
     end
 
     def load_all(r, klass, n)
-      sql, t = query(klass, r.extra, n) { r.const.load }
+      # Preloading only saves queries. Here associations are read when they are used.
+      no "eager_load or references", n if r.const.eager_loading?
+      sql, t = query(klass, r.extra, n) { r.const.except(:includes, :preload).load }
       rows = slot(klass.model_name.plural, [:list, klass])
       m = model(klass)
       line "#{rows} = []"
@@ -604,6 +772,12 @@ module Bor
       a = given || (n.block ? [] : args(n))
       case n.name
       when :find then find(klass, r.const, a[0], n)
+      when :find_by, :first, :last, :take
+        no "#{n.name} with these arguments", n if n.name == :find_by ? a.size != 1 : a.any?
+        holes = r.extra.dup
+        vals = a.map { |v| live(v, holes, n) }
+        rel = r.const.except(:includes, :preload)
+        load_one(klass, holes, klass.model_name.element, n) { vals[0].is_a?(Hash) ? rel.public_send(n.name, **vals[0]) : rel.public_send(n.name, *vals) }
       when :count, :size
         no "count with arguments", n if a.any? || n.block
         sql, vals = capture(klass, r.extra, n) { r.const.count }
@@ -615,7 +789,7 @@ module Bor
       when :each then each(load_all(r, klass, n), n)
       when :any?, :none?, :empty?, :exists?
         no "#{n.name} with arguments", n if a.any? || n.block
-        c = relation_call(r, klass, n.dup.then { |_| Struct.new(:name, :block).new(:count, nil) }, [])
+        c = relation_call(r, klass, Call.new(:count), [])
         V.new(:bool, "(#{c.code} #{%i[any? exists?].include?(n.name) ? ">" : "=="} 0)")
       else
         no "#{n.name} on a query", n unless (RELATION.include?(n.name) || klass.send(:generated_relation_methods).method_defined?(n.name)) && n.block.nil?
@@ -649,6 +823,7 @@ module Bor
 
     def attributes(v, klass, given, node)
       m = model(klass)
+      touched(v)
       case given.type
       in [:permitted, scope, names]
         names.each do |attr|
@@ -659,6 +834,12 @@ module Bor
         end
       else no "attributes that do not come from permitted params", node
       end
+    end
+
+    # A changed record may point at different associated records, and its columns may now be nil.
+    def touched(r)
+      @env.reject! { |k, _| k.to_s.start_with?("@%#{r.code}.") }
+      @known = @known.reject { |code, _| code.start_with?("#{r.code}.") }
     end
 
     def record_call(r, klass, n)
@@ -676,10 +857,13 @@ module Bor
         attributes(r, klass, a[0], n) if name == :update
         ok = slot(:ok, :bool)
         line "#{ok} = #{r.code}.save(mut cx)?"
+        touched(r)
+        @wrote = true
         V.new(:bool, ok)
       when :destroy, :destroy!
         why = m.destroy_blockers.first and no "destroying #{klass}: #{why}", n
         line "#{r.code}.destroy(mut cx)?"
+        @wrote = true
         r
       when :errors then V.new([:errors, klass], r.code)
       when :persisted? then V.new(:bool, "#{r.code}.saved")
@@ -699,16 +883,21 @@ module Bor
       rec, marks = m.marker
       holes = marks.to_h { |v, c| [v, "bor.#{m.columns.assoc(c)[2]}_val(#{r.code}.row.#{Bor.id(c)})"] }
       target = assoc.klass
-      if assoc.collection?
-        rel = rec.public_send(assoc.name)
-        V.new([:rel, target], nil, rel.scope, holes)
-      else
-        sql, t = query(target, holes, n) { rec.public_send(assoc.name) }
-        v = slot(assoc.name, [:opt, [:rec, target]])
-        tm = model(target)
-        line "#{v} = match sql.query_opt<#{tm.row}>(#{Bor.str(sql)}, #{t})? { .Some(row) => .Some(#{tm.struct}.of(move row)), .None => .None }"
-        V.new([:opt, [:rec, target]], v)
-      end
+      return V.new([:rel, target], nil, rec.public_send(assoc.name).scope, holes) if assoc.collection?
+      memo = :"@%#{r.code}.#{assoc.name}"
+      return @env[memo] if @env[memo] && !%i[mixed if_open].include?(@env[memo].type)
+      @env[memo] = load_one(target, holes, assoc.name, n) { rec.public_send(assoc.name) }
+    end
+
+    # One record or nil.
+    def load_one(klass, holes, name, n, required: [], &op)
+      sql, t = query(klass, holes, n, required: required, &op)
+      m = model(klass)
+      v, flag = slot(name, [:rec, klass]), slot("#{name}_there", :bool)
+      line "#{flag} = false"
+      line "if sql.query_opt<#{m.row}>(#{Bor.str(sql)}, #{t})? is .Some(row) { #{v} = #{m.struct}.of(row.clone())"
+      line "    #{flag} = true }"
+      V.new([:opt, [:rec, klass]], v, nil, flag)
     end
 
     def errors_call(r, n)
@@ -725,16 +914,22 @@ module Bor
 
     def self_call(n)
       name = n.name
-      return record_call(@receiver, @receiver.type[1], n) if @receiver
       return read(@env[name], n) if n.variable_call? && @env.key?(name)
+      return on(@receiver, n) if @receiver
       case name
       when :params then return V.new([:params])
+      when :cookies then return V.new([:cookies])
+      when :flash then return V.new([:flash])
+      when :tag then return n.arguments ? helper(n) : V.new([:tag])
+      when :respond_to then return respond_to(n)
+      when :content_for? then return const(@blocks.key?(args(n)[0].const&.to_sym))
       when :notice, :alert then return V.new([:opt, :str], "cx.flash_get(#{Bor.str(name)})")
       when :render then return @sink ? render_partial(n) : render_action(n)
       when :redirect_to then return redirect(n)
       when :head then return head(n)
       when :content_for then return content_for(n)
       when :csrf_meta_tags then return csrf_meta
+      when :turbo_frame_request? then return const(false)
       when :csp_meta_tag then return const("".html_safe)
       when :form_with then return form_with(n)
       when :pluralize then return pluralize(n)
@@ -774,6 +969,63 @@ module Bor
     end
 
     # ---------- responses ----------
+
+    # Only HTML is native, so each format.html block can run where it is met. That is the same as
+    # Rails' own order as long as the block does nothing after choosing its formats.
+    def respond_to(n)
+      no "a second response", n if @performed != :no
+      b = n.block
+      no "respond_to without a block", n unless b.is_a?(Prism::BlockNode) && b.parameters&.parameters&.requireds&.size == 1
+      f = b.parameters.parameters.requireds[0].name
+      names = formats(b.body, f)
+      no "respond_to without format.html", n unless names.include?(:html)
+      tail_only(b.body, f)
+      line "cx.plain_html()?" if names.first != :html || names.include?(:turbo_stream) || names.include?(:any)
+      keep = @env[f]
+      @env[f] = V.new([:format])
+      statements(b.body)
+      no "a path without format.html", n unless %i[yes gone].include?(@performed)
+      keep ? @env[f] = keep : @env.delete(f)
+      const(nil)
+    end
+
+    def formats(node, f)
+      found, stack = [], [node]
+      while (x = stack.shift)
+        found << x.name if format_node?(x, f)
+        stack.unshift(*x.compact_child_nodes)
+      end
+      found
+    end
+
+    def format_node?(x, f) = x.is_a?(Prism::CallNode) && x.receiver.is_a?(Prism::LocalVariableReadNode) && x.receiver.name == f
+
+    def tail_only(body, f)
+      chosen = false
+      body&.body&.each do |x|
+        if format_node?(x, f) then chosen = true
+        elsif x.is_a?(Prism::IfNode) || x.is_a?(Prism::UnlessNode)
+          no "code after a format was chosen", x if chosen
+          [x.statements, x.is_a?(Prism::IfNode) ? x.subsequent : x.else_clause].compact.each do |y|
+            y = y.statements if y.is_a?(Prism::ElseNode)
+            y.is_a?(Prism::StatementsNode) ? tail_only(y, f) : tail_only(Struct.new(:body).new([y]), f)
+          end
+          chosen = true
+        else no "code after a format was chosen", x if chosen
+        end
+      end
+    end
+
+    def format_call(_, n)
+      return const(nil) unless n.name == :html
+      no "format.html with arguments", n if n.arguments
+      if n.block
+        no "format.html with variants", n if n.block.parameters
+        statements(n.block.body)
+      end
+      implicit_render
+      const(nil)
+    end
 
     def status(v, default, n)
       return default unless v
@@ -817,9 +1069,9 @@ module Bor
     end
 
     def implicit_render
-      return if @performed == :yes
+      return if %i[yes gone].include?(@performed)
       if @performed == :maybe
-        branch("!cx.performed", -> { @performed = :no; template(@current, 200) }, -> {})
+        branch("!cx.performed", -> { still_open; template(@current, 200) }, -> { @performed = :yes })
       else template(@current, 200)
       end
       @performed = :yes
@@ -842,10 +1094,15 @@ module Bor
       no "template #{name} is missing", node unless ctx.exists?(name, prefixes, partial)
       t = ctx.find(name, prefixes, partial)
       no "#{t.short_identifier} is not ERB", node unless t.handler.is_a?(ActionView::Template::Handlers::ERB)
+      unless partial || name.start_with?("layouts/")
+        every = ActionView::LookupContext.new(@controller._view_paths, { formats: Mime::SET.symbols, locale: [I18n.locale] }, @controller._prefixes)
+        line "cx.plain_html()?" if every.find_all(name, prefixes, partial).any? { |x| x.format != :html }
+      end
       t
     end
 
     def template(name, code)
+      @blocks = {}
       line "cx.status = #{code}"
       line "cx.ctype = \"text/html; charset=utf-8\""
       body = fresh(:body)
@@ -887,9 +1144,27 @@ module Bor
     end
 
     def output(n)
-      v = expr(n.arguments.arguments[0])
-      n.name == :safe_append= || n.name == :safe_expr_append= ? text(v.const) : show(v, n)
+      x = n.arguments.arguments[0]
+      %i[safe_append= safe_expr_append=].include?(n.name) ? text(expr(x).const) : emit(x, n)
       const(nil)
+    end
+
+    # Prints the value of an expression. The branches of an `if` each print their own.
+    def emit(x, n)
+      case x
+      when nil then nil
+      when Prism::ParenthesesNode, Prism::ElseNode then emit(x.is_a?(Prism::ElseNode) ? x.statements : x.body, n)
+      when Prism::StatementsNode
+        x.body[0..-2].each { |y| statement(y) }
+        emit(x.body.last, n)
+      when Prism::IfNode, Prism::UnlessNode
+        yes, other = x.is_a?(Prism::IfNode) ? [x.statements, x.subsequent] : [x.else_clause, x.statements]
+        p = expr(x.predicate)
+        c = truth(p, x.predicate)
+        return emit(c ? yes : other, n) if c == true || c == false
+        branch(c, -> { emit(yes, n) }, -> { emit(other, n) }, sure: (p.code if p.opt?))
+      else show(expr(x), n)
+      end
     end
 
     def show(v, n)
@@ -918,7 +1193,6 @@ module Bor
       no "content_for name", n unless a[0].const?
       name = a[0].const.to_sym
       return @blocks[name] ? V.new(:html, nil, nil, @blocks[name]) : const(nil) if a.size == 1
-      no "content_for inside a condition or loop", n if @code.any? && nested?
       v = a[1]
       if v.const? then was = @blocks[name]; @blocks[name] = -> { was&.call; show(v, n) }
       else
@@ -930,8 +1204,6 @@ module Bor
       end
       const(nil)
     end
-
-    def nested? = @in_branch
 
     def render_partial(n)
       a, o = options(n)
@@ -1003,10 +1275,22 @@ module Bor
       V.new(:str, url ? "\"${cx.base}#{code[1..]}" : code)
     end
 
+    def optional_leaf(a) = a.lazy.filter_map { |v| v.opt? ? v : v.type == [:hash] ? optional_leaf(v.extra.values) : nil }.first
+
+    def swap(a, old, new) = a.map { |v| v.equal?(old) ? new : v.type == [:hash] ? hash_of(v.extra.keys.zip(swap(v.extra.values, old, new)).to_h) : v }
+
+    def hash_of(h) = h.values.all?(&:const?) ? const(h.transform_values(&:const)) : V.new([:hash], nil, nil, h)
+
     # Any pure helper: real output, with holes for run-time arguments.
-    def helper(n)
+    # The block, if given, is what to call instead of a view helper.
+    def helper(n, a = nil, &target)
       no "helper with a block", n if n.block
-      a = args(n)
+      a ||= args(n)
+      target ||= ->(m, *x, **o) { @view.public_send(m, *x, **o) }
+      if (at = optional_leaf(a))
+        flag = truth(at, n)
+        return V.new(:html, nil, nil, -> { branch(flag, -> { show(helper(n, swap(a, at, sure(at)), &target), n) }, -> { show(helper(n, swap(a, at, const(nil)), &target), n) }) })
+      end
       leaves, ints, codes = [], [], []
       shape = lambda do |v|
         next ->(_) { v.const } if v.const?
@@ -1029,7 +1313,7 @@ module Bor
         real = build.map { |f| f.(vals) }
         opts = kw ? real.pop : {}
         @app.csrf_log.clear
-        @view.public_send(n.name, *real, **opts).to_s
+        target.call(n.name, *real, **opts).to_s
       end
       if leaves.empty?
         before = @view.controller.response.headers["link"].to_s
@@ -1044,7 +1328,7 @@ module Bor
       log = @app.csrf_log.map(&:dup)
       sample = build.map { |f| f.(Array.new(leaves.size) { |i| ints[i] ? 7 : "w" }) }
       opts = kw ? sample.pop : {}
-      unless @view.public_send(n.name, *sample, **opts).html_safe?
+      unless target.call(n.name, *sample, **opts).html_safe?
         no "#{n.name} encodes its text", n unless parts.grep(Hole).all? { |h| h.enc == :raw }
         return V.new(:str, path_code(parts, leaves.map { |v| v.rec? ? "#{v.code}.id()" : v.code }))
       end
@@ -1089,7 +1373,8 @@ module Bor
     def form_with(n)
       _, o = options(n)
       rec = o[:model]
-      no "form_with without a model record", n unless rec&.rec? && n.block.is_a?(Prism::BlockNode) && (o.values - [rec]).all?(&:const?)
+      return plain_form(n, o) unless rec
+      no "form_with without a model record", n unless rec.rec? && n.block.is_a?(Prism::BlockNode) && (o.values - [rec]).all?(&:const?)
       extra = o.reject { |k, _| k == :model }.transform_values(&:const)
       klass = rec.type[1]
       param = n.block.parameters&.parameters&.requireds&.first&.name or no("form block without a parameter", n)
@@ -1116,9 +1401,31 @@ module Bor
       end)
     end
 
+    # form_with url: ..., with no record behind it.
+    def plain_form(n, o)
+      no "form_with options known only at run time", n unless o.values.all?(&:const?) && n.block.is_a?(Prism::BlockNode)
+      o = o.transform_values(&:const)
+      param = n.block.parameters&.parameters&.requireds&.first&.name or no("form block without a parameter", n)
+      @app.csrf_log.clear
+      html = @view.form_with(**o) { |_| "borbody".html_safe }.to_s
+      log = @app.csrf_log.dup
+      top, bottom = html.split("borbody", -1)
+      V.new(:html, nil, nil, lambda do
+        emit_csrf(split_csrf(top, log), {})
+        keep = @env[param]
+        @env[param] = V.new([:form, nil], nil, nil, o)
+        statements(n.block.body)
+        text(bottom)
+        keep ? @env[param] = keep : @env.delete(param)
+      end)
+    end
+
     TEXT_FIELDS = %i[text_field text_area textarea number_field email_field telephone_field phone_field url_field search_field hidden_field password_field].freeze
 
     def form_call(f, n)
+      if f.type[1].nil?
+        return helper(n) { |m, *a, **o| out = nil; @view.form_with(**f.extra) { |b| out = b.public_send(m, *a, **o); "" }; out }
+      end
       klass, rec, m = f.type[1], f.code, model(f.type[1])
       a = args(n)
       no "form helper with a block or run-time options", n unless n.block.nil? && a.all?(&:const?)

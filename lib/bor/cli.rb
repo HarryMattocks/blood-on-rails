@@ -69,10 +69,12 @@ module Bor
     end
 
     def report(b)
-      wide = b.results.map { |x| x.route.spec.delete_suffix("(.:format)").size }.max.to_i
-      b.results.each do |x|
-        puts format("%-7s %-6s %-#{wide}s  %s", x.source ? "native" : "rails", x.route.verb, x.route.spec.delete_suffix("(.:format)"), x.reason).rstrip
+      inside, b_results = b.results.partition { |x| x.route.spec.start_with?("/rails/") || x.route.spec.end_with?("_historical_location(.:format)") }
+      wide = b_results.map { |x| x.route.spec.delete_suffix("(.:format)").size }.max.to_i
+      b_results.each do |x|
+        puts format("%-7s %-6s %-#{wide}s  %s", x.source ? "native" : "rails", x.route.verb, x.route.spec.delete_suffix("(.:format)"), x.reason || (x.partial&.any? ? "except: #{x.partial.join("; ")}" : "")).rstrip
       end
+      puts "rails   #{inside.size} routes of Rails' own, under /rails" if inside.any?
     end
   end
 end

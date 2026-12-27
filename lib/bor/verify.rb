@@ -46,16 +46,23 @@ module Bor
       FileUtils.rm_rf(dir)
       FileUtils.mkdir_p(dir)
       @dbs = %w[native rails].map { |n| File.join(dir, "#{n}.sqlite3").tap { |f| ActiveRecord::Base.connection.execute("VACUUM INTO #{ActiveRecord::Base.connection.quote(f)}") } }
+      sign_in = signed_in_cookie
       ActiveRecord::Base.connection_handler.clear_all_connections!
       behind, plain, front = Array.new(3) { TCPServer.open("127.0.0.1", 0) { |s| s.addr[1] } }
       pids = [rails(behind, @dbs[0], true), rails(plain, @dbs[1], false)]
-      env = { "BOR_PORT" => front.to_s, "BOR_RAILS_PORT" => behind.to_s, "BOR_COOKIE_KEY" => @app.cookie_key, "BOR_DATABASE" => @dbs[0], "BOR_TRACE" => "1" }
+      env = { "BOR_PORT" => front.to_s, "BOR_RAILS_PORT" => behind.to_s, "BOR_COOKIE_KEY" => @app.cookie_key, "BOR_SIGNED_KEY" => @app.signed_key, "BOR_DATABASE" => @dbs[0], "BOR_TRACE" => "1" }
       trace = File.join(dir, "trace")
       pids << Process.spawn(env, @binary, err: trace)
       @ports = [front, plain]
       [behind, plain, front].each { |p| wait(p) }
       pages
       forms
+      if sign_in
+        @prefix = "signed in: "
+        @jar = Array.new(2) { sign_in.dup }
+        pages
+        forms
+      end
       tables
       @reasons = File.readlines(trace, chomp: true).filter_map { |l| l[/\Arails: (.*)/, 1] }.tally.sort_by { |_, n| -n }
       self
@@ -64,6 +71,18 @@ module Bor
     end
 
     private
+
+    # With Rails 8's own login (`bin/rails g authentication`), a cookie for the first user, whose
+    # session is added to both copies of the database.
+    def signed_in_cookie
+      return unless defined?(::Session) && ::Session < ActiveRecord::Base && ::Session.reflect_on_association(:user) && (user = ::User.first)
+      id = 900_000_001
+      now = Time.now.utc.strftime("%F %T.%6N")
+      @dbs.each { |f| SQLite3::Database.new(f) { |d| d.execute("INSERT INTO sessions (id, user_id, created_at, updated_at) VALUES (?, ?, ?, ?)", [id, user.id, now, now]) } }
+      jar = ActionDispatch::Request.new(Rails.application.env_config.dup).cookie_jar
+      jar.signed.permanent[:session_id] = id
+      { "session_id" => CGI.escape(jar[:session_id]) }
+    end
 
     def rails(port, db, marked)
       fork do
@@ -105,7 +124,7 @@ module Bor
         a.native ? @same += 1 : @punted += 1
       else
         k = x.keys.find { |n| x[n] != y[n] }
-        @differences << "#{what} (#{a.native ? "native" : "handed to Rails"}): #{k}\n    got  #{clip(x[k], y[k])}\n    want #{clip(y[k], x[k])}"
+        @differences << "#{@prefix}#{what} (#{a.native ? "native" : "handed to Rails"}): #{k}\n    got  #{clip(x[k], y[k])}\n    want #{clip(y[k], x[k])}"
       end
     end
 
@@ -153,7 +172,10 @@ module Bor
       (ids(route) + ["987654321", "abc", "1-x"]).map { |id| "/" + route.segments.map { |s| s.start_with?(":") ? id : s }.join("/") }
     end
 
-    def gets = @builder.results.map(&:route).select { |r| r.verb == "GET" && r.segments && !r.spec.start_with?("/rails/") }
+    def gets = @builder.native.map(&:route).select { |r| r.verb == "GET" }
+
+    # A look at a page, by both sides so that their sessions stay alike.
+    def scout(path) = [0, 1].map { |s| call(s, "GET", path, BROWSER) }.last
 
     def pages
       gets.each do |r|
@@ -161,7 +183,7 @@ module Bor
           HEADERS.each { |h| both("GET #{p} #{h}", "GET", p, h) }
           ["?a=1&b=%E2%9C%93", "?x[]=1", "?x=%FF", "?format=json", "?a", "/", ".json"].each { |q| both("GET #{p}#{q}", "GET", p + q, BROWSER) }
           both("HEAD #{p}", "HEAD", p, BROWSER)
-          tag = call(0, "GET", p, BROWSER).headers["etag"]
+          tag = scout(p).headers["etag"]
           both("GET #{p} with a stale tag", "GET", p, BROWSER.merge("if-none-match" => 'W/"0"')) if tag
           both("GET #{p} with a broken cookie", "GET", p, BROWSER.merge("cookie" => "#{@app.session_name}=abc--def--ghi"))
         end
@@ -172,7 +194,7 @@ module Bor
     def forms
       gets.each do |r|
         paths(r).first(1).each do |p|
-          count = form_nodes(call(1, "GET", p, BROWSER)).size
+          count = form_nodes(scout(p)).size
           count.times { |i| submit_all(p, i) }
         end
       end
@@ -181,7 +203,7 @@ module Bor
     def form_nodes(reply) = reply.status == 200 ? Nokogiri::HTML5(reply.body).css("form") : []
 
     def submit_all(page, index)
-      fields = form_fields(form_nodes(call(1, "GET", page, BROWSER))[index]).map(&:first).uniq.grep(/\[/)
+      fields = form_fields(form_nodes(scout(page))[index]).map(&:first).uniq.grep(/\[/)
       changes = fields.any? ? [{}] + VALUES.map { |v| fields.to_h { |f| [f, v] } } + fields.flat_map { |f| ["", "Odd <i>"].map { |v| { f => v } } } : [{}]
       changes.each { |c| submit(page, index, c) || break }
       return if fields.empty?

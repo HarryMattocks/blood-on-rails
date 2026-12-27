@@ -33,6 +33,7 @@ module Bor
       out << "middleware not known to be inert: #{unknown.join(", ")}" if unknown.any?
       out << "session store #{config.session_store}" unless config.session_store.to_s == "ActionDispatch::Session::CookieStore"
       out << "cookies serializer #{config.action_dispatch.cookies_serializer.inspect}" unless config.action_dispatch.cookies_serializer.to_s.start_with?("json")
+      out << "signed cookie digest #{config.action_dispatch.signed_cookie_digest}" unless [nil, "SHA1"].include?(config.action_dispatch.signed_cookie_digest)
       out << "cookie cipher" unless config.action_dispatch.use_authenticated_cookie_encryption
       odd = config.session_options.except(:key, :cookie_only)
       out << "session options #{odd.keys.join(", ")}" if odd.any?
@@ -87,6 +88,20 @@ module Bor
         stack.concat(n.compact_child_nodes)
       end
     end
+
+    # `delegate :a, to: :b` writes methods that point back at the delegate line itself.
+    def delegation(meth)
+      file, line = meth.source_location
+      return unless file && File.file?(file) && in_app?(meth)
+      call = find(file) { |n| n.is_a?(Prism::CallNode) && n.name == :delegate && (n.location.start_line..n.location.end_line).cover?(line) } or return
+      names = call.arguments.arguments
+      opts = names.last.is_a?(Prism::KeywordHashNode) ? names.last.elements.to_h { |e| [e.key.unescaped.to_sym, e.value] } : {}
+      return unless opts[:to].is_a?(Prism::SymbolNode) && (opts.keys - %i[to allow_nil]).empty?
+      return unless names.grep(Prism::SymbolNode).any? { |x| x.unescaped.to_sym == meth.name }
+      { to: opts[:to].unescaped.to_sym, allow_nil: opts[:allow_nil].is_a?(Prism::TrueNode) }
+    end
+
+    def signed_key = app.key_generator.generate_key(config.action_dispatch.signed_cookie_salt).unpack1("H*")
 
     def in_app?(meth) = meth.source_location&.first.to_s.start_with?(Rails.root.join("app").to_s, Rails.root.join("lib").to_s)
 

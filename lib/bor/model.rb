@@ -8,8 +8,9 @@ module Bor
 
     attr_reader :klass, :columns
 
-    def initialize(klass)
-      @klass = klass
+    # `others` finds the Model for another class.
+    def initialize(klass, &others)
+      @klass, @others = klass, others
       raise Unsupported, "#{klass} has no plain integer id" unless klass.primary_key == "id" && klass.columns_hash["id"].type == :integer
       raise Unsupported, "#{klass} uses single-table inheritance" if klass.columns_hash.key?(klass.inheritance_column) || klass.descends_from_active_record? == false
       busy = %i[find initialize].select { |k| callbacks(k).any? }
@@ -22,12 +23,20 @@ module Bor
       end
     end
 
-    # Callbacks ActiveRecord installs on every model. They only act on normalised or encrypted attributes.
+    # Callbacks ActiveRecord installs itself. These only act on normalised or encrypted attributes, or
+    # (autosave_association.rb) on associated records built in memory, which native code never does.
     FRAMEWORK = %i[normalize_changed_in_place_attributes cant_modify_encrypted_attributes_when_frozen].freeze
 
     def callbacks(name)
       return [] unless klass.respond_to?(:"_#{name}_callbacks")
-      klass.public_send(:"_#{name}_callbacks").reject { |c| FRAMEWORK.include?(c.filter) }
+      klass.public_send(:"_#{name}_callbacks").reject { |c| FRAMEWORK.include?(c.filter) || made_in?(c.filter, "active_record/autosave_association.rb") }
+    end
+
+    def made_in?(filter, file)
+      where = filter.is_a?(Symbol) ? klass.instance_method(filter).source_location : filter.is_a?(Proc) && filter.source_location
+      where ? where[0].end_with?(file) : false
+    rescue NameError
+      false
     end
 
     def name = klass.name.gsub("::", "_")
@@ -57,17 +66,55 @@ module Bor
     end
 
     def destroy_blockers
-      out = %i[destroy commit rollback before_commit touch].select { |k| callbacks(k).any? }.map { |k| "#{k} callbacks" }
+      out = %i[destroy commit rollback before_commit touch].select { |k| callbacks(k).any? { |c| !made_in?(c.filter, "associations/builder/association.rb") } }.map { |k| "#{k} callbacks" }
+      all = klass.reflect_on_all_associations
+      out << "counter cache or touch" if all.any? { |a| a.options.slice(:counter_cache, :touch).any? }
       out << "optimistic locking" if klass.locking_enabled?
+      dependents.each do |a|
+        next out << "dependent: #{a.options[:dependent]} on #{a.name}" unless a.macro == :has_many && !a.through_reflection? && %i[destroy delete_all].include?(a.options[:dependent])
+        next if a.klass == klass
+        out.concat(@others.(a.klass).destroy_blockers.map { |x| "#{a.klass}: #{x}" })
+      rescue Unsupported => e
+        out << e.message
+      end
       out
     end
 
+    def dependents = klass.reflect_on_all_associations.select { |a| a.options[:dependent] }
+
     # [[column, blood condition over `v`, attribute, full message]]
     def validations
-      @validations ||= klass.validators.flat_map { |v| validation(v) }
+      @validations ||= klass.validators.flat_map { |v| validation(v) }.uniq
+    end
+
+    # `belongs_to` checks that the other record exists when the key is new, changed or missing.
+    def required_association(v)
+      return unless v.is_a?(ActiveRecord::Validations::PresenceValidator) && v.options[:message] == :required && v.attributes.size == 1
+      a = klass.reflect_on_association(v.attributes[0])
+      return unless a&.belongs_to? && !a.polymorphic? && a.foreign_key.is_a?(String) && kind(a.foreign_key) == :int
+      return unless (v.options.keys - %i[message if]).empty? && (v.options[:if].nil? || v.options[:if].source_location[0].end_with?("associations/builder/belongs_to.rb"))
+      a
+    end
+
+    def association_check(a)
+      rec, marks = marker
+      (sql, binds), *more = Bor.sql { rec.public_send(a.name) }
+      key = marks.key(a.foreign_key)
+      from = %(SELECT "#{a.klass.table_name}".* FROM)
+      raise Unsupported, "the check that #{a.name} exists" unless more.empty? && sql&.start_with?(from) && binds.count(key) == 1 && binds.all? { |b| b.is_a?(Integer) }
+      vals = binds.map { |b| b == key ? "sql.Val.Int(id)" : "sql.Val.Int(#{b})" }.join(", ")
+      f = Bor.id(a.foreign_key)
+      changed = "x is .None || !r.saved#{" || (r.was is .Some(o) && o.#{f} != x)" }"
+      changed = "true" unless klass.validators.find { |v| required_association(v) == a }.options[:if]
+      e = klass.new.errors
+      e.add(a.name, :blank, message: :required)
+      "    { let x = r.row.#{f}.clone()\n      if #{changed} {\n        let there = false\n        if x is .Some(id) {\n            let vals: Vec<sql.Val> = [#{vals}]\n" \
+        "            there = sql.query_opt<m.NewId>(#{Bor.str(sql.sub(from, %(SELECT "#{a.klass.table_name}"."id" FROM)))}, vals)?.is_some()\n        }\n" \
+        "        if !there { r.errs.push((#{Bor.str(a.name)}, #{Bor.str(e.first.full_message)})) } } }\n"
     end
 
     def validation(v)
+      if (a = required_association(v)) then return [[:association, association_check(a)]] end
       o = v.options
       bad = o.keys - %i[message minimum maximum is only_integer greater_than greater_than_or_equal_to less_than less_than_or_equal_to in within allow_nil allow_blank]
       raise Unsupported, "validation option #{bad.join(", ")}" if bad.any?
@@ -159,8 +206,8 @@ module Bor
 
     def writes
       n = name
-      o = +"pub fn #{n}.valid(mut r: #{n}) -> bool fails { bor.Punt } {\n    r.errs = []\n"
-      validations.each { |c, cond, _, msg| o << "    { let x = r.row.#{Bor.id(c)}.clone()\n      if #{cond} { r.errs.push((#{Bor.str(c)}, #{Bor.str(msg)})) } }\n" }
+      o = +"pub fn #{n}.valid(mut r: #{n}) -> bool needs { sql.Db } fails { bor.Punt, sql.Error } {\n    r.errs = []\n"
+      validations.each { |c, cond, _, msg| o << (c == :association ? cond : "    { let x = r.row.#{Bor.id(c)}.clone()\n      if #{cond} { r.errs.push((#{Bor.str(c)}, #{Bor.str(msg)})) } }\n") }
       o << "    r.errs.is_empty()\n}\n\n"
       cols = columns.reject { |c, _, _| c == "id" }
       stamps = klass.record_timestamps ? cols.map(&:first) & %w[created_at created_on updated_at updated_on] : []
@@ -182,7 +229,19 @@ module Bor
     end
 
     def destroy
-      "pub fn #{name}.destroy(r: #{name}, mut cx: bor.Cx) needs { sql.Db } fails { sql.Error } {\n    let vals: Vec<sql.Val> = [sql.Val.Int(r.id())]\n    let _ = sql.exec(#{Bor.str(%(DELETE FROM "#{klass.table_name}" WHERE "#{klass.table_name}"."id" = ?))}, vals)?\n    cx.wrote = true\n}\n\n"
+      n = name
+      o = +"/// Deletes the row, after the records that depend on it.\nfn #{n}.remove(r: #{n}) needs { sql.Db } fails { sql.Error } {\n"
+      dependents.each do |a|
+        rec, marks = marker
+        (sql, binds), = Bor.sql { rec.public_send(a.name).load }
+        vals = binds.map { |b| marks[b] ? "bor.#{columns.assoc(marks[b])[2]}_val(r.row.#{Bor.id(marks[b])})" : b.is_a?(Integer) ? "sql.Val.Int(#{b})" : "sql.Val.Text(#{Bor.str(b)})" }
+        child = @others.(a.klass)
+        o << "    let #{a.name}: Vec<sql.Val> = [#{vals.join(", ")}]\n    for row in move sql.query_as<#{child.row}>(#{Bor.str(sql)}, #{a.name})? { #{child.struct}.of(move row).remove()? }\n"
+      end
+      o << "    let vals: Vec<sql.Val> = [sql.Val.Int(r.id())]\n    let _ = sql.exec(#{Bor.str(%(DELETE FROM "#{klass.table_name}" WHERE "#{klass.table_name}"."id" = ?))}, vals)?\n}\n\n"
+      o << "pub fn #{n}.destroy(r: #{n}, mut cx: bor.Cx) needs { sql.Db } fails { sql.Error } {\n"
+      o << (dependents.empty? ? "    r.remove()?\n" : "    let _ = sql.tx_write(|mut tx: sql.Tx| -> bool {\n        provide { sql.InTx(tx.id()) } { r.remove()? }\n        true\n    })?\n")
+      o << "    cx.wrote = true\n}\n\n"
     end
 
     # A persisted record whose every column holds a marker, and the marker => column map.
@@ -202,6 +261,19 @@ module Bor
 
   KEYWORDS = %w[as break catch const continue defer else enum errdefer extern fail fails false fn for from if impl in is layer let loop match move mut namespace needs priv provide pub recur region requires return service struct test trait true try type view where while linear bundle with].freeze
   def self.id(n) = KEYWORDS.include?(n) ? "r##{n}" : n
+  # What ActiveRecord sends to the database while the block runs: [[text, bound values], ...].
+  def self.sql
+    seen = []
+    sub = ActiveSupport::Notifications.subscribe("sql.active_record") { |*, p| seen << p unless %w[SCHEMA TRANSACTION].include?(p[:name]) || p[:cached] }
+    ActiveRecord::Base.uncached { ActiveRecord::Base.transaction(requires_new: true) { yield; raise ActiveRecord::Rollback } }
+    seen.reject { |p| p[:sql].match?(/\A(SAVEPOINT|RELEASE|ROLLBACK|BEGIN|COMMIT)/i) }.map do |p|
+      b = p[:type_casted_binds]
+      [p[:sql], Array(b.respond_to?(:call) ? b.call : b)]
+    end
+  ensure
+    ActiveSupport::Notifications.unsubscribe(sub) if sub
+  end
+
   # A Ruby string as a Blood string literal.
   def self.str(s)
     s = s.to_s

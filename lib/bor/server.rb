@@ -10,7 +10,7 @@ module Bor
 
     def run
       rails = free_port
-      env = { "BOR_PORT" => @port.to_s, "BOR_RAILS_PORT" => rails.to_s, "BOR_COOKIE_KEY" => @app.cookie_key,
+      env = { "BOR_PORT" => @port.to_s, "BOR_RAILS_PORT" => rails.to_s, "BOR_COOKIE_KEY" => @app.cookie_key, "BOR_SIGNED_KEY" => @app.signed_key,
               "BOR_DATABASE" => @app.database, "BOR_BIND" => (@public ? "all" : nil), "BOR_TRACE" => (@trace ? "1" : nil) }
       @running = {}
       @workers.times { start(env) }
