@@ -12,7 +12,8 @@ pub fn Vm.inspected(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     let out = std.bytes.Bytes.new()
     let was = vm.text.lead
     vm.text.lead = NONE
-    try { vm.show_in(mut out, v)? } catch { Rb { .. } => { vm.text.lead = was; fail Rb { n: 0 } } }
+    let base = vm.showing.len()
+    try { vm.show_in(mut out, v)? } catch { Rb { .. } => { vm.text.lead = was; vm.showing.truncate(base); fail Rb { n: 0 } } }
     let lead = vm.lead_of(v)
     vm.text.lead = was
     vm.shown(out.into_vec(), lead)
