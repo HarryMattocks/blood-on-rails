@@ -146,6 +146,7 @@ pub fn Vm.errno_new(mut vm: Vm, n: i64, func: str, what: u64) -> u64 needs { Os 
         b.push_bytes(vm.strs[slot(what)].b)
     }
     let text = vm.str_own(move b)
+    if what != NIL && enc_ascii(vm.strs[slot(what)].enc) && !vm.is_ascii(what) { vm.strs[slot(text)].enc = vm.strs[slot(what)].enc }
     vm.iv_put(e, vm.n.at_message, text)
     let at = vm.intern("@__errno")
     vm.iv_put(e, at, int(n))

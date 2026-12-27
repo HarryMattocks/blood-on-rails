@@ -173,7 +173,7 @@ pub fn Vm.cwd(mut vm: Vm) -> u64 needs { Os } fails { Rb } {
     while n < 0 && b.len() < 1048576 && b.len() < 262144 && 0 - n != Sys.errno_of(7) && 0 - n != Sys.errno_of(13) { b = Vec.filled<u8>(b.len() * 4, 0); n = Sys.getcwd(mut b) }
     if n < 0 { vm.errno(0 - n, "getcwd")? }
     b.truncate(n.to_u64())
-    vm.path_new(move b, UTF8)
+    vm.path_new(move b, if vm.text.external == ASCII { BINARY } else { vm.text.external })
 }
 /// rb: Dir.pwd/0 Dir.getwd/0
 fn dir_pwd(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.cwd()? }
@@ -186,7 +186,7 @@ fn Vm.home_of(mut vm: Vm, user: [u8]) -> u64 needs { Os } fails { Rb } {
         vm.raise("ArgumentError", "couldn't find home for uid `${Sys.id(0)}'")?
     }
     b.truncate(n.to_u64())
-    vm.path_new(move b, UTF8)
+    vm.path_new(move b, vm.text.external)
 }
 /// rb: Dir.home/-1
 fn dir_home(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
@@ -214,7 +214,7 @@ pub fn Vm.path_expand(mut vm: Vm, name: u64, dir: u64, plain: bool) -> u64 needs
         out = vm.strs[h].b.clone()
     } else if b.len() == 0 || b[0] != SLASH {
         base = if dir != NIL { vm.path_expand(dir, NIL, plain)? } else { vm.cwd()? }
-        e = if dir == NIL && e == UTF8 { e } else { vm.path_enc(if dir != NIL { base } else { name }, if dir != NIL { name } else { base })? }
+        e = if dir == NIL && e == vm.text.external && e == UTF8 { e } else { vm.path_enc(if dir != NIL { base } else { name }, if dir != NIL { name } else { base })? }
         out = vm.strs[slot(base)].b.clone()
         out.truncate(std.num.max(less_slashes(e, out, past_slashes(out, 0), out.len()), 1))
     } else { i = past_slashes(b, 0); for _ in 0..i { out.push(SLASH) } }
@@ -236,7 +236,7 @@ pub fn Vm.path_expand(mut vm: Vm, name: u64, dir: u64, plain: bool) -> u64 needs
         out.push_bytes(b[from..i])
     }
     if past_slashes(out, 0) == out.len() { out.push(SLASH) }
-    let r = vm.path_new(move out, if base != NIL && b.len() > 0 && b[0] == '~' && !plain { UTF8 } else { e })
+    let r = vm.path_new(move out, if base != NIL && b.len() > 0 && b[0] == '~' && !plain { vm.text.external } else { e })
     let _ = vm.enc_same(name, r)?
     r
 }
@@ -277,7 +277,7 @@ fn Vm.follow(mut vm: Vm, mut done: Vec<u8>, mut root: u64, rest: [u8], e: u8, mu
         let known = NONE
         for k in 0..seen.from.len() { if same_bytes(seen.from[k], whole) { known = k } }
         if known != NONE {
-            if seen.open[known] { let p = vm.path_new(move whole, UTF8); vm.errno_for(Sys.errno_of(14), "realpath_rec", p)? }
+            if seen.open[known] { let p = vm.path_new(move whole, vm.text.external); vm.errno_for(Sys.errno_of(14), "realpath_rec", p)? }
             done = seen.to[known].clone()
             continue
         }
@@ -285,7 +285,7 @@ fn Vm.follow(mut vm: Vm, mut done: Vec<u8>, mut root: u64, rest: [u8], e: u8, mu
         let r = Sys.stat(whole, 0, mut st)
         if r < 0 {
             if 0 - r == Sys.errno_of(7) && !strict && last && ends { done = move whole; break }
-            let p = vm.path_new(whole.clone(), UTF8)
+            let p = vm.path_new(whole.clone(), vm.text.external)
             vm.errno_for(0 - r, "realpath_rec", p)?
         }
         if st[2] & 61440 == 40960 {
@@ -295,7 +295,7 @@ fn Vm.follow(mut vm: Vm, mut done: Vec<u8>, mut root: u64, rest: [u8], e: u8, mu
             seen.open.push(true)
             let link = Vec.filled<u8>(65536, 0)
             let k = Sys.readlink(whole, mut link)
-            if k < 0 { let p = vm.path_new(move whole, UTF8); vm.errno_for(0 - k, "rb_readlink", p)? }
+            if k < 0 { let p = vm.path_new(move whole, vm.text.external); vm.errno_for(0 - k, "rb_readlink", p)? }
             link.truncate(k.to_u64())
             let cut = past_slashes(link, 0)
             if cut > 0 { done = link[0..cut].to_vec(); root = cut }
@@ -308,8 +308,8 @@ fn Vm.follow(mut vm: Vm, mut done: Vec<u8>, mut root: u64, rest: [u8], e: u8, mu
 fn Vm.real_by_hand(mut vm: Vm, path: u64, dir: u64, strict: bool) -> u64 needs { Os } fails { Rb } {
     let b = vm.strs[slot(path)].b.clone()
     let e = vm.strs[slot(path)].enc
-    let from = if past_slashes(b, 0) > 0 { e } else if dir != NIL && past_slashes(vm.strs[slot(dir)].b, 0) > 0 { vm.strs[slot(dir)].enc } else { UTF8 }
-    if e == BINARY || e == ASCII { from = UTF8 }
+    let from = if past_slashes(b, 0) > 0 { e } else if dir != NIL && past_slashes(vm.strs[slot(dir)].b, 0) > 0 { vm.strs[slot(dir)].enc } else { vm.text.external }
+    if e == BINARY || e == ASCII { from = vm.text.external }
     let seen = Links { from: [], to: [], open: [] }
     let done: Vec<u8> = []
     let root = past_slashes(b, 0)
@@ -337,7 +337,7 @@ fn Vm.real_new(mut vm: Vm, move b: Vec<u8>, from: u8, e: u8, force: bool) -> u64
         vm.strs[slot(r)].state = 0
     }
     if !force { return r }
-    if vm.str_state(r) == S_BROKEN { vm.strs[slot(r)].enc = UTF8; vm.strs[slot(r)].state = 0; if vm.str_state(r) == S_BROKEN { vm.strs[slot(r)].enc = BINARY; vm.strs[slot(r)].state = 0 } }
+    if vm.str_state(r) == S_BROKEN { vm.strs[slot(r)].enc = vm.text.external; vm.strs[slot(r)].state = 0; if vm.str_state(r) == S_BROKEN { vm.strs[slot(r)].enc = BINARY; vm.strs[slot(r)].state = 0 } }
     r
 }
 pub fn Vm.real_path(mut vm: Vm, path: u64, dir: u64) -> u64 needs { Os } fails { Rb } {
@@ -346,7 +346,7 @@ pub fn Vm.real_path(mut vm: Vm, path: u64, dir: u64) -> u64 needs { Os } fails {
     if dir != NIL && (b.len() == 0 || b[0] != SLASH) { let open: Vec<u64> = []; whole = vm.path_join([dir, path], mut open)? }
     let out = Vec.filled<u8>(65536, 0)
     let n = Sys.realpath(vm.strs[slot(whole)].b, mut out)
-    if n >= 0 { out.truncate(n.to_u64()); return vm.real_new(move out, UTF8, vm.strs[slot(path)].enc, true)? }
+    if n >= 0 { out.truncate(n.to_u64()); return vm.real_new(move out, vm.text.external, vm.strs[slot(path)].enc, true)? }
     // C's own refuses "file/../other" and some names that do exist.
     let st: [i64; 20] = [0; 20]
     if 0 - n == Sys.errno_of(9) || (0 - n == Sys.errno_of(7) && Sys.stat(vm.strs[slot(whole)].b, 1, mut st) == 0) { return vm.real_by_hand(path, dir, true)? }
@@ -524,7 +524,7 @@ fn file_two(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         b.push_bytes(", ")
         b.push_bytes(vm.strs[slot(y)].b)
         b.push(41)
-        let p = vm.path_new(move b, UTF8)
+        let p = vm.path_new(move b, vm.text.external)
         vm.errno_for(0 - r, if op == 0 { "rb_file_s_rename" } else if op == 1 { "rb_file_s_link" } else { "rb_file_s_symlink" }, p)?
     }
     int(0)
@@ -536,7 +536,7 @@ fn file_readlink(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let n = Sys.readlink(vm.strs[slot(s)].b, mut b)
     if n < 0 { vm.errno_for(0 - n, "rb_readlink", s)? }
     b.truncate(n.to_u64())
-    vm.path_new(move b, UTF8)
+    vm.path_new(move b, vm.text.external)
 }
 /// rb: File.umask/-1
 fn file_umask(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {

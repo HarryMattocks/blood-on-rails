@@ -952,6 +952,7 @@ class IO
 
     # Starts a program with pipes to its input, output or both. Nil in the child when it is a copy of this one.
     def __popen(plan, mode, opts)
+      mode = mode.respond_to?(:to_int) ? Integer.__int(mode) : Process.__text(mode) unless mode.nil? || Integer === mode
       can, = __mode_of(mode, nil, opts)
       if can & WRITES != 0 then its_in, our_out = __pipe
       end

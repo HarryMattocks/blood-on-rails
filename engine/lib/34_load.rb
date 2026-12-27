@@ -268,7 +268,8 @@ class RubyVM::FrozenCore
       end
     end
 
-    def __built_in?(name) = @built_in.key?(name.delete_suffix(".so").delete_suffix(".rb"))
+    # A name that ends in ".so" is only the part of a library that CRuby has in C.
+    def __built_in?(name) = @built_in.key?(name) || @built_in.key?(name.delete_suffix(".so").delete_suffix(".rb"))
 
     # One of Ruby's own library files that the engine has built in.
     def __own_file?(path)
@@ -285,7 +286,7 @@ class RubyVM::FrozenCore
 
     # What a built-in library shows only once it is asked for is a lambda in its place.
     def __start(name)
-      name = name.delete_suffix(".so").delete_suffix(".rb")
+      name = name.delete_suffix(".so").delete_suffix(".rb") unless @built_in.key?(name)
       start = @built_in[name]
       return unless Proc === start
 

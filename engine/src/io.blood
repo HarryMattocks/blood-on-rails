@@ -2028,7 +2028,8 @@ fn io_reopen_path(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let how = vm.st[a.at + 2]
     let opts = vm.st[a.at + 3]
     let mode = vm.io.files[f].mode
-    let flags = Sys.oflags(mode)
+    // The standard streams are reopened as `freopen` does, which makes the file or empties it.
+    let flags = Sys.oflags(if mode & M_KEEP == 0 || mode & M_WRITE == 0 { mode } else if mode & M_APPEND != 0 { mode | M_CREATE } else if mode & M_READ == 0 { mode | M_CREATE | M_TRUNC } else { mode })
     if how != NIL || opts != NIL {
         let m = vm.io_mode(how, UNDEF, opts)?
         if mode & M_KEEP != 0 && mode & M_BOTH & m.mode != mode & M_BOTH {

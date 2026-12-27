@@ -99,7 +99,7 @@ class IO
         offset = Integer.__int(offset)
         raise ArgumentError, "negative offset #{offset} given" if offset < 0
       end
-      io = __open_for(path, opts)
+      io = __open_for(path, opts) or return
       __closing(io) do
         io.__seek(offset, 0) if offset
         io.read(length)
@@ -114,7 +114,7 @@ class IO
 
     def binread(path, length = nil, offset = nil)
       offset = Integer.__int(offset) unless offset.nil?
-      io = __open_for(path, {}, "rb:ASCII-8BIT")
+      io = __open_for(path, {}, "rb:ASCII-8BIT") or return
       __closing(io) do
         io.__seek(offset, 0) if offset
         io.read(length)
@@ -129,7 +129,7 @@ class IO
       mode |= File::TRUNC if offset.nil?
       opts = { mode: mode, **opts } if opts[:mode].nil?
       opts[:mode] = mode if opts[:mode].nil?
-      io = __open_for(path, opts)
+      io = __open_for(path, opts) or return
       __closing(io) do
         io.binmode if binary
         io.__seek(offset, 0) unless offset.nil?
@@ -139,7 +139,7 @@ class IO
 
     def readlines(path, *args, chomp: false, **opts)
       sep, limit, chomp = __line_args(*args, chomp: chomp)
-      io = __open_for(path, opts)
+      io = __open_for(path, opts) or return
       __closing(io) do
         raise ArgumentError, "invalid limit: 0 for readlines" if limit == 0
 
@@ -157,7 +157,7 @@ class IO
       raise ArgumentError, "wrong number of arguments (given #{args.size + 1}, expected 1..3)" if args.size > 2
 
       sep, limit, chomp = __line_args(*args, chomp: chomp)
-      io = __open_for(path, opts)
+      io = __open_for(path, opts) or return
       __closing(io) do
         raise ArgumentError, "invalid limit: 0 for foreach" if limit == 0
 
@@ -231,7 +231,15 @@ class IO
     def __interval(time)
       case time
       when nil then return nil
-      when Integer then ns = time * 1_000_000_000
+      when Integer
+        raise RangeError, "bignum too big to convert into `long'" if time >= 1 << 63
+
+        ns = time * 1_000_000_000
+      when Float
+        raise RangeError, "#{time.nan? ? "NaN" : time.infinite? ? "Inf" : "%f" % time} out of Time range" unless time < 2.0**63
+        raise ArgumentError, "time interval must not be negative" if time < 0
+
+        ns = (time * 1_000_000_000).to_i
       when Numeric, ->(t) { t.respond_to?(:divmod) }
         whole, part = time.divmod(1)
         ns = whole.to_int * 1_000_000_000 + (part * 1_000_000_000).to_i

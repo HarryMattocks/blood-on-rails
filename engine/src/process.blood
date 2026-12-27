@@ -42,7 +42,7 @@ fn process_find(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let n = Sys.find_exe(vm.strs[slot(vm.st[a.at + 1])].b, dirs, if vm.st[a.at + 2] == NIL { 0 } else { 1 }, mut b)
     if n < 0 { return NIL }
     b.truncate(n.to_u64())
-    vm.path_new(move b, UTF8)
+    vm.path_new(move b, vm.text.external)
 }
 /// The child gets 0. There, only the running thread goes on, as the main one.
 /// rb: Process.__fork/0
@@ -125,11 +125,13 @@ fn process_three(mut vm: Vm, a: Args) -> u64 needs { Os } { let out = 0i64; of_b
 /// The program's name as it was given.
 /// rb: Process.__script/0
 fn process_script(mut vm: Vm, a: Args) -> u64 { vm.script_name() }
-pub fn Vm.script_name(mut vm: Vm) -> u64 { if vm.args.len() == 0 { return vm.text("") }; let name = vm.args[0].clone(); vm.text(name) }
+pub fn Vm.script_name(mut vm: Vm) -> u64 { if vm.args.len() == 0 { return vm.text("") }; let name = vm.args[0].clone(); vm.from_shell(name) }
+/// An argument, before a default internal encoding can be set.
+fn Vm.from_shell(mut vm: Vm, s: str) -> u64 { let b: [u8] = s; let e = if vm.text.locale == ASCII && !std.bytes.is_ascii(b) { BINARY } else { vm.text.locale }; vm.str_with(b.to_vec(), e) }
 /// rb: Process.__arguments/0
 fn process_arguments(mut vm: Vm, a: Args) -> u64 {
     let out: Vec<u64> = []
-    for i in 1..vm.args.len() { let arg = vm.args[i].clone(); out.push(vm.text(arg)) }
+    for i in 1..vm.args.len() { let arg = vm.args[i].clone(); out.push(vm.from_shell(arg)) }
     vm.arr_new(move out)
 }
 /// Both limits, set first when given.
@@ -174,10 +176,10 @@ fn process_title(mut vm: Vm, a: Args) -> u64 needs { Os } { Sys.title(vm.strs[sl
 
 // ---------- Etc ----------
 
-fn Vm.pieces(mut vm: Vm, b: [u8], n: u64) -> Vec<u64> {
+fn Vm.pieces(mut vm: Vm, b: [u8], n: u64, e: u8) -> Vec<u64> needs { Os } {
     let out: Vec<u64> = []
     let i: u64 = 0
-    while i < n { let e = std.bytes.find_byte(b, i, n, 0); out.push(vm.path_new(b[i..e].to_vec(), UTF8)); i = e + 1 }
+    while i < n { let stop = std.bytes.find_byte(b, i, n, 0); out.push(vm.from_outside(b[i..stop].to_vec(), e)); i = stop + 1 }
     out
 }
 /// A user (first argument false) or a group: 0 by number, 1 by name, 2 the next one, 3 start again, 4 done.
@@ -195,7 +197,7 @@ fn process_entry(mut vm: Vm, a: Args) -> u64 needs { Os } {
         let n = if group { Sys.group(how, id, name, mut b, mut ids) } else { Sys.passwd(how, id, name, mut b, mut ids) }
         if n <= 0 { return NIL }
         if n.to_u64() > size && how < 2 { size = n.to_u64(); continue }
-        let parts = vm.pieces(b, std.num.min(size, n.to_u64()))
+        let parts = vm.pieces(b, std.num.min(size, n.to_u64()), vm.text.locale)
         parts.push(int(ids[0]))
         parts.push(int(ids[1]))
         return vm.arr_new(move parts)
@@ -203,13 +205,13 @@ fn process_entry(mut vm: Vm, a: Args) -> u64 needs { Os } {
     NIL
 }
 /// rb: Process.__login/0
-fn process_login(mut vm: Vm, a: Args) -> u64 needs { Os } { let b: [u8; 256] = [0; 256]; let n = Sys.login(mut b); if n < 0 { NIL } else { vm.path_new(b[0..std.num.min(256, n.to_u64())].to_vec(), UTF8) } }
+fn process_login(mut vm: Vm, a: Args) -> u64 needs { Os } { let b: [u8; 256] = [0; 256]; let n = Sys.login(mut b); if n < 0 { NIL } else { vm.from_outside(b[0..std.num.min(256, n.to_u64())].to_vec(), vm.text.locale) } }
 /// rb: Process.__uname/0
 fn process_uname(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let b: [u8; 1024] = [0; 1024]
     let n = Sys.uname(mut b)
     if n < 0 { vm.errno(0 - n, "uname")? }
-    let parts = vm.pieces(b, std.num.min(1024, n.to_u64()))
+    let parts = vm.pieces(b, std.num.min(1024, n.to_u64()), BINARY)
     vm.arr_new(move parts)
 }
 /// rb: Process.__cpus/0
@@ -224,7 +226,7 @@ fn process_config(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         if n < 0 { vm.errno(0 - n, "confstr")? }
         if n == 0 { return NIL }
         b.truncate(std.num.min(4096, n.to_u64()) - 1)
-        return vm.str_put(move Str { b: move b, enc: UTF8, frozen: false, cls: 0 })
+        return vm.str_with(move b, BINARY)
     }
     let out = 0i64
     let r = if vm.st[a.at + 1] == int(0) { Sys.sysconf(what, mut out) } else { Sys.fpathconf(to_int(vm.st[a.at + 3]).to_i32(), what, mut out) }

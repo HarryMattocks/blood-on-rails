@@ -25,6 +25,7 @@ while ARGV[0]&.start_with?("-") && ARGV[0] != "-"
 end
 requires.each { |name| first << "require #{name.dump}; " }
 script = code ? "-e" : ARGV.shift
+abort "ruby: No such file or directory -- #{script} (LoadError)" if script && script != "-" && !code && !File.file?(script)
 source = code || (script.nil? || script == "-" ? $stdin.read : File.read(script))
 script ||= "-"
 # The settings go on the first line that is not a comment, so that lines keep their numbers.
