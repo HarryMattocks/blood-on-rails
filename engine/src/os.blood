@@ -7,6 +7,11 @@ namespace rb
 pub shareable extern service Sys {
     fn errno_name(i: u64, mut n: i32, mut out: [u8]) -> i64 = "bor_errno_name";
     fn strerror(n: i32, mut out: [u8]) -> i64 = "bor_strerror";
+    fn env_get(@ptr name: [u8], mut out: [u8]) -> i64 = "bor_env_get";
+    fn env_line(i: u64, mut out: [u8]) -> i64 = "bor_env_line";
+    fn env_size() -> i64 = "bor_env_size";
+    fn env_set(@ptr name: [u8], @ptr value: [u8]) -> i64 = "bor_env_set";
+    fn env_unset(@ptr name: [u8]) -> i64 = "bor_env_unset";
 }
 
 /// The classes whose built-ins need them before the engine's own Ruby runs.

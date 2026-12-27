@@ -52,12 +52,17 @@ fn Vm.code_in(mut vm: Vm, k: u64) -> u64 needs { Os } fails { Rb } {
         }
     }
     let m = vm.find(vm.class_of(k), vm.n.hash, 0)
-    if m != 0 && vm.methods[m.to_u64()].how == .Native { return mix(k) }
+    if m != 0 && vm.methods[m.to_u64()].owner == vm.c.kernel { return mix(k) }
     let mark = busy(k, B_ONE)
     if vm.showing.contains(mark) { return LOOPS }
     vm.not_too_deep()?
     let base = vm.showing.len()
     vm.showing.push(mark)
+    if m != 0 && vm.methods[m.to_u64()].how == .Native && vm.has_members(k) {
+        let h = try { vm.struct_code(k)? } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
+        vm.showing.truncate(base)
+        return if h == LOOPS { LOOPS } else { mix(vm.code_value(h)) }
+    }
     let r = try { vm.call(k, vm.n.hash, [], NIL)? } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
     vm.showing.truncate(base)
     if is_int(r) { mix(r) } else if kind(r) == K_BIG { hash_bytes(vm.bigs[slot(r)].to_str_radix(16)) } else { mix(int(vm.want_int(r)?)) }
@@ -128,13 +133,14 @@ pub fn Vm.eql(mut vm: Vm, a: u64, b: u64) -> bool needs { Os } fails { Rb } {
     if is_int(a) || kind(a) == K_SYM { return false }
     if kind(a) == K_OBJECT || vm.has_own(a, vm.n.eql) {
         let m = vm.find(vm.class_of(a), vm.n.eql, 0)
-        return if m != 0 && vm.methods[m.to_u64()].how == .Native { false } else { truthy(vm.call(a, vm.n.eql, [b], NIL)?) }
+        return if m != 0 && vm.methods[m.to_u64()].owner == vm.c.kernel { false } else { truthy(vm.call(a, vm.n.eql, [b], NIL)?) }
     }
     vm.eql_kind(a, b)?
 }
 /// `eql?` as the built-in classes define it.
 pub fn Vm.eql_kind(mut vm: Vm, a: u64, b: u64) -> bool needs { Os } fails { Rb } {
     if is_float(a) { return is_float(b) && vm.to_f(a) == vm.to_f(b) }
+    if a == b { return true }
     let k = kind(a)
     if k != kind(b) {
         return k == K_HASH && kind(b) == K_OBJECT && vm.responds(b, vm.n.to_hash, false)? && vm.eql(b, a)?

@@ -34,8 +34,6 @@ RUBY_ENGINE = "ruby"
 RUBY_PLATFORM = "x86_64-linux"
 RUBY_PATCHLEVEL = 252
 ARGV = []
-ENV = __env
-def ENV.to_h = dup
 
 class Object
   private

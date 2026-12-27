@@ -214,21 +214,6 @@ module Kernel
 
   def String(value) = value.respond_to?(:to_str) ? value.to_str : value.to_s
 
-  def Array(value)
-    return [] if value.nil?
-    return value.to_ary if value.respond_to?(:to_ary)
-    return value.to_a if value.respond_to?(:to_a)
-
-    [value]
-  end
-
-  def Hash(value)
-    return {} if value.nil? || value == []
-    raise TypeError, "can't convert #{value.class} into Hash" unless value.respond_to?(:to_hash)
-
-    value.to_hash
-  end
-
   def require(name)
     path = name.respond_to?(:to_path) ? name.to_path : name.to_str
     __find_feature(path) { |full| return __load(full, true) }
@@ -251,32 +236,5 @@ module Kernel
 
   def autoload(name, path) = Object.autoload(name, path)
   def fork = raise(NotImplementedError, "fork() function is unimplemented on this machine")
-end
-
-class NilClass
-  def to_s = ""
-  def to_a = []
-  def to_h = {}
-  def to_i = 0
-  def to_f = 0.0
-  def &(_other) = false
-  def |(other) = other ? true : false
-  def =~(_other) = nil
-end
-
-class TrueClass
-  def to_s = "true"
-  alias inspect to_s
-  def &(other) = other ? true : false
-  def |(_other) = true
-  def ^(other) = !other
-end
-
-class FalseClass
-  def to_s = "false"
-  alias inspect to_s
-  def &(_other) = false
-  def |(other) = other ? true : false
-  def ^(other) = other ? true : false
 end
 

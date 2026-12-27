@@ -90,7 +90,7 @@ pub struct Names {
     respond_to_missing: u32, message: u32, to_ary: u32, to_a: u32, to_proc: u32, inherited: u32, const_missing: u32,
     included: u32, method_added: u32, singleton_method_added: u32, to_hash: u32, to_str: u32, allocate: u32, cmp: u32,
     each: u32, backtrace: u32, coerce: u32, new: u32, pow_rational: u32, to_int: u32, to_sym: u32, exception: u32, at_message: u32, at_backtrace: u32, at_trace: u32, const_added: u32, at_cause: u32,
-    at_index: u32, at_name: u32,
+    at_index: u32, at_name: u32, at_members: u32,
     at_ns: u32 = 0, at_mode: u32 = 0, at_year: u32 = 0, at_tm: u32 = 0, at_off: u32 = 0, at_zone: u32 = 0,
 }
 

@@ -1,0 +1,413 @@
+/// Struct and Data. The members are the first instance variables of an object, under names of the engine's own.
+/// The rest is lib/21_struct.rb.
+namespace rb
+
+/// The array of member names a class has, from itself or a class above it.
+fn Vm.members_of(mut vm: Vm, cls: u32) -> u64 needs { Os } fails { Rb } {
+    let c = cls
+    while c != 0 {
+        if vm.classes[c.to_u64()].iv.lookup(vm.n.at_members) is .Some(m) { return m }
+        c = vm.classes[c.to_u64()].up
+    }
+    vm.raise("TypeError", "uninitialized struct")?
+}
+/// Whether an object is a Struct or Data.
+pub fn Vm.has_members(vm: Vm, v: u64) -> bool {
+    let c = vm.objs[slot(v)].cls
+    while c != 0 { if vm.classes[c.to_u64()].iv.contains(vm.n.at_members) { return true }; c = vm.classes[c.to_u64()].up }
+    false
+}
+@inline fn Vm.members(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { vm.members_of(vm.objs[slot(v)].cls)? }
+@inline fn Vm.width(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { let m = vm.members(v)?; vm.arrs[slot(m)].v.len() }
+/// The value of member `i`.
+@inline fn Vm.field(vm: Vm, v: u64, i: u64) -> u64 {
+    let iv: [u64] = vm.objs[slot(v)].iv
+    if i < iv.len() && iv[i] != UNDEF { iv[i] } else { NIL }
+}
+fn Vm.fields(mut vm: Vm, v: u64) -> Vec<u64> needs { Os } fails { Rb } {
+    let n = vm.width(v)?
+    let out = Vec.with_capacity<u64>(n)
+    for i in 0..n { out.push(vm.field(v, i)) }
+    out
+}
+fn Vm.field_put(mut vm: Vm, v: u64, i: u64, x: u64) {
+    let s = slot(v)
+    while vm.objs[s].iv.len() <= i { vm.objs[s].iv.push(UNDEF) }
+    vm.objs[s].iv[i] = x
+}
+/// The place of the member a symbol, string or number names, or -1.
+fn Vm.member_at(mut vm: Vm, v: u64, name: u64) -> i64 needs { Os } fails { Rb } {
+    let m = slot(vm.members(v)?)
+    let n = vm.arrs[m].v.len()
+    if kind(name) == K_SYM || kind(name) == K_STR {
+        let want = if kind(name) == K_SYM { name } else { sym(vm.want_name(name)?) }
+        for i in 0..n { if vm.arrs[m].v[i] == want { return i.to_i64() } }
+        return -1
+    }
+    let i = vm.want_int(name)?
+    if i < 0 { i = i + n.to_i64(); if i < 0 { return -1 } }
+    if i >= n.to_i64() { -1 } else { i }
+}
+fn Vm.member_want(mut vm: Vm, v: u64, name: u64) -> u64 needs { Os } fails { Rb } {
+    let i = vm.member_at(v, name)?
+    if i >= 0 { return i.to_u64() }
+    if kind(name) == K_SYM || kind(name) == K_STR {
+        let t = if kind(name) == K_SYM { vm.syms[slot(name)].clone() } else { vm.lossy(name) }
+        let e = vm.obj_new(vm.class_named("NameError"))
+        let id = vm.want_name(name)?
+        let text = vm.text("no member '$t' in struct")
+        vm.iv_put(e, vm.n.at_message, text)
+        vm.iv_put(e, vm.n.at_name, sym(id))
+        let receiver = vm.intern("@__receiver")
+        vm.iv_put(e, receiver, v)
+        let _ = vm.raise_value(e)?
+    }
+    let at = vm.want_int(name)?
+    let n = vm.width(v)?
+    vm.raise("IndexError", "offset $at too ${if at < 0 { "small" } else { "large" }} for struct(size:$n)")?
+}
+/// The member names given to Struct.new or Data.define.
+/// rb: Struct.__names/2 Data.__names/2
+fn struct_names(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let given = slot(vm.st[a.at + 1])
+    let out: Vec<u64> = []
+    for i in 0..vm.arrs[given].v.len() {
+        let id = vm.want_name(vm.arrs[given].v[i])?
+        let name = vm.syms[id.to_u64()].clone()
+        // Names of setters, but not operators such as `==`.
+        if name.len() > 1 && name.ends_with("=") && (alnum(name.byte(name.len() - 2)) || name.byte(name.len() - 2) == '_' || name.byte(name.len() - 2) >= 128) {
+            vm.raise("ArgumentError", "invalid ${vm.lossy(vm.st[a.at + 2])} member: $name")?
+        }
+        if out.contains(sym(id)) { vm.raise("ArgumentError", "duplicate member: $name")? }
+        out.push(sym(id))
+    }
+    vm.arr_new(move out)
+}
+/// Whether a string would do as the name of a constant.
+/// rb: Struct.__constant?/1
+fn struct_constant(mut vm: Vm, a: Args) -> u64 {
+    let b: [u8] = vm.strs[slot(vm.st[a.at + 1])].b
+    of_bool(b.len() > 0 && (b[0] >= 'A' && b[0] <= 'Z' || b[0] >= 128) && std.slice.all(b, { c => alnum(c) || c == '_' || c >= 128 }))
+}
+
+/// Make a class with these member names a Struct or Data class. Only such a class can be allocated.
+/// rb: Struct.__setup/2 Data.__setup/2
+fn struct_setup(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let c = slot(vm.st[a.at])
+    let list = vm.st[a.at + 1]
+    let data = truthy(vm.st[a.at + 2])
+    vm.classes[c].base = K_OBJECT
+    vm.arrs[slot(list)].frozen = true
+    vm.classes[c].iv.insert(vm.n.at_members, list)
+    let id = c.to_u32()
+    for i in 0..vm.arrs[slot(list)].v.len() {
+        let mid = slot(vm.arrs[slot(list)].v[i]).to_u32()
+        let name = vm.syms[mid.to_u64()].clone()
+        let iv = vm.intern("@__$name")
+        vm.classes[c].shape.insert(iv, i.to_u32())
+        vm.def(id, mid, Method { how: .Reader, a: iv, val: 0, owner: id, name: mid, vis: 0, cref: 0, arity: 0 })
+        if !data {
+            let w = vm.intern("$name=")
+            vm.def(id, w, Method { how: .Writer, a: iv, val: 0, owner: id, name: w, vis: 0, cref: 0, arity: 1 })
+        }
+    }
+    vm.st[a.at]
+}
+/// Give a class one more method of its own: `new`, or what the class has as `name`, called `as`.
+/// rb: Struct.__makes/2 Data.__makes/2
+fn struct_makes(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let single = vm.singleton(vm.st[a.at])?
+    let name = slot(vm.st[a.at + 1]).to_u32()
+    let m = vm.methods[vm.find(if name == vm.n.new { vm.c.class } else { single }, name, 0).to_u64()]
+    let to = slot(vm.st[a.at + 2]).to_u32()
+    vm.def(single, to, Method { vis: 0, ..m })
+    NIL
+}
+
+/// The array itself, which is frozen.
+/// rb: Struct.__members/0 Data.__members/0
+fn struct_s_list(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.members_of(slot(vm.st[a.at]).to_u32())? }
+/// rb: Struct#members/0 Data#members/0
+fn struct_members(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let m = vm.members(vm.st[a.at])?
+    let v = vm.arrs[slot(m)].v.clone()
+    vm.arr_new(move v)
+}
+
+/// Set members from a hash. Gives an array of the keys that name none, or nil.
+fn Vm.fields_from(mut vm: Vm, v: u64, h: u64) -> u64 needs { Os } fails { Rb } {
+    let odd = NIL
+    for i in 0..vm.width(v)? { vm.field_put(v, i, NIL) }
+    let i: u64 = 0
+    while i < vm.hshs[slot(h)].keys.len() {
+        let k = vm.hshs[slot(h)].keys[i]
+        let x = vm.hshs[slot(h)].vals[i]
+        i = i + 1
+        if k == UNDEF { continue }
+        let at = vm.member_at(v, k)?
+        if at >= 0 { vm.field_put(v, at.to_u64(), x) } else {
+            if odd == NIL { odd = vm.arr_new([]); vm.hold_on(odd) }
+            vm.arrs[slot(odd)].v.push(k)
+        }
+    }
+    odd
+}
+fn Vm.obj_writable(mut vm: Vm, v: u64) needs { Os } fails { Rb } { if vm.is_frozen(v) { let _ = vm.frozen_error(v)? } }
+
+/// rb: -Struct#initialize/-1
+fn struct_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    vm.obj_writable(me)?
+    let n = vm.width(me)?
+    let one = a.n == 1 && kind(vm.st[a.at + 1]) == K_HASH
+    if a.n > 0 {
+        let word = vm.intern("@__keyword_init")
+        let c = vm.objs[slot(me)].cls
+        let how = NIL
+        while c != 0 { if vm.classes[c.to_u64()].iv.lookup(word) is .Some(x) { how = x; break }; c = vm.classes[c.to_u64()].up }
+        if truthy(how) && !one { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 0)")? }
+        if truthy(how) || (how == NIL && one && vm.hshs[slot(vm.st[a.at + 1])].kw) {
+            let odd = vm.fields_from(me, vm.st[a.at + 1])?
+            if odd != NIL {
+                let sep = vm.text(", ")
+                let t = vm.join(odd, sep)?
+                vm.raise("ArgumentError", "unknown keywords: ${vm.lossy(t)}")?
+            }
+            return NIL
+        }
+        if a.n > n { vm.raise("ArgumentError", "struct size differs")? }
+    }
+    for i in 0..n { vm.field_put(me, i, if i < a.n { vm.st[a.at + 1 + i] } else { NIL }) }
+    // Given by keywords, a hash is an ordinary value from here on.
+    if one && n > 0 && vm.hshs[slot(vm.st[a.at + 1])].kw { vm.hshs[slot(vm.st[a.at + 1])].kw = false }
+    NIL
+}
+/// rb: -Struct#initialize_copy/1 -Data#initialize_copy/1
+fn struct_init_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let from = vm.st[a.at + 1]
+    if me == from { return me }
+    vm.obj_writable(me)?
+    if kind(from) != K_OBJECT || vm.real_class(me) != vm.real_class(from) { vm.raise("TypeError", "initialize_copy should take same class object")? }
+    for i in 0..vm.width(me)? { let x = vm.field(from, i); vm.field_put(me, i, x) }
+    let data = vm.class_named("Data")
+    if vm.is_a(me, data) { vm.objs[slot(me)].frozen = true }
+    me
+}
+
+/// rb: Struct#to_a/0 Struct#deconstruct/0 Struct#values/0 Data#deconstruct/0
+fn struct_to_a(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = vm.fields(vm.st[a.at])?; vm.arr_new(move v) }
+/// rb: Struct#size/0 Struct#length/0
+fn struct_size(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { int(vm.width(vm.st[a.at])?.to_i64()) }
+/// rb: Struct#__at/1
+fn struct_at(mut vm: Vm, a: Args) -> u64 { vm.field(vm.st[a.at], to_int(vm.st[a.at + 1]).to_u64()) }
+/// rb: Struct#[]/1
+fn struct_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let i = vm.member_want(me, vm.st[a.at + 1])?
+    vm.field(me, i)
+}
+/// rb: Struct#[]=/2
+fn struct_put(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let i = vm.member_want(me, vm.st[a.at + 1])?
+    vm.obj_writable(me)?
+    let x = vm.st[a.at + 2]
+    vm.field_put(me, i, x)
+    x
+}
+/// rb: Struct#dig/-2
+fn struct_dig(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let k = vm.st[a.at + 1]
+    let i = vm.member_at(me, k)?
+    vm.dig_on(a, if i < 0 { NIL } else { vm.field(me, i.to_u64()) })?
+}
+/// rb: Struct#values_at/-1
+fn struct_values_at(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let size = vm.width(me)?.to_i64()
+    let out: Vec<u64> = []
+    for i in 0..a.n {
+        let k = vm.st[a.at + 1 + i]
+        let c = if is_int(k) { Cover { hit: false, from: 0, n: 0 } } else { vm.cover(k, size, true)? }
+        if c.hit {
+            vm.room(c.n)?
+            for j in c.from..c.from + c.n { out.push(if j < size { vm.field(me, j.to_u64()) } else { NIL }) }
+        } else {
+            let at = vm.want_int(k)?
+            let j = vm.member_want(me, int(at))?
+            out.push(vm.field(me, j))
+        }
+    }
+    vm.arr_new(move out)
+}
+/// rb: Struct#to_h/0 Data#to_h/0
+fn struct_to_h(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.blk != NIL { return vm.go_on(a, "__to_h_with")? }
+    let me = vm.st[a.at]
+    let m = slot(vm.members(me)?)
+    let h = vm.hash_new()
+    vm.hold_on(h)
+    for i in 0..vm.arrs[m].v.len() { let k = vm.arrs[m].v[i]; let x = vm.field(me, i); vm.hash_put(h, k, x)? }
+    h
+}
+/// rb: Struct#deconstruct_keys/1 Data#deconstruct_keys/1
+fn struct_deconstruct_keys(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let keys = vm.st[a.at + 1]
+    if keys == NIL { vm.st.truncate(a.at + 1); return struct_to_h(mut vm, Args { at: a.at, n: 0, blk: NIL })? }
+    if kind(keys) != K_ARRAY { vm.raise("TypeError", "wrong argument type ${vm.class_name(vm.real_class(keys))} (expected Array or nil)")? }
+    let h = vm.hash_new()
+    vm.hold_on(h)
+    if vm.width(me)? < vm.arrs[slot(keys)].v.len() { return h }
+    let i: u64 = 0
+    while i < vm.arrs[slot(keys)].v.len() {
+        let k = vm.arrs[slot(keys)].v[i]
+        let at = vm.member_at(me, k)?
+        if at < 0 { break }
+        let x = vm.field(me, at.to_u64())
+        vm.hash_put(h, k, x)?
+        i = i + 1
+    }
+    h
+}
+
+fn Vm.struct_same(mut vm: Vm, x: u64, y: u64, strict: bool) -> bool needs { Os } fails { Rb } {
+    if x == y { return true }
+    if kind(y) != K_OBJECT || vm.real_class(x) != vm.real_class(y) { return false }
+    let what = if strict { B_EQL } else { B_EQ }
+    let base = vm.showing.len()
+    for i in 0..vm.width(x)? {
+        let p = vm.field(x, i)
+        let q = vm.field(y, i)
+        if vm.showing.len() == base && deep(p) {
+            if vm.comparing(x, y, what) { return true }
+            vm.not_too_deep()?
+            vm.showing.push(busy(x, what))
+            vm.showing.push(busy(y, what))
+        }
+        let same = try { if strict { vm.eql(p, q)? } else { vm.same(p, q)? } } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
+        if !same { vm.showing.truncate(base); return false }
+    }
+    vm.showing.truncate(base)
+    true
+}
+/// rb: Struct#==/1 Data#==/1
+fn struct_eq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { of_bool(vm.struct_same(vm.st[a.at], vm.st[a.at + 1], false)?) }
+/// rb: Struct#eql?/1 Data#eql?/1
+fn struct_eql(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { of_bool(vm.struct_same(vm.st[a.at], vm.st[a.at + 1], true)?) }
+/// The code of a struct from its class and members.
+pub fn Vm.struct_code(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    let h = mix(vm.real_class(v).to_u64())
+    for i in 0..vm.width(v)? {
+        let c = vm.code_in(vm.field(v, i))?
+        if c == LOOPS { return LOOPS }
+        h = mix(h ^ c)
+    }
+    h
+}
+/// rb: Struct#hash/0 Data#hash/0
+fn struct_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let h = mix(vm.real_class(me).to_u64())
+    for i in 0..vm.width(me)? { h = mix(h ^ vm.hash_code(vm.field(me, i))?) }
+    vm.code_value(h)
+}
+
+/// rb: Struct#inspect/0 Struct#to_s/0 Data#inspect/0 Data#to_s/0
+fn struct_inspect(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let c = vm.real_class(me)
+    let data = vm.class_named("Data")
+    let name = if vm.classes[c.to_u64()].name.len() > 0 { vm.class_name(c) } else { "" }
+    let out = std.bytes.Bytes.new()
+    out.push_str(if vm.is_a(me, data) { "#<data " } else { "#<struct " })
+    let base = vm.showing.len()
+    if vm.showing.contains(me) {
+        out.push_str(vm.class_name(c))
+        out.push_str(":...>")
+        return vm.str_own(out.into_vec())
+    }
+    vm.not_too_deep()?
+    out.push_str(name)
+    vm.showing.push(me)
+    let m = slot(vm.members(me)?)
+    for i in 0..vm.arrs[m].v.len() {
+        if i > 0 { out.push_str(", ") } else if name.len() > 0 { out.push_byte(' ') }
+        let k = vm.arrs[m].v[i]
+        let t: [u8] = vm.syms[slot(k)]
+        // A name that could be written as a variable or constant is shown bare.
+        if t.len() > 0 && !digit(t[0]) && std.slice.all(t, { b => alnum(b) || b == '_' || b >= 128 }) { out.push_bytes(t) } else { vm.show_in(mut out, k)? }
+        out.push_byte('=')
+        try { vm.show_in(mut out, vm.field(me, i))? } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
+    }
+    vm.showing.truncate(base)
+    out.push_byte('>')
+    vm.str_own(out.into_vec())
+}
+
+/// rb: Data.__new/-1
+fn data_new(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let cls = slot(vm.st[a.at]).to_u32()
+    let list = slot(vm.members_of(cls)?)
+    let n = vm.arrs[list].v.len()
+    let named = a.n > 0 && kind(vm.st[a.at + a.n]) == K_HASH && vm.hshs[slot(vm.st[a.at + a.n])].kw
+    if named { if a.n > 1 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 0)")? } }
+    else { vm.expect(a, 0, n)? }
+    // Without an `initialize` of its own, a full set of values goes straight in.
+    let base = vm.class_named("Data")
+    if !named && a.n == n && vm.methods[vm.find(cls, vm.n.initialize, 0).to_u64()].owner == base {
+        let v = vm.allocate(cls)?
+        for i in 0..n { vm.field_put(v, i, vm.st[a.at + 1 + i]) }
+        vm.objs[slot(v)].frozen = true
+        return v
+    }
+    if !named {
+        let h = vm.hash_new()
+        vm.hold_on(h)
+        for i in 0..a.n { let k = vm.arrs[list].v[i]; vm.hash_put(h, k, vm.st[a.at + 1 + i])? }
+        vm.st.truncate(a.at + 1)
+        vm.st.push(h)
+    }
+    let h = vm.st[a.at + 1]
+    vm.st.truncate(a.at + 1)
+    let go = vm.intern("__make")
+    vm.send(go, a.at, 0, h, a.blk, true)?
+    MOVED
+}
+/// rb: -Data#initialize/-1
+fn data_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    vm.obj_writable(me)?
+    let m = vm.members(me)?
+    let n = vm.arrs[slot(m)].v.len()
+    if a.n == 0 {
+        if n > 0 { return vm.keywords_wrong("missing", m)? }
+        vm.objs[slot(me)].frozen = true
+        return NIL
+    }
+    let h = vm.st[a.at + 1]
+    if a.n > 1 || kind(h) != K_HASH { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 0)")? }
+    if vm.hshs[slot(h)].live < n {
+        let left: Vec<u64> = []
+        for i in 0..n {
+            let k = vm.arrs[slot(m)].v[i]
+            if vm.hash_at(h, k)? == UNDEF { left.push(k) }
+        }
+        let missing = vm.arr_new(move left)
+        vm.hold_on(missing)
+        return vm.keywords_wrong("missing", missing)?
+    }
+    let odd = vm.fields_from(me, h)?
+    vm.objs[slot(me)].frozen = true
+    if odd != NIL { return vm.keywords_wrong("unknown", odd)? }
+    NIL
+}
+fn Vm.keywords_wrong(mut vm: Vm, what: str, names: u64) -> u64 needs { Os } fails { Rb } {
+    let out = std.bytes.Bytes.new()
+    let n = vm.arrs[slot(names)].v.len()
+    out.push_str("$what keyword${if n == 1 { "" } else { "s" }}: ")
+    for i in 0..n { if i > 0 { out.push_str(", ") }; vm.show_in(mut out, vm.arrs[slot(names)].v[i])? }
+    vm.raise("ArgumentError", std.text.from_utf8_lossy(out.into_vec()))?
+}

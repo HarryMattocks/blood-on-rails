@@ -1512,6 +1512,27 @@ fn k_to_array(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.want_ar
 fn k_try_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.check_hash(vm.st[a.at + 1])? }
 /// rb: -Kernel#__to_hash/1
 fn k_to_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.want_hash(vm.st[a.at + 1])? }
+/// rb: -Kernel#Array/1
+fn k_to_a(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at + 1]
+    let list = vm.check_array(v)?
+    if list != NIL { return list }
+    let r = vm.maybe_call(v, vm.n.to_a)?
+    if r == UNDEF || r == NIL { return if v == NIL { vm.arr_new([]) } else { vm.arr_new([v]) } }
+    if kind(r) != K_ARRAY { let c = vm.type_name(v); vm.raise("TypeError", "can't convert $c to Array ($c#to_a gives ${vm.class_name(vm.real_class(r))})")? }
+    r
+}
+/// rb: -Kernel#Hash/1
+fn k_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at + 1]
+    if v == NIL { return vm.hash_new() }
+    let h = vm.check_hash(v)?
+    if h != NIL { return h }
+    if kind(v) == K_ARRAY && vm.count_of(v) == 0 { return vm.hash_new() }
+    vm.raise("TypeError", "can't convert ${vm.class_name(vm.real_class(v))} into Hash")?
+}
+/// rb: -Kernel#__to_string/1
+fn k_to_string(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.want_str(vm.st[a.at + 1])? }
 /// rb: -Kernel#__try_string/1
 fn k_try_string(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.check_string(vm.st[a.at + 1])? }
 /// What `<=>` gave for two values, as -1, 0 or 1, or the error that they do not compare.
