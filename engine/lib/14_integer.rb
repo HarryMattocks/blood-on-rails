@@ -136,9 +136,12 @@ class Numeric
   end
 
   def __step_down?(step)
-    raise TypeError, "0 can't be coerced into #{step.class}" unless step.respond_to?(:>)
+    # C asks for `>` as rb_check_funcall does, and only then says what is wrong.
+    none = Hash::NONE__
+    up = __maybe_with(step, :>, 0, none)
+    raise TypeError, "0 can't be coerced into #{step.class}" if none.equal?(up)
 
-    !(step > 0)
+    !up
   end
 
   def __step_size(limit, step)
@@ -195,9 +198,10 @@ end
 class Integer
   def self.try_convert(value)
     return value if Integer === value
-    return nil unless value.respond_to?(:to_int)
 
-    made = value.to_int
+    none = Hash::NONE__
+    made = __maybe(value, :to_int, none)
+    return nil if none.equal?(made)
     return made if made.nil? || Integer === made
 
     raise TypeError, "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{made.class})"
@@ -275,14 +279,17 @@ class Integer
     unless range
       return (self >> from) & ((1 << length) - 1)
     end
-    return __bit(from) unless Range === range
+    # Anything that answers as a range does is one here.
+    ends = __range_values(range)
+    return __bit(from) unless ends
 
-    low = range.begin
-    high = range.end
+    low = ends.__at(0)
+    high = ends.__at(1)
+    open = ends.__at(2)
     if low.nil?
       return 0 if high < 0
 
-      high += 1 unless range.exclude_end?
+      high += 1 unless open
       return 0 if self & ((1 << high) - 1) == 0
 
       raise ArgumentError, "The beginless range for Integer#[] results in infinity"
@@ -290,10 +297,10 @@ class Integer
     order = high.nil? ? nil : low <=> high
     if order && order < 0
       length = high - low
-      length += 1 unless range.exclude_end?
+      length += 1 unless open
       return (self >> low) & ((1 << length) - 1)
     end
-    return range.exclude_end? ? 0 : __bit(low) if order == 0
+    return open ? 0 : __bit(low) if order == 0
 
     self >> low
   end
@@ -358,16 +365,16 @@ class Float
   def coerce(other) = [Float(other), self]
 
   def floor(n = 0)
+    n = Integer.__int32(n)
     return __whole(3) if n == 0
 
-    n = Integer.__int32(n)
     n > 0 ? __round(n, 3) : __whole(3).floor(n)
   end
 
   def ceil(n = 0)
+    n = Integer.__int32(n)
     return __whole(4) if n == 0
 
-    n = Integer.__int32(n)
     n > 0 ? __round(n, 4) : __whole(4).ceil(n)
   end
 

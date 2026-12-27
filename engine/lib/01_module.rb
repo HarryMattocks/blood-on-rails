@@ -45,13 +45,13 @@ class Module
 
   def include?(other)
     Module.__only_module(other)
-    !equal?(other) && ancestors.include?(other)
+    !equal?(other) && __ancestors.__include?(other)
   end
 
-  def included_modules = ancestors.reject { |m| Class === m || m.equal?(self) }
-  def <(other) = equal?(other) ? false : self <= other
-  def >=(other) = __same_kind(other) <= self
-  def >(other) = equal?(other) ? false : __same_kind(other) <= self
+  def included_modules = __ancestors.__reject { |m| Class === m || m.equal?(self) }
+  def <(other) = equal?(other) ? false : __le(other)
+  def >=(other) = __same_kind(other).__le(self)
+  def >(other) = equal?(other) ? false : __same_kind(other).__le(self)
 
   def __same_kind(other)
     raise TypeError, "compared with non class/module" unless Module === other
@@ -63,7 +63,7 @@ class Module
     return 0 if equal?(other)
     return nil unless Module === other
 
-    below = self <= other
+    below = __le(other)
     below.nil? ? nil : (below ? -1 : 1)
   end
 

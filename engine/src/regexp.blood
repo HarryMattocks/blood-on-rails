@@ -865,7 +865,7 @@ fn Vm.mat_last(mut vm: Vm, m: u64) -> u64 {
     NIL
 }
 
-/// rb: MatchData#[]/-1
+/// rb: MatchData#[]/-1 MatchData#__get/-1
 fn mat_at(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let m = vm.st[a.at]
     vm.mat_check(m)?

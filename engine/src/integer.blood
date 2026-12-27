@@ -363,8 +363,8 @@ fn int_one_bit(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let by = 
 /// rb: Integer#to_s/-1 Integer#inspect/-1
 fn int_to_s(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let x = vm.st[a.at]
-    let base = if a.n > 0 { vm.want_i32(vm.st[a.at + 1])? } else { 10 }
     if a.n > 1 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 0..1)")? }
+    let base = if a.n > 0 { vm.want_i32(vm.st[a.at + 1])? } else { 10 }
     if base < 2 || base > 36 { vm.raise("ArgumentError", "invalid radix $base")? }
     let t = vm.int_text(x, base.to_u32())
     vm.text_ascii(t)

@@ -92,8 +92,9 @@ fn class_new_obj(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 /// rb: Class#allocate/0
 fn class_allocate(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     // A class that says it does not answer to `allocate` is taken at its word.
+    let made = vm.allocate(slot(vm.st[a.at]).to_u32())?
     if !vm.responds(vm.st[a.at], vm.n.allocate, true)? { let c = vm.inspect(vm.st[a.at])?; vm.raise("TypeError", "calling $c.allocate is prohibited")? }
-    vm.allocate(slot(vm.st[a.at]).to_u32())?
+    made
 }
 
 /// rb: -BasicObject#initialize/-1
@@ -631,7 +632,7 @@ fn class_attached(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 /// rb: Module#singleton_class?/0
 fn mod_single(mut vm: Vm, a: Args) -> u64 { of_bool(vm.classes[slot(vm.st[a.at])].single) }
-/// rb: Module#<=/1
+/// rb: Module#<=/1 Module#__le/1
 fn mod_le(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if kind(vm.st[a.at + 1]) != K_CLASS { vm.raise("TypeError", "compared with non class/module")? }
     let x = slot(vm.st[a.at])
@@ -1290,7 +1291,8 @@ pub fn Vm.show_how(mut vm: Vm, mut out: std.bytes.Bytes, v: u64, own: bool) need
             },
             K_PROC => {
                 let p = vm.prcs[slot(v)]
-                out.push_str("#<Proc:0x${hex16(slot(v))}")
+                // A class of its own is named, by its own `to_s` if it has one.
+                if p.cls == 0 { out.push_str("#<Proc:0x${hex16(slot(v))}") } else { let name = vm.class_shown(v)?; out.push_str("#<$name:0x${hex16(slot(v))}") }
                 if p.native == 1 { out.push_str("(&"); vm.show_in(mut out, p.val)?; out.push_byte(')') } else if p.native == 0 {
                     let s = vm.iseq(p.iseq).to_u64()
                     out.push_str(" ${std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s].path))}:${vm.iseqs[s].line}")

@@ -86,7 +86,7 @@ class Enumerator
 
   def __setup(object, name, args, opts, size)
     @__object = object
-    @__name = Symbol === name ? name : name.to_sym
+    @__name = Symbol === name ? name : (text = __try_string(name)) ? text.__to_sym : raise(TypeError, "#{name.inspect} is not a symbol nor a string")
     @__args = args
     @__opts = opts
     @__size = size
@@ -106,9 +106,9 @@ class Enumerator
 
   def each(*args, **opts, &block)
     unless args.empty? && opts.empty?
-      made = dup
-      made.__setup(@__object, @__name, @__args + args, @__opts.merge(opts), nil)
-      return block ? made.each(&block) : made
+      made = __dup
+      made.__setup(@__object, @__name, @__args + args, @__opts.__merge(opts), nil)
+      return block ? made.__each(&block) : made
     end
     return self unless block
     return @__object.__send__(@__name, &block) if @__args.empty? && @__opts.empty?
@@ -132,9 +132,9 @@ class Enumerator
 
   # Walk with each step's values as one, giving the block's results back to what is walked.
   def __walk(&block)
-    return each(&block) if SINGLE__.key?(@__name) && @__object.__single?
+    return __each(&block) if SINGLE__.key?(@__name) && @__object.__single?
 
-    each { |*x| yield(x.__size > 1 ? x : x.__at(0)) }
+    __each { |*x| yield(x.__size > 1 ? x : x.__at(0)) }
   end
 
   def with_index(offset = (none = true; nil))
@@ -201,14 +201,16 @@ class Enumerator
     "(#{(args.map(&:inspect) + opts.map { |k, v| "#{k}: #{v.inspect}" }).join(", ")})"
   end
 
-  def next_values
+  def next_values = __take_values
+
+  def __take_values
     __check_frozen
     found = @__ahead
     @__ahead = nil
     found || __next_values
   end
 
-  def next = Enumerable.__one(next_values)
+  def next = Enumerable.__one(__take_values)
 
   def peek_values = __peek_values.dup
 

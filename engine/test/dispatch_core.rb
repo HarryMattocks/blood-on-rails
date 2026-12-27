@@ -70,6 +70,23 @@ run("hash default_proc") { h = {}; h.default_proc = Like.new("p", to_proc: proc 
 run("dig") { [Like.new("d", dig: 7)].dig(0, 1) }
 run("proc new") { Proc.new(1) { } }
 run("struct keys") { Struct.new(:a).new(1).deconstruct_keys(nil) { 1 } }
+run("integer bits") { 0b1010[span] }
+run("to_enum name") { [1].to_enum(Like.new("m", to_str: "each")).to_a }
+run("to_enum no name") { [1].to_enum(5) }
+run("float floor") { 1.5.floor(Like.new("d", to_int: 0)) }
+run("integer to_s") { [(5.to_s(1, 2) rescue $!.message), 5.to_s(2)] }
+run("try_convert") { [Integer.try_convert(Like.new("i", to_int: 3)), Integer.try_convert("3")] }
+run("step") { 1.step(3, Like.new("s", ">": true, coerce: [1, 1])).class }
+class Wide < Proc; end
+run("proc subclass") { Wide.new { }.inspect[0, 7] }
+class Module; alias plain_le <=; end
+class Kind; def self.<=(o) = ($log << "Kind.<="; plain_le(o)); end
+run("module compare") { [Kind < Object, Kind <=> Object, Kind > Kind, Kind >= Kind, Kind.include?(Kernel), Kind <= Object] }
+counted = [1, 2].each_with_index
+def counted.each(*) = ($log << "enum each"; super)
+def counted.next_values = ($log << "next_values"; super)
+def counted.dup = ($log << "dup"; super)
+run("enumerator") { [counted.with_index(1).to_a, counted.next, counted.each(1).class] }
 class Named; def self.to_s = "Named!"; def self.name = "named"; end
 run("conversion names the class") { ([1] + Named.new rescue $!.message) }
 run("Integer names the class") { ([1].first(Named.new) rescue $!.message) }

@@ -4,7 +4,7 @@ module Kernel
   def !~(other) = !(self =~ other)
   def <=>(other) = equal?(other) || self == other ? 0 : nil
   def itself = self
-  def then = block_given? ? yield(self) : to_enum(:then) { 1 }
+  def then = block_given? ? yield(self) : __to_enum(:then) { 1 }
   alias yield_self then
 
   def tap

@@ -145,3 +145,12 @@ pub fn Vm.holds_as_key(mut vm: Vm, list: u64, x: u64) -> bool needs { Os } fails
     while i < vm.arrs[slot(list)].v.len() { let e = vm.arrs[slot(list)].v[i]; if e == x || vm.key_eql(x, e)? { return true }; i = i + 1 }
     false
 }
+
+/// `x.name(arg)` if `x` answers to it, as `rb_check_funcall` asks; otherwise the last argument.
+/// rb: -Kernel#__maybe_with/4
+fn k_maybe_with(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at + 1]
+    let id = slot(vm.st[a.at + 2]).to_u32()
+    if !vm.responds(x, id, true)? { return vm.st[a.at + 4] }
+    vm.call(x, id, [vm.st[a.at + 3]], NIL)?
+}

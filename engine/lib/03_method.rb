@@ -84,7 +84,7 @@ class Proc
 
   # `lambda` says how to see the parameters, as those of a lambda or not.
   def parameters(lambda: nil)
-    (from = __method) ? from.parameters : __parameters(lambda.nil? ? lambda? : lambda)
+    (from = __method) ? from.parameters : __parameters(lambda.nil? ? __lambda? : lambda)
   end
 
   def self.__callable(other)
@@ -97,25 +97,25 @@ class Proc
     Proc.__callable(other)
     first = self
     made = proc { |*args, **opts, &block| other.call(first.call(*args, **opts, &block)) }
-    lambda? ? made.__as_lambda : made
+    __lambda? ? made.__as_lambda : made
   end
 
   def <<(other)
     Proc.__callable(other)
     last = self
     made = proc { |*args, **opts, &block| last.call(other.call(*args, **opts, &block)) }
-    !(Proc === other) || other.lambda? ? made.__as_lambda : made
+    !(Proc === other) || other.__lambda? ? made.__as_lambda : made
   end
 
   def curry(arity = nil)
-    least = self.arity
+    least = __arity
     most = least >= 0 ? least : (parameters.any? { |kind, _| kind == :rest } ? nil : parameters.count { |kind, _| kind == :req || kind == :opt })
-    least = lambda? || least >= 0 ? (least < 0 ? -least - 1 : least) : -least - 1
+    least = __lambda? || least >= 0 ? (least < 0 ? -least - 1 : least) : -least - 1
     if arity.nil?
       arity = least
     else
       arity = __int(arity)
-      if lambda? && (arity < least || (most && arity > most))
+      if __lambda? && (arity < least || (most && arity > most))
         want = most.nil? ? "#{least}+" : least == most ? least : "#{least}..#{most}"
         raise ArgumentError, "wrong number of arguments (given #{arity}, expected #{want})"
       end
@@ -134,17 +134,17 @@ class Proc
         whole.call(*now, &block)
       end
     end
-    lambda? ? made.__as_lambda : made
+    __lambda? ? made.__as_lambda : made
   end
 
   def inspect
     text = Kernel.instance_method(:to_s).bind_call(self).delete_suffix(">")
     if (name = __symbol)
       text << "(&#{name.inspect})"
-    elsif (where = source_location)
+    elsif (where = __source_location)
       text << " #{where.join(":")}"
     end
-    text << " (lambda)" if lambda?
+    text << " (lambda)" if __lambda?
     text << ">"
     text.ascii_only? ? text.force_encoding(Encoding::BINARY) : text
   end

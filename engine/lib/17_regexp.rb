@@ -57,8 +57,8 @@ class MatchData
     all = nil
     indexes.flat_map do |i|
       case i
-      when Integer, String, Symbol then [self[i]]
-      else (all ||= to_a).values_at(i)
+      when Integer, String, Symbol then [__get(i)]
+      else (all ||= __to_a).__values_at(i)
       end
     end
   end
@@ -71,7 +71,7 @@ class MatchData
 
   def deconstruct_keys(keys)
     return {} unless __regexp
-    return named_captures(symbolize_names: true) if keys.nil?
+    return __named_captures(symbolize_names: true) if keys.nil?
     raise TypeError, "wrong argument type #{keys.class} (expected Array)" unless Array === keys
     return {} if __regexp.names.size < keys.size
 
