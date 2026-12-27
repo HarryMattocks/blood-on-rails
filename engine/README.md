@@ -53,6 +53,16 @@ In Ruby:
 
 - Helper methods and variables start with two underscores (`__at`, `@__message`). They are hidden from reflection.
 - Do not call a public method that an app may override when CRuby would not: use `__size` and `__at`, not `size` and `[]`.
+  `x.__name` is the method `name` as the core library has it, whatever a program defined over it in a subclass, on the
+  object or by reopening the class (`Vm.find_twin`), unless a built-in already has that private name. Write it wherever C
+  calls its own function (`rb_ary_push`, `RSTRING_LEN`), and the plain name wherever C calls by name (`rb_funcall`,
+  `rb_equal`, `rb_inspect`). `__maybe`, `__answers?`, `__responds?` and `__range_values` (src/plain.blood) ask as
+  `rb_check_funcall`, `rb_respond_to` and `rb_range_values` do.
+- `class`, `is_a?`, `kind_of?`, `instance_of?`, `equal?`, `nil?`, `frozen?`, `freeze`, `singleton_class`, `!` and `===` mean
+  the core library's own without being written so (pack.rb), since C never asks an object for them; write
+  `x.__send__(:===, y)` where C does call `===`. Operators on numbers, texts and lists stay the built-in ones when a
+  program redefines them. A file that is Ruby's own Ruby (lib/22_set.rb) starts with `# calls: as written`.
+- `test/dispatch.rb` and `test/dispatch_core.rb` hold what is asked and what is not.
 - Regexp literals, `eval` and gems are not available here.
 
 Every change comes with lines in `test/` whose output is the same on CRuby and the engine.
