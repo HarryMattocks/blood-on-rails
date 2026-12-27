@@ -12,7 +12,7 @@ class Struct
     if name.nil? then made = Class.__new(self)
     else
       name = __to_string(name)
-      raise NameError.new("identifier #{name} needs to be constant", name.to_sym, receiver: self) unless __constant?(name)
+      raise NameError.__new("identifier #{name} needs to be constant", name.to_sym, receiver: self) unless __constant?(name)
 
       if __const_defined?(name, false)
         __caution("redefining constant #{self}::#{name}")

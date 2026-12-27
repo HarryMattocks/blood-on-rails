@@ -91,7 +91,7 @@ class Exception
 
   def __caused = @__caused = true
 
-  def __has_cause? = instance_variable_defined?(:@__cause)
+  def __has_cause? = defined?(@__cause) ? true : false
 
   def inspect
     text = "#{self}"
@@ -189,10 +189,11 @@ class Exception
       return false if none.equal?(message = __maybe(other, :message, none))
       return false if none.equal?(trace = __maybe(other, :backtrace, none))
     end
-    return false unless @__message.equal?(message) || @__message == message
+    # Each is asked whether it equals the other, as `rb_equal` asks.
+    return false unless @__message.equal?(message) || @__message.__send__(:==, message)
 
     mine = __trace_now
-    mine.equal?(trace) || mine == trace
+    mine.equal?(trace) || mine.__send__(:==, trace)
   end
 end
 
@@ -334,7 +335,7 @@ class SignalException < Exception
   def initialize(*args)
     number = args[0].respond_to?(:to_int) ? args[0].to_int : nil
     most = number ? 2 : 1
-    unless args.size.between?(1, most)
+    unless args.size.__between?(1, most)
       raise ArgumentError, "wrong number of arguments (given #{args.size}, expected #{most == 2 ? "1..2" : 1})"
     end
 

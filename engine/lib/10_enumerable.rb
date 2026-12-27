@@ -48,7 +48,7 @@ module Kernel
       Kernel.instance_method(:to_s).bind_call(key)
     end
     shown = "#{shown[0, 62]}..." if shown.size > 65
-    raise KeyError.new("key not found: #{shown}", receiver: hash, key: key)
+    raise KeyError.__new("key not found: #{shown}", receiver: hash, key: key)
   end
 end
 
@@ -71,12 +71,14 @@ module Enumerable
 
   def __size_or_nil = __maybe(self, :size, nil)
 
-  def to_a(*args, **opts)
+  def to_a(*args, **opts) = __entries(*args, **opts)
+  alias entries to_a
+
+  def __entries(*args, **opts)
     out = []
     __each_one(*args, **opts) { |x| out << x }
     out
   end
-  alias entries to_a
 
   # `each` may look at how many arguments the block takes.
   def map(&block)
@@ -85,7 +87,7 @@ module Enumerable
     out = []
     if __yields_one?
       # A lambda gets the key and the value of a pair as two arguments.
-      if Hash === self && block.lambda? && !block.arity.between?(-2, 1) then each { |x| out << yield(x[0], x[1]) }
+      if Hash === self && block.lambda? && !block.arity.__between?(-2, 1) then each { |x| out << yield(x[0], x[1]) }
       else each { |x| out << yield(x) }
       end
     elsif !block.lambda? && block.arity == 1 then each { |x| out << yield(x); nil }
@@ -436,7 +438,7 @@ module Enumerable
     found
   end
 
-  def sort(&) = Enumerable.instance_method(:to_a).bind_call(self).sort(&)
+  def sort(&) = __entries.__sort!(&)
 
   def sort_by
     return __to_enum(:sort_by) { __size_or_nil } unless block_given?
@@ -478,7 +480,7 @@ module Enumerable
     raise ArgumentError, "negative size (#{n})" if n < 0
     return [] if n == 0
 
-    Enumerable.instance_method(:to_a).bind_call(self).__few(n, most, nil, &block)
+    __entries.__few(n, most, nil, &block)
   end
 
   def __most(want, block)
@@ -645,7 +647,9 @@ module Enumerable
     i = 0
     __each_one do |x|
       row = [x]
-      lists.__each_with_index do |list, k|
+      k = 0
+      while k < lists.__size
+        list = lists.__at(k)
         if !walks then row << list.__at(i)
         elsif list.nil? then row << nil
         else
@@ -655,6 +659,7 @@ module Enumerable
             lists[k] = nil
           end
         end
+        k += 1
       end
       i += 1
       if out then out << row
@@ -759,7 +764,7 @@ module Enumerable
     raise ArgumentError, "tried to create Proc object without a block" unless block
 
     from = self
-    Enumerator.new do |out|
+    Enumerator.__new do |out|
       part = nil
       last = nil
       from.each do |*x|
@@ -781,7 +786,7 @@ module Enumerable
     raise ArgumentError, "wrong number of arguments (given 1, expected 0)" if !none && block
 
     from = self
-    Enumerator.new do |out|
+    Enumerator.__new do |out|
       part = nil
       from.each do |*x|
         x = Enumerable.__one(x)
@@ -801,7 +806,7 @@ module Enumerable
     raise ArgumentError, "both pattern and block are given" if !none && block
 
     from = self
-    Enumerator.new do |out|
+    Enumerator.__new do |out|
       part = nil
       from.each do |*x|
         x = Enumerable.__one(x)
@@ -819,7 +824,7 @@ module Enumerable
     return __to_enum(:chunk) { __size_or_nil } unless block
 
     from = self
-    Enumerator.new do |out|
+    Enumerator.__new do |out|
       key = part = nil
       from.each do |*x|
         x = Enumerable.__one(x)

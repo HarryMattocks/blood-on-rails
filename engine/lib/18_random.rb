@@ -17,7 +17,7 @@ class Random
   def initialize_copy(other)
     return self if equal?(other)
 
-    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
+    raise FrozenError.__new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
     raise TypeError, "initialize_copy should take same class object" unless other.class == self.class
 
     Random.__restore(self, *Random.__state(other), other.seed)
@@ -33,7 +33,7 @@ class Random
 
   def marshal_load(dump)
     raise TypeError, "wrong argument type #{dump.class} (expected Array)" unless Array === dump
-    raise ArgumentError, "wrong dump data" unless dump.size.between?(1, 3)
+    raise ArgumentError, "wrong dump data" unless dump.size.__between?(1, 3)
 
     Random.__restore(self, Integer.__int(dump[0]), dump.size > 1 ? dump[1] : 1, dump.size > 2 ? Integer.__int(dump[2]) : 0)
   end

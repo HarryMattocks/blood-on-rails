@@ -127,8 +127,8 @@ class Time
     end
 
     def __check(mon, mday, hour, min, sec)
-      raise ArgumentError, "mon out of range" unless mon.between?(1, 12)
-      raise ArgumentError, "mday out of range" unless mday.between?(1, 31)
+      raise ArgumentError, "mon out of range" unless mon.__between?(1, 12)
+      raise ArgumentError, "mday out of range" unless mday.__between?(1, 31)
       raise ArgumentError, "hour out of range" if hour > 24
       raise ArgumentError, "min out of range" if min > (hour == 24 ? 0 : 59)
       raise ArgumentError, "sec out of range" if sec > (hour == 24 ? 0 : 60)
@@ -148,7 +148,7 @@ class Time
         dst = dst ? 1 : 0
         wday = 0
       else
-        raise ArgumentError, "wrong number of arguments (given #{count}, expected 1..8)" unless count.between?(1, 8)
+        raise ArgumentError, "wrong number of arguments (given #{count}, expected 1..8)" unless count.__between?(1, 8)
 
         year, mon, mday, hour, min, sec, usec = args
         dst = 3
@@ -373,7 +373,7 @@ class Time
   def initialize_copy(other)
     return self if equal?(other)
 
-    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
+    raise FrozenError.__new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
     raise TypeError, "initialize_copy should take same class object" unless other.class == self.class
 
     ns = other.__ns
@@ -386,7 +386,7 @@ class Time
   end
 
   def __renew
-    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
+    raise FrozenError.__new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
     raise TypeError, "already initialized #{self.class}" if @__ns
   end
 
@@ -968,7 +968,7 @@ class Time
     private
 
     def _load(text)
-      time = allocate
+      time = __alloc
       time.__load(text)
       time
     end
@@ -1024,7 +1024,7 @@ class Time
       if bytes.size > 8
         size = bytes[8]
         at = 9
-        if size.between?(1, 4)
+        if size.__between?(1, 4)
           count = size
           size = 0
           count.times { |i| size |= (bytes[at + i] || raise(TypeError, "marshaled time format differ")) << 8 * i }
@@ -1096,7 +1096,7 @@ Time.__tm.class_eval do
   def self.from_time(time) = Time.__tm_of(time)
 
   def initialize(*args)
-    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..7)" unless args.size.between?(1, 7)
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..7)" unless args.size.__between?(1, 7)
 
     year, fields, sub = Time.__given(args.first(6))
     @__ns = Time.__epoch(year, fields) * 1_000_000_000 + sub

@@ -619,7 +619,7 @@ fn arr_include(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 /// The first place at or after `i` that holds something equal to `x`, or NONE.
 fn Vm.where_is(mut vm: Vm, s: u64, x: u64, from: u64) -> u64 needs { Os } fails { Rb } {
     let i = from
-    if is_int(x) || kind(x) == K_SYM || kind(x) == K_SPECIAL {
+    if (is_int(x) || kind(x) == K_SYM || kind(x) == K_SPECIAL) && vm.fast.touched & T_EQ == 0 {
         // The same value is equal, and only an object or another kind of number could be equal otherwise.
         while i < vm.arrs[s].v.len() {
             let e = vm.arrs[s].v[i]
@@ -781,6 +781,7 @@ fn Vm.arr_order(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } fails { Rb } {
 }
 /// `x <=> y`, as Ruby would return it.
 pub fn Vm.order_of(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } fails { Rb } {
+    if vm.fast.touched & T_CMP != 0 && kind(x) != K_OBJECT && vm.find_cached(vm.class_of(x), vm.n.cmp) >= vm.fast.boot { return vm.call(x, vm.n.cmp, [y], NIL)? }
     if is_num(x) && is_num(y) { let c = vm.num_cmp(x, y); return if c == 2 { NIL } else { int(c) } }
     if vm.plain_str(x) && vm.plain_str(y) { return int(vm.str_order(x, y)) }
     if kind(x) == K_ARRAY && kind(y) == K_ARRAY && vm.arrs[slot(x)].cls == 0 { return vm.arr_order(x, y)? }
@@ -835,7 +836,7 @@ fn Vm.sort_in(mut vm: Vm, mut keys: Vec<u64>, mut items: Vec<u64>, p: u64) needs
     let n = keys.len()
     if n < 2 { return }
     let paired = items.len() > 0
-    if p == NIL && !paired {
+    if p == NIL && !paired && vm.fast.touched & T_CMP == 0 {
         let ints = true
         for k in keys { if !is_int(k) { ints = false; break } }
         // Tagged integers keep their order as signed numbers, and flipping the top bit makes that the unsigned order.
@@ -900,7 +901,7 @@ fn Vm.sort_in(mut vm: Vm, mut keys: Vec<u64>, mut items: Vec<u64>, p: u64) needs
 }
 @inline fn Vm.ordered(mut vm: Vm, p: u64, x: u64, y: u64) -> i64 needs { Os } fails { Rb } {
     if p != NIL { let r = vm.call_proc(p, [x, y])?; return vm.sign(r, x, y)? }
-    if is_int(x) && is_int(y) { return if to_int(x) < to_int(y) { -1 } else if x == y { 0 } else { 1 } }
+    if is_int(x) && is_int(y) && vm.fast.touched & T_CMP == 0 { return if to_int(x) < to_int(y) { -1 } else if x == y { 0 } else { 1 } }
     vm.compare(x, y)?
 }
 /// Items being sorted live only here, so the collector must be told about them.
@@ -931,7 +932,7 @@ fn arr_sort_by(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let keys = vm.arrs[slot(vm.st[a.at + 1])].v.clone()
     let numbers = true
     for k in keys { if !is_int(k) && !is_float(k) { numbers = false; break } }
-    if numbers { vm.sort_numbers(mut keys, mut items)? } else { vm.hold_all(items); vm.sort_in(mut keys, mut items, NIL)? }
+    if numbers && vm.fast.touched & T_CMP == 0 { vm.sort_numbers(mut keys, mut items)? } else { vm.hold_all(items); vm.sort_in(mut keys, mut items, NIL)? }
     vm.arr_new(move items)
 }
 
@@ -1210,7 +1211,7 @@ fn Vm.distinct(mut vm: Vm, lists: Vec<u64>, hashed: bool) -> u64 needs { Os } fa
         let out = vm.arr_new([])
         for l in lists {
             let i: u64 = 0
-            while i < vm.arrs[slot(l)].v.len() { let x = vm.arrs[slot(l)].v[i]; if !vm.holds(out, x)? { vm.arrs[slot(out)].v.push(x) }; i = i + 1 }
+            while i < vm.arrs[slot(l)].v.len() { let x = vm.arrs[slot(l)].v[i]; if !(if hashed { vm.holds_as_key(out, x)? } else { vm.holds(out, x)? }) { vm.arrs[slot(out)].v.push(x) }; i = i + 1 }
         }
         return out
     }
@@ -1580,7 +1581,7 @@ fn k_array(mut vm: Vm, a: Args) -> u64 {
         if vm.methods[m.to_u64()].owner != vm.c.array { return NIL }
     }
     // A program that reopened Array to redefine `each` is asked as C asks, by name.
-    if vm.fast.twins.len() > 0 {
+    if vm.fast.touched & T_EACH != 0 {
         let m = vm.find_cached(vm.class_of(v), vm.n.each)
         if m >= vm.fast.boot { return NIL }
     }

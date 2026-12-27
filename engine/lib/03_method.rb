@@ -78,7 +78,7 @@ class Proc
     raise ArgumentError, "tried to create Proc object without a block" unless block
 
     made = block.class.equal?(self) ? block : block.__as(self)
-    made.__send__(:initialize, *args, **opts) unless equal?(Proc)
+    made.__send__(:initialize, *args, **opts) unless equal?(Proc) && args.empty? && opts.empty? && Proc.__as_made?(:initialize)
     made
   end
 
@@ -114,7 +114,7 @@ class Proc
     if arity.nil?
       arity = least
     else
-      arity = arity.to_int
+      arity = __int(arity)
       if lambda? && (arity < least || (most && arity > most))
         want = most.nil? ? "#{least}+" : least == most ? least : "#{least}..#{most}"
         raise ArgumentError, "wrong number of arguments (given #{arity}, expected #{want})"
@@ -151,7 +151,7 @@ class Proc
   alias to_s inspect
 
   def ruby2_keywords
-    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
+    raise FrozenError.__new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
 
     case __ruby2_keywords
     when 1 then __rb_warn("Skipping set of ruby2_keywords flag for proc (proc accepts keywords or post arguments or proc does not accept argument splat)")

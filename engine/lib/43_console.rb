@@ -10,7 +10,7 @@ RubyVM::FrozenCore.built_in["io/console"] = lambda do
       VERSION = "0.7.1"
 
       def self.__made(bytes)
-        made = allocate
+        made = __alloc
         made.__bytes = bytes
         made
       end

@@ -1,6 +1,6 @@
 # ARGF and what Kernel reads from it, after CRuby's io.c.
 ARGV = Process.__arguments
-ARGF = Class.new do
+ARGF = Class.__new do
   include Enumerable
 
   def self.name = "ARGF.class"

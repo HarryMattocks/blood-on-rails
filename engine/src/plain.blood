@@ -52,5 +52,96 @@ pub fn Vm.range_arg(mut vm: Vm, x: u64) -> u64 needs { Os } fails { Rb } {
 }
 
 /// A new object of a class by its allocator, without asking the class: what C does where it makes one itself.
-/// rb: Class#__raw/0
-fn class_raw(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.allocate(slot(vm.st[a.at]).to_u32())? }
+/// rb: Class#__alloc/0
+fn class_alloc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.allocate(slot(vm.st[a.at]).to_u32())? }
+
+// ---------- what a program redefined on the core's own values ----------
+
+/// One bit a name: set in `Vm.fast.touched` once a program has put a method of that name where values of a core class
+/// find it, by reopening the class or with a module. Until then the short ways below cost one test.
+pub const T_EQ: u64 = 1
+pub const T_EQL: u64 = 2
+pub const T_HASH: u64 = 4
+pub const T_CMP: u64 = 8
+pub const T_INSPECT: u64 = 16
+pub const T_TO_S: u64 = 32
+pub const T_EACH: u64 = 64
+pub const T_EQQ: u64 = 128
+
+pub fn Vm.touch_bit(vm: Vm, mid: u32) -> u64 {
+    if mid == vm.n.eq { T_EQ } else if mid == vm.n.eql { T_EQL } else if mid == vm.n.hash { T_HASH } else if mid == vm.n.cmp { T_CMP }
+    else if mid == vm.n.inspect { T_INSPECT } else if mid == vm.n.to_s { T_TO_S } else if mid == vm.n.each { T_EACH } else if mid == vm.n.eqq { T_EQQ } else { 0 }
+}
+/// Whether the method a value has under a name is a program's, where C would have to call it by name.
+@inline pub fn Vm.replaced(mut vm: Vm, v: u64, mid: u32, bit: u64) -> bool {
+    vm.fast.touched & bit != 0 && vm.find_cached(vm.class_of(v), mid) >= vm.fast.boot
+}
+
+/// Whether a key is the one looked for, as `any_cmp` decides: two strings of class String are compared as they are,
+/// whatever `eql?` a program gave String; anything else is asked as `rb_eql` asks.
+@inline pub fn Vm.key_eql(mut vm: Vm, k: u64, x: u64) -> bool needs { Os } fails { Rb } {
+    if kind(k) == K_STR && kind(x) == K_STR && vm.strs[slot(k)].cls == 0 && vm.strs[slot(x)].cls == 0 { return vm.str_same(k, x) }
+    vm.eql(k, x)?
+}
+
+// ---------- raising an error whose class has its own backtrace or set_backtrace ----------
+
+/// Whether an error's class gives it a `backtrace` or `set_backtrace` that is not the core library's. C then calls
+/// them by name when the error is raised.
+pub fn Vm.error_asked(mut vm: Vm, e: u64) -> bool {
+    if kind(e) != K_OBJECT { return false }
+    let c = vm.class_of(e)
+    if c < vm.fast.boot_classes && vm.fast.twins.len() == 0 { return false }
+    let get = vm.intern("backtrace")
+    let set = vm.intern("set_backtrace")
+    vm.find_cached(c, get) >= vm.fast.boot || vm.find_cached(c, set) >= vm.fast.boot
+}
+
+/// What `Vm.hold` does, asking the error as `setup_exception` asks: `backtrace` says whether it has one already, and
+/// a new one goes in through `set_backtrace`, as lines of text.
+pub fn Vm.hold_asking(mut vm: Vm, e: u64) needs { Os } fails { Rb } {
+    let c = vm.class_of(e)
+    let get = vm.intern("backtrace")
+    let set = vm.intern("set_backtrace")
+    let at_trace = vm.n.at_trace
+    let has = false
+    if vm.find_cached(c, get) >= vm.fast.boot {
+        // Whatever goes wrong in asking is dropped, as C drops it: the error being raised is what counts.
+        let b = try { vm.call(e, get, [], NIL)? } catch { Rb { .. } => NIL }
+        if b != NIL {
+            let good = kind(b) == K_STR || kind(b) == K_ARRAY
+            if kind(b) == K_ARRAY { for i in 0..vm.arrs[slot(b)].v.len() { if kind(vm.arrs[slot(b)].v[i]) != K_STR { good = false } } }
+            // What is no backtrace stops the asking, and no new one is made either.
+            if !good { vm.now = Pending { kind: .Raise, val: e, target: 0, iseq: 0 }; return }
+            has = true
+        }
+    } else {
+        let given = vm.iv_get(e, vm.n.at_backtrace)
+        has = !(given == NIL || given == UNDEF && vm.iv_get(e, at_trace) == UNDEF)
+        if given == NIL && !vm.is_frozen(e) { vm.iv_put(e, vm.n.at_backtrace, UNDEF); let g = vm.intern("@__given"); vm.iv_put(e, g, UNDEF) }
+    }
+    if !vm.is_frozen(e) {
+        let cause = vm.n.at_cause
+        let seen = vm.current_error()
+        let fresh = !has || vm.iv_get(e, at_trace) == UNDEF && vm.iv_get(e, vm.n.at_backtrace) == UNDEF
+        if fresh && vm.iv_get(e, cause) == UNDEF && seen != e {
+            vm.iv_put(e, cause, seen)
+            if seen != NIL { let caused = vm.intern("@__caused"); vm.iv_put(seen, caused, TRUE) }
+        }
+        if !has {
+            let raw = vm.trace_now(false)
+            vm.iv_put(e, at_trace, raw)
+            if vm.find_cached(c, set) >= vm.fast.boot {
+                let lines = vm.trace_text(raw)
+                try { if vm.responds(e, set, true)? { let _ = vm.call(e, set, [lines], NIL)? } } catch { Rb { .. } => () }
+            }
+        }
+    }
+    vm.now = Pending { kind: .Raise, val: e, target: 0, iseq: 0 }
+}
+/// Whether a short list holds `x` as a hash would: by `key_eql`.
+pub fn Vm.holds_as_key(mut vm: Vm, list: u64, x: u64) -> bool needs { Os } fails { Rb } {
+    let i: u64 = 0
+    while i < vm.arrs[slot(list)].v.len() { let e = vm.arrs[slot(list)].v[i]; if e == x || vm.key_eql(x, e)? { return true }; i = i + 1 }
+    false
+}

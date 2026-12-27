@@ -1,4 +1,4 @@
-ENV = Object.new
+ENV = Object.__new
 ENV.extend(Enumerable)
 
 class << ENV
@@ -9,7 +9,7 @@ class << ENV
     value = __env_get(name)
     return value unless value.nil?
     return yield(name) if block_given?
-    raise KeyError.new("key not found: \"#{name}\"", receiver: self, key: name) if none
+    raise KeyError.__new("key not found: \"#{name}\"", receiver: self, key: name) if none
 
     default
   end
@@ -197,12 +197,12 @@ class << ENV
 
   def keys
     all = __env_all
-    Array.new(all.__size / 2) { |i| all.__at(i * 2) }
+    Array.__new(all.__size / 2) { |i| all.__at(i * 2) }
   end
 
   def values
     all = __env_all
-    Array.new(all.__size / 2) { |i| all.__at(i * 2 + 1) }
+    Array.__new(all.__size / 2) { |i| all.__at(i * 2 + 1) }
   end
 
   def to_a = __env_all.each_slice(2).to_a

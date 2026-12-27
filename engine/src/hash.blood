@@ -30,14 +30,16 @@ const LOOPS: u64 = 9223372036854775808
 /// Whether a class of its own gives this string, array, hash or range another method than the built-in one.
 fn Vm.has_own(mut vm: Vm, v: u64, id: u32) -> bool {
     let c = match kind(v) { K_STR => vm.strs[slot(v)].cls, K_ARRAY => vm.arrs[slot(v)].cls, K_HASH => vm.hshs[slot(v)].cls, K_RANGE => vm.rngs[slot(v)].cls, _ => 0 }
-    if c == 0 { return false }
+    // The class itself, reopened, counts as well.
+    if c == 0 { return vm.fast.touched != 0 && (kind(v) == K_ARRAY || kind(v) == K_HASH || kind(v) == K_RANGE) && vm.find_cached(vm.class_of(v), id) >= vm.fast.boot }
     let m = vm.find_cached(vm.class_of(v), id)
     m != 0 && vm.methods[m.to_u64()].how != .Native
 }
 
 /// The hash code `eql?` keys share.
 pub fn Vm.hash_code(mut vm: Vm, k: u64) -> u64 needs { Os } fails { Rb } {
-    if kind(k) == K_STR && vm.strs[slot(k)].cls == 0 { return (hash_bytes(vm.strs[slot(k)].b) ^ vm.str_salt(k)) >> 2 }
+    // C never asks a string of any class, a number or a symbol for its `hash` (any_hash).
+    if kind(k) == K_STR { return (hash_bytes(vm.strs[slot(k)].b) ^ vm.str_salt(k)) >> 2 }
     if k & 3 == 1 || kind(k) == K_SYM { return mix(k) >> 2 }
     let h = vm.code_in(k)?
     if h == LOOPS { 0 } else { h }
@@ -137,6 +139,7 @@ fn Vm.rng_code(mut vm: Vm, k: u64) -> u64 needs { Os } fails { Rb } {
 /// `a.eql?(b)`: equal without converting between kinds of number.
 pub fn Vm.eql(mut vm: Vm, a: u64, b: u64) -> bool needs { Os } fails { Rb } {
     if a == b { return true }
+    if vm.fast.touched & T_EQL != 0 && kind(a) != K_OBJECT && vm.find_cached(vm.class_of(a), vm.n.eql) >= vm.fast.boot { return truthy(vm.call(a, vm.n.eql, [b], NIL)?) }
     if is_int(a) || kind(a) == K_SYM { return false }
     if kind(a) == K_OBJECT || vm.has_own(a, vm.n.eql) {
         let m = vm.find_cached(vm.class_of(a), vm.n.eql)
@@ -180,6 +183,7 @@ pub fn Vm.eql_kind(mut vm: Vm, a: u64, b: u64) -> bool needs { Os } fails { Rb }
 /// `a == b`.
 pub fn Vm.eq(mut vm: Vm, a: u64, b: u64) -> bool needs { Os } fails { Rb } {
     if a == b && !is_float(a) { return true }
+    if vm.fast.touched & T_EQ != 0 && kind(a) != K_OBJECT && vm.find_cached(vm.class_of(a), vm.n.eq) >= vm.fast.boot { return truthy(vm.call(a, vm.n.eq, [b], NIL)?) }
     if is_int(a) && is_int(b) { return false }
     let k = kind(a)
     if (k == 63 || k == K_FLOAT || k == K_BIG) && (is_int(b) || is_float(b) || kind(b) == K_BIG) { return vm.num_cmp(a, b) == 0 }
@@ -234,7 +238,7 @@ fn Vm.hash_find(mut vm: Vm, h: u64, k: u64, code: u64) -> u64 needs { Os } fails
         let i: u64 = 0
         while i < vm.hshs[s].keys.len() {
             let x = vm.hshs[s].keys[i]
-            if vm.hshs[s].codes[i] == code && (x == k || !by_id && x != UNDEF && vm.eql(k, x)?) { return i }
+            if vm.hshs[s].codes[i] == code && (x == k || !by_id && x != UNDEF && vm.key_eql(k, x)?) { return i }
             i = i + 1
         }
         return NONE
@@ -249,7 +253,7 @@ fn Vm.hash_find(mut vm: Vm, h: u64, k: u64, code: u64) -> u64 needs { Os } fails
             let x = vm.hshs[s].keys[i]
             if x == k { return i }
             if !by_id && x != UNDEF {
-                if vm.eql(k, x)? { return i }
+                if vm.key_eql(k, x)? { return i }
                 // The comparison may have run Ruby code that changed this hash.
                 if vm.hshs[s].table.len() != mask + 1 { return vm.hash_find(h, k, code)? }
             }
@@ -859,7 +863,7 @@ fn k_plain_hash(mut vm: Vm, a: Args) -> u64 {
         let m = vm.find_cached(vm.class_of(v), vm.n.each)
         if vm.methods[m.to_u64()].owner != vm.c.hash { return NIL }
     }
-    if vm.fast.twins.len() > 0 {
+    if vm.fast.touched & T_EACH != 0 {
         let m = vm.find_cached(vm.class_of(v), vm.n.each)
         if m >= vm.fast.boot { return NIL }
     }

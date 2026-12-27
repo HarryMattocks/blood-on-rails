@@ -123,7 +123,7 @@ class Module
       home = Object
     end
     last = parts.pop.to_s
-    [*parts, last].each { |part| raise NameError.new("wrong constant name #{name}", name.to_sym, receiver: self) unless __constant_name?(part) }
+    [*parts, last].each { |part| raise NameError.__new("wrong constant name #{name}", name.to_sym, receiver: self) unless __constant_name?(part) }
     parts.each { |part| home = home.const_get(part, inherit) }
     home.__const_spot(last.to_sym, inherit)
   end
@@ -138,12 +138,12 @@ class Module
   def initialize_clone(other, freeze: nil) = initialize_copy(other)
 
   def ruby2_keywords(*names)
-    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
+    raise FrozenError.__new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
 
     names.each do |name|
       case instance_method(name).__ruby2_keywords(self)
       when 1 then __rb_warn("Skipping set of ruby2_keywords flag for #{name} (method accepts keywords or post arguments or method does not accept argument splat)")
-      when 2 then raise NameError.new("method `#{name}' is not defined in #{self}", name.to_sym, receiver: self)
+      when 2 then raise NameError.__new("method `#{name}' is not defined in #{self}", name.to_sym, receiver: self)
       when 3 then __rb_warn("Skipping set of ruby2_keywords flag for #{name} (method not defined in Ruby)")
       end
     end

@@ -3,7 +3,7 @@
 module Process
   IO.__constants(1).each { |name, value| const_set(name, name.start_with?("RLIM_") && value < 0 ? value + (1 << 64) : value) }
 
-  Tms = Struct.new(:utime, :stime, :cutime, :cstime)
+  Tms = Struct.__new(:utime, :stime, :cutime, :cstime)
 
   # How a program ended or stopped.
   class Status
@@ -13,7 +13,7 @@ module Process
       def wait(pid = -1, flags = 0) = Process.__await(Integer.__int32(pid), Integer.__int32(flags))
 
       def __made(pid, status, error = 0)
-        made = Process.__fill(allocate, pid, status)
+        made = Process.__fill(__alloc, pid, status)
         made.instance_variable_set(:@__error, error) if error != 0
         made
       end
@@ -383,18 +383,18 @@ module Process
     def open_file(path, flags, perm)
       IO.sysopen(path, flags, perm)
     rescue SystemCallError => e
-      raise SystemCallError.new(path, e.errno), cause: nil
+      raise SystemCallError.__new(path, e.errno), cause: nil
     end
 
     def fail(number, what)
-      raise SystemCallError.new(what == "chdir" ? @given[:chdir] : what || @name, number)
+      raise SystemCallError.__new(what == "chdir" ? @given[:chdir] : what || @name, number)
     end
 
     def raises? = @given[:exception]
   end
 
   class << self
-    def __plan(args, **opts) = Plan__.new(args, **opts)
+    def __plan(args, **opts) = Plan__.__new(args, **opts)
 
     def __flag(value, name)
       return false if value.nil?
@@ -562,7 +562,7 @@ module Process
     Process.__call(8, Integer.__int32(kind), Integer.__int32(id), Integer.__int32(priority), nil)
   end
 
-  def times = Tms.new(*Process.__times.map { |ns| (ns / 1_000_000_000).to_f + ns % 1_000_000_000 / 1000 / 1e6 })
+  def times = Tms.__new(*Process.__times.map { |ns| (ns / 1_000_000_000).to_f + ns % 1_000_000_000 / 1000 / 1e6 })
 
   def warmup
     GC.start
@@ -921,7 +921,7 @@ module Kernel
     if pid < 0
       return nil unless plan.raises?
 
-      raise SystemCallError.new(plan.name, -pid)
+      raise SystemCallError.__new(plan.name, -pid)
     end
     status = Process.__await(pid, 0)
     raise TypeError, "wrong argument type #{Errno.__type(status)} (expected Process::Status)" unless Process::Status === status
@@ -930,7 +930,7 @@ module Kernel
     return true if status.to_i == 0
 
     if status.__error != 0
-      plan.raises? ? raise(SystemCallError.new(plan.name, status.__error)) : nil
+      plan.raises? ? raise(SystemCallError.__new(plan.name, status.__error)) : nil
     elsif plan.raises? then raise RuntimeError, "Command failed with#{status.__says}: #{plan.name}"
     else false
     end
@@ -987,7 +987,7 @@ class IO
         plan.dup_to(0, its_in) if its_in
         plan.dup_to(1, its_out) if its_out
         pid, what = plan.run
-        raise SystemCallError.new(what || plan.name, -pid) if pid < 0
+        raise SystemCallError.__new(what || plan.name, -pid) if pid < 0
       else
         pid = Integer.__int32(Process._fork)
         if pid == 0

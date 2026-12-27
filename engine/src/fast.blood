@@ -210,6 +210,8 @@ pub struct Fast {
     /// a value of such a class is known not to convert. `guests` are the program's modules that core classes include.
     plain_conv: bool = true,
     guests: Vec<u32> = [],
+    /// The names (T_EQ and the like) a program has redefined for values of some core class.
+    touched: u64 = 0,
     /// Constant invalidation epoch and active autoload count.
     const_epoch: u32 = 1,
     auto_loading: u32 = 0,

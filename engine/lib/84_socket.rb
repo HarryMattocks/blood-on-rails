@@ -21,7 +21,7 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
         kind = IO.__net_is(number)
         Errno.__fail(-kind, "fstat(2)") if kind < 0
         Errno.__fail(Errno::EBADF::Errno, "not a socket file descriptor") if kind == 0
-        allocate.__adopt(number)
+        __alloc.__adopt(number)
       end
     end
 
@@ -99,7 +99,7 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
     def getsockopt(level, option)
       level = Socket.__level(__family, level)
       option = Socket.__option(__family, level, option)
-      Socket::Option.new(__family, level, option, __option_of(level, option, __about("getsockopt(2)")))
+      Socket::Option.__new(__family, level, option, __option_of(level, option, __about("getsockopt(2)")))
     end
 
     def __about(what) = (path = @__path) ? "#{what} for #{Socket.__plain(path)}" : what
@@ -213,7 +213,7 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
 
       unless buffer.nil?
         buffer = Errno.__str(buffer)
-        raise FrozenError.new("can't modify frozen String: #{buffer.inspect}", receiver: buffer) if buffer.frozen?
+        raise FrozenError.__new("can't modify frozen String: #{buffer.inspect}", receiver: buffer) if buffer.frozen?
       end
       raise IOError, now ? "recvfrom for buffered IO" : "recv for buffered IO" if __buffered > 0
 
@@ -244,7 +244,7 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
       raise ArgumentError, "negative string size (or size too big)" if length < 0
 
       buffer = Errno.__str(buffer) unless buffer.nil?
-      raise FrozenError.new("can't modify frozen String: #{buffer.inspect}", receiver: buffer) if buffer&.frozen?
+      raise FrozenError.__new("can't modify frozen String: #{buffer.inspect}", receiver: buffer) if buffer&.frozen?
       __fd
       if length == 0 || __buffered > 0 then got = super(length, buffer)
       else
@@ -330,7 +330,7 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
       IO.__net_controls(controls).each do |level, type, bytes|
         raise TypeError, "invalid control message (cmsg_len == 0)" if bytes.nil?
 
-        control = Socket::AncillaryData.new(__family, level, type, bytes)
+        control = Socket::AncillaryData.__new(__family, level, type, bytes)
         if level == Socket::SOL_SOCKET && type == Socket::SCM_RIGHTS
           files = bytes.unpack("i*")
           rights ? control.__take(files) : files.each { |file| Process.__close(file) }
@@ -513,7 +513,7 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
       def __fail_lookup(what, code, error)
         Errno.__fail(error, what) if code == EAI_SYSTEM && error != 0
 
-        raise ResolutionError.new("#{what}: #{IO.__net_says(code, false)}").__coded(code)
+        raise ResolutionError.__new("#{what}: #{IO.__net_says(code, false)}").__coded(code)
       end
 
       # A host as text, and whether it is a number for sure.
@@ -895,7 +895,7 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
 
     def accept
       number, from = __accept
-      peer = Socket.allocate.__adopt(number)
+      peer = Socket.__alloc.__adopt(number)
       [peer, peer.__address(from)]
     end
 
@@ -903,7 +903,7 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
       got = __accept_now(exception)
       return got if Symbol === got
 
-      peer = Socket.allocate.__adopt(got[0])
+      peer = Socket.__alloc.__adopt(got[0])
       [peer, peer.__address(got[1])]
     end
 
@@ -976,13 +976,13 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
       __adopt(Socket.__tcp(host, port, nil, nil, server: true))
     end
 
-    def accept = TCPSocket.allocate.__adopt(__accept[0])
+    def accept = TCPSocket.__alloc.__adopt(__accept[0])
     def sysaccept = __accept[0]
     def listen(backlog) = __listen(backlog)
 
     def accept_nonblock(exception: true)
       got = __accept_now(exception)
-      Symbol === got ? got : TCPSocket.allocate.__adopt(got[0])
+      Symbol === got ? got : TCPSocket.__alloc.__adopt(got[0])
     end
   end
 
@@ -1127,13 +1127,13 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
 
   class UNIXServer < UNIXSocket
     def initialize(path) = __adopt(__unix(path, true))
-    def accept = UNIXSocket.allocate.__adopt(__accept[0])
+    def accept = UNIXSocket.__alloc.__adopt(__accept[0])
     def sysaccept = __accept[0]
     def listen(backlog) = __listen(backlog)
 
     def accept_nonblock(exception: true)
       got = __accept_now(exception)
-      Symbol === got ? got : UNIXSocket.allocate.__adopt(got[0])
+      Symbol === got ? got : UNIXSocket.__alloc.__adopt(got[0])
     end
   end
 
@@ -1144,7 +1144,7 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
       def __made(address, pfamily, type, protocol, canonical = nil, shown = nil)
         raise ArgumentError, "sockaddr string too big" if address.bytesize > Socket.__size(:ADDRESS)
 
-        allocate.__set(address.b, pfamily, type, protocol, canonical, shown)
+        __alloc.__set(address.b, pfamily, type, protocol, canonical, shown)
       end
 
       # What was asked for, as far as it does not show in the address itself.
@@ -1477,7 +1477,7 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
       def __pack(family, level, option, data)
         family = Socket.__number(:family, family)
         level = Socket.__level(family, level)
-        new(family, level, Socket.__option(family, level, option), data)
+        __new(family, level, Socket.__option(family, level, option), data)
       end
 
       def int(family, level, option, value) = __pack(family, level, option, [Integer.__int32(value)].pack("i"))
@@ -1486,7 +1486,7 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
 
       def linger(on, seconds)
         on = Integer.try_convert(on) ? Integer.__int32(on) : on ? 1 : 0
-        new(:UNSPEC, :SOCKET, :LINGER, [on, Integer.__int32(seconds)].pack("ii"))
+        __new(:UNSPEC, :SOCKET, :LINGER, [on, Integer.__int32(seconds)].pack("ii"))
       end
 
       # Linux takes an int here, the BSDs a byte.
@@ -1630,12 +1630,12 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
       def int(family, level, type, value)
         family = Socket.__number(:family, family)
         level = Socket.__level(family, level)
-        new(family, level, Socket.__message_type(family, level, type), [Integer.__int32(value)].pack("i"))
+        __new(family, level, Socket.__message_type(family, level, type), [Integer.__int32(value)].pack("i"))
       end
 
       def unix_rights(*files)
         files.each { |file| raise TypeError, "IO expected" unless IO === file }
-        new(:UNIX, :SOCKET, :RIGHTS, files.map(&:fileno).pack("i*")).__holding(files)
+        __new(:UNIX, :SOCKET, :RIGHTS, files.map(&:fileno).pack("i*")).__holding(files)
       end
 
       def ip_pktinfo(address, index, to = nil)
@@ -1650,7 +1650,7 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
 
           number
         end
-        new(:INET, :IP, :PKTINFO, [index].pack("I") + numbers[1] + numbers[0])
+        __new(:INET, :IP, :PKTINFO, [index].pack("I") + numbers[1] + numbers[0])
       end
 
       def ipv6_pktinfo(address, index)
@@ -1661,7 +1661,7 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
         family, _, number = IO.__net_parts(address)
         raise ArgumentError, "addr is not AF_INET6 sockaddr" if family != Socket::AF_INET6
 
-        new(:INET6, :IPV6, :PKTINFO, number + [index].pack("I"))
+        __new(:INET6, :IPV6, :PKTINFO, number + [index].pack("I"))
       end
     end
 
@@ -1692,7 +1692,7 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
         kind = IO.__net_is(number)
         raise SocketError, "invalid fd in SCM_RIGHTS" if kind < 0
 
-        kind == 1 ? Socket.allocate.__adopt(number) : IO.for_fd(number, IO::RDWR)
+        kind == 1 ? Socket.__alloc.__adopt(number) : IO.for_fd(number, IO::RDWR)
       rescue Errno::EINVAL
         IO.for_fd(number)
       end.freeze

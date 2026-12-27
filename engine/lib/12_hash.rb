@@ -185,7 +185,7 @@ class Hash
     end
     self
   end
-  NONE__ = Object.new.freeze
+  NONE__ = Object.__new.freeze
 
   def transform_values(&block)
     return __to_enum(:transform_values) { size } unless block

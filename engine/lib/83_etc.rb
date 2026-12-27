@@ -3,8 +3,8 @@ module Etc
   VERSION = "1.4.3"
   IO.__constants(3).each { |name, value| const_set(name, value) }
 
-  Passwd = Struct.new(:name, :passwd, :uid, :gid, :gecos, :dir, :shell)
-  Group = Struct.new(:name, :passwd, :gid, :mem)
+  Passwd = Struct.__new(:name, :passwd, :uid, :gid, :gecos, :dir, :shell)
+  Group = Struct.__new(:name, :passwd, :gid, :mem)
   Passwd.instance_variable_set(:@__group, false)
   Group.instance_variable_set(:@__group, true)
 
@@ -21,10 +21,10 @@ module Etc
 
     def __made(entry)
       return nil if entry.nil?
-      return new(entry[0], entry[1], entry[-2], entry[2..-3]) if @__group
+      return __new(entry[0], entry[1], entry[-2], entry[2..-3]) if @__group
 
       name, passwd, gecos, dir, shell, uid, gid = entry
-      new(name, passwd, uid, gid, gecos, dir, shell)
+      __new(name, passwd, uid, gid, gecos, dir, shell)
     end
 
     # The next one, the first again, or no more of them.

@@ -58,7 +58,7 @@ RubyVM::FrozenCore.built_in["socket"] = lambda do
 
     # A socket for this address that the block here gets ready. It is the program's, or its block's.
     def __socket(block)
-      socket = Socket.new(pfamily, socktype, protocol)
+      socket = Socket.__new(pfamily, socktype, protocol)
       begin
         socket.ipv6only! if ipv6?
         yield socket
@@ -84,7 +84,7 @@ RubyVM::FrozenCore.built_in["socket"] = lambda do
         mine = { "0.0.0.0" => address.ipv4? ? "127.0.0.1" : "::1", "::" => "::1", "::ffff:0.0.0.0" => "::1" }[address.ip_address]
         return address unless mine
 
-        Addrinfo.new([address.ipv4? ? "AF_INET" : "AF_INET6", address.ip_port, nil, mine], address.pfamily, address.socktype, address.protocol)
+        Addrinfo.__new([address.ipv4? ? "AF_INET" : "AF_INET6", address.ip_port, nil, mine], address.pfamily, address.socktype, address.protocol)
       else
         raise SocketError, "unbound Unix socket" if address.unix? && address.unix_path == ""
 
@@ -141,7 +141,7 @@ RubyVM::FrozenCore.built_in["socket"] = lambda do
           end
           return block ? __using(socket, block) : socket
         end
-        raise error || SocketError.new("no appropriate local address")
+        raise error || SocketError.__new("no appropriate local address")
       end
 
       # A port that is free for every address.
@@ -151,7 +151,7 @@ RubyVM::FrozenCore.built_in["socket"] = lambda do
         begin
           addresses.each do |address|
             begin
-              socket = Socket.new(address.pfamily, address.socktype, address.protocol)
+              socket = Socket.__new(address.pfamily, address.socktype, address.protocol)
             rescue SystemCallError
               next
             end
@@ -227,7 +227,7 @@ RubyVM::FrozenCore.built_in["socket"] = lambda do
           # Each interface gets a socket, so that an answer comes from where the message went.
           next [address] unless address.ipv4? && address.ip_address == "0.0.0.0"
 
-          locals.select(&:ipv4?).map { |one| Addrinfo.new(one.to_sockaddr, :INET, :DGRAM, 0) }
+          locals.select(&:ipv4?).map { |one| Addrinfo.__new(one.to_sockaddr, :INET, :DGRAM, 0) }
         end
         addresses.uniq!(&:to_sockaddr)
         sockets = if port == 0 then ip_sockets_port0(addresses, false)
@@ -248,9 +248,9 @@ RubyVM::FrozenCore.built_in["socket"] = lambda do
           address = socket.local_address
           if address.ipv6? && (info = controls.find { |control| control.cmsg_is?(:IPV6, :PKTINFO) })
             address = Addrinfo.udp(info.ipv6_pktinfo_addr.ip_address, address.ip_port)
-            source = UDPSource.new(from, address) { |reply| socket.sendmsg(reply, 0, from, info) }
+            source = UDPSource.__new(from, address) { |reply| socket.sendmsg(reply, 0, from, info) }
           else
-            source = UDPSource.new(from, address) { |reply| socket.send(reply, 0, from) }
+            source = UDPSource.__new(from, address) { |reply| socket.send(reply, 0, from) }
           end
           yield message, source
         end

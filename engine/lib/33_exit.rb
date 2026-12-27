@@ -5,14 +5,14 @@ module Kernel
   def abort(message = (none = true; nil))
     if none
       $stderr.write($!.full_message) if $!
-      raise SystemExit.new(1, "exit")
+      raise SystemExit.__new(1, "exit")
     end
     message = String.__given(message)
     $stderr.puts(message)
-    raise SystemExit.new(1, message)
+    raise SystemExit.__new(1, message)
   end
 
-  def exit(status = true) = raise(SystemExit.new(__exit_status(status), "exit"))
+  def exit(status = true) = raise(SystemExit.__new(__exit_status(status), "exit"))
   # At once: no at_exit, no ensure, nothing written that still waits.
   def exit!(status = false) = Signal.__quit(__exit_status(status) & 255)
   def __exit_status(status) = status == true ? 0 : status == false ? 1 : Integer.__int32(status)
@@ -29,7 +29,7 @@ module Kernel
     Signal.__begin
     error = nil
     begin
-      __run_file(path, nil, self).nil? and raise LoadError.new("cannot load such file -- #{path}", path: path)
+      __run_file(path, nil, self).nil? and raise LoadError.__new("cannot load such file -- #{path}", path: path)
     rescue Exception => e
       error = e
     end

@@ -4,7 +4,7 @@ class Dir
 
   class << self
     def open(name, encoding: nil)
-      dir = new(name, encoding: encoding)
+      dir = __new(name, encoding: encoding)
       return dir unless block_given?
 
       begin
@@ -15,7 +15,7 @@ class Dir
     end
 
     def for_fd(fd)
-      dir = allocate
+      dir = __alloc
       dir.__open_fd(fd)
       dir
     end
@@ -71,7 +71,7 @@ class Dir
       __check_move(block)
       return __go(fd, nil) unless block
 
-      back = new(".")
+      back = __new(".")
       begin
         __moved(-> { __go(fd, nil) }, -> { __go(back.fileno, nil) }) { yield }
       ensure

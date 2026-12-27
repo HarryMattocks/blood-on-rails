@@ -41,7 +41,7 @@ class Range
         n += 1
       end
     end
-    x = String.new(from)
+    x = String.__new(from)
     until x.empty?
       following = x.succ
       yield x

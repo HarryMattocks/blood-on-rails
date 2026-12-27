@@ -34,7 +34,7 @@ RubyVM::FrozenCore.built_in["pty"] = lambda do
         begin
           plan.on_terminal(other)
           pid, what = plan.run
-          raise SystemCallError.new(what || plan.name, -pid) if pid < 0
+          raise SystemCallError.__new(what || plan.name, -pid) if pid < 0
         rescue Exception
           Process.__close(main)
           raise
@@ -70,7 +70,7 @@ RubyVM::FrozenCore.built_in["pty"] = lambda do
                     "exited"
                   end
                 end
-        raise ChildExited.new("pty - #{state}: #{pid}").__with($?)
+        raise ChildExited.__new("pty - #{state}: #{pid}").__with($?)
       end
     end
 

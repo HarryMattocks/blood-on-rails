@@ -109,7 +109,7 @@ class Encoding
       end
 
       def __not_found(source, destination, flags)
-        ConverterNotFoundError.new("code converter not found (#{__describe(source, destination, flags)})")
+        ConverterNotFoundError.__new("code converter not found (#{__describe(source, destination, flags)})")
       end
 
       # Flags, replacement and fallback, from the options of `encode` or `new`.
@@ -236,7 +236,7 @@ class Encoding
       "#<#{self.class}: #{Converter.__describe(__text(0), __text(1), __num(1))}>"
     end
 
-    def convpath = Array.new(__num(0)) { |i| Converter.__pair(*__step(i).split("\0", -1)) }
+    def convpath = Array.__new(__num(0)) { |i| Converter.__pair(*__step(i).split("\0", -1)) }
     def ==(other) = Converter === other ? __same?(other) : nil
 
     def primitive_convert(input, output, offset = nil, size = nil, flags = nil, **options)
@@ -267,7 +267,7 @@ class Encoding
     def convert(source)
       __num(0)
       out = "".b
-      case primitive_convert(String.new(String.__str(source)), out, nil, nil, PARTIAL_INPUT)
+      case primitive_convert(String.__new(String.__str(source)), out, nil, nil, PARTIAL_INPUT)
       when :source_buffer_empty then out
       when :finished then raise ArgumentError, "converter already finished"
       else raise last_error
@@ -322,7 +322,7 @@ class Encoding
           elsif !rest.empty? then "#{bytes.dump} followed by #{rest.dump} on #{__text(2)}"
           else "#{bytes.dump} on #{__text(2)}"
           end
-        error = InvalidByteSequenceError.new(message)
+        error = InvalidByteSequenceError.__new(message)
         error.instance_variable_set(:@error_bytes, bytes)
         error.instance_variable_set(:@readagain_bytes, incomplete || rest.empty? ? nil : rest)
         error.instance_variable_set(:@incomplete_input, incomplete)
@@ -337,10 +337,10 @@ class Encoding
           if source == __text(0) && destination == __text(1)
             "#{shown} from #{source} to #{destination}"
           else
-            steps = Array.new(__num(0)) { |i| __step(i).split("\0", -1) }
+            steps = Array.__new(__num(0)) { |i| __step(i).split("\0", -1) }
             "#{shown} to #{destination} in conversion from #{__text(0)}#{steps.map { |from, to| " to #{to}" unless from.empty? }.join}"
           end
-        error = UndefinedConversionError.new(message)
+        error = UndefinedConversionError.__new(message)
         error.instance_variable_set(:@error_char, char)
       else
         return
@@ -356,7 +356,7 @@ class Encoding
     # All of a text for String#encode, asking `fallback` for characters there is no way to write.
     def __whole(text, fallback)
       out = "".b
-      input = String.new(text)
+      input = String.__new(text)
       loop do
         case @@__results[__convert(input, out, out.bytesize, -1, 0)]
         when :finished then return out
@@ -386,7 +386,7 @@ class String
   end
 
   def encode!(to = (bare = true), from = nil, **options)
-    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
+    raise FrozenError.__new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
 
     text, encoding = __transcode(bare, to, from, options)
     return self if encoding.nil?
@@ -438,9 +438,9 @@ class String
       end
       source_name = name = "" if source_name.casecmp?(name)
     end
-    converter = Encoding::Converter.allocate.__between(source_name, name, flags, replacement)
+    converter = Encoding::Converter.__alloc.__between(source_name, name, flags, replacement)
     [converter.__whole(text, fallback), to]
   end
 
-  def __same_kind(text) = instance_of?(String) ? text : self.class.allocate.replace(text)
+  def __same_kind(text) = instance_of?(String) ? text : self.class.__alloc.replace(text)
 end

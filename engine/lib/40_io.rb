@@ -48,14 +48,14 @@ class IO
     end
 
     def open(*args, **opts)
-      io = new(*args, **opts)
+      io = __new(*args, **opts)
       return io unless block_given?
 
       __closing(io) { yield io }
     end
 
     def for_fd(*args, **opts)
-      io = allocate
+      io = __alloc
       io.__send__(:initialize, *args, **opts)
       io
     end
@@ -106,7 +106,7 @@ class IO
     end
 
     def __made(...)
-      io = allocate
+      io = __alloc
       io.__send__(:initialize, ...)
       io
     end
@@ -317,7 +317,7 @@ class IO
 
     got = __partial(length, buffer, 1)
     return got if got
-    raise got.nil? ? EOFError.new("end of file reached") : EAGAINWaitReadable.new("read would block") if exception
+    raise got.nil? ? EOFError.__new("end of file reached") : EAGAINWaitReadable.__new("read would block") if exception
 
     got.nil? ? nil : :wait_readable
   end
@@ -559,7 +559,7 @@ module Kernel
     number = Integer.__int(args.shift)
     # Texts are converted from the last one on.
     args = args.reverse.map { |arg| (text = String.try_convert(arg)) ? text : Integer.__int(arg) }.reverse
-    args.each { |arg| raise FrozenError.new("can't modify frozen String: #{arg.inspect}", receiver: arg) if String === arg && arg.frozen? }
+    args.each { |arg| raise FrozenError.__new("can't modify frozen String: #{arg.inspect}", receiver: arg) if String === arg && arg.frozen? }
     IO.__syscall(number, args)
   end
 

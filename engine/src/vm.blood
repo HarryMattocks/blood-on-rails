@@ -555,7 +555,7 @@ pub fn Vm.guest(mut vm: Vm, m: u32) {
         if c < vm.fast.boot_classes || vm.fast.guests.contains(c) { continue }
         vm.fast.guests.push(c)
         let names = vm.classes[c.to_u64()].methods.keys()
-        for name in names { if vm.conv_name(name) { vm.fast.plain_conv = false } }
+        for name in names { if vm.conv_name(name) { vm.fast.plain_conv = false }; vm.fast.touched = vm.fast.touched | vm.touch_bit(name) }
     }
 }
 /// Before a program replaces or removes a method of the core library, note the old one for `find_twin`.
@@ -576,6 +576,8 @@ pub fn Vm.def(mut vm: Vm, cls: u32, mid: u32, m: Method) -> u32 {
     if vm.fast.ready {
         vm.keep_twin(cls, mid)
         if vm.fast.plain_conv && vm.conv_name(mid) && (cls < vm.fast.boot_classes || vm.fast.guests.contains(cls)) { vm.fast.plain_conv = false }
+        let bit = vm.touch_bit(mid)
+        if bit != 0 && vm.fast.touched & bit == 0 && (cls < vm.fast.boot_classes || vm.fast.guests.contains(cls)) { vm.fast.touched = vm.fast.touched | bit }
     }
     let id = vm.methods.len().to_u32()
     let vis = if m.vis == 0 && !vm.classes[cls.to_u64()].single && vm.born_private(mid) { 1u8 } else { m.vis }
@@ -719,7 +721,7 @@ pub fn Vm.raise_text(mut vm: Vm, cls: str, text: u64) -> u64 needs { Os } fails 
 }
 
 pub fn Vm.raise_value(mut vm: Vm, e: u64) -> u64 needs { Os } fails { Rb } {
-    vm.hold(e)
+    if vm.error_asked(e) { vm.hold_asking(e)? } else { vm.hold(e) }
     if vm.evals.tracing.wanted & EV_RAISE != 0 { vm.trace_raise(e)? }
     fail Rb { n: 0 }
 }

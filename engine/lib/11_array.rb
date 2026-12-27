@@ -1,7 +1,7 @@
 class Array
   include Enumerable
 
-  def self.[](*items) = equal?(Array) ? items : __raw.__replace(items)
+  def self.[](*items) = equal?(Array) ? items : __alloc.__replace(items)
   def self.try_convert(value) = __try_array(value)
 
   def __make(size)
@@ -406,7 +406,7 @@ class Array
     i = 0
     while i < __size
       row = [__at(i)]
-      others.each { |list| row << list.__at(i) }
+      others.__each { |list| row << list.__at(i) }
       if spread then yield(*row)
       elsif block then yield(row)
       else out << row
@@ -420,7 +420,7 @@ class Array
     lists = [__get(0, __size), *others.map { |list| list.__get(0, list.__size) }]
     return self if lists.any?(&:empty?)
 
-    at = Array.new(lists.__size, 0)
+    at = Array.__new(lists.__size, 0)
     while true
       row = []
       at.each_with_index { |i, k| row << lists.__at(k).__at(i) }
@@ -445,7 +445,7 @@ class Array
 
     items = __get(0, __size)
     last = items.__size - n
-    at = Array.new(n) { |i| i }
+    at = Array.__new(n) { |i| i }
     while true
       yield items.__pick(at)
       k = n - 1
@@ -489,8 +489,8 @@ class Array
     items = __get(0, __size)
     size = items.__size
     # Every place is in `at`; the first `n` make the row and the rest wait, `left` counting the turns each has.
-    at = Array.new(size) { |i| i }
-    left = Array.new(n) { |i| size - i }
+    at = Array.__new(size) { |i| i }
+    left = Array.__new(n) { |i| size - i }
     while true
       yield items.__pick(at.take(n))
       k = n - 1
@@ -522,7 +522,7 @@ class Array
     return self if n < 0 || (n > 0 && items.empty?)
 
     last = items.__size - 1
-    at = Array.new(n, 0)
+    at = Array.__new(n, 0)
     while true
       yield items.__pick(at)
       k = n - 1
@@ -544,7 +544,7 @@ class Array
     items = __get(0, __size)
     return self if n < 0 || (n > 0 && items.empty?)
 
-    at = Array.new(n, 0)
+    at = Array.__new(n, 0)
     while true
       yield items.__pick(at)
       k = n - 1

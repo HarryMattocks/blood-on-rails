@@ -11,7 +11,7 @@ class Regexp
     alias compile new
 
     def linear_time?(source, options = nil, timeout: nil)
-      return new(source, options, timeout: timeout).__linear? unless Regexp === source
+      return __new(source, options, timeout: timeout).__linear? unless Regexp === source
 
       __rb_warn("flags ignored") unless options.nil?
       source.__linear?

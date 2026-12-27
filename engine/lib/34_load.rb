@@ -253,7 +253,7 @@ class RubyVM::FrozenCore
       if kind.nil?
         return __provide_built_in("#{name.delete_suffix(".so")}.so") if __built_in?(name)
 
-        raise LoadError.new("cannot load such file -- #{name}", path: name)
+        raise LoadError.__new("cannot load such file -- #{name}", path: name)
       end
       return false if path.nil? || !__take(path)
 
@@ -278,7 +278,7 @@ class RubyVM::FrozenCore
 
       wrapper, @wrapper = @wrapper, nil
       begin
-        __run_file(path, nil, __main).nil? and raise LoadError.new("cannot load such file -- #{path}", path: path)
+        __run_file(path, nil, __main).nil? and raise LoadError.__new("cannot load such file -- #{path}", path: path)
         # What a program starts to run more Ruby is this engine too.
         if (me = ENV["BOR_SELF"]) && path == "#{@own_dirs[1]}/rbconfig.rb" then RbConfig.define_singleton_method(:ruby) { me.dup } end
       ensure
@@ -340,16 +340,16 @@ class RubyVM::FrozenCore
       name = File.path(name)
       path = __find(name)
       if path.nil?
-        raise LoadError.new("cannot load such file -- #{name}", path: name) unless __loadable?(name)
+        raise LoadError.__new("cannot load such file -- #{name}", path: name) unless __loadable?(name)
 
         path = name
       end
       was = @wrapper
       begin
-        @wrapper = Module === wrap ? wrap : Module.new if wrap
+        @wrapper = Module === wrap ? wrap : Module.__new if wrap
         me = __main
         me = me.clone.extend(@wrapper) if @wrapper
-        __run_file(path, @wrapper, me).nil? and raise LoadError.new("cannot load such file -- #{name}", path: name)
+        __run_file(path, @wrapper, me).nil? and raise LoadError.__new("cannot load such file -- #{name}", path: name)
       ensure
         @wrapper = was
       end
@@ -364,7 +364,7 @@ class Module
   def autoload(name, path)
     name = __const_id(name)
     path = File.path(path)
-    raise NameError.new("autoload must be constant name: #{name}", name, receiver: self) unless name.match?(/\A[[:upper:]][[:word:]]*\z/)
+    raise NameError.__new("autoload must be constant name: #{name}", name, receiver: self) unless name.match?(/\A[[:upper:]][[:word:]]*\z/)
     raise ArgumentError, "empty feature name" if path.empty?
 
     const_added(name) if __autoload(name, path)
@@ -400,7 +400,7 @@ class Module
       provided = RubyVM::FrozenCore.__provided(path)
       return false if provided == true || (provided && provided == __caller_path)
     end
-    Module.__send__(:__autoload_mutex=, entry, mutex = Mutex.new) unless mutex
+    Module.__send__(:__autoload_mutex=, entry, mutex = Mutex.__new) unless mutex
     mutex.synchronize do
       begin
         Module.__autoload_by(entry, true)

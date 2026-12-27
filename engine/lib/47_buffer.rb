@@ -60,7 +60,7 @@ class IO::Buffer
     def __over(string, flags)
       flags |= EXTERNAL
       flags |= READONLY if string.frozen?
-      allocate.__from(string, __address(string, flags & READONLY == 0), string.bytesize, flags)
+      __alloc.__from(string, __address(string, flags & READONLY == 0), string.bytesize, flags)
     end
 
     def map(io, size = nil, offset = 0, flags = 0)
@@ -74,7 +74,7 @@ class IO::Buffer
       Errno.__fail(-at, "io_buffer_map_file:mmap") if at < 0
       kind = flags & (READONLY | PRIVATE) | MAPPED | FILE__
       kind |= EXTERNAL | SHARED if flags & PRIVATE == 0
-      allocate.__set_piece(at, size, kind)
+      __alloc.__set_piece(at, size, kind)
     end
 
     def size_of(type)
@@ -120,7 +120,7 @@ class IO::Buffer
 
     # A scheduler's hook on memory that is lent to it: what it read, how much it wrote, or below 0 the error.
     def __scheduled(scheduler, hook, io, data, size, from)
-      buffer = allocate
+      buffer = __alloc
       if data then buffer.__from(nil, IO::Buffer.__new_memory([data.bytesize, 1].max, INTERNAL), data.bytesize, INTERNAL)
       else buffer.__from(nil, IO::Buffer.__new_memory(size, INTERNAL), size, INTERNAL)
       end
@@ -254,7 +254,7 @@ class IO::Buffer
   def transfer
     raise LockedError, "Cannot transfer ownership of locked buffer!" if locked?
 
-    made = self.class.allocate.__from(@__source, *__piece)
+    made = self.class.__alloc.__from(@__source, *__piece)
     @__source = nil
     __set_piece(0, 0, __piece[2])
     made
@@ -350,7 +350,7 @@ class IO::Buffer
     offset, length = __part(offset, length)
     __check(offset, length)
     at, _, flags = __piece
-    self.class.allocate.__from(@__source || self, at + offset, length, flags & READONLY)
+    self.class.__alloc.__from(@__source || self, at + offset, length, flags & READONLY)
   end
 
   def <=>(other)
@@ -507,7 +507,7 @@ class IO::Buffer
     at, size = IO::Buffer.__want(mask).__piece
     raise MaskError, "Zero-length mask given!" if size == 0
 
-    made = IO::Buffer.new(self.size)
+    made = IO::Buffer.__new(self.size)
     IO::Buffer.__mask(operation, made.__piece[0], __piece[0], self.size, at, size)
     made
   end
@@ -517,7 +517,7 @@ class IO::Buffer
   def ^(mask) = __masked(2, mask)
 
   def ~
-    made = IO::Buffer.new(size)
+    made = IO::Buffer.__new(size)
     IO::Buffer.__mask(3, made.__piece[0], __piece[0], size, made.__piece[0], 1)
     made
   end

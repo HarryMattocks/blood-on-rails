@@ -30,7 +30,7 @@ class Enumerator
       @__block = block
     end
 
-    def each(*args, **opts, &block) = @__block.call(Yielder.new(&block), *args, **opts)
+    def each(*args, **opts, &block) = @__block.call(Yielder.__new(&block), *args, **opts)
   end
 
   # What Enumerator.produce walks over.
@@ -58,18 +58,18 @@ class Enumerator
     end
   end
 
-  def self.__for(object, name, args, opts, size) = Enumerator.allocate.__setup(object, name, args, opts, size)
+  def self.__for(object, name, args, opts, size) = Enumerator.__alloc.__setup(object, name, args, opts, size)
 
   def self.produce(first = (none = true; nil), &block)
     raise ArgumentError, "no block given" unless block
 
-    __for(Producer.allocate.__setup(none, first, block), :each, [], {}, Float::INFINITY)
+    __for(Producer.__alloc.__setup(none, first, block), :each, [], {}, Float::INFINITY)
   end
 
   def self.product(*lists, **options, &block)
     raise ArgumentError, "unknown keyword#{"s" if options.size > 1}: #{options.keys.map(&:inspect).join(", ")}" unless options.empty?
 
-    made = Product.new(*lists)
+    made = Product.__new(*lists)
     return made unless block
 
     made.each(&block)
@@ -81,7 +81,7 @@ class Enumerator
 
     __check_frozen
     size = __whole(size) unless size.nil? || size.respond_to?(:call) || (Float === size && size.infinite? == 1)
-    __setup(Generator.new(&block), :each, [], {}, size)
+    __setup(Generator.__new(&block), :each, [], {}, size)
   end
 
   def __setup(object, name, args, opts, size)
@@ -224,20 +224,20 @@ class Enumerator
 
   def __next_values
     if @__stop
-      again = StopIteration.new(@__stop.message)
+      again = StopIteration.__new(@__stop.message)
       again.__result = @__stop.result
       raise again, cause: @__stop
     end
     unless @__fiber&.alive?
       @__ahead = nil
-      @__fiber = Fiber.new do
+      @__fiber = Fiber.__new do
         result = each do |*x|
           Fiber.yield(x)
           fed = @__fed
           @__fed = nil
           fed&.__at(0)
         end
-        @__stop = StopIteration.new("iteration reached an end")
+        @__stop = StopIteration.__new("iteration reached an end")
         @__stop.__result = result
         nil
       end
@@ -278,7 +278,7 @@ class Enumerator
 
   class Chain < Enumerator
     def self.__over(*parts)
-      chain = new(*parts)
+      chain = __new(*parts)
       parts.any?(Lazy) ? chain.lazy : chain
     end
 
@@ -495,7 +495,7 @@ class Enumerator
       raise ArgumentError, "negative array size" if n < 0
 
       from = last - @step * n
-      Array.new(n) { from += @step }
+      Array.__new(n) { from += @step }
     end
 
     def ==(other)
@@ -540,7 +540,7 @@ class Enumerator
       def initialize(steps, out)
         @steps = steps
         @out = out
-        @state = Array.new(steps.size)
+        @state = Array.__new(steps.size)
         @stop = false
       end
 
@@ -669,13 +669,13 @@ class Enumerator
     alias _enumerable_with_index with_index
     private :_enumerable_with_index
 
-    def self.__over(object, name, args, opts, size) = Lazy.allocate.__setup(object, name, args, opts, size).__plain(name == :each)
+    def self.__over(object, name, args, opts, size) = Lazy.__alloc.__setup(object, name, args, opts, size).__plain(name == :each)
 
     def initialize(from, size = nil, &block)
       raise ArgumentError, "tried to call lazy new without a block" unless block
 
       __check_frozen
-      __setup(Generator.new { |out| from.each { |*x| block.call(out, *x) } }, :each, [], {}, size)
+      __setup(Generator.__new { |out| from.each { |*x| block.call(out, *x) } }, :each, [], {}, size)
       @__from = from
       self
     end
@@ -696,7 +696,7 @@ class Enumerator
       return super unless @__steps && block && args.empty? && opts.empty?
       return nil if @__steps.any? { |step| step.kind == :take && step.value == 0 }
 
-      walk = Walk__.new(@__steps, Yielder.new(&block))
+      walk = Walk__.__new(@__steps, Yielder.__new(&block))
       @__source.each do |*x|
         break unless walk.go(0, x.__size > 1 ? x : x.__at(0), x.__size > 1)
 
@@ -712,8 +712,8 @@ class Enumerator
 
     def __add(kind, block = nil, value = nil, args = [])
       name = __frame_name
-      steps = (@__steps || []) + [Step__.new(kind, block, value, name, args)]
-      Lazy.allocate.__with(@__steps ? @__source : self, steps)
+      steps = (@__steps || []) + [Step__.__new(kind, block, value, name, args)]
+      Lazy.__alloc.__with(@__steps ? @__source : self, steps)
     end
 
     def __show

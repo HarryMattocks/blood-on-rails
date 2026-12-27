@@ -271,7 +271,7 @@ fn struct_to_h(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn struct_deconstruct_keys(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let me = vm.st[a.at]
     let keys = vm.st[a.at + 1]
-    if keys == NIL { vm.st.truncate(a.at + 1); return struct_to_h(mut vm, Args { at: a.at, n: 0, blk: NIL })? }
+    if keys == NIL { vm.st.truncate(a.at + 1); return struct_to_h(mut vm, Args { at: a.at, n: 0, blk: a.blk })? }
     if kind(keys) != K_ARRAY { vm.raise("TypeError", "wrong argument type ${vm.class_name(vm.real_class(keys))} (expected Array or nil)")? }
     let h = vm.hash_new()
     vm.hold_on(h)

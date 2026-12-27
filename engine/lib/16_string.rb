@@ -113,7 +113,7 @@ class String
       return self if order > 0 || (exclusive && order == 0)
 
       after = last.succ
-      now = String.new(self)
+      now = String.__new(self)
       until now == after
         following = exclusive || now != last ? now.succ : nil
         yield now
@@ -181,7 +181,7 @@ class String
       state.__at(3) << text
       __gsub_zero(state) if state.__at(4)
     end
-    state.__at(3) || String.new(self)
+    state.__at(3) || String.__new(self)
   end
 
   def __gsub_each!(pattern, &block)
@@ -204,7 +204,7 @@ class String
       text = String === r ? r : "#{r}"
       raise "string modified" if __bytesize != size
 
-      out ||= String.new.__set_enc(__enc)
+      out ||= String.__new.__set_enc(__enc)
       out.__append_slice(self, from, first - from)
       out << text
       from = at
@@ -224,7 +224,7 @@ class String
   end
 
   def scrub(replacement = nil, &block)
-    __scrub(replacement, block) || String.new(self)
+    __scrub(replacement, block) || String.__new(self)
   end
 
   def scrub!(replacement = nil, &block)

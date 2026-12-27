@@ -33,7 +33,7 @@ class File < IO
     end
 
     def self.__of(numbers)
-      stat = allocate
+      stat = __alloc
       stat.instance_variable_set(:@__stat, numbers)
       stat
     end
@@ -179,7 +179,7 @@ class File < IO
 
       if times && error == Errno::EINVAL::Errno
         shown = [atime, mtime].compact.map(&:inspect).uniq.join(" or ")
-        Kernel.raise SystemCallError.new("#{shown} for #{path}", error)
+        Kernel.raise SystemCallError.__new("#{shown} for #{path}", error)
       end
       Errno.__fail(error, path, "apply2files")
     end

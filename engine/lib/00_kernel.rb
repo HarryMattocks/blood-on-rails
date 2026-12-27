@@ -101,7 +101,7 @@ module Kernel
       error = opts.empty? ? RuntimeError.new(text) : RuntimeError.new(text, **opts)
     elsif String === error
       __raise(TypeError.new("exception class/object expected"))
-    elsif error.respond_to?(:exception)
+    elsif __answers?(error, :exception)
       if plain then error = opts.empty? ? error.exception : error.exception(**opts)
       else error = opts.empty? ? error.exception(message) : error.exception(message, **opts)
       end

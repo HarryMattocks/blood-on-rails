@@ -2,7 +2,7 @@
 class StringIO
   VERSION = "3.1.1"
 
-  readable = Module.new do
+  readable = Module.__new do
     def readchar = getc || raise(EOFError, "end of file reached")
     def readbyte = getbyte || raise(EOFError, "end of file reached")
 
@@ -30,7 +30,7 @@ class StringIO
 
   end
 
-  writable = Module.new do
+  writable = Module.__new do
     def <<(item)
       write(item)
       self
@@ -77,7 +77,7 @@ class StringIO
     private
 
     def __made(*args, **opts, &block)
-      stream = allocate
+      stream = __alloc
       stream.__send__(:initialize, *args, **opts, &block)
       stream
     end

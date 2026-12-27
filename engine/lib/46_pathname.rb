@@ -31,7 +31,7 @@ RubyVM::FrozenCore.built_in["pathname.so"] = lambda do
     alias to_path to_s
     def inspect = "#<#{self.class}:#{__text}>"
 
-    def sub(...) = self.class.new(__text.sub(...))
+    def sub(...) = self.class.__new(__text.sub(...))
 
     def sub_ext(ext)
       ext = Errno.__str(ext)
@@ -40,11 +40,11 @@ RubyVM::FrozenCore.built_in["pathname.so"] = lambda do
       base = path.b
       # Slashes after the name go with the extension.
       base = base.byteslice(0, base.rindex(old.b)) if old.bytesize > 1
-      self.class.new(path.byteslice(0, base.bytesize) + ext)
+      self.class.__new(path.byteslice(0, base.bytesize) + ext)
     end
 
-    def realpath(...) = self.class.new(File.realpath(__text, ...))
-    def realdirpath(...) = self.class.new(File.realdirpath(__text, ...))
+    def realpath(...) = self.class.__new(File.realpath(__text, ...))
+    def realdirpath(...) = self.class.__new(File.realdirpath(__text, ...))
     def each_line(...) = File.foreach(__text, ...)
     def read(...) = File.read(__text, ...)
     def binread(...) = File.binread(__text, ...)
@@ -75,11 +75,11 @@ RubyVM::FrozenCore.built_in["pathname.so"] = lambda do
     def rename(to) = File.rename(__text, to)
     def truncate(length) = File.truncate(__text, length)
 
-    def readlink = self.class.new(File.readlink(__text))
-    def basename(...) = self.class.new(File.basename(__text, ...))
-    def dirname = self.class.new(File.dirname(__text))
-    def expand_path(...) = self.class.new(File.expand_path(__text, ...))
-    def split = File.split(__text).first(2).map { |part| self.class.new(part) }
+    def readlink = self.class.__new(File.readlink(__text))
+    def basename(...) = self.class.__new(File.basename(__text, ...))
+    def dirname = self.class.__new(File.dirname(__text))
+    def expand_path(...) = self.class.__new(File.expand_path(__text, ...))
+    def split = File.split(__text).first(2).map { |part| self.class.__new(part) }
     def empty? = FileTest.directory?(__text) ? Dir.empty?(__text) : FileTest.empty?(__text)
 
     def glob(pattern, flags = 0)
@@ -88,7 +88,7 @@ RubyVM::FrozenCore.built_in["pathname.so"] = lambda do
       Dir.glob(pattern, flags, base: __text).map { |name| self + name }
     end
 
-    def entries = Dir.entries(__text).map { |name| self.class.new(name) }
+    def entries = Dir.entries(__text).map { |name| self.class.__new(name) }
     def mkdir(*mode) = Dir.mkdir(__text, *mode)
     def rmdir = Dir.rmdir(__text)
     def opendir(&block) = Dir.open(__text, &block)
@@ -96,7 +96,7 @@ RubyVM::FrozenCore.built_in["pathname.so"] = lambda do
     def each_entry
       return __to_enum(:each_entry) unless block_given?
 
-      Dir.foreach(__text) { |name| yield self.class.new(name) }
+      Dir.foreach(__text) { |name| yield self.class.__new(name) }
     end
 
     def unlink
@@ -112,17 +112,17 @@ RubyVM::FrozenCore.built_in["pathname.so"] = lambda do
 
     class << self
       def glob(*args, **opts)
-        return Dir.glob(*args, **opts) { |name| yield new(name) } if block_given?
+        return Dir.glob(*args, **opts) { |name| yield __new(name) } if block_given?
 
-        Dir.glob(*args, **opts).map { |name| new(name) }
+        Dir.glob(*args, **opts).map { |name| __new(name) }
       end
 
-      def getwd = new(Dir.getwd)
+      def getwd = __new(Dir.getwd)
       alias pwd getwd
     end
   end
 
   module Kernel
-    module_function def Pathname(path) = path.instance_of?(Pathname) ? path : Pathname.new(path)
+    module_function def Pathname(path) = path.instance_of?(Pathname) ? path : Pathname.__new(path)
   end
 end

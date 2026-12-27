@@ -5,9 +5,9 @@ class IO
       length = length.nil? ? -1 : Integer.__int(length)
       offset = offset.nil? ? -1 : Integer.__int(offset)
       ours = []
-      reader = __copy_end(from, ours) { |path| File.new(path, File::RDONLY | File::NOCTTY) }
+      reader = __copy_end(from, ours) { |path| File.__new(path, File::RDONLY | File::NOCTTY) }
       reader&.readpartial(0)
-      writer = __copy_end(to, ours) { |path| File.new(path, File::WRONLY | File::CREAT | File::TRUNC | File::NOCTTY, 0o666) }
+      writer = __copy_end(to, ours) { |path| File.__new(path, File::WRONLY | File::CREAT | File::TRUNC | File::NOCTTY, 0o666) }
       if writer
         writer = writer.__out
         writer.fileno

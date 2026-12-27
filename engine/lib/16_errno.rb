@@ -6,7 +6,7 @@ class SystemCallError
       return super unless equal?(SystemCallError)
 
       args << opts unless opts.empty?
-      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..3)" unless args.size.between?(1, 3)
+      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..3)" unless args.size.__between?(1, 3)
 
       message, number, where = args
       message, number = nil, message if args.size == 1 && Integer === message
@@ -15,7 +15,7 @@ class SystemCallError
       made
     end
 
-    def exception(...) = new(...)
+    def exception(...) = __new(...)
 
     def ===(other)
       if !(Exception === other && other.class.ancestors.include?(SystemCallError))
@@ -61,7 +61,7 @@ module Errno
     elsif (same = @known[number])
       const_set(name, same)
     else
-      made = Class.new(SystemCallError)
+      made = Class.__new(SystemCallError)
       const_set(name, made)
       made.const_set(:Errno, number)
       @known[number] = made
@@ -73,7 +73,7 @@ module Errno
 
     # The class for a number, made when the system gives one Ruby has no name for.
     def __class(number)
-      @known[number] ||= const_set("E#{number.to_s.rjust(3, "0")}", Class.new(SystemCallError)).tap { |c| c.const_set(:Errno, number) }
+      @known[number] ||= const_set("E#{number.to_s.rjust(3, "0")}", Class.__new(SystemCallError)).tap { |c| c.const_set(:Errno, number) }
     end
   end
 end

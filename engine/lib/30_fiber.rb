@@ -3,7 +3,7 @@ class ThreadError < StandardError; end
 
 class Fiber
   def self.new(*args, **opts, &block)
-    made = allocate
+    made = __alloc
     made.__send__(:initialize, *args, **opts, &block)
     made
   end
@@ -24,7 +24,7 @@ class Fiber
     when true then Fiber.current.__storage&.dup
     when nil then nil
     when Hash
-      Kernel.raise FrozenError.new("storage must not be frozen", receiver: given) if given.frozen?
+      Kernel.raise FrozenError.__new("storage must not be frozen", receiver: given) if given.frozen?
 
       given.each_key { |k| Kernel.raise TypeError, "wrong argument type #{k.class} (expected Symbol)" unless Symbol === k }
       given.dup
@@ -35,7 +35,7 @@ class Fiber
   # The running fiber. A thread's first one gets its object here.
   def self.current
     __now || begin
-      root = allocate
+      root = __alloc
       root.__root(__adopt(root))
       root
     end
@@ -171,7 +171,7 @@ class Fiber
 
   def __deliver(value, how)
     if equal?(Fiber.current)
-      __raise(how == 1 ? value : RuntimeError.new(""))
+      __raise(how == 1 ? value : RuntimeError.__new(""))
     elsif @__resuming
       @__resuming.__deliver(value, how)
     elsif @__status == :suspended && !@__yielding
