@@ -17,7 +17,7 @@ missing = (declared - defined - inline - types).sort
 File.write "c/capi_missing.c", <<~C
   /* Written by capi_missing.rb. Do not edit. What the C API library does not have yet: #{missing.size} functions. */
   __attribute__((noreturn)) void bor_missing(const char *name);
-  #define MISSING(name) void name(void) { bor_missing(#name); }
+  #define MISSING(name) __attribute__((weak)) void name(void) { bor_missing(#name); }
   #{missing.map { |n| "MISSING(#{n})" }.join("\n")}
 C
 puts "#{missing.size} missing of #{(declared - inline - types).size}"

@@ -34,6 +34,7 @@ typedef struct {
   void (*mark)(uint64_t slot, void (*add)(const uint64_t *from, uint64_t n));
   int (*has)(uint64_t slot);
   void (*doom)(uint64_t slot);
+  uint64_t (*size)(uint64_t slot);
 } BorLib;
 
 /* What c/strand.c keeps for each stack while another one runs: the innermost stay, and where its outermost one began. */

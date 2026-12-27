@@ -7,6 +7,7 @@
 #include <ruby/io.h>
 #include <ruby/re.h>
 #include <ruby/st.h>
+#include <ruby/util.h>
 #undef snprintf
 #undef vsnprintf
 #undef memcmp
@@ -43,6 +44,8 @@ ID bor_from_id(uint64_t n);
 #define HOW_PUBLIC (1ull << 32)
 #define HOW_KW (1ull << 33)
 VALUE bor_call(VALUE recv, const char *name, int argc, ...);
+/* A call with everything said: `how` is HOW_ flags. Keywords become a hash. */
+VALUE bor_call_how(VALUE recv, ID id, uint64_t how, int argc, const VALUE *argv, VALUE blk);
 /* The method a core class was born with. */
 VALUE bor_core(VALUE recv, VALUE klass, const char *name, int argc, ...);
 VALUE bor_vformat(rb_encoding *enc, const char *fmt, va_list ap);

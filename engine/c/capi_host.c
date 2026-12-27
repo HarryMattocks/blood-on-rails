@@ -136,4 +136,5 @@ uint64_t bor_capi_mark(uint64_t slot, uint64_t *n) {
   return (uint64_t)found;
 }
 int32_t bor_capi_has(uint64_t slot) { return lib.has ? lib.has(slot) : 0; }
+uint64_t bor_capi_size(uint64_t slot) { return lib.size ? lib.size(slot) : 0; }
 void bor_capi_doom(uint64_t slot) { if (lib.doom) lib.doom(slot); }

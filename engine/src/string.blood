@@ -39,6 +39,7 @@ pub fn Vm.lossy(vm: Vm, v: u64) -> str { std.text.from_utf8_lossy(vm.strs[slot(v
 pub fn Vm.str_writable(mut vm: Vm, v: u64) needs { Os } fails { Rb } {
     if vm.strs[slot(v)].frozen { let _ = vm.frozen_error(v)? }
     vm.strs[slot(v)].state = 0
+    vm.strs[slot(v)].ended = false
     vm.str_unlend(v)
 }
 
@@ -359,7 +360,7 @@ fn Vm.str_push(mut vm: Vm, x: u64, v: u64) needs { Os } fails { Rb } {
     vm.strs[slot(x)].state = if was == S_ASCII && n < 128 { was } else { 0 }
 }
 /// Raise if a string is frozen, but keep what is known of its bytes.
-@inline fn Vm.str_writable_keep(mut vm: Vm, v: u64) needs { Os } fails { Rb } { if vm.strs[slot(v)].frozen { let _ = vm.frozen_error(v)? }; vm.str_unlend(v) }
+@inline fn Vm.str_writable_keep(mut vm: Vm, v: u64) needs { Os } fails { Rb } { if vm.strs[slot(v)].frozen { let _ = vm.frozen_error(v)? }; vm.strs[slot(v)].ended = false; vm.str_unlend(v) }
 
 /// rb: String#<</1
 fn str_append(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {

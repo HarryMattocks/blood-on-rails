@@ -22,6 +22,7 @@ pub shareable extern service Cext {
     /// Runs an object's mark function and gives what it marked.
     fn mark(slot: u64, mut count: u64) -> u64 = "bor_capi_mark";
     fn has(slot: u64) -> i32 = "bor_capi_has";
+    fn size(slot: u64) -> u64 = "bor_capi_size";
     /// The object is gone: free what it held once the collector is done.
     fn doom(slot: u64) = "bor_capi_doom";
 }
@@ -43,8 +44,12 @@ pub struct Capi {
     call: u32, block: u32,
     /// A global variable was set since C last looked: `rb_stdout` and its like follow.
     stale: bool,
+    /// The error that a C rescue or ensure function is at work on, and the frames and strand it was called from.
+    err: u64, err_at: u64, err_in: u32,
+    /// Strings that C has locked. They are marked frozen for as long.
+    locked: Map<u64, bool>,
 }
-pub fn Capi.new() -> Capi { Capi { spot: Spot { n: 0 }, on: false, allocs: Map.new<u32, u64>(), first: Map.new<u64, u32>(), looked: 0, globals: Map.new<u32, (u64, u64, u64)>(), types: Map.new<u32, u64>(), call: 0, block: 0, stale: false } }
+pub fn Capi.new() -> Capi { Capi { spot: Spot { n: 0 }, on: false, allocs: Map.new<u32, u64>(), first: Map.new<u64, u32>(), looked: 0, globals: Map.new<u32, (u64, u64, u64)>(), types: Map.new<u32, u64>(), call: 0, block: 0, stale: false, err: NIL, err_at: 0, err_in: 0, locked: Map.new<u64, bool>() } }
 
 // c/capi.h has the same numbers.
 const E_CALL: u32 = 0
@@ -218,6 +223,8 @@ fn Vm.may_be(vm: Vm, v: u64) -> bool {
 /// What C holds on the running strand's stack, and what it asked to keep.
 pub fn Vm.capi_marks(mut vm: Vm) needs { Os } {
     if !vm.capi.on { return }
+    vm.heap.mark(vm.capi.err)
+    for v in vm.capi.locked.keys_view() { vm.heap.mark(v) }
     let n = 0u64
     let at = Cext.roots(-1, mut n)
     vm.mark_words(at, n)
@@ -227,6 +234,19 @@ pub fn Vm.capi_strand_marks(mut vm: Vm, strand: u64) needs { Os } {
     let n = 0u64
     let at = Cext.roots(strand.to_i32(), mut n)
     vm.mark_words(at, n)
+}
+/// About how much memory an object takes, for ObjectSpace.memsize_of.
+/// rb: RubyVM::FrozenCore.__memsize/1
+fn capi_memsize(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let v = vm.st[a.at + 1]
+    let more = match kind(v) {
+        K_STR => { let n = vm.strs[slot(v)].b.len(); if n > 23 { n + 1 } else { 0 } },
+        K_ARRAY => { let n = vm.arrs[slot(v)].v.len(); if n > 3 { n * 8 } else { 0 } },
+        K_HASH => vm.hshs[slot(v)].keys.len() * 24,
+        K_OBJECT => { let n = vm.objs[slot(v)].iv.len() * 8; (if n > 24 { n } else { 0 }) + if vm.capi.on { Cext.size(slot(v)) } else { 0 } },
+        _ => 0,
+    }
+    if kind(v) == 63 || kind(v) < K_STR { int(0) } else { int((40 + more).to_i64()) }
 }
 /// What a C object holds, by its own mark function.
 @inline(never) pub fn Vm.capi_mark(mut vm: Vm, i: u64) needs { Os } {
@@ -286,6 +306,25 @@ fn lent_words(at: u64, n: u64) -> Vec<u64> needs { Os } {
     let p: std.ffi.MutPtr<Vec<u64>> = std.ffi.MutPtr.from_raw(Cext.scratch())
     p.take()
 }
+/// Where a list keeps its items. An empty list goes to C as an address that all empty lists share, so it must hold one
+/// while C looks.
+fn lend_bytes(mut b: Vec<u8>) -> u64 needs { Os } {
+    if b.len() > 0 { return Cext.addr(mut b) }
+    // One item long for a moment, without touching what C may have put there.
+    b.reserve(1)
+    let p: std.ffi.MutPtr<Vec<u8>> = std.ffi.MutPtr.from_raw(Cext.scratch())
+    p.put(std.mem.take(mut b))
+    let at = peek(Cext.scratch())
+    b = p.take()
+    at
+}
+fn lend_words(mut b: Vec<u64>) -> u64 needs { Os } {
+    if b.len() > 0 { return Cext.addr64(mut b) }
+    b.push(NIL)
+    let at = Cext.addr64(mut b)
+    b.truncate(0)
+    at
+}
 fn poke(at: u64, v: u64) needs { Os } { let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(at); p.write(v) }
 fn peek(at: u64) -> u64 needs { Os } { let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(at); p.read() }
 
@@ -305,25 +344,31 @@ fn c_str_buf(mut vm: Vm, room: u64, enc: u64) -> u64 { let b: Vec<u8> = []; b.re
 fn Vm.c_want(mut vm: Vm, v: u64, k: u64, name: str) needs { Os } fails { Rb } {
     if kind(v) != k { let _ = vm.raise("TypeError", "wrong argument type ${vm.type_shown(v)} (expected $name)")? }
 }
-/// The bytes of a string, followed by a NUL, where the engine keeps them. They stay there until the string grows.
+/// The bytes of a string, where the engine keeps them, followed by a NUL. They stay there until the string grows. The NUL
+/// is not written each time: C may have put bytes past the end already, to make them part of the string with
+/// rb_str_set_len.
 /// c: str_mem
 fn c_str_mem(mut vm: Vm, v: u64, len: u64) -> u64 needs { Os } fails { Rb } {
     vm.c_want(v, K_STR, "String")?
     let i = slot(v)
     let n = vm.strs[i].b.len()
     if len != 0 { poke(len, n) }
-    let end = enc_min(vm.strs[i].enc)
-    for _ in 0..end { vm.strs[i].b.push(0) }
-    vm.strs[i].b.truncate(n)
-    Cext.addr(mut vm.strs[i].b)
+    if !vm.strs[i].ended {
+        for _ in 0..enc_min(vm.strs[i].enc) { vm.strs[i].b.push(0) }
+        vm.strs[i].b.truncate(n)
+        vm.strs[i].ended = true
+    }
+    lend_bytes(mut vm.strs[i].b)
 }
 /// c: str_len
 fn c_str_length(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { vm.c_want(v, K_STR, "String")?; vm.strs[slot(v)].b.len() }
 /// Say that C is about to write into a string: raise if it is frozen, and make room for `more` bytes past its end.
 /// c: str_modify
 fn c_str_modify(mut vm: Vm, v: u64, more: u64) -> u64 needs { Os } fails { Rb } {
+    let ended = vm.strs[slot(v)].ended
     vm.str_writable(v)?
     vm.strs[slot(v)].b.reserve(more + 4)
+    vm.strs[slot(v)].ended = ended
     0
 }
 /// c: str_room
@@ -341,7 +386,6 @@ fn c_str_set_len(mut vm: Vm, v: u64, n: u64) -> u64 needs { Os } fails { Rb } {
         poke(Cext.scratch() + 8, n)
         vm.strs[i].b = p.take()
     } else { vm.strs[i].b.truncate(n) }
-    let _ = c_str_mem(mut vm, v, 0)?
     v
 }
 /// c: str_cat
@@ -350,7 +394,7 @@ fn c_str_cat(mut vm: Vm, v: u64, at: u64, n: u64) -> u64 needs { Os } fails { Rb
     if n == 0 { return v }
     // It may be part of the string itself.
     let i = slot(v)
-    let own = Cext.addr(mut vm.strs[i].b)
+    let own = lend_bytes(mut vm.strs[i].b)
     if at >= own && at < own + vm.strs[i].b.len() { let copy = lent_bytes(at, n).clone(); vm.strs[i].b.push_bytes(copy) } else { let from = lent_bytes(at, n); vm.strs[i].b.push_bytes(from) }
     v
 }
@@ -421,6 +465,24 @@ fn c_str_code(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { vm.hash_cod
 fn c_str_same(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } { of_bool(vm.str_same(x, y)) }
 /// c: str_order
 fn c_str_order(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } { vm.str_cmp(x, y).to_u64() }
+
+/// c: str_lock
+fn c_str_lock(mut vm: Vm, v: u64, on: u64) -> u64 needs { Os } fails { Rb } {
+    vm.c_want(v, K_STR, "String")?
+    let held = vm.capi.locked.lookup(v) is .Some(_)
+    if on != 0 {
+        if held { vm.raise("RuntimeError", "temporal locking already locked string")? }
+        vm.str_writable(v)?
+        vm.capi.locked.insert(v, true)
+    } else {
+        if !held { vm.raise("RuntimeError", "temporal unlocking already unlocked string")? }
+        let _ = vm.capi.locked.remove(v)
+    }
+    vm.strs[slot(v)].frozen = on != 0
+    v
+}
+/// c: re_set_enc
+fn c_re_set_enc(mut vm: Vm, v: u64, enc: u64) -> u64 { vm.regs[slot(v)].enc = enc.to_u8(); v }
 
 // ---------- symbols ----------
 
@@ -507,8 +569,7 @@ fn c_ary_len(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { vm.c_want(v,
 fn c_ary_ptr(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     vm.c_want(v, K_ARRAY, "Array")?
     let i = slot(v)
-    if vm.arrs[i].v.cap() == 0 { vm.arrs[i].v.reserve(1) }
-    Cext.addr64(mut vm.arrs[i].v)
+    lend_words(mut vm.arrs[i].v)
 }
 /// c: ary_push
 fn c_ary_push(mut vm: Vm, v: u64, x: u64) -> u64 needs { Os } fails { Rb } { vm.arr_writable(v)?; vm.arrs[slot(v)].v.push(x); v }
@@ -772,7 +833,18 @@ fn c_call_super(mut vm: Vm, me: u64, m: u64, how: u64, argv: u64, blk: u64) -> u
     let kw = vm.push_args(how, argv, how >> 33 & 1 == 1)
     let name = if d.root != 0 { d.root } else { d.name }
     let next = vm.find_below(vm.class_of(me), name, d.owner)
-    if next == 0 { vm.st.truncate(at); vm.no_super(me, name)? }
+    if next == 0 {
+        vm.st.truncate(at)
+        let miss = vm.intern("method_missing")
+        if vm.is_engines(vm.find(vm.class_of(me), miss, 0)) { vm.no_super(me, name)? }
+        let all: Vec<u64> = [sym(name)]
+        let from = lent_words(argv, how & 4294967295).clone()
+        for x in from { all.push(x) }
+        let n = all.len()
+        let list = vm.arr_new(move all)
+        vm.hold_on(list)
+        return c_call(mut vm, me, miss.to_u64(), how >> 32 << 32 | n, lend_words(mut vm.arrs[slot(list)].v), blk)?
+    }
     let ok = try { vm.apply(next, at, vm.st.len() - at - 1, kw, blk, 0)?; true } catch { Rb { .. } => false }
     vm.c_finish(ok, at, top)?
 }
@@ -792,6 +864,12 @@ fn c_block_new(mut vm: Vm, f: u64, data: u64, lambda: u64, tag: u64, blk: u64) -
     let me = vm.arr_new([f << 1 | 1, data >> 32 << 1 | 1, (data & 4294967295) << 1 | 1, if vm.may_be(data) { data } else { NIL }, tag << 1 | 1, blk])
     let m = vm.mth_put(Mth { me, meth: vm.capi.block, bound: true })
     vm.prc_put(Prc { iseq: 0, env: NIL, me: NIL, lambda: lambda != 0, meth: 0, cref: 0, native: 2, val: m, cls: 0 })
+}
+/// A block as a lambda, unless it was a proc already when it was passed.
+/// c: block_lambda
+fn c_block_lambda(mut vm: Vm, v: u64) -> u64 {
+    let p = vm.prcs[slot(v)]
+    if p.here && p.native == 0 { vm.prc_put(Prc { lambda: true, here: false, ..p }) } else { v }
 }
 /// c: responds
 fn c_responds(mut vm: Vm, v: u64, id: u64, private: u64) -> u64 needs { Os } fails { Rb } { of_bool(vm.responds(v, id.to_u32(), private != 0)?) }
@@ -827,6 +905,12 @@ fn c_go_on(mut vm: Vm, from: u64) -> u64 needs { Os } fails { Rb } {
     vm.now = Pending { kind: k, val: peek(from + 8), target: peek(from + 16), iseq: peek(from + 24).to_u32() }
     fail Rb { n: 0 }
 }
+/// What `$!` is while C handles an error. Returns what it was.
+/// c: handling
+fn c_handling(mut vm: Vm, v: u64) -> u64 { let was = vm.capi.err; vm.capi.err = v; vm.capi.err_at = vm.frames.len(); vm.capi.err_in = vm.strands.now; was }
+/// A core class by name, even one that no constant holds.
+/// c: core_class
+fn c_core_class(mut vm: Vm, at: u64, n: u64) -> u64 needs { Os } { let name = std.text.from_utf8_lossy(lent_bytes(at, n).clone()); cls_val(vm.class_named(name)) }
 /// Leave the call that the running Ruby block was given to, as `break` in it does.
 /// c: break
 fn c_break(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {

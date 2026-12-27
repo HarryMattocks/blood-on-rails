@@ -24,6 +24,7 @@ static size_t times(size_t n, size_t size) { size_t r; if (__builtin_mul_overflo
 #undef ruby_xrealloc
 #undef ruby_xrealloc2
 #undef ruby_xfree
+void (ruby_malloc_size_overflow)(size_t n, size_t size) { rb_raise(rb_eArgError, "malloc: possible integer overflow (%" PRIuSIZE "*%" PRIuSIZE ")", n, size); }
 void *ruby_xmalloc(size_t n) { if ((ssize_t)n < 0) rb_raise(rb_eNoMemError, "tried to allocate too big memory"); return got(malloc(n ? n : 1)); }
 void *ruby_xmalloc2(size_t n, size_t size) { return ruby_xmalloc(times(n, size)); }
 void *ruby_xcalloc(size_t n, size_t size) { size_t all = times(n, size); return got(calloc(1, all ? all : 1)); }
@@ -286,12 +287,12 @@ VALUE (rb_cstr_to_inum)(const char *s, int base, int strict) {
   VALUE t = rb_str_new_cstr(s);
   return rb_str_to_inum(t, base, strict);
 }
-VALUE (rb_cstr2inum)(const char *s, int base) { return rb_cstr_to_inum(s, base, base == 2); }
+VALUE (rb_cstr2inum)(const char *s, int base) { return rb_cstr_to_inum(s, base, base == 0); }
 VALUE (rb_str_to_inum)(VALUE s, int base, int strict) {
   if (strict) return bor_call(rb_mKernel, "Integer", 2, s, INT2FIX(base < 0 ? 0 : base));
   return bor_core(s, rb_cString, "to_i", 1, INT2FIX(base < 0 ? -base : base));
 }
-VALUE (rb_str2inum)(VALUE s, int base) { return rb_str_to_inum(s, base, base == 2); }
+VALUE (rb_str2inum)(VALUE s, int base) { return rb_str_to_inum(s, base, base == 0); }
 double (rb_str_to_dbl)(VALUE s, int strict) { return rb_num2dbl(strict ? rb_Float(s) : bor_core(s, rb_cString, "to_f", 0)); }
 double (rb_cstr_to_dbl)(const char *s, int strict) { return rb_str_to_dbl(rb_str_new_cstr(s), strict); }
 #undef strtod
@@ -633,11 +634,11 @@ VALUE (rb_mod_module_exec)(int argc, const VALUE *argv, VALUE v) { return rb_fun
 void (rb_extend_object)(VALUE v, VALUE m) { rb_include_module(rb_singleton_class(v), m); }
 void (rb_obj_call_init)(VALUE v, int argc, const VALUE *argv) { rb_obj_call_init_kw(v, argc, argv, RB_NO_KEYWORDS); }
 void (rb_obj_call_init_kw)(VALUE v, int argc, const VALUE *argv, int kw) {
-  ask(call, v, bor_id(rb_intern("initialize")), (uint32_t)argc | (kw == RB_PASS_KEYWORDS || (kw == RB_PASS_CALLED_KEYWORDS && rb_keyword_given_p()) ? HOW_KW : 0), argv, TOP->blk);
+  bor_call_how(v, rb_intern("initialize"), kw == RB_PASS_KEYWORDS || (kw == RB_PASS_CALLED_KEYWORDS && rb_keyword_given_p()) ? HOW_KW : 0, argc, argv, TOP->blk);
 }
 VALUE (rb_class_new_instance_kw)(int argc, const VALUE *argv, VALUE k, int kw) {
   VALUE v = rb_obj_alloc(k);
-  ask(call, v, bor_id(rb_intern("initialize")), (uint32_t)argc | (kw == RB_PASS_KEYWORDS || (kw == RB_PASS_CALLED_KEYWORDS && rb_keyword_given_p()) ? HOW_KW : 0), argv, Qnil);
+  bor_call_how(v, rb_intern("initialize"), kw == RB_PASS_KEYWORDS || (kw == RB_PASS_CALLED_KEYWORDS && rb_keyword_given_p()) ? HOW_KW : 0, argc, argv, Qnil);
   return v;
 }
 VALUE (rb_class_new_instance)(int argc, const VALUE *argv, VALUE k) { return rb_class_new_instance_kw(argc, argv, k, RB_NO_KEYWORDS); }
@@ -655,6 +656,10 @@ st_index_t (rb_ivar_count)(VALUE v) { return (st_index_t)RARRAY_LEN(ask1(iv_name
 typedef int EachIvar(ID, VALUE, st_data_t);
 #undef rb_ivar_foreach
 void rb_ivar_foreach(VALUE v, EachIvar *f, st_data_t arg) {
+  if (RB_TYPE_P(v, T_CLASS) || RB_TYPE_P(v, T_MODULE)) {
+    VALUE own = bor_core(v, rb_cModule, "class_variables", 1, Qfalse);
+    for (long i = 0; i < RARRAY_LEN(own); i++) { ID id = SYM2ID(rb_ary_entry(own, i)); if (f(id, rb_cvar_get(v, id), arg) == ST_STOP) return; }
+  }
   VALUE names = ask1(iv_names, v);
   for (long i = 0; i < RARRAY_LEN(names); i++) {
     ID id = SYM2ID(rb_ary_entry(names, i));
@@ -710,7 +715,10 @@ VALUE (rb_path_to_class)(VALUE path) {
   }
 }
 VALUE (rb_path2class)(const char *path) { return rb_path_to_class(rb_str_new_cstr(path)); }
-VALUE (rb_cvar_defined)(VALUE k, ID id) { return bor_core(k, rb_cModule, "class_variable_defined?", 1, ID2SYM(id)); }
+VALUE (rb_cvar_defined)(VALUE k, ID id) {
+  /* As in CRuby, a class instance variable counts too. */
+  if (rb_id2name(id)[1] != '@') { for (; RTEST(k); k = ask1(class_up, k)) if (RTEST(rb_ivar_defined(k, id))) return Qtrue; return Qfalse; }
+  return bor_core(k, rb_cModule, "class_variable_defined?", 1, ID2SYM(id)); }
 VALUE (rb_cvar_get)(VALUE k, ID id) { return bor_core(k, rb_cModule, "class_variable_get", 1, ID2SYM(id)); }
 void (rb_cvar_set)(VALUE k, ID id, VALUE v) { bor_core(k, rb_cModule, "class_variable_set", 2, ID2SYM(id), v); }
 VALUE (rb_cv_get)(VALUE k, const char *name) { return rb_cvar_get(k, rb_intern(name)); }
@@ -721,7 +729,7 @@ VALUE (rb_mod_remove_cvar)(VALUE m, VALUE n) { return bor_core(m, rb_cModule, "r
 static ID global_id(const char *name) { return *name == '$' ? rb_intern(name) : rb_intern_str(rb_sprintf("$%s", name)); }
 VALUE (rb_gv_get)(const char *name) { return ask3(global, bor_id(global_id(name)), 0, 0); }
 VALUE (rb_gv_set)(const char *name, VALUE v) { return ask3(global, bor_id(global_id(name)), 1, v); }
-VALUE (rb_f_global_variables)(void) { return bor_call(rb_mKernel, "global_variables", 0); }
+VALUE (rb_f_global_variables)(void) { return rb_eval_string("global_variables"); }
 VALUE (rb_gvar_var_getter)(ID id, VALUE *at) { return at ? *at : Qnil; }
 void (rb_gvar_var_setter)(VALUE v, ID id, VALUE *at) { *at = v; }
 VALUE (rb_gvar_val_getter)(ID id, VALUE *at) { return (VALUE)at; }
@@ -775,6 +783,7 @@ VALUE (rb_define_module_id_under)(VALUE under, ID id) {
   return m;
 }
 VALUE (rb_define_module_under)(VALUE under, const char *name) { return rb_define_module_id_under(under, rb_intern(name)); }
+VALUE (rb_define_module_id)(ID id) { return rb_module_new(); }
 VALUE (rb_define_module)(const char *name) { return rb_define_module_id_under(rb_cObject, rb_intern(name)); }
 void (rb_include_module)(VALUE k, VALUE m) { Check_Type(m, T_MODULE); bor_core(m, rb_cModule, "append_features", 1, k); }
 void (rb_prepend_module)(VALUE k, VALUE m) { Check_Type(m, T_MODULE); bor_core(m, rb_cModule, "prepend_features", 1, k); }

@@ -491,7 +491,7 @@ fn Vm.ivars(vm: Vm, v: u64) -> Vec<u32> {
     match kind(v) {
         K_OBJECT => { for (name, i) in vm.classes[vm.objs[slot(v)].cls.to_u64()].shape.entries() { if i.to_u64() < vm.objs[slot(v)].iv.len() && vm.objs[slot(v)].iv[i.to_u64()] != UNDEF { out.push(name) } } },
         K_CLASS => { for k in vm.classes[slot(v)].iv.keys() { out.push(k) } },
-        _ => if vm.extra.get_view(v) is .Some(m) { for k in m.keys() { out.push(k) } },
+        _ => if vm.extra.get_view(v) is .Some(m) { for k in m.keys() { if (m.lookup(k) ?? UNDEF) != UNDEF { out.push(k) } } },
     }
     out.retain { n => !is_own_name(vm.syms[n.to_u64()]) }
     out
@@ -1259,6 +1259,8 @@ pub fn Vm.show_in(mut vm: Vm, mut out: std.bytes.Bytes, v: u64) needs { Os } fai
                 vm.showing.push(v)
                 out.push_str("#<${vm.class_name(vm.real_class(v))}:0x${hex16(slot(v))}")
                 let names = vm.ivars(v)
+                // C extensions may keep some without an @.
+                names.retain { n => vm.syms[n.to_u64()].starts_with("@") }
                 let first = true
                 for n in names {
                     out.push_str(if first { " " } else { ", " })

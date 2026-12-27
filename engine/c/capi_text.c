@@ -70,6 +70,7 @@ void (rb_enc_set_index)(VALUE v, int i) { rb_check_frozen(v); rb_enc_associate_i
 VALUE (rb_enc_associate_index)(VALUE v, int i) {
   rb_check_frozen(v);
   if (!rb_enc_from_index(i)) rb_raise(rb_eEncodingError, "encoding index out of bound: %d", i);
+  if (RB_TYPE_P(v, T_REGEXP)) return ask2(re_set_enc, v, i);
   if (!RB_TYPE_P(v, T_STRING)) rb_raise(rb_eArgError, "cannot set encoding on non-encoding capable object");
   return ask2(str_set_enc, v, i);
 }
@@ -169,6 +170,8 @@ int (rb_symname_p)(const char *s) { return rb_enc_symname_p(s, rb_ascii8bit_enco
 long bor_str_len(VALUE s) { return (long)ask1(str_len, s); }
 char *bor_str_ptr(VALUE s) { return (char *)ask2(str_mem, s, 0); }
 char *bor_str_mem(VALUE s, long *n) { return (char *)ask2(str_mem, s, n); }
+/* The length was set, and a NUL goes after it. */
+static VALUE sized(VALUE s) { bor_str_ptr(s); return s; }
 
 static VALUE make(const char *p, long n, int enc) {
   if (n < 0) rb_raise(rb_eArgError, "negative string size (or size too big)");
@@ -203,10 +206,12 @@ VALUE (rb_str_buf_new)(long room) { return ask2(str_buf, room < 0 ? 0 : room, AS
 VALUE (rb_str_tmp_new)(long n) { return make(0, n, ASCII8); }
 VALUE (rb_str_new_shared)(VALUE s) { return rb_str_dup(s); }
 VALUE (rb_str_new_frozen)(VALUE s) { return RTEST(ask1(frozen, s)) ? s : rb_str_freeze(rb_str_dup(s)); }
-VALUE (rb_str_new_with_class)(VALUE like, const char *p, long n) { return make(p, n, rb_enc_get_index(like)); }
-VALUE (rb_interned_str)(const char *p, long n) { VALUE s = make(p, n, USASCII); if (!rb_enc_str_asciionly_p(s)) rb_enc_associate_index(s, ASCII8); return ask1(str_kept, s); }
+VALUE (rb_str_new_with_class)(VALUE like, const char *p, long n) { return ask2(set_class, make(p, n, rb_enc_get_index(like)), rb_obj_class(like)); }
+/* An equal string in another encoding is not it. */
+static VALUE kept(VALUE s) { VALUE k = ask1(str_kept, s); return rb_enc_get_index(k) == rb_enc_get_index(s) ? k : rb_str_freeze(s); }
+VALUE (rb_interned_str)(const char *p, long n) { VALUE s = make(p, n, USASCII); if (!rb_enc_str_asciionly_p(s)) rb_enc_associate_index(s, ASCII8); return kept(s); }
 VALUE (rb_interned_str_cstr)(const char *p) { return rb_interned_str(p, (long)strlen(p)); }
-VALUE (rb_enc_interned_str)(const char *p, long n, rb_encoding *e) { return ask1(str_kept, make(p, n, e ? rb_enc_to_index(e) : USASCII)); }
+VALUE (rb_enc_interned_str)(const char *p, long n, rb_encoding *e) { return kept(make(p, n, e ? rb_enc_to_index(e) : USASCII)); }
 VALUE (rb_enc_interned_str_cstr)(const char *p, rb_encoding *e) { return rb_enc_interned_str(p, (long)strlen(p), e); }
 VALUE (rb_str_to_interned_str)(VALUE s) { return ask1(str_kept, s); }
 
@@ -246,14 +251,14 @@ size_t (rb_str_capacity)(VALUE s) { return ask1(str_room, s); }
 void (rb_str_set_len)(VALUE s, long n) {
   ask2(str_modify, s, 0);
   if (n < 0 || n > (long)rb_str_capacity(s)) rb_bug("probable buffer overflow: %ld for %ld", n, (long)rb_str_capacity(s));
-  ask2(str_set_len, s, n);
+  sized(ask2(str_set_len, s, n));
 }
 VALUE (rb_str_resize)(VALUE s, long n) {
   if (n < 0) rb_raise(rb_eArgError, "negative string size (or size too big)");
   long was = RSTRING_LEN(s);
   if (n == was) { ask2(str_modify, s, 0); return s; }
   if (n > was) ask2(str_modify, s, n - was);
-  return ask2(str_set_len, s, n);
+  return sized(ask2(str_set_len, s, n));
 }
 VALUE (rb_str_cat)(VALUE s, const char *p, long n) {
   if (n < 0) rb_raise(rb_eArgError, "negative string size (or size too big)");
@@ -273,13 +278,13 @@ VALUE (rb_enc_str_buf_cat)(VALUE s, const char *p, long n, rb_encoding *e) { ret
 VALUE rb_str_buf_cat_ascii(VALUE s, const char *p) { return rb_enc_str_buf_cat(s, p, (long)strlen(p), rb_usascii_encoding()); }
 VALUE (rb_str_concat)(VALUE s, VALUE more) { return bor_core(s, rb_cString, "<<", 1, more); }
 VALUE (rb_str_freeze)(VALUE s) { return rb_obj_freeze(s); }
-VALUE (rb_str_locktmp)(VALUE s) { if (FL_TEST(s, FL_USER7)) rb_raise(rb_eRuntimeError, "temporal locking already locked string"); FL_SET(s, FL_USER7); return s; }
-VALUE (rb_str_unlocktmp)(VALUE s) { if (!FL_TEST(s, FL_USER7)) rb_raise(rb_eRuntimeError, "temporal unlocking already unlocked string"); FL_UNSET(s, FL_USER7); return s; }
+VALUE (rb_str_locktmp)(VALUE s) { return ask2(str_lock, s, 1); }
+VALUE (rb_str_unlocktmp)(VALUE s) { return ask2(str_lock, s, 0); }
 void (rb_str_free)(VALUE s) { (void)s; }
 VALUE (rb_str_replace)(VALUE s, VALUE t) { return bor_core(s, rb_cString, "replace", 1, t); }
 void (rb_str_shared_replace)(VALUE s, VALUE t) { rb_str_replace(s, t); }
 void (rb_str_update)(VALUE s, long at, long n, VALUE t) { bor_core(s, rb_cString, "[]=", 3, LONG2NUM(at), LONG2NUM(n), t); }
-VALUE (rb_str_drop_bytes)(VALUE s, long n) { ask2(str_modify, s, 0); if (n > RSTRING_LEN(s)) n = RSTRING_LEN(s); long len; char *p = bor_str_mem(s, &len); memmove(p, p + n, (size_t)(len - n)); return ask2(str_set_len, s, len - n); }
+VALUE (rb_str_drop_bytes)(VALUE s, long n) { ask2(str_modify, s, 0); if (n > RSTRING_LEN(s)) n = RSTRING_LEN(s); long len; char *p = bor_str_mem(s, &len); memmove(p, p + n, (size_t)(len - n)); return sized(ask2(str_set_len, s, len - n)); }
 
 /* ---------- strings: asking and deriving ---------- */
 
@@ -342,8 +347,7 @@ VALUE (rb_str_conv_enc_opts)(VALUE s, rb_encoding *from, rb_encoding *to, int fl
 }
 VALUE (rb_str_conv_enc)(VALUE s, rb_encoding *from, rb_encoding *to) { return rb_str_conv_enc_opts(s, from, to, 0, Qnil); }
 VALUE (rb_str_encode)(VALUE s, VALUE to, int flags, VALUE opts) {
-  if (!NIL_P(opts)) { VALUE a[2] = {to, opts}; return rb_funcallv_kw(s, rb_intern("encode"), 2, a, RB_PASS_KEYWORDS); }
-  VALUE h = rb_hash_new();
+  VALUE h = NIL_P(opts) ? rb_hash_new() : rb_hash_dup(opts);
   if ((flags & 0x0f) == 0x02) rb_hash_aset(h, ID2SYM(rb_intern("invalid")), ID2SYM(rb_intern("replace")));
   if ((flags & 0xf0) == 0x20) rb_hash_aset(h, ID2SYM(rb_intern("undef")), ID2SYM(rb_intern("replace")));
   VALUE a[2] = {to, h};
@@ -412,3 +416,88 @@ int (rb_memcicmp)(const void *a, const void *b, long n) {
   while (n--) { int d = rb_tolower(*x++) - rb_tolower(*y++); if (d) return d; }
   return 0;
 }
+
+/* From CRuby's util.c. */
+const signed char ruby_digit36_to_number_table[] = {
+    /*     0  1  2  3  4  5  6  7  8  9  a  b  c  d  e  f */
+    /*0*/ -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    /*1*/ -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    /*2*/ -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    /*3*/  0, 1, 2, 3, 4, 5, 6, 7, 8, 9,-1,-1,-1,-1,-1,-1,
+    /*4*/ -1,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,
+    /*5*/ 25,26,27,28,29,30,31,32,33,34,35,-1,-1,-1,-1,-1,
+    /*6*/ -1,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,
+    /*7*/ 25,26,27,28,29,30,31,32,33,34,35,-1,-1,-1,-1,-1,
+    /*8*/ -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    /*9*/ -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    /*a*/ -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    /*b*/ -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    /*c*/ -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    /*d*/ -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    /*e*/ -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    /*f*/ -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+};
+unsigned long (ruby_scan_oct)(const char *p, size_t n, size_t *used) {
+  const char *s = p;
+  unsigned long v = 0;
+  for (; n-- && *s >= '0' && *s <= '7'; s++) v = v << 3 | (unsigned long)(*s - '0');
+  *used = (size_t)(s - p);
+  return v;
+}
+unsigned long (ruby_scan_hex)(const char *p, size_t n, size_t *used) {
+  const char *s = p;
+  unsigned long v = 0;
+  for (int d; n-- && *s && (d = ruby_digit36_to_number_table[(unsigned char)*s]) >= 0 && d < 16; s++) v = v << 4 | (unsigned long)d;
+  *used = (size_t)(s - p);
+  return v;
+}
+#undef ruby_strdup
+char *(ruby_strdup)(const char *s) { size_t n = strlen(s) + 1; return memcpy(ruby_xmalloc(n), s, n); }
+
+/* From CRuby's util.c. */
+unsigned long
+ruby_scan_digits(const char *str, ssize_t len, int base, size_t *retlen, int *overflow)
+{
+    RBIMPL_ASSERT_OR_ASSUME(base >= 2);
+    RBIMPL_ASSERT_OR_ASSUME(base <= 36);
+
+    const char *start = str;
+    unsigned long ret = 0, x;
+    unsigned long mul_overflow = (~(unsigned long)0) / base;
+
+    *overflow = 0;
+
+    if (!len) {
+        *retlen = 0;
+        return 0;
+    }
+
+    do {
+        int d = ruby_digit36_to_number_table[(unsigned char)*str++];
+        if (d == -1 || base <= d) {
+            --str;
+            break;
+        }
+        if (mul_overflow < ret)
+            *overflow = 1;
+        ret *= base;
+        x = ret;
+        ret += d;
+        if (ret < x)
+            *overflow = 1;
+    } while (len < 0 || --len);
+    *retlen = str - start;
+    return ret;
+}
+VALUE (rb_enc_uint_chr)(unsigned int c, rb_encoding *e) {
+  int n = ONIGENC_CODE_TO_MBCLEN(e, c);
+  if (n == ONIGERR_INVALID_CODE_POINT_VALUE) rb_raise(rb_eRangeError, "invalid codepoint 0x%X in %s", c, rb_enc_name(e));
+  if (n <= 0) rb_raise(rb_eRangeError, "%u out of char range", c);
+  VALUE s = rb_enc_str_new(0, n, e);
+  rb_enc_mbcput(c, RSTRING_PTR(s), e);
+  if (rb_enc_precise_mbclen(RSTRING_PTR(s), RSTRING_END(s), e) != n) rb_raise(rb_eRangeError, "invalid codepoint 0x%X in %s", c, rb_enc_name(e));
+  return s;
+}
+rb_encoding *(rb_find_encoding)(VALUE v) { int i = rb_to_encoding_index(v); return i < 0 ? 0 : rb_enc_from_index(i); }
+/* Every match has its own MatchData here. */
+void (rb_match_busy)(VALUE m) { (void)m; }

@@ -1,6 +1,6 @@
 /* Written by capi_missing.rb. Do not edit. What the C API library does not have yet: 475 functions. */
 __attribute__((noreturn)) void bor_missing(const char *name);
-#define MISSING(name) void name(void) { bor_missing(#name); }
+#define MISSING(name) __attribute__((weak)) void name(void) { bor_missing(#name); }
 MISSING(onig_capture_tree_traverse)
 MISSING(onig_check_linear_time)
 MISSING(onig_copy_encoding)

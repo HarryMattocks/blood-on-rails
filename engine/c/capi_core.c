@@ -77,7 +77,6 @@ void bor_escape(void) {
 void bor_go_on(const Pending *why) { raw(go_on, why->w, 0, 0, 0, 0); bor_escape(); }
 
 /* What rb_protect caught last, for rb_errinfo and rb_jump_tag. */
-#define NOTHING ((Pending){{0, Qnil, 0, 0}})
 static Pending caught = {{0, Qnil, 0, 0}};
 
 int bor_try(VALUE (*body)(VALUE), VALUE arg, VALUE *result, Pending *why) {
@@ -122,13 +121,30 @@ void (rb_set_errinfo)(VALUE err) {
   if (!NIL_P(err) && !RTEST(rb_obj_is_kind_of(err, rb_eException))) rb_raise(rb_eTypeError, "assigning non-exception to $!");
   caught = (Pending){{0, err, 0, 0}};
 }
+/* Runs a function that deals with an error: until it is done, that is `$!` and rb_errinfo. */
+typedef struct { VALUE (*f)(VALUE, VALUE, void *); VALUE arg, err; void *fn; } Handling;
+static VALUE handling(VALUE p) { Handling *h = (Handling *)p; return h->f(h->arg, h->err, h->fn); }
+static VALUE after_only(VALUE arg, VALUE err, void *fn) { return ((VALUE (*)(VALUE))fn)(arg); }
+static VALUE save_with(VALUE arg, VALUE err, void *fn) { return ((VALUE (*)(VALUE, VALUE))fn)(arg, err); }
+static VALUE handle(VALUE (*f)(VALUE, VALUE, void *), VALUE arg, const Pending *why, void *fn) {
+  VALUE r = Qnil, err = why->w[0] == 0 ? (VALUE)why->w[1] : Qnil;
+  Pending was = caught, next;
+  Handling h = {f, arg, err, fn};
+  caught = (Pending){{0, err, 0, 0}};
+  VALUE before = ask1(handling, err);
+  int failed = bor_try(handling, (VALUE)&h, &r, &next);
+  raw(handling, before, 0, 0, 0, 0);
+  caught = was;
+  if (failed) bor_go_on(&next);
+  return r;
+}
 VALUE (rb_ensure)(VALUE (*body)(VALUE), VALUE arg, VALUE (*after)(VALUE), VALUE arg2) {
   VALUE r = Qnil;
   Pending why;
   int failed = bor_try(body, arg, &r, &why);
   volatile VALUE keep = failed ? (VALUE)why.w[1] : r;
+  if (failed) { handle(after_only, arg2, &why, (void *)after); bor_go_on(&why); }
   after(arg2);
-  if (failed) bor_go_on(&why);
   RB_GC_GUARD(keep);
   return r;
 }
@@ -140,11 +156,7 @@ VALUE (rb_vrescue2)(VALUE (*body)(VALUE), VALUE arg, VALUE (*save)(VALUE, VALUE)
   if (why.w[0] == 0) for (VALUE c; (c = va_arg(classes, VALUE)) != 0;) if (RTEST(rb_obj_is_kind_of(why.w[1], c))) { mine = 1; break; }
   if (!mine) bor_go_on(&why);
   if (!save) return Qnil;
-  Pending was = caught;
-  caught = why;
-  r = save(arg2, why.w[1]);
-  caught = was;
-  return r;
+  return handle(save_with, arg2, &why, (void *)save);
 }
 VALUE (rb_rescue2)(VALUE (*body)(VALUE), VALUE arg, VALUE (*save)(VALUE, VALUE), VALUE arg2, ...) {
   va_list ap;
@@ -361,10 +373,22 @@ ID (rb_frame_callee)(void) { return rb_frame_this_func(); }
 /* Keywords must be a hash. */
 static uint64_t kw_how(int splat, int argc, const VALUE *argv) {
   if (splat != RB_PASS_KEYWORDS && !(splat == RB_PASS_CALLED_KEYWORDS && rb_keyword_given_p())) return 0;
-  if (argc > 0 && !RB_TYPE_P(argv[argc - 1], T_HASH)) rb_convert_type_with_id(argv[argc - 1], T_HASH, "Hash", rb_intern("to_hash"));
   return HOW_KW;
 }
-static VALUE call(VALUE me, ID id, uint64_t how, int argc, const VALUE *argv, VALUE blk) { return ask(call, me, bor_id(id), how | (uint32_t)argc, argv, blk); }
+/* The arguments, with the last one made a hash if it stands for keywords and is not one. */
+#define KEYWORDS(how) VALUE fixed[argc + 1]; if (((how) & HOW_KW) && argc > 0 && !RB_TYPE_P(argv[argc - 1], T_HASH)) { \
+  memcpy(fixed, argv, (size_t)argc * sizeof *argv); fixed[argc - 1] = rb_convert_type_with_id(argv[argc - 1], T_HASH, "Hash", rb_intern("to_hash")); argv = fixed; }
+/* The block of the running rb_iterate, for the first call in it. */
+static VALUE passing;
+VALUE bor_call_how(VALUE me, ID id, uint64_t how, int argc, const VALUE *argv, VALUE blk) {
+  static ID binding;
+  KEYWORDS(how)
+  if (!binding) binding = rb_intern("binding");
+  if (id == binding && RTEST(ask2(method_core, bor_class_of(me), bor_id(id)))) rb_raise(rb_eRuntimeError, "Cannot create Binding object for non-Ruby caller");
+  if (passing && NIL_P(blk)) { blk = passing; passing = 0; }
+  return ask(call, me, bor_id(id), how | (uint32_t)argc, argv, blk);
+}
+static VALUE call(VALUE me, ID id, uint64_t how, int argc, const VALUE *argv, VALUE blk) { return bor_call_how(me, id, how, argc, argv, blk); }
 int (rb_keyword_given_p)(void) { return TOP->kw; }
 VALUE (rb_funcallv)(VALUE me, ID id, int argc, const VALUE *argv) { return call(me, id, 0, argc, argv, Qnil); }
 VALUE (rb_funcallv_kw)(VALUE me, ID id, int argc, const VALUE *argv, int kw) { return call(me, id, kw_how(kw, argc, argv), argc, argv, Qnil); }
@@ -373,8 +397,9 @@ VALUE (rb_funcallv_public_kw)(VALUE me, ID id, int argc, const VALUE *argv, int 
 VALUE (rb_funcall_with_block)(VALUE me, ID id, int argc, const VALUE *argv, VALUE blk) { return call(me, id, HOW_PUBLIC, argc, argv, blk); }
 VALUE (rb_funcall_with_block_kw)(VALUE me, ID id, int argc, const VALUE *argv, VALUE blk, int kw) { return call(me, id, HOW_PUBLIC | kw_how(kw, argc, argv), argc, argv, blk); }
 VALUE (rb_funcall_passing_block)(VALUE me, ID id, int argc, const VALUE *argv) { return call(me, id, HOW_PUBLIC, argc, argv, TOP->blk); }
-VALUE (rb_call_super_kw)(int argc, const VALUE *argv, int kw) { return ask(call_super, TOP->self, TOP->method, kw_how(kw, argc, argv) | (uint32_t)argc, argv, TOP->blk); }
+VALUE (rb_call_super_kw)(int argc, const VALUE *argv, int kw) { uint64_t how = kw_how(kw, argc, argv); KEYWORDS(how) return ask(call_super, TOP->self, TOP->method, how | (uint32_t)argc, argv, TOP->blk); }
 VALUE (rb_call_super)(int argc, const VALUE *argv) { return rb_call_super_kw(argc, argv, RB_NO_KEYWORDS); }
+VALUE (rb_apply)(VALUE me, ID id, VALUE args) { VALUE r = call(me, id, 0, (int)RARRAY_LEN(args), RARRAY_CONST_PTR(args), Qnil); RB_GC_GUARD(args); return r; }
 VALUE (rb_current_receiver)(void) { return TOP->self; }
 #undef rb_funcall
 VALUE rb_funcall(VALUE me, ID id, int n, ...) {
@@ -418,7 +443,7 @@ int (rb_method_boundp)(VALUE k, ID id, int ex) {
 
 int (rb_block_given_p)(void) { return RTEST(TOP->blk); }
 void (rb_need_block)(void) { if (!rb_block_given_p()) rb_raise(rb_eLocalJumpError, "no block given"); }
-static VALUE yield(VALUE blk, uint64_t how, int argc, const VALUE *argv, VALUE pass) { return ask4(yield, blk, how | (uint32_t)argc, argv, pass); }
+static VALUE yield(VALUE blk, uint64_t how, int argc, const VALUE *argv, VALUE pass) { KEYWORDS(how) return ask4(yield, blk, how | (uint32_t)argc, argv, pass); }
 VALUE (rb_yield_values2)(int argc, const VALUE *argv) { return yield(TOP->blk, 0, argc, argv, Qnil); }
 VALUE (rb_yield_values_kw)(int argc, const VALUE *argv, int kw) { return yield(TOP->blk, kw_how(kw, argc, argv), argc, argv, Qnil); }
 VALUE (rb_yield)(VALUE v) { return v == Qundef ? rb_yield_values2(0, 0) : rb_yield_values2(1, &v); }
@@ -443,7 +468,14 @@ VALUE (rb_block_proc)(void) {
   if (!rb_block_given_p()) rb_raise(rb_eArgError, "tried to create Proc object without a block");
   return TOP->blk;
 }
-VALUE (rb_block_lambda)(void) { return rb_block_proc(); }
+VALUE (rb_block_lambda)(void) { return ask1(block_lambda, rb_block_proc()); }
+#undef rb_iterate
+VALUE rb_iterate(VALUE (*f)(VALUE), VALUE arg, rb_block_call_func_t blk, VALUE data) {
+  passing = blk ? rb_proc_new(blk, data) : TOP->blk;
+  VALUE r = f(arg);
+  passing = 0;
+  return r;
+}
 VALUE (rb_obj_is_proc)(VALUE v) { return RTEST(rb_obj_is_kind_of(v, rb_cProc)) ? Qtrue : Qfalse; }
 VALUE (rb_proc_call)(VALUE p, VALUE args) { VALUE r = yield(p, 0, (int)RARRAY_LEN(args), RARRAY_CONST_PTR(args), Qnil); RB_GC_GUARD(args); return r; }
 VALUE (rb_proc_call_kw)(VALUE p, VALUE args, int kw) { VALUE r = yield(p, kw_how(kw, (int)RARRAY_LEN(args), RARRAY_CONST_PTR(args)), (int)RARRAY_LEN(args), RARRAY_CONST_PTR(args), Qnil); RB_GC_GUARD(args); return r; }
@@ -561,6 +593,7 @@ void *(rb_check_typeddata)(VALUE v, const rb_data_type_t *t) {
 /* ---------- collecting ---------- */
 
 static void (*marking)(const uint64_t *from, uint64_t n);
+int (rb_during_gc)(void) { return marking != 0; }
 void (rb_gc_mark)(VALUE v) { if (marking) marking(&v, 1); }
 void (rb_gc_mark_movable)(VALUE v) { rb_gc_mark(v); }
 void (rb_gc_mark_maybe)(VALUE v) { rb_gc_mark(v); }
@@ -598,6 +631,7 @@ static void roots(void (*add)(const uint64_t *, uint64_t)) {
   for (size_t i = 0; i < addresses_count; i++) add(addresses[i], 1);
   add(kept, kept_count);
   add(caught.w + 1, 1);
+  if (passing) add(&passing, 1);
 }
 static int has(uint64_t i) { return i < bor_datas_room && bor_datas[i] != 0; }
 static void mark(uint64_t i, void (*add)(const uint64_t *, uint64_t)) {
@@ -635,6 +669,13 @@ static void let_go(struct RData *d) {
   else if (d->data && d->dfree) d->dfree(d->data);
   free(d);
 }
+static uint64_t size(uint64_t i) {
+  if (!has(i)) return 0;
+  struct RTypedData *t = (struct RTypedData *)bor_datas[i];
+  if (t->typed_flag - 1 >= 3 || !t->type->function.dsize) return 0;
+  void *p = t->typed_flag & TYPED_DATA_EMBEDDED ? (char *)t + HEAD : t->data;
+  return p ? t->type->function.dsize(p) : 0;
+}
 static void sweep(void) { while (gone_count) let_go(gone[--gone_count]); }
 
 /* ---------- coming in ---------- */
@@ -662,6 +703,7 @@ static void start(void) {
 #define C(var, path) var = bor_path(path);
 #define N(var)
 #include "capi_names.h"
+  rb_eFatal = ask2(core_class, "fatal", 5);
 }
 
 static uint64_t enter(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d, const uint64_t *argv, uint64_t n) {
@@ -674,11 +716,7 @@ static uint64_t enter(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t 
   f.blk = Qnil;
   f.method = 0;
   f.kw = 0;
-  /* What rb_protect caught is forgotten between one method and the next. */
-  Pending was = caught;
-  int fresh = op == E_CALL || op == E_INIT;
-  if (fresh) caught = NOTHING;
-  if (_setjmp(f.jump)) { TOP = f.prev; if (fresh) caught = was; return BOR_FAIL; }
+  if (_setjmp(f.jump)) { TOP = f.prev; return BOR_FAIL; }
   TOP = &f;
   uint64_t r = Qnil;
   switch (op) {
@@ -709,7 +747,6 @@ static uint64_t enter(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t 
   }
   bor_settle_flags();
   TOP = f.prev;
-  if (fresh) caught = was;
   return r;
 }
 
@@ -720,6 +757,7 @@ __attribute__((visibility("default"))) void bor_capi_library(const BorHost *host
   lib->mark = mark;
   lib->has = has;
   lib->doom = doom;
+  lib->size = size;
 }
 
 __attribute__((noreturn)) void bor_missing(const char *name) { rb_raise(rb_eNotImpError, "engine: the C function %s is not supported yet", name); }

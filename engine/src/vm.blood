@@ -9,7 +9,10 @@ pub bundle Os = { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys
 
 /// `enc` is a place in `Encoding.list`. `state` remembers what the bytes are (see encoding.blood) until they change:
 /// call `str_writable` before changing `b` or `enc`.
-pub struct Str { b: Vec<u8>, enc: u8, frozen: bool, cls: u32, state: u8 = 0 }
+pub struct Str { b: Vec<u8>, enc: u8, frozen: bool, cls: u32, state: u8 = 0,
+    /// C has been told where the bytes are, and a NUL follows them.
+    ended: bool = false,
+}
 pub struct Arr { v: Vec<u64>, frozen: bool, cls: u32 }
 /// Insertion order in `keys`, with UNDEF where a pair was deleted. `codes` holds each key's hash.
 /// `table` is empty for a small hash, else open addressing over pair numbers plus one.
@@ -529,6 +532,7 @@ pub fn Vm.is_frozen(vm: Vm, v: u64) -> bool {
 }
 
 pub fn Vm.frozen_error(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if vm.capi.locked.len() > 0 && vm.capi.locked.lookup(v) is .Some(_) { vm.raise("RuntimeError", "can't modify string; temporarily locked")? }
     // An `inspect` that changes its object comes back here.
     if vm.freezing.contains(v) { vm.freeze_error(vm.class_name(vm.class_of(v)), " ...", v)?; return NIL }
     vm.freezing.push(v)
@@ -589,6 +593,7 @@ pub fn Vm.raise_value(mut vm: Vm, e: u64) -> u64 needs { Os } fails { Rb } {
 pub fn Vm.current_error(vm: Vm) -> u64 {
     let i = vm.frames.len()
     while i > 0 {
+        if i == vm.capi.err_at && vm.capi.err != NIL && vm.capi.err_in == vm.strands.now { return vm.capi.err }
         i = i - 1
         let f = vm.frames[i]
         if f.flags & F_HANDLER != 0 && f.err != NIL { return f.err }

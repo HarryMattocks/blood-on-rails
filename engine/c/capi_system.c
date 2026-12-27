@@ -5,6 +5,7 @@
 #include <ruby/random.h>
 #include <ruby/version.h>
 #include <ruby/vm.h>
+#include <ruby/thread_native.h>
 #include <fcntl.h>
 #include <math.h>
 #include <poll.h>
@@ -507,6 +508,18 @@ void *(rb_thread_call_without_gvl2)(void *(*f)(void *), void *arg, rb_unblock_fu
 VALUE (rb_thread_io_blocking_region)(rb_blocking_function_t *f, void *arg, int fd) { return (VALUE)rb_nogvl((void *(*)(void *))f, arg, RUBY_UBF_IO, 0, 0); }
 VALUE (rb_thread_blocking_region)(rb_blocking_function_t *f, void *arg, rb_unblock_function_t *ubf, void *arg2) { return (VALUE)rb_nogvl((void *(*)(void *))f, arg, ubf, arg2, 0); }
 
+rb_nativethread_id_t (rb_nativethread_self)(void) { return pthread_self(); }
+static void native(const char *what, int n) { if (n) rb_bug("%s: %s", what, strerror(n)); }
+#define NATIVE(fn, type, does) void (fn)(type *p) { native(#fn, does); }
+NATIVE(rb_native_mutex_initialize, rb_nativethread_lock_t, pthread_mutex_init(p, 0)) NATIVE(rb_native_mutex_destroy, rb_nativethread_lock_t, pthread_mutex_destroy(p))
+NATIVE(rb_native_mutex_lock, rb_nativethread_lock_t, pthread_mutex_lock(p)) NATIVE(rb_native_mutex_unlock, rb_nativethread_lock_t, pthread_mutex_unlock(p))
+NATIVE(rb_nativethread_lock_initialize, rb_nativethread_lock_t, pthread_mutex_init(p, 0)) NATIVE(rb_nativethread_lock_destroy, rb_nativethread_lock_t, pthread_mutex_destroy(p))
+NATIVE(rb_nativethread_lock_lock, rb_nativethread_lock_t, pthread_mutex_lock(p)) NATIVE(rb_nativethread_lock_unlock, rb_nativethread_lock_t, pthread_mutex_unlock(p))
+NATIVE(rb_native_cond_initialize, rb_nativethread_cond_t, pthread_cond_init(p, 0)) NATIVE(rb_native_cond_destroy, rb_nativethread_cond_t, pthread_cond_destroy(p))
+NATIVE(rb_native_cond_signal, rb_nativethread_cond_t, pthread_cond_signal(p)) NATIVE(rb_native_cond_broadcast, rb_nativethread_cond_t, pthread_cond_broadcast(p))
+int (rb_native_mutex_trylock)(rb_nativethread_lock_t *p) { int n = pthread_mutex_trylock(p); if (n && n != EBUSY) native("pthread_mutex_trylock", n); return n; }
+void (rb_native_cond_wait)(rb_nativethread_cond_t *c, rb_nativethread_lock_t *m) { native("pthread_cond_wait", pthread_cond_wait(c, m)); }
+
 static VALUE for_fd(int fd) { VALUE h = rb_hash_new(); rb_hash_aset(h, SYM("autoclose"), Qfalse); VALUE a[2] = {INT2FIX(fd), h}; return rb_funcallv_kw(rb_cIO, rb_intern("for_fd"), 2, a, RB_PASS_KEYWORDS); }
 int (rb_wait_for_single_fd)(int fd, int events, struct timeval *t) {
   VALUE wait = t ? DBL2NUM((double)t->tv_sec + (double)t->tv_usec / 1e6) : Qnil;
@@ -626,7 +639,11 @@ VALUE (rb_ractor_stdin)(void) { return rb_gv_get("$stdin"); }
 
 /* ---------- evaluating, loading, ending ---------- */
 
-VALUE (rb_eval_string)(const char *s) { return bor_call(rb_mKernel, "eval", 2, rb_utf8_str_new_cstr(s), bor_path("TOPLEVEL_BINDING")); }
+/* In the Ruby method that called, or at the top when an extension is being loaded. */
+VALUE (rb_eval_string)(const char *s) {
+  VALUE text = rb_utf8_str_new_cstr(s);
+  return TOP->method ? bor_call(rb_mKernel, "eval", 1, text) : bor_call(rb_mKernel, "eval", 2, text, bor_path("TOPLEVEL_BINDING"));
+}
 static VALUE eval_text(VALUE s) { return rb_eval_string((const char *)s); }
 VALUE (rb_eval_string_protect)(const char *s, int *state) { return rb_protect(eval_text, (VALUE)s, state); }
 VALUE (rb_eval_string_wrap)(const char *s, int *state) { return rb_eval_string_protect(s, state); }
@@ -672,24 +689,13 @@ void (rb_fatal)(const char *fmt, ...) {
   va_start(ap, fmt);
   VALUE s = bor_vformat(0, fmt, ap);
   va_end(ap);
-  rb_exc_raise(rb_exc_new_str(rb_eException, s));
+  rb_exc_raise(rb_exc_new_str(rb_eFatal, s));
 }
 void (rb_iter_break_value)(VALUE v);
 VALUE (rb_catch_obj)(VALUE tag, rb_block_call_func_t f, VALUE data) { return rb_block_call(rb_mKernel, rb_intern("catch"), 1, &tag, f, data); }
 VALUE (rb_catch)(const char *tag, rb_block_call_func_t f, VALUE data) { return rb_catch_obj(SYM(tag), f, data); }
 void (rb_throw_obj)(VALUE tag, VALUE v) { bor_call(rb_mKernel, "throw", 2, tag, v); bor_escape(); }
 void (rb_throw)(const char *tag, VALUE v) { rb_throw_obj(SYM(tag), v); }
-#undef rb_iterate
-VALUE rb_iterate(VALUE (*f)(VALUE), VALUE arg, rb_block_call_func_t blk, VALUE data) {
-  BorFrame fr = *TOP;
-  fr.prev = TOP;
-  fr.blk = rb_proc_new(blk, data);
-  if (_setjmp(fr.jump)) { TOP = fr.prev; bor_escape(); }
-  TOP = &fr;
-  VALUE r = f(arg);
-  TOP = fr.prev;
-  return r;
-}
 VALUE (rb_each)(VALUE v) { return rb_funcall_with_block(v, rb_intern("each"), 0, 0, TOP->blk); }
 VALUE (rb_marshal_dump)(VALUE v, VALUE io) { return NIL_P(io) ? bor_call(bor_path("Marshal"), "dump", 1, v) : bor_call(bor_path("Marshal"), "dump", 2, v, io); }
 VALUE (rb_marshal_load)(VALUE v) { return bor_call(bor_path("Marshal"), "load", 1, v); }
@@ -750,7 +756,6 @@ void (rb_backtrace)(void) { VALUE a = rb_make_backtrace(); for (long i = 0; i < 
 VALUE (rb_make_exception)(int argc, const VALUE *argv) {
   if (argc == 0) return Qnil;
   if (argc == 1 && !NIL_P(rb_check_string_type(argv[0]))) return rb_exc_new_str(rb_eRuntimeError, rb_check_string_type(argv[0]));
-  if (argc == 1 && NIL_P(argv[0])) return Qnil;
   rb_check_arity(argc, 1, 3);
   VALUE e = rb_check_funcall(argv[0], rb_intern("exception"), argc > 1, argv + 1);
   if (e == Qundef) rb_raise(rb_eTypeError, "exception class/object expected");
