@@ -907,7 +907,7 @@ fn Vm.separator(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 /// `$/`, or UNDEF when it is as it was at the start.
 fn Vm.line_break(mut vm: Vm) -> u64 needs { Os } fails { Rb } {
-    let id = vm.intern("$$/")
+    let id = if vm.fast.op_g_slash != 0 { vm.fast.op_g_slash } else { vm.intern("$$/") }
     let v = vm.global_get(id)?
     if kind(v) == K_STR && vm.strs[slot(v)].b.len() == 1 && vm.strs[slot(v)].b[0] == 10 { UNDEF } else { v }
 }
@@ -960,7 +960,7 @@ fn Vm.split(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     // 0 white space, 1 a string, 2 every character, 3 a pattern.
     let how: u64 = 1
     if sep == NIL {
-        let id = vm.intern("$$;")
+        let id = if vm.fast.op_g_semi != 0 { vm.fast.op_g_semi } else { vm.intern("$$;") }
         sep = vm.global_get(id)?
         if sep == NIL { how = 0 }
     }
@@ -970,8 +970,10 @@ fn Vm.split(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     }
     if kind(sep) == K_REGEXP {
         how = 3
-        let id = vm.intern("source")
-        let src = vm.call(sep, id, [], NIL)?
+        let src = if vm.regs[slot(sep)].cls == 0 { vm.regs[slot(sep)].src } else {
+            let id = if vm.fast.op_source != 0 { vm.fast.op_source } else { vm.intern("source") }
+            vm.call(sep, id, [], NIL)?
+        }
         if vm.strs[slot(src)].b.len() == 0 { how = 2 } else if vm.is_blank(src) { how = 1; sep = src }
     } else if how != 0 {
         vm.not_broken(sep)?
@@ -1018,11 +1020,13 @@ fn Vm.split(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
             let done: u64 = 0
             let start: u64 = 0
             let empty = false
-            let id = vm.intern("__search")
-            let size = vm.intern("size")
+            let id = if vm.fast.op_search != 0 { vm.fast.op_search } else { vm.intern("__search") }
+            let size = if vm.fast.op_size != 0 { vm.fast.op_size } else { vm.intern("size") }
             let last = NIL
             while done < left {
-                let m = if start > n { NIL } else { vm.call(sep, id, [v, int(start.to_i64()), FALSE], NIL)? }
+                let m = if start > n { NIL } else if kind(sep) == K_REGEXP && vm.regs[slot(sep)].cls == 0 {
+                    vm.re_search(sep, v, start, false)?
+                } else { vm.call(sep, id, [v, int(start.to_i64()), FALSE], NIL)? }
                 if m == NIL { break }
                 let (i, j) = vm.match_bytes(m, 0)?
                 if i == j && i.to_u64() == start {
@@ -1041,7 +1045,7 @@ fn Vm.split(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
                 }
                 last = m
                 empty = false
-                let groups = to_int(vm.call(m, size, [], NIL)?)
+                let groups = if kind(m) == K_MATCH && vm.mats[slot(m)].cls == 0 { (vm.mats[slot(m)].at.len() / 2).to_i64() } else { to_int(vm.call(m, size, [], NIL)?) }
                 for g in 1..groups { let (i, j) = vm.match_bytes(m, g)?; if i >= 0 { cuts.push((i.to_u64(), j.to_u64())) } }
                 done = done + 1
             }
@@ -1106,14 +1110,14 @@ fn str_scan(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let out: Vec<u64> = []
     let from: u64 = 0
     let last: (i64, i64, u64) = (-1, -1, NIL)
-    let size = vm.intern("size")
+    let size = if vm.fast.op_size != 0 { vm.fast.op_size } else { vm.intern("size") }
     let e = vm.strs[slot(v)].enc
     let groups: i64 = -1
     while true {
         let (i, j, m) = vm.pattern_at(pat, v, from)?
         if i < 0 { break }
         last = (i, j, m)
-        if groups < 0 { groups = if m == NIL { 1 } else { to_int(vm.call(m, size, [], NIL)?) } }
+        if groups < 0 { groups = if m == NIL { 1 } else if kind(m) == K_MATCH && vm.mats[slot(m)].cls == 0 { (vm.mats[slot(m)].at.len() / 2).to_i64() } else { to_int(vm.call(m, size, [], NIL)?) } }
         if groups == 1 { out.push(vm.str_part(v, i.to_u64(), j.to_u64())) } else {
             let row: Vec<u64> = []
             for g in 1..groups { let (x, y) = vm.match_bytes(m, g)?; row.push(if x < 0 { NIL } else { vm.str_part(v, x.to_u64(), y.to_u64()) }) }
@@ -1142,14 +1146,14 @@ fn str_lines(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if kind(rs) != K_STR { v = vm.str_copy(v); rs = vm.want_str(rs)? }
     let n = vm.strs[slot(v)].b.len()
     let e = vm.strs[slot(v)].enc
-    let slash = vm.intern("$$/")
+    let slash = if vm.fast.op_g_slash != 0 { vm.fast.op_g_slash } else { vm.intern("$$/") }
     let usual = !enc_ascii(e) && vm.global_get(slash)? == rs && vm.line_break()? == UNDEF
     if !usual { e = vm.enc_same(v, rs)? }
     let ends = vm.strs[slot(rs)].b.len() == enc_min(e) && before_char(vm.strs[slot(rs)].b, e, enc_min(e), 0, 10) == 0
     let mark = rs
     // The usual separator works in any encoding.
     if usual {
-        let id = vm.intern("encode")
+        let id = if vm.fast.op_encode != 0 { vm.fast.op_encode } else { vm.intern("encode") }
         let plain = vm.str_with([10], BINARY)
         mark = vm.call(plain, id, [vm.text.encs[e.to_u64()]], NIL)?
     }

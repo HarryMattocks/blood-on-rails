@@ -60,6 +60,8 @@ pub struct Class {
     new_init: u32 = 0,
     /// 2-bit-per-method Bloom filter over `methods` keys to skip non-matching MRO modules in Vm.find.
     m_bloom: u64 = 0,
+    /// 2-bit-per-class Bloom filter over `mro` entries to reject negative `is_a?` / `===` checks in O(1).
+    mro_bloom: u64 = 0,
 }
 
 @derive(Copy, Eq) pub enum How { Code, Native, Reader, Writer, Proc, Gone,
@@ -87,6 +89,7 @@ pub struct Class {
     here: bool = false,
     /// Cached fast-yield and Symbol#to_proc state.
     fast_bs: u32 = 4294967295,
+    fast_cbase: u32 = 0,
     fast_lead: i8 = -2,
     fast_nloc: u16 = 0,
     fast_no_spread: bool = false,
@@ -382,6 +385,9 @@ pub fn Vm.relink(mut vm: Vm, id: u32) {
     mro.push(id)
     for i in 0..c.includes.len() { vm.spread(c.includes[c.includes.len() - 1 - i], mut mro, up) }
     if up != 0 { for x in vm.classes[up.to_u64()].mro { mro.push(x) } }
+    let mb: u64 = 0
+    for x in mro { mb = mb | mid_bloom(x) }
+    vm.classes[id.to_u64()].mro_bloom = mb
     vm.classes[id.to_u64()].mro = move mro
     let subs = vm.classes[id.to_u64()].subs.clone()
     for s in subs { vm.relink(s) }
@@ -482,7 +488,13 @@ pub fn Vm.singleton(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
     s
 }
 
-pub fn Vm.is_a(vm: Vm, v: u64, c: u32) -> bool { vm.classes[vm.class_of(v).to_u64()].mro.contains(c) }
+@inline pub fn Vm.is_a(vm: Vm, v: u64, c: u32) -> bool {
+    let vc = vm.class_of(v)
+    if vc == c { return true }
+    let k = vc.to_u64()
+    if vm.classes[k].mro_bloom & mid_bloom(c) == 0 { return false }
+    vm.classes[k].mro.contains(c)
+}
 
 @inline @overflow(wrap) pub fn mid_bloom(mid: u32) -> u64 {
     let m = mid.to_u64()

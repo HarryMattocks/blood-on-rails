@@ -62,6 +62,9 @@ pub const OP_LOC1_ADD_LOC0_SET1_LEAVE: u32 = 120
 pub const OP_SELF_LOC_OP_LIT: u32 = 121
 pub const OP_SIGN: u32 = 122
 pub const OP_SEND_AMP: u32 = 123
+pub const OP_PUTINT: u32 = 124
+pub const OP_PUTSYM: u32 = 125
+pub const OP_PUTBOOL: u32 = 126
 
 pub const FK_NONE: u8 = 0
 pub const FK_CODE: u8 = 1
@@ -239,6 +242,7 @@ pub struct Fast {
     op_match_op: u32 = 0, op_default: u32 = 0, op_no_key: u32 = 0, op_seq_q: u32 = 0,
     op_begin: u32 = 0, op_end: u32 = 0, op_exclude_end: u32 = 0, op_byteoffset: u32 = 0,
     op_group_index: u32 = 0, op_at_text: u32 = 0,
+    op_g_slash: u32 = 0, op_g_semi: u32 = 0, op_g_comma: u32 = 0, op_source: u32 = 0, op_encode: u32 = 0,
 }
 
 /// Append a finalized bytecode sequence to the flat `vm.fast.code` buffer and return its non-zero start offset.
@@ -268,6 +272,9 @@ pub fn Vm.replace_code(mut vm: Vm, s: u64, code: Vec<u32>) {
         let su = s.to_u32()
         for k in 0..vm.frames.len() {
             if vm.frames[k].iseq == su { vm.frames[k].cbase = new_at }
+        }
+        for k in 0..vm.prcs.len() {
+            if vm.prcs[k].fast_bs == su { vm.prcs[k].fast_cbase = new_at }
         }
     }
     vm.iseqs[s].code = code.clone()
@@ -356,10 +363,15 @@ pub fn Vm.init_bops(mut vm: Vm) {
     vm.fast.op_byteoffset = vm.intern("byteoffset")
     vm.fast.op_group_index = vm.intern("__group_index")
     vm.fast.op_at_text = vm.intern("@__text")
+    vm.fast.op_g_slash = vm.intern("$$/")
+    vm.fast.op_g_semi = vm.intern("$$;")
+    vm.fast.op_g_comma = vm.intern("$$,")
+    vm.fast.op_source = vm.intern("source")
+    vm.fast.op_encode = vm.intern("encode")
     let def_mid = vm.fast.op_default
 
     vm.fast.rt_cache = Vec.filled<RtEntry>(256, RtEntry { cls: 0, id: 0, epoch: 0, res: 0 })
-    vm.fast.mcache = Vec.filled<MCache>(65536, MCache { cls: 0, mid: 0, epoch: 0, meth: 0 })
+    vm.fast.mcache = Vec.filled<MCache>(16384, MCache { cls: 0, mid: 0, epoch: 0, meth: 0 })
     vm.fast.civ_cache = Vec.filled<CivEntry>(4096, CivEntry { cls: 0, name: 0, epoch: 0, val: UNDEF })
     vm.fast.bop_checks.clear()
     vm.fast.bop_all = 18446744073709551615u64
@@ -557,11 +569,11 @@ pub fn Vm.specialize_send(vm: Vm, si: u64) -> u32 {
 }
 
 /// Rewrite eligible ops and fuse common superinstructions in a decoded Iseq.
-pub fn Vm.specialize_iseq(vm: Vm, mut s: Iseq) {
+pub fn Vm.specialize_iseq(mut vm: Vm, mut s: Iseq) {
     vm.specialize_code(mut s.code, s.locals, s.opts, s.catches)
 }
 
-fn Vm.specialize_code(vm: Vm, mut code: Vec<u32>, locals: u32, opts: [u32], catches: [Catch]) {
+fn Vm.specialize_code(mut vm: Vm, mut code: Vec<u32>, locals: u32, opts: [u32], catches: [Catch]) {
     let n = code.len()
     let targets = Vec.filled<bool>(n + 1, false)
     for o in opts { if o.to_u64() < n { targets[o.to_u64()] = true } }
@@ -753,6 +765,21 @@ fn Vm.specialize_code(vm: Vm, mut code: Vec<u32>, locals: u32, opts: [u32], catc
             // 4 words: putobject(false) + getconstant(ci)  (qualified constant A::B)
             code[pc] = OP_GETCONST_QUAL
             pc = pc + 4; continue
+        } else if op == 18 && vm.fast.ready {
+            let at_v = vm.im.values[code[pc + 1].to_u64()].to_u64()
+            let tag = vm.im.at(at_v)
+            if tag == 1 { code[pc] = OP_PUTBOOL; code[pc + 1] = 0 }
+            else if tag == 2 { code[pc] = OP_PUTBOOL; code[pc + 1] = 1 }
+            else if tag == 3 {
+                let iv = vm.im.at64(at_v + 4)
+                if iv >= -2147483648 && iv <= 2147483647 {
+                    code[pc] = OP_PUTINT
+                    code[pc + 1] = iv.to_i32().to_u32()
+                }
+            } else if tag == 7 {
+                code[pc] = OP_PUTSYM
+                code[pc + 1] = vm.sym_text(vm.im.at(at_v + 4))
+            }
         }
         pc = pc + step
     }
@@ -940,10 +967,10 @@ pub const HASH_SLOW: u64 = 18446744073709551614
     vm.site_fill_reset(si, cls)
 }
 
-/// Global 64K 2-way set-associative method lookup cache behind inline caches.
+/// Global 16K 2-way set-associative method lookup cache (256 KB, fits in L2) behind inline caches.
 @inline @overflow(wrap) pub fn Vm.find_cached(mut vm: Vm, cls: u32, mid: u32) -> u32 {
     if vm.fast.ready {
-        let set = ((cls.to_u64() * 2654435761u64 ^ mid.to_u64() * 11400714819323198485u64) >> 17) & 32767
+        let set = ((cls.to_u64() * 2654435761u64 ^ mid.to_u64() * 11400714819323198485u64) >> 19) & 8191
         let i0 = set << 1
         let e0 = vm.fast.mcache[i0]
         if e0.epoch == vm.epoch && e0.cls == cls && e0.mid == mid { return e0.meth }
@@ -1347,6 +1374,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
                     vm.sites[si].f_pc = spc
                     vm.sites[si].f_nloc = vm.iseqs[csu].locals.to_u16()
                     vm.sites[si].f_cref = d.cref
+                    vm.sites[si].f_a = vm.iseqs[csu].code_at
                     vm.sites[si].f_flags = 0
                     vm.sites[si].f_from = vm.iseqs[csu].block
                     return FK_CODE
@@ -1410,6 +1438,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
                         vm.sites[si].f_pc = spc
                         vm.sites[si].f_nloc = vm.iseqs[csu].locals.to_u16()
                         vm.sites[si].f_cref = p.cref
+                        vm.sites[si].f_a = vm.iseqs[csu].code_at
                         vm.sites[si].f_flags = F_BLOCK | F_LAMBDA
                         return FK_PROC
                     }
@@ -1519,6 +1548,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
             vm.sites[si].f_pc = spc
             vm.sites[si].f_nloc = vm.iseqs[csu].locals.to_u16()
             vm.sites[si].f_cref = d.cref
+            vm.sites[si].f_a = vm.iseqs[csu].code_at
             return FK_CODE
         }
     }
@@ -1531,6 +1561,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
     let bs = vm.iseq(p.iseq)
     let bsu = bs.to_u64()
     vm.prcs[pi].fast_bs = bs
+    vm.prcs[pi].fast_cbase = vm.iseqs[bsu].code_at
     if vm.iseqs[bsu].simple && vm.iseqs[bsu].lead < 120 && vm.iseqs[bsu].locals < 65000 {
         vm.prcs[pi].fast_lead = vm.iseqs[bsu].lead.to_i8()
         vm.prcs[pi].fast_nloc = vm.iseqs[bsu].locals.to_u16()
@@ -1866,6 +1897,78 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
     for _ in argc..nloc { vm.st.push(NIL) }
     for i in 0..nkeys { vm.st[ep + base + i] = vm.fast.kw_tmp[i] }
     vm.st[ep + vm.iseqs[csu].kwbits.to_u64() - 1] = int(unset)
+    let serial = vm.next_serial()
+    vm.frames[fi].pc = next_pc
+    vm.frames.push(Frame {
+        iseq: cs, pc: 0, base: (ep + nloc).to_u32(), me, env: NIL, meth: m, cref: d.cref,
+        serial, home: serial, flags: 0, vis: 0, nloc: (nloc + 2).to_u16(), err: NIL, up: NIL, blk,
+        ep: ep.to_u32(), drop: (1 + nloc).to_u32(), cbase: vm.iseqs[csu].code_at,
+    })
+    true
+}
+
+/// Fast kwsplat method call (`foo(..., **opts)`) directly from a plain keyword Hash into a lazy stack-Env frame.
+@inline(never) pub fn Vm.kw_hash_call_fast(mut vm: Vm, si: u64, fi: u64, next_pc: u32, blk: u64) -> bool needs { Os } {
+    if vm.frames.len() > 10000 { return false }
+    let s_argc = vm.sites[si].argc.to_u64()
+    if s_argc == 0 { return false }
+    let kw_h = vm.st[vm.st.len() - 1]
+    if kind(kw_h) != K_HASH { return false }
+    let hi = slot(kw_h)
+    if vm.hshs[hi].cls != 0 || vm.hshs[hi].by_id { return false }
+    let argc = s_argc - 1
+    let at_r = vm.st.len() - 1 - s_argc
+    let me = vm.st[at_r]
+    let cls = vm.class_of(me)
+    let m = vm.site_lookup(si, cls)
+    if m == 0 { return false }
+    let d = vm.methods[m.to_u64()]
+    if d.vis != 0 && vm.sites[si].flags & (A_FCALL | A_VCALL) == 0 { return false }
+    if d.how != .Code { return false }
+    let cs = vm.iseq(d.a)
+    let csu = cs.to_u64()
+    let nkeys = vm.iseqs[csu].keys.len()
+    if nkeys == 0 || vm.iseqs[csu].opts.len() != 0 || vm.iseqs[csu].rest != 0 || vm.iseqs[csu].posts != 0
+        || vm.iseqs[csu].kwrest != 0 || vm.iseqs[csu].flags & 2 != 0
+        || argc != vm.iseqs[csu].lead.to_u64() || vm.iseqs[csu].locals >= 65000 { return false }
+    let hlen = vm.hshs[hi].keys.len()
+    let live = vm.hshs[hi].live
+    if live > nkeys { return false }
+    let req = vm.iseqs[csu].required.to_u64()
+    let base = vm.iseqs[csu].kwbits.to_u64() - 1 - nkeys
+    let nloc = vm.iseqs[csu].locals.to_u64()
+    vm.fast.kw_tmp.clear()
+    let used: u64 = 0
+    let unset: i64 = 0
+    for i in 0..nkeys {
+        let key = vm.iseqs[csu].keys[i]
+        let kname = vm.literal(key.name)
+        let found = UNDEF
+        let j: u64 = 0
+        while j < hlen {
+            if vm.hshs[hi].keys[j] == kname { found = vm.hshs[hi].vals[j]; break }
+            j = j + 1
+        }
+        if found != UNDEF {
+            used = used + 1
+            vm.fast.kw_tmp.push(found)
+        } else if i < req {
+            return false
+        } else if key.preset != 0 {
+            vm.fast.kw_tmp.push(vm.literal(key.preset - 1))
+        } else {
+            unset = unset | (1i64 << (i - req).to_i64())
+            vm.fast.kw_tmp.push(NIL)
+        }
+    }
+    if used != live { return false }
+    vm.st.truncate(vm.st.len() - 1)
+    let ep = at_r + 1
+    for _ in argc..nloc { vm.st.push(NIL) }
+    for i in 0..nkeys { vm.st[ep + base + i] = vm.fast.kw_tmp[i] }
+    vm.st[ep + vm.iseqs[csu].kwbits.to_u64() - 1] = int(unset)
+    let bslot = vm.iseqs[csu].block.to_u64()
+    if bslot != 0 { vm.st[at_r + bslot] = blk }
     let serial = vm.next_serial()
     vm.frames[fi].pc = next_pc
     vm.frames.push(Frame {

@@ -1485,7 +1485,7 @@ fn arr_join(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.expect(a, 0, 1)?
     let sep = if a.n > 0 { vm.st[a.at + 1] } else { NIL }
     // The engine's own Ruby joins as if it were C.
-    if sep == NIL && !vm.in_engine(vm.frames[vm.frames.len() - 1].iseq) { let comma = vm.intern("$$,"); sep = vm.global_get(comma)?; if sep != NIL { vm.deprecated("$$, is set to non-nil value")? } }
+    if sep == NIL && !vm.in_engine(vm.frames[vm.frames.len() - 1].iseq) { let comma = if vm.fast.op_g_comma != 0 { vm.fast.op_g_comma } else { vm.intern("$$,") }; sep = vm.global_get(comma)?; if sep != NIL { vm.deprecated("$$, is set to non-nil value")? } }
     vm.join(vm.st[a.at], sep)?
 }
 fn Vm.join(mut vm: Vm, list: u64, sep: u64) -> u64 needs { Os } fails { Rb } {
