@@ -27,7 +27,11 @@ pub fn Comp.compile_file(mut c: Comp, move src: Vec<u8>, path: str) -> u64 needs
     c.begin(move src, b, 1, 1, UTF8)
     let root = c.parse(-1, false, [], false)
     let id = c.id("<top (required)>")
-    c.program(root, id, T_TOP, 1)
+    let code = c.program(root, id, T_TOP, 1)
+    let wrong = c.check_patterns()
+    if code == 0 || wrong.len() == 0 { return code }
+    c.bad.push((0, std.text.from_utf8_lossy(wrong)))
+    0
 }
 
 fn put_padded(mut o: Vec<u8>, b: [u8]) { append(mut o, b); while o.len() % 4 != 0 { o.push(0) } }
