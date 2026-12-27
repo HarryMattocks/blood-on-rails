@@ -29,17 +29,22 @@ pub struct Iseq {
     /// Trivial body optimization: 0 none, 1 ivar, 2 self, 3 const, 4 arg0.
     trivial: u8 = 0,
     triv_a: u32 = 0,
-    /// Offset in `vm.fast.code` flat bytecode buffer (0 = unpacked).
+    /// Offset in `vm.fast.code` flat bytecode buffer (0 = unpacked) and word length.
     code_at: u32 = 0,
+    code_len: u32 = 0,
+    /// Image iseq index for lazy line/stop reload (u32::MAX if none).
+    img_i: u32 = 4294967295u32,
 }
 
 pub struct Call { mid: u32, flags: u32, argc: u32, keys: Vec<u32> }
+@derive(Copy) pub struct ImgCall { mid: u32, flags: u32, argc: u32, keys_at: u32, keys_len: u32 }
 
 pub struct Image {
     bytes: Vec<u8>,
     strings: Vec<(u32, u32, u32)>,
     values: Vec<u32>,
-    calls: Vec<Call>,
+    calls: Vec<ImgCall>,
+    call_keys: Vec<u32> = [],
     iseqs: Vec<u32>,
     scripts: Map<str, u32>,
     /// What the compiler/iseq_load added while running, in <=1 MB exact chunks (22-bit offset per chunk, up to 512 chunks = 2 GB).
@@ -55,7 +60,7 @@ pub const STOP_START: u32 = 536870912
 pub const STOP_LINE: u32 = 1073741824
 pub const STOP_RESCUE: u32 = 2147483648
 
-pub fn Image.none() -> Image { Image { bytes: [], strings: [], values: [], calls: [], iseqs: [], scripts: Map.new<str, u32>(), more_chunks: [], packs: [] } }
+pub fn Image.none() -> Image { Image { bytes: [], strings: [], values: [], calls: [], call_keys: [], iseqs: [], scripts: Map.new<str, u32>(), more_chunks: [], packs: [] } }
 
 /// Ensure the active `more_chunks` chunk has room for `need` contiguous bytes and return its `MORE`-tagged base offset.
 pub fn Image.more_reserve(mut im: Image, need: u64) -> u32 {
@@ -141,7 +146,8 @@ fn words(b: [u8], mut c: Cur, n: u32) -> Vec<u32> {
 pub fn Image.load(move bytes: Vec<u8>) -> Image fails { BadImage } {
     let strings: Vec<(u32, u32, u32)> = []
     let values: Vec<u32> = []
-    let calls: Vec<Call> = []
+    let calls: Vec<ImgCall> = []
+    let call_keys: Vec<u32> = []
     let iseqs: Vec<u32> = []
     let scripts: Map<str, u32> = Map.new<str, u32>()
     if bytes.len() < 12 { fail BadImage { why: "too short" } }
@@ -171,7 +177,9 @@ pub fn Image.load(move bytes: Vec<u8>) -> Image fails { BadImage } {
         let flags = next(b, mut c)
         let argc = next(b, mut c)
         let n = next(b, mut c)
-        calls.push(Call { mid, flags, argc, keys: words(b, mut c, n) })
+        let kat = call_keys.len().to_u32()
+        for _ in 0..n { call_keys.push(next(b, mut c)) }
+        calls.push(ImgCall { mid, flags, argc, keys_at: kat, keys_len: n })
     }
     for _ in 0..next(b, mut c) {
         let n = next(b, mut c)
@@ -183,7 +191,7 @@ pub fn Image.load(move bytes: Vec<u8>) -> Image fails { BadImage } {
         let key = std.text.from_utf8_lossy(b[at.to_u64()..(at + len).to_u64()])
         scripts.insert(move key, next(b, mut c))
     }
-    Image { bytes: move bytes, strings, values, calls, iseqs, scripts, more_chunks: [], packs: [] }
+    Image { bytes: move bytes, strings, values, calls, call_keys, iseqs, scripts, more_chunks: [], packs: [] }
 }
 
 pub fn Image.text(im: Image, i: u32) -> [u8] {

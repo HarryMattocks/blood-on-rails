@@ -82,7 +82,7 @@ pub fn Vm.auto_set(mut vm: Vm, cls: u32, id: u32, v: u64) -> bool {
 pub fn Vm.const_spot(vm: Vm, cls: u32, id: u32) -> u64 {
     let v = vm.classes[cls.to_u64()].consts.lookup(id) ?? UNDEF
     if is_autoload(v) && vm.auto_mine(slot(v) - AUTO) && vm.autos[slot(v) - AUTO].value != UNDEF { return vm.autos[slot(v) - AUTO].spot }
-    vm.classes[cls.to_u64()].spots.lookup(id) ?? NIL
+    vm.class_spot(cls.to_u64(), id)
 }
 pub fn Vm.mark_autos(mut vm: Vm) {
     for a in vm.autos { vm.heap.mark(a.value) }
@@ -105,7 +105,7 @@ fn auto_new(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.autos.push(Auto { file: file.to_u32(), cls: c.to_u32(), value: UNDEF, spot: NIL, skip: false })
     vm.fast.const_epoch = vm.fast.const_epoch + 1
     let at = vm.here()
-    if at != NIL { vm.classes[c].spots.insert(id, at) }
+    if at != NIL { let ci = vm.ensure_cold(c); vm.fast.class_cold[ci].spots.insert(id, at) }
     TRUE
 }
 /// The entry of a constant that is yet to be loaded, looking in the classes above too if asked.
@@ -149,7 +149,7 @@ fn auto_apply(mut vm: Vm, a: Args) -> u64 {
         for (id, v) in vm.classes[c].consts.entries() {
             if v != mark { continue }
             vm.classes[c].consts.insert(id, vm.autos[i].value)
-            if vm.autos[i].spot != NIL { vm.classes[c].spots.insert(id, vm.autos[i].spot) }
+            if vm.autos[i].spot != NIL { let ci = vm.ensure_cold(c); vm.fast.class_cold[ci].spots.insert(id, vm.autos[i].spot) }
         }
         vm.autos[i].value = UNDEF
     }

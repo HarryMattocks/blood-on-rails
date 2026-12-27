@@ -143,7 +143,7 @@ fn Vm.stop_at(vm: Vm, s: u64, at: u64) -> u32 {
     }
     0
 }
-fn Vm.mark(mut vm: Vm, s: u32, at: u32) { let i = s.to_u64(); let k = at.to_u64(); if k < vm.iseqs[i].code.len() { vm.set_code(i, k, vm.iseqs[i].code[k] | TRACED) } }
+fn Vm.mark(mut vm: Vm, s: u32, at: u32) { let i = s.to_u64(); let k = at.to_u64(); if k < vm.iseqs[i].code_len.to_u64() { vm.set_code(i, k, vm.iseq_word(i, k) | TRACED) } }
 
 /// Mark a piece of code, number `i` of the image. The marks go on a plain copy: the interpreter's own has instructions that
 /// do the work of several, though both keep their places. Called for all code when tracing starts, and then for what is new.
@@ -152,20 +152,22 @@ pub fn Vm.mark_code(mut vm: Vm, s: u64, i: u32) needs { Os } {
     if vm.evals.tracing.marked & EV_COVER != 0 && !vm.cover_code(s, i) && vm.evals.tracing.marked == EV_COVER { return }
     if vm.iseqs[s].trivial != 0 { vm.evals.tracing.short.push((s.to_u32(), vm.iseqs[s].trivial)); vm.iseqs[s].trivial = 0 }
     let raw = vm.im.iseq(i)
+    if vm.iseqs[s].lines.len() == 0 { vm.iseqs[s].lines = raw.lines }
+    if vm.iseqs[s].stops.len() == 0 { vm.iseqs[s].stops = raw.stops }
     vm.resolve_code(mut raw.code)
     // A plain `leave` for `traced`, then the padding.
     raw.code.push(55)
     raw.code.push(0)
-    let fast = vm.iseqs[s].code.clone()
+    let fast = vm.copy_iseq_code(s)
     vm.replace_code(s, raw.code)
     vm.evals.tracing.fast.push((s.to_u32(), move fast))
     vm.mark_places(s)
 }
 fn Vm.mark_places(mut vm: Vm, s: u64) {
-    let n = vm.iseqs[s].code.len() - 2
+    let n = vm.iseqs[s].code_len.to_u64() - 2
     let pc: u64 = 0
     while pc < n {
-        let op = vm.iseqs[s].code[pc] & ~TRACED
+        let op = vm.iseq_word(s, pc) & ~TRACED
         vm.set_code(s, pc, if vm.eventful(s, pc, op) { op | TRACED } else { op })
         pc = pc + 1 + operands(op).len()
     }
@@ -207,7 +209,7 @@ fn Vm.remark(mut vm: Vm) needs { Os } {
 /// go on at the very same place.
 @inline(never) pub fn Vm.traced(mut vm: Vm, fi: u64, at: u64) -> u64 needs { Os } fails { Rb } {
     let s = vm.frames[fi].iseq.to_u64()
-    let op = vm.iseqs[s].code[at] & ~TRACED
+    let op = vm.iseq_word(s, at) & ~TRACED
     if vm.evals.tracing.off is .Some(p) { vm.mark(p.0, p.1); vm.evals.tracing.off = .None }
     vm.frames[fi].pc = at.to_u32() + 1
     if vm.evals.cover.running { vm.cover_hit(fi, s, at) }
@@ -250,13 +252,13 @@ fn Vm.remark(mut vm: Vm) needs { Os } {
     }
     vm.frames[fi].pc = at.to_u32()
     if vm.evals.tracing.marked == 0 { return at }
-    if op == 55 { return vm.iseqs[s].code.len() - 2 }
+    if op == 55 { return vm.iseqs[s].code_len.to_u64() - 2 }
     vm.set_code(s, at, op)
     if vm.eventful(s, at, op) { vm.evals.tracing.off = .Some((s.to_u32(), at.to_u32())) }
     // Come back at whatever is run next here, to put the mark back.
     let next = at + 1 + operands(op).len()
     if op != 56 && op != 57 { vm.mark(s.to_u32(), next.to_u32()) }
-    if op >= 57 && op <= 60 { let to = vm.iseqs[s].code[at + 1]; vm.mark(s.to_u32(), to) }
+    if op >= 57 && op <= 60 { let to = vm.iseq_word(s, at + 1); vm.mark(s.to_u32(), to) }
     at
 }
 
@@ -335,7 +337,7 @@ fn trace_inside(mut vm: Vm, a: Args) -> u64 {
 
 /// A call that may be to a built-in method.
 fn Vm.trace_send(mut vm: Vm, fi: u64, s: u64, at: u64, op: u32) needs { Os } fails { Rb } {
-    let si = vm.iseqs[s].code[at + 1].to_u64()
+    let si = vm.iseq_word(s, at + 1).to_u64()
     let flags = vm.sites[si].flags
     let under = vm.sites[si].argc.to_u64() + vm.site_keys_len(si) + if flags & 2 != 0 { 1 } else { 0 }
     if vm.st.len() < under + 1 { return }
@@ -427,7 +429,7 @@ fn Vm.trace_hidden(mut vm: Vm, fi: u64, s: u64, at: u64, op: u32) needs { Os } f
     vm.frames[fi].pc = (at + 1 + operands(op).len()).to_u32()
     let top = vm.st.len()
     if op == 45 {
-        if vm.iseqs[s].code[at + 1] & 4 != 0 || top < 2 { return }
+        if vm.iseq_word(s, at + 1) & 4 != 0 || top < 2 { return }
         let pattern = vm.st[top - 1]
         let m = vm.find_here(vm.class_of(pattern), vm.n.eqq)
         vm.fire_both(fi, m, vm.n.eqq, pattern, NIL)?
@@ -435,8 +437,8 @@ fn Vm.trace_hidden(mut vm: Vm, fi: u64, s: u64, at: u64, op: u32) needs { Os } f
     }
     if op == 48 {
         // `class X`: told of when it is new.
-        let id = vm.iseqs[s].code[at + 1]
-        let kind_ = vm.iseqs[s].code[at + 3]
+        let id = vm.iseq_word(s, at + 1)
+        let kind_ = vm.iseq_word(s, at + 3)
         if kind_ & 7 == 1 || top < 2 { return }
         let (base, up) = (vm.st[top - 2], vm.st[top - 1])
         if kind(base) != K_CLASS || vm.classes[slot(base)].consts.contains(id) { return }

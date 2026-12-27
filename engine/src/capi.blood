@@ -283,7 +283,8 @@ pub fn Vm.has_c_alloc(vm: Vm, cls: u32) -> bool {
     if kind(v) != K_OBJECT || Cext.has(slot(v)) == 0 { return UNDEF }
     let r = vm.capi_alloc(vm.real_class(v))?
     if r == UNDEF { vm.raise("TypeError", "allocator undefined for ${vm.class_name(vm.real_class(v))}")? }
-    let shape = vm.classes[vm.objs[slot(v)].cls.to_u64()].shape.entries()
+    let si = vm.classes[vm.objs[slot(v)].cls.to_u64()].shape_i
+    let shape: Vec<(u32, u32)> = if si == 0 { [] } else { vm.fast.class_shapes[si.to_u64() - 1].entries() }
     for (name, i) in shape { if i.to_u64() < vm.objs[slot(v)].iv.len() && vm.objs[slot(v)].iv[i.to_u64()] != UNDEF { vm.iv_put(r, name, vm.objs[slot(v)].iv[i.to_u64()]) } }
     r
 }

@@ -51,10 +51,9 @@ fn class_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if k == vm.c.class { vm.raise("TypeError", "can't make subclass of Class")? }
     if vm.is_unborn(k) { vm.raise("TypeError", "can't inherit uninitialized class")? }
     let base = vm.classes[slot(up)].base
-    let shape = vm.classes[slot(up)].shape.clone()
     vm.classes[c.to_u64()].up = k
     vm.classes[c.to_u64()].base = base
-    vm.classes[c.to_u64()].shape = move shape
+    vm.shape_copy(c.to_u64(), slot(up))
     vm.classes[slot(up)].subs.push(c)
     vm.relink(c)
     vm.sync_class_meta(c)
@@ -455,8 +454,11 @@ fn Vm.copy_object(mut vm: Vm, v: u64, cls: u32) -> u64 {
     let iv = vm.objs[slot(v)].iv.clone()
     if from == cls { vm.objs[slot(r)].iv = move iv; return r }
     // A singleton's shape can hold more than its class's, so copy those by name.
-    let shape = vm.classes[from.to_u64()].shape.entries()
-    for (name, i) in shape { if i.to_u64() < iv.len() && iv[i.to_u64()] != UNDEF { vm.iv_put(r, name, iv[i.to_u64()]) } }
+    let si = vm.classes[from.to_u64()].shape_i
+    if si != 0 {
+        let shape = vm.fast.class_shapes[si.to_u64() - 1].entries()
+        for (name, i) in shape { if i.to_u64() < iv.len() && iv[i.to_u64()] != UNDEF { vm.iv_put(r, name, iv[i.to_u64()]) } }
+    }
     r
 }
 
@@ -482,12 +484,16 @@ fn Vm.copy_class(mut vm: Vm, id: u64) -> u64 {
     let module = vm.classes[id].module
     let n = vm.class_new("", up, module)
     let consts = vm.classes[id].consts.clone()
-    let cvars = vm.classes[id].cvars.clone()
-    let iv = vm.classes[id].iv.clone()
     let base = vm.classes[id].base
     vm.classes[n.to_u64()].consts = move consts
-    vm.classes[n.to_u64()].cvars = move cvars
-    vm.classes[n.to_u64()].iv = move iv
+    let ci = vm.classes[id].cold
+    if ci != 0 {
+        let cvars = vm.fast.class_cold[ci.to_u64() - 1].cvars.clone()
+        let iv = vm.fast.class_cold[ci.to_u64() - 1].iv.clone()
+        let di = vm.ensure_cold(n.to_u64())
+        vm.fast.class_cold[di].cvars = move cvars
+        vm.fast.class_cold[di].iv = move iv
+    }
     vm.fast.civ_epoch = vm.fast.civ_epoch + 1
     vm.classes[n.to_u64()].base = base
     vm.copy_methods(id.to_u32(), n)
@@ -520,8 +526,16 @@ fn obj_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn Vm.ivars(vm: Vm, v: u64) -> Vec<u32> {
     let out: Vec<u32> = []
     match kind(v) {
-        K_OBJECT => { for (name, i) in vm.classes[vm.objs[slot(v)].cls.to_u64()].shape.entries() { if i.to_u64() < vm.objs[slot(v)].iv.len() && vm.objs[slot(v)].iv[i.to_u64()] != UNDEF { out.push(name) } } },
-        K_CLASS => { for k in vm.classes[slot(v)].iv.keys() { out.push(k) } },
+        K_OBJECT => {
+            let si = vm.classes[vm.objs[slot(v)].cls.to_u64()].shape_i
+            if si != 0 {
+                for (name, i) in vm.fast.class_shapes[si.to_u64() - 1].entries() { if i.to_u64() < vm.objs[slot(v)].iv.len() && vm.objs[slot(v)].iv[i.to_u64()] != UNDEF { out.push(name) } }
+            }
+        },
+        K_CLASS => {
+            let ci = vm.classes[slot(v)].cold
+            if ci != 0 { for k in vm.fast.class_cold[ci.to_u64() - 1].iv.keys() { out.push(k) } }
+        },
         _ => if vm.extra.get_view(v) is .Some(m) { for k in m.keys() { if (m.lookup(k) ?? UNDEF) != UNDEF { out.push(k) } } },
     }
     out.retain { n => !is_own_name(vm.syms[n.to_u64()]) }
@@ -548,7 +562,11 @@ fn obj_iv_remove(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let old = vm.iv_get(v, id)
     if vm.is_frozen(v) { let _ = vm.frozen_error(v)? }
     if old == UNDEF { let t = vm.inspect(v)?; vm.name_error("instance variable ${vm.syms[id.to_u64()]} not defined for $t", id, v)? }
-    if kind(v) == K_CLASS { let _ = vm.classes[slot(v)].iv.remove(id); vm.fast.civ_epoch = vm.fast.civ_epoch + 1 } else { vm.iv_set(v, id, UNDEF)? }
+    if kind(v) == K_CLASS {
+        let ci = vm.classes[slot(v)].cold
+        if ci != 0 { let _ = vm.fast.class_cold[ci.to_u64() - 1].iv.remove(id) }
+        vm.fast.civ_epoch = vm.fast.civ_epoch + 1
+    } else { vm.iv_set(v, id, UNDEF)? }
     old
 }
 fn Vm.want_ivar(mut vm: Vm, v: u64, me: u64) -> u32 needs { Os } fails { Rb } {
@@ -612,7 +630,7 @@ fn mod_name(mut vm: Vm, a: Args) -> u64 {
     if old != NIL && vm.strs[slot(old)].b == now { return old }
     let r = vm.text(vm.classes[c].name.clone())
     vm.strs[slot(r)].frozen = true
-    vm.classes[c].iv.insert(at_text, r)
+    vm.class_iv_set(c, at_text, r)
     vm.fast.civ_epoch = vm.fast.civ_epoch + 1
     r
 }
@@ -1063,7 +1081,7 @@ fn mod_constants(mut vm: Vm, a: Args) -> u64 {
     for k in vm.classes[c].mro.clone() {
         if !deep && k.to_u64() != c { continue }
         if k == vm.c.object && c != k.to_u64() { break }
-        for n in vm.classes[k.to_u64()].consts.keys() { if (vm.classes[k.to_u64()].marks.lookup(n) ?? 0) & C_PRIVATE == 0 && const_name(vm.syms[n.to_u64()]) && !out.contains(sym(n)) { out.push(sym(n)) } }
+        for n in vm.classes[k.to_u64()].consts.keys() { if vm.class_mark(k.to_u64(), n) & C_PRIVATE == 0 && const_name(vm.syms[n.to_u64()]) && !out.contains(sym(n)) { out.push(sym(n)) } }
     }
     vm.arr_new(move out)
 }
@@ -1098,7 +1116,7 @@ fn mod_cvar_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_cvar(vm.st[a.at + 1], vm.st[a.at])?
     let c = slot(vm.st[a.at])
     let k = vm.cvar_in(c.to_u32(), id)?
-    if k != 0 { return vm.classes[k.to_u64()].cvars.lookup(id) ?? NIL }
+    if k != 0 { return vm.class_cvar_get(k.to_u64(), id) ?? NIL }
     vm.name_error("uninitialized class variable ${vm.syms[id.to_u64()]} in ${vm.class_name(c.to_u32())}", id, vm.st[a.at])?
     NIL
 }
@@ -1109,20 +1127,24 @@ fn mod_cvar_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let c = slot(vm.st[a.at])
     let at = vm.cvar_in(c.to_u32(), id)?.to_u64()
     let to = if at == 0 { c } else { at }
-    vm.classes[to].cvars.insert(id, vm.st[a.at + 2])
+    vm.class_cvar_set(to, id, vm.st[a.at + 2])
     vm.st[a.at + 2]
 }
 /// rb: Module#class_variable_defined?/1
 fn mod_cvar_has(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_cvar(vm.st[a.at + 1], vm.st[a.at])?
-    for k in vm.classes[slot(vm.st[a.at])].mro { if vm.classes[k.to_u64()].cvars.contains(id) { return TRUE } }
+    for k in vm.classes[slot(vm.st[a.at])].mro { if vm.class_cvar_has(k.to_u64(), id) { return TRUE } }
     FALSE
 }
 /// rb: Module#class_variables/-1
 fn mod_cvars(mut vm: Vm, a: Args) -> u64 {
     let out: Vec<u64> = []
     let deep = a.n == 0 || truthy(vm.st[a.at + 1])
-    for k in vm.classes[slot(vm.st[a.at])].mro { if !deep && k.to_u64() != slot(vm.st[a.at]) { continue }; for n in vm.classes[k.to_u64()].cvars.keys() { if !out.contains(sym(n)) { out.push(sym(n)) } } }
+    for k in vm.classes[slot(vm.st[a.at])].mro {
+        if !deep && k.to_u64() != slot(vm.st[a.at]) { continue }
+        let ci = vm.classes[k.to_u64()].cold
+        if ci != 0 { for n in vm.fast.class_cold[ci.to_u64() - 1].cvars.keys() { if !out.contains(sym(n)) { out.push(sym(n)) } } }
+    }
     vm.arr_new(move out)
 }
 
@@ -1472,7 +1494,7 @@ pub fn Vm.global_set(mut vm: Vm, id: u32, v: u64) needs { Os } fails { Rb } {
             vm.globals.insert(n, v)
         },
         "$=" => (),
-        _ => { if !vm.set_os_global(n, v)? { vm.globals.insert(n, v) } },
+        _ => { if !vm.set_os_global(n, id, v)? { vm.globals.insert(n, v) } },
     }
     if vm.fast.g_verbose != 0 && n == vm.fast.g_verbose { vm.fast.verbose = v == TRUE }
     if vm.evals.watched.len() > 0 { vm.watched(n, v)? }

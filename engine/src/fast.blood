@@ -284,6 +284,16 @@ pub struct KwPlan {
     in_order: bool,
 }
 
+/// Sparse cold storage for `Class` (allocated only when a class uses cvars, class ivars, marks, spots, or refinements).
+pub struct ClassCold {
+    cvars: Map<u32, u64> = Map.new<u32, u64>(),
+    iv: Map<u32, u64> = Map.new<u32, u64>(),
+    marks: Map<u32, u8> = Map.new<u32, u8>(),
+    spots: Map<u32, u64> = Map.new<u32, u64>(),
+    refinements: Vec<(u32, u32)> = [],
+    bodies: Vec<u32> = [],
+}
+
 pub struct Fast {
     ready: bool = false,
     bop_epoch: u32 = 0,
@@ -333,6 +343,10 @@ pub struct Fast {
     civ_cache: Vec<CivEntry> = [],
     /// Compact parallel table of `class_of(cls_val(id))` (4 bytes per class, fits in L1d).
     class_meta: Vec<u32> = [],
+    /// Sparse cold class fields (`cvars`, `iv`, `marks`, `spots`, `refinements`, `bodies`).
+    class_cold: Vec<ClassCold> = [],
+    /// Sparse instance-variable shape maps for classes that actually have instance variables.
+    class_shapes: Vec<Map<u32, u32>> = [],
     /// Direct-mapped 4096-entry `(cls, iv_name) -> shape_idx + 1` cache (0 = missing at shape_epoch).
     shape_epoch: u32 = 1,
     shape_cache: Vec<ShapeEntry> = [],
@@ -451,9 +465,25 @@ pub fn Vm.pack_code(mut vm: Vm, code: [u32]) -> u32 {
     at
 }
 
-/// Update one bytecode word in both `vm.iseqs[s].code` and its packed copy in `vm.fast.code`.
+/// Read one u32 bytecode word from `vm.iseqs[s]` (stored in `vm.fast.code`).
+@inline(always) pub fn Vm.iseq_word(vm: Vm, s: u64, pc: u64) -> u32 {
+    let base = vm.iseqs[s].code_at.to_u64()
+    if base != 0 { vm.code_word(base + pc) } else { vm.iseqs[s].code[pc] }
+}
+
+/// Copy an iseq's current bytecode words out of `vm.fast.code`.
+pub fn Vm.copy_iseq_code(vm: Vm, s: u64) -> Vec<u32> {
+    let n = vm.iseqs[s].code_len.to_u64()
+    let base = vm.iseqs[s].code_at.to_u64()
+    if base == 0 { return vm.iseqs[s].code.clone() }
+    let out: Vec<u32> = Vec.with_capacity<u32>(n)
+    for k in 0..n { out.push(vm.code_word(base + k)) }
+    out
+}
+
+/// Update one bytecode word in `vm.fast.code` (and `vm.iseqs[s].code` if still populated).
 pub fn Vm.set_code(mut vm: Vm, s: u64, pc: u64, word: u32) {
-    vm.iseqs[s].code[pc] = word
+    if vm.iseqs[s].code.len() > pc { vm.iseqs[s].code[pc] = word }
     let base = vm.iseqs[s].code_at.to_u64()
     if base != 0 {
         vm.code_put_word(base + pc, word)
@@ -461,16 +491,17 @@ pub fn Vm.set_code(mut vm: Vm, s: u64, pc: u64, word: u32) {
     }
 }
 
-/// Replace `vm.iseqs[s].code` and mirror the change into `vm.fast.code`.
+/// Replace `vm.iseqs[s]`'s bytecode in `vm.fast.code`.
 pub fn Vm.replace_code(mut vm: Vm, s: u64, code: Vec<u32>) {
     let base = vm.iseqs[s].code_at.to_u64()
     let n = code.len()
-    if base != 0 && n == vm.iseqs[s].code.len() {
+    if base != 0 && n == vm.iseqs[s].code_len.to_u64() {
         for i in 0..n { vm.code_put_word(base + i, code[i]) }
         vm.fast.code_gen = vm.fast.code_gen + 1
     } else if base != 0 {
         let new_at = vm.pack_code(code)
         vm.iseqs[s].code_at = new_at
+        vm.iseqs[s].code_len = n.to_u32()
         let su = s.to_u32()
         for k in 0..vm.frames.len() {
             if vm.frames[k].iseq == su { vm.frames[k].cbase = new_at }
@@ -483,8 +514,10 @@ pub fn Vm.replace_code(mut vm: Vm, s: u64, code: Vec<u32>) {
                 vm.fast.mfast[k].cbase = new_at
             }
         }
+    } else {
+        vm.iseqs[s].code = code.clone()
+        vm.iseqs[s].code_len = n.to_u32()
     }
-    vm.iseqs[s].code = code.clone()
 }
 
 /// Number of static keyword names on `Site[si]`.
@@ -743,9 +776,15 @@ pub fn Vm.init_bops(mut vm: Vm) {
         vm.iseqs[i].no_capture = no_cap
         code.push(55)
         code.push(0)
+        let n_code = code.len().to_u32()
         let at = vm.pack_code(code)
-        vm.iseqs[i].code = move code
+        vm.iseqs[i].code = []
         vm.iseqs[i].code_at = at
+        vm.iseqs[i].code_len = n_code
+        if vm.evals.tracing.marked == 0 && vm.iseqs[i].img_i != 4294967295u32 {
+            vm.iseqs[i].lines = []
+            vm.iseqs[i].stops = []
+        }
     }
     for k in 0..vm.frames.len() { vm.frames[k].cbase = vm.iseqs[vm.frames[k].iseq.to_u64()].code_at }
 }
@@ -1709,11 +1748,11 @@ pub const HASH_SLOW: u64 = 18446744073709551614
         let idx = ((cls.to_u64() * 2654435761u64 ^ name.to_u64() * 40503u64) >> 12) & 4095
         let e = vm.fast.shape_cache[idx]
         if e.cls == cls && e.name == name && (e.idx != 0 || e.epoch == vm.fast.shape_epoch) { return e.idx }
-        let res = match vm.classes[cls.to_u64()].shape.lookup(name) { .Some(i) => i + 1, .None => 0 }
+        let res = match vm.shape_lookup(cls.to_u64(), name) { .Some(i) => i + 1, .None => 0 }
         vm.fast.shape_cache[idx] = ShapeEntry { cls, name, epoch: vm.fast.shape_epoch, idx: res }
         return res
     }
-    match vm.classes[cls.to_u64()].shape.lookup(name) { .Some(i) => i + 1, .None => 0 }
+    match vm.shape_lookup(cls.to_u64(), name) { .Some(i) => i + 1, .None => 0 }
 }
 
 /// Fast `OP_CASE_DISPATCH` jump table lookup (returns target PC, or `u64.MAX` if slow fallback required).
@@ -1824,11 +1863,11 @@ pub const HASH_SLOW: u64 = 18446744073709551614
         let idx = ((cls_slot.to_u64() * 2654435761u64 ^ name.to_u64() * 40503u64) >> 12) & 4095
         let e = vm.fast.civ_cache[idx]
         if e.epoch == vm.fast.civ_epoch && e.cls == cls_slot && e.name == name { return e.val }
-        let v = vm.classes[cls_slot.to_u64()].iv.lookup(name) ?? UNDEF
+        let v = vm.class_iv_get(cls_slot.to_u64(), name)
         vm.fast.civ_cache[idx] = CivEntry { cls: cls_slot, name, epoch: vm.fast.civ_epoch, val: v }
         return v
     }
-    vm.classes[cls_slot.to_u64()].iv.lookup(name) ?? UNDEF
+    vm.class_iv_get(cls_slot.to_u64(), name)
 }
 
 @inline(never) fn Vm.site_fill_reset(mut vm: Vm, si: u64, cls: u32) -> u32 {
@@ -1875,7 +1914,7 @@ pub const HASH_SLOW: u64 = 18446744073709551614
 /// Slow path for cached ivar read on a K_OBJECT: resolve shape slot and populate 2-entry cache.
 @inline(never) pub fn Vm.iv_get_miss(mut vm: Vm, ci: u64, oi: u64, cls: u32) -> u64 {
     let name = vm.fast.iv_caches[ci].name
-    if vm.classes[cls.to_u64()].shape.lookup(name) is .Some(i) {
+    if vm.shape_lookup(cls.to_u64(), name) is .Some(i) {
         if vm.fast.iv_caches[ci].c0 == 0 {
             vm.fast.iv_caches[ci].c0 = cls
             vm.fast.iv_caches[ci].s0 = i
@@ -1894,11 +1933,10 @@ pub const HASH_SLOW: u64 = 18446744073709551614
 @inline(never) pub fn Vm.iv_set_miss(mut vm: Vm, ci: u64, oi: u64, cls: u32, x: u64) {
     let name = vm.fast.iv_caches[ci].name
     let c = cls.to_u64()
-    let at = match vm.classes[c].shape.lookup(name) {
+    let at = match vm.shape_lookup(c, name) {
         .Some(i) => i.to_u64(),
         .None => {
-            let i = vm.classes[c].shape.len()
-            vm.classes[c].shape.insert(name, i.to_u32())
+            let i = vm.shape_add(c, name)
             vm.fast.shape_epoch = vm.fast.shape_epoch + 1
             i
         },
@@ -1965,11 +2003,10 @@ pub const HASH_SLOW: u64 = 18446744073709551614
                 return
             }
             let c = cls.to_u64()
-            let at = match vm.classes[c].shape.lookup(iv_name) {
+            let at = match vm.shape_lookup(c, iv_name) {
                 .Some(i) => i.to_u64(),
                 .None => {
-                    let i = vm.classes[c].shape.len()
-                    vm.classes[c].shape.insert(iv_name, i.to_u32())
+                    let i = vm.shape_add(c, iv_name)
                     vm.fast.shape_epoch = vm.fast.shape_epoch + 1
                     i
                 },
@@ -2473,7 +2510,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
     match d.how {
         .Reader => {
             if vm.classes[cls.to_u64()].base == K_OBJECT {
-                if vm.classes[cls.to_u64()].shape.lookup(d.a) is .Some(idx) {
+                if vm.shape_lookup(cls.to_u64(), d.a) is .Some(idx) {
                     vm.prcs[pi].s2p_kind = S2P_READER
                     vm.prcs[pi].s2p_a = idx
                     return S2P_READER
@@ -2799,15 +2836,18 @@ pub fn Vm.memstat(vm: Vm) needs { Os } {
         iseq_inner = iseq_inner + (q.opts.cap() + q.names.cap() + q.code.cap() + q.lines.cap() + q.stops.cap()) * 4
             + q.keys.cap() * 8 + q.catches.cap() * 24
     }
-    let call_keys: u64 = 0
-    for c in vm.im.calls { call_keys = call_keys + c.keys.cap() * 4 }
+    let call_keys = vm.im.call_keys.cap() * 4
     let past_bytes: u64 = 0
     for p in vm.evals.past { past_bytes = past_bytes + p.job.src.cap() + p.job.path.cap() + p.job.label.len() }
     let cls_inner: u64 = 0
     for c in vm.classes {
-        cls_inner = cls_inner + (c.includes.cap() + c.prepends.cap() + c.subs.cap() + c.mro.cap() + c.bodies.cap()) * 4
-            + c.methods.len() * 16 + c.consts.len() * 20 + c.cvars.len() * 20 + c.shape.len() * 16 + c.iv.len() * 20
+        cls_inner = cls_inner + (c.includes.cap() + c.prepends.cap() + c.subs.cap() + c.mro.cap()) * 4
+            + c.methods.len() * 16 + c.consts.len() * 20
     }
+    for cc in vm.fast.class_cold {
+        cls_inner = cls_inner + cc.bodies.cap() * 4 + cc.cvars.len() * 20 + cc.iv.len() * 20
+    }
+    for sh in vm.fast.class_shapes { cls_inner = cls_inner + sh.len() * 16 }
     let str_bytes: u64 = 0
     let str_len_sum: u64 = 0
     let str_big_cnt: u64 = 0

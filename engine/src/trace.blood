@@ -87,8 +87,8 @@ pub fn Vm.trace_now(mut vm: Vm, quiet: bool) -> u64 {
             let place = to_int(out[k + 1])
             let s = (place >> 25).to_u64()
             let pc = (place >> 1 & 16777215).to_u64()
-            if pc < 3 || vm.iseqs[s].code[pc - 3] & ~TRACED == 53 { continue }
-            let si = vm.iseqs[s].code[pc - 2].to_u64()
+            if pc < 3 || vm.iseq_word(s, pc - 3) & ~TRACED == 53 { continue }
+            let si = vm.iseq_word(s, pc - 2).to_u64()
             let id = vm.intern("new")
             if si < vm.sites.len() && vm.sites[si].mid == id { let m = vm.find(vm.class_of(cls_val(vm.c.object)), id, 0); if m != 0 { seen.push(at_builtin(m)) } }
         }
@@ -113,10 +113,11 @@ fn Vm.is_operator(vm: Vm, e: u64, place: u64, now: bool) -> bool {
     let argc: u64 = match name { "<<" => 1, "[]" => 1, "[]=" => 2, _ => { return false } }
     let s = (to_int(place) >> 25).to_u64()
     let pc = (to_int(place) >> 1 & 16777215).to_u64()
-    let code: [u32] = vm.iseqs[s].code
-    if pc < 3 || code[pc - 3] != 51 && (code[pc - 3] < OP_PLUS || code[pc - 3] >= OP_AREF_STR) || code[pc - 1] != 0 { return false }
-    let site = vm.sites[code[pc - 2].to_u64()].flags
-    if vm.sites[code[pc - 2].to_u64()].mid != d.name || vm.sites[code[pc - 2].to_u64()].argc.to_u64() != argc || site & 7 != 0 || site & 96 != 0 { return false }
+    let op = if pc >= 3 { vm.iseq_word(s, pc - 3) } else { 0 }
+    if pc < 3 || op != 51 && (op < OP_PLUS || op >= OP_AREF_STR) || vm.iseq_word(s, pc - 1) != 0 { return false }
+    let si = vm.iseq_word(s, pc - 2).to_u64()
+    let site = vm.sites[si].flags
+    if vm.sites[si].mid != d.name || vm.sites[si].argc.to_u64() != argc || site & 7 != 0 || site & 96 != 0 { return false }
     if name == "[]" && d.owner == vm.c.string || name == "[]=" && d.owner == vm.c.string { return false }
     if !now || vm.st.len() < argc + 1 { return true }
     let me = vm.st[vm.st.len() - 1 - argc]

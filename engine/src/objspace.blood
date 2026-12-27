@@ -63,7 +63,7 @@ fn Vm.births_step(mut vm: Vm, fi: u64, s: u64, at: u64, op: u32) {
     let m = vm.frames[fi].meth
     if op == 51 {
         // Inside a built-in method that is called here.
-        let si = vm.iseqs[s].code[at + 1].to_u64()
+        let si = vm.iseq_word(s, at + 1).to_u64()
         let under = vm.sites[si].argc.to_u64() + vm.site_keys_len(si) + if vm.sites[si].flags & 2 != 0 { 1 } else { 0 }
         if vm.st.len() > under {
             let me = vm.st[vm.st.len() - 1 - under]
@@ -136,8 +136,11 @@ fn Vm.refs_of(mut vm: Vm, v: u64) -> Vec<u64> {
             if vm.classes[i].up != 0 { all.push(cls_val(vm.classes[i].up)) }
             all.push(vm.classes[i].attached)
             for x in vm.classes[i].consts.values_view() { all.push(x) }
-            for x in vm.classes[i].cvars.values_view() { all.push(x) }
-            for x in vm.classes[i].iv.values_view() { all.push(x) }
+            let ci = vm.classes[i].cold
+            if ci != 0 {
+                for x in vm.fast.class_cold[ci.to_u64() - 1].cvars.values_view() { all.push(x) }
+                for x in vm.fast.class_cold[ci.to_u64() - 1].iv.values_view() { all.push(x) }
+            }
         },
         _ => (),
     }
@@ -250,7 +253,7 @@ fn push_json(mut out: Vec<u8>, b: [u8]) {
 fn Vm.shape_starts(vm: Vm) -> Vec<u64> {
     let out: Vec<u64> = []
     let n: u64 = 0
-    for c in vm.classes { out.push(n); n = n + c.shape.len() }
+    for c in vm.classes { out.push(n); n = n + if c.shape_i == 0 { 0 } else { vm.fast.class_shapes[c.shape_i.to_u64() - 1].len() } }
     out
 }
 fn Vm.dump_one(mut vm: Vm, mut w: Writer, v: u64, a: Args) needs { Os } {
@@ -360,12 +363,14 @@ fn os_dump_heap(mut vm: Vm, a: Args) -> u64 needs { Os } {
 fn os_dump_shapes(mut vm: Vm, a: Args) -> u64 { let out: Vec<u8> = []; vm.dump_shapes(mut out, to_int(vm.st[a.at + 1]).to_u64()); vm.str_own(move out) }
 fn Vm.dump_shapes(vm: Vm, mut out: Vec<u8>, since: u64) {
     let roots: u64 = 0
-    for c in vm.classes { if c.shape.len() > 0 { roots = roots + 1 } }
+    for c in vm.classes { if c.shape_i != 0 && vm.fast.class_shapes[c.shape_i.to_u64() - 1].len() > 0 { roots = roots + 1 } }
     if since == 0 { out.push_str("{\"address\":\"0x1\", \"type\":\"SHAPE\", \"id\":0, \"depth\":1, \"shape_type\":\"ROOT\", \"edges\":$roots, \"memsize\":32}\n") }
     let id: u64 = 0
     for c in vm.classes {
-        let names: Vec<u32> = Vec.filled<u32>(c.shape.len(), 0)
-        for (name, i) in c.shape.entries() { if i.to_u64() < names.len() { names[i.to_u64()] = name } }
+        if c.shape_i == 0 { continue }
+        let sh = vm.fast.class_shapes[c.shape_i.to_u64() - 1]
+        let names: Vec<u32> = Vec.filled<u32>(sh.len(), 0)
+        for (name, i) in sh.entries() { if i.to_u64() < names.len() { names[i.to_u64()] = name } }
         for i in 0..names.len() {
             id = id + 1
             if id < since { continue }

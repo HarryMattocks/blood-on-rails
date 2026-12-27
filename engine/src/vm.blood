@@ -46,17 +46,18 @@ pub struct Env { v: Vec<u64>, up: u64, blk: u64, serial: u64, home: u64, me: u64
 
 pub struct Class {
     name: str, up: u32, module: bool, single: bool, attached: u64, frozen: bool,
-    methods: Map<u32, u32>, consts: Map<u32, u64>, cvars: Map<u32, u64>,
+    methods: Map<u32, u32>, consts: Map<u32, u64>,
     includes: Vec<u32>, prepends: Vec<u32>, subs: Vec<u32>,
-    mro: Vec<u32>, shape: Map<u32, u32>, meta: u32, iv: Map<u32, u64>, base: u64,
+    mro: Vec<u32>, meta: u32, base: u64,
     /// The name is for good. A class in an anonymous module has one that is not.
     named: bool,
-    /// Which constants are private or deprecated, and where each was set.
-    marks: Map<u32, u8>, spots: Map<u32, u64>,
-    /// The refinements a module has. For a refinement: the class it is over, and the module it is in.
-    refinements: Vec<(u32, u32)>, refines: u32, home: u32,
-    /// What is in force in the bodies of a module's refinements, which gain the ones added later.
-    bodies: Vec<u32>,
+    /// For a refinement: the class it is over, and the module it is in.
+    refines: u32, home: u32,
+    /// 1-based index into `vm.fast.class_cold` (cvars, iv, marks, spots, refinements, bodies), 0 = none.
+    cold: u32 = 0,
+    /// 1-based index into `vm.fast.class_shapes` (ivar shape map), 0 = empty; `shape_n` caches its length.
+    shape_i: u32 = 0,
+    shape_n: u16 = 0,
     /// Cached `Class#new` fast-path state (valid when `new_epoch == vm.epoch`).
     new_epoch: u32 = 0,
     new_init: u32 = 0,
@@ -244,7 +245,7 @@ pub fn Vm.hash_new(mut vm: Vm) -> u64 {
 
 @inline pub fn Vm.obj_new_st(mut vm: Vm, cls: u32) -> u64 {
     let i = vm.heap.take(K_OBJECT)
-    let shape_n = vm.classes[cls.to_u64()].shape.len()
+    let shape_n = vm.classes[cls.to_u64()].shape_n.to_u64()
     let pre = if shape_n <= 16 { shape_n } else { 0 }
     if i == NONE {
         let iv: Vec<u64> = if pre > 0 { Vec.filled<u64>(pre, UNDEF) } else { [] }
@@ -358,15 +359,84 @@ pub fn Vm.sym_text(mut vm: Vm, i: u32) -> u32 {
 
 // ---------- classes ----------
 
+/// Ensure `vm.classes[c]` has a `ClassCold` slot and return its 0-based index.
+@inline pub fn Vm.ensure_cold(mut vm: Vm, c: u64) -> u64 {
+    let idx = vm.classes[c].cold
+    if idx != 0 { return idx.to_u64() - 1 }
+    let ni = vm.fast.class_cold.len()
+    vm.fast.class_cold.push(ClassCold { })
+    vm.classes[c].cold = (ni + 1).to_u32()
+    ni
+}
+/// Ensure `vm.classes[c]` has a shape map slot and return its 0-based index.
+@inline pub fn Vm.ensure_shape(mut vm: Vm, c: u64) -> u64 {
+    let idx = vm.classes[c].shape_i
+    if idx != 0 { return idx.to_u64() - 1 }
+    let ni = vm.fast.class_shapes.len()
+    vm.fast.class_shapes.push(Map.new<u32, u32>())
+    vm.classes[c].shape_i = (ni + 1).to_u32()
+    ni
+}
+@inline pub fn Vm.shape_lookup(vm: Vm, c: u64, name: u32) -> Option<u32> {
+    let si = vm.classes[c].shape_i
+    if si == 0 { .None } else { vm.fast.class_shapes[si.to_u64() - 1].lookup(name) }
+}
+@inline pub fn Vm.shape_add(mut vm: Vm, c: u64, name: u32) -> u64 {
+    let si = vm.ensure_shape(c)
+    let i = vm.fast.class_shapes[si].len()
+    vm.fast.class_shapes[si].insert(name, i.to_u32())
+    let n = vm.fast.class_shapes[si].len()
+    vm.classes[c].shape_n = if n > 65535 { 65535u16 } else { n.to_u16() }
+    i
+}
+@inline pub fn Vm.shape_copy(mut vm: Vm, dst: u64, src: u64) {
+    let si = vm.classes[src].shape_i
+    if si == 0 { return }
+    let cp = vm.fast.class_shapes[si.to_u64() - 1].clone()
+    let n = cp.len()
+    let di = vm.fast.class_shapes.len()
+    vm.fast.class_shapes.push(move cp)
+    vm.classes[dst].shape_i = (di + 1).to_u32()
+    vm.classes[dst].shape_n = if n > 65535 { 65535u16 } else { n.to_u16() }
+}
+@inline pub fn Vm.class_iv_get(vm: Vm, c: u64, name: u32) -> u64 {
+    let ci = vm.classes[c].cold
+    if ci == 0 { UNDEF } else { vm.fast.class_cold[ci.to_u64() - 1].iv.lookup(name) ?? UNDEF }
+}
+@inline pub fn Vm.class_iv_set(mut vm: Vm, c: u64, name: u32, v: u64) {
+    let ci = vm.ensure_cold(c)
+    vm.fast.class_cold[ci].iv.insert(name, v)
+}
+@inline pub fn Vm.class_cvar_has(vm: Vm, c: u64, name: u32) -> bool {
+    let ci = vm.classes[c].cold
+    ci != 0 && vm.fast.class_cold[ci.to_u64() - 1].cvars.contains(name)
+}
+@inline pub fn Vm.class_cvar_get(vm: Vm, c: u64, name: u32) -> Option<u64> {
+    let ci = vm.classes[c].cold
+    if ci == 0 { .None } else { vm.fast.class_cold[ci.to_u64() - 1].cvars.lookup(name) }
+}
+@inline pub fn Vm.class_cvar_set(mut vm: Vm, c: u64, name: u32, v: u64) {
+    let ci = vm.ensure_cold(c)
+    vm.fast.class_cold[ci].cvars.insert(name, v)
+}
+@inline pub fn Vm.class_mark(vm: Vm, c: u64, id: u32) -> u8 {
+    let ci = vm.classes[c].cold
+    if ci == 0 { 0 } else { vm.fast.class_cold[ci.to_u64() - 1].marks.lookup(id) ?? 0 }
+}
+@inline pub fn Vm.class_spot(vm: Vm, c: u64, id: u32) -> u64 {
+    let ci = vm.classes[c].cold
+    if ci == 0 { NIL } else { vm.fast.class_cold[ci.to_u64() - 1].spots.lookup(id) ?? NIL }
+}
+
 pub fn Vm.class_new(mut vm: Vm, name: str, up: u32, module: bool) -> u32 {
     let id = vm.classes.len().to_u32()
     let base = if up == 0 { K_OBJECT } else { vm.classes[up.to_u64()].base }
     vm.classes.push(Class { name: name.clone(), up, module, single: false, attached: 0, frozen: false,
-        methods: Map.new<u32, u32>(), consts: Map.new<u32, u64>(), cvars: Map.new<u32, u64>(),
-        includes: [], prepends: [], subs: [], mro: [], shape: Map.new<u32, u32>(), meta: 0, iv: Map.new<u32, u64>(), base, named: name.len() > 0, marks: Map.new<u32, u8>(), spots: Map.new<u32, u64>(), refinements: [], refines: 0, home: 0, bodies: [] })
+        methods: Map.new<u32, u32>(), consts: Map.new<u32, u64>(),
+        includes: [], prepends: [], subs: [], mro: [], meta: 0, base, named: name.len() > 0, refines: 0, home: 0 })
     if up != 0 {
         vm.classes[up.to_u64()].subs.push(id)
-        vm.classes[id.to_u64()].shape = vm.classes[up.to_u64()].shape.clone()
+        vm.shape_copy(id.to_u64(), up.to_u64())
     }
     vm.epoch = vm.epoch + 1
     vm.fast.const_epoch = vm.fast.const_epoch + 1
@@ -687,7 +757,7 @@ pub fn Vm.class_named(mut vm: Vm, name: str) -> u32 {
                     if e.epoch == vm.fast.shape_epoch { return UNDEF }
                 }
             }
-            if vm.classes[cls.to_u64()].shape.lookup(name) is .Some(i) {
+            if vm.shape_lookup(cls.to_u64(), name) is .Some(i) {
                 if i.to_u64() < vm.objs[oi].iv.len() { return vm.objs[oi].iv[i.to_u64()] }
             }
             UNDEF
@@ -699,7 +769,7 @@ pub fn Vm.class_named(mut vm: Vm, name: str) -> u32 {
                 let e = vm.fast.civ_cache[cidx]
                 if e.epoch == vm.fast.civ_epoch && e.cls == cs && e.name == name { return e.val }
             }
-            vm.classes[cs.to_u64()].iv.lookup(name) ?? UNDEF
+            vm.class_iv_get(cs.to_u64(), name)
         },
         _ => if vm.extra.get_view(v) is .Some(m) { m.lookup(name) ?? UNDEF } else { UNDEF },
     }
@@ -724,15 +794,14 @@ pub fn Vm.iv_put(mut vm: Vm, v: u64, name: u32, x: u64) {
             let at: u64 = if hit != 0 {
                 (hit - 1).to_u64()
             } else {
-                let i = vm.classes[cls].shape.len()
-                vm.classes[cls].shape.insert(name, i.to_u32())
+                let i = vm.shape_add(cls, name)
                 vm.fast.shape_epoch = vm.fast.shape_epoch + 1
                 i
             }
             while vm.objs[oi].iv.len() <= at { vm.objs[oi].iv.push(UNDEF) }
             vm.objs[oi].iv[at] = x
         },
-        K_CLASS => { vm.classes[slot(v)].iv.insert(name, x); vm.fast.civ_epoch = vm.fast.civ_epoch + 1 },
+        K_CLASS => { vm.class_iv_set(slot(v), name, x); vm.fast.civ_epoch = vm.fast.civ_epoch + 1 },
         _ => {
             let i = vm.extra.ensure(v, Map.new<u32, u64>())
             vm.extra.with_value_mut(i) { mut m => m.insert(name, x) }
@@ -831,11 +900,23 @@ pub fn Vm.current_error(vm: Vm) -> u64 {
 pub fn Vm.line_of(vm: Vm, iseq: u32, pc: u32) -> u32 {
     let s = vm.iseqs[iseq.to_u64()]
     let line = s.line
-    let i: u64 = 0
-    while i + 1 < s.lines.len() {
-        if s.lines[i] >= pc { break }
-        line = s.lines[i + 1]
-        i = i + 2
+    if s.lines.len() > 0 {
+        let i: u64 = 0
+        while i + 1 < s.lines.len() {
+            if s.lines[i] >= pc { break }
+            line = s.lines[i + 1]
+            i = i + 2
+        }
+        return line
+    }
+    if s.img_i != 4294967295u32 {
+        let q = vm.im.iseq(s.img_i)
+        let i: u64 = 0
+        while i + 1 < q.lines.len() {
+            if q.lines[i] >= pc { break }
+            line = q.lines[i + 1]
+            i = i + 2
+        }
     }
     line
 }

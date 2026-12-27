@@ -2059,7 +2059,10 @@ fn Vm.recast(mut vm: Vm, v: u64, to: u32) -> u32 {
     if from == to { return to }
     let names: Vec<(u32, u64)> = []
     let i: u64 = 0
-    for k in vm.classes[from.to_u64()].shape.keys_view() { let x = vm.iv_get(v, k); if x != UNDEF { names.push((k, x)) }; i = i + 1 }
+    let si = vm.classes[from.to_u64()].shape_i
+    if si != 0 {
+        for k in vm.fast.class_shapes[si.to_u64() - 1].keys_view() { let x = vm.iv_get(v, k); if x != UNDEF { names.push((k, x)) }; i = i + 1 }
+    }
     vm.objs[slot(v)].cls = to
     vm.objs[slot(v)].iv = []
     for (k, x) in names { vm.iv_put(v, k, x) }
@@ -2509,6 +2512,7 @@ fn k_last_line(mut vm: Vm, a: Args) -> u64 { vm.last_line() }
 /// rb: Kernel#__last_line=/1
 fn k_set_last_line(mut vm: Vm, a: Args) -> u64 { vm.set_last_line(vm.st[a.at + 1]); NIL }
 
+fn Vm.os_global_named(mut vm: Vm, name: str) -> u64 { let id = vm.intern(name); vm.classes[vm.c.object.to_u64()].consts.lookup(id) ?? NIL }
 /// The special variables of this file. UNDEF means it is not one of them.
 pub fn Vm.os_global(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
     let name = vm.syms[id.to_u64()].clone()
@@ -2525,6 +2529,7 @@ pub fn Vm.os_global(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
         "$-W" => match vm.global_plain("$$VERBOSE") { NIL => int(0), FALSE => int(1), _ => int(2) },
         "$>" => vm.global_plain("$$stdout"),
         "$-0" => vm.global_plain("$/"),
+        "$-i" => { let argf = vm.os_global_named("ARGF"); let mode = vm.intern("inplace_mode"); vm.call(argf, mode, [], NIL)? },
         "$*" => { let id = vm.intern("ARGV"); vm.classes[vm.c.object.to_u64()].consts.lookup(id) ?? NIL },
         "$<" => { let id = vm.intern("ARGF"); vm.classes[vm.c.object.to_u64()].consts.lookup(id) ?? NIL },
         "$$FILENAME" => { let id = vm.intern("ARGF"); let v = vm.classes[vm.c.object.to_u64()].consts.lookup(id) ?? NIL; let f = vm.intern("filename"); vm.call(v, f, [], NIL)? },
@@ -2532,7 +2537,8 @@ pub fn Vm.os_global(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
     }
 }
 /// Setting one. False when it has no rule here.
-pub fn Vm.set_os_global(mut vm: Vm, id: u32, v: u64) -> bool needs { Os } fails { Rb } {
+/// `said` is the name the program used, which may be an alias.
+pub fn Vm.set_os_global(mut vm: Vm, id: u32, said: u32, v: u64) -> bool needs { Os } fails { Rb } {
     let name = vm.syms[id.to_u64()].clone()
     if name.len() > 3 && name != "$$FILENAME" && name != "$$VERBOSE" && name != "$$stdout" && name != "$$stderr" { return false }
     match name {
@@ -2547,7 +2553,7 @@ pub fn Vm.set_os_global(mut vm: Vm, id: u32, v: u64) -> bool needs { Os } fails 
         },
         "$/" | "$-0" | "$," | "$;" | "$-F" | "$\\" => {
             let any = (name == "$;" || name == "$-F") && kind(v) == K_REGEXP
-            if v != NIL && kind(v) != K_STR && !any { vm.raise("TypeError", "value of $name must be String${if name == "$;" || name == "$-F" { " or Regexp" } else { "" }}")? }
+            if v != NIL && kind(v) != K_STR && !any { vm.raise("TypeError", "value of ${vm.syms[said.to_u64()]} must be String${if name == "$;" || name == "$-F" { " or Regexp" } else { "" }}")? }
             if v != NIL { let id = vm.intern("__deprecated"); let t = vm.text("`$name' is deprecated"); let _ = vm.call(vm.main, id, [t], NIL)? }
             let to = vm.intern(match name { "$-0" => "$/", "$-F" => "$;", _ => name })
             vm.globals.insert(to, v)
@@ -2568,6 +2574,12 @@ pub fn Vm.set_os_global(mut vm: Vm, id: u32, v: u64) -> bool needs { Os } fails 
             true
         },
         "$-a" | "$-l" | "$-p" | "$-W" => { let _ = vm.raise("NameError", "$name is a read-only variable")?; true },
+        "$-i" => {
+            let argf = vm.os_global_named("ARGF")
+            let set = vm.intern("inplace_mode=")
+            let _ = vm.call(argf, set, [v], NIL)?
+            true
+        },
         "$?" | "$$$$" | "$*" | "$<" | "$$FILENAME" => { let _ = vm.raise("NameError", "$name is a read-only variable")?; true },
         _ => false,
     }

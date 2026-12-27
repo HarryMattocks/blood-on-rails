@@ -37,7 +37,13 @@ const A_ZSUPER: u32 = 512
     // A plain `leave` that tracing returns with, and the operand every instruction is read with.
     s.code.push(55)
     s.code.push(0)
+    s.code_len = s.code.len().to_u32()
+    s.img_i = i
     s.code_at = vm.pack_code(s.code)
+    if vm.fast.ready {
+        s.code = []
+        if vm.evals.tracing.marked == 0 { s.lines = []; s.stops = [] }
+    }
     vm.iseqs.push(move s)
     if vm.evals.tracing.marked != 0 { vm.mark_code(vm.iseqs.len() - 1, i) }
     vm.iseq_at[i.to_u64()] = vm.iseqs.len().to_u32()
@@ -59,7 +65,9 @@ pub fn Vm.resolve_code(mut vm: Vm, mut code: Vec<u32>) needs { Os } {
                 let c = code[pc].to_u64()
                 let mid = if vm.im.calls[c].mid == 0 { 0u32 } else { vm.sym_text(vm.im.calls[c].mid - 1) }
                 let keys: Vec<u64> = []
-                for key in vm.im.calls[c].keys.clone() { keys.push(vm.literal(key)) }
+                let kat = vm.im.calls[c].keys_at.to_u64()
+                let klen = vm.im.calls[c].keys_len.to_u64()
+                for kj in 0..klen { keys.push(vm.literal(vm.im.call_keys[kat + kj])) }
                 let extra: u32 = if keys.len() > 0 {
                     vm.fast.site_extra.push(SiteExtra { keys: move keys })
                     vm.fast.site_extra.len().to_u32()
@@ -882,10 +890,13 @@ fn Vm.throw_op(mut vm: Vm, state: u32, val: u64) needs { Os } fails { Rb } {
 
 /// Whether a frame is waiting for a call that was given this block.
 fn Vm.calls_with(vm: Vm, f: Frame, block: u32) -> bool {
-    let code: [u32] = vm.iseqs[f.iseq.to_u64()].code
+    let s = f.iseq.to_u64()
     let pc = f.pc.to_u64()
-    if pc < 3 || (match code[pc - 3] & ~TRACED { 51 => false, 53 => false, _ => code[pc - 3] != OP_SEND_BLK }) || code[pc - 1] == 0 { return false }
-    vm.iseq_at[(code[pc - 1] - 1).to_u64()] == block + 1
+    if pc < 3 { return false }
+    let op = vm.iseq_word(s, pc - 3)
+    let blk_w = vm.iseq_word(s, pc - 1)
+    if (match op & ~TRACED { 51 => false, 53 => false, _ => op != OP_SEND_BLK }) || blk_w == 0 { return false }
+    vm.iseq_at[(blk_w - 1).to_u64()] == block + 1
 }
 fn Vm.jump_error(mut vm: Vm, text: str, val: u64, reason: str) needs { Os } fails { Rb } {
     vm.hold_on(val)
@@ -1098,7 +1109,7 @@ fn Vm.cvar_home(vm: Vm, cref: u32, name: u32, me: u64) -> u32 {
     let c = cref
     while c != 0 && vm.crefs[c.to_u64()].up != 0 && (vm.crefs[c.to_u64()].eval || vm.crefs[c.to_u64()].look != 0 || vm.classes[vm.crefs[c.to_u64()].cls.to_u64()].single) { c = vm.crefs[c.to_u64()].up }
     let cls = vm.crefs[c.to_u64()].cls
-    for k in vm.classes[cls.to_u64()].mro { if vm.classes[k.to_u64()].cvars.contains(name) { return k } }
+    for k in vm.classes[cls.to_u64()].mro { if vm.class_cvar_has(k.to_u64(), name) { return k } }
     0
 }
 /// The class that holds a class variable as code in this scope sees it, or 0. One further up may not have it too.
@@ -1110,7 +1121,7 @@ fn Vm.cvar_from(mut vm: Vm, cref: u32, name: u32) -> u32 needs { Os } fails { Rb
 pub fn Vm.cvar_in(mut vm: Vm, cls: u32, name: u32) -> u32 needs { Os } fails { Rb } {
     let first: u32 = 0
     let last: u32 = 0
-    for k in vm.classes[cls.to_u64()].mro { if vm.classes[k.to_u64()].cvars.contains(name) { if first == 0 { first = k }; last = k } }
+    for k in vm.classes[cls.to_u64()].mro { if vm.class_cvar_has(k.to_u64(), name) { if first == 0 { first = k }; last = k } }
     if first != last { vm.raise("RuntimeError", "class variable ${vm.syms[name.to_u64()]} of ${vm.class_name(first)} is overtaken by ${vm.class_name(last)}")? }
     first
 }
@@ -1356,9 +1367,9 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                 }
                 if vm.iv_name_ok(sid) {
                     let c = cls.to_u64()
-                    let at_i = match vm.classes[c].shape.lookup(sid) {
+                    let at_i = match vm.shape_lookup(c, sid) {
                         .Some(i) => i.to_u64(),
-                        .None => { let i = vm.classes[c].shape.len(); vm.classes[c].shape.insert(sid, i.to_u32()); vm.fast.shape_epoch = vm.fast.shape_epoch + 1; i },
+                        .None => { let i = vm.shape_add(c, sid); vm.fast.shape_epoch = vm.fast.shape_epoch + 1; i },
                     }
                     vm.sites[si].f_iseq = cls
                     vm.sites[si].f_from = sid
@@ -2137,7 +2148,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
             vm.frames[fi].pc = (at + 2).to_u32()
             let c = vm.cvar_from(f.cref, a)?
             if c == 0 { let k = vm.cvar_class(f.cref); vm.name_error("uninitialized class variable ${vm.syms[a.to_u64()]} in ${vm.class_name(k)}", a, cls_val(k))? }
-            vm.push(vm.classes[c.to_u64()].cvars.lookup(a) ?? NIL)
+            vm.push(vm.class_cvar_get(c.to_u64(), a) ?? NIL)
             return at + 2
         },
         11 => {
@@ -2146,7 +2157,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
             let to = if c == 0 { vm.cvar_class(f.cref) } else { c }
             if vm.classes[to.to_u64()].frozen { let _ = vm.frozen_error(cls_val(to))? }
             let v = vm.pop()
-            vm.classes[to.to_u64()].cvars.insert(a, v)
+            vm.class_cvar_set(to.to_u64(), a, v)
             return at + 2
         },
         13 => {

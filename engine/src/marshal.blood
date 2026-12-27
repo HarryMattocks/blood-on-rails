@@ -205,7 +205,10 @@ fn Vm.dump_extended(mut vm: Vm, mut d: Dump, v: u64) needs { Os } fails { Rb } {
     let c = vm.class_of(v)
     if !vm.classes[c.to_u64()].single { return }
     let own = vm.classes[c.to_u64()].methods.len() > 0
-    for k in vm.classes[c.to_u64()].iv.keys() { if !is_own_name(vm.syms[k.to_u64()]) { own = true } }
+    let ci_ext = vm.classes[c.to_u64()].cold
+    if ci_ext != 0 {
+        for k in vm.fast.class_cold[ci_ext.to_u64() - 1].iv.keys() { if !is_own_name(vm.syms[k.to_u64()]) { own = true } }
+    }
     if own { vm.raise("TypeError", "singleton can't be dumped")? }
     let real = vm.real_class(v)
     let front = vm.classes[c.to_u64()].prepends.len() > 0
@@ -291,8 +294,11 @@ fn Vm.dump_pairs(mut vm: Vm, mut d: Dump, v: u64, list: [u32], me: u64, limit: i
 fn Vm.dump_sealed(vm: Vm, v: u64) -> bool {
     let o = vm.objs[slot(v)]
     if vm.classes[o.cls.to_u64()].mro.contains(vm.c.exception) || vm.enc_of(v) >= 0 { return false }
-    for (name, i) in vm.classes[o.cls.to_u64()].shape.entries() {
-        if i.to_u64() < o.iv.len() && o.iv[i.to_u64()] != UNDEF && is_own_name(vm.syms[name.to_u64()]) { return true }
+    let si = vm.classes[o.cls.to_u64()].shape_i
+    if si != 0 {
+        for (name, i) in vm.fast.class_shapes[si.to_u64() - 1].entries() {
+            if i.to_u64() < o.iv.len() && o.iv[i.to_u64()] != UNDEF && is_own_name(vm.syms[name.to_u64()]) { return true }
+        }
     }
     false
 }
@@ -321,7 +327,9 @@ fn Vm.dump_sealed(vm: Vm, v: u64) -> bool {
     // The interpreter's own name errors make their text late, with a class of its own.
     let late = names && vm.iv_get(v, plain) != TRUE
     let cause = vm.iv_get(v, vm.n.at_cause)
-    for (name, i) in vm.classes[c].shape.entries() {
+    let si = vm.classes[c].shape_i
+    let shape_entries: Vec<(u32, u32)> = if si == 0 { [] } else { vm.fast.class_shapes[si.to_u64() - 1].entries() }
+    for (name, i) in shape_entries {
         if i.to_u64() >= vm.objs[slot(v)].iv.len() { continue }
         let x = vm.objs[slot(v)].iv[i.to_u64()]
         if x == UNDEF { continue }

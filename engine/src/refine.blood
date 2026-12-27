@@ -69,7 +69,10 @@ fn mod_refine(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let me = slot(vm.st[a.at])
     let k = slot(vm.st[a.at + 1]).to_u32()
     let r: u32 = 0
-    for (x, y) in vm.classes[me].refinements { if x == k { r = y } }
+    let ci_me = vm.classes[me].cold
+    if ci_me != 0 {
+        for (x, y) in vm.fast.class_cold[ci_me.to_u64() - 1].refinements { if x == k { r = y } }
+    }
     if r == 0 {
         r = vm.class_new("", 0, true)
         vm.classes[r.to_u64()].refines = k
@@ -78,15 +81,17 @@ fn mod_refine(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let up = vm.class_named("Refinement")
         vm.classes[s.to_u64()].up = up
         vm.relink(s)
-        vm.classes[me].refinements.push((k, r))
-        for i in vm.classes[me].bodies.clone() { vm.uses[i.to_u64()].push((k, r)) }
+        let di = vm.ensure_cold(me)
+        vm.fast.class_cold[di].refinements.push((k, r))
+        for i in vm.fast.class_cold[di].bodies.clone() { vm.uses[i.to_u64()].push((k, r)) }
     }
     let scope = vm.scope_new(a.blk, r)
     // Every refinement of this module so far is in force in the body.
-    let list = vm.classes[me].refinements.clone()
+    let di_me = vm.ensure_cold(me)
+    let list = vm.fast.class_cold[di_me].refinements.clone()
     let uses = vm.uses_add(vm.crefs[scope.to_u64()].uses, list)
     vm.crefs[scope.to_u64()].uses = uses
-    vm.classes[me].bodies.push(uses)
+    vm.fast.class_cold[di_me].bodies.push(uses)
     let at = vm.st.len()
     let stop = vm.frames.len()
     vm.enter_proc(a.blk, cls_val(r), 0, at, at, 0, UNDEF, NIL, 0, scope)?
@@ -100,7 +105,10 @@ fn mod_use(mut vm: Vm, a: Args) -> u64 {
     let m = slot(vm.st[a.at + 1])
     let mro = vm.classes[m].mro.clone()
     let list: Vec<(u32, u32)> = []
-    for i in 0..mro.len() { for x in vm.classes[mro[mro.len() - 1 - i].to_u64()].refinements { list.push(x) } }
+    for i in 0..mro.len() {
+        let ci = vm.classes[mro[mro.len() - 1 - i].to_u64()].cold
+        if ci != 0 { for x in vm.fast.class_cold[ci.to_u64() - 1].refinements { list.push(x) } }
+    }
     if list.len() == 0 { return NIL }
     let i = vm.frames.len()
     while i > 0 {
@@ -157,7 +165,8 @@ fn mod_in_force(mut vm: Vm, a: Args) -> u64 {
 /// rb: Module#refinements/0
 fn mod_refinements(mut vm: Vm, a: Args) -> u64 {
     let out: Vec<u64> = []
-    for (_, r) in vm.classes[slot(vm.st[a.at])].refinements { out.push(cls_val(r)) }
+    let ci = vm.classes[slot(vm.st[a.at])].cold
+    if ci != 0 { for (_, r) in vm.fast.class_cold[ci.to_u64() - 1].refinements { out.push(cls_val(r)) } }
     vm.arr_new(move out)
 }
 /// rb: Refinement#target/0

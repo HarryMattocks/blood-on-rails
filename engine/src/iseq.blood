@@ -136,7 +136,7 @@ fn text_mark(b: [u8]) -> Vec<u8> {
 /// rb: RubyVM::FrozenCore.__vm_stat/0
 fn vm_stat(mut vm: Vm, a: Args) -> u64 {
     let n: u64 = 0
-    for c in vm.classes { n = n + c.shape.len() }
+    for c in vm.classes { n = n + if c.shape_i == 0 { 0 } else { vm.fast.class_shapes[c.shape_i.to_u64() - 1].len() } }
     vm.arr_new([int(vm.fast.const_epoch.to_i64()), int(vm.classes.len().to_i64()), int(n.to_i64())])
 }
 
@@ -258,7 +258,9 @@ fn Vm.told_call(mut vm: Vm, i: u32) -> u64 needs { Os } {
     let k = i.to_u64()
     let mid = if vm.im.calls[k].mid == 0 { NIL } else { sym(vm.sym_text(vm.im.calls[k].mid - 1)) }
     let keys: Vec<u64> = []
-    for x in vm.im.calls[k].keys.clone() { let v = vm.literal(x); keys.push(v) }
+    let kat = vm.im.calls[k].keys_at.to_u64()
+    let klen = vm.im.calls[k].keys_len.to_u64()
+    for j in 0..klen { let v = vm.literal(vm.im.call_keys[kat + j]); keys.push(v) }
     let list = vm.arr_new(move keys)
     vm.arr_new([mid, int(vm.im.calls[k].flags.to_i64()), int(vm.im.calls[k].argc.to_i64()), list])
 }
@@ -417,7 +419,7 @@ fn iseq_dump(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
             let plus: u32 = if k < 'a' { 1 } else { 0 }
             if w[i.to_u64()] < plus { continue }
             let n = w[i.to_u64()] - plus
-            let new = match k | 32 { 's' => strs.number(n), 'v' => vals.number(n), 'c' => { let k = vm.im.calls[n.to_u64()]; let same = "${k.mid} ${k.flags} ${k.argc} ${k.keys}"; let first = alike.lookup(same) ?? n; alike.insert(move same, first); calls.number(first) }, _ => code.number(n) }
+            let new = match k | 32 { 's' => strs.number(n), 'v' => vals.number(n), 'c' => { let ck = vm.im.calls[n.to_u64()]; let ks = vm.im.call_keys[ck.keys_at.to_u64()..(ck.keys_at + ck.keys_len).to_u64()].to_vec(); let same = "${ck.mid} ${ck.flags} ${ck.argc} ${ks}"; let first = alike.lookup(same) ?? n; alike.insert(move same, first); calls.number(first) }, _ => code.number(n) }
             w[i.to_u64()] = new + plus
         }
         code_at.push(body.len().to_u32())
@@ -427,8 +429,9 @@ fn iseq_dump(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     for x in calls.list {
         let k = vm.im.calls[x.to_u64()]
         body.push(if k.mid == 0 { 0u32 } else { strs.number(k.mid - 1) + 1 })
-        for y in [k.flags, k.argc, k.keys.len().to_u32()] { body.push(y) }
-        for y in k.keys { body.push(vals.number(y)) }
+        for y in [k.flags, k.argc, k.keys_len] { body.push(y) }
+        let kat = k.keys_at.to_u64()
+        for j in 0..k.keys_len.to_u64() { body.push(vals.number(vm.im.call_keys[kat + j])) }
     }
     let vals_at: Vec<u32> = []
     let next: u64 = 0
@@ -556,11 +559,11 @@ fn iseq_load(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     }
     let c = body_at + h[5] * 4
     for _ in 0..ncalls {
-        let keys: Vec<u32> = []
+        let kat = vm.im.call_keys.len().to_u32()
         let n = word(b, c + 12).to_u64()
-        for k in 0..n { keys.push(word(b, c + 16 + k * 4) + vals) }
+        for k in 0..n { vm.im.call_keys.push(word(b, c + 16 + k * 4) + vals) }
         let mid = word(b, c)
-        vm.im.calls.push(Call { mid: if mid == 0 { 0u32 } else { mid + strs }, flags: word(b, c + 4), argc: word(b, c + 8), keys: move keys })
+        vm.im.calls.push(ImgCall { mid: if mid == 0 { 0u32 } else { mid + strs }, flags: word(b, c + 4), argc: word(b, c + 8), keys_at: kat, keys_len: n.to_u32() })
         c = c + 16 + n * 4
     }
     for k in 0..ncode { vm.im.iseqs.push(base_pos + (word(b, code_at + k * 4).to_u64() * 4).to_u32()); vm.iseq_at.push(0) }

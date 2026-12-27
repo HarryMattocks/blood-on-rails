@@ -23,13 +23,13 @@ fn Vm.const_home(vm: Vm, cls: u32, name: u32) -> u32 {
 pub fn Vm.const_flagged(vm: Vm, cls: u32, name: u32, flag: u8) -> bool {
     if !vm.marked { return false }
     let h = vm.const_home(cls, name)
-    h != 0 && (vm.classes[h.to_u64()].marks.lookup(name) ?? 0) & flag != 0
+    h != 0 && vm.class_mark(h.to_u64(), name) & flag != 0
 }
 /// Whether a constant is private to somebody else, which `hidden` then tells const_missing. Warns about a deprecated one.
 @inline(never) pub fn Vm.const_check(mut vm: Vm, cls: u32, name: u32, lexical: bool) -> bool needs { Os } fails { Rb } {
     let h = vm.const_home(cls, name)
     if h == 0 { return false }
-    let flags = vm.classes[h.to_u64()].marks.lookup(name) ?? 0
+    let flags = vm.class_mark(h.to_u64(), name)
     if flags == 0 { return false }
     let full = if h == vm.c.object { vm.syms[name.to_u64()].clone() } else { "${vm.class_name(h)}::${vm.syms[name.to_u64()]}" }
     if flags & C_PRIVATE != 0 && !lexical { vm.hidden = h; return true }
@@ -118,7 +118,7 @@ pub fn Vm.const_put(mut vm: Vm, cls: u32, id: u32, v: u64) {
     if !vm.auto_set(cls, id, v) {
         vm.classes[k].consts.insert(id, v)
         let at = vm.here()
-        if at != NIL { vm.classes[k].spots.insert(id, at) }
+        if at != NIL { let ci = vm.ensure_cold(k); vm.fast.class_cold[ci].spots.insert(id, at) }
     }
     vm.fast.const_epoch = vm.fast.const_epoch + 1
     if kind(v) == K_CLASS && !vm.classes[slot(v)].named && !vm.classes[slot(v)].single {
@@ -160,7 +160,7 @@ fn Vm.temp_name(mut vm: Vm, k: u64, name: str, within: [u64]) {
 
 /// `path:line` of where a constant was set, `:` when it is built in.
 fn Vm.spot_text(vm: Vm, cls: u32, name: u32) -> str {
-    let at = vm.classes[cls.to_u64()].spots.lookup(name) ?? NIL
+    let at = vm.class_spot(cls.to_u64(), name)
     if at == NIL { return ":" }
     let e = to_int(at)
     let s = (e >> 25).to_u32()
@@ -190,8 +190,9 @@ fn mod_mark(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     for x in vm.arrs[slot(vm.st[a.at + 1])].v.clone() {
         let id = vm.want_name(x)?
         if !vm.classes[c].consts.contains(id) { vm.name_error("constant ${vm.class_name(c.to_u32())}::${vm.syms[id.to_u64()]} not defined", id, vm.st[a.at])? }
-        let was = vm.classes[c].marks.lookup(id) ?? 0
-        vm.classes[c].marks.insert(id, if on { was | flag } else { was & (255 - flag) })
+        let was = vm.class_mark(c, id)
+        let ci = vm.ensure_cold(c)
+        vm.fast.class_cold[ci].marks.insert(id, if on { was | flag } else { was & (255 - flag) })
     }
     vm.marked = true
     vm.fast.const_epoch = vm.fast.const_epoch + 1
@@ -202,12 +203,14 @@ fn mod_cvar_remove(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_cvar(vm.st[a.at + 1], vm.st[a.at])?
     let c = slot(vm.st[a.at])
     if vm.classes[c].frozen { let _ = vm.frozen_error(vm.st[a.at])? }
-    match vm.classes[c].cvars.shift_remove(id) {
+    let ci = vm.classes[c].cold
+    let removed: Option<u64> = if ci == 0 { .None } else { vm.fast.class_cold[ci.to_u64() - 1].cvars.shift_remove(id) }
+    match removed {
         .Some(v) => v,
         .None => {
             let name = vm.syms[id.to_u64()].clone()
             let above = false
-            for k in vm.classes[c].mro { if vm.classes[k.to_u64()].cvars.contains(id) { above = true } }
+            for k in vm.classes[c].mro { if vm.class_cvar_has(k.to_u64(), id) { above = true } }
             vm.name_error(if above { "cannot remove $name for ${vm.class_name(c.to_u32())}" } else { "class variable $name not defined for ${vm.class_name(c.to_u32())}" }, id, vm.st[a.at])?
             NIL
         },

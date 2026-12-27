@@ -508,8 +508,10 @@ fn Vm.mark_roots(mut vm: Vm) needs { Os } {
     for c in vm.classes {
         vm.heap.mark(c.attached)
         for x in c.consts.values_view() { vm.heap.mark(x) }
-        for x in c.cvars.values_view() { vm.heap.mark(x) }
-        for x in c.iv.values_view() { vm.heap.mark(x) }
+    }
+    for cc in vm.fast.class_cold {
+        for x in cc.cvars.values_view() { vm.heap.mark(x) }
+        for x in cc.iv.values_view() { vm.heap.mark(x) }
     }
 }
 

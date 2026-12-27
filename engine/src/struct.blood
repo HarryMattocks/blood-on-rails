@@ -6,7 +6,8 @@ namespace rb
 fn Vm.members_of(mut vm: Vm, cls: u32) -> u64 needs { Os } fails { Rb } {
     let c = cls
     while c != 0 {
-        if vm.classes[c.to_u64()].iv.lookup(vm.n.at_members) is .Some(m) { return m }
+        let m = vm.class_iv_get(c.to_u64(), vm.n.at_members)
+        if m != UNDEF { return m }
         c = vm.classes[c.to_u64()].up
     }
     vm.raise("TypeError", "uninitialized struct")?
@@ -14,7 +15,7 @@ fn Vm.members_of(mut vm: Vm, cls: u32) -> u64 needs { Os } fails { Rb } {
 /// Whether an object is a Struct or Data.
 pub fn Vm.has_members(vm: Vm, v: u64) -> bool {
     let c = vm.objs[slot(v)].cls
-    while c != 0 { if vm.classes[c.to_u64()].iv.contains(vm.n.at_members) { return true }; c = vm.classes[c.to_u64()].up }
+    while c != 0 { if vm.class_iv_get(c.to_u64(), vm.n.at_members) != UNDEF { return true }; c = vm.classes[c.to_u64()].up }
     false
 }
 @inline fn Vm.members(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { vm.members_of(vm.objs[slot(v)].cls)? }
@@ -111,19 +112,22 @@ fn struct_setup(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let data = truthy(vm.st[a.at + 2])
     vm.classes[c].base = K_OBJECT
     vm.arrs[slot(list)].frozen = true
-    vm.classes[c].iv.insert(vm.n.at_members, list)
+    vm.class_iv_set(c, vm.n.at_members, list)
     let id = c.to_u32()
+    let si = vm.ensure_shape(c)
     for i in 0..vm.arrs[slot(list)].v.len() {
         let mid = slot(vm.arrs[slot(list)].v[i]).to_u32()
         let name = vm.syms[mid.to_u64()].clone()
         let iv = vm.intern("@__$name")
-        vm.classes[c].shape.insert(iv, i.to_u32())
+        vm.fast.class_shapes[si].insert(iv, i.to_u32())
         vm.def(id, mid, Method { how: .Reader, a: iv, val: 0, owner: id, name: mid, vis: 0, cref: 0, arity: 0 })
         if !data {
             let w = vm.name_id("$name=")
             vm.def(id, w, Method { how: .Writer, a: iv, val: 0, owner: id, name: w, vis: 0, cref: 0, arity: 1 })
         }
     }
+    let sn = vm.fast.class_shapes[si].len()
+    vm.classes[c].shape_n = if sn > 65535 { 65535u16 } else { sn.to_u16() }
     vm.st[a.at]
 }
 /// Give a class one more method of its own: `new`, or what the class has as `name`, called `as`.
@@ -179,7 +183,7 @@ fn struct_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let word = vm.intern("@__keyword_init")
         let c = vm.objs[slot(me)].cls
         let how = NIL
-        while c != 0 { if vm.classes[c.to_u64()].iv.lookup(word) is .Some(x) { how = x; break }; c = vm.classes[c.to_u64()].up }
+        while c != 0 { let x = vm.class_iv_get(c.to_u64(), word); if x != UNDEF { how = x; break }; c = vm.classes[c.to_u64()].up }
         if truthy(how) && !one { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 0)")? }
         if truthy(how) || (how == NIL && one && vm.hshs[slot(vm.st[a.at + 1])].kw) {
             let odd = vm.fields_from(me, vm.st[a.at + 1])?
