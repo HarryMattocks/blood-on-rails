@@ -742,7 +742,7 @@ fn Vm.recased(mut vm: Vm, v: u64, given: u32) -> (u64, bool) needs { Os } fails 
         if flags & C_TITLE != 0 {
             if b.len() > 0 && ascii_up(b[0]) != b[0] { b[0] = ascii_up(b[0]); changed = true }
             if flip_case(mut b, 1, false, true) { changed = true }
-        } else { changed = flip_case(mut b, 0, flags & C_UP != 0, flags & C_DOWN != 0) }
+        } else { changed = flip_case(mut b, 0, flags & C_UP != 0, flags & (C_DOWN | C_FOLD) != 0) }
         let r = vm.str_with(move b, e)
         vm.strs[slot(r)].state = state
         return (r, changed)

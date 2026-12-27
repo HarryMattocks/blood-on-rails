@@ -146,3 +146,5 @@ puts
 t = "aé日\u{1F600}bcdefgh ĳ kLmNoP" * 3
 p (0...t.size).map { |i| t[i] } == t.chars, (0..t.size).all? { |i| t[i, 5] == t.each_char.to_a[i, 5].join }, (0..t.size).map { |i| t.index("b", i) }, t.upcase(:ascii), t.swapcase(:ascii), t.capitalize(:ascii), t.size
 p "aabbccdd  ee".squeeze, "aabbccdd  ee".squeeze("a-c"), "mississippi".delete("sp"), "mississippi".count("^i"), "abcdefghijk".tr("a-e", "x"), "\xE9\xE9a".dup.force_encoding("ISO-8859-1").squeeze, ("\xFFaa".delete("a") rescue $!.message)
+p "Content-Type".casecmp?("content-TYPE"), "ABC".downcase(:fold), :ABC.casecmp?(:abc), "ABCdefGHIjk \u00C9".casecmp?("abcDEFghiJK \u00E9"), "STRASSE".casecmp?("stra\u00DFe")
+%i[upcase downcase capitalize swapcase].each { |m| [[], [:ascii], [:turkic], [:lithuanian], [:fold]].each { |o| p((("aZ[`{@9 mixedCASEword".public_send(m, *o)) rescue $!.message)) } }
