@@ -1,0 +1,30 @@
+#!/bin/sh
+# Blood on Rails: run a Rails app, unchanged, on the Blood engine.
+self=$(readlink -f "$0"); bin=$(dirname "$self"); export BOR_HOME="${BOR_HOME:-$(dirname "$bin")}"
+usage() {
+  cat <<'T'
+bor build            compile the C gems of the app in this folder (after bundle install, once per Gemfile.lock)
+bor server [...]     rails server on the engine
+bor rails ...        any rails command: console, runner, test, db:migrate
+bor exec COMMAND     bundle exec on the engine: puma, rake, bin/jobs
+bor ruby FILE ...    a Ruby program
+T
+  exit "${1:-0}"
+}
+[ $# -gt 0 ] || usage 1
+command=$1; shift
+# The app's compiled gems live beside it.
+app=$PWD; while [ "$app" != / ] && [ ! -e "$app/Gemfile" ]; do app=$(dirname "$app"); done
+[ "$app" = / ] || export BOR_EXT="${BOR_EXT:-$app/.bor/ext}"
+# Every `ruby` that is started from here is the engine.
+run() { PATH="$bin:$PATH" exec "$@"; }
+case $command in
+  build) [ "$app" != / ] || { echo "bor: no Gemfile here or above" >&2; exit 1; }
+    cd "$app" && mkdir -p .bor && ln -sf "$BOR_HOME/bor_capi.so" .bor/bor_capi.so && exec "${BOR_CRUBY:-ruby}" -W0 "$BOR_HOME/build/extensions.rb" .bor bundle Gemfile.lock ;;
+  server) cd "$app" && run "$bin/ruby" bin/rails server "$@" ;;
+  rails) cd "$app" && run "$bin/ruby" bin/rails "$@" ;;
+  exec) run "$bin/ruby" -S bundle exec "$@" ;;
+  ruby) run "$bin/ruby" "$@" ;;
+  help | -h | --help) usage ;;
+  *) echo "bor: no command $command" >&2; usage 1 >&2 ;;
+esac

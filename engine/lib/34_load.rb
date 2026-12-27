@@ -35,9 +35,9 @@ class RubyVM::FrozenCore
 
     # The file extensions.rb compiled for the engine from the same source as one of CRuby's.
     def __ours(path)
-      @extensions ||= ENV["BOR_EXT"] || File.join(File.dirname(File.readlink("/proc/self/exe")), "ext")
-      ours = File.join(@extensions, path)
-      File.exist?(ours) ? ours : path
+      @extensions ||= (ENV["BOR_EXT"] || "").split(":").reject(&:empty?) << File.join(File.dirname(File.readlink("/proc/self/exe")), "ext")
+      @extensions.each { |dir| return File.join(dir, path) if File.exist?(File.join(dir, path)) }
+      path
     end
 
     # ---------- the load path ----------
@@ -272,6 +272,8 @@ class RubyVM::FrozenCore
       wrapper, @wrapper = @wrapper, nil
       begin
         __run_file(path, nil, __main).nil? and raise LoadError.new("cannot load such file -- #{path}", path: path)
+        # What a program starts to run more Ruby is this engine too.
+        if (me = ENV["BOR_SELF"]) && path == "#{@own_dirs[1]}/rbconfig.rb" then RbConfig.define_singleton_method(:ruby) { me.dup } end
       ensure
         @wrapper = wrapper
       end

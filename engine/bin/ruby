@@ -1,0 +1,5 @@
+#!/bin/sh
+# The engine as `ruby`. BOR_HOME holds rb, ruby.img, bor_capi.so and ext.
+self=$(readlink -f "$0"); home=${BOR_HOME:-$(dirname "$(dirname "$self")")}
+export BOR_HOME="$home" BOR_SELF="$self"
+exec "$home/rb" "$home/ruby.img" ruby "$@"
