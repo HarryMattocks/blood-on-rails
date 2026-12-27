@@ -241,7 +241,7 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
 fn Vm.mark_roots(mut vm: Vm) needs { Os } {
     for x in vm.st { vm.heap.mark(x) }
     for i in 0..vm.heap.held.len() { let x = vm.heap.held[i]; vm.heap.mark(x) }
-    for f in vm.frames { vm.heap.mark(f.me); vm.heap.mark(f.env); vm.heap.mark(f.err) }
+    for f in vm.frames { vm.heap.mark(f.me); vm.heap.mark(f.env); vm.heap.mark(f.up); vm.heap.mark(f.blk); vm.heap.mark(f.err) }
     for x in vm.lits { vm.heap.mark(x) }
     for m in vm.methods { vm.heap.mark(m.val) }
     vm.mark_autos()

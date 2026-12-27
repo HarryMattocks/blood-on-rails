@@ -112,7 +112,7 @@ fn mod_use(mut vm: Vm, a: Args) -> u64 {
         let uses = vm.uses_add(c.uses, list)
         vm.crefs.push(Cref { uses, ..c })
         vm.frames[i].cref = vm.crefs.len().to_u32() - 1
-        vm.envs[slot(f.env)].cref = vm.crefs.len().to_u32() - 1
+        if f.env != NIL { vm.envs[slot(f.env)].cref = vm.crefs.len().to_u32() - 1 }
         break
     }
     NIL

@@ -15,6 +15,11 @@ pub struct Iseq {
     names: Vec<u32>, code: Vec<u32>, catches: Vec<Catch>, lines: Vec<u32>,
     /// The engine's own Ruby, not the program's.
     own: bool,
+    /// Fixed positional params only (no opts/rest/posts/keys/kwrest/block).
+    simple: bool = false,
+    /// Trivial body optimization: 0 none, 1 ivar, 2 self, 3 const, 4 arg0.
+    trivial: u8 = 0,
+    triv_a: u32 = 0,
 }
 
 pub struct Call { mid: u32, flags: u32, argc: u32, keys: Vec<u32> }

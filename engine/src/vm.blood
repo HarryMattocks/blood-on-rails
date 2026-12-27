@@ -85,6 +85,11 @@ pub struct Class {
     flags: u8, vis: u8, err: u64,
     /// The built-in method that started this frame, and above it the one that called that.
     via: u64 = 0,
+    /// Lazy Env support: enclosing heap Env, passed block, stack local base, and slots below `base` to drop on return.
+    up: u64 = NIL,
+    blk: u64 = NIL,
+    ep: u32 = 0,
+    drop: u32 = 0,
 }
 pub const F_NEW: u8 = 1
 pub const F_BLOCK: u8 = 2
@@ -101,7 +106,7 @@ pub const F_DROP: u8 = 16
 
 pub struct Site { mid: u32, flags: u32, argc: u32, keys: Vec<u64>, cls: u32, epoch: u32, meth: u32,
     c1: u32 = 0, m1: u32 = 0, c2: u32 = 0, m2: u32 = 0, c3: u32 = 0, m3: u32 = 0, next: u8 = 0,
-    iv_cls: u32 = 0, iv_idx: u32 = 0 }
+    iv_cls: u32 = 0, iv_idx: u32 = 0, kw_plan: u32 = 0 }
 
 /// Methods and names the engine itself uses, looked up once.
 pub struct Names {

@@ -95,6 +95,24 @@ pub struct BopCheck { bit: u64, cls: u32, mid: u32, orig: u32 }
 @derive(Copy) pub struct IvCache { name: u32, c0: u32, s0: u32, c1: u32, s1: u32 }
 @derive(Copy) pub struct ConstCache { name: u32, epoch: u32, key: u32, lexical: bool, val: u64 }
 
+pub const TRIV_NONE: u8 = 0
+pub const TRIV_IVAR: u8 = 1
+pub const TRIV_SELF: u8 = 2
+pub const TRIV_CONST: u8 = 3
+pub const TRIV_ARG0: u8 = 4
+pub const TRIV_NIL_LIT: u32 = 4294967295
+
+pub struct KwPlan {
+    iseq: u32,
+    slots: Vec<u32>,
+    defaults: Vec<(u32, u32)>,
+    kwbits_slot: u32,
+    unset: i64,
+    lead: u32,
+    locals: u32,
+    in_order: bool,
+}
+
 pub struct Fast {
     ready: bool = false,
     bop_epoch: u32 = 0,
@@ -107,6 +125,9 @@ pub struct Fast {
     /// Inline caches for getinstancevariable/setinstancevariable and getconstant.
     iv_caches: Vec<IvCache> = [],
     const_caches: Vec<ConstCache> = [],
+    /// Cached keyword-to-local binding plans and reusable scratch buffer.
+    kw_plans: Vec<KwPlan> = [],
+    kw_tmp: Vec<u64> = [],
     /// Cached hash code (+1, 0 = unset) for frozen string literals, indexed by literal id.
     lit_hash: Vec<u64> = [],
     /// Pre-interned operator names for specializing instructions during decode.
@@ -670,4 +691,187 @@ pub fn Vm.mark_fast(mut vm: Vm) {
             vm.fast.const_caches[i].epoch = 0
         }
     }
+}
+
+/// Detect simple/trivial Iseq bodies once at decode time.
+pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
+    let simple = s.opts.len() == 0 && s.rest == 0 && s.posts == 0 && s.keys.len() == 0 && s.kwrest == 0 && s.block == 0
+    s.simple = simple
+    if !simple || s.catches.len() != 0 { return }
+    let n = s.code.len()
+    if s.lead == 0 {
+        if n == 3 && s.code[0] == 8 && s.code[2] == 55 {
+            s.trivial = TRIV_IVAR
+            s.triv_a = s.code[1]
+        } else if n == 2 && s.code[0] == 17 && s.code[1] == 55 {
+            s.trivial = TRIV_SELF
+        } else if n == 3 && s.code[0] == 18 && s.code[2] == 55 {
+            s.trivial = TRIV_CONST
+            s.triv_a = s.code[1]
+        } else if n == 2 && s.code[0] == 16 && s.code[1] == 55 {
+            s.trivial = TRIV_CONST
+            s.triv_a = TRIV_NIL_LIT
+        }
+    } else if s.lead == 1 && n == 4 && s.code[0] == 1 && s.code[1] == s.locals + 2 && s.code[2] == 0 && s.code[3] == 55 {
+        s.trivial = TRIV_ARG0
+    }
+}
+
+/// Materialize a frame's heap Env on demand if its locals are still on `vm.st`.
+@inline pub fn Vm.ensure_env(mut vm: Vm, fi: u64) -> u64 {
+    let existing = vm.frames[fi].env
+    if existing != NIL { return existing }
+    vm.ensure_env_slow(fi)
+}
+
+@inline(never) fn Vm.ensure_env_slow(mut vm: Vm, fi: u64) -> u64 {
+    let f = vm.frames[fi]
+    let e = vm.env_new(f.iseq, f.up, f.blk, f.serial, f.home, f.me, f.meth, f.cref)
+    let ei = slot(e)
+    let nloc = vm.iseqs[f.iseq.to_u64()].locals.to_u64()
+    let ep = f.ep.to_u64()
+    for i in 0..nloc {
+        vm.envs[ei].v[i] = vm.st[ep + i]
+        vm.st[ep + i] = NIL
+    }
+    vm.frames[fi].env = e
+    e
+}
+
+/// The block passed to the method enclosing frame `fi`, without requiring a materialized Env.
+@inline pub fn Vm.frame_block(vm: Vm, fi: u64) -> u64 {
+    let f = vm.frames[fi]
+    if f.env != NIL { return vm.block_of(f.env) }
+    if f.up != NIL { return vm.block_of(f.up) }
+    f.blk
+}
+
+/// Walk `hops` parent links from heap Env `env` and return its slot.
+@inline pub fn Vm.up_env(vm: Vm, env: u64, hops: u32) -> u64 {
+    let e = env
+    for _ in 0..hops { e = vm.envs[slot(e)].up }
+    slot(e)
+}
+
+/// Fast ivar read using an IvCache index (used by TRIV_IVAR methods).
+@inline pub fn Vm.triv_ivar(mut vm: Vm, ci: u64, me: u64) -> u64 {
+    if kind(me) == K_OBJECT {
+        let oi = slot(me)
+        let cls = vm.objs[oi].cls
+        let ic = vm.fast.iv_caches[ci]
+        if cls == ic.c0 {
+            let idx = ic.s0.to_u64()
+            let v = if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] } else { UNDEF }
+            return if v == UNDEF { NIL } else { v }
+        }
+        if cls == ic.c1 {
+            let idx = ic.s1.to_u64()
+            let v = if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] } else { UNDEF }
+            return if v == UNDEF { NIL } else { v }
+        }
+        let v = vm.iv_get_miss(ci, oi, cls)
+        return if v == UNDEF { NIL } else { v }
+    }
+    let v = vm.iv_get(me, vm.fast.iv_caches[ci].name)
+    if v == UNDEF { NIL } else { v }
+}
+
+/// Build or reuse a zero-alloc keyword binding plan for (site `si`, callee `cs`, positional `argc`).
+@inline(never) fn Vm.build_kw_plan(mut vm: Vm, si: u64, cs: u32, argc: u64) -> u32 needs { Os } {
+    let csu = cs.to_u64()
+    if vm.iseqs[csu].opts.len() != 0 || vm.iseqs[csu].rest != 0 || vm.iseqs[csu].posts != 0
+        || vm.iseqs[csu].kwrest != 0 || vm.iseqs[csu].block != 0 || vm.iseqs[csu].keys.len() == 0
+        || vm.iseqs[csu].flags & 2 != 0 || argc != vm.iseqs[csu].lead.to_u64() {
+        return 0
+    }
+    let n_given = vm.sites[si].keys.len()
+    let n_keys = vm.iseqs[csu].keys.len()
+    // Reject duplicate keys at call site (fall back to hash path).
+    for a in 0..n_given {
+        for b in a + 1..n_given {
+            if vm.sites[si].keys[a] == vm.sites[si].keys[b] { return 0 }
+        }
+    }
+    let base = vm.iseqs[csu].kwbits.to_u64() - 1 - n_keys
+    let slots = Vec.filled<u32>(n_given, 4294967295)
+    let defaults: Vec<(u32, u32)> = []
+    let unset: i64 = 0
+    let matched: u64 = 0
+    let req = vm.iseqs[csu].required.to_u64()
+    for i in 0..n_keys {
+        let key = vm.iseqs[csu].keys[i]
+        let kname = vm.literal(key.name)
+        let found: u64 = NONE
+        for j in 0..n_given { if vm.sites[si].keys[j] == kname { found = j; break } }
+        if found != NONE {
+            slots[found] = (base + i).to_u32()
+            matched = matched + 1
+        } else if i < req {
+            return 0
+        } else if key.preset != 0 {
+            defaults.push(((base + i).to_u32(), key.preset - 1))
+        } else {
+            unset = unset | (1i64 << (i - req).to_i64())
+        }
+    }
+    if matched != n_given { return 0 }
+    let in_order = true
+    for j in 0..n_given { if slots[j].to_u64() != argc + j { in_order = false; break } }
+    let plan_id = vm.fast.kw_plans.len().to_u32() + 1
+    vm.fast.kw_plans.push(KwPlan {
+        iseq: cs, slots: move slots, defaults: move defaults,
+        kwbits_slot: vm.iseqs[csu].kwbits - 1, unset,
+        lead: vm.iseqs[csu].lead, locals: vm.iseqs[csu].locals, in_order,
+    })
+    vm.sites[si].kw_plan = plan_id
+    plan_id
+}
+
+/// Try executing a keyword call at site `si` without allocating a Hash or Env. Returns true if a frame was pushed.
+@inline pub fn Vm.kw_call_fast(mut vm: Vm, si: u64, fi: u64, next_pc: u32) -> bool needs { Os } {
+    let nkw = vm.sites[si].keys.len()
+    let argc = vm.sites[si].argc.to_u64()
+    let at_r = vm.st.len() - nkw - 1 - argc
+    let me = vm.st[at_r]
+    let cls = vm.class_of(me)
+    let m = vm.site_lookup(si, cls)
+    if m == 0 { return false }
+    let d = vm.methods[m.to_u64()]
+    if d.vis != 0 || d.how != .Code { return false }
+    if vm.frames.len() > 10000 { return false }
+    let cs = vm.iseq(d.a)
+    let pid = vm.sites[si].kw_plan
+    if pid == 0 || vm.fast.kw_plans[pid.to_u64() - 1].iseq != cs {
+        pid = vm.build_kw_plan(si, cs, argc)
+        if pid == 0 { return false }
+    }
+    let pi = pid.to_u64() - 1
+    let nloc = vm.fast.kw_plans[pi].locals.to_u64()
+    let ep = at_r + 1
+    if vm.fast.kw_plans[pi].in_order {
+        let have = argc + nkw
+        for _ in have..nloc { vm.st.push(NIL) }
+    } else {
+        let kw_from = ep + argc
+        vm.fast.kw_tmp.clear()
+        for j in 0..nkw { vm.fast.kw_tmp.push(vm.st[kw_from + j]) }
+        vm.st.truncate(kw_from)
+        for _ in argc..nloc { vm.st.push(NIL) }
+        for j in 0..nkw { vm.st[ep + vm.fast.kw_plans[pi].slots[j].to_u64()] = vm.fast.kw_tmp[j] }
+    }
+    let ndef = vm.fast.kw_plans[pi].defaults.len()
+    for j in 0..ndef {
+        let (sl, lit) = vm.fast.kw_plans[pi].defaults[j]
+        let v = vm.literal(lit)
+        vm.st[ep + sl.to_u64()] = v
+    }
+    vm.st[ep + vm.fast.kw_plans[pi].kwbits_slot.to_u64()] = int(vm.fast.kw_plans[pi].unset)
+    let serial = vm.next_serial()
+    vm.frames[fi].pc = next_pc
+    vm.frames.push(Frame {
+        iseq: cs, pc: 0, base: (ep + nloc).to_u32(), me, env: NIL, meth: m, cref: d.cref,
+        serial, home: serial, flags: 0, vis: 0, err: NIL, up: NIL, blk: NIL,
+        ep: ep.to_u32(), drop: (1 + nloc).to_u32(),
+    })
+    true
 }

@@ -252,10 +252,12 @@ fn k_eval(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if a.n > 1 { for i in 2..a.n { vm.st[a.at + i] = vm.st[a.at + i + 1] } }
     let (src, path, line) = vm.eval_args(Args { n: if a.n > 1 { a.n - 1 } else { a.n }, ..a }, 1)?
     if to != NIL { return vm.eval_in(to, src, path, line, a.at)? }
-    let f = vm.frames[vm.frames.len() - 1]
-    let s = vm.compile(src, path, line, T_EVAL, f.env)?
+    let fi = vm.frames.len() - 1
+    let fe = vm.ensure_env(fi)
+    let f = vm.frames[fi]
+    let s = vm.compile(src, path, line, T_EVAL, fe)?
     vm.st.truncate(a.at)
-    let _ = vm.enter_eval(s, f.env, f.me, f.meth, f.cref, f.vis)
+    let _ = vm.enter_eval(s, fe, f.me, f.meth, f.cref, f.vis)
     MOVED
 }
 
@@ -281,15 +283,17 @@ fn binding_eval(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 pub fn Vm.eval_text(mut vm: Vm, a: Args, me: u64, cls: u32) -> u64 needs { Os } fails { Rb } {
     if a.n == 0 || a.n > 3 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 1..3)")? }
     let (src, path, line) = vm.eval_args(a, 1)?
-    let f = vm.frames[vm.frames.len() - 1]
+    let fi = vm.frames.len() - 1
+    let fe = vm.ensure_env(fi)
+    let f = vm.frames[fi]
     // The singleton class is made only when something is defined in it.
     let look = if cls == 0 { vm.class_of(me) } else { 0 }
     if cls == 0 { vm.evals.looking = true }
     vm.crefs.push(Cref { cls, up: f.cref, eval: false, uses: vm.crefs[f.cref.to_u64()].uses, look })
     let cref = vm.crefs.len().to_u32() - 1
-    let s = vm.compile(src, path, line, T_EVAL, f.env)?
+    let s = vm.compile(src, path, line, T_EVAL, fe)?
     vm.st.truncate(a.at)
-    let _ = vm.enter_eval(s, f.env, me, f.meth, cref, 0)
+    let _ = vm.enter_eval(s, fe, me, f.meth, cref, 0)
     MOVED
 }
 
@@ -357,8 +361,10 @@ fn Vm.binding_new(mut vm: Vm, env: u64, me: u64, meth: u32, cref: u32, code: u32
 
 /// rb: -Kernel#binding/0
 fn k_binding(mut vm: Vm, a: Args) -> u64 {
-    let f = vm.frames[vm.frames.len() - 1]
-    vm.binding_new(f.env, f.me, f.meth, f.cref, f.iseq, vm.line_of(f.iseq, f.pc).to_i32().to_i64(), f.vis)
+    let fi = vm.frames.len() - 1
+    let fe = vm.ensure_env(fi)
+    let f = vm.frames[fi]
+    vm.binding_new(fe, f.me, f.meth, f.cref, f.iseq, vm.line_of(f.iseq, f.pc).to_i32().to_i64(), f.vis)
 }
 
 /// rb: Proc#binding/0
@@ -444,7 +450,7 @@ fn Vm.locals_from(mut vm: Vm, env: u64) -> u64 {
 }
 
 /// rb: -Kernel#local_variables/0
-fn k_local_variables(mut vm: Vm, a: Args) -> u64 { vm.locals_from(vm.frames[vm.frames.len() - 1].env) }
+fn k_local_variables(mut vm: Vm, a: Args) -> u64 { let fe = vm.ensure_env(vm.frames.len() - 1); vm.locals_from(fe) }
 /// rb: Binding#local_variables/0
 fn binding_locals(mut vm: Vm, a: Args) -> u64 { vm.locals_from(vm.envs[slot(vm.st[a.at])].up) }
 
@@ -572,7 +578,7 @@ fn k_throw(mut vm: Vm, a: Args) -> u64 fails { Rb } {
         let f = vm.frames[i]
         let s = f.iseq.to_u64()
         let d = vm.methods[f.meth.to_u64()]
-        if !vm.iseqs[s].own || vm.iseqs[s].kind.to_u64() != T_METHOD || (if d.root != 0 { d.root } else { d.name }) != id || vm.envs[slot(f.env)].v[0] != tag { continue }
+        if !vm.iseqs[s].own || vm.iseqs[s].kind.to_u64() != T_METHOD || (if d.root != 0 { d.root } else { d.name }) != id || (if f.env != NIL { vm.envs[slot(f.env)].v[0] } else { vm.st[f.ep.to_u64()] }) != tag { continue }
         vm.now = Pending { kind: .Throw, val: vm.st[a.at + 2], target: f.serial, iseq: 0 }
         fail Rb { n: 0 }
     }
@@ -590,7 +596,12 @@ pub fn Vm.flip_put(mut vm: Vm, env: u64, key: u32, v: u64) {
     vm.envs[slot(e)].kept = true
     vm.iv_put(e, key, v)
 }
-pub fn Vm.flip_get(vm: Vm, key: u32) -> u64 { vm.iv_get(vm.outer_env(vm.frames[vm.frames.len() - 1].env), key) }
+pub fn Vm.flip_get(vm: Vm, key: u32) -> u64 {
+    let f = vm.frames[vm.frames.len() - 1]
+    let e = if f.env != NIL { f.env } else { f.up }
+    if e == NIL { return UNDEF }
+    vm.iv_get(vm.outer_env(e), key)
+}
 
 /// `pattern === target` for `case`, `rescue` and patterns where refinements are in use: they and hidden methods count.
 pub fn Vm.refined_match(mut vm: Vm, pattern: u64, target: u64) -> bool needs { Os } fails { Rb } {

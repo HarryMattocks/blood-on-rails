@@ -296,7 +296,7 @@ fn Vm.iseq_where(mut vm: Vm, i: u32) -> u64 needs { Os } {
 }
 
 /// rb: -Kernel#block_given?/0
-fn k_block_given(mut vm: Vm, a: Args) -> u64 { of_bool(vm.block_of(vm.frames[vm.frames.len() - 1].env) != NIL) }
+fn k_block_given(mut vm: Vm, a: Args) -> u64 { of_bool(vm.frame_block(vm.frames.len() - 1) != NIL) }
 
 
 // ---------- objects ----------
@@ -723,7 +723,7 @@ pub fn Vm.vis_frame(vm: Vm, i: u64) -> u64 {
     let cref = vm.frames[i].cref
     let at = i
     while vm.frames[at].flags & (F_BLOCK | F_HANDLER) != 0 {
-        let e = vm.envs[slot(vm.frames[at].env)].up
+        let e = if vm.frames[at].env != NIL { vm.envs[slot(vm.frames[at].env)].up } else { vm.frames[at].up }
         let k = at
         while e != NIL && k == at {
             for j in 0..at { if vm.frames[j].env == e { k = j } }
@@ -1375,7 +1375,11 @@ fn Vm.match_env(vm: Vm) -> u64 {
     while i > 0 {
         i = i - 1
         let f = vm.frames[i]
-        let e = f.env
+        let e = if f.env != NIL { f.env } else { f.up }
+        if e == NIL {
+            if !vm.in_engine(f.iseq) { return NONE }
+            continue
+        }
         while vm.envs[slot(e)].up != NIL { e = vm.envs[slot(e)].up }
         if !vm.in_engine(f.iseq) { return slot(e) }
         if e != f.env {
@@ -1387,19 +1391,48 @@ fn Vm.match_env(vm: Vm) -> u64 {
     }
     0
 }
+/// Same as `match_env`, materializing the target frame's Env if it is still lazy.
+pub fn Vm.match_env_mut(mut vm: Vm) -> u64 {
+    let i = vm.frames.len()
+    while i > 0 {
+        i = i - 1
+        let f = vm.frames[i]
+        let e = if f.env != NIL { f.env } else { f.up }
+        if e == NIL {
+            if !vm.in_engine(f.iseq) { return slot(vm.ensure_env(i)) }
+            continue
+        }
+        while vm.envs[slot(e)].up != NIL { e = vm.envs[slot(e)].up }
+        if !vm.in_engine(f.iseq) { return slot(e) }
+        if e != f.env {
+            let k = i
+            while k > 0 && vm.frames[k - 1].env != e { k = k - 1 }
+            if k > 0 { i = k - 1 }
+        }
+    }
+    0
+}
 /// Whether `env` is where the block began that a Fiber or Thread runs. That block has a last match of its own.
 fn Vm.match_apart(vm: Vm, env: u64) -> bool {
-    if vm.strands.now == 0 { return false }
+    if vm.strands.now == 0 || env == NONE { return false }
     for f in vm.frames {
         if vm.in_engine(f.iseq) { continue }
-        let e = f.env
+        let e = if f.env != NIL { f.env } else { f.up }
+        if e == NIL { return false }
         while vm.envs[slot(e)].up != NIL { e = vm.envs[slot(e)].up }
         return slot(e) == env
     }
     false
 }
-pub fn Vm.last_match(vm: Vm) -> u64 { let e = vm.match_env(); if vm.match_apart(e) { vm.strands.all[vm.strands.now.to_u64()].last } else { vm.envs[e].last } }
-pub fn Vm.set_match(mut vm: Vm, m: u64) { let e = vm.match_env(); if vm.match_apart(e) { vm.strands.all[vm.strands.now.to_u64()].last = m } else { vm.envs[e].last = m } }
+pub fn Vm.last_match(vm: Vm) -> u64 {
+    let e = vm.match_env()
+    if e == NONE { return NIL }
+    if vm.match_apart(e) { vm.strands.all[vm.strands.now.to_u64()].last } else { vm.envs[e].last }
+}
+pub fn Vm.set_match(mut vm: Vm, m: u64) {
+    let e = vm.match_env_mut()
+    if vm.match_apart(e) { vm.strands.all[vm.strands.now.to_u64()].last = m } else { vm.envs[e].last = m }
+}
 
 /// Globals that count as defined whatever they hold.
 fn Vm.global_hooked(vm: Vm, id: u32) -> bool {

@@ -255,7 +255,7 @@ fn Vm.mark_strand(mut vm: Vm, i: u64) needs { Os } {
     for x in s.held { vm.heap.mark(x) }
     for x in s.showing { vm.heap.mark(x) }
     for p in s.pending { vm.heap.mark(p.val) }
-    for f in s.frames { vm.heap.mark(f.me); vm.heap.mark(f.env); vm.heap.mark(f.err) }
+    for f in s.frames { vm.heap.mark(f.me); vm.heap.mark(f.env); vm.heap.mark(f.up); vm.heap.mark(f.blk); vm.heap.mark(f.err) }
 }
 /// Fibers nobody can reach are let go after this collection. What they hold stays until then.
 pub fn Vm.doom_strands(mut vm: Vm, done: Vec<bool>) needs { Os } {

@@ -831,8 +831,8 @@ fn c_go_on(mut vm: Vm, from: u64) -> u64 needs { Os } fails { Rb } {
 /// c: break
 fn c_break(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     if vm.frames.len() == 0 { vm.jump_error("break from proc-closure", v, "break")? }
+    let e = vm.ensure_env(vm.frames.len() - 1)
     let f = vm.frames[vm.frames.len() - 1]
-    let e = f.env
     let x = f
     while x.flags & F_HANDLER != 0 {
         e = vm.envs[slot(e)].up
