@@ -37,7 +37,8 @@ class Extensions
     all = Dir["#{ext}/**/extconf.rb"].map { |file| File.dirname(file).delete_prefix("#{ext}/") }.sort
     all.reject! { |name| OWN.any? { |own| name == own || name.start_with?("#{own}/") } }
     all.select! { |name| names.any? { |n| name == n || name.start_with?("#{n}/") } } unless names.empty?
-    all.each { |name| build("#{ext}/#{name}", "ruby/#{name}", [arch]) }
+    # Some are made with the tools of Ruby's own build.
+    all.each { |name| build("#{ext}/#{name}", "ruby/#{name}", [arch], "BOR_RUBY_SOURCE" => File.expand_path(source)) }
     # Those with an extconf.rb of our own.
     Dir["#{HERE}/ext/*/extconf.rb"].map { |file| File.basename(File.dirname(file)) }.sort.each do |name|
       build("#{HERE}/ext/#{name}", "ruby/#{name}", [arch], "BOR_RUBY_SOURCE" => File.expand_path(source)) if names.empty? || names.include?(name)
@@ -128,11 +129,12 @@ class Extensions
     into = "#{work}/installed"
     env = { "BOR_CAPI" => @library, "BOR_INCLUDE" => "#{HERE}/include", "RUBYOPT" => nil, "MAKEFLAGS" => nil,
       "GEM_PATH" => [*Gem.path, @tools].join(":"), **more }
+    tools = more["BOR_RUBY_SOURCE"] ? ["top_srcdir=#{more["BOR_RUBY_SOURCE"]}"] : []
     ok = File.open(log, "w") do |out|
       how = { chdir: work, out: out, err: out }
       system(env, RbConfig.ruby, "-W0", "-r#{SETUP}", "#{from}/extconf.rb", **how) && File.exist?("#{work}/Makefile") &&
-        system(env, "make", "-j3", **how) &&
-        system(env, "make", "install", "sitearchdir=#{into}", "sitelibdir=#{into}/lib", **how)
+        system(env, "make", "-j3", *tools, **how) &&
+        system(env, "make", "install", "sitearchdir=#{into}", "sitelibdir=#{into}/lib", *tools, **how)
     end
     made = Dir["#{into}/**/*.so"]
     # Some have only parts that are extensions of their own.

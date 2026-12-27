@@ -1,5 +1,10 @@
 #!/bin/sh
 # The engine as `ruby`. BOR_HOME holds rb, ruby.img, bor_capi.so and ext.
-self=$(readlink -f "$0"); home=${BOR_HOME:-$(dirname "$(dirname "$self")")}
+self=$(readlink -f "$0"); home=${BOR_HOME:-${self%/bin/ruby}}
+# What `bor build` compiled for the app lies beside it. So does Bootsnap's cache: CRuby cannot read ours, nor the engine CRuby's.
+if [ -z "$BOR_EXT" ]; then
+  app=$PWD; while [ -n "$app" ] && [ ! -d "$app/.bor/ext" ]; do app=${app%/*}; done
+  [ -n "$app" ] && export BOR_EXT="$app/.bor/ext" BOOTSNAP_CACHE_DIR="${BOOTSNAP_CACHE_DIR:-$app/.bor/cache}"
+fi
 export BOR_HOME="$home" BOR_SELF="$self"
 exec "$home/rb" "$home/ruby.img" ruby "$@"

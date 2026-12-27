@@ -1,29 +1,37 @@
 #!/bin/sh
 # Blood on Rails: run a Rails app, unchanged, on the Blood engine.
-self=$(readlink -f "$0"); bin=$(dirname "$self"); export BOR_HOME="${BOR_HOME:-$(dirname "$bin")}"
+self=$(readlink -f "$0"); bin=${self%/bor}; export BOR_HOME="${BOR_HOME:-${bin%/bin}}"
 usage() {
   cat <<'T'
-bor build            compile the C gems of the app in this folder (after bundle install, once per Gemfile.lock)
-bor server [...]     rails server on the engine
+bor build [--slim]   get the app in this folder ready: compile its C gems, after bundle install, and once per Gemfile.lock.
+                     --slim keeps only what is needed to run
+bor server ...       rails server on the engine
 bor rails ...        any rails command: console, runner, test, db:migrate
 bor exec COMMAND     bundle exec on the engine: puma, rake, bin/jobs
 bor ruby FILE ...    a Ruby program
 T
   exit "${1:-0}"
 }
-[ $# -gt 0 ] || usage 1
+fail() { echo "bor: $1" >&2; exit 1; }
+[ $# -gt 0 ] || usage 1 >&2
 command=$1; shift
-# The app's compiled gems live beside it.
-app=$PWD; while [ "$app" != / ] && [ ! -e "$app/Gemfile" ]; do app=$(dirname "$app"); done
-# So does Bootsnap's cache of compiled files: CRuby cannot read ours, nor the engine CRuby's.
-[ "$app" = / ] || export BOR_EXT="${BOR_EXT:-$app/.bor/ext}" BOOTSNAP_CACHE_DIR="${BOOTSNAP_CACHE_DIR:-$app/.bor/cache}"
+app=$PWD; while [ -n "$app" ] && [ ! -e "$app/Gemfile.lock" ]; do app=${app%/*}; done
 # Every `ruby` that is started from here is the engine.
 run() { PATH="$bin:$PATH" exec "$@"; }
+# CRuby, which installed the gems: the first `ruby` that is not ours.
+cruby() { (IFS=:; for dir in $PATH; do [ "$(readlink -f "$dir")" != "$(readlink -f "$bin")" ] && [ -x "$dir/ruby" ] && echo "$dir/ruby" && break; done); }
 case $command in
-  build) [ "$app" != / ] || { echo "bor: no Gemfile here or above" >&2; exit 1; }
-    cd "$app" && mkdir -p .bor && ln -sf "$BOR_HOME/bor_capi.so" .bor/bor_capi.so && exec "${BOR_CRUBY:-ruby}" -W0 "$BOR_HOME/build/extensions.rb" .bor bundle Gemfile.lock ;;
-  server) cd "$app" && run "$bin/ruby" bin/rails server "$@" ;;
-  rails) cd "$app" && run "$bin/ruby" bin/rails "$@" ;;
+  build)
+    [ -n "$app" ] || fail "no Gemfile.lock here or above: run bundle install first"
+    ruby=${BOR_CRUBY:-$(cruby)}; [ -n "$ruby" ] || fail "no Ruby found that installed the gems"
+    cd "$app" && mkdir -p .bor/ext && ln -sf "$BOR_HOME/bor_capi.so" .bor/bor_capi.so || exit 1
+    "$ruby" -W0 "$BOR_HOME/build/extensions.rb" .bor bundle Gemfile.lock || exit 1
+    if grep -q '^    bootsnap (' Gemfile.lock; then
+      PATH="$bin:$PATH" "$bin/ruby" -S bundle exec bootsnap precompile --gemfile $(ls -d app lib config 2>/dev/null) || exit 1
+    fi
+    [ "$1" != --slim ] || rm -rf .bor/build .bor/source ;;
+  server) cd "${app:-.}" && run "$bin/ruby" bin/rails server "$@" ;;
+  rails) cd "${app:-.}" && run "$bin/ruby" bin/rails "$@" ;;
   exec) run "$bin/ruby" -S bundle exec "$@" ;;
   ruby) run "$bin/ruby" "$@" ;;
   help | -h | --help) usage ;;
