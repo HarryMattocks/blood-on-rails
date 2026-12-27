@@ -4,6 +4,7 @@
 #
 #   ruby extensions.rb OUT ruby SOURCE [NAME...]   the ones that come with Ruby, from an unpacked release of it
 #   ruby extensions.rb OUT gems [NAME...]          those of the installed gems (NAME or NAME-VERSION)
+#   ruby extensions.rb OUT bundle [Gemfile.lock]   those of the gems an app is locked to
 #
 # Each result goes to OUT/ext followed by the path of the file it stands for, which is where the engine looks when a program
 # asks for CRuby's file. OUT holds bor_capi.so (capi_build.sh). The extension's own extconf.rb runs, in CRuby, with an RbConfig
@@ -58,6 +59,12 @@ class Extensions
     Gem::Specification.each { |spec| binary(spec) if names.empty? || names.include?(spec.name) || names.include?(spec.full_name) }
   end
 
+  def bundle(lock)
+    require "bundler"
+    wanted = Bundler::LockfileParser.new(File.read(lock)).specs.map(&:full_name)
+    gems(Gem::Specification.map(&:full_name) & wanted)
+  end
+
   def finish
     puts @failed.empty? ? "all built" : "failed: #{@failed.join(" ")}"
     exit @failed.empty?
@@ -107,6 +114,8 @@ class Extensions
   def build(from, name, places, more = {})
     work = "#{@out}/build/#{name}"
     log = "#{work}.log"
+    done = "#{work}/done"
+    return if File.exist?(done) && File.mtime(done) >= File.mtime(@library) && !ENV["BOR_AGAIN"]
     FileUtils.rm_rf(work)
     FileUtils.mkdir_p(work)
     into = "#{work}/installed"
@@ -140,14 +149,19 @@ class Extensions
         File.rename("#{to}.new", to)
       end
     end
+    FileUtils.touch(done)
     puts "built #{name}: #{made.map { |f| f.delete_prefix("#{into}/") }.join(" ")}"
   end
 end
 
 if $PROGRAM_NAME == __FILE__
   out, what, *rest = ARGV
-  abort File.foreach(__FILE__).drop(2).take_while { |line| line.start_with?("#") }.join if out.nil? || !%w[ruby gems].include?(what)
+  abort File.foreach(__FILE__).drop(2).take_while { |line| line.start_with?("#") }.join if out.nil? || !%w[ruby gems bundle].include?(what)
   work = Extensions.new(out)
-  what == "ruby" ? work.ruby(rest.shift || abort("where is Ruby's source?"), rest) : work.gems(rest)
+  case what
+  when "ruby" then work.ruby(rest.shift || abort("where is Ruby's source?"), rest)
+  when "gems" then work.gems(rest)
+  else work.bundle(rest[0] || "Gemfile.lock")
+  end
   work.finish
 end
