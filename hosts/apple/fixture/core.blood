@@ -1,0 +1,249 @@
+namespace borfix
+
+@derive(bind.Pack)
+pub struct Todo { title: str, done: bool }
+
+@derive(bind.Pack)
+pub struct App {
+    magic: u32,
+    epoch: u32,
+    tab: str,
+    count: i64,
+    draft: str,
+    digits: str,
+    secret: str,
+    todos: Vec<Todo>,
+    on: bool,
+    level: str,
+    fruit: str,
+    ticks: u64,
+    ticking: bool,
+    net: str,
+    note: str,
+}
+
+fn App.boot() -> App {
+    App {
+        magic: 0xB0121,
+        epoch: 0,
+        tab: "Home",
+        count: 0,
+        draft: "",
+        digits: "",
+        secret: "",
+        todos: [Todo { title: "Buy \"milk\" & <eggs> ü 🥚", done: false }],
+        on: false,
+        level: "40",
+        fruit: "Apple",
+        ticks: 0,
+        ticking: false,
+        net: "idle",
+        note: "",
+    }
+}
+
+fn q(s: str) -> str { std.json.encode(s) }
+
+// Handler numbers change on every frame, so a host that sends a stale one is ignored.
+fn h(app: App, n: u32) -> u32 { app.epoch % 1000 * 1000 + n }
+
+fn text(s: str, more: str) -> str { "{\"t\":\"text\",\"s\":${q(s)}${more}}" }
+
+fn button(app: App, label: str, n: u32, more: str) -> str {
+    "{\"t\":\"button\",\"label\":${q(label)},\"on\":${h(app, n)}${more}}"
+}
+
+fn digits_only(s: str) -> str {
+    let out: str = ""
+    for b in std.bytes.of_str(s) { if b >= 48 && b <= 57 { out.push_byte(b) } }
+    out
+}
+
+fn App.event(mut app: App, n: u32, value: str, mut fx: str) {
+    if n == 1 { app.tab = value.clone() }
+    if n == 2 { app.count += 1 }
+    if n == 3 { app.count -= 1 }
+    if n == 4 { app.draft = value.clone() }
+    if n == 5 && value.len() > 0 {
+        app.todos.push(Todo { title: value.clone(), done: false })
+        app.draft = ""
+    }
+    if n == 6 { app.on = value == "true" }
+    if n == 7 { app.level = value.clone() }
+    if n == 8 { app.fruit = value.clone() }
+    if n == 9 {
+        app.ticking = true
+        fx.push("{\"fx\":\"after\",\"ms\":1000,\"to\":2147483648}")
+    }
+    if n == 10 {
+        app.net = "loading"
+        fx.push("{\"fx\":\"fetch\",\"url\":\"https://example.com/\",\"ok\":2147483649,\"err\":2147483650}")
+    }
+    if n == 11 {
+        app.net = "loading"
+        fx.push("{\"fx\":\"fetch\",\"url\":\"https://example.com/missing\",\"method\":\"POST\",\"body\":\"{}\",\"ok\":2147483649,\"err\":2147483650}")
+    }
+    if n == 12 { fx.push("{\"fx\":\"open\",\"url\":\"https://blood-lang.org\"}") }
+    if n == 13 {
+        app.note = "copied"
+        fx.push("{\"fx\":\"copy\",\"text\":\"from the core\"}")
+    }
+    if n == 14 {
+        let none: Vec<u8> = []
+        app.count = none[app.todos.len()].to_i64()
+    }
+    if n == 15 { app.digits = digits_only(value) }
+    if n == 16 { app.secret = value.clone() }
+    if n >= 100 {
+        let i = (n - 100).to_u64()
+        if i < app.todos.len() { app.todos[i].done = value == "true" }
+    }
+}
+
+fn App.reply(mut app: App, n: u32, value: str) {
+    if n == 0 { app.ticks += 1
+        app.ticking = false }
+    if n == 1 { app.net = "ok, ${value.len()} bytes" }
+    if n == 2 { app.net = "error: ${value}" }
+}
+
+fn home(app: App) -> str {
+    let s: str = "{\"t\":\"col\",\"gap\":16,\"pad\":16,\"grow\":true,\"kids\":["
+    s.push(text("Counter", ",\"size\":\"title\""))
+    s.push(",{\"t\":\"row\",\"gap\":12,\"align\":\"center\",\"kids\":[")
+    s.push(button(app, "Less", 3, ""))
+    s.push(",")
+    s.push(text("Count ${app.count}", ",\"size\":\"heading\",\"bold\":true"))
+    s.push(",")
+    s.push(button(app, "More", 2, ",\"role\":\"primary\""))
+    s.push(",{\"t\":\"spacer\"},")
+    s.push(text("right", ",\"size\":\"caption\",\"muted\":true"))
+    s.push("]},{\"t\":\"divider\"},{\"t\":\"input\",\"label\":\"New todo\",\"placeholder\":\"What next?\",\"value\":${q(app.draft)},\"on\":${h(app, 4)},\"submit\":${h(app, 5)}},")
+    s.push(text("Draft: ${app.draft}", ",\"muted\":true"))
+    s.push(",{\"t\":\"scroll\",\"gap\":8,\"grow\":true,\"kids\":[")
+    for i in 0..app.todos.len() {
+        if i > 0 { s.push(",") }
+        let done = app.todos[i].done
+        s.push("{\"t\":\"row\",\"gap\":8,\"pad\":8,\"radius\":8,\"bg\":\"#fff3c4\",\"kids\":[{\"t\":\"toggle\",\"label\":${q(app.todos[i].title)},\"value\":${done},\"on\":${h(app, 100 + i.to_u32())}}")
+        if done { s.push(",")
+            s.push(text("done", ",\"strike\":true,\"color\":\"#b00020\"")) }
+        s.push("]}")
+    }
+    s.push("]}]}")
+    s
+}
+
+fn form(app: App) -> str {
+    let s: str = "{\"t\":\"scroll\",\"gap\":16,\"pad\":16,\"kids\":["
+    s.push("{\"t\":\"toggle\",\"label\":\"Notify me\",\"value\":${app.on},\"on\":${h(app, 6)}},")
+    s.push(text(if app.on { "Notify is on" } else { "Notify is off" }, ""))
+    s.push(",{\"t\":\"slider\",\"label\":\"Level\",\"value\":${app.level},\"min\":0,\"max\":100,\"step\":5,\"on\":${h(app, 7)}},")
+    s.push(text("Level ${app.level}", ""))
+    s.push(",{\"t\":\"picker\",\"label\":\"Fruit\",\"options\":[\"Apple\",\"Pear\",\"Plum\"],\"value\":${q(app.fruit)},\"on\":${h(app, 8)}},")
+    s.push(text("Fruit ${app.fruit}", ""))
+    s.push(",{\"t\":\"input\",\"label\":\"Digits only\",\"value\":${q(app.digits)},\"on\":${h(app, 15)}},")
+    s.push("{\"t\":\"input\",\"label\":\"Password\",\"secure\":true,\"value\":${q(app.secret)},\"on\":${h(app, 16)}},")
+    s.push(text("${app.secret.len()} secret bytes", ",\"size\":\"caption\""))
+    s.push("]}")
+    s
+}
+
+fn media(app: App) -> str {
+    let s: str = "{\"t\":\"scroll\",\"gap\":16,\"pad\":16,\"kids\":["
+    s.push("{\"t\":\"image\",\"src\":\"assets/dot.png\",\"label\":\"A red dot\",\"width\":64,\"height\":64},")
+    s.push("{\"t\":\"progress\",\"label\":\"Upload\",\"value\":0.${if app.count % 2 == 0 { "3" } else { "7" }}},{\"t\":\"progress\",\"label\":\"Working\"},")
+    s.push("{\"t\":\"row\",\"wrap\":true,\"gap\":8,\"kids\":[")
+    for i in 0..12 {
+        if i > 0 { s.push(",") }
+        s.push("{\"t\":\"col\",\"pad\":8,\"radius\":12,\"bg\":\"#1d4ed8\",\"kids\":[${text("chip ${i}", ",\"color\":\"#ffffff\"")}]}")
+    }
+    s.push("]},{\"t\":\"row\",\"gap\":8,\"kids\":[{\"t\":\"col\",\"grow\":true,\"align\":\"center\",\"bg\":\"#fde68a\",\"kids\":[${text("grow", "")}]},{\"t\":\"divider\"},{\"t\":\"col\",\"width\":90,\"height\":40,\"align\":\"end\",\"bg\":\"#a7f3d0\",\"kids\":[${text("90x40", "")}]}]},")
+    s.push("{\"t\":\"hologram\",\"future\":1,\"kids\":[${text("Kid of an unknown node", "")}]}]}")
+    s
+}
+
+fn system(app: App) -> str {
+    let s: str = "{\"t\":\"scroll\",\"gap\":12,\"pad\":16,\"kids\":["
+    s.push(button(app, "Tick in 1 s", 9, ",\"disabled\":${app.ticking}"))
+    s.push(",")
+    s.push(text("Ticks ${app.ticks}", ""))
+    s.push(",")
+    s.push(button(app, "Fetch", 10, ",\"role\":\"primary\""))
+    s.push(",")
+    s.push(button(app, "Fetch missing", 11, ""))
+    s.push(",")
+    s.push(text("Net ${app.net}", ""))
+    s.push(",")
+    s.push(button(app, "Open site", 12, ",\"role\":\"plain\""))
+    s.push(",")
+    s.push(button(app, "Copy", 13, ""))
+    s.push(",")
+    s.push(text("Note ${app.note}", ""))
+    s.push(",")
+    s.push(button(app, "Trap", 14, ",\"role\":\"danger\""))
+    s.push("]}")
+    s
+}
+
+fn frame(app: App, now_ms: u64, tz_min: i32, fx: str, mut out: [u8]) -> u64 {
+    let j: str = "{\"v\":1,\"title\":\"Fixture\",\"persist\":true,\"built\":${now_ms},\"tz\":${tz_min},\"tree\":{\"t\":\"tabs\",\"value\":${q(app.tab)},\"on\":${h(app, 1)},\"kids\":["
+    let first = true
+    for name in ["Home", "Form", "Media", "System"] {
+        if !first { j.push(",") }
+        first = false
+        j.push("{\"t\":\"tab\",\"label\":\"${name}\",\"kids\":[")
+        if app.tab == name {
+            j.push(if name == "Home" { home(app) } else if name == "Form" { form(app) } else if name == "Media" { media(app) } else { system(app) })
+        }
+        j.push("]}")
+    }
+    j.push("]},\"fx\":[${fx}]}")
+    let state: Vec<u8> = []
+    app.pack(mut state.items)
+    let b: Vec<u8> = []
+    b.push_u32_le(state.len().to_u32())
+    b.push_bytes(state)
+    b.push_bytes(std.bytes.of_str(j))
+    let _ = std.slice.copy_bytes(mut out, b)
+    b.len()
+}
+
+fn load(state: [u8]) -> App fails { std.Malformed, bind.TooLarge } {
+    let r = bind.reader(state)?
+    let app = bind.Pack.unpack(state, mut r)?
+    bind.finished(state, r)?
+    app
+}
+
+@export("bor_start")
+pub fn start(now_ms: u64, tz_min: i32, _seed: u64, mut out: [u8]) -> u64 {
+    frame(App.boot(), now_ms, tz_min, "", mut out)
+}
+
+@export("bor_step")
+pub fn step(state: [u8], target: u32, value: [u8], now_ms: u64, tz_min: i32, _seed: u64, mut out: [u8]) -> u64 {
+    let app = load(state) catch { _ => App.boot() }
+    if app.magic != 0xB0121 { app = App.boot() }
+    let fx: str = ""
+    let v = std.text.from_utf8_lossy(value)
+    if target >= 0x80000000 {
+        if target != 0xFFFFFFFF { App.reply(mut app, target - 0x80000000, v) }
+    } else if target / 1000 == app.epoch % 1000 {
+        app.epoch += 1
+        App.event(mut app, target % 1000, v, mut fx)
+    }
+    frame(app, now_ms, tz_min, fx, mut out)
+}
+
+test "counter and stale target" {
+    let a: [u8; 8192] = [0; 8192]
+    let _ = start(1, 0, 1, mut a)
+    let len = a[0].to_u64() + a[1].to_u64() * 256
+    let b: [u8; 8192] = [0; 8192]
+    let m = step(a[4..4 + len], 2, b"", 1, 0, 1, mut b)
+    let l2 = b[0].to_u64() + b[1].to_u64() * 256
+    let c: [u8; 8192] = [0; 8192]
+    let k = step(b[4..4 + l2], 2, b"", 1, 0, 1, mut c)
+    assert std.text.from_utf8_lossy(b[4 + l2..m]).contains("Count 1")
+    assert std.text.from_utf8_lossy(c[4 + l2..k]).contains("Count 1")
+}

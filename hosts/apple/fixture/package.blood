@@ -1,0 +1,4 @@
+Package {
+    name: "borfix"
+    ffi: Ffi { symbols: ["bor_*"] }
+}
