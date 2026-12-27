@@ -35,8 +35,8 @@ found = [d for r, ds in json.load(sys.stdin)["devices"].items() if ".SimRuntime.
 hits = [d for d in found if want in (d["udid"], d["name"]) or (not want and d["state"] == "Booted")]
 print(hits[0]["udid"] if hits else "none" if found else "missing")' $os "$device")
 case $udid in
-  missing) die "no $os simulator is installed; add the runtime in Xcode > Settings > Components" ;;
-  none) [ -n "$device" ] && die "no $os simulator called $device" || die "no $os simulator is booted; pass --device" ;;
+  missing) die "no ${os/xrOS/visionOS} simulator is installed; add the runtime in Xcode > Settings > Components" ;;
+  none) [ -n "$device" ] && die "no ${os/xrOS/visionOS} simulator called $device" || die "no ${os/xrOS/visionOS} simulator is booted; pass --device" ;;
 esac
 
 xcrun simctl bootstatus "$udid" -b >/dev/null

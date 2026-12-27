@@ -73,7 +73,7 @@ fi
 mkdir -p "$bin" "$res"
 
 flags=(-O -whole-module-optimization)
-[ -z "$debug" ] || flags=(-Onone -g -D DEBUG)
+[ -z "$debug" ] || flags=(-Onone -D DEBUG)
 xcrun --sdk $sdk swiftc "${flags[@]}" -swift-version 6 -parse-as-library -module-name BorHost \
   -target $triple -sdk "$sdkpath" -import-objc-header "$here/host/bor.h" -module-cache-path "$work/modules" \
   "$here"/host/*.swift "$work/libcore.a" -o "$bin/$name" || die "the host did not compile for $platform"
@@ -121,7 +121,7 @@ case $platform in
   macos|*-sim) [ -n "$team" ] && [ $platform = macos ] || codesign --force --sign - "$app" 2>/dev/null || die "ad-hoc signing failed" ;;
 esac
 if [ -n "$team" ]; then
-  case $platform in *-sim) ;; *) "$here/sign.sh" "$app" "$team" "$id" $platform "$work" || die "signing failed" ;; esac
+  case $platform in *-sim) ;; *) "$here/sign.sh" "$app" "$team" "$id" $platform "$work" || { rm -rf "$app"; die "signing failed"; } ;; esac
 elif [[ $platform != macos && $platform != *-sim ]]; then
   echo "build.sh: unsigned device build; pass --team to sign it" >&2
 fi
