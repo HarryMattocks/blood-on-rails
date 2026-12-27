@@ -1,0 +1,68 @@
+/// The encoding of what `inspect` gives: that of its first piece as long as all of it is ASCII.
+namespace rb
+
+/// A finished `inspect` text whose first piece was in encoding `lead`.
+pub fn Vm.shown(mut vm: Vm, move b: Vec<u8>, lead: u8) -> u64 {
+    let enc = if std.bytes.is_ascii(b) { lead } else { vm.show_enc() }
+    vm.str_with(move b, enc)
+}
+
+/// `v.inspect` as a string value.
+pub fn Vm.inspected(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    let out = std.bytes.Bytes.new()
+    let was = vm.text.lead
+    vm.text.lead = NONE
+    try { vm.show_in(mut out, v)? } catch { Rb { .. } => { vm.text.lead = was; fail Rb { n: 0 } } }
+    let lead = vm.lead_of(v)
+    vm.text.lead = was
+    vm.shown(out.into_vec(), lead)
+}
+
+/// A text about an object, in the encoding C code would give it.
+/// rb: -Kernel#__shown/1
+fn k_shown(mut vm: Vm, a: Args) -> u64 {
+    let b = vm.strs[slot(vm.st[a.at + 1])].b.clone()
+    vm.shown(move b, BINARY)
+}
+
+/// The encoding of the first piece of `v.inspect`.
+fn Vm.lead_of(mut vm: Vm, v: u64) -> u8 {
+    let x = v
+    for _ in 0..1000 {
+        match kind(x) {
+            K_STR => { return vm.show_enc() },
+            K_OBJECT | K_PROC | K_METHOD | K_MATCH => { return if vm.text.lead == NONE { BINARY } else { vm.text.lead.to_u8() } },
+            K_CLASS => { return if vm.classes[slot(x)].name.len() == 0 { BINARY } else { ASCII } },
+            K_ARRAY => { if vm.arrs[slot(x)].v.len() == 0 { return ASCII }; x = vm.arrs[slot(x)].v[0] },
+            K_HASH => { if vm.hshs[slot(x)].live == 0 { return ASCII }; x = vm.hshs[slot(x)].keys[vm.hshs[slot(x)].head] },
+            K_RANGE => { if vm.rngs[slot(x)].a == NIL && vm.rngs[slot(x)].b != NIL { return ASCII }; x = vm.rngs[slot(x)].a },
+            _ => { return ASCII },
+        }
+    }
+    // It holds itself.
+    ASCII
+}
+
+/// Append what an object's own `inspect` gave. Characters the result cannot hold are written as escapes.
+pub fn Vm.show_given(mut vm: Vm, mut out: std.bytes.Bytes, s: u64) needs { CEnc } {
+    let e = vm.strs[slot(s)].enc
+    let plain = e == vm.show_enc() || vm.is_ascii(s)
+    if vm.text.lead == NONE { vm.text.lead = if plain { e.to_u64() } else { ASCII.to_u64() } }
+    if plain { out.push_bytes(vm.strs[slot(s)].b) } else { str_escape(mut out, vm.strs[slot(s)].b, e) }
+}
+fn str_escape(mut out: std.bytes.Bytes, b: [u8], e: u8) needs { CEnc } {
+    let ascii = enc_ascii(e)
+    let i: u64 = 0
+    while i < b.len() {
+        let n = enc_char(e, b, i)
+        if n <= 0 {
+            for _ in 0..std.num.min(enc_min(e), b.len() - i) { out.push_str("\\x"); out.push_hex(b[i].to_u64(), 2, .Upper); i = i + 1 }
+            continue
+        }
+        let c = enc_code(e, b, i, n.to_u64())
+        i = i + n.to_u64()
+        let short = if c == 34 || c == 92 { c.to_u8() } else { short_escape(c) }
+        if short != 0 { out.push_byte('\\'); out.push_byte(short) } else if c == 127 { out.push_str("\\x7F") }
+        else if ascii && c >= 32 && c < 127 { out.push_byte(c.to_u8()) } else { push_escaped(mut out, c, enc_unicode(e)) }
+    }
+}
