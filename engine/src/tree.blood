@@ -110,6 +110,8 @@ fn Comp.read_tree(mut c: Comp, b: [u8]) -> u64 {
         let at = vary(b, mut r)
         let wide = vary(b, mut r)
         r.at = r.at + 1
+        // Whether code may leave or yield here is for the compiler to say, which knows what an eval is in.
+        if FAULTS[kind] == "INVALID_BLOCK_EXIT" || FAULTS[kind] == "INVALID_YIELD" { continue }
         let line = c.line_at(at)
         c.spots.push((at.to_u32(), wide.to_u32()))
         c.kinds.push(kind.to_u32())

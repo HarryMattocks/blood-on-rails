@@ -105,6 +105,7 @@ pub const N_ARYPTN: u64 = 99 // class, before, rest, after
 pub const N_FNDPTN: u64 = 100 // class, before, middle, after
 pub const N_HSHPTN: u64 = 101 // class, HASH, rest
 pub const N_ERROR: u64 = 102
+pub const N_CORE: u64 = 104 // the engine itself, for calls to its own methods
 pub const N_BLOCK_PASS: u64 = 103 // other arguments, block
 
 /// Marks in place of a node or a name.
@@ -119,7 +120,7 @@ fn Comp.mk(mut c: Comp, k: u64, line: i64, a: u64, b: u64, d: u64) -> u64 {
 }
 
 /// Compile the program in `c.src` as code of this kind, and return its number in the image, plus one. 0 when it cannot be.
-pub fn Comp.program(mut c: Comp, root: u64, name: str, kind: u64, at: i64) -> u64 {
+pub fn Comp.program(mut c: Comp, root: u64, name: u64, kind: u64, at: i64) -> u64 {
     if root == 0 { return 0 }
     c.nodes = [Nd { k: 0, line: 0, a: 0, b: 0, c: 0, d: 0, nl: false }]
     c.params = []
@@ -134,11 +135,10 @@ pub fn Comp.program(mut c: Comp, root: u64, name: str, kind: u64, at: i64) -> u6
     c.tables.push(move own)
     let scope = c.mk(N_SCOPE, line, c.tables.len() - 1, 0, all)
     if c.bad.len() > 0 || c.lacking.len() > 0 { return 0 }
-    let id = c.id(name)
     let number = c.iseqs.len()
     c.iseqs.push([])
     let up = c.s
-    c.open(kind, id, at, up, true)
+    c.open(kind, name, at, up, true)
     let l = c.list()
     c.gen_body(l, scope)
     c.finish(l, number)
@@ -403,8 +403,8 @@ fn Comp.string1(mut c: Comp, n: u64) -> u64 {
             c.nodes[s].k = N_STR
         }
     }
-    // Strings side by side have the line of the first one with code in it.
-    if c.has(n, INTERPOLATED_STRING_OPENING_LOC) || c.k(s) == N_STR { let line = c.start(n); c.nodes[s].line = line }
+    // Strings side by side keep the line their pieces gave.
+    if c.has(n, INTERPOLATED_STRING_OPENING_LOC) { let line = c.start(n); c.nodes[s].line = line }
     s
 }
 
@@ -1069,30 +1069,116 @@ fn Comp.give(mut c: Comp, to: u64, v: u64, line: i64) {
 
 /// `x = v` for the simple kinds of variable, whose nodes are alike.
 fn Comp.write(mut c: Comp, n: u64, k: u64, name: u64, value: u64) -> u64 {
+    let share = c.sharing()
     let v = c.low(c.at(n, value))
     let line = c.start(n)
-    c.mk(k, line, c.named(n, name), v, 0)
+    let id = c.named(n, name)
+    if share != 0 { v = c.shareable(share, v, line, (id, line)) }
+    c.mk(k, line, id, v, 0)
 }
 
 /// `x op= v`: `read` and `k` are the kinds of node that read and assign it, `op` a method, OR_OP or AND_OP.
 fn Comp.op_write(mut c: Comp, n: u64, read: u64, k: u64, name: u64, value: u64, op: u64) -> u64 {
+    let share = c.sharing()
     let id = c.named(n, name)
     let v = c.low(c.at(n, value))
     let line = c.start(n)
     let get = c.mk(read, line, id, 0, 0)
     if op == OR_OP || op == AND_OP {
+        if share != 0 { let at = c.nodes[v].line; v = c.shareable(share, v, at, (id, line)) }
         let set = c.mk(k, line, id, v, 0)
         return c.mk(if op == OR_OP { N_OP_ASGN_OR } else { N_OP_ASGN_AND }, line, get, set, 0)
     }
     let l = c.list_of(v)
     let call = c.mk(N_CALL, line, get, op, l)
+    if share != 0 { call = c.shareable(share, call, line, (id, line)) }
     c.mk(k, line, id, call, 0)
 }
 
+// ---------- shareable_constant_value ----------
+
+/// How the constant being assigned is made shareable: 0 not, 1 literal, 2 experimental_copy, 3 experimental_everything.
+fn Comp.sharing(mut c: Comp) -> u64 { let s = c.share; c.share = 0; s }
+
+fn Comp.core_call(mut c: Comp, name: str, args: u64, line: i64) -> u64 {
+    let core = c.mk(N_CORE, line, 0, 0, 0)
+    let id = c.id(name)
+    c.mk(N_CALL, line, core, id, args)
+}
+
+fn Comp.shareable(mut c: Comp, how: u64, v: u64, line: i64, name: (u64, i64)) -> u64 {
+    let out = c.share_literal(how, v, line, name)
+    if out != 0 { return out }
+    if how == 1 { return v }
+    let l = c.list_of(v)
+    c.core_call(if how == 2 { "make_shareable_copy" } else { "make_shareable" }, l, line)
+}
+
+/// The number of a value known now, plus one, or 0.
+fn Comp.known(c: Comp, n: u64) -> u64 {
+    if n == 0 { return c.nil_ + 1 }
+    match c.k(n) { N_LIT => c.nodes[n].a + 1, N_NIL => c.nil_ + 1, N_TRUE => c.true_ + 1, N_FALSE => c.false_ + 1, _ => 0 }
+}
+
+/// shareable_literal_constant: the value made shareable, or 0 when it is not a literal. `name` is the constant and its line.
+fn Comp.share_literal(mut c: Comp, how: u64, v: u64, line: i64, name: (u64, i64)) -> u64 {
+    let d = c.nodes[v]
+    match d.k {
+        N_TRUE => { return v }, N_FALSE => { return v }, N_NIL => { return v }, N_LIT => { return v },
+        N_DSTR => { if how != 1 { return v }; let id = c.id("-@"); return c.mk(N_CALL, line, v, id, 0) },
+        N_STR => { let s = c.val_str(d.a); c.nodes[v].k = N_LIT; c.nodes[v].a = s; return v },
+        N_ZLIST => { let e = c.val([9, 0]); return c.mk(N_LIT, line, e, 0, 0) },
+        N_LIST => (),
+        N_HASH => { if d.b == 0 { return 0 } },
+        _ => {
+            if how != 1 { return 0 }
+            let l = c.list_of(v)
+            let t = c.mk(N_LIT, name.1, c.val_str(name.0), 0, 0)
+            l = c.list_append(l, t)
+            return c.core_call("ensure_shareable", l, line)
+        },
+    }
+    // 0 while all is known, 1 when it is only known at run time, 2 when some part cannot be made shareable here.
+    let state: u64 = 0
+    let row: Vec<u64> = []
+    let i = if d.k == N_LIST { v } else { d.a }
+    while i != 0 {
+        let e = c.nodes[i].a
+        if e != 0 {
+            let at = c.nodes[e].line
+            let x = c.share_literal(how, e, at, name)
+            if x != 0 { c.nodes[i].a = x; e = x } else { if state == 0 { state = 2 }; e = 0 }
+        }
+        if state == 0 { let k = c.known(e); if k == 0 { state = 1 } else { row.push(k - 1) } }
+        i = c.nodes[i].b
+    }
+    if state == 2 { return 0 }
+    if state == 1 { let l = c.list_of(v); return c.core_call("make_shareable", l, line) }
+    let w: Vec<u64> = if d.k == N_LIST { [9, row.len()] } else { [10, row.len() / 2] }
+    for x in row { w.push(x) }
+    let lit = c.val(w)
+    c.mk(N_LIT, line, lit, 0, 0)
+}
+
+/// `A::B` as text, for the message when a value cannot be shared.
+fn Comp.const_name(mut c: Comp, path: u64) -> u64 {
+    let parts: Vec<u64> = []
+    let i = path
+    while i != 0 && c.k(i) == N_COLON2 { parts.push(c.nodes[i].b); i = c.nodes[i].a }
+    let t: Vec<u8> = []
+    if i != 0 && c.k(i) == N_CONST { append(mut t, c.name_text(c.nodes[i].a)) } else if i == 0 || c.k(i) != N_COLON3 { t.push_str("...") }
+    for j in 0..parts.len() { t.push_str("::"); append(mut t, c.name_text(parts[parts.len() - 1 - j])) }
+    let plain = true
+    for b in t { if b >= 128 { plain = false } }
+    c.text(t, if t.len() == 0 { BINARY } else if plain { ASCII } else { c.enc })
+}
+
 fn Comp.path_op(mut c: Comp, n: u64, target: u64, value: u64, op: u64) -> u64 {
+    let share = c.sharing()
     let p = c.low(c.at(n, target))
     let v = c.low(c.at(n, value))
     let line = c.line_of(p)
+    if share != 0 { let at = c.start(n); let name = c.const_name(p); v = c.shareable(share, v, at, (name, line)) }
     c.mk(N_OP_CDECL, line, p, v, op)
 }
 
@@ -1407,8 +1493,10 @@ fn Comp.low_node(mut c: Comp, n: u64) -> u64 {
         P_CONSTANT_OPERATOR_WRITE => c.op_write(n, N_CONST, N_CDECL, CONSTANT_OPERATOR_WRITE_NAME, CONSTANT_OPERATOR_WRITE_VALUE, c.named(n, CONSTANT_OPERATOR_WRITE_BINARY_OPERATOR)),
         P_CONSTANT_PATH => c.path(n, CONSTANT_PATH_PARENT, CONSTANT_PATH_NAME, CONSTANT_PATH_NAME_LOC),
         P_CONSTANT_PATH_WRITE => {
+            let share = c.sharing()
             let p = c.low(c.at(n, CONSTANT_PATH_WRITE_TARGET))
             let v = c.low(c.at(n, CONSTANT_PATH_WRITE_VALUE))
+            if share != 0 { let name = c.const_name(p); v = c.shareable(share, v, line, (name, c.line_of(p))) }
             c.mk(N_CDECL, line, 0, v, p)
         },
         P_CONSTANT_PATH_AND_WRITE => c.path_op(n, CONSTANT_PATH_AND_WRITE_TARGET, CONSTANT_PATH_AND_WRITE_VALUE, AND_OP),
@@ -1568,7 +1656,10 @@ fn Comp.low_node(mut c: Comp, n: u64) -> u64 {
             }
             out
         },
-        P_SHAREABLE_CONSTANT => { c.lack("shareable_constant_value"); 0 },
+        P_SHAREABLE_CONSTANT => {
+            c.share = if c.flag(n, PF_SHAREABLE_CONSTANT_LITERAL) { 1 } else if c.flag(n, PF_SHAREABLE_CONSTANT_EXPERIMENTAL_COPY) { 2 } else { 3 }
+            c.low(c.at(n, SHAREABLE_CONSTANT_WRITE))
+        },
         _ => { c.lack("compiler: Prism node ${c.type(n)}"); 0 },
     }
 }

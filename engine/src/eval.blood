@@ -1,0 +1,430 @@
+/// Code that arrives while the program runs: `eval` and its relatives, bindings, and files the build never saw.
+/// The compiler's output joins the image, so from there on it is run like any other code.
+namespace rb
+
+/// Code compiled before: what it was compiled in, from what text, and where it is among the image's code.
+struct Past { up: u32, kind: u64, line: i64, frozen: i8, enc: u8, path: Vec<u8>, src: Vec<u8>, iseq: u32 }
+
+pub struct Evals {
+    comp: Option<Comp>, past: Vec<Past>, at: Map<u64, Vec<u32>>,
+    /// Compile the program's files even when the image has them, to test the compiler (BOR_COMPILE=1).
+    always: bool, started: bool,
+}
+pub fn Evals.new() -> Evals { Evals { comp: .None, past: [], at: Map.new<u64, Vec<u32>>(), always: false, started: false } }
+
+/// No code: the `iseq` of an Env whose variables have no names.
+pub const NO_NAMES: u32 = 4294967295
+
+// ---------- compiling ----------
+
+@overflow(wrap) fn mix_text(h: u64, b: [u8]) -> u64 {
+    let n = h ^ b.len()
+    for x in b { n = (n ^ x.to_u64()) * 1099511628211 }
+    n
+}
+
+/// Compile text as code of kind T_EVAL, T_TOP or T_MAIN, seeing the variables of `env`. Returns its number in `vm.iseqs`.
+fn Vm.compile(mut vm: Vm, src: u64, path: u64, line: i64, kind: u64, env: u64) -> u32 needs { Os } fails { Rb } {
+    let up = if env == NIL { NO_NAMES } else { vm.envs[slot(env)].iseq }
+    let text = vm.strs[slot(src)].b.clone()
+    let enc = vm.strs[slot(src)].enc
+    let file = vm.strs[slot(path)].b.clone()
+    let key = mix_text(mix_text(up.to_u64() * 31 + kind, text), file) ^ line.to_u64()
+    if vm.evals.at.lookup(key) is .Some(list) {
+        for i in list {
+            let p = vm.evals.past[i.to_u64()]
+            if p.up == up && p.kind == kind && p.line == line && p.enc == enc && std.bytes.eq(p.src, text) && std.bytes.eq(p.path, file) { return p.iseq }
+        }
+    }
+    if !enc_ascii(enc) { vm.raise("ArgumentError", "ASCII incompatible encoding: ${enc_name(enc)}")? }
+    let c = vm.evals.comp.take() ?? Comp.new(vm.im)
+    c.begin(text.clone(), file, vm.strs[slot(path)].enc, line, enc)
+    c.filed = kind != T_EVAL
+    let around: Vec<Vec<Vec<u8>>> = []
+    let name = if kind == T_MAIN { "<main>" } else { "<top (required)>" }
+    let id = c.id(name)
+    if kind == T_EVAL {
+        let chain: Vec<u64> = []
+        let e = env
+        while e != NIL { chain.push(slot(e)); e = vm.envs[slot(e)].up }
+        id = c.id("<main>")
+        while chain.len() > 0 {
+            let s = vm.envs[chain[chain.len() - 1]].iseq
+            chain.truncate(chain.len() - 1)
+            around.push(vm.outer_scope(mut c, s))
+            if s != NO_NAMES { id = c.scopes[c.s].name }
+        }
+        // The last list is for the text's own.
+        around.push([])
+    }
+    let root = c.parse(-1, kind == T_MAIN, around, kind == T_EVAL)
+    let code = c.program(root, id, kind, if kind == T_EVAL { line } else { 1 })
+    if code == 0 {
+        c.calls = []
+        c.iseqs = []
+        let lacking = c.lacking.clone()
+        let (class, said) = if c.bad.len() > 0 { c.complaint() } else { ("NotImplementedError", std.bytes.of_str("engine: $lacking")) }
+        vm.evals.comp = .Some(move c)
+        let e = vm.obj_new(vm.class_named(class))
+        vm.hold(e)
+        let t = vm.str_own(move said)
+        vm.strs[slot(t)].enc = enc
+        vm.iv_put(e, vm.n.at_message, t)
+        let _ = vm.raise_value(e)?
+        return 0
+    }
+    vm.adopt(mut c)
+    vm.evals.comp = .Some(move c)
+    let s = vm.iseq(code.to_u32() - 1)
+    let n = vm.evals.past.len().to_u32()
+    vm.evals.past.push(Past { up, kind, line, frozen: -1, enc, path: move file, src: move text, iseq: s })
+    let same = vm.evals.at.lookup(key) ?? []
+    let more = same.clone()
+    more.push(n)
+    vm.evals.at.insert(key, move more)
+    s
+}
+
+/// Get ready to compile `src`.
+pub fn Comp.begin(mut c: Comp, move src: Vec<u8>, path: [u8], path_enc: u8, line: i64, enc: u8) {
+    c.path = c.text(path, path_enc)
+    c.src = move src
+    c.first = line
+    c.enc = enc
+    c.frozen = false
+    c.lacking = ""
+    c.els = [El { kind: E_NONE, op: 0, prev: 0, next: 0, line: 0, a: 0, b: 0, c: 0, hold: false, events: false }]
+    c.scopes = []
+    c.s = 0
+    c.open(T_TOP, 0, 0, 0, false)
+    c.guards = []
+}
+
+/// Tell the compiler about code that is already running around the text. Returns its variables' names for the parser.
+fn Vm.outer_scope(vm: Vm, mut c: Comp, s: u32) -> Vec<Vec<u8>> {
+    let names: Vec<Vec<u8>> = []
+    if s == NO_NAMES { c.open(T_TOP, 0, 0, c.s, false); return names }
+    let q = vm.iseqs[s.to_u64()]
+    let name = c.name(vm.im.text(q.name), vm.im.strings[q.name.to_u64()].2.to_u8())
+    c.open(q.kind.to_u64(), name, q.line.to_i64(), c.s, false)
+    let table: Vec<u64> = []
+    for i in 0..q.locals.to_u64() {
+        if i >= q.names.len() || q.names[i] == 0 { table.push(c.hide()); continue }
+        let b = vm.im.text(q.names[i] - 1)
+        table.push(c.name(b, vm.im.strings[q.names[i].to_u64() - 1].2.to_u8()))
+        names.push(b.to_vec())
+    }
+    let i = c.s
+    c.scopes[i].table = move table
+    c.scopes[i].lead = q.lead.to_u64()
+    for x in q.opts { c.scopes[i].opts.push(x.to_u64()) }
+    c.scopes[i].rest = q.rest.to_u64()
+    c.scopes[i].posts = q.posts.to_u64()
+    c.scopes[i].post_at = q.post_at.to_u64()
+    for k in q.keys { c.scopes[i].keys.push((k.name.to_u64(), k.preset.to_u64())) }
+    c.scopes[i].required = q.required.to_u64()
+    c.scopes[i].kwbits = q.kwbits.to_u64()
+    c.scopes[i].kwrest = q.kwrest.to_u64()
+    c.scopes[i].block = q.block.to_u64()
+    c.scopes[i].flags = q.flags.to_u64()
+    names
+}
+
+/// Move what the compiler made into the image.
+fn Vm.adopt(mut vm: Vm, mut c: Comp) {
+    while c.strs_out < c.strs.len() {
+        let r = c.strs.row(c.strs_out)
+        vm.im.strings.push((MORE | vm.im.more.len().to_u32(), (r.len() - 1).to_u32(), r[0].to_u32()))
+        append(mut vm.im.more, r[1..r.len()])
+        vm.sym_of.push(0)
+        c.strs_out = c.strs_out + 1
+    }
+    while c.vals_out < c.vals.len() {
+        let r = c.vals.row(c.vals_out)
+        vm.im.values.push(MORE | vm.im.more.len().to_u32())
+        append(mut vm.im.more, r[1..r.len()])
+        vm.lits.push(UNDEF)
+        c.vals_out = c.vals_out + 1
+    }
+    for x in c.calls { vm.im.calls.push(Call { mid: x.mid, flags: x.flags, argc: x.argc, keys: x.keys.clone() }) }
+    for w in c.iseqs {
+        vm.im.iseqs.push(MORE | vm.im.more.len().to_u32())
+        for x in w { vm.im.more.push_u32_le(x) }
+        vm.iseq_at.push(0)
+    }
+    c.calls = []
+    c.iseqs = []
+    c.call_base = vm.im.calls.len()
+    c.iseq_base = vm.im.iseqs.len()
+}
+
+// ---------- eval ----------
+
+/// Keep an Env, and those around it, for something that outlives their frames.
+pub fn Vm.keep(mut vm: Vm, env: u64) {
+    let e = env
+    while e != NIL && !vm.envs[slot(e)].kept { vm.envs[slot(e)].kept = true; e = vm.envs[slot(e)].up }
+}
+
+/// Start a frame for compiled text whose variables go inside `up`.
+fn Vm.enter_eval(mut vm: Vm, s: u32, up: u64, me: u64, meth: u32, cref: u32, vis: u8) -> u64 {
+    let serial = vm.next_serial()
+    let home = if up == NIL { serial } else { vm.envs[slot(up)].home }
+    if up != NIL { vm.keep(up) }
+    let e = vm.env_new(s, up, NIL, serial, home, me, meth, cref)
+    vm.frames.push(Frame { iseq: s, pc: 0, base: vm.st.len().to_u32(), me, env: e, meth, cref, serial, home, flags: 0, vis, err: NIL })
+    e
+}
+
+/// "(eval at FILE:LINE)", for text without a path of its own.
+fn Vm.eval_path(mut vm: Vm) -> u64 {
+    let i = vm.frames.len() - 1
+    while i > 0 && vm.iseqs[vm.frames[i].iseq.to_u64()].own { i = i - 1 }
+    let f = vm.frames[i]
+    let q = vm.iseqs[f.iseq.to_u64()].path
+    let b: Vec<u8> = []
+    b.push_str("(eval at ")
+    append(mut b, vm.im.text(q))
+    b.push_str(":${vm.line_of(f.iseq, f.pc).to_i32()})")
+    let v = vm.str_own(move b)
+    vm.strs[slot(v)].enc = vm.im.strings[q.to_u64()].2.to_u8()
+    v
+}
+
+/// The text, path and line among arguments that begin at `i`.
+fn Vm.eval_args(mut vm: Vm, a: Args, i: u64) -> (u64, u64, i64) needs { Os } fails { Rb } {
+    let src = vm.want_str(vm.st[a.at + i])?
+    vm.st[a.at + i] = src
+    let path = NIL
+    if a.n > i && vm.st[a.at + i + 1] != NIL { path = vm.want_str(vm.st[a.at + i + 1])?; vm.st[a.at + i + 1] = path }
+    let line = if a.n > i + 1 && vm.st[a.at + i + 2] != NIL { vm.want_int(vm.st[a.at + i + 2])? } else { 1 }
+    if line < -2147483648 || line > 2147483647 { vm.raise("RangeError", "integer $line too ${if line < 0 { "small" } else { "big" }} to convert to `int'")? }
+    if path == NIL { path = vm.eval_path(); vm.hold(path) }
+    (src, path, line)
+}
+
+/// rb: -Kernel#eval/-2
+fn k_eval(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n > 4 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 1..4)")? }
+    let to = if a.n > 1 { vm.st[a.at + 2] } else { NIL }
+    if to != NIL && !vm.is_binding(to) { vm.raise("TypeError", "wrong argument type ${match to { TRUE => "true", FALSE => "false", _ => vm.class_name(vm.real_class(to)) }} (expected binding)")? }
+    // The binding is out of the way of the path and line.
+    if a.n > 1 { for i in 2..a.n { vm.st[a.at + i] = vm.st[a.at + i + 1] } }
+    let (src, path, line) = vm.eval_args(Args { n: if a.n > 1 { a.n - 1 } else { a.n }, ..a }, 1)?
+    if to != NIL { return vm.eval_in(to, src, path, line, a.at)? }
+    let f = vm.frames[vm.frames.len() - 1]
+    let s = vm.compile(src, path, line, T_EVAL, f.env)?
+    vm.st.truncate(a.at)
+    let _ = vm.enter_eval(s, f.env, f.me, f.meth, f.cref, f.vis)
+    MOVED
+}
+
+/// Run text in a binding, which takes over the variables it adds.
+fn Vm.eval_in(mut vm: Vm, to: u64, src: u64, path: u64, line: i64, at: u64) -> u64 needs { Os } fails { Rb } {
+    let b = slot(to)
+    let s = vm.compile(src, path, line, T_EVAL, vm.envs[b].up)?
+    vm.st.truncate(at)
+    let e = vm.enter_eval(s, vm.envs[b].up, vm.envs[b].me, vm.envs[b].meth, vm.envs[b].cref, to_int(vm.envs[b].v[B_VIS]).to_u8())
+    if vm.iseqs[s.to_u64()].locals > 0 { vm.envs[slot(e)].kept = true; vm.envs[b].up = e }
+    MOVED
+}
+
+/// rb: Binding#eval/-2
+fn binding_eval(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n > 3 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 1..3)")? }
+    let to = vm.st[a.at]
+    let (src, path, line) = vm.eval_args(a, 1)?
+    vm.eval_in(to, src, path, line, a.at)?
+}
+
+/// instance_eval and class_eval of text: the variables here, with another self and scope.
+pub fn Vm.eval_text(mut vm: Vm, a: Args, me: u64, cls: u32) -> u64 needs { Os } fails { Rb } {
+    if a.n == 0 || a.n > 3 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 1..3)")? }
+    let (src, path, line) = vm.eval_args(a, 1)?
+    let f = vm.frames[vm.frames.len() - 1]
+    let c = cls
+    // Numbers and symbols have no class of their own to define methods in.
+    if c == 0 && !(is_int(me) || is_float(me) || kind(me) == K_BIG || kind(me) == K_SYM) { c = vm.singleton(me)? }
+    vm.crefs.push(Cref { cls: c, up: f.cref, eval: c == 0, uses: vm.crefs[f.cref.to_u64()].uses })
+    let cref = vm.crefs.len().to_u32() - 1
+    let s = vm.compile(src, path, line, T_EVAL, f.env)?
+    vm.st.truncate(a.at)
+    let _ = vm.enter_eval(s, f.env, me, f.meth, cref, 0)
+    MOVED
+}
+
+// ---------- bindings ----------
+
+// A binding is an Env of its own whose `up` is where its variables are now. Its own slots say where it was made.
+const B_CODE: u64 = 0
+const B_LINE: u64 = 1
+const B_VIS: u64 = 2
+
+fn Vm.is_binding(vm: Vm, v: u64) -> bool { kind(v) == K_ENV }
+
+fn Vm.binding_new(mut vm: Vm, env: u64, me: u64, meth: u32, cref: u32, code: u32, line: i64, vis: u8) -> u64 {
+    if env != NIL { vm.keep(env) }
+    let b = vm.env_new(NO_NAMES, env, NIL, 0, 0, me, meth, cref)
+    vm.envs[slot(b)].kept = true
+    vm.envs[slot(b)].v = [int(code.to_i64()), int(line), int(vis.to_i64())]
+    b
+}
+
+/// rb: -Kernel#binding/0
+fn k_binding(mut vm: Vm, a: Args) -> u64 {
+    let f = vm.frames[vm.frames.len() - 1]
+    vm.binding_new(f.env, f.me, f.meth, f.cref, f.iseq, vm.line_of(f.iseq, f.pc).to_i32().to_i64(), f.vis)
+}
+
+/// rb: Proc#binding/0
+fn proc_binding(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let p = vm.prcs[slot(vm.st[a.at])]
+    if p.native == 2 {
+        let m = vm.mths[slot(p.val)]
+        let d = vm.methods[m.meth.to_u64()]
+        if d.how == .Code { let s = vm.iseq(d.a); return vm.binding_new(NIL, m.me, m.meth, d.cref, s, vm.iseqs[s.to_u64()].line.to_i64(), 0) }
+    }
+    if p.native != 0 { vm.raise("ArgumentError", "Can't create Binding from C level Proc")? }
+    let s = vm.iseq(p.iseq)
+    vm.binding_new(p.env, p.me, p.meth, p.cref, s, vm.iseqs[s.to_u64()].line.to_i64(), 0)
+}
+
+/// rb: Binding#dup/0 Binding#clone/0
+fn binding_dup(mut vm: Vm, a: Args) -> u64 {
+    let b = slot(vm.st[a.at])
+    let e = vm.env_new(NO_NAMES, vm.envs[b].up, NIL, 0, 0, vm.envs[b].me, vm.envs[b].meth, vm.envs[b].cref)
+    vm.envs[slot(e)].kept = true
+    vm.envs[slot(e)].v = vm.envs[b].v.clone()
+    e
+}
+
+/// rb: Binding#receiver/0
+fn binding_receiver(mut vm: Vm, a: Args) -> u64 { vm.envs[slot(vm.st[a.at])].me }
+
+/// rb: Binding#source_location/0
+fn binding_location(mut vm: Vm, a: Args) -> u64 {
+    let b = slot(vm.st[a.at])
+    let s = to_int(vm.envs[b].v[B_CODE]).to_u64()
+    let path = vm.str_new(vm.im.text(vm.iseqs[s].path))
+    vm.arr_new([path, vm.envs[b].v[B_LINE]])
+}
+
+/// Where a variable of that name is among `env` and those around it: an Env and a slot.
+fn Vm.local_at(mut vm: Vm, env: u64, name: u32) -> Option<(u64, u64)> {
+    let e = env
+    while e != NIL {
+        let s = vm.envs[slot(e)].iseq
+        if s != NO_NAMES {
+            for i in 0..vm.iseqs[s.to_u64()].names.len() {
+                let n = vm.iseqs[s.to_u64()].names[i]
+                if n != 0 && vm.sym_text(n - 1) == name { return .Some((slot(e), i)) }
+            }
+        }
+        e = vm.envs[slot(e)].up
+    }
+    .None
+}
+
+/// Whether a local variable could have this name, by its letters alone, as CRuby judges it.
+fn local_name(b: [u8]) -> bool {
+    if b.len() == 0 || !(b[0] == '_' || b[0] >= 'a' && b[0] <= 'z' || b[0] >= 128) { return false }
+    for x in b { if !(x == '_' || x >= 'a' && x <= 'z' || x >= 'A' && x <= 'Z' || x >= '0' && x <= '9' || x >= 128) { return false } }
+    true
+}
+
+fn Vm.locals_from(mut vm: Vm, env: u64) -> u64 {
+    let out: Vec<u64> = []
+    let e = env
+    while e != NIL {
+        let s = vm.envs[slot(e)].iseq
+        if s != NO_NAMES {
+            for i in 0..vm.iseqs[s.to_u64()].names.len() {
+                let n = vm.iseqs[s.to_u64()].names[i]
+                if n == 0 || !local_name(vm.im.text(n - 1)) { continue }
+                let v = sym(vm.sym_text(n - 1))
+                if !out.contains(v) { out.push(v) }
+            }
+        }
+        e = vm.envs[slot(e)].up
+    }
+    vm.arr_new(move out)
+}
+
+/// rb: -Kernel#local_variables/0
+fn k_local_variables(mut vm: Vm, a: Args) -> u64 { vm.locals_from(vm.frames[vm.frames.len() - 1].env) }
+/// rb: Binding#local_variables/0
+fn binding_locals(mut vm: Vm, a: Args) -> u64 { vm.locals_from(vm.envs[slot(vm.st[a.at])].up) }
+
+/// The name of a variable given to a binding.
+fn Vm.want_local(mut vm: Vm, a: Args) -> u32 needs { Os } fails { Rb } {
+    let id = vm.want_name(vm.st[a.at + 1])?
+    if !local_name(vm.sym_bytes(id)) { vm.name_error("wrong local variable name `${vm.syms[id.to_u64()]}' for ${vm.any_to_s(vm.st[a.at])}", id, vm.st[a.at])? }
+    id
+}
+
+/// rb: Binding#local_variable_get/1
+fn binding_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let id = vm.want_local(a)?
+    if vm.local_at(vm.envs[slot(vm.st[a.at])].up, id) is .Some(x) {
+        let v = vm.envs[x.0].v[x.1]
+        return if v == UNDEF { NIL } else { v }
+    }
+    vm.name_error("local variable `${vm.syms[id.to_u64()]}' is not defined for ${vm.any_to_s(vm.st[a.at])}", id, vm.st[a.at])?
+    NIL
+}
+
+/// rb: Binding#local_variable_defined?/1
+fn binding_has(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let id = vm.want_local(a)?
+    of_bool(vm.local_at(vm.envs[slot(vm.st[a.at])].up, id).is_some())
+}
+
+/// rb: Binding#local_variable_set/2
+fn binding_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let id = vm.want_local(a)?
+    let b = slot(vm.st[a.at])
+    let v = vm.st[a.at + 2]
+    if vm.local_at(vm.envs[b].up, id) is .Some(x) { vm.envs[x.0].v[x.1] = v; return v }
+    // A new one gets an Env to itself, with code that only names it.
+    let c = vm.evals.comp.take() ?? Comp.new(vm.im)
+    let name = c.name(vm.sym_bytes(id), vm.sym_enc(id))
+    let path = c.text([], 1)
+    let words: Vec<u32> = [T_EVAL.to_u32(), path.to_u32(), path.to_u32(), 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 1, name.to_u32() + 1, 2, O_PUTNIL.to_u32(), O_LEAVE.to_u32(), 0, 0]
+    c.iseqs.push(move words)
+    let code = c.iseq_base
+    vm.adopt(mut c)
+    vm.evals.comp = .Some(move c)
+    let s = vm.iseq(code.to_u32())
+    let up = vm.envs[b].up
+    let home = if up == NIL { 0 } else { vm.envs[slot(up)].home }
+    let e = vm.env_new(s, up, NIL, vm.next_serial(), home, vm.envs[b].me, vm.envs[b].meth, vm.envs[b].cref)
+    vm.envs[slot(e)].kept = true
+    vm.envs[slot(e)].v[0] = v
+    vm.envs[b].up = e
+    v
+}
+
+/// A name's bytes and encoding.
+fn Vm.sym_bytes(vm: Vm, id: u32) -> Vec<u8> {
+    if vm.text.odd.get_view(id) is .Some(o) { return o.b.clone() }
+    let b: [u8] = vm.syms[id.to_u64()]
+    b.to_vec()
+}
+fn Vm.sym_enc(vm: Vm, id: u32) -> u8 { if vm.text.odd.get_view(id) is .Some(o) { o.enc } else { UTF8 } }
+
+// ---------- files ----------
+
+/// The code of a file: as the build recorded it, or compiled now. None when there is no such file.
+pub fn Vm.file_code(mut vm: Vm, path: str) -> Option<u32> needs { Os } fails { Rb } {
+    let first = !vm.evals.started
+    vm.evals.started = true
+    if !vm.evals.always { if vm.im.scripts.lookup_str(path) is .Some(s) { return .Some(vm.iseq(s)) } }
+    let bytes: Vec<u8> = []
+    let found = try { bytes = std.sys.Fs.read(path)?; true } catch { _ => false }
+    if !found { return .None }
+    let src = vm.str_own(move bytes)
+    vm.hold(src)
+    let file = vm.text(path)
+    vm.hold(file)
+    .Some(vm.compile(src, file, 1, if first { T_MAIN } else { T_TOP }, NIL)?)
+}

@@ -120,9 +120,7 @@ fn obj_exec(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn obj_eval(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let me = vm.st[a.at]
     if a.blk == NIL {
-        if a.n == 0 { vm.raise("ArgumentError", "wrong number of arguments (given 0, expected 1..3)")? }
-        let scope = vm.scope_new(NIL, 0)
-        return vm.eval_text(a, 1, me, scope)?
+        return vm.eval_text(a, me, 0)?
     }
     let scope = vm.scope_new(a.blk, 0)
     vm.push(me)
@@ -144,35 +142,12 @@ fn mod_exec(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn mod_eval(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let me = vm.st[a.at]
     if a.blk == NIL {
-        if a.n == 0 { vm.raise("ArgumentError", "wrong number of arguments (given 0, expected 1..3)")? }
-        let scope = vm.scope_new(NIL, slot(me).to_u32())
-        return vm.eval_text(a, 1, me, scope)?
+        return vm.eval_text(a, me, slot(me).to_u32())?
     }
     let scope = vm.scope_new(a.blk, slot(me).to_u32())
     vm.push(me)
     vm.enter_proc(a.blk, me, 0, a.at, vm.st.len() - 1, 1, UNDEF, NIL, 0, scope)?
     MOVED
-}
-
-/// Run a string of code the build recorded. `i` is where the string is among the arguments; path and line follow it.
-fn Vm.eval_text(mut vm: Vm, a: Args, i: u64, me: u64, cref: u32) -> u64 needs { Os } fails { Rb } {
-    let src = vm.st[a.at + i]
-    let path = if a.n > i && kind(vm.st[a.at + i + 1]) == K_STR { std.text.from_utf8_lossy(vm.strs[slot(vm.st[a.at + i + 1])].b) } else { "" }
-    let line = if a.n > i + 1 && is_int(vm.st[a.at + i + 2]) { to_int(vm.st[a.at + i + 2]) } else { 1 }
-    let sha = std.crypto.sha1(vm.strs[slot(src)].b)
-    let hex = std.text.to_hex(sha.to_vec())
-    let f = vm.frames[vm.frames.len() - 1]
-    if path.len() == 0 {
-        let from = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[f.iseq.to_u64()].path))
-        path = "(eval at $from:${vm.line_of(f.iseq, f.pc)})"
-    }
-    if vm.im.scripts.lookup("eval:$hex:$path:$line") is .Some(s) {
-        let body = vm.iseq(s)
-        vm.st.truncate(a.at)
-        vm.enter_body(body, me, cref)
-        return MOVED
-    }
-    vm.raise("NotImplementedError", "engine: this code was not seen by the build: $path:$line")?
 }
 
 /// rb: -Kernel#lambda/0
@@ -277,8 +252,6 @@ fn Vm.iseq_where(mut vm: Vm, i: u32) -> u64 needs { Os } {
 /// rb: -Kernel#block_given?/0
 fn k_block_given(mut vm: Vm, a: Args) -> u64 { of_bool(vm.block_of(vm.frames[vm.frames.len() - 1].env) != NIL) }
 
-/// rb: -Kernel#binding/0
-fn k_binding(mut vm: Vm, a: Args) -> u64 { let e = vm.frames[vm.frames.len() - 1].env; vm.envs[slot(e)].kept = true; e }
 
 // ---------- objects ----------
 
@@ -1171,12 +1144,10 @@ pub fn Vm.flush(mut vm: Vm) needs { Os } {
 fn k_load(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     // Runs a script the build recorded. The flag says once only.
     let path = std.text.from_utf8_lossy(vm.strs[slot(vm.st[a.at + 1])].b)
-    if vm.im.scripts.lookup_str(path) is .Some(s) {
-        if truthy(vm.st[a.at + 2]) {
-            if vm.loaded.contains(path) { return FALSE }
-            vm.loaded.insert(path.clone(), true)
-        }
-        let body = vm.iseq(s)
+    let once = truthy(vm.st[a.at + 2])
+    if once && vm.loaded.contains(path) { return FALSE }
+    if vm.file_code(path)? is .Some(body) {
+        if once { vm.loaded.insert(path.clone(), true) }
         let stop = vm.frames.len()
         // Each file has a scope of its own, for the refinements it uses.
         vm.crefs.push(Cref { cls: vm.c.object, up: 0, eval: false })

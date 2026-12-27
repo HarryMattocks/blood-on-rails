@@ -16,6 +16,7 @@ const TREE: [(str, str, u64); 43] = [
 /// A Vm with nothing in it. One also stands in for the real one while that changes stacks.
 pub fn Vm.blank(move im: Image) -> Vm {
     Vm {
+        evals: Evals.new(),
         im: move im, strs: [], arrs: [], hshs: [], objs: [], rngs: [], envs: [], prcs: [], mths: [], flts: [], bigs: [], regs: [], mats: [], seen: [], re_limit: 0, lent: [],
         classes: [], methods: [], crefs: [], syms: [], sym_ids: Map.new<str, u32>(), sym_of: [], lits: [],
         iseqs: [], iseq_at: [], sites: [], once: Map.new<u64, u64>(), st: [], frames: [], serial: 0,
@@ -37,6 +38,7 @@ pub fn Vm.new(move im: Image, move args: Vec<str>) -> Vm needs { Os } fails { Rb
     vm.frames = Vec.with_capacity<Frame>(1024)
     vm.args = move args
     vm.debug = std.sys.Env.var("BOR_DEBUG") is .Some(_)
+    vm.evals.always = std.sys.Env.var("BOR_COMPILE") is .Some(_)
     vm.names()
     // Number 0 means "none" for classes, methods and scopes.
     let _ = vm.class_new("", 0, false)

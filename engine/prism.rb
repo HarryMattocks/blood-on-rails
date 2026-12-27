@@ -38,4 +38,8 @@ end
 out << "\npub const SHAPES: [str; #{shapes.size}] = [\n"
 shapes.each_slice(12) { |row| out << "    " << row.map(&:inspect).join(", ") << ",\n" }
 out << "]\n"
+errors = config["errors"].map { _1["name"] }
+out << "\n/// The parser's complaints by number.\npub const FAULTS: [str; #{errors.size}] = [\n"
+errors.each_slice(4) { |row| out << "    " << row.map(&:inspect).join(", ") << ",\n" }
+out << "]\n"
 File.write(File.join(__dir__, "src/prism.blood"), out)

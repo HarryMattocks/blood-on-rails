@@ -1,0 +1,223 @@
+/// What a SyntaxError says: Prism's complaints in the words of CRuby 3.3's own parser, with the line and a mark under
+/// the place. After "syntax error, unexpected ..." CRuby may go on with what its grammar expected there; this does not.
+namespace rb
+
+/// The words for a kind of complaint, and whether the line is shown. "" when it is only that something was unexpected.
+fn fault_words(kind: str) -> (str, bool) {
+    match kind {
+        "ALIAS_ARGUMENT_NUMBERED_REFERENCE" => ("can't make alias for the number variables", true),
+        "ARGUMENT_BLOCK_MULTI" => ("both block arg and actual block given", false),
+        "ARGUMENT_CONFLICT_AMPERSAND" => ("anonymous block parameter is also used within block", true),
+        "ARGUMENT_CONFLICT_STAR" => ("anonymous rest parameter is also used within block", true),
+        "ARGUMENT_CONFLICT_STAR_STAR" => ("anonymous keyword rest parameter is also used within block", true),
+        "ARGUMENT_FORMAL_CLASS" => ("formal argument cannot be a class variable", true),
+        "ARGUMENT_FORMAL_CONSTANT" => ("formal argument cannot be a constant", true),
+        "ARGUMENT_FORMAL_GLOBAL" => ("formal argument cannot be a global variable", true),
+        "ARGUMENT_FORMAL_IVAR" => ("formal argument cannot be an instance variable", true),
+        "ARGUMENT_NO_FORWARDING_AMPERSAND" => ("no anonymous block parameter", false),
+        "ARGUMENT_NO_FORWARDING_STAR" => ("no anonymous rest parameter", false),
+        "ARGUMENT_NO_FORWARDING_STAR_STAR" => ("no anonymous keyword rest parameter", false),
+        "ARGUMENT_NO_FORWARDING_ELLIPSES" | "ARGUMENT_NO_FORWARDING_ELLIPSES_LAMBDA" | "ARGUMENT_NO_FORWARDING_ELLIPSES_BLOCK" => ("unexpected ... when the parent method is not forwarding", false),
+        "BEGIN_UPCASE_TOPLEVEL" | "STATEMENT_PREEXE_BEGIN" => ("BEGIN is permitted only at toplevel", true),
+        "CLASS_IN_METHOD" => ("class definition in method body", true),
+        "MODULE_IN_METHOD" => ("module definition in method body", true),
+        "CLASS_NAME" | "MODULE_NAME" => ("class/module name must be CONSTANT", true),
+        "DEF_ENDLESS_SETTER" => ("setter method cannot be defined in an endless method definition", true),
+        "EMBDOC_TERM" => ("embedded document meets end of file", false),
+        "ESCAPE_INVALID_CONTROL" | "ESCAPE_INVALID_CONTROL_REPEAT" | "ESCAPE_INVALID_META" | "ESCAPE_INVALID_META_REPEAT" => ("Invalid escape character syntax", true),
+        "ESCAPE_INVALID_HEXADECIMAL" => ("invalid hex escape", true),
+        "ESCAPE_INVALID_UNICODE" | "ESCAPE_INVALID_UNICODE_LIST" | "ESCAPE_INVALID_UNICODE_SHORT" => ("invalid Unicode escape", true),
+        "ESCAPE_INVALID_UNICODE_LONG" => ("invalid Unicode codepoint (too large)", true),
+        "ESCAPE_INVALID_UNICODE_LITERAL" => ("Multiple codepoints at single character literal", true),
+        "ESCAPE_INVALID_UNICODE_TERM" => ("unterminated Unicode escape", true),
+        "EXPRESSION_NOT_WRITABLE_ENCODING" => ("Can't assign to __ENCODING__", true),
+        "EXPRESSION_NOT_WRITABLE_FALSE" => ("Can't assign to false", true),
+        "EXPRESSION_NOT_WRITABLE_FILE" => ("Can't assign to __FILE__", true),
+        "EXPRESSION_NOT_WRITABLE_LINE" => ("Can't assign to __LINE__", true),
+        "EXPRESSION_NOT_WRITABLE_NIL" => ("Can't assign to nil", true),
+        "EXPRESSION_NOT_WRITABLE_SELF" => ("Can't change the value of self", true),
+        "EXPRESSION_NOT_WRITABLE_TRUE" => ("Can't assign to true", true),
+        "EXPRESSION_NOT_WRITABLE_NUMBERED" | "PARAMETER_NUMBERED_RESERVED" => ("@ is reserved for numbered parameter", false),
+        "GLOBAL_VARIABLE_BARE" => ("'$$' without identifiers is not allowed as a global variable name", false),
+        "HEREDOC_TERM" => ("can't find string \"@\" anywhere before EOF", false),
+        "INCOMPLETE_QUESTION_MARK" => ("incomplete character syntax", false),
+        "INCOMPLETE_VARIABLE_CLASS" | "INCOMPLETE_VARIABLE_CLASS_3_3" => ("`@' is not allowed as a class variable name", false),
+        "INCOMPLETE_VARIABLE_INSTANCE" | "INCOMPLETE_VARIABLE_INSTANCE_3_3" => ("`@' is not allowed as an instance variable name", false),
+        "CLASS_VARIABLE_BARE" => ("'@@' without identifiers is not allowed as a class variable name", false),
+        "INSTANCE_VARIABLE_BARE" => ("'@' without identifiers is not allowed as an instance variable name", false),
+        "INVALID_NUMBER_BINARY" | "INVALID_NUMBER_DECIMAL" | "INVALID_NUMBER_HEXADECIMAL" => ("numeric literal without digits", false),
+        "INVALID_NUMBER_OCTAL" => ("Invalid octal digit", false),
+        "INVALID_NUMBER_UNDERSCORE_INNER" | "INVALID_NUMBER_UNDERSCORE_TRAILING" | "NUMBER_LITERAL_UNDERSCORE" => ("trailing `_' in number", false),
+        "INVALID_PERCENT" => ("unknown type of %string", false),
+        "INVALID_RETRY_AFTER_ELSE" => ("Invalid retry after else", true),
+        "INVALID_RETRY_AFTER_ENSURE" => ("Invalid retry after ensure", true),
+        "INVALID_RETRY_WITHOUT_RESCUE" => ("Invalid retry without rescue", true),
+        "LIST_I_LOWER_TERM" | "LIST_I_UPPER_TERM" | "LIST_W_LOWER_TERM" | "LIST_W_UPPER_TERM" => ("unterminated list meets end of file", false),
+        "NO_LOCAL_VARIABLE" => ("@: no such local variable", false),
+        "NUMBERED_PARAMETER_ORDINARY" => ("ordinary parameter is defined", false),
+        "PARAMETER_NAME_DUPLICATED" => ("duplicated argument name", true),
+        "PATTERN_CAPTURE_DUPLICATE" => ("duplicated variable name", true),
+        "PATTERN_CAPTURE_IN_ALTERNATIVE" => ("illegal variable in alternative pattern (@)", false),
+        "PATTERN_HASH_KEY_DUPLICATE" => ("duplicated key name", true),
+        "PATTERN_HASH_KEY_LOCALS" => ("key must be valid as local variables", true),
+        "REGEXP_TERM" => ("unterminated regexp meets end of file", false),
+        "RETURN_INVALID" => ("Invalid return in class/module body", true),
+        "SINGLETON_FOR_LITERALS" => ("can't define singleton method for literals", true),
+        "STRING_INTERPOLATED_TERM" | "STRING_LITERAL_EOF" | "STRING_LITERAL_TERM" | "XSTRING_TERM" | "SYMBOL_TERM_DYNAMIC" | "SYMBOL_TERM_INTERPOLATED" | "EMBEXPR_END" => ("unterminated string meets end of file", false),
+        "UNEXPECTED_SAFE_NAVIGATION" => ("&. inside multiple assignment destination", true),
+        "VOID_EXPRESSION" => ("void value expression", true),
+        "WRITE_TARGET_IN_METHOD" => ("dynamic constant assignment", true),
+        "WRITE_TARGET_READONLY" => ("Can't set variable @", false),
+        _ => ("", true),
+    }
+}
+
+/// The class and text of the error for what the parser, or else the compiler, found first.
+pub fn Comp.complaint(mut c: Comp) -> (str, Vec<u8>) {
+    let (line, why) = c.bad[0]
+    let t: Vec<u8> = []
+    append(mut t, c.name_text(c.path))
+    // The compiler's own complaints come without the line's text.
+    if c.kinds.len() == 0 { t.push_str(":$line: $why"); return ("SyntaxError", t) }
+    let kind = FAULTS[c.kinds[0].to_u64()]
+    let from = c.spots[0].0.to_u64()
+    let to = std.num.min(from + c.spots[0].1.to_u64(), c.src.len())
+    from = std.num.min(from, to)
+    if kind == "INVALID_ENCODING_MAGIC_COMMENT" {
+        let m: Vec<u8> = []
+        m.push_str("unknown encoding name: ")
+        append(mut m, c.src[from..to])
+        return ("ArgumentError", m)
+    }
+    if kind == "NUMBERED_PARAMETER_INNER_BLOCK" || kind == "NUMBERED_PARAMETER_OUTER_BLOCK" {
+        let which = if kind == "NUMBERED_PARAMETER_INNER_BLOCK" { "inner" } else { "outer" }
+        t.push_str(":$line: numbered parameter is already used in\n")
+        append(mut t, c.name_text(c.path))
+        t.push_str(":$line: $which block here\n")
+        c.show_line(mut t, from, to)
+        return ("SyntaxError", t)
+    }
+    if kind.starts_with("REGEXP_") && kind != "REGEXP_TERM" { t.push_str(":$line: ${c.regexp_fault(why, from)}"); return ("SyntaxError", t) }
+    let (words, shown) = fault_words(kind)
+    if words.len() > 0 {
+        t.push_str(":$line: ")
+        let w: [u8] = words
+        for i in 0..w.len() {
+            // A lone @ stands for the text the complaint is about.
+            if w[i] == '@' && !words.contains("without") { append(mut t, c.src[from..to]) } else { t.push(w[i]) }
+        }
+    } else {
+        let (at, end, what) = c.offender(from, to)
+        from = at
+        to = end
+        line = c.line_at(if at == c.src.len() && at > 0 && c.src[at - 1] == '\n' { at - 1 } else { at })
+        t.push_str(":$line: syntax error, unexpected $what")
+    }
+    if shown { c.show_line(mut t, from, to) }
+    ("SyntaxError", t)
+}
+
+/// Prism words a bad regexp as Onigmo does, around the pattern.
+fn Comp.regexp_fault(c: Comp, why: str, from: u64) -> str {
+    let b: [u8] = why
+    let i: u64 = 0
+    while i + 1 < b.len() && !(b[i] == ':' && b[i + 1] == ' ') { i = i + 1 }
+    if why.starts_with("invalid regexp") || i + 1 >= b.len() { why.clone() } else { why.clone() }
+}
+
+fn word_byte(x: u8) -> bool { x == '_' || x >= 'a' && x <= 'z' || x >= 'A' && x <= 'Z' || x >= '0' && x <= '9' || x >= 128 }
+
+const KEYWORDS: [str; 41] = [
+    "__ENCODING__", "__FILE__", "__LINE__", "BEGIN", "END", "alias", "and", "begin", "break", "case", "class", "def", "defined?", "do",
+    "else", "elsif", "end", "ensure", "false", "for", "if", "in", "module", "next", "nil", "not", "or", "redo", "rescue", "retry",
+    "return", "self", "super", "then", "true", "undef", "unless", "until", "when", "while", "yield",
+]
+/// Longest first.
+const SIGNS: [str; 33] = [
+    "**=", "<=>", "===", "...", "<<=", ">>=", "&&=", "||=", "&.", "**", "==", "!=", ">=", "<=", "&&", "||", "=~", "!~", "..", "<<", ">>", "::", "=>", "->",
+    "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "[]",
+]
+
+/// The token at a place, or after it when nothing is there: where it starts and ends, and what CRuby calls it.
+fn Comp.offender(c: Comp, from: u64, to: u64) -> (u64, u64, str) {
+    let i = from
+    if to <= from || c.src[from] == ' ' {
+        while i < c.src.len() && (c.src[i] == ' ' || c.src[i] == '\t') { i = i + 1 }
+    }
+    if i >= c.src.len() || c.src[i] == 0 { return (c.src.len(), c.src.len(), "end-of-input") }
+    let x = c.src[i]
+    let rest = c.src[i..c.src.len()]
+    if x == '\n' {
+        // The end of the last line may as well be the end of it all.
+        let k = i
+        while k < c.src.len() && (c.src[k] == '\n' || c.src[k] == ' ') { k = k + 1 }
+        if k >= c.src.len() { return (c.src.len(), c.src.len(), "end-of-input") }
+        return (i, i + 1, "'\\n'")
+    }
+    if word_byte(x) && !(x >= '0' && x <= '9') {
+        let k = i
+        while k < c.src.len() && word_byte(c.src[k]) { k = k + 1 }
+        let w = std.text.from_utf8_lossy(c.src[i..k])
+        for q in KEYWORDS { if w == q { return (i, k, "`$q'") } }
+        if k < c.src.len() && c.src[k] == ':' && !(k + 1 < c.src.len() && c.src[k + 1] == ':') { return (i, k + 1, "label") }
+        return (i, k, if x >= 'A' && x <= 'Z' { "constant" } else { "local variable or method" })
+    }
+    if x >= '0' && x <= '9' {
+        let k = i
+        let float = false
+        while k < c.src.len() && (word_byte(c.src[k]) || c.src[k] == '.' && k + 1 < c.src.len() && c.src[k + 1] >= '0' && c.src[k + 1] <= '9') { if c.src[k] == '.' { float = true }; k = k + 1 }
+        return (i, k, if c.src[k - 1] == 'i' { "imaginary literal" } else if c.src[k - 1] == 'r' { "rational literal" } else if float { "float literal" } else { "integer literal" })
+    }
+    match x {
+        '"' | '\'' => { return (i, i + 1, "string literal") },
+        '`' => { return (i, i + 1, "backtick literal") },
+        '@' | '$' => {
+            let k = i + 1
+            if x == '@' && k < c.src.len() && c.src[k] == '@' { k = k + 1 }
+            let start = k
+            while k < c.src.len() && word_byte(c.src[k]) { k = k + 1 }
+            if k == start && x == '$' && k < c.src.len() { k = k + 1 }
+            return (i, k, if x == '$' { if k > start && c.src[start] >= '1' && c.src[start] <= '9' { "numbered reference" } else { "global variable" } } else if start == i + 2 { "class variable" } else { "instance variable" })
+        },
+        _ => (),
+    }
+    for s in SIGNS {
+        let b: [u8] = s
+        if rest.len() >= b.len() && std.bytes.eq(rest[0..b.len()], b) {
+            let called = if b.len() > 1 && b[b.len() - 1] == '=' && s != "===" && s != "==" && s != "!=" && s != ">=" && s != "<=" { "operator-assignment" } else { s.clone() }
+            return (i, i + b.len(), called)
+        }
+    }
+    if x == ':' { return (i, i + 1, if rest.len() > 1 && (word_byte(rest[1]) || rest[1] == '"') { "symbol literal" } else { "':'" }) }
+    let one = std.text.from_utf8_lossy(c.src[i..i + 1])
+    (i, i + 1, if x == '*' || x == '&' || x == '(' || x == '[' && false { one } else { "'$one'" })
+}
+
+/// ruby_show_error_line: the line with the place in it, at most 30 characters each side, and a mark below.
+fn Comp.show_line(c: Comp, mut t: Vec<u8>, from: u64, to: u64) {
+    let start = from
+    if start == c.src.len() && start > 0 && c.src[start - 1] == '\n' { start = start - 1 }
+    let begin = start
+    while begin > 0 && c.src[begin - 1] != '\n' { begin = begin - 1 }
+    let end = begin
+    while end < c.src.len() && c.src[end] != '\n' { end = end + 1 }
+    if end > begin && c.src[end - 1] == '\r' { end = end - 1 }
+    let stop = std.num.min(to, end)
+    if stop < start { stop = start }
+    let ptr = if stop - begin > 30 { stop - 30 } else { begin }
+    let last = if end - stop > 30 { stop + 30 } else { end }
+    if last - ptr <= 4 { return }
+    while ptr > begin && c.src[ptr] & 192 == 128 { ptr = ptr - 1 }
+    while last > stop && last < end && c.src[last] & 192 == 128 { last = last - 1 }
+    if t.len() > 0 && t[t.len() - 1] != '\n' { t.push('\n') }
+    if ptr > begin { t.push_str("...") }
+    append(mut t, c.src[ptr..last])
+    if last < end { t.push_str("...") }
+    t.push('\n')
+    if ptr > begin { t.push_str("...") }
+    let mark = if start < ptr { ptr } else { start }
+    for i in ptr..mark { if c.src[i] == '\t' { t.push('\t') } else if c.src[i] & 192 != 128 { t.push(' ') } }
+    t.push('^')
+    for i in mark + 1..stop { if c.src[i] & 192 != 128 { t.push('~') } }
+    t.push('\n')
+}

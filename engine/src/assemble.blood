@@ -638,7 +638,7 @@ pub fn Comp.finish(mut c: Comp, l: u64, number: u64) {
         let e = c.els[i]
         match e.kind {
             E_INSN => {
-                if e.line > 0 && e.line != line { line = e.line; lines.push(code.len().to_u32()); lines.push(line.to_u32()) }
+                if (e.line > 0 || c.first < 1) && e.line != line && e.line != NO_LINE { line = e.line; lines.push(code.len().to_u32()); lines.push(line.to_u32()) }
                 sp = c.depth_after(e, sp)
                 code.push(e.op.to_u32())
                 let n = width(e.op)
@@ -652,7 +652,7 @@ pub fn Comp.finish(mut c: Comp, l: u64, number: u64) {
             E_ADJUST => {
                 let to = c.depth_at(e.a)
                 if e.line != NO_LINE && sp > to {
-                    if e.line > 0 && e.line != line { line = e.line; lines.push(code.len().to_u32()); lines.push(line.to_u32()) }
+                    if (e.line > 0 || c.first < 1) && e.line != line && e.line != NO_LINE { line = e.line; lines.push(code.len().to_u32()); lines.push(line.to_u32()) }
                     if sp - to > 1 { code.push(O_ADJUSTSTACK.to_u32()); code.push((sp - to).to_u32()) } else { code.push(O_POP.to_u32()) }
                 }
                 sp = to
@@ -680,7 +680,7 @@ pub fn Comp.finish(mut c: Comp, l: u64, number: u64) {
     for o in q.opts { w.push(c.els[o].c.to_u32()) }
     for x in [q.rest, q.posts, q.post_at, q.keys.len(), q.required, q.kwbits] { w.push(x.to_u32()) }
     for k in q.keys { w.push(k.0.to_u32()); w.push(k.1.to_u32()) }
-    for x in [q.kwrest, q.block, q.flags, q.table.len()] { w.push(x.to_u32()) }
+    for x in [q.kwrest, q.block, q.flags | if c.filed { 0 } else { 8 }, q.table.len()] { w.push(x.to_u32()) }
     for n in q.table { w.push(if n >= HIDDEN { 0u32 } else { (n + 1).to_u32() }) }
     w.push(code.len().to_u32())
     w.append_move(move code)

@@ -26,9 +26,12 @@ pub struct Image {
     calls: Vec<Call>,
     iseqs: Vec<u32>,
     scripts: Map<str, u32>,
+    /// What the compiler added while running. A place with MORE in it is in here.
+    more: Vec<u8>,
 }
+pub const MORE: u32 = 2147483648
 
-pub fn Image.none() -> Image { Image { bytes: [], strings: [], values: [], calls: [], iseqs: [], scripts: Map.new<str, u32>() } }
+pub fn Image.none() -> Image { Image { bytes: [], strings: [], values: [], calls: [], iseqs: [], scripts: Map.new<str, u32>(), more: [] } }
 
 struct Cur { at: u64 }
 
@@ -93,17 +96,19 @@ pub fn Image.load(move bytes: Vec<u8>) -> Image fails { BadImage } {
         let key = std.text.from_utf8_lossy(b[at.to_u64()..(at + len).to_u64()])
         scripts.insert(move key, next(b, mut c))
     }
-    Image { bytes: move bytes, strings, values, calls, iseqs, scripts }
+    Image { bytes: move bytes, strings, values, calls, iseqs, scripts, more: [] }
 }
 
 pub fn Image.text(im: Image, i: u32) -> [u8] {
     let (at, len, _) = im.strings[i.to_u64()]
+    if at >= MORE { let from = (at - MORE).to_u64(); return im.more[from..from + len.to_u64()] }
     im.bytes[at.to_u64()..(at + len).to_u64()]
 }
 
 pub fn Image.iseq(im: Image, i: u32) -> Iseq {
-    let b: [u8] = im.bytes
-    let c = Cur { at: im.iseqs[i.to_u64()].to_u64() }
+    let at = im.iseqs[i.to_u64()]
+    let b: [u8] = if at >= MORE { im.more } else { im.bytes }
+    let c = Cur { at: (at & MORE - 1).to_u64() }
     let kind = next(b, mut c)
     let name = next(b, mut c)
     let path = next(b, mut c)
@@ -147,5 +152,5 @@ pub fn Image.iseq(im: Image, i: u32) -> Iseq {
 }
 
 /// The word, or eight-byte number, at a byte offset.
-@inline pub fn Image.at(im: Image, at: u64) -> u32 { word(im.bytes, at) }
-pub fn Image.at64(im: Image, at: u64) -> i64 { (word(im.bytes, at).to_u64() | word(im.bytes, at + 4).to_u64() << 32).to_i64() }
+@inline pub fn Image.at(im: Image, at: u64) -> u32 { if at >= 2147483648 { word(im.more, at - 2147483648) } else { word(im.bytes, at) } }
+pub fn Image.at64(im: Image, at: u64) -> i64 { (im.at(at).to_u64() | im.at(at + 4).to_u64() << 32).to_i64() }

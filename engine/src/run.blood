@@ -105,6 +105,7 @@ pub fn Vm.literal(mut vm: Vm, i: u32) -> u64 needs { Os } {
         12 => { let n = vm.literal(a); let d = vm.literal(vm.im.at(at + 8)); vm.rational(n, d) },
         13 => { let r = vm.literal(a); let i = vm.literal(vm.im.at(at + 8)); vm.complex(r, i) },
         14 => cls_val(vm.class_named(std.text.from_utf8_lossy(vm.im.text(a)))),
+        15 => vm.text.encs[enc_index(vm.im.text(a)).to_u64()],
         _ => NIL,
     }
     vm.lits[i.to_u64()] = v
@@ -113,7 +114,9 @@ pub fn Vm.literal(mut vm: Vm, i: u32) -> u64 needs { Os } {
 
 // ---------- frames ----------
 
-fn Vm.env_new(mut vm: Vm, size: u32, up: u64, blk: u64, serial: u64, home: u64, me: u64, meth: u32, cref: u32) -> u64 {
+/// The variables of code `s`.
+pub fn Vm.env_new(mut vm: Vm, s: u32, up: u64, blk: u64, serial: u64, home: u64, me: u64, meth: u32, cref: u32) -> u64 {
+    let size = if s == NO_NAMES { 0u32 } else { vm.iseqs[s.to_u64()].locals }
     let n = vm.heap.free[K_ENV].len()
     if n > 0 {
         let i = vm.heap.free[K_ENV][n - 1].to_u64()
@@ -128,9 +131,10 @@ fn Vm.env_new(mut vm: Vm, size: u32, up: u64, blk: u64, serial: u64, home: u64, 
         vm.envs[i].cref = cref
         vm.envs[i].last = NIL
         vm.envs[i].kept = false
+        vm.envs[i].iseq = s
         return ref(K_ENV, i)
     }
-    vm.envs.push(Env { v: Vec.filled<u64>(size.to_u64(), NIL), up, blk, serial, home, me, meth, cref, last: NIL, kept: false })
+    vm.envs.push(Env { v: Vec.filled<u64>(size.to_u64(), NIL), up, blk, serial, home, me, meth, cref, last: NIL, kept: false, iseq: s })
     ref(K_ENV, vm.envs.len() - 1)
 }
 
@@ -276,7 +280,7 @@ pub fn Vm.apply(mut vm: Vm, m: u32, at: u64, argc: u64, kw: u64, blk: u64, flags
         .Code => {
             let s = vm.iseq(d.a)
             let serial = vm.next_serial()
-            let e = vm.env_new(vm.iseqs[s.to_u64()].locals, NIL, blk, serial, serial, me, m, d.cref)
+            let e = vm.env_new(s, NIL, blk, serial, serial, me, m, d.cref)
             let pc = vm.bind(s, e, at + 1, argc, kw, blk, false)?
             vm.st.truncate(at)
             if vm.frames.len() > 10000 { vm.raise("SystemStackError", "stack level too deep")? }
@@ -350,7 +354,7 @@ pub fn Vm.enter_proc(mut vm: Vm, p: u64, me: u64, m: u32, at: u64, first: u64, a
     let self_ = if me == UNDEF { d.me } else { me }
     let meth = if m == 0 { d.meth } else { m }
     let scope = if cref == 0 { d.cref } else { cref }
-    let e = vm.env_new(vm.iseqs[s.to_u64()].locals, d.env, blk, serial, home, self_, meth, scope)
+    let e = vm.env_new(s, d.env, blk, serial, home, self_, meth, scope)
     let pc = vm.bind(s, e, first, argc, kw, blk, !lambda)?
     vm.st.truncate(at)
     if vm.frames.len() > 10000 { vm.raise("SystemStackError", "stack level too deep")? }
@@ -477,7 +481,7 @@ fn Vm.unwind(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     vm.pending.push(p)
                     ref(K_SPECIAL, 999 + vm.pending.len())
                 }
-                let e = vm.env_new(vm.iseqs[h.to_u64()].locals, f.env, NIL, serial, f.home, f.me, f.meth, f.cref)
+                let e = vm.env_new(h, f.env, NIL, serial, f.home, f.me, f.meth, f.cref)
                 vm.envs[slot(e)].v[0] = held
                 vm.frames.push(Frame { iseq: h, pc: 0, base: vm.st.len().to_u32(), env: e, serial, flags: F_HANDLER, err: if p.kind == .Raise { p.val } else { NIL }, ..f })
             } else if c.kind == 3 || c.kind == 5 { vm.push(p.val) }
@@ -600,7 +604,7 @@ fn Vm.call_site(mut vm: Vm, si: u64, blk_iseq: u32, mode: u8) needs { Os } fails
         if vm.refined && kind(b) == K_SYM { vm.prcs[slot(blk)].cref = f.cref }
         if kind(blk) == K_PROC { vm.prcs[slot(blk)].here = false }
     } else if blk_iseq != 0 {
-        vm.envs[slot(f.env)].kept = true
+        vm.keep(f.env)
         blk = vm.prc_put(Prc { iseq: blk_iseq - 1, env: f.env, me: f.me, lambda: false, meth: f.meth, cref: f.cref, native: 0, val: 0, cls: 0, here: true })
     } else if mode == 1 { blk = vm.block_of(f.env) }
     let kw = UNDEF
@@ -1093,7 +1097,7 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
 /// Start a class body or a file.
 pub fn Vm.enter_body(mut vm: Vm, s: u32, me: u64, cref: u32) {
     let serial = vm.next_serial()
-    let e = vm.env_new(vm.iseqs[s.to_u64()].locals, NIL, NIL, serial, serial, me, 0, cref)
+    let e = vm.env_new(s, NIL, NIL, serial, serial, me, 0, cref)
     vm.frames.push(Frame { iseq: s, pc: 0, base: vm.st.len().to_u32(), me, env: e, meth: 0, cref, serial, home: serial, flags: 0, vis: 0, err: NIL })
 }
 

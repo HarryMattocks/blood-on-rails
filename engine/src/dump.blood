@@ -24,19 +24,10 @@ pub fn dump(args: [str]) -> u8 needs { Os } fails { std.sys.IoError } {
 
 pub fn Comp.compile_file(mut c: Comp, move src: Vec<u8>, path: str) -> u64 needs { Os } {
     let b: [u8] = path
-    c.path = c.text(b, 1)
-    c.src = move src
-    c.first = 1
-    c.enc = UTF8
-    c.frozen = false
-    c.lacking = ""
-    c.els = [El { kind: E_NONE, op: 0, prev: 0, next: 0, line: 0, a: 0, b: 0, c: 0, hold: false, events: false }]
-    c.scopes = []
-    c.s = 0
-    c.open(T_TOP, 0, 0, 0, false)
-    c.guards = []
+    c.begin(move src, b, 1, 1, UTF8)
     let root = c.parse(-1, false, [], false)
-    c.program(root, "<top (required)>", T_TOP, 1)
+    let id = c.id("<top (required)>")
+    c.program(root, id, T_TOP, 1)
 }
 
 fn put_padded(mut o: Vec<u8>, b: [u8]) { append(mut o, b); while o.len() % 4 != 0 { o.push(0) } }

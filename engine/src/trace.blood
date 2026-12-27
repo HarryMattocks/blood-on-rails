@@ -171,8 +171,11 @@ fn k_callee(mut vm: Vm, a: Args) -> u64 { let m = vm.frames[vm.frames.len() - 1]
 /// rb: -Kernel#__dir__/0
 fn k_dir(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let s = vm.frames[vm.frames.len() - 1].iseq.to_u64()
-    if vm.iseqs[s].flags & 8 != 0 { return NIL }
-    let path = vm.text(std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s].path)))
+    let evaluated = vm.iseqs[s].flags & 8 != 0
+    let name = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s].path))
+    if evaluated && name.starts_with("(eval at ") { return NIL }
+    let path = vm.text(name)
+    if evaluated { let dir = vm.intern("dirname"); return vm.call(cls_val(vm.class_named("File")), dir, [path], NIL)? }
     let id = vm.intern("__dir_of")
     vm.call(vm.main, id, [path], NIL)?
 }

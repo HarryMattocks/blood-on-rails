@@ -30,6 +30,8 @@ pub const R_NEW: u8 = 2
 pub struct Env { v: Vec<u64>, up: u64, blk: u64, serial: u64, home: u64, me: u64, meth: u32, cref: u32, last: u64,
     /// A block or binding holds this, so it outlives its frame.
     kept: bool,
+    /// The code its variables are from.
+    iseq: u32 = 4294967295,
 }
 
 /// What a built-in is called with: the receiver is `st[at]` and the arguments follow it.
@@ -109,6 +111,7 @@ pub struct Classes {
 }
 
 pub struct Vm {
+    evals: Evals,
     im: Image,
     strs: Vec<Str>, arrs: Vec<Arr>, hshs: Vec<Hsh>, objs: Vec<Obj>, rngs: Vec<Rng>, envs: Vec<Env>, prcs: Vec<Prc>,
     mths: Vec<Mth>, flts: Vec<f64>, bigs: Vec<std.bigint.BigInt>, regs: Vec<Reg>, mats: Vec<Mat>, classes: Vec<Class>, methods: Vec<Method>, crefs: Vec<Cref>,
