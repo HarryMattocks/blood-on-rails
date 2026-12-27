@@ -1338,6 +1338,14 @@ fn str_crypt(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 // ---------- symbols ----------
 
 /// rb: Symbol#to_proc/0
-fn sym_proc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.to_block(vm.st[a.at])? }
+fn sym_proc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let id = vm.intern("__proc")
+    let seen = vm.iv_get(v, id)
+    if seen != UNDEF { return seen }
+    let r = vm.to_block(v)?
+    vm.iv_put(v, id, r)
+    r
+}
 /// rb: Symbol.all_symbols/0
 fn sym_all(mut vm: Vm, a: Args) -> u64 { let out: Vec<u64> = []; for i in 0..vm.syms.len() { out.push(sym(i.to_u32())) }; vm.arr_new(move out) }

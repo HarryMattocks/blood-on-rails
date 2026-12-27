@@ -250,6 +250,45 @@ class String
     text
   end
 
+  # The encodings Ruby normalizes through UTF-8.
+  def __normal_by_way?
+    case encoding
+    when Encoding::UTF_16BE, Encoding::UTF_16LE, Encoding::UTF_32BE, Encoding::UTF_32LE, Encoding::GB18030, Encoding::UCS_2BE, Encoding::UCS_4BE
+      true
+    else
+      raise Encoding::CompatibilityError, "Unicode Normalization not appropriate for #{encoding}"
+    end
+  end
+
+  def __normal_form(form)
+    case form
+    when :nfc then 0
+    when :nfd then 1
+    when :nfkc then 2
+    when :nfkd then 3
+    else raise ArgumentError, "Invalid normalization form #{form}."
+    end
+  end
+
+  def unicode_normalize(form = :nfc)
+    return __normal(__normal_form(form)) if encoding == Encoding::UTF_8
+    return self if encoding == Encoding::US_ASCII
+
+    __normal_by_way?
+    encode(Encoding::UTF_8).unicode_normalize(form).encode(encoding)
+  end
+
+  def unicode_normalize!(form = :nfc) = replace(unicode_normalize(form))
+
+  def unicode_normalized?(form = :nfc)
+    if encoding == Encoding::UTF_8
+      form = __normal_form(form)
+      __normal(form & 1) == self && (form < 2 || !__compatible?)
+    else
+      encoding == Encoding::US_ASCII || (__normal_by_way? && encode(Encoding::UTF_8).unicode_normalized?(form))
+    end
+  end
+
   def unpack(format, offset: 0, &block)
     list = __unpack(format, offset, false)
     return list unless block

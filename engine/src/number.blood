@@ -213,9 +213,10 @@ pub fn Vm.want_float(mut vm: Vm, v: u64) -> f64 needs { Os } fails { Rb } {
     if is_num(v) { return vm.to_f(v) }
     let to_f = vm.intern("to_f")
     let numeric = vm.c.numeric
-    if vm.is_a(v, numeric) { 
-        let r = vm.call(v, to_f, [], NIL)?
+    if vm.is_a(v, numeric) {
+        let r = vm.maybe_call(v, to_f)?
         let name = vm.class_name(vm.real_class(v))
+        if r == UNDEF { vm.raise("TypeError", "can't convert $name into Float")? }
         if !is_float(r) { vm.raise("TypeError", "can't convert $name to Float ($name#to_f gives ${vm.class_name(vm.real_class(r))})")? }
         return vm.to_f(r)
     }

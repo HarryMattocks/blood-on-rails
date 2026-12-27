@@ -1,0 +1,147 @@
+/// `String#unicode_normalize`: taking characters apart, putting marks in order, and joining them again.
+namespace rb
+
+/// The `i`th number of a table.
+fn number(t: [u8], i: u64) -> u32 { (t[i * 3] - 48).to_u32() << 12 | (t[i * 3 + 1] - 48).to_u32() << 6 | (t[i * 3 + 2] - 48).to_u32() }
+/// The last of `n` sorted records of `width` numbers that does not start after `c`, or -1.
+fn record(t: [u8], width: u64, c: u32) -> i64 {
+    let lo: u64 = 0
+    let hi = t.len() / (width * 3)
+    while lo < hi { let m = (lo + hi) / 2; if number(t, m * width) <= c { lo = m + 1 } else { hi = m } }
+    lo.to_i64() - 1
+}
+/// How a mark sorts among others on the same letter. 0 is a letter.
+fn mark_class(c: u32) -> u32 {
+    if c < 768 { return 0 }
+    let i = record(CLASSES, 3, c)
+    if i < 0 || c > number(CLASSES, i.to_u64() * 3 + 1) { 0 } else { number(CLASSES, i.to_u64() * 3 + 2) }
+}
+/// Add what a table puts in place of a character. False when it says nothing.
+fn put_apart(keys: [u8], to: [u8], c: u32, mut out: Vec<u32>) -> bool {
+    // Nothing comes apart beyond this, where the table ends with a mark of its own.
+    if c > 196607 { return false }
+    let i = record(keys, 2, c)
+    if i < 0 || number(keys, i.to_u64() * 2) != c { return false }
+    for k in number(keys, i.to_u64() * 2 + 1)..number(keys, i.to_u64() * 2 + 3) { out.push(number(to, k.to_u64())) }
+    true
+}
+/// The Korean syllable two letters, or a syllable and a last letter, make, or 0.
+fn syllable(a: u32, b: u32) -> u32 {
+    if a >= 4352 && a < 4371 && b >= 4449 && b < 4470 { return 44032 + ((a - 4352) * 21 + b - 4449) * 28 }
+    if a >= 44032 && a < 55204 && (a - 44032) % 28 == 0 && b > 4519 && b < 4547 { return a + b - 4519 }
+    0
+}
+/// The one character two make, or 0.
+fn pair_joined(a: u32, b: u32) -> u32 {
+    let t: [u8] = PAIRS
+    let i = record(t, 3, a)
+    while i >= 0 && number(t, i.to_u64() * 3) == a {
+        if number(t, i.to_u64() * 3 + 1) == b { return number(t, i.to_u64() * 3 + 2) }
+        i = i - 1
+    }
+    0
+}
+/// Whether a character belongs with the letter before it.
+fn accent(c: u32) -> bool {
+    if c < 768 { return false }
+    let i = record(ACCENTS, 2, c)
+    i >= 0 && c <= number(ACCENTS, i.to_u64() * 2 + 1)
+}
+/// Characters taken apart, their marks in order, and joined again if `join`. This goes letter by letter, as Ruby does:
+/// a character that is not an accent begins anew, even one that comes apart into marks.
+fn renewed(s: [u32], join: bool) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(s.len() + 8)
+    let i: u64 = 0
+    while i < s.len() {
+        let from = out.len()
+        while true {
+            let c = s[i]
+            i = i + 1
+            if c < 192 { out.push(c) }
+            else if c >= 44032 && c < 55204 && !join {
+                let k = c - 44032
+                out.push(4352 + k / 588)
+                out.push(4449 + k % 588 / 28)
+                if k % 28 != 0 { out.push(4519 + k % 28) }
+            } else if !put_apart(CANONICAL, CANONICAL_TO, c, mut out) { out.push(c) }
+            if i >= s.len() || !accent(s[i]) { break }
+        }
+        if out.len() > from + 1 {
+            order(mut out, from)
+            if join { together(mut out, from) }
+        }
+        if join && from > 0 && out[from] >= 4449 && out[from] < 4547 {
+            let one = syllable(out[from - 1], out[from])
+            if one != 0 {
+                out[from - 1] = one
+                for k in from + 1..out.len() { out[k - 1] = out[k] }
+                out.truncate(out.len() - 1)
+            }
+        }
+    }
+    out
+}
+/// Marks go by class, and those of one class stay as they came.
+fn order(mut out: Vec<u32>, from: u64) {
+    let i = from
+    while i < out.len() {
+        if mark_class(out[i]) == 0 { i = i + 1; continue }
+        let marks: Vec<(u32, u32)> = []
+        let j = i
+        while j < out.len() { let k = mark_class(out[j]); if k == 0 { break }; marks.push((k, out[j])); j = j + 1 }
+        if marks.len() > 1 {
+            marks.sort_by(|x, y| x.0.cmp(y.0))
+            for k in 0..marks.len() { out[i + k] = marks[k].1 }
+        }
+        i = j
+    }
+}
+/// Join the marks after `from` with the letter there, where they can.
+fn together(mut out: Vec<u32>, from: u64) {
+    let last = mark_class(out[from]).to_i64() - 1
+    let put = from + 1
+    for i in from + 1..out.len() {
+        let c = out[i]
+        let k = mark_class(c).to_i64()
+        let one = if last < k { pair_joined(out[from], c) } else { 0 }
+        if one != 0 { out[from] = one } else { out[put] = c; put = put + 1; last = k }
+    }
+    out.truncate(put)
+}
+/// The text in a normal form: 0 NFC, 1 NFD, 2 NFKC, 3 NFKD.
+fn normal(b: [u8], form: i64) -> Vec<u8> {
+    let s: Vec<u32> = Vec.with_capacity<u32>(b.len())
+    let i: u64 = 0
+    while i < b.len() {
+        let n = utf8_len(b, i)
+        let c = if n == 1 { b[i].to_u32() } else { utf8_at(b, i, n) }
+        if form < 2 || c < 160 || !put_apart(COMPATIBLE, COMPATIBLE_TO, c, mut s) { s.push(c) }
+        i = i + n
+    }
+    s = renewed(s, form & 1 == 0)
+    let out: Vec<u8> = Vec.with_capacity<u8>(b.len() + 8)
+    for c in s { push_long_utf8(mut out, c.to_u64()) }
+    out
+}
+/// A valid UTF-8 string in a normal form.
+/// rb: String#__normal/1
+fn str_normal(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    vm.not_broken(v)?
+    if vm.is_ascii(v) { return vm.str_copy(v) }
+    let b = normal(vm.strs[slot(v)].b, to_int(vm.st[a.at + 1]))
+    vm.str_with(move b, UTF8)
+}
+/// Whether a string holds characters that only the compatible forms take apart.
+/// rb: String#__compatible?/0
+fn str_compatible(mut vm: Vm, a: Args) -> u64 {
+    let b: [u8] = vm.strs[slot(vm.st[a.at])].b
+    let i: u64 = 0
+    while i < b.len() {
+        let n = utf8_len(b, i)
+        let c = if n == 1 { b[i].to_u32() } else { utf8_at(b, i, n) }
+        if c >= 160 && c <= 196607 { let i = record(COMPATIBLE, 2, c); if i >= 0 && number(COMPATIBLE, i.to_u64() * 2) == c { return TRUE } }
+        i = i + n
+    }
+    FALSE
+}
