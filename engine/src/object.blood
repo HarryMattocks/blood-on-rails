@@ -559,8 +559,29 @@ fn obj_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let c = vm.class_of(v)
         if vm.classes[c.to_u64()].single && truthy(vm.st[a.at + 1]) { c } else { 0 }
     }
-    if from != 0 && r != v { let to = vm.singleton(r)?; vm.copy_methods(from, to); vm.copy_state(from.to_u64(), to.to_u64()) }
+    if from != 0 && r != v {
+        let to = vm.singleton(r)?
+        vm.copy_methods(from, to)
+        vm.copy_state(from.to_u64(), to.to_u64())
+        // Its singleton class may have one of its own.
+        let above = vm.classes[from.to_u64()].meta
+        if above != 0 && kind(v) != K_CLASS { let more = vm.singleton(cls_val(to))?; vm.copy_methods(above, more); vm.copy_state(above.to_u64(), more.to_u64()) }
+    }
+    if kind(r) == K_CLASS { vm.fast.fresh.push(slot(r).to_u32()) }
     r
+}
+
+/// Whether a class or module may still take what another has: only a new copy may.
+/// rb: -Module#__take_copy/1
+fn mod_take_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = slot(vm.st[a.at]).to_u32()
+    let from = vm.st[a.at + 1]
+    if from == cls_val(vm.c.basic) { vm.raise("TypeError", "can't copy the root class")? }
+    if !vm.fast.fresh.contains(me) && !vm.is_unborn(me) { vm.raise("TypeError", if vm.classes[me.to_u64()].module { "already initialized module" } else { "already initialized class" })? }
+    if kind(from) == K_CLASS && vm.classes[slot(from)].single { vm.raise("TypeError", "can't copy singleton class")? }
+    if vm.real_class(from) != vm.real_class(vm.st[a.at]) { vm.raise("TypeError", "initialize_copy should take same class object")? }
+    vm.fast.fresh.retain { c => c != me }
+    vm.st[a.at]
 }
 
 /// Names that start `@__` belong to the engine and are not shown.
@@ -637,21 +658,20 @@ fn obj_extend(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 // ---------- classes and modules ----------
 
 fn Vm.link_in(mut vm: Vm, to: u32, m: u32, front: bool) needs { Os } fails { Rb } {
-    if to == m || vm.classes[m.to_u64()].mro.contains(to) { vm.raise("ArgumentError", "cyclic include detected")? }
+    if vm.fast.fresh.len() > 0 { vm.fast.fresh.retain { c => c != m } }
     vm.may_change(to)?
-    let t = to.to_u64()
-    if front { if vm.classes[t].prepends.contains(m) { return }; vm.classes[t].prepends.push(m) }
-    else { if vm.classes[t].mro.contains(m) { return }; vm.classes[t].includes.push(m) }
-    if vm.classes[t].module { vm.relink_users(to) } else { vm.relink(to) }
+    if to == m || vm.classes[m.to_u64()].mro.contains(to) { vm.raise("ArgumentError", if front { "cyclic prepend detected" } else { "cyclic include detected" })? }
+    vm.add_module(to, m, front)
     if vm.fast.ready && (to < vm.fast.boot_classes || vm.fast.guests.contains(to)) { vm.guest(m) }
 }
+fn Vm.only_class(mut vm: Vm, v: u64) needs { Os } fails { Rb } { if kind(v) != K_CLASS { let t = vm.class_shown(v)?; let _ = vm.raise("TypeError", "wrong argument type $t (expected Class)")? } }
 fn Vm.only_module(mut vm: Vm, v: u64) needs { Os } fails { Rb } { if !vm.classes[slot(v)].module { let _ = vm.raise("TypeError", "wrong argument type Class (expected Module)")? } }
 /// rb: -Module#append_features/1
-fn mod_append(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.only_module(vm.st[a.at])?; vm.link_in(slot(vm.st[a.at + 1]).to_u32(), slot(vm.st[a.at]).to_u32(), false)?; vm.st[a.at] }
+fn mod_append(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.only_module(vm.st[a.at])?; vm.only_class(vm.st[a.at + 1])?; vm.link_in(slot(vm.st[a.at + 1]).to_u32(), slot(vm.st[a.at]).to_u32(), false)?; vm.st[a.at] }
 /// rb: -Module#prepend_features/1
-fn mod_prepend(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.only_module(vm.st[a.at])?; vm.link_in(slot(vm.st[a.at + 1]).to_u32(), slot(vm.st[a.at]).to_u32(), true)?; vm.st[a.at] }
+fn mod_prepend(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.only_module(vm.st[a.at])?; vm.only_class(vm.st[a.at + 1])?; vm.link_in(slot(vm.st[a.at + 1]).to_u32(), slot(vm.st[a.at]).to_u32(), true)?; vm.st[a.at] }
 /// rb: -Module#extend_object/1
-fn mod_extend(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.only_module(vm.st[a.at])?; if vm.is_frozen(vm.st[a.at + 1]) { return vm.frozen_error(vm.st[a.at + 1])? }; let s = vm.singleton(vm.st[a.at + 1])?; vm.link_in(s, slot(vm.st[a.at]).to_u32(), false)?; vm.st[a.at + 1] }
+fn mod_extend(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.only_module(vm.st[a.at])?; let k = kind(vm.st[a.at + 1]); if vm.is_frozen(vm.st[a.at + 1]) && !is_int(vm.st[a.at + 1]) && k != K_SYM && k != K_BIG && vm.class_of(vm.st[a.at + 1]) != vm.c.float && vm.st[a.at + 1] != NIL && vm.st[a.at + 1] != TRUE && vm.st[a.at + 1] != FALSE { return vm.frozen_error(vm.st[a.at + 1])? }; let s = vm.singleton(vm.st[a.at + 1])?; vm.link_in(s, slot(vm.st[a.at]).to_u32(), false)?; vm.st[a.at + 1] }
 
 /// rb: Module#ancestors/0
 fn mod_ancestors(mut vm: Vm, a: Args) -> u64 {
@@ -704,8 +724,7 @@ fn mod_le(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 
 fn Vm.names_in(mut vm: Vm, cls: u64, deep: bool, vis: u8) -> u64 {
     let from: Vec<u32> = []
-    // Without inheritance: the class, and what is prepended to it.
-    for c in vm.classes[cls].mro { if deep || c.to_u64() == cls || vm.classes[cls].prepends.contains(c) { from.push(c) } }
+    for c in vm.classes[cls].mro { if deep || c.to_u64() == cls { from.push(c) } }
     if deep && vm.classes[cls].refines != 0 { for c in vm.classes[vm.classes[cls].refines.to_u64()].mro { from.push(c) } }
     vm.names_of(from, vis)
 }
@@ -741,8 +760,9 @@ fn mod_private_methods(mut vm: Vm, a: Args) -> u64 { vm.names_in(slot(vm.st[a.at
 /// rb: Module#protected_instance_methods/-1
 fn mod_protected_methods(mut vm: Vm, a: Args) -> u64 { vm.names_in(slot(vm.st[a.at]), a.n == 0 || truthy(vm.st[a.at + 1]), 2) }
 /// rb: Kernel#singleton_methods/-1
-fn obj_single_methods(mut vm: Vm, a: Args) -> u64 {
+fn obj_single_methods(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
+    if kind(v) == K_CLASS && vm.classes[slot(v)].single { let _ = vm.singleton(v)? }
     let c = vm.class_of(v).to_u64()
     if !vm.classes[c].single { return vm.arr_new([]) }
     let out = vm.names_in(c, false, 4)
@@ -782,7 +802,15 @@ fn Vm.undefined(mut vm: Vm, c: u64, id: u32) -> u64 needs { Os } fails { Rb } {
 fn Vm.set_vis(mut vm: Vm, a: Args, vis: u8) -> u64 needs { Os } fails { Rb } {
     let c = slot(vm.st[a.at])
     if vis == 3 && !vm.classes[c].module { vm.raise("TypeError", "module_function must be called for modules")? }
-    if a.n == 0 { let n = vm.vis_frame(vm.frames.len() - 1); vm.frames[n].vis = vis; return NIL }
+    if a.n == 0 {
+        let f = vm.frames[vm.frames.len() - 1]
+        if f.meth != 0 && f.flags & (F_BLOCK | F_HANDLER) == 0 && !vm.in_engine(f.iseq) {
+            vm.warn("calling ${match vis { 1 => "private", 2 => "protected", 3 => "module_function", _ => "public" }} without arguments inside a method may not have the intended effect")?
+        }
+        let n = vm.vis_frame(vm.frames.len() - 1)
+        vm.frames[n].vis = vis
+        return NIL
+    }
     let names: Vec<u64> = []
     for i in 0..a.n { let x = vm.st[a.at + 1 + i]; if kind(x) == K_ARRAY && a.n == 1 { for y in vm.arrs[slot(x)].v { names.push(y) } } else { names.push(x) } }
     for x in names {
@@ -791,6 +819,7 @@ fn Vm.set_vis(mut vm: Vm, a: Args, vis: u8) -> u64 needs { Os } fails { Rb } {
         // What is prepended to the class does not count.
         let own = vm.classes[c].methods.lookup(id) ?? 0
         let m = if own != 0 { if vm.methods[own.to_u64()].how == .Gone { 0 } else { own } } else { vm.find(c.to_u32(), id, c.to_u32()) }
+        if m == 0 && vm.classes[c].refines != 0 { m = vm.find(vm.classes[c].refines, id, 0) }
         if m == 0 && vm.classes[c].module { m = vm.find(vm.c.object, id, 0) }
         if m == 0 { vm.undefined(c, id)? }
         let d = vm.methods[m.to_u64()]
@@ -1017,6 +1046,7 @@ fn mod_remove(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     for i in 0..a.n {
         let id = vm.want_name(vm.st[a.at + 1 + i])?
         vm.may_change(c.to_u32())?
+        if vm.is_vital(id) || id == vm.n.initialize { vm.vital_warning(c.to_u32(), id, "removing")? }
         let had = vm.classes[c].methods.lookup(id) ?? 0
         if had == 0 || vm.methods[had.to_u64()].how == .Gone { vm.name_error("method `${vm.syms[id.to_u64()]}' not defined in ${vm.class_name(c.to_u32())}", id, vm.st[a.at])? }
         vm.keep_twin(c.to_u32(), id)
@@ -1029,7 +1059,9 @@ fn mod_remove(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 fn Vm.undef(mut vm: Vm, c: u64, id: u32) needs { Os } fails { Rb } {
     vm.may_change(c.to_u32())?
+    if vm.is_vital(id) || id == vm.n.initialize { vm.vital_warning(c.to_u32(), id, "undefining")? }
     let m = vm.find(c.to_u32(), id, 0)
+    if m == 0 && vm.classes[c].refines != 0 { m = vm.find(vm.classes[c].refines, id, 0) }
     if m == 0 && !(vm.classes[c].module && vm.find(vm.c.object, id, 0) != 0) {
         // For a metaclass the message names its class.
         let of = if vm.classes[c].single && kind(vm.classes[c].attached) == K_CLASS { slot(vm.classes[c].attached) } else { c }
@@ -1318,7 +1350,7 @@ fn Vm.method_where(mut vm: Vm, m: u32) -> u64 needs { Os } {
 fn meth_super(mut vm: Vm, a: Args) -> u64 {
     let o = vm.mths[slot(vm.st[a.at])]
     let d = vm.methods[o.meth.to_u64()]
-    let m = vm.find_below(if o.bound { vm.class_of(o.me) } else { slot(o.me).to_u32() }, if d.root != 0 { d.root } else { d.name }, d.owner)
+    let m = vm.find_below(if o.bound { vm.class_of(o.me) } else { slot(o.me).to_u32() }, if d.root != 0 { d.root } else { d.name }, d)
     if m == 0 { return NIL }
     vm.mth_put(Mth { me: o.me, meth: m, bound: o.bound })
 }

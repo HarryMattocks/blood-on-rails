@@ -50,6 +50,7 @@ pub struct Env { v: Vec<u64>, up: u64, blk: u64, serial: u64, home: u64, me: u64
 pub struct Class {
     name: str, up: u32, module: bool, single: bool, attached: u64, frozen: bool,
     methods: Map<u32, u32>, consts: Map<u32, u64>,
+    /// The modules that come after it and before it among its ancestors, up to its superclass: all of them, in order.
     includes: Vec<u32>, prepends: Vec<u32>, subs: Vec<u32>,
     mro: Vec<u32>, meta: u32, base: u64,
     /// The name is for good. A class in an anonymous module has one that is not.
@@ -74,6 +75,8 @@ pub struct Class {
     m_bloom: u64 = 0,
     /// 2-bit-per-class Bloom filter over `mro` entries to reject negative `is_a?` / `===` checks in O(1).
     mro_bloom: u64 = 0,
+    /// Some module comes more than once in `mro`.
+    twice: bool = false,
 }
 
 @derive(Copy, Eq) pub enum How { Code, Native, Reader, Writer, Proc, Gone,
@@ -85,6 +88,8 @@ pub struct Class {
     root: u32 = 0, seat: u32 = 0,
     /// Only the visibility was set here: the rest is whatever the classes above have (Vm.forwards).
     fwd: bool = false,
+    /// For a module that comes more than once among a class's ancestors: which time, from 0. Super goes on from there.
+    turn: u32 = 0,
 }
 
 /// A class body, or with `eval` the scope of an instance_eval or class_eval, which constants look past.
@@ -455,23 +460,114 @@ pub fn Vm.class_new(mut vm: Vm, name: str, up: u32, module: bool) -> u32 {
 
 @inline pub fn cls_val(c: u32) -> u64 { ref(K_CLASS, c.to_u64()) }
 
-/// Put `m` and what it includes in `out`, unless already there.
-fn Vm.spread(vm: Vm, m: u32, mut out: Vec<u32>, below: u32) {
-    let c = vm.classes[m.to_u64()]
-    for i in 0..c.prepends.len() { vm.spread(c.prepends[c.prepends.len() - 1 - i], mut out, below) }
-    if out.contains(m) || (below != 0 && vm.classes[below.to_u64()].mro.contains(m)) { return }
-    out.push(m)
-    for i in 0..c.includes.len() { vm.spread(c.includes[c.includes.len() - 1 - i], mut out, below) }
+/// A class's ancestors before its superclass.
+pub fn Vm.own_chain(vm: Vm, id: u32) -> Vec<u32> {
+    let out: Vec<u32> = vm.classes[id.to_u64()].prepends.clone()
+    out.push(id)
+    for x in vm.classes[id.to_u64()].includes { out.push(x) }
+    out
+}
+/// Put modules into the ancestors of `t`, as do_include_modules_at does: after what is at `o`, or with `front` before what is
+/// at `head`. There is `t` itself, or a module that gained them. One that is there already stays where it is, and
+/// what follows it goes after it.
+fn Vm.weave(mut vm: Vm, t: u32, head: u64, o: u64, mods: [u32], front: bool) -> bool {
+    let list = vm.own_chain(t)
+    let up = vm.classes[t.to_u64()].up
+    let own = o
+    // The first place looked at. Without anything prepended the module itself is where it starts.
+    let from = if !front && head == o { o + 1 } else { head }
+    // Things go in after this place, counted from 1 so that it can be before the first.
+    let at = if front { head } else { o + 1 }
+    let changed = false
+    for x in mods {
+        let seen = at <= from
+        let above = false
+        let skip = false
+        let j = from
+        while j < list.len() {
+            if front && j == own { break }
+            if j + 1 == at { seen = true }
+            if list[j] == x { if seen { at = j + 1 }; skip = true; break }
+            j = j + 1
+        }
+        if !skip && !front && up != 0 { for p in vm.classes[up.to_u64()].mro { if p == x { skip = true; break } } }
+        if skip { continue }
+        list.insert(at, x) ?? ()
+        if at <= own { own = own + 1 }
+        at = at + 1
+        changed = true
+    }
+    if !changed { return false }
+    let place: u64 = 0
+    while list[place] != t { place = place + 1 }
+    vm.classes[t.to_u64()].prepends = list[0..place].to_vec()
+    vm.classes[t.to_u64()].includes = list[place + 1..list.len()].to_vec()
+    true
+}
+/// Include or prepend a module, in every class that has `to` as well.
+pub fn Vm.add_module(mut vm: Vm, to: u32, m: u32, front: bool) {
+    let mods = vm.classes[m.to_u64()].mro.clone()
+    let old = vm.classes[to.to_u64()].prepends.clone()
+    let changed: Vec<u32> = []
+    if vm.weave(to, 0, old.len(), mods, front) { changed.push(to) }
+    if vm.classes[to.to_u64()].module {
+        let mb = mid_bloom(to)
+        for i in 1..vm.classes.len() {
+            let t = i.to_u32()
+            if t == to || vm.classes[i].mro_bloom & mb != mb || !(vm.classes[i].prepends.contains(to) || vm.classes[i].includes.contains(to)) { continue }
+            let k: u64 = 0
+            while true {
+                let list = vm.own_chain(t)
+                while k < list.len() && list[k] != to { k = k + 1 }
+                if k == list.len() { break }
+                let head = k
+                while head > 0 && old.contains(list[head - 1]) { head = head - 1 }
+                if !front {
+                    // Not where the module already comes further on.
+                    let there = false
+                    for j in head..list.len() { if list[j] == m { there = true } }
+                    let up = vm.classes[i].up
+                    if there || up != 0 && vm.classes[up.to_u64()].mro.contains(m) { k = k + 1; continue }
+                }
+                if vm.weave(t, head, k, mods, front) && !changed.contains(t) { changed.push(t) }
+                if front { k = k + vm.classes[i].prepends.len() + vm.classes[i].includes.len() + 1 - list.len() }
+                k = k + 1
+            }
+        }
+    }
+    vm.epoch = vm.epoch + 1
+    vm.fast.const_epoch = vm.fast.const_epoch + 1
+    vm.fast.civ_epoch = vm.fast.civ_epoch + 1
+    let object = false
+    for t in changed { vm.relink_tree(t); if t == vm.c.object { object = true } }
+    if object && vm.forwards.len() > 0 { vm.forward_modules() }
+}
+/// The method as super has to see it when its module already came before in the list: a copy that knows which time this is.
+@inline(never) fn Vm.at_turn(mut vm: Vm, cls: u32, i: u64, m: u32) -> u32 {
+    let turn: u32 = 0
+    for j in 0..i { if vm.classes[cls.to_u64()].mro[j] == vm.classes[cls.to_u64()].mro[i] { turn = turn + 1 } }
+    if turn == 0 { return m }
+    let key = m.to_u64() << 32 | turn.to_u64()
+    if vm.fast.turns.lookup(key) is .Some(seen) { return seen }
+    let d = vm.methods[m.to_u64()]
+    vm.methods.push(Method { turn, ..d })
+    vm.wb_root(d.val)
+    let id = vm.methods.len().to_u32() - 1
+    vm.fast.turns.insert(key, id)
+    id
 }
 
 /// Work out the order methods are looked up in, for a class and everything below it.
 fn Vm.relink_tree(mut vm: Vm, id: u32) {
-    let mro: Vec<u32> = []
+    let mro: Vec<u32> = vm.own_chain(id)
     let up = vm.classes[id.to_u64()].up
-    let c = vm.classes[id.to_u64()]
-    for i in 0..c.prepends.len() { vm.spread(c.prepends[c.prepends.len() - 1 - i], mut mro, 0) }
-    mro.push(id)
-    for i in 0..c.includes.len() { vm.spread(c.includes[c.includes.len() - 1 - i], mut mro, up) }
+    let twice = up != 0 && vm.classes[up.to_u64()].twice
+    for i in 0..mro.len() {
+        let x = mro[i]
+        for j in 0..i { if mro[j] == x { twice = true } }
+        if up != 0 && vm.classes[up.to_u64()].mro_bloom & mid_bloom(x) == mid_bloom(x) && vm.classes[up.to_u64()].mro.contains(x) { twice = true }
+    }
+    vm.classes[id.to_u64()].twice = twice
     if up != 0 { for x in vm.classes[up.to_u64()].mro { mro.push(x) } }
     let mb: u64 = 0
     for x in mro { mb = mb | mid_bloom(x) }
@@ -489,21 +585,6 @@ pub fn Vm.relink(mut vm: Vm, id: u32) {
     vm.fast.civ_epoch = vm.fast.civ_epoch + 1
     vm.relink_tree(id)
     if id == vm.c.object && vm.forwards.len() > 0 { vm.forward_modules() }
-}
-
-/// A module changed: relink every class that has it.
-pub fn Vm.relink_users(mut vm: Vm, m: u32) {
-    let hit: Vec<u32> = []
-    let mb = mid_bloom(m)
-    for i in 1..vm.classes.len() {
-        if i.to_u32() != m && vm.classes[i].mro_bloom & mb == mb && vm.classes[i].mro.contains(m) { hit.push(i.to_u32()) }
-    }
-    vm.epoch = vm.epoch + 1
-    vm.fast.const_epoch = vm.fast.const_epoch + 1
-    vm.fast.civ_epoch = vm.fast.civ_epoch + 1
-    vm.relink_tree(m)
-    for h in hit { vm.relink_tree(h) }
-    if m == vm.c.object && vm.forwards.len() > 0 { vm.forward_modules() }
 }
 
 /// Compact fast receiver class lookup (small enough to inline into `Vm.steps`).
@@ -732,7 +813,11 @@ pub fn Vm.class_name(vm: Vm, id: u32) -> str {
     }
     if c.refines != 0 { return "#<refinement:${vm.class_name(c.refines)}@${vm.class_name(c.home)}>" }
     if c.name.len() > 0 { return c.name.clone() }
-    if c.module { "#<Module:0x${hex16(id.to_u64())}>" } else { "#<Class:0x${hex16(id.to_u64())}>" }
+    if c.module {
+        let of = vm.real_class(cls_val(id))
+        if of != vm.c.module { return "#<${vm.class_name(of)}:0x${hex16(id.to_u64())}>" }
+        "#<Module:0x${hex16(id.to_u64())}>"
+    } else { "#<Class:0x${hex16(id.to_u64())}>" }
 }
 
 pub fn hex16(n: u64) -> str {
@@ -847,7 +932,9 @@ pub fn Vm.frozen_error(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     let what = try { vm.inspect(v)? } catch { Rb { .. } => { ok = false; "" } }
     let _ = vm.freezing.pop() ?? NIL
     if !ok { fail Rb { n: 0 } }
-    vm.freeze_error(vm.class_name(vm.class_of(v)), what, v)?
+    let of = vm.class_of(v)
+    let title = if vm.classes[of.to_u64()].single { vm.class_name(of) } else { vm.class_shown(v)? }
+    vm.freeze_error(title, what, v)?
     NIL
 }
 

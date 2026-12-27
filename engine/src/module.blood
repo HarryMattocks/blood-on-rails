@@ -6,6 +6,7 @@ pub const C_DEPRECATED: u8 = 2
 
 /// A constant asked for as `X::NAME`. Object's own are not everybody's.
 pub fn Vm.const_from(vm: Vm, cls: u32, name: u32) -> u64 {
+    if vm.classes[cls.to_u64()].prepends.len() > 0 { let v = vm.const_at(cls, name); if v != UNDEF { return v } }
     for c in vm.classes[cls.to_u64()].mro {
         let v = vm.const_at(c, name)
         // What Object itself has is not seen this way, but what is included in it is.
@@ -16,6 +17,7 @@ pub fn Vm.const_from(vm: Vm, cls: u32, name: u32) -> u64 {
 
 /// The class above `cls` that has the constant, or 0.
 fn Vm.const_home(vm: Vm, cls: u32, name: u32) -> u32 {
+    if vm.const_at(cls, name) != UNDEF { return cls }
     for c in vm.classes[cls.to_u64()].mro { if vm.const_at(c, name) != UNDEF { return c } }
     if vm.const_at(vm.c.object, name) != UNDEF { return vm.c.object }
     0
@@ -53,6 +55,30 @@ pub fn Vm.name_error_of(mut vm: Vm, text: str, name: u64, me: u64) needs { Os } 
     let at_receiver = vm.intern("@__receiver")
     vm.iv_put(e, at_receiver, me)
     let _ = vm.raise_value(e)?
+}
+
+/// What is set in the body of a refinement goes to the class around it, which people do not expect.
+fn Vm.outside_refinement(mut vm: Vm, me: u64) needs { Os } fails { Rb } {
+    if vm.refined && kind(me) == K_CLASS && vm.classes[slot(me)].refines != 0 { vm.warn("not defined at the refinement, but at the outer class/module")? }
+}
+/// Methods that much depends on.
+pub fn Vm.is_vital(vm: Vm, id: u32) -> bool {
+    let s: str = vm.syms[id.to_u64()]
+    s == "object_id" || s == "__send__"
+}
+@inline(never) pub fn Vm.vital_warning(mut vm: Vm, c: u32, id: u32, what: str) needs { Os } fails { Rb } {
+    if vm.in_engine(vm.frames[vm.frames.len() - 1].iseq) { return }
+    let name = vm.syms[id.to_u64()].clone()
+    if what == "redefining" && !vm.is_vital(id) {
+        if c == vm.c.object && (name == "initialize" || name == "respond_to_missing?" || name == "method_missing" || name == "respond_to?") { vm.warn("redefining Object#$name may cause infinite loop")? }
+        return
+    }
+    if what == "redefining" {
+        // Only over one that was there.
+        let up = vm.classes[c.to_u64()].up
+        if vm.classes[c.to_u64()].module || up == 0 || vm.find(up, id, 0) == 0 && c != vm.c.object { return }
+    }
+    vm.warn("$what `$name' may cause serious problems")?
 }
 
 /// Super found nothing.
@@ -177,7 +203,7 @@ fn Vm.temp_name(mut vm: Vm, k: u64, name: str, within: [u64]) {
     vm.classes[k].name = name.clone()
     let outer = vm.class_name(k.to_u32())
     for (id, v) in vm.classes[k].consts.entries() {
-        if kind(v) == K_CLASS && !vm.classes[slot(v)].named && !vm.classes[slot(v)].single { vm.temp_name(slot(v), "$outer::${vm.syms[id.to_u64()]}", now) }
+        if kind(v) == K_CLASS && !vm.classes[slot(v)].named && !vm.classes[slot(v)].single { vm.temp_name(slot(v), if name.len() == 0 { "" } else { "$outer::${vm.syms[id.to_u64()]}" }, now) }
     }
 }
 
@@ -210,6 +236,9 @@ fn mod_mark(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let c = slot(vm.st[a.at])
     let flag = to_int(vm.st[a.at + 2]).to_u8()
     let on = truthy(vm.st[a.at + 3])
+    vm.may_change(c.to_u32())?
+    vm.marked = true
+    vm.fast.const_epoch = vm.fast.const_epoch + 1
     for x in vm.arrs[slot(vm.st[a.at + 1])].v.clone() {
         let id = vm.want_name(x)?
         if !vm.classes[c].consts.contains(id) { vm.name_error("constant ${vm.class_name(c.to_u32())}::${vm.syms[id.to_u64()]} not defined", id, vm.st[a.at])? }

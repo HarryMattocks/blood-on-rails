@@ -24,7 +24,11 @@ module Kernel
     end
 
     copy = __copy(true)
-    return copy if copy.equal?(self)
+    if copy.equal?(self)
+      raise ArgumentError, "can't unfreeze #{self.class}" if freeze == false
+
+      return copy
+    end
 
     freeze.nil? ? copy.__send__(:initialize_clone, self) : copy.__send__(:initialize_clone, self, freeze: freeze)
     copy.freeze if freeze || (freeze.nil? && frozen?)

@@ -14,6 +14,12 @@ class Exception
     copy
   end
 
+  # As in C, so that a program's own of these in Object do not come between an error and who raises it.
+  define_method(:respond_to?, Kernel.instance_method(:respond_to?))
+  define_method(:respond_to_missing?, Kernel.instance_method(:respond_to_missing?))
+  define_method(:method_missing, BasicObject.instance_method(:method_missing))
+  private :method_missing, :respond_to_missing?
+
   def __message=(message)
     @__message = message
   end

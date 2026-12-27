@@ -312,6 +312,10 @@ pub struct Fast {
     missing: u8 = 0,
     missing_how: u8 = 0,
     outermost: u32 = 0,
+    /// Copies of classes that have not been through `initialize_copy` yet.
+    fresh: Vec<u32> = [],
+    /// Methods as `Vm.at_turn` made them, by method and turn.
+    turns: Map<u64, u32> = Map.new<u64, u32>(),
     bop_all: u64 = 0,
     bop_checks: Vec<BopCheck> = [],
     /// How many methods and classes there were when the core library had loaded: the ones below are its own.
@@ -2475,7 +2479,8 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
     let cd = vm.methods[caller_meth.to_u64()]
     if vm.sites[si].flags & A_ZSUPER != 0 && cd.how == .Proc { return FK_NONE }
     let name = if cd.root != 0 { cd.root } else { cd.name }
-    let m = vm.find_below(cls, name, cd.owner)
+    if !vm.classes[cls.to_u64()].mro.contains(if vm.classes[cd.owner.to_u64()].refines != 0 { vm.classes[cd.owner.to_u64()].refines } else { cd.owner }) { return FK_NONE }
+    let m = vm.find_below(cls, name, cd)
     vm.sites[si].cls = cls
     vm.sites[si].f_from = caller_meth
     vm.sites[si].meth = m
@@ -2720,7 +2725,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
         let cd = vm.methods[f.meth.to_u64()]
         if vm.sites[si].flags & A_ZSUPER != 0 && cd.how == .Proc { return false }
         let name = if cd.root != 0 { cd.root } else { cd.name }
-        let found = vm.find_below(cls, name, cd.owner)
+        let found = vm.find_below(cls, name, cd)
         vm.sites[si].cls = cls
         vm.sites[si].f_from = f.meth
         vm.sites[si].meth = found
@@ -2788,7 +2793,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
         let cd = vm.methods[f.meth.to_u64()]
         if vm.sites[si].flags & A_ZSUPER != 0 && cd.how == .Proc { return false }
         let name = if cd.root != 0 { cd.root } else { cd.name }
-        let found = vm.find_below(cls, name, cd.owner)
+        let found = vm.find_below(cls, name, cd)
         vm.sites[si].cls = cls
         vm.sites[si].f_from = f.meth
         vm.sites[si].meth = found

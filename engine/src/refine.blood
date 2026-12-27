@@ -40,8 +40,25 @@ pub fn Vm.uses_here(vm: Vm) -> u32 {
 pub fn Vm.find_here(vm: Vm, cls: u32, mid: u32) -> u32 { vm.find_refined(cls, mid, vm.uses_here()) }
 
 /// What super means in a refinement: the refined class itself, whatever else is in force.
-pub fn Vm.find_below(vm: Vm, cls: u32, mid: u32, owner: u32) -> u32 {
+pub fn Vm.find_below(mut vm: Vm, cls: u32, mid: u32, d: Method) -> u32 {
+    let owner = d.owner
     let k = vm.classes[owner.to_u64()].refines
+    if k == 0 && vm.classes[cls.to_u64()].twice {
+        let n = vm.classes[cls.to_u64()].mro.len()
+        let i: u64 = 0
+        let left = d.turn
+        while i < n && (vm.classes[cls.to_u64()].mro[i] != owner || left > 0) {
+            if vm.classes[cls.to_u64()].mro[i] == owner { left = left - 1 }
+            i = i + 1
+        }
+        if i < n {
+            for j in i + 1..n {
+                let c = vm.classes[cls.to_u64()].mro[j]
+                if vm.classes[c.to_u64()].methods.lookup(mid) is .Some(m) { return if vm.methods[m.to_u64()].how == .Gone { 0 } else { vm.at_turn(cls, j, m) } }
+            }
+            return if is_own_name(vm.syms[mid.to_u64()]) { vm.find(cls, mid, owner) } else { 0 }
+        }
+    }
     if k == 0 {
         // A module's method bound to an object that does not have the module goes on from the object's class.
         if vm.classes[owner.to_u64()].module && !vm.classes[cls.to_u64()].mro.contains(owner) { return vm.find(cls, mid, 0) }
@@ -52,6 +69,35 @@ pub fn Vm.find_below(vm: Vm, cls: u32, mid: u32, owner: u32) -> u32 {
         if vm.classes[mro[i].to_u64()].methods.lookup(mid) is .Some(m) { return if vm.methods[m.to_u64()].how == .Gone { 0 } else { m } }
     }
     0
+}
+
+/// The same where refinements are in force: each class further up counts with its own, but not with the method that asks.
+fn Vm.find_below_refined(mut vm: Vm, cls: u32, mid: u32, d: Method, uses: u32) -> u32 {
+    let k = vm.classes[d.owner.to_u64()].refines
+    let n = vm.classes[cls.to_u64()].mro.len()
+    let i: u64 = 0
+    if k != 0 { i = vm.starts_at(vm.classes[cls.to_u64()].mro, k) } else {
+        let left = d.turn
+        while i < n && (vm.classes[cls.to_u64()].mro[i] != d.owner || left > 0) { if vm.classes[cls.to_u64()].mro[i] == d.owner { left = left - 1 }; i = i + 1 }
+        if i == n { return vm.find_below(cls, mid, d) }
+        i = i + 1
+    }
+    for j in i..n {
+        let c = vm.classes[cls.to_u64()].mro[j]
+        let at = vm.uses[uses.to_u64()].len()
+        while at > 0 {
+            at = at - 1
+            let (of, r) = vm.uses[uses.to_u64()][at]
+            if of != c { continue }
+            if vm.classes[r.to_u64()].methods.lookup(mid) is .Some(m) {
+                let x = vm.methods[m.to_u64()]
+                if x.how == d.how && x.a == d.a && x.val == d.val { continue }
+                return if x.how == .Gone { 0 } else { m }
+            }
+        }
+        if vm.classes[c.to_u64()].methods.lookup(mid) is .Some(m) { return if vm.methods[m.to_u64()].how == .Gone { 0 } else { vm.at_turn(cls, j, m) } }
+    }
+    if is_own_name(vm.syms[mid.to_u64()]) { vm.find_below(cls, mid, d) } else { 0 }
 }
 
 /// Put `list` in force after what `old` has, and return the number of the result.
@@ -121,7 +167,18 @@ fn mod_use(mut vm: Vm, a: Args) -> u64 {
         vm.crefs.push(Cref { uses, ..c })
         let new = vm.crefs.len().to_u32() - 1
         vm.frames[i].cref = new
-        if f.env != NIL { vm.envs[slot(f.env)].cref = new }
+        if f.env != NIL {
+            vm.envs[slot(f.env)].cref = new
+            // The blocks written here run in the scope as it is by then.
+            for k in 0..vm.prcs.len() {
+                if vm.prcs[k].cref != f.cref || vm.prcs[k].env == NIL { continue }
+                let e = vm.prcs[k].env
+                let mine = f.env
+                while vm.envs[slot(e)].up != NIL { e = vm.envs[slot(e)].up }
+                while vm.envs[slot(mine)].up != NIL { mine = vm.envs[slot(mine)].up }
+                if e == mine { vm.prcs[k].cref = new }
+            }
+        }
         if vm.evals.bound.0 == f.serial {
             // Text in a binding shares its scope with the code the binding is of, and what runs or waits in there.
             for k in 0..vm.frames.len() { if vm.frames[k].cref == f.cref { vm.frames[k].cref = new } }
@@ -180,7 +237,7 @@ fn refinement_import(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let uses = vm.uses_here()
     for (name, m) in vm.classes[from].methods.entries() {
         let d = vm.methods[m.to_u64()]
-        if d.how != .Code { vm.raise("ArgumentError", "Can't import method which is not defined with Ruby code: ${vm.class_name(from.to_u32())}#${vm.syms[name.to_u64()]}")? }
+        if d.how != .Code || vm.is_own_method(d) { vm.raise("ArgumentError", "Can't import method which is not defined with Ruby code: ${vm.class_name(from.to_u32())}#${vm.syms[name.to_u64()]}")? }
         vm.crefs.push(Cref { uses, ..vm.crefs[d.cref.to_u64()] })
         vm.def(to, name, Method { cref: vm.crefs.len().to_u32() - 1, ..d })
     }

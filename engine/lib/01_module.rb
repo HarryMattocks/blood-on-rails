@@ -89,11 +89,12 @@ class Module
     nil
   end
 
-  def private_constant(*names) = __mark_consts(names, 1, true)
-  def public_constant(*names) = __mark_consts(names, 1, false)
+  def private_constant(*names) = names.empty? ? __no_names(:private_constant) : __mark_consts(names, 1, true)
+  def public_constant(*names) = names.empty? ? __no_names(:public_constant) : __mark_consts(names, 1, false)
+  def __no_names(what) = $VERBOSE ? __rb_warn("#{what} with no argument is just ignored") : nil
 
   def deprecate_constant(*names)
-    __mark_consts(names, 2, true)
+    names.empty? ? __no_names(:deprecate_constant) : __mark_consts(names, 2, true)
     self
   end
 
@@ -124,7 +125,10 @@ class Module
     end
     last = parts.pop.to_s
     [*parts, last].each { |part| raise NameError.__new("wrong constant name #{name}", name.to_sym, receiver: self) unless __constant_name?(part) }
-    parts.each { |part| home = home.const_get(part, inherit) }
+    parts.each do |part|
+      home = home.const_get(part, inherit)
+      raise TypeError, "#{name} does not refer to class/module" unless Module === home
+    end
     home.__const_spot(last.to_sym, inherit)
   end
 
@@ -134,7 +138,7 @@ class Module
     module_exec(self, &block) if block
   end
 
-  def initialize_copy(other) = self
+  def initialize_copy(other) = __take_copy(other)
   def initialize_clone(other, freeze: nil) = initialize_copy(other)
 
   def ruby2_keywords(name, *names)

@@ -675,7 +675,9 @@ pub fn Vm.send(mut vm: Vm, mid: u32, at: u64, argc: u64, kw: u64, blk: u64, own:
 
 fn Vm.dispatch(mut vm: Vm, m: u32, cls: u32, mid: u32, at: u64, argc: u64, kw: u64, blk: u64, own: bool) needs { Os } fails { Rb } {
     let vis = if m == 0 { 0 } else { vm.methods[m.to_u64()].vis }
-    let hidden = !own && (vis == 1 || (vis == 2 && !vm.is_a(vm.frames[vm.frames.len() - 1].me, vm.methods[m.to_u64()].owner)))
+    let of = if vis == 2 { vm.methods[m.to_u64()].owner } else { 0 }
+    if of != 0 && vm.classes[of.to_u64()].refines != 0 { of = vm.classes[of.to_u64()].refines }
+    let hidden = !own && (vis == 1 || (vis == 2 && !vm.is_a(vm.frames[vm.frames.len() - 1].me, of)))
     vm.reach(m, vis, hidden, cls, mid, at, argc, kw, blk)?
 }
 /// Call a method that was looked up, or say that it is missing or hidden.
@@ -1036,7 +1038,8 @@ fn Vm.call_site(mut vm: Vm, si: u64, blk_iseq: u32, mode: u8) needs { Os } fails
         vm.st[at] = f.me
         let cls = vm.class_of(f.me)
         let name = if d.root != 0 { d.root } else { d.name }
-        let m = vm.find_below(cls, name, d.owner)
+        vm.super_self(f, d.owner)?
+        let m = if vm.refined && vm.crefs[f.cref.to_u64()].uses != 0 { vm.find_below_refined(cls, name, d, vm.crefs[f.cref.to_u64()].uses) } else { vm.find_below(cls, name, d) }
         if m != 0 { vm.apply(m, at, argc, kw, blk, 0)?; return }
         let mm = vm.find_cached(cls, vm.n.method_missing)
         if mm != 0 && vm.methods[mm.to_u64()].how != .Native { vm.fast.missing_how = MISS_SUPER; vm.dispatch(0, cls, name, at, argc, kw, blk, true)?; return }
@@ -1062,6 +1065,27 @@ fn Vm.call_site(mut vm: Vm, si: u64, blk_iseq: u32, mode: u8) needs { Os } fails
     vm.dispatch(m, cls, mid, at, argc, kw, blk, flags & (A_FCALL | A_VCALL) != 0)?
 }
 
+/// Super from a block whose self was changed to something that is not of the method's class.
+fn Vm.super_self(mut vm: Vm, f: Frame, owner: u32) needs { Os } fails { Rb } {
+    let e = if f.env != NIL { f.env } else { f.up }
+    if e == NIL { return }
+    while vm.envs[slot(e)].up != NIL { e = vm.envs[slot(e)].up }
+    let first = vm.envs[slot(e)].me
+    if first == f.me { return }
+    let of = if vm.classes[owner.to_u64()].refines != 0 { vm.classes[owner.to_u64()].refines } else { owner }
+    if vm.classes[of.to_u64()].module {
+        // The class that the module came to the method's own object by.
+        let c = vm.class_of(first)
+        while c != 0 && !vm.classes[c.to_u64()].includes.contains(of) && !vm.classes[c.to_u64()].prepends.contains(of) { c = vm.classes[c.to_u64()].up }
+        if c == 0 { return }
+        of = c
+    }
+    if vm.is_a(f.me, of) { return }
+    let from = vm.shown_as(cls_val(vm.real_class(f.me)))?
+    let to = vm.shown_as(cls_val(of))?
+    let _ = vm.raise("TypeError", "self has wrong type to call super in this context: $from (expected $to)")?
+}
+
 /// What `&x` passes: nil, a proc, or something with `to_proc`.
 pub fn Vm.to_block(mut vm: Vm, b: u64) -> u64 needs { Os } fails { Rb } {
     if b == NIL || kind(b) == K_PROC { return b }
@@ -1081,8 +1105,8 @@ pub fn Vm.to_block(mut vm: Vm, b: u64) -> u64 needs { Os } fails { Rb } {
     let m = vm.find_here(vm.class_of(b), vm.n.to_proc)
     let p = NIL
     if m == 0 {
-        if !vm.responds(b, vm.n.to_proc, true)? { vm.raise("TypeError", "wrong argument type ${vm.class_name(vm.real_class(b))} (expected Proc)")? }
-        p = vm.call(b, vm.n.to_proc, [], NIL)?
+        p = vm.maybe_call(b, vm.n.to_proc)?
+        if p == UNDEF { vm.raise("TypeError", "wrong argument type ${vm.class_name(vm.real_class(b))} (expected Proc)")? }
     } else {
         let at = vm.st.len()
         vm.push(b)
@@ -1131,6 +1155,8 @@ fn Vm.target(mut vm: Vm, f: Frame) -> u32 needs { Os } fails { Rb } {
 }
 
 pub fn Vm.const_in(vm: Vm, cls: u32, name: u32, object_too: bool) -> u64 {
+    // Its own come before those of what is prepended to it.
+    if vm.classes[cls.to_u64()].prepends.len() > 0 { let v = vm.const_at(cls, name); if v != UNDEF { return v } }
     for c in vm.classes[cls.to_u64()].mro {
         let v = vm.const_at(c, name)
         if v != UNDEF { return v }
@@ -1928,7 +1954,11 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
         if vm.const_flagged(owner, name, C_PRIVATE | C_DEPRECATED) { clean = false }
         if vm.const_check(owner, name, lexical)? { v = UNDEF }
     }
-    if is_autoload(v) { v = if lexical { vm.const_ready(v, BY_SCOPE, f.cref, name)? } else { vm.const_ready(v, FROM_OUTSIDE, key, name)? } }
+    if is_autoload(v) {
+        v = if lexical { vm.const_ready(v, BY_SCOPE, f.cref, name)? } else { vm.const_ready(v, FROM_OUTSIDE, key, name)? }
+        // Its file may have made it private or deprecated.
+        if vm.marked && v != UNDEF && vm.const_check(if lexical { vm.scope(f.cref) } else { key }, name, lexical)? { v = UNDEF }
+    }
     if v == UNDEF { v = vm.const_missing(if lexical { vm.scope(f.cref) } else { key }, name)?; vm.hidden = 0 }
     else if clean { vm.fast.const_caches[ci] = ConstCache { name, epoch: vm.fast.const_epoch, key, lexical, val: v } }
     vm.push(v)
@@ -2208,8 +2238,8 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
             let c = vm.cvar_from(f.cref, a)?
             let to = if c == 0 { vm.cvar_class(f.cref) } else { c }
             if vm.classes[to.to_u64()].frozen { let _ = vm.frozen_error(cls_val(to))? }
+            vm.outside_refinement(f.me)?
             let v = vm.pop()
-            if vm.classes[to.to_u64()].frozen { let _ = vm.frozen_error(cls_val(to))? }
             vm.class_cvar_set(to.to_u64(), a, v)
             return at + 2
         },
@@ -2218,6 +2248,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
             let base = vm.pop()
             let v = vm.pop()
             if kind(base) != K_CLASS { vm.raise("TypeError", "${vm.show(base)?} is not a class/module")? }
+            vm.outside_refinement(f.me)?
             vm.const_write(slot(base).to_u32(), a, v)?
             vm.hook(base, vm.n.const_added, sym(a))?
             return if vm.frames[fi].env != f_env { std.u64.MAX } else { at + 2 }
@@ -2338,7 +2369,10 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                 let who = vm.pop()
                 let c = vm.singleton(who)?
                 vm.may_change(c)?
-                vm.def(c, a, Method { how: .Code, a: body, val: 0, owner: c, name: a, vis: 0, cref: vm.frames[fi].cref, arity: 0 })
+                let d = Method { how: .Code, a: body, val: 0, owner: c, name: a, vis: 0, cref: vm.frames[fi].cref, arity: 0 }
+                vm.redefining(c, a, d)?
+                vm.def(c, a, d)
+                if vm.is_vital(a) { vm.vital_warning(c, a, "redefining")? }
                 vm.hook(who, vm.n.singleton_method_added, sym(a))?
             } else {
                 let c = vm.target(f)?
@@ -2348,6 +2382,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                 let d = Method { how: .Code, a: body, val: 0, owner: c, name: a, vis, cref: vm.frames[fi].cref, arity: 0 }
                 vm.redefining(c, a, d)?
                 vm.def(c, a, d)
+                if vm.is_vital(a) || c == vm.c.object && vm.born_private(a) || a == vm.n.method_missing || a == vm.n.respond_to { vm.vital_warning(c, a, "redefining")? }
                 if now == 3 {
                     let sc = vm.singleton(cls_val(c))?
                     vm.def(sc, a, Method { how: .Code, a: body, val: 0, owner: sc, name: a, vis: 0, cref: vm.frames[fi].cref, arity: 0 })
@@ -4175,7 +4210,7 @@ fn Vm.is_defined(mut vm: Vm, what: u32, name: u64, v: u64, f: Frame) -> bool nee
         15 => vm.special_get(0, to_int(name).to_u32())? != NIL,
         16 => { let m = vm.find_here(vm.class_of(f.me), id); m != 0 || vm.says_missing(f.me, id, true)? },
         8 => vm.frame_block(vm.frames.len() - 1) != NIL,
-        9 => { let d = vm.methods[f.meth.to_u64()]; f.meth != 0 && vm.find_below(vm.class_of(f.me), if d.root != 0 { d.root } else { d.name }, d.owner) != 0 },
+        9 => { let d = vm.methods[f.meth.to_u64()]; f.meth != 0 && vm.find_below(vm.class_of(f.me), if d.root != 0 { d.root } else { d.name }, d) != 0 },
         _ => true,
     }
 }

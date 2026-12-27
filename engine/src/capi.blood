@@ -945,7 +945,7 @@ fn c_call_super(mut vm: Vm, me: u64, m: u64, how: u64, argv: u64, blk: u64) -> u
     vm.push(me)
     let kw = vm.push_args(how, argv, how >> 33 & 1 == 1)
     let name = if d.root != 0 { d.root } else { d.name }
-    let next = vm.find_below(vm.class_of(me), name, d.owner)
+    let next = vm.find_below(vm.class_of(me), name, d)
     if next == 0 {
         vm.st.truncate(at)
         let miss = vm.intern("method_missing")
