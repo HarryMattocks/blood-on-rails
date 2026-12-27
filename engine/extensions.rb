@@ -12,18 +12,20 @@ require "fileutils"
 require "rbconfig"
 require "rubygems"
 require "etc"
+require "rubygems/package"
 
 class Extensions
   HERE = __dir__
   SETUP = File.join(HERE, "extension_setup.rb")
   # Those of Ruby that are not built from its source: the engine has them itself, or they look inside CRuby.
   OWN = %w[continuation coverage etc fcntl io/console/size io/wait io/nonblock monitor objspace pathname pty rbconfig/sizeof ripper
-           rubyvm socket stringio strscan cgi/escape win32 win32ole -test-].freeze
+           rubyvm socket stringio strscan win32 win32ole -test-].freeze
 
   def initialize(out)
     @out = File.expand_path(out)
     @library = "#{@out}/bor_capi.so"
     abort "no #{@library}: run capi_build.sh first" unless File.exist?(@library)
+    @tools = "#{@out}/source/tools"
     @failed = []
   end
 
@@ -37,7 +39,8 @@ class Extensions
   end
 
   def gems(names)
-    specs = Gem::Specification.select { |spec| spec.extensions.any? }
+    # Default gems are part of Ruby and come without their source.
+    specs = Gem::Specification.select { |spec| spec.extensions.any? && !spec.default_gem? }
     specs.select! { |spec| names.include?(spec.name) || names.include?(spec.full_name) } unless names.empty?
     specs.sort_by(&:full_name).each do |spec|
       spec.extensions.each do |file|
@@ -48,6 +51,7 @@ class Extensions
         build(from, "#{spec.full_name}/#{File.dirname(file)}", places, spec.full_gem_path)
       end
     end
+    Gem::Specification.each { |spec| binary(spec) if names.empty? || names.include?(spec.name) || names.include?(spec.full_name) }
   end
 
   def finish
@@ -57,14 +61,53 @@ class Extensions
 
   private
 
-  # Compile in a copy, then put each result where every copy of CRuby's file is.
+  # A gem that came compiled: the source of the same version is fetched, and what comes out stands for the files it has.
+  def binary(spec)
+    return if spec.platform == Gem::Platform::RUBY || spec.extensions.any?
+
+    shipped = Dir["#{spec.full_gem_path}/{#{spec.require_paths.join(",")}}/**/*.so"]
+    # One for each version of Ruby: ours is wanted.
+    versions = shipped.select { |path| path =~ %r{/\d+\.\d+/[^/]+\z} }
+    shipped -= versions.reject { |path| path.include?("/#{RbConfig::CONFIG["ruby_version"][/\A\d+\.\d+/]}/") }
+    return if shipped.empty?
+
+    name = "#{spec.name}-#{spec.version}"
+    source = "#{@out}/source/#{name}"
+    unless File.directory?(source)
+      FileUtils.mkdir_p("#{@out}/source")
+      gem = "#{source}.gem"
+      ok = File.exist?(gem) || system(RbConfig.ruby, "-S", "gem", "fetch", spec.name, "-v", spec.version.to_s, "--platform", "ruby",
+        chdir: "#{@out}/source", out: File::NULL, err: File::NULL)
+      unless ok
+        puts "FAILED #{name}: no source gem"
+        return @failed << name
+      end
+      Gem::Package.new(gem).extract_files(source)
+    end
+    from = Gem::Package.new("#{source}.gem").spec
+    # What only the build needs goes beside it, not among the program's gems.
+    from.runtime_dependencies.each do |need|
+      next if Gem::Specification.any? { |have| have.name == need.name && need.requirement.satisfied_by?(have.version) }
+
+      system({ "GEM_PATH" => @tools }, RbConfig.ruby, "-S", "gem", "install", need.name, "-v", need.requirement.to_s, "--install-dir", @tools,
+        "--no-document", out: File::NULL, err: File::NULL) or puts "cannot install #{need}"
+    end
+    from.extensions.each do |file|
+      next unless file.end_with?("extconf.rb")
+
+      build("#{source}/#{File.dirname(file)}", "#{name}/#{File.dirname(file)}", shipped, source)
+    end
+  end
+
+  # Compile in a copy, then put each result where every copy of CRuby's file is: under one of the places, or a place itself.
   def build(from, name, places, whole)
     work = "#{@out}/build/#{name}"
     log = "#{work}.log"
     FileUtils.rm_rf(work)
     FileUtils.mkdir_p(work)
     into = "#{work}/installed"
-    env = { "BOR_CAPI" => @library, "BOR_INCLUDE" => "#{HERE}/include", "RUBYOPT" => nil, "MAKEFLAGS" => nil }
+    env = { "BOR_CAPI" => @library, "BOR_INCLUDE" => "#{HERE}/include", "RUBYOPT" => nil, "MAKEFLAGS" => nil,
+      "GEM_PATH" => [*Gem.path, @tools].join(":") }
     ok = File.open(log, "w") do |out|
       how = { chdir: work, out: out, err: out }
       system(env, RbConfig.ruby, "-W0", "-r#{SETUP}", "#{from}/extconf.rb", **how) && File.exist?("#{work}/Makefile") &&
@@ -83,7 +126,8 @@ class Extensions
     end
     made.each do |file|
       rest = file.delete_prefix("#{into}/")
-      found = places.map { |dir| File.join(dir, rest) }.select { |path| File.exist?(path) }
+      found = places.flat_map { |place| place.end_with?(".so") ? (File.basename(place) == File.basename(rest) ? place : []) : File.join(place, rest) }
+      found.select! { |path| File.exist?(path) }
       found = [File.join(places[0], rest)] if found.empty?
       found.each do |path|
         to = File.join(@out, "ext", path)
