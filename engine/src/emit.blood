@@ -604,6 +604,9 @@ fn Comp.gen_node(mut c: Comp, l: u64, n: u64, d: Nd, popped: bool) {
         },
         N_DEFINED => { if !popped { c.gen_defined(l, d, true) } },
         N_POSTEXE => {
+            let k = c.s
+            while (match c.scopes[k].kind { T_BLOCK => true, T_RESCUE => true, T_ENSURE => true, _ => false }) && c.scopes[k].up != 0 { k = c.scopes[k].up }
+            if c.scopes[k].kind == T_METHOD { c.cautions.push((c.nodes[d.b].line, "END in method; use at_exit", false)) }
             let name = c.block_name(c.s)
             let code = c.aside(name, T_BLOCK, line, d.a)
             c.op1(l, line, O_ONCE, code)
@@ -660,8 +663,9 @@ fn Comp.gen_flip_flop(mut c: Comp, l: u64, d: Nd, yes: u64, no: u64) {
     let line = d.line
     let end = c.label()
     let h = c.scopes[c.s].home
-    let key = c.scopes[h].flips + 2
+    let key = c.flip_base + c.scopes[h].flips + 2
     c.scopes[h].flips = c.scopes[h].flips + 1
+    c.flips = c.flips + 1
     c.op2(l, line, O_GETSPECIAL, key, 0)
     c.jump(l, line, O_BRANCHIF, end)
     c.gen(l, d.a, false)
@@ -2195,6 +2199,7 @@ fn Comp.gen_return(mut c: Comp, l: u64, d: Nd, popped: bool) {
     let kind = c.scopes[c.s].kind
     let s = c.s
     while (c.scopes[s].kind == T_RESCUE || c.scopes[s].kind == T_ENSURE) && c.scopes[s].up != 0 { s = c.scopes[s].up }
+    if (c.scopes[s].kind == T_TOP || c.scopes[s].kind == T_MAIN) && d.a != 0 { c.cautions.push((NO_LINE, "argument of top-level return is ignored", false)) }
     if (c.scopes[s].kind == T_TOP || c.scopes[s].kind == T_MAIN) && s == c.s { kind = T_METHOD }
     let mark: u64 = 0
     if kind == T_METHOD {

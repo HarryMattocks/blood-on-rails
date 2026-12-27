@@ -84,11 +84,17 @@ module Kernel
     rescue Exception => e
       last = e
     end
+    __run_blocks(last)
+  end
+
+  # The error of one block is `$!` in the ones after it.
+  def __run_blocks(last)
     while (block = $__at_exit&.pop)
       begin
         block.call
       rescue Exception => e
-        __report(last = e)
+        __report(e)
+        return __run_blocks(e)
       end
     end
     last

@@ -14,7 +14,7 @@ end
 end
 
 class RubyVM::FrozenCore
-  define_method(:"core#raise") { |type, message| ::Kernel.raise(type, message) }
+  define_method(:"core#raise") { |*error| ::Kernel.raise(*error) }
 end
 
 STDIN, STDOUT, STDERR = IO.__standard

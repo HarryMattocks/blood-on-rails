@@ -464,7 +464,8 @@ pub fn Vm.is_frozen(vm: Vm, v: u64) -> bool {
         K_ARRAY => vm.arrs[slot(v)].frozen,
         K_HASH => vm.hshs[slot(v)].frozen,
         K_RANGE => vm.rngs[slot(v)].state == 0,
-        K_CLASS => vm.classes[slot(v)].frozen,
+        // A singleton class is frozen with its object.
+        K_CLASS => vm.classes[slot(v)].frozen || vm.classes[slot(v)].single && vm.is_frozen(vm.classes[slot(v)].attached),
         K_REGEXP => vm.regs[slot(v)].frozen,
         K_MATCH => vm.mats[slot(v)].frozen,
         K_PROC => false,

@@ -418,7 +418,7 @@ fn obj_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let c = vm.class_of(v)
         if vm.classes[c.to_u64()].single && truthy(vm.st[a.at + 1]) { c } else { 0 }
     }
-    if from != 0 && r != v { let to = vm.singleton(r)?; vm.copy_methods(from, to) }
+    if from != 0 && r != v { let to = vm.singleton(r)?; vm.copy_methods(from, to); vm.copy_state(from.to_u64(), to.to_u64()) }
     r
 }
 
@@ -574,7 +574,7 @@ fn Vm.names_of(mut vm: Vm, from: [u32], vis: u8) -> u64 {
             if seen.contains(name) { continue }
             seen.insert(name, true)
             let d = vm.methods[m.to_u64()]
-            if d.how == .Gone || vm.syms[name.to_u64()].starts_with("__") && vm.syms[name.to_u64()] != "__send__" && vm.syms[name.to_u64()] != "__id__" { continue }
+            if d.how == .Gone || vm.is_inner(name, m) { continue }
             if d.vis == vis || (vis == 4 && d.vis != 1) { out.push(sym(name)) }
         }
     }
@@ -1233,7 +1233,7 @@ pub fn Vm.set_match(mut vm: Vm, m: u64) { let e = vm.match_env(); if vm.match_ap
 /// `$1`, `$&` and friends, and the hidden state of flip-flops.
 pub fn Vm.special_get(mut vm: Vm, key: u32, what: u32) -> u64 needs { Os } fails { Rb } {
     if what == 0 && key == 0 { return vm.last_line() }
-    if what == 0 { let v = vm.iv_get(vm.frames[vm.frames.len() - 1].env, key); return if v == UNDEF { NIL } else { v } }
+    if what == 0 { let v = vm.flip_get(key); return if v == UNDEF { NIL } else { v } }
     let m = vm.last_match()
     if m == NIL { return NIL }
     if what & 1 == 1 { return vm.match_var((what >> 1).to_u8()) }

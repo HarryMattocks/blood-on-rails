@@ -656,6 +656,7 @@ fn Vm.call_site(mut vm: Vm, si: u64, blk_iseq: u32, mode: u8) needs { Os } fails
     if mode == 1 {
         if f.meth == 0 { vm.raise("RuntimeError", "super called outside of method")? }
         let d = vm.methods[f.meth.to_u64()]
+        if flags & A_ZSUPER != 0 && d.how == .Proc { vm.raise("RuntimeError", "implicit argument passing of super from method defined by define_method() is not supported. Specify all arguments explicitly.")? }
         vm.st[at] = f.me
         let cls = vm.class_of(f.me)
         let name = if d.root != 0 { d.root } else { d.name }
@@ -846,7 +847,7 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     vm.push(v)
                     pc = at + 3
                 },
-                7 => { let v = vm.pop(); vm.envs[env].kept = true; vm.iv_put(f.env, a, v); pc = at + 2 },
+                7 => { let v = vm.pop(); vm.flip_put(f.env, a, v); pc = at + 2 },
                 8 => { let v = vm.iv_get(f.me, a); vm.push(if v == UNDEF { NIL } else { v }); pc = at + 2 },
                 9 => { vm.frames[fi].pc = (at + 2).to_u32(); let v = vm.pop(); vm.iv_set(f.me, a, v)?; pc = at + 2 },
                 10 => {
@@ -1169,6 +1170,7 @@ fn Vm.check_match(mut vm: Vm, target: u64, pattern: u64, flag: u32) -> bool need
 fn Vm.match_one(mut vm: Vm, target: u64, p: u64, how: u32) -> bool needs { Os } fails { Rb } {
     if how == 1 { return truthy(p) }
     if how == 3 && kind(p) != K_CLASS { vm.raise("TypeError", "class or module required for rescue clause")? }
+    if vm.refined { return vm.refined_match(p, target)? }
     vm.case_eq(p, target)?
 }
 

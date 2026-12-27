@@ -77,14 +77,11 @@ pub fn Vm.who(vm: Vm, me: u64) -> str {
 /// Refuse to change a frozen class.
 pub fn Vm.may_change(mut vm: Vm, c: u32) needs { Os } fails { Rb } {
     let k = c.to_u64()
-    if !vm.classes[k].frozen {
-        if !vm.classes[k].single || !vm.is_frozen(vm.classes[k].attached) { return }
-        let v = vm.classes[k].attached
-        let what = vm.inspect(v)?
-        vm.freeze_error(if kind(v) != K_CLASS { "object" } else if vm.classes[slot(v)].module { "Module" } else { "Class" }, what, v)?
-    }
-    let what = vm.inspect(cls_val(c))?
-    vm.freeze_error(if vm.classes[k].single { "object" } else if vm.classes[k].module { "module" } else { "class" }, what, cls_val(c))?
+    if !vm.is_frozen(cls_val(c)) { return }
+    let v = if vm.classes[k].single { vm.classes[k].attached } else { cls_val(c) }
+    let word = if kind(v) != K_CLASS { "object" } else { match (vm.classes[k].single, vm.classes[slot(v)].module) { (true, true) => "Module", (true, false) => "Class", (false, true) => "module", _ => "class" } }
+    let what = vm.shown_as(v)?
+    vm.freeze_error(word, what, v)?
 }
 pub fn Vm.freeze_error(mut vm: Vm, kind_of: str, what: str, v: u64) needs { Os } fails { Rb } {
     let e = vm.obj_new(vm.class_named("FrozenError"))

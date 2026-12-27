@@ -130,6 +130,7 @@ module Kernel
   end
 
   def throw(tag, value = nil)
+    __throw(tag, value)
     __raise(UncaughtThrowError.new(tag, value, "uncaught throw %p".b))
   end
 

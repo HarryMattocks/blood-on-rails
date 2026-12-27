@@ -1712,7 +1712,7 @@ fn Comp.low_node(mut c: Comp, n: u64) -> u64 {
             out
         },
         P_STATEMENTS => c.stmts(n, line),
-        P_POST_EXECUTION => { let b = c.stmts(c.at(n, POST_EXECUTION_STATEMENTS), line); c.mk(N_POSTEXE, line, b, 0, 0) },
+        P_POST_EXECUTION => { let b = c.stmts(c.at(n, POST_EXECUTION_STATEMENTS), line); let last = c.stop(n); let end = c.mk(N_NIL, last, 0, 0, 0); c.mk(N_POSTEXE, line, b, end, 0) },
         P_PRE_EXECUTION => {
             let b = c.stmts(c.at(n, PRE_EXECUTION_STATEMENTS), line)
             let one = c.mk(N_BEGIN, line, b, 0, 0)

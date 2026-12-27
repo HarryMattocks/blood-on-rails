@@ -11,6 +11,8 @@ pub struct Evals {
     always: bool, started: bool,
     /// Some scope has a `look`.
     looking: bool,
+    /// Flip-flops in evals so far, from where those of files stop.
+    flips: u64 = 1048576,
     /// TOPLEVEL_BINDING, and the code of the main script, whose variables it takes on.
     top: u64 = NIL, top_code: u32 = NO_NAMES,
 }
@@ -48,6 +50,8 @@ fn Vm.compile(mut vm: Vm, src: u64, path: u64, line: i64, kind: u64, env: u64) -
     let c = vm.evals.comp.take() ?? Comp.new(vm.im)
     c.begin(text.clone(), file, vm.strs[slot(path)].enc, line, enc)
     c.filed = kind != T_EVAL
+    c.flips = 0
+    c.flip_base = if kind == T_EVAL { vm.evals.flips } else { 0 }
     let around: Vec<Vec<Vec<u8>>> = []
     let name = if kind == T_MAIN { "<main>" } else { "<top (required)>" }
     let id = c.id(name)
@@ -89,8 +93,12 @@ fn Vm.compile(mut vm: Vm, src: u64, path: u64, line: i64, kind: u64, env: u64) -
     }
     vm.adopt(mut c)
     let cautions = c.cautions.clone()
+    // The state of a flip-flop is that of one eval, so its code is not used for another.
+    let once = kind == T_EVAL && c.flips > 0
+    if once { vm.evals.flips = vm.evals.flips + c.flips }
     vm.evals.comp = .Some(move c)
     let s = vm.iseq(code.to_u32() - 1)
+    if once { vm.say_cautions(file, cautions)?; return s }
     let say = cautions.clone()
     let named = file.clone()
     let n = vm.evals.past.len().to_u32()
@@ -111,7 +119,8 @@ fn Vm.say_cautions(mut vm: Vm, path: [u8], list: Vec<(i64, str, bool)>) needs { 
     let to = vm.class_named("Warning")
     for (at, said, quiet) in list {
         if quiet && shown != TRUE { continue }
-        let t = vm.text("${std.text.from_utf8_lossy(path)}:$at: warning: $said\n")
+        let place = if at == NO_LINE { "" } else { ":$at" }
+        let t = vm.text("${std.text.from_utf8_lossy(path)}$place: warning: $said\n")
         let _ = vm.call(cls_val(to), id, [t], NIL)?
     }
 }
@@ -360,7 +369,7 @@ fn proc_binding(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let d = vm.methods[m.meth.to_u64()]
         if d.how == .Code { let s = vm.iseq(d.a); return vm.binding_new(NIL, m.me, m.meth, d.cref, s, vm.iseqs[s.to_u64()].line.to_i64(), 0) }
     }
-    if p.native != 0 { vm.raise("ArgumentError", "Can't create Binding from C level Proc")? }
+    if p.native != 0 || vm.in_engine(vm.iseq(p.iseq)) { vm.raise("ArgumentError", "Can't create Binding from C level Proc")? }
     let s = vm.iseq(p.iseq)
     vm.binding_new(p.env, p.me, p.meth, p.cref, s, vm.iseqs[s.to_u64()].line.to_i64(), 0)
 }
@@ -548,4 +557,79 @@ pub fn Vm.return_home(mut vm: Vm, home: u64) -> u64 {
         return if (k == T_TOP || k == T_MAIN) && (in_class || deep) { 0 } else { target }
     }
     0
+}
+
+// ---------- throw, flip-flops and singleton classes ----------
+
+/// Leave the innermost `catch` that waits for this very object. Returns when there is none. rb_throw_obj.
+/// rb: -Kernel#__throw/2
+fn k_throw(mut vm: Vm, a: Args) -> u64 fails { Rb } {
+    let tag = vm.st[a.at + 1]
+    let id = vm.intern("catch")
+    let i = vm.frames.len()
+    while i > 0 {
+        i = i - 1
+        let f = vm.frames[i]
+        let s = f.iseq.to_u64()
+        let d = vm.methods[f.meth.to_u64()]
+        if !vm.iseqs[s].own || vm.iseqs[s].kind.to_u64() != T_METHOD || (if d.root != 0 { d.root } else { d.name }) != id || vm.envs[slot(f.env)].v[0] != tag { continue }
+        vm.now = Pending { kind: .Throw, val: vm.st[a.at + 2], target: f.serial, iseq: 0 }
+        fail Rb { n: 0 }
+    }
+    NIL
+}
+
+/// The scope of the method, class body or file around a block, which holds the state of its flip-flops.
+fn Vm.outer_env(vm: Vm, env: u64) -> u64 {
+    let e = env
+    while vm.envs[slot(e)].up != NIL { e = vm.envs[slot(e)].up }
+    e
+}
+pub fn Vm.flip_put(mut vm: Vm, env: u64, key: u32, v: u64) {
+    let e = vm.outer_env(env)
+    vm.envs[slot(e)].kept = true
+    vm.iv_put(e, key, v)
+}
+pub fn Vm.flip_get(vm: Vm, key: u32) -> u64 { vm.iv_get(vm.outer_env(vm.frames[vm.frames.len() - 1].env), key) }
+
+/// `pattern === target` for `case`, `rescue` and patterns where refinements are in use: they and hidden methods count.
+pub fn Vm.refined_match(mut vm: Vm, pattern: u64, target: u64) -> bool needs { Os } fails { Rb } {
+    let m = vm.find_here(vm.class_of(pattern), vm.n.eqq)
+    if m == 0 { return vm.case_eq(pattern, target)? }
+    let at = vm.st.len()
+    vm.push(pattern)
+    vm.push(target)
+    let stop = vm.frames.len()
+    vm.apply(m, at, 1, UNDEF, NIL, 0)?
+    truthy(vm.settle(stop)?)
+}
+
+/// What a singleton class holds besides methods goes with it when its object is cloned.
+pub fn Vm.copy_state(mut vm: Vm, from: u64, to: u64) {
+    for (id, v) in vm.classes[from].consts.entries() { vm.classes[to].consts.insert(id, v) }
+    for (id, v) in vm.classes[from].cvars.entries() { vm.classes[to].cvars.insert(id, v) }
+    for (id, v) in vm.classes[from].iv.entries() { if !vm.syms[id.to_u64()].starts_with("@__") { vm.classes[to].iv.insert(id, v) } }
+    let marks = vm.classes[from].marks.clone()
+    vm.classes[to].marks = move marks
+    let spots = vm.classes[from].spots.clone()
+    vm.classes[to].spots = move spots
+    vm.epoch = vm.epoch + 1
+}
+
+/// Whether a method is a helper of the engine that no list shows. A program may use such names itself.
+pub fn Vm.is_inner(vm: Vm, name: u32, m: u32) -> bool {
+    let s: str = vm.syms[name.to_u64()]
+    if !s.starts_with("__") || s == "__send__" || s == "__id__" { return false }
+    let d = vm.methods[m.to_u64()]
+    if !vm.syms[d.name.to_u64()].starts_with("__") { return false }
+    if d.how != .Code { return d.how == .Native }
+    let seen = vm.iseq_at[d.a.to_u64()]
+    if seen != 0 { return vm.iseqs[seen.to_u64() - 1].own }
+    let body = vm.im.iseq(d.a)
+    std.text.from_utf8_lossy(vm.im.text(body.path)) == "<engine>"
+}
+/// What `to_s` gives, for a message.
+pub fn Vm.shown_as(mut vm: Vm, v: u64) -> str needs { Os } fails { Rb } {
+    let s = vm.call(v, vm.n.to_s, [], NIL)?
+    if kind(s) == K_STR { std.text.from_utf8_lossy(vm.strs[slot(s)].b) } else { vm.any_to_s(v) }
 }
