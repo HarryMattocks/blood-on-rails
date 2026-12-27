@@ -162,10 +162,38 @@ class String
     self
   end
 
-  def __gsub_each(pattern, &block)
-    return to_enum(:gsub, pattern) unless block
+  def __gsub_each(pattern)
+    return to_enum(:gsub, pattern) unless block_given?
 
-    __swap(__pattern(pattern), &block) || String.new(self)
+    pattern = __pattern(pattern)
+    size = bytesize
+    from = at = 0
+    last = out = nil
+    while (match = __match_from(pattern, at))
+      last = match
+      first = match.__begin_byte(0)
+      at = match.__end_byte(0)
+      r = yield(match[0])
+      text = String === r ? r : "#{r}"
+      raise "string modified" if bytesize != size
+
+      out ||= String.new.__set_enc(__enc)
+      out.__append_slice(self, from, first - from)
+      out << text
+      from = at
+      if first == at
+        break if at >= size
+
+        at += __step(at)
+        out.__append_slice(self, from, at - from)
+        from = at
+      end
+    end
+    return String.new(self) unless last
+
+    __set_match(last)
+    out.__append_slice(self, from, size - from) if from < size
+    out
   end
 
   def __gsub_each!(pattern, &block)
@@ -184,24 +212,26 @@ class String
       last = match
       first = match.__begin_byte(0)
       at = match.__end_byte(0)
-      text = "#{yield match[0]}"
+      r = yield(match[0])
+      text = String === r ? r : "#{r}"
       raise "string modified" if bytesize != size
 
       out ||= String.new.__set_enc(__enc)
-      out << byteslice(from, first - from) << text
+      out.__append_slice(self, from, first - from)
+      out << text
       from = at
       if first == at
         break if at >= size
 
         at += __step(at)
-        out << byteslice(from, at - from)
+        out.__append_slice(self, from, at - from)
         from = at
       end
     end
     return unless last
 
     __set_match(last)
-    out << byteslice(from, size - from) if from < size
+    out.__append_slice(self, from, size - from) if from < size
     out
   end
 

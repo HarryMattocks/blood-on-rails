@@ -58,6 +58,8 @@ pub struct Class {
     /// Cached `Class#new` fast-path state (valid when `new_epoch == vm.epoch`).
     new_epoch: u32 = 0,
     new_init: u32 = 0,
+    /// 2-bit-per-method Bloom filter over `methods` keys to skip non-matching MRO modules in Vm.find.
+    m_bloom: u64 = 0,
 }
 
 @derive(Copy, Eq) pub enum How { Code, Native, Reader, Writer, Proc, Gone,
@@ -83,6 +85,17 @@ pub struct Class {
 @derive(Copy) pub struct Prc { iseq: u32, env: u64, me: u64, lambda: bool, meth: u32, cref: u32, native: u8, val: u64, cls: u32,
     /// Written as a block at the call being made, not passed with `&`.
     here: bool = false,
+    /// Cached fast-yield and Symbol#to_proc state.
+    fast_bs: u32 = 4294967295,
+    fast_lead: i8 = -2,
+    fast_nloc: u16 = 0,
+    fast_no_spread: bool = false,
+    fast_home: u64 = 0,
+    s2p_cls: u32 = 0,
+    s2p_epoch: u32 = 0,
+    s2p_meth: u32 = 0,
+    s2p_kind: u8 = 0,
+    s2p_a: u32 = 0,
 }
 @derive(Copy) pub struct Mth { me: u64, meth: u32, bound: bool }
 
@@ -91,7 +104,7 @@ pub struct Class {
     /// The frame a `return` here leaves: this one for methods and lambdas, the enclosing method for blocks.
     home: u64,
     /// NEW keeps the receiver as the result, LAMBDA checks arguments, HANDLER is a rescue or ensure body.
-    flags: u8, vis: u8, err: u64,
+    flags: u8, vis: u8, nloc: u16 = 0, err: u64,
     /// The built-in method that started this frame, and above it the one that called that.
     via: u64 = 0,
     /// Lazy Env support: enclosing heap Env, passed block, stack local base, and slots below `base` to drop on return.
@@ -115,7 +128,8 @@ pub const F_DROP: u8 = 16
 
 pub struct Site { mid: u32, flags: u32, argc: u32, keys: Vec<u64>, cls: u32, epoch: u32, meth: u32,
     c1: u32 = 0, m1: u32 = 0, c2: u32 = 0, m2: u32 = 0, c3: u32 = 0, m3: u32 = 0, next: u8 = 0,
-    iv_cls: u32 = 0, iv_idx: u32 = 0, kw_plan: u32 = 0 }
+    iv_cls: u32 = 0, iv_idx: u32 = 0, kw_plan: u32 = 0,
+    fk: u8 = 0, f_iseq: u32 = 0, f_pc: u32 = 0, f_nloc: u32 = 0, f_cref: u32 = 0, f_a: u32 = 0, f_env: u64 = NIL, f_flags: u8 = 0, f_from: u32 = 0 }
 
 /// Methods and names the engine itself uses, looked up once.
 pub struct Names {
@@ -181,10 +195,32 @@ pub fn Vm.arr_new(mut vm: Vm, move v: Vec<u64>) -> u64 {
 }
 
 pub fn Vm.hash_new(mut vm: Vm) -> u64 {
-    vm.hsh_put(move Hsh { keys: [], vals: [], codes: [], table: [], live: 0, preset: NIL, maker: NIL, frozen: false, cls: 0, by_id: false, kw: false })
+    let i = vm.heap.take(K_HASH)
+    if i == NONE {
+        vm.hshs.push(Hsh { keys: [], vals: [], codes: [], table: [], live: 0, preset: NIL, maker: NIL, frozen: false, cls: 0, by_id: false, kw: false })
+        i = vm.hshs.len() - 1
+    } else {
+        vm.hshs[i].keys.clear()
+        vm.hshs[i].vals.clear()
+        vm.hshs[i].codes.clear()
+        vm.hshs[i].table.clear()
+        vm.hshs[i].live = 0
+        vm.hshs[i].preset = NIL
+        vm.hshs[i].maker = NIL
+        vm.hshs[i].frozen = false
+        vm.hshs[i].cls = 0
+        vm.hshs[i].by_id = false
+        vm.hshs[i].kw = false
+        vm.hshs[i].head = 0
+        vm.hshs[i].walks = 0
+        vm.hshs[i].weak = 0
+    }
+    let v = ref(K_HASH, i)
+    vm.heap.held.push(v)
+    v
 }
 
-pub fn Vm.obj_new(mut vm: Vm, cls: u32) -> u64 {
+@inline pub fn Vm.obj_new_st(mut vm: Vm, cls: u32) -> u64 {
     let i = vm.heap.take(K_OBJECT)
     let shape_n = vm.classes[cls.to_u64()].shape.len()
     let pre = if shape_n <= 16 { shape_n } else { 0 }
@@ -198,7 +234,11 @@ pub fn Vm.obj_new(mut vm: Vm, cls: u32) -> u64 {
         vm.objs[i].iv.clear()
         for _ in 0..pre { vm.objs[i].iv.push(UNDEF) }
     }
-    let v = ref(K_OBJECT, i)
+    ref(K_OBJECT, i)
+}
+
+pub fn Vm.obj_new(mut vm: Vm, cls: u32) -> u64 {
+    let v = vm.obj_new_st(cls)
     vm.heap.held.push(v)
     v
 }
@@ -331,31 +371,34 @@ pub fn Vm.relink_users(mut vm: Vm, m: u32) {
     for h in hit { vm.relink(h) }
 }
 
-@inline pub fn Vm.class_of(vm: Vm, v: u64) -> u32 {
-    if is_int(v) { return vm.c.integer }
+@inline @overflow(wrap) pub fn Vm.class_of(vm: Vm, v: u64) -> u32 {
+    if v & 255 == 20 { return vm.objs[v >> 8].cls }
+    if v & 1 == 1 { return vm.c.integer }
     if v & 3 == 2 { return vm.c.float }
-    match kind(v) {
-        K_OBJECT => vm.objs[slot(v)].cls,
-        K_STR => { let c = vm.strs[slot(v)].cls; if c == 0 { vm.c.string } else { c } },
-        K_ARRAY => { let c = vm.arrs[slot(v)].cls; if c == 0 { vm.c.array } else { c } },
-        K_HASH => { let c = vm.hshs[slot(v)].cls; if c == 0 { vm.c.hash } else { c } },
+    match v >> 2 & 63 {
+        K_STR => { let c = vm.strs[v >> 8].cls; if c == 0 { vm.c.string } else { c } },
+        K_ARRAY => { let c = vm.arrs[v >> 8].cls; if c == 0 { vm.c.array } else { c } },
+        K_HASH => { let c = vm.hshs[v >> 8].cls; if c == 0 { vm.c.hash } else { c } },
         K_SYM => vm.c.symbol,
         K_CLASS => {
-            let c = vm.classes[slot(v)]
-            if c.meta != 0 { return c.meta }
-            if c.module { return vm.c.module }
-            // Without a metaclass of its own, a class answers as the nearest one above that has one.
-            let up = c.up
-            while up != 0 { let above = vm.classes[up.to_u64()]; if above.meta != 0 { return above.meta }; up = above.up }
+            let meta = vm.classes[v >> 8].meta
+            if meta != 0 { return meta }
+            if vm.classes[v >> 8].module { return vm.c.module }
+            let up = vm.classes[v >> 8].up
+            while up != 0 {
+                let am = vm.classes[up.to_u64()].meta
+                if am != 0 { return am }
+                up = vm.classes[up.to_u64()].up
+            }
             vm.c.class
         },
-        K_PROC => { let c = vm.prcs[slot(v)].cls; if c == 0 { vm.c.proc } else { c } },
-        K_RANGE => { let c = vm.rngs[slot(v)].cls; if c == 0 { vm.c.range } else { c } },
-        K_REGEXP => { let c = vm.regs[slot(v)].cls; if c == 0 { vm.c.regexp } else { c } },
-        K_MATCH => { let c = vm.mats[slot(v)].cls; if c == 0 { vm.c.matchdata } else { c } },
+        K_PROC => { let c = vm.prcs[v >> 8].cls; if c == 0 { vm.c.proc } else { c } },
+        K_RANGE => { let c = vm.rngs[v >> 8].cls; if c == 0 { vm.c.range } else { c } },
+        K_REGEXP => { let c = vm.regs[v >> 8].cls; if c == 0 { vm.c.regexp } else { c } },
+        K_MATCH => { let c = vm.mats[v >> 8].cls; if c == 0 { vm.c.matchdata } else { c } },
         K_FLOAT => vm.c.float,
         K_BIG => vm.c.integer,
-        K_METHOD => if vm.mths[slot(v)].bound { vm.c.method } else { vm.c.umethod },
+        K_METHOD => if vm.mths[v >> 8].bound { vm.c.method } else { vm.c.umethod },
         K_ENV => vm.c.binding,
         _ => match v { NIL => vm.c.nil, TRUE => vm.c.tru, FALSE => vm.c.fals, _ => vm.c.core },
     }
@@ -406,16 +449,24 @@ pub fn Vm.singleton(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
 
 pub fn Vm.is_a(vm: Vm, v: u64, c: u32) -> bool { vm.classes[vm.class_of(v).to_u64()].mro.contains(c) }
 
+@inline @overflow(wrap) pub fn mid_bloom(mid: u32) -> u64 {
+    let m = mid.to_u64()
+    (1u64 << (m & 63)) | (1u64 << ((m * 2654435761u64 >> 26) & 63))
+}
+
 /// Find a method, from the class itself or from what comes after `after` (for super).
-pub fn Vm.find(vm: Vm, cls: u32, mid: u32, after: u32) -> u32 {
+@overflow(wrap) pub fn Vm.find(vm: Vm, cls: u32, mid: u32, after: u32) -> u32 {
     let mro: [u32] = vm.classes[cls.to_u64()].mro
     let from: u64 = 0
     if after != 0 {
         while from < mro.len() && mro[from] != after { from = from + 1 }
         from = from + 1
     }
+    let mask = mid_bloom(mid)
     for i in from..mro.len() {
-        if vm.classes[mro[i].to_u64()].methods.lookup(mid) is .Some(m) {
+        let c = mro[i].to_u64()
+        if vm.classes[c].m_bloom & mask != mask { continue }
+        if vm.classes[c].methods.lookup(mid) is .Some(m) {
             return if vm.methods[m.to_u64()].how == .Gone { 0 } else { m }
         }
     }
@@ -433,6 +484,7 @@ pub fn Vm.def(mut vm: Vm, cls: u32, mid: u32, m: Method) -> u32 {
     let vis = if m.vis == 0 && !vm.classes[cls.to_u64()].single && vm.born_private(mid) { 1u8 } else { m.vis }
     vm.methods.push(Method { owner: cls, name: mid, vis, ..m })
     vm.classes[cls.to_u64()].methods.insert(mid, id)
+    vm.classes[cls.to_u64()].m_bloom = vm.classes[cls.to_u64()].m_bloom | mid_bloom(mid)
     vm.epoch = vm.epoch + 1
     vm.forward(mid)
     id

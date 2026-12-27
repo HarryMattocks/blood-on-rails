@@ -1175,6 +1175,16 @@ fn Vm.add_bytes(mut vm: Vm, out: u64, v: u64, from: u64, to: u64, state: u8) nee
     let part = vm.str_part(v, from, to)
     vm.str_add(out, part)?
 }
+/// Append `len` bytes from `src` starting at `from` into `self` without a temp string.
+/// rb: String#__append_slice/3
+fn str_append_slice(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let out = vm.st[a.at]
+    let src = vm.st[a.at + 1]
+    let from = to_int(vm.st[a.at + 2]).to_u64()
+    let len = to_int(vm.st[a.at + 3]).to_u64()
+    if len > 0 { vm.add_bytes(out, src, from, from + len, vm.strs[slot(src)].state)? }
+    out
+}
 /// rb: String#gsub/-1
 fn str_gsub(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.arity(a, 1, 2)?

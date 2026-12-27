@@ -211,6 +211,14 @@ module Enumerable
         yield list.__at(i), memo
         i += 1
       end
+    elsif (h = __hash)
+      h.__walk
+      i = -1
+      begin
+        yield h.__pair(i), memo while (i = h.__next(i + 1))
+      ensure
+        h.__walked
+      end
     else __pass_each { |x| yield x, memo }
     end
     memo
@@ -430,9 +438,10 @@ module Enumerable
   def sort_by
     return to_enum(:sort_by) { __size_or_nil } unless block_given?
 
-    keys = []
     if (list = __array)
-      items = []
+      n = list.__size
+      keys = Array.__cap(n)
+      items = Array.__cap(n)
       i = 0
       while i < list.__size
         x = list.__at(i)
@@ -441,6 +450,7 @@ module Enumerable
         i += 1
       end
     else
+      keys = []
       items = []
       __each_one { |x| keys << yield(x); items << x }
     end

@@ -840,11 +840,23 @@ fn hash_find_or(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = 
 /// Whether a block given a pair takes it as two values: it has at least two parameters it needs, and is not a lambda.
 /// rb: -Kernel#__two?/0
 fn block_two(mut vm: Vm, a: Args) -> u64 needs { Os } {
-    if a.blk == NIL { return FALSE }
-    let p = vm.prcs[slot(a.blk)]
+    let blk = if a.blk != NIL { a.blk } else if vm.frames.len() > 0 { vm.frame_block(vm.frames.len() - 1) } else { NIL }
+    if blk == NIL || kind(blk) != K_PROC { return FALSE }
+    let p = vm.prcs[slot(blk)]
     if p.lambda || p.native != 0 { return FALSE }
     let n = vm.iseq_arity(p.iseq, false)
     of_bool(n > 1 || n < -2)
+}
+/// Plain Hash (or subclass using Hash#each) for fast Enumerable iteration.
+/// rb: -Kernel#__hash/0
+fn k_plain_hash(mut vm: Vm, a: Args) -> u64 {
+    let v = vm.st[a.at]
+    if kind(v) != K_HASH { return NIL }
+    if vm.hshs[slot(v)].cls != 0 {
+        let m = vm.find(vm.class_of(v), vm.n.each, 0)
+        if vm.methods[m.to_u64()].owner != vm.c.hash { return NIL }
+    }
+    v
 }
 /// Whether a hash was marked to be passed on as keywords.
 /// rb: Hash.__keywords?/1

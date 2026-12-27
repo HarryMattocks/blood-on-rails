@@ -192,6 +192,39 @@ pub fn Vm.str_put(mut vm: Vm, move x: Str) -> u64 {
     vm.heap.held.push(r)
     r
 }
+/// Allocate a 2-element array [a, b] directly for the VM stack, reusing a pooled free-list buffer.
+@inline pub fn Vm.arr_pair_st(mut vm: Vm, a: u64, b: u64) -> u64 {
+    let i = vm.heap.take(K_ARRAY)
+    if i == NONE {
+        let v: Vec<u64> = Vec.with_capacity<u64>(2)
+        v.push(a); v.push(b)
+        vm.arrs.push(Arr { v: move v, frozen: false, cls: 0 })
+        return ref(K_ARRAY, vm.arrs.len() - 1)
+    }
+    vm.arrs[i].v.clear()
+    vm.arrs[i].v.push(a)
+    vm.arrs[i].v.push(b)
+    vm.arrs[i].frozen = false
+    vm.arrs[i].cls = 0
+    ref(K_ARRAY, i)
+}
+/// Allocate an empty array with pre-reserved capacity `cap`, reusing a pooled free-list buffer when big enough.
+pub fn Vm.arr_cap_new(mut vm: Vm, cap: u64) -> u64 {
+    let i = vm.heap.take(K_ARRAY)
+    if i == NONE {
+        let v: Vec<u64> = Vec.with_capacity<u64>(cap)
+        vm.arrs.push(Arr { v: move v, frozen: false, cls: 0 })
+        i = vm.arrs.len() - 1
+    } else {
+        vm.arrs[i].v.clear()
+        if vm.arrs[i].v.cap() < cap { vm.arrs[i].v.reserve(cap - vm.arrs[i].v.cap()) }
+        vm.arrs[i].frozen = false
+        vm.arrs[i].cls = 0
+    }
+    let r = ref(K_ARRAY, i)
+    vm.heap.held.push(r)
+    r
+}
 pub fn Vm.arr_put(mut vm: Vm, move x: Arr) -> u64 {
     let i = vm.heap.take(K_ARRAY)
     if i == NONE { vm.arrs.push(move x); i = vm.arrs.len() - 1 } else { vm.arrs[i] = move x }
@@ -337,9 +370,10 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
     vm.heap.free[K_STR].clear()
     for i in 0..vm.strs.len() { if !bit(vm.heap.marks[K_STR], i) { if vm.strs[i].b.cap() > 64 { vm.strs[i] = Str { b: [], enc: 1, frozen: false, cls: 0 } } else { vm.strs[i].b.clear(); vm.strs[i].cls = 0; vm.strs[i].frozen = false; vm.strs[i].state = 0; vm.strs[i].ended = false }; vm.heap.free[K_STR].push(i.to_u32()) } }
     vm.heap.free[K_ARRAY].clear()
-    for i in 0..vm.arrs.len() { if !bit(vm.heap.marks[K_ARRAY], i) { if vm.arrs[i].v.cap() > 16 { vm.arrs[i] = Arr { v: [], frozen: false, cls: 0 } } else { vm.arrs[i].v.clear(); vm.arrs[i].cls = 0; vm.arrs[i].frozen = false }; vm.heap.free[K_ARRAY].push(i.to_u32()) } }
+    let kept_big: u64 = 0
+    for i in 0..vm.arrs.len() { if !bit(vm.heap.marks[K_ARRAY], i) { let c = vm.arrs[i].v.cap(); if c <= 16 || (c <= 2048 && kept_big < 8) { if c > 16 { kept_big = kept_big + 1 }; vm.arrs[i].v.clear(); vm.arrs[i].cls = 0; vm.arrs[i].frozen = false } else { vm.arrs[i] = Arr { v: [], frozen: false, cls: 0 } }; vm.heap.free[K_ARRAY].push(i.to_u32()) } }
     vm.heap.free[K_HASH].clear()
-    for i in 0..vm.hshs.len() { if !bit(vm.heap.marks[K_HASH], i) { vm.hshs[i] = Hsh { keys: [], vals: [], codes: [], table: [], live: 0, preset: NIL, maker: NIL, frozen: false, cls: 0, by_id: false, kw: false }; vm.heap.free[K_HASH].push(i.to_u32()) } }
+    for i in 0..vm.hshs.len() { if !bit(vm.heap.marks[K_HASH], i) { if vm.hshs[i].keys.cap() > 16 || vm.hshs[i].table.cap() > 0 { vm.hshs[i] = Hsh { keys: [], vals: [], codes: [], table: [], live: 0, preset: NIL, maker: NIL, frozen: false, cls: 0, by_id: false, kw: false } } else { vm.hshs[i].keys.clear(); vm.hshs[i].vals.clear(); vm.hshs[i].codes.clear(); vm.hshs[i].live = 0; vm.hshs[i].preset = NIL; vm.hshs[i].maker = NIL; vm.hshs[i].frozen = false; vm.hshs[i].cls = 0; vm.hshs[i].by_id = false; vm.hshs[i].kw = false; vm.hshs[i].head = 0; vm.hshs[i].walks = 0; vm.hshs[i].weak = 0 }; vm.heap.free[K_HASH].push(i.to_u32()) } }
     vm.heap.free[K_OBJECT].clear()
     for i in 0..vm.objs.len() { if !bit(vm.heap.marks[K_OBJECT], i) { vm.capi_doom(i); if vm.objs[i].iv.cap() > 16 { vm.objs[i] = Obj { cls: 0, frozen: false, iv: [] } } else { vm.objs[i].iv.clear(); vm.objs[i].cls = 0; vm.objs[i].frozen = false }; vm.heap.free[K_OBJECT].push(i.to_u32()) } }
     vm.heap.free[K_RANGE].clear()

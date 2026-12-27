@@ -51,7 +51,7 @@ class Array
   def map
     return to_enum(__called) { size } unless block_given?
 
-    out = []
+    out = Array.__cap(__size)
     i = 0
     while i < __size
       out << yield(__at(i))

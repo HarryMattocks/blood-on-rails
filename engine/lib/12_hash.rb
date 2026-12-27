@@ -32,13 +32,13 @@ class Hash
 
   # Loops go by place, with `__walk` keeping new keys out until `__walked`.
 
-  def each(&block)
-    return to_enum(__called) { size } unless block
+  def each
+    return to_enum(__called) { size } unless block_given?
 
     __walk
     i = -1
     begin
-      if __two?(&block)
+      if __two?
         yield __key(i), __val(i) while (i = __next(i + 1))
       else
         yield __pair(i) while (i = __next(i + 1))

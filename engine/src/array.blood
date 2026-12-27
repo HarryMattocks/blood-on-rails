@@ -1632,6 +1632,13 @@ fn k_yields_one(mut vm: Vm, a: Args) -> u64 {
 /// A value as conversion errors name it.
 /// rb: Array.__kind/1
 fn arr_kind(mut vm: Vm, a: Args) -> u64 { vm.text(vm.type_name(vm.st[a.at + 1])) }
+/// Empty array with reserved capacity for map/sort_by.
+/// rb: Array.__cap/1
+fn arr_cap(mut vm: Vm, a: Args) -> u64 {
+    let n = to_int(vm.st[a.at + 1])
+    let cap: u64 = if n <= 0 { 0 } else if n > 65536 { 65536 } else { n.to_u64() }
+    vm.arr_cap_new(cap)
+}
 /// rb: Comparable#==/1
 fn cmp_eq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let x = vm.st[a.at]

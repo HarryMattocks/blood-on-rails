@@ -439,6 +439,7 @@ fn Vm.copy_methods(mut vm: Vm, from: u32, to: u32) {
         vm.methods.push(Method { owner: to, ..d })
         let id = vm.methods.len().to_u32() - 1
         vm.classes[to.to_u64()].methods.insert(name, id)
+        vm.classes[to.to_u64()].m_bloom = vm.classes[to.to_u64()].m_bloom | mid_bloom(name)
     }
     let includes = vm.classes[from.to_u64()].includes.clone()
     let prepends = vm.classes[from.to_u64()].prepends.clone()
