@@ -10,6 +10,10 @@ pub shareable extern service Stacks {
     fn free(id: u32) = "bor_stack_free";
     fn switch(from: u32, to: u32) = "bor_stack_switch";
     fn left() -> u64 = "bor_stack_left";
+    /// Runs `main_body` where there is room for deep recursion.
+    fn run_main() = "bor_main_run";
+    fn ended(code: i32) = "bor_main_ended";
+    fn code() -> i32 = "bor_main_code";
     fn signal(sig: i32, how: i32) -> i32 = "bor_signal";
     fn quit(status: i32) = "bor_quit";
     fn signals() -> u64 = "bor_signals";

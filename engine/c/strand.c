@@ -69,6 +69,23 @@ uint64_t bor_state_cell(uint64_t bytes) {
   return (uint64_t)state;
 }
 
+/* What to swap to for `body` to start at the top of a new stack. */
+static void *fresh_stack(char *top, void (*body)(void)) {
+  uint64_t *sp = (uint64_t *)top;
+#if defined(__x86_64__)
+  /* It starts as if called: 8 bytes off 16. */
+  *--sp = 0;
+  *--sp = (uint64_t)body;
+  for (int i = 0; i < 6; i++) *--sp = 0;
+  *--sp = 0x0000037f00001f80ull;
+#else
+  sp -= 22;
+  memset(sp, 0, 176);
+  sp[11] = (uint64_t)body;
+#endif
+  return sp;
+}
+
 /* Gives strand `id` a stack that starts in bor_strand_body. 0 when there is no memory. */
 int32_t bor_stack_new(uint32_t id) {
   if (id >= room) {
@@ -87,19 +104,7 @@ int32_t bor_stack_new(uint32_t id) {
     if (map == MAP_FAILED) return 0;
     mprotect(map, GUARD_BYTES, PROT_NONE);
   }
-  uint64_t *sp = (uint64_t *)(map + STACK_BYTES);
-#if defined(__x86_64__)
-  /* `begin` starts as if called: 8 bytes off 16. */
-  *--sp = 0;
-  *--sp = (uint64_t)begin;
-  for (int i = 0; i < 6; i++) *--sp = 0;
-  *--sp = 0x0000037f00001f80ull;
-#else
-  sp -= 22;
-  memset(sp, 0, 176);
-  sp[11] = (uint64_t)begin;
-#endif
-  strands[id].sp = sp;
+  strands[id].sp = fresh_stack(map + STACK_BYTES, begin);
   strands[id].map = map;
   strands[id].stay = (BorStay){0};
   return 1;
@@ -116,10 +121,39 @@ void bor_stack_free(uint32_t id) {
   } else munmap(map, STACK_BYTES);
 }
 
+/* ---------- the main program's stack ---------- */
+
+/* What the system gives is 8 MB, and where it ends is a crash. Nested data can need more than that before CRuby gives up. */
+#define MAIN_BYTES ((size_t)256 << 20)
+static void *first, *big;
+static char *main_low;
+extern void bor_main_body(void);
+
+static int32_t main_code = 1;
+void bor_main_ended(int32_t code) { main_code = code; }
+int32_t bor_main_code(void) { return main_code; }
+
+static void main_begin(void) {
+  bor_main_body();
+  void *done;
+  bor_stack_swap(&done, first);
+}
+
+/* Runs bor_main_body on a stack of its own, or on the system's when there is no room for one. */
+void bor_main_run(void) {
+  char *map = mmap(0, MAIN_BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+  if (map == MAP_FAILED) { bor_main_body(); return; }
+  mprotect(map, GUARD_BYTES, PROT_NONE);
+  main_low = map + GUARD_BYTES;
+  big = fresh_stack(map + MAIN_BYTES, main_begin);
+  bor_stack_swap(&first, big);
+}
+
 static uint32_t standing;
 /* How many bytes of machine stack the running strand has left. */
 uint64_t bor_stack_left(void) {
   static char *base;
+  if (!base) base = main_low;
   char here, *low = base;
   if (standing && strands[standing].map) low = strands[standing].map + GUARD_BYTES;
   else if (!base) {

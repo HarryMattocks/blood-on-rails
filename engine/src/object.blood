@@ -1202,6 +1202,7 @@ pub fn Vm.show_in(mut vm: Vm, mut out: std.bytes.Bytes, v: u64) needs { Os } fai
             K_CLASS => { out.push_str(vm.class_name(slot(v).to_u32())); return },
             K_ARRAY => {
                 if vm.showing.contains(v) { out.push_str("[...]"); return }
+                vm.not_too_deep()?
                 vm.showing.push(v)
                 out.push_byte('[')
                 let i: u64 = 0
@@ -1217,6 +1218,7 @@ pub fn Vm.show_in(mut vm: Vm, mut out: std.bytes.Bytes, v: u64) needs { Os } fai
             K_HASH => {
                 if vm.hshs[slot(v)].live == 0 { out.push_str("{}"); return }
                 if vm.showing.contains(v) { out.push_str("{...}"); return }
+                vm.not_too_deep()?
                 vm.showing.push(v)
                 out.push_byte('{')
                 let i: u64 = 0

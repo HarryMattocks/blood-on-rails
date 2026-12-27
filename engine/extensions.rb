@@ -2,7 +2,7 @@
 
 # Compiles C extensions, unchanged, for the engine: against include/ and the C API library instead of CRuby's.
 #
-#   ruby extensions.rb OUT ruby SOURCE [NAME...]   the ones that come with Ruby, from its source tree
+#   ruby extensions.rb OUT ruby SOURCE [NAME...]   the ones that come with Ruby, from an unpacked release of it
 #   ruby extensions.rb OUT gems [NAME...]          those of the installed gems (NAME or NAME-VERSION)
 #
 # Each result goes to OUT/ext followed by the path of the file it stands for, which is where the engine looks when a program
@@ -35,7 +35,11 @@ class Extensions
     all = Dir["#{ext}/**/extconf.rb"].map { |file| File.dirname(file).delete_prefix("#{ext}/") }.sort
     all.reject! { |name| OWN.any? { |own| name == own || name.start_with?("#{own}/") } }
     all.select! { |name| names.any? { |n| name == n || name.start_with?("#{n}/") } } unless names.empty?
-    all.each { |name| build("#{ext}/#{name}", "ruby/#{name}", [arch], File.join(ext, name)) }
+    all.each { |name| build("#{ext}/#{name}", "ruby/#{name}", [arch]) }
+    # Those with an extconf.rb of our own.
+    Dir["#{HERE}/ext/*/extconf.rb"].map { |file| File.basename(File.dirname(file)) }.sort.each do |name|
+      build("#{HERE}/ext/#{name}", "ruby/#{name}", [arch], "BOR_RUBY_SOURCE" => File.expand_path(source)) if names.empty? || names.include?(name)
+    end
   end
 
   def gems(names)
@@ -48,7 +52,7 @@ class Extensions
 
         from = File.join(spec.full_gem_path, File.dirname(file))
         places = [spec.extension_dir, *spec.require_paths.map { |dir| File.expand_path(dir, spec.full_gem_path) }].uniq
-        build(from, "#{spec.full_name}/#{File.dirname(file)}", places, spec.full_gem_path)
+        build(from, "#{spec.full_name}/#{File.dirname(file)}", places)
       end
     end
     Gem::Specification.each { |spec| binary(spec) if names.empty? || names.include?(spec.name) || names.include?(spec.full_name) }
@@ -95,19 +99,19 @@ class Extensions
     from.extensions.each do |file|
       next unless file.end_with?("extconf.rb")
 
-      build("#{source}/#{File.dirname(file)}", "#{name}/#{File.dirname(file)}", shipped, source)
+      build("#{source}/#{File.dirname(file)}", "#{name}/#{File.dirname(file)}", shipped)
     end
   end
 
   # Compile in a copy, then put each result where every copy of CRuby's file is: under one of the places, or a place itself.
-  def build(from, name, places, whole)
+  def build(from, name, places, more = {})
     work = "#{@out}/build/#{name}"
     log = "#{work}.log"
     FileUtils.rm_rf(work)
     FileUtils.mkdir_p(work)
     into = "#{work}/installed"
     env = { "BOR_CAPI" => @library, "BOR_INCLUDE" => "#{HERE}/include", "RUBYOPT" => nil, "MAKEFLAGS" => nil,
-      "GEM_PATH" => [*Gem.path, @tools].join(":") }
+      "GEM_PATH" => [*Gem.path, @tools].join(":"), **more }
     ok = File.open(log, "w") do |out|
       how = { chdir: work, out: out, err: out }
       system(env, RbConfig.ruby, "-W0", "-r#{SETUP}", "#{from}/extconf.rb", **how) && File.exist?("#{work}/Makefile") &&

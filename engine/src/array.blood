@@ -103,7 +103,7 @@ pub fn Vm.comparing(vm: Vm, x: u64, y: u64, what: u64) -> bool {
 }
 
 /// Stop before the machine's own stack runs out.
-pub fn Vm.not_too_deep(mut vm: Vm) needs { Os } fails { Rb } { if vm.showing.len() > 12000 { let _ = vm.raise("SystemStackError", "stack level too deep")? } }
+pub fn Vm.not_too_deep(mut vm: Vm) needs { Os } fails { Rb } { if Stacks.left() < 393216 { let _ = vm.raise("SystemStackError", "stack level too deep")? } }
 
 /// Whether a value may lead back to where it is held, or run Ruby code when compared.
 @inline pub fn deep(v: u64) -> bool { let k = kind(v); k == K_ARRAY || k == K_HASH || k == K_OBJECT }
