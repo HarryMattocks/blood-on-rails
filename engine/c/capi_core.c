@@ -431,21 +431,21 @@ VALUE rb_funcall(VALUE me, ID id, int n, ...) {
   va_end(ap);
   return call(me, id, 0, n, a, Qnil);
 }
-VALUE bor_call(VALUE me, const char *name, int n, ...) {
+VALUE bor_call_id(VALUE me, ID id, int n, ...) {
   VALUE a[n > 0 ? n : 1];
   va_list ap;
   va_start(ap, n);
   for (int i = 0; i < n; i++) a[i] = va_arg(ap, VALUE);
   va_end(ap);
-  return call(me, rb_intern(name), 0, n, a, Qnil);
+  return call(me, id, 0, n, a, Qnil);
 }
-VALUE bor_core(VALUE me, VALUE klass, const char *name, int n, ...) {
+VALUE bor_core_id(VALUE me, VALUE klass, ID id, int n, ...) {
   VALUE a[n > 0 ? n : 1];
   va_list ap;
   va_start(ap, n);
   for (int i = 0; i < n; i++) a[i] = va_arg(ap, VALUE);
   va_end(ap);
-  return ask(call_core, me, (klass >> 8) << 32 | bor_id(rb_intern(name)), (uint32_t)n, a, Qnil);
+  return ask(call_core, me, (klass >> 8) << 32 | bor_id(id), (uint32_t)n, a, Qnil);
 }
 VALUE (rb_check_funcall)(VALUE me, ID id, int argc, const VALUE *argv) {
   if (!RTEST(ask3(responds, me, bor_id(id), 1))) return Qundef;
@@ -699,6 +699,53 @@ static uint64_t size(uint64_t i) {
 }
 static void sweep(void) { while (gone_count) let_go(gone[--gone_count]); }
 
+/* ---------- what the engine's records look like ---------- */
+
+BorView bor_view;
+__thread int bor_is_away __attribute__((tls_model("initial-exec")));
+/* The records shown, by what they are and by step. */
+static uint8_t seen[8][10][256];
+static uint32_t sizes[8];
+static void learn(uint32_t what, uint32_t step, const void *at, uint64_t bytes) {
+  if (what >= 8 || step >= 10 || bytes > sizeof seen[0][0]) { sizes[0] = UINT32_MAX; return; }
+  memcpy(seen[what][step], at, bytes);
+  if (step < 8) sizes[what] = (uint32_t)bytes;
+}
+/* The one place where a field is: it has `want` in the step that set it and 0 in the others. */
+static int field(int what, int step, uint32_t want, uint32_t width, uint32_t *at) {
+  int found = 0;
+  for (uint32_t i = 0; i + width <= sizes[what]; i += width) {
+    uint32_t v = 0;
+    memcpy(&v, seen[what][step] + i, width);
+    if (v != want) continue;
+    int other = 0;
+    for (int s = 0; s < 8; s++) if (s != step) { v = 0; memcpy(&v, seen[what][s] + i, width); if (v) other = 1; }
+    if (!other) { *at = i; found++; }
+  }
+  return found == 1;
+}
+/* The one place in `in` with the three words of a list. */
+static int list(const uint8_t *in, uint64_t bytes, const uint8_t *words, uint32_t *at) {
+  int found = 0;
+  for (uint64_t i = 0; i + 24 <= bytes; i += 8) if (!memcmp(in + i, words, 24)) { *at = (uint32_t)i; found++; }
+  return found == 1;
+}
+static int learned(const char *vm, uint64_t bytes) {
+  if (sizes[0] == UINT32_MAX) return 0;
+  const uint8_t *all = (const uint8_t *)vm;
+  BorView w = {0};
+  int ok = list(all, bytes, seen[0][0], &w.strs) && list(all, bytes, seen[1][0], &w.arrs) && list(all, bytes, seen[2][0], &w.hshs) && list(all, bytes, seen[3][0], &w.objs)
+    && list(seen[4][0], sizes[4], seen[4][9], &w.str.b) && field(4, 1, 81, 1, &w.str.enc) && field(4, 2, 1, 1, &w.str.frozen) && field(4, 3, 1633837924, 4, &w.str.cls) && field(4, 4, 113, 1, &w.str.state) && field(4, 5, 1, 1, &w.str.ended)
+    && list(seen[5][0], sizes[5], seen[5][9], &w.ary.v) && field(5, 2, 1, 1, &w.ary.frozen) && field(5, 3, 1633837924, 4, &w.ary.cls)
+    && list(seen[6][0], sizes[6], seen[6][9], &w.hash.keys) && list(seen[6][0], sizes[6], seen[6][8], &w.hash.vals) && field(6, 1, 81, 1, &w.hash.live) && field(6, 2, 1, 1, &w.hash.frozen) && field(6, 3, 1633837924, 4, &w.hash.cls)
+    && field(7, 2, 1, 1, &w.obj.frozen) && field(7, 3, 1633837924, 4, &w.obj.cls);
+  w.str.size = sizes[4]; w.ary.size = sizes[5]; w.hash.size = sizes[6]; w.obj.size = sizes[7];
+  if (getenv("BOR_CAPI_ASK")) ok = 0;
+  w.ok = ok;
+  bor_view = w;
+  return ok;
+}
+
 /* ---------- coming in ---------- */
 
 VALUE bor_path(const char *path) {
@@ -781,6 +828,8 @@ __attribute__((visibility("default"))) void bor_capi_library(const BorHost *host
   lib->has = has;
   lib->doom = doom;
   lib->size = size;
+  lib->learn = learn;
+  lib->learned = learned;
 }
 
 __attribute__((noreturn)) void bor_missing(const char *name) { rb_raise(rb_eNotImpError, "engine: the C function %s is not supported yet", name); }

@@ -17,3 +17,8 @@ module ObjectSpace
   end
 end
 RubyVM::FrozenCore.built_in["objspace"] = true
+
+class Thread
+  # For rb_thread_local_aref of the running thread.
+  def __c_locals = __now_fiber.__locals
+end

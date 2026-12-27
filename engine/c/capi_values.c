@@ -65,15 +65,34 @@ void (rb_errno_set)(int n) { errno = n; }
 
 static int is_data(VALUE v) { return (v & 0xff) == 0x14 && v >> 8 < bor_datas_room && bor_datas[v >> 8]; }
 int bor_type(VALUE v) { return is_data(v) ? T_DATA : (int)ask1(type, v); }
-VALUE bor_class_of(VALUE v) { return ask1(class_of, v); }
+#define CLASS(id) ((VALUE)(id) << 8 | 0x18)
+/* The class kept with a value, 0 for the plain one of its kind, or -1 when that has to be asked. */
+static int64_t own_class(VALUE v) {
+  switch (v & 0xff) {
+    case BOR_STR: return VIEW(v, BOR_STR) ? U32(STR(v), bor_view.str.cls) : -1;
+    case BOR_ARY: return VIEW(v, BOR_ARY) ? U32(ARY(v), bor_view.ary.cls) : -1;
+    case BOR_HASH: return VIEW(v, BOR_HASH) ? U32(HASH(v), bor_view.hash.cls) : -1;
+    case BOR_OBJ: return VIEW(v, BOR_OBJ) ? U32(OBJ(v), bor_view.obj.cls) : -1;
+    default: return -1;
+  }
+}
+static VALUE plain_class(VALUE v) { return (v & 0xff) == BOR_STR ? rb_cString : (v & 0xff) == BOR_ARY ? rb_cArray : rb_cHash; }
+VALUE bor_class_of(VALUE v) {
+  int64_t c = own_class(v);
+  return c < 0 || (c == 0 && (v & 0xff) == BOR_OBJ) ? ask1(class_of, v) : c ? CLASS(c) : plain_class(v);
+}
 /* Flags of values that have none: those C sets for itself. */
 static st_table *extra_flags;
 VALUE bor_flags(VALUE v) {
   if (RB_SPECIAL_CONST_P(v)) return 0;
+  if (VIEW(v, BOR_STR) && !(extra_flags && extra_flags->num_entries)) {
+    char *i = STR(v);
+    return T_STRING | RSTRING_NOEMBED | (VALUE)U8(i, bor_view.str.enc) << 22 | (VALUE)U8(i, bor_view.str.state) << 20 | (U8(i, bor_view.str.frozen) ? (VALUE)RUBY_FL_FREEZE : 0);
+  }
   VALUE f = (VALUE)rb_type(v), more = 0;
   if (is_data(v)) f |= bor_datas[v >> 8]->basic.flags;
   else if (extra_flags && st_lookup(extra_flags, v, &more)) f |= more;
-  if (RTEST(ask1(frozen, v))) f |= RUBY_FL_FREEZE;
+  if (RTEST(rb_obj_frozen_p(v))) f |= RUBY_FL_FREEZE;
   if (RB_TYPE_P(v, T_STRING)) f |= RSTRING_NOEMBED | (VALUE)ask1(str_enc, v) << 22 | (VALUE)ask1(str_known, v) << 20;
   if (RB_TYPE_P(v, T_CLASS) && (ask1(class_flags, v) & 2)) f |= RUBY_FL_SINGLETON;
   return f;
@@ -263,6 +282,14 @@ double (rb_big2dbl)(VALUE v) {
   return d;
 }
 double (rb_num2dbl)(VALUE v) {
+  if ((v & 3) == 2) { /* As in CRuby: the two low bits held the tag, and bit 60 tells them back. */
+    uint64_t b = (2 - (v >> 63 & 1)) | (v & ~(uint64_t)3);
+    b = b >> 3 | b << 61;
+    double d;
+    memcpy(&d, &b, 8);
+    return d;
+  }
+  if (RB_FIXNUM_P(v)) return (double)RB_FIX2LONG(v);
   if (!RB_FLOAT_TYPE_P(v) && !INTEGER(v)) {
     const char *s = RB_TYPE_P(v, T_STRING) ? "string" : shown(v);
     if (s) rb_raise(rb_eTypeError, "no implicit conversion to float from %s", s);
@@ -275,7 +302,13 @@ double (rb_num2dbl)(VALUE v) {
   return d;
 }
 double (rb_float_value)(VALUE v) { return rb_num2dbl(v); }
-VALUE (rb_float_new)(double d) { uint64_t b; memcpy(&b, &d, 8); return ask1(float_new, b); }
+VALUE (rb_float_new)(double d) {
+  uint64_t b;
+  memcpy(&b, &d, 8);
+  int top = (int)(b >> 60 & 7);
+  if ((top == 3 || top == 4) && b != 0x3000000000000000ull) return ((b << 3 | b >> 61) & ~(uint64_t)3) | 2;
+  return ask1(float_new, b);
+}
 VALUE (rb_float_new_in_heap)(double d) { return rb_float_new(d); }
 VALUE (rb_flo_div_flo)(VALUE a, VALUE b) { return DBL2NUM(rb_num2dbl(a) / rb_num2dbl(b)); }
 VALUE (rb_dbl2big)(double d) {
@@ -467,8 +500,11 @@ VALUE (rb_complex_arg)(VALUE v) { return bor_call(v, "arg", 0); }
 
 /* ---------- arrays ---------- */
 
-long bor_ary_len(VALUE a) { return (long)ask1(ary_len, a); }
-VALUE *bor_ary_ptr(VALUE a) { return (VALUE *)ask1(ary_ptr, a); }
+long bor_ary_len(VALUE a) { return VIEW(a, BOR_ARY) ? (long)VEC(ARY(a), bor_view.ary.v)->len : (long)ask1(ary_len, a); }
+VALUE *bor_ary_ptr(VALUE a) {
+  if (VIEW(a, BOR_ARY)) { BorVec *v = VEC(ARY(a), bor_view.ary.v); if (v->len) return (VALUE *)v->at; }
+  return (VALUE *)ask1(ary_ptr, a);
+}
 VALUE *(rb_ary_ptr_use_start)(VALUE a) { return bor_ary_ptr(a); }
 void (rb_ary_ptr_use_end)(VALUE a) { (void)a; }
 void (rb_ary_detransient)(VALUE a) { (void)a; }
@@ -491,7 +527,9 @@ void (rb_ary_modify)(VALUE a) { ask3(ary_cat, a, 0, 0); }
 VALUE (rb_ary_freeze)(VALUE a) { return rb_obj_freeze(a); }
 VALUE (rb_ary_push)(VALUE a, VALUE v) { return ask2(ary_push, a, v); }
 VALUE (rb_ary_cat)(VALUE a, const VALUE *v, long n) { return ask3(ary_cat, a, v, n); }
-VALUE (rb_ary_entry)(VALUE a, long i) { return ask2(ary_entry, a, i); }
+VALUE (rb_ary_entry)(VALUE a, long i) {
+  if (VIEW(a, BOR_ARY)) { BorVec *v = VEC(ARY(a), bor_view.ary.v); long n = (long)v->len; if (i < 0) i += n; return i < 0 || i >= n ? Qnil : ((VALUE *)v->at)[i]; }
+  return ask2(ary_entry, a, i); }
 void (rb_ary_store)(VALUE a, long i, VALUE v) { ask3(ary_store, a, i, v); }
 VALUE (rb_ary_pop)(VALUE a) { return bor_core(a, rb_cArray, "pop", 0); }
 VALUE (rb_ary_shift)(VALUE a) { return bor_core(a, rb_cArray, "shift", 0); }
@@ -539,14 +577,14 @@ VALUE (rb_hash_delete_if)(VALUE h) { return rb_funcall_with_block(h, rb_intern("
 VALUE (rb_hash_clear)(VALUE h) { return bor_core(h, rb_cHash, "clear", 0); }
 VALUE (rb_hash_dup)(VALUE h) { return bor_call(h, "dup", 0); }
 VALUE (rb_hash_freeze)(VALUE h) { return rb_obj_freeze(h); }
-VALUE (rb_hash_size)(VALUE h) { return SIZET2NUM(ask1(hash_size, h)); }
-size_t (rb_hash_size_num)(VALUE h) { return ask1(hash_size, h); }
+VALUE (rb_hash_size)(VALUE h) { return SIZET2NUM(rb_hash_size_num(h)); }
+size_t (rb_hash_size_num)(VALUE h) { if (VIEW(h, BOR_HASH)) return *(uint64_t *)(HASH(h) + bor_view.hash.live); return ask1(hash_size, h); }
 VALUE (rb_hash_keys)(VALUE h) { return bor_core(h, rb_cHash, "keys", 0); }
 VALUE (rb_hash_values)(VALUE h) { return bor_core(h, rb_cHash, "values", 0); }
 VALUE (rb_hash_has_key)(VALUE h, VALUE k) { return RBOOL(rb_hash_lookup2(h, k, Qundef) != Qundef); }
 VALUE (rb_hash_update_by)(VALUE h, VALUE o, rb_hash_update_func *f) {
   VALUE k, v, was;
-  for (uint64_t at = 0; (at = ask4(hash_next, o, at, &k, &v));) rb_hash_aset(h, k, f && (was = rb_hash_lookup2(h, k, Qundef)) != Qundef ? f(k, was, v) : v);
+  for (uint64_t at = 0; (at = bor_next(o, at, &k, &v));) rb_hash_aset(h, k, f && (was = rb_hash_lookup2(h, k, Qundef)) != Qundef ? f(k, was, v) : v);
   return h;
 }
 VALUE (rb_hash_set_ifnone)(VALUE h, VALUE v) { ask3(hash_preset, h, 1, v); return h; }
@@ -557,7 +595,7 @@ typedef struct { VALUE h; EachPair *f; VALUE arg; } Walk;
 static VALUE walk(VALUE p) {
   Walk *w = (Walk *)p;
   VALUE k, v;
-  for (uint64_t at = 0; (at = ask4(hash_next, w->h, at, &k, &v));) {
+  for (uint64_t at = 0; (at = bor_next(w->h, at, &k, &v));) {
     int r = w->f(k, v, w->arg);
     if (r == ST_DELETE) rb_hash_delete(w->h, k);
     else if (r == ST_STOP) break;
@@ -586,7 +624,7 @@ VALUE (rb_env_clear)(void) { return bor_call(bor_path("ENV"), "clear", 0); }
 
 /* ---------- objects ---------- */
 
-VALUE (rb_obj_class)(VALUE v) { return ask1(real_class, v); }
+VALUE (rb_obj_class)(VALUE v) { return own_class(v) == 0 && (v & 0xff) != BOR_OBJ ? plain_class(v) : ask1(real_class, v); }
 VALUE (rb_class_of)(VALUE v);
 const char *(rb_obj_classname)(VALUE v) { return rb_class2name(rb_obj_class(v)); }
 VALUE (rb_class_real)(VALUE k) { while (k && RTEST(k) && (ask1(class_flags, k) & 2)) k = ask1(class_up, k); return k; }
@@ -603,7 +641,15 @@ VALUE (rb_obj_init_copy)(VALUE v, VALUE from) {
 }
 VALUE (rb_obj_freeze)(VALUE v) { return ask1(freeze, v); }
 void rb_obj_freeze_inline(VALUE v) { ask1(freeze, v); }
-VALUE (rb_obj_frozen_p)(VALUE v) { return ask1(frozen, v); }
+VALUE (rb_obj_frozen_p)(VALUE v) {
+  switch (v & 0xff) {
+    case BOR_STR: if (VIEW(v, BOR_STR)) return RBOOL(U8(STR(v), bor_view.str.frozen)); break;
+    case BOR_ARY: if (VIEW(v, BOR_ARY)) return RBOOL(U8(ARY(v), bor_view.ary.frozen)); break;
+    case BOR_HASH: if (VIEW(v, BOR_HASH)) return RBOOL(U8(HASH(v), bor_view.hash.frozen)); break;
+    case BOR_OBJ: if (VIEW(v, BOR_OBJ)) return RBOOL(U8(OBJ(v), bor_view.obj.frozen)); break;
+  }
+  return ask1(frozen, v);
+}
 VALUE (rb_obj_id)(VALUE v) { return ask1(id_of, v); }
 VALUE (rb_memory_id)(VALUE v) { return ask1(id_of, v); }
 VALUE (rb_obj_hide)(VALUE v) { return v; }
@@ -801,7 +847,7 @@ VALUE (rb_class_get_superclass)(VALUE k) { return ask1(class_up, k); }
 VALUE (rb_class_inherited_p)(VALUE k, VALUE o) { return bor_core(k, rb_cModule, "<=", 1, o); }
 VALUE (rb_class_subclasses)(VALUE k) { return bor_core(k, rb_cClass, "subclasses", 0); }
 VALUE (rb_class_attached_object)(VALUE k) { return bor_core(k, rb_cClass, "attached_object", 0); }
-#define METHODS(fn, name) VALUE (fn)(int argc, const VALUE *argv, VALUE m) { return rb_funcallv(m, rb_intern(name), argc, argv); }
+#define METHODS(fn, name) VALUE (fn)(int argc, const VALUE *argv, VALUE m) { return rb_funcallv(m, NAMED(name), argc, argv); }
 METHODS(rb_class_instance_methods, "instance_methods") METHODS(rb_class_public_instance_methods, "public_instance_methods")
 METHODS(rb_class_private_instance_methods, "private_instance_methods") METHODS(rb_class_protected_instance_methods, "protected_instance_methods")
 void (rb_attr)(VALUE k, ID id, int read, int write, int ex) { if (read) bor_call(k, "attr_reader", 1, ID2SYM(id)); if (write) bor_call(k, "attr_writer", 1, ID2SYM(id)); }
@@ -877,7 +923,7 @@ int (rb_get_kwargs)(VALUE h, const ID *table, int required, int optional, VALUE 
 VALUE (rb_extract_keywords)(VALUE *h) {
   if (NIL_P(*h) || ask1(hash_size, *h) == 0) return 0;
   VALUE keys = rb_hash_new(), others = 0, k, v;
-  for (uint64_t at = 0; (at = ask4(hash_next, *h, at, &k, &v));) { if (SYMBOL_P(k)) rb_hash_aset(keys, k, v); else rb_hash_aset(others ? others : (others = rb_hash_new()), k, v); }
+  for (uint64_t at = 0; (at = bor_next(*h, at, &k, &v));) { if (SYMBOL_P(k)) rb_hash_aset(keys, k, v); else rb_hash_aset(others ? others : (others = rb_hash_new()), k, v); }
   *h = others;
   return ask1(hash_size, keys) ? keys : 0;
 }

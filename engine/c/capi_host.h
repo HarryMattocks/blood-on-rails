@@ -23,6 +23,8 @@ typedef struct {
   uint64_t (*api)(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e);
   /* An encoding by its place in Encoding.list. */
   const void *(*enc)(int index);
+  /* The address of the engine's Vm while C runs. */
+  uint64_t *vm;
   /* The running strand's innermost stay. */
   BorFrame **top;
 } BorHost;
@@ -34,6 +36,9 @@ typedef struct {
   int (*has)(uint64_t slot);
   void (*doom)(uint64_t slot);
   uint64_t (*size)(uint64_t slot);
+  /* What the engine's records look like: see Vm.capi_learn. */
+  void (*learn)(uint32_t what, uint32_t step, const void *at, uint64_t bytes);
+  int (*learned)(const char *vm, uint64_t bytes);
 } BorLib;
 
 /* What c/strand.c keeps for each stack while another one runs: the innermost stay, and where its outermost one began. */

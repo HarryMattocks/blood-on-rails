@@ -25,6 +25,11 @@ uint64_t bor_capi_cell(void) { return (uint64_t)cell; }
 uint64_t bor_capi_scratch(void) { return (uint64_t)lent; }
 uint64_t bor_capi_addr(void *p) { return (uint64_t)p; }
 
+static _Alignas(16) char room_for[1024];
+uint64_t bor_capi_room(void) { memset(room_for, 0, sizeof room_for); return (uint64_t)room_for; }
+void bor_capi_learn(uint32_t what, uint32_t step, uint64_t bytes) { if (bytes <= sizeof room_for) lib.learn(what, step, room_for, bytes); }
+int32_t bor_capi_learned(void *spot, uint64_t bytes) { return lib.learned((char *)spot - distance, bytes); }
+
 static int64_t say(char *why, size_t room, const char *text) {
   size_t n = strlen(text);
   if (n > room) n = room;
@@ -58,6 +63,7 @@ int64_t bor_capi_start(const char *path, size_t len, uint64_t away, char *why, s
   static BorHost host;
   host.api = bor_api;
   host.enc = bor_enc;
+  host.vm = cell;
   host.top = &bor_stay.top;
   init(&host, &lib);
   return 0;
@@ -70,7 +76,7 @@ static void add(const uint64_t *from, uint64_t n);
 /* Both texts end with a NUL. */
 int64_t bor_capi_open(const char *path, size_t len, const char *init, size_t len2, char *why, size_t room) {
   (void)len; (void)len2;
-  void *h = dlopen(path, RTLD_LAZY);
+  void *h = dlopen(path, RTLD_LAZY | RTLD_GLOBAL);
   if (!h) return say(why, room, dlerror());
   /* Every file that includes our ruby.h carries this. Values and structures differ from CRuby's, so nothing else may run. */
   if (!dlsym(h, "bor_abi_1")) {

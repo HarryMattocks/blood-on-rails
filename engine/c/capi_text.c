@@ -58,9 +58,10 @@ rb_encoding *(rb_to_encoding)(VALUE v) {
   return rb_enc_from_index(i);
 }
 int (rb_enc_get_index)(VALUE v) {
+  if (VIEW(v, BOR_STR)) return U8(STR(v), bor_view.str.enc);
   if (RB_INTEGER_TYPE_P(v) || NIL_P(v) || v == Qtrue || v == Qfalse || RB_FLOAT_TYPE_P(v)) return -1;
   if (RB_TYPE_P(v, T_FILE)) { VALUE e = bor_call(v, "internal_encoding", 0); if (NIL_P(e)) e = bor_call(v, "external_encoding", 0); return NIL_P(e) ? -1 : rb_to_encoding_index(e); }
-  if (RB_TYPE_P(v, T_STRING)) return (int)ask1(str_enc, v);
+  if (RB_TYPE_P(v, T_STRING)) return VIEW(v, BOR_STR) ? U8(STR(v), bor_view.str.enc) : (int)ask1(str_enc, v);
   if (SYMBOL_P(v) || RB_TYPE_P(v, T_REGEXP) || RTEST(rb_obj_is_kind_of(v, rb_cEncoding))) return (int)(int64_t)ask1(enc_of, v);
   return -1;
 }
@@ -131,7 +132,9 @@ char *(rb_enc_nth)(const char *p, const char *e, long n, rb_encoding *enc) {
   else while (p < e && n--) p += rb_enc_mbclen(p, e, enc);
   return (char *)(p > e ? e : p);
 }
-int (rb_enc_str_coderange)(VALUE s) { return (int)ask1(str_state, s) << 20; }
+int (rb_enc_str_coderange)(VALUE s) {
+  if (VIEW(s, BOR_STR) && U8(STR(s), bor_view.str.state)) return U8(STR(s), bor_view.str.state) << 20;
+  return (int)ask1(str_state, s) << 20; }
 int (rb_enc_str_asciionly_p)(VALUE s) { rb_encoding *e = rb_enc_get(s); return rb_enc_asciicompat(e) && rb_enc_str_coderange(s) == ENC_CODERANGE_7BIT; }
 long (rb_str_coderange_scan_restartable)(const char *s, const char *e, rb_encoding *enc, int *cr) {
   const char *p = s;
@@ -167,9 +170,16 @@ int (rb_symname_p)(const char *s) { return rb_enc_symname_p(s, rb_ascii8bit_enco
 
 /* ---------- strings: where their bytes are ---------- */
 
-long bor_str_len(VALUE s) { return (long)ask1(str_len, s); }
-char *bor_str_ptr(VALUE s) { return (char *)ask2(str_mem, s, 0); }
-char *bor_str_mem(VALUE s, long *n) { return (char *)ask2(str_mem, s, n); }
+long bor_str_len(VALUE s) { return VIEW(s, BOR_STR) ? (long)VEC(STR(s), bor_view.str.b)->len : (long)ask1(str_len, s); }
+char *bor_str_mem(VALUE s, long *n) {
+  if (VIEW(s, BOR_STR)) {
+    char *i = STR(s);
+    /* Once it has been lent and not changed since, it is where it was, with its NUL. */
+    if (U8(i, bor_view.str.ended)) { BorVec *b = VEC(i, bor_view.str.b); if (n) *n = (long)b->len; return b->at; }
+  }
+  return (char *)ask2(str_mem, s, n);
+}
+char *bor_str_ptr(VALUE s) { return bor_str_mem(s, 0); }
 /* The length was set, and a NUL goes after it. */
 static VALUE sized(VALUE s) { bor_str_ptr(s); return s; }
 

@@ -395,10 +395,10 @@ int (ruby_snprintf)(char *to, size_t n, const char *fmt, ...) { va_list ap; va_s
 
 /* ---------- threads ---------- */
 
-static VALUE current(void) { return bor_call(rb_cThread, "current", 0); }
+static VALUE current(void) { return ask0(thread_now); }
 VALUE (rb_thread_current)(void) { return current(); }
 VALUE (rb_thread_main)(void) { return bor_call(rb_cThread, "main", 0); }
-VALUE (rb_thread_local_aref)(VALUE t, ID id) { return bor_call(t, "[]", 1, ID2SYM(id)); }
+VALUE (rb_thread_local_aref)(VALUE t, ID id) { return t == current() ? rb_hash_lookup(ask0(locals), ID2SYM(id)) : bor_call(t, "[]", 1, ID2SYM(id)); }
 VALUE (rb_thread_local_aset)(VALUE t, ID id, VALUE v) { return bor_call(t, "[]=", 2, ID2SYM(id), v); }
 VALUE (rb_thread_wakeup)(VALUE t) { return bor_call(t, "wakeup", 0); }
 VALUE (rb_thread_wakeup_alive)(VALUE t) { return RTEST(bor_call(t, "alive?", 0)) ? bor_call(t, "wakeup", 0) : Qnil; }
@@ -443,6 +443,7 @@ static pthread_t engine_thread;
 static void say(Helper *h, char what) { while (write(h->said[1], &what, 1) < 0 && errno == EINTR) {} }
 static void *help(void *p) {
   Helper *h = helper_here = p;
+  bor_is_away = 1;
   pthread_mutex_lock(&h->lock);
   for (;;) {
     while (!h->busy) pthread_cond_wait(&h->go, &h->lock);
@@ -547,11 +548,19 @@ void *(rb_thread_call_with_gvl)(void *(*f)(void *), void *arg) {
 /* Some C reads a string's length and the like without the lock, which in CRuby is only a look into memory. From a helper
    it is asked of the engine's thread. */
 uint64_t (*bor_direct)(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e);
+#ifdef BOR_COUNT
+/* How often each operation is asked for: build with BOR_CAPI_FLAGS=-DBOR_COUNT. */
+static uint64_t bor_counts[OP_COUNT];
+__attribute__((destructor)) static void tell(void) { for (int i = 0; i < OP_COUNT; i++) if (bor_counts[i]) fprintf(stderr, "%12lu op %d\n", (unsigned long)bor_counts[i], i); }
+#endif
 int bor_away(void) { return helper_here != 0; }
 typedef struct { uint32_t op; uint64_t a, b, c, d, e, r; } Asked;
 static void *answer(void *p) { Asked *q = p; q->r = bor_direct(q->op, q->a, q->b, q->c, q->d, q->e); return 0; }
 uint64_t bor_any_thread(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
   if (__builtin_expect(!helper_here, 1)) {
+#ifdef BOR_COUNT
+    bor_counts[op]++;
+#endif
     /* Asking the engine something leaves C's errno alone. */
     int keep = errno;
     uint64_t r = bor_direct(op, a, b, c, d, e);

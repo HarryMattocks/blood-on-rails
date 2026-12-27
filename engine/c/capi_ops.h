@@ -111,11 +111,13 @@ enum {
   OP_collect = 108,
   OP_weigh = 109,
   OP_check_ints = 110,
-  OP_io_ahead = 111,
-  OP_thread_count = 112,
-  OP_park = 113,
-  OP_source = 114,
-  OP_last_match = 115,
-  OP_main = 116,
-  OP_COUNT = 117
+  OP_thread_now = 111,
+  OP_locals = 112,
+  OP_io_ahead = 113,
+  OP_thread_count = 114,
+  OP_park = 115,
+  OP_source = 116,
+  OP_last_match = 117,
+  OP_main = 118,
+  OP_COUNT = 119
 };

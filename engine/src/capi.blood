@@ -17,6 +17,10 @@ pub shareable extern service Cext {
     fn enter(mut spot: Spot, op: u32, a: u64, b: u64, c: u64, d: u64, argv: [u64]) -> u64 = "bor_capi_enter";
     fn addr(@ptr mut b: [u8]) -> u64 = "bor_capi_addr";
     fn addr64(@ptr mut b: [u64]) -> u64 = "bor_capi_addr";
+    /// A wiped place for one record, for C to learn what the engine's records look like.
+    fn room() -> u64 = "bor_capi_room";
+    fn learn(what: u32, step: u32, bytes: u64) = "bor_capi_learn";
+    fn learned(mut spot: Spot, bytes: u64) -> i32 = "bor_capi_learned";
     /// The words that may be values on the C stacks and in what C registered.
     fn roots(strand: i32, mut count: u64) -> u64 = "bor_capi_roots";
     /// What the last mark function marked (E_MARK).
@@ -46,12 +50,14 @@ pub struct Capi {
     stale: bool,
     /// A mark function is running: no collection starts now.
     marking: bool,
+    /// The fiber-local variables of the strand whose serial this is.
+    locals: u64, locals_of: u64,
     /// The error that a C rescue or ensure function is at work on, and the frames and strand it was called from.
     err: u64, err_at: u64, err_in: u32,
     /// Strings that C has locked. They are marked frozen for as long.
     locked: Map<u64, bool>,
 }
-pub fn Capi.new() -> Capi { Capi { spot: Spot { n: 0 }, on: false, allocs: Map.new<u32, u64>(), first: Map.new<u64, u32>(), looked: 0, globals: Map.new<u32, (u64, u64, u64)>(), types: Map.new<u32, u64>(), call: 0, block: 0, stale: false, marking: false, err: NIL, err_at: 0, err_in: 0, locked: Map.new<u64, bool>() } }
+pub fn Capi.new() -> Capi { Capi { spot: Spot { n: 0 }, on: false, allocs: Map.new<u32, u64>(), first: Map.new<u64, u32>(), looked: 0, globals: Map.new<u32, (u64, u64, u64)>(), types: Map.new<u32, u64>(), call: 0, block: 0, stale: false, marking: false, locals: NIL, locals_of: 0, err: NIL, err_at: 0, err_in: 0, locked: Map.new<u64, bool>() } }
 
 // c/capi.h has the same numbers.
 const E_CALL: u32 = 0
@@ -99,6 +105,7 @@ fn Vm.capi_start(mut vm: Vm) needs { Os } fails { Rb } {
     let n = Cext.start(lib, distance, mut why)
     if n != 0 { let t = std.text.from_utf8_lossy(why[0..std.num.min(std.num.max(n, 0).to_u64(), 512)]); vm.raise("LoadError", t)? }
     vm.into_c(E_START, 0, 0, 0, 0, [])?
+    vm.capi_learn()
     let core = vm.singleton(cls_val(vm.c.core))?
     let name = vm.intern("__c_call")
     vm.capi.call = vm.methods[vm.find(core, name, 0).to_u64()].a
@@ -107,6 +114,77 @@ fn Vm.capi_start(mut vm: Vm) needs { Os } fails { Rb } {
     vm.methods.push(Method { root: 0, seat: 0, ..vm.methods[m.to_u64()] })
     vm.capi.block = vm.methods.len().to_u32() - 1
     vm.capi.on = true
+}
+
+/// Let C read lengths, addresses and classes by itself, as CRuby's macros do. What a record looks like in memory is up to
+/// the compiler, so C is shown some: each step sets one field of an otherwise blank one, and C looks where it changed. If
+/// any answer is not the only one, C goes on asking (docs/C-EXTENSIONS.md).
+fn Vm.capi_learn(mut vm: Vm) needs { Os } {
+    // Where the tables are: the Vm holds the same three words as the room does now.
+    let strs: std.ffi.MutPtr<Vec<Str>> = std.ffi.MutPtr.from_raw(Cext.room())
+    strs.put(std.mem.take(mut vm.strs))
+    Cext.learn(0, 0, 24)
+    vm.strs = strs.take()
+    let arrs: std.ffi.MutPtr<Vec<Arr>> = std.ffi.MutPtr.from_raw(Cext.room())
+    arrs.put(std.mem.take(mut vm.arrs))
+    Cext.learn(1, 0, 24)
+    vm.arrs = arrs.take()
+    let hshs: std.ffi.MutPtr<Vec<Hsh>> = std.ffi.MutPtr.from_raw(Cext.room())
+    hshs.put(std.mem.take(mut vm.hshs))
+    Cext.learn(2, 0, 24)
+    vm.hshs = hshs.take()
+    let objs: std.ffi.MutPtr<Vec<Obj>> = std.ffi.MutPtr.from_raw(Cext.room())
+    objs.put(std.mem.take(mut vm.objs))
+    Cext.learn(3, 0, 24)
+    vm.objs = objs.take()
+    // A string: its bytes, then encoding, frozen, class, state and ended.
+    let bytes: std.ffi.MutPtr<Vec<u8>> = std.ffi.MutPtr.from_raw(Cext.room())
+    bytes.put([1, 2, 3])
+    Cext.learn(4, 9, 24)
+    let b = bytes.take()
+    for step in 0..6 {
+        let p: std.ffi.MutPtr<Str> = std.ffi.MutPtr.from_raw(Cext.room())
+        p.put(Str { b: move b, enc: if step == 1 { 81 } else { 0 }, frozen: step == 2, cls: if step == 3 { 1633837924 } else { 0 }, state: if step == 4 { 113 } else { 0 }, ended: step == 5 })
+        Cext.learn(4, step.to_u32(), std.mem.size_of<Str>())
+        let s = p.take()
+        b = std.mem.take(mut s.b)
+    }
+    // An array: its values, then frozen and class.
+    let words: std.ffi.MutPtr<Vec<u64>> = std.ffi.MutPtr.from_raw(Cext.room())
+    words.put([NIL, NIL])
+    Cext.learn(5, 9, 24)
+    let v = words.take()
+    for step in [0u32, 2, 3] {
+        let p: std.ffi.MutPtr<Arr> = std.ffi.MutPtr.from_raw(Cext.room())
+        p.put(Arr { v: move v, frozen: step == 2, cls: if step == 3 { 1633837924 } else { 0 } })
+        Cext.learn(5, step, std.mem.size_of<Arr>())
+        let a = p.take()
+        v = std.mem.take(mut a.v)
+    }
+    // A hash: its keys and values, then how many pairs it has, frozen and class.
+    let _ = Cext.room()
+    words.put([NIL, NIL])
+    Cext.learn(6, 9, 24)
+    let keys = words.take()
+    let _ = Cext.room()
+    words.put([NIL, NIL])
+    Cext.learn(6, 8, 24)
+    let vals = words.take()
+    for step in [0u32, 1, 2, 3] {
+        let p: std.ffi.MutPtr<Hsh> = std.ffi.MutPtr.from_raw(Cext.room())
+        p.put(Hsh { keys: move keys, vals: move vals, codes: [], table: [], live: if step == 1 { 81 } else { 0 }, preset: 0, maker: 0, frozen: step == 2, cls: if step == 3 { 1633837924 } else { 0 }, by_id: false, kw: false })
+        Cext.learn(6, step, std.mem.size_of<Hsh>())
+        let h = p.take()
+        keys = std.mem.take(mut h.keys)
+        vals = std.mem.take(mut h.vals)
+    }
+    for step in [0u32, 2, 3] {
+        let p: std.ffi.MutPtr<Obj> = std.ffi.MutPtr.from_raw(Cext.room())
+        p.put(Obj { cls: if step == 3 { 1633837924 } else { 0 }, frozen: step == 2, iv: [] })
+        Cext.learn(7, step, std.mem.size_of<Obj>())
+        let _ = p.take()
+    }
+    let _ = Cext.learned(mut vm.capi.spot, std.mem.size_of<Vm>())
 }
 
 /// Load an extension and run its Init function.
@@ -227,6 +305,7 @@ fn Vm.may_be(vm: Vm, v: u64) -> bool {
 pub fn Vm.capi_marks(mut vm: Vm) needs { Os } {
     if !vm.capi.on { return }
     vm.heap.mark(vm.capi.err)
+    vm.heap.mark(vm.capi.locals)
     for v in vm.capi.locked.keys_view() { vm.heap.mark(v) }
     let n = 0u64
     let at = Cext.roots(-1, mut n)
@@ -341,6 +420,18 @@ fn peek(at: u64) -> u64 needs { Os } { let p: std.ffi.Ptr<u64> = std.ffi.Ptr.fro
 
 /// c: str_new
 fn c_str_new(mut vm: Vm, at: u64, n: u64, enc: u64) -> u64 needs { Os } {
+    let i = if at != 0 && n < 256 { vm.heap.take(K_STR) } else { NONE }
+    if i != NONE {
+        // Into the buffer of one that is gone.
+        let b = std.mem.take(mut vm.strs[i].b)
+        b.clear()
+        let from = lent_bytes(at, n)
+        b.push_bytes(from)
+        vm.strs[i] = Str { b: move b, enc: enc.to_u8(), frozen: false, cls: 0 }
+        let v = ref(K_STR, i)
+        vm.hold_on(v)
+        return v
+    }
     let b: Vec<u8> = []
     b.reserve(n + 4)
     if at != 0 { let from = lent_bytes(at, n); b.push_bytes(from) } else { while b.len() < n { b.push(0) } }
@@ -950,6 +1041,20 @@ fn c_weigh(mut vm: Vm, bytes: u64) -> u64 { vm.heap.weigh(bytes / 64); 0 }
 /// Let the other threads have a turn, and look at interrupts.
 /// c: check_ints
 fn c_check_ints(mut vm: Vm) -> u64 needs { Os } fails { Rb } { if vm.strands.many { vm.give_way() }; vm.poked(false)?; 0 }
+/// The running thread, and the hash of the running fiber's variables.
+/// c: thread_now
+fn c_thread_now(mut vm: Vm) -> u64 { vm.strands.threads[vm.strands.thread.to_u64()].obj }
+/// c: locals
+fn c_locals(mut vm: Vm) -> u64 needs { Os } fails { Rb } {
+    let serial = vm.strands.all[vm.strands.now.to_u64()].serial
+    if vm.capi.locals_of != serial || vm.capi.locals == NIL {
+        let id = vm.intern("__c_locals")
+        let me = c_thread_now(mut vm)
+        vm.capi.locals = vm.call(me, id, [], NIL)?
+        vm.capi.locals_of = serial
+    }
+    vm.capi.locals
+}
 /// How much an IO has read ahead.
 /// c: io_ahead
 fn c_io_ahead(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { let f = vm.io_made(v)?; vm.io.files[f].r.left() + vm.io.files[f].c.left() }
