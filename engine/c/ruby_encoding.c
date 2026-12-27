@@ -57,7 +57,9 @@ int bor_enc_is(int enc, uint32_t code, int ctype) {
 }
 
 /* The start of the character that holds the byte at `at`. */
+/* `at` is below `len`. The two-byte forms of Unicode look at two bytes, which half a character at the end does not have. */
 size_t bor_enc_head(int enc, const UChar *p, size_t len, size_t at) {
+    if (bor_enc(enc)->min_enc_len == 2 && (at & 1) == 0 && at + 1 >= len) return at;
     return (size_t)(onigenc_get_left_adjust_char_head(bor_enc(enc), p, p + at, p + len) - p);
 }
 
@@ -71,4 +73,15 @@ int bor_enc_case(int enc, uint32_t *flags, const UChar *p, size_t len, size_t *a
     *flags = f;
     *at = (size_t)(q - p);
     return n;
+}
+
+/* From regcomp.c, for a build without the matcher: which of a sorted list of ranges holds a character. */
+__attribute__((weak)) int onig_is_in_code_range(const UChar *p, OnigCodePoint code) {
+    const OnigCodePoint *data = (const OnigCodePoint *)p;
+    OnigCodePoint n = *data++, low = 0, high = n;
+    while (low < high) {
+        OnigCodePoint x = (low + high) >> 1;
+        if (code > data[x * 2 + 1]) low = x + 1; else high = x;
+    }
+    return low < n && code >= data[low * 2];
 }

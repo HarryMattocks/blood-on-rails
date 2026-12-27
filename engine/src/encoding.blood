@@ -1,0 +1,362 @@
+/// Encodings: what every string operation asks of them, and the `Encoding` class.
+///
+/// `Str.enc` is an encoding's place in Ruby's `Encoding.list`. UTF-8 and single bytes are handled here. The rest is
+/// answered by the code CRuby itself uses (c/ruby_encoding.c).
+namespace rb
+
+pub const BINARY: u8 = 0
+pub const UTF8: u8 = 1
+pub const ASCII: u8 = 2
+
+/// What `Str.state` remembers about a string's bytes. 0 is not known yet.
+pub const S_ASCII: u8 = 1
+pub const S_VALID: u8 = 2
+pub const S_BROKEN: u8 = 3
+
+pub shareable extern service CEnc {
+    fn char(enc: i32, b: [u8], at: u64) -> i32 = "bor_enc_char";
+    fn scan(enc: i32, b: [u8], mut count: u64) -> i32 = "bor_enc_scan";
+    fn code(enc: i32, b: [u8], at: u64) -> u32 = "bor_enc_code";
+    fn code_len(enc: i32, code: u32) -> i32 = "bor_enc_code_len";
+    fn put(enc: i32, code: u32, @ptr mut out: [u8]) -> i32 = "bor_enc_put";
+    fn is(enc: i32, code: u32, ctype: i32) -> i32 = "bor_enc_is";
+    fn head(enc: i32, b: [u8], at: u64) -> u64 = "bor_enc_head";
+    fn map_case(enc: i32, mut flags: u32, b: [u8], mut at: u64, mut out: [u8]) -> i32 = "bor_enc_case";
+}
+
+// Onigmo's numbers for kinds of character.
+pub const T_ALPHA: i32 = 1
+pub const T_DIGIT: i32 = 4
+pub const T_PRINT: i32 = 7
+pub const T_SPACE: i32 = 9
+
+/// The engine's own record of encodings and of symbols that are not UTF-8.
+pub struct TextState {
+    /// The `Encoding` objects, by number.
+    encs: Vec<u64>,
+    external: u8,
+    /// NONE when there is no default internal encoding.
+    internal: u64,
+    /// Symbols that are neither ASCII nor UTF-8, and their numbers by encoding and bytes.
+    odd: Map<u32, Odd>, odd_ids: Map<str, u32>,
+    /// C's converters by `Encoding::Converter` object, and those to close.
+    converters: Map<u64, u64>, closing: Vec<u64>,
+}
+pub struct Odd { enc: u8, b: Vec<u8> }
+pub fn TextState.new() -> TextState { TextState { encs: [], external: UTF8, internal: NONE, odd: Map.new<u32, Odd>(), odd_ids: Map.new<str, u32>(), converters: Map.new<u64, u64>(), closing: [] } }
+
+@inline pub fn enc_name(e: u8) -> str { ENCS[e.to_u64()].0 }
+/// The fewest bytes in a character.
+@inline pub fn enc_min(e: u8) -> u64 { if e < 3 { 1 } else { ENCS[e.to_u64()].1 } }
+@inline pub fn enc_dummy(e: u8) -> bool { e > 2 && ENCS[e.to_u64()].2 }
+/// Whether ASCII bytes stand for themselves.
+@inline pub fn enc_ascii(e: u8) -> bool { e < 3 || ENCS[e.to_u64()].3 }
+/// Whether every character is one byte.
+@inline pub fn enc_single(e: u8) -> bool { if e < 3 { e != UTF8 } else { ENCS[e.to_u64()].4 } }
+@inline pub fn enc_unicode(e: u8) -> bool { if e < 3 { e == UTF8 } else { ENCS[e.to_u64()].5 } }
+
+/// Bytes in the valid character at `i`; -1 when it is invalid, and -1-n when n more bytes would make it one.
+pub fn enc_char(e: u8, b: [u8], i: u64) -> i64 needs { CEnc } {
+    if e == BINARY || (b[i] < 128 && enc_ascii(e)) { return 1 }
+    if e == UTF8 { let n = utf8_len(b, i); if n > 0 { return n.to_i64() } }
+    CEnc.char(e.to_i32(), b, i).to_i64()
+}
+/// Step over one character. A broken one counts as the fewest bytes a character has.
+@inline pub fn enc_step(e: u8, b: [u8], i: u64) -> u64 needs { CEnc } {
+    if b[i] < 128 && enc_ascii(e) { return 1 }
+    if e == UTF8 { let n = utf8_len(b, i); return if n == 0 { 1 } else { n } }
+    if enc_single(e) { return 1 }
+    let n = CEnc.char(e.to_i32(), b, i)
+    if n > 0 { n.to_u64() } else { std.num.min(enc_min(e), b.len() - i) }
+}
+/// The number of the valid character at `i`, which is `n` bytes long.
+@inline pub fn enc_code(e: u8, b: [u8], i: u64, n: u64) -> u32 needs { CEnc } {
+    if n == 1 { return b[i].to_u32() }
+    if e == UTF8 { utf8_at(b, i, n) } else { CEnc.code(e.to_i32(), b, i) }
+}
+/// Whether a character starts at `i`.
+pub fn enc_starts(e: u8, b: [u8], i: u64) -> bool needs { CEnc } { i == 0 || i >= b.len() || enc_head(e, b, i) == i }
+/// Where the character holding byte `i` starts.
+pub fn enc_head(e: u8, b: [u8], i: u64) -> u64 needs { CEnc } {
+    if i == 0 || i >= b.len() || enc_single(e) { return i }
+    if e == UTF8 { let k = i; while k > 0 && b[k] & 192 == 128 { k = k - 1 }; return k }
+    CEnc.head(e.to_i32(), b, i)
+}
+/// Append a character by number. False when the encoding has no such character.
+pub fn enc_push(e: u8, code: u32, mut out: Vec<u8>) -> bool needs { CEnc } {
+    if code < 128 && enc_ascii(e) { out.push(code.to_u8()); return true }
+    let n = CEnc.code_len(e.to_i32(), code)
+    if n <= 0 || n > 8 { return false }
+    if enc_single(e) && code > 255 { return false }
+    let buf: [u8; 16] = [0; 16]
+    let k = CEnc.put(e.to_i32(), code, mut buf)
+    if k <= 0 || k > 8 { return false }
+    out.push_bytes(buf[0..k.to_u64()])
+    true
+}
+pub fn enc_is(e: u8, code: u32, ctype: i32) -> bool needs { CEnc } { CEnc.is(e.to_i32(), code, ctype) != 0 }
+
+/// What the bytes are, seen as text in an encoding.
+pub fn enc_state(e: u8, b: [u8]) -> u8 needs { CEnc } {
+    if enc_ascii(e) {
+        if std.bytes.is_ascii(b) { return S_ASCII }
+        if e == UTF8 { return if std.bytes.is_valid_utf8(b) { S_VALID } else { S_BROKEN } }
+        if e == ASCII { return S_BROKEN }
+        if enc_single(e) { return S_VALID }
+    }
+    let n: u64 = 0
+    if CEnc.scan(e.to_i32(), b, mut n) == 2 { S_BROKEN } else { S_VALID }
+}
+
+/// A string's state, worked out once and kept until its bytes change.
+@inline pub fn Vm.str_state(mut vm: Vm, v: u64) -> u8 needs { CEnc } {
+    let i = slot(v)
+    let k = vm.strs[i].state
+    if k != 0 { return k }
+    let k = enc_state(vm.strs[i].enc, vm.strs[i].b)
+    vm.strs[i].state = k
+    k
+}
+@inline pub fn Vm.is_ascii(mut vm: Vm, v: u64) -> bool needs { CEnc } { vm.str_state(v) == S_ASCII }
+/// Whether every character is one byte, so that positions are byte positions.
+@inline pub fn Vm.bytewise(mut vm: Vm, v: u64) -> bool needs { CEnc } { enc_single(vm.strs[slot(v)].enc) || vm.str_state(v) == S_ASCII }
+
+/// The encoding that can hold both strings, or -1.
+pub fn Vm.enc_pair(mut vm: Vm, x: u64, y: u64) -> i64 needs { CEnc } {
+    let p = vm.strs[slot(x)].enc
+    let q = vm.strs[slot(y)].enc
+    if p == q || vm.strs[slot(y)].b.len() == 0 { return p.to_i64() }
+    if vm.strs[slot(x)].b.len() == 0 { return if enc_ascii(p) && vm.is_ascii(y) { p } else { q }.to_i64() }
+    if !enc_ascii(p) || !enc_ascii(q) { return -1 }
+    if vm.is_ascii(y) { return p.to_i64() }
+    if vm.is_ascii(x) { return q.to_i64() }
+    -1
+}
+/// The same, raising when there is none.
+pub fn Vm.enc_same(mut vm: Vm, x: u64, y: u64) -> u8 needs { Os } fails { Rb } {
+    let e = vm.enc_pair(x, y)
+    if e < 0 { let _ = vm.enc_clash(vm.strs[slot(x)].enc, vm.strs[slot(y)].enc)? }
+    e.to_u8()
+}
+pub fn Vm.enc_clash(mut vm: Vm, p: u8, q: u8) -> u64 needs { Os } fails { Rb } {
+    vm.raise("Encoding::CompatibilityError", "incompatible character encodings: ${enc_name(p)} and ${enc_name(q)}")?
+}
+
+/// An encoding's number from its name, in any case, or -1. -2 is a default that is not set.
+pub fn Vm.enc_named(vm: Vm, name: [u8]) -> i64 {
+    for i in 0..ENCS.len() { let s: [u8] = ENCS[i].0; if same_letters(s, name) { return i.to_i64() } }
+    for i in 0..ENC_ALIASES.len() { let s: [u8] = ENC_ALIASES[i].0; if same_letters(s, name) { return ENC_ALIASES[i].1.to_i64() } }
+    if same_letters(b"locale", name) { return UTF8.to_i64() }
+    if same_letters(b"external", name) || same_letters(b"filesystem", name) { return vm.text.external.to_i64() }
+    if same_letters(b"internal", name) { return if vm.text.internal == NONE { -2 } else { vm.text.internal.to_i64() } }
+    -1
+}
+fn same_letters(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if ascii_down(a[i]) != ascii_down(b[i]) { return false } }
+    true
+}
+@inline pub fn ascii_down(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c | 32 } else { c } }
+@inline pub fn ascii_up(c: u8) -> u8 { if c >= 'a' && c <= 'z' { c & 223 } else { c } }
+
+/// The number of an `Encoding` object, or -1 for anything else.
+pub fn Vm.enc_of(vm: Vm, v: u64) -> i64 {
+    if kind(v) != K_OBJECT { return -1 }
+    let k = vm.iv_get(v, vm.n.at_index)
+    if is_int(k) && vm.text.encs.len() > to_int(k).to_u64() && vm.text.encs[to_int(k).to_u64()] == v { to_int(k) } else { -1 }
+}
+/// The number of an encoding given as an object or a name, -1 when there is none of that name and -2 for a default that is not set.
+pub fn Vm.find_enc(mut vm: Vm, v: u64) -> i64 needs { Os } fails { Rb } {
+    let e = vm.enc_of(v)
+    if e >= 0 { return e }
+    let s = vm.want_str(v)?
+    if !enc_ascii(vm.strs[slot(s)].enc) { vm.raise("ArgumentError", "invalid encoding name (non ASCII)")? }
+    if vm.strs[slot(s)].b.contains(0u8) { vm.raise("ArgumentError", "invalid encoding name (NUL byte)")? }
+    vm.enc_named(vm.strs[slot(s)].b)
+}
+pub fn Vm.want_enc(mut vm: Vm, v: u64) -> u8 needs { Os } fails { Rb } {
+    let e = vm.find_enc(v)?
+    if e == -1 { let s = vm.want_str(v)?; vm.raise("ArgumentError", "unknown encoding name - ${vm.lossy(s)}")? }
+    if e < 0 { return BINARY }
+    e.to_u8()
+}
+
+/// The `Encoding` objects and their constants. Called once, before any Ruby runs.
+fn Vm.make_encodings(mut vm: Vm) {
+    let c = vm.class_new("Encoding", vm.c.object, false)
+    vm.const_set(vm.c.object, "Encoding", cls_val(c))
+    let k = vm.class_new("Encoding::Converter", vm.c.object, false)
+    vm.const_set(c, "Converter", cls_val(k))
+    for i in 0..ENCS.len() {
+        let e = vm.obj_new(c)
+        vm.iv_put(e, vm.n.at_index, int(i.to_i64()))
+        vm.objs[slot(e)].frozen = false
+        vm.text.encs.push(e)
+        vm.enc_const(c, ENCS[i].0, e)
+    }
+    for i in 0..ENC_ALIASES.len() { let e = vm.text.encs[ENC_ALIASES[i].1.to_u64()]; vm.enc_const(c, ENC_ALIASES[i].0, e) }
+}
+fn Vm.enc_const(mut vm: Vm, c: u32, name: str, e: u64) {
+    let b: [u8] = name
+    if digit(b[0]) { return }
+    let plain = b[0] >= 'A' && b[0] <= 'Z'
+    let lower = false
+    let upper = false
+    for x in b {
+        if !alnum(x) && x != '_' { plain = false }
+        if x >= 'a' && x <= 'z' { lower = true }
+        if x >= 'A' && x <= 'Z' { upper = true }
+    }
+    if plain { vm.const_set(c, name, e); if !lower { return } }
+    let t: Vec<u8> = []
+    for i in 0..b.len() { t.push(if i == 0 { ascii_up(b[i]) } else if alnum(b[i]) { b[i] } else { '_' }) }
+    if !plain && upper { vm.const_set(c, std.text.from_utf8_lossy(t), e) }
+    if lower { for i in 0..t.len() { t[i] = ascii_up(t[i]) }; vm.const_set(c, std.text.from_utf8_lossy(t), e) }
+}
+
+/// Frozen text labelled US-ASCII, for names.
+fn Vm.name_text(mut vm: Vm, s: str) -> u64 { let r = vm.text_ascii(s); vm.strs[slot(r)].frozen = true; r }
+
+/// rb: Encoding#name/0 Encoding#to_s/0
+fn enc_to_s(mut vm: Vm, a: Args) -> u64 { vm.name_text(enc_name(vm.enc_of(vm.st[a.at]).to_u8())) }
+/// rb: Encoding#inspect/0
+fn enc_inspect(mut vm: Vm, a: Args) -> u64 {
+    let e = vm.enc_of(vm.st[a.at]).to_u8()
+    vm.text_ascii("#<Encoding:${enc_name(e)}${if enc_dummy(e) { " (dummy)" } else { "" }}>")
+}
+/// rb: Encoding#dummy?/0
+fn enc_is_dummy(mut vm: Vm, a: Args) -> u64 { of_bool(enc_dummy(vm.enc_of(vm.st[a.at]).to_u8())) }
+/// rb: Encoding#ascii_compatible?/0
+fn enc_is_ascii(mut vm: Vm, a: Args) -> u64 { of_bool(enc_ascii(vm.enc_of(vm.st[a.at]).to_u8())) }
+/// rb: Encoding.list/0
+fn enc_list(mut vm: Vm, a: Args) -> u64 { let l = vm.text.encs.clone(); vm.arr_new(move l) }
+/// The aliases, as pairs of a name and an encoding, with the defaults last.
+/// rb: Encoding.__aliases/0
+fn enc_aliases(mut vm: Vm, a: Args) -> u64 {
+    let out: Vec<u64> = []
+    for i in 0..ENC_ALIASES.len() { let n = vm.name_text(ENC_ALIASES[i].0); out.push(vm.arr_new([n, vm.text.encs[ENC_ALIASES[i].1.to_u64()]])) }
+    let names: [str; 3] = ["locale", "external", "filesystem"]
+    for i in 0..3 { let n = vm.name_text(names[i]); out.push(vm.arr_new([n, vm.text.encs[if i == 0 { 1u64 } else { vm.text.external.to_u64() }]])) }
+    if vm.text.internal != NONE { let n = vm.name_text("internal"); out.push(vm.arr_new([n, vm.text.encs[vm.text.internal]])) }
+    vm.arr_new(move out)
+}
+/// rb: Encoding.find/1
+fn enc_find(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at + 1]
+    if vm.enc_of(v) >= 0 { return v }
+    if kind(v) == K_SYM { let t = vm.sym_str(slot(v).to_u32()); v = t }
+    if vm.find_enc(v)? == -2 { return NIL }
+    let e = vm.want_enc(v)?
+    vm.text.encs[e.to_u64()]
+}
+/// rb: Encoding.default_external/0
+fn enc_external(mut vm: Vm, a: Args) -> u64 { vm.text.encs[vm.text.external.to_u64()] }
+/// rb: Encoding.default_internal/0
+fn enc_internal(mut vm: Vm, a: Args) -> u64 { if vm.text.internal == NONE { NIL } else { vm.text.encs[vm.text.internal] } }
+/// rb: Encoding.default_external=/1
+fn enc_set_external(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if vm.st[a.at + 1] == NIL { vm.raise("ArgumentError", "default external can not be nil")? }
+    vm.text.external = vm.want_enc(vm.st[a.at + 1])?
+    vm.st[a.at + 1]
+}
+/// rb: Encoding.default_internal=/1
+fn enc_set_internal(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.text.internal = if vm.st[a.at + 1] == NIL { NONE } else { vm.want_enc(vm.st[a.at + 1])?.to_u64() }
+    vm.st[a.at + 1]
+}
+/// The encoding of anything that has one, or -1.
+fn Vm.any_enc(mut vm: Vm, v: u64) -> i64 needs { Os } fails { Rb } {
+    match kind(v) {
+        K_STR => vm.strs[slot(v)].enc.to_i64(),
+        K_SYM => { let s = vm.sym_str(slot(v).to_u32()); vm.strs[slot(s)].enc.to_i64() },
+        K_REGEXP => { let id = vm.intern("encoding"); vm.enc_of(vm.call(v, id, [], NIL)?) },
+        _ => { let e = vm.enc_of(v); if e >= 0 { return e }; let id = vm.intern("external_encoding"); if kind(v) == K_OBJECT && vm.responds(v, id, false)? { vm.enc_of(vm.call(v, id, [], NIL)?) } else { -1 } },
+    }
+}
+/// rb: Encoding.compatible?/2
+fn enc_compatible(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at + 1]
+    let y = vm.st[a.at + 2]
+    let p = vm.any_enc(x)?
+    let q = vm.any_enc(y)?
+    if p < 0 || q < 0 { return NIL }
+    if p == q { return vm.text.encs[p.to_u64()] }
+    if kind(x) == K_STR && kind(y) == K_STR { let e = vm.enc_pair(x, y); return if e < 0 { NIL } else { vm.text.encs[e.to_u64()] } }
+    if kind(y) == K_STR && vm.strs[slot(y)].b.len() == 0 { return vm.text.encs[p.to_u64()] }
+    if !enc_ascii(p.to_u8()) || !enc_ascii(q.to_u8()) { return NIL }
+    if kind(y) != K_STR && q == 2 { return vm.text.encs[p.to_u64()] }
+    if kind(x) != K_STR && p == 2 { return vm.text.encs[q.to_u64()] }
+    if kind(x) == K_STR && vm.is_ascii(x) { return vm.text.encs[q.to_u64()] }
+    if kind(y) == K_STR && vm.is_ascii(y) { return vm.text.encs[p.to_u64()] }
+    NIL
+}
+/// rb: String#encoding/0
+fn str_encoding(mut vm: Vm, a: Args) -> u64 { vm.text.encs[vm.strs[slot(vm.st[a.at])].enc.to_u64()] }
+/// rb: String#force_encoding/1
+fn str_force(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    vm.str_writable(v)?
+    let e = vm.want_enc(vm.st[a.at + 1])?
+    if e == vm.strs[slot(v)].enc { return v }
+    vm.str_writable(v)?
+    vm.strs[slot(v)].enc = e
+    v
+}
+/// rb: String#valid_encoding?/0
+fn str_valid(mut vm: Vm, a: Args) -> u64 needs { Os } { of_bool(vm.str_state(vm.st[a.at]) != S_BROKEN) }
+/// rb: String#ascii_only?/0
+fn str_ascii_only(mut vm: Vm, a: Args) -> u64 needs { Os } { of_bool(vm.is_ascii(vm.st[a.at])) }
+/// rb: String#b/0
+fn str_binary(mut vm: Vm, a: Args) -> u64 { let r = vm.str_copy(vm.st[a.at]); vm.strs[slot(r)].enc = BINARY; vm.strs[slot(r)].state = 0; r }
+
+// ---------- symbols ----------
+
+/// The symbol for a string's text, in the encoding Ruby gives it.
+pub fn Vm.intern_str(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
+    let how = vm.str_state(v)
+    let e = vm.strs[slot(v)].enc
+    if how == S_BROKEN {
+        let t = std.bytes.Bytes.new()
+        str_show(mut t, vm.strs[slot(v)].b, e)
+        vm.raise("EncodingError", "invalid symbol in encoding ${enc_name(e)} :${t.into_str_lossy()}")?
+    }
+    let b = vm.strs[slot(v)].b.clone()
+    vm.intern_bytes(move b, if how == S_ASCII { ASCII } else { e })
+}
+/// The same for bytes known to be valid. ASCII text is one symbol whatever its encoding.
+pub fn Vm.intern_bytes(mut vm: Vm, move b: Vec<u8>, e: u8) -> u32 {
+    let t = std.text.from_utf8_lossy(b)
+    if e == UTF8 || e == ASCII || (enc_ascii(e) && std.bytes.is_ascii(b)) { return vm.intern(t) }
+    let key = "$e:${std.text.to_hex(b)}"
+    if vm.text.odd_ids.lookup_str(key) is .Some(id) { return id }
+    // `syms` holds only what error messages show.
+    let id = vm.syms.len().to_u32()
+    vm.syms.push(move t)
+    vm.text.odd_ids.insert(move key, id)
+    vm.text.odd.insert(id, Odd { enc: e, b: move b })
+    id
+}
+/// A symbol's text as a new string.
+pub fn Vm.sym_str(mut vm: Vm, id: u32) -> u64 {
+    if vm.text.odd.len() > 0 {
+        if vm.text.odd.get_view(id) is .Some(o) { let b = o.b.clone(); let enc = o.enc; return vm.str_put(move Str { b: move b, enc, frozen: false, cls: 0 }) }
+    }
+    let b: Vec<u8> = std.bytes.of_str(vm.syms[id.to_u64()])
+    let plain = std.bytes.is_ascii(b)
+    vm.str_put(move Str { b: move b, enc: if plain { ASCII } else { UTF8 }, frozen: false, cls: 0, state: if plain { S_ASCII } else { S_VALID } })
+}
+/// rb: Symbol#to_s/0 Symbol#id2name/0
+fn sym_to_s(mut vm: Vm, a: Args) -> u64 { vm.sym_str(slot(vm.st[a.at]).to_u32()) }
+/// rb: Symbol#name/0
+fn sym_name(mut vm: Vm, a: Args) -> u64 {
+    let v = vm.st[a.at]
+    let id = vm.n.at_name
+    let seen = vm.iv_get(v, id)
+    if seen != UNDEF { return seen }
+    let r = vm.sym_str(slot(v).to_u32())
+    vm.strs[slot(r)].frozen = true
+    vm.iv_put(v, id, r)
+    r
+}
+/// rb: String#to_sym/0 String#intern/0
+fn str_to_sym(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { sym(vm.intern_str(vm.st[a.at])?) }

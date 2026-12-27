@@ -1,0 +1,30 @@
+/// Changing text from one encoding to another: `String#encode` and `Encoding::Converter`, on CRuby's own converters
+/// (c/ruby_transcode.c).
+namespace rb
+
+pub shareable extern service CConv {
+    fn open(from: [u8], to: [u8], flags: i32) -> u64 = "bor_ec_open";
+    fn new() -> u64 = "bor_ec_new";
+    fn close(h: u64) = "bor_ec_close";
+    fn convert(h: u64, src: [u8], mut at: u64, mut out: [u8], mut put: u64, flags: i32) -> i32 = "bor_ec_convert";
+    fn text(h: u64, what: i32, mut out: [u8]) -> i64 = "bor_ec_text";
+    fn num(h: u64, what: i32) -> i32 = "bor_ec_num";
+    fn step(h: u64, i: i32, mut out: [u8]) -> i64 = "bor_ec_step";
+    fn insert(h: u64, s: [u8], enc: [u8]) -> i32 = "bor_ec_insert";
+    fn set_replacement(h: u64, s: [u8], enc: [u8]) -> i32 = "bor_ec_set_replacement";
+    fn putback(h: u64, mut out: [u8], n: i32) = "bor_ec_putback";
+    fn same(a: u64, b: u64) -> i32 = "bor_ec_same";
+    fn path(from: [u8], to: [u8], mut out: [u8]) -> i64 = "bor_ec_path";
+    fn add(h: u64, from: [u8], to: [u8]) -> i32 = "bor_ec_add";
+    fn name(h: u64) = "bor_ec_name";
+    fn encodes(from: [u8], to: [u8]) -> i32 = "bor_ec_encodes";
+    fn ascii(name: [u8], mut out: [u8]) -> i64 = "bor_ec_asciicompat";
+}
+
+/// Converters whose objects are gone wait in `closing` until the next one is made.
+fn Vm.doom_converters(mut vm: Vm) {
+    if vm.text.converters.len() == 0 { return }
+    let gone: Vec<u64> = []
+    for k in vm.text.converters.keys_view() { if !vm.heap.marked(k) { gone.push(k) } }
+    for k in gone { if vm.text.converters.remove(k) is .Some(h) { vm.text.closing.push(h) } }
+}

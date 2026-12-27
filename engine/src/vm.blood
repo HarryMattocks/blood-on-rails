@@ -5,9 +5,11 @@ namespace rb
 pub struct Rb { n: u8 }
 
 /// What built-in methods may ask of the machine.
-pub bundle Os = { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Libc, CFloat, Stacks, std.Unsafe }
+pub bundle Os = { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Libc, CFloat, Stacks, std.Unsafe, CEnc, CConv }
 
-pub struct Str { b: Vec<u8>, enc: u8, frozen: bool, cls: u32 }
+/// `enc` is a place in `Encoding.list`. `state` remembers what the bytes are (see encoding.blood) until they change:
+/// call `str_writable` before changing `b` or `enc`.
+pub struct Str { b: Vec<u8>, enc: u8, frozen: bool, cls: u32, state: u8 = 0 }
 pub struct Arr { v: Vec<u64>, frozen: bool, cls: u32 }
 /// Insertion order in `keys`, with UNDEF where a pair was deleted. `codes` holds each key's hash.
 /// `table` is empty for a small hash, else open addressing over pair numbers plus one.
@@ -71,6 +73,7 @@ pub struct Names {
     respond_to_missing: u32, message: u32, to_ary: u32, to_a: u32, to_proc: u32, inherited: u32, const_missing: u32,
     included: u32, method_added: u32, singleton_method_added: u32, to_hash: u32, to_str: u32, allocate: u32, cmp: u32,
     each: u32, backtrace: u32, coerce: u32, new: u32, pow_rational: u32, to_int: u32, to_sym: u32, exception: u32, at_message: u32, at_backtrace: u32, at_cause: u32,
+    at_index: u32, at_name: u32,
 }
 
 pub struct Classes {
@@ -92,7 +95,7 @@ pub struct Vm {
     n: Names, c: Classes, main: u64, out: std.bytes.Bytes, loaded: Map<str, bool>, args: Vec<str>, native: u32, showing: Vec<u64>, feature: Vec<str>, galias: Map<u32, u32>,
     /// Show the engine's own Ruby in backtraces.
     debug: bool,
-    heap: Heap, strands: Strands,
+    heap: Heap, strands: Strands, text: TextState,
 }
 
 // ---------- making objects ----------
@@ -170,8 +173,8 @@ pub fn Vm.intern(mut vm: Vm, s: str) -> u32 {
 pub fn Vm.sym_text(mut vm: Vm, i: u32) -> u32 {
     let seen = vm.sym_of[i.to_u64()]
     if seen != 0 { return seen - 1 }
-    let s = std.text.from_utf8_lossy(vm.im.text(i))
-    let id = vm.intern(s)
+    let (_, _, enc) = vm.im.strings[i.to_u64()]
+    let id = vm.intern_bytes(vm.im.text(i).to_vec(), enc.to_u8())
     vm.sym_of[i.to_u64()] = id + 1
     id
 }

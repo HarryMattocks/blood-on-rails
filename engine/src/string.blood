@@ -100,13 +100,10 @@ pub fn sym_show(mut out: std.bytes.Bytes, s: str) {
     if plain_name(s) || (s.len() > 0 && !s.contains(" ") && OPERATORS.contains(" $s ")) { out.push_str(s) } else { str_show(mut out, s, 1) }
 }
 
-/// Whether a character is one byte throughout, so positions are byte positions.
-fn Vm.bytewise(vm: Vm, v: u64) -> bool { let s = vm.strs[slot(v)]; s.enc != 1 || std.bytes.is_ascii(s.b) }
-
 /// Step over one character. A broken byte counts as one.
 @inline pub fn step(b: [u8], i: u64) -> u64 { let n = utf8_len(b, i); if n == 0 { 1 } else { n } }
 
-pub fn Vm.str_len(vm: Vm, v: u64) -> u64 {
+pub fn Vm.str_len(mut vm: Vm, v: u64) -> u64 needs { Os } {
     if vm.bytewise(v) { return vm.strs[slot(v)].b.len() }
     let b: [u8] = vm.strs[slot(v)].b
     let n: u64 = 0
@@ -130,21 +127,14 @@ pub fn Vm.str_part(mut vm: Vm, v: u64, from: u64, to: u64) -> u64 {
 }
 
 /// rb: String#length/0 String#size/0
-fn str_length(mut vm: Vm, a: Args) -> u64 { int(vm.str_len(vm.st[a.at]).to_i64()) }
+fn str_length(mut vm: Vm, a: Args) -> u64 needs { Os } { int(vm.str_len(vm.st[a.at]).to_i64()) }
 /// rb: String#bytesize/0
 fn str_bytesize(mut vm: Vm, a: Args) -> u64 { int(vm.strs[slot(vm.st[a.at])].b.len().to_i64()) }
 /// rb: String#empty?/0
 fn str_empty(mut vm: Vm, a: Args) -> u64 { of_bool(vm.strs[slot(vm.st[a.at])].b.len() == 0) }
 /// rb: String#to_s/0 String#to_str/0
 fn str_to_s(mut vm: Vm, a: Args) -> u64 { let v = vm.st[a.at]; if vm.strs[slot(v)].cls == 0 || vm.real_class(v) == vm.c.string { v } else { vm.str_copy(v) } }
-/// rb: String#to_sym/0 String#intern/0
-fn str_to_sym(mut vm: Vm, a: Args) -> u64 { let t = vm.lossy(vm.st[a.at]); sym(vm.intern(t)) }
-/// rb: Symbol#to_s/0 Symbol#id2name/0
-fn sym_to_s(mut vm: Vm, a: Args) -> u64 { let t = vm.syms[slot(vm.st[a.at])].clone(); vm.text(t) }
-/// rb: Symbol#name/0
-fn sym_name(mut vm: Vm, a: Args) -> u64 { let t = vm.syms[slot(vm.st[a.at])].clone(); let r = vm.text(t); vm.strs[slot(r)].frozen = true; r }
-
-fn Vm.str_writable(mut vm: Vm, v: u64) needs { Os } fails { Rb } { if vm.strs[slot(v)].frozen { let _ = vm.frozen_error(v)? } }
+pub fn Vm.str_writable(mut vm: Vm, v: u64) needs { Os } fails { Rb } { if vm.strs[slot(v)].frozen { let _ = vm.frozen_error(v)? }; vm.strs[slot(v)].state = 0 }
 
 /// The encoding of a string joined from two.
 fn Vm.enc_join(vm: Vm, x: u64, y: u64) -> u8 {
@@ -221,7 +211,7 @@ fn str_replace(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 /// Part of a string by character position and length, or nil when it starts past the end.
 /// rb: String#__sub/2
-fn str_sub(mut vm: Vm, a: Args) -> u64 {
+fn str_sub(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let v = vm.st[a.at]
     let from = to_int(vm.st[a.at + 1])
     let len = to_int(vm.st[a.at + 2])
@@ -311,10 +301,10 @@ fn str_upcase(mut vm: Vm, a: Args) -> u64 { let v = vm.st[a.at]; let t = vm.loss
 /// rb: String#__downcase/0
 fn str_downcase(mut vm: Vm, a: Args) -> u64 { let v = vm.st[a.at]; let t = vm.lossy(v).lower(); let r = vm.text(t); vm.strs[slot(r)].enc = vm.strs[slot(v)].enc; r }
 /// rb: String#__reverse/0
-fn str_reverse(mut vm: Vm, a: Args) -> u64 {
+fn str_reverse(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let v = vm.st[a.at]
-    let b: [u8] = vm.strs[slot(v)].b
     let wide = !vm.bytewise(v)
+    let b: [u8] = vm.strs[slot(v)].b
     let at = b.len()
     let out: Vec<u8> = Vec.filled<u8>(b.len(), 0)
     let i: u64 = 0
@@ -341,7 +331,7 @@ fn str_strip(mut vm: Vm, a: Args) -> u64 {
     vm.str_part(v, i, j)
 }
 /// rb: String#__split/2
-fn str_split(mut vm: Vm, a: Args) -> u64 {
+fn str_split(mut vm: Vm, a: Args) -> u64 needs { Os } {
     // By a plain string, or by runs of whitespace when it is a single space. The limit is 0 for none.
     let v = vm.st[a.at]
     let sep = slot(vm.st[a.at + 1])
@@ -414,7 +404,7 @@ fn str_replace_all(mut vm: Vm, a: Args) -> u64 {
     r
 }
 /// rb: String#__chars/0
-fn str_chars(mut vm: Vm, a: Args) -> u64 {
+fn str_chars(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let v = vm.st[a.at]
     let wide = !vm.bytewise(v)
     let out: Vec<u64> = []
@@ -488,14 +478,6 @@ fn str_set_enc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.strs[slot(v)].enc = to_int(vm.st[a.at + 1]).to_u8()
     v
 }
-/// rb: String#valid_encoding?/0
-fn str_valid(mut vm: Vm, a: Args) -> u64 {
-    let s = vm.strs[slot(vm.st[a.at])]
-    of_bool(match s.enc { 0 => true, 1 => std.bytes.is_valid_utf8(s.b), _ => std.bytes.is_ascii(s.b) })
-}
-/// rb: String#ascii_only?/0
-fn str_ascii_only(mut vm: Vm, a: Args) -> u64 { of_bool(std.bytes.is_ascii(vm.strs[slot(vm.st[a.at])].b)) }
-
 // ---------- regexps: the matcher is still to come ----------
 
 pub fn Vm.regexp_new(mut vm: Vm, src: u32, opts: u32) -> u64 { NIL }

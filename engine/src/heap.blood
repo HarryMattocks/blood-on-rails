@@ -177,6 +177,7 @@ pub fn Vm.collect(mut vm: Vm) {
     vm.mark_extras()
     while vm.mark_strands(false, mut strands) { vm.trace(); vm.mark_extras() }
     vm.doom_strands(strands)
+    vm.doom_converters()
     // What is not marked goes back to its free list.
     vm.heap.free[K_STR].clear()
     for i in 0..vm.strs.len() { if !bit(vm.heap.marks[K_STR], i) { if vm.strs[i].b.cap() > 0 { vm.strs[i] = Str { b: [], enc: 1, frozen: false, cls: 0 } }; vm.heap.free[K_STR].push(i.to_u32()) } }
