@@ -44,7 +44,7 @@ fn enc_how(e: u8) -> i32 {
 }
 
 /// The text C left behind by its last call.
-fn taken(which: i32) -> Vec<u8> needs { Os } {
+fn taken(which: i32) -> Vec<u8> needs { Onig } {
     let b = Vec.filled<u8>(256, 0)
     let n = Onig.take(which, mut b)
     if n > b.len() { b = Vec.filled<u8>(n, 0); let _ = Onig.take(which, mut b) }
@@ -169,6 +169,25 @@ fn Vm.re_ready(mut vm: Vm, re: u64) -> u64 needs { Os } fails { Rb } {
     vm.regs[r].pattern
 }
 fn Vm.re_check(mut vm: Vm, re: u64) needs { Os } fails { Rb } { if vm.regs[slot(re)].src == NIL { let _ = vm.raise("TypeError", "uninitialized Regexp")? } }
+
+/// What a regexp literal is, for a compiler: `error` is the text of its SyntaxError or empty, `enc` and `opts` are what
+/// the Regexp will have. `verbose` asks for the warnings that need $VERBOSE too.
+pub struct Literal { error: Vec<u8>, warnings: Vec<Vec<u8>>, enc: u8, opts: u32 }
+pub fn regexp_literal(src: [u8], enc: u8, opts: u32, verbose: bool) -> Literal needs { Onig } {
+    let info: Vec<i32> = [0, 0, 0, 0]
+    let p = Onig.new(src, enc.to_i32(), enc_how(enc), opts.to_i32(), if verbose { 1 } else { 0 }, mut info)
+    let said = taken(1)
+    let warnings: Vec<Vec<u8>> = []
+    let i: u64 = 0
+    while i + 4 <= said.len() {
+        let n = i32_at(said, i).to_u64()
+        warnings.push(said[i + 4..i + 4 + n].to_vec())
+        i = i + 4 + n
+    }
+    if p == 0 { return Literal { error: taken(0), warnings: move warnings, enc, opts } }
+    Onig.free(p)
+    Literal { error: [], warnings: move warnings, enc: info[0].to_u8(), opts: (info[1] | info[3] & 7).to_u32() }
+}
 
 /// `/a#{b}c/`: the pieces are strings by now.
 pub fn Vm.regexp_from(mut vm: Vm, pieces: [u64], opts: u32) -> u64 needs { Os } fails { Rb } {
