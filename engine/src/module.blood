@@ -8,15 +8,16 @@ pub const C_DEPRECATED: u8 = 2
 pub fn Vm.const_from(vm: Vm, cls: u32, name: u32) -> u64 {
     for c in vm.classes[cls.to_u64()].mro {
         if c == vm.c.object && cls != c { break }
-        if vm.classes[c.to_u64()].consts.lookup(name) is .Some(v) { return v }
+        let v = vm.const_at(c, name)
+        if v != UNDEF { return v }
     }
     UNDEF
 }
 
 /// The class above `cls` that has the constant, or 0.
 fn Vm.const_home(vm: Vm, cls: u32, name: u32) -> u32 {
-    for c in vm.classes[cls.to_u64()].mro { if vm.classes[c.to_u64()].consts.contains(name) { return c } }
-    if vm.classes[vm.c.object.to_u64()].consts.contains(name) { return vm.c.object }
+    for c in vm.classes[cls.to_u64()].mro { if vm.const_at(c, name) != UNDEF { return c } }
+    if vm.const_at(vm.c.object, name) != UNDEF { return vm.c.object }
     0
 }
 pub fn Vm.const_flagged(vm: Vm, cls: u32, name: u32, flag: u8) -> bool {
@@ -108,14 +109,15 @@ pub fn Vm.const_write(mut vm: Vm, cls: u32, name: u32, v: u64) needs { Os } fail
     }
     vm.const_put(cls, name, v)
 }
-@inline pub fn is_autoload(v: u64) -> bool { v & 255 == 0 && v != UNDEF && slot(v) >= 1073741824 }
 
 /// Set a constant, and name a class that had no name for good, with the ones inside it.
 pub fn Vm.const_put(mut vm: Vm, cls: u32, id: u32, v: u64) {
     let k = cls.to_u64()
-    vm.classes[k].consts.insert(id, v)
-    let at = vm.here()
-    if at != NIL { vm.classes[k].spots.insert(id, at) }
+    if !vm.auto_set(cls, id, v) {
+        vm.classes[k].consts.insert(id, v)
+        let at = vm.here()
+        if at != NIL { vm.classes[k].spots.insert(id, at) }
+    }
     if kind(v) == K_CLASS && !vm.classes[slot(v)].named && !vm.classes[slot(v)].single {
         let root = cls == vm.c.object
         // In an anonymous module, a class keeps the first name it got.
@@ -157,7 +159,7 @@ fn mod_const_spot(mut vm: Vm, a: Args) -> u64 {
     let c = slot(vm.st[a.at]).to_u32()
     let h = if truthy(vm.st[a.at + 2]) { vm.const_home(c, id) } else if vm.classes[c.to_u64()].consts.contains(id) { c } else { 0 }
     if h == 0 { return NIL }
-    let at = vm.classes[h.to_u64()].spots.lookup(id) ?? NIL
+    let at = vm.const_spot(h, id)
     if at == NIL { return vm.arr_new([]) }
     let e = to_int(at)
     let s = (e >> 25).to_u32()

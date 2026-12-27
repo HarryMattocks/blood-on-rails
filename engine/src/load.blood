@@ -1,0 +1,205 @@
+/// Running files, and constants whose file is loaded on first use (CRuby's load.c and the autoload part of variable.c).
+///
+/// Until it is loaded, such a constant holds a mark: kind 0 with slot 2^30 and up, the number of its entry in `autos`.
+/// While its file runs, the strand that loads it does not see the mark, so the file can look for a constant of that name
+/// further out. What the file sets is seen by that strand only, and by everybody when the file is done.
+namespace rb
+
+/// A file that defines constants on first use. `by` is the serial number of the strand that is loading it, or 0.
+pub struct AutoFile { path: str, by: u64, mutex: u64 }
+pub struct Auto { file: u32, cls: u32, value: u64, spot: u64, skip: bool }
+const AUTO: u64 = 1073741824
+
+@inline pub fn is_autoload(v: u64) -> bool { v & 255 == 0 && v != UNDEF && slot(v) >= AUTO }
+
+/// A class's own constant as the running strand sees it: a value, a mark, or UNDEF.
+@inline pub fn Vm.const_at(vm: Vm, cls: u32, name: u32) -> u64 {
+    let v = vm.classes[cls.to_u64()].consts.lookup(name) ?? UNDEF
+    if is_autoload(v) { vm.auto_seen(v) } else { v }
+}
+fn Vm.auto_mine(vm: Vm, i: u64) -> bool {
+    let by = vm.auto_files[vm.autos[i].file.to_u64()].by
+    by != 0 && by == vm.strands.all[vm.strands.now.to_u64()].serial
+}
+fn Vm.auto_seen(vm: Vm, v: u64) -> u64 {
+    let i = slot(v) - AUTO
+    if vm.auto_mine(i) { return vm.autos[i].value }
+    if vm.autos[i].skip { UNDEF } else { v }
+}
+
+/// The ways to look a constant up.
+pub const BY_SCOPE: u8 = 0
+pub const BY_CLASS: u8 = 1
+pub const BY_CLASS_OR_OBJECT: u8 = 2
+pub const FROM_OUTSIDE: u8 = 3
+pub const OWN_ONLY: u8 = 4
+
+fn Vm.const_look(vm: Vm, way: u8, base: u32, id: u32) -> u64 {
+    match way {
+        BY_SCOPE => vm.const_find(base, id), BY_CLASS => vm.const_in(base, id, false), BY_CLASS_OR_OBJECT => vm.const_in(base, id, true),
+        FROM_OUTSIDE => vm.const_from(base, id), _ => vm.const_at(base, id),
+    }
+}
+/// The value of a constant that was found, after loading its file if it holds a mark. UNDEF stays UNDEF.
+@inline pub fn Vm.const_ready(mut vm: Vm, v: u64, way: u8, base: u32, id: u32) -> u64 needs { Os } fails { Rb } {
+    if is_autoload(v) { vm.const_load(v, false, way, base, id)? } else { v }
+}
+/// Whether a constant is there, or a file is promised for it that can still be loaded. Loads nothing.
+@inline pub fn Vm.const_there(mut vm: Vm, v: u64, way: u8, base: u32, id: u32) -> bool needs { Os } fails { Rb } {
+    if is_autoload(v) { vm.const_load(v, true, way, base, id)? != UNDEF } else { v != UNDEF }
+}
+@inline(never) fn Vm.const_load(mut vm: Vm, first: u64, probe: bool, way: u8, base: u32, id: u32) -> u64 needs { Os } fails { Rb } {
+    // A mark whose file has been loaded without setting it counts for nothing: the search goes on past it.
+    let passed: Vec<u64> = []
+    let v = first
+    let ok = try {
+        while is_autoload(v) {
+            let i = slot(v) - AUTO
+            let ran = if probe { let ask = vm.intern("__autoload_needed?"); vm.call(cls_val(vm.class_named("Module")), ask, [int(i.to_i64())], NIL)? }
+                else { let run = vm.intern("__autoload_run"); vm.call(cls_val(vm.autos[i].cls), run, [sym(id), int(i.to_i64())], NIL)? }
+            if probe && truthy(ran) { break }
+            if !truthy(ran) { vm.autos[i].skip = true; passed.push(i) }
+            v = vm.const_look(way, base, id)
+        }
+        true
+    } catch { Rb { .. } => false }
+    for i in passed { vm.autos[i].skip = false }
+    if !ok { fail Rb { n: 0 } }
+    v
+}
+
+/// Whether setting a constant now is part of loading its file. Then only the loading strand sees it for the time being.
+pub fn Vm.auto_set(mut vm: Vm, cls: u32, id: u32, v: u64) -> bool {
+    let old = vm.classes[cls.to_u64()].consts.lookup(id) ?? UNDEF
+    if !is_autoload(old) { return false }
+    let i = slot(old) - AUTO
+    if !vm.auto_mine(i) { return false }
+    vm.autos[i].value = v
+    vm.autos[i].spot = vm.here()
+    true
+}
+/// Where a class's own constant was set.
+pub fn Vm.const_spot(vm: Vm, cls: u32, id: u32) -> u64 {
+    let v = vm.classes[cls.to_u64()].consts.lookup(id) ?? UNDEF
+    if is_autoload(v) && vm.auto_mine(slot(v) - AUTO) && vm.autos[slot(v) - AUTO].value != UNDEF { return vm.autos[slot(v) - AUTO].spot }
+    vm.classes[cls.to_u64()].spots.lookup(id) ?? NIL
+}
+pub fn Vm.mark_autos(mut vm: Vm) {
+    for a in vm.autos { vm.heap.mark(a.value) }
+    for f in vm.auto_files { vm.heap.mark(f.mutex) }
+}
+
+/// Promise a constant. False when it is there already.
+/// rb: Module#__autoload/2
+fn auto_new(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let c = slot(vm.st[a.at])
+    let id = slot(vm.st[a.at + 1]).to_u32()
+    vm.may_change(c.to_u32())?
+    let old = vm.classes[c].consts.lookup(id) ?? UNDEF
+    if old != UNDEF && !is_autoload(old) { return FALSE }
+    let path = std.text.from_utf8_lossy(vm.strs[slot(vm.st[a.at + 2])].b)
+    let file = vm.auto_files.len()
+    for i in 0..vm.auto_files.len() { if vm.auto_files[i].path == path { file = i; break } }
+    if file == vm.auto_files.len() { vm.auto_files.push(AutoFile { path, by: 0, mutex: NIL }) }
+    vm.classes[c].consts.insert(id, AUTO + vm.autos.len() << 8)
+    vm.autos.push(Auto { file: file.to_u32(), cls: c.to_u32(), value: UNDEF, spot: NIL, skip: false })
+    let at = vm.here()
+    if at != NIL { vm.classes[c].spots.insert(id, at) }
+    TRUE
+}
+/// The entry of a constant that is yet to be loaded, looking in the classes above too if asked.
+/// rb: Module#__autoload_entry/2
+fn auto_entry(mut vm: Vm, a: Args) -> u64 {
+    let c = slot(vm.st[a.at]).to_u32()
+    let id = slot(vm.st[a.at + 1]).to_u32()
+    for k in vm.classes[c.to_u64()].mro {
+        if k != c && !truthy(vm.st[a.at + 2]) { continue }
+        let v = vm.classes[k.to_u64()].consts.lookup(id) ?? UNDEF
+        if is_autoload(v) { return int((slot(v) - AUTO).to_i64()) }
+    }
+    NIL
+}
+/// rb: Module.__autoload_path/1
+fn auto_path(mut vm: Vm, a: Args) -> u64 { vm.text(vm.auto_files[vm.autos[to_int(vm.st[a.at + 1]).to_u64()].file.to_u64()].path.clone()) }
+/// rb: Module.__autoload_mutex/1
+fn auto_mutex(mut vm: Vm, a: Args) -> u64 { vm.auto_files[vm.autos[to_int(vm.st[a.at + 1]).to_u64()].file.to_u64()].mutex }
+/// rb: Module.__autoload_mutex=/2
+fn auto_set_mutex(mut vm: Vm, a: Args) -> u64 { vm.auto_files[vm.autos[to_int(vm.st[a.at + 1]).to_u64()].file.to_u64()].mutex = vm.st[a.at + 2]; NIL }
+/// The running strand starts or stops loading an entry's file.
+/// rb: Module.__autoload_by/2
+fn auto_by(mut vm: Vm, a: Args) -> u64 {
+    let f = vm.autos[to_int(vm.st[a.at + 1]).to_u64()].file.to_u64()
+    vm.auto_files[f].by = if truthy(vm.st[a.at + 2]) { vm.strands.all[vm.strands.now.to_u64()].serial } else { 0 }
+    NIL
+}
+/// What a file has set is for everybody now.
+/// rb: Module.__autoload_apply/1
+fn auto_apply(mut vm: Vm, a: Args) -> u64 {
+    let f = vm.autos[to_int(vm.st[a.at + 1]).to_u64()].file
+    for i in 0..vm.autos.len() {
+        if vm.autos[i].file != f || vm.autos[i].value == UNDEF { continue }
+        let c = vm.autos[i].cls.to_u64()
+        let mark = AUTO + i << 8
+        for (id, v) in vm.classes[c].consts.entries() {
+            if v != mark { continue }
+            vm.classes[c].consts.insert(id, vm.autos[i].value)
+            if vm.autos[i].spot != NIL { vm.classes[c].spots.insert(id, vm.autos[i].spot) }
+        }
+        vm.autos[i].value = UNDEF
+    }
+    NIL
+}
+/// After the file: whether the constant is there. If not, the promise is gone too.
+/// rb: Module#__autoload_done/1
+fn auto_done(mut vm: Vm, a: Args) -> u64 {
+    let c = slot(vm.st[a.at])
+    let id = slot(vm.st[a.at + 1]).to_u32()
+    let v = vm.classes[c].consts.lookup(id) ?? UNDEF
+    if v != UNDEF && !is_autoload(v) { return TRUE }
+    let _ = vm.classes[c].consts.shift_remove(id)
+    FALSE
+}
+
+/// Whether the build recorded this file.
+/// rb: Kernel#__recorded?/1
+fn k_recorded(mut vm: Vm, a: Args) -> u64 {
+    let path = std.text.from_utf8_lossy(vm.strs[slot(vm.st[a.at + 1])].b)
+    of_bool(vm.im.scripts.lookup_str(path) is .Some(_))
+}
+/// Run a file: its path, the module its constants and methods go to or nil, and self. Gives nil if it cannot be read.
+/// rb: Kernel#__run_file/3
+fn k_run_file(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let path = std.text.from_utf8_lossy(vm.strs[slot(vm.st[a.at + 1])].b)
+    let wrap = vm.st[a.at + 2]
+    let me = vm.st[a.at + 3]
+    if vm.file_code(path)? is .Some(body) {
+        let stop = vm.frames.len()
+        // Each file has a scope of its own, for the refinements it uses.
+        vm.crefs.push(Cref { cls: vm.c.object, up: 0, eval: false })
+        if wrap != NIL { let up = vm.crefs.len().to_u32() - 1; vm.crefs.push(Cref { cls: slot(wrap).to_u32(), up, eval: false }) }
+        vm.enter_body(body, me, vm.crefs.len().to_u32() - 1)
+        // What a file defines outside any class is private.
+        vm.frames[vm.frames.len() - 1].vis = 1
+        vm.settle(stop)?
+        return TRUE
+    }
+    NIL
+}
+/// rb: Kernel#__main/0
+fn k_main(mut vm: Vm, a: Args) -> u64 { vm.main }
+/// The frame of the Ruby code that called into the engine's own.
+fn Vm.caller(vm: Vm) -> u64 {
+    let i = vm.frames.len()
+    while i > 1 { i = i - 1; if !vm.iseqs[vm.frames[i].iseq.to_u64()].own { return i } }
+    0
+}
+/// The class written around the Ruby code that called, never a singleton class.
+/// rb: Kernel#__cbase/0
+fn k_cbase(mut vm: Vm, a: Args) -> u64 {
+    let f = vm.frames[vm.caller()]
+    let c = vm.crefs[f.cref.to_u64()].cls
+    cls_val(if c == 0 || vm.classes[c.to_u64()].single { vm.real_class(f.me) } else { c })
+}
+/// `public` and `private` alone at the top of a file.
+/// rb: Module.__file_visibility/1
+fn mod_file_vis(mut vm: Vm, a: Args) -> u64 { vm.frames[vm.caller()].vis = to_int(vm.st[a.at + 1]).to_u8(); NIL }

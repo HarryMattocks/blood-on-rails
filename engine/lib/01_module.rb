@@ -74,8 +74,6 @@ class Module
     self
   end
 
-  def autoload(name, path) = __autoload(name, path)
-
   def set_temporary_name(name)
     raise RuntimeError, "can't change permanent name" if self.name && !__name_for_now(self.name)
 

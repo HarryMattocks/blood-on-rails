@@ -243,7 +243,11 @@ class RegexpError < StandardError; end
 class IOError < StandardError; end
 class EOFError < IOError; end
 class EncodingError < StandardError; end
-class SyntaxError < ScriptError; end
+class SyntaxError < ScriptError
+  # The file that did not parse.
+  def path = @__path
+end
+
 class SecurityError < Exception; end
 class NoMatchingPatternError < StandardError; end
 

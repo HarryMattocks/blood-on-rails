@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "digest"
+require "rbconfig"
 
 # Packs Ruby bytecode into one image for the engine. Everything is little-endian u32 unless noted.
 #
@@ -48,7 +49,7 @@ class Pack
 
   # The Ruby half of the core library, as one script.
   def core
-    source = Dir[File.join(__dir__, "lib/*.rb")].sort.map { |path| File.read(path) }.join("\n")
+    source = Dir[File.join(__dir__, "lib/*.rb")].sort.map { |path| File.read(path) }.join("\n") << "\n" << load_path
     add(RubyVM::InstructionSequence.compile(source, "<engine>", "<engine>", 1, **OPTIONS))
     self
   end
@@ -92,6 +93,12 @@ class Pack
   end
 
   private
+    # Where Ruby keeps its own library, as `ruby --disable-gems` has it in $LOAD_PATH.
+    def load_path
+      dirs = $LOAD_PATH.map(&:to_s).select { |dir| dir.start_with?(RbConfig::CONFIG["rubylibprefix"]) && !dir.include?("/gems/") }
+      "RubyVM::FrozenCore.__begin(#{dirs}, #{RbConfig::CONFIG.values_at("rubylibdir", "rubyarchdir")})"
+    end
+
     # Rows numbered in the order they first appear.
     class Table
       include Enumerable

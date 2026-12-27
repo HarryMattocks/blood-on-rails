@@ -719,7 +719,8 @@ pub fn Vm.const_find(vm: Vm, cref: u32, name: u32) -> u64 {
     while c != 0 {
         let k = vm.crefs[c.to_u64()]
         if k.up != 0 && !k.eval {
-            if vm.classes[(if k.look != 0 { k.look } else { k.cls }).to_u64()].consts.lookup(name) is .Some(v) { return v }
+            let v = vm.const_at(k.cls, name)
+            if v != UNDEF { return v }
         }
         c = k.up
     }
@@ -743,12 +744,10 @@ fn Vm.target(mut vm: Vm, f: Frame) -> u32 needs { Os } fails { Rb } {
 
 pub fn Vm.const_in(vm: Vm, cls: u32, name: u32, object_too: bool) -> u64 {
     for c in vm.classes[cls.to_u64()].mro {
-        if vm.classes[c.to_u64()].consts.lookup(name) is .Some(v) { return v }
+        let v = vm.const_at(c, name)
+        if v != UNDEF { return v }
     }
-    if object_too || vm.classes[cls.to_u64()].module {
-        if vm.classes[vm.c.object.to_u64()].consts.lookup(name) is .Some(v) { return v }
-    }
-    UNDEF
+    if object_too || vm.classes[cls.to_u64()].module { vm.const_at(vm.c.object, name) } else { UNDEF }
 }
 
 fn Vm.const_missing(mut vm: Vm, cls: u32, name: u32) -> u64 needs { Os } fails { Rb } {
@@ -775,7 +774,7 @@ fn Vm.define_class(mut vm: Vm, name: u32, flags: u32, base: u64, up: u64) -> u32
     let outer = slot(base).to_u32()
     let module = flags & 7 == 2
     let title = vm.syms[name.to_u64()].clone()
-    let old = vm.classes[outer.to_u64()].consts.lookup(name) ?? if outer == vm.c.object || flags & 8 != 0 { UNDEF } else { UNDEF }
+    let old = vm.const_ready(vm.const_at(outer, name), OWN_ONLY, outer, name)?
     if old != UNDEF {
         if kind(old) != K_CLASS || vm.classes[slot(old)].module != module {
             let was = vm.spot_text(outer, name)
@@ -872,7 +871,7 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     if !lexical && kind(from) != K_CLASS { vm.raise("TypeError", "${vm.show(from)?} is not a class/module")? }
                     let v = if lexical { vm.const_find(f.cref, a) } else { vm.const_from(slot(from).to_u32(), a) }
                     if vm.marked && v != UNDEF { vm.const_check(if lexical { vm.scope(f.cref) } else { slot(from).to_u32() }, a, lexical)? }
-                    v = vm.const_ready(v, if lexical { vm.scope(f.cref) } else { slot(from).to_u32() }, a)?
+                    if is_autoload(v) { v = if lexical { vm.const_ready(v, BY_SCOPE, f.cref, a)? } else { vm.const_ready(v, FROM_OUTSIDE, slot(from).to_u32(), a)? } }
                     if v == UNDEF { v = vm.const_missing(if lexical { vm.scope(f.cref) } else { slot(from).to_u32() }, a)? }
                     vm.push(v)
                     pc = at + 2
@@ -1180,8 +1179,8 @@ fn Vm.is_defined(mut vm: Vm, what: u32, name: u64, v: u64, f: Frame) -> bool nee
         2 => vm.iv_get(f.me, id) != UNDEF,
         4 => vm.globals.contains(id) || (vm.global_get(id) ?? NIL) != NIL,
         5 => vm.cvar_home(f.cref, id, f.me) != 0,
-        6 => vm.const_find(f.cref, id) != UNDEF,
-        17 => kind(v) == K_CLASS && vm.const_from(slot(v).to_u32(), id) != UNDEF && !vm.const_flagged(slot(v).to_u32(), id, C_PRIVATE),
+        6 => vm.const_there(vm.const_find(f.cref, id), BY_SCOPE, f.cref, id)?,
+        17 => kind(v) == K_CLASS && vm.const_there(vm.const_from(slot(v).to_u32(), id), FROM_OUTSIDE, slot(v).to_u32(), id)? && !vm.const_flagged(slot(v).to_u32(), id, C_PRIVATE),
         7 => { let m = vm.find(vm.class_of(v), id, 0); (m != 0 && vm.methods[m.to_u64()].vis == 0) || vm.responds(v, id, false)? },
         15 => vm.special_get(0, to_int(name).to_u32())? != NIL,
         16 => vm.responds(f.me, id, true)?,

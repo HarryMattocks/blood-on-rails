@@ -767,8 +767,8 @@ fn mod_const_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 /// Look a constant up from outside, loading it if it was set to load on first use.
 fn Vm.const_lookup(mut vm: Vm, cls: u32, id: u32, deep: bool, object_too: bool) -> u64 needs { Os } fails { Rb } {
-    let v = if deep { vm.const_in(cls, id, object_too) } else { vm.classes[cls.to_u64()].consts.lookup(id) ?? UNDEF }
-    vm.const_ready(v, cls, id)?
+    let way = if !deep { OWN_ONLY } else if object_too { BY_CLASS_OR_OBJECT } else { BY_CLASS }
+    vm.const_ready(vm.const_look(way, cls, id), way, cls, id)?
 }
 /// rb: Module#const_set/2
 fn mod_const_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
@@ -785,12 +785,18 @@ fn mod_const_has(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let deep = a.n < 2 || truthy(vm.st[a.at + 2])
     let c = vm.st[a.at]
     let first = true
-    for part in vm.syms[id.to_u64()].split("::") {
-        if part.len() == 0 && first { c = cls_val(vm.c.object); first = false; continue }
+    let parts = vm.syms[id.to_u64()].split("::")
+    let k = 0u64
+    for part in parts {
+        if part.len() == 0 && first { c = cls_val(vm.c.object); first = false; k = k + 1; continue }
         let p = vm.intern(part)
         if kind(c) != K_CLASS { return FALSE }
-        let v = if deep { vm.const_in(slot(c).to_u32(), p, first) } else { vm.classes[slot(c)].consts.lookup(p) ?? UNDEF }
-        if v == UNDEF { return FALSE }
+        let way = if !deep { OWN_ONLY } else if first { BY_CLASS_OR_OBJECT } else { BY_CLASS }
+        let v = vm.const_look(way, slot(c).to_u32(), p)
+        if !vm.const_there(v, way, slot(c).to_u32(), p)? { return FALSE }
+        // Only what is asked for further in makes a file load.
+        k = k + 1
+        if k < parts.len() { v = vm.const_ready(v, way, slot(c).to_u32(), p)? }
         c = v
         first = false
     }
@@ -812,7 +818,7 @@ fn mod_constants(mut vm: Vm, a: Args) -> u64 {
 fn mod_const_remove(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_name(vm.st[a.at + 1])?
     match vm.classes[slot(vm.st[a.at])].consts.shift_remove(id) {
-        .Some(v) => v,
+        .Some(v) => if is_autoload(v) { NIL } else { v },
         .None => vm.raise("NameError", "constant ${vm.class_name(slot(vm.st[a.at]).to_u32())}::${vm.syms[id.to_u64()]} not defined")?,
     }
 }
@@ -1132,23 +1138,6 @@ fn k_error(mut vm: Vm, a: Args) -> u64 { vm.current_error() }
 /// rb: Kernel#__backtrace/1
 fn k_backtrace(mut vm: Vm, a: Args) -> u64 { let raw = vm.trace_now(true); vm.trace_text(raw) }
 
-/// rb: Kernel#__load/2
-fn k_load(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    // Runs a script the build recorded. The flag says once only.
-    let path = std.text.from_utf8_lossy(vm.strs[slot(vm.st[a.at + 1])].b)
-    let once = truthy(vm.st[a.at + 2])
-    if once && vm.loaded.contains(path) { return FALSE }
-    if vm.file_code(path)? is .Some(body) {
-        if once { vm.loaded.insert(path.clone(), true) }
-        let stop = vm.frames.len()
-        // Each file has a scope of its own, for the refinements it uses.
-        vm.crefs.push(Cref { cls: vm.c.object, up: 0, eval: false })
-        vm.enter_body(body, vm.main, vm.crefs.len().to_u32() - 1)
-        vm.settle(stop)?
-        return TRUE
-    }
-    NIL
-}
 /// rb: Kernel#__caller_path/0
 fn k_caller_path(mut vm: Vm, a: Args) -> u64 {
     let i = vm.frames.len()
@@ -1238,29 +1227,6 @@ pub fn Vm.special_get(mut vm: Vm, key: u32, what: u32) -> u64 needs { Os } fails
     if m == NIL { return NIL }
     if what & 1 == 1 { return vm.match_var((what >> 1).to_u8()) }
     vm.mat_group(m, (what >> 1).to_i64())
-}
-
-/// A constant's value, after running what `autoload` promised. UNDEF stays UNDEF.
-pub fn Vm.const_ready(mut vm: Vm, v: u64, cls: u32, id: u32) -> u64 needs { Os } fails { Rb } {
-    if v & 255 != 0 || v == UNDEF || slot(v) < 1073741824 { return v }
-    // An autoload mark: slot 2^30 plus where its path is in `feature`.
-    let path = vm.text(vm.feature[slot(v) - 1073741824].clone())
-    let home = cls
-    for c in vm.classes[cls.to_u64()].mro.clone() { if vm.classes[c.to_u64()].consts.lookup(id) == Option.Some(v) { home = c; break } }
-    if vm.classes[home.to_u64()].consts.lookup(id) != Option.Some(v) { home = vm.c.object }
-    let _ = vm.classes[home.to_u64()].consts.shift_remove(id)
-    let require = vm.intern("require")
-    vm.call(vm.main, require, [path], NIL)?
-    vm.classes[home.to_u64()].consts.lookup(id) ?? UNDEF
-}
-/// rb: Module#__autoload/2
-fn mod_autoload(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let id = vm.want_name(vm.st[a.at + 1])?
-    let c = slot(vm.st[a.at])
-    if vm.classes[c].consts.contains(id) { return NIL }
-    vm.feature.push(std.text.from_utf8_lossy(vm.strs[slot(vm.st[a.at + 2])].b))
-    vm.classes[c].consts.insert(id, 1073741824 + vm.feature.len() - 1 << 8)
-    NIL
 }
 
 /// rb: Kernel#__env/0

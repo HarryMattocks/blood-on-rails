@@ -243,6 +243,7 @@ fn Vm.mark_roots(mut vm: Vm) {
     for f in vm.frames { vm.heap.mark(f.me); vm.heap.mark(f.env); vm.heap.mark(f.err) }
     for x in vm.lits { vm.heap.mark(x) }
     for m in vm.methods { vm.heap.mark(m.val) }
+    vm.mark_autos()
     for x in vm.showing { vm.heap.mark(x) }
     for x in vm.globals.values_view() { vm.heap.mark(x) }
     for x in vm.once.values_view() { vm.heap.mark(x) }

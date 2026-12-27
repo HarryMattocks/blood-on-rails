@@ -188,29 +188,8 @@ module Kernel
   end
 
   def __dir_of(path) = File.dirname(File.realpath(path))
-
-
-  def require(name)
-    path = name.respond_to?(:to_path) ? name.to_path : name.to_str
-    __find_feature(path) { |full| return __load(full, true) }
-    return false if $__built_in.include?(path.delete_suffix(".rb").delete_suffix(".so"))
-
-    raise LoadError.new("cannot load such file -- #{path}", path: path)
-  end
-
-  def require_relative(name)
-    from = __caller_path
-    require(File.expand_path(name, File.dirname(from)))
-  end
-
-  def load(name, _wrap = false)
-    done = __load(name, false)
-    raise LoadError.new("cannot load such file -- #{name}", path: name) if done.nil?
-
-    true
-  end
-
-  def autoload(name, path) = Object.autoload(name, path)
   def fork = raise(NotImplementedError, "fork() function is unimplemented on this machine")
+
+
 end
 

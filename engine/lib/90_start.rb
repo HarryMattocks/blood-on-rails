@@ -24,9 +24,6 @@ $stderr = STDERR
 $VERBOSE = false
 $, = nil
 $/ = "\n"
-$LOAD_PATH = []
-$LOADED_FEATURES = []
-$__built_in = %w[enumerator thread thread.rb fiber rational complex set monitor continuation io/wait io/nonblock fcntl]
 Thread.__blank.__become_main
 $PROGRAM_NAME = nil
 RUBY_VERSION = "3.3.14"
@@ -38,19 +35,6 @@ RUBY_REVISION = "f4c37f481b434fd34a132bdb91992bfde162aef8"
 RUBY_COPYRIGHT = "ruby - Copyright (C) 1993-2026 Yukihiro Matsumoto"
 RUBY_ENGINE_VERSION = RUBY_VERSION
 RUBY_DESCRIPTION = "ruby #{RUBY_VERSION} (#{RUBY_RELEASE_DATE} revision #{RUBY_REVISION[0, 10]}) [#{RUBY_PLATFORM}]"
-ARGV = []
-
-class Object
-  private
-
-  def __find_feature(path)
-    names = path.end_with?(".rb") ? [path] : ["#{path}.rb"]
-    names.each do |name|
-      yield name if name.start_with?("/")
-      $LOAD_PATH.each { |dir| yield "#{dir}/#{name}" }
-    end
-  end
-end
 
 class << self
   def to_s = "main"
@@ -58,8 +42,8 @@ class << self
 
   private
 
-  def public(*names) = Object.__send__(:public, *names)
-  def private(*names) = Object.__send__(:private, *names)
+  def public(*names) = names.empty? ? Module.__file_visibility(0) : Object.__send__(:public, *names)
+  def private(*names) = names.empty? ? Module.__file_visibility(1) : Object.__send__(:private, *names)
   def include(*modules) = Object.include(*modules)
   def define_method(...) = Object.define_method(...)
 
