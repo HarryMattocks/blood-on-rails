@@ -9,7 +9,9 @@ class Module
   def include(*modules)
     raise ArgumentError, "wrong number of arguments (given 0, expected 1+)" if modules.empty?
 
-    modules.reverse_each do |m|
+    i = modules.__size
+    while (i -= 1) >= 0
+      m = modules.__at(i)
       raise TypeError, "wrong argument type #{m.class} (expected module)" unless m.instance_of?(Module) || (Module === m && !(Class === m))
 
       m.__send__(:append_features, self)
@@ -19,7 +21,9 @@ class Module
   end
 
   def prepend(*modules)
-    modules.reverse_each do |m|
+    i = modules.__size
+    while (i -= 1) >= 0
+      m = modules.__at(i)
       m.__send__(:prepend_features, self)
       m.__send__(:prepended, self)
     end

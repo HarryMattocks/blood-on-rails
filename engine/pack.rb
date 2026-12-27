@@ -65,7 +65,11 @@ class Pack
     RubyVM::InstructionSequence.compile_option = old
   end
 
-  def compile(path) = add(RubyVM::InstructionSequence.compile_file(path, **OPTIONS))
+  # Add a file, under another path if +as+ is given.
+  def compile(path, as: path)
+    full = File.expand_path(as)
+    add(RubyVM::InstructionSequence.compile(File.read(path), as, full, 1, **OPTIONS))
+  end
 
   def add(iseq, source = nil)
     key = source ? "eval:#{Digest::SHA1.hexdigest(source)}:#{iseq.path}:#{iseq.first_lineno}" : iseq.absolute_path || iseq.path

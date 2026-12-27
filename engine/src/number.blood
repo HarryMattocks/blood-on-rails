@@ -365,6 +365,9 @@ fn f_round(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.f_whole(w)?
 }
 
+/// rb: Float#__step_bits/1
+fn f_step(mut vm: Vm, a: Args) -> u64 { vm.float(f64.from_bits((vm.to_f(vm.st[a.at]).to_bits().to_i64() + to_int(vm.st[a.at + 1])).to_u64())) }
+
 /// Ruby's text for a float: the fewest digits that read back the same.
 pub fn f_text(x: f64) -> str {
     if x.is_nan() { return "NaN" }
@@ -431,6 +434,7 @@ fn math_fn(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         "sqrt" => x.sqrt(), "cbrt" => x.cbrt(), "sin" => x.sin(), "cos" => x.cos(), "tan" => x.tan(),
         "asin" => x.asin(), "acos" => x.acos(), "atan" => x.atan(), "atan2" => x.atan2(y), "sinh" => x.sinh(), "cosh" => x.cosh(),
         "tanh" => x.tanh(), "exp" => x.exp(), "log" => x.ln(), "log2" => x.log2(), "log10" => x.log10(), "hypot" => x.hypot(y),
+        "asinh" => { let m = x.abs(); (m + (m * m + 1.0).sqrt()).ln().copysign(x) }, "acosh" => (x + (x * x - 1.0).sqrt()).ln(), "atanh" => 0.5 * ((1.0 + x) / (1.0 - x)).ln(),
         "erf" => x.erf(), "erfc" => x.erfc(), _ => 0.0,
     }
     vm.float(r)

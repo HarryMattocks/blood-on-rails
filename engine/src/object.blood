@@ -1212,3 +1212,17 @@ fn mod_autoload(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.classes[c].consts.insert(id, 1073741824 + vm.feature.len() - 1 << 8)
     NIL
 }
+
+/// rb: Kernel#__env/0
+fn k_env(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let h = vm.hash_new()
+    for e in std.sys.Env.vars_bytes() {
+        let k = vm.str_new(e.key.view_of())
+        let v = vm.str_new(e.value.view_of())
+        vm.strs[slot(v)].frozen = true
+        vm.hash_put(h, k, v)?
+    }
+    h
+}
+/// rb: Kernel#__pwd/0
+fn k_pwd(mut vm: Vm, a: Args) -> u64 needs { Os } { let p = std.sys.Fs.resolve(".") ?? "/"; vm.text(p) }
