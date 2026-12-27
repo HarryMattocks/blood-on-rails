@@ -642,7 +642,7 @@ fn hash_rehash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn hash_eq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let y = vm.st[a.at + 1]
     if kind(y) == K_HASH { return of_bool(vm.hash_same(vm.st[a.at], y, false)?) }
-    of_bool(kind(y) == K_OBJECT && vm.responds(y, vm.n.to_hash, false)? && vm.eq(y, vm.st[a.at])?)
+    of_bool((kind(y) == K_OBJECT || !vm.no_convert(y)) && vm.responds(y, vm.n.to_hash, false)? && vm.eq(y, vm.st[a.at])?)
 }
 /// rb: Array#eql?/1 Hash#eql?/1 Range#eql?/1
 fn coll_eql(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { of_bool(vm.st[a.at] == vm.st[a.at + 1] || vm.eql_kind(vm.st[a.at], vm.st[a.at + 1])?) }
@@ -685,13 +685,15 @@ fn hash_by_id(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn hash_is_by_id(mut vm: Vm, a: Args) -> u64 { of_bool(vm.hshs[slot(vm.st[a.at])].by_id) }
 
 /// The place of the first pair with a value or key that is `==`, or NONE.
-fn Vm.pair_where(mut vm: Vm, h: u64, x: u64, key: bool) -> u64 needs { Os } fails { Rb } {
+fn Vm.pair_where(mut vm: Vm, h: u64, x: u64, key: bool) -> u64 needs { Os } fails { Rb } { vm.pair_where_by(h, x, key, false)? }
+/// `asked` is for `assoc` and `rassoc`, where C asks what was given whether it equals each one, not the other way round.
+fn Vm.pair_where_by(mut vm: Vm, h: u64, x: u64, key: bool, asked: bool) -> u64 needs { Os } fails { Rb } {
     let s = slot(h)
     let i = vm.hshs[s].head
     while i < vm.hshs[s].keys.len() {
         if vm.hshs[s].keys[i] != UNDEF {
             let y = if key { vm.hshs[s].keys[i] } else { vm.hshs[s].vals[i] }
-            if y == x || vm.eq(y, x)? { return if i < vm.hshs[s].keys.len() { i } else { NONE } }
+            if y == x || (if asked { vm.eq(x, y)? } else { vm.eq(y, x)? }) { return if i < vm.hshs[s].keys.len() { i } else { NONE } }
         }
         i = i + 1
     }
@@ -703,7 +705,7 @@ fn hash_has_value(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { of_boo
 /// rb: Hash#key/1
 fn hash_key_of(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let i = vm.pair_where(vm.st[a.at], vm.st[a.at + 1], false)?; if i == NONE { NIL } else { vm.hshs[slot(vm.st[a.at])].keys[i] } }
 /// rb: Hash#rassoc/1
-fn hash_rassoc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let i = vm.pair_where(vm.st[a.at], vm.st[a.at + 1], false)?; vm.pair_at(vm.st[a.at], i) }
+fn hash_rassoc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let i = vm.pair_where_by(vm.st[a.at], vm.st[a.at + 1], false, true)?; vm.pair_at(vm.st[a.at], i) }
 /// rb: Hash#assoc/1
 fn hash_assoc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let h = vm.st[a.at]
@@ -713,7 +715,7 @@ fn hash_assoc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let i = vm.hash_find(h, k, code)?
         if i != NONE { return vm.pair_at(h, i) }
     }
-    let i = vm.pair_where(h, k, true)?
+    let i = vm.pair_where_by(h, k, true, true)?
     vm.pair_at(h, i)
 }
 
@@ -878,9 +880,15 @@ fn arr_tally(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     NIL
 }
 fn Vm.count_in(mut vm: Vm, h: u64, x: u64) needs { Os } fails { Rb } {
-    let old = vm.hash_at(h, x)?
-    if old != UNDEF && !is_int(old) && kind(old) != K_BIG { vm.raise("TypeError", "wrong argument type ${vm.type_name(old)} (expected Integer)")? }
-    let n = if old == UNDEF { int(1) } else if is_int(old) && fits(to_int(old) + 1) { int(to_int(old) + 1) } else { let plus = vm.intern("+"); vm.call(old, plus, [int(1)], NIL)? }
+    // The key is hashed once, as C's update does.
+    let code = vm.code_for(h, x)?
+    let i = vm.hash_find(h, x, code)?
+    if i == NONE { vm.hash_add(h, x, int(1), code)?; return }
+    let old = vm.hshs[slot(h)].vals[i]
+    if !is_int(old) && kind(old) != K_BIG { vm.raise("TypeError", "wrong argument type ${vm.type_name(old)} (expected Integer)")? }
+    if is_int(old) && fits(to_int(old) + 1) { vm.hshs[slot(h)].vals[i] = int(to_int(old) + 1); return }
+    let plus = vm.intern("+")
+    let n = vm.call(old, plus, [int(1)], NIL)?
     vm.hash_put(h, x, n)?
 }
 /// The key itself that is equal to this one, or nil.

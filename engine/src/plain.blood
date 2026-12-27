@@ -8,3 +8,49 @@ fn k_maybe(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let r = vm.maybe_call(vm.st[a.at + 1], slot(vm.st[a.at + 2]).to_u32())?
     if r == UNDEF { vm.st[a.at + 3] } else { r }
 }
+
+/// What `rb_range_values` finds: `[begin, end, exclusive]` of a Range, or of anything else that answers to `begin`, `end`
+/// and `exclude_end?` when asked as `rb_check_funcall` asks. Otherwise nil.
+/// rb: -Kernel#__range_values/1
+fn k_range_values(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if vm.range_like(vm.st[a.at + 1])? is .Some(r) { return vm.arr_new([r.0, r.1, of_bool(r.2)]) }
+    NIL
+}
+
+/// Add a pair unless the key is there, and say nothing; when it is there, say where, hashing the key once as C does.
+/// rb: Hash#__place/2
+fn hash_place(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let h = vm.st[a.at]
+    let k = vm.st[a.at + 1]
+    let code = vm.code_for(h, k)?
+    let i = vm.hash_find(h, k, code)?
+    if i != NONE { return int(i.to_i64()) }
+    vm.hash_add(h, k, vm.st[a.at + 2], code)?
+    NIL
+}
+
+/// Whether a value answers to a name, as `rb_respond_to` finds out: its own `respond_to?` is asked if it has one.
+/// rb: -Kernel#__responds?/2
+fn k_responds(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { of_bool(vm.responds(vm.st[a.at + 1], slot(vm.st[a.at + 2]).to_u32(), false)?) }
+/// Whether `rb_check_funcall` would call a method of this name: private ones count.
+/// rb: -Kernel#__answers?/2
+fn k_answers(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { of_bool(vm.responds(vm.st[a.at + 1], slot(vm.st[a.at + 2]).to_u32(), true)?) }
+
+/// Whether a class still has a method as the core library made it, which C checks before taking a short way.
+/// rb: Module#__as_made?/1
+fn mod_as_made(mut vm: Vm, a: Args) -> u64 {
+    let m = vm.find(slot(vm.st[a.at]).to_u32(), slot(vm.st[a.at + 1]).to_u32(), 0)
+    of_bool(m != 0 && m < vm.fast.boot)
+}
+
+/// An index argument that is not a Range but answers as one does, as a Range: C asks for `begin`, `end` and
+/// `exclude_end?` before it asks for `to_int`. Anything else is given back as it is.
+pub fn Vm.range_arg(mut vm: Vm, x: u64) -> u64 needs { Os } fails { Rb } {
+    if is_int(x) || kind(x) == K_RANGE || kind(x) == K_STR || kind(x) == K_REGEXP || kind(x) != K_OBJECT && vm.no_convert(x) { return x }
+    if vm.range_like(x)? is .Some(r) { return vm.rng_put(Rng { a: r.0, b: r.1, open: r.2, cls: 0 }) }
+    x
+}
+
+/// A new object of a class by its allocator, without asking the class: what C does where it makes one itself.
+/// rb: Class#__raw/0
+fn class_raw(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.allocate(slot(vm.st[a.at]).to_u32())? }

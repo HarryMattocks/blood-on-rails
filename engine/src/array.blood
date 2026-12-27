@@ -376,7 +376,7 @@ pub fn Vm.dig_on(mut vm: Vm, a: Args, first: u64) -> u64 needs { Os } fails { Rb
         else if kind(x) == K_HASH && vm.hshs[slot(x)].cls == 0 { x = vm.hash_get_at(x, k)? }
         else {
             let dig = vm.intern("dig")
-            if !vm.responds(x, dig, false)? { vm.raise("TypeError", "${vm.class_name(vm.real_class(x))} does not have #dig method")? }
+            if !vm.responds(x, dig, true)? { let name = vm.class_shown(x)?; vm.raise("TypeError", "$name does not have #dig method")? }
             for j in i..a.n + 1 { vm.st[a.at + 1 + j - i] = vm.st[a.at + j] }
             vm.st[a.at] = x
             vm.st.truncate(a.at + 2 + a.n - i)
@@ -743,7 +743,7 @@ fn arr_eq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let y = vm.st[a.at + 1]
     if x == y { return TRUE }
     if kind(y) == K_ARRAY { return of_bool(vm.arr_same(x, y, false)?) }
-    of_bool(kind(y) == K_OBJECT && vm.responds(y, vm.n.to_ary, false)? && vm.eq(y, x)?)
+    of_bool((kind(y) == K_OBJECT || !vm.no_convert(y)) && vm.responds(y, vm.n.to_ary, false)? && vm.eq(y, x)?)
 }
 /// rb: Array#<=>/1
 fn arr_cmp(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {

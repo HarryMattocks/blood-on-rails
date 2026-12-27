@@ -441,13 +441,13 @@ fn str_eq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if kind(y) != K_OBJECT || !vm.responds(y, vm.n.to_str, false)? { return FALSE }
     of_bool(truthy(vm.call(y, vm.n.eq, [vm.st[a.at]], NIL)?))
 }
-/// rb: String#<=>/1
+/// rb: String#<=>/1 String#__order/1
 fn str_order(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let x = vm.st[a.at]
     let y = vm.st[a.at + 1]
     let s = vm.maybe_str(y)?
     if s != NIL { return int(vm.str_cmp(x, s)) }
-    if kind(y) != K_OBJECT { return NIL }
+    if kind(y) != K_OBJECT && vm.no_convert(y) && vm.no_convert(x) { return NIL }
     // Ask the other way round, unless that is where the question came from.
     if vm.showing.contains(y) { return NIL }
     vm.showing.push(y)
@@ -749,7 +749,7 @@ fn Vm.str_char(mut vm: Vm, v: u64, at: i64) -> u64 needs { Os } { if vm.bytes_of
 fn str_aref(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.arity(a, 1, 2)?
     let v = vm.st[a.at]
-    let x = vm.st[a.at + 1]
+    let x = if a.n == 1 { vm.range_arg(vm.st[a.at + 1])? } else { vm.st[a.at + 1] }
     if a.n == 2 {
         if kind(x) == K_REGEXP { return vm.str_group(v, x, vm.st[a.at + 2])? }
         let from = vm.want_int(x)?
@@ -795,7 +795,7 @@ fn Vm.str_bytes_sub(mut vm: Vm, v: u64, from: i64, len: i64, blank: bool) -> u64
 fn str_byteslice(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.arity(a, 1, 2)?
     let v = vm.st[a.at]
-    let x = vm.st[a.at + 1]
+    let x = if a.n == 1 { vm.range_arg(vm.st[a.at + 1])? } else { vm.st[a.at + 1] }
     if a.n == 2 { let from = vm.want_int(x)?; let len = vm.want_int(vm.st[a.at + 2])?; return vm.str_bytes_sub(v, from, len, true) }
     if kind(x) == K_RANGE { let n = vm.strs[slot(v)].b.len().to_i64(); return if vm.span(x, n)? is .Some(p) { vm.str_bytes_sub(v, p.0, p.1, true) } else { NIL } }
     let i = vm.want_int(x)?
@@ -881,7 +881,7 @@ fn Vm.group_index(mut vm: Vm, m: u64, name: u64) -> i64 needs { Os } fails { Rb 
 fn str_aset(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.arity(a, 2, 3)?
     let v = vm.st[a.at]
-    let x = vm.st[a.at + 1]
+    let x = if a.n == 2 { vm.range_arg(vm.st[a.at + 1])? } else { vm.st[a.at + 1] }
     let val = vm.st[a.at + a.n]
     if kind(x) == K_REGEXP {
         let (i, j) = vm.group_bytes(v, x, if a.n == 3 { vm.st[a.at + 2] } else { int(0) })?
@@ -920,7 +920,7 @@ fn str_slice_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.arity(a, 1, 2)?
     let v = vm.st[a.at]
     vm.str_writable(v)?
-    let x = vm.st[a.at + 1]
+    let x = if a.n == 1 { vm.range_arg(vm.st[a.at + 1])? } else { vm.st[a.at + 1] }
     let hit: Option<(u64, u64)> = .None
     if kind(x) == K_REGEXP {
         let m = vm.seek(x, v, 0, false)?

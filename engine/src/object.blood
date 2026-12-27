@@ -90,7 +90,11 @@ fn class_new_obj(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 
 /// rb: Class#allocate/0
-fn class_allocate(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.allocate(slot(vm.st[a.at]).to_u32())? }
+fn class_allocate(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    // A class that says it does not answer to `allocate` is taken at its word.
+    if !vm.responds(vm.st[a.at], vm.n.allocate, true)? { let c = vm.inspect(vm.st[a.at])?; vm.raise("TypeError", "calling $c.allocate is prohibited")? }
+    vm.allocate(slot(vm.st[a.at]).to_u32())?
+}
 
 /// rb: -BasicObject#initialize/-1
 fn obj_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {

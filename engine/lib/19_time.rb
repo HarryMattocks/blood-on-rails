@@ -716,13 +716,13 @@ class Time
     day == 0 ? __whole >> 29 & 511 : day
   end
 
-  def sunday? = wday == 0
-  def monday? = wday == 1
-  def tuesday? = wday == 2
-  def wednesday? = wday == 3
-  def thursday? = wday == 4
-  def friday? = wday == 5
-  def saturday? = wday == 6
+  def sunday? = __wday == 0
+  def monday? = __wday == 1
+  def tuesday? = __wday == 2
+  def wednesday? = __wday == 3
+  def thursday? = __wday == 4
+  def friday? = __wday == 5
+  def saturday? = __wday == 6
 
   def isdst
     dst = (@__tm || __fill) >> 38 & 3
@@ -752,32 +752,32 @@ class Time
   alias gmt? utc?
 
   def to_a
-    __whole if yday == 0
-    [sec, min, hour, mday, mon, year, wday, yday, isdst, zone]
+    __whole if __yday == 0
+    [__sec, __min, __hour, __mday, __mon, __year, __wday, __yday, __isdst, __zone]
   end
 
   def deconstruct_keys(keys)
-    yday
+    __yday
     if keys.nil?
-      return { year: year, month: mon, day: mday, yday: yday, wday: wday, hour: hour, min: min, sec: sec, subsec: subsec,
-               dst: isdst, zone: zone }
+      return { year: __year, month: __mon, day: __mday, yday: __yday, wday: __wday, hour: __hour, min: __min, sec: __sec, subsec: __subsec,
+               dst: __isdst, zone: __zone }
     end
     raise TypeError, "wrong argument type #{Time.__class_of(keys)} (expected Array or nil)" unless Array === keys
 
     found = {}
-    keys.each do |key|
+    keys.__each do |key|
       case key
-      when :year then found[key] = year
-      when :month then found[key] = mon
-      when :day then found[key] = mday
-      when :yday then found[key] = yday
-      when :wday then found[key] = wday
-      when :hour then found[key] = hour
-      when :min then found[key] = min
-      when :sec then found[key] = sec
-      when :subsec then found[key] = subsec
-      when :dst then found[key] = isdst
-      when :zone then found[key] = zone
+      when :year then found[key] = __year
+      when :month then found[key] = __mon
+      when :day then found[key] = __mday
+      when :yday then found[key] = __yday
+      when :wday then found[key] = __wday
+      when :hour then found[key] = __hour
+      when :min then found[key] = __min
+      when :sec then found[key] = __sec
+      when :subsec then found[key] = __subsec
+      when :dst then found[key] = __isdst
+      when :zone then found[key] = __zone
       end
     end
     found

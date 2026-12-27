@@ -8,10 +8,11 @@ module Comparable
 
   def clamp(low, high = (range = true))
     if range
-      raise TypeError, "wrong argument type #{Array.__kind(low)} (expected Range)" unless Range === low || (low.respond_to?(:begin) && low.respond_to?(:end) && low.respond_to?(:exclude_end?))
-      raise ArgumentError, "cannot clamp with an exclusive range" if low.exclude_end? && !low.end.nil?
+      ends = __range_values(low)
+      raise TypeError, "wrong argument type #{Array.__kind(low)} (expected Range)" unless ends
+      raise ArgumentError, "cannot clamp with an exclusive range" if ends.__at(2) && !ends.__at(1).nil?
 
-      low, high = low.begin, low.end
+      low, high = ends.__at(0), ends.__at(1)
     end
     if !low.nil? && !high.nil? && __sign(low <=> high, low, high) > 0
       raise ArgumentError, "min argument must be less than or equal to max argument"
@@ -294,16 +295,18 @@ module Enumerable
       if first
         memo = x
         first = false
-      else memo = op == :+ ? memo + x : memo.public_send(op, x)
+      else memo = op == :+ ? memo + x : memo.__public_send(op, x)
       end
     end
     memo
   end
 
   def sum(init = 0)
-    if !block_given? && Range === self && !(Float === init) && Integer === self.begin && Integer === self.end
-      top = exclude_end? ? self.end - 1 : self.end
-      return top < self.begin ? init : init + (top - self.begin + 1) * (top + self.begin) / 2
+    # C asks whatever it is given for the ends of a range, and adds whole numbers up at once.
+    ends = __range_values(self)
+    if ends && !block_given? && !(Float === init) && Integer === (from = ends.__at(0)) && Integer === ends.__at(1)
+      top = ends.__at(2) ? ends.__at(1) - 1 : ends.__at(1)
+      return top < from ? init : init + (top - from + 1) * (top + from) / 2
     end
 
     state = [init, 0.0, Float === init, nil]
@@ -458,15 +461,24 @@ module Enumerable
   end
 
   def min(n = nil, &block)
-    return Enumerable.instance_method(:to_a).bind_call(self).__few(n, false, nil, &block) unless n.nil?
+    return __few_of(n, false, &block) unless n.nil?
 
     __most(-1, block)
   end
 
   def max(n = nil, &block)
-    return Enumerable.instance_method(:to_a).bind_call(self).__few(n, true, nil, &block) unless n.nil?
+    return __few_of(n, true, &block) unless n.nil?
 
     __most(1, block)
+  end
+
+  # The count is checked before anything is walked, as C checks it.
+  def __few_of(n, most, &block)
+    n = __int(n)
+    raise ArgumentError, "negative size (#{n})" if n < 0
+    return [] if n == 0
+
+    Enumerable.instance_method(:to_a).bind_call(self).__few(n, most, nil, &block)
   end
 
   def __most(want, block)
@@ -541,6 +553,10 @@ module Enumerable
   end
 
   def __few_by(n, most)
+    n = __int(n)
+    raise ArgumentError, "negative size (#{n})" if n < 0
+    return [] if n == 0
+
     keys = []
     items = []
     __each_one { |x| keys << yield(x); items << x }
@@ -604,12 +620,24 @@ module Enumerable
   end
 
   def zip(*others)
-    lists = others.map { |other| __try_array(other) || break }
-    unless lists
-      lists = others.map do |other|
-        raise TypeError, "wrong argument type #{other.class} (must respond to :each)" unless other.respond_to?(:each)
+    # The arrays among the arguments are taken as they are, up to the first that is none; then each is walked.
+    lists = others
+    i = 0
+    while i < lists.__size
+      list = __try_array(lists.__at(i))
+      break unless list
 
-        other.to_enum(:each)
+      lists.__set(i, list)
+      i += 1
+    end
+    if i < lists.__size
+      i = 0
+      while i < lists.__size
+        other = lists.__at(i)
+        raise TypeError, "wrong argument type #{other.class} (must respond to :each)" unless __responds?(other, :each)
+
+        lists.__set(i, other.to_enum(:each))
+        i += 1
       end
       walks = true
     end
@@ -617,7 +645,7 @@ module Enumerable
     i = 0
     __each_one do |x|
       row = [x]
-      lists.each_with_index do |list, k|
+      lists.__each_with_index do |list, k|
         if !walks then row << list.__at(i)
         elsif list.nil? then row << nil
         else

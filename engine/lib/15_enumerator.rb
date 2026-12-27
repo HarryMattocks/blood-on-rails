@@ -394,7 +394,7 @@ class Enumerator
     attr_reader :begin, :end, :step
 
     # `from` is the object, method and arguments that made it, for showing it.
-    def self.__make(first, last, step, open, from) = Class.instance_method(:allocate).bind_call(self).__fill(first, last, step, open, from)
+    def self.__make(first, last, step, open, from) = __blank.__fill(first, last, step, open, from)
     class << self
       undef_method :new
       def allocate = raise(TypeError, "allocator undefined for #{self}")

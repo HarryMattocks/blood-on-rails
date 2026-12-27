@@ -170,17 +170,17 @@ class Hash
   def __merge(*others)
     others.__each do |other|
       __to_hash(other).__each_pair do |k, v|
-        old = __find(k, NONE__)
-        if NONE__.equal?(old) then __store(k, v)
-        else
-          __walk
-          begin
-            v = yield(k, old, v)
-          ensure
-            __walked
-          end
-          __store(k, v) if __key?(k)
+        # The key is hashed once, as C's update does; a value for a key the block took out goes nowhere.
+        at = __place(k, v)
+        next unless at
+
+        __walk
+        begin
+          v = yield(k, __val(at), v)
+        ensure
+          __walked
         end
+        __set_val(at, v)
       end
     end
     self

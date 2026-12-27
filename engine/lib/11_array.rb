@@ -1,7 +1,7 @@
 class Array
   include Enumerable
 
-  def self.[](*items) = equal?(Array) ? items : __allocate.__replace(items)
+  def self.[](*items) = equal?(Array) ? items : __raw.__replace(items)
   def self.try_convert(value) = __try_array(value)
 
   def __make(size)
@@ -369,9 +369,10 @@ class Array
     __get(i, __size - i)
   end
 
-  def cycle(n = nil)
+  def cycle(n = (none = true; nil))
     unless block_given?
-      return __to_enum(:cycle, *n) { size == 0 ? 0 : n.nil? ? Float::INFINITY : size * [__int(n), 0].max }
+      count = proc { size == 0 ? 0 : n.nil? ? Float::INFINITY : size * [__int(n), 0].max }
+      return none ? __to_enum(:cycle, &count) : __to_enum(:cycle, n, &count)
     end
 
     n = __int(n) unless n.nil?
@@ -389,7 +390,7 @@ class Array
     others.map! do |other|
       list = __try_array(other)
       next list if list
-      raise TypeError, "wrong argument type #{other.class} (must respond to :each)" unless other.respond_to?(:each)
+      raise TypeError, "wrong argument type #{other.class} (must respond to :each)" unless __answers?(other, :each)
 
       list = []
       if __size > 0
@@ -435,10 +436,11 @@ class Array
 
   # The rest walk a copy, by places in it that move on after each row.
 
-  def combination(n)
-    return __to_enum(:combination, n) { Array.__choose(size, __int(n)) } unless block_given?
+  def combination(given)
+    # The count is converted first, block or none.
+    n = __int(given)
+    return __to_enum(:combination, given) { Array.__choose(size, __int(given)) } unless block_given?
 
-    n = __int(n)
     return self if n < 0 || n > __size
 
     items = __get(0, __size)
@@ -475,9 +477,12 @@ class Array
     out
   end
 
-  def permutation(n = nil)
-    return __to_enum(:permutation, *n) { Array.__arrange(size, n.nil? ? size : __int(n)) } unless block_given?
+  def permutation(*args)
+    # Without a block the arguments are only kept, however many.
+    return __to_enum(:permutation, *args) { Array.__arrange(size, args.__at(0).nil? ? size : __int(args.__at(0))) } unless block_given?
+    raise ArgumentError, "wrong number of arguments (given #{args.__size}, expected 0..1)" if args.__size > 1
 
+    n = args.__at(0)
     n = n.nil? ? __size : __int(n)
     return self if n < 0 || n > __size
 
@@ -504,15 +509,15 @@ class Array
     end
   end
 
-  def repeated_combination(n)
+  def repeated_combination(given)
+    n = __int(given)
     unless block_given?
-      return __to_enum(:repeated_combination, n) do
-        k = __int(n)
+      return __to_enum(:repeated_combination, given) do
+        k = __int(given)
         k == 0 ? 1 : k < 0 || size == 0 ? 0 : Array.__choose(size + k - 1, k)
       end
     end
 
-    n = __int(n)
     items = __get(0, __size)
     return self if n < 0 || (n > 0 && items.empty?)
 
@@ -532,10 +537,10 @@ class Array
     end
   end
 
-  def repeated_permutation(n)
-    return __to_enum(:repeated_permutation, n) { (k = __int(n)) < 0 ? 0 : size**k } unless block_given?
+  def repeated_permutation(given)
+    n = __int(given)
+    return __to_enum(:repeated_permutation, given) { (k = __int(given)) < 0 ? 0 : size**k } unless block_given?
 
-    n = __int(n)
     items = __get(0, __size)
     return self if n < 0 || (n > 0 && items.empty?)
 

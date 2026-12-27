@@ -5,8 +5,8 @@ class String
     return __to_enum(:each_byte) { bytesize } unless block_given?
 
     i = 0
-    while i < bytesize
-      yield getbyte(i)
+    while i < __bytesize
+      yield __getbyte(i)
       i += 1
     end
     self
@@ -27,9 +27,9 @@ class String
   def each_codepoint
     return __to_enum(:each_codepoint) { size } unless block_given?
 
-    text = frozen? ? self : dup
+    text = frozen? ? self : __byteslice(0, __bytesize)
     i = 0
-    while i < text.bytesize
+    while i < text.__bytesize
       yield text.__code(i)
       i += text.__step(i)
     end
@@ -39,44 +39,49 @@ class String
   def each_grapheme_cluster(&block)
     return __to_enum(:each_grapheme_cluster) { __graphemes.size } unless block
 
-    __graphemes.each(&block)
+    __graphemes.__each(&block)
     self
   end
 
-  def each_line(separator = $/, chomp: false, &block)
-    return separator.equal?($/) && !chomp ? __to_enum(:each_line) : __to_enum(:each_line, separator, chomp: chomp) unless block
+  # Without a block the arguments are only kept, as C keeps them, for the enumerator to pass on.
+  def each_line(*args, **opts, &block)
+    return __to_enum(:each_line, *args, **opts) unless block
 
-    __lines(separator, chomp).each(&block)
+    __each_line_with(*args, **opts, &block)
+  end
+
+  def __each_line_with(separator = $/, chomp: false, &block)
+    __lines(separator, chomp).__each(&block)
     self
   end
 
-  def bytes(&block) = block ? each_byte(&block) : __bytes
-  def chars(&block) = block ? each_char(&block) : __chars
-  def codepoints(&block) = block ? each_codepoint(&block) : __codepoints
-  def grapheme_clusters(&block) = block ? each_grapheme_cluster(&block) : __graphemes
-  def lines(separator = $/, chomp: false, &block) = block ? each_line(separator, chomp: chomp, &block) : __lines(separator, chomp)
+  def bytes(&block) = block ? __each_byte(&block) : __bytes
+  def chars(&block) = block ? __each_char(&block) : __chars
+  def codepoints(&block) = block ? __each_codepoint(&block) : __codepoints
+  def grapheme_clusters(&block) = block ? __each_grapheme_cluster(&block) : __graphemes
+  def lines(separator = $/, chomp: false, &block) = block ? __each_line_with(separator, chomp: chomp, &block) : __lines(separator, chomp)
 
   # What the regular expression engine takes as one character on screen.
   def __graphemes
-    return __chars unless Encoding.__unicode?(encoding)
+    return __chars unless Encoding.__unicode?(__encoding)
 
-    if ascii_only?
-      return include?("\r\n") ? __scan_plain("\r\n") : __chars
+    if __ascii_only?
+      return __include?("\r\n") ? __scan_plain("\r\n") : __chars
     end
     __clusters
   end
 
   def __scan_plain(pair)
     out = []
-    __split(pair, -1).each_with_index do |part, i|
+    __split(pair, -1).__each_with_index do |part, i|
       out << pair.dup if i > 0
-      out.concat(part.__chars)
+      out.__concat(part.__chars)
     end
     out
   end
 
   def __split_each(*args, &block)
-    __split(*args).each(&block)
+    __split(*args).__each(&block)
     self
   end
 
@@ -85,26 +90,26 @@ class String
 
     last = String.__str(last)
     encoding = Encoding.__common(self, last)
-    plain = ascii_only? && last.ascii_only?
-    if plain && bytesize == 1 && last.bytesize == 1
-      from = getbyte(0)
-      to = last.getbyte(0)
+    plain = __ascii_only? && last.__ascii_only?
+    if plain && __bytesize == 1 && last.__bytesize == 1
+      from = __getbyte(0)
+      to = last.__getbyte(0)
       to -= 1 if exclusive
       while from <= to
         yield from.chr.force_encoding(encoding)
         from += 1
       end
     elsif plain && __digits? && last.__digits?
-      from = to_i
-      to = last.to_i
+      from = __to_i
+      to = last.__to_i
       to -= 1 if exclusive
-      width = bytesize
+      width = __bytesize
       while from <= to
         yield from.to_s.rjust(width, "0")
         from += 1
       end
     else
-      order = self <=> last
+      order = __order(last)
       return self if order > 0 || (exclusive && order == 0)
 
       after = last.succ
@@ -125,9 +130,9 @@ class String
     return __scan(pattern) unless block_given?
 
     pattern = __pattern(pattern)
-    raise ArgumentError, "invalid byte sequence in #{encoding}" unless valid_encoding?
+    raise ArgumentError, "invalid byte sequence in #{__encoding}" unless __valid_encoding?
 
-    size = bytesize
+    size = __bytesize
     from = 0
     last = nil
     while (match = __match_from(pattern, from))
@@ -135,7 +140,7 @@ class String
       from = match.__end_byte(0)
       from += from < size ? __step(from) : 1 if from == match.__begin_byte(0)
       yield match.size == 1 ? match[0] : match.captures
-      raise "string modified" if bytesize != size
+      raise "string modified" if __bytesize != size
     end
     __set_match(last)
     self
@@ -148,9 +153,9 @@ class String
     match = __match_from(pattern, 0)
     return unless match
 
-    size = bytesize
+    size = __bytesize
     text = "#{yield match[0]}"
-    raise "string modified" if bytesize != size
+    raise "string modified" if __bytesize != size
 
     replace(self)
     __set_match(match)
@@ -166,12 +171,12 @@ class String
     return __to_enum(:gsub, pattern) unless block_given?
 
     pattern = __pattern(pattern)
-    size = bytesize
+    size = __bytesize
     state = [0, 0, nil, nil, false]
     while (hit = __gsub_next(pattern, state))
       r = yield(hit)
       text = String === r ? r : "#{r}"
-      raise "string modified" if bytesize != size
+      raise "string modified" if __bytesize != size
 
       state.__at(3) << text
       __gsub_zero(state) if state.__at(4)
@@ -188,7 +193,7 @@ class String
   end
 
   def __swap(pattern)
-    size = bytesize
+    size = __bytesize
     from = at = 0
     last = out = nil
     while (match = __match_from(pattern, at))
@@ -197,7 +202,7 @@ class String
       at = match.__end_byte(0)
       r = yield(match[0])
       text = String === r ? r : "#{r}"
-      raise "string modified" if bytesize != size
+      raise "string modified" if __bytesize != size
 
       out ||= String.new.__set_enc(__enc)
       out.__append_slice(self, from, first - from)
@@ -288,7 +293,7 @@ class String
     encode(Encoding::UTF_8).unicode_normalize(form).encode(encoding)
   end
 
-  def unicode_normalize!(form = :nfc) = replace(unicode_normalize(form))
+  def unicode_normalize!(form = :nfc) = replace(__unicode_normalize(form))
 
   def unicode_normalized?(form = :nfc)
     if encoding == Encoding::UTF_8
@@ -303,7 +308,7 @@ class String
     list = __unpack(format, offset, false)
     return list unless block
 
-    list.each(&block)
+    list.__each(&block)
     nil
   end
 

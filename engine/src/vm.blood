@@ -544,6 +544,7 @@ fn Vm.find_twin(vm: Vm, cls: u32, own: u32, from: u64) -> u32 {
 /// A name that makes a value convert, or answer for methods it does not have.
 fn Vm.conv_name(vm: Vm, mid: u32) -> bool {
     mid == vm.n.to_ary || mid == vm.n.to_str || mid == vm.n.to_hash || mid == vm.n.to_int || mid == vm.n.respond_to || mid == vm.n.respond_to_missing || mid == vm.n.method_missing
+        || mid == vm.n.coerce || mid == vm.fast.op_begin
 }
 /// Whether a value is of a core class as the core library made it, so that it has no conversion C would find.
 @inline pub fn Vm.no_convert(vm: Vm, v: u64) -> bool { vm.fast.plain_conv && vm.class_of(v) < vm.fast.boot_classes }

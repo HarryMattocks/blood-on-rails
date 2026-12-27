@@ -1773,7 +1773,7 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
       undef_method :new, :allocate
 
       def __made(parts)
-        made = Class.instance_method(:allocate).bind_call(self)
+        made = __blank
         made.__set(parts)
       end
     end

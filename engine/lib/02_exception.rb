@@ -1,5 +1,5 @@
 class Exception
-  def self.exception(*args, **opts, &block) = new(*args, **opts, &block)
+  def self.exception(*args, **opts, &block) = __new(*args, **opts, &block)
   def self.to_tty? = $stderr.respond_to?(:tty?) && $stderr.equal?(STDERR) && $stderr.tty? ? true : false
 
   def initialize(message = nil)
@@ -9,7 +9,7 @@ class Exception
   def exception(message = (same = true))
     return self if same || message.equal?(self)
 
-    copy = clone
+    copy = __clone
     copy.__message = message
     copy
   end
@@ -18,16 +18,23 @@ class Exception
     @__message = message
   end
 
-  def message = to_s.to_s
-  def to_s = @__message.nil? ? self.class.to_s : String(@__message)
+  def __message_now = @__message
+  def message = to_s
+  def to_s = @__message.nil? ? self.class.__to_s : String(@__message)
+
+  # What `rb_get_message` gives: the message if the error answers for one, as a String or nil.
+  def __message_text
+    text = __maybe(self, :message, nil)
+    String === text ? text : __try_string(text)
+  end
 
   def detailed_message(highlight: nil, **)
     unless highlight.nil? || highlight == true || highlight == false
       raise ArgumentError, "expected true or false as highlight: #{highlight.inspect}"
     end
 
-    text = message
-    name = self.class.to_s
+    text = __message_text || ""
+    name = self.class.__to_s
     if text.empty?
       name = "unhandled exception" if instance_of?(RuntimeError)
       return highlight ? "\e[1;4m#{name}\e[m" : name
@@ -46,7 +53,9 @@ class Exception
     out
   end
 
-  def backtrace
+  def backtrace = __trace_now
+
+  def __trace_now
     @__backtrace = Thread::Backtrace.__lines(@__trace) if @__trace && !@__backtrace && !@__given
     @__backtrace
   end
@@ -85,10 +94,10 @@ class Exception
   def __has_cause? = instance_variable_defined?(:@__cause)
 
   def inspect
-    text = to_s
-    return self.class.to_s if text.empty?
+    text = "#{self}"
+    return self.class.__to_s if text.empty?
 
-    text.include?("\n") ? "#<#{self.class}:#{text.inspect}>" : "#<#{self.class}: #{text}>"
+    text.include?("\n") ? "#<#{self.class.__to_s}:#{text.inspect}>" : "#<#{self.class.__to_s}: #{text}>"
   end
 
   def full_message(highlight: nil, order: nil, **opts)
@@ -112,17 +121,17 @@ class Exception
   # An error's text, its backtrace and its causes, in either order.
   def __report(opts, reverse, shown, parts)
     lines = backtrace
-    text = detailed_message(**opts) if respond_to?(:detailed_message)
-    text = text.respond_to?(:to_str) ? text.to_str : text.to_s unless text.nil? || String === text
+    text = detailed_message(**opts) if __answers?(self, :detailed_message)
+    text = __try_string(text) unless String === text
     if text.nil? || text.empty?
-      text = text && instance_of?(RuntimeError) ? "unhandled exception" : self.class.to_s
+      text = text && instance_of?(RuntimeError) ? "unhandled exception" : self.class.__to_s
       text = "\e[1;4m#{text}\e[m" if opts[:highlight]
     end
     head = lines&.first || Exception.__position
     head = "#{head}: " if head
     first = "#{head}#{text}\n"
     trace = __trace_text(lines, reverse)
-    because = cause
+    because = @__cause
     because = nil if because && (!(Exception === because) || shown.any? { |e| e.equal?(because) })
     shown << because if because
     if reverse
@@ -165,11 +174,25 @@ class Exception
   def ==(other)
     return true if equal?(other)
 
-    if other.class != self.class
-      return false unless other.respond_to?(:message) && other.respond_to?(:backtrace) && other.respond_to?(:exception)
-      return false unless (other = other.exception).class == self.class
+    none = Hash::NONE__
+    if other.class.equal?(self.class)
+      message = other.__message_now
+      trace = other.__trace_now
+    else
+      # Something else is asked for its exception, message and backtrace; an error on the way means it is not equal.
+      begin
+        other = __maybe(other, :exception, none)
+      rescue Exception
+        return false
+      end
+      return false if none.equal?(other) || !other.class.equal?(self.class)
+      return false if none.equal?(message = __maybe(other, :message, none))
+      return false if none.equal?(trace = __maybe(other, :backtrace, none))
     end
-    @__message == other.instance_variable_get(:@__message) && backtrace == other.backtrace
+    return false unless @__message.equal?(message) || @__message == message
+
+    mine = __trace_now
+    mine.equal?(trace) || mine == trace
   end
 end
 

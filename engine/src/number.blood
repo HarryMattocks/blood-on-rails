@@ -145,7 +145,7 @@ fn num_order(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let x = vm.st[a.at]
     let y = vm.st[a.at + 1]
     if is_num(y) { let c = vm.num_cmp(x, y); return if c == 2 { NIL } else { int(c) } }
-    if y == NIL || y == TRUE || y == FALSE || kind(y) == K_SYM || kind(y) == K_STR { return NIL }
+    if (y == NIL || y == TRUE || y == FALSE || kind(y) == K_SYM || kind(y) == K_STR) && vm.no_convert(y) { return NIL }
     if is_float(x) && vm.to_f(x).is_infinite() {
         let id = vm.intern("infinite?")
         if vm.responds(y, id, true)? {
