@@ -2173,6 +2173,29 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
                     pc = at + 3
                 },
+                OP_GETCONST_LEX => {
+                    let ci = vm.iseqs[s].code[at + 4].to_u64()
+                    let cc = vm.fast.const_caches[ci]
+                    if cc.epoch == vm.fast.const_epoch && cc.lexical && cc.key == f.cref {
+                        vm.st.push(cc.val); pc = at + 5; continue
+                    }
+                    vm.st.push(NIL)
+                    vm.st.push(TRUE)
+                    pc = at + 3
+                },
+                OP_GETCONST_QUAL => {
+                    let top = vm.st.len() - 1
+                    let from = vm.st[top]
+                    if kind(from) == K_CLASS {
+                        let ci = vm.iseqs[s].code[at + 3].to_u64()
+                        let cc = vm.fast.const_caches[ci]
+                        if cc.epoch == vm.fast.const_epoch && !cc.lexical && cc.key == slot(from).to_u32() {
+                            vm.st[top] = cc.val; pc = at + 4; continue
+                        }
+                    }
+                    vm.st.push(FALSE)
+                    pc = at + 2
+                },
                 _ => { vm.raise("NotImplementedError", "engine: instruction $op")? },
             }
         }

@@ -40,6 +40,8 @@ pub const OP_LOC_LEAVE: u32 = 98
 pub const OP_TO_S: u32 = 99
 pub const OP_ARY_ISIZE: u32 = 100
 pub const OP_ARY_IAT: u32 = 101
+pub const OP_GETCONST_LEX: u32 = 102
+pub const OP_GETCONST_QUAL: u32 = 103
 
 // Basic operator flags: bit is 1 while the core method is still the original public definition.
 pub const BOP_INT_PLUS: u64 = 1u64 << 0
@@ -457,6 +459,16 @@ fn Vm.specialize_code(vm: Vm, mut code: Vec<u32>, locals: u32, opts: [u32], catc
             code[pc] = if code[pc + 3] == 58 { OP_LT_BIF } else { OP_LT_BU }
             code[pc + 2] = code[pc + 4]
             pc = pc + 5; continue
+        } else if op == 16 && pc + 5 <= n && !targets[pc + 1] && !targets[pc + 3]
+            && code[pc + 1] == 18 && vm.im.at(vm.im.values[code[pc + 2].to_u64()].to_u64()) == 2 && code[pc + 3] == 12 {
+            // 5 words: putnil + putobject(true) + getconstant(ci)  (lexical constant)
+            code[pc] = OP_GETCONST_LEX
+            pc = pc + 5; continue
+        } else if op == 18 && pc + 4 <= n && !targets[pc + 2]
+            && vm.im.at(vm.im.values[code[pc + 1].to_u64()].to_u64()) == 1 && code[pc + 2] == 12 {
+            // 4 words: putobject(false) + getconstant(ci)  (qualified constant A::B)
+            code[pc] = OP_GETCONST_QUAL
+            pc = pc + 4; continue
         }
         pc = pc + step
     }
