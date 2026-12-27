@@ -383,7 +383,7 @@ fn Vm.re_run(mut vm: Vm, re: u64, s: u64, from: u64, to: u64, mode: i32, mut at:
     let p = vm.re_ready(re)?
     let state = vm.str_state(s)
     let enc = vm.strs[slot(s)].enc
-    if state == 3 { vm.raise("ArgumentError", "regex against invalid byte sequence in ${enc_name(enc)}")? }
+    if state == 3 { vm.raise("ArgumentError", "invalid byte sequence in ${enc_name(enc)}")? }
     let r = vm.regs[slot(re)]
     let opts = r.opts
     if opts & 48 == 32 && state != 1 && enc != 0 && enc_how(enc) & 1 != 0 && Onig.enc(p) != enc.to_i32() {

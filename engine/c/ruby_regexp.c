@@ -715,6 +715,7 @@ escape_asis:
                         *encp = enc;
                     }
                 }
+                buf_cat(buf, "(?#)", 4);
                 break;
             }
             buf_cat(buf, (char *)&c, 1);
@@ -772,6 +773,9 @@ escape_asis:
                         p = orig_p;
                         c = '(';
                         buf_cat(buf, (char *)&c, 1);
+                    }
+                    else {
+                        buf_cat(buf, "(?#)", 4);
                     }
                     break;
                 }
@@ -1160,12 +1164,16 @@ size_t bor_re_embed(const char *s, size_t length, int enc_index, int how, int so
         }
         if (len > 0 && *ptr == ':' && ptr[len - 1] == ')') {
             regex_t *rp;
-            bor_verbose = 0;
+            rb_encoding *fixed_enc = 0;
+            onig_errmsg_buffer errmsg = "";
             size_t before = warned.n;
             ++ptr;
             len -= 2;
-            err = onig_new(&rp, ptr, ptr + len, (OnigOptionType)options, enc->e, OnigDefaultSyntax, NULL);
-            if (!err) onig_free(rp);
+            if (preprocess((const char *)ptr, (const char *)ptr + len, enc, &fixed_enc, errmsg, options) == 0) {
+                bor_verbose = 0;
+                err = onig_new(&rp, (const UChar *)unescaped.p, (const UChar *)unescaped.p + unescaped.n, (OnigOptionType)options, enc->e, OnigDefaultSyntax, NULL);
+                if (!err) onig_free(rp);
+            }
             warned.n = before;
         }
         if (err) {
