@@ -74,7 +74,7 @@ pub struct Guard { node: u64, ranges: Vec<(u64, u64)>, up: u64, line: i64 }
 /// The parameters of a method, block or lambda, as CRuby's parser gathers them.
 pub struct Params {
     pre: u64, pre_init: u64, posts: u64, post_init: u64, first_post: u64, rest: u64, comma: bool, block: u64,
-    keys: u64, kwrest: u64, opts: u64, no_kw: bool, ruby2: bool, forward: bool,
+    keys: u64, kwrest: u64, opts: u64, no_kw: bool, tail: u64, ruby2: bool, forward: bool,
 }
 
 /// One method, block, class body or file while it is being compiled.
@@ -82,7 +82,7 @@ pub struct Scope {
     kind: u64, up: u64, home: u64, name: u64, line: i64, table: Vec<u64>, live: bool,
     lead: u64, opts: Vec<u64>, rest: u64, posts: u64, post_at: u64, keys: Vec<(u64, u64)>, required: u64, kwbits: u64,
     kwrest: u64, block: u64, flags: u64, size: u64,
-    traps: Vec<Trap>, start: u64, end: u64, redo: u64, blk: u64, guard: u64, last_line: i64, root: u64, flips: u64,
+    traps: Vec<Trap>, start: u64, end: u64, redo: u64, blk: u64, guard: u64, last_line: i64, root: u64, flips: u64, top: u64,
     catches: bool, popped: bool, in_rescue: bool, in_masgn: bool, meth: u64,
 }
 
@@ -100,8 +100,18 @@ pub struct Comp {
     modes: u8,
     /// Frozen strings are to know where they were written.
     traced: bool,
+    /// Where each node is, from byte to byte, when somebody wants to know, and where the next ones are.
+    spanning: bool, spans: Vec<(u32, u32)>, span: (u32, u32),
+    /// The node code is being made for, that of each element, and for each piece of code its steps with their nodes.
+    now: u64, marks: Vec<u32>, traces: Vec<Vec<u32>>,
+    /// The span of a call with its block, and that of parameters that are not there.
+    around: (u32, u32), nothing: (u32, u32),
+    /// The byte after what comes before the statements to be read next.
+    after: u32,
+    /// A line end right there separates too, and a splat has its star.
+    eager: bool, starred: bool,
     tape: Vec<u32>, lines: Vec<u32>, near: u64, consts: Vec<u64>, names: Vec<u32>, spots: Vec<(u32, u32)>, kinds: Vec<u32>, bytes: Vec<u8>, data_at: u64,
-    nodes: Vec<Nd>, tables: Vec<Vec<u64>>, params: Vec<Params>, begins: u64, hidden: u64, deep: bool, alone: bool, bare: u64, share: u64,
+    nodes: Vec<Nd>, tables: Vec<Vec<u64>>, params: Vec<Params>, begins: u64, hidden: u64, level: u64, alone: bool, bare: u64, share: u64,
     els: Vec<El>, scopes: Vec<Scope>, s: u64, guards: Vec<Guard>, depth: u64,
     bad: Vec<(i64, str)>, cautions: Vec<(i64, str, bool)>, patterns: Vec<Pattern>,
     /// Something the engine cannot take yet, which is not the program's fault.
@@ -113,9 +123,9 @@ pub fn Comp.new(im: Image) -> Comp {
         strs: Pool.new(), vals: Pool.new(), calls: [], iseqs: [],
         str_base: im.strings.len(), val_base: im.values.len(), call_base: im.calls.len(), iseq_base: im.iseqs.len(), strs_out: 0, vals_out: 0,
         nil_: 0, true_: 0, false_: 0, empty_hash: 0,
-        src: [], path: 0, first: 1, enc: 1, frozen: false, filed: true, flips: 0, flip_base: 0, modes: 0, traced: false,
+        src: [], path: 0, first: 1, enc: 1, frozen: false, filed: true, flips: 0, flip_base: 0, modes: 0, traced: false, spanning: false, spans: [], span: (0, 0), now: 0, marks: [], traces: [], around: (0, 0), nothing: (0, 0), after: 0, eager: false, starred: false,
         tape: [], lines: [], near: 0, consts: [], names: [], spots: [], kinds: [], bytes: [], data_at: 0,
-        nodes: [], tables: [], params: [], begins: 0, hidden: 0, deep: false, alone: false, bare: 0, share: 0,
+        nodes: [], tables: [], params: [], begins: 0, hidden: 0, level: 0, alone: false, bare: 0, share: 0,
         els: [], scopes: [], s: 0, guards: [], depth: 0, bad: [], cautions: [], patterns: [], lacking: "",
     }
     c.nil_ = c.val([0])

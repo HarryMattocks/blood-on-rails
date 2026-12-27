@@ -120,6 +120,7 @@ class Thread
 
     @__where = block.source_location
     @__group = from.group
+    @__ractor = from.__ractor
     @__masks = from.__masks.dup
     @__pending = []
     @__priority = from.priority
@@ -464,6 +465,13 @@ class Thread
         @__filed = filed
       end
 
+      # Where in the program's code this is, as a number for RubyVM: a built-in method is where it was called.
+      def __place
+        i = @__index or return
+        i += 1 while (@__raw[i] || 0).odd?
+        @__raw[i]
+      end
+
       def absolute_path
         return nil unless @__filed
 
@@ -493,6 +501,8 @@ class Thread
         while i < parts.__size
           made = Location.__blank
           made.__send__(:initialize, parts.__at(i), parts.__at(i + 1), parts.__at(i + 2), parts.__at(i + 3))
+          made.instance_variable_set(:@__raw, raw)
+          made.instance_variable_set(:@__index, i / 4)
           out << made
           i += 4
         end

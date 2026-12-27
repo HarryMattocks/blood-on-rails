@@ -119,6 +119,27 @@ fn Vm.compile(mut vm: Vm, src: u64, path: u64, line: i64, kind: u64, env: u64) -
     s
 }
 
+/// Raise what is wrong with the text the compiler was given, after its warnings up to there.
+pub fn Vm.refuse(mut vm: Vm, move c: Comp, move patterns: Vec<u8>, enc: u8, path: u64) needs { Os } fails { Rb } {
+    let file = vm.strs[slot(path)].b.clone()
+    c.calls = []
+    c.iseqs = []
+    let lacking = c.lacking.clone()
+    let stop = if c.bad.len() > 0 { c.bad[0].0 } else { 9223372036854775807 }
+    let before: Vec<(i64, str, bool)> = []
+    for (at, w, quiet) in c.cautions { if at <= stop { before.push((at, w.clone(), quiet)) } }
+    let (class, said) = if c.bad.len() > 0 { c.complaint() } else if patterns.len() > 0 { ("SyntaxError", move patterns) } else { ("NotImplementedError", std.bytes.of_str("engine: $lacking")) }
+    vm.evals.comp = .Some(move c)
+    vm.say_cautions(file, before)?
+    let e = vm.obj_new(vm.class_named(class))
+    vm.hold(e)
+    let t = vm.str_own(move said)
+    vm.strs[slot(t)].enc = enc
+    vm.iv_put(e, vm.n.at_message, t)
+    if class == "SyntaxError" { let at_path = vm.intern("@__path"); vm.iv_put(e, at_path, path) }
+    let _ = vm.raise_value(e)?
+}
+
 /// Print the compiler's warnings: (line, text, whether it takes $VERBOSE to see it).
 fn Vm.say_cautions(mut vm: Vm, path: [u8], list: Vec<(i64, str, bool)>) needs { Os } fails { Rb } {
     let shown = vm.global_plain("$$VERBOSE")
@@ -439,7 +460,7 @@ fn local_name(b: [u8]) -> bool {
     true
 }
 
-fn Vm.locals_from(mut vm: Vm, env: u64) -> u64 {
+pub fn Vm.locals_from(mut vm: Vm, env: u64) -> u64 {
     let out: Vec<u64> = []
     let e = env
     while e != NIL {

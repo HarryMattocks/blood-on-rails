@@ -82,6 +82,7 @@ pub const CI_KW_SPLAT_MUT: u64 = 2048
 
 fn Comp.el(mut c: Comp, kind: u8, op: u64, line: i64, a: u64, b: u64, d: u64) -> u64 {
     c.els.push(El { kind, op, prev: 0, next: 0, line, a, b, c: d, hold: false, events: false })
+    if c.spanning { while c.marks.len() < c.els.len() { c.marks.push(0) }; let i = c.els.len() - 1; c.marks[i] = c.now.to_u32() }
     c.els.len() - 1
 }
 
@@ -328,6 +329,7 @@ fn Comp.tidy_jump(mut c: Comp, e: u64) -> bool {
             c.els[e].op = O_LEAVE
             c.els[e].a = 0
             c.els[e].line = c.els[to].line
+            if c.spanning { c.marks[e] = c.marks[to] }
             c.els[e].events = c.els[to].events
             return true
         }
@@ -347,6 +349,7 @@ fn Comp.tidy_jump(mut c: Comp, e: u64) -> bool {
                 c.els[before].op = O_POP
                 c.els[before].a = 0
                 c.els[before].line = c.els[e].line
+                if c.spanning { c.marks[before] = c.marks[e] }
                 c.els[before].events = false
             }
         }
@@ -632,10 +635,12 @@ pub fn Comp.finish(mut c: Comp, l: u64, number: u64) {
     let lines: Vec<u32> = []
     let line: i64 = 0
     let blocks: u64 = 0
+    let steps: Vec<u32> = [c.scopes[s].top.to_u32()]
     sp = 0
     i = c.els[l].next
     while i != 0 {
         let e = c.els[i]
+        if c.spanning && (e.kind == E_INSN || e.kind == E_ADJUST && e.line != NO_LINE && sp > c.depth_at(e.a)) { steps.push(code.len().to_u32()); steps.push(c.marks[i]) }
         match e.kind {
             E_INSN => {
                 if (e.line > 0 || c.first < 1) && e.line != line && e.line != NO_LINE { line = e.line; lines.push(code.len().to_u32()); lines.push(line.to_u32()) }
@@ -695,6 +700,7 @@ pub fn Comp.finish(mut c: Comp, l: u64, number: u64) {
     w.push((lines.len() / 2).to_u32())
     w.append_move(move lines)
     c.iseqs[number] = move w
+    if c.spanning { while c.traces.len() <= number { c.traces.push([]) }; c.traces[number] = move steps }
 }
 
 fn Comp.depth_at(c: Comp, l: u64) -> i64 { if l == 0 || c.els[l].b == UNSET { 0 } else { c.els[l].b.to_i64() } }

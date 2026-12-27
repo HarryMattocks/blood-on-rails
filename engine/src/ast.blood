@@ -1,0 +1,134 @@
+/// RubyVM::AbstractSyntaxTree: the tree the compiler works from, which is CRuby's own, given to Ruby as rows of numbers.
+/// lib/87_rubyvm.rb makes the nodes of it.
+namespace rb
+
+/// The byte column of a place in the source, after its line: (line, column).
+fn Comp.line_column(mut c: Comp, at: u32) -> (i64, i64) {
+    if at & SAME_LINE != 0 { let (line, col) = c.line_column((at & ~SAME_LINE) - 1); return (line, col + 1) }
+    let line = c.line_at(at.to_u64())
+    (line, at.to_i64() - c.lines[(line - c.first).to_u64()].to_i64())
+}
+
+/// Parse text: (text, path, first line). Gives the number of the root, nine numbers a node (kind, a, b, c, d, first line and
+/// column, last line and column), the tables of locals, and the parameters.
+/// With a true fourth argument also what was made of it: see `shapes`.
+/// rb: RubyVM::FrozenCore.__ast/4
+fn core_ast(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let src = vm.want_str(vm.st[a.at + 1])?
+    let path = vm.st[a.at + 2]
+    let enc = vm.strs[slot(src)].enc
+    if !enc_ascii(enc) { vm.raise("ArgumentError", "ASCII incompatible encoding: ${enc_name(enc)}")? }
+    let c = vm.evals.comp.take() ?? Comp.new(vm.im)
+    c.begin(vm.strs[slot(src)].b.clone(), vm.strs[slot(path)].b, vm.strs[slot(path)].enc, to_int(vm.st[a.at + 3]), enc)
+    c.spanning = true
+    let root = c.parse(-1, false, [], false)
+    let scope = if root == 0 { 0 } else { c.grow(root, false) }
+    let coded = truthy(vm.st[a.at + 4]) && scope != 0 && c.bad.len() == 0 && c.lacking.len() == 0
+    if coded {
+        c.traces = []
+        c.iseqs.push([])
+        c.filed = true
+        let name = c.id("<top (required)>")
+        c.open(T_TOP, name, 1, 0, true)
+        c.now = scope
+        let l = c.list()
+        c.gen_body(l, scope)
+        c.finish(l, 0)
+    }
+    c.spanning = false
+    let patterns = c.check_patterns()
+    if c.bad.len() > 0 || c.lacking.len() > 0 || patterns.len() > 0 { vm.refuse(move c, move patterns, enc, path)?; return NIL }
+    let first = vm.im.iseqs.len()
+    let steps = c.traces.clone()
+    vm.adopt(mut c)
+    let rows: Vec<u64> = Vec.with_capacity<u64>(c.nodes.len() * 9)
+    for i in 0..c.nodes.len() {
+        let d = c.nodes[i]
+        let (from, to) = c.spans[i]
+        let (l1, c1) = c.line_column(from)
+        let (l2, c2) = c.line_column(to)
+        for x in [if d.k == N_LIT && d.d == 1 { N_DREGX } else { d.k }, d.a, d.b, d.c, d.d] { rows.push(int(x.to_i64())) }
+        for x in [l1, c1, l2, c2] { rows.push(int(x)) }
+    }
+    let tables: Vec<u64> = []
+    for t in c.tables { let l: Vec<u64> = []; for id in t { l.push(int(id.to_i64())) }; tables.push(vm.arr_new(move l)) }
+    let params: Vec<u64> = []
+    for p in c.params {
+        let l: Vec<u64> = []
+        for x in [p.pre, p.pre_init, p.opts, p.first_post, p.posts, p.post_init, p.rest, p.keys, p.tail, p.block] { l.push(int(x.to_i64())) }
+        l.push(of_bool(p.comma))
+        l.push(of_bool(p.no_kw))
+        params.push(vm.arr_new(move l))
+    }
+    vm.evals.comp = .Some(move c)
+    let tables_v = vm.arr_new(move tables)
+    let params_v = vm.arr_new(move params)
+    let rows_v = vm.arr_new(move rows)
+    let codes: Vec<u64> = []
+    if coded {
+        for i in 0..steps.len() {
+            let s = vm.im.iseq((first + i).to_u32())
+            let shape = vm.shape(s)
+            let own = vm.words_value(steps[i])
+            vm.arrs[slot(shape)].v.push(own)
+            codes.push(shape)
+        }
+    }
+    let codes_v = vm.arr_new(move codes)
+    vm.arr_new([int(scope.to_i64()), rows_v, tables_v, params_v, codes_v])
+}
+fn Vm.words_value(mut vm: Vm, w: [u32]) -> u64 { let l: Vec<u64> = []; for x in w { l.push(int(x.to_i64())) }; vm.arr_new(move l) }
+
+/// What tells one piece of code from another: its kind, first line, name, length and lines.
+fn Vm.shape(mut vm: Vm, s: Iseq) -> u64 {
+    let kind = if s.kind.to_u64() == T_MAIN { T_TOP } else { s.kind.to_u64() }
+    let name = if kind == T_TOP { NIL } else { vm.text(std.text.from_utf8_lossy(vm.im.text(s.name))) }
+    let lines = vm.words_value(s.lines)
+    vm.arr_new([int(kind.to_i64()), int(s.line.to_i32().to_i64()), name, int(s.code.len().to_i64()), lines])
+}
+/// Code as the compiler left it: what runs may have been changed for speed.
+fn Vm.raw_shape(mut vm: Vm, s: u64) -> u64 {
+    for i in 0..vm.iseq_at.len() { if vm.iseq_at[i].to_u64() == s + 1 { let raw = vm.im.iseq(i.to_u32()); return vm.shape(raw) } }
+    NIL
+}
+/// The code of a place in a backtrace: its path, whether it is from an eval, where in it, and its shape.
+/// rb: RubyVM::FrozenCore.__code_at/1
+fn core_code_at(mut vm: Vm, a: Args) -> u64 {
+    let e = to_int(vm.st[a.at + 1])
+    let s = (e >> 25).to_u64()
+    let path = vm.text(std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s].path)))
+    let shape = vm.raw_shape(s)
+    vm.arr_new([path, of_bool(vm.iseqs[s].flags & 8 != 0), int(e >> 1 & 16777215), shape])
+}
+/// The same for the code of a proc or method written in Ruby, else nil.
+/// rb: RubyVM::FrozenCore.__code_of/1
+fn core_code_of(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let v = vm.st[a.at + 1]
+    let i: u32 = 0
+    if kind(v) == K_PROC { if vm.prcs[slot(v)].native != 0 || vm.prcs[slot(v)].iseq == 0 && vm.prcs[slot(v)].env == NIL { return NIL }; i = vm.prcs[slot(v)].iseq }
+    else if kind(v) == K_METHOD {
+        let d = vm.methods[vm.mths[slot(v)].meth.to_u64()]
+        match d.how { .Code => { i = d.a }, .Proc => { vm.st[a.at + 1] = d.val; return core_code_of(mut vm, a) }, _ => { return NIL } }
+    } else { return NIL }
+    let s = vm.iseq(i).to_u64()
+    if vm.iseqs[s].own { return NIL }
+    let path = vm.text(std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s].path)))
+    let shape = vm.raw_shape(s)
+    vm.arr_new([path, of_bool(vm.iseqs[s].flags & 8 != 0), NIL, shape])
+}
+
+/// What a number in a node stands for: a name, a literal or a text.
+/// rb: RubyVM::FrozenCore.__ast_name/1
+fn core_ast_name(mut vm: Vm, a: Args) -> u64 {
+    let id = to_int(vm.st[a.at + 1]).to_u64()
+    if id == 0 || id >= HIDDEN { return NIL }
+    sym(vm.sym_text(id.to_u32()))
+}
+/// rb: RubyVM::FrozenCore.__ast_literal/1
+fn core_ast_literal(mut vm: Vm, a: Args) -> u64 needs { Os } { vm.literal(to_int(vm.st[a.at + 1]).to_u32()) }
+/// rb: RubyVM::FrozenCore.__ast_text/1
+fn core_ast_text(mut vm: Vm, a: Args) -> u64 {
+    let id = to_int(vm.st[a.at + 1]).to_u32()
+    let b = vm.im.text(id).to_vec()
+    vm.str_with(move b, vm.im.strings[id.to_u64()].2.to_u8())
+}

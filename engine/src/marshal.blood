@@ -328,7 +328,7 @@ fn Vm.dump_sealed(vm: Vm, v: u64) -> bool {
         let s = vm.syms[name.to_u64()].clone()
         if !is_own_name(s) { list.push((name, x)); continue }
         s = "@__${s[2..s.len()]}"
-        if name == vm.n.at_trace || name == vm.n.at_backtrace || name == vm.n.at_cause || name == given || name == plain || s == "@__caused" || s == "@__locations" { continue }
+        if name == vm.n.at_trace || name == vm.n.at_backtrace || name == vm.n.at_cause || name == given || name == plain || s == "@__caused" || s == "@__locations" || s == "@__locals" { continue }
         if s == "@__receiver" && (names || vm.is_a(v, vm.class_named("FrozenError"))) { continue }
         if late && (s == "@__args" || s == "@__private") { continue }
         // CRuby sets the path only when it knows one.

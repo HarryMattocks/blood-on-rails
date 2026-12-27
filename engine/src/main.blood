@@ -2,7 +2,7 @@ namespace rb
 
 /// `rb IMAGE SCRIPT [ARGS...]`: run one of the image's scripts.
 pub fn main() -> u8 {
-    provide { Stacks } { Stacks.run_main(); Stacks.code().to_u8() }
+    provide { Stacks, Prism } { Stacks.run_main(); Stacks.code().to_u8() }
 }
 @c_fn("bor_main_body")
 fn main_body() {

@@ -59,7 +59,7 @@ pub fn Comp.open(mut c: Comp, kind: u64, name: u64, line: i64, up: u64, live: bo
     let home = if up != 0 && kind != T_TOP && kind != T_METHOD && kind != T_CLASS && kind != T_MAIN { c.scopes[up].home } else { i }
     c.scopes.push(Scope {
         kind, up, home, name, line, table: [], live, lead: 0, opts: [], rest: 0, posts: 0, post_at: 0, keys: [], required: 0, kwbits: 0,
-        kwrest: 0, block: 0, flags: 0, size: 0, traps: [], start: 0, end: 0, redo: 0, blk: 0, guard: 0, last_line: 0, root: 0, flips: 0,
+        kwrest: 0, block: 0, flags: 0, size: 0, traps: [], start: 0, end: 0, redo: 0, blk: 0, guard: 0, last_line: 0, root: 0, flips: 0, top: 0,
         catches: false, popped: false, in_rescue: false, in_masgn: false, meth: 0,
     })
     c.s = i
@@ -144,6 +144,8 @@ fn Comp.trap(mut c: Comp, kind: u64, from: u64, to: u64, iseq: u64, cont: u64) {
 }
 
 pub fn Comp.gen_body(mut c: Comp, l: u64, n: u64) {
+    let here = c.s
+    c.scopes[here].top = n
     let s = c.s
     let kind = c.scopes[s].kind
     if n == 0 { c.gen(l, 0, false) }
@@ -335,7 +337,10 @@ pub fn Comp.gen(mut c: Comp, l: u64, n: u64, popped: bool) {
         c.scopes[c.s].last_line = d.line
         c.trace(l)
     }
+    let was = c.now
+    c.now = n
     c.gen_node(l, n, d, popped)
+    c.now = was
     c.depth = c.depth - 1
 }
 

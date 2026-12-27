@@ -1,0 +1,94 @@
+/// What ractors need to know about procs, and what moving does to an object. The rest is lib/88_ractor.rb.
+namespace rb
+
+/// The variables from outside that a proc's code writes and those it only reads, and whether it yields.
+/// rb: Ractor.__outer_variables/1
+fn ractor_outer(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let p = vm.st[a.at + 1]
+    let written: Vec<u64> = []
+    let read: Vec<u64> = []
+    let yields = false
+    if vm.prcs[slot(p)].native == 0 {
+        // Pieces of code still to read, and how many scopes each is inside the proc.
+        let todo: Vec<(u32, u32)> = [(vm.prcs[slot(p)].iseq, 0u32)]
+        while todo.len() > 0 {
+            let (i, depth) = todo[todo.len() - 1]
+            todo.truncate(todo.len() - 1)
+            let s = vm.im.iseq(i)
+            let pc: u64 = 0
+            while pc < s.code.len() {
+                let op = s.code[pc]
+                if op >= 1 && op <= 5 && s.code[pc + 2] > depth {
+                    let name = vm.outer_name(vm.prcs[slot(p)].env, s.code[pc + 2] - depth - 1, s.code[pc + 1])
+                    if name != NIL { if op == 2 || op == 4 { written.push(name) } else { read.push(name) } }
+                }
+                if op == 54 { yields = true }
+                let kinds: [u8] = operands(op)
+                for k in 0..kinds.len() {
+                    // A block's code sees these variables. A method's or class's does not.
+                    if kinds[k] == 'i' && s.code[pc + 1 + k] != 0 && op != 48 && op != 49 && op != 50 { todo.push((s.code[pc + 1 + k] - 1, depth + if op == 61 { 0 } else { 1 })) }
+                }
+                pc = pc + 1 + kinds.len()
+            }
+            for c in s.catches { if c.kind <= 1 && c.iseq != 0 { todo.push((c.iseq - 1, depth + 1)) } }
+        }
+    }
+    let w = vm.arr_new(move written)
+    let r = vm.arr_new(move read)
+    vm.arr_new([w, r, of_bool(yields)])
+}
+/// The name of variable `a` as code sees it that many scopes above `env`.
+fn Vm.outer_name(mut vm: Vm, env: u64, level: u32, a: u32) -> u64 {
+    let e = env
+    for _ in 0..level { if e == NIL { return NIL }; e = vm.envs[slot(e)].up }
+    if e == NIL || vm.envs[slot(e)].iseq == NO_NAMES { return NIL }
+    let s = vm.envs[slot(e)].iseq.to_u64()
+    let i = vm.envs[slot(e)].v.len() + 2 - a.to_u64()
+    if i >= vm.iseqs[s].names.len() || vm.iseqs[s].names[i] == 0 { return NIL }
+    sym(vm.sym_text(vm.iseqs[s].names[i] - 1))
+}
+
+/// Give a proc copies of the scopes around it, so that nobody else changes what it sees, and note that it may be shared.
+/// rb: Ractor.__isolate/1
+fn ractor_isolate(mut vm: Vm, a: Args) -> u64 {
+    let p = vm.st[a.at + 1]
+    let chain: Vec<u64> = []
+    let e = vm.prcs[slot(p)].env
+    while e != NIL { chain.push(e); e = vm.envs[slot(e)].up }
+    let up = NIL
+    while chain.len() > 0 {
+        let from = slot(chain[chain.len() - 1])
+        chain.truncate(chain.len() - 1)
+        let d = (vm.envs[from].serial, vm.envs[from].home, vm.envs[from].me, vm.envs[from].meth, vm.envs[from].cref, vm.envs[from].iseq)
+        let new = vm.env_new(d.5, up, NIL, d.0, d.1, d.2, d.3, d.4)
+        let v = vm.envs[from].v.clone()
+        vm.envs[slot(new)].v = move v
+        vm.envs[slot(new)].kept = true
+        vm.hold(new)
+        up = new
+    }
+    vm.prcs[slot(p)].env = up
+    let mark = vm.intern("@__shareable")
+    vm.iv_put(p, mark, TRUE)
+    p
+}
+/// rb: Ractor.__shareable_proc?/1
+fn ractor_shareable_proc(mut vm: Vm, a: Args) -> u64 { let mark = vm.intern("@__shareable"); of_bool(vm.iv_get(vm.st[a.at + 1], mark) == TRUE) }
+
+/// Nothing is left of an object that went to another ractor.
+/// rb: Ractor.__moved!/1
+fn ractor_moved(mut vm: Vm, a: Args) -> u64 {
+    let v = vm.st[a.at + 1]
+    let c = vm.class_named("Ractor::MovedObject")
+    match kind(v) {
+        K_OBJECT => { vm.objs[slot(v)].cls = c; vm.objs[slot(v)].iv = [] },
+        K_STR => { vm.strs[slot(v)].cls = c; vm.strs[slot(v)].b = [] },
+        K_ARRAY => { vm.arrs[slot(v)].cls = c; vm.arrs[slot(v)].v = [] },
+        K_HASH => { vm.hshs[slot(v)].cls = c },
+        K_REGEXP => { vm.regs[slot(v)].cls = c },
+        K_RANGE => { vm.rngs[slot(v)].cls = c },
+        K_MATCH => { vm.mats[slot(v)].cls = c },
+        _ => (),
+    }
+    NIL
+}

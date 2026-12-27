@@ -116,24 +116,14 @@ pub const AND_OP: u64 = 2199023255555
 
 fn Comp.mk(mut c: Comp, k: u64, line: i64, a: u64, b: u64, d: u64) -> u64 {
     c.nodes.push(Nd { k, line, a, b, c: d, d: 0, nl: false })
+    if c.spanning { c.spans.push(c.span) }
     c.nodes.len() - 1
 }
 
 /// Compile the program in `c.src` as code of this kind, and return its number in the image, plus one. 0 when it cannot be.
 pub fn Comp.program(mut c: Comp, root: u64, name: u64, kind: u64, at: i64) -> u64 {
     if root == 0 { return 0 }
-    c.nodes = [Nd { k: 0, line: 0, a: 0, b: 0, c: 0, d: 0, nl: false }]
-    c.params = []
-    c.tables = []
-    c.begins = 0
-    c.depth = 0
-    c.deep = kind == T_EVAL
-    let line = c.first
-    let own = c.names_at(root, PROGRAM_LOCALS, [])
-    let body = c.stmts(c.at(root, PROGRAM_STATEMENTS), line)
-    let all = c.block_append(c.begins, body)
-    c.tables.push(move own)
-    let scope = c.mk(N_SCOPE, line, c.tables.len() - 1, 0, all)
+    let scope = c.grow(root, kind == T_EVAL)
     if c.bad.len() > 0 || c.lacking.len() > 0 { return 0 }
     let number = c.iseqs.len()
     c.iseqs.push([])
@@ -145,6 +135,114 @@ pub fn Comp.program(mut c: Comp, root: u64, name: u64, kind: u64, at: i64) -> u6
     c.scopes.truncate(c.s)
     c.s = up
     if c.bad.len() > 0 || c.lacking.len() > 0 { 0 } else { c.iseq_base + number + 1 }
+}
+
+/// CRuby's tree for the whole program: its SCOPE.
+pub fn Comp.grow(mut c: Comp, root: u64, deep: bool) -> u64 {
+    c.span = (0, c.src.len().to_u32())
+    c.after = 0
+    c.eager = false
+    c.spans = []
+    if c.spanning { c.spans.push((0, 0)) }
+    c.nodes = [Nd { k: 0, line: 0, a: 0, b: 0, c: 0, d: 0, nl: false }]
+    c.params = []
+    c.tables = []
+    c.begins = 0
+    c.depth = 0
+    c.level = if deep { 1048576 } else { 0 }
+    let line = c.first
+    let own = c.names_at(root, PROGRAM_LOCALS, [])
+    let body = c.stmts(c.at(root, PROGRAM_STATEMENTS), line)
+    let all = c.block_append(c.begins, body)
+    c.tables.push(move own)
+    if c.spanning && c.at(root, PROGRAM_STATEMENTS) == 0 { c.span.1 = c.span.0 }
+    if c.spanning && c.at(root, PROGRAM_STATEMENTS) != 0 {
+        let to = c.stmts_end(c.at(root, PROGRAM_STATEMENTS))
+        let i = c.gap(to, false)
+        c.span.1 = if c.noted(to, i) { let k = to; while c.src[k.to_u64()] != '#' { k = k + 1 }; k } else { c.comp_end(to) }
+    }
+    c.mk(N_SCOPE, line, c.tables.len() - 1, 0, all)
+}
+
+/// Said of a place at the start of a line that means after the end of the line before.
+pub const SAME_LINE: u32 = 2147483648
+
+/// parse.y's nd_set_loc, nd_set_last_loc and the like: only for those who look at the tree.
+fn Comp.same(mut c: Comp, n: u64, as_: u64) { if c.spanning && as_ != 0 && as_ < c.spans.len() { c.spans[n] = c.spans[as_] } }
+fn Comp.stretch(mut c: Comp, n: u64, to: u64) { if c.spanning && to != 0 && to < c.spans.len() { c.spans[n].1 = c.spans[to].1 } }
+fn Comp.place_at(mut c: Comp, n: u64, from: u32, to: u32) { if c.spanning && n != 0 && n < c.spans.len() { c.spans[n] = (from, to) } }
+fn Comp.from_of(c: Comp, n: u64) -> u32 { if c.spanning && n < c.spans.len() { c.spans[n].0 } else { 0 } }
+fn Comp.to_of(c: Comp, n: u64) -> u32 { if c.spanning && n < c.spans.len() { c.spans[n].1 } else { 0 } }
+/// Where one of Prism's places begins and ends.
+fn Comp.spot_from(c: Comp, n: u64, field: u64) -> u32 { c.tape[n + field] }
+fn Comp.spot_to(c: Comp, n: u64, field: u64) -> u32 { if c.has(n, field) { c.tape[n + field] + c.tape[n + field + 1] } else { 0 } }
+/// The place of nothing, which is where the token after it starts: past spaces, comments and, with `ends`, line ends and `;`.
+fn Comp.gap(c: Comp, after: u32, ends: bool) -> u32 {
+    let i = after.to_u64()
+    while i < c.src.len() {
+        let x = c.src[i]
+        if x == ' ' || x == '\t' || x == '\r' || ends && (x == '\n' || x == ';') || x == '\\' && i + 1 < c.src.len() && c.src[i + 1] == '\n' { i = i + if x == '\\' { 2 } else { 1 }; continue }
+        if x != '#' { break }
+        while i < c.src.len() && c.src[i] != '\n' { i = i + 1 }
+    }
+    i.to_u32()
+}
+/// The byte after one line end or `;` that follows byte `to`. A line end has no width unless a comment comes before it.
+/// Comment lines right below such a comment are part of it.
+fn Comp.after_term(c: Comp, to: u32) -> u32 {
+    let i = c.gap(to, false).to_u64()
+    if i >= c.src.len() { return i.to_u32() }
+    if c.src[i] == ';' { return i.to_u32() + 1 }
+    if c.src[i] != '\n' { return to }
+    if !c.noted(to, i.to_u32()) { return i.to_u32() }
+    while true {
+        let k = i + 1
+        while k < c.src.len() && (c.src[k] == ' ' || c.src[k] == '\t' || c.src[k] == '\r') { k = k + 1 }
+        if k >= c.src.len() || c.src[k] != '#' { break }
+        while k < c.src.len() && c.src[k] != '\n' { k = k + 1 }
+        i = k
+    }
+    i.to_u32() + 1 | SAME_LINE
+}
+/// Whether there is a comment between two bytes that have only space and comments between them.
+fn Comp.noted(c: Comp, from: u32, to: u32) -> bool {
+    for k in from.to_u64()..to.to_u64() { if k < c.src.len() && c.src[k] == '#' { return true } }
+    false
+}
+/// Whether a separator stands between byte `c.after` and the first statement, which makes an empty statement before it.
+fn Comp.led(c: Comp, first: u32) -> bool {
+    let i = (c.after & ~SAME_LINE).to_u64()
+    while i < first.to_u64() && i < c.src.len() {
+        if c.src[i] == '#' { while i < c.src.len() && c.src[i] != '\n' { i = i + 1 }; continue }
+        if c.src[i] == ';' { return true }
+        // Below may be the text of a heredoc.
+        if c.src[i] == '\n' { return c.eager }
+        i = i + 1
+    }
+    false
+}
+/// Where statements up to byte `to` end with what separates them from the next thing.
+fn Comp.comp_end(c: Comp, to: u32) -> u32 {
+    let i = c.gap(to, false)
+    if i.to_u64() >= c.src.len() || c.src[i.to_u64()] != ';' { return c.after_term(to) }
+    while i.to_u64() < c.src.len() && c.src[i.to_u64()] == ';' { i = i + 1 }
+    i
+}
+
+/// The byte after the last of a list of statements. Prism's list may stop short of it.
+fn Comp.stmts_end(c: Comp, n: u64) -> u32 { if c.type(n) == P_STATEMENTS && c.count(n, STATEMENTS_BODY) > 0 { c.end_of(c.item(n, STATEMENTS_BODY, c.count(n, STATEMENTS_BODY) - 1)) } else { c.end_of(n) } }
+/// Where no statements end that begin after byte `to`: a `;` may stand below.
+fn Comp.lone_end(c: Comp, to: u32) -> u32 { let i = c.gap(to & ~SAME_LINE, true); let k = i; while k > to & ~SAME_LINE && c.src[k.to_u64() - 1] != ';' { k = k - 1 }; if k > to & ~SAME_LINE { k } else { to } }
+/// Where an else ends whose lowered statements are `o`.
+fn Comp.else_end(c: Comp, e: u64, o: u64) -> u32 { if c.type(e) == P_ELSE && c.at(e, ELSE_STATEMENTS) != 0 { c.comp_end(c.stmts_end(c.at(e, ELSE_STATEMENTS))) } else { c.to_of(o) } }
+/// The byte after Prism's node `n`.
+fn Comp.end_of(c: Comp, n: u64) -> u32 { c.tape[n + 1] + c.tape[n + 2] }
+
+/// Where the nodes made from now on are said to be: at Prism's node `n`. Gives what was said before.
+@inline fn Comp.span_at(mut c: Comp, n: u64) -> (u32, u32) {
+    let was = c.span
+    if n != 0 && c.at(n, 1) != NOWHERE.to_u64() { c.span = (c.tape[n + 1], c.tape[n + 1] + c.tape[n + 2]) }
+    was
 }
 
 /// `args`, then the names in a list of locals that are not among them.
@@ -178,9 +276,10 @@ fn Comp.block_append(mut c: Comp, head: u64, tail: u64) -> u64 {
     if tail == 0 { return head }
     if head == 0 { return tail }
     let h = head
-    if c.k(h) != N_BLOCK { h = c.mk(N_BLOCK, c.line_of(head), head, 0, 0); c.nodes[h].c = h }
+    if c.k(h) != N_BLOCK { h = c.mk(N_BLOCK, c.line_of(head), head, 0, 0); c.nodes[h].c = h; c.same(h, head) }
     let t = tail
-    if c.k(t) != N_BLOCK { t = c.mk(N_BLOCK, c.line_of(tail), tail, 0, 0); c.nodes[t].c = t }
+    if c.k(t) != N_BLOCK { t = c.mk(N_BLOCK, c.line_of(tail), tail, 0, 0); c.nodes[t].c = t; c.same(t, tail) }
+    c.stretch(h, t)
     c.nodes[c.nodes[h].c].b = t
     c.nodes[h].c = c.nodes[t].c
     h
@@ -191,19 +290,21 @@ fn Comp.new_list(mut c: Comp, item: u64, line: i64) -> u64 {
     c.nodes[l].d = l
     l
 }
-fn Comp.list_of(mut c: Comp, item: u64) -> u64 { let line = c.line_of(item); c.new_list(item, line) }
+fn Comp.list_of(mut c: Comp, item: u64) -> u64 { let line = c.line_of(item); let l = c.new_list(item, line); c.same(l, item); l }
 fn Comp.list_append(mut c: Comp, l: u64, item: u64) -> u64 {
     let e = c.list_of(item)
     if l == 0 { return e }
     c.nodes[c.nodes[l].d].b = e
     c.nodes[l].d = e
     c.nodes[l].c = c.nodes[l].c + 1
+    c.stretch(l, item)
     l
 }
 fn Comp.list_concat(mut c: Comp, head: u64, tail: u64) -> u64 {
     c.nodes[c.nodes[head].d].b = tail
     c.nodes[head].d = c.nodes[tail].d
     c.nodes[head].c = c.nodes[head].c + c.nodes[tail].c
+    c.stretch(head, tail)
     head
 }
 
@@ -211,14 +312,15 @@ fn Comp.arg_append(mut c: Comp, args: u64, item: u64, line: i64) -> u64 {
     if args == 0 { return c.list_of(item) }
     match c.k(args) {
         N_LIST => { return c.list_append(args, item) },
-        N_BLOCK_PASS => { let h = c.arg_append(c.nodes[args].a, item, line); c.nodes[args].a = h; return args },
+        N_BLOCK_PASS => { let h = c.arg_append(c.nodes[args].a, item, line); c.nodes[args].a = h; c.stretch(args, h); return args },
         N_ARGSPUSH => {
             let one = c.list_of(c.nodes[args].b)
             c.nodes[args].b = c.list_append(one, item)
+            c.stretch(args, c.nodes[args].b)
             c.nodes[args].k = N_ARGSCAT
             return args
         },
-        N_ARGSCAT => { if c.k(c.nodes[args].b) == N_LIST { let b = c.list_append(c.nodes[args].b, item); c.nodes[args].b = b; return args } },
+        N_ARGSCAT => { if c.k(c.nodes[args].b) == N_LIST { let b = c.list_append(c.nodes[args].b, item); c.nodes[args].b = b; c.stretch(args, b); return args } },
         _ => (),
     }
     c.mk(N_ARGSPUSH, line, args, item, 0)
@@ -280,7 +382,7 @@ fn Comp.new_dstr(mut c: Comp, item: u64, line: i64) -> u64 {
     c.mk(N_DSTR, line, none, l, 0)
 }
 fn Comp.evstr2dstr(mut c: Comp, n: u64) -> u64 { if c.k(n) == N_EVSTR { let line = c.line_of(n); c.new_dstr(n, line) } else { n } }
-fn Comp.dstr_append(mut c: Comp, d: u64, item: u64) { let l = c.list_append(c.nodes[d].b, item); c.nodes[d].b = l }
+fn Comp.dstr_append(mut c: Comp, d: u64, item: u64) { let l = c.list_append(c.nodes[d].b, item); c.nodes[d].b = l; c.stretch(d, item) }
 
 /// Where text added to the end of a string goes: the string itself or its last piece, 0 when that is code.
 fn Comp.tail_text(c: Comp, n: u64) -> u64 {
@@ -338,12 +440,13 @@ fn Comp.str_node(mut c: Comp, n: u64) -> u64 {
 }
 
 /// One piece of a string with code in it.
-fn Comp.piece(mut c: Comp, n: u64) -> u64 {
+fn Comp.piece(mut c: Comp, n: u64) -> u64 { let was = c.span_at(n); let out = c.piece0(n); c.span = was; out }
+fn Comp.piece0(mut c: Comp, n: u64) -> u64 {
     match c.type(n) {
         P_STRING => { if c.at(n, STRING_UNESCAPED + 1) == 0 { 0 } else { c.str_node(n) } },
         P_EMBEDDED_STATEMENTS => {
             let line = c.start(n)
-            let body = c.stmts(c.at(n, EMBEDDED_STATEMENTS_STATEMENTS), line)
+            let body = { c.after = c.spot_to(n, EMBEDDED_STATEMENTS_OPENING_LOC); c.stmts(c.at(n, EMBEDDED_STATEMENTS_STATEMENTS), line) }
             c.nodes[body].nl = false
             if c.k(body) == N_STR { c.nodes[body].k = N_DSTR; c.nodes[body].b = 0; return body }
             if c.k(body) == N_EVSTR { return body }
@@ -359,6 +462,39 @@ fn Comp.piece(mut c: Comp, n: u64) -> u64 {
     }
 }
 
+/// The place of a text without quotes of its own: of several lines it is the first in a heredoc and the last elsewhere.
+fn Comp.text_span(mut c: Comp, p: u64, one: u64, doc: bool, last: bool, n: u64) {
+    if c.has(one, STRING_OPENING_LOC) { return }
+    let from = c.tape[one + 1].to_u64()
+    let to = c.end_of(one).to_u64()
+    let cut = from
+    for i in from..to { if c.src[i] == '\n' && (i + 1 < to || doc) { cut = i + 1; if doc { break } } }
+    if doc {
+        // The last text of one that keeps its indent is said to be after the `<<`.
+        let raw = c.src[c.at(n, 4) + 2] != '~'
+        if raw && !last && cut > from {
+            // A line that ends in a backslash ends the text there. Else it is what is on the last line.
+            for i in from..to {
+                if c.src[i] == '\n' && i > from && c.src[i - 1] == '\\' && (i < from + 2 || c.src[i - 2] != '\\') {
+                    let k = i
+                    while k > from && c.src[k - 1] != '\n' { k = k - 1 }
+                    c.place_at(p, k.to_u32(), i.to_u32() + 1 | SAME_LINE)
+                    return
+                }
+            }
+            let k = to
+            while k > from && c.src[k - 1] != '\n' { k = k - 1 }
+            c.place_at(p, k.to_u32(), to.to_u32())
+            return
+        }
+        if last && raw { let at = c.spot_to(n, 4); c.place_at(p, at, at); return }
+        if cut > from { c.place_at(p, from.to_u32(), cut.to_u32() | SAME_LINE) }
+        return
+    }
+    if to > from && c.src[to - 1] == '\n' { cut = to }
+    c.place_at(p, cut.to_u32(), to.to_u32())
+}
+
 /// The pieces put together, 0 when there are none.
 fn Comp.pieces(mut c: Comp, n: u64, field: u64) -> u64 {
     let line = c.start(n)
@@ -368,6 +504,7 @@ fn Comp.pieces(mut c: Comp, n: u64, field: u64) -> u64 {
     for i in 0..c.count(n, field) {
         let one = c.item(n, field, i)
         let p = c.piece(one)
+        if p != 0 && c.spanning && c.type(one) == P_STRING { c.text_span(p, one, doc > 0, i > 0 && i + 1 == c.count(n, field), n) }
         if doc > 0 && p != 0 && c.type(one) == P_STRING {
             // In a heredoc, each line of an indented one stands alone, and otherwise the last text is where `<<` is.
             if doc == 2 && !c.flush_left(c.at(c.item(n, field, 0), 1), c.at(one, 1)) { let at = c.start(one); c.nodes[p].line = at }
@@ -380,7 +517,10 @@ fn Comp.pieces(mut c: Comp, n: u64, field: u64) -> u64 {
                 else if last > i { let e = c.item(n, field, last); let at = c.line_at(c.at(e, 1) + c.at(e, 2)); c.nodes[p].line = at }
             }
         }
+        let was = c.span
+        c.span_two(c.item(n, field, 0), one)
         out = c.literal_concat(out, p, line)
+        c.span = was
     }
     out
 }
@@ -422,7 +562,7 @@ fn Comp.string1(mut c: Comp, n: u64) -> u64 {
         }
     }
     // Strings side by side keep the line their pieces gave.
-    if c.has(n, INTERPOLATED_STRING_OPENING_LOC) { let line = c.start(n); c.nodes[s].line = line }
+    if c.has(n, INTERPOLATED_STRING_OPENING_LOC) { let line = c.start(n); c.nodes[s].line = line; if c.spanning { let was = c.span_at(n); c.spans[s] = c.span; c.span = was } }
     s
 }
 
@@ -448,13 +588,13 @@ fn Comp.dsym(mut c: Comp, n: u64) -> u64 {
     let line = c.start(n)
     if s == 0 { let id = c.id(""); return c.sym_lit(id, line) }
     // A word of %I[].
-    if !c.has(n, INTERPOLATED_SYMBOL_OPENING_LOC) { s = c.evstr2dstr(s) }
+    if !c.has(n, INTERPOLATED_SYMBOL_OPENING_LOC) { s = c.evstr2dstr(s); if c.spanning { c.span = c.spans[s] } }
     c.dsym_node(s, line)
 }
 fn Comp.dsym_node(mut c: Comp, s: u64, line: i64) -> u64 {
     match c.k(s) {
         N_STR => { let b = c.name_text(c.nodes[s].a).to_vec(); let e = c.enc_of(c.nodes[s].a); let id = c.name(b, e); c.sym_lit(id, line) },
-        N_DSTR => { c.nodes[s].k = N_DSYM; c.nodes[s].line = line; s },
+        N_DSTR => { c.nodes[s].k = N_DSYM; c.nodes[s].line = line; if c.spanning { c.spans[s] = c.span }; s },
         _ => { let l = c.new_list(s, line); c.mk(N_DSYM, line, 0, l, 0) },
     }
 }
@@ -570,7 +710,9 @@ fn Comp.regexp(mut c: Comp, n: u64) -> u64 {
     // regexp_contents in parse.y: unlike a string, one that starts with code has no empty text before it.
     let s: u64 = 0
     for i in 0..c.count(n, INTERPOLATED_REGULAR_EXPRESSION_PARTS) {
-        let p = c.piece(c.item(n, INTERPOLATED_REGULAR_EXPRESSION_PARTS, i))
+        let one = c.item(n, INTERPOLATED_REGULAR_EXPRESSION_PARTS, i)
+        let p = c.piece(one)
+        if p != 0 && c.spanning && c.type(one) == P_STRING { c.text_span(p, one, false, false, n) }
         if p == 0 { continue }
         if s == 0 { s = p; continue }
         if c.k(s) == N_STR { c.nodes[s].k = N_DSTR; c.nodes[s].b = 0 }
@@ -584,9 +726,12 @@ fn Comp.regexp(mut c: Comp, n: u64) -> u64 {
         let b = c.name_text(c.nodes[s].a).to_vec()
         out = c.regex_lit(n, b, line)
         if c.k(s) == N_STR { return out }
+        // Still a regexp with code in it for those who look at the tree.
+        if c.spanning { c.nodes[out].d = 1 }
     } else {
         if c.k(s) != N_DSTR { let none = c.text([], c.enc); let l = c.new_list(s, line); out = c.mk(N_DREGX, line, none, l, 0) }
         c.nodes[out].k = N_DREGX
+        if c.spanning { c.spans[out] = c.span }
         c.nodes[out].line = line
         c.nodes[out].c = c.re_flags(n)
         let e = c.re_enc(n)
@@ -617,6 +762,7 @@ fn Comp.xstring(mut c: Comp, s: u64, line: i64) -> u64 {
         _ => { let l = c.new_list(s, line); return c.mk(N_DXSTR, line, 0, l, 0) },
     }
     c.nodes[s].line = line
+    if c.spanning { c.spans[s] = c.span }
     s
 }
 
@@ -725,6 +871,7 @@ fn Comp.logop(mut c: Comp, k: u64, left: u64, right: u64, line: i64) -> u64 {
         while c.nodes[n].b != 0 && c.k(c.nodes[n].b) == k { n = c.nodes[n].b }
         let new = c.mk(k, line, c.nodes[n].b, right, 0)
         c.nodes[n].b = new
+        if c.spanning { c.spans[left].1 = c.span.1 }
         return left
     }
     c.mk(k, line, left, right, 0)
@@ -734,10 +881,23 @@ fn Comp.logop(mut c: Comp, k: u64, left: u64, right: u64, line: i64) -> u64 {
 
 /// A list of statements. `line` is where an empty one is said to be.
 fn Comp.stmts(mut c: Comp, n: u64, line: i64) -> u64 {
-    if n == 0 { return c.empty(line) }
+    if n == 0 || c.spanning && c.type(n) == P_STATEMENTS && c.count(n, STATEMENTS_BODY) == 0 {
+        let was = c.span
+        if c.spanning { c.span = (c.after, c.after); c.eager = false }
+        let out = c.empty(line)
+        c.span = was
+        return out
+    }
     // `def (x).y` has its x alone.
     if c.type(n) != P_STATEMENTS { return c.low(n) }
     let out: u64 = 0
+    if c.spanning && c.led(c.tape[c.item(n, STATEMENTS_BODY, 0) + 1]) {
+        let was = c.span
+        c.span = (c.after, c.after)
+        out = c.empty(line)
+        c.span = was
+    }
+    c.eager = false
     for i in 0..c.count(n, STATEMENTS_BODY) {
         let s = c.low(c.item(n, STATEMENTS_BODY, i))
         let one = c.newline(s)
@@ -766,14 +926,18 @@ fn Comp.bodystmt(mut c: Comp, n: u64, line: i64) -> u64 {
     let r: u64 = 0
     if rescue != 0 { r = c.rescue(rescue) }
     let e: u64 = 0
-    if other != 0 { let at = c.start(other); e = c.stmts(c.at(other, ELSE_STATEMENTS), at) }
+    if other != 0 { let at = c.start(other); e = { c.after = c.spot_to(other, ELSE_ELSE_KEYWORD_LOC); c.stmts(c.at(other, ELSE_STATEMENTS), at) } }
+    let was = c.span
+    if c.spanning { c.span.0 = c.from_of(head); if r != 0 { c.span.1 = c.to_of(if e != 0 { e } else { r }) } }
     if r != 0 { let at = c.start(rescue); result = c.mk(N_RESCUE, at, head, r, e) } else if e != 0 { result = c.block_append(result, e) }
     let ensure_ = c.at(n, BEGIN_ENSURE_CLAUSE)
     if ensure_ != 0 {
         let at = c.start(ensure_)
-        let b = c.stmts(c.at(ensure_, ENSURE_STATEMENTS), at)
+        let b = { c.after = c.spot_to(ensure_, ENSURE_ENSURE_KEYWORD_LOC); c.stmts(c.at(ensure_, ENSURE_STATEMENTS), at) }
+        if c.spanning { let first = c.at(n, BEGIN_STATEMENTS); c.span = (if first == 0 { c.from_of(head) } else { c.tape[first + 1] }, c.comp_end(if c.at(ensure_, ENSURE_STATEMENTS) == 0 { c.spot_to(ensure_, ENSURE_ENSURE_KEYWORD_LOC) } else { c.stmts_end(c.at(ensure_, ENSURE_STATEMENTS)) })) }
         result = c.mk(N_ENSURE, at, result, b, 0)
     }
+    c.span = was
     c.fixpos(result, head)
     result
 }
@@ -792,17 +956,26 @@ fn Comp.rescue(mut c: Comp, n: u64) -> u64 {
     if many > 0 { let e = c.item(n, RESCUE_EXCEPTIONS, many - 1); mark = c.at(e, 1) + c.at(e, 2) }
     if ref != 0 {
         let at = c.start(ref)
+        let was = c.span
+        if c.spanning { c.span = (c.spot_from(n, RESCUE_OPERATOR_LOC), c.end_of(ref)) }
         let err = c.mk(N_ERRINFO, at, 0, 0, 0)
         to = c.target(ref)
         c.give(to, err, at)
+        c.span = was
         mark = c.at(ref, 1) + c.at(ref, 2)
     }
     let last = if c.has(n, RESCUE_THEN_KEYWORD_LOC) { c.place(n, RESCUE_THEN_KEYWORD_LOC) } else { c.end_line(mark) }
-    let stmts = c.stmts(c.at(n, RESCUE_STATEMENTS), last)
+    let stmts = { c.after = if c.has(n, RESCUE_THEN_KEYWORD_LOC) { c.spot_to(n, RESCUE_THEN_KEYWORD_LOC) } else { c.after_term(mark.to_u32()) }; c.stmts(c.at(n, RESCUE_STATEMENTS), last) }
     let body = if to != 0 { c.block_append(to, stmts) } else { stmts }
     let after = c.at(n, RESCUE_SUBSEQUENT)
     let next = if after != 0 { c.rescue(after) } else { 0 }
+    let was = c.span
+    if c.spanning {
+        let own = c.at(n, RESCUE_STATEMENTS)
+        c.span = (c.tape[n + 1], if next != 0 { c.to_of(next) } else if own != 0 { c.comp_end(c.stmts_end(own)) } else { c.lone_end(c.to_of(stmts)) })
+    }
     let out = c.mk(N_RESBODY, line, args, body, next)
+    c.span = was
     c.fixpos(out, if args != 0 { args } else if to != 0 { to } else { stmts })
     out
 }
@@ -810,17 +983,29 @@ fn Comp.rescue(mut c: Comp, n: u64) -> u64 {
 // ---------- arguments ----------
 
 /// Add one argument to those before it.
-fn Comp.arg_item(mut c: Comp, args: u64, n: u64) -> u64 {
+fn Comp.arg_item(mut c: Comp, args: u64, n: u64) -> u64 { c.arg_item_to(args, n, 0) }
+fn Comp.arg_item_to(mut c: Comp, args: u64, n: u64, to: u32) -> u64 {
+    let was = c.span_at(n)
+    let out = c.arg_item0(args, n, to)
+    c.span = was
+    out
+}
+/// Say that what comes now is from the first argument to this one.
+fn Comp.span_from(mut c: Comp, args: u64) { if c.spanning && args != 0 { c.span.0 = c.from_of(args) } }
+fn Comp.arg_item0(mut c: Comp, args: u64, n: u64, to: u32) -> u64 {
     let line = c.start(n)
     if c.type(n) == P_SPLAT {
         let e = c.at(n, SPLAT_EXPRESSION)
         let v = if e == 0 { let id = c.id("*"); c.var(id, line) } else { c.low(e) }
         if args == 0 { return c.mk(N_SPLAT, line, v, 0, 0) }
+        c.span_from(args)
         return c.rest_arg_append(args, v, c.line_of(args))
     }
     if c.type(n) == P_KEYWORD_HASH {
         let h = c.hash(n, KEYWORD_HASH_ELEMENTS, 0)
         if args == 0 { return c.new_list(h, line) }
+        c.span_from(args)
+        if to != 0 { c.span.1 = to }
         return c.arg_append(args, h, c.line_of(args))
     }
     if c.type(n) == P_FORWARDING_ARGUMENTS {
@@ -840,19 +1025,22 @@ fn Comp.arg_item(mut c: Comp, args: u64, n: u64) -> u64 {
         return c.mk(N_BLOCK_PASS, line, out, bv, 0)
     }
     let v = c.low(n)
-    if args == 0 { let at = c.first_at(n); c.new_list(v, at) } else { c.last_arg_append(args, v, c.line_of(args)) }
+    if args == 0 { let at = c.first_at(n); c.new_list(v, at) } else { c.span_from(args); c.last_arg_append(args, v, c.line_of(args)) }
 }
 const FORWARD_RUBY2: bool = true
 
 /// Every argument of an ArgumentsNode but the last `skip`, with a `&block` argument.
 fn Comp.args(mut c: Comp, n: u64, block: u64, skip: u64) -> u64 {
     let out: u64 = 0
-    if n != 0 { for i in 0..c.count(n, ARGUMENTS_ARGUMENTS) - skip { out = c.arg_item(out, c.item(n, ARGUMENTS_ARGUMENTS, i)) } }
+    if n != 0 { for i in 0..c.count(n, ARGUMENTS_ARGUMENTS) - skip { out = c.arg_item_to(out, c.item(n, ARGUMENTS_ARGUMENTS, i), if block != 0 && c.type(block) == P_BLOCK_ARGUMENT { c.end_of(block) } else { 0 }) } }
     if block != 0 && c.type(block) == P_BLOCK_ARGUMENT {
         let line = c.start(block)
+        let was = c.span_at(block)
         let e = c.at(block, BLOCK_ARGUMENT_EXPRESSION)
         let v = if e == 0 { let id = c.id("&"); c.var(id, line) } else { c.low(e) }
+        c.span_from(out)
         out = c.mk(N_BLOCK_PASS, line, out, v, 0)
+        c.span = was
     }
     out
 }
@@ -861,16 +1049,32 @@ fn Comp.args(mut c: Comp, n: u64, block: u64, skip: u64) -> u64 {
 fn Comp.first_bare(mut c: Comp, args: u64) {
     if args == 0 || c.count(args, ARGUMENTS_ARGUMENTS) == 0 { return }
     let i = c.item(args, ARGUMENTS_ARGUMENTS, 0)
+    while true {
+        // What the argument starts with.
+        i = match c.type(i) {
+            P_CALL => if c.at(i, CALL_RECEIVER) != 0 && c.at(c.at(i, CALL_RECEIVER), 1) == c.at(i, 1) { c.at(i, CALL_RECEIVER) } else { break },
+            P_AND => c.at(i, AND_LEFT), P_OR => c.at(i, OR_LEFT),
+            P_IF => if c.has(i, IF_IF_KEYWORD_LOC) { break } else { c.at(i, IF_PREDICATE) },
+            _ => { break },
+        }
+    }
     if c.type(i) == P_PARENTHESES { c.bare = i }
 }
 
 fn Comp.hash(mut c: Comp, n: u64, field: u64, brace: u64) -> u64 {
+    let was = c.span_at(n)
+    let out = c.hash0(n, field, brace)
+    c.span = was
+    out
+}
+fn Comp.hash0(mut c: Comp, n: u64, field: u64, brace: u64) -> u64 {
     let line = c.start(n)
     let many = c.count(n, field)
-    let pairs: Vec<(u64, u64)> = []
+    let pairs: Vec<(u64, u64, u64)> = []
     for i in 0..many {
         let e = c.item(n, field, i)
         let at = c.start(e)
+        let whole = c.span_at(e)
         if c.type(e) == P_ASSOC_SPLAT {
             let x = c.at(e, ASSOC_SPLAT_VALUE)
             let v = if x == 0 { let id = c.id("**"); c.var(id, at) } else { c.low(x) }
@@ -880,18 +1084,22 @@ fn Comp.hash(mut c: Comp, n: u64, field: u64, brace: u64) -> u64 {
                 let i = c.nodes[v].a
                 while i != 0 {
                     let w = c.nodes[i].b
-                    pairs.push((c.nodes[i].a, c.nodes[w].a))
+                    pairs.push((c.nodes[i].a, c.nodes[w].a, i))
                     i = c.nodes[w].b
                 }
+                c.span = whole
                 continue
             }
-            pairs.push((0, v))
+            pairs.push((0, v, 0))
         } else {
             let k = c.low(c.at(e, ASSOC_KEY))
             if c.k(k) == N_STR { let v = c.val_str(c.nodes[k].a); c.nodes[k].k = N_LIT; c.nodes[k].a = v }
             let v = c.low(c.at(e, ASSOC_VALUE))
-            pairs.push((k, v))
+            pairs.push((k, v, 0))
         }
+        // The list for a pair is where the pair is.
+        if c.spanning { let l = c.new_list(0, at); pairs[pairs.len() - 1].2 = l }
+        c.span = whole
     }
     // A literal key given twice keeps its last place and value, but every value is still worked out.
     if many > 1 {
@@ -907,13 +1115,13 @@ fn Comp.hash(mut c: Comp, n: u64, field: u64, brace: u64) -> u64 {
                     while j > old && gone.contains(j) { j = j - 1 }
                     if j == old {
                         let v = c.block_append(pairs[old].1, pairs[i].1)
-                        pairs[i] = (k, v)
+                        pairs[i] = (k, v, pairs[i].2)
                     } else if pairs[j].0 == 0 || c.k(pairs[j].0) == N_LIT {
                         let v = c.block_append(pairs[old].1, pairs[j].1)
-                        pairs[j] = (pairs[j].0, v)
+                        pairs[j] = (pairs[j].0, v, pairs[j].2)
                     } else {
                         let v = c.block_append(pairs[old].1, pairs[j].0)
-                        pairs[j] = (v, pairs[j].1)
+                        pairs[j] = (v, pairs[j].1, pairs[j].2)
                     }
                     gone.push(old)
                 },
@@ -922,28 +1130,37 @@ fn Comp.hash(mut c: Comp, n: u64, field: u64, brace: u64) -> u64 {
             seen.insert(id, i)
         }
         if gone.len() > 0 {
-            let kept: Vec<(u64, u64)> = []
+            let kept: Vec<(u64, u64, u64)> = []
             for i in 0..pairs.len() { if !gone.contains(i) { kept.push(pairs[i]) } }
             pairs = move kept
         }
     }
     let l: u64 = 0
     for p in pairs {
-        if l == 0 { l = c.new_list(p.0, line) } else {
+        if l == 0 { l = c.new_list(p.0, line); c.same(l, p.2) } else {
             let e = c.mk(N_LIST, if p.0 == 0 { c.line_of(p.1) } else { c.line_of(p.0) }, p.0, 0, 1)
             c.nodes[e].d = e
+            c.same(e, p.2)
             l = c.list_concat(l, e)
         }
         l = c.list_append(l, p.1)
     }
+    if c.spanning && many > 0 { let from = c.tape[c.item(n, field, 0) + 1]; let to = c.end_of(c.item(n, field, many - 1)); c.place_at(l, from, to) }
     c.mk(N_HASH, line, l, brace, 0)
 }
 
 // ---------- parameters ----------
 
+/// A chain of optional parameters: each reaches to the end of the last.
+fn Comp.stretch_all(mut c: Comp, first: u64, last: u64) {
+    if !c.spanning { return }
+    let i = first
+    while i != 0 && i != last { c.stretch(i, last); i = c.nodes[i].b }
+}
+
 /// Lower parameters, putting their names in `table` in the order the engine finds them.
 fn Comp.parameters(mut c: Comp, n: u64, line: i64, mut table: Vec<u64>) -> u64 {
-    let p = Params { pre: 0, pre_init: 0, posts: 0, post_init: 0, first_post: 0, rest: 0, comma: false, block: 0, keys: 0, kwrest: 0, opts: 0, no_kw: false, ruby2: false, forward: false }
+    let p = Params { pre: 0, pre_init: 0, posts: 0, post_init: 0, first_post: 0, rest: 0, comma: false, block: 0, keys: 0, kwrest: 0, opts: 0, no_kw: false, tail: 0, ruby2: false, forward: false }
     let a = line
     if n != 0 && c.type(n) == P_NUMBERED_PARAMETERS {
         p.pre = c.at(n, NUMBERED_PARAMETERS_MAXIMUM)
@@ -957,12 +1174,15 @@ fn Comp.parameters(mut c: Comp, n: u64, line: i64, mut table: Vec<u64>) -> u64 {
             let o = c.item(n, PARAMETERS_OPTIONALS, i)
             let at = c.start(o)
             let id = c.named(o, OPTIONAL_PARAMETER_NAME)
+            let was = c.span_at(o)
             table.push(id)
             let v = c.low(c.at(o, OPTIONAL_PARAMETER_VALUE))
-            let set = c.mk(N_LASGN, at, id, v, 0)
+            let set = c.mk(c.asgn_kind(), at, id, v, 0)
             let arg = c.mk(N_OPT_ARG, at, set, 0, 0)
             if last == 0 { p.opts = arg } else { c.nodes[last].b = arg }
             last = arg
+            c.span = was
+            c.stretch_all(p.opts, arg)
         }
         let rest = c.at(n, PARAMETERS_REST)
         if rest != 0 {
@@ -975,7 +1195,7 @@ fn Comp.parameters(mut c: Comp, n: u64, line: i64, mut table: Vec<u64>) -> u64 {
         }
         p.posts = c.count(n, PARAMETERS_POSTS)
         for i in 0..p.posts { let init = c.required(c.item(n, PARAMETERS_POSTS, i), mut table); p.post_init = c.block_append(p.post_init, init) }
-        if p.posts > 0 { p.first_post = 1 }
+        if p.posts > 0 { let one = c.item(n, PARAMETERS_POSTS, 0); p.first_post = if c.type(one) == P_REQUIRED_PARAMETER { c.named(one, REQUIRED_PARAMETER_NAME) } else { c.hide() } }
         let many = c.count(n, PARAMETERS_KEYWORDS)
         last = 0
         for i in 0..many {
@@ -989,13 +1209,16 @@ fn Comp.parameters(mut c: Comp, n: u64, line: i64, mut table: Vec<u64>) -> u64 {
         for i in 0..many {
             let k = c.item(n, PARAMETERS_KEYWORDS, i)
             let at = c.start(k)
-            let set = if c.type(k) == P_REQUIRED_KEYWORD_PARAMETER { c.mk(N_LASGN, at, c.named(k, REQUIRED_KEYWORD_PARAMETER_NAME), REQUIRED, 0) } else {
+            let was = c.span_at(k)
+            let set = if c.type(k) == P_REQUIRED_KEYWORD_PARAMETER { c.mk(c.asgn_kind(), at, c.named(k, REQUIRED_KEYWORD_PARAMETER_NAME), REQUIRED, 0) } else {
                 let v = c.low(c.at(k, OPTIONAL_KEYWORD_PARAMETER_VALUE))
-                c.mk(N_LASGN, at, c.named(k, OPTIONAL_KEYWORD_PARAMETER_NAME), v, 0)
+                c.mk(c.asgn_kind(), at, c.named(k, OPTIONAL_KEYWORD_PARAMETER_NAME), v, 0)
             }
             let arg = c.mk(N_KW_ARG, at, set, 0, 0)
             if last == 0 { p.keys = arg } else { c.nodes[last].b = arg }
             last = arg
+            c.span = was
+            c.stretch_all(p.keys, arg)
         }
         if many > 0 { let id = c.hide(); table.push(id) }
         let kr = c.at(n, PARAMETERS_KEYWORD_REST)
@@ -1018,6 +1241,13 @@ fn Comp.parameters(mut c: Comp, n: u64, line: i64, mut table: Vec<u64>) -> u64 {
                 },
             }
         }
+        // Only for those who look at the tree: the node that `**rest` has.
+        if c.spanning && (p.kwrest != 0 || many > 0) {
+            let was = c.span
+            if p.kwrest != 0 { let _ = c.span_at(kr) } else { let _ = c.span_at(c.item(n, PARAMETERS_KEYWORDS, 0)); c.span.1 = c.end_of(c.item(n, PARAMETERS_KEYWORDS, many - 1)) }
+            p.tail = c.mk(N_DVAR, a, p.kwrest, 0, 0)
+            c.span = was
+        }
         let b = c.at(n, PARAMETERS_BLOCK)
         if b != 0 && c.type(b) == P_BLOCK_PARAMETER {
             p.block = c.named(b, BLOCK_PARAMETER_NAME)
@@ -1026,7 +1256,11 @@ fn Comp.parameters(mut c: Comp, n: u64, line: i64, mut table: Vec<u64>) -> u64 {
         }
     }
     c.params.push(move p)
-    c.mk(N_ARGS, a, c.params.len() - 1, 0, 0)
+    let was = c.span
+    if n != 0 && c.type(n) != P_NUMBERED_PARAMETERS { let _ = c.span_at(n) } else if c.spanning { c.span = c.nothing }
+    let out = c.mk(N_ARGS, a, c.params.len() - 1, 0, 0)
+    c.span = was
+    out
 }
 
 /// A plain parameter, or one to take apart: then what does that.
@@ -1035,8 +1269,13 @@ fn Comp.required(mut c: Comp, n: u64, mut table: Vec<u64>) -> u64 {
     let id = c.hide()
     table.push(id)
     let line = c.start(n)
+    c.starred = true
     let m = c.target(n)
-    let v = c.var(id, line)
+    c.starred = false
+    let was = c.span
+    if c.spanning { let at = c.from_of(m); c.span = (at, at) }
+    let v = c.mk(c.var_kind(), line, id, 0, 0)
+    c.span = was
     c.nodes[m].a = v
     m
 }
@@ -1050,13 +1289,15 @@ fn Comp.scope(mut c: Comp, move table: Vec<u64>, args: u64, body: u64, line: i64
 
 /// A block or lambda's parameters and body. `field`s are where the node keeps its locals, parameters and body.
 fn Comp.block_scope(mut c: Comp, n: u64, locals: u64, params: u64, body: u64, line: i64, last: i64) -> u64 {
-    let deep = c.deep
-    c.deep = true
+    let level = c.level
+    c.level = level + 1
     let table: Vec<u64> = []
     let args: u64 = 0
     let p = c.at(n, params)
     let alone = c.alone
     c.alone = p == 0 || c.type(p) == P_NUMBERED_PARAMETERS
+    let closing = c.spot_to(n, if c.type(n) == P_LAMBDA { LAMBDA_CLOSING_LOC } else { BLOCK_CLOSING_LOC })
+    if p != 0 && c.type(p) == P_NUMBERED_PARAMETERS && c.type(n) != P_LAMBDA { c.nothing = (closing, closing) }
     if p != 0 {
         if c.type(p) == P_BLOCK_PARAMETERS {
             let q = c.at(p, BLOCK_PARAMETERS_PARAMETERS)
@@ -1064,23 +1305,33 @@ fn Comp.block_scope(mut c: Comp, n: u64, locals: u64, params: u64, body: u64, li
             for i in 0..c.count(p, BLOCK_PARAMETERS_LOCALS) { table.push(c.named(c.item(p, BLOCK_PARAMETERS_LOCALS, i), BLOCK_LOCAL_VARIABLE_NAME)) }
         } else { args = c.parameters(p, line, mut table) }
     } else if c.type(n) == P_LAMBDA { args = c.parameters(0, line, mut table) }
+    c.after = if c.type(n) == P_LAMBDA { c.spot_to(n, LAMBDA_OPENING_LOC) } else if p != 0 && c.type(p) == P_BLOCK_PARAMETERS { c.end_of(p) } else { c.spot_to(n, BLOCK_OPENING_LOC) }
     let b = c.body(c.at(n, body), line)
     let all = c.names_at(n, locals, table)
-    c.deep = deep
+    c.level = level
     c.alone = alone
     c.scope(move all, args, b, line, last)
 }
 
 // ---------- assignment ----------
 
-fn Comp.var(mut c: Comp, id: u64, line: i64) -> u64 { c.mk(if c.deep { N_DVAR } else { N_LVAR }, line, id, 0, 0) }
+/// Variables seen from inside a block are of another kind.
+fn Comp.var(mut c: Comp, id: u64, line: i64) -> u64 { c.mk(N_LVAR, line, id, 0, 0) }
+fn Comp.var_kind(c: Comp) -> u64 { if c.level == 0 { N_LVAR } else { N_DVAR } }
+fn Comp.asgn_kind(c: Comp) -> u64 { if c.level == 0 { N_LASGN } else { N_DASGN } }
 
 /// Something to assign to, without its value.
 fn Comp.target(mut c: Comp, n: u64) -> u64 {
+    let was = c.span_at(n)
+    let out = c.target0(n)
+    c.span = was
+    out
+}
+fn Comp.target0(mut c: Comp, n: u64) -> u64 {
     let line = c.start(n)
     match c.type(n) {
-        P_LOCAL_VARIABLE_TARGET => c.mk(N_LASGN, line, c.named(n, LOCAL_VARIABLE_TARGET_NAME), 0, 0),
-        P_REQUIRED_PARAMETER => c.mk(N_LASGN, line, c.named(n, REQUIRED_PARAMETER_NAME), 0, 0),
+        P_LOCAL_VARIABLE_TARGET => c.mk(c.asgn_kind(), line, c.named(n, LOCAL_VARIABLE_TARGET_NAME), 0, 0),
+        P_REQUIRED_PARAMETER => c.mk(c.asgn_kind(), line, c.named(n, REQUIRED_PARAMETER_NAME), 0, 0),
         P_INSTANCE_VARIABLE_TARGET => c.mk(N_IASGN, line, c.named(n, INSTANCE_VARIABLE_TARGET_NAME), 0, 0),
         P_CLASS_VARIABLE_TARGET => c.mk(N_CVASGN, line, c.named(n, CLASS_VARIABLE_TARGET_NAME), 0, 0),
         P_GLOBAL_VARIABLE_TARGET => c.mk(N_GASGN, line, c.named(n, GLOBAL_VARIABLE_TARGET_NAME), 0, 0),
@@ -1115,16 +1366,33 @@ fn Comp.unset(mut c: Comp, id: u64) -> u64 {
 
 fn Comp.multi(mut c: Comp, n: u64, lefts: u64, rest: u64, rights: u64, line: i64) -> u64 {
     let l: u64 = 0
-    for i in 0..c.count(n, lefts) { let t = c.target(c.item(n, lefts, i)); l = c.list_append(l, t) }
+    for i in 0..c.count(n, lefts) {
+        let one = c.item(n, lefts, i)
+        let t = c.target(one)
+        l = c.list_append(l, t)
+        if i == 0 { c.place_at(l, c.tape[one + 1], c.end_of(one)) }
+    }
     let splat: u64 = 0
     let r = c.at(n, rest)
+    if c.spanning {
+        // Without the parentheses around it.
+        let first = if c.count(n, lefts) > 0 { c.item(n, lefts, 0) } else { r }
+        let last = if c.count(n, rights) > 0 { c.item(n, rights, c.count(n, rights) - 1) } else if r != 0 { r } else { c.item(n, lefts, c.count(n, lefts) - 1) }
+        if first != 0 && last != 0 { c.span = (c.tape[first + 1], c.end_of(last)) }
+    }
     if r != 0 && c.type(r) == P_SPLAT {
         let e = c.at(r, SPLAT_EXPRESSION)
         splat = if e == 0 { NO_NAME } else { c.target(e) }
+        if e != 0 && c.starred { c.place_at(splat, c.tape[r + 1], c.end_of(r)) }
         let many = c.count(n, rights)
         if many > 0 {
             let after: u64 = 0
-            for i in 0..many { let t = c.target(c.item(n, rights, i)); after = c.list_append(after, t) }
+            for i in 0..many {
+                let one = c.item(n, rights, i)
+                let t = c.target(one)
+                after = c.list_append(after, t)
+                if i == 0 { c.place_at(after, c.tape[one + 1], c.end_of(one)) }
+            }
             let at = c.start(r)
             splat = c.mk(N_POSTARG, at, splat, after, 0)
         }
@@ -1140,6 +1408,7 @@ fn Comp.give(mut c: Comp, to: u64, v: u64, line: i64) {
         _ => { c.nodes[to].b = v },
     }
     c.nodes[to].line = line
+    if c.spanning { c.spans[to] = c.span }
 }
 
 /// `x = v` for the simple kinds of variable, whose nodes are alike.
@@ -1158,7 +1427,10 @@ fn Comp.op_write(mut c: Comp, n: u64, read: u64, k: u64, name: u64, value: u64, 
     let id = c.named(n, name)
     let v = c.low(c.at(n, value))
     let line = c.start(n)
+    let was = c.span
+    if c.spanning { c.span.1 = c.span.0 + c.name_text(id).len().to_u32() }
     let get = c.mk(read, line, id, 0, 0)
+    c.span = was
     if op == OR_OP || op == AND_OP {
         if share != 0 { let at = c.nodes[v].line; v = c.shareable(share, v, at, (id, line)) }
         let set = c.mk(k, line, id, v, 0)
@@ -1270,7 +1542,7 @@ fn Comp.index_op(mut c: Comp, n: u64, recv: u64, args: u64, block: u64, value: u
     let r = c.low(c.at(n, recv))
     let a = c.args(c.at(n, args), c.at(n, block), 0)
     let line = c.start(n)
-    if a == 0 { a = c.mk(N_ZLIST, line, 0, 0, 0) }
+    if a == 0 { a = c.mk(N_ZLIST, line, 0, 0, 0) } else if c.at(n, args) != 0 { c.place_at(a, c.tape[c.at(n, args) + 1], c.end_of(c.at(n, args))) }
     let v = c.low(c.at(n, value))
     let out = c.mk(N_OP_ASGN1, c.line_of(r), r, op, a)
     c.nodes[out].d = v
@@ -1290,7 +1562,27 @@ fn Comp.path(mut c: Comp, n: u64, parent: u64, name: u64, spot: u64) -> u64 {
 
 fn letter(x: u8) -> bool { x >= 'a' && x <= 'z' || x >= 'A' && x <= 'Z' || x == '_' || x >= 128 }
 
+/// Where a call ends that has a block of its own.
+fn Comp.call_end(c: Comp, n: u64) -> u32 {
+    if c.has(n, CALL_CLOSING_LOC) { return c.spot_to(n, CALL_CLOSING_LOC) }
+    let args = c.at(n, CALL_ARGUMENTS)
+    if args != 0 { return c.end_of(args) }
+    if c.has(n, CALL_MESSAGE_LOC) { c.spot_to(n, CALL_MESSAGE_LOC) } else { c.spot_to(n, CALL_CALL_OPERATOR_LOC) }
+}
 fn Comp.call_node(mut c: Comp, n: u64) -> u64 {
+    // `a.b c { }` is one call with its block to CRuby's parser, but not `a.b(c) { }` or `b c do end`.
+    let block = c.at(n, CALL_BLOCK)
+    let whole = c.span
+    if c.spanning && block != 0 && c.type(block) == P_BLOCK {
+        let braces = c.src[c.at(block, BLOCK_OPENING_LOC)] == '{'
+        if !braces || c.has(n, CALL_CLOSING_LOC) || c.at(n, CALL_RECEIVER) == 0 || c.at(n, CALL_ARGUMENTS) == 0 { c.span.1 = c.call_end(n) }
+    }
+    c.around = whole
+    let out = c.call_node0(n, whole)
+    c.span = whole
+    out
+}
+fn Comp.call_node0(mut c: Comp, n: u64, whole: (u32, u32)) -> u64 {
     let line = c.start(n)
     let recv = c.at(n, CALL_RECEIVER)
     let args = c.at(n, CALL_ARGUMENTS)
@@ -1313,13 +1605,16 @@ fn Comp.call_node(mut c: Comp, n: u64) -> u64 {
             let r = c.low(recv)
             let a = c.args(args, block, 0)
             let call = c.mk(N_CALL, c.line_of(r), r, id, a)
+            c.around = whole
             return c.with_block(n, call, block, false)
         }
         if name.len() > 0 && !letter(name[0]) || c.word_not(n) {
             let at = c.place(n, CALL_MESSAGE_LOC)
             if many == 0 {
                 let not = name == b"!"
+                if not && c.word_not(n) && c.type(recv) == P_PARENTHESES { c.bare = recv }
                 let r = c.low(recv)
+                if name == b"-@" && c.type(recv) == P_CALL && c.has(recv, CALL_MESSAGE_LOC) && c.src[c.at(recv, CALL_MESSAGE_LOC)] == '*' && c.tape[recv + 1] == c.span.0 + 1 { c.place_at(r, c.span.0, c.span.1) }
                 if not { r = c.cond0(r, line, true) }
                 return c.mk(N_OPCALL, at, r, id, 0)
             }
@@ -1345,6 +1640,7 @@ fn Comp.call_node(mut c: Comp, n: u64) -> u64 {
         if command { c.first_bare(args) }
         let a = c.args(args, block, 0)
         let call = c.mk(N_FCALL, line, 0, id, a)
+        c.around = whole
         return c.with_block(n, call, block, command)
     }
     let r = c.low(recv)
@@ -1352,6 +1648,7 @@ fn Comp.call_node(mut c: Comp, n: u64) -> u64 {
     let a = c.args(args, block, 0)
     let at = if command { c.line_of(r) } else if c.has(n, CALL_MESSAGE_LOC) { c.place_end(n, CALL_MESSAGE_LOC) } else { c.place(n, CALL_CALL_OPERATOR_LOC) }
     let call = c.mk(if safe { N_QCALL } else { N_CALL }, at, r, id, a)
+    c.around = whole
     c.with_block(n, call, block, command)
 }
 
@@ -1362,7 +1659,10 @@ fn Comp.with_block(mut c: Comp, n: u64, call: u64, block: u64, command: bool) ->
     if block == 0 || c.type(block) != P_BLOCK { return call }
     let open = c.place(block, BLOCK_OPENING_LOC)
     let end = c.stop(block)
+    let around = c.around
+    let _ = c.span_at(block)
     let s = c.block_scope(block, BLOCK_LOCALS, BLOCK_PARAMETERS, BLOCK_BODY, open, end)
+    c.span = around
     c.mk(N_ITER, if command { c.line_of(call) } else { open }, call, s, 0)
 }
 
@@ -1380,7 +1680,10 @@ fn Comp.match_op(mut c: Comp, l: u64, r: u64, at: i64, line: i64) -> u64 {
 
 // ---------- patterns ----------
 
-fn Comp.pattern(mut c: Comp, n: u64) -> u64 {
+fn Comp.pattern(mut c: Comp, n: u64) -> u64 { let was = c.span_at(n); let out = c.pattern0(n); c.span = was; out }
+/// Say that what comes now is from one of Prism's nodes to another.
+fn Comp.span_two(mut c: Comp, first: u64, last: u64) { if c.spanning && first != 0 && last != 0 { c.span = (c.tape[first + 1], c.end_of(last)) } }
+fn Comp.pattern0(mut c: Comp, n: u64) -> u64 {
     let line = c.start(n)
     match c.type(n) {
         P_ARRAY_PATTERN => {
@@ -1396,8 +1699,13 @@ fn Comp.pattern(mut c: Comp, n: u64) -> u64 {
                 if c.count(n, ARRAY_PATTERN_REQUIREDS) > 1 { head = c.item(n, ARRAY_PATTERN_REQUIREDS, 1) } else if r != 0 && c.type(r) == P_SPLAT { head = r }
             }
             if head != 0 { line = c.start(head) }
+            let many = c.count(n, ARRAY_PATTERN_REQUIREDS)
+            let posts = c.count(n, ARRAY_PATTERN_POSTS)
+            c.span_two(if many > 0 { c.item(n, ARRAY_PATTERN_REQUIREDS, 0) } else { r }, if posts > 0 { c.item(n, ARRAY_PATTERN_POSTS, posts - 1) } else if r != 0 { r } else if many > 0 { c.item(n, ARRAY_PATTERN_REQUIREDS, many - 1) } else { 0 })
+            if pre != 0 && k == 0 && !c.has(n, ARRAY_PATTERN_OPENING_LOC) && many == 1 { c.place_at(pre, c.span.0, c.span.1) }
             let out = c.mk(N_ARYPTN, line, con, pre, rest)
             c.nodes[out].d = post
+            if c.spanning && k != 0 { c.spans[out].0 = c.tape[k + 1] }
             out
         },
         P_FIND_PATTERN => {
@@ -1407,8 +1715,10 @@ fn Comp.pattern(mut c: Comp, n: u64) -> u64 {
             let mid = c.pat_list(n, FIND_PATTERN_REQUIREDS)
             let post = c.pat_rest(c.at(n, FIND_PATTERN_RIGHT))
             line = c.start(c.at(n, FIND_PATTERN_LEFT))
+            c.span_two(c.at(n, FIND_PATTERN_LEFT), c.at(n, FIND_PATTERN_RIGHT))
             let out = c.mk(N_FNDPTN, line, con, pre, mid)
             c.nodes[out].d = post
+            if c.spanning && k != 0 { c.spans[out].0 = c.tape[k + 1] }
             out
         },
         P_HASH_PATTERN => {
@@ -1419,22 +1729,27 @@ fn Comp.pattern(mut c: Comp, n: u64) -> u64 {
             if many > 0 { line = c.start(c.item(n, HASH_PATTERN_ELEMENTS, 0)) } else if r != 0 { line = c.start(r) }
             let l: u64 = 0
             let last: u64 = 0
+            c.span_two(if many > 0 { c.item(n, HASH_PATTERN_ELEMENTS, 0) } else { r }, if r != 0 { r } else if many > 0 { c.item(n, HASH_PATTERN_ELEMENTS, many - 1) } else { 0 })
+            if c.spanning && r == 0 && many > 0 { let i = c.gap(c.span.1, true); if i.to_u64() < c.src.len() && c.src[i.to_u64()] == ',' { c.span.1 = i + 1 } }
             for i in 0..many {
                 let e = c.item(n, HASH_PATTERN_ELEMENTS, i)
                 if c.type(e) != P_ASSOC { last = e; continue }
                 let key = c.low(c.at(e, ASSOC_KEY))
                 l = c.list_append(l, key)
                 let v = c.pattern(c.at(e, ASSOC_VALUE))
+                if c.type(c.at(e, ASSOC_VALUE)) == P_IMPLICIT { c.place_at(v, c.tape[e + 1], c.end_of(e)) }
                 l = c.list_append(l, v)
             }
             if r != 0 { last = r }
             let rest: u64 = 0
             if last != 0 {
                 if c.type(last) == P_NO_KEYWORDS_PARAMETER { rest = NO_NAME }
-                else { let v = c.at(last, ASSOC_SPLAT_VALUE); if v != 0 { rest = c.target(v); c.nodes[rest].line = line } }
+                else { let v = c.at(last, ASSOC_SPLAT_VALUE); if v != 0 { rest = c.target(v); c.nodes[rest].line = line; if c.spanning { c.spans[rest] = c.span } } }
             }
             let h = if l == 0 && last == 0 { 0 } else { c.mk(N_HASH, line, l, 1, 0) }
-            c.mk(N_HSHPTN, line, con, h, rest)
+            let out = c.mk(N_HSHPTN, line, con, h, rest)
+            if c.spanning && k != 0 { c.spans[out].0 = c.tape[k + 1] }
+            out
         },
         P_CAPTURE_PATTERN => {
             let v = c.pattern(c.at(n, CAPTURE_PATTERN_VALUE))
@@ -1451,7 +1766,7 @@ fn Comp.pattern(mut c: Comp, n: u64) -> u64 {
         P_LOCAL_VARIABLE_TARGET => c.target(n),
         P_IMPLICIT => c.pattern(c.at(n, IMPLICIT_VALUE)),
         P_PARENTHESES => c.pattern(c.only(c.at(n, PARENTHESES_BODY))),
-        P_PINNED_VARIABLE => { let v = c.low(c.at(n, PINNED_VARIABLE_VARIABLE)); c.nodes[v].line = line; v },
+        P_PINNED_VARIABLE => { let v = c.low(c.at(n, PINNED_VARIABLE_VARIABLE)); c.nodes[v].line = line; if c.spanning { c.spans[v] = c.span }; v },
         P_PINNED_EXPRESSION => { let v = c.low(c.at(n, PINNED_EXPRESSION_EXPRESSION)); let b = c.mk(N_BLOCK, line, v, 0, 0); c.nodes[b].c = b; b },
         P_IF => c.guard_pat(n, N_IF, IF_PREDICATE, IF_STATEMENTS, line),
         P_UNLESS => c.guard_pat(n, N_UNLESS, UNLESS_PREDICATE, UNLESS_STATEMENTS, line),
@@ -1467,7 +1782,13 @@ fn Comp.guard_pat(mut c: Comp, n: u64, k: u64, probe: u64, body: u64, line: i64)
 }
 fn Comp.pat_list(mut c: Comp, n: u64, field: u64) -> u64 {
     let l: u64 = 0
-    for i in 0..c.count(n, field) { let p = c.pattern(c.item(n, field, i)); l = c.list_append(l, p) }
+    for i in 0..c.count(n, field) {
+        let one = c.item(n, field, i)
+        let p = c.pattern(one)
+        let e = c.list_of(p)
+        c.place_at(e, c.tape[one + 1], c.end_of(one))
+        l = if l == 0 { e } else { c.list_concat(l, e) }
+    }
     l
 }
 fn Comp.pat_rest(mut c: Comp, n: u64) -> u64 {
@@ -1477,6 +1798,7 @@ fn Comp.pat_rest(mut c: Comp, n: u64) -> u64 {
     let t = c.target(e)
     let line = c.start(n)
     c.nodes[t].line = line
+    c.place_at(t, c.tape[n + 1], c.end_of(n))
     t
 }
 
@@ -1486,7 +1808,9 @@ fn Comp.low(mut c: Comp, n: u64) -> u64 {
     if n == 0 { return 0 }
     if c.depth > 3000 { c.lack("nesting too deep"); return 0 }
     c.depth = c.depth + 1
+    let was = c.span_at(n)
     let out = c.low_node(n)
+    c.span = was
     c.depth = c.depth - 1
     out
 }
@@ -1507,14 +1831,14 @@ fn Comp.low_node(mut c: Comp, n: u64) -> u64 {
         P_ARRAY => {
             let l: u64 = 0
             for i in 0..c.count(n, ARRAY_ELEMENTS) { l = c.arg_item(l, c.item(n, ARRAY_ELEMENTS, i)) }
-            if c.has(n, ARRAY_OPENING_LOC) { if l == 0 { l = c.mk(N_ZLIST, line, 0, 0, 0) } else { c.nodes[l].line = line } }
+            if c.has(n, ARRAY_OPENING_LOC) { if l == 0 { l = c.mk(N_ZLIST, line, 0, 0, 0) } else { c.nodes[l].line = line; if c.spanning { c.spans[l] = c.span } } }
             l
         },
         P_BACK_REFERENCE_READ => { let t = c.name_text(c.named(n, BACK_REFERENCE_READ_NAME)); let ch = if t.len() > 1 { t[1].to_u64() } else { 0 }; c.mk(N_BACK_REF, line, ch, 0, 0) },
         P_NUMBERED_REFERENCE_READ => c.mk(N_NTH_REF, line, c.at(n, NUMBERED_REFERENCE_READ_NUMBER), 0, 0),
         P_BEGIN => {
             let at = if c.has(n, BEGIN_BEGIN_KEYWORD_LOC) { c.place(n, BEGIN_BEGIN_KEYWORD_LOC) } else { line }
-            let b = c.bodystmt(n, at)
+            let b = { c.after = if c.has(n, BEGIN_BEGIN_KEYWORD_LOC) { c.spot_to(n, BEGIN_BEGIN_KEYWORD_LOC) } else { c.after }; c.bodystmt(n, at) }
             c.set_line_body(b, at)
             c.mk(N_BEGIN, at, b, 0, 0)
         },
@@ -1536,16 +1860,20 @@ fn Comp.low_node(mut c: Comp, n: u64) -> u64 {
             let v = c.low(c.at(n, MATCH_REQUIRED_VALUE))
             let p = c.pattern(c.at(n, MATCH_REQUIRED_PATTERN))
             let at = c.start(c.at(n, MATCH_REQUIRED_PATTERN))
+            let was = c.span_at(c.at(n, MATCH_REQUIRED_PATTERN))
             let i = c.mk(N_IN, at, p, 0, 0)
+            c.span = was
             c.mk(N_CASE3, line, v, i, 0)
         },
         P_MATCH_PREDICATE => {
             let v = c.low(c.at(n, MATCH_PREDICATE_VALUE))
             let p = c.pattern(c.at(n, MATCH_PREDICATE_PATTERN))
             let at = c.start(c.at(n, MATCH_PREDICATE_PATTERN))
+            let was = c.span_at(c.at(n, MATCH_PREDICATE_PATTERN))
             let yes = c.mk(N_TRUE, at, 0, 0, 0)
             let no = c.mk(N_FALSE, at, 0, 0, 0)
             let i = c.mk(N_IN, at, p, yes, no)
+            c.span = was
             c.mk(N_CASE3, line, v, i, 0)
         },
         P_CLASS => {
@@ -1553,18 +1881,23 @@ fn Comp.low_node(mut c: Comp, n: u64) -> u64 {
             let sup = c.at(n, CLASS_SUPERCLASS)
             let s = if sup == 0 { 0 } else { c.low(sup) }
             let at = if sup == 0 { c.stop(c.at(n, CLASS_CONSTANT_PATH)) } else { c.end_line(c.at(sup, 1) + c.at(sup, 2)) }
+            c.after = if sup == 0 { c.end_of(c.at(n, CLASS_CONSTANT_PATH)) } else { c.after_term(c.end_of(sup)) }
+            c.eager = sup == 0
             let b = c.module_body(n, CLASS_LOCALS, CLASS_BODY, at, sup == 0)
             c.mk(N_CLASS, at, p, b, s)
         },
         P_MODULE => {
             let p = c.cpath(c.at(n, MODULE_CONSTANT_PATH))
             let at = c.stop(c.at(n, MODULE_CONSTANT_PATH))
+            c.after = c.end_of(c.at(n, MODULE_CONSTANT_PATH))
+            c.eager = true
             let b = c.module_body(n, MODULE_LOCALS, MODULE_BODY, at, true)
             c.mk(N_MODULE, at, p, b, 0)
         },
         P_SINGLETON_CLASS => {
             let v = c.low(c.at(n, SINGLETON_CLASS_EXPRESSION))
             let at = c.line_of(v)
+            c.after = c.after_term(c.end_of(c.at(n, SINGLETON_CLASS_EXPRESSION)))
             let b = c.module_body(n, SINGLETON_CLASS_LOCALS, SINGLETON_CLASS_BODY, at, false)
             c.mk(N_SCLASS, at, v, b, 0)
         },
@@ -1605,19 +1938,22 @@ fn Comp.low_node(mut c: Comp, n: u64) -> u64 {
         P_SELF => c.mk(N_SELF, line, 1, 0, 0),
         P_FLIP_FLOP => c.range(n, FLIP_FLOP_LEFT, FLIP_FLOP_RIGHT, line),
         P_RANGE => c.range(n, RANGE_LEFT, RANGE_RIGHT, line),
-        P_INTEGER => { let v = c.number(n); c.mk(N_LIT, line, v, 0, 0) },
-        P_FLOAT => { let v = c.number(n); c.mk(N_LIT, line, v, 0, 0) },
-        P_RATIONAL => { let v = c.number(n); c.mk(N_LIT, line, v, 0, 0) },
-        P_IMAGINARY => { let v = c.number(n); c.mk(N_LIT, line, v, 0, 0) },
+        P_INTEGER => { let v = c.number(n); c.past_minus(n); c.mk(N_LIT, line, v, 0, 0) },
+        P_FLOAT => { let v = c.number(n); c.past_minus(n); c.mk(N_LIT, line, v, 0, 0) },
+        P_RATIONAL => { let v = c.number(n); c.past_minus(n); c.mk(N_LIT, line, v, 0, 0) },
+        P_IMAGINARY => { let v = c.number(n); c.past_minus(n); c.mk(N_LIT, line, v, 0, 0) },
         P_FOR => c.for_node(n, line),
-        P_FORWARDING_SUPER => { let z = c.mk(N_ZSUPER, line, 0, 0, 0); c.with_block(n, z, c.at(n, FORWARDING_SUPER_BLOCK), false) },
+        P_FORWARDING_SUPER => { c.around = c.span; if c.spanning { c.span.1 = c.span.0 + 5 }; let z = c.mk(N_ZSUPER, line, 0, 0, 0); c.with_block(n, z, c.at(n, FORWARDING_SUPER_BLOCK), false) },
         P_SUPER => {
             let args = c.at(n, SUPER_ARGUMENTS)
             let block = c.at(n, SUPER_BLOCK)
             let command = !c.has(n, SUPER_LPAREN_LOC) && (args != 0 || block != 0 && c.type(block) == P_BLOCK_ARGUMENT)
             if command { c.first_bare(args) }
+            let whole = c.span
             let a = c.args(args, block, 0)
+            if c.spanning && block != 0 && c.type(block) == P_BLOCK { c.span.1 = if c.has(n, SUPER_RPAREN_LOC) { c.spot_to(n, SUPER_RPAREN_LOC) } else if args != 0 { c.end_of(args) } else { c.span.0 + 5 } }
             let s = c.mk(N_SUPER, line, a, 0, 0)
+            c.around = whole
             if command { c.fixpos(s, a) }
             c.with_block(n, s, block, command)
         },
@@ -1640,21 +1976,21 @@ fn Comp.low_node(mut c: Comp, n: u64) -> u64 {
         P_INSTANCE_VARIABLE_AND_WRITE => c.op_write(n, N_IVAR, N_IASGN, INSTANCE_VARIABLE_AND_WRITE_NAME, INSTANCE_VARIABLE_AND_WRITE_VALUE, AND_OP),
         P_INSTANCE_VARIABLE_OR_WRITE => c.op_write(n, N_IVAR, N_IASGN, INSTANCE_VARIABLE_OR_WRITE_NAME, INSTANCE_VARIABLE_OR_WRITE_VALUE, OR_OP),
         P_INSTANCE_VARIABLE_OPERATOR_WRITE => c.op_write(n, N_IVAR, N_IASGN, INSTANCE_VARIABLE_OPERATOR_WRITE_NAME, INSTANCE_VARIABLE_OPERATOR_WRITE_VALUE, c.named(n, INSTANCE_VARIABLE_OPERATOR_WRITE_BINARY_OPERATOR)),
-        P_LOCAL_VARIABLE_READ => c.var(c.named(n, LOCAL_VARIABLE_READ_NAME), line),
-        P_LOCAL_VARIABLE_WRITE => c.write(n, N_LASGN, LOCAL_VARIABLE_WRITE_NAME, LOCAL_VARIABLE_WRITE_VALUE),
-        P_LOCAL_VARIABLE_AND_WRITE => c.op_write(n, if c.deep { N_DVAR } else { N_LVAR }, N_LASGN, LOCAL_VARIABLE_AND_WRITE_NAME, LOCAL_VARIABLE_AND_WRITE_VALUE, AND_OP),
-        P_LOCAL_VARIABLE_OR_WRITE => c.op_write(n, if c.deep { N_DVAR } else { N_LVAR }, N_LASGN, LOCAL_VARIABLE_OR_WRITE_NAME, LOCAL_VARIABLE_OR_WRITE_VALUE, OR_OP),
-        P_LOCAL_VARIABLE_OPERATOR_WRITE => c.op_write(n, if c.deep { N_DVAR } else { N_LVAR }, N_LASGN, LOCAL_VARIABLE_OPERATOR_WRITE_NAME, LOCAL_VARIABLE_OPERATOR_WRITE_VALUE, c.named(n, LOCAL_VARIABLE_OPERATOR_WRITE_BINARY_OPERATOR)),
+        P_LOCAL_VARIABLE_READ => c.mk(c.var_kind(), line, c.named(n, LOCAL_VARIABLE_READ_NAME), 0, 0),
+        P_LOCAL_VARIABLE_WRITE => c.write(n, c.asgn_kind(), LOCAL_VARIABLE_WRITE_NAME, LOCAL_VARIABLE_WRITE_VALUE),
+        P_LOCAL_VARIABLE_AND_WRITE => c.op_write(n, c.var_kind(), c.asgn_kind(), LOCAL_VARIABLE_AND_WRITE_NAME, LOCAL_VARIABLE_AND_WRITE_VALUE, AND_OP),
+        P_LOCAL_VARIABLE_OR_WRITE => c.op_write(n, c.var_kind(), c.asgn_kind(), LOCAL_VARIABLE_OR_WRITE_NAME, LOCAL_VARIABLE_OR_WRITE_VALUE, OR_OP),
+        P_LOCAL_VARIABLE_OPERATOR_WRITE => c.op_write(n, c.var_kind(), c.asgn_kind(), LOCAL_VARIABLE_OPERATOR_WRITE_NAME, LOCAL_VARIABLE_OPERATOR_WRITE_VALUE, c.named(n, LOCAL_VARIABLE_OPERATOR_WRITE_BINARY_OPERATOR)),
         P_HASH => c.hash(n, HASH_ELEMENTS, 1),
         P_KEYWORD_HASH => c.hash(n, KEYWORD_HASH_ELEMENTS, 0),
         P_IF => c.if_node(n, line),
         P_UNLESS => {
             let t = c.low(c.at(n, UNLESS_PREDICATE))
             let modifier = !c.has(n, UNLESS_END_KEYWORD_LOC)
-            let b = c.stmts(c.at(n, UNLESS_STATEMENTS), line)
+            let b = { c.after = if c.has(n, UNLESS_THEN_KEYWORD_LOC) { c.spot_to(n, UNLESS_THEN_KEYWORD_LOC) } else { c.after_term(c.end_of(c.at(n, UNLESS_PREDICATE))) }; c.stmts(c.at(n, UNLESS_STATEMENTS), line) }
             if modifier { b = c.remove_begin(b); c.nodes[b].nl = false }
             let e = c.at(n, UNLESS_ELSE_CLAUSE)
-            let o = if e == 0 { 0 } else { let at = c.start(e); c.stmts(c.at(e, ELSE_STATEMENTS), at) }
+            let o = if e == 0 { 0 } else { let at = c.start(e); { c.after = c.spot_to(e, ELSE_ELSE_KEYWORD_LOC); c.stmts(c.at(e, ELSE_STATEMENTS), at) } }
             c.new_if(N_UNLESS, t, b, o, line)
         },
         // One without a place is what -n and -p put around the program.
@@ -1679,7 +2015,13 @@ fn Comp.low_node(mut c: Comp, n: u64) -> u64 {
             let p = c.at(n, LAMBDA_PARAMETERS)
             let at = if p != 0 && c.type(p) == P_BLOCK_PARAMETERS { c.stop(p) } else { c.place(n, LAMBDA_OPERATOR_LOC) }
             let end = c.stop(n)
+            if c.spanning {
+                let open = c.spot_to(n, LAMBDA_OPERATOR_LOC)
+                c.span.0 = if p != 0 && c.type(p) == P_BLOCK_PARAMETERS { c.tape[p + 1] } else { open }
+                c.nothing = if p != 0 && c.type(p) == P_BLOCK_PARAMETERS { (c.tape[p + 1], c.tape[p + 1] + 1) } else { (open, open) }
+            }
             let s = c.block_scope(n, LAMBDA_LOCALS, LAMBDA_PARAMETERS, LAMBDA_BODY, at, end)
+            let _ = c.span_at(n)
             c.mk(N_LAMBDA, at, s, 0, 0)
         },
         P_MATCH_WRITE => {
@@ -1688,6 +2030,7 @@ fn Comp.low_node(mut c: Comp, n: u64) -> u64 {
             for i in 0..c.count(n, MATCH_WRITE_TARGETS) {
                 let t = c.target(c.item(n, MATCH_WRITE_TARGETS, i))
                 c.nodes[t].line = line
+                if c.spanning { c.spans[t] = c.span }
                 let v = c.sym_lit(c.nodes[t].a, line)
                 c.nodes[t].b = v
                 let b = c.mk(N_BLOCK, line, t, 0, 0)
@@ -1698,14 +2041,16 @@ fn Comp.low_node(mut c: Comp, n: u64) -> u64 {
             m
         },
         P_MULTI_WRITE => {
+            let was = c.span
             let m = c.multi(n, MULTI_WRITE_LEFTS, MULTI_WRITE_REST, MULTI_WRITE_RIGHTS, line)
+            if c.spanning { c.spans[m] = was }
             let v = c.low(c.at(n, MULTI_WRITE_VALUE))
             c.nodes[m].a = v
             m
         },
         P_PARENTHESES => {
             let bare = c.bare == n
-            let b = c.stmts(c.at(n, PARENTHESES_BODY), line)
+            let b = { c.after = c.spot_to(n, PARENTHESES_OPENING_LOC); c.stmts(c.at(n, PARENTHESES_BODY), line) }
             if c.k(b) == N_SELF { c.nodes[b].a = 0 }
             if bare { return b }
             let out = c.mk(N_BLOCK, line, b, 0, 0)
@@ -1713,9 +2058,10 @@ fn Comp.low_node(mut c: Comp, n: u64) -> u64 {
             out
         },
         P_STATEMENTS => c.stmts(n, line),
-        P_POST_EXECUTION => { let b = c.stmts(c.at(n, POST_EXECUTION_STATEMENTS), line); let last = c.stop(n); let end = c.mk(N_NIL, last, 0, 0, 0); c.mk(N_POSTEXE, line, b, end, 0) },
+        P_POST_EXECUTION => { let b = { c.after = c.spot_to(n, POST_EXECUTION_OPENING_LOC); c.stmts(c.at(n, POST_EXECUTION_STATEMENTS), line) }; let last = c.stop(n); let end = c.mk(N_NIL, last, 0, 0, 0); let s = if c.spanning { c.scope([], 0, b, line, line) } else { 0 }; c.mk(N_POSTEXE, line, b, end, s) },
         P_PRE_EXECUTION => {
-            let b = c.stmts(c.at(n, PRE_EXECUTION_STATEMENTS), line)
+            if c.spanning { c.span.0 = c.spot_from(n, PRE_EXECUTION_OPENING_LOC) }
+            let b = { c.after = c.spot_to(n, PRE_EXECUTION_OPENING_LOC); c.stmts(c.at(n, PRE_EXECUTION_STATEMENTS), line) }
             let one = c.mk(N_BEGIN, line, b, 0, 0)
             let all = c.block_append(c.begins, one)
             c.begins = all
@@ -1726,11 +2072,14 @@ fn Comp.low_node(mut c: Comp, n: u64) -> u64 {
             let r = c.low(c.at(n, RESCUE_MODIFIER_RESCUE_EXPRESSION))
             let at = c.place(n, RESCUE_MODIFIER_KEYWORD_LOC)
             let body = c.remove_begin(r)
+            let was = c.span
+            if c.spanning { c.span.0 = c.spot_from(n, RESCUE_MODIFIER_KEYWORD_LOC) }
             let b = c.mk(N_RESBODY, at, 0, body, 0)
+            c.span = was
             c.mk(N_RESCUE, line, v, b, 0)
         },
         P_SOURCE_ENCODING => { let e = enc_name(c.enc); let eb: [u8] = e; let t = c.text(eb, 2); let v = c.val([15, t]); c.mk(N_LIT, line, v, 0, 0) },
-        P_SOURCE_FILE => { let b = c.name_text(c.path).to_vec(); let t = c.text(b, 1); c.mk(N_STR, line, t, 0, 0) },
+        P_SOURCE_FILE => { let b = if c.spanning { [] } else { c.name_text(c.path).to_vec() }; let t = c.text(b, 1); c.mk(N_STR, line, t, 0, 0) },
         P_SOURCE_LINE => { let v = c.val_int(line); c.mk(N_LIT, line, v, 0, 0) },
         P_SPLAT => { let v = c.low(c.at(n, SPLAT_EXPRESSION)); c.mk(N_SPLAT, line, v, 0, 0) },
         P_UNDEF => {
@@ -1739,7 +2088,9 @@ fn Comp.low_node(mut c: Comp, n: u64) -> u64 {
                 let e = c.item(n, UNDEF_NAMES, i)
                 let name = c.low(e)
                 let at = c.start(e)
+                let was = c.span_at(e)
                 let u = c.mk(N_UNDEF, at, name, 0, 0)
+                c.span = was
                 out = c.block_append(out, u)
             }
             out
@@ -1751,6 +2102,9 @@ fn Comp.low_node(mut c: Comp, n: u64) -> u64 {
         _ => { c.lack("compiler: Prism node ${c.type(n)}"); 0 },
     }
 }
+
+/// The minus of a number is not part of it to CRuby's parser.
+fn Comp.past_minus(mut c: Comp, n: u64) { if c.spanning && c.src[c.at(n, 1)] == '-' { c.span.0 = c.span.0 + 1 } }
 
 fn Comp.global_name(c: Comp, n: u64) -> u64 {
     match c.type(n) {
@@ -1766,8 +2120,8 @@ fn Comp.jump_value(mut c: Comp, n: u64) -> u64 {
 }
 
 fn Comp.range(mut c: Comp, n: u64, left: u64, right: u64, line: i64) -> u64 {
-    let a = if c.at(n, left) == 0 { c.mk(N_NIL, line, 0, 0, 0) } else { c.low(c.at(n, left)) }
-    let b = if c.at(n, right) == 0 { let at = c.stop(n); c.mk(N_NIL, at, 0, 0, 0) } else { c.low(c.at(n, right)) }
+    let a = if c.at(n, left) == 0 { let m = c.mk(N_NIL, line, 0, 0, 0); c.place_at(m, c.span.0, c.span.0); m } else { c.low(c.at(n, left)) }
+    let b = if c.at(n, right) == 0 { let at = c.stop(n); let m = c.mk(N_NIL, at, 0, 0, 0); c.place_at(m, c.span.1, c.span.1); m } else { c.low(c.at(n, right)) }
     c.mk(if c.flag(n, PF_RANGE_EXCLUDE_END) { N_DOT3 } else { N_DOT2 }, line, a, b, 0)
 }
 
@@ -1785,14 +2139,19 @@ fn Comp.if_node(mut c: Comp, n: u64, line: i64) -> u64 {
         if modifier { b = c.remove_begin(b) }
     } else {
         let at = if c.has(n, IF_THEN_KEYWORD_LOC) { c.place(n, IF_THEN_KEYWORD_LOC) } else { c.stop(c.at(n, IF_PREDICATE)) }
+        c.after = if c.has(n, IF_THEN_KEYWORD_LOC) { c.spot_to(n, IF_THEN_KEYWORD_LOC) } else { c.after_term(c.end_of(c.at(n, IF_PREDICATE))) }
         b = c.stmts(stmts, at)
     }
     let o: u64 = 0
     if e != 0 {
         if c.type(e) == P_ELSE {
             if ternary { o = c.low(c.only(c.at(e, ELSE_STATEMENTS))) }
-            else { let at = c.start(e); o = c.stmts(c.at(e, ELSE_STATEMENTS), at) }
+            else { let at = c.start(e); o = { c.after = c.spot_to(e, ELSE_ELSE_KEYWORD_LOC); c.stmts(c.at(e, ELSE_STATEMENTS), at) } }
         } else { o = c.low(e) }
+    }
+    if c.spanning && word_ && !modifier && c.src[c.at(n, 1)] == 'e' {
+        // An elsif ends with its last statement.
+        c.span.1 = if e != 0 { c.else_end(e, o) } else if stmts == 0 { c.to_of(b) } else { c.comp_end(c.stmts_end(stmts)) }
     }
     c.new_if(N_IF, t, b, o, line)
 }
@@ -1802,6 +2161,7 @@ fn Comp.loop_node(mut c: Comp, n: u64, k: u64, probe: u64, body: u64, block: boo
     let at = c.line_of(t)
     let stmts = c.at(n, body)
     if block {
+        c.after = if k == N_WHILE && c.has(n, WHILE_DO_KEYWORD_LOC) { c.spot_to(n, WHILE_DO_KEYWORD_LOC) } else if k == N_UNTIL && c.has(n, UNTIL_DO_KEYWORD_LOC) { c.spot_to(n, UNTIL_DO_KEYWORD_LOC) } else { c.after_term(c.end_of(c.at(n, probe))) }
         let b = c.stmts(stmts, at)
         let x = c.cond(t, line)
         return c.mk(k, at, x, b, 1)
@@ -1825,13 +2185,17 @@ fn Comp.case_node(mut c: Comp, n: u64, line: i64) -> u64 {
         let many = c.count(w, WHEN_CONDITIONS)
         for j in 0..many { args = c.arg_item(args, c.item(w, WHEN_CONDITIONS, j)) }
         let at = if c.has(w, WHEN_THEN_KEYWORD_LOC) { c.place(w, WHEN_THEN_KEYWORD_LOC) } else { c.stop(c.item(w, WHEN_CONDITIONS, many - 1)) }
-        let b = c.stmts(c.at(w, WHEN_STATEMENTS), at)
+        let b = { c.after = if c.has(w, WHEN_THEN_KEYWORD_LOC) { c.spot_to(w, WHEN_THEN_KEYWORD_LOC) } else { c.after_term(c.end_of(c.item(w, WHEN_CONDITIONS, many - 1))) }; c.stmts(c.at(w, WHEN_STATEMENTS), at) }
+        let was = c.span_at(w)
+        c.span.1 = if c.at(w, WHEN_STATEMENTS) == 0 { c.to_of(b) } else { c.comp_end(c.stmts_end(c.at(w, WHEN_STATEMENTS))) }
         let node = c.mk(N_WHEN, c.line_of(args), args, b, 0)
+        c.span = was
         if last == 0 { first = node } else { c.nodes[last].c = node }
         last = node
     }
     let e = c.at(n, CASE_ELSE_CLAUSE)
-    if e != 0 { let at = c.start(e); let o = c.stmts(c.at(e, ELSE_STATEMENTS), at); c.nodes[last].c = o }
+    if e != 0 { let at = c.start(e); let o = { c.after = c.spot_to(e, ELSE_ELSE_KEYWORD_LOC); c.stmts(c.at(e, ELSE_STATEMENTS), at) }; c.nodes[last].c = o }
+    c.reach(first, last, e)
     if v == 0 { c.mk(N_CASE2, line, 0, first, 0) } else { c.mk(N_CASE, c.line_of(v), v, first, 0) }
 }
 
@@ -1844,30 +2208,42 @@ fn Comp.case_match(mut c: Comp, n: u64, line: i64) -> u64 {
         let at = c.start(w)
         let p = c.pattern(c.at(w, IN_PATTERN))
         let end = if c.has(w, IN_THEN_KEYWORD_LOC) { c.place(w, IN_THEN_KEYWORD_LOC) } else { c.stop(c.at(w, IN_PATTERN)) }
-        let b = c.stmts(c.at(w, IN_STATEMENTS), end)
+        let b = { c.after = if c.has(w, IN_THEN_KEYWORD_LOC) { c.spot_to(w, IN_THEN_KEYWORD_LOC) } else { c.after_term(c.end_of(c.at(w, IN_PATTERN))) }; c.stmts(c.at(w, IN_STATEMENTS), end) }
+        let was = c.span_at(w)
+        c.span.1 = if c.at(w, IN_STATEMENTS) == 0 { c.to_of(b) } else { c.comp_end(c.stmts_end(c.at(w, IN_STATEMENTS))) }
         let node = c.mk(N_IN, at, p, b, 0)
+        c.span = was
         if last == 0 { first = node } else { c.nodes[last].c = node }
         last = node
     }
     let e = c.at(n, CASE_MATCH_ELSE_CLAUSE)
-    if e != 0 { let at = c.start(e); let o = c.stmts(c.at(e, ELSE_STATEMENTS), at); c.nodes[last].c = o }
+    if e != 0 { let at = c.start(e); let o = { c.after = c.spot_to(e, ELSE_ELSE_KEYWORD_LOC); c.stmts(c.at(e, ELSE_STATEMENTS), at) }; c.nodes[last].c = o }
+    c.reach(first, last, e)
     c.mk(N_CASE3, line, v, first, 0)
+}
+/// Every clause of a case is as long as those after it and the else.
+fn Comp.reach(mut c: Comp, first: u64, last: u64, e: u64) {
+    if !c.spanning { return }
+    let o = c.nodes[last].c
+    if e != 0 { c.spans[last].1 = c.else_end(e, o) }
+    let i = first
+    while i != 0 && i != last { c.stretch(i, last); i = c.nodes[i].c }
 }
 
 fn Comp.cpath(mut c: Comp, n: u64) -> u64 {
-    if c.type(n) == P_CONSTANT_READ { let line = c.start(n); c.mk(N_COLON2, line, 0, c.named(n, CONSTANT_READ_NAME), 0) } else { c.low(n) }
+    if c.type(n) == P_CONSTANT_READ { let line = c.start(n); let was = c.span_at(n); let out = c.mk(N_COLON2, line, 0, c.named(n, CONSTANT_READ_NAME), 0); c.span = was; out } else { c.low(n) }
 }
 
 fn Comp.module_body(mut c: Comp, n: u64, locals: u64, body: u64, line: i64, listed: bool) -> u64 {
-    let deep = c.deep
+    let level = c.level
     let alone = c.alone
-    c.deep = false
+    c.level = 0
     c.alone = false
     let own = c.at(n, body)
     let b = c.body(own, line)
     // A line end that is not part of the head makes the body a list, unless its rescue is the class's own.
     if !listed || own != 0 && c.type(own) == P_BEGIN { c.set_line_body(b, line) }
-    c.deep = deep
+    c.level = level
     c.alone = alone
     let table = c.names_at(n, locals, [])
     let end = c.stop(n)
@@ -1876,15 +2252,22 @@ fn Comp.module_body(mut c: Comp, n: u64, locals: u64, body: u64, line: i64, list
 
 fn Comp.def_node(mut c: Comp, n: u64, line: i64) -> u64 {
     let r = c.at(n, DEF_RECEIVER)
+    if r != 0 && c.type(r) == P_PARENTHESES { c.bare = r }
     let recv = if r == 0 { 0 } else { c.low(r) }
-    let deep = c.deep
+    let level = c.level
     let alone = c.alone
-    c.deep = false
+    c.level = 0
     c.alone = false
     let table: Vec<u64> = []
-    let args = c.parameters(c.at(n, DEF_PARAMETERS), line, mut table)
+    let params = c.at(n, DEF_PARAMETERS)
+    if c.spanning && params == 0 {
+        let at = c.spot_to(n, DEF_NAME_LOC)
+        c.nothing = if c.has(n, DEF_LPAREN_LOC) { (c.spot_from(n, DEF_LPAREN_LOC), c.spot_to(n, DEF_LPAREN_LOC)) } else if c.has(n, DEF_EQUAL_LOC) { (c.tape[n + 1], at) } else { (at, at) }
+    }
+    let args = c.parameters(params, line, mut table)
+    c.after = if c.has(n, DEF_EQUAL_LOC) { c.spot_to(n, DEF_EQUAL_LOC) } else if c.has(n, DEF_RPAREN_LOC) { c.spot_to(n, DEF_RPAREN_LOC) } else { c.after_term(if params != 0 { c.end_of(params) } else { c.spot_to(n, DEF_NAME_LOC) }) }
     let b = c.body(c.at(n, DEF_BODY), line)
-    c.deep = deep
+    c.level = level
     c.alone = alone
     b = c.remove_begin(b)
     let hold = c.mk(N_BEGIN, line, b, 0, 0)
@@ -1941,18 +2324,22 @@ fn Comp.for_node(mut c: Comp, n: u64, line: i64) -> u64 {
     let id = c.hide()
     let to = c.target(c.at(n, FOR_INDEX))
     let v = c.low(c.at(n, FOR_COLLECTION))
-    let p = Params { pre: 0, pre_init: 0, posts: 0, post_init: 0, first_post: 0, rest: 0, comma: false, block: 0, keys: 0, kwrest: 0, opts: 0, no_kw: false, ruby2: false, forward: false }
+    let p = Params { pre: 0, pre_init: 0, posts: 0, post_init: 0, first_post: 0, rest: 0, comma: false, block: 0, keys: 0, kwrest: 0, opts: 0, no_kw: false, tail: 0, ruby2: false, forward: false }
+    let whole = c.span_at(c.at(n, FOR_INDEX))
+    if c.type(c.at(n, FOR_INDEX)) == P_MULTI_TARGET { c.place_at(to, c.span.0, c.span.1) }
     let i = c.mk(N_DVAR, line, id, 0, 0)
     let at = c.line_of(to)
     match c.k(to) {
         N_LASGN => { c.nodes[to].b = i; p.pre = 1; p.pre_init = to },
+        N_DASGN => { c.nodes[to].b = i; p.pre = 1; p.pre_init = to },
         N_MASGN => { let m = c.mk(N_FOR_MASGN, line, i, 0, 0); c.nodes[to].a = m; p.pre_init = to; p.rest = id },
         _ => { let l = c.list_of(to); p.pre_init = c.mk(N_MASGN, line, i, l, 0); p.rest = id },
     }
     c.params.push(move p)
     let args = c.mk(N_ARGS, line, c.params.len() - 1, 0, 0)
+    c.span = whole
     let at2 = c.stop(c.at(n, FOR_COLLECTION))
-    let b = c.stmts(c.at(n, FOR_STATEMENTS), at2)
+    let b = { c.after = if c.has(n, FOR_DO_KEYWORD_LOC) { c.spot_to(n, FOR_DO_KEYWORD_LOC) } else { c.after_term(c.end_of(c.at(n, FOR_COLLECTION))) }; c.stmts(c.at(n, FOR_STATEMENTS), at2) }
     let end = c.stop(n)
     let s = c.scope([id], args, b, line, end)
     c.mk(N_FOR, at, v, s, 0)

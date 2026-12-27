@@ -1,4 +1,9 @@
 # RubyVM's parts that show what the compiler made of a program.
+class << RubyVM::FrozenCore
+  # The text of -e.
+  attr_accessor :__script
+end
+
 module RubyVM::AbstractSyntaxTree
   class << self
     def parse(string, keep_script_lines: RubyVM.keep_script_lines, error_tolerant: false, keep_tokens: false)
@@ -8,6 +13,52 @@ module RubyVM::AbstractSyntaxTree
     def parse_file(pathname, keep_script_lines: RubyVM.keep_script_lines, error_tolerant: false, keep_tokens: false)
       path = File.path(pathname)
       Node.__tree(File.binread(path).force_encoding(Encoding::UTF_8), path, keep_script_lines)
+    end
+
+    def of(body, keep_script_lines: RubyVM.keep_script_lines, error_tolerant: false, keep_tokens: false)
+      place = __place(body) or return
+      path, evaluated, at, shape = place
+      raise ArgumentError, "cannot get AST for method defined in eval" if evaluated && path != "-e"
+
+      text = path == "-e" ? RubyVM::FrozenCore.__script : File.binread(RubyVM::FrozenCore.__full_path(path))
+      node, codes = Node.__tree_and_code(text.dup.force_encoding(Encoding::UTF_8), path, keep_script_lines)
+      id = __node_in(codes, shape, at) and Node.__node(node.instance_variable_get(:@__tree), id)
+    end
+
+    def node_id_for_backtrace_location(location)
+      raise TypeError, "Thread::Backtrace::Location object expected" unless Thread::Backtrace::Location === location
+
+      path, evaluated, at, shape = __place(location)
+      return if path.nil? || evaluated && path != "-e"
+
+      text = path == "-e" ? RubyVM::FrozenCore.__script : File.binread(RubyVM::FrozenCore.__full_path(path))
+      __node_in(Node.__tree_and_code(text.dup.force_encoding(Encoding::UTF_8), path, false)[1], shape, at)
+    end
+
+    private
+
+    def __place(body)
+      case body
+      when Thread::Backtrace::Location
+        place = body.__place and RubyVM::FrozenCore.__code_at(place)
+      when Proc, Method, UnboundMethod then RubyVM::FrozenCore.__code_of(body)
+      else raise TypeError, "wrong argument type #{body.class} (expected Proc/Method/UnboundMethod)"
+      end
+    end
+
+    # The node a step of some code came from, or the one all of it came from.
+    def __node_in(codes, shape, at)
+      code = codes.find { |c| c[0, 5] == shape } or return
+      return code[5][0] unless at
+
+      steps = code[5]
+      found = nil
+      i = 1
+      while i < steps.size && steps[i] < at
+        found = steps[i + 1]
+        i += 2
+      end
+      found
     end
   end
 
@@ -25,7 +76,7 @@ module RubyVM::AbstractSyntaxTree
       BREAK: "a", NEXT: "a", RETURN: "a", REDO: "", RETRY: "", BEGIN: "a", RESCUE: "abc", RESBODY: "abc", ENSURE: "ab",
       SUPER: "a", ZSUPER: "", ZLIST: "", HASH: "a", YIELD: "a", MATCH3: "ab", ONCE: "a", EVSTR: "a", ARGSCAT: "ab", ARGSPUSH: "ab",
       SPLAT: "a", BLOCK_PASS: "ab", ALIAS: "ab", UNDEF: "a", CLASS: "acb", MODULE: "ab", SCLASS: "ab", DOT2: "ab", DOT3: "ab",
-      FLIP2: "ab", FLIP3: "ab", SELF: "", NIL: "", TRUE: "", FALSE: "", ERRINFO: "", DEFINED: "a", POSTEXE: "a", LAMBDA: "a",
+      FLIP2: "ab", FLIP3: "ab", SELF: "", NIL: "", TRUE: "", FALSE: "", ERRINFO: "", DEFINED: "a", POSTEXE: "c", LAMBDA: "a",
       OPT_ARG: "ab", KW_ARG: "ab", ERROR: "",
       LASGN: "Ab", DASGN: "Ab", IASGN: "Ab", CVASGN: "Ab", GASGN: "Ab", CALL: "aBc", OPCALL: "aBc", QCALL: "aBc", ATTRASGN: "aBc",
       FCALL: "Bc", VCALL: "B", LVAR: "A", DVAR: "A", IVAR: "A", CONST: "A", CVAR: "A", GVAR: "A", DEFN: "Ab", DEFS: "aBc",
@@ -40,9 +91,12 @@ module RubyVM::AbstractSyntaxTree
       undef_method :new
 
       def __tree(text, path, keep, line = 1)
-        root, *tree = RubyVM::FrozenCore.__ast(text, path, line)
-        tree << (keep ? text.lines : nil)
-        __node(tree, root)
+        __tree_and_code(text, path, keep, line, false)[0]
+      end
+
+      def __tree_and_code(text, path, keep, line = 1, code = true)
+        root, rows, tables, params, codes = RubyVM::FrozenCore.__ast(text, path, line, code)
+        [__node([rows, tables, params, keep ? text.lines : nil], root), codes]
       end
 
       def __node(tree, at)
@@ -118,6 +172,8 @@ module RubyVM::AbstractSyntaxTree
       when :LIT, :MATCH then [RubyVM::FrozenCore.__ast_literal(a)]
       when :STR, :XSTR then [__text(a)]
       when :DSTR, :DXSTR, :DREGX, :DSYM
+        return [RubyVM::FrozenCore.__ast_literal(a), nil, nil] if kind == :DREGX && d == 1
+
         b == 0 ? [__text(a), nil, nil] : [__text(a), __child(@__tree[0][b * 9 + 1]), __child(@__tree[0][b * 9 + 2])]
       when :POSTARG then [__child(a), __child(b)]
       when :ARGS
@@ -146,4 +202,9 @@ class << RubyVM
   def keep_script_lines=(on)
     @__keep_script_lines = on ? true : false
   end
+end
+
+class NameError
+  # The variables there were where a name was not found: for did_you_mean.
+  def local_variables = @__locals || []
 end
