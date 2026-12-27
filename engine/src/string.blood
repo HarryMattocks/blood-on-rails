@@ -438,7 +438,7 @@ pub fn Vm.str_salt(mut vm: Vm, v: u64) -> u64 needs { Os } {
 fn str_eq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let y = vm.st[a.at + 1]
     if kind(y) == K_STR { return of_bool(vm.str_same(vm.st[a.at], y)) }
-    if kind(y) != K_OBJECT || !vm.responds(y, vm.n.to_str, false)? { return FALSE }
+    if kind(y) != K_OBJECT && vm.no_convert(y) || !vm.responds(y, vm.n.to_str, false)? { return FALSE }
     of_bool(truthy(vm.call(y, vm.n.eq, [vm.st[a.at]], NIL)?))
 }
 /// rb: String#<=>/1 String#__order/1

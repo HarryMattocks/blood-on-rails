@@ -493,7 +493,7 @@ pub fn Vm.hash_get_at(mut vm: Vm, h: u64, k: u64) -> u64 needs { Os } fails { Rb
 /// rb: Hash#[]/1 Hash#__get/1
 fn hash_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_get_at(vm.st[a.at], vm.st[a.at + 1])? }
 fn Vm.hash_default(mut vm: Vm, h: u64, k: u64) -> u64 needs { Os } fails { Rb } {
-    if vm.hshs[slot(h)].cls != 0 {
+    if vm.hshs[slot(h)].cls != 0 || vm.fast.twins.len() != 0 {
         let id = if vm.fast.op_default != 0 { vm.fast.op_default } else { vm.intern("default") }
         let m = vm.find_cached(vm.class_of(h), id)
         if m != 0 && vm.methods[m.to_u64()].how != .Native { return vm.call(h, id, [k], NIL)? }

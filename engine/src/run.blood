@@ -3718,7 +3718,11 @@ fn Vm.check_match(mut vm: Vm, target: u64, pattern: u64, flag: u32) -> bool need
 }
 
 /// Whether a class has no `===` of its own, as Time and Date have in Rails.
-fn Vm.plain_eqq(mut vm: Vm, c: u64) -> bool { let m = vm.find_cached(vm.class_of(c), vm.n.eqq); m == 0 || vm.methods[m.to_u64()].how == .Native }
+fn Vm.plain_eqq(mut vm: Vm, c: u64) -> bool {
+    let m = vm.find_cached(vm.class_of(c), vm.n.eqq)
+    // The engine's own `when` and `rescue` go by the class, as C's rb_obj_is_kind_of does.
+    m == 0 || vm.methods[m.to_u64()].how == .Native || vm.iseqs[vm.frames[vm.frames.len() - 1].iseq.to_u64()].own
+}
 
 fn Vm.match_one(mut vm: Vm, target: u64, p: u64, how: u32) -> bool needs { Os } fails { Rb } {
     if how == 1 { return truthy(p) }
