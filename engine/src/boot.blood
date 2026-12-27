@@ -181,6 +181,7 @@ pub fn Vm.script(mut vm: Vm, name: str) -> bool needs { Os } fails { Rb } {
         let stop = vm.frames.len()
         vm.enter_body(body, vm.main, 1)
         vm.settle(stop)?
+        if name == "<engine>" { vm.init_bops() }
         return true
     }
     false

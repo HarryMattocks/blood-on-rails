@@ -47,6 +47,7 @@ pub fn Vm.iseq(mut vm: Vm, i: u32) -> u32 needs { Os } {
         }
         pc = pc + 1
     }
+    vm.specialize_iseq(mut s)
     vm.iseqs.push(move s)
     vm.iseq_at[i.to_u64()] = vm.iseqs.len().to_u32()
     vm.iseqs.len().to_u32() - 1
@@ -876,6 +877,7 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
         let pc = f.pc.to_u64()
         let env = slot(f.env)
         let locals = vm.iseqs[s].locals.to_u64() + 2
+        let bops = vm.bops_for(f.cref)
         while true {
             let op = vm.iseqs[s].code[pc]
             let at = pc
@@ -1114,6 +1116,7 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     vm.frames[fi].pc = (at + 3).to_u32()
                     vm.call_site(a.to_u64(), vm.iseqs[s].code[at + 2], 0)?
                     if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch || vm.frames[fi].cref != f.cref { f.cref = vm.frames[fi].cref; bops = vm.bops_for(f.cref) }
                     pc = at + 3
                 },
                 52 => {
@@ -1159,6 +1162,444 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                         vm.push(v)
                     }
                     pc = at + 2
+                },
+                OP_PLUS => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top - 1]
+                    let y = vm.st[top]
+                    if is_int(x) && is_int(y) && bops & BOP_INT_PLUS != 0 {
+                        let r = to_int(x) + to_int(y)
+                        if fits(r) { vm.st[top - 1] = int(r); vm.st.truncate(top); pc = at + 3; continue }
+                    } else if is_float(x) && is_float(y) && bops & BOP_FLT_PLUS != 0 {
+                        vm.st[top - 1] = vm.float(vm.to_f(x) + vm.to_f(y))
+                        vm.st.truncate(top); pc = at + 3; continue
+                    } else if kind(x) == K_STR && kind(y) == K_STR && bops & BOP_STR_PLUS != 0 && vm.strs[slot(x)].cls == 0 && vm.strs[slot(x)].enc == vm.strs[slot(y)].enc {
+                        let xi = slot(x); let yi = slot(y)
+                        let enc = vm.strs[xi].enc
+                        let p = vm.strs[xi].state; let q = vm.strs[yi].state
+                        let b: Vec<u8> = Vec.with_capacity<u8>(vm.strs[xi].b.len() + vm.strs[yi].b.len())
+                        b.push_bytes(vm.strs[xi].b)
+                        b.push_bytes(vm.strs[yi].b)
+                        let r = vm.str_with(move b, enc)
+                        vm.strs[slot(r)].state = if p == S_ASCII { q } else if q == S_ASCII && p == S_VALID { p } else if p == q && p == S_VALID { p } else { 0 }
+                        vm.st[top - 1] = r; vm.st.truncate(top); pc = at + 3; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_MINUS => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top - 1]
+                    let y = vm.st[top]
+                    if is_int(x) && is_int(y) && bops & BOP_INT_MINUS != 0 {
+                        let r = to_int(x) - to_int(y)
+                        if fits(r) { vm.st[top - 1] = int(r); vm.st.truncate(top); pc = at + 3; continue }
+                    } else if is_float(x) && is_float(y) && bops & BOP_FLT_MINUS != 0 {
+                        vm.st[top - 1] = vm.float(vm.to_f(x) - vm.to_f(y))
+                        vm.st.truncate(top); pc = at + 3; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_MULT => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top - 1]
+                    let y = vm.st[top]
+                    if is_int(x) && is_int(y) && bops & BOP_INT_MULT != 0 {
+                        let r = to_int(x).checked_mul(to_int(y)) ?? std.i64.MIN
+                        if r != std.i64.MIN && fits(r) { vm.st[top - 1] = int(r); vm.st.truncate(top); pc = at + 3; continue }
+                    } else if is_float(x) && is_float(y) && bops & BOP_FLT_MULT != 0 {
+                        vm.st[top - 1] = vm.float(vm.to_f(x) * vm.to_f(y))
+                        vm.st.truncate(top); pc = at + 3; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_DIV => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top - 1]
+                    let y = vm.st[top]
+                    if is_int(x) && is_int(y) && y != int(0) && bops & BOP_INT_DIV != 0 {
+                        let ix = to_int(x); let iy = to_int(y)
+                        if ix != -4611686018427387904 || iy != -1 {
+                            let q = if ix >= 0 && iy > 0 { ix / iy } else { floor_div(ix, iy) }
+                            if fits(q) { vm.st[top - 1] = int(q); vm.st.truncate(top); pc = at + 3; continue }
+                        }
+                    } else if is_float(x) && is_float(y) && bops & BOP_FLT_DIV != 0 {
+                        vm.st[top - 1] = vm.float(vm.to_f(x) / vm.to_f(y))
+                        vm.st.truncate(top); pc = at + 3; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_MOD => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top - 1]
+                    let y = vm.st[top]
+                    if is_int(x) && is_int(y) && y != int(0) && bops & BOP_INT_MOD != 0 {
+                        let ix = to_int(x); let iy = to_int(y)
+                        let r = if ix >= 0 && iy > 0 { ix % iy } else { floor_mod(ix, iy) }
+                        vm.st[top - 1] = int(r); vm.st.truncate(top); pc = at + 3; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_LT => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top - 1]
+                    let y = vm.st[top]
+                    if is_int(x) && is_int(y) && bops & BOP_INT_LT != 0 {
+                        vm.st[top - 1] = of_bool(x.to_i64() < y.to_i64()); vm.st.truncate(top); pc = at + 3; continue
+                    } else if is_float(x) && is_float(y) && bops & BOP_FLT_LT != 0 {
+                        vm.st[top - 1] = of_bool(vm.to_f(x) < vm.to_f(y)); vm.st.truncate(top); pc = at + 3; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_LE => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top - 1]
+                    let y = vm.st[top]
+                    if is_int(x) && is_int(y) && bops & BOP_INT_LE != 0 {
+                        vm.st[top - 1] = of_bool(x.to_i64() <= y.to_i64()); vm.st.truncate(top); pc = at + 3; continue
+                    } else if is_float(x) && is_float(y) && bops & BOP_FLT_LE != 0 {
+                        vm.st[top - 1] = of_bool(vm.to_f(x) <= vm.to_f(y)); vm.st.truncate(top); pc = at + 3; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_GT => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top - 1]
+                    let y = vm.st[top]
+                    if is_int(x) && is_int(y) && bops & BOP_INT_GT != 0 {
+                        vm.st[top - 1] = of_bool(x.to_i64() > y.to_i64()); vm.st.truncate(top); pc = at + 3; continue
+                    } else if is_float(x) && is_float(y) && bops & BOP_FLT_GT != 0 {
+                        vm.st[top - 1] = of_bool(vm.to_f(x) > vm.to_f(y)); vm.st.truncate(top); pc = at + 3; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_GE => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top - 1]
+                    let y = vm.st[top]
+                    if is_int(x) && is_int(y) && bops & BOP_INT_GE != 0 {
+                        vm.st[top - 1] = of_bool(x.to_i64() >= y.to_i64()); vm.st.truncate(top); pc = at + 3; continue
+                    } else if is_float(x) && is_float(y) && bops & BOP_FLT_GE != 0 {
+                        vm.st[top - 1] = of_bool(vm.to_f(x) >= vm.to_f(y)); vm.st.truncate(top); pc = at + 3; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_EQ => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top - 1]
+                    let y = vm.st[top]
+                    if is_int(x) && is_int(y) && bops & BOP_INT_EQ != 0 {
+                        vm.st[top - 1] = of_bool(x == y); vm.st.truncate(top); pc = at + 3; continue
+                    } else if is_float(x) && is_float(y) && bops & BOP_FLT_EQ != 0 {
+                        vm.st[top - 1] = of_bool(vm.to_f(x) == vm.to_f(y)); vm.st.truncate(top); pc = at + 3; continue
+                    } else if kind(x) == K_STR && kind(y) == K_STR && bops & BOP_STR_EQ != 0 && vm.strs[slot(x)].cls == 0 {
+                        vm.st[top - 1] = of_bool(x == y || vm.str_same(x, y)); vm.st.truncate(top); pc = at + 3; continue
+                    } else if kind(x) == K_SYM && kind(y) == K_SYM && bops & BOP_SYM_EQ != 0 {
+                        vm.st[top - 1] = of_bool(x == y); vm.st.truncate(top); pc = at + 3; continue
+                    } else if x == NIL && bops & BOP_NIL_EQ != 0 {
+                        vm.st[top - 1] = of_bool(y == NIL); vm.st.truncate(top); pc = at + 3; continue
+                    } else if x == TRUE && bops & BOP_TRUE_EQ != 0 {
+                        vm.st[top - 1] = of_bool(y == TRUE); vm.st.truncate(top); pc = at + 3; continue
+                    } else if x == FALSE && bops & BOP_FALSE_EQ != 0 {
+                        vm.st[top - 1] = of_bool(y == FALSE); vm.st.truncate(top); pc = at + 3; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_NEQ => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top - 1]
+                    let y = vm.st[top]
+                    if is_int(x) && is_int(y) && bops & BOP_INT_NEQ != 0 {
+                        vm.st[top - 1] = of_bool(x != y); vm.st.truncate(top); pc = at + 3; continue
+                    } else if is_float(x) && is_float(y) && bops & BOP_FLT_NEQ != 0 {
+                        vm.st[top - 1] = of_bool(vm.to_f(x) != vm.to_f(y)); vm.st.truncate(top); pc = at + 3; continue
+                    } else if kind(x) == K_STR && kind(y) == K_STR && bops & BOP_STR_NEQ != 0 && vm.strs[slot(x)].cls == 0 {
+                        vm.st[top - 1] = of_bool(x != y && !vm.str_same(x, y)); vm.st.truncate(top); pc = at + 3; continue
+                    } else if kind(x) == K_SYM && kind(y) == K_SYM && bops & BOP_SYM_NEQ != 0 {
+                        vm.st[top - 1] = of_bool(x != y); vm.st.truncate(top); pc = at + 3; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_AND => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top - 1]
+                    let y = vm.st[top]
+                    if is_int(x) && is_int(y) && bops & BOP_INT_AND != 0 {
+                        vm.st[top - 1] = x & y; vm.st.truncate(top); pc = at + 3; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_OR => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top - 1]
+                    let y = vm.st[top]
+                    if is_int(x) && is_int(y) && bops & BOP_INT_OR != 0 {
+                        vm.st[top - 1] = x | y; vm.st.truncate(top); pc = at + 3; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_LTLT => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top - 1]
+                    let y = vm.st[top]
+                    if kind(x) == K_ARRAY && bops & BOP_ARY_LTLT != 0 {
+                        let ai = slot(x)
+                        if vm.arrs[ai].cls == 0 && !vm.arrs[ai].frozen {
+                            vm.arrs[ai].v.push(y); vm.st.truncate(top); pc = at + 3; continue
+                        }
+                    } else if kind(x) == K_STR && kind(y) == K_STR && bops & BOP_STR_LTLT != 0 {
+                        let xi = slot(x); let yi = slot(y)
+                        if xi != yi && vm.strs[xi].cls == 0 && !vm.strs[xi].frozen && vm.lent.len() == 0 {
+                            let pe = vm.strs[xi].enc; let qe = vm.strs[yi].enc
+                            if pe == qe || (pe == UTF8 && qe == ASCII && vm.str_state(y) == S_ASCII) {
+                                let p = vm.strs[xi].state; let q = vm.strs[yi].state
+                                let b = std.mem.take(mut vm.strs[xi].b)
+                                b.push_bytes(vm.strs[yi].b)
+                                vm.strs[xi].b = move b
+                                vm.strs[xi].state = if p == S_ASCII && q == S_ASCII { S_ASCII } else { 0 }
+                                vm.st.truncate(top); pc = at + 3; continue
+                            }
+                        }
+                    } else if is_int(x) && is_int(y) && bops & BOP_INT_LTLT != 0 {
+                        let by = to_int(y)
+                        if by >= 0 && by < 62 {
+                            let ix = to_int(x)
+                            let limit = 1i64 << (62 - by)
+                            if ix < limit && ix >= -limit {
+                                vm.st[top - 1] = int(ix << by); vm.st.truncate(top); pc = at + 3; continue
+                            }
+                        }
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_AREF => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top - 1]
+                    let y = vm.st[top]
+                    if kind(x) == K_ARRAY && is_int(y) && bops & BOP_ARY_AREF != 0 {
+                        let ai = slot(x)
+                        if vm.arrs[ai].cls == 0 {
+                            let n = vm.arrs[ai].v.len().to_i64()
+                            let idx = to_int(y)
+                            let k = if idx < 0 { idx + n } else { idx }
+                            vm.st[top - 1] = if k < 0 || k >= n { NIL } else { vm.arrs[ai].v[k.to_u64()] }
+                            vm.st.truncate(top); pc = at + 3; continue
+                        }
+                    } else if kind(x) == K_HASH && bops & BOP_HSH_AREF != 0 {
+                        let (hit, v) = vm.hash_get_fast(slot(x), y, bops)
+                        if hit { vm.st[top - 1] = v; vm.st.truncate(top); pc = at + 3; continue }
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_AREF_STR => {
+                    let top = vm.st.len() - 1
+                    let h = vm.st[top]
+                    let lit = vm.literal(a)
+                    if kind(h) == K_HASH && bops & (BOP_HSH_AREF | BOP_STR_EQL) == (BOP_HSH_AREF | BOP_STR_EQL) {
+                        let hi = slot(h)
+                        if vm.hshs[hi].cls == 0 && !vm.hshs[hi].by_id {
+                            if vm.hshs[hi].live == 0 {
+                                if vm.hshs[hi].maker == NIL && bops & BOP_HSH_DEFAULT != 0 {
+                                    vm.st[top] = vm.hshs[hi].preset; pc = at + 5; continue
+                                }
+                            } else {
+                                let code = vm.lit_str_hash(a, lit)
+                                let idx = vm.hash_find_str(hi, lit, code)
+                                if idx != NONE && idx != HASH_SLOW {
+                                    vm.st[top] = vm.hshs[hi].vals[idx]; pc = at + 5; continue
+                                }
+                                if idx == NONE && vm.hshs[hi].maker == NIL && bops & BOP_HSH_DEFAULT != 0 {
+                                    vm.st[top] = vm.hshs[hi].preset; pc = at + 5; continue
+                                }
+                            }
+                        }
+                    }
+                    let b = vm.strs[slot(lit)].b.clone()
+                    let enc = vm.strs[slot(lit)].enc
+                    vm.push(vm.str_put(move Str { b: move b, enc, frozen: false, cls: 0 }))
+                    let si = vm.iseqs[s].code[at + 3].to_u64()
+                    vm.frames[fi].pc = (at + 5).to_u32()
+                    vm.call_site(si, 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 5
+                },
+                OP_ASET => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top - 2]
+                    let k = vm.st[top - 1]
+                    let val = vm.st[top]
+                    if kind(x) == K_ARRAY && is_int(k) && bops & BOP_ARY_ASET != 0 {
+                        let ai = slot(x)
+                        if vm.arrs[ai].cls == 0 && !vm.arrs[ai].frozen {
+                            let n = vm.arrs[ai].v.len().to_i64()
+                            let idx = to_int(k)
+                            let pos = if idx < 0 { idx + n } else { idx }
+                            if pos >= 0 && pos < n {
+                                vm.arrs[ai].v[pos.to_u64()] = val
+                                vm.st[top - 2] = val; vm.st.truncate(top - 1); pc = at + 3; continue
+                            }
+                        }
+                    } else if kind(x) == K_HASH && bops & BOP_HSH_ASET != 0 {
+                        if vm.hash_set_fast(slot(x), k, val, bops) {
+                            vm.st[top - 2] = val; vm.st.truncate(top - 1); pc = at + 3; continue
+                        }
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_NOT => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top]
+                    if x == NIL && bops & BOP_NIL_NOT != 0 {
+                        vm.st[top] = TRUE; pc = at + 3; continue
+                    } else if x == FALSE && bops & BOP_FALSE_NOT != 0 {
+                        vm.st[top] = TRUE; pc = at + 3; continue
+                    } else if bops & BOP_OBJ_NOT != 0 && vm.is_plain_truthy_core(x) {
+                        vm.st[top] = FALSE; pc = at + 3; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_LENGTH => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top]
+                    if kind(x) == K_ARRAY && bops & BOP_ARY_LEN != 0 && vm.arrs[slot(x)].cls == 0 {
+                        vm.st[top] = int(vm.arrs[slot(x)].v.len().to_i64()); pc = at + 3; continue
+                    } else if kind(x) == K_HASH && bops & BOP_HSH_LEN != 0 && vm.hshs[slot(x)].cls == 0 {
+                        vm.st[top] = int(vm.hshs[slot(x)].live.to_i64()); pc = at + 3; continue
+                    } else if kind(x) == K_STR && bops & BOP_STR_LEN != 0 && vm.strs[slot(x)].cls == 0 {
+                        vm.st[top] = int(vm.str_len(x).to_i64()); pc = at + 3; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_SIZE => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top]
+                    if kind(x) == K_ARRAY && bops & BOP_ARY_SIZE != 0 && vm.arrs[slot(x)].cls == 0 {
+                        vm.st[top] = int(vm.arrs[slot(x)].v.len().to_i64()); pc = at + 3; continue
+                    } else if kind(x) == K_HASH && bops & BOP_HSH_SIZE != 0 && vm.hshs[slot(x)].cls == 0 {
+                        vm.st[top] = int(vm.hshs[slot(x)].live.to_i64()); pc = at + 3; continue
+                    } else if kind(x) == K_STR && bops & BOP_STR_SIZE != 0 && vm.strs[slot(x)].cls == 0 {
+                        vm.st[top] = int(vm.str_len(x).to_i64()); pc = at + 3; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_EMPTY => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top]
+                    if kind(x) == K_ARRAY && bops & BOP_ARY_EMPTY != 0 && vm.arrs[slot(x)].cls == 0 {
+                        vm.st[top] = of_bool(vm.arrs[slot(x)].v.len() == 0); pc = at + 3; continue
+                    } else if kind(x) == K_HASH && bops & BOP_HSH_EMPTY != 0 && vm.hshs[slot(x)].cls == 0 {
+                        vm.st[top] = of_bool(vm.hshs[slot(x)].live == 0); pc = at + 3; continue
+                    } else if kind(x) == K_STR && bops & BOP_STR_EMPTY != 0 && vm.strs[slot(x)].cls == 0 {
+                        vm.st[top] = of_bool(vm.strs[slot(x)].b.len() == 0); pc = at + 3; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_NIL => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top]
+                    if x == NIL && bops & BOP_NIL_NIL != 0 {
+                        vm.st[top] = TRUE; pc = at + 3; continue
+                    } else if bops & BOP_OBJ_NIL != 0 && (x == FALSE || vm.is_plain_truthy_core(x)) {
+                        vm.st[top] = FALSE; pc = at + 3; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_SUCC => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top]
+                    if is_int(x) && bops & BOP_INT_SUCC != 0 {
+                        let r = to_int(x) + 1
+                        if fits(r) { vm.st[top] = int(r); pc = at + 3; continue }
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
                 },
                 _ => { vm.raise("NotImplementedError", "engine: instruction $op")? },
             }

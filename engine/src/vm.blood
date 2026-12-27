@@ -144,6 +144,7 @@ pub struct Vm {
     /// Open files and what the special variables about them hold.
     io: IoState,
     leaps: Leaps = Leaps { known: false },
+    fast: Fast = Fast { },
     capi: Capi,
 }
 
