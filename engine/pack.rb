@@ -1,0 +1,183 @@
+# frozen_string_literal: true
+
+require "digest"
+
+# Packs Ruby bytecode into one image for the engine. Everything is little-endian u32 unless noted.
+#
+#   "BORI" version
+#   strings  count, then { length, encoding, bytes, padding to 4 }
+#   values   count, then { tag, words }            literals, as trees of earlier values
+#   calls    count, then { method, flags, argc, keyword count, keywords }
+#   iseqs    count, then { word count, words }     see #iseq
+#   scripts  count, then { key string, iseq }      a path, or "eval:<sha1>:<path>:<line>"
+class Pack
+  VERSION = 1
+  OPTIONS = { specialized_instruction: false, operands_unification: false, inline_const_cache: false,
+              instructions_unification: false, tailcall_optimization: false }.freeze
+  # The engine's instruction numbers. Order is the contract: append only.
+  OPS = %i[
+    nop getlocal setlocal getblockparam setblockparam getblockparamproxy getspecial setspecial getinstancevariable
+    setinstancevariable getclassvariable setclassvariable getconstant setconstant getglobal setglobal putnil putself
+    putobject putspecialobject putstring concatstrings anytostring toregexp intern newarray newarraykwsplat duparray
+    duphash expandarray concatarray splatarray splatkw newhash newrange pop dup dupn swap opt_reverse topn setn
+    adjuststack defined definedivar checkmatch checkkeyword checktype defineclass definemethod definesmethod send
+    objtostring invokesuper invokeblock leave throw jump branchif branchunless branchnil once
+  ].each_with_index.to_h.freeze
+  TYPES = %i[top method block class rescue ensure eval main plain].each_with_index.to_h.freeze
+  CATCH = %i[rescue ensure retry break redo next].each_with_index.to_h.freeze
+  ENCODINGS = { Encoding::BINARY => 0, Encoding::UTF_8 => 1, Encoding::US_ASCII => 2 }.freeze
+  # What each operand is: v literal, y symbol, n number, l label, i iseq, c call, x dropped (inline caches).
+  OPERANDS = Hash.new { |_, op| raise "bor: no operand list for #{op}" }.update(
+    getlocal: "nn", setlocal: "nn", getblockparam: "nn", setblockparam: "nn", getblockparamproxy: "nn",
+    getspecial: "nn", setspecial: "n", getinstancevariable: "yx", setinstancevariable: "yx", getclassvariable: "yx",
+    setclassvariable: "yx", getconstant: "y", setconstant: "y", getglobal: "y", setglobal: "y", putobject: "v",
+    putspecialobject: "n", putstring: "v", concatstrings: "n", toregexp: "nn", newarray: "n", newarraykwsplat: "n",
+    duparray: "v", duphash: "v", expandarray: "nn", splatarray: "v", newhash: "n", newrange: "n", dupn: "n",
+    opt_reverse: "n", topn: "n", setn: "n", adjuststack: "n", defined: "nvv", definedivar: "yxv", checkmatch: "n",
+    checkkeyword: "nn", checktype: "n", defineclass: "yin", definemethod: "yi", definesmethod: "yi", send: "ci",
+    objtostring: "c", invokesuper: "ci", invokeblock: "c", throw: "n", jump: "l", branchif: "l", branchunless: "l",
+    branchnil: "l", once: "ix"
+  ).freeze
+
+  def initialize
+    @strings, @values, @calls, @iseqs, @scripts = Table.new, Table.new, Table.new, [], {}
+  end
+
+  attr_reader :iseqs, :scripts
+
+  # Record what +block+ compiles.
+  def record
+    old = RubyVM::InstructionSequence.compile_option
+    RubyVM::InstructionSequence.compile_option = OPTIONS
+    seen = []
+    trace = TracePoint.new(:script_compiled) { |t| seen << [t.eval_script&.dup, t.instruction_sequence] }
+    trace.enable { yield }
+    seen.each { |source, iseq| add(iseq, source) }
+    self
+  ensure
+    RubyVM::InstructionSequence.compile_option = old
+  end
+
+  def compile(path) = add(RubyVM::InstructionSequence.compile_file(path, **OPTIONS))
+
+  def add(iseq, source = nil)
+    key = source ? "eval:#{Digest::SHA1.hexdigest(source)}:#{iseq.path}:#{iseq.first_lineno}" : iseq.absolute_path || iseq.path
+    @scripts[string(key)] ||= iseq(iseq.to_a)
+  end
+
+  def to_s
+    out = "BORI".b << [VERSION].pack("V")
+    out << [@strings.size].pack("V")
+    @strings.each { |bytes, enc| out << [bytes.bytesize, enc].pack("V2") << bytes << "\0" * (-bytes.bytesize % 4) }
+    [@values, @calls].each { |t| out << [t.size].pack("V"); t.each { |words| out << words.pack("V*") } }
+    out << [@iseqs.size].pack("V")
+    @iseqs.each { |words| out << [words.size].pack("V") << words.pack("V*") }
+    out << [@scripts.size].pack("V") << @scripts.to_a.flatten.pack("V*")
+  end
+
+  private
+    # Rows numbered in the order they first appear.
+    class Table
+      include Enumerable
+      def initialize = @rows = {}
+      def add(row) = @rows[row] ||= @rows.size
+      def size = @rows.size
+      def each(&) = @rows.each_key(&)
+    end
+
+    def string(s)
+      enc = ENCODINGS.fetch(s.encoding) { raise "bor: a #{s.encoding} literal is not supported yet" }
+      @strings.add([s.b.freeze, enc])
+    end
+
+    def value(v)
+      @values.add(case v
+      when nil then [0]
+      when false then [1]
+      when true then [2]
+      when Integer then v.bit_length < 62 ? [3, *[v].pack("q<").unpack("V2")] : [4, string(v.to_s(16))]
+      when Float then [5, *[v].pack("E").unpack("V2")]
+      when String then [6, string(v)]
+      when Symbol then [7, string(v.name)]
+      when Regexp then [8, string(v.source), v.options]
+      when Array then v.map { value(_1) }.then { [9, _1.size, *_1] }
+      when Hash then v.flat_map { |k, x| [value(k), value(x)] }.then { [10, _1.size / 2, *_1] }
+      when Range then [11, value(v.begin), value(v.end), v.exclude_end? ? 1 : 0]
+      when Rational then [12, value(v.numerator), value(v.denominator)]
+      when Complex then [13, value(v.real), value(v.imaginary)]
+      when Module then [14, string(v.name)]
+      else raise "bor: a #{v.class} literal is not supported yet"
+      end)
+    end
+
+    def call(ci)
+      kw = ci[:kw_arg] || []
+      @calls.add([ci[:mid] ? string(ci[:mid].name) + 1 : 0, ci[:flag], ci[:orig_argc], kw.size, *kw.map { value(_1) }])
+    end
+
+    # type, name, path, first line, locals, stack, then parameters, local names, code, catch table and lines.
+    def iseq(a)
+      raise "bor: #{a[0]}" unless a[0] == "YARVInstructionSequence/SimpleDataFormat"
+      misc, name, path, first, type, locals, params, catches, body = a[4], a[5], a[6], a[8], *a[9..13]
+      at = @iseqs.size
+      @iseqs << nil
+      code, lines, labels = [], [], {}
+      pc = 0
+      body.each do |i|
+        case i
+        when Array then pc += 1 + OPERANDS_OF[i[0]].delete("x").size
+        when Symbol then labels[i] = pc if i.start_with?("label_")
+        end
+      end
+      body.each do |i|
+        case i
+        when Integer then lines.push(code.size, i) unless lines.last == i
+        when Array
+          op, *args = i
+          kinds = OPERANDS_OF[op]
+          raise "bor: #{op} has #{args.size} operands, expected #{kinds.size}" unless args.size == kinds.size
+          code << OPS.fetch(op) { raise "bor: unknown instruction #{op}" }
+          args.each_with_index { |arg, n| (w = operand(kinds[n], arg, labels)) && code << w }
+        end
+      end
+      table = catches.flat_map do |kind, body_iseq, from, to, cont, sp|
+        [CATCH.fetch(kind), body_iseq ? iseq(body_iseq) + 1 : 0, labels.fetch(from), labels.fetch(to), labels.fetch(cont), sp]
+      end
+      @iseqs[at] = [TYPES.fetch(type), string(name), string(path || ""), first, misc[:local_size], misc[:stack_max],
+        *parameters(params, labels), locals.size, *locals.map { _1.is_a?(Symbol) ? string(_1.name) + 1 : 0 },
+        code.size, *code, catches.size, *table, lines.size / 2, *lines]
+      at
+    end
+
+    OPERANDS_OF = Hash.new { |h, op| h[op] = OPS.key?(op) && !OPERANDS.key?(op) ? "" : OPERANDS[op] }
+
+    def operand(kind, arg, labels)
+      case kind
+      when "n" then Integer(arg) & 0xffffffff
+      when "v" then value(arg)
+      when "y" then string(arg.name)
+      when "l" then labels.fetch(arg)
+      when "i" then arg ? iseq(arg) + 1 : 0
+      when "c" then call(arg)
+      end
+    end
+
+    # Counts and slots, 0 for none and slot + 1 otherwise.
+    def parameters(p, labels)
+      slot = ->(k) { p[k] ? p[k] + 1 : 0 }
+      opts = (p[:opt] || []).map { labels.fetch(_1) }
+      keys = p[:keyword] || []
+      required = keys.take_while { !_1.is_a?(Array) }.size
+      # An optional keyword is [name] when its default is worked out in the method, else [name, literal].
+      named = keys.flat_map { |k| k.is_a?(Array) ? [value(k[0]), k.size > 1 ? value(k[1]) + 1 : 0] : [value(k), 0] }
+      flags = (p[:ambiguous_param0] ? 1 : 0) | (p[:accepts_no_kwarg] ? 2 : 0) | (p[:ruby2_keywords] ? 4 : 0)
+      [p[:lead_num] || 0, opts.size, *opts, slot[:rest_start], p[:post_num] || 0, p[:post_start] || 0,
+        keys.size, required, slot[:kwbits], *named, slot[:kwrest], slot[:block_start], flags]
+    end
+end
+
+if $PROGRAM_NAME == __FILE__
+  out, *files = ARGV
+  abort "usage: ruby pack.rb OUT FILE..." if files.empty?
+  File.binwrite(out, files.each_with_object(Pack.new) { |f, p| p.compile(f) }.to_s)
+end
