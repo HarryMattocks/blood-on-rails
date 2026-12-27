@@ -105,6 +105,7 @@ pub struct Names {
     each: u32, backtrace: u32, coerce: u32, new: u32, pow_rational: u32, to_int: u32, to_sym: u32, exception: u32, at_message: u32, at_backtrace: u32, at_trace: u32, const_added: u32, at_cause: u32,
     at_index: u32, at_name: u32, at_members: u32, respond_to: u32,
     at_ns: u32 = 0, at_mode: u32 = 0, at_year: u32 = 0, at_tm: u32 = 0, at_off: u32 = 0, at_zone: u32 = 0,
+    at_num: u32 = 0, at_den: u32 = 0,
 }
 
 pub struct Classes {
@@ -136,6 +137,7 @@ pub struct Vm {
     heap: Heap, weak: Weak, strands: Strands, text: TextState,
     /// Open files and what the special variables about them hold.
     io: IoState,
+    leaps: Leaps = Leaps { known: false },
 }
 
 // ---------- making objects ----------

@@ -251,6 +251,8 @@ pub fn Vm.number_classes(mut vm: Vm) {
     let error = vm.class_named("NameError").to_u64()
     vm.const_set(error.to_u32(), "message", cls_val(text))
     vm.classes[error].marks.insert(vm.intern("message"), C_PRIVATE)
+    vm.n.at_num = vm.intern("@__numerator")
+    vm.n.at_den = vm.intern("@__denominator")
     vm.n.at_ns = vm.intern("@__ns")
     vm.n.at_mode = vm.intern("@__mode")
     vm.n.at_year = vm.intern("@__year")
@@ -265,16 +267,4 @@ fn Vm.core_class(mut vm: Vm, name: str, above: u32) -> u32 {
     vm.classes[c.to_u64()].base = K_OBJECT
     if !name.contains("::") { vm.const_set(vm.c.object, name, cls_val(c)) }
     c
-}
-
-/// Text that is read byte by byte must be in an encoding that has ASCII in it.
-pub fn Vm.want_ascii(mut vm: Vm, s: u64) needs { Os } fails { Rb } {
-    if vm.strs[slot(s)].enc <= 2 { return () }
-    let encoding = vm.intern("encoding")
-    let compatible = vm.intern("ascii_compatible?")
-    let e = vm.call(s, encoding, [], NIL)?
-    if !truthy(vm.call(e, compatible, [], NIL)?) {
-        let name = vm.call(e, vm.n.to_s, [], NIL)?
-        let _ = vm.raise("Encoding::CompatibilityError", "ASCII incompatible encoding: ${vm.lossy(name)}")?
-    }
 }

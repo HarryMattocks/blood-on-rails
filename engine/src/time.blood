@@ -59,6 +59,54 @@ fn second_of(year: i64, tm: i64) -> i64 {
     days_to(year, tm >> 22 & 15, tm >> 17 & 31) * DAY + (tm >> 12 & 31) * 3600 + (tm >> 6 & 63) * 60 + (tm & 63)
 }
 
+// ---------- leap seconds ----------
+
+/// The leap seconds the system's zone counts, which only the ones under "right/" do, and the last second asked about.
+pub struct Leaps { known: bool, count: i64 = 0, limit: i64 = 0 }
+
+fn utc_tm(t: i64) -> Tm needs { Libc } { let tm = no_tm(); let at = t; let _ = Libc.gmtime(mut at, mut tm); tm }
+
+/// CRuby asks once, and again when TZ changes. Nobody knows the leap seconds after the next year.
+fn Vm.leap_count(mut vm: Vm) -> i64 needs { Os } {
+    if vm.leaps.known { return vm.leaps.count }
+    Libc.tzset()
+    let now = Timespec { sec: 0, nsec: 0 }
+    let _ = Libc.clock_gettime(0, mut now)
+    vm.leaps.limit = now.sec + 366 * DAY
+    vm.leaps.count = vm.leaps.limit - utc_tm(vm.leaps.limit).as_utc()
+    vm.leaps.known = true
+    vm.leaps.count
+}
+/// `moment`, as a clock that counts leap seconds has it.
+fn Vm.moment_utc(mut vm: Vm, t: i64) -> Moment needs { Os } {
+    let n = if t < 0 { 0 } else { vm.leap_count() }
+    if n == 0 { return moment(t) }
+    if t > vm.leaps.limit { return moment(t - n) }
+    let tm = utc_tm(t)
+    Moment { year: tm.year.to_i64() + 1900, tm: tm.pack() }
+}
+/// The same at an offset, which leaves a leap second one.
+fn Vm.moment_at(mut vm: Vm, t: i64, off: i64) -> Moment needs { Os } {
+    let m = vm.moment_utc(t)
+    if off == 0 { return m }
+    let sec = m.tm & 63
+    let r = moment(second_of(m.year, m.tm - sec) + std.num.min(sec, 59) + off)
+    if sec == 60 { r.tm = r.tm + 1 }
+    r
+}
+/// `second_of` for fields at an offset, as a clock that counts leap seconds has it.
+fn Vm.second_utc(mut vm: Vm, year: i64, tm: i64, off: i64) -> i64 needs { Os } {
+    let t = second_of(year, tm) - off
+    let n = if year < 1972 { 0 } else { vm.leap_count() }
+    if n == 0 { return t }
+    if t > vm.leaps.limit { return t + n }
+    let sec = tm & 63
+    let whole = moment(t - sec)
+    let want = Moment { year: whole.year, tm: whole.tm + sec }.to_tm().rank()
+    for i in 0..=n { if utc_tm(t + i).rank() >= want { return t + i } }
+    t + n
+}
+
 // ---------- the system's zones ----------
 
 fn no_tm() -> Tm { Tm { sec: 0, min: 0, hour: 0, mday: 0, mon: 0, year: 0, wday: 0, yday: 0, isdst: 0, off: 0, zone: 0 } }
@@ -162,17 +210,17 @@ fn Tm.pack(t: Tm) -> i64 {
 
 /// [year, fields] of a second since 1970, or nil when it is too far away.
 /// rb: Time.__fields/1
-fn time_fields(mut vm: Vm, a: Args) -> u64 {
+fn time_fields(mut vm: Vm, a: Args) -> u64 needs { Os } {
     if !is_int(vm.st[a.at + 1]) { return NIL }
-    let m = moment(to_int(vm.st[a.at + 1]))
+    let m = vm.moment_utc(to_int(vm.st[a.at + 1]))
     vm.arr_new([int(m.year), int(m.tm)])
 }
-/// The second since 1970 of a year and fields, or nil when it is too far away.
-/// rb: Time.__second/2
-fn time_second(mut vm: Vm, a: Args) -> u64 {
+/// The second since 1970 of a year and fields at an offset, or nil when it is too far away.
+/// rb: Time.__second/3
+fn time_second(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let y = vm.st[a.at + 1]
     if !is_int(y) || to_int(y) > LAST_YEAR || to_int(y) < -LAST_YEAR { return NIL }
-    vm.num(second_of(to_int(y), to_int(vm.st[a.at + 2])))
+    vm.num(vm.second_utc(to_int(y), to_int(vm.st[a.at + 2]), to_int(vm.st[a.at + 3])))
 }
 /// [year, fields, offset, zone] on the local clock, or nil when the system can't say.
 /// rb: Time.__local/1
@@ -189,19 +237,10 @@ fn time_local(mut vm: Vm, a: Args) -> u64 needs { Os } {
 /// rb: Time.__find/2
 fn time_find(mut vm: Vm, a: Args) -> u64 needs { Os } {
     if !is_int(vm.st[a.at + 1]) { return NIL }
-    let year = to_int(vm.st[a.at + 1]) - 1900
-    if year < -2147483648 || year > 2147483647 { return NIL }
-    let f = to_int(vm.st[a.at + 2])
-    let tm = no_tm()
-    tm.year = year.to_i32()
-    tm.mon = (f >> 22 & 15).to_i32() - 1
-    tm.mday = (f >> 17 & 31).to_i32()
-    tm.hour = (f >> 12 & 31).to_i32()
-    tm.min = (f >> 6 & 63).to_i32()
-    tm.sec = (f & 63).to_i32()
-    tm.isdst = if f >> 38 & 3 == 1 { 1 } else { 0 }
+    let year = to_int(vm.st[a.at + 1])
+    if year - 1900 < -2147483648 || year > 2147483647 { return NIL }
     Libc.tzset()
-    match find_local(tm) { .Some(t) => vm.num(t), .None => NIL }
+    match find_local(Moment { year, tm: to_int(vm.st[a.at + 2]) }.to_tm()) { .Some(t) => vm.num(t), .None => NIL }
 }
 
 // ---------- the object ----------
@@ -225,6 +264,67 @@ fn time_make(mut vm: Vm, a: Args) -> u64 {
     let t = vm.obj_new(slot(vm.st[a.at]).to_u32())
     vm.time_put(t, vm.st[a.at + 1], vm.st[a.at + 2], vm.st[a.at + 3], vm.st[a.at + 4])
     t
+}
+/// The year and fields of the arguments of Time.utc and its like, when they are nothing but whole numbers in range.
+fn Vm.plain_date(mut vm: Vm, from: u64, n: u64) -> Option<Moment> {
+    if n == 0 || n > 6 { return .None }
+    let p: [i64; 6] = [0, 1, 1, 0, 0, 0]
+    for i in 0..n {
+        let v = vm.st[from + i]
+        if v == NIL && i > 0 { continue }
+        if !is_int(v) { return .None }
+        p[i] = to_int(v)
+    }
+    if p[0] < 1700 || p[0] > 2100 || p[1] < 1 || p[1] > 12 || p[2] < 1 || p[2] > month_days(p[0], p[1]) { return .None }
+    if p[3] < 0 || p[3] > 23 || p[4] < 0 || p[4] > 59 || p[5] < 0 || p[5] > 59 { return .None }
+    .Some(Moment { year: p[0], tm: pack_tm(p[5], p[4], p[3], p[2], p[1], 7, 0, 3) })
+}
+/// The system's fields for ours.
+fn Moment.to_tm(m: Moment) -> Tm {
+    let tm = no_tm()
+    let f = m.tm
+    tm.year = m.year.to_i32() - 1900
+    tm.mon = (f >> 22 & 15).to_i32() - 1
+    tm.mday = (f >> 17 & 31).to_i32()
+    tm.hour = (f >> 12 & 31).to_i32()
+    tm.min = (f >> 6 & 63).to_i32()
+    tm.sec = (f & 63).to_i32()
+    tm.isdst = if f >> 38 & 3 == 1 { 1 } else { 0 }
+    tm
+}
+/// rb: Time.utc/-1 Time.gm/-1
+fn time_utc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let m = match vm.plain_date(a.at + 1, a.n) { .Some(x) => x, .None => { return vm.in_ruby(a, "__utc")? } }
+    let t = vm.obj_new(slot(vm.st[a.at]).to_u32())
+    let name = vm.intern("UTC")
+    let zone = vm.classes[vm.c.time.to_u64()].consts.lookup(name) ?? NIL
+    vm.time_put(t, vm.num(vm.second_utc(m.year, m.tm, 0) * NANO), int(MODE_UTC), int(0), zone)
+    t
+}
+/// rb: Time.local/-1 Time.mktime/-1
+fn time_of_local(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if vm.plain_date(a.at + 1, a.n) is .Some(m) {
+        Libc.tzset()
+        if find_local(m.to_tm()) is .Some(second) {
+            let t = vm.obj_new(slot(vm.st[a.at]).to_u32())
+            vm.time_put(t, vm.num(second * NANO), int(MODE_LOCAL), NIL, NIL)
+            vm.time_fill(t)?
+            return t
+        }
+    }
+    vm.in_ruby(a, "__local_time")?
+}
+/// Begin a time on the local clock from whole numbers in range. False when that can't be done.
+/// rb: Time#__begin_plain/6
+fn time_begin_plain(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    if vm.is_frozen(me) || !(vm.iv_get(me, vm.n.at_ns) == UNDEF || vm.iv_get(me, vm.n.at_ns) == NIL) { return FALSE }
+    let m = match vm.plain_date(a.at + 1, 6) { .Some(x) => x, .None => { return FALSE } }
+    Libc.tzset()
+    let second = match find_local(m.to_tm()) { .Some(x) => x, .None => { return FALSE } }
+    vm.time_put(me, vm.num(second * NANO), int(MODE_LOCAL), NIL, NIL)
+    vm.time_fill(me)?
+    TRUE
 }
 /// Set everything but the moment, even of a frozen one: a year, fields, a mode, an offset and a zone.
 /// rb: Time#__set/5
@@ -261,7 +361,7 @@ fn Vm.time_fill(mut vm: Vm, me: u64) -> u64 needs { Os } fails { Rb } {
                 }
             }
         } else if is_int(off) {
-            let m = moment(t + to_int(off))
+            let m = vm.moment_at(t, to_int(off))
             vm.iv_put(me, vm.n.at_year, int(m.year))
             vm.iv_put(me, vm.n.at_tm, int(m.tm))
             return int(m.tm)

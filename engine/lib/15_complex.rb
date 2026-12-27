@@ -361,7 +361,7 @@ class Complex < Numeric
 
     def __part(value, exception)
       if String === value
-        if value.include?("\0")
+        if Numeric.__null?(value)
           return unless exception
 
           raise ArgumentError, "string contains null byte"

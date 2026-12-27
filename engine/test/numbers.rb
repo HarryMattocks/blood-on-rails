@@ -569,3 +569,37 @@ t { Math.log(8, 2) }
 t { Math.log(0) }
 t { Math.log(0.0) }
 t { Math.log(-0.0) }
+
+t { 1.step(5,"1").size }
+t { 1.step(5,"foo").size }
+t { 1.1.step(5.1,"0.1").size }
+t { 1.step(by: "1", to: 5).size }
+t { 1.1.step(5.1,nil).size }
+t { 1.step(5, Object.new).size }
+t { 1.step(5, :a).size }
+t { 1.1.step(5, "1").to_a }
+t { 1.step(5, "1").to_a }
+t { 1r.step(5,"1").size }
+t { 1.step("5",1).size }
+t { 1.0.step("5",1).size }
+t { 1.0.step("5",1) { } }
+t { 1.step(by:"1").size }
+t { 1.step(5, "1") }
+t { 1.step(by: "1", to: 5) }
+t { 1.step("5", by: 2) }
+t { 1.step(5, nil) { } }
+t { 1.step(5, 0) }
+t { 1.step(5, true).size }
+t { [->(s) { Complex(s) }, ->(s) { Complex(s, exception: false) }, :to_c.to_proc, ->(s) { Rational(s) }, ->(s) { Rational(s, exception: false) }, :to_r.to_proc, ->(s) { Integer(s) }, ->(s) { Integer(s, 16, exception: false) }, ->(s) { Float(s) }, ->(s) { Float(s, exception: false) }, :to_i.to_proc, :to_f.to_proc, :hex.to_proc, :oct.to_proc, ->(s) { Complex(1, s) }].map { |f| f.call("1".encode("UTF-16")) rescue [$!.class, $!.message] } }
+t { [->(s) { Complex(s) }, ->(s) { Complex(s, exception: false) }, :to_c.to_proc, ->(s) { Rational(s) }, ->(s) { Rational(s, exception: false) }, :to_r.to_proc, ->(s) { Integer(s) }, ->(s) { Integer(s, 16, exception: false) }, ->(s) { Float(s) }, ->(s) { Float(s, exception: false) }, :to_i.to_proc, :to_f.to_proc, :hex.to_proc, :oct.to_proc, ->(s) { Complex(1, s) }].map { |f| f.call("ab".encode("UTF-16LE")) rescue [$!.class, $!.message] } }
+t { [->(s) { Complex(s) }, ->(s) { Complex(s, exception: false) }, :to_c.to_proc, ->(s) { Rational(s) }, ->(s) { Rational(s, exception: false) }, :to_r.to_proc, ->(s) { Integer(s) }, ->(s) { Integer(s, 16, exception: false) }, ->(s) { Float(s) }, ->(s) { Float(s, exception: false) }, :to_i.to_proc, :to_f.to_proc, :hex.to_proc, :oct.to_proc, ->(s) { Complex(1, s) }].map { |f| f.call("\0") rescue [$!.class, $!.message] } }
+t { [->(s) { Complex(s) }, ->(s) { Complex(s, exception: false) }, :to_c.to_proc, ->(s) { Rational(s) }, ->(s) { Rational(s, exception: false) }, :to_r.to_proc, ->(s) { Integer(s) }, ->(s) { Integer(s, 16, exception: false) }, ->(s) { Float(s) }, ->(s) { Float(s, exception: false) }, :to_i.to_proc, :to_f.to_proc, :hex.to_proc, :oct.to_proc, ->(s) { Complex(1, s) }].map { |f| f.call("1\0") rescue [$!.class, $!.message] } }
+t { [->(s) { Complex(s) }, ->(s) { Complex(s, exception: false) }, :to_c.to_proc, ->(s) { Rational(s) }, ->(s) { Rational(s, exception: false) }, :to_r.to_proc, ->(s) { Integer(s) }, ->(s) { Integer(s, 16, exception: false) }, ->(s) { Float(s) }, ->(s) { Float(s, exception: false) }, :to_i.to_proc, :to_f.to_proc, :hex.to_proc, :oct.to_proc, ->(s) { Complex(1, s) }].map { |f| f.call("1".encode("UTF-16BE")) rescue [$!.class, $!.message] } }
+t { [1r/3 + 1r/6, 1r/3 - 1, 2r * 3, 2r/4 * 2/3, 1r / -3, 3r.quo(-6), 1r <=> 2, 1r/3 <=> 1r/3, -1r/3 <=> -1r/2, 0r / 5, 1r + 0.5, 1r * 2i] }
+t { [(1r / 0 rescue $!), (1r / 0r rescue $!), 1r / 0.0, (1r + nil rescue $!), (1r * "a" rescue $!), (1r / Object.new rescue $!.class), 1r <=> "a", (1r + nil rescue $!.backtrace.map { |l| l[/in .*/] }.first(2)), (1r / 0 rescue $!.backtrace.map { |l| l[/in .*/] }.first(2))] }
+t { n = 2**29; m = 2**31; [n, n + 1, 2 * n - 1, 2 * n, 2 * n + 1, m, m**2 + 1, m**3].product([3, 2 * n - 1, 2 * n, m + 1, m**2]).map { |a, b| x = Rational(a, b); y = Rational(-b, a + 7); [x + y, x - y, x * y, x / y, x <=> y] } }
+t { [Rational(6, -4), Rational(-6, -4), Rational(0, -4), Rational(5), (Rational(1, 0) rescue $!), Rational(4611686018427387903, 3), Rational(-4611686018427387904, 2), Rational(1, -4611686018427387904), Rational(2**64, 2**60), (Rational(nil) rescue $!), Rational(1, 2, exception: false), Rational("1/3", 2)] }
+t { [12.gcd(18), -12.gcd(18), 0.gcd(0), 0.gcd(-5), 4611686018427387903.gcd(4611686018427387903), (-4611686018427387904).gcd(0), (-4611686018427387904).gcd(-4611686018427387904), (2**64).gcd(6), 6.gcd(2**64), 7.lcm(-3), (5.gcd(1.0) rescue $!)] }
+t { [[3r, 2r**70, 1r/2, -1r].sort, [3r, 2r**70, 1r/2].max, [1r/2, 2r**80].sum, [2r**70, 1].inject(:+), (1r..2r**70).include?(2r**69), [1r, nil].sort_by { |x| x || 2r**70 }] }
+t { [Math.sqrt(4), Math.sqrt(-4+0i), Math.sqrt(Complex(3, -4)), Math.sqrt(Complex(3, -0.0)), (Math.sqrt(-1) rescue $!), (Math.sqrt("a") rescue $!), (Math.sqrt(nil) rescue $!), Math.sqrt(2**200), Math.sqrt(1r/4), Math.method(:sqrt).arity, Object.new.extend(Math).send(:sqrt, 9)] }
+t { [3.pow(200, 13), 3.pow(2**64 - 1, 97), 3.pow(2**64, 97), 3.pow(2**63, 97), 3.pow(2**90, 97), 3.pow(0, 97), 2.pow(100, 2**40), -3.pow(5, 7), 3.pow(5, -7), 3.pow(5, 1), 0.pow(0, 5), 12345678901234567890.pow(99, 1000)] }

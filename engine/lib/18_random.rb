@@ -167,7 +167,7 @@ end
 module Kernel
   private
 
-  def rand(max = nil)
+  def __rand(max = nil)
     return Random.__real(Random, true) if max.nil?
 
     found = Integer === max ? false : Random.__in(Random, max)

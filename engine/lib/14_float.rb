@@ -14,9 +14,7 @@ module Kernel
     when Float then return value
     when Integer then return value.to_f
     when String
-      if value.include?("\0")
-        # Looked at first, as an encoding error comes before this one.
-        value.__to_f(false)
+      if Numeric.__null?(value)
         return unless exception
 
         raise ArgumentError, "string for Float contains null byte"

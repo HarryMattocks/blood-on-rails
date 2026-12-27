@@ -132,10 +132,8 @@ fn int_remainder(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 /// A Rational from numbers already in lowest terms.
 pub fn Vm.rational(mut vm: Vm, num: u64, den: u64) -> u64 {
     let r = vm.obj_new(vm.c.rational)
-    let n = vm.intern("@__numerator")
-    let d = vm.intern("@__denominator")
-    vm.iv_put(r, n, num)
-    vm.iv_put(r, d, den)
+    vm.iv_put(r, vm.n.at_num, num)
+    vm.iv_put(r, vm.n.at_den, den)
     vm.objs[slot(r)].frozen = true
     r
 }
@@ -237,8 +235,9 @@ fn int_powm(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let n = d.to_u64_wrapping()
         let x = b.to_u64_wrapping()
         let out: u64 = 1
+        let small = if bits <= 64 { e.to_u64_wrapping() } else { 0 }
         for i in 0..bits {
-            if e.shr(i).to_u64_wrapping() & 1 == 1 { out = out * x % n }
+            if (if bits <= 64 { small >> i.to_u32() } else { e.shr(i).to_u64_wrapping() }) & 1 == 1 { out = out * x % n }
             x = x * x % n
         }
         let r = out.to_i64()
@@ -413,8 +412,16 @@ fn int_gcd(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let x = vm.st[a.at]
     let y = vm.st[a.at + 1]
     if !is_integer(y) { vm.raise("TypeError", "not an integer")? }
+    if is_int(x) && is_int(y) { return vm.num(small_gcd(to_int(x), to_int(y))) }
     let g = big_gcd(vm.to_big(x), vm.to_big(y))
     vm.big(move g)
+}
+/// The greatest common divisor, never negative.
+fn small_gcd(x: i64, y: i64) -> i64 {
+    let a = x.unsigned_abs()
+    let b = y.unsigned_abs()
+    while b != 0 { let r = a % b; a = b; b = r }
+    a.to_i64()
 }
 /// The greatest common divisor, never negative.
 fn big_gcd(x: std.bigint.BigInt, y: std.bigint.BigInt) -> std.bigint.BigInt {
@@ -541,6 +548,7 @@ fn digit_of(c: u8) -> i64 {
 fn int_parse(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let given = to_int(vm.st[a.at + 2])
     let base = given
+    vm.need_ascii(vm.st[a.at + 1])?
     let s = slot(vm.st[a.at + 1])
     let n = vm.strs[s].b.len()
     let i: u64 = 0

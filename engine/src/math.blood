@@ -102,8 +102,10 @@ fn math_log10(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let (d, bits) = vm.log_arg(a, 1, "log10")?
     vm.float(if d == 0.0 { -(1.0 / 0.0) } else { Libc.log10(d) + bits * Libc.log10(2.0) })
 }
-/// rb: Math.__sqrt/1
+/// rb: Math.sqrt/1
 fn math_sqrt(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at + 1]
+    if kind(v) == K_OBJECT && vm.objs[slot(v)].cls == vm.c.complex { return vm.in_ruby(a, "__complex_sqrt")? }
     let x = vm.math_arg(a, 1)?
     if x < 0.0 { vm.domain("sqrt")? }
     vm.float(if x == 0.0 { 0.0 } else { x.sqrt() })

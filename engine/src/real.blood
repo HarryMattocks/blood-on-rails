@@ -176,12 +176,27 @@ fn step_up(x: f64) -> f64 {
     f64.from_bits(if x > 0.0 { x.to_bits() + 1 } else { x.to_bits() - 1 })
 }
 
+/// A number as C's NUM2DBL gives it.
+fn Vm.want_double(mut vm: Vm, v: u64) -> f64 needs { Os } fails { Rb } {
+    if kind(v) == K_STR { vm.raise("TypeError", "no implicit conversion to float from string")? }
+    if v == NIL || v == TRUE || v == FALSE { vm.raise("TypeError", "no implicit conversion to float from ${vm.kind_name(v)?}")? }
+    vm.want_float(v)?
+}
+/// rb: Numeric.__double/1
+fn num_double(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let n = vm.want_double(vm.st[a.at + 1])?; vm.float(n) }
+/// Whether text for a number has a zero byte in it. Raises if its encoding is no kind of ASCII.
+/// rb: Numeric.__null?/1
+fn num_null(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.need_ascii(vm.st[a.at + 1])?
+    if vm.strs[slot(vm.st[a.at + 1])].b.contains(0u8) { TRUE } else { FALSE }
+}
+
 /// How many steps a count over floats takes. From numeric.c's ruby_float_step_size.
 /// rb: Numeric.__float_steps/4
 fn float_steps(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let from = vm.want_float(vm.st[a.at + 1])?
-    let to = vm.want_float(vm.st[a.at + 2])?
-    let unit = vm.want_float(vm.st[a.at + 3])?
+    let from = vm.want_double(vm.st[a.at + 1])?
+    let to = vm.want_double(vm.st[a.at + 2])?
+    let unit = vm.want_double(vm.st[a.at + 3])?
     let n = float_step_count(from, to, unit, truthy(vm.st[a.at + 4]))
     if n.is_finite() { vm.f_whole(n)? } else { vm.float(n) }
 }

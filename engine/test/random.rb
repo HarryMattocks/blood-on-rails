@@ -127,3 +127,6 @@ t { Class.new(Random).rand.class }
 t { Random.new(5).frozen? }
 t { Random.new(5).freeze.rand }
 t { Random.new(5).instance_variables }
+
+t { [[*1..20].shuffle(random: Random.new(5)), [1].shuffle(random: Random.new(1)), [].shuffle, Random.new(3).then { |r| [[1, 2].shuffle(random: r), r.rand(1000)] }, (srand(4); [*1..10].shuffle), [*1..5].shuffle!(random: Random.new(9)), ([1, 2].freeze.shuffle! rescue $!)] }
+t { [method(:rand).arity, Kernel.method(:rand).arity, (rand(1,2) rescue $!), (Kernel.rand(1,2) rescue $!), (Object.new.rand rescue $!.class), (rand("a") rescue $!), srand(5).class, rand, rand(10), rand(-10), rand(0), rand(1.5), rand(1), rand(2**70), rand(1..6), rand(nil), Kernel.rand(100), Kernel.rand, rand(2**40)] }

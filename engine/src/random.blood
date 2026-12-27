@@ -160,21 +160,25 @@ fn Vm.foreign_bytes(mut vm: Vm, of: u64, n: u64) -> Vec<u8> needs { Os } fails {
     vm.strs[slot(v)].b.clone()
 }
 
+/// A number from 0 to `limit`, which is not 0.
+fn mt_upto(mut state: Vec<u8>, limit: u64) -> u64 {
+    let mask = std.u64.MAX >> limit.leading_zeros()
+    loop {
+        let r: u64 = 0
+        if limit > 4294967295 {
+            r = mt_next(mut state).to_u64() << 32 & mask
+            if r > limit { continue }
+        }
+        r = (r | mt_next(mut state).to_u64()) & mask
+        if r <= limit { return r }
+    }
+    0
+}
 /// A number from 0 to `limit`.
 fn Vm.rand_upto(mut vm: Vm, of: u64, limit: u64) -> u64 needs { Os } fails { Rb } {
     if limit == 0 { return 0 }
+    if vm.mt_of(of)? is .Some(s) { return mt_upto(mut vm.strs[s].b, limit) }
     let mask = std.u64.MAX >> limit.leading_zeros()
-    if vm.mt_of(of)? is .Some(s) {
-        loop {
-            let r: u64 = 0
-            if limit > 4294967295 {
-                r = mt_next(mut vm.strs[s].b).to_u64() << 32 & mask
-                if r > limit { continue }
-            }
-            r = (r | mt_next(mut vm.strs[s].b).to_u64()) & mask
-            if r <= limit { return r }
-        }
-    }
     let width = 64 - limit.leading_zeros()
     let full = width > 32
     let bits: u64 = 0
@@ -233,18 +237,30 @@ fn Vm.rand_index(mut vm: Vm, of: u64, n: u64) -> u64 needs { Os } fails { Rb } {
 /// A float from 0 to 1, without the 1 when `open`.
 /// rb: Random.__real/2
 fn random_real(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let of = vm.st[a.at + 1]
+    vm.rand_real(vm.st[a.at + 1], truthy(vm.st[a.at + 2]))?
+}
+/// A float from 0 to 1, without the 1 when it is `open`.
+fn Vm.rand_real(mut vm: Vm, of: u64, open: bool) -> u64 needs { Os } fails { Rb } {
     let (x, y) = if vm.mt_of(of)? is .Some(s) { let x = mt_next(mut vm.strs[s].b); (x, mt_next(mut vm.strs[s].b)) } else {
         let b = vm.foreign_bytes(of, 8)?
         (std.bytes.load_u32_le(b, 0), std.bytes.load_u32_le(b, 4))
     }
-    let n = if truthy(vm.st[a.at + 2]) { (x >> 5).to_u64() << 26 | (y >> 6).to_u64() } else {
+    let n = if open { (x >> 5).to_u64() << 26 | (y >> 6).to_u64() } else {
         // The top 64 bits of the 64 bit number times 2**53 + 1.
         let w = x.to_u64() << 32 | y.to_u64()
         let low = w << 53
         (w >> 11) + (if low > std.u64.MAX - w { 1 } else { 0 })
     }
     vm.float(n.to_f64() * 1.1102230246251565e-16)
+}
+
+/// rb: -Kernel#rand/-1 Kernel.rand/-1
+fn kernel_rand(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let from = cls_val(vm.c.random)
+    if a.n == 0 { return vm.rand_real(from, true)? }
+    let top = vm.st[a.at + 1]
+    if a.n == 1 && is_int(top) && to_int(top) != 0 { return int(vm.rand_upto(from, to_int(top).unsigned_abs() - 1)?.to_i64()) }
+    vm.in_ruby(a, "__rand")?
 }
 
 /// rb: Random.__bytes/2
@@ -296,6 +312,17 @@ fn arr_shuffle(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.arr_writable(me)?
     let n = vm.arrs[slot(me)].v.len()
     let i = n
+    // Only an object that is no Random runs code in between, so the state stays where it is.
+    if vm.mt_of(vm.st[a.at + 1])? is .Some(s) {
+        while i > 1 {
+            let j = mt_upto(mut vm.strs[s].b, i - 1)
+            i = i - 1
+            let x = vm.arrs[slot(me)].v[i]
+            vm.arrs[slot(me)].v[i] = vm.arrs[slot(me)].v[j]
+            vm.arrs[slot(me)].v[j] = x
+        }
+        return me
+    }
     while i > 0 {
         let j = vm.rand_index(vm.st[a.at + 1], i)?
         if vm.arrs[slot(me)].v.len() != n { vm.raise("RuntimeError", "modified during shuffle")? }

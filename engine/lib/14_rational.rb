@@ -14,7 +14,7 @@ class Rational < Numeric
   def inspect = "(#{@__numerator}/#{@__denominator})"
   def hash = [Rational, @__numerator, @__denominator].hash
 
-  def +(other)
+  def __plus(other)
     case other
     when Integer then Rational.__raw(@__numerator + other * @__denominator, @__denominator)
     when Float then to_f + other
@@ -23,7 +23,7 @@ class Rational < Numeric
     end
   end
 
-  def -(other)
+  def __minus(other)
     case other
     when Integer then Rational.__raw(@__numerator - other * @__denominator, @__denominator)
     when Float then to_f - other
@@ -39,7 +39,7 @@ class Rational < Numeric
     Rational.__raw(sum / left, @__denominator / shared * (den / left))
   end
 
-  def *(other)
+  def __multiply(other)
     case other
     when Integer then __times(other, 1)
     when Float then to_f * other
@@ -48,7 +48,7 @@ class Rational < Numeric
     end
   end
 
-  def /(other)
+  def __divide(other)
     case other
     when Integer
       raise ZeroDivisionError, "divided by 0" if other == 0
@@ -63,7 +63,6 @@ class Rational < Numeric
     else __coerce(other, :/)
     end
   end
-  alias quo /
 
   def __times(num, den)
     a = @__numerator.gcd(den)
@@ -109,7 +108,7 @@ class Rational < Numeric
     end
   end
 
-  def <=>(other)
+  def __order_with(other)
     case other
     when Integer then @__numerator <=> other * @__denominator
     when Rational then @__numerator * other.denominator <=> other.numerator * @__denominator
@@ -292,7 +291,7 @@ class Rational < Numeric
       value.to_i
     end
 
-    def __convert(a, b, alone, exception)
+    def __convert_any(a, b, alone, exception)
       if nil.equal?(a) || (nil.equal?(b) && !alone)
         return nil unless exception
 

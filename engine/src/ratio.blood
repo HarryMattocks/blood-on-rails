@@ -68,7 +68,7 @@ fn Vm.read_decimal(mut vm: Vm, mut r: Reader) -> Option<(u64, u64)> {
 /// [minus, number, its power of ten below, denominator, its power of ten below, nothing left over], or [] when there is no number.
 /// rb: Rational.__scan/1
 fn rational_scan(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    vm.want_ascii(vm.st[a.at + 1])?
+    vm.need_ascii(vm.st[a.at + 1])?
     let r = Reader { b: vm.strs[slot(vm.st[a.at + 1])].b.clone(), i: 0 }
     r.skip_spaces()
     let minus = r.sign()
@@ -134,7 +134,7 @@ fn unit(c: u8) -> bool { let l = c | 32; l == 'i' || l == 'j' }
 /// rb: Complex.__scan/2
 fn complex_scan(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let strict = truthy(vm.st[a.at + 2])
-    vm.want_ascii(vm.st[a.at + 1])?
+    vm.need_ascii(vm.st[a.at + 1])?
     let r = Reader { b: vm.strs[slot(vm.st[a.at + 1])].b.clone(), i: 0 }
     r.skip_spaces()
     let first: Vec<u8> = []
@@ -174,4 +174,66 @@ fn complex_scan(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.hold_on(x)
     let y = if has_second { vm.str_put(move Str { b: move second, enc: 2, frozen: false, cls: 0 }) } else { other }
     if real { vm.arr_new([of_bool(good), of_bool(polar), x, y]) } else { vm.arr_new([of_bool(good), of_bool(polar), int(0), x]) }
+}
+
+// ---------- arithmetic on small ones ----------
+
+/// The two parts of an Integer or a Rational when they are small enough for a product of two, and one more like it, to fit.
+fn Vm.small_ratio(mut vm: Vm, v: u64) -> Option<(i64, i64)> {
+    if is_int(v) { let n = to_int(v); return if small_part(n) { .Some((n, 1)) } else { .None } }
+    if kind(v) != K_OBJECT || vm.objs[slot(v)].cls != vm.c.rational { return .None }
+    let n = vm.iv_get(v, vm.n.at_num)
+    let d = vm.iv_get(v, vm.n.at_den)
+    if is_int(n) && is_int(d) && small_part(to_int(n)) && small_part(to_int(d)) { .Some((to_int(n), to_int(d))) } else { .None }
+}
+fn small_part(n: i64) -> bool { n < 1073741824 && n > -1073741824 }
+/// A fraction in its lowest terms. The denominator is not 0.
+fn Vm.reduced(mut vm: Vm, num: i64, den: i64) -> u64 {
+    let g = small_gcd(num, den)
+    if den < 0 { g = -g }
+    let n = vm.num(num / g)
+    let d = vm.num(den / g)
+    vm.rational(n, d)
+}
+/// rb: Rational#+/1
+fn ratio_add(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if vm.small_ratio(vm.st[a.at]) is .Some(x) { if vm.small_ratio(vm.st[a.at + 1]) is .Some(y) { return vm.reduced(x.0 * y.1 + y.0 * x.1, x.1 * y.1) } }
+    vm.in_ruby(a, "__plus")?
+}
+/// rb: Rational#-/1
+fn ratio_sub(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if vm.small_ratio(vm.st[a.at]) is .Some(x) { if vm.small_ratio(vm.st[a.at + 1]) is .Some(y) { return vm.reduced(x.0 * y.1 - y.0 * x.1, x.1 * y.1) } }
+    vm.in_ruby(a, "__minus")?
+}
+/// rb: Rational#*/1
+fn ratio_mul(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if vm.small_ratio(vm.st[a.at]) is .Some(x) { if vm.small_ratio(vm.st[a.at + 1]) is .Some(y) { return vm.reduced(x.0 * y.0, x.1 * y.1) } }
+    vm.in_ruby(a, "__multiply")?
+}
+/// rb: Rational#//1 Rational#quo/1
+fn ratio_div(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if vm.small_ratio(vm.st[a.at]) is .Some(x) { if vm.small_ratio(vm.st[a.at + 1]) is .Some(y) { if y.0 != 0 { return vm.reduced(x.0 * y.1, x.1 * y.0) } } }
+    vm.in_ruby(a, "__divide")?
+}
+/// rb: Rational#<=>/1
+fn ratio_cmp(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if vm.small_ratio(vm.st[a.at]) is .Some(x) {
+        if vm.small_ratio(vm.st[a.at + 1]) is .Some(y) {
+            let l = x.0 * y.1
+            let r = y.0 * x.1
+            return int(if l < r { -1 } else if l > r { 1 } else { 0 })
+        }
+    }
+    vm.in_ruby(a, "__order_with")?
+}
+/// What Kernel#Rational makes of two values: the second is nil when `alone`, and errors are nil unless `exception`.
+/// rb: Rational.__convert/4
+fn ratio_convert(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at + 1]
+    let y = vm.st[a.at + 2]
+    if is_int(x) {
+        if truthy(vm.st[a.at + 3]) { return vm.rational(x, int(1)) }
+        if is_int(y) && to_int(y) != 0 { return vm.reduced(to_int(x), to_int(y)) }
+    }
+    vm.in_ruby(a, "__convert_any")?
 }

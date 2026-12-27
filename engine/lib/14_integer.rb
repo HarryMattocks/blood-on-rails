@@ -118,7 +118,7 @@ class Numeric
       end
     elsif Float === self || Float === limit || Float === step
       limit = down ? -Float::INFINITY : Float::INFINITY if limit.nil?
-      __float_each(Float(limit), step.to_f, open, &block)
+      __float_each(Numeric.__double(limit), Numeric.__double(step), open, &block)
     else
       i = self
       if down
@@ -136,7 +136,7 @@ class Numeric
   end
 
   def __step_down?(step)
-    raise ArgumentError, "0 can't be coerced into #{step.class}" unless step.respond_to?(:>)
+    raise TypeError, "0 can't be coerced into #{step.class}" unless step.respond_to?(:>)
 
     !(step > 0)
   end
@@ -144,7 +144,8 @@ class Numeric
   def __step_size(limit, step)
     raise ArgumentError, "step can't be 0" if step == 0
 
-    limit = __step_down?(step) ? -Float::INFINITY : Float::INFINITY if limit.nil?
+    down = __step_down?(step)
+    limit = down ? -Float::INFINITY : Float::INFINITY if limit.nil?
     __interval(limit, step, false)
   end
 
@@ -484,14 +485,12 @@ module Math
   PI = 3.141592653589793
   E = 2.718281828459045
 
-  def self.sqrt(x)
-    return __sqrt(x) unless Complex === x
-
+  def self.__complex_sqrt(x)
     size = x.abs.to_f
     real = x.real.to_f
-    imaginary = __sqrt((size - real) / 2.0)
+    imaginary = sqrt((size - real) / 2.0)
     imaginary = -imaginary if x.imaginary < 0 || (Float === x.imaginary && x.imaginary == 0 && 1 / x.imaginary < 0)
-    Complex(__sqrt((size + real) / 2.0), imaginary)
+    Complex(sqrt((size + real) / 2.0), imaginary)
   end
 
   %i[sqrt cbrt sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh exp log2 log10 erf erfc gamma lgamma frexp].each do |name|

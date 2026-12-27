@@ -47,17 +47,15 @@ class Time
       zone.nil? ? t : t.__in_zone(zone)
     end
 
-    def utc(*args)
+    def __utc(*args)
       year, fields, sub = __given(args)
       __make(__epoch(year, fields) * 1_000_000_000 + sub, 1, 0, UTC)
     end
-    alias gm utc
 
-    def local(*args)
+    def __local_time(*args)
       year, fields, sub = __given(args)
       __make(__local_ns(year, fields, sub), 0, nil, nil).__localtime
     end
-    alias mktime local
 
     def __time?(value) = Time === value || __tm === value
 
@@ -192,10 +190,10 @@ class Time
     # --- the calendar, however far away ---
 
     # 400 years are always as long.
-    def __epoch(year, fields)
-      __second(year, fields) || begin
+    def __epoch(year, fields, offset = 0)
+      __second(year, fields, offset) || begin
         cycles, year = year.divmod(400)
-        __second(year, fields) + cycles * 12_622_780_800
+        __second(year, fields, offset) + cycles * 12_622_780_800
       end
     end
 
@@ -217,16 +215,15 @@ class Time
       end
     end
 
-    
     # The offset, summer time and zone of a year that begins its month on the same weekday, and before 1916 of 1600.
     def __guess(year, fields)
       if year < 1916
         found = __local(-11_699_683_200) || __local(0)
       else
         mon = fields >> 22 & 15
-        wday = __fields(__second(year % 400, mon << 22 | 1 << 17))[1] >> 26 & 7
+        wday = __fields(__second(year % 400, mon << 22 | 1 << 17, 0))[1] >> 26 & 7
         like = mon == 2 && __leap?(year) ? LEAP_FEBRUARIES[wday] : COMMON_YEARS[mon - 1][wday]
-        found = __local(__second(like, fields))
+        found = __local(__second(like, fields, 0))
       end
       return [0, 0, "UTC"] unless found
 
@@ -354,13 +351,15 @@ class Time
       @__ns = Time.__clock
       @__mode = 0
       __in_zone(zone) unless zone.nil?
-      return
+      return self
     end
 
     if str && (text = Time.__text(str))
       __parse(text, zone, precision)
-      return
+      return self
     end
+
+    return self if zone.nil? && __begin_plain(year, mon, mday, hour, min, sec)
 
     year = Time.__year(year)
     mon = mon.nil? ? 1 : Time.__month(mon)
@@ -369,6 +368,7 @@ class Time
     min = min.nil? ? 0 : Time.__bits(min, 6)
     sec, sub = sec.nil? ? [0, 0] : Time.__seconds(sec)
     __begin(year, mon, mday, hour, min, sec, sub, zone)
+    self
   end
 
   def initialize_copy(other)
@@ -425,7 +425,8 @@ class Time
 
     if offset
       offset = 0 if offset == :utc
-      @__ns = Time.__whole((Time.__epoch(year, fields) - offset) * 1_000_000_000 + sub)
+      second = Integer === offset ? Time.__epoch(year, fields, offset) : Time.__epoch(year, fields) - offset
+      @__ns = Time.__whole(second * 1_000_000_000 + sub)
       __set(nil, nil, 2, offset, nil)
     else
       @__ns = Time.__local_ns(year, fields, sub)
