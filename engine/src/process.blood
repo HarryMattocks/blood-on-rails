@@ -109,8 +109,10 @@ fn process_close(mut vm: Vm, a: Args) -> u64 needs { Os } { let _ = Sys.close(to
 /// The first descriptor becomes the second.
 /// rb: Process.__become/2
 fn process_become(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let r = Sys.dup2(to_int(vm.st[a.at + 2]).to_i32(), to_int(vm.st[a.at + 1]).to_i32())
+    let to = to_int(vm.st[a.at + 1]).to_i32()
+    let r = Sys.dup2(to_int(vm.st[a.at + 2]).to_i32(), to)
     if r < 0 { vm.errno_for(0 - r, "", NIL)? }
+    vm.io_changed(to)
     NIL
 }
 /// Give memory back, where the system can be asked to.
@@ -172,7 +174,7 @@ fn process_init_groups(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 /// rb: Process.__times/0
 fn process_times(mut vm: Vm, a: Args) -> u64 needs { Os } { let t: [i64; 4] = [0; 4]; Sys.times(mut t); vm.arr_new([int(t[0]), int(t[1]), int(t[2]), int(t[3])]) }
 /// rb: Process.__use_null/0
-fn process_use_null(mut vm: Vm, a: Args) -> u64 needs { Os } { Sys.use_null(); NIL }
+fn process_use_null(mut vm: Vm, a: Args) -> u64 needs { Os } { Sys.use_null(); for fd in 0i32..3 { vm.io_changed(fd) }; NIL }
 /// rb: Process.__title/1
 fn process_title(mut vm: Vm, a: Args) -> u64 needs { Os } { Sys.title(vm.strs[slot(vm.st[a.at + 1])].b); NIL }
 

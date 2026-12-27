@@ -138,6 +138,15 @@ fn Vm.io_set_fd(mut vm: Vm, f: u64, fd: i32) needs { Os } {
     vm.io.files[f].kind = if kind < 0 { 0 } else { kind.to_i32() }
     vm.io.files[f].free = fd > 2 && Sys.is_free(flags) != 0
 }
+/// A descriptor is something else now: look again at what the streams that use it have.
+pub fn Vm.io_changed(mut vm: Vm, fd: i32) needs { Os } {
+    for f in 0..vm.io.files.len() {
+        if vm.io.files[f].fd != fd { continue }
+        vm.io_set_fd(f, fd)
+        vm.io.files[f].mode = vm.io.files[f].mode & ~M_TTY
+        vm.io_check_tty(f)
+    }
+}
 fn Vm.io_check_tty(mut vm: Vm, f: u64) needs { Os } {
     if vm.io.files[f].kind == FD_TTY && Sys.isatty(vm.io.files[f].fd) != 0 { vm.io.files[f].mode = vm.io.files[f].mode | M_TTY | M_DUPLEX }
 }

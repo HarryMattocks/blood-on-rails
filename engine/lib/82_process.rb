@@ -802,7 +802,7 @@ module Process
       @__max_groups = [count, 65536].min
     end
 
-    attr_reader :__argv0
+    attr_accessor :__argv0
   end
   @__argv0 = __script.freeze
 

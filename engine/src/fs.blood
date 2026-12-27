@@ -35,7 +35,8 @@ fn Vm.path_new(mut vm: Vm, move b: Vec<u8>, enc: u8) -> u64 { vm.str_put(move St
 /// The encoding two pieces of a path go together in.
 fn Vm.path_enc(mut vm: Vm, one: u64, two: u64) -> u8 needs { Os } fails { Rb } {
     let e = vm.enc_same(one, two)?
-    if e == ASCII { vm.strs[slot(one)].enc } else { e }
+    if e != ASCII { return e }
+    if vm.strs[slot(one)].enc != ASCII { vm.strs[slot(one)].enc } else { vm.strs[slot(two)].enc }
 }
 
 /// rb: File.dirname/-2

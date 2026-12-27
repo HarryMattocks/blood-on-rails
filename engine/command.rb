@@ -452,6 +452,7 @@ class RubyVM::FrozenCore::Command
     RubyVM::FrozenCore.__frozen_literals = @features["frozen_string_literal"] if @features.key?("frozen_string_literal")
     prelude if @features["gems"]
     $0 = @code ? "-e" : @script
+    Process.__argv0 = $0.dup.freeze
     main = TOPLEVEL_BINDING.receiver
     begin
       main.__send__(:require, @modules.shift) until @modules.empty?
