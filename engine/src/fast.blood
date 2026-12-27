@@ -25,6 +25,21 @@ pub const OP_EMPTY: u32 = 83
 pub const OP_NIL: u32 = 84
 pub const OP_SUCC: u32 = 85
 pub const OP_AREF_STR: u32 = 86
+pub const OP_GETLOC0: u32 = 87
+pub const OP_SETLOC0: u32 = 88
+pub const OP_GETLOC1: u32 = 89
+pub const OP_SETLOC1: u32 = 90
+pub const OP_LOC_ADD_LIT_SET: u32 = 91
+pub const OP_LOC_ADD_LOC_SET: u32 = 92
+pub const OP_LOC_LT_LIT_BIF: u32 = 93
+pub const OP_LOC_LT_LIT_BU: u32 = 94
+pub const OP_LOC_OP_LIT: u32 = 95
+pub const OP_LT_BIF: u32 = 96
+pub const OP_LT_BU: u32 = 97
+pub const OP_LOC_LEAVE: u32 = 98
+pub const OP_TO_S: u32 = 99
+pub const OP_ARY_ISIZE: u32 = 100
+pub const OP_ARY_IAT: u32 = 101
 
 // Basic operator flags: bit is 1 while the core method is still the original public definition.
 pub const BOP_INT_PLUS: u64 = 1u64 << 0
@@ -89,6 +104,8 @@ pub const BOP_FALSE_EQ: u64 = 1u64 << 53
 pub const BOP_STR_EQL: u64 = 1u64 << 54
 pub const BOP_SYM_EQL: u64 = 1u64 << 55
 pub const BOP_INT_EQL: u64 = 1u64 << 56
+pub const BOP_INT_TO_S: u64 = 1u64 << 57
+pub const BOP_STR_TO_S: u64 = 1u64 << 58
 
 pub struct BopCheck { bit: u64, cls: u32, mid: u32, orig: u32 }
 
@@ -135,6 +152,7 @@ pub struct Fast {
     op_lt: u32 = 0, op_le: u32 = 0, op_gt: u32 = 0, op_ge: u32 = 0, op_eq: u32 = 0, op_neq: u32 = 0,
     op_and: u32 = 0, op_or: u32 = 0, op_ltlt: u32 = 0, op_aref: u32 = 0, op_aset: u32 = 0,
     op_not: u32 = 0, op_length: u32 = 0, op_size: u32 = 0, op_empty: u32 = 0, op_nil: u32 = 0, op_succ: u32 = 0,
+    op_to_s: u32 = 0, op_isize: u32 = 0, op_iat: u32 = 0,
 }
 
 fn Vm.bop_watch(mut vm: Vm, bit: u64, cls: u32, mid: u32) {
@@ -170,10 +188,13 @@ pub fn Vm.init_bops(mut vm: Vm) {
     vm.fast.op_empty = vm.intern("empty?")
     vm.fast.op_nil = vm.intern("nil?")
     vm.fast.op_succ = vm.intern("succ")
+    vm.fast.op_to_s = vm.n.to_s
+    vm.fast.op_isize = vm.intern(" size")
+    vm.fast.op_iat = vm.intern(" at")
     let def_mid = vm.intern("default")
 
     vm.fast.bop_checks.clear()
-    vm.fast.bop_all = (1u64 << 57) - 1
+    vm.fast.bop_all = (1u64 << 59) - 1
 
     let ci = vm.c.integer
     let cf = vm.c.float
@@ -258,6 +279,8 @@ pub fn Vm.init_bops(mut vm: Vm) {
     vm.bop_watch(BOP_SYM_EQL, csym, vm.n.hash)
     vm.bop_watch(BOP_INT_EQL, ci, vm.n.eql)
     vm.bop_watch(BOP_INT_EQL, ci, vm.n.hash)
+    vm.bop_watch(BOP_INT_TO_S, ci, vm.n.to_s)
+    vm.bop_watch(BOP_STR_TO_S, cs, vm.n.to_s)
 
     vm.fast.ready = true
     vm.fast.bop_epoch = 0
@@ -265,9 +288,12 @@ pub fn Vm.init_bops(mut vm: Vm) {
     // Specialize any core-library iseqs decoded before boot finished (e.g. Array#each, Integer#times).
     for i in 0..vm.iseqs.len() {
         let code = std.mem.take(mut vm.iseqs[i].code)
+        if code.len() > 0 { code.truncate(code.len() - 1) }
         let opts = vm.iseqs[i].opts.clone()
         let catches = vm.iseqs[i].catches.clone()
-        vm.specialize_code(mut code, opts, catches)
+        let locals = vm.iseqs[i].locals
+        vm.specialize_code(mut code, locals, opts, catches)
+        code.push(0)
         vm.iseqs[i].code = move code
     }
 }
@@ -320,6 +346,7 @@ pub fn Vm.specialize_send(vm: Vm, si: u64) -> u32 {
         if mid == vm.fast.op_or { return OP_OR }
         if mid == vm.fast.op_ltlt { return OP_LTLT }
         if mid == vm.fast.op_aref { return OP_AREF }
+        if mid == vm.fast.op_iat { return OP_ARY_IAT }
         return 51
     }
     if argc == 0 {
@@ -329,18 +356,20 @@ pub fn Vm.specialize_send(vm: Vm, si: u64) -> u32 {
         if mid == vm.fast.op_empty { return OP_EMPTY }
         if mid == vm.fast.op_nil { return OP_NIL }
         if mid == vm.fast.op_succ { return OP_SUCC }
+        if mid == vm.fast.op_to_s { return OP_TO_S }
+        if mid == vm.fast.op_isize { return OP_ARY_ISIZE }
         return 51
     }
     if argc == 2 && mid == vm.fast.op_aset { return OP_ASET }
     51
 }
 
-/// Rewrite eligible `send` and `putstring + send(:[])` instructions in a decoded Iseq.
+/// Rewrite eligible ops and fuse common superinstructions in a decoded Iseq.
 pub fn Vm.specialize_iseq(vm: Vm, mut s: Iseq) {
-    vm.specialize_code(mut s.code, s.opts, s.catches)
+    vm.specialize_code(mut s.code, s.locals, s.opts, s.catches)
 }
 
-fn Vm.specialize_code(vm: Vm, mut code: Vec<u32>, opts: [u32], catches: [Catch]) {
+fn Vm.specialize_code(vm: Vm, mut code: Vec<u32>, locals: u32, opts: [u32], catches: [Catch]) {
     let n = code.len()
     let targets = Vec.filled<bool>(n + 1, false)
     for o in opts { if o.to_u64() < n { targets[o.to_u64()] = true } }
@@ -357,24 +386,77 @@ fn Vm.specialize_code(vm: Vm, mut code: Vec<u32>, opts: [u32], catches: [Catch])
             let t = code[pc + 1].to_u64()
             if t < n { targets[t] = true }
         }
-        let kinds = operands(op)
-        pc = pc + 1 + kinds.len()
+        pc = pc + 1 + operands(op).len()
     }
-    // Pass 2: specialize ops and fuse `putstring + opt_aref`.
+    // Pass 2: specialize single instructions (send ops and level-0/1 locals).
+    let loc_base = locals + 2
     pc = 0
     while pc < n {
         let op = code[pc]
         let step = 1 + operands(op).len()
         if op == 51 && code[pc + 2] == 0 {
             code[pc] = vm.specialize_send(code[pc + 1].to_u64())
-        } else if op == 20 && pc + 2 < n && !targets[pc + 2] && code[pc + 2] == 51 && code[pc + 4] == 0 {
-            let sp = vm.specialize_send(code[pc + 3].to_u64())
-            if sp == OP_AREF {
-                code[pc] = OP_AREF_STR
-                code[pc + 2] = OP_AREF
-                pc = pc + 5
-                continue
+        } else if op == 1 {
+            let lv = code[pc + 2]
+            if lv == 0 { code[pc] = OP_GETLOC0; code[pc + 1] = loc_base - code[pc + 1] }
+            else if lv == 1 { code[pc] = OP_GETLOC1 }
+        } else if op == 2 {
+            let lv = code[pc + 2]
+            if lv == 0 { code[pc] = OP_SETLOC0; code[pc + 1] = loc_base - code[pc + 1] }
+            else if lv == 1 { code[pc] = OP_SETLOC1 }
+        }
+        pc = pc + step
+    }
+    // Pass 3: fuse common superinstructions across non-target boundaries.
+    pc = 0
+    while pc < n {
+        let op = code[pc]
+        let step = if op >= 64 { 3u64 } else { 1 + operands(op).len() }
+        if op == OP_GETLOC0 {
+            // 12 words: getloc0 + getloc0 + OP_PLUS + setloc0  (`s += i`)
+            if pc + 12 <= n && !targets[pc + 3] && !targets[pc + 6] && !targets[pc + 9]
+                && code[pc + 3] == OP_GETLOC0 && code[pc + 6] == OP_PLUS && code[pc + 9] == OP_SETLOC0 {
+                code[pc] = OP_LOC_ADD_LOC_SET
+                code[pc + 2] = code[pc + 4]
+                pc = pc + 12; continue
             }
+            // 11 words: getloc0 + putobject + OP_PLUS + setloc0  (`i += 1`)
+            if pc + 11 <= n && !targets[pc + 3] && !targets[pc + 5] && !targets[pc + 8]
+                && code[pc + 3] == 18 && code[pc + 5] == OP_PLUS && code[pc + 8] == OP_SETLOC0 {
+                code[pc] = OP_LOC_ADD_LIT_SET
+                code[pc + 2] = code[pc + 9]
+                pc = pc + 11; continue
+            }
+            // 10 words: getloc0 + putobject + OP_LT + branchif/branchunless  (`while i < N` / `n < 2 ?`)
+            if pc + 10 <= n && !targets[pc + 3] && !targets[pc + 5] && !targets[pc + 8]
+                && code[pc + 3] == 18 && code[pc + 5] == OP_LT && (code[pc + 8] == 58 || code[pc + 8] == 59) {
+                code[pc] = if code[pc + 8] == 58 { OP_LOC_LT_LIT_BIF } else { OP_LOC_LT_LIT_BU }
+                code[pc + 2] = code[pc + 9]
+                pc = pc + 10; continue
+            }
+            // 8 words: getloc0 + putobject + (OP_PLUS|OP_MINUS|OP_AND|OP_MOD)  (`n - 1`, `i & 255`, `i % 7`)
+            if pc + 8 <= n && !targets[pc + 3] && !targets[pc + 5] && code[pc + 3] == 18 {
+                let bop = code[pc + 5]
+                if bop == OP_PLUS || bop == OP_MINUS || bop == OP_AND || bop == OP_MOD {
+                    code[pc] = OP_LOC_OP_LIT
+                    code[pc + 2] = bop
+                    pc = pc + 8; continue
+                }
+            }
+            // 4 words: getloc0 + leave  (`return n`)
+            if pc + 4 <= n && !targets[pc + 3] && code[pc + 3] == 55 {
+                code[pc] = OP_LOC_LEAVE
+                pc = pc + 4; continue
+            }
+        } else if op == 20 && pc + 5 <= n && !targets[pc + 2] && code[pc + 2] == OP_AREF {
+            // 5 words: putstring + OP_AREF  (`h["literal"]`)
+            code[pc] = OP_AREF_STR
+            pc = pc + 5; continue
+        } else if op == OP_LT && pc + 5 <= n && !targets[pc + 3] && (code[pc + 3] == 58 || code[pc + 3] == 59) {
+            // 5 words: OP_LT + branchif/branchunless  (`while i < self`)
+            code[pc] = if code[pc + 3] == 58 { OP_LT_BIF } else { OP_LT_BU }
+            code[pc + 2] = code[pc + 4]
+            pc = pc + 5; continue
         }
         pc = pc + step
     }
@@ -837,7 +919,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
     let m = vm.site_lookup(si, cls)
     if m == 0 { return false }
     let d = vm.methods[m.to_u64()]
-    if d.vis != 0 || d.how != .Code { return false }
+    if (d.vis != 0 && vm.sites[si].flags & (A_FCALL | A_VCALL) == 0) || d.how != .Code { return false }
     if vm.frames.len() > 10000 { return false }
     let cs = vm.iseq(d.a)
     let pid = vm.sites[si].kw_plan

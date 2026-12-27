@@ -60,8 +60,9 @@ const A_ZSUPER: u32 = 512
         }
         pc = pc + 1
     }
-    vm.specialize_iseq(mut s)
     vm.classify_iseq(mut s)
+    if vm.fast.ready { vm.specialize_iseq(mut s) }
+    s.code.push(0)
     vm.iseqs.push(move s)
     vm.iseq_at[i.to_u64()] = vm.iseqs.len().to_u32()
     vm.iseqs.len().to_u32() - 1
@@ -953,7 +954,7 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
         while true {
             let op = vm.iseqs[s].code[pc]
             let at = pc
-            let a = if at + 1 < vm.iseqs[s].code.len() { vm.iseqs[s].code[at + 1] } else { 0 }
+            let a = vm.iseqs[s].code[at + 1]
             match op {
                 0 => { pc = at + 1 },
                 1 | 3 | 5 => {
@@ -1111,16 +1112,16 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     pc = at + 2 },
                 20 => {
                     let v = vm.literal(a)
-                    let b = vm.strs[slot(v)].b.clone()
-                    let enc = vm.strs[slot(v)].enc
-                    vm.push(vm.str_put(move Str { b: move b, enc, frozen: false, cls: 0 }))
+                    let dup = vm.str_dup_lit(v)
+                    vm.st.push(dup)
                     pc = at + 2
                 },
                 21 => {
                     let from = vm.st.len() - a.to_u64()
-                    let v = vm.str_join(from)?
+                    let v = vm.str_join_fast(from)
+                    if v == UNDEF { v = vm.str_join(from)? }
                     vm.st.truncate(from)
-                    vm.push(v)
+                    vm.st.push(v)
                     pc = at + 2
                 },
                 22 => {
@@ -1141,13 +1142,19 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     pc = at + 3
                 },
                 24 => { let v = vm.pop(); let id = vm.intern_str(v)?; vm.push(sym(id)); pc = at + 1 },
-                25 | 26 => {
+                25 => {
+                    let count = a.to_u64()
+                    let from = vm.st.len() - count
+                    let r = vm.arr_from_st(from, count)
+                    vm.st.truncate(from)
+                    vm.st.push(r)
+                    pc = at + 2
+                },
+                26 => {
                     let from = vm.st.len() - a.to_u64()
                     let v: Vec<u64> = vm.st[from..vm.st.len()].to_vec()
-                    if op == 26 {
-                        let last = v[v.len() - 1]
-                        if last == NIL || (kind(last) == K_HASH && vm.hshs[slot(last)].live == 0) { v.truncate(v.len() - 1) }
-                    }
+                    let last = v[v.len() - 1]
+                    if last == NIL || (kind(last) == K_HASH && vm.hshs[slot(last)].live == 0) { v.truncate(v.len() - 1) }
                     vm.st.truncate(from)
                     let r = vm.arr_new(move v)
                     vm.push(r)
@@ -1283,7 +1290,7 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                             let m = vm.site_lookup(si, cls)
                             if m != 0 {
                                 let d = vm.methods[m.to_u64()]
-                                if d.vis == 0 {
+                                if d.vis == 0 || sflags & (A_FCALL | A_VCALL) != 0 {
                                     if d.how == .Code {
                                         let cs = vm.iseq(d.a)
                                         let csu = cs.to_u64()
@@ -1310,11 +1317,24 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                                                 for _ in argc..nloc { vm.st.push(NIL) }
                                                 let serial = vm.next_serial()
                                                 vm.frames[fi].pc = (at + 3).to_u32()
-                                                vm.frames.push(Frame {
+                                                let nf = Frame {
                                                     iseq: cs, pc: 0, base: (at_r + 1 + nloc).to_u32(), me, env: NIL, meth: m, cref: d.cref,
                                                     serial, home: serial, flags: 0, vis: 0, err: NIL, up: NIL, blk: NIL,
                                                     ep: (at_r + 1).to_u32(), drop: (1 + nloc).to_u32(),
-                                                })
+                                                }
+                                                vm.frames.push(nf)
+                                                if vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && !vm.refined {
+                                                    vm.strands.beat = vm.strands.beat - 1
+                                                    fi = fi + 1
+                                                    f = nf
+                                                    s = csu
+                                                    pc = 0
+                                                    has_env = false
+                                                    env = 0
+                                                    ep = at_r + 1
+                                                    locals = nloc + 2
+                                                    continue
+                                                }
                                                 break
                                             }
                                         }
@@ -1347,14 +1367,20 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     pc = at + 3
                 },
                 52 => {
-                    vm.frames[fi].pc = (at + 2).to_u32()
-                    let v = vm.top(0)
+                    let top = vm.st.len() - 1
+                    let v = vm.st[top]
                     if kind(v) != K_STR {
+                        if is_int(v) && bops & BOP_INT_TO_S != 0 {
+                            vm.st[top] = vm.str_from_int(to_int(v))
+                            pc = at + 2; continue
+                        }
+                        vm.frames[fi].pc = (at + 2).to_u32()
                         let uses = if vm.refined { vm.crefs[f.cref.to_u64()].uses } else { 0 }
                         let cls = vm.class_of(v)
                         let m = if uses != 0 { vm.find_refined(cls, vm.n.to_s, uses) } else { 0 }
-                        if m != 0 { let stop = vm.frames.len(); vm.apply(m, vm.st.len() - 1, 0, UNDEF, NIL, 0)?; let r = vm.settle(stop)?; vm.push(r) }
+                        if m != 0 { let stop = vm.frames.len(); vm.apply(m, top, 0, UNDEF, NIL, 0)?; let r = vm.settle(stop)?; vm.push(r) }
                         else { let _ = vm.pop(); let r = vm.call(v, vm.n.to_s, [], NIL)?; vm.push(r) }
+                        if vm.frames[fi].env != f.env { break }
                     }
                     pc = at + 2
                 },
@@ -1383,11 +1409,24 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                                         let nloc = vm.iseqs[bsu].locals.to_u64()
                                         for _ in argc..nloc { vm.st.push(NIL) }
                                         vm.frames[fi].pc = (at + 2).to_u32()
-                                        vm.frames.push(Frame {
+                                        let nf = Frame {
                                             iseq: bs, pc: 0, base: (first + nloc).to_u32(), me: d.me, env: NIL, meth: d.meth, cref: d.cref,
                                             serial, home, flags: F_BLOCK | if d.lambda { F_LAMBDA } else { 0 }, vis: 0, err: NIL,
                                             up: d.env, blk: NIL, ep: first.to_u32(), drop: nloc.to_u32(),
-                                        })
+                                        }
+                                        vm.frames.push(nf)
+                                        if vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && !vm.refined {
+                                            vm.strands.beat = vm.strands.beat - 1
+                                            fi = fi + 1
+                                            f = nf
+                                            s = bsu
+                                            pc = 0
+                                            has_env = false
+                                            env = 0
+                                            ep = first
+                                            locals = nloc + 2
+                                            continue
+                                        }
                                         break
                                     }
                                 }
@@ -1401,7 +1440,18 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     vm.st.truncate((f.base - f.drop).to_u64())
                     vm.frames.truncate(fi)
                     if f.env != NIL { vm.env_done(f.env) }
-                    vm.push(if f.flags & F_NEW != 0 { f.me } else { v })
+                    vm.st.push(if f.flags & F_NEW != 0 { f.me } else { v })
+                    if fi > stop && !vm.refined && vm.heap.born < vm.heap.limit && vm.heap.held.len() <= vm.heap.floor + 4096 && vm.fast.bop_epoch == vm.epoch {
+                        fi = fi - 1
+                        f = vm.frames[fi]
+                        s = f.iseq.to_u64()
+                        pc = f.pc.to_u64()
+                        has_env = f.env != NIL
+                        env = if has_env { slot(f.env) } else { 0 }
+                        ep = f.ep.to_u64()
+                        locals = vm.iseqs[s].locals.to_u64() + 2
+                        continue
+                    }
                     break
                 },
                 56 => { vm.frames[fi].pc = (at + 2).to_u32(); let v = vm.pop(); vm.throw_op(a, v)? },
@@ -1411,7 +1461,16 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     if a.to_u64() < pc && (vm.strands.beat <= 1 || vm.heap.born >= vm.heap.limit || vm.heap.held.len() > vm.heap.floor + 4096) { vm.frames[fi].pc = a; break }
                     pc = a.to_u64()
                 },
-                58 => { pc = if truthy(vm.pop()) { a.to_u64() } else { at + 2 } },
+                58 => {
+                    if truthy(vm.pop()) {
+                        let t = a.to_u64()
+                        if t < pc {
+                            if vm.strands.beat > 1 { vm.strands.beat = vm.strands.beat - 1 }
+                            if vm.strands.beat <= 1 || vm.heap.born >= vm.heap.limit || vm.heap.held.len() > vm.heap.floor + 4096 { vm.frames[fi].pc = a; break }
+                        }
+                        pc = t
+                    } else { pc = at + 2 }
+                },
                 59 => { pc = if truthy(vm.pop()) { at + 2 } else { a.to_u64() } },
                 60 => { pc = if vm.pop() == NIL { a.to_u64() } else { at + 2 } },
                 61 => {
@@ -1859,6 +1918,254 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     if is_int(x) && bops & BOP_INT_SUCC != 0 {
                         let r = to_int(x) + 1
                         if fits(r) { vm.st[top] = int(r); pc = at + 3; continue }
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial || vm.frames[fi].env != f.env { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_GETLOC0 => {
+                    let v = if has_env { vm.envs[env].v[a.to_u64()] } else { vm.st[ep + a.to_u64()] }
+                    vm.st.push(v)
+                    pc = at + 3
+                },
+                OP_SETLOC0 => {
+                    let v = vm.pop()
+                    if has_env { vm.envs[env].v[a.to_u64()] = v } else { vm.st[ep + a.to_u64()] = v }
+                    pc = at + 3
+                },
+                OP_GETLOC1 => {
+                    let e = if has_env { slot(vm.envs[env].up) } else { slot(f.up) }
+                    let v = vm.envs[e].v[vm.envs[e].v.len() + 2 - a.to_u64()]
+                    vm.st.push(v)
+                    pc = at + 3
+                },
+                OP_SETLOC1 => {
+                    let v = vm.pop()
+                    let e = if has_env { slot(vm.envs[env].up) } else { slot(f.up) }
+                    let k = vm.envs[e].v.len() + 2 - a.to_u64()
+                    vm.envs[e].v[k] = v
+                    pc = at + 3
+                },
+                OP_LOC_ADD_LIT_SET => {
+                    let i1 = a.to_u64()
+                    let i2 = vm.iseqs[s].code[at + 2].to_u64()
+                    let lit = vm.iseqs[s].code[at + 4]
+                    let x = if has_env { vm.envs[env].v[i1] } else { vm.st[ep + i1] }
+                    let y = vm.literal(lit)
+                    if is_int(x) && is_int(y) && bops & BOP_INT_PLUS != 0 {
+                        let r = to_int(x) + to_int(y)
+                        if fits(r) {
+                            let res = int(r)
+                            if has_env { vm.envs[env].v[i2] = res } else { vm.st[ep + i2] = res }
+                            pc = at + 11; continue
+                        }
+                    } else if is_float(x) && is_float(y) && bops & BOP_FLT_PLUS != 0 {
+                        let res = vm.float(vm.to_f(x) + vm.to_f(y))
+                        if has_env { vm.envs[env].v[i2] = res } else { vm.st[ep + i2] = res }
+                        pc = at + 11; continue
+                    }
+                    vm.st.push(x); vm.st.push(y)
+                    let si = vm.iseqs[s].code[at + 6].to_u64()
+                    vm.frames[fi].pc = (at + 8).to_u32()
+                    vm.call_site(si, 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial || vm.frames[fi].env != f.env { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 8
+                },
+                OP_LOC_ADD_LOC_SET => {
+                    let i1 = a.to_u64()
+                    let i2 = vm.iseqs[s].code[at + 2].to_u64()
+                    let i3 = vm.iseqs[s].code[at + 10].to_u64()
+                    let x = if has_env { vm.envs[env].v[i1] } else { vm.st[ep + i1] }
+                    let y = if has_env { vm.envs[env].v[i2] } else { vm.st[ep + i2] }
+                    if is_int(x) && is_int(y) && bops & BOP_INT_PLUS != 0 {
+                        let r = to_int(x) + to_int(y)
+                        if fits(r) {
+                            let res = int(r)
+                            if has_env { vm.envs[env].v[i3] = res } else { vm.st[ep + i3] = res }
+                            pc = at + 12; continue
+                        }
+                    } else if is_float(x) && is_float(y) && bops & BOP_FLT_PLUS != 0 {
+                        let res = vm.float(vm.to_f(x) + vm.to_f(y))
+                        if has_env { vm.envs[env].v[i3] = res } else { vm.st[ep + i3] = res }
+                        pc = at + 12; continue
+                    }
+                    vm.st.push(x); vm.st.push(y)
+                    let si = vm.iseqs[s].code[at + 7].to_u64()
+                    vm.frames[fi].pc = (at + 9).to_u32()
+                    vm.call_site(si, 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial || vm.frames[fi].env != f.env { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 9
+                },
+                OP_LOC_LT_LIT_BIF => {
+                    let i1 = a.to_u64()
+                    let target = vm.iseqs[s].code[at + 2]
+                    let lit = vm.iseqs[s].code[at + 4]
+                    let x = if has_env { vm.envs[env].v[i1] } else { vm.st[ep + i1] }
+                    let y = vm.literal(lit)
+                    if is_int(x) && is_int(y) && bops & BOP_INT_LT != 0 {
+                        if x.to_i64() < y.to_i64() {
+                            let t = target.to_u64()
+                            if t < pc {
+                                if vm.strands.beat > 1 { vm.strands.beat = vm.strands.beat - 1 }
+                                if vm.strands.beat <= 1 || vm.heap.born >= vm.heap.limit || vm.heap.held.len() > vm.heap.floor + 4096 { vm.frames[fi].pc = target; break }
+                            }
+                            pc = t; continue
+                        }
+                        pc = at + 10; continue
+                    }
+                    vm.st.push(x); vm.st.push(y)
+                    let si = vm.iseqs[s].code[at + 6].to_u64()
+                    vm.frames[fi].pc = (at + 8).to_u32()
+                    vm.call_site(si, 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial || vm.frames[fi].env != f.env { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 8
+                },
+                OP_LOC_LT_LIT_BU => {
+                    let i1 = a.to_u64()
+                    let target = vm.iseqs[s].code[at + 2]
+                    let lit = vm.iseqs[s].code[at + 4]
+                    let x = if has_env { vm.envs[env].v[i1] } else { vm.st[ep + i1] }
+                    let y = vm.literal(lit)
+                    if is_int(x) && is_int(y) && bops & BOP_INT_LT != 0 {
+                        pc = if x.to_i64() < y.to_i64() { at + 10 } else { target.to_u64() }
+                        continue
+                    }
+                    vm.st.push(x); vm.st.push(y)
+                    let si = vm.iseqs[s].code[at + 6].to_u64()
+                    vm.frames[fi].pc = (at + 8).to_u32()
+                    vm.call_site(si, 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial || vm.frames[fi].env != f.env { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 8
+                },
+                OP_LOC_OP_LIT => {
+                    let i1 = a.to_u64()
+                    let sub = vm.iseqs[s].code[at + 2]
+                    let lit = vm.iseqs[s].code[at + 4]
+                    let x = if has_env { vm.envs[env].v[i1] } else { vm.st[ep + i1] }
+                    let y = vm.literal(lit)
+                    if is_int(x) && is_int(y) {
+                        if sub == OP_MINUS && bops & BOP_INT_MINUS != 0 {
+                            let r = to_int(x) - to_int(y)
+                            if fits(r) { vm.st.push(int(r)); pc = at + 8; continue }
+                        } else if sub == OP_PLUS && bops & BOP_INT_PLUS != 0 {
+                            let r = to_int(x) + to_int(y)
+                            if fits(r) { vm.st.push(int(r)); pc = at + 8; continue }
+                        } else if sub == OP_AND && bops & BOP_INT_AND != 0 {
+                            vm.st.push(x & y); pc = at + 8; continue
+                        } else if sub == OP_MOD && y != int(0) && bops & BOP_INT_MOD != 0 {
+                            let ix = to_int(x); let iy = to_int(y)
+                            let r = if ix >= 0 && iy > 0 { ix % iy } else { floor_mod(ix, iy) }
+                            vm.st.push(int(r)); pc = at + 8; continue
+                        }
+                    }
+                    vm.st.push(x); vm.st.push(y)
+                    let si = vm.iseqs[s].code[at + 6].to_u64()
+                    vm.frames[fi].pc = (at + 8).to_u32()
+                    vm.call_site(si, 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial || vm.frames[fi].env != f.env { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 8
+                },
+                OP_LT_BIF => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top - 1]
+                    let y = vm.st[top]
+                    if is_int(x) && is_int(y) && bops & BOP_INT_LT != 0 {
+                        vm.st.truncate(top - 1)
+                        if x.to_i64() < y.to_i64() {
+                            let target = vm.iseqs[s].code[at + 2]
+                            let t = target.to_u64()
+                            if t < pc {
+                                if vm.strands.beat > 1 { vm.strands.beat = vm.strands.beat - 1 }
+                                if vm.strands.beat <= 1 || vm.heap.born >= vm.heap.limit || vm.heap.held.len() > vm.heap.floor + 4096 { vm.frames[fi].pc = target; break }
+                            }
+                            pc = t; continue
+                        }
+                        pc = at + 5; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial || vm.frames[fi].env != f.env { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_LT_BU => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top - 1]
+                    let y = vm.st[top]
+                    if is_int(x) && is_int(y) && bops & BOP_INT_LT != 0 {
+                        vm.st.truncate(top - 1)
+                        pc = if x.to_i64() < y.to_i64() { at + 5 } else { vm.iseqs[s].code[at + 2].to_u64() }
+                        continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial || vm.frames[fi].env != f.env { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_LOC_LEAVE => {
+                    let v = if has_env { vm.envs[env].v[a.to_u64()] } else { vm.st[ep + a.to_u64()] }
+                    vm.st.truncate((f.base - f.drop).to_u64())
+                    vm.frames.truncate(fi)
+                    if f.env != NIL { vm.env_done(f.env) }
+                    vm.st.push(if f.flags & F_NEW != 0 { f.me } else { v })
+                    if fi > stop && !vm.refined && vm.heap.born < vm.heap.limit && vm.heap.held.len() <= vm.heap.floor + 4096 && vm.fast.bop_epoch == vm.epoch {
+                        fi = fi - 1
+                        f = vm.frames[fi]
+                        s = f.iseq.to_u64()
+                        pc = f.pc.to_u64()
+                        has_env = f.env != NIL
+                        env = if has_env { slot(f.env) } else { 0 }
+                        ep = f.ep.to_u64()
+                        locals = vm.iseqs[s].locals.to_u64() + 2
+                        continue
+                    }
+                    break
+                },
+                OP_TO_S => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top]
+                    if is_int(x) && bops & BOP_INT_TO_S != 0 {
+                        vm.st[top] = vm.str_from_int(to_int(x)); pc = at + 3; continue
+                    } else if kind(x) == K_STR && bops & BOP_STR_TO_S != 0 && vm.strs[slot(x)].cls == 0 {
+                        pc = at + 3; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial || vm.frames[fi].env != f.env { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_ARY_ISIZE => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top]
+                    if kind(x) == K_ARRAY {
+                        vm.st[top] = int(vm.arrs[slot(x)].v.len().to_i64()); pc = at + 3; continue
+                    }
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial || vm.frames[fi].env != f.env { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    pc = at + 3
+                },
+                OP_ARY_IAT => {
+                    let top = vm.st.len() - 1
+                    let x = vm.st[top - 1]
+                    let y = vm.st[top]
+                    if kind(x) == K_ARRAY && is_int(y) {
+                        let ai = slot(x)
+                        let n = vm.arrs[ai].v.len().to_i64()
+                        let idx = to_int(y)
+                        let k = if idx < 0 { idx + n } else { idx }
+                        vm.st[top - 1] = if k < 0 || k >= n { NIL } else { vm.arrs[ai].v[k.to_u64()] }
+                        vm.st.truncate(top); pc = at + 3; continue
                     }
                     vm.frames[fi].pc = (at + 3).to_u32()
                     vm.call_site(a.to_u64(), 0, 0)?

@@ -56,6 +56,142 @@ pub fn Vm.str_put(mut vm: Vm, move x: Str) -> u64 {
     vm.heap.held.push(v)
     v
 }
+/// Duplicate a literal string reusing a pooled free-list buffer when available.
+@inline pub fn Vm.str_dup_lit(mut vm: Vm, lit: u64) -> u64 {
+    let src = slot(lit)
+    let enc = vm.strs[src].enc
+    let state = vm.strs[src].state
+    let i = vm.heap.take(K_STR)
+    if i == NONE {
+        let b = vm.strs[src].b.clone()
+        let len = b.len()
+        vm.strs.push(Str { b: move b, enc, frozen: false, cls: 0, state })
+        vm.heap.weigh(len / 64)
+        let v = ref(K_STR, vm.strs.len() - 1)
+        vm.heap.held.push(v)
+        return v
+    }
+    let b = std.mem.take(mut vm.strs[i].b)
+    b.clear()
+    b.push_bytes(vm.strs[src].b)
+    let len = b.len()
+    vm.strs[i].b = move b
+    vm.strs[i].enc = enc
+    vm.strs[i].frozen = false
+    vm.strs[i].cls = 0
+    vm.strs[i].state = state
+    vm.heap.weigh(len / 64)
+    let v = ref(K_STR, i)
+    vm.heap.held.push(v)
+    v
+}
+/// Format a small integer into a pooled US-ASCII string without temp allocations.
+@inline pub fn Vm.str_from_int(mut vm: Vm, n: i64) -> u64 {
+    let i = vm.heap.take(K_STR)
+    if i == NONE {
+        let b: Vec<u8> = Vec.with_capacity<u8>(24)
+        push_i64_dec(mut b, n)
+        vm.strs.push(Str { b: move b, enc: ASCII, frozen: false, cls: 0, state: S_ASCII })
+        let v = ref(K_STR, vm.strs.len() - 1)
+        vm.heap.held.push(v)
+        return v
+    }
+    vm.strs[i].b.clear()
+    push_i64_dec(mut vm.strs[i].b, n)
+    vm.strs[i].enc = ASCII
+    vm.strs[i].frozen = false
+    vm.strs[i].cls = 0
+    vm.strs[i].state = S_ASCII
+    let v = ref(K_STR, i)
+    vm.heap.held.push(v)
+    v
+}
+@inline fn push_i64_dec(mut b: Vec<u8>, n: i64) {
+    if n == 0 { b.push(48u8); return }
+    let u: u64 = if n < 0 { b.push(45u8); (-n).to_u64() } else { n.to_u64() }
+    let start = b.len()
+    while u > 0 {
+        b.push((48u64 + u % 10).to_u8())
+        u = u / 10
+    }
+    let end = b.len() - 1
+    let l = start
+    let r = end
+    while l < r {
+        let t = b[l]
+        b[l] = b[r]
+        b[r] = t
+        l = l + 1
+        r = r - 1
+    }
+}
+/// Fast `concatstrings` into a pooled buffer when all pieces are UTF-8/ASCII. Returns UNDEF if slow path needed.
+@inline pub fn Vm.str_join_fast(mut vm: Vm, from: u64) -> u64 needs { Os } {
+    let n = vm.st.len()
+    if from == n { return UNDEF }
+    let size: u64 = 0
+    let enc = vm.strs[slot(vm.st[from])].enc
+    if enc != UTF8 && enc != ASCII { return UNDEF }
+    let out_enc = enc
+    let all_ascii = true
+    for k in from..n {
+        let s = slot(vm.st[k])
+        let e = vm.strs[s].enc
+        if e == UTF8 {
+            out_enc = UTF8
+            if vm.strs[s].state != S_ASCII { all_ascii = false }
+        } else if e == ASCII {
+            if vm.str_state(vm.st[k]) != S_ASCII { return UNDEF }
+        } else {
+            return UNDEF
+        }
+        size = size + vm.strs[s].b.len()
+    }
+    let i = vm.heap.take(K_STR)
+    if i == NONE {
+        let b: Vec<u8> = Vec.with_capacity<u8>(size)
+        for k in from..n { b.push_bytes(vm.strs[slot(vm.st[k])].b) }
+        vm.strs.push(Str { b: move b, enc: out_enc, frozen: false, cls: 0, state: if all_ascii { S_ASCII } else { 0 } })
+        vm.heap.weigh(size / 64)
+        let v = ref(K_STR, vm.strs.len() - 1)
+        vm.heap.held.push(v)
+        return v
+    }
+    let b = std.mem.take(mut vm.strs[i].b)
+    b.clear()
+    if b.cap() < size { b.reserve(size - b.cap()) }
+    for k in from..n { b.push_bytes(vm.strs[slot(vm.st[k])].b) }
+    vm.strs[i].b = move b
+    vm.strs[i].enc = out_enc
+    vm.strs[i].frozen = false
+    vm.strs[i].cls = 0
+    vm.strs[i].state = if all_ascii { S_ASCII } else { 0 }
+    vm.heap.weigh(size / 64)
+    let v = ref(K_STR, i)
+    vm.heap.held.push(v)
+    v
+}
+/// Allocate a new array from `vm.st[from..from + count]` reusing a pooled free-list buffer when available.
+@inline pub fn Vm.arr_from_st(mut vm: Vm, from: u64, count: u64) -> u64 {
+    let i = vm.heap.take(K_ARRAY)
+    if i == NONE {
+        let v: Vec<u64> = Vec.with_capacity<u64>(count)
+        for k in 0..count { v.push(vm.st[from + k]) }
+        vm.arrs.push(Arr { v: move v, frozen: false, cls: 0 })
+        vm.heap.weigh(count / 8)
+        let r = ref(K_ARRAY, vm.arrs.len() - 1)
+        vm.heap.held.push(r)
+        return r
+    }
+    vm.arrs[i].v.clear()
+    for k in 0..count { vm.arrs[i].v.push(vm.st[from + k]) }
+    vm.arrs[i].frozen = false
+    vm.arrs[i].cls = 0
+    vm.heap.weigh(count / 8)
+    let r = ref(K_ARRAY, i)
+    vm.heap.held.push(r)
+    r
+}
 pub fn Vm.arr_put(mut vm: Vm, move x: Arr) -> u64 {
     let i = vm.heap.take(K_ARRAY)
     if i == NONE { vm.arrs.push(move x); i = vm.arrs.len() - 1 } else { vm.arrs[i] = move x }
@@ -197,15 +333,15 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
     vm.io_sweep()
     vm.dir_sweep()
     let marked = vm.gc_clock()
-    // What is not marked goes back to its free list.
+    // What is not marked goes back to its free list. Keep small buffers warm to avoid malloc/free churn.
     vm.heap.free[K_STR].clear()
-    for i in 0..vm.strs.len() { if !bit(vm.heap.marks[K_STR], i) { if vm.strs[i].b.cap() > 0 { vm.strs[i] = Str { b: [], enc: 1, frozen: false, cls: 0 } }; vm.heap.free[K_STR].push(i.to_u32()) } }
+    for i in 0..vm.strs.len() { if !bit(vm.heap.marks[K_STR], i) { if vm.strs[i].b.cap() > 64 { vm.strs[i] = Str { b: [], enc: 1, frozen: false, cls: 0 } } else { vm.strs[i].b.clear(); vm.strs[i].cls = 0; vm.strs[i].frozen = false; vm.strs[i].state = 0 }; vm.heap.free[K_STR].push(i.to_u32()) } }
     vm.heap.free[K_ARRAY].clear()
-    for i in 0..vm.arrs.len() { if !bit(vm.heap.marks[K_ARRAY], i) { if vm.arrs[i].v.cap() > 0 { vm.arrs[i] = Arr { v: [], frozen: false, cls: 0 } }; vm.heap.free[K_ARRAY].push(i.to_u32()) } }
+    for i in 0..vm.arrs.len() { if !bit(vm.heap.marks[K_ARRAY], i) { if vm.arrs[i].v.cap() > 16 { vm.arrs[i] = Arr { v: [], frozen: false, cls: 0 } } else { vm.arrs[i].v.clear(); vm.arrs[i].cls = 0; vm.arrs[i].frozen = false }; vm.heap.free[K_ARRAY].push(i.to_u32()) } }
     vm.heap.free[K_HASH].clear()
     for i in 0..vm.hshs.len() { if !bit(vm.heap.marks[K_HASH], i) { vm.hshs[i] = Hsh { keys: [], vals: [], codes: [], table: [], live: 0, preset: NIL, maker: NIL, frozen: false, cls: 0, by_id: false, kw: false }; vm.heap.free[K_HASH].push(i.to_u32()) } }
     vm.heap.free[K_OBJECT].clear()
-    for i in 0..vm.objs.len() { if !bit(vm.heap.marks[K_OBJECT], i) { vm.capi_doom(i); if vm.objs[i].iv.cap() > 0 { vm.objs[i] = Obj { cls: 0, frozen: false, iv: [] } }; vm.heap.free[K_OBJECT].push(i.to_u32()) } }
+    for i in 0..vm.objs.len() { if !bit(vm.heap.marks[K_OBJECT], i) { vm.capi_doom(i); if vm.objs[i].iv.cap() > 16 { vm.objs[i] = Obj { cls: 0, frozen: false, iv: [] } } else { vm.objs[i].iv.clear(); vm.objs[i].cls = 0; vm.objs[i].frozen = false }; vm.heap.free[K_OBJECT].push(i.to_u32()) } }
     vm.heap.free[K_RANGE].clear()
     for i in 0..vm.rngs.len() { if !bit(vm.heap.marks[K_RANGE], i) { vm.heap.free[K_RANGE].push(i.to_u32()) } }
     vm.heap.free[K_PROC].clear()

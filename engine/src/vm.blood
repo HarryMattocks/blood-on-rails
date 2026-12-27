@@ -52,6 +52,9 @@ pub struct Class {
     refinements: Vec<(u32, u32)>, refines: u32, home: u32,
     /// What is in force in the bodies of a module's refinements, which gain the ones added later.
     bodies: Vec<u32>,
+    /// Cached `Class#new` fast-path state (valid when `new_epoch == vm.epoch`).
+    new_epoch: u32 = 0,
+    new_init: u32 = 0,
 }
 
 @derive(Copy, Eq) pub enum How { Code, Native, Reader, Writer, Proc, Gone }
@@ -176,7 +179,22 @@ pub fn Vm.hash_new(mut vm: Vm) -> u64 {
 }
 
 pub fn Vm.obj_new(mut vm: Vm, cls: u32) -> u64 {
-    vm.obj_put(move Obj { cls, frozen: false, iv: [] })
+    let i = vm.heap.take(K_OBJECT)
+    let shape_n = vm.classes[cls.to_u64()].shape.len()
+    let pre = if shape_n <= 16 { shape_n } else { 0 }
+    if i == NONE {
+        let iv: Vec<u64> = if pre > 0 { Vec.filled<u64>(pre, UNDEF) } else { [] }
+        vm.objs.push(Obj { cls, frozen: false, iv: move iv })
+        i = vm.objs.len() - 1
+    } else {
+        vm.objs[i].cls = cls
+        vm.objs[i].frozen = false
+        vm.objs[i].iv.clear()
+        for _ in 0..pre { vm.objs[i].iv.push(UNDEF) }
+    }
+    let v = ref(K_OBJECT, i)
+    vm.heap.held.push(v)
+    v
 }
 
 pub fn Vm.range_new(mut vm: Vm, a: u64, b: u64, open: bool) -> u64 {

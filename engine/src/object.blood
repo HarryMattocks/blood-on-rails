@@ -63,12 +63,26 @@ fn class_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 /// rb: Class#new/-1
 fn class_new_obj(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let cls = slot(vm.st[a.at]).to_u32()
-    if vm.classes[cls.to_u64()].single { vm.raise("TypeError", "can't create instance of singleton class")? }
-    if vm.find(vm.class_of(vm.st[a.at]), vm.n.allocate, 0) == 0 { return vm.no_method(vm.st[a.at], vm.n.new, 0, false, [])? }
+    let c = cls.to_u64()
+    if vm.classes[c].new_epoch == vm.epoch && !vm.capi.on {
+        let v = vm.obj_new(cls)
+        vm.st[a.at] = v
+        let kw = vm.take_kw(a.at + 1)
+        vm.apply(vm.classes[c].new_init, a.at, vm.st.len() - a.at - 1, kw, a.blk, F_NEW)?
+        return MOVED
+    }
+    if vm.classes[c].single { vm.raise("TypeError", "can't create instance of singleton class")? }
+    let alloc_m = vm.find(vm.class_of(vm.st[a.at]), vm.n.allocate, 0)
+    if alloc_m == 0 { return vm.no_method(vm.st[a.at], vm.n.new, 0, false, [])? }
     let v = vm.allocate(cls)?
     vm.st[a.at] = v
     let kw = vm.take_kw(a.at + 1)
     let m = vm.find(cls, vm.n.initialize, 0)
+    if !vm.capi.on && cls != vm.c.class && vm.classes[c].base == K_OBJECT && !vm.classes[c].mro.contains(vm.c.module)
+        && vm.methods[alloc_m.to_u64()].how == .Native && vm.methods[alloc_m.to_u64()].owner == vm.c.class && m != 0 {
+        vm.classes[c].new_init = m
+        vm.classes[c].new_epoch = vm.epoch
+    }
     vm.apply(m, a.at, vm.st.len() - a.at - 1, kw, a.blk, F_NEW)?
     MOVED
 }
