@@ -190,8 +190,20 @@ pub fn Vm.refuse(mut vm: Vm, move c: Comp, move patterns: Vec<u8>, enc: u8, path
     let before: Vec<(i64, str, bool)> = []
     for (at, w, quiet) in c.cautions { if at <= stop { before.push((at, w.clone(), quiet)) } }
     let (class, said) = if c.bad.len() > 0 { c.complaint() } else if patterns.len() > 0 { ("SyntaxError", move patterns) } else { ("NotImplementedError", std.bytes.of_str("engine: $lacking")) }
+    let grammar = class == "SyntaxError" && c.kinds.len() > 0
+    let source = if grammar { c.src.clone() } else { [] }
+    let first = c.first
     vm.evals.comp = .Some(move c)
     vm.say_cautions(file, before)?
+    if grammar {
+        // CRuby's own grammar has the words: lib/86_complaint.rb.
+        let text = vm.str_with(move source, enc)
+        vm.hold(text)
+        let to = cls_val(vm.class_named("RubyVM::FrozenCore"))
+        let id = vm.intern("__complaint")
+        let better = vm.call(to, id, [text, path, int(first)], NIL)?
+        if kind(better) == K_STR { said = vm.strs[slot(better)].b.clone() }
+    }
     let e = vm.obj_new(vm.class_named(class))
     vm.hold(e)
     let t = vm.str_own(move said)

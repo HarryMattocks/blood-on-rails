@@ -144,7 +144,11 @@ fn Comp.read_tree(mut c: Comp, b: [u8]) -> u64 {
         let id = c.name(b[from..from + len], c.enc)
         c.consts.push(id)
     }
-    if c.bad.len() > 0 { return 0 }
+    // What an ensure clause leaves with has no value to be void, whatever Prism says: such faults wait for the tree.
+    let loud = false
+    for k in c.kinds { if FAULTS[k.to_u64()] != "VOID_EXPRESSION" { loud = true } }
+    if loud { return 0 }
+    let guarded: Vec<u64> = []
     let stack: Vec<u32> = []
     let kinds: [str] = SHAPES
     while r.at < pool {
@@ -153,6 +157,7 @@ fn Comp.read_tree(mut c: Comp, b: [u8]) -> u64 {
         if kind == 0 { stack.push(0); continue }
         if kind == 255 { r.at = r.at + 8; continue }
         let me = c.tape.len()
+        if kind == P_ENSURE.to_u64() { guarded.push(me) }
         c.tape.push(kind.to_u32())
         let _ = vary(b, mut r)
         c.tape.push(vary(b, mut r).to_u32())
@@ -211,6 +216,22 @@ fn Comp.read_tree(mut c: Comp, b: [u8]) -> u64 {
     }
     if stack.len() == 0 { return 0 }
     let root = stack[0].to_u64()
+    if c.bad.len() > 0 {
+        let (kinds, spots, bad) = (c.kinds.clone(), c.spots.clone(), c.bad.clone())
+        c.kinds = []
+        c.spots = []
+        c.bad = []
+        for i in 0..bad.len() {
+            let leaves = false
+            for e in guarded {
+                let body = c.at(e, ENSURE_STATEMENTS)
+                if body == 0 { continue }
+                for k in 0..c.count(body, STATEMENTS_BODY) { if c.at(c.item(body, STATEMENTS_BODY, k), 1) == spots[i].0.to_u64() { leaves = true } }
+            }
+            if !leaves { c.kinds.push(kinds[i]); c.spots.push(spots[i]); let (line, why) = (bad[i].0, bad[i].1.clone()); c.bad.push((line, why)) }
+        }
+        if c.bad.len() > 0 { return 0 }
+    }
     // Such a comment counts when it comes before any code.
     let first = c.at(c.at(root, PROGRAM_STATEMENTS), 1)
     for m in magic {

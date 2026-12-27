@@ -1293,7 +1293,7 @@ fn Comp.gen_captures(mut c: Comp, l: u64, vars: u64) {
 /// A literal known now, plus one, or 0.
 fn Comp.fixed(mut c: Comp, n: u64) -> u64 {
     if n == 0 { return 0 }
-    if c.k(n) == N_STR { if c.frozen { c.val_str(c.nodes[n].a) + 1 } else { 0 } } else { c.plain_literal(n) }
+    if c.k(n) == N_STR { if c.frozen && !c.traced { c.val_str(c.nodes[n].a) + 1 } else { 0 } } else { c.plain_literal(n) }
 }
 
 fn Comp.flush_array(mut c: Comp, l: u64, line: i64, op: u64, count: u64, first: bool) {

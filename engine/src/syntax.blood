@@ -37,7 +37,8 @@ fn fault_words(kind: str) -> (str, bool) {
         "EXPRESSION_NOT_WRITABLE_NIL" => ("Can't assign to nil", true),
         "EXPRESSION_NOT_WRITABLE_SELF" => ("Can't change the value of self", true),
         "EXPRESSION_NOT_WRITABLE_TRUE" => ("Can't assign to true", true),
-        "EXPRESSION_NOT_WRITABLE_NUMBERED" | "PARAMETER_NUMBERED_RESERVED" => ("@ is reserved for numbered parameter", false),
+        "EXPRESSION_NOT_WRITABLE_NUMBERED" => ("Can't assign to numbered parameter @", false),
+        "PARAMETER_NUMBERED_RESERVED" => ("@ is reserved for numbered parameter", false),
         "INVALID_LOCAL_VARIABLE_READ" => ("identifier @ is not valid to get", false),
         "INVALID_LOCAL_VARIABLE_WRITE" => ("identifier @ is not valid to set", false),
         "BEGIN_LONELY_ELSE" => ("else without rescue is useless", true),
@@ -59,6 +60,7 @@ fn fault_words(kind: str) -> (str, bool) {
         "LIST_I_LOWER_TERM" | "LIST_I_UPPER_TERM" | "LIST_W_LOWER_TERM" | "LIST_W_UPPER_TERM" => ("unterminated list meets end of file", false),
         "NO_LOCAL_VARIABLE" => ("@: no such local variable", false),
         "NUMBERED_PARAMETER_ORDINARY" => ("ordinary parameter is defined", false),
+        "PARAMETER_CIRCULAR" => ("circular argument reference - @", false),
         "PARAMETER_NAME_DUPLICATED" => ("duplicated argument name", true),
         "PATTERN_CAPTURE_DUPLICATE" => ("duplicated variable name", true),
         "PATTERN_CAPTURE_IN_ALTERNATIVE" => ("illegal variable in alternative pattern (@)", false),
@@ -112,6 +114,15 @@ pub fn Comp.complaint(mut c: Comp) -> (str, Vec<u8>) needs { CEnc } {
         return ("SyntaxError", t)
     }
     let (words, shown) = fault_words(kind)
+    if kind == "UNEXPECTED_SAFE_NAVIGATION" { let i = from; while i + 1 < to && !(c.src[i] == '&' && c.src[i + 1] == '.') { i = i + 1 }; if i + 1 < to { from = i; to = i + 2 } }
+    if kind.starts_with("EXPRESSION_NOT_WRITABLE") && kind != "EXPRESSION_NOT_WRITABLE_NUMBERED" && from < c.src.len() && c.src[from] == '=' {
+        // The word before the sign.
+        let i = from
+        while i > 0 && c.src[i - 1] == ' ' { i = i - 1 }
+        to = i
+        while i > 0 && (c.src[i - 1] == '_' || c.src[i - 1] >= 'a' && c.src[i - 1] <= 'z' || c.src[i - 1] >= 'A' && c.src[i - 1] <= 'Z') { i = i - 1 }
+        from = i
+    }
     if kind == "BEGIN_LONELY_ELSE" { to = std.num.min(from + 4, to) }
     if kind == "UNEXPECTED_TOKEN_IGNORE" && to == from + 4 && std.bytes.eq(c.src[from..to], b"else") { words = "else without rescue is useless"; shown = true }
     if words.len() > 0 {
@@ -269,20 +280,21 @@ fn Comp.show_line(c: Comp, mut t: Vec<u8>, from: u64, to: u64) {
     if end > begin && c.src[end - 1] == '\r' { end = end - 1 }
     let stop = std.num.min(to, end)
     if stop < start { stop = start }
+    if stop > end { stop = end }
     let ptr = if stop - begin > 30 { stop - 30 } else { begin }
     let last = if end - stop > 30 { stop + 30 } else { end }
     if last - ptr <= 4 { return }
-    while ptr > begin && c.src[ptr] & 192 == 128 { ptr = ptr - 1 }
-    while last > stop && last < end && c.src[last] & 192 == 128 { last = last - 1 }
+    if ptr > begin { ptr = ptr - 1; while ptr > begin && c.src[ptr] & 192 == 128 { ptr = ptr - 1 } }
+    if last < end { last = last - 1; while last > stop && c.src[last] & 192 == 128 { last = last - 1 } }
     if t.len() > 0 && t[t.len() - 1] != '\n' { t.push('\n') }
     if ptr > begin { t.push_str("...") }
     append(mut t, c.src[ptr..last])
     if last < end { t.push_str("...") }
     t.push('\n')
     if ptr > begin { t.push_str("...") }
-    let mark = if start < ptr { ptr } else { start }
-    for i in ptr..mark { if c.src[i] == '\t' { t.push('\t') } else if c.src[i] & 192 != 128 { t.push(' ') } }
+    let mark = std.num.max(std.num.min(start, stop), ptr)
+    for i in ptr..mark { t.push(if c.src[i] == '\t' { 9u8 } else { 32u8 }) }
     t.push('^')
-    for i in mark + 1..stop { if c.src[i] & 192 != 128 { t.push('~') } }
+    if stop > mark + 1 { for _ in mark + 1..stop { t.push('~') } }
     t.push('\n')
 }
