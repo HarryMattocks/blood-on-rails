@@ -1095,6 +1095,27 @@ int64_t bor_re_search(Pattern *p, const char *src, size_t src_len, const UChar *
     return -5;
 }
 
+/* The length of the grapheme cluster at `from`, or 0 or less when there is none. The text need not be valid. */
+int64_t bor_re_cluster(int enc_index, const UChar *str, size_t room, size_t len, size_t from) {
+    static __thread regex_t *cluster;
+    static __thread int made_for = -1;
+    if (made_for != enc_index) {
+        OnigEncoding e = bor_enc(enc_index);
+        UChar src[8];
+        int n = ONIGENC_CODE_TO_MBC(e, '\\', src);
+        n += ONIGENC_CODE_TO_MBC(e, 'X', src + n);
+        if (cluster) onig_free(cluster);
+        cluster = NULL;
+        made_for = -1;
+        OnigErrorInfo info;
+        if (onig_new(&cluster, src, src + n, ONIG_OPTION_DEFAULT, e, OnigDefaultSyntax, &info)) return 0;
+        made_for = enc_index;
+    }
+    (void)room;
+    time_limit = 0;
+    return onig_match(cluster, str, str + len, str + from, NULL, ONIG_OPTION_NONE);
+}
+
 /* The encoding a pattern was last used with, whether \1 in a replacement means a group by number, and whether it runs in linear time. */
 int bor_re_enc(const Pattern *p) { return p->enc[p->cur]; }
 int bor_re_numbered(const Pattern *p) { return onig_noname_group_capture_is_active(p->reg[p->cur]); }

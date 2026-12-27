@@ -13,3 +13,11 @@ begin; :a.dup.instance_variable_set(:@a, 1); rescue => e; p e.class, e.message; 
 begin; Symbol.new; rescue => e; p e.class, e.message; end
 p :a.frozen?, :a.dup.equal?(:a), :a.clone.equal?(:a), :a.hash == :a.hash, :a.to_sym, :a.id2name, Symbol.instance_method(:===) == Symbol.instance_method(:==)
 puts :"foo bar".to_proc.inspect[/\(.*/]
+
+# Broken text in US-ASCII or UTF-16 is still a symbol.
+["h\xE9".dup.force_encoding("US-ASCII"), "a".dup.force_encoding("UTF-16LE"), "\xFF".b, "\xFF"].each do |s|
+  t = s.to_sym
+  p t, t.encoding, t.to_s == s, t.equal?(s.dup.to_sym), t == "h\u00E9".to_sym
+rescue EncodingError => e
+  puts e.message
+end

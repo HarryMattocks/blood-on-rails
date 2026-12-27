@@ -211,6 +211,23 @@ fn str_encode(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.send(id, a.at, n, kw, NIL, true)?
     MOVED
 }
+/// Text from outside in the encoding `e`, turned into the default internal one when there is one that can hold it.
+pub fn Vm.from_outside(mut vm: Vm, move b: Vec<u8>, e: u8) -> u64 needs { Os } {
+    let plain = std.bytes.is_ascii(b)
+    if e == BINARY || (e == ASCII && !plain) { return vm.str_with(move b, BINARY) }
+    if vm.text.internal == NONE || vm.text.internal == e.to_u64() { return vm.str_with(move b, e) }
+    let to = vm.text.internal.to_u8()
+    if plain && enc_ascii(e) && enc_ascii(to) { return vm.str_with(move b, to) }
+    let h = CConv.open(enc_name(e), enc_name(to), 0)
+    if h != 0 {
+        let at: u64 = 0
+        let out: Vec<u8> = []
+        let r = feed(h, b, mut at, mut out, 0)
+        CConv.close(h)
+        if r == 4 { return vm.str_with(move out, to) }
+    }
+    vm.str_with(move b, e)
+}
 /// `v.dup` for a string, without the hooks.
 fn Vm.dup_of(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     if vm.strs[slot(v)].cls == 0 && !vm.extra.contains(v) { return vm.str_copy(v) }

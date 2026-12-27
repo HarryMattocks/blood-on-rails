@@ -146,6 +146,7 @@ fn arr_pack(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
             },
             'U' => while n > 0 {
                 let v = vm.pack_item(list, mut k)?
+                if !is_int(v) { v = vm.want_integer(v)? }
                 let x = vm.want_int(v)?
                 if x < 0 || x > 2147483647 { vm.raise("RangeError", "pack(U): value out of range")? }
                 push_long_utf8(mut out, x.to_u64())
@@ -296,7 +297,7 @@ fn str_unpack(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let s = vm.pack_step(f, mut i)?
         if s.c == 0 && i >= f.len() { break }
         let room = end - at
-        let n = if s.star { room } else if s.c == '@' && !s.given { 0 } else { s.n.to_u64() }
+        let n = if s.star { room } else if s.c == '@' && !s.given && i < f.len() { 0 } else { s.n.to_u64() }
         let (size, big, signed) = int_kind(s)
         if size > 0 {
             let have = std.num.min(n, room / size)

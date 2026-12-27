@@ -307,12 +307,13 @@ fn str_reverse_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v
 
 // ---------- sets of characters ----------
 
-/// The ranges a set such as `a-z_` names, from byte `i`.
-fn Vm.set_ranges(mut vm: Vm, s: u64, from: u64, e: u8) -> Vec<(u32, u32)> needs { Os } fails { Rb } {
+/// The ranges a set such as `a-z_` names, from byte `from` until they hold `most` characters. What comes after is not looked at.
+fn Vm.set_ranges(mut vm: Vm, s: u64, from: u64, e: u8, most: u64) -> Vec<(u32, u32)> needs { Os } fails { Rb } {
     let out: Vec<(u32, u32)> = []
     let end = vm.strs[slot(s)].b.len()
     let i = from
-    while i < end {
+    let have: u64 = 0
+    while i < end && have < most {
         let n = vm.is_char(s, i, e, '\\')
         if n > 0 && i + n < end { i = i + n }
         let (lo, n) = vm.code_at(s, i, e)?
@@ -330,6 +331,7 @@ fn Vm.set_ranges(mut vm: Vm, s: u64, from: u64, e: u8) -> Vec<(u32, u32)> needs 
             }
         }
         out.push((lo, hi))
+        if most != NONE { have = have + spell([(lo, hi)], e).len() }
     }
     out
 }
@@ -372,7 +374,7 @@ fn Vm.char_set(mut vm: Vm, v: u64, a: Args) -> (CharSet, u8) needs { Os } fails 
         vm.st[a.at + 1 + i] = s
         e = vm.enc_same(v, s)?
         let n = if vm.strs[slot(s)].b.len() > 1 { vm.is_char(s, 0, e, '^') } else { 0 }
-        let ranges = vm.set_ranges(s, n, e)?
+        let ranges = vm.set_ranges(s, n, e, NONE)?
         let hit = Vec.filled<bool>(256, false)
         for (lo, hi) in ranges { if lo < 256 { for c in lo..std.num.min(hi, 255) + 1 { hit[c.to_u64()] = true } } }
         for c in 0..256 { if hit[c] == (n > 0) { out.low[c] = false } }
@@ -446,9 +448,9 @@ fn Vm.tr_in(mut vm: Vm, v: u64, a: Args, squeeze: bool) -> bool needs { Os } fai
     let e = if vm.enc_same(v, to)? == e1 { e1 } else { vm.enc_same(src, to)? }
     let caret = if vm.strs[slot(src)].b.len() > 1 { vm.is_char(src, 0, e, '^') } else { 0 }
     if caret >= vm.strs[slot(src)].b.len() { caret = 0 }
-    let from = vm.set_ranges(src, caret, e)?
-    let ranges = vm.set_ranges(to, 0, e)?
-    let (_, last) = ranges[ranges.len() - 1]
+    let from = vm.set_ranges(src, caret, e, NONE)?
+    let ranges = vm.set_ranges(to, 0, e, if caret > 0 { NONE } else { spell(from, e).len() })?
+    let last: u32 = if ranges.len() == 0 { 0 } else { ranges[ranges.len() - 1].1 }
     // What each of the first 256 characters becomes, NO_CODE for itself. The rest are in `high`.
     let low = Vec.filled<u32>(256, NO_CODE)
     let high = Map.new<u32, u32>()
@@ -668,7 +670,9 @@ fn Vm.recased(mut vm: Vm, v: u64, given: u32) -> (u64, bool) needs { Os } fails 
     if enc_dummy(e) { vm.raise("Encoding::CompatibilityError", "incompatible encoding with this operation: ${enc_name(e)}")? }
     let state = vm.str_state(v)
     let flags = given
-    if (flags & C_ASCII != 0 && (e == UTF8 || enc_single(e))) || (flags & C_TURKISH == 0 && state == S_ASCII) {
+    // In CRuby only `upcase` and `downcase` take broken UTF-8 here.
+    let strict = e == UTF8 && state == S_BROKEN && (flags & C_TITLE != 0 || flags & (C_UP | C_DOWN) == C_UP | C_DOWN)
+    if (flags & C_ASCII != 0 && (e == UTF8 || enc_single(e)) && !strict) || (flags & C_TURKISH == 0 && state == S_ASCII) {
         let b = vm.strs[slot(v)].b.clone()
         let changed = false
         for i in 0..b.len() {
@@ -935,11 +939,12 @@ fn Vm.split(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         },
         1 => {
             vm.not_broken(v)?
-            let _ = vm.enc_same(v, sep)?
+            let both = vm.enc_same(v, sep)?
             let w = vm.strs[slot(sep)].b.len()
             while cuts.len() < left {
-                let at = vm.find_str(v, sep, from)?
-                if at < 0 { break }
+                let (at, seen) = vm.find_line(v, sep, from, both)
+                // CRuby loses the text before bytes that only looked like the separator when no real one follows.
+                if at < 0 { from = seen; break }
                 cuts.push((from, at.to_u64()))
                 from = at.to_u64() + w
             }
@@ -1093,7 +1098,9 @@ fn str_lines(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let newline = ends
         let from: u64 = 0
         while from < n {
-            let at = vm.find_line(v, mark, from, e)
+            // A line starts after the last bytes that only looked like the separator, as in CRuby.
+            let (at, seen) = vm.find_line(v, mark, from, e)
+            from = seen
             if at < 0 { break }
             let end = at.to_u64() + w
             cuts.push((from, if !chomp { end } else if newline { line_end(vm.strs[slot(v)].b, e, end, from, false) } else { at.to_u64() }))
@@ -1112,20 +1119,20 @@ fn str_lines(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     for c in cuts { let (x, y) = c; out.push(vm.str_part(v, x, y)) }
     vm.arr_new(move out)
 }
-/// Like `find_str`, for a separator that has been checked.
-fn Vm.find_line(vm: Vm, v: u64, mark: u64, from: u64, e: u8) -> i64 needs { Os } {
+/// Like `find_str`, for a separator that has been checked. Also gives where it last started looking.
+fn Vm.find_line(vm: Vm, v: u64, mark: u64, from: u64, e: u8) -> (i64, u64) needs { Os } {
     let b: [u8] = vm.strs[slot(v)].b
     let t: [u8] = vm.strs[slot(mark)].b
     let i = from
     while i + t.len() <= b.len() {
         let at = std.bytes.find(b, i, b.len(), t)
-        if at + t.len() > b.len() { return -1 }
-        if enc_single(e) || e == UTF8 { return at.to_i64() }
-        let head = i + enc_head(e, b[i..b.len()], at - i)
-        if head == at { return at.to_i64() }
-        i = head + enc_step(e, b, head)
+        if at + t.len() > b.len() { break }
+        if enc_single(e) || e == UTF8 { return (at.to_i64(), i) }
+        let head = i + enc_next_head(e, b[i..b.len()], at - i)
+        if head == at { return (at.to_i64(), i) }
+        i = head
     }
-    -1
+    (-1, i)
 }
 /// Bytes in the line ending at `i`, `\n` or `\r\n`, or 0.
 fn ending(b: [u8], e: u8, i: u64) -> u64 needs { CEnc } {
@@ -1287,8 +1294,17 @@ fn read_int(b: [u8], base: i64) -> std.bigint.BigInt {
 fn str_to_i(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.arity(a, 0, 1)?
     let base = if a.n > 0 { vm.want_i32(vm.st[a.at + 1])?.to_i64() } else { 10 }
-    if base < 0 || base == 1 || base > 36 { vm.raise("ArgumentError", "invalid radix $base")? }
+    if base < 0 { vm.raise("ArgumentError", "invalid radix $base")? }
     vm.need_ascii(vm.st[a.at])?
+    if base == 1 || base > 36 {
+        // CRuby looks at it only when something follows the space and the sign.
+        let b: [u8] = vm.strs[slot(vm.st[a.at])].b
+        let i: u64 = 0
+        while i < b.len() && (b[i] == ' ' || (b[i] >= 9 && b[i] <= 13)) { i = i + 1 }
+        if i < b.len() && (b[i] == '+' || b[i] == '-') { i = i + 1 }
+        if b.len() > 0 && i == b.len() { return int(0) }
+        vm.raise("ArgumentError", "invalid radix $base")?
+    }
     vm.big(read_int(vm.strs[slot(vm.st[a.at])].b, base))
 }
 /// rb: String#hex/0
@@ -1302,21 +1318,26 @@ fn str_digits(mut vm: Vm, a: Args) -> u64 { let n: u64 = 0; for c in vm.strs[slo
 /// An argument that has to be a string, or turn into one with `to_str`.
 /// rb: String.__str/1
 fn str_wanted(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.want_str(vm.st[a.at + 1])? }
-/// The pieces a pattern that always matches cuts a string into.
-/// rb: String#__clusters/1
-fn str_clusters(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+/// The grapheme clusters of text in a form of Unicode. Broken text ends where none is found, as in CRuby.
+/// rb: String#__clusters/0
+fn str_clusters(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let v = vm.st[a.at]
-    let out: Vec<u64> = []
+    let e = vm.strs[slot(v)].enc.to_i32()
+    let n = vm.strs[slot(v)].b.len()
+    // The matcher may look past half a character at the end.
+    let text = vm.strs[slot(v)].b.clone()
+    for _ in 0..8 { text.push(0) }
+    let ends: Vec<u64> = []
     let from: u64 = 0
-    while from < vm.strs[slot(v)].b.len() {
-        let (_, j, _) = vm.pattern_at(vm.st[a.at + 1], v, from)?
-        if j <= from.to_i64() { break }
-        out.push(int(j))
-        from = j.to_u64()
+    while from < n {
+        let len = CEnc.cluster(e, text, n, from)
+        if len <= 0 { break }
+        from = from + len.to_u64()
+        ends.push(from)
     }
     let from: u64 = 0
-    let parts: Vec<u64> = Vec.with_capacity<u64>(out.len())
-    for j in out { parts.push(vm.str_part(v, from, to_int(j).to_u64())); from = to_int(j).to_u64() }
+    let parts: Vec<u64> = Vec.with_capacity<u64>(ends.len())
+    for j in ends { parts.push(vm.str_part(v, from, j)); from = j }
     vm.arr_new(move parts)
 }
 

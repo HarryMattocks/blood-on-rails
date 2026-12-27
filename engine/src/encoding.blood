@@ -17,10 +17,12 @@ pub shareable extern service CEnc {
     fn char(enc: i32, b: [u8], at: u64) -> i32 = "bor_enc_char";
     fn scan(enc: i32, b: [u8], mut count: u64) -> i32 = "bor_enc_scan";
     fn code(enc: i32, b: [u8], at: u64) -> u32 = "bor_enc_code";
+    fn locale(mut out: [u8]) -> u64 = "bor_locale";
     fn crypt(text: [u8], salt: [u8], mut out: [u8]) -> i32 = "bor_crypt";
     fn longest(enc: i32) -> i32 = "bor_enc_longest";
     fn code_len(enc: i32, code: u32) -> i32 = "bor_enc_code_len";
     fn put(enc: i32, code: u32, @ptr mut out: [u8]) -> i32 = "bor_enc_put";
+    fn cluster(enc: i32, b: [u8], len: u64, from: u64) -> i64 = "bor_re_cluster";
     fn is(enc: i32, code: u32, ctype: i32) -> i32 = "bor_enc_is";
     fn head(enc: i32, b: [u8], at: u64) -> u64 = "bor_enc_head";
     fn map_case(enc: i32, mut flags: u32, b: [u8], mut at: u64, mut out: [u8]) -> i32 = "bor_enc_case";
@@ -37,6 +39,8 @@ pub struct TextState {
     /// The `Encoding` objects, by number.
     encs: Vec<u64>,
     external: u8,
+    /// The encoding the environment asks for, and its name there.
+    locale: u8 = UTF8, charmap: str = "UTF-8",
     /// NONE when there is no default internal encoding.
     internal: u64,
     /// Symbols that are neither ASCII nor UTF-8, and their numbers by encoding and bytes.
@@ -81,12 +85,17 @@ pub fn enc_char(e: u8, b: [u8], i: u64) -> i64 needs { CEnc } {
     if e == UTF8 { utf8_at(b, i, n) } else { CEnc.code(e.to_i32(), b, i) }
 }
 /// Whether a character starts at `i`.
-pub fn enc_starts(e: u8, b: [u8], i: u64) -> bool needs { CEnc } { i == 0 || i >= b.len() || enc_head(e, b, i) == i }
+pub fn enc_starts(e: u8, b: [u8], i: u64) -> bool needs { CEnc } { i == 0 || if i >= b.len() { i % enc_min(e) == 0 } else { enc_head(e, b, i) == i } }
 /// Where the character holding byte `i` starts.
 pub fn enc_head(e: u8, b: [u8], i: u64) -> u64 needs { CEnc } {
     if i == 0 || i >= b.len() || enc_single(e) { return i }
     if e == UTF8 { let k = i; while k > 0 && b[k] & 192 == 128 { k = k - 1 }; return k }
     CEnc.head(e.to_i32(), b, i)
+}
+/// The first start of a character at or after byte `i`, as CRuby finds it.
+pub fn enc_next_head(e: u8, b: [u8], i: u64) -> u64 needs { CEnc } {
+    let h = enc_head(e, b, i)
+    if h < i { h + enc_step(e, b, h) } else { h }
 }
 /// Append a character by number. False when the encoding has no such character.
 pub fn enc_push(e: u8, code: u32, mut out: Vec<u8>) -> bool needs { CEnc } {
@@ -152,7 +161,7 @@ pub fn Vm.enc_clash(mut vm: Vm, p: u8, q: u8) -> u64 needs { Os } fails { Rb } {
 pub fn Vm.enc_named(vm: Vm, name: [u8]) -> i64 {
     for i in 0..ENCS.len() { let s: [u8] = ENCS[i].0; if same_letters(s, name) { return i.to_i64() } }
     for i in 0..ENC_ALIASES.len() { let s: [u8] = ENC_ALIASES[i].0; if same_letters(s, name) { return ENC_ALIASES[i].1.to_i64() } }
-    if same_letters(b"locale", name) { return UTF8.to_i64() }
+    if same_letters(b"locale", name) { return vm.text.locale.to_i64() }
     if same_letters(b"external", name) || same_letters(b"filesystem", name) { return vm.text.external.to_i64() }
     if same_letters(b"internal", name) { return if vm.text.internal == NONE { -2 } else { vm.text.internal.to_i64() } }
     -1
@@ -181,9 +190,8 @@ pub fn Vm.find_enc(mut vm: Vm, v: u64) -> i64 needs { Os } fails { Rb } {
     vm.enc_named(vm.strs[slot(s)].b)
 }
 pub fn Vm.want_enc(mut vm: Vm, v: u64) -> u8 needs { Os } fails { Rb } {
-    let v = if vm.enc_of(v) < 0 { vm.want_str(v)? } else { v }
     let e = vm.find_enc(v)?
-    if e == -1 { vm.raise("ArgumentError", "unknown encoding name - ${vm.lossy(v)}")? }
+    if e == -1 { let name = vm.plain_text(v)?; vm.raise("ArgumentError", "unknown encoding name - ${vm.lossy(name)}")? }
     if e < 0 { return BINARY }
     e.to_u8()
 }
@@ -243,7 +251,7 @@ fn enc_aliases(mut vm: Vm, a: Args) -> u64 {
     let out: Vec<u64> = []
     for i in 0..ENC_ALIASES.len() { let n = vm.name_text(ENC_ALIASES[i].0); out.push(vm.arr_new([n, vm.text.encs[ENC_ALIASES[i].1.to_u64()]])) }
     let names: [str; 3] = ["locale", "external", "filesystem"]
-    for i in 0..3 { let n = vm.name_text(names[i]); out.push(vm.arr_new([n, vm.text.encs[if i == 0 { 1u64 } else { vm.text.external.to_u64() }]])) }
+    for i in 0..3 { let n = vm.name_text(names[i]); out.push(vm.arr_new([n, vm.text.encs[if i == 0 { vm.text.locale } else { vm.text.external }.to_u64()]])) }
     if vm.text.internal != NONE { let n = vm.name_text("internal"); out.push(vm.arr_new([n, vm.text.encs[vm.text.internal]])) }
     vm.arr_new(move out)
 }
@@ -255,6 +263,17 @@ fn enc_find(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if vm.find_enc(v)? == -2 { return NIL }
     let e = vm.want_enc(v)?
     vm.text.encs[e.to_u64()]
+}
+/// rb: Encoding.locale_charmap/0
+fn enc_charmap(mut vm: Vm, a: Args) -> u64 { vm.text_ascii(vm.text.charmap) }
+/// Take the default encoding from the environment.
+pub fn Vm.read_locale(mut vm: Vm) needs { CEnc } {
+    let b: [u8; 64] = [0; 64]
+    let n = CEnc.locale(mut b)
+    vm.text.charmap = std.text.from_utf8_lossy(b[0..n])
+    let e = vm.enc_named(b[0..n])
+    vm.text.locale = if e < 0 { BINARY } else { e.to_u8() }
+    vm.text.external = vm.text.locale
 }
 /// rb: Encoding.default_external/0
 fn enc_external(mut vm: Vm, a: Args) -> u64 { vm.text.encs[vm.text.external.to_u64()] }
@@ -323,7 +342,8 @@ fn str_binary(mut vm: Vm, a: Args) -> u64 { let r = vm.str_copy(vm.st[a.at]); vm
 pub fn Vm.intern_str(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
     let how = vm.str_state(v)
     let e = vm.strs[slot(v)].enc
-    if how == S_BROKEN {
+    // CRuby looks only at encodings that hold ASCII as it is, and not at US-ASCII.
+    if how == S_BROKEN && e != ASCII && enc_ascii(e) {
         let t = std.bytes.Bytes.new()
         str_show(mut t, vm.strs[slot(v)].b, e, vm.show_enc())
         vm.raise("EncodingError", "invalid symbol in encoding ${enc_name(e)} :${t.into_str_lossy()}")?
@@ -331,10 +351,10 @@ pub fn Vm.intern_str(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
     let b = vm.strs[slot(v)].b.clone()
     vm.intern_bytes(move b, if how == S_ASCII { ASCII } else { e })
 }
-/// The same for bytes known to be valid. ASCII text is one symbol whatever its encoding.
+/// The same for bytes already looked at. ASCII text is one symbol whatever its encoding.
 pub fn Vm.intern_bytes(mut vm: Vm, move b: Vec<u8>, e: u8) -> u32 {
     let t = std.text.from_utf8_lossy(b)
-    if e == UTF8 || e == ASCII || (enc_ascii(e) && std.bytes.is_ascii(b)) { return vm.intern(t) }
+    if e == UTF8 || (enc_ascii(e) && std.bytes.is_ascii(b)) { return vm.intern(t) }
     let key = "$e:${std.text.to_hex(b)}"
     if vm.text.odd_ids.lookup_str(key) is .Some(id) { return id }
     // `syms` holds only what error messages show.

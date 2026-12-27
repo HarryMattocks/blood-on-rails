@@ -55,3 +55,5 @@ p ("\0" * 8).unpack("p"), ("\0" * 8).unpack("P")
 class Whole; def to_int = 7; end
 class Text; def to_str = "txt"; def to_s = "s"; end
 p [Whole.new].pack("C"), [Text.new].pack("a*"), [Text.new].pack("M"), [Text.new].pack("m"), [1.9].pack("C")
+p(("".unpack("@") rescue $!.message), "abc".unpack("@a"), "abc".unpack("@"))
+[nil, 1e300, Float::NAN, 1 << 70].each { |x| [x].pack("U") rescue puts "#{$!.class}: #{$!.message}" }

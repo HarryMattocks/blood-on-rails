@@ -108,3 +108,34 @@ p String(s = Class.new(String).new("x")).equal?(s), "%s" % Late.new
 # A symbol's proc calls public methods only.
 class Shy; def go = [self].map(&:hush); protected def hush = 1; end
 begin; Shy.new.go; rescue NoMethodError => e; p e.message[/\A.* called/]; end
+
+# Grapheme clusters of broken text.
+["\xE3", "a\xE3", "\xE3\x81", "a\xE3\x81b", "a\u0301\xCC", "\xF0\x9F\x98", "\r\xE3", "e\u0301\r\n\u{1F468}\u200D\u{1F469}"].each { |s| p s.grapheme_clusters, s.each_grapheme_cluster.size }
+["\x00\xD8", "\x61\x00\x00\xD8", "\x00\xDC\x61\x00", "\x61\x00\x01", "\x3D\xD8\x00\xDE\x01"].each { |s| p s.dup.force_encoding("UTF-16LE").grapheme_clusters }
+["\x00\x00\xD8\x00", "\x00\x11\x00\x00\x00\x00\x00a", "\x00\x00\x00a\x01"].each { |s| p s.dup.force_encoding("UTF-32BE").grapheme_clusters }
+
+# Bytes inside a character that only look like a separator, and boundaries in broken text.
+s = "\uFF21\uFF22".encode("Shift_JIS")
+p s.split("a"), s.lines("a"), s.split("`"), s.index("a"), (s + "x").split("a"), (s + "xax").split("a"), ("a" + s).lines("a"), (s + "a").lines("a"), s.partition("a"), s.split("a", -1), s.split("a", 2)
+t = "\xC3\xA9\xFF".dup.force_encoding("EUC-JP")
+p t.start_with?("\xC3\xA9".dup.force_encoding("EUC-JP")), t.delete_prefix("\xC3\xA9".dup.force_encoding("US-ASCII"))
+w = "".encode("UTF-16LE")
+p w.sub("", "[]").encoding, w.sub("", "[\\0]").encoding, w.gsub("", "[\\0]").encoding, w.gsub("", "[]").encoding, w.sub("", "\u00E9\\0").encoding, w.sub("", "x\\").encoding
+p "".encode("US-ASCII").sub("", "\\\\").encoding, "\u00E9".sub("\u00E9", "[\\0]"), "a".b.sub("a", "[\\0]").encoding
+
+# What a frozen string looks at first, and lists of methods that leave no singleton class.
+s = "hello".freeze
+s.methods; s.public_methods(false)
+[2.5, -1, 1 << 70, 3, nil].each { |x| s << x rescue puts "#{$!.class}: #{$!.message}" }
+[nil, "l"].each { |x| s.sub!(x) { "" } rescue puts "#{$!.class}: #{$!.message}" }
+
+# The order CRuby looks at things in.
+["", " ", "+", " +", "a", "- 1"].each { |x| p((x.to_i(1) rescue $!.message)) }
+p "abc".tr("a", "UTF-8"), "".tr("a", "UTF-8"), ("abc".tr("a-e", "UTF-8") rescue $!.message), ("abc".tr("^a", "UTF-8") rescue $!.message)
+p "h\u00E9".slice!("h".encode("US-ASCII")).encoding, "abc".end_with?(""), ("\xFF".dup.force_encoding("UTF-16BE").byterindex("a") rescue $!.message)
+p "\xFFa".upcase(:ascii), ("\xFFa".swapcase(:ascii) rescue $!.message)
+class Mine < String; end
+m = Mine.new("abc"); f = Mine.new("abc").freeze; i = "abc".dup; i.instance_variable_set(:@a, 1)
+p (-m).class, (-m).equal?(m), (-f).equal?(f), (-i).equal?(-"abc"), (-i).instance_variables, (-(+"abc")).equal?(-"abc"), i.frozen?, m.frozen?
+fi = "abc".dup; fi.instance_variable_set(:@a, 1); fi.freeze; p (-fi).equal?(fi), (-fi).instance_variables
+sg = "abc".dup; def sg.x = 1; p (-sg).equal?("abc".freeze), sg.dup.singleton_methods

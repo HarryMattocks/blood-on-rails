@@ -552,13 +552,24 @@ fn class_make(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 
 fn Vm.names_in(mut vm: Vm, cls: u64, deep: bool, vis: u8) -> u64 {
+    let from: Vec<u32> = []
+    // Without inheritance: the class, and what is prepended to it.
+    for c in vm.classes[cls].mro { if deep || c.to_u64() == cls || vm.classes[cls].prepends.contains(c) { from.push(c) } }
+    vm.names_of(from, vis)
+}
+/// The methods an object has: all of them, or those of its own class and its singleton class. `vis` is 4 for public and protected.
+/// rb: -Kernel#__method_names/2
+fn k_method_names(mut vm: Vm, a: Args) -> u64 {
+    let v = vm.st[a.at]
+    let own = vm.real_class(v)
+    let from: Vec<u32> = []
+    for c in vm.classes[vm.class_of(v).to_u64()].mro { from.push(c); if c == own && !truthy(vm.st[a.at + 1]) { break } }
+    vm.names_of(from, to_int(vm.st[a.at + 2]).to_u8())
+}
+fn Vm.names_of(mut vm: Vm, from: [u32], vis: u8) -> u64 {
     let seen: Map<u32, bool> = Map.new<u32, bool>()
     let out: Vec<u64> = []
-    let mro = vm.classes[cls].mro.clone()
-    for c in mro {
-        // Without inheritance: the class, and what is prepended to it.
-        if !deep && c.to_u64() != cls && !vm.classes[cls].prepends.contains(c) { continue }
-        if deep && (c == vm.c.object || c == vm.c.kernel || c == vm.c.basic) && cls != c.to_u64() && vis == 9 { break }
+    for c in from {
         for (name, m) in vm.classes[c.to_u64()].methods.entries() {
             if seen.contains(name) { continue }
             seen.insert(name, true)

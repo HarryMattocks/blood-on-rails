@@ -1,7 +1,6 @@
 # The Ruby half of the core library. Methods named __like_this are built into the engine (src/*.blood).
 
 module Kernel
-  def =~(_other) = nil
   def !~(other) = !(self =~ other)
   def <=>(other) = equal?(other) || self == other ? 0 : nil
   def itself = self
@@ -63,17 +62,16 @@ module Kernel
   end
 
   def define_singleton_method(name, body = nil, &block) = singleton_class.define_method(name, body || block)
-  def methods(all = true) = all ? singleton_class.instance_methods : singleton_methods(false)
-  def public_methods(all = true) = singleton_class.public_instance_methods(all)
-  def private_methods(all = true) = singleton_class.private_instance_methods(all)
-  def protected_methods(all = true) = singleton_class.protected_instance_methods(all)
+  def methods(all = true) = all ? __method_names(true, 4) : singleton_methods(false)
+  def public_methods(all = true) = __method_names(all, 0)
+  def private_methods(all = true) = __method_names(all, 1)
+  def protected_methods(all = true) = __method_names(all, 2)
 
   def display(port = $stdout)
     port.write(self)
     nil
   end
 
-  def instance_variable_names = instance_variables.map(&:to_s)
   def to_enum(name = :each, *args, **opts, &size) = Enumerator.__for(self, name, args, opts, size)
   alias enum_for to_enum
 

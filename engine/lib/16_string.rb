@@ -63,10 +63,7 @@ class String
     if ascii_only?
       return include?("\r\n") ? __scan_plain("\r\n") : __chars
     end
-    return __chars unless valid_encoding?
-    return encode(Encoding::UTF_8).__graphemes.map { |part| part.encode(encoding) } unless encoding.ascii_compatible?
-
-    __clusters(@@__cluster ||= Regexp.new("\\X", Regexp::FIXEDENCODING))
+    __clusters
   end
 
   def __scan_plain(pair)
@@ -146,8 +143,8 @@ class String
 
   # The halves of `sub` and `gsub` that run a block.
   def __sub_each!(pattern)
-    replace(self)
     pattern = __pattern(pattern)
+    replace(self)
     match = __match_from(pattern, 0)
     return unless match
 

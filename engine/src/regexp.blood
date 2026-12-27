@@ -959,6 +959,19 @@ pub fn Vm.mat_show(mut vm: Vm, mut out: std.bytes.Bytes, m: u64) needs { Os } fa
     out.push_byte('>')
 }
 
+/// Add bytes of the string to its replacement text. Text that does not hold ASCII as it is goes with nothing else:
+/// `wide` is where such text ends.
+fn Vm.expand_with(mut vm: Vm, mut out: Vec<u8>, mut wide: u64, enc: u8, subject: u64, i: u64, j: u64) needs { Os } fails { Rb } {
+    if i >= j { return }
+    let p = vm.strs[slot(subject)].enc
+    if !enc_ascii(p) {
+        if wide == NONE && out.len() > 0 { let _ = vm.enc_clash(if std.bytes.is_ascii(out) { BINARY } else { enc }, p)? }
+        if wide != NONE && wide != out.len() { let _ = vm.enc_clash(p, enc)? }
+    }
+    out.push_bytes(vm.strs[slot(subject)].b[i..j])
+    if !enc_ascii(p) { wide = out.len() }
+}
+
 /// The replacement text of `sub` with `\1`, `\k<name>` and the like filled in from this match.
 /// rb: MatchData#__expand/1
 fn mat_expand(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
@@ -972,6 +985,8 @@ fn mat_expand(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let count = vm.mat_groups(m)
     let out: Vec<u8> = []
     let used = false
+    let filled = false
+    let wide = NONE
     let i: u64 = 0
     while i < b.len() {
         if b[i] >= 128 && !plain {
@@ -984,6 +999,7 @@ fn mat_expand(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let c = b[i + 1]
         let from = i
         i = i + 2
+        filled = true
         let group = -1i64
         match c {
             '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => {
@@ -1003,8 +1019,8 @@ fn mat_expand(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
                 i = end + 1
             },
             '0' | '&' => { group = 0 },
-            '`' => { out.push_bytes(vm.strs[slot(subject)].b[0..vm.mats[slot(m)].at[0].to_u64()]); used = true; continue },
-            '\'' => { out.push_bytes(vm.strs[slot(subject)].b[vm.mats[slot(m)].at[1].to_u64()..vm.strs[slot(subject)].b.len()]); used = true; continue },
+            '`' => { vm.expand_with(mut out, mut wide, enc, subject, 0, vm.mats[slot(m)].at[0].to_u64())?; used = true; continue },
+            '\'' => { vm.expand_with(mut out, mut wide, enc, subject, vm.mats[slot(m)].at[1].to_u64(), vm.strs[slot(subject)].b.len())?; used = true; continue },
             '+' => {
                 group = count - 1
                 while group > 0 && vm.mats[slot(m)].at[group.to_u64() * 2] < 0 { group = group - 1 }
@@ -1020,11 +1036,14 @@ fn mat_expand(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         }
         if group >= count || vm.mats[slot(m)].at[group.to_u64() * 2] < 0 { continue }
         let g = group.to_u64() * 2
-        out.push_bytes(vm.strs[slot(subject)].b[vm.mats[slot(m)].at[g].to_u64()..vm.mats[slot(m)].at[g + 1].to_u64()])
+        vm.expand_with(mut out, mut wide, enc, subject, vm.mats[slot(m)].at[g].to_u64(), vm.mats[slot(m)].at[g + 1].to_u64())?
         used = true
     }
+    if wide != NONE && wide != out.len() { vm.enc_clash(vm.strs[slot(subject)].enc, enc)? }
     // Text taken from the string brings its encoding when the template is plain ASCII.
     let joined = if used && vm.str_state(s) == 1 && vm.str_state(subject) != 1 { vm.strs[slot(subject)].enc } else { enc }
+    // CRuby builds it from an empty binary string, which only other than ASCII text changes.
+    if filled && enc_ascii(enc) && std.bytes.is_ascii(out) { joined = BINARY }
     vm.str_put(move Str { b: move out, enc: joined, frozen: false, cls: 0 })
 }
 

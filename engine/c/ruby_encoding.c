@@ -2,12 +2,24 @@
 #include "ruby_shim.h"
 #include "regint.h"
 #include "encodings.h"
+#include <langinfo.h>
+#include <locale.h>
 
 #define ENCODINGS ((int)(sizeof(encodings) / sizeof(encodings[0])))
 
 /* An encoding by its place in Encoding.list. */
 OnigEncoding bor_enc(int index) {
     return index >= 0 && index < ENCODINGS ? encodings[index] : encodings[0];
+}
+
+/* Takes on the locale of the environment and gives the name of its encoding. */
+size_t bor_locale(char *out, size_t cap) {
+    setlocale(LC_CTYPE, "");
+    const char *s = nl_langinfo(CODESET);
+    size_t n = strlen(s);
+    if (n > cap) n = cap;
+    memcpy(out, s, n);
+    return n;
 }
 
 /* The bytes of the character at `at`: above 0 when whole and valid, -1 when invalid, and -1-n when n more are needed. */

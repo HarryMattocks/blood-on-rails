@@ -94,3 +94,10 @@ begin
 rescue => e
   p e.error_bytes, e.readagain_bytes, e.incomplete_input?
 end
+
+# Broken wide text with a decorator, and names given by an object.
+begin; "\x00\xD8a\x00".dup.force_encoding("UTF-16LE").encode("UTF-16", crlf_newline: true); rescue => e; p e.message, e.source_encoding_name; end
+begin; "a".dup.force_encoding(Class.new { def to_str = "zip"; def to_s = "a thing" }.new); rescue => e; p e.message; end
+p Encoding.name_list.size, Encoding.name_list.last(4), Encoding.locale_charmap, Encoding.find("locale"), Encoding.default_external
+begin; "h\u00E9".encode("UTF-16LE").sub("\u00E9".encode("UTF-16LE"), "[\\0]"); rescue => e; p e.message; end
+p "h\u00E9".encode("UTF-16LE").sub("\u00E9".encode("UTF-16LE"), "\\0\\0")

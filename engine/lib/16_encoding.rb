@@ -18,8 +18,7 @@ class Encoding
     undef_method :allocate
 
     def aliases = __aliases.to_h { |name, encoding| [name, encoding.name] }
-    def name_list = list.map(&:name) + __aliases.map(&:first)
-    def locale_charmap = "UTF-8".dup.force_encoding(Encoding::US_ASCII)
+    def name_list = list.map(&:name) + __aliases.map(&:first) + (default_internal ? [] : ["internal"])
   end
 
   def names
@@ -429,7 +428,12 @@ class String
       return [self, from.nil? ? nil : to] if source_name.casecmp?(name)
     else
       if known && !source.ascii_compatible? && !to.ascii_compatible?
-        text = __encode(Encoding::UTF_8, source)
+        # CRuby goes on with the text as it is when it cannot be turned into UTF-8.
+        text = begin
+          __encode(Encoding::UTF_8, source)
+        rescue EncodingError
+          self
+        end
         source_name = "UTF-8"
       end
       source_name = name = "" if source_name.casecmp?(name)

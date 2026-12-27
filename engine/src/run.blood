@@ -1040,7 +1040,7 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     } else {
                         let c = vm.target(f)?
                         vm.may_change(c)?
-                        let vis = if a == vm.n.initialize || a == vm.n.respond_to_missing { 1u8 } else if vm.frames[fi].vis == 3 { 1u8 } else { vm.frames[fi].vis }
+                        let vis = if a == vm.n.initialize || a == vm.n.respond_to_missing { 1u8 } else if vm.frames[fi].vis == 3 { 1u8 } else { vm.vis_here(vm.frames[fi]) }
                         vm.def(c, a, Method { how: .Code, a: body, val: 0, owner: c, name: a, vis, cref: vm.frames[fi].cref, arity: 0 })
                         if vm.frames[fi].vis == 3 {
                             let sc = vm.singleton(cls_val(c))?
@@ -1106,12 +1106,17 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
     }
 }
 
-/// Start a class body or a file.
+/// Start a class body or a file. What a file defines at its top level is private.
 pub fn Vm.enter_body(mut vm: Vm, s: u32, me: u64, cref: u32) {
     let serial = vm.next_serial()
     let e = vm.env_new(s, NIL, NIL, serial, serial, me, 0, cref)
     if s == vm.evals.top_code { vm.binding_main(e, cref) }
-    vm.frames.push(Frame { iseq: s, pc: 0, base: vm.st.len().to_u32(), me, env: e, meth: 0, cref, serial, home: serial, flags: 0, vis: 0, err: NIL })
+    vm.frames.push(Frame { iseq: s, pc: 0, base: vm.st.len().to_u32(), me, env: e, meth: 0, cref, serial, home: serial, flags: 0, vis: if me == vm.main { 1 } else { 0 }, err: NIL })
+}
+/// Whether a method defined here is public, private and so on. Blocks at the top level of a file go by the file.
+fn Vm.vis_here(vm: Vm, f: Frame) -> u8 {
+    if f.vis != 0 || f.flags & (F_BLOCK | F_HANDLER) == 0 || f.meth != 0 || f.me != vm.main { return f.vis }
+    if vm.frame_of(f.home) is .Some(x) { x.vis } else { 1 }
 }
 
 fn Vm.expand(mut vm: Vm, items: Vec<u64>, n: u64, flag: u32) {
