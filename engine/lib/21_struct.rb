@@ -18,7 +18,7 @@ class Struct
         __caution("redefining constant #{self}::#{name}")
         remove_const(name)
       end
-      made = const_set(name, Class.new(self))
+      made = __named(name)
     end
     made.__setup(names, false)
     made.instance_variable_set(:@__keyword_init, how ? true : how)

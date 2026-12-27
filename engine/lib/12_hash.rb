@@ -13,20 +13,9 @@ class Hash
     __as_keywords(hash.dup)
   end
 
-  def initialize(default = (none = true; nil), **options, &block)
-    __check
-    if block
-      raise ArgumentError, "wrong number of arguments (given 1, expected 0)" unless none
-
-      self.default_proc = block
-    elsif none && !options.empty?
-      warn("Calling Hash.new with keyword arguments is deprecated and will be removed in Ruby 3.4; use Hash.new({ key: value }) instead", uplevel: 0, category: :deprecated)
-      self.default = options
-    else self.default = default
-    end
-    self
+  private def __keyword_preset
+    warn("Calling Hash.new with keyword arguments is deprecated and will be removed in Ruby 3.4; use Hash.new({ key: value }) instead", uplevel: 0, category: :deprecated)
   end
-  private :initialize
 
   def default_proc=(block)
     __check

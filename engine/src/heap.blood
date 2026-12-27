@@ -19,6 +19,8 @@ pub struct Heap {
     stress: bool,
     /// The hashes found so far that do not keep all they hold.
     weak: Vec<u64> = [],
+    /// What GC tells about.
+    tally: Tally = Tally { },
 }
 const KINDS: u64 = 16
 const LEAST: u64 = 200000
@@ -43,10 +45,13 @@ pub fn Heap.new() -> Heap {
     i
 }
 
+/// Count something big as more than one object.
+@inline pub fn Heap.weigh(mut h: Heap, n: u64) { h.born = h.born + n; h.tally.bulk = h.tally.bulk + n }
+
 pub fn Vm.str_put(mut vm: Vm, move x: Str) -> u64 {
     let i = vm.heap.take(K_STR)
     if i == NONE { vm.strs.push(move x); i = vm.strs.len() - 1 } else { vm.strs[i] = move x }
-    vm.heap.born = vm.heap.born + vm.strs[i].b.len() / 64
+    vm.heap.weigh(vm.strs[i].b.len() / 64)
     let v = ref(K_STR, i)
     vm.heap.held.push(v)
     v
@@ -54,7 +59,7 @@ pub fn Vm.str_put(mut vm: Vm, move x: Str) -> u64 {
 pub fn Vm.arr_put(mut vm: Vm, move x: Arr) -> u64 {
     let i = vm.heap.take(K_ARRAY)
     if i == NONE { vm.arrs.push(move x); i = vm.arrs.len() - 1 } else { vm.arrs[i] = move x }
-    vm.heap.born = vm.heap.born + vm.arrs[i].v.len() / 8
+    vm.heap.weigh(vm.arrs[i].v.len() / 8)
     let v = ref(K_ARRAY, i)
     vm.heap.held.push(v)
     v
@@ -164,6 +169,7 @@ fn size_marks(mut m: Vec<u64>, n: u64) { m.clear(); while m.len() <= n / 64 { m.
 
 /// Free everything that can no longer be reached.
 pub fn Vm.collect(mut vm: Vm) needs { Os } {
+    let began = vm.gc_clock()
     size_marks(mut vm.heap.marks[K_STR], vm.strs.len())
     size_marks(mut vm.heap.marks[K_ARRAY], vm.arrs.len())
     size_marks(mut vm.heap.marks[K_HASH], vm.hshs.len())
@@ -190,6 +196,7 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
     vm.doom_converters()
     vm.io_sweep()
     vm.dir_sweep()
+    let marked = vm.gc_clock()
     // What is not marked goes back to its free list.
     vm.heap.free[K_STR].clear()
     for i in 0..vm.strs.len() { if !bit(vm.heap.marks[K_STR], i) { if vm.strs[i].b.cap() > 0 { vm.strs[i] = Str { b: [], enc: 1, frozen: false, cls: 0 } }; vm.heap.free[K_STR].push(i.to_u32()) } }
@@ -221,8 +228,11 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
     for i in 0..vm.envs.len() { if !bit(vm.heap.marks[K_ENV], i) { vm.envs[i].v.clear(); envs.push(i.to_u32()) } }
     vm.heap.free[K_ENV] = move envs
     vm.heap.runs = vm.heap.runs + 1
+    vm.heap.tally.made = vm.heap.tally.made + vm.heap.born - vm.heap.tally.bulk
+    vm.heap.tally.bulk = 0
     vm.heap.born = 0
-    vm.heap.limit = if vm.heap.stress { 1 } else { std.num.max(LEAST, vm.heap.live) }
+    vm.gc_note(began, marked)
+    vm.set_limit()
 }
 
 @inline fn bit(m: [u64], i: u64) -> bool { m[i >> 6] >> (i & 63) & 1 == 1 }
@@ -273,9 +283,3 @@ fn Vm.mark_extras(mut vm: Vm) {
     }
 }
 
-/// rb: GC.start/-1
-fn gc_start(mut vm: Vm, a: Args) -> u64 { vm.heap.born = vm.heap.limit; NIL }
-/// rb: GC.count/0
-fn gc_count(mut vm: Vm, a: Args) -> u64 { int(vm.heap.runs.to_i64()) }
-/// rb: GC.__live/0
-fn gc_live(mut vm: Vm, a: Args) -> u64 { int(vm.heap.live.to_i64()) }

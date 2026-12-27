@@ -331,6 +331,7 @@ pub fn Vm.singleton(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
         K_HASH => { vm.hshs[slot(v)].cls = s },
         K_PROC => { vm.prcs[slot(v)].cls = s },
         K_REGEXP => { vm.regs[slot(v)].cls = s },
+        K_RANGE => { vm.rngs[slot(v)].cls = s },
         K_MATCH => { vm.mats[slot(v)].cls = s },
         _ => { let _ = vm.raise("TypeError", "can't define singleton")? },
     }

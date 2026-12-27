@@ -131,7 +131,7 @@ fn Vm.re_compile(mut vm: Vm, re: u64, text: u64, given: u32) needs { Os } fails 
         vm.strs[slot(e)].enc = enc
         vm.raise_text("RegexpError", e)?
     }
-    vm.heap.born = vm.heap.born + Onig.size(p) / 64
+    vm.heap.weigh(Onig.size(p) / 64)
     let opts = (info[1] | info[3] & 7).to_u32()
     vm.regs[r].pattern = p
     vm.regs[r].enc = info[0].to_u8()

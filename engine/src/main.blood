@@ -20,7 +20,7 @@ pub fn main() -> u8 {
 fn run_script(move im: Image, move args: Vec<str>) -> u8 needs { Os } {
     let name = args[0].clone()
     let vm = try { Vm.new(move im, move args)? } catch { Rb { .. } => { std.sys.Stdio.eprintln("engine: could not start"); return 1 } }
-    if std.sys.Env.var("BOR_GC") is .Some(_) { vm.heap.stress = true; vm.heap.limit = 1 }
+    if std.sys.Env.var("BOR_GC") is .Some(_) { vm.heap.stress = true; vm.set_limit() }
     let code = try {
         if !vm.script("<engine>")? { std.sys.Stdio.eprintln("engine: the image has no core library"); return 1 }
         let path = vm.text(name)

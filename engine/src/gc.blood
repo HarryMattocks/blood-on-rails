@@ -1,0 +1,98 @@
+/// What the GC module sets and tells. The collector is in heap.blood and the rest of the module in lib/26_gc.rb.
+namespace rb
+
+/// Counts and settings the collector itself has no use for.
+pub struct Tally {
+    /// Objects made up to the last collection, and how much of `Heap.born` is weight rather than objects.
+    made: u64 = 0, bulk: u64 = 0,
+    /// GC.disable was called; the program asked for the next collection, or for the last one.
+    off: bool = false, asked: bool = false, by_hand: bool = false,
+    untimed: bool = false, marking: u64 = 0, sweeping: u64 = 0,
+    /// For GC::Profiler.
+    watch: bool = false, records: Vec<GcRun> = [],
+}
+/// One collection. Times are in nanoseconds of processor time.
+struct GcRun { at: u64, took: u64, live: u64, slots: u64, by_hand: bool }
+
+/// How many new objects start the next collection.
+pub fn Vm.set_limit(mut vm: Vm) {
+    vm.heap.limit = if vm.heap.tally.asked { 0 } else if vm.heap.tally.off { NONE } else if vm.heap.stress { 1 } else { std.num.max(LEAST, vm.heap.live) }
+}
+
+fn Vm.gc_clock(vm: Vm) -> u64 needs { Os } {
+    if vm.heap.tally.untimed && !vm.heap.tally.watch { return 0 }
+    let t = Timespec { sec: 0, nsec: 0 }
+    // The processor time of this process.
+    let _ = Libc.clock_gettime(2, mut t)
+    (t.sec * NANO + t.nsec).to_u64()
+}
+
+fn Vm.gc_note(mut vm: Vm, began: u64, marked: u64) needs { Os } {
+    let now = vm.gc_clock()
+    vm.heap.tally.by_hand = vm.heap.tally.asked
+    vm.heap.tally.asked = false
+    if !vm.heap.tally.untimed {
+        vm.heap.tally.marking = vm.heap.tally.marking + marked - began
+        vm.heap.tally.sweeping = vm.heap.tally.sweeping + now - marked
+    }
+    if vm.heap.tally.watch {
+        let (slots, free) = vm.gc_slots()
+        vm.heap.tally.records.push(GcRun { at: began, took: now - began, live: slots - free, slots, by_hand: vm.heap.tally.by_hand })
+    }
+}
+
+/// All slots, and the free ones.
+fn Vm.gc_slots(vm: Vm) -> (u64, u64) {
+    let free: u64 = 0
+    for l in vm.heap.free { free = free + l.len() }
+    let slots = vm.strs.len() + vm.arrs.len() + vm.hshs.len() + vm.objs.len() + vm.rngs.len() + vm.prcs.len() + vm.mths.len() + vm.regs.len() + vm.mats.len() + vm.flts.len() + vm.bigs.len() + vm.envs.len()
+    (slots, free)
+}
+
+/// Collect as soon as this built-in is done.
+/// rb: GC.__run/0
+fn gc_run(mut vm: Vm, a: Args) -> u64 { vm.heap.tally.asked = true; vm.set_limit(); NIL }
+/// rb: GC.count/0
+fn gc_count(mut vm: Vm, a: Args) -> u64 { int(vm.heap.runs.to_i64()) }
+/// rb: GC.enable/0
+fn gc_enable(mut vm: Vm, a: Args) -> u64 { let was = vm.heap.tally.off; vm.heap.tally.off = false; vm.set_limit(); of_bool(was) }
+/// rb: GC.disable/0
+fn gc_disable(mut vm: Vm, a: Args) -> u64 { let was = vm.heap.tally.off; vm.heap.tally.off = true; vm.set_limit(); of_bool(was) }
+/// rb: GC.__stress=/1
+fn gc_set_stress(mut vm: Vm, a: Args) -> u64 { vm.heap.stress = truthy(vm.st[a.at + 1]); vm.set_limit(); vm.st[a.at + 1] }
+/// rb: GC.measure_total_time/0
+fn gc_timed(mut vm: Vm, a: Args) -> u64 { of_bool(!vm.heap.tally.untimed) }
+/// rb: GC.measure_total_time=/1
+fn gc_set_timed(mut vm: Vm, a: Args) -> u64 { vm.heap.tally.untimed = !truthy(vm.st[a.at + 1]); vm.st[a.at + 1] }
+/// rb: GC.total_time/0
+fn gc_total_time(mut vm: Vm, a: Args) -> u64 { int((vm.heap.tally.marking + vm.heap.tally.sweeping).to_i64()) }
+/// Whether the program asked for the last collection.
+/// rb: GC.__by_hand/0
+fn gc_by_hand(mut vm: Vm, a: Args) -> u64 { of_bool(vm.heap.tally.by_hand) }
+
+/// Objects made so far: read before and after a block, it says how many the block made.
+/// rb: GC.__made/0
+fn gc_made(mut vm: Vm, a: Args) -> u64 { int((vm.heap.tally.made + vm.heap.born - vm.heap.tally.bulk).to_i64()) }
+/// rb: GC.__numbers/0
+fn gc_numbers(mut vm: Vm, a: Args) -> u64 {
+    let (slots, free) = vm.gc_slots()
+    let t = vm.heap.tally
+    let out: Vec<u64> = []
+    for n in [slots, free, vm.heap.live, vm.weak.due.len(), t.bulk * 64, t.marking, t.sweeping] { out.push(int(n.to_i64())) }
+    vm.arr_new(move out)
+}
+
+/// rb: GC.__watched?/0
+fn gc_watched(mut vm: Vm, a: Args) -> u64 { of_bool(vm.heap.tally.watch) }
+/// rb: GC.__watch=/1
+fn gc_watch(mut vm: Vm, a: Args) -> u64 { vm.heap.tally.watch = truthy(vm.st[a.at + 1]); NIL }
+/// rb: GC.__forget/0
+fn gc_forget_runs(mut vm: Vm, a: Args) -> u64 { vm.heap.tally.records = []; NIL }
+/// rb: GC.__records/0
+fn gc_records(mut vm: Vm, a: Args) -> u64 {
+    let out: Vec<u64> = []
+    for r in vm.heap.tally.records {
+        out.push(vm.arr_new([int(r.at.to_i64()), int(r.took.to_i64()), int(r.live.to_i64()), int(r.slots.to_i64()), of_bool(r.by_hand)]))
+    }
+    vm.arr_new(move out)
+}

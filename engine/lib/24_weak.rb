@@ -154,9 +154,7 @@ module ObjectSpace
     ObjectSpace.__all(of).each { |x| yield x }.size
   end
 
-  def garbage_collect(full_mark: true, immediate_mark: true, immediate_sweep: true)
-    GC.start
-  end
+  def garbage_collect(full_mark: true, immediate_mark: true, immediate_sweep: true) = GC.__run
 
   def count_objects(into = nil)
     raise TypeError, "non-hash given" unless into.nil? || Hash === into

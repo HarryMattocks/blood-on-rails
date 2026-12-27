@@ -90,6 +90,19 @@ fn struct_constant(mut vm: Vm, a: Args) -> u64 {
     of_bool(b.len() > 0 && (b[0] >= 'A' && b[0] <= 'Z' || b[0] >= 128) && std.slice.all(b, { c => alnum(c) || c == '_' || c >= 128 }))
 }
 
+/// A subclass with a name, which it has by the time `inherited` hears of it.
+/// rb: Struct.__named/1
+fn struct_named(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let name = vm.want_name(vm.st[a.at + 1])?
+    let c = vm.class_new("", slot(me).to_u32(), false)
+    vm.const_write(slot(me).to_u32(), name, cls_val(c))?
+    vm.hook(me, vm.n.const_added, sym(name))?
+    vm.singleton(cls_val(c))?
+    vm.hook(me, vm.n.inherited, cls_val(c))?
+    cls_val(c)
+}
+
 /// Make a class with these member names a Struct or Data class. Only such a class can be allocated.
 /// rb: Struct.__setup/2 Data.__setup/2
 fn struct_setup(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
@@ -323,6 +336,8 @@ fn struct_inspect(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let c = vm.real_class(me)
     let data = vm.class_named("Data")
     let name = if vm.classes[c.to_u64()].name.len() > 0 { vm.class_name(c) } else { "" }
+    // One named inside a class or module without a name counts as nameless too.
+    if name.starts_with("#") { name = "" }
     let out = std.bytes.Bytes.new()
     out.push_str(if vm.is_a(me, data) { "#<data " } else { "#<struct " })
     let base = vm.showing.len()

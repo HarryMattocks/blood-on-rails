@@ -469,6 +469,29 @@ fn hash_preset(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 /// rb: Hash#default=/1
 fn hash_set_preset(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_writable(vm.st[a.at])?; let h = slot(vm.st[a.at]); vm.hshs[h].preset = vm.st[a.at + 1]; vm.hshs[h].maker = NIL; vm.st[a.at + 1] }
+/// rb: -Hash#initialize/-1
+fn hash_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    vm.hash_writable(me)?
+    if a.n > (if a.blk != NIL { 0 } else { 1 }) { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected ${if a.blk != NIL { "0" } else { "0..1" }})")? }
+    let h = slot(me)
+    if a.blk != NIL && vm.prcs[slot(a.blk)].lambda {
+        let id = vm.intern("default_proc=")
+        let _ = vm.call(me, id, [a.blk], NIL)?
+        return me
+    }
+    if a.n == 1 {
+        let x = vm.st[a.at + 1]
+        if kind(x) == K_HASH && vm.hshs[slot(x)].kw {
+            vm.hshs[slot(x)].kw = false
+            let id = vm.intern("__keyword_preset")
+            let _ = vm.call(me, id, [], NIL)?
+        }
+        vm.hshs[h].preset = x
+    } else { vm.hshs[h].preset = NIL }
+    vm.hshs[h].maker = a.blk
+    me
+}
 /// rb: Hash#default_proc/0
 fn hash_maker(mut vm: Vm, a: Args) -> u64 { vm.hshs[slot(vm.st[a.at])].maker }
 /// rb: Hash#__maker=/1

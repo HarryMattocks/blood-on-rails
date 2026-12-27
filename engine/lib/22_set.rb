@@ -357,30 +357,37 @@ class Set
     h
   end
 
+  # Yields the groups of nodes that lead to each other, as TSort finds them. Returns the lowest number seen.
+  private def __knot(node, dig, ids, stack, &block)
+    lowest = id = ids[node] = ids.size
+    from = stack.size
+    stack << node
+    dig.fetch(node).each do |child|
+      seen = ids.include?(child) ? ids[child] : __knot(child, dig, ids, stack, &block)
+      lowest = seen if seen && seen < lowest
+    end
+    if id == lowest
+      group = stack.slice!(from..)
+      group.each { |x| ids[x] = nil }
+      yield group
+    end
+    lowest
+  end
+
   def divide(&func)
     func or return enum_for(__method__) { size }
 
     if func.arity == 2
-      require 'tsort'
-
-      class << dig = {}
-        include TSort
-
-        alias tsort_each_node each_key
-        def tsort_each_child(node, &block)
-          fetch(node).each(&block)
-        end
-      end
-
+      dig = {}
       each { |u|
         dig[u] = a = []
         each{ |v| func.call(u, v) and a << v }
       }
 
       set = Set.new()
-      dig.each_strongly_connected_component { |css|
-        set.add(self.class.new(css))
-      }
+      ids = {}
+      stack = []
+      dig.each_key { |node| __knot(node, dig, ids, stack) { |css| set.add(self.class.new(css)) } unless ids.include?(node) }
       set
     else
       Set.new(classify(&func).values)

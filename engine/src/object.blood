@@ -1106,7 +1106,6 @@ fn core_merge_ptr(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn core_merge_kwd(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let h = vm.st[a.at + 1]
     let more = vm.st[a.at + 2]
-    if more == NIL { return h }
     let m = vm.to_hash(more)?
     for (k, v) in vm.pairs(m) { vm.hash_put(h, k, v)? }
     h
