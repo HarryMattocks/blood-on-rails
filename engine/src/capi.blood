@@ -1040,7 +1040,7 @@ fn c_collect(mut vm: Vm) -> u64 needs { Os } fails { Rb } { vm.capi_collect(); i
 fn c_weigh(mut vm: Vm, bytes: u64) -> u64 { vm.heap.weigh(bytes / 64); 0 }
 /// Let the other threads have a turn, and look at interrupts.
 /// c: check_ints
-fn c_check_ints(mut vm: Vm) -> u64 needs { Os } fails { Rb } { if vm.strands.many { vm.give_way() }; vm.poked(false)?; 0 }
+fn c_check_ints(mut vm: Vm) -> u64 needs { Os } fails { Rb } { vm.note_signals(); if vm.strands.many { vm.give_way() }; vm.poked(false)?; 0 }
 /// The running thread, and the hash of the running fiber's variables.
 /// c: thread_now
 fn c_thread_now(mut vm: Vm) -> u64 { vm.strands.threads[vm.strands.thread.to_u64()].obj }

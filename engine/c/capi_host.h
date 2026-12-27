@@ -25,6 +25,8 @@ typedef struct {
   const void *(*enc)(int index);
   /* The address of the engine's Vm while C runs. */
   uint64_t *vm;
+  /* What a signal handler calls besides noting the signal. */
+  void (**on_signal)(void);
   /* The running strand's innermost stay. */
   BorFrame **top;
 } BorHost;

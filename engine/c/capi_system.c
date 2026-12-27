@@ -10,6 +10,7 @@
 #include <math.h>
 #include <poll.h>
 #include <pthread.h>
+#include <semaphore.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -484,12 +485,70 @@ static void unblock(Helper *h, rb_unblock_function_t *ubf, void *arg) {
 int (ruby_native_thread_p)(void) { return helper_here || pthread_equal(pthread_self(), engine_thread); }
 int (ruby_thread_has_gvl_p)(void) { return pthread_equal(pthread_self(), engine_thread); }
 void bor_thread_start(void) { engine_thread = pthread_self(); }
+/* With no other Ruby thread, such C runs right here. Only a signal could want to stop it, and then a watcher, another
+   machine thread, calls its unblock function, again and again until it is done: it may not have been listening yet. */
+static struct { pthread_mutex_t lock; sem_t poked; pthread_t thread; int made, active, wanted; rb_unblock_function_t *ubf; void *arg; } watch = {.lock = PTHREAD_MUTEX_INITIALIZER};
+static void on_poke(int sig);
+static void poke_watcher(void) { watch.wanted = 1; sem_post(&watch.poked); }
+static void *watcher(void *p) {
+  for (;;) {
+    while (sem_wait(&watch.poked)) {}
+    for (;;) {
+      pthread_mutex_lock(&watch.lock);
+      int go = watch.active && watch.wanted;
+      if (go) { if (watch.ubf == RUBY_UBF_IO || watch.ubf == RUBY_UBF_PROCESS) pthread_kill(engine_thread, SIGVTALRM); else watch.ubf(watch.arg); }
+      pthread_mutex_unlock(&watch.lock);
+      if (!go) break;
+      usleep(10000);
+    }
+  }
+  return 0;
+}
+static int watcher_start(void) {
+  if (watch.made) return watch.made > 0;
+  struct sigaction now, poke = {.sa_handler = on_poke};
+  sigaction(SIGVTALRM, 0, &now);
+  if (now.sa_handler == SIG_DFL) sigaction(SIGVTALRM, &poke, 0);
+  sem_init(&watch.poked, 0, 0);
+  sigset_t all, was;
+  sigfillset(&all);
+  pthread_sigmask(SIG_SETMASK, &all, &was);
+  watch.made = pthread_create(&watch.thread, 0, watcher, 0) ? -1 : 1;
+  pthread_sigmask(SIG_SETMASK, &was, 0);
+  return watch.made > 0;
+}
+static void *run_here(void *(*f)(void *), void *arg, rb_unblock_function_t *ubf, void *arg2, int keep) {
+  pthread_mutex_lock(&watch.lock);
+  watch.ubf = ubf;
+  watch.arg = arg2;
+  watch.wanted = 0;
+  watch.active = 1;
+  pthread_mutex_unlock(&watch.lock);
+  *bor_host.on_signal = poke_watcher;
+  errno = keep;
+  void *r = f(arg);
+  keep = errno;
+  *bor_host.on_signal = 0;
+  pthread_mutex_lock(&watch.lock);
+  watch.active = 0;
+  pthread_mutex_unlock(&watch.lock);
+  errno = keep;
+  return r;
+}
 void *(rb_nogvl)(void *(*f)(void *), void *arg, rb_unblock_function_t *ubf, void *arg2, int flags) {
   int keep = errno, soft = flags & RB_NOGVL_INTR_FAIL;
   if (!soft) ask0(check_ints);
   Helper *h = 0;
   /* Nobody is waiting and nothing could stop it: no need for another thread. */
-  if (ubf || ask0(thread_count) > 1) { h = idle; if (h) idle = h->next; else h = helper_new(); }
+  int alone = ask0(thread_count) <= 1;
+  if (alone && ubf && !*bor_host.on_signal && watcher_start()) {
+    void *r = run_here(f, arg, ubf, arg2, keep);
+    keep = errno;
+    if (!soft) ask0(check_ints);
+    errno = keep;
+    return r;
+  }
+  if (ubf || !alone) { h = idle; if (h) idle = h->next; else h = helper_new(); }
   if (!h) {
     errno = keep;
     void *r = f(arg);

@@ -195,8 +195,11 @@ int bor_stack_part(uint32_t id, char **from, char **to) {
 static _Atomic uint64_t raised;
 static int wake[2] = {-1, -1};
 
+/* C that has let go of the lock is running on this thread: a signal must reach it (c/capi_system.c). */
+void (*bor_on_signal)(void);
 static void on_signal(int sig) {
   int keep = errno;
+  if (bor_on_signal) bor_on_signal();
   atomic_fetch_or(&raised, 1ull << (sig & 63));
   if (wake[1] >= 0) { ssize_t n = write(wake[1], "!", 1); (void)n; }
   errno = keep;

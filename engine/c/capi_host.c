@@ -15,6 +15,7 @@ extern uint64_t bor_api(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_
 
 extern const void *bor_enc(int index);
 
+extern void (*bor_on_signal)(void);
 static BorLib lib;
 /* A Vec of one Vm for the engine to find itself in, and one for lists over C's memory. */
 static uint64_t cell[3], lent[3];
@@ -64,6 +65,7 @@ int64_t bor_capi_start(const char *path, size_t len, uint64_t away, char *why, s
   host.api = bor_api;
   host.enc = bor_enc;
   host.vm = cell;
+  host.on_signal = &bor_on_signal;
   host.top = &bor_stay.top;
   init(&host, &lib);
   return 0;
