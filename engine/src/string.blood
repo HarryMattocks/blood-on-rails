@@ -1172,12 +1172,7 @@ fn str_tilde(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let re = vm.st[a.at + 1]
     let v = vm.st[a.at]
     if kind(re) == K_STR { vm.raise("TypeError", "type mismatch: String given")? }
-    if kind(re) == K_REGEXP {
-        let m = vm.seek(re, v, 0, false)?
-        if m == NIL { return NIL }
-        let (i, _) = vm.match_bytes(m, 0)?
-        return int(vm.char_no(v, i.to_u64()).to_i64())
-    }
+    if kind(re) == K_REGEXP { return vm.re_find(re, v)? }
     let id = vm.intern("=~")
     vm.call(re, id, [v], NIL)?
 }

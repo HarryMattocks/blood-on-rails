@@ -891,7 +891,7 @@ static int preprocess(const char *p, const char *end, rb_encoding *enc, rb_encod
 typedef struct {
     regex_t *reg[VARIANTS];
     int enc[VARIANTS];
-    int n, cur, uses, noisy;
+    int n, cur, uses, noisy, how;
 } Pattern;
 
 static __thread uint64_t time_limit;
@@ -992,6 +992,7 @@ Pattern *bor_re_new(const char *s, size_t len, int enc_index, int how, int optio
     p->reg[0] = reg;
     p->enc[0] = enc->index;
     p->n = p->uses = 1;
+    p->how = enc->how;
     if (info_len >= 4) {
         info[0] = enc->index;
         info[1] = ((options & FIXED) || fixed_enc ? FIXED : 0) | (options & NONE);
@@ -1021,7 +1022,7 @@ size_t bor_re_byte_at(const char *s, size_t len, int enc_index, int how, uint64_
 static regex_t *prepare(Pattern *p, const char *s, size_t len, int enc_index, int how, int state, int fixed, int *failed) {
     int now = p->enc[p->cur];
     if (now == enc_index || (state == 0 && now == 2)) return p->reg[p->cur];
-    if (!(how & ASCII_COMPAT) || (fixed && state != 0)) { *failed = -3; return NULL; }
+    if (!(how & ASCII_COMPAT) || (fixed && (state != 0 || !(p->how & ASCII_COMPAT)))) { *failed = -3; return NULL; }
     if (fixed) return p->reg[p->cur];
     for (int i = 0; i < p->n; i++) if (p->enc[i] == enc_index && !p->noisy) { p->cur = i; return p->reg[i]; }
 

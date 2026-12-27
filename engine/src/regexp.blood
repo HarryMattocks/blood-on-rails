@@ -77,7 +77,7 @@ pub fn Vm.mat_put(mut vm: Vm, move x: Mat) -> u64 {
     v
 }
 pub fn Vm.re_blank(mut vm: Vm, cls: u32) -> u64 {
-    vm.reg_put(move Reg { pattern: 0, src: NIL, enc: 2, opts: 0, groups: 0, limit: 0, frozen: false, cls: if cls == vm.c.regexp { 0 } else { cls } })
+    vm.reg_put(move Reg { pattern: 0, src: NIL, enc: 0, opts: 0, groups: 0, limit: 0, frozen: false, cls: if cls == vm.c.regexp { 0 } else { cls } })
 }
 
 /// A Regexp from the image.
@@ -136,7 +136,8 @@ fn Vm.re_compile(mut vm: Vm, re: u64, text: u64, given: u32) needs { Os } fails 
     vm.regs[r].opts = opts
     vm.regs[r].groups = info[2].to_u32()
     vm.re_source(r, text)
-    if said.len() > 0 || vm.strs[slot(text)].b.len() > 4096 { return }
+    // A pattern with a warning, or one that may still give one (`/n`), is not shared.
+    if said.len() > 0 || opts & 32 != 0 || vm.strs[slot(text)].b.len() > 4096 { return }
     if vm.seen.len() == 0 { for _ in 0..SEEN { vm.seen.push(move Seen { code: 0, text: [], enc: 0, given: 0, pattern: 0, enc_now: 0, opts: 0, groups: 0 }) } }
     if vm.seen[at].pattern != 0 { Onig.free(vm.seen[at].pattern) }
     let b = vm.strs[slot(text)].b.clone()
@@ -257,8 +258,8 @@ fn re_options(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.re_chec
 fn re_casefold(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.re_check(vm.st[a.at])?; of_bool(vm.regs[slot(vm.st[a.at])].opts & 1 != 0) }
 /// rb: Regexp#fixed_encoding?/0
 fn re_fixed(mut vm: Vm, a: Args) -> u64 { of_bool(vm.regs[slot(vm.st[a.at])].opts & 16 != 0) }
-/// rb: Regexp#__enc/0
-fn re_enc(mut vm: Vm, a: Args) -> u64 { int(vm.regs[slot(vm.st[a.at])].enc.to_i64()) }
+/// rb: Regexp#encoding/0
+fn re_enc(mut vm: Vm, a: Args) -> u64 { vm.text.encs[vm.regs[slot(vm.st[a.at])].enc.to_u64()] }
 /// rb: Regexp#hash/0
 fn re_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let re = vm.st[a.at]
@@ -421,7 +422,7 @@ fn Vm.re_run(mut vm: Vm, re: u64, s: u64, from: u64, to: u64, mode: i32, mut at:
         return vm.re_run(re, s, from, to, mode, mut at)?
     }
     match hit {
-        -3 => vm.raise("Encoding::CompatibilityError", "incompatible encoding regexp match (${enc_name(Onig.enc(p).to_u8())} regexp with ${enc_name(enc)} string)")?,
+        -3 => vm.raise("Encoding::CompatibilityError", "incompatible encoding regexp match (${enc_name(vm.regs[slot(re)].enc)} regexp with ${enc_name(enc)} string)")?,
         -4 => vm.raise("Regexp::TimeoutError", "regexp match timeout")?,
         -5 => { let t = std.text.from_utf8_lossy(taken(0)); let d = std.text.from_utf8_lossy(vm.re_show(re)); vm.raise("RegexpError", "$t: $d")? },
         _ => { let t = std.text.from_utf8_lossy(taken(0)); vm.raise("ArgumentError", t)? },

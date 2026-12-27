@@ -45,7 +45,6 @@ class Regexp
   end
 
   def named_captures = __groups.to_h
-  def encoding = source.encoding
 end
 
 class MatchData

@@ -27,6 +27,8 @@ pub struct Strand {
     st: Vec<u64>, frames: Vec<Frame>, pending: Vec<Pending>, now: Pending, showing: Vec<u64>, held: Vec<u64>, floor: u64, depth: u32, native: u32,
     /// The Fiber or Thread, and what it runs when it first gets a turn.
     obj: u64, body: u64,
+    /// `$~` of the block it runs.
+    last: u64,
     pass: u64, how: u8, thread: u32, serial: u64, live: bool, root: bool, begun: bool,
 }
 
@@ -52,7 +54,7 @@ const TURN: u64 = 10000000
 
 fn Strand.empty() -> Strand {
     Strand { st: [], frames: [], pending: [], now: Pending { kind: .Raise, val: NIL, target: 0, iseq: 0 }, showing: [], held: [], floor: 0, depth: 0, native: 0,
-        obj: NIL, body: NIL, pass: NIL, how: GIVE, thread: 0, serial: 1, live: true, root: false, begun: false }
+        obj: NIL, body: NIL, last: NIL, pass: NIL, how: GIVE, thread: 0, serial: 1, live: true, root: false, begun: false }
 }
 
 pub fn Strands.new() -> Strands {
@@ -216,6 +218,7 @@ pub fn Vm.mark_strands(mut vm: Vm, first: bool, mut done: Vec<bool>) -> bool {
         done[vm.strands.now.to_u64()] = true
         let s = vm.strands.all[vm.strands.now.to_u64()].obj
         vm.heap.mark(s)
+        vm.heap.mark(vm.strands.all[vm.strands.now.to_u64()].last)
     }
     for i in 0..vm.strands.all.len() {
         if done[i] || !vm.strands.all[i].live { continue }
@@ -232,6 +235,7 @@ fn Vm.mark_strand(mut vm: Vm, i: u64) {
     let s = vm.strands.all[i]
     vm.heap.mark(s.obj)
     vm.heap.mark(s.body)
+    vm.heap.mark(s.last)
     vm.heap.mark(s.pass)
     vm.heap.mark(s.now.val)
     for x in s.st { vm.heap.mark(x) }

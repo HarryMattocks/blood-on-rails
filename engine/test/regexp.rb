@@ -127,3 +127,16 @@ e { "\xff" =~ /a/ }
 e { "\xff" =~ /é/ }
 f = 200.times.map { |i| Regexp.new("k#{i}(\\d)") }
 t { f.each_with_index.sum { |q, i| q.match("k#{i}7")[1].to_i } }
+# A thread's or fiber's block has its own last match.
+"foo" =~ /(o+)/
+t { Thread.new { a = $1; "bar" =~ /(a)/; [a, $1, [1].map { "xyz" =~ /(y)/; $1 }, $1] }.value }
+t { [$~, $1] }
+def deep = ("deep" =~ /(e)/; Thread.new { "in" =~ /(n)/; deep2 + $1 }.value + $1)
+def deep2 = ("two" =~ /(w)/; $1)
+t { "foo" =~ /(o+)/; [Fiber.new { [$1, "bar" =~ /(a)/, Fiber.yield($1), $1] }.then { |f| [f.resume, $1, "q" =~ /(q)/, f.resume(5), $1] }, deep] }
+t { "x" =~ /\Kx/; ["abc" =~ /b\Kc/, $~.begin(0)] }
+t { Regexp.allocate.encoding }
+e { Regexp.new("".dup.force_encoding("UTF-16LE"), Regexp::FIXEDENCODING) =~ " " }
+e { /a/ =~ "a".encode("UTF-16LE") }
+e { [/日/ =~ "あ日".encode("EUC-JP"), 1] }
+3.times { |i| /l(.)/ =~ "é" if i == 1; e { /l(.)/ =~ "a".encode("UTF-16LE") } }

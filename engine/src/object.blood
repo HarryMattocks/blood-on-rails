@@ -1250,8 +1250,19 @@ fn Vm.match_env(vm: Vm) -> u64 {
     }
     0
 }
-pub fn Vm.last_match(vm: Vm) -> u64 { vm.envs[vm.match_env()].last }
-pub fn Vm.set_match(mut vm: Vm, m: u64) { let e = vm.match_env(); vm.envs[e].last = m }
+/// Whether `env` is where the block began that a Fiber or Thread runs. That block has a last match of its own.
+fn Vm.match_apart(vm: Vm, env: u64) -> bool {
+    if vm.strands.now == 0 { return false }
+    for f in vm.frames {
+        if vm.in_engine(f.iseq) { continue }
+        let e = f.env
+        while vm.envs[slot(e)].up != NIL { e = vm.envs[slot(e)].up }
+        return slot(e) == env
+    }
+    false
+}
+pub fn Vm.last_match(vm: Vm) -> u64 { let e = vm.match_env(); if vm.match_apart(e) { vm.strands.all[vm.strands.now.to_u64()].last } else { vm.envs[e].last } }
+pub fn Vm.set_match(mut vm: Vm, m: u64) { let e = vm.match_env(); if vm.match_apart(e) { vm.strands.all[vm.strands.now.to_u64()].last = m } else { vm.envs[e].last = m } }
 
 /// `$1`, `$&` and friends, and the hidden state of flip-flops.
 pub fn Vm.special_get(mut vm: Vm, key: u32, what: u32) -> u64 needs { Os } fails { Rb } {
