@@ -83,6 +83,8 @@ fn class_new_obj(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         vm.classes[c].new_init = m
         vm.classes[c].new_epoch = vm.epoch
     }
+    // A class may have no initialize any more.
+    if m == 0 { let args = vm.st[a.at + 1..vm.st.len()].to_vec(); let _ = vm.no_method(v, vm.n.initialize, 0, false, args)?; return v }
     vm.apply(m, a.at, vm.st.len() - a.at - 1, kw, a.blk, F_NEW)?
     MOVED
 }
@@ -309,6 +311,12 @@ fn Vm.iseq_where(mut vm: Vm, i: u32) -> u64 needs { Os } {
     vm.arr_new([path, int(vm.iseqs[s].line.to_i64())])
 }
 
+/// rb: -Kernel#iterator?/0
+fn k_iterator(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let given = k_block_given(mut vm, a)
+    vm.deprecated("iterator? is deprecated; use block_given? instead")?
+    given
+}
 /// rb: -Kernel#block_given?/0
 fn k_block_given(mut vm: Vm, a: Args) -> u64 { of_bool(vm.frame_block(vm.frames.len() - 1) != NIL) }
 

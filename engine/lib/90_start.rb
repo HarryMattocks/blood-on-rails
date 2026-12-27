@@ -1,7 +1,7 @@
 module Kernel
   class << self
     %i[Array Complex Float Hash Integer Rational String __callee__ __dir__ __method__ ` abort at_exit autoload autoload? binding
-       block_given? caller caller_locations catch eval exec exit exit! fail fork format gets global_variables lambda load
+       block_given? iterator? caller caller_locations catch eval exec exit exit! fail fork format gets global_variables lambda load
        local_variables loop open p print printf proc putc puts raise rand readline readlines require require_relative select
        set_trace_func sleep spawn sprintf srand syscall system test throw trace_var trap untrace_var warn].each do |name|
       define_method(name, Kernel.instance_method(name)) if Kernel.private_method_defined?(name)

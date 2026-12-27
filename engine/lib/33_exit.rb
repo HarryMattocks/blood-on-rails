@@ -18,7 +18,7 @@ module Kernel
   def __exit_status(status) = status == true ? 0 : status == false ? 1 : Integer.__int32(status)
 
   def at_exit(&block)
-    raise ArgumentError, "called without block" unless block
+    raise ArgumentError, "called without a block" unless block
 
     ($__at_exit ||= []) << block
     block
@@ -102,4 +102,11 @@ module Kernel
   end
 
   def __report(error) = __ending(error)[2] && $stderr.write(error.full_message)
+end
+
+class Binding
+  def irb
+    require "irb"
+    irb
+  end
 end
