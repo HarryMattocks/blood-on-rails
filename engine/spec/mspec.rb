@@ -355,13 +355,31 @@ class Object
   end
 
   def ruby_bug(_id, range) = ruby_version_is(range) ? nil : yield
-  def platform_is(*names, **opts) = (names.empty? || names.include?(:linux)) && (!opts[:c_long_size] || opts[:c_long_size] == 64) && (!opts[:pointer_size] || opts[:pointer_size] == 64) ? yield : nil
-  def platform_is_not(*names) = names.include?(:linux) ? nil : yield
+  # Without a block, the two platform guards answer whether they match.
+  def platform_is(*names, **opts)
+    match = (names.empty? || names.include?(:linux)) && (!opts[:c_long_size] || opts[:c_long_size] == 64) && (!opts[:pointer_size] || opts[:pointer_size] == 64)
+    block_given? ? (yield if match) : match
+  end
+
+  def platform_is_not(*names)
+    match = !names.include?(:linux)
+    block_given? ? (yield if match) : match
+  end
+
   def not_supported_on(*) = yield
   def guard(test) = test.call ? yield : nil
   def guard_not(test) = test.call ? nil : yield
   def as_superuser = nil
   def as_user = yield
+
+  # Hours are ahead of UTC here, and behind it in TZ.
+  def with_timezone(name, offset = nil, daylight_saving_zone = "")
+    old = ENV["TZ"]
+    ENV["TZ"] = "#{name}#{"#{-offset}:00:00" if offset}#{daylight_saving_zone}"
+    yield
+  ensure
+    ENV["TZ"] = old
+  end
 
   def suppress_warning
     old = $VERBOSE

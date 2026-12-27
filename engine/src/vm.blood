@@ -482,6 +482,8 @@ pub fn Vm.raise(mut vm: Vm, cls: str, msg: str) -> u64 needs { Os } fails { Rb }
     let c = vm.class_named(cls)
     let e = vm.obj_new(c)
     let text = vm.text(msg)
+    // C code makes its messages as bytes, unless they hold other text.
+    if vm.is_ascii(text) { vm.strs[slot(text)].enc = BINARY }
     vm.iv_put(e, vm.n.at_message, text)
     vm.raise_value(e)?
 }
@@ -510,7 +512,10 @@ pub fn Vm.raise_value(mut vm: Vm, e: u64) -> u64 needs { Os } fails { Rb } {
         vm.iv_put(e, bt, raw)
         let cause = vm.n.at_cause
         let seen = vm.current_error()
-        if vm.iv_get(e, cause) == UNDEF && seen != e { vm.iv_put(e, cause, seen) }
+        if vm.iv_get(e, cause) == UNDEF && seen != e {
+            vm.iv_put(e, cause, seen)
+            if seen != NIL { let caused = vm.intern("@__caused"); vm.iv_put(seen, caused, TRUE) }
+        }
     }
     vm.now = Pending { kind: .Raise, val: e, target: 0, iseq: 0 }
 }

@@ -132,7 +132,7 @@ module Kernel
   end
 
   def throw(tag, value = nil)
-    __raise(UncaughtThrowError.new(tag, value, "uncaught throw #{tag.inspect}"))
+    __raise(UncaughtThrowError.new(tag, value, "uncaught throw %p".b))
   end
 
   def pp(*items) = p(*items)

@@ -380,10 +380,11 @@ fn Vm.dispatch(mut vm: Vm, m: u32, cls: u32, mid: u32, at: u64, argc: u64, kw: u
         vm.apply(mm, at, argc + 1, kw, blk, 0)?
         return
     }
-    let _ = vm.no_method(vm.st[at], mid, vis, false)?
+    let args = vm.st[at + 1..at + 1 + argc].to_vec()
+    let _ = vm.no_method(vm.st[at], mid, vis, false, args)?
 }
 
-pub fn Vm.no_method(mut vm: Vm, me: u64, mid: u32, vis: u8, bare: bool) -> u64 needs { Os } fails { Rb } {
+pub fn Vm.no_method(mut vm: Vm, me: u64, mid: u32, vis: u8, bare: bool, args: [u64]) -> u64 needs { Os } fails { Rb } {
     let what = vm.who(me)
     let name = vm.syms[mid.to_u64()].clone()
     let c = vm.class_named(if bare { "NameError" } else { "NoMethodError" })
@@ -395,6 +396,7 @@ pub fn Vm.no_method(mut vm: Vm, me: u64, mid: u32, vis: u8, bare: bool) -> u64 n
     vm.iv_set(e, at_name, sym(mid))?
     let at_receiver = vm.intern("@__receiver")
     vm.iv_set(e, at_receiver, me)?
+    if !bare { let at_args = vm.intern("@__args"); let list = vm.arr_new(args.to_vec()); vm.iv_put(e, at_args, list) }
     vm.raise_value(e)?
 }
 
@@ -672,7 +674,7 @@ fn Vm.call_site(mut vm: Vm, si: u64, blk_iseq: u32, mode: u8) needs { Os } fails
     if m == 0 && flags & A_VCALL != 0 {
         // A bare `foo` may have been meant as a local variable. `foo()`, `self.foo` and `send(:foo)` may not.
         let mm = vm.find(cls, vm.n.method_missing, 0)
-        if mm != 0 && vm.methods[mm.to_u64()].how == .Native { let _ = vm.no_method(vm.st[at], mid, 0, true)? }
+        if mm != 0 && vm.methods[mm.to_u64()].how == .Native { let _ = vm.no_method(vm.st[at], mid, 0, true, [])? }
     }
     vm.dispatch(m, cls, mid, at, argc, kw, blk, flags & (A_FCALL | A_VCALL) != 0)?
 }

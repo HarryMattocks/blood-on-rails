@@ -1,0 +1,1287 @@
+/// Marshal: objects as bytes in format 4.8, and back, after CRuby's marshal.c.
+///
+/// A dump numbers the objects it writes in order, so that a second meeting is a link to the first. Symbols have
+/// numbers of their own.
+namespace rb
+
+/// What some hidden instance variables are called in a dump. The rest just lose the `@__`.
+const DUMP_NAMES: [(str, str); 6] = [("@__message", "mesg"), ("@__private", "private_call?"), ("@__path", "@path"), ("@__reason", "@reason"),
+    ("@__exit_value", "@exit_value"), ("@__locations", "bt_locations")]
+/// How many bytes wait before a stream gets them, as in stdio.
+const DUMP_BUFFER: u64 = 8192
+/// The least machine stack to go one level deeper with.
+const DUMP_STACK: u64 = 524288
+/// Classes whose objects keep what they hold in C in CRuby, for those that show nothing of it here. IO is no such class,
+/// but has a message of its own.
+const SEALED: [str; 12] = ["Thread", "Thread::Mutex", "Monitor", "Encoding::Converter", "ObjectSpace::WeakMap", "ObjectSpace::WeakKeyMap", "Dir", "File::Stat",
+    "ThreadGroup", "Fiber", "Enumerator", "IO"]
+
+const HAS_MARSHAL: u8 = 1
+const HAS_DUMP: u8 = 2
+const MUST_ASK: u8 = 4
+const IS_SEALED: u8 = 8
+const IS_DONE: u8 = 16
+const IS_LIST: u8 = 32
+const IS_PAIRS: u8 = 64
+const IS_PLAIN: u8 = 128
+
+struct Dump {
+    out: Vec<u8>, dest: u64,
+    symbols: Map<u32, u64>,
+    seen: Map<u64, u64>, count: u64,
+    /// Names of encodings written so far, which links can point at.
+    encs: Map<u8, u64>,
+    /// Objects whose _dump string is being written.
+    inside: Vec<u64>,
+    /// The symbol for each class met, and whether its objects have `marshal_dump` or `_dump`.
+    paths: Map<u32, u32>, ways: Map<u32, u8>,
+}
+
+// ---------- writing the small parts ----------
+
+/// Give the stream what is waiting, once there is enough.
+@inline fn Vm.dump_flow(mut vm: Vm, mut d: Dump) needs { Os } fails { Rb } {
+    if d.dest != NIL && d.out.len() >= DUMP_BUFFER { vm.dump_send(mut d)? }
+}
+fn Vm.dump_send(mut vm: Vm, mut d: Dump) needs { Os } fails { Rb } {
+    let b = d.out.clone()
+    d.out.truncate(0)
+    let s = vm.str_with(move b, BINARY)
+    let write = vm.intern("write")
+    let _ = vm.call(d.dest, write, [s], NIL)?
+}
+@inline fn Vm.dump_byte(mut vm: Vm, mut d: Dump, c: u8) needs { Os } fails { Rb } { d.out.push(c); vm.dump_flow(mut d)? }
+
+fn Vm.dump_long(mut vm: Vm, mut d: Dump, n: i64) needs { Os } fails { Rb } {
+    if n >> 31 != 0 && n >> 31 != -1 { vm.raise("TypeError", "long too big to dump")? }
+    if n == 0 { d.out.push(0) }
+    else if n > 0 && n < 123 { d.out.push((n + 5).to_u8()) }
+    else if n < 0 && n > -124 { d.out.push((n - 5 & 255).to_u8()) }
+    else {
+        let at = d.out.len()
+        d.out.push(0)
+        let x = n
+        let size: i64 = 0
+        loop {
+            d.out.push((x & 255).to_u8())
+            x = x >> 8
+            size = size + 1
+            if x == 0 { d.out[at] = size.to_u8(); break }
+            if x == -1 { d.out[at] = (256 - size).to_u8(); break }
+        }
+    }
+    vm.dump_flow(mut d)?
+}
+/// A length and the bytes.
+fn Vm.dump_bytes(mut vm: Vm, mut d: Dump, b: [u8]) needs { Os } fails { Rb } {
+    vm.dump_long(mut d, b.len().to_i64())?
+    d.out.push_bytes(b)
+    vm.dump_flow(mut d)?
+}
+fn Vm.dump_text(mut vm: Vm, mut d: Dump, v: u64) needs { Os } fails { Rb } {
+    vm.dump_long(mut d, vm.strs[slot(v)].b.len().to_i64())?
+    d.out.push_bytes(vm.strs[slot(v)].b)
+    vm.dump_flow(mut d)?
+}
+
+/// The fewest digits that read back the same, written shorter than Float#to_s does.
+@inline(never) fn Vm.dump_float(mut vm: Vm, mut d: Dump, x: f64) needs { Os } fails { Rb } {
+    if x.is_nan() { vm.dump_bytes(mut d, "nan")?; return }
+    if x.is_infinite() { vm.dump_bytes(mut d, if x < 0.0 { "-inf" } else { "inf" })?; return }
+    if x == 0.0 { vm.dump_bytes(mut d, if x.to_bits() >> 63 == 1 { "-0" } else { "0" })?; return }
+    let text = f_text(x)
+    let b: [u8] = text
+    let digits: Vec<u8> = []
+    // The value is 0.DIGITS times ten to the power `point`.
+    let point: i64 = 0
+    let dot = false
+    let i: u64 = 0
+    if b[0] == '-' { i = 1 }
+    while i < b.len() && b[i] != 'e' {
+        if b[i] == '.' { dot = true }
+        else if digits.len() == 0 && b[i] == '0' { if dot { point = point - 1 } }
+        else { digits.push(b[i]); if !dot { point = point + 1 } }
+        i = i + 1
+    }
+    if i < b.len() {
+        let neg = b[i + 1] == '-'
+        let e: i64 = 0
+        i = i + 2
+        while i < b.len() { e = e * 10 + (b[i] - '0').to_i64(); i = i + 1 }
+        point = if neg { point - e } else { point + e }
+    }
+    while digits[digits.len() - 1] == '0' { digits.truncate(digits.len() - 1) }
+    let n = digits.len().to_i64()
+    let out: Vec<u8> = []
+    if x < 0.0 { out.push('-') }
+    if point < -3 || point > n {
+        out.push(digits[0])
+        if n > 1 { out.push('.'); out.push_bytes(digits[1..digits.len()]) }
+        out.push('e')
+        let e = "${point - 1}"
+        out.push_bytes(e)
+    } else if point > 0 {
+        out.push_bytes(digits[0..point.to_u64()])
+        if n > point { out.push('.'); out.push_bytes(digits[point.to_u64()..digits.len()]) }
+    } else {
+        out.push_bytes("0.")
+        for _ in point..0 { out.push('0') }
+        out.push_bytes(digits)
+    }
+    vm.dump_bytes(mut d, out)?
+}
+
+// ---------- encodings and symbols ----------
+
+/// The pair that says what a string's encoding is. Binary has none, and is not asked for.
+fn Vm.dump_enc(mut vm: Vm, mut d: Dump, e: u8, limit: i64) needs { Os } fails { Rb } {
+    if e == ASCII || e == UTF8 {
+        let short = vm.intern("E")
+        vm.dump_symbol(mut d, short)?
+        vm.dump_byte(mut d, if e == UTF8 { 'T' } else { 'F' })?
+        return
+    }
+    let long = vm.intern("encoding")
+    vm.dump_symbol(mut d, long)?
+    let name = match d.encs.lookup(e) { .Some(s) => s, .None => { let s = vm.str_new(enc_name(e)); vm.strs[slot(s)].enc = BINARY; d.encs.insert(e, s); s } }
+    vm.dump_object(mut d, name, if limit >= 0 { limit + 1 } else { limit })?
+}
+
+fn Vm.dump_symbol(mut vm: Vm, mut d: Dump, id: u32) needs { Os } fails { Rb } {
+    if d.symbols.lookup(id) is .Some(n) { vm.dump_byte(mut d, ';')?; vm.dump_long(mut d, n.to_i64())?; return }
+    let s = vm.sym_str(id)
+    vm.dump_name(mut d, s, ':', id)?
+}
+/// Text that carries its encoding only when that matters: a symbol, or the path of a class or module.
+fn Vm.dump_name(mut vm: Vm, mut d: Dump, s: u64, mark: u8, id: u32) needs { Os } fails { Rb } {
+    let e = vm.strs[slot(s)].enc
+    let tell = e != BINARY && !vm.is_ascii(s)
+    if tell { vm.dump_byte(mut d, 'I')? }
+    vm.dump_byte(mut d, mark)?
+    vm.dump_text(mut d, s)?
+    if mark == ':' { d.symbols.insert(id, d.symbols.len()) }
+    if tell { vm.dump_long(mut d, 1)?; vm.dump_enc(mut d, e, 1)? }
+}
+
+// ---------- classes ----------
+
+fn Vm.dump_named(mut vm: Vm, what: str, path: str) needs { Os } fails { Rb } {
+    if path.starts_with("#") { let _ = vm.raise("TypeError", "can't dump anonymous $what $path")? }
+}
+/// The path of a class, once it is sure to lead back to it.
+fn Vm.dump_path(mut vm: Vm, cls: u32) -> str needs { Os } fails { Rb } {
+    let path = vm.class_name(cls)
+    vm.dump_named(if vm.classes[cls.to_u64()].module { "module" } else { "class" }, path)?
+    if vm.class_at(path)? != cls { vm.raise("TypeError", "$path can't be referred to")? }
+    path
+}
+/// The class or module at a path such as `A::B`.
+fn Vm.class_at(mut vm: Vm, path: str) -> u32 needs { Os } fails { Rb } {
+    let b: [u8] = path
+    if b.len() == 0 || b[0] == '#' { vm.raise("ArgumentError", "can't retrieve anonymous class $path")? }
+    let at = vm.c.object
+    let i: u64 = 0
+    while i < b.len() {
+        let from = i
+        while i < b.len() && b[i] != ':' { i = i + 1 }
+        let to = i
+        let whole = true
+        if i < b.len() { if i + 1 < b.len() && b[i + 1] == ':' { i = i + 2 } else { whole = false } }
+        let v = UNDEF
+        if whole { let id = vm.intern(path[from..to].clone()); v = vm.const_lookup(at, id, false, false)? }
+        if v == UNDEF { vm.raise("ArgumentError", "undefined class/module ${path[0..i]}")? }
+        if kind(v) != K_CLASS { vm.raise("TypeError", "$path does not refer to class/module")? }
+        at = slot(v).to_u32()
+    }
+    at
+}
+fn Vm.dump_class_symbol(mut vm: Vm, mut d: Dump, cls: u32) needs { Os } fails { Rb } {
+    let id = match d.paths.lookup(cls) { .Some(id) => id, .None => { let path = vm.dump_path(cls)?; let id = vm.intern(path); d.paths.insert(cls, id); id } }
+    vm.dump_symbol(mut d, id)?
+}
+
+/// The modules an object was extended with. A singleton class with anything of its own has no place in a dump.
+fn Vm.dump_extended(mut vm: Vm, mut d: Dump, v: u64) needs { Os } fails { Rb } {
+    let c = vm.class_of(v)
+    if !vm.classes[c.to_u64()].single { return }
+    let own = vm.classes[c.to_u64()].methods.len() > 0
+    for k in vm.classes[c.to_u64()].iv.keys() { if !vm.syms[k.to_u64()].starts_with("@__") { own = true } }
+    if own { vm.raise("TypeError", "singleton can't be dumped")? }
+    let real = vm.real_class(v)
+    let front = vm.classes[c.to_u64()].prepends.len() > 0
+    let list = vm.classes[c.to_u64()].mro.clone()
+    for i in 0..list.len() - vm.classes[real.to_u64()].mro.len() {
+        let m = list[i]
+        // With something prepended, the class itself appears between the two groups.
+        if m == c { if !front { continue }; m = real }
+        let path = vm.class_name(m)
+        vm.dump_byte(mut d, 'e')?
+        vm.dump_named("class", path)?
+        let id = vm.intern(path)
+        vm.dump_symbol(mut d, id)?
+    }
+}
+fn Vm.dump_class(mut vm: Vm, mut d: Dump, mark: u8, v: u64, modules: bool) needs { Os } fails { Rb } {
+    if modules { vm.dump_extended(mut d, v)? }
+    let c = vm.real_class(v)
+    vm.dump_byte(mut d, mark)?
+    vm.dump_class_symbol(mut d, c)?
+}
+/// Say the class of a string, array, hash or regexp that has one of its own.
+fn Vm.dump_subclass(mut vm: Vm, mut d: Dump, v: u64, usual: u32) needs { Os } fails { Rb } {
+    vm.dump_extended(mut d, v)?
+    let c = vm.real_class(v)
+    if c != usual { vm.dump_byte(mut d, 'C')?; vm.dump_class_symbol(mut d, c)? }
+}
+
+// ---------- instance variables ----------
+
+fn Vm.dump_ivars(mut vm: Vm, v: u64) -> Vec<u32> {
+    let list = vm.ivars(v)
+    list.retain { n => vm.iv_get(v, n) != UNDEF }
+    list
+}
+/// Whether an object's variables follow it after `I`. Those of plain objects are in the object itself.
+fn Vm.dump_apart(mut vm: Vm, v: u64) -> bool {
+    match kind(v) { K_CLASS => false, K_OBJECT => vm.has_members(v) || vm.dump_sealed(v), _ => true }
+}
+/// How many pairs come after `I`: the encoding, the mark for keywords, and the variables.
+fn Vm.dump_extras(mut vm: Vm, v: u64, enc: u8) -> u64 {
+    let n = if enc != BINARY { 1u64 } else { 0 }
+    if !vm.dump_apart(v) { return n }
+    if kind(v) == K_HASH && vm.hshs[slot(v)].kw { n = n + 1 }
+    if kind(v) == K_OBJECT || vm.extra.contains(v) { n = n + vm.dump_ivars(v).len() }
+    n
+}
+fn Vm.dump_enc_of(vm: Vm, v: u64) -> u8 { match kind(v) { K_STR => vm.strs[slot(v)].enc, K_REGEXP => vm.regs[slot(v)].enc, _ => BINARY } }
+
+fn Vm.dump_after(mut vm: Vm, mut d: Dump, n: u64, v: u64, enc: u8, me: u64, limit: i64) needs { Os } fails { Rb } {
+    vm.dump_long(mut d, n.to_i64())?
+    if enc != BINARY { vm.dump_enc(mut d, enc, limit)? }
+    if !vm.dump_apart(v) { return }
+    if kind(v) == K_HASH && vm.hshs[slot(v)].kw {
+        let mark = vm.intern("K")
+        vm.dump_symbol(mut d, mark)?
+        vm.dump_byte(mut d, 'T')?
+    }
+    if kind(v) == K_OBJECT || vm.extra.contains(v) { let list = vm.dump_ivars(v); vm.dump_pairs(mut d, v, list, me, limit)? }
+}
+fn Vm.dump_pairs(mut vm: Vm, mut d: Dump, v: u64, list: [u32], me: u64, limit: i64) needs { Os } fails { Rb } {
+    let before = vm.dump_ivars(me)
+    for name in list { let x = vm.dump_pair(mut d, v, name)?; vm.dump_object(mut d, x, limit)? }
+    vm.dump_same(me, before)?
+}
+/// Dump the name of a variable, and give its value.
+@inline(never) fn Vm.dump_pair(mut vm: Vm, mut d: Dump, v: u64, name: u32) -> u64 needs { Os } fails { Rb } {
+    vm.dump_symbol(mut d, name)?
+    let x = vm.iv_get(v, name)
+    if x == UNDEF { return NIL }
+    vm.hold_on(x)
+    x
+}
+@inline(never) fn Vm.dump_same(mut vm: Vm, me: u64, before: [u32]) needs { Os } fails { Rb } {
+    let after = vm.dump_ivars(me)
+    if after.len() < before.len() { vm.raise("RuntimeError", "instance variable removed from ${vm.class_name(vm.class_of(me))} instance")? }
+    let same = after.len() == before.len()
+    if same { for i in 0..after.len() { if after[i] != before[i] { same = false } } }
+    if !same { let _ = vm.raise("RuntimeError", "instance variable added to ${vm.class_name(vm.class_of(me))} instance")? }
+}
+
+/// Whether an object keeps its state where only the engine sees it, as built-in classes with C data do in CRuby.
+fn Vm.dump_sealed(vm: Vm, v: u64) -> bool {
+    let o = vm.objs[slot(v)]
+    if vm.classes[o.cls.to_u64()].mro.contains(vm.c.exception) || vm.enc_of(v) >= 0 { return false }
+    for (name, i) in vm.classes[o.cls.to_u64()].shape.entries() {
+        if i.to_u64() < o.iv.len() && o.iv[i.to_u64()] != UNDEF && vm.syms[name.to_u64()].starts_with("@__") { return true }
+    }
+    false
+}
+
+/// An error, with the names its variables have in CRuby.
+@inline(never) fn Vm.dump_error(mut vm: Vm, mut d: Dump, v: u64, limit: i64) needs { Os } fails { Rb } {
+    let list: Vec<(u32, u64)> = []
+    let bt = NIL
+    let raw = vm.iv_get(v, vm.n.at_trace)
+    let known = vm.iv_get(v, vm.n.at_backtrace)
+    let given = vm.intern("@__given")
+    let own = vm.iv_get(v, given) == TRUE
+    let lines = NIL
+    if raw != UNDEF && raw != NIL {
+        let cls = cls_val(vm.class_named("Thread::Backtrace"))
+        let id = vm.intern("__lines")
+        lines = vm.call(cls, id, [raw], NIL)?
+        vm.hold_on(lines)
+    }
+    bt = if own || lines == NIL { if known == UNDEF { NIL } else { known } } else { lines }
+    let c = vm.objs[slot(v)].cls.to_u64()
+    let error = vm.class_named("NameError")
+    let missing = vm.class_named("NoMethodError")
+    let names = vm.is_a(v, error)
+    let plain = vm.intern("@__plain")
+    // The interpreter's own name errors make their text late, with a class of its own.
+    let late = names && vm.iv_get(v, plain) != TRUE
+    let cause = vm.iv_get(v, vm.n.at_cause)
+    for (name, i) in vm.classes[c].shape.entries() {
+        if i.to_u64() >= vm.objs[slot(v)].iv.len() { continue }
+        let x = vm.objs[slot(v)].iv[i.to_u64()]
+        if x == UNDEF { continue }
+        let s = vm.syms[name.to_u64()].clone()
+        if !s.starts_with("@__") { list.push((name, x)); continue }
+        if name == vm.n.at_trace || name == vm.n.at_backtrace || name == vm.n.at_cause || name == given || name == plain || s == "@__caused" || s == "@__locations" { continue }
+        if s == "@__receiver" && (names || vm.is_a(v, vm.class_named("FrozenError"))) { continue }
+        if late && (s == "@__args" || s == "@__private") { continue }
+        // CRuby sets the path only when it knows one.
+        if s == "@__path" && x == NIL { continue }
+        let shown = s[3..s.len()].clone()
+        for p in DUMP_NAMES { if p.0 == s { shown = p.1.clone() } }
+        let id = vm.intern(shown)
+        if name == vm.n.at_message && late && kind(x) == K_STR { x = vm.dump_late(x) }
+        list.push((id, x))
+        if name == vm.n.at_message { let id = vm.intern("bt"); list.push((id, bt)) }
+    }
+    if late && vm.is_a(v, missing) {
+        let args = vm.intern("@__args")
+        let private = vm.intern("@__private")
+        let given = vm.iv_get(v, args)
+        if given == UNDEF { given = vm.arr_new([]) }
+        let id = vm.intern("args")
+        list.push((id, given))
+        let id = vm.intern("private_call?")
+        list.push((id, of_bool(vm.iv_get(v, private) == TRUE)))
+    }
+    let id = vm.intern("cause")
+    if cause != UNDEF && cause != NIL { list.push((id, cause)) }
+    let at = vm.intern("bt_locations")
+    if lines != NIL { list.push((at, lines)) }
+    else { let locations = vm.intern("@__locations"); let x = vm.iv_get(v, locations); if x != UNDEF { list.push((at, x)) } }
+    let caused = vm.intern("@__caused")
+    if (cause == UNDEF || cause == NIL) && vm.iv_get(v, caused) == TRUE { list.push((id, NIL)) }
+    vm.dump_long(mut d, list.len().to_i64())?
+    for (name, x) in list { vm.dump_symbol(mut d, name)?; vm.dump_object(mut d, x, limit)? }
+}
+/// The text of a name error, as an object of NameError::message.
+fn Vm.dump_late(mut vm: Vm, text: u64) -> u64 needs { Os } {
+    let r = vm.obj_new(vm.class_named("NameError::message"))
+    let s = vm.str_copy(text)
+    if vm.is_ascii(s) { vm.strs[slot(s)].enc = ASCII }
+    let at = vm.intern("@__text")
+    vm.iv_put(r, at, s)
+    r
+}
+
+// ---------- objects ----------
+
+/// Which of `marshal_dump` and `_dump` an object has.
+fn Vm.dump_way(mut vm: Vm, mut d: Dump, v: u64) -> u8 needs { Os } fails { Rb } {
+    let c = vm.class_of(v)
+    let marshal = vm.intern("marshal_dump")
+    let user = vm.intern("_dump")
+    let how = match d.ways.lookup(c) { .Some(w) => w, .None => {
+        let r = vm.find(c, vm.n.respond_to, 0)
+        let m = vm.find(c, vm.n.respond_to_missing, 0)
+        let w = if (r != 0 && vm.methods[r.to_u64()].how != .Native) || (m != 0 && vm.methods[m.to_u64()].how != .Native) { MUST_ASK }
+            else if vm.find(c, marshal, 0) != 0 { HAS_MARSHAL } else if vm.find(c, user, 0) != 0 { HAS_DUMP } else { 0u8 }
+        for name in SEALED { if vm.dump_under(c, name) { w = w | IS_SEALED } }
+        d.ways.insert(c, w)
+        w
+    } }
+    if how & MUST_ASK == 0 { return how }
+    (if vm.responds(v, marshal, true)? { HAS_MARSHAL } else if vm.responds(v, user, true)? { HAS_DUMP } else { 0 }) | how & IS_SEALED
+}
+fn Vm.dump_ask(mut vm: Vm, v: u64, name: str, args: [u64]) -> u64 needs { Os } fails { Rb } {
+    let id = vm.intern(name)
+    let r = vm.call(v, id, args, NIL)?
+    vm.hold_on(r)
+    let c = vm.class_of(v)
+    if vm.class_of(r) == c { vm.raise("RuntimeError", "${vm.class_name(c)}#$name returned same class instance")? }
+    r
+}
+@inline fn Dump.note(mut d: Dump, v: u64) { d.seen.insert(v, d.count); d.count = d.count + 1 }
+
+/// Dump one object. Frames of what nests are kept small, as CRuby's are: the rest is in functions of its own.
+fn Vm.dump_object(mut vm: Vm, mut d: Dump, v: u64, limit: i64) needs { Os } fails { Rb } {
+    let next = vm.dump_leaf(mut d, v, limit)?
+    if next == IS_DONE { return }
+    let limit = if limit > 0 { limit - 1 } else { limit }
+    if next == IS_LIST { vm.dump_array(mut d, v, limit)?; return }
+    if next == IS_PAIRS { vm.dump_hash(mut d, v, limit)?; return }
+    if next == IS_PLAIN { vm.dump_plain(mut d, v, limit)?; return }
+    vm.dump_other(mut d, v, next, limit)?
+}
+/// Dump what holds nothing else, and tell what the rest needs.
+@inline(never) fn Vm.dump_leaf(mut vm: Vm, mut d: Dump, v: u64, limit: i64) -> u8 needs { Os } fails { Rb } {
+    if limit == 0 { vm.raise("ArgumentError", "exceed depth limit")? }
+    if is_int(v) {
+        let n = to_int(v)
+        if n >= -1073741824 && n < 1073741824 { vm.dump_byte(mut d, 'i')?; vm.dump_long(mut d, n)?; return IS_DONE }
+        // It takes a number but nothing links to it.
+        d.count = d.count + 1
+        vm.dump_big(mut d, n < 0, n.unsigned_abs())?
+        return IS_DONE
+    }
+    if v == NIL { vm.dump_byte(mut d, '0')?; return IS_DONE }
+    if v == TRUE { vm.dump_byte(mut d, 'T')?; return IS_DONE }
+    if v == FALSE { vm.dump_byte(mut d, 'F')?; return IS_DONE }
+    if kind(v) == K_SYM { vm.dump_symbol(mut d, slot(v).to_u32())?; return IS_DONE }
+    // CRuby has one 0.0, but a slot holds each here.
+    let key = if is_float(v) && vm.to_f(v).to_bits() == 0 { UNDEF } else { v }
+    if d.seen.lookup(key) is .Some(n) { vm.dump_byte(mut d, '@')?; vm.dump_long(mut d, n.to_i64())?; return IS_DONE }
+    if is_float(v) { d.note(key); vm.dump_byte(mut d, 'f')?; vm.dump_float(mut d, vm.to_f(v))?; return IS_DONE }
+    let way = vm.dump_way(mut d, v)?
+    vm.stack_left()?
+    if way & (HAS_MARSHAL | HAS_DUMP) != 0 { return way }
+    d.note(v)
+    if way & IS_SEALED != 0 || vm.dump_extras(v, vm.dump_enc_of(v)) > 0 { return way }
+    if kind(v) == K_ARRAY { return IS_LIST }
+    if kind(v) == K_HASH { return IS_PAIRS }
+    if kind(v) == K_OBJECT && !vm.has_members(v) && !vm.is_a(v, vm.c.exception) && !vm.dump_sealed(v) && !vm.dump_env(v) { return IS_PLAIN }
+    way
+}
+@inline(never) fn Vm.dump_other(mut vm: Vm, mut d: Dump, v: u64, way: u8, limit: i64) needs { Os } fails { Rb } {
+    if way & HAS_MARSHAL != 0 {
+        d.note(v)
+        let r = vm.dump_ask(v, "marshal_dump", [])?
+        vm.dump_class(mut d, 'U', v, false)?
+        vm.dump_object(mut d, r, limit)?
+        return
+    }
+    if way & HAS_DUMP != 0 { vm.dump_user(mut d, v, limit)?; return }
+    if way & IS_SEALED != 0 { vm.dump_data(mut d, v, limit)?; return }
+    vm.dump_body(mut d, v, limit)?
+}
+/// Whether a class is one of a name, or below it.
+fn Vm.dump_under(mut vm: Vm, c: u32, name: str) -> bool {
+    let at = vm.class_named(name)
+    at != vm.c.exception && vm.classes[c.to_u64()].mro.contains(at)
+}
+@inline(never) fn Vm.stack_left(mut vm: Vm) needs { Os } fails { Rb } { if Stacks.left() < DUMP_STACK { let _ = vm.raise("SystemStackError", "stack level too deep")? } }
+
+@inline(never) fn Vm.dump_user(mut vm: Vm, mut d: Dump, v: u64, limit: i64) needs { Os } fails { Rb } {
+    if d.inside.contains(v) { vm.raise("RuntimeError", "can't dump recursive object using _dump()")? }
+    let s = vm.dump_ask(v, "_dump", [int(limit)])?
+    if kind(s) != K_STR { vm.raise("TypeError", "_dump() must return string")? }
+    let from = v
+    let enc = vm.dump_enc_of(v)
+    let n = vm.dump_extras(v, enc)
+    let e = vm.strs[slot(s)].enc
+    let k = vm.dump_extras(s, e)
+    if k > 0 { n = k; from = s; enc = e }
+    if n > 0 { vm.dump_byte(mut d, 'I')? }
+    vm.dump_class(mut d, 'u', v, false)?
+    vm.dump_text(mut d, s)?
+    if n > 0 {
+        d.inside.push(v)
+        vm.dump_after(mut d, n, from, enc, v, limit)?
+        d.inside.truncate(d.inside.len() - 1)
+    }
+    d.note(v)
+}
+
+fn Vm.dump_big(mut vm: Vm, mut d: Dump, neg: bool, n: u64) needs { Os } fails { Rb } {
+    let b: Vec<u8> = []
+    let x = n
+    while x != 0 { b.push((x & 255).to_u8()); b.push((x >> 8 & 255).to_u8()); x = x >> 16 }
+    vm.dump_shorts(mut d, neg, b)?
+}
+/// A big number as pairs of bytes, the lowest first.
+fn Vm.dump_shorts(mut vm: Vm, mut d: Dump, neg: bool, b: [u8]) needs { Os } fails { Rb } {
+    vm.dump_byte(mut d, 'l')?
+    vm.dump_byte(mut d, if neg { '-' } else { '+' })?
+    vm.dump_long(mut d, (b.len() / 2).to_i64())?
+    let i: u64 = 0
+    while i < b.len() {
+        vm.dump_byte(mut d, b[i])?
+        vm.dump_byte(mut d, b[i + 1])?
+        i = i + 2
+    }
+}
+fn hex_value(c: u8) -> u8 { if c <= '9' { c - '0' } else { (c | 32) - 'a' + 10 } }
+
+/// An object that is not a number, and what comes after it.
+fn Vm.dump_body(mut vm: Vm, mut d: Dump, v: u64, limit: i64) needs { Os } fails { Rb } {
+    let enc = vm.dump_enc_of(v)
+    let n = vm.dump_extras(v, enc)
+    if n > 0 { vm.dump_byte(mut d, 'I')? }
+    match kind(v) {
+        K_STR => { vm.dump_subclass(mut d, v, vm.c.string)?; vm.dump_byte(mut d, '"')?; vm.dump_text(mut d, v)? },
+        K_ARRAY => vm.dump_array(mut d, v, limit)?,
+        K_HASH => vm.dump_hash(mut d, v, limit)?,
+        K_OBJECT => vm.dump_instance(mut d, v, limit)?,
+        K_BIG => vm.dump_bignum(mut d, v)?,
+        K_CLASS => vm.dump_module(mut d, v)?,
+        K_REGEXP => {
+            vm.re_check(v)?
+            vm.dump_subclass(mut d, v, vm.c.regexp)?
+            vm.dump_byte(mut d, '/')?
+            vm.dump_text(mut d, vm.regs[slot(v)].src)?
+            vm.dump_byte(mut d, (vm.regs[slot(v)].opts & 255).to_u8())?
+        },
+        K_RANGE => {
+            vm.dump_class(mut d, 'o', v, true)?
+            vm.dump_long(mut d, 3)?
+            let excl = vm.intern("excl")
+            vm.dump_symbol(mut d, excl)?
+            vm.dump_byte(mut d, if vm.rngs[slot(v)].open { 'T' } else { 'F' })?
+            let begin = vm.intern("begin")
+            vm.dump_symbol(mut d, begin)?
+            vm.dump_object(mut d, vm.rngs[slot(v)].a, limit)?
+            let end = vm.intern("end")
+            vm.dump_symbol(mut d, end)?
+            vm.dump_object(mut d, vm.rngs[slot(v)].b, limit)?
+        },
+        K_MATCH => { vm.raise("TypeError", "can't dump ${vm.class_name(vm.real_class(v))}")? },
+        _ => vm.dump_data(mut d, v, limit)?,
+    }
+    if n > 0 { vm.dump_after(mut d, n, v, enc, v, limit)? }
+}
+
+@inline(never) fn Vm.dump_array(mut vm: Vm, mut d: Dump, v: u64, limit: i64) needs { Os } fails { Rb } {
+    let size = vm.dump_array_head(mut d, v)?
+    for i in 0..size {
+        vm.dump_object(mut d, vm.arrs[slot(v)].v[i], limit)?
+        if vm.arrs[slot(v)].v.len() != size { vm.dump_changed()? }
+    }
+}
+@inline(never) fn Vm.dump_array_head(mut vm: Vm, mut d: Dump, v: u64) -> u64 needs { Os } fails { Rb } {
+    vm.dump_subclass(mut d, v, vm.c.array)?
+    vm.dump_byte(mut d, '[')?
+    let size = vm.arrs[slot(v)].v.len()
+    vm.dump_long(mut d, size.to_i64())?
+    size
+}
+@inline(never) fn Vm.dump_changed(mut vm: Vm) needs { Os } fails { Rb } { let _ = vm.raise("RuntimeError", "array modified during dump")? }
+@inline(never) fn Vm.dump_bignum(mut vm: Vm, mut d: Dump, v: u64) needs { Os } fails { Rb } {
+    let hex = vm.bigs[slot(v)].abs().to_str_radix(16)
+    let h: [u8] = hex
+    let b: Vec<u8> = []
+    let i = h.len()
+    while i > 0 {
+        let low = hex_value(h[i - 1])
+        let high = if i > 1 { hex_value(h[i - 2]) } else { 0u8 }
+        b.push(high << 4 | low)
+        i = if i > 1 { i - 2 } else { 0 }
+    }
+    if b.len() % 2 == 1 { b.push(0) }
+    vm.dump_shorts(mut d, vm.bigs[slot(v)].is_neg(), b)?
+}
+@inline(never) fn Vm.dump_module(mut vm: Vm, mut d: Dump, v: u64) needs { Os } fails { Rb } {
+    if vm.classes[slot(v)].single { vm.raise("TypeError", "singleton class can't be dumped")? }
+    let path = vm.dump_path(slot(v).to_u32())?
+    let s = vm.text(path)
+    vm.dump_name(mut d, s, if vm.classes[slot(v)].module { 'm' } else { 'c' }, 0)?
+}
+@inline(never) fn Vm.dump_hash(mut vm: Vm, mut d: Dump, v: u64, limit: i64) needs { Os } fails { Rb } {
+    vm.dump_hash_head(mut d, v)?
+    let preset = vm.hshs[slot(v)].preset
+    let list = vm.pairs(v)
+    vm.hshs[slot(v)].walks = vm.hshs[slot(v)].walks + 1
+    try { for (k, x) in list { vm.dump_object(mut d, k, limit)?; vm.dump_object(mut d, x, limit)? } }
+    catch { Rb { .. } => { vm.hshs[slot(v)].walks = vm.hshs[slot(v)].walks - 1; fail Rb { n: 0 } } }
+    vm.hshs[slot(v)].walks = vm.hshs[slot(v)].walks - 1
+    if preset != NIL { vm.dump_object(mut d, preset, limit)? }
+}
+@inline(never) fn Vm.dump_hash_head(mut vm: Vm, mut d: Dump, v: u64) needs { Os } fails { Rb } {
+    let h = slot(v)
+    vm.dump_subclass(mut d, v, vm.c.hash)?
+    if vm.hshs[h].by_id { vm.dump_byte(mut d, 'C')?; let id = vm.intern("Hash"); vm.dump_symbol(mut d, id)? }
+    if vm.hshs[h].maker != NIL { vm.raise("TypeError", "can't dump hash with default proc")? }
+    vm.dump_byte(mut d, if vm.hshs[h].preset == NIL { '{' } else { '}' })?
+    vm.dump_long(mut d, vm.hshs[h].live.to_i64())?
+}
+
+fn Vm.dump_env(mut vm: Vm, v: u64) -> bool { let env = vm.intern("ENV"); vm.classes[vm.c.object.to_u64()].consts.lookup(env) == Option.Some(v) }
+@inline(never) fn Vm.dump_instance(mut vm: Vm, mut d: Dump, v: u64, limit: i64) needs { Os } fails { Rb } {
+    if vm.dump_env(v) { vm.raise("TypeError", "no _dump_data is defined for class Object")? }
+    if vm.has_members(v) {
+        vm.dump_class(mut d, 'S', v, true)?
+        let names = vm.arrs[slot(vm.members(v)?)].v.clone()
+        vm.dump_long(mut d, names.len().to_i64())?
+        for i in 0..names.len() {
+            vm.dump_symbol(mut d, slot(names[i]).to_u32())?
+            vm.dump_object(mut d, vm.field(v, i), limit)?
+        }
+        return
+    }
+    if vm.is_a(v, vm.c.exception) { vm.dump_class(mut d, 'o', v, true)?; vm.dump_error(mut d, v, limit)?; return }
+    if vm.dump_sealed(v) { vm.dump_data(mut d, v, limit)?; return }
+    vm.dump_plain(mut d, v, limit)?
+}
+@inline(never) fn Vm.dump_plain(mut vm: Vm, mut d: Dump, v: u64, limit: i64) needs { Os } fails { Rb } {
+    let list = vm.dump_plain_head(mut d, v)?
+    vm.dump_pairs(mut d, v, list, v, limit)?
+}
+@inline(never) fn Vm.dump_plain_head(mut vm: Vm, mut d: Dump, v: u64) -> Vec<u32> needs { Os } fails { Rb } {
+    vm.dump_class(mut d, 'o', v, true)?
+    let list = vm.dump_ivars(v)
+    vm.dump_long(mut d, list.len().to_i64())?
+    list
+}
+@inline(never) fn Vm.dump_data(mut vm: Vm, mut d: Dump, v: u64, limit: i64) needs { Os } fails { Rb } {
+    let c = vm.class_name(vm.real_class(v))
+    if vm.is_a(v, vm.class_named("IO")) { vm.raise("TypeError", "can't dump $c")? }
+    let id = vm.intern("_dump_data")
+    if !vm.responds(v, id, true)? { vm.raise("TypeError", "no _dump_data is defined for class $c")? }
+    let r = vm.dump_ask(v, "_dump_data", [])?
+    vm.dump_class(mut d, 'd', v, true)?
+    vm.dump_object(mut d, r, limit)?
+}
+
+/// rb: NameError.__message_class/0
+fn name_error_text(mut vm: Vm, a: Args) -> u64 { cls_val(vm.class_named("NameError::message")) }
+
+/// rb: Marshal.dump/-1 -Marshal#dump/-1
+fn marshal_dump(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arity(a, 1, 3)?
+    let limit: i64 = -1
+    let dest = NIL
+    let second = if a.n > 1 { vm.st[a.at + 2] } else { NIL }
+    if a.n == 3 && vm.st[a.at + 3] != NIL { limit = vm.want_i32(vm.st[a.at + 3])?.to_i64() }
+    if a.n == 2 && is_int(second) { limit = vm.want_i32(second)?.to_i64() }
+    else if a.n > 1 {
+        let write = vm.intern("write")
+        if second == NIL || !vm.responds(second, write, false)? { vm.raise("TypeError", "instance of IO needed")? }
+        dest = second
+        let binmode = vm.intern("binmode")
+        let _ = vm.maybe_call(dest, binmode)?
+    }
+    let d = Dump { out: [4, 8], dest, symbols: Map.new<u32, u64>(), seen: Map.new<u64, u64>(), count: 0, encs: Map.new<u8, u64>(), inside: [],
+        paths: Map.new<u32, u32>(), ways: Map.new<u32, u8>() }
+    vm.dump_object(mut d, vm.st[a.at + 1], limit)?
+    if dest != NIL { vm.dump_send(mut d)?; return dest }
+    let b = d.out.clone()
+    vm.str_with(move b, BINARY)
+}
+
+// ---------- reading ----------
+
+struct Load {
+    /// A string's bytes, or what has been read from a stream and not used yet.
+    b: Vec<u8>, at: u64,
+    /// The stream, or NIL. `readable` bytes at least are still to come, so that many may be asked for at once.
+    io: u64, readable: i64, size: i64,
+    symbols: Vec<u32>,
+    /// The objects read, by number. UNDEF is one that is not made yet.
+    data: Vec<u64>,
+    /// Those that are not complete. A link to one is not shown to the proc.
+    partial: Map<u64, bool>,
+    proc: u64, freeze: bool,
+}
+
+fn Vm.load_short(mut vm: Vm) needs { Os } fails { Rb } { let _ = vm.raise("ArgumentError", "marshal data too short")? }
+/// Ask the stream for bytes. It must give at least `least`.
+fn Vm.load_read(mut vm: Vm, mut l: Load, n: i64, least: i64) -> u64 needs { Os } fails { Rb } {
+    let read = vm.intern("read")
+    let r = vm.call(l.io, read, [int(n)], NIL)?
+    if r == NIL { vm.load_short()? }
+    let s = vm.want_str(r)?
+    if vm.strs[slot(s)].b.len().to_i64() < least { vm.load_short()? }
+    s
+}
+@inline(never) fn Vm.load_byte(mut vm: Vm, mut l: Load) -> u8 needs { Os } fails { Rb } {
+    if l.at >= l.b.len() {
+        if l.io == NIL { vm.load_short()? }
+        if l.readable <= 0 {
+            let getbyte = vm.intern("getbyte")
+            let c = vm.call(l.io, getbyte, [], NIL)?
+            if c == NIL { vm.raise("EOFError", "end of file reached")? }
+            if kind(c) == K_STR && vm.strs[slot(c)].b.len() > 0 { return vm.strs[slot(c)].b[0] }
+            return (vm.want_int(c)? & 255).to_u8()
+        }
+        let n = std.num.min(l.readable, l.size)
+        let s = vm.load_read(mut l, n, n)?
+        l.b = vm.strs[slot(s)].b.clone()
+        l.size = std.num.max(l.size, l.b.len().to_i64())
+        l.at = 0
+    }
+    l.at = l.at + 1
+    l.b[l.at - 1]
+}
+@inline(never) fn Vm.load_long(mut vm: Vm, mut l: Load) -> i64 needs { Os } fails { Rb } {
+    let c = vm.load_byte(mut l)?.to_i64()
+    if c > 127 { c = c - 256 }
+    if c == 0 { return 0 }
+    if c > 4 { return c - 5 }
+    if c < -4 { return c + 5 }
+    let x: u64 = if c > 0 { 0 } else { 18446744073709551615 }
+    for i in 0..c.unsigned_abs() {
+        x = x & ~(255u64 << i * 8) | vm.load_byte(mut l)?.to_u64() << i * 8
+    }
+    x.to_i64()
+}
+fn Vm.load_bytes(mut vm: Vm, mut l: Load) -> Vec<u8> needs { Os } fails { Rb } { let n = vm.load_long(mut l)?; vm.load_some(mut l, n)? }
+fn Vm.load_some(mut vm: Vm, mut l: Load, n: i64) -> Vec<u8> needs { Os } fails { Rb } {
+    if n == 0 { return [] }
+    let have = (l.b.len() - l.at).to_i64()
+    if l.io == NIL && n < 0 { vm.raise("ArgumentError", "negative string size (or size too big)")? }
+    if n >= 0 && n <= have {
+        let r = l.b[l.at..l.at + n.to_u64()].to_vec()
+        l.at = l.at + n.to_u64()
+        return r
+    }
+    if l.io == NIL { vm.load_short()? }
+    if l.readable <= 0 && have == 0 {
+        let s = vm.load_read(mut l, n, 0)?
+        if vm.strs[slot(s)].b.len().to_i64() != n { vm.load_short()? }
+        return vm.strs[slot(s)].b.clone()
+    }
+    let need = n - have
+    let s = vm.load_read(mut l, std.num.max(need, std.num.min(l.readable + 1, l.size)), need)?
+    let r = l.b[l.at..l.b.len()].to_vec()
+    let more: [u8] = vm.strs[slot(s)].b
+    r.push_bytes(more[0..need.to_u64()])
+    l.b = more[need.to_u64()..more.len()].to_vec()
+    l.size = std.num.max(l.size, l.b.len().to_i64())
+    l.at = 0
+    r
+}
+/// The number of things that follow, each of `size` bytes or more.
+@inline(never) fn Vm.load_count(mut vm: Vm, mut l: Load) -> i64 needs { Os } fails { Rb } {
+    let n = vm.load_long(mut l)?
+    if n < 0 { vm.raise("ArgumentError", "negative length")? }
+    if l.readable >= 9223372036854775807 - n { vm.raise("ArgumentError", "marshaled data too big")? }
+    n
+}
+
+// ---------- symbols, classes and variables ----------
+
+@inline(never) fn Vm.load_symbol(mut vm: Vm, mut l: Load) -> u32 needs { Os } fails { Rb } {
+    let named = false
+    loop {
+        let c = vm.load_byte(mut l)?
+        if c == 'I' { named = true; continue }
+        if c == ':' { return vm.load_new_symbol(mut l, named)? }
+        if c != ';' { vm.raise("ArgumentError", "dump format error for symbol(0x${in_base(c.to_u64(), 16)})")? }
+        if named { vm.raise("ArgumentError", "dump format error (symlink with encoding)")? }
+        return vm.load_old_symbol(mut l)?
+    }
+    0
+}
+fn Vm.load_old_symbol(mut vm: Vm, mut l: Load) -> u32 needs { Os } fails { Rb } {
+    let n = vm.load_long(mut l)?
+    if n < 0 || n >= l.symbols.len().to_i64() { vm.raise("ArgumentError", "bad symbol")? }
+    l.symbols[n.to_u64()]
+}
+fn Vm.load_new_symbol(mut vm: Vm, mut l: Load, named: bool) -> u32 needs { Os } fails { Rb } {
+    let b = vm.load_bytes(mut l)?
+    let at = l.symbols.len()
+    let copy = b.clone()
+    let id = vm.intern_bytes(move copy, BINARY)
+    l.symbols.push(id)
+    if !named { return id }
+    let e: i64 = -1
+    let n = vm.load_long(mut l)?
+    while n > 0 {
+        let name = vm.load_symbol(mut l)?
+        let v = vm.load_object(mut l)?
+        e = vm.load_enc(name, v)?
+        n = n - 1
+    }
+    if e <= 0 { return id }
+    let copy = b.clone()
+    let s = vm.str_with(move copy, e.to_u8())
+    if vm.str_state(s) == S_BROKEN { vm.raise("ArgumentError", "invalid byte sequence in ${enc_name(e.to_u8())}: ${vm.inspect(s)?}")? }
+    id = vm.intern_str(s)?
+    l.symbols[at] = id
+    id
+}
+/// The encoding a pair names, or -1 for a pair that is about something else.
+fn Vm.load_enc(mut vm: Vm, name: u32, v: u64) -> i64 needs { Os } fails { Rb } {
+    if vm.syms[name.to_u64()] == "encoding" { let s = vm.want_str(v)?; return vm.enc_named(vm.strs[slot(s)].b) }
+    if vm.syms[name.to_u64()] == "E" { if v == FALSE { return ASCII.to_i64() }; if v == TRUE { return UTF8.to_i64() } }
+    -1
+}
+fn Vm.load_class(mut vm: Vm, path: str) -> u32 needs { Os } fails { Rb } {
+    let c = vm.class_at(path)?
+    if vm.classes[c.to_u64()].module { vm.raise("ArgumentError", "$path does not refer to class")? }
+    c
+}
+fn Vm.load_class_symbol(mut vm: Vm, mut l: Load) -> u32 needs { Os } fails { Rb } { let id = vm.load_symbol(mut l)?; vm.load_class(vm.syms[id.to_u64()].clone())? }
+
+/// The pairs after an object. Tells whether one gave the encoding.
+fn Vm.load_after(mut vm: Vm, mut l: Load, v: u64) -> bool needs { Os } fails { Rb } {
+    let n = vm.load_long(mut l)?
+    let found = false
+    while n > 0 {
+        n = n - 1
+        let name = vm.load_symbol(mut l)?
+        let x = vm.load_object(mut l)?
+        if vm.load_pair(v, name, x)? { found = true }
+    }
+    found
+}
+@inline(never) fn Vm.load_pair(mut vm: Vm, v: u64, name: u32, x: u64) -> bool needs { Os } fails { Rb } {
+    if vm.load_label(v, name, x)? { return true }
+    if vm.syms[name.to_u64()] == "K" {
+        if kind(v) != K_HASH { vm.raise("ArgumentError", "ruby2_keywords flag is given but ${vm.load_shown(v)?} is not a Hash")? }
+        vm.hshs[slot(v)].kw = true
+    } else { vm.load_ivar(v, name, x)? }
+    false
+}
+fn Vm.load_shown(mut vm: Vm, v: u64) -> str needs { Os } fails { Rb } { let s = vm.call(v, vm.n.to_s, [], NIL)?; if kind(s) == K_STR { vm.lossy(s) } else { vm.any_to_s(v) } }
+/// Set the encoding if that is what a pair is about.
+fn Vm.load_label(mut vm: Vm, v: u64, name: u32, x: u64) -> bool needs { Os } fails { Rb } {
+    let e = vm.load_enc(name, x)?
+    if e < 0 { return false }
+    match kind(v) {
+        K_STR => { vm.strs[slot(v)].enc = e.to_u8(); vm.strs[slot(v)].state = 0 },
+        K_REGEXP => { vm.regs[slot(v)].enc = e.to_u8() },
+        _ => { vm.raise("ArgumentError", "${vm.load_shown(v)?} is not enc_capable")? },
+    }
+    true
+}
+fn Vm.load_ivar(mut vm: Vm, v: u64, name: u32, x: u64) needs { Os } fails { Rb } {
+    let id = name
+    let x = x
+    if kind(v) == K_OBJECT && vm.is_a(v, vm.c.exception) {
+        let s = vm.syms[name.to_u64()].clone()
+        if s == "bt" { id = vm.n.at_backtrace }
+        else {
+            for p in DUMP_NAMES { if p.1 == s { id = vm.intern(p.0) } }
+            if id == name && !s.starts_with("@") { id = vm.intern("@__$s") }
+        }
+        if id == vm.n.at_message { let plain = vm.intern("@__plain"); vm.iv_put(v, plain, TRUE) }
+        // Loaded lines are no places in code.
+        if s == "bt_locations" && x == vm.iv_get(v, vm.n.at_backtrace) { x = NIL }
+        if id == vm.n.at_cause && x == NIL { let caused = vm.intern("@__caused"); vm.iv_put(v, caused, TRUE) }
+    }
+    vm.iv_set(v, id, x)?
+}
+
+// ---------- objects ----------
+
+/// Give an object its number.
+fn Load.enter(mut l: Load, v: u64) -> u64 {
+    l.data.push(v)
+    if v != UNDEF { l.partial.insert(v, true) }
+    l.data.len() - 1
+}
+fn Load.fill(mut l: Load, at: u64, v: u64) { l.data[at] = v; l.partial.insert(v, true) }
+
+fn Vm.load_shared(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { let id = vm.intern("-@"); vm.call(v, id, [], NIL)? }
+fn Vm.load_tell(mut vm: Vm, mut l: Load, v: u64) -> u64 needs { Os } fails { Rb } {
+    if l.proc == NIL { return v }
+    let r = vm.call(l.proc, vm.n.call, [v], NIL)?
+    vm.hold_on(r)
+    r
+}
+/// An object is complete, unless something around it is still being read.
+@inline(never) fn Vm.load_done(mut vm: Vm, mut l: Load, v: u64, partial: bool) -> u64 needs { Os } fails { Rb } {
+    if partial { return v }
+    let v = v
+    if l.partial.contains(v) { l.partial.insert(v, false) }
+    if l.freeze && kind(v) != K_CLASS { if kind(v) == K_STR { v = vm.load_shared(v)?; vm.hold_on(v) } else { let _ = vm.freeze(v) } }
+    vm.load_tell(mut l, v)?
+}
+/// Read one object. As in a dump, frames of what nests are kept small.
+fn Vm.load_object(mut vm: Vm, mut l: Load) -> u64 needs { Os } fails { Rb } {
+    vm.stack_left()?
+    let mark = vm.load_byte(mut l)?
+    if mark == '[' { return vm.load_array(mut l, false)? }
+    if mark == '{' { return vm.load_hash(mut l, mark, false, false)? }
+    if mark == 'o' { return vm.load_instance(mut l, false)? }
+    vm.load_other(mut l, mark)?
+}
+@inline(never) fn Vm.load_other(mut vm: Vm, mut l: Load, mark: u8) -> u64 needs { Os } fails { Rb } {
+    let none: Vec<u32> = []
+    let (v, _) = vm.load_as(mut l, mark, false, false, mut none)?
+    v
+}
+fn Vm.load_next(mut vm: Vm, mut l: Load, partial: bool, more: bool, mut mods: Vec<u32>) -> (u64, bool) needs { Os } fails { Rb } {
+    let mark = vm.load_byte(mut l)?
+    vm.load_as(mut l, mark, partial, more, mut mods)?
+}
+fn Vm.load_extend(mut vm: Vm, v: u64, mut mods: Vec<u32>) needs { Os } fails { Rb } {
+    while mods.len() > 0 {
+        let s = vm.singleton(v)?
+        vm.link_in(s, mods[mods.len() - 1], false)?
+        mods.truncate(mods.len() - 1)
+    }
+}
+/// The kind of thing an object is in CRuby, as far as a dump tells them apart.
+fn Vm.load_kind(vm: Vm, v: u64) -> u64 { if kind(v) == K_OBJECT && vm.has_members(v) { 100 } else { kind(v) } }
+fn Vm.load_alloc(mut vm: Vm, c: u32) -> u64 needs { Os } fails { Rb } {
+    if vm.find(vm.class_of(cls_val(c)), vm.n.allocate, 0) == 0 { vm.raise("TypeError", "allocator undefined for ${vm.class_name(c)}")? }
+    if vm.classes[c.to_u64()].mro.contains(vm.class_named("Thread")) { vm.raise("TypeError", "allocator undefined for ${vm.class_name(c)}")? }
+    vm.allocate(c)?
+}
+
+fn Vm.load_sealed(mut vm: Vm, c: u32) -> bool { for name in SEALED { if vm.dump_under(c, name) { return true } }; false }
+
+/// Read what a mark says comes next. `more` is whether variables follow it; the second result is whether they still do.
+fn Vm.load_as(mut vm: Vm, mut l: Load, mark: u8, partial: bool, more: bool, mut mods: Vec<u32>) -> (u64, bool) needs { Os } fails { Rb } {
+    vm.stack_left()?
+    let more = more
+    let v = match mark {
+        '0' => vm.load_done(mut l, NIL, false)?,
+        'T' => vm.load_done(mut l, TRUE, false)?,
+        'F' => vm.load_done(mut l, FALSE, false)?,
+        'i' => { let n = vm.load_long(mut l)?; vm.load_done(mut l, vm.num(n), false)? },
+        ':' => { let id = vm.load_new_symbol(mut l, more)?; more = false; vm.load_done(mut l, sym(id), partial)? },
+        ';' => sym(vm.load_old_symbol(mut l)?),
+        '"' => { let b = vm.load_bytes(mut l)?; let v = vm.str_with(move b, BINARY); let _ = l.enter(v); vm.load_done(mut l, v, partial)? },
+        '@' => {
+            let n = vm.load_long(mut l)?
+            if n < 0 || n >= l.data.len().to_i64() { vm.raise("ArgumentError", "dump format error (unlinked)")? }
+            let v = l.data[n.to_u64()]
+            if v == UNDEF { vm.raise("ArgumentError", "dump format error (bad link)")? }
+            if !(l.partial.lookup(v) ?? false) {
+                if l.freeze && kind(v) == K_STR { v = vm.load_shared(v)?; vm.hold_on(v) }
+                v = vm.load_tell(mut l, v)?
+            }
+            v
+        },
+        'I' => {
+            let (v, left) = vm.load_next(mut l, true, true, mut mods)?
+            if left { let _ = vm.load_after(mut l, v)? }
+            vm.load_done(mut l, v, partial)?
+        },
+        '[' => vm.load_array(mut l, partial)?,
+        '{' | '}' => vm.load_hash(mut l, mark, partial, false)?,
+        'f' => { let b = vm.load_bytes(mut l)?; let v = vm.float(load_float(b)); let _ = l.enter(v); vm.load_done(mut l, v, false)? },
+        'l' => { let v = vm.load_big(mut l)?; let _ = l.enter(v); vm.load_done(mut l, v, false)? },
+        'o' => vm.load_instance(mut l, partial)?,
+        'S' => vm.load_struct(mut l, partial)?,
+        'C' => vm.load_subclass(mut l, partial, mut mods)?,
+        'e' => vm.load_extended(mut l, partial, mut mods)?,
+        'u' => { let v = vm.load_user(mut l, partial, more)?; more = false; v },
+        'U' => vm.load_marshal(mut l, mut mods)?,
+        '/' => { let v = vm.load_regexp(mut l, partial, more)?; more = false; v },
+        'c' | 'm' | 'M' => vm.load_module(mut l, mark, partial, more)?,
+        'd' => vm.load_data(mut l, partial, mut mods)?,
+        _ => vm.raise("ArgumentError", "dump format error(0x${in_base(mark.to_u64(), 16)})")?,
+    }
+    (v, more)
+}
+
+@inline(never) fn Vm.load_array(mut vm: Vm, mut l: Load, partial: bool) -> u64 needs { Os } fails { Rb } {
+    let n = vm.load_count(mut l)?
+    let v = vm.load_list(mut l, n)?
+    while n > 0 {
+        let x = vm.load_object(mut l)?
+        vm.arrs[slot(v)].v.push(x)
+        l.readable = l.readable - 1
+        n = n - 1
+    }
+    v = vm.load_done(mut l, v, partial)?
+    l.readable = l.readable + 1
+    v
+}
+@inline(never) fn Vm.load_list(mut vm: Vm, mut l: Load, n: i64) -> u64 needs { Os } fails { Rb } {
+    if n > 1152921504606846975 { vm.raise("ArgumentError", "array size too big")? }
+    let v = vm.arr_new([])
+    let _ = l.enter(v)
+    l.readable = l.readable + n - 1
+    v
+}
+@inline(never) fn Vm.load_module(mut vm: Vm, mut l: Load, mark: u8, partial: bool, more: bool) -> u64 needs { Os } fails { Rb } {
+    let more = more
+    let b = vm.load_bytes(mut l)?
+    let path = vm.str_with(move b, BINARY)
+    if more && mark != 'M' {
+        let n = vm.load_long(mut l)?
+        if n > 0 {
+            let name = vm.load_symbol(mut l)?
+            let x = vm.load_object(mut l)?
+            if vm.load_label(path, name, x)? { n = n - 1 }
+        }
+        more = n > 0
+    }
+    let text = vm.lossy(path)
+    let c = if mark == 'c' { vm.load_class(text)? } else { vm.class_at(text)? }
+    if mark == 'm' && !vm.classes[c.to_u64()].module { vm.raise("ArgumentError", "$text does not refer to module")? }
+    if more { vm.raise("TypeError", "can't override instance variable of ${if mark == 'c' { "class" } else if mark == 'm' { "module" } else { "class/module" }} `$text'")? }
+    let _ = l.enter(cls_val(c))
+    vm.load_done(mut l, cls_val(c), partial)?
+}
+@inline(never) fn Vm.load_data(mut vm: Vm, mut l: Load, partial: bool, mut mods: Vec<u32>) -> u64 needs { Os } fails { Rb } {
+    let c = vm.load_class_symbol(mut l)?
+    let v = vm.load_alloc(c)?
+    let id = vm.intern("_load_data")
+    if kind(v) != K_OBJECT || !vm.dump_sealed(v) && !vm.load_sealed(c) { vm.raise("ArgumentError", "dump format error")? }
+    let _ = l.enter(v)
+    if !vm.responds(v, id, true)? { vm.raise("TypeError", "class ${vm.class_name(c)} needs to have instance method `_load_data'")? }
+    let (x, _) = vm.load_next(mut l, partial, false, mut mods)?
+    vm.call(v, id, [x], NIL)?
+    vm.load_done(mut l, v, partial)?
+}
+
+@inline(never) fn Vm.load_hash(mut vm: Vm, mut l: Load, mark: u8, partial: bool, by_id: bool) -> u64 needs { Os } fails { Rb } {
+    let n = vm.load_count(mut l)?
+    let v = vm.hash_new()
+    vm.hshs[slot(v)].by_id = by_id
+    let _ = l.enter(v)
+    l.readable = l.readable + (n - 1) * 2
+    while n > 0 {
+        let k = vm.load_object(mut l)?
+        let x = vm.load_object(mut l)?
+        vm.hash_put(v, k, x)?
+        l.readable = l.readable - 2
+        n = n - 1
+    }
+    l.readable = l.readable + 2
+    if mark == '}' { let x = vm.load_object(mut l)?; vm.hshs[slot(v)].preset = x }
+    vm.load_done(mut l, v, partial)?
+}
+
+/// A float from its text. Ruby 1.8 could put the rest of the bits after a zero byte.
+fn load_float(b: [u8]) -> f64 needs { CFloat } {
+    let end: u64 = 0
+    while end < b.len() && b[end] != 0 { end = end + 1 }
+    let s = b[0..end]
+    if std.bytes.eq(s, "nan") { return 0.0 / 0.0 }
+    if std.bytes.eq(s, "inf") { return 1.0 / 0.0 }
+    if std.bytes.eq(s, "-inf") { return -1.0 / 0.0 }
+    let i: u64 = 0
+    if i < end && (b[i] == '-' || b[i] == '+') { i = i + 1 }
+    let from = i
+    while i < end && digit(b[i]) { i = i + 1 }
+    if i == from && !(i + 1 < end && b[i] == '.' && digit(b[i + 1])) { return 0.0 }
+    if i + 1 < end && b[i] == '.' && digit(b[i + 1]) { i = i + 2; while i < end && digit(b[i]) { i = i + 1 } }
+    if i + 1 < end && (b[i] == 'e' || b[i] == 'E') {
+        let k = i + 1
+        if b[k] == '-' || b[k] == '+' { k = k + 1 }
+        if k < end && digit(b[k]) { while k < end && digit(b[k]) { k = k + 1 }; i = k }
+    }
+    let x: f64 = 0.0
+    let text = b[0..i].to_vec()
+    if b[from] == '.' { text.insert(from, '0') ?? () }
+    let _ = CFloat.parse(text, 0, mut x)
+    // The bits below the 37th come after the zero byte, four bytes at a time.
+    let rest = i + 1
+    if i >= b.len() || rest >= b.len() || b[i] != 0 || x == 0.0 { return x }
+    let bits = x.to_bits()
+    let power = (bits >> 52 & 2047).to_i64()
+    if power == 0 || power == 2047 { return x }
+    let low: u64 = 0
+    let room: i64 = 16
+    while rest < b.len() && room > -8 {
+        room = room - 8
+        low = low | (if room >= 0 { b[rest].to_u64() << room.to_u64() } else { b[rest].to_u64() >> (-room).to_u64() })
+        rest = rest + 1
+    }
+    f64.from_bits(bits & ~65535u64 | low & 65535)
+}
+@inline(never) fn Vm.load_big(mut vm: Vm, mut l: Load) -> u64 needs { Os } fails { Rb } {
+    let neg = vm.load_byte(mut l)? == '-'
+    let n = vm.load_count(mut l)?
+    let b: Vec<u8> = []
+    if n <= 4 { for _ in 0..n * 2 { b.push(vm.load_byte(mut l)?) } } else { b = vm.load_some(mut l, if n > 4611686018427387903 { -1 } else { n * 2 })? }
+    let h: Vec<u8> = ['0']
+    let digits: [u8] = "0123456789abcdef"
+    for i in 0..b.len() { let c = b[b.len() - 1 - i]; h.push(digits[(c >> 4).to_u64()]); h.push(digits[(c & 15).to_u64()]) }
+    let x = std.bigint.BigInt.parse_radix(std.text.from_utf8_lossy(h), 16) ?? std.bigint.BigInt.zero()
+    vm.big(if neg { x.neg() } else { move x })
+}
+
+@inline(never) fn Vm.load_instance(mut vm: Vm, mut l: Load, partial: bool) -> u64 needs { Os } fails { Rb } {
+    let v = vm.load_blank(mut l)?
+    if kind(v) == K_RANGE { vm.load_range(mut l, v)? } else { let _ = vm.load_after(mut l, v)? }
+    vm.load_done(mut l, v, partial)?
+}
+@inline(never) fn Vm.load_blank(mut vm: Vm, mut l: Load) -> u64 needs { Os } fails { Rb } {
+    let at = l.enter(UNDEF)
+    let c = vm.load_class_symbol(mut l)?
+    let v = vm.load_alloc(c)?
+    if vm.load_sealed(c) { vm.raise("ArgumentError", "dump format error")? }
+    if kind(v) != K_RANGE && (kind(v) != K_OBJECT || vm.has_members(v)) { vm.raise("ArgumentError", "dump format error")? }
+    l.fill(at, v)
+    v
+}
+@inline(never) fn Vm.load_range(mut vm: Vm, mut l: Load, v: u64) needs { Os } fails { Rb } {
+    let read = vm.obj_new(vm.c.object)
+    let _ = vm.load_after(mut l, read)?
+    let excl = vm.load_part(read, "excl")
+    if excl == NIL { return }
+    let x = vm.load_part(read, "begin")
+    let y = vm.load_part(read, "end")
+    if !(is_int(x) && is_int(y)) && x != NIL && y != NIL && vm.order_of(x, y)? == NIL { vm.raise("ArgumentError", "bad value for range")? }
+    let r = slot(v)
+    vm.rngs[r].a = x
+    vm.rngs[r].b = y
+    vm.rngs[r].open = truthy(excl)
+    vm.rngs[r].state = if vm.rngs[r].cls == 0 { 0 } else { R_LOOSE }
+}
+fn Vm.load_part(mut vm: Vm, v: u64, name: str) -> u64 { let id = vm.intern(name); let x = vm.iv_get(v, id); if x == UNDEF { NIL } else { x } }
+
+@inline(never) fn Vm.load_struct(mut vm: Vm, mut l: Load, partial: bool) -> u64 needs { Os } fails { Rb } {
+    let at = l.enter(UNDEF)
+    let c = vm.load_class_symbol(mut l)?
+    let n = vm.load_count(mut l)?
+    let v = vm.load_alloc(c)?
+    let name = vm.class_name(c)
+    if kind(v) != K_OBJECT || !vm.has_members(v) { vm.raise("TypeError", "class $name not a struct")? }
+    let names = vm.arrs[slot(vm.members(v)?)].v.clone()
+    if names.len().to_i64() != n { vm.raise("TypeError", "struct $name not compatible (struct size differs)")? }
+    l.readable = l.readable + (n - 1) * 2
+    l.fill(at, v)
+    let list: Vec<u64> = []
+    for m in names {
+        let id = vm.load_symbol(mut l)?
+        if sym(id) != m { vm.raise("TypeError", "struct $name not compatible (:${vm.syms[id.to_u64()]} for :${vm.syms[slot(m)]})")? }
+        list.push(vm.load_object(mut l)?)
+        l.readable = l.readable - 2
+    }
+    for i in 0..list.len() { vm.field_put(v, i, list[i]) }
+    if vm.is_a(v, vm.class_named("Data")) { vm.objs[slot(v)].frozen = true }
+    v = vm.load_done(mut l, v, partial)?
+    l.readable = l.readable + 2
+    v
+}
+
+/// An object of a core class, made one of a class below it.
+@inline(never) fn Vm.load_subclass(mut vm: Vm, mut l: Load, partial: bool, mut mods: Vec<u32>) -> u64 needs { Os } fails { Rb } {
+    let c = vm.load_class_symbol(mut l)?
+    let mark = vm.load_byte(mut l)?
+    if c == vm.c.hash && (mark == '{' || mark == '}') { return vm.load_hash(mut l, mark, partial, true)? }
+    let (v, _) = vm.load_as(mut l, mark, partial, false, mut mods)?
+    let is = vm.load_kind(v)
+    let ok = !is_int(v) && !is_float(v) && is != K_OBJECT && is != K_SYM && v != NIL && v != TRUE && v != FALSE && !(is == K_CLASS && !vm.classes[slot(v)].module)
+    if ok && (is == K_CLASS || vm.class_of(v) == c || !vm.classes[c.to_u64()].mro.contains(vm.class_of(v))) { let x = vm.load_alloc(c)?; ok = vm.load_kind(x) == is }
+    if !ok { vm.raise("ArgumentError", "dump format error (user class)")? }
+    if is == 100 && vm.arrs[slot(vm.members(v)?)].v.len() != vm.arrs[slot(vm.members_of(c)?)].v.len() { vm.raise("TypeError", "struct ${vm.class_name(c)} not compatible (struct size differs)")? }
+    let i = slot(v)
+    match kind(v) {
+        K_STR => { vm.strs[i].cls = if c == vm.c.string { 0 } else { c } },
+        K_ARRAY => { vm.arrs[i].cls = if c == vm.c.array { 0 } else { c } },
+        K_HASH => { vm.hshs[i].cls = if c == vm.c.hash { 0 } else { c } },
+        K_REGEXP => { vm.regs[i].cls = if c == vm.c.regexp { 0 } else { c } },
+        K_RANGE => { vm.rngs[i].cls = if c == vm.c.range { 0 } else { c } },
+        K_OBJECT => { vm.objs[i].cls = c },
+        _ => (),
+    }
+    v
+}
+
+@inline(never) fn Vm.load_extended(mut vm: Vm, mut l: Load, partial: bool, mut mods: Vec<u32>) -> u64 needs { Os } fails { Rb } {
+    let id = vm.load_symbol(mut l)?
+    let path = vm.syms[id.to_u64()].clone()
+    let m = vm.class_at(path)?
+    if vm.classes[m.to_u64()].module {
+        mods.push(m)
+        let (v, _) = vm.load_next(mut l, true, false, mut mods)?
+        vm.load_extend(v, mut mods)?
+        return vm.load_done(mut l, v, partial)?
+    }
+    // The modules before a class are prepended to the singleton.
+    let none: Vec<u32> = []
+    let (v, _) = vm.load_next(mut l, true, false, mut none)?
+    let c = vm.class_of(v)
+    if c != m || vm.classes[c.to_u64()].single { vm.raise("ArgumentError", "prepended class $path differs from class ${vm.class_name(vm.real_class(v))}")? }
+    let s = vm.singleton(v)?
+    while mods.len() > 0 {
+        vm.link_in(s, mods[mods.len() - 1], true)?
+        mods.truncate(mods.len() - 1)
+    }
+    vm.load_done(mut l, v, partial)?
+}
+
+@inline(never) fn Vm.load_user(mut vm: Vm, mut l: Load, partial: bool, more: bool) -> u64 needs { Os } fails { Rb } {
+    let name = vm.load_symbol(mut l)?
+    let path = vm.syms[name.to_u64()].clone()
+    let c = vm.load_class(path)?
+    let id = vm.intern("_load")
+    if !vm.responds(cls_val(c), id, true)? { vm.raise("TypeError", "class $path needs to have method `_load'")? }
+    let b = vm.load_bytes(mut l)?
+    let s = vm.str_with(move b, BINARY)
+    if more { let _ = vm.load_after(mut l, s)? }
+    let v = vm.call(cls_val(c), id, [s], NIL)?
+    vm.hold_on(v)
+    let _ = l.enter(v)
+    if cls_val(c) == cls_val(vm.class_named("Encoding")) { v = vm.text.encs[vm.want_enc(v)?.to_u64()] }
+    if partial { return v }
+    if l.freeze { let _ = vm.freeze(v) }
+    vm.load_tell(mut l, v)?
+}
+
+@inline(never) fn Vm.load_marshal(mut vm: Vm, mut l: Load, mut mods: Vec<u32>) -> u64 needs { Os } fails { Rb } {
+    let name = vm.load_symbol(mut l)?
+    let path = vm.syms[name.to_u64()].clone()
+    let c = vm.load_class(path)?
+    if c == vm.c.rational || c == vm.c.complex {
+        let at = l.enter(UNDEF)
+        let x = vm.load_object(mut l)?
+        let what = if c == vm.c.rational { "rational" } else { "complex" }
+        if kind(x) != K_ARRAY { vm.raise("TypeError", "wrong argument type ${if x == NIL || x == TRUE || x == FALSE { vm.kind_name(x)? } else { vm.class_name(vm.real_class(x)) }} (expected Array)")? }
+        let n = vm.arrs[slot(x)].v.len()
+        if n != 2 { vm.raise("ArgumentError", "marshaled $what must have an array whose length is 2 but $n")? }
+        let p = vm.arrs[slot(x)].v[0]
+        let q = vm.arrs[slot(x)].v[1]
+        let v = NIL
+        if c == vm.c.rational {
+            for y in [p, q] { if !is_int(y) && kind(y) != K_BIG { vm.raise("TypeError", "not an integer")? } }
+            if q == int(0) { vm.zero_division()? }
+            if (is_int(q) && to_int(q) < 0) || (!is_int(q) && vm.bigs[slot(q)].is_neg()) { p = vm.big(vm.to_big(p).neg()); q = vm.big(vm.to_big(q).neg()) }
+            v = vm.rational(p, q)
+        } else { v = vm.complex(p, q) }
+        l.fill(at, v)
+        vm.load_extend(v, mut mods)?
+        return vm.load_tell(mut l, v)?
+    }
+    let v = vm.load_alloc(c)?
+    vm.load_extend(v, mut mods)?
+    let id = vm.intern("marshal_load")
+    if !vm.responds(v, id, true)? { vm.raise("TypeError", "instance of $path needs to have method `marshal_load'")? }
+    let _ = l.enter(v)
+    let x = vm.load_object(mut l)?
+    vm.call(v, id, [x], NIL)?
+    vm.load_copy(v, x)?
+    if l.freeze { let _ = vm.freeze(v) }
+    vm.load_tell(mut l, v)?
+}
+/// Give an object the variables of another that it does not have.
+fn Vm.load_copy(mut vm: Vm, to: u64, from: u64) needs { Os } fails { Rb } {
+    if is_int(from) || is_float(from) || (kind(from) != K_OBJECT && kind(from) != K_CLASS && !vm.extra.contains(from)) { return }
+    for name in vm.dump_ivars(from) { if vm.iv_get(to, name) == UNDEF { let x = vm.iv_get(from, name); vm.iv_set(to, name, x)? } }
+}
+
+@inline(never) fn Vm.load_regexp(mut vm: Vm, mut l: Load, partial: bool, more: bool) -> u64 needs { Os } fails { Rb } {
+    let b = vm.load_bytes(mut l)?
+    let opts = vm.load_byte(mut l)?
+    let at = l.enter(UNDEF)
+    let s = vm.str_with(move b, BINARY)
+    let known = if more { vm.load_after(mut l, s)? } else { false }
+    if !known {
+        // Ruby 1.8 let these letters have a backslash that means nothing.
+        let out: Vec<u8> = []
+        let slashes: u64 = 0
+        for c in vm.strs[slot(s)].b {
+            let idle = (c >= 'g' && c <= 'm') || c == 'o' || c == 'p' || c == 'q' || c == 'u' || c == 'y' || c == 'E' || c == 'F' || (c >= 'H' && c <= 'L') || (c >= 'N' && c <= 'V') || c == 'X' || c == 'Y'
+            if c == '\\' { slashes = slashes + 1 } else { if idle && slashes % 2 == 1 { out.truncate(out.len() - 1) }; slashes = 0 }
+            out.push(c)
+        }
+        vm.strs[slot(s)].b = move out
+    }
+    let v = vm.re_blank(vm.c.regexp)
+    vm.re_compile(v, s, opts.to_u32())?
+    vm.load_copy(v, s)?
+    l.fill(at, v)
+    vm.load_done(mut l, v, partial)?
+}
+
+/// rb: Marshal.__load/3
+fn marshal_load(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let from = vm.check_string(vm.st[a.at + 1])?
+    let io = NIL
+    let b: Vec<u8> = []
+    if from != NIL { b = vm.strs[slot(from)].b.clone() } else {
+        io = vm.st[a.at + 1]
+        let getbyte = vm.intern("getbyte")
+        let read = vm.intern("read")
+        if !vm.responds(io, getbyte, false)? || !vm.responds(io, read, false)? { vm.raise("TypeError", "instance of IO needed")? }
+        let binmode = vm.intern("binmode")
+        let _ = vm.maybe_call(io, binmode)?
+    }
+    let l = Load { b: move b, at: 0, io, readable: 0, size: DUMP_BUFFER.to_i64(), symbols: [], data: [], partial: Map.new<u64, bool>(), proc: NIL,
+        freeze: truthy(vm.st[a.at + 3]) }
+    let major = vm.load_byte(mut l)?
+    let minor = vm.load_byte(mut l)?
+    let given = "format version 4.8 required; $major.$minor given"
+    if major != 4 || minor > 8 { vm.raise("TypeError", "incompatible marshal file format (can't be read)\n\t$given")? }
+    if minor != 8 && vm.global_plain("$$VERBOSE") == TRUE {
+        let text = vm.text("incompatible marshal file format (can be read)\n\t$given")
+        let id = vm.intern("__rb_warn")
+        let _ = vm.call(vm.main, id, [text], NIL)?
+    }
+    l.proc = vm.st[a.at + 2]
+    vm.load_object(mut l)?
+}

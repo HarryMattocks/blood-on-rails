@@ -323,6 +323,11 @@ class Time
     end
 
     def __bad_offset(value)
+      if String === value
+        raise ArgumentError, "string contains null byte" if value.b.include?("\0")
+
+        value = value.b unless value.encoding.ascii_compatible?
+      end
       raise ArgumentError, "\"+HH:MM\", \"-HH:MM\", \"UTC\" or \"A\"..\"I\",\"K\"..\"Z\" expected for utc_offset: #{value}"
     end
 

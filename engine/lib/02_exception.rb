@@ -46,7 +46,7 @@ class Exception
   end
 
   def backtrace
-    @__backtrace = Thread::Backtrace.__lines(@__trace) if @__trace && !@__backtrace
+    @__backtrace = Thread::Backtrace.__lines(@__trace) if @__trace && !@__backtrace && !@__given
     @__backtrace
   end
 
@@ -55,7 +55,7 @@ class Exception
 
   def set_backtrace(lines)
     lines = Exception.__check_backtrace(lines)
-    @__trace = nil
+    @__given = true
     @__backtrace = lines
   end
 
@@ -76,7 +76,10 @@ class Exception
       raise ArgumentError, "circular causes" if (seen = seen.cause) && equal?(seen)
     end
     @__cause = cause
+    cause&.__caused
   end
+
+  def __caused = @__caused = true
 
   def __has_cause? = instance_variable_defined?(:@__cause)
 
@@ -169,6 +172,7 @@ class NameError
 
   def initialize(message = nil, name = nil, receiver: (none = true; nil))
     super(message)
+    @__plain = true
     @__name = name
     @__receiver = receiver unless none
   end
@@ -312,7 +316,7 @@ class SignalException < Exception
 end
 
 class Interrupt < SignalException
-  def initialize(message = "Interrupt") = super(2, message)
+  def initialize(message = nil) = super(2, message)
 end
 
 class UncaughtThrowError < ArgumentError

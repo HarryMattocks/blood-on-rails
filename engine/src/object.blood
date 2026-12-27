@@ -33,7 +33,7 @@ pub fn Vm.allocate(mut vm: Vm, cls: u32) -> u64 needs { Os } fails { Rb } {
 fn class_new_obj(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let cls = slot(vm.st[a.at]).to_u32()
     if vm.classes[cls.to_u64()].single { vm.raise("TypeError", "can't create instance of singleton class")? }
-    if vm.find(vm.class_of(vm.st[a.at]), vm.n.allocate, 0) == 0 { return vm.no_method(vm.st[a.at], vm.n.new, 0, false)? }
+    if vm.find(vm.class_of(vm.st[a.at]), vm.n.allocate, 0) == 0 { return vm.no_method(vm.st[a.at], vm.n.new, 0, false, [])? }
     let v = vm.allocate(cls)?
     vm.st[a.at] = v
     let kw = vm.take_kw(a.at + 1)
@@ -59,7 +59,8 @@ fn obj_missing(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_name(vm.st[a.at + 1])?
     let me = vm.st[a.at]
     let m = vm.find(vm.class_of(me), id, 0)
-    vm.no_method(me, id, if m == 0 { 0 } else { vm.methods[m.to_u64()].vis }, false)?
+    let args = vm.st[a.at + 2..a.at + 1 + a.n].to_vec()
+    vm.no_method(me, id, if m == 0 { 0 } else { vm.methods[m.to_u64()].vis }, false, args)?
 }
 
 fn Vm.send_on(mut vm: Vm, a: Args, own: bool) -> u64 needs { Os } fails { Rb } {
@@ -304,8 +305,8 @@ fn obj_responds(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn obj_responds_missing(mut vm: Vm, a: Args) -> u64 { FALSE }
 
 /// rb: Kernel#freeze/0
-fn obj_freeze(mut vm: Vm, a: Args) -> u64 {
-    let v = vm.st[a.at]
+fn obj_freeze(mut vm: Vm, a: Args) -> u64 { vm.freeze(vm.st[a.at]) }
+pub fn Vm.freeze(mut vm: Vm, v: u64) -> u64 {
     match kind(v) {
         K_OBJECT => { vm.objs[slot(v)].frozen = true }, K_STR => { vm.strs[slot(v)].frozen = true }, K_ARRAY => { vm.arrs[slot(v)].frozen = true },
         K_HASH => { vm.hshs[slot(v)].frozen = true }, K_RANGE => { vm.rngs[slot(v)].state = 0 }, K_CLASS => { vm.classes[slot(v)].frozen = true },
@@ -434,7 +435,8 @@ fn Vm.ivars(vm: Vm, v: u64) -> Vec<u32> {
 /// rb: Kernel#instance_variables/0
 fn obj_ivars(mut vm: Vm, a: Args) -> u64 {
     let out: Vec<u64> = []
-    for n in vm.ivars(vm.st[a.at]) { out.push(sym(n)) }
+    // Names without an @ come from built-in code and stay out of sight.
+    for n in vm.ivars(vm.st[a.at]) { if vm.syms[n.to_u64()].starts_with("@") { out.push(sym(n)) } }
     vm.arr_new(move out)
 }
 /// rb: Kernel#instance_variable_get/1
