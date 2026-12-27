@@ -1,0 +1,42 @@
+# Blood on Rails
+
+> Write a normal Rails app. `bor` compiles its routes to one native server written in the Blood language and keeps Rails behind it for everything it cannot compile. MIT licensed. Early and experimental.
+
+Source: https://github.com/HarryMattocks/blood-on-rails
+
+## Rules for agents
+- Write ordinary Rails 8. Never write Blood, and never edit tmp/bor: it is generated.
+- `bor routes` lists every route as native or rails, with the reason.
+- `bor verify` sends the same requests to Rails and to the compiled app and exits 1 on any difference. Run it after changing controllers, models or views.
+- `bor server` runs the compiled app. `bor new NAME` makes a new one.
+
+## Requirements
+Ruby 3.3 or newer, Rails 8, Blood 0.0.25 (https://blood-lang.org), SQLite. Tested on Linux x86-64.
+
+## How it works
+1. Boot the real app, so gems and metaprogramming have run.
+2. Read each route's callbacks, action, SQL and template as Rails finished them.
+3. Write one Blood function per route and compile it to machine code.
+4. Hand anything it cannot match exactly to Rails, on a private port, sharing the database and session cookie.
+5. Compare both servers with `bor verify`.
+
+## Compiles today
+Resource routes, before_action, strong parameters, ERB, partials, layouts, form_with, queries, scopes, associations, create/update/destroy, presence and length validation, Rails 8 login (signed-in pages), CSRF, flash, ETags.
+
+## Runs on Rails for now
+JSON and Jbuilder, signing in and out, model callbacks, most validations, rescue and rescue_from, uploads. Action Cable works through a byte-for-byte relay.
+
+## Limits
+SQLite only. An app where no route compiles is refused by `bor server`. Large existing apps may compile nothing yet. Blood is pre-alpha and its cryptography is unaudited.
+
+## Benchmark
+Requests per second, small notes app, one server process each, Ryzen 5 5500U, SQLite, 16 connections, mean of two 5-second runs.
+- list: Blood 21,455, Rails 437
+- one note: Blood 17,111, Rails 437
+- new form: Blood 40,441, Rails 418
+Time spent waiting on a database or another service does not shrink.
+
+## More
+- How it works: https://github.com/HarryMattocks/blood-on-rails/blob/master/docs/HOW_IT_WORKS.md
+- Roadmap: https://github.com/HarryMattocks/blood-on-rails/blob/master/docs/ROADMAP.md
+- Contributing: https://github.com/HarryMattocks/blood-on-rails/blob/master/CONTRIBUTING.md
