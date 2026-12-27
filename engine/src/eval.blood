@@ -240,7 +240,13 @@ fn Vm.outer_scope(vm: Vm, mut c: Comp, s: u32) -> Vec<Vec<u8>> {
     c.scopes[i].rest = q.rest.to_u64()
     c.scopes[i].posts = q.posts.to_u64()
     c.scopes[i].post_at = q.post_at.to_u64()
-    for k in q.keys { c.scopes[i].keys.push((k.name.to_u64(), k.preset.to_u64())) }
+    for k in q.keys {
+        // The keyword's name, as a literal of the compiler's own.
+        let id = vm.im.at(vm.im.values[k.name.to_u64()].to_u64() + 4)
+        let name = c.name(vm.im.text(id), vm.im.strings[id.to_u64()].2.to_u8())
+        let key = c.val_sym(name)
+        c.scopes[i].keys.push((key, k.preset.to_u64()))
+    }
     c.scopes[i].required = q.required.to_u64()
     c.scopes[i].kwbits = q.kwbits.to_u64()
     c.scopes[i].kwrest = q.kwrest.to_u64()
@@ -341,8 +347,10 @@ fn k_eval(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let fe = vm.ensure_env(fi)
     let f = vm.frames[fi]
     let s = vm.compile(src, path, line, T_EVAL, fe)?
+    // `Kernel.eval` has Kernel for self.
+    let me = vm.st[a.at]
     vm.st.truncate(a.at)
-    let _ = vm.enter_eval(s, fe, f.me, f.meth, f.cref, f.vis)
+    let _ = vm.enter_eval(s, fe, me, f.meth, f.cref, f.vis)
     MOVED
 }
 
@@ -430,6 +438,9 @@ pub fn Vm.binding_boot(mut vm: Vm) {
 pub fn Vm.binding_main(mut vm: Vm, env: u64, cref: u32) {
     vm.evals.top_code = NO_NAMES
     vm.keep(env)
+    // What a file required before set there stays around them.
+    let before = vm.envs[slot(vm.evals.top)].up
+    if before != NIL && before != env && vm.envs[slot(env)].up == NIL { vm.envs[slot(env)].up = before }
     vm.envs[slot(vm.evals.top)].up = env
     vm.envs[slot(vm.evals.top)].cref = cref
 }

@@ -32,15 +32,17 @@ class Exception
       name = "unhandled exception" if instance_of?(RuntimeError)
       return highlight ? "\e[1;4m#{name}\e[m" : name
     end
-    first, rest = text.split("\n", 2)
-    first ||= ""
+    # The text may have broken characters.
+    size = text.b.index("\n")
+    first = size ? text.byteslice(0, size) : text
+    rest = text.byteslice(size + 1..) if size
     rest = nil if rest&.empty?
     # A class without a name is left out.
     name = nil if name.start_with?("#")
     return "#{first}#{" (#{name})" if name}#{"\n#{rest}" if rest}" unless highlight
 
     out = "\e[1m#{first}#{" (\e[1;4m#{name}\e[m\e[1m)\e[m" if name}"
-    out << "\n" << rest.split("\n", -1).map { |line| line.empty? ? line : "\e[1m#{line}\e[m" }.join("\n") if rest
+    out << "\n" << rest.b.split("\n", -1).map { |line| line.empty? ? line : "\e[1m#{line}\e[m".b }.join("\n").force_encoding(rest.encoding) if rest
     out
   end
 

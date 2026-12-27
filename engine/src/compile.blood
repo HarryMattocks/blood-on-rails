@@ -183,7 +183,7 @@ pub fn Comp.name_text(c: Comp, id: u64) -> [u8] {
     let row = c.strs.row(id - c.str_base)
     row[1..row.len()]
 }
-pub fn Comp.enc_of(c: Comp, id: u64) -> u8 { c.strs.row(id - c.str_base)[0] }
+pub fn Comp.enc_of(c: Comp, id: u64) -> u8 { if id < c.str_base || id >= HIDDEN { return 1 }; c.strs.row(id - c.str_base)[0] }
 pub fn Comp.show(c: Comp, id: u64) -> str { std.text.from_utf8_lossy(c.name_text(id)) }
 
 /// Names from here on are the compiler's own locals, which no program can mention.
@@ -213,10 +213,10 @@ pub const V_SYM: u64 = 7
 pub const V_REGEXP: u64 = 8
 pub const V_HASH: u64 = 10
 
-/// Word `i` of a literal; word 0 is its tag.
-pub fn Comp.val_word(c: Comp, v: u64, i: u64) -> u64 { word(c.vals.row(v - c.val_base), 1 + i * 4).to_u64() }
+/// Word `i` of a literal; word 0 is its tag. One that is not the compiler's own has a tag that nothing is known of.
+pub fn Comp.val_word(c: Comp, v: u64, i: u64) -> u64 { if v < c.val_base || v - c.val_base >= c.vals.len() { return 99 }; word(c.vals.row(v - c.val_base), 1 + i * 4).to_u64() }
 pub fn Comp.val_tag(c: Comp, v: u64) -> u64 { c.val_word(v, 0) }
-pub fn Comp.val_len(c: Comp, v: u64) -> u64 { c.strs.row(c.val_word(v, 1) - c.str_base).len() - 1 }
+pub fn Comp.val_len(c: Comp, v: u64) -> u64 { if c.val_tag(v) != V_STR || c.val_word(v, 1) < c.str_base { return 1 }; c.strs.row(c.val_word(v, 1) - c.str_base).len() - 1 }
 
 /// An encoding's number from its name in any case, or -1.
 pub fn enc_index(name: [u8]) -> i64 {
