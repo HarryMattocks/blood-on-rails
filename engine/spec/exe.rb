@@ -2,6 +2,8 @@
 require "tmpdir"
 require_relative "../pack"
 
+# What a spec has set the umask to is for the engine, not for the files made here.
+mask = File.umask(0o022)
 first = +""
 code = nil
 requires = []
@@ -51,4 +53,5 @@ end
 # spec.sh removes this directory when the spec file is done.
 image = File.join(ENV.fetch("BOR_TMP"), "exe-#{$$}.img")
 File.binwrite(image, pack.to_s)
+File.umask(mask)
 exec("#{ENV.fetch("BOR_OUT")}/rb", image, File.expand_path(script), *ARGV)

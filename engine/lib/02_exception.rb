@@ -288,7 +288,7 @@ class SystemExit < Exception
     elsif !args.empty? && (Integer === args[0] || args[0].respond_to?(:to_int))
       status = args.shift.to_int
     end
-    super(args.empty? ? "exit" : args[0])
+    super(*args)
     @__status = status
   end
 

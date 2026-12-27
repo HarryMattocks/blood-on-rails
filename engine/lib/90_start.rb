@@ -25,7 +25,7 @@ $VERBOSE = false
 $, = nil
 $/ = "\n"
 Thread.__blank.__become_main
-$PROGRAM_NAME = nil
+alias $PROGRAM_NAME $0
 RUBY_VERSION = "3.3.14"
 RUBY_ENGINE = "ruby"
 RUBY_PLATFORM = "x86_64-linux"

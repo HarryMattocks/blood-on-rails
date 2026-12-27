@@ -1503,6 +1503,8 @@ fn io_set_lineno(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn io_argf_line(mut vm: Vm, a: Args) -> u64 { int(vm.io.argf_line) }
 /// rb: IO.__argf_line=/1
 fn io_set_argf_line(mut vm: Vm, a: Args) -> u64 { vm.io.argf_line = to_int(vm.st[a.at + 1]); vm.io.last_line = vm.io.argf_line; vm.st[a.at + 1] }
+/// rb: IO.__argf_count=/1
+fn io_set_argf_count(mut vm: Vm, a: Args) -> u64 { vm.io.argf_line = to_int(vm.st[a.at + 1]); NIL }
 /// rb: IO.__argf_file=/1
 fn io_set_argf_file(mut vm: Vm, a: Args) -> u64 { vm.io.argf_file = vm.st[a.at + 1]; NIL }
 /// rb: IO.__last_line=/1
@@ -2175,6 +2177,9 @@ fn io_inspect(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     b.push('>')
     vm.str_own(move b)
 }
+/// How many bytes were read ahead and wait here.
+/// rb: IO#__waiting/0
+fn io_waiting(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let f = vm.io_open(vm.st[a.at])?; int((vm.io.files[f].r.end - vm.io.files[f].r.at).to_i64()) }
 /// The mode bits, and setting or clearing some.
 /// rb: IO#__mode/2
 fn io_mode_bits(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
@@ -2264,6 +2269,26 @@ fn io_want(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.want_io(vm
 fn io_mode_of(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let m = vm.io_mode(vm.st[a.at + 1], vm.st[a.at + 2], vm.st[a.at + 3])?
     vm.arr_new([int(m.mode.to_i64()), int(m.flags.to_i64()), if m.perm == UNDEF { NIL } else { m.perm }])
+}
+/// Our ends of the pipes to a program, as one stream: a descriptor, the one for writing when that is another, the mode and
+/// options, and the program's number.
+/// rb: IO.__piped/5
+fn io_piped(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let m = vm.io_mode(vm.st[a.at + 3], UNDEF, vm.st[a.at + 4])?
+    let two = vm.st[a.at + 2] != NIL
+    let v = vm.obj_new(slot(vm.st[a.at]).to_u32())
+    vm.hold_on(v)
+    let f = vm.io_new(v, to_int(vm.st[a.at + 1]).to_i32(), (if two { m.mode & ~M_WRITE } else { m.mode }) | M_SYNC | M_DUPLEX)
+    vm.io_set_conv(f, m.cv)
+    vm.io.files[f].pid = to_int(vm.st[a.at + 5])
+    if two {
+        let w = vm.obj_new(vm.io.io)
+        vm.hold_on(w)
+        let g = vm.io_new(w, to_int(vm.st[a.at + 2]).to_i32(), m.mode & ~M_READ | M_SYNC | M_DUPLEX)
+        vm.io_set_conv(g, m.cv)
+        vm.iv_put(v, vm.io.at_tied, w)
+    }
+    v
 }
 /// Use the encodings of a mode and options on a stream that is open.
 /// rb: IO#__mode_from/2
@@ -2420,7 +2445,8 @@ pub fn Vm.os_global(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
     match name {
         "$$_" => vm.last_line(),
         "$." => int(vm.io.last_line),
-        "$?" => vm.io.status,
+        "$?" => vm.last_status(),
+        "$0" => { let v = vm.globals.lookup(id) ?? NIL; if v != NIL { v } else { let v = vm.script_name(); vm.strs[slot(v)].frozen = true; vm.globals.insert(id, v); v } },
         "$$$$" => int(Sys.getpid()),
         "$>" => vm.global_plain("$$stdout"),
         "$-0" => vm.global_plain("$/"),
@@ -2450,6 +2476,15 @@ pub fn Vm.set_os_global(mut vm: Vm, id: u32, v: u64) -> bool needs { Os } fails 
             if v != NIL { let id = vm.intern("__deprecated"); let t = vm.text("`$name' is deprecated"); let _ = vm.call(vm.main, id, [t], NIL)? }
             let to = vm.intern(match name { "$-0" => "$/", "$-F" => "$;", _ => name })
             vm.globals.insert(to, v)
+            true
+        },
+        "$0" => {
+            let s = vm.want_str(v)?
+            Sys.title(vm.strs[slot(s)].b)
+            let c = vm.str_copy(s)
+            vm.strs[slot(c)].frozen = true
+            vm.strs[slot(c)].cls = 0
+            vm.globals.insert(id, c)
             true
         },
         "$?" | "$$$$" | "$*" | "$<" | "$$FILENAME" => { let _ = vm.raise("NameError", "$name is a read-only variable")?; true },

@@ -541,6 +541,13 @@ fn Vm.poked(mut vm: Vm, blocking: bool) needs { Os } fails { Rb } {
 /// The signals that arrived since last asked, one bit each.
 /// rb: Signal.__take/0
 fn signal_take(mut vm: Vm, a: Args) -> u64 needs { Os } { vm.note_signals(); let n = vm.strands.noted; vm.strands.noted = 0; vm.num(n.to_i64()) }
+/// Signals that were taken but still wait their turn.
+/// rb: Signal.__put_back/1
+fn signal_put_back(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let bits = to_int(vm.st[a.at + 1]).to_u64()
+    if bits != 0 { vm.strands.noted = vm.strands.noted | bits; vm.strands.threads[0].poked = true }
+    NIL
+}
 /// What to do with a signal: 0 the system's default, 1 ignore, 2 tell us, 3 nothing. Gives what was done until now, or -1.
 /// rb: Signal.__set/2
 fn signal_set(mut vm: Vm, a: Args) -> u64 needs { Os } { int(Stacks.signal(to_int(vm.st[a.at + 1]).to_i32(), to_int(vm.st[a.at + 2]).to_i32()).to_i64()) }

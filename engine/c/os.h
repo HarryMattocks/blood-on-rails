@@ -21,6 +21,8 @@ void bor_addrinfo_free(uint64_t list);
 /* A table of names and numbers. */
 struct constant { const char *name; int64_t value; };
 #define K(name, value) {#name, (int64_t)(value)}
-/* Tables 1 and up: 1 processes, 2 sockets. */
+/* Tables: 0 files, 1 processes, 2 sockets, 3 the system's limits. */
 const struct constant *bor_more_constants(int32_t table, size_t *n);
+const struct constant *bor_socket_constants(int32_t table, size_t *n);
+int64_t bor_pipe(int32_t *r, int32_t *w);
 #endif

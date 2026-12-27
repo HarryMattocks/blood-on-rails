@@ -209,11 +209,17 @@ class Thread
   def __main(_first)
     args, opts, block = @__run
     @__run = nil
+    early = @__first_fiber
     @__first_fiber = Fiber.current
+    @__first_fiber.instance_variable_set(:@__locals, early.__locals) if early
     @__first_fiber.instance_variable_set(:@__storage, @__storage)
     begin
       __interrupts(false)
       made = block.call(*args, **opts)
+      __end_child(nil) if @__is_main
+    rescue Exception => e
+      # A fork in here made this the main thread of a child.
+      @__is_main ? __end_child(e) : __raise(e)
     ensure
       __schedule_with(nil) if @__scheduler
     end
@@ -352,7 +358,8 @@ class Thread
     @__pending.any? { |e| type === e }
   end
 
-  def __now_fiber = equal?(Thread.current) ? Fiber.current : (@__first_fiber || Fiber.allocate)
+  # Before the thread runs, what is set for it waits in a fiber that never does.
+  def __now_fiber = equal?(Thread.current) ? Fiber.current : (@__first_fiber ||= Fiber.allocate)
   def __key(name)
     return name if Symbol === name
     Kernel.raise TypeError, "#{name.inspect} is not a symbol nor a string" unless name.respond_to?(:to_str)
