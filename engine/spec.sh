@@ -2,6 +2,7 @@
 # Run ruby/spec files on the engine and on CRuby. Usage: spec.sh [-v] core/array/push core/integer ...
 # Prints what passes on CRuby and fails here. -v adds the reason for each. BOR_JOBS files run at once.
 cd "$(dirname "$0")" || exit 1
+. ./snapshot.sh
 export BOR_OUT="${BOR_OUT:-$HOME/.local/share/bor/out}"
 export BOR_SPECS="${BOR_SPECS:-$HOME/.local/share/bor/ref/ruby-spec}"
 export BOR_RUBY="${BOR_RUBY:-$HOME/.local/share/mise/installs/ruby/3.3.14/bin/ruby}"

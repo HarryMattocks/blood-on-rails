@@ -10,7 +10,8 @@ Runs Ruby bytecode on Blood. `pack.rb` turns Ruby files into one image; the engi
     ./spec.sh core/array core/hash # run ruby/spec files, and count what passes on CRuby and passes here
     ./spec.sh -v core/array/push   # show why each example fails
 
-Set `BOR_OUT` to a directory of your own when someone else is building too.
+Sharing a checkout: set `BOR_OUT` to a directory of your own and `BOR_MINE` to the files you are changing, such as
+`BOR_MINE="src/string.blood lib/16_*.rb"`. Builds and tests then use the last commit plus those files.
 
 ## Where things are
 

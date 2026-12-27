@@ -2,6 +2,7 @@
 # Build the engine and run test files on it and on CRuby, showing any difference.
 # BOR_GC=1 collects garbage at every chance, and BOR_DEBUG=1 shows the engine's own Ruby in backtraces. Usage: dev.sh [build] [FILE...]
 cd "$(dirname "$0")" || exit 1
+. ./snapshot.sh
 out=${BOR_OUT:-$HOME/.local/share/bor/out}
 ruby=${BOR_RUBY:-$HOME/.local/share/mise/installs/ruby/3.3.14/bin/ruby}
 mkdir -p "$out"
