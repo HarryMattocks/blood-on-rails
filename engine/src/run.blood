@@ -393,7 +393,7 @@ fn Vm.reach(mut vm: Vm, m: u32, vis: u8, hidden: bool, cls: u32, mid: u32, at: u
 }
 
 pub fn Vm.no_method(mut vm: Vm, me: u64, mid: u32, vis: u8, bare: bool, args: [u64]) -> u64 needs { Os } fails { Rb } {
-    let what = vm.who(me)
+    let what = vm.who(me)?
     let name = vm.syms[mid.to_u64()].clone()
     let c = vm.class_named(if bare { "NameError" } else { "NoMethodError" })
     let e = vm.obj_new(c)
@@ -542,7 +542,7 @@ fn Vm.throw_op(mut vm: Vm, state: u32, val: u64) needs { Os } fails { Rb } {
                 e = vm.envs[slot(e)].up
             }
             target = vm.return_home(target)
-            if vm.frame_of(target).is_none() { vm.raise("LocalJumpError", "unexpected return")? }
+            if vm.frame_of(target).is_none() { vm.jump_error("unexpected return", val, "return")? }
             vm.now = Pending { kind: .Return, val, target, iseq: 0 }
         },
         2 => {
@@ -557,7 +557,9 @@ fn Vm.throw_op(mut vm: Vm, state: u32, val: u64) needs { Os } fails { Rb } {
                 if x.flags & F_LAMBDA != 0 { vm.now = Pending { kind: .Return, val, target: x.serial, iseq: 0 } } else {
                     let up = vm.envs[slot(e)].up
                     let target = if up == NIL { 0 } else { vm.envs[slot(up)].serial }
-                    if vm.frame_of(target).is_none() { vm.raise("LocalJumpError", "break from proc-closure")? }
+                    // The call the block was written at must still be going on.
+                    let live = if vm.frame_of(target) is .Some(t) { vm.calls_with(t, x.iseq) } else { false }
+                    if !live { vm.jump_error("break from proc-closure", val, "break")? }
                     vm.now = Pending { kind: .Break, val, target, iseq: 0 }
                 }
             }
@@ -578,6 +580,25 @@ fn Vm.throw_op(mut vm: Vm, state: u32, val: u64) needs { Os } fails { Rb } {
         _ => { vm.now = Pending { kind: .Raise, val, target: 0, iseq: 0 } },
     }
     fail Rb { n: 0 }
+}
+
+/// Whether a frame is waiting for a call that was given this block.
+fn Vm.calls_with(vm: Vm, f: Frame, block: u32) -> bool {
+    let code: [u32] = vm.iseqs[f.iseq.to_u64()].code
+    let pc = f.pc.to_u64()
+    if pc < 3 || code[pc - 3] != 51 && code[pc - 3] != 53 || code[pc - 1] == 0 { return false }
+    vm.iseq_at[(code[pc - 1] - 1).to_u64()] == block + 1
+}
+fn Vm.jump_error(mut vm: Vm, text: str, val: u64, reason: str) needs { Os } fails { Rb } {
+    vm.hold_on(val)
+    let e = vm.obj_new(vm.class_named("LocalJumpError"))
+    let t = vm.text(text)
+    vm.iv_put(e, vm.n.at_message, t)
+    let at_value = vm.intern("@exit_value")
+    vm.iv_put(e, at_value, val)
+    let at_reason = vm.intern("@reason")
+    vm.iv_put(e, at_reason, sym(vm.intern(reason)))
+    let _ = vm.raise_value(e)?
 }
 
 pub fn Vm.frame_of(vm: Vm, serial: u64) -> Option<Frame> {
@@ -698,8 +719,20 @@ pub fn Vm.to_block(mut vm: Vm, b: u64) -> u64 needs { Os } fails { Rb } {
     if kind(b) == K_METHOD {
         return vm.prc_put(Prc { iseq: 0, env: NIL, me: NIL, lambda: true, meth: 0, cref: 0, native: 2, val: b, cls: 0 })
     }
-    if vm.find(vm.class_of(b), vm.n.to_proc, 0) == 0 { vm.raise("TypeError", "wrong argument type ${vm.class_name(vm.real_class(b))} (expected Proc)")? }
-    vm.call(b, vm.n.to_proc, [], NIL)?
+    let m = vm.find_here(vm.class_of(b), vm.n.to_proc)
+    let p = NIL
+    if m == 0 {
+        if !vm.responds(b, vm.n.to_proc, true)? { vm.raise("TypeError", "wrong argument type ${vm.class_name(vm.real_class(b))} (expected Proc)")? }
+        p = vm.call(b, vm.n.to_proc, [], NIL)?
+    } else {
+        let at = vm.st.len()
+        vm.push(b)
+        let stop = vm.frames.len()
+        vm.apply(m, at, 0, UNDEF, NIL, 0)?
+        p = vm.settle(stop)?
+    }
+    if kind(p) != K_PROC { let c = vm.class_name(vm.real_class(b)); vm.raise("TypeError", "can't convert $c to Proc ($c#to_proc gives ${vm.class_name(vm.real_class(p))})")? }
+    p
 }
 
 pub fn Vm.to_hash(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
@@ -720,7 +753,7 @@ pub fn Vm.const_find(vm: Vm, cref: u32, name: u32) -> u64 {
     while c != 0 {
         let k = vm.crefs[c.to_u64()]
         if k.up != 0 && !k.eval {
-            let v = vm.const_at(k.cls, name)
+            let v = vm.const_at(if k.look != 0 { k.look } else { k.cls }, name)
             if v != UNDEF { return v }
         }
         c = k.up
@@ -748,7 +781,7 @@ pub fn Vm.const_in(vm: Vm, cls: u32, name: u32, object_too: bool) -> u64 {
         let v = vm.const_at(c, name)
         if v != UNDEF { return v }
     }
-    if object_too || vm.classes[cls.to_u64()].module { vm.const_at(vm.c.object, name) } else { UNDEF }
+    if vm.classes[cls.to_u64()].module { vm.const_at(vm.c.object, name) } else { UNDEF }
 }
 
 fn Vm.const_missing(mut vm: Vm, cls: u32, name: u32) -> u64 needs { Os } fails { Rb } {
@@ -761,6 +794,24 @@ fn Vm.cvar_home(vm: Vm, cref: u32, name: u32, me: u64) -> u32 {
     let cls = vm.crefs[c.to_u64()].cls
     for k in vm.classes[cls.to_u64()].mro { if vm.classes[k.to_u64()].cvars.contains(name) { return k } }
     0
+}
+/// The class that holds a class variable as code in this scope sees it, or 0. One further up may not have it too.
+fn Vm.cvar_from(mut vm: Vm, cref: u32, name: u32) -> u32 needs { Os } fails { Rb } {
+    let c = vm.cvar_scope(cref)
+    if vm.crefs[c.to_u64()].up == 0 { vm.raise("RuntimeError", "class variable access from toplevel")? }
+    vm.cvar_in(vm.crefs[c.to_u64()].cls, name)?
+}
+pub fn Vm.cvar_in(mut vm: Vm, cls: u32, name: u32) -> u32 needs { Os } fails { Rb } {
+    let first: u32 = 0
+    let last: u32 = 0
+    for k in vm.classes[cls.to_u64()].mro { if vm.classes[k.to_u64()].cvars.contains(name) { if first == 0 { first = k }; last = k } }
+    if first != last { vm.raise("RuntimeError", "class variable ${vm.syms[name.to_u64()]} of ${vm.class_name(first)} is overtaken by ${vm.class_name(last)}")? }
+    first
+}
+fn Vm.cvar_scope(vm: Vm, cref: u32) -> u32 {
+    let c = cref
+    while vm.crefs[c.to_u64()].up != 0 && (vm.crefs[c.to_u64()].eval || vm.crefs[c.to_u64()].look != 0 || vm.classes[vm.crefs[c.to_u64()].cls.to_u64()].single) { c = vm.crefs[c.to_u64()].up }
+    c
 }
 
 fn Vm.cvar_class(vm: Vm, cref: u32) -> u32 {
@@ -776,6 +827,7 @@ fn Vm.define_class(mut vm: Vm, name: u32, flags: u32, base: u64, up: u64) -> u32
     let module = flags & 7 == 2
     let title = vm.syms[name.to_u64()].clone()
     let old = vm.const_ready(vm.const_at(outer, name), OWN_ONLY, outer, name)?
+    if old != UNDEF && flags & 8 != 0 && vm.marked { if vm.const_check(outer, name, false)? { old = vm.const_missing(outer, name)?; vm.hidden = 0 } }
     if old != UNDEF {
         if kind(old) != K_CLASS || vm.classes[slot(old)].module != module {
             let was = vm.spot_text(outer, name)
@@ -789,13 +841,13 @@ fn Vm.define_class(mut vm: Vm, name: u32, flags: u32, base: u64, up: u64) -> u32
     }
     if !module && flags & 16 != 0 && (kind(up) != K_CLASS || vm.classes[slot(up)].module) { vm.raise("TypeError", "superclass must be an instance of Class (given an instance of ${vm.class_name(vm.real_class(up))})")? }
     let above = if module { 0u32 } else if flags & 16 != 0 { slot(up).to_u32() } else { vm.c.object }
+    if !module && vm.classes[above.to_u64()].single { vm.raise("TypeError", "can't make subclass of singleton class")? }
+    if !module && above == vm.c.class { vm.raise("TypeError", "can't make subclass of Class")? }
     let c = vm.class_new("", above, module)
     vm.const_write(outer, name, cls_val(c))?
-    if !module {
-        vm.singleton(cls_val(c))?
-        vm.hook(cls_val(above), vm.n.inherited, cls_val(c))?
-    }
+    if !module { vm.singleton(cls_val(c))? }
     vm.hook(cls_val(outer), vm.n.const_added, sym(name))?
+    if !module { vm.hook(cls_val(above), vm.n.inherited, cls_val(c))? }
     c
 }
 
@@ -852,14 +904,16 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                 9 => { vm.frames[fi].pc = (at + 2).to_u32(); let v = vm.pop(); vm.iv_set(f.me, a, v)?; pc = at + 2 },
                 10 => {
                     vm.frames[fi].pc = (at + 2).to_u32()
-                    let c = vm.cvar_home(f.cref, a, f.me)
-                    if c == 0 { vm.raise("NameError", "uninitialized class variable ${vm.syms[a.to_u64()]} in ${vm.class_name(vm.cvar_class(f.cref))}")? }
+                    let c = vm.cvar_from(f.cref, a)?
+                    if c == 0 { let k = vm.cvar_class(f.cref); vm.name_error("uninitialized class variable ${vm.syms[a.to_u64()]} in ${vm.class_name(k)}", a, cls_val(k))? }
                     vm.push(vm.classes[c.to_u64()].cvars.lookup(a) ?? NIL)
                     pc = at + 2
                 },
                 11 => {
-                    let c = vm.cvar_home(f.cref, a, f.me)
+                    vm.frames[fi].pc = (at + 2).to_u32()
+                    let c = vm.cvar_from(f.cref, a)?
                     let to = if c == 0 { vm.cvar_class(f.cref) } else { c }
+                    if vm.classes[to.to_u64()].frozen { let _ = vm.frozen_error(cls_val(to))? }
                     let v = vm.pop()
                     vm.classes[to.to_u64()].cvars.insert(a, v)
                     pc = at + 2
@@ -871,9 +925,9 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     let lexical = from == NIL && allow_nil == TRUE
                     if !lexical && kind(from) != K_CLASS { vm.raise("TypeError", "${vm.show(from)?} is not a class/module")? }
                     let v = if lexical { vm.const_find(f.cref, a) } else { vm.const_from(slot(from).to_u32(), a) }
-                    if vm.marked && v != UNDEF { vm.const_check(if lexical { vm.scope(f.cref) } else { slot(from).to_u32() }, a, lexical)? }
+                    if vm.marked && v != UNDEF { if vm.const_check(if lexical { vm.scope(f.cref) } else { slot(from).to_u32() }, a, lexical)? { v = UNDEF } }
                     if is_autoload(v) { v = if lexical { vm.const_ready(v, BY_SCOPE, f.cref, a)? } else { vm.const_ready(v, FROM_OUTSIDE, slot(from).to_u32(), a)? } }
-                    if v == UNDEF { v = vm.const_missing(if lexical { vm.scope(f.cref) } else { slot(from).to_u32() }, a)? }
+                    if v == UNDEF { v = vm.const_missing(if lexical { vm.scope(f.cref) } else { slot(from).to_u32() }, a)?; vm.hidden = 0 }
                     vm.push(v)
                     pc = at + 2
                 },
@@ -883,6 +937,7 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     let v = vm.pop()
                     if kind(base) != K_CLASS { vm.raise("TypeError", "${vm.show(base)?} is not a class/module")? }
                     vm.const_write(slot(base).to_u32(), a, v)?
+                    vm.hook(base, vm.n.const_added, sym(a))?
                     pc = at + 2
                 },
                 14 => { vm.frames[fi].pc = (at + 2).to_u32(); let v = vm.global_get(a)?; vm.push(v); pc = at + 2 },
@@ -1041,9 +1096,12 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     } else {
                         let c = vm.target(f)?
                         vm.may_change(c)?
-                        let vis = if a == vm.n.initialize || a == vm.n.respond_to_missing { 1u8 } else if vm.frames[fi].vis == 3 { 1u8 } else { vm.vis_here(vm.frames[fi]) }
-                        vm.def(c, a, Method { how: .Code, a: body, val: 0, owner: c, name: a, vis, cref: vm.frames[fi].cref, arity: 0 })
-                        if vm.frames[fi].vis == 3 {
+                        let now = vm.vis_now(fi)
+                        let vis = if a == vm.n.initialize || a == vm.n.respond_to_missing || now == 3 { 1u8 } else { now }
+                        let d = Method { how: .Code, a: body, val: 0, owner: c, name: a, vis, cref: vm.frames[fi].cref, arity: 0 }
+                        vm.redefining(c, a, d)?
+                        vm.def(c, a, d)
+                        if now == 3 {
                             let sc = vm.singleton(cls_val(c))?
                             vm.def(sc, a, Method { how: .Code, a: body, val: 0, owner: sc, name: a, vis: 0, cref: vm.frames[fi].cref, arity: 0 })
                         }
@@ -1114,11 +1172,6 @@ pub fn Vm.enter_body(mut vm: Vm, s: u32, me: u64, cref: u32) {
     if s == vm.evals.top_code { vm.binding_main(e, cref) }
     vm.frames.push(Frame { iseq: s, pc: 0, base: vm.st.len().to_u32(), me, env: e, meth: 0, cref, serial, home: serial, flags: 0, vis: if me == vm.main { 1 } else { 0 }, err: NIL })
 }
-/// Whether a method defined here is public, private and so on. Blocks at the top level of a file go by the file.
-fn Vm.vis_here(vm: Vm, f: Frame) -> u8 {
-    if f.vis != 0 || f.flags & (F_BLOCK | F_HANDLER) == 0 || f.meth != 0 || f.me != vm.main { return f.vis }
-    if vm.frame_of(f.home) is .Some(x) { x.vis } else { 1 }
-}
 
 fn Vm.expand(mut vm: Vm, items: Vec<u64>, n: u64, flag: u32) {
     let len = items.len()
@@ -1184,11 +1237,15 @@ fn Vm.is_defined(mut vm: Vm, what: u32, name: u64, v: u64, f: Frame) -> bool nee
     let id = if kind(name) == K_SYM { slot(name).to_u32() } else { 0 }
     match what {
         2 => vm.iv_get(f.me, id) != UNDEF,
-        4 => vm.globals.contains(id) || (vm.global_get(id) ?? NIL) != NIL,
+        4 => vm.globals.contains(id) || vm.global_hooked(id) || (vm.global_get(id) ?? NIL) != NIL,
         5 => vm.cvar_home(f.cref, id, f.me) != 0,
         6 => vm.const_there(vm.const_find(f.cref, id), BY_SCOPE, f.cref, id)?,
         17 => kind(v) == K_CLASS && vm.const_there(vm.const_from(slot(v).to_u32(), id), FROM_OUTSIDE, slot(v).to_u32(), id)? && !vm.const_flagged(slot(v).to_u32(), id, C_PRIVATE),
-        7 => { let m = vm.find(vm.class_of(v), id, 0); (m != 0 && vm.methods[m.to_u64()].vis == 0) || vm.responds(v, id, false)? },
+        7 => {
+            let m = vm.find_here(vm.class_of(v), id)
+            let d = vm.methods[m.to_u64()]
+            if m != 0 { d.vis == 0 || d.vis == 2 && vm.is_a(f.me, d.owner) } else { vm.responds(v, id, false)? }
+        },
         15 => vm.special_get(0, to_int(name).to_u32())? != NIL,
         16 => vm.responds(f.me, id, true)?,
         8 => vm.block_of(f.env) != NIL,

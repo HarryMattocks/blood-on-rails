@@ -42,7 +42,11 @@ pub fn Vm.find_here(vm: Vm, cls: u32, mid: u32) -> u32 { vm.find_refined(cls, mi
 /// What super means in a refinement: the refined class itself, whatever else is in force.
 pub fn Vm.find_below(vm: Vm, cls: u32, mid: u32, owner: u32) -> u32 {
     let k = vm.classes[owner.to_u64()].refines
-    if k == 0 { return vm.find(cls, mid, owner) }
+    if k == 0 {
+        // A module's method bound to an object that does not have the module goes on from the object's class.
+        if vm.classes[owner.to_u64()].module && !vm.classes[cls.to_u64()].mro.contains(owner) { return vm.find(cls, mid, 0) }
+        return vm.find(cls, mid, owner)
+    }
     let mro: [u32] = vm.classes[cls.to_u64()].mro
     for i in vm.starts_at(mro, k)..mro.len() {
         if vm.classes[mro[i].to_u64()].methods.lookup(mid) is .Some(m) { return if vm.methods[m.to_u64()].how == .Gone { 0 } else { m } }
@@ -75,12 +79,14 @@ fn mod_refine(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         vm.classes[s.to_u64()].up = up
         vm.relink(s)
         vm.classes[me].refinements.push((k, r))
+        for i in vm.classes[me].bodies.clone() { vm.uses[i.to_u64()].push((k, r)) }
     }
     let scope = vm.scope_new(a.blk, r)
     // Every refinement of this module so far is in force in the body.
     let list = vm.classes[me].refinements.clone()
     let uses = vm.uses_add(vm.crefs[scope.to_u64()].uses, list)
     vm.crefs[scope.to_u64()].uses = uses
+    vm.classes[me].bodies.push(uses)
     let at = vm.st.len()
     let stop = vm.frames.len()
     vm.enter_proc(a.blk, cls_val(r), 0, at, at, 0, UNDEF, NIL, 0, scope)?

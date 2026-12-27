@@ -50,12 +50,16 @@ pub struct Class {
     marks: Map<u32, u8>, spots: Map<u32, u64>,
     /// The refinements a module has. For a refinement: the class it is over, and the module it is in.
     refinements: Vec<(u32, u32)>, refines: u32, home: u32,
+    /// What is in force in the bodies of a module's refinements, which gain the ones added later.
+    bodies: Vec<u32>,
 }
 
 @derive(Copy, Eq) pub enum How { Code, Native, Reader, Writer, Proc, Gone }
 @derive(Copy) pub struct Method { how: How, a: u32, val: u64, owner: u32, name: u32, vis: u8, cref: u32, arity: i32,
     /// For an alias: the name it was defined with, which super goes on from, and the class the alias is in.
     root: u32 = 0, seat: u32 = 0,
+    /// Only the visibility was set here: the rest is whatever the classes above have (Vm.forwards).
+    fwd: bool = false,
 }
 
 /// A class body, or with `eval` the scope of an instance_eval or class_eval, which constants look past.
@@ -125,7 +129,7 @@ pub struct Vm {
     st: Vec<u64>, frames: Vec<Frame>, serial: u64, spare: Vec<u32>,
     globals: Map<u32, u64>, extra: Map<u64, Map<u32, u64>>, frozen: Map<u64, bool>,
     pending: Vec<Pending>, now: Pending, epoch: u32, kw: u64, err: u64, depth: u32,
-    n: Names, c: Classes, main: u64, args: Vec<str>, native: u32, showing: Vec<u64>, autos: Vec<Auto>, auto_files: Vec<AutoFile>, galias: Map<u32, u32>,
+    n: Names, c: Classes, main: u64, args: Vec<str>, native: u32, showing: Vec<u64>, forwards: Vec<(u32, u32)>, hidden: u32, freezing: Vec<u64>, autos: Vec<Auto>, auto_files: Vec<AutoFile>, galias: Map<u32, u32>,
     /// Show the engine's own Ruby in backtraces.
     debug: bool,
     /// Some constant is private or deprecated.
@@ -228,7 +232,7 @@ pub fn Vm.class_new(mut vm: Vm, name: str, up: u32, module: bool) -> u32 {
     let base = if up == 0 { K_OBJECT } else { vm.classes[up.to_u64()].base }
     vm.classes.push(Class { name: name.clone(), up, module, single: false, attached: 0, frozen: false,
         methods: Map.new<u32, u32>(), consts: Map.new<u32, u64>(), cvars: Map.new<u32, u64>(),
-        includes: [], prepends: [], subs: [], mro: [], shape: Map.new<u32, u32>(), meta: 0, iv: Map.new<u32, u64>(), base, named: name.len() > 0, marks: Map.new<u32, u8>(), spots: Map.new<u32, u64>(), refinements: [], refines: 0, home: 0 })
+        includes: [], prepends: [], subs: [], mro: [], shape: Map.new<u32, u32>(), meta: 0, iv: Map.new<u32, u64>(), base, named: name.len() > 0, marks: Map.new<u32, u8>(), spots: Map.new<u32, u64>(), refinements: [], refines: 0, home: 0, bodies: [] })
     if up != 0 {
         vm.classes[up.to_u64()].subs.push(id)
         vm.classes[id.to_u64()].shape = vm.classes[up.to_u64()].shape.clone()
@@ -261,6 +265,7 @@ pub fn Vm.relink(mut vm: Vm, id: u32) {
     vm.classes[id.to_u64()].mro = move mro
     let subs = vm.classes[id.to_u64()].subs.clone()
     for s in subs { vm.relink(s) }
+    vm.forward(0)
 }
 
 /// A module changed: relink every class that has it.
@@ -375,6 +380,7 @@ pub fn Vm.def(mut vm: Vm, cls: u32, mid: u32, m: Method) -> u32 {
     vm.methods.push(Method { owner: cls, name: mid, vis, ..m })
     vm.classes[cls.to_u64()].methods.insert(mid, id)
     vm.epoch = vm.epoch + 1
+    vm.forward(mid)
     id
 }
 
@@ -468,15 +474,19 @@ pub fn Vm.is_frozen(vm: Vm, v: u64) -> bool {
         K_CLASS => vm.classes[slot(v)].frozen || vm.classes[slot(v)].single && vm.is_frozen(vm.classes[slot(v)].attached),
         K_REGEXP => vm.regs[slot(v)].frozen,
         K_MATCH => vm.mats[slot(v)].frozen,
-        K_PROC => false,
-        K_ENV => vm.frozen.contains(v),
-        K_METHOD => false,
+        K_PROC | K_ENV | K_METHOD => vm.frozen.contains(v),
         _ => true,
     }
 }
 
 pub fn Vm.frozen_error(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
-    let what = vm.inspect(v)?
+    // An `inspect` that changes its object comes back here.
+    if vm.freezing.contains(v) { vm.freeze_error(vm.class_name(vm.class_of(v)), " ...", v)?; return NIL }
+    vm.freezing.push(v)
+    let ok = true
+    let what = try { vm.inspect(v)? } catch { Rb { .. } => { ok = false; "" } }
+    let _ = vm.freezing.pop() ?? NIL
+    if !ok { fail Rb { n: 0 } }
     vm.freeze_error(vm.class_name(vm.class_of(v)), what, v)?
     NIL
 }

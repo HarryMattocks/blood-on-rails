@@ -22,7 +22,7 @@ pub fn Vm.blank(move im: Image) -> Vm {
         iseqs: [], iseq_at: [], sites: [], once: Map.new<u64, u64>(), st: [], frames: [], serial: 0,
         spare: [], globals: Map.new<u32, u64>(), galias: Map.new<u32, u32>(), extra: Map.new<u64, Map<u32, u64>>(), frozen: Map.new<u64, bool>(),
         pending: [], now: Pending { kind: .Raise, val: NIL, target: 0, iseq: 0 }, epoch: 1, kw: UNDEF, err: NIL, depth: 0,
-        n: Names.none(), c: Classes.none(), main: NIL, args: [], native: 0, showing: [], autos: [], auto_files: [], debug: false, marked: false, refined: false, uses: [[]], heap: Heap.new(), weak: Weak.new(), strands: Strands.new(), text: TextState.new(), io: IoState.new(),
+        n: Names.none(), c: Classes.none(), main: NIL, args: [], native: 0, showing: [], forwards: [], hidden: 0, freezing: [], autos: [], auto_files: [], debug: false, marked: false, refined: false, uses: [[]], heap: Heap.new(), weak: Weak.new(), strands: Strands.new(), text: TextState.new(), io: IoState.new(),
     }
 }
 
@@ -48,6 +48,7 @@ pub fn Vm.new(move im: Image, move args: Vec<str>) -> Vm needs { Os } fails { Rb
     vm.classes[vm.c.basic.to_u64()].base = K_OBJECT
     vm.c.object = vm.class_new("Object", vm.c.basic, false)
     vm.const_set(vm.c.object, "BasicObject", cls_val(vm.c.basic))
+    vm.const_set(vm.c.basic, "BasicObject", cls_val(vm.c.basic))
     vm.const_set(vm.c.object, "Object", cls_val(vm.c.object))
     for i in 1..TREE.len() {
         let (name, up, base) = TREE[i]
@@ -69,7 +70,7 @@ pub fn Vm.new(move im: Image, move args: Vec<str>) -> Vm needs { Os } fails { Rb
     vm.io_classes()
     let rv = vm.class_new("RubyVM", vm.c.object, false)
     vm.const_set(vm.c.object, "RubyVM", cls_val(rv))
-    vm.c.core = vm.class_new("RubyVM::FrozenCore", vm.c.basic, false)
+    vm.c.core = vm.class_new("RubyVM::FrozenCore", vm.c.object, false)
     vm.const_set(rv, "FrozenCore", cls_val(vm.c.core))
     vm.c.module = vm.class_named("Module")
     vm.c.class = vm.class_named("Class")

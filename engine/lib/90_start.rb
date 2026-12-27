@@ -42,10 +42,11 @@ class << self
 
   private
 
-  def public(*names) = names.empty? ? Module.__file_visibility(0) : Object.__send__(:public, *names)
-  def private(*names) = names.empty? ? Module.__file_visibility(1) : Object.__send__(:private, *names)
-  def include(*modules) = Object.include(*modules)
-  def define_method(...) = Object.define_method(...)
+  def public(*names) = names.empty? ? Module.__file_visibility(0) : RubyVM::FrozenCore.__main_class(:public).__send__(:public, *names)
+  def private(*names) = names.empty? ? Module.__file_visibility(1) : RubyVM::FrozenCore.__main_class(:private).__send__(:private, *names)
+  def include(*modules) = RubyVM::FrozenCore.__main_class(:include).include(*modules)
+  def define_method(...) = RubyVM::FrozenCore.__main_class(:define_method).define_method(...)
+  def ruby2_keywords(*names) = RubyVM::FrozenCore.__main_class(:ruby2_keywords).__send__(:ruby2_keywords, *names)
 
   def using(mod, &block)
     raise RuntimeError, "main.using is permitted only at toplevel" unless Module.__use_place(self) == 0

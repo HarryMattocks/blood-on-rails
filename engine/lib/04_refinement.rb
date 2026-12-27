@@ -20,6 +20,10 @@ class Refinement < Module
     target
   end
 
+  def include(*) = raise(TypeError, "Refinement#include has been removed")
+  def prepend(*) = raise(TypeError, "Refinement#prepend has been removed")
+  private :include, :prepend
+
   undef_method :append_features, :prepend_features, :extend_object
 end
 

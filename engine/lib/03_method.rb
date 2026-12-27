@@ -60,17 +60,34 @@ class Method
   end
   alias to_s inspect
 
+  def dup = super
+  def clone = super
   def curry(arity = nil) = to_proc.curry(arity)
   def >>(other) = to_proc >> other
   def <<(other) = to_proc << other
 end
 
 class UnboundMethod
+  def dup = super
+  def clone = super
   def inspect = "#<#{self.class}: #{__home.inspect}##{MethodText.tail(self)}>"
   alias to_s inspect
 end
 
 class Proc
+  def self.new(*args, **opts, &block)
+    raise ArgumentError, "tried to create Proc object without a block" unless block
+
+    made = block.class.equal?(self) ? block : block.__as(self)
+    made.__send__(:initialize, *args, **opts) unless equal?(Proc)
+    made
+  end
+
+  # `lambda` says how to see the parameters, as those of a lambda or not.
+  def parameters(lambda: nil)
+    (from = __method) ? from.parameters : __parameters(lambda.nil? ? lambda? : lambda)
+  end
+
   def self.__callable(other)
     return other if Proc === other || Method === other || other.respond_to?(:call, true)
 
@@ -130,6 +147,7 @@ class Proc
     end
     text << " (lambda)" if lambda?
     text << ">"
+    text.ascii_only? ? text.force_encoding(Encoding::BINARY) : text
   end
   alias to_s inspect
 
@@ -145,6 +163,6 @@ class Proc
   end
 
   def hash = __hash
-  def dup = self.class == Proc ? __copy(false) : super
-  def clone(freeze: nil) = super
+  def dup = super
+  def clone = super
 end

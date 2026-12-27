@@ -258,7 +258,7 @@ class RubyVM::FrozenCore
     end
 
     def __run(kind, path)
-      raise LoadError.new("engine: C extensions cannot be loaded yet -- #{path}", path: path) if kind == :s
+      return __run_extension(path) if kind == :s
 
       wrapper, @wrapper = @wrapper, nil
       begin
@@ -307,6 +307,14 @@ class RubyVM::FrozenCore
       __enter(path)
       @real[path] = real
       @reals[real] = true
+    end
+
+    # What `include` and the like at the top of a file are for: Object, or the module a load is wrapped in.
+    def __main_class(method)
+      return Object unless @wrapper
+
+      __rb_warn("main.#{method} in the wrapped load is effective only in wrapper module") if $VERBOSE
+      @wrapper
     end
 
     def __load(name, wrap)

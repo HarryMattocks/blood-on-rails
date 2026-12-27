@@ -17,6 +17,13 @@ fn Vm.take_kw(mut vm: Vm, first: u64) -> u64 {
 pub fn Vm.allocate(mut vm: Vm, cls: u32) -> u64 needs { Os } fails { Rb } {
     let c = cls.to_u64()
     if vm.classes[c].single { vm.raise("TypeError", "can't create instance of singleton class")? }
+    if vm.is_unborn(cls) { vm.raise("TypeError", "can't instantiate uninitialized class")? }
+    if cls == vm.c.class { return cls_val(vm.class_new("", 0, false)) }
+    if vm.classes[c].mro.contains(vm.c.module) {
+        let m = vm.class_new("", 0, true)
+        if cls != vm.c.module { vm.classes[m.to_u64()].meta = 0; let s = vm.singleton(cls_val(m))?; vm.classes[s.to_u64()].up = cls; vm.relink(s) }
+        return cls_val(m)
+    }
     let v = match vm.classes[c].base {
         K_STR => { let v = vm.str_new([]); vm.strs[slot(v)].cls = cls; vm.strs[slot(v)].enc = 0; v },
         K_ARRAY => { let v = vm.arr_new([]); if cls != vm.c.array { vm.arrs[slot(v)].cls = cls }; v },
@@ -29,6 +36,29 @@ pub fn Vm.allocate(mut vm: Vm, cls: u32) -> u64 needs { Os } fails { Rb } {
     v
 }
 
+/// A class made by `Class.allocate` that has no superclass yet.
+fn Vm.is_unborn(vm: Vm, c: u32) -> bool { vm.classes[c.to_u64()].up == 0 && !vm.classes[c.to_u64()].module && c != vm.c.basic }
+/// Give a blank class its superclass.
+/// rb: Class#__init/1
+fn class_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let c = slot(vm.st[a.at]).to_u32()
+    let up = vm.st[a.at + 1]
+    if !vm.is_unborn(c) { vm.raise("TypeError", "already initialized class")? }
+    if kind(up) != K_CLASS || vm.classes[slot(up)].module { vm.raise("TypeError", "superclass must be an instance of Class (given an instance of ${vm.class_name(vm.real_class(up))})")? }
+    let k = slot(up).to_u32()
+    if vm.classes[slot(up)].single { vm.raise("TypeError", "can't make subclass of singleton class")? }
+    if k == vm.c.class { vm.raise("TypeError", "can't make subclass of Class")? }
+    if vm.is_unborn(k) { vm.raise("TypeError", "can't inherit uninitialized class")? }
+    let base = vm.classes[slot(up)].base
+    let shape = vm.classes[slot(up)].shape.clone()
+    vm.classes[c.to_u64()].up = k
+    vm.classes[c.to_u64()].base = base
+    vm.classes[c.to_u64()].shape = move shape
+    vm.classes[slot(up)].subs.push(c)
+    vm.relink(c)
+    vm.singleton(vm.st[a.at])?
+    NIL
+}
 /// rb: Class#new/-1
 fn class_new_obj(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let cls = slot(vm.st[a.at]).to_u32()
@@ -161,11 +191,9 @@ fn k_lambda(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if vm.prcs[b].here { vm.prcs[b].lambda = true }
     a.blk
 }
-/// rb: -Kernel#proc/0 Proc.new/-1
+/// rb: -Kernel#proc/0
 fn k_proc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if a.blk == NIL { vm.raise("ArgumentError", "tried to create Proc object without a block")? }
-    let me = vm.st[a.at]
-    if kind(me) == K_CLASS && slot(me).to_u32() != vm.c.proc && vm.classes[slot(me)].mro.contains(vm.c.proc) { vm.prcs[slot(a.blk)].cls = slot(me).to_u32() }
     a.blk
 }
 /// rb: Proc#lambda?/0
@@ -199,19 +227,26 @@ fn Vm.method_arity(mut vm: Vm, m: u32) -> i64 needs { Os } {
     match d.how { .Code => vm.iseq_arity(d.a, true), .Native => d.arity.to_i64(), .Writer => 1, .Proc => vm.iseq_arity(vm.prcs[slot(d.val)].iseq, true), _ => 0 }
 }
 
-/// rb: Proc#parameters/-1
+/// rb: Proc#__parameters/1
 fn proc_parameters(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let p = vm.prcs[slot(vm.st[a.at])]
     if p.native == 1 { return vm.param_list([("req", ""), ("rest", "")]) }
-    vm.iseq_params(p.iseq, p.lambda)
+    if p.native != 0 || vm.in_engine(vm.iseq(p.iseq)) { return vm.param_list([("rest", "")]) }
+    vm.iseq_params(p.iseq, truthy(vm.st[a.at + 1]))
 }
+/// The method object a proc was made from, or nil.
+/// rb: Proc#__method/0
+fn proc_method(mut vm: Vm, a: Args) -> u64 { let p = vm.prcs[slot(vm.st[a.at])]; if p.native == 2 { p.val } else { NIL } }
+/// A copy of a proc as one of a subclass.
+/// rb: Proc#__as/1
+fn proc_as(mut vm: Vm, a: Args) -> u64 { let p = vm.prcs[slot(vm.st[a.at])]; vm.prc_put(Prc { cls: slot(vm.st[a.at + 1]).to_u32(), ..p }) }
 
 fn Vm.param_list(mut vm: Vm, list: [(str, str)]) -> u64 {
     let out: Vec<u64> = []
     for i in 0..list.len() {
         let (how, name) = list[i]
         let one: Vec<u64> = [sym(vm.intern(how))]
-        if name.len() > 0 { one.push(sym(vm.intern(name))) }
+        if name == "\0" { one.push(NIL) } else if name.len() > 0 { one.push(sym(vm.intern(name))) }
         out.push(vm.arr_new(move one))
     }
     vm.arr_new(move out)
@@ -225,17 +260,21 @@ fn Vm.iseq_params(mut vm: Vm, i: u32, lambda: bool) -> u64 needs { Os } {
     let s = vm.iseq(i).to_u64()
     let list: Vec<(str, str)> = []
     let lead = vm.iseqs[s].lead.to_u64()
-    for k in 0..lead { list.push((if lambda { "req" } else { "opt" }, vm.local_name(s, k))) }
+    // A parameter that is taken apart has no name.
+    for k in 0..lead { let n = vm.local_name(s, k); list.push((if lambda { "req" } else { "opt" }, if n.len() == 0 && !lambda { "\0" } else { n })) }
     let nopt = if vm.iseqs[s].opts.len() > 0 { vm.iseqs[s].opts.len() - 1 } else { 0 }
     for k in 0..nopt { list.push(("opt", vm.local_name(s, lead + k))) }
     if vm.iseqs[s].rest != 0 { let n = vm.local_name(s, vm.iseqs[s].rest.to_u64() - 1); list.push(("rest", if n.len() == 0 { "*" } else { n })) }
-    for k in 0..vm.iseqs[s].posts.to_u64() { list.push((if lambda { "req" } else { "opt" }, vm.local_name(s, vm.iseqs[s].post_at.to_u64() + k))) }
+    for k in 0..vm.iseqs[s].posts.to_u64() { let n = vm.local_name(s, vm.iseqs[s].post_at.to_u64() + k); list.push((if lambda { "req" } else { "opt" }, if n.len() == 0 && !lambda { "\0" } else { n })) }
     let nkeys = vm.iseqs[s].keys.len()
     for k in 0..nkeys {
         let key = vm.literal(vm.iseqs[s].keys[k].name)
         list.push((if k < vm.iseqs[s].required.to_u64() { "keyreq" } else { "key" }, vm.syms[slot(key)].clone()))
     }
     if vm.iseqs[s].kwrest != 0 { let n = vm.local_name(s, vm.iseqs[s].kwrest.to_u64() - 1); list.push(("keyrest", if n.len() == 0 { "**" } else { n })) }
+    if vm.iseqs[s].flags & 2 != 0 { list.push(("nokey", "")) }
+    // `(...)` passes keywords on without a parameter for them.
+    for k in 0..vm.iseqs[s].names.len() { if vm.local_name(s, k) == "..." { list.push(("keyrest", "**")); break } }
     if vm.iseqs[s].block != 0 { let n = vm.local_name(s, vm.iseqs[s].block.to_u64() - 1); list.push(("block", if n.len() == 0 { "&" } else { n })) }
     vm.param_list(list)
 }
@@ -243,11 +282,12 @@ fn Vm.iseq_params(mut vm: Vm, i: u32, lambda: bool) -> u64 needs { Os } {
 /// rb: Proc#source_location/0
 fn proc_where(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let p = vm.prcs[slot(vm.st[a.at])]
-    if p.native != 0 { return NIL }
-    vm.iseq_where(p.iseq)
+    if p.native == 2 { return vm.method_where(vm.mths[slot(p.val)].meth) }
+    if p.native != 0 { NIL } else { vm.iseq_where(p.iseq) }
 }
 fn Vm.iseq_where(mut vm: Vm, i: u32) -> u64 needs { Os } {
     let s = vm.iseq(i).to_u64()
+    if vm.iseqs[s].own { return NIL }
     let path = vm.text(std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s].path)))
     vm.arr_new([path, int(vm.iseqs[s].line.to_i64())])
 }
@@ -349,7 +389,8 @@ fn Vm.shallow(mut vm: Vm, v: u64) -> u64 {
             vm.copy_ivars(v, r)
             r
         },
-        K_PROC => { let p = vm.prcs[slot(v)]; vm.prc_put(p) },
+        K_PROC => { let p = vm.prcs[slot(v)]; let r = vm.prc_put(Prc { cls: if c == vm.c.proc { 0 } else { c }, here: false, ..p }); vm.copy_ivars(v, r); r },
+        K_METHOD => { let r = vm.mth_put(vm.mths[slot(v)]); vm.copy_ivars(v, r); r },
         // `initialize_copy` fills these in.
         K_REGEXP => { let r = vm.re_blank(c); vm.copy_ivars(v, r); r },
         K_MATCH => { let r = vm.mat_put(move Mat { str: NIL, re: UNDEF, at: [], chars: false, frozen: false, cls: if c == vm.c.matchdata { 0 } else { c } }); vm.copy_ivars(v, r); r },
@@ -412,13 +453,17 @@ fn Vm.copy_ivars(mut vm: Vm, from: u64, to: u64) {
 /// rb: Kernel#__copy/1
 fn obj_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
+    if kind(v) == K_CLASS {
+        if slot(v).to_u32() == vm.c.basic { vm.raise("TypeError", "can't copy the root class")? }
+        if vm.classes[slot(v)].single { vm.raise("TypeError", "can't copy singleton class")? }
+    }
     let r = vm.shallow(v)
     // `clone` keeps singleton methods, and a class keeps its own even through `dup`.
     let from = if kind(v) == K_CLASS { vm.classes[slot(v)].meta } else {
         let c = vm.class_of(v)
         if vm.classes[c.to_u64()].single && truthy(vm.st[a.at + 1]) { c } else { 0 }
     }
-    if from != 0 && r != v { let to = vm.singleton(r)?; vm.copy_methods(from, to); vm.copy_state(from.to_u64(), to.to_u64()) }
+    if from != 0 && r != v { let to = vm.singleton(r)?; vm.copy_methods(from, to) }
     r
 }
 
@@ -442,24 +487,25 @@ fn obj_ivars(mut vm: Vm, a: Args) -> u64 {
     vm.arr_new(move out)
 }
 /// rb: Kernel#instance_variable_get/1
-fn obj_iv_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let id = vm.want_ivar(vm.st[a.at + 1])?; let v = vm.iv_get(vm.st[a.at], id); if v == UNDEF { NIL } else { v } }
+fn obj_iv_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let id = vm.want_ivar(vm.st[a.at + 1], vm.st[a.at])?; let v = vm.iv_get(vm.st[a.at], id); if v == UNDEF { NIL } else { v } }
 /// rb: Kernel#instance_variable_set/2
-fn obj_iv_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let id = vm.want_ivar(vm.st[a.at + 1])?; let v = vm.st[a.at + 2]; vm.iv_set(vm.st[a.at], id, v)?; v }
+fn obj_iv_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let id = vm.want_ivar(vm.st[a.at + 1], vm.st[a.at])?; let v = vm.st[a.at + 2]; vm.iv_set(vm.st[a.at], id, v)?; v }
 /// rb: Kernel#instance_variable_defined?/1
-fn obj_iv_has(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let id = vm.want_ivar(vm.st[a.at + 1])?; of_bool(vm.iv_get(vm.st[a.at], id) != UNDEF) }
+fn obj_iv_has(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let id = vm.want_ivar(vm.st[a.at + 1], vm.st[a.at])?; of_bool(vm.iv_get(vm.st[a.at], id) != UNDEF) }
 /// rb: Kernel#remove_instance_variable/1
 fn obj_iv_remove(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let id = vm.want_ivar(vm.st[a.at + 1])?
+    let id = vm.want_ivar(vm.st[a.at + 1], vm.st[a.at])?
     let v = vm.st[a.at]
     let old = vm.iv_get(v, id)
-    if old == UNDEF { let t = vm.inspect(v)?; vm.raise("NameError", "instance variable ${vm.syms[id.to_u64()]} not defined for $t")? }
+    if vm.is_frozen(v) { let _ = vm.frozen_error(v)? }
+    if old == UNDEF { let t = vm.inspect(v)?; vm.name_error("instance variable ${vm.syms[id.to_u64()]} not defined for $t", id, v)? }
     if kind(v) == K_CLASS { let _ = vm.classes[slot(v)].iv.remove(id) } else { vm.iv_set(v, id, UNDEF)? }
     old
 }
-fn Vm.want_ivar(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
+fn Vm.want_ivar(mut vm: Vm, v: u64, me: u64) -> u32 needs { Os } fails { Rb } {
     let id = vm.want_name(v)?
     let s = vm.syms[id.to_u64()].clone()
-    if s.len() < 2 || !s.starts_with("@") || s.starts_with("@@") || digit(s.byte(1)) { vm.raise("NameError", "'$s' is not allowed as an instance variable name".replace("'$s'", "`$s'"))? }
+    if s.len() < 2 || !s.starts_with("@") || s.starts_with("@@") || digit(s.byte(1)) { vm.name_error_of("`$s' is not allowed as an instance variable name", v, me)? }
     id
 }
 
@@ -472,6 +518,7 @@ fn obj_extend(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     while i > 0 {
         let m = vm.st[a.at + i]
         if kind(m) != K_CLASS || !vm.classes[slot(m)].module { vm.raise("TypeError", "wrong argument type ${vm.class_name(vm.real_class(m))} (expected Module)")? }
+        if vm.classes[slot(m)].refines != 0 { vm.raise("TypeError", "Cannot extend object with refinement")? }
         vm.call(m, extend_object, [v], NIL)?
         vm.call(m, extended, [v], NIL)?
         i = i - 1
@@ -483,17 +530,19 @@ fn obj_extend(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 
 fn Vm.link_in(mut vm: Vm, to: u32, m: u32, front: bool) needs { Os } fails { Rb } {
     if to == m || vm.classes[m.to_u64()].mro.contains(to) { vm.raise("ArgumentError", "cyclic include detected")? }
+    vm.may_change(to)?
     let t = to.to_u64()
     if front { if vm.classes[t].prepends.contains(m) { return }; vm.classes[t].prepends.push(m) }
     else { if vm.classes[t].mro.contains(m) { return }; vm.classes[t].includes.push(m) }
     if vm.classes[t].module { vm.relink_users(to) } else { vm.relink(to) }
 }
+fn Vm.only_module(mut vm: Vm, v: u64) needs { Os } fails { Rb } { if !vm.classes[slot(v)].module { let _ = vm.raise("TypeError", "wrong argument type Class (expected Module)")? } }
 /// rb: -Module#append_features/1
-fn mod_append(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.link_in(slot(vm.st[a.at + 1]).to_u32(), slot(vm.st[a.at]).to_u32(), false)?; vm.st[a.at] }
+fn mod_append(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.only_module(vm.st[a.at])?; vm.link_in(slot(vm.st[a.at + 1]).to_u32(), slot(vm.st[a.at]).to_u32(), false)?; vm.st[a.at] }
 /// rb: -Module#prepend_features/1
-fn mod_prepend(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.link_in(slot(vm.st[a.at + 1]).to_u32(), slot(vm.st[a.at]).to_u32(), true)?; vm.st[a.at] }
+fn mod_prepend(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.only_module(vm.st[a.at])?; vm.link_in(slot(vm.st[a.at + 1]).to_u32(), slot(vm.st[a.at]).to_u32(), true)?; vm.st[a.at] }
 /// rb: -Module#extend_object/1
-fn mod_extend(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.singleton(vm.st[a.at + 1])?; vm.link_in(s, slot(vm.st[a.at]).to_u32(), false)?; vm.st[a.at + 1] }
+fn mod_extend(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.only_module(vm.st[a.at])?; if vm.is_frozen(vm.st[a.at + 1]) { return vm.frozen_error(vm.st[a.at + 1])? }; let s = vm.singleton(vm.st[a.at + 1])?; vm.link_in(s, slot(vm.st[a.at]).to_u32(), false)?; vm.st[a.at + 1] }
 
 /// rb: Module#ancestors/0
 fn mod_ancestors(mut vm: Vm, a: Args) -> u64 {
@@ -505,14 +554,20 @@ fn mod_ancestors(mut vm: Vm, a: Args) -> u64 {
 fn mod_name(mut vm: Vm, a: Args) -> u64 {
     let c = slot(vm.st[a.at])
     if vm.classes[c].single || vm.classes[c].name.len() == 0 { return NIL }
+    // The same string each time.
+    let at_text = vm.intern("@__text")
+    let old = vm.classes[c].iv.lookup(at_text) ?? NIL
+    let now: [u8] = vm.classes[c].name
+    if old != NIL && vm.strs[slot(old)].b == now { return old }
     let r = vm.text(vm.classes[c].name.clone())
     vm.strs[slot(r)].frozen = true
+    vm.classes[c].iv.insert(at_text, r)
     r
 }
 /// rb: Module#to_s/0 Module#inspect/0
 fn mod_to_s(mut vm: Vm, a: Args) -> u64 { let t = vm.class_name(slot(vm.st[a.at]).to_u32()); vm.text(t) }
 /// rb: Class#superclass/0
-fn class_super(mut vm: Vm, a: Args) -> u64 { let up = vm.classes[slot(vm.st[a.at])].up; if up == 0 { NIL } else { cls_val(up) } }
+fn class_super(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let up = vm.classes[slot(vm.st[a.at])].up; if up == 0 && vm.is_unborn(slot(vm.st[a.at]).to_u32()) { vm.raise("TypeError", "uninitialized class")? }; if up == 0 { NIL } else { cls_val(up) } }
 /// rb: Class#subclasses/0
 fn class_subs(mut vm: Vm, a: Args) -> u64 {
     let out: Vec<u64> = []
@@ -536,25 +591,11 @@ fn mod_le(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if vm.classes[x].mro.contains(y.to_u32()) { TRUE } else if vm.classes[y].mro.contains(x.to_u32()) { FALSE } else { NIL }
 }
 
-/// rb: Class.__make/2
-fn class_make(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let up = vm.st[a.at + 1]
-    let module = truthy(vm.st[a.at + 2])
-    if !module && (kind(up) != K_CLASS || vm.classes[slot(up)].module) { vm.raise("TypeError", "superclass must be an instance of Class (given an instance of ${vm.class_name(vm.real_class(up))})")? }
-    if !module && vm.classes[slot(up)].single { vm.raise("TypeError", "can't make subclass of singleton class")? }
-    if !module && slot(up).to_u32() == vm.c.class { vm.raise("TypeError", "can't make subclass of Class")? }
-    let c = vm.class_new("", if module { 0 } else { slot(up).to_u32() }, module)
-    if module {
-        let me = slot(vm.st[a.at]).to_u32()
-        if me != vm.c.module && me != vm.c.class { vm.classes[c.to_u64()].meta = 0; let s = vm.singleton(cls_val(c))?; vm.classes[s.to_u64()].up = me; vm.relink(s) }
-    } else { vm.singleton(cls_val(c))? }
-    cls_val(c)
-}
-
 fn Vm.names_in(mut vm: Vm, cls: u64, deep: bool, vis: u8) -> u64 {
     let from: Vec<u32> = []
     // Without inheritance: the class, and what is prepended to it.
     for c in vm.classes[cls].mro { if deep || c.to_u64() == cls || vm.classes[cls].prepends.contains(c) { from.push(c) } }
+    if deep && vm.classes[cls].refines != 0 { for c in vm.classes[vm.classes[cls].refines.to_u64()].mro { from.push(c) } }
     vm.names_of(from, vis)
 }
 /// The methods an object has: all of them, or those of its own class and its singleton class. `vis` is 4 for public and protected.
@@ -574,7 +615,7 @@ fn Vm.names_of(mut vm: Vm, from: [u32], vis: u8) -> u64 {
             if seen.contains(name) { continue }
             seen.insert(name, true)
             let d = vm.methods[m.to_u64()]
-            if d.how == .Gone || vm.is_inner(name, m) { continue }
+            if d.how == .Gone || vm.syms[name.to_u64()].starts_with("__") && vm.syms[name.to_u64()] != "__send__" && vm.syms[name.to_u64()] != "__id__" { continue }
             if d.vis == vis || (vis == 4 && d.vis != 1) { out.push(sym(name)) }
         }
     }
@@ -625,39 +666,96 @@ fn Vm.undefined(mut vm: Vm, c: u64, id: u32) -> u64 needs { Os } fails { Rb } {
 
 /// Set visibility for the names given, or for what is defined next in this body.
 fn Vm.set_vis(mut vm: Vm, a: Args, vis: u8) -> u64 needs { Os } fails { Rb } {
-    if a.n == 0 { let n = vm.frames.len() - 1; vm.frames[n].vis = vis; return NIL }
     let c = slot(vm.st[a.at])
+    if vis == 3 && !vm.classes[c].module { vm.raise("TypeError", "module_function must be called for modules")? }
+    if a.n == 0 { let n = vm.vis_frame(vm.frames.len() - 1); vm.frames[n].vis = vis; return NIL }
     let names: Vec<u64> = []
     for i in 0..a.n { let x = vm.st[a.at + 1 + i]; if kind(x) == K_ARRAY && a.n == 1 { for y in vm.arrs[slot(x)].v { names.push(y) } } else { names.push(x) } }
     for x in names {
         let id = vm.want_name(x)?
-        let m = vm.find(c.to_u32(), id, 0)
+        vm.may_change(c.to_u32())?
+        // What is prepended to the class does not count.
+        let own = vm.classes[c].methods.lookup(id) ?? 0
+        let m = if own != 0 { if vm.methods[own.to_u64()].how == .Gone { 0 } else { own } } else { vm.find(c.to_u32(), id, c.to_u32()) }
         if m == 0 && vm.classes[c].module { m = vm.find(vm.c.object, id, 0) }
         if m == 0 { vm.undefined(c, id)? }
         let d = vm.methods[m.to_u64()]
-        if vis == 3 {
-            let sc = vm.singleton(vm.st[a.at])?
-            vm.def(sc, id, Method { vis: 0, ..d })
-            vm.methods[m.to_u64()].vis = 1
-        } else if d.owner.to_u64() == c { vm.methods[m.to_u64()].vis = vis; vm.epoch = vm.epoch + 1 }
-        // An inherited method gets a copy here. Super from it must continue after this class's parent copy.
-        else { let n = vm.def(c.to_u32(), id, Method { vis, ..d }); vm.methods[n.to_u64()].vis = vis; vm.methods[n.to_u64()].owner = d.owner }
+        let want = if vis == 3 { 1u8 } else { vis }
+        if d.vis != want {
+            if own != 0 { vm.methods[m.to_u64()].vis = want; vm.epoch = vm.epoch + 1 } else {
+                let n = vm.def(c.to_u32(), id, Method { fwd: true, ..d }).to_u64()
+                vm.methods[n] = Method { vis: want, name: id, seat: c.to_u32(), fwd: true, ..d }
+                vm.forwards.push((c.to_u32(), id))
+                vm.added(c.to_u32(), id)?
+            }
+        }
+        if vis == 3 { vm.singleton_copy(vm.st[a.at], id, d)? }
     }
     if a.n == 1 { vm.st[a.at + 1] } else { let r: Vec<u64> = vm.st[a.at + 1..a.at + 1 + a.n].to_vec(); vm.arr_new(move r) }
 }
-/// rb: Module#private/-1
+/// Put a public copy of a method on an object's own class.
+fn Vm.singleton_copy(mut vm: Vm, me: u64, id: u32, d: Method) needs { Os } fails { Rb } {
+    let sc = vm.singleton(me)?
+    let n = vm.def(sc, id, Method { vis: 0, fwd: false, seat: 0, ..d }).to_u64()
+    vm.methods[n].vis = 0
+    vm.added(sc, id)?
+}
+/// Methods whose visibility alone was set in a class follow what the classes above have now. 0 is every name.
+pub fn Vm.forward(mut vm: Vm, name: u32) {
+    if vm.forwards.len() == 0 { return }
+    for i in 0..vm.forwards.len() {
+        let (c, id) = vm.forwards[i]
+        if name != 0 && id != name { continue }
+        let m = (vm.classes[c.to_u64()].methods.lookup(id) ?? 0).to_u64()
+        if m == 0 || !vm.methods[m].fwd { continue }
+        let up = vm.find(c, id, c)
+        if up == 0 && vm.classes[c.to_u64()].module { up = vm.find(vm.c.object, id, 0) }
+        let vis = vm.methods[m].vis
+        vm.methods[m] = if up == 0 { Method { how: .Gone, ..vm.methods[m] } } else { Method { vis, name: id, seat: c, fwd: true, ..vm.methods[up.to_u64()] } }
+    }
+}
+/// The frame whose `private` and the like count for what a frame defines: a block's is that of the class body around it.
+pub fn Vm.vis_frame(vm: Vm, i: u64) -> u64 {
+    let cref = vm.frames[i].cref
+    let at = i
+    while vm.frames[at].flags & (F_BLOCK | F_HANDLER) != 0 {
+        let e = vm.envs[slot(vm.frames[at].env)].up
+        let k = at
+        while e != NIL && k == at {
+            for j in 0..at { if vm.frames[j].env == e { k = j } }
+            e = vm.envs[slot(e)].up
+        }
+        if k == at || vm.frames[k].cref != cref { return at }
+        at = k
+    }
+    at
+}
+/// Whether a method defined now is public, private and so on. A block that outlives its file still goes by the file.
+pub fn Vm.vis_now(vm: Vm, i: u64) -> u8 {
+    let k = vm.vis_frame(i)
+    let f = vm.frames[i]
+    if k == i && f.flags & F_BLOCK != 0 && f.meth == 0 && f.me == vm.main { 1 } else { vm.frames[k].vis }
+}
+/// What `private` and the like, said in the body of this class, make of a method defined now by a call. 0 elsewhere.
+fn Vm.scope_vis(vm: Vm, c: u32) -> u8 {
+    let i = vm.frames.len() - 1
+    let f = vm.frames[i]
+    if f.me != cls_val(c) || f.meth != 0 || vm.crefs[f.cref.to_u64()].cls != c { return 0 }
+    vm.frames[vm.vis_frame(i)].vis
+}
+/// rb: -Module#private/-1
 fn mod_private(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.set_vis(a, 1)? }
-/// rb: Module#public/-1
+/// rb: -Module#public/-1
 fn mod_public(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.set_vis(a, 0)? }
-/// rb: Module#protected/-1
+/// rb: -Module#protected/-1
 fn mod_protected(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.set_vis(a, 2)? }
 /// rb: -Module#module_function/-1
 fn mod_function(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.set_vis(a, 3)? }
 
 fn Vm.accessor(mut vm: Vm, a: Args, read: bool, write: bool) -> u64 needs { Os } fails { Rb } {
     let c = slot(vm.st[a.at]).to_u32()
-    let f = vm.frames[vm.frames.len() - 1]
-    let vis = if f.vis == 3 { 0u8 } else { f.vis }
+    let now = vm.scope_vis(c)
+    let vis = if now == 3 { 1u8 } else { now }
     let out: Vec<u64> = []
     for i in 0..a.n {
         let id = vm.want_name(vm.st[a.at + 1 + i])?
@@ -669,6 +767,23 @@ fn Vm.accessor(mut vm: Vm, a: Args, read: bool, write: bool) -> u64 needs { Os }
         if write { let w = vm.intern("$name="); vm.def(c, w, Method { how: .Writer, a: iv, val: 0, owner: c, name: w, vis, cref: 0, arity: 1 }); out.push(sym(w)); vm.added(c, w)? }
     }
     vm.arr_new(move out)
+}
+/// With -w, say that a method is about to be written over, unless it lives on under another name.
+@inline(never) pub fn Vm.redefining(mut vm: Vm, c: u32, id: u32, now: Method) needs { Os } fails { Rb } {
+    let m = vm.classes[c.to_u64()].methods.lookup(id) ?? 0
+    if m == 0 || vm.global_plain("$$VERBOSE") != TRUE { return }
+    let d = vm.methods[m.to_u64()]
+    if d.how == .Gone || d.fwd || d.root != 0 && d.root != id || d.how == now.how && d.a == now.a && d.val == now.val { return }
+    for (name, x) in vm.classes[c.to_u64()].methods.entries() { let e = vm.methods[x.to_u64()]; if name != id && e.how == d.how && e.a == d.a && e.val == d.val { return } }
+    let name = vm.syms[id.to_u64()].clone()
+    vm.warn("method redefined; discarding old $name")?
+    let s = match d.how { .Code => d.a, .Proc => vm.prcs[slot(d.val)].iseq, _ => { return } }
+    let i = vm.iseq(s)
+    if vm.in_engine(i) { return }
+    let where = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[i.to_u64()].path))
+    let say = vm.intern("warn")
+    let t = vm.text("$where:${vm.iseqs[i.to_u64()].line}: warning: previous definition of $name was here\n")
+    let _ = vm.call(cls_val(vm.class_named("Warning")), say, [t], NIL)?
 }
 /// Tell a class about a new method.
 fn Vm.added(mut vm: Vm, c: u32, id: u32) needs { Os } fails { Rb } {
@@ -682,7 +797,14 @@ pub fn Vm.hook(mut vm: Vm, v: u64, id: u32, x: u64) needs { Os } fails { Rb } {
 }
 /// rb: -Module#method_added/1 -Module#method_removed/1 -Module#method_undefined/1 -Module#const_added/1 -Module#included/1 -Module#extended/1 -Module#prepended/1 -Class#inherited/1 -BasicObject#singleton_method_added/1 -BasicObject#singleton_method_removed/1 -BasicObject#singleton_method_undefined/1
 fn no_hook(mut vm: Vm, a: Args) -> u64 { NIL }
-/// rb: Module#attr_reader/-1 Module#attr/-1
+/// rb: Module#attr/-1
+fn mod_attr(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let on = if a.n == 2 { vm.st[a.at + 2] } else { NIL }
+    if on != TRUE && on != FALSE { return vm.accessor(a, true, false)? }
+    if vm.global_plain("$$VERBOSE") == TRUE { vm.warn("optional boolean argument is obsoleted")? }
+    vm.accessor(Args { n: 1, ..a }, true, on == TRUE)?
+}
+/// rb: Module#attr_reader/-1
 fn mod_attr_reader(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.accessor(a, true, false)? }
 /// rb: Module#attr_writer/-1
 fn mod_attr_writer(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.accessor(a, false, true)? }
@@ -694,11 +816,12 @@ fn mod_define(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let c = slot(vm.st[a.at]).to_u32()
     let id = vm.want_name(vm.st[a.at + 1])?
     let body = if a.n > 1 { vm.st[a.at + 2] } else { a.blk }
-    let f = vm.frames[vm.frames.len() - 1]
-    let vis = if f.me == vm.st[a.at] && f.vis < 3 && f.flags & F_BLOCK == 0 { f.vis } else { 0u8 }
+    let now = vm.scope_vis(c)
+    let vis = if now == 3 { 1u8 } else { now }
+    if a.n > 1 && body == NIL { vm.raise("TypeError", "wrong argument type NilClass (expected Proc/Method/UnboundMethod)")? }
     vm.may_change(c)?
     match kind(body) {
-        K_PROC => { vm.def(c, id, Method { how: .Proc, a: 0, val: body, owner: c, name: id, vis, cref: 0, arity: 0 }) },
+        K_PROC => { let d = Method { how: .Proc, a: 0, val: body, owner: c, name: id, vis, cref: 0, arity: 0 }; vm.redefining(c, id, d)?; vm.def(c, id, d) },
         K_METHOD => {
             let d = vm.methods[vm.mths[slot(body)].meth.to_u64()]
             let from = vm.classes[d.owner.to_u64()]
@@ -706,11 +829,12 @@ fn mod_define(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
                 let what = vm.class_name(d.owner)
                 vm.raise("TypeError", if from.single { "can't bind singleton method to a different class" } else { "bind argument must be a subclass of $what" })?
             }
-            vm.def(c, id, Method { vis, root: if d.root != 0 { d.root } else { d.name }, seat: 0, ..d })
+            vm.def(c, id, Method { vis, root: if d.root != 0 { d.root } else { d.name }, seat: 0, fwd: false, ..d })
         },
         _ => { if body == NIL { vm.raise("ArgumentError", "tried to create Proc object without a block")? } else { vm.raise("TypeError", "wrong argument type ${vm.class_name(vm.real_class(body))} (expected Proc/Method/UnboundMethod)")? }; return NIL },
     }
     vm.added(c, id)?
+    if now == 3 { vm.singleton_copy(vm.st[a.at], id, vm.methods[(vm.classes[c.to_u64()].methods.lookup(id) ?? 0).to_u64()])? }
     sym(id)
 }
 /// rb: Module#alias_method/2
@@ -722,33 +846,40 @@ fn mod_alias(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 fn Vm.alias(mut vm: Vm, c: u32, new: u32, old: u32) needs { Os } fails { Rb } {
     let m = vm.find(c, old, 0)
+    if m == 0 && vm.classes[c.to_u64()].refines != 0 { m = vm.find(vm.classes[c.to_u64()].refines, old, 0) }
     if m == 0 && vm.classes[c.to_u64()].module { m = vm.find(vm.c.object, old, 0) }
     if m == 0 { vm.undefined(c.to_u64(), old)? }
     let d = vm.methods[m.to_u64()]
     vm.may_change(c)?
+    vm.redefining(c, new, d)?
     // Super inside an alias still looks for the original name, after the original owner.
-    let id = vm.def(c, new, Method { root: if d.root != 0 { d.root } else { d.name }, seat: c, ..d })
+    let id = vm.def(c, new, Method { root: if d.root != 0 { d.root } else { d.name }, seat: c, fwd: false, ..d })
     vm.methods[id.to_u64()].owner = d.owner
     vm.added(c, new)?
 }
 /// rb: Module#remove_method/-1
 fn mod_remove(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let c = slot(vm.st[a.at])
-    vm.may_change(c.to_u32())?
     for i in 0..a.n {
         let id = vm.want_name(vm.st[a.at + 1 + i])?
+        vm.may_change(c.to_u32())?
         let had = vm.classes[c].methods.lookup(id) ?? 0
         if had == 0 || vm.methods[had.to_u64()].how == .Gone { vm.name_error("method `${vm.syms[id.to_u64()]}' not defined in ${vm.class_name(c.to_u32())}", id, vm.st[a.at])? }
         let _ = vm.classes[c].methods.shift_remove(id)
         vm.epoch = vm.epoch + 1
+        vm.forward(id)
         if vm.classes[c].single { let h = vm.intern("singleton_method_removed"); vm.hook(vm.classes[c].attached, h, sym(id))? } else { let h = vm.intern("method_removed"); vm.hook(vm.st[a.at], h, sym(id))? }
     }
     vm.st[a.at]
 }
 fn Vm.undef(mut vm: Vm, c: u64, id: u32) needs { Os } fails { Rb } {
-    let m = vm.find(c.to_u32(), id, 0)
-    if m == 0 && !(vm.classes[c].module && vm.find(vm.c.object, id, 0) != 0) { vm.undefined(c, id)? }
     vm.may_change(c.to_u32())?
+    let m = vm.find(c.to_u32(), id, 0)
+    if m == 0 && !(vm.classes[c].module && vm.find(vm.c.object, id, 0) != 0) {
+        // For a metaclass the message names its class.
+        let of = if vm.classes[c].single && kind(vm.classes[c].attached) == K_CLASS { slot(vm.classes[c].attached) } else { c }
+        vm.undefined(of, id)?
+    }
     let _ = vm.def(c.to_u32(), id, Method { how: .Gone, a: 0, val: 0, owner: c.to_u32(), name: id, vis: 0, cref: 0, arity: 0 })
     if vm.classes[c].single { let h = vm.intern("singleton_method_undefined"); vm.hook(vm.classes[c].attached, h, sym(id))? } else { let h = vm.intern("method_undefined"); vm.hook(cls_val(c.to_u32()), h, sym(id))? }
 }
@@ -758,19 +889,38 @@ fn mod_undef(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.st[a.at]
 }
 
+/// The parts of a constant's name given to const_get and the like. A symbol cannot be a path. A leading "" is `::`.
+fn Vm.const_path(mut vm: Vm, v: u64, me: u64) -> Vec<u32> needs { Os } fails { Rb } {
+    let id = vm.want_name(v)?
+    let whole = vm.syms[id.to_u64()].clone()
+    let out: Vec<u32> = []
+    if v == sym(id) {
+        if !const_name(whole) { vm.name_error("wrong constant name $whole", id, me)? }
+        out.push(id)
+        return out
+    }
+    // A name in another encoding keeps it.
+    if const_name(whole) { out.push(id); return out }
+    let i: u64 = 0
+    for part in whole.split("::") {
+        if !(const_name(part) || part.len() == 0 && i == 0 && whole.len() > 2) { vm.name_error("wrong constant name $whole", id, me)? }
+        out.push(vm.intern(part))
+        i = i + 1
+    }
+    out
+}
 /// rb: Module#const_get/-2
 fn mod_const_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let id = vm.want_name(vm.st[a.at + 1])?
     let deep = a.n < 2 || truthy(vm.st[a.at + 2])
     let c = vm.st[a.at]
-    let parts = vm.syms[id.to_u64()].split("::")
+    let parts = vm.const_path(vm.st[a.at + 1], c)?
     let first = true
-    for part in parts {
-        if part.len() == 0 && first { c = cls_val(vm.c.object); first = false; continue }
-        let p = vm.intern(part)
-        if part.len() == 0 || !(part.byte(0) >= 'A' && part.byte(0) <= 'Z' || part.byte(0) >= 128) { vm.raise("NameError", "wrong constant name ${vm.syms[id.to_u64()]}")? }
+    let none = vm.intern("")
+    for p in parts {
+        if p == none { c = cls_val(vm.c.object); continue }
         if kind(c) != K_CLASS { let t = vm.inspect(c)?; vm.raise("TypeError", "$t does not refer to class/module")? }
-        let v = vm.const_lookup(slot(c).to_u32(), p, deep, first)?
+        // Object's own constants are not seen through a class further in.
+        let v = if first || !deep { vm.const_lookup(slot(c).to_u32(), p, deep, true)? } else { vm.const_ready(vm.const_from(slot(c).to_u32(), p), FROM_OUTSIDE, slot(c).to_u32(), p)? }
         c = if v == UNDEF { vm.const_missing(slot(c).to_u32(), p)? } else { v }
         first = false
     }
@@ -785,31 +935,27 @@ fn Vm.const_lookup(mut vm: Vm, cls: u32, id: u32, deep: bool, object_too: bool) 
 fn mod_const_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_name(vm.st[a.at + 1])?
     let s = vm.syms[id.to_u64()].clone()
-    if s.len() == 0 || !(s.byte(0) >= 'A' && s.byte(0) <= 'Z' || s.byte(0) >= 128) { vm.raise("NameError", "wrong constant name $s")? }
+    if !const_name(s) { vm.name_error("wrong constant name $s", id, vm.st[a.at])? }
     vm.const_write(slot(vm.st[a.at]).to_u32(), id, vm.st[a.at + 2])?
     vm.hook(vm.st[a.at], vm.n.const_added, sym(id))?
     vm.st[a.at + 2]
 }
 /// rb: Module#const_defined?/-2
 fn mod_const_has(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let id = vm.want_name(vm.st[a.at + 1])?
     let deep = a.n < 2 || truthy(vm.st[a.at + 2])
     let c = vm.st[a.at]
-    let first = true
-    let parts = vm.syms[id.to_u64()].split("::")
-    let k = 0u64
-    for part in parts {
-        if part.len() == 0 && first { c = cls_val(vm.c.object); first = false; k = k + 1; continue }
-        let p = vm.intern(part)
-        if kind(c) != K_CLASS { return FALSE }
-        let way = if !deep { OWN_ONLY } else if first { BY_CLASS_OR_OBJECT } else { BY_CLASS }
-        let v = vm.const_look(way, slot(c).to_u32(), p)
-        if !vm.const_there(v, way, slot(c).to_u32(), p)? { return FALSE }
+    let parts = vm.const_path(vm.st[a.at + 1], c)?
+    let none = vm.intern("")
+    for i in 0..parts.len() {
+        let p = parts[i]
+        if p == none { c = cls_val(vm.c.object); continue }
+        if kind(c) != K_CLASS { let t = vm.inspect(c)?; vm.raise("TypeError", "$t does not refer to class/module")? }
+        let way = if !deep { OWN_ONLY } else if i == 0 { BY_CLASS_OR_OBJECT } else { FROM_OUTSIDE }
+        let k = slot(c).to_u32()
+        let v = vm.const_look(way, k, p)
+        if !vm.const_there(v, way, k, p)? { return FALSE }
         // Only what is asked for further in makes a file load.
-        k = k + 1
-        if k < parts.len() { v = vm.const_ready(v, way, slot(c).to_u32(), p)? }
-        c = v
-        first = false
+        if i + 1 < parts.len() { c = vm.const_ready(v, way, k, p)? }
     }
     TRUE
 }
@@ -821,11 +967,11 @@ fn mod_constants(mut vm: Vm, a: Args) -> u64 {
     for k in vm.classes[c].mro.clone() {
         if !deep && k.to_u64() != c { continue }
         if k == vm.c.object && c != k.to_u64() { break }
-        for n in vm.classes[k.to_u64()].consts.keys() { if (vm.classes[k.to_u64()].marks.lookup(n) ?? 0) & C_PRIVATE == 0 && !out.contains(sym(n)) { out.push(sym(n)) } }
+        for n in vm.classes[k.to_u64()].consts.keys() { if (vm.classes[k.to_u64()].marks.lookup(n) ?? 0) & C_PRIVATE == 0 && const_name(vm.syms[n.to_u64()]) && !out.contains(sym(n)) { out.push(sym(n)) } }
     }
     vm.arr_new(move out)
 }
-/// rb: Module#remove_const/1
+/// rb: -Module#remove_const/1
 fn mod_const_remove(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_name(vm.st[a.at + 1])?
     match vm.classes[slot(vm.st[a.at])].consts.shift_remove(id) {
@@ -836,8 +982,12 @@ fn mod_const_remove(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 /// rb: Module#const_missing/1
 fn mod_const_missing(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let c = slot(vm.st[a.at]).to_u32()
-    let name = vm.syms[slot(vm.st[a.at + 1])].clone()
-    let full = if c == vm.c.object { name } else { "${vm.class_name(c)}::$name" }
+    let id = vm.want_name(vm.st[a.at + 1])?
+    let name = vm.syms[id.to_u64()].clone()
+    let hidden = vm.hidden
+    vm.hidden = 0
+    if hidden != 0 { vm.name_error("private constant ${if hidden == vm.c.object { name } else { "${vm.class_name(hidden)}::$name" }} referenced", id, cls_val(hidden))? }
+    let full = if c == vm.c.object { name } else { let own = vm.name_for_people(vm.st[a.at])?; "$own::$name" }
     let e = vm.obj_new(vm.class_named("NameError"))
     let t = vm.text("uninitialized constant $full")
     vm.iv_set(e, vm.n.at_message, t)?
@@ -851,7 +1001,8 @@ fn mod_const_missing(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn mod_cvar_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_cvar(vm.st[a.at + 1], vm.st[a.at])?
     let c = slot(vm.st[a.at])
-    for k in vm.classes[c].mro { if vm.classes[k.to_u64()].cvars.lookup(id) is .Some(v) { return v } }
+    let k = vm.cvar_in(c.to_u32(), id)?
+    if k != 0 { return vm.classes[k.to_u64()].cvars.lookup(id) ?? NIL }
     vm.name_error("uninitialized class variable ${vm.syms[id.to_u64()]} in ${vm.class_name(c.to_u32())}", id, vm.st[a.at])?
     NIL
 }
@@ -860,8 +1011,8 @@ fn mod_cvar_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_cvar(vm.st[a.at + 1], vm.st[a.at])?
     if vm.classes[slot(vm.st[a.at])].frozen { let _ = vm.frozen_error(vm.st[a.at])? }
     let c = slot(vm.st[a.at])
-    let to = c
-    for k in vm.classes[c].mro { if vm.classes[k.to_u64()].cvars.contains(id) { to = k.to_u64(); break } }
+    let at = vm.cvar_in(c.to_u32(), id)?.to_u64()
+    let to = if at == 0 { c } else { at }
     vm.classes[to].cvars.insert(id, vm.st[a.at + 2])
     vm.st[a.at + 2]
 }
@@ -889,12 +1040,22 @@ fn obj_method(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if m == 0 { return NIL }
     vm.mth_put(Mth { me: v, meth: m, bound: true })
 }
-/// rb: Module#instance_method/1 Module#public_instance_method/1
+/// rb: Module#instance_method/1
 fn mod_method(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let c = slot(vm.st[a.at])
     let id = vm.want_name(vm.st[a.at + 1])?
     let m = vm.find_here(c.to_u32(), id)
     if m == 0 { vm.undefined(c, id)? }
+    vm.mth_put(Mth { me: vm.st[a.at], meth: m, bound: false })
+}
+/// rb: Module#public_instance_method/1
+fn mod_public_method(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let c = slot(vm.st[a.at])
+    let id = vm.want_name(vm.st[a.at + 1])?
+    let m = vm.find_here(c.to_u32(), id)
+    if m == 0 { vm.undefined(c, id)? }
+    let vis = vm.methods[m.to_u64()].vis
+    if vis != 0 { vm.name_error("method `${vm.syms[id.to_u64()]}' for ${if vm.classes[c].module { "module" } else { "class" }} `${vm.class_name(c.to_u32())}' is ${if vis == 1 { "private" } else { "protected" }}", id, vm.st[a.at])? }
     vm.mth_put(Mth { me: vm.st[a.at], meth: m, bound: false })
 }
 /// rb: Method#call/-1 Method#()/-1 Method#[]/-1 Method#===/-1
@@ -943,7 +1104,7 @@ fn meth_owner(mut vm: Vm, a: Args) -> u64 { let d = vm.methods[vm.mths[slot(vm.s
 fn meth_arity(mut vm: Vm, a: Args) -> u64 needs { Os } { int(vm.method_arity(vm.mths[slot(vm.st[a.at])].meth)) }
 /// rb: Method#to_proc/0
 fn meth_to_proc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.to_block(vm.st[a.at])? }
-/// rb: Method#==/1 Method#eql?/1 UnboundMethod#==/1
+/// rb: Method#==/1 Method#eql?/1 UnboundMethod#==/1 UnboundMethod#eql?/1
 fn meth_eq(mut vm: Vm, a: Args) -> u64 {
     let y = vm.st[a.at + 1]
     if kind(y) != K_METHOD { return FALSE }
@@ -957,7 +1118,14 @@ pub fn Vm.same_method(vm: Vm, x: u64, y: u64) -> bool {
     if p.meth == q.meth { return true }
     let d = vm.methods[p.meth.to_u64()]
     let e = vm.methods[q.meth.to_u64()]
+    if d.how == .Proc && d.a == 1 && e.how == .Proc && e.a == 1 { return d.name == e.name }
     d.how == e.how && d.a == e.a && d.val == e.val && d.owner == e.owner
+}
+/// rb: Method#hash/0 UnboundMethod#hash/0
+fn meth_hash(mut vm: Vm, a: Args) -> u64 {
+    let o = vm.mths[slot(vm.st[a.at])]
+    let d = vm.methods[o.meth.to_u64()]
+    int((mix(d.a.to_u64() ^ mix(d.val ^ mix(d.owner.to_u64() ^ if o.bound { o.me } else { 0 }))) >> 2).to_i64())
 }
 /// The name the method that is running was called by. An alias has its own.
 /// rb: -Kernel#__called/0
@@ -970,8 +1138,9 @@ fn meth_parameters(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let d = vm.methods[vm.mths[slot(vm.st[a.at])].meth.to_u64()]
     match d.how {
         .Code => vm.iseq_params(d.a, true),
-        .Proc => vm.iseq_params(vm.prcs[slot(d.val)].iseq, true),
-        .Writer => vm.param_list([("req", "")]),
+        // Only method_missing answers this one.
+        .Proc => if d.a == 1 { vm.param_list([("rest", "")]) } else { vm.iseq_params(vm.prcs[slot(d.val)].iseq, true) },
+        .Writer => vm.param_list([("req", if vm.classes[d.owner.to_u64()].mro.contains(vm.class_named("Struct")) { "_" } else { "" })]),
         .Native => {
             let list: Vec<(str, str)> = []
             let need = if d.arity >= 0 { d.arity } else { -(d.arity) - 1 }
@@ -984,7 +1153,10 @@ fn meth_parameters(mut vm: Vm, a: Args) -> u64 needs { Os } {
 }
 /// rb: Method#source_location/0 UnboundMethod#source_location/0
 fn meth_where(mut vm: Vm, a: Args) -> u64 needs { Os } {
-    let d = vm.methods[vm.mths[slot(vm.st[a.at])].meth.to_u64()]
+    vm.method_where(vm.mths[slot(vm.st[a.at])].meth)
+}
+fn Vm.method_where(mut vm: Vm, m: u32) -> u64 needs { Os } {
+    let d = vm.methods[m.to_u64()]
     match d.how { .Code => vm.iseq_where(d.a), .Proc => vm.iseq_where(vm.prcs[slot(d.val)].iseq), _ => NIL }
 }
 /// rb: Method#super_method/0 UnboundMethod#super_method/0
@@ -1230,10 +1402,15 @@ fn Vm.match_apart(vm: Vm, env: u64) -> bool {
 pub fn Vm.last_match(vm: Vm) -> u64 { let e = vm.match_env(); if vm.match_apart(e) { vm.strands.all[vm.strands.now.to_u64()].last } else { vm.envs[e].last } }
 pub fn Vm.set_match(mut vm: Vm, m: u64) { let e = vm.match_env(); if vm.match_apart(e) { vm.strands.all[vm.strands.now.to_u64()].last = m } else { vm.envs[e].last = m } }
 
+/// Globals that count as defined whatever they hold.
+fn Vm.global_hooked(vm: Vm, id: u32) -> bool {
+    let name = vm.syms[(vm.galias.lookup(id) ?? id).to_u64()].clone()
+    " ! @ ~ _ = ? $$ , ; / \\ . < > 0 * : \" -0 -F -I -W -a -d -i -l -p -v -w stdin stdout stderr VERBOSE DEBUG FILENAME ".contains(" ${name[1..name.len()]} ")
+}
 /// `$1`, `$&` and friends, and the hidden state of flip-flops.
 pub fn Vm.special_get(mut vm: Vm, key: u32, what: u32) -> u64 needs { Os } fails { Rb } {
     if what == 0 && key == 0 { return vm.last_line() }
-    if what == 0 { let v = vm.flip_get(key); return if v == UNDEF { NIL } else { v } }
+    if what == 0 { let v = vm.iv_get(vm.frames[vm.frames.len() - 1].env, key); return if v == UNDEF { NIL } else { v } }
     let m = vm.last_match()
     if m == NIL { return NIL }
     if what & 1 == 1 { return vm.match_var((what >> 1).to_u8()) }

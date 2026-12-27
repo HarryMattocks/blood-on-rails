@@ -1,19 +1,8 @@
 class Module
-  def self.new(&block)
-    made = Class.__make(nil, true)
-    made.__send__(:initialize)
-    made.module_exec(made, &block) if block
-    made
-  end
-
   def include(*modules)
     raise ArgumentError, "wrong number of arguments (given 0, expected 1+)" if modules.empty?
 
-    i = modules.__size
-    while (i -= 1) >= 0
-      m = modules.__at(i)
-      raise TypeError, "wrong argument type #{m.class} (expected Module)" unless m.instance_of?(Module) || (Module === m && !(Class === m))
-
+    Module.__each_mixin(modules, "include") do |m|
       m.__send__(:append_features, self)
       m.__send__(:included, self)
     end
@@ -21,20 +10,54 @@ class Module
   end
 
   def prepend(*modules)
-    i = modules.__size
-    while (i -= 1) >= 0
-      m = modules.__at(i)
+    raise ArgumentError, "wrong number of arguments (given 0, expected 1+)" if modules.empty?
+
+    Module.__each_mixin(modules, "prepend") do |m|
       m.__send__(:prepend_features, self)
       m.__send__(:prepended, self)
     end
     self
   end
 
-  def include?(other) = !equal?(other) && !(Class === other) && ancestors.include?(other)
+  # All are checked before the first goes in, and the last goes in first.
+  def self.__each_mixin(modules, what)
+    i = n = modules.__size
+    while (i -= 1) >= 0
+      m = modules.__at(i)
+      next if m.instance_of?(Module)
+
+      Module.__only_module(m)
+      raise TypeError, "Cannot #{what} refinement" if Refinement === m
+    end
+    yield modules.__at(n) while (n -= 1) >= 0
+  end
+
+  def self.__only_module(m)
+    raise TypeError, "wrong argument type #{m.class} (expected Module)" unless Module === m && !(Class === m)
+  end
+
+  # Without arguments, the constants seen from where it is asked.
+  def self.constants(*inherit)
+    return super unless inherit.empty? && equal?(Module)
+
+    __constants_here
+  end
+
+  def include?(other)
+    Module.__only_module(other)
+    !equal?(other) && ancestors.include?(other)
+  end
+
   def included_modules = ancestors.reject { |m| Class === m || m.equal?(self) }
   def <(other) = equal?(other) ? false : self <= other
-  def >=(other) = other <= self
-  def >(other) = equal?(other) ? false : other <= self
+  def >=(other) = __same_kind(other) <= self
+  def >(other) = equal?(other) ? false : __same_kind(other) <= self
+
+  def __same_kind(other)
+    raise TypeError, "compared with non class/module" unless Module === other
+
+    other
+  end
 
   def <=>(other)
     return 0 if equal?(other)
@@ -45,7 +68,7 @@ class Module
   end
 
   def ==(other) = equal?(other)
-  def hash = object_id.hash
+  def freeze = super
 
   def method_defined?(name, inherit = true)
     seen = __visibility(name, inherit)
@@ -80,7 +103,7 @@ class Module
     unless name.nil?
       name = name.to_str
       raise ArgumentError, "empty class/module name" if name.empty?
-      if name.split("::", -1).all? { |part| __constant_name?(part) }
+      if name.delete_prefix("::").split("::", -1).all? { |part| __constant_name?(part) }
         raise ArgumentError, "the temporary name must not be a constant path to avoid confusion"
       end
     end
@@ -90,7 +113,10 @@ class Module
   end
 
   def const_source_location(name, inherit = true)
-    parts = Symbol === name ? [name.name] : name.to_str.split("::", -1)
+    text = Symbol === name || !name.respond_to?(:to_str) ? name : name.to_str
+    raise TypeError, "#{name.inspect} is not a symbol nor a string" unless Symbol === text || String === text
+
+    parts = Symbol === text ? [text.name] : text.split("::", -1)
     home = self
     if parts.size > 1 && parts[0].empty?
       parts.shift
@@ -103,6 +129,13 @@ class Module
   end
 
   private
+
+  def initialize(&block)
+    module_exec(self, &block) if block
+  end
+
+  def initialize_copy(other) = self
+  def initialize_clone(other, freeze: nil) = initialize_copy(other)
 
   def ruby2_keywords(*names)
     raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
@@ -119,13 +152,14 @@ class Module
 end
 
 class Class
-  def self.new(parent = Object, &block)
-    raise TypeError, "can't create instance of singleton class" unless equal?(Class)
+  undef_method :append_features, :prepend_features, :extend_object, :module_function
 
-    made = __make(parent, false)
-    parent.__send__(:inherited, made)
-    made.class_exec(made, &block) if block
-    made
+  private
+
+  def initialize(parent = Object, &block)
+    __init(parent)
+    parent.__send__(:inherited, self)
+    class_exec(self, &block) if block
   end
 end
 

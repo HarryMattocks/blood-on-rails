@@ -50,7 +50,7 @@ class Exception
     @__backtrace
   end
 
-  def backtrace_locations = @__trace && Thread::Backtrace.__locations(@__trace)
+  def backtrace_locations = @__trace && (@__locations ||= Thread::Backtrace.__locations(@__trace))
   def cause = @__cause
 
   def set_backtrace(lines)
@@ -111,10 +111,10 @@ class Exception
   # An error's text, its backtrace and its causes, in either order.
   def __report(opts, reverse, shown, parts)
     lines = backtrace
-    text = detailed_message(**opts)
-    text = "" unless String === text
-    if text.empty?
-      text = instance_of?(RuntimeError) ? "unhandled exception" : self.class.to_s
+    text = detailed_message(**opts) if respond_to?(:detailed_message)
+    text = text.respond_to?(:to_str) ? text.to_str : text.to_s unless text.nil? || String === text
+    if text.nil? || text.empty?
+      text = text && instance_of?(RuntimeError) ? "unhandled exception" : self.class.to_s
       text = "\e[1;4m#{text}\e[m" if opts[:highlight]
     end
     head = lines&.first || Exception.__position
@@ -133,7 +133,7 @@ class Exception
     end
   end
 
-  def self.__position = caller(1, 1)&.first&.sub(/\A(.*):in `<main>'\z/m, '\1')
+  def self.__position = caller(0, 1)&.first&.sub(/\A(.*):in `<main>'\z/m, '\1')
 
   def __trace_text(lines, reverse)
     return "" if lines.nil? || lines.size < 2
@@ -235,6 +235,11 @@ class StopIteration < IndexError
   def __result=(value)
     @__result = value
   end
+end
+
+class LocalJumpError
+  def exit_value = @exit_value
+  def reason = @reason || :noreason
 end
 
 class ClosedQueueError < StopIteration; end

@@ -50,8 +50,15 @@ class Pack
   # The Ruby half of the core library, as one script.
   def core
     source = Dir[File.join(__dir__, "lib/*.rb")].sort.map { |path| File.read(path) }.join("\n") << "\n" << load_path
-    add(RubyVM::InstructionSequence.compile(source, "<engine>", "<engine>", 1, **OPTIONS))
+    add(RubyVM::InstructionSequence.compile(source, "<engine>", "<engine>", 1, **OPTIONS), text: source)
     self
+  end
+
+  # The methods and blocks that take `**nil`, by type and first line.
+  def no_keywords(source, first)
+    return unless source&.b&.include?("**nil")
+
+    source.b.each_line.with_index([first, 1].max).filter_map { |line, n| [line.match?(/\bdef\b/) ? :method : :block, n] if line.match?(/[(|,]\s*\*\*nil\s*[)|,;]/) }
   end
 
   # Record what +block+ compiles.
@@ -76,7 +83,9 @@ class Pack
     @label = nil
   end
 
-  def add(iseq, source = nil)
+  def add(iseq, source = nil, text: source)
+    text ||= File.binread(iseq.absolute_path) if iseq.absolute_path && File.exist?(iseq.absolute_path)
+    @no_keywords = no_keywords(text, iseq.first_lineno)
     @evaluated = source || iseq.absolute_path.nil?
     key = source ? "eval:#{Digest::SHA1.hexdigest(source)}:#{iseq.path}:#{iseq.first_lineno}" : iseq.absolute_path || iseq.path
     @scripts[string(key)] ||= iseq(iseq.to_a)
@@ -144,6 +153,8 @@ class Pack
       raise "bor: #{a[0]}" unless a[0] == "YARVInstructionSequence/SimpleDataFormat"
       misc, name, path, first, type, locals, params, catches, body = a[4], a[5], a[6], a[8], *a[9..13]
       name = name.sub("<compiled>", @label) if @label
+      # `to_a` leaves out that `def x(**nil)` takes no keywords.
+      params = params.merge(accepts_no_kwarg: true) if @no_keywords&.include?([type, first])
       at = @iseqs.size
       @iseqs << nil
       code, lines, labels = [], [], {}
