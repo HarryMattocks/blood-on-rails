@@ -13,13 +13,14 @@
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
+#include "capi_host.h"
 
 /* Lazily committed: a fiber that nests little uses a few pages. */
 #define STACK_BYTES ((size_t)8 << 20)
 #define GUARD_BYTES ((size_t)64 << 10)
 #define SPARE_MAX 32
 
-typedef struct { void *sp; char *map; } Strand;
+typedef struct { void *sp; char *map; BorStay stay; } Strand;
 static Strand *strands;
 static uint32_t room;
 static char *spare[SPARE_MAX];
@@ -100,6 +101,7 @@ int32_t bor_stack_new(uint32_t id) {
 #endif
   strands[id].sp = sp;
   strands[id].map = map;
+  strands[id].stay = (BorStay){0};
   return 1;
 }
 
@@ -140,7 +142,18 @@ uint64_t bor_stack_left(void) {
 void bor_stack_switch(uint32_t from, uint32_t to) {
   if (!strands) { strands = calloc(64, sizeof(Strand)); room = 64; }
   standing = to;
+  strands[from].stay = bor_stay;
+  bor_stay = strands[to].stay;
   bor_stack_swap(&strands[from].sp, strands[to].sp);
+}
+
+/* What the running strand has going on in C extensions. */
+BorStay bor_stay;
+int bor_stack_part(uint32_t id, char **from, char **to) {
+  if (id >= room || !strands[id].sp || !strands[id].stay.base) return 0;
+  *from = strands[id].sp;
+  *to = strands[id].stay.base;
+  return *from < *to;
 }
 
 /* ---------- signals ---------- */

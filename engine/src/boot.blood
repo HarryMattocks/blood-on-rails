@@ -16,7 +16,7 @@ const TREE: [(str, str, u64); 43] = [
 /// A Vm with nothing in it. One also stands in for the real one while that changes stacks.
 pub fn Vm.blank(move im: Image) -> Vm {
     Vm {
-        evals: Evals.new(),
+        evals: Evals.new(), capi: Capi.new(),
         im: move im, strs: [], arrs: [], hshs: [], objs: [], rngs: [], envs: [], prcs: [], mths: [], flts: [], bigs: [], regs: [], mats: [], seen: [], re_limit: 0, lent: [],
         classes: [], methods: [], crefs: [], syms: [], sym_ids: Map.new<str, u32>(), sym_of: [], lits: [],
         iseqs: [], iseq_at: [], sites: [], once: Map.new<u64, u64>(), st: [], frames: [], serial: 0,

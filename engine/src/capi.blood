@@ -1,0 +1,851 @@
+/// C extensions: calling C that was compiled against include/ruby.h, and answering what it calls. docs/C-EXTENSIONS.md
+/// says how the two fit together. The C half is c/capi*.c, which is loaded with the first extension.
+///
+/// A function under `/// c: NAME` answers C. capi.rb numbers them in src/capi_ops.blood and c/capi_ops.h. What they
+/// return goes to C as it is. When they fail, the C side jumps to the nearest place that catches, over C frames only.
+namespace rb
+
+/// The host side, c/capi_host.c.
+pub shareable extern service Cext {
+    fn here(mut spot: Spot) -> u64 = "bor_capi_here";
+    fn cell() -> u64 = "bor_capi_cell";
+    fn scratch() -> u64 = "bor_capi_scratch";
+    fn start(lib: [u8], distance: u64, mut why: [u8]) -> i64 = "bor_capi_start";
+    /// Loads a file and finds its Init function, which E_INIT then runs.
+    fn open(path: [u8], init: [u8], mut why: [u8]) -> i64 = "bor_capi_open";
+    /// Runs C. What it is depends on `op`. `argv` is copied before anything else happens.
+    fn enter(mut spot: Spot, op: u32, a: u64, b: u64, c: u64, d: u64, argv: [u64]) -> u64 = "bor_capi_enter";
+    fn addr(@ptr mut b: [u8]) -> u64 = "bor_capi_addr";
+    fn addr64(@ptr mut b: [u64]) -> u64 = "bor_capi_addr";
+    /// The words that may be values on the C stacks and in what C registered.
+    fn roots(strand: i32, mut count: u64) -> u64 = "bor_capi_roots";
+    /// Runs an object's mark function and gives what it marked.
+    fn mark(slot: u64, mut count: u64) -> u64 = "bor_capi_mark";
+    fn has(slot: u64) -> i32 = "bor_capi_has";
+    /// The object is gone: free what it held once the collector is done.
+    fn doom(slot: u64) = "bor_capi_doom";
+}
+@repr(C) @derive(Copy) pub struct Spot { n: u64 }
+
+/// What C's side of the engine keeps.
+pub struct Capi {
+    /// Where the Vm is, C works out from the address of this.
+    spot: Spot,
+    on: bool,
+    /// Allocators by class. 0 for a class that has none and may not be allocated.
+    allocs: Map<u32, u64>,
+    /// Methods as the core defined them, by class and name, whatever a program did to them since.
+    first: Map<u64, u32>, looked: u64,
+    /// Global variables that C answers for: a getter and a setter.
+    globals: Map<u32, (u64, u64, u64)>,
+    types: Map<u32, u64>,
+    /// The built-ins that run C, and the hidden method behind every C block.
+    call: u32, block: u32,
+}
+pub fn Capi.new() -> Capi { Capi { spot: Spot { n: 0 }, on: false, allocs: Map.new<u32, u64>(), first: Map.new<u64, u32>(), looked: 0, globals: Map.new<u32, (u64, u64, u64)>(), types: Map.new<u32, u64>(), call: 0, block: 0 } }
+
+// c/capi.h has the same numbers.
+const E_CALL: u32 = 0
+const E_BLOCK: u32 = 1
+const E_INIT: u32 = 2
+const E_ALLOC: u32 = 3
+const E_FREE: u32 = 4
+const E_GET: u32 = 5
+const E_SET: u32 = 6
+const E_END: u32 = 7
+const E_START: u32 = 8
+
+/// What a function of ours returns to C for an error, and what C returns to us for one.
+pub const FAIL: u64 = 18446744073709551360
+
+// ---------- into C ----------
+
+/// Run C. The Vm stays where it is, and C's calls back find it there.
+@inline(never) fn Vm.into_c(mut vm: Vm, op: u32, a: u64, b: u64, c: u64, d: u64, argv: Vec<u64>) -> u64 needs { Os } fails { Rb } {
+    // Never so, but only C could tell: any part of the Vm may change during the call.
+    if vm.capi.spot.n != 0 { vm = Vm.blank(Image.none()) }
+    let r = Cext.enter(mut vm.capi.spot, op, a, b, c, d, argv)
+    if r == FAIL { fail Rb { n: 0 } }
+    r
+}
+
+/// Where the engine keeps its Vm differs from run to run and strand to strand; how far the spot is into it does not.
+fn Vm.capi_start(mut vm: Vm) needs { Os } fails { Rb } {
+    if vm.capi.on { return }
+    let cell = Stacks.cell(std.mem.size_of<Vm>())
+    let p: std.ffi.MutPtr<Vm> = std.ffi.MutPtr.from_raw(cell)
+    p.put(Vm.blank(Image.none()))
+    let raw: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(Cext.cell())
+    raw.write(cell)
+    raw.write_at(1, 1)
+    raw.write_at(2, 1)
+    let q: std.ffi.MutPtr<Vec<Vm>> = std.ffi.MutPtr.from_raw(Cext.cell())
+    let there = q.take()
+    let distance = Cext.here(mut there[0].capi.spot) - cell
+    q.put(move there)
+    let _ = p.take()
+    let lib = std.sys.Env.var("BOR_CAPI") ?? ""
+    let why: [u8; 512] = [0; 512]
+    let n = Cext.start(lib, distance, mut why)
+    if n != 0 { let t = std.text.from_utf8_lossy(why[0..std.num.min(std.num.max(n, 0).to_u64(), 512)]); vm.raise("LoadError", t)? }
+    vm.into_c(E_START, 0, 0, 0, 0, [])?
+    let core = vm.singleton(cls_val(vm.c.core))?
+    let name = vm.intern("__c_call")
+    vm.capi.call = vm.methods[vm.find(core, name, 0).to_u64()].a
+    let name = vm.intern("__c_block")
+    let m = vm.find(core, name, 0)
+    vm.methods.push(Method { root: 0, seat: 0, ..vm.methods[m.to_u64()] })
+    vm.capi.block = vm.methods.len().to_u32() - 1
+    vm.capi.on = true
+}
+
+/// Load an extension and run its Init function.
+/// rb: RubyVM::FrozenCore.__open/2
+fn capi_open(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.capi_start()?
+    let why: [u8; 2048] = [0; 2048]
+    let path = vm.strs[slot(vm.st[a.at + 1])].b.clone()
+    path.push(0)
+    let name = vm.strs[slot(vm.st[a.at + 2])].b.clone()
+    name.push(0)
+    let n = Cext.open(path, name, mut why)
+    if n != 0 {
+        let t = std.text.from_utf8_lossy(why[0..std.num.min(std.num.max(n, 0).to_u64(), 2048)])
+        let text = vm.text(t)
+        return text
+    }
+    // A file at the top level: what Init calls is called by no method.
+    let was = vm.native
+    vm.native = 0
+    let ok = try { vm.into_c(E_INIT, 0, 0, 0, 0, [])?; true } catch { Rb { .. } => false }
+    vm.native = was
+    if !ok { fail Rb { n: 0 } }
+    TRUE
+}
+/// The program ends: free what C objects still hold.
+/// rb: RubyVM::FrozenCore.__close/0
+fn capi_close(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { if vm.capi.on { vm.into_c(E_END, 0, 0, 0, 0, [])? }; NIL }
+
+/// Whether the last argument is keywords. C gets them as a plain hash.
+fn Vm.kw_last(mut vm: Vm, a: Args) -> u64 {
+    if a.n == 0 { return 0 }
+    let last = vm.st[a.at + a.n]
+    if kind(last) != K_HASH || !vm.hshs[slot(last)].kw { return 0 }
+    vm.hshs[slot(last)].kw = false
+    1
+}
+/// Every method written in C. The method says which: its value is the number C gave it.
+/// rb: RubyVM::FrozenCore.__c_call/-1
+fn capi_call(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let m = vm.native
+    let kw = vm.kw_last(a)
+    let i = vm.methods[m.to_u64()].val >> 1
+    if vm.capi.spot.n != 0 { vm = Vm.blank(Image.none()) }
+    let r = Cext.enter(mut vm.capi.spot, E_CALL, i, a.blk, kw, m.to_u64(), vm.st[a.at..a.at + a.n + 1])
+    if r == FAIL { fail Rb { n: 0 } }
+    r
+}
+/// A block written in C. The receiver is a list: its function, the two halves of what it was made with, that again if it
+/// may be a value, for the collector, and the number of the `rb_block_call` it belongs to.
+/// rb: RubyVM::FrozenCore.__c_block/-1
+fn capi_block(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = slot(vm.st[a.at])
+    let f = vm.arrs[me].v[0] >> 1
+    let data = vm.arrs[me].v[1] >> 1 << 32 | vm.arrs[me].v[2] >> 1
+    let kw = vm.kw_last(a) | vm.arrs[me].v[4] >> 1 << 1
+    if vm.capi.spot.n != 0 { vm = Vm.blank(Image.none()) }
+    let r = Cext.enter(mut vm.capi.spot, E_BLOCK, f, data, a.blk, kw, vm.st[a.at + 1..a.at + a.n + 1])
+    if r == FAIL { fail Rb { n: 0 } }
+    r
+}
+
+/// An object of a class with an allocator written in C, or UNDEF.
+@inline(never) pub fn Vm.capi_alloc(mut vm: Vm, cls: u32) -> u64 needs { Os } fails { Rb } {
+    if vm.capi.allocs.len() == 0 { return UNDEF }
+    let c = cls
+    while c != 0 {
+        if vm.capi.allocs.lookup(c) is .Some(f) {
+            if f == 0 { vm.raise("TypeError", "allocator undefined for ${vm.class_name(cls)}")? }
+            let v = vm.into_c(E_ALLOC, f, cls_val(cls), 0, 0, [])?
+            vm.hold_on(v)
+            if vm.real_class(v) != vm.real_class(cls_val(cls)) && vm.real_class(v) != cls { vm.raise("TypeError", "wrong instance allocation")? }
+            return v
+        }
+        c = vm.classes[c.to_u64()].up
+    }
+    UNDEF
+}
+/// A copy of an object made in C, for `dup` and `clone`: a new one from its allocator, with the same instance variables.
+/// UNDEF for any other object.
+@inline(never) pub fn Vm.capi_copy(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if kind(v) != K_OBJECT || Cext.has(slot(v)) == 0 { return UNDEF }
+    let r = vm.capi_alloc(vm.real_class(v))?
+    if r == UNDEF { vm.raise("TypeError", "allocator undefined for ${vm.class_name(vm.real_class(v))}")? }
+    let shape = vm.classes[vm.objs[slot(v)].cls.to_u64()].shape.entries()
+    for (name, i) in shape { if i.to_u64() < vm.objs[slot(v)].iv.len() && vm.objs[slot(v)].iv[i.to_u64()] != UNDEF { vm.iv_put(r, name, vm.objs[slot(v)].iv[i.to_u64()]) } }
+    r
+}
+/// A global variable that C answers for, or UNDEF.
+pub fn Vm.capi_global(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
+    if vm.capi.globals.lookup(id) is .Some(g) { let r = vm.into_c(E_GET, g.0, sym(id), g.2, 0, [])?; vm.hold_on(r); r } else { UNDEF }
+}
+pub fn Vm.capi_global_set(mut vm: Vm, id: u32, v: u64) -> bool needs { Os } fails { Rb } {
+    if vm.capi.globals.lookup(id) is .Some(g) { vm.into_c(E_SET, g.1, sym(id), g.2, v, [])?; true } else { false }
+}
+
+// ---------- collecting ----------
+
+/// Mark whatever could be a value among words that C had.
+fn Vm.mark_words(mut vm: Vm, at: u64, n: u64) needs { Os } {
+    let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(if n == 0 { 8 } else { at })
+    for i in 0..n {
+        let v = p.read_at(i)
+        if vm.may_be(v) { vm.heap.mark(v) }
+    }
+}
+/// Whether a word is a value with a slot, as far as one can tell.
+fn Vm.may_be(vm: Vm, v: u64) -> bool {
+    if v & 3 != 0 { return false }
+    let k = v >> 2 & 63
+    k >= K_STR && k != K_CLASS && k <= K_MATCH && slot(v) < vm.slots(k)
+}
+/// What C holds on the running strand's stack, and what it asked to keep.
+pub fn Vm.capi_marks(mut vm: Vm) needs { Os } {
+    if !vm.capi.on { return }
+    let n = 0u64
+    let at = Cext.roots(-1, mut n)
+    vm.mark_words(at, n)
+}
+pub fn Vm.capi_strand_marks(mut vm: Vm, strand: u64) needs { Os } {
+    if !vm.capi.on { return }
+    let n = 0u64
+    let at = Cext.roots(strand.to_i32(), mut n)
+    vm.mark_words(at, n)
+}
+/// What a C object holds, by its own mark function.
+@inline(never) pub fn Vm.capi_mark(mut vm: Vm, i: u64) needs { Os } {
+    if Cext.has(i) == 0 { return }
+    let n = 0u64
+    let at = Cext.mark(i, mut n)
+    vm.mark_words(at, n)
+}
+/// An object's slot is free.
+@inline pub fn Vm.capi_doom(vm: Vm, i: u64) needs { Os } { if vm.capi.on { Cext.doom(i) } }
+/// After a collection: the free functions of the objects that went.
+pub fn Vm.capi_sweep(mut vm: Vm) needs { Os } {
+    if !vm.capi.on { return }
+    let keep = vm.now
+    let _ = vm.into_c(E_FREE, 0, 0, 0, 0, []) ?? 0
+    vm.now = keep
+}
+
+// ---------- out of C ----------
+
+/// Every call C makes to the engine. `r` is what the function in question returns.
+@c_fn("bor_api")
+fn bor_api(op: u32, a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
+    provide { std.sys.Host, Libc, CFloat, Onig, Stacks, Sys, std.Unsafe, CEnc, CConv, Prism, Cext } {
+        let p: std.ffi.MutPtr<Vec<Vm>> = std.ffi.MutPtr.from_raw(Cext.cell())
+        let vm = p.take()
+        let held = vm[0].heap.held.len()
+        if vm[0].heap.born >= vm[0].heap.limit { vm[0].capi_collect() }
+        let r = try { capi_op(mut vm[0], op, a, b, c, d, e)? } catch { Rb { .. } => FAIL }
+        // C keeps on its stack what it still needs.
+        vm[0].heap.held.truncate(held)
+        p.put(move vm)
+        r
+    }
+}
+@inline(never) fn Vm.capi_collect(mut vm: Vm) needs { Os } {
+    let keep = vm.now
+    vm.collect()
+    vm.let_go()
+    vm.now = keep
+}
+
+/// A list over C's own memory, which stays C's. It must not be kept.
+fn lent_bytes(at: u64, n: u64) -> Vec<u8> needs { Os } {
+    let raw: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(Cext.scratch())
+    raw.write(if n == 0 { 0 } else { at })
+    raw.write_at(1, if at == 0 { 0 } else { n })
+    raw.write_at(2, 0)
+    let p: std.ffi.MutPtr<Vec<u8>> = std.ffi.MutPtr.from_raw(Cext.scratch())
+    p.take()
+}
+fn lent_words(at: u64, n: u64) -> Vec<u64> needs { Os } {
+    let raw: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(Cext.scratch())
+    raw.write(if n == 0 { 0 } else { at })
+    raw.write_at(1, if at == 0 { 0 } else { n })
+    raw.write_at(2, 0)
+    let p: std.ffi.MutPtr<Vec<u64>> = std.ffi.MutPtr.from_raw(Cext.scratch())
+    p.take()
+}
+fn poke(at: u64, v: u64) needs { Os } { let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(at); p.write(v) }
+fn peek(at: u64) -> u64 needs { Os } { let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(at); p.read() }
+
+// ---------- strings ----------
+
+/// c: str_new
+fn c_str_new(mut vm: Vm, at: u64, n: u64, enc: u64) -> u64 needs { Os } {
+    let b: Vec<u8> = []
+    b.reserve(n + 4)
+    if at != 0 { let from = lent_bytes(at, n); b.push_bytes(from) } else { while b.len() < n { b.push(0) } }
+    vm.str_with(move b, enc.to_u8())
+}
+/// An empty string with room for some bytes.
+/// c: str_buf
+fn c_str_buf(mut vm: Vm, room: u64, enc: u64) -> u64 { let b: Vec<u8> = []; b.reserve(room + 4); vm.str_with(move b, enc.to_u8()) }
+
+fn Vm.c_want(mut vm: Vm, v: u64, k: u64, name: str) needs { Os } fails { Rb } {
+    if kind(v) != k { let _ = vm.raise("TypeError", "wrong argument type ${vm.type_shown(v)} (expected $name)")? }
+}
+/// The bytes of a string, followed by a NUL, where the engine keeps them. They stay there until the string grows.
+/// c: str_mem
+fn c_str_mem(mut vm: Vm, v: u64, len: u64) -> u64 needs { Os } fails { Rb } {
+    vm.c_want(v, K_STR, "String")?
+    let i = slot(v)
+    let n = vm.strs[i].b.len()
+    if len != 0 { poke(len, n) }
+    let end = enc_min(vm.strs[i].enc)
+    for _ in 0..end { vm.strs[i].b.push(0) }
+    vm.strs[i].b.truncate(n)
+    Cext.addr(mut vm.strs[i].b)
+}
+/// c: str_len
+fn c_str_length(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { vm.c_want(v, K_STR, "String")?; vm.strs[slot(v)].b.len() }
+/// Say that C is about to write into a string: raise if it is frozen, and make room for `more` bytes past its end.
+/// c: str_modify
+fn c_str_modify(mut vm: Vm, v: u64, more: u64) -> u64 needs { Os } fails { Rb } {
+    vm.str_writable(v)?
+    vm.strs[slot(v)].b.reserve(more + 4)
+    0
+}
+/// c: str_room
+fn c_str_room(mut vm: Vm, v: u64) -> u64 { let n = vm.strs[slot(v)].b.cap(); if n > 4 { n - 4 } else { n } }
+/// Set a string's length. Bytes that C wrote past the old end become part of it.
+/// c: str_set_len
+fn c_str_set_len(mut vm: Vm, v: u64, n: u64) -> u64 needs { Os } fails { Rb } {
+    vm.str_writable(v)?
+    let i = slot(v)
+    let was = vm.strs[i].b.len()
+    if n > was {
+        vm.strs[i].b.reserve(n - was + 4)
+        let p: std.ffi.MutPtr<Vec<u8>> = std.ffi.MutPtr.from_raw(Cext.scratch())
+        p.put(std.mem.take(mut vm.strs[i].b))
+        poke(Cext.scratch() + 8, n)
+        vm.strs[i].b = p.take()
+    } else { vm.strs[i].b.truncate(n) }
+    let _ = c_str_mem(mut vm, v, 0)?
+    v
+}
+/// c: str_cat
+fn c_str_cat(mut vm: Vm, v: u64, at: u64, n: u64) -> u64 needs { Os } fails { Rb } {
+    vm.str_writable(v)?
+    if n == 0 { return v }
+    // It may be part of the string itself.
+    let i = slot(v)
+    let own = Cext.addr(mut vm.strs[i].b)
+    if at >= own && at < own + vm.strs[i].b.len() { let copy = lent_bytes(at, n).clone(); vm.strs[i].b.push_bytes(copy) } else { let from = lent_bytes(at, n); vm.strs[i].b.push_bytes(from) }
+    v
+}
+/// Append a string, with the encoding the two make together.
+/// c: str_append
+fn c_str_append(mut vm: Vm, v: u64, w: u64) -> u64 needs { Os } fails { Rb } { let w = vm.want_str(w)?; vm.str_writable(v)?; vm.str_add(v, w)?; v }
+/// c: str_enc
+fn c_str_enc(mut vm: Vm, v: u64) -> u64 { vm.strs[slot(v)].enc.to_u64() }
+/// The encoding of a string, symbol, regexp, IO or Encoding by number, or -1.
+/// c: enc_of
+fn c_enc_of(mut vm: Vm, v: u64) -> u64 needs { Os } {
+    match kind(v) {
+        K_STR => vm.strs[slot(v)].enc.to_u64(),
+        K_SYM => { let s = vm.sym_str(slot(v).to_u32()); vm.strs[slot(s)].enc.to_u64() },
+        K_REGEXP => { let e = vm.intern("encoding"); let x = vm.call(v, e, [], NIL) ?? NIL; vm.enc_of(x).to_u64() },
+        K_OBJECT => vm.enc_of(v).to_u64(),
+        _ => 18446744073709551615,
+    }
+}
+/// c: str_set_enc
+fn c_str_set_enc(mut vm: Vm, v: u64, enc: u64) -> u64 needs { Os } fails { Rb } {
+    vm.c_want(v, K_STR, "String")?
+    if vm.strs[slot(v)].enc.to_u64() == enc { return v }
+    vm.str_writable(v)?
+    vm.strs[slot(v)].enc = enc.to_u8()
+    v
+}
+/// What the bytes are: 1 ASCII, 2 valid, 3 broken.
+/// c: str_state
+fn c_str_state(mut vm: Vm, v: u64) -> u64 needs { Os } { vm.str_state(v).to_u64() }
+/// The same if it is known already, and to set it.
+/// c: str_known
+fn c_str_known(mut vm: Vm, v: u64) -> u64 { vm.strs[slot(v)].state.to_u64() }
+/// c: str_know
+fn c_str_know(mut vm: Vm, v: u64, state: u64) -> u64 { vm.strs[slot(v)].state = state.to_u8(); 0 }
+/// c: str_dup
+fn c_str_dup(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    vm.c_want(v, K_STR, "String")?
+    let c = vm.real_class(v)
+    let r = vm.str_copy(v)
+    if c != vm.c.string { vm.strs[slot(r)].cls = c }
+    r
+}
+/// Part of a string, by bytes.
+/// c: str_part
+fn c_str_part(mut vm: Vm, v: u64, from: u64, n: u64) -> u64 { vm.str_part(v, from, from + n) }
+/// The one frozen string with these bytes.
+/// c: str_kept
+fn c_str_kept(mut vm: Vm, v: u64) -> u64 needs { Os } {
+    if vm.strs[slot(v)].cls != 0 { return v }
+    let own = if vm.strs[slot(v)].frozen { v } else { vm.str_copy(v) }
+    vm.strs[slot(own)].frozen = true
+    vm.kept_str(own)
+}
+/// The encoding that can hold both, or -1.
+/// c: enc_pair
+fn c_enc_pair(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } { vm.enc_pair(x, y).to_u64() }
+/// The defaults: 0 external, 1 internal or -1.
+/// c: enc_default
+fn c_enc_default(mut vm: Vm, which: u64) -> u64 { if which == 0 { vm.text.external.to_u64() } else if vm.text.internal == NONE { NONE } else { vm.text.internal } }
+/// c: enc_value
+fn c_enc_value(mut vm: Vm, i: u64) -> u64 { if i < vm.text.encs.len() { vm.text.encs[i] } else { NIL } }
+/// c: enc_named
+fn c_enc_named(mut vm: Vm, at: u64, n: u64) -> u64 needs { Os } { let b = lent_bytes(at, n).clone(); vm.enc_named(b).to_u64() }
+/// c: str_code
+fn c_str_code(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { vm.hash_code(v)? }
+/// c: str_same
+fn c_str_same(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } { of_bool(vm.str_same(x, y)) }
+/// c: str_order
+fn c_str_order(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } { vm.str_cmp(x, y).to_u64() }
+
+// ---------- symbols ----------
+
+/// The number of a name. C adds to it: see `rb_intern3`.
+/// c: intern
+fn c_intern(mut vm: Vm, at: u64, n: u64, enc: u64) -> u64 needs { Os } fails { Rb } {
+    let b = lent_bytes(at, n).clone()
+    if std.bytes.is_ascii(b) { return vm.intern(std.text.from_utf8_lossy(b)).to_u64() }
+    let v = vm.str_with(move b, enc.to_u8())
+    vm.intern_str(v)?.to_u64()
+}
+/// c: intern_str
+fn c_intern_str(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { let v = vm.want_str(v)?; vm.intern_str(v)?.to_u64() }
+/// The number of a name if there is a symbol for it, else -1.
+/// c: known_id
+fn c_known_id(mut vm: Vm, at: u64, n: u64) -> u64 needs { Os } {
+    let b = lent_bytes(at, n).clone()
+    if vm.sym_ids.lookup_str(std.text.from_utf8_lossy(b)) is .Some(id) { id.to_u64() } else { NONE }
+}
+/// c: id_str
+fn c_id_str(mut vm: Vm, id: u64) -> u64 { if id < vm.syms.len() { vm.sym_str(id.to_u32()) } else { NIL } }
+/// The number of a method name given as a symbol or string.
+/// c: want_id
+fn c_want_id(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { vm.want_name(v)?.to_u64() }
+
+// ---------- numbers ----------
+
+/// c: float_new
+fn c_float_new(mut vm: Vm, bits: u64) -> u64 { vm.float(f64.from_bits(bits)) }
+/// c: float_bits
+fn c_float_bits(mut vm: Vm, v: u64, to: u64) -> u64 needs { Os } fails { Rb } { let x = vm.want_float(v)?; poke(to, x.to_bits()); 0 }
+/// A signed (0) or unsigned (1) 64-bit number.
+/// c: int_new
+fn c_int_new(mut vm: Vm, n: u64, unsigned: u64) -> u64 { if unsigned == 0 || n >> 63 == 0 { vm.num(n.to_i64()) } else { vm.big(std.bigint.BigInt.from_u64(n)) } }
+/// The integer `v` converts to, as CRuby converts for `long`.
+/// c: to_int
+fn c_to_int(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { if is_int(v) || kind(v) == K_BIG { v } else { vm.want_integer(v)? } }
+/// c: want_long
+fn c_want_long(mut vm: Vm, v: u64, to: u64) -> u64 needs { Os } fails { Rb } { let n = vm.want_int(v)?; poke(to, n.to_u64()); 0 }
+/// How many 64-bit words a big number's size takes; with `to`, writes the lowest `n` of them. The sign goes in `neg`.
+/// c: big_words
+fn c_big_words(mut vm: Vm, v: u64, to: u64, n: u64, neg: u64) -> u64 needs { Os } {
+    let x = vm.to_big(v)
+    if neg != 0 { poke(neg, if x.is_neg() { 1 } else { 0 }) }
+    let size = (x.bit_len() + 63) / 64
+    if to != 0 {
+        let t = x.abs().to_str_radix(16)
+        let b: [u8] = t
+        for i in 0..n {
+            let w = 0u64
+            if i * 16 < b.len() {
+                let end = b.len() - i * 16
+                let from = if end > 16 { end - 16 } else { 0 }
+                for k in from..end { let ch = b[k]; w = w << 4 | (if ch <= '9' { ch - 48 } else { (ch | 32) - 87 }).to_u64() }
+            }
+            poke(to + i * 8, w)
+        }
+    }
+    size
+}
+/// c: big_from
+fn c_big_from(mut vm: Vm, at: u64, n: u64, neg: u64) -> u64 needs { Os } {
+    let hex: Vec<u8> = []
+    let i = n
+    while i > 0 { i = i - 1; hex.push_hex(peek(at + i * 8), 16, .Lower) }
+    if n == 0 { return int(0) }
+    let x = std.bigint.BigInt.parse_radix(std.text.from_utf8_lossy(hex), 16) ?? std.bigint.BigInt.zero()
+    vm.big(if neg != 0 { x.neg() } else { x })
+}
+
+// ---------- arrays ----------
+
+/// c: ary_new
+fn c_ary_new(mut vm: Vm, at: u64, n: u64, room: u64) -> u64 needs { Os } {
+    let v: Vec<u64> = []
+    v.reserve(std.num.max(n, room))
+    if n > 0 { let from = lent_words(at, n); for x in from { v.push(x) } }
+    vm.arr_new(move v)
+}
+/// c: ary_len
+fn c_ary_len(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { vm.c_want(v, K_ARRAY, "Array")?; vm.arrs[slot(v)].v.len() }
+/// Where an array's values are. They stay there until it grows.
+/// c: ary_ptr
+fn c_ary_ptr(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    vm.c_want(v, K_ARRAY, "Array")?
+    let i = slot(v)
+    if vm.arrs[i].v.cap() == 0 { vm.arrs[i].v.reserve(1) }
+    Cext.addr64(mut vm.arrs[i].v)
+}
+/// c: ary_push
+fn c_ary_push(mut vm: Vm, v: u64, x: u64) -> u64 needs { Os } fails { Rb } { vm.arr_writable(v)?; vm.arrs[slot(v)].v.push(x); v }
+/// c: ary_cat
+fn c_ary_cat(mut vm: Vm, v: u64, at: u64, n: u64) -> u64 needs { Os } fails { Rb } {
+    vm.arr_writable(v)?
+    let from = lent_words(at, n).clone()
+    for x in from { vm.arrs[slot(v)].v.push(x) }
+    v
+}
+/// c: ary_entry
+fn c_ary_entry(mut vm: Vm, v: u64, i: u64) -> u64 needs { Os } fails { Rb } { vm.c_want(v, K_ARRAY, "Array")?; vm.arr_entry(v, i.to_i64()) }
+/// c: ary_store
+fn c_ary_store(mut vm: Vm, v: u64, i: u64, x: u64) -> u64 needs { Os } fails { Rb } {
+    vm.arr_writable(v)?
+    let i = i.to_i64()
+    let n = vm.count_of(v)
+    if i < 0 && i + n < 0 { vm.raise("IndexError", "index $i too small for array; minimum: -$n")? }
+    if i >= ARY_MAX { vm.raise("IndexError", "index $i too big")? }
+    vm.arr_store(v, i, x)?
+    NIL
+}
+/// c: ary_check
+fn c_ary_check(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { vm.check_array(v)? }
+/// c: ary_part
+fn c_ary_part(mut vm: Vm, v: u64, from: u64, n: u64) -> u64 { vm.arr_part(v, from, n) }
+
+// ---------- hashes ----------
+
+/// c: hash_new
+fn c_hash_new(mut vm: Vm, by_id: u64) -> u64 { let h = vm.hash_new(); vm.hshs[slot(h)].by_id = by_id != 0; h }
+/// c: hash_look
+fn c_hash_look(mut vm: Vm, h: u64, k: u64, missing: u64) -> u64 needs { Os } fails { Rb } { vm.c_want(h, K_HASH, "Hash")?; let v = vm.hash_at(h, k)?; if v == UNDEF { missing } else { v } }
+/// c: hash_aset
+fn c_hash_aset(mut vm: Vm, h: u64, k: u64, v: u64) -> u64 needs { Os } fails { Rb } { vm.c_want(h, K_HASH, "Hash")?; vm.hash_writable(h)?; vm.hash_put(h, k, v)?; v }
+/// c: hash_del
+fn c_hash_del(mut vm: Vm, h: u64, k: u64) -> u64 needs { Os } fails { Rb } { vm.c_want(h, K_HASH, "Hash")?; vm.hash_writable(h)?; vm.hash_del(h, k)? }
+/// c: hash_size
+fn c_hash_size(mut vm: Vm, h: u64) -> u64 needs { Os } fails { Rb } { vm.c_want(h, K_HASH, "Hash")?; vm.hshs[slot(h)].live }
+/// The next pair at or after a place: writes the key and the value and gives the place after it, or 0 at the end.
+/// c: hash_next
+fn c_hash_next(mut vm: Vm, h: u64, from: u64, key: u64, val: u64) -> u64 needs { Os } {
+    let s = slot(h)
+    for i in from..vm.hshs[s].keys.len() {
+        if vm.hshs[s].keys[i] != UNDEF { poke(key, vm.hshs[s].keys[i]); poke(val, vm.hshs[s].vals[i]); return i + 1 }
+    }
+    0
+}
+/// Going over a hash begins or ends: no key may be added in between.
+/// c: hash_walk
+fn c_hash_walk(mut vm: Vm, h: u64, on: u64) -> u64 { let s = slot(h); if on != 0 { vm.hshs[s].walks = vm.hshs[s].walks + 1 } else if vm.hshs[s].walks > 0 { vm.hshs[s].walks = vm.hshs[s].walks - 1 }; 0 }
+/// c: hash_preset
+fn c_hash_preset(mut vm: Vm, h: u64, set: u64, v: u64) -> u64 { let s = slot(h); if set != 0 { vm.hshs[s].preset = v; vm.hshs[s].maker = NIL }; if vm.hshs[s].maker != NIL { vm.hshs[s].maker } else { vm.hshs[s].preset } }
+
+// ---------- objects and classes ----------
+
+/// CRuby's number for a value's type, for the kinds the header cannot tell by themselves.
+/// c: type
+fn c_type_of(mut vm: Vm, v: u64) -> u64 {
+    match kind(v) {
+        K_CLASS => if vm.classes[slot(v)].module { 3 } else { 2 },
+        K_STR => 5, K_ARRAY => 7, K_HASH => 8, K_FLOAT => 4, K_BIG => 10, K_REGEXP => 6, K_MATCH => 13, K_RANGE => 9,
+        K_OBJECT => {
+            let c = vm.objs[slot(v)].cls
+            if vm.capi.types.lookup(c) is .Some(t) { return t }
+            let t = if vm.objs[slot(v)].cls == 0 { 1u64 } else if vm.has_members(v) { 9 } else { vm.c_kind_of(v) }
+            vm.capi.types.insert(c, t)
+            t
+        },
+        _ => 12,
+    }
+}
+fn Vm.c_kind_of(mut vm: Vm, v: u64) -> u64 {
+    for (name, t) in [("IO", 11u64), ("Rational", 15), ("Complex", 14)] { let c = vm.class_named(name); if c != vm.c.exception && vm.is_a(v, c) { return t } }
+    for name in ["Time", "Thread", "Thread::Mutex", "Enumerator", "Encoding", "Random", "Dir", "Fiber", "Encoding::Converter", "Enumerator::Lazy", "File::Stat", "Thread::Queue", "Thread::ConditionVariable", "Enumerator::Yielder", "Enumerator::Generator", "ThreadGroup", "ObjectSpace::WeakMap", "ObjectSpace::WeakKeyMap", "Thread::Backtrace::Location", "Process::Status"] {
+        let c = vm.class_named(name)
+        if c != vm.c.exception && vm.is_a(v, c) { return 12 }
+    }
+    1
+}
+/// c: class_of
+fn c_class_of(mut vm: Vm, v: u64) -> u64 { cls_val(vm.class_of(v)) }
+/// c: real_class
+fn c_real_class(mut vm: Vm, v: u64) -> u64 { cls_val(vm.real_class(v)) }
+/// A class's own flags: 1 a module, 2 a singleton class, 4 has a superclass.
+/// c: class_flags
+fn c_class_flags(mut vm: Vm, v: u64) -> u64 { let c = vm.classes[slot(v)]; (if c.module { 1 } else { 0 }) | (if c.single { 2 } else { 0 }) | if c.up != 0 { 4 } else { 0 } }
+/// c: class_up
+fn c_class_up(mut vm: Vm, v: u64) -> u64 { let up = vm.classes[slot(v)].up; if up == 0 { FALSE } else { cls_val(up) } }
+/// c: singleton
+fn c_singleton(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { cls_val(vm.singleton(v)?) }
+/// c: is_a
+fn c_is_a(mut vm: Vm, v: u64, c: u64) -> u64 needs { Os } fails { Rb } { let c = vm.want_class(c)?; of_bool(vm.is_a(v, c)) }
+/// c: inherits
+fn c_inherits(mut vm: Vm, x: u64, y: u64) -> u64 { of_bool(vm.classes[slot(x)].mro.contains(slot(y).to_u32())) }
+/// A class (0) or module (1) without a name.
+/// c: class_make
+fn c_class_make(mut vm: Vm, up: u64, module: u64) -> u64 needs { Os } fails { Rb } {
+    if module != 0 { return cls_val(vm.class_new("", 0, true)) }
+    let c = vm.class_new("", slot(up).to_u32(), false)
+    vm.singleton(cls_val(c))?
+    cls_val(c)
+}
+/// c: hook
+fn c_hook(mut vm: Vm, v: u64, id: u64, x: u64) -> u64 needs { Os } fails { Rb } { vm.hook(v, id.to_u32(), x)?; 0 }
+/// Define a method written in C: its number on C's side, and visibility and arity together.
+/// c: method_add
+fn c_method_add(mut vm: Vm, c: u64, id: u64, i: u64, vis: u64, arity: u64) -> u64 needs { Os } fails { Rb } {
+    let to = slot(c).to_u32()
+    let n = arity.to_i64()
+    vm.may_change(to)?
+    let _ = vm.def(to, id.to_u32(), Method { how: .Native, a: vm.capi.call, val: i << 1 | 1, owner: to, name: id.to_u32(), vis: vis.to_u8(), cref: 0, arity: if n < 0 { -1 } else { n.to_i32() } })
+    vm.added(to, id.to_u32())?
+    0
+}
+/// c: method_undef
+fn c_method_undef(mut vm: Vm, c: u64, id: u64) -> u64 needs { Os } fails { Rb } {
+    vm.may_change(slot(c).to_u32())?
+    let _ = vm.def(slot(c).to_u32(), id.to_u32(), Method { how: .Gone, a: 0, val: 0, owner: slot(c).to_u32(), name: id.to_u32(), vis: 0, cref: 0, arity: 0 })
+    0
+}
+/// c: method_alias
+fn c_method_alias(mut vm: Vm, c: u64, new: u64, old: u64) -> u64 needs { Os } fails { Rb } { vm.alias(slot(c).to_u32(), new.to_u32(), old.to_u32())?; 0 }
+/// 0 when a class has no such method, else 1 plus its visibility.
+/// c: method_find
+fn c_method_find(mut vm: Vm, c: u64, id: u64) -> u64 { let m = vm.find(slot(c).to_u32(), id.to_u32(), 0); if m == 0 { 0 } else { 1 + vm.methods[m.to_u64()].vis.to_u64() } }
+/// Whether a class still has the method the engine gave it.
+/// c: method_core
+fn c_method_core(mut vm: Vm, c: u64, id: u64) -> u64 {
+    let d = vm.methods[vm.find(slot(c).to_u32(), id.to_u32(), 0).to_u64()]
+    of_bool(match d.how {
+        .Native => d.a != vm.capi.call,
+        .Code => vm.iseq_at[d.a.to_u64()] != 0 && std.text.from_utf8_lossy(vm.im.text(vm.iseqs[vm.iseq_at[d.a.to_u64()].to_u64() - 1].path)) == "<engine>",
+        _ => false,
+    })
+}
+/// The name of the running method and its owner.
+/// c: method_now
+fn c_method_now(mut vm: Vm, m: u64, owner: u64) -> u64 { if m == 0 { return NONE }; let d = vm.methods[m]; if owner != 0 { cls_val(d.owner) } else { d.name.to_u64() } }
+/// The function an extension gave for making objects of a class: a new one with `set`.
+/// c: allocator
+fn c_allocator(mut vm: Vm, c: u64, set: u64, f: u64) -> u64 needs { Os } fails { Rb } {
+    let id = slot(c).to_u32()
+    if set != 0 { vm.want_class(c)?; vm.capi.allocs.insert(id, f); return 0 }
+    while id != 0 { if vm.capi.allocs.lookup(id) is .Some(f) { return f }; id = vm.classes[id.to_u64()].up }
+    0
+}
+/// c: allocate
+fn c_allocate(mut vm: Vm, c: u64) -> u64 needs { Os } fails { Rb } { vm.want_class(c)?; vm.allocate(slot(c).to_u32())? }
+/// A bare object, for what C will hang its data on.
+/// c: object
+fn c_object(mut vm: Vm, c: u64) -> u64 { vm.obj_new(slot(c).to_u32()) }
+/// Give an object another class, as it is made.
+/// c: set_class
+fn c_set_class(mut vm: Vm, v: u64, c: u64) -> u64 {
+    let c = slot(c).to_u32()
+    match kind(v) { K_OBJECT => { vm.objs[slot(v)].cls = c }, K_STR => { vm.strs[slot(v)].cls = c }, K_ARRAY => { vm.arrs[slot(v)].cls = c }, K_HASH => { vm.hshs[slot(v)].cls = c }, _ => () }
+    v
+}
+/// c: frozen
+fn c_frozen(mut vm: Vm, v: u64) -> u64 { of_bool(vm.is_frozen(v)) }
+/// c: freeze
+fn c_freeze(mut vm: Vm, v: u64) -> u64 { vm.freeze(v) }
+/// c: frozen_error
+fn c_frozen_error(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { vm.frozen_error(v)? }
+/// c: check_frozen
+fn c_check_frozen(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { if vm.is_frozen(v) { vm.frozen_error(v)? } else { 0 } }
+/// An instance variable, or UNDEF. Its name need not start with @, and then only C sees it.
+/// c: iv_get
+fn c_iv_get(mut vm: Vm, v: u64, id: u64) -> u64 { vm.iv_get(v, id.to_u32()) }
+/// c: iv_set
+fn c_iv_set(mut vm: Vm, v: u64, id: u64, x: u64) -> u64 needs { Os } fails { Rb } { vm.iv_set(v, id.to_u32(), x)?; x }
+/// The names of an object's instance variables, those only C sees too.
+/// c: iv_names
+fn c_iv_names(mut vm: Vm, v: u64) -> u64 { let out: Vec<u64> = []; for n in vm.ivars(v) { out.push(sym(n)) }; vm.arr_new(move out) }
+/// A constant: `way` as in load.blood. UNDEF when it is not there.
+/// c: const_get
+fn c_const_get(mut vm: Vm, c: u64, id: u64, way: u64) -> u64 needs { Os } fails { Rb } { let c = vm.want_class(c)?; vm.const_ready(vm.const_look(way.to_u8(), c, id.to_u32()), way.to_u8(), c, id.to_u32())? }
+/// c: const_there
+fn c_const_there(mut vm: Vm, c: u64, id: u64, way: u64) -> u64 needs { Os } fails { Rb } { let c = vm.want_class(c)?; of_bool(vm.const_there(vm.const_look(way.to_u8(), c, id.to_u32()), way.to_u8(), c, id.to_u32())?) }
+/// c: const_missing
+fn c_const_missing(mut vm: Vm, c: u64, id: u64) -> u64 needs { Os } fails { Rb } { vm.const_missing(slot(c).to_u32(), id.to_u32())? }
+/// c: const_set
+fn c_const_set(mut vm: Vm, c: u64, id: u64, v: u64) -> u64 needs { Os } fails { Rb } { let to = vm.want_class(c)?; vm.const_write(to, id.to_u32(), v)?; vm.hook(c, vm.n.const_added, sym(id.to_u32()))?; 0 }
+/// c: global
+fn c_global(mut vm: Vm, id: u64, set: u64, v: u64) -> u64 needs { Os } fails { Rb } { if set != 0 { vm.global_set(id.to_u32(), v)?; v } else { vm.global_get(id.to_u32())? } }
+/// c: global_hook
+fn c_global_hook(mut vm: Vm, id: u64, get: u64, set: u64, data: u64) -> u64 { vm.capi.globals.insert(id.to_u32(), (get, set, data)); let i = id.to_u32(); if !vm.globals.contains(i) { vm.globals.insert(i, NIL) }; 0 }
+/// c: id_of
+fn c_id_of(mut vm: Vm, v: u64) -> u64 { vm.id_of(v) }
+/// c: eql
+fn c_eql(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } fails { Rb } { of_bool(vm.eql(x, y)?) }
+/// c: equal
+fn c_equal(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } fails { Rb } { of_bool(vm.eq(x, y)?) }
+
+// ---------- calls ----------
+
+fn Vm.push_args(mut vm: Vm, how: u64, argv: u64, kw: bool) -> u64 needs { Os } {
+    let args = lent_words(argv, how & 4294967295)
+    let n = args.len()
+    for i in 0..n { vm.st.push(args[i]) }
+    if !kw || n == 0 { return UNDEF }
+    let last = args[n - 1]
+    if kind(last) != K_HASH { return UNDEF }
+    let _ = vm.pop()
+    last
+}
+/// Call a method. `how` is the number of arguments, and above it: 1 public ones only, 2 the last is keywords.
+/// c: call
+fn c_call(mut vm: Vm, me: u64, id: u64, how: u64, argv: u64, blk: u64) -> u64 needs { Os } fails { Rb } {
+    let at = vm.st.len()
+    let top = vm.frames.len()
+    vm.push(me)
+    let kw = vm.push_args(how, argv, how >> 33 & 1 == 1)
+    let ok = try { vm.send(id.to_u32(), at, vm.st.len() - at - 1, kw, blk, how >> 32 & 1 == 0)?; true } catch { Rb { .. } => false }
+    vm.c_finish(ok, at, top)?
+}
+/// Whatever a call left behind when it failed goes.
+fn Vm.c_finish(mut vm: Vm, ok: bool, at: u64, top: u64) -> u64 needs { Os } fails { Rb } {
+    let native = vm.native
+    let r = if ok { try { vm.settle(top)? } catch { Rb { .. } => FAIL } } else { FAIL }
+    vm.native = native
+    if r == FAIL { vm.st.truncate(at); fail Rb { n: 0 } }
+    r
+}
+/// Call the method a core class was born with, whatever has been done to it since. `where` is the class and the name.
+/// c: call_core
+fn c_call_core(mut vm: Vm, me: u64, where: u64, how: u64, argv: u64, blk: u64) -> u64 needs { Os } fails { Rb } {
+    let m = vm.capi.first.lookup(where) ?? 0
+    if m == 0 {
+        for i in 1..vm.methods.len() {
+            let d = vm.methods[i]
+            if d.owner.to_u64() == where >> 32 && d.name.to_u64() == where & 4294967295 && d.how != .Gone { m = i.to_u32(); break }
+        }
+        if m == 0 { return c_call(mut vm, me, where & 4294967295, how, argv, blk)? }
+        vm.capi.first.insert(where, m)
+    }
+    let at = vm.st.len()
+    let top = vm.frames.len()
+    vm.push(me)
+    let kw = vm.push_args(how, argv, how >> 33 & 1 == 1)
+    let ok = try { vm.apply(m, at, vm.st.len() - at - 1, kw, blk, 0)?; true } catch { Rb { .. } => false }
+    vm.c_finish(ok, at, top)?
+}
+/// c: call_super
+fn c_call_super(mut vm: Vm, me: u64, m: u64, how: u64, argv: u64, blk: u64) -> u64 needs { Os } fails { Rb } {
+    if m == 0 { vm.raise("RuntimeError", "super called outside of method")? }
+    let d = vm.methods[m]
+    let at = vm.st.len()
+    let top = vm.frames.len()
+    vm.push(me)
+    let kw = vm.push_args(how, argv, how >> 33 & 1 == 1)
+    let name = if d.root != 0 { d.root } else { d.name }
+    let next = vm.find_below(vm.class_of(me), name, d.owner)
+    if next == 0 { vm.st.truncate(at); vm.no_super(me, name)? }
+    let ok = try { vm.apply(next, at, vm.st.len() - at - 1, kw, blk, 0)?; true } catch { Rb { .. } => false }
+    vm.c_finish(ok, at, top)?
+}
+/// Run a block or proc.
+/// c: yield
+fn c_yield(mut vm: Vm, p: u64, how: u64, argv: u64, blk: u64) -> u64 needs { Os } fails { Rb } {
+    if p == NIL || p == FALSE { vm.raise("LocalJumpError", "no block given (yield)")? }
+    let at = vm.st.len()
+    let top = vm.frames.len()
+    let kw = vm.push_args(how, argv, how >> 33 & 1 == 1)
+    let ok = try { vm.enter_proc(p, UNDEF, 0, at, at, vm.st.len() - at, kw, blk, 0, 0)?; true } catch { Rb { .. } => false }
+    vm.c_finish(ok, at, top)?
+}
+/// A block that runs a C function.
+/// c: block_new
+fn c_block_new(mut vm: Vm, f: u64, data: u64, lambda: u64, tag: u64) -> u64 {
+    let me = vm.arr_new([f << 1 | 1, data >> 32 << 1 | 1, (data & 4294967295) << 1 | 1, if vm.may_be(data) { data } else { NIL }, tag << 1 | 1])
+    let m = vm.mth_put(Mth { me, meth: vm.capi.block, bound: true })
+    vm.prc_put(Prc { iseq: 0, env: NIL, me: NIL, lambda: lambda != 0, meth: 0, cref: 0, native: 2, val: m, cls: 0 })
+}
+/// c: responds
+fn c_responds(mut vm: Vm, v: u64, id: u64, private: u64) -> u64 needs { Os } fails { Rb } { of_bool(vm.responds(v, id.to_u32(), private != 0)?) }
+/// Call a method if the object has it, else UNDEF.
+/// c: maybe_call
+fn c_maybe_call(mut vm: Vm, v: u64, id: u64) -> u64 needs { Os } fails { Rb } { vm.maybe_call(v, id.to_u32())? }
+
+// ---------- errors ----------
+
+/// c: raise
+fn c_raise(mut vm: Vm, e: u64) -> u64 needs { Os } fails { Rb } { vm.raise_value(e)? }
+/// Raise an error of a built-in class.
+/// c: raise_named
+fn c_raise_named(mut vm: Vm, name: u64, n: u64, text: u64, len: u64) -> u64 needs { Os } fails { Rb } {
+    let c = std.text.from_utf8_lossy(lent_bytes(name, n))
+    let t = std.text.from_utf8_lossy(lent_bytes(text, len))
+    vm.raise(c, t)?
+}
+/// What is on its way up, as four words: its kind, value, target and code. Kind 0 is an error.
+/// c: pending
+fn c_pending(mut vm: Vm, to: u64) -> u64 needs { Os } {
+    let k: u64 = match vm.now.kind { .Raise => 0, .Break => 1, .Next => 2, .Return => 3, .Retry => 4, .Redo => 5, .Throw => 6, .Kill => 7, .Drop => 8 }
+    poke(to, k)
+    poke(to + 8, vm.now.val)
+    poke(to + 16, vm.now.target)
+    poke(to + 24, vm.now.iseq.to_u64())
+    0
+}
+/// Send it on its way again.
+/// c: go_on
+fn c_go_on(mut vm: Vm, from: u64) -> u64 needs { Os } fails { Rb } {
+    let k: Kind = match peek(from) { 0 => .Raise, 1 => .Break, 2 => .Next, 3 => .Return, 4 => .Retry, 5 => .Redo, 6 => .Throw, 7 => .Kill, _ => .Drop }
+    vm.now = Pending { kind: k, val: peek(from + 8), target: peek(from + 16), iseq: peek(from + 24).to_u32() }
+    fail Rb { n: 0 }
+}
+/// The error that Ruby code is handling.
+/// c: error_now
+fn c_error_now(mut vm: Vm) -> u64 { vm.current_error() }
+
+// ---------- the rest ----------
+
+/// c: collect
+fn c_collect(mut vm: Vm) -> u64 needs { Os } fails { Rb } { vm.capi_collect(); if vm.weak.due.len() > 0 { vm.finish()? }; NIL }
+/// Count memory that C took for an object.
+/// c: weigh
+fn c_weigh(mut vm: Vm, bytes: u64) -> u64 { vm.heap.weigh(bytes / 64); 0 }
+/// Let the other threads have a turn, and look at interrupts.
+/// c: check_ints
+fn c_check_ints(mut vm: Vm) -> u64 needs { Os } fails { Rb } { if vm.strands.many { vm.give_way() }; vm.poked(false)?; 0 }
+/// How many threads there are.
+/// c: thread_count
+fn c_thread_count(mut vm: Vm) -> u64 { let n = 0u64; for t in vm.strands.threads { if t.live { n = n + 1 } }; n }
+/// c: wait_fd
+fn c_wait_fd(mut vm: Vm, fd: u64, events: u64, ns: u64) -> u64 needs { Os } fails { Rb } { vm.wait_fd(fd.to_i64(), events.to_i64(), ns.to_i64())? }
+/// The line of Ruby that is running and, with `to`, its file as a string.
+/// c: source
+fn c_source(mut vm: Vm, to: u64) -> u64 needs { Os } {
+    let at = vm.here()
+    if at == NIL { poke(to, NIL); return 0 }
+    let x = to_int(at)
+    let s = (x >> 25).to_u32()
+    let path = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s.to_u64()].path))
+    let p = vm.text(path)
+    vm.hold_on(p)
+    poke(to, p)
+    vm.line_of(s, (x >> 1 & 16777215).to_u32()).to_u64()
+}
+/// `$~`
+/// c: last_match
+fn c_last_match(mut vm: Vm, set: u64, v: u64) -> u64 { if set != 0 { vm.set_match(v); v } else { vm.last_match() } }
+/// c: main
+fn c_main(mut vm: Vm) -> u64 { vm.main }

@@ -133,7 +133,7 @@ fn Heap.marked(h: Heap, v: u64) -> bool {
 }
 
 /// Mark what is waiting, and what that leads to.
-fn Vm.trace(mut vm: Vm) {
+fn Vm.trace(mut vm: Vm) needs { Os } {
     while vm.heap.work.len() > 0 {
         let v = vm.heap.work[vm.heap.work.len() - 1]
         vm.heap.work.truncate(vm.heap.work.len() - 1)
@@ -146,7 +146,7 @@ fn Vm.trace(mut vm: Vm) {
                 vm.heap.mark(vm.hshs[i].preset)
                 vm.heap.mark(vm.hshs[i].maker)
             },
-            K_OBJECT => { for x in vm.objs[i].iv { vm.heap.mark(x) } },
+            K_OBJECT => { for x in vm.objs[i].iv { vm.heap.mark(x) }; if vm.capi.on { vm.capi_mark(i) } },
             K_RANGE => { vm.heap.mark(vm.rngs[i].a); vm.heap.mark(vm.rngs[i].b) },
             K_PROC => { vm.heap.mark(vm.prcs[i].env); vm.heap.mark(vm.prcs[i].me); vm.heap.mark(vm.prcs[i].val) },
             K_METHOD => { vm.heap.mark(vm.mths[i].me) },
@@ -205,7 +205,7 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
     vm.heap.free[K_HASH].clear()
     for i in 0..vm.hshs.len() { if !bit(vm.heap.marks[K_HASH], i) { vm.hshs[i] = Hsh { keys: [], vals: [], codes: [], table: [], live: 0, preset: NIL, maker: NIL, frozen: false, cls: 0, by_id: false, kw: false }; vm.heap.free[K_HASH].push(i.to_u32()) } }
     vm.heap.free[K_OBJECT].clear()
-    for i in 0..vm.objs.len() { if !bit(vm.heap.marks[K_OBJECT], i) { if vm.objs[i].iv.cap() > 0 { vm.objs[i] = Obj { cls: 0, frozen: false, iv: [] } }; vm.heap.free[K_OBJECT].push(i.to_u32()) } }
+    for i in 0..vm.objs.len() { if !bit(vm.heap.marks[K_OBJECT], i) { vm.capi_doom(i); if vm.objs[i].iv.cap() > 0 { vm.objs[i] = Obj { cls: 0, frozen: false, iv: [] } }; vm.heap.free[K_OBJECT].push(i.to_u32()) } }
     vm.heap.free[K_RANGE].clear()
     for i in 0..vm.rngs.len() { if !bit(vm.heap.marks[K_RANGE], i) { vm.heap.free[K_RANGE].push(i.to_u32()) } }
     vm.heap.free[K_PROC].clear()
@@ -233,11 +233,12 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
     vm.heap.born = 0
     vm.gc_note(began, marked)
     vm.set_limit()
+    vm.capi_sweep()
 }
 
 @inline fn bit(m: [u64], i: u64) -> bool { m[i >> 6] >> (i & 63) & 1 == 1 }
 
-fn Vm.mark_roots(mut vm: Vm) {
+fn Vm.mark_roots(mut vm: Vm) needs { Os } {
     for x in vm.st { vm.heap.mark(x) }
     for i in 0..vm.heap.held.len() { let x = vm.heap.held[i]; vm.heap.mark(x) }
     for f in vm.frames { vm.heap.mark(f.me); vm.heap.mark(f.env); vm.heap.mark(f.err) }
@@ -253,6 +254,7 @@ fn Vm.mark_roots(mut vm: Vm) {
     vm.heap.mark(vm.now.val)
     vm.heap.mark(vm.main)
     vm.io_marks()
+    vm.capi_marks()
     for c in vm.classes {
         vm.heap.mark(c.attached)
         for x in c.consts.values_view() { vm.heap.mark(x) }
@@ -262,7 +264,7 @@ fn Vm.mark_roots(mut vm: Vm) {
 }
 
 /// Instance variables of values that have no room for their own live as long as the value does.
-fn Vm.mark_extras(mut vm: Vm) {
+fn Vm.mark_extras(mut vm: Vm) needs { Os } {
     let more = true
     while more {
         let before = vm.heap.live

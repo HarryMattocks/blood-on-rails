@@ -24,6 +24,7 @@ pub fn Vm.allocate(mut vm: Vm, cls: u32) -> u64 needs { Os } fails { Rb } {
         if cls != vm.c.module { vm.classes[m.to_u64()].meta = 0; let s = vm.singleton(cls_val(m))?; vm.classes[s.to_u64()].up = cls; vm.relink(s) }
         return cls_val(m)
     }
+    if vm.capi.on { let v = vm.capi_alloc(cls)?; if v != UNDEF { return v } }
     let v = match vm.classes[c].base {
         K_STR => { let v = vm.str_new([]); vm.strs[slot(v)].cls = cls; vm.strs[slot(v)].enc = 0; v },
         K_ARRAY => { let v = vm.arr_new([]); if cls != vm.c.array { vm.arrs[slot(v)].cls = cls }; v },
@@ -457,7 +458,8 @@ fn obj_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         if slot(v).to_u32() == vm.c.basic { vm.raise("TypeError", "can't copy the root class")? }
         if vm.classes[slot(v)].single { vm.raise("TypeError", "can't copy singleton class")? }
     }
-    let r = vm.shallow(v)
+    let made = if vm.capi.on { vm.capi_copy(v)? } else { UNDEF }
+    let r = if made != UNDEF { made } else { vm.shallow(v) }
     // `clone` keeps singleton methods, and a class keeps its own even through `dup`.
     let from = if kind(v) == K_CLASS { vm.classes[slot(v)].meta } else {
         let c = vm.class_of(v)
@@ -1337,6 +1339,7 @@ fn k_caller_path(mut vm: Vm, a: Args) -> u64 {
 /// Read a global.
 pub fn Vm.global_get(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
     let n = vm.galias.lookup(id) ?? id
+    if vm.capi.on { let v = vm.capi_global(n)?; if v != UNDEF { return v } }
     match vm.syms[n.to_u64()] {
         "$!" => vm.current_error(),
         "$@" => { let e = vm.current_error(); if e == NIL { NIL } else { vm.call(e, vm.n.backtrace, [], NIL)? } },
@@ -1348,6 +1351,7 @@ pub fn Vm.global_get(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
 }
 pub fn Vm.global_set(mut vm: Vm, id: u32, v: u64) needs { Os } fails { Rb } {
     let n = vm.galias.lookup(id) ?? id
+    if vm.capi.on && vm.capi_global_set(n, v)? { return }
     match vm.syms[n.to_u64()] {
         "$~" => {
             if v != NIL && kind(v) != K_MATCH { vm.raise("TypeError", "wrong argument type ${if v == TRUE { "true" } else if v == FALSE { "false" } else { vm.class_name(vm.real_class(v)) }} (expected MatchData)")? }

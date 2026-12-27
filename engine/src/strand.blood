@@ -126,7 +126,7 @@ fn Vm.reap(mut vm: Vm) needs { Os } {
 /// Where a new stack starts. It ends by switching away for good.
 @c_fn("bor_strand_body")
 fn strand_body(cell: u64) {
-    provide { std.sys.Host, Libc, CFloat, Onig, Stacks, Sys, std.Unsafe, CEnc, CConv, Prism } {
+    provide { std.sys.Host, Libc, CFloat, Onig, Stacks, Sys, std.Unsafe, CEnc, CConv, Prism, Cext } {
         let p: std.ffi.MutPtr<Vm> = std.ffi.MutPtr.from_raw(cell)
         let vm = p.take()
         vm.reap()
@@ -220,7 +220,7 @@ pub fn Vm.let_go(mut vm: Vm) needs { Os } {
 
 /// Mark what waiting strands hold. First those of the threads, then, as their Fiber objects turn out to be reachable,
 /// the rest. Says whether it marked any.
-pub fn Vm.mark_strands(mut vm: Vm, first: bool, mut done: Vec<bool>) -> bool {
+pub fn Vm.mark_strands(mut vm: Vm, first: bool, mut done: Vec<bool>) -> bool needs { Os } {
     let any = false
     if first {
         for _ in vm.strands.all { done.push(false) }
@@ -242,7 +242,8 @@ pub fn Vm.mark_strands(mut vm: Vm, first: bool, mut done: Vec<bool>) -> bool {
     }
     any
 }
-fn Vm.mark_strand(mut vm: Vm, i: u64) {
+fn Vm.mark_strand(mut vm: Vm, i: u64) needs { Os } {
+    vm.capi_strand_marks(i)
     let s = vm.strands.all[i]
     vm.heap.mark(s.obj)
     vm.heap.mark(s.body)
@@ -257,7 +258,7 @@ fn Vm.mark_strand(mut vm: Vm, i: u64) {
     for f in s.frames { vm.heap.mark(f.me); vm.heap.mark(f.env); vm.heap.mark(f.err) }
 }
 /// Fibers nobody can reach are let go after this collection. What they hold stays until then.
-pub fn Vm.doom_strands(mut vm: Vm, done: Vec<bool>) {
+pub fn Vm.doom_strands(mut vm: Vm, done: Vec<bool>) needs { Os } {
     for i in 0..vm.strands.all.len() {
         if !done[i] && vm.strands.all[i].live { vm.strands.doomed.push(i.to_u32()); vm.mark_strand(i) }
     }
