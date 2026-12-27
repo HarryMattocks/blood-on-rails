@@ -1,0 +1,51 @@
+# Deploying a Rails app on the engine
+
+The app does not change. Its Dockerfile changes in two places.
+
+```diff
+-FROM docker.io/library/ruby:$RUBY_VERSION-slim AS base
++FROM blood-on-rails:$RUBY_VERSION-slim AS base
+```
+
+and in the build stage, right after the gems are installed:
+
+```diff
+ RUN bundle install && ...
++
++# Compile the C gems for Blood
++RUN bor build --slim
+```
+
+Everything else in the file Rails generates stays: `assets:precompile`, the entrypoint, `bin/thrust`, `bin/rails server`, `bin/jobs`.
+Add `.bor` to `.dockerignore`, so that a local build is not copied in.
+
+## What happens
+
+- The base image is the official Ruby image with the engine in `/opt/bor` beside CRuby. The versions of Ruby must match: 3.3.14 for now.
+- Until `bor build` has run, `ruby` is CRuby, so `bundle install` works as it always did.
+- `bor build` compiles the C gems named in `Gemfile.lock` against the engine's own headers, into `.bor/ext`. For gems that come compiled
+  (nokogiri, sqlite3, ffi), it fetches the source of the same version. It takes a few minutes, and Docker keeps the result until `Gemfile.lock` changes.
+- From then on `ruby` is the engine in that app, whoever calls it: `bin/rails`, `bundle exec puma`, a script with
+  `#!/usr/local/bin/ruby`, or a program that such a script starts.
+- Bootsnap's cache for the engine is kept in `.bor/cache`, apart from CRuby's.
+
+To go back, undo the two changes.
+
+## Making the base image
+
+`package.sh` builds the engine for the C library of the system it runs on, so it runs inside the official Ruby image, with `clang`, `lld`,
+`build-essential`, `pkg-config`, `git`, `rsync` and the headers of OpenSSL, zlib, libyaml and libffi installed:
+
+```sh
+sh engine/package.sh /opt/bor /path/to/ruby-3.3.14      # an unpacked release of Ruby
+cp engine/docker/ruby /opt/bor/
+docker build -t blood-on-rails:3.3.14-slim -f engine/docker/Dockerfile /opt/bor
+```
+
+## Locally
+
+```sh
+bor build          # after bundle install, once per Gemfile.lock
+bor server
+bor rails console
+```
