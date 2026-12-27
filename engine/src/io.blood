@@ -2406,9 +2406,10 @@ fn io_tty_flush(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 // ---------- globals ----------
 
 /// `$_` lives with the method's locals, as `$~` does.
-pub fn Vm.set_last_line(mut vm: Vm, s: u64) { let e = vm.match_env(); vm.envs[e].line = s }
+pub fn Vm.set_last_line(mut vm: Vm, s: u64) { let e = vm.match_env(); if vm.match_apart(e) { vm.strands.all[vm.strands.now.to_u64()].line = s } else { vm.envs[e].line = s } }
+pub fn Vm.last_line(vm: Vm) -> u64 { let e = vm.match_env(); if vm.match_apart(e) { vm.strands.all[vm.strands.now.to_u64()].line } else { vm.envs[e].line } }
 /// rb: Kernel#__last_line/0
-fn k_last_line(mut vm: Vm, a: Args) -> u64 { vm.envs[vm.match_env()].line }
+fn k_last_line(mut vm: Vm, a: Args) -> u64 { vm.last_line() }
 /// rb: Kernel#__last_line=/1
 fn k_set_last_line(mut vm: Vm, a: Args) -> u64 { vm.set_last_line(vm.st[a.at + 1]); NIL }
 
@@ -2417,7 +2418,7 @@ pub fn Vm.os_global(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
     let name = vm.syms[id.to_u64()].clone()
     if name.len() > 3 && name != "$$FILENAME" { return UNDEF }
     match name {
-        "$$_" => vm.envs[vm.match_env()].line,
+        "$$_" => vm.last_line(),
         "$." => int(vm.io.last_line),
         "$?" => vm.io.status,
         "$$$$" => int(Sys.getpid()),

@@ -1225,6 +1225,7 @@ pub fn Vm.set_match(mut vm: Vm, m: u64) { let e = vm.match_env(); if vm.match_ap
 
 /// `$1`, `$&` and friends, and the hidden state of flip-flops.
 pub fn Vm.special_get(mut vm: Vm, key: u32, what: u32) -> u64 needs { Os } fails { Rb } {
+    if what == 0 && key == 0 { return vm.last_line() }
     if what == 0 { let v = vm.iv_get(vm.frames[vm.frames.len() - 1].env, key); return if v == UNDEF { NIL } else { v } }
     let m = vm.last_match()
     if m == NIL { return NIL }

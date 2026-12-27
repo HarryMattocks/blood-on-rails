@@ -145,3 +145,9 @@ alias $last_match_too $~
 t { "abc" =~ /b/; [$whole, $last_match_too] }
 e { $whole = 1 }
 t { $last_match_too = /c/.match("abc"); $& }
+# `$_` belongs to the method too.
+$_ = nil
+t { [(true if /foo/), $_] }
+$_ = "a foo"
+def own_line = [$_, ($_ = "x"), $_]
+t { [(true if /foo/), $~, ~/fo/, (true if /o#{"o"}/), own_line, $_, [1].map { $_ = "bar" }, $_, defined?($_), Thread.new { $_ }.value] }
