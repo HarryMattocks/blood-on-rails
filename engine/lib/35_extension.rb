@@ -5,7 +5,10 @@ class << RubyVM::FrozenCore
     name = File.basename(path)
     name = name[0, name.index(".") || name.size]
     done = __open(path, "Init_#{name}")
-    raise LoadError, "#{done} - #{path}" unless done == true
+    return if done == true
+
+    done += " (compiled for CRuby: run `bor build` to compile it for Blood)" if done.start_with?("incompatible library version")
+    raise LoadError, "#{done} - #{path}"
   end
 end
 

@@ -63,8 +63,13 @@ class Extensions
 
   def bundle(lock)
     require "bundler"
+    # Gems may be in a folder of the app's own.
+    ENV["BUNDLE_GEMFILE"] ||= File.join(File.dirname(File.expand_path(lock)), "Gemfile")
+    Gem.use_paths(Bundler.bundle_path.to_s, [*Gem.path, Bundler.bundle_path.to_s].uniq)
     wanted = Bundler::LockfileParser.new(File.read(lock)).specs.map(&:full_name)
-    gems(Gem::Specification.map(&:full_name) & wanted)
+    here = Gem::Specification.map(&:full_name) & wanted
+    abort "none of the gems in #{lock} are installed: run bundle install first" if here.empty? && wanted.any?
+    gems(here)
   end
 
   # Several at a time: some gems bring large libraries. BOR_JOBS says how many.
