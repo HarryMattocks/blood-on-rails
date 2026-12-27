@@ -1,4 +1,4 @@
-/// Memory: slots by kind, reused through free lists, and a mark-and-sweep collector.
+/// Memory: slots by kind, reused through free lists, and a two-generation mark-and-sweep collector.
 ///
 /// The collector runs only between instructions. Everything reachable from the engine's state survives. What built-in
 /// code has made or been handed since it started is in `held`, so a built-in may keep values in plain variables
@@ -9,6 +9,22 @@ namespace rb
 pub struct Heap {
     /// Free slot numbers and mark bits, by kind.
     free: Vec<Vec<u32>>, marks: Vec<Vec<u64>>,
+    /// Generational GC bitmaps: `old[k]` marks promoted old-gen slots; `rem_bits[k]` deduplicates `rem`.
+    old: Vec<Vec<u64>>, rem_bits: Vec<Vec<u64>>,
+    /// Newly allocated (age-0) and age-1 survivor tagged values.
+    young: Vec<u64> = [], surv: Vec<u64> = [],
+    /// Remembered old-gen containers that may point to young objects, and root values written since last GC.
+    rem: Vec<u64> = [], rem_vals: Vec<u64> = [],
+    /// Old-gen C-API raw-pointer arrays, weak hashes, and C-API typed-data objects (always scanned on minor GC).
+    shady_arrs: Vec<u32> = [], shady_hshs: Vec<u32> = [], shady_objs: Vec<u32> = [],
+    /// `vm.text.kept` hash codes inserted since last GC (avoids scanning all 15K kept strings on minor GC).
+    kept_young: Vec<u64> = [],
+    /// Active collection mode and generational counters.
+    minor: bool = false,
+    old_live: u64 = 0, old_added: u64 = 0,
+    lits_old: u64 = 0, methods_old: u64 = 0,
+    /// When `BOR_GC_VERIFY=1` is set, verify every minor GC mark set against a full root+old-gen scan.
+    verify: bool = false,
     held: Vec<u64>,
     /// How much of `held` belongs to built-ins further down.
     floor: u64,
@@ -24,12 +40,15 @@ pub struct Heap {
 }
 const KINDS: u64 = 16
 const LEAST: u64 = 80000
+const MINOR_LIMIT: u64 = 64000
 
 pub fn Heap.new() -> Heap {
     let free: Vec<Vec<u32>> = []
     let marks: Vec<Vec<u64>> = []
-    for _ in 0..KINDS { free.push([]); marks.push([]) }
-    Heap { free: move free, marks: move marks, held: [], floor: 0, born: 0, limit: LEAST, work: [], runs: 0, live: 0, stress: false }
+    let old: Vec<Vec<u64>> = []
+    let rem_bits: Vec<Vec<u64>> = []
+    for _ in 0..KINDS { free.push([]); marks.push([]); old.push([]); rem_bits.push([]) }
+    Heap { free: move free, marks: move marks, old: move old, rem_bits: move rem_bits, held: [], floor: 0, born: 0, limit: LEAST, work: [], runs: 0, live: 0, stress: false }
 }
 
 /// Keep a value alive until the built-in that is running returns.
@@ -45,6 +64,69 @@ pub fn Heap.new() -> Heap {
     i
 }
 
+/// Register a newly allocated/reused slot `(k, i)` in the young generation and return its tagged value.
+@inline pub fn Heap.born_ref(mut h: Heap, k: u64, i: u64) -> u64 {
+    let w = i >> 6
+    if w >= h.old[k].len() {
+        while h.old[k].len() <= w { h.old[k].push(0); h.rem_bits[k].push(0) }
+    }
+    let v = ref(k, i)
+    h.young.push(v)
+    v
+}
+
+@inline(always) pub fn Heap.is_old(h: Heap, k: u64, i: u64) -> bool {
+    let w = i >> 6
+    w < h.old[k].len() && (h.old[k][w] >> (i & 63) & 1) != 0
+}
+
+@inline fn Heap.set_old(mut h: Heap, k: u64, i: u64) {
+    let w = i >> 6
+    if w >= h.old[k].len() {
+        while h.old[k].len() <= w { h.old[k].push(0); h.rem_bits[k].push(0) }
+    }
+    h.old[k][w] = h.old[k][w] | (1u64 << (i & 63))
+}
+
+@inline(never) pub fn Heap.remember(mut h: Heap, k: u64, i: u64) {
+    let w = i >> 6
+    if w >= h.rem_bits[k].len() {
+        while h.rem_bits[k].len() <= w { h.rem_bits[k].push(0) }
+    }
+    let b = 1u64 << (i & 63)
+    if h.rem_bits[k][w] & b != 0 { return }
+    h.rem_bits[k][w] = h.rem_bits[k][w] | b
+    h.rem.push(ref(k, i))
+}
+
+/// Register an array whose raw element pointer was exposed to C (scanned on every minor GC).
+@inline(never) pub fn Heap.mark_shady_arr(mut h: Heap, ai: u32) {
+    if !h.shady_arrs.contains(ai) { h.shady_arrs.push(ai) }
+}
+
+/// Write barrier when storing `val` into container `(ok, oi)`.
+@inline(always) pub fn Vm.wb(mut vm: Vm, ok: u64, oi: u64, val: u64) {
+    if val & 3 != 0 { return }
+    let vk = val >> 2 & 63
+    if vk < K_STR || vk == K_CLASS { return }
+    if vm.heap.is_old(ok, oi) && !vm.heap.is_old(vk, slot(val)) {
+        vm.heap.remember(ok, oi)
+    }
+}
+
+/// Unconditional write barrier for a bulk-mutated container `(ok, oi)`.
+@inline pub fn Vm.wb_container(mut vm: Vm, ok: u64, oi: u64) {
+    if vm.heap.is_old(ok, oi) { vm.heap.remember(ok, oi) }
+}
+
+/// Write barrier when storing `val` into a long-lived root table (`lits`, `methods`, `classes.consts/cvars/iv/attached`).
+@inline(always) pub fn Vm.wb_root(mut vm: Vm, val: u64) {
+    if val & 3 != 0 { return }
+    let vk = val >> 2 & 63
+    if vk < K_STR || vk == K_CLASS { return }
+    if !vm.heap.is_old(vk, slot(val)) { vm.heap.rem_vals.push(val) }
+}
+
 /// Count something big as more than one object.
 @inline pub fn Heap.weigh(mut h: Heap, n: u64) { h.born = h.born + n; h.tally.bulk = h.tally.bulk + n }
 
@@ -52,7 +134,7 @@ pub fn Vm.str_put(mut vm: Vm, move x: Str) -> u64 {
     let i = vm.heap.take(K_STR)
     if i == NONE { vm.strs.push(move x); i = vm.strs.len() - 1 } else { vm.strs[i] = move x }
     vm.heap.weigh(vm.strs[i].b.len() / 64)
-    let v = ref(K_STR, i)
+    let v = vm.heap.born_ref(K_STR, i)
     vm.heap.held.push(v)
     v
 }
@@ -67,7 +149,7 @@ pub fn Vm.str_put(mut vm: Vm, move x: Str) -> u64 {
         let len = b.len()
         vm.strs.push(Str { b: move b, enc, frozen: false, cls: 0, state })
         vm.heap.weigh(len / 64)
-        let v = ref(K_STR, vm.strs.len() - 1)
+        let v = vm.heap.born_ref(K_STR, vm.strs.len() - 1)
         vm.heap.held.push(v)
         return v
     }
@@ -82,7 +164,7 @@ pub fn Vm.str_put(mut vm: Vm, move x: Str) -> u64 {
     vm.strs[i].state = state
     vm.strs[i].hash = 0
     vm.heap.weigh(len / 64)
-    let v = ref(K_STR, i)
+    let v = vm.heap.born_ref(K_STR, i)
     vm.heap.held.push(v)
     v
 }
@@ -93,7 +175,7 @@ pub fn Vm.str_put(mut vm: Vm, move x: Str) -> u64 {
         let b: Vec<u8> = Vec.with_capacity<u8>(24)
         push_i64_dec(mut b, n)
         vm.strs.push(Str { b: move b, enc: ASCII, frozen: false, cls: 0, state: S_ASCII })
-        let v = ref(K_STR, vm.strs.len() - 1)
+        let v = vm.heap.born_ref(K_STR, vm.strs.len() - 1)
         vm.heap.held.push(v)
         return v
     }
@@ -104,7 +186,7 @@ pub fn Vm.str_put(mut vm: Vm, move x: Str) -> u64 {
     vm.strs[i].cls = 0
     vm.strs[i].state = S_ASCII
     vm.strs[i].hash = 0
-    let v = ref(K_STR, i)
+    let v = vm.heap.born_ref(K_STR, i)
     vm.heap.held.push(v)
     v
 }
@@ -155,7 +237,7 @@ pub fn Vm.str_put(mut vm: Vm, move x: Str) -> u64 {
         for k in from..n { b.push_bytes(vm.strs[slot(vm.st[k])].b) }
         vm.strs.push(Str { b: move b, enc: out_enc, frozen: false, cls: 0, state: if all_ascii { S_ASCII } else { 0 } })
         vm.heap.weigh(size / 64)
-        let v = ref(K_STR, vm.strs.len() - 1)
+        let v = vm.heap.born_ref(K_STR, vm.strs.len() - 1)
         vm.heap.held.push(v)
         return v
     }
@@ -170,7 +252,7 @@ pub fn Vm.str_put(mut vm: Vm, move x: Str) -> u64 {
     vm.strs[i].state = if all_ascii { S_ASCII } else { 0 }
     vm.strs[i].hash = 0
     vm.heap.weigh(size / 64)
-    let v = ref(K_STR, i)
+    let v = vm.heap.born_ref(K_STR, i)
     vm.heap.held.push(v)
     v
 }
@@ -182,7 +264,7 @@ pub fn Vm.str_put(mut vm: Vm, move x: Str) -> u64 {
         for k in 0..count { v.push(vm.st[from + k]) }
         vm.arrs.push(Arr { v: move v, frozen: false, cls: 0 })
         vm.heap.weigh(count / 8)
-        let r = ref(K_ARRAY, vm.arrs.len() - 1)
+        let r = vm.heap.born_ref(K_ARRAY, vm.arrs.len() - 1)
         vm.heap.held.push(r)
         return r
     }
@@ -191,7 +273,7 @@ pub fn Vm.str_put(mut vm: Vm, move x: Str) -> u64 {
     vm.arrs[i].frozen = false
     vm.arrs[i].cls = 0
     vm.heap.weigh(count / 8)
-    let r = ref(K_ARRAY, i)
+    let r = vm.heap.born_ref(K_ARRAY, i)
     vm.heap.held.push(r)
     r
 }
@@ -202,14 +284,14 @@ pub fn Vm.str_put(mut vm: Vm, move x: Str) -> u64 {
         let v: Vec<u64> = Vec.with_capacity<u64>(2)
         v.push(a); v.push(b)
         vm.arrs.push(Arr { v: move v, frozen: false, cls: 0 })
-        return ref(K_ARRAY, vm.arrs.len() - 1)
+        return vm.heap.born_ref(K_ARRAY, vm.arrs.len() - 1)
     }
     vm.arrs[i].v.clear()
     vm.arrs[i].v.push(a)
     vm.arrs[i].v.push(b)
     vm.arrs[i].frozen = false
     vm.arrs[i].cls = 0
-    ref(K_ARRAY, i)
+    vm.heap.born_ref(K_ARRAY, i)
 }
 /// Allocate an empty array with pre-reserved capacity `cap`, reusing a pooled free-list buffer when big enough.
 pub fn Vm.arr_cap_new(mut vm: Vm, cap: u64) -> u64 {
@@ -224,7 +306,7 @@ pub fn Vm.arr_cap_new(mut vm: Vm, cap: u64) -> u64 {
         vm.arrs[i].frozen = false
         vm.arrs[i].cls = 0
     }
-    let r = ref(K_ARRAY, i)
+    let r = vm.heap.born_ref(K_ARRAY, i)
     vm.heap.held.push(r)
     r
 }
@@ -232,56 +314,56 @@ pub fn Vm.arr_put(mut vm: Vm, move x: Arr) -> u64 {
     let i = vm.heap.take(K_ARRAY)
     if i == NONE { vm.arrs.push(move x); i = vm.arrs.len() - 1 } else { vm.arrs[i] = move x }
     vm.heap.weigh(vm.arrs[i].v.len() / 8)
-    let v = ref(K_ARRAY, i)
+    let v = vm.heap.born_ref(K_ARRAY, i)
     vm.heap.held.push(v)
     v
 }
 pub fn Vm.hsh_put(mut vm: Vm, move x: Hsh) -> u64 {
     let i = vm.heap.take(K_HASH)
     if i == NONE { vm.hshs.push(move x); i = vm.hshs.len() - 1 } else { vm.hshs[i] = move x }
-    let v = ref(K_HASH, i)
+    let v = vm.heap.born_ref(K_HASH, i)
     vm.heap.held.push(v)
     v
 }
 pub fn Vm.obj_put(mut vm: Vm, move x: Obj) -> u64 {
     let i = vm.heap.take(K_OBJECT)
     if i == NONE { vm.objs.push(move x); i = vm.objs.len() - 1 } else { vm.objs[i] = move x }
-    let v = ref(K_OBJECT, i)
+    let v = vm.heap.born_ref(K_OBJECT, i)
     vm.heap.held.push(v)
     v
 }
 pub fn Vm.rng_put(mut vm: Vm, move x: Rng) -> u64 {
     let i = vm.heap.take(K_RANGE)
     if i == NONE { vm.rngs.push(move x); i = vm.rngs.len() - 1 } else { vm.rngs[i] = move x }
-    let v = ref(K_RANGE, i)
+    let v = vm.heap.born_ref(K_RANGE, i)
     vm.heap.held.push(v)
     v
 }
 pub fn Vm.prc_put(mut vm: Vm, move x: Prc) -> u64 {
     let i = vm.heap.take(K_PROC)
     if i == NONE { vm.prcs.push(move x); i = vm.prcs.len() - 1 } else { vm.prcs[i] = move x }
-    let v = ref(K_PROC, i)
+    let v = vm.heap.born_ref(K_PROC, i)
     vm.heap.held.push(v)
     v
 }
 pub fn Vm.mth_put(mut vm: Vm, move x: Mth) -> u64 {
     let i = vm.heap.take(K_METHOD)
     if i == NONE { vm.mths.push(move x); i = vm.mths.len() - 1 } else { vm.mths[i] = move x }
-    let v = ref(K_METHOD, i)
+    let v = vm.heap.born_ref(K_METHOD, i)
     vm.heap.held.push(v)
     v
 }
 pub fn Vm.flt_put(mut vm: Vm, move x: f64) -> u64 {
     let i = vm.heap.take(K_FLOAT)
     if i == NONE { vm.flts.push(move x); i = vm.flts.len() - 1 } else { vm.flts[i] = move x }
-    let v = ref(K_FLOAT, i)
+    let v = vm.heap.born_ref(K_FLOAT, i)
     vm.heap.held.push(v)
     v
 }
 pub fn Vm.big_put(mut vm: Vm, move x: std.bigint.BigInt) -> u64 {
     let i = vm.heap.take(K_BIG)
     if i == NONE { vm.bigs.push(move x); i = vm.bigs.len() - 1 } else { vm.bigs[i] = move x }
-    let v = ref(K_BIG, i)
+    let v = vm.heap.born_ref(K_BIG, i)
     vm.heap.held.push(v)
     v
 }
@@ -290,9 +372,11 @@ pub fn Vm.big_put(mut vm: Vm, move x: std.bigint.BigInt) -> u64 {
     let k = v >> 2 & 63
     if k < K_STR || k == K_CLASS { return }
     let i = slot(v)
-    let bit = 1u64 << (i & 63)
-    if h.marks[k][i >> 6] & bit != 0 { return }
-    h.marks[k][i >> 6] = h.marks[k][i >> 6] | bit
+    let w = i >> 6
+    let b = 1u64 << (i & 63)
+    if h.minor && w < h.old[k].len() && h.old[k][w] & b != 0 { return }
+    if h.marks[k][w] & b != 0 { return }
+    h.marks[k][w] = h.marks[k][w] | b
     h.live = h.live + 1
     if k != K_STR && k != K_FLOAT && k != K_BIG { h.work.push(v) }
 }
@@ -301,7 +385,40 @@ fn Heap.marked(h: Heap, v: u64) -> bool {
     if v & 3 != 0 { return true }
     let k = v >> 2 & 63
     if k < K_STR || k == K_CLASS { return true }
-    h.marks[k][slot(v) >> 6] >> (slot(v) & 63) & 1 == 1
+    let i = slot(v)
+    let w = i >> 6
+    let sh = i & 63
+    if h.minor && w < h.old[k].len() && (h.old[k][w] >> sh & 1) == 1 { return true }
+    h.marks[k][w] >> sh & 1 == 1
+}
+
+/// Trace one container `v`'s outgoing references (used by `trace` and minor GC remembered set).
+@inline fn Vm.trace_one(mut vm: Vm, v: u64) needs { Os } {
+    let i = slot(v)
+    match kind(v) {
+        K_ARRAY => { for x in vm.arrs[i].v { vm.heap.mark(x) } },
+        K_HASH => {
+            if vm.hshs[i].weak == 0 { for x in vm.hshs[i].keys { vm.heap.mark(x) } } else { vm.heap.weak.push(v) }
+            if vm.hshs[i].weak < 2 { for x in vm.hshs[i].vals { vm.heap.mark(x) } }
+            vm.heap.mark(vm.hshs[i].preset)
+            vm.heap.mark(vm.hshs[i].maker)
+        },
+        K_OBJECT => { for x in vm.objs[i].iv { vm.heap.mark(x) }; if vm.capi.on { vm.capi_mark(i) } },
+        K_RANGE => { vm.heap.mark(vm.rngs[i].a); vm.heap.mark(vm.rngs[i].b) },
+        K_PROC => { vm.heap.mark(vm.prcs[i].env); vm.heap.mark(vm.prcs[i].me); vm.heap.mark(vm.prcs[i].val) },
+        K_METHOD => { vm.heap.mark(vm.mths[i].me) },
+        K_REGEXP => { vm.heap.mark(vm.regs[i].src) },
+        K_MATCH => { vm.heap.mark(vm.mats[i].str); vm.heap.mark(vm.mats[i].re) },
+        K_ENV => {
+            for x in vm.envs[i].v { vm.heap.mark(x) }
+            vm.heap.mark(vm.envs[i].up)
+            vm.heap.mark(vm.envs[i].blk)
+            vm.heap.mark(vm.envs[i].me)
+            vm.heap.mark(vm.envs[i].last)
+            vm.heap.mark(vm.envs[i].line)
+        },
+        _ => (),
+    }
 }
 
 /// Mark what is waiting, and what that leads to.
@@ -309,40 +426,262 @@ fn Vm.trace(mut vm: Vm) needs { Os } {
     while vm.heap.work.len() > 0 {
         let v = vm.heap.work[vm.heap.work.len() - 1]
         vm.heap.work.truncate(vm.heap.work.len() - 1)
-        let i = slot(v)
-        match kind(v) {
-            K_ARRAY => { for x in vm.arrs[i].v { vm.heap.mark(x) } },
-            K_HASH => {
-                if vm.hshs[i].weak == 0 { for x in vm.hshs[i].keys { vm.heap.mark(x) } } else { vm.heap.weak.push(v) }
-                if vm.hshs[i].weak < 2 { for x in vm.hshs[i].vals { vm.heap.mark(x) } }
-                vm.heap.mark(vm.hshs[i].preset)
-                vm.heap.mark(vm.hshs[i].maker)
-            },
-            K_OBJECT => { for x in vm.objs[i].iv { vm.heap.mark(x) }; if vm.capi.on { vm.capi_mark(i) } },
-            K_RANGE => { vm.heap.mark(vm.rngs[i].a); vm.heap.mark(vm.rngs[i].b) },
-            K_PROC => { vm.heap.mark(vm.prcs[i].env); vm.heap.mark(vm.prcs[i].me); vm.heap.mark(vm.prcs[i].val) },
-            K_METHOD => { vm.heap.mark(vm.mths[i].me) },
-            K_REGEXP => { vm.heap.mark(vm.regs[i].src) },
-            K_MATCH => { vm.heap.mark(vm.mats[i].str); vm.heap.mark(vm.mats[i].re) },
-            K_ENV => {
-                for x in vm.envs[i].v { vm.heap.mark(x) }
-                vm.heap.mark(vm.envs[i].up)
-                vm.heap.mark(vm.envs[i].blk)
-                vm.heap.mark(vm.envs[i].me)
-                vm.heap.mark(vm.envs[i].last)
-                vm.heap.mark(vm.envs[i].line)
-            },
-            _ => (),
-        }
+        vm.trace_one(v)
+    }
+}
+
+/// Whether `v` is a young (non-old) heap value.
+@inline fn Heap.is_young_val(h: Heap, v: u64) -> bool {
+    if v & 3 != 0 { return false }
+    let k = v >> 2 & 63
+    if k < K_STR || k == K_CLASS { return false }
+    !h.is_old(k, slot(v))
+}
+
+/// Whether container `v` currently holds any pointer to a non-old heap value.
+fn Vm.has_young_child(vm: Vm, v: u64) -> bool {
+    let i = slot(v)
+    match kind(v) {
+        K_OBJECT => { for x in vm.objs[i].iv { if vm.heap.is_young_val(x) { return true } }; false },
+        K_HASH => {
+            if vm.hshs[i].weak == 0 { for x in vm.hshs[i].keys { if vm.heap.is_young_val(x) { return true } } }
+            if vm.hshs[i].weak < 2 { for x in vm.hshs[i].vals { if vm.heap.is_young_val(x) { return true } } }
+            vm.heap.is_young_val(vm.hshs[i].preset) || vm.heap.is_young_val(vm.hshs[i].maker)
+        },
+        K_ENV => {
+            for x in vm.envs[i].v { if vm.heap.is_young_val(x) { return true } }
+            vm.heap.is_young_val(vm.envs[i].up) || vm.heap.is_young_val(vm.envs[i].blk)
+                || vm.heap.is_young_val(vm.envs[i].me) || vm.heap.is_young_val(vm.envs[i].last)
+                || vm.heap.is_young_val(vm.envs[i].line)
+        },
+        K_ARRAY => { for x in vm.arrs[i].v { if vm.heap.is_young_val(x) { return true } }; false },
+        K_RANGE => vm.heap.is_young_val(vm.rngs[i].a) || vm.heap.is_young_val(vm.rngs[i].b),
+        K_PROC => vm.heap.is_young_val(vm.prcs[i].env) || vm.heap.is_young_val(vm.prcs[i].me) || vm.heap.is_young_val(vm.prcs[i].val),
+        K_METHOD => vm.heap.is_young_val(vm.mths[i].me),
+        K_REGEXP => vm.heap.is_young_val(vm.regs[i].src),
+        K_MATCH => vm.heap.is_young_val(vm.mats[i].str) || vm.heap.is_young_val(vm.mats[i].re),
+        _ => false,
     }
 }
 
 fn size_marks(mut m: Vec<u64>, n: u64) { m.clear(); while m.len() <= n / 64 { m.push(0) } }
 
-/// Free everything that can no longer be reached.
+fn ensure_marks_len(mut m: Vec<u64>, n: u64) { while m.len() <= n / 64 { m.push(0) } }
+
+/// Free everything that can no longer be reached (minor GC when safe, major GC when old-gen grows or forced).
 pub fn Vm.collect(mut vm: Vm) needs { Os } {
+    let major_thr = std.num.max(120000, vm.heap.old_live / 2)
+    let need_major = vm.heap.tally.asked || vm.heap.stress || vm.evals.births.on
+        || vm.heap.old_live == 0 || vm.heap.old_added >= major_thr
+    if need_major {
+        vm.collect_major()
+    } else {
+        vm.collect_minor()
+    }
+}
+
+/// Free one dead young object `v` back to its free list (keeping bounded warm backing pools).
+fn Vm.sweep_dead_young(mut vm: Vm, v: u64) needs { Os } {
+    let k = kind(v)
+    let i = slot(v)
+    match k {
+        K_STR => {
+            let c = vm.strs[i].b.cap()
+            if c > 0 && c <= 128 && vm.heap.free[K_STR].len() < 6144 {
+                vm.strs[i].b.clear(); vm.strs[i].cls = 0; vm.strs[i].frozen = false; vm.strs[i].state = 0; vm.strs[i].ended = false; vm.strs[i].hash = 0
+            } else if c > 0 {
+                vm.strs[i] = Str { b: [], enc: 1, frozen: false, cls: 0 }
+            } else {
+                vm.strs[i].cls = 0; vm.strs[i].frozen = false; vm.strs[i].state = 0; vm.strs[i].ended = false; vm.strs[i].hash = 0
+            }
+            vm.heap.free[K_STR].push(i.to_u32())
+        },
+        K_ARRAY => {
+            let c = vm.arrs[i].v.cap()
+            if c > 0 && c <= 32 && vm.heap.free[K_ARRAY].len() < 6144 {
+                vm.arrs[i].v.clear(); vm.arrs[i].cls = 0; vm.arrs[i].frozen = false
+            } else if c > 0 {
+                vm.arrs[i] = Arr { v: [], frozen: false, cls: 0 }
+            } else {
+                vm.arrs[i].cls = 0; vm.arrs[i].frozen = false
+            }
+            vm.heap.free[K_ARRAY].push(i.to_u32())
+        },
+        K_HASH => {
+            let kc = vm.hshs[i].keys.cap()
+            if kc > 0 && kc <= 16 && vm.hshs[i].table.cap() == 0 && vm.heap.free[K_HASH].len() < 1536 {
+                vm.hshs[i].keys.clear(); vm.hshs[i].vals.clear(); vm.hshs[i].codes.clear(); vm.hshs[i].live = 0; vm.hshs[i].preset = NIL; vm.hshs[i].maker = NIL; vm.hshs[i].frozen = false; vm.hshs[i].cls = 0; vm.hshs[i].by_id = false; vm.hshs[i].kw = false; vm.hshs[i].head = 0; vm.hshs[i].walks = 0; vm.hshs[i].weak = 0
+            } else if kc > 0 || vm.hshs[i].table.cap() > 0 {
+                vm.hshs[i] = Hsh { keys: [], vals: [], codes: [], table: [], live: 0, preset: NIL, maker: NIL, frozen: false, cls: 0, by_id: false, kw: false }
+            } else {
+                vm.hshs[i].live = 0; vm.hshs[i].preset = NIL; vm.hshs[i].maker = NIL; vm.hshs[i].frozen = false; vm.hshs[i].cls = 0; vm.hshs[i].by_id = false; vm.hshs[i].kw = false; vm.hshs[i].head = 0; vm.hshs[i].walks = 0; vm.hshs[i].weak = 0
+            }
+            vm.heap.free[K_HASH].push(i.to_u32())
+        },
+        K_OBJECT => {
+            vm.capi_doom(i)
+            let c = vm.objs[i].iv.cap()
+            if c > 0 && c <= 16 && vm.heap.free[K_OBJECT].len() < 4096 {
+                vm.objs[i].iv.clear(); vm.objs[i].cls = 0; vm.objs[i].frozen = false
+            } else if c > 0 {
+                vm.objs[i] = Obj { cls: 0, frozen: false, iv: [] }
+            } else {
+                vm.objs[i].cls = 0; vm.objs[i].frozen = false
+            }
+            vm.heap.free[K_OBJECT].push(i.to_u32())
+        },
+        K_REGEXP => {
+            if vm.regs[i].pattern != 0 { Onig.free(vm.regs[i].pattern); vm.regs[i].pattern = 0 }
+            vm.heap.free[K_REGEXP].push(i.to_u32())
+        },
+        K_MATCH => {
+            if vm.mats[i].at.cap() > 0 { vm.mats[i].at = [] }
+            vm.heap.free[K_MATCH].push(i.to_u32())
+        },
+        K_BIG => {
+            vm.bigs[i] = std.bigint.BigInt.zero()
+            vm.heap.free[K_BIG].push(i.to_u32())
+        },
+        K_ENV => {
+            vm.envs[i].in_gen = false
+            if !vm.envs[i].freed {
+                vm.envs[i].freed = true
+                let c = vm.envs[i].v.cap()
+                if c > 0 && c <= 16 && vm.heap.free[K_ENV].len() < 1536 {
+                    vm.envs[i].v.clear()
+                } else if c > 0 {
+                    vm.envs[i].v = []
+                }
+                vm.heap.free[K_ENV].push(i.to_u32())
+            }
+        },
+        _ => {
+            vm.heap.free[k].push(i.to_u32())
+        },
+    }
+}
+
+/// Fast minor GC: marks only young objects reachable from roots + remembered/shady old sets, sweeps only `young` and `surv`.
+fn Vm.collect_minor(mut vm: Vm) needs { Os } {
+    let began = vm.gc_clock()
+    ensure_marks_len(mut vm.heap.marks[K_STR], vm.strs.len())
+    ensure_marks_len(mut vm.heap.marks[K_ARRAY], vm.arrs.len())
+    ensure_marks_len(mut vm.heap.marks[K_HASH], vm.hshs.len())
+    ensure_marks_len(mut vm.heap.marks[K_OBJECT], vm.objs.len())
+    ensure_marks_len(mut vm.heap.marks[K_PROC], vm.prcs.len())
+    ensure_marks_len(mut vm.heap.marks[K_RANGE], vm.rngs.len())
+    ensure_marks_len(mut vm.heap.marks[K_FLOAT], vm.flts.len())
+    ensure_marks_len(mut vm.heap.marks[K_BIG], vm.bigs.len())
+    ensure_marks_len(mut vm.heap.marks[K_ENV], vm.envs.len())
+    ensure_marks_len(mut vm.heap.marks[K_METHOD], vm.mths.len())
+    ensure_marks_len(mut vm.heap.marks[K_REGEXP], vm.regs.len())
+    ensure_marks_len(mut vm.heap.marks[K_MATCH], vm.mats.len())
+    // Clear mark words only for young & survivor slots (O(young), avoids zeroing whole heap).
+    for k in 0..vm.heap.young.len() {
+        let v = vm.heap.young[k]
+        vm.heap.marks[kind(v)][slot(v) >> 6] = 0
+    }
+    for k in 0..vm.heap.surv.len() {
+        let v = vm.heap.surv[k]
+        vm.heap.marks[kind(v)][slot(v) >> 6] = 0
+    }
+    vm.heap.minor = true
+    vm.lent.clear()
+    vm.heap.weak.clear()
+    vm.heap.live = 0
+    let old_rem = std.mem.take(mut vm.heap.rem)
+    for k in 0..old_rem.len() {
+        let v = old_rem[k]
+        let vk = kind(v)
+        let vi = slot(v)
+        let w = vi >> 6
+        if w < vm.heap.rem_bits[vk].len() { vm.heap.rem_bits[vk][w] = vm.heap.rem_bits[vk][w] & ~(1u64 << (vi & 63)) }
+    }
+    let strands: Vec<bool> = []
+    vm.mark_roots_minor(old_rem)
+    let _ = vm.mark_strands(true, mut strands)
+    vm.trace()
+    vm.mark_extras()
+    while vm.mark_strands(false, mut strands) { vm.trace(); vm.mark_extras() }
+    if vm.heap.verify { vm.verify_minor_gc() }
+    vm.forget()
+    vm.doom_strands(strands)
+    vm.doom_converters()
+    vm.io_sweep()
+    vm.dir_sweep()
+    let marked = vm.gc_clock()
+    // 1. Sweep age-1 survivors: marked -> promote to OLD; unmarked -> free.
+    let prev_surv = std.mem.take(mut vm.heap.surv)
+    let promoted: Vec<u64> = []
+    for k in 0..prev_surv.len() {
+        let v = prev_surv[k]
+        let vk = kind(v)
+        let vi = slot(v)
+        if bit(vm.heap.marks[vk], vi) {
+            if vk == K_ENV { vm.envs[vi].in_gen = false }
+            vm.heap.set_old(vk, vi)
+            vm.heap.old_live = vm.heap.old_live + 1
+            vm.heap.old_added = vm.heap.old_added + 1
+            if vk == K_HASH && vm.hshs[vi].weak != 0 {
+                vm.heap.shady_hshs.push(vi.to_u32())
+            } else {
+                if vk == K_OBJECT && vm.capi.on && Cext.has(vi) != 0 { vm.heap.shady_objs.push(vi.to_u32()) }
+                if vk != K_STR && vk != K_FLOAT && vk != K_BIG { promoted.push(v) }
+            }
+        } else {
+            vm.sweep_dead_young(v)
+        }
+    }
+    // 2. Sweep age-0 young: marked -> age-1 `surv`; unmarked -> free.
+    let prev_young = std.mem.take(mut vm.heap.young)
+    let next_surv: Vec<u64> = []
+    for k in 0..prev_young.len() {
+        let v = prev_young[k]
+        if bit(vm.heap.marks[kind(v)], slot(v)) {
+            next_surv.push(v)
+        } else {
+            vm.sweep_dead_young(v)
+        }
+    }
+    vm.heap.surv = move next_surv
+    // 3. Re-remember any promoted or previously-remembered container that still points to a remaining young (`surv`) value.
+    for k in 0..promoted.len() {
+        let v = promoted[k]
+        if vm.has_young_child(v) { vm.heap.remember(kind(v), slot(v)) }
+    }
+    for k in 0..old_rem.len() {
+        let v = old_rem[k]
+        if vm.has_young_child(v) { vm.heap.remember(kind(v), slot(v)) }
+    }
+    // 4. Retain only still-young values in `rem_vals`.
+    let old_rv = std.mem.take(mut vm.heap.rem_vals)
+    for k in 0..old_rv.len() {
+        let v = old_rv[k]
+        if vm.heap.is_young_val(v) { vm.heap.rem_vals.push(v) }
+    }
+    vm.heap.live = vm.heap.old_live + vm.heap.surv.len()
+    vm.heap.minor = false
+    vm.heap.runs = vm.heap.runs + 1
+    vm.heap.tally.made = vm.heap.tally.made + vm.heap.born - vm.heap.tally.bulk
+    vm.heap.tally.bulk = 0
+    vm.heap.born = 0
+    vm.gc_note(began, marked)
+    vm.set_limit()
+    vm.capi_sweep()
+}
+
+/// Full major mark-and-sweep collection: reclaims dead old-gen objects and promotes all survivors to OLD.
+fn Vm.collect_major(mut vm: Vm) needs { Os } {
     let began = vm.gc_clock()
     if vm.evals.births.on { vm.births_note() }
+    vm.heap.minor = false
+    vm.heap.young.clear()
+    vm.heap.surv.clear()
+    vm.heap.rem.clear()
+    vm.heap.rem_vals.clear()
+    let prev_shady_arrs = std.mem.take(mut vm.heap.shady_arrs)
+    vm.heap.shady_hshs.clear()
+    vm.heap.shady_objs.clear()
     size_marks(mut vm.heap.marks[K_STR], vm.strs.len())
     size_marks(mut vm.heap.marks[K_ARRAY], vm.arrs.len())
     size_marks(mut vm.heap.marks[K_HASH], vm.hshs.len())
@@ -370,6 +709,11 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
     vm.io_sweep()
     vm.dir_sweep()
     let marked = vm.gc_clock()
+    // Copy final mark bitmaps directly into `old` bitmaps and clear `rem_bits`.
+    for k in 0..KINDS {
+        vm.heap.old[k] = vm.heap.marks[k].clone()
+        size_marks(mut vm.heap.rem_bits[k], vm.heap.old[k].len() * 64)
+    }
     // What is not marked goes back to its free list. Keep a bounded hot pool warm (at the back of `free` so `take` pops warm first).
     vm.heap.free[K_STR].clear()
     let warm_str: Vec<u32> = []
@@ -404,6 +748,9 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
             }
         }
     }
+    for ai in prev_shady_arrs {
+        if bit(vm.heap.marks[K_ARRAY], ai.to_u64()) && !vm.arrs[ai.to_u64()].frozen { vm.heap.shady_arrs.push(ai) }
+    }
     for x in warm_arr { vm.heap.free[K_ARRAY].push(x) }
     vm.heap.free[K_HASH].clear()
     let warm_hsh: Vec<u32> = []
@@ -418,6 +765,8 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
                 else { vm.hshs[i].live = 0; vm.hshs[i].preset = NIL; vm.hshs[i].maker = NIL; vm.hshs[i].frozen = false; vm.hshs[i].cls = 0; vm.hshs[i].by_id = false; vm.hshs[i].kw = false; vm.hshs[i].head = 0; vm.hshs[i].walks = 0; vm.hshs[i].weak = 0 }
                 vm.heap.free[K_HASH].push(i.to_u32())
             }
+        } else if vm.hshs[i].weak != 0 {
+            vm.heap.shady_hshs.push(i.to_u32())
         }
     }
     for x in warm_hsh { vm.heap.free[K_HASH].push(x) }
@@ -435,6 +784,8 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
                 else { vm.objs[i].cls = 0; vm.objs[i].frozen = false }
                 vm.heap.free[K_OBJECT].push(i.to_u32())
             }
+        } else if vm.capi.on && Cext.has(i) != 0 {
+            vm.heap.shady_objs.push(i.to_u32())
         }
     }
     for x in warm_obj { vm.heap.free[K_OBJECT].push(x) }
@@ -459,7 +810,9 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
     envs.clear()
     let warm_env: Vec<u32> = []
     for i in 0..vm.envs.len() {
+        vm.envs[i].in_gen = false
         if !bit(vm.heap.marks[K_ENV], i) {
+            vm.envs[i].freed = true
             let c = vm.envs[i].v.cap()
             if c > 0 && c <= 16 && warm_env.len() < 1536 {
                 vm.envs[i].v.clear()
@@ -472,8 +825,12 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
     }
     for x in warm_env { envs.push(x) }
     vm.heap.free[K_ENV] = move envs
-    // Release idle compiler scratch on GC.
+    // Release idle compiler scratch on major GC.
     vm.evals.comp = .None
+    vm.heap.old_live = vm.heap.live
+    vm.heap.old_added = 0
+    vm.heap.lits_old = vm.lits.len()
+    vm.heap.methods_old = vm.methods.len()
     vm.heap.runs = vm.heap.runs + 1
     vm.heap.tally.made = vm.heap.tally.made + vm.heap.born - vm.heap.tally.bulk
     vm.heap.tally.bulk = 0
@@ -485,6 +842,135 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
 }
 
 @inline fn bit(m: [u64], i: u64) -> bool { m[i >> 6] >> (i & 63) & 1 == 1 }
+
+/// Minor GC roots: active stack/frames/globals/strands + remembered old containers + shady arrays/weak-hashes/C-API objs.
+fn Vm.mark_roots_minor(mut vm: Vm, old_rem: [u64]) needs { Os } {
+    for x in vm.st { vm.heap.mark(x) }
+    for i in 0..vm.heap.held.len() { let x = vm.heap.held[i]; vm.heap.mark(x) }
+    for f in vm.frames { vm.heap.mark(f.me); vm.heap.mark(f.env); vm.heap.mark(f.up); vm.heap.mark(f.blk); vm.heap.mark(f.err) }
+    for i in 0..vm.heap.rem_vals.len() { let x = vm.heap.rem_vals[i]; vm.heap.mark(x) }
+    for i in vm.heap.lits_old..vm.lits.len() {
+        let x = vm.lits[i]
+        vm.heap.mark(x)
+        if vm.heap.is_young_val(x) { vm.heap.rem_vals.push(x) }
+    }
+    vm.heap.lits_old = vm.lits.len()
+    for i in vm.heap.methods_old..vm.methods.len() {
+        let x = vm.methods[i].val
+        vm.heap.mark(x)
+        if vm.heap.is_young_val(x) { vm.heap.rem_vals.push(x) }
+    }
+    vm.heap.methods_old = vm.methods.len()
+    vm.mark_autos()
+    vm.fast.civ_epoch = vm.fast.civ_epoch + 1
+    for x in vm.showing { vm.heap.mark(x) }
+    for x in vm.globals.values_view() { vm.heap.mark(x) }
+    for x in vm.once.values_view() { vm.heap.mark(x) }
+    for x in vm.weak.finals.values_view() { vm.heap.mark(x) }
+    for (_, x) in vm.weak.due { vm.heap.mark(x) }
+    for p in vm.pending { vm.heap.mark(p.val) }
+    vm.heap.mark(vm.now.val)
+    vm.heap.mark(vm.main)
+    vm.heap.mark(vm.spread)
+    vm.io_marks()
+    vm.capi_marks()
+    // Remembered old containers.
+    for k in 0..old_rem.len() { vm.trace_one(old_rem[k]) }
+    // Shady old unfrozen arrays.
+    for k in 0..vm.heap.shady_arrs.len() {
+        let ai = vm.heap.shady_arrs[k].to_u64()
+        for x in vm.arrs[ai].v { vm.heap.mark(x) }
+    }
+    // Shady old weak hashes.
+    for k in 0..vm.heap.shady_hshs.len() {
+        let hi = vm.heap.shady_hshs[k].to_u64()
+        vm.heap.weak.push(ref(K_HASH, hi))
+        if vm.hshs[hi].weak < 2 { for x in vm.hshs[hi].vals { vm.heap.mark(x) } }
+        vm.heap.mark(vm.hshs[hi].preset)
+        vm.heap.mark(vm.hshs[hi].maker)
+    }
+    // Shady old C-API wrapped objects.
+    for k in 0..vm.heap.shady_objs.len() { vm.capi_mark(vm.heap.shady_objs[k].to_u64()) }
+}
+
+/// Optional write-barrier auditor (`BOR_GC_VERIFY=1`): fails loudly if any root or old object points to an unmarked young value.
+@inline(never) fn Vm.verify_minor_gc(vm: Vm) needs { Os } {
+    let bad: u64 = 0
+    for i in 0..vm.lits.len() {
+        let x = vm.lits[i]
+        if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: lits[$i] -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
+    }
+    for i in 0..vm.methods.len() {
+        let x = vm.methods[i].val
+        if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: methods[$i].val -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
+    }
+    for i in 0..vm.classes.len() {
+        if !vm.heap.marked(vm.classes[i].attached) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: class[$i].attached"); bad = bad + 1 }
+        for x in vm.classes[i].consts.values_view() {
+            if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: class[$i].consts -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
+        }
+    }
+    for i in 0..vm.fast.class_cold.len() {
+        for x in vm.fast.class_cold[i].cvars.values_view() {
+            if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: class_cold[$i].cvars -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
+        }
+        for x in vm.fast.class_cold[i].iv.values_view() {
+            if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: class_cold[$i].iv -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
+        }
+    }
+    for i in 0..vm.objs.len() {
+        if vm.heap.is_old(K_OBJECT, i) {
+            for x in vm.objs[i].iv { if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: old Obj[$i] -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 } }
+        }
+    }
+    for i in 0..vm.hshs.len() {
+        if vm.heap.is_old(K_HASH, i) {
+            if vm.hshs[i].weak == 0 { for x in vm.hshs[i].keys { if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: old Hsh[$i].key -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 } } }
+            if vm.hshs[i].weak < 2 { for x in vm.hshs[i].vals { if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: old Hsh[$i].val -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 } } }
+            if !vm.heap.marked(vm.hshs[i].preset) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: old Hsh[$i].preset"); bad = bad + 1 }
+            if !vm.heap.marked(vm.hshs[i].maker) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: old Hsh[$i].maker"); bad = bad + 1 }
+        }
+    }
+    for i in 0..vm.envs.len() {
+        if vm.heap.is_old(K_ENV, i) {
+            for x in vm.envs[i].v { if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: old Env[$i].v -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 } }
+            for x in [vm.envs[i].up, vm.envs[i].blk, vm.envs[i].me, vm.envs[i].last, vm.envs[i].line] {
+                if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: old Env[$i].hdr -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
+            }
+        }
+    }
+    for i in 0..vm.arrs.len() {
+        if vm.heap.is_old(K_ARRAY, i) {
+            for x in vm.arrs[i].v { if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: old Arr[$i] (frozen=${vm.arrs[i].frozen}) -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 } }
+        }
+    }
+    for i in 0..vm.rngs.len() {
+        if vm.heap.is_old(K_RANGE, i) {
+            if !vm.heap.marked(vm.rngs[i].a) || !vm.heap.marked(vm.rngs[i].b) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: old Rng[$i]"); bad = bad + 1 }
+        }
+    }
+    for i in 0..vm.prcs.len() {
+        if vm.heap.is_old(K_PROC, i) {
+            if !vm.heap.marked(vm.prcs[i].env) || !vm.heap.marked(vm.prcs[i].me) || !vm.heap.marked(vm.prcs[i].val) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: old Prc[$i]"); bad = bad + 1 }
+        }
+    }
+    for i in 0..vm.mths.len() {
+        if vm.heap.is_old(K_METHOD, i) {
+            if !vm.heap.marked(vm.mths[i].me) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: old Mth[$i]"); bad = bad + 1 }
+        }
+    }
+    for i in 0..vm.regs.len() {
+        if vm.heap.is_old(K_REGEXP, i) {
+            if !vm.heap.marked(vm.regs[i].src) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: old Reg[$i]"); bad = bad + 1 }
+        }
+    }
+    for i in 0..vm.mats.len() {
+        if vm.heap.is_old(K_MATCH, i) {
+            if !vm.heap.marked(vm.mats[i].str) || !vm.heap.marked(vm.mats[i].re) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: old Mat[$i]"); bad = bad + 1 }
+        }
+    }
+    if bad > 0 { std.sys.Stdio.eprintln("GC_VERIFY_FAIL TOTAL=$bad"); assert bad == 0 }
+}
 
 fn Vm.mark_roots(mut vm: Vm) needs { Os } {
     for x in vm.st { vm.heap.mark(x) }
@@ -537,4 +1023,3 @@ fn Vm.mark_extras(mut vm: Vm) needs { Os } {
         for k in gone { let _ = vm.frozen.remove(k) }
     }
 }
-

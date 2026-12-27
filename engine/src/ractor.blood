@@ -68,6 +68,7 @@ fn ractor_isolate(mut vm: Vm, a: Args) -> u64 {
         up = new
     }
     vm.prcs[slot(p)].env = up
+    vm.wb(K_PROC, slot(p), up)
     let mark = vm.intern("@__shareable")
     vm.iv_put(p, mark, TRUE)
     p

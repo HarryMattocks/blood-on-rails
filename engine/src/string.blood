@@ -243,6 +243,7 @@ pub fn Vm.kept_str(mut vm: Vm, v: u64) -> u64 needs { Os } {
         if vm.strs[slot(old)].enc == vm.strs[slot(v)].enc && std.bytes.eq(vm.strs[slot(old)].b, vm.strs[slot(v)].b) { return old }
     }
     vm.text.kept.insert(code, v)
+    vm.heap.kept_young.push(code)
     v
 }
 /// Whether a frozen string is the one kept for its text.

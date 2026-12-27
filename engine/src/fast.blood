@@ -552,7 +552,7 @@ fn Vm.bop_watch(mut vm: Vm, bit: u64, cls: u32, mid: u32) {
 }
 
 /// Snapshot all core operator method IDs after the core library finishes booting.
-pub fn Vm.init_bops(mut vm: Vm) {
+pub fn Vm.init_bops(mut vm: Vm) needs { Os } {
     vm.fast.op_plus = vm.intern("+")
     vm.fast.op_minus = vm.intern("-")
     vm.fast.op_mult = vm.intern("*")
@@ -763,6 +763,7 @@ pub fn Vm.init_bops(mut vm: Vm) {
         vm.fast.m_thread_dunder_cur = vm.find(thr_meta, vm.fast.op_cur_thread, 0)
     }
     vm.fast.verbose = vm.global_plain("$$VERBOSE") == TRUE
+    vm.heap.verify = std.sys.Env.var("BOR_GC_VERIFY") is .Some(_)
     vm.fast.bop_epoch = 0
     vm.refresh_bops()
     // Specialize any core-library iseqs decoded before boot finished (e.g. Array#each, Integer#times) and pack flat code.
@@ -1453,6 +1454,7 @@ pub const HASH_SLOW: u64 = 18446744073709551614
         let i = vm.hash_find_imm(hi, k, code)
         if i == HASH_SLOW { return false }
         if i != NONE { vm.hshs[hi].vals[i] = val } else { vm.hshs[hi].add(k, val, code) }
+        vm.wb(K_HASH, hi, val)
         return true
     }
     if kind(k) == K_SYM {
@@ -1461,6 +1463,7 @@ pub const HASH_SLOW: u64 = 18446744073709551614
         let i = vm.hash_find_imm(hi, k, code)
         if i == HASH_SLOW { return false }
         if i != NONE { vm.hshs[hi].vals[i] = val } else { vm.hshs[hi].add(k, val, code) }
+        vm.wb(K_HASH, hi, val)
         return true
     }
     if kind(k) == K_STR && vm.strs[slot(k)].cls == 0 {
@@ -1468,7 +1471,7 @@ pub const HASH_SLOW: u64 = 18446744073709551614
         let code = vm.str_hash_code(k)
         let i = vm.hash_find_str(hi, k, code)
         if i == HASH_SLOW { return false }
-        if i != NONE { vm.hshs[hi].vals[i] = val; return true }
+        if i != NONE { vm.hshs[hi].vals[i] = val; vm.wb(K_HASH, hi, val); return true }
         let key = k
         if !vm.strs[slot(k)].frozen {
             let bare = !vm.extra.contains(k)
@@ -1476,10 +1479,11 @@ pub const HASH_SLOW: u64 = 18446744073709551614
             if key == k {
                 key = vm.str_copy(k)
                 vm.strs[slot(key)].frozen = true
-                if bare { vm.text.kept.insert(code, key) }
+                if bare { vm.text.kept.insert(code, key); vm.heap.kept_young.push(code) }
             }
         }
         vm.hshs[hi].add(key, val, code)
+        vm.wb(K_HASH, hi, key); vm.wb(K_HASH, hi, val)
         return true
     }
     false
@@ -1958,6 +1962,7 @@ pub const HASH_SLOW: u64 = 18446744073709551614
     }
     while vm.objs[oi].iv.len() <= at { vm.objs[oi].iv.push(UNDEF) }
     vm.objs[oi].iv[at] = x
+    vm.wb(K_OBJECT, oi, x)
 }
 
 /// Fast attr_reader via Site ivar slot cache (f_iseq = iv_cls, f_pc = iv_idx).
@@ -2003,9 +2008,10 @@ pub const HASH_SLOW: u64 = 18446744073709551614
             let cls = vm.objs[oi].cls
             if vm.sites[si].f_iseq == cls {
                 let idx = vm.sites[si].f_pc.to_u64()
-                if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] = x; return }
+                if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] = x; vm.wb(K_OBJECT, oi, x); return }
                 while vm.objs[oi].iv.len() <= idx { vm.objs[oi].iv.push(UNDEF) }
                 vm.objs[oi].iv[idx] = x
+                vm.wb(K_OBJECT, oi, x)
                 return
             }
             let c = cls.to_u64()
@@ -2021,6 +2027,7 @@ pub const HASH_SLOW: u64 = 18446744073709551614
             vm.sites[si].f_pc = at.to_u32()
             while vm.objs[oi].iv.len() <= at { vm.objs[oi].iv.push(UNDEF) }
             vm.objs[oi].iv[at] = x
+            vm.wb(K_OBJECT, oi, x)
             return
         }
     }
@@ -2152,15 +2159,15 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
             let ic = vm.fast.iv_caches[ci]
             if cls == ic.c0 {
                 let idx = ic.s0.to_u64()
-                if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] = x; return }
+                if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] = x; vm.wb(K_OBJECT, oi, x); return }
                 while vm.objs[oi].iv.len() <= idx { vm.objs[oi].iv.push(UNDEF) }
-                vm.objs[oi].iv[idx] = x; return
+                vm.objs[oi].iv[idx] = x; vm.wb(K_OBJECT, oi, x); return
             }
             if cls == ic.c1 {
                 let idx = ic.s1.to_u64()
-                if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] = x; return }
+                if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] = x; vm.wb(K_OBJECT, oi, x); return }
                 while vm.objs[oi].iv.len() <= idx { vm.objs[oi].iv.push(UNDEF) }
-                vm.objs[oi].iv[idx] = x; return
+                vm.objs[oi].iv[idx] = x; vm.wb(K_OBJECT, oi, x); return
             }
             vm.iv_set_miss(ci, oi, cls, x); return
         }

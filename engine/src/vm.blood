@@ -35,6 +35,9 @@ pub const R_NEW: u8 = 2
 pub struct Env { v: Vec<u64>, up: u64, blk: u64, serial: u64, home: u64, me: u64, meth: u32, cref: u32, last: u64,
     /// A block or binding holds this, so it outlives its frame.
     kept: bool,
+    /// Generational GC tracking for LIFO `env_done` recycling without duplicate `young` or `free` entries.
+    in_gen: bool = false,
+    freed: bool = false,
     /// The code its variables are from.
     iseq: u32 = 4294967295,
     /// `$_`
@@ -240,7 +243,7 @@ pub fn Vm.hash_new(mut vm: Vm) -> u64 {
         vm.hshs[i].walks = 0
         vm.hshs[i].weak = 0
     }
-    let v = ref(K_HASH, i)
+    let v = vm.heap.born_ref(K_HASH, i)
     vm.heap.held.push(v)
     v
 }
@@ -259,7 +262,7 @@ pub fn Vm.hash_new(mut vm: Vm) -> u64 {
         vm.objs[i].iv.clear()
         for _ in 0..pre { vm.objs[i].iv.push(UNDEF) }
     }
-    ref(K_OBJECT, i)
+    vm.heap.born_ref(K_OBJECT, i)
 }
 
 pub fn Vm.obj_new(mut vm: Vm, cls: u32) -> u64 {
@@ -275,14 +278,14 @@ pub fn Vm.obj_new(mut vm: Vm, cls: u32) -> u64 {
         let iv: Vec<u64> = Vec.filled<u64>(idx + 1, UNDEF)
         iv[idx] = val
         vm.objs.push(Obj { cls, frozen: false, iv: move iv })
-        return ref(K_OBJECT, vm.objs.len() - 1)
+        return vm.heap.born_ref(K_OBJECT, vm.objs.len() - 1)
     }
     vm.objs[i].cls = cls
     vm.objs[i].frozen = false
     vm.objs[i].iv.clear()
     for _ in 0..idx { vm.objs[i].iv.push(UNDEF) }
     vm.objs[i].iv.push(val)
-    ref(K_OBJECT, i)
+    vm.heap.born_ref(K_OBJECT, i)
 }
 
 pub fn Vm.range_new(mut vm: Vm, a: u64, b: u64, open: bool) -> u64 {
@@ -408,6 +411,7 @@ pub fn Vm.sym_text(mut vm: Vm, i: u32) -> u32 {
 @inline pub fn Vm.class_iv_set(mut vm: Vm, c: u64, name: u32, v: u64) {
     let ci = vm.ensure_cold(c)
     vm.fast.class_cold[ci].iv.insert(name, v)
+    vm.wb_root(v)
 }
 @inline pub fn Vm.class_cvar_has(vm: Vm, c: u64, name: u32) -> bool {
     let ci = vm.classes[c].cold
@@ -420,6 +424,7 @@ pub fn Vm.sym_text(mut vm: Vm, i: u32) -> u32 {
 @inline pub fn Vm.class_cvar_set(mut vm: Vm, c: u64, name: u32, v: u64) {
     let ci = vm.ensure_cold(c)
     vm.fast.class_cold[ci].cvars.insert(name, v)
+    vm.wb_root(v)
 }
 @inline pub fn Vm.class_mark(vm: Vm, c: u64, id: u32) -> u8 {
     let ci = vm.classes[c].cold
@@ -579,6 +584,7 @@ pub fn Vm.singleton(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
         let s = vm.class_new("", up, false)
         vm.classes[s.to_u64()].single = true
         vm.classes[s.to_u64()].attached = v
+        vm.wb_root(v)
         vm.classes[id].meta = s
         vm.sync_class_meta(id.to_u32())
         vm.epoch = vm.epoch + 1
@@ -602,6 +608,7 @@ pub fn Vm.singleton(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
     }
     vm.classes[s.to_u64()].single = true
     vm.classes[s.to_u64()].attached = v
+    vm.wb_root(v)
     vm.fast.const_epoch = vm.fast.const_epoch + 1
     if vm.evals.looking { vm.look_again(v, s) }
     s
@@ -702,6 +709,7 @@ pub fn Vm.def(mut vm: Vm, cls: u32, mid: u32, m: Method) -> u32 {
     let id = vm.methods.len().to_u32()
     let vis = if m.vis == 0 && !vm.classes[cls.to_u64()].single && vm.born_private(mid) { 1u8 } else { m.vis }
     vm.methods.push(Method { owner: cls, name: mid, vis, ..m })
+    vm.wb_root(m.val)
     vm.classes[cls.to_u64()].methods.insert(mid, id)
     vm.classes[cls.to_u64()].m_bloom = vm.classes[cls.to_u64()].m_bloom | mid_bloom(mid)
     vm.epoch = vm.epoch + 1
@@ -712,6 +720,7 @@ pub fn Vm.def(mut vm: Vm, cls: u32, mid: u32, m: Method) -> u32 {
 pub fn Vm.const_set(mut vm: Vm, cls: u32, name: str, v: u64) {
     let id = vm.intern(name)
     vm.classes[cls.to_u64()].consts.insert(id, v)
+    vm.wb_root(v)
     vm.fast.const_epoch = vm.fast.const_epoch + 1
 }
 
@@ -802,6 +811,7 @@ pub fn Vm.iv_put(mut vm: Vm, v: u64, name: u32, x: u64) {
             }
             while vm.objs[oi].iv.len() <= at { vm.objs[oi].iv.push(UNDEF) }
             vm.objs[oi].iv[at] = x
+            vm.wb(K_OBJECT, oi, x)
         },
         K_CLASS => { vm.class_iv_set(slot(v), name, x); vm.fast.civ_epoch = vm.fast.civ_epoch + 1 },
         _ => {

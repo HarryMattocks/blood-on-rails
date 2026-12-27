@@ -148,7 +148,9 @@ fn auto_apply(mut vm: Vm, a: Args) -> u64 {
         let mark = AUTO + i << 8
         for (id, v) in vm.classes[c].consts.entries() {
             if v != mark { continue }
-            vm.classes[c].consts.insert(id, vm.autos[i].value)
+            let av = vm.autos[i].value
+            vm.classes[c].consts.insert(id, av)
+            vm.wb_root(av)
             if vm.autos[i].spot != NIL { let ci = vm.ensure_cold(c); vm.fast.class_cold[ci].spots.insert(id, vm.autos[i].spot) }
         }
         vm.autos[i].value = UNDEF

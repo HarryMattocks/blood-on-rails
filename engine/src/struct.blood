@@ -35,6 +35,7 @@ fn Vm.field_put(mut vm: Vm, v: u64, i: u64, x: u64) {
     let s = slot(v)
     while vm.objs[s].iv.len() <= i { vm.objs[s].iv.push(UNDEF) }
     vm.objs[s].iv[i] = x
+    vm.wb(K_OBJECT, s, x)
 }
 /// The place of the member a symbol, string or number names, or -1.
 fn Vm.member_at(mut vm: Vm, v: u64, name: u64) -> i64 needs { Os } fails { Rb } {

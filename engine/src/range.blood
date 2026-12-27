@@ -20,6 +20,7 @@ fn range_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if !(is_int(x) && is_int(y)) && x != NIL && y != NIL && vm.order_of(x, y)? == NIL { vm.raise("ArgumentError", "bad value for range")? }
     vm.rngs[s].a = x
     vm.rngs[s].b = y
+    vm.wb(K_RANGE, s, x); vm.wb(K_RANGE, s, y)
     vm.rngs[s].open = a.n == 3 && truthy(vm.st[a.at + 3])
     // Only plain ranges are frozen, so that a subclass can still set its own variables.
     vm.rngs[s].state = if vm.rngs[s].cls == 0 { 0 } else { R_LOOSE }
@@ -32,8 +33,11 @@ fn range_init_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if vm.is_frozen(v) { vm.frozen_error(v)? }
     if v == o { return v }
     if kind(o) != K_RANGE || vm.real_class(o) != vm.real_class(v) { vm.raise("TypeError", "initialize_copy should take same class object")? }
-    vm.rngs[slot(v)].a = vm.rngs[slot(o)].a
-    vm.rngs[slot(v)].b = vm.rngs[slot(o)].b
+    let ra = vm.rngs[slot(o)].a
+    let rb = vm.rngs[slot(o)].b
+    vm.rngs[slot(v)].a = ra
+    vm.rngs[slot(v)].b = rb
+    vm.wb(K_RANGE, slot(v), ra); vm.wb(K_RANGE, slot(v), rb)
     vm.rngs[slot(v)].open = vm.rngs[slot(o)].open
     vm.rngs[slot(v)].state = R_LOOSE
     v

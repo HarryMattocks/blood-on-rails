@@ -150,6 +150,7 @@ fn operands(op: u32) -> str {
         _ => NIL,
     }
     vm.lits[i.to_u64()] = v
+    vm.wb_root(v)
     v
 }
 
@@ -173,18 +174,24 @@ pub fn Vm.env_new(mut vm: Vm, s: u32, up: u64, blk: u64, serial: u64, home: u64,
         vm.envs[i].last = NIL
         vm.envs[i].line = NIL
         vm.envs[i].kept = false
+        vm.envs[i].freed = false
         vm.envs[i].iseq = s
+        if !vm.envs[i].in_gen {
+            vm.envs[i].in_gen = true
+            return vm.heap.born_ref(K_ENV, i)
+        }
         return ref(K_ENV, i)
     }
-    vm.envs.push(Env { v: Vec.filled<u64>(size.to_u64(), NIL), up, blk, serial, home, me, meth, cref, last: NIL, kept: false, iseq: s })
-    ref(K_ENV, vm.envs.len() - 1)
+    vm.envs.push(Env { v: Vec.filled<u64>(size.to_u64(), NIL), up, blk, serial, home, me, meth, cref, last: NIL, kept: false, in_gen: true, freed: false, iseq: s })
+    vm.heap.born_ref(K_ENV, vm.envs.len() - 1)
 }
 
 /// A frame ended. Its variables go back for reuse unless something still holds them.
 @inline fn Vm.env_done(mut vm: Vm, e: u64) {
     let i = slot(e)
-    if vm.envs[i].kept { return }
+    if vm.envs[i].kept || vm.heap.is_old(K_ENV, i) { return }
     vm.envs[i].v.clear()
+    vm.envs[i].freed = true
     vm.heap.free[K_ENV].push(i.to_u32())
 }
 
@@ -2411,11 +2418,12 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                     let v = vm.pop()
                     if level == 0 {
                         let idx = locals - a.to_u64()
-                        if has_env { vm.envs[env].v[idx] = v } else { vm.st[ep + idx] = v }
+                        if has_env { vm.envs[env].v[idx] = v; vm.wb(K_ENV, env, v) } else { vm.st[ep + idx] = v }
                     } else {
                         let e = vm.up_env(if has_env { vm.envs[env].up } else { f.up }, level - 1)
                         let k = vm.envs[e].v.len() + 2 - a.to_u64()
                         vm.envs[e].v[k] = v
+                        vm.wb(K_ENV, e, v)
                     }
                     ip = ip + 12
                 },
@@ -2471,15 +2479,15 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                             let v = vm.pop()
                             if cls == ic.c0 {
                                 let idx = ic.s0.to_u64()
-                                if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] = v; ip = ip + 8; continue }
+                                if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] = v; vm.wb(K_OBJECT, oi, v); ip = ip + 8; continue }
                                 while vm.objs[oi].iv.len() <= idx { vm.objs[oi].iv.push(UNDEF) }
-                                vm.objs[oi].iv[idx] = v; ip = ip + 8; continue
+                                vm.objs[oi].iv[idx] = v; vm.wb(K_OBJECT, oi, v); ip = ip + 8; continue
                             }
                             if cls == ic.c1 {
                                 let idx = ic.s1.to_u64()
-                                if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] = v; ip = ip + 8; continue }
+                                if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] = v; vm.wb(K_OBJECT, oi, v); ip = ip + 8; continue }
                                 while vm.objs[oi].iv.len() <= idx { vm.objs[oi].iv.push(UNDEF) }
-                                vm.objs[oi].iv[idx] = v; ip = ip + 8; continue
+                                vm.objs[oi].iv[idx] = v; vm.wb(K_OBJECT, oi, v); ip = ip + 8; continue
                             }
                             vm.iv_set_miss(ci, oi, cls, v)
                             ip = ip + 8; continue
@@ -2913,7 +2921,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                     if kind(x) == K_ARRAY && bops & BOP_ARY_LTLT != 0 {
                         let ai = slot(x)
                         if vm.arrs[ai].cls == 0 && !vm.arrs[ai].frozen {
-                            vm.arrs[ai].v.push(y); vm.st.truncate(top); ip = ip + 12; continue
+                            vm.arrs[ai].v.push(y); vm.wb(K_ARRAY, ai, y); vm.st.truncate(top); ip = ip + 12; continue
                         }
                     } else if kind(x) == K_STR && kind(y) == K_STR && bops & BOP_STR_LTLT != 0 {
                         if vm.str_ltlt_fast(x, y) { vm.st.truncate(top); ip = ip + 12; continue }
@@ -2995,6 +3003,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                             let pos = if idx < 0 { idx + n } else { idx }
                             if pos >= 0 && pos < n {
                                 vm.arrs[ai].v[pos.to_u64()] = val
+                                vm.wb(K_ARRAY, ai, val)
                                 vm.st[top - 2] = val; vm.st.truncate(top - 1); ip = ip + 12; continue
                             }
                         }
@@ -3156,7 +3165,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                 },
                 OP_SETLOC0 => {
                     let v = vm.pop()
-                    if has_env { vm.envs[env].v[a.to_u64()] = v } else { vm.st[ep + a.to_u64()] = v }
+                    if has_env { vm.envs[env].v[a.to_u64()] = v; vm.wb(K_ENV, env, v) } else { vm.st[ep + a.to_u64()] = v }
                     ip = ip + 12
                 },
                 OP_GETLOC1 => {
@@ -3170,6 +3179,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                     let e = if has_env { slot(vm.envs[env].up) } else { slot(f.up) }
                     let k = vm.envs[e].v.len() + 2 - a.to_u64()
                     vm.envs[e].v[k] = v
+                    vm.wb(K_ENV, e, v)
                     ip = ip + 12
                 },
                 OP_LOC_ADD_LIT_SET => {
@@ -3187,7 +3197,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                         }
                     } else if is_float(x) && is_float(y) && bops & BOP_FLT_PLUS != 0 {
                         let res = vm.float(vm.to_f(x) + vm.to_f(y))
-                        if has_env { vm.envs[env].v[i2] = res } else { vm.st[ep + i2] = res }
+                        if has_env { vm.envs[env].v[i2] = res; vm.wb(K_ENV, env, res) } else { vm.st[ep + i2] = res }
                         ip = ip + 44; continue
                     }
                     vm.st.push(x); vm.st.push(y)
@@ -3211,7 +3221,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                         }
                     } else if is_float(x) && is_float(y) && bops & BOP_FLT_PLUS != 0 {
                         let res = vm.float(vm.to_f(x) + vm.to_f(y))
-                        if has_env { vm.envs[env].v[i3] = res } else { vm.st[ep + i3] = res }
+                        if has_env { vm.envs[env].v[i3] = res; vm.wb(K_ENV, env, res) } else { vm.st[ep + i3] = res }
                         ip = ip + 48; continue
                     }
                     vm.st.push(x); vm.st.push(y)
@@ -3958,6 +3968,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                     } else if is_float(x) && is_float(y) && bops & BOP_FLT_PLUS != 0 {
                         let res = vm.float(vm.to_f(x) + vm.to_f(y))
                         vm.envs[e].v[k1] = res
+                        vm.wb(K_ENV, e, res)
                         vm.st.push(res)
                         ip = ip + 52; continue
                     }
