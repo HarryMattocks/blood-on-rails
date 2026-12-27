@@ -360,7 +360,7 @@ class RubyVM::FrozenCore
     end
   end
 end
-%w[enumerator thread fiber rational complex ruby2_keywords set set/sorted_set monitor continuation fcntl].each { |name| RubyVM::FrozenCore.built_in[name] = true }
+%w[enumerator thread fiber rational complex ruby2_keywords set set/sorted_set monitor fcntl].each { |name| RubyVM::FrozenCore.built_in[name] = true }
 %w[enumerator.so thread.rb fiber.so rational.so complex.so ruby2_keywords.rb].each { |name| RubyVM::FrozenCore.__provide(name, name) }
 
 class Module

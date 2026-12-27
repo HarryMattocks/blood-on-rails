@@ -1,0 +1,163 @@
+/// Continuations, after cont.c. A continuation is a copy of the running frames and their stack, whose variables all move
+/// into the heap first, so that every return through it sees them as they are by then. Going back to it leaves the
+/// built-ins that are running, as an error does, down to the last one that ran at the time too, and puts the copy in place.
+/// A built-in that has ended since cannot be gone back into: it raises, as those of CRuby's that keep state do.
+namespace rb
+
+/// A copy waits among the strands, without a machine stack, for as long as its Continuation can be reached.
+/// rb: Fiber.__capture/1
+fn cont_capture(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let me = vm.st[a.at + 1]
+    for fi in 0..vm.frames.len() { let e = vm.ensure_env(fi); vm.keep(e) }
+    let id = 0u32
+    for i in 1..vm.strands.all.len() { if !vm.strands.all[i].live && i.to_u32() != vm.strands.dead { id = i.to_u32(); break } }
+    if id == 0 { id = vm.strands.all.len().to_u32() }
+    let s = Strand.empty()
+    s.obj = me
+    s.thread = vm.strands.thread
+    // Without the call that asks.
+    s.st = vm.st.clone()
+    s.st.truncate(a.at)
+    s.frames = vm.frames.clone()
+    s.pending = vm.pending.clone()
+    s.showing = vm.showing.clone()
+    // The library's own variables stand for what C has on its stack, which is copied.
+    for fi in 0..vm.frames.len() {
+        if vm.iseqs[vm.frames[fi].iseq.to_u64()].own { let e = slot(vm.frames[fi].env); for x in vm.envs[e].v { s.held.push(x) }; s.held.push(int(vm.pairs_of(vm.frames[fi].me).to_i64())) }
+    }
+    vm.heap.weigh(s.st.len() / 8 + s.frames.len() * 2)
+    if id.to_u64() == vm.strands.all.len() { vm.strands.all.push(move s) } else { vm.strands.all[id.to_u64()] = move s }
+    int(id.to_i64())
+}
+
+/// Go back to a copy, whose `__capture` then gives the value.
+/// rb: Fiber.__leap/2
+fn cont_leap(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let id = to_int(vm.st[a.at + 1]).to_u32()
+    // The innermost run of the loop that was going on then too.
+    let stop: u64 = 0
+    let i: u64 = 0
+    while i < vm.frames.len() && i < vm.strands.all[id.to_u64()].frames.len() {
+        let now = vm.frames[i]
+        let then = vm.strands.all[id.to_u64()].frames[i]
+        if (now.flags | then.flags) & F_NEST != 0 {
+            if now.serial != then.serial { break }
+            stop = i
+        }
+        i = i + 1
+    }
+    vm.now = Pending { kind: .Leap, val: vm.st[a.at + 2], target: stop, iseq: id }
+    fail Rb { n: 0 }
+}
+
+/// Whether a frame that is running is one the copy goes on with.
+fn Vm.leap_shares(vm: Vm, id: u32, fi: u64) -> bool {
+    fi < vm.strands.all[id.to_u64()].frames.len() && vm.strands.all[id.to_u64()].frames[fi].serial == vm.frames[fi].serial
+}
+
+/// The way down has reached the run that the copy goes on in.
+fn Vm.leap_land(mut vm: Vm, p: Pending) needs { Os } fails { Rb } {
+    let id = p.iseq.to_u64()
+    let back = vm.strands.all[id].frames.clone()
+    let still: u64 = 0
+    while still < vm.frames.len() && still < back.len() && vm.frames[still].serial == back[still].serial { still = still + 1 }
+    let out: Vec<Frame> = []
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < back.len() {
+        let f = back[i]
+        if vm.iseqs[f.iseq.to_u64()].own {
+            let e = slot(f.env)
+            for k in 0..vm.envs[e].v.len() { vm.envs[e].v[k] = vm.strands.all[id].held[from + k] }
+            from = from + vm.envs[e].v.len() + 1
+        }
+        if i >= still {
+            if f.flags & F_NEST != 0 {
+                if i > p.target { let what = vm.leap_native(f, back, i); vm.leap_bar(mut out, f, what)? }
+                f.flags = f.flags & ~F_NEST
+            }
+            // Loops over a hash count themselves on it, and off it again when they end.
+            if vm.leap_walks(f) {
+                let h = slot(f.me)
+                vm.hshs[h].walks = vm.hshs[h].walks + 1
+            }
+        }
+        out.push(f)
+        // The library's Ruby stands for C that checks this when its block returns.
+        if i >= still && i + 1 < back.len() && vm.iseqs[f.iseq.to_u64()].own && !vm.iseqs[back[i + 1].iseq.to_u64()].own {
+            let what = vm.leap_library(back, i, false)
+            if what.len() > 0 { vm.leap_bar(mut out, back[i + 1], "$what reentered")? }
+            // The pair it was at is gone.
+            else if vm.leap_walks(f) && vm.pairs_of(f.me).to_i64() < to_int(vm.strands.all[id].held[from - 1]) { vm.leap_bar(mut out, back[i + 1], "ret: 2, hash modified during iteration")? }
+        }
+        i = i + 1
+    }
+    vm.frames = move out
+    let st = vm.strands.all[id].st.clone()
+    vm.st = move st
+    let pending = vm.strands.all[id].pending.clone()
+    vm.pending = move pending
+    let showing = vm.strands.all[id].showing.clone()
+    vm.showing = move showing
+    vm.push(p.val)
+}
+
+/// Whether a frame is one of the library's loops over a hash, inside the part that counts itself.
+fn Vm.leap_walks(vm: Vm, f: Frame) -> bool {
+    if kind(f.me) != K_HASH || !vm.iseqs[f.iseq.to_u64()].own || f.flags & F_HANDLER != 0 { return false }
+    for k in 0..vm.iseqs[f.iseq.to_u64()].catches.len() {
+        let c = vm.iseqs[f.iseq.to_u64()].catches[k]
+        if c.kind == 1 && c.from < f.pc && f.pc <= c.to { return true }
+    }
+    false
+}
+fn Vm.pairs_of(vm: Vm, v: u64) -> u64 { if kind(v) == K_HASH { vm.hshs[slot(v)].keys.len() } else { 0 } }
+
+/// Put a frame below `f` that raises when `f` returns to it.
+fn Vm.leap_bar(mut vm: Vm, mut out: Vec<Frame>, f: Frame, what: str) needs { Os } fails { Rb } {
+    let me = vm.text(what)
+    let name = vm.intern("__reentered")
+    let m = vm.find(vm.c.string, name, 0)
+    let s = vm.iseq(vm.methods[m.to_u64()].a)
+    let serial = vm.next_serial()
+    let e = vm.env_new(s, NIL, NIL, serial, serial, me, m, vm.methods[m.to_u64()].cref)
+    vm.keep(e)
+    out.push(Frame { iseq: s, pc: 0, base: f.base - f.drop, me, env: e, meth: m, cref: vm.methods[m.to_u64()].cref, serial, home: serial, flags: 0, vis: 0, err: NIL, cbase: vm.iseqs[s.to_u64()].code_at })
+}
+
+fn Vm.leap_native(vm: Vm, f: Frame, back: Vec<Frame>, i: u64) -> str {
+    let m = (if f.via >> 32 != 0 { f.via >> 32 } else { f.via & 4294967295 }).to_u32()
+    let what = if i > 0 { vm.leap_library(back, i - 1, m != 0 && own_free(vm.syms[vm.methods[m.to_u64()].name.to_u64()]) == "few") } else { "" }
+    if what.len() > 0 { return "$what reentered" }
+    if m == 0 { return "built-in reentered" }
+    let d = vm.methods[m.to_u64()]
+    let name = own_free(vm.syms[d.name.to_u64()])
+    if vm.classes[d.owner.to_u64()].single && kind(vm.classes[d.owner.to_u64()].attached) == K_CLASS && vm.class_name(slot(vm.classes[d.owner.to_u64()].attached).to_u32()) == "Marshal" {
+        let of = if f.meth != 0 { " at ${vm.syms[vm.methods[f.meth.to_u64()].name.to_u64()]}" } else { "" }
+        return "Marshal.$name reentered$of"
+    }
+    "${match name { "sort!" => "sort", "sort_by!" => "sort_by", "flatten!" => "flatten", _ => name }} reentered"
+}
+/// The method the library's own frames up to `i` stand for, if in CRuby it cannot be gone back into.
+fn Vm.leap_library(vm: Vm, back: Vec<Frame>, i: u64, few: bool) -> str {
+    if !vm.iseqs[back[i].iseq.to_u64()].own { return "" }
+    let j = i
+    let few = few
+    while true {
+        let f = back[j]
+        if f.meth != 0 && own_free(vm.syms[vm.methods[f.meth.to_u64()].name.to_u64()]).starts_with("few") { few = true }
+        if j == 0 || !vm.iseqs[back[j - 1].iseq.to_u64()].own { break }
+        j = j - 1
+    }
+    if back[j].meth == 0 { return "" }
+    match own_free(vm.syms[vm.methods[back[j].meth.to_u64()].name.to_u64()]) {
+        "sort" => "sort", "sort!" => "sort", "sort_by" => "sort_by", "sort_by!" => "sort_by",
+        "permutation" => "permute", "combination" => "combination", "product" => "product",
+        "repeated_permutation" => "repeated permute", "repeated_combination" => "repeated combination",
+        "min" => if few { "min" } else { "" }, "max" => if few { "max" } else { "" },
+        "min_by" => if few { "min_by" } else { "" }, "max_by" => if few { "max_by" } else { "" },
+        _ => "",
+    }
+}
+/// A name without the mark of the engine's own.
+fn own_free(s: str) -> str { if s.len() > 1 && s.byte(0) == 1 { s[1..s.len()].clone() } else { s.clone() } }

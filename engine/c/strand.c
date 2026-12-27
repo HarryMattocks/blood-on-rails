@@ -111,8 +111,11 @@ int32_t bor_stack_new(uint32_t id) {
 }
 
 void bor_stack_free(uint32_t id) {
-  char *map = strands[id].map;
+  /* A continuation's copy has none. */
+  char *map = id < room ? strands[id].map : 0;
   if (!map) return;
+  strands[id].sp = 0;
+  strands[id].stay = (BorStay){0};
   strands[id].map = 0;
   if (spares < SPARE_MAX) {
     /* Keep the pages near the top, hand back what a deep call used. */

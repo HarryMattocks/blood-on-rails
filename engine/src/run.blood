@@ -748,6 +748,7 @@ fn Vm.unwind(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
     let p = vm.now
     while vm.frames.len() > stop {
         let fi = vm.frames.len() - 1
+        if p.kind == .Leap && p.target == stop && vm.leap_shares(p.iseq, fi) { break }
         let f = vm.frames[fi]
         let s = f.iseq.to_u64()
         let n = vm.iseqs[s].catches.len()
@@ -764,6 +765,8 @@ fn Vm.unwind(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                 .Retry => c.kind == 2,
                 .Redo => c.kind == 4,
                 .Drop => false,
+                // Only what C would undo.
+                .Leap => c.kind == 1 && vm.iseqs[s].own && !vm.leap_shares(p.iseq, fi),
                 _ => c.kind == 1,
             }
             if takes { hit = .Some(Catch { ..c }); break }
@@ -806,11 +809,12 @@ fn Vm.unwind(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
             return
         }
         // A hook may raise something else.
-        if vm.evals.tracing.wanted != 0 { vm.trace_leave(fi, NIL); p = vm.now }
+        if vm.evals.tracing.wanted != 0 && p.kind != .Leap { vm.trace_leave(fi, NIL); p = vm.now }
         vm.st.truncate((f.base - f.drop).to_u64())
         vm.frames.truncate(fi)
         if f.env != NIL { vm.env_done(f.env) }
     }
+    if p.kind == .Leap && p.target == stop { return vm.leap_land(p)? }
     fail Rb { n: 0 }
 }
 

@@ -138,6 +138,8 @@ pub const F_NEST: u8 = 32
 @derive(Copy, Eq) pub enum Kind { Raise, Break, Next, Return, Retry, Redo, Throw,
     /// A thread or fiber is being ended: only ensure bodies run. With Drop not even those.
     Kill, Drop,
+    /// Back to a continuation: `target` is the run it goes on in, `iseq` its copy.
+    Leap,
 }
 /// `target` is a frame's serial, or 0 for the nearest frame that can take it.
 @derive(Copy) pub struct Pending { kind: Kind, val: u64, target: u64, iseq: u32 }

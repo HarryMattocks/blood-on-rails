@@ -1003,7 +1003,7 @@ fn c_raise_named(mut vm: Vm, name: u64, n: u64, text: u64, len: u64) -> u64 need
 /// What is on its way up, as four words: its kind, value, target and code. Kind 0 is an error.
 /// c: pending
 fn c_pending(mut vm: Vm, to: u64) -> u64 needs { Os } {
-    let k: u64 = match vm.now.kind { .Raise => 0, .Break => 1, .Next => 2, .Return => 3, .Retry => 4, .Redo => 5, .Throw => 6, .Kill => 7, .Drop => 8 }
+    let k: u64 = match vm.now.kind { .Raise => 0, .Break => 1, .Next => 2, .Return => 3, .Retry => 4, .Redo => 5, .Throw => 6, .Kill => 7, .Drop => 8, .Leap => 9 }
     poke(to, k)
     poke(to + 8, vm.now.val)
     poke(to + 16, vm.now.target)
@@ -1013,7 +1013,7 @@ fn c_pending(mut vm: Vm, to: u64) -> u64 needs { Os } {
 /// Send it on its way again.
 /// c: go_on
 fn c_go_on(mut vm: Vm, from: u64) -> u64 needs { Os } fails { Rb } {
-    let k: Kind = match peek(from) { 0 => .Raise, 1 => .Break, 2 => .Next, 3 => .Return, 4 => .Retry, 5 => .Redo, 6 => .Throw, 7 => .Kill, _ => .Drop }
+    let k: Kind = match peek(from) { 0 => .Raise, 1 => .Break, 2 => .Next, 3 => .Return, 4 => .Retry, 5 => .Redo, 6 => .Throw, 7 => .Kill, 9 => .Leap, _ => .Drop }
     vm.now = Pending { kind: k, val: peek(from + 8), target: peek(from + 16), iseq: peek(from + 24).to_u32() }
     fail Rb { n: 0 }
 }
