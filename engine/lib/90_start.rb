@@ -34,15 +34,15 @@ $DEBUG = false
 alias $-d $DEBUG
 alias $-v $VERBOSE
 alias $-w $VERBOSE
-RUBY_VERSION = "3.3.14"
-RUBY_ENGINE = "ruby"
-RUBY_PLATFORM = "x86_64-linux"
+RUBY_VERSION = "3.3.14".freeze
+RUBY_ENGINE = "ruby".freeze
+RUBY_PLATFORM = "x86_64-linux".freeze
 RUBY_PATCHLEVEL = 208
-RUBY_RELEASE_DATE = "2026-11-19"
-RUBY_REVISION = "f4c37f481b434fd34a132bdb91992bfde162aef8"
-RUBY_COPYRIGHT = "ruby - Copyright (C) 1993-2026 Yukihiro Matsumoto"
+RUBY_RELEASE_DATE = "2026-11-19".freeze
+RUBY_REVISION = "f4c37f481b434fd34a132bdb91992bfde162aef8".freeze
+RUBY_COPYRIGHT = "ruby - Copyright (C) 1993-2026 Yukihiro Matsumoto".freeze
 RUBY_ENGINE_VERSION = RUBY_VERSION
-RUBY_DESCRIPTION = "ruby #{RUBY_VERSION} (#{RUBY_RELEASE_DATE} revision #{RUBY_REVISION[0, 10]}) [#{RUBY_PLATFORM}]"
+RUBY_DESCRIPTION = "ruby #{RUBY_VERSION} (#{RUBY_RELEASE_DATE} revision #{RUBY_REVISION[0, 10]}) [#{RUBY_PLATFORM}]".freeze
 
 class << self
   def to_s = "main"

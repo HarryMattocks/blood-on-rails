@@ -318,6 +318,8 @@ static size_t fns_count, fns_room;
 
 static uint64_t fn_new(Func f, int arity) {
   if (arity < -2 || arity > 15) rb_raise(rb_eArgError, "arity out of range: %d for -2..15", arity);
+  /* One function under two names is one method, as Date#ctime and #asctime are. They are defined close together. */
+  for (size_t i = fns_count; i > 0 && i + 1024 > fns_count; i--) if (fns[i - 1].f == f && fns[i - 1].arity == arity) return i - 1;
   if (fns_count == fns_room) {
     fns_room = fns_room ? fns_room * 2 : 256;
     fns = realloc(fns, fns_room * sizeof *fns);

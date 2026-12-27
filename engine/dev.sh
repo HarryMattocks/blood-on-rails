@@ -23,7 +23,7 @@ pass=0; fail=0
 for f; do
   "$ruby" -W0 pack.rb "$out/t.img" "$f" || exit 1
   "$ruby" -W0 "$f" > "$out/want" 2> "$out/want.err"; want=$?
-  timeout -k 1 20 "$out/rb" "$out/t.img" "$(realpath "$f")" > "$out/got" 2> "$out/got.err"; got=$?
+  timeout -k 1 20 "$out/rb" "$out/t.img" "$f" > "$out/got" 2> "$out/got.err"; got=$?
   if cmp -s "$out/want" "$out/got" && [ $want = $got ]; then pass=$((pass + 1)); else
     fail=$((fail + 1)); echo "== $f (exit $want, engine $got)"; diff "$out/want" "$out/got" | head -${LINES_MAX:-12}; head -12 "$out/got.err"
   fi
