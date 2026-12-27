@@ -130,6 +130,23 @@ module Process
       @shell = alone
       @program = alone ? "/bin/sh" : Process.__find(name, env && env[:path])
       raise ArgumentError, "exception option is not allowed" if @given.key?(:exception) && !exception
+
+      stand_in
+    end
+
+    # The Ruby this engine stands in for is this engine too: started by its path, or as what a script names in its first line.
+    def stand_in
+      return unless !@shell && @program && (me = ENV["BOR_SELF"]) && (theirs = RubyVM::FrozenCore.__cruby)
+
+      real = File.file?(@program) ? File.realpath(@program) : return
+      if real == theirs then @program = me
+      elsif File.readable?(real) && (first = File.open(real, "rb") { |file| file.read(256) }) && first.start_with?("#!")
+        by, with = first[2..].lines.first.strip.split(/[ \t]+/, 2)
+        return unless by&.start_with?("/") && File.file?(by) && File.realpath(by) == theirs
+
+        @args = [me, *with, @program, *@args.drop(1)]
+        @program = me
+      end
     end
 
     # The words of a command that needs no shell, or nil.

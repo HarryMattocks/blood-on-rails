@@ -27,6 +27,7 @@ case $command in
     cd "$app" && mkdir -p .bor/ext && ln -sf "$BOR_HOME/bor_capi.so" .bor/bor_capi.so || exit 1
     "$ruby" -W0 "$BOR_HOME/build/extensions.rb" .bor bundle Gemfile.lock || exit 1
     if grep -q '^    bootsnap (' Gemfile.lock; then
+      export BOR_EXT="$PWD/.bor/ext" BOOTSNAP_CACHE_DIR="$PWD/.bor/cache"
       PATH="$bin:$PATH" "$bin/ruby" -S bundle exec bootsnap precompile --gemfile $(ls -d app lib config 2>/dev/null) || exit 1
     fi
     [ "$1" != --slim ] || rm -rf .bor/build .bor/source ;;

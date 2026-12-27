@@ -1,0 +1,8 @@
+#!/bin/sh
+# `ruby` in the image: the Blood engine for an app that `bor build` got ready, and for what such an app starts; CRuby for all else,
+# such as bundle install.
+if [ -z "$BOR_EXT" ]; then
+  app=$PWD; while [ -n "$app" ] && [ ! -d "$app/.bor/ext" ]; do app=${app%/*}; done
+  [ -n "$app" ] || exec /usr/local/bin/cruby "$@"
+fi
+exec /opt/bor/bin/ruby "$@"

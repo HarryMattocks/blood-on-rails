@@ -33,6 +33,14 @@ class RubyVM::FrozenCore
 
     def __libdir = @own_dirs[0]
 
+    # The program of the CRuby whose library this is, if it is there.
+    def __cruby
+      return @cruby if defined?(@cruby)
+
+      path = "#{@own_dirs[0][%r{\A(.*)/lib/ruby/[^/]+\z}, 1]}/bin/ruby"
+      @cruby = File.file?(path) ? File.realpath(path) : nil
+    end
+
     # The file extensions.rb compiled for the engine from the same source as one of CRuby's.
     def __ours(path)
       @extensions ||= (ENV["BOR_EXT"] || "").split(":").reject(&:empty?) << File.join(File.dirname(File.readlink("/proc/self/exe")), "ext")
