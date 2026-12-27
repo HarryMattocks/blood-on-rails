@@ -28,6 +28,6 @@ export LC_ALL=C.UTF-8
 [ "$1" = -v ] && { export BOR_VERBOSE=1; shift; }
 for name; do
   if [ -d "$BOR_SPECS/$name" ]; then ls "$BOR_SPECS/$name"/*_spec.rb; else echo "$BOR_SPECS/${name%_spec.rb}_spec.rb"; fi
-done | xargs -P "${BOR_JOBS:-8}" -n 1 ./spec.sh --one |
+done | xargs -P "${BOR_JOBS:-4}" -n 1 ./spec.sh --one |
   awk '/^#[0-9]+ [0-9]+ [01]$/ { sub("#", "", $1); good += $1; all += $2; whole += $3; n++; next } { print }
        END { print good + 0 " of " all + 0 " examples, " whole + 0 " of " n + 0 " files complete" }'

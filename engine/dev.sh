@@ -7,7 +7,8 @@ ruby=${BOR_RUBY:-$HOME/.local/share/mise/installs/ruby/3.3.14/bin/ruby}
 mkdir -p "$out"
 if [ "$1" = build ]; then
   shift
-  "$ruby" natives.rb && "$HOME/.blood/bin/blood" build ${BOR_MODE:---dev} -o "$out/rb" || exit 1
+  # One build at a time on this machine: each needs a lot of memory.
+  "$ruby" natives.rb && flock "${TMPDIR:-/tmp}/blood-build.lock" "$HOME/.blood/bin/blood" build ${BOR_MODE:---dev} -o "$out/rb" || exit 1
 fi
 [ $# -eq 0 ] && set -- test/*.rb
 pass=0; fail=0

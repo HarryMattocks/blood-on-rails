@@ -7,6 +7,9 @@ Runs Ruby bytecode on Blood. `pack.rb` turns Ruby files into one image; the engi
     BOR_GC=1 ./dev.sh              # collect garbage at every chance
     BOR_DEBUG=1 ./dev.sh FILE      # show the engine's own Ruby in backtraces
 
+    ./spec.sh core/array core/hash # run ruby/spec files, and count what passes on CRuby and passes here
+    ./spec.sh -v core/array/push   # show why each example fails
+
 Set `BOR_OUT` to a directory of your own when someone else is building too.
 
 ## Where things are
