@@ -77,6 +77,17 @@ fn num_coerce_cmp(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.call(l, id, [r], NIL)?
 }
 
+/// Whether a value of any kind has a method, private ones too.
+/// rb: Numeric.__can?/2
+fn num_can(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { of_bool(vm.responds(vm.st[a.at + 1], slot(vm.st[a.at + 2]).to_u32(), true)?) }
+/// How conversion errors name a value: nil, true and false as they are, others by class.
+/// rb: Numeric.__name/1
+fn num_name(mut vm: Vm, a: Args) -> u64 {
+    let v = vm.st[a.at + 1]
+    let name = match v { NIL => "nil", TRUE => "true", FALSE => "false", _ => vm.class_name(vm.real_class(v)) }
+    vm.text(name)
+}
+
 /// How messages name a value: nil, true, false, symbols and numbers as they are written, others by class.
 pub fn Vm.kind_name(mut vm: Vm, v: u64) -> str needs { Os } fails { Rb } {
     match v { NIL => "nil", TRUE => "true", FALSE => "false",  _ => if is_int(v) || is_float(v) || kind(v) == K_SYM { vm.inspect(v)? } else { vm.class_name(vm.real_class(v)) } }
@@ -219,6 +230,7 @@ pub fn Vm.number_classes(mut vm: Vm) {
     vm.c.complex = vm.core_class("Complex", numeric)
     vm.c.time = vm.core_class("Time", object)
     vm.c.random = vm.core_class("Random", base)
+    vm.classes[base.to_u64()].base = 0
     vm.const_set(vm.c.random, "Base", cls_val(base))
     let _ = vm.module_new("Process")
     let _ = vm.module_new("Marshal")

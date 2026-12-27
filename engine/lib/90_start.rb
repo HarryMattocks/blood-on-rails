@@ -1,6 +1,6 @@
 module Kernel
   class << self
-    %i[raise loop catch throw puts print p pp warn printf format sprintf Integer Float String Array Hash require
+    %i[raise loop catch throw puts print p pp warn printf format sprintf Integer Float Rational Complex String Array Hash require
        require_relative load exit abort at_exit lambda proc rand srand sleep caller binding].each do |name|
       define_method(name, Kernel.instance_method(name)) if Kernel.private_method_defined?(name)
     end

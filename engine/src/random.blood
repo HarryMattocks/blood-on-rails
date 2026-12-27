@@ -1,0 +1,356 @@
+// Random: the same MT19937 generator as CRuby, so that a seed gives the same numbers.
+namespace rb
+
+// A generator is a hidden string of 624 words and then how many of them are left. Random itself holds the default one.
+const MT_N: u64 = 624
+const MT_M: u64 = 397
+const MT_LEFT: u64 = 2496
+
+@overflow(wrap) fn mt_seed(seed: u32) -> Vec<u8> {
+    let b = Vec.filled<u8>(MT_LEFT + 4, 0)
+    let x = seed
+    std.bytes.store_u32_le_slice(mut b, 0, x)
+    for j in 1..MT_N {
+        x = 1812433253 * (x ^ x >> 30) + j.to_u32()
+        std.bytes.store_u32_le_slice(mut b, j * 4, x)
+    }
+    std.bytes.store_u32_le_slice(mut b, MT_LEFT, 1)
+    b
+}
+
+@overflow(wrap) fn mt_seed_words(key: Vec<u32>) -> Vec<u8> {
+    let b = mt_seed(19650218)
+    let i: u64 = 1
+    let j: u64 = 0
+    let last = std.bytes.load_u32_le(b, 0)
+    let rounds = if key.len() > MT_N { key.len() } else { MT_N }
+    for _ in 0..rounds {
+        last = (std.bytes.load_u32_le(b, i * 4) ^ (last ^ last >> 30) * 1664525) + key[j] + j.to_u32()
+        std.bytes.store_u32_le_slice(mut b, i * 4, last)
+        i = i + 1
+        j = j + 1
+        if i >= MT_N { std.bytes.store_u32_le_slice(mut b, 0, last); i = 1 }
+        if j >= key.len() { j = 0 }
+    }
+    for _ in 1..MT_N {
+        last = (std.bytes.load_u32_le(b, i * 4) ^ (last ^ last >> 30) * 1566083941) - i.to_u32()
+        std.bytes.store_u32_le_slice(mut b, i * 4, last)
+        i = i + 1
+        if i >= MT_N { std.bytes.store_u32_le_slice(mut b, 0, last); i = 1 }
+    }
+    std.bytes.store_u32_le_slice(mut b, 0, 2147483648)
+    b
+}
+
+fn mt_refill(mut b: Vec<u8>) {
+    let first = std.bytes.load_u32_le(b, 0)
+    for j in 0..MT_N {
+        let next = std.bytes.load_u32_le(b, (j + 1) % MT_N * 4)
+        let far = std.bytes.load_u32_le(b, (j + MT_M) % MT_N * 4)
+        let mixed = first & 2147483648 | next & 2147483647
+        std.bytes.store_u32_le_slice(mut b, j * 4, far ^ mixed >> 1 ^ (if next & 1 == 1 { 2567483615 } else { 0 }))
+        first = next
+    }
+}
+
+fn mt_next(mut b: Vec<u8>) -> u32 {
+    let left = std.bytes.load_u32_le(b, MT_LEFT)
+    if left <= 1 { mt_refill(mut b); left = 624 } else { left = left - 1 }
+    std.bytes.store_u32_le_slice(mut b, MT_LEFT, left)
+    let y = std.bytes.load_u32_le(b, (MT_N - left.to_u64()) * 4)
+    y = y ^ y >> 11
+    y = y ^ y << 7 & 2636928640
+    y = y ^ y << 15 & 4022730752
+    y ^ y >> 18
+}
+
+/// The words of an integer without its sign, lowest first. At least one.
+fn Vm.words_of(vm: Vm, v: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let hex = vm.to_big(v).abs().to_str_radix(16)
+    let to = hex.len()
+    while to > 0 {
+        let from = if to >= 8 { to - 8 } else { 0 }
+        let w: u32 = 0
+        for i in from..to { w = w << 4 | digit_of(hex.byte(i)).to_u32() }
+        out.push(w)
+        to = from
+    }
+    out
+}
+fn Vm.of_words(mut vm: Vm, w: Vec<u32>) -> u64 {
+    let hex: Vec<u8> = []
+    let i = w.len()
+    while i > 0 {
+        i = i - 1
+        let at: u32 = 32
+        while at > 0 { at = at - 4; let d = (w[i] >> at & 15).to_u8(); hex.push(if d < 10 { '0' + d } else { 'a' - 10 + d }) }
+    }
+    let n = std.bigint.BigInt.parse_radix(std.text.from_utf8_lossy(hex), 16) ?? std.bigint.BigInt.zero()
+    vm.big(move n)
+}
+
+fn Vm.entropy(mut vm: Vm, n: u64) -> Vec<u8> needs { Os } fails { Rb } {
+    std.sys.Random.bytes(n) ?? { let _ = vm.raise("RuntimeError", "failed to get urandom")?; [] }
+}
+
+fn Vm.new_seed(mut vm: Vm) -> u64 needs { Os } fails { Rb } {
+    let b = vm.entropy(16)?
+    let w: Vec<u32> = []
+    for i in 0..4 { w.push(std.bytes.load_u32_le(b, i * 4)) }
+    // CRuby's guard, so that a seed always has the same number of words.
+    if w[3] <= 1 { w.push(1) }
+    vm.of_words(w)
+}
+/// rb: Random.new_seed/0
+fn random_new_seed(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.new_seed()? }
+
+/// rb: Random.urandom/1
+fn random_urandom(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let n = vm.want_int(vm.st[a.at + 1])?
+    if n < 0 { vm.raise("ArgumentError", "negative string size (or size too big)")? }
+    let b = vm.entropy(n.to_u64())?
+    vm.str_put(move Str { b: move b, enc: 0, frozen: false, cls: 0 })
+}
+
+/// Start an object's generator from a seed.
+fn Vm.mt_start(mut vm: Vm, of: u64, seed: u64) needs { Os } fails { Rb } {
+    let w = vm.words_of(seed)
+    let made = if w.len() <= 1 { mt_seed(if w.len() == 0 { 0 } else { w[0] }) } else {
+        if w[w.len() - 1] == 1 { w.truncate(w.len() - 1) }
+        mt_seed_words(w)
+    }
+    let state = vm.str_put(move Str { b: move made, enc: 0, frozen: false, cls: 0 })
+    let at_state = vm.intern("@__mt")
+    let at_seed = vm.intern("@__seed")
+    vm.iv_set(of, at_state, state)?
+    vm.iv_put(of, at_seed, seed)
+}
+/// rb: Random.__start/2
+fn random_start(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mt_start(vm.st[a.at + 1], vm.st[a.at + 2])?; NIL }
+
+/// Where an object's generator is, starting it if need be. None when the object makes its numbers some other way.
+fn Vm.mt_of(mut vm: Vm, of: u64) -> Option<u64> needs { Os } fails { Rb } {
+    let default = of == cls_val(vm.c.random)
+    if !default && !(kind(of) == K_OBJECT && vm.is_a(of, vm.c.random)) { return .None }
+    let id = vm.intern("@__mt")
+    let s = vm.iv_get(of, id)
+    if s == UNDEF {
+        let seed = vm.new_seed()?
+        vm.mt_start(of, seed)?
+        s = vm.iv_get(of, id)
+    }
+    .Some(slot(s))
+}
+
+fn Vm.call_public(mut vm: Vm, of: u64, name: str, x: u64) -> u64 needs { Os } fails { Rb } {
+    let id = vm.intern(name)
+    if vm.responds(of, id, false)? { return vm.call(of, id, [x], NIL)? }
+    let send = vm.intern("public_send")
+    vm.call(of, send, [sym(id), x], NIL)?
+}
+
+/// Bytes from an object that is not a Random.
+fn Vm.foreign_bytes(mut vm: Vm, of: u64, n: u64) -> Vec<u8> needs { Os } fails { Rb } {
+    let v = vm.call_public(of, "bytes", int(n.to_i64()))?
+    if kind(v) != K_STR { vm.raise("TypeError", "wrong argument type ${vm.kind_name(v)?} (expected String)")? }
+    let l = vm.strs[slot(v)].b.len()
+    if l < n { vm.raise("RangeError", "random data too short $l")? }
+    if l > n { vm.raise("RangeError", "random data too long $l")? }
+    vm.strs[slot(v)].b.clone()
+}
+
+/// A number from 0 to `limit`.
+fn Vm.rand_upto(mut vm: Vm, of: u64, limit: u64) -> u64 needs { Os } fails { Rb } {
+    if limit == 0 { return 0 }
+    let mask = std.u64.MAX >> limit.leading_zeros()
+    if vm.mt_of(of)? is .Some(s) {
+        loop {
+            let r: u64 = 0
+            if limit > 4294967295 {
+                r = mt_next(mut vm.strs[s].b).to_u64() << 32 & mask
+                if r > limit { continue }
+            }
+            r = (r | mt_next(mut vm.strs[s].b).to_u64()) & mask
+            if r <= limit { return r }
+        }
+    }
+    let width = 64 - limit.leading_zeros()
+    let full = width > 32
+    let bits: u64 = 0
+    let rest: u64 = 0
+    loop {
+        if mask & ~rest != 0 {
+            let b = vm.foreign_bytes(of, if full { 8 } else { 4 })?
+            bits = if full { std.bytes.load_u64_le(b, 0) } else { std.bytes.load_u32_le(b, 0).to_u64() }
+            rest = if full { std.u64.MAX } else { 4294967295 }
+        }
+        let r = bits & mask
+        bits = if width == 64 { 0 } else { bits >> width.to_u32() }
+        rest = if width == 64 { 0 } else { rest >> width.to_u32() }
+        if r <= limit { return r }
+    }
+}
+
+/// An Integer from 0 to an Integer.
+/// rb: Random.__int/2
+fn random_int(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let of = vm.st[a.at + 1]
+    let limit = vm.st[a.at + 2]
+    if is_int(limit) { let r = vm.rand_upto(of, to_int(limit).to_u64())?; return int(r.to_i64()) }
+    let top = vm.words_of(limit)
+    let n = top.len()
+    let first = std.u32.MAX >> top[n - 1].leading_zeros()
+    let mt = vm.mt_of(of)?
+    let r = Vec.filled<u32>(n, 0)
+    loop {
+        let given: Vec<u8> = if mt is .None { vm.foreign_bytes(of, n * 4)? } else { [] }
+        let i = n
+        // Below the limit already, whatever the rest is.
+        let below = false
+        let over = false
+        while i > 0 && !over {
+            i = i - 1
+            let w = if mt is .Some(s) { mt_next(mut vm.strs[s].b) } else { std.bytes.load_u32_le(given, (n - 1 - i) * 4) }
+            if i == n - 1 { w = w & first }
+            if !below { if w > top[i] { over = true } else if w < top[i] { below = true } }
+            r[i] = w
+        }
+        if !over { return vm.of_words(r) }
+    }
+}
+
+/// An index below `n`, as Array's methods ask any object for one.
+fn Vm.rand_index(mut vm: Vm, of: u64, n: u64) -> u64 needs { Os } fails { Rb } {
+    if vm.mt_of(of)? is .Some(_) { return vm.rand_upto(of, n - 1)? }
+    let v = vm.want_integer(vm.call_public(of, "rand", int(n.to_i64()))?)?
+    let r = vm.want_int(v)?
+    if r < 0 { vm.raise("RangeError", "random number too small $r")? }
+    if r.to_u64() >= n { vm.raise("RangeError", "random number too big $r")? }
+    r.to_u64()
+}
+
+/// A float from 0 to 1, without the 1 when `open`.
+/// rb: Random.__real/2
+fn random_real(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let of = vm.st[a.at + 1]
+    let (x, y) = if vm.mt_of(of)? is .Some(s) { let x = mt_next(mut vm.strs[s].b); (x, mt_next(mut vm.strs[s].b)) } else {
+        let b = vm.foreign_bytes(of, 8)?
+        (std.bytes.load_u32_le(b, 0), std.bytes.load_u32_le(b, 4))
+    }
+    let n = if truthy(vm.st[a.at + 2]) { (x >> 5).to_u64() << 26 | (y >> 6).to_u64() } else {
+        // The top 64 bits of the 64 bit number times 2**53 + 1.
+        let w = x.to_u64() << 32 | y.to_u64()
+        let low = w << 53
+        (w >> 11) + (if low > std.u64.MAX - w { 1 } else { 0 })
+    }
+    vm.float(n.to_f64() * 1.1102230246251565e-16)
+}
+
+/// rb: Random.__bytes/2
+fn random_bytes(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let n = vm.want_int(vm.st[a.at + 2])?
+    if n < 0 { vm.raise("ArgumentError", "negative string size (or size too big)")? }
+    let out = Vec.filled<u8>(n.to_u64(), 0)
+    if vm.mt_of(vm.st[a.at + 1])? is .Some(s) {
+        let w: u32 = 0
+        for i in 0..out.len() {
+            if i & 3 == 0 { w = mt_next(mut vm.strs[s].b) }
+            out[i] = (w & 255).to_u8()
+            w = w >> 8
+        }
+    }
+    vm.str_put(move Str { b: move out, enc: 0, frozen: false, cls: 0 })
+}
+
+/// [state, left], for ==, Marshal and the private readers.
+/// rb: Random.__state/1
+fn random_state(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.mt_of(vm.st[a.at + 1])? ?? 0
+    let w: Vec<u32> = []
+    for i in 0..MT_N { w.push(std.bytes.load_u32_le(vm.strs[s].b, i * 4)) }
+    let left = std.bytes.load_u32_le(vm.strs[s].b, MT_LEFT)
+    let n = vm.of_words(w)
+    vm.arr_new([n, int(left.to_i64())])
+}
+/// rb: Random.__restore/4
+fn random_restore(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let of = vm.st[a.at + 1]
+    let w = vm.words_of(vm.st[a.at + 2])
+    let left = vm.want_int(vm.st[a.at + 3])?
+    if left < 0 || left > 624 { vm.raise("ArgumentError", "wrong value")? }
+    let b = Vec.filled<u8>(MT_LEFT + 4, 0)
+    for i in 0..MT_N { if i < w.len() { std.bytes.store_u32_le_slice(mut b, i * 4, w[i]) } }
+    std.bytes.store_u32_le_slice(mut b, MT_LEFT, left.to_u32())
+    let state = vm.str_put(move Str { b: move b, enc: 0, frozen: false, cls: 0 })
+    let at_state = vm.intern("@__mt")
+    let at_seed = vm.intern("@__seed")
+    vm.iv_set(of, at_state, state)?
+    vm.iv_put(of, at_seed, vm.st[a.at + 4])
+    of
+}
+
+/// rb: Array#__shuffle/1
+fn arr_shuffle(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    vm.arr_writable(me)?
+    let n = vm.arrs[slot(me)].v.len()
+    let i = n
+    while i > 0 {
+        let j = vm.rand_index(vm.st[a.at + 1], i)?
+        if vm.arrs[slot(me)].v.len() != n { vm.raise("RuntimeError", "modified during shuffle")? }
+        i = i - 1
+        let x = vm.arrs[slot(me)].v[i]
+        vm.arrs[slot(me)].v[i] = vm.arrs[slot(me)].v[j]
+        vm.arrs[slot(me)].v[j] = x
+    }
+    me
+}
+
+/// Array#sample, with a count or without. The order is CRuby's, which depends on how many are asked for.
+/// rb: Array#__sample/3
+fn arr_sample(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let from = vm.st[a.at + 1]
+    let len = vm.arrs[slot(me)].v.len()
+    if truthy(vm.st[a.at + 2]) {
+        let i = if len < 2 { 0 } else { vm.rand_index(from, len)? }
+        return if i < vm.arrs[slot(me)].v.len() { vm.arrs[slot(me)].v[i] } else { NIL }
+    }
+    let asked = vm.want_int(vm.st[a.at + 3])?
+    if asked < 0 { vm.raise("ArgumentError", "negative sample number")? }
+    let n = if asked.to_u64() > len { len } else { asked.to_u64() }
+    let few = n <= 10
+    let picks: Vec<u64> = []
+    if few {
+        for i in 0..n { picks.push(vm.rand_index(from, len - i)?) }
+        let now = vm.arrs[slot(me)].v.len()
+        if now < len { for p in picks { if p >= now { return vm.arr_new([]) } } }
+        if n > now { n = now }
+        len = now
+    }
+    let out: Vec<u64> = []
+    if few {
+        // Each pick is a place among those not taken yet.
+        let taken: Vec<u64> = []
+        for i in 0..n {
+            let k = picks[i]
+            let j: u64 = 0
+            while j < i && k >= taken[j] { k = k + 1; j = j + 1 }
+            taken.insert(j, k) ?? ()
+            if k < len { out.push(vm.arrs[slot(me)].v[k]) }
+        }
+        return vm.arr_new(move out)
+    }
+    // Swapping places from the front, in a copy that the numbers' maker cannot change.
+    out = vm.arrs[slot(me)].v.clone()
+    let kept = vm.arr_new(move out)
+    for i in 0..n {
+        let j = vm.rand_index(from, len - i)? + i
+        let x = vm.arrs[slot(kept)].v[j]
+        vm.arrs[slot(kept)].v[j] = vm.arrs[slot(kept)].v[i]
+        vm.arrs[slot(kept)].v[i] = x
+    }
+    vm.arrs[slot(kept)].v.truncate(n)
+    kept
+}

@@ -217,15 +217,15 @@ class Rational < Numeric
     def __from(value, must = true)
       return value if Rational === value
 
-      unless value.respond_to?(:to_r, true)
+      unless Numeric.__can?(value, :to_r)
         return nil unless must
 
-        raise TypeError, "can't convert #{value.nil? || value == true || value == false ? value.inspect : value.class} into Rational"
+        raise TypeError, "can't convert #{Numeric.__name(value)} into Rational"
       end
       made = value.__send__(:to_r)
-      return made if Rational === made || (made.nil? && !must)
+      return made if Rational === made || (nil.equal?(made) && !must)
 
-      raise TypeError, "can't convert #{value.class} to Rational (#{value.class}#to_r gives #{made.class})"
+      raise TypeError, "can't convert #{Numeric.__name(value)} to Rational (#{Numeric.__name(value)}#to_r gives #{Numeric.__name(made)})"
     end
 
     # nil when the text is not a number and `strict`; a Float when it is out of any range.
@@ -274,10 +274,10 @@ class Rational < Numeric
         end
         found
       else
-        return value if value.respond_to?(:to_r)
+        return value if Numeric.__can?(value, :to_r)
 
         begin
-          made = value.respond_to?(:to_int, true) ? value.__send__(:to_int) : nil
+          made = Numeric.__can?(value, :to_int) ? value.__send__(:to_int) : nil
         rescue Exception
           made = nil
         end
@@ -293,13 +293,13 @@ class Rational < Numeric
     end
 
     def __convert(a, b, alone, exception)
-      if a.nil? || (b.nil? && !alone)
+      if nil.equal?(a) || (nil.equal?(b) && !alone)
         return nil unless exception
 
         raise TypeError, "can't convert nil into Rational"
       end
       a = __part(a, exception)
-      return nil if a.nil?
+      return nil if nil.equal?(a)
 
       if alone
         return a if Rational === a
@@ -313,7 +313,7 @@ class Rational < Numeric
         end
       end
       b = __part(b, exception)
-      return nil if b.nil?
+      return nil if nil.equal?(b)
       return a if Rational === a && !(Float === b) && b == 1
 
       unless exception

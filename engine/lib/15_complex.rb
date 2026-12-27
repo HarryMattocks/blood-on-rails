@@ -378,24 +378,22 @@ class Complex < Numeric
     end
 
     def __from(value)
-      unless value.respond_to?(:to_c, true)
-        raise TypeError, "can't convert #{value == true || value == false ? value.inspect : value.class} into Complex"
-      end
+      raise TypeError, "can't convert #{Numeric.__name(value)} into Complex" unless Numeric.__can?(value, :to_c)
 
       made = value.__send__(:to_c)
       return made if Complex === made
 
-      raise TypeError, "can't convert #{value.class} to Complex (#{value.class}#to_c gives #{made.class})"
+      raise TypeError, "can't convert #{Numeric.__name(value)} to Complex (#{Numeric.__name(value)}#to_c gives #{Numeric.__name(made)})"
     end
 
     def __convert(a, b, alone, exception)
-      if a.nil? || (b.nil? && !alone)
+      if nil.equal?(a) || (nil.equal?(b) && !alone)
         return nil unless exception
 
         raise TypeError, "can't convert nil into Complex"
       end
       a = __part(a, exception)
-      return nil if a.nil?
+      return nil if nil.equal?(a)
 
       if alone
         return a if Complex === a || (Numeric === a && !a.real?)
@@ -409,7 +407,7 @@ class Complex < Numeric
         end
       end
       b = __part(b, exception)
-      return nil if b.nil?
+      return nil if nil.equal?(b)
       return a if Complex === a && !(Float === b) && b == 0
       if Numeric === a && Numeric === b && !((Complex === a ? a.__real? : a.real?) && (Complex === b ? b.__real? : b.real?))
         return __add(a, __mul(b, I))

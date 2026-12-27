@@ -152,29 +152,6 @@ module Kernel
     block
   end
 
-  def Integer(value, base = nil, exception: true)
-    case value
-    when Integer then return value
-    when Float
-      return exception ? value.to_i : (value.finite? ? value.to_i : nil)
-    when String
-      found = value.__to_i(base || 0)
-      return found if found
-      return nil unless exception
-
-      raise ArgumentError, "invalid value for Integer(): #{value.inspect}"
-    when nil
-      return nil unless exception
-
-      raise TypeError, "can't convert nil into Integer"
-    end
-    return value.to_int if value.respond_to?(:to_int)
-    return value.to_i if value.respond_to?(:to_i)
-    return nil unless exception
-
-    raise TypeError, "can't convert #{value.class} into Integer"
-  end
-
   def String(value) = value.respond_to?(:to_str) ? value.to_str : value.to_s
 
   def Array(value)
@@ -213,7 +190,6 @@ module Kernel
   end
 
   def autoload(name, path) = Object.autoload(name, path)
-  def srand(seed = 0) = 0
   def fork = raise(NotImplementedError, "fork() function is unimplemented on this machine")
 end
 
