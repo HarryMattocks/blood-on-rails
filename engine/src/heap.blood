@@ -335,7 +335,7 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
     let marked = vm.gc_clock()
     // What is not marked goes back to its free list. Keep small buffers warm to avoid malloc/free churn.
     vm.heap.free[K_STR].clear()
-    for i in 0..vm.strs.len() { if !bit(vm.heap.marks[K_STR], i) { if vm.strs[i].b.cap() > 64 { vm.strs[i] = Str { b: [], enc: 1, frozen: false, cls: 0 } } else { vm.strs[i].b.clear(); vm.strs[i].cls = 0; vm.strs[i].frozen = false; vm.strs[i].state = 0 }; vm.heap.free[K_STR].push(i.to_u32()) } }
+    for i in 0..vm.strs.len() { if !bit(vm.heap.marks[K_STR], i) { if vm.strs[i].b.cap() > 64 { vm.strs[i] = Str { b: [], enc: 1, frozen: false, cls: 0 } } else { vm.strs[i].b.clear(); vm.strs[i].cls = 0; vm.strs[i].frozen = false; vm.strs[i].state = 0; vm.strs[i].ended = false }; vm.heap.free[K_STR].push(i.to_u32()) } }
     vm.heap.free[K_ARRAY].clear()
     for i in 0..vm.arrs.len() { if !bit(vm.heap.marks[K_ARRAY], i) { if vm.arrs[i].v.cap() > 16 { vm.arrs[i] = Arr { v: [], frozen: false, cls: 0 } } else { vm.arrs[i].v.clear(); vm.arrs[i].cls = 0; vm.arrs[i].frozen = false }; vm.heap.free[K_ARRAY].push(i.to_u32()) } }
     vm.heap.free[K_HASH].clear()

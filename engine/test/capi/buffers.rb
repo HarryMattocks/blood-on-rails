@@ -13,3 +13,6 @@ p B.drop(s).instance_variables
 p B.keep(30)
 o = B.hide(Object.new)
 p o.instance_variables, o.inspect.include?("secret"), B.hidden(o)
+s = +"ab"
+sizes = 5.times.map { s << "cdefghi"; B.cstr(s) }
+p sizes, 50.times.map { |i| B.cstr("n#{i}" * (i % 5)) }.sum

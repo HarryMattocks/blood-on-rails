@@ -1732,6 +1732,7 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                                 b.push_bytes(vm.strs[yi].b)
                                 vm.strs[xi].b = move b
                                 vm.strs[xi].state = if p == S_ASCII && q == S_ASCII { S_ASCII } else { 0 }
+                                vm.strs[xi].ended = false
                                 vm.st.truncate(top); pc = at + 3; continue
                             }
                         }
