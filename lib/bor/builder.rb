@@ -39,11 +39,15 @@ module Bor
       whole = @app.blockers.first
       @results = @app.routes.each_with_index.map do |r, i|
         next Result.new(r, nil, whole) if whole
+        next Result.new(r, nil, "a redirect or a mounted app") unless r.controller && r.action
         c = RouteCompiler.new(@app, r, i, @models)
         Result.new(r, c.compile, nil, c.partial)
       rescue Unsupported => e
         at = e.node.respond_to?(:location) && !e.message.include?(".erb") ? " (line #{e.node.location.start_line})" : ""
         Result.new(r, nil, e.message + at)
+      rescue StandardError, NotImplementedError => e
+        # A gap in this compiler must cost one route, not the build.
+        Result.new(r, nil, "compiler error: #{e.class}: #{e.message.lines.first.to_s.strip[0, 160]} (#{File.basename(e.backtrace.to_a.first.to_s)[/\A[^:]+:\d+/]})")
       end
       self
     end
