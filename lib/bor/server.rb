@@ -12,20 +12,22 @@ module Bor
       rails = free_port
       env = { "BOR_PORT" => @port.to_s, "BOR_RAILS_PORT" => rails.to_s, "BOR_COOKIE_KEY" => @app.cookie_key,
               "BOR_DATABASE" => @app.database, "BOR_BIND" => (@public ? "all" : nil), "BOR_TRACE" => (@trace ? "1" : nil) }
-      pids = Array.new(@workers) { Process.spawn(env, @binary) }
+      pids = Array.new(@workers) { start(env) }
       stopping = false
       # A native process that dies is started again, unless it cannot start at all.
       watcher = Thread.new do
         until stopping
           pid, status = Process.wait2(-1) rescue break
-          next if stopping || !pids.delete(pid)
+          next unless pids.delete(pid)
+          break if stopping
+          next if status.signaled? && [Signal.list["TERM"], Signal.list["INT"]].include?(status.termsig)
           if Process.clock_gettime(Process::CLOCK_MONOTONIC) - (@started || 0) < 2
             warn "bor: the native server stopped at start-up (#{status})"
             Process.kill(:TERM, Process.pid)
             break
           end
           warn "bor: a native server stopped (#{status}); starting another"
-          pids << Process.spawn(env, @binary)
+          pids << start(env)
         end
       end
       @started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -45,6 +47,9 @@ module Bor
     end
 
     private
+
+    # In its own process group, so Ctrl-C reaches this process alone and it stops them in order.
+    def start(env) = Process.spawn(env, @binary, pgroup: true)
 
     def free_port = TCPServer.open("127.0.0.1", 0) { |s| s.addr[1] }
   end

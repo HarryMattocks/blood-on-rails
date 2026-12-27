@@ -19,7 +19,7 @@ module Bor
     def self.boot(root)
       Dir.chdir(root)
       require File.join(root, "config/environment")
-      Rails.application.eager_load!
+      Rails.application.eager_load! unless Rails.application.config.eager_load
       new
     end
 
