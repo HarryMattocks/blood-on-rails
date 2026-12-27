@@ -5,7 +5,7 @@ namespace rb
 pub struct Rb { n: u8 }
 
 /// What built-in methods may ask of the machine.
-pub bundle Os = { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Libc, CFloat, Onig, Stacks, Sys, std.Unsafe, CEnc, CConv }
+pub bundle Os = { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Libc, CFloat, Onig, Stacks, Sys, std.Unsafe, CEnc, CConv, Prism }
 
 /// `enc` is a place in `Encoding.list`. `state` remembers what the bytes are (see encoding.blood) until they change:
 /// call `str_writable` before changing `b` or `enc`.

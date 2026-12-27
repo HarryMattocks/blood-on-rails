@@ -1,0 +1,1772 @@
+/// From Prism's tree to the one CRuby 3.3's own parser builds, so that compile.c's code can be followed node for node.
+/// The functions named after ones in parse.y do what those do, down to the line each node is given.
+namespace rb
+
+// What a node's fields a, b, c and d hold. "next" links nodes of a chain; 0 is no node.
+pub const N_SCOPE: u64 = 1 // number of its locals, ARGS, body, last line
+pub const N_BLOCK: u64 = 2 // statement, next, last of the chain (in the first)
+pub const N_IF: u64 = 3 // condition, then, else
+pub const N_UNLESS: u64 = 4 // condition, body, else
+pub const N_CASE: u64 = 5 // value, WHEN
+pub const N_CASE2: u64 = 6 // 0, WHEN
+pub const N_CASE3: u64 = 7 // value, IN
+pub const N_WHEN: u64 = 8 // values, body, next WHEN or the else
+pub const N_IN: u64 = 9 // pattern, body, next IN or the else
+pub const N_WHILE: u64 = 10 // condition, body, 1 when the condition comes first
+pub const N_UNTIL: u64 = 11
+pub const N_ITER: u64 = 12 // call, SCOPE
+pub const N_FOR: u64 = 13 // collection, SCOPE
+pub const N_FOR_MASGN: u64 = 14 // variable
+pub const N_BREAK: u64 = 15 // value
+pub const N_NEXT: u64 = 16
+pub const N_REDO: u64 = 17
+pub const N_RETRY: u64 = 18
+pub const N_BEGIN: u64 = 19 // body
+pub const N_RESCUE: u64 = 20 // body, RESBODY, else
+pub const N_RESBODY: u64 = 21 // classes, body, next
+pub const N_ENSURE: u64 = 22 // body, ensure
+pub const N_AND: u64 = 23
+pub const N_OR: u64 = 24
+pub const N_MASGN: u64 = 25 // value, targets, splat (or NO_NAME, or POSTARG)
+pub const N_LASGN: u64 = 26 // name, value
+pub const N_DASGN: u64 = 27
+pub const N_GASGN: u64 = 28
+pub const N_IASGN: u64 = 29
+pub const N_CDECL: u64 = 30 // name or 0, value, path
+pub const N_CVASGN: u64 = 31
+pub const N_OP_ASGN1: u64 = 32 // receiver, operator, arguments, value
+pub const N_OP_ASGN2: u64 = 33 // receiver, value, attribute, operator * 2 + 1 for `&.`
+pub const N_OP_ASGN_AND: u64 = 34 // variable, assignment
+pub const N_OP_ASGN_OR: u64 = 35
+pub const N_OP_CDECL: u64 = 36 // path, value, operator
+pub const N_CALL: u64 = 37 // receiver, method, arguments
+pub const N_OPCALL: u64 = 38
+pub const N_FCALL: u64 = 39
+pub const N_VCALL: u64 = 40
+pub const N_QCALL: u64 = 41
+pub const N_SUPER: u64 = 42 // arguments
+pub const N_ZSUPER: u64 = 43
+pub const N_LIST: u64 = 44 // item, next, then in the first: how many, and the last
+pub const N_ZLIST: u64 = 45
+pub const N_HASH: u64 = 46 // LIST of keys and values, 1 when in braces
+pub const N_RETURN: u64 = 47 // value
+pub const N_YIELD: u64 = 48 // arguments
+pub const N_LVAR: u64 = 49 // name
+pub const N_DVAR: u64 = 50
+pub const N_GVAR: u64 = 51
+pub const N_IVAR: u64 = 52
+pub const N_CONST: u64 = 53
+pub const N_CVAR: u64 = 54
+pub const N_NTH_REF: u64 = 55 // number
+pub const N_BACK_REF: u64 = 56 // character
+pub const N_MATCH: u64 = 57 // literal
+pub const N_MATCH2: u64 = 58 // regexp, value, assignments of its named groups
+pub const N_MATCH3: u64 = 59
+pub const N_LIT: u64 = 60 // literal
+pub const N_STR: u64 = 61 // text
+pub const N_DSTR: u64 = 62 // text or 0, LIST of the rest
+pub const N_XSTR: u64 = 63
+pub const N_DXSTR: u64 = 64
+pub const N_EVSTR: u64 = 65 // code
+pub const N_DREGX: u64 = 66 // as DSTR, then options
+pub const N_ONCE: u64 = 67 // body
+pub const N_ARGS: u64 = 68 // number of its Params
+pub const N_OPT_ARG: u64 = 69 // assignment, next
+pub const N_KW_ARG: u64 = 70
+pub const N_POSTARG: u64 = 71 // splat or NO_NAME, LIST
+pub const N_ARGSCAT: u64 = 72 // arguments, more
+pub const N_ARGSPUSH: u64 = 73
+pub const N_SPLAT: u64 = 74 // value
+pub const N_DEFN: u64 = 75 // name, SCOPE
+pub const N_DEFS: u64 = 76 // receiver, name, SCOPE
+pub const N_ALIAS: u64 = 77
+pub const N_VALIAS: u64 = 78
+pub const N_UNDEF: u64 = 79
+pub const N_CLASS: u64 = 80 // path, SCOPE, superclass
+pub const N_MODULE: u64 = 81
+pub const N_SCLASS: u64 = 82 // value, SCOPE
+pub const N_COLON2: u64 = 83 // left side, name
+pub const N_COLON3: u64 = 84 // 0, name
+pub const N_DOT2: u64 = 85
+pub const N_DOT3: u64 = 86
+pub const N_FLIP2: u64 = 87
+pub const N_FLIP3: u64 = 88
+pub const N_SELF: u64 = 89 // 1 when written bare, so that private methods may be called on it
+pub const N_NIL: u64 = 90
+pub const N_TRUE: u64 = 91
+pub const N_FALSE: u64 = 92
+pub const N_ERRINFO: u64 = 93
+pub const N_DEFINED: u64 = 94
+pub const N_POSTEXE: u64 = 95
+pub const N_DSYM: u64 = 96
+pub const N_ATTRASGN: u64 = 97 // receiver, method, arguments
+pub const N_LAMBDA: u64 = 98 // SCOPE
+pub const N_ARYPTN: u64 = 99 // class, before, rest, after
+pub const N_FNDPTN: u64 = 100 // class, before, middle, after
+pub const N_HSHPTN: u64 = 101 // class, HASH, rest
+pub const N_ERROR: u64 = 102
+pub const N_BLOCK_PASS: u64 = 103 // other arguments, block
+
+/// Marks in place of a node or a name.
+pub const NO_NAME: u64 = 2199023255552
+pub const REQUIRED: u64 = 2199023255553
+pub const OR_OP: u64 = 2199023255554
+pub const AND_OP: u64 = 2199023255555
+
+fn Comp.mk(mut c: Comp, k: u64, line: i64, a: u64, b: u64, d: u64) -> u64 {
+    c.nodes.push(Nd { k, line, a, b, c: d, d: 0, nl: false })
+    c.nodes.len() - 1
+}
+
+/// Compile the program in `c.src` as code of this kind, and return its number in the image, plus one. 0 when it cannot be.
+pub fn Comp.program(mut c: Comp, root: u64, name: str, kind: u64, at: i64) -> u64 {
+    if root == 0 { return 0 }
+    c.nodes = [Nd { k: 0, line: 0, a: 0, b: 0, c: 0, d: 0, nl: false }]
+    c.params = []
+    c.tables = []
+    c.begins = 0
+    c.depth = 0
+    c.deep = kind == T_EVAL
+    let line = c.first
+    let own = c.names_at(root, PROGRAM_LOCALS, [])
+    let body = c.stmts(c.at(root, PROGRAM_STATEMENTS), line)
+    let all = c.block_append(c.begins, body)
+    c.tables.push(move own)
+    let scope = c.mk(N_SCOPE, line, c.tables.len() - 1, 0, all)
+    if c.bad.len() > 0 || c.lacking.len() > 0 { return 0 }
+    let id = c.id(name)
+    let number = c.iseqs.len()
+    c.iseqs.push([])
+    let up = c.s
+    c.open(kind, id, at, up, true)
+    let l = c.list()
+    c.gen_body(l, scope)
+    c.finish(l, number)
+    c.scopes.truncate(c.s)
+    c.s = up
+    if c.bad.len() > 0 || c.lacking.len() > 0 { 0 } else { c.iseq_base + number + 1 }
+}
+
+/// `args`, then the names in a list of locals that are not among them.
+fn Comp.names_at(mut c: Comp, n: u64, field: u64, args: Vec<u64>) -> Vec<u64> {
+    let out = args.clone()
+    let from = c.at(n, field + 1)
+    for i in 0..c.at(n, field) {
+        let id = c.consts[c.names[from + i].to_u64() - 1]
+        if !args.contains(id) { out.push(id) }
+    }
+    out
+}
+
+// ---------- parse.y's helpers ----------
+
+fn Comp.remove_begin(c: Comp, n: u64) -> u64 {
+    let i = n
+    while i != 0 && c.nodes[i].k == N_BEGIN && c.nodes[i].a != 0 { i = c.nodes[i].a }
+    i
+}
+fn Comp.newline(mut c: Comp, n: u64) -> u64 {
+    let i = c.remove_begin(n)
+    if i != 0 { c.nodes[i].nl = true }
+    i
+}
+fn Comp.fixpos(mut c: Comp, n: u64, from: u64) { if n != 0 && from != 0 { c.nodes[n].line = c.nodes[from].line } }
+fn Comp.line_of(c: Comp, n: u64) -> i64 { c.nodes[n].line }
+fn Comp.empty(mut c: Comp, line: i64) -> u64 { c.mk(N_BEGIN, line, 0, 0, 0) }
+
+fn Comp.block_append(mut c: Comp, head: u64, tail: u64) -> u64 {
+    if tail == 0 { return head }
+    if head == 0 { return tail }
+    let h = head
+    if c.k(h) != N_BLOCK { h = c.mk(N_BLOCK, c.line_of(head), head, 0, 0); c.nodes[h].c = h }
+    let t = tail
+    if c.k(t) != N_BLOCK { t = c.mk(N_BLOCK, c.line_of(tail), tail, 0, 0); c.nodes[t].c = t }
+    c.nodes[c.nodes[h].c].b = t
+    c.nodes[h].c = c.nodes[t].c
+    h
+}
+
+fn Comp.new_list(mut c: Comp, item: u64, line: i64) -> u64 {
+    let l = c.mk(N_LIST, line, item, 0, 1)
+    c.nodes[l].d = l
+    l
+}
+fn Comp.list_of(mut c: Comp, item: u64) -> u64 { let line = c.line_of(item); c.new_list(item, line) }
+fn Comp.list_append(mut c: Comp, l: u64, item: u64) -> u64 {
+    let e = c.list_of(item)
+    if l == 0 { return e }
+    c.nodes[c.nodes[l].d].b = e
+    c.nodes[l].d = e
+    c.nodes[l].c = c.nodes[l].c + 1
+    l
+}
+fn Comp.list_concat(mut c: Comp, head: u64, tail: u64) -> u64 {
+    c.nodes[c.nodes[head].d].b = tail
+    c.nodes[head].d = c.nodes[tail].d
+    c.nodes[head].c = c.nodes[head].c + c.nodes[tail].c
+    head
+}
+
+fn Comp.arg_append(mut c: Comp, args: u64, item: u64, line: i64) -> u64 {
+    if args == 0 { return c.list_of(item) }
+    match c.k(args) {
+        N_LIST => { return c.list_append(args, item) },
+        N_BLOCK_PASS => { let h = c.arg_append(c.nodes[args].a, item, line); c.nodes[args].a = h; return args },
+        N_ARGSPUSH => {
+            let one = c.list_of(c.nodes[args].b)
+            c.nodes[args].b = c.list_append(one, item)
+            c.nodes[args].k = N_ARGSCAT
+            return args
+        },
+        N_ARGSCAT => { if c.k(c.nodes[args].b) == N_LIST { let b = c.list_append(c.nodes[args].b, item); c.nodes[args].b = b; return args } },
+        _ => (),
+    }
+    c.mk(N_ARGSPUSH, line, args, item, 0)
+}
+fn Comp.arg_concat(mut c: Comp, args: u64, more: u64, line: i64) -> u64 {
+    match c.k(args) {
+        N_BLOCK_PASS => {
+            let h = c.nodes[args].a
+            let new = if h != 0 { c.arg_concat(h, more, line) } else { c.new_list(more, line) }
+            c.nodes[args].a = new
+            return args
+        },
+        N_ARGSPUSH => {
+            if c.k(more) == N_LIST {
+                let one = c.new_list(c.nodes[args].b, line)
+                c.nodes[args].b = c.list_concat(one, more)
+                c.nodes[args].k = N_ARGSCAT
+                return args
+            }
+        },
+        N_ARGSCAT => { if c.k(more) == N_LIST && c.k(c.nodes[args].b) == N_LIST { let b = c.list_concat(c.nodes[args].b, more); c.nodes[args].b = b; return args } },
+        _ => (),
+    }
+    c.mk(N_ARGSCAT, line, args, more, 0)
+}
+fn Comp.splat_array(c: Comp, n: u64) -> u64 {
+    let i = if c.k(n) == N_SPLAT { c.nodes[n].a } else { n }
+    if c.k(i) == N_LIST { i } else { 0 }
+}
+fn Comp.last_arg_append(mut c: Comp, args: u64, item: u64, line: i64) -> u64 {
+    let l = c.splat_array(args)
+    if l != 0 { c.list_append(l, item) } else { c.arg_append(args, item, line) }
+}
+fn Comp.rest_arg_append(mut c: Comp, args: u64, rest: u64, line: i64) -> u64 {
+    if c.k(rest) == N_LIST { let l = c.splat_array(args); if l != 0 { return c.list_concat(l, rest) } }
+    c.arg_concat(args, rest, line)
+}
+
+// ---------- strings ----------
+
+fn plain(b: [u8]) -> bool { for x in b { if x >= 128 { return false } } ; true }
+
+/// Two texts as one.
+fn Comp.glue(mut c: Comp, x: u64, y: u64) -> u64 {
+    let a = c.name_text(x).to_vec()
+    let more = c.name_text(y).to_vec()
+    if more.len() == 0 { return x }
+    let e = if !plain(more) { c.enc_of(y) } else { c.enc_of(x) }
+    if !plain(a) && !plain(more) && c.enc_of(x) != c.enc_of(y) {
+        c.wrong(c.first, "string literal encodings differ (${enc_name(c.enc_of(x))} / ${enc_name(c.enc_of(y))})")
+    }
+    append(mut a, more)
+    c.text(a, e)
+}
+
+fn Comp.new_dstr(mut c: Comp, item: u64, line: i64) -> u64 {
+    let none = c.text([], c.enc)
+    let l = c.list_of(item)
+    c.mk(N_DSTR, line, none, l, 0)
+}
+fn Comp.evstr2dstr(mut c: Comp, n: u64) -> u64 { if c.k(n) == N_EVSTR { let line = c.line_of(n); c.new_dstr(n, line) } else { n } }
+fn Comp.dstr_append(mut c: Comp, d: u64, item: u64) { let l = c.list_append(c.nodes[d].b, item); c.nodes[d].b = l }
+
+/// Where text added to the end of a string goes: the string itself or its last piece, 0 when that is code.
+fn Comp.tail_text(c: Comp, n: u64) -> u64 {
+    if c.k(n) == N_STR || c.nodes[n].b == 0 { return n }
+    let last = c.nodes[c.nodes[c.nodes[n].b].d].a
+    if c.k(last) == N_STR { last } else { 0 }
+}
+
+fn Comp.literal_concat(mut c: Comp, first: u64, tail: u64, line: i64) -> u64 {
+    if first == 0 { return tail }
+    if tail == 0 { return first }
+    let head = if c.k(first) == N_EVSTR { c.new_dstr(first, line) } else { first }
+    match c.k(tail) {
+        N_STR => {
+            let to = c.tail_text(head)
+            if to != 0 { let t = c.glue(c.nodes[to].a, c.nodes[tail].a); c.nodes[to].a = t } else { c.dstr_append(head, tail) }
+        },
+        N_DSTR => {
+            if c.k(head) == N_STR {
+                let t = c.glue(c.nodes[head].a, c.nodes[tail].a)
+                c.nodes[tail].a = t
+                return tail
+            }
+            let more = c.nodes[tail].b
+            let to = c.tail_text(head)
+            if to != 0 {
+                let t = c.glue(c.nodes[to].a, c.nodes[tail].a)
+                c.nodes[to].a = t
+            } else {
+                let s = c.mk(N_STR, line, c.nodes[tail].a, 0, 0)
+                c.dstr_append(head, s)
+            }
+            if more != 0 {
+                if c.nodes[head].b == 0 { c.nodes[head].b = more } else { let l = c.list_concat(c.nodes[head].b, more); c.nodes[head].b = l }
+            }
+        },
+        _ => {
+            if c.k(head) == N_STR { c.nodes[head].k = N_DSTR; c.nodes[head].b = 0 }
+            c.dstr_append(head, tail)
+        },
+    }
+    head
+}
+
+fn Comp.str_enc(c: Comp, n: u64) -> u8 {
+    if c.flag(n, PF_STRING_FORCED_UTF8_ENCODING) { 1 } else if c.flag(n, PF_STRING_FORCED_BINARY_ENCODING) { 0 } else { c.enc }
+}
+fn Comp.str_node(mut c: Comp, n: u64) -> u64 {
+    let b = c.chars(n, STRING_UNESCAPED).to_vec()
+    let e = c.str_enc(n)
+    let t = c.text(b, e)
+    // Text without quotes of its own is said to be where it ends.
+    let line = if c.has(n, STRING_OPENING_LOC) { c.start(n) } else { c.line_at(c.at(n, 1) + c.at(n, 2)) }
+    c.mk(N_STR, line, t, 0, 0)
+}
+
+/// One piece of a string with code in it.
+fn Comp.piece(mut c: Comp, n: u64) -> u64 {
+    match c.type(n) {
+        P_STRING => { if c.at(n, STRING_UNESCAPED + 1) == 0 { 0 } else { c.str_node(n) } },
+        P_EMBEDDED_STATEMENTS => {
+            let line = c.start(n)
+            let body = c.stmts(c.at(n, EMBEDDED_STATEMENTS_STATEMENTS), line)
+            c.nodes[body].nl = false
+            if c.k(body) == N_STR { c.nodes[body].k = N_DSTR; c.nodes[body].b = 0; return body }
+            if c.k(body) == N_EVSTR { return body }
+            c.mk(N_EVSTR, line, body, 0, 0)
+        },
+        P_EMBEDDED_VARIABLE => {
+            let line = c.start(n)
+            let v = c.low(c.at(n, EMBEDDED_VARIABLE_VARIABLE))
+            c.mk(N_EVSTR, line, v, 0, 0)
+        },
+        P_INTERPOLATED_STRING => c.string1(n),
+        _ => c.low(n),
+    }
+}
+
+/// The pieces put together, 0 when there are none.
+fn Comp.pieces(mut c: Comp, n: u64, field: u64) -> u64 {
+    let line = c.start(n)
+    let out: u64 = 0
+    let doc: u64 = 0
+    if c.has(n, 4) && c.at(n, 5) > 2 && c.src[c.at(n, 4)] == '<' && c.src[c.at(n, 4) + 1] == '<' { doc = match c.src[c.at(n, 4) + 2] { '~' => 2, '-' => 3, _ => 1 } }
+    for i in 0..c.count(n, field) {
+        let one = c.item(n, field, i)
+        let p = c.piece(one)
+        if doc > 0 && p != 0 && c.type(one) == P_STRING {
+            // In a heredoc, each line of an indented one stands alone, and otherwise the last text is where `<<` is.
+            if doc == 2 { let at = c.start(one); c.nodes[p].line = at }
+            else {
+                let split = if doc == 3 { c.joined_line(one) } else { 0 }
+                if split != 0 { c.nodes[p].line = split - 1 } else if i + 1 == c.count(n, field) { c.nodes[p].line = line }
+            }
+        }
+        out = c.literal_concat(out, p, line)
+    }
+    out
+}
+
+/// In `<<-`, a text is cut after a line that ends in a backslash, so it has the line of the first of those:
+/// that line (plus one), or 0 when there is none.
+fn Comp.joined_line(mut c: Comp, n: u64) -> i64 {
+    let i = c.at(n, 1)
+    let end = i + c.at(n, 2)
+    while i + 1 < end {
+        if c.src[i] != '\\' { i = i + 1; continue }
+        if c.src[i + 1] == '\n' || c.src[i + 1] == '\r' && i + 2 < end && c.src[i + 2] == '\n' { return c.line_at(i) + 1 }
+        i = i + 2
+    }
+    0
+}
+
+fn Comp.string1(mut c: Comp, n: u64) -> u64 {
+    let s = c.pieces(n, INTERPOLATED_STRING_PARTS)
+    if s == 0 { return 0 }
+    if c.has(n, INTERPOLATED_STRING_OPENING_LOC) {
+        let at = c.at(n, INTERPOLATED_STRING_OPENING_LOC)
+        if c.at(n, INTERPOLATED_STRING_OPENING_LOC + 1) > 2 && c.src[at] == '<' && c.src[at + 2] == '~' && c.k(s) == N_DSTR && c.nodes[s].b == 0 {
+            c.nodes[s].k = N_STR
+        }
+    }
+    // Strings side by side have the line of the first one with code in it.
+    if c.has(n, INTERPOLATED_STRING_OPENING_LOC) || c.k(s) == N_STR { let line = c.start(n); c.nodes[s].line = line }
+    s
+}
+
+fn Comp.strings(mut c: Comp, n: u64) -> u64 {
+    let s = c.string1(n)
+    if s == 0 { let t = c.text([], c.enc); let line = c.start(n); return c.mk(N_STR, line, t, 0, 0) }
+    c.evstr2dstr(s)
+}
+
+fn Comp.sym_lit(mut c: Comp, id: u64, line: i64) -> u64 { let v = c.val_sym(id); c.mk(N_LIT, line, v, 0, 0) }
+
+fn Comp.symbol(mut c: Comp, n: u64) -> u64 {
+    let b = c.chars(n, SYMBOL_UNESCAPED).to_vec()
+    let e: u8 = if c.flag(n, PF_SYMBOL_FORCED_UTF8_ENCODING) { 1 } else if c.flag(n, PF_SYMBOL_FORCED_BINARY_ENCODING) { 0 }
+        else if c.flag(n, PF_SYMBOL_FORCED_US_ASCII_ENCODING) { 2 } else { c.enc }
+    let id = c.name(b, e)
+    let line = c.start(n)
+    c.sym_lit(id, line)
+}
+
+fn Comp.dsym(mut c: Comp, n: u64) -> u64 {
+    let s = c.pieces(n, INTERPOLATED_SYMBOL_PARTS)
+    let line = c.start(n)
+    if s == 0 { let id = c.id(""); return c.sym_lit(id, line) }
+    // A word of %I[].
+    if !c.has(n, INTERPOLATED_SYMBOL_OPENING_LOC) { s = c.evstr2dstr(s) }
+    c.dsym_node(s, line)
+}
+fn Comp.dsym_node(mut c: Comp, s: u64, line: i64) -> u64 {
+    match c.k(s) {
+        N_STR => { let b = c.name_text(c.nodes[s].a).to_vec(); let e = c.enc_of(c.nodes[s].a); let id = c.name(b, e); c.sym_lit(id, line) },
+        N_DSTR => { c.nodes[s].k = N_DSYM; c.nodes[s].line = line; s },
+        _ => { let l = c.new_list(s, line); c.mk(N_DSYM, line, 0, l, 0) },
+    }
+}
+
+/// Ruby's numbers for a regexp's options.
+fn Comp.re_flags(c: Comp, n: u64) -> u64 {
+    let f: u64 = 0
+    if c.flag(n, PF_REGULAR_EXPRESSION_IGNORE_CASE) { f = f | 1 }
+    if c.flag(n, PF_REGULAR_EXPRESSION_EXTENDED) { f = f | 2 }
+    if c.flag(n, PF_REGULAR_EXPRESSION_MULTI_LINE) { f = f | 4 }
+    if c.flag(n, PF_REGULAR_EXPRESSION_ASCII_8BIT) { f = f | 32 }
+    if c.flag(n, PF_REGULAR_EXPRESSION_UTF_8 | PF_REGULAR_EXPRESSION_EUC_JP | PF_REGULAR_EXPRESSION_WINDOWS_31J) { f = f | 16 }
+    f
+}
+
+/// The encoding a regexp's text is in, by its options.
+fn Comp.re_enc(c: Comp, n: u64) -> u8 {
+    if c.flag(n, PF_REGULAR_EXPRESSION_UTF_8) { return UTF8 }
+    if c.flag(n, PF_REGULAR_EXPRESSION_ASCII_8BIT) { return BINARY }
+    if c.flag(n, PF_REGULAR_EXPRESSION_EUC_JP) { return enc_index(b"EUC-JP").to_u8() }
+    if c.flag(n, PF_REGULAR_EXPRESSION_WINDOWS_31J) { return enc_index(b"Windows-31J").to_u8() }
+    if c.enc == ASCII { BINARY } else { c.enc }
+}
+
+/// The encoding that characters, properties or escapes in a regexp hold it to, or -1: rb_reg_preprocess.
+fn re_held(b: [u8], e: u8) -> i64 {
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] >= 128 { return e.to_i64() }
+        if b[i] != '\\' || i + 1 >= b.len() { i = i + 1; continue }
+        let x = b[i + 1]
+        i = i + 2
+        match x {
+            'p' => { return e.to_i64() },
+            'P' => { return e.to_i64() },
+            'x' => {
+                let v: u64 = 0
+                let n: u64 = 0
+                while n < 2 && i < b.len() && hex_digit(b[i]) < 16 { v = v * 16 + hex_digit(b[i]); i = i + 1; n = n + 1 }
+                if v >= 128 { return e.to_i64() }
+            },
+            'u' => {
+                let open = i < b.len() && b[i] == '{'
+                if open { i = i + 1 }
+                while i < b.len() {
+                    let v: u64 = 0
+                    let n: u64 = 0
+                    while n < (if open { 6 } else { 4 }) && i < b.len() && hex_digit(b[i]) < 16 { v = v * 16 + hex_digit(b[i]); i = i + 1; n = n + 1 }
+                    if v >= 128 { return UTF8.to_i64() }
+                    if !open || i >= b.len() || b[i] != ' ' { break }
+                    i = i + 1
+                }
+            },
+            _ => {
+                if x >= '0' && x <= '7' {
+                    let v = (x - 48).to_u64()
+                    let n: u64 = 1
+                    while n < 3 && i < b.len() && b[i] >= '0' && b[i] <= '7' { v = v * 8 + (b[i] - 48).to_u64(); i = i + 1; n = n + 1 }
+                    if n == 3 && v >= 128 { return e.to_i64() }
+                }
+            },
+        }
+    }
+    -1
+}
+fn hex_digit(x: u8) -> u64 {
+    if x >= '0' && x <= '9' { (x - 48).to_u64() } else if x >= 'a' && x <= 'f' { (x - 87).to_u64() } else if x >= 'A' && x <= 'F' { (x - 55).to_u64() } else { 99 }
+}
+
+fn Comp.regex_lit(mut c: Comp, n: u64, text: [u8], line: i64) -> u64 {
+    let f = c.re_flags(n)
+    let e = c.re_enc(n)
+    let held = re_held(text, e)
+    if held >= 0 {
+        f = f | 16
+        if held != 0 { e = held.to_u8() }
+    } else if f & 16 == 0 { e = ASCII }
+    let t = c.text(text, e)
+    let v = c.val([8, t, f])
+    c.mk(N_LIT, line, v, 0, 0)
+}
+
+fn Comp.set_enc(mut c: Comp, n: u64, e: u8) { let b = c.name_text(c.nodes[n].a).to_vec(); let t = c.text(b, e); c.nodes[n].a = t }
+
+fn Comp.regexp(mut c: Comp, n: u64) -> u64 {
+    let line = c.start(n)
+    match c.type(n) {
+        P_REGULAR_EXPRESSION => { let b = c.chars(n, REGULAR_EXPRESSION_UNESCAPED).to_vec(); return c.regex_lit(n, b, line) },
+        P_MATCH_LAST_LINE => { let b = c.chars(n, MATCH_LAST_LINE_UNESCAPED).to_vec(); return c.regex_lit(n, b, line) },
+        _ => (),
+    }
+    let s = c.pieces(n, INTERPOLATED_REGULAR_EXPRESSION_PARTS)
+    if s == 0 { return c.regex_lit(n, [], line) }
+    let out = s
+    if c.k(s) == N_STR || c.k(s) == N_DSTR && c.nodes[s].b == 0 {
+        let b = c.name_text(c.nodes[s].a).to_vec()
+        out = c.regex_lit(n, b, line)
+        if c.k(s) == N_STR { return out }
+    } else {
+        if c.k(s) != N_DSTR { let none = c.text([], c.enc); let l = c.new_list(s, line); out = c.mk(N_DREGX, line, none, l, 0) }
+        c.nodes[out].k = N_DREGX
+        c.nodes[out].line = line
+        c.nodes[out].c = c.re_flags(n)
+        let e = c.re_enc(n)
+        c.set_enc(out, e)
+        let i = c.nodes[out].b
+        while i != 0 { if c.k(c.nodes[i].a) == N_STR { c.set_enc(c.nodes[i].a, e) }; i = c.nodes[i].b }
+    }
+    if c.flag(n, PF_REGULAR_EXPRESSION_ONCE) { out = c.mk(N_ONCE, line, out, 0, 0) }
+    out
+}
+
+fn Comp.xstring(mut c: Comp, s: u64, line: i64) -> u64 {
+    if s == 0 { let t = c.text([], c.enc); return c.mk(N_XSTR, line, t, 0, 0) }
+    match c.k(s) {
+        N_STR => { c.nodes[s].k = N_XSTR },
+        N_DSTR => { c.nodes[s].k = N_DXSTR },
+        _ => { let l = c.new_list(s, line); return c.mk(N_DXSTR, line, 0, l, 0) },
+    }
+    c.nodes[s].line = line
+    s
+}
+
+// ---------- numbers ----------
+
+/// The literal of an integer field.
+fn Comp.integer(mut c: Comp, n: u64, field: u64, minus: bool) -> u64 {
+    let at = c.at(n, field)
+    let neg = (c.bytes[at] != 0) != minus
+    let r = Tape { at: at + 1 }
+    let many = vary(c.bytes, mut r)
+    let words: Vec<u64> = []
+    for _ in 0..many { words.push(vary(c.bytes, mut r)) }
+    while words.len() > 1 && words[words.len() - 1] == 0 { words.truncate(words.len() - 1) }
+    c.big(words, neg)
+}
+fn Comp.big(mut c: Comp, words: Vec<u64>, neg: bool) -> u64 {
+    let n = words.len()
+    if n <= 2 {
+        let v = (if n > 0 { words[0] } else { 0 }) | (if n > 1 { words[1] } else { 0 }) << 32
+        if v < 1 << 62 { return c.val_int(if neg { 0 - v.to_i64() } else { v.to_i64() }) }
+        if neg && v == 1 << 62 { return c.val_int(0 - v.to_i64()) }
+    }
+    let t: Vec<u8> = []
+    if neg { t.push('-') }
+    let started = false
+    for i in 0..n * 8 {
+        let k = n * 8 - 1 - i
+        let x = (words[k / 8] >> (k % 8 * 4) & 15).to_u8()
+        if x != 0 || started { started = true; t.push(if x < 10 { 48 + x } else { 87 + x }) }
+    }
+    let s = c.text(t, 2)
+    c.val([4, s])
+}
+fn Comp.number(mut c: Comp, n: u64) -> u64 {
+    match c.type(n) {
+        P_INTEGER => c.integer(n, INTEGER_VALUE, false),
+        P_FLOAT => {
+            let at = c.at(n, FLOAT_VALUE)
+            let lo = word(c.bytes, at).to_u64()
+            let hi = word(c.bytes, at + 4).to_u64()
+            c.val([5, lo, hi])
+        },
+        P_RATIONAL => { let a = c.integer(n, RATIONAL_NUMERATOR, false); let b = c.integer(n, RATIONAL_DENOMINATOR, false); c.val([12, a, b]) },
+        _ => { let i = c.number(c.at(n, IMAGINARY_NUMERIC)); let z = c.val_int(0); c.val([13, z, i]) },
+    }
+}
+
+// ---------- conditions ----------
+
+fn Comp.cond(mut c: Comp, n: u64, line: i64) -> u64 { c.cond0(n, line, true) }
+
+fn Comp.cond0(mut c: Comp, start: u64, line: i64, top: bool) -> u64 {
+    let n = start
+    if n == 0 { return 0 }
+    if c.k(n) == N_ONCE { n = c.nodes[n].a }
+    if n == 0 { return 0 }
+    match c.k(n) {
+        N_BEGIN => { let b = c.cond0(c.nodes[n].a, line, top); c.nodes[n].a = b },
+        N_DREGX => { let id = c.id("$$_"); let g = c.mk(N_GVAR, line, id, 0, 0); return c.mk(N_MATCH2, line, n, g, 0) },
+        N_BLOCK => {
+            let end = c.nodes[n].c
+            let e = c.cond0(c.nodes[end].a, line, top && n == end)
+            c.nodes[end].a = e
+        },
+        N_AND => { let a = c.cond0(c.nodes[n].a, line, true); c.nodes[n].a = a; let b = c.cond0(c.nodes[n].b, line, true); c.nodes[n].b = b },
+        N_OR => { let a = c.cond0(c.nodes[n].a, line, true); c.nodes[n].a = a; let b = c.cond0(c.nodes[n].b, line, true); c.nodes[n].b = b },
+        N_DOT2 => { if top { c.flip(n, N_FLIP2, line) } },
+        N_DOT3 => { if top { c.flip(n, N_FLIP3, line) } },
+        N_LIT => { if c.val_tag(c.nodes[n].a) == V_REGEXP { c.nodes[n].k = N_MATCH } },
+        _ => (),
+    }
+    n
+}
+fn Comp.flip(mut c: Comp, n: u64, k: u64, line: i64) {
+    let a = c.range_op(c.nodes[n].a, line)
+    c.nodes[n].a = a
+    let b = c.range_op(c.nodes[n].b, line)
+    c.nodes[n].b = b
+    c.nodes[n].k = k
+}
+fn Comp.range_op(mut c: Comp, n: u64, line: i64) -> u64 {
+    if n == 0 { return 0 }
+    if c.k(n) == N_LIT && c.val_tag(c.nodes[n].a) == 3 {
+        let id = c.id("$$.")
+        let g = c.mk(N_GVAR, line, id, 0, 0)
+        let l = c.new_list(g, line)
+        let eq = c.id("==")
+        return c.mk(N_CALL, line, n, eq, l)
+    }
+    c.cond0(n, line, true)
+}
+
+fn Comp.new_if(mut c: Comp, k: u64, cond: u64, body: u64, other: u64, line: i64) -> u64 {
+    let at = c.line_of(cond)
+    let x = c.cond(cond, line)
+    let n = c.mk(k, at, x, body, other)
+    c.nodes[n].nl = true
+    n
+}
+
+fn Comp.logop(mut c: Comp, k: u64, left: u64, right: u64, line: i64) -> u64 {
+    if left != 0 && c.k(left) == k {
+        let n = left
+        while c.nodes[n].b != 0 && c.k(c.nodes[n].b) == k { n = c.nodes[n].b }
+        let new = c.mk(k, line, c.nodes[n].b, right, 0)
+        c.nodes[n].b = new
+        return left
+    }
+    c.mk(k, line, left, right, 0)
+}
+
+// ---------- statements ----------
+
+/// A list of statements. `line` is where an empty one is said to be.
+fn Comp.stmts(mut c: Comp, n: u64, line: i64) -> u64 {
+    if n == 0 { return c.empty(line) }
+    let out: u64 = 0
+    for i in 0..c.count(n, STATEMENTS_BODY) {
+        let s = c.low(c.item(n, STATEMENTS_BODY, i))
+        let one = c.newline(s)
+        out = c.block_append(out, one)
+    }
+    if out == 0 { c.empty(line) } else { out }
+}
+
+/// A body that may have rescue and ensure clauses of its own.
+fn Comp.body(mut c: Comp, n: u64, line: i64) -> u64 { if n != 0 && c.type(n) == P_BEGIN { c.bodystmt(n, line) } else { c.stmts(n, line) } }
+
+fn Comp.bodystmt(mut c: Comp, n: u64, line: i64) -> u64 {
+    let head = c.stmts(c.at(n, BEGIN_STATEMENTS), line)
+    let result = head
+    let rescue = c.at(n, BEGIN_RESCUE_CLAUSE)
+    let other = c.at(n, BEGIN_ELSE_CLAUSE)
+    let r: u64 = 0
+    if rescue != 0 { r = c.rescue(rescue) }
+    let e: u64 = 0
+    if other != 0 { let at = c.start(other); e = c.stmts(c.at(other, ELSE_STATEMENTS), at) }
+    if r != 0 { let at = c.start(rescue); result = c.mk(N_RESCUE, at, head, r, e) } else if e != 0 { result = c.block_append(result, e) }
+    let ensure_ = c.at(n, BEGIN_ENSURE_CLAUSE)
+    if ensure_ != 0 {
+        let at = c.start(ensure_)
+        let b = c.stmts(c.at(ensure_, ENSURE_STATEMENTS), at)
+        result = c.mk(N_ENSURE, at, result, b, 0)
+    }
+    c.fixpos(result, head)
+    result
+}
+
+fn Comp.set_line_body(mut c: Comp, n: u64, line: i64) { if n != 0 && (c.k(n) == N_RESCUE || c.k(n) == N_ENSURE) { c.nodes[n].line = line } }
+
+fn Comp.rescue(mut c: Comp, n: u64) -> u64 {
+    let many = c.count(n, RESCUE_EXCEPTIONS)
+    let args: u64 = 0
+    for i in 0..many { args = c.arg_item(args, c.item(n, RESCUE_EXCEPTIONS, i)) }
+    let line = c.start(n)
+    // Where the clause's own line stops.
+    let mark = c.at(n, 1) + 6
+    let to: u64 = 0
+    let ref = c.at(n, RESCUE_REFERENCE)
+    if many > 0 { let e = c.item(n, RESCUE_EXCEPTIONS, many - 1); mark = c.at(e, 1) + c.at(e, 2) }
+    if ref != 0 {
+        let at = c.start(ref)
+        let err = c.mk(N_ERRINFO, at, 0, 0, 0)
+        to = c.target(ref)
+        c.give(to, err, at)
+        mark = c.at(ref, 1) + c.at(ref, 2)
+    }
+    let last = if c.has(n, RESCUE_THEN_KEYWORD_LOC) { c.place(n, RESCUE_THEN_KEYWORD_LOC) } else { c.end_line(mark) }
+    let stmts = c.stmts(c.at(n, RESCUE_STATEMENTS), last)
+    let body = if to != 0 { c.block_append(to, stmts) } else { stmts }
+    let after = c.at(n, RESCUE_SUBSEQUENT)
+    let next = if after != 0 { c.rescue(after) } else { 0 }
+    let out = c.mk(N_RESBODY, line, args, body, next)
+    c.fixpos(out, if args != 0 { args } else if to != 0 { to } else { stmts })
+    out
+}
+
+// ---------- arguments ----------
+
+/// Add one argument to those before it.
+fn Comp.arg_item(mut c: Comp, args: u64, n: u64) -> u64 {
+    let line = c.start(n)
+    if c.type(n) == P_SPLAT {
+        let e = c.at(n, SPLAT_EXPRESSION)
+        let v = if e == 0 { let id = c.id("*"); c.var(id, line) } else { c.low(e) }
+        if args == 0 { return c.mk(N_SPLAT, line, v, 0, 0) }
+        return c.rest_arg_append(args, v, c.line_of(args))
+    }
+    if c.type(n) == P_KEYWORD_HASH {
+        let h = c.hash(n, KEYWORD_HASH_ELEMENTS, 0)
+        if args == 0 { return c.new_list(h, line) }
+        return c.arg_append(args, h, c.line_of(args))
+    }
+    if c.type(n) == P_FORWARDING_ARGUMENTS {
+        let a = c.id("*")
+        let rest = c.var(a, line)
+        let out = if args == 0 { c.mk(N_SPLAT, line, rest, 0, 0) } else { c.rest_arg_append(args, rest, c.line_of(args)) }
+        if !FORWARD_RUBY2 {
+            let k = c.id("**")
+            let kv = c.var(k, line)
+            let l = c.new_list(0, line)
+            let two = c.list_append(l, kv)
+            let h = c.mk(N_HASH, line, two, 0, 0)
+            out = c.arg_append(out, h, line)
+        }
+        let b = c.id("&")
+        let bv = c.var(b, line)
+        return c.mk(N_BLOCK_PASS, line, out, bv, 0)
+    }
+    let v = c.low(n)
+    if args == 0 { c.list_of(v) } else { c.last_arg_append(args, v, c.line_of(args)) }
+}
+const FORWARD_RUBY2: bool = true
+
+/// Every argument of an ArgumentsNode but the last `skip`, with a `&block` argument.
+fn Comp.args(mut c: Comp, n: u64, block: u64, skip: u64) -> u64 {
+    let out: u64 = 0
+    if n != 0 { for i in 0..c.count(n, ARGUMENTS_ARGUMENTS) - skip { out = c.arg_item(out, c.item(n, ARGUMENTS_ARGUMENTS, i)) } }
+    if block != 0 && c.type(block) == P_BLOCK_ARGUMENT {
+        let line = c.start(block)
+        let e = c.at(block, BLOCK_ARGUMENT_EXPRESSION)
+        let v = if e == 0 { let id = c.id("&"); c.var(id, line) } else { c.low(e) }
+        out = c.mk(N_BLOCK_PASS, line, out, v, 0)
+    }
+    out
+}
+
+/// `(x)` right after a method's name and a space is not a group to CRuby's parser.
+fn Comp.first_bare(mut c: Comp, args: u64) {
+    if args == 0 || c.count(args, ARGUMENTS_ARGUMENTS) == 0 { return }
+    let i = c.item(args, ARGUMENTS_ARGUMENTS, 0)
+    if c.type(i) == P_PARENTHESES { c.bare = i }
+}
+
+fn Comp.hash(mut c: Comp, n: u64, field: u64, brace: u64) -> u64 {
+    let line = c.start(n)
+    let many = c.count(n, field)
+    let pairs: Vec<(u64, u64)> = []
+    for i in 0..many {
+        let e = c.item(n, field, i)
+        let at = c.start(e)
+        if c.type(e) == P_ASSOC_SPLAT {
+            let x = c.at(e, ASSOC_SPLAT_VALUE)
+            let v = if x == 0 { let id = c.id("**"); c.var(id, at) } else { c.low(x) }
+            if c.k(v) == N_HASH && c.nodes[v].a == 0 { v = c.mk(N_LIT, at, c.empty_hash, 0, 0) }
+            // `**{b: 1}` after a pair with a key is as if written without the braces.
+            if c.k(v) == N_HASH && pairs.len() > 0 && pairs[0].0 != 0 {
+                let i = c.nodes[v].a
+                while i != 0 {
+                    let w = c.nodes[i].b
+                    pairs.push((c.nodes[i].a, c.nodes[w].a))
+                    i = c.nodes[w].b
+                }
+                continue
+            }
+            pairs.push((0, v))
+        } else {
+            let k = c.low(c.at(e, ASSOC_KEY))
+            if c.k(k) == N_STR { let v = c.val_str(c.nodes[k].a); c.nodes[k].k = N_LIT; c.nodes[k].a = v }
+            let v = c.low(c.at(e, ASSOC_VALUE))
+            pairs.push((k, v))
+        }
+    }
+    // A literal key given twice keeps its last place and value, but every value is still worked out.
+    if many > 1 {
+        let seen: Map<u64, u64> = Map.new<u64, u64>()
+        let gone: Vec<u64> = []
+        for i in 0..pairs.len() {
+            let k = pairs[i].0
+            if k == 0 || c.k(k) != N_LIT { continue }
+            let id = c.nodes[k].a
+            match seen.lookup(id) {
+                .Some(old) => {
+                    let j = i - 1
+                    while j > old && gone.contains(j) { j = j - 1 }
+                    if j == old {
+                        let v = c.block_append(pairs[old].1, pairs[i].1)
+                        pairs[i] = (k, v)
+                    } else if pairs[j].0 == 0 || c.k(pairs[j].0) == N_LIT {
+                        let v = c.block_append(pairs[old].1, pairs[j].1)
+                        pairs[j] = (pairs[j].0, v)
+                    } else {
+                        let v = c.block_append(pairs[old].1, pairs[j].0)
+                        pairs[j] = (v, pairs[j].1)
+                    }
+                    gone.push(old)
+                },
+                .None => (),
+            }
+            seen.insert(id, i)
+        }
+        if gone.len() > 0 {
+            let kept: Vec<(u64, u64)> = []
+            for i in 0..pairs.len() { if !gone.contains(i) { kept.push(pairs[i]) } }
+            pairs = move kept
+        }
+    }
+    let l: u64 = 0
+    for p in pairs {
+        if l == 0 { l = c.new_list(p.0, line) } else {
+            let e = c.mk(N_LIST, if p.0 == 0 { c.line_of(p.1) } else { c.line_of(p.0) }, p.0, 0, 1)
+            c.nodes[e].d = e
+            l = c.list_concat(l, e)
+        }
+        l = c.list_append(l, p.1)
+    }
+    c.mk(N_HASH, line, l, brace, 0)
+}
+
+// ---------- parameters ----------
+
+/// Lower parameters, putting their names in `table` in the order the engine finds them.
+fn Comp.parameters(mut c: Comp, n: u64, line: i64, mut table: Vec<u64>) -> u64 {
+    let p = Params { pre: 0, pre_init: 0, posts: 0, post_init: 0, first_post: 0, rest: 0, comma: false, block: 0, keys: 0, kwrest: 0, opts: 0, no_kw: false, ruby2: false, forward: false }
+    let a = line
+    if n != 0 && c.type(n) == P_NUMBERED_PARAMETERS {
+        p.pre = c.at(n, NUMBERED_PARAMETERS_MAXIMUM)
+        for i in 1..=p.pre { let id = c.id("_$i"); table.push(id) }
+    } else if n != 0 {
+        a = c.start(n)
+        p.pre = c.count(n, PARAMETERS_REQUIREDS)
+        for i in 0..p.pre { let init = c.required(c.item(n, PARAMETERS_REQUIREDS, i), mut table); p.pre_init = c.block_append(p.pre_init, init) }
+        let last: u64 = 0
+        for i in 0..c.count(n, PARAMETERS_OPTIONALS) {
+            let o = c.item(n, PARAMETERS_OPTIONALS, i)
+            let at = c.start(o)
+            let id = c.named(o, OPTIONAL_PARAMETER_NAME)
+            table.push(id)
+            let v = c.low(c.at(o, OPTIONAL_PARAMETER_VALUE))
+            let set = c.mk(N_LASGN, at, id, v, 0)
+            let arg = c.mk(N_OPT_ARG, at, set, 0, 0)
+            if last == 0 { p.opts = arg } else { c.nodes[last].b = arg }
+            last = arg
+        }
+        let rest = c.at(n, PARAMETERS_REST)
+        if rest != 0 {
+            if c.type(rest) == P_IMPLICIT_REST { p.comma = true } else {
+                let id = c.named(rest, REST_PARAMETER_NAME)
+                if id == 0 { id = c.id("*") }
+                table.push(id)
+                p.rest = id
+            }
+        }
+        p.posts = c.count(n, PARAMETERS_POSTS)
+        for i in 0..p.posts { let init = c.required(c.item(n, PARAMETERS_POSTS, i), mut table); p.post_init = c.block_append(p.post_init, init) }
+        if p.posts > 0 { p.first_post = 1 }
+        let many = c.count(n, PARAMETERS_KEYWORDS)
+        last = 0
+        for i in 0..many {
+            let k = c.item(n, PARAMETERS_KEYWORDS, i)
+            if c.type(k) == P_REQUIRED_KEYWORD_PARAMETER { table.push(c.named(k, REQUIRED_KEYWORD_PARAMETER_NAME)) }
+        }
+        for i in 0..many {
+            let k = c.item(n, PARAMETERS_KEYWORDS, i)
+            if c.type(k) == P_OPTIONAL_KEYWORD_PARAMETER { table.push(c.named(k, OPTIONAL_KEYWORD_PARAMETER_NAME)) }
+        }
+        for i in 0..many {
+            let k = c.item(n, PARAMETERS_KEYWORDS, i)
+            let at = c.start(k)
+            let set = if c.type(k) == P_REQUIRED_KEYWORD_PARAMETER { c.mk(N_LASGN, at, c.named(k, REQUIRED_KEYWORD_PARAMETER_NAME), REQUIRED, 0) } else {
+                let v = c.low(c.at(k, OPTIONAL_KEYWORD_PARAMETER_VALUE))
+                c.mk(N_LASGN, at, c.named(k, OPTIONAL_KEYWORD_PARAMETER_NAME), v, 0)
+            }
+            let arg = c.mk(N_KW_ARG, at, set, 0, 0)
+            if last == 0 { p.keys = arg } else { c.nodes[last].b = arg }
+            last = arg
+        }
+        if many > 0 { let id = c.hide(); table.push(id) }
+        let kr = c.at(n, PARAMETERS_KEYWORD_REST)
+        if kr != 0 {
+            match c.type(kr) {
+                P_NO_KEYWORDS_PARAMETER => { p.no_kw = true },
+                P_FORWARDING_PARAMETER => {
+                    p.rest = c.id("*")
+                    table.push(p.rest)
+                    if FORWARD_RUBY2 { p.ruby2 = true } else { p.kwrest = c.id("**"); table.push(p.kwrest) }
+                    p.block = c.id("&")
+                    table.push(p.block)
+                    let all = c.id("...")
+                    table.push(all)
+                },
+                _ => {
+                    p.kwrest = c.named(kr, KEYWORD_REST_PARAMETER_NAME)
+                    if p.kwrest == 0 { p.kwrest = c.id("**") }
+                    table.push(p.kwrest)
+                },
+            }
+        }
+        let b = c.at(n, PARAMETERS_BLOCK)
+        if b != 0 && c.type(b) == P_BLOCK_PARAMETER {
+            p.block = c.named(b, BLOCK_PARAMETER_NAME)
+            if p.block == 0 { p.block = c.id("&") }
+            table.push(p.block)
+        }
+    }
+    c.params.push(move p)
+    c.mk(N_ARGS, a, c.params.len() - 1, 0, 0)
+}
+
+/// A plain parameter, or one to take apart: then what does that.
+fn Comp.required(mut c: Comp, n: u64, mut table: Vec<u64>) -> u64 {
+    if c.type(n) == P_REQUIRED_PARAMETER { table.push(c.named(n, REQUIRED_PARAMETER_NAME)); return 0 }
+    let id = c.hide()
+    table.push(id)
+    let line = c.start(n)
+    let m = c.target(n)
+    let v = c.var(id, line)
+    c.nodes[m].a = v
+    m
+}
+
+fn Comp.scope(mut c: Comp, move table: Vec<u64>, args: u64, body: u64, line: i64, last: i64) -> u64 {
+    c.tables.push(move table)
+    let s = c.mk(N_SCOPE, line, c.tables.len() - 1, args, body)
+    c.nodes[s].d = last.to_u64()
+    s
+}
+
+/// A block or lambda's parameters and body. `field`s are where the node keeps its locals, parameters and body.
+fn Comp.block_scope(mut c: Comp, n: u64, locals: u64, params: u64, body: u64, line: i64, last: i64) -> u64 {
+    let deep = c.deep
+    c.deep = true
+    let table: Vec<u64> = []
+    let args: u64 = 0
+    let p = c.at(n, params)
+    if p != 0 {
+        if c.type(p) == P_BLOCK_PARAMETERS {
+            let q = c.at(p, BLOCK_PARAMETERS_PARAMETERS)
+            if q != 0 || c.type(n) == P_LAMBDA { args = c.parameters(q, line, mut table) }
+            for i in 0..c.count(p, BLOCK_PARAMETERS_LOCALS) { table.push(c.named(c.item(p, BLOCK_PARAMETERS_LOCALS, i), BLOCK_LOCAL_VARIABLE_NAME)) }
+        } else { args = c.parameters(p, line, mut table) }
+    } else if c.type(n) == P_LAMBDA { args = c.parameters(0, line, mut table) }
+    let b = c.body(c.at(n, body), line)
+    let all = c.names_at(n, locals, table)
+    c.deep = deep
+    c.scope(move all, args, b, line, last)
+}
+
+// ---------- assignment ----------
+
+fn Comp.var(mut c: Comp, id: u64, line: i64) -> u64 { c.mk(if c.deep { N_DVAR } else { N_LVAR }, line, id, 0, 0) }
+
+/// Something to assign to, without its value.
+fn Comp.target(mut c: Comp, n: u64) -> u64 {
+    let line = c.start(n)
+    match c.type(n) {
+        P_LOCAL_VARIABLE_TARGET => c.mk(N_LASGN, line, c.named(n, LOCAL_VARIABLE_TARGET_NAME), 0, 0),
+        P_REQUIRED_PARAMETER => c.mk(N_LASGN, line, c.named(n, REQUIRED_PARAMETER_NAME), 0, 0),
+        P_INSTANCE_VARIABLE_TARGET => c.mk(N_IASGN, line, c.named(n, INSTANCE_VARIABLE_TARGET_NAME), 0, 0),
+        P_CLASS_VARIABLE_TARGET => c.mk(N_CVASGN, line, c.named(n, CLASS_VARIABLE_TARGET_NAME), 0, 0),
+        P_GLOBAL_VARIABLE_TARGET => c.mk(N_GASGN, line, c.named(n, GLOBAL_VARIABLE_TARGET_NAME), 0, 0),
+        P_CONSTANT_TARGET => c.mk(N_CDECL, line, c.named(n, CONSTANT_TARGET_NAME), 0, 0),
+        P_CONSTANT_PATH_TARGET => { let p = c.path(n, CONSTANT_PATH_TARGET_PARENT, CONSTANT_PATH_TARGET_NAME, CONSTANT_PATH_TARGET_NAME_LOC); c.mk(N_CDECL, line, 0, 0, p) },
+        P_CALL_TARGET => {
+            let r = c.low(c.at(n, CALL_TARGET_RECEIVER))
+            let id = c.named(n, CALL_TARGET_NAME)
+            if c.flag(n, PF_CALL_SAFE_NAVIGATION) { id = c.unset(id) }
+            c.mk(N_ATTRASGN, line, r, id, 0)
+        },
+        P_INDEX_TARGET => {
+            let r = c.low(c.at(n, INDEX_TARGET_RECEIVER))
+            let a = c.args(c.at(n, INDEX_TARGET_ARGUMENTS), c.at(n, INDEX_TARGET_BLOCK), 0)
+            let id = c.id("[]=")
+            c.mk(N_ATTRASGN, line, r, id, a)
+        },
+        P_MULTI_TARGET => c.multi(n, MULTI_TARGET_LEFTS, MULTI_TARGET_REST, MULTI_TARGET_RIGHTS, line),
+        P_SPLAT => c.target(c.at(n, SPLAT_EXPRESSION)),
+        P_IMPLICIT => c.target(c.at(n, IMPLICIT_VALUE)),
+        _ => { c.lack("compiler: assignment to node ${c.type(n)}"); c.mk(N_LASGN, line, 0, 0, 0) },
+    }
+}
+
+/// `name=` without its `=`.
+fn Comp.unset(mut c: Comp, id: u64) -> u64 {
+    let b = c.name_text(id).to_vec()
+    b.truncate(b.len() - 1)
+    let e = c.enc_of(id)
+    c.name(b, e)
+}
+
+fn Comp.multi(mut c: Comp, n: u64, lefts: u64, rest: u64, rights: u64, line: i64) -> u64 {
+    let l: u64 = 0
+    for i in 0..c.count(n, lefts) { let t = c.target(c.item(n, lefts, i)); l = c.list_append(l, t) }
+    let splat: u64 = 0
+    let r = c.at(n, rest)
+    if r != 0 && c.type(r) == P_SPLAT {
+        let e = c.at(r, SPLAT_EXPRESSION)
+        splat = if e == 0 { NO_NAME } else { c.target(e) }
+        let many = c.count(n, rights)
+        if many > 0 {
+            let after: u64 = 0
+            for i in 0..many { let t = c.target(c.item(n, rights, i)); after = c.list_append(after, t) }
+            let at = c.start(r)
+            splat = c.mk(N_POSTARG, at, splat, after, 0)
+        }
+    }
+    c.mk(N_MASGN, line, 0, l, splat)
+}
+
+/// Set an assignment's value.
+fn Comp.give(mut c: Comp, to: u64, v: u64, line: i64) {
+    match c.k(to) {
+        N_MASGN => { c.nodes[to].a = v },
+        N_ATTRASGN => { let a = c.arg_append(c.nodes[to].c, v, line); c.nodes[to].c = a },
+        _ => { c.nodes[to].b = v },
+    }
+    c.nodes[to].line = line
+}
+
+/// `x = v` for the simple kinds of variable, whose nodes are alike.
+fn Comp.write(mut c: Comp, n: u64, k: u64, name: u64, value: u64) -> u64 {
+    let v = c.low(c.at(n, value))
+    let line = c.start(n)
+    c.mk(k, line, c.named(n, name), v, 0)
+}
+
+/// `x op= v`: `read` and `k` are the kinds of node that read and assign it, `op` a method, OR_OP or AND_OP.
+fn Comp.op_write(mut c: Comp, n: u64, read: u64, k: u64, name: u64, value: u64, op: u64) -> u64 {
+    let id = c.named(n, name)
+    let v = c.low(c.at(n, value))
+    let line = c.start(n)
+    let get = c.mk(read, line, id, 0, 0)
+    if op == OR_OP || op == AND_OP {
+        let set = c.mk(k, line, id, v, 0)
+        return c.mk(if op == OR_OP { N_OP_ASGN_OR } else { N_OP_ASGN_AND }, line, get, set, 0)
+    }
+    let l = c.list_of(v)
+    let call = c.mk(N_CALL, line, get, op, l)
+    c.mk(k, line, id, call, 0)
+}
+
+fn Comp.path_op(mut c: Comp, n: u64, target: u64, value: u64, op: u64) -> u64 {
+    let p = c.low(c.at(n, target))
+    let v = c.low(c.at(n, value))
+    let line = c.line_of(p)
+    c.mk(N_OP_CDECL, line, p, v, op)
+}
+
+fn Comp.attr_op(mut c: Comp, n: u64, recv: u64, name: u64, value: u64, op: u64) -> u64 {
+    let line = c.start(n)
+    let r = if c.at(n, recv) == 0 { c.mk(N_SELF, line, 1, 0, 0) } else { c.low(c.at(n, recv)) }
+    let v = c.low(c.at(n, value))
+    let out = c.mk(N_OP_ASGN2, c.line_of(r), r, v, c.named(n, name))
+    c.nodes[out].d = op << 1 | if c.flag(n, PF_CALL_SAFE_NAVIGATION) { 1 } else { 0 }
+    out
+}
+
+fn Comp.index_op(mut c: Comp, n: u64, recv: u64, args: u64, block: u64, value: u64, op: u64) -> u64 {
+    let r = c.low(c.at(n, recv))
+    let a = c.args(c.at(n, args), c.at(n, block), 0)
+    let line = c.start(n)
+    if a == 0 { a = c.mk(N_ZLIST, line, 0, 0, 0) }
+    let v = c.low(c.at(n, value))
+    let out = c.mk(N_OP_ASGN1, c.line_of(r), r, op, a)
+    c.nodes[out].d = v
+    out
+}
+
+fn Comp.path(mut c: Comp, n: u64, parent: u64, name: u64, spot: u64) -> u64 {
+    let id = c.named(n, name)
+    let line = c.start(n)
+    let p = c.at(n, parent)
+    if p == 0 { return c.mk(N_COLON3, line, 0, id, 0) }
+    let left = c.low(p)
+    c.mk(N_COLON2, line, left, id, 0)
+}
+
+// ---------- calls ----------
+
+fn letter(x: u8) -> bool { x >= 'a' && x <= 'z' || x >= 'A' && x <= 'Z' || x == '_' || x >= 128 }
+
+fn Comp.call_node(mut c: Comp, n: u64) -> u64 {
+    let line = c.start(n)
+    let recv = c.at(n, CALL_RECEIVER)
+    let args = c.at(n, CALL_ARGUMENTS)
+    let block = c.at(n, CALL_BLOCK)
+    let id = c.named(n, CALL_NAME)
+    let dotted = c.has(n, CALL_CALL_OPERATOR_LOC)
+    let parens = c.has(n, CALL_OPENING_LOC)
+    let safe = c.flag(n, PF_CALL_SAFE_NAVIGATION)
+    let many = if args == 0 { 0 } else { c.count(args, ARGUMENTS_ARGUMENTS) }
+    if c.flag(n, PF_CALL_ATTRIBUTE_WRITE) && many > 0 {
+        let r = if recv == 0 { c.mk(N_SELF, line, 1, 0, 0) } else { c.low(recv) }
+        let a = c.args(args, block, 1)
+        let v = c.low(c.item(args, ARGUMENTS_ARGUMENTS, many - 1))
+        a = c.arg_append(a, v, line)
+        return c.mk(N_ATTRASGN, line, r, if safe { c.unset(id) } else { id }, a)
+    }
+    if recv != 0 && !dotted {
+        let name = c.name_text(id).to_vec()
+        if name == b"[]" && c.has(n, CALL_OPENING_LOC) {
+            let r = c.low(recv)
+            let a = c.args(args, block, 0)
+            let call = c.mk(N_CALL, c.line_of(r), r, id, a)
+            return c.with_block(n, call, block, false)
+        }
+        if name.len() > 0 && !letter(name[0]) || c.word_not(n) {
+            let at = c.place(n, CALL_MESSAGE_LOC)
+            if many == 0 {
+                let not = name == b"!"
+                let r = c.low(recv)
+                if not { r = c.cond0(r, line, true) }
+                return c.mk(N_OPCALL, at, r, id, 0)
+            }
+            let l = c.low(recv)
+            let r = c.low(c.item(args, ARGUMENTS_ARGUMENTS, 0))
+            if c.name_text(id) == b"=~" { return c.match_op(l, r, at, line) }
+            let list = c.list_of(r)
+            return c.mk(N_OPCALL, at, l, id, list)
+        }
+    }
+    let passed = block != 0 && c.type(block) == P_BLOCK_ARGUMENT
+    let command = !parens && (many > 0 || passed)
+    if recv == 0 {
+        if c.flag(n, PF_CALL_VARIABLE_CALL) {
+            let t = c.name_text(id)
+            let odd = t.len() > 0 && (t[t.len() - 1] == '?' || t[t.len() - 1] == '!')
+            return c.mk(if odd { N_FCALL } else { N_VCALL }, line, 0, id, 0)
+        }
+        if command { c.first_bare(args) }
+        let a = c.args(args, block, 0)
+        let call = c.mk(N_FCALL, line, 0, id, a)
+        return c.with_block(n, call, block, command)
+    }
+    let r = c.low(recv)
+    if command { c.first_bare(args) }
+    let a = c.args(args, block, 0)
+    let at = if command { c.line_of(r) } else if c.has(n, CALL_MESSAGE_LOC) { c.place_end(n, CALL_MESSAGE_LOC) } else { c.place(n, CALL_CALL_OPERATOR_LOC) }
+    let call = c.mk(if safe { N_QCALL } else { N_CALL }, at, r, id, a)
+    c.with_block(n, call, block, command)
+}
+
+/// Is this call written `not x`?
+fn Comp.word_not(c: Comp, n: u64) -> bool { c.has(n, CALL_MESSAGE_LOC) && c.at(n, CALL_MESSAGE_LOC + 1) == 3 && c.src[c.at(n, CALL_MESSAGE_LOC)] == 'n' && c.name_text(c.named(n, CALL_NAME)) == b"!" }
+
+fn Comp.with_block(mut c: Comp, n: u64, call: u64, block: u64, command: bool) -> u64 {
+    if block == 0 || c.type(block) != P_BLOCK { return call }
+    let open = c.place(block, BLOCK_OPENING_LOC)
+    let end = c.stop(block)
+    let s = c.block_scope(block, BLOCK_LOCALS, BLOCK_PARAMETERS, BLOCK_BODY, open, end)
+    c.mk(N_ITER, if command { c.line_of(call) } else { open }, call, s, 0)
+}
+
+fn Comp.is_regexp(c: Comp, n: u64) -> bool {
+    let i = if c.k(n) == N_ONCE { c.nodes[n].a } else { n }
+    i != 0 && (c.k(i) == N_DREGX || c.k(i) == N_LIT && c.val_tag(c.nodes[i].a) == V_REGEXP)
+}
+fn Comp.match_op(mut c: Comp, l: u64, r: u64, at: i64, line: i64) -> u64 {
+    if c.is_regexp(l) { return c.mk(N_MATCH2, at, l, r, 0) }
+    if c.is_regexp(r) { return c.mk(N_MATCH3, line, r, l, 0) }
+    let list = c.list_of(r)
+    let id = c.id("=~")
+    c.mk(N_CALL, at, l, id, list)
+}
+
+// ---------- patterns ----------
+
+fn Comp.pattern(mut c: Comp, n: u64) -> u64 {
+    let line = c.start(n)
+    match c.type(n) {
+        P_ARRAY_PATTERN => {
+            let k = c.at(n, ARRAY_PATTERN_CONSTANT)
+            let con = if k == 0 { 0 } else { c.low(k) }
+            let pre = c.pat_list(n, ARRAY_PATTERN_REQUIREDS)
+            let r = c.at(n, ARRAY_PATTERN_REST)
+            let rest = if r == 0 { 0 } else { c.pat_rest(r) }
+            let post = c.pat_list(n, ARRAY_PATTERN_POSTS)
+            let out = c.mk(N_ARYPTN, line, con, pre, rest)
+            c.nodes[out].d = post
+            out
+        },
+        P_FIND_PATTERN => {
+            let k = c.at(n, FIND_PATTERN_CONSTANT)
+            let con = if k == 0 { 0 } else { c.low(k) }
+            let pre = c.pat_rest(c.at(n, FIND_PATTERN_LEFT))
+            let mid = c.pat_list(n, FIND_PATTERN_REQUIREDS)
+            let post = c.pat_rest(c.at(n, FIND_PATTERN_RIGHT))
+            let out = c.mk(N_FNDPTN, line, con, pre, mid)
+            c.nodes[out].d = post
+            out
+        },
+        P_HASH_PATTERN => {
+            let k = c.at(n, HASH_PATTERN_CONSTANT)
+            let con = if k == 0 { 0 } else { c.low(k) }
+            let many = c.count(n, HASH_PATTERN_ELEMENTS)
+            let r = c.at(n, HASH_PATTERN_REST)
+            let l: u64 = 0
+            let last: u64 = 0
+            for i in 0..many {
+                let e = c.item(n, HASH_PATTERN_ELEMENTS, i)
+                if c.type(e) != P_ASSOC { last = e; continue }
+                let key = c.low(c.at(e, ASSOC_KEY))
+                l = c.list_append(l, key)
+                let v = c.pattern(c.at(e, ASSOC_VALUE))
+                l = c.list_append(l, v)
+            }
+            if r != 0 { last = r }
+            let rest: u64 = 0
+            if last != 0 {
+                if c.type(last) == P_NO_KEYWORDS_PARAMETER { rest = NO_NAME }
+                else { let v = c.at(last, ASSOC_SPLAT_VALUE); if v != 0 { rest = c.target(v) } }
+            }
+            let h = if l == 0 && last == 0 { 0 } else { c.mk(N_HASH, line, l, 1, 0) }
+            c.mk(N_HSHPTN, line, con, h, rest)
+        },
+        P_CAPTURE_PATTERN => {
+            let v = c.pattern(c.at(n, CAPTURE_PATTERN_VALUE))
+            let l = c.new_list(v, line)
+            let t = c.target(c.at(n, CAPTURE_PATTERN_TARGET))
+            l = c.list_append(l, t)
+            c.mk(N_HASH, line, l, 1, 0)
+        },
+        P_ALTERNATION_PATTERN => {
+            let a = c.pattern(c.at(n, ALTERNATION_PATTERN_LEFT))
+            let b = c.pattern(c.at(n, ALTERNATION_PATTERN_RIGHT))
+            c.mk(N_OR, line, a, b, 0)
+        },
+        P_LOCAL_VARIABLE_TARGET => c.target(n),
+        P_IMPLICIT => c.pattern(c.at(n, IMPLICIT_VALUE)),
+        P_PARENTHESES => c.pattern(c.only(c.at(n, PARENTHESES_BODY))),
+        P_PINNED_VARIABLE => { let v = c.low(c.at(n, PINNED_VARIABLE_VARIABLE)); c.nodes[v].line = line; v },
+        P_PINNED_EXPRESSION => { let v = c.low(c.at(n, PINNED_EXPRESSION_EXPRESSION)); let b = c.mk(N_BLOCK, line, v, 0, 0); c.nodes[b].c = b; b },
+        P_IF => c.guard_pat(n, N_IF, IF_PREDICATE, IF_STATEMENTS, line),
+        P_UNLESS => c.guard_pat(n, N_UNLESS, UNLESS_PREDICATE, UNLESS_STATEMENTS, line),
+        _ => c.low(n),
+    }
+}
+/// The one statement in a list of one.
+fn Comp.only(c: Comp, n: u64) -> u64 { if n != 0 && c.type(n) == P_STATEMENTS && c.count(n, STATEMENTS_BODY) > 0 { c.item(n, STATEMENTS_BODY, 0) } else { n } }
+fn Comp.guard_pat(mut c: Comp, n: u64, k: u64, probe: u64, body: u64, line: i64) -> u64 {
+    let p = c.pattern(c.only(c.at(n, body)))
+    let t = c.low(c.at(n, probe))
+    c.new_if(k, t, p, 0, line)
+}
+fn Comp.pat_list(mut c: Comp, n: u64, field: u64) -> u64 {
+    let l: u64 = 0
+    for i in 0..c.count(n, field) { let p = c.pattern(c.item(n, field, i)); l = c.list_append(l, p) }
+    l
+}
+fn Comp.pat_rest(mut c: Comp, n: u64) -> u64 {
+    if c.type(n) != P_SPLAT { return NO_NAME }
+    let e = c.at(n, SPLAT_EXPRESSION)
+    if e == 0 { return NO_NAME }
+    let t = c.target(e)
+    let line = c.start(n)
+    c.nodes[t].line = line
+    t
+}
+
+// ---------- any node ----------
+
+fn Comp.low(mut c: Comp, n: u64) -> u64 {
+    if n == 0 { return 0 }
+    if c.depth > 3000 { c.lack("nesting too deep"); return 0 }
+    c.depth = c.depth + 1
+    let out = c.low_node(n)
+    c.depth = c.depth - 1
+    out
+}
+
+fn Comp.low_or(mut c: Comp, n: u64) -> u64 { let line = c.start(n); let v = c.low(n); if v == 0 { c.empty(line) } else { v } }
+
+fn Comp.low_node(mut c: Comp, n: u64) -> u64 {
+    let line = c.start(n)
+    match c.type(n) {
+        P_ALIAS_GLOBAL_VARIABLE => {
+            let a = c.global_name(c.at(n, ALIAS_GLOBAL_VARIABLE_NEW_NAME))
+            let b = c.global_name(c.at(n, ALIAS_GLOBAL_VARIABLE_OLD_NAME))
+            c.mk(N_VALIAS, line, a, b, 0)
+        },
+        P_ALIAS_METHOD => { let a = c.low(c.at(n, ALIAS_METHOD_NEW_NAME)); let b = c.low(c.at(n, ALIAS_METHOD_OLD_NAME)); c.mk(N_ALIAS, line, a, b, 0) },
+        P_AND => { let a = c.low(c.at(n, AND_LEFT)); let b = c.low(c.at(n, AND_RIGHT)); let at = c.place(n, AND_OPERATOR_LOC); c.logop(N_AND, a, b, at) },
+        P_OR => { let a = c.low(c.at(n, OR_LEFT)); let b = c.low(c.at(n, OR_RIGHT)); let at = c.place(n, OR_OPERATOR_LOC); c.logop(N_OR, a, b, at) },
+        P_ARRAY => {
+            let l: u64 = 0
+            for i in 0..c.count(n, ARRAY_ELEMENTS) { l = c.arg_item(l, c.item(n, ARRAY_ELEMENTS, i)) }
+            if c.has(n, ARRAY_OPENING_LOC) { if l == 0 { l = c.mk(N_ZLIST, line, 0, 0, 0) } else { c.nodes[l].line = line } }
+            l
+        },
+        P_BACK_REFERENCE_READ => { let t = c.name_text(c.named(n, BACK_REFERENCE_READ_NAME)); let ch = if t.len() > 1 { t[1].to_u64() } else { 0 }; c.mk(N_BACK_REF, line, ch, 0, 0) },
+        P_NUMBERED_REFERENCE_READ => c.mk(N_NTH_REF, line, c.at(n, NUMBERED_REFERENCE_READ_NUMBER), 0, 0),
+        P_BEGIN => {
+            let at = if c.has(n, BEGIN_BEGIN_KEYWORD_LOC) { c.place(n, BEGIN_BEGIN_KEYWORD_LOC) } else { line }
+            let b = c.bodystmt(n, at)
+            c.set_line_body(b, at)
+            c.mk(N_BEGIN, at, b, 0, 0)
+        },
+        P_BREAK => { let v = c.jump_value(c.at(n, BREAK_ARGUMENTS)); c.mk(N_BREAK, line, v, 0, 0) },
+        P_NEXT => { let v = c.jump_value(c.at(n, NEXT_ARGUMENTS)); c.mk(N_NEXT, line, v, 0, 0) },
+        P_RETURN => { let v = c.jump_value(c.at(n, RETURN_ARGUMENTS)); c.mk(N_RETURN, line, v, 0, 0) },
+        P_REDO => c.mk(N_REDO, line, 0, 0, 0),
+        P_RETRY => c.mk(N_RETRY, line, 0, 0, 0),
+        P_CALL => c.call_node(n),
+        P_CALL_AND_WRITE => c.attr_op(n, CALL_AND_WRITE_RECEIVER, CALL_AND_WRITE_READ_NAME, CALL_AND_WRITE_VALUE, AND_OP),
+        P_CALL_OR_WRITE => c.attr_op(n, CALL_OR_WRITE_RECEIVER, CALL_OR_WRITE_READ_NAME, CALL_OR_WRITE_VALUE, OR_OP),
+        P_CALL_OPERATOR_WRITE => c.attr_op(n, CALL_OPERATOR_WRITE_RECEIVER, CALL_OPERATOR_WRITE_READ_NAME, CALL_OPERATOR_WRITE_VALUE, c.named(n, CALL_OPERATOR_WRITE_BINARY_OPERATOR)),
+        P_INDEX_AND_WRITE => c.index_op(n, INDEX_AND_WRITE_RECEIVER, INDEX_AND_WRITE_ARGUMENTS, INDEX_AND_WRITE_BLOCK, INDEX_AND_WRITE_VALUE, AND_OP),
+        P_INDEX_OR_WRITE => c.index_op(n, INDEX_OR_WRITE_RECEIVER, INDEX_OR_WRITE_ARGUMENTS, INDEX_OR_WRITE_BLOCK, INDEX_OR_WRITE_VALUE, OR_OP),
+        P_INDEX_OPERATOR_WRITE => c.index_op(n, INDEX_OPERATOR_WRITE_RECEIVER, INDEX_OPERATOR_WRITE_ARGUMENTS, INDEX_OPERATOR_WRITE_BLOCK, INDEX_OPERATOR_WRITE_VALUE, c.named(n, INDEX_OPERATOR_WRITE_BINARY_OPERATOR)),
+        P_CASE => c.case_node(n, line),
+        P_CASE_MATCH => c.case_match(n, line),
+        P_MATCH_REQUIRED => {
+            let v = c.low(c.at(n, MATCH_REQUIRED_VALUE))
+            let p = c.pattern(c.at(n, MATCH_REQUIRED_PATTERN))
+            let at = c.start(c.at(n, MATCH_REQUIRED_PATTERN))
+            let i = c.mk(N_IN, at, p, 0, 0)
+            c.mk(N_CASE3, line, v, i, 0)
+        },
+        P_MATCH_PREDICATE => {
+            let v = c.low(c.at(n, MATCH_PREDICATE_VALUE))
+            let p = c.pattern(c.at(n, MATCH_PREDICATE_PATTERN))
+            let at = c.start(c.at(n, MATCH_PREDICATE_PATTERN))
+            let yes = c.mk(N_TRUE, at, 0, 0, 0)
+            let no = c.mk(N_FALSE, at, 0, 0, 0)
+            let i = c.mk(N_IN, at, p, yes, no)
+            c.mk(N_CASE3, line, v, i, 0)
+        },
+        P_CLASS => {
+            let p = c.cpath(c.at(n, CLASS_CONSTANT_PATH))
+            let sup = c.at(n, CLASS_SUPERCLASS)
+            let s = if sup == 0 { 0 } else { c.low(sup) }
+            let at = if sup == 0 { c.stop(c.at(n, CLASS_CONSTANT_PATH)) } else { c.end_line(c.at(sup, 1) + c.at(sup, 2)) }
+            let b = c.module_body(n, CLASS_LOCALS, CLASS_BODY, at)
+            c.mk(N_CLASS, at, p, b, s)
+        },
+        P_MODULE => {
+            let p = c.cpath(c.at(n, MODULE_CONSTANT_PATH))
+            let at = c.stop(c.at(n, MODULE_CONSTANT_PATH))
+            let b = c.module_body(n, MODULE_LOCALS, MODULE_BODY, at)
+            c.mk(N_MODULE, at, p, b, 0)
+        },
+        P_SINGLETON_CLASS => {
+            let v = c.low(c.at(n, SINGLETON_CLASS_EXPRESSION))
+            let at = c.line_of(v)
+            let b = c.module_body(n, SINGLETON_CLASS_LOCALS, SINGLETON_CLASS_BODY, at)
+            c.mk(N_SCLASS, at, v, b, 0)
+        },
+        P_CLASS_VARIABLE_READ => c.mk(N_CVAR, line, c.named(n, CLASS_VARIABLE_READ_NAME), 0, 0),
+        P_CLASS_VARIABLE_WRITE => c.write(n, N_CVASGN, CLASS_VARIABLE_WRITE_NAME, CLASS_VARIABLE_WRITE_VALUE),
+        P_CLASS_VARIABLE_AND_WRITE => c.op_write(n, N_CVAR, N_CVASGN, CLASS_VARIABLE_AND_WRITE_NAME, CLASS_VARIABLE_AND_WRITE_VALUE, AND_OP),
+        P_CLASS_VARIABLE_OR_WRITE => c.op_write(n, N_CVAR, N_CVASGN, CLASS_VARIABLE_OR_WRITE_NAME, CLASS_VARIABLE_OR_WRITE_VALUE, OR_OP),
+        P_CLASS_VARIABLE_OPERATOR_WRITE => c.op_write(n, N_CVAR, N_CVASGN, CLASS_VARIABLE_OPERATOR_WRITE_NAME, CLASS_VARIABLE_OPERATOR_WRITE_VALUE, c.named(n, CLASS_VARIABLE_OPERATOR_WRITE_BINARY_OPERATOR)),
+        P_CONSTANT_READ => c.mk(N_CONST, line, c.named(n, CONSTANT_READ_NAME), 0, 0),
+        P_CONSTANT_WRITE => c.write(n, N_CDECL, CONSTANT_WRITE_NAME, CONSTANT_WRITE_VALUE),
+        P_CONSTANT_AND_WRITE => c.op_write(n, N_CONST, N_CDECL, CONSTANT_AND_WRITE_NAME, CONSTANT_AND_WRITE_VALUE, AND_OP),
+        P_CONSTANT_OR_WRITE => c.op_write(n, N_CONST, N_CDECL, CONSTANT_OR_WRITE_NAME, CONSTANT_OR_WRITE_VALUE, OR_OP),
+        P_CONSTANT_OPERATOR_WRITE => c.op_write(n, N_CONST, N_CDECL, CONSTANT_OPERATOR_WRITE_NAME, CONSTANT_OPERATOR_WRITE_VALUE, c.named(n, CONSTANT_OPERATOR_WRITE_BINARY_OPERATOR)),
+        P_CONSTANT_PATH => c.path(n, CONSTANT_PATH_PARENT, CONSTANT_PATH_NAME, CONSTANT_PATH_NAME_LOC),
+        P_CONSTANT_PATH_WRITE => {
+            let p = c.low(c.at(n, CONSTANT_PATH_WRITE_TARGET))
+            let v = c.low(c.at(n, CONSTANT_PATH_WRITE_VALUE))
+            c.mk(N_CDECL, line, 0, v, p)
+        },
+        P_CONSTANT_PATH_AND_WRITE => c.path_op(n, CONSTANT_PATH_AND_WRITE_TARGET, CONSTANT_PATH_AND_WRITE_VALUE, AND_OP),
+        P_CONSTANT_PATH_OR_WRITE => c.path_op(n, CONSTANT_PATH_OR_WRITE_TARGET, CONSTANT_PATH_OR_WRITE_VALUE, OR_OP),
+        P_CONSTANT_PATH_OPERATOR_WRITE => c.path_op(n, CONSTANT_PATH_OPERATOR_WRITE_TARGET, CONSTANT_PATH_OPERATOR_WRITE_VALUE, c.named(n, CONSTANT_PATH_OPERATOR_WRITE_BINARY_OPERATOR)),
+        P_DEF => c.def_node(n, line),
+        P_DEFINED => {
+            let i = c.at(n, DEFINED_VALUE)
+            if !c.has(n, DEFINED_LPAREN_LOC) && c.type(i) == P_PARENTHESES { c.bare = i }
+            let v = c.low(i)
+            while v != 0 {
+                if c.k(v) == N_BEGIN { v = c.nodes[v].a } else if c.k(v) == N_BLOCK && c.nodes[v].c == v { v = c.nodes[v].a } else { break }
+            }
+            c.mk(N_DEFINED, line, v, 0, 0)
+        },
+        P_FALSE => c.mk(N_FALSE, line, 0, 0, 0),
+        P_TRUE => c.mk(N_TRUE, line, 0, 0, 0),
+        P_NIL => c.mk(N_NIL, line, 0, 0, 0),
+        P_SELF => c.mk(N_SELF, line, 1, 0, 0),
+        P_FLIP_FLOP => c.range(n, FLIP_FLOP_LEFT, FLIP_FLOP_RIGHT, line),
+        P_RANGE => c.range(n, RANGE_LEFT, RANGE_RIGHT, line),
+        P_INTEGER => { let v = c.number(n); c.mk(N_LIT, line, v, 0, 0) },
+        P_FLOAT => { let v = c.number(n); c.mk(N_LIT, line, v, 0, 0) },
+        P_RATIONAL => { let v = c.number(n); c.mk(N_LIT, line, v, 0, 0) },
+        P_IMAGINARY => { let v = c.number(n); c.mk(N_LIT, line, v, 0, 0) },
+        P_FOR => c.for_node(n, line),
+        P_FORWARDING_SUPER => { let z = c.mk(N_ZSUPER, line, 0, 0, 0); c.with_block(n, z, c.at(n, FORWARDING_SUPER_BLOCK), false) },
+        P_SUPER => {
+            let args = c.at(n, SUPER_ARGUMENTS)
+            let block = c.at(n, SUPER_BLOCK)
+            let command = !c.has(n, SUPER_LPAREN_LOC) && (args != 0 || block != 0 && c.type(block) == P_BLOCK_ARGUMENT)
+            if command { c.first_bare(args) }
+            let a = c.args(args, block, 0)
+            let s = c.mk(N_SUPER, line, a, 0, 0)
+            if command { c.fixpos(s, a) }
+            c.with_block(n, s, block, command)
+        },
+        P_YIELD => {
+            let args = c.at(n, YIELD_ARGUMENTS)
+            let command = !c.has(n, YIELD_LPAREN_LOC) && args != 0
+            if command { c.first_bare(args) }
+            let a = c.args(args, 0, 0)
+            let y = c.mk(N_YIELD, line, a, 0, 0)
+            if command { c.fixpos(y, a) }
+            y
+        },
+        P_GLOBAL_VARIABLE_READ => c.mk(N_GVAR, line, c.named(n, GLOBAL_VARIABLE_READ_NAME), 0, 0),
+        P_GLOBAL_VARIABLE_WRITE => c.write(n, N_GASGN, GLOBAL_VARIABLE_WRITE_NAME, GLOBAL_VARIABLE_WRITE_VALUE),
+        P_GLOBAL_VARIABLE_AND_WRITE => c.op_write(n, N_GVAR, N_GASGN, GLOBAL_VARIABLE_AND_WRITE_NAME, GLOBAL_VARIABLE_AND_WRITE_VALUE, AND_OP),
+        P_GLOBAL_VARIABLE_OR_WRITE => c.op_write(n, N_GVAR, N_GASGN, GLOBAL_VARIABLE_OR_WRITE_NAME, GLOBAL_VARIABLE_OR_WRITE_VALUE, OR_OP),
+        P_GLOBAL_VARIABLE_OPERATOR_WRITE => c.op_write(n, N_GVAR, N_GASGN, GLOBAL_VARIABLE_OPERATOR_WRITE_NAME, GLOBAL_VARIABLE_OPERATOR_WRITE_VALUE, c.named(n, GLOBAL_VARIABLE_OPERATOR_WRITE_BINARY_OPERATOR)),
+        P_INSTANCE_VARIABLE_READ => c.mk(N_IVAR, line, c.named(n, INSTANCE_VARIABLE_READ_NAME), 0, 0),
+        P_INSTANCE_VARIABLE_WRITE => c.write(n, N_IASGN, INSTANCE_VARIABLE_WRITE_NAME, INSTANCE_VARIABLE_WRITE_VALUE),
+        P_INSTANCE_VARIABLE_AND_WRITE => c.op_write(n, N_IVAR, N_IASGN, INSTANCE_VARIABLE_AND_WRITE_NAME, INSTANCE_VARIABLE_AND_WRITE_VALUE, AND_OP),
+        P_INSTANCE_VARIABLE_OR_WRITE => c.op_write(n, N_IVAR, N_IASGN, INSTANCE_VARIABLE_OR_WRITE_NAME, INSTANCE_VARIABLE_OR_WRITE_VALUE, OR_OP),
+        P_INSTANCE_VARIABLE_OPERATOR_WRITE => c.op_write(n, N_IVAR, N_IASGN, INSTANCE_VARIABLE_OPERATOR_WRITE_NAME, INSTANCE_VARIABLE_OPERATOR_WRITE_VALUE, c.named(n, INSTANCE_VARIABLE_OPERATOR_WRITE_BINARY_OPERATOR)),
+        P_LOCAL_VARIABLE_READ => c.var(c.named(n, LOCAL_VARIABLE_READ_NAME), line),
+        P_LOCAL_VARIABLE_WRITE => c.write(n, N_LASGN, LOCAL_VARIABLE_WRITE_NAME, LOCAL_VARIABLE_WRITE_VALUE),
+        P_LOCAL_VARIABLE_AND_WRITE => c.op_write(n, if c.deep { N_DVAR } else { N_LVAR }, N_LASGN, LOCAL_VARIABLE_AND_WRITE_NAME, LOCAL_VARIABLE_AND_WRITE_VALUE, AND_OP),
+        P_LOCAL_VARIABLE_OR_WRITE => c.op_write(n, if c.deep { N_DVAR } else { N_LVAR }, N_LASGN, LOCAL_VARIABLE_OR_WRITE_NAME, LOCAL_VARIABLE_OR_WRITE_VALUE, OR_OP),
+        P_LOCAL_VARIABLE_OPERATOR_WRITE => c.op_write(n, if c.deep { N_DVAR } else { N_LVAR }, N_LASGN, LOCAL_VARIABLE_OPERATOR_WRITE_NAME, LOCAL_VARIABLE_OPERATOR_WRITE_VALUE, c.named(n, LOCAL_VARIABLE_OPERATOR_WRITE_BINARY_OPERATOR)),
+        P_HASH => c.hash(n, HASH_ELEMENTS, 1),
+        P_KEYWORD_HASH => c.hash(n, KEYWORD_HASH_ELEMENTS, 0),
+        P_IF => c.if_node(n, line),
+        P_UNLESS => {
+            let t = c.low(c.at(n, UNLESS_PREDICATE))
+            let modifier = !c.has(n, UNLESS_END_KEYWORD_LOC)
+            let b = c.stmts(c.at(n, UNLESS_STATEMENTS), line)
+            if modifier { b = c.remove_begin(b); c.nodes[b].nl = false }
+            let e = c.at(n, UNLESS_ELSE_CLAUSE)
+            let o = if e == 0 { 0 } else { let at = c.start(e); c.stmts(c.at(e, ELSE_STATEMENTS), at) }
+            c.new_if(N_UNLESS, t, b, o, line)
+        },
+        P_WHILE => c.loop_node(n, N_WHILE, WHILE_PREDICATE, WHILE_STATEMENTS, c.has(n, WHILE_CLOSING), line),
+        P_UNTIL => c.loop_node(n, N_UNTIL, UNTIL_PREDICATE, UNTIL_STATEMENTS, c.has(n, UNTIL_CLOSING), line),
+        P_IMPLICIT => c.low(c.at(n, IMPLICIT_VALUE)),
+        P_INTERPOLATED_REGULAR_EXPRESSION => c.regexp(n),
+        P_INTERPOLATED_MATCH_LAST_LINE => c.regexp(n),
+        P_REGULAR_EXPRESSION => c.regexp(n),
+        P_MATCH_LAST_LINE => c.regexp(n),
+        P_INTERPOLATED_STRING => c.strings(n),
+        P_INTERPOLATED_SYMBOL => c.dsym(n),
+        P_INTERPOLATED_XSTRING => { let s = c.pieces(n, INTERPOLATED_XSTRING_PARTS); c.xstring(s, line) },
+        P_XSTRING => {
+            let b = c.chars(n, XSTRING_UNESCAPED).to_vec()
+            let t = c.text(b, c.enc)
+            c.mk(N_XSTR, line, t, 0, 0)
+        },
+        P_STRING => c.str_node(n),
+        P_SYMBOL => c.symbol(n),
+        P_LAMBDA => {
+            let p = c.at(n, LAMBDA_PARAMETERS)
+            let at = if p != 0 && c.type(p) == P_BLOCK_PARAMETERS { c.stop(p) } else { c.place(n, LAMBDA_OPERATOR_LOC) }
+            let end = c.stop(n)
+            let s = c.block_scope(n, LAMBDA_LOCALS, LAMBDA_PARAMETERS, LAMBDA_BODY, at, end)
+            c.mk(N_LAMBDA, at, s, 0, 0)
+        },
+        P_MATCH_WRITE => {
+            let m = c.low(c.at(n, MATCH_WRITE_CALL))
+            let l: u64 = 0
+            for i in 0..c.count(n, MATCH_WRITE_TARGETS) {
+                let t = c.target(c.item(n, MATCH_WRITE_TARGETS, i))
+                c.nodes[t].line = line
+                let v = c.sym_lit(c.nodes[t].a, line)
+                c.nodes[t].b = v
+                let b = c.mk(N_BLOCK, line, t, 0, 0)
+                c.nodes[b].c = b
+                l = c.block_append(l, b)
+            }
+            if m != 0 { c.nodes[m].c = l }
+            m
+        },
+        P_MULTI_WRITE => {
+            let m = c.multi(n, MULTI_WRITE_LEFTS, MULTI_WRITE_REST, MULTI_WRITE_RIGHTS, line)
+            let v = c.low(c.at(n, MULTI_WRITE_VALUE))
+            c.nodes[m].a = v
+            m
+        },
+        P_PARENTHESES => {
+            let bare = c.bare == n
+            let b = c.stmts(c.at(n, PARENTHESES_BODY), line)
+            if c.k(b) == N_SELF { c.nodes[b].a = 0 }
+            if bare { return b }
+            let out = c.mk(N_BLOCK, line, b, 0, 0)
+            c.nodes[out].c = out
+            out
+        },
+        P_STATEMENTS => c.stmts(n, line),
+        P_POST_EXECUTION => { let b = c.stmts(c.at(n, POST_EXECUTION_STATEMENTS), line); c.mk(N_POSTEXE, line, b, 0, 0) },
+        P_PRE_EXECUTION => {
+            let b = c.stmts(c.at(n, PRE_EXECUTION_STATEMENTS), line)
+            let one = c.mk(N_BEGIN, line, b, 0, 0)
+            let all = c.block_append(c.begins, one)
+            c.begins = all
+            c.empty(line)
+        },
+        P_RESCUE_MODIFIER => {
+            let v = c.low(c.at(n, RESCUE_MODIFIER_EXPRESSION))
+            let r = c.low(c.at(n, RESCUE_MODIFIER_RESCUE_EXPRESSION))
+            let at = c.place(n, RESCUE_MODIFIER_KEYWORD_LOC)
+            let body = c.remove_begin(r)
+            let b = c.mk(N_RESBODY, at, 0, body, 0)
+            c.mk(N_RESCUE, line, v, b, 0)
+        },
+        P_SOURCE_ENCODING => { let e = enc_name(c.enc); let eb: [u8] = e; let t = c.text(eb, 2); let v = c.val([15, t]); c.mk(N_LIT, line, v, 0, 0) },
+        P_SOURCE_FILE => { let b = c.name_text(c.path).to_vec(); let t = c.text(b, 1); c.mk(N_STR, line, t, 0, 0) },
+        P_SOURCE_LINE => { let v = c.val_int(line); c.mk(N_LIT, line, v, 0, 0) },
+        P_SPLAT => { let v = c.low(c.at(n, SPLAT_EXPRESSION)); c.mk(N_SPLAT, line, v, 0, 0) },
+        P_UNDEF => {
+            let out: u64 = 0
+            for i in 0..c.count(n, UNDEF_NAMES) {
+                let e = c.item(n, UNDEF_NAMES, i)
+                let name = c.low(e)
+                let at = c.start(e)
+                let u = c.mk(N_UNDEF, at, name, 0, 0)
+                out = c.block_append(out, u)
+            }
+            out
+        },
+        P_SHAREABLE_CONSTANT => { c.lack("shareable_constant_value"); 0 },
+        _ => { c.lack("compiler: Prism node ${c.type(n)}"); 0 },
+    }
+}
+
+fn Comp.global_name(c: Comp, n: u64) -> u64 {
+    match c.type(n) {
+        P_GLOBAL_VARIABLE_READ => c.named(n, GLOBAL_VARIABLE_READ_NAME),
+        P_BACK_REFERENCE_READ => c.named(n, BACK_REFERENCE_READ_NAME),
+        _ => 0,
+    }
+}
+
+fn Comp.jump_value(mut c: Comp, n: u64) -> u64 {
+    let a = c.args(n, 0, 0)
+    if a != 0 && c.k(a) == N_LIST && c.nodes[a].b == 0 { c.nodes[a].a } else { a }
+}
+
+fn Comp.range(mut c: Comp, n: u64, left: u64, right: u64, line: i64) -> u64 {
+    let a = if c.at(n, left) == 0 { c.mk(N_NIL, line, 0, 0, 0) } else { c.low(c.at(n, left)) }
+    let b = if c.at(n, right) == 0 { let at = c.stop(n); c.mk(N_NIL, at, 0, 0, 0) } else { c.low(c.at(n, right)) }
+    c.mk(if c.flag(n, PF_RANGE_EXCLUDE_END) { N_DOT3 } else { N_DOT2 }, line, a, b, 0)
+}
+
+fn Comp.if_node(mut c: Comp, n: u64, line: i64) -> u64 {
+    let t = c.low(c.at(n, IF_PREDICATE))
+    let word_ = c.has(n, IF_IF_KEYWORD_LOC)
+    let stmts = c.at(n, IF_STATEMENTS)
+    let e = c.at(n, IF_SUBSEQUENT)
+    // `a ? b : c` has no keyword, and `b if a` has one that comes later.
+    let ternary = !word_
+    let modifier = word_ && c.at(n, IF_IF_KEYWORD_LOC) != c.at(n, 1)
+    let b: u64 = 0
+    if ternary || modifier {
+        b = c.low(c.only(stmts))
+        if modifier { b = c.remove_begin(b) }
+    } else {
+        let at = if c.has(n, IF_THEN_KEYWORD_LOC) { c.place(n, IF_THEN_KEYWORD_LOC) } else { c.stop(c.at(n, IF_PREDICATE)) }
+        b = c.stmts(stmts, at)
+    }
+    let o: u64 = 0
+    if e != 0 {
+        if c.type(e) == P_ELSE {
+            if ternary { o = c.low(c.only(c.at(e, ELSE_STATEMENTS))) }
+            else { let at = c.start(e); o = c.stmts(c.at(e, ELSE_STATEMENTS), at) }
+        } else { o = c.low(e) }
+    }
+    c.new_if(N_IF, t, b, o, line)
+}
+
+fn Comp.loop_node(mut c: Comp, n: u64, k: u64, probe: u64, body: u64, block: bool, line: i64) -> u64 {
+    let t = c.low(c.at(n, probe))
+    let at = c.line_of(t)
+    let stmts = c.at(n, body)
+    if block {
+        let b = c.stmts(stmts, at)
+        let x = c.cond(t, line)
+        return c.mk(k, at, x, b, 1)
+    }
+    let b = c.low(c.only(stmts))
+    let x = c.cond(t, line)
+    if b != 0 && c.k(b) == N_BEGIN { return c.mk(k, line, x, c.nodes[b].a, 0) }
+    c.mk(k, line, x, b, 1)
+}
+const WHILE_CLOSING: u64 = WHILE_END_KEYWORD_LOC
+const UNTIL_CLOSING: u64 = UNTIL_END_KEYWORD_LOC
+
+fn Comp.case_node(mut c: Comp, n: u64, line: i64) -> u64 {
+    let p = c.at(n, CASE_PREDICATE)
+    let v = if p == 0 { 0 } else { c.low(p) }
+    let first: u64 = 0
+    let last: u64 = 0
+    for i in 0..c.count(n, CASE_CONDITIONS) {
+        let w = c.item(n, CASE_CONDITIONS, i)
+        let args: u64 = 0
+        let many = c.count(w, WHEN_CONDITIONS)
+        for j in 0..many { args = c.arg_item(args, c.item(w, WHEN_CONDITIONS, j)) }
+        let at = if c.has(w, WHEN_THEN_KEYWORD_LOC) { c.place(w, WHEN_THEN_KEYWORD_LOC) } else { c.stop(c.item(w, WHEN_CONDITIONS, many - 1)) }
+        let b = c.stmts(c.at(w, WHEN_STATEMENTS), at)
+        let node = c.mk(N_WHEN, c.line_of(args), args, b, 0)
+        if last == 0 { first = node } else { c.nodes[last].c = node }
+        last = node
+    }
+    let e = c.at(n, CASE_ELSE_CLAUSE)
+    if e != 0 { let at = c.start(e); let o = c.stmts(c.at(e, ELSE_STATEMENTS), at); c.nodes[last].c = o }
+    if v == 0 { c.mk(N_CASE2, line, 0, first, 0) } else { c.mk(N_CASE, c.line_of(v), v, first, 0) }
+}
+
+fn Comp.case_match(mut c: Comp, n: u64, line: i64) -> u64 {
+    let v = c.low(c.at(n, CASE_MATCH_PREDICATE))
+    let first: u64 = 0
+    let last: u64 = 0
+    for i in 0..c.count(n, CASE_MATCH_CONDITIONS) {
+        let w = c.item(n, CASE_MATCH_CONDITIONS, i)
+        let at = c.start(w)
+        let p = c.pattern(c.at(w, IN_PATTERN))
+        let end = if c.has(w, IN_THEN_KEYWORD_LOC) { c.place(w, IN_THEN_KEYWORD_LOC) } else { c.stop(c.at(w, IN_PATTERN)) }
+        let b = c.stmts(c.at(w, IN_STATEMENTS), end)
+        let node = c.mk(N_IN, at, p, b, 0)
+        if last == 0 { first = node } else { c.nodes[last].c = node }
+        last = node
+    }
+    let e = c.at(n, CASE_MATCH_ELSE_CLAUSE)
+    if e != 0 { let at = c.start(e); let o = c.stmts(c.at(e, ELSE_STATEMENTS), at); c.nodes[last].c = o }
+    c.mk(N_CASE3, line, v, first, 0)
+}
+
+fn Comp.cpath(mut c: Comp, n: u64) -> u64 {
+    if c.type(n) == P_CONSTANT_READ { let line = c.start(n); c.mk(N_COLON2, line, 0, c.named(n, CONSTANT_READ_NAME), 0) } else { c.low(n) }
+}
+
+fn Comp.module_body(mut c: Comp, n: u64, locals: u64, body: u64, line: i64) -> u64 {
+    let deep = c.deep
+    c.deep = false
+    let b = c.body(c.at(n, body), line)
+    c.set_line_body(b, line)
+    c.deep = deep
+    let table = c.names_at(n, locals, [])
+    let end = c.stop(n)
+    c.scope(move table, 0, b, end, end)
+}
+
+fn Comp.def_node(mut c: Comp, n: u64, line: i64) -> u64 {
+    let r = c.at(n, DEF_RECEIVER)
+    let recv = if r == 0 { 0 } else { c.low(r) }
+    let deep = c.deep
+    c.deep = false
+    let table: Vec<u64> = []
+    let args = c.parameters(c.at(n, DEF_PARAMETERS), line, mut table)
+    let b = c.body(c.at(n, DEF_BODY), line)
+    c.deep = deep
+    b = c.remove_begin(b)
+    let hold = c.mk(N_BEGIN, line, b, 0, 0)
+    c.reduce(hold, 0)
+    b = c.nodes[hold].a
+    c.set_line_body(b, line)
+    let all = c.names_at(n, DEF_LOCALS, table)
+    let end = c.stop(n)
+    let s = c.scope(move all, args, b, end, end)
+    let id = c.named(n, DEF_NAME)
+    if r == 0 { c.mk(N_DEFN, line, id, s, 0) } else { c.mk(N_DEFS, line, recv, id, s) }
+}
+
+fn Comp.slot(c: Comp, n: u64, f: u64) -> u64 { match f { 0 => c.nodes[n].a, 1 => c.nodes[n].b, _ => c.nodes[n].c } }
+fn Comp.set_slot(mut c: Comp, n: u64, f: u64, v: u64) { match f { 0 => { c.nodes[n].a = v }, 1 => { c.nodes[n].b = v }, _ => { c.nodes[n].c = v } } }
+
+/// reduce_nodes: a `return` that ends a method is just its value. Works on field `f` of node `at`.
+fn Comp.reduce(mut c: Comp, at: u64, f: u64) {
+    let n = c.slot(at, f)
+    if n == 0 { let nil = c.mk(N_NIL, 0, 0, 0, 0); c.set_slot(at, f, nil); return }
+    let hold = at
+    let field = f
+    while n != 0 {
+        let nl = c.nodes[n].nl
+        let x: u64 = 0
+        let y: u64 = 0
+        match c.k(n) {
+            N_NIL => { c.set_slot(hold, field, 0); return },
+            N_RETURN => { let v = c.nodes[n].a; c.set_slot(hold, field, v); n = v; if nl && n != 0 { c.nodes[n].nl = true }; continue },
+            N_BEGIN => { let v = c.nodes[n].a; c.set_slot(hold, field, v); n = v; if nl && n != 0 { c.nodes[n].nl = true }; continue },
+            N_BLOCK => { hold = c.nodes[n].c; field = 0; n = c.slot(hold, field); if nl && n != 0 { c.nodes[n].nl = true }; continue },
+            N_IF => { x = 1; y = 2 },
+            N_UNLESS => { x = 1; y = 2 },
+            N_CASE => { hold = n; field = 1; n = c.slot(hold, field); if nl && n != 0 { c.nodes[n].nl = true }; continue },
+            N_WHEN => { x = 1; y = 2 },
+            N_ENSURE => { hold = n; field = 0; if c.nodes[n].a == 0 { return }; n = c.nodes[n].a; if nl { c.nodes[n].nl = true }; continue },
+            N_RESCUE => { if c.nodes[n].c == 0 && c.nodes[n].a != 0 { c.reduce(n, 0) }; return },
+            _ => { return },
+        }
+        let one = c.slot(n, x)
+        let two = c.slot(n, y)
+        if one == 0 && two == 0 {
+            if c.k(n) == N_WHEN { c.set_slot(hold, field, 0) }
+            return
+        }
+        hold = n
+        if one == 0 { field = y } else if two == 0 { field = x } else { c.reduce(n, x); field = y }
+        n = c.slot(hold, field)
+        if nl && n != 0 { c.nodes[n].nl = true }
+    }
+}
+
+fn Comp.for_node(mut c: Comp, n: u64, line: i64) -> u64 {
+    let id = c.hide()
+    let to = c.target(c.at(n, FOR_INDEX))
+    let v = c.low(c.at(n, FOR_COLLECTION))
+    let p = Params { pre: 0, pre_init: 0, posts: 0, post_init: 0, first_post: 0, rest: 0, comma: false, block: 0, keys: 0, kwrest: 0, opts: 0, no_kw: false, ruby2: false, forward: false }
+    let i = c.mk(N_DVAR, line, id, 0, 0)
+    let at = c.line_of(to)
+    match c.k(to) {
+        N_LASGN => { c.nodes[to].b = i; p.pre = 1; p.pre_init = to },
+        N_MASGN => { let m = c.mk(N_FOR_MASGN, line, i, 0, 0); c.nodes[to].a = m; p.pre_init = to; p.rest = id },
+        _ => { let l = c.list_of(to); p.pre_init = c.mk(N_MASGN, line, i, l, 0); p.rest = id },
+    }
+    c.params.push(move p)
+    let args = c.mk(N_ARGS, line, c.params.len() - 1, 0, 0)
+    let at2 = c.stop(c.at(n, FOR_COLLECTION))
+    let b = c.stmts(c.at(n, FOR_STATEMENTS), at2)
+    let end = c.stop(n)
+    let s = c.scope([id], args, b, line, end)
+    c.mk(N_FOR, at, v, s, 0)
+}

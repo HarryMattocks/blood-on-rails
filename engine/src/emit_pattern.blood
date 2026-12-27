@@ -1,0 +1,557 @@
+/// Pattern matching, `case ... in`: iseq_compile_pattern_each and what is around it in compile.c.
+/// On the stack under the value sit, from the top: what `deconstruct` gave, and with a single pattern the error text,
+/// whether a key is missing, the hash it is missing from, and the key.
+namespace rb
+
+const B_CACHE: u64 = 0
+const B_ERROR: u64 = 1
+const B_KEY: u64 = 2
+const B_MATCHEE: u64 = 3
+const B_WHICH: u64 = 4
+
+/// `one` says there is a single pattern, whose failure is explained; `alt` that this is one side of `|`.
+@derive(Copy) struct Pat { one: bool, alt: bool, base: u64, cached: bool }
+
+fn Comp.pat_match(mut c: Comp, l: u64, n: u64, miss: u64, p: Pat) {
+    let fin = c.label()
+    c.pat_each(l, n, fin, miss, p)
+    c.put(l, fin)
+}
+
+fn Comp.pat_each(mut c: Comp, l: u64, n: u64, hit: u64, miss: u64, p: Pat) {
+    if n == 0 { c.lack("compiler: an empty pattern"); return }
+    if c.depth > 4000 { c.lack("nesting too deep"); return }
+    c.depth = c.depth + 1
+    let d = c.nodes[n]
+    let line = d.line
+    match d.k {
+        N_ARYPTN => { c.pat_array(l, d, hit, miss, p) },
+        N_FNDPTN => { c.pat_find(l, d, hit, miss, p) },
+        N_HSHPTN => { c.pat_hash(l, d, hit, miss, p) },
+        N_LASGN => { c.pat_var(l, d, hit, p) },
+        N_DASGN => { c.pat_var(l, d, hit, p) },
+        N_IF => { c.pat_guard(l, d, hit, miss, p) },
+        N_UNLESS => { c.pat_guard(l, d, hit, miss, p) },
+        N_HASH => {
+            let bad = c.label()
+            let two = c.nodes[d.a].b
+            c.op(l, line, O_DUP)
+            c.pat_match(l, c.nodes[d.a].a, bad, Pat { base: p.base + 1, ..p })
+            c.pat_each(l, c.nodes[two].a, hit, bad, Pat { cached: false, ..p })
+            c.op(l, line, O_PUTNIL)
+            c.put(l, bad)
+            c.op(l, line, O_POP)
+            c.jump(l, line, O_JUMP, miss)
+        },
+        N_OR => {
+            let good = c.label()
+            let fin = c.label()
+            c.op(l, line, O_DUP)
+            c.pat_each(l, d.a, good, fin, Pat { alt: true, base: p.base + 1, ..p })
+            c.put(l, good)
+            c.op(l, line, O_POP)
+            c.jump(l, line, O_JUMP, hit)
+            c.op(l, line, O_PUTNIL)
+            c.put(l, fin)
+            c.pat_each(l, d.b, hit, miss, Pat { alt: true, ..p })
+        },
+        _ => {
+            c.gen(l, n, false)
+            if p.one { c.op1(l, line, O_DUPN, 2) }
+            c.op1(l, line, O_CHECKMATCH, 2)
+            if p.one { c.say_eqq(l, line, p.base + 2) }
+            c.jump(l, line, O_BRANCHIF, hit)
+            c.jump(l, line, O_JUMP, miss)
+        },
+    }
+    c.depth = c.depth - 1
+}
+
+fn Comp.pat_var(mut c: Comp, l: u64, d: Nd, hit: u64, p: Pat) {
+    if p.alt {
+        let t = c.name_text(d.a)
+        if t.len() > 0 && t[0] != '_' { c.wrong(d.line, "illegal variable in alternative pattern (${c.show(d.a)})"); return }
+    }
+    c.set_local(l, d.line, d.a)
+    c.jump(l, d.line, O_JUMP, hit)
+}
+
+fn Comp.pat_guard(mut c: Comp, l: u64, d: Nd, hit: u64, miss: u64, p: Pat) {
+    let line = d.line
+    let if_ = d.k == N_IF
+    c.pat_match(l, d.b, miss, p)
+    c.gen(l, d.a, false)
+    if p.one {
+        let good = c.label()
+        c.op(l, line, O_DUP)
+        c.jump(l, line, if if_ { O_BRANCHIF } else { O_BRANCHUNLESS }, good)
+        c.push_text(l, line, "guard clause does not return true")
+        c.op1(l, line, O_SETN, p.base + B_ERROR + 1)
+        c.push_val(l, line, c.false_)
+        c.op1(l, line, O_SETN, p.base + B_KEY + 2)
+        c.op(l, line, O_POP)
+        c.op(l, line, O_POP)
+        c.put(l, good)
+    }
+    c.jump(l, line, if if_ { O_BRANCHUNLESS } else { O_BRANCHIF }, miss)
+    c.jump(l, line, O_JUMP, hit)
+}
+
+fn Comp.type_error(mut c: Comp, l: u64, line: i64, why: str) {
+    c.op1(l, line, O_PUTSPECIALOBJECT, 1)
+    c.push_class(l, line, "TypeError")
+    c.push_text(l, line, why)
+    c.call(l, line, "core#raise", 2)
+    c.op(l, line, O_POP)
+}
+
+fn Comp.pat_array(mut c: Comp, l: u64, d: Nd, hit: u64, miss: u64, q: Pat) {
+    let line = d.line
+    let p = q
+    let pre = if d.b == 0 { 0 } else { c.nodes[d.b].c }
+    let post = if d.d == 0 { 0 } else { c.nodes[d.d].c }
+    let need = pre + post
+    let named = d.c != 0 && d.c != NO_NAME
+    let count = named || d.c != 0 && post > 0
+    let bad = c.label()
+    let bad_type = c.label()
+    if count {
+        c.push_int(l, line, 0)
+        c.op(l, line, O_SWAP)
+        if p.base > 0 { p.base = p.base + 1 }
+    }
+    c.pat_const(l, d, bad, p)
+    c.pat_deconstruct(l, line, bad, bad_type, p)
+    c.op(l, line, O_DUP)
+    c.call(l, line, "length", 0)
+    c.push_int(l, line, need)
+    c.call(l, line, if d.c != 0 { ">=" } else { "==" }, 1)
+    if p.one { c.say_length(l, line, if d.c != 0 { "%p length mismatch (given %p, expected %p+)" } else { "%p length mismatch (given %p, expected %p)" }, need, p.base + 1) }
+    c.jump(l, line, O_BRANCHUNLESS, bad)
+    let inner = Pat { base: p.base + 1, cached: false, ..p }
+    let i = d.b
+    for k in 0..pre {
+        c.op(l, line, O_DUP)
+        c.push_int(l, line, k)
+        c.call(l, line, "[]", 1)
+        c.pat_match(l, c.nodes[i].a, bad, inner)
+        i = c.nodes[i].b
+    }
+    if named {
+        c.op(l, line, O_DUP)
+        c.push_int(l, line, pre)
+        c.op1(l, line, O_TOPN, 1)
+        c.call(l, line, "length", 0)
+        c.push_int(l, line, need)
+        c.call(l, line, "-", 1)
+        c.op1(l, line, O_SETN, 4)
+        c.call(l, line, "[]", 2)
+        c.pat_match(l, d.c, bad, inner)
+    } else if count {
+        c.op(l, line, O_DUP)
+        c.call(l, line, "length", 0)
+        c.push_int(l, line, need)
+        c.call(l, line, "-", 1)
+        c.op1(l, line, O_SETN, 2)
+        c.op(l, line, O_POP)
+    }
+    i = d.d
+    for k in 0..post {
+        c.op(l, line, O_DUP)
+        c.push_int(l, line, pre + k)
+        c.op1(l, line, O_TOPN, 3)
+        c.call(l, line, "+", 1)
+        c.call(l, line, "[]", 1)
+        c.pat_match(l, c.nodes[i].a, bad, inner)
+        i = c.nodes[i].b
+    }
+    c.op(l, line, O_POP)
+    if count { c.op(l, line, O_POP) }
+    c.jump(l, line, O_JUMP, hit)
+    c.op(l, line, O_PUTNIL)
+    if count { c.op(l, line, O_PUTNIL) }
+    c.put(l, bad_type)
+    c.type_error(l, line, "deconstruct must return Array")
+    c.put(l, bad)
+    c.op(l, line, O_POP)
+    if count { c.op(l, line, O_POP) }
+    c.jump(l, line, O_JUMP, miss)
+}
+
+fn Comp.pat_find(mut c: Comp, l: u64, d: Nd, hit: u64, miss: u64, p: Pat) {
+    let line = d.line
+    let many = if d.c == 0 { 0 } else { c.nodes[d.c].c }
+    let bad = c.label()
+    let bad_type = c.label()
+    c.pat_const(l, d, bad, p)
+    c.pat_deconstruct(l, line, bad, bad_type, p)
+    c.op(l, line, O_DUP)
+    c.call(l, line, "length", 0)
+    c.push_int(l, line, many)
+    c.call(l, line, ">=", 1)
+    if p.one { c.say_length(l, line, "%p length mismatch (given %p, expected %p+)", many, p.base + 1) }
+    c.jump(l, line, O_BRANCHUNLESS, bad)
+    let again = c.label()
+    let next = c.label()
+    let found = c.label()
+    let lost = c.label()
+    let inner = Pat { base: p.base + 4, cached: false, ..p }
+    c.op(l, line, O_DUP)
+    c.call(l, line, "length", 0)
+    c.op(l, line, O_DUP)
+    c.push_int(l, line, many)
+    c.call(l, line, "-", 1)
+    c.push_int(l, line, 0)
+    c.put(l, again)
+    c.op(l, line, O_DUP)
+    c.op1(l, line, O_TOPN, 2)
+    c.call(l, line, "<=", 1)
+    c.jump(l, line, O_BRANCHUNLESS, lost)
+    let i = d.c
+    for k in 0..many {
+        c.op1(l, line, O_TOPN, 3)
+        c.op1(l, line, O_TOPN, 1)
+        if k != 0 { c.push_int(l, line, k); c.call(l, line, "+", 1) }
+        c.call(l, line, "[]", 1)
+        c.pat_match(l, c.nodes[i].a, next, inner)
+        i = c.nodes[i].b
+    }
+    if d.b != NO_NAME && d.b != 0 {
+        c.op1(l, line, O_TOPN, 3)
+        c.push_int(l, line, 0)
+        c.op1(l, line, O_TOPN, 2)
+        c.call(l, line, "[]", 2)
+        c.pat_match(l, d.b, lost, inner)
+    }
+    if d.d != NO_NAME && d.d != 0 {
+        c.op1(l, line, O_TOPN, 3)
+        c.op1(l, line, O_TOPN, 1)
+        c.push_int(l, line, many)
+        c.call(l, line, "+", 1)
+        c.op1(l, line, O_TOPN, 3)
+        c.call(l, line, "[]", 2)
+        c.pat_match(l, d.d, lost, inner)
+    }
+    c.jump(l, line, O_JUMP, found)
+    c.put(l, next)
+    c.push_int(l, line, 1)
+    c.call(l, line, "+", 1)
+    c.jump(l, line, O_JUMP, again)
+    c.put(l, lost)
+    c.op1(l, line, O_ADJUSTSTACK, 3)
+    if p.one {
+        c.op1(l, line, O_PUTSPECIALOBJECT, 1)
+        c.push_text(l, line, "%p does not match to find pattern")
+        c.op1(l, line, O_TOPN, 2)
+        c.call(l, line, "core#sprintf", 2)
+        c.op1(l, line, O_SETN, p.base + B_ERROR + 1)
+        c.push_val(l, line, c.false_)
+        c.op1(l, line, O_SETN, p.base + B_KEY + 2)
+        c.op(l, line, O_POP)
+        c.op(l, line, O_POP)
+    }
+    c.jump(l, line, O_JUMP, bad)
+    c.op1(l, line, O_DUPN, 3)
+    c.put(l, found)
+    c.op1(l, line, O_ADJUSTSTACK, 3)
+    c.op(l, line, O_POP)
+    c.jump(l, line, O_JUMP, hit)
+    c.op(l, line, O_PUTNIL)
+    c.put(l, bad_type)
+    c.type_error(l, line, "deconstruct must return Array")
+    c.put(l, bad)
+    c.op(l, line, O_POP)
+    c.jump(l, line, O_JUMP, miss)
+}
+
+fn Comp.pat_hash(mut c: Comp, l: u64, d: Nd, hit: u64, miss: u64, p: Pat) {
+    let line = d.line
+    let bad = c.label()
+    let bad_type = c.label()
+    let pairs = if d.b == 0 { 0 } else { c.nodes[d.b].a }
+    let keys = c.nil_
+    if d.b != 0 && d.c == 0 {
+        let row: Vec<u64> = [9, 0]
+        let i = pairs
+        while i != 0 { row.push(c.nodes[c.nodes[i].a].a); row[1] = row[1] + 1; i = c.nodes[c.nodes[i].b].b }
+        keys = c.val(row)
+    }
+    c.pat_const(l, d, bad, p)
+    let ask = c.id("deconstruct_keys")
+    let ask_sym = c.val_sym(ask)
+    c.op(l, line, O_DUP)
+    c.push_val(l, line, ask_sym)
+    c.call(l, line, "respond_to?", 1)
+    if p.one { c.say(l, line, "%p does not respond to #deconstruct_keys", p.base + 1) }
+    c.jump(l, line, O_BRANCHUNLESS, bad)
+    if keys == c.nil_ { c.op(l, line, O_PUTNIL) } else { c.op1(l, line, O_DUPARRAY, keys) }
+    c.send(l, line, ask, 1, 0, 0)
+    c.op(l, line, O_DUP)
+    c.op1(l, line, O_CHECKTYPE, 8)
+    c.jump(l, line, O_BRANCHUNLESS, bad_type)
+    if d.c != 0 { c.call(l, line, "dup", 0) }
+    if d.b != 0 {
+        let values = c.list()
+        let i = pairs
+        while i != 0 {
+            let key = c.nodes[c.nodes[i].a].a
+            let v = c.nodes[i].b
+            c.op(l, line, O_DUP)
+            c.push_val(l, line, key)
+            c.call(l, line, "key?", 1)
+            if p.one {
+                let good = c.label()
+                c.op(l, line, O_DUP)
+                c.jump(l, line, O_BRANCHIF, good)
+                let why = c.missing_key(key)
+                c.push_val(l, line, why)
+                c.op1(l, line, O_SETN, p.base + B_ERROR + 2)
+                c.push_val(l, line, c.true_)
+                c.op1(l, line, O_SETN, p.base + B_KEY + 3)
+                c.op1(l, line, O_TOPN, 3)
+                c.op1(l, line, O_SETN, p.base + B_MATCHEE + 4)
+                c.push_val(l, line, key)
+                c.op1(l, line, O_SETN, p.base + B_WHICH + 5)
+                c.op1(l, line, O_ADJUSTSTACK, 4)
+                c.put(l, good)
+            }
+            c.jump(l, line, O_BRANCHUNLESS, bad)
+            c.op(values, line, O_DUP)
+            c.push_val(values, line, key)
+            c.call(values, line, if d.c != 0 { "delete" } else { "[]" }, 1)
+            c.pat_match(values, c.nodes[v].a, bad, Pat { base: p.base + 1, cached: false, ..p })
+            i = c.nodes[v].b
+        }
+        c.join(l, values)
+    } else {
+        c.op(l, line, O_DUP)
+        c.call(l, line, "empty?", 0)
+        if p.one { c.say(l, line, "%p is not empty", p.base + 1) }
+        c.jump(l, line, O_BRANCHUNLESS, bad)
+    }
+    if d.c == NO_NAME {
+        c.op(l, line, O_DUP)
+        c.call(l, line, "empty?", 0)
+        if p.one { c.say(l, line, "rest of %p is not empty", p.base + 1) }
+        c.jump(l, line, O_BRANCHUNLESS, bad)
+    } else if d.c != 0 {
+        c.op(l, line, O_DUP)
+        c.pat_match(l, d.c, bad, Pat { base: p.base + 1, cached: false, ..p })
+    }
+    c.op(l, line, O_POP)
+    c.jump(l, line, O_JUMP, hit)
+    c.op(l, line, O_PUTNIL)
+    c.put(l, bad_type)
+    c.type_error(l, line, "deconstruct_keys must return Hash")
+    c.put(l, bad)
+    c.op(l, line, O_POP)
+    c.jump(l, line, O_JUMP, miss)
+}
+
+/// "key not found: :name", with the symbol written as `inspect` does.
+fn Comp.missing_key(mut c: Comp, key: u64) -> u64 {
+    let t: Vec<u8> = []
+    t.push_str("key not found: ")
+    // Only names a local could have, or quoted ones, get here.
+    let id = c.val_word(key, 1)
+    let name = c.name_text(id)
+    let bare = name.len() > 0 && letter(name[0])
+    for i in 0..name.len() { if !letter(name[i]) && !(name[i] >= 48 && name[i] <= 57) && !(i + 1 == name.len() && (name[i] == '?' || name[i] == '!')) { bare = false } }
+    t.push(':')
+    if bare { append(mut t, name) } else { let q = std.text.from_utf8_lossy(name); t.push_str(quoted(q)) }
+    let plain = true
+    for b in t { if b >= 128 { plain = false } }
+    let text = c.text(t, if plain { BINARY } else { c.enc })
+    c.val_str(text)
+}
+
+/// `Constant(...)`: check the class first.
+fn Comp.pat_const(mut c: Comp, l: u64, d: Nd, bad: u64, p: Pat) {
+    if d.a == 0 { return }
+    let line = d.line
+    c.op(l, line, O_DUP)
+    c.gen(l, d.a, false)
+    if p.one { c.op1(l, line, O_DUPN, 2) }
+    c.op1(l, line, O_CHECKMATCH, 2)
+    if p.one { c.say_eqq(l, line, p.base + 3) }
+    c.jump(l, line, O_BRANCHUNLESS, bad)
+}
+
+fn Comp.pat_deconstruct(mut c: Comp, l: u64, line: i64, bad: u64, bad_type: u64, p: Pat) {
+    let ask = c.label()
+    let done = c.label()
+    if p.cached {
+        c.op1(l, line, O_TOPN, p.base + B_CACHE)
+        c.jump(l, line, O_BRANCHNIL, ask)
+        c.op1(l, line, O_TOPN, p.base + B_CACHE)
+        c.jump(l, line, O_BRANCHUNLESS, bad)
+        c.op(l, line, O_POP)
+        c.op1(l, line, O_TOPN, p.base + B_CACHE - 1)
+        c.jump(l, line, O_JUMP, done)
+    } else { c.jump(l, line, O_JUMP, ask) }
+    c.put(l, ask)
+    c.op(l, line, O_DUP)
+    let mid = c.id("deconstruct")
+    let name = c.val_sym(mid)
+    c.push_val(l, line, name)
+    c.call(l, line, "respond_to?", 1)
+    if p.cached { c.op1(l, line, O_SETN, p.base + B_CACHE + 1) }
+    if p.one { c.say(l, line, "%p does not respond to #deconstruct", p.base + 1) }
+    c.jump(l, line, O_BRANCHUNLESS, bad)
+    c.send(l, line, mid, 0, 0, 0)
+    if p.cached { c.op1(l, line, O_SETN, p.base + B_CACHE) }
+    c.op(l, line, O_DUP)
+    c.op1(l, line, O_CHECKTYPE, 7)
+    c.jump(l, line, O_BRANCHUNLESS, bad_type)
+    c.put(l, done)
+}
+
+/// The end of each explanation: store it, and that no key is missing.
+fn Comp.say_end(mut c: Comp, l: u64, line: i64, base: u64, good: u64) {
+    c.op1(l, line, O_SETN, base + B_ERROR + 1)
+    c.push_val(l, line, c.false_)
+    c.op1(l, line, O_SETN, base + B_KEY + 2)
+    c.op(l, line, O_POP)
+    c.op(l, line, O_POP)
+    c.put(l, good)
+}
+fn Comp.say_start(mut c: Comp, l: u64, line: i64, text: str) -> u64 {
+    let good = c.label()
+    c.op(l, line, O_DUP)
+    c.jump(l, line, O_BRANCHIF, good)
+    c.op1(l, line, O_PUTSPECIALOBJECT, 1)
+    c.push_text(l, line, text)
+    c.op1(l, line, O_TOPN, 3)
+    good
+}
+fn Comp.say(mut c: Comp, l: u64, line: i64, text: str, base: u64) {
+    let good = c.say_start(l, line, text)
+    c.call(l, line, "core#sprintf", 2)
+    c.say_end(l, line, base, good)
+}
+fn Comp.say_length(mut c: Comp, l: u64, line: i64, text: str, need: u64, base: u64) {
+    let good = c.say_start(l, line, text)
+    c.op(l, line, O_DUP)
+    c.call(l, line, "length", 0)
+    c.push_int(l, line, need)
+    c.call(l, line, "core#sprintf", 4)
+    c.say_end(l, line, base, good)
+}
+fn Comp.say_eqq(mut c: Comp, l: u64, line: i64, base: u64) {
+    let good = c.say_start(l, line, "%p === %p does not return true")
+    c.op1(l, line, O_TOPN, 5)
+    c.call(l, line, "core#sprintf", 3)
+    c.say_end(l, line, base, good)
+    c.op1(l, line, O_SETN, 2)
+    c.op(l, line, O_POP)
+    c.op(l, line, O_POP)
+}
+
+fn Comp.gen_case3(mut c: Comp, l: u64, d: Nd, popped: bool) {
+    let head = c.list()
+    let body = c.list()
+    let cond = c.list()
+    let n = d.b
+    let line = c.nodes[n].line
+    let one = c.nodes[n].c == 0
+    let end = c.label()
+    let other = c.label()
+    if one {
+        c.op(head, line, O_PUTNIL)
+        c.op(head, line, O_PUTNIL)
+        c.push_val(head, line, c.false_)
+        c.op(head, line, O_PUTNIL)
+    }
+    c.op(head, line, O_PUTNIL)
+    c.gen(head, d.a, false)
+    c.join(l, head)
+    let first = true
+    while c.k(n) == N_IN {
+        let w = c.nodes[n]
+        line = w.line
+        if !first { c.op(body, line, O_PUTNIL) }
+        first = false
+        let hit = c.label()
+        c.put(body, hit)
+        c.op1(body, line, O_ADJUSTSTACK, if one { 6 } else { 2 })
+        c.gen(body, w.b, popped)
+        c.jump(body, line, O_JUMP, end)
+        let next = c.label()
+        c.op(cond, c.nodes[w.a].line, O_DUP)
+        c.pat_each(cond, w.a, hit, next, Pat { one, alt: false, base: 2, cached: true })
+        c.put(cond, next)
+        c.els[next].a = c.els[next].a + 1
+        c.els[next].hold = true
+        n = w.c
+        if n == 0 { break }
+    }
+    c.put(cond, other)
+    if n != 0 {
+        let at = c.nodes[n].line
+        c.op(cond, at, O_POP)
+        c.op(cond, at, O_POP)
+        c.gen(cond, n, popped)
+        c.jump(cond, at, O_JUMP, end)
+        c.op(cond, at, O_PUTNIL)
+        if popped { c.op(cond, at, O_PUTNIL) }
+    } else {
+        let at = d.line
+        c.op1(cond, at, O_PUTSPECIALOBJECT, 1)
+        if one {
+            let key = c.label()
+            let fin = c.label()
+            c.op1(cond, at, O_TOPN, B_KEY + 2)
+            c.jump(cond, at, O_BRANCHIF, key)
+            c.push_class(cond, at, "NoMatchingPatternError")
+            c.no_match_text(cond, at)
+            c.call(cond, at, "core#raise", 2)
+            c.jump(cond, at, O_JUMP, fin)
+            c.put(cond, key)
+            c.push_class(cond, at, "NoMatchingPatternKeyError")
+            c.no_match_text(cond, at)
+            c.op1(cond, at, O_TOPN, B_MATCHEE + 4)
+            c.op1(cond, at, O_TOPN, B_WHICH + 5)
+            let a = c.id("matchee")
+            let b = c.id("key")
+            let keys = [c.val_sym(a), c.val_sym(b)]
+            let new = c.id("new")
+            let ci = c.call_info(new, 1, CI_KWARG, keys.to_vec(), false)
+            c.op2(cond, at, O_SEND, ci, 0)
+            c.call(cond, at, "core#raise", 1)
+            c.put(cond, fin)
+        } else {
+            c.push_class(cond, at, "NoMatchingPatternError")
+            c.op1(cond, at, O_TOPN, 2)
+            c.call(cond, at, "core#raise", 2)
+        }
+        c.op1(cond, at, O_ADJUSTSTACK, if one { 7 } else { 3 })
+        if !popped { c.op(cond, at, O_PUTNIL) }
+        c.jump(cond, at, O_JUMP, end)
+        c.op1(cond, at, O_DUPN, if one { 5 } else { 1 })
+        if popped { c.op(cond, line, O_PUTNIL) }
+    }
+    c.join(l, cond)
+    c.join(l, body)
+    c.put(l, end)
+}
+
+fn Comp.no_match_text(mut c: Comp, l: u64, line: i64) {
+    c.op1(l, line, O_PUTSPECIALOBJECT, 1)
+    c.push_text(l, line, "%p: %s")
+    c.op1(l, line, O_TOPN, 4)
+    c.op1(l, line, O_TOPN, B_ERROR + 6)
+    c.call(l, line, "core#sprintf", 3)
+}
+
+fn quoted(s: str) -> str {
+    let out = "\""
+    for c in s.chars() {
+        match c {
+            '"' => out.push("\\\""), '\\' => out.push("\\\\"), '\n' => out.push("\\n"), '\t' => out.push("\\t"), '\r' => out.push("\\r"),
+            '#' => out.push("#"),
+            _ => out.push_char(c),
+        }
+    }
+    out.push("\"")
+    out
+}

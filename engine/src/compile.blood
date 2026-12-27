@@ -1,0 +1,187 @@
+/// Turns Ruby text into the engine's bytecode while the program runs: for eval, and for files the build never saw.
+/// Prism parses (tree.blood), its tree becomes the one CRuby 3.3's own parser makes (lower.blood), and that is compiled
+/// as CRuby's compile.c does it (emit.blood), then tidied and laid out (assemble.blood).
+namespace rb
+
+/// Rows of bytes, each kept once and numbered in the order they came.
+pub struct Pool { data: Vec<u8>, at: Vec<u32>, codes: Vec<u32>, table: Vec<u32> }
+
+pub fn Pool.new() -> Pool { Pool { data: [], at: [0], codes: [], table: Vec.filled<u32>(1024, 0) } }
+
+@overflow(wrap) fn hash_row(first: u8, b: [u8]) -> u32 {
+    let h: u64 = 14695981039346656037 ^ first.to_u64()
+    for x in b { h = (h ^ x.to_u64()) * 1099511628211 }
+    (h ^ h >> 32).to_u32()
+}
+
+pub fn Pool.len(p: Pool) -> u64 { p.codes.len() }
+pub fn Pool.row(p: Pool, i: u64) -> [u8] { p.data[p.at[i].to_u64()..p.at[i + 1].to_u64()] }
+
+/// The number of the row that is `first` followed by `b`.
+pub fn Pool.add(mut p: Pool, first: u8, b: [u8]) -> u64 {
+    let code = hash_row(first, b)
+    let mask = p.table.len() - 1
+    let i = code.to_u64() & mask
+    while p.table[i] != 0 {
+        let r = p.table[i].to_u64() - 1
+        if p.codes[r] == code {
+            let from = p.at[r].to_u64()
+            let to = p.at[r + 1].to_u64()
+            if to - from == b.len() + 1 && p.data[from] == first && std.bytes.eq(p.data[from + 1..to], b) { return r }
+        }
+        i = i + 1 & mask
+    }
+    let n = p.codes.len()
+    p.table[i] = (n + 1).to_u32()
+    p.codes.push(code)
+    p.data.push(first)
+    append(mut p.data, b)
+    p.at.push(p.data.len().to_u32())
+    if (n + 1) * 2 > p.table.len() {
+        let size = p.table.len() * 2
+        p.table = Vec.filled<u32>(size, 0)
+        for r in 0..=n {
+            let k = p.codes[r].to_u64() & size - 1
+            while p.table[k] != 0 { k = k + 1 & size - 1 }
+            p.table[k] = (r + 1).to_u32()
+        }
+    }
+    n
+}
+
+/// A node of CRuby's own syntax tree. What `a` to `d` hold depends on the kind: see lower.blood.
+@derive(Copy) pub struct Nd { k: u64, line: i64, a: u64, b: u64, c: u64, d: u64, nl: bool }
+
+/// A step in a list of code being built: an instruction, a label, a trace point or a stack adjustment.
+/// For a label `a` counts the jumps to it, `b` is the stack depth there and `c` its position.
+@derive(Copy) pub struct El { kind: u8, op: u64, prev: u64, next: u64, line: i64, a: u64, b: u64, c: u64, hold: bool, events: bool }
+pub const E_NONE: u8 = 0
+pub const E_LIST: u8 = 1
+pub const E_INSN: u8 = 2
+pub const E_LABEL: u8 = 3
+pub const E_TRACE: u8 = 4
+pub const E_ADJUST: u8 = 5
+/// An adjustment the assembler only follows, without writing code for it.
+pub const NO_LINE: i64 = std.i64.MIN
+pub const UNSET: u64 = 4294967295
+
+@derive(Copy) pub struct Trap { kind: u64, from: u64, to: u64, iseq: u64, cont: u64 }
+
+/// An ensure clause around the code being compiled: its body, the stretches of code it covers, and the one outside it.
+/// `at` is the code list of a rescue being worked on, whose exits must leave the ensure's reach.
+pub struct Guard { node: u64, ranges: Vec<(u64, u64)>, up: u64, line: i64 }
+
+/// The parameters of a method, block or lambda, as CRuby's parser gathers them.
+pub struct Params {
+    pre: u64, pre_init: u64, posts: u64, post_init: u64, first_post: u64, rest: u64, comma: bool, block: u64,
+    keys: u64, kwrest: u64, opts: u64, no_kw: bool, ruby2: bool, forward: bool,
+}
+
+/// One method, block, class body or file while it is being compiled.
+pub struct Scope {
+    kind: u64, up: u64, home: u64, name: u64, line: i64, table: Vec<u64>, live: bool,
+    lead: u64, opts: Vec<u64>, rest: u64, posts: u64, post_at: u64, keys: Vec<(u64, u64)>, required: u64, kwbits: u64,
+    kwrest: u64, block: u64, flags: u64, size: u64,
+    traps: Vec<Trap>, start: u64, end: u64, redo: u64, blk: u64, guard: u64, last_line: i64, root: u64, flips: u64,
+    catches: bool, popped: bool, in_rescue: bool, in_masgn: bool, meth: u64,
+}
+
+pub struct Comp {
+    strs: Pool, vals: Pool, calls: Vec<Call>, iseqs: Vec<Vec<u32>>,
+    /// Where this compiler's rows start among the image's, and how many the image has already.
+    str_base: u64, val_base: u64, call_base: u64, iseq_base: u64, strs_out: u64, vals_out: u64,
+    nil_: u64, true_: u64, false_: u64, empty_hash: u64,
+    src: Vec<u8>, path: u64, first: i64, enc: u8, frozen: bool,
+    tape: Vec<u32>, lines: Vec<u32>, near: u64, consts: Vec<u64>, names: Vec<u32>, spots: Vec<(u32, u32)>, kinds: Vec<u32>, bytes: Vec<u8>, data_at: u64,
+    nodes: Vec<Nd>, tables: Vec<Vec<u64>>, params: Vec<Params>, begins: u64, hidden: u64, deep: bool, bare: u64,
+    els: Vec<El>, scopes: Vec<Scope>, s: u64, guards: Vec<Guard>, depth: u64,
+    bad: Vec<(i64, str)>,
+    /// Something the engine cannot take yet, which is not the program's fault.
+    lacking: str,
+}
+
+pub fn Comp.new(im: Image) -> Comp {
+    let c = Comp {
+        strs: Pool.new(), vals: Pool.new(), calls: [], iseqs: [],
+        str_base: im.strings.len(), val_base: im.values.len(), call_base: im.calls.len(), iseq_base: im.iseqs.len(), strs_out: 0, vals_out: 0,
+        nil_: 0, true_: 0, false_: 0, empty_hash: 0,
+        src: [], path: 0, first: 1, enc: 1, frozen: false,
+        tape: [], lines: [], near: 0, consts: [], names: [], spots: [], kinds: [], bytes: [], data_at: 0,
+        nodes: [], tables: [], params: [], begins: 0, hidden: 0, deep: false, bare: 0,
+        els: [], scopes: [], s: 0, guards: [], depth: 0, bad: [], lacking: "",
+    }
+    c.nil_ = c.val([0])
+    c.false_ = c.val([1])
+    c.true_ = c.val([2])
+    c.empty_hash = c.val([10, 0])
+    c
+}
+
+/// Note a mistake in the program. The first one becomes the SyntaxError.
+pub fn Comp.wrong(mut c: Comp, line: i64, why: str) { c.bad.push((line, why.clone())) }
+
+pub fn Comp.lack(mut c: Comp, what: str) { if c.lacking.len() == 0 { c.lacking = what.clone() } }
+
+// ---------- names and literals ----------
+
+/// The image's number for a string. Names are numbered this way too.
+pub fn Comp.text(mut c: Comp, b: [u8], enc: u8) -> u64 { c.str_base + c.strs.add(enc, b) }
+
+/// A name: symbols of plain ASCII are US-ASCII, as in CRuby.
+pub fn Comp.id(mut c: Comp, s: str) -> u64 {
+    let b: [u8] = s
+    c.name(b, 1)
+}
+
+pub fn Comp.name(mut c: Comp, b: [u8], enc: u8) -> u64 {
+    let plain = true
+    for x in b { if x >= 128 { plain = false; break } }
+    c.str_base + c.strs.add(if plain { 2 } else { enc }, b)
+}
+
+pub fn Comp.name_text(c: Comp, id: u64) -> [u8] {
+    if id < c.str_base || id >= HIDDEN { return [] }
+    let row = c.strs.row(id - c.str_base)
+    row[1..row.len()]
+}
+pub fn Comp.enc_of(c: Comp, id: u64) -> u8 { c.strs.row(id - c.str_base)[0] }
+pub fn Comp.show(c: Comp, id: u64) -> str { std.text.from_utf8_lossy(c.name_text(id)) }
+
+/// Names from here on are the compiler's own locals, which no program can mention.
+pub const HIDDEN: u64 = 1099511627776
+pub fn Comp.hide(mut c: Comp) -> u64 { c.hidden = c.hidden + 1; HIDDEN + c.hidden }
+
+/// The image's number for a literal, given as pack.rb writes it: a tag, then its words.
+pub fn Comp.val(mut c: Comp, w: [u64]) -> u64 {
+    let b: Vec<u8> = Vec.with_capacity<u8>(w.len() * 4)
+    for x in w { b.push_u32_le(x.to_u32()) }
+    c.val_base + c.vals.add(0, b)
+}
+
+pub fn Comp.val_int(mut c: Comp, n: i64) -> u64 {
+    let u = n.to_u64()
+    c.val([3, u & 4294967295, u >> 32])
+}
+pub fn Comp.val_float(mut c: Comp, x: f64) -> u64 { let u = x.to_bits(); c.val([5, u & 4294967295, u >> 32]) }
+pub fn Comp.val_sym(mut c: Comp, id: u64) -> u64 { c.val([7, id]) }
+pub fn Comp.val_str(mut c: Comp, text: u64) -> u64 { c.val([6, text]) }
+
+pub const V_NIL: u64 = 0
+pub const V_FALSE: u64 = 1
+pub const V_TRUE: u64 = 2
+pub const V_STR: u64 = 6
+pub const V_SYM: u64 = 7
+pub const V_REGEXP: u64 = 8
+pub const V_HASH: u64 = 10
+
+/// Word `i` of a literal; word 0 is its tag.
+pub fn Comp.val_word(c: Comp, v: u64, i: u64) -> u64 { word(c.vals.row(v - c.val_base), 1 + i * 4).to_u64() }
+pub fn Comp.val_tag(c: Comp, v: u64) -> u64 { c.val_word(v, 0) }
+pub fn Comp.val_len(c: Comp, v: u64) -> u64 { c.strs.row(c.val_word(v, 1) - c.str_base).len() - 1 }
+
+/// An encoding's number from its name in any case, or -1.
+pub fn enc_index(name: [u8]) -> i64 {
+    for i in 0..ENCS.len() { let s: [u8] = ENCS[i].0; if same_letters(s, name) { return i.to_i64() } }
+    for i in 0..ENC_ALIASES.len() { let s: [u8] = ENC_ALIASES[i].0; if same_letters(s, name) { return ENC_ALIASES[i].1.to_i64() } }
+    -1
+}

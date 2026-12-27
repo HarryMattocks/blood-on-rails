@@ -1,0 +1,2296 @@
+/// From CRuby's syntax tree to instructions: compile.c of CRuby 3.3 with its specialised instructions off, function for
+/// function. What each node's fields hold is listed where lower.blood names the kinds.
+namespace rb
+
+pub const T_TOP: u64 = 0
+pub const T_METHOD: u64 = 1
+pub const T_BLOCK: u64 = 2
+pub const T_CLASS: u64 = 3
+pub const T_RESCUE: u64 = 4
+pub const T_ENSURE: u64 = 5
+pub const T_EVAL: u64 = 6
+pub const T_MAIN: u64 = 7
+pub const T_PLAIN: u64 = 8
+
+pub const C_RESCUE: u64 = 0
+pub const C_ENSURE: u64 = 1
+pub const C_RETRY: u64 = 2
+pub const C_BREAK: u64 = 3
+pub const C_REDO: u64 = 4
+pub const C_NEXT: u64 = 5
+
+const THROW_NEAR: u64 = 32768
+const TAG_RETURN: u64 = 1
+const TAG_BREAK: u64 = 2
+const TAG_NEXT: u64 = 3
+const TAG_RETRY: u64 = 4
+const TAG_REDO: u64 = 5
+const VMCORE: u64 = 1
+const CBASE: u64 = 2
+const CONST_BASE: u64 = 3
+const MATCH_WHEN: u64 = 1
+const MATCH_CASE: u64 = 2
+const MATCH_RESCUE: u64 = 3
+const MATCH_ARRAY: u64 = 4
+const D_NIL: u64 = 1
+const D_IVAR: u64 = 2
+const D_LVAR: u64 = 3
+const D_GVAR: u64 = 4
+const D_CVAR: u64 = 5
+const D_CONST: u64 = 6
+const D_METHOD: u64 = 7
+const D_YIELD: u64 = 8
+const D_ZSUPER: u64 = 9
+const D_SELF: u64 = 10
+const D_TRUE: u64 = 11
+const D_FALSE: u64 = 12
+const D_ASGN: u64 = 13
+const D_EXPR: u64 = 14
+const D_REF: u64 = 15
+const D_FUNC: u64 = 16
+const D_CONST_FROM: u64 = 17
+
+@inline pub fn Comp.k(c: Comp, n: u64) -> u64 { c.nodes[n].k }
+
+// ---------- scopes ----------
+
+pub fn Comp.open(mut c: Comp, kind: u64, name: u64, line: i64, up: u64, live: bool) {
+    let i = c.scopes.len()
+    let home = if up != 0 && kind != T_TOP && kind != T_METHOD && kind != T_CLASS && kind != T_MAIN { c.scopes[up].home } else { i }
+    c.scopes.push(Scope {
+        kind, up, home, name, line, table: [], live, lead: 0, opts: [], rest: 0, posts: 0, post_at: 0, keys: [], required: 0, kwbits: 0,
+        kwrest: 0, block: 0, flags: 0, size: 0, traps: [], start: 0, end: 0, redo: 0, blk: 0, guard: 0, last_line: 0, root: 0, flips: 0,
+        catches: false, popped: false, in_rescue: false, in_masgn: false, meth: 0,
+    })
+    c.s = i
+}
+
+/// Compile `n` as code of its own. Returns its number in the image plus one. Without `linked` it sees no outer variables.
+pub fn Comp.child(mut c: Comp, n: u64, name: u64, kind: u64, line: i64, linked: bool) -> u64 {
+    let outer = c.s
+    let number = c.iseqs.len()
+    let mark = c.els.len()
+    c.iseqs.push([])
+    c.open(kind, name, line, if linked { outer } else { 0 }, true)
+    let l = c.list()
+    c.gen_body(l, n)
+    c.finish(l, number)
+    c.close(outer, mark)
+    c.iseq_base + number + 1
+}
+
+fn Comp.close(mut c: Comp, outer: u64, mark: u64) {
+    c.scopes.truncate(c.s)
+    c.els.truncate(mark)
+    c.s = outer
+}
+
+/// Code that only a rescue or `END` needs, made without a node.
+fn Comp.aside(mut c: Comp, name: u64, kind: u64, line: i64, body: u64) -> u64 {
+    let outer = c.s
+    let number = c.iseqs.len()
+    let mark = c.els.len()
+    c.iseqs.push([])
+    c.open(kind, name, line, outer, true)
+    let l = c.list()
+    if kind == T_RESCUE {
+        c.op(l, 0, O_PUTNIL)
+        let err = c.id("$$!")
+        c.scopes[c.s].table = [err]
+        c.op(l, 0, O_LEAVE)
+    } else {
+        let at = c.nodes[body].line
+        let inner = c.block_name(outer)
+        let blk = c.child(body, inner, T_BLOCK, at, true)
+        c.op1(l, at, O_PUTSPECIALOBJECT, VMCORE)
+        let mid = c.id("core#set_postexe")
+        c.send(l, at, mid, 0, CI_FCALL, blk)
+        c.op(l, 0, O_LEAVE)
+    }
+    c.finish(l, number)
+    c.close(outer, mark)
+    c.iseq_base + number + 1
+}
+
+fn Comp.block_name(mut c: Comp, from: u64) -> u64 {
+    let level: u64 = 1
+    let i = from
+    if c.scopes[from].up != 0 {
+        while c.scopes[from].home != i {
+            if c.scopes[i].kind == T_BLOCK { level = level + 1 }
+            i = c.scopes[i].up
+        }
+    }
+    let text: Vec<u8> = []
+    if level == 1 { text.push_str("block in ") } else { text.push_str("block ($level levels) in ") }
+    c.name_after(move text, c.scopes[i].name)
+}
+
+fn Comp.name_after(mut c: Comp, move text: Vec<u8>, id: u64) -> u64 {
+    append(mut text, c.name_text(id))
+    let enc = if id < c.str_base { 1u8 } else { c.enc_of(id) }
+    c.name(text, enc)
+}
+fn Comp.scope_name(mut c: Comp, what: str) -> u64 { let t: Vec<u8> = []; t.push_str(what); c.name_after(move t, c.scopes[c.s].name) }
+
+pub fn append(mut out: Vec<u8>, b: [u8]) { for x in b { out.push(x) } }
+
+fn Comp.trap(mut c: Comp, kind: u64, from: u64, to: u64, iseq: u64, cont: u64) {
+    c.els[from].a = c.els[from].a + 1
+    c.els[from].hold = true
+    c.els[to].a = c.els[to].a + 1
+    if cont != 0 { c.els[cont].a = c.els[cont].a + 1 }
+    c.scopes[c.s].traps.push(Trap { kind, from, to, iseq, cont })
+}
+
+pub fn Comp.gen_body(mut c: Comp, l: u64, n: u64) {
+    let s = c.s
+    let kind = c.scopes[s].kind
+    if n == 0 { c.gen(l, 0, false) }
+    else if c.k(n) == N_SCOPE {
+        let d = c.nodes[n]
+        c.scopes[s].table = c.tables[d.a].clone()
+        c.gen_params(l, d.b)
+        if kind == T_BLOCK {
+            let start = c.label()
+            let end = c.label()
+            c.scopes[s].start = start
+            c.scopes[s].end = end
+            c.trace(l)
+            c.op(l, c.scopes[s].line, O_NOP)
+            c.put(l, start)
+            c.gen(l, d.c, false)
+            c.put(l, end)
+            c.trace(l)
+            c.scopes[s].last_line = d.d.to_i64()
+            c.trap(C_REDO, start, end, 0, start)
+            c.trap(C_NEXT, start, end, 0, end)
+        } else if kind == T_CLASS || kind == T_METHOD {
+            c.trace(l)
+            c.gen(l, d.c, false)
+            c.trace(l)
+            c.scopes[s].last_line = d.line
+        } else { c.gen(l, d.c, false) }
+    } else {
+        if kind == T_RESCUE || kind == T_ENSURE { let err = c.id("$$!"); c.scopes[s].table = [err] }
+        c.gen(l, n, kind == T_ENSURE)
+    }
+    if kind == T_RESCUE || kind == T_ENSURE {
+        c.op2(l, 0, O_GETLOCAL, 3, 0)
+        c.op1(l, 0, O_THROW, 0)
+    } else { let line = c.scopes[s].last_line; c.op(l, line, O_LEAVE) }
+}
+
+fn Comp.plain_literal(c: Comp, n: u64) -> u64 {
+    match c.k(n) { N_LIT => c.nodes[n].a + 1, N_NIL => c.nil_ + 1, N_TRUE => c.true_ + 1, N_FALSE => c.false_ + 1, _ => 0 }
+}
+
+fn Comp.gen_params(mut c: Comp, l: u64, n: u64) {
+    if n == 0 { return }
+    let s = c.s
+    let p = c.nodes[n].a
+    let at = c.params[p].pre
+    c.scopes[s].lead = at
+    let opt = c.params[p].opts
+    let has_opt = opt != 0
+    while opt != 0 {
+        let label = c.label()
+        c.scopes[s].opts.push(label)
+        c.put(l, label)
+        c.gen(l, c.nodes[opt].a, true)
+        opt = c.nodes[opt].b
+        at = at + 1
+    }
+    if has_opt {
+        let label = c.label()
+        c.scopes[s].opts.push(label)
+        c.put(l, label)
+    }
+    if c.params[p].rest != 0 { c.scopes[s].rest = at + 1; at = at + 1 }
+    if c.params[p].first_post != 0 {
+        c.scopes[s].post_at = at
+        c.scopes[s].posts = c.params[p].posts
+        at = at + c.params[p].posts
+    }
+    let has_kw = c.params[p].keys != 0
+    if has_kw {
+        let count: u64 = 0
+        let k = c.params[p].keys
+        while k != 0 { count = count + 1; k = c.nodes[k].b }
+        at = at + count
+        c.scopes[s].kwbits = at + 1
+        let required: u64 = 0
+        k = c.params[p].keys
+        while k != 0 { if c.nodes[c.nodes[k].a].b == REQUIRED { required = required + 1 }; k = c.nodes[k].b }
+        c.scopes[s].required = required
+        for i in 0..required { let key = c.val_sym(c.scopes[s].table[at - count + i]); c.scopes[s].keys.push((key, 0)) }
+        let nth: u64 = 0
+        k = c.params[p].keys
+        while k != 0 {
+            let given = c.nodes[c.nodes[k].a].b
+            if given != REQUIRED {
+                let lit = c.plain_literal(given)
+                if lit == 0 {
+                    let line = c.nodes[k].line
+                    let end = c.label()
+                    c.op2(l, line, O_CHECKKEYWORD, c.scopes[s].table.len() - at + 2, nth)
+                    c.jump(l, line, O_BRANCHIF, end)
+                    c.gen(l, c.nodes[k].a, true)
+                    c.put(l, end)
+                }
+                let key = c.val_sym(c.scopes[s].table[at - count + required + nth])
+                c.scopes[s].keys.push((key, lit))
+                nth = nth + 1
+            }
+            k = c.nodes[k].b
+        }
+        at = at + 1
+        if c.params[p].kwrest != 0 { c.scopes[s].kwrest = at + 1; at = at + 1 }
+    } else if c.params[p].kwrest != 0 { c.scopes[s].kwrest = at + 1; at = at + 1 }
+    let flags: u64 = 0
+    if !has_kw && c.params[p].kwrest == 0 && c.params[p].no_kw { flags = flags | 2 }
+    if c.params[p].ruby2 { flags = flags | 4 }
+    if c.params[p].block != 0 { c.scopes[s].block = at + 1; at = at + 1 }
+    let one = c.params[p].pre_init
+    if one != 0 { c.gen(l, one, true) }
+    let two = c.params[p].post_init
+    if two != 0 { c.gen(l, two, true) }
+    if c.scopes[s].kind == T_BLOCK && !has_opt && c.params[p].first_post == 0 && c.params[p].rest == 0 && !has_kw && c.params[p].kwrest == 0
+        && c.params[p].pre == 1 && !c.params[p].comma { flags = flags | 1 }
+    c.scopes[s].flags = flags
+}
+
+// ---------- variables ----------
+
+/// Where a local is: its operand, how many scopes out, and whether it is a method's block parameter.
+fn Comp.local(mut c: Comp, id: u64, line: i64) -> (u64, u64, bool) {
+    let s = c.s
+    let level: u64 = 0
+    while true {
+        let size = c.scopes[s].table.len()
+        for i in 0..size {
+            if c.scopes[s].table[i] == id {
+                return (size - i + 2, level, c.scopes[s].home == s && c.scopes[s].block == i + 1)
+            }
+        }
+        if c.scopes[s].up == 0 { break }
+        s = c.scopes[s].up
+        level = level + 1
+    }
+    c.lack("compiler: local variable ${if id < HIDDEN { c.show(id) } else { "(internal)" }} is not in reach at line $line")
+    (3, 0, false)
+}
+fn Comp.get_local(mut c: Comp, l: u64, line: i64, id: u64) {
+    let (i, level, block) = c.local(id, line)
+    c.op2(l, line, if block { O_GETBLOCKPARAM } else { O_GETLOCAL }, i, level)
+}
+fn Comp.set_local(mut c: Comp, l: u64, line: i64, id: u64) {
+    let (i, level, block) = c.local(id, line)
+    c.op2(l, line, if block { O_SETBLOCKPARAM } else { O_SETLOCAL }, i, level)
+}
+fn Comp.level_home(c: Comp) -> u64 {
+    let s = c.s
+    let n: u64 = 0
+    while s != c.scopes[c.s].home { s = c.scopes[s].up; n = n + 1 }
+    n
+}
+/// Slot `i` of the method around this code.
+fn Comp.get_slot(mut c: Comp, l: u64, line: i64, i: u64) {
+    let h = c.scopes[c.s].home
+    let level = c.level_home()
+    c.op2(l, line, if c.scopes[h].block == i + 1 { O_GETBLOCKPARAM } else { O_GETLOCAL }, c.scopes[h].table.len() - i + 2, level)
+}
+
+/// `mid=` for an attribute.
+pub fn Comp.setter(mut c: Comp, mid: u64) -> u64 {
+    let t = c.name_text(mid).to_vec()
+    t.push(61)
+    let enc = c.enc_of(mid)
+    c.name(t, enc)
+}
+fn Comp.is_setter(c: Comp, mid: u64) -> bool { let t = c.name_text(mid); t.len() > 0 && t[t.len() - 1] == '=' }
+
+fn Comp.fcall(mut c: Comp, l: u64, line: i64, name: str, argc: u64) { let id = c.id(name); c.send(l, line, id, argc, CI_FCALL, 0) }
+fn Comp.push_val(mut c: Comp, l: u64, line: i64, v: u64) { c.op1(l, line, O_PUTOBJECT, v) }
+fn Comp.push_int(mut c: Comp, l: u64, line: i64, n: u64) { let v = c.val_int(n.to_i64()); c.op1(l, line, O_PUTOBJECT, v) }
+fn Comp.lit_text(mut c: Comp, s: str) -> u64 { let b: [u8] = s; let t = c.text(b, 2); c.val_str(t) }
+fn Comp.push_text(mut c: Comp, l: u64, line: i64, s: str) { let v = c.lit_text(s); c.op1(l, line, O_PUTOBJECT, v) }
+fn Comp.push_class(mut c: Comp, l: u64, line: i64, name: str) { let b: [u8] = name; let t = c.text(b, 2); let v = c.val([14, t]); c.op1(l, line, O_PUTOBJECT, v) }
+
+// ---------- any node ----------
+
+pub fn Comp.gen(mut c: Comp, l: u64, n: u64, popped: bool) {
+    if n == 0 {
+        if !popped {
+            let s = c.s
+            let line = if c.scopes[s].last_line == 0 { c.scopes[s].line } else { c.scopes[s].last_line }
+            c.op(l, line, O_PUTNIL)
+        }
+        return
+    }
+    if c.depth > 4000 { c.lack("nesting too deep"); return }
+    c.depth = c.depth + 1
+    let d = c.nodes[n]
+    if d.nl && c.scopes[c.s].last_line != d.line {
+        c.scopes[c.s].last_line = d.line
+        c.trace(l)
+    }
+    c.gen_node(l, n, d, popped)
+    c.depth = c.depth - 1
+}
+
+fn Comp.gen_node(mut c: Comp, l: u64, n: u64, d: Nd, popped: bool) {
+    let line = d.line
+    match d.k {
+        N_BLOCK => {
+            let b = n
+            while b != 0 && c.k(b) == N_BLOCK {
+                let next = c.nodes[b].b
+                c.gen(l, c.nodes[b].a, next != 0 || popped)
+                b = next
+            }
+        },
+        N_IF => { c.gen_if(l, d, d.b, d.c, popped) },
+        N_UNLESS => { c.gen_if(l, d, d.c, d.b, popped) },
+        N_CASE => { c.gen_case(l, d, popped) },
+        N_CASE2 => { c.gen_case2(l, d, popped) },
+        N_CASE3 => { c.gen_case3(l, d, popped) },
+        N_WHILE => { c.gen_loop(l, d, popped) },
+        N_UNTIL => { c.gen_loop(l, d, popped) },
+        N_FOR => { c.gen_iter(l, d, popped) },
+        N_ITER => { c.gen_iter(l, d, popped) },
+        N_FOR_MASGN => { c.gen_for_masgn(l, d) },
+        N_BREAK => { c.gen_break(l, d, popped) },
+        N_NEXT => { c.gen_next(l, d, popped) },
+        N_REDO => { c.gen_redo(l, d, popped) },
+        N_RETRY => {
+            if c.scopes[c.s].kind != T_RESCUE { c.wrong(line, "Invalid retry"); return }
+            c.op(l, line, O_PUTNIL)
+            c.op1(l, line, O_THROW, TAG_RETRY)
+            if popped { c.op(l, line, O_POP) }
+        },
+        N_BEGIN => { c.gen(l, d.a, popped) },
+        N_RESCUE => { c.gen_rescue(l, d, popped) },
+        N_RESBODY => { c.gen_resbody(l, n, d) },
+        N_ENSURE => { c.gen_ensure(l, d, popped) },
+        N_AND => { c.gen_logic(l, d, popped, O_BRANCHUNLESS) },
+        N_OR => { c.gen_logic(l, d, popped, O_BRANCHIF) },
+        N_MASGN => {
+            let s = c.s
+            let was = c.scopes[s].in_masgn
+            c.scopes[s].in_masgn = true
+            c.gen_masgn(l, d, popped)
+            c.scopes[s].in_masgn = was
+        },
+        N_LASGN => { c.gen(l, d.b, false); if !popped { c.op(l, line, O_DUP) }; c.set_local(l, line, d.a) },
+        N_DASGN => { c.gen(l, d.b, false); if !popped { c.op(l, line, O_DUP) }; c.set_local(l, line, d.a) },
+        N_GASGN => { c.gen(l, d.b, false); if !popped { c.op(l, line, O_DUP) }; c.op1(l, line, O_SETGLOBAL, d.a) },
+        N_IASGN => { c.gen(l, d.b, false); if !popped { c.op(l, line, O_DUP) }; c.op1(l, line, O_SETINSTANCEVARIABLE, d.a) },
+        N_CVASGN => { c.gen(l, d.b, false); if !popped { c.op(l, line, O_DUP) }; c.op1(l, line, O_SETCLASSVARIABLE, d.a) },
+        N_CDECL => {
+            if d.a != 0 {
+                c.gen(l, d.b, false)
+                if !popped { c.op(l, line, O_DUP) }
+                c.op1(l, line, O_PUTSPECIALOBJECT, CONST_BASE)
+                c.op1(l, line, O_SETCONSTANT, d.a)
+            } else {
+                let _ = c.gen_cpath(l, d.c)
+                c.gen(l, d.b, false)
+                c.op(l, line, O_SWAP)
+                if !popped { c.op1(l, line, O_TOPN, 1); c.op(l, line, O_SWAP) }
+                c.op1(l, line, O_SETCONSTANT, c.nodes[d.c].b)
+            }
+        },
+        N_OP_ASGN1 => { c.gen_op_asgn1(l, n, d, popped) },
+        N_OP_ASGN2 => { c.gen_op_asgn2(l, n, d, popped) },
+        N_OP_CDECL => { c.gen_op_cdecl(l, d, popped) },
+        N_OP_ASGN_AND => { c.gen_op_log(l, d, popped) },
+        N_OP_ASGN_OR => { c.gen_op_log(l, d, popped) },
+        N_CALL => { c.gen_call(l, d, line, popped, false) },
+        N_OPCALL => { c.gen_call(l, d, line, popped, false) },
+        N_QCALL => { c.gen_call(l, d, line, popped, false) },
+        N_FCALL => { c.gen_call(l, d, line, popped, false) },
+        N_VCALL => { c.gen_call(l, d, line, popped, false) },
+        N_SUPER => { c.gen_super(l, d, popped) },
+        N_ZSUPER => { c.gen_super(l, d, popped) },
+        N_LIST => { c.gen_array(l, n, popped) },
+        N_ZLIST => { if !popped { c.op1(l, line, O_NEWARRAY, 0) } },
+        N_HASH => { c.gen_hash(l, d, false, popped) },
+        N_RETURN => { c.gen_return(l, d, popped) },
+        N_YIELD => {
+            let at = c.scopes[c.scopes[c.s].home].kind
+            if at == T_TOP || at == T_MAIN || at == T_CLASS { c.wrong(line, "Invalid yield"); return }
+            let args = c.list()
+            let g = if d.a != 0 { c.gen_args(args, d.a) } else { Given { argc: 0, flags: 0, keys: [] } }
+            c.join(l, args)
+            let ci = c.call_info(0, g.argc, g.flags, g.keys, false)
+            c.op1(l, line, O_INVOKEBLOCK, ci)
+            if popped { c.op(l, line, O_POP) }
+        },
+        N_LVAR => { if !popped { c.get_local(l, line, d.a) } },
+        N_DVAR => { if !popped { c.get_local(l, line, d.a) } },
+        N_GVAR => { c.op1(l, line, O_GETGLOBAL, d.a); if popped { c.op(l, line, O_POP) } },
+        N_IVAR => { if !popped { c.op1(l, line, O_GETINSTANCEVARIABLE, d.a) } },
+        N_CVAR => { if !popped { c.op1(l, line, O_GETCLASSVARIABLE, d.a) } },
+        N_CONST => {
+            c.op(l, line, O_PUTNIL)
+            c.push_val(l, line, c.true_)
+            c.op1(l, line, O_GETCONSTANT, d.a)
+            if popped { c.op(l, line, O_POP) }
+        },
+        N_NTH_REF => { if !popped { if d.a == 0 { c.op(l, line, O_PUTNIL) } else { c.op2(l, line, O_GETSPECIAL, 1, d.a << 1) } } },
+        N_BACK_REF => { if !popped { c.op2(l, line, O_GETSPECIAL, 1, d.a << 1 | 1) } },
+        N_MATCH => { c.gen_match(l, d, popped) },
+        N_MATCH2 => { c.gen_match(l, d, popped) },
+        N_MATCH3 => { c.gen_match(l, d, popped) },
+        N_LIT => { if !popped { c.op1(l, line, O_PUTOBJECT, d.a) } },
+        N_STR => { if !popped { let v = c.val_str(d.a); c.op1(l, line, if c.frozen { O_PUTOBJECT } else { O_PUTSTRING }, v) } },
+        N_DSTR => { c.gen_dstr(l, d); if popped { c.op(l, line, O_POP) } },
+        N_XSTR => {
+            c.op(l, line, O_PUTSELF)
+            let v = c.val_str(d.a)
+            c.op1(l, line, O_PUTOBJECT, v)
+            c.fcall(l, line, "`", 1)
+            if popped { c.op(l, line, O_POP) }
+        },
+        N_DXSTR => {
+            c.op(l, line, O_PUTSELF)
+            c.gen_dstr(l, d)
+            c.fcall(l, line, "`", 1)
+            if popped { c.op(l, line, O_POP) }
+        },
+        N_DSYM => { c.gen_dstr(l, d); c.op(l, line, if popped { O_POP } else { O_INTERN }) },
+        N_EVSTR => {
+            c.gen(l, d.a, popped)
+            if !popped && !c.all_text(d.a) {
+                let at = if d.a == 0 { line } else { c.nodes[d.a].line }
+                c.op(l, at, O_DUP)
+                let id = c.id("to_s")
+                let ci = c.call_info(id, 0, CI_FCALL, [], false)
+                c.op1(l, at, O_OBJTOSTRING, ci)
+                c.op(l, at, O_ANYTOSTRING)
+            }
+        },
+        N_DREGX => {
+            let count = c.gen_fragments(l, d)
+            c.op2(l, line, O_TOREGEXP, d.c, count)
+            if popped { c.op(l, line, O_POP) }
+        },
+        N_ONCE => {
+            let name = c.block_name(c.s)
+            let code = c.child(d.a, name, T_PLAIN, line, true)
+            c.op1(l, line, O_ONCE, code)
+            if popped { c.op(l, line, O_POP) }
+        },
+        N_ARGSCAT => {
+            let no = c.false_
+            c.gen(l, d.a, false)
+            if popped { c.op1(l, line, O_SPLATARRAY, no); c.op(l, line, O_POP) }
+            c.gen(l, d.b, false)
+            if popped { c.op1(l, line, O_SPLATARRAY, no); c.op(l, line, O_POP) } else { c.op(l, line, O_CONCATARRAY) }
+        },
+        N_ARGSPUSH => {
+            c.gen(l, d.a, false)
+            if popped {
+                let no = c.false_
+                c.op1(l, line, O_SPLATARRAY, no)
+                c.op(l, line, O_POP)
+                c.gen(l, d.b, true)
+            } else {
+                let at = c.nodes[d.b].line
+                let v = c.fixed(d.b)
+                if v != 0 { let a = c.val([9, 1, v - 1]); c.op1(l, at, O_DUPARRAY, a) } else {
+                    c.gen(l, d.b, false)
+                    c.op1(l, at, if c.is_keywords(d.b) { O_NEWARRAYKWSPLAT } else { O_NEWARRAY }, 1)
+                }
+                c.op(l, line, O_CONCATARRAY)
+            }
+        },
+        N_SPLAT => {
+            c.gen(l, d.a, false)
+            let yes = c.true_
+            c.op1(l, line, O_SPLATARRAY, yes)
+            if popped { c.op(l, line, O_POP) }
+        },
+        N_DEFN => {
+            let code = c.child(d.b, d.a, T_METHOD, line, false)
+            c.op2(l, line, O_DEFINEMETHOD, d.a, code)
+            if !popped { let v = c.val_sym(d.a); c.push_val(l, line, v) }
+        },
+        N_DEFS => {
+            let code = c.child(d.c, d.b, T_METHOD, line, false)
+            c.gen(l, d.a, false)
+            c.op2(l, line, O_DEFINESMETHOD, d.b, code)
+            if !popped { let v = c.val_sym(d.b); c.push_val(l, line, v) }
+        },
+        N_ALIAS => {
+            c.op1(l, line, O_PUTSPECIALOBJECT, VMCORE)
+            c.op1(l, line, O_PUTSPECIALOBJECT, CBASE)
+            c.gen(l, d.a, false)
+            c.gen(l, d.b, false)
+            c.call(l, line, "core#set_method_alias", 3)
+            if popped { c.op(l, line, O_POP) }
+        },
+        N_VALIAS => {
+            c.op1(l, line, O_PUTSPECIALOBJECT, VMCORE)
+            let new = c.val_sym(d.a)
+            c.push_val(l, line, new)
+            let old = c.val_sym(d.b)
+            c.push_val(l, line, old)
+            c.call(l, line, "core#set_variable_alias", 2)
+            if popped { c.op(l, line, O_POP) }
+        },
+        N_UNDEF => {
+            c.op1(l, line, O_PUTSPECIALOBJECT, VMCORE)
+            c.op1(l, line, O_PUTSPECIALOBJECT, CBASE)
+            c.gen(l, d.a, false)
+            c.call(l, line, "core#undef_method", 2)
+            if popped { c.op(l, line, O_POP) }
+        },
+        N_CLASS => {
+            let mid = c.nodes[d.a].b
+            let code = c.class_code("<class:", mid, d.b, line)
+            let flags = c.gen_cpath(l, d.a) | if d.c != 0 { 16 } else { 0 }
+            c.gen(l, d.c, false)
+            c.op3(l, line, O_DEFINECLASS, mid, code, flags)
+            if popped { c.op(l, line, O_POP) }
+        },
+        N_MODULE => {
+            let mid = c.nodes[d.a].b
+            let code = c.class_code("<module:", mid, d.b, line)
+            let flags = c.gen_cpath(l, d.a) | 2
+            c.op(l, line, O_PUTNIL)
+            c.op3(l, line, O_DEFINECLASS, mid, code, flags)
+            if popped { c.op(l, line, O_POP) }
+        },
+        N_SCLASS => {
+            let name = c.id("singleton class")
+            let code = c.child(d.b, name, T_CLASS, line, false)
+            c.gen(l, d.a, false)
+            c.op(l, line, O_PUTNIL)
+            let mid = c.id("singletonclass")
+            c.op3(l, line, O_DEFINECLASS, mid, code, 1)
+            if popped { c.op(l, line, O_POP) }
+        },
+        N_COLON2 => {
+            let pref = c.list()
+            let body = c.list()
+            c.gen_prefix(n, pref, body)
+            if c.first_step(c.els[pref].next) == 0 { c.op(l, line, O_PUTNIL) } else { c.join(l, pref) }
+            c.join(l, body)
+            if popped { c.op(l, line, O_POP) }
+        },
+        N_COLON3 => {
+            c.push_class(l, line, "Object")
+            c.push_val(l, line, c.true_)
+            c.op1(l, line, O_GETCONSTANT, d.b)
+            if popped { c.op(l, line, O_POP) }
+        },
+        N_DOT2 => { c.gen_dots(l, d, popped, 0) },
+        N_DOT3 => { c.gen_dots(l, d, popped, 1) },
+        N_FLIP2 => { c.gen_flip(l, d) },
+        N_FLIP3 => { c.gen_flip(l, d) },
+        N_SELF => { if !popped { c.op(l, line, O_PUTSELF) } },
+        N_NIL => { if !popped { c.op(l, line, O_PUTNIL) } },
+        N_TRUE => { if !popped { c.push_val(l, line, c.true_) } },
+        N_FALSE => { if !popped { c.push_val(l, line, c.false_) } },
+        N_ERRINFO => {
+            if popped { return }
+            let s = c.s
+            let level: u64 = 0
+            while c.scopes[s].kind != T_RESCUE && c.scopes[s].up != 0 { s = c.scopes[s].up; level = level + 1 }
+            if c.scopes[s].kind == T_RESCUE { c.op2(l, line, O_GETLOCAL, 3, level) } else { c.op(l, line, O_PUTNIL) }
+        },
+        N_DEFINED => { if !popped { c.gen_defined(l, d, true) } },
+        N_POSTEXE => {
+            let name = c.block_name(c.s)
+            let code = c.aside(name, T_BLOCK, line, d.a)
+            c.op1(l, line, O_ONCE, code)
+            if popped { c.op(l, line, O_POP) }
+        },
+        N_ATTRASGN => { c.gen_attrasgn(l, d, popped) },
+        N_LAMBDA => {
+            let name = c.block_name(c.s)
+            let code = c.child(d.a, name, T_BLOCK, line, true)
+            c.op1(l, line, O_PUTSPECIALOBJECT, VMCORE)
+            let mid = c.id("lambda")
+            c.send(l, line, mid, 0, CI_FCALL, code)
+            if popped { c.op(l, line, O_POP) }
+        },
+        N_ERROR => { if !popped { c.op(l, line, O_PUTNIL) } },
+        _ => { c.lack("compiler: node ${d.k} at line $line") },
+    }
+}
+
+fn Comp.class_code(mut c: Comp, start: str, mid: u64, body: u64, line: i64) -> u64 {
+    let t: Vec<u8> = []
+    t.push_str(start)
+    append(mut t, c.name_text(mid))
+    t.push(62)
+    let enc = c.enc_of(mid)
+    let name = c.name(t, enc)
+    c.child(body, name, T_CLASS, line, true)
+}
+
+fn Comp.gen_logic(mut c: Comp, l: u64, d: Nd, popped: bool, op: u64) {
+    let end = c.label()
+    c.gen(l, d.a, false)
+    if !popped { c.op(l, d.line, O_DUP) }
+    c.jump(l, d.line, op, end)
+    if !popped { c.op(l, d.line, O_POP) }
+    c.gen(l, d.b, popped)
+    c.put(l, end)
+}
+
+fn Comp.gen_flip(mut c: Comp, l: u64, d: Nd) {
+    let end = c.label()
+    let yes = c.label()
+    let no = c.label()
+    c.gen_flip_flop(l, d, yes, no)
+    c.put(l, yes)
+    c.push_val(l, d.line, c.true_)
+    c.jump(l, d.line, O_JUMP, end)
+    c.put(l, no)
+    c.push_val(l, d.line, c.false_)
+    c.put(l, end)
+}
+
+fn Comp.gen_flip_flop(mut c: Comp, l: u64, d: Nd, yes: u64, no: u64) {
+    let line = d.line
+    let end = c.label()
+    let h = c.scopes[c.s].home
+    let key = c.scopes[h].flips + 2
+    c.scopes[h].flips = c.scopes[h].flips + 1
+    c.op2(l, line, O_GETSPECIAL, key, 0)
+    c.jump(l, line, O_BRANCHIF, end)
+    c.gen(l, d.a, false)
+    c.jump(l, line, O_BRANCHUNLESS, no)
+    c.push_val(l, line, c.true_)
+    c.op1(l, line, O_SETSPECIAL, key)
+    if d.k == N_FLIP3 { c.jump(l, line, O_JUMP, yes) }
+    c.put(l, end)
+    c.gen(l, d.b, false)
+    c.jump(l, line, O_BRANCHUNLESS, yes)
+    c.push_val(l, line, c.false_)
+    c.op1(l, line, O_SETSPECIAL, key)
+    c.jump(l, line, O_JUMP, yes)
+}
+
+fn Comp.gen_dots(mut c: Comp, l: u64, d: Nd, popped: bool, open: u64) {
+    let from = c.range_end(d.a)
+    let to = c.range_end(d.b)
+    if from != 0 && to != 0 {
+        if !popped { let v = c.val([11, from - 1, to - 1, open]); c.push_val(l, d.line, v) }
+        return
+    }
+    c.gen(l, d.a, popped)
+    c.gen(l, d.b, popped)
+    if !popped { c.op1(l, d.line, O_NEWRANGE, open) }
+}
+fn Comp.range_end(c: Comp, n: u64) -> u64 {
+    if n == 0 { return 0 }
+    match c.k(n) {
+        N_NIL => c.nil_ + 1,
+        N_LIT => { let t = c.val_tag(c.nodes[n].a); if t == 3 || t == 4 { c.nodes[n].a + 1 } else { 0 } },
+        _ => 0,
+    }
+}
+
+// ---------- strings ----------
+
+fn Comp.all_text(c: Comp, n: u64) -> bool {
+    if n == 0 { return false }
+    let d = c.nodes[n]
+    match d.k {
+        N_STR => true, N_DSTR => true,
+        N_IF => d.b != 0 && d.c != 0 && c.all_text(d.b) && c.all_text(d.c),
+        N_UNLESS => d.b != 0 && d.c != 0 && c.all_text(d.b) && c.all_text(d.c),
+        N_AND => c.all_text(d.a) && (d.b == 0 || c.all_text(d.b)),
+        N_OR => c.all_text(d.a) && (d.b == 0 || c.all_text(d.b)),
+        _ => false,
+    }
+}
+
+fn Comp.text_len(c: Comp, id: u64) -> u64 { c.name_text(id).len() }
+
+fn Comp.gen_fragments(mut c: Comp, l: u64, d: Nd) -> u64 {
+    let count: u64 = 0
+    let first: u64 = 0
+    let plain = false
+    if d.a != 0 {
+        let v = c.val_str(d.a)
+        c.push_val(l, d.line, v)
+        count = 1
+        if c.text_len(d.a) == 0 { first = c.els[l].a }
+    } else { plain = true }
+    let i = d.b
+    while i != 0 {
+        let h = c.nodes[i].a
+        if c.k(h) == N_STR {
+            let v = c.val_str(c.nodes[h].a)
+            c.push_val(l, c.nodes[h].line, v)
+            plain = true
+        } else { c.gen(l, h, false) }
+        count = count + 1
+        i = c.nodes[i].b
+    }
+    if plain && first != 0 { c.drop(first); count = count - 1 }
+    count
+}
+
+fn Comp.gen_dstr(mut c: Comp, l: u64, d: Nd) {
+    if d.b == 0 { let v = c.val_str(d.a); c.op1(l, d.line, O_PUTSTRING, v); return }
+    let count = c.gen_fragments(l, d)
+    c.op1(l, d.line, O_CONCATSTRINGS, count)
+}
+
+// ---------- conditions ----------
+
+/// The first part of `&&` or `||` in a condition. True when it only ever falls one way, so the rest is never reached.
+fn Comp.gen_first(mut c: Comp, l: u64, n: u64, yes: u64, no: u64) -> bool {
+    let seq = c.list()
+    let label = c.label()
+    c.gen_cond(seq, n, if yes == 0 { label } else { yes }, if no == 0 { label } else { no })
+    let one = c.only_step(seq)
+    if one != 0 && c.is(one, O_JUMP) && c.els[one].a == label { return false }
+    if c.els[label].a == 0 { return true } // as in CRuby, `[x] || y` then loses `x`
+    c.put(seq, label)
+    c.join(l, seq)
+    false
+}
+
+fn Comp.gen_cond(mut c: Comp, to: u64, cond: u64, then: u64, other: u64) {
+    let l = to
+    let n = cond
+    let yes = then
+    let no = other
+    while true {
+        let d = c.nodes[n]
+        match d.k {
+            N_AND => {
+                let one = c.gen_first(l, d.a, 0, no)
+                n = d.b
+                if one { l = c.list(); yes = c.label() }
+                continue
+            },
+            N_OR => {
+                let one = c.gen_first(l, d.a, yes, 0)
+                n = d.b
+                if one { l = c.list(); no = c.label() }
+                continue
+            },
+            N_LIT => { c.jump(l, d.line, O_JUMP, yes); return },
+            N_TRUE => { c.jump(l, d.line, O_JUMP, yes); return },
+            N_STR => { c.jump(l, d.line, O_JUMP, yes); return },
+            N_ZLIST => { c.jump(l, d.line, O_JUMP, yes); return },
+            N_LAMBDA => { c.jump(l, d.line, O_JUMP, yes); return },
+            N_FALSE => { c.jump(l, d.line, O_JUMP, no); return },
+            N_NIL => { c.jump(l, d.line, O_JUMP, no); return },
+            N_LIST => { c.gen(l, n, true); c.jump(l, d.line, O_JUMP, yes); return },
+            N_ARGSCAT => { c.gen(l, n, true); c.jump(l, d.line, O_JUMP, yes); return },
+            N_DREGX => { c.gen(l, n, true); c.jump(l, d.line, O_JUMP, yes); return },
+            N_DSTR => { c.gen(l, n, true); c.jump(l, d.line, O_JUMP, yes); return },
+            N_FLIP2 => { c.gen_flip_flop(l, d, yes, no); return },
+            N_FLIP3 => { c.gen_flip_flop(l, d, yes, no); return },
+            N_DEFINED => { c.gen_defined(l, d, false) },
+            _ => {
+                let seq = c.list()
+                c.gen(seq, n, false)
+                let one = c.only_step(seq)
+                if one != 0 && c.is(one, O_PUTOBJECT) {
+                    let v = c.els[one].a
+                    c.jump(l, d.line, O_JUMP, if v == c.false_ || v == c.nil_ { no } else { yes })
+                    return
+                }
+                c.join(l, seq)
+            },
+        }
+        c.jump(l, d.line, O_BRANCHUNLESS, no)
+        c.jump(l, d.line, O_JUMP, yes)
+        return
+    }
+}
+
+fn Comp.gen_if(mut c: Comp, l: u64, d: Nd, body: u64, other: u64, popped: bool) {
+    let cond = c.list()
+    let yes = c.label()
+    let no = c.label()
+    let end: u64 = 0
+    c.gen_cond(cond, d.a, yes, no)
+    c.join(l, cond)
+    if c.els[yes].a > 0 {
+        c.put(l, yes)
+        let seq = c.list()
+        c.gen(seq, body, popped)
+        if c.els[no].a > 0 {
+            end = c.label()
+            c.jump(seq, d.line, O_JUMP, end)
+            if !popped { c.op(seq, d.line, O_POP) }
+        }
+        c.join(l, seq)
+    }
+    if c.els[no].a > 0 {
+        c.put(l, no)
+        let seq = c.list()
+        c.gen(seq, other, popped)
+        c.join(l, seq)
+    }
+    if end != 0 { c.put(l, end) }
+}
+
+// ---------- calls ----------
+
+/// What a call's arguments came to.
+struct Given { argc: u64, flags: u64, keys: Vec<u64> }
+
+/// Keywords, as against a hash in braces.
+fn Comp.is_keywords(c: Comp, n: u64) -> bool { n != 0 && c.k(n) == N_HASH && c.nodes[n].b == 0 }
+
+/// Compile a list of arguments up to a last one that is keywords. Returns how many there are and that last one.
+fn Comp.gen_list(mut c: Comp, l: u64, n: u64) -> (u64, u64) {
+    let count: u64 = 0
+    let kw: u64 = 0
+    let i = n
+    while i != 0 {
+        let d = c.nodes[i]
+        if d.b == 0 && c.is_keywords(d.a) { kw = d.a } else { c.gen(l, d.a, false) }
+        count = count + 1
+        i = d.b
+    }
+    (count, kw)
+}
+
+/// Keywords whose names are all known are passed one by one.
+fn Comp.gen_keywords(mut c: Comp, l: u64, kw: u64, mut g: Given) -> bool {
+    let head = c.nodes[kw].a
+    if head == 0 || c.k(head) != N_LIST { return false }
+    let i = head
+    let seen: u64 = 0
+    while i != 0 {
+        let key = c.nodes[i].a
+        seen = seen + 1
+        let next = c.nodes[c.nodes[i].b].b
+        if key == 0 || c.k(key) != N_LIT || c.val_tag(c.nodes[key].a) != V_SYM {
+            g.flags = g.flags | CI_KW_SPLAT
+            if seen > 1 || next != 0 { g.flags = g.flags | CI_KW_SPLAT_MUT }
+            return false
+        }
+        i = next
+    }
+    i = head
+    while i != 0 {
+        g.keys.push(c.nodes[c.nodes[i].a].a)
+        let v = c.nodes[i].b
+        c.gen(l, c.nodes[v].a, false)
+        i = c.nodes[v].b
+    }
+    true
+}
+
+fn Comp.gen_some(mut c: Comp, l: u64, n: u64, copy: bool, inner: bool, mut g: Given) -> u64 {
+    if n == 0 { return 0 }
+    let d = c.nodes[n]
+    let line = d.line
+    match d.k {
+        N_LIST => {
+            let (count, kw) = c.gen_list(l, n)
+            if kw != 0 {
+                if c.gen_keywords(l, kw, mut g) { count = count - 1 } else { c.gen_hash(l, c.nodes[kw], true, false) }
+            }
+            count
+        },
+        N_SPLAT => {
+            c.gen(l, d.a, false)
+            c.op1(l, line, O_SPLATARRAY, if copy { c.true_ } else { c.false_ })
+            g.flags = g.flags | CI_SPLAT
+            1
+        },
+        N_ARGSCAT => {
+            let g2 = Given { argc: 0, flags: 0, keys: [] }
+            g.flags = g.flags | CI_SPLAT
+            let argc = c.gen_some(l, d.a, true, true, mut g2)
+            let kw: u64 = 0
+            if c.k(d.b) == N_LIST {
+                let (count, k) = c.gen_list(l, d.b)
+                kw = k
+                c.op1(l, line, O_NEWARRAY, if kw != 0 { count - 1 } else { count })
+            } else { c.gen(l, d.b, false) }
+            if c.k(d.a) == N_LIST { c.op1(l, line, O_SPLATARRAY, c.true_); argc = argc + 1 }
+            else { c.op1(l, line, O_SPLATARRAY, c.false_); c.op(l, line, O_CONCATARRAY) }
+            if kw != 0 {
+                g.flags = g.flags | CI_KW_SPLAT
+                c.gen_hash(l, c.nodes[kw], true, false)
+                argc = argc + 1
+            }
+            argc
+        },
+        N_ARGSPUSH => {
+            let g2 = Given { argc: 0, flags: 0, keys: [] }
+            g.flags = g.flags | CI_SPLAT
+            let argc = c.gen_some(l, d.a, true, true, mut g2)
+            let kw: u64 = 0
+            if c.k(d.b) == N_LIST {
+                let (count, k) = c.gen_list(l, d.b)
+                kw = k
+                c.op1(l, line, O_NEWARRAY, if kw != 0 { count - 1 } else { count })
+                c.op1(l, line, O_NEWARRAY, 1)
+                c.op(l, line, O_CONCATARRAY)
+            } else if c.is_keywords(d.b) { kw = d.b } else {
+                c.gen(l, d.b, false)
+                c.op1(l, line, O_NEWARRAY, 1)
+                c.op(l, line, O_CONCATARRAY)
+            }
+            if kw != 0 {
+                g.flags = g.flags | CI_KW_SPLAT
+                // One `**hash` alone is passed on as it is.
+                let one = c.nodes[c.nodes[kw].a]
+                if !(one.a == 0 && c.nodes[one.b].b == 0) { g.flags = g.flags | CI_KW_SPLAT_MUT }
+                c.gen_hash(l, c.nodes[kw], true, false)
+                argc = argc + 1
+            }
+            argc
+        },
+        _ => { c.lack("compiler: arguments of kind ${d.k}"); 0 },
+    }
+}
+
+fn Comp.gen_args(mut c: Comp, l: u64, n: u64) -> Given {
+    let g = Given { argc: 0, flags: 0, keys: [] }
+    if n != 0 && c.k(n) == N_BLOCK_PASS {
+        let copy = true
+        let block = c.list()
+        c.gen(block, c.nodes[n].b, false)
+        g.flags = g.flags | CI_BLOCKARG
+        if c.only_step(block) != 0 {
+            let e = c.els[block].next
+            if c.els[e].kind == E_INSN {
+                if c.els[e].op == O_GETBLOCKPARAM { c.els[e].op = O_GETBLOCKPARAMPROXY }
+                copy = false
+            }
+        }
+        g.argc = c.gen_some(l, c.nodes[n].a, copy, false, mut g)
+        c.join(l, block)
+    } else { g.argc = c.gen_some(l, n, false, false, mut g) }
+    g
+}
+
+fn Comp.own_call(c: Comp, d: Nd) -> bool { d.a != 0 && c.k(d.a) == N_SELF && c.nodes[d.a].a != 0 }
+
+fn Comp.gen_call(mut c: Comp, l: u64, d: Nd, line: i64, popped: bool, ready: bool) {
+    let s = c.s
+    let blk = c.scopes[s].blk
+    c.scopes[s].blk = 0
+    let recv = c.list()
+    let args = c.list()
+    let skip: u64 = 0
+    let flags: u64 = 0
+    let bare = d.k == N_FCALL || d.k == N_VCALL
+    if !ready {
+        if bare { c.op(recv, line, O_PUTSELF) } else {
+            let proxy = false
+            if c.k(d.a) == N_LVAR && c.name_text(d.b) == b"call" {
+                let (i, level, block) = c.local(c.nodes[d.a].a, line)
+                if block { proxy = true; c.op2(recv, c.nodes[d.a].line, O_GETBLOCKPARAMPROXY, i, level) }
+            }
+            if !proxy {
+                if c.own_call(d) { c.op(recv, d.line, O_PUTSELF); flags = CI_FCALL } else { c.gen(recv, d.a, false) }
+            }
+            if d.k == N_QCALL {
+                skip = c.label()
+                c.op(recv, line, O_DUP)
+                c.jump(recv, line, O_BRANCHNIL, skip)
+            }
+        }
+    }
+    let g = if d.k == N_VCALL { Given { argc: 0, flags: 0, keys: [] } } else { c.gen_args(args, d.c) }
+    c.join(l, recv)
+    c.join(l, args)
+    flags = flags | g.flags
+    if d.k == N_VCALL { flags = flags | CI_VCALL }
+    if bare { flags = flags | CI_FCALL }
+    if flags & CI_BLOCKARG != 0 && flags & CI_KW_SPLAT != 0 && flags & CI_KW_SPLAT_MUT == 0 { c.op(l, line, O_SPLATKW) }
+    let ci = c.call_info(d.b, g.argc, flags, g.keys, blk != 0)
+    c.op2(l, line, O_SEND, ci, blk)
+    if skip != 0 { c.skip_end(l, line, skip) }
+    if popped { c.op(l, line, O_POP) }
+}
+fn Comp.skip_end(mut c: Comp, l: u64, line: i64, skip: u64) {
+    let end = c.label()
+    c.jump(l, line, O_JUMP, end)
+    c.put(l, skip)
+    c.put(l, end)
+}
+
+fn Comp.gen_super(mut c: Comp, l: u64, d: Nd, popped: bool) {
+    let s = c.s
+    let line = d.line
+    let blk = c.scopes[s].blk
+    c.scopes[s].blk = 0
+    let args = c.list()
+    let argc: u64 = 0
+    let flags: u64 = 0
+    let keys: Vec<u64> = []
+    if d.k == N_SUPER {
+        let g = c.gen_args(args, d.a)
+        argc = g.argc
+        flags = g.flags
+        keys = g.keys.clone()
+        if flags & CI_BLOCKARG != 0 && flags & CI_KW_SPLAT != 0 && flags & CI_KW_SPLAT_MUT == 0 { c.op(args, line, O_SPLATKW) }
+    } else {
+        let h = c.scopes[s].home
+        let lead = c.scopes[h].lead + if c.scopes[h].opts.len() > 0 { c.scopes[h].opts.len() - 1 } else { 0 }
+        for i in 0..lead { c.get_slot(args, line, i) }
+        argc = lead
+        let rest = c.scopes[h].rest
+        if rest != 0 {
+            c.get_slot(args, line, rest - 1)
+            c.op1(args, line, O_SPLATARRAY, c.false_)
+            argc = rest
+            flags = flags | CI_SPLAT
+        }
+        let posts = c.scopes[h].posts
+        if posts > 0 {
+            let from = c.scopes[h].post_at
+            for i in 0..posts { c.get_slot(args, line, from + i) }
+            if rest != 0 { c.op1(args, line, O_NEWARRAY, posts); c.op(args, line, O_CONCATARRAY) } else { argc = posts + from }
+        }
+        let kwrest = c.scopes[h].kwrest
+        let count = c.scopes[h].keys.len()
+        if count > 0 {
+            argc = argc + 1
+            c.op1(args, line, O_PUTSPECIALOBJECT, VMCORE)
+            if kwrest != 0 { c.get_slot(args, line, kwrest - 1); c.call(args, line, "dup", 0) } else { c.op1(args, line, O_NEWHASH, 0) }
+            for i in 0..count {
+                c.push_val(args, line, c.scopes[h].keys[i].0)
+                c.get_slot(args, line, c.scopes[h].kwbits - 1 - count + i)
+            }
+            c.call(args, line, "core#hash_merge_ptr", count * 2 + 1)
+            flags = flags | CI_KW_SPLAT | CI_KW_SPLAT_MUT
+        } else if kwrest != 0 {
+            c.get_slot(args, line, kwrest - 1)
+            argc = argc + 1
+            flags = flags | CI_KW_SPLAT
+        }
+        flags = flags | CI_ZSUPER
+    }
+    c.op(l, line, O_PUTSELF)
+    c.join(l, args)
+    let ci = c.call_info(0, argc, flags | CI_SUPER | CI_FCALL, keys, blk != 0)
+    c.op2(l, line, O_INVOKESUPER, ci, blk)
+    if popped { c.op(l, line, O_POP) }
+}
+
+fn Comp.gen_attrasgn(mut c: Comp, l: u64, d: Nd, popped: bool) {
+    let line = d.line
+    let recv = c.list()
+    let args = c.list()
+    let g = c.gen_args(args, d.c)
+    let own: u64 = 0
+    if c.own_call(d) { c.op(recv, line, O_PUTSELF); own = CI_FCALL } else { c.gen(recv, d.a, false) }
+    let flags = g.flags | own
+    let mid = d.b
+    let skip: u64 = 0
+    if !c.is_setter(mid) {
+        mid = c.setter(mid)
+        skip = c.label()
+        c.op(recv, line, O_DUP)
+        c.jump(recv, line, O_BRANCHNIL, skip)
+    }
+    if !popped { c.op(l, line, O_PUTNIL) }
+    c.join(l, recv)
+    c.join(l, args)
+    if !popped {
+        let last = c.id("[]")
+        let back = c.val_int(-1)
+        if flags & CI_BLOCKARG != 0 {
+            c.op1(l, line, O_TOPN, 1)
+            if flags & CI_SPLAT != 0 { c.push_val(l, line, back); c.send(l, line, last, 1, own, 0) }
+            c.op1(l, line, O_SETN, g.argc + 3)
+            c.op(l, line, O_POP)
+        } else if flags & CI_SPLAT != 0 {
+            c.op(l, line, O_DUP)
+            c.push_val(l, line, back)
+            c.send(l, line, last, 1, own, 0)
+            c.op1(l, line, O_SETN, g.argc + 2)
+            c.op(l, line, O_POP)
+        } else { c.op1(l, line, O_SETN, g.argc + 1) }
+    }
+    c.send(l, line, mid, g.argc, flags, 0)
+    if skip != 0 { c.skip_end(l, line, skip) }
+    c.op(l, line, O_POP)
+}
+
+fn Comp.gen_match(mut c: Comp, l: u64, d: Nd, popped: bool) {
+    let line = d.line
+    if d.k == N_MATCH {
+        c.push_val(l, line, d.a)
+        c.op2(l, line, O_GETSPECIAL, 0, 0)
+    } else if d.k == N_MATCH2 { c.gen(l, d.a, false); c.gen(l, d.b, false) }
+    else { c.gen(l, d.b, false); c.gen(l, d.a, false) }
+    c.call(l, line, "=~", 1)
+    if d.k == N_MATCH2 && d.c != 0 { c.gen_captures(l, d.c) }
+    if popped { c.op(l, line, O_POP) }
+}
+
+fn Comp.gen_captures(mut c: Comp, l: u64, vars: u64) {
+    let line = c.nodes[vars].line
+    let fail_ = c.label()
+    let end = c.label()
+    let g = c.id("$$~")
+    let at = c.id("[]")
+    c.op1(l, line, O_GETGLOBAL, g)
+    c.op(l, line, O_DUP)
+    c.jump(l, line, O_BRANCHUNLESS, fail_)
+    let v = vars
+    while v != 0 {
+        let next = c.nodes[v].b
+        if next != 0 { c.op(l, line, O_DUP) }
+        let mark = c.els[l].a
+        c.gen(l, c.nodes[v].a, true)
+        let name = c.els[mark].next
+        let ci = c.call_info(at, 1, 0, [], false)
+        let cap = c.el(E_INSN, O_SEND, line, ci, 0, 0)
+        let set = c.els[name].next
+        c.insert_before(set, cap)
+        if next == 0 && v == vars {
+            let nom = c.list()
+            c.jump(nom, line, O_JUMP, end)
+            c.put(nom, fail_)
+            c.put(nom, end)
+            c.els[end].next = set
+            c.els[set].prev = end
+            let first = c.els[nom].next
+            c.els[cap].next = first
+            c.els[first].prev = cap
+            return
+        }
+        v = next
+    }
+    c.jump(l, line, O_JUMP, end)
+    c.put(l, fail_)
+    c.op(l, line, O_POP)
+    v = vars
+    while v != 0 {
+        let mark = c.els[l].a
+        c.gen(l, c.nodes[v].a, true)
+        let name = c.els[mark].next
+        c.els[name].op = O_PUTNIL
+        c.els[name].a = 0
+        v = c.nodes[v].b
+    }
+    c.put(l, end)
+}
+
+// ---------- arrays and hashes ----------
+
+/// A literal known now, plus one, or 0.
+fn Comp.fixed(mut c: Comp, n: u64) -> u64 {
+    if n == 0 { return 0 }
+    if c.k(n) == N_STR { if c.frozen { c.val_str(c.nodes[n].a) + 1 } else { 0 } } else { c.plain_literal(n) }
+}
+
+fn Comp.flush_array(mut c: Comp, l: u64, line: i64, op: u64, count: u64, first: bool) {
+    c.op1(l, line, op, count)
+    if !first { c.op(l, line, O_CONCATARRAY) }
+}
+
+fn Comp.gen_array(mut c: Comp, l: u64, n: u64, popped: bool) {
+    let line = c.nodes[n].line
+    let i = n
+    if popped {
+        while i != 0 { c.gen(l, c.nodes[i].a, true); i = c.nodes[i].b }
+        return
+    }
+    let stack: u64 = 0
+    let first = true
+    while i != 0 {
+        let vals: Vec<u64> = []
+        let j = i
+        while j != 0 {
+            let v = c.fixed(c.nodes[j].a)
+            if v == 0 { break }
+            vals.push(v - 1)
+            j = c.nodes[j].b
+        }
+        let count: u64 = std.num.max(vals.len(), 1)
+        if vals.len() > 0 && (first && stack == 0 && j == 0 || count >= 64) {
+            let row: Vec<u64> = [9, count]
+            for v in vals { row.push(v) }
+            let a = c.val(row)
+            if stack > 0 { c.flush_array(l, line, O_NEWARRAY, stack, first); first = false; stack = 0 }
+            if first { c.op1(l, line, O_DUPARRAY, a); first = false }
+            else { c.push_val(l, line, a); c.op(l, line, O_CONCATARRAY) }
+            i = j
+            continue
+        }
+        for _ in 0..count {
+            let d = c.nodes[i]
+            c.gen(l, d.a, false)
+            stack = stack + 1
+            if d.b == 0 && c.is_keywords(d.a) { c.flush_array(l, line, O_NEWARRAYKWSPLAT, stack, first); return }
+            if stack >= 256 { c.flush_array(l, line, O_NEWARRAY, stack, first); first = false; stack = 0 }
+            i = d.b
+        }
+    }
+    if stack > 0 { c.flush_array(l, line, O_NEWARRAY, stack, first) }
+}
+
+/// Make a hash of what is waiting in `part`, or merge it into the one on the stack.
+fn Comp.flush_hash(mut c: Comp, l: u64, line: i64, part: u64, count: u64, first: bool) {
+    if first {
+        c.join(l, part)
+        c.op1(l, line, O_NEWHASH, count)
+    } else {
+        c.op1(l, line, O_PUTSPECIALOBJECT, VMCORE)
+        c.op(l, line, O_SWAP)
+        c.join(l, part)
+        c.call(l, line, "core#hash_merge_ptr", count + 1)
+    }
+}
+
+fn Comp.gen_hash(mut c: Comp, l: u64, d: Nd, for_call: bool, popped: bool) {
+    let line = d.line
+    let i = d.a
+    if i == 0 || c.k(i) == N_ZLIST { if !popped { c.op1(l, line, O_NEWHASH, 0) }; return }
+    if popped {
+        while i != 0 { c.gen(l, c.nodes[i].a, true); i = c.nodes[i].b }
+        return
+    }
+    let stack: u64 = 0
+    let first = true
+    let part = c.list()
+    while i != 0 {
+        let vals: Vec<u64> = []
+        let j = i
+        while j != 0 {
+            let k = c.fixed(c.nodes[j].a)
+            let x = c.nodes[j].b
+            let v = if k == 0 { 0 } else { c.fixed(c.nodes[x].a) }
+            if v == 0 { break }
+            vals.push(k - 1)
+            vals.push(v - 1)
+            j = c.nodes[x].b
+        }
+        let count = std.num.max(vals.len() / 2, 1)
+        if vals.len() > 0 && (first && stack == 0 && j == 0 || count >= 2048) {
+            let row: Vec<u64> = [10, count]
+            for v in vals { row.push(v) }
+            let h = c.val(row)
+            if stack > 0 { c.flush_hash(l, line, part, stack, first); part = c.list(); first = false; stack = 0 }
+            if first { c.op1(l, line, O_DUPHASH, h); first = false } else {
+                c.op1(l, line, O_PUTSPECIALOBJECT, VMCORE)
+                c.op(l, line, O_SWAP)
+                c.push_val(l, line, h)
+                c.call(l, line, "core#hash_merge_kwd", 2)
+            }
+            i = j
+            continue
+        }
+        for _ in 0..count {
+            let key = c.nodes[i].a
+            let at = c.nodes[i].b
+            let v = c.nodes[at].a
+            let next = c.nodes[at].b
+            if key != 0 {
+                c.gen(part, key, false)
+                c.gen(part, v, false)
+                stack = stack + 2
+                if stack >= 256 { c.flush_hash(l, line, part, stack, first); part = c.list(); first = false; stack = 0 }
+            } else {
+                if stack > 0 { c.flush_hash(l, line, part, stack, first); part = c.list(); first = false; stack = 0 }
+                let none = c.k(v) == N_LIT && c.val_tag(c.nodes[v].a) == V_HASH
+                let only = next == 0 && first && for_call
+                if none {
+                    if only { c.gen(l, v, false) } else if first { c.op1(l, line, O_NEWHASH, 0) }
+                } else if only { c.gen(l, v, false) } else {
+                    c.op1(l, line, O_PUTSPECIALOBJECT, VMCORE)
+                    if first { c.op1(l, line, O_NEWHASH, 0) } else { c.op(l, line, O_SWAP) }
+                    c.gen(l, v, false)
+                    c.call(l, line, "core#hash_merge_kwd", 2)
+                }
+                first = false
+            }
+            i = next
+        }
+    }
+    if stack > 0 { c.flush_hash(l, line, part, stack, first) }
+}
+
+// ---------- case ----------
+
+fn Comp.when_list(mut c: Comp, l: u64, n: u64, hit: u64) {
+    let i = n
+    while i != 0 {
+        let v = c.nodes[i].a
+        let d = c.nodes[v]
+        if d.k == N_STR { let t = c.val_str(d.a); c.push_val(l, d.line, t) } else { c.gen(l, v, false) }
+        let line = c.nodes[i].line
+        c.op1(l, line, O_TOPN, 1)
+        c.fcall(l, line, "===", 1)
+        c.jump(l, d.line, O_BRANCHIF, hit)
+        i = c.nodes[i].b
+    }
+}
+
+fn Comp.when_splat(mut c: Comp, l: u64, n: u64, hit: u64) {
+    let d = c.nodes[n]
+    let line = d.line
+    match d.k {
+        N_LIST => { c.when_list(l, n, hit) },
+        N_ARGSCAT => { c.when_splat(l, d.a, hit); c.when_splat(l, d.b, hit) },
+        N_ARGSPUSH => {
+            c.when_splat(l, d.a, hit)
+            c.op(l, line, O_DUP)
+            c.gen(l, d.b, false)
+            c.op1(l, line, O_CHECKMATCH, MATCH_CASE)
+            c.jump(l, line, O_BRANCHIF, hit)
+        },
+        _ => {
+            c.op(l, line, O_DUP)
+            c.gen(l, if d.k == N_SPLAT { d.a } else { n }, false)
+            c.op1(l, line, O_SPLATARRAY, c.false_)
+            c.op1(l, line, O_CHECKMATCH, MATCH_CASE | MATCH_ARRAY)
+            c.jump(l, line, O_BRANCHIF, hit)
+        },
+    }
+}
+
+fn Comp.gen_case(mut c: Comp, l: u64, d: Nd, popped: bool) {
+    let head = c.list()
+    let body = c.list()
+    let cond = c.list()
+    c.gen(head, d.a, false)
+    let n = d.b
+    let line = c.nodes[n].line
+    let end = c.label()
+    let other = c.label()
+    c.join(l, head)
+    while c.k(n) == N_WHEN {
+        let w = c.nodes[n]
+        line = w.line
+        let hit = c.label()
+        c.put(body, hit)
+        c.op(body, line, O_POP)
+        c.gen(body, w.b, popped)
+        c.jump(body, line, O_JUMP, end)
+        if c.k(w.a) == N_LIST { c.when_list(cond, w.a, hit) } else { c.when_splat(cond, w.a, hit) }
+        n = w.c
+        if n == 0 { break }
+    }
+    c.put(cond, other)
+    if n != 0 {
+        // As in CRuby, whose `line_node` has moved on to the else body by now.
+        let at = c.nodes[n].line
+        c.op(cond, at, O_POP)
+        c.gen(cond, n, popped)
+        c.jump(cond, at, O_JUMP, end)
+    } else {
+        c.op(cond, d.line, O_POP)
+        if !popped { c.op(cond, d.line, O_PUTNIL) }
+        c.jump(cond, d.line, O_JUMP, end)
+    }
+    c.join(l, cond)
+    c.join(l, body)
+    c.put(l, end)
+}
+
+fn Comp.gen_case2(mut c: Comp, l: u64, d: Nd, popped: bool) {
+    let body = c.list()
+    let end = c.label()
+    let n = d.b
+    while n != 0 && c.k(n) == N_WHEN {
+        let w = c.nodes[n]
+        let hit = c.label()
+        c.put(body, hit)
+        c.gen(body, w.b, popped)
+        c.jump(body, w.line, O_JUMP, end)
+        if c.k(w.a) == N_LIST {
+            let i = w.a
+            while i != 0 {
+                let miss = c.label()
+                c.gen_cond(l, c.nodes[i].a, hit, miss)
+                c.put(l, miss)
+                i = c.nodes[i].b
+            }
+        } else {
+            let line = c.nodes[w.a].line
+            c.op(l, line, O_PUTNIL)
+            c.gen(l, w.a, false)
+            c.op1(l, line, O_CHECKMATCH, MATCH_WHEN | MATCH_ARRAY)
+            c.jump(l, line, O_BRANCHIF, hit)
+        }
+        n = w.c
+    }
+    c.gen(l, n, popped)
+    c.jump(l, d.line, O_JUMP, end)
+    c.join(l, body)
+    c.put(l, end)
+}
+
+// ---------- assignment to several ----------
+
+/// Work in progress on `a.b, c[d] = ...`: receivers go on the stack first, and each is fetched back when its turn comes.
+struct Spread { level: u64, args: u64, nested: bool, memos: Vec<(u64, i64, u64, u64, u64)> }
+
+fn Comp.masgn_to(mut c: Comp, pre: u64, rhs: u64, lhs: u64, post: u64, n: u64, mut st: Spread, pos: u64) {
+    let d = c.nodes[n]
+    let line = d.line
+    if d.k == N_ATTRASGN {
+        c.gen(pre, n, true)
+        let safe = false
+        let tail = c.els[pre].a
+        let call = c.prev_step(tail)
+        c.drop(tail)
+        if !c.is(call, O_SEND) {
+            safe = true
+            call = c.prev_step(call)
+            c.insert_after(call, tail)
+        }
+        let before = c.els[call].prev
+        c.els[pre].a = before
+        c.els[before].next = 0
+        let old = c.els[call].a
+        let argc = c.calls[old].argc.to_u64() + c.calls[old].keys.len() + 1
+        let flags = c.calls[old].flags.to_u64()
+        c.calls[old].argc = c.calls[old].argc + 1
+        if argc == 1 { c.op(lhs, line, O_SWAP) } else { c.op1(lhs, line, O_TOPN, argc) }
+        st.memos.push((c.els[lhs].a, line, st.args + 1, argc, pos))
+        st.args = st.args + argc
+        let last = c.els[lhs].a
+        c.els[call].prev = last
+        c.els[last].next = call
+        last = call
+        while c.els[last].next != 0 { last = c.els[last].next }
+        c.els[lhs].a = last
+        if flags & CI_SPLAT != 0 {
+            c.calls[old].argc = c.calls[old].argc - 1
+            c.op_before(call, line, O_NEWARRAY, 1)
+            c.op_before(call, line, O_CONCATARRAY, 0)
+        }
+        if !safe {
+            c.op(lhs, line, O_POP)
+            if argc != 1 { c.op(lhs, line, O_POP) }
+        }
+        for _ in 0..argc { c.op(post, line, O_POP) }
+        return
+    }
+    if d.k == N_MASGN {
+        let r = c.list()
+        let l = c.list()
+        let level = st.level
+        let nested = st.nested
+        st.nested = true
+        st.level = pos - 1
+        c.masgn_parts(pre, r, l, post, d, mut st, true)
+        st.level = level
+        st.nested = nested
+        c.join(lhs, r)
+        c.join(lhs, l)
+        return
+    }
+    if d.k == N_CDECL && d.a == 0 {
+        c.gen(pre, n, true)
+        let set = c.els[pre].a
+        let swap = c.prev_step(set)
+        let nil = c.prev_step(swap)
+        c.drop(nil)
+        c.drop(swap)
+        c.drop(set)
+        c.els[pre].a = c.els[set].prev
+        c.put(lhs, set)
+        st.memos.push((set, line, st.args + 1, 1, pos))
+        st.args = st.args + 1
+        c.op(post, line, O_POP)
+        return
+    }
+    let one = c.list()
+    c.gen(one, n, true)
+    c.drop(c.els[one].next)
+    c.join(lhs, one)
+}
+
+/// `a, b = 1, 2` with plain variables needs no array when its value is not used.
+fn Comp.masgn_simple(mut c: Comp, l: u64, d: Nd) -> bool {
+    if d.a == 0 || c.k(d.a) != N_LIST { return false }
+    let seen: Vec<u64> = []
+    let i = d.b
+    while i != 0 {
+        let v = c.nodes[c.nodes[i].a]
+        match v.k { N_LASGN => (), N_DASGN => (), N_IASGN => (), N_CVASGN => (), _ => { return false } }
+        if seen.len() == 64 || seen.contains(v.a) { return false }
+        seen.push(v.a)
+        i = c.nodes[i].b
+    }
+    let want = seen.len()
+    let have: u64 = 0
+    i = d.a
+    while i != 0 {
+        c.gen(l, c.nodes[i].a, want <= have)
+        have = have + 1
+        i = c.nodes[i].b
+    }
+    while have < want { c.op(l, c.nodes[d.b].line, O_PUTNIL); have = have + 1 }
+    let all: Vec<u64> = []
+    i = d.b
+    while i != 0 { all.push(c.nodes[i].a); i = c.nodes[i].b }
+    let st = Spread { level: 0, args: 0, nested: false, memos: [] }
+    for k in 0..all.len() { c.masgn_to(l, l, l, l, all[all.len() - 1 - k], mut st, 0) }
+    true
+}
+
+fn Comp.masgn_parts(mut c: Comp, pre: u64, rhs: u64, lhs: u64, post: u64, d: Nd, mut st: Spread, popped: bool) {
+    let splat: u64 = if d.c != 0 && d.c != NO_NAME { 1 } else { 0 }
+    let count: u64 = 0
+    let i = d.b
+    while i != 0 { count = count + 1; i = c.nodes[i].b }
+    i = d.b
+    let at: u64 = 0
+    while i != 0 {
+        c.masgn_to(pre, rhs, lhs, post, c.nodes[i].a, mut st, count - at + splat + st.level)
+        at = at + 1
+        i = c.nodes[i].b
+    }
+    if splat == 1 {
+        if c.k(d.c) == N_POSTARG {
+            let p = c.nodes[d.c]
+            let many = c.nodes[p.b].c
+            let named = p.a != NO_NAME
+            c.op2(lhs, p.line, O_EXPANDARRAY, many, if named { 3 } else { 2 })
+            if named { c.masgn_to(pre, rhs, lhs, post, p.a, mut st, 1 + many + st.level) }
+            i = p.b
+            at = 0
+            while i != 0 {
+                c.masgn_to(pre, rhs, lhs, post, c.nodes[i].a, mut st, many - at + st.level)
+                at = at + 1
+                i = c.nodes[i].b
+            }
+        } else { c.masgn_to(pre, rhs, lhs, post, d.c, mut st, 1 + st.level) }
+    }
+    if !st.nested { c.gen(rhs, d.a, false) }
+    if !popped { c.op(rhs, d.line, O_DUP) }
+    c.op2(rhs, d.line, O_EXPANDARRAY, count, splat)
+}
+
+fn Comp.gen_masgn(mut c: Comp, l: u64, d: Nd, popped: bool) {
+    if popped && d.c == 0 && c.masgn_simple(l, d) { return }
+    let st = Spread { level: if popped { 0 } else { 1 }, args: 0, nested: false, memos: [] }
+    let pre = c.list()
+    let rhs = c.list()
+    let lhs = c.list()
+    let post = c.list()
+    c.masgn_parts(pre, rhs, lhs, post, d, mut st, popped)
+    for m in st.memos {
+        let (at, line, argn, many, pos) = m
+        for _ in 0..many { c.op_before(at, line, O_TOPN, st.args - argn + pos) }
+    }
+    c.join(l, pre)
+    c.join(l, rhs)
+    c.join(l, lhs)
+    if !popped && st.args >= 1 { c.op1(l, d.line, O_SETN, st.args) }
+    c.join(l, post)
+}
+
+// ---------- constants and defined? ----------
+
+fn Comp.gen_prefix(mut c: Comp, n: u64, pref: u64, body: u64) {
+    let d = c.nodes[n]
+    match d.k {
+        N_CONST => { c.push_val(body, d.line, c.true_); c.op1(body, d.line, O_GETCONSTANT, d.a) },
+        N_COLON3 => {
+            c.op(body, d.line, O_POP)
+            c.push_class(body, d.line, "Object")
+            c.push_val(body, d.line, c.true_)
+            c.op1(body, d.line, O_GETCONSTANT, d.b)
+        },
+        N_COLON2 => {
+            c.gen_prefix(d.a, pref, body)
+            c.push_val(body, d.line, c.false_)
+            c.op1(body, d.line, O_GETCONSTANT, d.b)
+        },
+        _ => { c.gen(pref, n, false) },
+    }
+}
+
+/// Push what a constant, class or module is defined in. Returns the flag that says it was named.
+fn Comp.gen_cpath(mut c: Comp, l: u64, n: u64) -> u64 {
+    let d = c.nodes[n]
+    if d.k == N_COLON3 { c.push_class(l, d.line, "Object"); return 8 }
+    if d.k == N_COLON2 && d.a != 0 { c.gen(l, d.a, false); return 8 }
+    c.op1(l, d.line, O_PUTSPECIALOBJECT, CONST_BASE)
+    0
+}
+
+const DEFINED_NAMES: [str; 15] = ["", "nil", "instance-variable", "local-variable", "global-variable", "class variable", "constant", "method",
+    "yield", "super", "self", "true", "false", "assignment", "expression"]
+
+/// The labels `defined?` jumps to when some part is missing: `no` without a receiver on the stack, `no_recv` with one.
+struct Missing { no: u64, no_recv: u64 }
+
+fn Comp.gen_missing(mut c: Comp, l: u64, n: u64, mut m: Missing, text: bool, keep: bool) {
+    let d = c.nodes[n]
+    let line = d.line
+    let what = D_EXPR
+    match d.k {
+        N_NIL => { what = D_NIL },
+        N_SELF => { what = D_SELF },
+        N_TRUE => { what = D_TRUE },
+        N_FALSE => { what = D_FALSE },
+        N_LIST => {
+            let i = n
+            while i != 0 {
+                c.gen_missing(l, c.nodes[i].a, mut m, false, false)
+                if m.no == 0 { m.no = c.label() }
+                c.jump(l, line, O_BRANCHUNLESS, m.no)
+                i = c.nodes[i].b
+            }
+        },
+        N_LVAR => { what = D_LVAR },
+        N_DVAR => { what = D_LVAR },
+        N_IVAR => { let v = c.defined_text(D_IVAR, text); c.op2(l, line, O_DEFINEDIVAR, d.a, v); return },
+        N_GVAR => { c.op(l, line, O_PUTNIL); c.op_defined(l, line, D_GVAR, d.a, D_GVAR, text); return },
+        N_CVAR => { c.op(l, line, O_PUTNIL); c.op_defined(l, line, D_CVAR, d.a, D_CVAR, text); return },
+        N_CONST => { c.op(l, line, O_PUTNIL); c.op_defined(l, line, D_CONST, d.a, D_CONST, text); return },
+        N_COLON2 => {
+            if m.no == 0 { m.no = c.label() }
+            c.gen_missing(l, d.a, mut m, false, false)
+            c.jump(l, line, O_BRANCHUNLESS, m.no)
+            c.gen(l, d.a, false)
+            c.op_defined(l, line, D_CONST_FROM, d.b, D_CONST, text)
+            return
+        },
+        N_COLON3 => { c.push_class(l, line, "Object"); c.op_defined(l, line, D_CONST_FROM, d.b, D_CONST, text); return },
+        N_CALL => { c.missing_call(l, d, mut m, text, keep); return },
+        N_OPCALL => { c.missing_call(l, d, mut m, text, keep); return },
+        N_VCALL => { c.missing_call(l, d, mut m, text, keep); return },
+        N_FCALL => { c.missing_call(l, d, mut m, text, keep); return },
+        N_ATTRASGN => { c.missing_call(l, d, mut m, text, keep); return },
+        N_YIELD => { c.op(l, line, O_PUTNIL); let v = c.defined_text(D_YIELD, text); c.op3(l, line, O_DEFINED, D_YIELD, c.false_, v); return },
+        N_BACK_REF => {
+            c.op(l, line, O_PUTNIL)
+            let r = c.val_int((d.a << 1 | 1).to_i64())
+            let v = c.defined_text(D_GVAR, text)
+            c.op3(l, line, O_DEFINED, D_REF, r, v)
+            return
+        },
+        N_NTH_REF => {
+            c.op(l, line, O_PUTNIL)
+            let r = c.val_int((d.a << 1).to_i64())
+            let v = c.defined_text(D_GVAR, text)
+            c.op3(l, line, O_DEFINED, D_REF, r, v)
+            return
+        },
+        N_SUPER => { c.op(l, line, O_PUTNIL); let v = c.defined_text(D_ZSUPER, text); c.op3(l, line, O_DEFINED, D_ZSUPER, c.false_, v); return },
+        N_ZSUPER => { c.op(l, line, O_PUTNIL); let v = c.defined_text(D_ZSUPER, text); c.op3(l, line, O_DEFINED, D_ZSUPER, c.false_, v); return },
+        N_OP_ASGN1 => { what = D_ASGN }, N_OP_ASGN2 => { what = D_ASGN }, N_OP_ASGN_OR => { what = D_ASGN }, N_OP_ASGN_AND => { what = D_ASGN },
+        N_MASGN => { what = D_ASGN }, N_LASGN => { what = D_ASGN }, N_DASGN => { what = D_ASGN }, N_GASGN => { what = D_ASGN },
+        N_IASGN => { what = D_ASGN }, N_CDECL => { what = D_ASGN }, N_CVASGN => { what = D_ASGN },
+        _ => (),
+    }
+    let v = c.defined_text(what, text)
+    c.push_val(l, line, v)
+}
+
+fn Comp.defined_text(mut c: Comp, what: u64, text: bool) -> u64 { if text { let b: [u8] = DEFINED_NAMES[what]; let t = c.text(b, 2); c.val_str(t) } else { c.true_ } }
+fn Comp.op_defined(mut c: Comp, l: u64, line: i64, kind: u64, id: u64, what: u64, text: bool) {
+    let name = c.val_sym(id)
+    let v = c.defined_text(what, text)
+    c.op3(l, line, O_DEFINED, kind, name, v)
+}
+
+fn Comp.missing_call(mut c: Comp, l: u64, d: Nd, mut m: Missing, text: bool, keep: bool) {
+    let line = d.line
+    let named = d.k == N_CALL || d.k == N_OPCALL || d.k == N_ATTRASGN && !c.own_call(d)
+    if d.c != 0 || named {
+        if m.no == 0 { m.no = c.label() }
+        if m.no_recv == 0 { m.no_recv = c.label() }
+    }
+    if d.c != 0 {
+        c.gen_missing(l, d.c, mut m, false, false)
+        c.jump(l, line, O_BRANCHUNLESS, m.no)
+    }
+    if named {
+        c.gen_missing(l, d.a, mut m, false, true)
+        let r = c.nodes[d.a]
+        match r.k {
+            N_CALL => { c.jump(l, line, O_BRANCHUNLESS, m.no_recv); c.gen_call(l, r, line, false, true) },
+            N_OPCALL => { c.jump(l, line, O_BRANCHUNLESS, m.no_recv); c.gen_call(l, r, line, false, true) },
+            N_VCALL => { c.jump(l, line, O_BRANCHUNLESS, m.no_recv); c.gen_call(l, r, line, false, true) },
+            N_FCALL => { c.jump(l, line, O_BRANCHUNLESS, m.no_recv); c.gen_call(l, r, line, false, true) },
+            N_ATTRASGN => { c.jump(l, line, O_BRANCHUNLESS, m.no_recv); c.gen_call(l, r, line, false, true) },
+            _ => { c.jump(l, line, O_BRANCHUNLESS, m.no); c.gen(l, d.a, false) },
+        }
+        if keep { c.op(l, line, O_DUP) }
+        c.op_defined(l, line, D_METHOD, d.b, D_METHOD, text)
+    } else {
+        c.op(l, line, O_PUTSELF)
+        if keep { c.op(l, line, O_DUP) }
+        c.op_defined(l, line, D_FUNC, d.b, D_METHOD, text)
+    }
+}
+
+/// `defined?` of some code, under a rescue when it has to run part of it.
+fn Comp.gen_guarded(mut c: Comp, l: u64, n: u64, mut m: Missing, text: bool) {
+    let mark = c.els[l].a
+    c.gen_missing(l, n, mut m, text, false)
+    if m.no == 0 { return }
+    let start = c.label()
+    let end = c.label()
+    let name = c.scope_name("defined guard in ")
+    let code = c.aside(name, T_RESCUE, 0, 0)
+    c.insert_after(mark, start)
+    if c.els[l].a == mark { c.els[l].a = start }
+    c.put(l, end)
+    c.trap(C_RESCUE, start, end, code, m.no)
+}
+
+fn Comp.gen_defined(mut c: Comp, l: u64, d: Nd, text: bool) {
+    let line = d.line
+    if d.a == 0 { let v = c.lit_text("nil"); c.push_val(l, line, v); return }
+    let m = Missing { no: 0, no_recv: 0 }
+    let mark = c.els[l].a
+    let end = c.label()
+    c.gen_guarded(l, d.a, mut m, text)
+    if m.no != 0 {
+        let nil = c.el(E_INSN, O_PUTNIL, line, 0, 0, 0)
+        c.insert_after(mark, nil)
+        c.op(l, line, O_SWAP)
+        if m.no_recv != 0 { c.put(l, m.no_recv) }
+        c.op(l, line, O_POP)
+        c.put(l, m.no)
+    }
+    c.put(l, end)
+}
+
+// ---------- operator assignment ----------
+
+fn Comp.gen_own(mut c: Comp, l: u64, d: Nd) -> u64 {
+    if c.own_call(d) { c.op(l, d.line, O_PUTSELF); CI_FCALL } else { c.gen(l, d.a, false); 0 }
+}
+
+/// `a[i] op= v`: `a` receiver, `b` operator (OR_OP, AND_OP or a method), `c` index, `d` value.
+fn Comp.gen_op_asgn1(mut c: Comp, l: u64, n: u64, d: Nd, popped: bool) {
+    let line = d.line
+    if !popped { c.op(l, line, O_PUTNIL) }
+    let own = c.gen_own(l, d)
+    let boff: u64 = 0
+    let g = Given { argc: 0, flags: 0, keys: [] }
+    if c.k(d.c) != N_ZLIST {
+        if c.k(d.c) == N_BLOCK_PASS { boff = 1 }
+        g = c.gen_args(l, d.c)
+        if g.flags & CI_KW_SPLAT != 0 {
+            if boff == 1 { c.op(l, line, O_SPLATKW) } else { c.op(l, line, O_DUP); c.op(l, line, O_SPLATKW); c.op(l, line, O_POP) }
+        }
+    }
+    let kn = g.keys.len()
+    let many = g.argc + 1 + boff + kn
+    let flags = g.flags | own
+    c.op1(l, line, O_DUPN, many)
+    let get = c.id("[]")
+    let ci = c.call_info(get, g.argc, flags & ~CI_KW_SPLAT_MUT, g.keys, false)
+    c.op2(l, line, O_SEND, ci, 0)
+    let logic = d.b == OR_OP || d.b == AND_OP
+    let label = c.label()
+    let end = c.label()
+    if logic {
+        c.op(l, line, O_DUP)
+        c.jump(l, line, if d.b == OR_OP { O_BRANCHIF } else { O_BRANCHUNLESS }, label)
+        c.op(l, line, O_POP)
+    }
+    c.gen(l, d.d, false)
+    if !logic { c.send(l, line, d.b, 1, 0, 0) }
+    if !popped { c.op1(l, line, O_SETN, many + 1) }
+    let argc = g.argc
+    if flags & CI_SPLAT != 0 {
+        if flags & CI_KW_SPLAT != 0 {
+            c.op1(l, line, O_TOPN, 2 + boff)
+            c.op(l, line, O_SWAP)
+            c.op1(l, line, O_NEWARRAY, 1)
+            c.op(l, line, O_CONCATARRAY)
+            c.op1(l, line, O_SETN, 2 + boff)
+            c.op(l, line, O_POP)
+        } else {
+            c.op1(l, line, O_NEWARRAY, 1)
+            if boff > 0 { c.op1(l, line, O_DUPN, 3); c.op(l, line, O_SWAP); c.op(l, line, O_POP) }
+            c.op(l, line, O_CONCATARRAY)
+            if boff > 0 { c.op1(l, line, O_SETN, 3); c.op(l, line, O_POP); c.op(l, line, O_POP) }
+        }
+    } else {
+        argc = argc + 1
+        if flags & CI_KW_SPLAT != 0 {
+            if boff > 0 {
+                c.op1(l, line, O_TOPN, 2)
+                c.op(l, line, O_SWAP)
+                c.op1(l, line, O_SETN, 3)
+                c.op(l, line, O_POP)
+            }
+            c.op(l, line, O_SWAP)
+        } else if kn > 0 {
+            if logic {
+                c.op1(l, line, O_OPT_REVERSE, kn + boff + 1)
+                c.op1(l, line, O_OPT_REVERSE, kn + boff)
+            } else {
+                c.op(l, line, O_DUP)
+                c.op1(l, line, O_OPT_REVERSE, kn + boff + 2)
+                c.op1(l, line, O_OPT_REVERSE, kn + boff + 1)
+                c.op(l, line, O_POP)
+            }
+        } else if boff > 0 { c.op(l, line, O_SWAP) }
+    }
+    let set = c.id("[]=")
+    let ci2 = c.call_info(set, argc, flags, g.keys, false)
+    c.op2(l, line, O_SEND, ci2, 0)
+    c.op(l, line, O_POP)
+    if logic {
+        c.jump(l, line, O_JUMP, end)
+        c.put(l, label)
+        if !popped { c.op1(l, line, O_SETN, many + 1) }
+        c.op1(l, line, O_ADJUSTSTACK, many + 1)
+        c.put(l, end)
+    }
+}
+
+/// `a.b op= v`: `a` receiver, `b` value, `c` attribute, `d` operator doubled, plus one for `&.`.
+fn Comp.gen_op_asgn2(mut c: Comp, l: u64, n: u64, d: Nd, popped: bool) {
+    let line = d.line
+    let op = d.d >> 1
+    let set = c.setter(d.c)
+    let end = c.label()
+    let has = c.label()
+    let skip: u64 = 0
+    let own = c.gen_own(l, d)
+    if d.d & 1 == 1 {
+        skip = c.label()
+        c.op(l, line, O_DUP)
+        c.jump(l, line, O_BRANCHNIL, skip)
+    }
+    c.op(l, line, O_DUP)
+    c.send(l, line, d.c, 0, own, 0)
+    if op == OR_OP || op == AND_OP {
+        if !popped { c.op(l, line, O_DUP) }
+        c.jump(l, line, if op == OR_OP { O_BRANCHIF } else { O_BRANCHUNLESS }, has)
+        if !popped { c.op(l, line, O_POP) }
+        c.gen(l, d.b, false)
+        if !popped { c.op(l, line, O_SWAP); c.op1(l, line, O_TOPN, 1) }
+        c.send(l, line, set, 1, own, 0)
+        c.jump(l, line, O_JUMP, end)
+        c.put(l, has)
+        if !popped { c.op(l, line, O_SWAP) }
+        c.put(l, end)
+    } else {
+        c.gen(l, d.b, false)
+        c.send(l, line, op, 1, 0, 0)
+        if !popped { c.op(l, line, O_SWAP); c.op1(l, line, O_TOPN, 1) }
+        c.send(l, line, set, 1, own, 0)
+    }
+    if skip != 0 && popped { c.put(l, skip) }
+    c.op(l, line, O_POP)
+    if skip != 0 && !popped { c.put(l, skip) }
+}
+
+fn Comp.gen_op_cdecl(mut c: Comp, l: u64, d: Nd, popped: bool) {
+    let line = d.line
+    let h = c.nodes[d.a]
+    let op = d.c
+    if h.k == N_COLON3 { c.push_class(l, line, "Object") } else { c.gen(l, h.a, false) }
+    let assign: u64 = 0
+    if op == OR_OP {
+        assign = c.label()
+        c.op(l, line, O_DUP)
+        let name = c.val_sym(h.b)
+        c.op3(l, line, O_DEFINED, D_CONST_FROM, name, c.true_)
+        c.jump(l, line, O_BRANCHUNLESS, assign)
+    }
+    c.op(l, line, O_DUP)
+    c.push_val(l, line, c.true_)
+    c.op1(l, line, O_GETCONSTANT, h.b)
+    if op == OR_OP || op == AND_OP {
+        let end = c.label()
+        if !popped { c.op(l, line, O_DUP) }
+        c.jump(l, line, if op == OR_OP { O_BRANCHIF } else { O_BRANCHUNLESS }, end)
+        if !popped { c.op(l, line, O_POP) }
+        if assign != 0 { c.put(l, assign) }
+        c.gen(l, d.b, false)
+        if popped { c.op1(l, line, O_TOPN, 1) } else { c.op1(l, line, O_DUPN, 2); c.op(l, line, O_SWAP) }
+        c.op1(l, line, O_SETCONSTANT, h.b)
+        c.put(l, end)
+        if !popped { c.op(l, line, O_SWAP) }
+        c.op(l, line, O_POP)
+    } else {
+        c.gen(l, d.b, false)
+        c.send(l, line, op, 1, CI_FCALL, 0)
+        c.op(l, line, O_SWAP)
+        if !popped { c.op1(l, line, O_TOPN, 1); c.op(l, line, O_SWAP) }
+        c.op1(l, line, O_SETCONSTANT, h.b)
+    }
+}
+
+/// `x ||= v` and `x &&= v` for plain variables and constants.
+fn Comp.gen_op_log(mut c: Comp, l: u64, d: Nd, popped: bool) {
+    let line = d.line
+    let end = c.label()
+    let assign: u64 = 0
+    if d.k == N_OP_ASGN_OR && c.k(d.a) != N_IVAR {
+        let m = Missing { no: 0, no_recv: 0 }
+        c.gen_guarded(l, d.a, mut m, false)
+        assign = if m.no == 0 { c.label() } else { m.no }
+        c.jump(l, line, O_BRANCHUNLESS, assign)
+    } else { assign = c.label() }
+    c.gen(l, d.a, false)
+    if !popped { c.op(l, line, O_DUP) }
+    c.jump(l, line, if d.k == N_OP_ASGN_AND { O_BRANCHUNLESS } else { O_BRANCHIF }, end)
+    if !popped { c.op(l, line, O_POP) }
+    c.put(l, assign)
+    c.gen(l, d.b, popped)
+    c.put(l, end)
+}
+
+// ---------- loops, blocks and jumps ----------
+
+fn Comp.gen_loop(mut c: Comp, l: u64, d: Nd, popped: bool) {
+    let s = c.s
+    let line = d.line
+    let was = (c.scopes[s].start, c.scopes[s].end, c.scopes[s].redo, c.scopes[s].popped, c.scopes[s].guard)
+    let next = c.label()
+    let redo = c.label()
+    let brk = c.label()
+    let end = c.label()
+    let adjust = c.label()
+    let caught = c.label()
+    c.scopes[s].start = next
+    c.scopes[s].redo = redo
+    c.scopes[s].end = brk
+    c.scopes[s].popped = false
+    c.guard(0, [])
+    let tmp: u64 = 0
+    if d.c == 1 { c.jump(l, line, O_JUMP, next) } else { tmp = c.label(); c.jump(l, line, O_JUMP, tmp) }
+    c.put(l, adjust)
+    c.op(l, line, O_PUTNIL)
+    c.put(l, caught)
+    c.op(l, line, O_POP)
+    c.jump(l, line, O_JUMP, next)
+    if tmp != 0 { c.put(l, tmp) }
+    c.put(l, redo)
+    c.gen(l, d.b, true)
+    c.put(l, next)
+    if d.k == N_WHILE { c.gen_cond(l, d.a, redo, end) } else { c.gen_cond(l, d.a, end, redo) }
+    c.put(l, end)
+    c.adjust(l, NO_LINE, adjust)
+    c.op(l, line, O_PUTNIL)
+    c.put(l, brk)
+    if popped { c.op(l, line, O_POP) }
+    c.trap(C_BREAK, redo, brk, 0, brk)
+    c.trap(C_NEXT, redo, brk, 0, caught)
+    c.trap(C_REDO, redo, brk, 0, redo)
+    c.guards.truncate(c.scopes[s].guard - 1)
+    c.scopes[s].start = was.0
+    c.scopes[s].end = was.1
+    c.scopes[s].redo = was.2
+    c.scopes[s].popped = was.3
+    c.scopes[s].guard = was.4
+}
+
+fn Comp.guard(mut c: Comp, node: u64, move ranges: Vec<(u64, u64)>) {
+    let s = c.s
+    c.guards.push(Guard { node, ranges: move ranges, up: c.scopes[s].guard, line: 0 })
+    c.scopes[s].guard = c.guards.len()
+}
+
+fn Comp.gen_iter(mut c: Comp, l: u64, d: Nd, popped: bool) {
+    let s = c.s
+    let line = d.line
+    let was = c.scopes[s].blk
+    let retry = c.label()
+    let end = c.label()
+    c.put(l, retry)
+    let code: u64 = 0
+    if d.k == N_FOR {
+        c.gen(l, d.a, false)
+        let name = c.block_name(s)
+        code = c.child(d.b, name, T_BLOCK, line, true)
+        let each = c.id("each")
+        c.send(l, line, each, 0, 0, code)
+    } else {
+        let name = c.block_name(s)
+        code = c.child(d.b, name, T_BLOCK, line, true)
+        c.scopes[s].blk = code
+        c.gen(l, d.a, false)
+    }
+    // A break from the block must land right after the call it was given to.
+    let i = c.els[l].a
+    if c.els[i].kind != E_INSN { i = c.prev_step(i) }
+    while i != 0 && !c.is(i, O_SEND) && !c.is(i, O_INVOKESUPER) { i = c.prev_step(i) }
+    if i == 0 { c.lack("compiler: a block without a call at line $line"); return }
+    c.insert_after(i, end)
+    if c.els[l].a == i { c.els[l].a = end }
+    if popped { c.op(l, line, O_POP) }
+    c.scopes[s].blk = was
+    c.trap(C_BREAK, retry, end, code, end)
+}
+
+fn Comp.gen_for_masgn(mut c: Comp, l: u64, d: Nd) {
+    let line = d.line
+    let single = c.label()
+    let not_array = c.label()
+    c.gen(l, d.a, false)
+    c.op(l, line, O_DUP)
+    c.fcall(l, line, "length", 0)
+    c.push_int(l, line, 1)
+    c.fcall(l, line, "==", 1)
+    c.jump(l, line, O_BRANCHUNLESS, single)
+    c.op(l, line, O_DUP)
+    c.push_int(l, line, 0)
+    c.fcall(l, line, "[]", 1)
+    c.push_class(l, line, "Array")
+    c.op(l, line, O_SWAP)
+    c.fcall(l, line, "try_convert", 1)
+    c.op(l, line, O_DUP)
+    c.jump(l, line, O_BRANCHUNLESS, not_array)
+    c.op(l, line, O_SWAP)
+    c.put(l, not_array)
+    c.op(l, line, O_POP)
+    c.put(l, single)
+}
+
+/// Inside the body of a begin with an ensure around it, a jump out has to be thrown.
+fn Comp.can_jump(c: Comp) -> bool {
+    if !c.scopes[c.s].in_rescue { return true }
+    let g = c.scopes[c.s].guard
+    while g != 0 {
+        if c.guards[g - 1].node != 0 { return false }
+        g = c.guards[g - 1].up
+    }
+    true
+}
+
+/// Put the ensure bodies a jump passes in its way.
+fn Comp.run_ensures(mut c: Comp, l: u64, leaving: bool) {
+    let s = c.s
+    let was = c.scopes[s].guard
+    let all = c.list()
+    let g = was
+    while g != 0 {
+        let up = c.guards[g - 1].up
+        let many = c.guards[g - 1].ranges.len()
+        if many > 0 {
+            let part = c.list()
+            let start = c.label()
+            let end = c.label()
+            let old = c.guards[g - 1].ranges[many - 1]
+            c.guards[g - 1].ranges[many - 1] = (old.0, start)
+            c.guards[g - 1].ranges.push((end, old.1))
+            c.scopes[s].guard = up
+            c.put(part, start)
+            c.gen(part, c.guards[g - 1].node, true)
+            c.put(part, end)
+            c.join(all, part)
+        } else if !leaving { break }
+        g = up
+    }
+    c.scopes[s].guard = was
+    c.join(l, all)
+}
+
+/// The scope a break, next or redo is for, when it has to be thrown there: 1 a loop, 2 a block, 0 none.
+fn Comp.throw_to(mut c: Comp, line: i64, what: str) -> u64 {
+    let s = c.s
+    while s != 0 && c.scopes[s].live {
+        if c.scopes[s].redo != 0 { return 1 }
+        if c.scopes[s].kind == T_BLOCK { return 2 }
+        if c.scopes[s].kind == T_EVAL { c.wrong(line, "Can't escape from eval with $what"); return 0 }
+        s = c.scopes[s].up
+    }
+    c.wrong(line, "Invalid $what")
+    0
+}
+
+fn Comp.gen_break(mut c: Comp, l: u64, d: Nd, popped: bool) {
+    let s = c.s
+    let line = d.line
+    if c.scopes[s].redo != 0 && c.can_jump() {
+        let mark = c.label()
+        c.put(l, mark)
+        c.adjust(l, line, c.scopes[s].redo)
+        c.gen(l, d.a, c.scopes[s].popped)
+        c.run_ensures(l, false)
+        c.jump(l, line, O_JUMP, c.scopes[s].end)
+        c.adjust(l, NO_LINE, mark)
+        if !popped { c.op(l, line, O_PUTNIL) }
+        return
+    }
+    let to = c.throw_to(line, "break")
+    if to == 0 { return }
+    c.gen(l, d.a, false)
+    c.op1(l, line, O_THROW, if to == 1 { THROW_NEAR | TAG_BREAK } else { TAG_BREAK })
+    if popped { c.op(l, line, O_POP) }
+}
+
+fn Comp.gen_next(mut c: Comp, l: u64, d: Nd, popped: bool) {
+    let s = c.s
+    let line = d.line
+    if c.scopes[s].redo != 0 && c.can_jump() {
+        let mark = c.label()
+        c.put(l, mark)
+        c.gen(l, d.a, false)
+        c.run_ensures(l, false)
+        c.adjust(l, line, c.scopes[s].redo)
+        c.jump(l, line, O_JUMP, c.scopes[s].start)
+        c.adjust(l, NO_LINE, mark)
+        if !popped { c.op(l, line, O_PUTNIL) }
+        return
+    }
+    if c.scopes[s].end != 0 && c.can_jump() {
+        let mark = c.label()
+        c.put(l, mark)
+        c.adjust(l, line, c.scopes[s].start)
+        c.gen(l, d.a, false)
+        c.run_ensures(l, false)
+        c.jump(l, line, O_JUMP, c.scopes[s].end)
+        c.adjust(l, NO_LINE, mark)
+        if !popped { c.op(l, line, O_PUTNIL) }
+        return
+    }
+    if c.throw_to(line, "next") == 0 { return }
+    c.gen(l, d.a, false)
+    c.op1(l, line, O_THROW, THROW_NEAR | TAG_NEXT)
+    if popped { c.op(l, line, O_POP) }
+}
+
+fn Comp.gen_redo(mut c: Comp, l: u64, d: Nd, popped: bool) {
+    let s = c.s
+    let line = d.line
+    if c.scopes[s].redo != 0 && c.can_jump() {
+        let mark = c.label()
+        c.put(l, mark)
+        c.adjust(l, line, c.scopes[s].redo)
+        c.run_ensures(l, false)
+        c.jump(l, line, O_JUMP, c.scopes[s].redo)
+        c.adjust(l, NO_LINE, mark)
+        if !popped { c.op(l, line, O_PUTNIL) }
+        return
+    }
+    if c.scopes[s].kind != T_EVAL && c.scopes[s].start != 0 && c.can_jump() {
+        let mark = c.label()
+        c.put(l, mark)
+        c.run_ensures(l, false)
+        c.adjust(l, line, c.scopes[s].start)
+        c.jump(l, line, O_JUMP, c.scopes[s].start)
+        c.adjust(l, NO_LINE, mark)
+        if !popped { c.op(l, line, O_PUTNIL) }
+        return
+    }
+    if c.throw_to(line, "redo") == 0 { return }
+    c.op(l, line, O_PUTNIL)
+    c.op1(l, line, O_THROW, THROW_NEAR | TAG_REDO)
+    if popped { c.op(l, line, O_POP) }
+}
+
+fn Comp.gen_return(mut c: Comp, l: u64, d: Nd, popped: bool) {
+    let line = d.line
+    let kind = c.scopes[c.s].kind
+    let s = c.s
+    while (c.scopes[s].kind == T_RESCUE || c.scopes[s].kind == T_ENSURE) && c.scopes[s].up != 0 { s = c.scopes[s].up }
+    if (c.scopes[s].kind == T_TOP || c.scopes[s].kind == T_MAIN) && s == c.s { kind = T_METHOD }
+    let mark: u64 = 0
+    if kind == T_METHOD {
+        mark = c.label()
+        c.put(l, mark)
+        c.adjust(l, line, 0)
+    }
+    c.gen(l, d.a, false)
+    if kind == T_METHOD && c.can_jump() {
+        c.run_ensures(l, true)
+        c.trace(l)
+        c.op(l, line, O_LEAVE)
+        c.adjust(l, NO_LINE, mark)
+        if !popped { c.op(l, line, O_PUTNIL) }
+    } else {
+        c.op1(l, line, O_THROW, TAG_RETURN)
+        if popped { c.op(l, line, O_POP) }
+    }
+}
+
+fn Comp.gen_rescue(mut c: Comp, l: u64, d: Nd, popped: bool) {
+    let s = c.s
+    let line = d.line
+    let start = c.label()
+    let end = c.label()
+    let cont = c.label()
+    let name = c.scope_name("rescue in ")
+    let code = c.child(d.b, name, T_RESCUE, line, true)
+    c.put(l, start)
+    let was = c.scopes[s].in_rescue
+    c.scopes[s].in_rescue = true
+    c.gen(l, d.a, false)
+    c.scopes[s].in_rescue = was
+    c.put(l, end)
+    if d.c != 0 { c.op(l, line, O_POP); c.gen(l, d.c, false) }
+    c.op(l, line, O_NOP)
+    c.put(l, cont)
+    if popped { c.op(l, line, O_POP) }
+    c.trap(C_RESCUE, start, end, code, cont)
+    c.trap(C_RETRY, end, cont, 0, start)
+}
+
+fn Comp.gen_resbody(mut c: Comp, l: u64, n: u64, d: Nd) {
+    let line = d.line
+    let r = n
+    while r != 0 {
+        let b = c.nodes[r]
+        let miss = c.label()
+        let hit = c.label()
+        if b.a == 0 {
+            c.op2(l, line, O_GETLOCAL, 3, 0)
+            c.push_class(l, line, "StandardError")
+            c.op1(l, line, O_CHECKMATCH, MATCH_RESCUE)
+            c.jump(l, line, O_BRANCHIF, hit)
+        } else if c.k(b.a) == N_LIST {
+            let i = b.a
+            while i != 0 {
+                c.op2(l, line, O_GETLOCAL, 3, 0)
+                c.gen(l, c.nodes[i].a, false)
+                c.op1(l, line, O_CHECKMATCH, MATCH_RESCUE)
+                c.jump(l, line, O_BRANCHIF, hit)
+                i = c.nodes[i].b
+            }
+        } else {
+            c.op2(l, line, O_GETLOCAL, 3, 0)
+            c.gen(l, b.a, false)
+            c.op1(l, line, O_CHECKMATCH, MATCH_RESCUE | MATCH_ARRAY)
+            c.jump(l, line, O_BRANCHIF, hit)
+        }
+        c.jump(l, line, O_JUMP, miss)
+        c.put(l, hit)
+        c.trace(l)
+        if b.b != 0 && c.k(b.b) == N_BEGIN && c.nodes[b.b].a == 0 { c.op(l, c.nodes[b.b].line, O_PUTNIL) } else { c.gen(l, b.b, false) }
+        c.op(l, line, O_LEAVE)
+        c.put(l, miss)
+        r = b.c
+    }
+}
+
+fn Comp.gen_ensure(mut c: Comp, l: u64, d: Nd, popped: bool) {
+    let s = c.s
+    let line = d.line
+    let name = c.scope_name("ensure in ")
+    let code = c.child(d.b, name, T_ENSURE, line, true)
+    let start = c.label()
+    let end = c.label()
+    let cont = c.label()
+    let seq = c.list()
+    c.gen(seq, d.b, true)
+    let leaves = c.is(c.els[seq].a, O_LEAVE)
+    let was = c.scopes[s].guard
+    c.guard(d.b, [(start, end)])
+    let mine = c.scopes[s].guard
+    c.put(l, start)
+    c.gen(l, d.a, popped || leaves)
+    c.put(l, end)
+    c.join(l, seq)
+    if !popped && leaves { c.op(l, line, O_PUTNIL) }
+    c.put(l, cont)
+    if leaves { c.op(l, line, O_POP) }
+    if c.els[start].next != end { for r in c.guards[mine - 1].ranges.clone() { c.trap(C_ENSURE, r.0, r.1, code, cont) } }
+    c.guards.truncate(mine - 1)
+    c.scopes[s].guard = was
+}
+

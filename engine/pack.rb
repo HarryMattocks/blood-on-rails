@@ -162,7 +162,7 @@ class Pack
         [CATCH.fetch(kind), body_iseq ? iseq(body_iseq) + 1 : 0, labels.fetch(from), labels.fetch(to), labels.fetch(cont), sp]
       end
       @iseqs[at] = [TYPES.fetch(type), string(name), string(path || ""), first, misc[:local_size], misc[:stack_max],
-        *parameters(params, labels), locals.size, *locals.map { _1.is_a?(Symbol) ? string(_1.name) + 1 : 0 },
+        *parameters(params, labels, locals), locals.size, *locals.map { _1.is_a?(Symbol) ? string(_1.name) + 1 : 0 },
         code.size, *code, catches.size, *table, lines.size / 2, *lines]
       at
     end
@@ -181,14 +181,15 @@ class Pack
     end
 
     # Counts and slots, 0 for none and slot + 1 otherwise.
-    def parameters(p, labels)
+    # `to_a` leaves out that `def x(...)` passes keywords on.
+    def parameters(p, labels, names)
       slot = ->(k) { p[k] ? p[k] + 1 : 0 }
       opts = (p[:opt] || []).map { labels.fetch(_1) }
       keys = p[:keyword] || []
       required = keys.take_while { !_1.is_a?(Array) }.size
       # An optional keyword is [name] when its default is worked out in the method, else [name, literal].
       named = keys.flat_map { |k| k.is_a?(Array) ? [value(k[0]), k.size > 1 ? value(k[1]) + 1 : 0] : [value(k), 0] }
-      flags = (p[:ambiguous_param0] ? 1 : 0) | (p[:accepts_no_kwarg] ? 2 : 0) | (p[:ruby2_keywords] ? 4 : 0) | (@evaluated ? 8 : 0)
+      flags = (p[:ambiguous_param0] ? 1 : 0) | (p[:accepts_no_kwarg] ? 2 : 0) | (names.include?(:"...") ? 4 : 0) | (@evaluated ? 8 : 0)
       [p[:lead_num] || 0, opts.size, *opts, slot[:rest_start], p[:post_num] || 0, p[:post_start] || 0,
         keys.size, required, slot[:kwbits], *named, slot[:kwrest], slot[:block_start], flags]
     end

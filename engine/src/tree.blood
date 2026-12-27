@@ -1,0 +1,277 @@
+/// Reads the tree Prism makes into one flat list of numbers, without recursion.
+///
+/// A node is its type, start, length and flags, then its fields as prism.blood numbers them. A child is its place in the
+/// list, 0 for none; a list of children is their count and where they are; a string or number is where its bytes are in
+/// Prism's output, and its length; a name is its number among the constants.
+namespace rb
+
+pub shareable extern service Prism {
+    fn parse(src: [u8], opts: [u8]) -> u64 = "bor_prism_parse";
+    fn take(mut out: [u8]) = "bor_prism_take";
+}
+
+/// The scopes code is compiled in, outermost first: the names each one has.
+pub struct Around { names: Vec<Vec<u8>> }
+
+struct Tape { at: u64 }
+
+fn byte(b: [u8], mut r: Tape) -> u64 { let x = b[r.at].to_u64(); r.at = r.at + 1; x }
+@inline fn vary(b: [u8], mut r: Tape) -> u64 {
+    let x = b[r.at].to_u64()
+    r.at = r.at + 1
+    if x < 128 { return x }
+    let out = x & 127
+    let shift: u64 = 7
+    while true {
+        x = b[r.at].to_u64()
+        r.at = r.at + 1
+        out = out | (x & 127) << shift
+        if x < 128 { return out }
+        shift = shift + 7
+    }
+    out
+}
+
+fn push_sized(mut o: Vec<u8>, b: [u8]) { o.push_u32_le(b.len().to_u32()); append(mut o, b) }
+
+/// Parse `c.src`. Leaves the tree in `c.tape` and returns its root, 0 when there is none.
+pub fn Comp.parse(mut c: Comp, frozen: i8, main: bool, around: Vec<Vec<Vec<u8>>>, evals: bool) -> u64 needs { Prism } {
+    let o: Vec<u8> = []
+    push_sized(mut o, c.name_text(c.path))
+    o.push_u32_le(c.first.to_u32())
+    let enc = enc_name(c.enc)
+    let eb: [u8] = enc
+    push_sized(mut o, eb)
+    o.push(frozen.to_u8())
+    o.push(0)
+    o.push(1) // Ruby 3.3
+    o.push(0)
+    o.push(if main { 1u8 } else { 0u8 })
+    o.push(0)
+    o.push(0)
+    o.push(0)
+    if evals {
+        o.push_u32_le(around.len().to_u32())
+        for names in around {
+            o.push_u32_le(names.len().to_u32())
+            let has: u8 = 0
+            for n in names { if n.len() == 1 { match n[0] { '*' => { has = has | 1 | 8 }, _ => () } } }
+            for n in names { if n.len() == 2 && n[0] == '*' { has = has | 2 } ; if n.len() == 1 && n[0] == '&' { has = has | 4 } }
+            o.push(if has == 15 { 15u8 } else { has & 7 })
+            for n in names { push_sized(mut o, n) }
+        }
+    } else { o.push_u32_le(0) }
+    let size = Prism.parse(c.src, o)
+    let b = Vec.filled<u8>(size, 0)
+    Prism.take(mut b)
+    let root = c.read_tree(b)
+    c.bytes = move b
+    root
+}
+
+fn Comp.read_tree(mut c: Comp, b: [u8]) -> u64 {
+    c.tape = [0]
+    c.names = []
+    c.spots = []
+    c.kinds = []
+    c.bad = []
+    c.lines = []
+    c.near = 0
+    c.data_at = 0
+    if b.len() < 10 { c.lack("the parser ran out of memory"); return 0 }
+    let r = Tape { at: 9 }
+    let n = vary(b, mut r)
+    let enc = b[r.at..r.at + n]
+    r.at = r.at + n
+    let known = enc_index(enc)
+    if known < 0 { c.lack("source encoding ${std.text.from_utf8_lossy(enc)}") } else { c.enc = known.to_u8() }
+    let _ = vary(b, mut r)
+    r.at = r.at + 8
+    let lines = vary(b, mut r)
+    for _ in 0..lines { c.lines.push(vary(b, mut r).to_u32()) }
+    for _ in 0..vary(b, mut r) { r.at = r.at + 1; let _ = vary(b, mut r); let _ = vary(b, mut r) }
+    for _ in 0..vary(b, mut r) {
+        let _ = vary(b, mut r)
+        for _ in 0..vary(b, mut r) { let _ = vary(b, mut r) }
+    }
+    let magic: Vec<(u64, u64, u64, u64)> = []
+    for _ in 0..vary(b, mut r) {
+        let k = vary(b, mut r)
+        let kn = vary(b, mut r)
+        let v = vary(b, mut r)
+        magic.push((k, kn, v, vary(b, mut r)))
+    }
+    if byte(b, mut r) != 0 { c.data_at = vary(b, mut r) + 1; let _ = vary(b, mut r) }
+    for _ in 0..vary(b, mut r) {
+        let kind = vary(b, mut r)
+        let len = vary(b, mut r)
+        let why = std.text.from_utf8_lossy(b[r.at..r.at + len])
+        r.at = r.at + len
+        let at = vary(b, mut r)
+        let wide = vary(b, mut r)
+        r.at = r.at + 1
+        let line = c.line_at(at)
+        c.spots.push((at.to_u32(), wide.to_u32()))
+        c.kinds.push(kind.to_u32())
+        c.bad.push((line, move why))
+    }
+    for _ in 0..vary(b, mut r) {
+        let _ = vary(b, mut r)
+        r.at = vary(b, mut r) + r.at
+        let _ = vary(b, mut r)
+        let _ = vary(b, mut r)
+        r.at = r.at + 1
+    }
+    r.at = r.at + 1
+    let pool = word(b, r.at).to_u64()
+    r.at = r.at + 4
+    let count = vary(b, mut r)
+    c.consts = []
+    for i in 0..count {
+        let from = word(b, pool + i * 8).to_u64()
+        let len = word(b, pool + i * 8 + 4).to_u64()
+        let id = c.name(b[from..from + len], c.enc)
+        c.consts.push(id)
+    }
+    if c.bad.len() > 0 { return 0 }
+    let stack: Vec<u32> = []
+    let kinds: [str] = SHAPES
+    while r.at < pool {
+        let kind = b[r.at].to_u64()
+        r.at = r.at + 1
+        if kind == 0 { stack.push(0); continue }
+        if kind == 255 { r.at = r.at + 8; continue }
+        let me = c.tape.len()
+        c.tape.push(kind.to_u32())
+        let _ = vary(b, mut r)
+        c.tape.push(vary(b, mut r).to_u32())
+        c.tape.push(vary(b, mut r).to_u32())
+        c.tape.push(vary(b, mut r).to_u32())
+        let shape: [u8] = kinds[kind]
+        let kids: u64 = 0
+        for f in shape {
+            match f {
+                'n' => { c.tape.push(0); kids = kids + 1 },
+                'l' => { let n = vary(b, mut r); c.tape.push(n.to_u32()); c.tape.push(0); kids = kids + n },
+                's' => { let n = vary(b, mut r); c.tape.push(r.at.to_u32()); c.tape.push(n.to_u32()); r.at = r.at + n },
+                'c' => c.tape.push(vary(b, mut r).to_u32()),
+                'C' => {
+                    let n = vary(b, mut r)
+                    c.tape.push(n.to_u32())
+                    c.tape.push(c.names.len().to_u32())
+                    for _ in 0..n { let id = vary(b, mut r); c.names.push(id.to_u32()) }
+                },
+                'p' => { c.tape.push(vary(b, mut r).to_u32()); c.tape.push(vary(b, mut r).to_u32()) },
+                'q' => {
+                    if byte(b, mut r) == 0 { c.tape.push(NOWHERE); c.tape.push(0) }
+                    else { c.tape.push(vary(b, mut r).to_u32()); c.tape.push(vary(b, mut r).to_u32()) }
+                },
+                'b' => c.tape.push(byte(b, mut r).to_u32()),
+                'i' => {
+                    c.tape.push(r.at.to_u32())
+                    c.tape.push(0)
+                    r.at = r.at + 1
+                    for _ in 0..vary(b, mut r) { let _ = vary(b, mut r) }
+                },
+                _ => { c.tape.push(r.at.to_u32()); c.tape.push(0); r.at = r.at + 8 },
+            }
+        }
+        // Children came first, so they are the last ones on the stack.
+        if kids > 0 {
+            let from = stack.len() - kids
+            let at = me + 4
+            for f in shape {
+                match f {
+                    'n' => { c.tape[at] = stack[from]; from = from + 1; at = at + 1 },
+                    'l' => {
+                        let n = c.tape[at].to_u64()
+                        c.tape[at + 1] = c.tape.len().to_u32()
+                        for i in 0..n { c.tape.push(stack[from + i]) }
+                        from = from + n
+                        at = at + 2
+                    },
+                    'c' => { at = at + 1 }, 'b' => { at = at + 1 },
+                    _ => { at = at + 2 },
+                }
+            }
+            stack.truncate(stack.len() - kids)
+        }
+        stack.push(me.to_u32())
+    }
+    if stack.len() == 0 { return 0 }
+    let root = stack[0].to_u64()
+    // Such a comment counts when it comes before any code.
+    let first = c.at(c.at(root, PROGRAM_STATEMENTS), 1)
+    for m in magic {
+        if m.0 < first && same_word(c.src[m.0..m.0 + m.1], b"frozen_string_literal") {
+            let v = c.src[m.2..m.2 + m.3]
+            if same_word(v, b"true") { c.frozen = true } else if same_word(v, b"false") { c.frozen = false }
+        }
+    }
+    root
+}
+
+/// Equal but for capitals, and `-` for `_`.
+fn same_word(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { let x = ascii_down(a[i]); if x != b[i] && !(x == '-' && b[i] == '_') { return false } }
+    true
+}
+
+/// An optional place that is not there.
+pub const NOWHERE: u32 = 4294967295
+
+/// The line a byte of the source is on.
+pub fn Comp.line_at(mut c: Comp, at: u64) -> i64 {
+    let x = at.to_u32()
+    let n = c.lines.len()
+    if n == 0 { return c.first }
+    let i = c.near
+    if c.lines[i] <= x {
+        // Mostly this line, or one of the next few.
+        for _ in 0..4 {
+            if i + 1 >= n || c.lines[i + 1] > x { c.near = i; return c.first + i.to_i64() }
+            i = i + 1
+        }
+    }
+    let lo: u64 = 0
+    let hi = n
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if c.lines[mid] <= x { lo = mid } else { hi = mid }
+    }
+    c.near = lo
+    c.first + lo.to_i64()
+}
+
+@inline pub fn Comp.at(c: Comp, n: u64, field: u64) -> u64 { c.tape[n + field].to_u64() }
+@inline pub fn Comp.type(c: Comp, n: u64) -> u32 { c.tape[n] }
+@inline pub fn Comp.flag(c: Comp, n: u64, f: u32) -> bool { c.tape[n + 3] & f != 0 }
+@inline pub fn Comp.has(c: Comp, n: u64, field: u64) -> bool { c.tape[n + field] != NOWHERE }
+/// The line node `n` starts or ends on, or that one of its places starts or ends on.
+pub fn Comp.start(mut c: Comp, n: u64) -> i64 { let at = c.at(n, 1); c.line_at(at) }
+pub fn Comp.stop(mut c: Comp, n: u64) -> i64 { let at = c.at(n, 1) + c.at(n, 2); c.line_at(if at > 0 { at - 1 } else { 0 }) }
+/// The line of the line end after byte `at`. After a comment, comment lines right below it count too: CRuby's parser
+/// reads past them for a leading dot.
+pub fn Comp.end_line(mut c: Comp, at: u64) -> i64 {
+    let line = c.line_at(if at > 0 { at - 1 } else { 0 })
+    let i = at
+    let first = true
+    while true {
+        while i < c.src.len() && (c.src[i] == ' ' || c.src[i] == '\t' || c.src[i] == '\r') { i = i + 1 }
+        if i >= c.src.len() || c.src[i] != '#' { return line }
+        if !first { line = line + 1 }
+        first = false
+        while i < c.src.len() && c.src[i] != '\n' { i = i + 1 }
+        i = i + 1
+    }
+    line
+}
+pub fn Comp.place(mut c: Comp, n: u64, field: u64) -> i64 { let at = c.at(n, field); c.line_at(at) }
+pub fn Comp.place_end(mut c: Comp, n: u64, field: u64) -> i64 { let at = c.at(n, field) + c.at(n, field + 1); c.line_at(if at > 0 { at - 1 } else { 0 }) }
+pub fn Comp.count(c: Comp, n: u64, field: u64) -> u64 { c.at(n, field) }
+pub fn Comp.item(c: Comp, n: u64, field: u64, i: u64) -> u64 { c.tape[c.at(n, field + 1) + i].to_u64() }
+/// The name in a constant field, 0 for none.
+pub fn Comp.named(c: Comp, n: u64, field: u64) -> u64 { let i = c.at(n, field); if i == 0 { 0 } else { c.consts[i - 1] } }
+/// The bytes of a string field.
+pub fn Comp.chars(c: Comp, n: u64, field: u64) -> [u8] { let at = c.at(n, field); c.bytes[at..at + c.at(n, field + 1)] }

@@ -1,0 +1,71 @@
+/// `rb --compile OUT FILE...`: compile files as eval would and write an image like pack.rb's, for test/compile.rb to
+/// compare with CRuby's own.
+namespace rb
+
+pub fn dump(args: [str]) -> u8 needs { Os } fails { std.sys.IoError } {
+    let c = Comp.new(Image.none())
+    let scripts: Vec<(u64, u64)> = []
+    let bad: u8 = 0
+    let lines: u64 = 0
+    let from = std.sys.Clock.now()
+    for path in args[1..args.len()] {
+        let code = c.compile_file(std.sys.Fs.read(path)?, path)
+        lines = lines + c.lines.len()
+        if code != 0 { let b: [u8] = path; let key = c.text(b, 1); scripts.push((key, code - 1)); continue }
+        bad = 1
+        for e in c.bad { std.sys.Stdio.eprintln("$path:${e.0}: ${e.1}") }
+        if c.lacking.len() > 0 { std.sys.Stdio.eprintln("$path: not implemented: ${c.lacking}") }
+    }
+    let took = std.sys.Clock.now() - from
+    if std.sys.Env.var("BOR_TIME") is .Some(_) { std.sys.Stdio.eprintln("$lines lines in ${took / 1000} us") }
+    std.sys.Fs.write(args[0], c.image(scripts))?
+    bad
+}
+
+pub fn Comp.compile_file(mut c: Comp, move src: Vec<u8>, path: str) -> u64 needs { Os } {
+    let b: [u8] = path
+    c.path = c.text(b, 1)
+    c.src = move src
+    c.first = 1
+    c.enc = UTF8
+    c.frozen = false
+    c.lacking = ""
+    c.els = [El { kind: E_NONE, op: 0, prev: 0, next: 0, line: 0, a: 0, b: 0, c: 0, hold: false, events: false }]
+    c.scopes = []
+    c.s = 0
+    c.open(T_TOP, 0, 0, 0, false)
+    c.guards = []
+    let root = c.parse(-1, false, [], false)
+    c.program(root, "<top (required)>", T_TOP, 1)
+}
+
+fn put_padded(mut o: Vec<u8>, b: [u8]) { append(mut o, b); while o.len() % 4 != 0 { o.push(0) } }
+
+/// Everything compiled so far as an image of its own.
+pub fn Comp.image(c: Comp, scripts: Vec<(u64, u64)>) -> Vec<u8> {
+    let o: Vec<u8> = []
+    o.push_str("BORI")
+    o.push_u32_le(1)
+    o.push_u32_le(c.strs.len().to_u32())
+    for i in 0..c.strs.len() {
+        let r = c.strs.row(i)
+        o.push_u32_le((r.len() - 1).to_u32())
+        o.push_u32_le(r[0].to_u32())
+        put_padded(mut o, r[1..r.len()])
+    }
+    o.push_u32_le(c.vals.len().to_u32())
+    for i in 0..c.vals.len() { let r = c.vals.row(i); append(mut o, r[1..r.len()]) }
+    o.push_u32_le(c.calls.len().to_u32())
+    for x in c.calls {
+        o.push_u32_le(x.mid)
+        o.push_u32_le(x.flags)
+        o.push_u32_le(x.argc)
+        o.push_u32_le(x.keys.len().to_u32())
+        for k in x.keys { o.push_u32_le(k) }
+    }
+    o.push_u32_le(c.iseqs.len().to_u32())
+    for w in c.iseqs { o.push_u32_le(w.len().to_u32()); for x in w { o.push_u32_le(x) } }
+    o.push_u32_le(scripts.len().to_u32())
+    for s in scripts { o.push_u32_le(s.0.to_u32()); o.push_u32_le(s.1.to_u32()) }
+    o
+}
