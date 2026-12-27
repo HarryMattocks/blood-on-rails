@@ -1096,7 +1096,8 @@ module Bor
       no "#{t.short_identifier} is not ERB", node unless t.handler.is_a?(ActionView::Template::Handlers::ERB)
       unless partial || name.start_with?("layouts/")
         every = ActionView::LookupContext.new(@controller._view_paths, { formats: Mime::SET.symbols, locale: [I18n.locale] }, @controller._prefixes)
-        line "cx.plain_html()?" if every.find_all(name, prefixes, partial).any? { |x| x.format != :html }
+        # Rails tries HTML first for a request that accepts anything. Only Turbo's own type comes before it.
+        line "cx.plain_html()?" if every.find_all(name, prefixes, partial).any? { |x| x.format == :turbo_stream }
       end
       t
     end
