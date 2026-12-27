@@ -24,6 +24,7 @@ class Hash
       self.default = options
     else self.default = default
     end
+    self
   end
   private :initialize
 

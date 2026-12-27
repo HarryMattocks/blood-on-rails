@@ -37,21 +37,22 @@ pub fn Vm.caution(mut vm: Vm, text: str) needs { Os } fails { Rb } {
 /// Call a method only if the object has it, as `to_ary` and its kind are called. UNDEF when it does not.
 pub fn Vm.maybe_call(mut vm: Vm, v: u64, id: u32) -> u64 needs { Os } fails { Rb } {
     let cls = vm.class_of(v)
-    let asks = vm.intern("respond_to?")
-    let r = vm.find(cls, asks, 0)
-    if r != 0 && vm.methods[r.to_u64()].how != .Native && !truthy(vm.call(v, asks, [sym(id), TRUE], NIL)?) { return UNDEF }
+    let r = vm.find(cls, vm.n.respond_to, 0)
+    let sure = r != 0 && vm.methods[r.to_u64()].how != .Native
+    if sure && !vm.asks_responds(v, r, id, true)? { return UNDEF }
     if vm.find(cls, id, 0) != 0 { return vm.call(v, id, [], NIL)? }
+    let rm = vm.find(cls, vm.n.respond_to_missing, 0)
+    if rm != 0 && vm.methods[rm.to_u64()].how != .Native {
+        if !truthy(vm.call(v, vm.n.respond_to_missing, [sym(id), TRUE], NIL)?) { return UNDEF }
+        sure = true
+    }
     let mm = vm.find(cls, vm.n.method_missing, 0)
     if mm == 0 || vm.methods[mm.to_u64()].how == .Native { return UNDEF }
-    let rm = vm.find(cls, vm.n.respond_to_missing, 0)
-    if rm != 0 && vm.methods[rm.to_u64()].how != .Native && !truthy(vm.call(v, vm.n.respond_to_missing, [sym(id), TRUE], NIL)?) { return UNDEF }
-    // An object that only has method_missing is asked, and may still say it knows no such method.
+    // An object that never said it has the method may still say that it knows no such method.
     let r = try { vm.call(v, id, [], NIL)? } catch { Rb { .. } => UNDEF }
     if r == UNDEF {
-        let e = vm.now.val
         let c = vm.class_named("NoMethodError")
-        let name = vm.intern("@__name")
-        if vm.now.kind != .Raise || !vm.is_a(e, c) || vm.iv_get(e, name) != sym(id) { fail Rb { n: 0 } }
+        if sure || vm.now.kind != .Raise || !vm.is_a(vm.now.val, c) { fail Rb { n: 0 } }
     }
     r
 }
@@ -197,7 +198,7 @@ fn Vm.cover(mut vm: Vm, v: u64, size: i64, strict: bool) -> Cover needs { Os } f
 /// Whether `list` holds something `eql?` to `x`, for lists too short to be worth hashing.
 fn Vm.holds(mut vm: Vm, list: u64, x: u64) -> bool needs { Os } fails { Rb } {
     let i: u64 = 0
-    while i < vm.arrs[slot(list)].v.len() { if vm.eql(vm.arrs[slot(list)].v[i], x)? { return true }; i = i + 1 }
+    while i < vm.arrs[slot(list)].v.len() { if vm.eql(x, vm.arrs[slot(list)].v[i])? { return true }; i = i + 1 }
     false
 }
 const FEW: u64 = 16
@@ -436,6 +437,7 @@ fn arr_pop(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         return r
     }
     let n = vm.some_of(a)?
+    vm.arr_writable(me)?
     let r = vm.arr_part(me, vm.arrs[s].v.len() - n, n)
     vm.arrs[s].v.truncate(vm.arrs[s].v.len() - n)
     r
@@ -446,7 +448,7 @@ fn arr_shift(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let s = slot(me)
     vm.arr_writable(me)?
     let n: u64 = 1
-    if a.n == 0 { if vm.arrs[s].v.len() == 0 { return NIL } } else { n = vm.some_of(a)? }
+    if a.n == 0 { if vm.arrs[s].v.len() == 0 { return NIL } } else { n = vm.some_of(a)?; vm.arr_writable(me)? }
     let r = if a.n == 0 { vm.arrs[s].v[0] } else { vm.arr_part(me, 0, n) }
     let left = vm.arrs[s].v.len() - n
     vm.arrs[s].v.copy_within(0, n, left)
@@ -1152,7 +1154,7 @@ fn arr_and(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let o = vm.wa
 /// rb: Array#intersection/-1
 fn arr_intersection(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let out = vm.arr_part(vm.st[a.at], 0, vm.arrs[slot(vm.st[a.at])].v.len())
-    if a.n == 0 { return vm.distinct([out])? }
+    if a.n == 0 { return vm.distinct([out], false)? }
     for i in 0..a.n { let o = vm.want_array(vm.st[a.at + 1 + i])?; out = vm.common(out, o)? }
     out
 }
@@ -1172,11 +1174,13 @@ fn arr_meets(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     while i < vm.arrs[slot(y)].v.len() { if vm.hash_at(h, vm.arrs[slot(y)].v[i])? != UNDEF { return TRUE }; i = i + 1 }
     FALSE
 }
-/// The items of some lists, each once.
-fn Vm.distinct(mut vm: Vm, lists: Vec<u64>) -> u64 needs { Os } fails { Rb } {
+/// The items of some lists, each once. `hashed` says that Ruby always asks the items for their `hash` here.
+fn Vm.distinct(mut vm: Vm, lists: Vec<u64>, hashed: bool) -> u64 needs { Os } fails { Rb } {
     let n: u64 = 0
     for l in lists { n = n + vm.arrs[slot(l)].v.len() }
-    if n <= FEW {
+    let few = n <= FEW
+    if few && hashed { for x in vm.arrs[slot(lists[0])].v { if kind(x) == K_OBJECT || deep(x) { few = false } } }
+    if few {
         let out = vm.arr_new([])
         for l in lists {
             let i: u64 = 0
@@ -1194,16 +1198,16 @@ fn Vm.distinct(mut vm: Vm, lists: Vec<u64>) -> u64 needs { Os } fails { Rb } {
 fn arr_or(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let lists: Vec<u64> = [vm.st[a.at]]
     for i in 0..a.n { let o = vm.want_array(vm.st[a.at + 1 + i])?; lists.push(o) }
-    vm.distinct(lists)?
+    vm.distinct(lists, false)?
 }
 /// rb: Array#uniq/0
-fn arr_uniq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { if a.blk != NIL { vm.go_on(a, "__uniq")? } else { vm.distinct([vm.st[a.at]])? } }
+fn arr_uniq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { if a.blk != NIL { vm.go_on(a, "__uniq")? } else { vm.distinct([vm.st[a.at]], true)? } }
 /// rb: Array#uniq!/0
 fn arr_uniq_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let me = vm.st[a.at]
     vm.arr_writable(me)?
     if a.blk != NIL { return vm.go_on(a, "__uniq_now")? }
-    let r = vm.distinct([me])?
+    let r = vm.distinct([me], true)?
     if vm.count_of(r) == vm.count_of(me) { return NIL }
     vm.arr_writable(me)?
     let c = std.mem.take(mut vm.arrs[slot(r)].v)
@@ -1442,8 +1446,8 @@ fn arr_join(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.join(vm.st[a.at], sep)?
 }
 fn Vm.join(mut vm: Vm, list: u64, sep: u64) -> u64 needs { Os } fails { Rb } {
-    let r = vm.str_new([])
-    if vm.arrs[slot(list)].v.len() == 0 { vm.strs[slot(r)].enc = 2; return r }
+    let r = vm.str_with([], ASCII)
+    if vm.arrs[slot(list)].v.len() == 0 { return r }
     let between = if sep == NIL { NIL } else { vm.want_str(sep)? }
     let first = true
     let base = vm.showing.len()
@@ -1472,11 +1476,8 @@ fn Vm.join_in(mut vm: Vm, r: u64, list: u64, sep: u64, mut first: bool) needs { 
 }
 /// Add a string to the result. The first one decides the encoding.
 fn Vm.join_add(mut vm: Vm, r: u64, s: u64, first: bool) needs { Os } fails { Rb } {
-    let enc = if first { vm.strs[slot(s)].enc } else { vm.enc_join(r, s) }
-    let b = std.mem.take(mut vm.strs[slot(r)].b)
-    b.push_bytes(vm.strs[slot(s)].b)
-    vm.strs[slot(r)].b = move b
-    vm.strs[slot(r)].enc = enc
+    vm.str_add(r, s)?
+    if first { let enc = vm.strs[slot(s)].enc; let state = vm.strs[slot(s)].state; vm.strs[slot(r)].enc = enc; vm.strs[slot(r)].state = state }
 }
 
 // ---------- for the Ruby half ----------

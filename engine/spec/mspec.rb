@@ -274,12 +274,12 @@ class Object
   def before(kind = :each, &block) = Spec.groups.last.hooks[:"before_#{kind}"] << block
   def after(kind = :each, &block) = Spec.groups.last.hooks[:"after_#{kind}"] << block
 
-  def it_behaves_like(name, method = nil, object = nil)
+  def it_behaves_like(name, method = (same_method = true; nil), object = (same_object = true; nil))
     block = Spec.shared.fetch(name)
     describe("(#{method})") do
       before(:each) do
-        @method = method
-        @object = object
+        @method = method unless same_method
+        @object = object unless same_object
       end
       block.call
     end

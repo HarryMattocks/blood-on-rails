@@ -74,6 +74,7 @@ class Object
       end
     end
     (Thread.list - [Thread.current]).each(&:kill).each { |t| t.join rescue nil }
+    ObjectSpace.__finalize(ObjectSpace.__finals)
     status
   end
 end

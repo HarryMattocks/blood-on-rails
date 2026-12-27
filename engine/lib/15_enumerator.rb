@@ -84,10 +84,6 @@ class Enumerator
     __setup(Generator.new(&block), :each, [], {}, size)
   end
 
-  def __check_frozen
-    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
-  end
-
   def __setup(object, name, args, opts, size)
     @__object = object
     @__name = Symbol === name ? name : name.to_sym
@@ -184,8 +180,8 @@ class Enumerator
   def +(other) = Chain.new(self, other)
 
   def inspect
-    return "#<#{self.class}: uninitialized>" unless @__name
-    return "#<#{self.class}: ...>" unless __enter(self, 2)
+    return __shown("#<#{self.class}: uninitialized>") unless @__name
+    return __shown("#<#{self.class}: ...>") unless __enter(self, 2)
 
     begin
       __show
@@ -194,7 +190,7 @@ class Enumerator
     end
   end
 
-  def __show = "#<#{self.class}: #{@__object.inspect}:#{@__name}#{__show_args(@__args, @__opts)}>"
+  def __show = __shown("#<#{self.class}: #{@__object.inspect}:#{@__name}#{__show_args(@__args, @__opts)}>")
 
   def __show_args(args, opts = {})
     if opts.empty? && Hash === args[-1] && !args[-1].empty? && args[-1].keys.all?(Symbol)
@@ -284,10 +280,14 @@ class Enumerator
       __check_frozen
       @__parts = parts.freeze
       @__at = -1
+      self
     end
 
+    def __state = @__parts ? [@__parts, @__at] : raise(ArgumentError, "uninitialized chain")
+
     def initialize_copy(other)
-      @__at = -1
+      Kernel.instance_method(:initialize_copy).bind_call(self, other)
+      @__parts, @__at = other.__state unless equal?(other)
       self
     end
     private :initialize_copy
@@ -316,11 +316,11 @@ class Enumerator
     end
 
     def inspect
-      return "#<#{self.class}: uninitialized>" unless @__parts
-      return "#<#{self.class}: ...>" unless __enter(self, 2)
+      return __shown("#<#{self.class}: uninitialized>") unless @__parts
+      return __shown("#<#{self.class}: ...>") unless __enter(self, 2)
 
       begin
-        "#<#{self.class}: #{@__parts.inspect}>"
+        __shown("#<#{self.class}: #{@__parts.inspect}>")
       ensure
         __leave
       end
@@ -335,9 +335,16 @@ class Enumerator
 
       __check_frozen
       @__lists = lists.freeze
+      self
     end
 
-    def initialize_copy(other) = self
+    def __state = @__lists || raise(ArgumentError, "uninitialized product")
+
+    def initialize_copy(other)
+      Kernel.instance_method(:initialize_copy).bind_call(self, other)
+      @__lists = other.__state unless equal?(other)
+      self
+    end
     private :initialize_copy
 
     def each(&block)
@@ -364,11 +371,11 @@ class Enumerator
     end
 
     def inspect
-      return "#<#{self.class}: uninitialized>" unless @__lists
-      return "#<#{self.class}: ...>" unless __enter(self, 2)
+      return __shown("#<#{self.class}: uninitialized>") unless @__lists
+      return __shown("#<#{self.class}: ...>") unless __enter(self, 2)
 
       begin
-        "#<#{self.class}: #{@__lists.inspect}>"
+        __shown("#<#{self.class}: #{@__lists.inspect}>")
       ensure
         __leave
       end
@@ -383,7 +390,8 @@ class Enumerator
     # `from` is the object, method and arguments that made it, for showing it.
     def self.__make(first, last, step, open, from) = Class.instance_method(:allocate).bind_call(self).__fill(first, last, step, open, from)
     class << self
-      undef_method :new, :allocate
+      undef_method :new
+      def allocate = raise(TypeError, "allocator undefined for #{self}")
     end
 
     def __fill(first, last, step, open, from)
@@ -641,6 +649,7 @@ class Enumerator
       __check_frozen
       __setup(Generator.new { |out| from.each { |*x| block.call(out, *x) } }, :each, [], {}, size)
       @__from = from
+      self
     end
 
     # Shown without the name of a method.
@@ -676,9 +685,9 @@ class Enumerator
     end
 
     def __show
-      return "#<#{self.class}: #{(@__from.nil? ? @__object : @__from).inspect}#{":#{@__name}" unless @__plain}#{__show_args(@__args, @__opts)}>" unless @__steps
+      return __shown("#<#{self.class}: #{(@__from.nil? ? @__object : @__from).inspect}#{":#{@__name}" unless @__plain}#{__show_args(@__args, @__opts)}>") unless @__steps
 
-      @__steps.inject(@__source.inspect) { |text, step| "#<#{self.class}: #{text}:#{step.name}#{__show_args(step.args)}>" }
+      @__steps.inject(@__source.inspect) { |text, step| __shown("#<#{self.class}: #{text}:#{step.name}#{__show_args(step.args)}>") }
     end
 
     def lazy = self

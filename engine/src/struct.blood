@@ -153,6 +153,8 @@ fn Vm.fields_from(mut vm: Vm, v: u64, h: u64) -> u64 needs { Os } fails { Rb } {
     odd
 }
 fn Vm.obj_writable(mut vm: Vm, v: u64) needs { Os } fails { Rb } { if vm.is_frozen(v) { let _ = vm.frozen_error(v)? } }
+/// rb: -Kernel#__check_frozen/0
+fn obj_check_frozen(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.obj_writable(vm.st[a.at])?; NIL }
 
 /// rb: -Struct#initialize/-1
 fn struct_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
@@ -305,14 +307,14 @@ pub fn Vm.struct_code(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
         if c == LOOPS { return LOOPS }
         h = mix(h ^ c)
     }
-    h
+    h >> 2
 }
 /// rb: Struct#hash/0 Data#hash/0
 fn struct_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let me = vm.st[a.at]
     let h = mix(vm.real_class(me).to_u64())
     for i in 0..vm.width(me)? { h = mix(h ^ vm.hash_code(vm.field(me, i))?) }
-    vm.code_value(h)
+    vm.code_value(h >> 2)
 }
 
 /// rb: Struct#inspect/0 Struct#to_s/0 Data#inspect/0 Data#to_s/0
@@ -327,7 +329,7 @@ fn struct_inspect(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if vm.showing.contains(me) {
         out.push_str(vm.class_name(c))
         out.push_str(":...>")
-        return vm.str_own(out.into_vec())
+        return vm.shown(out.into_vec(), BINARY)
     }
     vm.not_too_deep()?
     out.push_str(name)
@@ -344,7 +346,7 @@ fn struct_inspect(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     }
     vm.showing.truncate(base)
     out.push_byte('>')
-    vm.str_own(out.into_vec())
+    vm.shown(out.into_vec(), BINARY)
 }
 
 /// rb: Data.__new/-1

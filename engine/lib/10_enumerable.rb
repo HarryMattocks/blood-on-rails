@@ -407,10 +407,12 @@ module Enumerable
 
     keys = []
     if (list = __array)
-      items = list[0, list.__size]
+      items = []
       i = 0
-      while i < items.__size
-        keys << yield(items.__at(i))
+      while i < list.__size
+        x = list.__at(i)
+        keys << yield(x)
+        items << x
         i += 1
       end
     else

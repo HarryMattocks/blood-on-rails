@@ -414,7 +414,7 @@ class Range
     __order(said, 0) || __compare(said, 0)
   end
 
-  def to_s = "#{self.begin}#{exclude_end? ? "..." : ".."}#{self.end}"
+  def to_s = +"#{self.begin}" << (exclude_end? ? "..." : "..") << "#{self.end}"
 
   def inspect
     dots = exclude_end? ? "..." : ".."
@@ -423,7 +423,8 @@ class Range
     begin
       from = self.begin
       to = self.end
-      "#{from.inspect if !from.nil? || to.nil?}#{dots}#{to.inspect if from.nil? || !to.nil?}"
+      text = +"#{from.inspect if !from.nil? || to.nil?}" << dots
+      from.nil? || !to.nil? ? text << to.inspect : text
     ensure
       __leave
     end

@@ -686,9 +686,7 @@ pub fn Vm.to_block(mut vm: Vm, b: u64) -> u64 needs { Os } fails { Rb } {
 }
 
 pub fn Vm.to_hash(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
-    if kind(v) == K_HASH { return v }
-    if vm.find(vm.class_of(v), vm.n.to_hash, 0) == 0 { vm.raise("TypeError", "no implicit conversion of ${vm.class_name(vm.real_class(v))} into Hash")? }
-    vm.call(v, vm.n.to_hash, [], NIL)?
+    if kind(v) == K_HASH { v } else { vm.want_hash(v)? }
 }
 
 /// `v` if it is an array, what its to_ary gives, or nil.
@@ -799,7 +797,7 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
     while vm.frames.len() > stop {
         // Between instructions nothing is held by the engine itself.
         vm.heap.held.truncate(vm.heap.floor)
-        if vm.heap.born >= vm.heap.limit { vm.collect(); vm.let_go() }
+        if vm.heap.born >= vm.heap.limit { vm.collect(); vm.let_go(); if vm.weak.due.len() > 0 { vm.finish()? } }
         let fi = vm.frames.len() - 1
         let f = vm.frames[fi]
         let s = f.iseq.to_u64()

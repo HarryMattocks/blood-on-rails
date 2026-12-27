@@ -17,6 +17,8 @@ pub struct Heap {
     work: Vec<u64>, runs: u64, live: u64,
     /// Collect at every chance, to find values the engine forgot to keep.
     stress: bool,
+    /// The hashes found so far that do not keep all they hold.
+    weak: Vec<u64> = [],
 }
 const KINDS: u64 = 16
 const LEAST: u64 = 200000
@@ -134,8 +136,8 @@ fn Vm.trace(mut vm: Vm) {
         match kind(v) {
             K_ARRAY => { for x in vm.arrs[i].v { vm.heap.mark(x) } },
             K_HASH => {
-                for x in vm.hshs[i].keys { vm.heap.mark(x) }
-                for x in vm.hshs[i].vals { vm.heap.mark(x) }
+                if vm.hshs[i].weak == 0 { for x in vm.hshs[i].keys { vm.heap.mark(x) } } else { vm.heap.weak.push(v) }
+                if vm.hshs[i].weak < 2 { for x in vm.hshs[i].vals { vm.heap.mark(x) } }
                 vm.heap.mark(vm.hshs[i].preset)
                 vm.heap.mark(vm.hshs[i].maker)
             },
@@ -174,6 +176,7 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
     size_marks(mut vm.heap.marks[K_REGEXP], vm.regs.len())
     size_marks(mut vm.heap.marks[K_MATCH], vm.mats.len())
     vm.lent.clear()
+    vm.heap.weak.clear()
     vm.heap.live = 0
     let strands: Vec<bool> = []
     vm.mark_roots()
@@ -181,6 +184,7 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
     vm.trace()
     vm.mark_extras()
     while vm.mark_strands(false, mut strands) { vm.trace(); vm.mark_extras() }
+    vm.forget()
     vm.doom_strands(strands)
     vm.doom_converters()
     // What is not marked goes back to its free list.
@@ -229,6 +233,8 @@ fn Vm.mark_roots(mut vm: Vm) {
     for x in vm.showing { vm.heap.mark(x) }
     for x in vm.globals.values_view() { vm.heap.mark(x) }
     for x in vm.once.values_view() { vm.heap.mark(x) }
+    for x in vm.weak.finals.values_view() { vm.heap.mark(x) }
+    for (_, x) in vm.weak.due { vm.heap.mark(x) }
     for p in vm.pending { vm.heap.mark(p.val) }
     vm.heap.mark(vm.now.val)
     vm.heap.mark(vm.main)

@@ -79,7 +79,14 @@ module Kernel
 
   private
 
-  def initialize_copy(_other) = self
+  def initialize_copy(other)
+    return self if equal?(other)
+
+    __check_frozen
+    raise TypeError, "initialize_copy should take same class object" unless other.instance_of?(self.class)
+
+    self
+  end
   def initialize_dup(other) = initialize_copy(other)
   def initialize_clone(other, freeze: nil) = initialize_copy(other)
 

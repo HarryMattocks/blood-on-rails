@@ -21,7 +21,7 @@ pub fn Vm.blank(move im: Image) -> Vm {
         iseqs: [], iseq_at: [], sites: [], once: Map.new<u64, u64>(), st: [], frames: [], serial: 0,
         spare: [], globals: Map.new<u32, u64>(), galias: Map.new<u32, u32>(), extra: Map.new<u64, Map<u32, u64>>(), frozen: Map.new<u64, bool>(),
         pending: [], now: Pending { kind: .Raise, val: NIL, target: 0, iseq: 0 }, epoch: 1, kw: UNDEF, err: NIL, depth: 0,
-        n: Names.none(), c: Classes.none(), main: NIL, out: std.bytes.Bytes.new(), loaded: Map.new<str, bool>(), args: [], native: 0, showing: [], feature: [], debug: false, marked: false, refined: false, uses: [[]], heap: Heap.new(), strands: Strands.new(), text: TextState.new(),
+        n: Names.none(), c: Classes.none(), main: NIL, out: std.bytes.Bytes.new(), loaded: Map.new<str, bool>(), args: [], native: 0, showing: [], feature: [], debug: false, marked: false, refined: false, uses: [[]], heap: Heap.new(), weak: Weak.new(), strands: Strands.new(), text: TextState.new(),
     }
 }
 
@@ -60,6 +60,7 @@ pub fn Vm.new(move im: Image, move args: Vec<str>) -> Vm needs { Os } fails { Rb
     vm.c.enumerable = vm.module_new("Enumerable")
     let _ = vm.module_new("Math")
     let _ = vm.module_new("GC")
+    let _ = vm.module_new("ObjectSpace")
     let _ = vm.module_new("Signal")
     vm.number_classes()
     vm.os_classes()

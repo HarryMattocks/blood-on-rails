@@ -16,6 +16,8 @@ pub struct Arr { v: Vec<u64>, frozen: bool, cls: u32 }
 pub struct Hsh { keys: Vec<u64>, vals: Vec<u64>, codes: Vec<u64>, table: Vec<u32>, live: u64, preset: u64, maker: u64, frozen: bool, cls: u32, by_id: bool, kw: bool,
     /// No live pair comes before `head`, and `walks` loops are going over the pairs.
     head: u64 = 0, walks: u32 = 0,
+    /// For WeakKeyMap 1, which does not keep its keys alive, and for WeakMap 2, which does not keep its values either.
+    weak: u8 = 0,
 }
 pub struct Obj { cls: u32, frozen: bool, iv: Vec<u64> }
 pub struct Rng { a: u64, b: u64, open: bool, cls: u32 = 0,
@@ -124,7 +126,7 @@ pub struct Vm {
     refined: bool, uses: Vec<Vec<(u32, u32)>>,
     /// Patterns compiled lately, the limit for every match in nanoseconds, and copies of long strings that matches keep.
     seen: Vec<Seen>, re_limit: u64, lent: Vec<(u64, u64)>,
-    heap: Heap, strands: Strands, text: TextState,
+    heap: Heap, weak: Weak, strands: Strands, text: TextState,
 }
 
 // ---------- making objects ----------

@@ -150,17 +150,33 @@ class Array
 
   # `array[(from..to).step(n)]` and `array[(from..to) % n]`.
   def __every(sequence)
-    step = sequence.step
+    step = __int(sequence.step)
     from = sequence.begin
     to = sequence.end
-    open = sequence.exclude_end?
-    from, to, open = to, from, false if step < 0
-    if (step < -1 || step > 1) && ((from && (from.abs > size || from < 0 && from + size < 0)) || (to && to > size))
+    open = sequence.exclude_end? && !to.nil?
+    if step < 0
+      to = __int(to) + 1 if open
+      from, to, open = to, from, false
+    end
+    from = from.nil? ? 0 : __int(from)
+    to = to.nil? ? -1 : __int(to)
+    # Steps over items ask for a range inside the array.
+    strict = step < -1 || step > 1
+    from += size if from < 0
+    to += size if to < 0
+    to += 1 unless open
+    if from < 0 || from > size || (strict && to - from > size)
+      return nil unless strict
+
       raise RangeError, "#{sequence.inspect} out of range"
     end
 
-    part = self[Range.new(from, to, open)]
-    return part if part.nil? || step == 1
+    to = size if to > size
+    return [] if to <= from
+    raise ArgumentError, "slice step cannot be zero" if step == 0
+
+    part = self[from, to - from]
+    return part if step == 1
 
     out = []
     i = step < 0 ? part.size - 1 : 0

@@ -299,7 +299,7 @@ fn any_eql(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { of_bool(vm.eq
 /// rb: Kernel#hash/0
 fn obj_hash(mut vm: Vm, a: Args) -> u64 { int((mix(vm.st[a.at]) >> 2).to_i64()) }
 /// rb: BasicObject#__id__/0 Kernel#object_id/0
-fn obj_id(mut vm: Vm, a: Args) -> u64 { let v = vm.st[a.at]; if is_int(v) { vm.num(to_int(v) * 2 + 1) } else { int((v >> 2).to_i64()) } }
+fn obj_id(mut vm: Vm, a: Args) -> u64 { vm.id_of(vm.st[a.at]) }
 /// rb: Kernel#class/0
 fn obj_class(mut vm: Vm, a: Args) -> u64 { cls_val(vm.real_class(vm.st[a.at])) }
 /// rb: Kernel#singleton_class/0
