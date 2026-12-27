@@ -109,7 +109,12 @@ fn plain_name(b: [u8], e: u8) -> bool needs { CEnc } {
     }
     true
 }
-
+/// `v.inspect` as a string value.
+pub fn Vm.inspected(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    let out = std.bytes.Bytes.new()
+    vm.show_in(mut out, v)?
+    vm.str_with(out.into_vec(), vm.show_enc())
+}
 /// A symbol as Ruby source.
 pub fn Vm.sym_show(vm: Vm, mut out: std.bytes.Bytes, id: u32) needs { CEnc } {
     out.push_byte(':')
