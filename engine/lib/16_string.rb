@@ -213,7 +213,6 @@ class String
   end
 
   def scrub!(replacement = nil, &block)
-    replace(self)
     text = __scrub(replacement, block)
     text ? replace(text) : self
   end

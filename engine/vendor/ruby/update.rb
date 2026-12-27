@@ -71,7 +71,7 @@ Dir.mktmpdir do |tmp|
     end
     blob << data.byteslice(0, bytes)
     blob << "\0" while blob.bytesize % 16 != 0
-    text.gsub!(/\b[A-Za-z]\w+\b/) { |w| defines.key?(w) ? "WORDINDEX2INFO(#{defines[w]})" : w }
+    text.gsub!(/"[^"\n]*"|\b[A-Za-z]\w+\b/) { |w| defines.key?(w) ? "WORDINDEX2INFO(#{defines[w]})" : w }
     File.write "#{here}/trans/#{n}.c", text.gsub(/\n{3,}/, "\n\n")
   end
 end

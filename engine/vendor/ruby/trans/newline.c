@@ -78,7 +78,7 @@ universal_newline_finish(void *statep, unsigned char *o, size_t osize)
 
 static const rb_transcoder
 rb_universal_newline = {
-    "", "WORDINDEX2INFO(1)", WORDINDEX2INFO(1),
+    "", "universal_newline", WORDINDEX2INFO(1),
     TRANSCODE_TABLE_INFO,
     1, /* input_unit_length */
     1, /* max_input */
@@ -91,7 +91,7 @@ rb_universal_newline = {
 
 static const rb_transcoder
 rb_crlf_newline = {
-    "", "WORDINDEX2INFO(5)", WORDINDEX2INFO(5),
+    "", "crlf_newline", WORDINDEX2INFO(5),
     TRANSCODE_TABLE_INFO,
     1, /* input_unit_length */
     1, /* max_input */
@@ -103,7 +103,7 @@ rb_crlf_newline = {
 
 static const rb_transcoder
 rb_cr_newline = {
-    "", "WORDINDEX2INFO(9)", WORDINDEX2INFO(9),
+    "", "cr_newline", WORDINDEX2INFO(9),
     TRANSCODE_TABLE_INFO,
     1, /* input_unit_length */
     1, /* max_input */

@@ -20,14 +20,18 @@ struct Filler {
     /// The next argument, and how the last one was picked: its number, 0 for none yet, -1 by number, -2 by name.
     next: i64, picked: i64,
     hash: u64,
+    /// The array `String#%` was given, or NIL. It must not change on the way.
+    list: u64,
 }
 const INT_MAX: i64 = 2147483647
 
 fn Vm.format_wrong(mut vm: Vm, why: str) needs { Os } fails { Rb } { let _ = vm.raise("ArgumentError", why)? }
 fn Vm.format_nth(mut vm: Vm, f: Filler, n: i64) -> u64 needs { Os } fails { Rb } {
+    vm.format_same(f)?
     if n >= f.a.n.to_i64() { vm.format_wrong("too few arguments")? }
-    vm.st[f.a.at + 1 + n.to_u64()]
+    if f.list != NIL { vm.arrs[slot(f.list)].v[n.to_u64() - 1] } else { vm.st[f.a.at + 1 + n.to_u64()] }
 }
+fn Vm.format_same(mut vm: Vm, f: Filler) needs { Os } fails { Rb } { if f.list != NIL && vm.arrs[slot(f.list)].v.len() + 1 != f.a.n { let _ = vm.raise("RuntimeError", "array modified during formatting")? } }
 fn Vm.format_next(mut vm: Vm, mut f: Filler) -> u64 needs { Os } fails { Rb } {
     if f.picked == -1 { vm.format_wrong("unnumbered(${f.next}) mixed with numbered")? }
     if f.picked == -2 { vm.format_wrong("unnumbered(${f.next}) mixed with named")? }
@@ -94,11 +98,12 @@ fn Vm.format_named(mut vm: Vm, mut f: Filler, close: u8, before: u64) -> (u64, u
 }
 
 /// rb: RubyVM::FrozenCore#core#sprintf/-2 -Kernel#format/-2 -Kernel#sprintf/-2
-fn k_format(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+fn k_format(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.formatted(a, NIL)? }
+fn Vm.formatted(mut vm: Vm, a: Args, list: u64) -> u64 needs { Os } fails { Rb } {
     let fmt = vm.want_str(vm.st[a.at + 1])?
     vm.need_ascii(fmt)?
     let out = std.bytes.Bytes.new()
-    let f = Filler { a, src: vm.strs[slot(fmt)].b.clone(), i: 0, enc: vm.strs[slot(fmt)].enc, next: 1, picked: 0, hash: NIL }
+    let f = Filler { a, src: vm.strs[slot(fmt)].b.clone(), i: 0, enc: vm.strs[slot(fmt)].enc, next: 1, picked: 0, hash: NIL, list }
     let n = f.src.len()
     while true {
         let from = f.i
@@ -169,7 +174,9 @@ fn k_format(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
                     let k = vm.want_i32(val)?
                     let len = if k < 0 { -1 } else if k < 128 { 1 } else { CEnc.code_len(f.enc.to_i32(), k.to_u32()) }
                     if len == 0 { vm.format_wrong("invalid codepoint 0x${in_base(k.to_u64(), 16)} in ${enc_name(f.enc)}")? }
-                    if len < 0 { vm.format_wrong("invalid character")? }
+                    if len < 0 && (k < 0 || (f.enc != ASCII && f.enc != BINARY)) { vm.format_wrong("invalid character")? }
+                    if len < 0 { vm.raise("RangeError", "$k out of char range")? }
+                    vm.format_room(1, s.width - 1)?
                     if f.enc == ASCII && k > 127 { f.enc = BINARY }
                     if !s.minus { fill(mut out, ' ', s.width - 1) }
                     let one: Vec<u8> = []
@@ -192,6 +199,7 @@ fn k_format(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
             }
         }
     }
+    vm.format_same(f)?
     if f.picked >= 0 && f.next < a.n.to_i64() && !(a.n == 2 && f.hash != NIL) {
         if truthy(vm.global_plain("$$DEBUG")) { vm.format_wrong("too many arguments for format string")? }
         if vm.global_plain("$$VERBOSE") == TRUE { vm.warn("too many arguments for format string")? }
@@ -199,6 +207,7 @@ fn k_format(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.str_with(out.into_vec(), f.enc)
 }
 
+fn Vm.format_room(mut vm: Vm, len: u64, gap: i64) needs { Os } fails { Rb } { if gap > 0 && len.to_i64() > INT_MAX - gap { vm.format_wrong("width too big")? } }
 /// Write a string, cut to the precision and padded to the width in characters.
 fn Vm.format_text(mut vm: Vm, mut out: std.bytes.Bytes, mut f: Filler, s: Spec, t: u64) needs { Os } fails { Rb } {
     if vm.strs[slot(t)].enc != f.enc {
@@ -212,6 +221,7 @@ fn Vm.format_text(mut vm: Vm, mut out: std.bytes.Bytes, mut f: Filler, s: Spec, 
         if s.prec >= 0 && s.prec < len { let (at, _) = vm.byte_of(t, 0, s.prec.to_u64()); end = at; len = s.prec }
         gap = s.width - len
     }
+    vm.format_room(end, gap)?
     if !s.minus { fill(mut out, ' ', gap) }
     out.push_bytes(vm.strs[slot(t)].b[0..end])
     if s.minus { fill(mut out, ' ', gap) }
@@ -271,7 +281,7 @@ fn str_format(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.push(NIL)
     vm.push(vm.st[a.at])
     if list != NIL { for y in vm.arrs[slot(list)].v.clone() { vm.push(y) } } else { vm.push(x) }
-    let r = k_format(mut vm, Args { at, n: vm.st.len() - at - 1, blk: NIL })?
+    let r = vm.formatted(Args { at, n: vm.st.len() - at - 1, blk: NIL }, list)?
     vm.st.truncate(at)
     r
 }

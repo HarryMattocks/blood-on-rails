@@ -45,6 +45,8 @@ pub struct TextState {
     converters: Map<u64, u64>, closing: Vec<u64>,
     /// The one frozen string `-str` gives for each text, by its hash. It lasts as long as someone holds it.
     kept: Map<u64, u64>,
+    /// The encoding of the first text that an object's own `inspect` gave during the one that is running, or NONE.
+    lead: u64 = NONE,
 }
 pub struct Odd { enc: u8, b: Vec<u8> }
 pub fn TextState.new() -> TextState { TextState { encs: [], external: UTF8, internal: NONE, odd: Map.new<u32, Odd>(), odd_ids: Map.new<str, u32>(), converters: Map.new<u64, u64>(), closing: [], kept: Map.new<u64, u64>() } }
@@ -179,8 +181,9 @@ pub fn Vm.find_enc(mut vm: Vm, v: u64) -> i64 needs { Os } fails { Rb } {
     vm.enc_named(vm.strs[slot(s)].b)
 }
 pub fn Vm.want_enc(mut vm: Vm, v: u64) -> u8 needs { Os } fails { Rb } {
+    let v = if vm.enc_of(v) < 0 { vm.want_str(v)? } else { v }
     let e = vm.find_enc(v)?
-    if e == -1 { let s = vm.want_str(v)?; vm.raise("ArgumentError", "unknown encoding name - ${vm.lossy(s)}")? }
+    if e == -1 { vm.raise("ArgumentError", "unknown encoding name - ${vm.lossy(v)}")? }
     if e < 0 { return BINARY }
     e.to_u8()
 }
@@ -248,7 +251,7 @@ fn enc_aliases(mut vm: Vm, a: Args) -> u64 {
 fn enc_find(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at + 1]
     if vm.enc_of(v) >= 0 { return v }
-    if kind(v) == K_SYM { let t = vm.sym_str(slot(v).to_u32()); v = t }
+    v = vm.want_str(v)?
     if vm.find_enc(v)? == -2 { return NIL }
     let e = vm.want_enc(v)?
     vm.text.encs[e.to_u64()]
@@ -291,7 +294,8 @@ fn enc_compatible(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if kind(y) != K_STR && q == 2 { return vm.text.encs[p.to_u64()] }
     if kind(x) != K_STR && p == 2 { return vm.text.encs[q.to_u64()] }
     if kind(x) == K_STR && vm.is_ascii(x) { return vm.text.encs[q.to_u64()] }
-    if kind(y) == K_STR && vm.is_ascii(y) { return vm.text.encs[p.to_u64()] }
+    // Beside something that is not a string, the string's own encoding is the answer.
+    if kind(y) == K_STR && vm.is_ascii(y) { return vm.text.encs[q.to_u64()] }
     NIL
 }
 /// rb: String#encoding/0

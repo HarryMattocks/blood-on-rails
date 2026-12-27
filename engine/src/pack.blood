@@ -83,6 +83,7 @@ fn Vm.pack_item(mut vm: Vm, list: u64, mut k: u64) -> u64 needs { Os } fails { R
     k = k + 1
     vm.arrs[slot(list)].v[k - 1]
 }
+fn Vm.not_itself(mut vm: Vm, item: u64, buffer: u64) needs { Os } fails { Rb } { if item == buffer { let _ = vm.raise("ArgumentError", "cannot pack buffer object into itself")? } }
 /// rb: Array#__pack/2
 fn arr_pack(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let list = vm.st[a.at]
@@ -132,7 +133,7 @@ fn arr_pack(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
             'A' | 'a' | 'Z' | 'B' | 'b' | 'H' | 'h' => {
                 let v = vm.pack_item(list, mut k)?
                 let b: Vec<u8> = []
-                if v != NIL { let t = vm.want_str(v)?; b = vm.strs[slot(t)].b.clone() }
+                if v != NIL { let t = vm.want_str(v)?; vm.not_itself(t, buffer)?; b = vm.strs[slot(t)].b.clone() }
                 if s.star { n = b.len().to_i64() }
                 if n > STR_ROOM.to_i64() { vm.raise("NoMemoryError", "failed to allocate memory")? }
                 pack_text(mut out, s, b, n.to_u64())
@@ -153,6 +154,7 @@ fn arr_pack(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
             'u' | 'm' => {
                 let v = vm.pack_item(list, mut k)?
                 let t = vm.want_str(v)?
+                vm.not_itself(t, buffer)?
                 let b: [u8] = vm.strs[slot(t)].b
                 if n == 0 && s.c == 'm' { push_sixes(mut out, b, 'm', false); continue }
                 let step: u64 = if n <= 2 { 45 } else if n > 63 && s.c == 'u' { 63 } else { n.to_u64() / 3 * 3 }
@@ -162,13 +164,14 @@ fn arr_pack(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
             'M' => {
                 let v = vm.pack_item(list, mut k)?
                 let t = vm.plain_text(v)?
+                vm.not_itself(t, buffer)?
                 push_quoted(mut out, vm.strs[slot(t)].b, if n <= 1 { 72 } else { n })
             },
             'P' | 'p' => {
                 if s.c == 'P' { n = 1 }
                 while n > 0 {
                     let v = vm.pack_item(list, mut k)?
-                    if v != NIL { let _ = vm.want_str(v)?; vm.raise("NotImplementedError", "pack('${std.text.from_scalar(s.c.to_u32())}') needs the address of a string, which this engine does not give")? }
+                    if v != NIL { let t = vm.want_str(v)?; vm.not_itself(t, buffer)?; vm.raise("NotImplementedError", "pack('${std.text.from_scalar(s.c.to_u32())}') needs the address of a string, which this engine does not give")? }
                     push_uint(mut out, 0, 8, false)
                     n = n - 1
                 }

@@ -52,18 +52,25 @@ fn Vm.arity(mut vm: Vm, a: Args, least: u64, most: u64) needs { Os } fails { Rb 
 /// A string argument, converting as Ruby does.
 pub fn Vm.want_str(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     if kind(v) == K_STR { return v }
-    let r = vm.maybe_str(v)?
-    if r != NIL { return r }
-    let what = if v == NIL || v == TRUE || v == FALSE { vm.kind_name(v)? } else { vm.class_name(vm.real_class(v)) }
-    vm.raise("TypeError", "no implicit conversion of $what into String")?
+    let r = vm.maybe_call(v, vm.n.to_str)?
+    if r == UNDEF { vm.raise("TypeError", "no implicit conversion of ${vm.type_shown(v)} into String")? }
+    if kind(r) == K_STR { return r }
+    vm.not_text(v, r)?
 }
+fn Vm.not_text(mut vm: Vm, v: u64, r: u64) -> u64 needs { Os } fails { Rb } {
+    let name = vm.type_shown(v)
+    vm.raise("TypeError", "can't convert $name to String ($name#to_str gives ${vm.class_name(vm.real_class(r))})")?
+}
+/// How an error names what it was given.
+fn Vm.type_shown(vm: Vm, v: u64) -> str { match v { NIL => "nil", TRUE => "true", FALSE => "false", _ => vm.class_name(vm.real_class(v)) } }
 /// `v` as a string if it is one or has `to_str`, else nil.
 pub fn Vm.maybe_str(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     if kind(v) == K_STR { return v }
-    if v == NIL || v == TRUE || v == FALSE || kind(v) == K_SYM || is_num(v) || !vm.responds(v, vm.n.to_str, true)? { return NIL }
-    let r = vm.call(v, vm.n.to_str, [], NIL)?
+    if v == NIL { return NIL }
+    let r = vm.maybe_call(v, vm.n.to_str)?
+    if r == UNDEF { return NIL }
     if kind(r) == K_STR || r == NIL { return r }
-    vm.raise("TypeError", "can't convert ${vm.class_name(vm.real_class(v))} to String (${vm.class_name(vm.real_class(v))}#to_str gives ${vm.class_name(vm.real_class(r))})")?
+    vm.not_text(v, r)?
 }
 /// `v.to_s` as a string value.
 pub fn Vm.plain_text(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
@@ -539,11 +546,13 @@ pub fn Vm.match_bytes(mut vm: Vm, m: u64, n: i64) -> (i64, i64) needs { Os } fai
     (to_int(x), to_int(vm.call(m, j, [int(n)], NIL)?))
 }
 
-/// Shared by index and byteindex: where to start, or none when that is outside.
-fn Vm.search_from(mut vm: Vm, a: Args, n: i64) -> Option<i64> needs { Os } fails { Rb } {
+/// Shared by index and byteindex: where to start, or none when that is outside. A length of -1 counts bytes, once the
+/// position is known.
+fn Vm.search_from(mut vm: Vm, a: Args, len: i64) -> Option<i64> needs { Os } fails { Rb } {
     vm.arity(a, 1, 2)?
     if a.n < 2 { return .Some(0) }
     let pos = vm.want_int(vm.st[a.at + 2])?
+    let n = if len < 0 { vm.strs[slot(vm.st[a.at])].b.len().to_i64() } else { len }
     if pos < 0 { pos = pos + n }
     if pos >= 0 && pos <= n { return .Some(pos) }
     if kind(vm.st[a.at + 1]) == K_REGEXP { vm.set_match(NIL) }
@@ -572,7 +581,7 @@ fn str_index(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn str_byteindex(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
     let from: u64 = 0
-    if vm.search_from(a, vm.strs[slot(v)].b.len().to_i64())? is .Some(k) { from = k.to_u64() } else { return NIL }
+    if vm.search_from(a, -1)? is .Some(k) { from = k.to_u64() } else { return NIL }
     vm.on_boundary(v, from)?
     let sub = vm.st[a.at + 1]
     if kind(sub) == K_REGEXP {
@@ -594,10 +603,11 @@ fn str_find(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if at < 0 { NIL } else { int(at) }
 }
 /// Shared by rindex and byterindex: where to start, or none.
-fn Vm.rsearch_from(mut vm: Vm, a: Args, n: i64) -> Option<i64> needs { Os } fails { Rb } {
+fn Vm.rsearch_from(mut vm: Vm, a: Args, len: i64) -> Option<i64> needs { Os } fails { Rb } {
     vm.arity(a, 1, 2)?
+    let pos = if a.n > 1 { vm.want_int(vm.st[a.at + 2])? } else { 0 }
+    let n = if len < 0 { vm.strs[slot(vm.st[a.at])].b.len().to_i64() } else { len }
     if a.n < 2 { return .Some(n) }
-    let pos = vm.want_int(vm.st[a.at + 2])?
     if pos < 0 { pos = pos + n }
     if pos < 0 { if kind(vm.st[a.at + 1]) == K_REGEXP { vm.set_match(NIL) }; return .None }
     .Some(std.num.min(pos, n))
@@ -622,7 +632,7 @@ fn str_rindex(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn str_byterindex(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
     let from: u64 = 0
-    if vm.rsearch_from(a, vm.strs[slot(v)].b.len().to_i64())? is .Some(k) { from = k.to_u64() } else { return NIL }
+    if vm.rsearch_from(a, -1)? is .Some(k) { from = k.to_u64() } else { return NIL }
     vm.on_boundary(v, from)?
     let sub = vm.st[a.at + 1]
     if kind(sub) == K_REGEXP {
@@ -774,17 +784,12 @@ fn str_getbyte(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn str_setbyte(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
     let i = vm.want_int(vm.st[a.at + 1])?
-    vm.str_writable(v)?
+    let x = vm.st[a.at + 2]
+    let whole = vm.want_integer(x)?
+    let c = ((if is_int(whole) { to_int(whole).to_u64() } else { vm.bigs[slot(whole)].to_u64_wrapping() }) & 255).to_u8()
     let n = vm.strs[slot(v)].b.len().to_i64()
     if i < -n || i >= n { vm.raise("IndexError", "index $i out of string")? }
-    let id = vm.intern("to_int")
-    let x = vm.st[a.at + 2]
-    let whole = if is_int(x) || kind(x) == K_BIG { x } else if is_float(x) { vm.call(x, id, [], NIL)? } else { int(vm.want_int(x)?) }
-    let and = vm.intern("&")
-    let c = to_int(vm.call(whole, and, [int(255)], NIL)?).to_u8()
     vm.str_writable(v)?
-    let n = vm.strs[slot(v)].b.len().to_i64()
-    if i >= n || i < -n { return x }
     vm.strs[slot(v)].b[(if i < 0 { i + n } else { i }).to_u64()] = c
     x
 }
@@ -853,6 +858,7 @@ fn str_aset(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if kind(x) == K_REGEXP {
         let (i, j) = vm.group_bytes(v, x, if a.n == 3 { vm.st[a.at + 2] } else { int(0) })?
         let y = vm.want_str(val)?
+        if j > vm.strs[slot(v)].b.len() { vm.raise("RuntimeError", "string modified")? }
         let e = vm.enc_same(v, y)?
         let b = vm.strs[slot(y)].b.clone()
         vm.splice(v, i, j, b)?
@@ -900,8 +906,10 @@ fn str_slice_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
             if n >= size { return NIL }
             vm.match_bytes(m, n)?
         }
-        if i < 0 { return NIL }
-        hit = .Some((i.to_u64(), j.to_u64()))
+        // Converting the group may have changed the string.
+        let len = vm.strs[slot(v)].b.len().to_i64()
+        if i < 0 || i > len { return NIL }
+        hit = .Some((i.to_u64(), std.num.min(j, len).to_u64()))
     } else if a.n == 2 { let from = vm.want_int(x)?; let len = vm.want_int(vm.st[a.at + 2])?; hit = vm.bytes_of(v, from, len) } else {
         match kind(x) {
             K_STR => { let at = vm.find_str(v, x, 0)?; if at >= 0 { hit = .Some((at.to_u64(), at.to_u64() + vm.strs[slot(x)].b.len())) } },
@@ -928,7 +936,7 @@ fn Vm.byte_span(mut vm: Vm, v: u64, from: i64, len: i64) -> (u64, u64) needs { O
     (i.to_u64(), j.to_u64())
 }
 fn Vm.want_range(mut vm: Vm, v: u64, n: i64) -> (i64, i64) needs { Os } fails { Rb } {
-    if kind(v) != K_RANGE { vm.raise("TypeError", "wrong argument type ${vm.kind_name(v)?} (expected Range)")? }
+    if kind(v) != K_RANGE { let _ = vm.wrong_type(v, "Range")? }
     vm.span_set(v, n)?
 }
 /// rb: String#bytesplice/-1
@@ -954,11 +962,12 @@ fn str_bytesplice(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 
 // ---------- sub and gsub ----------
 
+fn Vm.wrong_type(mut vm: Vm, v: u64, wanted: str) -> u64 needs { Os } fails { Rb } { vm.raise("TypeError", "wrong argument type ${vm.type_shown(v)} (expected $wanted)")? }
 /// A pattern: a Regexp as it is, or a string to look for as it stands.
 fn Vm.want_pattern(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     if kind(v) == K_REGEXP { return v }
     let s = vm.maybe_str(v)?
-    if s == NIL { let what = vm.kind_name(v)?; vm.raise("TypeError", "wrong argument type $what (expected Regexp)")? }
+    if s == NIL { return vm.wrong_type(v, "Regexp")? }
     if vm.str_state(s) == S_BROKEN {
         // A string that is not valid text fails as a pattern made from it does.
         let id = vm.intern("new")
@@ -1020,7 +1029,9 @@ fn Vm.sub_in(mut vm: Vm, v: u64, pat: u64, given: u64) -> bool needs { Os } fail
     if i < 0 { vm.set_match(NIL); return false }
     let m = if m == NIL { vm.plain_match(v, i, j)? } else { m }
     vm.set_match(m)
+    let size = vm.strs[slot(v)].b.len()
     let r = vm.instead(v, with, table, i, j, m)?
+    if vm.strs[slot(v)].b.len() != size { vm.raise("RuntimeError", "string modified")? }
     vm.put_instead(v, i.to_u64(), j.to_u64(), r)?
     true
 }
@@ -1086,6 +1097,7 @@ fn Vm.gsub_all(mut vm: Vm, v: u64, pat: u64, given: u64) -> u64 needs { Os } fai
     let e = vm.strs[slot(v)].enc
     let out = vm.str_with(Vec.with_capacity<u8>(vm.strs[slot(v)].b.len() + 30), e)
     let state = vm.str_state(v)
+    let size = vm.strs[slot(v)].b.len()
     let from: u64 = 0
     let last = (i, j, m)
     let kept = vm.heap.held.len()
@@ -1093,7 +1105,7 @@ fn Vm.gsub_all(mut vm: Vm, v: u64, pat: u64, given: u64) -> u64 needs { Os } fai
         last = (i, j, m)
         if m != NIL { vm.set_match(m) }
         let r = vm.instead(v, with, table, i, j, m)?
-        if vm.strs[slot(v)].b.len() < j.to_u64() { vm.raise("RuntimeError", "string modified")? }
+        if vm.strs[slot(v)].b.len() != size { vm.raise("RuntimeError", "string modified")? }
         vm.add_bytes(out, v, from, i.to_u64(), state)?
         vm.str_add(out, r)?
         from = j.to_u64()
@@ -1173,7 +1185,7 @@ fn str_tilde(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn Vm.want_regexp(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     if kind(v) == K_REGEXP { return v }
     let s = vm.maybe_str(v)?
-    if s == NIL { let what = vm.kind_name(v)?; vm.raise("TypeError", "wrong argument type $what (expected Regexp)")? }
+    if s == NIL { return vm.wrong_type(v, "Regexp")? }
     let id = vm.intern("new")
     vm.call(cls_val(vm.c.regexp), id, [s], NIL)?
 }

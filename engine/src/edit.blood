@@ -109,12 +109,7 @@ fn plain_name(b: [u8], e: u8) -> bool needs { CEnc } {
     }
     true
 }
-/// `v.inspect` as a string value.
-pub fn Vm.inspected(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
-    let out = std.bytes.Bytes.new()
-    vm.show_in(mut out, v)?
-    vm.str_with(out.into_vec(), vm.show_enc())
-}
+
 /// A symbol as Ruby source.
 pub fn Vm.sym_show(vm: Vm, mut out: std.bytes.Bytes, id: u32) needs { CEnc } {
     out.push_byte(':')
@@ -374,6 +369,7 @@ fn Vm.char_set(mut vm: Vm, v: u64, a: Args) -> (CharSet, u8) needs { Os } fails 
     let e = vm.strs[slot(v)].enc
     for i in 0..a.n {
         let s = vm.want_str(vm.st[a.at + 1 + i])?
+        vm.st[a.at + 1 + i] = s
         e = vm.enc_same(v, s)?
         let n = if vm.strs[slot(s)].b.len() > 1 { vm.is_char(s, 0, e, '^') } else { 0 }
         let ranges = vm.set_ranges(s, n, e)?
@@ -408,9 +404,9 @@ fn str_delete_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v 
 fn str_delete(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let r = vm.str_copy(vm.st[a.at]); let _ = vm.delete_in(r, a)?; r }
 
 fn Vm.squeeze_in(mut vm: Vm, v: u64, a: Args) -> bool needs { Os } fails { Rb } {
-    let single = vm.bytewise(v)
     let (set, e) = vm.char_set(v, a)?
-    for i in 0..a.n { let s = vm.want_str(vm.st[a.at + 1 + i])?; if !vm.bytewise(s) { single = false } }
+    let single = vm.bytewise(v)
+    for i in 0..a.n { if !vm.bytewise(vm.st[a.at + 1 + i]) { single = false } }
     if vm.strs[slot(v)].frozen { let _ = vm.frozen_error(v)? }
     let out: Vec<u8> = []
     let last: u32 = 4294967295
@@ -688,6 +684,7 @@ fn Vm.recased(mut vm: Vm, v: u64, given: u32) -> (u64, bool) needs { Os } fails 
     }
     let out: Vec<u8> = []
     let n = vm.strs[slot(v)].b.len()
+    if n.to_i64() > INT_MAX - 20 { vm.raise("ArgumentError", "string size too big")? }
     let buf = Vec.filled<u8>(std.num.min(n * 2, 65536) + 64, 0)
     let at: u64 = 0
     while at < n {
@@ -744,7 +741,7 @@ fn Vm.lstrip_at(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
 fn Vm.rstrip_at(mut vm: Vm, v: u64, from: u64) -> u64 needs { Os } fails { Rb } {
     let e = vm.strs[slot(v)].enc
     if enc_dummy(e) { vm.raise("Encoding::CompatibilityError", "incompatible encoding with this operation: ${enc_name(e)}")? }
-    if vm.str_state(v) == S_BROKEN { vm.raise("ArgumentError", "invalid byte sequence in ${enc_name(e)}")? }
+    if vm.str_state(v) == S_BROKEN { vm.raise("Encoding::CompatibilityError", "invalid byte sequence in ${enc_name(e)}")? }
     let b: [u8] = vm.strs[slot(v)].b
     let j = b.len()
     // No encoding that holds ASCII uses these bytes inside a longer character.
@@ -889,9 +886,8 @@ fn str_split_list(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.spl
 fn Vm.split(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
     let lim = if a.n == 2 { vm.want_i32(vm.st[a.at + 2])?.to_i64() } else { 0 }
-    let n = vm.strs[slot(v)].b.len()
     if lim == 1 {
-        if n == 0 { return vm.arr_new([]) }
+        if vm.strs[slot(v)].b.len() == 0 { return vm.arr_new([]) }
         let one = vm.str_copy(v)
         return vm.arr_new([one])
     }
@@ -905,8 +901,7 @@ fn Vm.split(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     }
     if how != 0 && kind(sep) != K_REGEXP {
         let s = vm.maybe_str(sep)?
-        if s == NIL { let what = vm.kind_name(sep)?; vm.raise("TypeError", "wrong argument type $what (expected Regexp)")? }
-        sep = s
+        sep = if s == NIL { vm.wrong_type(sep, "Regexp")? } else { s }
     }
     if kind(sep) == K_REGEXP {
         how = 3
@@ -920,6 +915,7 @@ fn Vm.split(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let cuts: Vec<(u64, u64)> = []
     let from: u64 = 0
     let left = if lim > 0 { lim.to_u64() - 1 } else { NONE }
+    let n = vm.strs[slot(v)].b.len()
     let e = vm.strs[slot(v)].enc
     match how {
         0 => {
@@ -928,7 +924,7 @@ fn Vm.split(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
             let inside = false
             while i < n {
                 let (c, k) = if plain { (vm.strs[slot(v)].b[i].to_u32(), 1u64) } else { vm.code_at(v, i, e)? }
-                let gap = c == 32 || (c >= 9 && c <= 13) || (plain && c == 0)
+                let gap = c == 32 || (c >= 9 && c <= 13)
                 if inside { if gap { cuts.push((from, i)); inside = false; from = i + k } }
                 else if gap { from = i + k } else {
                     inside = true
@@ -1015,20 +1011,19 @@ fn str_partition(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 fn Vm.want_separator(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     let s = vm.maybe_str(v)?
-    if s == NIL { let what = vm.kind_name(v)?; vm.raise("TypeError", "type mismatch: $what given")? }
-    s
+    if s == NIL { vm.wrong_type(v, "Regexp")? } else { s }
 }
 /// rb: String#rpartition/1
 fn str_rpartition(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
     let sep = vm.st[a.at + 1]
+    if kind(sep) != K_REGEXP { sep = vm.want_separator(sep)? }
     let n = vm.strs[slot(v)].b.len()
     let hit: (i64, i64) = (-1, -1)
     if kind(sep) == K_REGEXP {
         let m = vm.seek(sep, v, n, true)?
         if m != NIL { hit = vm.match_bytes(m, 0)?; sep = vm.str_part(v, hit.0.to_u64(), hit.1.to_u64()) }
     } else {
-        sep = vm.want_separator(sep)?
         let at = vm.rfind_str(v, sep, n)?
         hit = (at, at + vm.strs[slot(sep)].b.len().to_i64())
     }
@@ -1076,19 +1071,26 @@ fn str_lines(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let rs = vm.st[a.at + 1]
     let chomp = truthy(vm.st[a.at + 2])
     if rs == NIL { return vm.arr_new([v]) }
+    if vm.strs[slot(v)].b.len() == 0 { return vm.arr_new([]) }
+    // The lines are those from before the separator was converted.
+    if kind(rs) != K_STR { v = vm.str_copy(v); rs = vm.want_str(rs)? }
     let n = vm.strs[slot(v)].b.len()
-    if n == 0 { return vm.arr_new([]) }
-    let rs = vm.want_str(rs)?
     let e = vm.strs[slot(v)].enc
-    // The usual separator works in any encoding.
-    let usual = vm.strs[slot(rs)].b.len() == 1 && vm.strs[slot(rs)].b[0] == 10 && enc_ascii(vm.strs[slot(rs)].enc)
-    if !usual || enc_ascii(e) { e = vm.enc_same(v, rs)? }
+    let slash = vm.intern("$$/")
+    let usual = !enc_ascii(e) && vm.global_get(slash)? == rs && vm.line_break()? == UNDEF
+    if !usual { e = vm.enc_same(v, rs)? }
+    let ends = vm.strs[slot(rs)].b.len() == enc_min(e) && before_char(vm.strs[slot(rs)].b, e, enc_min(e), 0, 10) == 0
     let mark = rs
-    if usual && !enc_ascii(e) { let b: Vec<u8> = []; let _ = enc_push(e, 10, mut b); mark = vm.str_with(move b, e) }
+    // The usual separator works in any encoding.
+    if usual {
+        let id = vm.intern("encode")
+        let plain = vm.str_with([10], BINARY)
+        mark = vm.call(plain, id, [vm.text.encs[e.to_u64()]], NIL)?
+    }
     let cuts: Vec<(u64, u64)> = []
     if vm.strs[slot(rs)].b.len() == 0 { paragraphs(vm.strs[slot(v)].b, e, chomp, mut cuts) } else {
         let w = vm.strs[slot(mark)].b.len()
-        let newline = before_char(vm.strs[slot(mark)].b, e, w, 0, 10) == 0
+        let newline = ends
         let from: u64 = 0
         while from < n {
             let at = vm.find_line(v, mark, from, e)
@@ -1158,12 +1160,12 @@ fn paragraphs(b: [u8], e: u8, chomp: bool, mut cuts: Vec<(u64, u64)>) needs { CE
 fn Vm.justify(mut vm: Vm, a: Args, how: u64) -> u64 needs { Os } fails { Rb } {
     vm.arity(a, 1, 2)?
     let v = vm.st[a.at]
-    let e = vm.strs[slot(v)].enc
     let width = vm.want_int(vm.st[a.at + 1])?
     let pad = NIL
     let chars: u64 = 1
-    if a.n == 2 {
-        pad = vm.want_str(vm.st[a.at + 2])?
+    if a.n == 2 { pad = vm.want_str(vm.st[a.at + 2])? }
+    let e = vm.strs[slot(v)].enc
+    if pad != NIL {
         e = vm.enc_same(v, pad)?
         chars = vm.str_len(pad)
         if chars == 0 { vm.raise("ArgumentError", "zero width padding")? }

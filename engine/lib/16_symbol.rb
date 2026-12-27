@@ -2,8 +2,9 @@ class Symbol
   include Comparable
 
   def ==(other) = equal?(other)
-  def ===(other) = equal?(other)
+  alias === ==
   def to_sym = self
+  alias intern to_sym
   def length = name.length
   alias size length
   def empty? = name.empty?
@@ -15,7 +16,7 @@ class Symbol
   def match(...) = to_s.match(...)
   def match?(...) = to_s.match?(...)
   def [](*args) = to_s[*args]
-  def slice(*args) = to_s[*args]
+  alias slice []
   def start_with?(...) = to_s.start_with?(...)
   def end_with?(...) = to_s.end_with?(...)
   def succ = name.succ.to_sym
