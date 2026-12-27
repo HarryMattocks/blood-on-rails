@@ -294,10 +294,10 @@ fn Vm.follow(mut vm: Vm, mut done: Vec<u8>, mut root: u64, rest: [u8], e: u8, mu
             seen.from.push(whole.clone())
             seen.to.push([])
             seen.open.push(true)
-            let link = Vec.filled<u8>(65536, 0)
-            let k = Sys.readlink(whole, mut link)
+            if vm.fast.path_buf.len() < 65536 { vm.fast.path_buf = Vec.filled<u8>(65536, 0) }
+            let k = Sys.readlink(whole, mut vm.fast.path_buf)
             if k < 0 { let p = vm.path_new(move whole, vm.text.external); vm.errno_for(0 - k, "rb_readlink", p)? }
-            link.truncate(k.to_u64())
+            let link = vm.fast.path_buf[0..k.to_u64()].to_vec()
             let cut = past_slashes(link, 0)
             if cut > 0 { done = link[0..cut].to_vec(); root = cut }
             vm.follow(mut done, mut root, link[cut..link.len()], e, mut seen, strict, last && ends)?
@@ -345,9 +345,9 @@ pub fn Vm.real_path(mut vm: Vm, path: u64, dir: u64) -> u64 needs { Os } fails {
     let whole = path
     let b = vm.strs[slot(path)].b.clone()
     if dir != NIL && (b.len() == 0 || b[0] != SLASH) { let open: Vec<u64> = []; whole = vm.path_join([dir, path], mut open)? }
-    let out = Vec.filled<u8>(65536, 0)
-    let n = Sys.realpath(vm.strs[slot(whole)].b, mut out)
-    if n >= 0 { out.truncate(n.to_u64()); return vm.real_new(move out, vm.text.external, vm.strs[slot(path)].enc, true)? }
+    if vm.fast.path_buf.len() < 65536 { vm.fast.path_buf = Vec.filled<u8>(65536, 0) }
+    let n = Sys.realpath(vm.strs[slot(whole)].b, mut vm.fast.path_buf)
+    if n >= 0 { let exact = vm.fast.path_buf[0..n.to_u64()].to_vec(); return vm.real_new(move exact, vm.text.external, vm.strs[slot(path)].enc, true)? }
     // C's own refuses "file/../other" and some names that do exist.
     let st: [i64; 20] = [0; 20]
     if 0 - n == Sys.errno_of(9) || (0 - n == Sys.errno_of(7) && Sys.stat(vm.strs[slot(whole)].b, 1, mut st) == 0) { return vm.real_by_hand(path, dir, true)? }
@@ -533,11 +533,11 @@ fn file_two(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 /// rb: File.readlink/1
 fn file_readlink(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let s = vm.want_path(vm.st[a.at + 1])?
-    let b = Vec.filled<u8>(65536, 0)
-    let n = Sys.readlink(vm.strs[slot(s)].b, mut b)
+    if vm.fast.path_buf.len() < 65536 { vm.fast.path_buf = Vec.filled<u8>(65536, 0) }
+    let n = Sys.readlink(vm.strs[slot(s)].b, mut vm.fast.path_buf)
     if n < 0 { vm.errno_for(0 - n, "rb_readlink", s)? }
-    b.truncate(n.to_u64())
-    vm.path_new(move b, vm.text.external)
+    let exact = vm.fast.path_buf[0..n.to_u64()].to_vec()
+    vm.path_new(move exact, vm.text.external)
 }
 /// rb: File.umask/-1
 fn file_umask(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {

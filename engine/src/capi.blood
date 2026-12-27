@@ -88,7 +88,7 @@ pub const FAIL: u64 = 18446744073709551360
 /// Where the engine keeps its Vm differs from run to run and strand to strand; how far the spot is into it does not.
 fn Vm.capi_start(mut vm: Vm) needs { Os } fails { Rb } {
     if vm.capi.on { return }
-    let cell = Stacks.cell(std.mem.size_of<Vm>())
+    let cell = vm.ensure_cell()
     let p: std.ffi.MutPtr<Vm> = std.ffi.MutPtr.from_raw(cell)
     p.put(Vm.blank(Image.none()))
     let raw: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(Cext.cell())
@@ -248,6 +248,17 @@ fn capi_block(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let r = Cext.enter(mut vm.capi.spot, E_BLOCK, f, data, a.blk, kw, vm.st[a.at..a.at + a.n + 1])
     if r == FAIL { fail Rb { n: 0 } }
     r
+}
+
+/// Whether class `cls` (or any superclass) has a C-extension allocator registered in `vm.capi.allocs`.
+pub fn Vm.has_c_alloc(vm: Vm, cls: u32) -> bool {
+    if !vm.capi.on || vm.capi.allocs.len() == 0 { return false }
+    let c = cls
+    while c != 0 {
+        if vm.capi.allocs.contains(c) { return true }
+        c = vm.classes[c.to_u64()].up
+    }
+    false
 }
 
 /// An object of a class with an allocator written in C, or UNDEF.
@@ -813,7 +824,7 @@ fn c_method_now(mut vm: Vm, m: u64, owner: u64) -> u64 { if m == 0 { return NONE
 /// c: allocator
 fn c_allocator(mut vm: Vm, c: u64, set: u64, f: u64) -> u64 needs { Os } fails { Rb } {
     let id = slot(c).to_u32()
-    if set != 0 { vm.want_class(c)?; vm.capi.allocs.insert(id, f); return 0 }
+    if set != 0 { vm.want_class(c)?; vm.capi.allocs.insert(id, f); vm.epoch = vm.epoch + 1; return 0 }
     while id != 0 { if vm.capi.allocs.lookup(id) is .Some(f) { return f }; id = vm.classes[id.to_u64()].up }
     match vm.classes[slot(c)].base { K_STR | K_ARRAY | K_HASH | K_RANGE | K_OBJECT | K_REGEXP => NONE, _ => 0 }
 }

@@ -54,6 +54,9 @@ pub struct Strands {
     patience: bool,
     /// Every thread waits for another.
     stuck: bool,
+    /// Reusable poll buffers for `next_thread` (avoids per-switch Vec allocs).
+    poll_set: Vec<u64> = [],
+    poll_who: Vec<(u64, u64)> = [],
 }
 
 /// Steps between looks, and how long a thread keeps its turn.
@@ -106,19 +109,33 @@ fn Vm.leave(mut vm: Vm) needs { Os } {
     p.put(std.mem.replace(mut vm, Vm.blank(Image.none())))
 }
 
-/// Run strand `to` until something switches back here.
+/// Allocate the 2-slot Vm handoff cell once (slot 0: live Vm handoff, slot 1: reusable blank Vm).
+pub fn Vm.ensure_cell(mut vm: Vm) -> u64 needs { Os } {
+    if vm.strands.cell == 0 {
+        let stride = std.mem.size_of<Vm>()
+        vm.strands.cell = Stacks.cell(stride * 2)
+        let p_blank: std.ffi.MutPtr<Vm> = std.ffi.MutPtr.from_raw(vm.strands.cell + stride)
+        p_blank.put(Vm.blank(Image.none()))
+    }
+    vm.strands.cell
+}
+
+/// Run strand `to` until something switches back here (zero-alloc swap via 2-slot cell).
 fn Vm.hop(mut vm: Vm, to: u32) needs { Os } {
     let from = vm.strands.now
     if from == to { return }
-    if vm.strands.cell == 0 { vm.strands.cell = Stacks.cell(std.mem.size_of<Vm>()) }
-    let cell = vm.strands.cell
+    let stride = std.mem.size_of<Vm>()
+    let cell = vm.ensure_cell()
     vm.trade(from)
     vm.trade(to)
     vm.strands.now = to
-    vm.leave()
+    let p0: std.ffi.MutPtr<Vm> = std.ffi.MutPtr.from_raw(cell)
+    let p1: std.ffi.MutPtr<Vm> = std.ffi.MutPtr.from_raw(cell + stride)
+    let blank = p1.take()
+    p0.put(std.mem.replace(mut vm, move blank))
     Stacks.switch(from, to)
-    let p: std.ffi.MutPtr<Vm> = std.ffi.MutPtr.from_raw(cell)
-    vm = p.take()
+    let live = p0.take()
+    p1.put(std.mem.replace(mut vm, move live))
     vm.reap()
 }
 
@@ -127,18 +144,36 @@ fn Vm.reap(mut vm: Vm) needs { Os } {
     if vm.strands.dead != 0 { Stacks.free(vm.strands.dead); vm.strands.dead = 0 }
 }
 
+/// End a dying strand cleanly, handing `vm` to `to` without leaking a blank Vm.
+fn Vm.hop_exit(move vm: Vm, to: u32) needs { Os } {
+    let from = vm.strands.now
+    let stride = std.mem.size_of<Vm>()
+    let cell = vm.strands.cell
+    vm.trade(from)
+    vm.trade(to)
+    vm.strands.now = to
+    let p0: std.ffi.MutPtr<Vm> = std.ffi.MutPtr.from_raw(cell)
+    let p1: std.ffi.MutPtr<Vm> = std.ffi.MutPtr.from_raw(cell + stride)
+    let _ = p1.take()
+    p0.put(move vm)
+    Stacks.switch(from, to)
+}
+
 /// Where a new stack starts. It ends by switching away for good.
 @c_fn("bor_strand_body")
 fn strand_body(cell: u64) {
     provide { std.sys.Host, Libc, CFloat, Onig, Stacks, Sys, Net, Mem, std.Unsafe, CEnc, CConv, Prism, Cext } {
+        let stride = std.mem.size_of<Vm>()
         let p: std.ffi.MutPtr<Vm> = std.ffi.MutPtr.from_raw(cell)
         let vm = p.take()
+        let p1: std.ffi.MutPtr<Vm> = std.ffi.MutPtr.from_raw(cell + stride)
+        p1.put(Vm.blank(Image.none()))
         vm.reap()
         vm.strand_run()
     }
 }
 
-fn Vm.strand_run(mut vm: Vm) needs { Os } {
+fn Vm.strand_run(move vm: Vm) needs { Os } {
     let me = vm.strands.now
     let m = me.to_u64()
     let to = me
@@ -182,7 +217,7 @@ fn Vm.strand_run(mut vm: Vm) needs { Os } {
     vm.heap.held.clear()
     vm.frames.clear()
     vm.st.clear()
-    vm.hop(to)
+    vm.hop_exit(to)
 }
 
 /// Take what the strand that switched here handed over.
@@ -445,10 +480,12 @@ fn Vm.give_way(mut vm: Vm) needs { Os } {
 fn Vm.next_thread(mut vm: Vm) -> u32 needs { Os } {
     let n = vm.strands.threads.len()
     let me = vm.strands.thread.to_u64()
+    let set = std.mem.take(mut vm.strands.poll_set)
+    let who = std.mem.take(mut vm.strands.poll_who)
     while true {
         // Files and clocks get a look before anyone runs, so that busy threads cannot starve waiting ones.
-        let set: Vec<u64> = []
-        let who: Vec<(u64, u64)> = []
+        set.clear()
+        who.clear()
         let soonest: u64 = 0
         let ready = false
         let patient = vm.strands.patience
@@ -466,6 +503,8 @@ fn Vm.next_thread(mut vm: Vm) -> u32 needs { Os } {
         let now = if soonest != 0 || set.len() > 0 { std.sys.Clock.now() } else { 0 }
         if set.len() > 0 || !ready {
             if !ready && set.len() == 0 && soonest == 0 && !patient {
+                vm.strands.poll_set = move set
+                vm.strands.poll_who = move who
                 vm.strands.stuck = true
                 vm.strands.threads[0].poked = true
                 vm.strands.threads[0].woken = true
@@ -492,6 +531,8 @@ fn Vm.next_thread(mut vm: Vm) -> u32 needs { Os } {
         for k in 1..n + 1 {
             let i = (me + k) % n
             if vm.strands.threads[i].live && (!vm.strands.threads[i].parked || vm.strands.threads[i].woken) {
+                vm.strands.poll_set = move set
+                vm.strands.poll_who = move who
                 vm.strands.thread = i.to_u32()
                 vm.strands.since = 0
                 vm.strands.beat = if vm.strands.threads[i].poked { 1 } else { BEAT }
@@ -499,6 +540,8 @@ fn Vm.next_thread(mut vm: Vm) -> u32 needs { Os } {
             }
         }
     }
+    vm.strands.poll_set = move set
+    vm.strands.poll_who = move who
     0
 }
 

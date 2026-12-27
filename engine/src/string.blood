@@ -559,15 +559,15 @@ fn Vm.rfind_str(mut vm: Vm, v: u64, sub: u64, from: u64) -> i64 needs { Os } fai
 
 /// Search with a Regexp from a byte, set `$~` and return the match, or nil.
 pub fn Vm.seek(mut vm: Vm, re: u64, v: u64, from: u64, back: bool) -> u64 needs { Os } fails { Rb } {
-    let id = vm.intern("__search")
+    let id = if vm.fast.op_search != 0 { vm.fast.op_search } else { vm.intern("__search") }
     let m = vm.call(re, id, [v, int(from.to_i64()), of_bool(back)], NIL)?
     vm.set_match(m)
     m
 }
 /// The bytes a match's group covers, or -1 twice.
 pub fn Vm.match_bytes(mut vm: Vm, m: u64, n: i64) -> (i64, i64) needs { Os } fails { Rb } {
-    let i = vm.intern("__begin_byte")
-    let j = vm.intern("__end_byte")
+    let i = if vm.fast.op_begin_byte != 0 { vm.fast.op_begin_byte } else { vm.intern("__begin_byte") }
+    let j = if vm.fast.op_end_byte != 0 { vm.fast.op_end_byte } else { vm.intern("__end_byte") }
     let x = vm.call(m, i, [int(n)], NIL)?
     if x == NIL { return (-1, -1) }
     (to_int(x), to_int(vm.call(m, j, [int(n)], NIL)?))
@@ -691,7 +691,7 @@ fn Vm.ends(mut vm: Vm, v: u64, p: u64) -> bool needs { Os } fails { Rb } {
 fn str_starts(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     for i in 0..a.n {
         let p = vm.st[a.at + 1 + i]
-        if kind(p) == K_REGEXP { let id = vm.intern("__match_start?"); if truthy(vm.call(vm.st[a.at], id, [p], NIL)?) { return TRUE }; continue }
+        if kind(p) == K_REGEXP { let id = if vm.fast.op_match_start != 0 { vm.fast.op_match_start } else { vm.intern("__match_start?") }; if truthy(vm.call(vm.st[a.at], id, [p], NIL)?) { return TRUE }; continue }
         let s = vm.want_str(p)?
         if vm.starts(vm.st[a.at], s)? { return TRUE }
     }

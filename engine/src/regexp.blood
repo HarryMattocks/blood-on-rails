@@ -104,7 +104,7 @@ fn Vm.re_said(mut vm: Vm, said: [u8], enc: u8) needs { Os } fails { Rb } {
 
 /// Compile a pattern into `re`. The text must be a string value.
 fn Vm.re_compile(mut vm: Vm, re: u64, text: u64, given: u32) needs { Os } fails { Rb } {
-    let verbose = vm.global_plain("$$VERBOSE") == TRUE
+    let verbose = vm.fast.verbose
     let enc = vm.strs[slot(text)].enc
     let r = slot(re)
     let code = hash_bytes(vm.strs[slot(text)].b) ^ given.to_u64() ^ enc.to_u64() << 8
@@ -436,7 +436,7 @@ pub fn Vm.re_run_in(mut vm: Vm, re: u64, s: u64, base: u64, from: u64, to: u64, 
         vm.warn("historical binary regexp match /.../n against ${enc_name(enc)} string")?
     }
     let limit = if vm.regs[slot(re)].limit != 0 { vm.regs[slot(re)].limit } else { vm.re_limit }
-    let q = Search { enc: enc.to_i32(), how: enc_how(enc), state: (state - 1).to_i32(), fixed: (opts >> 4 & 1).to_i32(), mode, verbose: if vm.global_plain("$$VERBOSE") == TRUE { 1 } else { 0 }, start: from.to_i64(), stop: to.to_i64(), limit }
+    let q = Search { enc: enc.to_i32(), how: enc_how(enc), state: (state - 1).to_i32(), fixed: (opts >> 4 & 1).to_i32(), mode, verbose: if vm.fast.verbose { 1 } else { 0 }, start: from.to_i64(), stop: to.to_i64(), limit }
     let hit = Onig.search(p, vm.strs[slot(vm.regs[slot(re)].src)].b, vm.strs[slot(s)].b[base..vm.strs[slot(s)].b.len()], q, mut at)
     if hit >= -1 { return hit }
     if hit == -7 {
@@ -568,7 +568,7 @@ fn re_eqq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 /// rb: Regexp#~/0
 fn re_line(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let id = vm.intern("$$_")
+    let id = if vm.fast.op_g_last != 0 { vm.fast.op_g_last } else { vm.intern("$$_") }
     let v = vm.global_get(id)?
     if kind(v) != K_STR { vm.set_match(NIL); return NIL }
     vm.re_find(vm.st[a.at], v)?
@@ -590,7 +590,7 @@ fn re_match(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let m = vm.re_search(vm.st[a.at], s, from, false)?
     vm.set_match(m)
     // `then` hands the match to the block.
-    if m != NIL && a.blk != NIL { let id = vm.intern("then"); return vm.call(m, id, [], a.blk)? }
+    if m != NIL && a.blk != NIL { let id = if vm.fast.op_then != 0 { vm.fast.op_then } else { vm.intern("then") }; return vm.call(m, id, [], a.blk)? }
     m
 }
 /// rb: Regexp#match?/-1
@@ -638,7 +638,7 @@ fn re_escape(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.
 /// The Regexp a value turns into, or NIL.
 fn Vm.to_regexp(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     if kind(v) == K_REGEXP { return v }
-    let id = vm.intern("to_regexp")
+    let id = if vm.fast.op_to_regexp != 0 { vm.fast.op_to_regexp } else { vm.intern("to_regexp") }
     if kind(v) < K_STR || !vm.responds(v, id, true)? { return NIL }
     let r = vm.call(v, id, [], NIL)?
     if r != NIL && kind(r) != K_REGEXP {

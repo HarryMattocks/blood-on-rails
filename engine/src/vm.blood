@@ -12,6 +12,8 @@ pub bundle Os = { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys
 pub struct Str { b: Vec<u8>, enc: u8, frozen: bool, cls: u32, state: u8 = 0,
     /// C has been told where the bytes are, and a NUL follows them.
     ended: bool = false,
+    /// Cached `hash_code + 1` for frozen plain strings (0 = unset).
+    hash: u64 = 0,
 }
 pub struct Arr { v: Vec<u64>, frozen: bool, cls: u32 }
 /// Insertion order in `keys`, with UNDEF where a pair was deleted. `codes` holds each key's hash.
@@ -58,6 +60,12 @@ pub struct Class {
     /// Cached `Class#new` fast-path state (valid when `new_epoch == vm.epoch`).
     new_epoch: u32 = 0,
     new_init: u32 = 0,
+    new_kind: u8 = 0,
+    new_nloc: u16 = 0,
+    new_iseq: u32 = 0,
+    new_pc: u32 = 0,
+    new_cref: u32 = 0,
+    new_a: u32 = 0,
     /// 2-bit-per-method Bloom filter over `methods` keys to skip non-matching MRO modules in Vm.find.
     m_bloom: u64 = 0,
     /// 2-bit-per-class Bloom filter over `mro` entries to reject negative `is_a?` / `===` checks in O(1).
@@ -123,6 +131,8 @@ pub const F_BLOCK: u8 = 2
 pub const F_HANDLER: u8 = 4
 pub const F_LAMBDA: u8 = 8
 pub const F_DROP: u8 = 16
+/// The first frame of a run that a built-in started.
+pub const F_NEST: u8 = 32
 
 @derive(Copy, Eq) pub enum Kind { Raise, Break, Next, Return, Retry, Redo, Throw,
     /// A thread or fiber is being ended: only ensure bodies run. With Drop not even those.
@@ -358,7 +368,11 @@ pub fn Vm.class_new(mut vm: Vm, name: str, up: u32, module: bool) -> u32 {
         vm.classes[up.to_u64()].subs.push(id)
         vm.classes[id.to_u64()].shape = vm.classes[up.to_u64()].shape.clone()
     }
-    vm.relink(id)
+    vm.epoch = vm.epoch + 1
+    vm.fast.const_epoch = vm.fast.const_epoch + 1
+    vm.fast.civ_epoch = vm.fast.civ_epoch + 1
+    vm.relink_tree(id)
+    vm.sync_class_meta(id)
     id
 }
 
@@ -374,10 +388,7 @@ fn Vm.spread(vm: Vm, m: u32, mut out: Vec<u32>, below: u32) {
 }
 
 /// Work out the order methods are looked up in, for a class and everything below it.
-pub fn Vm.relink(mut vm: Vm, id: u32) {
-    vm.epoch = vm.epoch + 1
-    vm.fast.const_epoch = vm.fast.const_epoch + 1
-    vm.fast.civ_epoch = vm.fast.civ_epoch + 1
+fn Vm.relink_tree(mut vm: Vm, id: u32) {
     let mro: Vec<u32> = []
     let up = vm.classes[id.to_u64()].up
     let c = vm.classes[id.to_u64()]
@@ -389,26 +400,60 @@ pub fn Vm.relink(mut vm: Vm, id: u32) {
     for x in mro { mb = mb | mid_bloom(x) }
     vm.classes[id.to_u64()].mro_bloom = mb
     vm.classes[id.to_u64()].mro = move mro
+    let cb = mid_bloom(id)
+    if vm.fast.fwd_cls_bloom & cb == cb { vm.forward_cls(id) }
     let subs = vm.classes[id.to_u64()].subs.clone()
-    for s in subs { vm.relink(s) }
-    vm.forward(0)
+    for s in subs { vm.relink_tree(s) }
+}
+
+pub fn Vm.relink(mut vm: Vm, id: u32) {
+    vm.epoch = vm.epoch + 1
+    vm.fast.const_epoch = vm.fast.const_epoch + 1
+    vm.fast.civ_epoch = vm.fast.civ_epoch + 1
+    vm.relink_tree(id)
+    if id == vm.c.object && vm.forwards.len() > 0 { vm.forward_modules() }
 }
 
 /// A module changed: relink every class that has it.
 pub fn Vm.relink_users(mut vm: Vm, m: u32) {
     let hit: Vec<u32> = []
+    let mb = mid_bloom(m)
     for i in 1..vm.classes.len() {
-        if i.to_u32() != m && vm.classes[i].mro.contains(m) { hit.push(i.to_u32()) }
+        if i.to_u32() != m && vm.classes[i].mro_bloom & mb == mb && vm.classes[i].mro.contains(m) { hit.push(i.to_u32()) }
     }
-    vm.relink(m)
-    for h in hit { vm.relink(h) }
+    vm.epoch = vm.epoch + 1
+    vm.fast.const_epoch = vm.fast.const_epoch + 1
+    vm.fast.civ_epoch = vm.fast.civ_epoch + 1
+    vm.relink_tree(m)
+    for h in hit { vm.relink_tree(h) }
+    if m == vm.c.object && vm.forwards.len() > 0 { vm.forward_modules() }
 }
 
-@inline @overflow(wrap) pub fn Vm.class_of(vm: Vm, v: u64) -> u32 {
+/// Compact fast receiver class lookup (small enough to inline into `Vm.steps`).
+@inline(always) @overflow(wrap) pub fn Vm.fast_class_of(vm: Vm, v: u64) -> u32 {
     if v & 255 == 20 { return vm.objs[v >> 8].cls }
     if v & 1 == 1 { return vm.c.integer }
     if v & 255 == 8 { let c = vm.strs[v >> 8].cls; return if c == 0 { vm.c.string } else { c } }
-    if v & 255 == 24 { let meta = vm.classes[v >> 8].meta; if meta != 0 { return meta } }
+    if v & 255 == 24 && vm.fast.ready { return vm.fast.class_meta[v >> 8] }
+    if v & 255 == 16 { let c = vm.hshs[v >> 8].cls; return if c == 0 { vm.c.hash } else { c } }
+    if v & 255 == 12 { let c = vm.arrs[v >> 8].cls; return if c == 0 { vm.c.array } else { c } }
+    vm.class_of_slow(v)
+}
+
+@inline @overflow(wrap) pub fn Vm.class_of(vm: Vm, v: u64) -> u32 {
+    if v & 1 == 1 { return vm.c.integer }
+    let tag = v & 255
+    if tag == 20 { return vm.objs[v >> 8].cls }
+    if tag == 8 { let c = vm.strs[v >> 8].cls; return if c == 0 { vm.c.string } else { c } }
+    if tag == 24 && vm.fast.ready { return vm.fast.class_meta[v >> 8] }
+    if tag == 16 { let c = vm.hshs[v >> 8].cls; return if c == 0 { vm.c.hash } else { c } }
+    if tag == 12 { let c = vm.arrs[v >> 8].cls; return if c == 0 { vm.c.array } else { c } }
+    if tag == 4 { return vm.c.symbol }
+    if tag == 0 {
+        if v == NIL { return vm.c.nil }
+        if v == FALSE { return vm.c.fals }
+        if v == TRUE { return vm.c.tru }
+    }
     vm.class_of_slow(v)
 }
 
@@ -463,6 +508,7 @@ pub fn Vm.singleton(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
         vm.classes[s.to_u64()].single = true
         vm.classes[s.to_u64()].attached = v
         vm.classes[id].meta = s
+        vm.sync_class_meta(id.to_u32())
         vm.epoch = vm.epoch + 1
         return s
     }
@@ -493,7 +539,9 @@ pub fn Vm.singleton(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
     let vc = vm.class_of(v)
     if vc == c { return true }
     let k = vc.to_u64()
-    if vm.classes[k].mro_bloom & mid_bloom(c) == 0 { return false }
+    let mask = mid_bloom(c)
+    if vm.classes[k].mro_bloom & mask != mask { return false }
+    if vm.classes[k].up == c { return true }
     vm.classes[k].mro.contains(c)
 }
 
@@ -623,16 +671,36 @@ pub fn Vm.class_named(mut vm: Vm, name: str) -> u32 {
 
 // ---------- instance variables ----------
 
-pub fn Vm.iv_get(vm: Vm, v: u64, name: u32) -> u64 {
+@overflow(wrap) pub fn Vm.iv_get(vm: Vm, v: u64, name: u32) -> u64 {
     match kind(v) {
         K_OBJECT => {
-            let o = vm.objs[slot(v)]
-            if vm.classes[o.cls.to_u64()].shape.lookup(name) is .Some(i) {
-                if i.to_u64() < o.iv.len() { return o.iv[i.to_u64()] }
+            let oi = slot(v)
+            let cls = vm.objs[oi].cls
+            if vm.fast.ready {
+                let sidx = ((cls.to_u64() * 2654435761u64 ^ name.to_u64() * 40503u64) >> 12) & 4095
+                let e = vm.fast.shape_cache[sidx]
+                if e.cls == cls && e.name == name {
+                    if e.idx != 0 {
+                        let i = (e.idx - 1).to_u64()
+                        return if i < vm.objs[oi].iv.len() { vm.objs[oi].iv[i] } else { UNDEF }
+                    }
+                    if e.epoch == vm.fast.shape_epoch { return UNDEF }
+                }
+            }
+            if vm.classes[cls.to_u64()].shape.lookup(name) is .Some(i) {
+                if i.to_u64() < vm.objs[oi].iv.len() { return vm.objs[oi].iv[i.to_u64()] }
             }
             UNDEF
         },
-        K_CLASS => vm.classes[slot(v)].iv.lookup(name) ?? UNDEF,
+        K_CLASS => {
+            let cs = slot(v).to_u32()
+            if vm.fast.ready {
+                let cidx = ((cs.to_u64() * 2654435761u64 ^ name.to_u64() * 40503u64) >> 12) & 4095
+                let e = vm.fast.civ_cache[cidx]
+                if e.epoch == vm.fast.civ_epoch && e.cls == cs && e.name == name { return e.val }
+            }
+            vm.classes[cs.to_u64()].iv.lookup(name) ?? UNDEF
+        },
         _ => if vm.extra.get_view(v) is .Some(m) { m.lookup(name) ?? UNDEF } else { UNDEF },
     }
 }
@@ -649,17 +717,20 @@ pub fn Vm.iv_set(mut vm: Vm, v: u64, name: u32, x: u64) needs { Os } fails { Rb 
 pub fn Vm.iv_put(mut vm: Vm, v: u64, name: u32, x: u64) {
     match kind(v) {
         K_OBJECT => {
-            let cls = vm.objs[slot(v)].cls.to_u64()
-            let at = match vm.classes[cls].shape.lookup(name) {
-                .Some(i) => i.to_u64(),
-                .None => {
-                    let i = vm.classes[cls].shape.len()
-                    vm.classes[cls].shape.insert(name, i.to_u32())
-                    i
-                },
+            let oi = slot(v)
+            let clsu = vm.objs[oi].cls
+            let cls = clsu.to_u64()
+            let hit = vm.shape_lookup_fast(clsu, name)
+            let at: u64 = if hit != 0 {
+                (hit - 1).to_u64()
+            } else {
+                let i = vm.classes[cls].shape.len()
+                vm.classes[cls].shape.insert(name, i.to_u32())
+                vm.fast.shape_epoch = vm.fast.shape_epoch + 1
+                i
             }
-            while vm.objs[slot(v)].iv.len() <= at { vm.objs[slot(v)].iv.push(UNDEF) }
-            vm.objs[slot(v)].iv[at] = x
+            while vm.objs[oi].iv.len() <= at { vm.objs[oi].iv.push(UNDEF) }
+            vm.objs[oi].iv[at] = x
         },
         K_CLASS => { vm.classes[slot(v)].iv.insert(name, x); vm.fast.civ_epoch = vm.fast.civ_epoch + 1 },
         _ => {

@@ -19,7 +19,7 @@ pub fn Vm.allocate(mut vm: Vm, cls: u32) -> u64 needs { Os } fails { Rb } {
     if vm.classes[c].single { vm.raise("TypeError", "can't create instance of singleton class")? }
     if vm.is_unborn(cls) { vm.raise("TypeError", "can't instantiate uninitialized class")? }
     if cls == vm.c.class { return cls_val(vm.class_new("", 0, false)) }
-    if vm.classes[c].mro.contains(vm.c.module) {
+    if vm.classes[c].mro_bloom & mid_bloom(vm.c.module) == mid_bloom(vm.c.module) && vm.classes[c].mro.contains(vm.c.module) {
         let m = vm.class_new("", 0, true)
         if cls != vm.c.module { vm.classes[m.to_u64()].meta = 0; let s = vm.singleton(cls_val(m))?; vm.classes[s.to_u64()].up = cls; vm.relink(s) }
         return cls_val(m)
@@ -57,6 +57,7 @@ fn class_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.classes[c.to_u64()].shape = move shape
     vm.classes[slot(up)].subs.push(c)
     vm.relink(c)
+    vm.sync_class_meta(c)
     vm.singleton(vm.st[a.at])?
     NIL
 }
@@ -64,7 +65,7 @@ fn class_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn class_new_obj(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let cls = slot(vm.st[a.at]).to_u32()
     let c = cls.to_u64()
-    if vm.classes[c].new_epoch == vm.epoch && !vm.capi.on {
+    if vm.classes[c].new_epoch == vm.epoch && vm.classes[c].new_init != 0 {
         let v = vm.obj_new(cls)
         vm.st[a.at] = v
         let kw = vm.take_kw(a.at + 1)
@@ -78,9 +79,11 @@ fn class_new_obj(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.st[a.at] = v
     let kw = vm.take_kw(a.at + 1)
     let m = vm.find_cached(cls, vm.n.initialize)
-    if !vm.capi.on && cls != vm.c.class && vm.classes[c].base == K_OBJECT && !vm.classes[c].mro.contains(vm.c.module)
+    if !vm.has_c_alloc(cls) && cls != vm.c.class && vm.classes[c].base == K_OBJECT
+        && (vm.classes[c].mro_bloom & mid_bloom(vm.c.module) != mid_bloom(vm.c.module) || !vm.classes[c].mro.contains(vm.c.module))
         && vm.methods[alloc_m.to_u64()].how == .Native && vm.methods[alloc_m.to_u64()].owner == vm.c.class && m != 0 {
         vm.classes[c].new_init = m
+        vm.classes[c].new_kind = 0
         vm.classes[c].new_epoch = vm.epoch
     }
     // A class may have no initialize any more.
@@ -737,8 +740,13 @@ fn Vm.set_vis(mut vm: Vm, a: Args, vis: u8) -> u64 needs { Os } fails { Rb } {
             if own != 0 { vm.methods[m.to_u64()].vis = want; vm.epoch = vm.epoch + 1 } else {
                 let n = vm.def(c.to_u32(), id, Method { fwd: true, ..d }).to_u64()
                 vm.methods[n] = Method { vis: want, name: id, seat: c.to_u32(), fwd: true, ..d }
-                vm.forwards.push((c.to_u32(), id))
-                vm.added(c.to_u32(), id)?
+                let cu = c.to_u32()
+                vm.forwards.push((cu, id))
+                vm.fast.fwd_bloom = vm.fast.fwd_bloom | mid_bloom(id)
+                vm.fast.fwd_cls_bloom = vm.fast.fwd_cls_bloom | mid_bloom(cu)
+                let fi_idx = vm.fast.fwd_by_cls.ensure(cu, [])
+                vm.fast.fwd_by_cls.with_value_mut(fi_idx) { mut list => list.push(id) }
+                vm.added(cu, id)?
             }
         }
         if vis == 3 { vm.singleton_copy(vm.st[a.at], id, d)? }
@@ -755,6 +763,10 @@ fn Vm.singleton_copy(mut vm: Vm, me: u64, id: u32, d: Method) needs { Os } fails
 /// Methods whose visibility alone was set in a class follow what the classes above have now. 0 is every name.
 pub fn Vm.forward(mut vm: Vm, name: u32) {
     if vm.forwards.len() == 0 { return }
+    if name != 0 {
+        let nb = mid_bloom(name)
+        if vm.fast.fwd_bloom & nb != nb { return }
+    }
     for i in 0..vm.forwards.len() {
         let (c, id) = vm.forwards[i]
         if name != 0 && id != name { continue }
@@ -762,6 +774,35 @@ pub fn Vm.forward(mut vm: Vm, name: u32) {
         if m == 0 || !vm.methods[m].fwd { continue }
         let up = vm.find(c, id, c)
         if up == 0 && vm.classes[c.to_u64()].module { up = vm.find(vm.c.object, id, 0) }
+        let vis = vm.methods[m].vis
+        vm.methods[m] = if up == 0 { Method { how: .Gone, ..vm.methods[m] } } else { Method { vis, name: id, seat: c, fwd: true, ..vm.methods[up.to_u64()] } }
+    }
+}
+
+/// Refresh only the forwarded visibility methods owned by class `c`.
+pub fn Vm.forward_cls(mut vm: Vm, c: u32) {
+    let ids = match vm.fast.fwd_by_cls.lookup(c) { .Some(list) => list, .None => { return } }
+    let cu = c.to_u64()
+    let is_mod = vm.classes[cu].module
+    for id in ids {
+        let m = (vm.classes[cu].methods.lookup(id) ?? 0).to_u64()
+        if m == 0 || !vm.methods[m].fwd { continue }
+        let up = vm.find(c, id, c)
+        if up == 0 && is_mod { up = vm.find(vm.c.object, id, 0) }
+        let vis = vm.methods[m].vis
+        vm.methods[m] = if up == 0 { Method { how: .Gone, ..vm.methods[m] } } else { Method { vis, name: id, seat: c, fwd: true, ..vm.methods[up.to_u64()] } }
+    }
+}
+
+/// Refresh forwarded visibility methods on modules (only needed when `Object` itself is relinked).
+pub fn Vm.forward_modules(mut vm: Vm) {
+    for i in 0..vm.forwards.len() {
+        let (c, id) = vm.forwards[i]
+        if !vm.classes[c.to_u64()].module { continue }
+        let m = (vm.classes[c.to_u64()].methods.lookup(id) ?? 0).to_u64()
+        if m == 0 || !vm.methods[m].fwd { continue }
+        let up = vm.find(c, id, c)
+        if up == 0 { up = vm.find(vm.c.object, id, 0) }
         let vis = vm.methods[m].vis
         vm.methods[m] = if up == 0 { Method { how: .Gone, ..vm.methods[m] } } else { Method { vis, name: id, seat: c, fwd: true, ..vm.methods[up.to_u64()] } }
     }
@@ -823,7 +864,7 @@ fn Vm.accessor(mut vm: Vm, a: Args, read: bool, write: bool) -> u64 needs { Os }
 /// With -w, say that a method is about to be written over, unless it lives on under another name.
 @inline(never) pub fn Vm.redefining(mut vm: Vm, c: u32, id: u32, now: Method) needs { Os } fails { Rb } {
     let m = vm.classes[c.to_u64()].methods.lookup(id) ?? 0
-    if m == 0 || vm.global_plain("$$VERBOSE") != TRUE { return }
+    if m == 0 || !vm.fast.verbose { return }
     let d = vm.methods[m.to_u64()]
     if d.how == .Gone || d.fwd || d.root != 0 || d.how == now.how && d.a == now.a && d.val == now.val { return }
     for (name, x) in vm.classes[c.to_u64()].methods.entries() { let e = vm.methods[x.to_u64()]; if name != id && e.how == d.how && e.a == d.a && e.val == d.val { return } }
@@ -855,7 +896,7 @@ fn no_hook(mut vm: Vm, a: Args) -> u64 { NIL }
 fn mod_attr(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let on = if a.n == 2 { vm.st[a.at + 2] } else { NIL }
     if on != TRUE && on != FALSE { return vm.accessor(a, true, false)? }
-    if vm.global_plain("$$VERBOSE") == TRUE { vm.warn("optional boolean argument is obsoleted")? }
+    if vm.fast.verbose { vm.warn("optional boolean argument is obsoleted")? }
     vm.accessor(Args { n: 1, ..a }, true, on == TRUE)?
 }
 /// rb: Module#attr_reader/-1
@@ -1406,7 +1447,7 @@ pub fn Vm.global_get(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
         "$&" | "$`" | "$'" | "$+" => { let c = vm.syms[n.to_u64()].byte(1); vm.match_var(c) },
         "$=" => FALSE,
         _ => { let v = vm.os_global(n)?; if v != UNDEF { v } else if vm.globals.lookup(n) is .Some(x) { x } else {
-            if vm.global_plain("$$VERBOSE") == TRUE && !vm.in_engine(vm.frames[vm.frames.len() - 1].iseq) { vm.warn("global variable `${vm.syms[id.to_u64()]}' not initialized")? }
+            if vm.fast.verbose && !vm.in_engine(vm.frames[vm.frames.len() - 1].iseq) { vm.warn("global variable `${vm.syms[id.to_u64()]}' not initialized")? }
             NIL
         } },
     }
@@ -1433,6 +1474,7 @@ pub fn Vm.global_set(mut vm: Vm, id: u32, v: u64) needs { Os } fails { Rb } {
         "$=" => (),
         _ => { if !vm.set_os_global(n, v)? { vm.globals.insert(n, v) } },
     }
+    if vm.fast.g_verbose != 0 && n == vm.fast.g_verbose { vm.fast.verbose = v == TRUE }
     if vm.evals.watched.len() > 0 { vm.watched(n, v)? }
 }
 /// A global without rules of its own.
@@ -1447,7 +1489,7 @@ pub fn Vm.warn(mut vm: Vm, text: str) needs { Os } fails { Rb } {
 /// Whether bytecode is the engine's own Ruby.
 pub fn Vm.in_engine(vm: Vm, iseq: u32) -> bool { vm.iseqs[iseq.to_u64()].own }
 
-/// The method-level locals a match is remembered in, looking past the engine's own Ruby code.
+/// The method-level locals a match is remembered in, looking past the engine's own Ruby code. NONE if lazy and never written.
 fn Vm.match_env(vm: Vm) -> u64 {
     let i = vm.frames.len()
     while i > 0 {

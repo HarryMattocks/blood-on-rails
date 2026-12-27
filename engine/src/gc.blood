@@ -16,7 +16,8 @@ struct GcRun { at: u64, took: u64, live: u64, slots: u64, by_hand: bool }
 
 /// How many new objects start the next collection.
 pub fn Vm.set_limit(mut vm: Vm) {
-    vm.heap.limit = if vm.heap.tally.asked { 0 } else if vm.heap.tally.off { NONE } else if vm.heap.stress { 1 } else { std.num.max(LEAST, vm.heap.live * 2) }
+    let target = if vm.heap.live < 120000 { vm.heap.live + vm.heap.live / 2 } else { vm.heap.live * 2 + vm.heap.live / 2 }
+    vm.heap.limit = if vm.heap.tally.asked { 0 } else if vm.heap.tally.off { NONE } else if vm.heap.stress { 1 } else { std.num.max(LEAST, target) }
 }
 
 fn Vm.gc_clock(vm: Vm) -> u64 needs { Os } {

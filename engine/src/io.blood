@@ -1339,8 +1339,9 @@ fn io_pread(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let got = vm.by_scheduler("io_pread", vm.io.files[f].owner, NIL, b.len(), place)?
     let r = if got != UNDEF { vm.io_took(got, mut b, 0) } else { Sys.pread(vm.io.files[f].fd, mut b, at) }
     if r < 0 { vm.io_fail(r, "rb_io_pread", f)? }
-    b.truncate(r.to_u64())
-    let s = vm.give_read(into, move b)?
+    let ru = r.to_u64()
+    let out = if b.cap() > ru * 2 + 1024 { b[0..ru].to_vec() } else { b.truncate(ru); move b }
+    let s = vm.give_read(into, move out)?
     if r == 0 { vm.raise("EOFError", "end of file reached")? }
     s
 }

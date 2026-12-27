@@ -65,6 +65,20 @@ pub const OP_SEND_AMP: u32 = 123
 pub const OP_PUTINT: u32 = 124
 pub const OP_PUTSYM: u32 = 125
 pub const OP_PUTBOOL: u32 = 126
+pub const OP_PUTSELF_SEND0: u32 = 127
+pub const OP_GETIVAR_BU: u32 = 128
+pub const OP_GETIVAR_DUP_BIF: u32 = 129
+pub const OP_GETLOC0_BU: u32 = 130
+pub const OP_GETLOC0_BIF: u32 = 131
+pub const OP_CASE_DISPATCH: u32 = 132
+pub const OP_LOC_AREF_LOC: u32 = 133
+pub const OP_EQ_BU: u32 = 134
+pub const OP_NEQ_BU: u32 = 135
+pub const OP_NIL_BU: u32 = 136
+pub const OP_EMPTY_BU: u32 = 137
+pub const OP_NOT_BU: u32 = 138
+pub const OP_NIL_BIF: u32 = 139
+pub const OP_EMPTY_BIF: u32 = 140
 
 pub const FK_NONE: u8 = 0
 pub const FK_CODE: u8 = 1
@@ -87,6 +101,59 @@ pub const FK_IV_GET: u8 = 17
 pub const FK_IV_SET: u8 = 18
 pub const FK_RESPOND_TO: u8 = 19
 pub const FK_CODE_KW0: u8 = 20
+pub const FK_CLASS: u8 = 21
+pub const FK_IS_A: u8 = 22
+pub const FK_MOD_EQQ: u8 = 23
+pub const FK_HASH_KEY: u8 = 24
+pub const FK_THREAD_CUR: u8 = 25
+pub const FK_HASH_FETCH: u8 = 26
+
+pub const MF_UNSET: u8 = 0
+pub const MF_SLOW: u8 = 1
+pub const MF_CODE: u8 = 2
+pub const MF_CODE_OPTS: u8 = 3
+pub const MF_NATIVE: u8 = 4
+pub const MF_READER: u8 = 5
+pub const MF_WRITER: u8 = 6
+pub const MF_TRIV_IVAR: u8 = 7
+pub const MF_TRIV_SELF: u8 = 8
+pub const MF_TRIV_CONST: u8 = 9
+pub const MF_TRIV_ARG0: u8 = 10
+pub const MF_TRIV_SET_IVAR: u8 = 11
+pub const MF_PROC: u8 = 12
+pub const MF_CLASS: u8 = 13
+pub const MF_IS_A: u8 = 14
+pub const MF_MOD_EQQ: u8 = 15
+pub const MF_HASH_KEY: u8 = 16
+pub const MF_HASH_FETCH: u8 = 17
+pub const MF_THREAD_CUR: u8 = 18
+pub const MF_BLOCK_GIVEN: u8 = 19
+pub const MF_IV_GET: u8 = 20
+pub const MF_IV_SET: u8 = 21
+pub const MF_RESPOND_TO: u8 = 22
+pub const MF_NEW: u8 = 23
+
+pub const NEW_SLOW: u8 = 1
+pub const NEW_EMPTY: u8 = 2
+pub const NEW_SET1: u8 = 3
+pub const NEW_CODE: u8 = 4
+
+/// Per-method pre-resolved fast dispatch metadata (valid at `epoch == vm.epoch`).
+/// Shared across monomorphic AND polymorphic call sites (`cls`, `c1`, `c2`, `c3`).
+@derive(Copy) pub struct MethodFast {
+    epoch: u32 = 0,
+    kind: u8 = 0,
+    lead: u8 = 0,
+    bslot: u8 = 0,
+    vis: u8 = 0,
+    arity: i8 = 0,
+    flags: u8 = 0,
+    nloc: u16 = 0,
+    iseq: u32 = 0,
+    cbase: u32 = 0,
+    cref: u32 = 0,
+    a: u32 = 0,
+}
 
 pub const S2P_NONE: u8 = 0
 pub const S2P_READER: u8 = 1
@@ -174,7 +241,29 @@ pub struct BopCheck { bit: u64, cls: u32, mid: u32, orig: u32 }
 @derive(Copy) pub struct RtEntry { cls: u32, id: u32, epoch: u32, res: u8 }
 @derive(Copy) pub struct MCache { cls: u32, mid: u32, epoch: u32, meth: u32 }
 @derive(Copy) pub struct CivEntry { cls: u32, name: u32, epoch: u32, val: u64 }
+@derive(Copy) pub struct ShapeEntry { cls: u32, name: u32, epoch: u32, idx: u32 }
 pub struct SiteExtra { keys: Vec<u64>, c2: u32 = 0, m2: u32 = 0, c3: u32 = 0, m3: u32 = 0, next: u8 = 2, f_env: u64 = NIL }
+
+/// Jump table for `case` chains over literal Integer, Symbol, String, nil, true, false.
+pub struct CaseTable {
+    else_pc: u32,
+    nil_to: u32 = 0,
+    true_to: u32 = 0,
+    false_to: u32 = 0,
+    has_ints: bool = false,
+    has_strs: bool = false,
+    int_min: i64 = 0,
+    int_dense: Vec<u32> = [],
+    int_map: Map<i64, u32> = Map.new<i64, u32>(),
+    sym_map: Map<u32, u32> = Map.new<u32, u32>(),
+    /// String jump table keyed by `hash_bytes(pat) -> index + 1` in `str_entries`, or 0x80000000 on collision.
+    str_map: Map<u64, u32> = Map.new<u64, u32>(),
+    /// Ordered `(pat_lit, target_pc)` for strings (for exact `str_same` verification + collision scan).
+    str_entries: Vec<(u32, u32)> = [],
+    /// Exact ordered `(pat_kind, pat_val_or_lit, target_pc)` for slow fallback when `===` is redefined or refined.
+    /// pat_kind: 0=nil, 1=false, 2=true, 3=lit_idx
+    fallback: Vec<(u8, u32, u32)> = [],
+}
 
 pub const TRIV_NONE: u8 = 0
 pub const TRIV_IVAR: u8 = 1
@@ -225,15 +314,40 @@ pub struct Fast {
     lit_hash: Vec<u64> = [],
     /// Direct-mapped respond_to? cache (256 entries, keyed by (cls, id) at vm.epoch).
     rt_cache: Vec<RtEntry> = [],
-    /// Global 64K 2-way set-associative method lookup cache behind inline caches.
+    /// Global 32K 2-way set-associative method lookup cache behind inline caches.
     mcache: Vec<MCache> = [],
-    /// Flat contiguous bytecode buffer for all decoded iseqs (index 0 is dummy padding).
-    code: Vec<u32> = [],
+    /// Per-method pre-resolved fast dispatch table (indexed by Method id).
+    mfast: Vec<MethodFast> = [],
+    /// Cached `$VERBOSE` global ID and boolean state (`$VERBOSE == true`).
+    g_verbose: u32 = 0,
+    verbose: bool = false,
+    c_thread: u32 = 0,
+    /// Flat contiguous bytecode buffer (little-endian u32 words stored as bytes, index 0 is 4-byte dummy padding).
+    code: Vec<u8> = [],
+    /// Bumped whenever `code` grows or changes (signals `Vm.steps` to refresh raw base pointer `Mem.at(vm.fast.code)`).
+    code_gen: u32 = 1,
     /// Cold call-site side table (keyword names, 3rd/4th polymorphic entries, define_method env).
     site_extra: Vec<SiteExtra> = [],
     /// Class-level instance variable cache (4096 entries, invalidated on Class.iv write/remove/GC).
     civ_epoch: u32 = 1,
     civ_cache: Vec<CivEntry> = [],
+    /// Compact parallel table of `class_of(cls_val(id))` (4 bytes per class, fits in L1d).
+    class_meta: Vec<u32> = [],
+    /// Direct-mapped 4096-entry `(cls, iv_name) -> shape_idx + 1` cache (0 = missing at shape_epoch).
+    shape_epoch: u32 = 1,
+    shape_cache: Vec<ShapeEntry> = [],
+    /// Bloom filters and per-class index for `Vm.forwards` (eliminates O(N^2) scans during boot).
+    fwd_bloom: u64 = 0,
+    fwd_cls_bloom: u64 = 0,
+    fwd_by_cls: Map<u32, Vec<u32>> = Map.new<u32, Vec<u32>>(),
+    /// Reusable jump-target bitmap for `specialize_code`.
+    spec_targets: Vec<bool> = [],
+    /// Jump tables for `OP_CASE_DISPATCH`.
+    case_tables: Vec<CaseTable> = [],
+    /// Reusable 64 KB path buffer for `File.realpath`/`File.readlink` (avoids 64 KB buffer per path string!).
+    path_buf: Vec<u8> = [],
+    /// Previous `vm.im.more.len()` seen at GC, to trim excess Vec doubling slack once loading settles.
+    last_more_len: u64 = 0,
     /// Pre-interned operator names for specializing instructions during decode.
     op_plus: u32 = 0, op_minus: u32 = 0, op_mult: u32 = 0, op_div: u32 = 0, op_mod: u32 = 0,
     op_lt: u32 = 0, op_le: u32 = 0, op_gt: u32 = 0, op_ge: u32 = 0, op_eq: u32 = 0, op_neq: u32 = 0,
@@ -251,13 +365,89 @@ pub struct Fast {
     op_begin: u32 = 0, op_end: u32 = 0, op_exclude_end: u32 = 0, op_byteoffset: u32 = 0,
     op_group_index: u32 = 0, op_at_text: u32 = 0,
     op_g_slash: u32 = 0, op_g_semi: u32 = 0, op_g_comma: u32 = 0, op_source: u32 = 0, op_encode: u32 = 0,
+    op_eval: u32 = 0, op_binding: u32 = 0, op_local_vars: u32 = 0, op_proc: u32 = 0, op_lambda: u32 = 0,
+    op_send: u32 = 0, op_dunder_send: u32 = 0, op_public_send: u32 = 0,
+    op_inst_eval: u32 = 0, op_cls_eval: u32 = 0, op_mod_eval: u32 = 0,
+    op_inst_exec: u32 = 0, op_cls_exec: u32 = 0, op_mod_exec: u32 = 0,
+    op_class: u32 = 0, op_is_a: u32 = 0, op_kind_of: u32 = 0,
+    op_key_q: u32 = 0, op_has_key: u32 = 0, op_include: u32 = 0, op_member: u32 = 0,
+    op_fetch: u32 = 0, op_cur_thread: u32 = 0,
+    op_begin_byte: u32 = 0, op_end_byte: u32 = 0, op_match_start: u32 = 0,
+    op_g_last: u32 = 0, op_then: u32 = 0, op_to_regexp: u32 = 0,
+    m_thread_cur: u32 = 0, m_thread_dunder_cur: u32 = 0,
 }
 
-/// Append a finalized bytecode sequence to the flat `vm.fast.code` buffer and return its non-zero start offset.
+/// Recompute `vm.fast.class_meta[id]` and propagate to subclasses with `meta == 0`.
+pub fn Vm.sync_class_meta(mut vm: Vm, id: u32) {
+    let u = id.to_u64()
+    while vm.fast.class_meta.len() <= u { vm.fast.class_meta.push(0) }
+    let meta = vm.classes[u].meta
+    let eff: u32 = if meta != 0 {
+        meta
+    } else if vm.classes[u].module {
+        vm.c.module
+    } else {
+        let up = vm.classes[u].up
+        if up != 0 && up.to_u64() < vm.fast.class_meta.len() && vm.fast.class_meta[up.to_u64()] != 0 {
+            vm.fast.class_meta[up.to_u64()]
+        } else {
+            vm.c.class
+        }
+    }
+    vm.fast.class_meta[u] = eff
+    let nsubs = vm.classes[u].subs.len()
+    for i in 0..nsubs {
+        let sub = vm.classes[u].subs[i]
+        if vm.classes[sub.to_u64()].meta == 0 { vm.sync_class_meta(sub) }
+    }
+}
+
+/// Refresh the entire `vm.fast.class_meta` table (called once after bootstrap sets `vm.c.class`/`vm.c.module`).
+pub fn Vm.refresh_all_class_meta(mut vm: Vm) {
+    let n = vm.classes.len()
+    vm.fast.class_meta = Vec.filled<u32>(n, 0)
+    for id in 0..n {
+        let meta = vm.classes[id].meta
+        if meta != 0 {
+            vm.fast.class_meta[id] = meta
+        } else if vm.classes[id].module {
+            vm.fast.class_meta[id] = vm.c.module
+        } else {
+            let up = vm.classes[id].up
+            let found = vm.c.class
+            while up != 0 {
+                let am = vm.classes[up.to_u64()].meta
+                if am != 0 { found = am; break }
+                up = vm.classes[up.to_u64()].up
+            }
+            vm.fast.class_meta[id] = found
+        }
+    }
+}
+
+/// Read one u32 bytecode word at word index `idx` from `vm.fast.code`.
+@inline(always) pub fn Vm.code_word(vm: Vm, idx: u64) -> u32 {
+    std.bytes.load_u32_le(vm.fast.code, idx << 2u64)
+}
+
+/// Write one u32 bytecode word at word index `idx` in `vm.fast.code`.
+@inline fn Vm.code_put_word(mut vm: Vm, idx: u64, w: u32) {
+    let at = idx << 2u64
+    vm.fast.code[at] = (w & 255).to_u8()
+    vm.fast.code[at + 1] = (w >> 8 & 255).to_u8()
+    vm.fast.code[at + 2] = (w >> 16 & 255).to_u8()
+    vm.fast.code[at + 3] = (w >> 24).to_u8()
+}
+
+/// Append a finalized bytecode sequence to the flat `vm.fast.code` buffer and return its non-zero word offset.
 pub fn Vm.pack_code(mut vm: Vm, code: [u32]) -> u32 {
-    if vm.fast.code.len() == 0 { vm.fast.code.push(0) }
-    let at = vm.fast.code.len().to_u32()
-    for w in code { vm.fast.code.push(w) }
+    if vm.fast.code.len() == 0 { vm.fast.code.push_u32_le(0) }
+    let at = (vm.fast.code.len() / 4).to_u32()
+    for w in code { vm.fast.code.push_u32_le(w) }
+    // Pad 8 extra bytes so 64-bit fetches at the final instruction stay in bounds.
+    vm.fast.code.push_u32_le(0)
+    vm.fast.code.push_u32_le(0)
+    vm.fast.code_gen = vm.fast.code_gen + 1
     at
 }
 
@@ -265,7 +455,10 @@ pub fn Vm.pack_code(mut vm: Vm, code: [u32]) -> u32 {
 pub fn Vm.set_code(mut vm: Vm, s: u64, pc: u64, word: u32) {
     vm.iseqs[s].code[pc] = word
     let base = vm.iseqs[s].code_at.to_u64()
-    if base != 0 { vm.fast.code[base + pc] = word }
+    if base != 0 {
+        vm.code_put_word(base + pc, word)
+        vm.fast.code_gen = vm.fast.code_gen + 1
+    }
 }
 
 /// Replace `vm.iseqs[s].code` and mirror the change into `vm.fast.code`.
@@ -273,7 +466,8 @@ pub fn Vm.replace_code(mut vm: Vm, s: u64, code: Vec<u32>) {
     let base = vm.iseqs[s].code_at.to_u64()
     let n = code.len()
     if base != 0 && n == vm.iseqs[s].code.len() {
-        for i in 0..n { vm.fast.code[base + i] = code[i] }
+        for i in 0..n { vm.code_put_word(base + i, code[i]) }
+        vm.fast.code_gen = vm.fast.code_gen + 1
     } else if base != 0 {
         let new_at = vm.pack_code(code)
         vm.iseqs[s].code_at = new_at
@@ -283,6 +477,11 @@ pub fn Vm.replace_code(mut vm: Vm, s: u64, code: Vec<u32>) {
         }
         for k in 0..vm.prcs.len() {
             if vm.prcs[k].fast_bs == su { vm.prcs[k].fast_cbase = new_at }
+        }
+        for k in 0..vm.fast.mfast.len() {
+            if vm.fast.mfast[k].iseq == su && (vm.fast.mfast[k].kind == MF_CODE || vm.fast.mfast[k].kind == MF_CODE_OPTS || vm.fast.mfast[k].kind == MF_PROC) {
+                vm.fast.mfast[k].cbase = new_at
+            }
         }
     }
     vm.iseqs[s].code = code.clone()
@@ -376,11 +575,43 @@ pub fn Vm.init_bops(mut vm: Vm) {
     vm.fast.op_g_comma = vm.intern("$$,")
     vm.fast.op_source = vm.intern("source")
     vm.fast.op_encode = vm.intern("encode")
+    vm.fast.op_eval = vm.intern("eval")
+    vm.fast.op_binding = vm.intern("binding")
+    vm.fast.op_local_vars = vm.intern("local_variables")
+    vm.fast.op_proc = vm.intern("proc")
+    vm.fast.op_lambda = vm.intern("lambda")
+    vm.fast.op_send = vm.intern("send")
+    vm.fast.op_dunder_send = vm.intern("__send__")
+    vm.fast.op_public_send = vm.intern("public_send")
+    vm.fast.op_inst_eval = vm.intern("instance_eval")
+    vm.fast.op_cls_eval = vm.intern("class_eval")
+    vm.fast.op_mod_eval = vm.intern("module_eval")
+    vm.fast.op_inst_exec = vm.intern("instance_exec")
+    vm.fast.op_cls_exec = vm.intern("class_exec")
+    vm.fast.op_mod_exec = vm.intern("module_exec")
+    vm.fast.op_class = vm.intern("class")
+    vm.fast.op_is_a = vm.intern("is_a?")
+    vm.fast.op_kind_of = vm.intern("kind_of?")
+    vm.fast.op_key_q = vm.intern("key?")
+    vm.fast.op_has_key = vm.intern("has_key?")
+    vm.fast.op_include = vm.intern("include?")
+    vm.fast.op_member = vm.intern("member?")
+    vm.fast.op_fetch = vm.intern("fetch")
+    vm.fast.op_cur_thread = vm.intern("__current")
+    vm.fast.op_begin_byte = vm.intern("__begin_byte")
+    vm.fast.op_end_byte = vm.intern("__end_byte")
+    vm.fast.op_match_start = vm.intern("__match_start?")
+    vm.fast.op_g_last = vm.intern("$$_")
+    vm.fast.op_then = vm.intern("then")
+    vm.fast.op_to_regexp = vm.intern("to_regexp")
+    vm.fast.g_verbose = vm.intern("$$VERBOSE")
     let def_mid = vm.fast.op_default
 
     vm.fast.rt_cache = Vec.filled<RtEntry>(256, RtEntry { cls: 0, id: 0, epoch: 0, res: 0 })
-    vm.fast.mcache = Vec.filled<MCache>(16384, MCache { cls: 0, mid: 0, epoch: 0, meth: 0 })
+    vm.fast.mcache = Vec.filled<MCache>(32768, MCache { cls: 0, mid: 0, epoch: 0, meth: 0 })
     vm.fast.civ_cache = Vec.filled<CivEntry>(4096, CivEntry { cls: 0, name: 0, epoch: 0, val: UNDEF })
+    vm.fast.shape_cache = Vec.filled<ShapeEntry>(4096, ShapeEntry { cls: 0, name: 0, epoch: 0, idx: 0 })
+    vm.refresh_all_class_meta()
     vm.fast.bop_checks.clear()
     vm.fast.bop_all = 18446744073709551615u64
 
@@ -476,24 +707,40 @@ pub fn Vm.init_bops(mut vm: Vm) {
     vm.bop_watch(BOP_CASE_EQQ, csym, vm.n.eqq)
     vm.bop_watch(BOP_CASE_EQQ, ci, vm.n.eqq)
     vm.bop_watch(BOP_CASE_EQQ, cs, vm.n.eqq)
+    vm.bop_watch(BOP_CASE_EQQ, cnil, vm.n.eqq)
+    vm.bop_watch(BOP_CASE_EQQ, ctru, vm.n.eqq)
+    vm.bop_watch(BOP_CASE_EQQ, cfal, vm.n.eqq)
     vm.bop_watch(BOP_CASE_EQQ, vm.c.module, vm.n.eqq)
     vm.bop_watch(BOP_CASE_EQQ, vm.c.class, vm.n.eqq)
 
     vm.fast.ready = true
     vm.fast.boot = vm.methods.len().to_u32()
     vm.fast.boot_classes = vm.classes.len().to_u32()
+    let thr_cls = vm.class_named("Thread")
+    vm.fast.c_thread = thr_cls
+    if thr_cls != 0 {
+        let thr_meta = vm.class_of(cls_val(thr_cls))
+        vm.fast.m_thread_cur = vm.find(thr_meta, vm.intern("current"), 0)
+        vm.fast.m_thread_dunder_cur = vm.find(thr_meta, vm.fast.op_cur_thread, 0)
+    }
+    vm.fast.verbose = vm.global_plain("$$VERBOSE") == TRUE
     vm.fast.bop_epoch = 0
     vm.refresh_bops()
     // Specialize any core-library iseqs decoded before boot finished (e.g. Array#each, Integer#times) and pack flat code.
     vm.fast.code.clear()
-    vm.fast.code.push(0)
+    vm.fast.code.push_u32_le(0)
+    vm.fast.code_gen = vm.fast.code_gen + 1
     for i in 0..vm.iseqs.len() {
         let code = std.mem.take(mut vm.iseqs[i].code)
         if code.len() >= 2 { code.truncate(code.len() - 2) }
         let opts = vm.iseqs[i].opts.clone()
         let catches = vm.iseqs[i].catches.clone()
         let locals = vm.iseqs[i].locals
+        let bslot = vm.iseqs[i].block
         vm.specialize_code(mut code, locals, opts, catches)
+        let (no_out, no_cap) = vm.analyze_env_flags(code, bslot, catches)
+        vm.iseqs[i].no_outer = no_out
+        vm.iseqs[i].no_capture = no_cap
         code.push(55)
         code.push(0)
         let at = vm.pack_code(code)
@@ -579,11 +826,128 @@ pub fn Vm.specialize_send(vm: Vm, si: u64) -> u32 {
 /// Rewrite eligible ops and fuse common superinstructions in a decoded Iseq.
 pub fn Vm.specialize_iseq(mut vm: Vm, mut s: Iseq) {
     vm.specialize_code(mut s.code, s.locals, s.opts, s.catches)
+    let (no_out, no_cap) = vm.analyze_env_flags(s.code, s.block, s.catches)
+    s.no_outer = no_out
+    s.no_capture = no_cap
+}
+
+/// Check whether an iseq (after specialization) accesses any outer Env (`no_outer`) or can capture a passed block (`no_capture`).
+fn Vm.analyze_env_flags(vm: Vm, code: [u32], bslot: u32, catches: [Catch]) -> (bool, bool) {
+    let no_out = catches.len() == 0
+    let no_cap = bslot == 0
+    let n = code.len()
+    let pc: u64 = 0
+    while pc < n && (no_out || no_cap) {
+        let op = code[pc]
+        let step: u64 = match op {
+            OP_YIELD_PLAIN | OP_PUTINT | OP_PUTSYM | OP_PUTBOOL | OP_CASE_DISPATCH => 2,
+            OP_PUTSELF_SEND0 | OP_GETIVAR_BU => 4,
+            OP_GETLOC0_BU | OP_GETLOC0_BIF | OP_AREF_STR | OP_LTLT_STR | OP_LT_BIF | OP_LT_BU | OP_GETCONST_LEX
+                | OP_EQ_BU | OP_NEQ_BU | OP_NIL_BU | OP_EMPTY_BU | OP_NOT_BU | OP_NIL_BIF | OP_EMPTY_BIF => 5,
+            OP_GETIVAR_DUP_BIF => 6,
+            OP_GETCONST_QUAL | OP_LOC_LEAVE => 4,
+            OP_SELF_ARY_AT_LOC => 7,
+            OP_LOC_OP_LIT => 8,
+            OP_SELF_LOC_OP_LIT | OP_LOC_LT_SELF_BIF | OP_LOC_AREF_LOC => 9,
+            OP_LOC_LT_LIT_BIF | OP_LOC_LT_LIT_BU => 10,
+            OP_LOC_ADD_LIT_SET => 11,
+            OP_LOC_ADD_LOC_SET | OP_LOC_LT_ARYSIZE_BIF => 12,
+            OP_LOC1_ADD_LOC0_SET1 => 13,
+            OP_LOC1_ADD_LOC0_SET1_LEAVE => 14,
+            _ => if op >= 64 { 3 } else { 1 + operands(op).len() },
+        }
+        if op == 1 || op == 2 || op == 3 || op == 4 || op == 5 {
+            if code[pc + 2] != 0 { no_out = false }
+        } else if op == 56 && code[pc + 1] != 3 {
+            no_out = false
+        } else if op == OP_GETLOC1 || op == OP_SETLOC1 || op == OP_LOC1_ADD_LOC0_SET1 || op == OP_LOC1_ADD_LOC0_SET1_LEAVE
+            || op == 6 || op == 7 || op == 43 || op == 48 || op == 49 || op == 50 || op == 53 || op == 54 || op == 61
+            || op == OP_SUPER_PLAIN || op == OP_SUPER_KW || op == OP_YIELD_PLAIN || op == OP_SEND_BLK || op == OP_SEND_AMP {
+            if op != OP_YIELD_PLAIN && op != 54 { no_out = false } else { no_out = false }
+            if op == 48 || op == 49 || op == 50 || op == 53 || op == OP_SUPER_PLAIN || op == OP_SUPER_KW || op == 61 { no_cap = false }
+        } else if op == 51 || op == OP_SEND_PLAIN || op == OP_SEND_KW || op == OP_PUTSELF_SEND0 {
+            let si = if op == OP_SEND_PLAIN { (code[pc + 1] & 16777215).to_u64() } else { code[pc + 1].to_u64() }
+            if op == 51 && code[pc + 2] != 0 { no_out = false }
+            let mid = vm.sites[si].mid
+            if mid == vm.fast.op_eval || mid == vm.fast.op_binding || mid == vm.fast.op_local_vars
+                || mid == vm.fast.op_proc || mid == vm.fast.op_lambda || mid == vm.n.new
+                || mid == vm.fast.op_send || mid == vm.fast.op_dunder_send || mid == vm.fast.op_public_send
+                || mid == vm.fast.op_inst_eval || mid == vm.fast.op_cls_eval || mid == vm.fast.op_mod_eval
+                || mid == vm.fast.op_inst_exec || mid == vm.fast.op_cls_exec || mid == vm.fast.op_mod_exec
+                || mid == vm.fast.op_block_given || mid == vm.fast.op_iterator {
+                no_out = false
+                if mid != vm.fast.op_block_given && mid != vm.fast.op_iterator { no_cap = false }
+            }
+        } else if op == OP_CASE_DISPATCH {
+            // Jump table replaces a contiguous sequence up to else_pc.
+            pc = vm.fast.case_tables[code[pc + 1].to_u64()].else_pc.to_u64()
+            continue
+        }
+        pc = pc + step
+    }
+    (no_out, no_cap)
+}
+
+/// Inspect a single `when` branch starting at `pc` inside Pass 3.
+/// Returns `(next_pc, pat_kind, pat_val_or_lit, target_pc)` or `(0, 0, 0, 0)` if not a fusible literal `when`.
+/// pat_kind: 0=nil, 1=false, 2=true, 3=int_lit, 4=sym_lit, 5=str_lit
+fn Vm.match_case_when(vm: Vm, code: [u32], n: u64, pc: u64, targets: [bool], first: bool) -> (u64, u8, u32, u32) {
+    if !first && targets[pc] { return (0, 0, 0, 0) }
+    let op = code[pc]
+    let p_len: u64 = 0
+    let pkind: u8 = 0
+    let pval: u32 = 0
+    if op == 16 {
+        p_len = 1; pkind = 0; pval = 0
+    } else if op == 18 {
+        if pc + 2 > n { return (0, 0, 0, 0) }
+        let lit = code[pc + 1]
+        let at_v = vm.im.values[lit.to_u64()].to_u64()
+        let tag = vm.im.at(at_v)
+        if tag == 0 { pkind = 0; pval = lit }
+        else if tag == 1 { pkind = 1; pval = lit }
+        else if tag == 2 { pkind = 2; pval = lit }
+        else if tag == 3 {
+            let iv = vm.im.at64(at_v + 4)
+            if !fits(iv) { return (0, 0, 0, 0) }
+            pkind = 3; pval = lit
+        } else if tag == 7 {
+            pkind = 4; pval = lit
+        } else if tag == 6 {
+            pkind = 5; pval = lit
+        } else {
+            return (0, 0, 0, 0)
+        }
+        p_len = 2
+    } else if op == 20 {
+        if pc + 2 > n { return (0, 0, 0, 0) }
+        let lit = code[pc + 1]
+        let at_v = vm.im.values[lit.to_u64()].to_u64()
+        if vm.im.at(at_v) != 6 { return (0, 0, 0, 0) }
+        p_len = 2; pkind = 5; pval = lit
+    } else {
+        return (0, 0, 0, 0)
+    }
+    let p1 = pc + p_len
+    if p1 + 7 > n { return (0, 0, 0, 0) }
+    if targets[p1] || targets[p1 + 2] || targets[p1 + 5] { return (0, 0, 0, 0) }
+    // topn 1 (40 1) + OP_SEND_PLAIN (mid == ===, argc == 1) + branchif target (58 target)
+    if code[p1] != 40 || code[p1 + 1] != 1 { return (0, 0, 0, 0) }
+    if code[p1 + 2] != OP_SEND_PLAIN { return (0, 0, 0, 0) }
+    let packed = code[p1 + 3]
+    if (packed >> 24) != 1 { return (0, 0, 0, 0) }
+    let si = (packed & 16777215).to_u64()
+    if vm.sites[si].mid != vm.n.eqq { return (0, 0, 0, 0) }
+    if code[p1 + 5] != 58 { return (0, 0, 0, 0) }
+    let target = code[p1 + 6]
+    (p1 + 7, pkind, pval, target)
 }
 
 fn Vm.specialize_code(mut vm: Vm, mut code: Vec<u32>, locals: u32, opts: [u32], catches: [Catch]) {
     let n = code.len()
-    let targets = Vec.filled<bool>(n + 1, false)
+    let targets = std.mem.take(mut vm.fast.spec_targets)
+    targets.clear()
+    for _ in 0..(n + 1) { targets.push(false) }
     for o in opts { if o.to_u64() < n { targets[o.to_u64()] = true } }
     for c in catches {
         if c.from.to_u64() < n { targets[c.from.to_u64()] = true }
@@ -694,6 +1058,13 @@ fn Vm.specialize_code(mut vm: Vm, mut code: Vec<u32>, locals: u32, opts: [u32], 
                 code[pc + 2] = code[pc + 9]
                 pc = pc + 10; continue
             }
+            // 9 words: getloc0(a) + getloc0(b) + OP_AREF (`arr[idx]`)
+            if pc + 9 <= n && !targets[pc + 3] && !targets[pc + 6]
+                && code[pc + 3] == OP_GETLOC0 && code[pc + 6] == OP_AREF {
+                code[pc] = OP_LOC_AREF_LOC
+                code[pc + 2] = code[pc + 4]
+                pc = pc + 9; continue
+            }
             // 9 words: getloc0 + putself + OP_LT + branchif  (`while i < self`)
             if pc + 9 <= n && !targets[pc + 3] && !targets[pc + 4] && !targets[pc + 7]
                 && code[pc + 3] == 17 && code[pc + 4] == OP_LT && code[pc + 7] == 58 {
@@ -710,9 +1081,29 @@ fn Vm.specialize_code(mut vm: Vm, mut code: Vec<u32>, locals: u32, opts: [u32], 
                     pc = pc + 8; continue
                 }
             }
+            // 5 words: getloc0 + branchunless / branchif (`if x` / `unless x`)
+            if pc + 5 <= n && !targets[pc + 3] && (code[pc + 3] == 59 || code[pc + 3] == 58) {
+                code[pc] = if code[pc + 3] == 59 { OP_GETLOC0_BU } else { OP_GETLOC0_BIF }
+                code[pc + 2] = code[pc + 4]
+                pc = pc + 5; continue
+            }
             // 4 words: getloc0 + leave  (`return n`)
             if pc + 4 <= n && !targets[pc + 3] && code[pc + 3] == 55 {
                 code[pc] = OP_LOC_LEAVE
+                pc = pc + 4; continue
+            }
+        } else if op == 8 {
+            // 6 words: getivar + dup + branchif + pop (`@x ||= ...`)
+            if pc + 6 <= n && !targets[pc + 2] && !targets[pc + 3] && !targets[pc + 5]
+                && code[pc + 2] == 36 && code[pc + 3] == 58 && code[pc + 5] == 35 {
+                code[pc] = OP_GETIVAR_DUP_BIF
+                code[pc + 2] = code[pc + 4]
+                pc = pc + 6; continue
+            }
+            // 4 words: getivar + branchunless (`if @x`)
+            if pc + 4 <= n && !targets[pc + 2] && code[pc + 2] == 59 {
+                code[pc] = OP_GETIVAR_BU
+                code[pc + 2] = code[pc + 3]
                 pc = pc + 4; continue
             }
         } else if op == OP_GETLOC1 {
@@ -750,6 +1141,121 @@ fn Vm.specialize_code(mut vm: Vm, mut code: Vec<u32>, locals: u32, opts: [u32], 
                 code[pc] = OP_SELF_ARY_AT_LOC
                 pc = pc + 7; continue
             }
+            // 4 words: putself + OP_SEND_PLAIN (argc == 0)  (`self.foo` / `foo`)
+            if pc + 4 <= n && !targets[pc + 1] && code[pc + 1] == OP_SEND_PLAIN && (code[pc + 2] >> 24) == 0 {
+                code[pc] = OP_PUTSELF_SEND0
+                code[pc + 1] = code[pc + 2] & 16777215
+                pc = pc + 4; continue
+            }
+        } else if (op == 16 || op == 18 || op == 20) && vm.fast.ready {
+            // Check for a `case` chain of >= 3 consecutive literal `when` branches.
+            let (np0, k0, v0, t0) = vm.match_case_when(code, n, pc, targets, true)
+            if np0 != 0 {
+                let (np1, k1, v1, t1) = vm.match_case_when(code, n, np0, targets, false)
+                if np1 != 0 {
+                    let (np2, k2, v2, t2) = vm.match_case_when(code, n, np1, targets, false)
+                    if np2 != 0 {
+                        let items: Vec<(u8, u32, u32)> = [(k0, v0, t0), (k1, v1, t1), (k2, v2, t2)]
+                        let cur = np2
+                        while cur < n {
+                            let (npk, kk, vk, tk) = vm.match_case_when(code, n, cur, targets, false)
+                            if npk == 0 { break }
+                            items.push((kk, vk, tk))
+                            cur = npk
+                        }
+                        let tbl = CaseTable { else_pc: cur.to_u32() }
+                        let int_pairs: Vec<(i64, u32)> = []
+                        let min_i: i64 = std.i64.MAX
+                        let max_i: i64 = std.i64.MIN
+                        for (kk, vk, tk) in items {
+                            if kk == 0 {
+                                tbl.fallback.push((0, 0, tk))
+                                if tbl.nil_to == 0 { tbl.nil_to = tk + 1 }
+                            } else if kk == 1 {
+                                tbl.fallback.push((1, 0, tk))
+                                if tbl.false_to == 0 { tbl.false_to = tk + 1 }
+                            } else if kk == 2 {
+                                tbl.fallback.push((2, 0, tk))
+                                if tbl.true_to == 0 { tbl.true_to = tk + 1 }
+                            } else if kk == 3 {
+                                tbl.fallback.push((3, vk, tk))
+                                tbl.has_ints = true
+                                let iv = vm.im.at64(vm.im.values[vk.to_u64()].to_u64() + 4)
+                                if iv < min_i { min_i = iv }
+                                if iv > max_i { max_i = iv }
+                                int_pairs.push((iv, tk))
+                            } else if kk == 4 {
+                                tbl.fallback.push((3, vk, tk))
+                                let a_str = vm.im.at(vm.im.values[vk.to_u64()].to_u64() + 4)
+                                let sid = vm.sym_text(a_str)
+                                if !tbl.sym_map.contains(sid) { tbl.sym_map.insert(sid, tk + 1) }
+                            } else if kk == 5 {
+                                tbl.fallback.push((3, vk, tk))
+                                tbl.has_strs = true
+                                let a_str = vm.im.at(vm.im.values[vk.to_u64()].to_u64() + 4)
+                                let h = hash_bytes(vm.im.text(a_str))
+                                let idx = tbl.str_entries.len().to_u32()
+                                tbl.str_entries.push((vk, tk))
+                                if tbl.str_map.lookup(h) is .Some(_) {
+                                    tbl.str_map.insert(h, 2147483648u32)
+                                } else {
+                                    tbl.str_map.insert(h, idx + 1)
+                                }
+                            }
+                        }
+                        if int_pairs.len() > 0 {
+                            let span = if max_i >= min_i && (max_i - min_i) <= 8192 { (max_i - min_i + 1).to_u64() } else { 99999u64 }
+                            if span <= 8192 && int_pairs.len() >= 3 {
+                                tbl.int_min = min_i
+                                tbl.int_dense = Vec.filled<u32>(span, 0)
+                                for (iv, tk) in int_pairs {
+                                    let idx = (iv - min_i).to_u64()
+                                    if tbl.int_dense[idx] == 0 { tbl.int_dense[idx] = tk + 1 }
+                                }
+                            } else {
+                                for (iv, tk) in int_pairs {
+                                    if !tbl.int_map.contains(iv) { tbl.int_map.insert(iv, tk + 1) }
+                                }
+                            }
+                        }
+                        let tid = vm.fast.case_tables.len().to_u32()
+                        vm.fast.case_tables.push(move tbl)
+                        code[pc] = OP_CASE_DISPATCH
+                        code[pc + 1] = tid
+                        pc = cur; continue
+                    }
+                }
+            }
+            if op == 20 && pc + 5 <= n && !targets[pc + 2] && code[pc + 2] == OP_AREF {
+                code[pc] = OP_AREF_STR
+                pc = pc + 5; continue
+            } else if op == 20 && pc + 5 <= n && !targets[pc + 2] && code[pc + 2] == OP_LTLT {
+                code[pc] = OP_LTLT_STR
+                pc = pc + 5; continue
+            } else if op == 16 && pc + 5 <= n && !targets[pc + 1] && !targets[pc + 3]
+                && code[pc + 1] == 18 && vm.im.at(vm.im.values[code[pc + 2].to_u64()].to_u64()) == 2 && code[pc + 3] == 12 {
+                code[pc] = OP_GETCONST_LEX
+                pc = pc + 5; continue
+            } else if op == 18 && pc + 4 <= n && !targets[pc + 2]
+                && vm.im.at(vm.im.values[code[pc + 1].to_u64()].to_u64()) == 1 && code[pc + 2] == 12 {
+                code[pc] = OP_GETCONST_QUAL
+                pc = pc + 4; continue
+            } else if op == 18 {
+                let at_v = vm.im.values[code[pc + 1].to_u64()].to_u64()
+                let tag = vm.im.at(at_v)
+                if tag == 1 { code[pc] = OP_PUTBOOL; code[pc + 1] = 0 }
+                else if tag == 2 { code[pc] = OP_PUTBOOL; code[pc + 1] = 1 }
+                else if tag == 3 {
+                    let iv = vm.im.at64(at_v + 4)
+                    if iv >= -2147483648 && iv <= 2147483647 {
+                        code[pc] = OP_PUTINT
+                        code[pc + 1] = iv.to_i32().to_u32()
+                    }
+                } else if tag == 7 {
+                    code[pc] = OP_PUTSYM
+                    code[pc + 1] = vm.sym_text(vm.im.at(at_v + 4))
+                }
+            }
         } else if op == 20 && pc + 5 <= n && !targets[pc + 2] && code[pc + 2] == OP_AREF {
             // 5 words: putstring + OP_AREF  (`h["literal"]`)
             code[pc] = OP_AREF_STR
@@ -763,6 +1269,31 @@ fn Vm.specialize_code(mut vm: Vm, mut code: Vec<u32>, locals: u32, opts: [u32], 
             code[pc] = if code[pc + 3] == 58 { OP_LT_BIF } else { OP_LT_BU }
             code[pc + 2] = code[pc + 4]
             pc = pc + 5; continue
+        } else if op == OP_EQ && pc + 5 <= n && !targets[pc + 3] && code[pc + 3] == 59 {
+            // 5 words: OP_EQ + branchunless (`if x == y`)
+            code[pc] = OP_EQ_BU
+            code[pc + 2] = code[pc + 4]
+            pc = pc + 5; continue
+        } else if op == OP_NEQ && pc + 5 <= n && !targets[pc + 3] && code[pc + 3] == 59 {
+            // 5 words: OP_NEQ + branchunless (`if x != y`)
+            code[pc] = OP_NEQ_BU
+            code[pc + 2] = code[pc + 4]
+            pc = pc + 5; continue
+        } else if op == OP_NIL && pc + 5 <= n && !targets[pc + 3] && (code[pc + 3] == 59 || code[pc + 3] == 58) {
+            // 5 words: OP_NIL + branchunless/branchif (`if x.nil?` / `return if x.nil?`)
+            code[pc] = if code[pc + 3] == 59 { OP_NIL_BU } else { OP_NIL_BIF }
+            code[pc + 2] = code[pc + 4]
+            pc = pc + 5; continue
+        } else if op == OP_EMPTY && pc + 5 <= n && !targets[pc + 3] && (code[pc + 3] == 59 || code[pc + 3] == 58) {
+            // 5 words: OP_EMPTY + branchunless/branchif (`if x.empty?` / `unless x.empty?`)
+            code[pc] = if code[pc + 3] == 59 { OP_EMPTY_BU } else { OP_EMPTY_BIF }
+            code[pc + 2] = code[pc + 4]
+            pc = pc + 5; continue
+        } else if op == OP_NOT && pc + 5 <= n && !targets[pc + 3] && code[pc + 3] == 59 {
+            // 5 words: OP_NOT + branchunless (`if !x`)
+            code[pc] = OP_NOT_BU
+            code[pc + 2] = code[pc + 4]
+            pc = pc + 5; continue
         } else if op == 16 && pc + 5 <= n && !targets[pc + 1] && !targets[pc + 3]
             && code[pc + 1] == 18 && vm.im.at(vm.im.values[code[pc + 2].to_u64()].to_u64()) == 2 && code[pc + 3] == 12 {
             // 5 words: putnil + putobject(true) + getconstant(ci)  (lexical constant)
@@ -773,24 +1304,10 @@ fn Vm.specialize_code(mut vm: Vm, mut code: Vec<u32>, locals: u32, opts: [u32], 
             // 4 words: putobject(false) + getconstant(ci)  (qualified constant A::B)
             code[pc] = OP_GETCONST_QUAL
             pc = pc + 4; continue
-        } else if op == 18 && vm.fast.ready {
-            let at_v = vm.im.values[code[pc + 1].to_u64()].to_u64()
-            let tag = vm.im.at(at_v)
-            if tag == 1 { code[pc] = OP_PUTBOOL; code[pc + 1] = 0 }
-            else if tag == 2 { code[pc] = OP_PUTBOOL; code[pc + 1] = 1 }
-            else if tag == 3 {
-                let iv = vm.im.at64(at_v + 4)
-                if iv >= -2147483648 && iv <= 2147483647 {
-                    code[pc] = OP_PUTINT
-                    code[pc + 1] = iv.to_i32().to_u32()
-                }
-            } else if tag == 7 {
-                code[pc] = OP_PUTSYM
-                code[pc + 1] = vm.sym_text(vm.im.at(at_v + 4))
-            }
         }
         pc = pc + step
     }
+    vm.fast.spec_targets = move targets
 }
 
 /// Cached hash code for a frozen string literal.
@@ -811,7 +1328,7 @@ fn Vm.specialize_code(mut vm: Vm, mut code: Vec<u32>, locals: u32, opts: [u32], 
 pub const HASH_SLOW: u64 = 18446744073709551614
 
 /// Fast hash lookup for a string key with precomputed hash code (plain hash, !by_id, BOP_STR_EQL active).
-@inline pub fn Vm.hash_find_str(mut vm: Vm, hi: u64, k: u64, code: u64) -> u64 needs { Os } {
+@inline(never) pub fn Vm.hash_find_str(mut vm: Vm, hi: u64, k: u64, code: u64) -> u64 needs { Os } {
     let tlen = vm.hshs[hi].table.len()
     if tlen == 0 {
         let n = vm.hshs[hi].keys.len()
@@ -883,7 +1400,7 @@ pub const HASH_SLOW: u64 = 18446744073709551614
 }
 
 /// Fast `hash[k] = val` for plain hash and int/sym/plain-string key. Returns false if slow path needed.
-@inline pub fn Vm.hash_set_fast(mut vm: Vm, hi: u64, k: u64, val: u64, bops: u64) -> bool needs { Os } {
+@inline(never) pub fn Vm.hash_set_fast(mut vm: Vm, hi: u64, k: u64, val: u64, bops: u64) -> bool needs { Os } {
     if vm.hshs[hi].cls != 0 || vm.hshs[hi].frozen || vm.hshs[hi].by_id || vm.hshs[hi].walks != 0 || vm.hshs[hi].weak != 0 { return false }
     if is_int(k) {
         if bops & BOP_INT_EQL == 0 { return false }
@@ -903,7 +1420,7 @@ pub const HASH_SLOW: u64 = 18446744073709551614
     }
     if kind(k) == K_STR && vm.strs[slot(k)].cls == 0 {
         if bops & BOP_STR_EQL == 0 { return false }
-        let code = (hash_bytes(vm.strs[slot(k)].b) ^ vm.str_salt(k)) >> 2
+        let code = vm.str_hash_code(k)
         let i = vm.hash_find_str(hi, k, code)
         if i == HASH_SLOW { return false }
         if i != NONE { vm.hshs[hi].vals[i] = val; return true }
@@ -938,13 +1455,34 @@ pub const HASH_SLOW: u64 = 18446744073709551614
         i = vm.hash_find_imm(hi, k, mix(k) >> 2)
     } else if kind(k) == K_STR && vm.strs[slot(k)].cls == 0 {
         if bops & BOP_STR_EQL == 0 { return (false, UNDEF) }
-        let code = (hash_bytes(vm.strs[slot(k)].b) ^ vm.str_salt(k)) >> 2
+        let code = vm.str_hash_code(k)
         i = vm.hash_find_str(hi, k, code)
     }
     if i == HASH_SLOW { return (false, UNDEF) }
     if i != NONE { return (true, vm.hshs[hi].vals[i]) }
     if vm.hshs[hi].maker == NIL && bops & BOP_HSH_DEFAULT != 0 { return (true, vm.hshs[hi].preset) }
     (false, UNDEF)
+}
+
+/// Fast key presence + value lookup for `Hash#key?` and `Hash#fetch` (0 = absent, 1 = found, 2 = slow).
+@inline(never) pub fn Vm.hash_lookup_fast(mut vm: Vm, hi: u64, k: u64, bops: u64) -> (u8, u64) needs { Os } {
+    if vm.hshs[hi].cls != 0 || vm.hshs[hi].by_id { return (2, UNDEF) }
+    if vm.hshs[hi].live == 0 { return (0, UNDEF) }
+    let i = HASH_SLOW
+    if is_int(k) {
+        if bops & BOP_INT_EQL == 0 { return (2, UNDEF) }
+        i = vm.hash_find_imm(hi, k, mix(k) >> 2)
+    } else if kind(k) == K_SYM {
+        if bops & BOP_SYM_EQL == 0 { return (2, UNDEF) }
+        i = vm.hash_find_imm(hi, k, mix(k) >> 2)
+    } else if kind(k) == K_STR && vm.strs[slot(k)].cls == 0 {
+        if bops & BOP_STR_EQL == 0 { return (2, UNDEF) }
+        let code = vm.str_hash_code(k)
+        i = vm.hash_find_str(hi, k, code)
+    }
+    if i == HASH_SLOW { return (2, UNDEF) }
+    if i != NONE { return (1, vm.hshs[hi].vals[i]) }
+    (0, UNDEF)
 }
 
 /// Whether `v` is a plain built-in value (exact core class, not nil/false) for fast `!` and `nil?`.
@@ -975,10 +1513,10 @@ pub const HASH_SLOW: u64 = 18446744073709551614
     vm.site_fill_reset(si, cls)
 }
 
-/// Global 16K 2-way set-associative method lookup cache (256 KB, fits in L2) behind inline caches.
+/// Global 32K 2-way set-associative method lookup cache (512 KB) behind inline caches.
 @inline @overflow(wrap) pub fn Vm.find_cached(mut vm: Vm, cls: u32, mid: u32) -> u32 {
     if vm.fast.ready {
-        let set = ((cls.to_u64() * 2654435761u64 ^ mid.to_u64() * 11400714819323198485u64) >> 19) & 8191
+        let set = ((cls.to_u64() * 2654435761u64 ^ mid.to_u64() * 11400714819323198485u64) >> 18) & 16383
         let i0 = set << 1
         let e0 = vm.fast.mcache[i0]
         if e0.epoch == vm.epoch && e0.cls == cls && e0.mid == mid { return e0.meth }
@@ -989,11 +1527,295 @@ pub const HASH_SLOW: u64 = 18446744073709551614
     vm.find(cls, mid, 0)
 }
 
+/// Out-of-line slow lookup for 3rd/4th polymorphic entries and site cache misses.
+@inline(never) pub fn Vm.site_lookup_slow(mut vm: Vm, si: u64, cls: u32) -> u32 {
+    if vm.sites[si].epoch == vm.epoch {
+        let ex = vm.sites[si].extra
+        if ex != 0 {
+            let x = ex.to_u64() - 1
+            if vm.fast.site_extra[x].c2 == cls { return vm.fast.site_extra[x].m2 }
+            if vm.fast.site_extra[x].c3 == cls { return vm.fast.site_extra[x].m3 }
+        }
+        return vm.site_fill_poly(si, cls)
+    }
+    vm.site_fill_reset(si, cls)
+}
+
+/// Populate and cache per-method fast dispatch metadata for `Method[m]` at `vm.epoch`.
+@inline(never) pub fn Vm.method_resolve_fast(mut vm: Vm, m: u32) -> MethodFast needs { Os } {
+    let mu = m.to_u64()
+    while vm.fast.mfast.len() <= mu { vm.fast.mfast.push(MethodFast {}) }
+    let d = vm.methods[mu]
+    let mf = MethodFast { epoch: vm.epoch, kind: MF_SLOW, vis: d.vis }
+    match d.how {
+        .Code => {
+            if m == vm.fast.m_thread_cur && vm.fast.m_thread_cur != 0
+                && vm.find_cached(d.owner, vm.fast.op_cur_thread) == vm.fast.m_thread_dunder_cur {
+                mf.kind = MF_THREAD_CUR
+                mf.a = 1
+            } else {
+                let cs = vm.iseq(d.a)
+                let csu = cs.to_u64()
+                let fk = vm.iseqs[csu].fast_kind
+                if fk != 0 && vm.iseqs[csu].lead < 255 && vm.iseqs[csu].block < 255 && vm.iseqs[csu].locals < 65000 {
+                    let triv = vm.iseqs[csu].trivial
+                    if fk == 1 && triv != TRIV_NONE {
+                        mf.kind = match triv {
+                            TRIV_IVAR => MF_TRIV_IVAR,
+                            TRIV_SELF => MF_TRIV_SELF,
+                            TRIV_CONST => MF_TRIV_CONST,
+                            TRIV_ARG0 => MF_TRIV_ARG0,
+                            TRIV_SET_IVAR => MF_TRIV_SET_IVAR,
+                            _ => MF_CODE,
+                        }
+                        mf.lead = vm.iseqs[csu].lead.to_u8()
+                        mf.a = vm.iseqs[csu].triv_a
+                    } else if fk == 1 || vm.iseqs[csu].opts.len() == 0 {
+                        mf.kind = MF_CODE
+                        mf.lead = vm.iseqs[csu].lead.to_u8()
+                        mf.bslot = vm.iseqs[csu].block.to_u8()
+                        mf.nloc = vm.iseqs[csu].locals.to_u16()
+                        mf.flags = if vm.iseqs[csu].no_capture { 1 } else { 0 }
+                        mf.iseq = cs
+                        mf.cbase = vm.iseqs[csu].code_at
+                        mf.cref = d.cref
+                    } else {
+                        mf.kind = MF_CODE_OPTS
+                        mf.lead = vm.iseqs[csu].lead.to_u8()
+                        mf.bslot = vm.iseqs[csu].block.to_u8()
+                        mf.nloc = vm.iseqs[csu].locals.to_u16()
+                        mf.flags = if vm.iseqs[csu].no_capture { 1 } else { 0 }
+                        mf.iseq = cs
+                        mf.cbase = vm.iseqs[csu].code_at
+                        mf.cref = d.cref
+                    }
+                }
+            }
+        },
+        .Reader => {
+            mf.kind = MF_READER
+            mf.a = d.a
+        },
+        .Writer => {
+            mf.kind = MF_WRITER
+            mf.a = d.a
+        },
+        .Proc => {
+            if kind(d.val) == K_PROC {
+                let pi = slot(d.val)
+                let p = vm.prcs[pi]
+                if p.native == 0 {
+                    let cs = vm.iseq(p.iseq)
+                    let csu = cs.to_u64()
+                    if vm.iseqs[csu].simple && vm.iseqs[csu].lead < 255 && vm.iseqs[csu].locals < 65000 {
+                        mf.kind = MF_PROC
+                        mf.lead = vm.iseqs[csu].lead.to_u8()
+                        mf.nloc = vm.iseqs[csu].locals.to_u16()
+                        mf.flags = F_BLOCK | F_LAMBDA
+                        mf.iseq = cs
+                        mf.cbase = vm.iseqs[csu].code_at
+                        mf.cref = p.cref
+                        mf.a = pi.to_u32()
+                    }
+                }
+            }
+        },
+        .Native => {
+            mf.a = d.a
+            mf.arity = if d.arity >= -128 && d.arity <= 127 { d.arity.to_i8() } else { -128 }
+            if d.owner == vm.c.kernel {
+                if d.name == vm.fast.op_block_given || d.name == vm.fast.op_iterator { mf.kind = MF_BLOCK_GIVEN }
+                else if d.name == vm.fast.op_class { mf.kind = MF_CLASS }
+                else if d.name == vm.fast.op_is_a || d.name == vm.fast.op_kind_of { mf.kind = MF_IS_A }
+                else if d.name == vm.fast.op_iv_get { mf.kind = MF_IV_GET }
+                else if d.name == vm.fast.op_iv_set { mf.kind = MF_IV_SET }
+                else if d.name == vm.n.respond_to { mf.kind = MF_RESPOND_TO }
+                else if mf.arity != -128 { mf.kind = MF_NATIVE }
+            } else if d.owner == vm.c.module && d.name == vm.n.eqq {
+                mf.kind = MF_MOD_EQQ
+            } else if d.owner == vm.c.hash {
+                if d.name == vm.fast.op_key_q || d.name == vm.fast.op_has_key || d.name == vm.fast.op_include || d.name == vm.fast.op_member { mf.kind = MF_HASH_KEY }
+                else if d.name == vm.fast.op_fetch { mf.kind = MF_HASH_FETCH }
+                else if mf.arity != -128 { mf.kind = MF_NATIVE }
+            } else if m == vm.fast.m_thread_dunder_cur && vm.fast.m_thread_dunder_cur != 0 {
+                mf.kind = MF_THREAD_CUR
+                mf.a = 0
+            } else if d.owner == vm.c.class && d.name == vm.n.new {
+                mf.kind = MF_NEW
+            } else if mf.arity != -128 {
+                mf.kind = MF_NATIVE
+            }
+        },
+        _ => (),
+    }
+    vm.fast.mfast[mu] = mf
+    mf
+}
+
+/// Resolve and cache `Class#new` fast-path metadata directly on `vm.classes[target]` (valid at `vm.epoch`).
+@inline(never) pub fn Vm.resolve_class_new(mut vm: Vm, target: u32, cls: u32) -> u8 needs { Os } {
+    let tc = target.to_u64()
+    vm.classes[tc].new_epoch = vm.epoch
+    vm.classes[tc].new_kind = NEW_SLOW
+    vm.classes[tc].new_init = 0
+    if vm.has_c_alloc(target) || vm.classes[tc].single || target == vm.c.class
+        || (vm.classes[tc].up == 0 && !vm.classes[tc].module && target != vm.c.basic)
+        || vm.classes[tc].base != K_OBJECT
+        || (vm.classes[tc].mro_bloom & mid_bloom(vm.c.module) == mid_bloom(vm.c.module) && vm.classes[tc].mro.contains(vm.c.module)) {
+        return NEW_SLOW
+    }
+    let alloc_m = vm.find_cached(cls, vm.n.allocate)
+    if alloc_m == 0 || vm.methods[alloc_m.to_u64()].how != .Native || vm.methods[alloc_m.to_u64()].owner != vm.c.class {
+        return NEW_SLOW
+    }
+    let init_m = vm.find_cached(target, vm.n.initialize)
+    if init_m == 0 { return NEW_SLOW }
+    vm.classes[tc].new_init = init_m
+    let id = vm.methods[init_m.to_u64()]
+    if id.how == .Native && id.owner == vm.c.basic {
+        vm.classes[tc].new_kind = NEW_EMPTY
+        return NEW_EMPTY
+    }
+    if id.how == .Code {
+        let cs = vm.iseq(id.a)
+        let csu = cs.to_u64()
+        if vm.iseqs[csu].trivial == TRIV_SET_IVAR {
+            vm.classes[tc].new_kind = NEW_SET1
+            vm.classes[tc].new_a = vm.iseqs[csu].triv_a
+            return NEW_SET1
+        }
+        if vm.iseqs[csu].fast_kind != 0 && vm.iseqs[csu].locals < 65000 {
+            vm.classes[tc].new_kind = NEW_CODE
+            vm.classes[tc].new_iseq = cs
+            vm.classes[tc].new_nloc = vm.iseqs[csu].locals.to_u16()
+            vm.classes[tc].new_cref = id.cref
+            vm.classes[tc].new_a = vm.iseqs[csu].code_at
+            return NEW_CODE
+        }
+    }
+    NEW_SLOW
+}
+
 @inline(never) fn Vm.find_cached_miss(mut vm: Vm, i0: u64, cls: u32, mid: u32) -> u32 {
     let m = vm.find(cls, mid, 0)
     vm.fast.mcache[i0 | 1] = vm.fast.mcache[i0]
     vm.fast.mcache[i0] = MCache { cls, mid, epoch: vm.epoch, meth: m }
     m
+}
+
+/// Direct-mapped 4096-entry cache for `Class.shape.lookup(name)` (returns `idx + 1`, or 0 if absent).
+@inline @overflow(wrap) pub fn Vm.shape_lookup_fast(mut vm: Vm, cls: u32, name: u32) -> u32 {
+    if vm.fast.ready {
+        let idx = ((cls.to_u64() * 2654435761u64 ^ name.to_u64() * 40503u64) >> 12) & 4095
+        let e = vm.fast.shape_cache[idx]
+        if e.cls == cls && e.name == name && (e.idx != 0 || e.epoch == vm.fast.shape_epoch) { return e.idx }
+        let res = match vm.classes[cls.to_u64()].shape.lookup(name) { .Some(i) => i + 1, .None => 0 }
+        vm.fast.shape_cache[idx] = ShapeEntry { cls, name, epoch: vm.fast.shape_epoch, idx: res }
+        return res
+    }
+    match vm.classes[cls.to_u64()].shape.lookup(name) { .Some(i) => i + 1, .None => 0 }
+}
+
+/// Fast `OP_CASE_DISPATCH` jump table lookup (returns target PC, or `u64.MAX` if slow fallback required).
+@inline(never) pub fn Vm.case_dispatch_fast(mut vm: Vm, tid: u64, x: u64) -> u64 needs { Os } {
+    if is_int(x) {
+        if !vm.fast.case_tables[tid].has_ints { return vm.fast.case_tables[tid].else_pc.to_u64() }
+        let iv = to_int(x)
+        let dlen = vm.fast.case_tables[tid].int_dense.len()
+        if dlen > 0 {
+            let off = iv - vm.fast.case_tables[tid].int_min
+            if off >= 0 && off.to_u64() < dlen {
+                let t = vm.fast.case_tables[tid].int_dense[off.to_u64()]
+                if t != 0 { return (t - 1).to_u64() }
+            }
+            return vm.fast.case_tables[tid].else_pc.to_u64()
+        }
+        if vm.fast.case_tables[tid].int_map.lookup(iv) is .Some(t) { return (t - 1).to_u64() }
+        return vm.fast.case_tables[tid].else_pc.to_u64()
+    }
+    if x == NIL {
+        let t = vm.fast.case_tables[tid].nil_to
+        return if t != 0 { (t - 1).to_u64() } else { vm.fast.case_tables[tid].else_pc.to_u64() }
+    }
+    if x == TRUE {
+        let t = vm.fast.case_tables[tid].true_to
+        return if t != 0 { (t - 1).to_u64() } else { vm.fast.case_tables[tid].else_pc.to_u64() }
+    }
+    if x == FALSE {
+        let t = vm.fast.case_tables[tid].false_to
+        return if t != 0 { (t - 1).to_u64() } else { vm.fast.case_tables[tid].else_pc.to_u64() }
+    }
+    let k = kind(x)
+    if k == K_SYM {
+        if vm.fast.case_tables[tid].sym_map.lookup(slot(x).to_u32()) is .Some(t) { return (t - 1).to_u64() }
+        return vm.fast.case_tables[tid].else_pc.to_u64()
+    }
+    if k == K_STR && vm.strs[slot(x)].cls == 0 {
+        if !vm.fast.case_tables[tid].has_strs { return vm.fast.case_tables[tid].else_pc.to_u64() }
+        let h = hash_bytes(vm.strs[slot(x)].b)
+        if vm.fast.case_tables[tid].str_map.lookup(h) is .Some(slot_v) {
+            if slot_v < 2147483648u32 {
+                let (lit, t) = vm.fast.case_tables[tid].str_entries[slot_v.to_u64() - 1]
+                let pat = vm.literal(lit)
+                if vm.str_same(pat, x) { return t.to_u64() }
+                return vm.fast.case_tables[tid].else_pc.to_u64()
+            }
+            let n = vm.fast.case_tables[tid].str_entries.len()
+            for i in 0..n {
+                let (lit, t) = vm.fast.case_tables[tid].str_entries[i]
+                let pat = vm.literal(lit)
+                if vm.str_same(pat, x) { return t.to_u64() }
+            }
+        }
+        return vm.fast.case_tables[tid].else_pc.to_u64()
+    }
+    if (!vm.fast.case_tables[tid].has_ints && !vm.fast.case_tables[tid].has_strs)
+        || (k == K_ARRAY && vm.arrs[slot(x)].cls == 0) || (k == K_HASH && vm.hshs[slot(x)].cls == 0) {
+        return vm.fast.case_tables[tid].else_pc.to_u64()
+    }
+    std.u64.MAX
+}
+
+/// Exact fallback for `OP_CASE_DISPATCH` when `===` is redefined, refined, or subject may coerce (e.g. Float 1.0 === 1).
+@inline(never) pub fn Vm.case_dispatch_slow(mut vm: Vm, fi: u64, tid: u64, x: u64, at: u64) -> u64 needs { Os } fails { Rb } {
+    let n = vm.fast.case_tables[tid].fallback.len()
+    let uses = if vm.refined { vm.crefs[vm.frames[fi].cref.to_u64()].uses } else { 0 }
+    vm.frames[fi].pc = at.to_u32()
+    for i in 0..n {
+        let (pk, pv, target) = vm.fast.case_tables[tid].fallback[i]
+        let pat = match pk { 0 => NIL, 1 => FALSE, 2 => TRUE, _ => vm.literal(pv) }
+        let matched = if uses != 0 { vm.refined_match(pat, x)? } else { truthy(vm.call(pat, vm.n.eqq, [x], NIL)?) }
+        if matched { return target.to_u64() }
+    }
+    vm.fast.case_tables[tid].else_pc.to_u64()
+}
+
+/// Out-of-line fast String#+ helper (keeps `Vm.steps` small for L1i cache).
+@inline(never) pub fn Vm.str_plus_fast(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } {
+    let xi = slot(x); let yi = slot(y)
+    let enc = vm.strs[xi].enc
+    let p = vm.strs[xi].state; let q = vm.strs[yi].state
+    let b: Vec<u8> = Vec.with_capacity<u8>(vm.strs[xi].b.len() + vm.strs[yi].b.len())
+    b.push_bytes(vm.strs[xi].b)
+    b.push_bytes(vm.strs[yi].b)
+    let r = vm.str_with(move b, enc)
+    vm.strs[slot(r)].state = if p == S_ASCII { q } else if q == S_ASCII && p == S_VALID { p } else if p == q && p == S_VALID { p } else { 0 }
+    r
+}
+
+/// Out-of-line fast String#<< helper (returns true on success, false to fall back).
+@inline(never) pub fn Vm.str_ltlt_fast(mut vm: Vm, x: u64, y: u64) -> bool needs { Os } {
+    let xi = slot(x); let yi = slot(y)
+    if xi == yi || vm.strs[xi].cls != 0 || vm.strs[xi].frozen || vm.lent.len() != 0 { return false }
+    let pe = vm.strs[xi].enc; let qe = vm.strs[yi].enc
+    if !(pe == qe || (pe == UTF8 && qe == ASCII && vm.str_state(y) == S_ASCII)) { return false }
+    let p = vm.strs[xi].state; let q = vm.strs[yi].state
+    let b = std.mem.take(mut vm.strs[xi].b)
+    b.push_bytes(vm.strs[yi].b)
+    vm.strs[xi].b = move b
+    vm.strs[xi].state = if p == S_ASCII && q == S_ASCII { S_ASCII } else { 0 }
+    vm.strs[xi].ended = false
+    true
 }
 
 /// Fast cached lookup for class-level instance variables (`K_CLASS`).
@@ -1077,6 +1899,7 @@ pub const HASH_SLOW: u64 = 18446744073709551614
         .None => {
             let i = vm.classes[c].shape.len()
             vm.classes[c].shape.insert(name, i.to_u32())
+            vm.fast.shape_epoch = vm.fast.shape_epoch + 1
             i
         },
     }
@@ -1095,15 +1918,24 @@ pub const HASH_SLOW: u64 = 18446744073709551614
 
 /// Fast attr_reader via Site ivar slot cache (f_iseq = iv_cls, f_pc = iv_idx).
 @inline pub fn Vm.site_reader(mut vm: Vm, si: u64, me: u64, iv_name: u32) -> u64 {
-    if kind(me) == K_OBJECT {
-        let oi = slot(me)
-        let cls = vm.objs[oi].cls
-        if vm.sites[si].f_iseq == cls {
+    if me & 255 == 20 {
+        let oi = me >> 8
+        if vm.sites[si].f_iseq == vm.objs[oi].cls {
             let idx = vm.sites[si].f_pc.to_u64()
             let v = if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] } else { UNDEF }
             return if v == UNDEF { NIL } else { v }
         }
-        if vm.classes[cls.to_u64()].shape.lookup(iv_name) is .Some(i) {
+    }
+    vm.site_reader_slow(si, me, iv_name)
+}
+
+@inline(never) fn Vm.site_reader_slow(mut vm: Vm, si: u64, me: u64, iv_name: u32) -> u64 {
+    if kind(me) == K_OBJECT {
+        let oi = slot(me)
+        let cls = vm.objs[oi].cls
+        let hit = vm.shape_lookup_fast(cls, iv_name)
+        if hit != 0 {
+            let i = hit - 1
             vm.sites[si].f_iseq = cls
             vm.sites[si].f_pc = i
             let v = if i.to_u64() < vm.objs[oi].iv.len() { vm.objs[oi].iv[i.to_u64()] } else { UNDEF }
@@ -1120,7 +1952,7 @@ pub const HASH_SLOW: u64 = 18446744073709551614
 }
 
 /// Fast attr_writer via Site ivar slot cache (f_iseq = iv_cls, f_pc = iv_idx).
-@inline pub fn Vm.site_writer(mut vm: Vm, si: u64, me: u64, iv_name: u32, x: u64) needs { Os } fails { Rb } {
+@inline(never) pub fn Vm.site_writer(mut vm: Vm, si: u64, me: u64, iv_name: u32, x: u64) needs { Os } fails { Rb } {
     if kind(me) == K_OBJECT {
         let oi = slot(me)
         if !vm.objs[oi].frozen {
@@ -1138,6 +1970,7 @@ pub const HASH_SLOW: u64 = 18446744073709551614
                 .None => {
                     let i = vm.classes[c].shape.len()
                     vm.classes[c].shape.insert(iv_name, i.to_u32())
+                    vm.fast.shape_epoch = vm.fast.shape_epoch + 1
                     i
                 },
             }
@@ -1169,6 +2002,9 @@ pub fn Vm.mark_fast(mut vm: Vm) {
 pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
     let simple = s.opts.len() == 0 && s.rest == 0 && s.posts == 0 && s.keys.len() == 0 && s.kwrest == 0 && s.block == 0
     s.simple = simple
+    s.fast_kind = if simple && s.locals < 65000 { 1u8 }
+        else if s.rest == 0 && s.posts == 0 && s.keys.len() == 0 && s.kwrest == 0 && s.locals < 65000 { 2u8 }
+        else { 0u8 }
     if !simple || s.catches.len() != 0 { return }
     let n = s.code.len()
     if s.lead == 0 {
@@ -1228,17 +2064,25 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
     slot(e)
 }
 
-/// Fast ivar read using an IvCache index (used by TRIV_IVAR methods).
+/// Fast ivar read using an IvCache index (used by TRIV_IVAR methods and fused ivar ops).
 @inline pub fn Vm.triv_ivar(mut vm: Vm, ci: u64, me: u64) -> u64 {
-    if kind(me) == K_OBJECT {
-        let oi = slot(me)
-        let cls = vm.objs[oi].cls
+    if me & 255 == 20 {
+        let oi = me >> 8
         let ic = vm.fast.iv_caches[ci]
-        if cls == ic.c0 {
+        if vm.objs[oi].cls == ic.c0 {
             let idx = ic.s0.to_u64()
             let v = if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] } else { UNDEF }
             return if v == UNDEF { NIL } else { v }
         }
+    }
+    vm.triv_ivar_slow(ci, me)
+}
+
+@inline(never) fn Vm.triv_ivar_slow(mut vm: Vm, ci: u64, me: u64) -> u64 {
+    if kind(me) == K_OBJECT {
+        let oi = slot(me)
+        let cls = vm.objs[oi].cls
+        let ic = vm.fast.iv_caches[ci]
         if cls == ic.c1 {
             let idx = ic.s1.to_u64()
             let v = if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] } else { UNDEF }
@@ -1256,7 +2100,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
 }
 
 /// Fast ivar write using an IvCache index (used by TRIV_SET_IVAR methods).
-@inline pub fn Vm.triv_set_ivar(mut vm: Vm, ci: u64, me: u64, x: u64) needs { Os } fails { Rb } {
+@inline(never) pub fn Vm.triv_set_ivar(mut vm: Vm, ci: u64, me: u64, x: u64) needs { Os } fails { Rb } {
     if kind(me) == K_OBJECT {
         let oi = slot(me)
         if !vm.objs[oi].frozen {
@@ -1301,11 +2145,11 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
 
 /// Check if an Iseq can run on the zero-alloc lazy stack-Env path for `argc` positional args (simple, lead+opts, and optional &block).
 @inline pub fn Vm.fast_code_pc(vm: Vm, csu: u64, argc: u64) -> (bool, u32) {
-    if vm.iseqs[csu].simple {
+    let fk = vm.iseqs[csu].fast_kind
+    if fk == 1 {
         return (argc == vm.iseqs[csu].lead.to_u64(), 0)
     }
-    if vm.iseqs[csu].rest == 0 && vm.iseqs[csu].posts == 0
-        && vm.iseqs[csu].keys.len() == 0 && vm.iseqs[csu].kwrest == 0 {
+    if fk == 2 {
         let lead = vm.iseqs[csu].lead.to_u64()
         let olen = vm.iseqs[csu].opts.len()
         if olen == 0 {
@@ -1358,6 +2202,11 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
     }
     match d.how {
         .Code => {
+            if argc == 0 && m == vm.fast.m_thread_cur && vm.fast.m_thread_cur != 0
+                && vm.find_cached(cls, vm.fast.op_cur_thread) == vm.fast.m_thread_dunder_cur {
+                vm.sites[si].fk = FK_THREAD_CUR
+                return FK_THREAD_CUR
+            }
             let cs = vm.iseq(d.a)
             let csu = cs.to_u64()
             let (ok, spc) = vm.fast_code_pc(csu, argc)
@@ -1459,6 +2308,14 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
                 return FK_BLOCK_GIVEN
             }
             if d.owner == vm.c.kernel {
+                if argc == 0 && d.name == vm.fast.op_class {
+                    vm.sites[si].fk = FK_CLASS
+                    return FK_CLASS
+                }
+                if argc == 1 && (d.name == vm.fast.op_is_a || d.name == vm.fast.op_kind_of) {
+                    vm.sites[si].fk = FK_IS_A
+                    return FK_IS_A
+                }
                 if argc == 1 && d.name == vm.fast.op_iv_get {
                     vm.sites[si].fk = FK_IV_GET
                     vm.sites[si].f_iseq = 0
@@ -1478,11 +2335,31 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
                     return FK_RESPOND_TO
                 }
             }
-            if !vm.capi.on && d.owner == vm.c.class && d.name == vm.n.new && kind(me) == K_CLASS {
+            if argc == 1 && d.owner == vm.c.module && d.name == vm.n.eqq && kind(me) == K_CLASS {
+                vm.sites[si].fk = FK_MOD_EQQ
+                return FK_MOD_EQQ
+            }
+            if d.owner == vm.c.hash {
+                if argc == 1 && (d.name == vm.fast.op_key_q || d.name == vm.fast.op_has_key || d.name == vm.fast.op_include || d.name == vm.fast.op_member) {
+                    vm.sites[si].fk = FK_HASH_KEY
+                    return FK_HASH_KEY
+                }
+                if (argc == 1 || argc == 2) && d.name == vm.fast.op_fetch {
+                    vm.sites[si].fk = FK_HASH_FETCH
+                    vm.sites[si].f_a = d.a
+                    vm.sites[si].f_from = m
+                    return FK_HASH_FETCH
+                }
+            }
+            if argc == 0 && m == vm.fast.m_thread_dunder_cur && vm.fast.m_thread_dunder_cur != 0 {
+                vm.sites[si].fk = FK_THREAD_CUR
+                return FK_THREAD_CUR
+            }
+            if d.owner == vm.c.class && d.name == vm.n.new && kind(me) == K_CLASS {
                 let target = slot(me).to_u32()
                 let tc = target.to_u64()
-                if !vm.classes[tc].single && target != vm.c.class && !(vm.classes[tc].up == 0 && !vm.classes[tc].module && target != vm.c.basic)
-                    && vm.classes[tc].base == K_OBJECT && !vm.classes[tc].mro.contains(vm.c.module) {
+                if !vm.has_c_alloc(target) && !vm.classes[tc].single && target != vm.c.class && !(vm.classes[tc].up == 0 && !vm.classes[tc].module && target != vm.c.basic)
+                    && vm.classes[tc].base == K_OBJECT && (vm.classes[tc].mro_bloom & mid_bloom(vm.c.module) != mid_bloom(vm.c.module) || !vm.classes[tc].mro.contains(vm.c.module)) {
                     let alloc_m = vm.find_cached(cls, vm.n.allocate)
                     if alloc_m != 0 && vm.methods[alloc_m.to_u64()].how == .Native && vm.methods[alloc_m.to_u64()].owner == vm.c.class {
                         let init_m = vm.find_cached(target, vm.n.initialize)
@@ -1718,7 +2595,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
 }
 
 /// Try executing a keyword call at site `si` without allocating a Hash or Env. Returns true if a frame was pushed.
-@inline pub fn Vm.kw_call_fast(mut vm: Vm, si: u64, fi: u64, next_pc: u32) -> bool needs { Os } {
+@inline(never) pub fn Vm.kw_call_fast(mut vm: Vm, si: u64, fi: u64, next_pc: u32) -> bool needs { Os } {
     let ex = vm.sites[si].extra
     let nkw: u64 = if ex == 0 { 0 } else { vm.fast.site_extra[ex.to_u64() - 1].keys.len() }
     let argc = vm.sites[si].argc.to_u64()
@@ -1768,7 +2645,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
 }
 
 /// Zero-alloc keyword `super` call (explicit `super(..., k: v)`). Returns true if a frame was pushed.
-@inline pub fn Vm.kw_call_fast_super(mut vm: Vm, si: u64, fi: u64, next_pc: u32, blk: u64) -> bool needs { Os } {
+@inline(never) pub fn Vm.kw_call_fast_super(mut vm: Vm, si: u64, fi: u64, next_pc: u32, blk: u64) -> bool needs { Os } {
     let f = vm.frames[fi]
     if f.meth == 0 || vm.frames.len() > 10000 { return false }
     let ex = vm.sites[si].extra
@@ -1832,7 +2709,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
 }
 
 /// Fast `zsuper` / kwsplat call directly from a small keyword Hash into a lazy stack-Env frame.
-@inline pub fn Vm.kw_hash_super_fast(mut vm: Vm, si: u64, fi: u64, next_pc: u32, blk: u64) -> bool needs { Os } {
+@inline(never) pub fn Vm.kw_hash_super_fast(mut vm: Vm, si: u64, fi: u64, next_pc: u32, blk: u64) -> bool needs { Os } {
     let f = vm.frames[fi]
     if f.meth == 0 || vm.frames.len() > 10000 { return false }
     let s_argc = vm.sites[si].argc.to_u64()
@@ -1913,6 +2790,72 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
         ep: ep.to_u32(), drop: (1 + nloc).to_u32(), cbase: vm.iseqs[csu].code_at,
     })
     true
+}
+
+/// Print a breakdown of VM table sizes when `BOR_MEMSTAT=1` is set.
+pub fn Vm.memstat(vm: Vm) needs { Os } {
+    let iseq_inner: u64 = 0
+    for q in vm.iseqs {
+        iseq_inner = iseq_inner + (q.opts.cap() + q.names.cap() + q.code.cap() + q.lines.cap() + q.stops.cap()) * 4
+            + q.keys.cap() * 8 + q.catches.cap() * 24
+    }
+    let call_keys: u64 = 0
+    for c in vm.im.calls { call_keys = call_keys + c.keys.cap() * 4 }
+    let past_bytes: u64 = 0
+    for p in vm.evals.past { past_bytes = past_bytes + p.job.src.cap() + p.job.path.cap() + p.job.label.len() }
+    let cls_inner: u64 = 0
+    for c in vm.classes {
+        cls_inner = cls_inner + (c.includes.cap() + c.prepends.cap() + c.subs.cap() + c.mro.cap() + c.bodies.cap()) * 4
+            + c.methods.len() * 16 + c.consts.len() * 20 + c.cvars.len() * 20 + c.shape.len() * 16 + c.iv.len() * 20
+    }
+    let str_bytes: u64 = 0
+    let str_len_sum: u64 = 0
+    let str_big_cnt: u64 = 0
+    let str_big_cap: u64 = 0
+    let str_big_len: u64 = 0
+    let str_max_cap: u64 = 0
+    let str_max_idx: u64 = 0
+    for idx_s in 0..vm.strs.len() {
+        let c = vm.strs[idx_s].b.cap()
+        let l = vm.strs[idx_s].b.len()
+        str_bytes = str_bytes + c
+        str_len_sum = str_len_sum + l
+        if c > 1024 { str_big_cnt = str_big_cnt + 1; str_big_cap = str_big_cap + c; str_big_len = str_big_len + l }
+        if c > str_max_cap { str_max_cap = c; str_max_idx = idx_s }
+    }
+    let arr_bytes: u64 = 0
+    for a in vm.arrs { arr_bytes = arr_bytes + a.v.cap() * 8 }
+    let hsh_bytes: u64 = 0
+    for h in vm.hshs { hsh_bytes = hsh_bytes + (h.keys.cap() + h.vals.cap() + h.codes.cap()) * 8 + h.table.cap() * 4 }
+    let obj_bytes: u64 = 0
+    for o in vm.objs { obj_bytes = obj_bytes + o.iv.cap() * 8 }
+    let env_bytes: u64 = 0
+    for ev in vm.envs { env_bytes = env_bytes + ev.v.cap() * 8 }
+    let case_bytes: u64 = 0
+    for ct in vm.fast.case_tables { case_bytes = case_bytes + ct.int_dense.cap() * 4 + ct.fallback.cap() * 12 + ct.str_entries.cap() * 8 }
+    let (ml, mc) = vm.im.more_stats()
+    std.sys.Stdio.eprintln("=== BOR_MEMSTAT ===")
+    std.sys.Stdio.eprintln("im.bytes:       len=${vm.im.bytes.len()} cap=${vm.im.bytes.cap()} (${vm.im.bytes.cap()/1024} KB)")
+    std.sys.Stdio.eprintln("im.more_chunks: chunks=${vm.im.more_chunks.len()} len=${ml} cap=${mc} (${mc/1024} KB)")
+    std.sys.Stdio.eprintln("im.strings:     len=${vm.im.strings.len()} cap=${vm.im.strings.cap()} (${vm.im.strings.cap()*12/1024} KB)")
+    std.sys.Stdio.eprintln("im.values:      len=${vm.im.values.len()} cap=${vm.im.values.cap()} (${vm.im.values.cap()*4/1024} KB)")
+    std.sys.Stdio.eprintln("im.calls:       len=${vm.im.calls.len()} cap=${vm.im.calls.cap()} struct=${vm.im.calls.cap()*40/1024} KB keys=${call_keys/1024} KB")
+    std.sys.Stdio.eprintln("im.iseqs:       len=${vm.im.iseqs.len()} cap=${vm.im.iseqs.cap()} (${vm.im.iseqs.cap()*4/1024} KB)")
+    std.sys.Stdio.eprintln("lits/sym_of/iat:lits=${vm.lits.cap()*8/1024} KB sym_of=${vm.sym_of.cap()*4/1024} KB iseq_at=${vm.iseq_at.cap()*4/1024} KB")
+    std.sys.Stdio.eprintln("evals.past:     len=${vm.evals.past.len()} src+path=${past_bytes/1024} KB comp_some=${if vm.evals.comp is .Some(_) { 1u64 } else { 0u64 }}")
+    std.sys.Stdio.eprintln("iseqs:          len=${vm.iseqs.len()} cap=${vm.iseqs.cap()} struct=${vm.iseqs.cap()*248/1024} KB inner=${iseq_inner/1024} KB")
+    std.sys.Stdio.eprintln("fast.code:      words=${vm.fast.code.len()/4} cap=${vm.fast.code.cap()} (${vm.fast.code.cap()/1024} KB)")
+    std.sys.Stdio.eprintln("sites:          len=${vm.sites.len()} cap=${vm.sites.cap()} (${vm.sites.cap()*64/1024} KB) extra=${vm.fast.site_extra.len()} (${vm.fast.site_extra.cap()*56/1024} KB)")
+    std.sys.Stdio.eprintln("iv/const_cache: iv=${vm.fast.iv_caches.len()} (${vm.fast.iv_caches.cap()*20/1024} KB) const=${vm.fast.const_caches.len()} (${vm.fast.const_caches.cap()*24/1024} KB) case=${vm.fast.case_tables.len()} (${case_bytes/1024} KB)")
+    std.sys.Stdio.eprintln("classes:        len=${vm.classes.len()} cap=${vm.classes.cap()} struct=${vm.classes.cap()*1136/1024} KB inner~=${cls_inner/1024} KB")
+    std.sys.Stdio.eprintln("methods/crefs:  methods=${vm.methods.len()} (${vm.methods.cap()*48/1024} KB) crefs=${vm.crefs.len()} (${vm.crefs.cap()*20/1024} KB)")
+    std.sys.Stdio.eprintln("syms:           len=${vm.syms.len()} cap=${vm.syms.cap()}")
+    std.sys.Stdio.eprintln("strs:           len=${vm.strs.len()} cap=${vm.strs.cap()} struct=${vm.strs.cap()*40/1024} KB buf=${str_bytes/1024} KB len_sum=${str_len_sum/1024} KB big(>1K)=${str_big_cnt} (cap=${str_big_cap/1024} KB len=${str_big_len/1024} KB) max_cap=${str_max_cap/1024} KB (len=${if vm.strs.len() > 0 { vm.strs[str_max_idx].b.len() } else { 0 }}) free=${vm.heap.free[K_STR].len()}")
+    std.sys.Stdio.eprintln("arrs:           len=${vm.arrs.len()} cap=${vm.arrs.cap()} struct=${vm.arrs.cap()*32/1024} KB buf=${arr_bytes/1024} KB")
+    std.sys.Stdio.eprintln("hshs:           len=${vm.hshs.len()} cap=${vm.hshs.cap()} struct=${vm.hshs.cap()*144/1024} KB buf=${hsh_bytes/1024} KB")
+    std.sys.Stdio.eprintln("objs:           len=${vm.objs.len()} cap=${vm.objs.cap()} struct=${vm.objs.cap()*32/1024} KB buf=${obj_bytes/1024} KB")
+    std.sys.Stdio.eprintln("envs/prcs:      envs=${vm.envs.len()} (${vm.envs.cap()*96/1024} KB + buf=${env_bytes/1024} KB) prcs=${vm.prcs.len()} (${vm.prcs.cap()*88/1024} KB)")
+    std.sys.Stdio.eprintln("regs/mats/rngs: regs=${vm.regs.len()} mats=${vm.mats.len()} rngs=${vm.rngs.len()}")
 }
 
 /// Fast kwsplat method call (`foo(..., **opts)`) directly from a plain keyword Hash into a lazy stack-Env frame.

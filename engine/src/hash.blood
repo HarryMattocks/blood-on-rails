@@ -36,10 +36,23 @@ fn Vm.has_own(mut vm: Vm, v: u64, id: u32) -> bool {
     m != 0 && vm.methods[m.to_u64()].how != .Native
 }
 
+/// Cached hash code for a plain string (`cls == 0`). Caches in `Str.hash` when frozen.
+@inline pub fn Vm.str_hash_code(mut vm: Vm, k: u64) -> u64 needs { Os } {
+    let si = slot(k)
+    if vm.strs[si].frozen {
+        let h = vm.strs[si].hash
+        if h != 0 { return h - 1 }
+        let c = (hash_bytes(vm.strs[si].b) ^ vm.str_salt(k)) >> 2
+        vm.strs[si].hash = c + 1
+        return c
+    }
+    (hash_bytes(vm.strs[si].b) ^ vm.str_salt(k)) >> 2
+}
+
 /// The hash code `eql?` keys share.
 pub fn Vm.hash_code(mut vm: Vm, k: u64) -> u64 needs { Os } fails { Rb } {
     // C never asks a string of any class, a number or a symbol for its `hash` (any_hash).
-    if kind(k) == K_STR { return (hash_bytes(vm.strs[slot(k)].b) ^ vm.str_salt(k)) >> 2 }
+    if kind(k) == K_STR { return vm.str_hash_code(k) }
     if k & 3 == 1 || kind(k) == K_SYM { return mix(k) >> 2 }
     let h = vm.code_in(k)?
     if h == LOOPS { 0 } else { h }
@@ -269,10 +282,22 @@ fn Vm.code_for(mut vm: Vm, h: u64, k: u64) -> u64 needs { Os } fails { Rb } {
 
 /// The value for `k`, or UNDEF.
 pub fn Vm.hash_at(mut vm: Vm, h: u64, k: u64) -> u64 needs { Os } fails { Rb } {
-    if vm.hshs[slot(h)].live == 0 { return UNDEF }
+    let hi = slot(h)
+    if vm.hshs[hi].live == 0 { return UNDEF }
+    if vm.fast.ready && !vm.hshs[hi].by_id && vm.fast.bop_epoch == vm.epoch {
+        let bops = vm.fast.bop_flags
+        if kind(k) == K_STR && vm.strs[slot(k)].cls == 0 && bops & BOP_STR_EQL != 0 {
+            let code = vm.str_hash_code(k)
+            let i = vm.hash_find_str(hi, k, code)
+            if i != HASH_SLOW { return if i == NONE { UNDEF } else { vm.hshs[hi].vals[i] } }
+        } else if (is_int(k) && bops & BOP_INT_EQL != 0) || (kind(k) == K_SYM && bops & BOP_SYM_EQL != 0) {
+            let i = vm.hash_find_imm(hi, k, mix(k) >> 2)
+            if i != HASH_SLOW { return if i == NONE { UNDEF } else { vm.hshs[hi].vals[i] } }
+        }
+    }
     let code = vm.code_for(h, k)?
     let i = vm.hash_find(h, k, code)?
-    if i == NONE { UNDEF } else { vm.hshs[slot(h)].vals[i] }
+    if i == NONE { UNDEF } else { vm.hshs[hi].vals[i] }
 }
 
 /// Drop deleted pairs and size the table for what is left.
