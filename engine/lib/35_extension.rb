@@ -5,7 +5,7 @@ class << RubyVM::FrozenCore
     name = File.basename(path)
     name = name[0, name.index(".") || name.size]
     done = __open(path, "Init_#{name}")
-    raise LoadError.new("#{done} - #{path}", path: path) unless done == true
+    raise LoadError, "#{done} - #{path}" unless done == true
   end
 end
 

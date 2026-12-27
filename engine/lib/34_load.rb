@@ -75,17 +75,16 @@ class RubyVM::FrozenCore
       nil
     end
 
-    # The first of the name with .rb and with .so in each directory in turn.
+    # The path of the name with one of these endings, and which.
     def __find_with(name, kinds)
       if name.start_with?("/", "~", "./", "../")
         full = File.expand_path(name)
         kinds.each { |ext| return [full + ext, ext] if __loadable?(full + ext) }
         return nil
       end
-      __paths.each do |dir|
-        full = File.expand_path(name, dir)
-        kinds.each { |ext| return [full + ext, ext] if __loadable?(full + ext) }
-      end
+      # A .rb anywhere comes before a .so.
+      fulls = __paths.map { |dir| File.expand_path(name, dir) }
+      kinds.each { |ext| fulls.each { |full| return [full + ext, ext] if __loadable?(full + ext) } }
       nil
     end
 
