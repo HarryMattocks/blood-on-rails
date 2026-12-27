@@ -7,6 +7,32 @@ module Bor
 
     def initialize(options) = @o = options
 
+    # A plain `rails new`, plus bin/bor and a way to run the production build without HTTPS.
+    def create(name = nil, *rails_options)
+      raise Failure, "give the app a name: bor new my_app" unless name
+      raise Failure, "#{name} already exists" if File.exist?(name)
+      system("rails", "new", name, *rails_options) or raise Failure, "rails new failed"
+      Dir.chdir(name) do
+        File.write("bin/bor", "#!/usr/bin/env ruby\nexec File.join(ENV.fetch(\"BLOOD_ON_RAILS\", #{File.expand_path("../..", __dir__).inspect}), \"bin/bor\"), *ARGV\n")
+        File.chmod(0o755, "bin/bor")
+        local = File.read("config/environments/production.rb")
+        local = local.sub("  config.assume_ssl = true", "  # LOCAL=1 tries the production build on this machine, without HTTPS.\n  config.assume_ssl = !ENV.key?(\"LOCAL\")")
+        File.write("config/environments/production.rb", local.sub("  config.force_ssl = true", "  config.force_ssl = !ENV.key?(\"LOCAL\")"))
+        File.write("AGENTS.md", AGENTS)
+      end
+    end
+
+    AGENTS = <<~TEXT
+      # Agents
+
+      This is a normal Rails app. Write Rails; do not write Blood, and do not edit `tmp/bor`.
+
+      - Develop with `bin/rails server`, as in any Rails app.
+      - `bin/bor routes` shows which routes compile to Blood, and why the others stay on Rails.
+      - `bin/bor verify` compares the compiled app with Rails. Run it after changing controllers, models or views.
+      - `LOCAL=1 bin/bor server` runs the production build on this machine.
+    TEXT
+
     def build
       boot
       b = Builder.new(@app, dir).compile
@@ -56,6 +82,7 @@ module Bor
       ENV["RAILS_ENV"] ||= "production"
       require_relative "app"
       @app = App.boot(@root)
+      raise Failure, "Prism 1.0 or newer is needed; this app loads #{Prism::VERSION}. Add `gem \"prism\"` to its Gemfile." if Gem::Version.new(Prism::VERSION) < Gem::Version.new("1.0")
       require_relative "builder"
     end
 
@@ -64,7 +91,7 @@ module Bor
       files = Dir[*%w[app config lib public db/schema.rb Gemfile.lock].map { |x| File.join(@root, x, "**/*") }, File.join(@root, "db/schema.rb"), File.join(@root, "Gemfile.lock"), File.expand_path("../../{lib,runtime}/**/*", __dir__)]
       d = Digest::SHA256.new
       files.select { |f| File.file?(f) }.uniq.sort.each { |f| d << f << Digest::SHA256.file(f).digest }
-      d << Rails.env << (@o[:dev] ? "dev" : "release")
+      d << @app.https?.to_s << @app.default_headers << Rails.env << (@o[:dev] ? "dev" : "release")
       d.hexdigest
     end
 
