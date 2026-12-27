@@ -935,6 +935,29 @@ VALUE (rb_random_bytes)(VALUE r, long n) { return bor_call(r, "bytes", 1, LONG2N
 st_index_t (rb_hash_start)(st_index_t h) { static st_index_t seed; if (!seed) seed = st_hash("bor", 3, 1469598103934665603ull) | 1; return st_hash_start(seed + h); }
 st_index_t (rb_memhash)(const void *p, long n) { return st_hash(p, (size_t)n, rb_hash_start(0)); }
 
+/* ---------- looking at frames ---------- */
+
+struct rb_debug_inspector_struct { VALUE all; };
+VALUE (rb_debug_inspector_open)(rb_debug_inspector_func_t f, void *data) {
+  rb_debug_inspector_t dc = {ask1(frames, TOP->self)};
+  VALUE r = f(&dc, data);
+  RB_GC_GUARD(dc.all);
+  return r;
+}
+VALUE (rb_debug_inspector_backtrace_locations)(const rb_debug_inspector_t *dc) { return rb_ary_entry(dc->all, 0); }
+static VALUE frame_part(const rb_debug_inspector_t *dc, int part, long i) {
+  VALUE list = rb_ary_entry(dc->all, part);
+  if (i < 0 || i >= RARRAY_LEN(list)) rb_raise(rb_eArgError, "no such frame");
+  return rb_ary_entry(list, i);
+}
+VALUE (rb_debug_inspector_frame_self_get)(const rb_debug_inspector_t *dc, long i) { return frame_part(dc, 1, i); }
+VALUE (rb_debug_inspector_frame_class_get)(const rb_debug_inspector_t *dc, long i) { return frame_part(dc, 2, i); }
+VALUE (rb_debug_inspector_frame_binding_get)(const rb_debug_inspector_t *dc, long i) { return frame_part(dc, 3, i); }
+VALUE (rb_debug_inspector_frame_depth)(const rb_debug_inspector_t *dc, long i) { return frame_part(dc, 4, i); }
+VALUE (rb_debug_inspector_current_depth)(void) { return SIZET2NUM(RARRAY_LEN(rb_ary_entry(ask1(frames, TOP->self), 0))); }
+/* The engine's bytecode is not CRuby's: there is nothing to show of it. */
+VALUE (rb_debug_inspector_frame_iseq_get)(const rb_debug_inspector_t *dc, long i) { frame_part(dc, 1, i); return Qnil; }
+
 /* ---------- trace points ---------- */
 
 /* What a function of a trace point gets is the TracePoint itself. */

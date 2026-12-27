@@ -1033,6 +1033,46 @@ fn c_break(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
 
 // ---------- the rest ----------
 
+/// For rb_debug_inspector: five lists as long as the backtrace: its locations, and each frame's self, class, binding and
+/// place from the bottom. A built-in has no binding.
+/// c: frames
+fn c_frames(mut vm: Vm, me: u64) -> u64 needs { Os } fails { Rb } {
+    let raw = vm.trace_now(false)
+    vm.hold_on(raw)
+    let id = vm.intern("__locations")
+    let places = vm.call(cls_val(vm.class_named("Thread::Backtrace")), id, [raw], NIL)?
+    vm.hold_on(places)
+    let selves: Vec<u64> = []
+    let owners: Vec<u64> = []
+    let binds: Vec<u64> = []
+    let depths: Vec<u64> = []
+    let n = vm.arrs[slot(raw)].v.len()
+    let at = vm.frames.len()
+    for i in 0..n {
+        let e = to_int(vm.arrs[slot(raw)].v[i])
+        depths.push(int((n - i).to_i64()))
+        if e & 1 == 1 {
+            selves.push(if i == 0 { me } else { NIL })
+            owners.push(cls_val(vm.methods[(e >> 1).to_u64()].owner))
+            binds.push(NIL)
+            continue
+        }
+        // The next frame of the program's own.
+        while at > 0 { at = at - 1; if !vm.iseqs[vm.frames[at].iseq.to_u64()].own { break } }
+        let env = vm.ensure_env(at)
+        let f = vm.frames[at]
+        selves.push(f.me)
+        owners.push(if f.meth != 0 { cls_val(vm.methods[f.meth.to_u64()].owner) } else { NIL })
+        let b = vm.binding_new(env, f.me, f.meth, f.cref, f.iseq, vm.line_of(f.iseq, f.pc).to_i32().to_i64(), f.vis)
+        vm.hold_on(b)
+        binds.push(b)
+    }
+    let all = vm.arr_new([places])
+    vm.hold_on(all)
+    for list in [selves, owners, binds, depths] { let l = vm.arr_new(list.clone()); vm.arrs[slot(all)].v.push(l) }
+    all
+}
+
 /// c: collect
 fn c_collect(mut vm: Vm) -> u64 needs { Os } fails { Rb } { vm.capi_collect(); if vm.weak.due.len() > 0 { vm.finish()? }; NIL }
 /// Count memory that C took for an object.
