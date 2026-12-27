@@ -33,6 +33,13 @@ class RubyVM::FrozenCore
 
     def __libdir = @own_dirs[0]
 
+    # The file extensions.rb compiled for the engine from the same source as one of CRuby's.
+    def __ours(path)
+      @extensions ||= ENV["BOR_EXT"] || File.join(File.dirname(File.readlink("/proc/self/exe")), "ext")
+      ours = File.join(@extensions, path)
+      File.exist?(ours) ? ours : path
+    end
+
     # ---------- the load path ----------
 
     def __paths
@@ -260,7 +267,7 @@ class RubyVM::FrozenCore
     end
 
     def __run(kind, path)
-      return __run_extension(path) if kind == :s
+      return __run_extension(__ours(path)) if kind == :s
 
       wrapper, @wrapper = @wrapper, nil
       begin

@@ -1,0 +1,105 @@
+# frozen_string_literal: true
+
+# Compiles C extensions, unchanged, for the engine: against include/ and the C API library instead of CRuby's.
+#
+#   ruby extensions.rb OUT ruby SOURCE [NAME...]   the ones that come with Ruby, from its source tree
+#   ruby extensions.rb OUT gems [NAME...]          those of the installed gems (NAME or NAME-VERSION)
+#
+# Each result goes to OUT/ext followed by the path of the file it stands for, which is where the engine looks when a program
+# asks for CRuby's file. OUT holds bor_capi.so (capi_build.sh). The extension's own extconf.rb runs, in CRuby, with an RbConfig
+# that leads to our headers and library, so what it finds out is true of the engine.
+require "fileutils"
+require "rbconfig"
+require "rubygems"
+require "etc"
+
+class Extensions
+  HERE = __dir__
+  SETUP = File.join(HERE, "extension_setup.rb")
+  # Those of Ruby that are not built from its source: the engine has them itself, or they look inside CRuby.
+  OWN = %w[continuation coverage etc fcntl io/console/size io/wait io/nonblock monitor objspace pathname pty rbconfig/sizeof ripper
+           rubyvm socket stringio strscan cgi/escape win32 win32ole -test-].freeze
+
+  def initialize(out)
+    @out = File.expand_path(out)
+    @library = "#{@out}/bor_capi.so"
+    abort "no #{@library}: run capi_build.sh first" unless File.exist?(@library)
+    @failed = []
+  end
+
+  def ruby(source, names)
+    ext = File.join(File.expand_path(source), "ext")
+    arch = RbConfig::CONFIG["rubyarchdir"]
+    all = Dir["#{ext}/**/extconf.rb"].map { |file| File.dirname(file).delete_prefix("#{ext}/") }.sort
+    all.reject! { |name| OWN.any? { |own| name == own || name.start_with?("#{own}/") } }
+    all.select! { |name| names.any? { |n| name == n || name.start_with?("#{n}/") } } unless names.empty?
+    all.each { |name| build("#{ext}/#{name}", "ruby/#{name}", [arch], File.join(ext, name)) }
+  end
+
+  def gems(names)
+    specs = Gem::Specification.select { |spec| spec.extensions.any? }
+    specs.select! { |spec| names.include?(spec.name) || names.include?(spec.full_name) } unless names.empty?
+    specs.sort_by(&:full_name).each do |spec|
+      spec.extensions.each do |file|
+        next unless file.end_with?("extconf.rb")
+
+        from = File.join(spec.full_gem_path, File.dirname(file))
+        places = [spec.extension_dir, *spec.require_paths.map { |dir| File.expand_path(dir, spec.full_gem_path) }].uniq
+        build(from, "#{spec.full_name}/#{File.dirname(file)}", places, spec.full_gem_path)
+      end
+    end
+  end
+
+  def finish
+    puts @failed.empty? ? "all built" : "failed: #{@failed.join(" ")}"
+    exit @failed.empty?
+  end
+
+  private
+
+  # Compile in a copy, then put each result where every copy of CRuby's file is.
+  def build(from, name, places, whole)
+    work = "#{@out}/build/#{name}"
+    log = "#{work}.log"
+    FileUtils.rm_rf(work)
+    FileUtils.mkdir_p(work)
+    into = "#{work}/installed"
+    env = { "BOR_CAPI" => @library, "BOR_INCLUDE" => "#{HERE}/include", "RUBYOPT" => nil, "MAKEFLAGS" => nil }
+    ok = File.open(log, "w") do |out|
+      how = { chdir: work, out: out, err: out }
+      system(env, RbConfig.ruby, "-W0", "-r#{SETUP}", "#{from}/extconf.rb", **how) && File.exist?("#{work}/Makefile") &&
+        system(env, "make", "-j#{[Etc.nprocessors, 3].min}", **how) &&
+        system(env, "make", "install", "sitearchdir=#{into}", "sitelibdir=#{into}/lib", **how)
+    end
+    made = Dir["#{into}/**/*.so"]
+    # Some have only parts that are extensions of their own.
+    return if ok && made.empty? && Dir["#{from}/*.{c,cc,cpp,cxx,m,S}"].empty?
+
+    if !ok || made.empty?
+      why = File.readlines(log).grep(/error|undefined|not found|missing|Error/i).first(4)
+      puts "FAILED #{name} (#{log})", why.map { |line| "    #{line}" }
+      @failed << name
+      return
+    end
+    made.each do |file|
+      rest = file.delete_prefix("#{into}/")
+      found = places.map { |dir| File.join(dir, rest) }.select { |path| File.exist?(path) }
+      found = [File.join(places[0], rest)] if found.empty?
+      found.each do |path|
+        to = File.join(@out, "ext", path)
+        FileUtils.mkdir_p(File.dirname(to))
+        FileUtils.cp(file, "#{to}.new")
+        File.rename("#{to}.new", to)
+      end
+    end
+    puts "built #{name}: #{made.map { |f| f.delete_prefix("#{into}/") }.join(" ")}"
+  end
+end
+
+if $PROGRAM_NAME == __FILE__
+  out, what, *rest = ARGV
+  abort File.foreach(__FILE__).drop(2).take_while { |line| line.start_with?("#") }.join if out.nil? || !%w[ruby gems].include?(what)
+  work = Extensions.new(out)
+  what == "ruby" ? work.ruby(rest.shift || abort("where is Ruby's source?"), rest) : work.gems(rest)
+  work.finish
+end
