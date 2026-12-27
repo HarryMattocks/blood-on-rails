@@ -11,13 +11,15 @@ module Spec
   self.shared = {}
 
   class Group
-    attr_reader :name, :hooks, :parent, :inside
+    attr_reader :name, :hooks, :parent, :inside, :shared_hooks
 
     def initialize(name, parent)
       @name = name
       @parent = parent
       @inside = []
       @hooks = { before_each: [], after_each: [], before_all: [], after_all: [] }
+      # Hooks of shared examples count for the examples next to them too.
+      @shared_hooks = { before_each: [], after_each: [] }
     end
 
     def full_name = parent ? "#{parent.full_name} #{name}" : name.to_s
@@ -31,7 +33,7 @@ module Spec
     mocks.clear
     env = Spec.env
     begin
-      group.outer(:before_each).each { |b| env.instance_exec(&b) }
+      (group.outer(:before_each) + group.shared_hooks[:before_each]).each { |b| env.instance_exec(&b) }
       env.instance_exec(&block)
       mocks.each(&:__verify)
       error = nil
@@ -41,7 +43,7 @@ module Spec
     end
     mocks.each(&:__restore)
     begin
-      group.inner(:after_each).each { |b| env.instance_exec(&b) }
+      (group.shared_hooks[:after_each] + group.inner(:after_each)).each { |b| env.instance_exec(&b) }
     rescue Exception => e
       error ||= e
     end
@@ -276,12 +278,15 @@ class Object
 
   def it_behaves_like(name, method = (same_method = true; nil), object = (same_object = true; nil))
     block = Spec.shared.fetch(name)
+    outer = Spec.groups.last
     describe("(#{method})") do
       before(:each) do
         @method = method unless same_method
         @object = object unless same_object
       end
       block.call
+      made = Spec.groups.last.hooks
+      outer&.shared_hooks&.each { |kind, list| list.concat(made[kind].drop(kind == :before_each ? 1 : 0)) }
     end
   end
   alias it_should_behave_like it_behaves_like

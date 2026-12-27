@@ -198,7 +198,11 @@ class IO
       end
     end
 
-    def select(read, write = nil, except = nil, timeout = nil)
+    def select(read, write = (upto = 1; nil), except = (upto ||= 2; nil), timeout = (upto ||= 3; nil))
+      if (scheduler = Fiber.current_scheduler) && scheduler.respond_to?(:io_select, true)
+        return scheduler.__send__(:io_select, *[read, write, except, timeout].first(upto || 4))
+      end
+
       limit = __interval(timeout)
       lists = [read, write, except].map do |list|
         raise TypeError, "wrong argument type #{Errno.__type(list)} (expected Array)" unless list.nil? || Array === list
@@ -237,8 +241,6 @@ class IO
 
       ns < 1 << 62 ? ns : 1 << 62
     end
-
-    def console_size = console&.winsize || [ENV["LINES"].to_i.nonzero? || 25, ENV["COLUMNS"].to_i.nonzero? || 80]
   end
 
   def initialize_copy(other)
@@ -431,7 +433,10 @@ class IO
   end
 
   def __await(events, timeout)
-    got = __wait(events, IO.__interval(timeout)) or return nil
+    scheduler = Fiber.current_scheduler
+    got = scheduler ? scheduler.io_wait(self, events, timeout) : __wait(events, IO.__interval(timeout))
+    return nil unless got
+
     got & events != 0 && got
   end
 
@@ -486,30 +491,6 @@ class IO
     (got = __await(events, timeout)) ? self : got
   end
 
-  def ready?
-    __may(1)
-    __buffered > 0 || (__await(READABLE, 0) ? self : nil)
-  end
-
-  def nread
-    __may(1)
-    (count = __buffered) > 0 ? count : __unread
-  end
-
-  def nonblock? = __nonblock(nil)
-
-  def nonblock=(value)
-    __nonblock(value ? true : false)
-  end
-
-  def nonblock(value = true)
-    old = __nonblock(nil)
-    __nonblock(value ? true : false)
-    yield self
-  ensure
-    __nonblock(old) unless old.nil? || closed?
-  end
-
   # ---------- the rest ----------
 
   def fcntl(command, arg = 0) = __control(command, arg, false)
@@ -528,8 +509,6 @@ class IO
     Errno.__fail(error, "#{inspect} (#{offset}, #{length}, #{advice.inspect})") if error != 0
     nil
   end
-
-  def pathconf(name) = Etc.__fpathconf(fileno, name)
 end
 
 module Kernel
@@ -566,6 +545,20 @@ module Kernel
 
   def select(...) = IO.select(...)
 
+  def syscall(*args)
+    if $VERBOSE && Warning[:deprecated]
+      __caution("We plan to remove a syscall function at future release. DL(Fiddle) provides safer alternative.")
+    end
+    raise ArgumentError, "too few arguments for syscall" if args.empty?
+    raise ArgumentError, "too many arguments for syscall" if args.size > 8
+
+    number = Integer.__int(args.shift)
+    # Texts are converted from the last one on.
+    args = args.reverse.map { |arg| (text = String.try_convert(arg)) ? text : Integer.__int(arg) }.reverse
+    args.each { |arg| raise FrozenError.new("can't modify frozen String: #{arg.inspect}", receiver: arg) if String === arg && arg.frozen? }
+    IO.__syscall(number, args)
+  end
+
   def open(name, *args, **opts, &block)
     if name.respond_to?(:to_open, true)
       io = name.__send__(:to_open, *args, **opts)
@@ -579,5 +572,43 @@ module Kernel
       return IO.popen(path.byteslice(1..), *args, **opts, &block)
     end
     File.open(path, *args, **opts, &block)
+  end
+end
+
+# What these libraries add comes with them.
+RubyVM::FrozenCore.built_in["io/wait"] = lambda do
+  class IO
+    def ready?
+      __may(1)
+      __buffered > 0 || (__await(READABLE, 0) ? self : nil)
+    end
+
+    def nread
+      __may(1)
+      (count = __buffered) > 0 ? count : __unread
+    end
+  end
+end
+RubyVM::FrozenCore.built_in["io/nonblock"] = lambda do
+  class IO
+    def nonblock? = __nonblock(nil)
+
+    def nonblock=(value)
+      __nonblock(value ? true : false)
+    end
+
+    def nonblock(value = true)
+      old = __nonblock(nil)
+      __nonblock(value ? true : false)
+      yield self
+    ensure
+      __nonblock(old) unless old.nil? || closed?
+    end
+  end
+end
+RubyVM::FrozenCore.built_in["fcntl"] = lambda do
+  module Fcntl
+    VERSION = "1.1.0"
+    IO.__constants(4).each { |name, value| const_set(name, value) }
   end
 end

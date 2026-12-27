@@ -92,10 +92,17 @@ module Etc
     def nprocessors = Process.__cpus
     def sysconf(name) = Process.__config(0, Integer.__int32(name), 0)
     def confstr(name) = Process.__config(1, Integer.__int32(name), 0)
-    def __fpathconf(fd, name) = Process.__config(2, Integer.__int32(name), fd)
     def sysconfdir = "/etc"
     # macOS gives each user a directory of their own.
     def systmpdir = const_defined?(:CS_DARWIN_USER_TEMP_DIR) && confstr(self::CS_DARWIN_USER_TEMP_DIR) || "/tmp"
   end
 end
-RubyVM::FrozenCore.built_in["etc"] = true
+
+etc = Etc
+Object.__send__(:remove_const, :Etc)
+RubyVM::FrozenCore.built_in["etc"] = lambda do
+  Object.const_set(:Etc, etc)
+  class IO
+    def pathconf(name) = Process.__config(2, Integer.__int32(name), fileno)
+  end
+end

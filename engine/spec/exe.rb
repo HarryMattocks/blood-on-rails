@@ -17,6 +17,7 @@ while ARGV[0]&.start_with?("-") && ARGV[0] != "-"
   when "-d" then first << "$DEBUG = true; "
   when /\A-W:no-(\w+)\z/ then first << "Warning[:#{$1}] = false; "
   when /\A-W:(\w+)\z/ then first << "Warning[:#{$1}] = true; "
+  when /\A-i(.*)/m then first << "ARGF.inplace_mode = #{$1.dump}; "
   when /\A-r(.*)/m then requires << ($1.empty? ? ARGV.shift : $1)
   when /\A-I(.*)/m then first << "$LOAD_PATH.unshift(#{File.expand_path($1.empty? ? ARGV.shift : $1).dump}); "
   else abort "spec/exe: #{flag} is not supported"

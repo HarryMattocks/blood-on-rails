@@ -571,11 +571,43 @@ static const struct constant processes[] = {
 #endif
   K(RLIMIT_STACK, RLIMIT_STACK),
 };
+#define C(name) {#name, name}
+static const struct constant fcntls[] = {
+  C(F_DUPFD), C(F_GETFD), C(F_GETLK), C(F_SETFD), C(F_GETFL), C(F_SETFL), C(F_SETLK), C(F_SETLKW), C(FD_CLOEXEC), C(F_RDLCK), C(F_UNLCK), C(F_WRLCK),
+#ifdef F_SETPIPE_SZ
+  C(F_SETPIPE_SZ), C(F_GETPIPE_SZ),
+#endif
+  C(O_CREAT), C(O_EXCL), C(O_NOCTTY), C(O_TRUNC), C(O_APPEND), C(O_NONBLOCK), C(O_NDELAY), C(O_RDONLY), C(O_RDWR), C(O_WRONLY), C(O_ACCMODE),
+#ifdef F_DUP2FD
+  C(F_DUP2FD),
+#endif
+#ifdef F_DUP2FD_CLOEXEC
+  C(F_DUP2FD_CLOEXEC),
+#endif
+};
 static const struct constant limits_of_system[] = {
 #include "os_etc.h"
 };
 const struct constant *bor_more_constants(int32_t table, size_t *n) {
   if (table == 1) { *n = sizeof processes / sizeof *processes; return processes; }
+  if (table == 4) { *n = sizeof fcntls / sizeof *fcntls; return fcntls; }
   if (table == 3) { *n = sizeof limits_of_system / sizeof *limits_of_system; return limits_of_system; }
   return bor_socket_constants(table, n);
+}
+
+/* A system call by number. Where `at` is not below 0, the argument is that place in `text`. */
+int64_t bor_syscall(int64_t number, const int64_t *args, size_t n, const int64_t *at, size_t many, unsigned char *text, size_t len) {
+  int64_t a[7] = {0};
+  (void)many;
+  (void)len;
+  for (size_t i = 0; i < n && i < 7; i++) a[i] = at[i] < 0 ? args[i] : (int64_t)(intptr_t)(text + at[i]);
+#ifdef __APPLE__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  int r = syscall((int)number, a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
+#pragma clang diagnostic pop
+#else
+  long r = syscall((long)number, a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
+#endif
+  return r == -1 ? -(int64_t)errno : (int64_t)r;
 }

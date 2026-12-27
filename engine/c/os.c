@@ -950,7 +950,7 @@ int64_t bor_write(int32_t fd, const unsigned char *a, size_t an, const unsigned 
 /* The errno names the engine itself tells apart: 0 EAGAIN, 1 EPIPE, 2 EINVAL, 3 ESPIPE, 4 EINTR, 5 EINPROGRESS, 6 ECHILD, 7 ENOENT,
    8 EEXIST, 9 ENOTDIR, 10 ENOTEMPTY, 11 EISDIR, 12 ENOEXEC, 13 EACCES, 14 ELOOP. */
 int64_t bor_errno_of(int32_t i) {
-  static const int n[] = {EAGAIN, EPIPE, EINVAL, ESPIPE, EINTR, EINPROGRESS, ECHILD, ENOENT, EEXIST, ENOTDIR, ENOTEMPTY, EISDIR, ENOEXEC, EACCES, ELOOP};
+  static const int n[] = {EAGAIN, EPIPE, EINVAL, ESPIPE, EINTR, EINPROGRESS, ECHILD, ENOENT, EEXIST, ENOTDIR, ENOTEMPTY, EISDIR, ENOEXEC, EACCES, ELOOP, ENOSYS};
   return n[i];
 }
 

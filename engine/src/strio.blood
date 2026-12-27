@@ -1,0 +1,674 @@
+/// StringIO, after CRuby's ext/stringio. Blocks and the methods built on others are in lib/44_stringio.rb.
+namespace rb
+
+// What a copy shares with its original is one array: the string, its encoding or -1, the position, the line number and the mode.
+const SIO_STR: u64 = 0
+const SIO_ENC: u64 = 1
+const SIO_POS: u64 = 2
+const SIO_LINE: u64 = 3
+const SIO_MODE: u64 = 4
+
+/// The slot of the shared array.
+fn Vm.sio(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if vm.is_frozen(v) { vm.frozen_error(v)? }
+    let id = vm.intern("@__shared")
+    let s = vm.iv_get(v, id)
+    if kind(s) != K_ARRAY { vm.raise("IOError", "uninitialized stream")? }
+    slot(s)
+}
+/// What this object itself may still do: M_READ and M_WRITE.
+fn Vm.sio_own(mut vm: Vm, v: u64) -> u32 {
+    let id = vm.intern("@__may")
+    let m = vm.iv_get(v, id)
+    if is_int(m) { to_int(m).to_u32() } else { 0 }
+}
+fn Vm.sio_allow(mut vm: Vm, v: u64, m: u32) { let id = vm.intern("@__may"); vm.iv_put(v, id, int(m.to_i64())) }
+fn Vm.sio_mode(vm: Vm, s: u64) -> u32 { to_int(vm.arrs[s].v[SIO_MODE]).to_u32() }
+fn Vm.sio_may(mut vm: Vm, v: u64, s: u64, m: u32) -> bool { vm.sio_own(v) & m != 0 && vm.sio_mode(s) & m != 0 }
+fn Vm.sio_reads(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio(v)?
+    if !vm.sio_may(v, s, M_READ) { vm.raise("IOError", "not opened for reading")? }
+    s
+}
+fn Vm.sio_writes(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio(v)?
+    if !vm.sio_may(v, s, M_WRITE) { vm.raise("IOError", "not opened for writing")? }
+    s
+}
+fn Vm.sio_str(vm: Vm, s: u64) -> u64 { slot(vm.arrs[s].v[SIO_STR]) }
+fn Vm.sio_len(vm: Vm, s: u64) -> u64 { let v = vm.arrs[s].v[SIO_STR]; if kind(v) == K_STR { vm.strs[slot(v)].b.len() } else { 0 } }
+fn Vm.sio_pos(mut vm: Vm, s: u64) -> u64 needs { Os } fails { Rb } { vm.want_int(vm.arrs[s].v[SIO_POS])?.to_u64() }
+fn Vm.sio_to(mut vm: Vm, s: u64, pos: u64) { let n = vm.num(pos.to_i64()); vm.arrs[s].v[SIO_POS] = n }
+fn Vm.sio_enc(vm: Vm, s: u64) -> u8 {
+    let e = to_int(vm.arrs[s].v[SIO_ENC])
+    if e >= 0 { return e.to_u8() }
+    if kind(vm.arrs[s].v[SIO_STR]) == K_STR { vm.strs[vm.sio_str(s)].enc } else { BINARY }
+}
+/// Raise if the string was frozen since.
+fn Vm.sio_modifies(mut vm: Vm, s: u64) needs { Os } fails { Rb } {
+    if vm.strs[vm.sio_str(s)].frozen { let _ = vm.raise("IOError", "not modifiable string")? }
+}
+fn Vm.sio_part(mut vm: Vm, s: u64, from: u64, to: u64, enc: u8) -> u64 {
+    let i = vm.sio_str(s)
+    let state = if vm.strs[i].state == S_ASCII && enc_ascii(enc) { S_ASCII } else { 0 }
+    let b = vm.strs[i].b[from..to].to_vec()
+    vm.str_put(move Str { b: move b, enc, frozen: false, cls: 0, state })
+}
+/// Give the string another encoding.
+fn Vm.sio_mark(mut vm: Vm, s: u64, e: u8) needs { Os } fails { Rb } {
+    let v = vm.arrs[s].v[SIO_STR]
+    vm.str_writable(v)?
+    vm.strs[slot(v)].enc = e
+}
+/// Resize a string, filling it with zeros.
+fn Vm.sio_resize(mut vm: Vm, v: u64, n: u64) needs { Os } fails { Rb } {
+    vm.str_writable(v)?
+    let had = vm.strs[slot(v)].b.len()
+    if n <= had { vm.strs[slot(v)].b.truncate(n); return }
+    if n > 1099511627776 { let _ = vm.raise("NoMemoryError", "failed to allocate memory")? }
+    let more = Vec.filled<u8>(n - had, 0)
+    vm.strs[slot(v)].b.push_bytes(more)
+}
+
+// ---------- opening and closing ----------
+
+/// The byte order mark at the start of a text: its length and the encoding it stands for.
+fn mark_of(b: [u8]) -> (u64, str) {
+    let n = b.len()
+    if n > 2 && b[0] == 239 && b[1] == 187 && b[2] == 191 { return (3, "UTF-8") }
+    if n > 1 && b[0] == 254 && b[1] == 255 { return (2, "UTF-16BE") }
+    if n > 3 && b[0] == 255 && b[1] == 254 && b[2] == 0 && b[3] == 0 { return (4, "UTF-32LE") }
+    if n > 1 && b[0] == 255 && b[1] == 254 { return (2, "UTF-16LE") }
+    if n > 3 && b[0] == 0 && b[1] == 0 && b[2] == 254 && b[3] == 255 { return (4, "UTF-32BE") }
+    (0, "")
+}
+fn Vm.sio_use_mark(mut vm: Vm, s: u64) -> bool needs { Os } fails { Rb } {
+    vm.arrs[s].v[SIO_ENC] = int(-1)
+    if kind(vm.arrs[s].v[SIO_STR]) != K_STR { return false }
+    let (n, name) = mark_of(vm.strs[vm.sio_str(s)].b)
+    if n == 0 { return false }
+    let e = vm.enc_named(name)
+    vm.sio_to(s, n)
+    if vm.sio_mode(s) & M_WRITE != 0 { vm.sio_mark(s, e.to_u8())? }
+    vm.arrs[s].v[SIO_ENC] = int(e)
+    true
+}
+/// rb: -StringIO#initialize/-1 -StringIO#__begin/-1
+fn sio_begin(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let id = vm.intern("@__shared")
+    if kind(vm.iv_get(v, id)) != K_ARRAY {
+        if vm.is_frozen(v) { vm.frozen_error(v)? }
+        let made = vm.arr_new([NIL, int(-1), int(0), int(0), int(0)])
+        vm.iv_put(v, id, made)
+    }
+    let s = vm.sio(v)?
+    let kw = vm.take_kw(a.at + 1)
+    let n = vm.st.len() - a.at - 1
+    if n > 2 { vm.raise("ArgumentError", "wrong number of arguments (given $n, expected 0..2)")? }
+    let how = if n > 1 { vm.st[a.at + 2] } else { NIL }
+    let m = vm.io_mode(how, NIL, if kw == UNDEF { NIL } else { kw })?
+    let mode = m.mode
+    vm.arrs[s].v[SIO_MODE] = int(mode.to_i64())
+    let text = if n > 0 { vm.want_str(vm.st[a.at + 1])? } else { let e = vm.text.external; vm.str_put(move Str { b: [], enc: e, frozen: false, cls: 0 }) }
+    if vm.strs[slot(text)].frozen {
+        if mode & M_WRITE != 0 { vm.errno_for(Sys.errno_of(13), "", NIL)? }
+    } else if how == NIL && (kw == UNDEF || vm.opt_or_nil(kw, "mode")? == NIL) { mode = mode | M_WRITE }
+    vm.arrs[s].v[SIO_MODE] = int(mode.to_i64())
+    if mode & M_TRUNC != 0 { vm.sio_resize(text, 0)? }
+    vm.arrs[s].v[SIO_STR] = text
+    vm.arrs[s].v[SIO_ENC] = int(if n == 1 { vm.strs[slot(text)].enc.to_i64() } else if m.cv.enc >= 0 { m.cv.enc.to_i64() } else { -1 })
+    vm.arrs[s].v[SIO_POS] = int(0)
+    vm.arrs[s].v[SIO_LINE] = int(0)
+    if mode & M_BOM != 0 { let _ = vm.sio_use_mark(s)? }
+    vm.sio_allow(v, vm.sio_own(v) | mode & M_BOTH)
+    v
+}
+/// `open` lets go of the string when its block is done.
+/// rb: -StringIO#__end/0
+fn sio_end(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio(vm.st[a.at])?
+    vm.arrs[s].v[SIO_STR] = NIL
+    vm.arrs[s].v[SIO_MODE] = int((vm.sio_mode(s) & ~M_BOTH).to_i64())
+    vm.st[a.at]
+}
+/// Share the string and the position of another StringIO.
+/// rb: -StringIO#__share/1
+fn sio_share(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let _ = vm.sio(vm.st[a.at + 1])?
+    let id = vm.intern("@__shared")
+    let shared = vm.iv_get(vm.st[a.at + 1], id)
+    if vm.is_frozen(v) { vm.frozen_error(v)? }
+    vm.iv_put(v, id, shared)
+    vm.sio_allow(v, vm.sio_own(vm.st[a.at + 1]))
+    v
+}
+/// rb: StringIO#string/0
+fn sio_string(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.sio(vm.st[a.at])?; vm.arrs[s].v[SIO_STR] }
+/// rb: StringIO#string=/1
+fn sio_set_string(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio(vm.st[a.at])?
+    vm.arrs[s].v[SIO_MODE] = int((vm.sio_mode(s) & ~M_BOTH).to_i64())
+    let text = vm.want_str(vm.st[a.at + 1])?
+    vm.arrs[s].v[SIO_MODE] = int(if vm.strs[slot(text)].frozen { M_READ } else { M_BOTH }.to_i64())
+    vm.arrs[s].v[SIO_POS] = int(0)
+    vm.arrs[s].v[SIO_LINE] = int(0)
+    vm.arrs[s].v[SIO_STR] = text
+    text
+}
+/// rb: StringIO#close/0
+fn sio_close(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let _ = vm.sio(vm.st[a.at])?; vm.sio_allow(vm.st[a.at], 0); NIL }
+/// rb: StringIO#close_read/0
+fn sio_close_read(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio(vm.st[a.at])?
+    if vm.sio_mode(s) & M_READ == 0 { vm.raise("IOError", "closing non-duplex IO for reading")? }
+    vm.sio_allow(vm.st[a.at], vm.sio_own(vm.st[a.at]) & ~M_READ)
+    NIL
+}
+/// rb: StringIO#close_write/0
+fn sio_close_write(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio(vm.st[a.at])?
+    if vm.sio_mode(s) & M_WRITE == 0 { vm.raise("IOError", "closing non-duplex IO for writing")? }
+    vm.sio_allow(vm.st[a.at], vm.sio_own(vm.st[a.at]) & ~M_WRITE)
+    NIL
+}
+/// rb: StringIO#closed?/0
+fn sio_closed(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.sio(vm.st[a.at])?; of_bool(!vm.sio_may(vm.st[a.at], s, M_BOTH)) }
+/// rb: StringIO#closed_read?/0
+fn sio_closed_read(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.sio(vm.st[a.at])?; of_bool(!vm.sio_may(vm.st[a.at], s, M_READ)) }
+/// rb: StringIO#closed_write?/0
+fn sio_closed_write(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.sio(vm.st[a.at])?; of_bool(!vm.sio_may(vm.st[a.at], s, M_WRITE)) }
+/// rb: StringIO#eof/0 StringIO#eof?/0
+fn sio_eof(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.sio_reads(vm.st[a.at])?; of_bool(vm.sio_pos(s)? >= vm.sio_len(s)) }
+
+// ---------- what a file would do ----------
+
+/// rb: StringIO#tty?/0 StringIO#isatty/0
+fn sio_false(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let _ = vm.sio(vm.st[a.at])?; FALSE }
+/// rb: StringIO#pid/0 StringIO#fileno/0
+fn sio_nil(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let _ = vm.sio(vm.st[a.at])?; NIL }
+/// rb: StringIO#flush/0
+fn sio_flush(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let _ = vm.sio(vm.st[a.at])?; vm.st[a.at] }
+/// rb: StringIO#fsync/0
+fn sio_fsync(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let _ = vm.sio(vm.st[a.at])?; int(0) }
+/// rb: StringIO#sync/0
+fn sio_sync(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let _ = vm.sio(vm.st[a.at])?; TRUE }
+/// rb: StringIO#sync=/1
+fn sio_set_sync(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let _ = vm.sio(vm.st[a.at])?; vm.st[a.at + 1] }
+
+// ---------- encodings ----------
+
+/// rb: StringIO#binmode/0
+fn sio_binmode(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio(vm.st[a.at])?
+    vm.arrs[s].v[SIO_ENC] = int(0)
+    if vm.sio_may(vm.st[a.at], s, M_WRITE) { vm.sio_mark(s, BINARY)? }
+    vm.st[a.at]
+}
+/// rb: StringIO#external_encoding/0
+fn sio_external(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio(vm.st[a.at])?
+    if to_int(vm.arrs[s].v[SIO_ENC]) < 0 && kind(vm.arrs[s].v[SIO_STR]) != K_STR { return NIL }
+    vm.text.encs[vm.sio_enc(s).to_u64()]
+}
+/// rb: StringIO#internal_encoding/0
+fn sio_internal(mut vm: Vm, a: Args) -> u64 { NIL }
+/// rb: StringIO#set_encoding/-1
+fn sio_set_encoding(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio(vm.st[a.at])?
+    let _ = vm.take_kw(a.at + 1)
+    let n = vm.st.len() - a.at - 1
+    if n < 1 || n > 2 { vm.raise("ArgumentError", "wrong number of arguments (given $n, expected 1..2)")? }
+    let to = vm.st[a.at + 1]
+    let e = if to == NIL { vm.text.external.to_i64() } else { vm.find_enc(to)? }
+    if e < 0 {
+        let b: Vec<u8> = [114, 58]
+        let name = vm.want_str(to)?
+        b.push_bytes(vm.strs[slot(name)].b)
+        let how = vm.str_own(move b)
+        let m = vm.io_mode(how, NIL, NIL)?
+        e = if m.cv.enc2 >= 0 { m.cv.enc2.to_i64() } else { -1 }
+    }
+    vm.arrs[s].v[SIO_ENC] = int(e)
+    if vm.sio_may(vm.st[a.at], s, M_WRITE) { vm.sio_mark(s, if e < 0 { BINARY } else { e.to_u8() })? }
+    vm.st[a.at]
+}
+/// rb: StringIO#set_encoding_by_bom/0
+fn sio_by_mark(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio(vm.st[a.at])?
+    if vm.sio_use_mark(s)? { vm.text.encs[vm.sio_enc(s).to_u64()] } else { NIL }
+}
+
+// ---------- position ----------
+
+/// rb: StringIO#lineno/0
+fn sio_lineno(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.sio(vm.st[a.at])?; vm.arrs[s].v[SIO_LINE] }
+/// rb: StringIO#lineno=/1
+fn sio_set_lineno(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio(vm.st[a.at])?
+    let n = vm.want_int(vm.st[a.at + 1])?
+    let n = vm.num(n)
+    vm.arrs[s].v[SIO_LINE] = n
+    vm.st[a.at + 1]
+}
+/// rb: StringIO#pos/0 StringIO#tell/0
+fn sio_get_pos(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.sio(vm.st[a.at])?; vm.arrs[s].v[SIO_POS] }
+/// rb: StringIO#pos=/1
+fn sio_set_pos(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio(vm.st[a.at])?
+    let n = vm.want_int(vm.st[a.at + 1])?
+    if n < 0 { vm.errno_for(Sys.errno_of(2), "", NIL)? }
+    vm.sio_to(s, n.to_u64())
+    vm.st[a.at + 1]
+}
+/// rb: StringIO#rewind/0
+fn sio_rewind(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.sio(vm.st[a.at])?; vm.arrs[s].v[SIO_POS] = int(0); vm.arrs[s].v[SIO_LINE] = int(0); int(0) }
+/// rb: StringIO#seek/-1
+fn sio_seek(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio(vm.st[a.at])?
+    vm.arity(a, 1, 2)?
+    let n = vm.want_int(vm.st[a.at + 1])?
+    if !vm.sio_may(vm.st[a.at], s, M_BOTH) { vm.raise("IOError", "closed stream")? }
+    let how = if a.n > 1 && vm.st[a.at + 2] != NIL { vm.want_int(vm.st[a.at + 2])? } else { 0 }
+    let from: u64 = 0
+    if how == 1 { from = vm.sio_pos(s)? } else if how == 2 { from = vm.sio_len(s) } else if how != 0 { vm.errno(Sys.errno_of(2), "invalid whence")? }
+    let from = from.to_i64()
+    if n > 9223372036854775807 - from || n + from < 0 { vm.errno_for(Sys.errno_of(2), "", NIL)? }
+    vm.sio_to(s, (n + from).to_u64())
+    int(0)
+}
+/// rb: StringIO#size/0 StringIO#length/0
+fn sio_size(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio(vm.st[a.at])?
+    if vm.arrs[s].v[SIO_STR] == NIL { vm.raise("IOError", "not opened")? }
+    int(vm.sio_len(s).to_i64())
+}
+/// rb: StringIO#truncate/1
+fn sio_truncate(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio_writes(vm.st[a.at])?
+    let n = vm.want_int(vm.st[a.at + 1])?
+    if n < 0 { vm.errno(Sys.errno_of(2), "negative length")? }
+    vm.sio_resize(vm.arrs[s].v[SIO_STR], n.to_u64())?
+    int(0)
+}
+
+// ---------- reading ----------
+
+/// rb: -StringIO#__may_read/0
+fn sio_may_read(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let _ = vm.sio_reads(vm.st[a.at])?; NIL }
+/// rb: StringIO#getc/0 -StringIO#__char/0
+fn sio_getc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio_reads(vm.st[a.at])?
+    let pos = vm.sio_pos(s)?
+    if pos >= vm.sio_len(s) { return NIL }
+    let e = vm.sio_enc(s)
+    let to = std.num.min(pos + std.num.max(1, enc_step(e, vm.strs[vm.sio_str(s)].b, pos)), vm.sio_len(s))
+    vm.sio_to(s, to)
+    vm.sio_part(s, pos, to, e)
+}
+/// rb: StringIO#getbyte/0 -StringIO#__byte/0
+fn sio_getbyte(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio_reads(vm.st[a.at])?
+    let pos = vm.sio_pos(s)?
+    if pos >= vm.sio_len(s) { return NIL }
+    vm.sio_to(s, pos + 1)
+    int(vm.strs[vm.sio_str(s)].b[pos].to_i64())
+}
+/// The next character's number, or nil at the end.
+/// rb: -StringIO#__code/0
+fn sio_code(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio_reads(vm.st[a.at])?
+    let pos = vm.sio_pos(s)?
+    if pos >= vm.sio_len(s) { return NIL }
+    let e = vm.sio_enc(s)
+    let n = enc_char(e, vm.strs[vm.sio_str(s)].b, pos)
+    if n <= 0 { vm.raise("ArgumentError", "invalid byte sequence in ${enc_name(e)}")? }
+    let c = enc_code(e, vm.strs[vm.sio_str(s)].b, pos, n.to_u64())
+    vm.sio_to(s, pos + n.to_u64())
+    int(c.to_i64())
+}
+/// Separator, limit and chomp from the arguments of a line method.
+fn Vm.sio_cut(mut vm: Vm, a: Args, s: u64) -> Cut needs { Os } fails { Rb } {
+    let kw = vm.take_kw(a.at + 1)
+    let n = vm.st.len() - a.at - 1
+    if n > 2 { vm.raise("ArgumentError", "wrong number of arguments (given $n, expected 0..2)")? }
+    let usual = vm.global_plain("$/")
+    let sep = usual
+    let limit = -1i64
+    let chomps = n == 0 || vm.st[a.at + 1] != NIL
+    if n == 1 {
+        let v = vm.st[a.at + 1]
+        if v == NIL { sep = NIL } else {
+            let t = vm.maybe_str(v)?
+            if t == NIL { limit = vm.want_int(v)? } else { sep = t }
+        }
+    } else if n == 2 {
+        let v = vm.st[a.at + 1]
+        sep = if v == NIL { NIL } else { vm.want_str(v)? }
+        let l = vm.st[a.at + 2]
+        if l != NIL { limit = vm.want_int(l)? }
+    }
+    if sep != NIL {
+        let mine = vm.sio_enc(s)
+        let his = vm.strs[slot(sep)].enc
+        if mine != his && (!vm.is_ascii(sep) || (vm.strs[slot(sep)].b.len() > 0 && !enc_ascii(mine))) {
+            if sep != usual { vm.raise("ArgumentError", "encoding mismatch: ${enc_name(mine)} IO with ${enc_name(his)} RS")? }
+            let b: Vec<u8> = []
+            let _ = enc_push(mine, 10, mut b)
+            sep = vm.str_put(move Str { b: move b, enc: mine, frozen: true, cls: 0 })
+        }
+    }
+    let chomp = false
+    if kw != UNDEF {
+        let id = vm.intern("chomp")
+        for i in 0..vm.hshs[slot(kw)].keys.len() {
+            let k = vm.hshs[slot(kw)].keys[i]
+            if k != UNDEF && k != sym(id) { vm.raise("ArgumentError", "unknown keyword: ${vm.inspect(k)?}")? }
+        }
+        chomp = chomps && truthy(vm.opt_or_nil(kw, "chomp")?)
+    }
+    Cut { sep, limit, chomp }
+}
+fn newline_width(b: [u8], from: u64, to: u64) -> u64 { if to == from || b[to - 1] != 10 { 0 } else if to - 1 > from && b[to - 2] == 13 { 2 } else { 1 } }
+/// Where the line at `from` starts, ends without what is chomped, and where the next one starts. The start is NONE when only newlines are left.
+fn line_at(b: [u8], from: u64, sep: Option<[u8]>, limit: i64, chomp: bool, e: u8) -> (u64, u64, u64) needs { CEnc } {
+    let end = b.len()
+    if limit > 0 && limit.to_u64() < end - from {
+        let cut = limit.to_u64()
+        let rest = b[from..end]
+        let head = enc_head(e, rest, cut)
+        end = from + (if head < cut { std.num.min(rest.len(), head + std.num.max(1, enc_step(e, rest, head))) } else { cut })
+    }
+    match sep {
+        .None => (from, end - (if chomp { newline_width(b, from, end) } else { 0 }), end),
+        .Some(rs) => {
+            let n = rs.len()
+            if n == 0 {
+                let at = from
+                while b[at] == 10 { at = at + 1; if at == end { return (NONE, 0, 0) } }
+                let start = at
+                while true {
+                    let p = std.bytes.find_byte(b, at, end, 10)
+                    if p >= end { break }
+                    p = p + 1
+                    at = p
+                    if !((p < end && b[p] == 10) || (p + 1 < end && b[p] == 13 && b[p + 1] == 10)) { continue }
+                    let stop = p - (if p > 1 && b[p - 2] == 13 { 2 } else { 1 })
+                    while (p < end && b[p] == 10) || (p + 1 < end && b[p] == 13 && b[p + 1] == 10) { p = p + (if b[p] == 13 { 2 } else { 1 }) }
+                    return (start, if chomp { stop } else { p }, p)
+                }
+                return (start, end, end)
+            }
+            if n == 1 {
+                let p = std.bytes.find_byte(b, from, end, rs[0])
+                if p >= end { return (from, end, end) }
+                return (from, if !chomp { p + 1 } else if p > from && b[p - 1] == 13 { p - 1 } else { p }, p + 1)
+            }
+            let size = end - from
+            if n >= size + (if chomp { 1 } else { 0 }) { return (from, end, end) }
+            let at = from
+            while at + n <= end {
+                let p = std.bytes.find_byte(b, at, end - n + 1, rs[0])
+                if p > end - n { break }
+                if b[p..p + n] == rs {
+                    // A long text is searched another way, which leaves the separator for the next line.
+                    let next = if chomp && size >= 1024 && n != size { p } else { p + n }
+                    return (from, if chomp { p } else { next }, next)
+                }
+                at = p + 1
+            }
+            (from, end, end)
+        },
+    }
+}
+fn Vm.sio_line(mut vm: Vm, s: u64, cut: Cut) -> u64 needs { Os } fails { Rb } {
+    let pos = vm.sio_pos(s)?
+    if pos >= vm.sio_len(s) { return NIL }
+    let e = vm.sio_enc(s)
+    let (from, to, next) = line_at(vm.strs[vm.sio_str(s)].b, pos, if cut.sep == NIL { .None } else { .Some(vm.strs[slot(cut.sep)].b) }, cut.limit, cut.chomp, e)
+    if from == NONE { return NIL }
+    vm.sio_to(s, next)
+    let n = vm.want_int(vm.arrs[s].v[SIO_LINE])?
+    let n = vm.num(if n == 9223372036854775807 { -9223372036854775808 } else { n + 1 })
+    vm.arrs[s].v[SIO_LINE] = n
+    vm.sio_part(s, from, to, e)
+}
+/// rb: StringIO#gets/-1
+fn sio_gets(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio_reads(vm.st[a.at])?
+    let cut = vm.sio_cut(a, s)?
+    if cut.limit == 0 { return vm.str_with([], vm.sio_enc(s)) }
+    let line = vm.sio_line(s, cut)?
+    vm.set_last_line(line)
+    line
+}
+/// rb: StringIO#readlines/-1
+fn sio_readlines(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio_reads(vm.st[a.at])?
+    let cut = vm.sio_cut(a, s)?
+    if cut.limit == 0 { vm.raise("ArgumentError", "invalid limit: 0 for readlines")? }
+    let all: Vec<u64> = []
+    while true {
+        let line = vm.sio_line(s, cut)?
+        if line == NIL { break }
+        all.push(line)
+    }
+    vm.arr_new(move all)
+}
+/// For each_line: what its arguments say, as an array.
+/// rb: -StringIO#__cut/-1
+fn sio_cut_for(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio_reads(vm.st[a.at])?
+    let c = vm.sio_cut(a, s)?
+    if c.limit == 0 { vm.raise("ArgumentError", "invalid limit: 0 for each_line")? }
+    let limit = vm.num(c.limit)
+    vm.arr_new([c.sep, limit, of_bool(c.chomp)])
+}
+/// The next line cut so, or nil.
+/// rb: -StringIO#__line/1
+fn sio_next_line(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio(vm.st[a.at])?
+    let c = slot(vm.st[a.at + 1])
+    let limit = vm.want_int(vm.arrs[c].v[1])?
+    vm.sio_line(s, Cut { sep: vm.arrs[c].v[0], limit, chomp: truthy(vm.arrs[c].v[2]) })?
+}
+/// rb: StringIO#read/-1 -StringIO#__read/-1
+fn sio_read(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio_reads(vm.st[a.at])?
+    vm.arity(a, 0, 2)?
+    let into = NIL
+    if a.n == 2 && vm.st[a.at + 2] != NIL { into = vm.want_str(vm.st[a.at + 2])?; vm.str_writable(into)? }
+    let pos = vm.sio_pos(s)?
+    let end = vm.sio_len(s)
+    let left = if pos < end { end - pos } else { 0 }
+    let n = left
+    let binary = a.n > 0 && vm.st[a.at + 1] != NIL
+    if binary {
+        let want = vm.want_int(vm.st[a.at + 1])?
+        if want < 0 { vm.raise("ArgumentError", "negative length $want given")? }
+        if want > 0 && left == 0 { if into != NIL { vm.sio_resize(into, 0)? }; return NIL }
+        n = std.num.min(left, want.to_u64())
+    } else if left == 0 {
+        let e = vm.sio_enc(s)
+        if into == NIL { return vm.str_with([], e) }
+        vm.sio_resize(into, 0)?
+        vm.strs[slot(into)].enc = e
+        return into
+    }
+    let from = std.num.min(pos, end)
+    let e = if binary { BINARY } else if into != NIL { vm.strs[vm.sio_str(s)].enc } else { vm.sio_enc(s) }
+    vm.sio_to(s, pos + n)
+    if into == NIL { return vm.sio_part(s, from, from + n, e) }
+    vm.sio_fill(s, from, from + n, into, e)?
+    into
+}
+/// Put a part of the text into a string that was given.
+fn Vm.sio_fill(mut vm: Vm, s: u64, from: u64, to: u64, into: u64, e: u8) needs { Os } fails { Rb } {
+    let b = vm.strs[vm.sio_str(s)].b[from..to].to_vec()
+    vm.str_writable(into)?
+    vm.strs[slot(into)].b = move b
+    vm.strs[slot(into)].enc = e
+}
+/// rb: StringIO#pread/-1
+fn sio_pread(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arity(a, 2, 3)?
+    let n = vm.want_int(vm.st[a.at + 1])?
+    let at = vm.want_int(vm.st[a.at + 2])?
+    let into = if a.n > 2 { vm.st[a.at + 3] } else { NIL }
+    if n < 0 { vm.raise("ArgumentError", "negative string size (or size too big): $n")? }
+    if n == 0 { return if into == NIL { vm.str_with([], BINARY) } else { into } }
+    if at < 0 { vm.errno(Sys.errno_of(2), "pread: Invalid offset argument: $at")? }
+    let s = vm.sio_reads(vm.st[a.at])?
+    let end = vm.sio_len(s)
+    let from = at.to_u64()
+    if from >= end { vm.raise("EOFError", "end of file reached")? }
+    let to = from + std.num.min(n.to_u64(), end - from)
+    if into == NIL { return vm.sio_part(s, from, to, BINARY) }
+    let into = vm.want_str(into)?
+    vm.sio_fill(s, from, to, into, BINARY)?
+    into
+}
+
+// ---------- putting back ----------
+
+fn Vm.sio_back(mut vm: Vm, s: u64, b: [u8]) needs { Os } fails { Rb } {
+    let v = vm.arrs[s].v[SIO_STR]
+    let pos = vm.sio_pos(s)?
+    let n = b.len()
+    vm.str_writable(v)?
+    let len = vm.strs[slot(v)].b.len()
+    if n > pos {
+        let made = b.to_vec()
+        if pos < len { made.push_bytes(vm.strs[slot(v)].b[pos..len]) }
+        vm.strs[slot(v)].b = move made
+        vm.arrs[s].v[SIO_POS] = int(0)
+        return
+    }
+    if pos > len { vm.sio_resize(v, pos)? }
+    copy_in(mut vm.strs[slot(v)].b, pos - n, b)
+    vm.sio_to(s, pos - n)
+}
+/// rb: StringIO#ungetc/1
+fn sio_ungetc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio_reads(vm.st[a.at])?
+    vm.sio_modifies(s)?
+    let v = vm.st[a.at + 1]
+    if v == NIL { return NIL }
+    let e = vm.strs[vm.sio_str(s)].enc
+    if is_int(v) || kind(v) == K_BIG {
+        let c = vm.want_i32(v)?.cast_unsigned()
+        if c > 255 && (e == BINARY || e == ASCII) { vm.raise("RangeError", "invalid codepoint 0x${hex_of(c)} in ${enc_name(e)}")? }
+        let n = CEnc.code_len(e.to_i32(), c)
+        if n == 0 { vm.raise("ArgumentError", "invalid codepoint 0x${hex_of(c).lower()} in ${enc_name(e)}")? }
+        let b: Vec<u8> = []
+        if n < 0 { b = vm.char_bytes(c.to_u64(), e)? } else { let _ = enc_push(e, c, mut b) }
+        vm.sio_back(s, b)?
+        return NIL
+    }
+    let t = vm.want_str(v)?
+    let his = vm.strs[slot(t)].enc
+    if his != e && e != BINARY { t = vm.str_turned(t, e) }
+    let b = vm.strs[slot(t)].b.clone()
+    vm.sio_back(s, b)?
+    NIL
+}
+fn hex_of(c: u32) -> str { let h: Vec<u8> = []; h.push_hex(c.to_u64(), 0, .Upper); std.text.from_utf8_lossy(h) }
+/// rb: StringIO#ungetbyte/1
+fn sio_ungetbyte(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio_reads(vm.st[a.at])?
+    vm.sio_modifies(s)?
+    let v = vm.st[a.at + 1]
+    if v == NIL { return NIL }
+    if is_int(v) || kind(v) == K_BIG {
+        let id = vm.intern("&")
+        let c = if is_int(v) { to_int(v) & 255 } else { to_int(vm.call(v, id, [int(255)], NIL)?) }
+        vm.sio_back(s, [c.to_u8()])?
+        return NIL
+    }
+    let t = vm.want_str(v)?
+    let b = vm.strs[slot(t)].b.clone()
+    if b.len() > 0 { vm.sio_back(s, b)? }
+    NIL
+}
+
+// ---------- writing ----------
+
+/// A string in another encoding, or the same string when it cannot be turned into that. (rb_str_conv_enc)
+pub fn Vm.str_turned(mut vm: Vm, v: u64, to: u8) -> u64 needs { Os } {
+    let from = vm.strs[slot(v)].enc
+    if from == to { return v }
+    if to == BINARY || (enc_ascii(to) && enc_ascii(from) && vm.is_ascii(v)) {
+        let r = vm.str_copy(v)
+        vm.strs[slot(r)].enc = to
+        vm.strs[slot(r)].frozen = false
+        vm.strs[slot(r)].state = 0
+        return r
+    }
+    let h = CConv.open(enc_name(from), enc_name(to), 0)
+    if h == 0 { return v }
+    let src = vm.strs[slot(v)].b.clone()
+    let out: Vec<u8> = []
+    let room = Vec.filled<u8>(std.num.max(64, src.len() * 2), 0)
+    let at: u64 = 0
+    let r = 2i32
+    while r == 2 {
+        let put: u64 = 0
+        r = CConv.convert(h, src, mut at, mut room, mut put, 0)
+        out.push_bytes(room[0..put])
+    }
+    CConv.close(h)
+    if r != 4 { return v }
+    vm.str_with(move out, to)
+}
+/// Write one thing, and say how many bytes that took.
+fn Vm.sio_put(mut vm: Vm, v: u64, item: u64) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio_writes(v)?
+    let t = vm.as_text(item)?
+    let e = vm.sio_enc(s)
+    let his = vm.strs[slot(t)].enc
+    if e != his && e != BINARY && e != ASCII {
+        let made = vm.str_turned(t, e)
+        if made == t && his != BINARY && his != ASCII && vm.strs[slot(t)].b.len() > 0 { let _ = vm.enc_clash(e, his)? }
+        t = made
+    }
+    let n = vm.strs[slot(t)].b.len()
+    if n == 0 { return 0 }
+    // `to_s` may have let the string go.
+    if kind(vm.arrs[s].v[SIO_STR]) != K_STR { vm.raise("IOError", "not opened for writing")? }
+    vm.sio_modifies(s)?
+    let x = vm.arrs[s].v[SIO_STR]
+    let len = vm.strs[slot(x)].b.len()
+    if vm.sio_mode(s) & M_APPEND != 0 { vm.sio_to(s, len) }
+    let pos = vm.sio_pos(s)?
+    if pos == len {
+        if (e == BINARY || his == BINARY) && vm.strs[slot(t)].enc != e { let b = vm.strs[slot(t)].b.clone(); t = vm.str_with(move b, e) }
+        vm.str_writable_keep(x)?
+        vm.str_add(x, t)?
+    } else {
+        if n > 9223372036854775807 - pos { vm.raise("ArgumentError", "string size too big")? }
+        if pos + n > len { vm.sio_resize(x, pos + n)? } else { vm.str_writable(x)? }
+        let b = vm.strs[slot(t)].b.clone()
+        copy_in(mut vm.strs[slot(x)].b, pos, b)
+    }
+    vm.sio_to(s, pos + n)
+    n
+}
+/// rb: StringIO#write/-1
+fn sio_write(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let n: u64 = 0
+    for i in 0..a.n { n = n + vm.sio_put(vm.st[a.at], vm.st[a.at + 1 + i])? }
+    int(n.to_i64())
+}
+/// rb: StringIO#putc/1
+fn sio_putc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.sio_writes(vm.st[a.at])?
+    vm.sio_modifies(s)?
+    let v = vm.st[a.at + 1]
+    let t = if kind(v) == K_STR {
+        let n = vm.strs[slot(v)].b.len()
+        vm.str_part(v, 0, if n == 0 { 0 } else { std.num.min(n, std.num.max(1, enc_step(vm.strs[slot(v)].enc, vm.strs[slot(v)].b, 0))) })
+    } else { let c = vm.want_i32(v)? & 255; vm.str_with([c.to_u8()], BINARY) }
+    let _ = vm.sio_put(vm.st[a.at], t)?
+    v
+}

@@ -248,7 +248,7 @@ class RubyVM::FrozenCore
           done = true
           return false
         end
-        __run(kind, path) unless __own_file?(path)
+        __own_file?(path) ? __start_own(path) : __run(kind, path)
         done = true
         __provide(path, real)
       ensure
@@ -278,8 +278,23 @@ class RubyVM::FrozenCore
     def __provide_built_in(name)
       return false if __index[name]&.include?(name)
 
+      __start(name)
       __provide(name, name)
       true
+    end
+
+    # What a built-in library shows only once it is asked for is a lambda in its place.
+    def __start(name)
+      name = name.delete_suffix(".so").delete_suffix(".rb")
+      start = @built_in[name]
+      return unless Proc === start
+
+      @built_in[name] = true
+      start.call
+    end
+
+    def __start_own(path)
+      @own_dirs.each { |dir| __start(path[dir.size + 1, path.size]) if path.start_with?("#{dir}/") }
     end
 
     def __provide(path, real)
@@ -315,8 +330,7 @@ class RubyVM::FrozenCore
     end
   end
 end
-%w[enumerator thread fiber rational complex ruby2_keywords set set/sorted_set monitor continuation io/wait io/nonblock
-   fcntl].each { |name| RubyVM::FrozenCore.built_in[name] = true }
+%w[enumerator thread fiber rational complex ruby2_keywords set set/sorted_set monitor continuation fcntl].each { |name| RubyVM::FrozenCore.built_in[name] = true }
 %w[enumerator.so thread.rb fiber.so rational.so complex.so ruby2_keywords.rb].each { |name| RubyVM::FrozenCore.__provide(name, name) }
 
 class Module

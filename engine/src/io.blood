@@ -103,6 +103,8 @@ pub fn Vm.io_classes(mut vm: Vm) {
     vm.io.file = vm.core_class("File", io)
     let _ = vm.core_class("Dir", object)
     let _ = vm.module_new("FileTest")
+    let _ = vm.core_class("StringIO", object)
+    let _ = vm.core_class("StringScanner", object)
 }
 
 // ---------- the open file behind an object ----------
@@ -218,6 +220,26 @@ pub fn Vm.io_poll(mut vm: Vm, f: u64, events: i64, ns: i64) -> u64 needs { Os } 
 }
 /// Wait as an operation on the stream itself does, within its `timeout`.
 fn Vm.io_wait(mut vm: Vm, f: u64, events: i64) needs { Os } fails { Rb } {
+    let with = vm.scheduler_now()?
+    if with != NIL {
+        let id = vm.intern("io_wait")
+        if !truthy(vm.call(with, id, [vm.io.files[f].owner, int(events), NIL], NIL)?) { let _ = vm.raise("IO::TimeoutError", "Blocking operation timed out!")? }
+        return vm.io_still(f)?
+    }
+    vm.io_hold(f, events)?
+}
+/// The scheduler that a fiber which has to wait asks, or NIL.
+pub fn Vm.scheduler_now(mut vm: Vm) -> u64 needs { Os } fails { Rb } {
+    let me = vm.strands.threads[vm.strands.thread.to_u64()].obj
+    if me == NIL { return NIL }
+    let id = vm.intern("@__scheduler")
+    let s = vm.iv_get(me, id)
+    if s == NIL || s == UNDEF { return NIL }
+    let id = vm.intern("current_scheduler")
+    vm.call(cls_val(vm.class_named("Fiber")), id, [], NIL)?
+}
+/// Wait without a scheduler, which does not hear of descriptors that block.
+fn Vm.io_hold(mut vm: Vm, f: u64, events: i64) needs { Os } fails { Rb } {
     let ns = vm.io.files[f].limit
     if vm.io_poll(f, events, ns)? == 0 { let _ = vm.raise("IO::TimeoutError", "Blocking operation timed out!")? }
 }
@@ -229,7 +251,7 @@ fn Vm.io_read_into(mut vm: Vm, f: u64, mut to: Vec<u8>, at: u64, n: u64) -> i64 
     if n == 0 { return 0 }
     while true {
         vm.io_still(f)?
-        if vm.io.files[f].blocks() { vm.io_wait(f, POLL_IN)? }
+        if vm.io.files[f].blocks() { vm.io_hold(f, POLL_IN)? }
         let r = Sys.read(vm.io.files[f].fd, mut to, at, n, vm.io.files[f].kind)
         if r == AGAIN { vm.io_wait(f, POLL_IN)?; continue }
         if r == INTR { vm.note_signals(); vm.poked(true)?; continue }
@@ -243,7 +265,7 @@ fn Vm.io_fill(mut vm: Vm, f: u64) -> bool needs { Os } fails { Rb } {
     if vm.io.files[f].r.left() > 0 { return true }
     while true {
         vm.io_still(f)?
-        if vm.io.files[f].blocks() { vm.io_wait(f, POLL_IN)? }
+        if vm.io.files[f].blocks() { vm.io_hold(f, POLL_IN)? }
         // Another thread may have filled it while this one waited.
         if vm.io.files[f].r.left() > 0 { return true }
         if vm.io.files[f].r.b.len() == 0 { let n: u64 = if vm.io.files[f].converts_in() { 131072 } else { 8192 }; vm.io.files[f].r.room(n) }
@@ -295,7 +317,7 @@ fn Vm.io_push_held(mut vm: Vm, f: u64, b: [u8]) -> i64 needs { Os } fails { Rb }
     while vm.io.files[f].w.left() > 0 || at < b.len() {
         vm.io_still(f)?
         let blocks = vm.io.files[f].blocks()
-        if blocks { vm.io_wait(f, POLL_OUT)? }
+        if blocks { vm.io_hold(f, POLL_OUT)? }
         let from = vm.io.files[f].w.at
         let to = vm.io.files[f].w.end
         // A pipe with room takes this much without blocking.
@@ -1085,7 +1107,7 @@ fn io_syswrite(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if now { let _ = Sys.nonblock(vm.io.files[f].fd, 1); vm.io.files[f].free = true }
     while true {
         let blocks = vm.io.files[f].blocks()
-        if blocks { vm.io_wait(f, POLL_OUT)? }
+        if blocks { vm.io_hold(f, POLL_OUT)? }
         let r = Sys.write(vm.io.files[f].fd, [], vm.strs[slot(s)].b, if blocks { 4096 } else { 0 }, vm.io.files[f].kind)
         if r >= 0 { return int(r) }
         if r == AGAIN && now { return FALSE }
@@ -2379,7 +2401,7 @@ fn io_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let r = Sys.copy(to_int(vm.st[a.at + 1]).to_i32(), to_int(vm.st[a.at + 2]).to_i32(), to_int(vm.st[a.at + 3]), to_int(vm.st[a.at + 4]).to_u64())
     if r >= 0 { return int(r) }
     if 0 - r == Sys.errno_of(0) { return FALSE }
-    if r <= AGAIN { return NIL }
+    if r <= AGAIN || 0 - r == Sys.errno_of(15) { return NIL }
     if 0 - r == Sys.errno_of(4) { vm.note_signals(); vm.poked(true)?; return int(0) }
     let s = vm.text("copy_file_range")
     vm.errno_for(0 - r, "", s)?
@@ -2490,4 +2512,33 @@ pub fn Vm.set_os_global(mut vm: Vm, id: u32, v: u64) -> bool needs { Os } fails 
         "$?" | "$$$$" | "$*" | "$<" | "$$FILENAME" => { let _ = vm.raise("NameError", "$name is a read-only variable")?; true },
         _ => false,
     }
+}
+
+/// A system call by number. The texts among the arguments are passed as pointers, and hold afterwards what the system wrote there.
+/// rb: IO.__syscall/2
+fn io_syscall(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let list = vm.arrs[slot(vm.st[a.at + 2])].v.clone()
+    let all: Vec<u8> = []
+    let nums: Vec<i64> = []
+    let at: Vec<i64> = []
+    for v in list {
+        if kind(v) == K_STR {
+            let _ = vm.want_cstr(v)?
+            at.push(all.len().to_i64())
+            nums.push(0)
+            all.push_bytes(vm.strs[slot(v)].b)
+            // A number after it stays in place, as in memory of its own.
+            for _ in 0..16 { all.push(0) }
+        } else { at.push(-1); let n = vm.want_int(v)?; nums.push(n) }
+    }
+    let r = Sys.syscall(vm.want_int(vm.st[a.at + 1])?, nums, at, mut all)
+    if r < 0 { vm.errno_for(0 - r, "", NIL)? }
+    for i in 0..list.len() {
+        if at[i] < 0 { continue }
+        let n = vm.strs[slot(list[i])].b.len()
+        let from = at[i].to_u64()
+        vm.str_writable(list[i])?
+        copy_in(mut vm.strs[slot(list[i])].b, 0, all[from..from + n])
+    }
+    vm.num(r)
 }

@@ -423,7 +423,9 @@ fn Vm.re_operand(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
 
 /// Run a pattern over a string. `mode` 0 searches from `from` towards `to`, 1 matches at `from` only. Fills `at` unless it is
 /// empty. Returns where the match starts, or -1.
-fn Vm.re_run(mut vm: Vm, re: u64, s: u64, from: u64, to: u64, mode: i32, mut at: Vec<i64>) -> i64 needs { Os } fails { Rb } {
+fn Vm.re_run(mut vm: Vm, re: u64, s: u64, from: u64, to: u64, mode: i32, mut at: Vec<i64>) -> i64 needs { Os } fails { Rb } { vm.re_run_in(re, s, 0, from, to, mode, mut at)? }
+/// The same for the part of a string after `base`, as if that were all of it. Byte offsets are from there.
+pub fn Vm.re_run_in(mut vm: Vm, re: u64, s: u64, base: u64, from: u64, to: u64, mode: i32, mut at: Vec<i64>) -> i64 needs { Os } fails { Rb } {
     let p = vm.re_ready(re)?
     let state = vm.str_state(s)
     let enc = vm.strs[slot(s)].enc
@@ -435,12 +437,12 @@ fn Vm.re_run(mut vm: Vm, re: u64, s: u64, from: u64, to: u64, mode: i32, mut at:
     }
     let limit = if vm.regs[slot(re)].limit != 0 { vm.regs[slot(re)].limit } else { vm.re_limit }
     let q = Search { enc: enc.to_i32(), how: enc_how(enc), state: (state - 1).to_i32(), fixed: (opts >> 4 & 1).to_i32(), mode, verbose: if vm.global_plain("$$VERBOSE") == TRUE { 1 } else { 0 }, start: from.to_i64(), stop: to.to_i64(), limit }
-    let hit = Onig.search(p, vm.strs[slot(vm.regs[slot(re)].src)].b, vm.strs[slot(s)].b, q, mut at)
+    let hit = Onig.search(p, vm.strs[slot(vm.regs[slot(re)].src)].b, vm.strs[slot(s)].b[base..vm.strs[slot(s)].b.len()], q, mut at)
     if hit >= -1 { return hit }
     if hit == -7 {
         // Compiled for another encoding, with warnings.
         vm.re_said(taken(1), vm.regs[slot(re)].enc)?
-        return vm.re_run(re, s, from, to, mode, mut at)?
+        return vm.re_run_in(re, s, base, from, to, mode, mut at)?
     }
     match hit {
         -3 => vm.raise("Encoding::CompatibilityError", "incompatible encoding regexp match (${enc_name(vm.regs[slot(re)].enc)} regexp with ${enc_name(enc)} string)")?,
