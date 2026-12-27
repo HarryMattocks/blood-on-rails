@@ -27,6 +27,7 @@ pub fn Vm.iseq(mut vm: Vm, i: u32) -> u32 needs { Os } {
     let seen = vm.iseq_at[i.to_u64()]
     if seen != 0 { return seen - 1 }
     let s = vm.im.iseq(i)
+    s.own = std.text.from_utf8_lossy(vm.im.text(s.path)) == "<engine>"
     let pc: u64 = 0
     while pc < s.code.len() {
         let op = s.code[pc]
@@ -443,6 +444,7 @@ fn Vm.unwind(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                 .Next => if loose { c.kind == 5 } else { c.kind == 1 },
                 .Retry => c.kind == 2,
                 .Redo => c.kind == 4,
+                .Drop => false,
                 _ => c.kind == 1,
             }
             if takes { hit = .Some(Catch { ..c }); break }
@@ -765,10 +767,12 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
     while vm.frames.len() > stop {
         // Between instructions nothing is held by the engine itself.
         vm.heap.held.truncate(vm.heap.floor)
-        if vm.heap.born >= vm.heap.limit { vm.collect() }
+        if vm.heap.born >= vm.heap.limit { vm.collect(); vm.let_go() }
         let fi = vm.frames.len() - 1
         let f = vm.frames[fi]
         let s = f.iseq.to_u64()
+        vm.strands.beat = vm.strands.beat - 1
+        if vm.strands.beat == 0 { vm.pulse(vm.iseqs[s].own)? }
         let pc = f.pc.to_u64()
         let env = slot(f.env)
         let locals = vm.iseqs[s].locals.to_u64() + 2
@@ -1025,7 +1029,8 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                 56 => { vm.frames[fi].pc = (at + 2).to_u32(); let v = vm.pop(); vm.throw_op(a, v)? },
                 57 => {
                     // Going back is where a loop lets the collector run.
-                    if a.to_u64() < pc && (vm.heap.born >= vm.heap.limit || vm.heap.held.len() > vm.heap.floor + 4096) { vm.frames[fi].pc = a; break }
+                    if a.to_u64() < pc && vm.strands.beat > 1 { vm.strands.beat = vm.strands.beat - 1 }
+                    if a.to_u64() < pc && (vm.strands.beat <= 1 || vm.heap.born >= vm.heap.limit || vm.heap.held.len() > vm.heap.floor + 4096) { vm.frames[fi].pc = a; break }
                     pc = a.to_u64()
                 },
                 58 => { pc = if truthy(vm.pop()) { a.to_u64() } else { at + 2 } },

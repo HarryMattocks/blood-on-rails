@@ -5,7 +5,7 @@ namespace rb
 pub struct Rb { n: u8 }
 
 /// What built-in methods may ask of the machine.
-pub bundle Os = { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Libc, CFloat }
+pub bundle Os = { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Libc, CFloat, Stacks, std.Unsafe }
 
 pub struct Str { b: Vec<u8>, enc: u8, frozen: bool, cls: u32 }
 pub struct Arr { v: Vec<u64>, frozen: bool, cls: u32 }
@@ -56,7 +56,10 @@ pub const F_HANDLER: u8 = 4
 pub const F_LAMBDA: u8 = 8
 pub const F_DROP: u8 = 16
 
-@derive(Copy, Eq) pub enum Kind { Raise, Break, Next, Return, Retry, Redo, Throw }
+@derive(Copy, Eq) pub enum Kind { Raise, Break, Next, Return, Retry, Redo, Throw,
+    /// A thread or fiber is being ended: only ensure bodies run. With Drop not even those.
+    Kill, Drop,
+}
 /// `target` is a frame's serial, or 0 for the nearest frame that can take it.
 @derive(Copy) pub struct Pending { kind: Kind, val: u64, target: u64, iseq: u32 }
 
@@ -88,7 +91,7 @@ pub struct Vm {
     n: Names, c: Classes, main: u64, out: std.bytes.Bytes, loaded: Map<str, bool>, args: Vec<str>, native: u32, showing: Vec<u64>, feature: Vec<str>, galias: Map<u32, u32>,
     /// Show the engine's own Ruby in backtraces.
     debug: bool,
-    heap: Heap,
+    heap: Heap, strands: Strands,
 }
 
 // ---------- making objects ----------

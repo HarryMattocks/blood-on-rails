@@ -1,0 +1,523 @@
+/// Strands: fibers and threads. Each has its own Ruby frames and its own machine stack, and one runs at a time.
+///
+/// To change strands, the running one swaps its frames out of the Vm, leaves the Vm in a cell in C memory, and
+/// switches machine stacks. The strand that wakes takes the Vm out of the cell. No two of them ever hold it at once.
+namespace rb
+
+pub shareable extern service Stacks {
+    fn cell(bytes: u64) -> u64 = "bor_state_cell";
+    fn make(id: u32) -> i32 = "bor_stack_new";
+    fn free(id: u32) = "bor_stack_free";
+    fn switch(from: u32, to: u32) = "bor_stack_switch";
+    fn signal(sig: i32, how: i32) -> i32 = "bor_signal";
+    fn signals() -> u64 = "bor_signals";
+    fn forked() = "bor_strand_forked";
+    fn wait(mut set: [u64], ns: i64) -> i32 = "bor_wait";
+}
+
+/// What a value handed to a strand means.
+const GIVE: u8 = 0
+const RAISE: u8 = 1
+const KILL: u8 = 2
+/// Nobody can reach the fiber: unwind it without running anything.
+const DROP: u8 = 3
+
+/// A strand that is not running keeps its half of the Vm here.
+pub struct Strand {
+    st: Vec<u64>, frames: Vec<Frame>, pending: Vec<Pending>, now: Pending, showing: Vec<u64>, held: Vec<u64>, floor: u64, depth: u32, native: u32,
+    /// The Fiber or Thread, and what it runs when it first gets a turn.
+    obj: u64, body: u64,
+    pass: u64, how: u8, thread: u32, serial: u64, live: bool, root: bool, begun: bool,
+}
+
+/// `turn` is its strand that runs. A parked thread waits for a wake, for `until`, or for files. A patient one may wait
+/// for ever without that being a deadlock, and a poked one has an interrupt to look at.
+pub struct Thr { obj: u64, turn: u32, live: bool, parked: bool, until: u64, files: Vec<u64>, woken: bool, poked: bool, patient: bool }
+
+pub struct Strands {
+    all: Vec<Strand>, now: u32, threads: Vec<Thr>, thread: u32, cell: u64, dead: u32, serial: u64,
+    /// Counts down to the next look at signals, interrupts and other threads.
+    beat: u32, since: u64, doomed: Vec<u32>, many: bool,
+    /// Signals seen and not yet handled, one bit each.
+    noted: u64,
+    /// Thread.ignore_deadlock
+    patience: bool,
+    /// Every thread waits for another.
+    stuck: bool,
+}
+
+/// Steps between looks, and how long a thread keeps its turn.
+const BEAT: u32 = 1024
+const TURN: u64 = 10000000
+
+fn Strand.empty() -> Strand {
+    Strand { st: [], frames: [], pending: [], now: Pending { kind: .Raise, val: NIL, target: 0, iseq: 0 }, showing: [], held: [], floor: 0, depth: 0, native: 0,
+        obj: NIL, body: NIL, pass: NIL, how: GIVE, thread: 0, serial: 1, live: true, root: false, begun: false }
+}
+
+pub fn Strands.new() -> Strands {
+    let main = Strand.empty()
+    main.root = true
+    Strands { all: [move main], now: 0, threads: [Thr { obj: NIL, turn: 0, live: true, parked: false, until: 0, files: [], woken: false, poked: false, patient: false }],
+        thread: 0, cell: 0, dead: 0, serial: 1, beat: BEAT, since: 0, doomed: [], many: false, noted: 0, patience: false, stuck: false }
+}
+
+fn Vm.strand_new(mut vm: Vm, obj: u64, body: u64, thread: u32) -> u32 needs { Os } fails { Rb } {
+    let id = 0u32
+    for i in 1..vm.strands.all.len() { if !vm.strands.all[i].live && i.to_u32() != vm.strands.dead { id = i.to_u32(); break } }
+    if id == 0 { id = vm.strands.all.len().to_u32() }
+    if Stacks.make(id) == 0 { vm.raise("FiberError", "can't alloc machine stack to fiber: Cannot allocate memory")? }
+    vm.strands.serial = vm.strands.serial + 1
+    let s = Strand.empty()
+    s.obj = obj
+    s.body = body
+    s.thread = thread
+    s.serial = vm.strands.serial
+    if id.to_u64() == vm.strands.all.len() { vm.strands.all.push(move s) } else { vm.strands.all[id.to_u64()] = move s }
+    id
+}
+
+/// Put the running strand's half of the Vm away, or bring one back.
+fn Vm.trade(mut vm: Vm, id: u32) {
+    let i = id.to_u64()
+    std.mem.swap(mut vm.st, mut vm.strands.all[i].st)
+    std.mem.swap(mut vm.frames, mut vm.strands.all[i].frames)
+    std.mem.swap(mut vm.pending, mut vm.strands.all[i].pending)
+    std.mem.swap(mut vm.showing, mut vm.strands.all[i].showing)
+    std.mem.swap(mut vm.heap.held, mut vm.strands.all[i].held)
+    std.mem.swap(mut vm.now, mut vm.strands.all[i].now)
+    std.mem.swap(mut vm.heap.floor, mut vm.strands.all[i].floor)
+    std.mem.swap(mut vm.depth, mut vm.strands.all[i].depth)
+    std.mem.swap(mut vm.native, mut vm.strands.all[i].native)
+}
+
+fn Vm.leave(mut vm: Vm) needs { Os } {
+    let p: std.ffi.MutPtr<Vm> = std.ffi.MutPtr.from_raw(vm.strands.cell)
+    p.put(std.mem.replace(mut vm, Vm.blank(Image.none())))
+}
+
+/// Run strand `to` until something switches back here.
+fn Vm.hop(mut vm: Vm, to: u32) needs { Os } {
+    let from = vm.strands.now
+    if from == to { return }
+    if vm.strands.cell == 0 { vm.strands.cell = Stacks.cell(std.mem.size_of<Vm>()) }
+    let cell = vm.strands.cell
+    vm.trade(from)
+    vm.trade(to)
+    vm.strands.now = to
+    vm.leave()
+    Stacks.switch(from, to)
+    let p: std.ffi.MutPtr<Vm> = std.ffi.MutPtr.from_raw(cell)
+    vm = p.take()
+    vm.reap()
+}
+
+/// A strand that has ended cannot free the stack it stands on, so the next one to run does.
+fn Vm.reap(mut vm: Vm) needs { Os } {
+    if vm.strands.dead != 0 { Stacks.free(vm.strands.dead); vm.strands.dead = 0 }
+}
+
+/// Where a new stack starts. It ends by switching away for good.
+@c_fn("bor_strand_body")
+fn strand_body(cell: u64) {
+    provide { std.sys.Host, Libc, CFloat, Stacks, std.Unsafe } {
+        let p: std.ffi.MutPtr<Vm> = std.ffi.MutPtr.from_raw(cell)
+        let vm = p.take()
+        vm.reap()
+        vm.strand_run()
+    }
+}
+
+fn Vm.strand_run(mut vm: Vm) needs { Os } {
+    let me = vm.strands.now
+    let m = me.to_u64()
+    let to = me
+    let give = NIL
+    let how = GIVE
+    let dropped = vm.strands.all[m].how == DROP
+    let ok = if dropped || vm.strands.all[m].how == KILL { vm.now = Pending { kind: .Kill, val: NIL, target: 0, iseq: 0 }; false } else {
+        let pass = vm.strands.all[m].pass
+        let body = vm.strands.all[m].body
+        vm.strands.all[m].pass = NIL
+        vm.strands.all[m].begun = true
+        try { give = vm.call_proc(body, [pass])?; true } catch { Rb { .. } => false }
+    }
+    if !ok { if vm.now.kind == .Raise { how = RAISE; give = vm.now.val } else { how = KILL } }
+    if vm.strands.all[m].root {
+        // The Ruby side has recorded the thread's result already.
+        let t = vm.strands.all[m].thread.to_u64()
+        vm.strands.threads[t].live = false
+        vm.strands.threads[t].obj = NIL
+        to = vm.next_thread()
+    } else if dropped || vm.now.kind == .Drop && !ok {
+        to = to_int(vm.strands.all[m].pass).to_u32()
+    } else {
+        let id = vm.intern("__back")
+        let back = try { vm.call(vm.strands.all[m].obj, id, [], NIL)? } catch { Rb { .. } => int(0) }
+        to = to_int(back).to_u32()
+        vm.strands.threads[vm.strands.all[m].thread.to_u64()].turn = to
+        vm.strands.all[to.to_u64()].pass = if how == KILL { NIL } else { give }
+        vm.strands.all[to.to_u64()].how = if how == KILL { GIVE } else { how }
+    }
+    vm.strands.all[m].live = false
+    vm.strands.all[m].obj = NIL
+    vm.strands.all[m].body = NIL
+    vm.strands.dead = me
+    vm.heap.held.clear()
+    vm.frames.clear()
+    vm.st.clear()
+    vm.hop(to)
+}
+
+/// Take what the strand that switched here handed over.
+fn Vm.taken(mut vm: Vm) -> u64 needs { Os } fails { Rb } {
+    let m = vm.strands.now.to_u64()
+    let v = vm.strands.all[m].pass
+    let how = vm.strands.all[m].how
+    vm.strands.all[m].pass = NIL
+    vm.strands.all[m].how = GIVE
+    vm.hold_on(v)
+    if how == RAISE { return vm.raise_value(v)? }
+    if how == KILL { vm.now = Pending { kind: .Kill, val: NIL, target: 0, iseq: 0 }; fail Rb { n: 0 } }
+    if how == DROP {
+        vm.strands.all[m].pass = v
+        vm.now = Pending { kind: .Drop, val: NIL, target: 0, iseq: 0 }
+        fail Rb { n: 0 }
+    }
+    v
+}
+
+/// Unwind the fibers the collector found nobody can reach, so that what built-in code held on their stacks is freed.
+pub fn Vm.let_go(mut vm: Vm) needs { Os } {
+    while vm.strands.doomed.len() > 0 {
+        let last = vm.strands.doomed.len() - 1
+        let id = vm.strands.doomed[last]
+        vm.strands.doomed.truncate(last)
+        let i = id.to_u64()
+        if !vm.strands.all[i].begun {
+            Stacks.free(id)
+            vm.strands.all[i] = Strand.empty()
+            vm.strands.all[i].live = false
+            continue
+        }
+        vm.strands.all[i].how = DROP
+        vm.strands.all[i].pass = int(vm.strands.now.to_i64())
+        vm.hop(id)
+    }
+}
+
+/// Mark what waiting strands hold. First those of the threads, then, as their Fiber objects turn out to be reachable,
+/// the rest. Says whether it marked any.
+pub fn Vm.mark_strands(mut vm: Vm, first: bool, mut done: Vec<bool>) -> bool {
+    let any = false
+    if first {
+        for _ in vm.strands.all { done.push(false) }
+        for t in vm.strands.threads { vm.heap.mark(t.obj) }
+        done[vm.strands.now.to_u64()] = true
+        let s = vm.strands.all[vm.strands.now.to_u64()].obj
+        vm.heap.mark(s)
+    }
+    for i in 0..vm.strands.all.len() {
+        if done[i] || !vm.strands.all[i].live { continue }
+        let s = vm.strands.all[i]
+        let turn = vm.strands.threads[s.thread.to_u64()].live && vm.strands.threads[s.thread.to_u64()].turn == i.to_u32()
+        if !(s.root || turn || (!first && vm.heap.marked(s.obj) && s.obj != NIL)) { continue }
+        done[i] = true
+        any = true
+        vm.mark_strand(i)
+    }
+    any
+}
+fn Vm.mark_strand(mut vm: Vm, i: u64) {
+    let s = vm.strands.all[i]
+    vm.heap.mark(s.obj)
+    vm.heap.mark(s.body)
+    vm.heap.mark(s.pass)
+    vm.heap.mark(s.now.val)
+    for x in s.st { vm.heap.mark(x) }
+    for x in s.held { vm.heap.mark(x) }
+    for x in s.showing { vm.heap.mark(x) }
+    for p in s.pending { vm.heap.mark(p.val) }
+    for f in s.frames { vm.heap.mark(f.me); vm.heap.mark(f.env); vm.heap.mark(f.err) }
+}
+/// Fibers nobody can reach are let go after this collection. What they hold stays until then.
+pub fn Vm.doom_strands(mut vm: Vm, done: Vec<bool>) {
+    for i in 0..vm.strands.all.len() {
+        if !done[i] && vm.strands.all[i].live { vm.strands.doomed.push(i.to_u32()); vm.mark_strand(i) }
+    }
+    vm.trace()
+}
+
+// ---------- fibers ----------
+
+/// rb: Fiber#__make/1
+fn fiber_make(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let id = vm.strand_new(vm.st[a.at], vm.st[a.at + 1], vm.strands.thread)?
+    int(id.to_i64())
+}
+/// Switch to a strand and hand it a value: 0 as a result, 1 to raise, 2 to end it.
+/// rb: Fiber.__switch/3
+fn fiber_switch(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let to = to_int(vm.st[a.at + 1]).to_u32()
+    vm.strands.all[to.to_u64()].pass = vm.st[a.at + 2]
+    vm.strands.all[to.to_u64()].how = to_int(vm.st[a.at + 3]).to_u8()
+    vm.strands.threads[vm.strands.thread.to_u64()].turn = to
+    vm.hop(to)
+    vm.taken()?
+}
+/// The running Fiber, or nil when it has no object yet.
+/// rb: Fiber.__now/0
+fn fiber_now(mut vm: Vm, a: Args) -> u64 { vm.strands.all[vm.strands.now.to_u64()].obj }
+/// Name the first strand of a thread, which has no Fiber of its own until asked. Returns its number.
+/// rb: Fiber.__adopt/1
+fn fiber_adopt(mut vm: Vm, a: Args) -> u64 { vm.strands.all[vm.strands.now.to_u64()].obj = vm.st[a.at + 1]; int(vm.strands.now.to_i64()) }
+/// End the running fiber from inside: only its ensure blocks still run.
+/// rb: Fiber.__end/0 Thread.__end/0
+fn fiber_end(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.now = Pending { kind: .Kill, val: NIL, target: 0, iseq: 0 }; fail Rb { n: 0 } }
+/// A number no other strand has or will have. A lock's owner is one of these.
+/// rb: Thread.__me/0
+fn strand_me(mut vm: Vm, a: Args) -> u64 { int(vm.strands.all[vm.strands.now.to_u64()].serial.to_i64()) }
+/// The thread a strand belongs to, or nil if it has ended.
+/// rb: Thread.__home/1
+fn strand_home(mut vm: Vm, a: Args) -> u64 {
+    let want = to_int(vm.st[a.at + 1]).to_u64()
+    for s in vm.strands.all { if s.live && s.serial == want { return vm.strands.threads[s.thread.to_u64()].obj } }
+    NIL
+}
+
+// ---------- threads ----------
+
+/// rb: Thread#__spawn/1
+fn thread_spawn(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let t = vm.strands.threads.len()
+    for i in 1..vm.strands.threads.len() { if !vm.strands.threads[i].live { t = i; break } }
+    let id = vm.strand_new(NIL, vm.st[a.at + 1], t.to_u32())?
+    vm.strands.all[id.to_u64()].root = true
+    let made = Thr { obj: vm.st[a.at], turn: id, live: true, parked: false, until: 0, files: [], woken: false, poked: false, patient: false }
+    if t == vm.strands.threads.len() { vm.strands.threads.push(move made) } else { vm.strands.threads[t] = move made }
+    vm.strands.many = true
+    int(t.to_i64())
+}
+/// rb: Thread.__current/0
+fn thread_current(mut vm: Vm, a: Args) -> u64 { vm.strands.threads[vm.strands.thread.to_u64()].obj }
+/// rb: Thread.__name_main/1
+fn thread_name_main(mut vm: Vm, a: Args) -> u64 { vm.strands.threads[0].obj = vm.st[a.at + 1]; NIL }
+/// rb: Thread.list/0
+fn thread_list(mut vm: Vm, a: Args) -> u64 {
+    let out: Vec<u64> = []
+    for t in vm.strands.threads { if t.live { out.push(t.obj) } }
+    vm.arr_new(move out)
+}
+/// rb: Thread.pass/0
+fn thread_pass(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.give_way(); vm.poked(false)?; NIL }
+/// Wait to be woken, for at most some nanoseconds if given. A patient wait is never a deadlock. Says whether it was woken.
+/// rb: Thread.__park/2
+fn thread_park(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let ns = vm.st[a.at + 1]
+    vm.strands.threads[vm.strands.thread.to_u64()].patient = truthy(vm.st[a.at + 2])
+    of_bool(vm.park(if ns == NIL { 0 } else { std.sys.Clock.now() + std.num.max(1, to_int(ns)).to_u64() }, [])?)
+}
+/// Wait for a file to be ready: poll's events. Returns what is ready, or nil when the time is up.
+/// rb: Thread.__park_fd/3
+fn thread_park_fd(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let ns = vm.st[a.at + 3]
+    let got = vm.wait_fd(to_int(vm.st[a.at + 1]), to_int(vm.st[a.at + 2]), if ns == NIL { -1 } else { to_int(ns) })?
+    if got == 0 { NIL } else { int(got.to_i64()) }
+}
+/// Wait for any of [fd, events] pairs. Returns what is ready in the same order, or nil when the time is up.
+/// rb: Thread.__park_fds/2
+fn thread_park_fds(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let files: Vec<u64> = []
+    for p in vm.arrs[slot(vm.st[a.at + 1])].v { files.push(to_int(vm.arrs[slot(p)].v[0]).to_u64() << 32 | to_int(vm.arrs[slot(p)].v[1]).to_u64()) }
+    let ns = vm.st[a.at + 2]
+    let _ = vm.park(if ns == NIL { 0 } else { std.sys.Clock.now() + std.num.max(1, to_int(ns)).to_u64() }, files)?
+    let any = false
+    let out: Vec<u64> = []
+    for f in vm.strands.threads[vm.strands.thread.to_u64()].files { any = any || f & 65535 != 0; out.push(int((f & 65535).to_i64())) }
+    vm.strands.threads[vm.strands.thread.to_u64()].files.clear()
+    if any { vm.arr_new(move out) } else { NIL }
+}
+/// rb: Thread.__wake/1
+fn thread_wake(mut vm: Vm, a: Args) -> u64 { vm.wake(to_int(vm.st[a.at + 1]).to_u64()); NIL }
+/// There is an interrupt waiting for this thread: have it look soon.
+/// rb: Thread.__poke/1
+fn thread_poke(mut vm: Vm, a: Args) -> u64 {
+    let t = to_int(vm.st[a.at + 1]).to_u64()
+    vm.strands.threads[t].poked = true
+    vm.wake(t)
+    vm.strands.beat = 1
+    NIL
+}
+/// 0 running or ready, 1 asleep for a time, 2 asleep until woken.
+/// rb: Thread.__state/1
+fn thread_state(mut vm: Vm, a: Args) -> u64 {
+    let t = vm.strands.threads[to_int(vm.st[a.at + 1]).to_u64()]
+    int(if !t.parked || t.woken { 0 } else if t.until != 0 { 1 } else { 2 })
+}
+/// rb: Thread.__trace/1
+fn thread_trace(mut vm: Vm, a: Args) -> u64 {
+    let id = vm.strands.threads[to_int(vm.st[a.at + 1]).to_u64()].turn
+    if id == vm.strands.now { return vm.backtrace(0) }
+    let i = id.to_u64()
+    std.mem.swap(mut vm.frames, mut vm.strands.all[i].frames)
+    let r = vm.backtrace(0)
+    std.mem.swap(mut vm.frames, mut vm.strands.all[i].frames)
+    r
+}
+
+fn Vm.wake(mut vm: Vm, t: u64) { if vm.strands.threads[t].live { vm.strands.threads[t].woken = true } }
+
+/// Wait until one file is ready. `ns` below 0 waits as long as it takes. Returns poll's flags, 0 when the time is up.
+pub fn Vm.wait_fd(mut vm: Vm, fd: i64, events: i64, ns: i64) -> u64 needs { Os } fails { Rb } {
+    let end = if ns < 0 { 0 } else { std.sys.Clock.now() + std.num.max(1, ns).to_u64() }
+    while true {
+        let _ = vm.park(end, [fd.to_u64() << 32 | events.to_u64()])?
+        let t = vm.strands.thread.to_u64()
+        let got = if vm.strands.threads[t].files.len() > 0 { vm.strands.threads[t].files[0] & 65535 } else { 0 }
+        vm.strands.threads[t].files.clear()
+        if got != 0 { return got }
+        if end != 0 && std.sys.Clock.now() >= end { return 0 }
+    }
+    0
+}
+
+/// Let other threads run until this one is woken, `until` passes (0 for never) or one of `files` is ready.
+pub fn Vm.park(mut vm: Vm, until: u64, files: [u64]) -> bool needs { Os } fails { Rb } {
+    let t = vm.strands.thread.to_u64()
+    vm.strands.threads[t].until = until
+    vm.strands.threads[t].files.clear()
+    for i in 0..files.len() { vm.strands.threads[t].files.push(files[i]) }
+    vm.strands.threads[t].parked = true
+    let to = vm.next_thread()
+    vm.hop(to)
+    vm.strands.threads[t].parked = false
+    let woken = vm.strands.threads[t].woken
+    vm.strands.threads[t].woken = false
+    vm.strands.threads[t].patient = false
+    vm.poked(true)?
+    woken
+}
+
+/// Give the other threads that are ready a turn.
+fn Vm.give_way(mut vm: Vm) needs { Os } {
+    if !vm.strands.many { return }
+    let t = vm.strands.thread.to_u64()
+    vm.strands.threads[t].turn = vm.strands.now
+    let to = vm.next_thread()
+    vm.hop(to)
+}
+
+/// Pick the thread to run next and return its strand, waiting if none is ready. When nothing can ever wake one, the main
+/// thread is woken to raise that.
+fn Vm.next_thread(mut vm: Vm) -> u32 needs { Os } {
+    let n = vm.strands.threads.len()
+    let me = vm.strands.thread.to_u64()
+    while true {
+        // Files and clocks get a look before anyone runs, so that busy threads cannot starve waiting ones.
+        let set: Vec<u64> = []
+        let who: Vec<(u64, u64)> = []
+        let soonest: u64 = 0
+        let ready = false
+        let patient = vm.strands.patience
+        for i in 0..n {
+            if !vm.strands.threads[i].live { continue }
+            if !vm.strands.threads[i].parked || vm.strands.threads[i].woken { ready = true; continue }
+            patient = patient || vm.strands.threads[i].patient
+            let u = vm.strands.threads[i].until
+            if u != 0 && (soonest == 0 || u < soonest) { soonest = u }
+            for k in 0..vm.strands.threads[i].files.len() { set.push(vm.strands.threads[i].files[k]); who.push((i, k)) }
+        }
+        let count: u64 = 0
+        for i in 0..n { if vm.strands.threads[i].live { count = count + 1 } }
+        vm.strands.many = count > 1
+        let now = if soonest != 0 || set.len() > 0 { std.sys.Clock.now() } else { 0 }
+        if set.len() > 0 || !ready {
+            if !ready && set.len() == 0 && soonest == 0 && !patient {
+                vm.strands.stuck = true
+                vm.strands.threads[0].poked = true
+                vm.strands.threads[0].woken = true
+                vm.strands.thread = 0
+                return vm.strands.threads[0].turn
+            }
+            let ns: i64 = if ready { 0 } else if soonest == 0 { -1 } else if soonest <= now { 0 } else { (soonest - now).to_i64() }
+            let hits = Stacks.wait(mut set, ns)
+            if hits > 0 {
+                for k in 0..set.len() {
+                    if set[k] & 65535 == 0 { continue }
+                    let (i, at) = who[k]
+                    // The first ready file ends the wait, so forget the rest of what was asked.
+                    if !vm.strands.threads[i].woken { for j in 0..vm.strands.threads[i].files.len() { vm.strands.threads[i].files[j] = vm.strands.threads[i].files[j] >> 16 << 16 } }
+                    vm.strands.threads[i].files[at] = set[k]
+                    vm.strands.threads[i].woken = true
+                }
+            }
+            vm.note_signals()
+            now = std.sys.Clock.now()
+        }
+        for i in 0..n { let u = vm.strands.threads[i].until; if vm.strands.threads[i].live && vm.strands.threads[i].parked && u != 0 && u <= now { vm.strands.threads[i].parked = false } }
+        for k in 1..n + 1 {
+            let i = (me + k) % n
+            if vm.strands.threads[i].live && (!vm.strands.threads[i].parked || vm.strands.threads[i].woken) {
+                vm.strands.thread = i.to_u32()
+                vm.strands.since = 0
+                vm.strands.beat = if vm.strands.threads[i].poked { 1 } else { BEAT }
+                return vm.strands.threads[i].turn
+            }
+        }
+    }
+    0
+}
+
+/// Signals go to the main thread.
+fn Vm.note_signals(mut vm: Vm) needs { Os } {
+    let got = Stacks.signals()
+    if got == 0 { return }
+    vm.strands.noted = vm.strands.noted | got
+    vm.strands.threads[0].poked = true
+    vm.strands.threads[0].woken = true
+}
+
+/// Called now and then between instructions: signals, interrupts, and other threads' turns. The engine's own Ruby is not
+/// interrupted, so that a lock or a queue is never seen half changed.
+@inline(never) pub fn Vm.pulse(mut vm: Vm, own: bool) needs { Os } fails { Rb } {
+    vm.note_signals()
+    if own { vm.strands.beat = 1; return }
+    vm.strands.beat = BEAT
+    vm.poked(false)?
+    if !vm.strands.many { return }
+    let now = std.sys.Clock.now()
+    if vm.strands.since == 0 { vm.strands.since = now } else if now - vm.strands.since > TURN {
+        vm.give_way()
+        vm.poked(false)?
+    }
+}
+
+/// Let the running thread look at the interrupts waiting for it.
+fn Vm.poked(mut vm: Vm, blocking: bool) needs { Os } fails { Rb } {
+    let t = vm.strands.thread.to_u64()
+    if !vm.strands.threads[t].poked || vm.strands.threads[t].obj == NIL { return }
+    vm.strands.threads[t].poked = false
+    if vm.strands.stuck && t == 0 {
+        vm.strands.stuck = false
+        let c = vm.class_named("fatal")
+        let e = vm.obj_new(c)
+        let text = vm.text("No live threads left. Deadlock?")
+        vm.iv_put(e, vm.n.at_message, text)
+        vm.raise_value(e)?
+    }
+    let id = vm.intern("__interrupts")
+    let _ = vm.call(vm.strands.threads[t].obj, id, [of_bool(blocking)], NIL)?
+}
+/// The signals that arrived since last asked, one bit each.
+/// rb: Signal.__take/0
+fn signal_take(mut vm: Vm, a: Args) -> u64 needs { Os } { vm.note_signals(); let n = vm.strands.noted; vm.strands.noted = 0; vm.num(n.to_i64()) }
+/// What to do with a signal: 0 the system's default, 1 ignore, 2 tell us.
+/// rb: Signal.__set/2
+fn signal_set(mut vm: Vm, a: Args) -> u64 needs { Os } { of_bool(Stacks.signal(to_int(vm.st[a.at + 1]).to_i32(), to_int(vm.st[a.at + 2]).to_i32()) == 0) }
+/// rb: Thread.ignore_deadlock/0
+fn thread_patience(mut vm: Vm, a: Args) -> u64 { of_bool(vm.strands.patience) }
+/// rb: Thread.ignore_deadlock=/1
+fn thread_set_patience(mut vm: Vm, a: Args) -> u64 { vm.strands.patience = truthy(vm.st[a.at + 1]); vm.st[a.at + 1] }
+/// Nanoseconds that only go forward.
+/// rb: Thread.__clock/0
+fn thread_clock(mut vm: Vm, a: Args) -> u64 needs { Os } { vm.num(std.sys.Clock.now().to_i64()) }

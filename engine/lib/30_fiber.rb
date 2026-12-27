@@ -1,0 +1,235 @@
+class FiberError < StandardError; end
+class ThreadError < StandardError; end
+
+class Fiber
+  def self.new(*args, **opts, &block)
+    made = allocate
+    made.__send__(:initialize, *args, **opts, &block)
+    made
+  end
+
+  def initialize(blocking: false, storage: true, &block)
+    Kernel.raise ArgumentError, "tried to create Proc object without a block" unless block
+
+    @__block = block
+    @__blocking = blocking ? true : false
+    @__storage = Fiber.__storage(storage)
+    @__status = :created
+    @__id = __make(method(:__main).to_proc)
+  end
+
+  def self.__storage(given)
+    case given
+    when true then Fiber.current.__storage&.dup
+    when nil then nil
+    when Hash
+      Kernel.raise FrozenError.new("storage must not be frozen", receiver: given) if given.frozen?
+
+      given.each_key { |k| Kernel.raise TypeError, "wrong argument type #{k.class} (expected Symbol)" unless Symbol === k }
+      given.dup
+    else Kernel.raise TypeError, "Storage must be a hash"
+    end
+  end
+
+  # The running fiber. A thread's first one gets its object here.
+  def self.current
+    __now || begin
+      root = allocate
+      root.__root(__adopt(root))
+      root
+    end
+  end
+
+  def __root(id)
+    @__id = id
+    @__status = :resumed
+    @__blocking = true
+    @__thread = Thread.current
+    @__is_root = true
+  end
+
+  def __id = @__id
+  def __storage = @__storage
+  def __prev=(fiber)
+    @__prev = fiber
+  end
+  attr_accessor :__yielding, :__resuming, :__status
+
+  # What runs on the fiber's own stack. The value goes to whoever resumed it.
+  def __main(first)
+    args, opts = first
+    @__block.call(*args, **opts)
+  ensure
+    @__status = :terminated
+  end
+
+  # The strand to go on with when this fiber ends: the one that resumed it, or its thread's first.
+  def __back
+    @__status = :terminated
+    to = @__prev || (@__thread || Thread.current).__first_fiber
+    @__prev = nil
+    to.__resuming = nil
+    to.__status = :resumed
+    to.__id
+  end
+
+  def self.__pass(args, opts)
+    args << opts unless opts.empty?
+    args.size > 1 ? args : args[0]
+  end
+
+  def __switch(args, opts, how, resuming, yielding)
+    from = Fiber.current
+    if equal?(from)
+      __raise(args) if how == 1
+      return Fiber.__pass(args, opts)
+    end
+    Kernel.raise FiberError, "fiber called across threads" unless (@__thread ||= Thread.current).equal?(Thread.current)
+    Kernel.raise FiberError, "dead fiber called" if @__status == :terminated
+
+    if resuming
+      from.__resuming = self
+      @__prev = from
+      @__yielding = false
+    end
+    from.__yielding = true if yielding
+    from.__status = resuming ? :resuming : :suspended
+    value = how != 0 ? args : (@__status == :created ? [args, opts] : Fiber.__pass(args, opts))
+    @__status = :resumed
+    out = Fiber.__switch(@__id, value, how)
+    from.__status = :resumed
+    out
+  end
+
+  def __check_resume(raising)
+    if raising && @__status == :created
+      Kernel.raise FiberError, "cannot raise exception on unborn fiber"
+    elsif @__status == :terminated
+      Kernel.raise FiberError, "attempt to resume a terminated fiber"
+    elsif equal?(Fiber.current)
+      Kernel.raise FiberError, "attempt to resume the current fiber"
+    elsif @__prev
+      Kernel.raise FiberError, "attempt to resume a resumed fiber (double resume)"
+    elsif @__resuming
+      Kernel.raise FiberError, "attempt to resume a resuming fiber"
+    elsif !@__yielding && @__status != :created
+      Kernel.raise FiberError, "attempt to resume a transferring fiber"
+    end
+  end
+
+  def resume(*args, **opts)
+    __check_resume(false)
+    __switch(args, opts, 0, true, false)
+  end
+
+  def self.yield(*args, **opts)
+    now = Fiber.current
+    to = now.__take_prev or Kernel.raise FiberError, "attempt to yield on a not resumed fiber"
+    to.__switch(args, opts, 0, false, true)
+  end
+
+  def __take_prev
+    to = @__prev
+    @__prev = nil
+    to&.__resuming = nil
+    to
+  end
+
+  def transfer(*args, **opts)
+    Kernel.raise FiberError, "attempt to transfer to a resuming fiber" if @__resuming
+    Kernel.raise FiberError, "attempt to transfer to a yielding fiber" if @__yielding
+
+    __switch(args, opts, 0, false, false)
+  end
+
+  def raise(*args, **opts)
+    return super if Fiber.current.equal?(self)
+
+    __deliver(Thread.__exception(args, opts), 1)
+  end
+
+  def __deliver(value, how)
+    if @__resuming
+      @__resuming.__deliver(value, how)
+    elsif @__status == :suspended && !@__yielding
+      __switch(value, nil, how, false, false)
+    else
+      __check_resume(true)
+      __switch(value, nil, how, true, false)
+    end
+  end
+
+  def kill
+    return false if @__killed
+
+    @__killed = true
+    if @__status == :created
+      @__status = :terminated
+    elsif @__status != :terminated
+      Fiber.current.equal?(self) ? Fiber.__end : __deliver(nil, 2)
+    end
+    self
+  end
+
+  def alive? = @__status != :terminated
+  def blocking? = @__blocking
+  def self.blocking? = current.blocking? && 1
+
+  def self.blocking
+    now = current
+    return yield(now) if now.blocking?
+
+    begin
+      now.instance_variable_set(:@__blocking, true)
+      yield now
+    ensure
+      now.instance_variable_set(:@__blocking, false)
+    end
+  end
+
+  def storage
+    Kernel.raise ArgumentError, "Fiber storage can only be accessed from the Fiber it belongs to" unless equal?(Fiber.current)
+
+    @__storage&.dup
+  end
+
+  def storage=(value)
+    Kernel.raise ArgumentError, "Fiber storage can only be accessed from the Fiber it belongs to" unless equal?(Fiber.current)
+
+    @__storage = value.nil? ? nil : Fiber.__storage(value)
+  end
+
+  def __set(key, value)
+    value.nil? ? @__storage&.delete(key) : (@__storage ||= {})[key] = value
+  end
+
+  def self.[](key)
+    Kernel.raise TypeError, "wrong argument type #{key.class} (expected Symbol)" unless Symbol === key
+
+    current.__storage&.[](key)
+  end
+
+  def self.[]=(key, value)
+    Kernel.raise TypeError, "wrong argument type #{key.class} (expected Symbol)" unless Symbol === key
+
+    current.__set(key, value)
+  end
+
+  # Fiber-local variables, which Thread#[] reads.
+  def __locals = @__locals ||= {}
+
+  def to_s
+    where = @__block&.source_location
+    "#{Kernel.instance_method(:to_s).bind_call(self).delete_suffix(">")}#{" #{where.join(":")}" if where} (#{@__status})>"
+  end
+  alias inspect to_s
+
+  def backtrace(*) = @__status == :terminated ? nil : []
+  def backtrace_locations(*) = @__status == :terminated ? nil : []
+  def self.scheduler = Thread.current.instance_variable_get(:@__scheduler)
+  def self.current_scheduler = current.blocking? ? nil : scheduler
+
+  def self.set_scheduler(scheduler)
+    Kernel.raise NotImplementedError, "engine: Fiber schedulers are not built yet" if scheduler
+  end
+end

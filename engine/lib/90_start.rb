@@ -25,7 +25,8 @@ $, = nil
 $/ = "\n"
 $LOAD_PATH = []
 $LOADED_FEATURES = []
-$__built_in = %w[enumerator thread fiber rational complex set]
+$__built_in = %w[enumerator thread thread.rb fiber rational complex set monitor continuation]
+Thread.allocate.__become_main
 $PROGRAM_NAME = nil
 RUBY_VERSION = "3.3.14"
 RUBY_ENGINE = "ruby"
@@ -57,6 +58,7 @@ class Object
       $stderr.puts(e.full_message)
       status = 1
     end
+    Signal.__at_exit
     while (block = ($__at_exit || []).pop)
       begin
         block.call
@@ -67,9 +69,19 @@ class Object
         status = 1
       end
     end
+    (Thread.list - [Thread.current]).each(&:kill).each { |t| t.join rescue nil }
     status
   end
 end
 
-def self.to_s = "main"
-def self.inspect = "main"
+class << self
+  def to_s = "main"
+  def inspect = "main"
+
+  private
+
+  def public(*names) = Object.__send__(:public, *names)
+  def private(*names) = Object.__send__(:private, *names)
+  def include(*modules) = Object.include(*modules)
+  def define_method(...) = Object.define_method(...)
+end

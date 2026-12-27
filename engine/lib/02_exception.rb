@@ -115,8 +115,6 @@ end
 
 class ClosedQueueError < StopIteration; end
 class FloatDomainError < RangeError; end
-class FiberError < StandardError; end
-class ThreadError < StandardError; end
 class RegexpError < StandardError; end
 class IOError < StandardError; end
 class EOFError < IOError; end

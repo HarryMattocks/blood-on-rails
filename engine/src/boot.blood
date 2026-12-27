@@ -1,7 +1,7 @@
 /// Starting up: the classes everything else needs, then the Ruby half of the core.
 namespace rb
 
-const TREE: [(str, str, u64); 36] = [
+const TREE: [(str, str, u64); 39] = [
     ("Object", "BasicObject", 5), ("Module", "Object", 6), ("Class", "Module", 6), ("NilClass", "Object", 0), ("TrueClass", "Object", 0),
     ("FalseClass", "Object", 0), ("Numeric", "Object", 5), ("Integer", "Numeric", 0), ("Float", "Numeric", 0), ("String", "Object", 2),
     ("Symbol", "Object", 0), ("Array", "Object", 3), ("Hash", "Object", 4), ("Range", "Object", 0), ("Proc", "Object", 0), ("Method", "Object", 0),
@@ -10,20 +10,33 @@ const TREE: [(str, str, u64); 36] = [
     ("StandardError", "Exception", 5), ("ArgumentError", "StandardError", 5), ("NameError", "StandardError", 5), ("NoMethodError", "NameError", 5),
     ("RuntimeError", "StandardError", 5), ("FrozenError", "RuntimeError", 5), ("TypeError", "StandardError", 5), ("ZeroDivisionError", "StandardError", 5),
     ("IndexError", "StandardError", 5), ("RangeError", "StandardError", 5), ("LocalJumpError", "StandardError", 5),
+    ("Fiber", "Object", 5), ("Thread", "Object", 5), ("fatal", "Exception", 5),
 ]
+
+/// A Vm with nothing in it. One also stands in for the real one while that changes stacks.
+pub fn Vm.blank(move im: Image) -> Vm {
+    Vm {
+        im: move im, strs: [], arrs: [], hshs: [], objs: [], rngs: [], envs: [], prcs: [], mths: [], flts: [], bigs: [],
+        classes: [], methods: [], crefs: [], syms: [], sym_ids: Map.new<str, u32>(), sym_of: [], lits: [],
+        iseqs: [], iseq_at: [], sites: [], once: Map.new<u64, u64>(), st: [], frames: [], serial: 0,
+        spare: [], globals: Map.new<u32, u64>(), galias: Map.new<u32, u32>(), extra: Map.new<u64, Map<u32, u64>>(), frozen: Map.new<u64, bool>(),
+        pending: [], now: Pending { kind: .Raise, val: NIL, target: 0, iseq: 0 }, epoch: 1, kw: UNDEF, err: NIL, depth: 0,
+        n: Names.none(), c: Classes.none(), main: NIL, out: std.bytes.Bytes.new(), loaded: Map.new<str, bool>(), args: [], native: 0, showing: [], feature: [], debug: false, heap: Heap.new(), strands: Strands.new(),
+    }
+}
 
 pub fn Vm.new(move im: Image, move args: Vec<str>) -> Vm needs { Os } fails { Rb } {
     let values = im.values.len()
     let strings = im.strings.len()
     let scripts = im.iseqs.len()
-    let vm = Vm {
-        im: move im, strs: [], arrs: [], hshs: [], objs: [], rngs: [], envs: [], prcs: [], mths: [], flts: [], bigs: [],
-        classes: [], methods: [], crefs: [], syms: [], sym_ids: Map.new<str, u32>(), sym_of: Vec.filled<u32>(strings, 0), lits: Vec.filled<u64>(values, UNDEF),
-        iseqs: [], iseq_at: Vec.filled<u32>(scripts, 0), sites: [], once: Map.new<u64, u64>(), st: Vec.with_capacity<u64>(65536), frames: Vec.with_capacity<Frame>(1024), serial: 0,
-        spare: [], globals: Map.new<u32, u64>(), galias: Map.new<u32, u32>(), extra: Map.new<u64, Map<u32, u64>>(), frozen: Map.new<u64, bool>(),
-        pending: [], now: Pending { kind: .Raise, val: NIL, target: 0, iseq: 0 }, epoch: 1, kw: UNDEF, err: NIL, depth: 0,
-        n: Names.none(), c: Classes.none(), main: NIL, out: std.bytes.Bytes.new(), loaded: Map.new<str, bool>(), args: move args, native: 0, showing: [], feature: [], debug: std.sys.Env.var("BOR_DEBUG") is .Some(_), heap: Heap.new(),
-    }
+    let vm = Vm.blank(move im)
+    vm.sym_of = Vec.filled<u32>(strings, 0)
+    vm.lits = Vec.filled<u64>(values, UNDEF)
+    vm.iseq_at = Vec.filled<u32>(scripts, 0)
+    vm.st = Vec.with_capacity<u64>(65536)
+    vm.frames = Vec.with_capacity<Frame>(1024)
+    vm.args = move args
+    vm.debug = std.sys.Env.var("BOR_DEBUG") is .Some(_)
     vm.names()
     // Number 0 means "none" for classes, methods and scopes.
     let _ = vm.class_new("", 0, false)
@@ -47,6 +60,7 @@ pub fn Vm.new(move im: Image, move args: Vec<str>) -> Vm needs { Os } fails { Rb
     vm.c.enumerable = vm.module_new("Enumerable")
     let _ = vm.module_new("Math")
     let _ = vm.module_new("GC")
+    let _ = vm.module_new("Signal")
     let rv = vm.class_new("RubyVM", vm.c.object, false)
     vm.const_set(vm.c.object, "RubyVM", cls_val(rv))
     vm.c.core = vm.class_new("RubyVM::FrozenCore", vm.c.basic, false)

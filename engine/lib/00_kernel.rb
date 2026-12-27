@@ -214,8 +214,7 @@ module Kernel
 
   def autoload(name, path) = Object.autoload(name, path)
   def srand(seed = 0) = 0
-  def sleep(time = nil) = time.to_i
-  def __method__ = nil
+  def fork = raise(NotImplementedError, "fork() function is unimplemented on this machine")
 end
 
 class NilClass

@@ -170,9 +170,13 @@ pub fn Vm.collect(mut vm: Vm) {
     size_marks(mut vm.heap.marks[K_ENV], vm.envs.len())
     size_marks(mut vm.heap.marks[K_METHOD], vm.mths.len())
     vm.heap.live = 0
+    let strands: Vec<bool> = []
     vm.mark_roots()
+    let _ = vm.mark_strands(true, mut strands)
     vm.trace()
     vm.mark_extras()
+    while vm.mark_strands(false, mut strands) { vm.trace(); vm.mark_extras() }
+    vm.doom_strands(strands)
     // What is not marked goes back to its free list.
     vm.heap.free[K_STR].clear()
     for i in 0..vm.strs.len() { if !bit(vm.heap.marks[K_STR], i) { if vm.strs[i].b.cap() > 0 { vm.strs[i] = Str { b: [], enc: 1, frozen: false, cls: 0 } }; vm.heap.free[K_STR].push(i.to_u32()) } }

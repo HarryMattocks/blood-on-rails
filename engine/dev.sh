@@ -1,13 +1,20 @@
 #!/bin/sh
 # Build the engine and run test files on it and on CRuby, showing any difference.
-# BOR_GC=1 collects garbage at every chance, and BOR_DEBUG=1 shows the engine's own Ruby in backtraces. Usage: dev.sh [build] [FILE...]
+# BOR_GC=1 collects garbage at every chance, and BOR_DEBUG=1 shows the engine's own Ruby in backtraces. Usage: dev.sh check | [build] [FILE...]
 cd "$(dirname "$0")" || exit 1
 . ./snapshot.sh
 out=${BOR_OUT:-$HOME/.local/share/bor/out}
 ruby=${BOR_RUBY:-$HOME/.local/share/mise/installs/ruby/3.3.14/bin/ruby}
 mkdir -p "$out"
+if [ "$1" = check ]; then
+  export BLOOD_STD_STORE="${BLOOD_STD_STORE:-$HOME/.local/share/bor/std-store}"
+  "$ruby" natives.rb && exec "$HOME/.blood/bin/blood" check --all-errors
+fi
 if [ "$1" = build ]; then
   shift
+  # The engine uses our fork's standard library.
+  export BLOOD_STD_STORE="${BLOOD_STD_STORE:-$HOME/.local/share/bor/std-store}"
+  [ -d "$BLOOD_STD_STORE/k2-std" ] || { echo "build the standard library first: see FORK.md in github.com/HarryMattocks/blood"; exit 1; }
   # One build at a time on this machine: each needs a lot of memory.
   "$ruby" natives.rb && flock "${TMPDIR:-/tmp}/blood-build.lock" "$HOME/.blood/bin/blood" build ${BOR_MODE:---dev} -o "$out/rb" || exit 1
 fi
