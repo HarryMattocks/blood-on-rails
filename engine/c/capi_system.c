@@ -751,9 +751,9 @@ VALUE rb_exec_recursive_paired(Recursive *f, VALUE g, VALUE p, VALUE h) { return
 void rb_ext_ractor_safe(bool on) { (void)on; }
 void (rb_ext_resolve_symbol_missing)(void) {}
 struct rb_ractor_local_key_struct { void *value; };
-rb_ractor_local_key_t (rb_ractor_local_storage_value_newkey)(void) { struct rb_ractor_local_key_struct *k = ruby_xcalloc(1, sizeof *k); k->value = (void *)Qnil; rb_gc_register_address((VALUE *)&k->value); return k; }
-VALUE (rb_ractor_local_storage_value)(rb_ractor_local_key_t k) { return (VALUE)k->value; }
-bool (rb_ractor_local_storage_value_lookup)(rb_ractor_local_key_t k, VALUE *v) { *v = (VALUE)k->value; return !NIL_P(*v); }
+rb_ractor_local_key_t (rb_ractor_local_storage_value_newkey)(void) { struct rb_ractor_local_key_struct *k = ruby_xcalloc(1, sizeof *k); k->value = (void *)Qundef; rb_gc_register_address((VALUE *)&k->value); return k; }
+VALUE (rb_ractor_local_storage_value)(rb_ractor_local_key_t k) { return (VALUE)k->value == Qundef ? Qnil : (VALUE)k->value; }
+bool (rb_ractor_local_storage_value_lookup)(rb_ractor_local_key_t k, VALUE *v) { if ((VALUE)k->value == Qundef) return false; *v = (VALUE)k->value; return true; }
 void (rb_ractor_local_storage_value_set)(rb_ractor_local_key_t k, VALUE v) { k->value = (void *)v; }
 const struct rb_ractor_local_storage_type rb_ractor_local_storage_type_free = {0, ruby_xfree};
 rb_ractor_local_key_t (rb_ractor_local_storage_ptr_newkey)(const struct rb_ractor_local_storage_type *t) { return ruby_xcalloc(1, sizeof(struct rb_ractor_local_key_struct)); }
