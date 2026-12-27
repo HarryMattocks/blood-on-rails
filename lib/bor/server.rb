@@ -12,25 +12,8 @@ module Bor
       rails = free_port
       env = { "BOR_PORT" => @port.to_s, "BOR_RAILS_PORT" => rails.to_s, "BOR_COOKIE_KEY" => @app.cookie_key,
               "BOR_DATABASE" => @app.database, "BOR_BIND" => (@public ? "all" : nil), "BOR_TRACE" => (@trace ? "1" : nil) }
-      pids = Array.new(@workers) { start(env) }
-      stopping = false
-      # A native process that dies is started again, unless it cannot start at all.
-      watcher = Thread.new do
-        until stopping
-          pid, status = Process.wait2(-1) rescue break
-          next unless pids.delete(pid)
-          break if stopping
-          next if status.signaled? && [Signal.list["TERM"], Signal.list["INT"]].include?(status.termsig)
-          if Process.clock_gettime(Process::CLOCK_MONOTONIC) - (@started || 0) < 2
-            warn "bor: the native server stopped at start-up (#{status})"
-            Process.kill(:TERM, Process.pid)
-            break
-          end
-          warn "bor: a native server stopped (#{status}); starting another"
-          pids << start(env)
-        end
-      end
-      @started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      @running = {}
+      @workers.times { start(env) }
       require "puma"
       require "puma/cli"
       ENV["PORT"] = rails.to_s
@@ -41,15 +24,32 @@ module Bor
       args += ["-C", config] if File.exist?(config)
       Puma::CLI.new(args + [File.expand_path("behind.ru", __dir__)]).run
     ensure
-      stopping = true
-      pids&.each { |p| Process.kill(:TERM, p) rescue nil }
-      watcher&.kill
+      @stopping = true
+      @running&.each_key { |pid| Process.kill(:TERM, pid) rescue nil }
+      @running&.each_value { |t| t.join(6) }
     end
 
     private
 
     # In its own process group, so Ctrl-C reaches this process alone and it stops them in order.
-    def start(env) = Process.spawn(env, @binary, pgroup: true)
+    # A native server that crashes is started again, unless it cannot start at all.
+    def start(env)
+      born = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      pid = Process.spawn(env, @binary, pgroup: true)
+      @running[pid] = Thread.new do
+        _, status = Process.wait2(pid)
+        @running.delete(pid)
+        next if @stopping
+        if status.exitstatus == 1
+          warn "bor: the native server could not start"
+          Process.kill(:TERM, Process.pid)
+        else
+          warn "bor: a native server stopped (#{status}); starting another"
+          sleep 1 if Process.clock_gettime(Process::CLOCK_MONOTONIC) - born < 1
+          start(env)
+        end
+      end
+    end
 
     def free_port = TCPServer.open("127.0.0.1", 0) { |s| s.addr[1] }
   end
