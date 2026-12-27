@@ -280,7 +280,10 @@ class RubyVM::FrozenCore
       begin
         __run_file(path, nil, __main).nil? and raise LoadError.__new("cannot load such file -- #{path}", path: path)
         # What a program starts to run more Ruby is this engine too.
-        if (me = ENV["BOR_SELF"]) && path == "#{@own_dirs[1]}/rbconfig.rb" then RbConfig.define_singleton_method(:ruby) { me.dup } end
+        if (me = ENV["BOR_SELF"]) && path == "#{@own_dirs[1]}/rbconfig.rb"
+          RbConfig.singleton_class.__send__(:remove_method, :ruby)
+          RbConfig.define_singleton_method(:ruby) { me.dup }
+        end
       ensure
         @wrapper = wrapper
       end

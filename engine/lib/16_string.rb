@@ -305,10 +305,9 @@ class String
   end
 
   def unpack(format, offset: 0, &block)
-    list = __unpack(format, offset, false)
-    return list unless block
+    return __unpack(format, offset, false) unless block
 
-    list.__each(&block)
+    __unpack(format, offset, nil).__each(&block)
     nil
   end
 

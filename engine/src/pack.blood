@@ -98,9 +98,12 @@ fn arr_pack(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let out: Vec<u8> = if buffer == NIL { [] } else { vm.strs[slot(buffer)].b.clone() }
     // US-ASCII until something else is packed, UTF-8 when `U` comes first, and otherwise bytes.
     let enc: i64 = ASCII.to_i64()
+    // The strings whose addresses were packed. They live as long as the result.
+    let pointed = NIL
     let k: u64 = 0
     let i: u64 = 0
     while true {
+        if vm.strs[slot(fmt)].b.len() != f.len() { vm.raise("RuntimeError", "format string modified")? }
         let s = vm.pack_step(f, mut i)?
         if s.c == 0 && i >= f.len() { break }
         let n = s.n
@@ -169,11 +172,24 @@ fn arr_pack(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
                 push_quoted(mut out, vm.strs[slot(t)].b, if n <= 1 { 72 } else { n })
             },
             'P' | 'p' => {
-                if s.c == 'P' { n = 1 }
+                if s.c == 'P' {
+                    let next = k
+                    let v = vm.pack_item(list, mut next)?
+                    if v != NIL {
+                        let t = vm.want_str(v)?
+                        vm.not_itself(t, buffer)?
+                        let len = vm.strs[slot(t)].b.len().to_i64()
+                        if len < n { vm.raise("ArgumentError", "too short buffer for P($len for $n)")? }
+                    }
+                    n = 1
+                }
                 while n > 0 {
                     let v = vm.pack_item(list, mut k)?
-                    if v != NIL { let t = vm.want_str(v)?; vm.not_itself(t, buffer)?; vm.raise("NotImplementedError", "pack('${std.text.from_scalar(s.c.to_u32())}') needs the address of a string, which this engine does not give")? }
-                    push_uint(mut out, 0, 8, false)
+                    let at: u64 = 0
+                    if v != NIL { v = vm.want_str(v)?; vm.not_itself(v, buffer)?; at = c_str_mem(mut vm, v, 0)? }
+                    if pointed == NIL { pointed = vm.arr_new([]) }
+                    vm.arrs[slot(pointed)].v.push(v)
+                    push_uint(mut out, at, 8, false)
                     n = n - 1
                 }
             },
@@ -190,11 +206,30 @@ fn arr_pack(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
             _ => vm.unknown_step("pack", s.c, fmt)?,
         }
     }
-    if buffer == NIL { return vm.str_with(move out, if enc < 0 { BINARY } else { enc.to_u8() }) }
+    if buffer == NIL {
+        let made = vm.str_with(move out, if enc < 0 { BINARY } else { enc.to_u8() })
+        if pointed != NIL { vm.str_associate(made, pointed) }
+        return made
+    }
+    if pointed != NIL { vm.str_associate(buffer, pointed) }
     vm.str_writable(buffer)?
-    vm.strs[slot(buffer)].b = move out
+    // In place, so that a buffer with room stays where it is.
+    vm.strs[slot(buffer)].b.clear()
+    vm.strs[slot(buffer)].b.push_bytes(out)
     if enc >= 0 { vm.strs[slot(buffer)].enc = enc.to_u8() }
     buffer
+}
+fn Vm.str_associate(mut vm: Vm, v: u64, list: u64) { let name = vm.intern("@__associated"); vm.iv_put(v, name, list) }
+/// The string packed into `v` whose bytes are at an address.
+fn Vm.str_pointed(mut vm: Vm, v: u64, at: u64) -> u64 needs { Os } fails { Rb } {
+    let name = vm.intern("@__associated")
+    let list = vm.iv_get(v, name)
+    if list == UNDEF { vm.raise("ArgumentError", "no associated pointer")?; return NIL }
+    for i in 0..vm.arrs[slot(list)].v.len() {
+        let t = vm.arrs[slot(list)].v[i]
+        if t != NIL && c_str_mem(mut vm, t, 0)? == at { return t }
+    }
+    vm.raise("ArgumentError", "non associated pointer")?
 }
 /// `A a Z B b H h`: `n` characters of text, bits or hex digits.
 fn pack_text(mut out: Vec<u8>, s: Step, b: [u8], n: u64) {
@@ -277,7 +312,7 @@ fn push_quoted(mut out: Vec<u8>, b: [u8], most: i64) {
 
 // ---------- unpack ----------
 
-/// `unpack(format, offset, one)`: every value as an array, or the first alone.
+/// `unpack(format, offset, one)`: every value as an array, or the first alone. With nil for `one`, only those there are.
 /// rb: String#__unpack/3
 fn str_unpack(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
@@ -285,6 +320,7 @@ fn str_unpack(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.need_ascii(fmt)?
     let from = vm.want_int(vm.st[a.at + 2])?
     let one = truthy(vm.st[a.at + 3])
+    let short = vm.st[a.at + 3] == NIL
     if from < 0 { vm.raise("ArgumentError", "offset can't be negative")? }
     if from > vm.strs[slot(v)].b.len().to_i64() { vm.raise("ArgumentError", "offset outside of string")? }
     let f = vm.strs[slot(fmt)].b.clone()
@@ -307,7 +343,7 @@ fn str_unpack(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
                 out.push(if signed { let k = 64 - size * 8; vm.num((x << k).to_i64() >> k.to_i64()) } else if x < 4611686018427387904 { int(x.to_i64()) } else { vm.big(std.bigint.BigInt.from_u64(x)) })
                 if one { return out[0] }
             }
-            if !s.star { vm.pack_missing(mut out, n - have, one)? }
+            if !s.star && !short { vm.pack_missing(mut out, n - have, one)? }
             continue
         }
         let (size, big) = float_kind(s.c)
@@ -319,7 +355,7 @@ fn str_unpack(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
                 out.push(vm.float(if size == 4 { std.f32.from_bits(x.to_u32()).to_f64() } else { std.f64.from_bits(x) }))
                 if one { return out[0] }
             }
-            if !s.star { vm.pack_missing(mut out, n - have, one)? }
+            if !s.star && !short { vm.pack_missing(mut out, n - have, one)? }
             continue
         }
         match s.c {
@@ -372,10 +408,18 @@ fn str_unpack(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
             'P' | 'p' => {
                 let left = if s.c == 'P' { std.num.min(room / 8, 1) } else { std.num.min(n, room / 8) }
                 for _ in 0..left {
-                    if read_uint(vm.strs[slot(v)].b, at, 8, false) != 0 { vm.raise("ArgumentError", "no associated pointer")? }
+                    let from = read_uint(vm.strs[slot(v)].b, at, 8, false)
                     at = at + 8
-                    out.push(NIL)
-                    if one { return NIL }
+                    let t = if from == 0 { NIL } else { vm.str_pointed(v, from)? }
+                    if t != NIL && s.c == 'P' && n < vm.strs[slot(t)].b.len() {
+                        let part = vm.strs[slot(t)].b[0..n].to_vec()
+                        t = vm.str_with(move part, BINARY)
+                        let name = vm.intern("@__associated")
+                        let list = vm.iv_get(v, name)
+                        vm.str_associate(t, list)
+                    }
+                    out.push(t)
+                    if one { return t }
                 }
             },
             'w' => {

@@ -57,3 +57,8 @@ class Text; def to_str = "txt"; def to_s = "s"; end
 p [Whole.new].pack("C"), [Text.new].pack("a*"), [Text.new].pack("M"), [Text.new].pack("m"), [1.9].pack("C")
 p(("".unpack("@") rescue $!.message), "abc".unpack("@a"), "abc".unpack("@"))
 [nil, 1e300, Float::NAN, 1 << 70].each { |x| [x].pack("U") rescue puts "#{$!.class}: #{$!.message}" }
+packed = ["hello", nil, "you"].pack("p*")
+p packed.size, packed.unpack("p*"), packed.dup.unpack("p3"), packed.unpack1("p"), ["hello"].pack("P3").unpack("P3 "), [nil].pack("P")
+p((packed.to_sym.to_s.unpack("p") rescue $!.message), (([1].pack("Q") << packed).unpack("p") rescue $!.message), (["ab"].pack("P3") rescue $!.message))
+got = []
+p "ab".unpack("C3") { |x| got << x }, got
