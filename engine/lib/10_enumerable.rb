@@ -76,6 +76,7 @@ module Enumerable
       end
     elsif !block.lambda? && block.arity == 1 then each { |x| out << yield(x) }
     elsif !block.lambda? && block.arity == 2 then each { |x, y| out << yield(x, y) }
+    elsif block.lambda? && block.arity == -2 then each(&->(x, *more) { out << yield(x, *more) })
     else each { |*x| out << yield(*x) }
     end
     out

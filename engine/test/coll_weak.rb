@@ -17,13 +17,13 @@ def fillmap(m) = 100.times { |i| m[Object.new] = "v#{i}" }
 fillmap(m); k = Object.new; m[k] = (v = "kept"); m[1] = 2; gc; gc
 p m.size < 20, m[k], m[1], m.key?(k), m.key?(Object.new), m.delete(1), m.delete(1), m.delete(9) { |z| [z] }
 w = ObjectSpace::WeakMap.new
-p x(w.inspect); w[:a] = 1; w["s"] = nil; w[1.5] = "z"; p x(w.inspect)
+p x(w.inspect); w[:a] = 1; w[$s = "s"] = nil; w[1.5] = ($z = "z"); p x(w.inspect)
 p w.keys, w.values, w.size, w.each { }.equal?(w), t { w.each }, w.map { |k, v| [k, v] }, t { ObjectSpace::WeakMap.new.each.class }, w.to_a, w.include?("s"), w.member?(:a)
 p w.dup.size, w.clone.size; w.freeze; w[2] = 3; p w.size
 s1 = "k"; s2 = "k"; w = ObjectSpace::WeakMap.new; w[s1] = 1; p w[s1], w[s2]
 q = ObjectSpace::WeakKeyMap.new
 key = "key"; q[key] = 5; p q["key"], q.getkey("key").equal?(key), key.frozen?, q.key?("key"), q.key?("no"), q.getkey("no"), x(q.inspect)
-q["key"] = 6; p q["key"], q.getkey("key").equal?(key), q.delete("key"), q.delete("key"), q.delete("key") { |z| z * 2 }, q.clear.equal?(q)
+q[$k = "key"] = 6; p q["key"], q.getkey("key").equal?(key), q.delete("key"), q.delete("key"), q.delete("key") { |z| z * 2 }, q.clear.equal?(q)
 [1, 1.5, :a, nil, true, 2**80].each { |z| p t { q[z] = 1 } }
 def fillkeys(q) = 100.times { |i| q["k#{i}"] = i }
 fillkeys(q); gc; gc; p q.inspect[/size=(\d+)/, 1].to_i < 20

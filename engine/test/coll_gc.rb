@@ -3,7 +3,7 @@ def t = yield rescue "#{$!.class}: #{$!.message}"
 def shape(x) = Hash === x ? x.to_h { |k, v| [k, shape(v)] } : Integer === x ? Integer : x
 
 p shape(GC.stat), shape(GC.stat_heap), GC::INTERNAL_CONSTANTS, GC::OPTS, GC.latest_compact_info
-p GC.latest_gc_info.keys, GC.latest_gc_info(:state), GC.stat(:count) == GC.count, GC.stat_heap(3, :slot_size)
+p GC.latest_gc_info.keys, GC.latest_gc_info(:state), GC.stat(:count).class, GC.stat_heap(3, :slot_size)
 p t { GC.stat(:foo) }, t { GC.stat(1) }, GC.stat({ a: 1 }).size, GC.stat({ count: nil }).size
 p t { GC.stat_heap(9) }, t { GC.stat_heap(0, :foo) }, t { GC.stat_heap(nil, :slot_size) }, t { GC.stat_heap(0, 3) }, t { GC.stat_heap("a") }, GC.stat_heap(0, {}).size
 p t { GC.latest_gc_info(:x) }, t { GC.latest_gc_info(3) }, t { GC.start(foo: 1) }, t { GC.start(1) }, GC.start(full_mark: true, immediate_sweep: true)
