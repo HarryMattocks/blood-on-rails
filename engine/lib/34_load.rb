@@ -31,6 +31,8 @@ class RubyVM::FrozenCore
       $LOAD_PATH.concat((ENV["RUBYLIB"] || "").split(":").reject(&:empty?).map { |dir| File.expand_path(dir) }, dirs)
     end
 
+    def __libdir = @own_dirs[0]
+
     # ---------- the load path ----------
 
     def __paths

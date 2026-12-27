@@ -221,7 +221,7 @@ fn Vm.iseq_arity(mut vm: Vm, i: u32, lambda: bool) -> i64 needs { Os } {
 fn proc_arity(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let p = vm.prcs[slot(vm.st[a.at])]
     if p.native == 1 { return int(-2) }
-    if p.native == 2 { return int(vm.method_arity(vm.mths[slot(p.val)].meth)) }
+    if p.native == 2 { return int(vm.shown_arity(vm.mths[slot(p.val)].meth)) }
     int(vm.iseq_arity(p.iseq, p.lambda))
 }
 
@@ -283,9 +283,9 @@ fn Vm.iseq_params(mut vm: Vm, i: u32, lambda: bool) -> u64 needs { Os } {
 }
 
 /// rb: Proc#source_location/0
-fn proc_where(mut vm: Vm, a: Args) -> u64 needs { Os } {
+fn proc_where(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let p = vm.prcs[slot(vm.st[a.at])]
-    if p.native == 2 { return vm.method_where(vm.mths[slot(p.val)].meth) }
+    if p.native == 2 { return vm.shown_where(vm.mths[slot(p.val)].meth)? }
     if p.native != 0 { NIL } else { vm.iseq_where(p.iseq) }
 }
 fn Vm.iseq_where(mut vm: Vm, i: u32) -> u64 needs { Os } {
@@ -1104,8 +1104,6 @@ fn meth_receiver(mut vm: Vm, a: Args) -> u64 { vm.mths[slot(vm.st[a.at])].me }
 fn meth_name(mut vm: Vm, a: Args) -> u64 { sym(vm.methods[vm.mths[slot(vm.st[a.at])].meth.to_u64()].name) }
 /// rb: Method#owner/0 UnboundMethod#owner/0
 fn meth_owner(mut vm: Vm, a: Args) -> u64 { let d = vm.methods[vm.mths[slot(vm.st[a.at])].meth.to_u64()]; cls_val(if d.seat != 0 { d.seat } else { d.owner }) }
-/// rb: Method#arity/0 UnboundMethod#arity/0
-fn meth_arity(mut vm: Vm, a: Args) -> u64 needs { Os } { int(vm.method_arity(vm.mths[slot(vm.st[a.at])].meth)) }
 /// rb: Method#to_proc/0
 fn meth_to_proc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.to_block(vm.st[a.at])? }
 /// rb: Method#==/1 Method#eql?/1 UnboundMethod#==/1 UnboundMethod#eql?/1
@@ -1137,9 +1135,8 @@ fn k_called(mut vm: Vm, a: Args) -> u64 { sym(vm.methods[vm.frames[vm.frames.len
 /// The same for the method that called the one that is running.
 /// rb: -Kernel#__frame_name/0
 fn k_frame_name(mut vm: Vm, a: Args) -> u64 { sym(vm.methods[vm.frames[vm.frames.len() - 2].meth.to_u64()].name) }
-/// rb: Method#parameters/0 UnboundMethod#parameters/0
-fn meth_parameters(mut vm: Vm, a: Args) -> u64 needs { Os } {
-    let d = vm.methods[vm.mths[slot(vm.st[a.at])].meth.to_u64()]
+fn Vm.method_params(mut vm: Vm, m: u32) -> u64 needs { Os } {
+    let d = vm.methods[m.to_u64()]
     match d.how {
         .Code => vm.iseq_params(d.a, true),
         // Only method_missing answers this one.
@@ -1154,10 +1151,6 @@ fn meth_parameters(mut vm: Vm, a: Args) -> u64 needs { Os } {
         },
         _ => vm.arr_new([]),
     }
-}
-/// rb: Method#source_location/0 UnboundMethod#source_location/0
-fn meth_where(mut vm: Vm, a: Args) -> u64 needs { Os } {
-    vm.method_where(vm.mths[slot(vm.st[a.at])].meth)
 }
 fn Vm.method_where(mut vm: Vm, m: u32) -> u64 needs { Os } {
     let d = vm.methods[m.to_u64()]

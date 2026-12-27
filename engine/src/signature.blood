@@ -1,0 +1,115 @@
+// What CRuby says of its own methods: src/signatures.blood holds the table, read when first asked for.
+namespace rb
+
+/// The table once it is read: where each "Array#map" is in `all`.
+pub struct Sigs { at: Map<str, u32> = Map.new<str, u32>(), all: Vec<Sig> = [] }
+pub struct Sig {
+    arity: i64,
+    /// One letter for the kind of each parameter and its name, or "-" for none. Empty for a method written in C.
+    params: str, file: str, line: i64,
+    /// The name it was first defined with, if another.
+    first: str,
+}
+
+fn num(s: str) -> i64 { try { std.num.parse_i64(s)? } catch { _ => 0 } }
+fn Vm.read_signatures(mut vm: Vm) {
+    let owner = ""
+    let file = ""
+    for line in SIGNATURES.split("\n") {
+        if line.byte(0) == '@' && line.len() > 1 && line.byte(1) != ' ' { owner = line[1..line.len()].clone(); file = ""; continue }
+        let part: Vec<str> = []
+        for x in line.split(" ") { part.push(x.clone()) }
+        if part.len() == 1 { file = line.clone(); continue }
+        let n = part.len()
+        let first = if part[n - 1].len() > 1 && part[n - 1].byte(0) == '=' && n != 2 { part[n - 1][1..part[n - 1].len()].clone() } else { "" }
+        let written = n >= 4
+        vm.sigs.at.insert("$owner${part[0]}", vm.sigs.all.len().to_u32())
+        vm.sigs.all.push(Sig {
+            arity: num(part[1]), params: if written { part[2].clone() } else { "" }, file: if written { file.clone() } else { "" },
+            line: if written { num(part[3]) } else { 0 }, first,
+        })
+    }
+}
+
+/// How the table names a class, "Array#" or "File.".
+fn Vm.sig_owner(vm: Vm, c: u32) -> str {
+    let k = c.to_u64()
+    if !vm.classes[k].single { return "${vm.class_name(c)}#" }
+    let of = vm.classes[k].attached
+    if kind(of) == K_CLASS { return "${vm.class_name(slot(of).to_u32())}." }
+    if of == vm.main { "main." } else { "ENV." }
+}
+
+/// Whether a method is the engine's own.
+fn Vm.is_built_in(vm: Vm, d: Method) -> bool {
+    let code = match d.how { .Native => { return true }, .Code => d.a, .Proc => vm.prcs[slot(d.val)].iseq, _ => { return false } }
+    let seen = vm.iseq_at[code.to_u64()]
+    seen != 0 && vm.iseqs[seen.to_u64() - 1].own || seen == 0 && std.text.from_utf8_lossy(vm.im.text(vm.im.iseq(code).path)) == "<engine>"
+}
+
+/// The entry for a method that CRuby has too. An alias a program made goes by the name it stands for.
+pub fn Vm.signature(mut vm: Vm, m: u32) -> Option<u64> {
+    let d = vm.methods[m.to_u64()]
+    if !vm.is_built_in(d) { return .None }
+    if vm.sigs.all.len() == 0 { vm.read_signatures() }
+    let owner = vm.sig_owner(d.owner)
+    let key = "$owner${vm.syms[d.name.to_u64()]}"
+    if vm.sigs.at.lookup_str(key) is .Some(i) { return .Some(i.to_u64()) }
+    if d.root == 0 { return .None }
+    let root = "$owner${vm.syms[d.root.to_u64()]}"
+    if vm.sigs.at.lookup_str(root) is .Some(i) { .Some(i.to_u64()) } else { .None }
+}
+
+fn Vm.sig_params(mut vm: Vm, s: Sig) -> u64 {
+    let list: Vec<(str, str)> = []
+    if s.params.len() == 0 {
+        if s.arity < 0 { list.push(("rest", "")) } else { for _ in 0..s.arity { list.push(("req", "")) } }
+    } else if s.params != "-" {
+        for p in s.params.split(",") {
+            let how = match p.byte(0) { 'r' => "req", 'o' => "opt", '*' => "rest", 'q' => "keyreq", 'k' => "key", 'K' => "keyrest", 'b' => "block", _ => "nokey" }
+            list.push((how, p[1..p.len()].clone()))
+        }
+    }
+    vm.param_list(list)
+}
+
+/// rb: Method#arity/0 UnboundMethod#arity/0
+fn meth_arity(mut vm: Vm, a: Args) -> u64 needs { Os } { int(vm.shown_arity(vm.mths[slot(vm.st[a.at])].meth)) }
+pub fn Vm.shown_arity(mut vm: Vm, m: u32) -> i64 needs { Os } {
+    if vm.signature(m) is .Some(key) { return vm.sigs.all[key].arity }
+    vm.method_arity(m)
+}
+/// rb: Method#parameters/0 UnboundMethod#parameters/0
+fn meth_params(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let m = vm.mths[slot(vm.st[a.at])].meth
+    if vm.signature(m) is .Some(key) { let s = vm.sigs.all[key].clone(); return vm.sig_params(s) }
+    vm.method_params(m)
+}
+/// rb: Method#source_location/0 UnboundMethod#source_location/0
+fn meth_where(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.shown_where(vm.mths[slot(vm.st[a.at])].meth)? }
+pub fn Vm.shown_where(mut vm: Vm, m: u32) -> u64 needs { Os } fails { Rb } {
+    if vm.signature(m) is .Some(key) {
+        let s = vm.sigs.all[key].clone()
+        if s.file.len() == 0 { return NIL }
+        let path = if s.file.byte(0) == '<' { s.file.clone() } else {
+            let ask = vm.intern("__libdir")
+            let dir = vm.call(cls_val(vm.c.core), ask, [], NIL)?
+            "${std.text.from_utf8_lossy(vm.strs[slot(dir)].b)}/${s.file[1..s.file.len()]}"
+        }
+        let t = vm.text(path)
+        return vm.arr_new([t, int(s.line)])
+    }
+    vm.method_where(m)
+}
+/// rb: Method#original_name/0 UnboundMethod#original_name/0
+fn meth_first_name(mut vm: Vm, a: Args) -> u64 {
+    let m = vm.mths[slot(vm.st[a.at])].meth
+    let d = vm.methods[m.to_u64()]
+    if vm.signature(m) is .Some(key) {
+        let first = vm.sigs.all[key].first.clone()
+        if first.len() > 0 { return sym(vm.intern(first)) }
+        let named = "${vm.sig_owner(d.owner)}${vm.syms[d.name.to_u64()]}"
+        if vm.sigs.at.lookup_str(named) is .Some(_) { return sym(d.name) }
+    }
+    sym(if d.root != 0 { d.root } else { d.name })
+}

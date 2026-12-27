@@ -224,8 +224,6 @@ fn mod_undefined(mut vm: Vm, a: Args) -> u64 {
 }
 
 /// The name a method was defined with.
-/// rb: Method#original_name/0 UnboundMethod#original_name/0
-fn meth_first_name(mut vm: Vm, a: Args) -> u64 { let d = vm.methods[vm.mths[slot(vm.st[a.at])].meth.to_u64()]; sym(if d.root != 0 { d.root } else { d.name }) }
 /// The class an unbound method was asked of, or a bound one's own.
 /// rb: Method#__from/0 UnboundMethod#__from/0
 fn meth_from(mut vm: Vm, a: Args) -> u64 { let o = vm.mths[slot(vm.st[a.at])]; if o.bound { cls_val(vm.class_of(o.me)) } else { o.me } }

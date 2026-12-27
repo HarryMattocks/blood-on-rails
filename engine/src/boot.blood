@@ -22,7 +22,7 @@ pub fn Vm.blank(move im: Image) -> Vm {
         iseqs: [], iseq_at: [], sites: [], once: Map.new<u64, u64>(), st: [], frames: [], serial: 0,
         spare: [], globals: Map.new<u32, u64>(), galias: Map.new<u32, u32>(), extra: Map.new<u64, Map<u32, u64>>(), frozen: Map.new<u64, bool>(),
         pending: [], now: Pending { kind: .Raise, val: NIL, target: 0, iseq: 0 }, epoch: 1, kw: UNDEF, err: NIL, depth: 0,
-        n: Names.none(), c: Classes.none(), main: NIL, args: [], native: 0, showing: [], forwards: [], hidden: 0, freezing: [], autos: [], auto_files: [], debug: false, marked: false, refined: false, uses: [[]], heap: Heap.new(), weak: Weak.new(), strands: Strands.new(), text: TextState.new(), io: IoState.new(),
+        n: Names.none(), c: Classes.none(), main: NIL, args: [], native: 0, showing: [], forwards: [], sigs: Sigs {}, hidden: 0, freezing: [], autos: [], auto_files: [], debug: false, marked: false, refined: false, uses: [[]], heap: Heap.new(), weak: Weak.new(), strands: Strands.new(), text: TextState.new(), io: IoState.new(),
     }
 }
 
