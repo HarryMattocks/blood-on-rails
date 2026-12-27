@@ -5,7 +5,7 @@ namespace rb
 fn Vm.math_arg(mut vm: Vm, a: Args, i: u64) -> f64 needs { Os } fails { Rb } { vm.want_float(vm.st[a.at + i])? }
 
 fn Vm.domain(mut vm: Vm, name: str) needs { Os } fails { Rb } {
-    let _ = vm.raise("Math::DomainError", "Numerical argument is out of domain - \"$name\"")?
+    let _ = vm.raise("Math::DomainError", "Numerical argument is out of domain - $name")?
 }
 
 /// rb: Math.sin/1
@@ -71,9 +71,6 @@ fn math_atanh(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.float(Libc.atanh(x))
 }
 
-/// Below zero, counting -0.0 as such, as Math's domain checks do.
-fn below(x: f64) -> bool { x < 0.0 || (x == 0.0 && x.to_bits() != 0) }
-
 /// A number for a logarithm, and how many bits were shifted off an integer too large for a float.
 fn Vm.log_arg(mut vm: Vm, a: Args, i: u64, name: str) -> (f64, f64) needs { Os } fails { Rb } {
     let v = vm.st[a.at + i]
@@ -82,7 +79,7 @@ fn Vm.log_arg(mut vm: Vm, a: Args, i: u64, name: str) -> (f64, f64) needs { Os }
         if bits >= 1024 && !vm.bigs[slot(v)].is_neg() { return (vm.bigs[slot(v)].shr(bits - 53).to_f64(), (bits - 53).to_f64()) }
     }
     let x = vm.want_float(v)?
-    if below(x) { vm.domain(name)? }
+    if x < 0.0 { vm.domain(name)? }
     (x, 0.0)
 }
 /// rb: Math.log/-2
@@ -108,7 +105,7 @@ fn math_log10(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 /// rb: Math.__sqrt/1
 fn math_sqrt(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let x = vm.math_arg(a, 1)?
-    if below(x) { vm.domain("sqrt")? }
+    if x < 0.0 { vm.domain("sqrt")? }
     vm.float(if x == 0.0 { 0.0 } else { x.sqrt() })
 }
 /// rb: Math.cbrt/1
@@ -151,7 +148,7 @@ fn math_lgamma(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let x = vm.math_arg(a, 1)?
     let sign: i32 = 1
     if x.is_infinite() && x < 0.0 { vm.domain("lgamma")? }
-    let r = if x.is_infinite() || x == 0.0 { if below(x) { sign = -1 }; 1.0 / 0.0 } else { Libc.lgamma(x, mut sign) }
+    let r = if x.is_infinite() || x == 0.0 { if x.to_bits() >> 63 == 1 { sign = -1 }; 1.0 / 0.0 } else { Libc.lgamma(x, mut sign) }
     let m = vm.float(r)
     vm.arr_new([m, int(sign.to_i64())])
 }

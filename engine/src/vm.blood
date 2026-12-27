@@ -74,6 +74,7 @@ pub struct Names {
 }
 
 pub struct Classes {
+    rational: u32, complex: u32, time: u32, random: u32,
     basic: u32, object: u32, module: u32, class: u32, kernel: u32, comparable: u32, enumerable: u32, nil: u32, tru: u32,
     fals: u32, integer: u32, float: u32, numeric: u32, string: u32, symbol: u32, array: u32, hash: u32, range: u32, proc: u32,
     method: u32, umethod: u32, exception: u32, regexp: u32, binding: u32, core: u32,
@@ -341,8 +342,12 @@ pub fn hex16(n: u64) -> str {
 }
 
 pub fn Vm.class_named(mut vm: Vm, name: str) -> u32 {
-    let id = vm.intern(name)
-    if vm.classes[vm.c.object.to_u64()].consts.lookup(id) is .Some(v) { slot(v).to_u32() } else { vm.c.exception }
+    let at = vm.c.object
+    for part in name.split("::") {
+        let id = vm.intern(part)
+        at = if vm.classes[at.to_u64()].consts.lookup(id) is .Some(v) { slot(v).to_u32() } else { return vm.c.exception }
+    }
+    at
 }
 
 // ---------- instance variables ----------

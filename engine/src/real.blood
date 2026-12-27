@@ -1,0 +1,206 @@
+/// Float: arithmetic, comparison with exact integers, and rounding.
+namespace rb
+
+/// rb: Float#+/1
+fn f_add(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let y = vm.st[a.at + 1]
+    if is_num(y) { vm.float(vm.to_f(vm.st[a.at]) + vm.to_f(y)) } else { vm.coerce(vm.st[a.at], y, "+")? }
+}
+/// rb: Float#-/1
+fn f_sub(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let y = vm.st[a.at + 1]
+    if is_num(y) { vm.float(vm.to_f(vm.st[a.at]) - vm.to_f(y)) } else { vm.coerce(vm.st[a.at], y, "-")? }
+}
+/// rb: Float#*/1
+fn f_mul(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let y = vm.st[a.at + 1]
+    if is_num(y) { vm.float(vm.to_f(vm.st[a.at]) * vm.to_f(y)) } else { vm.coerce(vm.st[a.at], y, "*")? }
+}
+/// rb: Float#//1 Float#quo/1 Float#fdiv/1
+fn f_div(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let y = vm.st[a.at + 1]
+    if is_num(y) { vm.float(vm.to_f(vm.st[a.at]) / vm.to_f(y)) } else { vm.coerce(vm.st[a.at], y, "/")? }
+}
+
+/// Quotient and remainder rounding down, from numeric.c's flodivmod. The quotient is only rounded when `both` are wanted.
+fn Vm.f_divmod(mut vm: Vm, x: f64, y: f64, both: bool) -> (f64, f64) needs { Os } fails { Rb } {
+    if y.is_nan() { return (y, y) }
+    if y == 0.0 { vm.zero_division()? }
+    let m = if x == 0.0 || (y.is_infinite() && !x.is_infinite()) { x } else { Libc.fmod(x, y) }
+    let d = if x.is_infinite() && !y.is_infinite() { x } else { (x - m) / y }
+    if both { d = d.round() }
+    if y * m < 0.0 { m = m + y; d = d - 1.0 }
+    (d, m)
+}
+fn Vm.f_divmod_pair(mut vm: Vm, x: f64, y: f64) -> u64 needs { Os } fails { Rb } {
+    let (d, m) = vm.f_divmod(x, y, true)?
+    let q = vm.f_whole(d)?
+    let r = vm.float(m)
+    vm.arr_new([q, r])
+}
+/// rb: Float#%/1 Float#modulo/1
+fn f_modulo(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let y = vm.st[a.at + 1]
+    if !is_num(y) { return vm.coerce(vm.st[a.at], y, "%")? }
+    let (_, m) = vm.f_divmod(vm.to_f(vm.st[a.at]), vm.to_f(y), false)?
+    vm.float(m)
+}
+/// rb: Float#divmod/1
+fn f_divmod_(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let y = vm.st[a.at + 1]
+    if is_num(y) { vm.f_divmod_pair(vm.to_f(vm.st[a.at]), vm.to_f(y))? } else { vm.coerce(vm.st[a.at], y, "divmod")? }
+}
+/// rb: Float#**/1
+fn f_pow(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let y = vm.st[a.at + 1]
+    if !is_num(y) { return vm.coerce(vm.st[a.at], y, "**")? }
+    let x = vm.to_f(vm.st[a.at])
+    let e = vm.to_f(y)
+    if y == int(2) { return vm.float(x * x) }
+    if is_float(y) && x < 0.0 && e != e.round() { return vm.polar(Libc.pow(-x, e), e)? }
+    vm.float(Libc.pow(x, e))
+}
+/// rb: Float#-@/0
+fn f_neg(mut vm: Vm, a: Args) -> u64 { vm.float(-(vm.to_f(vm.st[a.at]))) }
+/// rb: Float#abs/0 Float#magnitude/0
+fn f_abs(mut vm: Vm, a: Args) -> u64 { vm.float(vm.to_f(vm.st[a.at]).abs()) }
+/// rb: Float#to_f/0
+fn f_to_f(mut vm: Vm, a: Args) -> u64 { vm.st[a.at] }
+/// rb: Float#nan?/0
+fn f_nan(mut vm: Vm, a: Args) -> u64 { of_bool(vm.to_f(vm.st[a.at]).is_nan()) }
+/// rb: Float#finite?/0
+fn f_finite(mut vm: Vm, a: Args) -> u64 { of_bool(vm.to_f(vm.st[a.at]).is_finite()) }
+/// rb: Float#infinite?/0
+fn f_infinite(mut vm: Vm, a: Args) -> u64 { let x = vm.to_f(vm.st[a.at]); if x.is_infinite() { int(if x > 0.0 { 1 } else { -1 }) } else { NIL } }
+/// Whether the sign bit is set, which -0.0 has too.
+/// rb: Float#__minus?/0
+fn f_minus(mut vm: Vm, a: Args) -> u64 { of_bool(vm.to_f(vm.st[a.at]).to_bits() >> 63 == 1) }
+
+/// A whole float as a big integer.
+fn big_of(x: f64) -> std.bigint.BigInt {
+    if x > -4.0e18 && x < 4.0e18 { return std.bigint.BigInt.from_i64(x.to_i64()) }
+    // Beyond 63 bits the value is mantissa times a power of two.
+    let bits = x.to_bits()
+    let m = std.bigint.BigInt.from_u64(bits & 4503599627370495 | 4503599627370496).shl((bits >> 52 & 2047) - 1075)
+    if x < 0.0 { m.neg() } else { m }
+}
+
+/// A whole float as an integer, or the error Ruby gives for NaN and infinity.
+pub fn Vm.f_whole(mut vm: Vm, x: f64) -> u64 needs { Os } fails { Rb } {
+    if x.is_nan() { return vm.raise("FloatDomainError", "NaN")? }
+    if x.is_infinite() { return vm.raise("FloatDomainError", if x > 0.0 { "Infinity" } else { "-Infinity" })? }
+    if x > -4.0e18 && x < 4.0e18 { return int(x.to_i64()) }
+    vm.big(big_of(x))
+}
+
+/// rb: Float#to_i/0 Float#to_int/0
+fn f_to_i(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.f_whole(vm.to_f(vm.st[a.at]).trunc())? }
+
+/// The exact value as [mantissa, exponent]: the mantissa a whole number, times two to the exponent.
+/// rb: Float#__decode/0
+fn f_decode(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.to_f(vm.st[a.at])
+    let e: i32 = 0
+    let m = Libc.ldexp(Libc.frexp(x, mut e), 53)
+    let whole = vm.f_whole(m)?
+    vm.arr_new([whole, int(e.to_i64() - 53)])
+}
+
+/// Whether rounding to so many digits leaves the number alone, or leaves nothing of it.
+fn keeps(digits: i64, e: i32) -> bool { digits >= 17 - (if e > 0 { e / 4 } else { e / 3 - 1 }).to_i64() }
+fn vanishes(digits: i64, e: i32) -> bool { digits < -(if e > 0 { e / 3 + 1 } else { e / 4 }).to_i64() }
+
+/// Round to `digits` places after the point, more than 0. How: 0 half up, 1 half down, 2 half even, 3 floor, 4 ceil. From
+/// numeric.c, so that it goes wrong where that does. Rounding to more than 14 places is done in Ruby.
+/// rb: Float#__round/2
+fn f_round(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let me = vm.st[a.at]
+    let x = vm.to_f(me)
+    let digits = to_int(vm.st[a.at + 1])
+    if x == 0.0 || !x.is_finite() { return me }
+    let e: i32 = 0
+    let _ = Libc.frexp(x, mut e)
+    if keeps(digits, e) { return me }
+    let how = to_int(vm.st[a.at + 2])
+    if vanishes(digits, e) && (how < 3 || (how == 3) == (x > 0.0)) { return vm.float(0.0) }
+    if how < 3 && digits > 14 { return NIL }
+    let s = Libc.pow(10.0, digits.to_f64())
+    vm.float(match how {
+        0 => half_up(x, s) / s,
+        1 => half_down(x, s) / s,
+        2 => half_even(x, s) / s,
+        3 => { let m = (x * s).floor(); let r = (m + 1.0) / s; if r > x { m / s } else { r } },
+        _ => (x * s).ceil() / s,
+    })
+}
+/// Round to a whole number.
+/// rb: Float#__whole/1
+fn f_round_whole(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.to_f(vm.st[a.at])
+    if !x.is_finite() { return vm.f_whole(x)? }
+    vm.f_whole(match to_int(vm.st[a.at + 1]) { 0 => x.round(), 1 => half_down(x, 1.0), 2 => half_even(x, 1.0), 3 => x.floor(), _ => x.ceil() })?
+}
+
+fn half_up(x: f64, s: f64) -> f64 {
+    let f = (x * s).round()
+    if s == 1.0 { return f }
+    if x > 0.0 { if (f + 0.5) / s <= x { f + 1.0 } else { f } } else { if (f - 0.5) / s >= x { f - 1.0 } else { f } }
+}
+fn half_down(x: f64, s: f64) -> f64 {
+    let f = (x * s).round()
+    if x > 0.0 { if (f - 0.5) / s >= x { f - 1.0 } else { f } } else { if (f + 0.5) / s <= x { f + 1.0 } else { f } }
+}
+fn half_even(x: f64, s: f64) -> f64 needs { Libc } {
+    let u = x.trunc()
+    let us = u * s
+    let vs = (x - u) * s
+    if x > 0.0 {
+        let f = vs.floor()
+        let d = vs - f
+        let up = if d > 0.5 { 1.0 } else if d == 0.5 || (us + f + 0.5) / s <= x { Libc.fmod(us + f, 2.0) } else { 0.0 }
+        return us + (f + up)
+    }
+    let f = vs.ceil()
+    let d = f - vs
+    let up = if d > 0.5 { 1.0 } else if d == 0.5 || (us + f - 0.5) / s >= x { Libc.fmod(-(us + f), 2.0) } else { 0.0 }
+    us + (f - up)
+}
+
+/// rb: Float#next_float/0
+fn f_next(mut vm: Vm, a: Args) -> u64 { vm.float(step_up(vm.to_f(vm.st[a.at]))) }
+/// rb: Float#prev_float/0
+fn f_prev(mut vm: Vm, a: Args) -> u64 { vm.float(-step_up(-(vm.to_f(vm.st[a.at])))) }
+fn step_up(x: f64) -> f64 {
+    if x.is_nan() || (x.is_infinite() && x > 0.0) { return x }
+    if x == 0.0 { return f64.from_bits(1) }
+    f64.from_bits(if x > 0.0 { x.to_bits() + 1 } else { x.to_bits() - 1 })
+}
+
+/// How many steps a count over floats takes. From numeric.c's ruby_float_step_size.
+/// rb: Numeric.__float_steps/4
+fn float_steps(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let from = vm.want_float(vm.st[a.at + 1])?
+    let to = vm.want_float(vm.st[a.at + 2])?
+    let unit = vm.want_float(vm.st[a.at + 3])?
+    let n = float_step_count(from, to, unit, truthy(vm.st[a.at + 4]))
+    if n.is_finite() { vm.f_whole(n)? } else { vm.float(n) }
+}
+fn float_step_count(from: f64, to: f64, unit: f64, open: bool) -> f64 {
+    if unit == 0.0 { return 1.0 / 0.0 }
+    if unit.is_infinite() { return if (if unit > 0.0 { from <= to } else { from >= to }) { 1.0 } else { 0.0 } }
+    let n = (to - from) / unit
+    let err = (from.abs() + to.abs() + (to - from).abs()) / unit.abs() * 2.220446049250313e-16
+    if err > 0.5 { err = 0.5 }
+    if open {
+        if n <= 0.0 { return 0.0 }
+        n = if n < 1.0 { 0.0 } else { (n - err).floor() }
+        let d = (n + 1.0) * unit + from
+        if (from < to && d < to) || (from > to && d > to) { n = n + 1.0 }
+    } else {
+        if n < 0.0 { return 0.0 }
+        n = (n + err).floor()
+        let d = (n + 1.0) * unit + from
+        if (from < to && d <= to) || (from > to && d >= to) { n = n + 1.0 }
+    }
+    n + 1.0
+}

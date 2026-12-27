@@ -1,0 +1,573 @@
+/// Integer: small ones in the value itself, big ones in a slot.
+namespace rb
+
+fn Vm.zero_division(mut vm: Vm) needs { Os } fails { Rb } { let _ = vm.raise("ZeroDivisionError", "divided by 0")? }
+
+/// Any Integer, small or big.
+@inline pub fn is_integer(v: u64) -> bool { is_int(v) || kind(v) == K_BIG }
+
+/// What an argument is as an Integer of any size, asking its `to_int`.
+pub fn Vm.want_integer(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if is_integer(v) { return v }
+    if is_float(v) { return vm.f_whole(vm.to_f(v).trunc())? }
+    if v == NIL || v == TRUE || v == FALSE { vm.raise("TypeError", "no implicit conversion of ${vm.kind_name(v)?} into Integer")? }
+    let name = vm.class_name(vm.real_class(v))
+    if !vm.responds(v, vm.n.to_int, true)? { vm.raise("TypeError", "no implicit conversion of $name into Integer")? }
+    let r = vm.call(v, vm.n.to_int, [], NIL)?
+    if !is_integer(r) { vm.raise("TypeError", "can't convert $name to Integer ($name#to_int gives ${vm.class_name(vm.real_class(r))})")? }
+    r
+}
+
+/// rb: Integer.__int/1
+fn int_want(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.want_integer(vm.st[a.at + 1])? }
+/// rb: Integer.__int32/1
+fn int_want32(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { int(vm.want_i32(vm.st[a.at + 1])?.to_i64()) }
+
+/// rb: Integer#+/1
+fn int_add(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.st[a.at + 1]
+    if is_int(x) && is_int(y) { return vm.num(to_int(x) + to_int(y)) }
+    if is_float(y) { return vm.float(vm.to_f(x) + vm.to_f(y)) }
+    if !is_num(y) { return vm.coerce(x, y, "+")? }
+    let r = vm.to_big(x).add(vm.to_big(y))
+    vm.big(move r)
+}
+
+/// rb: Integer#-/1
+fn int_sub(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.st[a.at + 1]
+    if is_int(x) && is_int(y) { return vm.num(to_int(x) - to_int(y)) }
+    if is_float(y) { return vm.float(vm.to_f(x) - vm.to_f(y)) }
+    if !is_num(y) { return vm.coerce(x, y, "-")? }
+    let r = vm.to_big(x).sub(vm.to_big(y))
+    vm.big(move r)
+}
+
+/// rb: Integer#*/1
+fn int_mul(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.st[a.at + 1]
+    if is_int(x) && is_int(y) {
+        let r = to_int(x).checked_mul(to_int(y)) ?? std.i64.MIN
+        if r != std.i64.MIN { return vm.num(r) }
+    }
+    if is_float(y) { return vm.float(vm.to_f(x) * vm.to_f(y)) }
+    if !is_num(y) { return vm.coerce(x, y, "*")? }
+    let r = vm.to_big(x).mul(vm.to_big(y))
+    vm.big(move r)
+}
+
+fn floor_div(x: i64, y: i64) -> i64 { let q = x / y; if x % y != 0 && (x < 0) != (y < 0) { q - 1 } else { q } }
+fn floor_mod(x: i64, y: i64) -> i64 { let r = x % y; if r != 0 && (r < 0) != (y < 0) { r + y } else { r } }
+
+/// Quotient and remainder of integers, rounding down.
+pub fn Vm.divmod(mut vm: Vm, x: u64, y: u64) -> (u64, u64) needs { Os } fails { Rb } {
+    if y == int(0) { vm.zero_division()? }
+    if is_int(x) && is_int(y) { let q = vm.num(floor_div(to_int(x), to_int(y))); return (q, int(floor_mod(to_int(x), to_int(y)))) }
+    let n = vm.to_big(x)
+    let d = vm.to_big(y)
+    let (q, r) = n.div_rem(d) ?? (std.bigint.BigInt.zero(), std.bigint.BigInt.zero())
+    if !r.is_zero() && r.is_neg() != d.is_neg() {
+        q = q.sub(std.bigint.BigInt.one())
+        r = r.add(d)
+    }
+    let qv = vm.big(move q)
+    let rv = vm.big(move r)
+    (qv, rv)
+}
+
+/// rb: Integer#//1
+fn int_div(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.st[a.at + 1]
+    if is_float(y) { return vm.float(vm.to_f(x) / vm.to_f(y)) }
+    if !is_num(y) { return vm.coerce(x, y, "/")? }
+    let (q, _) = vm.divmod(x, y)?
+    q
+}
+/// rb: Integer#div/1
+fn int_idiv(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.st[a.at + 1]
+    if is_float(y) {
+        if vm.to_f(y) == 0.0 { vm.zero_division()? }
+        return vm.f_whole((vm.to_f(x) / vm.to_f(y)).floor())?
+    }
+    if !is_num(y) { return vm.coerce(x, y, "div")? }
+    let (q, _) = vm.divmod(x, y)?
+    q
+}
+
+/// rb: Integer#%/1 Integer#modulo/1
+fn int_mod(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.st[a.at + 1]
+    if is_float(y) { let (_, m) = vm.f_divmod(vm.to_f(x), vm.to_f(y), false)?; return vm.float(m) }
+    if !is_num(y) { return vm.coerce(x, y, "%")? }
+    let (_, r) = vm.divmod(x, y)?
+    r
+}
+/// rb: Integer#divmod/1
+fn int_divmod(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.st[a.at + 1]
+    if is_float(y) { return vm.f_divmod_pair(vm.to_f(x), vm.to_f(y))? }
+    if !is_num(y) { return vm.coerce(x, y, "divmod")? }
+    let (q, r) = vm.divmod(x, y)?
+    vm.arr_new([q, r])
+}
+/// The remainder with the sign of the receiver, for two integers.
+/// rb: Integer#__remainder/1
+fn int_remainder(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.st[a.at + 1]
+    if y == int(0) { vm.zero_division()? }
+    if is_int(x) && is_int(y) { return int(to_int(x) % to_int(y)) }
+    let (_, r) = vm.to_big(x).div_rem(vm.to_big(y)) ?? (std.bigint.BigInt.zero(), std.bigint.BigInt.zero())
+    vm.big(move r)
+}
+
+/// A Rational from numbers already in lowest terms.
+pub fn Vm.rational(mut vm: Vm, num: u64, den: u64) -> u64 {
+    let r = vm.obj_new(vm.c.rational)
+    let n = vm.intern("@__numerator")
+    let d = vm.intern("@__denominator")
+    vm.iv_put(r, n, num)
+    vm.iv_put(r, d, den)
+    vm.objs[slot(r)].frozen = true
+    r
+}
+/// rb: Rational.__raw/2
+fn rational_raw(mut vm: Vm, a: Args) -> u64 { vm.rational(vm.st[a.at + 1], vm.st[a.at + 2]) }
+
+pub fn Vm.complex(mut vm: Vm, real: u64, imaginary: u64) -> u64 {
+    let r = vm.obj_new(vm.c.complex)
+    let n = vm.intern("@__real")
+    let d = vm.intern("@__imaginary")
+    vm.iv_put(r, n, real)
+    vm.iv_put(r, d, imaginary)
+    vm.objs[slot(r)].frozen = true
+    r
+}
+/// rb: Complex.__raw/2
+fn complex_raw(mut vm: Vm, a: Args) -> u64 { vm.complex(vm.st[a.at + 1], vm.st[a.at + 2]) }
+
+/// A complex number of size `r` and an angle of `turn` half turns: what a negative number to a broken power is.
+fn Vm.polar(mut vm: Vm, r: f64, turn: f64) -> u64 needs { Os } fails { Rb } {
+    let id = vm.intern("__polar_pi")
+    let l = vm.float(r)
+    let t = vm.float(turn)
+    vm.call(cls_val(vm.c.complex), id, [l, t], NIL)?
+}
+
+const POWER_BITS: u64 = 33554432
+
+/// x to the power y, y not negative. Past 32 million bits Ruby gives up and answers with a Float.
+fn Vm.power(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } fails { Rb } {
+    if y == int(0) { return int(1) }
+    if y == int(1) { return x }
+    if x == int(0) || x == int(1) { return x }
+    if x == int(-1) { let odd = if is_int(y) { to_int(y) & 1 == 1 } else { vm.bigs[slot(y)].to_u64_wrapping() & 1 == 1 }; return if odd { x } else { int(1) } }
+    if is_int(y) {
+        let bits = vm.to_big(x).bit_len()
+        let n = to_int(y).to_u64()
+        if is_int(x) && n * bits <= 62 {
+            let out: i64 = 1
+            for _ in 0..n { out = out * to_int(x) }
+            return vm.num(out)
+        }
+        if n <= POWER_BITS && bits <= POWER_BITS && n * bits <= POWER_BITS {
+            let r = vm.to_big(x).pow(n.to_u32())
+            return vm.big(move r)
+        }
+    }
+    let warn = vm.intern("__power_too_big")
+    vm.call(vm.main, warn, [], NIL)?
+    let base = vm.to_f(x)
+    vm.float(Libc.pow(if is_int(x) { base.abs() } else { base }, vm.to_f(y)))
+}
+
+/// rb: Integer#**/1
+fn int_pow(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.st[a.at + 1]
+    if is_float(y) {
+        let base = vm.to_f(x)
+        let e = vm.to_f(y)
+        if base < 0.0 && e != e.round() { return vm.polar(Libc.pow(-base, e), e)? }
+        return vm.float(Libc.pow(base, e))
+    }
+    if !is_num(y) { return vm.coerce(x, y, "**")? }
+    if is_int(y) && to_int(y) >= 0 { return vm.power(x, y)? }
+    let up = vm.to_big(y).neg()
+    if !up.is_neg() {
+        if x == int(0) { vm.zero_division()? }
+        let e = vm.big(move up)
+        let below = vm.power(x, e)?
+        if x == int(1) || x == int(-1) { return below }
+        if is_float(below) { return vm.float(1.0 / vm.to_f(below)) }
+        if vm.num_cmp(below, int(0)) < 0 { let r = vm.to_big(below).neg(); let d = vm.big(move r); return vm.rational(int(-1), d) }
+        return vm.rational(int(1), below)
+    }
+    vm.power(x, y)?
+}
+
+/// rb: Integer#pow/-2
+fn int_powm(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n == 1 { return int_pow(mut vm, a)? }
+    if a.n > 2 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 1..2)")? }
+    let y = vm.st[a.at + 1]
+    let m = vm.st[a.at + 2]
+    if !is_integer(y) { vm.raise("TypeError", "Integer#pow() 2nd argument not allowed unless a 1st argument is integer")? }
+    if vm.num_cmp(y, int(0)) < 0 { vm.raise("RangeError", "Integer#pow() 1st argument cannot be negative when 2nd argument specified")? }
+    if !is_integer(m) { vm.raise("TypeError", "Integer#pow() 2nd argument not allowed unless all arguments are integers")? }
+    let (_, base) = vm.divmod(vm.st[a.at], m)?
+    if m == int(1) || m == int(-1) { return int(0) }
+    let d = vm.to_big(m)
+    let e = vm.to_big(y)
+    let bits = e.bit_len()
+    let neg = d.is_neg()
+    if neg { d = d.neg() }
+    let b = vm.to_big(base)
+    if neg && !b.is_zero() { b = b.add(d) }
+    if d.bit_len() <= 31 {
+        let n = d.to_u64_wrapping()
+        let x = b.to_u64_wrapping()
+        let out: u64 = 1
+        for i in 0..bits {
+            if e.shr(i).to_u64_wrapping() & 1 == 1 { out = out * x % n }
+            x = x * x % n
+        }
+        let r = out.to_i64()
+        return int(if neg && r != 0 { r - n.to_i64() } else { r })
+    }
+    let out = std.bigint.BigInt.one()
+    let i = bits
+    while i > 0 {
+        i = i - 1
+        out = out.mul(out).rem(d) ?? std.bigint.BigInt.zero()
+        if e.shr(i).to_u64_wrapping() & 1 == 1 { out = out.mul(b).rem(d) ?? std.bigint.BigInt.zero() }
+    }
+    if neg && !out.is_zero() { out = out.sub(d) }
+    vm.big(move out)
+}
+
+/// rb: Integer#-@/0
+fn int_neg(mut vm: Vm, a: Args) -> u64 {
+    let x = vm.st[a.at]
+    if is_int(x) { vm.num(-(to_int(x))) } else { let r = vm.to_big(x).neg(); vm.big(move r) }
+}
+/// rb: Integer#abs/0 Integer#magnitude/0
+fn int_abs(mut vm: Vm, a: Args) -> u64 {
+    let x = vm.st[a.at]
+    if is_int(x) { vm.num(to_int(x).abs()) } else if vm.bigs[slot(x)].is_neg() { let r = vm.to_big(x).neg(); vm.big(move r) } else { x }
+}
+
+/// rb: Integer#~/0
+fn int_not(mut vm: Vm, a: Args) -> u64 {
+    let x = vm.st[a.at]
+    if is_int(x) { int(-(to_int(x)) - 1) } else { let r = vm.to_big(x).bit_not(); vm.big(move r) }
+}
+
+/// `& | ^` with something that is not an Integer.
+fn Vm.coerce_bits(mut vm: Vm, x: u64, y: u64, op: str) -> u64 needs { Os } fails { Rb } {
+    let id = vm.intern(op)
+    let (l, r) = vm.coerce_pair(x, y, true)?
+    if !vm.responds(l, id, true)? { vm.cannot_coerce(x, y)? }
+    vm.call(l, id, [r], NIL)?
+}
+
+/// rb: Integer#&/1
+fn int_and(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.st[a.at + 1]
+    if is_int(x) && is_int(y) { return int(to_int(x) & to_int(y)) }
+    if !is_integer(y) { return vm.coerce_bits(x, y, "&")? }
+    let r = vm.to_big(x).bit_and(vm.to_big(y))
+    vm.big(move r)
+}
+/// rb: Integer#|/1
+fn int_or(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.st[a.at + 1]
+    if is_int(x) && is_int(y) { return int(to_int(x) | to_int(y)) }
+    if !is_integer(y) { return vm.coerce_bits(x, y, "|")? }
+    let r = vm.to_big(x).bit_or(vm.to_big(y))
+    vm.big(move r)
+}
+/// rb: Integer#^/1
+fn int_xor(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.st[a.at + 1]
+    if is_int(x) && is_int(y) { return int(to_int(x) ^ to_int(y)) }
+    if !is_integer(y) { return vm.coerce_bits(x, y, "^")? }
+    let r = vm.to_big(x).bit_xor(vm.to_big(y))
+    vm.big(move r)
+}
+
+/// Shift left, or right when `by` is negative.
+fn Vm.shift(mut vm: Vm, x: u64, by: i64) -> u64 needs { Os } fails { Rb } {
+    if by <= 0 {
+        if is_int(x) { return int(to_int(x) >> std.num.min(-by, 63)) }
+        let r = vm.to_big(x).shr((-by).to_u64())
+        return vm.big(move r)
+    }
+    if x == int(0) { return x }
+    if is_int(x) && by < 62 {
+        let n = to_int(x)
+        let limit = 1i64 << (62 - by)
+        if n < limit && n >= -limit { return int(n << by) }
+    }
+    // The most the big integers can hold: 64 MB.
+    if by.to_u64() + vm.to_big(x).bit_len() > 536870912 { vm.raise("NoMemoryError", "failed to allocate memory")? }
+    let r = vm.to_big(x).shl(by.to_u64())
+    vm.big(move r)
+}
+
+fn Vm.shift_by(mut vm: Vm, x: u64, v: u64, left: bool) -> u64 needs { Os } fails { Rb } {
+    let by = if is_int(v) { v } else { vm.want_integer(v)? }
+    if is_int(by) { return vm.shift(x, if left { to_int(by) } else { -(to_int(by)) })? }
+    if x == int(0) { return x }
+    if vm.bigs[slot(by)].is_neg() == left { return if vm.num_cmp(x, int(0)) < 0 { int(-1) } else { int(0) } }
+    if vm.bigs[slot(by)].bit_len() <= 65 { vm.raise("NoMemoryError", "failed to allocate memory")? }
+    vm.raise("RangeError", "shift width too big")?
+}
+
+/// rb: Integer#<</1
+fn int_shl(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.shift_by(vm.st[a.at], vm.st[a.at + 1], true)? }
+/// rb: Integer#>>/1
+fn int_shr(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.shift_by(vm.st[a.at], vm.st[a.at + 1], false)? }
+
+/// One bit, or a range of them, which is worked out in Ruby.
+/// rb: Integer#[]/-2
+fn int_bit(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let v = vm.st[a.at + 1]
+    if a.n > 2 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 1..2)")? }
+    if a.n == 2 || (!is_integer(v) && !is_float(v)) {
+        let id = vm.intern("__bits")
+        let args: Vec<u64> = if a.n == 2 { [v, vm.st[a.at + 2]] } else { [v] }
+        return vm.call(x, id, args, NIL)?
+    }
+    vm.one_bit(x, vm.want_integer(v)?)?
+}
+fn Vm.one_bit(mut vm: Vm, x: u64, by: u64) -> u64 needs { Os } fails { Rb } {
+    if vm.num_cmp(by, int(0)) < 0 { return int(0) }
+    let r = vm.shift_by(x, by, false)?
+    if is_int(r) { int(to_int(r) & 1) } else { int((vm.bigs[slot(r)].to_i64_wrapping()) & 1) }
+}
+/// rb: Integer#__bit/1
+fn int_one_bit(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let by = vm.want_integer(vm.st[a.at + 1])?; vm.one_bit(vm.st[a.at], by)? }
+
+/// rb: Integer#to_s/-1 Integer#inspect/-1
+fn int_to_s(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let base = if a.n > 0 { vm.want_i32(vm.st[a.at + 1])? } else { 10 }
+    if a.n > 1 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 0..1)")? }
+    if base < 2 || base > 36 { vm.raise("ArgumentError", "invalid radix $base")? }
+    let t = vm.int_text(x, base.to_u32())
+    vm.text_ascii(t)
+}
+
+pub fn Vm.int_text(vm: Vm, x: u64, base: u32) -> str { if is_int(x) && base == 10 { "${to_int(x)}" } else { vm.to_big(x).to_str_radix(base) } }
+
+/// rb: Integer#to_f/0
+fn int_to_f(mut vm: Vm, a: Args) -> u64 { vm.float(vm.to_f(vm.st[a.at])) }
+/// rb: Integer#to_i/0 Integer#to_int/0
+fn int_to_i(mut vm: Vm, a: Args) -> u64 { vm.st[a.at] }
+/// rb: Integer#size/0
+fn int_size(mut vm: Vm, a: Args) -> u64 { if is_int(vm.st[a.at]) { int(8) } else { int(((vm.to_big(vm.st[a.at]).bit_len() + 7) / 8).to_i64()) } }
+/// rb: Integer#bit_length/0
+fn int_bits(mut vm: Vm, a: Args) -> u64 {
+    let x = vm.to_big(vm.st[a.at])
+    let y = if x.is_neg() { x.bit_not() } else { x }
+    int(y.bit_len().to_i64())
+}
+
+/// rb: Integer#even?/0
+fn int_even(mut vm: Vm, a: Args) -> u64 { let x = vm.st[a.at]; of_bool(if is_int(x) { to_int(x) & 1 == 0 } else { vm.bigs[slot(x)].to_u64_wrapping() & 1 == 0 }) }
+/// rb: Integer#odd?/0
+fn int_odd(mut vm: Vm, a: Args) -> u64 { let x = vm.st[a.at]; of_bool(if is_int(x) { to_int(x) & 1 == 1 } else { vm.bigs[slot(x)].to_u64_wrapping() & 1 == 1 }) }
+/// rb: Integer#zero?/0
+fn int_zero(mut vm: Vm, a: Args) -> u64 { of_bool(vm.st[a.at] == int(0)) }
+/// rb: Integer#succ/0 Integer#next/0
+fn int_succ(mut vm: Vm, a: Args) -> u64 {
+    let x = vm.st[a.at]
+    if is_int(x) { return vm.num(to_int(x) + 1) }
+    let r = vm.to_big(x).add(std.bigint.BigInt.one())
+    vm.big(move r)
+}
+/// rb: Integer#pred/0
+fn int_pred(mut vm: Vm, a: Args) -> u64 {
+    let x = vm.st[a.at]
+    if is_int(x) { return vm.num(to_int(x) - 1) }
+    let r = vm.to_big(x).sub(std.bigint.BigInt.one())
+    vm.big(move r)
+}
+
+/// rb: Integer#gcd/1
+fn int_gcd(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.st[a.at + 1]
+    if !is_integer(y) { vm.raise("TypeError", "not an integer")? }
+    let g = big_gcd(vm.to_big(x), vm.to_big(y))
+    vm.big(move g)
+}
+/// The greatest common divisor, never negative.
+fn big_gcd(x: std.bigint.BigInt, y: std.bigint.BigInt) -> std.bigint.BigInt {
+    let l = x.abs()
+    let r = y.abs()
+    while !r.is_zero() {
+        if l.bit_len() <= 64 && r.bit_len() <= 64 {
+            let p = l.to_u64_wrapping()
+            let q = r.to_u64_wrapping()
+            while q != 0 { let t = p % q; p = q; q = t }
+            return std.bigint.BigInt.from_u64(p)
+        }
+        let m = l.rem(r) ?? std.bigint.BigInt.zero()
+        l = move r
+        r = move m
+    }
+    l
+}
+
+/// rb: Integer.sqrt/1
+fn int_sqrt(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.want_integer(vm.st[a.at + 1])?
+    if vm.num_cmp(v, int(0)) < 0 { vm.raise("Math::DomainError", "Numerical argument is out of domain - \"isqrt\"")? }
+    if is_int(v) {
+        let n = to_int(v)
+        let r = n.to_f64().sqrt().to_i64()
+        while r * r > n { r = r - 1 }
+        while (r + 1) * (r + 1) <= n { r = r + 1 }
+        return int(r)
+    }
+    // Newton's method from above.
+    let n = vm.to_big(v)
+    let x = std.bigint.BigInt.one().shl((n.bit_len() + 1) / 2)
+    while true {
+        let y = x.add(n.div(x) ?? std.bigint.BigInt.zero()).shr(1)
+        if y.cmp(x) != .Less { break }
+        x = move y
+    }
+    vm.big(move x)
+}
+
+/// rb: Integer#digits/-1
+fn int_digits(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    if a.n > 1 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 0..1)")? }
+    if vm.num_cmp(x, int(0)) < 0 { vm.raise("Math::DomainError", "out of domain")? }
+    let base = if a.n == 0 { int(10) } else { vm.want_integer(vm.st[a.at + 1])? }
+    if vm.num_cmp(base, int(0)) < 0 { vm.raise("ArgumentError", "negative radix")? }
+    if base == int(0) || base == int(1) { vm.raise("ArgumentError", "invalid radix ${to_int(base)}")? }
+    if vm.num_cmp(x, base) < 0 { return vm.arr_new([x]) }
+    let out: Vec<u64> = []
+    if is_int(x) {
+        let n = to_int(x)
+        let b = to_int(base)
+        while n > 0 { out.push(int(n % b)); n = n / b }
+        return vm.arr_new(move out)
+    }
+    if is_int(base) && to_int(base) <= 36 {
+        let t = vm.to_big(x).to_str_radix(to_int(base).to_u32())
+        let b: [u8] = t
+        for i in 0..b.len() { let c = b[b.len() - 1 - i]; out.push(int(if c <= '9' { (c - '0').to_i64() } else { (c - 'a').to_i64() + 10 })) }
+        return vm.arr_new(move out)
+    }
+    let n = vm.to_big(x)
+    let d = vm.to_big(base)
+    while !n.is_zero() {
+        let (q, r) = n.div_rem(d) ?? (std.bigint.BigInt.zero(), std.bigint.BigInt.zero())
+        out.push(vm.big(move r))
+        n = move q
+    }
+    vm.arr_new(move out)
+}
+
+/// The quotient of two integers as the nearest float, scaling both so that neither leaves a float's range. Port of
+/// bignum.c's big_fdiv_int.
+fn big_fdiv(x: std.bigint.BigInt, y: std.bigint.BigInt) -> f64 needs { Os } {
+    let ey = y.bit_len().to_i64() - 64
+    let d = if ey > 0 { y.shr(ey.to_u64()) } else { y.shl((-ey).to_u64()) }
+    big_fdiv_scaled(x, d, ey)
+}
+fn big_fdiv_scaled(x: std.bigint.BigInt, d: std.bigint.BigInt, ey: i64) -> f64 needs { Os } {
+    let ex = x.bit_len().to_i64() - 128
+    if ex > 64 { ex = ex - 64 } else if ex > 0 { ex = 0 }
+    let n = if ex > 0 { x.shr(ex.to_u64()) } else { x.shl((-ex).to_u64()) }
+    let q = n.div(d) ?? std.bigint.BigInt.zero()
+    Libc.ldexp(q.to_f64(), std.num.clamp(ex - ey, -100000, 100000).to_i32())
+}
+
+/// rb: Integer#fdiv/1
+fn int_fdiv(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.st[a.at + 1]
+    if is_float(y) {
+        let d = vm.to_f(y)
+        if is_int(x) || d.is_nan() || vm.to_f(x).is_finite() || d == 0.0 || !d.is_finite() { return vm.float(vm.to_f(x) / d) }
+        let e: i32 = 0
+        let m = big_of(Libc.ldexp(Libc.frexp(d, mut e), 53))
+        return vm.float(big_fdiv_scaled(vm.bigs[slot(x)], m, e.to_i64() - 53))
+    }
+    if !is_num(y) { let r = vm.coerce(x, y, "fdiv")?; let f = vm.want_float(r)?; return vm.float(f) }
+    vm.float(vm.int_ratio(x, y))
+}
+
+/// One integer over another as a Float.
+pub fn Vm.int_ratio(mut vm: Vm, x: u64, y: u64) -> f64 needs { Os } {
+    if y == int(0) || (is_int(x) && is_int(y) && to_int(x).abs() < 9007199254740992 && to_int(y).abs() < 9007199254740992) { return vm.to_f(x) / vm.to_f(y) }
+    let n = vm.to_big(x)
+    let d = vm.to_big(y)
+    let g = big_gcd(n, d)
+    if g.bit_len() > 1 { n = n.div(g) ?? std.bigint.BigInt.zero(); d = d.div(g) ?? std.bigint.BigInt.one() }
+    if d.bit_len() <= 53 && n.bit_len() <= 1024 { let q = n.to_f64(); if q.is_finite() { return q / d.to_f64() } }
+    // The divisor is made positive: C divides sizes and puts the sign on after.
+    if d.is_neg() { big_fdiv(n.neg(), d.neg()) } else { big_fdiv(n, d) }
+}
+/// rb: Integer#__ratio/1
+fn int_ratio(mut vm: Vm, a: Args) -> u64 needs { Os } { vm.float(vm.int_ratio(vm.st[a.at], vm.st[a.at + 1])) }
+
+fn digit_of(c: u8) -> i64 {
+    if c >= '0' && c <= '9' { (c - '0').to_i64() } else if c >= 'a' && c <= 'z' { (c - 'a').to_i64() + 10 } else if c >= 'A' && c <= 'Z' { (c - 'A').to_i64() + 10 } else { 99 }
+}
+
+/// Text to an integer as `Integer()` reads it, or nil when it is not one. Base 0 goes by the prefix.
+/// rb: Integer.__parse/2
+fn int_parse(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let given = to_int(vm.st[a.at + 2])
+    let base = given
+    let s = slot(vm.st[a.at + 1])
+    let n = vm.strs[s].b.len()
+    let i: u64 = 0
+    while i < n && space(vm.strs[s].b[i]) { i = i + 1 }
+    let neg = i < n && vm.strs[s].b[i] == '-'
+    if neg || (i < n && vm.strs[s].b[i] == '+') { i = i + 1 }
+    let next = if i + 1 < n && vm.strs[s].b[i] == '0' { vm.strs[s].b[i + 1] | 32 } else { 0 }
+    let named: i64 = match next { 'x' => 16, 'b' => 2, 'o' => 8, 'd' => 10, _ => 0 }
+    if base <= 0 {
+        if next != 0 && named != 0 { base = named; i = i + 2 } else if next != 0 { base = 8 } else if base < -1 { base = -base } else { base = 10 }
+    } else if named == base { i = i + 2 }
+    if base < 2 || base > 36 { vm.raise("ArgumentError", "invalid radix $given")? }
+    let digits: Vec<u8> = []
+    let last: u8 = '_'
+    while i < n && !space(vm.strs[s].b[i]) {
+        let c = vm.strs[s].b[i]
+        if c == '_' { if last == '_' { return NIL } } else if digit_of(c) >= base { return NIL } else { digits.push(c) }
+        last = c
+        i = i + 1
+    }
+    if last == '_' { return NIL }
+    while i < n { if !space(vm.strs[s].b[i]) { return NIL }; i = i + 1 }
+    if digits.len() <= 11 {
+        let x: i64 = 0
+        for c in digits { x = x * base + digit_of(c) }
+        return int(if neg { -x } else { x })
+    }
+    let x = std.bigint.BigInt.parse_radix(std.text.from_utf8_lossy(digits), base.to_u32()) ?? std.bigint.BigInt.zero()
+    if neg { x = x.neg() }
+    vm.big(move x)
+}

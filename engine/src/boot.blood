@@ -61,6 +61,7 @@ pub fn Vm.new(move im: Image, move args: Vec<str>) -> Vm needs { Os } fails { Rb
     let _ = vm.module_new("Math")
     let _ = vm.module_new("GC")
     let _ = vm.module_new("Signal")
+    vm.number_classes()
     let rv = vm.class_new("RubyVM", vm.c.object, false)
     vm.const_set(vm.c.object, "RubyVM", cls_val(rv))
     vm.c.core = vm.class_new("RubyVM::FrozenCore", vm.c.basic, false)
@@ -116,7 +117,7 @@ fn Names.none() -> Names {
     Names { initialize: 0, method_missing: 0, to_s: 0, inspect: 0, eqq: 0, eq: 0, eql: 0, hash: 0, call: 0, respond_to_missing: 0, message: 0, to_ary: 0, to_a: 0, to_proc: 0, inherited: 0, const_missing: 0, included: 0, method_added: 0, singleton_method_added: 0, to_hash: 0, to_str: 0, allocate: 0, cmp: 0, each: 0, backtrace: 0, coerce: 0, new: 0, pow_rational: 0, to_int: 0, to_sym: 0, exception: 0, at_message: 0, at_backtrace: 0, at_cause: 0 }
 }
 fn Classes.none() -> Classes {
-    Classes { basic: 0, object: 0, module: 0, class: 0, kernel: 0, comparable: 0, enumerable: 0, nil: 0, tru: 0, fals: 0, integer: 0, float: 0, numeric: 0, string: 0, symbol: 0, array: 0, hash: 0, range: 0, proc: 0, method: 0, umethod: 0, exception: 0, regexp: 0, binding: 0, core: 0 }
+    Classes { rational: 0, complex: 0, time: 0, random: 0, basic: 0, object: 0, module: 0, class: 0, kernel: 0, comparable: 0, enumerable: 0, nil: 0, tru: 0, fals: 0, integer: 0, float: 0, numeric: 0, string: 0, symbol: 0, array: 0, hash: 0, range: 0, proc: 0, method: 0, umethod: 0, exception: 0, regexp: 0, binding: 0, core: 0 }
 }
 
 fn Vm.names(mut vm: Vm) {

@@ -102,6 +102,8 @@ pub fn Vm.literal(mut vm: Vm, i: u32) -> u64 needs { Os } {
             let to = vm.literal(vm.im.at(at + 8))
             vm.range_new(from, to, vm.im.at(at + 12) == 1)
         },
+        12 => { let n = vm.literal(a); let d = vm.literal(vm.im.at(at + 8)); vm.rational(n, d) },
+        13 => { let r = vm.literal(a); let i = vm.literal(vm.im.at(at + 8)); vm.complex(r, i) },
         14 => cls_val(vm.class_named(std.text.from_utf8_lossy(vm.im.text(a)))),
         _ => NIL,
     }

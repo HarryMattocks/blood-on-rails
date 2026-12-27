@@ -1,0 +1,177 @@
+// Reading a Rational or a Complex from text.
+namespace rb
+
+struct Reader { b: Vec<u8>, i: u64 }
+
+/// The byte ahead, 0 at the end.
+fn Reader.at(r: Reader) -> u8 { if r.i < r.b.len() { r.b[r.i] } else { 0 } }
+fn Reader.skip_spaces(mut r: Reader) { while r.i < r.b.len() && space(r.b[r.i]) { r.i = r.i + 1 } }
+fn Reader.sign(mut r: Reader) -> bool {
+    let c = r.at()
+    if c == '-' || c == '+' { r.i = r.i + 1 }
+    c == '-'
+}
+
+/// Digits, with single underscores between them.
+fn Reader.digits(mut r: Reader) -> Vec<u8> {
+    let out: Vec<u8> = []
+    while r.i < r.b.len() {
+        let c = r.b[r.i]
+        if c >= '0' && c <= '9' { out.push(c); r.i = r.i + 1 }
+        else if c == '_' && out.len() > 0 && r.i + 1 < r.b.len() && r.b[r.i + 1] >= '0' && r.b[r.i + 1] <= '9' { r.i = r.i + 1 }
+        else { break }
+    }
+    out
+}
+
+fn Vm.of_digits(mut vm: Vm, d: Vec<u8>) -> u64 {
+    if d.len() == 0 { return int(0) }
+    let n = std.bigint.BigInt.parse_radix(std.text.from_utf8_lossy(d), 10) ?? std.bigint.BigInt.zero()
+    vm.big(move n)
+}
+
+/// The digits of a number and the power of ten that divides it. None when there is no number here.
+fn Vm.read_decimal(mut vm: Vm, mut r: Reader) -> Option<(u64, u64)> {
+    let digits: Vec<u8> = []
+    if r.at() != '.' {
+        digits = r.digits()
+        if digits.len() == 0 { return .None }
+    }
+    let down: u64 = 0
+    let found = digits.len() > 0
+    if r.at() == '.' {
+        r.i = r.i + 1
+        let more = r.digits()
+        if more.len() == 0 { let n = vm.of_digits(digits); return .Some((n, int(0))) }
+        down = more.len()
+        for c in more { digits.push(c) }
+        found = true
+    }
+    let n = vm.of_digits(digits)
+    let shift = int(down.to_i64())
+    if found && r.i + 1 < r.b.len() && (r.at() | 32) == 'e' {
+        r.i = r.i + 1
+        let minus = r.sign()
+        let e = r.digits()
+        if e.len() == 0 { return .Some((n, shift)) }
+        let by = vm.of_digits(e)
+        if by != int(0) {
+            let up = vm.to_big(by)
+            if !minus { up = up.neg() }
+            up = up.add(std.bigint.BigInt.from_i64(down.to_i64()))
+            shift = vm.big(move up)
+        }
+    }
+    .Some((n, shift))
+}
+
+/// [minus, number, its power of ten below, denominator, its power of ten below, nothing left over], or [] when there is no number.
+/// rb: Rational.__scan/1
+fn rational_scan(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.want_ascii(vm.st[a.at + 1])?
+    let r = Reader { b: vm.strs[slot(vm.st[a.at + 1])].b.clone(), i: 0 }
+    r.skip_spaces()
+    let minus = r.sign()
+    let (n, e) = match vm.read_decimal(mut r) { .Some(p) => p, .None => { return vm.arr_new([]) } }
+    vm.hold_on(n)
+    let under = NIL
+    let below = int(0)
+    let good = true
+    if r.at() == '/' {
+        r.i = r.i + 1
+        match vm.read_decimal(mut r) { .Some((d, f)) => { under = d; below = f }, .None => { good = false } }
+    }
+    r.skip_spaces()
+    vm.arr_new([of_bool(minus), n, e, under, below, of_bool(good && r.i == r.b.len())])
+}
+
+/// Digits as complex.c takes them, underscores and all.
+fn Reader.comp_digits(mut r: Reader, strict: bool, mut out: Vec<u8>) -> bool {
+    let under = true
+    if !(r.at() >= '0' && r.at() <= '9') { return false }
+    while (r.at() >= '0' && r.at() <= '9') || r.at() == '_' {
+        if r.at() == '_' {
+            if under { if strict { return false }; break }
+            under = true
+        } else { out.push(r.at()); under = false }
+        r.i = r.i + 1
+    }
+    if under { r.i = r.i - 1; while r.at() == '_' { r.i = r.i - 1 } }
+    true
+}
+fn Reader.comp_sign(mut r: Reader, mut out: Vec<u8>) -> bool {
+    let c = r.at()
+    if c == '-' || c == '+' { out.push(c); r.i = r.i + 1 }
+    c == '-'
+}
+fn Reader.comp_decimal(mut r: Reader, strict: bool, mut out: Vec<u8>) -> bool {
+    if r.at() != '.' && !r.comp_digits(strict, mut out) { return false }
+    if r.at() == '.' {
+        out.push('.')
+        r.i = r.i + 1
+        if !r.comp_digits(strict, mut out) { out.truncate(out.len() - 1); return false }
+    }
+    if (r.at() | 32) == 'e' {
+        out.push(r.at())
+        r.i = r.i + 1
+        let _ = r.comp_sign(mut out)
+        if !r.comp_digits(strict, mut out) { out.truncate(out.len() - 1); return false }
+    }
+    true
+}
+fn Reader.comp_ratio(mut r: Reader, strict: bool, mut out: Vec<u8>) -> bool {
+    if !r.comp_decimal(strict, mut out) { return false }
+    if r.at() == '/' {
+        out.push('/')
+        r.i = r.i + 1
+        if !r.comp_digits(strict, mut out) { out.truncate(out.len() - 1); return false }
+    }
+    true
+}
+fn unit(c: u8) -> bool { let l = c | 32; l == 'i' || l == 'j' }
+
+/// [well formed, polar, first part, second part], each part text for a number or a number.
+/// rb: Complex.__scan/2
+fn complex_scan(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let strict = truthy(vm.st[a.at + 2])
+    vm.want_ascii(vm.st[a.at + 1])?
+    let r = Reader { b: vm.strs[slot(vm.st[a.at + 1])].b.clone(), i: 0 }
+    r.skip_spaces()
+    let first: Vec<u8> = []
+    let second: Vec<u8> = []
+    let one = int(0)
+    let other = int(0)
+    let good = true
+    let polar = false
+    // Where the number stands: the real part, unless an i follows it.
+    let real = true
+    let has_second = false
+    let minus = r.comp_sign(mut first)
+    if unit(r.at()) {
+        r.i = r.i + 1
+        one = int(if minus { -1 } else { 1 })
+        real = false
+        first = []
+    } else if !r.comp_ratio(strict, mut first) { good = false }
+    else if unit(r.at()) { r.i = r.i + 1; real = false }
+    else if r.at() == '@' {
+        r.i = r.i + 1
+        let _ = r.comp_sign(mut second)
+        good = r.comp_ratio(strict, mut second)
+        polar = second.len() > 0 && second[second.len() - 1] >= '0' && second[second.len() - 1] <= '9'
+        if !polar { good = false }
+        has_second = polar
+    } else if r.at() == '-' || r.at() == '+' {
+        let down = r.comp_sign(mut second)
+        if unit(r.at()) { other = int(if down { -1 } else { 1 }) }
+        else if r.comp_ratio(strict, mut second) { has_second = true }
+        else { good = false }
+        if good && !unit(r.at()) { good = false; has_second = false; other = int(0) }
+        if good { r.i = r.i + 1 }
+    }
+    if good { r.skip_spaces(); if strict && r.i < r.b.len() { good = false } }
+    let x = if first.len() > 0 { vm.str_put(move Str { b: move first, enc: 2, frozen: false, cls: 0 }) } else { one }
+    vm.hold_on(x)
+    let y = if has_second { vm.str_put(move Str { b: move second, enc: 2, frozen: false, cls: 0 }) } else { other }
+    if real { vm.arr_new([of_bool(good), of_bool(polar), x, y]) } else { vm.arr_new([of_bool(good), of_bool(polar), int(0), x]) }
+}

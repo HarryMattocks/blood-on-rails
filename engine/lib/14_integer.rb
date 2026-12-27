@@ -1,3 +1,4 @@
+# Numeric, Integer and Float. The arithmetic is in src/integer.blood and src/real.blood.
 class Numeric
   include Comparable
 
@@ -5,25 +6,49 @@ class Numeric
   def real? = true
   def finite? = true
   def infinite? = nil
-  def zero? = self == 0
+  def zero? = self == 0 ? true : false
   def nonzero? = zero? ? nil : self
-  def positive? = self > 0
-  def negative? = self < 0
+  def positive? = __coerced_with_zero(:>) ? true : false
+  def negative? = __coerced_with_zero(:<) ? true : false
+
+  def __coerced_with_zero(op)
+    raise ArgumentError, "comparison of #{self.class} with 0 failed" unless respond_to?(op, true)
+
+    __send__(op, 0)
+  end
+
   def +@ = self
-  def -@ = 0 - self
-  def abs = self < 0 ? -self : self
+
+  def -@
+    zero, me = coerce(0)
+    zero - me
+  end
+
+  def <=>(other) = equal?(other) ? 0 : nil
+  def eql?(other) = self.class == other.class && self == other ? true : false
+  def abs = negative? ? -self : self
   alias magnitude abs
   def to_int = to_i
-  def div(other) = (raise ZeroDivisionError, "divided by 0" if other == 0) || (self / other).floor
+  def fdiv(other) = Float(self) / other
+
+  def div(other)
+    raise ZeroDivisionError, "divided by 0" if 0 == other
+
+    (self / other).floor
+  end
+
   def %(other) = self - other * div(other)
   alias modulo %
   def divmod(other) = [div(other), self % other]
-  def fdiv(other) = to_f / other
-  def quo(other) = self / other
 
   def remainder(other)
-    r = self % other
-    r != 0 && ((self < 0 && other > 0) || (self > 0 && other < 0)) ? r - other : r
+    me = self
+    me, other = __pair(other) unless Numeric === other
+    r = me % other
+    if r != 0 && ((me < 0 && other > 0) || (me > 0 && other < 0))
+      return Float === other && other.infinite? ? me : r - other
+    end
+    r
   end
 
   def coerce(other)
@@ -32,103 +57,150 @@ class Numeric
     [Float(other), Float(self)]
   end
 
-  def floor(n = 0) = to_f.floor(n)
-  def ceil(n = 0) = to_f.ceil(n)
-  def round(n = 0) = to_f.round(n)
-  def truncate(n = 0) = to_f.truncate(n)
+  def floor(n = 0) = Float(self).floor(n)
+  def ceil(n = 0) = Float(self).ceil(n)
+  def round(n = 0, half: nil) = Float(self).round(n, half: half)
+  def truncate(n = 0) = Float(self).truncate(n)
   def dup = self
 
   def clone(freeze: true)
     raise ArgumentError, "can't unfreeze #{self.class}" if freeze == false
+    raise ArgumentError, "unexpected value for freeze: #{freeze.class}" unless freeze.nil? || freeze == true
 
     self
   end
 
-  def step(limit = nil, step = nil, by: (no_by = true; nil), to: (no_to = true; nil), &block)
-    raise ArgumentError, "to is given twice" if !no_to && !limit.nil?
-    raise ArgumentError, "step is given twice" if !no_by && !step.nil?
+  def singleton_method_added(name)
+    singleton_class.__send__(:remove_method, name)
+    raise TypeError, "can't define singleton method \"#{name}\" for #{self.class}"
+  end
+  private :singleton_method_added
 
+  def step(limit = (no_limit = true; nil), step = (no_step = true; nil), by: (no_by = true; nil), to: (no_to = true; nil), &block)
+    raise ArgumentError, "to is given twice" unless no_to || no_limit
+    raise ArgumentError, "step is given twice" unless no_by || no_step
+
+    args = []
+    args << limit unless no_limit
+    args << step unless no_step
+    named = {}
+    named[:by] = by unless no_by
+    named[:to] = to unless no_to
+    args << named unless named.empty?
     limit = to unless no_to
     step = by unless no_by
+    unless block
+      step = 1 if step.nil?
+      raise ArgumentError, "step can't be 0" if step == 0
+      if (limit.nil? || Numeric === limit) && Numeric === step
+        return Enumerator::ArithmeticSequence.new(self, limit, step, false, [self, :step, args])
+      end
+
+      from = self
+      return to_enum(:step, limit, step) { from.__step_size(limit, step) }
+    end
+    raise TypeError, "step must be numeric" if no_by && !no_step && step.nil?
     raise ArgumentError, "step can't be 0" if step == 0
-    raise TypeError, "step must be numeric" if !no_by && by.nil? && block
 
-    amount = step.nil? ? 1 : step
-    return Enumerator::ArithmeticSequence.new(self, limit, amount, false, [self, :step, no_by && no_to ? [limit, step].compact : [{ by: by, to: to }.compact]]) unless block
-
-    __steps(limit, amount, false, &block)
+    __steps(limit, step.nil? ? 1 : step, false, &block)
     self
   end
 
-  # Count from self to a limit. Floats are worked out from the start each time so errors do not add up.
-  def __steps(limit, step, open)
-    if Float === self || Float === limit || Float === step
-      n = Numeric.__float_steps(to_f, limit.nil? ? (step < 0 ? -Float::INFINITY : Float::INFINITY) : limit.to_f, step.to_f, open)
-      i = 0
-      while i < n
-        d = i * step.to_f + to_f
-        d = limit.to_f if limit && !open && (step > 0 ? d > limit : d < limit)
-        yield d
-        i += 1
-      end
-      return
-    end
-    x = self
-    if limit.nil?
+  # From here to a limit, or for ever.
+  def __steps(limit, step, open, &block)
+    down = __step_down?(step)
+    endless = limit.nil? || (Float === limit && limit.infinite? && (limit < 0) == down)
+    if endless && !(Float === self) && !(Float === step)
+      i = self
       while true
-        yield x
-        x += step
+        yield i
+        i += step
       end
-    elsif step > 0
-      while open ? x < limit : x <= limit
-        yield x
-        x += step
-      end
+    elsif Float === self || Float === limit || Float === step
+      limit = down ? -Float::INFINITY : Float::INFINITY if limit.nil?
+      __float_each(Float(limit), step.to_f, open, &block)
     else
-      while open ? x > limit : x >= limit
-        yield x
-        x += step
+      i = self
+      if down
+        until i < limit || (open && i == limit)
+          yield i
+          i += step
+        end
+      else
+        until i > limit || (open && i == limit)
+          yield i
+          i += step
+        end
       end
     end
   end
 
-  def self.__float_steps(from, to, step, open)
-    n = (to - from) / step
-    err = (from.abs + to.abs + (to - from).abs) / step.abs * Float::EPSILON
-    return step > 0 ? (from <= to ? 1 : 0) : (from >= to ? 1 : 0) if step.infinite?
-    return Float::INFINITY if n.infinite? && n > 0
+  def __step_down?(step)
+    raise ArgumentError, "0 can't be coerced into #{step.class}" unless step.respond_to?(:>)
 
-    err = 0.5 if err > 0.5
-    if open
-      return 0 if n <= 0
+    !(step > 0)
+  end
 
-      d = n < 1 ? 0 : (n - err).floor
-      d += 1 if (d * step + from < to && step > 0) || (d * step + from > to && step < 0)
-      d.to_i
-    else
-      return 0 if n < 0
+  def __step_size(limit, step)
+    raise ArgumentError, "step can't be 0" if step == 0
 
-      (n + err).floor.to_i + 1
+    limit = __step_down?(step) ? -Float::INFINITY : Float::INFINITY if limit.nil?
+    __interval(limit, step, false)
+  end
+
+  # How many steps there are from here to a limit.
+  def __interval(limit, step, open)
+    return Numeric.__float_steps(self, limit, step, open) if Float === self || Float === limit || Float === step
+
+    order = step <=> 0
+    return Float::INFINITY if order == 0
+    return 0 if order < 0 ? self < limit : self > limit
+
+    n = (limit - self).div(step)
+    n += 1 if !open || (order < 0 ? self + n * step > limit : self + n * step < limit)
+    n
+  end
+
+  # Each float is worked out from the start, so that errors do not add up.
+  def __float_each(limit, step, open)
+    from = to_f
+    n = Numeric.__float_steps(from, limit, step, open)
+    if step.infinite?
+      yield from if n > 0
+      return
+    end
+    i = 0
+    while i < n
+      d = i * step + from
+      d = limit if step >= 0 ? limit < d : d < limit
+      yield d
+      i += 1
+    end
+  end
+
+  def self.__half(half)
+    return 0 if half.nil?
+
+    name = Symbol === half ? half.to_s : String === half ? half : half.respond_to?(:to_str) ? half.to_str : nil
+    case name && name.downcase
+    when "up" then 0
+    when "down" then 1
+    when "even" then 2
+    else raise ArgumentError, "invalid rounding mode: #{name || half.inspect}"
     end
   end
 end
 
 class Integer
-  def self.sqrt(n)
-    n = Integer(n)
-    raise Math::DomainError, 'Numerical argument is out of domain - "isqrt"' if n < 0
-    return n if n < 2
+  def self.try_convert(value)
+    return value if Integer === value
+    return nil unless value.respond_to?(:to_int)
 
-    x = 1 << (n.bit_length + 1) / 2
-    while (y = (x + n / x) / 2) < x
-      x = y
-    end
-    x
+    made = value.to_int
+    return made if made.nil? || Integer === made
+
+    raise TypeError, "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{made.class})"
   end
-
-  def self.===(other) = super
-
-  def self.try_convert(value) = Integer === value ? value : (value.respond_to?(:to_int) ? value.to_int : nil)
 
   def times
     return to_enum(:times) { self } unless block_given?
@@ -142,154 +214,127 @@ class Integer
   end
 
   def upto(limit)
-    unless block_given?
-      raise ArgumentError, "comparison of Integer with #{limit.inspect} failed" unless Numeric === limit
-      return to_enum(:upto, limit) { [(limit - self).floor + 1, 0].max }
-    end
-    raise ArgumentError, "comparison of Integer with #{Comparable.__what(limit)} failed" unless Numeric === limit
+    return to_enum(:upto, limit) { __count_to(limit, 1) } unless block_given?
 
     i = self
-    while i <= limit
-      yield i
-      i += 1
+    if Integer === limit
+      while i <= limit
+        yield i
+        i += 1
+      end
+    else
+      until i > limit
+        yield i
+        i += 1
+      end
     end
     self
   end
 
   def downto(limit)
-    unless block_given?
-      raise ArgumentError, "comparison of Integer with #{limit.inspect} failed" unless Numeric === limit
-      return to_enum(:downto, limit) { [(self - limit).floor + 1, 0].max }
-    end
-    raise ArgumentError, "comparison of Integer with #{Comparable.__what(limit)} failed" unless Numeric === limit
+    return to_enum(:downto, limit) { __count_to(limit, -1) } unless block_given?
 
     i = self
-    while i >= limit
-      yield i
-      i -= 1
+    if Integer === limit
+      while i >= limit
+        yield i
+        i -= 1
+      end
+    else
+      until i < limit
+        yield i
+        i -= 1
+      end
     end
     self
   end
 
+  def __count_to(limit, step)
+    step > 0 ? self > limit : self < limit
+    __interval(limit, step, false)
+  end
+
   def integer? = true
-  def succ = self + 1
-  alias next succ
-  def pred = self - 1
-  def even? = self & 1 == 0
-  def odd? = self & 1 == 1
-  def zero? = self == 0
-  def abs = self < 0 ? -self : self
-  alias magnitude abs
   def ord = self
   def numerator = self
   def denominator = 1
-  def to_c = Complex(self, 0)
-  def to_r = Rational(self, 1)
-  def rationalize(_eps = nil) = to_r
-  def allbits?(mask) = self & __mask(mask) == __mask(mask)
-  def anybits?(mask) = self & __mask(mask) != 0
-  def nobits?(mask) = self & __mask(mask) == 0
-
-  def __mask(mask)
-    return mask if Integer === mask
-    raise TypeError, "no implicit conversion of #{mask.nil? ? "nil" : mask.class} into Integer" unless mask.respond_to?(:to_int)
-
-    mask.to_int
-  end
-
-  def div(other)
-    raise ZeroDivisionError, "divided by 0" if other == 0
-
-    Integer === other ? self / other : (self / other).floor
-  end
-
-  def divmod(other)
-    return [self / other, self % other] if Integer === other
-    raise ZeroDivisionError, "divided by 0" if other == 0
-
-    [(self / other).floor, self % other]
-  end
-
-  def remainder(other)
-    return super unless Integer === other
-
-    r = abs % other.abs
-    self < 0 ? -r : r
-  end
-
-  def pow(exponent, mod = (none = true))
-    return self**exponent if none
-    raise TypeError, "Integer#pow() 2nd argument not allowed unless a 1st argument is integer" unless Integer === exponent
-    raise RangeError, "Integer#pow() 1st argument cannot be negative when 2nd argument specified" if exponent < 0
-    raise TypeError, "Integer#pow() 2nd argument not allowed unless all arguments are integers" unless Integer === mod
-    raise ZeroDivisionError, "divided by 0" if mod == 0
-
-    out = 1 % mod
-    base = self % mod
-    while exponent > 0
-      out = out * base % mod if exponent.odd?
-      base = base * base % mod
-      exponent >>= 1
-    end
-    out
-  end
-
-  def gcd(other)
-    raise TypeError, "not an integer" unless Integer === other
-
-    a = abs
-    b = other.abs
-    a, b = b, a % b while b != 0
-    a
-  end
-
-  def lcm(other) = (raise TypeError, "not an integer" unless Integer === other) || (self == 0 || other == 0 ? 0 : (self / gcd(other) * other).abs)
+  def to_c = Complex.__raw(self, 0)
+  def to_r = Rational.__raw(self, 1)
+  def rationalize(_eps = nil) = Rational.__raw(self, 1)
+  def allbits?(mask) = self & (mask = Integer.__int(mask)) == mask
+  def anybits?(mask) = self & Integer.__int(mask) != 0
+  def nobits?(mask) = self & Integer.__int(mask) == 0
+  def remainder(other) = Integer === other ? __remainder(other) : super
+  def lcm(other) = (g = gcd(other)) == 0 ? 0 : (self / g * other).abs
   def gcdlcm(other) = [gcd(other), lcm(other)]
-
-  def digits(base = 10)
-    base = __mask(base)
-    raise ArgumentError, "negative radix" if base < 0
-    raise ArgumentError, "invalid radix #{base}" if base < 2
-    raise Math::DomainError, "out of domain" if self < 0
-
-    out = []
-    n = self
-    begin
-      n, d = n.divmod(base)
-      out << d
-    end while n > 0
-    out
-  end
-
-  def __places(n)
-    n = __mask(n)
-    n >= 0 ? nil : 10**-n
-  end
-
-  def floor(n = 0) = (unit = __places(n)) ? self / unit * unit : self
-  def ceil(n = 0) = (unit = __places(n)) ? -(-self / unit) * unit : self
-  def truncate(n = 0) = self < 0 ? ceil(n) : floor(n)
-
-  def round(n = 0, half: :up)
-    how = Float.__half(half)
-    return self unless (unit = __places(n))
-
-    low = abs / unit * unit
-    rest = (abs - low) * 2
-    up = rest > unit || (rest == unit && (how == :up || (how == :even && (low / unit).odd?)))
-    r = up ? low + unit : low
-    self < 0 ? -r : r
-  end
-
   def ceildiv(other) = -div(0 - other)
 
-  def coerce(other)
-    return [other, self] if Integer === other
+  # Integer#[] with a range, or a start and a length.
+  def __bits(from, length = (range = from; nil))
+    unless range
+      return (self >> from) & ((1 << length) - 1)
+    end
+    return __bit(from) unless Range === range
 
-    [Float(other), to_f]
+    low = range.begin
+    high = range.end
+    if low.nil?
+      return 0 if high < 0
+
+      high += 1 unless range.exclude_end?
+      return 0 if self & ((1 << high) - 1) == 0
+
+      raise ArgumentError, "The beginless range for Integer#[] results in infinity"
+    end
+    order = high.nil? ? nil : low <=> high
+    if order && order < 0
+      length = high - low
+      length += 1 unless range.exclude_end?
+      return (self >> low) & ((1 << length) - 1)
+    end
+    return range.exclude_end? ? 0 : __bit(low) if order == 0
+
+    self >> low
   end
 
-  def __pow_rational(exponent) = Rational(self, 1)**exponent
+  def __unit(n) = (n = Integer.__int32(n)) >= 0 ? nil : n
+
+  # A power of ten far past the number of digits is not worth working out.
+  def floor(n = 0)
+    return self unless (n = __unit(n))
+    return 0 if self >= 0 && __past?(n)
+
+    unit = 10**-n
+    self / unit * unit
+  end
+
+  def ceil(n = 0)
+    return self unless (n = __unit(n))
+    return 0 if self <= 0 && __past?(n)
+
+    unit = 10**-n
+    -(-self / unit) * unit
+  end
+
+  def truncate(n = 0) = self < 0 ? ceil(n) : floor(n)
+  def __past?(n) = -0.301 * bit_length - 2 > n
+
+  def round(n = (none = true; 0), half: nil)
+    return self if none
+
+    n = Integer.__int32(n)
+    how = Numeric.__half(half)
+    return self if n >= 0
+    return 0 if __past?(n)
+
+    unit = 10**-n
+    low = abs / unit * unit
+    rest = (abs - low) * 2
+    low += unit if rest > unit || (rest == unit && (how == 0 || (how == 2 && (low / unit).odd?)))
+    self < 0 ? -low : low
+  end
+
+  def coerce(other) = Integer === other ? [other, self] : [Float(other), Float(self)]
 end
 
 class Float
@@ -306,74 +351,132 @@ class Float
   MAX_10_EXP = 308
   MIN_10_EXP = -307
 
-  def self.__half(half)
-    case half
-    when nil, :up, "up" then :up
-    when :down, "down" then :down
-    when :even, "even" then :even
-    else raise ArgumentError, "invalid rounding mode: #{half}"
-    end
-  end
-
   def zero? = self == 0.0
-  def abs = self < 0 || (self == 0 && 1 / self < 0) ? -self : self
-  alias magnitude abs
-  def floor(n = 0) = (n = __digits(n)) > 0 ? __round(n, 1) : __round(0, 1).floor(n)
-  def ceil(n = 0) = (n = __digits(n)) > 0 ? __round(n, 2) : __round(0, 2).ceil(n)
-  def truncate(n = 0) = self < 0 ? ceil(n) : floor(n)
-
-  def __digits(n)
-    return n if Integer === n
-    raise TypeError, "no implicit conversion of #{n.nil? ? "nil" : n.class} into Integer" unless n.respond_to?(:to_int)
-
-    n.to_int
-  end
-
-  def round(n = 0, half: :up)
-    n = __digits(n)
-    how = Float.__half(half)
-    return truncate.round(n, half: half) if n < 0
-    return self if n > 0 && (n >= 17 || !finite?)
-    return __round(n, how == :even ? 3 : 0) unless how == :down
-
-    unit = 10.0**n
-    x = abs * unit
-    r = x.floor
-    r += 1 if x - r > 0.5
-    r = -r if self < 0
-    n > 0 ? r / unit : r
-  end
-
-  def coerce(other) = [Float(other), self]
-  def quo(other) = self / other
   def positive? = self > 0
   def negative? = self < 0
-  def eql?(other) = Float === other && self == other
+  def coerce(other) = [Float(other), self]
 
-  def divmod(other)
-    raise ZeroDivisionError, "divided by 0" if other == 0
+  def floor(n = 0)
+    return __whole(3) if n == 0
 
-    [((self - self % other) / other).round, self % other]
+    n = Integer.__int32(n)
+    n > 0 ? __round(n, 3) : __whole(3).floor(n)
   end
 
-  def div(other)
-    raise ZeroDivisionError, "divided by 0" if other == 0
+  def ceil(n = 0)
+    return __whole(4) if n == 0
 
-    (self / other).floor
+    n = Integer.__int32(n)
+    n > 0 ? __round(n, 4) : __whole(4).ceil(n)
   end
 
-  def next_float
-    return self if nan? || self == INFINITY
-    return 5.0e-324 if self == 0
+  def truncate(n = 0) = __minus? ? ceil(n) : floor(n)
 
-    __step_bits(self > 0 ? 1 : -1)
+  def round(n = 0, half: nil)
+    n = Integer.__int32(n)
+    how = Numeric.__half(half)
+    return __whole(how) if n == 0
+    return to_i.round(n, half: half) if n < 0
+
+    # Ten to more than 14 places is not exact, so those are rounded as fractions.
+    __round(n, how) || to_r.round(n, half: half).to_f
   end
 
-  def prev_float
-    return self if nan? || self == -INFINITY
-    return -5.0e-324 if self == 0
+  def to_r
+    mantissa, exponent = __exactly
+    exponent >= 0 ? Rational.__raw(mantissa << exponent, 1) : Rational(mantissa, 1 << -exponent)
+  end
 
-    __step_bits(self > 0 ? -1 : 1)
+  def __exactly
+    raise FloatDomainError, to_s unless finite?
+
+    __decode
+  end
+
+  def to_c = Complex.__raw(self, 0)
+  def numerator = finite? ? to_r.numerator : self
+  def denominator = finite? ? to_r.denominator : 1
+
+  def rationalize(eps = (none = true))
+    return -(none ? (-self).rationalize : (-self).rationalize(eps)) if self < 0
+    unless none
+      e = eps.abs
+      low = self - e
+      high = self + e
+      return low == high ? to_r : Rational.__simplest(low, high)
+    end
+    mantissa, exponent = __exactly
+    return Rational.__raw(mantissa << exponent, 1) if mantissa == 0 || exponent >= 0
+
+    two = 2 * mantissa
+    unit = 1 << (1 - exponent)
+    Rational.__simplest(Rational(two - 1, unit), Rational(two + 1, unit))
+  end
+end
+
+module Kernel
+  private
+
+  def __power_too_big = warn("in a**b, b may be too big", uplevel: 0)
+
+  def Integer(value, base = (no_base = true; 0), exception: true)
+    return value if Integer === value && no_base && exception == true
+    unless exception == true || exception == false
+      raise ArgumentError, "expected true or false as exception: #{exception.inspect}"
+    end
+
+    unless no_base
+      base = Integer.__int32(base)
+      if base != 0 && !(String === value)
+        text = value.respond_to?(:to_str) ? value.to_str : nil
+        return nil if text.nil? && !exception
+        raise ArgumentError, "base specified for non string value" if text.nil?
+
+        value = text
+      end
+    end
+    case value
+    when Integer then return value
+    when Float
+      return !exception && !value.finite? ? nil : value.to_i
+    when String
+      found = Integer.__parse(value, base)
+      return found if found || !exception
+
+      raise ArgumentError, "invalid value for Integer(): #{value.inspect}"
+    when nil
+      return nil unless exception
+
+      raise TypeError, "can't convert nil into Integer"
+    end
+    begin
+      made = value.respond_to?(:to_int, true) ? value.__send__(:to_int) : nil
+    rescue StandardError
+      made = nil
+    end
+    return made if Integer === made
+
+    if !(Numeric === value) && value.respond_to?(:to_str) && String === (text = value.to_str)
+      found = Integer.__parse(text, base)
+      return found if found || !exception
+
+      raise ArgumentError, "invalid value for Integer(): #{text.inspect}"
+    end
+    unless exception
+      begin
+        made = value.respond_to?(:to_i, true) ? value.__send__(:to_i) : nil
+      rescue StandardError
+        return nil
+      end
+      return Integer === made ? made : nil
+    end
+    name = value == true || value == false ? value.inspect : value.class
+    raise TypeError, "can't convert #{name} into Integer" unless value.respond_to?(:to_i, true)
+
+    made = value.__send__(:to_i)
+    return made if Integer === made
+
+    raise TypeError, "can't convert #{value.class} to Integer (#{value.class}#to_i gives #{made.class})"
   end
 end
 

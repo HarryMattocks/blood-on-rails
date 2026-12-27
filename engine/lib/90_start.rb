@@ -9,7 +9,6 @@ end
 
 [NilClass, TrueClass, FalseClass, Integer, Float, Symbol].each do |c|
   c.singleton_class.undef_method(:new)
-  c.singleton_class.undef_method(:allocate)
 end
 
 class RubyVM::FrozenCore
