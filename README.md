@@ -2,7 +2,16 @@
 
 Write a normal Rails app. `bor` compiles it to one native server in [Blood](https://blood-lang.org), and keeps Rails behind it for everything it cannot compile.
 
+It is early and experimental. The aim is every Rails app with the same answers as Rails; the [roadmap](docs/ROADMAP.md) says how far that is.
+
+## Start
+
+You need Ruby 3.3 or newer, Rails 8 and [Blood](https://blood-lang.org) 0.0.25. It is tested on Linux x86-64.
+
 ```sh
+git clone https://github.com/HarryMattocks/blood-on-rails
+export PATH="$PWD/blood-on-rails/bin:$PATH"
+
 bor new shop
 cd shop
 bin/rails generate scaffold Product name price:decimal
@@ -34,7 +43,19 @@ Ruby's own parser (Prism) and Rails' own ERB compiler read the source, so new Ru
 - `save`, `update`, `destroy`, `dependent: :destroy`, presence and length validation, required `belongs_to`
 - Rails 8 login (`bin/rails generate authentication`): signed-in pages are native; signing in and out is on Rails
 
-These run on Rails for now: JSON and Jbuilder, `rescue`, Ruby loops other than `each`, model callbacks, other validations, `cookies` and `session` writes, file uploads, and any database but SQLite. WebSockets cannot be passed through yet, so Action Cable does not work behind `bor server`.
+These run on Rails for now: JSON and Jbuilder, `rescue`, Ruby loops other than `each`, model callbacks, other validations, `cookies` and `session` writes, file uploads, and Action Cable, whose WebSockets pass through a relay. The database must be SQLite for now.
+
+## Speed
+
+Requests per second for a small notes app, one server process each:
+
+| Page | Blood | Rails | |
+|---|---|---|---|
+| List | 21,455 | 437 | 49× |
+| One note | 17,111 | 437 | 39× |
+| New form | 40,441 | 418 | 97× |
+
+Production builds on a Ryzen 5 5500U, SQLite, `oha` with 16 connections, mean of two 5-second runs. Time spent waiting on a database or another service does not shrink.
 
 ## Before you use it for real
 
@@ -47,9 +68,10 @@ These run on Rails for now: JSON and Jbuilder, `rescue`, Ruby loops other than `
 
 `hosts/` holds native shells for apps whose screens are described as data: web, Linux, Windows, macOS, iOS and iPadOS, with tvOS, watchOS and visionOS built but never launched. They speak `docs/PROTOCOL.md`. Rails apps do not compile to them yet.
 
-## Tests
+## More
 
-```sh
-ruby test/unit_test.rb
-test/end_to_end.sh
-```
+- [How it works](docs/HOW_IT_WORKS.md), [roadmap](docs/ROADMAP.md) and [contributing](CONTRIBUTING.md)
+- [AGENTS.md](AGENTS.md), for agents working on this repository
+- [blood-engine](https://github.com/HarryMattocks/blood-engine), our fork of Blood
+
+MIT licensed. Independent, and not affiliated with Ruby on Rails or Blood.

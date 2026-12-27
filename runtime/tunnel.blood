@@ -1,0 +1,248 @@
+/// WebSockets and other upgraded connections. The browser's connection is joined to one with Rails,
+/// byte for byte, so Rails (or any Rack app that hijacks the socket) accepts or refuses it itself.
+///
+/// One task owns every tunnel and sleeps until a socket is ready. A server hands it a connection
+/// with [[Tunnels.add]].
+namespace bor
+
+/// Bytes held for one slow reader before its writer is paused.
+const TUNNEL_HOLD: u64 = 262_144
+const TUNNEL_READ: u64 = 65_536
+const WAKE: u64 = 0
+
+priv struct Arrival { fd: i32, first: std.bytes.Bytes }
+
+priv struct TunnelsState { arrivals: Vec<Arrival>, waker: Option<std.sys.Waker>, closed: bool }
+
+pub struct Tunnels { priv state: std.sync.Shared<std.sync.Mutex<TunnelsState>> }
+
+pub fn Tunnels.new() -> Tunnels {
+    Tunnels { state: std.sync.Shared.new_mutex(TunnelsState { arrivals: Vec.new(), waker: .None, closed: false }) }
+}
+
+/// Once [[Tunnels.run]] has returned.
+pub fn Tunnels.release(move t: Tunnels) {
+    let Tunnels { state } = move t
+    state.release_mutex_with(|move s| {
+        let TunnelsState { waker, .. } = move s
+        let_go(move waker)
+    })
+}
+
+fn change<R: ?Discard>(t: Tunnels, body: |mut TunnelsState| -> R) -> R {
+    t.state.with_mutex(body)
+}
+
+/// Takes over a connection whose upgrade request nobody has answered yet.
+pub fn Tunnels.add(t: Tunnels, move conn: http.DetachedConn) needs { std.sys.Net } {
+    let (_, fd, first) = http.DetachedConn.into_raw(move conn)
+    let refused = change(t, |mut s| {
+        if !s.closed {
+            s.arrivals.push(Arrival { fd, first: std.mem.take(mut first) })
+            if s.waker is .Some(w) { w.wake() }
+        }
+        s.closed
+    })
+    if refused { hang_up(fd) }
+}
+
+pub fn Tunnels.close(t: Tunnels) {
+    change(t, |mut s| {
+        s.closed = true
+        if s.waker is .Some(w) { w.wake() }
+    })
+}
+
+fn let_go(move w: Option<std.sys.Waker>) {
+    match move w {
+        .Some(o) => o.release(),
+        .None => (),
+    }
+}
+
+/// One end of a tunnel. `out` waits to be written to it, from `sent` on.
+priv struct End { fd: i32, out: std.bytes.Bytes, sent: u64, reading: bool, ended: bool, watched: u8 }
+
+/// Where a tunnel has got to. Nothing more is read from the browser until Rails accepts.
+priv enum Phase { Dialling, Asking, Open, Refused }
+
+priv struct Tunnel { client: End, rails: End, phase: Phase }
+
+fn End.held(e: End) -> u64 { e.out.len() - e.sent }
+
+fn end_of(fd: i32) -> End { End { fd, out: std.bytes.Bytes.new(), sent: 0, reading: true, ended: false, watched: 0 } }
+
+fn hang_up(fd: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
+
+/// Whether a socket call only has to be tried again later.
+fn later(e: std.sys.IoError) -> bool { e.kind is .WouldBlock || e.kind is .Other { code: 4 } }
+
+enum Step { Moved { n: u64 }, Later, Gone }
+
+fn read_from(fd: i32, mut into: std.bytes.Bytes) -> Step needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let r = try { std.sys.Net.recv_upto(f, mut into, TUNNEL_READ)? } catch { e => {
+        let _ = std.os.into_raw(move f)
+        return if later(e) { .Later } else { .Gone }
+    } }
+    let _ = std.os.into_raw(move f)
+    .Moved { n: r }
+}
+
+/// Writes what `e` can take now. False when the connection is dead.
+fn End.flush(mut e: End) -> bool needs { std.sys.Net } {
+    while e.sent < e.out.len() {
+        let f = std.os.from_raw(e.fd)
+        let n = try { std.sys.Net.send_from(f, e.out, e.sent)? } catch { x => {
+            let _ = std.os.into_raw(move f)
+            return later(x)
+        } }
+        let _ = std.os.into_raw(move f)
+        if n == 0 { return false }
+        e.sent += n
+    }
+    e.out.clear()
+    e.sent = 0
+    if e.ended {
+        let f = std.os.from_raw(e.fd)
+        std.sys.Net.shutdown_write(f) ?? ()
+        let _ = std.os.into_raw(move f)
+        e.ended = false
+    }
+    true
+}
+
+/// The browser's request as Rails must see it: every byte kept, except headers only `bor` may send.
+fn cleaned(first: std.bytes.Bytes) -> std.bytes.Bytes {
+    let v = first.view_of()
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < v.len() {
+        let stop = at
+        while stop < v.len() && v[stop] != '\n' { stop += 1 }
+        let next = if stop < v.len() { stop + 1 } else { stop }
+        let line = v[at..next]
+        if line.len() <= 2 { out.push_bytes(v[at..v.len()]); return out }
+        let own = line.len() > 6 && std.text.ascii_lower_str(std.text.from_utf8_lossy(line[0..6])) == "x-bor-"
+        if !own { out.push_bytes(line) }
+        at = next
+    }
+    out
+}
+
+/// Reads what `from` has into `to`, until `to` holds enough. False when `from` is dead.
+fn fill(mut from: End, mut to: End) -> bool needs { std.sys.Net } {
+    while from.reading && to.held() < TUNNEL_HOLD {
+        match read_from(from.fd, mut to.out) {
+            .Later => return true,
+            .Gone => return false,
+            .Moved { n } => if n == 0 {
+                from.reading = false
+                to.ended = true
+            },
+        }
+    }
+    true
+}
+
+/// Moves whatever can move now. False when the tunnel is finished.
+fn Tunnel.step(mut t: Tunnel) -> bool needs { std.sys.Net } {
+    if t.phase is .Dialling {
+        let f = std.os.from_raw(t.rails.fd)
+        let ok = try { std.sys.Net.connect_finish(f)?; true } catch { _ => false }
+        let _ = std.os.into_raw(move f)
+        if !ok { return t.no_rails() }
+        t.phase = .Asking
+    }
+    if !fill(mut t.rails, mut t.client) { return false }
+    if t.phase is .Asking {
+        if t.client.out.len() < 12 && t.rails.reading { return t.rails.flush() }
+        if t.client.out.view_of().starts_with("HTTP/1.1 101") {
+            t.phase = .Open
+        } else {
+            // Rails said no: pass its answer on, take nothing more, and close when it is done.
+            t.phase = .Refused
+            t.client.reading = false
+            t.rails.ended = true
+        }
+    }
+    if t.phase is .Open && !fill(mut t.client, mut t.rails) { return false }
+    if !t.client.flush() || !t.rails.flush() { return false }
+    t.rails.reading || t.client.held() > 0 || t.client.reading && t.phase is .Open
+}
+
+fn Tunnel.no_rails(mut t: Tunnel) -> bool needs { std.sys.Net } {
+    t.client.out.push_str("HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\ncontent-length: 0\r\n\r\n")
+    let _ = t.client.flush()
+    false
+}
+
+fn Tunnel.hang_up(t: Tunnel) needs { std.sys.Net } {
+    hang_up(t.client.fd)
+    hang_up(t.rails.fd)
+}
+
+/// Asks to be woken for exactly what `e` can do next.
+fn watch(mut p: std.sys.Poller, mut e: End, token: u64, read: bool, write: bool) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let want: u8 = if read { 1 } else { 0 } + if write { 2 } else { 0 }
+    if want == e.watched { return () }
+    if want == 0 {
+        std.sys.Poll.deregister(mut p, e.fd)?
+    } else {
+        let what = if want == 1 { std.sys.Interest.of(.Readable) } else if want == 2 { std.sys.Interest.of(.Writable) }
+            else { std.sys.Interest.of(.Readable).with(.Writable) }
+        if e.watched == 0 { std.sys.Poll.register(mut p, e.fd, std.sys.Token { raw: token }, what)? }
+        else { std.sys.Poll.modify(mut p, e.fd, std.sys.Token { raw: token }, what)? }
+    }
+    e.watched = want
+}
+
+fn Tunnel.watch(mut t: Tunnel, mut p: std.sys.Poller, id: u64) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let dialling = t.phase is .Dialling
+    let from_client = t.phase is .Open && t.client.reading && t.rails.held() < TUNNEL_HOLD
+    let from_rails = !dialling && t.rails.reading && t.client.held() < TUNNEL_HOLD
+    watch(mut p, mut t.client, id * 2, from_client, !(t.phase is .Asking) && t.client.held() > 0)?
+    watch(mut p, mut t.rails, id * 2 + 1, from_rails, dialling || t.rails.held() > 0)?
+}
+
+fn dial(port: u16) -> Option<i32> needs { std.sys.Net } {
+    match std.sys.Net.connect_start(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]), port)) ?? return .None {
+        .Connected { fd } => .Some(std.os.into_raw(move fd)),
+        .InProgress { fd } => .Some(std.os.into_raw(move fd)),
+    }
+}
+
+/// Runs every tunnel until [[Tunnels.close]]. `port` is where Rails listens on this machine.
+pub fn Tunnels.run(t: Tunnels, port: u16) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let p = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut p) ?? () }
+    let waker = p.waker(std.sys.Token { raw: WAKE })?
+    defer waker.release()
+    let_go(change(t, |mut s| { std.mem.replace(mut s.waker, .Some(waker.share())) }))
+    defer let_go(change(t, |mut s| { std.mem.replace(mut s.waker, .None) }))
+    let live: Map<u64, Tunnel> = Map.new()
+    let next: u64 = 1
+    let events: Vec<std.sys.PollEvent> = Vec.new()
+    loop {
+        let (arrivals, closed) = change(t, |mut s| { (std.mem.take(mut s.arrivals), s.closed) })
+        for a in arrivals {
+            let rails = dial(port) ?? {
+                hang_up(a.fd)
+                continue
+            }
+            let x = Tunnel { client: end_of(a.fd), rails: end_of(rails), phase: .Dialling }
+            x.rails.out = cleaned(a.first)
+            try { x.watch(mut p, next)?; live.insert(next, x) } catch { _ => x.hang_up() }
+            next += 1
+        }
+        if closed { break }
+        let _ = std.sys.Poll.wait(mut p, mut events, .None)?
+        for e in events {
+            let id = e.token.raw / 2
+            let x = live.remove(id) ?? continue
+            let on = x.step() && try { x.watch(mut p, id)?; true } catch { _ => false }
+            if on { live.insert(id, x) } else { x.hang_up() }
+        }
+    }
+    for x in live.values_view() { x.hang_up() }
+}

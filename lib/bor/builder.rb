@@ -7,6 +7,11 @@ require_relative "compiler"
 module Bor
   # Turns a booted Rails app into one native server, route by route.
   class Builder
+    # Our fork of Blood: v0.0.25 plus what a Rails server needs. BOR_ENGINE points at a local
+    # checkout instead (`file:///path`), for work on the fork.
+    ENGINE = ENV.fetch("BOR_ENGINE", "https://github.com/HarryMattocks/blood-engine")
+    ENGINE_REV = File.read(File.expand_path("../../ENGINE", __dir__)).strip
+
     PACKAGE = <<~BLOOD
       Package {
           name: "app"
@@ -14,7 +19,7 @@ module Bor
           deps: [
               Dep { name: "sql", source: .Blood, caps: [.Clock] }
               Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
-              Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+              Dep { name: "http", source: .Git { url: "%<url>s", rev: "%<rev>s", path: "pkg/http" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
           ]
           grants: [
               Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
@@ -57,9 +62,14 @@ module Bor
     # Writes the Blood package and checks it. A route Blood refuses goes back to Rails.
     def write(root: File.expand_path("../..", __dir__))
       FileUtils.mkdir_p(@dir)
-      FileUtils.cp(File.join(root, "runtime/bor.blood"), @dir)
-      File.write(File.join(@dir, "package.blood"), PACKAGE)
-      blood("pkg", "lock") unless File.exist?(File.join(@dir, "package.lock"))
+      FileUtils.cp(Dir[File.join(root, "runtime/*.blood")], @dir)
+      put("package.blood", format(PACKAGE, url: ENGINE, rev: ENGINE_REV))
+      lock = File.join(@dir, "package.lock")
+      if !File.exist?(lock) || File.mtime(lock) < File.mtime(File.join(@dir, "package.blood"))
+        out, ok = blood("pkg", "lock")
+        raise "Blood could not resolve its packages:\n#{out}" unless ok
+        FileUtils.touch(lock)
+      end
       loop do
         save
         out, ok = blood("check", "--all-errors")
@@ -82,7 +92,8 @@ module Bor
 
     def blood(*args)
       exe = [ENV["BLOOD"], File.expand_path("~/.blood/bin/blood")].compact.find { |f| File.executable?(f) } || "blood"
-      out, st = Open3.capture2e(exe, *args, chdir: @dir)
+      env = ENGINE.start_with?("file:") ? { "BLOOD_PKG_ALLOW_LOCAL" => "1" } : {}
+      out, st = Open3.capture2e(env, exe, *args, chdir: @dir)
       [out, st.success?]
     end
 
@@ -127,10 +138,12 @@ module Bor
 
         #{native.map(&:source).join("\n")}
         #{dispatch}
-        layer Web(keys: bor.Keys, rails: u16, trace: bool): http.Exchange needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+        layer Web(keys: bor.Keys, rails: u16, trace: bool, tunnels: bor.Tunnels): http.Exchange needs { sql.Db, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Stdio } {
             fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
 
             fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+                // A WebSocket: Rails answers it, over a connection of its own.
+                if req.head.is_upgrade() { return .Detach {} }
                 let cx = try { bor.Cx.open(req, keys)? } catch { e => {
                     if trace { std.sys.Stdio.eprintln("rails: ${e.why}") }
                     return bor.forward(req, rails)
@@ -149,6 +162,11 @@ module Bor
                 if cx.wrote { return .Reply(http.Response.text(500, "Internal Server Error")) }
                 bor.forward(req, rails)
             }
+
+            fn on_upgrade(_meta: http.RequestMeta, _flight: http.FlightId, move conn: http.DetachedConn) -> Option<http.DetachedConn> {
+                tunnels.add(move conn)
+                .None
+            }
         }
 
         fn number(name: str) -> Option<u16> needs { std.sys.Env } {
@@ -163,7 +181,7 @@ module Bor
         }
 
         pub fn main() -> u8 {
-            provide { std.sys.Host } {
+            provide { std.sys.Host, std.tasks.PoolTasks } {
                 let .Some(port) = number("BOR_PORT") else { return fatal("BOR_PORT is not set. Start this with `bor server`.") }
                 let .Some(rails) = number("BOR_RAILS_PORT") else { return fatal("BOR_RAILS_PORT is not set") }
                 let .Some(hex) = std.sys.Env.var("BOR_COOKIE_KEY") else { return fatal("BOR_COOKIE_KEY is not set") }
@@ -178,20 +196,29 @@ module Bor
                 }
                 let client = http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)
                 let options = http.ServeOptions { config: http.Config { max_body: 268_435_456 } }
-                try {
-                    provide {
-                        sql.sqlite.Open(db, .{ busy_ms: 250 }), http.LiteralLookup, http.SseHub.None, http.WorkerLane.None, http.Ticker.None,
-                    } {
-                        provide { http.PipeLane.Live(http.PipeConfig { client }), Web(keys, rails, std.sys.Env.var("BOR_TRACE") is .Some(_)) } {
-                            let listener = http.listen_reuseport_on(if public { http.ANY_ADDR } else { http.LOOPBACK }, port)?
-                            defer std.sys.Net.close_quiet(move listener)
-                            http.serve_exchange_on(listener, options)?
+                let tunnels = bor.Tunnels.new()
+                defer tunnels.release()
+                scope {
+                    let relay = fork { tunnels.run(rails) ?? std.sys.Stdio.eprintln("bor: WebSockets stopped working") }
+                    defer tunnels.close()
+                    let code = try {
+                        provide {
+                            sql.sqlite.Open(db, .{ busy_ms: 250 }), http.LiteralLookup, http.SseHub.None, http.WorkerLane.None, http.Ticker.None,
+                        } {
+                            provide { http.PipeLane.Live(http.PipeConfig { client }), Web(keys, rails, std.sys.Env.var("BOR_TRACE") is .Some(_), tunnels) } {
+                                let listener = http.listen_reuseport_on(if public { http.ANY_ADDR } else { http.LOOPBACK }, port)?
+                                defer std.sys.Net.close_quiet(move listener)
+                                http.serve_exchange_on(listener, options)?
+                            }
                         }
+                        0u8
+                    } catch {
+                        std.sys.IoError { .. } => fatal("cannot listen on port $port"),
+                        _ => fatal("cannot open the database $db"),
                     }
-                    0u8
-                } catch {
-                    std.sys.IoError { .. } => fatal("cannot listen on port $port"),
-                    _ => fatal("cannot open the database $db"),
+                    tunnels.close()
+                    relay.join_ok()
+                    code
                 }
             }
         }

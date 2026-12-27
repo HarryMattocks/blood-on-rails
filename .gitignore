@@ -3,3 +3,4 @@ build/
 *.so
 *.wasm
 *.o
+__pycache__/
