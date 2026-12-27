@@ -1,0 +1,61 @@
+namespace proto
+
+@derive(bind.Pack)
+pub struct Todo { title: str, done: bool }
+
+@derive(bind.Pack)
+pub struct App { count: i64, draft: str, todos: Vec<Todo> }
+
+fn App.boot() -> App { App { count: 0, draft: "", todos: [Todo { title: "a", done: false }] } }
+
+fn App.dispatch(mut app: App, target: u32, value: str) -> bool {
+    let at: u32 = 0
+    if at == target { app.count += 1
+        return true }
+    at += 1
+    for i in 0..app.todos.len() {
+        if at == target { app.todos[i].done = !app.todos[i].done
+            app.todos.push(Todo { title: value.clone(), done: false })
+            return true }
+        at += 1
+    }
+    false
+}
+
+fn frame(app: App, mut out: [u8]) -> u64 {
+    let state: Vec<u8> = []
+    app.pack(mut state.items)
+    let b: Vec<u8> = []
+    b.push_u32_le(state.len().to_u32())
+    b.push_bytes(state)
+    b.push_bytes(std.bytes.of_str("count ${app.count} todos ${app.todos.len()}"))
+    let _ = std.slice.copy_bytes(mut out, b)
+    b.len()
+}
+
+fn load(state: [u8]) -> App fails { std.Malformed, bind.TooLarge } {
+    let r = bind.reader(state)?
+    let app = bind.Pack.unpack(state, mut r)?
+    bind.finished(state, r)?
+    app
+}
+
+@export("bor_start")
+pub fn start(mut out: [u8]) -> u64 { frame(App.boot(), mut out) }
+
+@export("bor_step")
+pub fn step(state: [u8], target: u32, value: [u8], mut out: [u8]) -> u64 {
+    let app = load(state) catch { _ => App.boot() }
+    let _ = App.dispatch(mut app, target, std.text.from_utf8_lossy(value))
+    frame(app, mut out)
+}
+
+test "round trip" {
+    let a: [u8; 256] = [0; 256]
+    let n = start(mut a)
+    let len = a[0].to_u64()
+    let b: [u8; 256] = [0; 256]
+    let m = step(a[4..4 + len], 1, b"hi", mut b)
+    let l2 = b[0].to_u64()
+    assert b[4 + l2..m] == b"count 0 todos 2"
+}
