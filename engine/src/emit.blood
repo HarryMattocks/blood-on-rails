@@ -994,7 +994,12 @@ fn Comp.gen_call(mut c: Comp, l: u64, d: Nd, line: i64, popped: bool, ready: boo
                 if block { proxy = true; c.op2(recv, c.nodes[d.a].line, O_GETBLOCKPARAMPROXY, i, level) }
             }
             if !proxy {
-                if c.own_call(d) { c.op(recv, d.line, O_PUTSELF); flags = CI_FCALL } else { c.gen(recv, d.a, false) }
+                if c.own_call(d) { c.op(recv, d.line, O_PUTSELF); flags = CI_FCALL }
+                else if c.k(d.a) == N_STR && d.k != N_QCALL && d.c == 0 && blk == 0 && (c.name_text(d.b) == b"freeze" || c.name_text(d.b) == b"-@") {
+                    // `"text".freeze` is one object however often it runs.
+                    let v = c.val_str(c.nodes[d.a].a)
+                    c.op1(recv, c.nodes[d.a].line, O_PUTOBJECT, v)
+                } else { c.gen(recv, d.a, false) }
             }
             if d.k == N_QCALL {
                 skip = c.label()

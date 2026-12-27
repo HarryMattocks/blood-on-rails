@@ -89,3 +89,22 @@ p "%<a>d %{b}" % { a: 1, b: 2 }, "%-+5d|" % 3, "%x" % -255, "%b" % -5, "%o" % -8
 try { "%<a>s" % { b: 1 } }
 try { format("%d", nil) }
 try { format("%d", "1x") }
+
+# One object for equal frozen text, and Kernel#String.
+frozen = %w[one object].join(" ")
+p (-frozen).equal?("one object".freeze), "one object".freeze.equal?(-"one object"), frozen.freeze.equal?(-frozen)
+class NoText; undef to_s; end
+class OddText; def to_s = 1; end
+class Hidden; def respond_to?(name, all = false) = false; end
+class Late; def to_str = "str"; def to_s = "s"; end
+class Wrong; def to_str = 1; end
+[nil, 1, 1.5, :a, "a", [1], NoText.new, OddText.new, Hidden.new, Late.new, Wrong.new].each do |x|
+  p String(x), Kernel.String(x)
+rescue TypeError => e
+  p e.message
+end
+p String(s = Class.new(String).new("x")).equal?(s), "%s" % Late.new
+
+# A symbol's proc calls public methods only.
+class Shy; def go = [self].map(&:hush); protected def hush = 1; end
+begin; Shy.new.go; rescue NoMethodError => e; p e.message[/\A.* called/]; end

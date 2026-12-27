@@ -189,7 +189,6 @@ module Kernel
 
   def __dir_of(path) = File.dirname(File.realpath(path))
 
-  def String(value) = value.respond_to?(:to_str) ? value.to_str : value.to_s
 
   def require(name)
     path = name.respond_to?(:to_path) ? name.to_path : name.to_str

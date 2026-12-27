@@ -76,7 +76,8 @@ pub fn Vm.literal(mut vm: Vm, i: u32) -> u64 needs { Os } {
         5 => vm.float(f64.from_bits(vm.im.at64(at + 4).to_u64())),
         6 => {
             let (_, _, enc) = vm.im.strings[a.to_u64()]
-            vm.str_put(move Str { b: vm.im.text(a).to_vec(), enc: enc.to_u8(), frozen: true, cls: 0 })
+            let v = vm.str_put(move Str { b: vm.im.text(a).to_vec(), enc: enc.to_u8(), frozen: true, cls: 0 })
+            vm.kept_str(v)
         },
         7 => sym(vm.sym_text(a)),
         8 => vm.regexp_new(a, vm.im.at(at + 8)),
@@ -335,7 +336,10 @@ pub fn Vm.enter_proc(mut vm: Vm, p: u64, me: u64, m: u32, at: u64, first: u64, a
         vm.st.truncate(at + argc)
         let mid = slot(d.val).to_u32()
         let cls = vm.class_of(vm.st[at])
-        vm.dispatch(vm.find_refined(cls, mid, vm.crefs[d.cref.to_u64()].uses), cls, mid, at, argc - 1, kw, blk, false)?
+        let m = vm.find_refined(cls, mid, vm.crefs[d.cref.to_u64()].uses)
+        // Only public methods, wherever the call comes from.
+        let vis = if m == 0 { 0 } else { vm.methods[m.to_u64()].vis }
+        vm.reach(m, vis, vis != 0, cls, mid, at, argc - 1, kw, blk)?
         return
     }
     if d.native == 2 {
@@ -373,6 +377,10 @@ pub fn Vm.send(mut vm: Vm, mid: u32, at: u64, argc: u64, kw: u64, blk: u64, own:
 fn Vm.dispatch(mut vm: Vm, m: u32, cls: u32, mid: u32, at: u64, argc: u64, kw: u64, blk: u64, own: bool) needs { Os } fails { Rb } {
     let vis = if m == 0 { 0 } else { vm.methods[m.to_u64()].vis }
     let hidden = !own && (vis == 1 || (vis == 2 && !vm.is_a(vm.frames[vm.frames.len() - 1].me, vm.methods[m.to_u64()].owner)))
+    vm.reach(m, vis, hidden, cls, mid, at, argc, kw, blk)?
+}
+/// Call a method that was looked up, or say that it is missing or hidden.
+fn Vm.reach(mut vm: Vm, m: u32, vis: u8, hidden: bool, cls: u32, mid: u32, at: u64, argc: u64, kw: u64, blk: u64) needs { Os } fails { Rb } {
     if m != 0 && !hidden { vm.apply(m, at, argc, kw, blk, 0)?; return }
     let mm = vm.find(cls, vm.n.method_missing, 0)
     if mm != 0 && vm.methods[mm.to_u64()].how != .Native {

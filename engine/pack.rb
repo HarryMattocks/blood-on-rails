@@ -147,6 +147,12 @@ class Pack
         when Symbol then labels[i] = pc if i.start_with?("label_")
         end
       end
+      # `"text".freeze` is one object however often it runs.
+      ops = body.grep(Array)
+      ops.each_cons(2) do |x, y|
+        next unless x[0] == :putstring && y[0] == :send && !y[2] && %i[freeze -@].include?(y[1][:mid]) && y[1][:orig_argc] == 0 && y[1][:flag] == 16
+        x[0] = :putobject
+      end
       body.each do |i|
         case i
         when Integer then lines.push(code.size, i) unless lines.last == i

@@ -220,14 +220,30 @@ fn str_dedup(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
     let bare = (vm.strs[slot(v)].cls == 0 || vm.class_of(v) == vm.c.string) && !vm.extra.contains(v)
     if vm.strs[slot(v)].frozen && !bare { return v }
-    let code = vm.hash_code(v)?
+    if vm.strs[slot(v)].frozen { return vm.kept_str(v) }
+    let r = vm.str_copy(v)
+    vm.strs[slot(r)].frozen = true
+    vm.kept_str(r)
+}
+/// The one string with the text of a plain frozen one: itself if it is the first.
+pub fn Vm.kept_str(mut vm: Vm, v: u64) -> u64 needs { Os } {
+    let code = (hash_bytes(vm.strs[slot(v)].b) ^ vm.str_salt(v)) >> 2
     if vm.text.kept.lookup(code) is .Some(old) {
         if vm.strs[slot(old)].enc == vm.strs[slot(v)].enc && std.bytes.eq(vm.strs[slot(old)].b, vm.strs[slot(v)].b) { return old }
     }
-    let r = v
-    if !vm.strs[slot(v)].frozen { r = vm.str_copy(v); vm.strs[slot(r)].frozen = true }
-    vm.text.kept.insert(code, r)
-    r
+    vm.text.kept.insert(code, v)
+    v
+}
+/// rb: Kernel.String/1 -Kernel#String/1
+fn k_string(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at + 1]
+    let s = vm.maybe_str(v)?
+    if s != NIL { return s }
+    let r = vm.maybe_call(v, vm.n.to_s)?
+    if r == UNDEF { vm.raise("TypeError", "can't convert ${vm.type_shown(v)} into String")? }
+    if kind(r) == K_STR { return r }
+    let name = vm.type_shown(v)
+    vm.raise("TypeError", "can't convert $name to String ($name#to_s gives ${vm.class_name(vm.real_class(r))})")?
 }
 
 // ---------- joining ----------
