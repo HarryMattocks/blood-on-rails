@@ -8,12 +8,17 @@ export BOR_SPECS="${BOR_SPECS:-$HOME/.local/share/bor/ref/ruby-spec}"
 export BOR_RUBY="${BOR_RUBY:-$HOME/.local/share/mise/installs/ruby/3.3.14/bin/ruby}"
 
 export BOR_EXE="$PWD/spec/exe"
+# CRuby finds the gems it comes with through RubyGems, which the engine is run without here.
+if [ -z "$BOR_GEMS" ]; then
+  export BOR_GEMS=$("$BOR_RUBY" --disable-gems -rrbconfig -e 'd = "#{RbConfig::CONFIG["rubylibprefix"]}/gems/#{RbConfig::CONFIG["ruby_version"]}/gems"
+    puts %w[rexml rss net-ftp net-imap net-pop net-smtp net-protocol matrix prime racc test-unit].filter_map { |g| Dir["#{d}/#{g}-[0-9]*/lib"].max_by { |p| p[/-([\d.]+)\/lib/, 1].split(".").map(&:to_i) } }.join(":")')
+fi
 
 if [ "$1" = --one ]; then
   f=$2; short=${f#"$BOR_SPECS"/}; t=$(mktemp -d "$BOR_OUT/spec.XXXXXX"); trap 'rm -rf "$t"' EXIT; export BOR_TMP="$t"
   "$BOR_RUBY" -W0 spec/pack.rb "$t/img" "$f" 2> "$t/pack" || { echo "!! $short: cannot pack: $(head -1 "$t/pack")"; echo "#0 0 0"; exit; }
-  (cd "$t" && timeout 20 "$BOR_RUBY" -W0 -r "$OLDPWD/spec/ruby.rb" "$f" 2> /dev/null | grep -a '^ok ' | LC_ALL=C sort -u > want)
-  (cd "$t" && timeout 20 "$BOR_OUT/rb" img "$f" 2> err > all; echo $? > code; grep -a '^ok ' all | LC_ALL=C sort -u > got)
+  (cd "$t" && timeout -k 1 20 "$BOR_RUBY" -W0 -r "$OLDPWD/spec/ruby.rb" "$f" 2> /dev/null | grep -a '^ok ' | LC_ALL=C sort -u > want)
+  (cd "$t" && RUBYLIB="$BOR_GEMS" timeout -k 1 20 "$BOR_OUT/rb" img "$f" 2> err > all; echo $? > code; grep -a '^ok ' all | LC_ALL=C sort -u > got)
   want=$(wc -l < "$t/want"); both=$(LC_ALL=C comm -12 "$t/want" "$t/got" 2> /dev/null | wc -l)
   if [ "$want" = "$both" ]; then echo "#$both $want 1"; exit; fi
   # Written in one go, so that files running side by side do not mix their lines.

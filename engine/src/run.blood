@@ -1123,6 +1123,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                     if v == UNDEF { v = vm.const_missing(if lexical { vm.scope(f.cref) } else { key }, name)?; vm.hidden = 0 }
                     else if clean { vm.fast.const_caches[ci] = ConstCache { name, epoch: vm.fast.const_epoch, key, lexical, val: v } }
                     vm.push(v)
+                    if vm.frames[fi].env != f.env { break }
                     pc = at + 2
                 },
                 13 => {
@@ -1132,10 +1133,11 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                     if kind(base) != K_CLASS { vm.raise("TypeError", "${vm.show(base)?} is not a class/module")? }
                     vm.const_write(slot(base).to_u32(), a, v)?
                     vm.hook(base, vm.n.const_added, sym(a))?
+                    if vm.frames[fi].env != f.env { break }
                     pc = at + 2
                 },
-                14 => { vm.frames[fi].pc = (at + 2).to_u32(); let v = vm.global_get(a)?; vm.push(v); pc = at + 2 },
-                15 => { let v = vm.pop(); vm.global_set(a, v)?; pc = at + 2 },
+                14 => { vm.frames[fi].pc = (at + 2).to_u32(); let v = vm.global_get(a)?; vm.push(v); if vm.frames[fi].env != f.env { break }; pc = at + 2 },
+                15 => { vm.frames[fi].pc = (at + 2).to_u32(); let v = vm.pop(); vm.global_set(a, v)?; if vm.frames[fi].env != f.env { break }; pc = at + 2 },
                 16 => { vm.push(NIL); pc = at + 1 },
                 17 => { vm.push(f.me); pc = at + 1 },
                 18 => { let v = vm.literal(a); vm.push(v); pc = at + 2 },
@@ -1152,9 +1154,11 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                 21 => {
                     let from = vm.st.len() - a.to_u64()
                     let v = vm.str_join_fast(from)
-                    if v == UNDEF { v = vm.str_join(from)? }
+                    let slow = v == UNDEF
+                    if slow { vm.frames[fi].pc = (at + 2).to_u32(); v = vm.str_join(from)? }
                     vm.st.truncate(from)
                     vm.st.push(v)
+                    if slow && vm.frames[fi].env != f.env { break }
                     pc = at + 2
                 },
                 22 => {
@@ -1174,7 +1178,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                     vm.push(r)
                     pc = at + 3
                 },
-                24 => { let v = vm.pop(); let id = vm.intern_str(v)?; vm.push(sym(id)); pc = at + 1 },
+                24 => { vm.frames[fi].pc = (at + 1).to_u32(); let v = vm.pop(); let id = vm.intern_str(v)?; vm.push(sym(id)); if vm.frames[fi].env != f.env { break }; pc = at + 1 },
                 25 => {
                     let count = a.to_u64()
                     let from = vm.st.len() - count
@@ -1206,6 +1210,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                     let arr = vm.to_ary(v)?
                     if arr == NIL { vm.expand_one(v, a.to_u64(), flag) }
                     else { vm.expand_arr(slot(arr), a.to_u64(), flag) }
+                    if vm.frames[fi].env != f.env { break }
                     pc = at + 3
                 },
                 30 => {
@@ -1217,9 +1222,10 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                     for v in r { l.push(v) }
                     let out = vm.arr_new(move l)
                     vm.push(out)
+                    if vm.frames[fi].env != f.env { break }
                     pc = at + 1
                 },
-                31 => { vm.frames[fi].pc = (at + 2).to_u32(); let v = vm.pop(); let l = vm.splat(v)?; let r = vm.arr_new(move l); vm.push(r); pc = at + 2 },
+                31 => { vm.frames[fi].pc = (at + 2).to_u32(); let v = vm.pop(); let l = vm.splat(v)?; let r = vm.arr_new(move l); vm.push(r); if vm.frames[fi].env != f.env { break }; pc = at + 2 },
                 32 => {
                     vm.frames[fi].pc = (at + 1).to_u32()
                     let b = vm.pop()
@@ -1227,12 +1233,14 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                     if h != NIL { h = vm.to_hash(h)? }
                     vm.push(h)
                     vm.push(b)
+                    if vm.frames[fi].env != f.env { break }
                     pc = at + 1
                 },
                 33 => {
                     let count = a.to_u64()
                     let from = vm.st.len() - count
                     let h = vm.hash_new()
+                    let slow = false
                     if count > 0 {
                         let hi = slot(h)
                         let i = from
@@ -1240,6 +1248,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                             let k = vm.st[i]
                             let val = vm.st[i + 1]
                             if !vm.hash_set_fast(hi, k, val, bops) {
+                                slow = true
                                 vm.frames[fi].pc = (at + 2).to_u32()
                                 vm.hash_put(h, k, val)?
                             }
@@ -1248,9 +1257,10 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                         vm.st.truncate(from)
                     }
                     vm.st.push(h)
+                    if slow && vm.frames[fi].env != f.env { break }
                     pc = at + 2
                 },
-                34 => { let b = vm.pop(); let x = vm.pop(); let r = vm.range_of(x, b, a == 1)?; vm.push(r); pc = at + 2 },
+                34 => { vm.frames[fi].pc = (at + 2).to_u32(); let b = vm.pop(); let x = vm.pop(); let r = vm.range_of(x, b, a == 1)?; vm.push(r); if vm.frames[fi].env != f.env { break }; pc = at + 2 },
                 35 => { let _ = vm.pop(); pc = at + 1 },
                 36 => { vm.push(vm.top(0)); pc = at + 1 },
                 37 => { let from = vm.st.len() - a.to_u64(); for i in 0..a.to_u64() { vm.push(vm.st[from + i]) }; pc = at + 2 },
@@ -1271,6 +1281,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                     let yes = vm.is_defined(a, name, v, f)?
                     let r = vm.literal(vm.iseqs[s].code[at + 3])
                     vm.push(if yes { if r == NIL { TRUE } else { r } } else { NIL })
+                    if vm.frames[fi].env != f.env { break }
                     pc = at + 4
                 },
                 44 => { let r = vm.literal(vm.iseqs[s].code[at + 2]); vm.push(if vm.iv_get(f.me, vm.fast.iv_caches[a.to_u64()].name) == UNDEF { NIL } else { r }); pc = at + 3 },
@@ -1283,7 +1294,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                             if a & 4 == 0 { vm.st.push(of_bool(truthy(pattern))); pc = at + 2; continue }
                         } else if how == 3 {
                             if a & 4 == 0 {
-                                if kind(pattern) == K_CLASS {
+                                if kind(pattern) == K_CLASS && vm.plain_eqq(pattern) {
                                     vm.st.push(of_bool(vm.is_a(target, slot(pattern).to_u32()))); pc = at + 2; continue
                                 }
                             } else if kind(pattern) == K_ARRAY {
@@ -1293,7 +1304,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                                 let matched = false
                                 for idx in 0..n {
                                     let p = vm.arrs[ai].v[idx]
-                                    if kind(p) != K_CLASS { ok = false; break }
+                                    if kind(p) != K_CLASS || !vm.plain_eqq(p) { ok = false; break }
                                     if vm.is_a(target, slot(p).to_u32()) { matched = true; break }
                                 }
                                 if ok { vm.st.push(of_bool(matched)); pc = at + 2; continue }
@@ -1306,7 +1317,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                                     vm.st.push(of_bool(pattern == target)); pc = at + 2; continue
                                 } else if kind(pattern) == K_STR && vm.strs[slot(pattern)].cls == 0 && kind(target) == K_STR && vm.strs[slot(target)].cls == 0 {
                                     vm.st.push(of_bool(pattern == target || vm.str_same(pattern, target))); pc = at + 2; continue
-                                } else if kind(pattern) == K_CLASS {
+                                } else if kind(pattern) == K_CLASS && vm.plain_eqq(pattern) {
                                     vm.st.push(of_bool(vm.is_a(target, slot(pattern).to_u32()))); pc = at + 2; continue
                                 }
                             } else if kind(pattern) == K_ARRAY {
@@ -1322,7 +1333,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                                         if p == target { matched = true; break }
                                     } else if kind(p) == K_STR && vm.strs[slot(p)].cls == 0 && kind(target) == K_STR && vm.strs[slot(target)].cls == 0 {
                                         if p == target || vm.str_same(p, target) { matched = true; break }
-                                    } else if kind(p) == K_CLASS {
+                                    } else if kind(p) == K_CLASS && vm.plain_eqq(p) {
                                         if vm.is_a(target, slot(p).to_u32()) { matched = true; break }
                                     } else { ok = false; break }
                                 }
@@ -1333,6 +1344,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                     vm.frames[fi].pc = (at + 2).to_u32()
                     let r = vm.check_match(target, pattern, a)?
                     vm.push(of_bool(r))
+                    if vm.frames[fi].env != f.env { break }
                     pc = at + 2
                 },
                 46 => {
@@ -1376,6 +1388,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                         }
                         vm.added(c, a)?
                     }
+                    if vm.frames[fi].env != f.env { break }
                     pc = at + 3
                 },
                 51 => {
@@ -3364,6 +3377,9 @@ fn Vm.check_match(mut vm: Vm, target: u64, pattern: u64, flag: u32) -> bool need
     }
     vm.match_one(target, pattern, flag & 3)?
 }
+
+/// Whether a class has no `===` of its own, as Time and Date have in Rails.
+fn Vm.plain_eqq(vm: Vm, c: u64) -> bool { let m = vm.find(vm.class_of(c), vm.n.eqq, 0); m == 0 || vm.methods[m.to_u64()].how == .Native }
 
 fn Vm.match_one(mut vm: Vm, target: u64, p: u64, how: u32) -> bool needs { Os } fails { Rb } {
     if how == 1 { return truthy(p) }

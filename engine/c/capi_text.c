@@ -1,4 +1,5 @@
 /* The C API library: encodings, strings, symbols and regexps. */
+#include <limits.h>
 #include "capi.h"
 #include <stdlib.h>
 #include <string.h>
@@ -498,6 +499,80 @@ ruby_scan_digits(const char *str, ssize_t len, int base, size_t *retlen, int *ov
     } while (len < 0 || --len);
     *retlen = str - start;
     return ret;
+}
+
+unsigned long
+ruby_strtoul(const char *str, char **endptr, int base)
+{
+    int c, b, overflow;
+    int sign = 0;
+    size_t len;
+    unsigned long ret;
+    const char *subject_found = str;
+
+    if (base < 0) {
+        errno = EINVAL;
+        return 0;
+    }
+
+    if (base == 1 || 36 < base) {
+        errno = EINVAL;
+        return 0;
+    }
+
+    while ((c = *str) && ISSPACE(c))
+        str++;
+
+    if (c == '+') {
+        sign = 1;
+        str++;
+    }
+    else if (c == '-') {
+        sign = -1;
+        str++;
+    }
+
+    if (str[0] == '0') {
+        subject_found = str+1;
+        if (base == 0 || base == 16) {
+            if (str[1] == 'x' || str[1] == 'X') {
+                b = 16;
+                str += 2;
+            }
+            else {
+                b = base == 0 ? 8 : 16;
+                str++;
+            }
+        }
+        else {
+            b = base;
+            str++;
+        }
+    }
+    else {
+        b = base == 0 ? 10 : base;
+    }
+
+    ret = ruby_scan_digits(str, -1, b, &len, &overflow);
+
+    if (0 < len)
+        subject_found = str+len;
+
+    if (endptr)
+        *endptr = (char*)subject_found;
+
+    if (overflow) {
+        errno = ERANGE;
+        return ULONG_MAX;
+    }
+
+    if (sign < 0) {
+        ret = (unsigned long)(-(long)ret);
+        return ret;
+    }
+    else {
+        return ret;
+    }
 }
 VALUE (rb_enc_uint_chr)(unsigned int c, rb_encoding *e) {
   int n = ONIGENC_CODE_TO_MBCLEN(e, c);
