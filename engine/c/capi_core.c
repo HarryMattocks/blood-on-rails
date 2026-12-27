@@ -1,6 +1,7 @@
 /* The C API library: going into C and out of it, errors, names, methods, blocks and objects made in C. */
 #include "capi.h"
 #include <errno.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +12,9 @@ void bor_globals(void);
 void bor_at_end(void);
 void bor_settle_flags(void);
 void bor_thread_start(void);
+int bor_away(void);
+uint64_t bor_any_thread(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e);
+extern uint64_t (*bor_direct)(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e);
 
 #define C(var, path) VALUE var;
 #define N(var) VALUE var;
@@ -71,6 +75,7 @@ const char *(rb_id2name)(ID id) {
 /* ---------- errors ---------- */
 
 void bor_escape(void) {
+  if (bor_away()) { fputs("engine: C that let go of the lock raised an error, or called something that did\n", stderr); abort(); }
   if (!TOP) { fputs("engine: a C extension called Ruby outside of any call\n", stderr); abort(); }
   longjmp(TOP->jump, 1);
 }
@@ -265,7 +270,23 @@ VALUE bor_vformat(rb_encoding *enc, const char *fmt, va_list from) {
 #define PUT(type) do { type x = va_arg(one, type); \
   len = star == 0 ? snprintf(text, room, spec, x) : star == 1 ? snprintf(text, room, spec, stars[0], x) : snprintf(text, room, spec, stars[0], stars[1], x); } while (0)
       if (strchr("diouxXc", conv) && conv) { if (longs > 1) PUT(long long); else if (longs) PUT(long); else PUT(int); }
-      else if (strchr("aAeEfFgG", conv) && conv) { if (size) PUT(long double); else PUT(double); }
+      else if (strchr("aAeEfFgG", conv) && conv) {
+        /* CRuby writes Inf and NaN. */
+        va_list look;
+        va_copy(look, one);
+        double x = size ? (double)va_arg(look, long double) : va_arg(look, double);
+        va_end(look);
+        if (isfinite(x)) { if (size) PUT(long double); else PUT(double); }
+        else {
+          const char *flags = spec + 1, *sign = x < 0 ? "-" : plus ? "+" : memchr(flags, ' ', strspn(flags, "-+ #0")) ? " " : "", *word = isnan(x) ? "NaN" : "Inf";
+          size_t some = strspn(flags, "-+ #0");
+          int width = star ? stars[0] : (int)strtol(flags + some, 0, 10), left = memchr(flags, '-', some) != 0 || width < 0, all = (int)strlen(sign) + 3;
+          if (width < 0) width = -width;
+          int fill = width > all ? width - all : 0, zeros = !left && memchr(flags, '0', some);
+          if (size) (void)va_arg(one, long double); else (void)va_arg(one, double);
+          len = snprintf(text, room, "%*s%s%.*s%s%*s", left || zeros ? 0 : fill, "", sign, zeros ? (fill < 64 ? fill : 64) : 0, "0000000000000000000000000000000000000000000000000000000000000000", word, left ? fill : 0, "");
+        }
+      }
       else if (conv == 's') { const char *x = va_arg(one, const char *); if (!x) x = "(null)";
         len = star == 0 ? snprintf(text, room, spec, x) : star == 1 ? snprintf(text, room, spec, stars[0], x) : snprintf(text, room, spec, stars[0], stars[1], x); }
       else if (conv == 'p') PUT(void *);
@@ -736,6 +757,7 @@ static uint64_t enter(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t 
       break;
     case E_ALLOC: r = ((rb_alloc_func_t)a)(b); break;
     case E_START: start(); break;
+    case E_MARK: mark(a, (void (*)(const uint64_t *, uint64_t))b); break;
     case E_FREE: sweep(); break;
     case E_GET: r = ((rb_gvar_getter_t *)a)(bor_from_id(b >> 8), (VALUE *)c); break;
     case E_SET: ((rb_gvar_setter_t *)a)(d, bor_from_id(b >> 8), (VALUE *)c); break;
@@ -752,9 +774,10 @@ static uint64_t enter(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t 
 
 __attribute__((visibility("default"))) void bor_capi_library(const BorHost *host, BorLib *lib) {
   bor_host = *host;
+  bor_host.api = bor_any_thread;
+  bor_direct = host->api;
   lib->enter = enter;
   lib->roots = roots;
-  lib->mark = mark;
   lib->has = has;
   lib->doom = doom;
   lib->size = size;

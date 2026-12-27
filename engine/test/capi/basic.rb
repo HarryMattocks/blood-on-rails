@@ -74,3 +74,4 @@ nest = ->(n) { n == 0 ? raise("deep") : B.rescued(-> { nest.(n - 1); 1 }) }
 try { nest.(5)[1].message }
 f = Fiber.new { B.twice { |x| Fiber.yield x; x } }
 try { [f.resume, f.resume, f.resume] }
+[1.5, -1.5, 0.0, Float::INFINITY, -Float::INFINITY, Float::NAN].each { |x| try { B.floats(x) } }

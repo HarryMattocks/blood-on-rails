@@ -114,11 +114,12 @@ fn capi_op(mut vm: Vm, op: u32, a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 n
         108 => c_collect(mut vm)?,
         109 => c_weigh(mut vm, a),
         110 => c_check_ints(mut vm)?,
-        111 => c_thread_count(mut vm),
-        112 => c_park(mut vm, a, b, c)?,
-        113 => c_source(mut vm, a),
-        114 => c_last_match(mut vm, a, b),
-        115 => c_main(mut vm),
+        111 => c_io_ahead(mut vm, a)?,
+        112 => c_thread_count(mut vm),
+        113 => c_park(mut vm, a, b, c)?,
+        114 => c_source(mut vm, a),
+        115 => c_last_match(mut vm, a, b),
+        116 => c_main(mut vm),
         _ => FAIL,
     }
 }

@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 /* src/capi.blood has the same numbers. */
-enum { E_CALL, E_BLOCK, E_INIT, E_ALLOC, E_FREE, E_GET, E_SET, E_END, E_START };
+enum { E_CALL, E_BLOCK, E_INIT, E_ALLOC, E_FREE, E_GET, E_SET, E_END, E_START, E_MARK };
 #define BOR_FAIL 0xFFFFFFFFFFFFFF00ull
 
 /* One stay in C: from the engine's call until C returns. Errors jump to the innermost one, over C frames only. */
@@ -31,7 +31,6 @@ typedef struct {
   uint64_t (*enter)(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d, const uint64_t *argv, uint64_t n);
   /* Pushes with `add` whatever may be a value among what extensions registered. */
   void (*roots)(void (*add)(const uint64_t *from, uint64_t n));
-  void (*mark)(uint64_t slot, void (*add)(const uint64_t *from, uint64_t n));
   int (*has)(uint64_t slot);
   void (*doom)(uint64_t slot);
   uint64_t (*size)(uint64_t slot);

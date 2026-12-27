@@ -33,7 +33,7 @@ t("hmac") { OpenSSL::HMAC.hexdigest("SHA256", "k", "d") }
 t("pbkdf2") { OpenSSL::KDF.pbkdf2_hmac("p", salt: "s", iterations: 1000, length: 16, hash: "sha256").unpack1("H*") }
 t("digests") { [OpenSSL::Digest.hexdigest("SHA512", "a")[0, 20], Digest::MD5.hexdigest("a"), Digest::SHA1.base64digest("a"), Digest::SHA256.new.update("a").update("b").hexdigest] }
 t("cert") { c = OpenSSL::X509::Certificate.new; c.version = 2; c.serial = 7; c.subject = c.issuer = OpenSSL::X509::Name.parse("/CN=a/O=b"); c.public_key = key.public_key; c.not_before = Time.at(0); c.not_after = Time.at(10**9); f = OpenSSL::X509::ExtensionFactory.new(c, c); c.add_extension(f.create_extension("basicConstraints", "CA:TRUE", true)); c.sign(key, "SHA256"); d = OpenSSL::X509::Certificate.new(c.to_der); [d.verify(key), d.subject.to_s, d.serial.to_i, d.not_after, d.extensions.map(&:to_s)] }
-t("asn1") { OpenSSL::ASN1.decode(OpenSSL::ASN1::Sequence([OpenSSL::ASN1::Integer(2**70), OpenSSL::ASN1::UTF8String("é")]).to_der).value.map(&:value) }
+t("asn1") { OpenSSL::ASN1.decode(OpenSSL::ASN1::Sequence([OpenSSL::ASN1::Integer(2**70), OpenSSL::ASN1::UTF8String("é")]).to_der).value.map { |x| x.value.to_s } }
 t("bn") { [OpenSSL::BN.new("123456789012345678901234567890").mod_exp(3, 1_000_007).to_i, OpenSSL::BN.new(2**100).to_s(16)] }
 t("json") { [JSON.parse('{"a":[1,2.5,-3e2,null,true,"\u00e9\n"],"b":{}}'), JSON.generate({ a: [1, 2.5, nil], "b" => "é\n\"" }), JSON.pretty_generate([1, { a: [] }])] }
 t("json bad") { JSON.parse("[1,") }

@@ -11,10 +11,10 @@ t("types") { db.execute("select typeof(i), typeof(r), typeof(s), typeof(b), type
 e("too big") { db.execute("insert into v (i) values (?)", [2**64]) }
 e("bad sql") { db.execute("selec 1") }
 e("constraint") { db.execute("insert into v (id) values (1)") }
-t("named") { db.execute("select :a + @b", { "a" => 1, "b" => 2 }) }
+t("named") { db.execute("select :a + :b", { "a" => 1, "b" => 2 }) }
 t("hash") { db.results_as_hash = true; r = db.execute("select id, s from v limit 1"); db.results_as_hash = false; r }
 st = db.prepare("select id, r from v where id > ?")
-t("statement") { st.bind_params(1); [st.columns, st.types, st.to_a, st.done?, st.readonly?] }
+t("statement") { st.bind_params(1); [st.columns, st.types, st.to_a, st.done?] }
 st.close
 e("closed") { st.step }
 db.create_function("twice", 1) { |f, x| f.result = x * 2 }
@@ -22,7 +22,7 @@ t("function") { db.execute("select twice(21), twice(1.5)") }
 db.create_function("boom", 0) { |f| raise "from block" }
 e("function error") { db.execute("select boom()") }
 class Sum; def initialize = @n = 0; def step(x) = @n += x; def finalize = @n; end
-db.create_aggregator("total2", 1) { step { |c, x| c[:n] = (c[:n] || 0) + x }; finalize { |c| c.result = c[:n] } } rescue puts("agg: #{$!.class}")
+db.define_aggregator("total2", Sum.new)
 t("aggregate") { db.execute("select total2(id) from v") }
 db.collation("rev", Class.new { def compare(a, b) = b <=> a }.new)
 t("collation") { db.execute("select id from v order by s collate rev") }

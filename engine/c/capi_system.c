@@ -224,6 +224,8 @@ VALUE (rb_time_succ)(VALUE v) { return bor_call(v, "+", 1, INT2FIX(1)); }
 
 /* ---------- files ---------- */
 
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+
 int (rb_io_descriptor)(VALUE io) { return NUM2INT(bor_call(io, "fileno", 0)); }
 VALUE (rb_io_closed_p)(VALUE io) { return bor_call(io, "closed?", 0); }
 static int is_closed(VALUE io) { return RTEST(rb_io_closed_p(io)); }
@@ -238,6 +240,8 @@ int (rb_io_mode)(VALUE io) {
   return mode;
 }
 VALUE (rb_io_path)(VALUE io) { return bor_call(io, "path", 0); }
+/* Whether something read ahead is waiting. */
+int (rb_io_read_pending)(rb_io_t *f) { return (int)ask1(io_ahead, f->self); }
 VALUE (rb_io_timeout)(VALUE io) { return bor_call(io, "timeout", 0); }
 VALUE (rb_io_set_timeout)(VALUE io, VALUE t) { return bor_call(io, "timeout=", 1, t); }
 /* What CRuby keeps of an open file, as it is now. It belongs to the object, and C's changes to it are not seen. */
@@ -266,8 +270,15 @@ struct rb_io *bor_file(VALUE io) {
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 VALUE (rb_io_get_io)(VALUE v) { return rb_convert_type_with_id(v, T_FILE, "IO", rb_intern("to_io")); }
 VALUE (rb_io_check_io)(VALUE v) { return rb_check_convert_type_with_id(v, T_FILE, "IO", rb_intern("to_io")); }
-VALUE (rb_io_get_write_io)(VALUE io) { return io; }
-VALUE (rb_io_taint_check)(VALUE io) { Check_Type(io, T_FILE); rb_check_frozen(io); return io; }
+/* The IO that C said takes what is written to this one. */
+VALUE (rb_io_get_write_io)(VALUE io) { VALUE w = rb_attr_get(io, rb_intern("__c_write")); return NIL_P(w) ? io : w; }
+VALUE (rb_io_set_write_io)(VALUE io, VALUE w) {
+  ID id = rb_intern("__c_write");
+  VALUE was = rb_attr_get(io, id);
+  rb_ivar_set(io, id, RTEST(w) ? w : Qnil);
+  return was;
+}
+VALUE (rb_io_taint_check)(VALUE io) { rb_check_frozen(io); return io; }
 void (rb_io_check_initialized)(rb_io_t *f) { if (!f) rb_raise(rb_eIOError, "uninitialized stream"); }
 void (rb_io_check_closed)(rb_io_t *f) { rb_io_check_initialized(f); if (f->fd < 0) rb_raise(rb_eIOError, "closed stream"); }
 void (rb_io_check_char_readable)(rb_io_t *f) { rb_io_check_closed(f); if (!(f->mode & FMODE_READABLE)) rb_raise(rb_eIOError, "not opened for reading"); }
@@ -310,8 +321,38 @@ int (rb_io_modestr_oflags)(const char *m) {
 #define IO1(fn, name) VALUE (fn)(VALUE io, VALUE v) { return bor_call(io, name, 1, v); }
 #define IOS(fn, name) VALUE (fn)(int argc, const VALUE *argv, VALUE io) { return rb_funcallv(io, rb_intern(name), argc, argv); }
 IO0(rb_io_getbyte, "getbyte") IO0(rb_io_gets, "gets") IO0(rb_io_eof, "eof?") IO0(rb_io_flush, "flush") IO0(rb_io_binmode, "binmode") IO0(rb_io_ascii8bit_binmode, "binmode") IO0(rb_io_close, "close")
-IO1(rb_io_write, "write") IO1(rb_io_addstr, "<<") IO1(rb_io_ungetc, "ungetc") IO1(rb_io_ungetbyte, "ungetbyte")
-IOS(rb_io_print, "print") IOS(rb_io_printf, "printf") IOS(rb_io_puts, "puts")
+IO1(rb_io_write, "write") IO1(rb_io_ungetc, "ungetc") IO1(rb_io_ungetbyte, "ungetbyte")
+/* These are methods in their own right, of StringIO for one: all they ask of the object is `write`. */
+VALUE (rb_io_addstr)(VALUE io, VALUE v) { rb_io_write(io, v); return io; }
+VALUE (rb_io_print)(int argc, const VALUE *argv, VALUE io) {
+  VALUE line, sep = rb_gv_get("$,"), end = rb_gv_get("$\\");
+  if (argc == 0) { argc = 1; line = rb_lastline_get(); argv = &line; }
+  for (int i = 0; i < argc; i++) { if (!NIL_P(sep) && i > 0) rb_io_write(io, sep); rb_io_write(io, argv[i]); }
+  if (!NIL_P(end)) rb_io_write(io, end);
+  return Qnil;
+}
+VALUE (rb_io_printf)(int argc, const VALUE *argv, VALUE io) { rb_io_write(io, rb_f_sprintf(argc, argv)); return Qnil; }
+static VALUE put_all(VALUE list, VALUE io, int again) {
+  if (again) { rb_io_puts(1, (VALUE[]){rb_str_new_cstr("[...]")}, io); return Qtrue; }
+  for (long i = 0; i < RARRAY_LEN(list); i++) rb_io_puts(1, (VALUE[]){rb_ary_entry(list, i)}, io);
+  return Qtrue;
+}
+VALUE (rb_io_puts)(int argc, const VALUE *argv, VALUE io) {
+  if (argc == 0) { rb_io_write(io, rb_default_rs); return Qnil; }
+  for (int i = 0; i < argc; i++) {
+    VALUE line = rb_check_string_type(argv[i]);
+    if (NIL_P(line)) {
+      VALUE list = rb_check_array_type(argv[i]);
+      if (!NIL_P(list)) { rb_exec_recursive(put_all, list, io); continue; }
+      line = rb_obj_as_string(argv[i]);
+    }
+    long n = RSTRING_LEN(line);
+    if (n > 0 && RSTRING_PTR(line)[n - 1] == '\n') { rb_io_write(io, line); continue; }
+    VALUE both[2] = {line, rb_default_rs};
+    if (rb_obj_method_arity(io, rb_intern("write")) == 1) rb_io_write(io, rb_str_plus(line, rb_default_rs)); else rb_funcallv(io, rb_intern("write"), 2, both);
+  }
+  return Qnil;
+}
 VALUE (rb_file_open)(const char *name, const char *mode) { return rb_file_open_str(rb_str_new_cstr(name), mode); }
 VALUE (rb_file_open_str)(VALUE name, const char *mode) { return bor_call(rb_cFile, "open", 2, name, rb_str_new_cstr(mode)); }
 VALUE (rb_get_path)(VALUE v) { return bor_call(rb_cFile, "path", 1, v); }
@@ -397,7 +438,7 @@ typedef struct Helper {
   void *back_arg, *back_result;
 } Helper;
 static Helper *idle;
-static __thread Helper *helper_here;
+static __thread Helper *helper_here __attribute__((tls_model("initial-exec")));
 static pthread_t engine_thread;
 static void say(Helper *h, char what) { while (write(h->said[1], &what, 1) < 0 && errno == EINTR) {} }
 static void *help(void *p) {
@@ -502,6 +543,18 @@ void *(rb_thread_call_with_gvl)(void *(*f)(void *), void *arg) {
   h->answered = 0;
   pthread_mutex_unlock(&h->lock);
   return h->back_result;
+}
+/* Some C reads a string's length and the like without the lock, which in CRuby is only a look into memory. From a helper
+   it is asked of the engine's thread. */
+uint64_t (*bor_direct)(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e);
+int bor_away(void) { return helper_here != 0; }
+typedef struct { uint32_t op; uint64_t a, b, c, d, e, r; } Asked;
+static void *answer(void *p) { Asked *q = p; q->r = bor_direct(q->op, q->a, q->b, q->c, q->d, q->e); return 0; }
+uint64_t bor_any_thread(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
+  if (__builtin_expect(!helper_here, 1)) return bor_direct(op, a, b, c, d, e);
+  Asked q = {op, a, b, c, d, e, 0};
+  rb_thread_call_with_gvl(answer, &q);
+  return q.r;
 }
 void *(rb_thread_call_without_gvl)(void *(*f)(void *), void *arg, rb_unblock_function_t *ubf, void *arg2) { return rb_nogvl(f, arg, ubf, arg2, 0); }
 void *(rb_thread_call_without_gvl2)(void *(*f)(void *), void *arg, rb_unblock_function_t *ubf, void *arg2) { return rb_nogvl(f, arg, ubf, arg2, RB_NOGVL_INTR_FAIL); }

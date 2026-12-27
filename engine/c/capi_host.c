@@ -64,6 +64,9 @@ int64_t bor_capi_start(const char *path, size_t len, uint64_t away, char *why, s
 }
 
 static void *latest;
+static uint64_t *found;
+static uint64_t count, space;
+static void add(const uint64_t *from, uint64_t n);
 /* Both texts end with a NUL. */
 int64_t bor_capi_open(const char *path, size_t len, const char *init, size_t len2, char *why, size_t room) {
   (void)len; (void)len2;
@@ -81,6 +84,7 @@ int64_t bor_capi_open(const char *path, size_t len, const char *init, size_t len
 
 uint64_t bor_capi_enter(void *spot, uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d, const uint64_t *argv, size_t n) {
   if (op == E_INIT) a = (uint64_t)latest;
+  if (op == E_MARK) { count = 0; b = (uint64_t)add; }
   char *base = bor_stay.base;
   if (!base) bor_stay.base = (char *)__builtin_frame_address(0) + 16;
   cell[0] = (uint64_t)spot - distance;
@@ -91,9 +95,6 @@ uint64_t bor_capi_enter(void *spot, uint32_t op, uint64_t a, uint64_t b, uint64_
 }
 
 /* ---------- collecting ---------- */
-
-static uint64_t *found;
-static uint64_t count, space;
 
 /* Keeps the words that look like a value with a slot. The engine checks the rest. */
 __attribute__((no_sanitize_address)) static void add(const uint64_t *from, uint64_t n) {
@@ -129,9 +130,7 @@ __attribute__((noinline)) uint64_t bor_capi_roots(int32_t strand, uint64_t *n) {
   *n = count;
   return (uint64_t)found;
 }
-uint64_t bor_capi_mark(uint64_t slot, uint64_t *n) {
-  count = 0;
-  lib.mark(slot, add);
+uint64_t bor_capi_marked(uint64_t *n) {
   *n = count;
   return (uint64_t)found;
 }

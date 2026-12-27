@@ -19,8 +19,8 @@ pub shareable extern service Cext {
     fn addr64(@ptr mut b: [u64]) -> u64 = "bor_capi_addr";
     /// The words that may be values on the C stacks and in what C registered.
     fn roots(strand: i32, mut count: u64) -> u64 = "bor_capi_roots";
-    /// Runs an object's mark function and gives what it marked.
-    fn mark(slot: u64, mut count: u64) -> u64 = "bor_capi_mark";
+    /// What the last mark function marked (E_MARK).
+    fn marked(mut count: u64) -> u64 = "bor_capi_marked";
     fn has(slot: u64) -> i32 = "bor_capi_has";
     fn size(slot: u64) -> u64 = "bor_capi_size";
     /// The object is gone: free what it held once the collector is done.
@@ -44,12 +44,14 @@ pub struct Capi {
     call: u32, block: u32,
     /// A global variable was set since C last looked: `rb_stdout` and its like follow.
     stale: bool,
+    /// A mark function is running: no collection starts now.
+    marking: bool,
     /// The error that a C rescue or ensure function is at work on, and the frames and strand it was called from.
     err: u64, err_at: u64, err_in: u32,
     /// Strings that C has locked. They are marked frozen for as long.
     locked: Map<u64, bool>,
 }
-pub fn Capi.new() -> Capi { Capi { spot: Spot { n: 0 }, on: false, allocs: Map.new<u32, u64>(), first: Map.new<u64, u32>(), looked: 0, globals: Map.new<u32, (u64, u64, u64)>(), types: Map.new<u32, u64>(), call: 0, block: 0, stale: false, err: NIL, err_at: 0, err_in: 0, locked: Map.new<u64, bool>() } }
+pub fn Capi.new() -> Capi { Capi { spot: Spot { n: 0 }, on: false, allocs: Map.new<u32, u64>(), first: Map.new<u64, u32>(), looked: 0, globals: Map.new<u32, (u64, u64, u64)>(), types: Map.new<u32, u64>(), call: 0, block: 0, stale: false, marking: false, err: NIL, err_at: 0, err_in: 0, locked: Map.new<u64, bool>() } }
 
 // c/capi.h has the same numbers.
 const E_CALL: u32 = 0
@@ -61,6 +63,7 @@ const E_GET: u32 = 5
 const E_SET: u32 = 6
 const E_END: u32 = 7
 const E_START: u32 = 8
+const E_MARK: u32 = 9
 
 /// What a function of ours returns to C for an error, and what C returns to us for one.
 pub const FAIL: u64 = 18446744073709551360
@@ -251,8 +254,14 @@ fn capi_memsize(mut vm: Vm, a: Args) -> u64 needs { Os } {
 /// What a C object holds, by its own mark function.
 @inline(never) pub fn Vm.capi_mark(mut vm: Vm, i: u64) needs { Os } {
     if Cext.has(i) == 0 { return }
+    // It may ask the engine things, as long as nothing is made.
+    let keep = vm.now
+    vm.capi.marking = true
+    let _ = vm.into_c(E_MARK, i, 0, 0, 0, []) ?? 0
+    vm.capi.marking = false
+    vm.now = keep
     let n = 0u64
-    let at = Cext.mark(i, mut n)
+    let at = Cext.marked(mut n)
     vm.mark_words(at, n)
 }
 /// An object's slot is free.
@@ -274,7 +283,7 @@ fn bor_api(op: u32, a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
         let p: std.ffi.MutPtr<Vec<Vm>> = std.ffi.MutPtr.from_raw(Cext.cell())
         let vm = p.take()
         let held = vm[0].heap.held.len()
-        if vm[0].heap.born >= vm[0].heap.limit { vm[0].capi_collect() }
+        if vm[0].heap.born >= vm[0].heap.limit && !vm[0].capi.marking { vm[0].capi_collect() }
         let r = try { capi_op(mut vm[0], op, a, b, c, d, e)? } catch { Rb { .. } => FAIL }
         // C keeps on its stack what it still needs.
         vm[0].heap.held.truncate(held)
@@ -941,6 +950,9 @@ fn c_weigh(mut vm: Vm, bytes: u64) -> u64 { vm.heap.weigh(bytes / 64); 0 }
 /// Let the other threads have a turn, and look at interrupts.
 /// c: check_ints
 fn c_check_ints(mut vm: Vm) -> u64 needs { Os } fails { Rb } { if vm.strands.many { vm.give_way() }; vm.poked(false)?; 0 }
+/// How much an IO has read ahead.
+/// c: io_ahead
+fn c_io_ahead(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { let f = vm.io_made(v)?; vm.io.files[f].r.left() + vm.io.files[f].c.left() }
 /// How many threads there are.
 /// c: thread_count
 fn c_thread_count(mut vm: Vm) -> u64 { let n = 0u64; for t in vm.strands.threads { if t.live { n = n + 1 } }; n }

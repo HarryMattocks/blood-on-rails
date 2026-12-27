@@ -6,6 +6,7 @@ static VALUE add(VALUE self, VALUE a, VALUE b) { return LONG2NUM(NUM2LONG(a) + N
 static VALUE count(int argc, VALUE *argv, VALUE self) { return rb_ary_new_from_values(argc, argv); }
 static VALUE all(VALUE self, VALUE args) { return args; }
 static VALUE greet(VALUE self, VALUE name) { StringValue(name); return rb_sprintf("hello %" PRIsVALUE ", %+" PRIsVALUE ", %05d, %-4s|", name, name, 42, "ab"); }
+static VALUE floats(VALUE self, VALUE x) { double d = NUM2DBL(x); return rb_sprintf("%f|%8.2f|%-8.1e|%+g|%08.1f|% f", d, d, d, d, d, d); }
 static VALUE consts(VALUE self) { return rb_ary_new_from_args(9, Qnil, Qtrue, Qfalse, INT2FIX(-7), DBL2NUM(1.5), DBL2NUM(1e300), LONG2NUM(LONG_MAX), ULL2NUM(ULLONG_MAX), ID2SYM(rb_intern("abc"))); }
 static VALUE types(VALUE self, VALUE list) {
   VALUE out = rb_ary_new();
@@ -67,6 +68,7 @@ void Init_basic(void) {
   rb_define_singleton_method(m, "count", count, -1);
   rb_define_singleton_method(m, "all", all, -2);
   rb_define_singleton_method(m, "greet", greet, 1);
+  rb_define_singleton_method(m, "floats", floats, 1);
   rb_define_singleton_method(m, "consts", consts, 0);
   rb_define_singleton_method(m, "types", types, 1);
   rb_define_singleton_method(m, "twice", twice, 0);
