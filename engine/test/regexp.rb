@@ -140,3 +140,8 @@ e { Regexp.new("".dup.force_encoding("UTF-16LE"), Regexp::FIXEDENCODING) =~ " " 
 e { /a/ =~ "a".encode("UTF-16LE") }
 e { [/日/ =~ "あ日".encode("EUC-JP"), 1] }
 3.times { |i| /l(.)/ =~ "é" if i == 1; e { /l(.)/ =~ "a".encode("UTF-16LE") } }
+alias $whole $&
+alias $last_match_too $~
+t { "abc" =~ /b/; [$whole, $last_match_too] }
+e { $whole = 1 }
+t { $last_match_too = /c/.match("abc"); $& }

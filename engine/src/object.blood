@@ -1218,7 +1218,7 @@ pub fn Vm.global_set(mut vm: Vm, id: u32, v: u64) needs { Os } fails { Rb } {
             if v != NIL && kind(v) != K_MATCH { vm.raise("TypeError", "wrong argument type ${if v == TRUE { "true" } else if v == FALSE { "false" } else { vm.class_name(vm.real_class(v)) }} (expected MatchData)")? }
             vm.set_match(v)
         },
-        "$&" | "$`" | "$'" | "$+" => { let _ = vm.raise("NameError", "${vm.syms[n.to_u64()]} is a read-only variable")? },
+        "$&" | "$`" | "$'" | "$+" => { let _ = vm.raise("NameError", "${vm.syms[id.to_u64()]} is a read-only variable")? },
         "$=" => (),
         _ => { vm.globals.insert(n, v) },
     }

@@ -20,6 +20,7 @@ const SEEN: u64 = 128
 pub shareable extern service Onig {
     fn new(src: [u8], enc: i32, how: i32, options: i32, verbose: i32, mut info: [i32]) -> u64 = "bor_re_new";
     fn free(p: u64) = "bor_re_free";
+    fn size(p: u64) -> u64 = "bor_re_size";
     fn share(p: u64) -> u64 = "bor_re_share";
     fn search(p: u64, src: [u8], text: [u8], q: Search, mut regs: [i64]) -> i64 = "bor_re_search";
     fn take(which: i32, mut out: [u8]) -> u64 = "bor_re_take";
@@ -130,6 +131,7 @@ fn Vm.re_compile(mut vm: Vm, re: u64, text: u64, given: u32) needs { Os } fails 
         vm.strs[slot(e)].enc = enc
         vm.raise_text("RegexpError", e)?
     }
+    vm.heap.born = vm.heap.born + Onig.size(p) / 64
     let opts = (info[1] | info[3] & 7).to_u32()
     vm.regs[r].pattern = p
     vm.regs[r].enc = info[0].to_u8()
