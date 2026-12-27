@@ -1,0 +1,36 @@
+/// Ruby values. A value is a tagged u64: `n << 1 | 1` is an integer, low bits `10` an inline float,
+/// low bits `00` a kind (bits 2 to 7) with a slot number above it.
+namespace rb
+
+pub const FALSE: u64 = 0
+pub const NIL: u64 = 256
+pub const TRUE: u64 = 512
+pub const UNDEF: u64 = 768
+
+pub const K_SPECIAL: u64 = 0
+pub const K_SYM: u64 = 1
+pub const K_STR: u64 = 2
+pub const K_ARRAY: u64 = 3
+pub const K_HASH: u64 = 4
+pub const K_OBJECT: u64 = 5
+pub const K_CLASS: u64 = 6
+pub const K_PROC: u64 = 7
+pub const K_RANGE: u64 = 8
+pub const K_FLOAT: u64 = 9
+pub const K_BIG: u64 = 10
+pub const K_REGEXP: u64 = 11
+pub const K_ENV: u64 = 12
+pub const K_METHOD: u64 = 13
+
+@inline pub fn ref(kind: u64, slot: u64) -> u64 { slot << 8 | kind << 2 }
+@inline pub fn slot(v: u64) -> u64 { v >> 8 }
+@inline pub fn truthy(v: u64) -> bool { v & 18446744073709551359 != 0 }
+@inline pub fn of_bool(b: bool) -> u64 { if b { TRUE } else { FALSE } }
+@inline pub fn is_int(v: u64) -> bool { v & 1 == 1 }
+@inline pub fn is_float(v: u64) -> bool { v & 3 == 2 || (v & 255 == K_FLOAT << 2) }
+/// The kind of a value that is not an integer or an inline float.
+@inline pub fn kind(v: u64) -> u64 { if v & 3 != 0 { 63 } else { v >> 2 & 63 } }
+@inline @overflow(wrap) pub fn int(n: i64) -> u64 { n.to_u64() << 1 | 1 }
+@inline pub fn to_int(v: u64) -> i64 { v.to_i64() >> 1 }
+/// Whether an integer fits the tag, which leaves 63 bits.
+@inline pub fn fits(n: i64) -> bool { n >= -4611686018427387904 && n <= 4611686018427387903 }

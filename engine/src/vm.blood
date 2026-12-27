@@ -1,0 +1,474 @@
+/// The engine's state: objects by kind, classes, and the stack of Ruby frames.
+namespace rb
+
+/// A Ruby error, break, throw or return is on its way up. What it is, is in `Vm.pending`.
+pub struct Rb { n: u8 }
+
+/// What built-in methods may ask of the machine.
+pub bundle Os = { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock }
+
+pub struct Str { b: Vec<u8>, enc: u8, frozen: bool, cls: u32 }
+pub struct Arr { v: Vec<u64>, frozen: bool, cls: u32 }
+/// Insertion order in `keys`, with UNDEF where a pair was deleted. `codes` holds each key's hash.
+/// `table` is empty for a small hash, else open addressing over pair numbers plus one.
+pub struct Hsh { keys: Vec<u64>, vals: Vec<u64>, codes: Vec<u64>, table: Vec<u32>, live: u64, preset: u64, maker: u64, frozen: bool, cls: u32, by_id: bool, kw: bool }
+pub struct Obj { cls: u32, frozen: bool, iv: Vec<u64> }
+pub struct Rng { a: u64, b: u64, open: bool }
+/// Local variables. `serial` is the frame they belong to and `home` the method a `return` here leaves.
+pub struct Env { v: Vec<u64>, up: u64, blk: u64, serial: u64, home: u64, me: u64, meth: u32, cref: u32, last: u64,
+    /// A block or binding holds this, so it outlives its frame.
+    kept: bool,
+}
+
+/// What a built-in is called with: the receiver is `st[at]` and the arguments follow it.
+@derive(Copy) pub struct Args { at: u64, n: u64, blk: u64 }
+
+pub struct Class {
+    name: str, up: u32, module: bool, single: bool, attached: u64, frozen: bool,
+    methods: Map<u32, u32>, consts: Map<u32, u64>, cvars: Map<u32, u64>,
+    includes: Vec<u32>, prepends: Vec<u32>, subs: Vec<u32>,
+    mro: Vec<u32>, shape: Map<u32, u32>, meta: u32, iv: Map<u32, u64>, base: u64,
+}
+
+@derive(Copy, Eq) pub enum How { Code, Native, Reader, Writer, Proc, Gone }
+@derive(Copy) pub struct Method { how: How, a: u32, val: u64, owner: u32, name: u32, vis: u8, cref: u32, arity: i32 }
+
+/// A class body, or with `eval` the scope of an instance_eval or class_eval, which constants look past.
+@derive(Copy) pub struct Cref { cls: u32, up: u32, eval: bool }
+
+/// `native` 0 is a block of bytecode; 1 calls method `val` on its first argument; 2 calls the method object `val`.
+@derive(Copy) pub struct Prc { iseq: u32, env: u64, me: u64, lambda: bool, meth: u32, cref: u32, native: u8, val: u64, cls: u32,
+    /// Written as a block at the call being made, not passed with `&`.
+    here: bool = false,
+}
+@derive(Copy) pub struct Mth { me: u64, meth: u32, bound: bool }
+
+@derive(Copy) pub struct Frame {
+    iseq: u32, pc: u32, base: u32, me: u64, env: u64, meth: u32, cref: u32, serial: u64,
+    /// The frame a `return` here leaves: this one for methods and lambdas, the enclosing method for blocks.
+    home: u64,
+    /// NEW keeps the receiver as the result, LAMBDA checks arguments, HANDLER is a rescue or ensure body.
+    flags: u8, vis: u8, err: u64,
+}
+pub const F_NEW: u8 = 1
+pub const F_BLOCK: u8 = 2
+pub const F_HANDLER: u8 = 4
+pub const F_LAMBDA: u8 = 8
+pub const F_DROP: u8 = 16
+
+@derive(Copy, Eq) pub enum Kind { Raise, Break, Next, Return, Retry, Redo, Throw }
+/// `target` is a frame's serial, or 0 for the nearest frame that can take it.
+@derive(Copy) pub struct Pending { kind: Kind, val: u64, target: u64, iseq: u32 }
+
+pub struct Site { mid: u32, flags: u32, argc: u32, keys: Vec<u64>, cls: u32, epoch: u32, meth: u32 }
+
+/// Methods and names the engine itself uses, looked up once.
+pub struct Names {
+    initialize: u32, method_missing: u32, to_s: u32, inspect: u32, eqq: u32, eq: u32, eql: u32, hash: u32, call: u32,
+    respond_to_missing: u32, message: u32, to_ary: u32, to_a: u32, to_proc: u32, inherited: u32, const_missing: u32,
+    included: u32, method_added: u32, singleton_method_added: u32, to_hash: u32, to_str: u32, allocate: u32, cmp: u32,
+    each: u32, backtrace: u32, coerce: u32, new: u32, pow_rational: u32, to_int: u32, to_sym: u32, exception: u32, at_message: u32, at_backtrace: u32, at_cause: u32,
+}
+
+pub struct Classes {
+    basic: u32, object: u32, module: u32, class: u32, kernel: u32, comparable: u32, enumerable: u32, nil: u32, tru: u32,
+    fals: u32, integer: u32, float: u32, numeric: u32, string: u32, symbol: u32, array: u32, hash: u32, range: u32, proc: u32,
+    method: u32, umethod: u32, exception: u32, regexp: u32, binding: u32, core: u32,
+}
+
+pub struct Vm {
+    im: Image,
+    strs: Vec<Str>, arrs: Vec<Arr>, hshs: Vec<Hsh>, objs: Vec<Obj>, rngs: Vec<Rng>, envs: Vec<Env>, prcs: Vec<Prc>,
+    mths: Vec<Mth>, flts: Vec<f64>, bigs: Vec<std.bigint.BigInt>, classes: Vec<Class>, methods: Vec<Method>, crefs: Vec<Cref>,
+    syms: Vec<str>, sym_ids: Map<str, u32>, sym_of: Vec<u32>, lits: Vec<u64>,
+    iseqs: Vec<Iseq>, iseq_at: Vec<u32>, sites: Vec<Site>, once: Map<u64, u64>,
+    st: Vec<u64>, frames: Vec<Frame>, serial: u64, spare: Vec<u32>,
+    globals: Map<u32, u64>, extra: Map<u64, Map<u32, u64>>, frozen: Map<u64, bool>,
+    pending: Vec<Pending>, now: Pending, epoch: u32, kw: u64, err: u64, depth: u32,
+    n: Names, c: Classes, main: u64, out: std.bytes.Bytes, loaded: Map<str, bool>, args: Vec<str>, native: u32, showing: Vec<u64>, feature: Vec<str>, galias: Map<u32, u32>,
+    /// Show the engine's own Ruby in backtraces.
+    debug: bool,
+    heap: Heap,
+}
+
+// ---------- making objects ----------
+
+pub fn Vm.str_new(mut vm: Vm, b: [u8]) -> u64 {
+    vm.str_put(move Str { b: b.to_vec(), enc: 1, frozen: false, cls: 0 })
+}
+
+pub fn Vm.str_own(mut vm: Vm, move b: Vec<u8>) -> u64 {
+    vm.str_put(move Str { b: move b, enc: 1, frozen: false, cls: 0 })
+}
+
+pub fn Vm.text(mut vm: Vm, s: str) -> u64 { vm.str_new(s) }
+
+pub fn Vm.arr_new(mut vm: Vm, move v: Vec<u64>) -> u64 {
+    vm.arr_put(move Arr { v: move v, frozen: false, cls: 0 })
+}
+
+pub fn Vm.hash_new(mut vm: Vm) -> u64 {
+    vm.hsh_put(move Hsh { keys: [], vals: [], codes: [], table: [], live: 0, preset: NIL, maker: NIL, frozen: false, cls: 0, by_id: false, kw: false })
+}
+
+pub fn Vm.obj_new(mut vm: Vm, cls: u32) -> u64 {
+    vm.obj_put(move Obj { cls, frozen: false, iv: [] })
+}
+
+pub fn Vm.range_new(mut vm: Vm, a: u64, b: u64, open: bool) -> u64 {
+    vm.rng_put(Rng { a, b, open })
+}
+
+pub fn Vm.float(mut vm: Vm, x: f64) -> u64 {
+    let bits = x.to_bits()
+    let top = bits >> 60 & 7
+    // Exponents near zero fit in the value itself, as in CRuby. The rest, and 0.0, take a slot.
+    if (top == 3 || top == 4) && bits != 3458764513820540928 { return (bits << 3 | bits >> 61) & 18446744073709551612 | 2 }
+    vm.flt_put(x)
+}
+
+pub fn Vm.to_f(vm: Vm, v: u64) -> f64 {
+    if v & 3 == 2 {
+        // The two low bits held the tag; bit 60 of the exponent tells them back.
+        let r = v & 18446744073709551612
+        let lo = 2 - (v >> 63)
+        let w = r | lo
+        return f64.from_bits(w >> 3 | w << 61)
+    }
+    if is_int(v) { return to_int(v).to_f64() }
+    if kind(v) == K_FLOAT { return vm.flts[slot(v)] }
+    if kind(v) == K_BIG { return vm.bigs[slot(v)].to_f64() }
+    0.0
+}
+
+pub fn Vm.big(mut vm: Vm, move n: std.bigint.BigInt) -> u64 {
+    let small = n.to_i64_checked() ?? std.i64.MAX
+    if fits(small) { return int(small) }
+    vm.big_put(move n)
+}
+
+pub fn Vm.num(mut vm: Vm, n: i64) -> u64 { if fits(n) { int(n) } else { vm.big(std.bigint.BigInt.from_i64(n)) } }
+
+pub fn Vm.to_big(vm: Vm, v: u64) -> std.bigint.BigInt { if is_int(v) { std.bigint.BigInt.from_i64(to_int(v)) } else { vm.bigs[slot(v)].clone() } }
+
+// ---------- names ----------
+
+pub fn Vm.intern(mut vm: Vm, s: str) -> u32 {
+    if vm.sym_ids.lookup_str(s) is .Some(id) { return id }
+    let id = vm.syms.len().to_u32()
+    vm.syms.push(s.clone())
+    vm.sym_ids.insert(s.clone(), id)
+    id
+}
+
+@inline pub fn sym(id: u32) -> u64 { ref(K_SYM, id.to_u64()) }
+
+pub fn Vm.sym_text(mut vm: Vm, i: u32) -> u32 {
+    let seen = vm.sym_of[i.to_u64()]
+    if seen != 0 { return seen - 1 }
+    let s = std.text.from_utf8_lossy(vm.im.text(i))
+    let id = vm.intern(s)
+    vm.sym_of[i.to_u64()] = id + 1
+    id
+}
+
+// ---------- classes ----------
+
+pub fn Vm.class_new(mut vm: Vm, name: str, up: u32, module: bool) -> u32 {
+    let id = vm.classes.len().to_u32()
+    let base = if up == 0 { K_OBJECT } else { vm.classes[up.to_u64()].base }
+    vm.classes.push(Class { name: name.clone(), up, module, single: false, attached: 0, frozen: false,
+        methods: Map.new<u32, u32>(), consts: Map.new<u32, u64>(), cvars: Map.new<u32, u64>(),
+        includes: [], prepends: [], subs: [], mro: [], shape: Map.new<u32, u32>(), meta: 0, iv: Map.new<u32, u64>(), base })
+    if up != 0 {
+        vm.classes[up.to_u64()].subs.push(id)
+        vm.classes[id.to_u64()].shape = vm.classes[up.to_u64()].shape.clone()
+    }
+    vm.relink(id)
+    id
+}
+
+@inline pub fn cls_val(c: u32) -> u64 { ref(K_CLASS, c.to_u64()) }
+
+/// Put `m` and what it includes in `out`, unless already there.
+fn Vm.spread(vm: Vm, m: u32, mut out: Vec<u32>, below: u32) {
+    let c = vm.classes[m.to_u64()]
+    for i in 0..c.prepends.len() { vm.spread(c.prepends[c.prepends.len() - 1 - i], mut out, below) }
+    if out.contains(m) || (below != 0 && vm.classes[below.to_u64()].mro.contains(m)) { return }
+    out.push(m)
+    for i in 0..c.includes.len() { vm.spread(c.includes[c.includes.len() - 1 - i], mut out, below) }
+}
+
+/// Work out the order methods are looked up in, for a class and everything below it.
+pub fn Vm.relink(mut vm: Vm, id: u32) {
+    vm.epoch = vm.epoch + 1
+    let mro: Vec<u32> = []
+    let up = vm.classes[id.to_u64()].up
+    let c = vm.classes[id.to_u64()]
+    for i in 0..c.prepends.len() { vm.spread(c.prepends[c.prepends.len() - 1 - i], mut mro, 0) }
+    mro.push(id)
+    for i in 0..c.includes.len() { vm.spread(c.includes[c.includes.len() - 1 - i], mut mro, up) }
+    if up != 0 { for x in vm.classes[up.to_u64()].mro { mro.push(x) } }
+    vm.classes[id.to_u64()].mro = move mro
+    let subs = vm.classes[id.to_u64()].subs.clone()
+    for s in subs { vm.relink(s) }
+}
+
+/// A module changed: relink every class that has it.
+pub fn Vm.relink_users(mut vm: Vm, m: u32) {
+    let hit: Vec<u32> = []
+    for i in 1..vm.classes.len() {
+        if i.to_u32() != m && vm.classes[i].mro.contains(m) { hit.push(i.to_u32()) }
+    }
+    vm.relink(m)
+    for h in hit { vm.relink(h) }
+}
+
+pub fn Vm.class_of(vm: Vm, v: u64) -> u32 {
+    if is_int(v) { return vm.c.integer }
+    if v & 3 == 2 { return vm.c.float }
+    match kind(v) {
+        K_OBJECT => vm.objs[slot(v)].cls,
+        K_STR => { let c = vm.strs[slot(v)].cls; if c == 0 { vm.c.string } else { c } },
+        K_ARRAY => { let c = vm.arrs[slot(v)].cls; if c == 0 { vm.c.array } else { c } },
+        K_HASH => { let c = vm.hshs[slot(v)].cls; if c == 0 { vm.c.hash } else { c } },
+        K_SYM => vm.c.symbol,
+        K_CLASS => {
+            let c = vm.classes[slot(v)]
+            if c.meta != 0 { c.meta } else if c.module { vm.c.module } else { vm.c.class }
+        },
+        K_PROC => { let c = vm.prcs[slot(v)].cls; if c == 0 { vm.c.proc } else { c } },
+        K_RANGE => vm.c.range,
+        K_FLOAT => vm.c.float,
+        K_BIG => vm.c.integer,
+        K_METHOD => if vm.mths[slot(v)].bound { vm.c.method } else { vm.c.umethod },
+        K_ENV => vm.c.binding,
+        _ => match v { NIL => vm.c.nil, TRUE => vm.c.tru, FALSE => vm.c.fals, _ => vm.c.core },
+    }
+}
+
+/// The class without singletons, as `Object#class` gives it.
+pub fn Vm.real_class(vm: Vm, v: u64) -> u32 {
+    let c = vm.class_of(v)
+    while vm.classes[c.to_u64()].single { c = vm.classes[c.to_u64()].up }
+    c
+}
+
+/// An object's own class, made on first use.
+pub fn Vm.singleton(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
+    if kind(v) == K_CLASS {
+        let id = slot(v)
+        if vm.classes[id].meta != 0 { return vm.classes[id].meta }
+        let above = vm.classes[id].up
+        let up = if vm.classes[id].module { vm.c.module } else if above == 0 { vm.c.class } else { vm.singleton(cls_val(above))? }
+        let s = vm.class_new("", up, false)
+        vm.classes[s.to_u64()].single = true
+        vm.classes[s.to_u64()].attached = v
+        vm.classes[id].meta = s
+        vm.epoch = vm.epoch + 1
+        return s
+    }
+    let now = vm.class_of(v)
+    if vm.classes[now.to_u64()].single && vm.classes[now.to_u64()].attached == v { return now }
+    match v { NIL => { return vm.c.nil }, TRUE => { return vm.c.tru }, FALSE => { return vm.c.fals }, _ => () }
+    let s = vm.class_new("", now, false)
+    match kind(v) {
+        K_OBJECT => { vm.objs[slot(v)].cls = s },
+        K_STR => { vm.strs[slot(v)].cls = s },
+        K_ARRAY => { vm.arrs[slot(v)].cls = s },
+        K_HASH => { vm.hshs[slot(v)].cls = s },
+        K_PROC => { vm.prcs[slot(v)].cls = s },
+        _ => { let _ = vm.raise("TypeError", "can't define singleton")? },
+    }
+    vm.classes[s.to_u64()].single = true
+    vm.classes[s.to_u64()].attached = v
+    s
+}
+
+pub fn Vm.is_a(vm: Vm, v: u64, c: u32) -> bool { vm.classes[vm.class_of(v).to_u64()].mro.contains(c) }
+
+/// Find a method, from the class itself or from what comes after `after` (for super).
+pub fn Vm.find(vm: Vm, cls: u32, mid: u32, after: u32) -> u32 {
+    let mro: [u32] = vm.classes[cls.to_u64()].mro
+    let from: u64 = 0
+    if after != 0 {
+        while from < mro.len() && mro[from] != after { from = from + 1 }
+        from = from + 1
+    }
+    for i in from..mro.len() {
+        if vm.classes[mro[i].to_u64()].methods.lookup(mid) is .Some(m) {
+            return if vm.methods[m.to_u64()].how == .Gone { 0 } else { m }
+        }
+    }
+    0
+}
+
+pub fn Vm.def(mut vm: Vm, cls: u32, mid: u32, m: Method) -> u32 {
+    let id = vm.methods.len().to_u32()
+    vm.methods.push(Method { owner: cls, name: mid, ..m })
+    vm.classes[cls.to_u64()].methods.insert(mid, id)
+    vm.epoch = vm.epoch + 1
+    id
+}
+
+pub fn Vm.const_set(mut vm: Vm, cls: u32, name: str, v: u64) {
+    let id = vm.intern(name)
+    vm.classes[cls.to_u64()].consts.insert(id, v)
+}
+
+/// A class's full name, or `#<Class:...>`.
+pub fn Vm.class_name(vm: Vm, id: u32) -> str {
+    let c = vm.classes[id.to_u64()]
+    if c.single {
+        return if kind(c.attached) == K_CLASS { "#<Class:${vm.class_name(slot(c.attached).to_u32())}>" } else { "#<Class:#<${vm.class_name(vm.real_class(c.attached))}>>" }
+    }
+    if c.name.len() > 0 { return c.name.clone() }
+    if c.module { "#<Module:0x${hex16(id.to_u64())}>" } else { "#<Class:0x${hex16(id.to_u64())}>" }
+}
+
+pub fn hex16(n: u64) -> str {
+    let b: Vec<u8> = []
+    b.push_hex(n * 8, 16, .Lower)
+    std.text.from_utf8_lossy(b)
+}
+
+pub fn Vm.class_named(mut vm: Vm, name: str) -> u32 {
+    let id = vm.intern(name)
+    if vm.classes[vm.c.object.to_u64()].consts.lookup(id) is .Some(v) { slot(v).to_u32() } else { vm.c.exception }
+}
+
+// ---------- instance variables ----------
+
+pub fn Vm.iv_get(vm: Vm, v: u64, name: u32) -> u64 {
+    match kind(v) {
+        K_OBJECT => {
+            let o = vm.objs[slot(v)]
+            if vm.classes[o.cls.to_u64()].shape.lookup(name) is .Some(i) {
+                if i.to_u64() < o.iv.len() { return o.iv[i.to_u64()] }
+            }
+            UNDEF
+        },
+        K_CLASS => vm.classes[slot(v)].iv.lookup(name) ?? UNDEF,
+        _ => if vm.extra.get_view(v) is .Some(m) { m.lookup(name) ?? UNDEF } else { UNDEF },
+    }
+}
+
+pub fn Vm.iv_set(mut vm: Vm, v: u64, name: u32, x: u64) needs { Os } fails { Rb } {
+    if vm.is_frozen(v) { vm.frozen_error(v)? }
+    vm.iv_put(v, name, x)
+}
+
+/// Set an instance variable, frozen or not.
+pub fn Vm.iv_put(mut vm: Vm, v: u64, name: u32, x: u64) {
+    match kind(v) {
+        K_OBJECT => {
+            let cls = vm.objs[slot(v)].cls.to_u64()
+            let at = match vm.classes[cls].shape.lookup(name) {
+                .Some(i) => i.to_u64(),
+                .None => {
+                    let i = vm.classes[cls].shape.len()
+                    vm.classes[cls].shape.insert(name, i.to_u32())
+                    i
+                },
+            }
+            while vm.objs[slot(v)].iv.len() <= at { vm.objs[slot(v)].iv.push(UNDEF) }
+            vm.objs[slot(v)].iv[at] = x
+        },
+        K_CLASS => { vm.classes[slot(v)].iv.insert(name, x) },
+        _ => {
+            let i = vm.extra.ensure(v, Map.new<u32, u64>())
+            vm.extra.with_value_mut(i) { mut m => m.insert(name, x) }
+        },
+    }
+}
+
+pub fn Vm.is_frozen(vm: Vm, v: u64) -> bool {
+    match kind(v) {
+        K_OBJECT => vm.objs[slot(v)].frozen,
+        K_STR => vm.strs[slot(v)].frozen,
+        K_ARRAY => vm.arrs[slot(v)].frozen,
+        K_HASH => vm.hshs[slot(v)].frozen,
+        K_CLASS => vm.classes[slot(v)].frozen,
+        K_PROC => false,
+        K_ENV => false,
+        K_METHOD => false,
+        _ => true,
+    }
+}
+
+pub fn Vm.frozen_error(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    let what = vm.inspect(v)?
+    let name = vm.class_name(vm.real_class(v))
+    vm.raise("FrozenError", "can't modify frozen $name: $what")?
+}
+
+// ---------- errors ----------
+
+/// Raise an error of a built-in class. This never returns, whatever its type says.
+pub fn Vm.raise(mut vm: Vm, cls: str, msg: str) -> u64 needs { Os } fails { Rb } {
+    let c = vm.class_named(cls)
+    let e = vm.obj_new(c)
+    let text = vm.text(msg)
+    vm.iv_put(e, vm.n.at_message, text)
+    vm.raise_value(e)?
+}
+
+pub fn Vm.raise_value(mut vm: Vm, e: u64) -> u64 needs { Os } fails { Rb } {
+    vm.hold(e)
+    fail Rb { n: 0 }
+}
+
+/// Note where an error comes from and make it the one on its way up.
+@inline(never) fn Vm.hold(mut vm: Vm, e: u64) {
+    let bt = vm.n.at_backtrace
+    if vm.iv_get(e, bt) == UNDEF && !vm.is_frozen(e) {
+        let lines = vm.backtrace(0)
+        vm.iv_put(e, bt, lines)
+        let cause = vm.n.at_cause
+        let seen = vm.current_error()
+        if vm.iv_get(e, cause) == UNDEF && seen != e { vm.iv_put(e, cause, seen) }
+    }
+    vm.now = Pending { kind: .Raise, val: e, target: 0, iseq: 0 }
+}
+
+/// The error the nearest rescue or ensure body is handling: `$!`.
+pub fn Vm.current_error(vm: Vm) -> u64 {
+    let i = vm.frames.len()
+    while i > 0 {
+        i = i - 1
+        let f = vm.frames[i]
+        if f.flags & F_HANDLER != 0 && f.err != NIL { return f.err }
+    }
+    NIL
+}
+
+pub fn Vm.line_of(vm: Vm, iseq: u32, pc: u32) -> u32 {
+    let s = vm.iseqs[iseq.to_u64()]
+    let line = s.line
+    let i: u64 = 0
+    while i + 1 < s.lines.len() {
+        if s.lines[i] >= pc { break }
+        line = s.lines[i + 1]
+        i = i + 2
+    }
+    line
+}
+
+pub fn Vm.backtrace(mut vm: Vm, skip: u64) -> u64 {
+    let out: Vec<u64> = []
+    let i = vm.frames.len()
+    let left = skip
+    while i > 0 {
+        i = i - 1
+        let f = vm.frames[i]
+        if left > 0 { left = left - 1; continue }
+        let s = vm.iseqs[f.iseq.to_u64()]
+        let path = std.text.from_utf8_lossy(vm.im.text(s.path))
+        if path == "<engine>" && !vm.debug { continue }
+        let name = std.text.from_utf8_lossy(vm.im.text(s.name))
+        let line = vm.line_of(f.iseq, f.pc)
+        let entry = vm.text("$path:$line:in `$name'")
+        out.push(entry)
+    }
+    vm.arr_new(move out)
+}

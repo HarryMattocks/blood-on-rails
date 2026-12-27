@@ -1,0 +1,147 @@
+/// The bytecode image that pack.rb writes. Methods are decoded the first time they run.
+namespace rb
+
+pub struct BadImage { why: str }
+
+pub struct Catch { kind: u32, iseq: u32, from: u32, to: u32, cont: u32, sp: u32 }
+
+pub struct Key { name: u32, preset: u32 }
+
+/// One method, block, class body or file. Slots are one higher than their number, 0 for none.
+pub struct Iseq {
+    kind: u32, name: u32, path: u32, line: u32, locals: u32, stack: u32,
+    lead: u32, opts: Vec<u32>, rest: u32, posts: u32, post_at: u32,
+    keys: Vec<Key>, required: u32, kwbits: u32, kwrest: u32, block: u32, flags: u32,
+    names: Vec<u32>, code: Vec<u32>, catches: Vec<Catch>, lines: Vec<u32>,
+}
+
+pub struct Call { mid: u32, flags: u32, argc: u32, keys: Vec<u32> }
+
+pub struct Image {
+    bytes: Vec<u8>,
+    strings: Vec<(u32, u32, u32)>,
+    values: Vec<u32>,
+    calls: Vec<Call>,
+    iseqs: Vec<u32>,
+    scripts: Map<str, u32>,
+}
+
+struct Cur { at: u64 }
+
+@inline pub fn word(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | b[at + 1].to_u32() << 8 | b[at + 2].to_u32() << 16 | b[at + 3].to_u32() << 24
+}
+
+fn next(b: [u8], mut c: Cur) -> u32 {
+    let w = word(b, c.at)
+    c.at = c.at + 4
+    w
+}
+
+fn words(b: [u8], mut c: Cur, n: u32) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(n.to_u64())
+    for _ in 0..n { out.push(next(b, mut c)) }
+    out
+}
+
+pub fn Image.load(move bytes: Vec<u8>) -> Image fails { BadImage } {
+    let strings: Vec<(u32, u32, u32)> = []
+    let values: Vec<u32> = []
+    let calls: Vec<Call> = []
+    let iseqs: Vec<u32> = []
+    let scripts: Map<str, u32> = Map.new<str, u32>()
+    if bytes.len() < 12 { fail BadImage { why: "too short" } }
+    let b: [u8] = bytes
+    if word(b, 0) != 1230131010 { fail BadImage { why: "not a Blood on Rails image" } }
+    if word(b, 4) != 1 { fail BadImage { why: "made by another version" } }
+    let c = Cur { at: 8 }
+    for _ in 0..next(b, mut c) {
+        let len = next(b, mut c)
+        let enc = next(b, mut c)
+        strings.push((c.at.to_u32(), len, enc))
+        c.at = c.at + (len.to_u64() + 3) / 4 * 4
+    }
+    for _ in 0..next(b, mut c) {
+        values.push(c.at.to_u32())
+        let extra: u32 = match next(b, mut c) {
+            0 => 0, 1 => 0, 2 => 0,
+            3 => 2, 5 => 2, 8 => 2, 12 => 2, 13 => 2, 11 => 3,
+            9 => word(b, c.at) + 1,
+            10 => word(b, c.at) * 2 + 1,
+            _ => 1,
+        }
+        c.at = c.at + extra.to_u64() * 4
+    }
+    for _ in 0..next(b, mut c) {
+        let mid = next(b, mut c)
+        let flags = next(b, mut c)
+        let argc = next(b, mut c)
+        let n = next(b, mut c)
+        calls.push(Call { mid, flags, argc, keys: words(b, mut c, n) })
+    }
+    for _ in 0..next(b, mut c) {
+        let n = next(b, mut c)
+        iseqs.push(c.at.to_u32())
+        c.at = c.at + n.to_u64() * 4
+    }
+    for _ in 0..next(b, mut c) {
+        let (at, len, _) = strings[next(b, mut c).to_u64()]
+        let key = std.text.from_utf8_lossy(b[at.to_u64()..(at + len).to_u64()])
+        scripts.insert(move key, next(b, mut c))
+    }
+    Image { bytes: move bytes, strings, values, calls, iseqs, scripts }
+}
+
+pub fn Image.text(im: Image, i: u32) -> [u8] {
+    let (at, len, _) = im.strings[i.to_u64()]
+    im.bytes[at.to_u64()..(at + len).to_u64()]
+}
+
+pub fn Image.iseq(im: Image, i: u32) -> Iseq {
+    let b: [u8] = im.bytes
+    let c = Cur { at: im.iseqs[i.to_u64()].to_u64() }
+    let kind = next(b, mut c)
+    let name = next(b, mut c)
+    let path = next(b, mut c)
+    let line = next(b, mut c)
+    let locals = next(b, mut c)
+    let stack = next(b, mut c)
+    let lead = next(b, mut c)
+    let n = next(b, mut c)
+    let opts = words(b, mut c, n)
+    let rest = next(b, mut c)
+    let posts = next(b, mut c)
+    let post_at = next(b, mut c)
+    let nkeys = next(b, mut c)
+    let required = next(b, mut c)
+    let kwbits = next(b, mut c)
+    let keys: Vec<Key> = []
+    for _ in 0..nkeys {
+        let key = next(b, mut c)
+        keys.push(Key { name: key, preset: next(b, mut c) })
+    }
+    let kwrest = next(b, mut c)
+    let block = next(b, mut c)
+    let flags = next(b, mut c)
+    let nnames = next(b, mut c)
+    let names = words(b, mut c, nnames)
+    let ncode = next(b, mut c)
+    let code = words(b, mut c, ncode)
+    let catches: Vec<Catch> = []
+    for _ in 0..next(b, mut c) {
+        let k = next(b, mut c)
+        let iseq = next(b, mut c)
+        let from = next(b, mut c)
+        let to = next(b, mut c)
+        let cont = next(b, mut c)
+        catches.push(Catch { kind: k, iseq, from, to, cont, sp: next(b, mut c) })
+    }
+    let nlines = next(b, mut c)
+    let lines = words(b, mut c, nlines * 2)
+    Iseq { kind, name, path, line, locals, stack, lead, opts, rest, posts, post_at, keys, required, kwbits, kwrest,
+        block, flags, names, code, catches, lines }
+}
+
+/// The word, or eight-byte number, at a byte offset.
+@inline pub fn Image.at(im: Image, at: u64) -> u32 { word(im.bytes, at) }
+pub fn Image.at64(im: Image, at: u64) -> i64 { (word(im.bytes, at).to_u64() | word(im.bytes, at + 4).to_u64() << 32).to_i64() }

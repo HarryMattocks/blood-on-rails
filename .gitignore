@@ -4,3 +4,4 @@ build/
 *.wasm
 *.o
 __pycache__/
+engine/src/natives.blood

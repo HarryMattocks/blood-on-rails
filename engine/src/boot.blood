@@ -1,0 +1,156 @@
+/// Starting up: the classes everything else needs, then the Ruby half of the core.
+namespace rb
+
+const TREE: [(str, str, u64); 36] = [
+    ("Object", "BasicObject", 5), ("Module", "Object", 6), ("Class", "Module", 6), ("NilClass", "Object", 0), ("TrueClass", "Object", 0),
+    ("FalseClass", "Object", 0), ("Numeric", "Object", 5), ("Integer", "Numeric", 0), ("Float", "Numeric", 0), ("String", "Object", 2),
+    ("Symbol", "Object", 0), ("Array", "Object", 3), ("Hash", "Object", 4), ("Range", "Object", 0), ("Proc", "Object", 0), ("Method", "Object", 0),
+    ("UnboundMethod", "Object", 0), ("Regexp", "Object", 0), ("Binding", "Object", 0), ("Exception", "Object", 5), ("ScriptError", "Exception", 5),
+    ("NotImplementedError", "ScriptError", 5), ("LoadError", "ScriptError", 5), ("NoMemoryError", "Exception", 5), ("SystemStackError", "Exception", 5),
+    ("StandardError", "Exception", 5), ("ArgumentError", "StandardError", 5), ("NameError", "StandardError", 5), ("NoMethodError", "NameError", 5),
+    ("RuntimeError", "StandardError", 5), ("FrozenError", "RuntimeError", 5), ("TypeError", "StandardError", 5), ("ZeroDivisionError", "StandardError", 5),
+    ("IndexError", "StandardError", 5), ("RangeError", "StandardError", 5), ("LocalJumpError", "StandardError", 5),
+]
+
+pub fn Vm.new(move im: Image, move args: Vec<str>) -> Vm needs { Os } fails { Rb } {
+    let values = im.values.len()
+    let strings = im.strings.len()
+    let scripts = im.iseqs.len()
+    let vm = Vm {
+        im: move im, strs: [], arrs: [], hshs: [], objs: [], rngs: [], envs: [], prcs: [], mths: [], flts: [], bigs: [],
+        classes: [], methods: [], crefs: [], syms: [], sym_ids: Map.new<str, u32>(), sym_of: Vec.filled<u32>(strings, 0), lits: Vec.filled<u64>(values, UNDEF),
+        iseqs: [], iseq_at: Vec.filled<u32>(scripts, 0), sites: [], once: Map.new<u64, u64>(), st: Vec.with_capacity<u64>(65536), frames: Vec.with_capacity<Frame>(1024), serial: 0,
+        spare: [], globals: Map.new<u32, u64>(), galias: Map.new<u32, u32>(), extra: Map.new<u64, Map<u32, u64>>(), frozen: Map.new<u64, bool>(),
+        pending: [], now: Pending { kind: .Raise, val: NIL, target: 0, iseq: 0 }, epoch: 1, kw: UNDEF, err: NIL, depth: 0,
+        n: Names.none(), c: Classes.none(), main: NIL, out: std.bytes.Bytes.new(), loaded: Map.new<str, bool>(), args: move args, native: 0, showing: [], feature: [], debug: std.sys.Env.var("BOR_DEBUG") is .Some(_), heap: Heap.new(),
+    }
+    vm.names()
+    // Number 0 means "none" for classes, methods and scopes.
+    let _ = vm.class_new("", 0, false)
+    vm.methods.push(Method { how: .Gone, a: 0, val: 0, owner: 0, name: 0, vis: 0, cref: 0, arity: 0 })
+    vm.crefs.push(Cref { cls: 0, up: 0, eval: false })
+    vm.c.basic = vm.class_new("BasicObject", 0, false)
+    vm.classes[vm.c.basic.to_u64()].base = K_OBJECT
+    vm.c.object = vm.class_new("Object", vm.c.basic, false)
+    vm.const_set(vm.c.object, "BasicObject", cls_val(vm.c.basic))
+    vm.const_set(vm.c.object, "Object", cls_val(vm.c.object))
+    for i in 1..TREE.len() {
+        let (name, up, base) = TREE[i]
+        let above = vm.class_named(up)
+        let c = vm.class_new(name, above, false)
+        vm.classes[c.to_u64()].base = base
+        vm.const_set(vm.c.object, name, cls_val(c))
+        if name == "Exception" { vm.c.exception = c }
+    }
+    vm.c.kernel = vm.module_new("Kernel")
+    vm.c.comparable = vm.module_new("Comparable")
+    vm.c.enumerable = vm.module_new("Enumerable")
+    let _ = vm.module_new("Math")
+    let _ = vm.module_new("GC")
+    let rv = vm.class_new("RubyVM", vm.c.object, false)
+    vm.const_set(vm.c.object, "RubyVM", cls_val(rv))
+    vm.c.core = vm.class_new("RubyVM::FrozenCore", vm.c.basic, false)
+    vm.const_set(rv, "FrozenCore", cls_val(vm.c.core))
+    vm.c.module = vm.class_named("Module")
+    vm.c.class = vm.class_named("Class")
+    vm.c.nil = vm.class_named("NilClass")
+    vm.c.tru = vm.class_named("TrueClass")
+    vm.c.fals = vm.class_named("FalseClass")
+    vm.c.numeric = vm.class_named("Numeric")
+    vm.c.integer = vm.class_named("Integer")
+    vm.c.float = vm.class_named("Float")
+    vm.c.string = vm.class_named("String")
+    vm.c.symbol = vm.class_named("Symbol")
+    vm.c.array = vm.class_named("Array")
+    vm.c.hash = vm.class_named("Hash")
+    vm.c.range = vm.class_named("Range")
+    vm.c.proc = vm.class_named("Proc")
+    vm.c.method = vm.class_named("Method")
+    vm.c.umethod = vm.class_named("UnboundMethod")
+    vm.c.regexp = vm.class_named("Regexp")
+    vm.c.binding = vm.class_named("Binding")
+    vm.classes[vm.c.object.to_u64()].includes.push(vm.c.kernel)
+    vm.relink(vm.c.basic)
+    vm.crefs.push(Cref { cls: vm.c.object, up: 0, eval: false })
+    vm.natives()?
+    vm.main = vm.obj_new(vm.c.object)
+    vm
+}
+
+fn Vm.module_new(mut vm: Vm, name: str) -> u32 {
+    let c = vm.class_new(name, 0, true)
+    vm.const_set(vm.c.object, name, cls_val(c))
+    c
+}
+
+/// Put every built-in in its class.
+fn Vm.natives(mut vm: Vm) needs { Os } fails { Rb } {
+    for i in 0..NATIVES.len() {
+        let (path, single, name, id, arity, vis) = NATIVES[i]
+        let c = vm.c.object
+        for part in path.split("::") {
+            let p = vm.intern(part)
+            c = slot(vm.classes[c.to_u64()].consts.lookup(p) ?? cls_val(vm.c.object)).to_u32()
+        }
+        let to = if single { vm.singleton(cls_val(c))? } else { c }
+        let mid = vm.intern(name)
+        vm.def(to, mid, Method { how: .Native, a: id, val: 0, owner: to, name: mid, vis, cref: 0, arity })
+    }
+}
+
+fn Names.none() -> Names {
+    Names { initialize: 0, method_missing: 0, to_s: 0, inspect: 0, eqq: 0, eq: 0, eql: 0, hash: 0, call: 0, respond_to_missing: 0, message: 0, to_ary: 0, to_a: 0, to_proc: 0, inherited: 0, const_missing: 0, included: 0, method_added: 0, singleton_method_added: 0, to_hash: 0, to_str: 0, allocate: 0, cmp: 0, each: 0, backtrace: 0, coerce: 0, new: 0, pow_rational: 0, to_int: 0, to_sym: 0, exception: 0, at_message: 0, at_backtrace: 0, at_cause: 0 }
+}
+fn Classes.none() -> Classes {
+    Classes { basic: 0, object: 0, module: 0, class: 0, kernel: 0, comparable: 0, enumerable: 0, nil: 0, tru: 0, fals: 0, integer: 0, float: 0, numeric: 0, string: 0, symbol: 0, array: 0, hash: 0, range: 0, proc: 0, method: 0, umethod: 0, exception: 0, regexp: 0, binding: 0, core: 0 }
+}
+
+fn Vm.names(mut vm: Vm) {
+    let _ = vm.intern("")
+    vm.n.initialize = vm.intern("initialize")
+    vm.n.method_missing = vm.intern("method_missing")
+    vm.n.to_s = vm.intern("to_s")
+    vm.n.inspect = vm.intern("inspect")
+    vm.n.eqq = vm.intern("===")
+    vm.n.eq = vm.intern("==")
+    vm.n.eql = vm.intern("eql?")
+    vm.n.hash = vm.intern("hash")
+    vm.n.call = vm.intern("call")
+    vm.n.respond_to_missing = vm.intern("respond_to_missing?")
+    vm.n.message = vm.intern("message")
+    vm.n.to_ary = vm.intern("to_ary")
+    vm.n.to_a = vm.intern("to_a")
+    vm.n.to_proc = vm.intern("to_proc")
+    vm.n.inherited = vm.intern("inherited")
+    vm.n.const_missing = vm.intern("const_missing")
+    vm.n.included = vm.intern("included")
+    vm.n.method_added = vm.intern("method_added")
+    vm.n.singleton_method_added = vm.intern("singleton_method_added")
+    vm.n.to_hash = vm.intern("to_hash")
+    vm.n.to_str = vm.intern("to_str")
+    vm.n.allocate = vm.intern("allocate")
+    vm.n.cmp = vm.intern("<=>")
+    vm.n.each = vm.intern("each")
+    vm.n.backtrace = vm.intern("backtrace")
+    vm.n.coerce = vm.intern("coerce")
+    vm.n.new = vm.intern("new")
+    vm.n.pow_rational = vm.intern("__pow_rational")
+    vm.n.to_int = vm.intern("to_int")
+    vm.n.to_sym = vm.intern("to_sym")
+    vm.n.exception = vm.intern("exception")
+    vm.n.at_message = vm.intern("@__message")
+    vm.n.at_backtrace = vm.intern("@__backtrace")
+    vm.n.at_cause = vm.intern("@__cause")
+}
+
+/// Run a script by its name in the image.
+pub fn Vm.script(mut vm: Vm, name: str) -> bool needs { Os } fails { Rb } {
+    if vm.im.scripts.lookup_str(name) is .Some(s) {
+        let body = vm.iseq(s)
+        let stop = vm.frames.len()
+        vm.enter_body(body, vm.main, 1)
+        vm.settle(stop)?
+        return true
+    }
+    false
+}

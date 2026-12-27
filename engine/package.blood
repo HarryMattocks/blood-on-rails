@@ -1,0 +1,4 @@
+Package {
+    name: "rb"
+    entry: "rb.main"
+}

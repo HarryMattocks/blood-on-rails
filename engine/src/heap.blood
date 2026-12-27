@@ -1,0 +1,254 @@
+/// Memory: slots by kind, reused through free lists, and a mark-and-sweep collector.
+///
+/// The collector runs only between instructions. Everything reachable from the engine's state survives. What built-in
+/// code has made or been handed since it started is in `held`, so a built-in may keep values in plain variables
+/// across calls back into Ruby. The one exception: a value read out of another object that Ruby code could then
+/// change. Pass such values to `vm.hold_on(v)`.
+namespace rb
+
+pub struct Heap {
+    /// Free slot numbers and mark bits, by kind.
+    free: Vec<Vec<u32>>, marks: Vec<Vec<u64>>,
+    held: Vec<u64>,
+    /// How much of `held` belongs to built-ins further down.
+    floor: u64,
+    /// Objects made since the last collection, and how many start the next one.
+    born: u64, limit: u64,
+    work: Vec<u64>, runs: u64, live: u64,
+    /// Collect at every chance, to find values the engine forgot to keep.
+    stress: bool,
+}
+const KINDS: u64 = 16
+const LEAST: u64 = 200000
+
+pub fn Heap.new() -> Heap {
+    let free: Vec<Vec<u32>> = []
+    let marks: Vec<Vec<u64>> = []
+    for _ in 0..KINDS { free.push([]); marks.push([]) }
+    Heap { free: move free, marks: move marks, held: [], floor: 0, born: 0, limit: LEAST, work: [], runs: 0, live: 0, stress: false }
+}
+
+/// Keep a value alive until the built-in that is running returns.
+@inline pub fn Vm.hold_on(mut vm: Vm, v: u64) { vm.heap.held.push(v) }
+
+/// A free slot of a kind, or NONE to add one.
+@inline fn Heap.take(mut h: Heap, kind: u64) -> u64 {
+    h.born = h.born + 1
+    let n = h.free[kind].len()
+    if n == 0 { return NONE }
+    let i = h.free[kind][n - 1].to_u64()
+    h.free[kind].truncate(n - 1)
+    i
+}
+
+pub fn Vm.str_put(mut vm: Vm, move x: Str) -> u64 {
+    let i = vm.heap.take(K_STR)
+    if i == NONE { vm.strs.push(move x); i = vm.strs.len() - 1 } else { vm.strs[i] = move x }
+    vm.heap.born = vm.heap.born + vm.strs[i].b.len() / 64
+    let v = ref(K_STR, i)
+    vm.heap.held.push(v)
+    v
+}
+pub fn Vm.arr_put(mut vm: Vm, move x: Arr) -> u64 {
+    let i = vm.heap.take(K_ARRAY)
+    if i == NONE { vm.arrs.push(move x); i = vm.arrs.len() - 1 } else { vm.arrs[i] = move x }
+    vm.heap.born = vm.heap.born + vm.arrs[i].v.len() / 8
+    let v = ref(K_ARRAY, i)
+    vm.heap.held.push(v)
+    v
+}
+pub fn Vm.hsh_put(mut vm: Vm, move x: Hsh) -> u64 {
+    let i = vm.heap.take(K_HASH)
+    if i == NONE { vm.hshs.push(move x); i = vm.hshs.len() - 1 } else { vm.hshs[i] = move x }
+    let v = ref(K_HASH, i)
+    vm.heap.held.push(v)
+    v
+}
+pub fn Vm.obj_put(mut vm: Vm, move x: Obj) -> u64 {
+    let i = vm.heap.take(K_OBJECT)
+    if i == NONE { vm.objs.push(move x); i = vm.objs.len() - 1 } else { vm.objs[i] = move x }
+    let v = ref(K_OBJECT, i)
+    vm.heap.held.push(v)
+    v
+}
+pub fn Vm.rng_put(mut vm: Vm, move x: Rng) -> u64 {
+    let i = vm.heap.take(K_RANGE)
+    if i == NONE { vm.rngs.push(move x); i = vm.rngs.len() - 1 } else { vm.rngs[i] = move x }
+    let v = ref(K_RANGE, i)
+    vm.heap.held.push(v)
+    v
+}
+pub fn Vm.prc_put(mut vm: Vm, move x: Prc) -> u64 {
+    let i = vm.heap.take(K_PROC)
+    if i == NONE { vm.prcs.push(move x); i = vm.prcs.len() - 1 } else { vm.prcs[i] = move x }
+    let v = ref(K_PROC, i)
+    vm.heap.held.push(v)
+    v
+}
+pub fn Vm.mth_put(mut vm: Vm, move x: Mth) -> u64 {
+    let i = vm.heap.take(K_METHOD)
+    if i == NONE { vm.mths.push(move x); i = vm.mths.len() - 1 } else { vm.mths[i] = move x }
+    let v = ref(K_METHOD, i)
+    vm.heap.held.push(v)
+    v
+}
+pub fn Vm.flt_put(mut vm: Vm, move x: f64) -> u64 {
+    let i = vm.heap.take(K_FLOAT)
+    if i == NONE { vm.flts.push(move x); i = vm.flts.len() - 1 } else { vm.flts[i] = move x }
+    let v = ref(K_FLOAT, i)
+    vm.heap.held.push(v)
+    v
+}
+pub fn Vm.big_put(mut vm: Vm, move x: std.bigint.BigInt) -> u64 {
+    let i = vm.heap.take(K_BIG)
+    if i == NONE { vm.bigs.push(move x); i = vm.bigs.len() - 1 } else { vm.bigs[i] = move x }
+    let v = ref(K_BIG, i)
+    vm.heap.held.push(v)
+    v
+}
+@inline fn Heap.mark(mut h: Heap, v: u64) {
+    if v & 3 != 0 { return }
+    let k = v >> 2 & 63
+    if k < K_STR || k == K_CLASS { return }
+    let i = slot(v)
+    let bit = 1u64 << (i & 63)
+    if h.marks[k][i >> 6] & bit != 0 { return }
+    h.marks[k][i >> 6] = h.marks[k][i >> 6] | bit
+    h.live = h.live + 1
+    if k != K_STR && k != K_FLOAT && k != K_BIG { h.work.push(v) }
+}
+
+fn Heap.marked(h: Heap, v: u64) -> bool {
+    if v & 3 != 0 { return true }
+    let k = v >> 2 & 63
+    if k < K_STR || k == K_CLASS { return true }
+    h.marks[k][slot(v) >> 6] >> (slot(v) & 63) & 1 == 1
+}
+
+/// Mark what is waiting, and what that leads to.
+fn Vm.trace(mut vm: Vm) {
+    while vm.heap.work.len() > 0 {
+        let v = vm.heap.work[vm.heap.work.len() - 1]
+        vm.heap.work.truncate(vm.heap.work.len() - 1)
+        let i = slot(v)
+        match kind(v) {
+            K_ARRAY => { for x in vm.arrs[i].v { vm.heap.mark(x) } },
+            K_HASH => {
+                for x in vm.hshs[i].keys { vm.heap.mark(x) }
+                for x in vm.hshs[i].vals { vm.heap.mark(x) }
+                vm.heap.mark(vm.hshs[i].preset)
+                vm.heap.mark(vm.hshs[i].maker)
+            },
+            K_OBJECT => { for x in vm.objs[i].iv { vm.heap.mark(x) } },
+            K_RANGE => { vm.heap.mark(vm.rngs[i].a); vm.heap.mark(vm.rngs[i].b) },
+            K_PROC => { vm.heap.mark(vm.prcs[i].env); vm.heap.mark(vm.prcs[i].me); vm.heap.mark(vm.prcs[i].val) },
+            K_METHOD => { vm.heap.mark(vm.mths[i].me) },
+            K_ENV => {
+                for x in vm.envs[i].v { vm.heap.mark(x) }
+                vm.heap.mark(vm.envs[i].up)
+                vm.heap.mark(vm.envs[i].blk)
+                vm.heap.mark(vm.envs[i].me)
+                vm.heap.mark(vm.envs[i].last)
+            },
+            _ => (),
+        }
+    }
+}
+
+fn size_marks(mut m: Vec<u64>, n: u64) { m.clear(); while m.len() <= n / 64 { m.push(0) } }
+
+/// Free everything that can no longer be reached.
+pub fn Vm.collect(mut vm: Vm) {
+    size_marks(mut vm.heap.marks[K_STR], vm.strs.len())
+    size_marks(mut vm.heap.marks[K_ARRAY], vm.arrs.len())
+    size_marks(mut vm.heap.marks[K_HASH], vm.hshs.len())
+    size_marks(mut vm.heap.marks[K_OBJECT], vm.objs.len())
+    size_marks(mut vm.heap.marks[K_PROC], vm.prcs.len())
+    size_marks(mut vm.heap.marks[K_RANGE], vm.rngs.len())
+    size_marks(mut vm.heap.marks[K_FLOAT], vm.flts.len())
+    size_marks(mut vm.heap.marks[K_BIG], vm.bigs.len())
+    size_marks(mut vm.heap.marks[K_ENV], vm.envs.len())
+    size_marks(mut vm.heap.marks[K_METHOD], vm.mths.len())
+    vm.heap.live = 0
+    vm.mark_roots()
+    vm.trace()
+    vm.mark_extras()
+    // What is not marked goes back to its free list.
+    vm.heap.free[K_STR].clear()
+    for i in 0..vm.strs.len() { if !bit(vm.heap.marks[K_STR], i) { if vm.strs[i].b.cap() > 0 { vm.strs[i] = Str { b: [], enc: 1, frozen: false, cls: 0 } }; vm.heap.free[K_STR].push(i.to_u32()) } }
+    vm.heap.free[K_ARRAY].clear()
+    for i in 0..vm.arrs.len() { if !bit(vm.heap.marks[K_ARRAY], i) { if vm.arrs[i].v.cap() > 0 { vm.arrs[i] = Arr { v: [], frozen: false, cls: 0 } }; vm.heap.free[K_ARRAY].push(i.to_u32()) } }
+    vm.heap.free[K_HASH].clear()
+    for i in 0..vm.hshs.len() { if !bit(vm.heap.marks[K_HASH], i) { vm.hshs[i] = Hsh { keys: [], vals: [], codes: [], table: [], live: 0, preset: NIL, maker: NIL, frozen: false, cls: 0, by_id: false, kw: false }; vm.heap.free[K_HASH].push(i.to_u32()) } }
+    vm.heap.free[K_OBJECT].clear()
+    for i in 0..vm.objs.len() { if !bit(vm.heap.marks[K_OBJECT], i) { if vm.objs[i].iv.cap() > 0 { vm.objs[i] = Obj { cls: 0, frozen: false, iv: [] } }; vm.heap.free[K_OBJECT].push(i.to_u32()) } }
+    vm.heap.free[K_RANGE].clear()
+    for i in 0..vm.rngs.len() { if !bit(vm.heap.marks[K_RANGE], i) { vm.heap.free[K_RANGE].push(i.to_u32()) } }
+    vm.heap.free[K_PROC].clear()
+    for i in 0..vm.prcs.len() { if !bit(vm.heap.marks[K_PROC], i) { vm.heap.free[K_PROC].push(i.to_u32()) } }
+    vm.heap.free[K_METHOD].clear()
+    for i in 0..vm.mths.len() { if !bit(vm.heap.marks[K_METHOD], i) { vm.heap.free[K_METHOD].push(i.to_u32()) } }
+    vm.heap.free[K_FLOAT].clear()
+    for i in 0..vm.flts.len() { if !bit(vm.heap.marks[K_FLOAT], i) { vm.heap.free[K_FLOAT].push(i.to_u32()) } }
+    vm.heap.free[K_BIG].clear()
+    for i in 0..vm.bigs.len() { if !bit(vm.heap.marks[K_BIG], i) { vm.bigs[i] = std.bigint.BigInt.zero(); vm.heap.free[K_BIG].push(i.to_u32()) } }
+    let envs = std.mem.take(mut vm.heap.free[K_ENV])
+    envs.clear()
+    for i in 0..vm.envs.len() { if !bit(vm.heap.marks[K_ENV], i) { vm.envs[i].v.clear(); envs.push(i.to_u32()) } }
+    vm.heap.free[K_ENV] = move envs
+    vm.heap.runs = vm.heap.runs + 1
+    vm.heap.born = 0
+    vm.heap.limit = if vm.heap.stress { 1 } else { std.num.max(LEAST, vm.heap.live) }
+}
+
+@inline fn bit(m: [u64], i: u64) -> bool { m[i >> 6] >> (i & 63) & 1 == 1 }
+
+fn Vm.mark_roots(mut vm: Vm) {
+    for x in vm.st { vm.heap.mark(x) }
+    for i in 0..vm.heap.held.len() { let x = vm.heap.held[i]; vm.heap.mark(x) }
+    for f in vm.frames { vm.heap.mark(f.me); vm.heap.mark(f.env); vm.heap.mark(f.err) }
+    for x in vm.lits { vm.heap.mark(x) }
+    for m in vm.methods { vm.heap.mark(m.val) }
+    for x in vm.showing { vm.heap.mark(x) }
+    for x in vm.globals.values_view() { vm.heap.mark(x) }
+    for x in vm.once.values_view() { vm.heap.mark(x) }
+    for p in vm.pending { vm.heap.mark(p.val) }
+    vm.heap.mark(vm.now.val)
+    vm.heap.mark(vm.main)
+    for c in vm.classes {
+        vm.heap.mark(c.attached)
+        for x in c.consts.values_view() { vm.heap.mark(x) }
+        for x in c.cvars.values_view() { vm.heap.mark(x) }
+        for x in c.iv.values_view() { vm.heap.mark(x) }
+    }
+}
+
+/// Instance variables of values that have no room for their own live as long as the value does.
+fn Vm.mark_extras(mut vm: Vm) {
+    let more = true
+    while more {
+        let before = vm.heap.live
+        for i in 0..vm.extra.len() {
+            if vm.heap.marked(vm.extra.keys_view()[i]) { for x in vm.extra.values_view()[i].values_view() { vm.heap.mark(x) } }
+        }
+        vm.trace()
+        more = vm.heap.live != before
+    }
+    if vm.extra.len() > 0 {
+        let gone: Vec<u64> = []
+        for k in vm.extra.keys_view() { if !vm.heap.marked(k) { gone.push(k) } }
+        for k in gone { let _ = vm.extra.remove(k) }
+    }
+    if vm.frozen.len() > 0 {
+        let gone: Vec<u64> = []
+        for k in vm.frozen.keys_view() { if !vm.heap.marked(k) { gone.push(k) } }
+        for k in gone { let _ = vm.frozen.remove(k) }
+    }
+}
+
+/// rb: GC.start/-1
+fn gc_start(mut vm: Vm, a: Args) -> u64 { vm.heap.born = vm.heap.limit; NIL }
+/// rb: GC.count/0
+fn gc_count(mut vm: Vm, a: Args) -> u64 { int(vm.heap.runs.to_i64()) }
+/// rb: GC.__live/0
+fn gc_live(mut vm: Vm, a: Args) -> u64 { int(vm.heap.live.to_i64()) }

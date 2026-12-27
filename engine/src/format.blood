@@ -1,0 +1,214 @@
+/// `format`, also called `sprintf` and `String#%`.
+namespace rb
+
+struct Spec { minus: bool, plus: bool, space: bool, zero: bool, alt: bool, width: i64, prec: i64 }
+
+/// Pad `body` to the width. `sign` stays in front of zeros.
+fn pad(mut out: std.bytes.Bytes, s: Spec, sign: str, body: str, zeros: bool) {
+    let n = sign.char_count().to_i64() + body.char_count().to_i64()
+    let gap = std.num.max(s.width - n, 0)
+    if s.minus { out.push_str(sign); out.push_str(body); for _ in 0..gap { out.push_byte(' ') } }
+    else if zeros { out.push_str(sign); for _ in 0..gap { out.push_byte('0') }; out.push_str(body) }
+    else { for _ in 0..gap { out.push_byte(' ') }; out.push_str(sign); out.push_str(body) }
+}
+
+fn trim_zeros(s: str) -> str {
+    if !s.contains(".") { return s.clone() }
+    let b: [u8] = s
+    let n = b.len()
+    while n > 0 && b[n - 1] == '0' { n = n - 1 }
+    if n > 0 && b[n - 1] == '.' { n = n - 1 }
+    s[0..n].clone()
+}
+
+/// C's `%e`: at least two digits of exponent.
+fn sci(x: f64, digits: u64) -> str {
+    let s = std.text.fmt_f64_sci(x, digits)
+    let at = s.find("e") ?? s.len()
+    if at == s.len() { return s }
+    let exp = s[at + 1..s.len()].clone()
+    let minus = exp.starts_with("-")
+    let num = if minus || exp.starts_with("+") { exp[1..exp.len()].clone() } else { exp }
+    "${s[0..at]}e${if minus { "-" } else { "+" }}${if num.len() < 2 { "0" } else { "" }}$num"
+}
+
+fn general(x: f64, prec: i64, alt: bool) -> str {
+    let p = if prec < 0 { 6 } else if prec == 0 { 1 } else { prec }
+    if x == 0.0 { return "0" }
+    let e = sci(x, (p - 1).to_u64())
+    let at = e.find("e") ?? 0
+    let exp = std.num.parse_i64(if e.byte(at + 1) == '+' { e[at + 2..e.len()] } else { e[at + 1..e.len()] }) ?? 0
+    if exp < -4 || exp >= p {
+        if alt { return e }
+        let mantissa = e[0..at].clone()
+        let out = trim_zeros(mantissa)
+        out.push(e[at..e.len()])
+        return out
+    }
+    let f = std.text.fmt_f64_fixed_ties_even(x, (p - 1 - exp).to_u64())
+    if alt { f } else { trim_zeros(f) }
+}
+
+/// rb: RubyVM::FrozenCore#core#sprintf/-2 -Kernel#format/-2 -Kernel#sprintf/-2
+fn k_format(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.want_str(vm.st[a.at + 1])?
+    let out = std.bytes.Bytes.new()
+    let src = vm.strs[slot(f)].b.clone()
+    let next: u64 = 2
+    let named = NIL
+    let i: u64 = 0
+    while i < src.len() {
+        if src[i] != '%' { out.push_byte(src[i]); i = i + 1; continue }
+        i = i + 1
+        let s = Spec { minus: false, plus: false, space: false, zero: false, alt: false, width: 0, prec: -1 }
+        let val = UNDEF
+        let done = false
+        while !done {
+            if i >= src.len() { vm.raise("ArgumentError", "incomplete format specifier; use %% (double %) instead")? }
+            let c = src[i]
+            i = i + 1
+            match c {
+                '-' => { s.minus = true }, '+' => { s.plus = true }, ' ' => { s.space = true }, '0' => { s.zero = true }, '#' => { s.alt = true },
+                '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => {
+                    let n = (c - '0').to_i64()
+                    while i < src.len() && digit(src[i]) { n = n * 10 + (src[i] - '0').to_i64(); i = i + 1 }
+                    if i < src.len() && src[i] == '$' { i = i + 1; val = vm.format_arg(a, n.to_u64() + 1)? } else { s.width = n }
+                },
+                '*' => {
+                    let w = vm.want_int(vm.format_arg(a, next)?)?
+                    next = next + 1
+                    if w < 0 { s.minus = true; w = -w }
+                    s.width = w
+                },
+                '.' => {
+                    s.prec = 0
+                    if i < src.len() && src[i] == '*' { s.prec = vm.want_int(vm.format_arg(a, next)?)?; next = next + 1; i = i + 1 }
+                    else { while i < src.len() && digit(src[i]) { s.prec = s.prec * 10 + (src[i] - '0').to_i64(); i = i + 1 } }
+                },
+                '<' | '{' => {
+                    let close: u8 = if c == '<' { '>' } else { '}' }
+                    let from = i
+                    while i < src.len() && src[i] != close { i = i + 1 }
+                    if i >= src.len() { vm.raise("ArgumentError", "malformed name - unmatched parenthesis")? }
+                    let name = std.text.from_utf8_lossy(src[from..i])
+                    i = i + 1
+                    if named == NIL {
+                        if a.n != 2 { vm.raise("ArgumentError", "one hash required")? }
+                        named = vm.st[a.at + 2]
+                        if kind(named) != K_HASH { vm.raise("ArgumentError", "one hash required")? }
+                    }
+                    let key = sym(vm.intern(name))
+                    val = vm.hash_at(named, key)?
+                    if val == UNDEF { val = vm.hash_default(named, key)? }
+                    if val == NIL && vm.hshs[slot(named)].maker == NIL && vm.hash_at(named, key)? == UNDEF {
+                        let k = vm.class_named("KeyError")
+                        let e = vm.obj_new(k)
+                        let t = vm.text(if c == '<' { "key<$name> not found" } else { "key{$name} not found" })
+                        vm.iv_put(e, vm.n.at_message, t)
+                        vm.iv_put(e, vm.intern("@__receiver"), named)
+                        vm.iv_put(e, vm.intern("@__key"), key)
+                        vm.raise_value(e)?
+                    }
+                    if c == '{' { let t = vm.plain_text(val)?; pad(mut out, s, "", vm.cut(t, s.prec), false); done = true }
+                },
+                '%' => { out.push_byte('%'); done = true },
+                '\n' | 0 => { out.push_byte('%'); out.push_byte(c); done = true },
+                _ => {
+                    if val == UNDEF { val = vm.format_arg(a, next)?; next = next + 1 }
+                    vm.format_one(mut out, c, s, val)?
+                    done = true
+                },
+            }
+        }
+    }
+    let r = vm.str_own(out.into_vec())
+    vm.strs[slot(r)].enc = vm.strs[slot(f)].enc
+    if vm.strs[slot(r)].enc == 2 && !std.bytes.is_ascii(vm.strs[slot(r)].b) { vm.strs[slot(r)].enc = 1 }
+    r
+}
+
+fn Vm.format_arg(mut vm: Vm, a: Args, i: u64) -> u64 needs { Os } fails { Rb } {
+    if i > a.n { vm.raise("ArgumentError", "too few arguments")? }
+    vm.st[a.at + i]
+}
+
+/// `v.to_s` as a string value.
+pub fn Vm.plain_text(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if kind(v) == K_STR { return v }
+    let r = vm.call(v, vm.n.to_s, [], NIL)?
+    if kind(r) == K_STR { r } else { vm.text(vm.any_to_s(v)) }
+}
+/// The first `n` characters, or all of them when `n` is negative.
+fn Vm.cut(vm: Vm, v: u64, n: i64) -> str {
+    let b: [u8] = vm.strs[slot(v)].b
+    std.text.from_utf8_lossy(if n < 0 { b } else { b[0..char_pos(b, 0, n.to_u64())] })
+}
+
+fn Vm.format_one(mut vm: Vm, mut out: std.bytes.Bytes, c: u8, s: Spec, v: u64) needs { Os } fails { Rb } {
+    match c {
+        's' => { let t = vm.plain_text(v)?; pad(mut out, s, "", vm.cut(t, s.prec), false) },
+        'p' => { let t = vm.inspect(v)?; let r = vm.text(t); pad(mut out, s, "", vm.cut(r, s.prec), false) },
+        'c' => {
+            let t = if is_int(v) { vm.text(std.text.from_scalar(to_int(v).to_u32())) } else { vm.want_str(v)? }
+            pad(mut out, s, "", vm.cut(t, 1), false)
+        },
+        'd' | 'i' | 'u' | 'x' | 'X' | 'o' | 'b' | 'B' => {
+            let conv = vm.intern("Integer")
+            let n = if is_int(v) || kind(v) == K_BIG { v } else if is_float(v) { vm.f_whole(vm.to_f(v).floor())? } else { vm.call(vm.main, conv, [v], NIL)? }
+            let base: u32 = match c { 'x' | 'X' => 16, 'o' => 8, 'b' | 'B' => 2, _ => 10 }
+            let whole = vm.to_big(n)
+            let neg = whole.is_neg()
+            let prefix = if !s.alt || n == int(0) { "" } else { match c { 'x' => "0x", 'X' => "0X", 'o' => "0", 'b' => "0b", 'B' => "0B", _ => "" } }
+            // Without a sign flag, other bases show a negative as endless leading digits.
+            if neg && base != 10 && !s.plus && !s.space {
+                let bits = whole.bit_len() + 1
+                let per: u64 = match base { 16 => 4, 8 => 3, _ => 1 }
+                let digits = (bits + per - 1) / per
+                let t = std.bigint.BigInt.one().shl(digits * per).add(whole).to_str_radix(base)
+                let top = match base { 16 => "f", 8 => "7", _ => "1" }
+                while t.len() < digits { t = "0$t" }
+                let first = 0u64
+                let tb: [u8] = t
+                while first + 1 < tb.len() && tb[first] == top.byte(0) && tb[first + 1] == top.byte(0) { first = first + 1 }
+                let body = t[first..t.len()].clone()
+                if body.byte(0) != top.byte(0) { body = "$top$body" }
+                if c == 'X' { body = body.ascii_upper_str() }
+                pad(mut out, s, prefix, "..$body", false)
+                return
+            }
+            let t = if neg { whole.neg().to_str_radix(base) } else { whole.to_str_radix(base) }
+            if c == 'X' { t = t.ascii_upper_str() }
+            while s.prec >= 0 && t.len().to_i64() < s.prec { t = "0$t" }
+            let sign = if neg { "-" } else if s.plus { "+" } else if s.space { " " } else { "" }
+            pad(mut out, s, "$sign$prefix", t, s.zero && s.prec < 0)
+        },
+        'f' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A' => {
+            let conv = vm.intern("Float")
+            let x = if is_num(v) { vm.to_f(v) } else { vm.to_f(vm.call(vm.main, conv, [v], NIL)?) }
+            let neg = x < 0.0 || (x == 0.0 && x.to_bits() != 0)
+            let sign = if neg { "-" } else if s.plus { "+" } else if s.space { " " } else { "" }
+            if !x.is_finite() { pad(mut out, s, if x.is_nan() && neg { "" } else { sign }, if x.is_nan() { "NaN" } else { "Inf" }, false); return }
+            let m = x.abs()
+            let digits = (if s.prec < 0 { 6 } else { s.prec }).to_u64()
+            let t = match c {
+                'f' => if m >= 1.0e16 { let w = vm.f_whole(m)?; let t = vm.int_text(w, 10); if digits > 0 { "$t.${"0".repeat(digits)}" } else { t } } else { std.text.fmt_f64_fixed_ties_even(m, digits) },
+                'e' => sci(m, digits), 'E' => sci(m, digits).ascii_upper_str(),
+                'g' => general(m, s.prec, s.alt), 'G' => general(m, s.prec, s.alt).ascii_upper_str(),
+                _ => { let _ = vm.raise("NotImplementedError", "engine: %a")?; "" },
+            }
+            pad(mut out, s, sign, t, s.zero)
+        },
+        _ => { let _ = vm.raise("ArgumentError", "malformed format string - %${std.text.from_scalar(c.to_u32())}")? },
+    }
+}
+/// rb: String#%/1
+fn str_format(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at + 1]
+    let at = vm.st.len()
+    vm.push(NIL)
+    vm.push(vm.st[a.at])
+    if kind(x) == K_ARRAY { for y in vm.arrs[slot(x)].v.clone() { vm.push(y) } } else { vm.push(x) }
+    let r = k_format(mut vm, Args { at, n: vm.st.len() - at - 1, blk: NIL })?
+    vm.st.truncate(at)
+    r
+}

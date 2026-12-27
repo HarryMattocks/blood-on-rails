@@ -1,0 +1,1140 @@
+/// The instruction loop: calls, blocks, arguments and unwinding.
+namespace rb
+
+/// A built-in that already put its result, or a new frame, in place returns this.
+pub const MOVED: u64 = 1280
+pub const CORE: u64 = 1024
+
+const A_SPLAT: u32 = 1
+const A_BLOCK: u32 = 2
+const A_FCALL: u32 = 4
+const A_VCALL: u32 = 8
+const A_KW: u32 = 32
+const A_KWSPLAT: u32 = 64
+const A_ZSUPER: u32 = 512
+
+@inline pub fn Vm.push(mut vm: Vm, v: u64) { vm.st.push(v) }
+@inline pub fn Vm.pop(mut vm: Vm) -> u64 {
+    let n = vm.st.len() - 1
+    let v = vm.st[n]
+    vm.st.truncate(n)
+    v
+}
+@inline fn Vm.top(vm: Vm, back: u64) -> u64 { vm.st[vm.st.len() - 1 - back] }
+
+/// Decode a method the first time it is needed.
+pub fn Vm.iseq(mut vm: Vm, i: u32) -> u32 needs { Os } {
+    let seen = vm.iseq_at[i.to_u64()]
+    if seen != 0 { return seen - 1 }
+    let s = vm.im.iseq(i)
+    let pc: u64 = 0
+    while pc < s.code.len() {
+        let op = s.code[pc]
+        let kinds = operands(op)
+        let kb: [u8] = kinds
+        for k in kb {
+            pc = pc + 1
+            if k == 'y' { s.code[pc] = vm.sym_text(s.code[pc]) }
+            if k == 'c' {
+                let c = s.code[pc].to_u64()
+                let mid = if vm.im.calls[c].mid == 0 { 0u32 } else { vm.sym_text(vm.im.calls[c].mid - 1) }
+                let keys: Vec<u64> = []
+                for key in vm.im.calls[c].keys.clone() { keys.push(vm.literal(key)) }
+                s.code[pc] = vm.sites.len().to_u32()
+                vm.sites.push(Site { mid, flags: vm.im.calls[c].flags, argc: vm.im.calls[c].argc, keys: move keys, cls: 0, epoch: 0, meth: 0 })
+            }
+        }
+        pc = pc + 1
+    }
+    vm.iseqs.push(move s)
+    vm.iseq_at[i.to_u64()] = vm.iseqs.len().to_u32()
+    vm.iseqs.len().to_u32() - 1
+}
+
+/// Operand kinds, as in pack.rb. The numbers are pack.rb's OPS.
+fn operands(op: u32) -> str {
+    match op {
+        1 => "nn", 2 => "nn", 3 => "nn", 4 => "nn", 5 => "nn", 6 => "nn", 7 => "n", 8 => "y", 9 => "y", 10 => "y", 11 => "y",
+        12 => "y", 13 => "y", 14 => "y", 15 => "y", 18 => "v", 19 => "n", 20 => "v", 21 => "n", 23 => "nn", 25 => "n", 26 => "n",
+        27 => "v", 28 => "v", 29 => "nn", 31 => "v", 33 => "n", 34 => "n", 37 => "n", 39 => "n", 40 => "n", 41 => "n", 42 => "n",
+        43 => "nvv", 44 => "yv", 45 => "n", 46 => "nn", 47 => "n", 48 => "yin", 49 => "yi", 50 => "yi", 51 => "ci", 52 => "c",
+        53 => "ci", 54 => "c", 56 => "n", 57 => "l", 58 => "l", 59 => "l", 60 => "l", 61 => "i", _ => "",
+    }
+}
+
+/// A literal from the image. Strings, arrays and hashes here are shared and frozen; callers copy them.
+pub fn Vm.literal(mut vm: Vm, i: u32) -> u64 needs { Os } {
+    let seen = vm.lits[i.to_u64()]
+    if seen != UNDEF { return seen }
+    let at = vm.im.values[i.to_u64()].to_u64()
+    let a = vm.im.at(at + 4)
+    let v = match vm.im.at(at) {
+        0 => NIL, 1 => FALSE, 2 => TRUE,
+        3 => int(vm.im.at64(at + 4)),
+        4 => { let t = std.text.from_utf8_lossy(vm.im.text(a)); let n = std.bigint.BigInt.parse_radix(t, 16) ?? std.bigint.BigInt.zero(); vm.big(move n) },
+        5 => vm.float(f64.from_bits(vm.im.at64(at + 4).to_u64())),
+        6 => {
+            let (_, _, enc) = vm.im.strings[a.to_u64()]
+            vm.str_put(move Str { b: vm.im.text(a).to_vec(), enc: enc.to_u8(), frozen: true, cls: 0 })
+        },
+        7 => sym(vm.sym_text(a)),
+        8 => vm.regexp_new(a, vm.im.at(at + 8)),
+        9 => {
+            let out: Vec<u64> = []
+            for k in 0..a.to_u64() { out.push(vm.literal(vm.im.at(at + 8 + k * 4))) }
+            let v = vm.arr_new(move out)
+            vm.arrs[slot(v)].frozen = true
+            v
+        },
+        10 => {
+            let h = vm.hash_new()
+            for k in 0..a.to_u64() {
+                let key = vm.literal(vm.im.at(at + 8 + k * 8))
+                let val = vm.literal(vm.im.at(at + 12 + k * 8))
+                vm.hash_put(h, key, val) ?? ()
+            }
+            vm.hshs[slot(h)].frozen = true
+            h
+        },
+        11 => {
+            let from = vm.literal(a)
+            let to = vm.literal(vm.im.at(at + 8))
+            vm.range_new(from, to, vm.im.at(at + 12) == 1)
+        },
+        14 => cls_val(vm.class_named(std.text.from_utf8_lossy(vm.im.text(a)))),
+        _ => NIL,
+    }
+    vm.lits[i.to_u64()] = v
+    v
+}
+
+// ---------- frames ----------
+
+fn Vm.env_new(mut vm: Vm, size: u32, up: u64, blk: u64, serial: u64, home: u64, me: u64, meth: u32, cref: u32) -> u64 {
+    let n = vm.heap.free[K_ENV].len()
+    if n > 0 {
+        let i = vm.heap.free[K_ENV][n - 1].to_u64()
+        vm.heap.free[K_ENV].truncate(n - 1)
+        while vm.envs[i].v.len() < size.to_u64() { vm.envs[i].v.push(NIL) }
+        vm.envs[i].up = up
+        vm.envs[i].blk = blk
+        vm.envs[i].serial = serial
+        vm.envs[i].home = home
+        vm.envs[i].me = me
+        vm.envs[i].meth = meth
+        vm.envs[i].cref = cref
+        vm.envs[i].last = NIL
+        vm.envs[i].kept = false
+        return ref(K_ENV, i)
+    }
+    vm.envs.push(Env { v: Vec.filled<u64>(size.to_u64(), NIL), up, blk, serial, home, me, meth, cref, last: NIL, kept: false })
+    ref(K_ENV, vm.envs.len() - 1)
+}
+
+/// A frame ended. Its variables go back for reuse unless something still holds them.
+@inline fn Vm.env_done(mut vm: Vm, e: u64) {
+    let i = slot(e)
+    if vm.envs[i].kept { return }
+    vm.envs[i].v.clear()
+    vm.heap.free[K_ENV].push(i.to_u32())
+}
+
+pub fn Vm.next_serial(mut vm: Vm) -> u64 { vm.serial = vm.serial + 1; vm.serial }
+
+fn Vm.arity_error(mut vm: Vm, given: u64, s: u32) -> u64 needs { Os } fails { Rb } {
+    let q = vm.iseqs[s.to_u64()]
+    let need = (q.lead + q.posts).to_u64()
+    let opt = if q.opts.len() > 0 { q.opts.len() - 1 } else { 0 }
+    let want = if q.rest != 0 { "$need+" } else if opt > 0 { "$need..${need + opt}" } else { "$need" }
+    vm.raise("ArgumentError", "wrong number of arguments (given $given, expected $want)")?
+}
+
+/// Put arguments `st[first..first + argc]` into locals. Returns where to start.
+fn Vm.bind(mut vm: Vm, s: u32, e: u64, first: u64, argc: u64, kw: u64, blk: u64, lenient: bool) -> u32 needs { Os } fails { Rb } {
+    let si = s.to_u64()
+    let ei = slot(e)
+    let lead = vm.iseqs[si].lead.to_u64()
+    if argc == lead && kw == UNDEF && vm.iseqs[si].opts.len() == 0 && vm.iseqs[si].rest == 0 && vm.iseqs[si].posts == 0
+        && vm.iseqs[si].keys.len() == 0 && vm.iseqs[si].kwrest == 0 && vm.iseqs[si].block == 0 && (!lenient || argc != 1 || lead == 1) {
+        for i in 0..lead { vm.envs[ei].v[i] = vm.st[first + i] }
+        return 0
+    }
+    let args: Vec<u64> = []
+    for i in 0..argc { args.push(vm.st[first + i]) }
+    let posts = vm.iseqs[si].posts.to_u64()
+    let nopt = if vm.iseqs[si].opts.len() > 0 { vm.iseqs[si].opts.len() - 1 } else { 0 }
+    let rest = vm.iseqs[si].rest
+    let takes_kw = vm.iseqs[si].keys.len() > 0 || vm.iseqs[si].kwrest != 0
+    if kw != UNDEF && !takes_kw && vm.hshs[slot(kw)].live > 0 {
+        let h = vm.hash_dup(kw)
+        args.push(h)
+    }
+    // A block given one array spreads it over its parameters.
+    if lenient && args.len() == 1 && (lead + posts > 1 || nopt > 0 && lead + posts + nopt > 1 || (lead + posts > 0 || nopt > 0) && rest != 0 || lead == 1 && vm.iseqs[si].flags & 1 == 0 && takes_kw == false && rest != 0) {
+        let a = vm.try_array(args[0])?
+        if a != NIL { args = vm.arrs[slot(a)].v.clone() }
+    }
+    let n = args.len()
+    let need = lead + posts
+    if !lenient && (n < need || (rest == 0 && n > need + nopt)) { vm.arity_error(n, s)? }
+    if lenient {
+        while args.len() < need { args.push(NIL) }
+        if rest == 0 && args.len() > need + nopt { args.truncate(need + nopt) }
+    }
+    n = args.len()
+    for i in 0..lead { vm.envs[ei].v[i] = args[i] }
+    let given = std.num.min(n - need, nopt)
+    for i in 0..given { vm.envs[ei].v[lead + i] = args[lead + i] }
+    let at = lead + given
+    if rest != 0 {
+        let more: Vec<u64> = args[at..n - posts].to_vec()
+        at = n - posts
+        let a = vm.arr_new(move more)
+        vm.envs[ei].v[rest.to_u64() - 1] = a
+    }
+    let pa = vm.iseqs[si].post_at.to_u64()
+    for i in 0..posts { vm.envs[ei].v[pa + i] = args[at + i] }
+    if takes_kw { vm.bind_keys(si, ei, kw, lenient)? }
+    if vm.iseqs[si].block != 0 { vm.envs[ei].v[vm.iseqs[si].block.to_u64() - 1] = blk }
+    if nopt > 0 { vm.iseqs[si].opts[given] } else { 0 }
+}
+
+fn Vm.bind_keys(mut vm: Vm, si: u64, ei: u64, kw: u64, lenient: bool) needs { Os } fails { Rb } {
+    let nkeys = vm.iseqs[si].keys.len()
+    let used: u64 = 0
+    let missing: Vec<u8> = []
+    let lost: u64 = 0
+    let unset: i64 = 0
+    let base = if nkeys > 0 { vm.iseqs[si].kwbits.to_u64() - 1 - nkeys } else { 0 }
+    let names: Vec<u64> = []
+    for i in 0..nkeys {
+        let key = vm.iseqs[si].keys[i]
+        let name = vm.literal(key.name)
+        let preset = key.preset
+        names.push(name)
+        let v = if kw == UNDEF { UNDEF } else { vm.hash_at(kw, name)? }
+        if v != UNDEF {
+            used = used + 1
+            vm.envs[ei].v[base + i] = v
+        } else if i < vm.iseqs[si].required.to_u64() {
+            if lost > 0 { missing.push_str(", ") }
+            lost = lost + 1
+            missing.push_str(":${vm.syms[slot(name)]}")
+        } else if preset != 0 {
+            let d = vm.literal(preset - 1)
+            vm.envs[ei].v[base + i] = d
+        } else { unset = unset | 1i64 << (i - vm.iseqs[si].required.to_u64()).to_i64() }
+    }
+    if lost > 0 { vm.raise("ArgumentError", "missing keyword${if lost > 1 { "s" } else { "" }}: ${std.text.from_utf8_lossy(missing)}")? }
+    if nkeys > 0 { vm.envs[ei].v[vm.iseqs[si].kwbits.to_u64() - 1] = int(unset) }
+    let more = vm.iseqs[si].kwrest
+    let total = if kw == UNDEF { 0 } else { vm.hshs[slot(kw)].live }
+    if more != 0 {
+        let h = vm.hash_new()
+        if kw != UNDEF {
+            for i in 0..vm.hshs[slot(kw)].keys.len() {
+                let k = vm.hshs[slot(kw)].keys[i]
+                if k != UNDEF && !names.contains(k) { vm.hash_put(h, k, vm.hshs[slot(kw)].vals[i])? }
+            }
+        }
+        vm.envs[ei].v[more.to_u64() - 1] = h
+    } else if total > used && !lenient {
+        let bad: Vec<u8> = []
+        let many: u64 = 0
+        for i in 0..vm.hshs[slot(kw)].keys.len() {
+            let k = vm.hshs[slot(kw)].keys[i]
+            if k != UNDEF && !names.contains(k) {
+                if many > 0 { bad.push_str(", ") }
+                many = many + 1
+                let t = vm.inspect(k)?
+                bad.push_str(t)
+            }
+        }
+        let _ = vm.raise("ArgumentError", "unknown keyword${if many > 1 { "s" } else { "" }}: ${std.text.from_utf8_lossy(bad)}")?
+    }
+}
+
+/// Call method `m`. The receiver is at `st[at]`, arguments after it. Leaves a new frame, or the result on the stack.
+pub fn Vm.apply(mut vm: Vm, m: u32, at: u64, argc: u64, kw: u64, blk: u64, flags: u8) needs { Os } fails { Rb } {
+    let d = vm.methods[m.to_u64()]
+    let me = vm.st[at]
+    match d.how {
+        .Code => {
+            let s = vm.iseq(d.a)
+            let serial = vm.next_serial()
+            let e = vm.env_new(vm.iseqs[s.to_u64()].locals, NIL, blk, serial, serial, me, m, d.cref)
+            let pc = vm.bind(s, e, at + 1, argc, kw, blk, false)?
+            vm.st.truncate(at)
+            if vm.frames.len() > 10000 { vm.raise("SystemStackError", "stack level too deep")? }
+            vm.frames.push(Frame { iseq: s, pc, base: at.to_u32(), me, env: e, meth: m, cref: d.cref, serial, home: serial, flags, vis: 0, err: NIL })
+        },
+        .Native => {
+            let n = argc
+            if kw != UNDEF && vm.hshs[slot(kw)].live > 0 {
+                let h = vm.hash_dup(kw)
+                vm.hshs[slot(h)].kw = true
+                vm.push(h)
+                n = n + 1
+            }
+            if d.arity >= 0 && n != d.arity.to_u64() { vm.raise("ArgumentError", "wrong number of arguments (given $n, expected ${d.arity})")? }
+            if d.arity < -1 && n < (-(d.arity) - 1).to_u64() { vm.raise("ArgumentError", "wrong number of arguments (given $n, expected ${-(d.arity) - 1}+)")? }
+            vm.native = m
+            let held = vm.heap.held.len()
+            let r = native(mut vm, d.a, Args { at, n, blk })?
+            vm.heap.held.truncate(held)
+            vm.native = 0
+            if r != MOVED {
+                vm.st.truncate(at)
+                vm.push(if flags & F_NEW != 0 { me } else { r })
+            }
+        },
+        .Reader => {
+            let r = vm.iv_get(me, d.a)
+            vm.st.truncate(at)
+            vm.push(if r == UNDEF { NIL } else { r })
+        },
+        .Writer => {
+            let x = vm.st[at + 1]
+            vm.iv_set(me, d.a, x)?
+            vm.st.truncate(at)
+            vm.push(x)
+        },
+        .Proc => { vm.enter_proc(d.val, me, m, at, at + 1, argc, kw, blk, F_LAMBDA | flags, 0)? },
+        .Gone => (),
+    }
+}
+
+/// Run a proc with arguments `st[first..]`, dropping the stack to `at` first. `me` UNDEF keeps the proc's own self.
+pub fn Vm.enter_proc(mut vm: Vm, p: u64, me: u64, m: u32, at: u64, first: u64, argc: u64, kw: u64, blk: u64, flags: u8, cref: u32) needs { Os } fails { Rb } {
+    let d = vm.prcs[slot(p)]
+    if d.native == 1 {
+        if argc == 0 { vm.raise("ArgumentError", "no receiver given")? }
+        for i in 0..argc { vm.st[at + i] = vm.st[first + i] }
+        vm.st.truncate(at + argc)
+        vm.send(slot(d.val).to_u32(), at, argc - 1, kw, blk, false)?
+        return
+    }
+    if d.native == 2 {
+        let o = vm.mths[slot(d.val)]
+        let args: Vec<u64> = []
+        for i in 0..argc { args.push(vm.st[first + i]) }
+        vm.st.truncate(at)
+        vm.push(o.me)
+        for a in args { vm.push(a) }
+        vm.apply(o.meth, at, argc, kw, blk, 0)?
+        return
+    }
+    let lambda = d.lambda || flags & F_LAMBDA != 0
+    let s = vm.iseq(d.iseq)
+    let serial = vm.next_serial()
+    let home = if lambda || d.env == NIL { serial } else { vm.envs[slot(d.env)].home }
+    let self_ = if me == UNDEF { d.me } else { me }
+    let meth = if m == 0 { d.meth } else { m }
+    let scope = if cref == 0 { d.cref } else { cref }
+    let e = vm.env_new(vm.iseqs[s.to_u64()].locals, d.env, blk, serial, home, self_, meth, scope)
+    let pc = vm.bind(s, e, first, argc, kw, blk, !lambda)?
+    vm.st.truncate(at)
+    if vm.frames.len() > 10000 { vm.raise("SystemStackError", "stack level too deep")? }
+    vm.frames.push(Frame { iseq: s, pc, base: at.to_u32(), me: self_, env: e, meth, cref: scope, serial, home,
+        flags: F_BLOCK | flags | if lambda { F_LAMBDA } else { 0 }, vis: 0, err: NIL })
+}
+
+/// Look `mid` up on the receiver at `st[at]` and call it. `own` is a call without a receiver, which may be private.
+pub fn Vm.send(mut vm: Vm, mid: u32, at: u64, argc: u64, kw: u64, blk: u64, own: bool) needs { Os } fails { Rb } {
+    let cls = vm.class_of(vm.st[at])
+    let m = vm.find(cls, mid, 0)
+    vm.dispatch(m, cls, mid, at, argc, kw, blk, own)?
+}
+
+fn Vm.dispatch(mut vm: Vm, m: u32, cls: u32, mid: u32, at: u64, argc: u64, kw: u64, blk: u64, own: bool) needs { Os } fails { Rb } {
+    let vis = if m == 0 { 0 } else { vm.methods[m.to_u64()].vis }
+    let hidden = !own && (vis == 1 || (vis == 2 && !vm.is_a(vm.frames[vm.frames.len() - 1].me, vm.methods[m.to_u64()].owner)))
+    if m != 0 && !hidden { vm.apply(m, at, argc, kw, blk, 0)?; return }
+    let mm = vm.find(cls, vm.n.method_missing, 0)
+    if mm != 0 && vm.methods[mm.to_u64()].how != .Native {
+        vm.st.insert(at + 1, sym(mid)) ?? ()
+        vm.apply(mm, at, argc + 1, kw, blk, 0)?
+        return
+    }
+    let _ = vm.no_method(vm.st[at], mid, vis, own && argc == 0)?
+}
+
+pub fn Vm.no_method(mut vm: Vm, me: u64, mid: u32, vis: u8, bare: bool) -> u64 needs { Os } fails { Rb } {
+    let what = match me {
+        NIL => "nil", TRUE => "true", FALSE => "false",
+        _ => if kind(me) == K_CLASS { "${if vm.classes[slot(me)].module { "module" } else { "class" }} ${vm.class_name(slot(me).to_u32())}" }
+            else if me == vm.main { "main" } else { "an instance of ${vm.class_name(vm.real_class(me))}" },
+    }
+    let name = vm.syms[mid.to_u64()].clone()
+    let c = vm.class_named(if bare { "NameError" } else { "NoMethodError" })
+    let e = vm.obj_new(c)
+    let how = match vis { 1 => "private method", 2 => "protected method", _ => if bare { "undefined local variable or method" } else { "undefined method" } }
+    let text = vm.text(if vis > 0 { "$how '$name' called for $what".replace("'$name'", "`$name'") } else { "$how `$name' for $what" })
+    vm.iv_set(e, vm.n.at_message, text)?
+    let at_name = vm.intern("@__name")
+    vm.iv_set(e, at_name, sym(mid))?
+    let at_receiver = vm.intern("@__receiver")
+    vm.iv_set(e, at_receiver, me)?
+    vm.raise_value(e)?
+}
+
+/// Call a method from built-in code and wait for its result.
+pub fn Vm.call(mut vm: Vm, me: u64, mid: u32, args: [u64], blk: u64) -> u64 needs { Os } fails { Rb } {
+    let at = vm.st.len()
+    vm.push(me)
+    for i in 0..args.len() { vm.push(args[i]) }
+    let stop = vm.frames.len()
+    vm.send(mid, at, args.len(), UNDEF, blk, true)?
+    vm.settle(stop)?
+}
+
+pub fn Vm.call_proc(mut vm: Vm, p: u64, args: [u64]) -> u64 needs { Os } fails { Rb } {
+    let at = vm.st.len()
+    for i in 0..args.len() { vm.push(args[i]) }
+    let stop = vm.frames.len()
+    vm.enter_proc(p, UNDEF, 0, at, at, args.len(), UNDEF, NIL, 0, 0)?
+    vm.settle(stop)?
+}
+
+fn Vm.settle(mut vm: Vm, stop: u64) -> u64 needs { Os } fails { Rb } {
+    if vm.frames.len() > stop {
+        if vm.depth > 400 { vm.raise("SystemStackError", "stack level too deep")? }
+        vm.depth = vm.depth + 1
+        let floor = vm.heap.floor
+        vm.heap.floor = vm.heap.held.len()
+        let ok = try { vm.run(stop)?; true } catch { Rb { .. } => false }
+        vm.depth = vm.depth - 1
+        vm.heap.held.truncate(vm.heap.floor)
+        vm.heap.floor = floor
+        if !ok { fail Rb { n: 0 } }
+    }
+    let v = vm.pop()
+    vm.heap.held.push(v)
+    v
+}
+
+/// Run until only `stop` frames are left.
+pub fn Vm.run(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
+    while vm.frames.len() > stop {
+        let ok = try { vm.steps(stop)?; true } catch { Rb { .. } => false }
+        if !ok { vm.unwind(stop)? }
+    }
+}
+
+// ---------- unwinding ----------
+
+/// Carry `now` up to whatever takes it: a rescue, an ensure, or the frame it is aimed at.
+fn Vm.unwind(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
+    let p = vm.now
+    while vm.frames.len() > stop {
+        let fi = vm.frames.len() - 1
+        let f = vm.frames[fi]
+        let s = f.iseq.to_u64()
+        let n = vm.iseqs[s].catches.len()
+        let loose = p.target == 0 && p.kind != .Raise
+        let hit: Option<Catch> = .None
+        for i in 0..n {
+            let c = vm.iseqs[s].catches[i]
+            if !(c.from < f.pc && f.pc <= c.to) { continue }
+            // Kinds are pack.rb's CATCH: 0 rescue, 1 ensure, 2 retry, 3 break, 4 redo, 5 next.
+            let takes = match p.kind {
+                .Raise => c.kind <= 1,
+                .Break => if loose { c.kind == 3 } else { c.kind == 1 && p.target != f.serial },
+                .Next => if loose { c.kind == 5 } else { c.kind == 1 },
+                .Retry => c.kind == 2,
+                .Redo => c.kind == 4,
+                _ => c.kind == 1,
+            }
+            if takes { hit = .Some(Catch { ..c }); break }
+        }
+        if hit is .Some(c) {
+            vm.st.truncate(f.base.to_u64() + c.sp.to_u64())
+            vm.frames[fi].pc = c.cont
+            if c.kind <= 1 {
+                let h = vm.iseq(c.iseq - 1)
+                let serial = vm.next_serial()
+                let held = if p.kind == .Raise { p.val } else {
+                    vm.pending.push(p)
+                    ref(K_SPECIAL, 999 + vm.pending.len())
+                }
+                let e = vm.env_new(vm.iseqs[h.to_u64()].locals, f.env, NIL, serial, f.home, f.me, f.meth, f.cref)
+                vm.envs[slot(e)].v[0] = held
+                vm.frames.push(Frame { iseq: h, pc: 0, base: vm.st.len().to_u32(), env: e, serial, flags: F_HANDLER, err: if p.kind == .Raise { p.val } else { NIL }, ..f })
+            } else if c.kind == 3 || c.kind == 5 { vm.push(p.val) }
+            return
+        }
+        if p.target == f.serial && p.target != 0 {
+            if p.kind == .Break {
+                for i in 0..n {
+                    let c = vm.iseqs[s].catches[i]
+                    if c.kind == 3 && c.from < f.pc && f.pc <= c.to && (c.iseq == p.iseq || p.iseq == 0) {
+                        vm.st.truncate(f.base.to_u64() + c.sp.to_u64())
+                        vm.frames[fi].pc = c.cont
+                        vm.push(p.val)
+                        return
+                    }
+                }
+            }
+            vm.st.truncate(f.base.to_u64())
+            vm.frames.truncate(fi)
+            vm.env_done(f.env)
+            vm.push(if f.flags & F_NEW != 0 { f.me } else { p.val })
+            return
+        }
+        vm.st.truncate(f.base.to_u64())
+        vm.frames.truncate(fi)
+        vm.env_done(f.env)
+    }
+    fail Rb { n: 0 }
+}
+
+/// The `throw` instruction: work out who a break, next or return is for.
+fn Vm.throw_op(mut vm: Vm, state: u32, val: u64) needs { Os } fails { Rb } {
+    let f = vm.frames[vm.frames.len() - 1]
+    let loose = state & 32768 != 0
+    match state & 255 {
+        0 => {
+            if val & 255 == 0 && slot(val) >= 1000 { vm.now = vm.pending[slot(val) - 1000] }
+            else { vm.now = Pending { kind: .Raise, val, target: 0, iseq: 0 } }
+        },
+        1 => {
+            // Out of the enclosing method, or the nearest lambda around this block.
+            let e = f.env
+            let target = f.home
+            while e != NIL {
+                let live = vm.frame_of(vm.envs[slot(e)].serial)
+                if live is .Some(x) { if x.flags & F_LAMBDA != 0 { target = x.serial; break } }
+                e = vm.envs[slot(e)].up
+            }
+            if vm.frame_of(target).is_none() { vm.raise("LocalJumpError", "unexpected return")? }
+            vm.now = Pending { kind: .Return, val, target, iseq: 0 }
+        },
+        2 => {
+            if loose { vm.now = Pending { kind: .Break, val, target: 0, iseq: 0 } } else {
+                // Skip rescue and ensure bodies up to the block itself.
+                let e = f.env
+                let x = f
+                while x.flags & F_HANDLER != 0 {
+                    e = vm.envs[slot(e)].up
+                    x = vm.frame_of(vm.envs[slot(e)].serial) ?? f
+                }
+                if x.flags & F_LAMBDA != 0 { vm.now = Pending { kind: .Return, val, target: x.serial, iseq: 0 } } else {
+                    let up = vm.envs[slot(e)].up
+                    let target = if up == NIL { 0 } else { vm.envs[slot(up)].serial }
+                    if vm.frame_of(target).is_none() { vm.raise("LocalJumpError", "break from proc-closure")? }
+                    vm.now = Pending { kind: .Break, val, target, iseq: 0 }
+                }
+            }
+        },
+        3 => {
+            if loose { vm.now = Pending { kind: .Next, val, target: 0, iseq: 0 } } else {
+                let e = f.env
+                let x = f
+                while x.flags & F_HANDLER != 0 {
+                    e = vm.envs[slot(e)].up
+                    x = vm.frame_of(vm.envs[slot(e)].serial) ?? f
+                }
+                vm.now = Pending { kind: .Return, val, target: x.serial, iseq: 0 }
+            }
+        },
+        4 => { vm.now = Pending { kind: .Retry, val, target: 0, iseq: 0 } },
+        5 => { vm.now = Pending { kind: .Redo, val, target: 0, iseq: 0 } },
+        _ => { vm.now = Pending { kind: .Raise, val, target: 0, iseq: 0 } },
+    }
+    fail Rb { n: 0 }
+}
+
+pub fn Vm.frame_of(vm: Vm, serial: u64) -> Option<Frame> {
+    let i = vm.frames.len()
+    while i > 0 {
+        i = i - 1
+        if vm.frames[i].serial == serial { return .Some(vm.frames[i]) }
+    }
+    .None
+}
+
+/// The block given to the method this frame is in.
+pub fn Vm.block_of(vm: Vm, env: u64) -> u64 {
+    let e = env
+    while vm.envs[slot(e)].up != NIL { e = vm.envs[slot(e)].up }
+    vm.envs[slot(e)].blk
+}
+
+fn Vm.up(vm: Vm, env: u64, level: u32) -> u64 {
+    let e = env
+    for _ in 0..level { e = vm.envs[slot(e)].up }
+    slot(e)
+}
+
+// ---------- calls from bytecode ----------
+
+/// Work out a call's block, spread arrays and keywords, then call it. `after` is the class super starts from.
+fn Vm.call_site(mut vm: Vm, si: u64, blk_iseq: u32, mode: u8) needs { Os } fails { Rb } {
+    let flags = vm.sites[si].flags
+    let argc = vm.sites[si].argc.to_u64()
+    let f = vm.frames[vm.frames.len() - 1]
+    let blk = NIL
+    if flags & A_BLOCK != 0 {
+        let b = vm.pop()
+        blk = vm.to_block(b)?
+        if kind(blk) == K_PROC { vm.prcs[slot(blk)].here = false }
+    } else if blk_iseq != 0 {
+        vm.envs[slot(f.env)].kept = true
+        blk = vm.prc_put(Prc { iseq: blk_iseq - 1, env: f.env, me: f.me, lambda: false, meth: f.meth, cref: f.cref, native: 0, val: 0, cls: 0, here: true })
+    } else if mode == 1 { blk = vm.block_of(f.env) }
+    let kw = UNDEF
+    if flags & (A_SPLAT | A_KW | A_KWSPLAT) != 0 {
+        if flags & A_KW != 0 {
+            let n = vm.sites[si].keys.len()
+            let h = vm.hash_new()
+            let from = vm.st.len() - n
+            for i in 0..n { vm.hash_put(h, vm.sites[si].keys[i], vm.st[from + i])? }
+            vm.st.truncate(from)
+            kw = h
+        } else if flags & A_KWSPLAT != 0 {
+            let h = vm.pop()
+            argc = argc - 1
+            if h != NIL { kw = vm.to_hash(h)? }
+        }
+        if flags & A_SPLAT != 0 {
+            let a = vm.pop()
+            let items: Vec<u64> = if kind(a) == K_ARRAY { vm.arrs[slot(a)].v.clone() } else { [a] }
+            argc = argc - 1
+            if kw == UNDEF && items.len() > 0 {
+                let last = items[items.len() - 1]
+                if kind(last) == K_HASH && vm.hshs[slot(last)].kw { kw = last; items.truncate(items.len() - 1) }
+            }
+            argc = argc + items.len()
+            for x in items { vm.push(x) }
+        }
+    }
+    if mode == 2 {
+        let b = vm.block_of(f.env)
+        if b == NIL { vm.raise("LocalJumpError", "no block given (yield)")? }
+        let first = vm.st.len() - argc
+        vm.enter_proc(b, UNDEF, 0, first, first, argc, kw, NIL, 0, 0)?
+        return
+    }
+    let at = vm.st.len() - 1 - argc
+    if mode == 1 {
+        if f.meth == 0 { vm.raise("RuntimeError", "super called outside of method")? }
+        let d = vm.methods[f.meth.to_u64()]
+        vm.st[at] = f.me
+        let cls = vm.class_of(f.me)
+        let m = vm.find(cls, d.name, d.owner)
+        if m != 0 { vm.apply(m, at, argc, kw, blk, 0)?; return }
+        let mm = vm.find(cls, vm.n.method_missing, 0)
+        if mm != 0 && vm.methods[mm.to_u64()].how != .Native { vm.dispatch(0, cls, d.name, at, argc, kw, blk, true)?; return }
+        let what = vm.class_name(vm.real_class(f.me))
+        vm.raise("NoMethodError", "super: no superclass method `${vm.syms[d.name.to_u64()]}' for an instance of $what")?
+        return
+    }
+    let mid = vm.sites[si].mid
+    let cls = vm.class_of(vm.st[at])
+    if vm.sites[si].cls != cls || vm.sites[si].epoch != vm.epoch {
+        vm.sites[si].meth = vm.find(cls, mid, 0)
+        vm.sites[si].cls = cls
+        vm.sites[si].epoch = vm.epoch
+    }
+    let m = vm.sites[si].meth
+    if m != 0 && vm.methods[m.to_u64()].vis == 0 { vm.apply(m, at, argc, kw, blk, 0)?; return }
+    vm.dispatch(m, cls, mid, at, argc, kw, blk, flags & (A_FCALL | A_VCALL) != 0)?
+}
+
+/// What `&x` passes: nil, a proc, or something with `to_proc`.
+pub fn Vm.to_block(mut vm: Vm, b: u64) -> u64 needs { Os } fails { Rb } {
+    if b == NIL || kind(b) == K_PROC { return b }
+    if kind(b) == K_SYM {
+        return vm.prc_put(Prc { iseq: 0, env: NIL, me: NIL, lambda: true, meth: 0, cref: 0, native: 1, val: b, cls: 0 })
+    }
+    if kind(b) == K_METHOD {
+        return vm.prc_put(Prc { iseq: 0, env: NIL, me: NIL, lambda: true, meth: 0, cref: 0, native: 2, val: b, cls: 0 })
+    }
+    if vm.find(vm.class_of(b), vm.n.to_proc, 0) == 0 { vm.raise("TypeError", "wrong argument type ${vm.class_name(vm.real_class(b))} (expected Proc)")? }
+    vm.call(b, vm.n.to_proc, [], NIL)?
+}
+
+pub fn Vm.to_hash(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if kind(v) == K_HASH { return v }
+    if vm.find(vm.class_of(v), vm.n.to_hash, 0) == 0 { vm.raise("TypeError", "no implicit conversion of ${vm.class_name(vm.real_class(v))} into Hash")? }
+    vm.call(v, vm.n.to_hash, [], NIL)?
+}
+
+/// `v` if it is an array, what its to_ary gives, or nil.
+pub fn Vm.try_array(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if kind(v) == K_ARRAY { return v }
+    NIL
+}
+
+// ---------- constants ----------
+
+/// Look a constant up through the classes written around this code, then the class's ancestors.
+pub fn Vm.const_find(vm: Vm, cref: u32, name: u32) -> u64 {
+    let c = cref
+    while c != 0 {
+        let k = vm.crefs[c.to_u64()]
+        if k.up != 0 && !k.eval {
+            if vm.classes[k.cls.to_u64()].consts.lookup(name) is .Some(v) { return v }
+        }
+        c = k.up
+    }
+    vm.const_in(vm.scope(cref), name, true)
+}
+
+/// The class written around this code.
+pub fn Vm.scope(vm: Vm, cref: u32) -> u32 {
+    let c = cref
+    while vm.crefs[c.to_u64()].eval { c = vm.crefs[c.to_u64()].up }
+    vm.crefs[c.to_u64()].cls
+}
+
+/// Where `def` puts methods: the class body, or what an eval opened. An instance_eval makes its singleton now.
+fn Vm.target(mut vm: Vm, f: Frame) -> u32 needs { Os } fails { Rb } {
+    let c = f.cref.to_u64()
+    if vm.crefs[c].cls == 0 { vm.crefs[c].cls = vm.singleton(f.me)? }
+    vm.crefs[c].cls
+}
+
+pub fn Vm.const_in(vm: Vm, cls: u32, name: u32, object_too: bool) -> u64 {
+    for c in vm.classes[cls.to_u64()].mro {
+        if vm.classes[c.to_u64()].consts.lookup(name) is .Some(v) { return v }
+    }
+    if object_too || vm.classes[cls.to_u64()].module {
+        if vm.classes[vm.c.object.to_u64()].consts.lookup(name) is .Some(v) { return v }
+    }
+    UNDEF
+}
+
+fn Vm.const_missing(mut vm: Vm, cls: u32, name: u32) -> u64 needs { Os } fails { Rb } {
+    vm.call(cls_val(cls), vm.n.const_missing, [sym(name)], NIL)?
+}
+
+fn Vm.cvar_home(vm: Vm, cref: u32, name: u32, me: u64) -> u32 {
+    let c = cref
+    while c != 0 && vm.crefs[c.to_u64()].up != 0 && (vm.crefs[c.to_u64()].eval || vm.classes[vm.crefs[c.to_u64()].cls.to_u64()].single) { c = vm.crefs[c.to_u64()].up }
+    let cls = vm.crefs[c.to_u64()].cls
+    for k in vm.classes[cls.to_u64()].mro { if vm.classes[k.to_u64()].cvars.contains(name) { return k } }
+    0
+}
+
+fn Vm.cvar_class(vm: Vm, cref: u32) -> u32 {
+    let c = cref
+    while vm.crefs[c.to_u64()].up != 0 && (vm.crefs[c.to_u64()].eval || vm.classes[vm.crefs[c.to_u64()].cls.to_u64()].single) { c = vm.crefs[c.to_u64()].up }
+    vm.crefs[c.to_u64()].cls
+}
+
+fn Vm.define_class(mut vm: Vm, name: u32, flags: u32, base: u64, up: u64) -> u32 needs { Os } fails { Rb } {
+    if flags & 7 == 1 { return vm.singleton(base)? }
+    if kind(base) != K_CLASS { vm.raise("TypeError", "${vm.show(base)?} is not a class/module")? }
+    let outer = slot(base).to_u32()
+    let module = flags & 7 == 2
+    let title = vm.syms[name.to_u64()].clone()
+    let old = vm.classes[outer.to_u64()].consts.lookup(name) ?? if outer == vm.c.object || flags & 8 != 0 { UNDEF } else { UNDEF }
+    if old != UNDEF {
+        if kind(old) != K_CLASS || vm.classes[slot(old)].module != module { vm.raise("TypeError", "$title is not a ${if module { "module" } else { "class" }}")? }
+        if !module && flags & 16 != 0 && up != NIL {
+            let have = vm.classes[slot(old)].up
+            if have.to_u64() != slot(up) { vm.raise("TypeError", "superclass mismatch for class $title")? }
+        }
+        return slot(old).to_u32()
+    }
+    if !module && flags & 16 != 0 && (kind(up) != K_CLASS || vm.classes[slot(up)].module) { vm.raise("TypeError", "superclass must be an instance of Class (given an instance of ${vm.class_name(vm.real_class(up))})")? }
+    let above = if module { 0u32 } else if flags & 16 != 0 { slot(up).to_u32() } else { vm.c.object }
+    let full = if outer == vm.c.object { title } else { "${vm.class_name(outer)}::$title" }
+    let c = vm.class_new(full, above, module)
+    vm.classes[outer.to_u64()].consts.insert(name, cls_val(c))
+    if !module {
+        vm.singleton(cls_val(c))?
+        vm.hook(cls_val(above), vm.n.inherited, cls_val(c))?
+    }
+    c
+}
+
+/// Text for messages, without calling Ruby.
+pub fn Vm.show(vm: Vm, v: u64) -> str needs { Os } fails { Rb } {
+    match v { NIL => "nil", TRUE => "true", FALSE => "false",
+        _ => if is_int(v) { "${to_int(v)}" } else if kind(v) == K_CLASS { vm.class_name(slot(v).to_u32()) } else if kind(v) == K_SYM { ":${vm.syms[slot(v)]}" }
+            else { "#<${vm.class_name(vm.real_class(v))}>" } }
+}
+
+pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))}>" }
+
+// ---------- the loop ----------
+
+fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
+    while vm.frames.len() > stop {
+        // Between instructions nothing is held by the engine itself.
+        vm.heap.held.truncate(vm.heap.floor)
+        if vm.heap.born >= vm.heap.limit { vm.collect() }
+        let fi = vm.frames.len() - 1
+        let f = vm.frames[fi]
+        let s = f.iseq.to_u64()
+        let pc = f.pc.to_u64()
+        let env = slot(f.env)
+        let locals = vm.iseqs[s].locals.to_u64() + 2
+        while true {
+            let op = vm.iseqs[s].code[pc]
+            let at = pc
+            let a = if at + 1 < vm.iseqs[s].code.len() { vm.iseqs[s].code[at + 1] } else { 0 }
+            match op {
+                0 => { pc = at + 1 },
+                1 | 3 | 5 => {
+                    let level = vm.iseqs[s].code[at + 2]
+                    let v = if level == 0 { vm.envs[env].v[locals - a.to_u64()] } else { let e = vm.up(f.env, level); vm.envs[e].v[vm.envs[e].v.len() + 2 - a.to_u64()] }
+                    vm.st.push(v)
+                    pc = at + 3
+                },
+                2 | 4 => {
+                    let level = vm.iseqs[s].code[at + 2]
+                    let v = vm.pop()
+                    if level == 0 { vm.envs[env].v[locals - a.to_u64()] = v } else { let e = vm.up(f.env, level); let k = vm.envs[e].v.len() + 2 - a.to_u64(); vm.envs[e].v[k] = v }
+                    pc = at + 3
+                },
+                6 => {
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    let v = vm.special_get(a, vm.iseqs[s].code[at + 2])?
+                    vm.push(v)
+                    pc = at + 3
+                },
+                7 => { let v = vm.pop(); vm.envs[env].kept = true; vm.iv_put(f.env, a, v); pc = at + 2 },
+                8 => { let v = vm.iv_get(f.me, a); vm.push(if v == UNDEF { NIL } else { v }); pc = at + 2 },
+                9 => { vm.frames[fi].pc = (at + 2).to_u32(); let v = vm.pop(); vm.iv_set(f.me, a, v)?; pc = at + 2 },
+                10 => {
+                    vm.frames[fi].pc = (at + 2).to_u32()
+                    let c = vm.cvar_home(f.cref, a, f.me)
+                    if c == 0 { vm.raise("NameError", "uninitialized class variable ${vm.syms[a.to_u64()]} in ${vm.class_name(vm.cvar_class(f.cref))}")? }
+                    vm.push(vm.classes[c.to_u64()].cvars.lookup(a) ?? NIL)
+                    pc = at + 2
+                },
+                11 => {
+                    let c = vm.cvar_home(f.cref, a, f.me)
+                    let to = if c == 0 { vm.cvar_class(f.cref) } else { c }
+                    let v = vm.pop()
+                    vm.classes[to.to_u64()].cvars.insert(a, v)
+                    pc = at + 2
+                },
+                12 => {
+                    vm.frames[fi].pc = (at + 2).to_u32()
+                    let allow_nil = vm.pop()
+                    let from = vm.pop()
+                    let lexical = from == NIL && allow_nil == TRUE
+                    if !lexical && kind(from) != K_CLASS { vm.raise("TypeError", "${vm.show(from)?} is not a class/module")? }
+                    let v = if lexical { vm.const_find(f.cref, a) } else { vm.const_in(slot(from).to_u32(), a, false) }
+                    v = vm.const_ready(v, if lexical { vm.scope(f.cref) } else { slot(from).to_u32() }, a)?
+                    if v == UNDEF { v = vm.const_missing(if lexical { vm.scope(f.cref) } else { slot(from).to_u32() }, a)? }
+                    vm.push(v)
+                    pc = at + 2
+                },
+                13 => {
+                    vm.frames[fi].pc = (at + 2).to_u32()
+                    let base = vm.pop()
+                    let v = vm.pop()
+                    if kind(base) != K_CLASS { vm.raise("TypeError", "${vm.show(base)?} is not a class/module")? }
+                    vm.const_put(slot(base).to_u32(), a, v)
+                    pc = at + 2
+                },
+                14 => { vm.frames[fi].pc = (at + 2).to_u32(); let v = vm.global_get(a)?; vm.push(v); pc = at + 2 },
+                15 => { let v = vm.pop(); vm.global_set(a, v); pc = at + 2 },
+                16 => { vm.push(NIL); pc = at + 1 },
+                17 => { vm.push(f.me); pc = at + 1 },
+                18 => { let v = vm.literal(a); vm.push(v); pc = at + 2 },
+                19 => { vm.frames[fi].pc = (at + 2).to_u32()
+                    let v = match a { 1 => CORE, 2 => cls_val(vm.target(f)?), _ => cls_val(vm.scope(f.cref)) }
+                    vm.push(v)
+                    pc = at + 2 },
+                20 => {
+                    let v = vm.literal(a)
+                    let b = vm.strs[slot(v)].b.clone()
+                    let enc = vm.strs[slot(v)].enc
+                    vm.push(vm.str_put(move Str { b: move b, enc, frozen: false, cls: 0 }))
+                    pc = at + 2
+                },
+                21 => {
+                    let n = a.to_u64()
+                    let from = vm.st.len() - n
+                    let b: Vec<u8> = []
+                    for i in from..vm.st.len() { let x = vm.st[i]; if kind(x) == K_STR { b.push_bytes(vm.strs[slot(x)].b) } }
+                    vm.st.truncate(from)
+                    let v = vm.str_own(move b)
+                    vm.push(v)
+                    pc = at + 2
+                },
+                22 => {
+                    let r = vm.pop()
+                    let v = vm.pop()
+                    if kind(r) != K_STR { r = vm.text(vm.any_to_s(v)) }
+                    vm.push(r)
+                    pc = at + 1
+                },
+                23 => {
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    let n = vm.iseqs[s].code[at + 2].to_u64()
+                    let from = vm.st.len() - n
+                    let b: Vec<u8> = []
+                    for i in from..vm.st.len() { b.push_bytes(vm.strs[slot(vm.st[i])].b) }
+                    vm.st.truncate(from)
+                    let r = vm.regexp_from(b, a)?
+                    vm.push(r)
+                    pc = at + 3
+                },
+                24 => { let v = vm.pop(); let t = std.text.from_utf8_lossy(vm.strs[slot(v)].b); let id = vm.intern(t); vm.push(sym(id)); pc = at + 1 },
+                25 | 26 => {
+                    let from = vm.st.len() - a.to_u64()
+                    let v: Vec<u64> = vm.st[from..vm.st.len()].to_vec()
+                    if op == 26 {
+                        let last = v[v.len() - 1]
+                        if last == NIL || (kind(last) == K_HASH && vm.hshs[slot(last)].live == 0) { v.truncate(v.len() - 1) }
+                    }
+                    vm.st.truncate(from)
+                    let r = vm.arr_new(move v)
+                    vm.push(r)
+                    pc = at + 2
+                },
+                27 => { let v = vm.literal(a); let c = vm.arrs[slot(v)].v.clone(); let r = vm.arr_new(move c); vm.push(r); pc = at + 2 },
+                28 => { let v = vm.literal(a); let r = vm.hash_dup(v); vm.push(r); pc = at + 2 },
+                29 => {
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    let flag = vm.iseqs[s].code[at + 2]
+                    let v = vm.pop()
+                    let arr = vm.to_ary(v)?
+                    let items: Vec<u64> = if arr == NIL { [v] } else { vm.arrs[slot(arr)].v.clone() }
+                    vm.expand(items, a.to_u64(), flag)
+                    pc = at + 3
+                },
+                30 => {
+                    vm.frames[fi].pc = (at + 1).to_u32()
+                    let y = vm.pop()
+                    let x = vm.pop()
+                    let l = vm.splat(x)?
+                    let r = vm.splat(y)?
+                    for v in r { l.push(v) }
+                    let out = vm.arr_new(move l)
+                    vm.push(out)
+                    pc = at + 1
+                },
+                31 => { vm.frames[fi].pc = (at + 2).to_u32(); let v = vm.pop(); let l = vm.splat(v)?; let r = vm.arr_new(move l); vm.push(r); pc = at + 2 },
+                32 => {
+                    vm.frames[fi].pc = (at + 1).to_u32()
+                    let b = vm.pop()
+                    let h = vm.pop()
+                    if h != NIL { h = vm.to_hash(h)? }
+                    vm.push(h)
+                    vm.push(b)
+                    pc = at + 1
+                },
+                33 => {
+                    vm.frames[fi].pc = (at + 2).to_u32()
+                    let from = vm.st.len() - a.to_u64()
+                    let h = vm.hash_new()
+                    let i = from
+                    while i < vm.st.len() { vm.hash_put(h, vm.st[i], vm.st[i + 1])?; i = i + 2 }
+                    vm.st.truncate(from)
+                    vm.push(h)
+                    pc = at + 2
+                },
+                34 => { let b = vm.pop(); let x = vm.pop(); let r = vm.range_new(x, b, a == 1); vm.push(r); pc = at + 2 },
+                35 => { let _ = vm.pop(); pc = at + 1 },
+                36 => { vm.push(vm.top(0)); pc = at + 1 },
+                37 => { let from = vm.st.len() - a.to_u64(); for i in 0..a.to_u64() { vm.push(vm.st[from + i]) }; pc = at + 2 },
+                38 => { let y = vm.pop(); let x = vm.pop(); vm.push(y); vm.push(x); pc = at + 1 },
+                39 => {
+                    let n = a.to_u64()
+                    let from = vm.st.len() - n
+                    for i in 0..n / 2 { let x = vm.st[from + i]; vm.st[from + i] = vm.st[from + n - 1 - i]; vm.st[from + n - 1 - i] = x }
+                    pc = at + 2
+                },
+                40 => { vm.push(vm.top(a.to_u64())); pc = at + 2 },
+                41 => { let n = vm.st.len() - 1 - a.to_u64(); vm.st[n] = vm.top(0); pc = at + 2 },
+                42 => { vm.st.truncate(vm.st.len() - a.to_u64()); pc = at + 2 },
+                43 => {
+                    vm.frames[fi].pc = (at + 4).to_u32()
+                    let v = vm.pop()
+                    let name = vm.literal(vm.iseqs[s].code[at + 2])
+                    let yes = vm.is_defined(a, name, v, f)?
+                    let r = vm.literal(vm.iseqs[s].code[at + 3])
+                    vm.push(if yes { if r == NIL { TRUE } else { r } } else { NIL })
+                    pc = at + 4
+                },
+                44 => { let r = vm.literal(vm.iseqs[s].code[at + 2]); vm.push(if vm.iv_get(f.me, a) == UNDEF { NIL } else { r }); pc = at + 3 },
+                45 => {
+                    vm.frames[fi].pc = (at + 2).to_u32()
+                    let pattern = vm.pop()
+                    let target = vm.pop()
+                    let r = vm.check_match(target, pattern, a)?
+                    vm.push(of_bool(r))
+                    pc = at + 2
+                },
+                46 => {
+                    let bits = to_int(vm.envs[env].v[locals - a.to_u64()])
+                    vm.push(of_bool(bits >> vm.iseqs[s].code[at + 2].to_i64() & 1 == 0))
+                    pc = at + 3
+                },
+                47 => { let v = vm.pop(); vm.push(of_bool(is_type(vm, v, a))); pc = at + 2 },
+                48 => {
+                    vm.frames[fi].pc = (at + 4).to_u32()
+                    let up = vm.pop()
+                    let base = vm.pop()
+                    let c = vm.define_class(a, vm.iseqs[s].code[at + 3], base, up)?
+                    vm.crefs.push(Cref { cls: c, up: f.cref, eval: false })
+                    let body = vm.iseq(vm.iseqs[s].code[at + 2] - 1)
+                    vm.enter_body(body, cls_val(c), vm.crefs.len().to_u32() - 1)
+                    break
+                },
+                49 | 50 => {
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    let body = vm.iseqs[s].code[at + 2] - 1
+                    if op == 50 {
+                        let who = vm.pop()
+                        let c = vm.singleton(who)?
+                        vm.def(c, a, Method { how: .Code, a: body, val: 0, owner: c, name: a, vis: 0, cref: f.cref, arity: 0 })
+                        vm.hook(who, vm.n.singleton_method_added, sym(a))?
+                    } else {
+                        let c = vm.target(f)?
+                        let vis = if a == vm.n.initialize || a == vm.n.respond_to_missing { 1u8 } else if vm.frames[fi].vis == 3 { 1u8 } else { vm.frames[fi].vis }
+                        vm.def(c, a, Method { how: .Code, a: body, val: 0, owner: c, name: a, vis, cref: f.cref, arity: 0 })
+                        if vm.frames[fi].vis == 3 {
+                            let sc = vm.singleton(cls_val(c))?
+                            vm.def(sc, a, Method { how: .Code, a: body, val: 0, owner: sc, name: a, vis: 0, cref: f.cref, arity: 0 })
+                        }
+                        vm.added(c, a)?
+                    }
+                    pc = at + 3
+                },
+                51 => {
+                    vm.frames[fi].pc = (at + 3).to_u32()
+                    vm.call_site(a.to_u64(), vm.iseqs[s].code[at + 2], 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                    pc = at + 3
+                },
+                52 => {
+                    vm.frames[fi].pc = (at + 2).to_u32()
+                    let v = vm.top(0)
+                    if kind(v) != K_STR { let _ = vm.pop(); let r = vm.call(v, vm.n.to_s, [], NIL)?; vm.push(r) }
+                    pc = at + 2
+                },
+                53 => { vm.frames[fi].pc = (at + 3).to_u32(); vm.call_site(a.to_u64(), vm.iseqs[s].code[at + 2], 1)?; break },
+                54 => { vm.frames[fi].pc = (at + 2).to_u32(); vm.call_site(a.to_u64(), 0, 2)?; break },
+                55 => {
+                    let v = vm.pop()
+                    vm.st.truncate(f.base.to_u64())
+                    vm.frames.truncate(fi)
+                    vm.env_done(f.env)
+                    vm.push(if f.flags & F_NEW != 0 { f.me } else { v })
+                    break
+                },
+                56 => { vm.frames[fi].pc = (at + 2).to_u32(); let v = vm.pop(); vm.throw_op(a, v)? },
+                57 => {
+                    // Going back is where a loop lets the collector run.
+                    if a.to_u64() < pc && (vm.heap.born >= vm.heap.limit || vm.heap.held.len() > vm.heap.floor + 4096) { vm.frames[fi].pc = a; break }
+                    pc = a.to_u64()
+                },
+                58 => { pc = if truthy(vm.pop()) { a.to_u64() } else { at + 2 } },
+                59 => { pc = if truthy(vm.pop()) { at + 2 } else { a.to_u64() } },
+                60 => { pc = if vm.pop() == NIL { a.to_u64() } else { at + 2 } },
+                61 => {
+                    vm.frames[fi].pc = (at + 2).to_u32()
+                    let key = a.to_u64()
+                    if vm.once.lookup(key) is .Some(v) { vm.push(v) } else {
+                        vm.envs[env].kept = true
+                        let body = vm.prc_put(Prc { iseq: a - 1, env: f.env, me: f.me, lambda: false, meth: f.meth, cref: f.cref, native: 0, val: 0, cls: 0 })
+                        let v = vm.call_proc(body, [])?
+                        vm.once.insert(key, v)
+                        vm.push(v)
+                    }
+                    pc = at + 2
+                },
+                _ => { vm.raise("NotImplementedError", "engine: instruction $op")? },
+            }
+        }
+    }
+}
+
+/// Start a class body or a file.
+pub fn Vm.enter_body(mut vm: Vm, s: u32, me: u64, cref: u32) {
+    let serial = vm.next_serial()
+    let e = vm.env_new(vm.iseqs[s.to_u64()].locals, NIL, NIL, serial, serial, me, 0, cref)
+    vm.frames.push(Frame { iseq: s, pc: 0, base: vm.st.len().to_u32(), me, env: e, meth: 0, cref, serial, home: serial, flags: 0, vis: 0, err: NIL })
+}
+
+fn Vm.expand(mut vm: Vm, items: Vec<u64>, n: u64, flag: u32) {
+    let len = items.len()
+    if flag & 2 != 0 {
+        // The names after a splat, and the splat itself before them.
+        let from = if len > n { len - n } else { 0 }
+        for i in 0..n { let k = n - 1 - i; vm.push(if from + k < len { items[from + k] } else { NIL }) }
+        if flag & 1 != 0 { let r = vm.arr_new(items[0..from].to_vec()); vm.push(r) }
+        return
+    }
+    if flag & 1 != 0 {
+        let r = vm.arr_new(if len > n { items[n..len].to_vec() } else { [] })
+        vm.push(r)
+    }
+    for i in 0..n { let k = n - 1 - i; vm.push(if k < len { items[k] } else { NIL }) }
+}
+
+/// The items `*v` stands for.
+fn Vm.splat(mut vm: Vm, v: u64) -> Vec<u64> needs { Os } fails { Rb } {
+    if kind(v) == K_ARRAY { return vm.arrs[slot(v)].v.clone() }
+    if v == NIL { return [] }
+    if vm.find(vm.class_of(v), vm.n.to_a, 0) == 0 { return [v] }
+    let a = vm.call(v, vm.n.to_a, [], NIL)?
+    if a == NIL { return [v] }
+    if kind(a) != K_ARRAY { vm.raise("TypeError", "can't convert ${vm.class_name(vm.real_class(v))} to Array")? }
+    vm.arrs[slot(a)].v.clone()
+}
+
+pub fn Vm.to_ary(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if kind(v) == K_ARRAY { return v }
+    if kind(v) != K_OBJECT || vm.find(vm.class_of(v), vm.n.to_ary, 0) == 0 { return NIL }
+    vm.call(v, vm.n.to_ary, [], NIL)?
+}
+
+pub fn Vm.case_eq(mut vm: Vm, pattern: u64, target: u64) -> bool needs { Os } fails { Rb } {
+    let m = vm.find(vm.class_of(pattern), vm.n.eqq, 0)
+    if kind(pattern) == K_CLASS && m != 0 && vm.methods[m.to_u64()].how == .Native { return vm.is_a(target, slot(pattern).to_u32()) }
+    truthy(vm.call(pattern, vm.n.eqq, [target], NIL)?)
+}
+
+fn Vm.check_match(mut vm: Vm, target: u64, pattern: u64, flag: u32) -> bool needs { Os } fails { Rb } {
+    if flag & 4 != 0 {
+        for p in vm.arrs[slot(pattern)].v.clone() { if vm.match_one(target, p, flag & 3)? { return true } }
+        return false
+    }
+    vm.match_one(target, pattern, flag & 3)?
+}
+
+fn Vm.match_one(mut vm: Vm, target: u64, p: u64, how: u32) -> bool needs { Os } fails { Rb } {
+    if how == 1 { return truthy(p) }
+    if how == 3 && kind(p) != K_CLASS { vm.raise("TypeError", "class or module required for rescue clause")? }
+    vm.case_eq(p, target)?
+}
+
+/// CRuby's type numbers, for `checktype`.
+fn is_type(vm: Vm, v: u64, t: u32) -> bool {
+    match t { 5 => kind(v) == K_STR, 7 => kind(v) == K_ARRAY, 8 => kind(v) == K_HASH, 17 => v == NIL, 20 => kind(v) == K_SYM, _ => false }
+}
+
+/// `defined?(...)`. The numbers are CRuby's.
+fn Vm.is_defined(mut vm: Vm, what: u32, name: u64, v: u64, f: Frame) -> bool needs { Os } fails { Rb } {
+    let id = if kind(name) == K_SYM { slot(name).to_u32() } else { 0 }
+    match what {
+        2 => vm.iv_get(f.me, id) != UNDEF,
+        4 => vm.globals.contains(id) || (vm.global_get(id) ?? NIL) != NIL,
+        5 => vm.cvar_home(f.cref, id, f.me) != 0,
+        6 => vm.const_find(f.cref, id) != UNDEF,
+        17 => kind(v) == K_CLASS && vm.const_in(slot(v).to_u32(), id, false) != UNDEF,
+        7 => { let m = vm.find(vm.class_of(v), id, 0); (m != 0 && vm.methods[m.to_u64()].vis == 0) || vm.responds(v, id, false)? },
+        16 => vm.responds(f.me, id, true)?,
+        8 => vm.block_of(f.env) != NIL,
+        9 => f.meth != 0 && vm.find(vm.class_of(f.me), vm.methods[f.meth.to_u64()].name, vm.methods[f.meth.to_u64()].owner) != 0,
+        _ => true,
+    }
+}
+
+pub fn Vm.responds(mut vm: Vm, v: u64, id: u32, private: bool) -> bool needs { Os } fails { Rb } {
+    let m = vm.find(vm.class_of(v), id, 0)
+    if m != 0 && (private || vm.methods[m.to_u64()].vis == 0) { return true }
+    let r = vm.find(vm.class_of(v), vm.n.respond_to_missing, 0)
+    if r == 0 || vm.methods[r.to_u64()].how == .Native { return false }
+    truthy(vm.call(v, vm.n.respond_to_missing, [sym(id), of_bool(private)], NIL)?)
+}

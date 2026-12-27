@@ -1,0 +1,46 @@
+namespace rb
+
+/// `rb IMAGE SCRIPT [ARGS...]`: run one of the image's scripts.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let args = std.os.args()
+            if args.len() < 2 { std.sys.Stdio.eprintln("usage: rb IMAGE SCRIPT [ARGS...]"); return 2 }
+            let im = Image.load(std.sys.Fs.read(args[0])?)?
+            let rest: Vec<str> = args[1..args.len()].to_vec()
+            run_script(move im, move rest)
+        } catch {
+            BadImage { why } => { std.sys.Stdio.eprintln("bad image: $why"); 1 },
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("cannot read $path"); 1 },
+        }
+    }
+}
+
+fn run_script(move im: Image, move args: Vec<str>) -> u8 needs { Os } {
+    let name = args[0].clone()
+    let vm = try { Vm.new(move im, move args)? } catch { Rb { .. } => { std.sys.Stdio.eprintln("engine: could not start"); return 1 } }
+    if std.sys.Env.var("BOR_GC") is .Some(_) { vm.heap.stress = true; vm.heap.limit = 1 }
+    let code = try {
+        if !vm.script("<engine>")? { std.sys.Stdio.eprintln("engine: the image has no core library"); return 1 }
+        let path = vm.text(name)
+        let start = vm.intern("__start")
+        to_int(vm.call(vm.main, start, [path], NIL)?).to_u8()
+    } catch { Rb { .. } => {
+        let first = vm.now.val
+        let t = try { let id = vm.intern("full_message"); vm.lossy(vm.call(first, id, [], NIL)?) } catch { Rb { .. } => vm.plain_report(first) }
+        std.sys.Stdio.eprintln(t)
+        1
+    } }
+    vm.flush()
+    code
+}
+
+/// An error's class, message and backtrace without running any Ruby, for when Ruby itself fails.
+fn Vm.plain_report(vm: Vm, e: u64) -> str {
+    let out = "engine: ${vm.class_name(vm.real_class(e))}"
+    let m = vm.iv_get(e, vm.n.at_message)
+    if kind(m) == K_STR { out.push(": ${vm.lossy(m)}") }
+    let bt = vm.iv_get(e, vm.n.at_backtrace)
+    if kind(bt) == K_ARRAY { for l in vm.arrs[slot(bt)].v { if kind(l) == K_STR { out.push("\n  ${vm.lossy(l)}") } } }
+    out
+}

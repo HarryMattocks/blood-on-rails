@@ -45,6 +45,13 @@ class Pack
 
   attr_reader :iseqs, :scripts
 
+  # The Ruby half of the core library, as one script.
+  def core
+    source = Dir[File.join(__dir__, "lib/*.rb")].sort.map { |path| File.read(path) }.join("\n")
+    add(RubyVM::InstructionSequence.compile(source, "<engine>", "<engine>", 1, **OPTIONS))
+    self
+  end
+
   # Record what +block+ compiles.
   def record
     old = RubyVM::InstructionSequence.compile_option
@@ -179,5 +186,5 @@ end
 if $PROGRAM_NAME == __FILE__
   out, *files = ARGV
   abort "usage: ruby pack.rb OUT FILE..." if files.empty?
-  File.binwrite(out, files.each_with_object(Pack.new) { |f, p| p.compile(f) }.to_s)
+  File.binwrite(out, files.each_with_object(Pack.new.core) { |f, p| p.compile(f) }.to_s)
 end

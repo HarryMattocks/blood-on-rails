@@ -1,0 +1,54 @@
+# The engine
+
+Runs Ruby bytecode on Blood. `pack.rb` turns Ruby files into one image; the engine loads the image and runs it.
+
+    ./dev.sh build                 # build, then compare every test/*.rb with CRuby
+    ./dev.sh test/calls.rb         # compare one file, without building
+    BOR_GC=1 ./dev.sh              # collect garbage at every chance
+    BOR_DEBUG=1 ./dev.sh FILE      # show the engine's own Ruby in backtraces
+
+Set `BOR_OUT` to a directory of your own when someone else is building too.
+
+## Where things are
+
+| File | What it holds |
+|---|---|
+| `pack.rb` | Ruby to bytecode image. `lib/*.rb` goes in first, in name order |
+| `natives.rb` | Writes `src/natives.blood`, the table of built-ins, from `/// rb:` lines |
+| `lib/*.rb` | The core library that is written in Ruby |
+| `src/value.blood` | How a value is encoded |
+| `src/vm.blood` | Engine state, classes, method lookup, raising |
+| `src/run.blood` | The instruction loop, calls, arguments, unwinding |
+| `src/heap.blood` | Allocation and garbage collection |
+| `src/object.blood` | Kernel, Module, Class, Proc, Method |
+| `src/number.blood` `string.blood` `array.blood` `hash.blood` `format.blood` | The rest of the core |
+
+## Adding a core method
+
+Write it in Ruby in `lib/` when it calls a block, calls back into other Ruby methods, or is rarely used. Write it in
+Blood when it works on bytes or numbers, or runs all the time. Behaviour, results and error messages match Ruby
+3.3 exactly: read the C source and ruby/spec, and compare with CRuby.
+
+In Blood:
+
+    /// rb: Array#push/-1 Array#append/-1
+    fn arr_push(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+
+- `Class#name/arity`, `Class.name/arity` for a class method, a leading `-` for private. Arity is exact from 0; -1 is any
+  number, -2 is one or more.
+- The receiver is `vm.st[a.at]`, arguments are `vm.st[a.at + 1]` up to `a.n` of them, and the block is `a.blk` or `NIL`.
+  Keywords arrive as a last hash with `kw` set.
+- Leave out `needs` and `fails` when the body does not use them.
+- `vm.raise("TypeError", "message")?` raises. `vm.call(receiver, name_id, [args], blk)?` calls Ruby.
+- `vm.want_int`, `want_str`, `want_float` and `want_array` convert arguments with Ruby's rules and messages.
+- Collection runs only between instructions, and what a built-in makes or is handed stays alive until it returns. Call
+  `vm.hold_on(v)` for a value read out of an array, hash or object that Ruby code could change during a call.
+- Check `frozen` before changing anything.
+
+In Ruby:
+
+- Helper methods and variables start with two underscores (`__at`, `@__message`). They are hidden from reflection.
+- Do not call a public method that an app may override when CRuby would not: use `__size` and `__at`, not `size` and `[]`.
+- Regexp literals, `eval` and gems are not available here.
+
+Every change comes with lines in `test/` whose output is the same on CRuby and the engine.
