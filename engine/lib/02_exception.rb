@@ -170,5 +170,5 @@ class UncaughtThrowError < ArgumentError
 end
 
 module Math
-  class DomainError < ArgumentError; end
+  class DomainError < StandardError; end
 end

@@ -1,0 +1,44 @@
+/// The system's own mathematics, time zones and clocks, which are what CRuby uses: the last bit of a sine and the
+/// rules of a time zone come out the same because the same code works them out.
+namespace rb
+
+/// C's `struct tm`. `zone` is the address of the zone's short name; read it with `strftime`.
+@derive(Copy) @repr(C) pub struct Tm { sec: i32, min: i32, hour: i32, mday: i32, mon: i32, year: i32, wday: i32, yday: i32, isdst: i32, off: i64, zone: u64 }
+
+@derive(Copy) @repr(C) pub struct Timespec { sec: i64, nsec: i64 }
+
+pub shareable extern service Libc {
+    fn sin(x: f64) -> f64 = "sin";
+    fn cos(x: f64) -> f64 = "cos";
+    fn tan(x: f64) -> f64 = "tan";
+    fn asin(x: f64) -> f64 = "asin";
+    fn acos(x: f64) -> f64 = "acos";
+    fn atan(x: f64) -> f64 = "atan";
+    fn atan2(y: f64, x: f64) -> f64 = "atan2";
+    fn sinh(x: f64) -> f64 = "sinh";
+    fn cosh(x: f64) -> f64 = "cosh";
+    fn tanh(x: f64) -> f64 = "tanh";
+    fn asinh(x: f64) -> f64 = "asinh";
+    fn acosh(x: f64) -> f64 = "acosh";
+    fn atanh(x: f64) -> f64 = "atanh";
+    fn exp(x: f64) -> f64 = "exp";
+    fn log(x: f64) -> f64 = "log";
+    fn log2(x: f64) -> f64 = "log2";
+    fn log10(x: f64) -> f64 = "log10";
+    fn cbrt(x: f64) -> f64 = "cbrt";
+    fn hypot(x: f64, y: f64) -> f64 = "hypot";
+    fn erf(x: f64) -> f64 = "erf";
+    fn erfc(x: f64) -> f64 = "erfc";
+    fn tgamma(x: f64) -> f64 = "tgamma";
+    fn lgamma(x: f64, mut sign: i32) -> f64 = "lgamma_r";
+    fn pow(x: f64, y: f64) -> f64 = "pow";
+    fn fmod(x: f64, y: f64) -> f64 = "fmod";
+    fn frexp(x: f64, mut exp: i32) -> f64 = "frexp";
+    fn ldexp(x: f64, exp: i32) -> f64 = "ldexp";
+    fn tzset() = "tzset";
+    fn localtime(t: i64, mut tm: Tm) -> u64 = "localtime_r";
+    fn mktime(mut tm: Tm) -> i64 = "mktime";
+    fn strftime(@ptr mut out: [u8], cap: u64, @ptr format: [u8], tm: Tm) -> u64 = "strftime";
+    fn clock_gettime(clock: i32, mut t: Timespec) -> i32 = "clock_gettime";
+    fn clock_getres(clock: i32, mut t: Timespec) -> i32 = "clock_getres";
+}

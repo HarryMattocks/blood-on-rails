@@ -1,0 +1,157 @@
+/// Math, worked out by the system's C library as in CRuby.
+namespace rb
+
+/// What Math takes: a real number, never a string.
+fn Vm.math_arg(mut vm: Vm, a: Args, i: u64) -> f64 needs { Os } fails { Rb } { vm.want_float(vm.st[a.at + i])? }
+
+fn Vm.domain(mut vm: Vm, name: str) needs { Os } fails { Rb } {
+    let _ = vm.raise("Math::DomainError", "Numerical argument is out of domain - \"$name\"")?
+}
+
+/// rb: Math.sin/1
+fn math_sin(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let x = vm.math_arg(a, 1)?; vm.float(Libc.sin(x)) }
+/// rb: Math.cos/1
+fn math_cos(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let x = vm.math_arg(a, 1)?; vm.float(Libc.cos(x)) }
+/// rb: Math.tan/1
+fn math_tan(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let x = vm.math_arg(a, 1)?; vm.float(Libc.tan(x)) }
+/// rb: Math.atan/1
+fn math_atan(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let x = vm.math_arg(a, 1)?; vm.float(Libc.atan(x)) }
+/// rb: Math.sinh/1
+fn math_sinh(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let x = vm.math_arg(a, 1)?; vm.float(Libc.sinh(x)) }
+/// rb: Math.cosh/1
+fn math_cosh(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let x = vm.math_arg(a, 1)?; vm.float(Libc.cosh(x)) }
+/// rb: Math.tanh/1
+fn math_tanh(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let x = vm.math_arg(a, 1)?; vm.float(Libc.tanh(x)) }
+/// rb: Math.asinh/1
+fn math_asinh(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let x = vm.math_arg(a, 1)?; vm.float(Libc.asinh(x)) }
+/// rb: Math.exp/1
+fn math_exp(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let x = vm.math_arg(a, 1)?; vm.float(Libc.exp(x)) }
+/// rb: Math.erf/1
+fn math_erf(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let x = vm.math_arg(a, 1)?; vm.float(Libc.erf(x)) }
+/// rb: Math.erfc/1
+fn math_erfc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let x = vm.math_arg(a, 1)?; vm.float(Libc.erfc(x)) }
+/// rb: Math.atan2/2
+fn math_atan2(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let y = vm.math_arg(a, 1)?
+    let x = vm.math_arg(a, 2)?
+    if x == 0.0 && y == 0.0 {
+        if x.to_bits() == 0 { return vm.float(y) }
+        return vm.float(if y.to_bits() == 0 { 3.141592653589793 } else { -3.141592653589793 })
+    }
+    vm.float(Libc.atan2(y, x))
+}
+/// rb: Math.hypot/2
+fn math_hypot(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.math_arg(a, 1)?
+    let y = vm.math_arg(a, 2)?
+    vm.float(Libc.hypot(x, y))
+}
+/// rb: Math.asin/1
+fn math_asin(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.math_arg(a, 1)?
+    if x < -1.0 || x > 1.0 { vm.domain("asin")? }
+    vm.float(Libc.asin(x))
+}
+/// rb: Math.acos/1
+fn math_acos(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.math_arg(a, 1)?
+    if x < -1.0 || x > 1.0 { vm.domain("acos")? }
+    vm.float(Libc.acos(x))
+}
+/// rb: Math.acosh/1
+fn math_acosh(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.math_arg(a, 1)?
+    if x < 1.0 { vm.domain("acosh")? }
+    vm.float(Libc.acosh(x))
+}
+/// rb: Math.atanh/1
+fn math_atanh(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.math_arg(a, 1)?
+    if x < -1.0 || x > 1.0 { vm.domain("atanh")? }
+    vm.float(Libc.atanh(x))
+}
+
+/// Below zero, counting -0.0 as such, as Math's domain checks do.
+fn below(x: f64) -> bool { x < 0.0 || (x == 0.0 && x.to_bits() != 0) }
+
+/// A number for a logarithm, and how many bits were shifted off an integer too large for a float.
+fn Vm.log_arg(mut vm: Vm, a: Args, i: u64, name: str) -> (f64, f64) needs { Os } fails { Rb } {
+    let v = vm.st[a.at + i]
+    if kind(v) == K_BIG {
+        let bits = vm.bigs[slot(v)].bit_len()
+        if bits >= 1024 && !vm.bigs[slot(v)].is_neg() { return (vm.bigs[slot(v)].shr(bits - 53).to_f64(), (bits - 53).to_f64()) }
+    }
+    let x = vm.want_float(v)?
+    if below(x) { vm.domain(name)? }
+    (x, 0.0)
+}
+/// rb: Math.log/-2
+fn math_log(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n > 2 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 1..2)")? }
+    let (d, bits) = vm.log_arg(a, 1, "log")?
+    if a.n == 1 { return vm.float(if d == 0.0 { -(1.0 / 0.0) } else { Libc.log(d) + bits * 0.693147180559945309417232121458176568 }) }
+    let (b, bits_b) = vm.log_arg(a, 2, "log")?
+    if d == 0.0 { return vm.float(if b != 0.0 { -(1.0 / 0.0) } else { f64.from_bits(9221120237041090560) }) }
+    if b == 0.0 { return vm.float(-0.0) }
+    vm.float(Libc.log2(d) / Libc.log2(b) + (bits - bits_b) / Libc.log2(b))
+}
+/// rb: Math.log2/1
+fn math_log2(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let (d, bits) = vm.log_arg(a, 1, "log2")?
+    vm.float(if d == 0.0 { -(1.0 / 0.0) } else { Libc.log2(d) + bits })
+}
+/// rb: Math.log10/1
+fn math_log10(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let (d, bits) = vm.log_arg(a, 1, "log10")?
+    vm.float(if d == 0.0 { -(1.0 / 0.0) } else { Libc.log10(d) + bits * Libc.log10(2.0) })
+}
+/// rb: Math.__sqrt/1
+fn math_sqrt(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.math_arg(a, 1)?
+    if below(x) { vm.domain("sqrt")? }
+    vm.float(if x == 0.0 { 0.0 } else { x.sqrt() })
+}
+/// rb: Math.cbrt/1
+fn math_cbrt(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.math_arg(a, 1)?
+    let r = Libc.cbrt(x)
+    // CRuby takes one more step to improve on glibc's answer.
+    if std.os.linux() && r.is_finite() && !(x == 0.0 && r == 0.0) { r = (2.0 * r + x / r / r) / 3.0 }
+    vm.float(r)
+}
+/// rb: Math.frexp/1
+fn math_frexp(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.math_arg(a, 1)?
+    let e: i32 = 0
+    let m = vm.float(Libc.frexp(x, mut e))
+    vm.arr_new([m, int(e.to_i64())])
+}
+/// rb: Math.ldexp/2
+fn math_ldexp(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.math_arg(a, 1)?
+    let e = vm.want_i32(vm.st[a.at + 2])?
+    vm.float(Libc.ldexp(x, e))
+}
+const FACTORIALS: [f64; 23] = [1.0, 1.0, 2.0, 6.0, 24.0, 120.0, 720.0, 5040.0, 40320.0, 362880.0, 3628800.0, 39916800.0, 479001600.0, 6227020800.0,
+    87178291200.0, 1307674368000.0, 20922789888000.0, 355687428096000.0, 6402373705728000.0, 121645100408832000.0, 2432902008176640000.0,
+    51090942171709440000.0, 1124000727777607680000.0]
+/// rb: Math.gamma/1
+fn math_gamma(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.math_arg(a, 1)?
+    if x.is_infinite() { if x < 0.0 { vm.domain("gamma")? }; return vm.float(x) }
+    if x == 0.0 { return vm.float(1.0 / x) }
+    if x == x.floor() {
+        if x < 0.0 { vm.domain("gamma")? }
+        if x <= 23.0 { return vm.float(FACTORIALS[x.to_u64() - 1]) }
+    }
+    vm.float(Libc.tgamma(x))
+}
+/// rb: Math.lgamma/1
+fn math_lgamma(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.math_arg(a, 1)?
+    let sign: i32 = 1
+    if x.is_infinite() && x < 0.0 { vm.domain("lgamma")? }
+    let r = if x.is_infinite() || x == 0.0 { if below(x) { sign = -1 }; 1.0 / 0.0 } else { Libc.lgamma(x, mut sign) }
+    let m = vm.float(r)
+    vm.arr_new([m, int(sign.to_i64())])
+}

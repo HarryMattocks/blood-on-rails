@@ -5,7 +5,7 @@ namespace rb
 pub struct Rb { n: u8 }
 
 /// What built-in methods may ask of the machine.
-pub bundle Os = { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock }
+pub bundle Os = { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Libc }
 
 pub struct Str { b: Vec<u8>, enc: u8, frozen: bool, cls: u32 }
 pub struct Arr { v: Vec<u64>, frozen: bool, cls: u32 }

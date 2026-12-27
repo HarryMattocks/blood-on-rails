@@ -424,22 +424,6 @@ pub fn f_text(x: f64) -> str {
 /// rb: Float#to_s/0 Float#inspect/0
 fn f_to_s(mut vm: Vm, a: Args) -> u64 { let t = f_text(vm.to_f(vm.st[a.at])); vm.text_ascii(t) }
 
-/// rb: Math.__fn/3
-fn math_fn(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let x = vm.want_float(vm.st[a.at + 2])?
-    let y = vm.want_float(vm.st[a.at + 3])?
-    let name = vm.syms[slot(vm.st[a.at + 1])].clone()
-    if (name == "sqrt" && x < 0.0) || ((name == "log" || name == "log2" || name == "log10") && x < 0.0) { vm.raise("Math::DomainError", "Numerical argument is out of domain - \"$name\"")? }
-    let r = match name {
-        "sqrt" => x.sqrt(), "cbrt" => x.cbrt(), "sin" => x.sin(), "cos" => x.cos(), "tan" => x.tan(),
-        "asin" => x.asin(), "acos" => x.acos(), "atan" => x.atan(), "atan2" => x.atan2(y), "sinh" => x.sinh(), "cosh" => x.cosh(),
-        "tanh" => x.tanh(), "exp" => x.exp(), "log" => x.ln(), "log2" => x.log2(), "log10" => x.log10(), "hypot" => x.hypot(y),
-        "asinh" => { let m = x.abs(); (m + (m * m + 1.0).sqrt()).ln().copysign(x) }, "acosh" => (x + (x * x - 1.0).sqrt()).ln(), "atanh" => 0.5 * ((1.0 + x) / (1.0 - x)).ln(),
-        "erf" => x.erf(), "erfc" => x.erfc(), _ => 0.0,
-    }
-    vm.float(r)
-}
-
 // ---------- conversions the engine asks for ----------
 
 /// What Ruby calls "implicit conversion" to Integer.
@@ -465,4 +449,12 @@ pub fn Vm.want_float(mut vm: Vm, v: u64) -> f64 needs { Os } fails { Rb } {
     let what = if v == NIL || v == TRUE || v == FALSE { vm.kind_name(v)? } else { vm.class_name(vm.real_class(v)) }
     vm.raise("TypeError", "can't convert $what into Float")?
     0.0
+}
+
+/// An argument C takes as an `int`.
+pub fn Vm.want_i32(mut vm: Vm, v: u64) -> i32 needs { Os } fails { Rb } {
+    let n = vm.want_int(v)?
+    if n > 2147483647 { vm.raise("RangeError", "integer $n too big to convert to `int'")? }
+    if n < -2147483648 { vm.raise("RangeError", "integer $n too small to convert to `int'")? }
+    n.to_i32()
 }

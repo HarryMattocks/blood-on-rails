@@ -381,31 +381,24 @@ module Math
   PI = 3.141592653589793
   E = 2.718281828459045
 
-  def self.__arg(x)
-    return x.to_f if Integer === x || Float === x
-    raise TypeError, "can't convert #{x.nil? ? "nil" : x.class} into Float" unless Numeric === x
+  def self.sqrt(x)
+    return __sqrt(x) unless Complex === x
 
-    x.to_f
+    size = x.abs.to_f
+    real = x.real.to_f
+    imaginary = __sqrt((size - real) / 2.0)
+    imaginary = -imaginary if x.imaginary < 0 || (Float === x.imaginary && x.imaginary == 0 && 1 / x.imaginary < 0)
+    Complex(__sqrt((size + real) / 2.0), imaginary)
   end
 
-  %i[sqrt cbrt sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh exp log2 log10 erf erfc].each do |name|
-    define_singleton_method(name) { |x| __fn(name, x, 0.0) }
-    define_method(name) { |x| Math.__fn(name, x, 0.0) }
+  %i[sqrt cbrt sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh exp log2 log10 erf erfc gamma lgamma frexp].each do |name|
+    define_method(name) { |x| Math.__send__(name, x) }
     private name
   end
-  %i[atan2 hypot].each do |name|
-    define_singleton_method(name) { |x, y| __fn(name, x, y) }
-    define_method(name) { |x, y| Math.__fn(name, x, y) }
+  %i[atan2 hypot ldexp].each do |name|
+    define_method(name) { |x, y| Math.__send__(name, x, y) }
     private name
   end
 
-  def self.log(x, base = (none = true))
-    big = 0
-    if Integer === x && x > 0 && x.bit_length > 1000
-      big = x.bit_length - 1000
-      x >>= big
-    end
-    r = __fn(:log, x, 0.0) + big * 0.6931471805599453
-    none ? r : r / log(base)
-  end
+  private def log(*args) = Math.log(*args)
 end
