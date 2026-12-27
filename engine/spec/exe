@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stands in for the ruby command in specs that start one: packs the script and runs it on the engine.
+exec "$BOR_RUBY" -W0 --disable-gems "$(dirname "$0")/exe.rb" "$@"

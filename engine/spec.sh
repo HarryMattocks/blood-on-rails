@@ -7,8 +7,10 @@ export BOR_OUT="${BOR_OUT:-$HOME/.local/share/bor/out}"
 export BOR_SPECS="${BOR_SPECS:-$HOME/.local/share/bor/ref/ruby-spec}"
 export BOR_RUBY="${BOR_RUBY:-$HOME/.local/share/mise/installs/ruby/3.3.14/bin/ruby}"
 
+export BOR_EXE="$PWD/spec/exe"
+
 if [ "$1" = --one ]; then
-  f=$2; short=${f#"$BOR_SPECS"/}; t=$(mktemp -d "$BOR_OUT/spec.XXXXXX"); trap 'rm -rf "$t"' EXIT
+  f=$2; short=${f#"$BOR_SPECS"/}; t=$(mktemp -d "$BOR_OUT/spec.XXXXXX"); trap 'rm -rf "$t"' EXIT; export BOR_TMP="$t"
   "$BOR_RUBY" -W0 spec/pack.rb "$t/img" "$f" 2> "$t/pack" || { echo "!! $short: cannot pack: $(head -1 "$t/pack")"; echo "#0 0 0"; exit; }
   (cd "$t" && timeout 20 "$BOR_RUBY" -W0 -r "$OLDPWD/spec/ruby.rb" "$f" 2> /dev/null | grep -a '^ok ' | LC_ALL=C sort -u > want)
   (cd "$t" && timeout 20 "$BOR_OUT/rb" img "$f" 2> err > all; echo $? > code; grep -a '^ok ' all | LC_ALL=C sort -u > got)

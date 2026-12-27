@@ -11,8 +11,17 @@ while (path = queue.shift)
   next if seen.include?(path) || !File.file?(path)
 
   seen << path
-  pack.compile(path, main: path == file)
-  File.read(path).scan(/^\s*require_relative\s*\(?\s*['"]([^'"]+)['"]/) do |(name)|
+  begin
+    pack.compile(path, main: path == file)
+  rescue SyntaxError
+    raise if path == file
+  end
+  source = File.binread(path)
+  # Specs about loading code find it by a path they work out as they run.
+  more = source.include?("CODE_LOADING_DIR") ? ["#{ENV.fetch("BOR_SPECS")}/fixtures/code"] : []
+  more << File.join(File.dirname(path), "fixtures") if source.match?(/\bfixture\b/)
+  queue.concat(more.flat_map { |dir| Dir["#{dir}/**/*.rb"] })
+  source.scan(/^\s*require_relative\s*\(?\s*['"]([^'"]+)['"]/) do |(name)|
     queue << File.expand_path(name.end_with?(".rb") ? name : "#{name}.rb", File.dirname(path))
   end
 end
