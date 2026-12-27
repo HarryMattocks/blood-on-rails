@@ -28,3 +28,7 @@ ruby test/websocket_test.rb PORT                                   # against a r
 - Edit `tmp/bor` in an app. It is generated.
 - Write keys or tokens into generated code. They are passed in the environment.
 - Report a speed without the command, the machine and two runs.
+
+## Publish the site
+
+There is no CI. After changing `site/`, run `python3 site/gen.py` and commit, then copy the files onto the `gh-pages` branch and push it.
