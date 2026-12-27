@@ -367,6 +367,11 @@ class Object
     block_given? ? (yield if match) : match
   end
 
+  # Features that not every system has. A spec file turns on those it finds.
+  def with_feature(*names)
+    yield if names.all? { |name| MSpec.feature_enabled?(name) }
+  end
+
   def platform_is_not(*names)
     match = !names.include?(:linux)
     block_given? ? (yield if match) : match
@@ -400,6 +405,12 @@ class Object
   def little_endian = yield
   def big_endian = nil
   def suppress_keyword_warning = yield
+end
+
+module MSpec
+  @features = []
+  def self.enable_feature(name) = @features << name
+  def self.feature_enabled?(name) = @features.include?(name)
 end
 
 # Files, programs and output, as mspec itself has them.

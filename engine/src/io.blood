@@ -87,6 +87,8 @@ pub struct IoState {
     status: u64,
     /// The open directory behind each Dir.
     dirs: Map<u64, i64>,
+    /// How many addresses were asked for their names.
+    asked: u64 = 0,
 }
 pub fn IoState.new() -> IoState {
     IoState { files: [], spare: [], at_io: 0, at_path: 0, at_opts: 0, at_tied: 0, io: 0, file: 0, write: 0, stdin: NIL, stdout: NIL, stderr: NIL, last_line: 0, argf_line: 0, argf_file: NIL, status: NIL, dirs: Map.new<u64, i64>() }
@@ -2471,10 +2473,6 @@ pub fn Vm.os_global(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
         "$?" => vm.last_status(),
         "$0" => { let v = vm.globals.lookup(id) ?? NIL; if v != NIL { v } else { let v = vm.script_name(); vm.strs[slot(v)].frozen = true; vm.globals.insert(id, v); v } },
         "$$$$" => int(Sys.getpid()),
-        "$-a" => of_bool(vm.evals.modes & 1 != 0),
-        "$-l" => of_bool(vm.evals.modes & 4 != 0),
-        "$-p" => of_bool(vm.evals.modes & 16 != 0),
-        "$-W" => match vm.global_plain("$$VERBOSE") { NIL => int(0), FALSE => int(1), _ => int(2) },
         "$>" => vm.global_plain("$$stdout"),
         "$-0" => vm.global_plain("$/"),
         "$*" => { let id = vm.intern("ARGV"); vm.classes[vm.c.object.to_u64()].consts.lookup(id) ?? NIL },
@@ -2514,7 +2512,6 @@ pub fn Vm.set_os_global(mut vm: Vm, id: u32, v: u64) -> bool needs { Os } fails 
             vm.globals.insert(id, c)
             true
         },
-        "$-a" | "$-l" | "$-p" | "$-W" => { let _ = vm.raise("NameError", "$name is a read-only variable")?; true },
         "$?" | "$$$$" | "$*" | "$<" | "$$FILENAME" => { let _ = vm.raise("NameError", "$name is a read-only variable")?; true },
         _ => false,
     }

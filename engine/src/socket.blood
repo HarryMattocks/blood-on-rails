@@ -1,0 +1,326 @@
+/// Sockets, after CRuby's ext/socket. What a method checks and how it waits is in lib/84_socket.rb.
+namespace rb
+
+pub shareable extern service Net {
+    fn create(domain: i32, kind: i32, proto: i32) -> i64 = "bor_net_new";
+    fn pair(domain: i32, kind: i32, proto: i32, mut a: i32, mut b: i32) -> i64 = "bor_net_pair";
+    fn call(op: i32, fd: i32, a: i32, b: i32, data: [u8]) -> i64 = "bor_net_call";
+    fn name(fd: i32, peer: i32, mut out: [u8]) -> i64 = "bor_net_name";
+    fn option(fd: i32, level: i32, option: i32, mut out: [u8]) -> i64 = "bor_net_option";
+    fn accept(fd: i32, mut out: [u8], mut n: u64) -> i64 = "bor_net_accept";
+    fn send(fd: i32, data: [u8], flags: i32, to: [u8], controls: [u8]) -> i64 = "bor_net_send";
+    fn receive(fd: i32, mut data: [u8], flags: i32, mut from: [u8], mut controls: [u8], mut lens: [i64]) -> i64 = "bor_net_receive";
+    fn control(level: i32, kind: i32, data: [u8], mut out: [u8], last: i32) -> i64 = "bor_net_control";
+    fn control_at(data: [u8], at: u64, mut out: [i64]) -> i64 = "bor_net_control_at";
+    fn parts(data: [u8], mut family: i32, mut port: i32, mut ip: [u8]) -> i64 = "bor_net_parts";
+    fn unix(path: [u8], mut out: [u8]) -> i64 = "bor_net_unix";
+    fn ip(ip: [u8], port: i32, scope: u32, mut out: [u8]) -> i64 = "bor_net_ip";
+    fn show(ip: [u8], mut out: [u8]) -> i64 = "bor_net_show";
+    fn number(text: [u8], mut out: [u8]) -> i64 = "bor_net_number";
+    fn look(question: [u8], mut out: u64) -> i64 = "bor_net_look";
+    fn take(list: u64, mut nums: [i64], mut addr: [u8], mut name: [u8]) -> u64 = "bor_addrinfo_take";
+    fn free(list: u64) = "bor_addrinfo_free";
+    fn text(addr: [u8], flags: i32, mut host: [u8], mut serv: [u8]) -> i64 = "bor_net_text";
+    fn answer(id: i64, mut host: [u8], mut serv: [u8]) -> i64 = "bor_net_answer";
+    fn says(e: i32, mut out: [u8]) -> i64 = "bor_net_says";
+    fn host(mut out: [u8]) -> i64 = "bor_net_host";
+    fn port(name: [u8], proto: [u8]) -> i64 = "bor_net_port";
+    fn service(port: i32, proto: [u8], mut out: [u8]) -> i64 = "bor_net_service";
+    fn host_of(key: [u8], family: i32, mut out: [u8], mut nums: [i64]) -> i64 = "bor_net_host_of";
+    fn host_says(e: i32, mut out: [u8]) -> i64 = "bor_net_host_says";
+    fn interfaces(mut out: [u8]) -> i64 = "bor_net_interfaces";
+    fn interface(index: u32, mut out: [u8]) -> i64 = "bor_net_interface";
+    fn is(fd: i32) -> i64 = "bor_net_is";
+}
+
+fn Vm.net_i32(vm: Vm, a: Args, i: u64) -> i32 { to_int(vm.st[a.at + i]).to_i32() }
+fn Vm.net_bytes(vm: Vm, a: Args, i: u64) -> Vec<u8> { let v = vm.st[a.at + i]; if kind(v) == K_STR { vm.strs[slot(v)].b.clone() } else { [] } }
+fn Vm.net_text(mut vm: Vm, b: [u8], n: i64) -> u64 { vm.str_with(b[0..std.num.min(n.to_u64(), b.len())].to_vec(), BINARY) }
+/// What a call gave: its number, false when it would block, or below 0 the error.
+fn Vm.net_said(mut vm: Vm, r: i64) -> u64 needs { Os } fails { Rb } { if r == AGAIN { FALSE } else { int(r) } }
+
+/// rb: IO.__net_new/3
+fn net_new(mut vm: Vm, a: Args) -> u64 needs { Os } { int(Net.create(vm.net_i32(a, 1), vm.net_i32(a, 2), vm.net_i32(a, 3))) }
+/// rb: IO.__net_pair/3
+fn net_pair(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let (x, y) = (0i32, 0i32)
+    let r = Net.pair(vm.net_i32(a, 1), vm.net_i32(a, 2), vm.net_i32(a, 3), mut x, mut y)
+    if r < 0 { int(r) } else { vm.arr_new([int(x.to_i64()), int(y.to_i64())]) }
+}
+/// Bind (0), connect (1), listen (2), shutdown (3) or set an option (4): number, descriptor, two numbers and bytes.
+/// rb: IO.__net_call/5
+fn net_call(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let op = vm.net_i32(a, 1)
+    let data = vm.net_bytes(a, 5)
+    while true {
+        let r = Net.call(op, vm.net_i32(a, 2), vm.net_i32(a, 3), vm.net_i32(a, 4), data)
+        if r != INTR { return vm.net_said(r)? }
+        vm.note_signals()
+        vm.poked(true)?
+        // A connection that a signal stopped goes on being made.
+        if op == 1 { return int(0 - Sys.errno_of(5)) }
+    }
+    NIL
+}
+/// The address of a socket (false) or of its peer (true), or below 0 the error.
+/// rb: IO.__net_name/2
+fn net_name(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let b: [u8; 2048] = [0; 2048]
+    let r = Net.name(vm.net_i32(a, 1), if truthy(vm.st[a.at + 2]) { 1 } else { 0 }, mut b)
+    if r < 0 { int(r) } else { vm.net_text(b, r) }
+}
+/// rb: IO.__net_option/3
+fn net_option(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let b: [u8; 256] = [0; 256]
+    let r = Net.option(vm.net_i32(a, 1), vm.net_i32(a, 2), vm.net_i32(a, 3), mut b)
+    if r < 0 { int(r) } else { vm.net_text(b, r) }
+}
+/// A connection as descriptor and address.
+/// rb: IO.__net_accept/1
+fn net_accept(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let b: [u8; 2048] = [0; 2048]
+    while true {
+        let n: u64 = 0
+        let r = Net.accept(vm.net_i32(a, 1), mut b, mut n)
+        if r == INTR { vm.note_signals(); vm.poked(true)?; continue }
+        if r < 0 { return vm.net_said(r)? }
+        let from = vm.net_text(b, n.to_i64())
+        return vm.arr_new([int(r), from])
+    }
+    NIL
+}
+/// Send bytes with flags to an address or nil, with control messages or nil.
+/// rb: IO.__net_send/5
+fn net_send(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let data = vm.net_bytes(a, 2)
+    let to = vm.net_bytes(a, 4)
+    let controls = vm.net_bytes(a, 5)
+    while true {
+        let r = Net.send(vm.net_i32(a, 1), data, vm.net_i32(a, 3), to, controls)
+        if r != INTR { return vm.net_said(r)? }
+        vm.note_signals()
+        vm.poked(true)?
+    }
+    NIL
+}
+/// Receive: descriptor, most bytes, flags, and most bytes of control messages. Gives the data, where it came from, the control messages and the flags.
+/// rb: IO.__net_receive/4
+fn net_receive(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let data = Vec.filled<u8>(to_int(vm.st[a.at + 2]).to_u64(), 0)
+    let controls = Vec.filled<u8>(to_int(vm.st[a.at + 4]).to_u64(), 0)
+    let from: [u8; 2048] = [0; 2048]
+    let lens: [i64; 3] = [0; 3]
+    while true {
+        let r = Net.receive(vm.net_i32(a, 1), mut data, vm.net_i32(a, 3), mut from, mut controls, mut lens)
+        if r == INTR { vm.note_signals(); vm.poked(true)?; continue }
+        if r < 0 { return vm.net_said(r)? }
+        data.truncate(r.to_u64())
+        let d = vm.str_with(move data, BINARY)
+        let f = vm.net_text(from, lens[0])
+        let c = vm.net_text(controls, lens[1])
+        return vm.arr_new([d, f, c, int(lens[2])])
+    }
+    NIL
+}
+/// A control message as bytes: level, type, data, and whether it is the last.
+/// rb: IO.__net_control/4
+fn net_control(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let data = vm.net_bytes(a, 3)
+    let out = Vec.filled<u8>(data.len() + 64, 0)
+    let n = Net.control(vm.net_i32(a, 1), vm.net_i32(a, 2), data, mut out, if truthy(vm.st[a.at + 4]) { 1 } else { 0 })
+    vm.net_text(out, n)
+}
+/// Control messages from bytes, as level, type and data. The data is nil in one with no length at all.
+/// rb: IO.__net_controls/1
+fn net_controls(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let data = vm.net_bytes(a, 1)
+    let all: Vec<u64> = []
+    let at: u64 = 0
+    while true {
+        let part: [i64; 4] = [0; 4]
+        let next = Net.control_at(data, at, mut part)
+        if next < 0 { break }
+        let t = if part[3] < 0 { NIL } else { vm.str_with(data[part[2].to_u64()..part[3].to_u64()].to_vec(), BINARY) }
+        all.push(vm.arr_new([int(part[0]), int(part[1]), t]))
+        at = next.to_u64()
+    }
+    vm.arr_new(move all)
+}
+
+// ---------- addresses ----------
+
+/// An address as family, port and the bytes of its number.
+/// rb: IO.__net_parts/1
+fn net_parts(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let (family, port) = (0i32, 0i32)
+    let ip: [u8; 16] = [0; 16]
+    let n = Net.parts(vm.net_bytes(a, 1), mut family, mut port, mut ip)
+    let t = vm.net_text(ip, n)
+    vm.arr_new([int(family.to_i64()), int(port.to_i64()), t])
+}
+/// The address of a path, or nil when it is too long.
+/// rb: IO.__net_unix/1
+fn net_unix(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let b: [u8; 256] = [0; 256]
+    let n = Net.unix(vm.net_bytes(a, 1), mut b)
+    if n < 0 { NIL } else { vm.net_text(b, n) }
+}
+/// The address of a number, a port and a scope.
+/// rb: IO.__net_ip/3
+fn net_ip(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let b: [u8; 64] = [0; 64]
+    let n = Net.ip(vm.net_bytes(a, 1), vm.net_i32(a, 2), to_int(vm.st[a.at + 3]).to_u32(), mut b)
+    vm.net_text(b, std.num.max(0, n))
+}
+/// 4 or 16 bytes as an address is written.
+/// rb: IO.__net_show/1
+fn net_show(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let b: [u8; 64] = [0; 64]
+    let n = Net.show(vm.net_bytes(a, 1), mut b)
+    vm.net_text(b, std.num.max(0, n))
+}
+
+/// The bytes of an address that is written as a number, or nil.
+/// rb: IO.__net_number/1
+fn net_number(mut vm: Vm, a: Args) -> u64 needs { Os } { let b: [u8; 16] = [0; 16]; let n = Net.number(vm.net_bytes(a, 1), mut b); if n == 0 { NIL } else { vm.net_text(b, n) } }
+
+// ---------- looking up ----------
+
+fn push_i32(mut b: Vec<u8>, n: i32) { let u = n.cast_unsigned(); for i in 0..4 { b.push((u >> (i * 8).to_u32() & 255).to_u8()) } }
+/// What a lookup gave when it failed: its number, and the system's.
+fn Vm.net_failed(mut vm: Vm, r: i64) -> u64 { vm.arr_new([int((r & 4294967295).to_u32().cast_signed().to_i64()), int(r >> 32)]) }
+/// Host, service, family, type, protocol, flags, and whether it is sure not to take long. Gives [family, type, protocol, address, name] of each,
+/// or two numbers when it failed.
+/// rb: IO.__net_look/7
+fn net_look(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let q: Vec<u8> = []
+    for i in 3u64..7 { push_i32(mut q, vm.net_i32(a, i)) }
+    push_i32(mut q, if vm.st[a.at + 1] == NIL { 0 } else { 1 })
+    push_i32(mut q, if vm.st[a.at + 2] == NIL { 0 } else { 1 })
+    q.push_bytes(vm.net_bytes(a, 1))
+    q.push(0)
+    q.push_bytes(vm.net_bytes(a, 2))
+    q.push(0)
+    let list: u64 = 0
+    let r = if truthy(vm.st[a.at + 7]) { Net.look(q, mut list) } else { let (r, l) = vm.job(4, 0, 0, q)?; list = l; r }
+    if r != 0 { return vm.net_failed(r) }
+    let all: Vec<u64> = []
+    let at = list
+    let addr: [u8; 2048] = [0; 2048]
+    let name: [u8; 1025] = [0; 1025]
+    while at != 0 {
+        let nums: [i64; 5] = [0; 5]
+        at = Net.take(at, mut nums, mut addr, mut name)
+        let x = vm.net_text(addr, nums[3])
+        let y = if nums[4] < 0 { NIL } else { vm.net_text(name, nums[4]) }
+        all.push(vm.arr_new([int(nums[0]), int(nums[1]), int(nums[2]), x, y]))
+    }
+    Net.free(list)
+    vm.arr_new(move all)
+}
+fn Vm.net_line(mut vm: Vm, b: [u8]) -> u64 { let n = std.bytes.find_byte(b, 0, b.len(), 0); vm.str_with(b[0..n].to_vec(), BINARY) }
+/// The host and the service of an address, or two numbers when that failed: address, flags, and whether it is sure not to take long.
+/// rb: IO.__net_text/3
+fn net_text_of(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let addr = vm.net_bytes(a, 1)
+    let flags = vm.net_i32(a, 2)
+    let host: [u8; 1025] = [0; 1025]
+    let serv: [u8; 256] = [0; 256]
+    let r = if truthy(vm.st[a.at + 3]) { Net.text(addr, flags, mut host, mut serv) } else {
+        vm.io.asked = vm.io.asked + 1
+        let id = vm.io.asked.to_i64()
+        let q: Vec<u8> = []
+        push_i32(mut q, id.to_i32())
+        push_i32(mut q, 0)
+        push_i32(mut q, flags)
+        push_i32(mut q, addr.len().to_i32())
+        q.push_bytes(addr)
+        let (r, _) = vm.job(5, 0, 0, q)?
+        // Another thread's answer may have taken the place meanwhile.
+        if r == 0 && Net.answer(id, mut host, mut serv) == 0 { Net.text(addr, flags, mut host, mut serv) } else { r }
+    }
+    if r != 0 { return vm.net_failed(r) }
+    let h = vm.net_line(host)
+    let s = vm.net_line(serv)
+    vm.arr_new([h, s])
+}
+/// What a failed lookup is called (false), or a failed `gethostby...` (true).
+/// rb: IO.__net_says/2
+fn net_says(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let b: [u8; 256] = [0; 256]
+    let n = if truthy(vm.st[a.at + 2]) { Net.host_says(vm.net_i32(a, 1), mut b) } else { Net.says(vm.net_i32(a, 1), mut b) }
+    let t = vm.net_text(b, n)
+    vm.strs[slot(t)].enc = UTF8
+    t
+}
+/// rb: IO.__net_host/0
+fn net_host(mut vm: Vm, a: Args) -> u64 needs { Os } { let b: [u8; 1025] = [0; 1025]; let n = Net.host(mut b); if n < 0 { int(n) } else { vm.net_text(b, n) } }
+/// A service's port by name, or its name by port. Nil when there is none.
+/// rb: IO.__net_service/2
+fn net_service(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let proto = vm.net_bytes(a, 2)
+    if kind(vm.st[a.at + 1]) == K_STR { let r = Net.port(vm.net_bytes(a, 1), proto); return if r < 0 { NIL } else { int(r) } }
+    let b: [u8; 256] = [0; 256]
+    let n = Net.service(vm.net_i32(a, 1), proto, mut b)
+    if n < 0 { NIL } else { vm.net_text(b, n) }
+}
+/// A host by address, or by name when the family is 0: [family, name, aliases, addresses], or the number of what went wrong.
+/// rb: IO.__net_host_of/2
+fn net_host_of(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let b = Vec.filled<u8>(65536, 0)
+    let nums: [i64; 3] = [0; 3]
+    let n = Net.host_of(vm.net_bytes(a, 1), vm.net_i32(a, 2), mut b, mut nums)
+    if n < 0 { return int(0 - n - 2) }
+    let parts = vm.net_split(b[0..n.to_u64()])
+    let many = nums[1].to_u64()
+    let x = vm.arr_new(parts[1..1 + many].to_vec())
+    let y = vm.arr_new(parts[1 + many..parts.len()].to_vec())
+    vm.arr_new([int(nums[0]), parts[0], x, y])
+}
+/// Texts that have their length in the two bytes before them.
+fn Vm.net_split(mut vm: Vm, b: [u8]) -> Vec<u64> {
+    let all: Vec<u64> = []
+    let at: u64 = 0
+    while at + 2 <= b.len() {
+        let n = b[at].to_u64() << 8 | b[at + 1].to_u64()
+        all.push(vm.str_with(b[at + 2..std.num.min(b.len(), at + 2 + n)].to_vec(), BINARY))
+        at = at + 2 + n
+    }
+    all
+}
+/// The interfaces, six texts for each: name, flags and index, address, netmask, broadcast address, and the other end's.
+/// rb: IO.__net_interfaces/0
+fn net_interfaces(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let size: u64 = 65536
+    while true {
+        let b = Vec.filled<u8>(size, 0)
+        let n = Net.interfaces(mut b)
+        if n < 0 { return int(n) }
+        if n.to_u64() > size { size = n.to_u64() + 4096; continue }
+        let all = vm.net_split(b[0..n.to_u64()])
+        return vm.arr_new(move all)
+    }
+    NIL
+}
+/// An interface's name, or nil.
+/// rb: IO.__net_interface/1
+fn net_interface(mut vm: Vm, a: Args) -> u64 needs { Os } { let b: [u8; 64] = [0; 64]; let n = Net.interface((to_int(vm.st[a.at + 1]) & 4294967295).to_u32(), mut b); if n < 0 { NIL } else { vm.net_text(b, n) } }
+/// 1 for a socket, 0 for something else, or below 0 the error.
+/// rb: IO.__net_is/1
+fn net_is(mut vm: Vm, a: Args) -> u64 needs { Os } { int(Net.is(vm.net_i32(a, 1))) }
+/// Make a new object the stream of a socket.
+/// rb: IO#__net_adopt/1
+fn net_adopt(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    if vm.io_at(v) != NONE { vm.io_close(v)? }
+    let _ = vm.io_new(v, vm.net_i32(a, 1), M_BOTH | M_DUPLEX | M_SYNC | M_BIN)
+    vm.iv_put(v, vm.io.at_path, NIL)
+    v
+}
+/// Forget that it can be read (1) or written (2).
+/// rb: IO#__net_drop/1
+fn net_drop(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.st[a.at])?
+    vm.io.files[f].mode = vm.io.files[f].mode & ~vm.net_i32(a, 1).to_u32()
+    int((vm.io.files[f].mode & M_BOTH).to_i64())
+}
