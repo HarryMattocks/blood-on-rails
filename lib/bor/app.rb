@@ -13,7 +13,7 @@ module Bor
       ActionDispatch::ContentSecurityPolicy::Middleware ActionDispatch::PermissionsPolicy::Middleware
       ActionDispatch::HostAuthorization ActionDispatch::SSL ActionDispatch::AssumeSSL ActionDispatch::ServerTiming
       Rack::Head Rack::ConditionalGet Rack::ETag Rack::TempfileReaper Propshaft::Server Propshaft::QuietAssets
-      ActiveRecord::Middleware::DatabaseSelector
+      ActiveRecord::Middleware::DatabaseSelector ActiveSupport::Cache::Strategy::LocalCache
     ].freeze
 
     def self.boot(root)

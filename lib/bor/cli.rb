@@ -37,7 +37,8 @@ module Bor
       boot
       b = Builder.new(@app, dir).compile
       report(b)
-      puts "Compiling #{b.native.size} of #{b.results.size} routes to Blood. A release build takes a minute or two." if b.native.any?
+      raise Failure, "no route compiles yet, so there is nothing to build" if b.native.empty?
+      puts "Compiling #{b.native.size} of #{b.results.size} routes to Blood. A release build takes a minute or two."
       b.write.build(dev: @o[:dev])
       File.write(File.join(dir, "stamp"), stamp)
       b

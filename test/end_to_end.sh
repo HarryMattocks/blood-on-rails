@@ -7,7 +7,7 @@ bor="$here/../bin/bor"
 dir="$(mktemp -d)"
 echo "Working in $dir"
 cd "$dir"
-"$bor" new blog -- --skip-git --skip-docker --skip-solid --skip-ci > new.log 2>&1 || { tail -20 new.log; exit 1; }
+"$bor" new blog -- --skip-git > new.log 2>&1 || { tail -20 new.log; exit 1; }
 cd blog
 {
   bin/rails generate authentication
@@ -16,6 +16,6 @@ cd blog
 } > ../generate.log 2>&1
 cp "$here/fixtures/post.rb" app/models/post.rb
 cp "$here/fixtures/seeds.rb" db/seeds.rb
-export DATABASE_URL=sqlite3:storage/production.sqlite3 RAILS_ENV=production LOCAL=1 RAILS_LOG_LEVEL=error
+export RAILS_ENV=production LOCAL=1 RAILS_LOG_LEVEL=error
 bin/rails db:prepare assets:precompile > ../prepare.log 2>&1 || { tail -20 ../prepare.log; exit 1; }
 "$bor" verify --dev
