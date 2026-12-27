@@ -27,6 +27,14 @@ fn Vm.note_builtin(vm: Vm, m: u32, mut out: Vec<u64>) {
     out.push(e)
 }
 
+/// `new` calls `initialize` here without a frame of its own, which CRuby lists.
+fn Vm.note_new(mut vm: Vm, f: Frame, mut out: Vec<u64>) {
+    if f.flags & F_NEW == 0 { return }
+    let id = vm.intern("new")
+    let m = vm.find(vm.class_of(cls_val(vm.real_class(f.me))), id, 0)
+    if m != 0 && vm.is_builtin(m) { vm.note_builtin(m, mut out) }
+}
+
 /// Enumerable's own methods go through the receiver's `each`, which CRuby lists too.
 fn Vm.note_builtin_each(vm: Vm, m: u32, me: u64, mut out: Vec<u64>) {
     if m != 0 && out.len() > 0 && vm.methods[m.to_u64()].owner == vm.c.enumerable && vm.syms[vm.methods[m.to_u64()].name.to_u64()] != "each" {
@@ -58,19 +66,42 @@ pub fn Vm.trace_now(mut vm: Vm, quiet: bool) -> u64 {
                     k = k - 1
                 }
                 vm.note_builtin_each(vm.frames[j].meth, vm.frames[j].me, mut out)
+                vm.note_new(vm.frames[j], mut out)
             }
             vm.note_builtin((vm.frames[j].via & 4294967295).to_u32(), mut out)
             vm.note_builtin((vm.frames[j].via >> 32).to_u32(), mut out)
             i = j
         } else {
             out.push(at_place(f.iseq, f.pc))
+            vm.note_new(f, mut out)
             if i == 0 || !vm.iseqs[vm.frames[i - 1].iseq.to_u64()].own { vm.note_builtin((f.via & 4294967295).to_u32(), mut out); vm.note_builtin((f.via >> 32).to_u32(), mut out) }
         }
         first = false
     }
     let seen: Vec<u64> = []
-    for k in 0..out.len() { if !(k + 1 < out.len() && vm.is_operator(out[k], out[k + 1], k == 0)) { seen.push(out[k]) } }
+    for k in 0..out.len() {
+        if k + 1 < out.len() && vm.is_operator(out[k], out[k + 1], k == 0) { continue }
+        seen.push(if k + 1 < out.len() { vm.made_by(out[k], out[k + 1]) } else { out[k] })
+        // A built-in `initialize` that was called for `new`.
+        if k + 1 < out.len() && vm.is_named(out[k], "initialize") && to_int(out[k + 1]) & 1 == 0 {
+            let place = to_int(out[k + 1])
+            let s = (place >> 25).to_u64()
+            let pc = (place >> 1 & 16777215).to_u64()
+            if pc < 3 || vm.iseqs[s].code[pc - 3] & ~TRACED == 53 { continue }
+            let si = vm.iseqs[s].code[pc - 2].to_u64()
+            let id = vm.intern("new")
+            if si < vm.sites.len() && vm.sites[si].mid == id { let m = vm.find(vm.class_of(cls_val(vm.c.object)), id, 0); if m != 0 { seen.push(at_builtin(m)) } }
+        }
+    }
     vm.arr_new(move seen)
+}
+fn Vm.is_named(vm: Vm, e: u64, name: str) -> bool { to_int(e) & 1 == 1 && vm.syms[vm.methods[(to_int(e) >> 1).to_u64()].name.to_u64()] == name }
+/// `raise` makes its error by `exception`, which is another name of `new`.
+fn Vm.made_by(mut vm: Vm, e: u64, next: u64) -> u64 {
+    if !vm.is_named(e, "new") || !vm.is_named(next, "raise") && !vm.is_named(next, "fail") { return e }
+    let id = vm.intern("exception")
+    let m = vm.find(vm.class_of(cls_val(vm.class_named("Exception"))), id, 0)
+    if m == 0 { e } else { at_builtin(m) }
 }
 /// Whether a built-in was called by an instruction of its own in CRuby (opt_ltlt, opt_aref and opt_aset), which leaves no
 /// line. `now` is for the call going on, whose receiver and arguments are still on the stack.

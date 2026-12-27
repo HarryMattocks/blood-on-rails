@@ -23,6 +23,8 @@ pub struct Evals {
     looking: bool,
     /// What Coverage counts.
     cover: Counting,
+    /// Where objects were made, for objspace.
+    births: Births,
     /// What traces, and the global variables trace_var watches.
     tracing: Tracing, watched: Map<u32, bool>,
     /// Global variables that code names, set or not.
@@ -36,7 +38,7 @@ pub struct Evals {
     /// TOPLEVEL_BINDING, and the code of the main script, whose variables it takes on.
     top: u64 = NIL, top_code: u32 = NO_NAMES,
 }
-pub fn Evals.new() -> Evals { Evals { comp: .None, past: [], at: Map.new<u64, Vec<u32>>(), reals: Map.new<u32, str>(), always: false, started: false, looking: false, cover: Counting.new(), tracing: Tracing.new(), watched: Map.new<u32, bool>(), named: Map.new<u32, bool>() } }
+pub fn Evals.new() -> Evals { Evals { comp: .None, past: [], at: Map.new<u64, Vec<u32>>(), reals: Map.new<u32, str>(), always: false, started: false, looking: false, cover: Counting.new(), births: Births.new(), tracing: Tracing.new(), watched: Map.new<u32, bool>(), named: Map.new<u32, bool>() } }
 
 /// No code: the `iseq` of an Env whose variables have no names.
 pub const NO_NAMES: u32 = 4294967295

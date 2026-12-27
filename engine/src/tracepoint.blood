@@ -115,6 +115,7 @@ fn Vm.traced_place(vm: Vm, d: Method) -> (str, u32) {
 /// Whether events can happen at an instruction.
 fn Vm.eventful(vm: Vm, s: u64, at: u64, op: u32) -> bool {
     let m = vm.evals.tracing.marked
+    if m & EV_ALLOC != 0 { return true }
     if m & EV_COVER != 0 { if vm.cover_wants(s, at) { return true }; if m == EV_COVER { return false } }
     if at == 0 { return true }
     if op == 55 && m & (EV_RETURN | EV_B_RETURN | EV_END) != 0 { return true }
@@ -175,7 +176,7 @@ fn Vm.remark(mut vm: Vm) needs { Os } {
     let want: u32 = 0
     for h in vm.evals.tracing.hooks { want = want | h.events }
     vm.evals.tracing.wanted = want
-    let kinds = want & (EV_LINE | EV_CLASS | EV_END | EV_CALL | EV_RETURN | EV_C_CALL | EV_C_RETURN | EV_B_CALL | EV_B_RETURN | EV_RESCUE) | if vm.evals.cover.running { EV_COVER } else { 0 }
+    let kinds = want & (EV_LINE | EV_CLASS | EV_END | EV_CALL | EV_RETURN | EV_C_CALL | EV_C_RETURN | EV_B_CALL | EV_B_RETURN | EV_RESCUE) | if vm.evals.cover.running { EV_COVER } else { 0 } | if vm.evals.births.on { EV_ALLOC } else { 0 }
     if kinds == vm.evals.tracing.marked { return }
     let was = vm.evals.tracing.marked
     vm.evals.tracing.marked = kinds
@@ -210,6 +211,7 @@ fn Vm.remark(mut vm: Vm) needs { Os } {
     if vm.evals.tracing.off is .Some(p) { vm.mark(p.0, p.1); vm.evals.tracing.off = .None }
     vm.frames[fi].pc = at.to_u32() + 1
     if vm.evals.cover.running { vm.cover_hit(fi, s, at) }
+    if vm.evals.births.on { vm.births_step(fi, s, at, op) }
     let quiet = vm.is_tracing()
     let on = if quiet { 0 } else { vm.evals.tracing.wanted }
     let f = vm.frames[fi]

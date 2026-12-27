@@ -9,15 +9,6 @@ class << RubyVM::FrozenCore
   end
 end
 
-# `require "objspace"`, whose own C looks into CRuby's heap.
-module ObjectSpace
-  class << self
-    def memsize_of(object) = RubyVM::FrozenCore.__memsize(object)
-    def memsize_of_all(type = nil) = (type ? each_object(type) : each_object).sum { |object| memsize_of(object) }
-  end
-end
-RubyVM::FrozenCore.built_in["objspace"] = true
-
 class Thread
   # For rb_thread_local_aref of the running thread.
   def __c_locals = __now_fiber.__locals

@@ -339,6 +339,7 @@ fn size_marks(mut m: Vec<u64>, n: u64) { m.clear(); while m.len() <= n / 64 { m.
 /// Free everything that can no longer be reached.
 pub fn Vm.collect(mut vm: Vm) needs { Os } {
     let began = vm.gc_clock()
+    if vm.evals.births.on { vm.births_note() }
     size_marks(mut vm.heap.marks[K_STR], vm.strs.len())
     size_marks(mut vm.heap.marks[K_ARRAY], vm.arrs.len())
     size_marks(mut vm.heap.marks[K_HASH], vm.hshs.len())
@@ -403,6 +404,7 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
     vm.heap.born = 0
     vm.gc_note(began, marked)
     vm.set_limit()
+    if vm.evals.births.on || vm.evals.births.known.len() > 0 { vm.births_swept() }
     vm.capi_sweep()
 }
 

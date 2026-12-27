@@ -1,0 +1,386 @@
+/// `require "objspace"`: what objects refer to, how big they are, where they were made, and the whole of it as JSON.
+/// lib/86_objspace.rb has the Ruby side. While allocations are traced every instruction of the program is marked, see
+/// tracepoint.blood, and what is new since the one before is noted; the code that makes objects does nothing more for it.
+namespace rb
+
+/// In `Tracing.marked`: allocations are traced.
+pub const EV_ALLOC: u32 = 536870912
+/// Where an object was made: the number of a path's text, line, method and its class, and collections before it.
+@derive(Copy) struct Birth { path: u32, line: i64, mid: u32, owner: u32, run: u64 }
+/// The instruction that runs in a frame, the innermost last.
+@derive(Copy) struct BirthStep { frame: u64, at: Birth }
+
+pub struct Births {
+    on: bool, thread: u32,
+    /// Slots by kind, and the free ones, when last looked.
+    slots: Vec<u64>, free: Vec<Vec<u32>>,
+    steps: Vec<BirthStep>, known: Map<u64, Birth>,
+}
+pub fn Births.new() -> Births { Births { on: false, thread: 0, slots: [], free: [], steps: [], known: Map.new<u64, Birth>() } }
+
+fn Vm.all_slots(vm: Vm, k: u64) -> u64 { if k == K_CLASS { vm.classes.len() } else { vm.slots(k) } }
+
+/// Look at the heap anew.
+fn Vm.births_reset(mut vm: Vm) {
+    vm.evals.births.slots = []
+    vm.evals.births.free = []
+    for k in 0..KINDS {
+        vm.evals.births.slots.push(vm.all_slots(k))
+        vm.evals.births.free.push(vm.heap.free[k].clone())
+    }
+}
+/// Whatever was made since the last look was made by the instruction that ran.
+pub fn Vm.births_note(mut vm: Vm) {
+    let n = vm.evals.births.steps.len()
+    let at = if n == 0 { Birth { path: 0, line: 0, mid: 0, owner: 0, run: vm.heap.runs } } else { Birth { run: vm.heap.runs, ..vm.evals.births.steps[n - 1].at } }
+    let found: Vec<u64> = []
+    for k in 0..KINDS {
+        if k == K_ENV { continue }
+        let slots = vm.all_slots(k)
+        for i in vm.evals.births.slots[k]..slots { found.push(ref(k, i)) }
+        vm.evals.births.slots[k] = slots
+        let left = vm.heap.free[k].len()
+        let had = vm.evals.births.free[k].len()
+        if left > had { vm.evals.births.free[k] = vm.heap.free[k].clone(); continue }
+        for j in left..had { found.push(ref(k, vm.evals.births.free[k][j].to_u64())) }
+        vm.evals.births.free[k].truncate(left)
+    }
+    for v in found { vm.evals.births.known.insert(v, at) }
+}
+/// After a collection.
+pub fn Vm.births_swept(mut vm: Vm) {
+    let gone: Vec<u64> = []
+    for v in vm.evals.births.known.keys() { if !vm.heap.marked(v) { gone.push(v) } }
+    for v in gone { let _ = vm.evals.births.known.remove(v) }
+    if vm.evals.births.on { vm.births_reset() }
+}
+/// An instruction is about to run.
+fn Vm.births_step(mut vm: Vm, fi: u64, s: u64, at: u64, op: u32) {
+    vm.births_note()
+    if vm.evals.births.thread != vm.strands.now { vm.evals.births.steps = []; vm.evals.births.thread = vm.strands.now }
+    while vm.evals.births.steps.len() > 0 && vm.evals.births.steps[vm.evals.births.steps.len() - 1].frame >= fi { let n = vm.evals.births.steps.len() - 1; vm.evals.births.steps.truncate(n) }
+    if op == 55 { return }
+    let m = vm.frames[fi].meth
+    if op == 51 {
+        // Inside a built-in method that is called here.
+        let si = vm.iseqs[s].code[at + 1].to_u64()
+        let under = vm.sites[si].argc.to_u64() + vm.site_keys_len(si) + if vm.sites[si].flags & 2 != 0 { 1 } else { 0 }
+        if vm.st.len() > under {
+            let me = vm.st[vm.st.len() - 1 - under]
+            let name: str = vm.syms[vm.sites[si].mid.to_u64()]
+            // CRuby has instructions that do these without a call.
+            let quick = match name { "+" => kind(me) == K_STR || kind(me) == K_ARRAY, "succ" => kind(me) == K_STR, "[]" => kind(me) == K_ARRAY || kind(me) == K_HASH, "<<" => true, _ => false }
+            let to = vm.find_here(vm.class_of(me), vm.sites[si].mid)
+            if to != 0 && !quick && vm.is_builtin(to) { m = to }
+        }
+    }
+    let d = vm.methods[m.to_u64()]
+    let line = vm.line_of(s.to_u32(), at.to_u32() + 1).to_i32().to_i64()
+    vm.evals.births.steps.push(BirthStep { frame: fi, at: Birth { path: vm.iseqs[s].path + 1, line, mid: if m == 0 { 0 } else if d.root != 0 { d.root } else { d.name }, owner: if m == 0 { 0 } else { d.owner }, run: 0 } })
+}
+
+/// rb: ObjectSpace.__births/1
+fn os_births(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    if vm.evals.births.on { vm.births_note() }
+    vm.evals.births.on = truthy(vm.st[a.at + 1])
+    vm.evals.births.steps = []
+    if vm.evals.births.on { vm.births_reset() }
+    vm.remark()
+    NIL
+}
+/// rb: ObjectSpace.__births_clear/0
+fn os_births_clear(mut vm: Vm, a: Args) -> u64 { if vm.evals.births.on { vm.births_note() }; vm.evals.births.known = Map.new<u64, Birth>(); NIL }
+/// Where an object was made: [path, line, class, method, collections before], or nil.
+/// rb: ObjectSpace.__birth/1
+fn os_birth(mut vm: Vm, a: Args) -> u64 {
+    let v = vm.st[a.at + 1]
+    if vm.evals.births.known.lookup(v) is .Some(b) {
+        let path = if b.path == 0 { NIL } else { vm.im_str(b.path - 1) }
+        let owner = if b.owner == 0 || !vm.classes[b.owner.to_u64()].named || vm.classes[b.owner.to_u64()].frozen { NIL } else { vm.text(vm.class_name(b.owner)) }
+        return vm.arr_new([path, int(b.line), owner, if b.mid == 0 { NIL } else { sym(b.mid) }, int(b.run.to_i64())])
+    }
+    NIL
+}
+
+// ---------- references ----------
+
+/// A value that has a place of its own in memory, as CRuby sees it.
+fn is_heaped(v: u64) -> bool { v & 3 == 0 && kind(v) >= K_STR && kind(v) != K_FLOAT }
+/// Whether an Env is a Binding a program can hold, and not just the variables of some code.
+fn Vm.is_program_binding(vm: Vm, v: u64) -> bool { kind(v) == K_ENV && vm.envs[slot(v)].iseq == NO_NAMES && vm.envs[slot(v)].v.len() == 3 }
+
+/// What an object refers to directly, its class first, each once.
+fn Vm.refs_of(mut vm: Vm, v: u64) -> Vec<u64> {
+    let all: Vec<u64> = []
+    let i = slot(v)
+    if kind(v) != K_ENV || vm.is_program_binding(v) { all.push(cls_val(vm.class_of(v))) }
+    match kind(v) {
+        K_ARRAY => { for x in vm.arrs[i].v { all.push(x) } },
+        K_HASH => {
+            for x in vm.hshs[i].keys { all.push(x) }
+            for x in vm.hshs[i].vals { all.push(x) }
+            all.push(vm.hshs[i].preset)
+            all.push(vm.hshs[i].maker)
+        },
+        K_OBJECT => { for x in vm.objs[i].iv { all.push(x) } },
+        K_RANGE => { all.push(vm.rngs[i].a); all.push(vm.rngs[i].b) },
+        K_PROC => { all.push(vm.prcs[i].env); all.push(vm.prcs[i].me); all.push(vm.prcs[i].val) },
+        K_METHOD => { all.push(vm.mths[i].me); all.push(cls_val(vm.methods[vm.mths[i].meth.to_u64()].owner)) },
+        K_REGEXP => { all.push(vm.regs[i].src) },
+        K_MATCH => { all.push(vm.mats[i].str); all.push(vm.mats[i].re) },
+        K_ENV => {
+            if !vm.is_program_binding(v) { for x in vm.envs[i].v { all.push(x) } }
+            for x in [vm.envs[i].up, vm.envs[i].blk, vm.envs[i].me] { all.push(x) }
+        },
+        K_CLASS => {
+            if vm.classes[i].up != 0 { all.push(cls_val(vm.classes[i].up)) }
+            all.push(vm.classes[i].attached)
+            for x in vm.classes[i].consts.values_view() { all.push(x) }
+            for x in vm.classes[i].cvars.values_view() { all.push(x) }
+            for x in vm.classes[i].iv.values_view() { all.push(x) }
+        },
+        _ => (),
+    }
+    if vm.extra.lookup(v) is .Some(m) { for x in m.values_view() { all.push(x) } }
+    let out: Vec<u64> = []
+    let seen: Map<u64, bool> = Map.new<u64, bool>()
+    for x in all { if is_heaped(x) && !seen.contains(x) { seen.insert(x, true); out.push(x) } }
+    out
+}
+/// What an object refers to: a list of values and one of what a program never sees, or nil for what is no object. For the latter
+/// kind the object is given in an array, as they are.
+/// rb: ObjectSpace.__refs/1
+fn os_heap_refs(mut vm: Vm, a: Args) -> u64 {
+    let v = vm.st[a.at + 1]
+    if !is_heaped(v) { return NIL }
+    vm.split_refs(vm.refs_of(v))
+}
+/// rb: ObjectSpace.__inner_refs/1
+fn os_inner_refs(mut vm: Vm, a: Args) -> u64 { let v = vm.arrs[slot(vm.st[a.at + 1])].v[0]; vm.split_refs(vm.refs_of(v)) }
+fn Vm.split_refs(mut vm: Vm, list: Vec<u64>) -> u64 {
+    let values: Vec<u64> = []
+    let inner: Vec<u64> = []
+    for x in list { if kind(x) == K_ENV && !vm.is_program_binding(x) { let one = vm.arr_new([x]); inner.push(one) } else { values.push(x) } }
+    let first = vm.arr_new(move values)
+    let second = vm.arr_new(move inner)
+    vm.arr_new([first, second])
+}
+/// What the engine itself holds on to: the names of the kinds of root, and a list for each.
+/// rb: ObjectSpace.__roots/0
+fn os_roots(mut vm: Vm, a: Args) -> u64 {
+    let out: Vec<u64> = []
+    for (name, list) in vm.root_lists() {
+        let split = vm.split_refs(list)
+        let word = vm.text(name)
+        let row = vm.arr_new([word, split])
+        out.push(row)
+    }
+    vm.arr_new(move out)
+}
+fn Vm.root_lists(vm: Vm) -> Vec<(str, Vec<u64>)> {
+    let own: Vec<u64> = [vm.main]
+    for x in vm.lits { own.push(x) }
+    for i in 1..vm.classes.len() { own.push(cls_val(i.to_u32())) }
+    let stack: Vec<u64> = []
+    for x in vm.st { stack.push(x) }
+    for f in vm.frames { for x in [f.me, f.env, f.blk] { stack.push(x) } }
+    let globals: Vec<u64> = []
+    for x in vm.globals.values_view() { globals.push(x) }
+    let out: Vec<(str, Vec<u64>)> = []
+    for (name, list) in [("vm", own), ("machine_context", stack), ("global_tbl", globals)] {
+        let seen: Map<u64, bool> = Map.new<u64, bool>()
+        let kept: Vec<u64> = []
+        for x in list { if is_heaped(x) && !seen.contains(x) { seen.insert(x, true); kept.push(x) } }
+        out.push((name.clone(), move kept))
+    }
+    out
+}
+
+// ---------- as JSON ----------
+
+/// Classes whose objects are written in C there, and the name of what they hold. All others are plain objects.
+const IN_C: [(str, str); 26] = [
+    ("Thread", "VM/thread"), ("Thread::Mutex", "mutex"), ("Thread::Queue", "queue"), ("Thread::SizedQueue", "sized_queue"), ("Thread::ConditionVariable", "condvar"),
+    ("Fiber", "fiber"), ("Time", "time"), ("Random", "random"), ("Enumerator", "enumerator"), ("Enumerator::Lazy", "enumerator"), ("Enumerator::Yielder", "yielder"),
+    ("Enumerator::Generator", "generator"), ("Enumerator::Chain", "chain"), ("Encoding", "encoding"), ("Encoding::Converter", "Encoding::Converter"), ("Dir", "dir"),
+    ("Process::Status", "Process::Status"), ("ObjectSpace::WeakMap", "weakmap"), ("ObjectSpace::WeakKeyMap", "weakkeymap"), ("TracePoint", "tracepoint"), ("Ractor", "ractor"),
+    ("StringIO", "strio"), ("StringScanner", "StringScanner"), ("Monitor", "monitor"), ("RubyVM::InstructionSequence", "T_IMEMO/iseq"), ("Thread::Backtrace", "backtrace"),
+]
+
+struct Writer { out: Vec<u8>, kinds: Map<u32, (str, str)>, shapes: Vec<u64> }
+
+/// CRuby's type for objects of a class, and the name of the C struct if it is DATA.
+fn Vm.type_of(mut vm: Vm, mut w: Writer, v: u64) -> (str, str) {
+    match kind(v) {
+        K_STR => ("STRING", ""), K_ARRAY => ("ARRAY", ""), K_HASH => ("HASH", ""), K_RANGE => ("STRUCT", ""), K_PROC => ("DATA", "proc"), K_METHOD => ("DATA", "method"),
+        K_REGEXP => ("REGEXP", ""), K_MATCH => ("MATCH", ""), K_BIG => ("BIGNUM", ""), K_FLOAT => ("FLOAT", ""),
+        K_CLASS => (if vm.classes[slot(v)].module { "MODULE" } else { "CLASS" }, ""),
+        K_ENV => if vm.is_program_binding(v) { ("DATA", "binding") } else { ("IMEMO", "") },
+        _ => {
+            let c = vm.objs[slot(v)].cls
+            if w.kinds.lookup(c) is .Some(x) { return (x.0.clone(), x.1.clone()) }
+            let found = ("OBJECT", "")
+            for up in vm.classes[c.to_u64()].mro {
+                let name = vm.class_name(up)
+                let plain = match name { "Struct" => "STRUCT", "IO" => "FILE", "Rational" => "RATIONAL", "Complex" => "COMPLEX", _ => "" }
+                if plain != "" { found = (plain, ""); break }
+                let held = ""
+                for (cls, what) in IN_C { if cls == name { held = what.clone() } }
+                if held != "" { found = ("DATA", held); break }
+            }
+            w.kinds.insert(c, (found.0.clone(), found.1.clone()))
+            (found.0, found.1)
+        },
+    }
+}
+fn push_place(mut out: Vec<u8>, id: i64) { out.push_str("\"0x${in_base(id.to_u64(), 16)}\"") }
+/// Text between quotes, byte for byte but for what JSON needs escaped.
+fn push_json(mut out: Vec<u8>, b: [u8]) {
+    out.push('"')
+    for c in b {
+        match c {
+            92 => { out.push_str("\\\\") }, 34 => { out.push_str("\\\"") }, 8 => { out.push_str("\\b") }, 9 => { out.push_str("\\t") }, 12 => { out.push_str("\\f") },
+            10 => { out.push_str("\\n") }, 13 => { out.push_str("\\r") }, 127 => { out.push_str("\\u007f") },
+            _ => { if c < 32 { let h = in_base(c.to_u64(), 16); out.push_str("\\u00${if c < 16 { "0" } else { "" }}$h") } else { out.push(c) } },
+        }
+    }
+    out.push('"')
+}
+/// Shapes: 0 is the root, and each class has one for every instance variable its objects have had, one after the other.
+fn Vm.shape_starts(vm: Vm) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let n: u64 = 0
+    for c in vm.classes { out.push(n); n = n + c.shape.len() }
+    out
+}
+fn Vm.dump_one(mut vm: Vm, mut w: Writer, v: u64, a: Args) needs { Os } {
+    let (what, held) = vm.type_of(mut w, v)
+    let i = slot(v)
+    w.out.push_str("{\"address\":")
+    let id = vm.heap_id(v)
+    push_place(mut w.out, id)
+    w.out.push_str(", \"type\":\"$what\"")
+    let shape: u64 = if kind(v) == K_OBJECT && vm.objs[i].iv.len() > 0 { w.shapes[vm.objs[i].cls.to_u64()] + vm.objs[i].iv.len() } else { 0 }
+    w.out.push_str(", \"shape_id\":$shape, \"slot_size\":40")
+    let inner = what == "IMEMO"
+    if !inner { w.out.push_str(", \"class\":"); let c = vm.heap_id(cls_val(vm.class_of(v))); push_place(mut w.out, c) }
+    if !inner && vm.is_frozen(v) { w.out.push_str(", \"frozen\":true") }
+    match kind(v) {
+        K_STR => {
+            let state = vm.str_state(v)
+            let n = vm.strs[i].b.len()
+            if n < 24 { w.out.push_str(", \"embedded\":true") }
+            w.out.push_str(", \"bytesize\":$n")
+            if n >= 24 && vm.strs[i].b.cap() != n { w.out.push_str(", \"capacity\":${vm.strs[i].b.cap()}") }
+            if n > 0 && state == S_ASCII && enc_ascii(vm.strs[i].enc) { w.out.push_str(", \"value\":"); push_json(mut w.out, vm.strs[i].b) }
+            if vm.strs[i].enc != 0 { w.out.push_str(", \"encoding\":\"${enc_name(vm.strs[i].enc)}\"") }
+            w.out.push_str(if state == S_ASCII { ", \"coderange\":\"7bit\"" } else if state == S_BROKEN { ", \"coderange\":\"broken\", \"broken\":true" } else { ", \"coderange\":\"valid\"" })
+        },
+        K_HASH => {
+            w.out.push_str(", \"size\":${vm.hshs[i].live}")
+            if vm.hshs[i].maker != NIL { w.out.push_str(", \"default\":"); let m = vm.heap_id(vm.hshs[i].maker); push_place(mut w.out, m) }
+        },
+        K_ARRAY => { let n = vm.arrs[i].v.len(); w.out.push_str(", \"length\":$n"); if n < 4 { w.out.push_str(", \"embedded\":true") } },
+        K_CLASS => {
+            if what == "CLASS" { w.out.push_str(", \"variation_count\":0") }
+            if vm.classes[i].up != 0 { w.out.push_str(", \"superclass\":"); let up = vm.heap_id(cls_val(vm.classes[i].up)); push_place(mut w.out, up) }
+            if vm.classes[i].named { w.out.push_str(", \"name\":"); let name = vm.class_name(i.to_u32()); let b: [u8] = name; push_json(mut w.out, b) }
+            if vm.classes[i].single { w.out.push_str(", \"singleton\":true") }
+        },
+        K_OBJECT => {
+            if what == "OBJECT" { let n = vm.objs[i].iv.len(); if n < 4 { w.out.push_str(", \"embedded\":true") }; w.out.push_str(", \"ivars\":$n") }
+            if what == "FILE" { let f = vm.io_at(v); if f != NONE { w.out.push_str(", \"fd\":${vm.io.files[f].fd}") } }
+        },
+        _ => (),
+    }
+    if held != "" { w.out.push_str(", \"struct\":\"$held\"") }
+    if inner { w.out.push_str(", \"imemo_type\":\"env\"") }
+    let list = vm.refs_of(v)
+    let own = if inner { NIL } else { cls_val(vm.class_of(v)) }
+    let first = true
+    for x in list {
+        if x == own { continue }
+        w.out.push_str(if first { ", \"references\":[" } else { ", " })
+        first = false
+        let to = vm.heap_id(x)
+        push_place(mut w.out, to)
+    }
+    if !first { w.out.push(']') }
+    if vm.evals.births.known.lookup(v) is .Some(b) {
+        if b.path != 0 { w.out.push_str(", \"file\":\""); append(mut w.out, vm.im.text(b.path - 1)); w.out.push('"') }
+        if b.line != 0 { w.out.push_str(", \"line\":${b.line}") }
+        if b.mid != 0 { w.out.push_str(", \"method\":"); let name: [u8] = vm.syms[b.mid.to_u64()]; push_json(mut w.out, name) }
+        w.out.push_str(", \"generation\":${b.run}")
+    }
+    vm.st[a.at + 1] = v
+    let size = to_int(capi_memsize(mut vm, a))
+    if inner { size = 40 + vm.envs[i].v.len().to_i64() * 8 }
+    if size > 0 { w.out.push_str(", \"memsize\":$size") }
+    w.out.push_str(", \"flags\":{\"wb_protected\":true}}\n")
+}
+/// One object as JSON.
+/// rb: ObjectSpace.__dump/1
+fn os_dump(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let w = Writer { out: [], kinds: Map.new<u32, (str, str)>(), shapes: vm.shape_starts() }
+    let v = vm.st[a.at + 1]
+    vm.dump_one(mut w, v, a)
+    vm.str_own(move w.out)
+}
+/// The heap as JSON, a line for each object: (only what was made since that collection or nil, shapes from this number or nil).
+/// rb: ObjectSpace.__dump_heap/2
+fn os_dump_heap(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let since = if vm.st[a.at + 1] == NIL { -1 } else { to_int(vm.st[a.at + 1]) }
+    let shapes = vm.st[a.at + 2]
+    let w = Writer { out: [], kinds: Map.new<u32, (str, str)>(), shapes: vm.shape_starts() }
+    if since <= 0 {
+        for (name, list) in vm.root_lists() {
+            if list.len() == 0 { continue }
+            w.out.push_str("{\"type\":\"ROOT\", \"root\":\"$name\", \"references\":[")
+            for i in 0..list.len() { if i > 0 { w.out.push_str(", ") }; let id = vm.heap_id(list[i]); push_place(mut w.out, id) }
+            w.out.push_str("]}\n")
+        }
+    }
+    if shapes != NIL { vm.dump_shapes(mut w.out, to_int(shapes).to_u64()) }
+    let all: Vec<u64> = []
+    for i in 1..vm.classes.len() { all.push(cls_val(i.to_u32())) }
+    for k in [K_STR, K_ARRAY, K_HASH, K_OBJECT, K_RANGE, K_PROC, K_METHOD, K_REGEXP, K_MATCH, K_BIG, K_ENV] {
+        let n = vm.slots(k)
+        let free: Vec<u64> = []
+        size_marks(mut free, n)
+        for i in vm.heap.free[k] { free[i.to_u64() >> 6] = free[i.to_u64() >> 6] | 1u64 << (i.to_u64() & 63) }
+        for i in 0..n { if !bit(free, i) && !(k == K_OBJECT && vm.objs[i].cls == 0) { all.push(ref(k, i)) } }
+    }
+    for v in all {
+        if since > 0 { if vm.evals.births.known.lookup(v) is .Some(b) { if b.run.to_i64() < since { continue } } else { continue } }
+        vm.dump_one(mut w, v, a)
+    }
+    vm.str_own(move w.out)
+}
+/// rb: ObjectSpace.__dump_shapes/1
+fn os_dump_shapes(mut vm: Vm, a: Args) -> u64 { let out: Vec<u8> = []; vm.dump_shapes(mut out, to_int(vm.st[a.at + 1]).to_u64()); vm.str_own(move out) }
+fn Vm.dump_shapes(vm: Vm, mut out: Vec<u8>, since: u64) {
+    let roots: u64 = 0
+    for c in vm.classes { if c.shape.len() > 0 { roots = roots + 1 } }
+    if since == 0 { out.push_str("{\"address\":\"0x1\", \"type\":\"SHAPE\", \"id\":0, \"depth\":1, \"shape_type\":\"ROOT\", \"edges\":$roots, \"memsize\":32}\n") }
+    let id: u64 = 0
+    for c in vm.classes {
+        let names: Vec<u32> = Vec.filled<u32>(c.shape.len(), 0)
+        for (name, i) in c.shape.entries() { if i.to_u64() < names.len() { names[i.to_u64()] = name } }
+        for i in 0..names.len() {
+            id = id + 1
+            if id < since { continue }
+            out.push_str("{\"address\":\"0x${in_base(id * 32 + 1, 16)}\", \"type\":\"SHAPE\", \"id\":$id, \"parent_id\":${if i == 0 { 0u64 } else { id - 1 }}, \"depth\":${i + 2}, \"shape_type\":\"IVAR\",\"edge_name\":")
+            let name: [u8] = vm.syms[names[i].to_u64()]
+            push_json(mut out, name)
+            out.push_str(", \"edges\":${if i + 1 < names.len() { "1" } else { "0" }}, \"memsize\":32}\n")
+        }
+    }
+}
+/// CRuby's type of a value, for count_objects_size and InternalObjectWrapper.
+/// rb: ObjectSpace.__type/1
+fn os_c_type(mut vm: Vm, a: Args) -> u64 {
+    let v = vm.st[a.at + 1]
+    let w = Writer { out: [], kinds: Map.new<u32, (str, str)>(), shapes: [] }
+    let (what, _) = vm.type_of(mut w, v)
+    sym(vm.name_id("T_$what"))
+}
