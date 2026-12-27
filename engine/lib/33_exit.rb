@@ -46,11 +46,10 @@ module Kernel
       its_status, its_signal, says = __ending(error)
       status = its_status || status unless late && !late.equal?(error) && __ending(late)[0]
       signal = its_signal || signal
-      text = error.full_message if says
     end
     Thread.current.__over
     (Thread.list - [Thread.current]).each(&:kill).each { |t| t.join rescue nil }
-    $stderr.write(text) if text
+    error.__print if says
     [status || 0, signal]
   end
 
@@ -94,18 +93,25 @@ module Kernel
 
   # The error of one block is `$!` in the ones after it.
   def __run_blocks(last)
+    ended = false
     while (block = $__at_exit&.pop)
       begin
         block.call
       rescue Exception => e
+        # A `return` out of the program is no error that the next ones see.
+        if LocalJumpError === e && e.reason == :return && e.__outermost?
+          $stderr.write("#{$0}: unexpected return\n")
+          ended = true
+          next
+        end
         __report(e)
         return __run_blocks(e)
       end
     end
-    last
+    last.nil? && ended ? SystemExit.__new(1, "exit") : last
   end
 
-  def __report(error) = __ending(error)[2] && $stderr.write(error.full_message)
+  def __report(error) = __ending(error)[2] && error.__print
 end
 
 class Binding

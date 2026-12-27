@@ -118,10 +118,37 @@ class Exception
     "#{title} (most recent call last):\n#{parts.join}"
   end
 
+  # Writes an error that nobody rescued. What its methods raise by then is dropped, with whatever they were to give.
+  def __print
+    lines = begin backtrace; rescue Exception; nil end
+    text = begin detailed_message(highlight: Exception.to_tty?); rescue Exception; nil end
+    parts = []
+    begin
+      __report({ highlight: Exception.to_tty? }, false, [], parts, [lines, text])
+    rescue Exception
+      nil
+    end
+    text = parts.join
+    # C writes to the real one past any encoding.
+    if $stderr.equal?(STDERR) && $stderr.internal_encoding then $stderr.syswrite(text) else $stderr.write(text) end
+  end
+
+  def __say_raised
+    return if SystemExit === self
+
+    at = Thread::Backtrace.__locations(@__trace || __trace)[0]
+    text = to_s
+    text = Kernel.instance_method(:to_s).bind_call(self) unless String === text
+    $stderr.write("Exception `#{self.class}'#{" at #{at.path}:#{at.lineno}" if at} - #{text}\n")
+  end
+
   # An error's text, its backtrace and its causes, in either order.
-  def __report(opts, reverse, shown, parts)
-    lines = backtrace
-    text = detailed_message(**opts) if __answers?(self, :detailed_message)
+  def __report(opts, reverse, shown, parts, known = nil)
+    if known then lines, text = known
+    else
+      lines = Exception.__check_backtrace(backtrace)
+      text = detailed_message(**opts) if __answers?(self, :detailed_message)
+    end
     text = __try_string(text) unless String === text
     if text.nil? || text.empty?
       text = text && instance_of?(RuntimeError) ? "unhandled exception" : self.class.__to_s
@@ -217,13 +244,13 @@ class NameError
 end
 
 class NoMethodError
-  def initialize(message = nil, name = nil, args = [], priv = false, receiver: (none = true; nil))
+  def initialize(message = nil, name = nil, args = nil, priv = false, receiver: (none = true; nil))
     none ? super(message, name) : super(message, name, receiver: receiver)
     @__args = args
     @__private = priv ? true : false
   end
 
-  def args = @__args || []
+  def args = @__args
   def private_call? = @__private || false
 end
 
@@ -270,6 +297,7 @@ end
 class LocalJumpError
   def exit_value = @exit_value
   def reason = @reason || :noreason
+  def __outermost? = @__outermost
 end
 
 class ClosedQueueError < StopIteration; end

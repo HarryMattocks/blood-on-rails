@@ -137,14 +137,15 @@ class Module
   def initialize_copy(other) = self
   def initialize_clone(other, freeze: nil) = initialize_copy(other)
 
-  def ruby2_keywords(*names)
+  def ruby2_keywords(name, *names)
     raise FrozenError.__new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
 
-    names.each do |name|
+    [name, *names].each do |name|
+      shown = name.to_s.dup.force_encoding(Encoding::UTF_8)
       case instance_method(name).__ruby2_keywords(self)
-      when 1 then __rb_warn("Skipping set of ruby2_keywords flag for #{name} (method accepts keywords or post arguments or method does not accept argument splat)")
+      when 1 then __rb_warn("Skipping set of ruby2_keywords flag for #{shown} (method accepts keywords or post arguments or method does not accept argument splat)")
       when 2 then raise NameError.__new("method `#{name}' is not defined in #{self}", name.to_sym, receiver: self)
-      when 3 then __rb_warn("Skipping set of ruby2_keywords flag for #{name} (method not defined in Ruby)")
+      when 3 then __rb_warn("Skipping set of ruby2_keywords flag for #{shown} (method not defined in Ruby)")
       end
     end
     nil
@@ -191,6 +192,8 @@ module Warning
         out << "\n" unless text.end_with?("\n")
       end
     end
+
+    def __takes_category? = !(method_defined?(:warn) || singleton_class.method_defined?(:warn)) || method(:warn).arity != 1
 
     def instance_variables = super - [:@categories]
   end

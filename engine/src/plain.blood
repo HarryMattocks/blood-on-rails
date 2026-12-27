@@ -100,6 +100,21 @@ pub fn Vm.error_asked(mut vm: Vm, e: u64) -> bool {
 /// What `Vm.hold` does, asking the error as `setup_exception` asks: `backtrace` says whether it has one already, and
 /// a new one goes in through `set_backtrace`, as lines of text.
 pub fn Vm.hold_asking(mut vm: Vm, e: u64) needs { Os } fails { Rb } {
+    // Where asking itself always fails, C runs out of stack and goes on.
+    if vm.fast.asking > 20 { vm.now = Pending { kind: .Raise, val: e, target: 0, iseq: 0 }; return }
+    vm.fast.asking = vm.fast.asking + 1
+    let ok = try { vm.hold_asked(e)?; true } catch { Rb { .. } => false }
+    vm.fast.asking = vm.fast.asking - 1
+    if !ok { fail Rb { n: 0 } }
+}
+/// With `$DEBUG`, every error is told of as it is raised. One that its `to_s` raises takes its place.
+@inline(never) pub fn Vm.say_raised(mut vm: Vm, e: u64) needs { Os } fails { Rb } {
+    let now = vm.now
+    let id = vm.intern("__say_raised")
+    let _ = vm.call(e, id, [], NIL)?
+    vm.now = now
+}
+fn Vm.hold_asked(mut vm: Vm, e: u64) needs { Os } fails { Rb } {
     let c = vm.class_of(e)
     let get = vm.intern("backtrace")
     let set = vm.intern("set_backtrace")

@@ -68,7 +68,7 @@ fn Vm.leap_land(mut vm: Vm, p: Pending) needs { Os } fails { Rb } {
         let f = back[i]
         if vm.iseqs[f.iseq.to_u64()].own {
             let e = slot(f.env)
-            for k in 0..vm.envs[e].v.len() { vm.envs[e].v[k] = vm.strands.all[id].held[from + k] }
+            for k in 0..vm.envs[e].v.len() { let x = vm.strands.all[id].held[from + k]; vm.envs[e].v[k] = x; vm.wb(K_ENV, e, x) }
             from = from + vm.envs[e].v.len() + 1
         }
         if i >= still {

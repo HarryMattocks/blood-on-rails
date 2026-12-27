@@ -8,7 +8,7 @@ class Enumerator
       @__block = block
     end
 
-    def yield(*args) = @__block.call(*args)
+    ruby2_keywords def yield(*args) = @__block.call(*args)
 
     def <<(value)
       @__block.call(value)
@@ -30,7 +30,8 @@ class Enumerator
       @__block = block
     end
 
-    def each(*args, **opts, &block) = @__block.call(Yielder.__new(&block), *args, **opts)
+    # Without a block it only matters once something is yielded.
+    def each(*args, **opts, &block) = @__block.call(Yielder.__new(&(block || ->(*) { raise(LocalJumpError, "no block given (yield)") })), *args, **opts)
   end
 
   # What Enumerator.produce walks over.

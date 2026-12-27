@@ -304,6 +304,14 @@ pub struct Fast {
     ready: bool = false,
     bop_epoch: u32 = 0,
     bop_flags: u64 = 0,
+    /// `$DEBUG` is on, and its name. How many errors being raised are asked for their backtrace, one inside the other.
+    debugging: bool = false,
+    g_debug: u32 = 0,
+    asking: u32 = 0,
+    /// Why `method_missing` was called last: how hidden the method was, and MISS_ bits. `missing_how` waits for the next.
+    missing: u8 = 0,
+    missing_how: u8 = 0,
+    outermost: u32 = 0,
     bop_all: u64 = 0,
     bop_checks: Vec<BopCheck> = [],
     /// How many methods and classes there were when the core library had loaded: the ones below are its own.
@@ -644,6 +652,7 @@ pub fn Vm.init_bops(mut vm: Vm) needs { Os } {
     vm.fast.op_then = vm.intern("then")
     vm.fast.op_to_regexp = vm.intern("to_regexp")
     vm.fast.g_verbose = vm.intern("$$VERBOSE")
+    vm.fast.g_debug = vm.intern("$$DEBUG")
     let def_mid = vm.fast.op_default
 
     vm.fast.rt_cache = Vec.filled<RtEntry>(256, RtEntry { cls: 0, id: 0, epoch: 0, res: 0 })

@@ -112,9 +112,12 @@ fn obj_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn obj_missing(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_name(vm.st[a.at + 1])?
     let me = vm.st[a.at]
-    let m = vm.find_cached(vm.class_of(me), id)
+    // Why it was called, as C keeps it: the last call that found nothing.
     let args = vm.st[a.at + 2..a.at + 1 + a.n].to_vec()
-    vm.no_method(me, id, if m == 0 { 0 } else { vm.methods[m.to_u64()].vis }, false, args)?
+    let why = vm.fast.missing
+    vm.fast.missing_how = why
+    if why & MISS_SUPER != 0 && why & 3 == 0 { vm.no_super(me, id)? }
+    vm.no_method(me, id, why & 3, why & MISS_VCALL != 0 && why & 3 == 0, args)?
 }
 
 fn Vm.send_on(mut vm: Vm, a: Args, own: bool) -> u64 needs { Os } fails { Rb } {
@@ -133,6 +136,7 @@ fn Vm.send_on(mut vm: Vm, a: Args, own: bool) -> u64 needs { Os } fails { Rb } {
         vm.reach(m, vis, vis == 1 || vis == 2, cls, id, a.at, n, kw, a.blk)?
         return MOVED
     }
+    vm.fast.missing_how = MISS_FCALL
     if uses != 0 {
         let cls = vm.class_of(vm.st[a.at])
         vm.dispatch(vm.find_refined(cls, id, uses), cls, id, a.at, n, kw, a.blk, own)?
@@ -476,11 +480,29 @@ fn Vm.copy_object(mut vm: Vm, v: u64, cls: u32) -> u64 {
     r
 }
 
+/// The scope of a method that was copied from one class to another: the same, with the copy where the class was.
+fn Vm.copy_cref(mut vm: Vm, cref: u32, from: u32, to: u32) -> u32 {
+    if cref == 0 { return 0 }
+    let c = vm.crefs[cref.to_u64()]
+    let up = c.up
+    if c.cls != from {
+        up = vm.copy_cref(c.up, from, to)
+        if up == c.up { return cref }
+    }
+    vm.crefs.push(Cref { cls: if c.cls == from { to } else { c.cls }, up, ..c })
+    vm.crefs.len().to_u32() - 1
+}
 /// Copy methods from one class to another. Methods remember their class for super, so each copy needs its own.
 fn Vm.copy_methods(mut vm: Vm, from: u32, to: u32) {
     let list = vm.classes[from.to_u64()].methods.entries()
+    let known: Vec<(u32, u32)> = []
     for (name, m) in list {
         let d = vm.methods[m.to_u64()]
+        if d.how == .Code {
+            let hit = false
+            for (old, new) in known { if old == d.cref { d.cref = new; hit = true; break } }
+            if !hit { let new = vm.copy_cref(d.cref, from, to); known.push((d.cref, new)); d.cref = new }
+        }
         vm.methods.push(Method { owner: to, ..d })
         vm.wb_root(d.val)
         let id = vm.methods.len().to_u32() - 1
@@ -1146,21 +1168,24 @@ fn mod_cvar_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let c = slot(vm.st[a.at])
     let at = vm.cvar_in(c.to_u32(), id)?.to_u64()
     let to = if at == 0 { c } else { at }
+    if vm.classes[to].frozen { let _ = vm.frozen_error(cls_val(to.to_u32()))? }
     vm.class_cvar_set(to, id, vm.st[a.at + 2])
     vm.st[a.at + 2]
 }
 /// rb: Module#class_variable_defined?/1
 fn mod_cvar_has(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_cvar(vm.st[a.at + 1], vm.st[a.at])?
-    for k in vm.classes[slot(vm.st[a.at])].mro { if vm.class_cvar_has(k.to_u64(), id) { return TRUE } }
+    for k in vm.classes[vm.cvar_front(slot(vm.st[a.at]).to_u32()).to_u64()].mro { if vm.class_cvar_has(k.to_u64(), id) { return TRUE } }
     FALSE
 }
 /// rb: Module#class_variables/-1
 fn mod_cvars(mut vm: Vm, a: Args) -> u64 {
     let out: Vec<u64> = []
     let deep = a.n == 0 || truthy(vm.st[a.at + 1])
-    for k in vm.classes[slot(vm.st[a.at])].mro {
-        if !deep && k.to_u64() != slot(vm.st[a.at]) { continue }
+    let me = slot(vm.st[a.at]).to_u32()
+    let from: Vec<u32> = [me]
+    if deep { for k in vm.classes[vm.cvar_front(me).to_u64()].mro { from.push(k) } }
+    for k in from {
         let ci = vm.classes[k.to_u64()].cold
         if ci != 0 { for n in vm.fast.class_cold[ci.to_u64() - 1].cvars.keys() { if !out.contains(sym(n)) { out.push(sym(n)) } } }
     }
@@ -1438,6 +1463,7 @@ fn core_undef(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.undef(s
 /// rb: RubyVM::FrozenCore#core#hash_merge_ptr/-2
 fn core_merge_ptr(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let h = vm.st[a.at + 1]
+    if kind(h) != K_HASH { vm.raise("TypeError", "wrong argument type ${vm.class_name(vm.real_class(h))} (expected Hash)")? }
     let i: u64 = 2
     while i + 1 <= a.n { vm.hash_put(h, vm.st[a.at + i], vm.st[a.at + i + 1])?; i = i + 2 }
     h
@@ -1483,7 +1509,7 @@ pub fn Vm.global_get(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
     if vm.capi.on { let v = vm.capi_global(n)?; if v != UNDEF { return v } }
     match vm.syms[n.to_u64()] {
         "$!" => vm.current_error(),
-        "$@" => { let e = vm.current_error(); if e == NIL { NIL } else { vm.call(e, vm.n.backtrace, [], NIL)? } },
+        "$@" => { let e = vm.current_error(); if e == NIL { NIL } else { let check = vm.intern("__check_backtrace"); let b = vm.call(e, vm.n.backtrace, [], NIL)?; vm.call(cls_val(vm.c.exception), check, [b], NIL)? } },
         "$~" => vm.last_match(),
         "$&" | "$`" | "$'" | "$+" => { let c = vm.syms[n.to_u64()].byte(1); vm.match_var(c) },
         "$=" => { let ask = vm.intern("__deprecated"); let t = vm.text("variable $= is no longer effective"); let _ = vm.call(vm.main, ask, [t], NIL)?; FALSE },
@@ -1516,6 +1542,7 @@ pub fn Vm.global_set(mut vm: Vm, id: u32, v: u64) needs { Os } fails { Rb } {
         _ => { if !vm.set_os_global(n, id, v)? { vm.globals.insert(n, v) } },
     }
     if vm.fast.g_verbose != 0 && n == vm.fast.g_verbose { vm.fast.verbose = v == TRUE }
+    if vm.fast.g_debug != 0 && n == vm.fast.g_debug { vm.fast.debugging = truthy(v) }
     if vm.evals.watched.len() > 0 { vm.watched(n, v)? }
 }
 /// A global without rules of its own.

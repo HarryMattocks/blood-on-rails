@@ -314,7 +314,7 @@ fn Vm.carry_keywords(mut vm: Vm, i: u32) -> i64 needs { Os } {
     0
 }
 /// rb: Proc#__ruby2_keywords/0
-fn proc_r2k(mut vm: Vm, a: Args) -> u64 needs { Os } { let p = vm.prcs[slot(vm.st[a.at])]; int(if p.native != 0 { 3 } else { vm.carry_keywords(p.iseq) }) }
+fn proc_r2k(mut vm: Vm, a: Args) -> u64 needs { Os } { let p = vm.prcs[slot(vm.st[a.at])]; int(if p.native == 2 { 2 } else if p.native != 0 { 3 } else { vm.carry_keywords(p.iseq) }) }
 /// rb: UnboundMethod#__ruby2_keywords/1
 fn meth_r2k(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let d = vm.methods[vm.mths[slot(vm.st[a.at])].meth.to_u64()]

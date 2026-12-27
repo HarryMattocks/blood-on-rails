@@ -477,7 +477,7 @@ VALUE (rb_yield_splat)(VALUE list) {
   RB_GC_GUARD(a);
   return r;
 }
-VALUE (rb_yield_block)(RB_BLOCK_CALL_FUNC_ARGLIST(y, data)) { (void)y; (void)data; return yield(TOP->blk, 0, argc, argv, blockarg); }
+VALUE (rb_yield_block)(RB_BLOCK_CALL_FUNC_ARGLIST(y, data)) { (void)y; (void)data; return yield(TOP->blk, kw_how(RB_PASS_CALLED_KEYWORDS, argc, argv), argc, argv, blockarg); }
 #undef rb_yield_values
 VALUE rb_yield_values(int n, ...) {
   VALUE a[n > 0 ? n : 1];

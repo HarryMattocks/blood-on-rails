@@ -110,6 +110,12 @@ module Kernel
       __raise(TypeError.new("exception class/object expected"))
     end
     error.set_backtrace(trace) unless untraced || trace.nil?
+    if error.frozen?
+      # A frozen one goes as it is, without what raising adds.
+      return __raise(error) if error.__trace_now.nil?
+
+      error = error.dup
+    end
     if same
       # An error raised again inside a rescue of what it caused must not become its own cause.
       error.__set_cause($!) unless none || error.__has_cause?
@@ -169,7 +175,7 @@ module Kernel
       Warning.__category(category)
     end
     if Object.equal?(self) || !Warning.equal?(self)
-      Warning.method(:warn).arity == 1 ? Warning.warn(text) : Warning.warn(text, category: category)
+      Warning.__takes_category? ? Warning.warn(text, category: category) : Warning.warn(text)
     else
       $stderr.write(text)
     end

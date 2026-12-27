@@ -343,6 +343,10 @@ pub fn Vm.keep(mut vm: Vm, env: u64) {
     while e != NIL && !vm.envs[slot(e)].kept { vm.envs[slot(e)].kept = true; e = vm.envs[slot(e)].up }
 }
 
+/// Code that needs more stack at once than CRuby has fails before it runs.
+fn Vm.room_for(mut vm: Vm, s: u32) needs { Os } fails { Rb } {
+    if vm.iseqs[s.to_u64()].stack > 130000 { let _ = vm.raise("SystemStackError", "stack level too deep")? }
+}
 /// Start a frame for compiled text whose variables go inside `up`.
 fn Vm.enter_eval(mut vm: Vm, s: u32, up: u64, me: u64, meth: u32, cref: u32, vis: u8) -> u64 {
     let serial = vm.next_serial()
@@ -396,6 +400,7 @@ fn k_eval(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     // `Kernel.eval` has Kernel for self.
     let me = vm.st[a.at]
     vm.st.truncate(a.at)
+    vm.room_for(s)?
     let _ = vm.enter_eval(s, fe, me, f.meth, f.cref, f.vis)
     MOVED
 }
@@ -405,6 +410,7 @@ fn Vm.eval_in(mut vm: Vm, to: u64, src: u64, path: u64, line: i64, at: u64) -> u
     let b = slot(to)
     let s = vm.compile(src, path, line, T_EVAL, vm.envs[b].up)?
     vm.st.truncate(at)
+    vm.room_for(s)?
     let e = vm.enter_eval(s, vm.envs[b].up, vm.envs[b].me, vm.envs[b].meth, vm.envs[b].cref, to_int(vm.envs[b].v[B_VIS]).to_u8())
     if vm.iseqs[s.to_u64()].locals > 0 { vm.envs[slot(e)].kept = true; vm.envs[b].up = e; vm.wb(K_ENV, b, e) }
     vm.evals.bound = (vm.frames[vm.frames.len() - 1].serial, to)
@@ -433,6 +439,7 @@ pub fn Vm.eval_text(mut vm: Vm, a: Args, me: u64, cls: u32) -> u64 needs { Os } 
     let cref = vm.crefs.len().to_u32() - 1
     let s = vm.compile(src, path, line, T_EVAL, fe)?
     vm.st.truncate(a.at)
+    vm.room_for(s)?
     let _ = vm.enter_eval(s, fe, me, f.meth, cref, 0)
     MOVED
 }
@@ -807,7 +814,10 @@ fn core_compile_main(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         int((if i < b.len() { i + 1 } else { i }).to_i64())
     }
     let enc = vm.text(enc_name(vm.evals.enc))
-    vm.arr_new([int(s.to_i64()), data, enc])
+    // Its number in the image, for --dump.
+    let i = vm.iseq_at.len()
+    while i > 0 && vm.iseq_at[i - 1] != s + 1 { i = i - 1 }
+    vm.arr_new([int(s.to_i64()), data, enc, int(i.to_i64() - 1)])
 }
 
 /// rb: RubyVM::FrozenCore.__run_main/1

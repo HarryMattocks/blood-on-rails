@@ -445,6 +445,9 @@ class RubyVM::FrozenCore::Command
     Encoding.default_external = @external || Encoding.find("locale")
     Encoding.default_internal = @internal
     $stdin.set_encoding(Encoding.default_external, Encoding.default_internal) if @external || @internal
+    if @internal && Encoding.default_internal != Encoding.default_external
+      [$stdout, $stderr].each { |io| io.set_encoding(Encoding.default_external, Encoding.default_internal) }
+    end
     $VERBOSE = quiet
   end
 
@@ -452,7 +455,10 @@ class RubyVM::FrozenCore::Command
   def prepare
     @warn.each { |name, on| Warning[name] = on unless name == :performance_default }
     RubyVM::FrozenCore.__frozen_literals = @features["frozen_string_literal"] if @features.key?("frozen_string_literal")
-    prelude if @features["gems"]
+    # What only shows the program does not get ready to run it.
+    showing = !(@dump & LATE__).empty?
+    prelude if @features["gems"] && !showing
+    @modules.clear if showing
     $0 = @code ? "-e" : @script
     RubyVM::FrozenCore.__script = @code
     Process.__argv0 = $0.dup.freeze
@@ -528,7 +534,7 @@ class RubyVM::FrozenCore::Command
     left = what - %w[yydebug syntax]
     raise NotImplementedError, "--dump=#{left[0]} is not implemented" if left.any? { |d| !d.start_with?("insns") }
 
-    puts RubyVM::InstructionSequence.__at(main[0]).disasm if left.any?
+    puts RubyVM::InstructionSequence.__at(main[3]).disasm if left.any?
   end
 
   # ---------- help ----------

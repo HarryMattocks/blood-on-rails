@@ -229,7 +229,7 @@ class RubyVM::FrozenCore
       while (running = @running[path])
         if running[0].equal?(Thread.current)
           if $VERBOSE
-            $stderr.write("#{caller(1, 1)&.first&.[](/\A.*:\d+/)}: warning: loading in progress, circular require considered harmful - #{path}\n" +
+            Warning.warn("#{caller(1, 1)&.first&.[](/\A.*:\d+/)}: warning: loading in progress, circular require considered harmful - #{path}\n" +
                           caller(1).map { |line| "\tfrom #{line}\n" }.join)
           end
           return false

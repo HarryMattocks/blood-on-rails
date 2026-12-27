@@ -38,12 +38,13 @@ fn Vm.warn_with(mut vm: Vm, how: str, text: str) needs { Os } fails { Rb } {
 }
 
 /// Call a method only if the object has it, as `to_ary` and its kind are called. UNDEF when it does not.
-pub fn Vm.maybe_call(mut vm: Vm, v: u64, id: u32) -> u64 needs { Os } fails { Rb } {
+pub fn Vm.maybe_call(mut vm: Vm, v: u64, id: u32) -> u64 needs { Os } fails { Rb } { vm.maybe_call_with(v, id, [])? }
+pub fn Vm.maybe_call_with(mut vm: Vm, v: u64, id: u32, args: [u64]) -> u64 needs { Os } fails { Rb } {
     let cls = vm.class_of(v)
     let r = vm.find_cached(cls, vm.n.respond_to)
     let sure = r != 0 && vm.methods[r.to_u64()].how != .Native
     if sure && !vm.asks_responds(v, r, id, true)? { return UNDEF }
-    if vm.find_cached(cls, id) != 0 { return vm.call(v, id, [], NIL)? }
+    if vm.find_cached(cls, id) != 0 { return vm.call(v, id, args, NIL)? }
     let rm = vm.find_cached(cls, vm.n.respond_to_missing)
     if rm != 0 && vm.methods[rm.to_u64()].how != .Native {
         if !truthy(vm.call(v, vm.n.respond_to_missing, [sym(id), TRUE], NIL)?) { return UNDEF }
@@ -52,7 +53,7 @@ pub fn Vm.maybe_call(mut vm: Vm, v: u64, id: u32) -> u64 needs { Os } fails { Rb
     let mm = vm.find_cached(cls, vm.n.method_missing)
     if mm == 0 || vm.methods[mm.to_u64()].how == .Native { return UNDEF }
     // An object that never said it has the method may still say that it knows no such method.
-    let r = try { vm.call(v, id, [], NIL)? } catch { Rb { .. } => UNDEF }
+    let r = try { vm.call(v, id, args, NIL)? } catch { Rb { .. } => UNDEF }
     if r == UNDEF {
         let c = vm.class_named("NoMethodError")
         if sure || vm.now.kind != .Raise || !vm.is_a(vm.now.val, c) { fail Rb { n: 0 } }
@@ -376,7 +377,13 @@ pub fn Vm.dig_on(mut vm: Vm, a: Args, first: u64) -> u64 needs { Os } fails { Rb
         else if kind(x) == K_HASH && vm.hshs[slot(x)].cls == 0 { x = vm.hash_get_at(x, k)? }
         else {
             let dig = vm.intern("dig")
-            if !vm.responds(x, dig, true)? { let name = vm.class_shown(x)?; vm.raise("TypeError", "$name does not have #dig method")? }
+            if !vm.responds(x, dig, true)? {
+                let args = vm.st[a.at + i..a.at + 1 + a.n].to_vec()
+                let r = vm.maybe_call_with(x, dig, args)?
+                if r != UNDEF { return r }
+                let name = vm.class_shown(x)?
+                vm.raise("TypeError", "$name does not have #dig method")?
+            }
             for j in i..a.n + 1 { vm.st[a.at + 1 + j - i] = vm.st[a.at + j] }
             vm.st[a.at] = x
             vm.st.truncate(a.at + 2 + a.n - i)

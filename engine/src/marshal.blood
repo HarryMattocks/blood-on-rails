@@ -883,6 +883,14 @@ fn Vm.load_ivar(mut vm: Vm, v: u64, name: u32, x: u64) needs { Os } fails { Rb }
         // Loaded lines are no places in code.
         if s == "bt_locations" && x == vm.iv_get(v, vm.n.at_backtrace) { x = NIL }
         if id == vm.n.at_cause && x == NIL { let caused = vm.intern("@__caused"); vm.iv_put(v, caused, TRUE) }
+        if id == vm.n.at_cause {
+            let c = x
+            while c != NIL && kind(c) == K_OBJECT {
+                if c == v { vm.raise("ArgumentError", "circular causes")? }
+                c = vm.iv_get(c, vm.n.at_cause)
+                if c == UNDEF { c = NIL }
+            }
+        }
     }
     vm.iv_set(v, id, x)?
 }

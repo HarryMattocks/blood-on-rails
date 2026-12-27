@@ -212,6 +212,14 @@ fn Vm.arity_error(mut vm: Vm, given: u64, s: u32, e: u64) -> u64 needs { Os } fa
     let need = (q.lead + q.posts).to_u64()
     let opt = if q.opts.len() > 0 { q.opts.len() - 1 } else { 0 }
     let want = if q.rest != 0 { "$need+" } else if opt > 0 { "$need..${need + opt}" } else { "$need" }
+    let keys = q.required.to_u64()
+    if keys > 0 {
+        want.push(if keys == 1 { "; required keyword:" } else { "; required keywords:" })
+        for i in 0..keys {
+            let k = vm.literal(vm.iseqs[s.to_u64()].keys[i].name)
+            want.push("${if i > 0 { "," } else { "" }} ${vm.syms[slot(k)]}")
+        }
+    }
     vm.bad_args(s.to_u64(), e, "wrong number of arguments (given $given, expected $want)")?
 }
 
@@ -308,7 +316,7 @@ fn Vm.bind_keys(mut vm: Vm, si: u64, ei: u64, kw: u64, lenient: bool) needs { Os
             }
         }
         vm.envs[ei].v[more.to_u64() - 1] = h
-    } else if total > used && !lenient {
+    } else if total > used {
         let bad: Vec<u8> = []
         let many: u64 = 0
         for i in 0..vm.hshs[slot(kw)].keys.len() {
@@ -672,7 +680,9 @@ fn Vm.dispatch(mut vm: Vm, m: u32, cls: u32, mid: u32, at: u64, argc: u64, kw: u
 }
 /// Call a method that was looked up, or say that it is missing or hidden.
 fn Vm.reach(mut vm: Vm, m: u32, vis: u8, hidden: bool, cls: u32, mid: u32, at: u64, argc: u64, kw: u64, blk: u64) needs { Os } fails { Rb } {
-    if m != 0 && !hidden { vm.apply(m, at, argc, kw, blk, 0)?; return }
+    if m != 0 && !hidden { vm.fast.missing_how = 0; vm.apply(m, at, argc, kw, blk, 0)?; return }
+    vm.fast.missing = vm.fast.missing_how | (if vis < 3 { vis } else { 0 })
+    vm.fast.missing_how = 0
     let mm = vm.find_cached(cls, vm.n.method_missing)
     if mm != 0 && vm.methods[mm.to_u64()].how != .Native {
         vm.st.insert(at + 1, sym(mid)) ?? ()
@@ -680,10 +690,17 @@ fn Vm.reach(mut vm: Vm, m: u32, vis: u8, hidden: bool, cls: u32, mid: u32, at: u
         return
     }
     let args = vm.st[at + 1..at + 1 + argc].to_vec()
+    vm.fast.missing_how = vm.fast.missing
     let _ = vm.no_method(vm.st[at], mid, vis, false, args)?
 }
+/// How a missing method was called: as `foo()`, as `foo`, or by super.
+pub const MISS_FCALL: u8 = 4
+pub const MISS_VCALL: u8 = 8
+pub const MISS_SUPER: u8 = 16
 
 pub fn Vm.no_method(mut vm: Vm, me: u64, mid: u32, vis: u8, bare: bool, args: [u64]) -> u64 needs { Os } fails { Rb } {
+    let own = vm.fast.missing_how & (MISS_FCALL | MISS_VCALL) != 0
+    vm.fast.missing_how = 0
     let what = vm.who(me)?
     let name = vm.syms[mid.to_u64()].clone()
     let c = vm.class_named(if bare { "NameError" } else { "NoMethodError" })
@@ -696,7 +713,10 @@ pub fn Vm.no_method(mut vm: Vm, me: u64, mid: u32, vis: u8, bare: bool, args: [u
     let at_receiver = vm.intern("@__receiver")
     vm.iv_set(e, at_receiver, me)?
     if !bare { let at_args = vm.intern("@__args"); let list = vm.arr_new(args.to_vec()); vm.iv_put(e, at_args, list) }
-    if bare { let at_locals = vm.intern("@__locals"); let list = vm.locals_from(vm.frames[vm.frames.len() - 1].env); vm.iv_put(e, at_locals, list) }
+    if !bare && own { let at_private = vm.intern("@__private"); vm.iv_put(e, at_private, TRUE) }
+    let fi = vm.frames.len()
+    while fi > 0 && vm.iseqs[vm.frames[fi - 1].iseq.to_u64()].own { fi = fi - 1 }
+    if fi > 0 { let at_locals = vm.intern("@__locals"); let fe = vm.ensure_env(fi - 1); let list = vm.locals_from(fe); vm.iv_put(e, at_locals, list) }
     vm.raise_value(e)?
 }
 
@@ -767,10 +787,10 @@ fn Vm.unwind(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
             // Kinds are pack.rb's CATCH: 0 rescue, 1 ensure, 2 retry, 3 break, 4 redo, 5 next.
             let takes = match p.kind {
                 .Raise => c.kind <= 1,
-                .Break => if loose { c.kind == 3 } else { c.kind == 1 && p.target != f.serial },
-                .Next => if loose { c.kind == 5 } else { c.kind == 1 },
-                .Retry => c.kind == 2,
-                .Redo => c.kind == 4,
+                .Break => if loose { c.kind == 3 || c.kind == 1 } else { c.kind == 1 && p.target != f.serial },
+                .Next => if loose { c.kind == 5 || c.kind == 1 } else { c.kind == 1 },
+                .Retry => c.kind == 2 || c.kind == 1,
+                .Redo => c.kind == 4 || c.kind == 1,
                 .Drop => false,
                 // Only what C would undo.
                 .Leap => c.kind == 1 && vm.iseqs[s].own && !vm.leap_shares(p.iseq, fi),
@@ -853,7 +873,10 @@ fn Vm.throw_op(mut vm: Vm, state: u32, val: u64) needs { Os } fails { Rb } {
                 }
             }
             target = vm.return_home(target)
-            if vm.frame_of(target).is_none() { vm.jump_error("unexpected return", val, "return")? }
+            if vm.frame_of(target).is_none() {
+                if f.meth == 0 && f.me == vm.main { let out = vm.intern("@__outermost"); vm.fast.outermost = out }
+                vm.jump_error("unexpected return", val, "return")?
+            }
             vm.now = Pending { kind: .Return, val, target, iseq: 0 }
         },
         2 => {
@@ -918,6 +941,8 @@ fn Vm.jump_error(mut vm: Vm, text: str, val: u64, reason: str) needs { Os } fail
     vm.iv_put(e, at_value, val)
     let at_reason = vm.intern("@reason")
     vm.iv_put(e, at_reason, sym(vm.intern(reason)))
+    // From a block written outside any method.
+    if vm.fast.outermost != 0 { vm.iv_put(e, vm.fast.outermost, TRUE); vm.fast.outermost = 0 }
     let _ = vm.raise_value(e)?
 }
 
@@ -1014,7 +1039,7 @@ fn Vm.call_site(mut vm: Vm, si: u64, blk_iseq: u32, mode: u8) needs { Os } fails
         let m = vm.find_below(cls, name, d.owner)
         if m != 0 { vm.apply(m, at, argc, kw, blk, 0)?; return }
         let mm = vm.find_cached(cls, vm.n.method_missing)
-        if mm != 0 && vm.methods[mm.to_u64()].how != .Native { vm.dispatch(0, cls, name, at, argc, kw, blk, true)?; return }
+        if mm != 0 && vm.methods[mm.to_u64()].how != .Native { vm.fast.missing_how = MISS_SUPER; vm.dispatch(0, cls, name, at, argc, kw, blk, true)?; return }
         vm.no_super(f.me, name)?
         return
     }
@@ -1022,6 +1047,7 @@ fn Vm.call_site(mut vm: Vm, si: u64, blk_iseq: u32, mode: u8) needs { Os } fails
     let cls = vm.class_of(vm.st[at])
     if vm.refined && vm.crefs[f.cref.to_u64()].uses != 0 {
         let r = vm.find_refined(cls, mid, vm.crefs[f.cref.to_u64()].uses)
+        if r == 0 { vm.fast.missing_how = if flags & A_VCALL != 0 { MISS_VCALL } else if flags & A_FCALL != 0 { MISS_FCALL } else { 0 } }
         vm.dispatch(r, cls, mid, at, argc, kw, blk, flags & (A_FCALL | A_VCALL) != 0)?
         return
     }
@@ -1031,7 +1057,8 @@ fn Vm.call_site(mut vm: Vm, si: u64, blk_iseq: u32, mode: u8) needs { Os } fails
         // A bare `foo` may have been meant as a local variable. `foo()`, `self.foo` and `send(:foo)` may not.
         let mm = vm.find_cached(cls, vm.n.method_missing)
         if mm != 0 && vm.methods[mm.to_u64()].how == .Native { let _ = vm.no_method(vm.st[at], mid, 0, true, [])? }
-    }
+        vm.fast.missing_how = MISS_VCALL
+    } else if m == 0 && flags & A_FCALL != 0 { vm.fast.missing_how = MISS_FCALL }
     vm.dispatch(m, cls, mid, at, argc, kw, blk, flags & (A_FCALL | A_VCALL) != 0)?
 }
 
@@ -1136,10 +1163,15 @@ fn Vm.cvar_from(mut vm: Vm, cref: u32, name: u32) -> u32 needs { Os } fails { Rb
     if vm.crefs[c.to_u64()].up == 0 { vm.raise("RuntimeError", "class variable access from toplevel")? }
     vm.cvar_in(vm.crefs[c.to_u64()].cls, name)?
 }
+/// Where looking for a class variable starts: for the singleton of a class, at the class.
+pub fn Vm.cvar_front(vm: Vm, cls: u32) -> u32 {
+    let c = vm.classes[cls.to_u64()]
+    if c.single && kind(c.attached) == K_CLASS { slot(c.attached).to_u32() } else { cls }
+}
 pub fn Vm.cvar_in(mut vm: Vm, cls: u32, name: u32) -> u32 needs { Os } fails { Rb } {
     let first: u32 = 0
     let last: u32 = 0
-    for k in vm.classes[cls.to_u64()].mro { if vm.class_cvar_has(k.to_u64(), name) { if first == 0 { first = k }; last = k } }
+    for k in vm.classes[vm.cvar_front(cls).to_u64()].mro { if vm.class_cvar_has(k.to_u64(), name) { if first == 0 { first = k }; last = k } }
     if first != last { vm.raise("RuntimeError", "class variable ${vm.syms[name.to_u64()]} of ${vm.class_name(first)} is overtaken by ${vm.class_name(last)}")? }
     first
 }
@@ -1415,6 +1447,8 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
         }
     } else if fk == FK_MM {
         if vm.frames.len() <= 10000 {
+            vm.fast.missing = (vm.sites[si].flags & (A_FCALL | A_VCALL)).to_u8()
+            if vm.fast.missing & MISS_VCALL != 0 { vm.fast.missing = MISS_VCALL }
             if argc == 0 { vm.st.push(sym(vm.sites[si].mid)) }
             else { vm.st.insert(at_r + 1, sym(vm.sites[si].mid)) ?? () }
             let total = argc + 1
@@ -2175,6 +2209,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
             let to = if c == 0 { vm.cvar_class(f.cref) } else { c }
             if vm.classes[to.to_u64()].frozen { let _ = vm.frozen_error(cls_val(to))? }
             let v = vm.pop()
+            if vm.classes[to.to_u64()].frozen { let _ = vm.frozen_error(cls_val(to))? }
             vm.class_cvar_set(to.to_u64(), a, v)
             return at + 2
         },
@@ -3773,7 +3808,8 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                             ip = ip + 12
                             continue
                         }
-                        let m_blk = if poly_m != 0 { poly_m } else { vm.sites[si].meth }
+                        // Another class's method is not this one's, which may have none.
+                        let m_blk = if poly_m != 0 { poly_m } else if vm.sites[si].cls == cls { vm.sites[si].meth } else { 0 }
                         let rc = vm.send_blk_mf(fi, si, argc, at_r, m_blk, blk_i, next_pc.to_u32(), f.serial, f.env)?
                         if rc == 2 {
                             fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64()
