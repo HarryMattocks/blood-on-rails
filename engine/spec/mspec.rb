@@ -57,20 +57,32 @@ module Spec
 
   def self.env = @env ||= Object.new
 
-  class Positive
+  # What `x.should` gives. It has no methods of its own, so that `x.should.frozen?` asks x.
+  class Positive < BasicObject
     def initialize(value) = @value = value
     def ==(other) = check(@value == other, "expected #{other.inspect}, got #{@value.inspect}")
     def !=(other) = check(@value != other, "expected not #{other.inspect}")
     def =~(other) = check(@value =~ other, "expected #{@value.inspect} to match #{other.inspect}")
     %i[< > <= >=].each { |op| define_method(op) { |o| check(@value.__send__(op, o), "expected #{@value.inspect} #{op} #{o.inspect}") } }
     def match(matcher) = check(matcher.matches?(@value), matcher.message(@value, "to"))
-    def check(ok, text) = ok ? true : raise(SpecExpectationNotMetError, text)
+    def check(ok, text) = ok ? true : ::Kernel.raise(::SpecExpectationNotMetError, text)
+    def raise(...) = match(::Spec.env.raise_error(...))
+    def equal?(other) = method_missing(:equal?, other)
+    def instance_exec(...) = method_missing(:instance_exec, ...)
+
+    def method_missing(name, *args, &block)
+      check(@value.__send__(name, *args, &block), "expected #{@value.inspect}.#{name}(#{args.map(&:inspect).join(", ")}) to be true")
+    end
   end
 
   class Negative < Positive
     def ==(other) = check(!(@value == other), "expected not #{other.inspect}")
     def =~(other) = check(!(@value =~ other), "expected #{@value.inspect} not to match")
     def match(matcher) = check(!matcher.matches?(@value), matcher.message(@value, "not to"))
+
+    def method_missing(name, *args, &block)
+      check(!@value.__send__(name, *args, &block), "expected #{@value.inspect}.#{name}(#{args.map(&:inspect).join(", ")}) to be false")
+    end
   end
 
   class Matcher
