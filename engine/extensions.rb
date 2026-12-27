@@ -28,6 +28,7 @@ class Extensions
     abort "no #{@library}: run capi_build.sh first" unless File.exist?(@library)
     @tools = "#{@out}/source/tools"
     @failed = []
+    @jobs = Queue.new
   end
 
   def ruby(source, names)
@@ -65,7 +66,11 @@ class Extensions
     gems(Gem::Specification.map(&:full_name) & wanted)
   end
 
+  # Several at a time: some gems bring large libraries. BOR_JOBS says how many.
   def finish
+    many = (ENV["BOR_JOBS"] || (Etc.nprocessors / 3).clamp(1, 4)).to_i
+    @jobs.close
+    Array.new(many) { Thread.new { while (job = @jobs.pop) do compile(*job) end } }.each(&:join)
     puts @failed.empty? ? "all built" : "failed: #{@failed.join(" ")}"
     exit @failed.empty?
   end
@@ -111,7 +116,9 @@ class Extensions
   end
 
   # Compile in a copy, then put each result where every copy of CRuby's file is: under one of the places, or a place itself.
-  def build(from, name, places, more = {})
+  def build(*job) = @jobs << job
+
+  def compile(from, name, places, more = {})
     work = "#{@out}/build/#{name}"
     log = "#{work}.log"
     done = "#{work}/done"
@@ -124,7 +131,7 @@ class Extensions
     ok = File.open(log, "w") do |out|
       how = { chdir: work, out: out, err: out }
       system(env, RbConfig.ruby, "-W0", "-r#{SETUP}", "#{from}/extconf.rb", **how) && File.exist?("#{work}/Makefile") &&
-        system(env, "make", "-j#{[Etc.nprocessors, 3].min}", **how) &&
+        system(env, "make", "-j3", **how) &&
         system(env, "make", "install", "sitearchdir=#{into}", "sitelibdir=#{into}/lib", **how)
     end
     made = Dir["#{into}/**/*.so"]
