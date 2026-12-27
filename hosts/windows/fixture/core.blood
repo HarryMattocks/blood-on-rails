@@ -1,0 +1,258 @@
+// A core written by hand against docs/PROTOCOL.md, to exercise the Windows host.
+namespace winfixture
+
+@derive(bind.Pack)
+pub struct Item { title: str, done: bool }
+
+@derive(bind.Pack)
+pub struct App {
+    tab: str
+    count: i64
+    name: str
+    code: str
+    secret: str
+    on: bool
+    volume: str
+    size: str
+    draft: str
+    items: Vec<Item>
+    url: str
+    net: str
+    ticks: i64
+}
+
+// Handler numbers. Items use ITEM + index and DROP + index.
+const TAB: u32 = 1
+const DEC: u32 = 2
+const INC: u32 = 3
+const RESET: u32 = 4
+const NAME: u32 = 5
+const CODE: u32 = 6
+const SECRET: u32 = 7
+const ON: u32 = 8
+const VOLUME: u32 = 9
+const SIZE: u32 = 10
+const DRAFT: u32 = 11
+const ADD: u32 = 12
+const URL: u32 = 13
+const LOAD: u32 = 14
+const WAIT: u32 = 15
+const OPEN: u32 = 16
+const COPY: u32 = 17
+const TRAP: u32 = 18
+const ITEM: u32 = 1000
+const DROP: u32 = 100000
+const REDRAW: u32 = 4294967295
+
+// Reply targets.
+const LOADED: u32 = 2147483648
+const FAILED: u32 = 2147483649
+const TICK: u32 = 2147483650
+
+fn App.boot() -> App {
+    App {
+        tab: "Controls", count: 0, name: "", code: "", secret: "", on: false, volume: "30", size: "Medium"
+        draft: "", items: [Item { title: "Oil the rails", done: false }, Item { title: "Check the lamps", done: true }]
+        url: "http://127.0.0.1:8765/hello", net: "", ticks: 0
+    }
+}
+
+fn upper(s: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        b.push_byte(if c >= 97 && c <= 122 { c - 32 } else { c })
+    }
+    b.to_str() catch { _ => s.clone() }
+}
+
+fn quote(mut o: std.bytes.Bytes, s: str) { std.json.push_str_with(mut o, s, std.json.PutStrOptions {}) }
+
+fn dispatch(mut app: App, mut fx: std.bytes.Bytes, target: u32, value: str) {
+    if target == TAB { app.tab = value.clone() }
+    if target == DEC { app.count -= 1 }
+    if target == INC { app.count += 1 }
+    if target == RESET { app.count = 0 }
+    if target == NAME { app.name = value.clone() }
+    if target == CODE { app.code = upper(value) }
+    if target == SECRET { app.secret = value.clone() }
+    if target == ON { app.on = value == "true" }
+    if target == VOLUME { app.volume = value.clone() }
+    if target == SIZE { app.size = value.clone() }
+    if target == DRAFT { app.draft = value.clone() }
+    if target == ADD && app.draft.len() > 0 {
+        app.items.push(Item { title: app.draft.clone(), done: false })
+        app.draft = ""
+    }
+    if target == URL { app.url = value.clone() }
+    if target == LOAD {
+        app.net = "Loading"
+        fx.push_str("{\"fx\":\"fetch\",\"method\":\"GET\",\"url\":")
+        quote(mut fx, app.url)
+        fx.push_str(",\"ok\":2147483648,\"err\":2147483649}")
+    }
+    if target == LOADED { app.net = "Loaded: ${value}" }
+    if target == FAILED { app.net = "Failed: ${value}" }
+    if target == WAIT { fx.push_str("{\"fx\":\"after\",\"ms\":300,\"to\":2147483650}") }
+    if target == TICK { app.ticks += 1 }
+    if target == OPEN { fx.push_str("{\"fx\":\"open\",\"url\":\"https://example.com/\"}") }
+    if target == COPY {
+        fx.push_str("{\"fx\":\"copy\",\"text\":")
+        quote(mut fx, app.name)
+        fx.push_str("}")
+    }
+    if target == TRAP { assert app.count < 0 - 1000000 }
+    if target >= ITEM && target < DROP {
+        let i = (target - ITEM).to_u64()
+        if i < app.items.len() { app.items[i].done = !app.items[i].done }
+    }
+    if target >= DROP && target < LOADED {
+        let i = (target - DROP).to_u64()
+        let kept: Vec<Item> = []
+        for j in 0..app.items.len() { if j != i { kept.push(app.items[j].clone()) } }
+        app.items = move kept
+    }
+}
+
+fn header(mut o: std.bytes.Bytes, app: App) {
+    o.push_str("{\"t\":\"text\",\"s\":\"Fixture\",\"size\":\"title\"},{\"t\":\"tabs\",\"on\":1,\"value\":")
+    quote(mut o, app.tab)
+    o.push_str(",\"kids\":[")
+}
+
+fn controls(mut o: std.bytes.Bytes, app: App) {
+    o.push_str("{\"t\":\"col\",\"gap\":16,\"kids\":[")
+    o.push_str("{\"t\":\"row\",\"gap\":8,\"wrap\":true,\"kids\":[{\"t\":\"button\",\"label\":\"Subtract\",\"on\":2},")
+    o.push_str("{\"t\":\"text\",\"bold\":true,\"s\":\"Count ${app.count}\"},{\"t\":\"button\",\"label\":\"Add\",\"role\":\"primary\",\"on\":3},")
+    o.push_str("{\"t\":\"spacer\"},{\"t\":\"button\",\"label\":\"Reset\",\"role\":\"danger\",\"on\":4,\"disabled\":")
+    o.push_str(if app.count == 0 { "true" } else { "false" })
+    o.push_str("}]},{\"t\":\"divider\"},")
+    // Appears above the inputs, so it proves that insertion keeps focus.
+    if app.name.len() > 0 {
+        o.push_str("{\"t\":\"text\",\"s\":")
+        quote(mut o, "Hello, ${app.name}")
+        o.push_str("},")
+    }
+    o.push_str("{\"t\":\"input\",\"label\":\"Name\",\"placeholder\":\"Ada\",\"on\":5,\"value\":")
+    quote(mut o, app.name)
+    o.push_str("},{\"t\":\"input\",\"label\":\"Code\",\"on\":6,\"value\":")
+    quote(mut o, app.code)
+    o.push_str("},{\"t\":\"input\",\"label\":\"Password\",\"secure\":true,\"on\":7,\"value\":")
+    quote(mut o, app.secret)
+    o.push_str("},{\"t\":\"toggle\",\"label\":\"Notify me\",\"on\":8,\"value\":")
+    o.push_str(if app.on { "true" } else { "false" })
+    o.push_str("},{\"t\":\"slider\",\"label\":\"Volume\",\"min\":0,\"max\":100,\"step\":5,\"on\":9,\"value\":${app.volume}},")
+    o.push_str("{\"t\":\"text\",\"muted\":true,\"size\":\"caption\",\"s\":\"Volume ${app.volume}\"},")
+    o.push_str("{\"t\":\"picker\",\"label\":\"Size\",\"options\":[\"Small\",\"Medium\",\"Large\"],\"on\":10,\"value\":")
+    quote(mut o, app.size)
+    o.push_str("},{\"t\":\"progress\",\"label\":\"Upload\",\"value\":0.4},{\"t\":\"progress\",\"label\":\"Sync\"}]}")
+}
+
+fn list(mut o: std.bytes.Bytes, app: App) {
+    o.push_str("{\"t\":\"row\",\"gap\":8,\"kids\":[{\"t\":\"input\",\"placeholder\":\"New item\",\"on\":11,\"submit\":12,\"value\":")
+    quote(mut o, app.draft)
+    o.push_str("},{\"t\":\"button\",\"label\":\"Add\",\"role\":\"primary\",\"on\":12}]},{\"t\":\"scroll\",\"gap\":8,\"grow\":true,\"kids\":[")
+    for i in 0..app.items.len() {
+        if i > 0 { o.push_str(",") }
+        let toggle = i + 1000
+        let drop = i + 100000
+        o.push_str("{\"t\":\"row\",\"gap\":8,\"kids\":[{\"t\":\"button\",\"role\":\"plain\",\"on\":${toggle},\"label\":\"")
+        o.push_str(if app.items[i].done { "Undo" } else { "Done" })
+        o.push_str("\"},{\"t\":\"text\",\"grow\":true,\"strike\":")
+        o.push_str(if app.items[i].done { "true,\"muted\":true" } else { "false" })
+        o.push_str(",\"s\":")
+        quote(mut o, app.items[i].title)
+        o.push_str("},{\"t\":\"button\",\"role\":\"danger\",\"label\":\"Remove\",\"on\":${drop}}]}")
+    }
+    o.push_str("]}")
+}
+
+fn effects(mut o: std.bytes.Bytes, app: App) {
+    o.push_str("{\"t\":\"input\",\"label\":\"Address\",\"on\":13,\"submit\":14,\"value\":")
+    quote(mut o, app.url)
+    o.push_str("},{\"t\":\"row\",\"gap\":8,\"wrap\":true,\"kids\":[{\"t\":\"button\",\"label\":\"Load\",\"role\":\"primary\",\"on\":14},")
+    o.push_str("{\"t\":\"button\",\"label\":\"Wait\",\"on\":15},{\"t\":\"button\",\"label\":\"Open Site\",\"on\":16},")
+    o.push_str("{\"t\":\"button\",\"label\":\"Copy Name\",\"on\":17},{\"t\":\"button\",\"label\":\"Trap\",\"role\":\"danger\",\"on\":18}]},")
+    o.push_str("{\"t\":\"text\",\"s\":")
+    quote(mut o, app.net)
+    o.push_str("},{\"t\":\"text\",\"s\":\"Ticks ${app.ticks}\"}")
+}
+
+fn look(mut o: std.bytes.Bytes) {
+    o.push_str("{\"t\":\"text\",\"size\":\"heading\",\"s\":\"Heading\"},{\"t\":\"text\",\"s\":\"Body text long enough to wrap onto a second line on a narrow screen.\"},")
+    o.push_str("{\"t\":\"text\",\"size\":\"caption\",\"muted\":true,\"s\":\"Caption\"},{\"t\":\"text\",\"strike\":true,\"s\":\"Struck\"},")
+    o.push_str("{\"t\":\"text\",\"color\":\"#b3261e\",\"s\":\"Coloured\"},")
+    o.push_str("{\"t\":\"col\",\"pad\":16,\"radius\":8,\"bg\":\"#fff3c4\",\"align\":\"center\",\"gap\":8,\"kids\":[{\"t\":\"text\",\"s\":\"On a light box\"},{\"t\":\"button\",\"label\":\"Add\",\"on\":3}]},")
+    o.push_str("{\"t\":\"row\",\"gap\":8,\"align\":\"end\",\"kids\":[{\"t\":\"image\",\"src\":\"assets/mark.png\",\"label\":\"Red square\",\"width\":64,\"height\":64},{\"t\":\"col\",\"width\":80,\"height\":40,\"bg\":\"#1f4e79\",\"radius\":4,\"kids\":[{\"t\":\"text\",\"s\":\"Dark\"}]}]},")
+    o.push_str("{\"t\":\"future\",\"kids\":[{\"t\":\"text\",\"s\":\"Inside an unknown node\"}]}")
+}
+
+fn tab(mut o: std.bytes.Bytes, app: App, label: str, last: bool) {
+    o.push_str("{\"t\":\"tab\",\"label\":\"${label}\",\"kids\":[")
+    if app.tab == label {
+        if label == "Controls" { controls(mut o, app) }
+        if label == "List" { list(mut o, app) }
+        if label == "Effects" { effects(mut o, app) }
+        if label == "Look" { look(mut o) }
+    }
+    o.push_str(if last { "]}" } else { "]}," })
+}
+
+fn frame(app: App, fx: std.bytes.Bytes, mut out: [u8]) -> u64 {
+    let state: Vec<u8> = []
+    app.pack(mut state.items)
+    let o: std.bytes.Bytes = std.bytes.Bytes.new()
+    o.push_u32_le(state.len().to_u32())
+    o.push_bytes(state)
+    o.push_str("{\"v\":1,\"persist\":true,\"title\":")
+    quote(mut o, "Fixture ${app.count}")
+    o.push_str(",\"tree\":{\"t\":\"col\",\"pad\":16,\"gap\":16,\"kids\":[")
+    header(mut o, app)
+    tab(mut o, app, "Controls", false)
+    tab(mut o, app, "List", false)
+    tab(mut o, app, "Effects", false)
+    tab(mut o, app, "Look", true)
+    o.push_str("]}]},\"fx\":[")
+    o.push_bytes(fx)
+    o.push_str("]}")
+    let _ = std.slice.copy_bytes(mut out, o)
+    o.len()
+}
+
+fn load(state: [u8]) -> App fails { std.Malformed, bind.TooLarge } {
+    let r = bind.reader(state)?
+    let app = bind.Pack.unpack(state, mut r)?
+    bind.finished(state, r)?
+    app
+}
+
+@export("bor_start")
+pub fn start(_now_ms: u64, _tz_min: i32, _seed: u64, mut out: [u8]) -> u64 {
+    frame(App.boot(), std.bytes.Bytes.new(), mut out)
+}
+
+@export("bor_step")
+pub fn step(state: [u8], target: u32, value: [u8], _now_ms: u64, _tz_min: i32, _seed: u64, mut out: [u8]) -> u64 {
+    let app = load(state) catch { _ => App.boot() }
+    let fx: std.bytes.Bytes = std.bytes.Bytes.new()
+    if target != REDRAW { dispatch(mut app, mut fx, target, std.text.from_utf8_lossy(value)) }
+    frame(app, fx, mut out)
+}
+
+test "a step counts and a redraw does not" {
+    let a: [u8; 8192] = [0; 8192]
+    let n = start(0, 0, 0, mut a)
+    let len = a[0].to_u64() + a[1].to_u64() * 256
+    let b: [u8; 8192] = [0; 8192]
+    let m = step(a[4..4 + len], INC, b"", 0, 0, 0, mut b)
+    let c: [u8; 8192] = [0; 8192]
+    let k = step(b[4..4 + len], REDRAW, b"", 0, 0, 0, mut c)
+    assert n > len + 4
+    assert b[0..m] == c[0..k]
+    assert a[0..n] != b[0..m]
+}
+
+test "a short buffer still gets the full length" {
+    let a: [u8; 16] = [0; 16]
+    assert start(0, 0, 0, mut a) > 16
+}
