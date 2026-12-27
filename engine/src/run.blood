@@ -31,41 +31,49 @@ const A_ZSUPER: u32 = 512
 @inline(never) fn Vm.iseq_slow(mut vm: Vm, i: u32) -> u32 needs { Os } {
     let s = vm.im.iseq(i)
     s.own = std.text.from_utf8_lossy(vm.im.text(s.path)) == "<engine>"
+    vm.resolve_code(mut s.code)
+    vm.classify_iseq(mut s)
+    if vm.fast.ready { vm.specialize_iseq(mut s) }
+    // A plain `leave` that tracing returns with, and the operand every instruction is read with.
+    s.code.push(55)
+    s.code.push(0)
+    vm.iseqs.push(move s)
+    if vm.evals.tracing.marked != 0 { vm.mark_code(vm.iseqs.len() - 1, i) }
+    vm.iseq_at[i.to_u64()] = vm.iseqs.len().to_u32()
+    vm.iseqs.len().to_u32() - 1
+}
+
+/// Give code its names, calls and caches in place of the image's numbers.
+pub fn Vm.resolve_code(mut vm: Vm, mut code: Vec<u32>) needs { Os } {
     let pc: u64 = 0
-    while pc < s.code.len() {
-        let op = s.code[pc]
+    while pc < code.len() {
+        let op = code[pc]
         let at_op = pc
         let kinds = operands(op)
         let kb: [u8] = kinds
         for k in kb {
             pc = pc + 1
-            if k == 'y' { s.code[pc] = vm.sym_text(s.code[pc]) }
+            if k == 'y' { code[pc] = vm.sym_text(code[pc]); if op == 14 || op == 15 { vm.evals.named.insert(code[pc], true) } }
             if k == 'c' {
-                let c = s.code[pc].to_u64()
+                let c = code[pc].to_u64()
                 let mid = if vm.im.calls[c].mid == 0 { 0u32 } else { vm.sym_text(vm.im.calls[c].mid - 1) }
                 let keys: Vec<u64> = []
                 for key in vm.im.calls[c].keys.clone() { keys.push(vm.literal(key)) }
-                s.code[pc] = vm.sites.len().to_u32()
+                code[pc] = vm.sites.len().to_u32()
                 vm.sites.push(Site { mid, flags: vm.im.calls[c].flags, argc: vm.im.calls[c].argc, keys: move keys, cls: 0, epoch: 0, meth: 0 })
             }
         }
         if op == 8 || op == 9 || op == 44 {
-            let sym_id = s.code[at_op + 1]
-            s.code[at_op + 1] = vm.fast.iv_caches.len().to_u32()
+            let sym_id = code[at_op + 1]
+            code[at_op + 1] = vm.fast.iv_caches.len().to_u32()
             vm.fast.iv_caches.push(IvCache { name: sym_id, c0: 0, s0: 0, c1: 0, s1: 0 })
         } else if op == 12 {
-            let sym_id = s.code[at_op + 1]
-            s.code[at_op + 1] = vm.fast.const_caches.len().to_u32()
+            let sym_id = code[at_op + 1]
+            code[at_op + 1] = vm.fast.const_caches.len().to_u32()
             vm.fast.const_caches.push(ConstCache { name: sym_id, epoch: 0, key: 0, lexical: false, val: UNDEF })
         }
         pc = pc + 1
     }
-    vm.classify_iseq(mut s)
-    if vm.fast.ready { vm.specialize_iseq(mut s) }
-    s.code.push(0)
-    vm.iseqs.push(move s)
-    vm.iseq_at[i.to_u64()] = vm.iseqs.len().to_u32()
-    vm.iseqs.len().to_u32() - 1
 }
 
 /// Operand kinds, as in pack.rb. The numbers are pack.rb's OPS.
@@ -571,6 +579,7 @@ fn Vm.unwind(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
             if takes { hit = .Some(Catch { ..c }); break }
         }
         if hit is .Some(c) {
+            if vm.evals.tracing.going.len() > 0 { vm.trace_caught(fi) }
             vm.st.truncate(f.base.to_u64() + c.sp.to_u64())
             vm.frames[fi].pc = c.cont
             if c.kind <= 1 {
@@ -583,7 +592,7 @@ fn Vm.unwind(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                 let fe = vm.ensure_env(fi)
                 let e = vm.env_new(h, fe, NIL, serial, f.home, f.me, f.meth, f.cref)
                 vm.envs[slot(e)].v[0] = held
-                vm.frames.push(Frame { iseq: h, pc: 0, base: vm.st.len().to_u32(), env: e, serial, flags: F_HANDLER, err: if p.kind == .Raise { p.val } else { NIL }, up: fe, blk: NIL, ep: 0, drop: 0, ..f })
+                vm.frames.push(Frame { iseq: h, pc: 0, base: vm.st.len().to_u32(), env: e, serial, flags: F_HANDLER, err: if p.kind == .Raise { p.val } else { NIL }, up: fe, blk: NIL, ep: 0, drop: 0, nloc: 0, ..f })
             } else if c.kind == 3 || c.kind == 5 { vm.push(p.val) }
             return
         }
@@ -599,12 +608,14 @@ fn Vm.unwind(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     }
                 }
             }
+            if vm.evals.tracing.wanted != 0 { vm.trace_leave(fi, p.val) }
             vm.st.truncate((f.base - f.drop).to_u64())
             vm.frames.truncate(fi)
             if f.env != NIL { vm.env_done(f.env) }
             vm.push(if f.flags & F_NEW != 0 { f.me } else { p.val })
             return
         }
+        if vm.evals.tracing.wanted != 0 { vm.trace_leave(fi, NIL) }
         vm.st.truncate((f.base - f.drop).to_u64())
         vm.frames.truncate(fi)
         if f.env != NIL { vm.env_done(f.env) }
@@ -3318,7 +3329,12 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                     if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
                     pc = at + 3
                 },
-                _ => { vm.raise("NotImplementedError", "engine: instruction $op")? },
+                _ => {
+                    if op < TRACED { vm.raise("NotImplementedError", "engine: instruction $op")? }
+                    pc = vm.traced(fi, at)?
+                    // A binding made there took the variables off the stack.
+                    if vm.frames[fi].env != f.env { vm.frames[fi].pc = pc.to_u32(); break }
+                },
             }
         }
     }

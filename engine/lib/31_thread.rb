@@ -216,6 +216,7 @@ class Thread
     @__first_fiber.instance_variable_set(:@__storage, @__storage)
     begin
       __interrupts(false)
+      TracePoint.__event(1024, self, nil)
       made = block.call(*args, **opts)
       __end_child(nil) if @__is_main
     rescue Exception => e
@@ -235,6 +236,7 @@ class Thread
     $stderr.write("#{inspect} terminated with exception (report_on_exception is true):\n#{e.full_message}") if @report_on_exception
     Thread.main.raise(e) if @abort_on_exception || Thread.abort_on_exception || $DEBUG
   ensure
+    TracePoint.__event(2048, self, nil)
     @__done = true
     Thread.__wake_one(@__joiners) until @__joiners.nil? || @__joiners.empty?
     @__mutexes&.each_key { |m| m.__let_go(self) }

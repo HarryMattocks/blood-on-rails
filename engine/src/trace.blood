@@ -142,13 +142,14 @@ fn trace_places(mut vm: Vm, a: Args) -> u64 {
 fn Vm.is_own_method(vm: Vm, d: Method) -> bool { d.how == .Code && vm.iseq_at[d.a.to_u64()] != 0 && vm.iseqs[vm.iseq_at[d.a.to_u64()].to_u64() - 1].own }
 
 /// CRuby 3.3 writes these in Ruby, and shows its own file for them.
-fn Vm.inner_place(vm: Vm, d: Method, name: str) -> (str, u32) {
+pub fn Vm.inner_place(vm: Vm, d: Method, name: str) -> (str, u32) {
     let c = d.owner
     if c == vm.c.kernel || vm.classes[c.to_u64()].single && vm.classes[c.to_u64()].attached == cls_val(vm.c.kernel) {
         match name { "tap" => { return ("<internal:kernel>", 90) }, "then" => { return ("<internal:kernel>", 133) }, "yield_self" => { return ("<internal:kernel>", 148) },
             "loop" => { return ("<internal:kernel>", 187) }, "Integer" => { return ("<internal:kernel>", 307) }, "Float" => { return ("<internal:kernel>", 214) },
             "clone" => { return ("<internal:kernel>", 48) }, "warn" => { return ("<internal:warning>", 54) }, _ => () }
     }
+    if name == "disable" && vm.class_name(c) == "TracePoint" { return ("<internal:trace_point>", 296) }
     if c == vm.c.integer && name == "times" { return ("<internal:numeric>", 237) }
     if c == vm.c.array { match name { "sample" => { return ("<internal:array>", 63) }, "shuffle" => { return ("<internal:array>", 27) }, "shuffle!" => { return ("<internal:array>", 13) },
         "first" => { return ("<internal:array>", 129) }, "last" => { return ("<internal:array>", 173) }, "pack" => { return ("<internal:pack>", 8) }, _ => () } }

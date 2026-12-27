@@ -11,6 +11,10 @@ pub struct Evals {
     always: bool, started: bool,
     /// Some scope has a `look`.
     looking: bool,
+    /// What traces, and the global variables trace_var watches.
+    tracing: Tracing, watched: Map<u32, bool>,
+    /// Global variables that code names, set or not.
+    named: Map<u32, bool>,
     /// Flip-flops in evals so far, from where those of files stop.
     flips: u64 = 1048576,
     /// From the command line: Prism's bits for -a -e -l -n -p, and whether string literals are frozen (-1 for neither).
@@ -20,7 +24,7 @@ pub struct Evals {
     /// TOPLEVEL_BINDING, and the code of the main script, whose variables it takes on.
     top: u64 = NIL, top_code: u32 = NO_NAMES,
 }
-pub fn Evals.new() -> Evals { Evals { comp: .None, past: [], at: Map.new<u64, Vec<u32>>(), always: false, started: false, looking: false } }
+pub fn Evals.new() -> Evals { Evals { comp: .None, past: [], at: Map.new<u64, Vec<u32>>(), always: false, started: false, looking: false, tracing: Tracing.new(), watched: Map.new<u32, bool>(), named: Map.new<u32, bool>() } }
 
 /// No code: the `iseq` of an Env whose variables have no names.
 pub const NO_NAMES: u32 = 4294967295
@@ -106,6 +110,7 @@ fn Vm.compile(mut vm: Vm, src: u64, path: u64, line: i64, kind: u64, env: u64) -
     if once { vm.evals.flips = vm.evals.flips + c.flips }
     vm.evals.comp = .Some(move c)
     let s = vm.iseq(code.to_u32() - 1)
+    if vm.evals.tracing.wanted & EV_COMPILED != 0 { vm.compiled(src, kind == T_EVAL)? }
     if once { vm.say_cautions(file, cautions)?; return s }
     let say = cautions.clone()
     let named = file.clone()
@@ -117,6 +122,13 @@ fn Vm.compile(mut vm: Vm, src: u64, path: u64, line: i64, kind: u64, env: u64) -
     vm.evals.at.insert(key, move more)
     if say.len() > 0 { vm.say_cautions(named, say)? }
     s
+}
+
+/// Tell a TracePoint about new code.
+fn Vm.compiled(mut vm: Vm, src: u64, evaluated: bool) needs { Os } fails { Rb } {
+    let to = vm.class_named("TracePoint")
+    let mid = vm.intern("__compiled")
+    let _ = vm.call(cls_val(to), mid, [if evaluated { src } else { NIL }], NIL)?
 }
 
 /// Raise what is wrong with the text the compiler was given, after its warnings up to there.
@@ -714,4 +726,40 @@ fn core_full_path(mut vm: Vm, a: Args) -> u64 {
     let given = vm.lossy(vm.st[a.at + 1])
     let p = vm.full_path(given)
     if p == given { vm.st[a.at + 1] } else { vm.text(p) }
+}
+
+// ---------- global_variables ----------
+
+/// Ruby's own, without the dollar sign.
+const GLOBALS: str = "@ ; -F : -I LOAD_PATH LOADED_FEATURES \" VERBOSE -v -w -W DEBUG -d & ` ' + = 0 PROGRAM_NAME -p -l -a ? stdin stdout > stderr , / -0 ~ ! _ \\ < . FILENAME -i *"
+fn Vm.global_id(mut vm: Vm, name: str) -> u32 {
+    let b: Vec<u8> = [36]
+    b.push_str(name)
+    vm.name_id(std.text.from_utf8_lossy(b))
+}
+/// Every global variable that is set, named in code or Ruby's own, and a match's groups that took part.
+/// rb: -Kernel#global_variables/0
+fn k_global_variables(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let out: Vec<u64> = []
+    let seen: Map<u32, bool> = Map.new<u32, bool>()
+    let all: Vec<u32> = []
+    for name in GLOBALS.split(" ") { all.push(vm.global_id(name)) }
+    all.push(vm.global_id(std.text.from_utf8_lossy([36])))
+    for id in vm.globals.keys() { all.push(id) }
+    for id in vm.galias.keys() { all.push(id) }
+    for id in vm.evals.named.keys() { all.push(id) }
+    for id in all {
+        if seen.contains(id) { continue }
+        seen.insert(id, true)
+        let s: str = vm.syms[id.to_u64()]
+        if s.len() < 2 || s.byte(1) == 1 || s.byte(1) >= '1' && s.byte(1) <= '9' { continue }
+        out.push(sym(id))
+    }
+    let m = vm.last_match()
+    if m != NIL {
+        for i in 1..vm.mats[slot(m)].at.len() / 2 {
+            if vm.mats[slot(m)].at[i * 2] >= 0 { let id = vm.global_id("$i"); out.push(sym(id)) }
+        }
+    }
+    vm.arr_new(move out)
 }

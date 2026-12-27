@@ -1378,6 +1378,7 @@ pub fn Vm.global_set(mut vm: Vm, id: u32, v: u64) needs { Os } fails { Rb } {
         "$=" => (),
         _ => { if !vm.set_os_global(n, v)? { vm.globals.insert(n, v) } },
     }
+    if vm.evals.watched.len() > 0 { vm.watched(n, v)? }
 }
 /// A global without rules of its own.
 pub fn Vm.global_plain(mut vm: Vm, name: str) -> u64 { let id = vm.intern(name); vm.globals.lookup(vm.galias.lookup(id) ?? id) ?? NIL }
