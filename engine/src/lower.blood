@@ -144,7 +144,8 @@ pub fn Comp.grow(mut c: Comp, root: u64, deep: bool) -> u64 {
     c.eager = false
     c.spans = []
     if c.spanning { c.spans.push((0, 0)) }
-    c.nodes = [Nd { k: 0, line: 0, a: 0, b: 0, c: 0, d: 0, nl: false }]
+    c.nodes = Vec.with_capacity<Nd>(c.tape.len() / 8 + 16)
+    c.nodes.push(Nd { k: 0, line: 0, a: 0, b: 0, c: 0, d: 0, nl: false })
     c.params = []
     c.tables = []
     c.begins = 0

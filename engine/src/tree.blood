@@ -70,7 +70,9 @@ pub fn Comp.parse(mut c: Comp, frozen: i8, main: bool, around: Vec<Vec<Vec<u8>>>
 }
 
 fn Comp.read_tree(mut c: Comp, b: [u8]) -> u64 {
-    c.tape = [0]
+    // About what a text of this size needs, so that the lists do not grow step by step.
+    c.tape = Vec.with_capacity<u32>(b.len() * 2)
+    c.tape.push(0)
     c.names = []
     c.spots = []
     c.cautions = []
