@@ -1,0 +1,665 @@
+/// Time: the calendar, local zones through the system's tz database, strftime and the clocks. The rest is in
+/// lib/19_time.rb.
+///
+/// A Time keeps nanoseconds since 1970 (an Integer or a Rational), its mode, offset and zone, and once something asks
+/// for them the year and the other fields. Those are packed in one number: seconds 6 bits, minutes 6, hours 5, day 5,
+/// month 4, weekday 3 (7 is not known), day of the year 9 (0 is not known), summer time 2.
+namespace rb
+
+const DAY: i64 = 86400
+const NANO: i64 = 1000000000
+/// Seconds that still fit when counted in nanoseconds.
+const FAR: i64 = 4600000000
+/// Years with room to spare for counting seconds. Greater ones go through lib/19_time.rb, 400 years at a time.
+const LAST_YEAR: i64 = 100000000000
+
+const MODE_LOCAL: i64 = 0
+const MODE_UTC: i64 = 1
+
+
+fn leap(y: i64) -> bool { y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) }
+fn month_days(y: i64, m: i64) -> i64 {
+    match m { 2 => if leap(y) { 29 } else { 28 }, 4 | 6 | 9 | 11 => 30, _ => 31 }
+}
+
+/// Days from 1970 to a date. The day may be past the end of its month.
+fn days_to(y: i64, m: i64, d: i64) -> i64 {
+    let from_march = if m <= 2 { y - 1 } else { y }
+    let era = floor_div(from_march, 400)
+    let of_era = from_march - era * 400
+    let day = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1
+    era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + day - 719468
+}
+
+@derive(Copy) struct Moment { year: i64, tm: i64 }
+
+fn pack_tm(sec: i64, min: i64, hour: i64, mday: i64, mon: i64, wday: i64, yday: i64, dst: i64) -> i64 {
+    sec | min << 6 | hour << 12 | mday << 17 | mon << 22 | wday << 26 | yday << 29 | dst << 38
+}
+
+/// The fields of a second since 1970.
+fn moment(t: i64) -> Moment {
+    let days = floor_div(t, DAY)
+    let s = t - days * DAY
+    let z = days + 719468
+    let era = floor_div(z, 146097)
+    let of_era = z - era * 146097
+    let y = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+    let day = of_era - (365 * y + y / 4 - y / 100)
+    let m = (5 * day + 2) / 153
+    let mday = day - (153 * m + 2) / 5 + 1
+    let mon = if m < 10 { m + 3 } else { m - 9 }
+    let year = y + era * 400 + (if mon <= 2 { 1 } else { 0 })
+    let yday = days - days_to(year, 1, 1) + 1
+    Moment { year, tm: pack_tm(s % 60, s / 60 % 60, s / 3600, mday, mon, floor_mod(days + 4, 7), yday, 0) }
+}
+
+/// The second since 1970 of some fields.
+fn second_of(year: i64, tm: i64) -> i64 {
+    days_to(year, tm >> 22 & 15, tm >> 17 & 31) * DAY + (tm >> 12 & 31) * 3600 + (tm >> 6 & 63) * 60 + (tm & 63)
+}
+
+// ---------- the system's zones ----------
+
+fn no_tm() -> Tm { Tm { sec: 0, min: 0, hour: 0, mday: 0, mon: 0, year: 0, wday: 0, yday: 0, isdst: 0, off: 0, zone: 0 } }
+
+fn local_tm(t: i64) -> Option<Tm> needs { Libc } {
+    let tm = no_tm()
+    let at = t
+    if Libc.localtime(mut at, mut tm) == 0 { .None } else { .Some(tm) }
+}
+
+/// The fields as one number, to compare them by.
+fn Tm.rank(t: Tm) -> i64 {
+    ((((t.year.to_i64() * 16 + t.mon.to_i64()) * 32 + t.mday.to_i64()) * 32 + t.hour.to_i64()) * 64 + t.min.to_i64()) * 64 + t.sec.to_i64()
+}
+fn Tm.as_utc(t: Tm) -> i64 {
+    days_to(t.year.to_i64() + 1900, t.mon.to_i64() + 1, t.mday.to_i64()) * DAY + t.hour.to_i64() * 3600 + t.min.to_i64() * 60 + t.sec.to_i64()
+}
+
+/// The second at which a local clock shows `want`, as CRuby's find_time_t looks for it: what it finds decides which of two
+/// is meant when a clock goes back, and what a time that a clock skipped means. None when the system can't say.
+fn find_local(want: Tm) -> Option<i64> needs { Libc } {
+    let shown = want.rank()
+    let near = want
+    let last = month_days(want.year.to_i64() + 1900, want.mon.to_i64() + 1).to_i32()
+    if last < want.mday { near.mday = last }
+    if last < want.mday || want.hour > 23 { near.hour = 23; near.min = 59; near.sec = 60 }
+    let first = near.as_utc()
+    let lo = std.i64.MIN
+    let hi = std.i64.MAX
+    let guess = first
+    for i in 0..2 {
+        if local_tm(guess) is .Some(tm) {
+            let r = tm.rank()
+            if r == shown { return .Some(other_reading(want, guess)) }
+            if shown < r { hi = guess; guess = guess - DAY } else { lo = guess; guess = guess + DAY }
+            if i == 0 && !(lo < guess && guess < hi) { break }
+        } else { break }
+    }
+    let low = match local_tm(lo) { .Some(tm) => tm, .None => { return .None } }
+    let high = match local_tm(hi) { .Some(tm) => tm, .None => { return .None } }
+    if shown < low.rank() || shown > high.rank() { return .None }
+    if shown == low.rank() { return .Some(other_reading(want, lo)) }
+    if shown == high.rank() { return .Some(other_reading(want, hi)) }
+    let step: u8 = 1
+    while lo + 1 < hi {
+        let half = step == 0
+        if step == 1 {
+            guess = hi - (high.as_utc() - first)
+            // A leap second lands here.
+            if guess == hi { guess = guess - 1 }
+            step = 2
+        } else if step == 2 {
+            guess = lo + (first - low.as_utc())
+            if guess == lo { guess = guess + 1 }
+            step = 0
+        }
+        if half || guess <= lo || hi <= guess {
+            guess = std.num.clamp(lo / 2 + hi / 2, lo + 1, hi - 1)
+            step = 1
+        }
+        let tm = match local_tm(guess) { .Some(x) => x, .None => { return .None } }
+        let r = tm.rank()
+        if r == shown { return .Some(other_reading(want, guess)) }
+        if shown < r { hi = guess; high = tm } else { lo = guess; low = tm }
+    }
+    // The clock never shows it: count on from the last second before.
+    let from = low
+    if from.sec == 60 { from.sec = 59 }
+    .Some(lo + want.as_utc() - from.as_utc())
+}
+
+/// Another second may show the same: the later one, or the earlier when summer time is asked for.
+fn other_reading(want: Tm, at: i64) -> i64 needs { Libc } {
+    let early = want.isdst > 0
+    let t = if early { at - 7200 } else { at + 7200 }
+    let tm = match local_tm(t) { .Some(x) => x, .None => { return at } }
+    let hour = if early { (tm.hour + 2) % 24 == want.hour } else { (want.hour + 2) % 24 == tm.hour }
+    if hour && tm.min == want.min && tm.sec == want.sec { return at }
+    t = t - ((tm.hour - want.hour).to_i64() * 3600 + (tm.min - want.min).to_i64() * 60 + (tm.sec - want.sec).to_i64())
+    if want.mday != tm.mday { t = if early { t + DAY } else { t - DAY } }
+    if t == at { return at }
+    let again = match local_tm(t) { .Some(x) => x, .None => { return at } }
+    if again.rank() != want.rank() { return at }
+    if early { std.num.min(at, t) } else { std.num.max(at, t) }
+}
+
+/// A zone's short name, as a string value.
+fn Vm.zone_text(mut vm: Vm, tm: Tm) -> u64 needs { Libc } {
+    let b: [u8; 64] = [0; 64]
+    let shown = tm
+    let n = Libc.strftime(mut b, 64, "%Z\0", mut shown)
+    let out: Vec<u8> = []
+    let ascii = true
+    for i in 0..n { out.push(b[i]); if b[i] > 127 { ascii = false } }
+    vm.str_put(move Str { b: move out, enc: if ascii { 2 } else { 1 }, frozen: true, cls: 0 })
+}
+
+fn Tm.pack(t: Tm) -> i64 {
+    pack_tm(t.sec.to_i64(), t.min.to_i64(), t.hour.to_i64(), t.mday.to_i64(), t.mon.to_i64() + 1, t.wday.to_i64(), t.yday.to_i64() + 1, if t.isdst > 0 { 1 } else { 0 })
+}
+
+/// [year, fields] of a second since 1970, or nil when it is too far away.
+/// rb: Time.__fields/1
+fn time_fields(mut vm: Vm, a: Args) -> u64 {
+    if !is_int(vm.st[a.at + 1]) { return NIL }
+    let m = moment(to_int(vm.st[a.at + 1]))
+    vm.arr_new([int(m.year), int(m.tm)])
+}
+/// The second since 1970 of a year and fields, or nil when it is too far away.
+/// rb: Time.__second/2
+fn time_second(mut vm: Vm, a: Args) -> u64 {
+    let y = vm.st[a.at + 1]
+    if !is_int(y) || to_int(y) > LAST_YEAR || to_int(y) < -LAST_YEAR { return NIL }
+    vm.num(second_of(to_int(y), to_int(vm.st[a.at + 2])))
+}
+/// [year, fields, offset, zone] on the local clock, or nil when the system can't say.
+/// rb: Time.__local/1
+fn time_local(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    // Years stop fitting in the system's `int` long before.
+    if !is_int(vm.st[a.at + 1]) { return NIL }
+    let t = to_int(vm.st[a.at + 1])
+    Libc.tzset()
+    let tm = match local_tm(t) { .Some(x) => x, .None => { return NIL } }
+    let zone = vm.zone_text(tm)
+    vm.arr_new([int(tm.year.to_i64() + 1900), int(tm.pack()), int(tm.off), zone])
+}
+/// The second at which the local clock shows some fields, or nil when the system can't say.
+/// rb: Time.__find/2
+fn time_find(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    if !is_int(vm.st[a.at + 1]) { return NIL }
+    let year = to_int(vm.st[a.at + 1]) - 1900
+    if year < -2147483648 || year > 2147483647 { return NIL }
+    let f = to_int(vm.st[a.at + 2])
+    let tm = no_tm()
+    tm.year = year.to_i32()
+    tm.mon = (f >> 22 & 15).to_i32() - 1
+    tm.mday = (f >> 17 & 31).to_i32()
+    tm.hour = (f >> 12 & 31).to_i32()
+    tm.min = (f >> 6 & 63).to_i32()
+    tm.sec = (f & 63).to_i32()
+    tm.isdst = if f >> 38 & 3 == 1 { 1 } else { 0 }
+    Libc.tzset()
+    match find_local(tm) { .Some(t) => vm.num(t), .None => NIL }
+}
+
+// ---------- the object ----------
+
+/// rb: Time.__clock/0
+fn time_clock(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let t = Timespec { sec: 0, nsec: 0 }
+    let _ = Libc.clock_gettime(0, mut t)
+    int(t.sec * NANO + t.nsec)
+}
+
+fn Vm.time_put(mut vm: Vm, me: u64, ns: u64, mode: u64, off: u64, zone: u64) {
+    vm.iv_put(me, vm.n.at_ns, ns)
+    vm.iv_put(me, vm.n.at_mode, mode)
+    vm.iv_put(me, vm.n.at_off, off)
+    vm.iv_put(me, vm.n.at_zone, zone)
+}
+/// A new one from nanoseconds, a mode, an offset and a zone, without initialize.
+/// rb: Time.__make/4 Time::tm.__make/4
+fn time_make(mut vm: Vm, a: Args) -> u64 {
+    let t = vm.obj_new(slot(vm.st[a.at]).to_u32())
+    vm.time_put(t, vm.st[a.at + 1], vm.st[a.at + 2], vm.st[a.at + 3], vm.st[a.at + 4])
+    t
+}
+/// Set everything but the moment, even of a frozen one: a year, fields, a mode, an offset and a zone.
+/// rb: Time#__set/5
+fn time_set(mut vm: Vm, a: Args) -> u64 {
+    let me = vm.st[a.at]
+    vm.iv_put(me, vm.n.at_year, vm.st[a.at + 1])
+    vm.iv_put(me, vm.n.at_tm, vm.st[a.at + 2])
+    vm.iv_put(me, vm.n.at_mode, vm.st[a.at + 3])
+    vm.iv_put(me, vm.n.at_off, vm.st[a.at + 4])
+    vm.iv_put(me, vm.n.at_zone, vm.st[a.at + 5])
+    vm.st[a.at + 2]
+}
+/// Work out the fields and give them packed.
+/// rb: Time#__fill/0
+fn time_fill(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.time_fill(vm.st[a.at])? }
+
+fn Vm.time_fill(mut vm: Vm, me: u64) -> u64 needs { Os } fails { Rb } {
+    let ns = vm.iv_get(me, vm.n.at_ns)
+    let mode = vm.iv_get(me, vm.n.at_mode)
+    let off = vm.iv_get(me, vm.n.at_off)
+    let zone = vm.iv_get(me, vm.n.at_zone)
+    if is_int(ns) && is_int(mode) {
+        let t = floor_div(to_int(ns), NANO)
+        if to_int(mode) == MODE_LOCAL {
+            if zone == NIL || kind(zone) == K_STR {
+                Libc.tzset()
+                if local_tm(t) is .Some(tm) {
+                    let name = vm.zone_text(tm)
+                    vm.iv_put(me, vm.n.at_year, int(tm.year.to_i64() + 1900))
+                    vm.iv_put(me, vm.n.at_tm, int(tm.pack()))
+                    vm.iv_put(me, vm.n.at_off, int(tm.off))
+                    vm.iv_put(me, vm.n.at_zone, name)
+                    return int(tm.pack())
+                }
+            }
+        } else if is_int(off) {
+            let m = moment(t + to_int(off))
+            vm.iv_put(me, vm.n.at_year, int(m.year))
+            vm.iv_put(me, vm.n.at_tm, int(m.tm))
+            return int(m.tm)
+        }
+    }
+    let slow = vm.intern("__work_out")
+    vm.call(me, slow, [], NIL)?
+}
+
+/// How a time compares with something else: the other way round of what that says, or nil when it asks back.
+/// rb: Time#__turned/1
+fn time_turned(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let other = vm.st[a.at + 1]
+    if vm.showing.contains(busy(me, B_CMP)) { return NIL }
+    let base = vm.showing.len()
+    vm.showing.push(busy(me, B_CMP))
+    let r = try { vm.call(other, vm.n.cmp, [me], NIL)? } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
+    vm.showing.truncate(base)
+    if r == NIL { NIL } else { int(-vm.sign(r, me, other)?) }
+}
+
+/// rb: Time.__long/1
+fn time_long(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.num(vm.want_int(vm.st[a.at + 1])?) }
+/// The text of a value that is or turns into a string, or nil.
+/// rb: Time.__text/1
+fn time_text(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.check_string(vm.st[a.at + 1])? }
+/// rb: Time.__str/1
+fn time_str(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.want_str(vm.st[a.at + 1])? }
+/// A frozen literal in US-ASCII, which is what CRuby's own texts are in.
+/// rb: Time.__ascii/1
+fn time_ascii(mut vm: Vm, a: Args) -> u64 {
+    vm.str_put(move Str { b: vm.strs[slot(vm.st[a.at + 1])].b.clone(), enc: 2, frozen: true, cls: 0 })
+}
+/// The class errors name, whatever `class` says.
+/// rb: Time.__class_of/1
+fn time_class_of(mut vm: Vm, a: Args) -> u64 { cls_val(vm.real_class(vm.st[a.at + 1])) }
+
+/// What Marshal keeps beside the text of a time: instance variables whose names no Ruby code can write.
+/// rb: Time.__note/3
+fn time_note(mut vm: Vm, a: Args) -> u64 { vm.iv_put(vm.st[a.at + 1], slot(vm.st[a.at + 2]).to_u32(), vm.st[a.at + 3]); NIL }
+/// rb: Time.__note_off/2
+fn time_note_off(mut vm: Vm, a: Args) -> u64 {
+    let id = slot(vm.st[a.at + 2]).to_u32()
+    let v = vm.iv_get(vm.st[a.at + 1], id)
+    if v == UNDEF { return NIL }
+    vm.iv_put(vm.st[a.at + 1], id, UNDEF)
+    v
+}
+
+/// A class for the values handed to zone objects. Its name is in lower case, so that no constant leads to it.
+/// rb: Time.__tm/0
+fn time_tm(mut vm: Vm, a: Args) -> u64 {
+    let id = vm.intern("tm")
+    vm.classes[vm.c.time.to_u64()].consts.lookup(id) ?? NIL
+}
+/// Give Time's own methods of these names to that class.
+/// rb: Time.__lend/-1
+fn time_lend(mut vm: Vm, a: Args) -> u64 {
+    let id = vm.intern("tm")
+    let to = slot(vm.classes[vm.c.time.to_u64()].consts.lookup(id) ?? NIL).to_u32()
+    for i in 0..a.n {
+        let name = slot(vm.st[a.at + 1 + i]).to_u32()
+        let m = vm.find(vm.c.time, name, 0)
+        let _ = vm.def(to, name, Method { owner: to, ..vm.methods[m.to_u64()] })
+    }
+    NIL
+}
+
+// ---------- strftime ----------
+
+@derive(Copy) struct Stamp { me: u64, year: u64, tm: i64, ns: u64, utc: bool, limit: u64 }
+
+const PAD_LEFT: u8 = 1
+const PAD_SWAP: u8 = 2
+const PAD_LOWER: u8 = 4
+const PAD_UPPER: u8 = 8
+
+const DAY_NAMES: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+const MONTH_NAMES: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+/// A number at least `width` wide.
+fn put_wide(mut out: Vec<u8>, n: i64, width: i64, zeros: bool) {
+    let digits: [u8; 24] = [0; 24]
+    let at: u64 = 24
+    let x = n.unsigned_abs()
+    loop {
+        at = at - 1
+        digits[at] = '0' + (x % 10).to_u8()
+        x = x / 10
+        if x == 0 { break }
+    }
+    let len = (24 - at).to_i64() + (if n < 0 { 1 } else { 0 })
+    if zeros && n < 0 { out.push('-') }
+    for _ in len..width { out.push(if zeros { '0' } else { ' ' }) }
+    if !zeros && n < 0 { out.push('-') }
+    for i in at..24 { out.push(digits[i]) }
+}
+
+/// Weeks since the year began, by weeks that start on a Sunday or on a Monday.
+fn week_number(yday: i64, wday: i64, monday: bool) -> i64 {
+    (yday + 7 - (if monday { (wday + 6) % 7 } else { wday })) / 7
+}
+fn iso_week(year: i64, mon: i64, mday: i64, wday: i64, yday: i64) -> i64 {
+    let week = week_number(yday, wday, true)
+    let first = floor_mod(wday - yday % 7, 7)
+    if first >= 2 && first <= 4 { week = week + 1 }
+    if (first == 0 || first >= 5) && week == 0 {
+        week = iso_week(year - 1, 12, 31, if first == 0 { 6 } else { first - 1 }, if leap(year - 1) { 365 } else { 364 })
+    }
+    if mon == 12 && ((wday == 1 && mday >= 29) || (wday == 2 && mday >= 30) || (wday == 3 && mday == 31)) { week = 1 }
+    week
+}
+
+/// CRuby stops at a megabyte for each byte of the format.
+fn Vm.strf_room(mut vm: Vm, have: u64, n: i64, t: Stamp, f: [u8]) needs { Os } fails { Rb } {
+    if n > 1000 && have + n.to_u64() * 2 > t.limit { let _ = vm.errno(34, std.text.from_utf8_lossy(f))? }
+}
+
+fn Vm.big_div(mut vm: Vm, x: u64, y: i64) -> u64 needs { Os } fails { Rb } {
+    if is_int(x) { return int(floor_div(to_int(x), y)) }
+    let id = vm.intern("div")
+    vm.call(x, id, [int(y)], NIL)?
+}
+fn Vm.big_mod(mut vm: Vm, x: u64, y: i64) -> i64 needs { Os } fails { Rb } {
+    if is_int(x) { return floor_mod(to_int(x), y) }
+    let id = vm.intern("modulo")
+    to_int(vm.call(x, id, [int(y)], NIL)?)
+}
+
+/// Write a time by a format. False when the format breaks off within a directive.
+fn Vm.strf(mut vm: Vm, mut out: Vec<u8>, f: [u8], t: Stamp) -> bool needs { Os } fails { Rb } {
+    let sec = t.tm & 63
+    let min = t.tm >> 6 & 63
+    let hour = t.tm >> 12 & 31
+    let mday = t.tm >> 17 & 31
+    let mon = t.tm >> 22 & 15
+    let wday = t.tm >> 26 & 7
+    let yday = t.tm >> 29 & 511
+    let i: u64 = 0
+    let end = f.len()
+    while i < end {
+        if f[i] != '%' { out.push(f[i]); i = i + 1; continue }
+        let from = i
+        let wide: i64 = -1
+        let flags: u8 = 0
+        let pad: u8 = 0
+        let colons: u64 = 0
+        loop {
+            i = i + 1
+            if i >= end { return false }
+            let c = f[i]
+            // What the directive turns out to be: a number and how it is padded, a short format, a text, or none of them.
+            let num: Option<i64> = .None
+            let least: i64 = 2
+            let fill: u8 = '0'
+            let part = ""
+            let text = ""
+            let named = false
+            match c {
+                '%' => { text = "%"; named = true; flags = flags & PAD_LEFT },
+                'n' => { text = "\n"; named = true; flags = flags & PAD_LEFT },
+                't' => { text = "\t"; named = true; flags = flags & PAD_LEFT },
+                'a' | 'A' => {
+                    if flags & PAD_SWAP != 0 { flags = flags & PAD_LEFT | PAD_UPPER }
+                    text = if wday > 6 { "?" } else if c == 'a' { DAY_NAMES[wday.to_u64()][0..3] } else { DAY_NAMES[wday.to_u64()] }
+                    named = true
+                },
+                'b' | 'h' | 'B' => {
+                    if flags & PAD_SWAP != 0 { flags = flags & PAD_LEFT | PAD_UPPER }
+                    let name = MONTH_NAMES[(mon - 1).to_u64()]
+                    text = if c == 'B' { name } else { name[0..3] }
+                    named = true
+                },
+                'c' => { part = "%a %b %e %H:%M:%S %Y" },
+                'x' | 'D' => { part = "%m/%d/%y" },
+                'X' | 'T' => { part = "%H:%M:%S" },
+                'r' => { part = "%I:%M:%S %p" },
+                'R' => { part = "%H:%M" },
+                'v' => { part = "%e-%^b-%4Y" },
+                'F' => { part = "%Y-%m-%d" },
+                'd' => { num = .Some(std.num.max(mday, 1)) },
+                'e' => { num = .Some(std.num.max(mday, 1)); fill = ' ' },
+                'H' => { num = .Some(std.num.min(hour, 23)) },
+                'k' => { num = .Some(std.num.min(hour, 23)); fill = ' ' },
+                'I' | 'l' => {
+                    let h = std.num.min(hour, 23) % 12
+                    num = .Some(if h == 0 { 12 } else { h })
+                    if c == 'l' { fill = ' ' }
+                },
+                'j' => { num = .Some(std.num.clamp(yday, 1, 366)); least = 3 },
+                'm' => { num = .Some(mon) },
+                'M' => { num = .Some(std.num.min(min, 59)) },
+                'S' => { num = .Some(std.num.min(sec, 60)) },
+                'U' => { num = .Some(week_number(yday - 1, wday, false)) },
+                'W' => { num = .Some(week_number(yday - 1, wday, true)) },
+                'w' => { num = .Some(std.num.min(wday, 6)); least = 1 },
+                'u' => { num = .Some(if wday == 0 { 7 } else { wday }); least = 1 },
+                'y' => { num = .Some(vm.big_mod(t.year, 100)?) },
+                'V' => { num = .Some(iso_week(vm.big_mod(t.year, 400)? + 400, mon, mday, wday, yday - 1)) },
+                'p' | 'P' => {
+                    if c == 'p' && flags & PAD_SWAP != 0 || c == 'P' && flags & (PAD_SWAP | PAD_UPPER) == 0 { flags = flags & PAD_LEFT | PAD_LOWER }
+                    text = if hour < 12 { "AM" } else { "PM" }
+                    named = true
+                },
+                'Y' | 'C' | 'G' | 'g' | 's' => {
+                    let v = t.year
+                    if c == 'C' { v = vm.big_div(v, 100)? } else if c == 's' { v = vm.big_div(t.ns, NANO)?; least = 1 } else {
+                        if c != 'Y' {
+                            let w = iso_week(vm.big_mod(v, 400)? + 400, mon, mday, wday, yday - 1)
+                            let more: i64 = if mon == 12 && w == 1 { 1 } else if mon == 1 && w >= 52 { -1 } else { 0 }
+                            if more != 0 { v = if is_int(v) { vm.num(to_int(v) + more) } else { vm.big(vm.to_big(v).add(std.bigint.BigInt.from_i64(more))) } }
+                        }
+                        if c == 'g' { v = int(vm.big_mod(v, 100)?) } else { least = if is_int(v) && to_int(v) < 0 { 5 } else { 4 } }
+                    }
+                    if is_int(v) { num = .Some(to_int(v)) } else {
+                        let digits = vm.to_big(v).to_str_radix(10)
+                        let width = if flags & PAD_LEFT != 0 { 1 } else if wide <= 0 { least } else { wide }
+                        vm.strf_room(out.len(), width, t, f)?
+                        if flags & PAD_LEFT == 0 { for _ in digits.len().to_i64()..width { out.push(if pad == 0 { '0' } else { pad }) } }
+                        out.push_bytes(digits)
+                        break
+                    }
+                },
+                'L' | 'N' => {
+                    let width = if wide > 0 { wide } else if c == 'L' { 3 } else { 9 }
+                    vm.strf_room(out.len(), width, t, f)?
+                    if is_int(t.ns) {
+                        let n = floor_mod(to_int(t.ns), NANO)
+                        for _ in width..9 { n = n / 10 }
+                        put_wide(mut out, n, std.num.min(width, 9), true)
+                        for _ in 9..width { out.push('0') }
+                    } else {
+                        let id = vm.intern("__digits")
+                        let v = vm.call(t.me, id, [int(width)], NIL)?
+                        let digits = vm.to_big(v).to_str_radix(10)
+                        for _ in digits.len().to_i64()..width { out.push('0') }
+                        out.push_bytes(digits)
+                    }
+                    break
+                },
+                'z' => {
+                    if colons <= 3 { vm.strf_zone(mut out, f, t, wide, pad, colons, flags & PAD_LEFT != 0)?; break }
+                    i = i - 1
+                },
+                'Z' => {
+                    if flags & PAD_SWAP != 0 { flags = flags & PAD_LEFT | PAD_LOWER }
+                    let name: Vec<u8> = []
+                    if t.utc { name.push_bytes("UTC") } else {
+                        let id = vm.intern("__zone_name")
+                        let z = vm.call(t.me, id, [], NIL)?
+                        if z != NIL { name.push_bytes(vm.strs[slot(z)].b) }
+                    }
+                    if name.len() > 0 { vm.strf_text(mut out, f, t, name, wide, pad, flags)? }
+                    break
+                },
+                'E' | 'O' => {
+                    let next = if i + 1 < end { f[i + 1] } else { 0 }
+                    let good = if c == 'E' { "cCxXyY" } else { "deHkIlmMSuUVwWy" }
+                    let known = false
+                    for k in 0..good.len() { if good.byte(k) == next { known = true } }
+                    if known { continue }
+                },
+                '-' | '^' | '#' | '_' => {
+                    if wide <= 0 {
+                        if c == '-' { flags = flags | PAD_LEFT; pad = 0; wide = 0 }
+                        if c == '^' { flags = flags | PAD_UPPER }
+                        if c == '#' { flags = flags | PAD_SWAP }
+                        if c == '_' { pad = ' ' }
+                        continue
+                    }
+                },
+                ':' => {
+                    colons = 1
+                    let zone = true
+                    while colons <= 3 {
+                        let next = if i + colons < end { f[i + colons] } else { 0 }
+                        if next == 'z' { break }
+                        if next != ':' { zone = false; break }
+                        colons = colons + 1
+                    }
+                    if zone { i = i + colons - 1; continue }
+                },
+                _ if c >= '0' && c <= '9' => {
+                    if c == '0' { pad = '0' }
+                    let n: i64 = 0
+                    let j = i
+                    while j < end && f[j] >= '0' && f[j] <= '9' {
+                        if n <= 2147483647 { n = n * 10 + (f[j] - '0').to_i64() }
+                        j = j + 1
+                    }
+                    if n <= 2147483647 { wide = n; i = j - 1; continue }
+                },
+                _ => {},
+            }
+            if num is .Some(n) {
+                let width = if flags & PAD_LEFT != 0 { 1 } else if wide <= 0 { least } else { wide }
+                vm.strf_room(out.len(), width, t, f)?
+                put_wide(mut out, n, width, if pad == 0 { fill == '0' } else { pad == '0' })
+            } else if part != "" {
+                let inner: Vec<u8> = []
+                let _ = vm.strf(mut inner, part, t)?
+                vm.strf_text(mut out, f, t, inner, wide, pad, flags & ~PAD_LEFT)?
+            } else if named { vm.strf_text(mut out, f, t, text, wide, pad, flags)? } else {
+                for k in from..i + 1 { out.push(f[k]) }
+            }
+            break
+        }
+        i = i + 1
+    }
+    true
+}
+
+fn Vm.strf_text(mut vm: Vm, mut out: Vec<u8>, f: [u8], t: Stamp, text: [u8], wide: i64, pad: u8, flags: u8) needs { Os } fails { Rb } {
+    if flags & PAD_LEFT == 0 && wide > text.len().to_i64() {
+        vm.strf_room(out.len(), wide, t, f)?
+        for _ in text.len().to_i64()..wide { out.push(if pad == 0 { ' ' } else { pad }) }
+    }
+    for c in text {
+        out.push(if flags & PAD_UPPER != 0 && c >= 'a' && c <= 'z' { c - 32 } else if flags & (PAD_UPPER | PAD_LOWER) == PAD_LOWER && c >= 'A' && c <= 'Z' { c + 32 } else { c })
+    }
+}
+
+/// %z and its forms with colons.
+fn Vm.strf_zone(mut vm: Vm, mut out: Vec<u8>, f: [u8], t: Stamp, wide: i64, pad: u8, colons: u64, left: bool) needs { Os } fails { Rb } {
+    let off: i64 = 0
+    if !t.utc {
+        let v = vm.iv_get(t.me, vm.n.at_off)
+        if !is_int(v) { let id = vm.intern("round"); v = vm.call(v, id, [], NIL)? }
+        off = vm.want_int(v)?
+    }
+    let minus = off < 0 || (t.utc && left)
+    off = off.abs()
+    // How much of the width the rest takes, and from what width on.
+    let rest: i64 = match colons { 0 => 3, 1 => 4, 2 => 7, _ => if off % 3600 == 0 { 1 } else if off % 60 == 0 { 4 } else { 7 } }
+    let from: i64 = match rest { 3 => 5, 4 => 6, 1 => 3, _ => 9 }
+    let width = if wide <= from { 2 } else { wide - rest }
+    vm.strf_room(out.len(), width + rest, t, f)?
+    let spaces = pad == ' '
+    if !spaces { out.push(if minus { '-' } else { '+' }) }
+    let h = off / 3600
+    if spaces {
+        let digits: i64 = if h > 9 { 2 } else { 1 }
+        for _ in digits + 1..width + 1 { out.push(' ') }
+        out.push(if minus { '-' } else { '+' })
+    }
+    put_wide(mut out, h, if spaces { 1 } else { width }, true)
+    let m = off % 3600
+    if colons == 3 && m == 0 { return () }
+    if colons >= 1 { out.push(':') }
+    put_wide(mut out, m / 60, 2, true)
+    let s = m % 60
+    if colons == 3 && s == 0 { return () }
+    if colons >= 2 { out.push(':'); put_wide(mut out, s, 2, true) }
+}
+
+/// A format in an encoding with ASCII in it. `whole` when the weekday and the day of the year must be known.
+/// rb: Time#__strftime/2
+fn time_strftime(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let tm = vm.iv_get(me, vm.n.at_tm)
+    if !is_int(tm) { tm = vm.time_fill(me)? }
+    if truthy(vm.st[a.at + 2]) && to_int(tm) >> 29 & 511 == 0 { let id = vm.intern("__whole"); tm = vm.call(me, id, [], NIL)? }
+    let s = slot(vm.st[a.at + 1])
+    let e = vm.strs[s].enc
+    if !enc_ascii(e) { let _ = vm.raise("ArgumentError", "format should have ASCII compatible encoding")? }
+    let f = vm.strs[s].b.clone()
+    let utc = vm.iv_get(me, vm.n.at_mode) == int(MODE_UTC)
+    let t = Stamp { me, year: vm.iv_get(me, vm.n.at_year), tm: to_int(tm), ns: vm.iv_get(me, vm.n.at_ns), utc, limit: f.len() * 1048576 }
+    let out: Vec<u8> = []
+    if !vm.strf(mut out, f, t)? {
+        let text: Vec<u8> = []
+        text.push_bytes("invalid format: ")
+        text.push_bytes(f)
+        let _ = vm.raise("ArgumentError", std.text.from_utf8_lossy(text))?
+    }
+    vm.str_put(move Str { b: move out, enc: e, frozen: false, cls: 0 })
+}
+
+// ---------- the clocks ----------
+
+/// A number that depends on what is asked for: [seconds, nanoseconds] of one of the system's clocks (0) or of how fine
+/// it is (1), or nil for no such clock; ticks since some time (2); the processor time used, in ticks as times() counts
+/// them (3), in microseconds from getrusage (4), or as clock() counts it (5).
+/// rb: Process.__clock/2
+fn process_clock(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let how = to_int(vm.st[a.at + 1])
+    let used: [i64; 18] = [0; 18]
+    match how {
+        2 => int(Libc.times(mut used)),
+        3 => { let _ = Libc.times(mut used); int(used[0] + used[1]) },
+        4 => { let _ = Libc.getrusage(0, mut used); int((used[0] + used[2]) * 1000000 + used[1] + used[3]) },
+        5 => int(Libc.clock()),
+        _ => {
+            let id = vm.want_i32(vm.st[a.at + 2])?
+            let t = Timespec { sec: 0, nsec: 0 }
+            let r = if how == 1 { Libc.clock_getres(id, mut t) } else { Libc.clock_gettime(id, mut t) }
+            if r != 0 { NIL } else { vm.arr_new([int(t.sec), int(t.nsec)]) }
+        },
+    }
+}

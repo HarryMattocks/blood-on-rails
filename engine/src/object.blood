@@ -653,7 +653,7 @@ fn Vm.set_vis(mut vm: Vm, a: Args, vis: u8) -> u64 needs { Os } fails { Rb } {
             vm.methods[m.to_u64()].vis = 1
         } else if d.owner.to_u64() == c { vm.methods[m.to_u64()].vis = vis; vm.epoch = vm.epoch + 1 }
         // An inherited method gets a copy here. Super from it must continue after this class's parent copy.
-        else { let n = vm.def(c.to_u32(), id, Method { vis, ..d }); vm.methods[n.to_u64()].owner = d.owner }
+        else { let n = vm.def(c.to_u32(), id, Method { vis, ..d }); vm.methods[n.to_u64()].vis = vis; vm.methods[n.to_u64()].owner = d.owner }
     }
     if a.n == 1 { vm.st[a.at + 1] } else { let r: Vec<u64> = vm.st[a.at + 1..a.at + 1 + a.n].to_vec(); vm.arr_new(move r) }
 }

@@ -36,9 +36,11 @@ pub shareable extern service Libc {
     fn frexp(x: f64, mut exp: i32) -> f64 = "frexp";
     fn ldexp(x: f64, exp: i32) -> f64 = "ldexp";
     fn tzset() = "tzset";
-    fn localtime(t: i64, mut tm: Tm) -> u64 = "localtime_r";
-    fn mktime(mut tm: Tm) -> i64 = "mktime";
-    fn strftime(@ptr mut out: [u8], cap: u64, @ptr format: [u8], tm: Tm) -> u64 = "strftime";
+    fn localtime(mut t: i64, mut tm: Tm) -> u64 = "localtime_r";
+    fn strftime(@ptr mut out: [u8], cap: u64, @ptr format: [u8], mut tm: Tm) -> u64 = "strftime";
     fn clock_gettime(clock: i32, mut t: Timespec) -> i32 = "clock_gettime";
     fn clock_getres(clock: i32, mut t: Timespec) -> i32 = "clock_getres";
+    fn clock() -> i64 = "clock";
+    fn times(@ptr mut used: [i64]) -> i64 = "times";
+    fn getrusage(who: i32, @ptr mut used: [i64]) -> i32 = "getrusage";
 }

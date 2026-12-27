@@ -5,7 +5,8 @@ Package {
         symbols: [
             "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "exp", "log", "log2", "log10",
             "cbrt", "hypot", "erf", "erfc", "tgamma", "lgamma_r", "pow", "fmod", "frexp", "ldexp",
-            "tzset", "localtime_r", "mktime", "strftime", "clock_gettime", "clock_getres",
+            "tzset", "localtime_r", "strftime", "clock_gettime", "clock_getres",
+            "clock", "times", "getrusage",
             "bor_*",
         ]
         common: Link {

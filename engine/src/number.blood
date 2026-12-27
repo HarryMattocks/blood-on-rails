@@ -163,18 +163,29 @@ fn num_order(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 
 /// rb: Integer#hash/0 Float#hash/0 String#hash/0 Symbol#hash/0
-fn any_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { int((vm.hash_code(vm.st[a.at])? >> 2).to_i64()) }
+fn any_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.code_value(vm.hash_code(vm.st[a.at])?) }
 
 /// rb: Integer#chr/-1
 fn int_chr(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let n = to_int(vm.st[a.at])
-    if n < 0 || n > 1114111 || (a.n == 0 && n > 255) { vm.raise("RangeError", "$n out of char range")? }
-    if a.n == 0 {
-        let r = vm.str_new([n.to_u8()])
-        vm.strs[slot(r)].enc = if n < 128 { 2 } else { 0 }
-        return r
+    let v = vm.st[a.at]
+    if !is_int(v) { vm.raise("RangeError", "bignum out of char range")? }
+    let n = to_int(v)
+    if n < 0 || n > 4294967295 { vm.raise("RangeError", "$n out of char range")? }
+    vm.arity(a, 0, 1)?
+    let e: u8 = BINARY
+    if a.n == 1 { e = vm.want_enc(vm.st[a.at + 1])? }
+    else if n > 255 {
+        if vm.text.internal == NONE { vm.raise("RangeError", "$n out of char range")? }
+        e = vm.text.internal.to_u8()
     }
-    vm.text(std.text.from_scalar(n.to_u32()))
+    else if n < 128 { e = ASCII }
+    if (e == ASCII && n > 127) || (e == BINARY && n > 255) {
+        let h: Vec<u8> = []
+        h.push_hex(n.to_u64(), 0, .Upper)
+        vm.raise("RangeError", "invalid codepoint 0x${std.text.from_utf8_lossy(h)} in ${enc_name(e)}")?
+    }
+    let b = vm.char_bytes(n.to_u64(), e)?
+    vm.str_put(move Str { b: move b, enc: e, frozen: false, cls: 0, state: 0 })
 }
 
 // ---------- conversions the engine asks for ----------
@@ -232,6 +243,15 @@ pub fn Vm.number_classes(mut vm: Vm) {
     vm.c.random = vm.core_class("Random", base)
     vm.classes[base.to_u64()].base = 0
     vm.const_set(vm.c.random, "Base", cls_val(base))
+    let tm = vm.core_class("Time::tm", object)
+    vm.const_set(vm.c.time, "tm", cls_val(tm))
+    vm.classes[vm.c.time.to_u64()].marks.insert(vm.intern("tm"), C_PRIVATE)
+    vm.n.at_ns = vm.intern("@__ns")
+    vm.n.at_mode = vm.intern("@__mode")
+    vm.n.at_year = vm.intern("@__year")
+    vm.n.at_tm = vm.intern("@__tm")
+    vm.n.at_off = vm.intern("@__off")
+    vm.n.at_zone = vm.intern("@__zone")
     let _ = vm.module_new("Process")
     let _ = vm.module_new("Marshal")
 }

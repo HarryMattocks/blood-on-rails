@@ -348,9 +348,16 @@ pub fn Vm.find(vm: Vm, cls: u32, mid: u32, after: u32) -> u32 {
     0
 }
 
+/// Whether methods of this name are private however they are defined.
+fn Vm.born_private(vm: Vm, name: u32) -> bool {
+    let s = vm.syms[name.to_u64()]
+    s == "initialize" || s == "initialize_copy" || s == "initialize_clone" || s == "initialize_dup" || s == "respond_to_missing?"
+}
+
 pub fn Vm.def(mut vm: Vm, cls: u32, mid: u32, m: Method) -> u32 {
     let id = vm.methods.len().to_u32()
-    vm.methods.push(Method { owner: cls, name: mid, ..m })
+    let vis = if m.vis == 0 && !vm.classes[cls.to_u64()].single && vm.born_private(mid) { 1u8 } else { m.vis }
+    vm.methods.push(Method { owner: cls, name: mid, vis, ..m })
     vm.classes[cls.to_u64()].methods.insert(mid, id)
     vm.epoch = vm.epoch + 1
     id

@@ -223,6 +223,7 @@ fn int_powm(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if !is_integer(y) { vm.raise("TypeError", "Integer#pow() 2nd argument not allowed unless a 1st argument is integer")? }
     if vm.num_cmp(y, int(0)) < 0 { vm.raise("RangeError", "Integer#pow() 1st argument cannot be negative when 2nd argument specified")? }
     if !is_integer(m) { vm.raise("TypeError", "Integer#pow() 2nd argument not allowed unless all arguments are integers")? }
+    if vm.st[a.at] == int(0) && y != int(0) { return int(0) }
     let (_, base) = vm.divmod(vm.st[a.at], m)?
     if m == int(1) || m == int(-1) { return int(0) }
     let d = vm.to_big(m)
