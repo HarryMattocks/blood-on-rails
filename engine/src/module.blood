@@ -309,3 +309,6 @@ fn mod_const_name(mut vm: Vm, a: Args) -> u64 {
     if b.len() == 0 || !(b[0] >= 'A' && b[0] <= 'Z' || b[0] >= 128) { return FALSE }
     of_bool(attr_name(std.text.from_utf8_lossy(b)))
 }
+/// Whether a proc is the block written at the call being made, not one passed with `&`.
+/// rb: Proc#__written_here?/0
+fn proc_written_here(mut vm: Vm, a: Args) -> u64 { let p = vm.prcs[slot(vm.st[a.at])]; of_bool(p.here && p.native == 0) }

@@ -1,0 +1,166 @@
+/// Refinements. A scope holds the ones in force there: pairs of a class and the refinement over it, latest last.
+namespace rb
+
+/// Where a class's own methods start in a lookup: before what is prepended to it.
+fn Vm.starts_at(vm: Vm, mro: [u32], k: u32) -> u64 {
+    for i in 0..mro.len() { if mro[i] == k || vm.classes[k.to_u64()].prepends.contains(mro[i]) { return i } }
+    mro.len()
+}
+
+/// Find a method as code in this scope sees it.
+pub fn Vm.find_refined(vm: Vm, cls: u32, mid: u32, uses: u32) -> u32 {
+    if uses == 0 { return vm.find(cls, mid, 0) }
+    let list: [(u32, u32)] = vm.uses[uses.to_u64()]
+    let mro: [u32] = vm.classes[cls.to_u64()].mro
+    let best = mro.len()
+    let hit: u32 = 0
+    let n = list.len()
+    while n > 0 {
+        n = n - 1
+        let (k, r) = list[n]
+        if vm.classes[r.to_u64()].methods.lookup(mid) is .Some(m) {
+            let i = vm.starts_at(mro, k)
+            if i < best { best = i; hit = m }
+        }
+    }
+    for i in 0..mro.len() {
+        if i == best { return if vm.methods[hit.to_u64()].how == .Gone { 0 } else { hit } }
+        if vm.classes[mro[i].to_u64()].methods.lookup(mid) is .Some(m) { return if vm.methods[m.to_u64()].how == .Gone { 0 } else { m } }
+    }
+    0
+}
+
+/// The refinements in force where the program is calling from.
+pub fn Vm.uses_here(vm: Vm) -> u32 {
+    if !vm.refined { return 0 }
+    let i = vm.frames.len()
+    while i > 0 { i = i - 1; if !vm.iseqs[vm.frames[i].iseq.to_u64()].own { return vm.crefs[vm.frames[i].cref.to_u64()].uses } }
+    0
+}
+pub fn Vm.find_here(vm: Vm, cls: u32, mid: u32) -> u32 { vm.find_refined(cls, mid, vm.uses_here()) }
+
+/// What super means in a refinement: the refined class itself, whatever else is in force.
+pub fn Vm.find_below(vm: Vm, cls: u32, mid: u32, owner: u32) -> u32 {
+    let k = vm.classes[owner.to_u64()].refines
+    if k == 0 { return vm.find(cls, mid, owner) }
+    let mro: [u32] = vm.classes[cls.to_u64()].mro
+    for i in vm.starts_at(mro, k)..mro.len() {
+        if vm.classes[mro[i].to_u64()].methods.lookup(mid) is .Some(m) { return if vm.methods[m.to_u64()].how == .Gone { 0 } else { m } }
+    }
+    0
+}
+
+/// Put `list` in force after what `old` has, and return the number of the result.
+fn Vm.uses_add(mut vm: Vm, old: u32, list: [(u32, u32)]) -> u32 {
+    let all = vm.uses[old.to_u64()].clone()
+    for i in 0..list.len() { let x = list[i]; if !all.contains(x) { all.push(x) } }
+    vm.uses.push(move all)
+    vm.refined = true
+    vm.uses.len().to_u32() - 1
+}
+
+/// The refinement a module has for a class, made on first use. Its body then runs with it in force.
+/// rb: Module#__refine/1
+fn mod_refine(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = slot(vm.st[a.at])
+    let k = slot(vm.st[a.at + 1]).to_u32()
+    let r: u32 = 0
+    for (x, y) in vm.classes[me].refinements { if x == k { r = y } }
+    if r == 0 {
+        r = vm.class_new("", 0, true)
+        vm.classes[r.to_u64()].refines = k
+        vm.classes[r.to_u64()].home = me.to_u32()
+        let s = vm.singleton(cls_val(r))?
+        let up = vm.class_named("Refinement")
+        vm.classes[s.to_u64()].up = up
+        vm.relink(s)
+        vm.classes[me].refinements.push((k, r))
+    }
+    let scope = vm.scope_new(a.blk, r)
+    // Every refinement of this module so far is in force in the body.
+    let list = vm.classes[me].refinements.clone()
+    let uses = vm.uses_add(vm.crefs[scope.to_u64()].uses, list)
+    vm.crefs[scope.to_u64()].uses = uses
+    let at = vm.st.len()
+    let stop = vm.frames.len()
+    vm.enter_proc(a.blk, cls_val(r), 0, at, at, 0, UNDEF, NIL, 0, scope)?
+    vm.settle(stop)?
+    cls_val(r)
+}
+
+/// Bring a module's refinements into force for the code that follows in the file or class body that asks.
+/// rb: Module#__use/1
+fn mod_use(mut vm: Vm, a: Args) -> u64 {
+    let m = slot(vm.st[a.at + 1])
+    let mro = vm.classes[m].mro.clone()
+    let list: Vec<(u32, u32)> = []
+    for i in 0..mro.len() { for x in vm.classes[mro[mro.len() - 1 - i].to_u64()].refinements { list.push(x) } }
+    if list.len() == 0 { return NIL }
+    let i = vm.frames.len()
+    while i > 0 {
+        i = i - 1
+        let f = vm.frames[i]
+        if vm.iseqs[f.iseq.to_u64()].own { continue }
+        // Methods defined earlier keep the scope they have.
+        let c = vm.crefs[f.cref.to_u64()]
+        let uses = vm.uses_add(c.uses, list)
+        vm.crefs.push(Cref { uses, ..c })
+        vm.frames[i].cref = vm.crefs.len().to_u32() - 1
+        vm.envs[slot(f.env)].cref = vm.crefs.len().to_u32() - 1
+        break
+    }
+    NIL
+}
+/// Where the program calls from: 0 a file or class body on its own self, 1 a method, 2 another self.
+/// rb: Module#__use_place/1
+fn mod_use_place(mut vm: Vm, a: Args) -> u64 {
+    let i = vm.frames.len()
+    while i > 0 {
+        i = i - 1
+        let f = vm.frames[i]
+        if vm.iseqs[f.iseq.to_u64()].own { continue }
+        return int(if f.meth != 0 { 1 } else if f.me != vm.st[a.at + 1] { 2 } else { 0 })
+    }
+    int(0)
+}
+
+/// [class, refinement, module it is in] of what is in force here: classes as first refined, the latest first for each.
+/// rb: Module.__in_force/0
+fn mod_in_force(mut vm: Vm, a: Args) -> u64 {
+    let list = vm.uses[vm.uses_here().to_u64()].clone()
+    let out: Vec<u64> = []
+    let seen: Vec<u32> = []
+    for (k, _) in list { if !seen.contains(k) { seen.push(k) } }
+    for c in seen {
+        for i in 0..list.len() {
+            let (k, r) = list[list.len() - 1 - i]
+            if k != c { continue }
+            let one = vm.arr_new([cls_val(k), cls_val(r), cls_val(vm.classes[r.to_u64()].home)])
+            out.push(one)
+        }
+    }
+    vm.arr_new(move out)
+}
+/// rb: Module#refinements/0
+fn mod_refinements(mut vm: Vm, a: Args) -> u64 {
+    let out: Vec<u64> = []
+    for (_, r) in vm.classes[slot(vm.st[a.at])].refinements { out.push(cls_val(r)) }
+    vm.arr_new(move out)
+}
+/// rb: Refinement#target/0
+fn refinement_target(mut vm: Vm, a: Args) -> u64 { cls_val(vm.classes[slot(vm.st[a.at])].refines) }
+
+/// Copy a module's methods into a refinement, to see what is in force where this is called.
+/// rb: Refinement#__import/1
+fn refinement_import(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let to = slot(vm.st[a.at]).to_u32()
+    let from = slot(vm.st[a.at + 1])
+    let uses = vm.uses_here()
+    for (name, m) in vm.classes[from].methods.entries() {
+        let d = vm.methods[m.to_u64()]
+        if d.how != .Code { vm.raise("ArgumentError", "Can't import method which is not defined with Ruby code: ${vm.class_name(from.to_u32())}#${vm.syms[name.to_u64()]}")? }
+        vm.crefs.push(Cref { uses, ..vm.crefs[d.cref.to_u64()] })
+        vm.def(to, name, Method { cref: vm.crefs.len().to_u32() - 1, ..d })
+    }
+    NIL
+}

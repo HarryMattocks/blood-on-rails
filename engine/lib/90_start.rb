@@ -32,7 +32,12 @@ $PROGRAM_NAME = nil
 RUBY_VERSION = "3.3.14"
 RUBY_ENGINE = "ruby"
 RUBY_PLATFORM = "x86_64-linux"
-RUBY_PATCHLEVEL = 252
+RUBY_PATCHLEVEL = 208
+RUBY_RELEASE_DATE = "2026-11-19"
+RUBY_REVISION = "f4c37f481b434fd34a132bdb91992bfde162aef8"
+RUBY_COPYRIGHT = "ruby - Copyright (C) 1993-2026 Yukihiro Matsumoto"
+RUBY_ENGINE_VERSION = RUBY_VERSION
+RUBY_DESCRIPTION = "ruby #{RUBY_VERSION} (#{RUBY_RELEASE_DATE} revision #{RUBY_REVISION[0, 10]}) [#{RUBY_PLATFORM}]"
 ARGV = []
 
 class Object
@@ -83,4 +88,13 @@ class << self
   def private(*names) = Object.__send__(:private, *names)
   def include(*modules) = Object.include(*modules)
   def define_method(...) = Object.define_method(...)
+
+  def using(mod, &block)
+    raise RuntimeError, "main.using is permitted only at toplevel" unless Module.__use_place(self) == 0
+
+    Module.__check_refining(mod)
+    __rb_warn("main.using doesn't call the given block#{", maybe for Module.new" unless mod.name}.") if block
+    Module.__use(mod)
+    self
+  end
 end

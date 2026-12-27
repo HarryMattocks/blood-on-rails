@@ -68,6 +68,12 @@ fn Vm.send_on(mut vm: Vm, a: Args, own: bool) -> u64 needs { Os } fails { Rb } {
     let n = vm.st.len() - a.at - 2
     for i in 0..n { vm.st[a.at + 1 + i] = vm.st[a.at + 2 + i] }
     vm.st.truncate(a.at + 1 + n)
+    let uses = vm.uses_here()
+    if uses != 0 {
+        let cls = vm.class_of(vm.st[a.at])
+        vm.dispatch(vm.find_refined(cls, id, uses), cls, id, a.at, n, kw, a.blk, own)?
+        return MOVED
+    }
     vm.send(id, a.at, n, kw, a.blk, own)?
     MOVED
 }
@@ -95,7 +101,8 @@ fn proc_call(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 
 fn Vm.scope_new(mut vm: Vm, p: u64, cls: u32) -> u32 {
     let up = if kind(p) == K_PROC { vm.prcs[slot(p)].cref } else { 1 }
-    vm.crefs.push(Cref { cls, up: if up == 0 { 1 } else { up }, eval: true })
+    let uses = vm.crefs[up.to_u64()].uses
+    vm.crefs.push(Cref { cls, up: if up == 0 { 1 } else { up }, eval: true, uses })
     vm.crefs.len().to_u32() - 1
 }
 
@@ -314,7 +321,11 @@ fn obj_nil(mut vm: Vm, a: Args) -> u64 { of_bool(vm.st[a.at] == NIL) }
 /// rb: Kernel#respond_to?/-2
 fn obj_responds(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_name(vm.st[a.at + 1])?
-    of_bool(vm.responds(vm.st[a.at], id, a.n > 1 && truthy(vm.st[a.at + 2]))?)
+    if vm.refined {
+        let m = vm.find_here(vm.class_of(vm.st[a.at]), id)
+        if m != 0 && vm.methods[m.to_u64()].vis == 0 { return TRUE }
+    }
+    of_bool(vm.knows(vm.st[a.at], id, a.n > 1 && truthy(vm.st[a.at + 2]))?)
 }
 /// rb: -Kernel#respond_to_missing?/2
 fn obj_responds_missing(mut vm: Vm, a: Args) -> u64 { FALSE }
@@ -880,7 +891,7 @@ fn mod_cvars(mut vm: Vm, a: Args) -> u64 {
 fn obj_method(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
     let id = vm.want_name(vm.st[a.at + 1])?
-    let m = vm.find(vm.class_of(v), id, 0)
+    let m = vm.find_here(vm.class_of(v), id)
     if m == 0 { return NIL }
     vm.mth_put(Mth { me: v, meth: m, bound: true })
 }
@@ -888,7 +899,7 @@ fn obj_method(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn mod_method(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let c = slot(vm.st[a.at])
     let id = vm.want_name(vm.st[a.at + 1])?
-    let m = vm.find(c.to_u32(), id, 0)
+    let m = vm.find_here(c.to_u32(), id)
     if m == 0 { vm.undefined(c, id)? }
     vm.mth_put(Mth { me: vm.st[a.at], meth: m, bound: false })
 }
@@ -912,7 +923,9 @@ fn meth_bind_call(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     MOVED
 }
 fn Vm.bindable(mut vm: Vm, o: Mth, v: u64) needs { Os } fails { Rb } {
-    let owner = vm.methods[o.meth.to_u64()].owner
+    let d = vm.methods[o.meth.to_u64()]
+    let owner = if vm.classes[d.owner.to_u64()].refines != 0 { vm.classes[d.owner.to_u64()].refines } else if d.seat != 0 { d.seat } else { d.owner }
+    if vm.classes[owner.to_u64()].single && !vm.is_a(v, owner) { let _ = vm.raise("TypeError", "singleton method called for a different object")? }
     if !vm.classes[owner.to_u64()].module && !vm.is_a(v, owner) { let _ = vm.raise("TypeError", "bind argument must be an instance of ${vm.class_name(owner)}")? }
 }
 /// rb: UnboundMethod#bind/1
@@ -980,13 +993,13 @@ fn meth_where(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let d = vm.methods[vm.mths[slot(vm.st[a.at])].meth.to_u64()]
     match d.how { .Code => vm.iseq_where(d.a), .Proc => vm.iseq_where(vm.prcs[slot(d.val)].iseq), _ => NIL }
 }
-/// rb: Method#super_method/0
+/// rb: Method#super_method/0 UnboundMethod#super_method/0
 fn meth_super(mut vm: Vm, a: Args) -> u64 {
     let o = vm.mths[slot(vm.st[a.at])]
     let d = vm.methods[o.meth.to_u64()]
-    let m = vm.find(vm.class_of(o.me), if d.root != 0 { d.root } else { d.name }, d.owner)
+    let m = vm.find_below(if o.bound { vm.class_of(o.me) } else { slot(o.me).to_u32() }, if d.root != 0 { d.root } else { d.name }, d.owner)
     if m == 0 { return NIL }
-    vm.mth_put(Mth { me: o.me, meth: m, bound: true })
+    vm.mth_put(Mth { me: o.me, meth: m, bound: o.bound })
 }
 
 // ---------- text for people ----------
@@ -1083,7 +1096,9 @@ pub fn Vm.show_in(mut vm: Vm, mut out: std.bytes.Bytes, v: u64) needs { Os } fai
         }
     }
     let r = vm.call(v, vm.n.inspect, [], NIL)?
-    if kind(r) == K_STR { out.push_bytes(vm.strs[slot(r)].b) } else { out.push_str(vm.any_to_s(v)) }
+    if kind(r) == K_STR { out.push_bytes(vm.strs[slot(r)].b); return }
+    let t = vm.call(r, vm.n.to_s, [], NIL)?
+    if kind(t) == K_STR { out.push_bytes(vm.strs[slot(t)].b) } else { out.push_str(vm.any_to_s(r)) }
 }
 
 /// rb: Kernel#inspect/0 Array#inspect/0 Array#to_s/0 Hash#inspect/0 Hash#to_s/0 String#inspect/0 Symbol#inspect/0 Range#inspect/0 Proc#inspect/0 Proc#to_s/0 Method#inspect/0 UnboundMethod#inspect/0 NilClass#inspect/0
@@ -1165,7 +1180,9 @@ fn k_load(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         }
         let body = vm.iseq(s)
         let stop = vm.frames.len()
-        vm.enter_body(body, vm.main, 1)
+        // Each file has a scope of its own, for the refinements it uses.
+        vm.crefs.push(Cref { cls: vm.c.object, up: 0, eval: false })
+        vm.enter_body(body, vm.main, vm.crefs.len().to_u32() - 1)
         vm.settle(stop)?
         return TRUE
     }
