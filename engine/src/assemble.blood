@@ -119,7 +119,9 @@ pub fn Comp.op2(mut c: Comp, l: u64, line: i64, op: u64, a: u64, b: u64) { let e
 pub fn Comp.op3(mut c: Comp, l: u64, line: i64, op: u64, a: u64, b: u64, d: u64) { let e = c.el(E_INSN, op, line, a, b, d); c.put(l, e) }
 /// A jump or branch to a label.
 pub fn Comp.jump(mut c: Comp, l: u64, line: i64, op: u64, to: u64) { c.els[to].a = c.els[to].a + 1; c.op1(l, line, op, to) }
-pub fn Comp.trace(mut c: Comp, l: u64) { let e = c.el(E_TRACE, 0, 0, 0, 0, 0); c.put(l, e) }
+pub fn Comp.trace(mut c: Comp, l: u64) { c.trace_as(l, 0) }
+/// What comes next is where a line (STOP_LINE) or the body of a rescue (STOP_RESCUE) starts.
+pub fn Comp.trace_as(mut c: Comp, l: u64, what: u32) { let e = c.el(E_TRACE, 0, 0, what.to_u64(), 0, 0); c.put(l, e) }
 /// Bring the stack back to its depth at a label, or to nothing for 0.
 pub fn Comp.adjust(mut c: Comp, l: u64, line: i64, to: u64) {
     if to != 0 { c.els[to].hold = true }
@@ -634,6 +636,8 @@ pub fn Comp.finish(mut c: Comp, l: u64, number: u64) {
     let code: Vec<u32> = Vec.with_capacity<u32>(pc)
     let lines: Vec<u32> = []
     let line: i64 = 0
+    let stops: Vec<u32> = []
+    let stop: u32 = 0
     let blocks: u64 = 0
     let steps: Vec<u32> = [c.scopes[s].top.to_u32()]
     sp = 0
@@ -643,6 +647,7 @@ pub fn Comp.finish(mut c: Comp, l: u64, number: u64) {
         if c.spanning && (e.kind == E_INSN || e.kind == E_ADJUST && e.line != NO_LINE && sp > c.depth_at(e.a)) { steps.push(code.len().to_u32()); steps.push(c.marks[i]) }
         match e.kind {
             E_INSN => {
+                if stop != 0 { stops.push(code.len().to_u32() | stop); stop = 0 }
                 if (e.line > 0 || c.first < 1) && e.line != line && e.line != NO_LINE { line = e.line; lines.push(code.len().to_u32()); lines.push(line.to_u32()) }
                 sp = c.depth_after(e, sp)
                 code.push(e.op.to_u32())
@@ -654,6 +659,7 @@ pub fn Comp.finish(mut c: Comp, l: u64, number: u64) {
                 }
             },
             E_LABEL => { sp = e.b.to_i64() },
+            E_TRACE => { stop = stop | e.a.to_u32() },
             E_ADJUST => {
                 let to = c.depth_at(e.a)
                 if e.line != NO_LINE && sp > to {
@@ -699,6 +705,8 @@ pub fn Comp.finish(mut c: Comp, l: u64, number: u64) {
     } else { w.push(0) }
     w.push((lines.len() / 2).to_u32())
     w.append_move(move lines)
+    w.push(stops.len().to_u32())
+    w.append_move(move stops)
     c.iseqs[number] = move w
     if c.spanning { while c.traces.len() <= number { c.traces.push([]) }; c.traces[number] = move steps }
 }

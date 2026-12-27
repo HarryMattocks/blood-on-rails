@@ -72,6 +72,7 @@ module SameCode
         code = take[take[1][0]]
         catches = take[take[1][0] * 6]
         lines = take[take[1][0] * 2].each_slice(2).to_h
+        stops = take[take[1][0]].map { |x| "#{x & 0x3fffffff}#{" line" if x & Pack::STOP_LINE != 0}#{" rescue" if x & Pack::STOP_RESCUE != 0}" }
         child = ->(i) { queue << i - 1; "##{queue.size - 1}" }
         out = ["#{kind} #{@strings[name][0].b.inspect} #{text(path)}", "first #{first}", "locals #{locals} #{names.join(" ")}", "stack #{stack}",
           "params lead=#{lead} opts=#{opts} rest=#{rest} posts=#{posts}@#{post_at} keys=#{keys}/#{required} bits=#{kwbits} kwrest=#{kwrest} block=#{block} flags=#{flags & 5}"]
@@ -94,7 +95,7 @@ module SameCode
           pc += 1 + kinds.size
         end
         catches.each_slice(6) { |k, i, from, to, cont, sp| out << "catch #{Pack::CATCH.key(k)} #{i == 0 ? "-" : child[i]} #{from}..#{to} -> #{cont} sp=#{sp}" }
-        out
+        out << "stops #{stops.join(", ")}"
       end
   end
 

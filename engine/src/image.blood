@@ -13,6 +13,8 @@ pub struct Iseq {
     lead: u32, opts: Vec<u32>, rest: u32, posts: u32, post_at: u32,
     keys: Vec<Key>, required: u32, kwbits: u32, kwrest: u32, block: u32, flags: u32,
     names: Vec<u32>, code: Vec<u32>, catches: Vec<Catch>, lines: Vec<u32>,
+    /// Where lines (STOP_LINE) and the bodies of rescues (STOP_RESCUE) start.
+    stops: Vec<u32>,
     /// The engine's own Ruby, not the program's.
     own: bool,
     /// Fixed positional params only (no opts/rest/posts/keys/kwrest/block).
@@ -35,6 +37,8 @@ pub struct Image {
     more: Vec<u8>,
 }
 pub const MORE: u32 = 2147483648
+pub const STOP_LINE: u32 = 1073741824
+pub const STOP_RESCUE: u32 = 2147483648
 
 pub fn Image.none() -> Image { Image { bytes: [], strings: [], values: [], calls: [], iseqs: [], scripts: Map.new<str, u32>(), more: [] } }
 
@@ -65,7 +69,7 @@ pub fn Image.load(move bytes: Vec<u8>) -> Image fails { BadImage } {
     if bytes.len() < 12 { fail BadImage { why: "too short" } }
     let b: [u8] = bytes
     if word(b, 0) != 1230131010 { fail BadImage { why: "not a Blood on Rails image" } }
-    if word(b, 4) != 1 { fail BadImage { why: "made by another version" } }
+    if word(b, 4) != 2 { fail BadImage { why: "made by another version" } }
     let c = Cur { at: 8 }
     for _ in 0..next(b, mut c) {
         let len = next(b, mut c)
@@ -152,8 +156,10 @@ pub fn Image.iseq(im: Image, i: u32) -> Iseq {
     }
     let nlines = next(b, mut c)
     let lines = words(b, mut c, nlines * 2)
+    let nstops = next(b, mut c)
+    let stops = words(b, mut c, nstops)
     Iseq { kind, name, path, line, locals, stack, lead, opts, rest, posts, post_at, keys, required, kwbits, kwrest,
-        block, flags, names, code, catches, lines, own: false }
+        block, flags, names, code, catches, lines, stops, own: false }
 }
 
 /// The word, or eight-byte number, at a byte offset.

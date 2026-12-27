@@ -40,7 +40,7 @@ fn put_padded(mut o: Vec<u8>, b: [u8]) { append(mut o, b); while o.len() % 4 != 
 pub fn Comp.image(c: Comp, scripts: Vec<(u64, u64)>) -> Vec<u8> {
     let o: Vec<u8> = []
     o.push_str("BORI")
-    o.push_u32_le(1)
+    o.push_u32_le(2)
     o.push_u32_le(c.strs.len().to_u32())
     for i in 0..c.strs.len() {
         let r = c.strs.row(i)

@@ -12,7 +12,7 @@ require "rbconfig"
 #   iseqs    count, then { word count, words }     see #iseq
 #   scripts  count, then { key string, iseq }      a path, or "eval:<sha1>:<path>:<line>"
 class Pack
-  VERSION = 1
+  VERSION = 2
   OPTIONS = { specialized_instruction: false, operands_unification: false, inline_const_cache: false,
               instructions_unification: false, tailcall_optimization: false }.freeze
   # The engine's instruction numbers. Order is the contract: append only.
@@ -26,6 +26,8 @@ class Pack
   ].each_with_index.to_h.freeze
   TYPES = %i[top method block class rescue ensure eval main plain].each_with_index.to_h.freeze
   CATCH = %i[rescue ensure retry break redo next].each_with_index.to_h.freeze
+  STOP_LINE = 1 << 30
+  STOP_RESCUE = 1 << 31
   # An encoding's place in this list is its number in the engine.
   ENCODINGS = Encoding.list.each_with_index.to_h.freeze
   # What each operand is: v literal, y symbol, n number, l label, i iseq, c call, x dropped (inline caches).
@@ -176,7 +178,7 @@ class Pack
       params = params.merge(accepts_no_kwarg: true) if @no_keywords&.include?([type, first])
       at = @iseqs.size
       @iseqs << nil
-      code, lines, labels = [], [], {}
+      code, lines, labels, stops, stop = [], [], {}, [], nil
       pc = 0
       body.each do |i|
         case i
@@ -193,8 +195,13 @@ class Pack
       body.each do |i|
         case i
         when Integer then lines.push(code.size, i) unless lines.last == i
+        # Where a line or the body of a rescue starts, for TracePoint and Coverage.
+        when :RUBY_EVENT_LINE then stop = (stop || 0) | STOP_LINE
+        when :RUBY_EVENT_RESCUE then stop = (stop || 0) | STOP_RESCUE
         when Array
           op, *args = i
+          stops << (code.size | stop) if stop && !@own
+          stop = nil
           kinds = OPERANDS_OF[op]
           raise "bor: #{op} has #{args.size} operands, expected #{kinds.size}" unless args.size == kinds.size
           code << OPS.fetch(op) { raise "bor: unknown instruction #{op}" }
@@ -206,7 +213,8 @@ class Pack
       end
       @iseqs[at] = [TYPES.fetch(type), string(name), string(path || ""), first, misc[:local_size], misc[:stack_max],
         *parameters(params, labels, locals), locals.size, *locals.map { _1.is_a?(Symbol) ? string(_1.name) + 1 : 0 },
-        code.size, *code, catches.size, *table, lines.size / 2, *lines]
+        code.size, *code, catches.size, *table, lines.size / 2, *lines,
+        stops.size, *stops]
       at
     end
 

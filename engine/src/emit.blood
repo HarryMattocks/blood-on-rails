@@ -335,7 +335,7 @@ pub fn Comp.gen(mut c: Comp, l: u64, n: u64, popped: bool) {
     let d = c.nodes[n]
     if d.nl && c.scopes[c.s].last_line != d.line {
         c.scopes[c.s].last_line = d.line
-        c.trace(l)
+        c.trace_as(l, STOP_LINE)
     }
     let was = c.now
     c.now = n
@@ -2285,7 +2285,7 @@ fn Comp.gen_resbody(mut c: Comp, l: u64, n: u64, d: Nd) {
         }
         c.jump(l, line, O_JUMP, miss)
         c.put(l, hit)
-        c.trace(l)
+        c.trace_as(l, STOP_RESCUE)
         if b.b != 0 && c.k(b.b) == N_BEGIN && c.nodes[b.b].a == 0 { c.op(l, c.nodes[b.b].line, O_PUTNIL) } else { c.gen(l, b.b, false) }
         c.op(l, line, O_LEAVE)
         c.put(l, miss)
