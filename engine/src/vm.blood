@@ -38,10 +38,17 @@ pub struct Class {
     methods: Map<u32, u32>, consts: Map<u32, u64>, cvars: Map<u32, u64>,
     includes: Vec<u32>, prepends: Vec<u32>, subs: Vec<u32>,
     mro: Vec<u32>, shape: Map<u32, u32>, meta: u32, iv: Map<u32, u64>, base: u64,
+    /// The name is for good. A class in an anonymous module has one that is not.
+    named: bool,
+    /// Which constants are private or deprecated, and where each was set.
+    marks: Map<u32, u8>, spots: Map<u32, u64>,
 }
 
 @derive(Copy, Eq) pub enum How { Code, Native, Reader, Writer, Proc, Gone }
-@derive(Copy) pub struct Method { how: How, a: u32, val: u64, owner: u32, name: u32, vis: u8, cref: u32, arity: i32 }
+@derive(Copy) pub struct Method { how: How, a: u32, val: u64, owner: u32, name: u32, vis: u8, cref: u32, arity: i32,
+    /// For an alias: the name it was defined with, which super goes on from, and the class the alias is in.
+    root: u32 = 0, seat: u32 = 0,
+}
 
 /// A class body, or with `eval` the scope of an instance_eval or class_eval, which constants look past.
 @derive(Copy) pub struct Cref { cls: u32, up: u32, eval: bool }
@@ -59,6 +66,8 @@ pub struct Class {
     home: u64,
     /// NEW keeps the receiver as the result, LAMBDA checks arguments, HANDLER is a rescue or ensure body.
     flags: u8, vis: u8, err: u64,
+    /// The built-in method that started this frame, and above it the one that called that.
+    via: u64 = 0,
 }
 pub const F_NEW: u8 = 1
 pub const F_BLOCK: u8 = 2
@@ -80,8 +89,9 @@ pub struct Names {
     initialize: u32, method_missing: u32, to_s: u32, inspect: u32, eqq: u32, eq: u32, eql: u32, hash: u32, call: u32,
     respond_to_missing: u32, message: u32, to_ary: u32, to_a: u32, to_proc: u32, inherited: u32, const_missing: u32,
     included: u32, method_added: u32, singleton_method_added: u32, to_hash: u32, to_str: u32, allocate: u32, cmp: u32,
-    each: u32, backtrace: u32, coerce: u32, new: u32, pow_rational: u32, to_int: u32, to_sym: u32, exception: u32, at_message: u32, at_backtrace: u32, at_cause: u32,
+    each: u32, backtrace: u32, coerce: u32, new: u32, pow_rational: u32, to_int: u32, to_sym: u32, exception: u32, at_message: u32, at_backtrace: u32, at_trace: u32, const_added: u32, at_cause: u32,
     at_index: u32, at_name: u32,
+    at_ns: u32 = 0, at_mode: u32 = 0, at_year: u32 = 0, at_tm: u32 = 0, at_off: u32 = 0, at_zone: u32 = 0,
 }
 
 pub struct Classes {
@@ -103,6 +113,8 @@ pub struct Vm {
     n: Names, c: Classes, main: u64, out: std.bytes.Bytes, loaded: Map<str, bool>, args: Vec<str>, native: u32, showing: Vec<u64>, feature: Vec<str>, galias: Map<u32, u32>,
     /// Show the engine's own Ruby in backtraces.
     debug: bool,
+    /// Some constant is private or deprecated.
+    marked: bool,
     /// Patterns compiled lately, the limit for every match in nanoseconds, and copies of long strings that matches keep.
     seen: Vec<Seen>, re_limit: u64, lent: Vec<(u64, u64)>,
     heap: Heap, strands: Strands, text: TextState,
@@ -196,7 +208,7 @@ pub fn Vm.class_new(mut vm: Vm, name: str, up: u32, module: bool) -> u32 {
     let base = if up == 0 { K_OBJECT } else { vm.classes[up.to_u64()].base }
     vm.classes.push(Class { name: name.clone(), up, module, single: false, attached: 0, frozen: false,
         methods: Map.new<u32, u32>(), consts: Map.new<u32, u64>(), cvars: Map.new<u32, u64>(),
-        includes: [], prepends: [], subs: [], mro: [], shape: Map.new<u32, u32>(), meta: 0, iv: Map.new<u32, u64>(), base })
+        includes: [], prepends: [], subs: [], mro: [], shape: Map.new<u32, u32>(), meta: 0, iv: Map.new<u32, u64>(), base, named: name.len() > 0, marks: Map.new<u32, u8>(), spots: Map.new<u32, u64>() })
     if up != 0 {
         vm.classes[up.to_u64()].subs.push(id)
         vm.classes[id.to_u64()].shape = vm.classes[up.to_u64()].shape.clone()
@@ -431,8 +443,8 @@ pub fn Vm.is_frozen(vm: Vm, v: u64) -> bool {
 
 pub fn Vm.frozen_error(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     let what = vm.inspect(v)?
-    let name = vm.class_name(vm.real_class(v))
-    vm.raise("FrozenError", "can't modify frozen $name: $what")?
+    vm.freeze_error(vm.class_name(vm.class_of(v)), what, v)?
+    NIL
 }
 
 // ---------- errors ----------
@@ -461,10 +473,10 @@ pub fn Vm.raise_value(mut vm: Vm, e: u64) -> u64 needs { Os } fails { Rb } {
 
 /// Note where an error comes from and make it the one on its way up.
 @inline(never) fn Vm.hold(mut vm: Vm, e: u64) {
-    let bt = vm.n.at_backtrace
-    if vm.iv_get(e, bt) == UNDEF && !vm.is_frozen(e) {
-        let lines = vm.backtrace(0)
-        vm.iv_put(e, bt, lines)
+    let bt = vm.n.at_trace
+    if vm.iv_get(e, bt) == UNDEF && vm.iv_get(e, vm.n.at_backtrace) == UNDEF && !vm.is_frozen(e) {
+        let raw = vm.trace_now(false)
+        vm.iv_put(e, bt, raw)
         let cause = vm.n.at_cause
         let seen = vm.current_error()
         if vm.iv_get(e, cause) == UNDEF && seen != e { vm.iv_put(e, cause, seen) }
@@ -493,23 +505,4 @@ pub fn Vm.line_of(vm: Vm, iseq: u32, pc: u32) -> u32 {
         i = i + 2
     }
     line
-}
-
-pub fn Vm.backtrace(mut vm: Vm, skip: u64) -> u64 {
-    let out: Vec<u64> = []
-    let i = vm.frames.len()
-    let left = skip
-    while i > 0 {
-        i = i - 1
-        let f = vm.frames[i]
-        if left > 0 { left = left - 1; continue }
-        let s = vm.iseqs[f.iseq.to_u64()]
-        let path = std.text.from_utf8_lossy(vm.im.text(s.path))
-        if path == "<engine>" && !vm.debug { continue }
-        let name = std.text.from_utf8_lossy(vm.im.text(s.name))
-        let line = vm.line_of(f.iseq, f.pc)
-        let entry = vm.text("$path:$line:in `$name'")
-        out.push(entry)
-    }
-    vm.arr_new(move out)
 }

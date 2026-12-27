@@ -88,16 +88,3 @@ class MatchData
     found
   end
 end
-
-module Kernel
-  private
-
-  # What CRuby's own C code warns: silent only when $VERBOSE is nil.
-  def __rb_warn(message)
-    return if $VERBOSE.nil?
-
-    place = caller(1, 1)&.first
-    place = place && place[0, place.index(":in ") || place.size]
-    $stderr.write("#{"#{place}: " if place}warning: #{message}\n")
-  end
-end

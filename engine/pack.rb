@@ -25,7 +25,8 @@ class Pack
   ].each_with_index.to_h.freeze
   TYPES = %i[top method block class rescue ensure eval main plain].each_with_index.to_h.freeze
   CATCH = %i[rescue ensure retry break redo next].each_with_index.to_h.freeze
-  ENCODINGS = { Encoding::BINARY => 0, Encoding::UTF_8 => 1, Encoding::US_ASCII => 2 }.freeze
+  # An encoding's place in this list is its number in the engine.
+  ENCODINGS = Encoding.list.each_with_index.to_h.freeze
   # What each operand is: v literal, y symbol, n number, l label, i iseq, c call, x dropped (inline caches).
   OPERANDS = Hash.new { |_, op| raise "bor: no operand list for #{op}" }.update(
     getlocal: "nn", setlocal: "nn", getblockparam: "nn", setblockparam: "nn", getblockparamproxy: "nn",
@@ -66,12 +67,16 @@ class Pack
   end
 
   # Add a file, under another path if +as+ is given.
-  def compile(path, as: path)
+  def compile(path, as: path, main: false)
     full = File.expand_path(as)
+    @label = main ? "<main>" : "<top (required)>"
     add(RubyVM::InstructionSequence.compile(File.read(path), as, full, 1, **OPTIONS))
+  ensure
+    @label = nil
   end
 
   def add(iseq, source = nil)
+    @evaluated = source || iseq.absolute_path.nil?
     key = source ? "eval:#{Digest::SHA1.hexdigest(source)}:#{iseq.path}:#{iseq.first_lineno}" : iseq.absolute_path || iseq.path
     @scripts[string(key)] ||= iseq(iseq.to_a)
   end
@@ -97,7 +102,7 @@ class Pack
     end
 
     def string(s)
-      enc = ENCODINGS.fetch(s.encoding) { raise "bor: a #{s.encoding} literal is not supported yet" }
+      enc = ENCODINGS.fetch(s.encoding)
       @strings.add([s.b.freeze, enc])
     end
 
@@ -117,6 +122,7 @@ class Pack
       when Rational then [12, value(v.numerator), value(v.denominator)]
       when Complex then [13, value(v.real), value(v.imaginary)]
       when Module then [14, string(v.name)]
+      when Encoding then [15, string(v.name.encode("US-ASCII"))]
       else raise "bor: a #{v.class} literal is not supported yet"
       end)
     end
@@ -130,6 +136,7 @@ class Pack
     def iseq(a)
       raise "bor: #{a[0]}" unless a[0] == "YARVInstructionSequence/SimpleDataFormat"
       misc, name, path, first, type, locals, params, catches, body = a[4], a[5], a[6], a[8], *a[9..13]
+      name = name.sub("<compiled>", @label) if @label
       at = @iseqs.size
       @iseqs << nil
       code, lines, labels = [], [], {}
@@ -181,7 +188,7 @@ class Pack
       required = keys.take_while { !_1.is_a?(Array) }.size
       # An optional keyword is [name] when its default is worked out in the method, else [name, literal].
       named = keys.flat_map { |k| k.is_a?(Array) ? [value(k[0]), k.size > 1 ? value(k[1]) + 1 : 0] : [value(k), 0] }
-      flags = (p[:ambiguous_param0] ? 1 : 0) | (p[:accepts_no_kwarg] ? 2 : 0) | (p[:ruby2_keywords] ? 4 : 0)
+      flags = (p[:ambiguous_param0] ? 1 : 0) | (p[:accepts_no_kwarg] ? 2 : 0) | (p[:ruby2_keywords] ? 4 : 0) | (@evaluated ? 8 : 0)
       [p[:lead_num] || 0, opts.size, *opts, slot[:rest_start], p[:post_num] || 0, p[:post_start] || 0,
         keys.size, required, slot[:kwbits], *named, slot[:kwrest], slot[:block_start], flags]
     end
@@ -190,5 +197,5 @@ end
 if $PROGRAM_NAME == __FILE__
   out, *files = ARGV
   abort "usage: ruby pack.rb OUT FILE..." if files.empty?
-  File.binwrite(out, files.each_with_object(Pack.new.core) { |f, p| p.compile(f) }.to_s)
+  File.binwrite(out, files.each_with_object(Pack.new.core) { |f, p| p.compile(f, main: f == files[0]) }.to_s)
 end

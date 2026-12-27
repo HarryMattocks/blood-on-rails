@@ -32,24 +32,34 @@ module Kernel
     copy
   end
 
-  def method(name)
-    __method(name, true) || begin
-      if respond_to_missing?(name.to_sym, true)
-        receiver = self
-        missing = name.to_sym
-        ->(*args, **opts, &block) { receiver.__send__(:method_missing, missing, *args, **opts, &block) }
-      else
-        what = Class === self || Module === self ? "class `#<Class:#{self}>'" : "class `#{self.class}'"
-        raise NameError.new("undefined method `#{name}' for #{what}", name.to_sym, receiver: self)
-      end
+  def method(name) = __method(name, true) || __missing_method(name, true)
+
+  def public_method(name)
+    found = __method(name, true) or return __missing_method(name, false)
+    case found.__visibility
+    when 1 then raise NameError.new("method `#{name}' for class `#{self.class}' is private", name.to_sym, receiver: self)
+    when 2 then raise NameError.new("method `#{name}' for class `#{self.class}' is protected", name.to_sym, receiver: self)
     end
+    found
   end
 
-  def public_method(name) = method(name)
-  def singleton_method(name)
-    raise NameError.new("undefined singleton method `#{name}' for #{inspect}", name.to_sym, receiver: self) unless singleton_methods(false).include?(name.to_sym)
+  # A method object for what only method_missing answers.
+  def __missing_method(name, all)
+    name = name.to_str.to_sym unless Symbol === name
+    if respond_to_missing?(name, all)
+      receiver = self
+      return __method_from(name, ->(*args, **opts, &block) { receiver.__send__(:method_missing, name, *args, **opts, &block) })
+    end
 
-    method(name)
+    what = Module === self ? "#<Class:#{inspect}>" : self.class
+    raise NameError.new("undefined method `#{name}' for class `#{what}'", name, receiver: self)
+  end
+
+  def singleton_method(name)
+    found = __singleton_method(name)
+    raise NameError.new("undefined singleton method `#{name}' for `#{self}'", name.to_sym, receiver: self) unless found
+
+    found
   end
 
   def define_singleton_method(name, body = nil, &block) = singleton_class.define_method(name, body || block)
@@ -75,18 +85,25 @@ module Kernel
 
   def raise(error = (none = true; $!), message = (plain = true), trace = (untraced = true), cause: (same = true), **opts)
     if none
-      error ||= RuntimeError.new("unhandled exception")
+      Kernel.__raise(ArgumentError.new("only cause is given with no arguments")) unless same
+      error ||= RuntimeError.new("")
     elsif String === error
-      error = opts.empty? ? RuntimeError.new(error) : RuntimeError.new(error, **opts)
+      error = plain && opts.empty? ? RuntimeError.new(error) : plain ? RuntimeError.new(error, **opts) : Kernel.__raise(TypeError.new("exception class/object expected"))
     elsif error.respond_to?(:exception)
-      message = opts if plain && !opts.empty?
-      error = plain && opts.empty? ? error.exception : error.exception(message)
+      if plain then error = opts.empty? ? error.exception : error.exception(**opts)
+      else error = opts.empty? ? error.exception(message) : error.exception(message, **opts)
+      end
       Kernel.__raise(TypeError.new("exception object expected")) unless Exception === error
     else
       Kernel.__raise(TypeError.new("exception class/object expected"))
     end
-    error.set_backtrace(trace) unless untraced
-    error.__set_cause(cause) unless same
+    error.set_backtrace(trace) unless untraced || trace.nil?
+    if same
+      # An error raised again inside a rescue of what it caused must not become its own cause.
+      error.__set_cause($!) unless none || error.__has_cause?
+    else
+      error.__set_cause(cause)
+    end
     __raise(error)
   end
   alias fail raise
@@ -121,9 +138,49 @@ module Kernel
   end
 
   def pp(*items) = p(*items)
-  def warn(*items, uplevel: nil, category: nil)
-    $stderr.puts(*items) unless items.empty? || $VERBOSE.nil?
+  def warn(*messages, uplevel: nil, category: nil)
+    return nil if $VERBOSE.nil? || messages.empty?
+
+    text = messages[0]
+    unless uplevel.nil?
+      level = uplevel.to_int
+      raise ArgumentError, "negative level (#{level})" if level < 0
+
+      where = Thread::Backtrace.__locations(__trace).reject { |l| l.path.start_with?("<internal:") }[level]
+    end
+    if messages.size > 1 || !uplevel.nil? || !(String === text && text.end_with?("\n"))
+      text = uplevel.nil? ? "" : where ? "#{where.path}:#{where.lineno}: warning: " : "warning: "
+      Warning.__lines(messages, text)
+    end
+    unless category.nil?
+      raise TypeError, "no implicit conversion of #{category.class} into Symbol" unless category.respond_to?(:to_sym)
+
+      category = category.to_sym
+      return nil unless Warning[category]
+    end
+    if Object.equal?(self) || !Warning.equal?(self)
+      category.nil? || Warning.method(:warn).arity == 1 ? Warning.warn(text) : Warning.warn(text, category: category)
+    else
+      $stderr.write(text)
+    end
     nil
+  end
+
+  # What CRuby's own code warns about, with the place in the program.
+  def __rb_warn(message)
+    return if $VERBOSE.nil?
+
+    where = Thread::Backtrace.__locations(__trace)[0]
+    Warning.warn("#{"#{where.path}:#{where.lineno}: " if where}warning: #{message}\n")
+  end
+
+  def __deprecated(message) = Warning[:deprecated] ? __rb_warn(message) : nil
+
+  def __constant_again(name, was, _short)
+    __rb_warn("already initialized constant #{name}")
+    return if was == ":" || $VERBOSE.nil?
+
+    Warning.warn("#{was}: warning: previous definition of #{name.split("::").last} was here\n")
   end
 
   def printf(format, *args)
@@ -131,10 +188,13 @@ module Kernel
     nil
   end
 
-  def caller(from = 1, count = nil)
-    lines = __backtrace(0).drop(from)
-    count ? lines.first(count) : lines
+  def caller(from = 1, count = (all = true; nil)) = Thread::Backtrace.__cut(Thread::Backtrace.__lines(__trace), from, all ? nil : count)
+
+  def caller_locations(from = 1, count = (all = true; nil))
+    Thread::Backtrace.__cut(Thread::Backtrace.__locations(__trace), from, all ? nil : count)
   end
+
+  def __dir_of(path) = File.dirname(File.realpath(path))
 
   def abort(message = nil)
     $stderr.puts(message) if message

@@ -79,7 +79,13 @@ class Thread
     end
 
     def pending_interrupt?(error = nil) = current.pending_interrupt?(error)
-    def each_caller_location(...) = caller_locations(2).each(...)
+
+    def each_caller_location(...)
+      raise LocalJumpError, "no block given" unless block_given?
+
+      caller_locations(2).each(...)
+      nil
+    end
   end
   @report_on_exception = true
   @abort_on_exception = false
@@ -349,14 +355,13 @@ class Thread
 
   def native_thread_id = @__done ? nil : Process.pid
 
-  def backtrace(from = 0, count = nil)
-    return nil if @__done
-
-    lines = Thread.__trace(@__id)
-    Range === from ? lines[from] : count ? lines[from, count] : lines.drop(from)
+  def backtrace(from = 0, count = (all = true; nil))
+    @__done ? nil : Backtrace.__cut(Backtrace.__lines(Thread.__trace(@__id)), from, all ? nil : count)
   end
 
-  def backtrace_locations(*args) = backtrace(*args)&.map { |line| Backtrace::Location.new(line) }
+  def backtrace_locations(from = 0, count = (all = true; nil))
+    @__done ? nil : Backtrace.__cut(Backtrace.__locations(Thread.__trace(@__id)), from, all ? nil : count)
+  end
 
   def to_s
     text = Kernel.instance_method(:to_s).bind_call(self).delete_suffix(">")
@@ -366,32 +371,71 @@ class Thread
 
   def instance_variables = super - %i[@name @report_on_exception @abort_on_exception]
 
-  # One line of a backtrace.
   class Backtrace
+    # One line of a backtrace.
     class Location
       attr_reader :path, :lineno, :label
 
-      def initialize(line)
-        @__line = line
-        at = line.index(":in `")
-        place = at ? line[0, at] : line
-        @label = at ? line[at + 5, line.size - at - 6] : nil
-        colon = place.rindex(":")
-        @path = colon ? place[0, colon] : place
-        @lineno = colon ? place[colon + 1, place.size].to_i : 0
+      def initialize(path, lineno, label, filed)
+        @path = path
+        @lineno = lineno
+        @label = label
+        @__filed = filed
       end
 
-      def absolute_path = @path.start_with?("(eval") ? nil : File.expand_path(@path)
+      def absolute_path
+        return nil unless @__filed
+
+        @__absolute ||= File.exist?(@path) ? File.realpath(@path) : File.expand_path(@path)
+      end
 
       def base_label
-        text = @label
-        text = text[text.index(" in ") + 4, text.size] while text && (text.start_with?("block ") || text.start_with?("rescue in ") || text.start_with?("ensure in "))
-        text
+        at = @label.start_with?("block ", "rescue in ", "ensure in ") ? @label.rindex(" in ") : nil
+        at ? @label[at + 4, @label.size] : @label
       end
 
-      def to_s = @__line
-      def inspect = @__line.inspect
+      def to_s = "#{@path}#{":#{@lineno}" if @lineno > 0}:in `#{@label}'"
+      def inspect = to_s.inspect
       def instance_variables = []
+    end
+    Location.singleton_class.undef_method(:new, :allocate)
+    singleton_class.undef_method(:new)
+
+    class << self
+      def __lines(raw) = __trace_lines(raw)
+
+      def __locations(raw)
+        out = []
+        parts = __trace_places(raw)
+        i = 0
+        while i < parts.__size
+          made = Location.__blank
+          made.__send__(:initialize, parts.__at(i), parts.__at(i + 1), parts.__at(i + 2), parts.__at(i + 3))
+          out << made
+          i += 4
+        end
+        out
+      end
+
+      # The part `caller` and its relatives are asked for.
+      def __cut(list, from, count)
+        if Range === from
+          first = from.begin.nil? ? 0 : from.begin.to_int
+          raise ArgumentError, "negative level (#{first})" if first < 0 && from.end.nil? && false
+
+          return list[from]
+        end
+        from = from.to_int
+        raise ArgumentError, "negative level (#{from})" if from < 0
+        return list[from, list.size] if count.nil?
+
+        count = count.to_int
+        raise ArgumentError, "negative size (#{count})" if count < 0
+
+        list[from, count]
+      end
+
+      def limit = -1
     end
   end
 

@@ -144,12 +144,22 @@ fn Vm.env_new(mut vm: Vm, size: u32, up: u64, blk: u64, serial: u64, home: u64, 
 
 pub fn Vm.next_serial(mut vm: Vm) -> u64 { vm.serial = vm.serial + 1; vm.serial }
 
-fn Vm.arity_error(mut vm: Vm, given: u64, s: u32) -> u64 needs { Os } fails { Rb } {
+/// An error about arguments. The method they were for is the innermost line of its backtrace.
+fn Vm.bad_args(mut vm: Vm, s: u64, e: u64, text: str) -> u64 needs { Os } fails { Rb } {
+    let was = vm.native
+    vm.native = 0
+    vm.frames.push(Frame { iseq: s.to_u32(), pc: 0, base: vm.st.len().to_u32(), me: vm.envs[e].me, env: ref(K_ENV, e), meth: vm.envs[e].meth, cref: vm.envs[e].cref, serial: 0, home: 0, flags: 0, vis: 0, err: NIL, via: was.to_u64() })
+    let _ = try { vm.raise("ArgumentError", text)? } catch { Rb { .. } => NIL }
+    vm.frames.truncate(vm.frames.len() - 1)
+    fail Rb { n: 0 }
+}
+
+fn Vm.arity_error(mut vm: Vm, given: u64, s: u32, e: u64) -> u64 needs { Os } fails { Rb } {
     let q = vm.iseqs[s.to_u64()]
     let need = (q.lead + q.posts).to_u64()
     let opt = if q.opts.len() > 0 { q.opts.len() - 1 } else { 0 }
     let want = if q.rest != 0 { "$need+" } else if opt > 0 { "$need..${need + opt}" } else { "$need" }
-    vm.raise("ArgumentError", "wrong number of arguments (given $given, expected $want)")?
+    vm.bad_args(s.to_u64(), e, "wrong number of arguments (given $given, expected $want)")?
 }
 
 /// Put arguments `st[first..first + argc]` into locals. Returns where to start.
@@ -170,6 +180,7 @@ fn Vm.bind(mut vm: Vm, s: u32, e: u64, first: u64, argc: u64, kw: u64, blk: u64,
     let takes_kw = vm.iseqs[si].keys.len() > 0 || vm.iseqs[si].kwrest != 0
     if kw != UNDEF && !takes_kw && vm.hshs[slot(kw)].live > 0 {
         let h = vm.hash_dup(kw)
+        vm.hshs[slot(h)].kw = vm.iseqs[si].flags & 4 != 0
         args.push(h)
     }
     // A block given one array spreads it over its parameters.
@@ -179,7 +190,7 @@ fn Vm.bind(mut vm: Vm, s: u32, e: u64, first: u64, argc: u64, kw: u64, blk: u64,
     }
     let n = args.len()
     let need = lead + posts
-    if !lenient && (n < need || (rest == 0 && n > need + nopt)) { vm.arity_error(n, s)? }
+    if !lenient && (n < need || (rest == 0 && n > need + nopt)) { vm.arity_error(n, s, ei)? }
     if lenient {
         while args.len() < need { args.push(NIL) }
         if rest == 0 && args.len() > need + nopt { args.truncate(need + nopt) }
@@ -228,7 +239,7 @@ fn Vm.bind_keys(mut vm: Vm, si: u64, ei: u64, kw: u64, lenient: bool) needs { Os
             vm.envs[ei].v[base + i] = d
         } else { unset = unset | 1i64 << (i - vm.iseqs[si].required.to_u64()).to_i64() }
     }
-    if lost > 0 { vm.raise("ArgumentError", "missing keyword${if lost > 1 { "s" } else { "" }}: ${std.text.from_utf8_lossy(missing)}")? }
+    if lost > 0 { vm.bad_args(si, ei, "missing keyword${if lost > 1 { "s" } else { "" }}: ${std.text.from_utf8_lossy(missing)}")? }
     if nkeys > 0 { vm.envs[ei].v[vm.iseqs[si].kwbits.to_u64() - 1] = int(unset) }
     let more = vm.iseqs[si].kwrest
     let total = if kw == UNDEF { 0 } else { vm.hshs[slot(kw)].live }
@@ -253,7 +264,7 @@ fn Vm.bind_keys(mut vm: Vm, si: u64, ei: u64, kw: u64, lenient: bool) needs { Os
                 bad.push_str(t)
             }
         }
-        let _ = vm.raise("ArgumentError", "unknown keyword${if many > 1 { "s" } else { "" }}: ${std.text.from_utf8_lossy(bad)}")?
+        let _ = vm.bad_args(si, ei, "unknown keyword${if many > 1 { "s" } else { "" }}: ${std.text.from_utf8_lossy(bad)}")?
     }
 }
 
@@ -281,11 +292,14 @@ pub fn Vm.apply(mut vm: Vm, m: u32, at: u64, argc: u64, kw: u64, blk: u64, flags
             }
             if d.arity >= 0 && n != d.arity.to_u64() { vm.raise("ArgumentError", "wrong number of arguments (given $n, expected ${d.arity})")? }
             if d.arity < -1 && n < (-(d.arity) - 1).to_u64() { vm.raise("ArgumentError", "wrong number of arguments (given $n, expected ${-(d.arity) - 1}+)")? }
+            let was = vm.native
+            let depth = vm.frames.len()
             vm.native = m
             let held = vm.heap.held.len()
             let r = native(mut vm, d.a, Args { at, n, blk })?
             vm.heap.held.truncate(held)
-            vm.native = 0
+            vm.native = was
+            if r == MOVED && vm.frames.len() > depth { let v = vm.frames[depth].via; if v >> 32 == 0 { vm.frames[depth].via = if v == 0 { m.to_u64() } else { v | m.to_u64() << 32 } } }
             if r != MOVED {
                 vm.st.truncate(at)
                 vm.push(if flags & F_NEW != 0 { me } else { r })
@@ -363,11 +377,7 @@ fn Vm.dispatch(mut vm: Vm, m: u32, cls: u32, mid: u32, at: u64, argc: u64, kw: u
 }
 
 pub fn Vm.no_method(mut vm: Vm, me: u64, mid: u32, vis: u8, bare: bool) -> u64 needs { Os } fails { Rb } {
-    let what = match me {
-        NIL => "nil", TRUE => "true", FALSE => "false",
-        _ => if kind(me) == K_CLASS { "${if vm.classes[slot(me)].module { "module" } else { "class" }} ${vm.class_name(slot(me).to_u32())}" }
-            else if me == vm.main { "main" } else { "an instance of ${vm.class_name(vm.real_class(me))}" },
-    }
+    let what = vm.who(me)
     let name = vm.syms[mid.to_u64()].clone()
     let c = vm.class_named(if bare { "NameError" } else { "NoMethodError" })
     let e = vm.obj_new(c)
@@ -404,9 +414,13 @@ fn Vm.settle(mut vm: Vm, stop: u64) -> u64 needs { Os } fails { Rb } {
         if vm.depth > 400 { vm.raise("SystemStackError", "stack level too deep")? }
         vm.depth = vm.depth + 1
         let floor = vm.heap.floor
+        let native = vm.native
+        if vm.frames[stop].via == 0 { vm.frames[stop].via = native.to_u64() }
+        vm.native = 0
         vm.heap.floor = vm.heap.held.len()
         let ok = try { vm.run(stop)?; true } catch { Rb { .. } => false }
         vm.depth = vm.depth - 1
+        vm.native = native
         vm.heap.held.truncate(vm.heap.floor)
         vm.heap.floor = floor
         if !ok { fail Rb { n: 0 } }
@@ -420,7 +434,7 @@ fn Vm.settle(mut vm: Vm, stop: u64) -> u64 needs { Os } fails { Rb } {
 pub fn Vm.run(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
     while vm.frames.len() > stop {
         let ok = try { vm.steps(stop)?; true } catch { Rb { .. } => false }
-        if !ok { vm.unwind(stop)? }
+        if !ok { vm.native = 0; vm.unwind(stop)? }
     }
 }
 
@@ -625,12 +639,12 @@ fn Vm.call_site(mut vm: Vm, si: u64, blk_iseq: u32, mode: u8) needs { Os } fails
         let d = vm.methods[f.meth.to_u64()]
         vm.st[at] = f.me
         let cls = vm.class_of(f.me)
-        let m = vm.find(cls, d.name, d.owner)
+        let name = if d.root != 0 { d.root } else { d.name }
+        let m = vm.find(cls, name, d.owner)
         if m != 0 { vm.apply(m, at, argc, kw, blk, 0)?; return }
         let mm = vm.find(cls, vm.n.method_missing, 0)
-        if mm != 0 && vm.methods[mm.to_u64()].how != .Native { vm.dispatch(0, cls, d.name, at, argc, kw, blk, true)?; return }
-        let what = vm.class_name(vm.real_class(f.me))
-        vm.raise("NoMethodError", "super: no superclass method `${vm.syms[d.name.to_u64()]}' for an instance of $what")?
+        if mm != 0 && vm.methods[mm.to_u64()].how != .Native { vm.dispatch(0, cls, name, at, argc, kw, blk, true)?; return }
+        vm.no_super(f.me, name)?
         return
     }
     let mid = vm.sites[si].mid
@@ -642,6 +656,11 @@ fn Vm.call_site(mut vm: Vm, si: u64, blk_iseq: u32, mode: u8) needs { Os } fails
     }
     let m = vm.sites[si].meth
     if m != 0 && vm.methods[m.to_u64()].vis == 0 { vm.apply(m, at, argc, kw, blk, 0)?; return }
+    if m == 0 && flags & A_FCALL != 0 && flags & A_VCALL == 0 && argc == 0 {
+        // `foo()` and `self.foo` are never taken for a local variable.
+        let mm = vm.find(cls, vm.n.method_missing, 0)
+        if mm != 0 && vm.methods[mm.to_u64()].how == .Native { let _ = vm.no_method(vm.st[at], mid, 0, false)? }
+    }
     vm.dispatch(m, cls, mid, at, argc, kw, blk, flags & (A_FCALL | A_VCALL) != 0)?
 }
 
@@ -735,7 +754,10 @@ fn Vm.define_class(mut vm: Vm, name: u32, flags: u32, base: u64, up: u64) -> u32
     let title = vm.syms[name.to_u64()].clone()
     let old = vm.classes[outer.to_u64()].consts.lookup(name) ?? if outer == vm.c.object || flags & 8 != 0 { UNDEF } else { UNDEF }
     if old != UNDEF {
-        if kind(old) != K_CLASS || vm.classes[slot(old)].module != module { vm.raise("TypeError", "$title is not a ${if module { "module" } else { "class" }}")? }
+        if kind(old) != K_CLASS || vm.classes[slot(old)].module != module {
+            let was = vm.spot_text(outer, name)
+            vm.raise("TypeError", "${if outer == vm.c.object { title } else { "${vm.class_name(outer)}::$title" }} is not a ${if module { "module" } else { "class" }}\n$was: previous definition of $title was here")?
+        }
         if !module && flags & 16 != 0 && up != NIL {
             let have = vm.classes[slot(old)].up
             if have.to_u64() != slot(up) { vm.raise("TypeError", "superclass mismatch for class $title")? }
@@ -744,13 +766,13 @@ fn Vm.define_class(mut vm: Vm, name: u32, flags: u32, base: u64, up: u64) -> u32
     }
     if !module && flags & 16 != 0 && (kind(up) != K_CLASS || vm.classes[slot(up)].module) { vm.raise("TypeError", "superclass must be an instance of Class (given an instance of ${vm.class_name(vm.real_class(up))})")? }
     let above = if module { 0u32 } else if flags & 16 != 0 { slot(up).to_u32() } else { vm.c.object }
-    let full = if outer == vm.c.object { title } else { "${vm.class_name(outer)}::$title" }
-    let c = vm.class_new(full, above, module)
-    vm.classes[outer.to_u64()].consts.insert(name, cls_val(c))
+    let c = vm.class_new("", above, module)
+    vm.const_write(outer, name, cls_val(c))?
     if !module {
         vm.singleton(cls_val(c))?
         vm.hook(cls_val(above), vm.n.inherited, cls_val(c))?
     }
+    vm.hook(cls_val(outer), vm.n.const_added, sym(name))?
     c
 }
 
@@ -825,7 +847,8 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     let from = vm.pop()
                     let lexical = from == NIL && allow_nil == TRUE
                     if !lexical && kind(from) != K_CLASS { vm.raise("TypeError", "${vm.show(from)?} is not a class/module")? }
-                    let v = if lexical { vm.const_find(f.cref, a) } else { vm.const_in(slot(from).to_u32(), a, false) }
+                    let v = if lexical { vm.const_find(f.cref, a) } else { vm.const_from(slot(from).to_u32(), a) }
+                    if vm.marked && v != UNDEF { vm.const_check(if lexical { vm.scope(f.cref) } else { slot(from).to_u32() }, a, lexical)? }
                     v = vm.const_ready(v, if lexical { vm.scope(f.cref) } else { slot(from).to_u32() }, a)?
                     if v == UNDEF { v = vm.const_missing(if lexical { vm.scope(f.cref) } else { slot(from).to_u32() }, a)? }
                     vm.push(v)
@@ -836,7 +859,7 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     let base = vm.pop()
                     let v = vm.pop()
                     if kind(base) != K_CLASS { vm.raise("TypeError", "${vm.show(base)?} is not a class/module")? }
-                    vm.const_put(slot(base).to_u32(), a, v)
+                    vm.const_write(slot(base).to_u32(), a, v)?
                     pc = at + 2
                 },
                 14 => { vm.frames[fi].pc = (at + 2).to_u32(); let v = vm.global_get(a)?; vm.push(v); pc = at + 2 },
@@ -991,10 +1014,12 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     if op == 50 {
                         let who = vm.pop()
                         let c = vm.singleton(who)?
+                        vm.may_change(c)?
                         vm.def(c, a, Method { how: .Code, a: body, val: 0, owner: c, name: a, vis: 0, cref: f.cref, arity: 0 })
                         vm.hook(who, vm.n.singleton_method_added, sym(a))?
                     } else {
                         let c = vm.target(f)?
+                        vm.may_change(c)?
                         let vis = if a == vm.n.initialize || a == vm.n.respond_to_missing { 1u8 } else if vm.frames[fi].vis == 3 { 1u8 } else { vm.frames[fi].vis }
                         vm.def(c, a, Method { how: .Code, a: body, val: 0, owner: c, name: a, vis, cref: f.cref, arity: 0 })
                         if vm.frames[fi].vis == 3 {
@@ -1128,12 +1153,12 @@ fn Vm.is_defined(mut vm: Vm, what: u32, name: u64, v: u64, f: Frame) -> bool nee
         4 => vm.globals.contains(id) || (vm.global_get(id) ?? NIL) != NIL,
         5 => vm.cvar_home(f.cref, id, f.me) != 0,
         6 => vm.const_find(f.cref, id) != UNDEF,
-        17 => kind(v) == K_CLASS && vm.const_in(slot(v).to_u32(), id, false) != UNDEF,
+        17 => kind(v) == K_CLASS && vm.const_from(slot(v).to_u32(), id) != UNDEF && !vm.const_flagged(slot(v).to_u32(), id, C_PRIVATE),
         7 => { let m = vm.find(vm.class_of(v), id, 0); (m != 0 && vm.methods[m.to_u64()].vis == 0) || vm.responds(v, id, false)? },
         15 => vm.special_get(0, to_int(name).to_u32())? != NIL,
         16 => vm.responds(f.me, id, true)?,
         8 => vm.block_of(f.env) != NIL,
-        9 => f.meth != 0 && vm.find(vm.class_of(f.me), vm.methods[f.meth.to_u64()].name, vm.methods[f.meth.to_u64()].owner) != 0,
+        9 => { let d = vm.methods[f.meth.to_u64()]; f.meth != 0 && vm.find(vm.class_of(f.me), if d.root != 0 { d.root } else { d.name }, d.owner) != 0 },
         _ => true,
     }
 }

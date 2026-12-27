@@ -357,10 +357,10 @@ fn thread_state(mut vm: Vm, a: Args) -> u64 {
 /// rb: Thread.__trace/1
 fn thread_trace(mut vm: Vm, a: Args) -> u64 {
     let id = vm.strands.threads[to_int(vm.st[a.at + 1]).to_u64()].turn
-    if id == vm.strands.now { return vm.backtrace(0) }
+    if id == vm.strands.now { return vm.trace_now(false) }
     let i = id.to_u64()
     std.mem.swap(mut vm.frames, mut vm.strands.all[i].frames)
-    let r = vm.backtrace(0)
+    let r = vm.trace_now(false)
     std.mem.swap(mut vm.frames, mut vm.strands.all[i].frames)
     r
 }

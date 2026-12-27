@@ -1,0 +1,311 @@
+/// Constants: who may see them, where they were set, and how classes get their names.
+namespace rb
+
+pub const C_PRIVATE: u8 = 1
+pub const C_DEPRECATED: u8 = 2
+
+/// A constant asked for as `X::NAME`. Object's own are not everybody's.
+pub fn Vm.const_from(vm: Vm, cls: u32, name: u32) -> u64 {
+    for c in vm.classes[cls.to_u64()].mro {
+        if c == vm.c.object && cls != c { break }
+        if vm.classes[c.to_u64()].consts.lookup(name) is .Some(v) { return v }
+    }
+    UNDEF
+}
+
+/// The class above `cls` that has the constant, or 0.
+fn Vm.const_home(vm: Vm, cls: u32, name: u32) -> u32 {
+    for c in vm.classes[cls.to_u64()].mro { if vm.classes[c.to_u64()].consts.contains(name) { return c } }
+    if vm.classes[vm.c.object.to_u64()].consts.contains(name) { return vm.c.object }
+    0
+}
+pub fn Vm.const_flagged(vm: Vm, cls: u32, name: u32, flag: u8) -> bool {
+    if !vm.marked { return false }
+    let h = vm.const_home(cls, name)
+    h != 0 && (vm.classes[h.to_u64()].marks.lookup(name) ?? 0) & flag != 0
+}
+/// Refuse a private constant, and warn about a deprecated one.
+@inline(never) pub fn Vm.const_check(mut vm: Vm, cls: u32, name: u32, lexical: bool) needs { Os } fails { Rb } {
+    let h = vm.const_home(cls, name)
+    if h == 0 { return }
+    let flags = vm.classes[h.to_u64()].marks.lookup(name) ?? 0
+    if flags == 0 { return }
+    let full = if h == vm.c.object { vm.syms[name.to_u64()].clone() } else { "${vm.class_name(h)}::${vm.syms[name.to_u64()]}" }
+    if flags & C_PRIVATE != 0 && !lexical { vm.name_error("private constant $full referenced", name, cls_val(cls))? }
+    if flags & C_DEPRECATED != 0 {
+        let id = vm.intern("__deprecated")
+        let t = vm.text("constant ${if h == vm.c.object { "::$full" } else { full }} is deprecated")
+        let _ = vm.call(vm.main, id, [t], NIL)?
+    }
+}
+
+/// Raise a NameError that knows its name and receiver.
+pub fn Vm.name_error(mut vm: Vm, text: str, name: u32, me: u64) needs { Os } fails { Rb } {
+    let e = vm.obj_new(vm.class_named("NameError"))
+    let t = vm.text(text)
+    vm.iv_put(e, vm.n.at_message, t)
+    let at_name = vm.intern("@__name")
+    vm.iv_put(e, at_name, sym(name))
+    let at_receiver = vm.intern("@__receiver")
+    vm.iv_put(e, at_receiver, me)
+    let _ = vm.raise_value(e)?
+}
+
+/// Super found nothing.
+pub fn Vm.no_super(mut vm: Vm, me: u64, name: u32) needs { Os } fails { Rb } {
+    let e = vm.obj_new(vm.class_named("NoMethodError"))
+    let what = vm.who(me)
+    let t = vm.text("super: no superclass method `${vm.syms[name.to_u64()]}' for $what")
+    vm.iv_put(e, vm.n.at_message, t)
+    let at_name = vm.intern("@__name")
+    vm.iv_put(e, at_name, sym(name))
+    let at_receiver = vm.intern("@__receiver")
+    vm.iv_put(e, at_receiver, me)
+    let _ = vm.raise_value(e)?
+}
+
+/// How messages about a missing method name the receiver.
+pub fn Vm.who(vm: Vm, me: u64) -> str {
+    match me {
+        NIL => "nil", TRUE => "true", FALSE => "false",
+        _ => if kind(me) == K_CLASS { "${if vm.classes[slot(me)].module { "module" } else { "class" }} ${vm.class_name(slot(me).to_u32())}" }
+            else if me == vm.main { "main" } else { "an instance of ${vm.class_name(vm.real_class(me))}" },
+    }
+}
+
+/// Refuse to change a frozen class.
+pub fn Vm.may_change(mut vm: Vm, c: u32) needs { Os } fails { Rb } {
+    let k = c.to_u64()
+    if !vm.classes[k].frozen {
+        if !vm.classes[k].single || !vm.is_frozen(vm.classes[k].attached) { return }
+        let v = vm.classes[k].attached
+        let what = vm.inspect(v)?
+        vm.freeze_error(if kind(v) != K_CLASS { "object" } else if vm.classes[slot(v)].module { "Module" } else { "Class" }, what, v)?
+    }
+    let what = vm.inspect(cls_val(c))?
+    vm.freeze_error(if vm.classes[k].single { "object" } else if vm.classes[k].module { "module" } else { "class" }, what, cls_val(c))?
+}
+pub fn Vm.freeze_error(mut vm: Vm, kind_of: str, what: str, v: u64) needs { Os } fails { Rb } {
+    let e = vm.obj_new(vm.class_named("FrozenError"))
+    let t = vm.text("can't modify frozen $kind_of: $what")
+    vm.iv_put(e, vm.n.at_message, t)
+    let at_receiver = vm.intern("@__receiver")
+    vm.iv_put(e, at_receiver, v)
+    let _ = vm.raise_value(e)?
+}
+
+/// Set a constant from the program: checks, a warning when it was set before, where it was set, and a class's name.
+pub fn Vm.const_write(mut vm: Vm, cls: u32, name: u32, v: u64) needs { Os } fails { Rb } {
+    let k = cls.to_u64()
+    if vm.classes[k].frozen { let _ = vm.frozen_error(cls_val(cls))? }
+    let old = vm.classes[k].consts.lookup(name) ?? UNDEF
+    if old != UNDEF && !is_autoload(old) && vm.here() != NIL {
+        let full = if cls == vm.c.object { vm.syms[name.to_u64()].clone() } else { "${vm.class_name(cls)}::${vm.syms[name.to_u64()]}" }
+        let id = vm.intern("__constant_again")
+        let t = vm.text(full)
+        let was = vm.text(vm.spot_text(cls, name))
+        let _ = vm.call(vm.main, id, [t, was, vm.text(vm.syms[name.to_u64()].clone())], NIL)?
+    }
+    vm.const_put(cls, name, v)
+}
+@inline pub fn is_autoload(v: u64) -> bool { v & 255 == 0 && v != UNDEF && slot(v) >= 1073741824 }
+
+/// Set a constant, and name a class that had no name for good, with the ones inside it.
+pub fn Vm.const_put(mut vm: Vm, cls: u32, id: u32, v: u64) {
+    let k = cls.to_u64()
+    vm.classes[k].consts.insert(id, v)
+    let at = vm.here()
+    if at != NIL { vm.classes[k].spots.insert(id, at) }
+    if kind(v) == K_CLASS && !vm.classes[slot(v)].named && !vm.classes[slot(v)].single {
+        let root = cls == vm.c.object
+        // In an anonymous module, a class keeps the first name it got.
+        if !root && !vm.classes[k].named && vm.classes[slot(v)].name.len() > 0 { return }
+        let title = vm.syms[id.to_u64()].clone()
+        vm.name_class(slot(v).to_u32(), if root { title } else { "${vm.class_name(cls)}::$title" }, root || vm.classes[k].named)
+    }
+}
+fn Vm.name_class(mut vm: Vm, c: u32, name: str, good: bool) {
+    let k = c.to_u64()
+    vm.classes[k].name = name.clone()
+    vm.classes[k].named = good
+    if !good { return }
+    for (id, v) in vm.classes[k].consts.entries() {
+        if kind(v) == K_CLASS && !vm.classes[slot(v)].named && !vm.classes[slot(v)].single { vm.name_class(slot(v).to_u32(), "$name::${vm.syms[id.to_u64()]}", true) }
+    }
+}
+/// rb: Module#__name_for_now/1
+fn mod_temp_name(mut vm: Vm, a: Args) -> u64 {
+    let k = slot(vm.st[a.at])
+    let v = vm.st[a.at + 1]
+    if vm.classes[k].named { return FALSE }
+    vm.classes[k].name = if v == NIL { "" } else { std.text.from_utf8_lossy(vm.strs[slot(v)].b) }
+    TRUE
+}
+
+/// `path:line` of where a constant was set, `:` when it is built in.
+fn Vm.spot_text(vm: Vm, cls: u32, name: u32) -> str {
+    let at = vm.classes[cls.to_u64()].spots.lookup(name) ?? NIL
+    if at == NIL { return ":" }
+    let e = to_int(at)
+    let s = (e >> 25).to_u32()
+    "${std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s.to_u64()].path))}:${vm.line_of(s, (e >> 1 & 16777215).to_u32())}"
+}
+/// Where a constant was set: nil if there is none, [] for a built-in one.
+/// rb: Module#__const_spot/2
+fn mod_const_spot(mut vm: Vm, a: Args) -> u64 {
+    let id = slot(vm.st[a.at + 1]).to_u32()
+    let c = slot(vm.st[a.at]).to_u32()
+    let h = if truthy(vm.st[a.at + 2]) { vm.const_home(c, id) } else if vm.classes[c.to_u64()].consts.contains(id) { c } else { 0 }
+    if h == 0 { return NIL }
+    let at = vm.classes[h.to_u64()].spots.lookup(id) ?? NIL
+    if at == NIL { return vm.arr_new([]) }
+    let e = to_int(at)
+    let s = (e >> 25).to_u32()
+    let p = vm.text(std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s.to_u64()].path)))
+    vm.arr_new([p, int(vm.line_of(s, (e >> 1 & 16777215).to_u32()).to_i64())])
+}
+
+/// Set or clear a flag on constants: names, flag, on.
+/// rb: Module#__mark_consts/3
+fn mod_mark(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let c = slot(vm.st[a.at])
+    let flag = to_int(vm.st[a.at + 2]).to_u8()
+    let on = truthy(vm.st[a.at + 3])
+    for x in vm.arrs[slot(vm.st[a.at + 1])].v.clone() {
+        let id = vm.want_name(x)?
+        if !vm.classes[c].consts.contains(id) { vm.name_error("constant ${vm.class_name(c.to_u32())}::${vm.syms[id.to_u64()]} not defined", id, vm.st[a.at])? }
+        let was = vm.classes[c].marks.lookup(id) ?? 0
+        vm.classes[c].marks.insert(id, if on { was | flag } else { was & (255 - flag) })
+    }
+    vm.marked = true
+    NIL
+}
+/// rb: Module#remove_class_variable/1
+fn mod_cvar_remove(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let id = vm.want_cvar(vm.st[a.at + 1], vm.st[a.at])?
+    let c = slot(vm.st[a.at])
+    if vm.classes[c].frozen { let _ = vm.frozen_error(vm.st[a.at])? }
+    match vm.classes[c].cvars.shift_remove(id) {
+        .Some(v) => v,
+        .None => {
+            let name = vm.syms[id.to_u64()].clone()
+            let above = false
+            for k in vm.classes[c].mro { if vm.classes[k.to_u64()].cvars.contains(id) { above = true } }
+            vm.name_error(if above { "cannot remove $name for ${vm.class_name(c.to_u32())}" } else { "class variable $name not defined for ${vm.class_name(c.to_u32())}" }, id, vm.st[a.at])?
+            NIL
+        },
+    }
+}
+pub fn Vm.want_cvar(mut vm: Vm, v: u64, me: u64) -> u32 needs { Os } fails { Rb } {
+    let id = vm.want_name(v)?
+    let s: str = vm.syms[id.to_u64()]
+    if s.len() < 3 || !s.starts_with("@@") || digit(s.byte(2)) { vm.name_error("`${s.clone()}' is not allowed as a class variable name", id, me)? }
+    id
+}
+/// Names a class has undefined itself.
+/// rb: Module#undefined_instance_methods/0
+fn mod_undefined(mut vm: Vm, a: Args) -> u64 {
+    let out: Vec<u64> = []
+    for (name, m) in vm.classes[slot(vm.st[a.at])].methods.entries() { if vm.methods[m.to_u64()].how == .Gone { out.push(sym(name)) } }
+    vm.arr_new(move out)
+}
+
+/// The name a method was defined with.
+/// rb: Method#original_name/0 UnboundMethod#original_name/0
+fn meth_first_name(mut vm: Vm, a: Args) -> u64 { let d = vm.methods[vm.mths[slot(vm.st[a.at])].meth.to_u64()]; sym(if d.root != 0 { d.root } else { d.name }) }
+/// The class an unbound method was asked of, or a bound one's own.
+/// rb: Method#__from/0 UnboundMethod#__from/0
+fn meth_from(mut vm: Vm, a: Args) -> u64 { let o = vm.mths[slot(vm.st[a.at])]; if o.bound { cls_val(vm.class_of(o.me)) } else { o.me } }
+/// A method object for a name only method_missing answers. The proc does that.
+/// rb: Kernel#__method_from/2
+fn obj_method_from(mut vm: Vm, a: Args) -> u64 {
+    let c = vm.real_class(vm.st[a.at])
+    vm.methods.push(Method { how: .Proc, a: 0, val: vm.st[a.at + 2], owner: c, name: slot(vm.st[a.at + 1]).to_u32(), vis: 0, cref: 0, arity: 0 })
+    vm.mth_put(Mth { me: vm.st[a.at], meth: vm.methods.len().to_u32() - 1, bound: true })
+}
+/// 0 public, 1 private, 2 protected.
+/// rb: Method#__visibility/0 UnboundMethod#__visibility/0
+fn meth_visibility(mut vm: Vm, a: Args) -> u64 { int(vm.methods[vm.mths[slot(vm.st[a.at])].meth.to_u64()].vis.to_i64()) }
+/// The class the method's code was written in.
+/// rb: Method#__home/0 UnboundMethod#__home/0
+fn meth_home(mut vm: Vm, a: Args) -> u64 { cls_val(vm.methods[vm.mths[slot(vm.st[a.at])].meth.to_u64()].owner) }
+/// rb: Kernel#__singleton_method/1
+fn obj_singleton_method(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let id = vm.want_name(vm.st[a.at + 1])?
+    let c = vm.class_of(v).to_u64()
+    if !vm.classes[c].single || vm.classes[c].attached != v { return NIL }
+    for k in vm.classes[c].mro {
+        if vm.classes[k.to_u64()].methods.lookup(id) is .Some(m) { return if vm.methods[m.to_u64()].how == .Gone { NIL } else { vm.mth_put(Mth { me: v, meth: m, bound: true }) } }
+        if k.to_u64() == c { break }
+    }
+    NIL
+}
+
+// ---------- procs ----------
+
+/// The symbol of a `&:name` proc, else nil.
+/// rb: Proc#__symbol/0
+fn proc_symbol(mut vm: Vm, a: Args) -> u64 { let p = vm.prcs[slot(vm.st[a.at])]; if p.native == 1 { p.val } else { NIL } }
+/// rb: Proc#__as_lambda/0
+fn proc_as_lambda(mut vm: Vm, a: Args) -> u64 { vm.prcs[slot(vm.st[a.at])].lambda = true; vm.st[a.at] }
+/// Procs made from the same block in the same scope are equal.
+/// rb: Proc#==/1 Proc#eql?/1
+fn proc_eq(mut vm: Vm, a: Args) -> u64 {
+    let y = vm.st[a.at + 1]
+    if vm.st[a.at] == y { return TRUE }
+    if kind(y) != K_PROC { return FALSE }
+    let p = vm.prcs[slot(vm.st[a.at])]
+    let q = vm.prcs[slot(y)]
+    of_bool(p.iseq == q.iseq && p.env == q.env && p.me == q.me && p.lambda == q.lambda && p.native == q.native && p.val == q.val && vm.real_class(vm.st[a.at]) == vm.real_class(y))
+}
+/// rb: Proc#__hash/0
+fn proc_hash(mut vm: Vm, a: Args) -> u64 {
+    let p = vm.prcs[slot(vm.st[a.at])]
+    int((mix(p.iseq.to_u64() ^ mix(p.env ^ mix(p.val ^ if p.lambda { 1 } else { 0 }))) >> 2).to_i64())
+}
+
+/// Let `*args` carry keywords on to where it is spread. 1 takes keywords or no rest, 2 not from here, 3 not Ruby.
+fn Vm.carry_keywords(mut vm: Vm, i: u32) -> i64 needs { Os } {
+    let s = vm.iseq(i).to_u64()
+    if vm.iseqs[s].rest == 0 || vm.iseqs[s].posts > 0 || vm.iseqs[s].keys.len() > 0 || vm.iseqs[s].kwrest != 0 { return 1 }
+    vm.iseqs[s].flags = vm.iseqs[s].flags | 4
+    0
+}
+/// rb: Proc#__ruby2_keywords/0
+fn proc_r2k(mut vm: Vm, a: Args) -> u64 needs { Os } { let p = vm.prcs[slot(vm.st[a.at])]; int(if p.native != 0 { 3 } else { vm.carry_keywords(p.iseq) }) }
+/// rb: UnboundMethod#__ruby2_keywords/1
+fn meth_r2k(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let d = vm.methods[vm.mths[slot(vm.st[a.at])].meth.to_u64()]
+    if cls_val(d.owner) != vm.st[a.at + 1] { return int(2) }
+    int(match d.how { .Code => vm.carry_keywords(d.a), .Proc => if vm.prcs[slot(d.val)].native != 0 { 3 } else { vm.carry_keywords(vm.prcs[slot(d.val)].iseq) }, _ => 3 })
+}
+/// Whether a hash is keywords on their way through `*args`.
+/// rb: Hash.ruby2_keywords_hash?/1
+fn hash_is_r2k(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if kind(vm.st[a.at + 1]) != K_HASH { vm.raise("TypeError", "wrong argument type ${vm.class_name(vm.real_class(vm.st[a.at + 1]))} (expected Hash)")? }
+    of_bool(vm.hshs[slot(vm.st[a.at + 1])].kw)
+}
+/// rb: Hash.ruby2_keywords_hash/1
+fn hash_r2k(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if kind(vm.st[a.at + 1]) != K_HASH { vm.raise("TypeError", "wrong argument type ${vm.class_name(vm.real_class(vm.st[a.at + 1]))} (expected Hash)")? }
+    let h = vm.hash_dup(vm.st[a.at + 1])
+    vm.hshs[slot(h)].kw = true
+    h
+}
+
+/// A name a method or variable can be written with, without `?`, `!` or `=`.
+pub fn attr_name(s: str) -> bool {
+    if s.len() == 0 || digit(s.byte(0)) { return false }
+    let bytes: [u8] = s
+    for b in bytes { if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || digit(b) || b == '_' || b >= 128) { return false } }
+    true
+}
+
+/// Whether text names a constant.
+/// rb: Module#__constant_name?/1
+fn mod_const_name(mut vm: Vm, a: Args) -> u64 {
+    let b = vm.strs[slot(vm.st[a.at + 1])].b.clone()
+    if b.len() == 0 || !(b[0] >= 'A' && b[0] <= 'Z' || b[0] >= 128) { return FALSE }
+    of_bool(attr_name(std.text.from_utf8_lossy(b)))
+}

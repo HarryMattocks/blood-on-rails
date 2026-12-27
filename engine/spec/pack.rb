@@ -11,7 +11,7 @@ while (path = queue.shift)
   next if seen.include?(path) || !File.file?(path)
 
   seen << path
-  pack.compile(path)
+  pack.compile(path, main: path == file)
   File.read(path).scan(/^\s*require_relative\s*\(?\s*['"]([^'"]+)['"]/) do |(name)|
     queue << File.expand_path(name.end_with?(".rb") ? name : "#{name}.rb", File.dirname(path))
   end

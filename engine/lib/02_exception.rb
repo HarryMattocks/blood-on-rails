@@ -1,6 +1,6 @@
 class Exception
   def self.exception(*args, **opts, &block) = new(*args, **opts, &block)
-  def self.to_tty? = false
+  def self.to_tty? = $stderr.respond_to?(:tty?) && $stderr.equal?(STDERR) && $stderr.tty? ? true : false
   def self.===(other) = super
 
   def initialize(message = nil)
@@ -11,51 +11,156 @@ class Exception
     return self if same || message.equal?(self)
 
     copy = clone
-    copy.instance_variable_set(:@__message, message)
+    copy.__message = message
     copy
   end
 
+  def __message=(message)
+    @__message = message
+  end
+
   def message = to_s.to_s
-  def to_s = @__message.nil? ? self.class.name : @__message
-  def detailed_message(highlight: false, **) = message.empty? ? self.class.name : "#{message} (#{self.class})"
-  def backtrace = @__backtrace
+  def to_s = @__message.nil? ? self.class.to_s : String(@__message)
+
+  def detailed_message(highlight: nil, **)
+    unless highlight.nil? || highlight == true || highlight == false
+      raise ArgumentError, "expected true or false as highlight: #{highlight.inspect}"
+    end
+
+    text = message
+    name = self.class.to_s
+    if text.empty?
+      name = "unhandled exception" if instance_of?(RuntimeError)
+      return highlight ? "\e[1;4m#{name}\e[m" : name
+    end
+    first, rest = text.split("\n", 2)
+    first ||= ""
+    rest = nil if rest&.empty?
+    # A class without a name is left out.
+    name = nil if name.start_with?("#")
+    return "#{first}#{" (#{name})" if name}#{"\n#{rest}" if rest}" unless highlight
+
+    out = "\e[1m#{first}#{" (\e[1;4m#{name}\e[m\e[1m)\e[m" if name}"
+    out << "\n" << rest.split("\n", -1).map { |line| line.empty? ? line : "\e[1m#{line}\e[m" }.join("\n") if rest
+    out
+  end
+
+  def backtrace
+    @__backtrace = Thread::Backtrace.__lines(@__trace) if @__trace && !@__backtrace
+    @__backtrace
+  end
+
+  def backtrace_locations = @__trace && Thread::Backtrace.__locations(@__trace)
   def cause = @__cause
 
-  def backtrace_locations = nil
-
   def set_backtrace(lines)
-    @__backtrace = String === lines ? [lines] : lines
+    lines = Exception.__check_backtrace(lines)
+    @__trace = nil
+    @__backtrace = lines
+  end
+
+  def self.__check_backtrace(lines)
+    return lines if lines.nil?
+    return [lines] if String === lines
+    raise TypeError, "backtrace must be Array of String" unless Array === lines && lines.all?(String)
+
+    lines
   end
 
   def __set_cause(cause)
     raise TypeError, "exception object expected" unless cause.nil? || Exception === cause
+    return if equal?(cause)
 
-    @__cause = cause unless equal?(cause)
+    seen = cause
+    while seen
+      raise ArgumentError, "circular causes" if (seen = seen.cause) && equal?(seen)
+    end
+    @__cause = cause
   end
+
+  def __has_cause? = instance_variable_defined?(:@__cause)
 
   def inspect
     text = to_s
     return self.class.to_s if text.empty?
 
-    text.include?("\n") ? "#<#{self.class}: #{text.inspect}>" : "#<#{self.class}: #{text}>"
+    text.include?("\n") ? "#<#{self.class}:#{text.inspect}>" : "#<#{self.class}: #{text}>"
   end
 
-  def full_message(highlight: false, order: :top, **)
-    lines = backtrace || []
-    head = detailed_message
-    first, rest = head.split("\n", 2)
-    out = "#{lines[0] || $0}: #{first}#{"\n#{rest}" if rest}"
-    lines.drop(1).each { |line| out << "\n\tfrom #{line}" }
-    out << "\n" if lines.size > 1
-    if cause && !cause.equal?(self)
-      out << "\n" unless out.end_with?("\n")
-      out << cause.full_message
+  def full_message(highlight: nil, order: nil, **opts)
+    unless highlight.nil? || highlight == true || highlight == false
+      raise ArgumentError, "expected true or false as highlight: #{highlight.inspect}"
+    end
+    unless order.nil? || order == :top || order == :bottom
+      raise ArgumentError, "expected :top or :bottom as order: #{order.inspect}"
+    end
+
+    highlight = Exception.to_tty? if highlight.nil?
+    opts = { highlight: highlight, **opts }
+    parts = []
+    __report(opts, order == :bottom, [], parts)
+    return parts.join unless order == :bottom
+
+    title = highlight ? "\e[1mTraceback\e[m" : "Traceback"
+    "#{title} (most recent call last):\n#{parts.join}"
+  end
+
+  # An error's text, its backtrace and its causes, in either order.
+  def __report(opts, reverse, shown, parts)
+    lines = backtrace
+    text = detailed_message(**opts)
+    text = "" unless String === text
+    if text.empty?
+      text = instance_of?(RuntimeError) ? "unhandled exception" : self.class.to_s
+      text = "\e[1;4m#{text}\e[m" if opts[:highlight]
+    end
+    head = lines&.first || Exception.__position
+    head = "#{head}: " if head
+    first = "#{head}#{text}\n"
+    trace = __trace_text(lines, reverse)
+    because = cause
+    because = nil if because && (!(Exception === because) || shown.any? { |e| e.equal?(because) })
+    shown << because if because
+    if reverse
+      because&.__report(opts, reverse, shown, parts)
+      parts << trace << first
+    else
+      parts << first << trace
+      because&.__report(opts, reverse, shown, parts)
+    end
+  end
+
+  def self.__position = caller(1, 1)&.first&.sub(/\A(.*):in `<main>'\z/m, '\1')
+
+  def __trace_text(lines, reverse)
+    return "" if lines.nil? || lines.size < 2
+
+    count = lines.size
+    width = (count - 1).to_s.size
+    skip = SystemStackError === self && count > 18 ? 9 : -1
+    out = ""
+    i = 1
+    while i < count
+      if i == skip
+        left = count - 18 + 5
+        out << "\t ... #{left} levels...\n"
+        i += left
+      end
+      line = lines[reverse ? count - i : i]
+      out << "\t#{"#{(count - i).to_s.rjust(width)}: " if reverse}from #{line}\n" if String === line
+      i += 1
     end
     out
   end
 
   def ==(other)
-    equal?(other) || (other.class == self.class && message == other.message && backtrace == other.backtrace)
+    return true if equal?(other)
+
+    if other.class != self.class
+      return false unless other.respond_to?(:message) && other.respond_to?(:backtrace) && other.respond_to?(:exception)
+      return false unless (other = other.exception).class == self.class
+    end
+    @__message == other.instance_variable_get(:@__message) && backtrace == other.backtrace
   end
 end
 
@@ -81,9 +186,11 @@ class NoMethodError
   def initialize(message = nil, name = nil, args = [], priv = false, receiver: (none = true; nil))
     none ? super(message, name) : super(message, name, receiver: receiver)
     @__args = args
+    @__private = priv ? true : false
   end
 
   def args = @__args || []
+  def private_call? = @__private || false
 end
 
 class FrozenError
@@ -92,18 +199,31 @@ class FrozenError
     @__receiver = receiver unless none
   end
 
-  def receiver = @__receiver
+  def receiver
+    raise ArgumentError, "no receiver is available" unless instance_variable_defined?(:@__receiver)
+
+    @__receiver
+  end
 end
 
 class KeyError < IndexError
-  def initialize(message = nil, receiver: nil, key: nil)
+  def initialize(message = nil, receiver: (none = true; nil), key: (keyless = true; nil))
     super(message)
-    @__receiver = receiver
-    @__key = key
+    @__receiver = receiver unless none
+    @__key = key unless keyless
   end
 
-  def receiver = @__receiver
-  def key = @__key
+  def receiver
+    raise ArgumentError, "no receiver is available" unless instance_variable_defined?(:@__receiver)
+
+    @__receiver
+  end
+
+  def key
+    raise ArgumentError, "no key is available" unless instance_variable_defined?(:@__key)
+
+    @__key
+  end
 end
 
 class StopIteration < IndexError
@@ -124,14 +244,23 @@ class SecurityError < Exception; end
 class NoMatchingPatternError < StandardError; end
 
 class NoMatchingPatternKeyError < NoMatchingPatternError
-  def initialize(message = nil, matchee: nil, key: nil)
+  def initialize(message = nil, matchee: (none = true; nil), key: (keyless = true; nil))
     super(message)
-    @__matchee = matchee
-    @__key = key
+    @__matchee = matchee unless none
+    @__key = key unless keyless
   end
 
-  def matchee = @__matchee
-  def key = @__key
+  def matchee
+    raise ArgumentError, "no matchee is available" unless instance_variable_defined?(:@__matchee)
+
+    @__matchee
+  end
+
+  def key
+    raise ArgumentError, "no key is available" unless instance_variable_defined?(:@__key)
+
+    @__key
+  end
 end
 
 class LoadError
@@ -144,20 +273,51 @@ class LoadError
 end
 
 class SystemExit < Exception
-  def initialize(status = 0, message = "exit")
-    super(message)
-    @__status = status == true ? 0 : status == false ? 1 : status
+  def initialize(*args)
+    status = 0
+    if args[0] == true || args[0] == false
+      status = args.shift ? 0 : 1
+    elsif !args.empty? && (Integer === args[0] || args[0].respond_to?(:to_int))
+      status = args.shift.to_int
+    end
+    super(args.empty? ? "exit" : args[0])
+    @__status = status
   end
 
   def status = @__status
   def success? = @__status == 0
 end
 
-class SignalException < Exception; end
-class Interrupt < SignalException; end
+class SignalException < Exception
+  def initialize(*args)
+    number = args[0].respond_to?(:to_int) ? args[0].to_int : nil
+    most = number ? 2 : 1
+    unless args.size.between?(1, most)
+      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected #{most == 2 ? "1..2" : 1})"
+    end
+
+    if number
+      raise ArgumentError, "invalid signal number (#{number})" if number < 0 || number > 64
+
+      text = args.size > 1 ? args[1] : (name = Signal.signame(number)) ? "SIG#{name}" : "SIG#{number}"
+    else
+      number = Signal.__number(args[0])
+      text = "SIG#{(Symbol === args[0] ? args[0].name : args[0].to_str).delete_prefix("SIG")}"
+    end
+    super(text)
+    @__signo = number
+  end
+
+  def signo = @__signo
+  def signm = message
+end
+
+class Interrupt < SignalException
+  def initialize(message = "Interrupt") = super(2, message)
+end
 
 class UncaughtThrowError < ArgumentError
-  def initialize(tag, value, message)
+  def initialize(tag, value, message = nil)
     super(message)
     @__tag = tag
     @__value = value
@@ -165,6 +325,7 @@ class UncaughtThrowError < ArgumentError
 
   def tag = @__tag
   def value = @__value
+  def to_s = (text = super).include?("%p") ? text.sub("%p", @__tag.inspect) : text
 end
 
 module Math

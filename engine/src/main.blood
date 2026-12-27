@@ -36,11 +36,13 @@ fn run_script(move im: Image, move args: Vec<str>) -> u8 needs { Os } {
 }
 
 /// An error's class, message and backtrace without running any Ruby, for when Ruby itself fails.
-fn Vm.plain_report(vm: Vm, e: u64) -> str {
+fn Vm.plain_report(mut vm: Vm, e: u64) -> str {
     let out = "engine: ${vm.class_name(vm.real_class(e))}"
     let m = vm.iv_get(e, vm.n.at_message)
     if kind(m) == K_STR { out.push(": ${vm.lossy(m)}") }
     let bt = vm.iv_get(e, vm.n.at_backtrace)
+    let raw = vm.iv_get(e, vm.n.at_trace)
+    if kind(bt) != K_ARRAY && kind(raw) == K_ARRAY { bt = vm.trace_text(raw) }
     if kind(bt) == K_ARRAY { for l in vm.arrs[slot(bt)].v { if kind(l) == K_STR { out.push("\n  ${vm.lossy(l)}") } } }
     out
 }
