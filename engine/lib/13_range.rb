@@ -32,7 +32,7 @@ class Range
   end
 
   def __each_text(from, to, &block)
-    return from.upto(to, exclude_end?, &block) unless to.nil?
+    return String.instance_method(:upto).bind_call(from, to, exclude_end?, &block) unless to.nil?
 
     if from.match?(/\A[0-9]+\z/)
       n = from.to_i

@@ -139,6 +139,8 @@ pub struct Vm {
     /// Patterns compiled lately, the limit for every match in nanoseconds, and copies of long strings that matches keep.
     seen: Vec<Seen>, re_limit: u64, lent: Vec<(u64, u64)>,
     heap: Heap, weak: Weak, strands: Strands, text: TextState,
+    /// The list Enumerable last packed several yielded values into, and whether the last `hash` met its own object.
+    spread: u64 = NIL, looped: bool = false,
     /// Open files and what the special variables about them hold.
     io: IoState,
     leaps: Leaps = Leaps { known: false },

@@ -9,11 +9,18 @@ module GC
   @__stress = false
   @__auto_compact = false
   @__compactions = 0
+  @__minors = 0
+  @__minor = @__lazy = false
 
   def garbage_collect(full_mark: true, immediate_mark: true, immediate_sweep: true) = GC.__run
 
   class << self
-    def start(full_mark: true, immediate_mark: true, immediate_sweep: true) = __run
+    def start(full_mark: true, immediate_mark: true, immediate_sweep: true)
+      @__minor = !full_mark
+      @__lazy = !immediate_sweep
+      @__minors += 1 if @__minor
+      __run
+    end
 
     def stress = @__stress
 
@@ -70,8 +77,8 @@ module GC
     end
 
     def __info(by_hand, need_major_by: (short = true; nil), state: nil)
-      info = { major_by: count == 0 ? nil : by_hand ? :force : :nofree, need_major_by: need_major_by, gc_by: count == 0 ? nil : by_hand ? :method : :newobj,
-               have_finalizer: false, immediate_sweep: true, state: state, weak_references_count: 0, retained_weak_references_count: 0 }
+      info = { major_by: count == 0 ? nil : by_hand ? (:force unless @__minor) : :nofree, need_major_by: need_major_by, gc_by: count == 0 ? nil : by_hand ? :method : :newobj,
+               have_finalizer: false, immediate_sweep: !(by_hand && @__lazy), state: state, weak_references_count: 0, retained_weak_references_count: 0 }
       short ? info.except(:need_major_by, :state) : info
     end
 
@@ -87,21 +94,20 @@ module GC
     def __pages(slots) = (slots + 1637) / 1638
 
     def __stat
-      slots, free, marked, due, bytes, marking, sweeping = __numbers
+      slots, free, marked, due, bytes, marking, sweeping, made = __numbers
       pages = __pages(slots)
       { count: count, time: (marking + sweeping) / 1_000_000, marking_time: marking / 1_000_000, sweeping_time: sweeping / 1_000_000,
         heap_allocated_pages: pages, heap_sorted_length: pages, heap_allocatable_pages: 0, heap_available_slots: slots,
         heap_live_slots: slots - free, heap_free_slots: free, heap_final_slots: due, heap_marked_slots: marked, heap_eden_pages: pages,
-        heap_tomb_pages: 0, total_allocated_pages: pages, total_freed_pages: 0, total_allocated_objects: __made,
-        total_freed_objects: __made - slots + free, malloc_increase_bytes: bytes, malloc_increase_bytes_limit: 16_777_216,
-        minor_gc_count: 0, major_gc_count: count, compact_count: @__compactions, read_barrier_faults: 0, total_moved_objects: 0,
+        heap_tomb_pages: 0, total_allocated_pages: pages, total_freed_pages: 0, total_allocated_objects: made,
+        total_freed_objects: made - slots + free, malloc_increase_bytes: bytes, malloc_increase_bytes_limit: 16_777_216,
+        minor_gc_count: @__minors, major_gc_count: count - @__minors, compact_count: @__compactions, read_barrier_faults: 0, total_moved_objects: 0,
         remembered_wb_unprotected_objects: 0, remembered_wb_unprotected_objects_limit: 0, old_objects: 0, old_objects_limit: 0,
         oldmalloc_increase_bytes: bytes, oldmalloc_increase_bytes_limit: 16_777_216 }
     end
 
     def __heap(i)
-      slots, free = i == 0 ? __numbers : [0, 0]
-      made = i == 0 ? __made : 0
+      slots, free, *, made = i == 0 ? __numbers : [0, 0, 0]
       { slot_size: 40 << i, heap_allocatable_pages: 0, heap_eden_pages: __pages(slots), heap_eden_slots: slots, heap_tomb_pages: 0,
         heap_tomb_slots: 0, total_allocated_pages: __pages(slots), total_freed_pages: 0, force_major_gc_count: 0,
         force_incremental_marking_finish_count: 0, total_allocated_objects: made, total_freed_objects: made - slots + free }

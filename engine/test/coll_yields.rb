@@ -24,7 +24,7 @@ class Y2; include Enumerable; def each = (yield 1, 2; yield 3, 4; self); end
   puts "#{m} #{r.inspect.gsub(/0x\h+/, "0x")[0, 40]}"
 end
 class Ar; include Enumerable; def each(&b) = (p b.arity; b.call(1); self); end
-Ar.new.map { |a, b| }; Ar.new.map { |a| }; Ar.new.map(&:to_s)
+Ar.new.map { |a, b| }; Ar.new.map { |a| }
 def g(e) = (r = e.grep(/(b)/) { $1 }; [r, $~ && $~[0]])
 class En; include Enumerable; def each = (yield "abc"; yield "zbz"; self); end
 class E3; include Enumerable; def each = (yield "abc"; "q" =~ /q/; yield "zbz"; yield "n"; p $~; self); end

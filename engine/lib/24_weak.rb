@@ -132,13 +132,24 @@ module ObjectSpace
       end
     end
 
+    # Run all finalizers at the end of the program, with those that they define.
+    def __finalize_all
+      until (left = __finals).empty?
+        __finalize(left)
+      end
+    end
+
     # Run finalizers, given as pairs of an id and a list. An error in one does not stop the rest.
     def __finalize(pairs)
       pairs.each do |id, list|
         list.each do |action|
           action.call(id)
         rescue Exception => e
-          __rb_warn("Exception in finalizer #{action.inspect}")
+          text = "Exception in finalizer #{action.inspect}"
+          # At the end no line is running, and CRuby names only the program.
+          if Thread::Backtrace.__locations(__trace).empty? then Warning.warn("#{$0}: warning: #{text}\n") unless $VERBOSE.nil?
+          else __rb_warn(text)
+          end
           e.set_backtrace(e.backtrace.grep_v(/\A:/))
           $stderr.write(e.full_message(highlight: false)) unless $VERBOSE.nil?
         end

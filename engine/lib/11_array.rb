@@ -154,12 +154,14 @@ class Array
     from = sequence.begin
     to = sequence.end
     open = sequence.exclude_end? && !to.nil?
+    from = from.nil? ? nil : __int(from)
+    to = to.nil? ? nil : __int(to)
     if step < 0
-      to = __int(to) + 1 if open
+      to += 1 if open
       from, to, open = to, from, false
     end
-    from = from.nil? ? 0 : __int(from)
-    to = to.nil? ? -1 : __int(to)
+    from ||= 0
+    to ||= -1
     # Steps over items ask for a range inside the array.
     strict = step < -1 || step > 1
     from += size if from < 0
@@ -336,7 +338,13 @@ class Array
     best
   end
 
-  def minmax = block_given? ? super : [min, max]
+  # CRuby looks for the largest first, which shows in what is compared when that fails.
+  def minmax
+    return super if block_given?
+
+    most = max
+    [min, most]
+  end
 
   def sort_by!(&block)
     return to_enum(:sort_by!) { size } unless block
@@ -377,7 +385,7 @@ class Array
     nil
   end
 
-  def __zip(*others)
+  def __zip(*others, &block)
     others.map! do |other|
       list = __try_array(other)
       next list if list
@@ -393,14 +401,18 @@ class Array
       list
     end
     out = []
+    spread = block && block.arity > 1
     i = 0
     while i < __size
       row = [__at(i)]
       others.each { |list| row << list.__at(i) }
-      block_given? ? yield(row) : out << row
+      if spread then yield(*row)
+      elsif block then yield(row)
+      else out << row
+      end
       i += 1
     end
-    block_given? ? nil : out
+    block ? nil : out
   end
 
   def __product(*others)

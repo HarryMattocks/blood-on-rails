@@ -139,14 +139,14 @@ class << ENV
   end
 
   def replace(hash)
-    left = keys.map(&:b)
+    left = keys.to_h { |name| [name.b, name] }
     return self if equal?(hash)
 
     __to_hash(hash).each do |name, value|
       self[name] = value
       left.delete(__to_string(name).b)
     end
-    left.each { |name| delete(name) }
+    left.each_value { |name| delete(name) }
     self
   end
 

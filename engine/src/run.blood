@@ -178,6 +178,7 @@ fn Vm.bind(mut vm: Vm, s: u32, e: u64, first: u64, argc: u64, kw: u64, blk: u64,
         for i in 0..lead { vm.envs[ei].v[i] = vm.st[first + i] }
         return 0
     }
+    if kw != UNDEF && vm.iseqs[si].flags & 2 != 0 && vm.hshs[slot(kw)].live > 0 { vm.bad_args(si, ei, "no keywords accepted")? }
     let args: Vec<u64> = []
     for i in 0..argc { args.push(vm.st[first + i]) }
     let posts = vm.iseqs[si].posts.to_u64()
@@ -191,7 +192,9 @@ fn Vm.bind(mut vm: Vm, s: u32, e: u64, first: u64, argc: u64, kw: u64, blk: u64,
     }
     // A block given one array spreads it over its parameters.
     if lenient && args.len() == 1 && (lead + posts > 1 || nopt > 0 && lead + posts + nopt > 1 || (lead + posts > 0 || nopt > 0) && rest != 0 || lead == 1 && vm.iseqs[si].flags & 1 == 0 && takes_kw == false) {
-        let a = vm.try_array(args[0])?
+        // Its to_ary may run while only this function knows the scope.
+        vm.hold_on(e)
+        let a = vm.check_array(args[0])?
         if a != NIL { args = vm.arrs[slot(a)].v.clone() }
     }
     let n = args.len()
@@ -360,7 +363,10 @@ pub fn Vm.enter_proc(mut vm: Vm, p: u64, me: u64, m: u32, at: u64, first: u64, a
     let meth = if m == 0 { d.meth } else { m }
     let scope = if cref == 0 { d.cref } else { cref }
     let e = vm.env_new(s, d.env, blk, serial, home, self_, meth, scope)
-    let pc = vm.bind(s, e, first, argc, kw, blk, !lambda)?
+    // Several values that Enumerable packed into one spread over a lambda's parameters too.
+    let packed = argc == 1 && vm.spread != NIL && vm.st[first] == vm.spread && flags & F_LAMBDA == 0
+    if packed && !vm.in_engine(s) { vm.spread = NIL }
+    let pc = vm.bind(s, e, first, argc, kw, blk, !lambda || packed)?
     vm.st.truncate(at)
     if vm.frames.len() > 10000 { vm.raise("SystemStackError", "stack level too deep")? }
     vm.frames.push(Frame { iseq: s, pc, base: at.to_u32(), me: self_, env: e, meth, cref: scope, serial, home,
@@ -739,11 +745,6 @@ pub fn Vm.to_hash(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     if kind(v) == K_HASH { v } else { vm.want_hash(v)? }
 }
 
-/// `v` if it is an array, what its to_ary gives, or nil.
-pub fn Vm.try_array(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
-    if kind(v) == K_ARRAY { return v }
-    NIL
-}
 
 // ---------- constants ----------
 
@@ -1202,8 +1203,7 @@ fn Vm.splat(mut vm: Vm, v: u64) -> Vec<u64> needs { Os } fails { Rb } {
 
 pub fn Vm.to_ary(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     if kind(v) == K_ARRAY { return v }
-    if kind(v) != K_OBJECT || vm.find(vm.class_of(v), vm.n.to_ary, 0) == 0 { return NIL }
-    vm.call(v, vm.n.to_ary, [], NIL)?
+    vm.check_array(v)?
 }
 
 pub fn Vm.case_eq(mut vm: Vm, pattern: u64, target: u64) -> bool needs { Os } fails { Rb } {

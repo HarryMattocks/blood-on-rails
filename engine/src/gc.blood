@@ -45,7 +45,7 @@ fn Vm.gc_note(mut vm: Vm, began: u64, marked: u64) needs { Os } {
 fn Vm.gc_slots(vm: Vm) -> (u64, u64) {
     let free: u64 = 0
     for l in vm.heap.free { free = free + l.len() }
-    let slots = vm.strs.len() + vm.arrs.len() + vm.hshs.len() + vm.objs.len() + vm.rngs.len() + vm.prcs.len() + vm.mths.len() + vm.regs.len() + vm.mats.len() + vm.flts.len() + vm.bigs.len() + vm.envs.len()
+    let slots = vm.classes.len() + vm.strs.len() + vm.arrs.len() + vm.hshs.len() + vm.objs.len() + vm.rngs.len() + vm.prcs.len() + vm.mths.len() + vm.regs.len() + vm.mats.len() + vm.flts.len() + vm.bigs.len() + vm.envs.len()
     (slots, free)
 }
 
@@ -78,7 +78,8 @@ fn gc_numbers(mut vm: Vm, a: Args) -> u64 {
     let (slots, free) = vm.gc_slots()
     let t = vm.heap.tally
     let out: Vec<u64> = []
-    for n in [slots, free, vm.heap.live, vm.weak.due.len(), t.bulk * 64, t.marking, t.sweeping] { out.push(int(n.to_i64())) }
+    let made = vm.heap.tally.made + vm.heap.born - vm.heap.tally.bulk
+    for n in [slots, free, vm.heap.live, vm.weak.due.len(), t.bulk * 64, t.marking, t.sweeping, made] { out.push(int(n.to_i64())) }
     vm.arr_new(move out)
 }
 

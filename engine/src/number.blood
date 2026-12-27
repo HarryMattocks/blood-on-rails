@@ -90,7 +90,7 @@ fn num_name(mut vm: Vm, a: Args) -> u64 {
 
 /// How messages name a value: nil, true, false, symbols and numbers as they are written, others by class.
 pub fn Vm.kind_name(mut vm: Vm, v: u64) -> str needs { Os } fails { Rb } {
-    match v { NIL => "nil", TRUE => "true", FALSE => "false",  _ => if is_int(v) || is_float(v) || kind(v) == K_SYM { vm.inspect(v)? } else { vm.class_name(vm.real_class(v)) } }
+    match v { NIL => "nil", TRUE => "true", FALSE => "false",  _ => if is_int(v) || is_float(v) || kind(v) == K_SYM { vm.inspect(v)? } else { vm.class_shown(v)? } }
 }
 
 /// rb: Integer#==/1 Integer#===/1 Float#==/1 Float#===/1

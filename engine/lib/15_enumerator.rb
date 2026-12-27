@@ -80,7 +80,7 @@ class Enumerator
     raise ArgumentError, "no block given" unless block
 
     __check_frozen
-    size = __int(size) unless size.nil? || size.respond_to?(:call) || (Float === size && size.infinite? == 1)
+    size = __whole(size) unless size.nil? || size.respond_to?(:call) || (Float === size && size.infinite? == 1)
     __setup(Generator.new(&block), :each, [], {}, size)
   end
 
@@ -177,7 +177,7 @@ class Enumerator
   end
   alias each_with_object with_object
 
-  def +(other) = Chain.new(self, other)
+  def +(other) = Chain.__over(self, other)
 
   def inspect
     return __shown("#<#{self.class}: uninitialized>") unless @__name
@@ -211,13 +211,15 @@ class Enumerator
 
   def next = Enumerable.__one(next_values)
 
-  def peek_values
+  def peek_values = __peek_values.dup
+
+  def __peek_values
     __check_frozen
     @__ahead ||= __next_values
   end
 
   def peek
-    values = peek_values
+    values = __peek_values
     values.__size > 1 ? values.dup : values.__at(0)
   end
 
@@ -276,6 +278,11 @@ class Enumerator
   end
 
   class Chain < Enumerator
+    def self.__over(*parts)
+      chain = new(*parts)
+      parts.any?(Lazy) ? chain.lazy : chain
+    end
+
     def initialize(*parts)
       __check_frozen
       @__parts = parts.freeze
@@ -410,17 +417,35 @@ class Enumerator
     def each(&block)
       return self unless block
 
-      if @end.nil? && !(Float === @begin || Float === @step)
-        i = @begin
+      step = @step
+      if !(Complex === step) && (Float === @begin || Float === @end || Float === step)
+        top = @end.nil? ? (step < 0 ? -Float::INFINITY : Float::INFINITY) : Float(@end)
+        Float(@begin).__float_each(top, Float(step), @__open, &block)
+        return self
+      end
+      i = @begin
+      if @end.nil?
         while true
           yield i
-          i += @step
+          i += step
         end
       end
-      if @step == 0 && !(Float === @begin || Float === @end || Float === @step)
-        yield @begin while true
+      if step == 0
+        yield i while true
       end
-      @begin.__steps(@end, @step, @__open, &block)
+      last = i + step * (@end - i).div(step)
+      last -= step if @__open && last == @end
+      if step < 0
+        while i >= last
+          yield i
+          i += step
+        end
+      else
+        while last >= i
+          yield i
+          i += step
+        end
+      end
       self
     end
 
@@ -449,6 +474,7 @@ class Enumerator
       end
       n = __int(n)
       raise ArgumentError, "attempt to take negative size" if n < 0
+      raise ArgumentError, "array size too big" if @end.nil? && n > 1152921504606846975
 
       __take(n)
     end
@@ -520,11 +546,15 @@ class Enumerator
         @stop = false
       end
 
+      # The last value a step made, which the source's `each` gets back from its block.
+      attr_reader :value
+
       # Take a value through the steps from `i` on. False when the walk is over.
       # `packed` says that the value is several, which a block gets as several.
       def go(i, value, packed)
         steps = @steps
         while i < steps.__size
+          @value = value
           step = steps.__at(i)
           case step.kind
           when :map
@@ -621,6 +651,7 @@ class Enumerator
           end
           i += 1
         end
+        @value = value
         @out << value
         !@stop
       end
@@ -669,7 +700,11 @@ class Enumerator
       return nil if @__steps.any? { |step| step.kind == :take && step.value == 0 }
 
       walk = Walk.new(@__steps, Yielder.new(&block))
-      @__source.each { |*x| break unless walk.go(0, x.__size > 1 ? x : x.__at(0), x.__size > 1) }
+      @__source.each do |*x|
+        break unless walk.go(0, x.__size > 1 ? x : x.__at(0), x.__size > 1)
+
+        walk.value
+      end
     end
 
     def size
@@ -797,5 +832,5 @@ module Kernel
 end
 
 module Enumerable
-  def chain(*others) = Enumerator::Chain.new(self, *others)
+  def chain(*others) = Enumerator::Chain.__over(self, *others)
 end

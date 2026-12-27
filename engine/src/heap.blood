@@ -253,6 +253,7 @@ fn Vm.mark_roots(mut vm: Vm) needs { Os } {
     for p in vm.pending { vm.heap.mark(p.val) }
     vm.heap.mark(vm.now.val)
     vm.heap.mark(vm.main)
+    vm.heap.mark(vm.spread)
     vm.io_marks()
     vm.capi_marks()
     for c in vm.classes {

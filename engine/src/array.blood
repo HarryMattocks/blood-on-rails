@@ -350,6 +350,8 @@ fn arr_values_at(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         if is_int(k) { out.push(vm.arr_entry(me, to_int(k))); continue }
         let c = vm.cover(k, size, true)?
         if c.hit {
+            let last = out.len().to_i64() + c.n - 1
+            if c.from + c.n > size && last >= ARY_MAX { vm.raise("IndexError", "index $last too big")? }
             vm.room(c.n)?
             for j in c.from..c.from + c.n { out.push(vm.arr_entry(me, j)) }
         } else { let at = vm.want_int(k)?; out.push(vm.arr_entry(me, at)) }
@@ -799,11 +801,20 @@ pub fn Vm.sign(mut vm: Vm, r: u64, x: u64, y: u64) -> i64 needs { Os } fails { R
     0
 }
 pub fn Vm.not_comparable(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } fails { Rb } {
-    let what = if is_int(y) || is_float(y) || kind(y) == K_SPECIAL || kind(y) == K_SYM { vm.inspect(y)? } else { vm.class_name(vm.real_class(y)) }
-    vm.raise("ArgumentError", "comparison of ${vm.class_name(vm.real_class(x))} with $what failed")?
+    let what = if is_int(y) || is_float(y) || kind(y) == K_SPECIAL || kind(y) == K_SYM { vm.inspect(y)? } else { vm.class_shown(y)? }
+    vm.raise("ArgumentError", "comparison of ${vm.class_shown(x)?} with $what failed")?
+}
+/// A value's class as messages name it: by the class's own `to_s`, if the program gave it one.
+pub fn Vm.class_shown(mut vm: Vm, v: u64) -> str needs { Os } fails { Rb } {
+    let c = vm.real_class(v)
+    let to_s = vm.intern("to_s")
+    let m = vm.find(vm.class_of(cls_val(c)), to_s, 0)
+    if m == 0 || vm.methods[m.to_u64()].how == .Native { return vm.class_name(c) }
+    let t = vm.call(cls_val(c), to_s, [], NIL)?
+    if kind(t) == K_STR { vm.lossy(t) } else { vm.any_to_s(cls_val(c)) }
 }
 /// rb: Array#hash/0
-fn arr_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.code_value(vm.arr_code(vm.st[a.at])?) }
+fn arr_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let c = vm.arr_code(vm.st[a.at])?; vm.code_out(c) }
 
 // ---------- sorting ----------
 
@@ -1053,7 +1064,7 @@ fn Vm.extreme(mut vm: Vm, v: u64, want: i64) -> u64 needs { Os } fails { Rb } {
     let i: u64 = 1
     while i < vm.arrs[s].v.len() {
         let x = vm.arrs[s].v[i]
-        if vm.compare(x, best)? == want { best = x; vm.hold_on(x) }
+        if vm.compare(best, x)? == -want { best = x; vm.hold_on(x) }
         i = i + 1
     }
     best
@@ -1274,6 +1285,7 @@ fn arr_flatten(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 /// rb: Array#flatten!/-1
 fn arr_flatten_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.expect(a, 0, 1)?
     let v = vm.st[a.at]
     vm.arr_writable(v)?
     let depth = vm.flat_depth(a)?
@@ -1350,7 +1362,7 @@ fn arr_to_h(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 /// Put a `[key, value]` in a hash. `i` is its place for error messages, or negative.
 pub fn Vm.add_pair(mut vm: Vm, h: u64, x: u64, i: i64) needs { Os } fails { Rb } {
     let p = vm.check_array(x)?
-    if p == NIL { vm.raise("TypeError", "wrong element type ${vm.class_name(vm.real_class(x))}${if i < 0 { "" } else { " at $i" }} (expected array)")? }
+    if p == NIL { vm.raise("TypeError", "wrong element type ${if i < 0 { vm.type_name(x) } else { "${vm.class_name(vm.real_class(x))} at $i" }} (expected array)")? }
     let n = vm.count_of(p)
     if n != 2 { vm.raise("ArgumentError", if i < 0 { "element has wrong array length (expected 2, was $n)" } else { "wrong array length at $i (expected 2, was $n)" })? }
     vm.hold_on(p)
@@ -1358,6 +1370,33 @@ pub fn Vm.add_pair(mut vm: Vm, h: u64, x: u64, i: i64) needs { Os } fails { Rb }
 }
 
 // ---------- sum and join ----------
+
+/// Fold with a method from a place on: the place, what there is so far, the name.
+/// rb: Array#__fold_from/3
+fn arr_fold(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = slot(vm.st[a.at])
+    let i = to_int(vm.st[a.at + 1]).to_u64()
+    let memo = vm.st[a.at + 2]
+    let op = slot(vm.st[a.at + 3]).to_u32()
+    let plus = vm.intern("+")
+    let own = vm.methods[vm.find(vm.c.integer, plus, 0).to_u64()].how == .Native
+    let base = vm.heap.held.len()
+    while i < vm.arrs[me].v.len() {
+        let x = vm.arrs[me].v[i]
+        i = i + 1
+        if op == plus && own && is_int(memo) && is_int(x) && fits(to_int(memo) + to_int(x)) { memo = int(to_int(memo) + to_int(x)); continue }
+        let at = vm.st.len()
+        vm.push(memo)
+        vm.push(x)
+        let stop = vm.frames.len()
+        vm.send(op, at, 1, UNDEF, NIL, false)?
+        memo = vm.settle(stop)?
+        // Nothing but the last result has to outlive its step.
+        vm.heap.held.truncate(base)
+        vm.hold_on(memo)
+    }
+    memo
+}
 
 /// rb: Array#sum/-1
 fn arr_sum(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
@@ -1453,30 +1492,52 @@ fn Vm.join(mut vm: Vm, list: u64, sep: u64) -> u64 needs { Os } fails { Rb } {
     let r = vm.str_with([], ASCII)
     if vm.arrs[slot(list)].v.len() == 0 { return r }
     let between = if sep == NIL { NIL } else { vm.want_str(sep)? }
-    let first = true
+    // The strings the list starts with. A conversion may change the list, so they are added after the first one.
+    let lead: u64 = 0
+    while lead < vm.arrs[slot(list)].v.len() {
+        let x = vm.arrs[slot(list)].v[lead]
+        if kind(x) != K_STR { let _ = vm.check_string(x)?; break }
+        lead = lead + 1
+    }
+    let i: u64 = 0
+    while i < std.num.min(lead, vm.arrs[slot(list)].v.len()) {
+        let x = vm.arrs[slot(list)].v[i]
+        if kind(x) != K_STR { break }
+        if i > 0 && between != NIL { vm.join_add(r, between, false)? }
+        vm.join_add(r, x, i == 0)?
+        i = i + 1
+    }
+    let first = i == 0
     let base = vm.showing.len()
-    try { vm.join_in(r, list, between, mut first)? } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
+    try { vm.join_in(r, list, between, i, mut first)? } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
     r
 }
-fn Vm.join_in(mut vm: Vm, r: u64, list: u64, sep: u64, mut first: bool) needs { Os } fails { Rb } {
-    if vm.showing.contains(busy(list, B_ONE)) { vm.raise("ArgumentError", "recursive array join")? }
+fn Vm.join_in(mut vm: Vm, r: u64, list: u64, sep: u64, from: u64, mut first: bool) needs { Os } fails { Rb } {
     vm.not_too_deep()?
-    vm.showing.push(busy(list, B_ONE))
-    let i: u64 = 0
+    let i = from
     while i < vm.arrs[slot(list)].v.len() {
         if i > 0 && sep != NIL { vm.join_add(r, sep, false) ? }
         let x = vm.arrs[slot(list)].v[i]
         i = i + 1
-        let s = if kind(x) == K_STR { x } else { vm.check_string(x)? }
+        let sub = if kind(x) == K_ARRAY { x } else { NIL }
+        let s = if kind(x) == K_STR { x } else if sub != NIL { NIL } else { vm.check_string(x)? }
         if s == NIL {
-            let sub = vm.check_array(x)?
-            if sub != NIL { vm.hold_on(sub); first = false; vm.join_in(r, sub, sep, mut first)?; continue }
+            if sub == NIL { sub = vm.check_array(x)? }
+            if sub != NIL {
+                // An object whose to_ary makes a new list each time is known by itself.
+                if x == list || vm.showing.contains(busy(x, B_ONE)) { vm.raise("ArgumentError", "recursive array join")? }
+                vm.hold_on(sub)
+                first = false
+                vm.showing.push(busy(x, B_ONE))
+                vm.join_in(r, sub, sep, 0, mut first)?
+                vm.showing.truncate(vm.showing.len() - 1)
+                continue
+            }
             s = vm.plain_text(x)?
         }
         vm.join_add(r, s, first)?
         first = false
     }
-    vm.showing.truncate(vm.showing.len() - 1)
 }
 /// Add a string to the result. The first one decides the encoding.
 fn Vm.join_add(mut vm: Vm, r: u64, s: u64, first: bool) needs { Os } fails { Rb } {
@@ -1496,7 +1557,7 @@ fn arr_pick(mut vm: Vm, a: Args) -> u64 {
 }
 /// An argument as a whole number, converting as built-ins do.
 /// rb: -Kernel#__int/1
-fn k_int(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { int(vm.want_int(vm.st[a.at + 1])?) }
+fn k_int(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let n = vm.want_int(vm.st[a.at + 1])?; vm.num(n) }
 /// The object as an array, if it is one and walks as arrays do.
 /// rb: -Kernel#__array/0
 fn k_array(mut vm: Vm, a: Args) -> u64 {
@@ -1547,6 +1608,19 @@ fn k_sign(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { int(vm.sign(vm
 /// rb: -Kernel#__compare/2
 fn k_compare(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { int(vm.compare(vm.st[a.at + 1], vm.st[a.at + 2])?) }
 /// Whether `each` is the one of Array, Hash or Range, which gives a block one value at a time.
+/// What `each` yielded, as one value. Several become a list, which spreads over the parameters of a lambda it is yielded to.
+/// rb: Enumerable.__one/1
+fn enum_one(mut vm: Vm, a: Args) -> u64 {
+    let list = vm.st[a.at + 1]
+    let n = vm.arrs[slot(list)].v.len()
+    if n > 1 { vm.spread = list; return list }
+    let x = if n == 1 { vm.arrs[slot(list)].v[0] } else { NIL }
+    // On its own a list counts as one value, wherever it came from.
+    if x == vm.spread { vm.spread = NIL }
+    x
+}
+/// rb: Enumerable.__packed?/1
+fn enum_packed(mut vm: Vm, a: Args) -> u64 { of_bool(vm.spread != NIL && vm.st[a.at + 1] == vm.spread) }
 /// rb: -Kernel#__yields_one?/0
 fn k_yields_one(mut vm: Vm, a: Args) -> u64 {
     let k = kind(vm.st[a.at])

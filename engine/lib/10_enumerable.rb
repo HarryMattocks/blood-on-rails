@@ -8,7 +8,7 @@ module Comparable
 
   def clamp(low, high = (range = true))
     if range
-      raise TypeError, "wrong argument type #{Array.__kind(low)} (expected Range)" unless Range === low
+      raise TypeError, "wrong argument type #{Array.__kind(low)} (expected Range)" unless Range === low || (low.respond_to?(:begin) && low.respond_to?(:end) && low.respond_to?(:exclude_end?))
       raise ArgumentError, "cannot clamp with an exclusive range" if low.exclude_end? && !low.end.nil?
 
       low, high = low.begin, low.end
@@ -40,26 +40,39 @@ module Kernel
     defined?(Warning) ? Warning.warn(text) : $stderr.write(text)
   end
 
-  def __no_key(hash, key) = raise(KeyError.new("key not found: #{key.inspect}", receiver: hash, key: key))
+  def __no_key(hash, key)
+    shown = begin
+      key.inspect
+    rescue Exception
+      Kernel.instance_method(:to_s).bind_call(key)
+    end
+    shown = "#{shown[0, 62]}..." if shown.size > 65
+    raise KeyError.new("key not found: #{shown}", receiver: hash, key: key)
+  end
 end
 
 module Enumerable
   # An `each` may yield several values, which most methods here take as one array and a few pass on as they are.
   # `__array` is the array itself when a plain one can be walked by place, which is much faster than a block in a block.
 
-  def self.__one(args) = args.__size > 1 ? args : args.__at(0)
-
   def __each_one(*args, **opts, &block)
     return each(&block) if __yields_one? && args.empty?
 
-    each(*args, **opts) { |*x| yield(x.__size > 1 ? x : x.__at(0)) }
+    each(*args, **opts) { |*x| yield(Enumerable.__one(x)); nil }
+  end
+
+  # For the methods that tell `each` what their block returned.
+  def __pass_each(*args, **opts, &block)
+    return each(&block) if __yields_one? && args.empty?
+
+    each(*args, **opts) { |*x| yield(Enumerable.__one(x)) }
   end
 
   def __size_or_nil = respond_to?(:size, true) ? size : nil
 
   def to_a(*args, **opts)
     out = []
-    __each_one(*args, **opts) { |x| out << x; nil }
+    __each_one(*args, **opts) { |x| out << x }
     out
   end
   alias entries to_a
@@ -74,10 +87,9 @@ module Enumerable
       if Hash === self && block.lambda? && !block.arity.between?(-2, 1) then each { |x| out << yield(x[0], x[1]) }
       else each { |x| out << yield(x) }
       end
-    elsif !block.lambda? && block.arity == 1 then each { |x| out << yield(x) }
-    elsif !block.lambda? && block.arity == 2 then each { |x, y| out << yield(x, y) }
-    elsif block.lambda? && block.arity == -2 then each(&->(x, *more) { out << yield(x, *more) })
-    else each { |*x| out << yield(*x) }
+    elsif !block.lambda? && block.arity == 1 then each { |x| out << yield(x); nil }
+    elsif !block.lambda? && block.arity == 2 then each { |x, y| out << yield(x, y); nil }
+    else each { |*x| out << yield(*x); nil }
     end
     out
   end
@@ -99,6 +111,7 @@ module Enumerable
     each do |*x|
       r = yield(*x)
       (more = __try_array(r)) ? out.concat(more) : out << r
+      nil
     end
     out
   end
@@ -125,7 +138,7 @@ module Enumerable
         i += 1
       end
     elsif __yields_one? then each { |x| (r = yield(x)) && out << r }
-    else each { |*x| (r = yield(*x)) && out << r }
+    else each { |*x| (r = yield(*x)) && out << r; nil }
     end
     out
   end
@@ -181,7 +194,7 @@ module Enumerable
       end
       return self
     end
-    __each_one(*args) do |x|
+    __pass_each(*args) do |x|
       n = i
       i += 1
       yield x, n
@@ -198,7 +211,7 @@ module Enumerable
         yield list.__at(i), memo
         i += 1
       end
-    else __each_one { |x| yield x, memo }
+    else __pass_each { |x| yield x, memo }
     end
     memo
   end
@@ -265,6 +278,9 @@ module Enumerable
   alias reduce inject
 
   def __fold(first, memo, op)
+    if (list = __array)
+      return first ? list.__fold_from(1, list.__at(0), op) : list.__fold_from(0, memo, op)
+    end
     memo = nil if first
     __each_one do |x|
       if first
@@ -284,7 +300,7 @@ module Enumerable
 
     state = [init, 0.0, Float === init, nil]
     if block_given?
-      __each_one { |x| state.__sum_step(yield(x)) }
+      each { |*x| state.__sum_step(yield(x.__size > 1 ? x : x.__at(0))); nil }
     else __each_one { |x| state.__sum_step(x) }
     end
     state.__sum_end
@@ -297,7 +313,7 @@ module Enumerable
       __each_one { |x| n += 1 if x == value }
     elsif !block_given? then each { n += 1 }
     elsif __yields_one? then each { |x| n += 1 if yield(x) }
-    else each { |*x| n += 1 if yield(*x) }
+    else each { |*x| n += 1 if yield(*x); nil }
     end
     n
   end
@@ -309,6 +325,7 @@ module Enumerable
     end
     n = __int(n)
     raise ArgumentError, "attempt to take negative size" if n < 0
+    raise ArgumentError, "array size too big" if n > 1152921504606846975
 
     __take(n)
   end
@@ -316,6 +333,7 @@ module Enumerable
   def take(n)
     n = __int(n)
     raise ArgumentError, "attempt to take negative size" if n < 0
+    raise ArgumentError, "array size too big" if n > 1152921504606846975
 
     __take(n)
   end
@@ -335,7 +353,7 @@ module Enumerable
     return to_enum(:take_while) unless block_given?
 
     out = []
-    each { |*x| break unless yield(*x); out << Enumerable.__one(x) }
+    each { |*x| break unless yield(*x); out << Enumerable.__one(x); nil }
     out
   end
 
@@ -402,6 +420,7 @@ module Enumerable
       return false if found
 
       found = true
+      nil
     end
     found
   end
@@ -552,14 +571,16 @@ module Enumerable
       into.__check
     end
     out = none ? {} : into
-    __each_one { |x| out.__tally(x) }
+    if (list = __array) then list.__tally_into(out)
+    else __each_one { |x| out.__tally(x) }
+    end
     out
   end
 
   def to_h(*args)
     out = {}
-    if !block_given? then __each_one(*args) { |x| out.__add_pair(x) }
-    else each(*args) { |*x| out.__add_pair(yield(*x)) }
+    if !block_given? then __pass_each(*args) { |x| out.__add_pair(x); out }
+    else each(*args) { |*x| out.__add_pair(yield(*x)); out }
     end
     out
   end
@@ -567,7 +588,7 @@ module Enumerable
   def uniq
     seen = {}
     if !block_given? then __each_one { |x| seen.__first(x, x) }
-    else each { |*x| seen.__first(yield(*x), Enumerable.__one(x)) }
+    else each { |*x| seen.__first(yield(*x), Enumerable.__one(x)); nil }
     end
     seen.values
   end
@@ -599,8 +620,7 @@ module Enumerable
       end
       i += 1
       if out then out << row
-      elsif row.__size == 1 then yield x
-      else yield row
+      else yield Enumerable.__one(row)
       end
     end
     out
@@ -623,7 +643,7 @@ module Enumerable
       return self
     end
     part = []
-    __each_one do |x|
+    __pass_each do |x|
       part << x
       if part.__size == n
         full = part
@@ -640,8 +660,16 @@ module Enumerable
     raise ArgumentError, "invalid size" if n <= 0
     return to_enum(:each_cons, n) { (s = __size_or_nil) && [s - n + 1, 0].max } unless block_given?
 
+    if (list = __array)
+      i = 0
+      while i + n <= list.__size
+        yield list[i, n]
+        i += 1
+      end
+      return self
+    end
     part = []
-    __each_one do |x|
+    __pass_each do |x|
       part.shift if part.__size == n
       part << x
       yield part.dup if part.__size == n
@@ -663,13 +691,15 @@ module Enumerable
       return nil if n <= 0
     end
     seen = []
-    __each_one { |x| seen << x; yield x }
+    several = []
+    __each_one { |x| seen << x; several << Enumerable.__packed?(x); yield x }
     return nil if seen.empty?
 
     while n.nil? || (n -= 1) > 0
       i = 0
       while i < seen.__size
-        yield seen.__at(i)
+        x = seen.__at(i)
+        yield several.__at(i) ? Enumerable.__one(x) : x
         i += 1
       end
     end
@@ -780,17 +810,16 @@ module Enumerable
     out
   end
 
-  def grep(pattern, &block)
-    __grep(pattern, true, block)
-  end
+  def grep(pattern, &) = __grep(pattern, true, &)
+  def grep_v(pattern, &) = __grep(pattern, false, &)
 
-  def grep_v(pattern, &block)
-    __grep(pattern, false, block)
-  end
-
-  def __grep(pattern, want, block)
+  def __grep(pattern, want)
     out = []
-    if block then __each_one { |x| out << block.call(x) if (pattern === x ? true : false) == want }
+    if block_given?
+      __each_one do |x|
+        several = Enumerable.__packed?(x)
+        out << yield(several ? Enumerable.__one(x) : x) if (pattern === x ? true : false) == want
+      end
     elsif Regexp === pattern && pattern.method(:===).owner == Regexp
       # Without a block `$~` stays as it was.
       __each_one do |x|

@@ -34,7 +34,7 @@ module Kernel
       error = e
     end
     status, signal = __finish(error)
-    ObjectSpace.__finalize(ObjectSpace.__finals)
+    ObjectSpace.__finalize_all
     signal ? -signal : status & 255
   end
 

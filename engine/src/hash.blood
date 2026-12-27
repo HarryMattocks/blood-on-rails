@@ -21,6 +21,9 @@ pub fn Vm.code_value(vm: Vm, code: u64) -> u64 { int(code.to_i64()) }
 /// Where the search for a code starts. Codes that a program made up may differ in any of their bits.
 @inline fn spot(code: u64, mask: u64) -> u64 { mix(code) & mask }
 
+/// A code as `hash` returns it. That it met itself is remembered for whoever asked from further out, past Ruby code.
+fn Vm.code_out(mut vm: Vm, code: u64) -> u64 { vm.looped = code == LOOPS; vm.code_value(if code == LOOPS { 0 } else { code }) }
+
 /// What a list or hash that contains itself has for a code, on its way to the outermost one.
 const LOOPS: u64 = 9223372036854775808
 
@@ -66,8 +69,10 @@ fn Vm.code_in(mut vm: Vm, k: u64) -> u64 needs { Os } fails { Rb } {
         vm.showing.truncate(base)
         return h
     }
+    vm.looped = false
     let r = try { vm.call(k, vm.n.hash, [], NIL)? } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
     vm.showing.truncate(base)
+    if vm.looped { vm.looped = false; return LOOPS }
     if is_int(r) { to_int(r).to_u64() } else if kind(r) == K_BIG { hash_bytes(vm.bigs[slot(r)].to_str_radix(16)) >> 2 } else { vm.want_int(r)?.to_u64() }
 }
 /// The code of an array from its items.
@@ -109,6 +114,11 @@ pub fn Vm.hsh_code(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
         let c = vm.hshs[s].codes[i]
         let x = vm.hshs[s].vals[i]
         i = i + 1
+        // The stored code of a key may be from before it came to hold this hash.
+        if deep(k) {
+            c = try { vm.code_in(k)? } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
+            if c == LOOPS { vm.showing.truncate(base); return LOOPS }
+        }
         let d = try { vm.code_in(x)? } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
         if d == LOOPS { vm.showing.truncate(base); return LOOPS }
         h = h ^ mix(c ^ mix(d))
@@ -134,6 +144,19 @@ pub fn Vm.eql(mut vm: Vm, a: u64, b: u64) -> bool needs { Os } fails { Rb } {
     }
     vm.eql_kind(a, b)?
 }
+fn Vm.rng_same(mut vm: Vm, a: u64, b: u64) -> bool needs { Os } fails { Rb } {
+    let p = slot(a)
+    let q = slot(b)
+    if vm.rngs[p].open != vm.rngs[q].open { return false }
+    if vm.comparing(a, b, B_EQL) { return true }
+    vm.not_too_deep()?
+    let base = vm.showing.len()
+    vm.showing.push(busy(a, B_EQL))
+    vm.showing.push(busy(b, B_EQL))
+    let r = try { vm.eql(vm.rngs[p].a, vm.rngs[q].a)? && vm.eql(vm.rngs[p].b, vm.rngs[q].b)? } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
+    vm.showing.truncate(base)
+    r
+}
 /// `eql?` as the built-in classes define it.
 pub fn Vm.eql_kind(mut vm: Vm, a: u64, b: u64) -> bool needs { Os } fails { Rb } {
     if is_float(a) { return is_float(b) && vm.to_f(a) == vm.to_f(b) }
@@ -147,7 +170,7 @@ pub fn Vm.eql_kind(mut vm: Vm, a: u64, b: u64) -> bool needs { Os } fails { Rb }
         K_BIG => vm.bigs[slot(a)] == vm.bigs[slot(b)],
         K_ARRAY => vm.arr_same(a, b, true)?,
         K_HASH => vm.hash_same(a, b, true)?,
-        K_RANGE => vm.rngs[slot(a)].open == vm.rngs[slot(b)].open && vm.eql(vm.rngs[slot(a)].a, vm.rngs[slot(b)].a)? && vm.eql(vm.rngs[slot(a)].b, vm.rngs[slot(b)].b)?,
+        K_RANGE => vm.rng_same(a, b)?,
         K_METHOD => vm.same_method(a, b),
         K_PROC | K_REGEXP | K_MATCH => truthy(vm.call(a, vm.n.eql, [b], NIL)?),
         _ => false,
@@ -294,10 +317,22 @@ fn Vm.hash_add(mut vm: Vm, h: u64, k: u64, v: u64, code: u64) needs { Os } fails
     if vm.hshs[s].walks > 0 { vm.raise("RuntimeError", "can't add a new key into hash during iteration")? }
     let key = k
     if kind(k) == K_STR && !vm.strs[slot(k)].frozen && !vm.hshs[s].by_id && vm.hshs[s].weak == 0 {
-        key = vm.str_copy(k)
-        vm.strs[slot(key)].frozen = true
+        let bare = vm.strs[slot(k)].cls == 0 && !vm.extra.contains(k)
+        if bare { key = vm.kept_for(k, code) }
+        if key == k {
+            key = vm.str_copy(k)
+            vm.strs[slot(key)].frozen = true
+            if bare { vm.text.kept.insert(code, key) }
+        }
     }
     vm.hshs[s].add(key, v, code)
+}
+/// The one frozen string with the text of a plain one, if there is one so far, else the string itself.
+fn Vm.kept_for(vm: Vm, v: u64, code: u64) -> u64 {
+    if vm.text.kept.lookup(code) is .Some(old) {
+        if vm.strs[slot(old)].enc == vm.strs[slot(v)].enc && std.bytes.eq(vm.strs[slot(old)].b, vm.strs[slot(v)].b) { return old }
+    }
+    v
 }
 fn Hsh.add(mut h: Hsh, k: u64, v: u64, code: u64) {
     h.keys.push(k)
@@ -611,7 +646,7 @@ fn hash_eq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 /// rb: Array#eql?/1 Hash#eql?/1 Range#eql?/1
 fn coll_eql(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { of_bool(vm.st[a.at] == vm.st[a.at + 1] || vm.eql_kind(vm.st[a.at], vm.st[a.at + 1])?) }
 /// rb: Hash#hash/0
-fn hash_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let c = vm.hsh_code(vm.st[a.at])?; vm.code_value(if c == LOOPS { 0 } else { c }) }
+fn hash_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let c = vm.hsh_code(vm.st[a.at])?; vm.code_out(c) }
 /// rb: Range#hash/0
 fn range_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let c = vm.rng_code(vm.st[a.at])?; vm.code_value(c) }
 /// rb: Hash#to_hash/0
@@ -818,13 +853,18 @@ fn hash_is_kw(mut vm: Vm, a: Args) -> u64 { of_bool(vm.hshs[slot(vm.st[a.at + 1]
 fn hash_as_kw(mut vm: Vm, a: Args) -> u64 { vm.hshs[slot(vm.st[a.at + 1])].kw = true; vm.st[a.at + 1] }
 /// Count one more of a key.
 /// rb: Hash#__tally/1
-fn hash_tally(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let h = vm.st[a.at]
-    let old = vm.hash_at(h, vm.st[a.at + 1])?
+fn hash_tally(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.count_in(vm.st[a.at], vm.st[a.at + 1])?; NIL }
+/// rb: Array#__tally_into/1
+fn arr_tally(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let i: u64 = 0
+    while i < vm.arrs[slot(vm.st[a.at])].v.len() { let x = vm.arrs[slot(vm.st[a.at])].v[i]; vm.count_in(vm.st[a.at + 1], x)?; i = i + 1 }
+    NIL
+}
+fn Vm.count_in(mut vm: Vm, h: u64, x: u64) needs { Os } fails { Rb } {
+    let old = vm.hash_at(h, x)?
     if old != UNDEF && !is_int(old) && kind(old) != K_BIG { vm.raise("TypeError", "wrong argument type ${vm.type_name(old)} (expected Integer)")? }
     let n = if old == UNDEF { int(1) } else if is_int(old) && fits(to_int(old) + 1) { int(to_int(old) + 1) } else { let plus = vm.intern("+"); vm.call(old, plus, [int(1)], NIL)? }
-    vm.hash_put(h, vm.st[a.at + 1], n)?
-    NIL
+    vm.hash_put(h, x, n)?
 }
 /// The key itself that is equal to this one, or nil.
 /// rb: Hash#__own_key/1

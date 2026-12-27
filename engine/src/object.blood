@@ -126,6 +126,8 @@ pub fn Vm.want_name(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
 /// rb: Proc#call/-1 Proc#()/-1 Proc#yield/-1 Proc#===/-1 Proc#[]/-1
 fn proc_call(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let p = vm.st[a.at]
+    // Only a yield spreads what Enumerable packed.
+    vm.spread = NIL
     let kw = vm.take_kw(a.at + 1)
     vm.enter_proc(p, UNDEF, 0, a.at, a.at + 1, vm.st.len() - a.at - 1, kw, a.blk, 0, 0)?
     MOVED

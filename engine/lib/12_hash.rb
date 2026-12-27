@@ -171,8 +171,16 @@ class Hash
     others.each do |other|
       __to_hash(other).each_pair do |k, v|
         old = __find(k, NONE)
-        v = yield(k, old, v) unless NONE.equal?(old)
-        store(k, v)
+        if NONE.equal?(old) then store(k, v)
+        else
+          __walk
+          begin
+            v = yield(k, old, v)
+          ensure
+            __walked
+          end
+          store(k, v) if key?(k)
+        end
       end
     end
     self

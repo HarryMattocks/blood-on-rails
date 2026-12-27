@@ -862,7 +862,7 @@ module Kernel
   # Ends the program in a child that a fork left inside a block or another thread.
   def __end_child(error)
     status, signal = __finish(error)
-    ObjectSpace.__finalize(ObjectSpace.__finals)
+    ObjectSpace.__finalize_all
     Process.__end(signal ? -signal : status & 255)
   end
 

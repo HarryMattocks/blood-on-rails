@@ -131,13 +131,10 @@ fn os_all(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 /// How many slots there are, how many are free, how many of each kind are in use, then classes, modules and scopes.
 /// rb: ObjectSpace.__counts/0
 fn os_counts(mut vm: Vm, a: Args) -> u64 {
-    let total: u64 = vm.classes.len() + vm.envs.len()
-    let free: u64 = vm.heap.free[K_ENV].len()
+    let (total, free) = vm.gc_slots()
     let used: Vec<u64> = []
     for k in VISIBLE {
         let n = vm.slots(k)
-        total = total + n
-        free = free + vm.heap.free[k].len()
         used.push(int((n - vm.heap.free[k].len()).to_i64()))
     }
     let modules: i64 = 0
