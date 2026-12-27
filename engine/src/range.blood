@@ -1,0 +1,128 @@
+/// Range: what does not run a block. The rest is lib/13_range.rb.
+namespace rb
+
+/// rb: Range#begin/0
+fn range_begin(mut vm: Vm, a: Args) -> u64 { vm.rngs[slot(vm.st[a.at])].a }
+/// rb: Range#end/0
+fn range_end(mut vm: Vm, a: Args) -> u64 { vm.rngs[slot(vm.st[a.at])].b }
+/// rb: Range#exclude_end?/0
+fn range_open(mut vm: Vm, a: Args) -> u64 { of_bool(vm.rngs[slot(vm.st[a.at])].open) }
+
+/// rb: -Range#initialize/-1
+fn range_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.expect(a, 2, 3)?
+    let v = vm.st[a.at]
+    let s = slot(v)
+    if vm.rngs[s].state == 0 { vm.frozen_error(v)? }
+    if vm.rngs[s].state != R_NEW { vm.raise("NameError", "`initialize' called twice")? }
+    let x = vm.st[a.at + 1]
+    let y = vm.st[a.at + 2]
+    if !(is_int(x) && is_int(y)) && x != NIL && y != NIL && vm.order_of(x, y)? == NIL { vm.raise("ArgumentError", "bad value for range")? }
+    vm.rngs[s].a = x
+    vm.rngs[s].b = y
+    vm.rngs[s].open = a.n == 3 && truthy(vm.st[a.at + 3])
+    // Only plain ranges are frozen, so that a subclass can still set its own variables.
+    vm.rngs[s].state = if vm.rngs[s].cls == 0 { 0 } else { R_LOOSE }
+    NIL
+}
+/// rb: -Range#initialize_copy/1
+fn range_init_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let o = vm.st[a.at + 1]
+    if vm.is_frozen(v) { vm.frozen_error(v)? }
+    if v == o { return v }
+    if kind(o) != K_RANGE || vm.real_class(o) != vm.real_class(v) { vm.raise("TypeError", "initialize_copy should take same class object")? }
+    vm.rngs[slot(v)].a = vm.rngs[slot(o)].a
+    vm.rngs[slot(v)].b = vm.rngs[slot(o)].b
+    vm.rngs[slot(v)].open = vm.rngs[slot(o)].open
+    vm.rngs[slot(v)].state = R_LOOSE
+    v
+}
+/// rb: Range#==/1
+fn range_eq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.st[a.at + 1]
+    if x == y { return TRUE }
+    if kind(y) != K_RANGE { return FALSE }
+    if vm.comparing(x, y, B_EQ) { return TRUE }
+    let p = slot(x)
+    let q = slot(y)
+    if vm.rngs[p].open != vm.rngs[q].open { return FALSE }
+    let base = vm.showing.len()
+    vm.not_too_deep()?
+    vm.showing.push(busy(x, B_EQ))
+    vm.showing.push(busy(y, B_EQ))
+    let r = try { vm.same(vm.rngs[p].a, vm.rngs[q].a)? && vm.same(vm.rngs[p].b, vm.rngs[q].b)? } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
+    vm.showing.truncate(base)
+    of_bool(r)
+}
+/// Equal as the parts of a container are: a value is equal to itself, even NaN.
+pub fn Vm.same(mut vm: Vm, x: u64, y: u64) -> bool needs { Os } fails { Rb } { x == y || vm.eq(x, y)? }
+
+/// `x <=> y`, with None where they do not compare.
+fn Vm.less(mut vm: Vm, x: u64, y: u64) -> Option<i64> needs { Os } fails { Rb } {
+    let r = vm.order_of(x, y)?
+    if r == NIL { .None } else { .Some(vm.sign(r, x, y)?) }
+}
+fn Vm.covers(mut vm: Vm, r: u64, x: u64) -> bool needs { Os } fails { Rb } {
+    let s = slot(r)
+    let lo = vm.rngs[s].a
+    let hi = vm.rngs[s].b
+    if lo != NIL { if vm.less(lo, x)? is .Some(c) { if c > 0 { return false } } else { return false } }
+    if hi == NIL { return true }
+    if vm.less(x, hi)? is .Some(c) { return c < 0 || (c == 0 && !vm.rngs[s].open) }
+    false
+}
+/// rb: Range#===/1
+fn range_case(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { of_bool(vm.covers(vm.st[a.at], vm.st[a.at + 1])?) }
+/// rb: Range#cover?/1
+fn range_cover(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if kind(vm.st[a.at + 1]) == K_RANGE { return vm.go_on(a, "__cover_range")? }
+    of_bool(vm.covers(vm.st[a.at], vm.st[a.at + 1])?)
+}
+fn Vm.linear(mut vm: Vm, v: u64) -> bool {
+    if is_num(v) { return true }
+    if kind(v) != K_OBJECT { return false }
+    let numeric = vm.c.numeric
+    if vm.is_a(v, numeric) { return true }
+    let time = vm.class_named("Time")
+    time != vm.c.exception && vm.is_a(v, time)
+}
+/// rb: Range#include?/1 Range#member?/1
+fn range_include(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = slot(vm.st[a.at])
+    let lo = vm.rngs[s].a
+    let hi = vm.rngs[s].b
+    if vm.linear(lo) || vm.linear(hi) { return of_bool(vm.covers(vm.st[a.at], vm.st[a.at + 1])?) }
+    vm.go_on(a, "__include")?
+}
+/// rb: Range#to_a/0 Range#entries/0
+fn range_to_a(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = slot(vm.st[a.at])
+    let lo = vm.rngs[s].a
+    let hi = vm.rngs[s].b
+    if hi == NIL { vm.raise("RangeError", "cannot convert endless range to an array")? }
+    let each = vm.find(vm.class_of(vm.st[a.at]), vm.n.each, 0)
+    if !is_int(lo) || !is_int(hi) || vm.methods[each.to_u64()].owner != vm.c.range { return vm.go_on(a, "__to_a")? }
+    let from = to_int(lo)
+    let to = to_int(hi) - if vm.rngs[s].open { 1 } else { 0 }
+    if to < from { return vm.arr_new([]) }
+    vm.room(to - from)?
+    let out = Vec.with_capacity<u64>((to - from + 1).to_u64())
+    for i in from..to + 1 { out.push(int(i)) }
+    vm.arr_new(move out)
+}
+/// Floats numbered in order, 0.0 being 0, so that a search can halve them.
+/// rb: Range.__place/1
+fn range_place(mut vm: Vm, a: Args) -> u64 {
+    let d = vm.to_f(vm.st[a.at + 1])
+    let n = d.abs().to_bits().to_i64()
+    vm.num(if d < 0.0 { -n } else { n })
+}
+/// rb: Range.__at_place/1
+fn range_at_place(mut vm: Vm, a: Args) -> u64 {
+    let v = vm.st[a.at + 1]
+    let n = if is_int(v) { to_int(v) } else { std.num.parse_i64(vm.to_big(v).to_str_radix(10)) catch { _ => 0 } }
+    let d = f64.from_bits(n.abs().to_u64())
+    vm.float(if n < 0 { -d } else { d })
+}

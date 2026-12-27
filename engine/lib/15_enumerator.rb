@@ -2,7 +2,12 @@ class Enumerator
   include Enumerable
 
   class Yielder
-    def initialize(&block) = @__block = block
+    def initialize(&block)
+      raise LocalJumpError, "no block given" unless block
+
+      @__block = block
+    end
+
     def yield(*args) = @__block.call(*args)
 
     def <<(value)
@@ -10,51 +15,82 @@ class Enumerator
       self
     end
 
-    def to_proc = ->(*args) { self.yield(*args) }
+    def to_proc = method(:yield).to_proc
   end
 
   # What Enumerator.new { |y| ... } walks over.
   class Generator
     include Enumerable
 
-    def initialize(&block) = @__block = block
-    def each(*args, &block) = @__block.call(Yielder.new(&block), *args)
+    def initialize(block = nil, &given)
+      block ||= given
+      raise LocalJumpError, "no block given" unless block
+      raise TypeError, "wrong argument type #{block.class} (expected Proc/Method)" unless Proc === block || Method === block
+
+      @__block = block
+    end
+
+    def each(*args, **opts, &block) = @__block.call(Yielder.new(&block), *args, **opts)
   end
 
-  def self.__for(object, name, args, opts, size)
-    made = allocate
-    made.__setup(object, name, args, opts, size)
-    made
-  end
+  # What Enumerator.produce walks over.
+  class Producer
+    include Enumerable
 
-  def self.produce(first = (none = true), &block)
-    raise ArgumentError, "no block given" unless block
+    def __setup(none, first, block)
+      @__none = none
+      @__first = first
+      @__block = block
+      self
+    end
 
-    new(Float::INFINITY) do |out|
-      value = none ? block.call : first
-      while true
-        out << value
-        value = block.call(value)
+    def each
+      return self unless block_given?
+
+      begin
+        value = @__first
+        yield value unless @__none
+        yield value = @__block.call(value) while true
+      rescue StopIteration
+        nil
       end
-    rescue StopIteration
-      nil
+      self
     end
   end
 
-  def self.product(*lists, &block)
+  def self.__for(object, name, args, opts, size) = Enumerator.allocate.__setup(object, name, args, opts, size)
+
+  def self.produce(first = (none = true; nil), &block)
+    raise ArgumentError, "no block given" unless block
+
+    __for(Producer.allocate.__setup(none, first, block), :each, [], {}, Float::INFINITY)
+  end
+
+  def self.product(*lists, **options, &block)
+    raise ArgumentError, "unknown keyword#{"s" if options.size > 1}: #{options.keys.map(&:inspect).join(", ")}" unless options.empty?
+
     made = Product.new(*lists)
-    block ? made.each(&block) : made
+    return made unless block
+
+    made.each(&block)
+    nil
   end
 
   def initialize(size = nil, &block)
     raise ArgumentError, "no block given" unless block
 
+    __check_frozen
+    size = __int(size) unless size.nil? || size.respond_to?(:call) || (Float === size && size.infinite? == 1)
     __setup(Generator.new(&block), :each, [], {}, size)
+  end
+
+  def __check_frozen
+    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
   end
 
   def __setup(object, name, args, opts, size)
     @__object = object
-    @__name = name
+    @__name = Symbol === name ? name : name.to_sym
     @__args = args
     @__opts = opts
     @__size = size
@@ -62,36 +98,85 @@ class Enumerator
   end
 
   def initialize_copy(other)
-    raise TypeError, "can't copy execution context" if other.instance_variable_get(:@__fiber)
+    raise TypeError, "can't copy execution context" if other.__walking?
 
     super
+    @__fiber = @__ahead = @__stop = @__fed = nil
+    self
   end
+  private :initialize_copy
 
-  def each(*args, &block)
-    unless block
-      return self if args.empty?
+  def __walking? = @__fiber ? true : false
 
-      return Enumerator.__for(@__object, @__name, @__args + args, @__opts, @__size)
+  def each(*args, **opts, &block)
+    unless args.empty? && opts.empty?
+      made = dup
+      made.__setup(@__object, @__name, @__args + args, @__opts.merge(opts), nil)
+      return block ? made.each(&block) : made
     end
-    @__object.__send__(@__name, *@__args, *args, **@__opts, &block)
+    return self unless block
+    return @__object.__send__(@__name, &block) if @__args.empty? && @__opts.empty?
+
+    @__object.__send__(@__name, *@__args, **@__opts, &block)
   end
 
-  def size = Proc === @__size ? @__object.instance_exec(*@__args, &@__size) : @__size
+  def size
+    return @__size unless @__size.respond_to?(:call)
 
-  def with_index(offset = 0)
-    offset = offset.nil? ? 0 : offset.to_int
-    return to_enum(:with_index, offset) { size } unless block_given?
-
-    i = offset - 1
-    each { |*x| yield Enumerable.__one(x), i += 1 }
+    @__size.call(*@__args, **@__opts)
   end
 
-  def each_with_index(&) = block_given? ? with_index(0, &) : to_enum(:each_with_index) { size }
+  # Built-in methods that give a block one value at a time over arrays, hashes and ranges.
+  SINGLE = {
+    each: true, each_entry: true, reverse_each: true, map: true, collect: true, map!: true, collect!: true, flat_map: true,
+    collect_concat: true, select: true, filter: true, find_all: true, reject: true, filter_map: true, each_slice: true,
+    each_cons: true, group_by: true, partition: true, sort_by: true, min_by: true, max_by: true, find: true, detect: true,
+    find_index: true, index: true, each_index: true, each_key: true, each_value: true, times: true, each_char: true,
+  }.freeze
+  private_constant :SINGLE
+
+  # Walk with each step's values as one, giving the block's results back to what is walked.
+  def __walk(&block)
+    return each(&block) if SINGLE.key?(@__name) && @__object.__single?
+
+    each { |*x| yield(x.__size > 1 ? x : x.__at(0)) }
+  end
+
+  def with_index(offset = (none = true; nil))
+    unless block_given?
+      return none ? to_enum(:with_index) { size } : to_enum(:with_index, offset) { size }
+    end
+
+    i = offset.nil? ? 0 : __whole(offset)
+    __walk do |x|
+      n = i
+      i += 1
+      yield x, n
+    end
+  end
+
+  def __whole(value)
+    return value if Integer === value
+    return value.to_i if Float === value
+
+    __int(value)
+  end
+
+  def each_with_index
+    return to_enum(:each_with_index) { size } unless block_given?
+
+    i = 0
+    __walk do |x|
+      n = i
+      i += 1
+      yield x, n
+    end
+  end
 
   def with_object(memo)
-    return to_enum(:with_object, memo) { size } unless block_given?
+    return to_enum(__called, memo) { size } unless block_given?
 
-    each { |*x| yield Enumerable.__one(x), memo }
+    __walk { |x| yield x, memo }
     memo
   end
   alias each_with_object with_object
@@ -100,53 +185,75 @@ class Enumerator
 
   def inspect
     return "#<#{self.class}: uninitialized>" unless @__name
+    return "#<#{self.class}: ...>" unless __enter(self, 2)
 
-    args = @__args.map(&:inspect) + @__opts.map { |k, v| "#{k}: #{v.inspect}" }
-    "#<#{self.class}: #{@__object.inspect}:#{@__name}#{"(#{args.join(", ")})" unless args.empty?}>"
+    begin
+      __show
+    ensure
+      __leave
+    end
   end
-  alias to_s inspect
+
+  def __show = "#<#{self.class}: #{@__object.inspect}:#{@__name}#{__show_args(@__args, @__opts)}>"
+
+  def __show_args(args, opts = {})
+    if opts.empty? && Hash === args[-1] && !args[-1].empty? && args[-1].keys.all?(Symbol)
+      opts = args[-1]
+      args = args[0...-1]
+    end
+    return "" if args.empty? && opts.empty?
+
+    "(#{(args.map(&:inspect) + opts.map { |k, v| "#{k}: #{v.inspect}" }).join(", ")})"
+  end
 
   def next_values
-    __fill
-    raise @__stop if @__ahead.equal?(DONE)
-
+    __check_frozen
     found = @__ahead
     @__ahead = nil
-    found
+    found || __next_values
   end
 
   def next = Enumerable.__one(next_values)
 
   def peek_values
-    __fill
-    raise @__stop if @__ahead.equal?(DONE)
-
-    @__ahead
+    __check_frozen
+    @__ahead ||= __next_values
   end
 
-  def peek = Enumerable.__one(peek_values)
+  def peek
+    values = peek_values
+    values.__size > 1 ? values.dup : values.__at(0)
+  end
 
-  DONE = Object.new
-  private_constant :DONE
-
-  def __fill
-    return if @__ahead
-
-    @__fiber ||= Fiber.new do
-      result = each do |*x|
-        Fiber.yield(x)
-        fed = @__fed
-        @__fed = nil
-        fed&.first
-      end
-      @__stop = StopIteration.new("iteration reached an end")
-      @__stop.__result = result
-      DONE
+  def __next_values
+    if @__stop
+      again = StopIteration.new(@__stop.message)
+      again.__result = @__stop.result
+      raise again, cause: @__stop
     end
-    @__ahead = @__fiber.resume
+    unless @__fiber&.alive?
+      @__ahead = nil
+      @__fiber = Fiber.new do
+        result = each do |*x|
+          Fiber.yield(x)
+          fed = @__fed
+          @__fed = nil
+          fed&.__at(0)
+        end
+        @__stop = StopIteration.new("iteration reached an end")
+        @__stop.__result = result
+        nil
+      end
+    end
+    found = @__fiber.resume
+    return found unless @__stop
+
+    @__fiber = @__ahead = @__fed = nil
+    raise @__stop
   end
 
   def feed(value)
+    __check_frozen
     raise TypeError, "feed value already set" if @__fed
 
     @__fed = [value]
@@ -154,265 +261,532 @@ class Enumerator
   end
 
   def rewind
+    __check_frozen
     @__object.rewind if @__object.respond_to?(:rewind)
     @__fiber = @__ahead = @__stop = @__fed = nil
     self
   end
 
+  # The size of several lists taken together, or nil or infinity when one has it.
+  def self.__total(lists, total)
+    lists.each do |list|
+      n = list.respond_to?(:size) ? list.size : nil
+      return n if n.nil? || (Float === n && n.infinite?)
+      return nil unless Integer === n
+
+      total = yield(total, n)
+    end
+    total
+  end
+
   class Chain < Enumerator
-    def initialize(*parts) = @__parts = parts
+    def initialize(*parts)
+      __check_frozen
+      @__parts = parts.freeze
+      @__at = -1
+    end
+
+    def initialize_copy(other)
+      @__at = -1
+      self
+    end
+    private :initialize_copy
 
     def each(*args, &block)
-      return args.empty? ? self : to_enum(:each, *args) unless block
+      unless block
+        return args.empty? ? to_enum(:each) { size } : to_enum(:each, *args)
+      end
 
-      @__parts.each { |part| part.each(*args, &block) }
+      @__parts.each_with_index do |part, i|
+        @__at = i
+        part.each(*args, &block)
+      end
       self
     end
 
-    def size
-      total = 0
-      @__parts.each do |part|
-        n = part.size
-        return n if n.nil? || (Float === n && n.infinite?)
-
-        total += n
-      end
-      total
-    end
+    def size = Enumerator.__total(@__parts, 0) { |total, n| total + n }
 
     def rewind
-      @__parts.reverse_each { |part| part.rewind if part.respond_to?(:rewind) }
+      while @__at >= 0
+        part = @__parts[@__at]
+        part.rewind if part.respond_to?(:rewind)
+        @__at -= 1
+      end
       self
     end
 
-    def +(other) = Chain.new(self, other)
-    def inspect = "#<Enumerator::Chain: [#{@__parts.map(&:inspect).join(", ")}]>"
+    def inspect
+      return "#<#{self.class}: uninitialized>" unless @__parts
+      return "#<#{self.class}: ...>" unless __enter(self, 2)
+
+      begin
+        "#<#{self.class}: #{@__parts.inspect}>"
+      ensure
+        __leave
+      end
+    end
+
+    undef_method :feed, :next, :next_values, :peek, :peek_values
   end
 
   class Product < Enumerator
-    def initialize(*lists) = @__lists = lists
+    def initialize(*lists, **options)
+      raise ArgumentError, "unknown keyword#{"s" if options.size > 1}: #{options.keys.map(&:inspect).join(", ")}" unless options.empty?
+
+      __check_frozen
+      @__lists = lists.freeze
+    end
+
+    def initialize_copy(other) = self
+    private :initialize_copy
 
     def each(&block)
-      return self unless block
+      return to_enum(:each) { size } unless block
 
-      __walk(0, [], &block)
+      __step(0, [], block)
       self
     end
 
-    def __walk(at, row, &block)
-      return yield(row.dup) if at == @__lists.size
+    def __step(at, row, block)
+      return block.call(row.dup) if at == @__lists.size
 
-      @__lists[at].each_entry { |x| __walk(at + 1, row + [x], &block) }
+      @__lists[at].each_entry do |x|
+        row[at] = x
+        __step(at + 1, row, block)
+      end
     end
 
-    def size = @__lists.inject(1) { |n, list| (s = list.size) ? n * s : (return nil) }
-    def rewind = @__lists.reverse_each { |list| list.rewind if list.respond_to?(:rewind) }.then { self }
-    def inspect = "#<Enumerator::Product: #{@__lists.inspect}>"
+    def size = Enumerator.__total(@__lists, 1) { |total, n| total * n }
+
+    def rewind
+      @__lists.each { |list| list.rewind if list.respond_to?(:rewind) }
+      self
+    end
+
+    def inspect
+      return "#<#{self.class}: uninitialized>" unless @__lists
+      return "#<#{self.class}: ...>" unless __enter(self, 2)
+
+      begin
+        "#<#{self.class}: #{@__lists.inspect}>"
+      ensure
+        __leave
+      end
+    end
+
+    undef_method :feed, :next, :next_values, :peek, :peek_values
   end
 
   class ArithmeticSequence < Enumerator
     attr_reader :begin, :end, :step
 
-    def initialize(first, last, step, open, from)
+    # `from` is the object, method and arguments that made it, for showing it.
+    def self.__make(first, last, step, open, from) = Class.instance_method(:allocate).bind_call(self).__fill(first, last, step, open, from)
+    class << self
+      undef_method :new, :allocate
+    end
+
+    def __fill(first, last, step, open, from)
       @begin = first
       @end = last
       @step = step
       @__open = open
-      @__from = from
-      __setup(self, :each, [], {}, nil)
+      __setup(from[0], from[1], from[2], {}, nil)
     end
 
     def exclude_end? = @__open
 
+    # Array#[] looks for this.
+    def __seq? = true
+
     def each(&block)
       return self unless block
 
+      if @end.nil? && !(Float === @begin || Float === @step)
+        i = @begin
+        while true
+          yield i
+          i += @step
+        end
+      end
+      if @step == 0 && !(Float === @begin || Float === @end || Float === @step)
+        yield @begin while true
+      end
       @begin.__steps(@end, @step, @__open, &block)
       self
     end
 
     def size
-      if [@begin, @end, @step].any?(Float)
-        return Numeric.__float_steps(@begin.to_f, @end.nil? ? (@step < 0 ? -Float::INFINITY : Float::INFINITY) : @end.to_f, @step.to_f, @__open)
+      if Float === @begin || Float === @end || Float === @step
+        top = @end.nil? ? (@step < 0 ? -Float::INFINITY : Float::INFINITY) : @end.to_f
+        return Numeric.__float_steps(@begin.to_f, top, @step.to_f, @__open)
       end
       return Float::INFINITY if @end.nil?
 
-      n = (@end - @begin).div(@step)
-      n -= 1 if @__open && @begin + n * @step == @end
-      n < 0 ? 0 : n + 1
+      step = Numeric === @step ? @step : __int(@step)
+      return Float::INFINITY if step == 0
+
+      n = (@end - @begin).div(step)
+      return 0 if n < 0
+
+      @__open && @begin + step * n == @end ? n : n + 1
+    end
+
+    def first(n = (one = true))
+      if one
+        return nil if @begin.nil?
+        return nil if !@end.nil? && (@step > 0 ? @begin > @end : @step < 0 && @begin < @end)
+
+        return @begin
+      end
+      n = __int(n)
+      raise ArgumentError, "attempt to take negative size" if n < 0
+
+      __take(n)
     end
 
     def last(n = (one = true))
       raise RangeError, "cannot get the last element of endless arithmetic sequence" if @end.nil?
 
-      all = to_a
-      one ? all.last : all.last(n)
+      count = (@end - @begin).div(@step)
+      return one ? nil : [] if count < 0
+
+      last = @begin + @step * count
+      if @__open && last == @end then last -= @step
+      else count += 1
+      end
+      return last if one
+
+      n = __whole(n)
+      n = count if n > count
+      raise ArgumentError, "negative array size" if n < 0
+
+      from = last - @step * n
+      Array.new(n) { from += @step }
     end
 
-    def ==(other) = ArithmeticSequence === other && @begin == other.begin && @end == other.end && @step == other.step && @__open == other.exclude_end?
+    def ==(other)
+      ArithmeticSequence === other && @begin == other.begin && @end == other.end && @step == other.step && @__open == other.exclude_end?
+    end
     alias eql? ==
     alias === ==
-    def hash = [@begin, @end, @step, @__open].hash
+
+    def hash = [@__open, @begin, @end, @step].hash
 
     def inspect
-      object, name, args = @__from
-      args = args.flat_map { |a| Hash === a ? a.map { |k, v| "#{k}: #{v.inspect}" } : [a.inspect] }
-      "(#{Range === object ? "(#{object.inspect})" : object.inspect}.#{name}#{"(#{args.join(", ")})" unless args.empty?})"
+      shown = Range === @__object ? "(#{@__object.inspect})" : @__object.inspect
+      "(#{shown}.#{@__name}#{__show_args(@__args)})"
     end
-    alias to_s inspect
   end
 
+  # A lazy enumerator has a list of steps, which one walker takes each value of the source through.
   class Lazy < Enumerator
+    # `name` and `args` are for showing it, and `value` is what the step needs besides its block.
+    class Step
+      attr_reader :kind, :block, :value, :name, :args
+
+      def initialize(kind, block, value, name, args)
+        @kind = kind
+        @block = block
+        @value = value
+        @name = name
+        @args = args
+      end
+
+      # The size after this step, or nil when only a walk can tell.
+      def size(before)
+        case @kind
+        when :map, :zip, :zip_lists, :with_index then before
+        when :take then before.nil? || (Integer === before && before < @value) ? before : @value
+        when :drop then before.nil? ? nil : [before - @value, 0].max
+        end
+      end
+    end
+    private_constant :Step
+
+    class Walk
+      def initialize(steps, out)
+        @steps = steps
+        @out = out
+        @state = Array.new(steps.size)
+        @stop = false
+      end
+
+      # Take a value through the steps from `i` on. False when the walk is over.
+      # `packed` says that the value is several, which a block gets as several.
+      def go(i, value, packed)
+        steps = @steps
+        while i < steps.__size
+          step = steps.__at(i)
+          case step.kind
+          when :map
+            value = packed ? step.block.call(*value) : step.block.call(value)
+            packed = false
+          when :select then return !@stop unless step.block.call(value)
+          when :reject then return !@stop if step.block.call(value)
+          when :filter_map
+            value = packed ? step.block.call(*value) : step.block.call(value)
+            return !@stop unless value
+
+            packed = false
+          when :take
+            left = (@state[i] || step.value) - 1
+            @state[i] = left
+            @stop = true if left == 0
+          when :take_while
+            unless packed ? step.block.call(*value) : step.block.call(value)
+              @stop = true
+              return false
+            end
+          when :drop
+            left = @state[i] || step.value
+            if left > 0
+              @state[i] = left - 1
+              return !@stop
+            end
+          when :drop_while
+            unless @state[i]
+              return !@stop if packed ? step.block.call(*value) : step.block.call(value)
+
+              @state[i] = true
+            end
+          when :flat_map
+            value = packed ? step.block.call(*value) : step.block.call(value)
+            packed = false
+            stop = @stop
+            if !(Array === value) && value.respond_to?(:force) && value.respond_to?(:each)
+              @stop = false
+              value.each { |*x| break unless go(i + 1, x.__size > 1 ? x : x.__at(0), x.__size > 1) }
+              @stop ||= stop
+              return !@stop
+            end
+            if (list = __try_array(value))
+              @stop = false
+              k = 0
+              while k < list.__size
+                return false unless go(i + 1, list.__at(k), false)
+
+                k += 1
+              end
+              @stop = stop
+              return !@stop
+            end
+          when :grep
+            return !@stop unless step.value === value
+
+            if step.block
+              value = step.block.call(value)
+              packed = false
+            end
+          when :grep_v
+            return !@stop if step.value === value
+
+            if step.block
+              value = step.block.call(value)
+              packed = false
+            end
+          when :uniq
+            key = !step.block ? value : packed ? step.block.call(*value) : step.block.call(value)
+            seen = (@state[i] ||= {})
+            return !@stop if seen.key?(key)
+
+            seen[key] = true
+          when :compact then return !@stop if value.nil?
+          when :with_index
+            n = @state[i] || step.value
+            @state[i] = n + 1
+            if step.block
+              step.block.call(value, n)
+              packed = false
+            else
+              value = [value, n]
+              packed = true
+            end
+          when :zip_lists
+            n = @state[i] || 0
+            @state[i] = n + 1
+            value = [value, *step.value.map { |list| list.__at(n) }]
+          when :zip
+            lists = (@state[i] ||= step.value.map(&:to_enum))
+            value = [value, *lists.map { |list| Walk.following(list) }]
+            packed = true
+          end
+          i += 1
+        end
+        @out << value
+        !@stop
+      end
+
+      def self.following(list)
+        list.next
+      rescue StopIteration
+        nil
+      end
+    end
+    private_constant :Walk
+
+    %i[map collect flat_map collect_concat select find_all filter filter_map reject grep grep_v zip take take_while
+       drop drop_while uniq].each do |name|
+      alias_method :"_enumerable_#{name}", name
+      private :"_enumerable_#{name}"
+    end
+    alias _enumerable_with_index with_index
+    private :_enumerable_with_index
+
+    def self.__over(object, name, args, opts, size) = Lazy.allocate.__setup(object, name, args, opts, size).__plain(name == :each)
+
     def initialize(from, size = nil, &block)
       raise ArgumentError, "tried to call lazy new without a block" unless block
 
+      __check_frozen
+      __setup(Generator.new { |out| from.each { |*x| block.call(out, *x) } }, :each, [], {}, size)
       @__from = from
-      @__step = block
-      __setup(from, :each, [], {}, size)
     end
 
-    def each(*args, &block)
-      return self unless block
-
-      out = Yielder.new(&block)
-      step = @__step
-      @__from.each(*args) { |*x| step.call(out, *x) }
+    # Shown without the name of a method.
+    def __plain(plain)
+      @__plain = plain
       self
     end
 
-    def size = Proc === @__size ? @__size.call : @__size
+    def __with(from, steps)
+      @__source = from
+      @__steps = steps
+      __setup(from, :each, [], {}, nil)
+    end
+
+    def each(*args, **opts, &block)
+      return super unless @__steps && block && args.empty? && opts.empty?
+      return nil if @__steps.any? { |step| step.kind == :take && step.value == 0 }
+
+      walk = Walk.new(@__steps, Yielder.new(&block))
+      @__source.each { |*x| break unless walk.go(0, x.__size > 1 ? x : x.__at(0), x.__size > 1) }
+    end
+
+    def size
+      return super unless @__steps
+
+      @__steps.inject(@__source.size) { |n, step| step.size(n) }
+    end
+
+    def __add(kind, block = nil, value = nil, args = [])
+      name = __frame_name
+      steps = (@__steps || []) + [Step.new(kind, block, value, name, args)]
+      Lazy.allocate.__with(@__steps ? @__source : self, steps)
+    end
+
+    def __show
+      return "#<#{self.class}: #{(@__from.nil? ? @__object : @__from).inspect}#{":#{@__name}" unless @__plain}#{__show_args(@__args, @__opts)}>" unless @__steps
+
+      @__steps.inject(@__source.inspect) { |text, step| "#<#{self.class}: #{text}:#{step.name}#{__show_args(step.args)}>" }
+    end
+
     def lazy = self
-    def force(*args) = to_a(*args)
-    def eager = Enumerator.new(size) { |out| each { |*x| out.yield(*x) } }
-
-    def __then(size = nil, &step) = Lazy.new(self, size, &step)
-
-    def __need(block) = block || raise(ArgumentError, "tried to call lazy #{__callee__} without a block")
+    alias force to_a
+    def eager = Enumerator.__for(self, :each, [], {}, -> { size })
 
     def map(&block)
       raise ArgumentError, "tried to call lazy map without a block" unless block
 
-      __then(size) { |out, *x| out << block.call(*x) }
+      __add(:map, block)
     end
     alias collect map
-
-    def select(&block)
-      raise ArgumentError, "tried to call lazy select without a block" unless block
-
-      __then { |out, *x| x = Enumerable.__one(x); out << x if block.call(x) }
-    end
-    alias filter select
-
-    def reject(&block)
-      raise ArgumentError, "tried to call lazy reject without a block" unless block
-
-      __then { |out, *x| x = Enumerable.__one(x); out << x unless block.call(x) }
-    end
-
-    def filter_map(&block) = __then { |out, *x| (r = block.call(*x)) && out << r }
-    def compact = __then { |out, *x| x = Enumerable.__one(x); out << x unless x.nil? }
 
     def flat_map(&block)
       raise ArgumentError, "tried to call lazy flat_map without a block" unless block
 
-      __then do |out, *x|
-        r = block.call(*x)
-        if Array === r || r.respond_to?(:force) && r.respond_to?(:each) then r.each { |y| out << y }
-        else out << r
-        end
-      end
+      __add(:flat_map, block)
     end
     alias collect_concat flat_map
 
-    # A step that keeps state gets fresh state on each walk.
-    def __stateful(size = nil, &walk)
-      from = self
-      Lazy.new(Enumerator.new { |out| walk.call(from, out) }, size) { |out, *x| out.yield(*x) }
+    def select(&block)
+      raise ArgumentError, "tried to call lazy select without a block" unless block
+
+      __add(:select, block)
+    end
+    alias filter select
+    alias find_all select
+
+    def filter_map(&block)
+      raise ArgumentError, "tried to call lazy filter_map without a block" unless block
+
+      __add(:filter_map, block)
     end
 
-    def take(n)
-      raise ArgumentError, "attempt to take negative size" if n < 0
+    def reject(&block)
+      raise ArgumentError, "tried to call lazy reject without a block" unless block
 
-      __stateful(size && [size, n].min) do |from, out|
-        i = 0
-        from.each { |*x| out.yield(*x); break if (i += 1) >= n } if n > 0
-      end
+      __add(:reject, block)
     end
 
-    def first(n = (one = true)) = one ? (each { |*x| return Enumerable.__one(x) } && nil) : take(n).to_a
-    def take_while(&block) = __stateful { |from, out| from.each { |*x| block.call(*x) ? out.yield(*x) : break } }
+    def take_while(&block)
+      raise ArgumentError, "tried to call lazy take_while without a block" unless block
 
-    def drop(n)
-      raise ArgumentError, "attempt to drop negative size" if n < 0
-
-      __stateful(size && [size - n, 0].max) do |from, out|
-        i = 0
-        from.each { |*x| (i += 1) > n && out.yield(*x) }
-      end
+      __add(:take_while, block)
     end
 
     def drop_while(&block)
-      __stateful do |from, out|
-        dropping = true
-        from.each { |*x| (dropping &&= block.call(*x)) || out.yield(*x) }
-      end
+      raise ArgumentError, "tried to call lazy drop_while without a block" unless block
+
+      __add(:drop_while, block)
+    end
+
+    def grep(pattern, &block) = __add(:grep, block, pattern, [pattern])
+    def grep_v(pattern, &block) = __add(:grep_v, block, pattern, [pattern])
+    def compact = __add(:compact)
+    def uniq(&block) = __add(:uniq, block)
+
+    def take(n)
+      n = __int(n)
+      raise ArgumentError, "attempt to take negative size" if n < 0
+
+      __add(:take, nil, n, [n])
+    end
+
+    def drop(n)
+      n = __int(n)
+      raise ArgumentError, "attempt to drop negative size" if n < 0
+
+      __add(:drop, nil, n, [n])
     end
 
     def with_index(offset = 0, &block)
-      __stateful(size) do |from, out|
-        i = (offset || 0) - 1
-        from.each do |*x|
-          x = Enumerable.__one(x)
-          i += 1
-          if block
-            block.call(x, i)
-            out << x
-          else out << [x, i]
-          end
-        end
-      end
-    end
-    alias each_with_index with_index
-
-    def uniq(&block)
-      __stateful do |from, out|
-        seen = {}
-        from.each do |*x|
-          x = Enumerable.__one(x)
-          key = block ? block.call(x) : x
-          next if seen.key?(key)
-
-          seen[key] = true
-          out << x
-        end
-      end
+      offset = 0 if offset.nil?
+      __add(:with_index, block, __int(offset), [offset])
     end
 
     def zip(*others, &block)
       return super if block
 
-      __stateful(size) do |from, out|
-        lists = others.map { |o| Array === o ? o.each_entry : o.each_entry }
-        from.each do |*x|
-          out << [Enumerable.__one(x), *lists.map { |l| l.next rescue nil }]
-        end
+      lists = others.map { |other| __try_array(other) || break }
+      return __add(:zip_lists, nil, lists, lists) if lists
+
+      others.each do |other|
+        raise TypeError, "wrong argument type #{other.class} (must respond to :each)" unless __try_array(other) || other.respond_to?(:each)
       end
+      __add(:zip, nil, others, others)
     end
 
-    def tap_each(&block) = __then(size) { |out, *x| block.call(*x); out.yield(*x) }
-    def grep(pattern, &block) = __then { |out, *x| x = Enumerable.__one(x); out << (block ? block.call(x) : x) if pattern === x }
-    def grep_v(pattern, &block) = __then { |out, *x| x = Enumerable.__one(x); out << (block ? block.call(x) : x) unless pattern === x }
-
-    %i[slice_before slice_after slice_when chunk_while chunk].each do |name|
-      define_method(name) { |*args, &block| super(*args, &block).lazy }
-    end
+    def chunk(...) = super.lazy
+    def slice_before(...) = super.lazy
+    def slice_after(...) = super.lazy
+    def slice_when(...) = super.lazy
+    def chunk_while(...) = super.lazy
 
     def to_enum(name = :each, *args, **opts, &size)
-      from = self
-      Lazy.new(Enumerator.__for(from, name, args, opts, size)) { |out, *x| out.yield(*x) }
+      special = :"_enumerable_#{name}"
+      name = special if Lazy.private_method_defined?(special)
+      Lazy.__over(self, name, args, opts, size).__plain(false)
     end
     alias enum_for to_enum
-
-    def inspect = "#<Enumerator::Lazy: #{@__from.inspect}>"
   end
+end
+
+module Kernel
+  # Whether `each` gives one value at a time, asked from another object.
+  def __single? = __yields_one?
+end
+
+module Enumerable
+  def chain(*others) = Enumerator::Chain.new(self, *others)
 end

@@ -2,37 +2,16 @@ class Array
   include Enumerable
 
   def self.[](*items) = equal?(Array) ? items : allocate.replace(items)
-  def self.try_convert(value) = value.respond_to?(:to_ary) ? value.to_ary : nil
+  def self.try_convert(value) = __try_array(value)
 
-  def initialize(size = (none = true; 0), value = nil)
+  def __make(size)
     clear
-    return self if none
-    return replace(size.to_ary) if !block_given? && size.respond_to?(:to_ary)
-
-    size = Enumerable.__count(size)
-    raise ArgumentError, "negative array size" if size < 0
-    raise ArgumentError, "array size too big" if size > 2**60
-    return __fill(size, value) unless block_given?
-
     i = 0
     while i < size
-      self << yield(i)
+      self[i] = yield(i)
       i += 1
     end
     self
-  end
-  private :initialize
-
-  def __index(value, what = nil)
-    return value if Integer === value
-    raise TypeError, "no implicit conversion from nil to integer" if value.nil?
-    raise TypeError, "no implicit conversion of #{value == true || value == false ? value : value.class} into Integer" unless value.respond_to?(:to_int)
-
-    value.to_int
-  end
-
-  def __check
-    raise FrozenError.new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
   end
 
   def each
@@ -57,31 +36,20 @@ class Array
     self
   end
 
-  def each_with_index
-    return to_enum(:each_with_index) { size } unless block_given?
-
-    i = 0
-    while i < __size
-      yield __at(i), i
-      i += 1
-    end
-    self
-  end
-
   def reverse_each
     return to_enum(:reverse_each) { size } unless block_given?
 
     i = __size - 1
     while i >= 0
-      i = __size - 1 if i >= __size
       yield __at(i)
+      i = __size if i > __size
       i -= 1
     end
     self
   end
 
   def map
-    return to_enum(:map) { size } unless block_given?
+    return to_enum(__called) { size } unless block_given?
 
     out = []
     i = 0
@@ -91,10 +59,10 @@ class Array
     end
     out
   end
-  def collect(&) = block_given? ? map(&) : to_enum(:collect) { size }
+  alias collect map
 
   def map!
-    return to_enum(:map!) { size } unless block_given?
+    return to_enum(__called) { size } unless block_given?
 
     __check
     i = 0
@@ -104,10 +72,10 @@ class Array
     end
     self
   end
-  def collect!(&) = block_given? ? map!(&) : to_enum(:collect!) { size }
+  alias collect! map!
 
   def select
-    return to_enum(:select) { size } unless block_given?
+    return to_enum(__called) { size } unless block_given?
 
     out = []
     i = 0
@@ -118,7 +86,7 @@ class Array
     end
     out
   end
-  def filter(&) = block_given? ? select(&) : to_enum(:filter) { size }
+  alias filter select
 
   def reject
     return to_enum(:reject) { size } unless block_given?
@@ -133,215 +101,94 @@ class Array
     out
   end
 
-  # Keep what the block says to keep, and leave a consistent array if it raises.
-  def __keep
+  # Keep the items for which the block says `want`, and leave a consistent array if it stops early.
+  def __keep(want)
     __check
-    kept = []
-    i = 0
+    from = to = 0
     begin
-      while i < __size
-        x = __at(i)
-        keep = yield(x)
-        i += 1
-        kept << x if keep
+      while from < __size
+        x = __at(from)
+        keep = yield(x) ? want : !want
+        from += 1
+        next unless keep
+
+        __put(to, x) if from - 1 != to
+        to += 1
       end
     ensure
-      changed = kept.__size != i
-      replace(i < __size ? kept + __part(i, __size - i) : kept) if changed
+      __close(to, from)
     end
-    changed
+    from != to
   end
-
-  def __part(from, count) = [].replace(self).__send__(:[], from, count)
 
   def select!(&block)
-    return to_enum(:select!) { size } unless block
+    return to_enum(__called) { size } unless block
 
-    __keep(&block) ? self : nil
+    __keep(true, &block) ? self : nil
   end
-  def filter!(&) = block_given? ? select!(&) : to_enum(:filter!) { size }
+  alias filter! select!
+
   def keep_if(&block)
     return to_enum(:keep_if) { size } unless block
 
-    __keep(&block)
+    __keep(true, &block)
     self
   end
 
-  def reject!
-    return to_enum(:reject!) { size } unless block_given?
+  def reject!(&block)
+    return to_enum(:reject!) { size } unless block
 
-    __keep { |x| !yield(x) } ? self : nil
+    __keep(false, &block) ? self : nil
   end
 
-  def delete_if
-    return to_enum(:delete_if) { size } unless block_given?
+  def delete_if(&block)
+    return to_enum(:delete_if) { size } unless block
 
-    __keep { |x| !yield(x) }
+    __keep(false, &block)
     self
   end
 
-  def at(i) = __at(__index(i))
-
-  def first(n = (one = true))
-    return __at(0) if one
-
-    n = __index(n)
-    raise ArgumentError, "negative array size (or size too big)" if n < 0
-
-    __part(0, n)
-  end
-
-  def last(n = (one = true))
-    return __at(-1) if one
-
-    n = __index(n)
-    raise ArgumentError, "negative array size (or size too big)" if n < 0
-
-    n = __size if n > __size
-    __part(__size - n, n)
-  end
-
-  def take(n)
-    n = __index(n)
-    raise ArgumentError, "attempt to take negative size" if n < 0
-
-    __part(0, n)
-  end
-
-  def drop(n)
-    n = __index(n)
-    raise ArgumentError, "attempt to drop negative size" if n < 0
-
-    __part(n, __size) || []
-  end
-
-  def pop(n = (one = true))
-    return __pop if one
-
-    __check
-    n = __index(n)
-    raise ArgumentError, "negative array size" if n < 0
-
-    n = __size if n > __size
-    out = __part(__size - n, n)
-    self[__size - n, n] = []
-    out
-  end
-
-  def shift(n = (one = true))
-    return __shift if one
-
-    __check
-    n = __index(n)
-    raise ArgumentError, "negative array size" if n < 0
-
-    out = __part(0, n)
-    self[0, n] = []
-    out
-  end
-
-  def insert(at, *items)
-    __check
-    at = __index(at)
-    return self if items.empty?
-
-    if at < 0
-      raise IndexError, "index #{at} too small for array; minimum: -#{__size + 1}" if at + __size + 1 < 0
-
-      at += __size + 1
+  # `array[(from..to).step(n)]` and `array[(from..to) % n]`.
+  def __every(sequence)
+    step = sequence.step
+    from = sequence.begin
+    to = sequence.end
+    open = sequence.exclude_end?
+    from, to, open = to, from, false if step < 0
+    if (step < -1 || step > 1) && ((from && (from.abs > size || from < 0 && from + size < 0)) || (to && to > size))
+      raise RangeError, "#{sequence.inspect} out of range"
     end
-    self[at, 0] = items
-    self
-  end
 
-  def delete_at(i) = __delete_at(__index(i))
+    part = self[Range.new(from, to, open)]
+    return part if part.nil? || step == 1
 
-  def delete(value)
-    found = none = Object.new
-    __keep { |x| x == value ? (found = x; false) : true }
-    return found unless none.equal?(found)
-
-    block_given? ? yield(value) : nil
-  end
-
-  def slice!(from, count = (one = true))
-    __check
-    if one
-      return __delete_at(__index(from)) unless Range === from
-
-      out = self[from]
-      return nil if out.nil?
-
-      first = from.begin.nil? ? 0 : __index(from.begin)
-      first += __size if first < 0
-      self[first, out.__size] = []
-      return out
-    end
-    from = __index(from)
-    out = self[from, count]
-    return nil if out.nil?
-
-    from += __size if from < 0
-    self[from, out.__size] = [] if out.__size > 0
-    out
-  end
-
-  def fetch(i, default = (none = true))
-    at = __index(i)
-    at += __size if at < 0
-    return __at(at) if at >= 0 && at < __size
-    return yield(i) if block_given?
-    return default unless none
-
-    raise IndexError, "index #{__index(i)} outside of array bounds: #{-__size}...#{__size}"
-  end
-
-  def values_at(*places)
     out = []
-    places.each do |place|
-      if Range === place
-        from = place.begin.nil? ? 0 : __index(place.begin)
-        from += __size if from < 0
-        to = place.end.nil? ? __size - 1 : __index(place.end)
-        to += __size if to < 0
-        to -= 1 if place.exclude_end? && !place.end.nil?
-        raise RangeError, "#{place} out of range" if from < 0
-        next if from > __size
-
-        from.upto(to) { |i| out << __at(i) }
-      else out << __at(__index(place))
-      end
+    i = step < 0 ? part.size - 1 : 0
+    while i >= 0 && i < part.size
+      out << part.__at(i)
+      i += step
     end
     out
   end
 
-  def dig(i, *rest)
-    found = at(i)
-    return found if rest.empty? || found.nil?
-    raise TypeError, "#{found.class} does not have #dig method" unless found.respond_to?(:dig)
-
-    found.dig(*rest)
-  end
-
-  def index(value = (none = true))
-    return to_enum(:index) { nil } if none && !block_given?
+  def __index
+    return to_enum(__called == :__index ? :index : __called) unless block_given?
 
     i = 0
     while i < __size
-      return i if none ? yield(__at(i)) : __at(i) == value
+      return i if yield(__at(i))
 
       i += 1
     end
     nil
   end
-  def find_index(value = (none = true), &) = none ? (block_given? ? index(&) : to_enum(:find_index) { nil }) : index(value)
 
-  def rindex(value = (none = true))
-    return to_enum(:rindex) { nil } if none && !block_given?
+  def __rindex
+    return to_enum(:rindex) unless block_given?
 
     i = __size - 1
     while i >= 0
-      return i if none ? yield(__at(i)) : __at(i) == value
+      return i if yield(__at(i))
 
       i = __size if i > __size
       i -= 1
@@ -349,134 +196,131 @@ class Array
     nil
   end
 
-  def -(other) = __difference(Array(__ary(other)))
-
-  def __ary(other)
-    return other if Array === other
-    raise TypeError, "no implicit conversion of #{other.nil? ? "nil" : other.class} into Array" unless other.respond_to?(:to_ary)
-
-    other.to_ary
+  def __count
+    n = i = 0
+    while i < __size
+      n += 1 if yield(__at(i))
+      i += 1
+    end
+    n
   end
 
-  def __difference(other)
-    seen = {}
-    other.each { |x| seen[x] = true }
-    reject { |x| seen.key?(x) }
-  end
-
-  def difference(*others) = others.inject(__part(0, __size)) { |out, o| out - o }
-  def union(*others) = others.inject(__part(0, __size)) { |out, o| out.concat(__ary(o)) }.uniq
-  def intersection(*others) = others.inject(uniq) { |out, o| out & o }
-  def |(other) = (__part(0, __size) + __ary(other)).uniq
-
-  def &(other)
-    seen = {}
-    __ary(other).each { |x| seen[x] = true }
-    uniq.select { |x| seen.key?(x) }
-  end
-
-  def intersect?(other) = !(self & other).empty?
-
-  def *(by)
-    return join(by.to_str) if by.respond_to?(:to_str)
-
-    by = __index(by)
-    raise ArgumentError, "argument must be non-negative" if by < 0
-
-    out = []
-    by.times { out.concat(self) }
-    out
-  end
-
-  def <=>(other)
-    return nil unless other.respond_to?(:to_ary)
-
-    other = other.to_ary
-    return 0 if equal?(other)
-
+  def __any
     i = 0
-    while i < __size && i < other.__size
-      order = (__at(i) <=> other.__at(i))
-      return order unless order == 0
+    while i < __size
+      return true if yield(__at(i))
 
       i += 1
     end
-    __size <=> other.__size
+    false
   end
 
-  def compact = reject { |x| nil.equal?(x) }
-  def compact! = __keep { |x| !nil.equal?(x) } ? self : nil
+  def __all
+    i = 0
+    while i < __size
+      return false unless yield(__at(i))
 
-  def uniq(&)
-    seen = {}
-    out = []
-    each do |x|
-      key = block_given? ? yield(x) : x
-      next if seen.key?(key)
-
-      seen[key] = true
-      out << x
+      i += 1
     end
-    out
+    true
   end
 
-  def uniq!(&)
-    __check
-    out = uniq(&)
-    out.__size == __size ? nil : replace(out)
+  def __none
+    i = 0
+    while i < __size
+      return false if yield(__at(i))
+
+      i += 1
+    end
+    true
   end
 
-  def flatten(depth = -1)
-    depth = depth.nil? ? -1 : __index(depth)
-    out = []
-    __flatten_into(out, depth, [])
-    out
-  end
+  def __one
+    found = false
+    i = 0
+    while i < __size
+      if yield(__at(i))
+        return false if found
 
-  def __flatten_into(out, depth, above)
-    raise ArgumentError, "tried to flatten recursive array" if above.any? { |a| a.equal?(self) }
-
-    above.push(self)
-    changed = false
-    each do |x|
-      list = Array === x ? x : (!(String === x || Symbol === x || Numeric === x || nil.equal?(x)) && x.respond_to?(:to_ary, true) ? x.__send__(:to_ary) : nil)
-      if list && depth != 0
-        list.__flatten_into(out, depth - 1, above)
-        changed = true
-      else out << x
+        found = true
       end
+      i += 1
     end
-    above.pop
-    changed
+    found
   end
 
-  def flatten!(depth = -1)
-    __check
-    out = []
-    changed = __flatten_into(out, depth.nil? ? -1 : __index(depth), [])
-    changed ? replace(out) : nil
+  def __fill(from, to)
+    while from < to
+      self[from] = yield(from)
+      from += 1
+    end
+    self
   end
 
-  def reverse! = replace(reverse)
-
-  def rotate(n = 1)
-    return [] if empty?
-
-    n = __index(n) % __size
-    __part(n, __size) + __part(0, n)
+  def __uniq
+    seen = {}
+    i = 0
+    while i < __size
+      x = __at(i)
+      seen.__first(yield(x), x)
+      i += 1
+    end
+    seen.values
   end
 
-  def rotate!(n = 1)
-    __check
-    n = __index(n)
-    replace(rotate(n))
+  def __uniq_now(&)
+    out = __uniq(&)
+    return nil if out.__size == __size
+
+    replace(out)
   end
 
-  def sort(&block) = __sort(block)
-  def sort!(&block)
-    __check
-    replace(__sort(block))
+  def __to_h
+    out = {}
+    i = 0
+    while i < __size
+      out.__add_pair(yield(__at(i)), i)
+      i += 1
+    end
+    out
   end
+
+  def __sum(init = 0)
+    state = [init, 0.0, false, Integer === init || Rational === init]
+    i = 0
+    while i < __size
+      state.__sum_step(yield(__at(i)))
+      i += 1
+    end
+    state.__sum_end
+  end
+
+  def __min(n = nil, &block)
+    return __few(n, false, nil, &block) unless n.nil?
+
+    __extreme(-1, &block)
+  end
+
+  def __max(n = nil, &block)
+    return __few(n, true, nil, &block) unless n.nil?
+
+    __extreme(1, &block)
+  end
+
+  def __extreme(want)
+    return nil if __size == 0
+
+    best = __at(0)
+    i = 1
+    while i < __size
+      x = __at(i)
+      best = x if __sign(yield(x, best), x, best) == want
+      i += 1
+    end
+    best
+  end
+
+  def minmax = block_given? ? super : [min, max]
 
   def sort_by!(&block)
     return to_enum(:sort_by!) { size } unless block
@@ -485,165 +329,206 @@ class Array
     replace(sort_by(&block))
   end
 
-  def transpose
-    return [] if empty?
+  def take_while
+    return to_enum(:take_while) unless block_given?
 
-    rows = map { |r| __ary(r) }
-    width = rows[0].__size
-    rows.each { |r| raise IndexError, "element size differs (#{r.__size} should be #{width})" if r.__size != width }
-    Array.new(width) { |i| rows.map { |r| r.__at(i) } }
+    i = 0
+    i += 1 while i < __size && yield(__at(i))
+    take(i)
   end
 
-  def assoc(key) = each { |x| x = x.to_ary if !(Array === x) && x.respond_to?(:to_ary); return x if Array === x && x.__at(0) == key } && nil
-  def rassoc(value) = each { |x| x = x.to_ary if !(Array === x) && x.respond_to?(:to_ary); return x if Array === x && x.__at(1) == value } && nil
+  def drop_while
+    return to_enum(:drop_while) unless block_given?
 
-  def fill(*args)
-    __check
-    if block_given?
-      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..2)" if args.size > 2
-      from, count = args
-    else
-      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..3)" if args.empty? || args.size > 3
-      value, from, count = args
-    end
-    if Range === from
-      raise TypeError, "no implicit conversion of Range into Integer" if count
-
-      first = from.begin.nil? ? 0 : __index(from.begin)
-      first += __size if first < 0
-      raise RangeError, "#{from.inspect} out of range" if first < 0
-
-      last = from.end.nil? ? __size : __index(from.end)
-      last += __size if last < 0
-      last += 1 unless from.exclude_end? || from.end.nil?
-    else
-      first = from.nil? ? 0 : __index(from)
-      first += __size if first < 0
-      first = 0 if first < 0
-      last = count.nil? ? __size : first + __index(count)
-    end
-    i = first
-    while i < last
-      self[i] = block_given? ? yield(i) : value
-      i += 1
-    end
-    self
+    i = 0
+    i += 1 while i < __size && yield(__at(i))
+    drop(i)
   end
 
-  def to_h
-    out = {}
-    each_with_index do |x, i|
-      if block_given?
-        x = yield(x)
-        raise TypeError, "wrong element type #{x.class} (expected array)" unless x.respond_to?(:to_ary)
-        out.__add_pair(x)
-      else
-        raise TypeError, "wrong element type #{x.class} at #{i} (expected array)" unless x.respond_to?(:to_ary)
-        pair = x.to_ary
-        raise ArgumentError, "wrong array length at #{i} (expected 2, was #{pair.size})" unless pair.size == 2
+  def cycle(n = nil)
+    unless block_given?
+      return to_enum(:cycle, *n) { size == 0 ? 0 : n.nil? ? Float::INFINITY : size * [__int(n), 0].max }
+    end
 
-        out[pair.__at(0)] = pair.__at(1)
+    n = __int(n) unless n.nil?
+    until __size == 0 || (n && (n -= 1) < 0)
+      i = 0
+      while i < __size
+        yield __at(i)
+        i += 1
       end
     end
-    out
+    nil
   end
 
-  def product(*others)
-    lists = [self, *others.map { |o| __ary(o) }]
-    unless block_given?
-      raise RangeError, "too big to product" if lists.inject(1) { |n, l| n * l.size } > 2**62
+  def __zip(*others)
+    others.map! do |other|
+      list = __try_array(other)
+      next list if list
+      raise TypeError, "wrong argument type #{other.class} (must respond to :each)" unless other.respond_to?(:each)
+
+      list = []
+      if __size > 0
+        other.each do |*x|
+          list << Enumerable.__one(x)
+          break if list.__size >= __size
+        end
+      end
+      list
     end
-    out = [[]]
-    lists.each { |list| out = out.flat_map { |row| list.map { |x| row + [x] } } }
-    return out unless block_given?
-
-    out.each { |row| yield row }
-    self
+    out = []
+    i = 0
+    while i < __size
+      row = [__at(i)]
+      others.each { |list| row << list.__at(i) }
+      block_given? ? yield(row) : out << row
+      i += 1
+    end
+    block_given? ? nil : out
   end
+
+  def __product(*others)
+    lists = [self[0, __size], *others.map { |list| list[0, list.__size] }]
+    return self if lists.any?(&:empty?)
+
+    at = Array.new(lists.__size, 0)
+    while true
+      row = []
+      at.each_with_index { |i, k| row << lists.__at(k).__at(i) }
+      yield row
+      k = at.__size - 1
+      while (at[k] += 1) == lists.__at(k).__size
+        at[k] = 0
+        k -= 1
+        return self if k < 0
+      end
+    end
+  end
+
+  # The rest walk a copy, by places in it that move on after each row.
 
   def combination(n)
-    n = __index(n)
-    return to_enum(:combination, n) { Array.__choose(size, n) } unless block_given?
+    return to_enum(:combination, n) { Array.__choose(size, __int(n)) } unless block_given?
 
-    items = __part(0, __size)
-    __combine(items, n, 0, []) { |row| yield row }
-    self
+    n = __int(n)
+    return self if n < 0 || n > __size
+
+    items = self[0, __size]
+    last = items.__size - n
+    at = Array.new(n) { |i| i }
+    while true
+      yield items.__pick(at)
+      k = n - 1
+      k -= 1 while k >= 0 && at.__at(k) == last + k
+      return self if k < 0
+
+      i = at.__at(k)
+      while k < n
+        at[k] = i += 1
+        k += 1
+      end
+    end
   end
 
   def self.__choose(size, n)
-    return 0 if n < 0 || n > size
+    n = size - n if n > size - n
+    return 0 if n < 0
 
-    (1..n).inject(1) { |r, i| r * (size - i + 1) / i }
+    out = 1
+    n.times { |i| out = out * (size - i) / (i + 1) }
+    out
   end
 
-  def __combine(items, n, from, row, &block)
-    return if n < 0
-    return yield(row.dup) if n == 0
+  def self.__arrange(size, n)
+    return 0 if n < 0 || n > size
 
-    i = from
-    while i <= items.__size - n
-      row.push(items.__at(i))
-      __combine(items, n - 1, i + 1, row, &block)
-      row.pop
-      i += 1
-    end
+    out = 1
+    n.times { |i| out *= size - i }
+    out
   end
 
   def permutation(n = nil)
-    n = n.nil? ? nil : __index(n)
-    return to_enum(:permutation, *n) { (k = n || size) < 0 || k > size ? 0 : (0...k).inject(1) { |r, i| r * (size - i) } } unless block_given?
+    return to_enum(:permutation, *n) { Array.__arrange(size, n.nil? ? size : __int(n)) } unless block_given?
 
-    items = __part(0, __size)
-    want = n || items.__size
-    return self if want < 0 || want > items.__size
+    n = n.nil? ? __size : __int(n)
+    return self if n < 0 || n > __size
 
-    __permute(items, want, [], Array.new(items.__size, false)) { |row| yield row }
-    self
-  end
-
-  def __permute(items, n, row, used, &block)
-    return yield(row.dup) if row.__size == n
-
-    items.each_with_index do |x, i|
-      next if used.__at(i)
-
-      used[i] = true
-      row.push(x)
-      __permute(items, n, row, used, &block)
-      row.pop
-      used[i] = false
+    items = self[0, __size]
+    size = items.__size
+    # Every place is in `at`; the first `n` make the row and the rest wait, `left` counting the turns each has.
+    at = Array.new(size) { |i| i }
+    left = Array.new(n) { |i| size - i }
+    while true
+      yield items.__pick(at.take(n))
+      k = n - 1
+      while k >= 0
+        if (left[k] -= 1) == 0
+          at << at.delete_at(k)
+          left[k] = size - k
+          k -= 1
+        else
+          other = size - left.__at(k)
+          at[k], at[other] = at.__at(other), at.__at(k)
+          break
+        end
+      end
+      return self if k < 0
     end
   end
 
   def repeated_combination(n)
-    n = __index(n)
-    return to_enum(:repeated_combination, n) { n < 0 ? 0 : (n == 0 ? 1 : (size == 0 ? 0 : Array.__choose(size + n - 1, n))) } unless block_given?
-
-    items = __part(0, __size)
-    step = lambda do |from, row|
-      if row.size == n then yield row.dup
-      else from.upto(items.size - 1) { |i| step.call(i, row + [items[i]]) }
+    unless block_given?
+      return to_enum(:repeated_combination, n) do
+        k = __int(n)
+        k == 0 ? 1 : k < 0 || size == 0 ? 0 : Array.__choose(size + k - 1, k)
       end
     end
-    step.call(0, []) if n >= 0
-    self
+
+    n = __int(n)
+    items = self[0, __size]
+    return self if n < 0 || (n > 0 && items.empty?)
+
+    last = items.__size - 1
+    at = Array.new(n, 0)
+    while true
+      yield items.__pick(at)
+      k = n - 1
+      k -= 1 while k >= 0 && at.__at(k) == last
+      return self if k < 0
+
+      i = at.__at(k) + 1
+      while k < n
+        at[k] = i
+        k += 1
+      end
+    end
   end
 
   def repeated_permutation(n)
-    n = __index(n)
-    return to_enum(:repeated_permutation, n) { n < 0 ? 0 : size**n } unless block_given?
+    return to_enum(:repeated_permutation, n) { (k = __int(n)) < 0 ? 0 : size**k } unless block_given?
 
-    items = __part(0, __size)
-    step = lambda do |row|
-      if row.size == n then yield row.dup
-      else items.each { |x| step.call(row + [x]) }
+    n = __int(n)
+    items = self[0, __size]
+    return self if n < 0 || (n > 0 && items.empty?)
+
+    at = Array.new(n, 0)
+    while true
+      yield items.__pick(at)
+      k = n - 1
+      while k >= 0 && (at[k] += 1) == items.__size
+        at[k] = 0
+        k -= 1
       end
+      return self if k < 0
     end
-    step.call([]) if n >= 0
-    self
   end
 
-  def bsearch(&) = block_given? ? ((i = bsearch_index(&)) && __at(i)) : to_enum(:bsearch)
+  def bsearch(&)
+    return to_enum(:bsearch) unless block_given?
+
+    i = bsearch_index(&)
+    i && __at(i)
+  end
 
   def bsearch_index
     return to_enum(:bsearch_index) unless block_given?
@@ -652,60 +537,20 @@ class Array
     high = __size
     found = nil
     while low < high
-      mid = (low + high) / 2
+      mid = low + (high - low) / 2
       r = yield(__at(mid))
       case r
-      when true
-        found = high = mid
+      when true then found = high = mid
       when false, nil then low = mid + 1
       when Numeric
-        return mid if r == 0
+        order = r <=> 0
+        return mid if order == 0
 
-        r < 0 ? high = mid : low = mid + 1
+        order < 0 ? high = mid : low = mid + 1
       else raise TypeError, "wrong argument type #{r.class} (must be numeric, true, false or nil)"
       end
     end
     found
-  end
-
-  def cycle(n = nil)
-    return to_enum(:cycle, *n) { empty? ? 0 : n ? size * [__index(n), 0].max : Float::INFINITY } unless block_given?
-
-    if n.nil?
-      each { |x| yield x } until empty?
-    else
-      __index(n).times { each { |x| yield x } }
-    end
-    nil
-  end
-
-  def count(value = (none = true))
-    return size if none && !block_given?
-
-    n = 0
-    each { |x| n += 1 if none ? yield(x) : x == value }
-    n
-  end
-
-  def any?(pattern = (none = true))
-    i = 0
-    while i < __size
-      x = __at(i)
-      return true if none ? (block_given? ? yield(x) : x) : pattern === x
-
-      i += 1
-    end
-    false
-  end
-
-  def deconstruct = self
-  def freeze = super
-  def filter_map
-    return to_enum(:filter_map) { size } unless block_given?
-
-    out = []
-    each { |x| (r = yield(x)) && out << r }
-    out
   end
 
   def sample(n = (one = true), random: nil)
@@ -715,7 +560,7 @@ class Array
   end
 
   def shuffle(random: nil)
-    out = __part(0, __size)
+    out = self[0, __size]
     i = out.size
     while i > 1
       j = random ? random.rand(i) : Kernel.rand(i)

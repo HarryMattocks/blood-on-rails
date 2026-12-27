@@ -13,9 +13,17 @@ pub struct Str { b: Vec<u8>, enc: u8, frozen: bool, cls: u32, state: u8 = 0 }
 pub struct Arr { v: Vec<u64>, frozen: bool, cls: u32 }
 /// Insertion order in `keys`, with UNDEF where a pair was deleted. `codes` holds each key's hash.
 /// `table` is empty for a small hash, else open addressing over pair numbers plus one.
-pub struct Hsh { keys: Vec<u64>, vals: Vec<u64>, codes: Vec<u64>, table: Vec<u32>, live: u64, preset: u64, maker: u64, frozen: bool, cls: u32, by_id: bool, kw: bool }
+pub struct Hsh { keys: Vec<u64>, vals: Vec<u64>, codes: Vec<u64>, table: Vec<u32>, live: u64, preset: u64, maker: u64, frozen: bool, cls: u32, by_id: bool, kw: bool,
+    /// No live pair comes before `head`, and `walks` loops are going over the pairs.
+    head: u64 = 0, walks: u32 = 0,
+}
 pub struct Obj { cls: u32, frozen: bool, iv: Vec<u64> }
-pub struct Rng { a: u64, b: u64, open: bool }
+pub struct Rng { a: u64, b: u64, open: bool, cls: u32 = 0,
+    /// Frozen, as ranges are, unless it was copied or made by a subclass; or waiting for `initialize`.
+    state: u8 = 0,
+}
+pub const R_LOOSE: u8 = 1
+pub const R_NEW: u8 = 2
 /// Local variables. `serial` is the frame they belong to and `home` the method a `return` here leaves.
 pub struct Env { v: Vec<u64>, up: u64, blk: u64, serial: u64, home: u64, me: u64, meth: u32, cref: u32, last: u64,
     /// A block or binding holds this, so it outlives its frame.
@@ -252,7 +260,7 @@ pub fn Vm.class_of(vm: Vm, v: u64) -> u32 {
             vm.c.class
         },
         K_PROC => { let c = vm.prcs[slot(v)].cls; if c == 0 { vm.c.proc } else { c } },
-        K_RANGE => vm.c.range,
+        K_RANGE => { let c = vm.rngs[slot(v)].cls; if c == 0 { vm.c.range } else { c } },
         K_REGEXP => { let c = vm.regs[slot(v)].cls; if c == 0 { vm.c.regexp } else { c } },
         K_MATCH => { let c = vm.mats[slot(v)].cls; if c == 0 { vm.c.matchdata } else { c } },
         K_FLOAT => vm.c.float,
@@ -410,6 +418,7 @@ pub fn Vm.is_frozen(vm: Vm, v: u64) -> bool {
         K_STR => vm.strs[slot(v)].frozen,
         K_ARRAY => vm.arrs[slot(v)].frozen,
         K_HASH => vm.hshs[slot(v)].frozen,
+        K_RANGE => vm.rngs[slot(v)].state == 0,
         K_CLASS => vm.classes[slot(v)].frozen,
         K_REGEXP => vm.regs[slot(v)].frozen,
         K_MATCH => vm.mats[slot(v)].frozen,

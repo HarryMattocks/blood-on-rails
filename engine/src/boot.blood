@@ -4,7 +4,7 @@ namespace rb
 const TREE: [(str, str, u64); 40] = [
     ("Object", "BasicObject", 5), ("Module", "Object", 6), ("Class", "Module", 6), ("NilClass", "Object", 0), ("TrueClass", "Object", 0),
     ("FalseClass", "Object", 0), ("Numeric", "Object", 5), ("Integer", "Numeric", 0), ("Float", "Numeric", 0), ("String", "Object", 2),
-    ("Symbol", "Object", 0), ("Array", "Object", 3), ("Hash", "Object", 4), ("Range", "Object", 0), ("Proc", "Object", 0), ("Method", "Object", 0),
+    ("Symbol", "Object", 0), ("Array", "Object", 3), ("Hash", "Object", 4), ("Range", "Object", 8), ("Proc", "Object", 0), ("Method", "Object", 0),
     ("UnboundMethod", "Object", 0), ("Regexp", "Object", 11), ("MatchData", "Object", 14), ("Binding", "Object", 0), ("Exception", "Object", 5), ("ScriptError", "Exception", 5),
     ("NotImplementedError", "ScriptError", 5), ("LoadError", "ScriptError", 5), ("NoMemoryError", "Exception", 5), ("SystemStackError", "Exception", 5),
     ("StandardError", "Exception", 5), ("ArgumentError", "StandardError", 5), ("NameError", "StandardError", 5), ("NoMethodError", "NameError", 5),

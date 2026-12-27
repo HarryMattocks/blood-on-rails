@@ -16,65 +16,136 @@ namespace rb
     mix(h ^ last)
 }
 
+/// A hash code as Ruby sees it.
+pub fn Vm.code_value(vm: Vm, code: u64) -> u64 { int((code >> 2).to_i64()) }
+
+/// What a list or hash that contains itself has for a code, on its way to the outermost one.
+const LOOPS: u64 = 18446744073709551615
+
+/// Whether a class of its own gives this string, array, hash or range another method than the built-in one.
+fn Vm.has_own(mut vm: Vm, v: u64, id: u32) -> bool {
+    let c = match kind(v) { K_STR => vm.strs[slot(v)].cls, K_ARRAY => vm.arrs[slot(v)].cls, K_HASH => vm.hshs[slot(v)].cls, K_RANGE => vm.rngs[slot(v)].cls, _ => 0 }
+    if c == 0 { return false }
+    let m = vm.find(vm.class_of(v), id, 0)
+    m != 0 && vm.methods[m.to_u64()].how != .Native
+}
+
 /// The hash code `eql?` keys share.
 pub fn Vm.hash_code(mut vm: Vm, k: u64) -> u64 needs { Os } fails { Rb } {
-    match kind(k) {
-        K_STR => hash_bytes(vm.strs[slot(k)].b),
-        K_FLOAT => mix(vm.flts[slot(k)].to_bits()),
-        K_BIG => hash_bytes(vm.bigs[slot(k)].to_str_radix(16)),
-        K_ARRAY => {
-            if vm.showing.contains(k) { return 7 }
-            vm.showing.push(k)
-            let h: u64 = 97 + vm.arrs[slot(k)].v.len()
-            let i: u64 = 0
-            while i < vm.arrs[slot(k)].v.len() { h = mix(h ^ vm.hash_code(vm.arrs[slot(k)].v[i])?); i = i + 1 }
-            vm.showing.truncate(vm.showing.len() - 1)
-            h
-        },
-        K_HASH => {
-            let h: u64 = 1009 + vm.hshs[slot(k)].live
-            for i in 0..vm.hshs[slot(k)].keys.len() {
-                if vm.hshs[slot(k)].keys[i] != UNDEF { h = h ^ mix(vm.hshs[slot(k)].codes[i] ^ mix(vm.hash_code(vm.hshs[slot(k)].vals[i])?)) }
-            }
-            h
-        },
-        K_RANGE => {
-            let r = slot(k)
-            let a = vm.hash_code(vm.rngs[r].a)?
-            let b = vm.hash_code(vm.rngs[r].b)?
-            mix(a ^ mix(b) ^ of_bool(vm.rngs[r].open))
-        },
-        K_OBJECT => {
-            let m = vm.find(vm.class_of(k), vm.n.hash, 0)
-            if vm.methods[m.to_u64()].how == .Native { return mix(k) }
-            let r = vm.call(k, vm.n.hash, [], NIL)?
-            if is_int(r) { mix(r) } else { vm.hash_code(r)? }
-        },
-        _ => mix(k),
+    if kind(k) == K_STR && vm.strs[slot(k)].cls == 0 { return hash_bytes(vm.strs[slot(k)].b) }
+    if k & 3 == 1 || kind(k) == K_SYM { return mix(k) }
+    let h = vm.code_in(k)?
+    if h == LOOPS { 0 } else { h }
+}
+fn Vm.code_in(mut vm: Vm, k: u64) -> u64 needs { Os } fails { Rb } {
+    if is_float(k) { let f = vm.to_f(k); return mix(if f == 0.0 { 0 } else { f.to_bits() }) }
+    let what = kind(k)
+    if what != K_OBJECT && !vm.has_own(k, vm.n.hash) {
+        return match what {
+            K_STR => hash_bytes(vm.strs[slot(k)].b),
+            K_BIG => hash_bytes(vm.bigs[slot(k)].to_str_radix(16)),
+            K_ARRAY => vm.arr_code(k)?,
+            K_HASH => vm.hsh_code(k)?,
+            K_RANGE => vm.rng_code(k)?,
+            K_METHOD => { let m = vm.mths[slot(k)]; let d = vm.methods[m.meth.to_u64()]; mix(mix(m.me) ^ mix(d.val) ^ d.a.to_u64()) },
+            _ => mix(k),
+        }
     }
+    let m = vm.find(vm.class_of(k), vm.n.hash, 0)
+    if m != 0 && vm.methods[m.to_u64()].how == .Native { return mix(k) }
+    let mark = busy(k, B_ONE)
+    if vm.showing.contains(mark) { return LOOPS }
+    vm.not_too_deep()?
+    let base = vm.showing.len()
+    vm.showing.push(mark)
+    let r = try { vm.call(k, vm.n.hash, [], NIL)? } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
+    vm.showing.truncate(base)
+    if is_int(r) { mix(r) } else if kind(r) == K_BIG { hash_bytes(vm.bigs[slot(r)].to_str_radix(16)) } else { mix(int(vm.want_int(r)?)) }
+}
+/// The code of an array from its items.
+pub fn Vm.arr_code(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    let s = slot(v)
+    let h: u64 = 97 + vm.arrs[s].v.len()
+    let base = vm.showing.len()
+    let i: u64 = 0
+    while i < vm.arrs[s].v.len() {
+        let x = vm.arrs[s].v[i]
+        i = i + 1
+        let c: u64 = 0
+        if deep(x) {
+            if vm.showing.len() == base {
+                if vm.showing.contains(busy(v, B_ONE)) { return LOOPS }
+                vm.not_too_deep()?
+                vm.showing.push(busy(v, B_ONE))
+            }
+            c = try { vm.code_in(x)? } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
+            if c == LOOPS { vm.showing.truncate(base); return LOOPS }
+        } else { c = vm.hash_code(x)? }
+        h = mix(h ^ c)
+    }
+    vm.showing.truncate(base)
+    h
+}
+/// The code of a hash: the same in any order.
+pub fn Vm.hsh_code(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    let s = slot(v)
+    let h: u64 = 1009 + vm.hshs[s].live
+    let base = vm.showing.len()
+    if vm.showing.contains(busy(v, B_ONE)) { return LOOPS }
+    vm.not_too_deep()?
+    vm.showing.push(busy(v, B_ONE))
+    let i: u64 = 0
+    while i < vm.hshs[s].keys.len() {
+        let k = vm.hshs[s].keys[i]
+        if k == UNDEF { i = i + 1; continue }
+        let c = vm.hshs[s].codes[i]
+        let x = vm.hshs[s].vals[i]
+        i = i + 1
+        let d = try { vm.code_in(x)? } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
+        if d == LOOPS { vm.showing.truncate(base); return LOOPS }
+        h = h ^ mix(c ^ mix(d))
+    }
+    vm.showing.truncate(base)
+    h
+}
+fn Vm.rng_code(mut vm: Vm, k: u64) -> u64 needs { Os } fails { Rb } {
+    let r = slot(k)
+    let a = vm.hash_code(vm.rngs[r].a)?
+    let b = vm.hash_code(vm.rngs[r].b)?
+    mix(a ^ mix(b) ^ of_bool(vm.rngs[r].open))
+}
+
+/// Whether two strings are the same characters: the same bytes, in one encoding or in ASCII.
+pub fn Vm.str_same(vm: Vm, a: u64, b: u64) -> bool {
+    let p = vm.strs[slot(a)]
+    let q = vm.strs[slot(b)]
+    std.bytes.eq(p.b, q.b) && (p.enc == q.enc || std.bytes.is_ascii(p.b))
 }
 
 /// `a.eql?(b)`: equal without converting between kinds of number.
 pub fn Vm.eql(mut vm: Vm, a: u64, b: u64) -> bool needs { Os } fails { Rb } {
     if a == b { return true }
+    if is_int(a) || kind(a) == K_SYM { return false }
+    if kind(a) == K_OBJECT || vm.has_own(a, vm.n.eql) {
+        let m = vm.find(vm.class_of(a), vm.n.eql, 0)
+        return if m != 0 && vm.methods[m.to_u64()].how == .Native { false } else { truthy(vm.call(a, vm.n.eql, [b], NIL)?) }
+    }
+    vm.eql_kind(a, b)?
+}
+/// `eql?` as the built-in classes define it.
+pub fn Vm.eql_kind(mut vm: Vm, a: u64, b: u64) -> bool needs { Os } fails { Rb } {
+    if is_float(a) { return is_float(b) && vm.to_f(a) == vm.to_f(b) }
     let k = kind(a)
-    if k != kind(b) || k == 63 || k == K_SYM { return false }
+    if k != kind(b) {
+        return k == K_HASH && kind(b) == K_OBJECT && vm.responds(b, vm.n.to_hash, false)? && vm.eql(b, a)?
+    }
     match k {
-        K_STR => std.bytes.eq(vm.strs[slot(a)].b, vm.strs[slot(b)].b),
-        K_FLOAT => vm.flts[slot(a)] == vm.flts[slot(b)],
+        K_STR => vm.str_same(a, b),
         K_BIG => vm.bigs[slot(a)] == vm.bigs[slot(b)],
-        K_ARRAY => {
-            let n = vm.arrs[slot(a)].v.len()
-            if n != vm.arrs[slot(b)].v.len() { return false }
-            for i in 0..n { if !vm.eql(vm.arrs[slot(a)].v[i], vm.arrs[slot(b)].v[i])? { return false } }
-            true
-        },
+        K_ARRAY => vm.arr_same(a, b, true)?,
         K_HASH => vm.hash_same(a, b, true)?,
         K_RANGE => vm.rngs[slot(a)].open == vm.rngs[slot(b)].open && vm.eql(vm.rngs[slot(a)].a, vm.rngs[slot(b)].a)? && vm.eql(vm.rngs[slot(a)].b, vm.rngs[slot(b)].b)?,
-        K_OBJECT => {
-            let m = vm.find(vm.class_of(a), vm.n.eql, 0)
-            if vm.methods[m.to_u64()].how == .Native { false } else { truthy(vm.call(a, vm.n.eql, [b], NIL)?) }
-        },
+        K_METHOD => vm.same_method(a, b),
         _ => false,
     }
 }
@@ -86,25 +157,42 @@ pub fn Vm.eq(mut vm: Vm, a: u64, b: u64) -> bool needs { Os } fails { Rb } {
     let k = kind(a)
     if (k == 63 || k == K_FLOAT || k == K_BIG) && (is_int(b) || is_float(b) || kind(b) == K_BIG) { return vm.num_cmp(a, b) == 0 }
     if k == K_SYM || k == K_SPECIAL { return false }
-    if k == K_STR && kind(b) == K_STR { return std.bytes.eq(vm.strs[slot(a)].b, vm.strs[slot(b)].b) }
+    if k == K_STR && kind(b) == K_STR && vm.strs[slot(a)].cls == 0 { return vm.str_same(a, b) }
+    if k == K_ARRAY && kind(b) == K_ARRAY && vm.arrs[slot(a)].cls == 0 { return vm.arr_same(a, b, false)? }
+    if k == K_HASH && kind(b) == K_HASH && vm.hshs[slot(a)].cls == 0 { return vm.hash_same(a, b, false)? }
     truthy(vm.call(a, vm.n.eq, [b], NIL)?)
 }
 
 /// Whether two hashes hold the same pairs.
 pub fn Vm.hash_same(mut vm: Vm, a: u64, b: u64, strict: bool) -> bool needs { Os } fails { Rb } {
+    let s = slot(a)
     if a == b { return true }
-    if vm.hshs[slot(a)].live != vm.hshs[slot(b)].live { return false }
+    if vm.hshs[s].live != vm.hshs[slot(b)].live { return false }
+    if vm.hshs[s].live == 0 { return true }
+    if vm.hshs[s].by_id != vm.hshs[slot(b)].by_id { return false }
+    let base = vm.showing.len()
+    let what = if strict { B_EQL } else { B_EQ }
     let i: u64 = 0
-    while i < vm.hshs[slot(a)].keys.len() {
-        let k = vm.hshs[slot(a)].keys[i]
-        if k != UNDEF {
-            let v = vm.hash_at(b, k)?
-            if v == UNDEF { return false }
-            let mine = vm.hshs[slot(a)].vals[i]
-            if strict { if !vm.eql(mine, v)? { return false } } else if !vm.eq(mine, v)? { return false }
-        }
+    while i < vm.hshs[s].keys.len() {
+        let k = vm.hshs[s].keys[i]
+        let mine = vm.hshs[s].vals[i]
+        let code = vm.hshs[s].codes[i]
         i = i + 1
+        if k == UNDEF { continue }
+        let at = vm.hash_find(b, k, code)?
+        if at == NONE { vm.showing.truncate(base); return false }
+        let v = vm.hshs[slot(b)].vals[at]
+        if mine == v { continue }
+        if vm.showing.len() == base && deep(mine) {
+            if vm.comparing(a, b, what) { return true }
+            vm.not_too_deep()?
+            vm.showing.push(busy(a, what))
+            vm.showing.push(busy(b, what))
+        }
+        let same = try { if strict { vm.eql(mine, v)? } else { vm.eq(mine, v)? } } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
+        if !same { vm.showing.truncate(base); return false }
     }
+    vm.showing.truncate(base)
     true
 }
 
@@ -133,7 +221,12 @@ fn Vm.hash_find(mut vm: Vm, h: u64, k: u64, code: u64) -> u64 needs { Os } fails
         let i = e.to_u64() - 1
         if vm.hshs[s].codes[i] == code {
             let x = vm.hshs[s].keys[i]
-            if x == k || (!by_id && x != UNDEF && vm.eql(x, k)?) { return i }
+            if x == k { return i }
+            if !by_id && x != UNDEF {
+                if vm.eql(x, k)? { return i }
+                // The comparison may have run Ruby code that changed this hash.
+                if vm.hshs[s].table.len() != mask + 1 { return vm.hash_find(h, k, code)? }
+            }
         }
         at = at + 1 & mask
     }
@@ -168,6 +261,7 @@ fn Hsh.rebuild(mut h: Hsh) {
         h.vals.truncate(to)
         h.codes.truncate(to)
     }
+    h.head = 0
     h.table = []
     if h.keys.len() <= SMALL { return }
     let size: u64 = 32
@@ -182,68 +276,527 @@ fn Hsh.rebuild(mut h: Hsh) {
 
 /// Set a pair. A string key that can change is copied and frozen, as Ruby does.
 pub fn Vm.hash_put(mut vm: Vm, h: u64, k: u64, v: u64) needs { Os } fails { Rb } {
-    let s = slot(h)
     let code = vm.code_for(h, k)?
     let i = vm.hash_find(h, k, code)?
-    if i != NONE { vm.hshs[s].vals[i] = v; return }
+    if i != NONE { vm.hshs[slot(h)].vals[i] = v; return }
+    vm.hash_add(h, k, v, code)?
+}
+/// Set a pair unless the key is there already.
+pub fn Vm.hash_first(mut vm: Vm, h: u64, k: u64, v: u64) needs { Os } fails { Rb } {
+    let code = vm.code_for(h, k)?
+    if vm.hash_find(h, k, code)? == NONE { vm.hash_add(h, k, v, code)? }
+}
+fn Vm.hash_add(mut vm: Vm, h: u64, k: u64, v: u64, code: u64) needs { Os } fails { Rb } {
+    let s = slot(h)
+    if vm.hshs[s].walks > 0 { vm.raise("RuntimeError", "can't add a new key into hash during iteration")? }
     let key = k
     if kind(k) == K_STR && !vm.strs[slot(k)].frozen && !vm.hshs[s].by_id {
         key = vm.str_copy(k)
         vm.strs[slot(key)].frozen = true
     }
-    vm.hshs[s].keys.push(key)
-    vm.hshs[s].vals.push(v)
-    vm.hshs[s].codes.push(code)
-    vm.hshs[s].live = vm.hshs[s].live + 1
-    let n = vm.hshs[s].keys.len()
-    let size = vm.hshs[s].table.len()
-    if (size == 0 && n > SMALL) || (size > 0 && n * 2 > size) { vm.hshs[s].rebuild() } else if size > 0 {
+    vm.hshs[s].add(key, v, code)
+}
+fn Hsh.add(mut h: Hsh, k: u64, v: u64, code: u64) {
+    h.keys.push(k)
+    h.vals.push(v)
+    h.codes.push(code)
+    h.live = h.live + 1
+    let n = h.keys.len()
+    let size = h.table.len()
+    if (size == 0 && n > SMALL) || (size > 0 && n * 2 > size) { h.rebuild() } else if size > 0 {
         let at = code & size - 1
-        while vm.hshs[s].table[at] != 0 { at = at + 1 & size - 1 }
-        vm.hshs[s].table[at] = n.to_u32()
+        while h.table[at] != 0 { at = at + 1 & size - 1 }
+        h.table[at] = n.to_u32()
     }
 }
 
 /// Remove `k` and return its value, or UNDEF.
 pub fn Vm.hash_del(mut vm: Vm, h: u64, k: u64) -> u64 needs { Os } fails { Rb } {
-    let s = slot(h)
-    if vm.hshs[s].live == 0 { return UNDEF }
+    if vm.hshs[slot(h)].live == 0 { return UNDEF }
     let code = vm.code_for(h, k)?
     let i = vm.hash_find(h, k, code)?
     if i == NONE { return UNDEF }
-    let v = vm.hshs[s].vals[i]
-    vm.hshs[s].keys[i] = UNDEF
-    vm.hshs[s].vals[i] = NIL
-    vm.hshs[s].live = vm.hshs[s].live - 1
-    if vm.hshs[s].live == 0 { vm.hash_wipe(h) }
+    let v = vm.hshs[slot(h)].vals[i]
+    vm.hshs[slot(h)].drop_at(i)
     v
 }
-
-pub fn Vm.hash_wipe(mut vm: Vm, h: u64) {
-    let s = slot(h)
-    vm.hshs[s].keys.clear()
-    vm.hshs[s].vals.clear()
-    vm.hshs[s].codes.clear()
-    vm.hshs[s].table = []
-    vm.hshs[s].live = 0
+/// Remove the pair at a place. The places of the others stay as they are.
+fn Hsh.drop_at(mut h: Hsh, i: u64) {
+    if h.keys[i] == UNDEF { return }
+    h.keys[i] = UNDEF
+    h.vals[i] = NIL
+    h.live = h.live - 1
+    if h.live == 0 { h.wipe(); return }
+    if i == h.head { while h.keys[h.head] == UNDEF { h.head = h.head + 1 } }
 }
+fn Hsh.wipe(mut h: Hsh) {
+    h.keys.clear()
+    h.vals.clear()
+    h.codes.clear()
+    h.table = []
+    h.live = 0
+    h.head = 0
+}
+pub fn Vm.hash_wipe(mut vm: Vm, h: u64) { vm.hshs[slot(h)].wipe() }
 
 /// A new plain hash with the same pairs.
 pub fn Vm.hash_dup(mut vm: Vm, h: u64) -> u64 {
-    let s = slot(h)
+    let r = vm.hash_new()
+    vm.hash_copy(r, h)
+    r
+}
+/// Give `h` the pairs of `from`, and its way of comparing keys.
+fn Vm.hash_copy(mut vm: Vm, h: u64, from: u64) {
+    let s = slot(from)
     let keys = vm.hshs[s].keys.clone()
     let vals = vm.hshs[s].vals.clone()
     let codes = vm.hshs[s].codes.clone()
     let table = vm.hshs[s].table.clone()
-    let live = vm.hshs[s].live
-    let by_id = vm.hshs[s].by_id
-    vm.hsh_put(move Hsh { keys: move keys, vals: move vals, codes: move codes, table: move table, live, preset: NIL, maker: NIL, frozen: false, cls: 0, by_id, kw: false })
+    let d = slot(h)
+    vm.hshs[d].keys = move keys
+    vm.hshs[d].vals = move vals
+    vm.hshs[d].codes = move codes
+    vm.hshs[d].table = move table
+    vm.hshs[d].live = vm.hshs[s].live
+    vm.hshs[d].head = vm.hshs[s].head
+    vm.hshs[d].by_id = vm.hshs[s].by_id
+    // Do not carry many deleted pairs along.
+    if vm.hshs[d].live * 2 < vm.hshs[d].keys.len() { vm.hshs[d].rebuild() }
 }
 
 /// The live pairs, in order.
 pub fn Vm.pairs(vm: Vm, h: u64) -> Vec<(u64, u64)> {
-    let out: Vec<(u64, u64)> = []
     let s = slot(h)
-    for i in 0..vm.hshs[s].keys.len() { if vm.hshs[s].keys[i] != UNDEF { out.push((vm.hshs[s].keys[i], vm.hshs[s].vals[i])) } }
+    let out = Vec.with_capacity<(u64, u64)>(vm.hshs[s].live)
+    for i in vm.hshs[s].head..vm.hshs[s].keys.len() { if vm.hshs[s].keys[i] != UNDEF { out.push((vm.hshs[s].keys[i], vm.hshs[s].vals[i])) } }
     out
+}
+
+// ---------- conversions ----------
+
+/// `v` as a hash if it is one or has `to_hash`, else nil.
+pub fn Vm.check_hash(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if kind(v) == K_HASH { return v }
+    if kind(v) != K_OBJECT { return NIL }
+    let r = vm.maybe_call(v, vm.n.to_hash)?
+    if r == UNDEF || r == NIL { return NIL }
+    if kind(r) != K_HASH { let c = vm.class_name(vm.real_class(v)); vm.raise("TypeError", "can't convert $c to Hash ($c#to_hash gives ${vm.class_name(vm.real_class(r))})")? }
+    r
+}
+/// A hash argument, converting as Ruby does.
+pub fn Vm.want_hash(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    let r = vm.check_hash(v)?
+    if r != NIL { return r }
+    vm.raise("TypeError", "no implicit conversion of ${vm.type_name(v)} into Hash")?
+}
+fn Vm.hash_writable(mut vm: Vm, v: u64) needs { Os } fails { Rb } { if vm.hshs[slot(v)].frozen { let _ = vm.frozen_error(v)? } }
+/// An empty plain hash that compares keys as `h` does.
+fn Vm.hash_like(mut vm: Vm, h: u64) -> u64 { let r = vm.hash_new(); vm.hshs[slot(r)].by_id = vm.hshs[slot(h)].by_id; r }
+/// A copy with the class and default of the first, as `dup` makes, without its variables or running any code.
+fn Vm.hash_twin(mut vm: Vm, h: u64) -> u64 {
+    let r = vm.hash_dup(h)
+    let c = vm.real_class(h)
+    vm.hshs[slot(r)].cls = if c == vm.c.hash { 0 } else { c }
+    vm.hshs[slot(r)].preset = vm.hshs[slot(h)].preset
+    vm.hshs[slot(r)].maker = vm.hshs[slot(h)].maker
+    r
+}
+
+// ---------- the methods ----------
+
+/// rb: Hash.[]/-1
+fn hash_of(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let r = vm.hash_new()
+    let c = slot(vm.st[a.at]).to_u32()
+    if c != vm.c.hash { vm.hshs[slot(r)].cls = c }
+    if a.n == 1 {
+        let h = vm.check_hash(vm.st[a.at + 1])?
+        let list = NIL
+        if h != NIL {
+            if !vm.hshs[slot(h)].by_id || vm.hshs[slot(h)].live == 0 { vm.hash_copy(r, h); vm.hshs[slot(r)].by_id = false; return r }
+            for (k, v) in vm.pairs(h) { vm.hash_put(r, k, v)? }
+            return r
+        }
+        list = vm.check_array(vm.st[a.at + 1])?
+        if list != NIL {
+            let i: u64 = 0
+            while i < vm.arrs[slot(list)].v.len() {
+                let x = vm.arrs[slot(list)].v[i]
+                let p = vm.check_array(x)?
+                if p == NIL { vm.raise("ArgumentError", "wrong element type ${vm.type_name(x)} at $i (expected array)")? }
+                let n = vm.arrs[slot(p)].v.len()
+                if n != 1 && n != 2 { vm.raise("ArgumentError", "invalid number of elements ($n for 1..2)")? }
+                vm.hold_on(p)
+                vm.hash_put(r, vm.arrs[slot(p)].v[0], if n == 2 { vm.arrs[slot(p)].v[1] } else { NIL })?
+                i = i + 1
+            }
+            return r
+        }
+    }
+    if a.n % 2 != 0 { vm.raise("ArgumentError", "odd number of arguments for Hash")? }
+    let i: u64 = 1
+    while i < a.n { vm.hash_put(r, vm.st[a.at + i], vm.st[a.at + i + 1])?; i = i + 2 }
+    r
+}
+/// rb: Hash.try_convert/1
+fn hash_try(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.check_hash(vm.st[a.at + 1])? }
+
+/// The value for a key, or what the hash gives for a missing one.
+pub fn Vm.hash_get_at(mut vm: Vm, h: u64, k: u64) -> u64 needs { Os } fails { Rb } {
+    let v = vm.hash_at(h, k)?
+    if v != UNDEF { return v }
+    vm.hash_default(h, k)?
+}
+/// rb: Hash#[]/1
+fn hash_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_get_at(vm.st[a.at], vm.st[a.at + 1])? }
+fn Vm.hash_default(mut vm: Vm, h: u64, k: u64) -> u64 needs { Os } fails { Rb } {
+    if vm.hshs[slot(h)].cls != 0 {
+        let id = vm.intern("default")
+        let m = vm.find(vm.class_of(h), id, 0)
+        if vm.methods[m.to_u64()].how != .Native { return vm.call(h, id, [k], NIL)? }
+    }
+    if vm.hshs[slot(h)].maker != NIL { vm.call_proc(vm.hshs[slot(h)].maker, [h, k])? } else { vm.hshs[slot(h)].preset }
+}
+/// rb: Hash#default/-1
+fn hash_preset(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.expect(a, 0, 1)?
+    let h = slot(vm.st[a.at])
+    if a.n > 0 && vm.hshs[h].maker != NIL { return vm.call_proc(vm.hshs[h].maker, [vm.st[a.at], vm.st[a.at + 1]])? }
+    vm.hshs[h].preset
+}
+/// rb: Hash#default=/1
+fn hash_set_preset(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_writable(vm.st[a.at])?; let h = slot(vm.st[a.at]); vm.hshs[h].preset = vm.st[a.at + 1]; vm.hshs[h].maker = NIL; vm.st[a.at + 1] }
+/// rb: Hash#default_proc/0
+fn hash_maker(mut vm: Vm, a: Args) -> u64 { vm.hshs[slot(vm.st[a.at])].maker }
+/// rb: Hash#__maker=/1
+fn hash_set_maker(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_writable(vm.st[a.at])?; let h = slot(vm.st[a.at]); vm.hshs[h].maker = vm.st[a.at + 1]; vm.hshs[h].preset = NIL; vm.st[a.at + 1] }
+/// rb: Hash#[]=/2 Hash#store/2
+fn hash_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_writable(vm.st[a.at])?; vm.hash_put(vm.st[a.at], vm.st[a.at + 1], vm.st[a.at + 2])?; vm.st[a.at + 2] }
+/// rb: Hash#key?/1 Hash#has_key?/1 Hash#include?/1 Hash#member?/1
+fn hash_has(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { of_bool(vm.hash_at(vm.st[a.at], vm.st[a.at + 1])? != UNDEF) }
+/// rb: Hash#fetch/-1
+fn hash_fetch(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.expect(a, 1, 2)?
+    if a.n == 2 && a.blk != NIL { vm.caution("block supersedes default value argument")? }
+    let v = vm.hash_at(vm.st[a.at], vm.st[a.at + 1])?
+    if v != UNDEF { return v }
+    if a.blk != NIL { return vm.end_in_block(a, vm.st[a.at + 1])? }
+    if a.n == 2 { vm.st[a.at + 2] } else { vm.no_key(vm.st[a.at], vm.st[a.at + 1])? }
+}
+pub fn Vm.no_key(mut vm: Vm, h: u64, k: u64) -> u64 needs { Os } fails { Rb } {
+    let id = vm.intern("__no_key")
+    vm.call(vm.main, id, [h, k], NIL)?
+}
+/// rb: Hash#dig/-2
+fn hash_dig(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let x = vm.hash_get_at(vm.st[a.at], vm.st[a.at + 1])?; vm.dig_on(a, x)? }
+/// rb: Hash#values_at/-1
+fn hash_values_at(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let out = Vec.with_capacity<u64>(a.n)
+    for i in 0..a.n { let v = vm.hash_get_at(vm.st[a.at], vm.st[a.at + 1 + i])?; vm.hold_on(v); out.push(v) }
+    vm.arr_new(move out)
+}
+/// rb: Hash#fetch_values/-1
+fn hash_fetch_values(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.blk != NIL { return vm.go_on(a, "__fetch_values")? }
+    let out = Vec.with_capacity<u64>(a.n)
+    for i in 0..a.n {
+        let v = vm.hash_at(vm.st[a.at], vm.st[a.at + 1 + i])?
+        if v == UNDEF { vm.no_key(vm.st[a.at], vm.st[a.at + 1 + i])? }
+        out.push(v)
+    }
+    vm.arr_new(move out)
+}
+/// rb: Hash#delete/1
+fn hash_delete(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.hash_writable(vm.st[a.at])?
+    let v = vm.hash_del(vm.st[a.at], vm.st[a.at + 1])?
+    if v != UNDEF { return v }
+    if a.blk == NIL { NIL } else { vm.end_in_block(a, vm.st[a.at + 1])? }
+}
+/// rb: Hash#shift/0
+fn hash_shift(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.hash_writable(vm.st[a.at])?
+    let s = slot(vm.st[a.at])
+    if vm.hshs[s].live == 0 { return NIL }
+    let i = vm.hshs[s].head
+    let r = vm.arr_new([vm.hshs[s].keys[i], vm.hshs[s].vals[i]])
+    vm.hshs[s].drop_at(i)
+    r
+}
+/// rb: Hash#length/0 Hash#size/0
+fn hash_length(mut vm: Vm, a: Args) -> u64 { int(vm.hshs[slot(vm.st[a.at])].live.to_i64()) }
+/// rb: Hash#empty?/0
+fn hash_empty(mut vm: Vm, a: Args) -> u64 { of_bool(vm.hshs[slot(vm.st[a.at])].live == 0) }
+/// Every key, or every value.
+fn Vm.hash_side(mut vm: Vm, h: u64, keys: bool) -> u64 {
+    let s = slot(h)
+    let out = Vec.with_capacity<u64>(vm.hshs[s].live)
+    for i in vm.hshs[s].head..vm.hshs[s].keys.len() { if vm.hshs[s].keys[i] != UNDEF { out.push(if keys { vm.hshs[s].keys[i] } else { vm.hshs[s].vals[i] }) } }
+    vm.arr_new(move out)
+}
+/// rb: Hash#keys/0
+fn hash_keys(mut vm: Vm, a: Args) -> u64 { vm.hash_side(vm.st[a.at], true) }
+/// rb: Hash#values/0
+fn hash_values(mut vm: Vm, a: Args) -> u64 { vm.hash_side(vm.st[a.at], false) }
+/// rb: Hash#to_a/0
+fn hash_to_a(mut vm: Vm, a: Args) -> u64 {
+    let out = Vec.with_capacity<u64>(vm.hshs[slot(vm.st[a.at])].live)
+    for (k, v) in vm.pairs(vm.st[a.at]) { out.push(vm.arr_new([k, v])) }
+    vm.arr_new(move out)
+}
+/// Keys and values in turn, in one list.
+/// rb: Hash#__flat/0
+fn hash_flat(mut vm: Vm, a: Args) -> u64 {
+    let out = Vec.with_capacity<u64>(vm.hshs[slot(vm.st[a.at])].live * 2)
+    for (k, v) in vm.pairs(vm.st[a.at]) { out.push(k); out.push(v) }
+    vm.arr_new(move out)
+}
+/// rb: Hash#clear/0
+fn hash_clear(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_writable(vm.st[a.at])?; vm.hash_wipe(vm.st[a.at]); vm.st[a.at] }
+/// rb: Hash#replace/1 -Hash#initialize_copy/1
+fn hash_replace(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    vm.hash_writable(me)?
+    if me == vm.st[a.at + 1] { return me }
+    if vm.hshs[slot(me)].walks > 0 { vm.raise("RuntimeError", "can't replace hash during iteration")? }
+    let o = vm.want_hash(vm.st[a.at + 1])?
+    vm.hash_copy(me, o)
+    vm.hshs[slot(me)].preset = vm.hshs[slot(o)].preset
+    vm.hshs[slot(me)].maker = vm.hshs[slot(o)].maker
+    me
+}
+/// rb: Hash#rehash/0
+fn hash_rehash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    if vm.hshs[slot(me)].walks > 0 { vm.raise("RuntimeError", "rehash during iteration")? }
+    vm.hash_writable(me)?
+    let r = vm.hash_like(me)
+    // The first of keys that have become equal keeps its place and its value.
+    for (k, v) in vm.pairs(me) { vm.hash_first(r, k, v)? }
+    vm.hash_copy(me, r)
+    me
+}
+/// rb: Hash#==/1
+fn hash_eq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let y = vm.st[a.at + 1]
+    if kind(y) == K_HASH { return of_bool(vm.hash_same(vm.st[a.at], y, false)?) }
+    of_bool(kind(y) == K_OBJECT && vm.responds(y, vm.n.to_hash, false)? && vm.eq(y, vm.st[a.at])?)
+}
+/// rb: Array#eql?/1 Hash#eql?/1 Range#eql?/1
+fn coll_eql(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { of_bool(vm.st[a.at] == vm.st[a.at + 1] || vm.eql_kind(vm.st[a.at], vm.st[a.at + 1])?) }
+/// rb: Hash#hash/0
+fn hash_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let c = vm.hsh_code(vm.st[a.at])?; vm.code_value(if c == LOOPS { 0 } else { c }) }
+/// rb: Range#hash/0
+fn range_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let c = vm.rng_code(vm.st[a.at])?; vm.code_value(c) }
+/// rb: Hash#to_hash/0
+fn hash_to_hash(mut vm: Vm, a: Args) -> u64 { vm.st[a.at] }
+/// rb: Hash#deconstruct_keys/1
+fn hash_match_keys(mut vm: Vm, a: Args) -> u64 { vm.st[a.at] }
+/// rb: Hash#to_h/0
+fn hash_to_h(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.blk != NIL { return vm.go_on(a, "__to_h")? }
+    let v = vm.st[a.at]
+    if vm.real_class(v) == vm.c.hash { return v }
+    let r = vm.hash_twin(v)
+    vm.hshs[slot(r)].cls = 0
+    r
+}
+/// Hash#[]= for the pair a block returned.
+/// rb: Hash#__add_pair/-2
+fn hash_add_pair(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.add_pair(vm.st[a.at], vm.st[a.at + 1], if a.n > 1 { to_int(vm.st[a.at + 2]) } else { -1 })?; NIL }
+/// Set a pair unless the key is there already.
+/// rb: Hash#__first/2
+fn hash_set_first(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_first(vm.st[a.at], vm.st[a.at + 1], vm.st[a.at + 2])?; NIL }
+/// rb: Hash#compare_by_identity/0
+fn hash_by_id(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let h = vm.st[a.at]
+    if vm.hshs[slot(h)].by_id { return h }
+    vm.hash_writable(h)?
+    if vm.hshs[slot(h)].walks > 0 { vm.raise("RuntimeError", "compare_by_identity during iteration")? }
+    let old = vm.pairs(h)
+    vm.hash_wipe(h)
+    vm.hshs[slot(h)].by_id = true
+    for (k, v) in old { vm.hash_put(h, k, v)? }
+    h
+}
+/// rb: Hash#compare_by_identity?/0
+fn hash_is_by_id(mut vm: Vm, a: Args) -> u64 { of_bool(vm.hshs[slot(vm.st[a.at])].by_id) }
+
+/// The place of the first pair with a value or key that is `==`, or NONE.
+fn Vm.pair_where(mut vm: Vm, h: u64, x: u64, key: bool) -> u64 needs { Os } fails { Rb } {
+    let s = slot(h)
+    let i = vm.hshs[s].head
+    while i < vm.hshs[s].keys.len() {
+        if vm.hshs[s].keys[i] != UNDEF {
+            let y = if key { vm.hshs[s].keys[i] } else { vm.hshs[s].vals[i] }
+            if y == x || vm.eq(y, x)? { return if i < vm.hshs[s].keys.len() { i } else { NONE } }
+        }
+        i = i + 1
+    }
+    NONE
+}
+fn Vm.pair_at(mut vm: Vm, h: u64, i: u64) -> u64 { if i == NONE { NIL } else { vm.arr_new([vm.hshs[slot(h)].keys[i], vm.hshs[slot(h)].vals[i]]) } }
+/// rb: Hash#value?/1 Hash#has_value?/1
+fn hash_has_value(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { of_bool(vm.pair_where(vm.st[a.at], vm.st[a.at + 1], false)? != NONE) }
+/// rb: Hash#key/1
+fn hash_key_of(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let i = vm.pair_where(vm.st[a.at], vm.st[a.at + 1], false)?; if i == NONE { NIL } else { vm.hshs[slot(vm.st[a.at])].keys[i] } }
+/// rb: Hash#rassoc/1
+fn hash_rassoc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let i = vm.pair_where(vm.st[a.at], vm.st[a.at + 1], false)?; vm.pair_at(vm.st[a.at], i) }
+/// rb: Hash#assoc/1
+fn hash_assoc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let h = vm.st[a.at]
+    let k = vm.st[a.at + 1]
+    if vm.hshs[slot(h)].live > SMALL && !vm.hshs[slot(h)].by_id {
+        let code = vm.hash_code(k)?
+        let i = vm.hash_find(h, k, code)?
+        if i != NONE { return vm.pair_at(h, i) }
+    }
+    let i = vm.pair_where(h, k, true)?
+    vm.pair_at(h, i)
+}
+
+/// Put every pair of the hashes given in `h`.
+fn Vm.hash_take_in(mut vm: Vm, h: u64, a: Args) needs { Os } fails { Rb } {
+    for i in 0..a.n {
+        let o = vm.want_hash(vm.st[a.at + 1 + i])?
+        if o == h { continue }
+        let t = slot(o)
+        let j = vm.hshs[t].head
+        while j < vm.hshs[t].keys.len() {
+            let k = vm.hshs[t].keys[j]
+            if k != UNDEF {
+                let v = vm.hshs[t].vals[j]
+                if vm.hshs[t].by_id == vm.hshs[slot(h)].by_id {
+                    // The code is known, and a string key is already the hash's own.
+                    let code = vm.hshs[t].codes[j]
+                    let at = vm.hash_find(h, k, code)?
+                    if at == NONE { vm.hash_add(h, k, v, code)? } else { vm.hshs[slot(h)].vals[at] = v }
+                } else { vm.hash_put(h, k, v)? }
+            }
+            j = j + 1
+        }
+    }
+}
+/// rb: Hash#merge/-1
+fn hash_merge(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let r = vm.hash_twin(vm.st[a.at])
+    vm.copy_ivars(vm.st[a.at], r)
+    if a.blk != NIL { vm.st[a.at] = r; return vm.go_on(a, "__merge")? }
+    vm.hash_take_in(r, a)?
+    r
+}
+/// rb: Hash#merge!/-1 Hash#update/-1
+fn hash_merge_in(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.hash_writable(vm.st[a.at])?
+    if a.blk != NIL { return vm.go_on(a, "__merge")? }
+    vm.hash_take_in(vm.st[a.at], a)?
+    vm.st[a.at]
+}
+/// rb: Hash#slice/-1
+fn hash_slice(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let r = vm.hash_like(vm.st[a.at])
+    for i in 0..a.n { let v = vm.hash_at(vm.st[a.at], vm.st[a.at + 1 + i])?; if v != UNDEF { vm.hash_put(r, vm.st[a.at + 1 + i], v)? } }
+    r
+}
+/// rb: Hash#except/-1
+fn hash_except(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let r = vm.hash_dup(vm.st[a.at])
+    for i in 0..a.n { let _ = vm.hash_del(r, vm.st[a.at + 1 + i])? }
+    r
+}
+/// rb: Hash#invert/0
+fn hash_invert(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let r = vm.hash_new()
+    for (k, v) in vm.pairs(vm.st[a.at]) { vm.hash_put(r, v, k)? }
+    r
+}
+fn Hsh.drop_nils(mut h: Hsh) { let i = h.head; while i < h.keys.len() { if h.vals[i] == NIL { h.drop_at(i) }; i = i + 1 } }
+/// rb: Hash#compact/0
+fn hash_compact(mut vm: Vm, a: Args) -> u64 { let r = vm.hash_twin(vm.st[a.at]); vm.copy_ivars(vm.st[a.at], r); vm.hshs[slot(r)].drop_nils(); r }
+/// rb: Hash#compact!/0
+fn hash_compact_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    vm.hash_writable(me)?
+    let n = vm.hshs[slot(me)].live
+    vm.hshs[slot(me)].drop_nils()
+    if vm.hshs[slot(me)].live == n { NIL } else { me }
+}
+/// Whether every pair of `x` is in `y`.
+fn Vm.hash_within(mut vm: Vm, x: u64, y: u64) -> bool needs { Os } fails { Rb } {
+    if vm.hshs[slot(x)].live > vm.hshs[slot(y)].live { return false }
+    for (k, v) in vm.pairs(x) { let w = vm.hash_at(y, k)?; if w == UNDEF || !(v == w || vm.eq(v, w)?) { return false } }
+    true
+}
+/// rb: Hash#<=/1
+fn hash_le(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let o = vm.want_hash(vm.st[a.at + 1])?; of_bool(vm.hash_within(vm.st[a.at], o)?) }
+/// rb: Hash#>=/1
+fn hash_ge(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let o = vm.want_hash(vm.st[a.at + 1])?; of_bool(vm.hash_within(o, vm.st[a.at])?) }
+/// rb: Hash#</1
+fn hash_lt(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let o = vm.want_hash(vm.st[a.at + 1])?; of_bool(vm.hshs[slot(o)].live > vm.hshs[slot(vm.st[a.at])].live && vm.hash_within(vm.st[a.at], o)?) }
+/// rb: Hash#>/1
+fn hash_gt(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let o = vm.want_hash(vm.st[a.at + 1])?; of_bool(vm.hshs[slot(o)].live < vm.hshs[slot(vm.st[a.at])].live && vm.hash_within(o, vm.st[a.at])?) }
+
+// ---------- walking ----------
+// Loops over a hash are in Ruby. They go by place, so the hash may lose pairs meanwhile; `__walk` keeps it from gaining any.
+
+/// rb: Hash#__walk/0
+fn hash_walk(mut vm: Vm, a: Args) -> u64 { let s = slot(vm.st[a.at]); vm.hshs[s].walks = vm.hshs[s].walks + 1; NIL }
+/// rb: Hash#__walked/0
+fn hash_walked(mut vm: Vm, a: Args) -> u64 { let s = slot(vm.st[a.at]); vm.hshs[s].walks = vm.hshs[s].walks - 1; NIL }
+/// The place of the first pair at or after `i`, or nil.
+/// rb: Hash#__next/1
+fn hash_next(mut vm: Vm, a: Args) -> u64 {
+    let s = slot(vm.st[a.at])
+    let i = std.num.max(to_int(vm.st[a.at + 1]).to_u64(), vm.hshs[s].head)
+    while i < vm.hshs[s].keys.len() { if vm.hshs[s].keys[i] != UNDEF { return int(i.to_i64()) }; i = i + 1 }
+    NIL
+}
+@inline fn Vm.place(vm: Vm, a: Args) -> u64 { let i = to_int(vm.st[a.at + 1]).to_u64(); if i < vm.hshs[slot(vm.st[a.at])].keys.len() { i } else { NONE } }
+/// rb: Hash#__key/1
+fn hash_key_at(mut vm: Vm, a: Args) -> u64 { let i = vm.place(a); if i == NONE { NIL } else { vm.hshs[slot(vm.st[a.at])].keys[i] } }
+/// rb: Hash#__val/1
+fn hash_val_at(mut vm: Vm, a: Args) -> u64 { let i = vm.place(a); if i == NONE { NIL } else { vm.hshs[slot(vm.st[a.at])].vals[i] } }
+/// rb: Hash#__pair/1
+fn hash_pair(mut vm: Vm, a: Args) -> u64 { let i = vm.place(a); if i == NONE { NIL } else { vm.pair_at(vm.st[a.at], i) } }
+/// rb: Hash#__drop/1
+fn hash_drop(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_writable(vm.st[a.at])?; let i = vm.place(a); if i != NONE { vm.hshs[slot(vm.st[a.at])].drop_at(i) }; NIL }
+/// rb: Hash#__set_val/2
+fn hash_set_val(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.hash_writable(vm.st[a.at])?
+    let i = vm.place(a)
+    let s = slot(vm.st[a.at])
+    if i != NONE && vm.hshs[s].keys[i] != UNDEF { vm.hshs[s].vals[i] = vm.st[a.at + 2] }
+    NIL
+}
+/// rb: Hash#__check/0
+fn hash_check(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_writable(vm.st[a.at])?; NIL }
+/// A plain hash with the same pairs and way of comparing keys, and no default.
+/// rb: Hash#__bare/0
+fn hash_bare(mut vm: Vm, a: Args) -> u64 { vm.hash_dup(vm.st[a.at]) }
+/// The value, or the marker given when there is none.
+/// rb: Hash#__find/2
+fn hash_find_or(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = vm.hash_at(vm.st[a.at], vm.st[a.at + 1])?; if v == UNDEF { vm.st[a.at + 2] } else { v } }
+/// Whether a block given a pair takes it as two values: it has at least two parameters it needs, and is not a lambda.
+/// rb: -Kernel#__two?/0
+fn block_two(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    if a.blk == NIL { return FALSE }
+    let p = vm.prcs[slot(a.blk)]
+    if p.lambda || p.native != 0 { return FALSE }
+    let n = vm.iseq_arity(p.iseq, false)
+    of_bool(n > 1 || n < -2)
+}
+/// Whether a hash was marked to be passed on as keywords.
+/// rb: Hash.__keywords?/1
+fn hash_is_kw(mut vm: Vm, a: Args) -> u64 { of_bool(vm.hshs[slot(vm.st[a.at + 1])].kw) }
+/// rb: Hash.__as_keywords/1
+fn hash_as_kw(mut vm: Vm, a: Args) -> u64 { vm.hshs[slot(vm.st[a.at + 1])].kw = true; vm.st[a.at + 1] }
+/// Count one more of a key.
+/// rb: Hash#__tally/1
+fn hash_tally(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let h = vm.st[a.at]
+    let old = vm.hash_at(h, vm.st[a.at + 1])?
+    if old != UNDEF && !is_int(old) && kind(old) != K_BIG { vm.raise("TypeError", "wrong argument type ${vm.type_name(old)} (expected Integer)")? }
+    let n = if old == UNDEF { int(1) } else if is_int(old) && fits(to_int(old) + 1) { int(to_int(old) + 1) } else { let plus = vm.intern("+"); vm.call(old, plus, [int(1)], NIL)? }
+    vm.hash_put(h, vm.st[a.at + 1], n)?
+    NIL
 }

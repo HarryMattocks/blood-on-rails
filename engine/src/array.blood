@@ -1,98 +1,413 @@
-/// Array, and the parts of Hash and Range that are not written in Ruby.
+/// Array: everything that does not run a block. The rest is lib/11_array.rb.
 namespace rb
 
-fn Vm.arr_writable(mut vm: Vm, v: u64) needs { Os } fails { Rb } { if vm.arrs[slot(v)].frozen { let _ = vm.frozen_error(v)? } }
+/// The longest array Ruby allows, and the longest this engine will try to make.
+const ARY_MAX: i64 = 1152921504606846975
+const ARY_ROOM: i64 = 4294967296
+
+// ---------- what the collections share ----------
+
+/// Raise unless a built-in got between `least` and `most` arguments.
+pub fn Vm.expect(mut vm: Vm, a: Args, least: u64, most: u64) needs { Os } fails { Rb } {
+    if a.n < least || a.n > most { let _ = vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected ${if least == most { "$least" } else { "$least..$most" }})")? }
+}
+
+/// Go on in a method written in Ruby, with the same arguments and block.
+pub fn Vm.go_on(mut vm: Vm, a: Args, name: str) -> u64 needs { Os } fails { Rb } {
+    let id = vm.intern(name)
+    let kw = vm.take_kw(a.at + 1)
+    vm.send(id, a.at, vm.st.len() - a.at - 1, kw, a.blk, true)?
+    MOVED
+}
+
+/// End a built-in by calling its block with one value.
+pub fn Vm.end_in_block(mut vm: Vm, a: Args, x: u64) -> u64 needs { Os } fails { Rb } {
+    vm.push(x)
+    vm.enter_proc(a.blk, UNDEF, 0, a.at, vm.st.len() - 1, 1, UNDEF, NIL, 0, 0)?
+    MOVED
+}
+
+/// A warning about the line that called into the core.
+pub fn Vm.caution(mut vm: Vm, text: str) needs { Os } fails { Rb } {
+    let id = vm.intern("__caution")
+    let t = vm.text(text)
+    let _ = vm.call(vm.main, id, [t], NIL)?
+}
+
+/// Call a method only if the object has it, as `to_ary` and its kind are called. UNDEF when it does not.
+pub fn Vm.maybe_call(mut vm: Vm, v: u64, id: u32) -> u64 needs { Os } fails { Rb } {
+    let cls = vm.class_of(v)
+    let asks = vm.intern("respond_to?")
+    let r = vm.find(cls, asks, 0)
+    if r != 0 && vm.methods[r.to_u64()].how != .Native && !truthy(vm.call(v, asks, [sym(id), TRUE], NIL)?) { return UNDEF }
+    if vm.find(cls, id, 0) != 0 { return vm.call(v, id, [], NIL)? }
+    let mm = vm.find(cls, vm.n.method_missing, 0)
+    if mm == 0 || vm.methods[mm.to_u64()].how == .Native { return UNDEF }
+    let rm = vm.find(cls, vm.n.respond_to_missing, 0)
+    if rm != 0 && vm.methods[rm.to_u64()].how != .Native && !truthy(vm.call(v, vm.n.respond_to_missing, [sym(id), TRUE], NIL)?) { return UNDEF }
+    // An object that only has method_missing is asked, and may still say it knows no such method.
+    let r = try { vm.call(v, id, [], NIL)? } catch { Rb { .. } => UNDEF }
+    if r == UNDEF {
+        let e = vm.now.val
+        let c = vm.class_named("NoMethodError")
+        let name = vm.intern("@__name")
+        if vm.now.kind != .Raise || !vm.is_a(e, c) || vm.iv_get(e, name) != sym(id) { fail Rb { n: 0 } }
+    }
+    r
+}
+
+/// `v` as an array if it is one or has `to_ary`, else nil.
+pub fn Vm.check_array(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    let k = kind(v)
+    if k == K_ARRAY { return v }
+    if k == 63 || k == K_STR || k == K_SYM || k == K_SPECIAL || k == K_FLOAT || k == K_BIG { return NIL }
+    let r = vm.maybe_call(v, vm.n.to_ary)?
+    if r == UNDEF || r == NIL { return NIL }
+    if kind(r) != K_ARRAY {
+        let c = vm.class_name(vm.real_class(v))
+        vm.raise("TypeError", "can't convert $c to Array ($c#to_ary gives ${vm.class_name(vm.real_class(r))})")?
+    }
+    r
+}
 
 /// An array argument, converting as Ruby does.
 pub fn Vm.want_array(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
-    let r = vm.to_ary(v)?
+    let r = vm.check_array(v)?
     if r != NIL { return r }
-    let what = if v == NIL || v == TRUE || v == FALSE { vm.kind_name(v)? } else { vm.class_name(vm.real_class(v)) }
-    vm.raise("TypeError", "no implicit conversion of $what into Array")?
+    vm.raise("TypeError", "no implicit conversion of ${vm.type_name(v)} into Array")?
 }
 
-/// rb: Array#length/0 Array#size/0 Array#__size/0
-fn arr_length(mut vm: Vm, a: Args) -> u64 { int(vm.arrs[slot(vm.st[a.at])].v.len().to_i64()) }
-/// rb: Array#empty?/0
-fn arr_empty(mut vm: Vm, a: Args) -> u64 { of_bool(vm.arrs[slot(vm.st[a.at])].v.len() == 0) }
-/// rb: Array#__at/1
-fn arr_at(mut vm: Vm, a: Args) -> u64 {
-    let i = to_int(vm.st[a.at + 1])
-    let v = vm.arrs[slot(vm.st[a.at])]
-    if i < 0 { i = i + v.v.len().to_i64() }
-    if i < 0 || i >= v.v.len().to_i64() { NIL } else { v.v[i.to_u64()] }
+/// How conversion errors name a value: nil, true and false as they are, else its class.
+pub fn Vm.type_name(vm: Vm, v: u64) -> str {
+    match v { NIL => "nil", TRUE => "true", FALSE => "false", _ => vm.class_name(vm.real_class(v)) }
 }
-/// rb: Array#[]/-2 Array#slice/-2
-fn arr_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let s = slot(vm.st[a.at])
-    let k = vm.st[a.at + 1]
-    let n = vm.arrs[s].v.len().to_i64()
-    if a.n == 1 && is_int(k) {
-        let i = to_int(k)
-        if i < 0 { i = i + n }
-        return if i < 0 || i >= n { NIL } else { vm.arrs[s].v[i.to_u64()] }
-    }
-    let from: i64 = 0
-    let len: i64 = 0
-    if a.n == 1 && kind(k) == K_RANGE {
-        if vm.span(k, n)? is .Some(p) { from = p.0; len = p.1 } else { return NIL }
-    } else if a.n == 1 {
-        if kind(k) == K_OBJECT { let id = vm.intern("__seq"); return vm.call(vm.st[a.at], id, [k], NIL)? }
-        vm.st[a.at + 1] = int(vm.want_int(k)?)
-        return arr_get(mut vm, a)?
-    } else {
-        from = vm.want_int(k)?
-        len = vm.want_int(vm.st[a.at + 2])?
-        if from < 0 { from = from + n }
-        if from < 0 || from > n || len < 0 { return NIL }
-        len = std.num.min(len, n - from)
-    }
-    let part = vm.arrs[s].v[from.to_u64()..(from + len).to_u64()].to_vec()
+
+/// A place in `showing` that says a pair is being compared. No Ruby reference looks like it.
+@inline pub fn busy(v: u64, what: u64) -> u64 { v | 1 | what << 6 }
+pub const B_EQ: u64 = 0
+pub const B_EQL: u64 = 1
+pub const B_CMP: u64 = 2
+pub const B_ONE: u64 = 3
+
+/// Whether `x` and `y` are being compared further out. Pairs sit side by side in `showing`.
+pub fn Vm.comparing(vm: Vm, x: u64, y: u64, what: u64) -> bool {
+    let p = busy(x, what)
+    let q = busy(y, what)
+    let i: u64 = 1
+    while i < vm.showing.len() { if vm.showing[i - 1] == p && vm.showing[i] == q { return true }; i = i + 1 }
+    false
+}
+
+/// Stop before the machine's own stack runs out.
+pub fn Vm.not_too_deep(mut vm: Vm) needs { Os } fails { Rb } { if vm.showing.len() > 12000 { let _ = vm.raise("SystemStackError", "stack level too deep")? } }
+
+/// Whether a value may lead back to where it is held, or run Ruby code when compared.
+@inline pub fn deep(v: u64) -> bool { let k = kind(v); k == K_ARRAY || k == K_HASH || k == K_OBJECT }
+
+// ---------- helpers ----------
+
+fn Vm.arr_writable(mut vm: Vm, v: u64) needs { Os } fails { Rb } { if vm.arrs[slot(v)].frozen { let _ = vm.frozen_error(v)? } }
+
+@inline fn Vm.count_of(vm: Vm, v: u64) -> i64 { vm.arrs[slot(v)].v.len().to_i64() }
+
+/// Refuse sizes no machine has the memory for.
+fn Vm.room(mut vm: Vm, n: i64) needs { Os } fails { Rb } { if n > ARY_ROOM { let _ = vm.raise("NoMemoryError", "failed to allocate memory")? } }
+
+/// A new array of `list[from..from + n]`.
+fn Vm.arr_part(mut vm: Vm, v: u64, from: u64, n: u64) -> u64 {
+    let part = vm.arrs[slot(v)].v.slice(from, from + n)
     vm.arr_new(move part)
 }
-/// rb: Array#[]=/-3
-fn arr_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+
+/// Take `n` items out at `from` and put `put` in their place.
+fn splice(mut v: Vec<u64>, from: u64, n: u64, put: Vec<u64>) {
+    let old = v.len()
+    let more = put.len()
+    if more > n {
+        v.reserve(more - n)
+        for _ in 0..more - n { v.push(NIL) }
+    }
+    if more != n && from + n < old { v.copy_within(from + more, from + n, old - from - n) }
+    if more < n { v.truncate(old + more - n) }
+    for i in 0..more { v[from + i] = put[i] }
+}
+
+/// `list[from, n] = put`, with the array grown to reach `from`.
+fn Vm.arr_splice(mut vm: Vm, v: u64, from: i64, n: i64, put: Vec<u64>) needs { Os } fails { Rb } {
+    let s = slot(v)
+    let size = vm.count_of(v)
+    if n < 0 { vm.raise("IndexError", "negative length ($n)")? }
+    let at = if from < 0 { from + size } else { from }
+    if at < 0 { vm.raise("IndexError", "index $from too small for array; minimum: -$size")? }
+    if at > ARY_MAX - put.len().to_i64() { vm.raise("IndexError", "index $at too big")? }
+    vm.room(at)?
+    while vm.count_of(v) < at { vm.arrs[s].v.push(NIL) }
+    let gone = std.num.min(n, vm.count_of(v) - at)
+    splice(mut vm.arrs[s].v, at.to_u64(), gone.to_u64(), put)
+}
+
+fn Vm.arr_store(mut vm: Vm, v: u64, i: i64, x: u64) needs { Os } fails { Rb } {
+    let s = slot(v)
+    let n = vm.count_of(v)
+    let at = if i < 0 { i + n } else { i }
+    if at < 0 { vm.raise("IndexError", "index $i too small for array; minimum: -$n")? }
+    if at >= n {
+        if at >= ARY_MAX { vm.raise("IndexError", "index $at too big")? }
+        vm.room(at)?
+        while vm.count_of(v) < at { vm.arrs[s].v.push(NIL) }
+        vm.arrs[s].v.push(x)
+    } else { vm.arrs[s].v[at.to_u64()] = x }
+}
+
+/// Begin, end and whether the end is left out, for a range or an object that acts as one.
+fn Vm.range_like(mut vm: Vm, v: u64) -> Option<(u64, u64, bool)> needs { Os } fails { Rb } {
+    if kind(v) == K_RANGE { let r = slot(v); return .Some((vm.rngs[r].a, vm.rngs[r].b, vm.rngs[r].open)) }
+    if kind(v) != K_OBJECT { return .None }
+    let seq = vm.intern("__seq?")
+    if vm.find(vm.class_of(v), seq, 0) != 0 { return .None }
+    let first = vm.maybe_call(v, vm.intern("begin"))?
+    if first == UNDEF { return .None }
+    let last = vm.maybe_call(v, vm.intern("end"))?
+    if last == UNDEF { return .None }
+    let open = vm.maybe_call(v, vm.intern("exclude_end?"))?
+    if open == UNDEF { return .None }
+    .Some((first, last, truthy(open)))
+}
+
+/// What a range covers in a list of `size`. `strict` raises when it starts before the list, and lets it run past the end.
+/// `hit` is false when `v` is not a range, and `from` is negative when it is out of the list.
+struct Cover { hit: bool, from: i64, n: i64 }
+fn Vm.cover(mut vm: Vm, v: u64, size: i64, strict: bool) -> Cover needs { Os } fails { Rb } {
+    if vm.range_like(v)? is .Some(r) {
+        let from = if r.0 == NIL { 0 } else { vm.want_int(r.0)? }
+        let to = if r.1 == NIL { -1 } else { vm.want_int(r.1)? }
+        if from < 0 { from = from + size }
+        if from < 0 || (!strict && from > size) {
+            if strict { let t = vm.inspect(v)?; vm.raise("RangeError", "$t out of range")? }
+            return Cover { hit: true, from: -1, n: 0 }
+        }
+        if to < 0 { to = to + size }
+        if (!r.2 || r.1 == NIL) && to < std.i64.MAX { to = to + 1 }
+        if !strict && to > size { to = size }
+        return Cover { hit: true, from, n: if to < from { 0 } else { to - from } }
+    }
+    Cover { hit: false, from: 0, n: 0 }
+}
+
+/// Whether `list` holds something `eql?` to `x`, for lists too short to be worth hashing.
+fn Vm.holds(mut vm: Vm, list: u64, x: u64) -> bool needs { Os } fails { Rb } {
+    let i: u64 = 0
+    while i < vm.arrs[slot(list)].v.len() { if vm.eql(vm.arrs[slot(list)].v[i], x)? { return true }; i = i + 1 }
+    false
+}
+const FEW: u64 = 16
+
+/// A hash with the items of a list as keys and values. The first of equal items stays.
+fn Vm.index_items(mut vm: Vm, h: u64, list: u64) needs { Os } fails { Rb } {
+    let i: u64 = 0
+    while i < vm.arrs[slot(list)].v.len() { let x = vm.arrs[slot(list)].v[i]; vm.hash_first(h, x, x)?; i = i + 1 }
+}
+
+// ---------- making ----------
+
+/// rb: -Array#initialize/-1
+fn arr_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let me = vm.st[a.at]
     vm.arr_writable(me)?
-    let s = slot(me)
-    let k = vm.st[a.at + 1]
-    let n = vm.arrs[s].v.len().to_i64()
-    if a.n == 2 && kind(k) != K_RANGE {
+    if a.n == 0 {
+        vm.arrs[slot(me)].v.clear()
+        if a.blk != NIL { let verbose = vm.intern("$$VERBOSE"); if vm.global_get(verbose)? == TRUE { vm.caution("given block not used")? } }
+        return me
+    }
+    vm.expect(a, 0, 2)?
+    let size = vm.st[a.at + 1]
+    if a.n == 1 && !is_int(size) {
+        let from = vm.check_array(size)?
+        if from != NIL { let c = vm.arrs[slot(from)].v.clone(); vm.arr_writable(me)?; vm.arrs[slot(me)].v = move c; return me }
+    }
+    let n = vm.want_int(size)?
+    if n < 0 { vm.raise("ArgumentError", "negative array size")? }
+    if n > ARY_MAX { vm.raise("ArgumentError", "array size too big")? }
+    if a.blk != NIL {
+        if a.n == 2 { vm.caution("block supersedes default value argument")? }
+        vm.st.truncate(a.at + 1)
+        vm.push(int(n))
+        return vm.go_on(Args { at: a.at, n: 1, blk: a.blk }, "__make")?
+    }
+    vm.room(n)?
+    vm.arrs[slot(me)].v = Vec.filled<u64>(n.to_u64(), if a.n == 2 { vm.st[a.at + 2] } else { NIL })
+    me
+}
+/// rb: Array#replace/1 -Array#initialize_copy/1
+fn arr_replace(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    vm.arr_writable(v)?
+    let o = vm.want_array(vm.st[a.at + 1])?
+    if o == v { return v }
+    let c = vm.arrs[slot(o)].v.clone()
+    vm.arrs[slot(v)].v = move c
+    v
+}
+/// rb: Array#to_a/0
+fn arr_to_a(mut vm: Vm, a: Args) -> u64 { let v = vm.st[a.at]; if vm.real_class(v) == vm.c.array { v } else { vm.arr_part(v, 0, vm.arrs[slot(v)].v.len()) } }
+/// rb: Array#to_ary/0 Array#deconstruct/0
+fn arr_to_ary(mut vm: Vm, a: Args) -> u64 { vm.st[a.at] }
+
+// ---------- reading ----------
+
+/// rb: Array#length/0 Array#size/0 Array#__size/0
+fn arr_length(mut vm: Vm, a: Args) -> u64 { int(vm.count_of(vm.st[a.at])) }
+/// rb: Array#empty?/0
+fn arr_empty(mut vm: Vm, a: Args) -> u64 { of_bool(vm.arrs[slot(vm.st[a.at])].v.len() == 0) }
+@inline fn Vm.arr_entry(vm: Vm, v: u64, i: i64) -> u64 {
+    let n = vm.count_of(v)
+    let at = if i < 0 { i + n } else { i }
+    if at < 0 || at >= n { NIL } else { vm.arrs[slot(v)].v[at.to_u64()] }
+}
+/// rb: Array#__at/1
+fn arr_at_int(mut vm: Vm, a: Args) -> u64 { vm.arr_entry(vm.st[a.at], to_int(vm.st[a.at + 1])) }
+/// rb: Array#at/1
+fn arr_at(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let i = vm.want_int(vm.st[a.at + 1])?; vm.arr_entry(vm.st[a.at], i) }
+/// rb: Array#[]/-1 Array#slice/-1
+fn arr_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    if a.n == 1 {
+        let k = vm.st[a.at + 1]
+        if is_int(k) { return vm.arr_entry(me, to_int(k)) }
+        let c = vm.cover(k, vm.count_of(me), false)?
+        if c.hit { return if c.from < 0 { NIL } else { vm.arr_part(me, c.from.to_u64(), c.n.to_u64()) } }
+        if kind(k) == K_OBJECT {
+            let seq = vm.intern("__seq?")
+            if vm.find(vm.class_of(k), seq, 0) != 0 { return vm.go_on(a, "__every")? }
+        }
         let i = vm.want_int(k)?
-        let at = if i < 0 { i + n } else { i }
-        if at < 0 { vm.raise("IndexError", "index $i too small for array; minimum: -$n")? }
-        while vm.arrs[s].v.len() <= at.to_u64() { vm.arrs[s].v.push(NIL) }
-        vm.arrs[s].v[at.to_u64()] = vm.st[a.at + 2]
-        return vm.st[a.at + 2]
+        return vm.arr_entry(me, i)
     }
-    let from: i64 = 0
-    let len: i64 = 0
-    let val = vm.st[a.at + a.n]
+    vm.expect(a, 1, 2)?
+    let from = vm.want_int(vm.st[a.at + 1])?
+    let len = vm.want_int(vm.st[a.at + 2])?
+    let n = vm.count_of(me)
+    if from < 0 { from = from + n }
+    if from < 0 || from > n || len < 0 { return NIL }
+    vm.arr_part(me, from.to_u64(), std.num.min(len, n - from).to_u64())
+}
+/// rb: Array#fetch/-1
+fn arr_fetch(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.expect(a, 1, 2)?
+    if a.blk != NIL && a.n == 2 { vm.caution("block supersedes default value argument")? }
+    let i = vm.want_int(vm.st[a.at + 1])?
+    let n = vm.count_of(vm.st[a.at])
+    let at = if i < 0 { i + n } else { i }
+    if at >= 0 && at < n { return vm.arr_entry(vm.st[a.at], at) }
+    if a.blk != NIL { return vm.end_in_block(a, vm.st[a.at + 1])? }
+    if a.n == 2 { return vm.st[a.at + 2] }
+    vm.raise("IndexError", "index $i outside of array bounds: ${-n}...$n")?
+}
+/// The count `first(n)` and its kind are given, cut to the array's size.
+fn Vm.some_of(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.expect(a, 0, 1)?
+    let n = vm.want_int(vm.st[a.at + 1])?
+    if n < 0 { vm.raise("ArgumentError", "negative array size")? }
+    std.num.min(n, vm.count_of(vm.st[a.at])).to_u64()
+}
+/// rb: Array#first/-1
+fn arr_first(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n == 0 { return vm.arr_entry(vm.st[a.at], 0) }
+    let n = vm.some_of(a)?
+    vm.arr_part(vm.st[a.at], 0, n)
+}
+/// rb: Array#last/-1
+fn arr_last(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n == 0 { return vm.arr_entry(vm.st[a.at], -1) }
+    let n = vm.some_of(a)?
+    vm.arr_part(vm.st[a.at], vm.arrs[slot(vm.st[a.at])].v.len() - n, n)
+}
+/// rb: Array#take/1
+fn arr_take(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let n = vm.want_int(vm.st[a.at + 1])?
+    if n < 0 { vm.raise("ArgumentError", "attempt to take negative size")? }
+    vm.arr_part(vm.st[a.at], 0, std.num.min(n, vm.count_of(vm.st[a.at])).to_u64())
+}
+/// rb: Array#drop/1
+fn arr_drop(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let n = vm.want_int(vm.st[a.at + 1])?
+    if n < 0 { vm.raise("ArgumentError", "attempt to drop negative size")? }
+    let size = vm.count_of(vm.st[a.at])
+    let from = std.num.min(n, size)
+    vm.arr_part(vm.st[a.at], from.to_u64(), (size - from).to_u64())
+}
+/// rb: Array#values_at/-1
+fn arr_values_at(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let size = vm.count_of(me)
+    let out: Vec<u64> = Vec.with_capacity<u64>(a.n)
+    for i in 0..a.n {
+        let k = vm.st[a.at + 1 + i]
+        if is_int(k) { out.push(vm.arr_entry(me, to_int(k))); continue }
+        let c = vm.cover(k, size, true)?
+        if c.hit {
+            vm.room(c.n)?
+            for j in c.from..c.from + c.n { out.push(vm.arr_entry(me, j)) }
+        } else { let at = vm.want_int(k)?; out.push(vm.arr_entry(me, at)) }
+    }
+    vm.arr_new(move out)
+}
+/// rb: Array#dig/-2
+fn arr_dig(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let i = vm.want_int(vm.st[a.at + 1])?
+    vm.dig_on(a, vm.arr_entry(vm.st[a.at], i))?
+}
+/// The rest of a `dig`, after its first step found `x`.
+pub fn Vm.dig_on(mut vm: Vm, a: Args, first: u64) -> u64 needs { Os } fails { Rb } {
+    let x = first
+    let i: u64 = 2
+    while i <= a.n {
+        if x == NIL { return NIL }
+        let k = vm.st[a.at + i]
+        // Plain arrays and hashes are walked here; anything else gets its own `dig`.
+        if kind(x) == K_ARRAY && vm.arrs[slot(x)].cls == 0 { let at = vm.want_int(k)?; x = vm.arr_entry(x, at) }
+        else if kind(x) == K_HASH && vm.hshs[slot(x)].cls == 0 { x = vm.hash_get_at(x, k)? }
+        else {
+            let dig = vm.intern("dig")
+            if !vm.responds(x, dig, false)? { vm.raise("TypeError", "${vm.class_name(vm.real_class(x))} does not have #dig method")? }
+            for j in i..a.n + 1 { vm.st[a.at + 1 + j - i] = vm.st[a.at + j] }
+            vm.st[a.at] = x
+            vm.st.truncate(a.at + 2 + a.n - i)
+            vm.send(dig, a.at, a.n + 1 - i, UNDEF, NIL, false)?
+            return MOVED
+        }
+        i = i + 1
+    }
+    x
+}
+
+// ---------- changing ----------
+
+/// rb: Array#[]=/-1
+fn arr_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.expect(a, 2, 3)?
+    let me = vm.st[a.at]
+    vm.arr_writable(me)?
+    let k = vm.st[a.at + 1]
+    let x = vm.st[a.at + a.n]
     if a.n == 2 {
-        let g = slot(k)
-        from = if vm.rngs[g].a == NIL { 0 } else { vm.want_int(vm.rngs[g].a)? }
-        let to = if vm.rngs[g].b == NIL { n } else { vm.want_int(vm.rngs[g].b)? }
-        if to < 0 { to = to + n }
-        if vm.rngs[g].b != NIL && !vm.rngs[g].open { to = to + 1 }
-        if from < 0 { from = from + n; if from < 0 { let t = vm.inspect(k)?; vm.raise("RangeError", "$t out of range")? } }
-        len = std.num.max(to - from, 0)
-    } else {
-        let given = vm.want_int(k)?
-        from = given
-        len = vm.want_int(vm.st[a.at + 2])?
-        if len < 0 { vm.raise("IndexError", "negative length ($len)")? }
-        if from < 0 { from = from + n; if from < 0 { vm.raise("IndexError", "index $given too small for array; minimum: -$n")? } }
+        if is_int(k) { vm.arr_store(me, to_int(k), x)?; return x }
+        let c = vm.cover(k, vm.count_of(me), true)?
+        if c.hit { let put = vm.as_items(x)?; vm.arr_splice(me, c.from, c.n, put)?; return x }
+        let i = vm.want_int(k)?
+        vm.arr_store(me, i, x)?
+        return x
     }
-    let list = vm.to_ary(val)?
-    let put: Vec<u64> = if list == NIL { [val] } else { vm.arrs[slot(list)].v.clone() }
-    while vm.arrs[s].v.len().to_i64() < from { vm.arrs[s].v.push(NIL) }
-    let size = vm.arrs[s].v.len()
-    let end = std.num.min((from + len).to_u64(), size)
-    let next: Vec<u64> = vm.arrs[s].v[0..from.to_u64()].to_vec()
-    for x in put { next.push(x) }
-    for i in end..size { next.push(vm.arrs[s].v[i]) }
-    vm.arrs[s].v = move next
-    val
+    let from = vm.want_int(k)?
+    let n = vm.want_int(vm.st[a.at + 2])?
+    let put = vm.as_items(x)?
+    vm.arr_splice(me, from, n, put)?
+    x
+}
+/// The items an assignment to part of an array puts there.
+fn Vm.as_items(mut vm: Vm, x: u64) -> Vec<u64> needs { Os } fails { Rb } {
+    let l = vm.check_array(x)?
+    if l == NIL { [x] } else { vm.arrs[slot(l)].v.clone() }
 }
 /// rb: Array#push/-1 Array#append/-1
 fn arr_push(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
@@ -108,126 +423,422 @@ fn arr_append(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.arrs[slot(v)].v.push(vm.st[a.at + 1])
     v
 }
-/// rb: Array#__pop/0
+/// rb: Array#pop/-1
 fn arr_pop(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let s = slot(vm.st[a.at])
-    vm.arr_writable(vm.st[a.at])?
-    let n = vm.arrs[s].v.len()
-    if n == 0 { return NIL }
-    let r = vm.arrs[s].v[n - 1]
-    vm.arrs[s].v.truncate(n - 1)
+    let me = vm.st[a.at]
+    let s = slot(me)
+    vm.arr_writable(me)?
+    let size = vm.arrs[s].v.len()
+    if a.n == 0 {
+        if size == 0 { return NIL }
+        let r = vm.arrs[s].v[size - 1]
+        vm.arrs[s].v.truncate(size - 1)
+        return r
+    }
+    let n = vm.some_of(a)?
+    let r = vm.arr_part(me, vm.arrs[s].v.len() - n, n)
+    vm.arrs[s].v.truncate(vm.arrs[s].v.len() - n)
     r
 }
-/// rb: Array#__shift/0
+/// rb: Array#shift/-1
 fn arr_shift(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let s = slot(vm.st[a.at])
-    vm.arr_writable(vm.st[a.at])?
-    if vm.arrs[s].v.len() == 0 { return NIL }
-    vm.arrs[s].v.remove(0) ?? NIL
+    let me = vm.st[a.at]
+    let s = slot(me)
+    vm.arr_writable(me)?
+    let n: u64 = 1
+    if a.n == 0 { if vm.arrs[s].v.len() == 0 { return NIL } } else { n = vm.some_of(a)? }
+    let r = if a.n == 0 { vm.arrs[s].v[0] } else { vm.arr_part(me, 0, n) }
+    let left = vm.arrs[s].v.len() - n
+    vm.arrs[s].v.copy_within(0, n, left)
+    vm.arrs[s].v.truncate(left)
+    r
 }
 /// rb: Array#unshift/-1 Array#prepend/-1
 fn arr_unshift(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
     vm.arr_writable(v)?
-    let next: Vec<u64> = vm.st[a.at + 1..a.at + 1 + a.n].to_vec()
-    for x in vm.arrs[slot(v)].v { next.push(x) }
-    vm.arrs[slot(v)].v = move next
+    let put: Vec<u64> = vm.st[a.at + 1..a.at + 1 + a.n].to_vec()
+    splice(mut vm.arrs[slot(v)].v, 0, 0, put)
     v
 }
-/// rb: Array#replace/1 Array#initialize_copy/1
-fn arr_replace(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+/// rb: Array#insert/-2
+fn arr_insert(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
     vm.arr_writable(v)?
-    let o = vm.want_array(vm.st[a.at + 1])?
-    let c = vm.arrs[slot(o)].v.clone()
-    vm.arrs[slot(v)].v = move c
+    let i = vm.want_int(vm.st[a.at + 1])?
+    if a.n == 1 { return v }
+    let n = vm.count_of(v)
+    if i < -n - 1 { vm.raise("IndexError", "index $i too small for array; minimum: -${n + 1}")? }
+    let put: Vec<u64> = vm.st[a.at + 2..a.at + 1 + a.n].to_vec()
+    vm.arr_splice(v, if i < 0 { i + n + 1 } else { i }, 0, put)?
     v
-}
-/// rb: Array#clear/0
-fn arr_clear(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = vm.st[a.at]; vm.arr_writable(v)?; vm.arrs[slot(v)].v.clear(); v }
-/// rb: Array#__fill/2
-fn arr_fill(mut vm: Vm, a: Args) -> u64 { let v = vm.st[a.at]; for _ in 0..to_int(vm.st[a.at + 1]) { vm.arrs[slot(v)].v.push(vm.st[a.at + 2]) }; v }
-/// rb: Array#+/1
-fn arr_plus(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let o = vm.want_array(vm.st[a.at + 1])?
-    let c = vm.arrs[slot(vm.st[a.at])].v.clone()
-    for x in vm.arrs[slot(o)].v { c.push(x) }
-    vm.arr_new(move c)
 }
 /// rb: Array#concat/-1
 fn arr_concat(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
     vm.arr_writable(v)?
     let more: Vec<u64> = []
-    for i in 0..a.n { let o = vm.want_array(vm.st[a.at + 1 + i])?; for x in vm.arrs[slot(o)].v { more.push(x) } }
-    for x in more { vm.arrs[slot(v)].v.push(x) }
+    for i in 0..a.n { let o = vm.want_array(vm.st[a.at + 1 + i])?; more.append_copy(vm.arrs[slot(o)].v) }
+    vm.arrs[slot(v)].v.append_copy(more)
     v
+}
+/// rb: Array#clear/0
+fn arr_clear(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = vm.st[a.at]; vm.arr_writable(v)?; vm.arrs[slot(v)].v = []; v }
+/// rb: Array#delete_at/1
+fn arr_delete_at(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arr_writable(vm.st[a.at])?
+    let i = vm.want_int(vm.st[a.at + 1])?
+    vm.arr_remove(vm.st[a.at], i)
+}
+fn Vm.arr_remove(mut vm: Vm, v: u64, i: i64) -> u64 {
+    let n = vm.count_of(v)
+    let at = if i < 0 { i + n } else { i }
+    if at < 0 || at >= n { return NIL }
+    let r = vm.arrs[slot(v)].v[at.to_u64()]
+    splice(mut vm.arrs[slot(v)].v, at.to_u64(), 1, [])
+    r
+}
+/// rb: Array#delete/1
+fn arr_delete(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let s = slot(me)
+    let x = vm.st[a.at + 1]
+    let found = UNDEF
+    let i: u64 = 0
+    let to: u64 = 0
+    while i < vm.arrs[s].v.len() {
+        let e = vm.arrs[s].v[i]
+        i = i + 1
+        if vm.eq(e, x)? { found = e; vm.hold_on(e); continue }
+        if i - 1 != to { vm.arr_writable(me)?; if to < vm.arrs[s].v.len() { vm.arrs[s].v[to] = e } }
+        to = to + 1
+    }
+    if found == UNDEF { return if a.blk == NIL { NIL } else { vm.end_in_block(a, x)? } }
+    vm.arr_writable(me)?
+    if to < vm.arrs[s].v.len() { vm.arrs[s].v.truncate(to) }
+    found
+}
+/// rb: Array#slice!/-1
+fn arr_cut(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    vm.arr_writable(me)?
+    vm.expect(a, 1, 2)?
+    let from: i64 = 0
+    let n: i64 = 0
+    let size = vm.count_of(me)
+    if a.n == 1 {
+        let c = vm.cover(vm.st[a.at + 1], size, false)?
+        if !c.hit { let i = vm.want_int(vm.st[a.at + 1])?; return vm.arr_remove(me, i) }
+        if c.from < 0 { return NIL }
+        from = c.from
+        n = c.n
+    } else {
+        from = vm.want_int(vm.st[a.at + 1])?
+        n = vm.want_int(vm.st[a.at + 2])?
+        if from < 0 { from = from + size }
+        if n < 0 || from < 0 || from > size { return NIL }
+        n = std.num.min(n, size - from)
+    }
+    let r = vm.arr_part(me, from.to_u64(), n.to_u64())
+    splice(mut vm.arrs[slot(me)].v, from.to_u64(), n.to_u64(), [])
+    r
+}
+/// rb: Array#fill/-1
+fn arr_fill(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let s = slot(me)
+    // With a block there is no value argument.
+    let shift: u64 = if a.blk == NIL { 1 } else { 0 }
+    if a.n < shift || a.n > shift + 2 { vm.expect(a, shift, shift + 2)? }
+    vm.arr_writable(me)?
+    let from: i64 = 0
+    let n = vm.count_of(me)
+    if a.n > shift {
+        let k = vm.st[a.at + shift + 1]
+        let c = if a.n == shift + 1 { vm.cover(k, n, true)? } else { Cover { hit: false, from: 0, n: 0 } }
+        if c.hit { from = c.from; n = c.n } else {
+            if k != NIL { from = vm.want_int(k)? }
+            if from < 0 { from = std.num.max(from + n, 0) }
+            let len = if a.n > shift + 1 { vm.st[a.at + shift + 2] } else { NIL }
+            n = if len == NIL { n - from } else { vm.want_int(len)? }
+        }
+    }
+    if n < 0 { return me }
+    if from >= ARY_MAX || n > ARY_MAX - from { vm.raise("ArgumentError", "argument too big")? }
+    vm.room(from + n)?
+    while vm.count_of(me) < from + n { vm.arrs[s].v.push(NIL) }
+    if a.blk != NIL {
+        vm.st.truncate(a.at + 1)
+        vm.push(int(from))
+        vm.push(int(from + n))
+        return vm.go_on(Args { at: a.at, n: 2, blk: a.blk }, "__fill")?
+    }
+    let x = vm.st[a.at + 1]
+    for i in from.to_u64()..(from + n).to_u64() { vm.arrs[s].v[i] = x }
+    me
+}
+/// Drop everything from one place up to another: what a block did not keep.
+/// rb: Array#__close/2
+fn arr_close(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let to = to_int(vm.st[a.at + 1]).to_u64()
+    let from = std.num.min(to_int(vm.st[a.at + 2]).to_u64(), vm.arrs[slot(me)].v.len())
+    if to >= from { return FALSE }
+    vm.arr_writable(me)?
+    splice(mut vm.arrs[slot(me)].v, to, from - to, [])
+    TRUE
+}
+/// Put an item where a kept one belongs, if the array still reaches that far.
+/// rb: Array#__put/2
+fn arr_put_at(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arr_writable(vm.st[a.at])?
+    let s = slot(vm.st[a.at])
+    let i = to_int(vm.st[a.at + 1]).to_u64()
+    if i < vm.arrs[s].v.len() { vm.arrs[s].v[i] = vm.st[a.at + 2] }
+    NIL
+}
+/// rb: Array#__check/0
+fn arr_check(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.arr_writable(vm.st[a.at])?; NIL }
+
+// ---------- finding ----------
+
+/// rb: Array#include?/1
+fn arr_include(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = slot(vm.st[a.at])
+    let x = vm.st[a.at + 1]
+    of_bool(vm.where_is(s, x, 0)? != NONE)
+}
+/// The first place at or after `i` that holds something equal to `x`, or NONE.
+fn Vm.where_is(mut vm: Vm, s: u64, x: u64, from: u64) -> u64 needs { Os } fails { Rb } {
+    let i = from
+    if is_int(x) || kind(x) == K_SYM || kind(x) == K_SPECIAL {
+        // The same value is equal, and only an object or another kind of number could be equal otherwise.
+        while i < vm.arrs[s].v.len() {
+            let e = vm.arrs[s].v[i]
+            if e == x { return i }
+            if !is_int(e) && kind(e) != K_SYM && kind(e) != K_SPECIAL && kind(e) != K_STR && vm.eq(e, x)? { return i }
+            i = i + 1
+        }
+        return NONE
+    }
+    while i < vm.arrs[s].v.len() { if vm.arrs[s].v[i] == x || vm.eq(vm.arrs[s].v[i], x)? { return i }; i = i + 1 }
+    NONE
+}
+/// rb: Array#index/-1 Array#find_index/-1
+fn arr_index(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n == 0 { return vm.go_on(a, "__index")? }
+    vm.expect(a, 0, 1)?
+    if a.blk != NIL { vm.caution("given block not used")? }
+    let i = vm.where_is(slot(vm.st[a.at]), vm.st[a.at + 1], 0)?
+    if i == NONE { NIL } else { int(i.to_i64()) }
+}
+/// rb: Array#rindex/-1
+fn arr_rindex(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n == 0 { return vm.go_on(a, "__rindex")? }
+    vm.expect(a, 0, 1)?
+    if a.blk != NIL { vm.caution("given block not used")? }
+    let s = slot(vm.st[a.at])
+    let i = vm.arrs[s].v.len()
+    while i > 0 {
+        i = i - 1
+        if i >= vm.arrs[s].v.len() { break }
+        if vm.arrs[s].v[i] == vm.st[a.at + 1] || vm.eq(vm.arrs[s].v[i], vm.st[a.at + 1])? { return int(i.to_i64()) }
+    }
+    NIL
+}
+/// rb: Array#count/-1
+fn arr_count(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n == 0 { return if a.blk == NIL { int(vm.count_of(vm.st[a.at])) } else { vm.go_on(a, "__count")? } }
+    vm.expect(a, 0, 1)?
+    if a.blk != NIL { vm.caution("given block not used")? }
+    let n: i64 = 0
+    let i: u64 = 0
+    while true {
+        i = vm.where_is(slot(vm.st[a.at]), vm.st[a.at + 1], i)?
+        if i == NONE { return int(n) }
+        n = n + 1
+        i = i + 1
+    }
+    NIL
+}
+fn Vm.find_pair(mut vm: Vm, a: Args, side: u64) -> u64 needs { Os } fails { Rb } {
+    let i: u64 = 0
+    while i < vm.arrs[slot(vm.st[a.at])].v.len() {
+        let p = vm.check_array(vm.arrs[slot(vm.st[a.at])].v[i])?
+        if p != NIL && vm.arrs[slot(p)].v.len() > side { vm.hold_on(p); if vm.eq(vm.arrs[slot(p)].v[side], vm.st[a.at + 1])? { return p } }
+        i = i + 1
+    }
+    NIL
+}
+/// rb: Array#assoc/1
+fn arr_assoc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.find_pair(a, 0)? }
+/// rb: Array#rassoc/1
+fn arr_rassoc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.find_pair(a, 1)? }
+
+/// How many items count as true, stopping after `most`: by a pattern, or as they are.
+fn Vm.hits(mut vm: Vm, a: Args, want: bool, most: u64) -> u64 needs { Os } fails { Rb } {
+    vm.expect(a, 0, 1)?
+    if a.n == 1 && a.blk != NIL { vm.caution("given block not used")? }
+    let s = slot(vm.st[a.at])
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < vm.arrs[s].v.len() && n < most {
+        let x = vm.arrs[s].v[i]
+        let hit = if a.n == 1 { vm.case_eq(vm.st[a.at + 1], x)? } else { truthy(x) }
+        if hit == want { n = n + 1 }
+        i = i + 1
+    }
+    n
+}
+/// rb: Array#any?/-1
+fn arr_any(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { if a.n == 0 && a.blk != NIL { vm.go_on(a, "__any")? } else { of_bool(vm.hits(a, true, 1)? > 0) } }
+/// rb: Array#all?/-1
+fn arr_all(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { if a.n == 0 && a.blk != NIL { vm.go_on(a, "__all")? } else { of_bool(vm.hits(a, false, 1)? == 0) } }
+/// rb: Array#none?/-1
+fn arr_none(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { if a.n == 0 && a.blk != NIL { vm.go_on(a, "__none")? } else { of_bool(vm.hits(a, true, 1)? == 0) } }
+/// rb: Array#one?/-1
+fn arr_one(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { if a.n == 0 && a.blk != NIL { vm.go_on(a, "__one")? } else { of_bool(vm.hits(a, true, 2)? == 1) } }
+
+// ---------- comparing ----------
+
+/// Whether two arrays hold equal items: by `==`, or by `eql?` when `strict`.
+pub fn Vm.arr_same(mut vm: Vm, x: u64, y: u64, strict: bool) -> bool needs { Os } fails { Rb } {
+    let s = slot(x)
+    let t = slot(y)
+    if s == t { return true }
+    if vm.arrs[s].v.len() != vm.arrs[t].v.len() { return false }
+    let base = vm.showing.len()
+    let what = if strict { B_EQL } else { B_EQ }
+    let i: u64 = 0
+    while i < vm.arrs[s].v.len() {
+        let p = vm.arrs[s].v[i]
+        if i >= vm.arrs[t].v.len() { vm.showing.truncate(base); return false }
+        let q = vm.arrs[t].v[i]
+        i = i + 1
+        if p == q { continue }
+        if base == vm.showing.len() && deep(p) {
+            // A pair met again inside itself has shown no difference so far.
+            if vm.comparing(x, y, what) { return true }
+            vm.not_too_deep()?
+            vm.showing.push(busy(x, what))
+            vm.showing.push(busy(y, what))
+        }
+        let same = try { if strict { vm.eql(p, q)? } else { vm.eq(p, q)? } } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
+        if !same || vm.arrs[s].v.len() != vm.arrs[t].v.len() { vm.showing.truncate(base); return false }
+    }
+    vm.showing.truncate(base)
+    true
 }
 /// rb: Array#==/1
 fn arr_eq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let x = vm.st[a.at]
     let y = vm.st[a.at + 1]
     if x == y { return TRUE }
-    if kind(y) != K_ARRAY { return if kind(y) == K_OBJECT && vm.responds(y, vm.n.to_ary, false)? { of_bool(truthy(vm.call(y, vm.n.eq, [x], NIL)?)) } else { FALSE } }
-    if vm.arrs[slot(x)].v.len() != vm.arrs[slot(y)].v.len() { return FALSE }
+    if kind(y) == K_ARRAY { return of_bool(vm.arr_same(x, y, false)?) }
+    of_bool(kind(y) == K_OBJECT && vm.responds(y, vm.n.to_ary, false)? && vm.eq(y, x)?)
+}
+/// rb: Array#<=>/1
+fn arr_cmp(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let y = vm.check_array(vm.st[a.at + 1])?
+    if y == NIL { NIL } else { vm.arr_order(vm.st[a.at], y)? }
+}
+/// `x <=> y` for two arrays.
+fn Vm.arr_order(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } fails { Rb } {
+    if x == y { return int(0) }
+    let s = slot(x)
+    let t = slot(y)
+    let base = vm.showing.len()
     let i: u64 = 0
-    while i < vm.arrs[slot(x)].v.len() && i < vm.arrs[slot(y)].v.len() {
-        if !vm.eq(vm.arrs[slot(x)].v[i], vm.arrs[slot(y)].v[i])? { return FALSE }
+    while i < vm.arrs[s].v.len() && i < vm.arrs[t].v.len() {
+        let p = vm.arrs[s].v[i]
+        let q = vm.arrs[t].v[i]
         i = i + 1
+        if is_int(p) && is_int(q) {
+            if p == q { continue }
+            vm.showing.truncate(base)
+            return int(if to_int(p) < to_int(q) { -1 } else { 1 })
+        }
+        if base == vm.showing.len() && deep(p) {
+            if vm.comparing(x, y, B_CMP) { break }
+            vm.not_too_deep()?
+            vm.showing.push(busy(x, B_CMP))
+            vm.showing.push(busy(y, B_CMP))
+        }
+        let r = try { vm.order_of(p, q)? } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
+        if r != int(0) { vm.showing.truncate(base); return r }
     }
-    TRUE
+    vm.showing.truncate(base)
+    let d = vm.count_of(x) - vm.count_of(y)
+    int(if d < 0 { -1 } else if d > 0 { 1 } else { 0 })
 }
-/// rb: Array#include?/1 Array#member?/1
-fn arr_include(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let s = slot(vm.st[a.at])
-    let x = vm.st[a.at + 1]
-    let i: u64 = 0
-    while i < vm.arrs[s].v.len() { if vm.eq(vm.arrs[s].v[i], x)? { return TRUE }; i = i + 1 }
-    FALSE
+/// `x <=> y`, as Ruby would return it.
+pub fn Vm.order_of(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } fails { Rb } {
+    if is_num(x) && is_num(y) { let c = vm.num_cmp(x, y); return if c == 2 { NIL } else { int(c) } }
+    if vm.plain_str(x) && vm.plain_str(y) { return int(vm.str_order(x, y)) }
+    if kind(x) == K_ARRAY && kind(y) == K_ARRAY && vm.arrs[slot(x)].cls == 0 { return vm.arr_order(x, y)? }
+    vm.call(x, vm.n.cmp, [y], NIL)?
 }
-/// rb: Array#to_a/0 Array#entries/0
-fn arr_to_a(mut vm: Vm, a: Args) -> u64 { let v = vm.st[a.at]; if vm.real_class(v) == vm.c.array { v } else { let c = vm.arrs[slot(v)].v.clone(); vm.arr_new(move c) } }
-/// rb: Array#to_ary/0
-fn arr_to_ary(mut vm: Vm, a: Args) -> u64 { vm.st[a.at] }
-/// rb: Array#reverse/0
-fn arr_reverse(mut vm: Vm, a: Args) -> u64 {
-    let s = slot(vm.st[a.at])
-    let n = vm.arrs[s].v.len()
-    let out: Vec<u64> = Vec.with_capacity<u64>(n)
-    for i in 0..n { out.push(vm.arrs[s].v[n - 1 - i]) }
-    vm.arr_new(move out)
-}
-/// rb: Array#__delete_at/1
-fn arr_delete_at(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    vm.arr_writable(vm.st[a.at])?
-    let s = slot(vm.st[a.at])
-    let i = to_int(vm.st[a.at + 1])
-    if i < 0 { i = i + vm.arrs[s].v.len().to_i64() }
-    if i < 0 || i >= vm.arrs[s].v.len().to_i64() { return NIL }
-    vm.arrs[s].v.remove(i.to_u64()) ?? NIL
-}
+@inline fn Vm.plain_str(vm: Vm, v: u64) -> bool { kind(v) == K_STR && vm.strs[slot(v)].cls == 0 }
+@inline fn Vm.str_order(vm: Vm, x: u64, y: u64) -> i64 { match std.bytes.cmp(vm.strs[slot(x)].b, vm.strs[slot(y)].b) { .Less => -1, .Equal => 0, .Greater => 1 } }
 
-/// `a <=> b` as a number, for sorting.
-pub fn Vm.compare(mut vm: Vm, x: u64, y: u64) -> i64 needs { Os } fails { Rb } {
-    if is_num(x) && is_num(y) { let c = vm.num_cmp(x, y); if c != 2 { return c } }
-    if kind(x) == K_STR && kind(y) == K_STR { return match std.bytes.cmp(vm.strs[slot(x)].b, vm.strs[slot(y)].b) { .Less => -1, .Equal => 0, .Greater => 1 } }
-    vm.sign(vm.call(x, vm.n.cmp, [y], NIL)?, x, y)?
-}
-fn Vm.sign(mut vm: Vm, r: u64, x: u64, y: u64) -> i64 needs { Os } fails { Rb } {
+/// `x <=> y` as a number, for sorting.
+pub fn Vm.compare(mut vm: Vm, x: u64, y: u64) -> i64 needs { Os } fails { Rb } { let r = vm.order_of(x, y)?; vm.sign(r, x, y)? }
+
+/// What a comparison returned, as -1, 0 or 1.
+pub fn Vm.sign(mut vm: Vm, r: u64, x: u64, y: u64) -> i64 needs { Os } fails { Rb } {
     if is_int(r) { return if to_int(r) < 0 { -1 } else if to_int(r) > 0 { 1 } else { 0 } }
-    if is_num(r) { return vm.num_cmp(r, int(0)) }
-    let what = if is_num(y) || y == NIL || y == TRUE || y == FALSE { vm.inspect(y)? } else { vm.class_name(vm.real_class(y)) }
-    vm.raise("ArgumentError", "comparison of ${vm.class_name(vm.real_class(x))} with $what failed")?
+    if kind(r) == K_BIG { return vm.num_cmp(r, int(0)) }
+    if r == NIL { vm.not_comparable(x, y)? }
+    if truthy(vm.call(r, vm.intern(">"), [int(0)], NIL)?) { return 1 }
+    if truthy(vm.call(r, vm.intern("<"), [int(0)], NIL)?) { return -1 }
     0
 }
-/// rb: Array#__sort/1
-fn arr_sort(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    // A merge sort, since the comparison may run Ruby code or raise.
-    let p = vm.st[a.at + 1]
-    let v = vm.arrs[slot(vm.st[a.at])].v.clone()
-    let n = v.len()
-    let width: u64 = 1
-    let to: Vec<u64> = v.clone()
+pub fn Vm.not_comparable(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } fails { Rb } {
+    let what = if is_int(y) || is_float(y) || kind(y) == K_SPECIAL || kind(y) == K_SYM { vm.inspect(y)? } else { vm.class_name(vm.real_class(y)) }
+    vm.raise("ArgumentError", "comparison of ${vm.class_name(vm.real_class(x))} with $what failed")?
+}
+/// rb: Array#hash/0
+fn arr_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.code_value(vm.arr_code(vm.st[a.at])?) }
+
+// ---------- sorting ----------
+
+/// Sort keys with their items alongside, equal ones staying in order. `items` is empty when the keys are the items.
+fn Vm.sort_in(mut vm: Vm, mut keys: Vec<u64>, mut items: Vec<u64>, p: u64) needs { Os } fails { Rb } {
+    let n = keys.len()
+    if n < 2 { return }
+    let paired = items.len() > 0
+    if p == NIL && !paired {
+        let ints = true
+        for k in keys { if !is_int(k) { ints = false; break } }
+        // Tagged integers keep their order as signed numbers, and flipping the top bit makes that the unsigned order.
+        if ints {
+            for i in 0..n { keys[i] = keys[i] ^ 9223372036854775808 }
+            keys.sort_u64()
+            for i in 0..n { keys[i] = keys[i] ^ 9223372036854775808 }
+            return
+        }
+    }
+    // Runs of eight by insertion, then merges, since a comparison may run Ruby code or raise.
+    let from: u64 = 0
+    while from < n {
+        let end = std.num.min(from + 8, n)
+        for i in from + 1..end {
+            let k = keys[i]
+            let x = if paired { items[i] } else { NIL }
+            let j = i
+            while j > from && vm.ordered(p, keys[j - 1], k)? > 0 {
+                keys[j] = keys[j - 1]
+                if paired { items[j] = items[j - 1] }
+                j = j - 1
+            }
+            keys[j] = k
+            if paired { items[j] = x }
+        }
+        from = end
+    }
+    let to = keys.clone()
+    let moved = items.clone()
+    let width: u64 = 8
     while width < n {
         let i: u64 = 0
         while i < n {
@@ -236,154 +847,715 @@ fn arr_sort(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
             let l = i
             let r = mid
             let k = i
-            while l < mid && r < end {
-                let c = if p == NIL { vm.compare(v[l], v[r])? } else { let c = vm.call_proc(p, [v[l], v[r]])?; vm.sign(c, v[l], v[r])? }
-                if c <= 0 { to[k] = v[l]; l = l + 1 } else { to[k] = v[r]; r = r + 1 }
+            // Already in order: nothing to merge.
+            let done = mid >= end || vm.ordered(p, keys[mid - 1], keys[mid])? <= 0
+            while !done && l < mid && r < end {
+                if vm.ordered(p, keys[l], keys[r])? <= 0 {
+                    to[k] = keys[l]
+                    if paired { moved[k] = items[l] }
+                    l = l + 1
+                } else {
+                    to[k] = keys[r]
+                    if paired { moved[k] = items[r] }
+                    r = r + 1
+                }
                 k = k + 1
             }
-            while l < mid { to[k] = v[l]; l = l + 1; k = k + 1 }
-            while r < end { to[k] = v[r]; r = r + 1; k = k + 1 }
+            while l < mid { to[k] = keys[l]; if paired { moved[k] = items[l] }; l = l + 1; k = k + 1 }
+            while r < end { to[k] = keys[r]; if paired { moved[k] = items[r] }; r = r + 1; k = k + 1 }
             i = i + 2 * width
         }
-        std.mem.swap(mut v, mut to)
+        std.mem.swap(mut keys, mut to)
+        std.mem.swap(mut items, mut moved)
         width = width * 2
     }
-    vm.arr_new(move v)
+}
+@inline fn Vm.ordered(mut vm: Vm, p: u64, x: u64, y: u64) -> i64 needs { Os } fails { Rb } {
+    if p != NIL { let r = vm.call_proc(p, [x, y])?; return vm.sign(r, x, y)? }
+    if is_int(x) && is_int(y) { return if to_int(x) < to_int(y) { -1 } else if x == y { 0 } else { 1 } }
+    vm.compare(x, y)?
+}
+/// Items being sorted live only here, so the collector must be told about them.
+fn Vm.hold_all(mut vm: Vm, list: Vec<u64>) { for x in list { if x & 3 == 0 { vm.heap.held.push(x) } } }
+/// rb: Array#sort/0
+fn arr_sort(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let r = vm.arr_part(vm.st[a.at], 0, vm.arrs[slot(vm.st[a.at])].v.len())
+    vm.sort_array(r, a.blk)?
+    r
+}
+/// rb: Array#sort!/0
+fn arr_sort_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arr_writable(vm.st[a.at])?
+    vm.sort_array(vm.st[a.at], a.blk)?
+    vm.st[a.at]
+}
+fn Vm.sort_array(mut vm: Vm, v: u64, p: u64) needs { Os } fails { Rb } {
+    let keys = vm.arrs[slot(v)].v.clone()
+    if p != NIL || keys.len() < 100000 { vm.hold_all(keys) }
+    vm.sort_in(mut keys, mut [], p)?
+    vm.arr_writable(v)?
+    vm.arrs[slot(v)].v = move keys
+}
+/// The items in the order of the keys given.
+/// rb: Array#__sort_by/1
+fn arr_sort_by(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let items = vm.arrs[slot(vm.st[a.at])].v.clone()
+    let keys = vm.arrs[slot(vm.st[a.at + 1])].v.clone()
+    let numbers = true
+    for k in keys { if !is_int(k) && !is_float(k) { numbers = false; break } }
+    if numbers { vm.sort_numbers(mut keys, mut items)? } else { vm.hold_all(items); vm.sort_in(mut keys, mut items, NIL)? }
+    vm.arr_new(move items)
+}
+
+// CRuby sorts number keys with an introsort that does not keep equal ones in order, and programs show the order it
+// leaves them in. So this takes the same steps (enum.c, rb_uniform_intro_sort_2).
+
+fn Vm.sort_numbers(mut vm: Vm, mut k: Vec<u64>, mut x: Vec<u64>) needs { Os } fails { Rb } {
+    let n = k.len()
+    let sorted = true
+    for i in 1..n { if vm.ordered(NIL, k[i - 1], k[i])? > 0 { sorted = false; break } }
+    if sorted { return }
+    let depth: u64 = 0
+    while n >> depth + 1 > 0 { depth = depth + 1 }
+    vm.intro_sort(mut k, mut x, 0, n, depth * 2)?
+}
+@inline fn Vm.under(mut vm: Vm, p: u64, q: u64) -> bool needs { Os } fails { Rb } { if is_int(p) && is_int(q) { to_int(p) < to_int(q) } else { vm.compare(p, q)? < 0 } }
+@inline fn swap_both(mut k: Vec<u64>, mut x: Vec<u64>, i: u64, j: u64) {
+    let t = k[i]
+    k[i] = k[j]
+    k[j] = t
+    let u = x[i]
+    x[i] = x[j]
+    x[j] = u
+}
+/// Sort `from..end`. `depth` is how many more times it may split before turning to heapsort.
+fn Vm.intro_sort(mut vm: Vm, mut k: Vec<u64>, mut x: Vec<u64>, from: u64, end: u64, depth: u64) needs { Os } fails { Rb } {
+    if end - from <= 16 {
+        for at in from + 1..end {
+            let key = k[at]
+            let item = x[at]
+            let j = at
+            while j > from && vm.under(key, k[j - 1])? { k[j] = k[j - 1]; x[j] = x[j - 1]; j = j - 1 }
+            k[j] = key
+            x[j] = item
+        }
+        return
+    }
+    if depth == 0 { vm.heap_sort(mut k, mut x, from, end - from)?; return }
+    let a = k[from]
+    let b = k[from + (end - from >> 1)]
+    let c = k[end - 1]
+    let pivot = if vm.under(a, b)? { if vm.under(b, c)? { b } else if vm.under(c, a)? { a } else { c } } else if vm.under(c, b)? { b } else if vm.under(a, c)? { a } else { c }
+    // `j` is one more than CRuby's, so that it cannot go below zero.
+    let i = from
+    let j = end
+    while true {
+        while vm.under(k[i], pivot)? { i = i + 1 }
+        while vm.under(pivot, k[j - 1])? { j = j - 1 }
+        if i < j { swap_both(mut k, mut x, i, j - 1); i = i + 1; j = j - 1 }
+        if i >= j { break }
+    }
+    if end - j > 1 { vm.intro_sort(mut k, mut x, j, end, depth - 1)? }
+    if i - from > 1 { vm.intro_sort(mut k, mut x, from, i, depth - 1)? }
+}
+fn Vm.heap_sort(mut vm: Vm, mut k: Vec<u64>, mut x: Vec<u64>, base: u64, n: u64) needs { Os } fails { Rb } {
+    let at = n >> 1
+    while at > 0 { at = at - 1; vm.heap_down(mut k, mut x, base, at, n - 1)? }
+    at = n - 1
+    while at > 0 { swap_both(mut k, mut x, base, base + at); at = at - 1; vm.heap_down(mut k, mut x, base, 0, at)? }
+}
+fn Vm.heap_down(mut vm: Vm, mut k: Vec<u64>, mut x: Vec<u64>, base: u64, from: u64, last: u64) needs { Os } fails { Rb } {
+    let at = from
+    let key = k[base + at]
+    let item = x[base + at]
+    while at * 2 + 1 <= last {
+        let c = at * 2 + 1
+        if c < last && vm.under(k[base + c], k[base + c + 1])? { c = c + 1 }
+        if !vm.under(key, k[base + c])? { break }
+        k[base + at] = k[base + c]
+        x[base + at] = x[base + c]
+        at = c
+    }
+    k[base + at] = key
+    x[base + at] = item
+}
+
+/// The `n` smallest items in order, or with `rev` the largest from the top, by keys, a block or the items themselves.
+/// Which of several equal ones it picks is CRuby's choice (enum.c, rb_nmin_run).
+/// rb: Array#__few/3
+fn arr_few(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = slot(vm.st[a.at])
+    let n = vm.want_int(vm.st[a.at + 1])?
+    let rev = truthy(vm.st[a.at + 2])
+    let by = vm.st[a.at + 3]
+    if n < 0 { vm.raise("ArgumentError", "negative size ($n)")? }
+    if n == 0 { return vm.arr_new([]) }
+    if n > (if by == NIL { 2305843009213693951 } else { 1152921504606846975 }) { vm.raise("ArgumentError", "too big size")? }
+    let want = n.to_u64()
+    let keys: Vec<u64> = []
+    let items: Vec<u64> = []
+    let limit = UNDEF
+    let p = if by == NIL { a.blk } else { NIL }
+    let i: u64 = 0
+    while i < vm.arrs[s].v.len() {
+        let x = vm.arrs[s].v[i]
+        let k = if by == NIL { x } else { vm.arrs[slot(by)].v[i] }
+        i = i + 1
+        if limit != UNDEF { let c = vm.ordered(p, k, limit)?; if (if rev { -c } else { c }) >= 0 { continue } }
+        keys.push(k)
+        items.push(x)
+        vm.hold_on(x)
+        if keys.len() == want * 4 { limit = vm.few_filter(mut keys, mut items, want, rev, p)? }
+    }
+    if keys.len() > want { let _ = vm.few_filter(mut keys, mut items, want, rev, p)? }
+    vm.sort_in(mut keys, mut items, p)?
+    if rev { items.reverse() }
+    vm.arr_new(move items)
+}
+/// Bring the `n` first in order to the front, drop the rest, and return the key that parted them.
+fn Vm.few_filter(mut vm: Vm, mut k: Vec<u64>, mut x: Vec<u64>, n: u64, rev: bool, p: u64) -> u64 needs { Os } fails { Rb } {
+    let left: u64 = 0
+    let right = k.len() - 1
+    let store: u64 = 0
+    while true {
+        let same: u64 = 1
+        swap_both(mut k, mut x, left + (right - left) / 2, right)
+        store = left
+        let i = left
+        while i + same <= right {
+            let c = vm.ordered(p, k[i], k[right])?
+            if rev { c = -c }
+            if c == 0 { swap_both(mut k, mut x, i, right - same); same = same + 1; continue }
+            if c < 0 { swap_both(mut k, mut x, i, store); store = store + 1 }
+            i = i + 1
+        }
+        let j = store
+        i = right
+        while i + same > right && i > j { swap_both(mut k, mut x, j, i); j = j + 1; i = i - 1 }
+        if store <= n && n <= store + same { break }
+        if n < store { right = store - 1 } else { left = store + same }
+    }
+    let limit = k[store]
+    k.truncate(n)
+    x.truncate(n)
+    limit
+}
+/// The smallest or largest item, by `<=>`.
+fn Vm.extreme(mut vm: Vm, v: u64, want: i64) -> u64 needs { Os } fails { Rb } {
+    let s = slot(v)
+    if vm.arrs[s].v.len() == 0 { return NIL }
+    let best = vm.arrs[s].v[0]
+    let i: u64 = 1
+    while i < vm.arrs[s].v.len() {
+        let x = vm.arrs[s].v[i]
+        if vm.compare(x, best)? == want { best = x; vm.hold_on(x) }
+        i = i + 1
+    }
+    best
+}
+/// rb: Array#min/-1
+fn arr_min(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.expect(a, 0, 1)?
+    if a.blk != NIL || (a.n == 1 && vm.st[a.at + 1] != NIL) { vm.go_on(a, "__min")? } else { vm.extreme(vm.st[a.at], -1)? }
+}
+/// rb: Array#max/-1
+fn arr_max(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.expect(a, 0, 1)?
+    if a.blk != NIL || (a.n == 1 && vm.st[a.at + 1] != NIL) { vm.go_on(a, "__max")? } else { vm.extreme(vm.st[a.at], 1)? }
+}
+
+// ---------- new arrays from old ----------
+
+/// rb: Array#reverse/0
+fn arr_reverse(mut vm: Vm, a: Args) -> u64 { let c = vm.arrs[slot(vm.st[a.at])].v.clone(); c.reverse(); vm.arr_new(move c) }
+/// rb: Array#reverse!/0
+fn arr_reverse_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = vm.st[a.at]; vm.arr_writable(v)?; vm.arrs[slot(v)].v.reverse(); v }
+fn Vm.turned(mut vm: Vm, a: Args) -> Vec<u64> needs { Os } fails { Rb } {
+    vm.expect(a, 0, 1)?
+    let by = if a.n == 0 { 1 } else { vm.want_int(vm.st[a.at + 1])? }
+    let n = vm.count_of(vm.st[a.at])
+    if n == 0 { return [] }
+    let k = ((by % n + n) % n).to_u64()
+    let out = vm.arrs[slot(vm.st[a.at])].v.slice(k, n.to_u64())
+    let rest = vm.arrs[slot(vm.st[a.at])].v.slice(0, k)
+    out.append_copy(rest)
+    out
+}
+/// rb: Array#rotate/-1
+fn arr_rotate(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = vm.turned(a)?; vm.arr_new(move v) }
+/// rb: Array#rotate!/-1
+fn arr_rotate_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.arr_writable(vm.st[a.at])?; let v = vm.turned(a)?; vm.arrs[slot(vm.st[a.at])].v = move v; vm.st[a.at] }
+/// rb: Array#+/1
+fn arr_plus(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let o = vm.want_array(vm.st[a.at + 1])?
+    let out = Vec.with_capacity<u64>(vm.arrs[slot(vm.st[a.at])].v.len() + vm.arrs[slot(o)].v.len())
+    out.append_copy(vm.arrs[slot(vm.st[a.at])].v)
+    out.append_copy(vm.arrs[slot(o)].v)
+    vm.arr_new(move out)
+}
+/// rb: Array#*/1
+fn arr_times(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let by = vm.st[a.at + 1]
+    let me = vm.st[a.at]
+    if !is_int(by) { let sep = vm.check_string(by)?; if sep != NIL { return vm.join(me, sep)? } }
+    let n = vm.want_int(by)?
+    if n < 0 { vm.raise("ArgumentError", "argument must be non-negative")? }
+    if n > 0 && ARY_MAX / n < vm.count_of(me) { vm.raise("ArgumentError", "argument too big")? }
+    vm.room(n * vm.count_of(me))?
+    let out = Vec.with_capacity<u64>(n.to_u64() * vm.arrs[slot(me)].v.len())
+    if vm.arrs[slot(me)].v.len() > 0 { for _ in 0..n { out.append_copy(vm.arrs[slot(me)].v) } }
+    vm.arr_new(move out)
+}
+/// What is in the array and in none of the lists.
+/// rb: Array#-/1 Array#difference/-1
+fn arr_minus(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let seen: Vec<u64> = []
+    for i in 0..a.n {
+        let o = vm.want_array(vm.st[a.at + 1 + i])?
+        if vm.arrs[slot(me)].v.len() > FEW && vm.arrs[slot(o)].v.len() > FEW { let h = vm.hash_new(); vm.index_items(h, o)?; seen.push(h) } else { seen.push(o) }
+    }
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < vm.arrs[slot(me)].v.len() {
+        let x = vm.arrs[slot(me)].v[i]
+        i = i + 1
+        let hit = false
+        for l in seen { if if kind(l) == K_HASH { vm.hash_at(l, x)? != UNDEF } else { vm.holds(l, x)? } { hit = true; break } }
+        if !hit { out.push(x); vm.hold_on(x) }
+    }
+    vm.arr_new(move out)
+}
+fn Vm.common(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } fails { Rb } {
+    let out = vm.arr_new([])
+    if vm.arrs[slot(x)].v.len() == 0 || vm.arrs[slot(y)].v.len() == 0 { return out }
+    let i: u64 = 0
+    if vm.arrs[slot(x)].v.len() <= FEW && vm.arrs[slot(y)].v.len() <= FEW {
+        while i < vm.arrs[slot(x)].v.len() {
+            let e = vm.arrs[slot(x)].v[i]
+            if vm.holds(y, e)? && !vm.holds(out, e)? { vm.arrs[slot(out)].v.push(e) }
+            i = i + 1
+        }
+        return out
+    }
+    let h = vm.hash_new()
+    vm.index_items(h, y)?
+    while i < vm.arrs[slot(x)].v.len() {
+        let e = vm.arrs[slot(x)].v[i]
+        if vm.hash_del(h, e)? != UNDEF { vm.arrs[slot(out)].v.push(e) }
+        i = i + 1
+    }
+    out
+}
+/// rb: Array#&/1
+fn arr_and(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let o = vm.want_array(vm.st[a.at + 1])?; vm.common(vm.st[a.at], o)? }
+/// rb: Array#intersection/-1
+fn arr_intersection(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let out = vm.arr_part(vm.st[a.at], 0, vm.arrs[slot(vm.st[a.at])].v.len())
+    if a.n == 0 { return vm.distinct([out])? }
+    for i in 0..a.n { let o = vm.want_array(vm.st[a.at + 1 + i])?; out = vm.common(out, o)? }
+    out
+}
+/// rb: Array#intersect?/1
+fn arr_meets(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.want_array(vm.st[a.at + 1])?
+    if vm.arrs[slot(x)].v.len() == 0 || vm.arrs[slot(y)].v.len() == 0 { return FALSE }
+    let i: u64 = 0
+    if vm.arrs[slot(x)].v.len() <= FEW && vm.arrs[slot(y)].v.len() <= FEW {
+        while i < vm.arrs[slot(x)].v.len() { if vm.holds(y, vm.arrs[slot(x)].v[i])? { return TRUE }; i = i + 1 }
+        return FALSE
+    }
+    if vm.arrs[slot(x)].v.len() > vm.arrs[slot(y)].v.len() { std.mem.swap(mut x, mut y) }
+    let h = vm.hash_new()
+    vm.index_items(h, x)?
+    while i < vm.arrs[slot(y)].v.len() { if vm.hash_at(h, vm.arrs[slot(y)].v[i])? != UNDEF { return TRUE }; i = i + 1 }
+    FALSE
+}
+/// The items of some lists, each once.
+fn Vm.distinct(mut vm: Vm, lists: Vec<u64>) -> u64 needs { Os } fails { Rb } {
+    let n: u64 = 0
+    for l in lists { n = n + vm.arrs[slot(l)].v.len() }
+    if n <= FEW {
+        let out = vm.arr_new([])
+        for l in lists {
+            let i: u64 = 0
+            while i < vm.arrs[slot(l)].v.len() { let x = vm.arrs[slot(l)].v[i]; if !vm.holds(out, x)? { vm.arrs[slot(out)].v.push(x) }; i = i + 1 }
+        }
+        return out
+    }
+    let h = vm.hash_new()
+    for l in lists { vm.index_items(h, l)? }
+    // The keys of a hash made only by adding are its values, without the gaps.
+    let c = vm.hshs[slot(h)].vals.clone()
+    vm.arr_new(move c)
+}
+/// rb: Array#|/1 Array#union/-1
+fn arr_or(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let lists: Vec<u64> = [vm.st[a.at]]
+    for i in 0..a.n { let o = vm.want_array(vm.st[a.at + 1 + i])?; lists.push(o) }
+    vm.distinct(lists)?
+}
+/// rb: Array#uniq/0
+fn arr_uniq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { if a.blk != NIL { vm.go_on(a, "__uniq")? } else { vm.distinct([vm.st[a.at]])? } }
+/// rb: Array#uniq!/0
+fn arr_uniq_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    vm.arr_writable(me)?
+    if a.blk != NIL { return vm.go_on(a, "__uniq_now")? }
+    let r = vm.distinct([me])?
+    if vm.count_of(r) == vm.count_of(me) { return NIL }
+    vm.arr_writable(me)?
+    let c = std.mem.take(mut vm.arrs[slot(r)].v)
+    vm.arrs[slot(me)].v = move c
+    me
+}
+/// rb: Array#compact/0
+fn arr_compact(mut vm: Vm, a: Args) -> u64 { let c = vm.arrs[slot(vm.st[a.at])].v.clone(); c.retain { x => x != NIL }; vm.arr_new(move c) }
+/// rb: Array#compact!/0
+fn arr_compact_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    vm.arr_writable(v)?
+    let n = vm.count_of(v)
+    vm.arrs[slot(v)].v.retain { x => x != NIL }
+    if vm.count_of(v) == n { NIL } else { v }
+}
+/// The flattened items, or None when there was nothing to flatten. A negative depth is any depth.
+fn Vm.flat(mut vm: Vm, v: u64, depth: i64) -> Option<Vec<u64>> needs { Os } fails { Rb } {
+    let first: u64 = 0
+    let inner = NIL
+    while first < vm.arrs[slot(v)].v.len() {
+        inner = vm.check_array(vm.arrs[slot(v)].v[first])?
+        if inner != NIL { break }
+        first = first + 1
+    }
+    if first >= vm.arrs[slot(v)].v.len() { return .None }
+    let out = vm.arrs[slot(v)].v.slice(0, first)
+    // The lists being walked and where each goes on, from the outside in.
+    let lists: Vec<u64> = [v]
+    let places: Vec<u64> = [first]
+    vm.hold_all(out)
+    while lists.len() > 0 {
+        let top = lists.len() - 1
+        let l = lists[top]
+        let i = places[top]
+        if i >= vm.arrs[slot(l)].v.len() { lists.truncate(top); places.truncate(top); continue }
+        places[top] = i + 1
+        let x = vm.arrs[slot(l)].v[i]
+        if depth >= 0 && top.to_i64() >= depth { out.push(x); continue }
+        // The first list found was already converted, which must not happen twice.
+        let sub = if inner != NIL { inner } else { vm.check_array(x)? }
+        inner = NIL
+        if sub == NIL { out.push(x); if kind(x) == K_OBJECT { vm.hold_on(x) }; continue }
+        if depth < 0 && lists.contains(sub) { vm.raise("ArgumentError", "tried to flatten recursive array")? }
+        vm.hold_on(sub)
+        lists.push(sub)
+        places.push(0)
+    }
+    .Some(out)
+}
+fn Vm.flat_depth(mut vm: Vm, a: Args) -> i64 needs { Os } fails { Rb } {
+    vm.expect(a, 0, 1)?
+    if a.n == 0 || vm.st[a.at + 1] == NIL { -1 } else { vm.want_i32(vm.st[a.at + 1])?.to_i64() }
+}
+/// rb: Array#flatten/-1
+fn arr_flatten(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let depth = vm.flat_depth(a)?
+    let v = vm.st[a.at]
+    if depth != 0 { if vm.flat(v, depth)? is .Some(out) { return vm.arr_new(out.clone()) } }
+    vm.arr_part(v, 0, vm.arrs[slot(v)].v.len())
+}
+/// rb: Array#flatten!/-1
+fn arr_flatten_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    vm.arr_writable(v)?
+    let depth = vm.flat_depth(a)?
+    if depth == 0 { return NIL }
+    if vm.flat(v, depth)? is .Some(out) { vm.arr_writable(v)?; vm.arrs[slot(v)].v = out.clone(); return v }
+    NIL
+}
+/// rb: Array#transpose/0
+fn arr_transpose(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let rows: Vec<u64> = []
+    let i: u64 = 0
+    while i < vm.arrs[slot(me)].v.len() {
+        let r = vm.want_array(vm.arrs[slot(me)].v[i])?
+        vm.hold_on(r)
+        if rows.len() > 0 && vm.count_of(r) != vm.count_of(rows[0]) { vm.raise("IndexError", "element size differs (${vm.count_of(r)} should be ${vm.count_of(rows[0])})")? }
+        rows.push(r)
+        i = i + 1
+    }
+    let out: Vec<u64> = []
+    if rows.len() > 0 {
+        for j in 0..vm.arrs[slot(rows[0])].v.len() {
+            let column = Vec.with_capacity<u64>(rows.len())
+            for r in rows { column.push(vm.arr_entry(r, j.to_i64())) }
+            out.push(vm.arr_new(move column))
+        }
+    }
+    vm.arr_new(move out)
+}
+/// rb: Array#product/-1
+fn arr_product(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let lists: Vec<Vec<u64>> = [vm.arrs[slot(vm.st[a.at])].v.clone()]
+    for i in 0..a.n { let o = vm.want_array(vm.st[a.at + 1 + i])?; vm.st[a.at + 1 + i] = o }
+    for i in 0..a.n { lists.push(vm.arrs[slot(vm.st[a.at + 1 + i])].v.clone()) }
+    if a.blk != NIL { return vm.go_on(a, "__product")? }
+    let total: u64 = 1
+    for l in lists { if l.len() == 0 { return vm.arr_new([]) } }
+    for l in lists { if total > 9223372036854775807 / l.len() { vm.raise("RangeError", "too big to product")? }; total = total * l.len() }
+    if total.to_i64() > ARY_MAX { vm.raise("ArgumentError", "array size too big")? }
+    vm.room(total.to_i64())?
+    let out = Vec.with_capacity<u64>(total)
+    let at = Vec.filled<u64>(lists.len(), 0)
+    for _ in 0..total {
+        let row = Vec.with_capacity<u64>(lists.len())
+        for k in 0..lists.len() { row.push(lists[k][at[k]]) }
+        out.push(vm.arr_new(move row))
+        let k = lists.len()
+        while k > 0 { k = k - 1; at[k] = at[k] + 1; if at[k] < lists[k].len() { break }; at[k] = 0 }
+    }
+    vm.arr_new(move out)
+}
+/// rb: Array#zip/-1
+fn arr_zip(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let easy = a.blk == NIL
+    for i in 0..a.n { if kind(vm.st[a.at + 1 + i]) != K_ARRAY { easy = false } }
+    if !easy { return vm.go_on(a, "__zip")? }
+    let out = Vec.with_capacity<u64>(vm.arrs[slot(me)].v.len())
+    for i in 0..vm.count_of(me) {
+        let row = Vec.with_capacity<u64>(a.n + 1)
+        for k in 0..a.n + 1 { row.push(vm.arr_entry(vm.st[a.at + k], i)) }
+        out.push(vm.arr_new(move row))
+    }
+    vm.arr_new(move out)
+}
+/// rb: Array#to_h/0
+fn arr_to_h(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.blk != NIL { return vm.go_on(a, "__to_h")? }
+    let h = vm.hash_new()
+    let i: u64 = 0
+    while i < vm.arrs[slot(vm.st[a.at])].v.len() { vm.add_pair(h, vm.arrs[slot(vm.st[a.at])].v[i], i.to_i64())?; i = i + 1 }
+    h
+}
+/// Put a `[key, value]` in a hash. `i` is its place for error messages, or negative.
+pub fn Vm.add_pair(mut vm: Vm, h: u64, x: u64, i: i64) needs { Os } fails { Rb } {
+    let p = vm.check_array(x)?
+    if p == NIL { vm.raise("TypeError", "wrong element type ${vm.class_name(vm.real_class(x))}${if i < 0 { "" } else { " at $i" }} (expected array)")? }
+    let n = vm.count_of(p)
+    if n != 2 { vm.raise("ArgumentError", if i < 0 { "element has wrong array length (expected 2, was $n)" } else { "wrong array length at $i (expected 2, was $n)" })? }
+    vm.hold_on(p)
+    vm.hash_put(h, vm.arrs[slot(p)].v[0], vm.arrs[slot(p)].v[1])?
+}
+
+// ---------- sum and join ----------
+
+/// rb: Array#sum/-1
+fn arr_sum(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.expect(a, 0, 1)?
+    if a.blk != NIL { return vm.go_on(a, "__sum")? }
+    let s = slot(vm.st[a.at])
+    let total = if a.n == 1 { vm.st[a.at + 1] } else { int(0) }
+    let i: u64 = 0
+    if is_int(total) {
+        let n = to_int(total)
+        while i < vm.arrs[s].v.len() && is_int(vm.arrs[s].v[i]) {
+            let next = n + to_int(vm.arrs[s].v[i])
+            if !fits(next) { break }
+            n = next
+            i = i + 1
+        }
+        total = int(n)
+    }
+    let sum = Sum { total, lost: 0.0, float: false, exact: is_int(total) || kind(total) == K_BIG }
+    while i < vm.arrs[s].v.len() { vm.sum_step(mut sum, vm.arrs[s].v[i])?; i = i + 1 }
+    vm.sum_end(sum)
+}
+/// A running sum. Floats are added as CRuby does, keeping what each addition loses.
+struct Sum { total: u64, lost: f64, float: bool,
+    /// Only whole numbers and rationals so far. Once anything else has been added, floats are plain `+` too.
+    exact: bool,
+    /// The sum of an Enumerable, where a float is added the careful way after any number.
+    loose: bool = false,
+}
+fn Vm.is_rational(mut vm: Vm, v: u64) -> bool { kind(v) == K_OBJECT && vm.class_named("Rational") == vm.objs[slot(v)].cls }
+fn Vm.sum_step(mut vm: Vm, mut s: Sum, x: u64) needs { Os } fails { Rb } {
+    let exact = is_int(x) || kind(x) == K_BIG || vm.is_rational(x)
+    if s.float || (is_float(x) && (s.exact || s.loose && (is_num(s.total) || vm.is_rational(s.total)))) {
+        if exact || is_float(x) {
+            let f = if s.float { vm.to_f(s.total) } else if kind(s.total) == K_OBJECT { vm.want_float(s.total)? } else { vm.to_f(s.total) }
+            let y = if kind(x) == K_OBJECT { vm.want_float(x)? } else { vm.to_f(x) }
+            s.float = true
+            s.exact = false
+            if f.is_nan() { s.total = vm.float(f); return }
+            if y.is_nan() { s.total = x; return }
+            if y.is_infinite() { s.total = if f.is_infinite() && (y < 0.0) != (f < 0.0) { vm.float(std.f64.NAN) } else { vm.float(y) }; return }
+            if f.is_infinite() { s.total = vm.float(f); return }
+            let t = f + y
+            s.lost = s.lost + if f.abs() >= y.abs() { (f - t) + y } else { (y - t) + f }
+            s.total = vm.float(t)
+            return
+        }
+        // CRuby drops what was lost here, so the engine does too.
+        s.float = false
+    }
+    if !exact { s.exact = false }
+    let plus = vm.intern("+")
+    s.total = vm.call(s.total, plus, [x], NIL)?
+}
+fn Vm.sum_end(mut vm: Vm, s: Sum) -> u64 { if s.float { let f = vm.to_f(s.total); if f.is_finite() { vm.float(f + s.lost) } else { s.total } } else { s.total } }
+
+/// The total so far, for a sum whose items come from a block: `[total, lost, float, exact]` and the next item.
+/// rb: Array#__sum_step/1
+fn arr_sum_step(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let st = slot(vm.st[a.at])
+    let s = Sum { total: vm.arrs[st].v[0], lost: vm.to_f(vm.arrs[st].v[1]), float: truthy(vm.arrs[st].v[2]), exact: truthy(vm.arrs[st].v[3]), loose: vm.arrs[st].v[3] == NIL }
+    vm.sum_step(mut s, vm.st[a.at + 1])?
+    vm.arrs[st].v[0] = s.total
+    if s.float { vm.arrs[st].v[1] = vm.float(s.lost) }
+    vm.arrs[st].v[2] = of_bool(s.float)
+    if !s.loose { vm.arrs[st].v[3] = of_bool(s.exact) }
+    NIL
+}
+/// rb: Array#__sum_end/0
+fn arr_sum_end(mut vm: Vm, a: Args) -> u64 {
+    let st = slot(vm.st[a.at])
+    vm.sum_end(Sum { total: vm.arrs[st].v[0], lost: vm.to_f(vm.arrs[st].v[1]), float: truthy(vm.arrs[st].v[2]), exact: false })
+}
+
+/// `v` as a string if it is one or has `to_str`, else nil.
+pub fn Vm.check_string(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if kind(v) == K_STR { return v }
+    if kind(v) != K_OBJECT { return NIL }
+    let r = vm.maybe_call(v, vm.n.to_str)?
+    if r == UNDEF || r == NIL { return NIL }
+    if kind(r) != K_STR { let c = vm.class_name(vm.real_class(v)); vm.raise("TypeError", "can't convert $c to String ($c#to_str gives ${vm.class_name(vm.real_class(r))})")? }
+    r
 }
 /// rb: Array#join/-1
 fn arr_join(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let sep = if a.n > 0 && vm.st[a.at + 1] != NIL { vm.want_str(vm.st[a.at + 1])? } else { NIL }
+    vm.expect(a, 0, 1)?
+    let sep = if a.n > 0 { vm.st[a.at + 1] } else { NIL }
+    if sep == NIL { let comma = vm.intern("$$,"); sep = vm.global_get(comma)?; if sep != NIL { vm.caution("$$, is set to non-nil value")? } }
+    vm.join(vm.st[a.at], sep)?
+}
+fn Vm.join(mut vm: Vm, list: u64, sep: u64) -> u64 needs { Os } fails { Rb } {
     let r = vm.str_new([])
-    if vm.arrs[slot(vm.st[a.at])].v.len() == 0 { vm.strs[slot(r)].enc = 2 }
+    if vm.arrs[slot(list)].v.len() == 0 { vm.strs[slot(r)].enc = 2; return r }
+    let between = if sep == NIL { NIL } else { vm.want_str(sep)? }
     let first = true
-    vm.join_in(r, vm.st[a.at], sep, mut first)?
+    let base = vm.showing.len()
+    try { vm.join_in(r, list, between, mut first)? } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
     r
 }
 fn Vm.join_in(mut vm: Vm, r: u64, list: u64, sep: u64, mut first: bool) needs { Os } fails { Rb } {
-    if vm.showing.contains(list) { vm.raise("ArgumentError", "recursive array join")? }
-    vm.showing.push(list)
+    if vm.showing.contains(busy(list, B_ONE)) { vm.raise("ArgumentError", "recursive array join")? }
+    vm.not_too_deep()?
+    vm.showing.push(busy(list, B_ONE))
     let i: u64 = 0
     while i < vm.arrs[slot(list)].v.len() {
+        if i > 0 && sep != NIL { vm.join_add(r, sep, false) ? }
         let x = vm.arrs[slot(list)].v[i]
-        if kind(x) == K_ARRAY { vm.join_in(r, x, sep, mut first)? } else {
-            if !first && sep != NIL { let b = vm.strs[slot(sep)].b.clone(); vm.strs[slot(r)].b.push_bytes(b) }
-            first = false
-            let s = if kind(x) == K_STR { x } else { vm.call(x, vm.n.to_s, [], NIL)? }
-            if kind(s) == K_STR { let enc = vm.enc_join(r, s); let b = vm.strs[slot(s)].b.clone(); vm.strs[slot(r)].b.push_bytes(b); vm.strs[slot(r)].enc = enc }
-        }
         i = i + 1
+        let s = if kind(x) == K_STR { x } else { vm.check_string(x)? }
+        if s == NIL {
+            let sub = vm.check_array(x)?
+            if sub != NIL { vm.hold_on(sub); first = false; vm.join_in(r, sub, sep, mut first)?; continue }
+            s = vm.plain_text(x)?
+        }
+        vm.join_add(r, s, first)?
+        first = false
     }
     vm.showing.truncate(vm.showing.len() - 1)
 }
-
-// ---------- Hash ----------
-
-fn Vm.hash_writable(mut vm: Vm, v: u64) needs { Os } fails { Rb } { if vm.hshs[slot(v)].frozen { let _ = vm.frozen_error(v)? } }
-
-/// rb: Hash#[]/1
-fn hash_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let h = vm.st[a.at]
-    let k = vm.st[a.at + 1]
-    let v = vm.hash_at(h, k)?
-    if v != UNDEF { return v }
-    vm.hash_default(h, k)?
+/// Add a string to the result. The first one decides the encoding.
+fn Vm.join_add(mut vm: Vm, r: u64, s: u64, first: bool) needs { Os } fails { Rb } {
+    let enc = if first { vm.strs[slot(s)].enc } else { vm.enc_join(r, s) }
+    let b = std.mem.take(mut vm.strs[slot(r)].b)
+    b.push_bytes(vm.strs[slot(s)].b)
+    vm.strs[slot(r)].b = move b
+    vm.strs[slot(r)].enc = enc
 }
-fn Vm.hash_default(mut vm: Vm, h: u64, k: u64) -> u64 needs { Os } fails { Rb } {
-    if vm.hshs[slot(h)].cls != 0 {
-        let id = vm.intern("default")
-        let m = vm.find(vm.class_of(h), id, 0)
-        if vm.methods[m.to_u64()].how != .Native { return vm.call(h, id, [k], NIL)? }
+
+// ---------- for the Ruby half ----------
+
+/// The items at some places, as a new array.
+/// rb: Array#__pick/1
+fn arr_pick(mut vm: Vm, a: Args) -> u64 {
+    let at = slot(vm.st[a.at + 1])
+    let out = Vec.with_capacity<u64>(vm.arrs[at].v.len())
+    for i in 0..vm.arrs[at].v.len() { out.push(vm.arr_entry(vm.st[a.at], to_int(vm.arrs[at].v[i]))) }
+    vm.arr_new(move out)
+}
+/// An argument as a whole number, converting as built-ins do.
+/// rb: -Kernel#__int/1
+fn k_int(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { int(vm.want_int(vm.st[a.at + 1])?) }
+/// The object as an array, if it is one and walks as arrays do.
+/// rb: -Kernel#__array/0
+fn k_array(mut vm: Vm, a: Args) -> u64 {
+    let v = vm.st[a.at]
+    if kind(v) != K_ARRAY { return NIL }
+    if vm.arrs[slot(v)].cls != 0 {
+        let m = vm.find(vm.class_of(v), vm.n.each, 0)
+        if vm.methods[m.to_u64()].owner != vm.c.array { return NIL }
     }
-    if vm.hshs[slot(h)].maker != NIL { vm.call_proc(vm.hshs[slot(h)].maker, [h, k])? } else { vm.hshs[slot(h)].preset }
+    v
 }
-/// rb: Hash#default/-1
-fn hash_preset(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let h = slot(vm.st[a.at])
-    if a.n > 0 && vm.hshs[h].maker != NIL { return vm.call_proc(vm.hshs[h].maker, [vm.st[a.at], vm.st[a.at + 1]])? }
-    vm.hshs[h].preset
+/// An argument as an array, a hash or a string: nil when it is none, or an error.
+/// rb: -Kernel#__try_array/1
+fn k_try_array(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.check_array(vm.st[a.at + 1])? }
+/// rb: -Kernel#__to_array/1
+fn k_to_array(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.want_array(vm.st[a.at + 1])? }
+/// rb: -Kernel#__try_hash/1
+fn k_try_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.check_hash(vm.st[a.at + 1])? }
+/// rb: -Kernel#__to_hash/1
+fn k_to_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.want_hash(vm.st[a.at + 1])? }
+/// rb: -Kernel#__try_string/1
+fn k_try_string(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.check_string(vm.st[a.at + 1])? }
+/// What `<=>` gave for two values, as -1, 0 or 1, or the error that they do not compare.
+/// rb: -Kernel#__sign/3
+fn k_sign(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { int(vm.sign(vm.st[a.at + 1], vm.st[a.at + 2], vm.st[a.at + 3])?) }
+/// `x <=> y` the same way.
+/// rb: -Kernel#__compare/2
+fn k_compare(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { int(vm.compare(vm.st[a.at + 1], vm.st[a.at + 2])?) }
+/// Whether `each` is the one of Array, Hash or Range, which gives a block one value at a time.
+/// rb: -Kernel#__yields_one?/0
+fn k_yields_one(mut vm: Vm, a: Args) -> u64 {
+    let k = kind(vm.st[a.at])
+    if k != K_ARRAY && k != K_HASH && k != K_RANGE { return FALSE }
+    let m = vm.find(vm.class_of(vm.st[a.at]), vm.n.each, 0)
+    let c = vm.methods[m.to_u64()].owner
+    of_bool(c == vm.c.array || c == vm.c.hash || c == vm.c.range)
 }
-/// rb: Hash#default=/1
-fn hash_set_preset(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_writable(vm.st[a.at])?; let h = slot(vm.st[a.at]); vm.hshs[h].preset = vm.st[a.at + 1]; vm.hshs[h].maker = NIL; vm.st[a.at + 1] }
-/// rb: Hash#default_proc/0
-fn hash_maker(mut vm: Vm, a: Args) -> u64 { vm.hshs[slot(vm.st[a.at])].maker }
-/// rb: Hash#default_proc=/1
-fn hash_set_maker(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_writable(vm.st[a.at])?; let h = slot(vm.st[a.at]); vm.hshs[h].maker = vm.st[a.at + 1]; vm.hshs[h].preset = NIL; vm.st[a.at + 1] }
-/// rb: Hash#[]=/2 Hash#store/2
-fn hash_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_writable(vm.st[a.at])?; vm.hash_put(vm.st[a.at], vm.st[a.at + 1], vm.st[a.at + 2])?; vm.st[a.at + 2] }
-/// rb: Hash#key?/1 Hash#has_key?/1 Hash#include?/1 Hash#member?/1
-fn hash_has(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { of_bool(vm.hash_at(vm.st[a.at], vm.st[a.at + 1])? != UNDEF) }
-/// The value, or the marker given when there is none.
-/// rb: Hash#__fetch/2
-fn hash_fetch(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = vm.hash_at(vm.st[a.at], vm.st[a.at + 1])?; if v == UNDEF { vm.st[a.at + 2] } else { v } }
-/// rb: Hash#__delete/2
-fn hash_delete(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_writable(vm.st[a.at])?; let v = vm.hash_del(vm.st[a.at], vm.st[a.at + 1])?; if v == UNDEF { vm.st[a.at + 2] } else { v } }
-/// rb: Hash#length/0 Hash#size/0 Hash#count/0
-fn hash_length(mut vm: Vm, a: Args) -> u64 { int(vm.hshs[slot(vm.st[a.at])].live.to_i64()) }
-/// rb: Hash#empty?/0
-fn hash_empty(mut vm: Vm, a: Args) -> u64 { of_bool(vm.hshs[slot(vm.st[a.at])].live == 0) }
-/// rb: Hash#keys/0
-fn hash_keys(mut vm: Vm, a: Args) -> u64 { let out: Vec<u64> = []; for (k, _) in vm.pairs(vm.st[a.at]) { out.push(k) }; vm.arr_new(move out) }
-/// rb: Hash#values/0
-fn hash_values(mut vm: Vm, a: Args) -> u64 { let out: Vec<u64> = []; for (_, v) in vm.pairs(vm.st[a.at]) { out.push(v) }; vm.arr_new(move out) }
-/// rb: Hash#to_a/0
-fn hash_to_a(mut vm: Vm, a: Args) -> u64 { let out: Vec<u64> = []; for (k, v) in vm.pairs(vm.st[a.at]) { out.push(vm.arr_new([k, v])) }; vm.arr_new(move out) }
-/// rb: Hash#clear/0
-fn hash_clear(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_writable(vm.st[a.at])?; vm.hash_wipe(vm.st[a.at]); vm.st[a.at] }
-/// rb: Hash#replace/1 Hash#initialize_copy/1
-fn hash_replace(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    vm.hash_writable(vm.st[a.at])?
-    let o = vm.to_hash(vm.st[a.at + 1])?
-    let me = slot(vm.st[a.at])
-    let copy = slot(vm.hash_dup(o))
-    vm.hshs[me].keys = vm.hshs[copy].keys.clone()
-    vm.hshs[me].vals = vm.hshs[copy].vals.clone()
-    vm.hshs[me].codes = vm.hshs[copy].codes.clone()
-    vm.hshs[me].table = vm.hshs[copy].table.clone()
-    vm.hshs[me].live = vm.hshs[copy].live
-    vm.hshs[me].by_id = vm.hshs[copy].by_id
-    vm.hshs[me].preset = vm.hshs[slot(o)].preset
-    vm.hshs[me].maker = vm.hshs[slot(o)].maker
-    vm.st[a.at]
+/// A value as conversion errors name it.
+/// rb: Array.__kind/1
+fn arr_kind(mut vm: Vm, a: Args) -> u64 { vm.text(vm.type_name(vm.st[a.at + 1])) }
+/// rb: Comparable#==/1
+fn cmp_eq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.st[a.at + 1]
+    if x == y { return TRUE }
+    if vm.comparing(x, y, B_ONE) { return FALSE }
+    vm.not_too_deep()?
+    let base = vm.showing.len()
+    vm.showing.push(busy(x, B_ONE))
+    vm.showing.push(busy(y, B_ONE))
+    let r = try { vm.call(x, vm.n.cmp, [y], NIL)? } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
+    vm.showing.truncate(base)
+    of_bool(r != NIL && vm.sign(r, x, y)? == 0)
 }
-/// rb: Hash#==/1
-fn hash_eq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let y = vm.st[a.at + 1]; if kind(y) != K_HASH { FALSE } else { of_bool(vm.hash_same(vm.st[a.at], y, false)?) } }
-/// rb: Hash#to_hash/0
-fn hash_to_hash(mut vm: Vm, a: Args) -> u64 { vm.st[a.at] }
-/// rb: Hash#__plain/0
-fn hash_plain(mut vm: Vm, a: Args) -> u64 { let v = vm.st[a.at]; if vm.real_class(v) == vm.c.hash { v } else { let r = vm.hash_dup(v); vm.hshs[slot(r)].preset = vm.hshs[slot(v)].preset; vm.hshs[slot(r)].maker = vm.hshs[slot(v)].maker; r } }
-/// rb: Hash#compare_by_identity/0
-fn hash_by_id(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let h = vm.st[a.at]
-    vm.hash_writable(h)?
-    if vm.hshs[slot(h)].by_id { return h }
-    let old = vm.pairs(h)
-    vm.hash_wipe(h)
-    vm.hshs[slot(h)].by_id = true
-    for (k, v) in old { vm.hash_put(h, k, v)? }
-    h
+/// Note that this object and another are being compared (0 by ==, 1 by eql?) or this one is being shown (2, with itself).
+/// False when they already are, further out. `__leave` ends it.
+/// rb: -Kernel#__enter/2
+fn k_enter(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let what = to_int(vm.st[a.at + 2]).to_u64()
+    if vm.comparing(vm.st[a.at], vm.st[a.at + 1], what) { return FALSE }
+    vm.not_too_deep()?
+    vm.showing.push(busy(vm.st[a.at], what))
+    vm.showing.push(busy(vm.st[a.at + 1], what))
+    TRUE
 }
-/// rb: Hash#compare_by_identity?/0
-fn hash_is_by_id(mut vm: Vm, a: Args) -> u64 { of_bool(vm.hshs[slot(vm.st[a.at])].by_id) }
-/// Walking a hash by position, deleted pairs included, so a loop can go on while the hash changes.
-/// rb: Hash#__slots/0
-fn hash_slots(mut vm: Vm, a: Args) -> u64 { int(vm.hshs[slot(vm.st[a.at])].keys.len().to_i64()) }
-/// rb: Hash#__pair/1
-fn hash_pair(mut vm: Vm, a: Args) -> u64 {
-    let h = slot(vm.st[a.at])
-    let i = to_int(vm.st[a.at + 1]).to_u64()
-    if i >= vm.hshs[h].keys.len() || vm.hshs[h].keys[i] == UNDEF { return NIL }
-    let k = vm.hshs[h].keys[i]
-    let v = vm.hshs[h].vals[i]
-    vm.arr_new([k, v])
-}
-
-// ---------- Range ----------
-
-/// rb: Range#begin/0
-fn range_begin(mut vm: Vm, a: Args) -> u64 { vm.rngs[slot(vm.st[a.at])].a }
-/// rb: Range#end/0
-fn range_end(mut vm: Vm, a: Args) -> u64 { vm.rngs[slot(vm.st[a.at])].b }
-/// rb: Range#exclude_end?/0
-fn range_open(mut vm: Vm, a: Args) -> u64 { of_bool(vm.rngs[slot(vm.st[a.at])].open) }
-/// rb: Range.__make/3
-fn range_make(mut vm: Vm, a: Args) -> u64 { vm.range_new(vm.st[a.at + 1], vm.st[a.at + 2], truthy(vm.st[a.at + 3])) }
+/// rb: -Kernel#__leave/0
+fn k_leave(mut vm: Vm, a: Args) -> u64 { vm.showing.truncate(vm.showing.len() - 2); NIL }

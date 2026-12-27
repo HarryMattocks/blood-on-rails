@@ -19,8 +19,9 @@ pub fn Vm.allocate(mut vm: Vm, cls: u32) -> u64 needs { Os } fails { Rb } {
     if vm.classes[c].single { vm.raise("TypeError", "can't create instance of singleton class")? }
     let v = match vm.classes[c].base {
         K_STR => { let v = vm.str_new([]); vm.strs[slot(v)].cls = cls; vm.strs[slot(v)].enc = 0; v },
-        K_ARRAY => { let v = vm.arr_new([]); vm.arrs[slot(v)].cls = cls; v },
-        K_HASH => { let v = vm.hash_new(); vm.hshs[slot(v)].cls = cls; v },
+        K_ARRAY => { let v = vm.arr_new([]); if cls != vm.c.array { vm.arrs[slot(v)].cls = cls }; v },
+        K_HASH => { let v = vm.hash_new(); if cls != vm.c.hash { vm.hshs[slot(v)].cls = cls }; v },
+        K_RANGE => vm.rng_put(Rng { a: NIL, b: NIL, open: false, cls: if cls == vm.c.range { 0 } else { cls }, state: R_NEW }),
         K_OBJECT => vm.obj_new(cls),
         K_REGEXP => vm.re_blank(cls),
         _ => vm.raise("TypeError", "allocator undefined for ${vm.class_name(cls)}")?,
@@ -286,8 +287,8 @@ fn obj_differs(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let y = vm.st[a.at + 1]
     of_bool(!vm.eq(x, y)?)
 }
-/// rb: String#eql?/1 Array#eql?/1 Hash#eql?/1 Integer#eql?/1 Float#eql?/1 Range#eql?/1
-fn any_eql(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { of_bool(vm.eql(vm.st[a.at], vm.st[a.at + 1])?) }
+/// rb: String#eql?/1 Integer#eql?/1 Float#eql?/1
+fn any_eql(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { of_bool(vm.eql_kind(vm.st[a.at], vm.st[a.at + 1])?) }
 /// rb: Kernel#hash/0
 fn obj_hash(mut vm: Vm, a: Args) -> u64 { int((mix(vm.st[a.at]) >> 2).to_i64()) }
 /// rb: BasicObject#__id__/0 Kernel#object_id/0
@@ -323,7 +324,7 @@ fn obj_freeze(mut vm: Vm, a: Args) -> u64 {
     let v = vm.st[a.at]
     match kind(v) {
         K_OBJECT => { vm.objs[slot(v)].frozen = true }, K_STR => { vm.strs[slot(v)].frozen = true }, K_ARRAY => { vm.arrs[slot(v)].frozen = true },
-        K_HASH => { vm.hshs[slot(v)].frozen = true }, K_CLASS => { vm.classes[slot(v)].frozen = true },
+        K_HASH => { vm.hshs[slot(v)].frozen = true }, K_RANGE => { vm.rngs[slot(v)].state = 0 }, K_CLASS => { vm.classes[slot(v)].frozen = true },
         K_REGEXP => { vm.regs[slot(v)].frozen = true }, K_MATCH => { vm.mats[slot(v)].frozen = true },
         K_PROC | K_METHOD | K_ENV => { vm.frozen.insert(v, true) }, _ => (),
     }
@@ -365,6 +366,11 @@ fn Vm.shallow(mut vm: Vm, v: u64) -> u64 {
         // `initialize_copy` fills these in.
         K_REGEXP => { let r = vm.re_blank(c); vm.copy_ivars(v, r); r },
         K_MATCH => { let r = vm.mat_put(move Mat { str: NIL, re: UNDEF, at: [], chars: false, frozen: false, cls: if c == vm.c.matchdata { 0 } else { c } }); vm.copy_ivars(v, r); r },
+        K_RANGE => {
+            let r = vm.rng_put(Rng { a: vm.rngs[slot(v)].a, b: vm.rngs[slot(v)].b, open: vm.rngs[slot(v)].open, cls: if c == vm.c.range { 0 } else { c }, state: R_LOOSE })
+            vm.copy_ivars(v, r)
+            r
+        },
         _ => v,
     }
 }
@@ -920,10 +926,24 @@ fn meth_to_proc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.to_bl
 fn meth_eq(mut vm: Vm, a: Args) -> u64 {
     let y = vm.st[a.at + 1]
     if kind(y) != K_METHOD { return FALSE }
-    let p = vm.mths[slot(vm.st[a.at])]
-    let q = vm.mths[slot(y)]
-    of_bool(p.meth == q.meth && p.bound == q.bound && (!p.bound || p.me == q.me))
+    of_bool(vm.same_method(vm.st[a.at], y))
 }
+/// Whether two method objects run the same code on the same receiver, whatever name each was found by.
+pub fn Vm.same_method(vm: Vm, x: u64, y: u64) -> bool {
+    let p = vm.mths[slot(x)]
+    let q = vm.mths[slot(y)]
+    if p.bound != q.bound || p.bound && p.me != q.me { return false }
+    if p.meth == q.meth { return true }
+    let d = vm.methods[p.meth.to_u64()]
+    let e = vm.methods[q.meth.to_u64()]
+    d.how == e.how && d.a == e.a && d.val == e.val && d.owner == e.owner
+}
+/// The name the method that is running was called by. An alias has its own.
+/// rb: -Kernel#__called/0
+fn k_called(mut vm: Vm, a: Args) -> u64 { sym(vm.methods[vm.frames[vm.frames.len() - 1].meth.to_u64()].name) }
+/// The same for the method that called the one that is running.
+/// rb: -Kernel#__frame_name/0
+fn k_frame_name(mut vm: Vm, a: Args) -> u64 { sym(vm.methods[vm.frames[vm.frames.len() - 2].meth.to_u64()].name) }
 /// rb: Method#parameters/0 UnboundMethod#parameters/0
 fn meth_parameters(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let d = vm.methods[vm.mths[slot(vm.st[a.at])].meth.to_u64()]

@@ -93,7 +93,7 @@ class Numeric
       step = 1 if step.nil?
       raise ArgumentError, "step can't be 0" if step == 0
       if (limit.nil? || Numeric === limit) && Numeric === step
-        return Enumerator::ArithmeticSequence.new(self, limit, step, false, [self, :step, args])
+        return Enumerator::ArithmeticSequence.__make(self, limit, step, false, [self, :step, args])
       end
 
       from = self
