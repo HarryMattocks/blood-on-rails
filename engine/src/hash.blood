@@ -31,7 +31,7 @@ const LOOPS: u64 = 9223372036854775808
 fn Vm.has_own(mut vm: Vm, v: u64, id: u32) -> bool {
     let c = match kind(v) { K_STR => vm.strs[slot(v)].cls, K_ARRAY => vm.arrs[slot(v)].cls, K_HASH => vm.hshs[slot(v)].cls, K_RANGE => vm.rngs[slot(v)].cls, _ => 0 }
     if c == 0 { return false }
-    let m = vm.find(vm.class_of(v), id, 0)
+    let m = vm.find_cached(vm.class_of(v), id)
     m != 0 && vm.methods[m.to_u64()].how != .Native
 }
 
@@ -57,7 +57,7 @@ fn Vm.code_in(mut vm: Vm, k: u64) -> u64 needs { Os } fails { Rb } {
             _ => mix(k) >> 2,
         }
     }
-    let m = vm.find(vm.class_of(k), vm.n.hash, 0)
+    let m = vm.find_cached(vm.class_of(k), vm.n.hash)
     if m != 0 && vm.methods[m.to_u64()].owner == vm.c.kernel { return mix(k) >> 2 }
     let mark = busy(k, B_ONE)
     if vm.showing.contains(mark) { return LOOPS }
@@ -139,7 +139,7 @@ pub fn Vm.eql(mut vm: Vm, a: u64, b: u64) -> bool needs { Os } fails { Rb } {
     if a == b { return true }
     if is_int(a) || kind(a) == K_SYM { return false }
     if kind(a) == K_OBJECT || vm.has_own(a, vm.n.eql) {
-        let m = vm.find(vm.class_of(a), vm.n.eql, 0)
+        let m = vm.find_cached(vm.class_of(a), vm.n.eql)
         return if m != 0 && vm.methods[m.to_u64()].owner == vm.c.kernel { false } else { truthy(vm.call(a, vm.n.eql, [b], NIL)?) }
     }
     vm.eql_kind(a, b)?
@@ -853,7 +853,7 @@ fn k_plain_hash(mut vm: Vm, a: Args) -> u64 {
     let v = vm.st[a.at]
     if kind(v) != K_HASH { return NIL }
     if vm.hshs[slot(v)].cls != 0 {
-        let m = vm.find(vm.class_of(v), vm.n.each, 0)
+        let m = vm.find_cached(vm.class_of(v), vm.n.each)
         if vm.methods[m.to_u64()].owner != vm.c.hash { return NIL }
     }
     v

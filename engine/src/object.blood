@@ -355,8 +355,11 @@ fn obj_nil(mut vm: Vm, a: Args) -> u64 { of_bool(vm.st[a.at] == NIL) }
 fn obj_responds(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_name(vm.st[a.at + 1])?
     if vm.refined {
-        let m = vm.find_here(vm.class_of(vm.st[a.at]), id)
-        if m != 0 && vm.methods[m.to_u64()].vis == 0 { return TRUE }
+        let uses = vm.uses_here()
+        if uses != 0 {
+            let m = vm.find_refined(vm.class_of(vm.st[a.at]), id, uses)
+            if m != 0 && vm.methods[m.to_u64()].vis == 0 { return TRUE }
+        }
     }
     of_bool(vm.knows(vm.st[a.at], id, a.n > 1 && truthy(vm.st[a.at + 2]))?)
 }

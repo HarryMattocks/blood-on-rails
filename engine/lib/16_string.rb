@@ -167,33 +167,16 @@ class String
 
     pattern = __pattern(pattern)
     size = bytesize
-    from = at = 0
-    last = out = nil
-    while (match = __match_from(pattern, at))
-      last = match
-      first = match.__begin_byte(0)
-      at = match.__end_byte(0)
-      r = yield(match[0])
+    state = [0, 0, nil, nil, false]
+    while (hit = __gsub_next(pattern, state))
+      r = yield(hit)
       text = String === r ? r : "#{r}"
       raise "string modified" if bytesize != size
 
-      out ||= String.new.__set_enc(__enc)
-      out.__append_slice(self, from, first - from)
-      out << text
-      from = at
-      if first == at
-        break if at >= size
-
-        at += __step(at)
-        out.__append_slice(self, from, at - from)
-        from = at
-      end
+      state.__at(3) << text
+      __gsub_zero(state) if state.__at(4)
     end
-    return String.new(self) unless last
-
-    __set_match(last)
-    out.__append_slice(self, from, size - from) if from < size
-    out
+    state.__at(3) || String.new(self)
   end
 
   def __gsub_each!(pattern, &block)

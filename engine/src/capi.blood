@@ -795,11 +795,11 @@ fn c_method_undef(mut vm: Vm, c: u64, id: u64) -> u64 needs { Os } fails { Rb } 
 fn c_method_alias(mut vm: Vm, c: u64, new: u64, old: u64) -> u64 needs { Os } fails { Rb } { vm.alias(slot(c).to_u32(), new.to_u32(), old.to_u32())?; 0 }
 /// 0 when a class has no such method, else 1 plus its visibility.
 /// c: method_find
-fn c_method_find(mut vm: Vm, c: u64, id: u64) -> u64 { let m = vm.find(slot(c).to_u32(), id.to_u32(), 0); if m == 0 { 0 } else { 1 + vm.methods[m.to_u64()].vis.to_u64() } }
+fn c_method_find(mut vm: Vm, c: u64, id: u64) -> u64 { let m = vm.find_cached(slot(c).to_u32(), id.to_u32()); if m == 0 { 0 } else { 1 + vm.methods[m.to_u64()].vis.to_u64() } }
 /// Whether a class still has the method the engine gave it.
 /// c: method_core
 fn c_method_core(mut vm: Vm, c: u64, id: u64) -> u64 {
-    let d = vm.methods[vm.find(slot(c).to_u32(), id.to_u32(), 0).to_u64()]
+    let d = vm.methods[vm.find_cached(slot(c).to_u32(), id.to_u32()).to_u64()]
     of_bool(match d.how {
         .Native => true,
         .Code => vm.iseq_at[d.a.to_u64()] != 0 && std.text.from_utf8_lossy(vm.im.text(vm.iseqs[vm.iseq_at[d.a.to_u64()].to_u64() - 1].path)) == "<engine>",

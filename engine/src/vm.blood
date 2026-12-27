@@ -243,6 +243,23 @@ pub fn Vm.obj_new(mut vm: Vm, cls: u32) -> u64 {
     v
 }
 
+/// Fast allocate a K_OBJECT and initialize ivar slot `idx` directly to `val` (for 1-ivar initialize).
+@inline pub fn Vm.obj_new_iv1(mut vm: Vm, cls: u32, idx: u64, val: u64) -> u64 {
+    let i = vm.heap.take(K_OBJECT)
+    if i == NONE {
+        let iv: Vec<u64> = Vec.filled<u64>(idx + 1, UNDEF)
+        iv[idx] = val
+        vm.objs.push(Obj { cls, frozen: false, iv: move iv })
+        return ref(K_OBJECT, vm.objs.len() - 1)
+    }
+    vm.objs[i].cls = cls
+    vm.objs[i].frozen = false
+    vm.objs[i].iv.clear()
+    for _ in 0..idx { vm.objs[i].iv.push(UNDEF) }
+    vm.objs[i].iv.push(val)
+    ref(K_OBJECT, i)
+}
+
 pub fn Vm.range_new(mut vm: Vm, a: u64, b: u64, open: bool) -> u64 {
     vm.rng_put(Rng { a, b, open })
 }
@@ -374,15 +391,18 @@ pub fn Vm.relink_users(mut vm: Vm, m: u32) {
 @inline @overflow(wrap) pub fn Vm.class_of(vm: Vm, v: u64) -> u32 {
     if v & 255 == 20 { return vm.objs[v >> 8].cls }
     if v & 1 == 1 { return vm.c.integer }
+    if v & 255 == 8 { let c = vm.strs[v >> 8].cls; return if c == 0 { vm.c.string } else { c } }
+    if v & 255 == 24 { let meta = vm.classes[v >> 8].meta; if meta != 0 { return meta } }
+    vm.class_of_slow(v)
+}
+
+@inline(never) @overflow(wrap) fn Vm.class_of_slow(vm: Vm, v: u64) -> u32 {
     if v & 3 == 2 { return vm.c.float }
     match v >> 2 & 63 {
-        K_STR => { let c = vm.strs[v >> 8].cls; if c == 0 { vm.c.string } else { c } },
         K_ARRAY => { let c = vm.arrs[v >> 8].cls; if c == 0 { vm.c.array } else { c } },
         K_HASH => { let c = vm.hshs[v >> 8].cls; if c == 0 { vm.c.hash } else { c } },
         K_SYM => vm.c.symbol,
         K_CLASS => {
-            let meta = vm.classes[v >> 8].meta
-            if meta != 0 { return meta }
             if vm.classes[v >> 8].module { return vm.c.module }
             let up = vm.classes[v >> 8].up
             while up != 0 {

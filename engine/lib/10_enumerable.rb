@@ -13,7 +13,7 @@ module Comparable
 
       low, high = low.begin, low.end
     end
-    if !low.nil? && !high.nil? && __compare(low, high) > 0
+    if !low.nil? && !high.nil? && __sign(low <=> high, low, high) > 0
       raise ArgumentError, "min argument must be less than or equal to max argument"
     end
 
