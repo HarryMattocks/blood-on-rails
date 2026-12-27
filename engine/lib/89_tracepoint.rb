@@ -9,6 +9,9 @@ class TracePoint
   @__active = []
 
   class << self
+    # A singleton class shows as what it is the class of, as the old hooks have it.
+    def __plain_class(owner) = Class === owner && owner.singleton_class? ? owner.attached_object : owner
+
     def new(*events, &block)
       wanted = events.empty? ? EVERY__ : events.inject(0) { |all, event| all | __flag(event) }
       raise ArgumentError, "must be called with a block" unless block
@@ -38,7 +41,7 @@ class TracePoint
     end
 
     def __active = @__active
-    def __compiled(script) = __event(8192, nil, [script&.dup, nil])
+    def __compiled(script, code) = __event(8192, nil, [script&.dup, RubyVM::InstructionSequence.__at(code)])
 
     def __flag(event)
       event = event.to_sym if !(Symbol === event) && event.respond_to?(:to_sym)
@@ -101,7 +104,7 @@ class TracePoint
 
     @__on = true
     TracePoint.__active << self
-    TracePoint.__add(self, @__events, @__thread, nil, nil)
+    TracePoint.__add(self, @__events, @__thread, nil, nil, nil)
   end
 
   def __turn_off
@@ -123,13 +126,15 @@ class TracePoint
     end
     codes = TracePoint.__codes(target, line) or raise ArgumentError, "specified target is not supported"
     kinds = codes.map { |code| code[1] }
-    can = @__events & (1 | 32 | 64 | 128 | 131_072) != 0 || AIMED__.any? { |event, at| @__events & EVENTS__[event] != 0 && kinds.intersect?(at) }
+    # A method made of a block has the events of both.
+    kinds << 1 if Method === target || UnboundMethod === target
+    can = [[1, 2], [131_072, 3], [32 | 64, 4]].any? { |events, at| @__events & events != 0 && codes.any? { |code| code[at] } } || AIMED__.any? { |event, at| @__events & EVENTS__[event] != 0 && kinds.intersect?(at) }
     can = codes.any? { |code| code[2] } if line
     raise ArgumentError, "can not enable any hooks" unless can
 
     @__on = @__aimed = true
     TracePoint.__active << self
-    TracePoint.__add(self, @__events, @__thread, codes.map(&:first), line)
+    TracePoint.__add(self, @__events, @__thread, codes.map(&:first), line, target)
   end
 
   # An event: [event, path, line, method, called as, class, self, value, frame].
@@ -221,10 +226,11 @@ module Kernel
     raise TypeError, "trace_func needs to be Proc" unless Proc === function
 
     trace = TracePoint.new(:line, :class, :end, :call, :return, :c_call, :c_return, :raise) do |tp|
-      function.call(tp.event.name.tr("_", "-"), tp.path, tp.lineno, tp.method_id, tp.binding, tp.defined_class)
+      function.call(tp.event.name.tr("_", "-"), tp.path, tp.lineno, tp.method_id, tp.binding, TracePoint.__plain_class(tp.defined_class))
     end
     RubyVM::FrozenCore.__trace_func = trace
     trace.enable
+    TracePoint.__inside(nil)
     function
   end
 
@@ -257,8 +263,8 @@ end
 class Thread
   # Only of this thread.
   def set_trace_func(function)
-    @__trace_func&.disable
-    @__trace_func = nil
+    @__trace_funcs&.each(&:disable)
+    @__trace_funcs = nil
     return nil if function.nil?
     raise TypeError, "trace_func needs to be Proc" unless Proc === function
 
@@ -272,10 +278,12 @@ class Thread
   end
 
   def __add_trace_func(function)
-    @__trace_func = TracePoint.new(:line, :class, :end, :call, :return, :c_call, :c_return, :raise) do |tp|
-      function.call(tp.event.name.tr("_", "-"), tp.path, tp.lineno, tp.method_id, tp.binding, tp.defined_class)
+    trace = TracePoint.new(:line, :class, :end, :call, :return, :c_call, :c_return, :raise) do |tp|
+      function.call(tp.event.name.tr("_", "-"), tp.path, tp.lineno, tp.method_id, tp.binding, TracePoint.__plain_class(tp.defined_class))
     end
-    @__trace_func.enable(target_thread: self)
+    (@__trace_funcs ||= []) << trace
+    trace.enable(target_thread: self)
+    TracePoint.__inside(self)
     function
   end
 end

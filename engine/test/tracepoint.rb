@@ -118,3 +118,26 @@ def a1(x, y = 1, k: x.to_s) = 1
 l1 = ->(x, y = 2, k: 3) { 5 }
 t1 = TracePoint.new(:call, :b_call) { |tp| p [tp.event, tp.lineno, %i[x y k].map { |v| tp.binding.local_variable_get(v) }] if tp.binding.local_variable_defined?(:x) }
 t1.enable { a1(1); a1(1, 2); a1(1, 2, k: 3); l1.(1); l1.(1, 2, k: 4) }
+
+# Methods made of blocks, break, and what built-in methods call on the way.
+list = []
+c = Class.new { define_method(:z) { |a, b = 3|
+  1 }
+  def w = 1 }
+t = TracePoint.new(:call, :b_call, :b_return, :return, :line, :c_call) { |tp| list << [tp.event, tp.lineno, tp.method_id, tp.callee_id, tp.defined_class == c, (tp.return_value if %i[return b_return].include?(tp.event))] }
+o = c.new
+t.enable { o.z(1); [1].each { |x| x }; o.define_singleton_method(:y, &proc { 5 }); o.y; o.w }
+list.each { |x| p x }; list.clear
+t = TracePoint.new(:call, :b_call, :b_return, :return, :line) { |tp| list << [tp.event, tp.lineno, tp.method_id] }
+t.enable(target: o.method(:z)) { o.z(1) }
+p list; list.clear
+class D; define_method(:q) { return 3 }; define_method(:r) { raise "x" }; end
+t.enable { D.new.q; D.new.r rescue 0 }
+p list
+def aa(x) = x.foo
+def bb(x) = x + 1
+def cc
+  begin; 1; rescue; 2; end
+end
+def dd; end
+%i[line raise c_call c_return rescue call return b_call class].each { |e| %i[aa bb cc dd].each { |m| print e, " ", m, " "; p((TracePoint.new(e) {}.enable(target: method(m)) {} rescue $!.message)) } }

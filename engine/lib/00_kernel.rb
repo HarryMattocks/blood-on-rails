@@ -134,7 +134,13 @@ module Kernel
     __raise(UncaughtThrowError.new(tag, value, "uncaught throw %p".b))
   end
 
-  def pp(*items) = p(*items)
+
+  # The real one is in the library, which takes this one's place.
+  def pp(*items)
+    require "pp"
+    pp(*items)
+  end
+
   def warn(*messages, uplevel: nil, category: nil)
     return nil if $VERBOSE.nil? || messages.empty?
 

@@ -1,7 +1,6 @@
 class Exception
   def self.exception(*args, **opts, &block) = new(*args, **opts, &block)
   def self.to_tty? = $stderr.respond_to?(:tty?) && $stderr.equal?(STDERR) && $stderr.tty? ? true : false
-  def self.===(other) = super
 
   def initialize(message = nil)
     @__message = message

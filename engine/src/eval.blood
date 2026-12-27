@@ -107,7 +107,7 @@ pub fn Vm.compile_job(mut vm: Vm, src: u64, path: u64, move job: Job) -> u32 nee
         more.push(n)
         vm.evals.at.insert(key, move more)
     }
-    if vm.evals.tracing.wanted & EV_COMPILED != 0 { vm.compiled(src, evaluated)? }
+    if vm.evals.tracing.wanted & EV_COMPILED != 0 { vm.compiled(src, evaluated, code.to_i64() - 1)? }
     if cautions.len() > 0 { vm.say_cautions(file, cautions)? }
     code.to_u32() - 1
 }
@@ -151,10 +151,10 @@ fn Vm.set_out(mut vm: Vm, mut c: Comp, job: Job, how: Style, told: bool) -> u64 
 const REAL: u8 = 128
 
 /// Tell a TracePoint about new code.
-fn Vm.compiled(mut vm: Vm, src: u64, evaluated: bool) needs { Os } fails { Rb } {
+fn Vm.compiled(mut vm: Vm, src: u64, evaluated: bool, code: i64) needs { Os } fails { Rb } {
     let to = vm.class_named("TracePoint")
     let mid = vm.intern("__compiled")
-    let _ = vm.call(cls_val(to), mid, [if evaluated { src } else { NIL }], NIL)?
+    let _ = vm.call(cls_val(to), mid, [if evaluated { src } else { NIL }, int(code)], NIL)?
 }
 
 /// Raise what is wrong with the text the compiler was given, after its warnings up to there.

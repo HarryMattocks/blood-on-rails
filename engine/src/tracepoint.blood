@@ -17,13 +17,15 @@ pub const EV_C_RETURN: u32 = 64
 pub const EV_RAISE: u32 = 128
 pub const EV_B_CALL: u32 = 256
 pub const EV_B_RETURN: u32 = 512
+pub const EV_THREAD_BEGIN: u32 = 1024
+pub const EV_THREAD_END: u32 = 2048
 pub const EV_COMPILED: u32 = 8192
 pub const EV_RESCUE: u32 = 131072
 
 /// One enabled TracePoint: what it wants, the thread it is for (0 for all), and the only code and line it watches.
-struct Hook { obj: u64, events: u32, thread: u64, codes: Vec<u32>, line: i64 }
+struct Hook { obj: u64, events: u32, thread: u64, codes: Vec<u32>, line: i64, meth: u32 }
 /// A built-in method that a marked call started: the frame it is called from, where that goes on, and the method.
-@derive(Copy) struct Going { serial: u64, pc: u32, meth: u32, mid: u32, me: u64, inner: bool }
+@derive(Copy) struct Going { serial: u64, pc: u32, meth: u32, mid: u32, me: u64, inner: bool, made: bool = false }
 
 /// The event its end is.
 fn Going.back(g: Going) -> u32 { if g.inner { EV_RETURN } else { EV_C_RETURN } }
@@ -45,7 +47,7 @@ pub struct Tracing {
 pub fn Tracing.new() -> Tracing { Tracing { wanted: 0, marked: 0, hooks: [], busy: [], off: .None, going: [], short: [], fast: [] } }
 
 /// The built-in methods CRuby 3.3 has in Ruby, which it traces as such: file, class, name and line.
-const IN_RUBY: [(str, str, str, u32); 51] = [
+const IN_RUBY: [(str, str, str, u32); 55] = [
     ("numeric", "Numeric", "real?", 8),
     ("numeric", "Numeric", "real", 17),
     ("numeric", "Numeric", "integer?", 29),
@@ -97,6 +99,10 @@ const IN_RUBY: [(str, str, str, u32); 51] = [
     ("trace_point", "TracePoint", "disable", 296),
     ("trace_point", "TracePoint", "enable", 260),
     ("trace_point", "TracePoint", "enabled?", 304),
+    ("trace_point", "#<Class:TracePoint>", "new", 96),
+    ("trace_point", "#<Class:TracePoint>", "stat", 118),
+    ("trace_point", "#<Class:TracePoint>", "trace", 133),
+    ("trace_point", "#<Class:TracePoint>", "allow_reentry", 198),
 ]
 fn Vm.traced_place(vm: Vm, d: Method) -> (str, u32) {
     let name: str = vm.syms[d.name.to_u64()]
@@ -108,14 +114,13 @@ fn Vm.traced_place(vm: Vm, d: Method) -> (str, u32) {
 
 /// Whether events can happen at an instruction.
 fn Vm.eventful(vm: Vm, s: u64, at: u64, op: u32) -> bool {
-    if at == 0 { return true }
     let m = vm.evals.tracing.marked
     if m & EV_COVER != 0 { if vm.cover_wants(s, at) { return true }; if m == EV_COVER { return false } }
     if at == 0 { return true }
     if op == 55 && m & (EV_RETURN | EV_B_RETURN | EV_END) != 0 { return true }
     if m & (EV_C_CALL | EV_C_RETURN | EV_CALL | EV_RETURN) != 0 && op == 51 { return true }
     // What these call is mostly built in: const_added, `===`, method_added.
-    if m & (EV_C_CALL | EV_C_RETURN) != 0 && (op == 13 || op == 45 || op == 49 || op == 50) { return true }
+    if m & (EV_C_CALL | EV_C_RETURN) != 0 && (op == 13 || op == 45 || op == 48 || op == 49 || op == 50) { return true }
     vm.stop_at(s, at) != 0
 }
 /// Whether the body starts at a place in code: after the defaults of its parameters.
@@ -209,10 +214,11 @@ fn Vm.remark(mut vm: Vm) needs { Os } {
     let on = if quiet { 0 } else { vm.evals.tracing.wanted }
     let f = vm.frames[fi]
     // A built-in method that was called here is done.
-    let n = vm.evals.tracing.going.len()
-    if n > 0 {
+    while vm.evals.tracing.going.len() > 0 {
+        let n = vm.evals.tracing.going.len()
         let g = vm.evals.tracing.going[n - 1]
-        if g.serial == f.serial && g.pc.to_u64() == at {
+        if !(g.serial == f.serial && g.pc.to_u64() == at) { break }
+        {
             vm.evals.tracing.going.truncate(n - 1)
             if on & g.back() != 0 {
                 let v = vm.st[vm.st.len() - 1]
@@ -226,6 +232,7 @@ fn Vm.remark(mut vm: Vm) needs { Os } {
     if on != 0 {
         if vm.body_starts(s, at) {
             let e = match kind { T_METHOD => EV_CALL, T_BLOCK => EV_B_CALL, T_CLASS => EV_CLASS, _ => 0 }
+            if on & EV_CALL != 0 && vm.is_block_method(f) { vm.fire(EV_CALL, fi, f.meth, 0, f.me, UNDEF)? }
             if on & e != 0 { vm.fire(e, fi, f.meth, 0, f.me, UNDEF)? }
         }
         let stop = vm.stop_at(s, at)
@@ -234,9 +241,10 @@ fn Vm.remark(mut vm: Vm) needs { Os } {
         if op == 55 {
             let e = match kind { T_METHOD => EV_RETURN, T_BLOCK => EV_B_RETURN, T_CLASS => EV_END, _ => 0 }
             if on & e != 0 { let v = vm.st[vm.st.len() - 1]; vm.fire(e, fi, f.meth, 0, f.me, v)? }
+            if on & EV_RETURN != 0 && vm.is_block_method(f) { let v = vm.st[vm.st.len() - 1]; vm.fire(EV_RETURN, fi, f.meth, 0, f.me, v)? }
         }
         if on & (EV_C_CALL | EV_C_RETURN | EV_CALL | EV_RETURN) != 0 && op == 51 { vm.trace_send(fi, s, at, op)? }
-        if on & (EV_C_CALL | EV_C_RETURN) != 0 && (op == 13 || op == 45 || op == 49 || op == 50) { vm.trace_hidden(fi, s, at, op)? }
+        if on & (EV_C_CALL | EV_C_RETURN) != 0 && (op == 13 || op == 45 || op == 48 || op == 49 || op == 50) { vm.trace_hidden(fi, s, at, op)? }
     }
     vm.frames[fi].pc = at.to_u32()
     if vm.evals.tracing.marked == 0 { return at }
@@ -250,6 +258,77 @@ fn Vm.remark(mut vm: Vm) needs { Os } {
     at
 }
 
+/// Whether a frame runs the block a method was made of: that is a call and a return too.
+fn Vm.is_block_method(vm: Vm, f: Frame) -> bool {
+    if f.meth == 0 || vm.iseqs[f.iseq.to_u64()].kind.to_u64() != T_BLOCK { return false }
+    let d = vm.methods[f.meth.to_u64()]
+    match d.how {
+        .Proc => kind(d.val) == K_PROC && vm.prcs[slot(d.val)].native == 0 && vm.iseq_at[vm.prcs[slot(d.val)].iseq.to_u64()] == f.iseq + 1,
+        _ => false,
+    }
+}
+/// The built-in methods that a built-in method calls on the way, as CRuby's do: what is told when something is defined or
+/// mixed in, and what makes an object.
+fn Vm.trace_nested(mut vm: Vm, fi: u64, m: u32, me: u64, args: Vec<u64>) needs { Os } fails { Rb } {
+    let d = vm.methods[m.to_u64()]
+    let name: str = vm.syms[d.name.to_u64()].clone()
+    let owner = vm.class_name(d.owner)
+    let on_me: Vec<str> = []
+    let each: Vec<(u64, str)> = []
+    if name == "new" && kind(me) == K_CLASS {
+        if slot(me).to_u32() == vm.c.class { on_me = ["inherited"] }
+        let i = vm.find(slot(me).to_u32(), vm.n.initialize, 0)
+        if i != 0 && vm.is_engines(i) && slot(me).to_u32() != vm.c.class && vm.class_name(slot(me).to_u32()) != "Struct" { vm.fire_both(fi, i, vm.n.initialize, me, NIL)? }
+        if on_me.len() > 0 {
+            vm.fire_both(fi, i, vm.n.initialize, me, NIL)?
+            each.push((if args.len() > 0 { args[0] } else { cls_val(vm.c.object) }, "inherited"))
+        }
+        on_me = []
+    } else if owner == "Module" {
+        if name == "attr_reader" || name == "attr_writer" || name == "attr" { for _ in args { on_me.push("method_added") } }
+        if name == "attr_accessor" { for _ in args { on_me.push("method_added"); on_me.push("method_added") } }
+        if name == "define_method" || name == "alias_method" { on_me.push("method_added") }
+        if name == "remove_method" { for _ in args { on_me.push("method_removed") } }
+        if name == "undef_method" { for _ in args { on_me.push("method_undefined") } }
+        if name == "const_set" { on_me.push("const_added") }
+        if name == "include" { for x in args { each.push((x, "append_features")); each.push((x, "included")) } }
+        if name == "prepend" { for x in args { each.push((x, "prepend_features")); each.push((x, "prepended")) } }
+    } else if owner == "IO" {
+        if name == "puts" || name == "print" || name == "<<" { on_me.push("write") }
+    } else if owner == "Kernel" {
+        if name == "extend" { for x in args { each.push((x, "extend_object")); each.push((x, "extended")) } }
+        if name == "define_singleton_method" { on_me.push("singleton_method_added") }
+        if name == "puts" || name == "print" { each.push((vm.global_plain("$$stdout"), "write")) }
+        if name == "dup" { on_me = ["initialize_dup", "initialize_copy"] }
+    }
+    for x in on_me { each.push((me, x.clone())) }
+    for (to, what) in each {
+        let id = vm.intern(what)
+        let was: str = what
+        // A singleton class tells the object it is of.
+        let single = kind(to) == K_CLASS && vm.classes[slot(to)].single && was.starts_with("method_")
+        if single { continue }
+        let i = vm.find(vm.class_of(to), id, 0)
+        vm.fire_both(fi, i, id, to, NIL)?
+    }
+}
+/// Tracing starts inside a built-in method that the program called: its end is seen. Given the thread it is for, or nil.
+/// rb: TracePoint.__inside/1
+fn trace_inside(mut vm: Vm, a: Args) -> u64 {
+    let i = vm.frames.len()
+    while i > 0 && vm.iseqs[vm.frames[i - 1].iseq.to_u64()].own { i = i - 1 }
+    if vm.st[a.at + 1] != vm.strands.threads[vm.strands.thread.to_u64()].obj && vm.st[a.at + 1] != NIL { return NIL }
+    if i == 0 || i >= vm.frames.len() || vm.evals.tracing.marked == 0 { return NIL }
+    let f = vm.frames[i - 1]
+    let g = vm.frames[i]
+    // Something else traced already, and saw the call.
+    let n = vm.evals.tracing.going.len()
+    if n > 0 { let x = vm.evals.tracing.going[n - 1]; if x.serial == f.serial && x.pc == f.pc && x.meth == g.meth { return NIL } }
+    vm.evals.tracing.going.push(Going { serial: f.serial, pc: f.pc, meth: g.meth, mid: vm.methods[g.meth.to_u64()].name, me: g.me, inner: false })
+    vm.mark(f.iseq, f.pc)
+    NIL
+}
+
 /// A call that may be to a built-in method.
 fn Vm.trace_send(mut vm: Vm, fi: u64, s: u64, at: u64, op: u32) needs { Os } fails { Rb } {
     let si = vm.iseqs[s].code[at + 1].to_u64()
@@ -259,7 +338,37 @@ fn Vm.trace_send(mut vm: Vm, fi: u64, s: u64, at: u64, op: u32) needs { Os } fai
     let me = vm.st[vm.st.len() - 1 - under]
     let mid = vm.sites[si].mid
     let m = vm.find_here(vm.class_of(me), mid)
-    if m == 0 { return }
+    if m == 0 {
+        let id = vm.n.method_missing
+        let to = vm.find(vm.class_of(me), id, 0)
+        if vm.evals.tracing.wanted & (EV_C_CALL | EV_C_RETURN) == 0 || to == 0 || !vm.is_builtin(to) || vm.syms[mid.to_u64()].starts_with("core#") { return }
+        let next = at + 1 + operands(op).len()
+        vm.frames[fi].pc = next.to_u32()
+        if vm.evals.tracing.wanted & EV_C_CALL != 0 { vm.fire(EV_C_CALL, fi, to, id, me, UNDEF)? }
+        vm.evals.tracing.going.push(Going { serial: vm.frames[fi].serial, pc: next.to_u32(), meth: to, mid: id, me, inner: false })
+        return
+    }
+    let args: Vec<u64> = []
+    if flags & 1 == 0 { for i in 0..vm.sites[si].argc.to_u64() { args.push(vm.st[vm.st.len() - under + i]) } }
+    let name: str = vm.syms[mid.to_u64()]
+    // `alias` and `undef`, which are calls here.
+    if name.starts_with("core#") {
+        let told = if name == "core#set_method_alias" { "method_added" } else if name == "core#undef_method" { "method_undefined" } else { "" }
+        if told != "" && args.len() > 0 && vm.evals.tracing.wanted & (EV_C_CALL | EV_C_RETURN) != 0 {
+            let id = vm.intern(told)
+            let to = vm.find(vm.class_of(args[0]), id, 0)
+            vm.fire_both(fi, to, id, args[0], NIL)?
+        }
+        return
+    }
+    // CRuby has no frame for these: `send` is a call of what it names, and calling a proc is just that.
+    if (name == "send" || name == "__send__") && args.len() > 0 && kind(args[0]) == K_SYM && vm.is_builtin(m) {
+        mid = slot(args[0]).to_u32()
+        m = vm.find_here(vm.class_of(me), mid)
+        if m == 0 { return }
+        args = args[1..args.len()].to_vec()
+    }
+    if kind(me) == K_PROC && (name == "call" || name == "()" || name == "yield" || name == "[]" || name == "===") && vm.is_builtin(m) { return }
     let d = vm.methods[m.to_u64()]
     if !vm.is_builtin(m) { return }
     if is_own_name(vm.syms[mid.to_u64()]) { return }
@@ -275,15 +384,19 @@ fn Vm.trace_send(mut vm: Vm, fi: u64, s: u64, at: u64, op: u32) needs { Os } fai
     }
     if vm.evals.tracing.wanted & (EV_C_CALL | EV_C_RETURN) == 0 { return }
     if vm.evals.tracing.wanted & EV_C_CALL != 0 { vm.fire(EV_C_CALL, fi, m, mid, me, UNDEF)? }
-    // `new` calls the built-in `initialize` where the program has none.
-    if kind(me) == K_CLASS && vm.syms[mid.to_u64()] == "new" && d.owner == vm.c.class {
-        let i = vm.find(slot(me).to_u32(), vm.n.initialize, 0)
-        if i != 0 && vm.is_engines(i) {
-            if vm.evals.tracing.wanted & EV_C_CALL != 0 { vm.fire(EV_C_CALL, fi, i, vm.n.initialize, me, UNDEF)? }
-            if vm.evals.tracing.wanted & EV_C_RETURN != 0 { vm.fire(EV_C_RETURN, fi, i, vm.n.initialize, me, NIL)? }
+    vm.trace_nested(fi, m, me, args)?
+    // Calling a Method object calls a built-in method too.
+    let of: u32 = 0
+    if kind(me) == K_METHOD && (vm.syms[mid.to_u64()] == "call" || vm.syms[mid.to_u64()] == "()" || vm.syms[mid.to_u64()] == "[]" || vm.syms[mid.to_u64()] == "===") {
+        let x = vm.mths[slot(me)]
+        if vm.is_builtin(x.meth) && vm.traced_place(vm.methods[x.meth.to_u64()]).0.len() == 0 {
+            of = x.meth
+            if vm.evals.tracing.wanted & EV_C_CALL != 0 { vm.fire(EV_C_CALL, fi, of, vm.methods[of.to_u64()].name, x.me, UNDEF)? }
         }
     }
-    vm.evals.tracing.going.push(Going { serial: vm.frames[fi].serial, pc: next.to_u32(), meth: m, mid, me, inner: false })
+    let made = args.len() > 0 && kind(args[0]) == K_CLASS
+    vm.evals.tracing.going.push(Going { serial: vm.frames[fi].serial, pc: next.to_u32(), meth: m, mid, me, inner: false, made })
+    if of != 0 { vm.evals.tracing.going.push(Going { serial: vm.frames[fi].serial, pc: next.to_u32(), meth: of, mid: vm.methods[of.to_u64()].name, me: vm.mths[slot(me)].me, inner: false }) }
 }
 /// Whether a method is one that CRuby has in C, as far as a program can tell.
 fn Vm.is_builtin(vm: Vm, m: u32) -> bool {
@@ -316,9 +429,38 @@ fn Vm.trace_hidden(mut vm: Vm, fi: u64, s: u64, at: u64, op: u32) needs { Os } f
         vm.fire_both(fi, m, vm.n.eqq, pattern, NIL)?
         return
     }
+    if op == 48 {
+        // `class X`: told of when it is new.
+        let id = vm.iseqs[s].code[at + 1]
+        let kind_ = vm.iseqs[s].code[at + 3]
+        if kind_ & 7 == 1 || top < 2 { return }
+        let (base, up) = (vm.st[top - 2], vm.st[top - 1])
+        if kind(base) != K_CLASS || vm.classes[slot(base)].consts.contains(id) { return }
+        let added = vm.find(vm.class_of(base), vm.n.const_added, 0)
+        vm.fire_both(fi, added, vm.n.const_added, base, NIL)?
+        if kind_ & 7 != 0 { return }
+        let above = if up == NIL { cls_val(vm.c.object) } else { up }
+        let told = vm.intern("inherited")
+        let m = vm.find(vm.class_of(above), told, 0)
+        vm.fire_both(fi, m, told, above, NIL)?
+        return
+    }
     let (me, mid) = if op == 13 { (vm.st[top - 1], vm.n.const_added) } else if op == 49 { (cls_val(vm.target(vm.frames[fi])?), vm.n.method_added) } else { (vm.st[top - 1], vm.n.singleton_method_added) }
     let m = vm.find(vm.class_of(me), mid, 0)
     vm.fire_both(fi, m, mid, me, NIL)?
+}
+
+/// Call const_missing where that is told of.
+pub fn Vm.traced_const_missing(mut vm: Vm, cls: u32, name: u32) -> u64 needs { Os } fails { Rb } {
+    let id = vm.n.const_missing
+    let me = cls_val(cls)
+    let m = vm.find(vm.class_of(me), id, 0)
+    let i = vm.frames.len()
+    while i > 0 && vm.iseqs[vm.frames[i - 1].iseq.to_u64()].own { i = i - 1 }
+    let told = i > 0 && m != 0 && vm.is_builtin(m) && !vm.is_tracing()
+    if told && vm.evals.tracing.wanted & EV_C_CALL != 0 { vm.fire(EV_C_CALL, i - 1, m, id, me, UNDEF)? }
+    if told { vm.evals.tracing.going.push(Going { serial: vm.frames[i - 1].serial, pc: vm.frames[i - 1].pc, meth: m, mid: id, me, inner: false }) }
+    vm.call(me, id, [sym(name)], NIL)?
 }
 
 /// A frame ends without reaching its last instruction: an error passes, or a jump leaves it.
@@ -331,9 +473,18 @@ pub fn Vm.trace_leave(mut vm: Vm, fi: u64, value: u64) needs { Os } {
         let _ = vm.evals.tracing.going.pop() ?? g
         if vm.evals.tracing.wanted & g.back() != 0 && !vm.is_tracing() { try { vm.fire(g.back(), fi, g.meth, g.mid, g.me, NIL)? } catch { Rb { .. } => { now = vm.now } } }
     }
+    // `break` leaves its block with a value.
+    let value = value
+    if value == NIL && now.kind == .Break && now.target != 0 && vm.iseqs[f.iseq.to_u64()].kind.to_u64() == T_BLOCK {
+        let up = if f.env != NIL { vm.envs[slot(f.env)].up } else { f.up }
+        if up != NIL && vm.envs[slot(up)].serial == now.target { value = now.val }
+    }
     let e = match vm.iseqs[f.iseq.to_u64()].kind.to_u64() { T_METHOD => EV_RETURN, T_BLOCK => EV_B_RETURN, T_CLASS => EV_END, _ => 0 }
     if vm.evals.tracing.wanted & e != 0 && !vm.iseqs[f.iseq.to_u64()].own && !vm.is_tracing() {
         try { vm.fire(e, fi, f.meth, 0, f.me, value)? } catch { Rb { .. } => { now = vm.now } }
+    }
+    if vm.evals.tracing.wanted & EV_RETURN != 0 && vm.is_block_method(f) && !vm.is_tracing() {
+        try { vm.fire(EV_RETURN, fi, f.meth, 0, f.me, value)? } catch { Rb { .. } => { now = vm.now } }
     }
     vm.now = now
 }
@@ -365,7 +516,12 @@ pub fn Vm.trace_raise(mut vm: Vm, e: u64) needs { Os } fails { Rb } {
         if (name == "raise" || name == "fail") && vm.methods[g.meth.to_u64()].owner == vm.c.kernel {
             // `raise` makes the error and is done before the error is said to be raised.
             let c = vm.class_of(e)
+            let id = vm.intern("exception")
+            let made = if g.made { vm.find(vm.class_of(cls_val(vm.real_class(e))), id, 0) } else { 0 }
+            let told = made != 0 && vm.is_builtin(made)
+            if told && vm.evals.tracing.wanted & EV_C_CALL != 0 { vm.fire(EV_C_CALL, fi, made, id, me, UNDEF)? }
             vm.fire_both(fi, vm.find(c, vm.n.initialize, 0), vm.n.initialize, e, NIL)?
+            if told && vm.evals.tracing.wanted & EV_C_RETURN != 0 { vm.fire(EV_C_RETURN, fi, made, id, me, e)? }
             vm.evals.tracing.going.truncate(n - 1)
             if vm.evals.tracing.wanted & EV_C_RETURN != 0 { vm.fire(EV_C_RETURN, fi, g.meth, g.mid, g.me, NIL)? }
             vm.fire_both(fi, vm.find(c, vm.n.backtrace, 0), vm.n.backtrace, e, NIL)?
@@ -389,6 +545,7 @@ fn Vm.fire(mut vm: Vm, event: u32, fi: u64, m: u32, mid: u32, me: u64, value: u6
     let line = if first { vm.iseqs[s.to_u64()].line.to_i32().to_i64() } else { vm.line_of(s, f.pc).to_i32().to_i64() }
     let thread = vm.strands.thread.to_u64() + 1
     let list: Vec<u64> = []
+    let within = event & (EV_CALL | EV_RETURN) != 0 && (vm.is_builtin(m) || vm.is_block_method(f))
     for aimed in [false, true] {
         let i = vm.evals.tracing.hooks.len()
         while i > 0 {
@@ -396,6 +553,8 @@ fn Vm.fire(mut vm: Vm, event: u32, fi: u64, m: u32, mid: u32, me: u64, value: u6
             let h = vm.evals.tracing.hooks[i]
             if h.events & event == 0 || h.thread != 0 && h.thread != thread || (h.codes.len() > 0) != aimed { continue }
             if aimed && !h.codes.contains(s) || h.line != 0 && (event != EV_LINE || h.line != line) { continue }
+            // Two methods can be made of one block, and a built-in method has no code of its own to aim at.
+            if aimed && within && h.meth != m { continue }
             list.push(h.obj)
         }
     }
@@ -407,7 +566,8 @@ fn Vm.fire(mut vm: Vm, event: u32, fi: u64, m: u32, mid: u32, me: u64, value: u6
     let name = if m == 0 { NIL } else { sym(if d.root != 0 { d.root } else { d.name }) }
     let called = if m == 0 { NIL } else if mid != 0 { sym(mid) } else { sym(d.name) }
     let owner = if m == 0 { NIL } else { cls_val(d.owner) }
-    let args = vm.arr_new([int(event.to_i64()), path, int(line), name, called, owner, me, if value == UNDEF { NIL } else { value }, int(fi.to_i64())])
+    let bare = event & (EV_THREAD_BEGIN | EV_THREAD_END) != 0
+    let args = vm.arr_new([int(event.to_i64()), if bare { NIL } else { path }, int(if bare { 0 } else { line }), name, called, owner, me, if value == UNDEF { NIL } else { value }, if bare { NIL } else { int(fi.to_i64()) }])
     vm.hold(args)
     vm.evals.tracing.busy.push(thread)
     let id = vm.intern("__hit")
@@ -423,14 +583,14 @@ fn Vm.fire(mut vm: Vm, event: u32, fi: u64, m: u32, mid: u32, me: u64, value: u6
 
 // ---------- from Ruby ----------
 
-/// Turn a TracePoint on: (it, events, thread or nil, code numbers or nil, line or nil).
-/// rb: TracePoint.__add/5
+/// Turn a TracePoint on: (it, events, thread or nil, code numbers or nil, line or nil, the method they are of or nil).
+/// rb: TracePoint.__add/6
 fn trace_add(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let codes: Vec<u32> = []
     if vm.st[a.at + 4] != NIL { for x in vm.arrs[slot(vm.st[a.at + 4])].v { codes.push(to_int(x).to_u32()) } }
     let thread: u64 = 0
     if vm.st[a.at + 3] != NIL { for i in 0..vm.strands.threads.len() { if vm.strands.threads[i].obj == vm.st[a.at + 3] { thread = i + 1 } } }
-    vm.evals.tracing.hooks.push(Hook { obj: vm.st[a.at + 1], events: to_int(vm.st[a.at + 2]).to_u32(), thread, codes: move codes, line: if vm.st[a.at + 5] == NIL { 0 } else { to_int(vm.st[a.at + 5]) } })
+    vm.evals.tracing.hooks.push(Hook { obj: vm.st[a.at + 1], events: to_int(vm.st[a.at + 2]).to_u32(), thread, codes: move codes, line: if vm.st[a.at + 5] == NIL { 0 } else { to_int(vm.st[a.at + 5]) }, meth: if kind(vm.st[a.at + 6]) == K_METHOD { vm.mths[slot(vm.st[a.at + 6])].meth } else { 0 } })
     vm.remark()
     NIL
 }
@@ -475,10 +635,26 @@ fn trace_codes(mut vm: Vm, a: Args) -> u64 needs { Os } {
         let s = vm.iseq(k)
         let q = vm.im.iseq(k)
         let has = false
-        for x in q.stops { if x & STOP_LINE != 0 && vm.line_of(s, (x & STOP_START - 1) + 1).to_i32().to_i64() == line { has = true } }
-        let one = vm.arr_new([int(s.to_i64()), int(q.kind.to_i64()), of_bool(has)])
-        out.push(one)
+        for x in q.stops { if x & STOP_LINE != 0 && vm.line_of(s, (x & STOP_START - 1) + 1).to_i32().to_i64() == line || line == 0 && x & STOP_LINE != 0 { has = true } }
+        let rescues = false
+        for x in q.stops { if x & STOP_RESCUE != 0 { rescues = true } }
+        // What CRuby has an instruction for counts as a call of something built in.
+        let quick = false
         let pc: u64 = 0
+        while pc < q.code.len() {
+            if q.code[pc] == 51 {
+                let c = vm.im.calls[q.code[pc + 1].to_u64()]
+                if c.flags & 16 != 0 && c.mid != 0 {
+                    let name = std.text.from_utf8_lossy(vm.im.text(c.mid - 1))
+                    if name == "!=" && c.argc == 1 { quick = true }
+                    for (what, argc) in SPECIAL { if what == name && argc == c.argc.to_u64() { quick = true } }
+                }
+            }
+            pc = pc + 1 + operands(q.code[pc]).len()
+        }
+        let one = vm.arr_new([int(s.to_i64()), int(q.kind.to_i64()), of_bool(has), of_bool(rescues), of_bool(quick)])
+        out.push(one)
+        pc = 0
         while pc < q.code.len() {
             let kinds: [u8] = operands(q.code[pc])
             for j in 0..kinds.len() { if kinds[j] == 'i' && q.code[pc + 1 + j] != 0 { todo.push(q.code[pc + 1 + j] - 1) } }
@@ -491,6 +667,7 @@ fn trace_codes(mut vm: Vm, a: Args) -> u64 needs { Os } {
 /// The binding of the frame an event is in.
 /// rb: TracePoint.__binding/1
 fn trace_binding(mut vm: Vm, a: Args) -> u64 {
+    if vm.st[a.at + 1] == NIL { return NIL }
     let fi = to_int(vm.st[a.at + 1]).to_u64()
     if fi >= vm.frames.len() { return NIL }
     let fe = vm.ensure_env(fi)

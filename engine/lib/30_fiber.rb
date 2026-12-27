@@ -62,6 +62,7 @@ class Fiber
   # What runs on the fiber's own stack. The value goes to whoever resumed it.
   def __main(first)
     args, opts = first
+    TracePoint.__event(4096, @__thread, nil)
     @__block.call(*args, **opts)
   ensure
     @__status = :terminated
@@ -107,12 +108,14 @@ class Fiber
     begin
       out = Fiber.__switch(@__id, value, how)
     rescue Exception => e
+      TracePoint.__event(4096, Thread.current, nil)
       out = from.__last = e
       Fiber.__end if from.__killed
       __raise(e.exception)
     ensure
       from.__status = :resumed
     end
+    TracePoint.__event(4096, Thread.current, nil)
     from.__last = out
     # A fiber told to end goes on ending, whoever switches back to it.
     Fiber.__end if from.__killed
