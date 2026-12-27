@@ -54,14 +54,11 @@ fn Vm.arity(mut vm: Vm, a: Args, least: u64, most: u64) needs { Os } fails { Rb 
 pub fn Vm.want_str(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     if kind(v) == K_STR { return v }
     let r = vm.maybe_call(v, vm.n.to_str)?
-    if r == UNDEF { vm.raise("TypeError", "no implicit conversion of ${vm.type_shown(v)} into String")? }
+    if r == UNDEF { let name = vm.type_text(v)?; vm.raise("TypeError", "no implicit conversion of $name into String")? }
     if kind(r) == K_STR { return r }
     vm.not_text(v, r)?
 }
-fn Vm.not_text(mut vm: Vm, v: u64, r: u64) -> u64 needs { Os } fails { Rb } {
-    let name = vm.type_shown(v)
-    vm.raise("TypeError", "can't convert $name to String ($name#to_str gives ${vm.class_name(vm.real_class(r))})")?
-}
+fn Vm.not_text(mut vm: Vm, v: u64, r: u64) -> u64 needs { Os } fails { Rb } { vm.cant_convert(v, "String", "to_str", r)? }
 /// How an error names what it was given.
 fn Vm.type_shown(vm: Vm, v: u64) -> str { match v { NIL => "nil", TRUE => "true", FALSE => "false", _ => vm.class_name(vm.real_class(v)) } }
 /// `v` as a string if it is one or has `to_str`, else nil.
@@ -254,10 +251,9 @@ fn k_string(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let s = vm.maybe_str(v)?
     if s != NIL { return s }
     let r = vm.maybe_call(v, vm.n.to_s)?
-    if r == UNDEF { vm.raise("TypeError", "can't convert ${vm.type_shown(v)} into String")? }
+    if r == UNDEF { let name = vm.type_text(v)?; vm.raise("TypeError", "can't convert $name into String")? }
     if kind(r) == K_STR { return r }
-    let name = vm.type_shown(v)
-    vm.raise("TypeError", "can't convert $name to String ($name#to_s gives ${vm.class_name(vm.real_class(r))})")?
+    vm.cant_convert(v, "String", "to_s", r)?
 }
 
 // ---------- joining ----------

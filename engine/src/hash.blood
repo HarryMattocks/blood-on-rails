@@ -415,17 +415,18 @@ pub fn Vm.pairs(vm: Vm, h: u64) -> Vec<(u64, u64)> {
 /// `v` as a hash if it is one or has `to_hash`, else nil.
 pub fn Vm.check_hash(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     if kind(v) == K_HASH { return v }
-    if kind(v) != K_OBJECT { return NIL }
+    if kind(v) != K_OBJECT && vm.no_convert(v) { return NIL }
     let r = vm.maybe_call(v, vm.n.to_hash)?
     if r == UNDEF || r == NIL { return NIL }
-    if kind(r) != K_HASH { let c = vm.class_name(vm.real_class(v)); vm.raise("TypeError", "can't convert $c to Hash ($c#to_hash gives ${vm.class_name(vm.real_class(r))})")? }
+    if kind(r) != K_HASH { vm.cant_convert(v, "Hash", "to_hash", r)? }
     r
 }
 /// A hash argument, converting as Ruby does.
 pub fn Vm.want_hash(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     let r = vm.check_hash(v)?
     if r != NIL { return r }
-    vm.raise("TypeError", "no implicit conversion of ${vm.type_name(v)} into Hash")?
+    let name = vm.type_text(v)?
+    vm.raise("TypeError", "no implicit conversion of $name into Hash")?
 }
 fn Vm.hash_writable(mut vm: Vm, v: u64) needs { Os } fails { Rb } { if vm.hshs[slot(v)].frozen { let _ = vm.frozen_error(v)? } }
 /// An empty plain hash that compares keys as `h` does.
@@ -485,7 +486,7 @@ pub fn Vm.hash_get_at(mut vm: Vm, h: u64, k: u64) -> u64 needs { Os } fails { Rb
     if v != UNDEF { return v }
     vm.hash_default(h, k)?
 }
-/// rb: Hash#[]/1
+/// rb: Hash#[]/1 Hash#__get/1
 fn hash_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_get_at(vm.st[a.at], vm.st[a.at + 1])? }
 fn Vm.hash_default(mut vm: Vm, h: u64, k: u64) -> u64 needs { Os } fails { Rb } {
     if vm.hshs[slot(h)].cls != 0 {
@@ -855,6 +856,10 @@ fn k_plain_hash(mut vm: Vm, a: Args) -> u64 {
     if vm.hshs[slot(v)].cls != 0 {
         let m = vm.find_cached(vm.class_of(v), vm.n.each)
         if vm.methods[m.to_u64()].owner != vm.c.hash { return NIL }
+    }
+    if vm.fast.twins.len() > 0 {
+        let m = vm.find_cached(vm.class_of(v), vm.n.each)
+        if m >= vm.fast.boot { return NIL }
     }
     v
 }

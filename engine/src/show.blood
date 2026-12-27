@@ -8,12 +8,14 @@ pub fn Vm.shown(mut vm: Vm, move b: Vec<u8>, lead: u8) -> u64 {
 }
 
 /// `v.inspect` as a string value.
-pub fn Vm.inspected(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+pub fn Vm.inspected(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { vm.inspected_how(v, false)? }
+/// With `own`, the built-in form of `v` itself, whatever `inspect` its class has.
+pub fn Vm.inspected_how(mut vm: Vm, v: u64, own: bool) -> u64 needs { Os } fails { Rb } {
     let out = std.bytes.Bytes.new()
     let was = vm.text.lead
     vm.text.lead = NONE
     let base = vm.showing.len()
-    try { vm.show_in(mut out, v)? } catch { Rb { .. } => { vm.text.lead = was; vm.showing.truncate(base); fail Rb { n: 0 } } }
+    try { vm.show_how(mut out, v, own)? } catch { Rb { .. } => { vm.text.lead = was; vm.showing.truncate(base); fail Rb { n: 0 } } }
     let lead = vm.lead_of(v)
     vm.text.lead = was
     vm.shown(out.into_vec(), lead)

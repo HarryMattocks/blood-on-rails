@@ -93,7 +93,7 @@ class StringIO
 
   def each(*args, **opts)
     __may_read
-    return to_enum(__called, *args, **opts) unless block_given?
+    return __to_enum(__called, *args, **opts) unless block_given?
 
     cut = __cut(*args, **opts)
     while (line = __line(cut)) do yield line end
@@ -102,21 +102,21 @@ class StringIO
   alias each_line each
 
   def each_byte
-    return to_enum(:each_byte) unless block_given?
+    return __to_enum(:each_byte) unless block_given?
 
     while (byte = __byte) do yield byte end
     self
   end
 
   def each_char
-    return to_enum(:each_char) unless block_given?
+    return __to_enum(:each_char) unless block_given?
 
     while (char = __char) do yield char end
     self
   end
 
   def each_codepoint
-    return to_enum(:each_codepoint) unless block_given?
+    return __to_enum(:each_codepoint) unless block_given?
 
     while (code = __code) do yield code end
     self

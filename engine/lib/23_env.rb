@@ -31,7 +31,7 @@ class << ENV
   end
 
   def each(&block)
-    return to_enum(__called) { __env_size } unless block
+    return __to_enum(__called) { __env_size } unless block
 
     all = __env_all
     two = __two?(&block)
@@ -47,14 +47,14 @@ class << ENV
   alias each_pair each
 
   def each_key(&block)
-    return to_enum(:each_key) { __env_size } unless block
+    return __to_enum(:each_key) { __env_size } unless block
 
     keys.each(&block)
     self
   end
 
   def each_value(&block)
-    return to_enum(:each_value) { __env_size } unless block
+    return __to_enum(:each_value) { __env_size } unless block
 
     values.each(&block)
     self
@@ -71,21 +71,21 @@ class << ENV
   end
 
   def delete_if(&block)
-    return to_enum(:delete_if) { __env_size } unless block
+    return __to_enum(:delete_if) { __env_size } unless block
 
     reject!(&block)
     self
   end
 
   def keep_if(&block)
-    return to_enum(:keep_if) { __env_size } unless block
+    return __to_enum(:keep_if) { __env_size } unless block
 
     select!(&block)
     self
   end
 
   def reject!
-    return to_enum(:reject!) { __env_size } unless block_given?
+    return __to_enum(:reject!) { __env_size } unless block_given?
 
     gone = false
     __each_kept { |name, value| (delete(name); gone = true) if yield(name, value) }
@@ -93,7 +93,7 @@ class << ENV
   end
 
   def select!
-    return to_enum(__called) { __env_size } unless block_given?
+    return __to_enum(__called) { __env_size } unless block_given?
 
     gone = false
     __each_kept { |name, value| (delete(name); gone = true) unless yield(name, value) }
@@ -102,13 +102,13 @@ class << ENV
   alias filter! select!
 
   def reject(&block)
-    return to_enum(:reject) { __env_size } unless block
+    return __to_enum(:reject) { __env_size } unless block
 
     to_hash.delete_if(&block)
   end
 
   def select
-    return to_enum(__called) { __env_size } unless block_given?
+    return __to_enum(__called) { __env_size } unless block_given?
 
     out = {}
     __each_kept { |name, value| out[name] = value if yield(name, value) }

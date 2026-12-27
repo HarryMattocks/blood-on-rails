@@ -2,26 +2,26 @@ class Struct
   include Enumerable
 
   def self.new(*names, **options, &block)
-    name = names.shift unless names.empty? || Symbol === names[0]
-    how = options.delete(:keyword_init)
+    name = names.__shift unless names.empty? || Symbol === names[0]
+    how = options.__delete(:keyword_init)
     unless options.empty?
-      raise ArgumentError, "unknown keyword#{"s" if options.size > 1}: #{options.keys.map(&:inspect).join(", ")}"
+      raise ArgumentError, "unknown keyword#{"s" if options.size > 1}: #{options.__keys.__map(&:inspect).__join(", ")}"
     end
 
     names = __names(names, "struct")
-    if name.nil? then made = Class.new(self)
+    if name.nil? then made = Class.__new(self)
     else
       name = __to_string(name)
       raise NameError.new("identifier #{name} needs to be constant", name.to_sym, receiver: self) unless __constant?(name)
 
-      if const_defined?(name, false)
+      if __const_defined?(name, false)
         __caution("redefining constant #{self}::#{name}")
-        remove_const(name)
+        __remove_const(name)
       end
       made = __named(name)
     end
     made.__setup(names, false)
-    made.instance_variable_set(:@__keyword_init, how ? true : how)
+    made.__instance_variable_set(:@__keyword_init, how ? true : how)
     made.__makes(:new, :new)
     made.__makes(:new, :[])
     class << made
@@ -29,21 +29,22 @@ class Struct
       def keyword_init? = __keyword_init
       def inspect = __keyword_init ? "#{super}(keyword_init: true)" : super
     end
-    made.class_eval(&block) if block
+    made.__class_eval(&block) if block
     made
   end
 
   def self.__keyword_init
     c = self
-    c = c.superclass until c.instance_variable_defined?(:@__keyword_init)
-    c.instance_variable_get(:@__keyword_init)
+    c = c.__superclass until c.__instance_variable_defined?(:@__keyword_init)
+    c.__instance_variable_get(:@__keyword_init)
   end
 
   def each
-    return to_enum(:each) { size } unless block_given?
+    return __to_enum(:each) { size } unless block_given?
 
     i = 0
-    while i < size
+    n = __size
+    while i < n
       yield __at(i)
       i += 1
     end
@@ -51,7 +52,7 @@ class Struct
   end
 
   def each_pair(&block)
-    return to_enum(:each_pair) { size } unless block
+    return __to_enum(:each_pair) { size } unless block
 
     names = self.class.__members
     two = __two?(&block)
@@ -66,11 +67,12 @@ class Struct
   end
 
   def select
-    return to_enum(__called) { size } unless block_given?
+    return __to_enum(__called) { size } unless block_given?
 
     out = []
     i = 0
-    while i < size
+    n = __size
+    while i < n
       x = __at(i)
       out << x if yield(x)
       i += 1
@@ -81,7 +83,7 @@ class Struct
 
   def __to_h_with
     out = {}
-    self.class.__members.each_with_index { |name, i| out.__add_pair(yield(name, __at(i))) }
+    self.class.__members.__each_with_index { |name, i| out.__add_pair(yield(name, __at(i))) }
     out
   end
 end
@@ -91,7 +93,7 @@ class Data
     undef_method :new
 
     def define(*names, &block)
-      made = Class.new(self)
+      made = Class.__new(self)
       made.__setup(__names(names, "data"), true)
       made.__makes(:new, :__make)
       made.__makes(:__new, :new)
@@ -100,7 +102,7 @@ class Data
         def members = __members.dup
         undef_method :define
       end
-      made.class_eval(&block) if block
+      made.__class_eval(&block) if block
       made
     end
   end
@@ -114,7 +116,7 @@ class Data
 
   def __to_h_with(&block)
     out = {}
-    __to_h.each { |k, v| out.__add_pair(yield(k, v)) }
+    __to_h.__each { |k, v| out.__add_pair(yield(k, v)) }
     out
   end
 end

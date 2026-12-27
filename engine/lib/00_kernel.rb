@@ -4,7 +4,7 @@ module Kernel
   def !~(other) = !(self =~ other)
   def <=>(other) = equal?(other) || self == other ? 0 : nil
   def itself = self
-  def then = block_given? ? yield(self) : to_enum(:then)
+  def then = block_given? ? yield(self) : __to_enum(:then)
   alias yield_self then
 
   def tap
@@ -92,8 +92,11 @@ module Kernel
     if none
       __raise(ArgumentError.new("only cause is given with no arguments")) unless same
       error ||= RuntimeError.new("")
+    elsif plain && (text = __try_string(error))
+      # Alone, anything with `to_str` is the message of a RuntimeError.
+      error = opts.empty? ? RuntimeError.new(text) : RuntimeError.new(text, **opts)
     elsif String === error
-      error = plain && opts.empty? ? RuntimeError.new(error) : plain ? RuntimeError.new(error, **opts) : __raise(TypeError.new("exception class/object expected"))
+      __raise(TypeError.new("exception class/object expected"))
     elsif error.respond_to?(:exception)
       if plain then error = opts.empty? ? error.exception : error.exception(**opts)
       else error = opts.empty? ? error.exception(message) : error.exception(message, **opts)
@@ -114,7 +117,7 @@ module Kernel
   alias fail raise
 
   def loop
-    return to_enum(:loop) { Float::INFINITY } unless block_given?
+    return __to_enum(:loop) { Float::INFINITY } unless block_given?
 
     begin
       yield while true

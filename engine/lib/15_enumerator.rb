@@ -139,7 +139,7 @@ class Enumerator
 
   def with_index(offset = (none = true; nil))
     unless block_given?
-      return none ? to_enum(:with_index) { size } : to_enum(:with_index, offset) { size }
+      return none ? __to_enum(:with_index) { size } : __to_enum(:with_index, offset) { size }
     end
 
     i = offset.nil? ? 0 : __whole(offset)
@@ -158,7 +158,7 @@ class Enumerator
   end
 
   def each_with_index
-    return to_enum(:each_with_index) { size } unless block_given?
+    return __to_enum(:each_with_index) { size } unless block_given?
 
     i = 0
     __walk do |x|
@@ -169,7 +169,7 @@ class Enumerator
   end
 
   def with_object(memo)
-    return to_enum(__called, memo) { size } unless block_given?
+    return __to_enum(__called, memo) { size } unless block_given?
 
     __walk { |x| yield x, memo }
     memo
@@ -300,7 +300,7 @@ class Enumerator
 
     def each(*args, &block)
       unless block
-        return args.empty? ? to_enum(:each) { size } : to_enum(:each, *args)
+        return args.empty? ? __to_enum(:each) { size } : __to_enum(:each, *args)
       end
 
       @__parts.each_with_index do |part, i|
@@ -354,7 +354,7 @@ class Enumerator
     private :initialize_copy
 
     def each(&block)
-      return to_enum(:each) { size } unless block
+      return __to_enum(:each) { size } unless block
 
       __step(0, [], block)
       self
@@ -608,14 +608,14 @@ class Enumerator
               return !@stop
             end
           when :grep
-            return !@stop unless step.value === value
+            return !@stop unless step.value.__send__(:===, value)
 
             if step.block
               value = step.block.call(value)
               packed = false
             end
           when :grep_v
-            return !@stop if step.value === value
+            return !@stop if step.value.__send__(:===, value)
 
             if step.block
               value = step.block.call(value)

@@ -2,7 +2,7 @@ class String
   include Comparable
 
   def each_byte
-    return to_enum(:each_byte) { bytesize } unless block_given?
+    return __to_enum(:each_byte) { bytesize } unless block_given?
 
     i = 0
     while i < bytesize
@@ -13,7 +13,7 @@ class String
   end
 
   def each_char
-    return to_enum(:each_char) { size } unless block_given?
+    return __to_enum(:each_char) { size } unless block_given?
 
     list = __chars
     i = 0
@@ -25,7 +25,7 @@ class String
   end
 
   def each_codepoint
-    return to_enum(:each_codepoint) { size } unless block_given?
+    return __to_enum(:each_codepoint) { size } unless block_given?
 
     text = frozen? ? self : dup
     i = 0
@@ -37,14 +37,14 @@ class String
   end
 
   def each_grapheme_cluster(&block)
-    return to_enum(:each_grapheme_cluster) { __graphemes.size } unless block
+    return __to_enum(:each_grapheme_cluster) { __graphemes.size } unless block
 
     __graphemes.each(&block)
     self
   end
 
   def each_line(separator = $/, chomp: false, &block)
-    return separator.equal?($/) && !chomp ? to_enum(:each_line) : to_enum(:each_line, separator, chomp: chomp) unless block
+    return separator.equal?($/) && !chomp ? __to_enum(:each_line) : __to_enum(:each_line, separator, chomp: chomp) unless block
 
     __lines(separator, chomp).each(&block)
     self
@@ -81,7 +81,7 @@ class String
   end
 
   def upto(last, exclusive = false)
-    return to_enum(:upto, last, exclusive) unless block_given?
+    return __to_enum(:upto, last, exclusive) unless block_given?
 
     last = String.__str(last)
     encoding = Encoding.__common(self, last)
@@ -163,7 +163,7 @@ class String
   end
 
   def __gsub_each(pattern)
-    return to_enum(:gsub, pattern) unless block_given?
+    return __to_enum(:gsub, pattern) unless block_given?
 
     pattern = __pattern(pattern)
     size = bytesize
@@ -180,7 +180,7 @@ class String
   end
 
   def __gsub_each!(pattern, &block)
-    return to_enum(:gsub!, pattern) unless block
+    return __to_enum(:gsub!, pattern) unless block
 
     replace(self)
     text = __swap(__pattern(pattern), &block)

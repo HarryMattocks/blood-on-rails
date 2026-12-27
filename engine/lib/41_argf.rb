@@ -301,7 +301,7 @@ ARGF = Class.new do
   end
 
   def each_line(*args, **opts, &block)
-    return to_enum(__called, *args, **opts) unless block
+    return __to_enum(__called, *args, **opts) unless block
 
     __each_of(:each_line, args, opts, &block) while __next_file
     self
@@ -309,21 +309,21 @@ ARGF = Class.new do
   alias each each_line
 
   def each_byte(&block)
-    return to_enum(:each_byte) unless block
+    return __to_enum(:each_byte) unless block
 
     __each_of(:each_byte, &block) while __next_file
     self
   end
 
   def each_char(&block)
-    return to_enum(:each_char) unless block
+    return __to_enum(:each_char) unless block
 
     __each_of(:each_char, &block) while __next_file
     self
   end
 
   def each_codepoint(&block)
-    return to_enum(:each_codepoint) unless block
+    return __to_enum(:each_codepoint) unless block
 
     __each_of(:each_codepoint, &block) while __next_file
     self

@@ -486,12 +486,15 @@ pub fn Vm.apply(mut vm: Vm, m: u32, at: u64, argc: u64, kw: u64, blk: u64, flags
             }
         },
         .Reader => {
+            if argc != 0 || kw != UNDEF && vm.hshs[slot(kw)].live > 0 { vm.plain_count(argc, kw, 0)? }
             let r = vm.iv_get(me, d.a)
             vm.st.truncate(at)
             vm.push(if r == UNDEF { NIL } else { r })
         },
         .Writer => {
-            let x = vm.st[at + 1]
+            let named = kw != UNDEF && vm.hshs[slot(kw)].live > 0
+            if argc + (if named { 1 } else { 0 }) != 1 { vm.plain_count(argc, kw, 1)? }
+            let x = if named { vm.hash_dup(kw) } else { vm.st[at + 1] }
             vm.iv_set(me, d.a, x)?
             vm.st.truncate(at)
             vm.push(x)
@@ -499,6 +502,12 @@ pub fn Vm.apply(mut vm: Vm, m: u32, at: u64, argc: u64, kw: u64, blk: u64, flags
         .Proc => { vm.enter_proc(d.val, me, m, at, at + 1, argc, kw, blk, F_LAMBDA | flags, 0)? },
         .Gone => (),
     }
+}
+
+/// A reader or writer was given the wrong number of arguments; keywords count as one hash.
+@inline(never) fn Vm.plain_count(mut vm: Vm, argc: u64, kw: u64, want: u64) needs { Os } fails { Rb } {
+    let n = if kw != UNDEF && vm.hshs[slot(kw)].live > 0 { argc + 1 } else { argc }
+    if n != want { let _ = vm.raise("ArgumentError", "wrong number of arguments (given $n, expected $want)")? }
 }
 
 /// Run a proc with arguments `st[first..]`, dropping the stack to `at` first. `me` UNDEF keeps the proc's own self.
@@ -855,6 +864,7 @@ fn Vm.up(vm: Vm, env: u64, level: u32) -> u64 {
 
 /// Work out a call's block, spread arrays and keywords, then call it. `after` is the class super starts from.
 fn Vm.call_site(mut vm: Vm, si: u64, blk_iseq: u32, mode: u8) needs { Os } fails { Rb } {
+    if vm.fast.bop_flags != vm.fast.bop_all && mode == 0 && blk_iseq == 0 && vm.op_own(si)? { return }
     let flags = vm.sites[si].flags
     let argc = vm.sites[si].argc.to_u64()
     let fi = vm.frames.len() - 1

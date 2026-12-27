@@ -151,7 +151,7 @@ class IO
     def foreach(path, *args, chomp: (plain = true; false), **opts)
       unless block_given?
         opts = { chomp: chomp, **opts } unless plain
-        return to_enum(:foreach, path, *args, **opts)
+        return __to_enum(:foreach, path, *args, **opts)
       end
       raise ArgumentError, "wrong number of arguments (given #{args.size + 1}, expected 1..3)" if args.size > 2
 
@@ -326,7 +326,7 @@ class IO
   def readchar = getc || raise(EOFError, "end of file reached")
 
   def each_line(*args, **opts)
-    return to_enum(:each_line, *args, **opts) unless block_given?
+    return __to_enum(:each_line, *args, **opts) unless block_given?
 
     sep, limit, chomp = IO.__line_args(*args, **opts)
     raise ArgumentError, "invalid limit: 0 for each_line" if limit == 0
@@ -337,7 +337,7 @@ class IO
   alias each each_line
 
   def each_byte
-    return to_enum(:each_byte) unless block_given?
+    return __to_enum(:each_byte) unless block_given?
 
     __may(1)
     while (byte = getbyte) do yield byte end
@@ -345,7 +345,7 @@ class IO
   end
 
   def each_char
-    return to_enum(:each_char) unless block_given?
+    return __to_enum(:each_char) unless block_given?
 
     __may(1)
     while (char = getc) do yield char end
@@ -353,7 +353,7 @@ class IO
   end
 
   def each_codepoint
-    return to_enum(:each_codepoint) unless block_given?
+    return __to_enum(:each_codepoint) unless block_given?
 
     __may(1)
     while (code = __codepoint) do yield code end

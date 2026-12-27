@@ -64,7 +64,7 @@ pub fn Vm.maybe_call(mut vm: Vm, v: u64, id: u32) -> u64 needs { Os } fails { Rb
 pub fn Vm.check_array(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     let k = kind(v)
     if k == K_ARRAY { return v }
-    if k == 63 || k == K_STR || k == K_SYM || k == K_SPECIAL || k == K_FLOAT || k == K_BIG { return NIL }
+    if k != K_OBJECT && vm.no_convert(v) { return NIL }
     let r = vm.maybe_call(v, vm.n.to_ary)?
     if r == UNDEF || r == NIL { return NIL }
     if kind(r) != K_ARRAY {
@@ -78,7 +78,8 @@ pub fn Vm.check_array(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
 pub fn Vm.want_array(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     let r = vm.check_array(v)?
     if r != NIL { return r }
-    vm.raise("TypeError", "no implicit conversion of ${vm.type_name(v)} into Array")?
+    let name = vm.type_text(v)?
+    vm.raise("TypeError", "no implicit conversion of $name into Array")?
 }
 
 /// How conversion errors name a value: nil, true and false as they are, else its class.
@@ -166,7 +167,7 @@ fn Vm.arr_store(mut vm: Vm, v: u64, i: i64, x: u64) needs { Os } fails { Rb } {
 /// Begin, end and whether the end is left out, for a range or an object that acts as one.
 fn Vm.range_like(mut vm: Vm, v: u64) -> Option<(u64, u64, bool)> needs { Os } fails { Rb } {
     if kind(v) == K_RANGE { let r = slot(v); return .Some((vm.rngs[r].a, vm.rngs[r].b, vm.rngs[r].open)) }
-    if kind(v) != K_OBJECT { return .None }
+    if kind(v) != K_OBJECT && vm.no_convert(v) { return .None }
     let seq = if vm.fast.op_seq_q != 0 { vm.fast.op_seq_q } else { vm.intern("__seq?") }
     if vm.find_cached(vm.class_of(v), seq) != 0 { return .None }
     let first = vm.maybe_call(v, if vm.fast.op_begin != 0 { vm.fast.op_begin } else { vm.intern("begin") })?
@@ -272,7 +273,7 @@ fn arr_empty(mut vm: Vm, a: Args) -> u64 { of_bool(vm.arrs[slot(vm.st[a.at])].v.
 fn arr_at_int(mut vm: Vm, a: Args) -> u64 { vm.arr_entry(vm.st[a.at], to_int(vm.st[a.at + 1])) }
 /// rb: Array#at/1
 fn arr_at(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let i = vm.want_int(vm.st[a.at + 1])?; vm.arr_entry(vm.st[a.at], i) }
-/// rb: Array#[]/-1 Array#slice/-1
+/// rb: Array#[]/-1 Array#slice/-1 Array#__get/-1
 fn arr_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let me = vm.st[a.at]
     if a.n == 1 {
@@ -389,7 +390,7 @@ pub fn Vm.dig_on(mut vm: Vm, a: Args, first: u64) -> u64 needs { Os } fails { Rb
 
 // ---------- changing ----------
 
-/// rb: Array#[]=/-1
+/// rb: Array#[]=/-1 Array#__set/-1
 fn arr_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.expect(a, 2, 3)?
     let me = vm.st[a.at]
@@ -813,6 +814,17 @@ pub fn Vm.class_shown(mut vm: Vm, v: u64) -> str needs { Os } fails { Rb } {
     let t = vm.call(cls_val(c), to_s, [], NIL)?
     if kind(t) == K_STR { vm.lossy(t) } else { vm.any_to_s(cls_val(c)) }
 }
+/// How a failed conversion names what it was given: nil, true, false, or the class as its own `to_s` has it.
+pub fn Vm.type_text(mut vm: Vm, v: u64) -> str needs { Os } fails { Rb } {
+    match v { NIL => "nil", TRUE => "true", FALSE => "false", _ => vm.class_shown(v)? }
+}
+/// `v.by` gave `r`, which is not a `to`. C asks each class for its name where the message needs it, so the same is done here.
+pub fn Vm.cant_convert(mut vm: Vm, v: u64, to: str, by: str, r: u64) -> u64 needs { Os } fails { Rb } {
+    let a = vm.class_shown(v)?
+    let b = vm.class_shown(v)?
+    let c = vm.class_shown(r)?
+    vm.raise("TypeError", "can't convert $a to $to ($b#$by gives $c)")?
+}
 /// rb: Array#hash/0
 fn arr_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let c = vm.arr_code(vm.st[a.at])?; vm.code_out(c) }
 
@@ -1069,12 +1081,12 @@ fn Vm.extreme(mut vm: Vm, v: u64, want: i64) -> u64 needs { Os } fails { Rb } {
     }
     best
 }
-/// rb: Array#min/-1
+/// rb: Array#min/-1 Array#__least/-1
 fn arr_min(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.expect(a, 0, 1)?
     if a.blk != NIL || (a.n == 1 && vm.st[a.at + 1] != NIL) { vm.go_on(a, "__min")? } else { vm.extreme(vm.st[a.at], -1)? }
 }
-/// rb: Array#max/-1
+/// rb: Array#max/-1 Array#__most/-1
 fn arr_max(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.expect(a, 0, 1)?
     if a.blk != NIL || (a.n == 1 && vm.st[a.at + 1] != NIL) { vm.go_on(a, "__max")? } else { vm.extreme(vm.st[a.at], 1)? }
@@ -1474,7 +1486,7 @@ fn arr_sum_end(mut vm: Vm, a: Args) -> u64 {
 /// `v` as a string if it is one or has `to_str`, else nil.
 pub fn Vm.check_string(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     if kind(v) == K_STR { return v }
-    if kind(v) != K_OBJECT { return NIL }
+    if kind(v) != K_OBJECT && vm.no_convert(v) { return NIL }
     let r = vm.maybe_call(v, vm.n.to_str)?
     if r == UNDEF || r == NIL { return NIL }
     if kind(r) != K_STR { let c = vm.class_name(vm.real_class(v)); vm.raise("TypeError", "can't convert $c to String ($c#to_str gives ${vm.class_name(vm.real_class(r))})")? }
@@ -1567,6 +1579,11 @@ fn k_array(mut vm: Vm, a: Args) -> u64 {
         let m = vm.find(vm.class_of(v), vm.n.each, 0)
         if vm.methods[m.to_u64()].owner != vm.c.array { return NIL }
     }
+    // A program that reopened Array to redefine `each` is asked as C asks, by name.
+    if vm.fast.twins.len() > 0 {
+        let m = vm.find_cached(vm.class_of(v), vm.n.each)
+        if m >= vm.fast.boot { return NIL }
+    }
     v
 }
 /// An argument as an array, a hash or a string: nil when it is none, or an error.
@@ -1585,7 +1602,7 @@ fn k_to_a(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if list != NIL { return list }
     let r = vm.maybe_call(v, vm.n.to_a)?
     if r == UNDEF || r == NIL { return if v == NIL { vm.arr_new([]) } else { vm.arr_new([v]) } }
-    if kind(r) != K_ARRAY { let c = vm.type_name(v); vm.raise("TypeError", "can't convert $c to Array ($c#to_a gives ${vm.class_name(vm.real_class(r))})")? }
+    if kind(r) != K_ARRAY { vm.cant_convert(v, "Array", "to_a", r)? }
     r
 }
 /// rb: -Kernel#Hash/1

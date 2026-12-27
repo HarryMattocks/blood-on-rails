@@ -442,7 +442,7 @@ class IO::Buffer
   end
 
   def each(type = (none = true; :U8), offset = (first = true; nil), count = (all = true; nil))
-    return to_enum(:each, *[type, offset, count].first(none ? 0 : first ? 1 : all ? 2 : 3)) unless block_given?
+    return __to_enum(:each, *[type, offset, count].first(none ? 0 : first ? 1 : all ? 2 : 3)) unless block_given?
 
     values, offset, size, more = __run(type, offset, count)
     values.each do |value|
@@ -460,7 +460,7 @@ class IO::Buffer
   end
 
   def each_byte(offset = (none = true; nil), count = (all = true; nil), &block)
-    return to_enum(:each_byte, *[offset, count].first(none ? 0 : all ? 1 : 2)) unless block
+    return __to_enum(:each_byte, *[offset, count].first(none ? 0 : all ? 1 : 2)) unless block
 
     # As in CRuby, the first argument is passed over.
     __run(:U8, count, nil)[0].each(&block)

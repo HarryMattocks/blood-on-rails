@@ -204,6 +204,12 @@ pub struct Fast {
     /// How many methods and classes there were when the core library had loaded: the ones below are its own.
     boot: u32 = 0,
     boot_classes: u32 = 0,
+    /// The core methods a program replaced or removed: class, name, and the method as it was.
+    twins: Vec<(u32, u32, u32)> = [],
+    /// While no program has given a core class `to_ary`, `to_str`, `to_hash`, `to_int`, `respond_to?` or `method_missing`,
+    /// a value of such a class is known not to convert. `guests` are the program's modules that core classes include.
+    plain_conv: bool = true,
+    guests: Vec<u32> = [],
     /// Constant invalidation epoch and active autoload count.
     const_epoch: u32 = 1,
     auto_loading: u32 = 0,

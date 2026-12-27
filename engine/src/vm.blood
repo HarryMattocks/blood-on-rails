@@ -517,7 +517,51 @@ pub fn Vm.singleton(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
             return if vm.methods[m.to_u64()].how == .Gone { 0 } else { m }
         }
     }
+    if vm.syms[mid.to_u64()].len() > 1 && vm.syms[mid.to_u64()].byte(0) == 1 { return vm.find_twin(cls, mid, from) }
     0
+}
+
+/// What the engine's own code means by `x.__name` when nothing has that private name: the method `name` as the core
+/// library has it, whatever a program defined over it in a subclass, on the object or in the class itself.
+fn Vm.find_twin(vm: Vm, cls: u32, own: u32, from: u64) -> u32 {
+    let name = vm.syms[own.to_u64()]
+    let id = match vm.sym_ids.lookup_str(name[1..name.len()]) { .Some(id) => id, .None => { return 0 } }
+    let mro: [u32] = vm.classes[cls.to_u64()].mro
+    for i in from..mro.len() {
+        let c = mro[i].to_u64()
+        // The core method a program has since replaced or removed in this class.
+        for t in 0..vm.fast.twins.len() { let (tc, tm, old) = vm.fast.twins[t]; if tm == id && tc == mro[i] { return old } }
+        if vm.classes[c].methods.lookup(id) is .Some(m) {
+            // While the core library loads, all there is is its own.
+            if m < vm.fast.boot || !vm.fast.ready { return if vm.methods[m.to_u64()].how == .Gone { 0 } else { m } }
+        }
+    }
+    // A BasicObject has no `class` or `equal?` to ask, and C does not ask: Object's own serve for it.
+    if from == 0 && cls != vm.c.object && !vm.classes[cls.to_u64()].mro.contains(vm.c.object) { return vm.find_twin(vm.c.object, own, 0) }
+    0
+}
+/// A name that makes a value convert, or answer for methods it does not have.
+fn Vm.conv_name(vm: Vm, mid: u32) -> bool {
+    mid == vm.n.to_ary || mid == vm.n.to_str || mid == vm.n.to_hash || mid == vm.n.to_int || mid == vm.n.respond_to || mid == vm.n.respond_to_missing || mid == vm.n.method_missing
+}
+/// Whether a value is of a core class as the core library made it, so that it has no conversion C would find.
+@inline pub fn Vm.no_convert(vm: Vm, v: u64) -> bool { vm.fast.plain_conv && vm.class_of(v) < vm.fast.boot_classes }
+/// A program's module, and what it includes, goes into a core class.
+pub fn Vm.guest(mut vm: Vm, m: u32) {
+    let mro = vm.classes[m.to_u64()].mro.clone()
+    for c in mro {
+        if c < vm.fast.boot_classes || vm.fast.guests.contains(c) { continue }
+        vm.fast.guests.push(c)
+        let names = vm.classes[c.to_u64()].methods.keys()
+        for name in names { if vm.conv_name(name) { vm.fast.plain_conv = false } }
+    }
+}
+/// Before a program replaces or removes a method of the core library, note the old one for `find_twin`.
+pub fn Vm.keep_twin(mut vm: Vm, cls: u32, mid: u32) {
+    let old = vm.classes[cls.to_u64()].methods.lookup(mid) ?? 0
+    if old == 0 || old >= vm.fast.boot || vm.methods[old.to_u64()].how == .Gone { return }
+    for t in 0..vm.fast.twins.len() { let (tc, tm, _) = vm.fast.twins[t]; if tm == mid && tc == cls { return } }
+    vm.fast.twins.push((cls, mid, old))
 }
 
 /// Whether methods of this name are private however they are defined.
@@ -527,6 +571,10 @@ fn Vm.born_private(vm: Vm, name: u32) -> bool {
 }
 
 pub fn Vm.def(mut vm: Vm, cls: u32, mid: u32, m: Method) -> u32 {
+    if vm.fast.ready {
+        vm.keep_twin(cls, mid)
+        if vm.fast.plain_conv && vm.conv_name(mid) && (cls < vm.fast.boot_classes || vm.fast.guests.contains(cls)) { vm.fast.plain_conv = false }
+    }
     let id = vm.methods.len().to_u32()
     let vis = if m.vis == 0 && !vm.classes[cls.to_u64()].single && vm.born_private(mid) { 1u8 } else { m.vis }
     vm.methods.push(Method { owner: cls, name: mid, vis, ..m })

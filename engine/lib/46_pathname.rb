@@ -94,7 +94,7 @@ RubyVM::FrozenCore.built_in["pathname.so"] = lambda do
     def opendir(&block) = Dir.open(__text, &block)
 
     def each_entry
-      return to_enum(:each_entry) unless block_given?
+      return __to_enum(:each_entry) unless block_given?
 
       Dir.foreach(__text) { |name| yield self.class.new(name) }
     end
@@ -123,8 +123,6 @@ RubyVM::FrozenCore.built_in["pathname.so"] = lambda do
   end
 
   module Kernel
-    private
-
-    def Pathname(path) = path.instance_of?(Pathname) ? path : Pathname.new(path)
+    module_function def Pathname(path) = path.instance_of?(Pathname) ? path : Pathname.new(path)
   end
 end

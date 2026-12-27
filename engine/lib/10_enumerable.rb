@@ -68,7 +68,7 @@ module Enumerable
     each(*args, **opts) { |*x| yield(Enumerable.__one(x)) }
   end
 
-  def __size_or_nil = respond_to?(:size, true) ? size : nil
+  def __size_or_nil = __maybe(self, :size, nil)
 
   def to_a(*args, **opts)
     out = []
@@ -79,7 +79,7 @@ module Enumerable
 
   # `each` may look at how many arguments the block takes.
   def map(&block)
-    return to_enum(__called) { __size_or_nil } unless block
+    return __to_enum(__called) { __size_or_nil } unless block
 
     out = []
     if __yields_one?
@@ -96,7 +96,7 @@ module Enumerable
   alias collect map
 
   def flat_map
-    return to_enum(__called) { __size_or_nil } unless block_given?
+    return __to_enum(__called) { __size_or_nil } unless block_given?
 
     out = []
     if (list = __array)
@@ -118,7 +118,7 @@ module Enumerable
   alias collect_concat flat_map
 
   def select
-    return to_enum(__called) { __size_or_nil } unless block_given?
+    return __to_enum(__called) { __size_or_nil } unless block_given?
 
     out = []
     __each_one { |x| out << x if yield(x) }
@@ -128,7 +128,7 @@ module Enumerable
   alias find_all select
 
   def filter_map
-    return to_enum(:filter_map) { __size_or_nil } unless block_given?
+    return __to_enum(:filter_map) { __size_or_nil } unless block_given?
 
     out = []
     if (list = __array)
@@ -144,7 +144,7 @@ module Enumerable
   end
 
   def reject
-    return to_enum(:reject) { __size_or_nil } unless block_given?
+    return __to_enum(:reject) { __size_or_nil } unless block_given?
 
     out = []
     __each_one { |x| out << x unless yield(x) }
@@ -152,7 +152,7 @@ module Enumerable
   end
 
   def find(if_none = (plain = true; nil))
-    return plain ? to_enum(__called) : to_enum(__called, if_none) unless block_given?
+    return plain ? __to_enum(__called) : __to_enum(__called, if_none) unless block_given?
 
     if (list = __array)
       i = 0
@@ -169,7 +169,7 @@ module Enumerable
   alias detect find
 
   def find_index(value = (none = true))
-    return to_enum(:find_index) if none && !block_given?
+    return __to_enum(:find_index) if none && !block_given?
 
     i = 0
     if none
@@ -184,7 +184,7 @@ module Enumerable
   end
 
   def each_with_index(*args)
-    return to_enum(:each_with_index, *args) { __size_or_nil } unless block_given?
+    return __to_enum(:each_with_index, *args) { __size_or_nil } unless block_given?
 
     i = 0
     if args.empty? && (list = __array)
@@ -203,7 +203,7 @@ module Enumerable
   end
 
   def each_with_object(memo)
-    return to_enum(:each_with_object, memo) { __size_or_nil } unless block_given?
+    return __to_enum(:each_with_object, memo) { __size_or_nil } unless block_given?
 
     if (list = __array)
       i = 0
@@ -225,14 +225,14 @@ module Enumerable
   end
 
   def each_entry(*args, **opts)
-    return to_enum(:each_entry, *args, **opts) { __size_or_nil } unless block_given?
+    return __to_enum(:each_entry, *args, **opts) { __size_or_nil } unless block_given?
 
     __each_one(*args, **opts) { |x| yield x }
     self
   end
 
   def reverse_each(*args)
-    return to_enum(:reverse_each, *args) { __size_or_nil } unless block_given?
+    return __to_enum(:reverse_each, *args) { __size_or_nil } unless block_given?
 
     list = Enumerable.instance_method(:to_a).bind_call(self, *args)
     i = list.__size
@@ -358,7 +358,7 @@ module Enumerable
   end
 
   def take_while
-    return to_enum(:take_while) unless block_given?
+    return __to_enum(:take_while) unless block_given?
 
     out = []
     each { |*x| break unless yield(*x); out << Enumerable.__one(x); nil }
@@ -376,7 +376,7 @@ module Enumerable
   end
 
   def drop_while
-    return to_enum(:drop_while) unless block_given?
+    return __to_enum(:drop_while) unless block_given?
 
     out = []
     dropping = true
@@ -392,7 +392,7 @@ module Enumerable
 
   def all?(pattern = (none = true))
     __caution("given block not used") if !none && block_given?
-    if !none then __each_one { |x| return false unless pattern === x }
+    if !none then __each_one { |x| return false unless pattern.__send__(:===, x) }
     elsif !block_given? then __each_one { |x| return false unless x }
     elsif __yields_one? then each { |x| return false unless yield(x) }
     else each { |*x| return false unless yield(*x) }
@@ -402,7 +402,7 @@ module Enumerable
 
   def any?(pattern = (none = true))
     __caution("given block not used") if !none && block_given?
-    if !none then __each_one { |x| return true if pattern === x }
+    if !none then __each_one { |x| return true if pattern.__send__(:===, x) }
     elsif !block_given? then __each_one { |x| return true if x }
     elsif __yields_one? then each { |x| return true if yield(x) }
     else each { |*x| return true if yield(*x) }
@@ -412,7 +412,7 @@ module Enumerable
 
   def none?(pattern = (none = true))
     __caution("given block not used") if !none && block_given?
-    if !none then __each_one { |x| return false if pattern === x }
+    if !none then __each_one { |x| return false if pattern.__send__(:===, x) }
     elsif !block_given? then __each_one { |x| return false if x }
     elsif __yields_one? then each { |x| return false if yield(x) }
     else each { |*x| return false if yield(*x) }
@@ -424,7 +424,7 @@ module Enumerable
     __caution("given block not used") if !none && block_given?
     found = false
     each do |*x|
-      next unless !none ? pattern === Enumerable.__one(x) : (block_given? ? yield(*x) : Enumerable.__one(x))
+      next unless !none ? pattern.__send__(:===, Enumerable.__one(x)) : (block_given? ? yield(*x) : Enumerable.__one(x))
       return false if found
 
       found = true
@@ -436,7 +436,7 @@ module Enumerable
   def sort(&) = Enumerable.instance_method(:to_a).bind_call(self).sort(&)
 
   def sort_by
-    return to_enum(:sort_by) { __size_or_nil } unless block_given?
+    return __to_enum(:sort_by) { __size_or_nil } unless block_given?
 
     if (list = __array)
       n = list.__size
@@ -507,7 +507,7 @@ module Enumerable
   end
 
   def min_by(n = (none = true; nil))
-    return none ? to_enum(:min_by) { __size_or_nil } : to_enum(:min_by, n) { __size_or_nil } unless block_given?
+    return none ? __to_enum(:min_by) { __size_or_nil } : __to_enum(:min_by, n) { __size_or_nil } unless block_given?
     return __few_by(n, false) { |x| yield x } unless n.nil?
 
     best = key = nil
@@ -524,7 +524,7 @@ module Enumerable
   end
 
   def max_by(n = (none = true; nil))
-    return none ? to_enum(:max_by) { __size_or_nil } : to_enum(:max_by, n) { __size_or_nil } unless block_given?
+    return none ? __to_enum(:max_by) { __size_or_nil } : __to_enum(:max_by, n) { __size_or_nil } unless block_given?
     return __few_by(n, true) { |x| yield x } unless n.nil?
 
     best = key = nil
@@ -548,7 +548,7 @@ module Enumerable
   end
 
   def minmax_by
-    return to_enum(:minmax_by) { __size_or_nil } unless block_given?
+    return __to_enum(:minmax_by) { __size_or_nil } unless block_given?
 
     pairs = []
     __each_one { |x| pairs << [yield(x), x] }
@@ -556,7 +556,7 @@ module Enumerable
   end
 
   def group_by
-    return to_enum(:group_by) { __size_or_nil } unless block_given?
+    return __to_enum(:group_by) { __size_or_nil } unless block_given?
 
     out = {}
     __each_one do |x|
@@ -567,7 +567,7 @@ module Enumerable
   end
 
   def partition
-    return to_enum(:partition) { __size_or_nil } unless block_given?
+    return __to_enum(:partition) { __size_or_nil } unless block_given?
 
     yes = []
     no = []
@@ -641,9 +641,11 @@ module Enumerable
     raise ArgumentError, "invalid slice size" if n <= 0
 
     unless block_given?
-      return to_enum(:each_slice, n) { (s = __size_or_nil) && (Float === s && s.infinite? ? s : (s + n - 1).div(n)) }
+      return __to_enum(:each_slice, n) { (s = __size_or_nil) && (Float === s && s.infinite? ? s : (s + n - 1).div(n)) }
     end
 
+    # C asks for the size to make room, whatever it then does with it.
+    __size_or_nil
     if (list = __array)
       i = 0
       while i < list.__size
@@ -668,7 +670,10 @@ module Enumerable
   def each_cons(n)
     n = __int(n)
     raise ArgumentError, "invalid size" if n <= 0
-    return to_enum(:each_cons, n) { (s = __size_or_nil) && [s - n + 1, 0].max } unless block_given?
+    return __to_enum(:each_cons, n) { (s = __size_or_nil) && [s - n + 1, 0].max } unless block_given?
+
+    size = __size_or_nil
+    return self if Integer === size && size >= 0 && size < 4611686018427387904 && n > size
 
     if (list = __array)
       i = 0
@@ -689,7 +694,7 @@ module Enumerable
 
   def cycle(n = (none = true; nil))
     unless block_given?
-      return to_enum(:cycle, *(none ? [] : [n])) do
+      return __to_enum(:cycle, *(none ? [] : [n])) do
         times = n.nil? ? nil : __int(n)
         s = __size_or_nil
         s.nil? || s == 0 ? s : times.nil? ? Float::INFINITY : times <= 0 ? 0 : s * times
@@ -719,7 +724,7 @@ module Enumerable
   def chunk_while(&block)
     raise ArgumentError, "tried to create Proc object without a block" unless block
 
-    slice_when { |a, b| !block.call(a, b) }
+    __slice_when { |a, b| !block.call(a, b) }
   end
 
   def slice_when(&block)
@@ -752,7 +757,7 @@ module Enumerable
       part = nil
       from.each do |*x|
         x = Enumerable.__one(x)
-        first = none ? block.call(x) : pattern === x
+        first = none ? block.call(x) : pattern.__send__(:===, x)
         if part && first
           out << part
           part = [x]
@@ -773,7 +778,7 @@ module Enumerable
       from.each do |*x|
         x = Enumerable.__one(x)
         (part ||= []) << x
-        if none ? block.call(x) : pattern === x
+        if none ? block.call(x) : pattern.__send__(:===, x)
           out << part
           part = nil
         end
@@ -783,7 +788,7 @@ module Enumerable
   end
 
   def chunk(&block)
-    return to_enum(:chunk) { __size_or_nil } unless block
+    return __to_enum(:chunk) { __size_or_nil } unless block
 
     from = self
     Enumerator.new do |out|
@@ -828,7 +833,7 @@ module Enumerable
     if block_given?
       __each_one do |x|
         several = Enumerable.__packed?(x)
-        out << yield(several ? Enumerable.__one(x) : x) if (pattern === x ? true : false) == want
+        out << yield(several ? Enumerable.__one(x) : x) if (pattern.__send__(:===, x) ? true : false) == want
       end
     elsif Regexp === pattern && pattern.method(:===).owner == Regexp
       # Without a block `$~` stays as it was.
@@ -836,7 +841,7 @@ module Enumerable
         text = Symbol === x ? x : __try_string(x)
         out << x if (text.nil? ? false : pattern.match?(text)) == want
       end
-    else __each_one { |x| out << x if (pattern === x ? true : false) == want }
+    else __each_one { |x| out << x if (pattern.__send__(:===, x) ? true : false) == want }
     end
     out
   end

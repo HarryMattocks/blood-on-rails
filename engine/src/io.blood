@@ -192,12 +192,13 @@ pub fn Vm.try_io(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     if !vm.responds(v, id, true)? { return NIL }
     let r = vm.call(v, id, [], NIL)?
     if r == NIL || (kind(r) == K_OBJECT && vm.is_a(r, vm.io.io)) { return r }
-    vm.raise("TypeError", "can't convert ${vm.type_name(v)} to IO (${vm.type_name(v)}#to_io gives ${vm.type_name(r)})")?
+    vm.cant_convert(v, "IO", "to_io", r)?
 }
 pub fn Vm.want_io(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     let r = vm.try_io(v)?
     if r != NIL { return r }
-    vm.raise("TypeError", "no implicit conversion of ${vm.type_name(v)} into IO")?
+    let name = vm.type_text(v)?
+    vm.raise("TypeError", "no implicit conversion of $name into IO")?
 }
 /// A value as a string, or NIL when it does not convert.
 pub fn Vm.try_str(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {

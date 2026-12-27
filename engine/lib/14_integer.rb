@@ -97,7 +97,7 @@ class Numeric
       end
 
       from = self
-      return to_enum(:step, limit, step) { from.__step_size(limit, step) }
+      return __to_enum(:step, limit, step) { from.__step_size(limit, step) }
     end
     raise TypeError, "step must be numeric" if no_by && !no_step && step.nil?
     raise ArgumentError, "step can't be 0" if step == 0
@@ -204,7 +204,7 @@ class Integer
   end
 
   def times
-    return to_enum(:times) { self } unless block_given?
+    return __to_enum(:times) { self } unless block_given?
 
     i = 0
     while i < self
@@ -215,7 +215,7 @@ class Integer
   end
 
   def upto(limit)
-    return to_enum(:upto, limit) { __count_to(limit, 1) } unless block_given?
+    return __to_enum(:upto, limit) { __count_to(limit, 1) } unless block_given?
 
     i = self
     if Integer === limit
@@ -233,7 +233,7 @@ class Integer
   end
 
   def downto(limit)
-    return to_enum(:downto, limit) { __count_to(limit, -1) } unless block_given?
+    return __to_enum(:downto, limit) { __count_to(limit, -1) } unless block_given?
 
     i = self
     if Integer === limit
@@ -471,7 +471,7 @@ module Kernel
       end
       return Integer === made ? made : nil
     end
-    name = value == true || value == false ? value.inspect : value.class
+    name = true.equal?(value) || false.equal?(value) ? value.inspect : value.class
     raise TypeError, "can't convert #{name} into Integer" unless value.respond_to?(:to_i, true)
 
     made = value.__send__(:to_i)

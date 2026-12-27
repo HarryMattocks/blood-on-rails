@@ -13,7 +13,7 @@ module Etc
     include Enumerable
 
     def each(&block)
-      return to_enum(:each) unless block
+      return __to_enum(:each) unless block
 
       __go_through(&block)
       self

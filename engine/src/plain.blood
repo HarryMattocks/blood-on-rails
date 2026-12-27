@@ -1,0 +1,10 @@
+/// What C does itself, for the engine's own Ruby: asking an object only where C asks it.
+namespace rb
+
+/// `x.name(*args)` if `x` answers to it, as `rb_check_funcall` asks: the object's `respond_to?` when it has its own, and
+/// `respond_to_missing?` before `method_missing`. Otherwise the last argument.
+/// rb: -Kernel#__maybe/3
+fn k_maybe(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let r = vm.maybe_call(vm.st[a.at + 1], slot(vm.st[a.at + 2]).to_u32())?
+    if r == UNDEF { vm.st[a.at + 3] } else { r }
+}

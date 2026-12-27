@@ -2,7 +2,7 @@ class Range
   include Enumerable
 
   def each(&block)
-    return to_enum(:each) { size } unless block
+    return __to_enum(:each) { size } unless block
 
     i = self.begin
     to = self.end
@@ -75,7 +75,7 @@ class Range
   end
 
   def reverse_each(&block)
-    return to_enum(:reverse_each) { size } unless block
+    return __to_enum(:reverse_each) { size } unless block
 
     from = self.begin
     i = self.end
@@ -108,7 +108,7 @@ class Range
         return Enumerator::ArithmeticSequence.__make(from, to, n, exclude_end?, [self, __called, args])
       end
 
-      return to_enum(__called, *args) do |*given|
+      return __to_enum(__called, *args) do |*given|
         by = given.empty? ? 1 : __step(given[0])
         Numeric === from && Numeric === to ? from.__interval(to, by, exclude_end?) : nil
       end
@@ -345,7 +345,7 @@ class Range
     from = self.begin
     to = self.end
     if Float === from || Float === to
-      return to_enum(:bsearch) unless block
+      return __to_enum(:bsearch) unless block
 
       low = Range.__place(from.nil? ? -Float::INFINITY : Float(from))
       high = Range.__place(to.nil? ? Float::INFINITY : Float(to))
@@ -357,7 +357,7 @@ class Range
     unless __integer?(from) ? to.nil? || __integer?(to) : from.nil? && __integer?(to)
       raise TypeError, "can't do binary search for #{from.class}"
     end
-    return to_enum(:bsearch) unless block
+    return __to_enum(:bsearch) unless block
 
     open = exclude_end?
     reach = 1

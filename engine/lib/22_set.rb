@@ -1,3 +1,4 @@
+# calls: as written
 # Ruby's own Set (lib/set.rb of 3.3, by Akinori MUSHA), which programs also extend and read the insides of.
 # Changed only where noted, for speed.
 class Set

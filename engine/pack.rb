@@ -52,8 +52,16 @@ class Pack
 
   # The Ruby half of the core library, as one script.
   def core
-    source = Dir[File.join(__dir__, "lib/*.rb")].sort.map { |path| File.read(path) }.join("\n") << "\n" << load_path
+    # A file that starts with `# calls: as written` is Ruby's own Ruby, whose calls are all the program's to answer.
+    @as_written, line = [], 1
+    source = Dir[File.join(__dir__, "lib/*.rb")].sort.map do |path|
+      text = File.read(path)
+      @as_written << (line..line + text.count("\n")) if text.start_with?("# calls: as written")
+      line += text.count("\n") + 1
+      text
+    end.join("\n") << "\n" << load_path
     add(RubyVM::InstructionSequence.compile(source, "<engine>", "<engine>", 1, **OPTIONS), text: source)
+    @as_written = nil
     self
   end
 
@@ -165,9 +173,15 @@ class Pack
       end)
     end
 
+    # What C never asks an object but finds out itself. In the engine's own code these calls mean the core library's
+    # method whatever a program defined: `x.class` there is `x.__class`, which Vm.find_twin looks up.
+    PLAIN = %i[class equal? is_a? kind_of? instance_of? frozen? nil? ! freeze singleton_class ===].to_h { [_1, :"__#{_1}"] }.freeze
+
     def call(ci)
       kw = ci[:kw_arg] || []
-      @calls.add([ci[:mid] ? name(ci[:mid]) + 1 : 0, ci[:flag], ci[:orig_argc], kw.size, *kw.map { value(_1) }])
+      mid = ci[:mid]
+      mid = PLAIN.fetch(mid, mid) if @own && !@as_written&.any? { _1.cover?(@line) }
+      @calls.add([mid ? name(mid) + 1 : 0, ci[:flag], ci[:orig_argc], kw.size, *kw.map { value(_1) }])
     end
 
     # type, name, path, first line, locals, stack, then parameters, local names, code, catch table and lines.
@@ -179,6 +193,7 @@ class Pack
       params = params.merge(accepts_no_kwarg: true) if @no_keywords&.include?([type, first])
       at = @iseqs.size
       @iseqs << nil
+      outer, @line = @line, first
       code, lines, labels, stops, stop = [], [], {}, [], nil
       pc = 0
       body.each do |i|
@@ -219,6 +234,7 @@ class Pack
         *parameters(params, labels, locals), locals.size, *locals.map { _1.is_a?(Symbol) ? string(_1.name) + 1 : 0 },
         code.size, *code, catches.size, *table, lines.size / 2, *lines,
         stops.size, *stops]
+      @line = outer
       at
     end
 

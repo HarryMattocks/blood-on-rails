@@ -1,21 +1,21 @@
 class Array
   include Enumerable
 
-  def self.[](*items) = equal?(Array) ? items : allocate.replace(items)
+  def self.[](*items) = equal?(Array) ? items : __allocate.__replace(items)
   def self.try_convert(value) = __try_array(value)
 
   def __make(size)
-    clear
+    __clear
     i = 0
     while i < size
-      self[i] = yield(i)
+      __set(i, yield(i))
       i += 1
     end
     self
   end
 
   def each
-    return to_enum(:each) { size } unless block_given?
+    return __to_enum(:each) { size } unless block_given?
 
     i = 0
     while i < __size
@@ -26,7 +26,7 @@ class Array
   end
 
   def each_index
-    return to_enum(:each_index) { size } unless block_given?
+    return __to_enum(:each_index) { size } unless block_given?
 
     i = 0
     while i < __size
@@ -37,7 +37,7 @@ class Array
   end
 
   def reverse_each
-    return to_enum(:reverse_each) { size } unless block_given?
+    return __to_enum(:reverse_each) { size } unless block_given?
 
     i = __size - 1
     while i >= 0
@@ -49,7 +49,7 @@ class Array
   end
 
   def map
-    return to_enum(__called) { size } unless block_given?
+    return __to_enum(__called) { size } unless block_given?
 
     out = Array.__cap(__size)
     i = 0
@@ -62,12 +62,12 @@ class Array
   alias collect map
 
   def map!
-    return to_enum(__called) { size } unless block_given?
+    return __to_enum(__called) { size } unless block_given?
 
     __check
     i = 0
     while i < __size
-      self[i] = yield(__at(i))
+      __set(i, yield(__at(i)))
       i += 1
     end
     self
@@ -75,7 +75,7 @@ class Array
   alias collect! map!
 
   def select
-    return to_enum(__called) { size } unless block_given?
+    return __to_enum(__called) { size } unless block_given?
 
     out = []
     i = 0
@@ -89,7 +89,7 @@ class Array
   alias filter select
 
   def reject
-    return to_enum(:reject) { size } unless block_given?
+    return __to_enum(:reject) { size } unless block_given?
 
     out = []
     i = 0
@@ -122,27 +122,27 @@ class Array
   end
 
   def select!(&block)
-    return to_enum(__called) { size } unless block
+    return __to_enum(__called) { size } unless block
 
     __keep(true, &block) ? self : nil
   end
   alias filter! select!
 
   def keep_if(&block)
-    return to_enum(:keep_if) { size } unless block
+    return __to_enum(:keep_if) { size } unless block
 
     __keep(true, &block)
     self
   end
 
   def reject!(&block)
-    return to_enum(:reject!) { size } unless block
+    return __to_enum(:reject!) { size } unless block
 
     __keep(false, &block) ? self : nil
   end
 
   def delete_if(&block)
-    return to_enum(:delete_if) { size } unless block
+    return __to_enum(:delete_if) { size } unless block
 
     __keep(false, &block)
     self
@@ -177,7 +177,7 @@ class Array
     return [] if to <= from
     raise ArgumentError, "slice step cannot be zero" if step == 0
 
-    part = self[from, to - from]
+    part = __get(from, to - from)
     return part if step == 1
 
     out = []
@@ -190,7 +190,7 @@ class Array
   end
 
   def __index
-    return to_enum(__called == :__index ? :index : __called) unless block_given?
+    return __to_enum(__called == :__index ? :index : __called) unless block_given?
 
     i = 0
     while i < __size
@@ -202,7 +202,7 @@ class Array
   end
 
   def __rindex
-    return to_enum(:rindex) unless block_given?
+    return __to_enum(:rindex) unless block_given?
 
     i = __size - 1
     while i >= 0
@@ -269,7 +269,7 @@ class Array
 
   def __fill(from, to)
     while from < to
-      self[from] = yield(from)
+      __set(from, yield(from))
       from += 1
     end
     self
@@ -283,14 +283,14 @@ class Array
       seen.__first(yield(x), x)
       i += 1
     end
-    seen.values
+    seen.__values
   end
 
   def __uniq_now(&)
     out = __uniq(&)
     return nil if out.__size == __size
 
-    replace(out)
+    __replace(out)
   end
 
   def __to_h
@@ -342,36 +342,36 @@ class Array
   def minmax
     return super if block_given?
 
-    most = max
-    [min, most]
+    most = __most
+    [__least, most]
   end
 
   def sort_by!(&block)
-    return to_enum(:sort_by!) { size } unless block
+    return __to_enum(:sort_by!) { size } unless block
 
     __check
-    replace(sort_by(&block))
+    __replace(sort_by(&block))
   end
 
   def take_while
-    return to_enum(:take_while) unless block_given?
+    return __to_enum(:take_while) unless block_given?
 
     i = 0
     i += 1 while i < __size && yield(__at(i))
-    take(i)
+    __get(0, i)
   end
 
   def drop_while
-    return to_enum(:drop_while) unless block_given?
+    return __to_enum(:drop_while) unless block_given?
 
     i = 0
     i += 1 while i < __size && yield(__at(i))
-    drop(i)
+    __get(i, __size - i)
   end
 
   def cycle(n = nil)
     unless block_given?
-      return to_enum(:cycle, *n) { size == 0 ? 0 : n.nil? ? Float::INFINITY : size * [__int(n), 0].max }
+      return __to_enum(:cycle, *n) { size == 0 ? 0 : n.nil? ? Float::INFINITY : size * [__int(n), 0].max }
     end
 
     n = __int(n) unless n.nil?
@@ -416,7 +416,7 @@ class Array
   end
 
   def __product(*others)
-    lists = [self[0, __size], *others.map { |list| list[0, list.__size] }]
+    lists = [__get(0, __size), *others.map { |list| list.__get(0, list.__size) }]
     return self if lists.any?(&:empty?)
 
     at = Array.new(lists.__size, 0)
@@ -436,12 +436,12 @@ class Array
   # The rest walk a copy, by places in it that move on after each row.
 
   def combination(n)
-    return to_enum(:combination, n) { Array.__choose(size, __int(n)) } unless block_given?
+    return __to_enum(:combination, n) { Array.__choose(size, __int(n)) } unless block_given?
 
     n = __int(n)
     return self if n < 0 || n > __size
 
-    items = self[0, __size]
+    items = __get(0, __size)
     last = items.__size - n
     at = Array.new(n) { |i| i }
     while true
@@ -476,12 +476,12 @@ class Array
   end
 
   def permutation(n = nil)
-    return to_enum(:permutation, *n) { Array.__arrange(size, n.nil? ? size : __int(n)) } unless block_given?
+    return __to_enum(:permutation, *n) { Array.__arrange(size, n.nil? ? size : __int(n)) } unless block_given?
 
     n = n.nil? ? __size : __int(n)
     return self if n < 0 || n > __size
 
-    items = self[0, __size]
+    items = __get(0, __size)
     size = items.__size
     # Every place is in `at`; the first `n` make the row and the rest wait, `left` counting the turns each has.
     at = Array.new(size) { |i| i }
@@ -506,14 +506,14 @@ class Array
 
   def repeated_combination(n)
     unless block_given?
-      return to_enum(:repeated_combination, n) do
+      return __to_enum(:repeated_combination, n) do
         k = __int(n)
         k == 0 ? 1 : k < 0 || size == 0 ? 0 : Array.__choose(size + k - 1, k)
       end
     end
 
     n = __int(n)
-    items = self[0, __size]
+    items = __get(0, __size)
     return self if n < 0 || (n > 0 && items.empty?)
 
     last = items.__size - 1
@@ -533,10 +533,10 @@ class Array
   end
 
   def repeated_permutation(n)
-    return to_enum(:repeated_permutation, n) { (k = __int(n)) < 0 ? 0 : size**k } unless block_given?
+    return __to_enum(:repeated_permutation, n) { (k = __int(n)) < 0 ? 0 : size**k } unless block_given?
 
     n = __int(n)
-    items = self[0, __size]
+    items = __get(0, __size)
     return self if n < 0 || (n > 0 && items.empty?)
 
     at = Array.new(n, 0)
@@ -552,14 +552,14 @@ class Array
   end
 
   def bsearch(&)
-    return to_enum(:bsearch) unless block_given?
+    return __to_enum(:bsearch) unless block_given?
 
-    i = bsearch_index(&)
+    i = __bsearch_index(&)
     i && __at(i)
   end
 
   def bsearch_index
-    return to_enum(:bsearch_index) unless block_given?
+    return __to_enum(:bsearch_index) unless block_given?
 
     low = 0
     high = __size
@@ -588,7 +588,7 @@ class Array
   end
 
   def shuffle(random: nil)
-    out = self[0, __size]
+    out = __get(0, __size)
     i = out.size
     while i > 1
       j = random ? random.rand(i) : Kernel.rand(i)
@@ -598,5 +598,5 @@ class Array
     out
   end
 
-  def shuffle!(**opts) = replace(shuffle(**opts))
+  def shuffle!(**opts) = __replace(shuffle(**opts))
 end

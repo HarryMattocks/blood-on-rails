@@ -11,10 +11,9 @@ pub fn Vm.want_integer(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     if is_integer(v) { return v }
     if is_float(v) { return vm.f_whole(vm.to_f(v).trunc())? }
     if v == NIL || v == TRUE || v == FALSE { vm.raise("TypeError", "no implicit conversion of ${vm.kind_name(v)?} into Integer")? }
-    let name = vm.class_name(vm.real_class(v))
-    if !vm.responds(v, vm.n.to_int, true)? { vm.raise("TypeError", "no implicit conversion of $name into Integer")? }
+    if !vm.responds(v, vm.n.to_int, true)? { let name = vm.class_shown(v)?; vm.raise("TypeError", "no implicit conversion of $name into Integer")? }
     let r = vm.call(v, vm.n.to_int, [], NIL)?
-    if !is_integer(r) { vm.raise("TypeError", "can't convert $name to Integer ($name#to_int gives ${vm.class_name(vm.real_class(r))})")? }
+    if !is_integer(r) { vm.cant_convert(v, "Integer", "to_int", r)? }
     r
 }
 

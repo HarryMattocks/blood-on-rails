@@ -160,7 +160,7 @@ module ObjectSpace
   module_function
 
   def each_object(of = nil)
-    return to_enum(:each_object, *(of.nil? ? [] : [of])) unless block_given?
+    return __to_enum(:each_object, *(of.nil? ? [] : [of])) unless block_given?
 
     ObjectSpace.__all(of).each { |x| yield x }.size
   end

@@ -31,14 +31,14 @@ class Dir
     end
 
     def foreach(name, encoding: nil, &block)
-      return encoding ? to_enum(:foreach, name, encoding: encoding) : to_enum(:foreach, name) unless block
+      return encoding ? __to_enum(:foreach, name, encoding: encoding) : __to_enum(:foreach, name) unless block
 
       open(name, encoding: encoding) { |dir| dir.each(&block) }
       nil
     end
 
     def each_child(name, encoding: nil, &block)
-      return encoding ? to_enum(:each_child, name, encoding: encoding) : to_enum(:each_child, name) unless block
+      return encoding ? __to_enum(:each_child, name, encoding: encoding) : __to_enum(:each_child, name) unless block
 
       open(name, encoding: encoding) { |dir| dir.each_child(&block) }
       nil
@@ -148,13 +148,13 @@ class Dir
   end
 
   def each(&block)
-    return to_enum(:each) unless block
+    return __to_enum(:each) unless block
 
     __walk(false, &block)
   end
 
   def each_child(&block)
-    return to_enum(:each_child) unless block
+    return __to_enum(:each_child) unless block
 
     __walk(true, &block)
   end
