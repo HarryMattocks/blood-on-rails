@@ -60,7 +60,10 @@ pub struct Class {
     new_init: u32 = 0,
 }
 
-@derive(Copy, Eq) pub enum How { Code, Native, Reader, Writer, Proc, Gone }
+@derive(Copy, Eq) pub enum How { Code, Native, Reader, Writer, Proc, Gone,
+    /// Written in C by an extension. It runs as a native does, and counts as the program's own.
+    Ext,
+}
 @derive(Copy) pub struct Method { how: How, a: u32, val: u64, owner: u32, name: u32, vis: u8, cref: u32, arity: i32,
     /// For an alias: the name it was defined with, which super goes on from, and the class the alias is in.
     root: u32 = 0, seat: u32 = 0,

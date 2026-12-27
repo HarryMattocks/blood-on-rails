@@ -241,7 +241,7 @@ fn proc_arity(mut vm: Vm, a: Args) -> u64 needs { Os } {
 
 fn Vm.method_arity(mut vm: Vm, m: u32) -> i64 needs { Os } {
     let d = vm.methods[m.to_u64()]
-    match d.how { .Code => vm.iseq_arity(d.a, true), .Native => d.arity.to_i64(), .Writer => 1, .Proc => vm.iseq_arity(vm.prcs[slot(d.val)].iseq, true), _ => 0 }
+    match d.how { .Code => vm.iseq_arity(d.a, true), .Native | .Ext => d.arity.to_i64(), .Writer => 1, .Proc => vm.iseq_arity(vm.prcs[slot(d.val)].iseq, true), _ => 0 }
 }
 
 /// rb: Proc#__parameters/1
@@ -1156,7 +1156,7 @@ fn Vm.method_params(mut vm: Vm, m: u32) -> u64 needs { Os } {
         // Only method_missing answers this one.
         .Proc => if d.a == 1 { vm.param_list([("rest", "")]) } else { vm.iseq_params(vm.prcs[slot(d.val)].iseq, true) },
         .Writer => vm.param_list([("req", if vm.classes[d.owner.to_u64()].mro.contains(vm.class_named("Struct")) { "_" } else { "" })]),
-        .Native => {
+        .Native | .Ext => {
             let list: Vec<(str, str)> = []
             let need = if d.arity >= 0 { d.arity } else { -(d.arity) - 1 }
             for _ in 0..need { list.push(("req", "")) }

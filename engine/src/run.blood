@@ -339,7 +339,7 @@ pub fn Vm.apply(mut vm: Vm, m: u32, at: u64, argc: u64, kw: u64, blk: u64, flags
             if vm.frames.len() > 10000 { vm.raise("SystemStackError", "stack level too deep")? }
             vm.frames.push(Frame { iseq: s, pc, base: at.to_u32(), me, env: e, meth: m, cref: d.cref, serial, home: serial, flags, vis: 0, err: NIL })
         },
-        .Native => {
+        .Native | .Ext => {
             let n = argc
             if kw != UNDEF && vm.hshs[slot(kw)].live > 0 {
                 let h = vm.hash_dup(kw)

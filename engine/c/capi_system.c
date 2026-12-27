@@ -551,7 +551,13 @@ int bor_away(void) { return helper_here != 0; }
 typedef struct { uint32_t op; uint64_t a, b, c, d, e, r; } Asked;
 static void *answer(void *p) { Asked *q = p; q->r = bor_direct(q->op, q->a, q->b, q->c, q->d, q->e); return 0; }
 uint64_t bor_any_thread(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
-  if (__builtin_expect(!helper_here, 1)) return bor_direct(op, a, b, c, d, e);
+  if (__builtin_expect(!helper_here, 1)) {
+    /* Asking the engine something leaves C's errno alone. */
+    int keep = errno;
+    uint64_t r = bor_direct(op, a, b, c, d, e);
+    errno = keep;
+    return r;
+  }
   Asked q = {op, a, b, c, d, e, 0};
   rb_thread_call_with_gvl(answer, &q);
   return q.r;

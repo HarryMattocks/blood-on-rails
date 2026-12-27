@@ -690,7 +690,7 @@ fn c_method_add(mut vm: Vm, c: u64, id: u64, i: u64, vis: u64, arity: u64) -> u6
     let to = slot(c).to_u32()
     let n = arity.to_i64()
     vm.may_change(to)?
-    let _ = vm.def(to, id.to_u32(), Method { how: .Native, a: vm.capi.call, val: i << 1 | 1, owner: to, name: id.to_u32(), vis: vis.to_u8(), cref: 0, arity: if n < 0 { -1 } else { n.to_i32() } })
+    let _ = vm.def(to, id.to_u32(), Method { how: .Ext, a: vm.capi.call, val: i << 1 | 1, owner: to, name: id.to_u32(), vis: vis.to_u8(), cref: 0, arity: if n < 0 { -1 } else { n.to_i32() } })
     vm.added(to, id.to_u32())?
     0
 }
@@ -710,7 +710,7 @@ fn c_method_find(mut vm: Vm, c: u64, id: u64) -> u64 { let m = vm.find(slot(c).t
 fn c_method_core(mut vm: Vm, c: u64, id: u64) -> u64 {
     let d = vm.methods[vm.find(slot(c).to_u32(), id.to_u32(), 0).to_u64()]
     of_bool(match d.how {
-        .Native => d.a != vm.capi.call,
+        .Native => true,
         .Code => vm.iseq_at[d.a.to_u64()] != 0 && std.text.from_utf8_lossy(vm.im.text(vm.iseqs[vm.iseq_at[d.a.to_u64()].to_u64() - 1].path)) == "<engine>",
         _ => false,
     })
