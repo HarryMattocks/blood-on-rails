@@ -2079,7 +2079,7 @@ fn Comp.low_node(mut c: Comp, n: u64) -> u64 {
             c.mk(N_RESCUE, line, v, b, 0)
         },
         P_SOURCE_ENCODING => { let e = enc_name(c.enc); let eb: [u8] = e; let t = c.text(eb, 2); let v = c.val([15, t]); c.mk(N_LIT, line, v, 0, 0) },
-        P_SOURCE_FILE => { let b = if c.spanning && !c.telling { [] } else { c.name_text(c.path).to_vec() }; let t = c.text(b, 1); c.mk(N_STR, line, t, 0, 0) },
+        P_SOURCE_FILE => { let b = if c.spanning && !c.telling && !c.covering { [] } else { c.name_text(c.path).to_vec() }; let t = c.text(b, 1); c.mk(N_STR, line, t, 0, 0) },
         P_SOURCE_LINE => { let v = c.val_int(line); c.mk(N_LIT, line, v, 0, 0) },
         P_SPLAT => { let v = c.low(c.at(n, SPLAT_EXPRESSION)); c.mk(N_SPLAT, line, v, 0, 0) },
         P_UNDEF => {

@@ -163,14 +163,19 @@ pub fn Comp.op3(mut c: Comp, l: u64, line: i64, op: u64, a: u64, b: u64, d: u64)
 /// A jump or branch to a label.
 pub fn Comp.jump(mut c: Comp, l: u64, line: i64, op: u64, to: u64) { c.els[to].a = c.els[to].a + 1; c.op1(l, line, op, to) }
 /// Where one of CRuby's events happens, by its number.
-pub fn Comp.trace(mut c: Comp, l: u64, event: u32) { c.trace_as(l, 0); if c.telling { let e = c.els[l].a; c.events[e] = event } }
+pub fn Comp.trace(mut c: Comp, l: u64, event: u32) { c.trace_as(l, if event & (EV_CALL | EV_B_CALL) != 0 { STOP_START } else { 0 }); if c.telling { let e = c.els[l].a; c.events[e] = event } }
+/// For Coverage: the node now compiled has branches. Gives its number among those.
+pub fn Comp.fork(mut c: Comp, kind: str) -> u64 {
+    let b: u64 = 0
+    while c.branching && b < c.bases.len() && c.bases[b].0 != c.now { b = b + 1 }
+    if c.branching && b == c.bases.len() { c.bases.push((c.now, kind.clone())) }
+    b
+}
 /// For Coverage: a branch of the node now compiled starts here. `node` is what it consists of, or 0 for that node itself,
 /// and `id` tells it from its other branches. compile.c's decl_branch_base and add_trace_branch_coverage.
 pub fn Comp.arm(mut c: Comp, l: u64, base: str, node: u64, id: u64, what: str) {
     if !c.branching { return }
-    let b: u64 = 0
-    while b < c.bases.len() && c.bases[b].0 != c.now { b = b + 1 }
-    if b == c.bases.len() { c.bases.push((c.now, base.clone())) }
+    let b = c.fork(base)
     let i: u64 = 0
     while i < c.arms.len() && !(c.arms[i].0 == b && c.arms[i].1 == id) { i = i + 1 }
     let n = if node == 0 { c.now } else { node }
@@ -436,6 +441,8 @@ fn Comp.tidy_branch(mut c: Comp, e: u64) -> bool {
     let to = c.lands(e)
     let before = c.els[e].prev
     let dup = false
+    // For Coverage the lines on the way count. CRuby's stop_optimization.
+    if c.covering && c.els[to].kind == E_INSN && c.els[to].events { return false }
     if c.els[before].kind != E_INSN { before = 0 } else if c.els[before].op == O_DUP { dup = true }
     while true {
         let other = if dup && c.is(to, O_DUP) { c.els[to].next } else { 0 }
@@ -812,6 +819,7 @@ pub fn Comp.finish(mut c: Comp, l: u64, number: u64) {
         if c.spanning && (e.kind == E_INSN || e.kind == E_ADJUST && e.line != NO_LINE && sp > c.depth_at(e.a)) { steps.push(code.len().to_u32()); steps.push(c.marks[i]) }
         match e.kind {
             E_INSN => {
+                if code.len() == 0 { stop = stop & ~STOP_START }
                 if stop != 0 { stops.push(code.len().to_u32() | stop); stop = 0 }
                 if begun.len() > 0 { for x in begun { c.arms_at.push((number, code.len(), x)) }; begun = [] }
                 if (e.line > 0 || c.first < 1) && e.line != line && e.line != NO_LINE { line = e.line; lines.push(code.len().to_u32()); lines.push(line.to_u32()) }

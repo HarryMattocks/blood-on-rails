@@ -21,6 +21,8 @@ pub struct Evals {
     always: bool, started: bool,
     /// Some scope has a `look`.
     looking: bool,
+    /// What Coverage counts.
+    cover: Counting,
     /// What traces, and the global variables trace_var watches.
     tracing: Tracing, watched: Map<u32, bool>,
     /// Global variables that code names, set or not.
@@ -34,7 +36,7 @@ pub struct Evals {
     /// TOPLEVEL_BINDING, and the code of the main script, whose variables it takes on.
     top: u64 = NIL, top_code: u32 = NO_NAMES,
 }
-pub fn Evals.new() -> Evals { Evals { comp: .None, past: [], at: Map.new<u64, Vec<u32>>(), reals: Map.new<u32, str>(), always: false, started: false, looking: false, tracing: Tracing.new(), watched: Map.new<u32, bool>(), named: Map.new<u32, bool>() } }
+pub fn Evals.new() -> Evals { Evals { comp: .None, past: [], at: Map.new<u64, Vec<u32>>(), reals: Map.new<u32, str>(), always: false, started: false, looking: false, cover: Counting.new(), tracing: Tracing.new(), watched: Map.new<u32, bool>(), named: Map.new<u32, bool>() } }
 
 /// No code: the `iseq` of an Env whose variables have no names.
 pub const NO_NAMES: u32 = 4294967295
@@ -62,8 +64,9 @@ fn Vm.compile(mut vm: Vm, src: u64, path: u64, line: i64, kind: u64, env: u64) -
 pub fn Vm.compile_job(mut vm: Vm, src: u64, path: u64, move job: Job) -> u32 needs { Os } fails { Rb } {
     let up = if job.chain.len() == 0 { NO_NAMES } else { job.chain[0] }
     let label: [u8] = job.label
+    let (covered, own) = vm.cover_job(job)
     let key = mix_text(mix_text(mix_text(up.to_u64() * 31 + job.kind, job.src), job.path), label) ^ job.line.to_u64()
-    if vm.evals.at.lookup(key) is .Some(list) {
+    if !covered { if vm.evals.at.lookup(key) is .Some(list) {
         for i in list {
             let p = vm.evals.past[i.to_u64()]
             let a = p.job
@@ -75,18 +78,23 @@ pub fn Vm.compile_job(mut vm: Vm, src: u64, path: u64, move job: Job) -> u32 nee
                 return first
             }
         }
-    }
+    } }
     if !enc_ascii(job.enc) { vm.raise("ArgumentError", "ASCII incompatible encoding: ${enc_name(job.enc)}")? }
     let c = vm.evals.comp.take() ?? Comp.new(vm.im)
+    c.covering = covered
+    c.branching = covered && vm.evals.cover.mode & 2 != 0
     let code = vm.set_out(mut c, job, Style.plain(), false)
+    c.covering = false
+    c.branching = false
     let patterns = c.check_patterns()
     if code == 0 || patterns.len() > 0 { vm.refuse(move c, move patterns, job.enc, path)?; return 0 }
     let first = vm.im.iseqs.len()
     vm.adopt(mut c)
+    if covered { vm.cover_file(mut c, job, first, own) }
     if job.kind == T_MAIN { vm.evals.data = c.data_at; vm.evals.enc = c.enc }
     let cautions = c.cautions.clone()
     // The state of a flip-flop is that of one eval, so its code is not used for another.
-    let once = job.kind == T_EVAL && c.flips > 0
+    let once = job.kind == T_EVAL && c.flips > 0 || covered
     if once { vm.evals.flips = vm.evals.flips + c.flips }
     vm.evals.comp = .Some(move c)
     let file = job.path.clone()
@@ -134,7 +142,7 @@ fn Vm.set_out(mut vm: Vm, mut c: Comp, job: Job, how: Style, told: bool) -> u64 
     c.traced = !told && (vm.evals.traced || truthy(vm.global_plain("$$DEBUG")))
     c.modes = job.modes
     c.telling = told
-    c.spanning = told
+    c.spanning = told || c.covering
     c.how = how
     let root = c.parse(job.frozen, job.kind == T_MAIN, around, job.kind == T_EVAL)
     c.program(root, id, job.kind, if job.kind == T_EVAL || job.label.len() > 0 { job.line } else { 1 })
@@ -195,6 +203,10 @@ pub fn Comp.begin(mut c: Comp, move src: Vec<u8>, path: [u8], path_enc: u8, line
     c.traces = []
     c.cases = []
     c.paths = []
+    c.bases = []
+    c.arms = []
+    c.arms_at = []
+    c.data_at = 0
     c.src = move src
     c.first = line
     c.enc = enc
@@ -596,7 +608,7 @@ pub fn Vm.file_code(mut vm: Vm, path: str) -> Option<u32> needs { Os } fails { R
 fn Vm.code_of(mut vm: Vm, path: str, first: bool) -> Option<u32> needs { Os } fails { Rb } {
     vm.evals.started = true
     if !first { if vm.asked_code(path)? is .Some(i) { return .Some(vm.iseq(i)) } }
-    if !vm.evals.always { if vm.im.scripts.lookup_str(path) is .Some(s) { return .Some(vm.iseq(s)) } }
+    if !vm.evals.always && !vm.evals.cover.on { if vm.im.scripts.lookup_str(path) is .Some(s) { return .Some(vm.iseq(s)) } }
     let bytes: Vec<u8> = []
     let found = try { bytes = std.sys.Fs.read(path)?; true } catch { _ => false }
     if !found { return .None }

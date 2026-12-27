@@ -26,6 +26,7 @@ class Pack
   ].each_with_index.to_h.freeze
   TYPES = %i[top method block class rescue ensure eval main plain].each_with_index.to_h.freeze
   CATCH = %i[rescue ensure retry break redo next].each_with_index.to_h.freeze
+  STOP_START = 1 << 29
   STOP_LINE = 1 << 30
   STOP_RESCUE = 1 << 31
   # An encoding's place in this list is its number in the engine.
@@ -194,8 +195,11 @@ class Pack
       end
       body.each do |i|
         case i
-        when Integer then lines.push(code.size, i) unless lines.last == i
-        # Where a line or the body of a rescue starts, for TracePoint and Coverage.
+        when Integer
+          lines.push(code.size, i) unless lines.last == i
+          @line = i
+        # Where a line, the body of a rescue or, after the defaults, the body of it all starts, for TracePoint and Coverage.
+        when :RUBY_EVENT_CALL, :RUBY_EVENT_B_CALL then stop = (stop || 0) | STOP_START if code.any?
         when :RUBY_EVENT_LINE then stop = (stop || 0) | STOP_LINE
         when :RUBY_EVENT_RESCUE then stop = (stop || 0) | STOP_RESCUE
         when Array

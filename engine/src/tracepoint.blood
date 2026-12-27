@@ -110,21 +110,29 @@ fn Vm.traced_place(vm: Vm, d: Method) -> (str, u32) {
 fn Vm.eventful(vm: Vm, s: u64, at: u64, op: u32) -> bool {
     if at == 0 { return true }
     let m = vm.evals.tracing.marked
+    if m & EV_COVER != 0 { if vm.cover_wants(s, at) { return true }; if m == EV_COVER { return false } }
+    if at == 0 { return true }
     if op == 55 && m & (EV_RETURN | EV_B_RETURN | EV_END) != 0 { return true }
     if m & (EV_C_CALL | EV_C_RETURN | EV_CALL | EV_RETURN) != 0 && op == 51 { return true }
     // What these call is mostly built in: const_added, `===`, method_added.
     if m & (EV_C_CALL | EV_C_RETURN) != 0 && (op == 13 || op == 45 || op == 49 || op == 50) { return true }
     vm.stop_at(s, at) != 0
 }
-/// STOP_LINE and STOP_RESCUE for a place in code.
+/// Whether the body starts at a place in code: after the defaults of its parameters.
+fn Vm.body_starts(vm: Vm, s: u64, at: u64) -> bool {
+    if at != 0 { return vm.stop_at(s, at) & STOP_START != 0 }
+    for x in vm.iseqs[s].stops { if x & STOP_START != 0 { return false } }
+    true
+}
+/// STOP_LINE, STOP_RESCUE and STOP_START for a place in code.
 fn Vm.stop_at(vm: Vm, s: u64, at: u64) -> u32 {
     let list: [u32] = vm.iseqs[s].stops
     let lo: u64 = 0
     let hi = list.len()
     while lo < hi {
         let mid = (lo + hi) / 2
-        let pc = (list[mid] & STOP_LINE - 1).to_u64()
-        if pc == at { return list[mid] & ~(STOP_LINE - 1) }
+        let pc = (list[mid] & STOP_START - 1).to_u64()
+        if pc == at { return list[mid] & ~(STOP_START - 1) }
         if pc < at { lo = mid + 1 } else { hi = mid }
     }
     0
@@ -135,6 +143,7 @@ fn Vm.mark(mut vm: Vm, s: u32, at: u32) { let i = s.to_u64(); let k = at.to_u64(
 /// do the work of several, though both keep their places. Called for all code when tracing starts, and then for what is new.
 pub fn Vm.mark_code(mut vm: Vm, s: u64, i: u32) needs { Os } {
     if vm.iseqs[s].own { return }
+    if vm.evals.tracing.marked & EV_COVER != 0 && !vm.cover_code(s, i) && vm.evals.tracing.marked == EV_COVER { return }
     if vm.iseqs[s].trivial != 0 { vm.evals.tracing.short.push((s.to_u32(), vm.iseqs[s].trivial)); vm.iseqs[s].trivial = 0 }
     let raw = vm.im.iseq(i)
     vm.resolve_code(mut raw.code)
@@ -161,7 +170,7 @@ fn Vm.remark(mut vm: Vm) needs { Os } {
     let want: u32 = 0
     for h in vm.evals.tracing.hooks { want = want | h.events }
     vm.evals.tracing.wanted = want
-    let kinds = want & (EV_LINE | EV_CLASS | EV_END | EV_CALL | EV_RETURN | EV_C_CALL | EV_C_RETURN | EV_B_CALL | EV_B_RETURN | EV_RESCUE)
+    let kinds = want & (EV_LINE | EV_CLASS | EV_END | EV_CALL | EV_RETURN | EV_C_CALL | EV_C_RETURN | EV_B_CALL | EV_B_RETURN | EV_RESCUE) | if vm.evals.cover.running { EV_COVER } else { 0 }
     if kinds == vm.evals.tracing.marked { return }
     let was = vm.evals.tracing.marked
     vm.evals.tracing.marked = kinds
@@ -177,6 +186,10 @@ fn Vm.remark(mut vm: Vm) needs { Os } {
         vm.evals.tracing.going = []
     } else if was != 0 {
         for k in 0..vm.evals.tracing.fast.len() { let s = vm.evals.tracing.fast[k].0.to_u64(); vm.mark_places(s) }
+        // Coverage alone marks only what it covers.
+        let done: Map<u32, bool> = Map.new<u32, bool>()
+        for (s, _) in vm.evals.tracing.fast { done.insert(s, true) }
+        for i in 0..vm.iseq_at.len() { let s = vm.iseq_at[i]; if s != 0 && !done.contains(s - 1) { vm.mark_code(s.to_u64() - 1, i.to_u32()) } }
     } else {
         for i in 0..vm.iseq_at.len() { let s = vm.iseq_at[i]; if s != 0 { vm.mark_code(s.to_u64() - 1, i.to_u32()) } }
     }
@@ -191,6 +204,7 @@ fn Vm.remark(mut vm: Vm) needs { Os } {
     let op = vm.iseqs[s].code[at] & ~TRACED
     if vm.evals.tracing.off is .Some(p) { vm.mark(p.0, p.1); vm.evals.tracing.off = .None }
     vm.frames[fi].pc = at.to_u32() + 1
+    if vm.evals.cover.running { vm.cover_hit(fi, s, at) }
     let quiet = vm.is_tracing()
     let on = if quiet { 0 } else { vm.evals.tracing.wanted }
     let f = vm.frames[fi]
@@ -210,7 +224,7 @@ fn Vm.remark(mut vm: Vm) needs { Os } {
     }
     let kind = vm.iseqs[s].kind.to_u64()
     if on != 0 {
-        if at == 0 {
+        if vm.body_starts(s, at) {
             let e = match kind { T_METHOD => EV_CALL, T_BLOCK => EV_B_CALL, T_CLASS => EV_CLASS, _ => 0 }
             if on & e != 0 { vm.fire(e, fi, f.meth, 0, f.me, UNDEF)? }
         }
@@ -461,7 +475,7 @@ fn trace_codes(mut vm: Vm, a: Args) -> u64 needs { Os } {
         let s = vm.iseq(k)
         let q = vm.im.iseq(k)
         let has = false
-        for x in q.stops { if x & STOP_LINE != 0 && vm.line_of(s, (x & STOP_LINE - 1) + 1).to_i32().to_i64() == line { has = true } }
+        for x in q.stops { if x & STOP_LINE != 0 && vm.line_of(s, (x & STOP_START - 1) + 1).to_i32().to_i64() == line { has = true } }
         let one = vm.arr_new([int(s.to_i64()), int(q.kind.to_i64()), of_bool(has)])
         out.push(one)
         let pc: u64 = 0

@@ -121,7 +121,7 @@ pub struct Comp {
     /// The table of the `case` now read, and whether all of it can be looked up.
     table: u64, quickly: bool,
     /// For Coverage: the nodes with branches, their branches (node, number, name, what it is), and where those start.
-    branching: bool, bases: Vec<(u64, str)>, arms: Vec<(u64, u64, str, u64)>, arms_at: Vec<(u64, u64, u64)>,
+    covering: bool, branching: bool, bases: Vec<(u64, str)>, arms: Vec<(u64, u64, str, u64)>, arms_at: Vec<(u64, u64, u64)>,
     /// The span of a call with its block, and that of parameters that are not there.
     around: (u32, u32), nothing: (u32, u32),
     /// The byte after what comes before the statements to be read next.
@@ -141,7 +141,7 @@ pub fn Comp.new(im: Image) -> Comp {
         strs: Pool.new(), vals: Pool.new(), calls: [], iseqs: [],
         str_base: im.strings.len(), val_base: im.values.len(), call_base: im.calls.len(), iseq_base: im.iseqs.len(), strs_out: 0, vals_out: 0,
         nil_: 0, true_: 0, false_: 0, empty_hash: 0,
-        src: [], path: 0, filing: 0, first: 1, enc: 1, frozen: false, filed: true, flips: 0, flip_base: 0, modes: 0, traced: false, spanning: false, spans: [], span: (0, 0), now: 0, marks: [], traces: [], telling: false, how: Style.plain(), events: [], slots: [], told: [], cases: [], paths: [], table: 0, quickly: false, branching: false, bases: [], arms: [], arms_at: [], around: (0, 0), nothing: (0, 0), after: 0, eager: false, starred: false,
+        src: [], path: 0, filing: 0, first: 1, enc: 1, frozen: false, filed: true, flips: 0, flip_base: 0, modes: 0, traced: false, spanning: false, spans: [], span: (0, 0), now: 0, marks: [], traces: [], telling: false, how: Style.plain(), events: [], slots: [], told: [], cases: [], paths: [], table: 0, quickly: false, covering: false, branching: false, bases: [], arms: [], arms_at: [], around: (0, 0), nothing: (0, 0), after: 0, eager: false, starred: false,
         tape: [], lines: [], near: 0, consts: [], names: [], spots: [], kinds: [], bytes: [], data_at: 0,
         nodes: [], tables: [], params: [], begins: 0, hidden: 0, level: 0, alone: false, bare: 0, share: 0,
         els: [], scopes: [], s: 0, guards: [], depth: 0, bad: [], cautions: [], patterns: [], lacking: "",

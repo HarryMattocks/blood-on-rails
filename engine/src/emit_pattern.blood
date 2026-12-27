@@ -456,6 +456,7 @@ fn Comp.gen_case3(mut c: Comp, l: u64, d: Nd, popped: bool) {
     let one = c.nodes[n].c == 0
     let end = c.label()
     let other = c.label()
+    let _ = c.fork("case")
     if one {
         c.op(head, line, O_PUTNIL)
         c.op(head, line, O_PUTNIL)

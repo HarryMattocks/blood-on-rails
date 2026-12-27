@@ -1,0 +1,235 @@
+/// What Coverage counts: lines, branches and methods of the files that are loaded while it is set up. Their code is compiled
+/// from the text, with branches noted, and carries the marks of tracepoint.blood while the counting runs. Other code pays nothing.
+/// lib/86_coverage.rb has the Ruby side.
+namespace rb
+
+/// In `Tracing.marked`, next to CRuby's events: covered code is marked.
+pub const EV_COVER: u32 = 1073741824
+const COVER_LINES: u32 = 1
+const COVER_BRANCHES: u32 = 2
+const COVER_METHODS: u32 = 4
+const COVER_ONCE: u32 = 8
+const COVER_EVAL: u32 = 16
+
+/// A file: how often each line ran, or -1 where nothing starts, or with COVER_ONCE the lines that did; its nodes with branches;
+/// and how often each branch was taken.
+struct Covered { path: Vec<u8>, enc: u8, lines: Vec<i64>, forks: Vec<Fork>, counts: Vec<i64> }
+/// A node with branches: its kind, place, and each branch's name, place and number among the counts.
+struct Fork { kind: str, place: Vec<i64>, arms: Vec<(str, Vec<i64>, u64)> }
+
+pub struct Counting {
+    on: bool, running: bool, mode: u32,
+    files: Vec<Covered>, by: Map<str, u64>,
+    /// For the image's numbers of covered code: its file, and where it is from. And for each that has been run, by its number in
+    /// `vm.iseqs`, the image's.
+    codes: Map<u32, u64>, places: Map<u32, Vec<i64>>, run: Map<u32, u32>, quiet: Map<u32, bool>,
+    /// Code and place in it, to the branch that starts there; the lines that are done; and calls by the method's number.
+    arms: Map<u64, u64>, done: Map<u64, bool>, calls: Map<u32, i64>,
+}
+pub fn Counting.new() -> Counting {
+    Counting {
+        on: false, running: false, mode: 0, files: [], by: Map.new<str, u64>(), codes: Map.new<u32, u64>(), places: Map.new<u32, Vec<i64>>(), run: Map.new<u32, u32>(), quiet: Map.new<u32, bool>(),
+        arms: Map.new<u64, u64>(), done: Map.new<u64, bool>(), calls: Map.new<u32, i64>(),
+    }
+}
+
+/// Whether a job's code is covered, and by a record of its own. An eval that is not to be covered still has methods that count
+/// when it says it is part of a covered file. The start of rb_iseq_new_top and of prepare_iseq_build.
+fn Vm.cover_job(vm: Vm, job: Job) -> (bool, bool) {
+    if !vm.evals.cover.on { return (false, false) }
+    let known = vm.evals.cover.by.contains(std.text.from_utf8_lossy(job.path))
+    if job.kind == T_MAIN || job.kind == T_TOP && job.label.len() == 0 { return (true, true) }
+    if job.kind == T_EVAL {
+        let given = !std.text.from_utf8_lossy(job.path).starts_with("(eval at ")
+        if vm.evals.cover.mode & COVER_EVAL == 0 || !given { return (known && vm.evals.cover.mode & COVER_METHODS != 0, false) }
+        return (true, !known)
+    }
+    (known, false)
+}
+/// Note what was compiled: `first` is the image's number of its first piece.
+fn Vm.cover_file(mut vm: Vm, mut c: Comp, job: Job, first: u64, own: bool) {
+    let mode = vm.evals.cover.mode
+    let name = std.text.from_utf8_lossy(job.path)
+    if own {
+        let end = if c.data_at == 0 { job.src.len() } else { c.data_at - 1 }
+        while c.data_at != 0 && end < job.src.len() && job.src[end] != '\n' { end = end + 1 }
+        let n: i64 = 0
+        for i in 0..end { if job.src[i] == '\n' { n = n + 1 } }
+        if end > 0 && job.src[end - 1] != '\n' { n = n + 1 }
+        if job.kind == T_EVAL { n = n + job.line - 1 }
+        if n < 0 { return }
+        let lines: Vec<i64> = if mode & COVER_ONCE != 0 { [] } else { Vec.filled<i64>(n.to_u64(), -1) }
+        vm.evals.cover.files.push(Covered { path: job.path.clone(), enc: job.path_enc, lines, forks: [], counts: [] })
+        vm.evals.cover.by.insert(name.clone(), vm.evals.cover.files.len() - 1)
+    }
+    let f = vm.evals.cover.by.lookup(name) ?? 0
+    let methods_only = job.kind == T_EVAL && mode & COVER_EVAL == 0
+    for k in 0..vm.im.iseqs.len() - first {
+        let i = (first + k).to_u32()
+        vm.evals.cover.codes.insert(i, f)
+        let top = c.traces[k][0].to_u64()
+        if top != 0 { let at = c.place_of(top); vm.evals.cover.places.insert(i, move at) }
+        if methods_only { vm.evals.cover.quiet.insert(i, true) }
+        if methods_only || mode & (COVER_LINES | COVER_ONCE) != COVER_LINES { continue }
+        let q = vm.im.iseq(i)
+        for x in q.stops {
+            if x & STOP_LINE == 0 { continue }
+            let line: i64 = 0
+            let j: u64 = 0
+            while j < q.lines.len() && q.lines[j] <= x & STOP_START - 1 { line = q.lines[j + 1].to_i32().to_i64(); j = j + 2 }
+            if line > 0 && line.to_u64() <= vm.evals.cover.files[f].lines.len() { vm.evals.cover.files[f].lines[line.to_u64() - 1] = 0 }
+        }
+    }
+    if methods_only { return }
+    let forks: Vec<Fork> = []
+    for (n, kind) in c.bases.clone() { let place = c.place_of(n); forks.push(Fork { kind: kind.clone(), place, arms: [] }) }
+    let start = vm.evals.cover.files[f].counts.len()
+    for (base, _, what, n) in c.arms.clone() {
+        let place = c.place_of(n)
+        forks[base].arms.push((what.clone(), place, vm.evals.cover.files[f].counts.len()))
+        vm.evals.cover.files[f].counts.push(0)
+    }
+    vm.evals.cover.files[f].forks.append_move(move forks)
+    for (number, pc, arm) in c.arms_at { vm.evals.cover.arms.insert(first + number << 32 | pc, start + arm) }
+}
+fn Comp.place_of(mut c: Comp, n: u64) -> Vec<i64> {
+    let (from, to) = c.spans[n]
+    let (l1, c1) = c.line_column(from)
+    let (l2, c2) = c.line_column(to)
+    [l1, c1, l2, c2]
+}
+
+/// Code that is about to be marked, by both its numbers. Whether it is covered.
+fn Vm.cover_code(mut vm: Vm, s: u64, i: u32) -> bool {
+    if !vm.evals.cover.codes.contains(i) { return false }
+    vm.evals.cover.run.insert(s.to_u32(), i)
+    true
+}
+/// Whether something is counted at an instruction.
+fn Vm.cover_wants(vm: Vm, s: u64, at: u64) -> bool {
+    if vm.evals.cover.run.lookup(s.to_u32()) is .Some(i) {
+        let key = i.to_u64() << 32 | at
+        let stop = vm.stop_at(s, at)
+        if at == 0 || stop & STOP_START != 0 { return true }
+        if stop & STOP_LINE != 0 { return !vm.evals.cover.done.contains(key) || vm.evals.cover.arms.contains(key) }
+        return vm.evals.cover.arms.contains(key)
+    }
+    false
+}
+/// Count what starts at an instruction.
+fn Vm.cover_hit(mut vm: Vm, fi: u64, s: u64, at: u64) {
+    let i = vm.evals.cover.run.lookup(s.to_u32()) ?? 0
+    if i == 0 { return }
+    let f = vm.evals.cover.codes.lookup(i) ?? 0
+    let mode = vm.evals.cover.mode
+    let key = i.to_u64() << 32 | at
+    if mode & COVER_METHODS != 0 && vm.body_starts(s, at) {
+        let m = vm.frames[fi].meth
+        let is_method = vm.iseqs[s].kind.to_u64() == T_METHOD || m != 0 && vm.iseqs[s].kind.to_u64() == T_BLOCK && vm.cover_block(m, i)
+        if is_method { let n = vm.evals.cover.calls.lookup(m) ?? 0; vm.evals.cover.calls.insert(m, n + 1) }
+    }
+    if vm.evals.cover.quiet.contains(i) { return }
+    if mode & COVER_LINES != 0 && vm.stop_at(s, at) & STOP_LINE != 0 {
+        let line = vm.line_of(s.to_u32(), at.to_u32() + 1).to_i32().to_i64()
+        if mode & COVER_ONCE != 0 {
+            if !vm.evals.cover.done.contains(key) { vm.evals.cover.done.insert(key, true); vm.evals.cover.files[f].lines.push(line) }
+        } else if line > 0 && line.to_u64() <= vm.evals.cover.files[f].lines.len() && vm.evals.cover.files[f].lines[line.to_u64() - 1] >= 0 {
+            vm.evals.cover.files[f].lines[line.to_u64() - 1] = vm.evals.cover.files[f].lines[line.to_u64() - 1] + 1
+        }
+    }
+    if vm.evals.cover.arms.lookup(key) is .Some(n) { let k = n; vm.evals.cover.files[f].counts[k] = vm.evals.cover.files[f].counts[k] + 1 }
+}
+/// Whether a method is made of this block.
+fn Vm.cover_block(vm: Vm, m: u32, i: u32) -> bool { vm.cover_body(m) == i.to_u64() + 1 }
+/// The number of a method's code plus one, or 0.
+fn Vm.cover_body(vm: Vm, m: u32) -> u64 {
+    let d = vm.methods[m.to_u64()]
+    match d.how {
+        .Code => d.a.to_u64() + 1,
+        .Proc => if kind(d.val) == K_PROC && vm.prcs[slot(d.val)].native == 0 { vm.prcs[slot(d.val)].iseq.to_u64() + 1 } else { 0 },
+        _ => 0,
+    }
+}
+
+/// rb: RubyVM::FrozenCore.__cover_setup/1
+fn cover_setup(mut vm: Vm, a: Args) -> u64 { vm.evals.cover = Counting.new(); vm.evals.cover.on = true; vm.evals.cover.mode = to_int(vm.st[a.at + 1]).to_u32(); NIL }
+/// rb: RubyVM::FrozenCore.__cover_run/1
+fn cover_run(mut vm: Vm, a: Args) -> u64 needs { Os } { vm.evals.cover.running = truthy(vm.st[a.at + 1]); vm.remark(); NIL }
+/// rb: RubyVM::FrozenCore.__cover_reset/0
+fn cover_reset(mut vm: Vm, a: Args) -> u64 needs { Os } { vm.evals.cover = Counting.new(); vm.remark(); NIL }
+/// Start counting from 0 again.
+/// rb: RubyVM::FrozenCore.__cover_clear/0
+fn cover_clear(mut vm: Vm, a: Args) -> u64 {
+    let once = vm.evals.cover.mode & COVER_ONCE != 0
+    for f in 0..vm.evals.cover.files.len() {
+        if once { vm.evals.cover.files[f].lines = [] }
+        for i in 0..vm.evals.cover.files[f].lines.len() { if vm.evals.cover.files[f].lines[i] > 0 { vm.evals.cover.files[f].lines[i] = 0 } }
+        for i in 0..vm.evals.cover.files[f].counts.len() { vm.evals.cover.files[f].counts[i] = 0 }
+    }
+    vm.evals.cover.calls = Map.new<u32, i64>()
+    NIL
+}
+fn Vm.place_row(mut vm: Vm, place: Vec<i64>) -> u64 { let l: Vec<u64> = []; for x in place { l.push(int(x)) }; vm.arr_new(move l) }
+/// The counts so far, a row for each file: its path, lines, forks and methods. A fork is its kind, its place, and rows of a name, a
+/// place and a count; a method its class, its name, its place and a count.
+/// rb: RubyVM::FrozenCore.__cover_peek/0
+fn cover_peek(mut vm: Vm, a: Args) -> u64 {
+    let rows: Vec<u64> = []
+    let order: Vec<u64> = []
+    for (_, f) in vm.evals.cover.by.entries() { order.push(f) }
+    // The methods, those that share their code and class with another name under the first.
+    let calls: Map<u32, i64> = Map.new<u32, i64>()
+    if vm.evals.cover.mode & COVER_METHODS != 0 {
+        for (m, n) in vm.evals.cover.calls.entries() {
+            let d = vm.methods[m.to_u64()]
+            let to = m
+            if d.root != 0 {
+                let body = vm.cover_body(m)
+                let i = m
+                while i > 0 { i = i - 1; if vm.methods[i.to_u64()].root == 0 && vm.methods[i.to_u64()].name == d.root && vm.cover_body(i) == body { to = i; break } }
+            }
+            calls.insert(to, (calls.lookup(to) ?? 0) + n)
+        }
+    }
+    for f in order {
+        let path = { let b = vm.evals.cover.files[f].path.clone(); let enc = vm.evals.cover.files[f].enc; vm.str_with(move b, enc) }
+        let lines: Vec<u64> = []
+        for x in vm.evals.cover.files[f].lines { lines.push(if x < 0 { NIL } else { int(x) }) }
+        let lines_v = vm.arr_new(move lines)
+        let forks: Vec<u64> = []
+        for i in 0..vm.evals.cover.files[f].forks.len() {
+            let arms: Vec<u64> = []
+            for (what, place, n) in vm.evals.cover.files[f].forks[i].arms.clone() {
+                let name = sym(vm.name_id(what))
+                let at = vm.place_row(place)
+                let row = vm.arr_new([name, at, int(vm.evals.cover.files[f].counts[n])])
+                arms.push(row)
+            }
+            let kind = vm.evals.cover.files[f].forks[i].kind.clone()
+            let name = sym(vm.name_id(kind))
+            let place = vm.evals.cover.files[f].forks[i].place.clone()
+            let at = vm.place_row(place)
+            let list = vm.arr_new(move arms)
+            let row = vm.arr_new([name, at, list])
+            forks.push(row)
+        }
+        let forks_v = vm.arr_new(move forks)
+        let meths: Vec<u64> = []
+        if vm.evals.cover.mode & COVER_METHODS != 0 {
+            for m in 0..vm.methods.len() {
+                let body = vm.cover_body(m.to_u32())
+                if body == 0 || vm.methods[m].root != 0 || (vm.evals.cover.codes.lookup((body - 1).to_u32()) ?? 18446744073709551615) != f { continue }
+                if vm.evals.cover.places.lookup((body - 1).to_u32()) is .Some(p) {
+                    let place = p.clone()
+                    let at = vm.place_row(place)
+                    let row = vm.arr_new([cls_val(vm.methods[m].owner), sym(vm.methods[m].name), at, int(calls.lookup(m.to_u32()) ?? 0)])
+                    meths.push(row)
+                }
+            }
+        }
+        let meths_v = vm.arr_new(move meths)
+        let row = vm.arr_new([path, lines_v, forks_v, meths_v])
+        rows.push(row)
+    }
+    vm.arr_new(move rows)
+}

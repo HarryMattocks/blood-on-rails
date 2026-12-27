@@ -131,6 +131,15 @@ fn text_mark(b: [u8]) -> Vec<u8> {
     out
 }
 
+/// How often constants changed and thereby what is known of them was dropped, how many classes there are, and how many instance
+/// variables their objects have places for.
+/// rb: RubyVM::FrozenCore.__vm_stat/0
+fn vm_stat(mut vm: Vm, a: Args) -> u64 {
+    let n: u64 = 0
+    for c in vm.classes { n = n + c.shape.len() }
+    vm.arr_new([int(vm.fast.const_epoch.to_i64()), int(vm.classes.len().to_i64()), int(n.to_i64())])
+}
+
 // ---------- showing ----------
 
 /// Compile a text again as CRuby would, and tell what came of it: (its compile's number, or nil for a plain file, then the text,

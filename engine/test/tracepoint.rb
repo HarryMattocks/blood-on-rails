@@ -114,3 +114,7 @@ begin
 rescue NameError => e
   puts e.message
 end
+def a1(x, y = 1, k: x.to_s) = 1
+l1 = ->(x, y = 2, k: 3) { 5 }
+t1 = TracePoint.new(:call, :b_call) { |tp| p [tp.event, tp.lineno, %i[x y k].map { |v| tp.binding.local_variable_get(v) }] if tp.binding.local_variable_defined?(:x) }
+t1.enable { a1(1); a1(1, 2); a1(1, 2, k: 3); l1.(1); l1.(1, 2, k: 4) }

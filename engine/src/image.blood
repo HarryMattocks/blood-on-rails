@@ -13,7 +13,8 @@ pub struct Iseq {
     lead: u32, opts: Vec<u32>, rest: u32, posts: u32, post_at: u32,
     keys: Vec<Key>, required: u32, kwbits: u32, kwrest: u32, block: u32, flags: u32,
     names: Vec<u32>, code: Vec<u32>, catches: Vec<Catch>, lines: Vec<u32>,
-    /// Where lines (STOP_LINE) and the bodies of rescues (STOP_RESCUE) start.
+    /// Where lines (STOP_LINE) and the bodies of rescues (STOP_RESCUE) start, and the body after the parameters' defaults
+    /// (STOP_START) unless that is at 0.
     stops: Vec<u32>,
     /// The engine's own Ruby, not the program's.
     own: bool,
@@ -41,6 +42,7 @@ pub struct Image {
     packs: Vec<Pack>,
 }
 pub const MORE: u32 = 2147483648
+pub const STOP_START: u32 = 536870912
 pub const STOP_LINE: u32 = 1073741824
 pub const STOP_RESCUE: u32 = 2147483648
 

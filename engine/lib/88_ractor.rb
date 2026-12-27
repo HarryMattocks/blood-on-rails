@@ -118,7 +118,7 @@ class Ractor
       raise Error, "can not make shareable object for #{obj}" unless __sharable_kind?(obj)
 
       unless Kernel.instance_method(:frozen?).bind_call(obj)
-        obj.freeze
+        obj.__send__(:freeze)
         raise Error, "#freeze does not freeze object correctly" unless Kernel.instance_method(:frozen?).bind_call(obj)
       end
       seen[obj] = true

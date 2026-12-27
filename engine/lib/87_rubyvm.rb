@@ -196,7 +196,69 @@ module RubyVM::AbstractSyntaxTree
   end
 end
 
+class RubyVM
+  DEFAULT_PARAMS = { thread_vm_stack_size: 1_048_576, thread_machine_stack_size: 1_048_576, fiber_vm_stack_size: 131_072,
+                     fiber_machine_stack_size: 524_288 }.freeze
+  OPTS = ["direct threaded code", "operands unification", "inline method cache"]
+  INSTRUCTION_NAMES = %w[
+    nop getlocal setlocal getblockparam setblockparam getblockparamproxy getspecial setspecial
+    getinstancevariable setinstancevariable getclassvariable setclassvariable opt_getconstant_path getconstant setconstant getglobal
+    setglobal putnil putself putobject putspecialobject putstring concatstrings anytostring
+    toregexp intern newarray newarraykwsplat duparray duphash expandarray concatarray
+    splatarray splatkw newhash newrange pop dup dupn swap
+    opt_reverse topn setn adjuststack defined definedivar checkmatch checkkeyword
+    checktype defineclass definemethod definesmethod send opt_send_without_block objtostring opt_str_freeze
+    opt_nil_p opt_str_uminus opt_newarray_send invokesuper invokeblock leave throw jump
+    branchif branchunless branchnil once opt_case_dispatch opt_plus opt_minus opt_mult
+    opt_div opt_mod opt_eq opt_neq opt_lt opt_le opt_gt opt_ge
+    opt_ltlt opt_and opt_or opt_aref opt_aset opt_aset_with opt_aref_with opt_length
+    opt_size opt_empty_p opt_succ opt_not opt_regexpmatch2 invokebuiltin opt_invokebuiltin_delegate opt_invokebuiltin_delegate_leave
+    getlocal_WC_0 getlocal_WC_1 setlocal_WC_0 setlocal_WC_1 putobject_INT2FIX_0_ putobject_INT2FIX_1_
+  ].then { |names| names + names.map { |name| "trace_#{name}" } }.each(&:freeze).freeze
+
+  # The engine has no compiler of its own to machine code, so these are as in a Ruby that has them turned off.
+  module YJIT
+    class << self
+      def enabled? = false
+      def enable(stats: false) = false
+      def stats_enabled? = false
+      def trace_exit_locations_enabled? = false
+      def runtime_stats(context: false) = nil
+      def stats_string = +""
+      def exit_locations = nil
+      def reset_stats! = nil
+      def code_gc = nil
+      def simulate_oom! = nil
+      def disasm(iseq) = nil
+      def insns_compiled(iseq) = nil
+
+      def dump_exit_locations(filename)
+        raise ArgumentError, "--yjit-trace-exits must be enabled to use dump_exit_locations."
+      end
+    end
+  end
+
+  module RJIT
+    class << self
+      def enabled? = false
+      def enable = nil
+    end
+  end
+end
+
 class << RubyVM
+  undef_method :new
+
+  def stat(what = (none = true; nil))
+    invalid, names, shapes = RubyVM::FrozenCore.__vm_stat
+    all = { constant_cache_invalidations: invalid, constant_cache_misses: 0, global_cvar_state: names, next_shape_id: shapes, shape_cache_size: 0 }
+    return all if none
+    return all.fetch(what) { raise ArgumentError, "unknown key: #{what}" } if Symbol === what
+    return what.update(all) if Hash === what
+
+    raise TypeError, "non-hash or symbol given"
+  end
+
   def keep_script_lines = @__keep_script_lines || false
 
   def keep_script_lines=(on)
