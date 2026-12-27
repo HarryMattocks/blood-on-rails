@@ -3,10 +3,20 @@
 namespace rb
 
 /// Code compiled before: what it was compiled in, from what text, and where it is among the image's code.
-struct Past { up: u32, kind: u64, line: i64, frozen: i8, enc: u8, path: Vec<u8>, src: Vec<u8>, iseq: u32, cautions: Vec<(i64, str, bool)> }
+/// Its pieces are `count` of them from number `first`, in the order the compiler makes them. Code from a binary has no text here.
+/// A binary may hold a method only: `skip` is how many pieces of its text came before.
+struct Past { job: Job, first: u32, count: u32, skip: u32, lost: bool, cautions: Vec<(i64, str, bool)> }
+/// A text to compile, and how: `chain` is the code around it, innermost first, `label` a name other than the usual one, `real`
+/// the full path to say it has, and `bits` the options only RubyVM::InstructionSequence shows.
+pub struct Job {
+    src: Vec<u8>, enc: u8, path: Vec<u8>, path_enc: u8, line: i64, kind: u64, chain: Vec<u32>,
+    label: str = "", real: Option<Vec<u8>> = .None, frozen: i8 = -1, modes: u8 = 0, bits: i64 = 0,
+}
 
 pub struct Evals {
     comp: Option<Comp>, past: Vec<Past>, at: Map<u64, Vec<u32>>,
+    /// The full paths of code that was given one, by the number of its path's text.
+    reals: Map<u32, str>,
     /// Compile the program's files even when the image has them, to test the compiler (BOR_COMPILE=1).
     always: bool, started: bool,
     /// Some scope has a `look`.
@@ -24,7 +34,7 @@ pub struct Evals {
     /// TOPLEVEL_BINDING, and the code of the main script, whose variables it takes on.
     top: u64 = NIL, top_code: u32 = NO_NAMES,
 }
-pub fn Evals.new() -> Evals { Evals { comp: .None, past: [], at: Map.new<u64, Vec<u32>>(), always: false, started: false, looking: false, tracing: Tracing.new(), watched: Map.new<u32, bool>(), named: Map.new<u32, bool>() } }
+pub fn Evals.new() -> Evals { Evals { comp: .None, past: [], at: Map.new<u64, Vec<u32>>(), reals: Map.new<u32, str>(), always: false, started: false, looking: false, tracing: Tracing.new(), watched: Map.new<u32, bool>(), named: Map.new<u32, bool>() } }
 
 /// No code: the `iseq` of an Env whose variables have no names.
 pub const NO_NAMES: u32 = 4294967295
@@ -39,90 +49,98 @@ pub const NO_NAMES: u32 = 4294967295
 
 /// Compile text as code of kind T_EVAL, T_TOP or T_MAIN, seeing the variables of `env`. Returns its number in `vm.iseqs`.
 fn Vm.compile(mut vm: Vm, src: u64, path: u64, line: i64, kind: u64, env: u64) -> u32 needs { Os } fails { Rb } {
-    let up = if env == NIL { NO_NAMES } else { vm.envs[slot(env)].iseq }
-    let text = vm.strs[slot(src)].b.clone()
-    let enc = vm.strs[slot(src)].enc
-    let file = vm.strs[slot(path)].b.clone()
-    let key = mix_text(mix_text(up.to_u64() * 31 + kind, text), file) ^ line.to_u64()
+    let chain: Vec<u32> = []
+    let e = env
+    while e != NIL { chain.push(vm.envs[slot(e)].iseq); e = vm.envs[slot(e)].up }
+    let i = vm.compile_job(src, path, Job {
+        src: vm.strs[slot(src)].b.clone(), enc: vm.strs[slot(src)].enc, path: vm.strs[slot(path)].b.clone(), path_enc: vm.strs[slot(path)].enc,
+        line, kind, chain, frozen: vm.evals.frozen, modes: if kind == T_MAIN { vm.evals.modes } else { 0 },
+    })?
+    vm.iseq(i)
+}
+/// The same for any job. Returns its number in the image.
+pub fn Vm.compile_job(mut vm: Vm, src: u64, path: u64, move job: Job) -> u32 needs { Os } fails { Rb } {
+    let up = if job.chain.len() == 0 { NO_NAMES } else { job.chain[0] }
+    let label: [u8] = job.label
+    let key = mix_text(mix_text(mix_text(up.to_u64() * 31 + job.kind, job.src), job.path), label) ^ job.line.to_u64()
     if vm.evals.at.lookup(key) is .Some(list) {
         for i in list {
             let p = vm.evals.past[i.to_u64()]
-            if p.up == up && p.kind == kind && p.line == line && p.enc == enc && std.bytes.eq(p.src, text) && std.bytes.eq(p.path, file) {
-                let s = p.iseq
-                if p.cautions.len() > 0 { let list = p.cautions.clone(); vm.say_cautions(file, list)? }
-                return s
+            let a = p.job
+            let near = if a.chain.len() > 0 { a.chain[0] } else { NO_NAMES }
+            if near == up && a.kind == job.kind && a.line == job.line && a.enc == job.enc && a.frozen == job.frozen && a.bits == job.bits && a.label == job.label
+                && std.bytes.eq(a.src, job.src) && std.bytes.eq(a.path, job.path) && a.real == job.real {
+                let first = p.first
+                if p.cautions.len() > 0 { let list = p.cautions.clone(); vm.say_cautions(job.path, list)? }
+                return first
             }
         }
     }
-    if !enc_ascii(enc) { vm.raise("ArgumentError", "ASCII incompatible encoding: ${enc_name(enc)}")? }
+    if !enc_ascii(job.enc) { vm.raise("ArgumentError", "ASCII incompatible encoding: ${enc_name(job.enc)}")? }
     let c = vm.evals.comp.take() ?? Comp.new(vm.im)
-    c.begin(text.clone(), file, vm.strs[slot(path)].enc, line, enc)
-    c.filed = kind != T_EVAL
+    let code = vm.set_out(mut c, job, Style.plain(), false)
+    let patterns = c.check_patterns()
+    if code == 0 || patterns.len() > 0 { vm.refuse(move c, move patterns, job.enc, path)?; return 0 }
+    let first = vm.im.iseqs.len()
+    vm.adopt(mut c)
+    if job.kind == T_MAIN { vm.evals.data = c.data_at; vm.evals.enc = c.enc }
+    let cautions = c.cautions.clone()
+    // The state of a flip-flop is that of one eval, so its code is not used for another.
+    let once = job.kind == T_EVAL && c.flips > 0
+    if once { vm.evals.flips = vm.evals.flips + c.flips }
+    vm.evals.comp = .Some(move c)
+    let file = job.path.clone()
+    let evaluated = job.kind == T_EVAL
+    let n = vm.evals.past.len().to_u32()
+    vm.evals.past.push(Past { job: move job, first: first.to_u32(), count: (vm.im.iseqs.len() - first).to_u32(), skip: 0, lost: false, cautions: cautions.clone() })
+    if !once {
+        let same = vm.evals.at.lookup(key) ?? []
+        let more = same.clone()
+        more.push(n)
+        vm.evals.at.insert(key, move more)
+    }
+    if vm.evals.tracing.wanted & EV_COMPILED != 0 { vm.compiled(src, evaluated)? }
+    if cautions.len() > 0 { vm.say_cautions(file, cautions)? }
+    code.to_u32() - 1
+}
+/// Hand a job to the compiler, with the instructions CRuby would have if it is only told of. Returns its number plus one, or 0.
+fn Vm.set_out(mut vm: Vm, mut c: Comp, job: Job, how: Style, told: bool) -> u64 needs { Os } {
+    c.begin(job.src.clone(), job.path, job.path_enc, job.line, job.enc)
+    if job.real is .Some(real) {
+        let both = job.path.clone()
+        both.push(0)
+        append(mut both, real)
+        c.filing = c.text(both, job.path_enc | REAL)
+    }
+    c.filed = job.kind != T_EVAL
     c.flips = 0
-    c.flip_base = if kind == T_EVAL { vm.evals.flips } else { 0 }
+    c.flip_base = if job.kind == T_EVAL { vm.evals.flips } else { 0 }
     let around: Vec<Vec<Vec<u8>>> = []
-    let name = if kind == T_MAIN { "<main>" } else { "<top (required)>" }
-    let id = c.id(name)
-    if kind == T_EVAL {
-        let chain: Vec<u64> = []
-        let e = env
-        while e != NIL { chain.push(slot(e)); e = vm.envs[slot(e)].up }
+    let name = if job.kind == T_MAIN { "<main>" } else { "<top (required)>" }
+    let id = c.id(if job.label.len() > 0 { job.label } else { name })
+    if job.kind == T_EVAL {
         id = c.id("<main>")
-        while chain.len() > 0 {
-            let s = vm.envs[chain[chain.len() - 1]].iseq
-            chain.truncate(chain.len() - 1)
+        let i = job.chain.len()
+        while i > 0 {
+            i = i - 1
+            let s = job.chain[i]
             around.push(vm.outer_scope(mut c, s))
             if s != NO_NAMES { id = c.scopes[c.s].name }
         }
         // The last list is for the text's own.
         around.push([])
     }
-    c.frozen = vm.evals.frozen == 1
-    c.traced = vm.evals.traced || truthy(vm.global_plain("$$DEBUG"))
-    c.modes = if kind == T_MAIN { vm.evals.modes } else { 0 }
-    let root = c.parse(vm.evals.frozen, kind == T_MAIN, around, kind == T_EVAL)
-    let code = c.program(root, id, kind, if kind == T_EVAL { line } else { 1 })
-    let patterns = c.check_patterns()
-    if code == 0 || patterns.len() > 0 {
-        c.calls = []
-        c.iseqs = []
-        let lacking = c.lacking.clone()
-        let stop = if c.bad.len() > 0 { c.bad[0].0 } else { 9223372036854775807 }
-        let before: Vec<(i64, str, bool)> = []
-        for (at, w, quiet) in c.cautions { if at <= stop { before.push((at, w.clone(), quiet)) } }
-        let (class, said) = if c.bad.len() > 0 { c.complaint() } else if patterns.len() > 0 { ("SyntaxError", move patterns) } else { ("NotImplementedError", std.bytes.of_str("engine: $lacking")) }
-        vm.evals.comp = .Some(move c)
-        vm.say_cautions(file, before)?
-        let e = vm.obj_new(vm.class_named(class))
-        vm.hold(e)
-        let t = vm.str_own(move said)
-        vm.strs[slot(t)].enc = enc
-        vm.iv_put(e, vm.n.at_message, t)
-        if class == "SyntaxError" { let at_path = vm.intern("@__path"); vm.iv_put(e, at_path, path) }
-        let _ = vm.raise_value(e)?
-        return 0
-    }
-    vm.adopt(mut c)
-    if kind == T_MAIN { vm.evals.data = c.data_at; vm.evals.enc = c.enc }
-    let cautions = c.cautions.clone()
-    // The state of a flip-flop is that of one eval, so its code is not used for another.
-    let once = kind == T_EVAL && c.flips > 0
-    if once { vm.evals.flips = vm.evals.flips + c.flips }
-    vm.evals.comp = .Some(move c)
-    let s = vm.iseq(code.to_u32() - 1)
-    if vm.evals.tracing.wanted & EV_COMPILED != 0 { vm.compiled(src, kind == T_EVAL)? }
-    if once { vm.say_cautions(file, cautions)?; return s }
-    let say = cautions.clone()
-    let named = file.clone()
-    let n = vm.evals.past.len().to_u32()
-    vm.evals.past.push(Past { up, kind, line, frozen: -1, enc, path: move file, src: move text, iseq: s, cautions: move cautions })
-    let same = vm.evals.at.lookup(key) ?? []
-    let more = same.clone()
-    more.push(n)
-    vm.evals.at.insert(key, move more)
-    if say.len() > 0 { vm.say_cautions(named, say)? }
-    s
+    c.frozen = job.frozen == 1
+    c.traced = !told && (vm.evals.traced || truthy(vm.global_plain("$$DEBUG")))
+    c.modes = job.modes
+    c.telling = told
+    c.spanning = told
+    c.how = how
+    let root = c.parse(job.frozen, job.kind == T_MAIN, around, job.kind == T_EVAL)
+    c.program(root, id, job.kind, if job.kind == T_EVAL || job.label.len() > 0 { job.line } else { 1 })
 }
+/// In the number of a text's encoding: a full path follows it after a zero byte. Only the compiler has texts like this.
+const REAL: u8 = 128
 
 /// Tell a TracePoint about new code.
 fn Vm.compiled(mut vm: Vm, src: u64, evaluated: bool) needs { Os } fails { Rb } {
@@ -169,6 +187,14 @@ fn Vm.say_cautions(mut vm: Vm, path: [u8], list: Vec<(i64, str, bool)>) needs { 
 /// Get ready to compile `src`.
 pub fn Comp.begin(mut c: Comp, move src: Vec<u8>, path: [u8], path_enc: u8, line: i64, enc: u8) {
     c.path = c.text(path, path_enc)
+    c.filing = c.path
+    c.telling = false
+    c.spanning = false
+    c.how = Style.plain()
+    c.told = []
+    c.traces = []
+    c.cases = []
+    c.paths = []
     c.src = move src
     c.first = line
     c.enc = enc
@@ -215,8 +241,14 @@ fn Vm.outer_scope(vm: Vm, mut c: Comp, s: u32) -> Vec<Vec<u8>> {
 fn Vm.adopt(mut vm: Vm, mut c: Comp) {
     while c.strs_out < c.strs.len() {
         let r = c.strs.row(c.strs_out)
-        vm.im.strings.push((MORE | vm.im.more.len().to_u32(), (r.len() - 1).to_u32(), r[0].to_u32()))
-        append(mut vm.im.more, r[1..r.len()])
+        let len = r.len() - 1
+        if r[0] & REAL != 0 {
+            len = 0
+            while r[len + 1] != 0 { len = len + 1 }
+            vm.evals.reals.insert(vm.im.strings.len().to_u32(), std.text.from_utf8_lossy(r[len + 2..r.len()]))
+        }
+        vm.im.strings.push((MORE | vm.im.more.len().to_u32(), len.to_u32(), (r[0] & ~REAL).to_u32()))
+        append(mut vm.im.more, r[1..len + 1])
         vm.sym_of.push(0)
         c.strs_out = c.strs_out + 1
     }
@@ -563,6 +595,7 @@ pub fn Vm.file_code(mut vm: Vm, path: str) -> Option<u32> needs { Os } fails { R
 }
 fn Vm.code_of(mut vm: Vm, path: str, first: bool) -> Option<u32> needs { Os } fails { Rb } {
     vm.evals.started = true
+    if !first { if vm.asked_code(path)? is .Some(i) { return .Some(vm.iseq(i)) } }
     if !vm.evals.always { if vm.im.scripts.lookup_str(path) is .Some(s) { return .Some(vm.iseq(s)) } }
     let bytes: Vec<u8> = []
     let found = try { bytes = std.sys.Fs.read(path)?; true } catch { _ => false }
@@ -710,12 +743,21 @@ fn core_run_main(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 /// rb: RubyVM::FrozenCore.__frozen_literals=/1
 fn core_frozen_literals(mut vm: Vm, a: Args) -> u64 { vm.evals.frozen = if truthy(vm.st[a.at + 1]) { 1 } else { 0 }; NIL }
 
+/// rb: RubyVM::FrozenCore.__frozen_literals/0
+fn core_literals_frozen(mut vm: Vm, a: Args) -> u64 { of_bool(vm.evals.frozen == 1) }
+
 /// rb: RubyVM::FrozenCore.__trace_literals/0
 fn core_trace_literals(mut vm: Vm, a: Args) -> u64 { vm.evals.traced = true; NIL }
 
 /// rb: RubyVM::FrozenCore.__set_global/2
 fn core_set_global(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.global_set(slot(vm.st[a.at + 1]).to_u32(), vm.st[a.at + 2])?; NIL }
 
+/// The full path of some code.
+pub fn Vm.path_of(vm: Vm, s: u64) -> str {
+    let i = vm.iseqs[s].path
+    if vm.evals.reals.lookup(i) is .Some(p) { return p.clone() }
+    vm.full_path(std.text.from_utf8_lossy(vm.im.text(i)))
+}
 /// The full path of a file whose path code was compiled with. The main script's is from before any chdir.
 pub fn Vm.full_path(vm: Vm, path: str) -> str {
     if path == vm.evals.given { if vm.evals.real is .Some(p) { return p.clone() } }

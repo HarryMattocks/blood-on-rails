@@ -65,6 +65,30 @@ pub const O_BRANCHUNLESS: u64 = 59
 pub const O_BRANCHNIL: u64 = 60
 pub const O_ONCE: u64 = 61
 
+// Instructions the engine never runs: what CRuby makes of others, for RubyVM::InstructionSequence to show.
+pub const O_GETLOCAL_0: u64 = 1000
+pub const O_GETLOCAL_1: u64 = 1001
+pub const O_SETLOCAL_0: u64 = 1002
+pub const O_SETLOCAL_1: u64 = 1003
+pub const O_PUT_0: u64 = 1004
+pub const O_PUT_1: u64 = 1005
+pub const O_CONST_PATH: u64 = 1006
+pub const O_CASE_DISPATCH: u64 = 1007
+pub const O_STR_FREEZE: u64 = 1008
+pub const O_STR_UMINUS: u64 = 1009
+pub const O_AREF_WITH: u64 = 1010
+pub const O_ASET_WITH: u64 = 1011
+pub const O_NEWARRAY_SEND: u64 = 1012
+pub const O_NEQ: u64 = 1013
+/// A send without a block, and from here on those with an instruction of their own, in the order of SPECIAL.
+pub const O_SEND_PLAIN: u64 = 1014
+/// Method and arguments: opt_length, opt_size, ...
+const SPECIAL: [(str, u64); 22] = [
+    ("length", 0), ("size", 0), ("empty?", 0), ("nil?", 0), ("succ", 0), ("!", 0), ("+", 1), ("-", 1), ("*", 1), ("/", 1), ("%", 1),
+    ("==", 1), ("=~", 1), ("<", 1), ("<=", 1), (">", 1), (">=", 1), ("<<", 1), ("[]", 1), ("&", 1), ("|", 1), ("[]=", 2),
+]
+pub const EV_RESCUED: u32 = 16384
+
 pub const CI_SPLAT: u64 = 1
 pub const CI_BLOCKARG: u64 = 2
 pub const CI_FCALL: u64 = 4
@@ -83,7 +107,26 @@ pub const CI_KW_SPLAT_MUT: u64 = 2048
 fn Comp.el(mut c: Comp, kind: u8, op: u64, line: i64, a: u64, b: u64, d: u64) -> u64 {
     c.els.push(El { kind, op, prev: 0, next: 0, line, a, b, c: d, hold: false, events: false })
     if c.spanning { while c.marks.len() < c.els.len() { c.marks.push(0) }; let i = c.els.len() - 1; c.marks[i] = c.now.to_u32() }
+    if c.telling { c.number_cache(kind, op, a) }
     c.els.len() - 1
+}
+
+/// The number of the cache an instruction has in CRuby.
+fn Comp.number_cache(mut c: Comp, kind: u8, op: u64, a: u64) {
+    let i = c.els.len() - 1
+    while c.slots.len() <= i { c.slots.push(0); c.events.push(0) }
+    c.slots[i] = 0
+    c.events[i] = 0
+    if kind != E_INSN { return }
+    let s = c.s
+    if op == O_GETINSTANCEVARIABLE || op == O_SETINSTANCEVARIABLE || op == O_DEFINEDIVAR { c.slots[i] = c.scopes[s].ivars.to_u32(); c.scopes[s].ivars = c.scopes[s].ivars + 1 }
+    if op == O_ONCE { c.slots[i] = c.scopes[s].onces.to_u32(); c.scopes[s].onces = c.scopes[s].onces + 1 }
+    if op == O_GETCLASSVARIABLE || op == O_SETCLASSVARIABLE {
+        let k: u64 = 0
+        while k < c.scopes[s].cvars.len() && c.scopes[s].cvars[k] != a { k = k + 1 }
+        if k == c.scopes[s].cvars.len() { c.scopes[s].cvars.push(a) }
+        c.slots[i] = k.to_u32()
+    }
 }
 
 /// An empty list. Its own element keeps the last one in `a`.
@@ -119,9 +162,31 @@ pub fn Comp.op2(mut c: Comp, l: u64, line: i64, op: u64, a: u64, b: u64) { let e
 pub fn Comp.op3(mut c: Comp, l: u64, line: i64, op: u64, a: u64, b: u64, d: u64) { let e = c.el(E_INSN, op, line, a, b, d); c.put(l, e) }
 /// A jump or branch to a label.
 pub fn Comp.jump(mut c: Comp, l: u64, line: i64, op: u64, to: u64) { c.els[to].a = c.els[to].a + 1; c.op1(l, line, op, to) }
-pub fn Comp.trace(mut c: Comp, l: u64) { c.trace_as(l, 0) }
+/// Where one of CRuby's events happens, by its number.
+pub fn Comp.trace(mut c: Comp, l: u64, event: u32) { c.trace_as(l, 0); if c.telling { let e = c.els[l].a; c.events[e] = event } }
+/// For Coverage: a branch of the node now compiled starts here. `node` is what it consists of, or 0 for that node itself,
+/// and `id` tells it from its other branches. compile.c's decl_branch_base and add_trace_branch_coverage.
+pub fn Comp.arm(mut c: Comp, l: u64, base: str, node: u64, id: u64, what: str) {
+    if !c.branching { return }
+    let b: u64 = 0
+    while b < c.bases.len() && c.bases[b].0 != c.now { b = b + 1 }
+    if b == c.bases.len() { c.bases.push((c.now, base.clone())) }
+    let i: u64 = 0
+    while i < c.arms.len() && !(c.arms[i].0 == b && c.arms[i].1 == id) { i = i + 1 }
+    let n = if node == 0 { c.now } else { node }
+    if i == c.arms.len() { c.arms.push((b, id, what.clone(), n)) }
+    let e = c.el(E_TRACE, 0, 0, 0, i + 1, 0)
+    c.put(l, e)
+    let to = c.spans[n].1
+    let line = c.line_at(if to & SAME_LINE != 0 { (to & ~SAME_LINE) - 1 } else { to }.to_u64())
+    c.op(l, line, O_NOP)
+}
 /// What comes next is where a line (STOP_LINE) or the body of a rescue (STOP_RESCUE) starts.
-pub fn Comp.trace_as(mut c: Comp, l: u64, what: u32) { let e = c.el(E_TRACE, 0, 0, what.to_u64(), 0, 0); c.put(l, e) }
+pub fn Comp.trace_as(mut c: Comp, l: u64, what: u32) {
+    let e = c.el(E_TRACE, 0, 0, what.to_u64(), 0, 0)
+    c.put(l, e)
+    if c.telling { c.events[e] = if what & STOP_LINE != 0 { EV_LINE } else { 0 } | if what & STOP_RESCUE != 0 { EV_RESCUED } else { 0 } }
+}
 /// Bring the stack back to its depth at a label, or to nothing for 0.
 pub fn Comp.adjust(mut c: Comp, l: u64, line: i64, to: u64) {
     if to != 0 { c.els[to].hold = true }
@@ -193,15 +258,20 @@ pub fn Comp.only_step(c: Comp, l: u64) -> u64 {
 
 fn jumps(op: u64) -> bool { op >= O_JUMP && op <= O_BRANCHNIL }
 
+/// What `slots` has for the labels a rescue covers code from and to.
+pub const RESCUE_FROM: u32 = 1
+pub const RESCUE_TO: u32 = 2
+
 /// Where a jump lands. The trace points on the way there now belong to that instruction.
 fn Comp.lands(mut c: Comp, e: u64) -> u64 {
     let i = c.els[c.els[e].a].next
     let events = false
+    let what: u32 = 0
     while i != 0 && c.els[i].kind != E_INSN && c.els[i].kind != E_ADJUST {
-        if c.els[i].kind == E_TRACE { events = true }
+        if c.els[i].kind == E_TRACE { events = true; if c.telling { what = what | c.events[i] } }
         i = c.els[i].next
     }
-    if events && c.els[i].kind == E_INSN { c.els[i].events = true }
+    if events && c.els[i].kind == E_INSN { c.els[i].events = true; if c.telling { c.events[i] = c.events[i] | what } }
     i
 }
 
@@ -333,6 +403,7 @@ fn Comp.tidy_jump(mut c: Comp, e: u64) -> bool {
             c.els[e].line = c.els[to].line
             if c.spanning { c.marks[e] = c.marks[to] }
             c.els[e].events = c.els[to].events
+            if c.telling { c.events[e] = c.events[to] }
             return true
         }
         let before = c.els[e].prev
@@ -353,6 +424,7 @@ fn Comp.tidy_jump(mut c: Comp, e: u64) -> bool {
                 c.els[before].line = c.els[e].line
                 if c.spanning { c.marks[before] = c.marks[e] }
                 c.els[before].events = false
+                if c.telling { c.events[before] = 0 }
             }
         }
         if !c.drop_dead(c.els[e].next) { return true }
@@ -561,7 +633,10 @@ fn Comp.depth_after(c: Comp, e: El, sp: i64) -> i64 {
         O_CONCATARRAY => -1, O_NEWHASH => 1 - a, O_NEWRANGE => -1, O_POP => -1, O_DUP => 1, O_DUPN => a, O_TOPN => 1, O_ADJUSTSTACK => -a,
         O_DEFINEDIVAR => 1, O_CHECKMATCH => -1, O_CHECKKEYWORD => 1, O_DEFINECLASS => -1, O_DEFINESMETHOD => -1,
         O_SEND => c.taken(e.a), O_INVOKESUPER => c.taken(e.a), O_INVOKEBLOCK => c.taken(e.a) + 1,
-        O_BRANCHIF => -1, O_BRANCHUNLESS => -1, O_BRANCHNIL => -1, O_ONCE => 1, _ => 0,
+        O_BRANCHIF => -1, O_BRANCHUNLESS => -1, O_BRANCHNIL => -1, O_ONCE => 1,
+        O_GETLOCAL_0 => 1, O_GETLOCAL_1 => 1, O_SETLOCAL_0 => -1, O_SETLOCAL_1 => -1, O_PUT_0 => 1, O_PUT_1 => 1, O_CONST_PATH => 1,
+        O_CASE_DISPATCH => -1, O_STR_FREEZE => 1, O_STR_UMINUS => 1, O_AREF_WITH => 0, O_ASET_WITH => -1, O_NEWARRAY_SEND => 1 - a,
+        O_NEQ => -1, _ => if e.op >= O_SEND_PLAIN { c.taken(e.a) } else { 0 },
     }
 }
 fn Comp.taken(c: Comp, ci: u64) -> i64 {
@@ -569,7 +644,86 @@ fn Comp.taken(c: Comp, ci: u64) -> i64 {
 }
 
 /// How many operands of an instruction are written, of `a`, `b` and `c`.
-fn width(op: u64) -> u64 { operands(op.to_u32()).len() }
+fn width(op: u64) -> u64 { operand_kinds(op).len() }
+/// The kinds of operands, as `operands` has them, of the instructions only told of too: `h` is a `case` table, `p` a constant's path.
+fn operand_kinds(op: u64) -> str {
+    if op < O_GETLOCAL_0 { return operands(op.to_u32()) }
+    match op {
+        O_GETLOCAL_0 => "n", O_GETLOCAL_1 => "n", O_SETLOCAL_0 => "n", O_SETLOCAL_1 => "n", O_PUT_0 => "", O_PUT_1 => "", O_CONST_PATH => "p",
+        O_CASE_DISPATCH => "hl", O_STR_FREEZE => "vc", O_STR_UMINUS => "vc", O_AREF_WITH => "vc", O_ASET_WITH => "vc",
+        O_NEWARRAY_SEND => "ny", O_NEQ => "cc", _ => "c",
+    }
+}
+/// The same with an `s` where CRuby has a cache.
+fn told_kinds(op: u64) -> str {
+    match op {
+        O_GETINSTANCEVARIABLE => "ys", O_SETINSTANCEVARIABLE => "ys", O_GETCLASSVARIABLE => "ys", O_SETCLASSVARIABLE => "ys", O_DEFINEDIVAR => "ysv", O_ONCE => "is",
+        _ => operand_kinds(op),
+    }
+}
+/// The label an instruction names, or 0.
+fn Comp.names_label(c: Comp, e: u64) -> u64 { if jumps(c.els[e].op) { c.els[e].a } else if c.els[e].op == O_CASE_DISPATCH { c.els[e].b } else { 0 } }
+
+/// `send` before a `leave` gets the tail call mark. The middle of iseq_peephole_optimize.
+fn Comp.tail_call(mut c: Comp, e: u64) {
+    let op = c.els[e].op
+    if op != O_SEND && op != O_INVOKESUPER && op != O_AREF_WITH && op != O_ASET_WITH { return }
+    let i = c.els[e].next
+    while i != 0 {
+        if c.els[i].kind != E_INSN || c.els[i].op == O_NOP { i = c.els[i].next; continue }
+        if c.els[i].op == O_JUMP { i = c.lands(i); continue }
+        if c.els[i].op != O_LEAVE { return }
+        let own = op == O_AREF_WITH || op == O_ASET_WITH
+        if !own && c.els[e].b != 0 { return }
+        let ci = if own { c.els[e].b } else { c.els[e].a }
+        c.calls[ci].flags = c.calls[ci].flags | CI_TAILCALL.to_u32()
+        return
+    }
+}
+/// Give a call the instruction CRuby has for it. iseq_specialized_instruction.
+fn Comp.specialise(mut c: Comp, e: u64) {
+    let next = c.els[e].next
+    if c.is(e, O_NEWARRAY) && c.is(next, O_SEND) {
+        let ci = c.els[next].a
+        if c.calls[ci].flags & 16 != 0 && c.calls[ci].argc == 0 && c.calls[ci].mid != 0 {
+            let mid = c.calls[ci].mid.to_u64() - 1
+            let name = c.name_text(mid)
+            if name == b"max" || name == b"min" || name == b"hash" { c.els[e].op = O_NEWARRAY_SEND; c.els[e].b = mid; c.drop(next); return }
+        }
+    }
+    if !c.is(e, O_SEND) { return }
+    let ci = c.els[e].a
+    let flags = c.calls[ci].flags.to_u64()
+    if flags & CI_SIMPLE != 0 && c.calls[ci].mid != 0 {
+        let name = std.text.from_utf8_lossy(c.name_text(c.calls[ci].mid.to_u64() - 1))
+        let argc = c.calls[ci].argc.to_u64()
+        for i in 0..SPECIAL.len() {
+            if SPECIAL[i].1 != argc || SPECIAL[i].0 != name { continue }
+            c.els[e].op = O_SEND_PLAIN + 1 + i
+            c.events[e] = c.events[e] | EV_C_CALL | EV_C_RETURN
+            return
+        }
+        if argc == 1 && name == "!=" {
+            let eq = c.id("==")
+            c.els[e].op = O_NEQ
+            c.els[e].b = ci
+            c.els[e].a = c.call_info(eq, 1, 0, [], false)
+            c.events[e] = c.events[e] | EV_C_CALL | EV_C_RETURN
+            return
+        }
+    }
+    if flags & CI_BLOCKARG == 0 && c.els[e].b == 0 { c.els[e].op = O_SEND_PLAIN }
+}
+/// The instructions with an operand built in. insn_operands_unification.
+fn Comp.unify(mut c: Comp, e: u64) {
+    let d = c.els[e]
+    if d.op == O_GETLOCAL && d.b < 2 { c.els[e].op = O_GETLOCAL_0 + d.b }
+    if d.op == O_SETLOCAL && d.b < 2 { c.els[e].op = O_SETLOCAL_0 + d.b }
+    if d.op == O_PUTOBJECT && c.val_tag(d.a) == 3 {
+        let n = c.val_word(d.a, 1)
+        if n < 2 && c.val_word(d.a, 2) == 0 { c.els[e].op = O_PUT_0 + n }
+    }
+}
 
 /// Finish the scope's code: tidy it, lay it out and add it to what this compile made. Returns its number.
 pub fn Comp.finish(mut c: Comp, l: u64, number: u64) {
@@ -577,9 +731,15 @@ pub fn Comp.finish(mut c: Comp, l: u64, number: u64) {
     // The instructions a block starts with: a nop that only an exception's range needs.
     let spare = c.scopes[s].kind == T_BLOCK && !c.scopes[s].catches
     let i = c.els[l].next
+    let kind = c.scopes[s].kind
+    let tail = c.how.tail && (kind == T_METHOD || kind == T_BLOCK || kind == T_CLASS || kind == T_PLAIN)
+    let deep: u64 = 0
     while i != 0 {
+        if c.telling && c.els[i].kind == E_LABEL { if c.slots[i] == RESCUE_FROM { deep = deep + 1 } else if c.slots[i] == RESCUE_TO { deep = deep - 1 } }
         if c.els[i].kind == E_INSN {
-            c.tidy(i)
+            if c.how.tidy { c.tidy(i); if tail && deep == 0 { c.tail_call(i) } }
+            if c.how.special { c.specialise(i) }
+            if c.how.unify { c.unify(i) }
             if spare && c.is(i, O_JUMP) { spare = false }
         }
         i = c.els[i].next
@@ -607,7 +767,8 @@ pub fn Comp.finish(mut c: Comp, l: u64, number: u64) {
                 sp = c.depth_after(e, sp)
                 if sp < 0 { c.lack("compiler: argument stack underflow"); return }
                 if sp > most { most = sp }
-                if jumps(e.op) && c.els[e.a].b == UNSET { c.els[e.a].b = sp.to_u64() }
+                let to = c.names_label(i)
+                if to != 0 && c.els[to].b == UNSET { c.els[to].b = sp.to_u64() }
             },
             E_LABEL => { if e.b == UNSET { c.els[i].b = sp.to_u64() } else { sp = e.b.to_i64() } },
             E_ADJUST => { sp = c.depth_at(e.a) },
@@ -622,7 +783,7 @@ pub fn Comp.finish(mut c: Comp, l: u64, number: u64) {
     while i != 0 {
         let e = c.els[i]
         match e.kind {
-            E_INSN => { sp = c.depth_after(e, sp); pc = pc + 1 + width(e.op) },
+            E_INSN => { sp = c.depth_after(e, sp); pc = pc + 1 + if c.telling { told_kinds(e.op).len() } else { width(e.op) } },
             E_LABEL => { c.els[i].c = pc; sp = e.b.to_i64() },
             E_ADJUST => {
                 let to = c.depth_at(e.a)
@@ -638,6 +799,10 @@ pub fn Comp.finish(mut c: Comp, l: u64, number: u64) {
     let line: i64 = 0
     let stops: Vec<u32> = []
     let stop: u32 = 0
+    let begun: Vec<u64> = []
+    // First how many caches of each kind there are.
+    let told: Vec<u32> = [c.scopes[s].ivars.to_u32(), c.scopes[s].cvars.len().to_u32(), c.scopes[s].onces.to_u32(), 0]
+    let events: u32 = 0
     let blocks: u64 = 0
     let steps: Vec<u32> = [c.scopes[s].top.to_u32()]
     sp = 0
@@ -648,21 +813,38 @@ pub fn Comp.finish(mut c: Comp, l: u64, number: u64) {
         match e.kind {
             E_INSN => {
                 if stop != 0 { stops.push(code.len().to_u32() | stop); stop = 0 }
+                if begun.len() > 0 { for x in begun { c.arms_at.push((number, code.len(), x)) }; begun = [] }
                 if (e.line > 0 || c.first < 1) && e.line != line && e.line != NO_LINE { line = e.line; lines.push(code.len().to_u32()); lines.push(line.to_u32()) }
                 sp = c.depth_after(e, sp)
+                if c.telling {
+                    for x in [code.len().to_u32(), e.line.to_u32(), events | c.events[i], c.marks[i]] { told.push(x) }
+                    events = 0
+                }
                 code.push(e.op.to_u32())
                 let n = width(e.op)
-                if jumps(e.op) { code.push(c.els[e.a].c.to_u32()) } else {
+                if c.telling {
+                    let kinds: [u8] = told_kinds(e.op)
+                    n = kinds.len()
+                    let given: u64 = 0
+                    for k in 0..n {
+                        if kinds[k] == 's' { code.push(c.slots[i]); continue }
+                        let x = match given { 0 => e.a, 1 => e.b, _ => e.c }
+                        given = given + 1
+                        code.push(if kinds[k] == 'c' { x + c.call_base } else if kinds[k] == 'l' { c.els[x].c } else { x }.to_u32())
+                    }
+                    if e.op == O_CASE_DISPATCH { for k in 0..c.cases[e.a].len() { let to = c.cases[e.a][k].1; c.cases[e.a][k].1 = c.els[to].c } }
+                } else if jumps(e.op) { code.push(c.els[e.a].c.to_u32()) } else {
                     if n > 0 { code.push(if e.op == O_SEND || e.op == O_INVOKESUPER || e.op == O_INVOKEBLOCK || e.op == O_OBJTOSTRING { e.a + c.call_base } else { e.a }.to_u32()) }
                     if n > 1 { code.push(e.b.to_u32()) }
                     if n > 2 { code.push(e.c.to_u32()) }
                 }
             },
             E_LABEL => { sp = e.b.to_i64() },
-            E_TRACE => { stop = stop | e.a.to_u32() },
+            E_TRACE => { stop = stop | e.a.to_u32(); if c.telling { events = events | c.events[i] }; if e.b != 0 && e.b != UNSET { begun.push(e.b - 1) } },
             E_ADJUST => {
                 let to = c.depth_at(e.a)
                 if e.line != NO_LINE && sp > to {
+                    if c.telling { for x in [code.len().to_u32(), e.line.to_u32(), 0, 0] { told.push(x) } }
                     if (e.line > 0 || c.first < 1) && e.line != line && e.line != NO_LINE { line = e.line; lines.push(code.len().to_u32()); lines.push(line.to_u32()) }
                     if sp - to > 1 { code.push(O_ADJUSTSTACK.to_u32()); code.push((sp - to).to_u32()) } else { code.push(O_POP.to_u32()) }
                 }
@@ -685,7 +867,7 @@ pub fn Comp.finish(mut c: Comp, l: u64, number: u64) {
     for t in c.scopes[s].traps { if t.kind < C_BREAK { c.scopes[s].catches = true; break } }
     let q = c.scopes[s]
     let w: Vec<u32> = Vec.with_capacity<u32>(code.len() + lines.len() + 40)
-    for x in [q.kind, q.name, c.path] { w.push(x.to_u32()) }
+    for x in [q.kind, q.name, c.filing] { w.push(x.to_u32()) }
     w.push(q.line.to_u32())
     for x in [q.table.len(), most.to_u64(), q.lead, q.opts.len()] { w.push(x.to_u32()) }
     for o in q.opts { w.push(c.els[o].c.to_u32()) }
@@ -709,6 +891,7 @@ pub fn Comp.finish(mut c: Comp, l: u64, number: u64) {
     w.append_move(move stops)
     c.iseqs[number] = move w
     if c.spanning { while c.traces.len() <= number { c.traces.push([]) }; c.traces[number] = move steps }
+    if c.telling { while c.told.len() <= number { c.told.push([]) }; c.told[number] = move told }
 }
 
 fn Comp.depth_at(c: Comp, l: u64) -> i64 { if l == 0 || c.els[l].b == UNSET { 0 } else { c.els[l].b.to_i64() } }

@@ -35,12 +35,14 @@ pub struct Image {
     scripts: Map<str, u32>,
     /// What the compiler added while running. A place with MORE in it is in here.
     more: Vec<u8>,
+    /// Code loaded from binaries, which has numbers of its own, in the order it came: see iseq.blood.
+    packs: Vec<Pack>,
 }
 pub const MORE: u32 = 2147483648
 pub const STOP_LINE: u32 = 1073741824
 pub const STOP_RESCUE: u32 = 2147483648
 
-pub fn Image.none() -> Image { Image { bytes: [], strings: [], values: [], calls: [], iseqs: [], scripts: Map.new<str, u32>(), more: [] } }
+pub fn Image.none() -> Image { Image { bytes: [], strings: [], values: [], calls: [], iseqs: [], scripts: Map.new<str, u32>(), more: [], packs: [] } }
 
 struct Cur { at: u64 }
 
@@ -105,7 +107,7 @@ pub fn Image.load(move bytes: Vec<u8>) -> Image fails { BadImage } {
         let key = std.text.from_utf8_lossy(b[at.to_u64()..(at + len).to_u64()])
         scripts.insert(move key, next(b, mut c))
     }
-    Image { bytes: move bytes, strings, values, calls, iseqs, scripts, more: [] }
+    Image { bytes: move bytes, strings, values, calls, iseqs, scripts, more: [], packs: [] }
 }
 
 pub fn Image.text(im: Image, i: u32) -> [u8] {
@@ -158,8 +160,10 @@ pub fn Image.iseq(im: Image, i: u32) -> Iseq {
     let lines = words(b, mut c, nlines * 2)
     let nstops = next(b, mut c)
     let stops = words(b, mut c, nstops)
-    Iseq { kind, name, path, line, locals, stack, lead, opts, rest, posts, post_at, keys, required, kwbits, kwrest,
+    let q = Iseq { kind, name, path, line, locals, stack, lead, opts, rest, posts, post_at, keys, required, kwbits, kwrest,
         block, flags, names, code, catches, lines, stops, own: false }
+    if im.packs.len() > 0 && i >= im.packs[0].first { im.shift(i, mut q) }
+    q
 }
 
 /// The word, or eight-byte number, at a byte offset.

@@ -466,6 +466,7 @@ fn Comp.gen_case3(mut c: Comp, l: u64, d: Nd, popped: bool) {
     c.gen(head, d.a, false)
     c.join(l, head)
     let first = true
+    let nth: u64 = 0
     while c.k(n) == N_IN {
         let w = c.nodes[n]
         line = w.line
@@ -474,6 +475,8 @@ fn Comp.gen_case3(mut c: Comp, l: u64, d: Nd, popped: bool) {
         let hit = c.label()
         c.put(body, hit)
         c.op1(body, line, O_ADJUSTSTACK, if one { 6 } else { 2 })
+        c.arm(body, "case", if w.b != 0 { w.b } else { n }, nth, "in")
+        nth = nth + 1
         c.gen(body, w.b, popped)
         c.jump(body, line, O_JUMP, end)
         let next = c.label()
@@ -490,12 +493,14 @@ fn Comp.gen_case3(mut c: Comp, l: u64, d: Nd, popped: bool) {
         let at = c.nodes[n].line
         c.op(cond, at, O_POP)
         c.op(cond, at, O_POP)
+        c.arm(cond, "case", n, nth, "else")
         c.gen(cond, n, popped)
         c.jump(cond, at, O_JUMP, end)
         c.op(cond, at, O_PUTNIL)
         if popped { c.op(cond, at, O_PUTNIL) }
     } else {
         let at = d.line
+        c.arm(cond, "case", 0, nth, "else")
         c.op1(cond, at, O_PUTSPECIALOBJECT, 1)
         if one {
             let key = c.label()

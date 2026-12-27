@@ -200,8 +200,8 @@ fn k_dir(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let name = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s].path))
     if evaluated && name.starts_with("(eval at ") { return NIL }
     if name == "-e" || name == "-" { return vm.text(".") }
-    let path = vm.text(vm.full_path(name))
-    if evaluated { let dir = vm.intern("dirname"); return vm.call(cls_val(vm.class_named("File")), dir, [path], NIL)? }
+    let path = vm.text(vm.path_of(s))
+    if evaluated || vm.evals.reals.contains(vm.iseqs[s].path) { let dir = vm.intern("dirname"); return vm.call(cls_val(vm.class_named("File")), dir, [path], NIL)? }
     let id = vm.intern("__dir_of")
     vm.call(vm.main, id, [path], NIL)?
 }

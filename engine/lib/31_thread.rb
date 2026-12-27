@@ -477,6 +477,7 @@ class Thread
       def absolute_path
         return nil unless @__filed
 
+        @__absolute ||= (at = __place) && RubyVM::FrozenCore.__iseq_real(at)
         path = RubyVM::FrozenCore.__full_path(@path)
         @__absolute ||= File.exist?(path) ? File.realpath(path) : File.expand_path(path)
       end

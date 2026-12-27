@@ -84,17 +84,27 @@ pub struct Scope {
     kwrest: u64, block: u64, flags: u64, size: u64,
     traps: Vec<Trap>, start: u64, end: u64, redo: u64, blk: u64, guard: u64, last_line: i64, root: u64, flips: u64, top: u64,
     catches: bool, popped: bool, in_rescue: bool, in_masgn: bool, meth: u64,
+    /// Caches so far: of instance variables, of `once`, and of class variables by name.
+    ivars: u64, onces: u64, cvars: Vec<u64>,
 }
+
+/// The options of CRuby's compiler that change what instructions there are.
+@derive(Copy) pub struct Style { consts: bool, tidy: bool, tail: bool, special: bool, unify: bool }
+/// What the engine runs.
+pub fn Style.plain() -> Style { Style { consts: false, tidy: true, tail: false, special: false, unify: false } }
+/// From the bits that lib/86_iseq.rb gives.
+pub fn Style.of(n: i64) -> Style { Style { consts: n & 1 != 0, tidy: n & 2 != 0, tail: n & 4 != 0, special: n & 8 != 0, unify: n & 16 != 0 } }
 
 pub struct Comp {
     strs: Pool, vals: Pool, calls: Vec<Call>, iseqs: Vec<Vec<u32>>,
     /// Where this compiler's rows start among the image's, and how many the image has already.
     str_base: u64, val_base: u64, call_base: u64, iseq_base: u64, strs_out: u64, vals_out: u64,
     nil_: u64, true_: u64, false_: u64, empty_hash: u64,
-    src: Vec<u8>, path: u64, first: i64, enc: u8, frozen: bool,
+    /// `filing` is the path its code is given, which may name the full path too.
+    src: Vec<u8>, path: u64, filing: u64, first: i64, enc: u8, frozen: bool,
     /// The text is a file's, not one for eval.
     filed: bool,
-    /// How many flip-flops there are, and what their numbers go on from: those of an eval live with the code around it.
+    /// Style many flip-flops there are, and what their numbers go on from: those of an eval live with the code around it.
     flips: u64, flip_base: u64,
     /// Prism's bits for the switches -a -e -l -n -p.
     modes: u8,
@@ -104,6 +114,14 @@ pub struct Comp {
     spanning: bool, spans: Vec<(u32, u32)>, span: (u32, u32),
     /// The node code is being made for, that of each element, and for each piece of code its steps with their nodes.
     now: u64, marks: Vec<u32>, traces: Vec<Vec<u32>>,
+    /// For RubyVM::InstructionSequence, code is made to be told of and not run: with the options given, and with CRuby's events
+    /// and numbers for caches at each element. What each instruction came to is in `told`, and `case` tables and constants'
+    /// paths have lists of their own.
+    telling: bool, how: Style, events: Vec<u32>, slots: Vec<u32>, told: Vec<Vec<u32>>, cases: Vec<Vec<(u64, u64)>>, paths: Vec<Vec<u64>>,
+    /// The table of the `case` now read, and whether all of it can be looked up.
+    table: u64, quickly: bool,
+    /// For Coverage: the nodes with branches, their branches (node, number, name, what it is), and where those start.
+    branching: bool, bases: Vec<(u64, str)>, arms: Vec<(u64, u64, str, u64)>, arms_at: Vec<(u64, u64, u64)>,
     /// The span of a call with its block, and that of parameters that are not there.
     around: (u32, u32), nothing: (u32, u32),
     /// The byte after what comes before the statements to be read next.
@@ -123,7 +141,7 @@ pub fn Comp.new(im: Image) -> Comp {
         strs: Pool.new(), vals: Pool.new(), calls: [], iseqs: [],
         str_base: im.strings.len(), val_base: im.values.len(), call_base: im.calls.len(), iseq_base: im.iseqs.len(), strs_out: 0, vals_out: 0,
         nil_: 0, true_: 0, false_: 0, empty_hash: 0,
-        src: [], path: 0, first: 1, enc: 1, frozen: false, filed: true, flips: 0, flip_base: 0, modes: 0, traced: false, spanning: false, spans: [], span: (0, 0), now: 0, marks: [], traces: [], around: (0, 0), nothing: (0, 0), after: 0, eager: false, starred: false,
+        src: [], path: 0, filing: 0, first: 1, enc: 1, frozen: false, filed: true, flips: 0, flip_base: 0, modes: 0, traced: false, spanning: false, spans: [], span: (0, 0), now: 0, marks: [], traces: [], telling: false, how: Style.plain(), events: [], slots: [], told: [], cases: [], paths: [], table: 0, quickly: false, branching: false, bases: [], arms: [], arms_at: [], around: (0, 0), nothing: (0, 0), after: 0, eager: false, starred: false,
         tape: [], lines: [], near: 0, consts: [], names: [], spots: [], kinds: [], bytes: [], data_at: 0,
         nodes: [], tables: [], params: [], begins: 0, hidden: 0, level: 0, alone: false, bare: 0, share: 0,
         els: [], scopes: [], s: 0, guards: [], depth: 0, bad: [], cautions: [], patterns: [], lacking: "",

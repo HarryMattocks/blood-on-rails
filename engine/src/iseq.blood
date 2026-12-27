@@ -1,0 +1,582 @@
+/// RubyVM::InstructionSequence: code as an object, what CRuby would show of it, and code as bytes to keep in a file.
+/// lib/86_iseq.rb has the Ruby side.
+namespace rb
+
+/// The code a file has when RubyVM::InstructionSequence.load_iseq, which a program may define, gives some for it.
+fn Vm.asked_code(mut vm: Vm, path: str) -> Option<u32> needs { Os } fails { Rb } {
+    let to = cls_val(vm.class_named("RubyVM::InstructionSequence"))
+    let id = vm.intern("load_iseq")
+    if vm.find(vm.class_of(to), id, 0) == 0 { return .None }
+    let given = vm.text(path)
+    let v = vm.call(to, id, [given], NIL)?
+    vm.hold(v)
+    if kind(v) == K_CLASS || vm.real_class(v) != slot(to).to_u32() { return .None }
+    let number = vm.intern("__code")
+    .Some(to_int(vm.call(v, number, [], NIL)?).to_u32())
+}
+
+/// Compile text to be shown and run: (text, path, full path or nil, first line, label, options as bits, whether literals are
+/// frozen or nil). Gives its number.
+/// rb: RubyVM::FrozenCore.__iseq_compile/7
+fn iseq_compile(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let src = vm.st[a.at + 1]
+    let path = vm.st[a.at + 2]
+    let real = vm.st[a.at + 3]
+    let line = vm.want_int(vm.st[a.at + 4])?
+    if line < -2147483648 || line > 2147483647 { vm.raise("RangeError", "integer $line too ${if line < 0 { "small" } else { "big" }} to convert to `int'")? }
+    let i = vm.compile_job(src, path, Job {
+        src: vm.strs[slot(src)].b.clone(), enc: vm.strs[slot(src)].enc, path: vm.strs[slot(path)].b.clone(), path_enc: vm.strs[slot(path)].enc,
+        line, kind: T_TOP, chain: [], label: vm.lossy(vm.st[a.at + 5]),
+        real: if real == NIL { .None } else { .Some(vm.strs[slot(real)].b.clone()) },
+        frozen: if vm.st[a.at + 7] == NIL { -1 } else if truthy(vm.st[a.at + 7]) { 1 } else { 0 }, bits: to_int(vm.st[a.at + 6]),
+    })?
+    int(i.to_i64())
+}
+/// rb: RubyVM::FrozenCore.__iseq_eval/1
+fn iseq_eval(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.iseq(to_int(vm.st[a.at + 1]).to_u32())
+    let k = vm.iseqs[s.to_u64()].kind.to_u64()
+    if k != T_TOP && k != T_MAIN { vm.raise("TypeError", "Not a toplevel InstructionSequence")? }
+    vm.crefs.push(Cref { cls: vm.c.object, up: 0, eval: false })
+    let stop = vm.frames.len()
+    vm.enter_body(s, vm.main, vm.crefs.len().to_u32() - 1)
+    vm.frames[vm.frames.len() - 1].vis = 1
+    vm.settle(stop)?
+}
+fn Vm.im_str(mut vm: Vm, i: u32) -> u64 { let b = vm.im.text(i).to_vec(); vm.str_with(move b, vm.im.strings[i.to_u64()].2.to_u8()) }
+/// What there is to say of some code: its path, full path (nil from an eval), name, first line and kind.
+/// rb: RubyVM::FrozenCore.__iseq_info/1
+fn iseq_info(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let q = vm.im.iseq(to_int(vm.st[a.at + 1]).to_u32())
+    let path = vm.im_str(q.path)
+    let real = if vm.evals.reals.lookup(q.path) is .Some(p) { vm.text(p.clone()) } else if q.flags & 8 != 0 { NIL } else { path }
+    let given = vm.evals.reals.contains(q.path)
+    let name = vm.im_str(q.name)
+    vm.arr_new([path, real, name, int(q.line.to_i32().to_i64()), int(q.kind.to_i64()), of_bool(given)])
+}
+/// The code of a proc or method written in the program's Ruby, or nil.
+/// rb: RubyVM::FrozenCore.__iseq_of/1
+fn iseq_of(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let v = vm.st[a.at + 1]
+    let i: u32 = 0
+    if kind(v) == K_PROC { if vm.prcs[slot(v)].native != 0 || vm.prcs[slot(v)].iseq == 0 && vm.prcs[slot(v)].env == NIL { return NIL }; i = vm.prcs[slot(v)].iseq }
+    else if kind(v) == K_METHOD {
+        let d = vm.methods[vm.mths[slot(v)].meth.to_u64()]
+        match d.how { .Code => { i = d.a }, .Proc => { vm.st[a.at + 1] = d.val; return iseq_of(mut vm, a) }, _ => { return NIL } }
+    } else { return NIL }
+    let s = vm.iseq(i).to_u64()
+    if vm.iseqs[s].own { NIL } else { int(i.to_i64()) }
+}
+/// What tells some code from the rest of its file: see `shape`.
+/// rb: RubyVM::FrozenCore.__iseq_shape/1
+fn iseq_shape(mut vm: Vm, a: Args) -> u64 { let q = vm.im.iseq(to_int(vm.st[a.at + 1]).to_u32()); vm.shape(q) }
+/// The full path that the code of a place in a backtrace was given, or nil.
+/// rb: RubyVM::FrozenCore.__iseq_real/1
+fn iseq_real(mut vm: Vm, a: Args) -> u64 {
+    let s = (to_int(vm.st[a.at + 1]) >> 25).to_u64()
+    if vm.evals.reals.lookup(vm.iseqs[s].path) is .Some(p) { return vm.text(p.clone()) }
+    NIL
+}
+/// The numbers of the code directly inside some code: first what it catches with, each once.
+/// rb: RubyVM::FrozenCore.__iseq_children/1
+fn iseq_children(mut vm: Vm, a: Args) -> u64 {
+    let q = vm.im.iseq(to_int(vm.st[a.at + 1]).to_u32())
+    let out: Vec<u64> = []
+    for x in children_of(q) { out.push(int(x.to_i64())) }
+    vm.arr_new(move out)
+}
+fn children_of(q: Iseq) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in q.catches { if c.iseq != 0 && !out.contains(c.iseq - 1) { out.push(c.iseq - 1) } }
+    let pc: u64 = 0
+    while pc < q.code.len() {
+        let kinds: [u8] = operands(q.code[pc])
+        for j in 0..kinds.len() { let x = q.code[pc + 1 + j]; if kinds[j] == 'i' && x != 0 && !out.contains(x - 1) { out.push(x - 1) } }
+        pc = pc + 1 + kinds.len()
+    }
+    out
+}
+/// The compile some code came from, as its place in `past`.
+fn Vm.past_of(vm: Vm, i: u32) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = vm.evals.past.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let p = vm.evals.past[mid]
+        if i < p.first { hi = mid } else if i >= p.first + p.count { lo = mid + 1 } else { return .Some(mid) }
+    }
+    .None
+}
+/// Where some code comes from, or nil when the build made it: the number of that compile, the first of its code, and its text, or
+/// for code from a binary what tells its text from others.
+/// rb: RubyVM::FrozenCore.__iseq_home/1
+fn iseq_home(mut vm: Vm, a: Args) -> u64 {
+    if vm.past_of(to_int(vm.st[a.at + 1]).to_u32()) is .Some(i) {
+        let p = vm.evals.past[i]
+        let first = int(p.first.to_i64() - p.skip.to_i64())
+        let text = if p.lost { NIL } else { let b = p.job.src.clone(); let enc = p.job.enc; vm.str_with(move b, enc) }
+        let lost = vm.evals.past[i].lost
+        let mark = if lost { let b = vm.evals.past[i].job.src.clone(); vm.str_with(move b, 0) } else { NIL }
+        return vm.arr_new([int(i.to_i64()), first, text, mark])
+    }
+    NIL
+}
+/// What tells a text from others.
+/// rb: RubyVM::FrozenCore.__iseq_mark/1
+fn iseq_mark(mut vm: Vm, a: Args) -> u64 { let b = text_mark(vm.strs[slot(vm.st[a.at + 1])].b); vm.str_with(move b, 0) }
+fn text_mark(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u32_le(b.len().to_u32())
+    out.push_u32_le(check_sum(b, 0, b.len()))
+    out
+}
+
+// ---------- showing ----------
+
+/// Compile a text again as CRuby would, and tell what came of it: (its compile's number, or nil for a plain file, then the text,
+/// path, first line, label, options and frozen literals). One row for each piece of code, in the order they are made.
+/// rb: RubyVM::FrozenCore.__iseq_tell/7
+fn iseq_tell(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let src = vm.st[a.at + 2]
+    let path = vm.st[a.at + 3]
+    let job = Job { src: [], enc: 1, path: [], path_enc: 1, line: 1, kind: T_TOP, chain: [] }
+    let bits = to_int(vm.st[a.at + 6])
+    if vm.st[a.at + 1] != NIL { job = vm.evals.past[to_int(vm.st[a.at + 1]).to_u64()].job.clone(); if job.label.len() > 0 { bits = job.bits } } else {
+        job.path = vm.strs[slot(path)].b.clone()
+        job.path_enc = vm.strs[slot(path)].enc
+        job.line = to_int(vm.st[a.at + 4])
+        job.label = vm.lossy(vm.st[a.at + 5])
+        if vm.st[a.at + 7] != NIL { job.frozen = if truthy(vm.st[a.at + 7]) { 1 } else { 0 } }
+    }
+    job.src = vm.strs[slot(src)].b.clone()
+    job.enc = vm.strs[slot(src)].enc
+    let c = vm.evals.comp.take() ?? Comp.new(vm.im)
+    let code = vm.set_out(mut c, job, Style.of(bits), true)
+    c.telling = false
+    c.spanning = false
+    if code == 0 { vm.refuse(move c, [], job.enc, path)?; return NIL }
+    // The code goes into the image to be read, and out again.
+    let first = vm.im.iseqs.len()
+    let calls = vm.im.calls.len()
+    let pieces = move c.iseqs
+    c.iseqs = []
+    vm.adopt(mut c)
+    let size = vm.im.more.len()
+    c.iseqs = move pieces
+    vm.adopt(mut c)
+    let out: Vec<u64> = []
+    for i in first..vm.im.iseqs.len() { let row = vm.told_code(mut c, i - first, first); out.push(row) }
+    vm.im.more.truncate(size)
+    vm.im.iseqs.truncate(first)
+    vm.iseq_at.truncate(first)
+    vm.im.calls.truncate(calls)
+    c.iseq_base = first
+    c.call_base = calls
+    vm.evals.comp = .Some(move c)
+    vm.arr_new(move out)
+}
+fn Vm.told_code(mut vm: Vm, mut c: Comp, i: u64, first: u64) -> u64 needs { Os } {
+    let q = vm.im.iseq((first + i).to_u32())
+    let names: Vec<u64> = []
+    for n in q.names { let v = if n == 0 { NIL } else { sym(vm.sym_text(n - 1)) }; names.push(v) }
+    let keys: Vec<u64> = []
+    for k in q.keys {
+        let name = vm.literal(k.name)
+        let one: Vec<u64> = [name]
+        if k.preset != 0 { let v = vm.literal(k.preset - 1); one.push(v) }
+        let row = vm.arr_new(move one)
+        keys.push(row)
+    }
+    let code: Vec<u64> = []
+    let pc: u64 = 0
+    while pc < q.code.len() {
+        let op = q.code[pc]
+        let row: Vec<u64> = [int(op.to_i64())]
+        let kinds: [u8] = told_kinds(op.to_u64())
+        for j in 0..kinds.len() {
+            let x = q.code[pc + 1 + j]
+            let v = match kinds[j] {
+                'v' => vm.literal(x),
+                'y' => sym(vm.sym_text(x)),
+                'i' => if x == 0 { NIL } else { int((x.to_u64() - 1 - first).to_i64()) },
+                'c' => vm.told_call(x),
+                'h' => {
+                    let l: Vec<u64> = []
+                    for (value, to) in c.cases[x.to_u64()] { let v = vm.literal(value.to_u32()); l.push(v); l.push(int(to.to_i64())) }
+                    vm.arr_new(move l)
+                },
+                'p' => {
+                    let l: Vec<u64> = []
+                    for n in c.paths[x.to_u64()] { let id = if n == 0 { vm.intern("") } else { vm.sym_text(n.to_u32()) }; l.push(sym(id)) }
+                    vm.arr_new(move l)
+                },
+                _ => int(x.to_i64()),
+            }
+            row.push(v)
+        }
+        let r = vm.arr_new(move row)
+        code.push(r)
+        pc = pc + 1 + kinds.len()
+    }
+    let catches: Vec<u64> = []
+    for x in q.catches {
+        let r = vm.arr_new([int(x.kind.to_i64()), if x.iseq == 0 { NIL } else { int((x.iseq.to_u64() - 1 - first).to_i64()) }, int(x.from.to_i64()), int(x.to.to_i64()), int(x.cont.to_i64()), int(x.sp.to_i64())])
+        catches.push(r)
+    }
+    let told: Vec<u64> = []
+    for j in 0..c.told[i].len() { let x = c.told[i][j]; told.push(int(if j % 4 == 1 { x.to_i32().to_i64() } else { x.to_i64() })) }
+    let top = c.traces[i][0].to_u64()
+    let (l1, c1, l2, c2) = if top == 0 { (0i64, 0i64, -1i64, -1i64) } else {
+        let (from, to) = c.spans[top]
+        let (l1, c1) = c.line_column(from)
+        let (l2, c2) = c.line_column(to)
+        (l1, c1, l2, c2)
+    }
+    let name = vm.im_str(q.name)
+    let locals = vm.arr_new(move names)
+    let opts = vm.words_value(q.opts)
+    let keyed = vm.arr_new(move keys)
+    let steps = vm.arr_new(move code)
+    let caught = vm.arr_new(move catches)
+    let notes = vm.arr_new(move told)
+    let place = vm.arr_new([int(l1), int(c1), int(l2), int(c2)])
+    let n: Vec<u64> = []
+    for x in [q.kind, q.stack, q.lead, q.rest, q.posts, q.post_at, q.required, q.kwbits, q.kwrest, q.block, q.flags] { n.push(int(x.to_i64())) }
+    let numbers = vm.arr_new(move n)
+    vm.arr_new([name, int(q.line.to_i32().to_i64()), numbers, locals, opts, keyed, steps, caught, notes, int(top.to_i64()), place])
+}
+fn Vm.told_call(mut vm: Vm, i: u32) -> u64 needs { Os } {
+    let k = i.to_u64()
+    let mid = if vm.im.calls[k].mid == 0 { NIL } else { sym(vm.sym_text(vm.im.calls[k].mid - 1)) }
+    let keys: Vec<u64> = []
+    for x in vm.im.calls[k].keys.clone() { let v = vm.literal(x); keys.push(v) }
+    let list = vm.arr_new(move keys)
+    vm.arr_new([mid, int(vm.im.calls[k].flags.to_i64()), int(vm.im.calls[k].argc.to_i64()), list])
+}
+
+// ---------- as bytes ----------
+//
+// "BORC", version, size without the extra data, size of that, check over the rest, then counts and places: strings (place, length,
+// encoding, place and length of a full path), values (places), iseqs (places), then the words of the code, the calls and the
+// values. Numbers of strings, values, calls and iseqs count from 0 there: how much an image has to add to them is in a Pack, and
+// is only added to code when it is first run. Last comes the text, which stays behind.
+
+/// Pieces of code from a binary: from number `first`, with these to add to the numbers in them.
+@derive(Copy) pub struct Pack { first: u32, count: u32, strs: u32, vals: u32, calls: u32 }
+/// The binary that code came from, if it did.
+fn Image.pack_of(im: Image, i: u32) -> Option<Pack> {
+    let lo: u64 = 0
+    let hi = im.packs.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let p = im.packs[mid]
+        if i < p.first { hi = mid } else if i >= p.first + p.count { lo = mid + 1 } else { return .Some(p) }
+    }
+    .None
+}
+fn Pack.add(p: Pack, kind: u8, x: u32) -> u32 {
+    match kind {
+        's' => x + p.strs, 'v' => x + p.vals, 'c' => x + p.calls,
+        'S' => if x == 0 { 0 } else { x + p.strs }, 'V' => if x == 0 { 0 } else { x + p.vals }, _ => if x == 0 { 0 } else { x + p.first },
+    }
+}
+/// Give code from a binary the image's numbers.
+@inline(never) pub fn Image.shift(im: Image, i: u32, mut q: Iseq) {
+    if im.pack_of(i) is .Some(p) {
+        q.name = q.name + p.strs
+        q.path = q.path + p.strs
+        for k in 0..q.keys.len() { q.keys[k].name = p.add('v', q.keys[k].name); q.keys[k].preset = p.add('V', q.keys[k].preset) }
+        for k in 0..q.names.len() { q.names[k] = p.add('S', q.names[k]) }
+        for k in 0..q.catches.len() { q.catches[k].iseq = p.add('I', q.catches[k].iseq) }
+        let pc: u64 = 0
+        while pc < q.code.len() {
+            let kinds: [u8] = operands(q.code[pc])
+            for k in kinds {
+                pc = pc + 1
+                match k { 'y' => { q.code[pc] = q.code[pc] + p.strs }, 'v' => { q.code[pc] = q.code[pc] + p.vals }, 'c' => { q.code[pc] = q.code[pc] + p.calls }, 'i' => { q.code[pc] = p.add('I', q.code[pc]) }, _ => () }
+            }
+            pc = pc + 1
+        }
+    }
+}
+
+const PACKED: u32 = 1129467714
+const PACKED_VERSION: u32 = 1
+const HEAD: u64 = 22
+
+struct Packing { out: Vec<u32>, seen: Map<u32, u32>, list: Vec<u32> }
+fn Packing.new() -> Packing { Packing { out: [], seen: Map.new<u32, u32>(), list: [] } }
+/// The new number of something, which joins the list the first time.
+fn Packing.number(mut p: Packing, i: u32) -> u32 {
+    if p.seen.lookup(i) is .Some(n) { return n }
+    let n = p.list.len().to_u32()
+    p.seen.insert(i, n)
+    p.list.push(i)
+    n
+}
+
+/// Which words of a piece of code hold numbers: 's' a string's, 'v' a value's, 'c' a call's, 'i' a piece of code's, and capitals
+/// those plus one, or 0 for none.
+fn code_words(w: [u32]) -> Vec<(u32, u8)> {
+    let out: Vec<(u32, u8)> = [(1u32, 's'), (2u32, 's')]
+    let i = 8 + w[7].to_u64() + 3
+    let nkeys = w[i].to_u64()
+    i = i + 3
+    for _ in 0..nkeys { out.push((i.to_u32(), 'v')); out.push((i.to_u32() + 1, 'V')); i = i + 2 }
+    i = i + 3
+    let names = w[i].to_u64()
+    i = i + 1
+    for _ in 0..names { out.push((i.to_u32(), 'S')); i = i + 1 }
+    let size = w[i].to_u64()
+    i = i + 1
+    let end = i + size
+    while i < end {
+        let kinds: [u8] = operands(w[i])
+        for k in kinds {
+            i = i + 1
+            match k { 'y' => { out.push((i.to_u32(), 's')) }, 'v' => { out.push((i.to_u32(), 'v')) }, 'c' => { out.push((i.to_u32(), 'c')) }, 'i' => { out.push((i.to_u32(), 'I')) }, _ => () }
+        }
+        i = i + 1
+    }
+    let n = w[i].to_u64()
+    i = i + 1
+    for _ in 0..n { out.push((i.to_u32() + 1, 'I')); i = i + 6 }
+    out
+}
+/// The same for a value.
+fn value_words(w: [u32]) -> Vec<(u32, u8)> {
+    match w[0] {
+        4 => [(1u32, 's')], 6 => [(1u32, 's')], 7 => [(1u32, 's')], 8 => [(1u32, 's')], 14 => [(1u32, 's')], 15 => [(1u32, 's')],
+        11 => [(1u32, 'v'), (2u32, 'v')], 12 => [(1u32, 'v'), (2u32, 'v')], 13 => [(1u32, 'v'), (2u32, 'v')],
+        9 => { let l: Vec<(u32, u8)> = []; for i in 0..w[1] { l.push((i + 2, 'v')) }; l },
+        10 => { let l: Vec<(u32, u8)> = []; for i in 0..w[1] * 2 { l.push((i + 2, 'v')) }; l },
+        _ => [],
+    }
+}
+fn Image.value_row(im: Image, i: u32) -> Vec<u32> {
+    let at = im.values[i.to_u64()].to_u64()
+    let tag = im.at(at)
+    let n: u64 = match tag { 0 => 0, 1 => 0, 2 => 0, 3 => 2, 5 => 2, 8 => 2, 12 => 2, 13 => 2, 11 => 3, 9 => im.at(at + 4).to_u64() + 1, 10 => im.at(at + 4).to_u64() * 2 + 1, _ => 1 }
+    let out: Vec<u32> = [tag]
+    for k in 0..n { out.push(im.at(at + 4 + k * 4)) }
+    out
+}
+/// All the words of a piece of code.
+fn Image.code_row(im: Image, i: u32) -> Vec<u32> {
+    let at = im.iseqs[i.to_u64()]
+    let b: [u8] = if at >= MORE { im.more } else { im.bytes }
+    let c = Cur { at: (at & MORE - 1).to_u64() }
+    let out = words(b, mut c, 8)
+    let more = out[7] + 6
+    take_words(mut out, b, mut c, more)
+    let nkeys = out[out.len() - 3]
+    take_words(mut out, b, mut c, nkeys * 2 + 4)
+    let names = out[out.len() - 1]
+    take_words(mut out, b, mut c, names + 1)
+    let size = out[out.len() - 1]
+    take_words(mut out, b, mut c, size + 1)
+    let catches = out[out.len() - 1]
+    take_words(mut out, b, mut c, catches * 6 + 1)
+    let lines = out[out.len() - 1]
+    take_words(mut out, b, mut c, lines * 2 + 1)
+    let stops = out[out.len() - 1]
+    take_words(mut out, b, mut c, stops)
+    if im.pack_of(i) is .Some(p) { for (k, kind) in code_words(out) { let at = k.to_u64(); out[at] = p.add(kind, out[at]) } }
+    out
+}
+fn take_words(mut out: Vec<u32>, b: [u8], mut c: Cur, n: u32) { for _ in 0..n { out.push(next(b, mut c)) } }
+
+/// Some code and all inside it as bytes: (its number, its text, the text's compile or nil, options, extra data or nil).
+/// rb: RubyVM::FrozenCore.__iseq_dump/4
+fn iseq_dump(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let root = to_int(vm.st[a.at + 1]).to_u32()
+    let (strs, vals, calls, code) = (Packing.new(), Packing.new(), Packing.new(), Packing.new())
+    // All pieces, in the order they were made.
+    let all: Vec<u32> = [root]
+    let at: u64 = 0
+    while at < all.len() { for x in children_of(vm.im.iseq(all[at])) { if code.seen.lookup(x) is .None { code.seen.insert(x, 0); all.push(x) } }; at = at + 1 }
+    all.sort()
+    code.seen = Map.new<u32, u32>()
+    for x in all { let _ = code.number(x) }
+    // Words, and where numbers are in them. What a list names may make other lists longer.
+    let body: Vec<u32> = []
+    let code_at: Vec<u32> = []
+    let alike: Map<str, u32> = Map.new<str, u32>()
+    for x in all {
+        let w = vm.im.code_row(x)
+        for (i, k) in code_words(w) {
+            let plus: u32 = if k < 'a' { 1 } else { 0 }
+            if w[i.to_u64()] < plus { continue }
+            let n = w[i.to_u64()] - plus
+            let new = match k | 32 { 's' => strs.number(n), 'v' => vals.number(n), 'c' => { let k = vm.im.calls[n.to_u64()]; let same = "${k.mid} ${k.flags} ${k.argc} ${k.keys}"; let first = alike.lookup(same) ?? n; alike.insert(move same, first); calls.number(first) }, _ => code.number(n) }
+            w[i.to_u64()] = new + plus
+        }
+        code_at.push(body.len().to_u32())
+        body.append_copy(w)
+    }
+    let calls_at = body.len().to_u32()
+    for x in calls.list {
+        let k = vm.im.calls[x.to_u64()]
+        body.push(if k.mid == 0 { 0u32 } else { strs.number(k.mid - 1) + 1 })
+        for y in [k.flags, k.argc, k.keys.len().to_u32()] { body.push(y) }
+        for y in k.keys { body.push(vals.number(y)) }
+    }
+    let vals_at: Vec<u32> = []
+    let next: u64 = 0
+    while next < vals.list.len() {
+        let w = vm.im.value_row(vals.list[next])
+        for (i, k) in value_words(w) {
+            let n = w[i.to_u64()]
+            w[i.to_u64()] = if k == 's' { strs.number(n) } else { vals.number(n) }
+        }
+        vals_at.push(body.len().to_u32())
+        body.append_copy(w)
+        next = next + 1
+    }
+    let bytes: Vec<u8> = []
+    let rows: Vec<u32> = []
+    for x in strs.list {
+        let b = vm.im.text(x)
+        rows.push(bytes.len().to_u32())
+        rows.push(b.len().to_u32())
+        rows.push(vm.im.strings[x.to_u64()].2)
+        append(mut bytes, b)
+        if vm.evals.reals.lookup(x) is .Some(p) {
+            rows.push(bytes.len().to_u32() + 1)
+            rows.push(p.len().to_u32())
+            bytes.push_str(p)
+        } else { rows.push(0); rows.push(0) }
+    }
+    while bytes.len() % 4 != 0 { bytes.push(0) }
+    let text = vm.strs[slot(vm.st[a.at + 2])].b.clone()
+    let text_enc = vm.strs[slot(vm.st[a.at + 2])].enc
+    let job = Job { src: [], enc: 1, path: [], path_enc: 1, line: 1, kind: T_TOP, chain: [] }
+    let skip: u32 = 0
+    if vm.past_of(root) is .Some(i) { job = vm.evals.past[i].job.clone(); skip = root - vm.evals.past[i].first + vm.evals.past[i].skip }
+    let label: [u8] = job.label
+    // The head, everything of the body moved by its size.
+    let out: Vec<u32> = Vec.with_capacity<u32>(body.len() * 2)
+    let sizes: Vec<u32> = [rows.len().to_u32(), vals_at.len().to_u32(), calls.list.len().to_u32(), code_at.len().to_u32(), body.len().to_u32(), calls_at,
+        bytes.len().to_u32(), text.len().to_u32(), text_enc.to_u32(), label.len().to_u32(), job.line.to_u32(), job.bits.to_u32(), job.frozen.to_i64().to_u32(), job.kind.to_u32(), job.path.len().to_u32(), job.path_enc.to_u32(), skip]
+    for x in [PACKED, PACKED_VERSION, 0u32, 0u32, 0u32] { out.push(x) }
+    out.append_copy(sizes)
+    for l in [rows, vals_at, code_at] { out.append_copy(l) }
+    out.append_copy(body)
+    let b: Vec<u8> = Vec.with_capacity<u8>(out.len() * 4 + bytes.len() + text.len())
+    for x in out { b.push_u32_le(x) }
+    b.append_copy(bytes)
+    append(mut b, label)
+    b.append_copy(job.path)
+    b.append_copy(text)
+    let size = b.len()
+    let extra = vm.st[a.at + 4]
+    if extra != NIL { b.append_copy(vm.strs[slot(extra)].b) }
+    set_word(mut b, 8, size.to_u32())
+    set_word(mut b, 12, (b.len() - size).to_u32())
+    let sum = check_sum(b, 20, size)
+    set_word(mut b, 16, sum)
+    vm.str_with(move b, 0)
+}
+fn set_word(mut b: Vec<u8>, at: u64, x: u32) {
+    b[at] = (x & 255).to_u8()
+    b[at + 1] = (x >> 8 & 255).to_u8()
+    b[at + 2] = (x >> 16 & 255).to_u8()
+    b[at + 3] = (x >> 24).to_u8()
+}
+@overflow(wrap) fn check_sum(b: [u8], from: u64, to: u64) -> u32 {
+    let h: u64 = 14695981039346656037
+    let i = from
+    while i + 8 <= to { h = (h ^ word(b, i).to_u64() ^ word(b, i + 4).to_u64() << 32) * 1099511628211; h = h ^ h >> 29; i = i + 8 }
+    while i < to { h = (h ^ b[i].to_u64()) * 1099511628211; i = i + 1 }
+    (h ^ h >> 32).to_u32()
+}
+/// Where the parts of a binary are, or why it is none.
+fn Vm.binary_ok(mut vm: Vm, b: [u8]) -> str {
+    if b.len() < HEAD * 4 { return "broken binary format" }
+    let size = word(b, 8).to_u64()
+    if b.len() < size { return "broken binary format" }
+    if word(b, 0) != PACKED { return "unknown binary format" }
+    if word(b, 4) != PACKED_VERSION { return "unmatched version file (${word(b, 4)}.0 for ${PACKED_VERSION}.0)" }
+    if size < HEAD * 4 || b.len() < size + word(b, 12).to_u64() || check_sum(b, 20, size) != word(b, 16) { return "broken binary format" }
+    ""
+}
+/// Make bytes code again. Gives the number of the outermost piece.
+/// rb: RubyVM::FrozenCore.__iseq_load/1
+fn iseq_load(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = slot(vm.st[a.at + 1])
+    let b = vm.strs[me].b.clone()
+    let why = vm.binary_ok(b)
+    if why != "" { vm.raise("RuntimeError", why)? }
+    let h: Vec<u64> = []
+    for i in 5..HEAD { h.push(word(b, i * 4).to_u64()) }
+    let (nrows, nvals, ncalls, ncode) = (h[0], h[1], h[2], h[3])
+    // The compiler's own numbers go on from what the image had: it starts anew.
+    vm.evals.comp = .None
+    let strs = vm.im.strings.len().to_u32()
+    let vals = vm.im.values.len().to_u32()
+    let calls = vm.im.calls.len().to_u32()
+    let code = vm.im.iseqs.len().to_u32()
+    let rows_at = HEAD * 4
+    let vals_at = rows_at + nrows * 4
+    let code_at = vals_at + nvals * 4
+    let body_at = code_at + ncode * 4
+    let text_at = body_at + h[4] * 4
+    let base = vm.im.more.len()
+    // Code goes in as it is, and so do the strings; calls and values are told apart here.
+    let part = b[body_at..text_at + h[6]].to_vec()
+    vm.im.more.append_copy(part)
+    let chars = base + h[4] * 4
+    let i = rows_at
+    while i < vals_at {
+        if word(b, i + 12) != 0 {
+            let from = text_at + word(b, i + 12).to_u64() - 1
+            vm.evals.reals.insert(vm.im.strings.len().to_u32(), std.text.from_utf8_lossy(b[from..from + word(b, i + 16).to_u64()]))
+        }
+        vm.im.strings.push((MORE | (chars + word(b, i).to_u64()).to_u32(), word(b, i + 4), word(b, i + 8)))
+        vm.sym_of.push(0)
+        i = i + 20
+    }
+    vm.im.packs.push(Pack { first: code, count: ncode.to_u32(), strs, vals, calls })
+    for k in 0..nvals {
+        let at = word(b, vals_at + k * 4).to_u64() * 4
+        let tag = word(b, body_at + at)
+        let size: u64 = match tag { 9 => word(b, body_at + at + 4).to_u64() + 2, 10 => word(b, body_at + at + 4).to_u64() * 2 + 2, 11 => 4, 0 => 1, 1 => 1, 2 => 1, _ => 3 }
+        let w: Vec<u32> = [tag]
+        for j in 1..size { w.push(if j == 2 && tag > 3 && tag < 9 && tag != 5 && tag != 8 || tag > 13 && j == 2 { 0 } else { word(b, body_at + at + j * 4) }) }
+        for (j, kind) in value_words(w) { let add = if kind == 's' { strs } else { vals }; set_word(mut vm.im.more, base + at + j.to_u64() * 4, w[j.to_u64()] + add) }
+        vm.im.values.push(MORE | (base + at).to_u32())
+        vm.lits.push(UNDEF)
+    }
+    let c = body_at + h[5] * 4
+    for _ in 0..ncalls {
+        let keys: Vec<u32> = []
+        let n = word(b, c + 12).to_u64()
+        for k in 0..n { keys.push(word(b, c + 16 + k * 4) + vals) }
+        let mid = word(b, c)
+        vm.im.calls.push(Call { mid: if mid == 0 { 0u32 } else { mid + strs }, flags: word(b, c + 4), argc: word(b, c + 8), keys: move keys })
+        c = c + 16 + n * 4
+    }
+    for k in 0..ncode { vm.im.iseqs.push(MORE | (base + word(b, code_at + k * 4).to_u64() * 4).to_u32()); vm.iseq_at.push(0) }
+    let label_at = text_at + h[6]
+    let path_at = label_at + h[9]
+    let src_at = path_at + h[14]
+    let job = Job {
+        src: text_mark(b[src_at..src_at + h[7]]), enc: h[8].to_u8(), path: b[path_at..src_at].to_vec(), path_enc: h[15].to_u8(), line: h[10].to_u32().to_i32().to_i64(),
+        kind: h[13], chain: [], label: std.text.from_utf8_lossy(b[label_at..path_at]), frozen: h[12].to_u32().to_i32().to_i8(), bits: h[11].to_i64(),
+    }
+    vm.evals.past.push(Past { job: move job, first: code, count: ncode.to_u32(), skip: h[16].to_u32(), lost: true, cautions: [] })
+    int(code.to_i64())
+}
+/// The text a binary was made from, or the data that was put with it: (bytes, whether the latter).
+/// rb: RubyVM::FrozenCore.__iseq_part/2
+fn iseq_part(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let b = vm.strs[slot(vm.st[a.at + 1])].b.clone()
+    let why = vm.binary_ok(b)
+    if why != "" { vm.raise("RuntimeError", why)? }
+    let size = word(b, 8).to_u64()
+    if truthy(vm.st[a.at + 2]) { let part = b[size..size + word(b, 12).to_u64()].to_vec(); return vm.str_with(move part, 0) }
+    let n = word(b, (5 + 7) * 4).to_u64()
+    let enc = word(b, (5 + 8) * 4).to_u8()
+    let part = b[size - n..size].to_vec()
+    vm.str_with(move part, enc)
+}
