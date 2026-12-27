@@ -175,20 +175,6 @@ module Kernel
     raise TypeError, "can't convert #{value.class} into Integer"
   end
 
-  def Float(value, exception: true)
-    case value
-    when Float then value
-    when Numeric then value.to_f
-    when String
-      value.__to_f(true) || (exception ? raise(ArgumentError, "invalid value for Float(): #{value.inspect}") : nil)
-    when nil then exception ? raise(TypeError, "can't convert nil into Float") : nil
-    else
-      return value.to_f if value.respond_to?(:to_f)
-
-      exception ? raise(TypeError, "can't convert #{value.class} into Float") : nil
-    end
-  end
-
   def String(value) = value.respond_to?(:to_str) ? value.to_str : value.to_s
 
   def Array(value)

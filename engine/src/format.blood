@@ -12,43 +12,6 @@ fn pad(mut out: std.bytes.Bytes, s: Spec, sign: str, body: str, zeros: bool) {
     else { for _ in 0..gap { out.push_byte(' ') }; out.push_str(sign); out.push_str(body) }
 }
 
-fn trim_zeros(s: str) -> str {
-    if !s.contains(".") { return s.clone() }
-    let b: [u8] = s
-    let n = b.len()
-    while n > 0 && b[n - 1] == '0' { n = n - 1 }
-    if n > 0 && b[n - 1] == '.' { n = n - 1 }
-    s[0..n].clone()
-}
-
-/// C's `%e`: at least two digits of exponent.
-fn sci(x: f64, digits: u64) -> str {
-    let s = std.text.fmt_f64_sci(x, digits)
-    let at = s.find("e") ?? s.len()
-    if at == s.len() { return s }
-    let exp = s[at + 1..s.len()].clone()
-    let minus = exp.starts_with("-")
-    let num = if minus || exp.starts_with("+") { exp[1..exp.len()].clone() } else { exp }
-    "${s[0..at]}e${if minus { "-" } else { "+" }}${if num.len() < 2 { "0" } else { "" }}$num"
-}
-
-fn general(x: f64, prec: i64, alt: bool) -> str {
-    let p = if prec < 0 { 6 } else if prec == 0 { 1 } else { prec }
-    if x == 0.0 { return "0" }
-    let e = sci(x, (p - 1).to_u64())
-    let at = e.find("e") ?? 0
-    let exp = std.num.parse_i64(if e.byte(at + 1) == '+' { e[at + 2..e.len()] } else { e[at + 1..e.len()] }) ?? 0
-    if exp < -4 || exp >= p {
-        if alt { return e }
-        let mantissa = e[0..at].clone()
-        let out = trim_zeros(mantissa)
-        out.push(e[at..e.len()])
-        return out
-    }
-    let f = std.text.fmt_f64_fixed_ties_even(x, (p - 1 - exp).to_u64())
-    if alt { f } else { trim_zeros(f) }
-}
-
 /// rb: RubyVM::FrozenCore#core#sprintf/-2 -Kernel#format/-2 -Kernel#sprintf/-2
 fn k_format(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let f = vm.want_str(vm.st[a.at + 1])?
@@ -182,22 +145,7 @@ fn Vm.format_one(mut vm: Vm, mut out: std.bytes.Bytes, c: u8, s: Spec, v: u64) n
             let sign = if neg { "-" } else if s.plus { "+" } else if s.space { " " } else { "" }
             pad(mut out, s, "$sign$prefix", t, s.zero && s.prec < 0)
         },
-        'f' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A' => {
-            let conv = vm.intern("Float")
-            let x = if is_num(v) { vm.to_f(v) } else { vm.to_f(vm.call(vm.main, conv, [v], NIL)?) }
-            let neg = x < 0.0 || (x == 0.0 && x.to_bits() != 0)
-            let sign = if neg { "-" } else if s.plus { "+" } else if s.space { " " } else { "" }
-            if !x.is_finite() { pad(mut out, s, if x.is_nan() && neg { "" } else { sign }, if x.is_nan() { "NaN" } else { "Inf" }, false); return }
-            let m = x.abs()
-            let digits = (if s.prec < 0 { 6 } else { s.prec }).to_u64()
-            let t = match c {
-                'f' => if m >= 1.0e16 { let w = vm.f_whole(m)?; let t = vm.int_text(w, 10); if digits > 0 { "$t.${"0".repeat(digits)}" } else { t } } else { std.text.fmt_f64_fixed_ties_even(m, digits) },
-                'e' => sci(m, digits), 'E' => sci(m, digits).ascii_upper_str(),
-                'g' => general(m, s.prec, s.alt), 'G' => general(m, s.prec, s.alt).ascii_upper_str(),
-                _ => { let _ = vm.raise("NotImplementedError", "engine: %a")?; "" },
-            }
-            pad(mut out, s, sign, t, s.zero)
-        },
+        'f' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A' => vm.format_float(mut out, c, s, v)?,
         _ => { let _ = vm.raise("ArgumentError", "malformed format string - %${std.text.from_scalar(c.to_u32())}")? },
     }
 }

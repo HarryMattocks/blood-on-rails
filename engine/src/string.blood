@@ -479,40 +479,6 @@ fn str_to_i(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn str_strict_i(mut vm: Vm, a: Args) -> u64 {
     if read_int(vm.strs[slot(vm.st[a.at])].b, to_int(vm.st[a.at + 1]), true) is .Some(r) { let n = r.clone(); vm.big(move n) } else { NIL }
 }
-/// Read a float from the front. Strict wants the whole string to be one.
-/// rb: String#__to_f/1
-fn str_to_f(mut vm: Vm, a: Args) -> u64 {
-    let strict = truthy(vm.st[a.at + 1])
-    let b: [u8] = vm.strs[slot(vm.st[a.at])].b
-    let n = b.len()
-    let i: u64 = 0
-    while i < n && (b[i] == 32 || (b[i] >= 9 && b[i] <= 13)) { i = i + 1 }
-    let t = std.bytes.Bytes.new()
-    if i < n && (b[i] == '-' || b[i] == '+') { if b[i] == '-' { t.push_byte('-') }; i = i + 1 }
-    let whole: u64 = 0
-    while i < n && (digit(b[i]) || (b[i] == '_' && whole > 0 && i + 1 < n && digit(b[i + 1]))) { if b[i] != '_' { t.push_byte(b[i]); whole = whole + 1 }; i = i + 1 }
-    if whole == 0 && (strict || i >= n || b[i] != '.') { return if strict { NIL } else { vm.float(0.0) } }
-    if whole == 0 { t.push_byte('0') }
-    if i + 1 < n && b[i] == '.' && digit(b[i + 1]) {
-        t.push_byte('.')
-        i = i + 1
-        while i < n && (digit(b[i]) || (b[i] == '_' && i + 1 < n && digit(b[i + 1]))) { if b[i] != '_' { t.push_byte(b[i]) }; i = i + 1 }
-    }
-    if i < n && b[i] | 32 == 'e' {
-        let j = i + 1
-        let e = std.bytes.Bytes.new()
-        e.push_byte('e')
-        if j < n && (b[j] == '-' || b[j] == '+') { e.push_byte(b[j]); j = j + 1 }
-        if j < n && digit(b[j]) {
-            while j < n && digit(b[j]) { e.push_byte(b[j]); j = j + 1 }
-            t.push_bytes(e.view_of())
-            i = j
-        }
-    }
-    if strict { while i < n && (b[i] == 32 || (b[i] >= 9 && b[i] <= 13)) { i = i + 1 }; if i < n { return NIL } }
-    let x = std.num.parse_f64_bytes(t.view_of()) ?? 0.0
-    vm.float(x)
-}
 /// rb: String#__enc/0
 fn str_enc(mut vm: Vm, a: Args) -> u64 { int(vm.strs[slot(vm.st[a.at])].enc.to_i64()) }
 /// rb: String#__set_enc/1

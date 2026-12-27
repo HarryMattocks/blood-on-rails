@@ -5,7 +5,7 @@ namespace rb
 pub struct Rb { n: u8 }
 
 /// What built-in methods may ask of the machine.
-pub bundle Os = { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Libc }
+pub bundle Os = { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Libc, CFloat }
 
 pub struct Str { b: Vec<u8>, enc: u8, frozen: bool, cls: u32 }
 pub struct Arr { v: Vec<u64>, frozen: bool, cls: u32 }
@@ -235,7 +235,12 @@ pub fn Vm.class_of(vm: Vm, v: u64) -> u32 {
         K_SYM => vm.c.symbol,
         K_CLASS => {
             let c = vm.classes[slot(v)]
-            if c.meta != 0 { c.meta } else if c.module { vm.c.module } else { vm.c.class }
+            if c.meta != 0 { return c.meta }
+            if c.module { return vm.c.module }
+            // Without a metaclass of its own, a class answers as the nearest one above that has one.
+            let up = c.up
+            while up != 0 { let above = vm.classes[up.to_u64()]; if above.meta != 0 { return above.meta }; up = above.up }
+            vm.c.class
         },
         K_PROC => { let c = vm.prcs[slot(v)].cls; if c == 0 { vm.c.proc } else { c } },
         K_RANGE => vm.c.range,
