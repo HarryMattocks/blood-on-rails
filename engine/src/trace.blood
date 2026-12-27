@@ -108,7 +108,7 @@ fn trace_places(mut vm: Vm, a: Args) -> u64 {
         }
         let p = vm.text(path)
         out.push(p)
-        out.push(int(line.to_i64()))
+        out.push(int(line.to_i32().to_i64()))
         let l = vm.text(label)
         out.push(l)
         out.push(of_bool(filed))

@@ -69,7 +69,7 @@ pub fn Vm.who(vm: Vm, me: u64) -> str {
     match me {
         NIL => "nil", TRUE => "true", FALSE => "false",
         _ => if kind(me) == K_CLASS { "${if vm.classes[slot(me)].module { "module" } else { "class" }} ${vm.class_name(slot(me).to_u32())}" }
-            else if me == vm.main { "main" } else { "an instance of ${vm.class_name(vm.real_class(me))}" },
+            else if me == vm.main { "main" } else if vm.classes[vm.class_of(me).to_u64()].single { vm.any_to_s(me) } else { "an instance of ${vm.class_name(vm.real_class(me))}" },
     }
 }
 

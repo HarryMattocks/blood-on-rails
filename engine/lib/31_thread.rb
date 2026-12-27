@@ -468,7 +468,7 @@ class Thread
         at ? @label[at + 4, @label.size] : @label
       end
 
-      def to_s = "#{@path}#{":#{@lineno}" if @lineno > 0}:in `#{@label}'"
+      def to_s = "#{@path}#{":#{@lineno}" if @lineno != 0}:in `#{@label}'"
       def inspect = to_s.inspect
       def instance_variables = []
     end

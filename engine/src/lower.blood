@@ -510,6 +510,8 @@ fn Comp.regex_lit(mut c: Comp, n: u64, text: [u8], line: i64) -> u64 {
     let f = c.re_flags(n)
     let e = c.re_enc(n)
     let held = re_held(text, e)
+    let at = c.stop(n)
+    c.patterns.push(Pattern { line: at, text: text.to_vec(), enc: e, opts: f.to_u32(), whole: true })
     if held >= 0 {
         f = f | 16
         if held != 0 { e = held.to_u8() }
@@ -542,8 +544,19 @@ fn Comp.regexp(mut c: Comp, n: u64) -> u64 {
         c.nodes[out].c = c.re_flags(n)
         let e = c.re_enc(n)
         c.set_enc(out, e)
+        let at = c.stop(n)
+        let opts = c.nodes[out].c.to_u32()
+        let lead = c.name_text(c.nodes[out].a).to_vec()
+        c.patterns.push(Pattern { line: at, text: move lead, enc: e, opts, whole: false })
         let i = c.nodes[out].b
-        while i != 0 { if c.k(c.nodes[i].a) == N_STR { c.set_enc(c.nodes[i].a, e) }; i = c.nodes[i].b }
+        while i != 0 {
+            if c.k(c.nodes[i].a) == N_STR {
+                c.set_enc(c.nodes[i].a, e)
+                let piece = c.name_text(c.nodes[c.nodes[i].a].a).to_vec()
+                c.patterns.push(Pattern { line: at, text: move piece, enc: e, opts, whole: false })
+            }
+            i = c.nodes[i].b
+        }
     }
     if c.flag(n, PF_REGULAR_EXPRESSION_ONCE) { out = c.mk(N_ONCE, line, out, 0, 0) }
     out

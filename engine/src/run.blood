@@ -718,7 +718,7 @@ pub fn Vm.const_find(vm: Vm, cref: u32, name: u32) -> u64 {
     while c != 0 {
         let k = vm.crefs[c.to_u64()]
         if k.up != 0 && !k.eval {
-            if vm.classes[k.cls.to_u64()].consts.lookup(name) is .Some(v) { return v }
+            if vm.classes[(if k.look != 0 { k.look } else { k.cls }).to_u64()].consts.lookup(name) is .Some(v) { return v }
         }
         c = k.up
     }
@@ -729,6 +729,7 @@ pub fn Vm.const_find(vm: Vm, cref: u32, name: u32) -> u64 {
 pub fn Vm.scope(vm: Vm, cref: u32) -> u32 {
     let c = cref
     while vm.crefs[c.to_u64()].eval { c = vm.crefs[c.to_u64()].up }
+    if vm.crefs[c.to_u64()].look != 0 { return vm.crefs[c.to_u64()].look }
     vm.crefs[c.to_u64()].cls
 }
 
@@ -755,7 +756,7 @@ fn Vm.const_missing(mut vm: Vm, cls: u32, name: u32) -> u64 needs { Os } fails {
 
 fn Vm.cvar_home(vm: Vm, cref: u32, name: u32, me: u64) -> u32 {
     let c = cref
-    while c != 0 && vm.crefs[c.to_u64()].up != 0 && (vm.crefs[c.to_u64()].eval || vm.classes[vm.crefs[c.to_u64()].cls.to_u64()].single) { c = vm.crefs[c.to_u64()].up }
+    while c != 0 && vm.crefs[c.to_u64()].up != 0 && (vm.crefs[c.to_u64()].eval || vm.crefs[c.to_u64()].look != 0 || vm.classes[vm.crefs[c.to_u64()].cls.to_u64()].single) { c = vm.crefs[c.to_u64()].up }
     let cls = vm.crefs[c.to_u64()].cls
     for k in vm.classes[cls.to_u64()].mro { if vm.classes[k.to_u64()].cvars.contains(name) { return k } }
     0
@@ -763,7 +764,7 @@ fn Vm.cvar_home(vm: Vm, cref: u32, name: u32, me: u64) -> u32 {
 
 fn Vm.cvar_class(vm: Vm, cref: u32) -> u32 {
     let c = cref
-    while vm.crefs[c.to_u64()].up != 0 && (vm.crefs[c.to_u64()].eval || vm.classes[vm.crefs[c.to_u64()].cls.to_u64()].single) { c = vm.crefs[c.to_u64()].up }
+    while vm.crefs[c.to_u64()].up != 0 && (vm.crefs[c.to_u64()].eval || vm.crefs[c.to_u64()].look != 0 || vm.classes[vm.crefs[c.to_u64()].cls.to_u64()].single) { c = vm.crefs[c.to_u64()].up }
     vm.crefs[c.to_u64()].cls
 }
 
@@ -889,7 +890,7 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                 17 => { vm.push(f.me); pc = at + 1 },
                 18 => { let v = vm.literal(a); vm.push(v); pc = at + 2 },
                 19 => { vm.frames[fi].pc = (at + 2).to_u32()
-                    let v = match a { 1 => CORE, 2 => cls_val(vm.target(f)?), _ => cls_val(vm.scope(f.cref)) }
+                    let v = match a { 1 => CORE, 2 => cls_val(vm.target(f)?), _ => cls_val(vm.scope_open(f)?) }
                     vm.push(v)
                     pc = at + 2 },
                 20 => {
@@ -1109,6 +1110,7 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
 pub fn Vm.enter_body(mut vm: Vm, s: u32, me: u64, cref: u32) {
     let serial = vm.next_serial()
     let e = vm.env_new(s, NIL, NIL, serial, serial, me, 0, cref)
+    if s == vm.evals.top_code { vm.binding_main(e, cref) }
     vm.frames.push(Frame { iseq: s, pc: 0, base: vm.st.len().to_u32(), me, env: e, meth: 0, cref, serial, home: serial, flags: 0, vis: 0, err: NIL })
 }
 

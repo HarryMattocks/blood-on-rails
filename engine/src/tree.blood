@@ -73,6 +73,8 @@ fn Comp.read_tree(mut c: Comp, b: [u8]) -> u64 {
     c.tape = [0]
     c.names = []
     c.spots = []
+    c.cautions = []
+    c.patterns = []
     c.kinds = []
     c.bad = []
     c.lines = []
@@ -112,6 +114,8 @@ fn Comp.read_tree(mut c: Comp, b: [u8]) -> u64 {
         r.at = r.at + 1
         // Whether code may leave or yield here is for the compiler to say, which knows what an eval is in.
         if FAULTS[kind] == "INVALID_BLOCK_EXIT" || FAULTS[kind] == "INVALID_YIELD" { continue }
+        // Onigmo judges patterns, once they are all known.
+        if FAULTS[kind] == "INVALID_MULTIBYTE_ESCAPE" || FAULTS[kind].starts_with("REGEXP_") && FAULTS[kind] != "REGEXP_TERM" && FAULTS[kind] != "REGEXP_UNKNOWN_OPTIONS" { continue }
         let line = c.line_at(at)
         c.spots.push((at.to_u32(), wide.to_u32()))
         c.kinds.push(kind.to_u32())
@@ -119,10 +123,14 @@ fn Comp.read_tree(mut c: Comp, b: [u8]) -> u64 {
     }
     for _ in 0..vary(b, mut r) {
         let _ = vary(b, mut r)
-        r.at = vary(b, mut r) + r.at
+        let len = vary(b, mut r)
+        let said = std.text.from_utf8_lossy(b[r.at..r.at + len])
+        r.at = r.at + len
+        let at = vary(b, mut r)
         let _ = vary(b, mut r)
-        let _ = vary(b, mut r)
-        r.at = r.at + 1
+        let line = c.line_at(at)
+        // The last byte says whether it takes $VERBOSE to see it.
+        c.cautions.push((line, move said, byte(b, mut r) != 0))
     }
     r.at = r.at + 1
     let pool = word(b, r.at).to_u64()

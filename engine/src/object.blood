@@ -123,6 +123,7 @@ fn obj_eval(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if a.blk == NIL {
         return vm.eval_text(a, me, 0)?
     }
+    if a.n > 0 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 0)")? }
     let scope = vm.scope_new(a.blk, 0)
     vm.push(me)
     vm.enter_proc(a.blk, me, 0, a.at, vm.st.len() - 1, 1, UNDEF, NIL, 0, scope)?
@@ -145,6 +146,7 @@ fn mod_eval(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if a.blk == NIL {
         return vm.eval_text(a, me, slot(me).to_u32())?
     }
+    if a.n > 0 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 0)")? }
     let scope = vm.scope_new(a.blk, slot(me).to_u32())
     vm.push(me)
     vm.enter_proc(a.blk, me, 0, a.at, vm.st.len() - 1, 1, UNDEF, NIL, 0, scope)?

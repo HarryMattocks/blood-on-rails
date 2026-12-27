@@ -97,7 +97,7 @@ pub fn Comp.complaint(mut c: Comp) -> (str, Vec<u8>) {
         c.show_line(mut t, from, to)
         return ("SyntaxError", t)
     }
-    if kind.starts_with("REGEXP_") && kind != "REGEXP_TERM" { t.push_str(":$line: ${c.regexp_fault(why, from)}"); return ("SyntaxError", t) }
+    if kind == "REGEXP_UNKNOWN_OPTIONS" { t.push_str(":$line: $why"); c.show_line(mut t, from, to); return ("SyntaxError", t) }
     let (words, shown) = fault_words(kind)
     if words.len() > 0 {
         t.push_str(":$line: ")
@@ -117,12 +117,32 @@ pub fn Comp.complaint(mut c: Comp) -> (str, Vec<u8>) {
     ("SyntaxError", t)
 }
 
-/// Prism words a bad regexp as Onigmo does, around the pattern.
-fn Comp.regexp_fault(c: Comp, why: str, from: u64) -> str {
-    let b: [u8] = why
-    let i: u64 = 0
-    while i + 1 < b.len() && !(b[i] == ':' && b[i + 1] == ' ') { i = i + 1 }
-    if why.starts_with("invalid regexp") || i + 1 >= b.len() { why.clone() } else { why.clone() }
+/// Have Onigmo check the regexp literals. Returns what is wrong with them, a line for each, and notes its warnings.
+pub fn Comp.check_patterns(mut c: Comp) -> Vec<u8> needs { Onig } {
+    let out: Vec<u8> = []
+    let path = c.name_text(c.path).to_vec()
+    for i in 0..c.patterns.len() {
+        let line = c.patterns[i].line
+        let wrong: Vec<u8> = []
+        let p = c.patterns[i]
+        if p.whole {
+            let r = regexp_literal(p.text, p.enc, p.opts, true)
+            if r.warnings.len() > 0 {
+                // Those that show without $VERBOSE too.
+                let plain = regexp_literal(p.text, p.enc, p.opts, false)
+                for w in r.warnings { c.cautions.push((line, std.text.from_utf8_lossy(w), !plain.warnings.contains(w))) }
+            }
+            wrong = r.error.clone()
+        } else if Onig.piece(p.text, p.enc.to_i32(), enc_how(p.enc), p.opts.to_i32()) == -2 {
+            wrong = taken(0)
+        }
+        if wrong.len() == 0 { continue }
+        if out.len() > 0 { out.push('\n') }
+        append(mut out, path)
+        out.push_str(":$line: ")
+        append(mut out, wrong)
+    }
+    out
 }
 
 fn word_byte(x: u8) -> bool { x == '_' || x >= 'a' && x <= 'z' || x >= 'A' && x <= 'Z' || x >= '0' && x <= '9' || x >= 128 }

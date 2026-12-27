@@ -96,6 +96,7 @@ pub fn Vm.new(move im: Image, move args: Vec<str>) -> Vm needs { Os } fails { Rb
     vm.make_encodings()
     vm.natives()?
     vm.main = vm.obj_new(vm.c.object)
+    vm.binding_boot()
     vm
 }
 
