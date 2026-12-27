@@ -62,6 +62,7 @@ pub fn Vm.new(move im: Image, move args: Vec<str>) -> Vm needs { Os } fails { Rb
     let _ = vm.module_new("GC")
     let _ = vm.module_new("Signal")
     vm.number_classes()
+    vm.os_classes()
     let rv = vm.class_new("RubyVM", vm.c.object, false)
     vm.const_set(vm.c.object, "RubyVM", cls_val(rv))
     vm.c.core = vm.class_new("RubyVM::FrozenCore", vm.c.basic, false)

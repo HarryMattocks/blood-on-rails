@@ -10,7 +10,7 @@ Package {
         ]
         common: Link {
             c_sources: [
-                "c/strand.c", "c/ruby_float.c", "c/ruby_encoding.c", "c/ruby_transcode.c", "c/ruby_tables.c",
+                "c/strand.c", "c/os.c", "c/ruby_float.c", "c/ruby_encoding.c", "c/ruby_transcode.c", "c/ruby_tables.c",
                 "vendor/ruby/regenc.c", "vendor/ruby/enc/ascii.c", "vendor/ruby/enc/big5.c", "vendor/ruby/enc/cesu_8.c",
                 "vendor/ruby/enc/cp949.c", "vendor/ruby/enc/emacs_mule.c", "vendor/ruby/enc/euc_jp.c", "vendor/ruby/enc/euc_kr.c",
                 "vendor/ruby/enc/euc_tw.c", "vendor/ruby/enc/gb18030.c", "vendor/ruby/enc/gbk.c", "vendor/ruby/enc/iso_8859_1.c",

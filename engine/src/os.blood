@@ -1,0 +1,91 @@
+/// The operating system: its errors, and the calls behind files, processes and sockets (c/os.c).
+///
+///     let n = Sys.something(..)
+///     if n < 0 { vm.errno(-n, "what it was for")? }
+namespace rb
+
+pub shareable extern service Sys {
+    fn errno_name(i: u64, mut n: i32, mut out: [u8]) -> i64 = "bor_errno_name";
+    fn strerror(n: i32, mut out: [u8]) -> i64 = "bor_strerror";
+}
+
+/// The classes whose built-ins need them before the engine's own Ruby runs.
+pub fn Vm.os_classes(mut vm: Vm) {
+    let object = vm.c.object
+    let standard = vm.class_named("StandardError")
+    let _ = vm.core_class("SystemCallError", standard)
+    let _ = vm.module_new("Errno")
+}
+
+// ---------- errors ----------
+
+/// What the system says about an error number.
+pub fn error_text(n: i64) -> str needs { Sys } {
+    let b: [u8; 256] = [0; 256]
+    let len = Sys.strerror(n.to_i32(), mut b).to_u64()
+    std.text.from_utf8_lossy(b[0..std.num.min(len, 256)])
+}
+
+/// Raise the Errno class for a system error, with what it was about. Like `vm.raise`, this never returns.
+pub fn Vm.errno(mut vm: Vm, n: i64, what: str) -> u64 needs { Os } fails { Rb } {
+    let v = vm.text(what)
+    vm.errno_for(n, "", v)?
+}
+/// The same for a path, naming the C function CRuby names: "No such file or directory @ rb_sysopen - a/b".
+pub fn Vm.errno_at(mut vm: Vm, n: i64, func: str, path: u64) -> u64 needs { Os } fails { Rb } { vm.errno_for(n, func, path)? }
+
+/// `what` is a string value or nil.
+pub fn Vm.errno_for(mut vm: Vm, n: i64, func: str, what: u64) -> u64 needs { Os } fails { Rb } {
+    let e = vm.errno_new(n, func, what)?
+    vm.raise_value(e)?
+}
+
+/// The error itself, not raised.
+pub fn Vm.errno_new(mut vm: Vm, n: i64, func: str, what: u64) -> u64 needs { Os } fails { Rb } {
+    let id = vm.intern("__class")
+    let c = vm.call(cls_val(vm.class_named("Errno")), id, [int(n)], NIL)?
+    let e = vm.obj_new(slot(c).to_u32())
+    let b: Vec<u8> = []
+    b.push_bytes(error_text(n))
+    if what != NIL {
+        if func != "" { b.push_bytes(" @ $func") }
+        b.push_bytes(" - ")
+        b.push_bytes(vm.strs[slot(what)].b)
+    }
+    let text = vm.str_own(move b)
+    vm.iv_put(e, vm.n.at_message, text)
+    let at = vm.intern("@__errno")
+    vm.iv_put(e, at, int(n))
+    e
+}
+
+/// Every error's name and number, 0 when this system does not have it.
+/// rb: Errno.__list/0
+fn errno_list(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while true {
+        let b: [u8; 32] = [0; 32]
+        let n = 0i32
+        let len = Sys.errno_name(i, mut n, mut b)
+        if len < 0 { break }
+        let name = std.text.from_utf8_lossy(b[0..len.to_u64()])
+        let id = vm.intern(name)
+        out.push(vm.arr_new([sym(id), int(n.to_i64())]))
+        i = i + 1
+    }
+    vm.arr_new(move out)
+}
+/// rb: Errno.__text/1
+fn errno_text(mut vm: Vm, a: Args) -> u64 needs { Os } { vm.text(error_text(to_int(vm.st[a.at + 1]))) }
+/// Raise the error for a number: about nothing, a text, or a text and the C function CRuby names.
+/// rb: Errno.__fail/-2
+fn errno_fail(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let func = if a.n > 2 { vm.lossy(vm.st[a.at + 3]) } else { "" }
+    vm.errno_for(to_int(vm.st[a.at + 1]), func, if a.n > 1 { vm.st[a.at + 2] } else { NIL })?
+}
+/// Arguments as CRuby's NUM2INT and StringValue take them.
+/// rb: Errno.__int/1
+fn os_int(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { int(vm.want_i32(vm.st[a.at + 1])?.to_i64()) }
+/// rb: Errno.__str/1
+fn os_str(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.want_str(vm.st[a.at + 1])? }
