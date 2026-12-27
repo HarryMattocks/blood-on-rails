@@ -29,6 +29,7 @@ module Bor
       v = Verify.new(@app, Builder.new(@app, dir).compile, File.join(dir, "server")).run
       v.differences.first(20).each { |d| puts d }
       puts "#{v.same} answers identical to Rails, #{v.punted} handed to Rails, #{v.differences.size} different"
+      puts "Handed over because: #{v.reasons.map { |r, n| "#{r} (#{n})" }.join(", ")}" if v.reasons.any?
       exit 1 if v.differences.any?
     end
 

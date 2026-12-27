@@ -4,6 +4,7 @@ require "puma"
 require "puma/server"
 require "socket"
 require "fileutils"
+require_relative "behind"
 
 module Bor
   # Sends the same requests to the native server and to Rails, each on its own copy of the
@@ -28,11 +29,11 @@ module Bor
       { "user-agent" => "curl/8.9.1" }, { "x-forwarded-proto" => "https" }, { "cookie" => "other=1" },
       { "x-request-id" => "abc-123" }, { "host" => "bor.test:80" }, { "host" => "bor.test:8080" }
     ].freeze
-    VALUES = ["", " ", "Plain", "<b>&\"'</b> $x ${y}", "Zażółć 🚂", "0", "12z", "-5", "007", "9.999", "10.50", "+3", ".5", "5.", "-0", "1e3", "1_000", " 7 ", "line one\r\nline two", "x" * 300, "99999999999999999999"].freeze
+    VALUES = ["", " ", "Plain", "<b>&\"'</b> $x ${y}", "Zażółć 🚂", "0", "12z", "-5", "007", "9.999", "10.50", "+3", ".5", "5.", "-0", "1e3", "1_000", " 7 ", "line one\r\nline two", "x" * 300, "99999999999999999999", "off", "false", "true"].freeze
 
     Reply = Struct.new(:status, :headers, :body, :native)
 
-    attr_reader :same, :punted, :differences
+    attr_reader :same, :punted, :differences, :reasons
 
     def initialize(app, builder, binary)
       @app, @builder, @binary = app, builder, binary
@@ -48,13 +49,15 @@ module Bor
       ActiveRecord::Base.connection_handler.clear_all_connections!
       behind, plain, front = Array.new(3) { TCPServer.open("127.0.0.1", 0) { |s| s.addr[1] } }
       pids = [rails(behind, @dbs[0], true), rails(plain, @dbs[1], false)]
-      env = { "BOR_PORT" => front.to_s, "BOR_RAILS_PORT" => behind.to_s, "BOR_COOKIE_KEY" => @app.cookie_key, "BOR_DATABASE" => @dbs[0] }
-      pids << Process.spawn(env, @binary)
+      env = { "BOR_PORT" => front.to_s, "BOR_RAILS_PORT" => behind.to_s, "BOR_COOKIE_KEY" => @app.cookie_key, "BOR_DATABASE" => @dbs[0], "BOR_TRACE" => "1" }
+      trace = File.join(dir, "trace")
+      pids << Process.spawn(env, @binary, err: trace)
       @ports = [front, plain]
       [behind, plain, front].each { |p| wait(p) }
       pages
       forms
       tables
+      @reasons = File.readlines(trace, chomp: true).filter_map { |l| l[/\Arails: (.*)/, 1] }.tally.sort_by { |_, n| -n }
       self
     ensure
       pids&.each { |p| Process.kill(:TERM, p); Process.wait(p) rescue nil }
@@ -67,7 +70,7 @@ module Bor
         $stdout.reopen(File::NULL)
         config = ActiveRecord::Base.connection_db_config.configuration_hash
         ActiveRecord::Base.establish_connection(config.merge(database: db))
-        app = ->(env) { s, h, b = @app.app.call(env); [s, marked ? h.merge("x-bor-rails" => "1") : h, b] }
+        app = marked ? Behind.new(->(env) { s, h, b = @app.app.call(env); [s, h.merge("x-bor-rails" => "1"), b] }) : @app.app
         server = Puma::Server.new(app, nil, min_threads: 1, max_threads: 3)
         server.add_tcp_listener("127.0.0.1", port)
         trap(:TERM) { exit!(0) }

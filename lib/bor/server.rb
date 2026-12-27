@@ -34,9 +34,10 @@ module Bor
       ENV["PORT"] = rails.to_s
       puts "Blood on Rails: http://localhost:#{@port} (#{@workers} native, Rails behind)"
       args = ["-e", Rails.env.to_s, "-b", "tcp://127.0.0.1:#{rails}", "--silent"]
+      ENV["BOR_CONFIG_RU"] = File.expand_path("config.ru")
       config = "config/puma.rb"
       args += ["-C", config] if File.exist?(config)
-      Puma::CLI.new(args).run
+      Puma::CLI.new(args + [File.expand_path("behind.ru", __dir__)]).run
     ensure
       stopping = true
       pids&.each { |p| Process.kill(:TERM, p) rescue nil }

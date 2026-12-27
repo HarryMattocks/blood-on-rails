@@ -643,11 +643,17 @@ pub fn forward(req: http.Request, port: u16) -> http.Outcome {
             let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(rx[at..colon]))
             let v = colon + 1
             while v < stop && (rx[v] == ' ' || rx[v] == '\t') { v += 1 }
-            if !hop(name) { up.headers.append_bytes(name, rx[v..stop]) ?? () }
+            // Blood's client writes its own Host, so the real one travels under a private name.
+            if name == "host" { up.headers.append_bytes("x-bor-host", rx[v..stop]) ?? () }
+            else if !hop(name) && !name.starts_with("x-bor-") { up.headers.append_bytes(name, rx[v..stop]) ?? () }
         }
         at = stop
         while at < end && (rx[at] == '\r' || rx[at] == '\n') { at += 1 }
     }
+    // The client also fills these in when they are missing. Rails must not see that.
+    let made = ""
+    for h in ["user-agent", "accept", "content-type"] { if req.header(h) is .None { made.push(" $h") } }
+    up.headers.append_bytes("x-bor-absent", made) ?? ()
     let body = req.body_bytes()
     if body.len() > 0 { up.body = .Bytes { data: body.to_vec() } }
     up.timeout = http.ClientTimeout { connect_ms: 5_000, headers_ms: 300_000, total_ms: 0, idle_ms: 300_000 }
