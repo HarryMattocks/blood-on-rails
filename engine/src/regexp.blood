@@ -34,6 +34,7 @@ pub shareable extern service Onig {
     fn quote(src: [u8], enc: i32, how: i32) -> u64 = "bor_re_quote";
     fn piece(src: [u8], enc: i32, how: i32, options: i32) -> i32 = "bor_re_piece";
     fn chars(enc: i32, text: [u8], mut regs: [i64]) = "bor_re_chars";
+    fn depth(limit: u32) -> u32 = "bor_re_depth";
     fn byte_at(text: [u8], enc: i32, how: i32, mut n: u64) -> u64 = "bor_re_byte_at";
 }
 
@@ -43,6 +44,9 @@ fn enc_how(e: u8) -> i32 {
     (if ascii { 1 } else { 0 }) | (if dummy { 2 } else { 0 }) | (if unicode { 4 } else { 0 })
 }
 
+/// How deep a pattern may nest, for extensions that set it: 0 is as it was.
+/// rb: Regexp.__depth/1
+fn re_depth(mut vm: Vm, a: Args) -> u64 needs { Os } { let n = vm.st[a.at + 1]; int(Onig.depth(if n == NIL { 4294967295u32 } else { to_int(n).to_u32() }).to_i64()) }
 /// The text C left behind by its last call.
 fn taken(which: i32) -> Vec<u8> needs { Onig } {
     let b = Vec.filled<u8>(256, 0)
@@ -400,7 +404,7 @@ fn Vm.want_limit(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     if kind(v) == K_STR { vm.raise("TypeError", "no implicit conversion to float from string")? }
     let x = vm.want_float(v)?
     if !(x > 0.0) { let t = vm.plain_text(v)?; vm.raise("ArgumentError", "invalid timeout: ${vm.lossy(t)}")? }
-    if x > 9.0e9 { 9000000000000000000 } else { (x * 1.0e9).to_u64() }
+    if x >= 18446744073.709551616 { 18446744073709551615 } else { (x * 1.0e9).to_u64() }
 }
 fn Vm.limit_value(mut vm: Vm, n: u64) -> u64 { if n == 0 { NIL } else { vm.float(n.to_f64() / 1.0e9) } }
 /// rb: Regexp#timeout/0
@@ -735,9 +739,13 @@ fn Vm.mat_named(mut vm: Vm, m: u64, name: [u8]) -> i64 needs { Os } fails { Rb }
     let n = vm.mat_groups(m).to_u64() * 2
     Onig.group(p, name, vm.mats[slot(m)].at[0..n]).to_i64()
 }
-fn Vm.no_group(mut vm: Vm, name: [u8]) -> i64 needs { Os } fails { Rb } {
-    let t = std.text.from_utf8_lossy(name)
-    let _ = vm.raise("IndexError", "undefined group name reference: $t")?
+fn Vm.no_group(mut vm: Vm, name: [u8]) -> i64 needs { Os } fails { Rb } { vm.no_group_in(name, UTF8)? }
+fn Vm.no_group_in(mut vm: Vm, name: [u8], enc: u8) -> i64 needs { Os } fails { Rb } {
+    let b: Vec<u8> = []
+    b.push_bytes("undefined group name reference: ")
+    b.push_bytes(name)
+    let t = vm.str_with(move b, enc)
+    let _ = vm.raise_text("IndexError", t)?
     0
 }
 /// A group number from a number or a name.
@@ -746,8 +754,12 @@ fn Vm.mat_number(mut vm: Vm, m: u64, v: u64) -> i64 needs { Os } fails { Rb } {
     vm.mat_check(m)?
     if kind(v) != K_SYM && kind(v) != K_STR { return vm.want_i32(v)?.to_i64() }
     let name = vm.name_bytes(v)
-    let n = vm.mat_named(m, name)?
-    if n < 1 { vm.no_group(name)? } else { n }
+    let text = if kind(v) == K_SYM { vm.sym_str(slot(v).to_u32()) } else { v }
+    let re = vm.mats[slot(m)].re
+    // A name in another encoding is another name, unless one of the two is only ASCII.
+    let other = re != NIL && kind(v) == K_STR && !vm.is_ascii(text) && vm.regs[slot(re)].enc != vm.strs[slot(text)].enc && !std.bytes.is_ascii(vm.strs[slot(vm.regs[slot(re)].src)].b)
+    let n = if other { 0 } else { vm.mat_named(m, name)? }
+    if n < 1 { vm.no_group_in(name, vm.strs[slot(text)].enc)? } else { n }
 }
 /// A group that must exist, by number or name.
 fn Vm.mat_index(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {

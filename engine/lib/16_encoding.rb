@@ -252,6 +252,8 @@ class Encoding
       end
       output = String.__str(output)
       input = String.__str(input) unless input.nil?
+      raise ArgumentError, "cannot convert into the source string" if output.equal?(input)
+
       output.replace(output)
       from = output.bytesize if offset.nil?
       raise ArgumentError, "negative output_byteoffset" if from < 0
@@ -286,7 +288,9 @@ class Encoding
     def insert_output(text)
       __num(0)
       name = __text(8)
-      raise ArgumentError, "too big string" unless __insert(String.__str(text).encode(name), name)
+      text = String.__str(text)
+      text = text.encode(name) unless name.empty?
+      raise ArgumentError, "too big string" unless __insert(text, name)
     end
 
     def putback(most = nil)

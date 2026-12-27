@@ -48,13 +48,13 @@ pub fn Vm.format_float(mut vm: Vm, mut out: std.bytes.Bytes, c: u8, s: Spec, v: 
     if s.width > 2147483647 || s.prec > 2147483647 { vm.raise("ArgumentError", if s.width > 2147483647 { "width too big" } else { "precision too big" })? }
     let flags = (if s.alt { 1 } else { 0 }) | (if s.plus { 2 } else { 0 }) | (if s.minus { 4 } else { 0 }) | (if s.zero { 8 } else { 0 }) | (if s.space { 16 } else { 0 })
     let width = if s.width == 0 { -1i32 } else { s.width.to_i32() }
-    let b = Vec.filled<u8>(400, 0)
+    // Room enough from the start: what it says it needed is not to be trusted when it had too little.
+    let need = (if s.prec < 0 { 13u64 } else { s.prec.to_u64() }) + 330
+    if width > 0 && width.to_u64() > need { need = width.to_u64() + 20 }
+    let b = Vec.filled<u8>(need, 0)
     let n = CFloat.format(x, c.to_i32(), flags, width, s.prec.to_i32(), mut b)
     if n < 0 { vm.raise("ArgumentError", "width too big")? }
-    if n.to_u64() >= b.len() {
-        b = Vec.filled<u8>(n.to_u64() + 1, 0)
-        n = CFloat.format(x, c.to_i32(), flags, width, s.prec.to_i32(), mut b)
-    }
+    if n.to_u64() >= b.len() { vm.raise("NoMemoryError", "failed to allocate memory")? }
     out.push_bytes(b[0..n.to_u64()])
 }
 

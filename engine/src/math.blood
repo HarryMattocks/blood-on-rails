@@ -2,7 +2,19 @@
 namespace rb
 
 /// What Math takes: a real number, never a string.
-fn Vm.math_arg(mut vm: Vm, a: Args, i: u64) -> f64 needs { Os } fails { Rb } { vm.want_float(vm.st[a.at + i])? }
+fn Vm.math_arg(mut vm: Vm, a: Args, i: u64) -> f64 needs { Os } fails { Rb } { vm.math_num(vm.st[a.at + i])? }
+fn Vm.math_num(mut vm: Vm, v: u64) -> f64 needs { Os } fails { Rb } {
+    // C calls `to_f` once a program has given Integer another.
+    if is_int(v) || kind(v) == K_BIG {
+        let to_f = vm.intern("to_f")
+        if vm.find_cached(vm.c.integer, to_f) >= vm.fast.boot {
+            let r = vm.call(v, to_f, [], NIL)?
+            if !is_float(r) { vm.raise("TypeError", "can't convert Integer to Float (Integer#to_f gives ${vm.class_name(vm.real_class(r))})")? }
+            return vm.to_f(r)
+        }
+    }
+    vm.want_float(v)?
+}
 
 fn Vm.domain(mut vm: Vm, name: str) needs { Os } fails { Rb } {
     let _ = vm.raise("Math::DomainError", "Numerical argument is out of domain - $name")?
@@ -78,7 +90,7 @@ fn Vm.log_arg(mut vm: Vm, a: Args, i: u64, name: str) -> (f64, f64) needs { Os }
         let bits = vm.bigs[slot(v)].bit_len()
         if bits >= 1024 && !vm.bigs[slot(v)].is_neg() { return (vm.bigs[slot(v)].shr(bits - 53).to_f64(), (bits - 53).to_f64()) }
     }
-    let x = vm.want_float(v)?
+    let x = vm.math_num(v)?
     if x < 0.0 { vm.domain(name)? }
     (x, 0.0)
 }

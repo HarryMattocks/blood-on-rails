@@ -260,7 +260,7 @@ fn proc_arity(mut vm: Vm, a: Args) -> u64 needs { Os } {
 
 fn Vm.method_arity(mut vm: Vm, m: u32) -> i64 needs { Os } {
     let d = vm.methods[m.to_u64()]
-    match d.how { .Code => vm.iseq_arity(d.a, true), .Native | .Ext => d.arity.to_i64(), .Writer => 1, .Proc => vm.iseq_arity(vm.prcs[slot(d.val)].iseq, true), _ => 0 }
+    match d.how { .Code => vm.iseq_arity(d.a, true), .Native | .Ext => d.arity.to_i64(), .Writer => 1, .Proc => { let p = vm.prcs[slot(d.val)]; if p.native == 1 { -2 } else if p.native == 2 { vm.shown_arity(vm.mths[slot(p.val)].meth) } else { vm.iseq_arity(p.iseq, true) } }, _ => 0 }
 }
 
 /// rb: Proc#__parameters/1
@@ -271,7 +271,7 @@ fn proc_parameters(mut vm: Vm, a: Args) -> u64 needs { Os } {
     vm.iseq_params(p.iseq, truthy(vm.st[a.at + 1]))
 }
 /// The method object a proc was made from, or nil.
-/// rb: Proc#__method/0
+/// rb: Proc#__of_method/0
 fn proc_method(mut vm: Vm, a: Args) -> u64 { let p = vm.prcs[slot(vm.st[a.at])]; if p.native == 2 { p.val } else { NIL } }
 /// A copy of a proc as one of a subclass.
 /// rb: Proc#__as/1
@@ -352,16 +352,30 @@ fn obj_differs(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let y = vm.st[a.at + 1]
     of_bool(!vm.eq(x, y)?)
 }
-/// rb: String#eql?/1 Integer#eql?/1 Float#eql?/1
+/// By the kind of value C keeps a number as, not by class.
+/// rb: Numeric#eql?/1
+fn num_eql(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.st[a.at + 1]
+    if is_num(x) { return of_bool(vm.eql_kind(x, y)?) }
+    if kind(y) != K_OBJECT || vm.has_members(y) { return FALSE }
+    for c in [vm.c.rational, vm.c.complex] { if vm.is_a(x, c) != vm.is_a(y, c) { return FALSE } }
+    of_bool(vm.eq(x, y)?)
+}
+/// rb: String#eql?/1 Float#eql?/1
 fn any_eql(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { of_bool(vm.eql_kind(vm.st[a.at], vm.st[a.at + 1])?) }
 /// rb: Kernel#hash/0
-fn obj_hash(mut vm: Vm, a: Args) -> u64 { int((mix(vm.st[a.at]) >> 2).to_i64()) }
+fn obj_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    if is_num(v) || kind(v) == K_SYM { return vm.code_value(vm.hash_code(v)?) }
+    int((mix(v) >> 2).to_i64())
+}
 /// rb: BasicObject#__id__/0 Kernel#object_id/0
 fn obj_id(mut vm: Vm, a: Args) -> u64 { vm.id_of(vm.st[a.at]) }
 /// rb: Kernel#class/0
 fn obj_class(mut vm: Vm, a: Args) -> u64 { cls_val(vm.real_class(vm.st[a.at])) }
 /// rb: Kernel#singleton_class/0
-fn obj_singleton(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { cls_val(vm.singleton(vm.st[a.at])?) }
+fn obj_singleton(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { cls_val(vm.open_singleton(vm.st[a.at])?) }
 
 fn Vm.want_class(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
     if kind(v) != K_CLASS { vm.raise("TypeError", "class or module required")? }
@@ -513,6 +527,7 @@ fn obj_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     }
     let made = if vm.capi.on { vm.capi_copy(v)? } else { UNDEF }
     let r = if made != UNDEF { made } else { vm.shallow(v) }
+    vm.copy_finals(r, v)
     // `clone` keeps singleton methods, and a class keeps its own even through `dup`.
     let from = if kind(v) == K_CLASS { vm.classes[slot(v)].meta } else {
         let c = vm.class_of(v)
@@ -627,15 +642,15 @@ fn mod_name(mut vm: Vm, a: Args) -> u64 {
     let old = vm.civ_get(c.to_u32(), at_text)
     if old == UNDEF { old = NIL }
     let now: [u8] = vm.classes[c].name
-    if old != NIL && vm.strs[slot(old)].b == now { return old }
-    let r = vm.text(vm.classes[c].name.clone())
+    if old != NIL && (vm.strs[slot(old)].b == now || vm.text.odd_names.contains(c.to_u32()) && vm.strs[slot(old)].enc != UTF8) { return old }
+    let r = if vm.text.odd_names.contains(c.to_u32()) { vm.class_text(c.to_u32()) } else { vm.text(vm.classes[c].name.clone()) }
     vm.strs[slot(r)].frozen = true
     vm.class_iv_set(c, at_text, r)
     vm.fast.civ_epoch = vm.fast.civ_epoch + 1
     r
 }
 /// rb: Module#to_s/0 Module#inspect/0
-fn mod_to_s(mut vm: Vm, a: Args) -> u64 { let t = vm.class_name(slot(vm.st[a.at]).to_u32()); vm.text(t) }
+fn mod_to_s(mut vm: Vm, a: Args) -> u64 { vm.class_text(slot(vm.st[a.at]).to_u32()) }
 /// rb: Class#superclass/0
 fn class_super(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let up = vm.classes[slot(vm.st[a.at])].up; if up == 0 && vm.is_unborn(slot(vm.st[a.at]).to_u32()) { vm.raise("TypeError", "uninitialized class")? }; if up == 0 { NIL } else { cls_val(up) } }
 /// rb: Class#subclasses/0
@@ -873,9 +888,9 @@ fn Vm.accessor(mut vm: Vm, a: Args, read: bool, write: bool) -> u64 needs { Os }
         let name = vm.syms[id.to_u64()].clone()
         if !attr_name(name) { vm.name_error("invalid attribute name `$name'", id, vm.st[a.at])? }
         vm.may_change(c)?
-        let iv = vm.name_id("@$name")
+        let iv = vm.id_around("@", id, "")
         if read { vm.def(c, id, Method { how: .Reader, a: iv, val: 0, owner: c, name: id, vis, cref: 0, arity: 0 }); out.push(sym(id)); vm.added(c, id)? }
-        if write { let w = vm.name_id("$name="); vm.def(c, w, Method { how: .Writer, a: iv, val: 0, owner: c, name: w, vis, cref: 0, arity: 1 }); out.push(sym(w)); vm.added(c, w)? }
+        if write { let w = vm.id_around("", id, "="); vm.def(c, w, Method { how: .Writer, a: iv, val: 0, owner: c, name: w, vis, cref: 0, arity: 1 }); out.push(sym(w)); vm.added(c, w)? }
     }
     vm.arr_new(move out)
 }
@@ -1254,7 +1269,7 @@ fn Vm.method_params(mut vm: Vm, m: u32) -> u64 needs { Os } {
     match d.how {
         .Code => vm.iseq_params(d.a, true),
         // Only method_missing answers this one.
-        .Proc => if d.a == 1 { vm.param_list([("rest", "")]) } else { vm.iseq_params(vm.prcs[slot(d.val)].iseq, true) },
+        .Proc => if d.a == 1 { vm.param_list([("rest", "")]) } else if vm.prcs[slot(d.val)].native == 1 { vm.param_list([("req", ""), ("rest", "")]) } else { vm.iseq_params(vm.prcs[slot(d.val)].iseq, true) },
         .Writer => vm.param_list([("req", if vm.classes[d.owner.to_u64()].mro.contains(vm.class_named("Struct")) { "_" } else { "" })]),
         .Native | .Ext => {
             let list: Vec<(str, str)> = []
@@ -1467,7 +1482,7 @@ pub fn Vm.global_get(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
         "$@" => { let e = vm.current_error(); if e == NIL { NIL } else { vm.call(e, vm.n.backtrace, [], NIL)? } },
         "$~" => vm.last_match(),
         "$&" | "$`" | "$'" | "$+" => { let c = vm.syms[n.to_u64()].byte(1); vm.match_var(c) },
-        "$=" => FALSE,
+        "$=" => { let ask = vm.intern("__deprecated"); let t = vm.text("variable $= is no longer effective"); let _ = vm.call(vm.main, ask, [t], NIL)?; FALSE },
         _ => { let v = vm.os_global(n)?; if v != UNDEF { v } else if vm.globals.lookup(n) is .Some(x) { x } else {
             if vm.fast.verbose && !vm.in_engine(vm.frames[vm.frames.len() - 1].iseq) { vm.warn("global variable `${vm.syms[id.to_u64()]}' not initialized")? }
             NIL
@@ -1493,7 +1508,7 @@ pub fn Vm.global_set(mut vm: Vm, id: u32, v: u64) needs { Os } fails { Rb } {
             if !vm.in_engine(vm.frames[vm.frames.len() - 1].iseq) { let _ = vm.raise("NameError", "${vm.syms[id.to_u64()]} is a read-only variable")? }
             vm.globals.insert(n, v)
         },
-        "$=" => (),
+        "$=" => { let ask = vm.intern("__deprecated"); let t = vm.text("variable $= is no longer effective; ignored"); let _ = vm.call(vm.main, ask, [t], NIL)?; () },
         _ => { if !vm.set_os_global(n, id, v)? { vm.globals.insert(n, v) } },
     }
     if vm.fast.g_verbose != 0 && n == vm.fast.g_verbose { vm.fast.verbose = v == TRUE }

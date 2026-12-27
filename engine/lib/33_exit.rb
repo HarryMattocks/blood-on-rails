@@ -41,13 +41,14 @@ module Kernel
 
   def __finish(error)
     late = __teardown(error)
-    status, signal, = late.nil? || late.equal?(error) ? 0 : __ending(late)
+    status, signal, = late.nil? || late.equal?(error) ? [0, nil] : __ending(late)
     if error
       its_status, its_signal, says = __ending(error)
       status = its_status || status unless late && !late.equal?(error) && __ending(late)[0]
       signal = its_signal || signal
       text = error.full_message if says
     end
+    Thread.current.__over
     (Thread.list - [Thread.current]).each(&:kill).each { |t| t.join rescue nil }
     $stderr.write(text) if text
     [status || 0, signal]
@@ -58,7 +59,10 @@ module Kernel
     case error
     when SystemExit then [error.status, nil, false]
     when SignalException then [nil, error.signo, !error.instance_of?(SignalException)]
-    else [1, nil, true]
+    else
+      # Writing to a standard output that nobody reads any more ends the program by SIGPIPE, without a word.
+      signal = SystemCallError === error ? error.instance_variable_get(:@__signo) : nil
+      signal ? [nil, signal, false] : [1, nil, true]
     end
   end
 

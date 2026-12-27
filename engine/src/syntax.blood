@@ -180,6 +180,13 @@ pub fn Comp.check_patterns(mut c: Comp) -> Vec<u8> needs { Onig } {
         let line = c.patterns[i].line
         let wrong: Vec<u8> = []
         let p = c.patterns[i]
+        if p.opts & 48 != 0 && p.from != p.enc && !std.bytes.is_ascii(p.text) {
+            let letter = if p.opts & 32 != 0 { "n" } else if p.enc == UTF8 { "u" } else if enc_name(p.enc) == "EUC-JP" { "e" } else { "s" }
+            if out.len() > 0 { out.push('\n') }
+            append(mut out, path)
+            out.push_str(":$line: regexp encoding option '$letter' differs from source encoding '${enc_name(p.from)}'")
+            if !p.whole { continue }
+        }
         if p.whole {
             let r = regexp_literal(p.text, p.enc, p.opts, true)
             if r.warnings.len() > 0 {

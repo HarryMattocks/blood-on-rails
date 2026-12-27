@@ -1315,3 +1315,9 @@ size_t bor_re_size(const Pattern *p) {
     for (int i = 0; i < p->n; i++) n += onig_memsize(p->reg[i]);
     return n;
 }
+
+/* Sets how deep a pattern may nest, unless `limit` is UINT32_MAX, and tells what it is. */
+uint32_t bor_re_depth(uint32_t limit) {
+    if (limit != UINT32_MAX) onig_set_parse_depth_limit(limit);
+    return onig_get_parse_depth_limit();
+}

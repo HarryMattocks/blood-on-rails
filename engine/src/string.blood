@@ -192,7 +192,7 @@ fn str_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let x = vm.hash_at(kw, e)?
         if x != UNDEF && x != NIL { enc = vm.want_enc(x)?.to_i64() }
         let y = vm.hash_at(kw, c)?
-        if y != UNDEF && y != NIL { let _ = vm.want_int(y)? }
+        if y != UNDEF && y != NIL { let _ = vm.want_int(y)?; if n == 1 { let _ = vm.want_str(vm.st[a.at + 1])? }; vm.str_writable(v)?; if n == 0 { vm.strs[slot(v)].b.clear() } }
     }
     if n == 1 { vm.str_set(v, vm.st[a.at + 1])? }
     if enc >= 0 { vm.str_writable(v)?; vm.strs[slot(v)].enc = enc.to_u8() }
@@ -238,7 +238,7 @@ fn str_dedup(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 /// The one string with the text of a plain frozen one: itself if it is the first.
 pub fn Vm.kept_str(mut vm: Vm, v: u64) -> u64 needs { Os } {
-    let code = (hash_bytes(vm.strs[slot(v)].b) ^ vm.str_salt(v)) >> 2
+    let code = vm.text_code(v)
     if vm.text.kept.lookup(code) is .Some(old) {
         if vm.strs[slot(old)].enc == vm.strs[slot(v)].enc && std.bytes.eq(vm.strs[slot(old)].b, vm.strs[slot(v)].b) { return old }
     }
@@ -246,7 +246,7 @@ pub fn Vm.kept_str(mut vm: Vm, v: u64) -> u64 needs { Os } {
     v
 }
 /// Whether a frozen string is the one kept for its text.
-pub fn Vm.is_kept_str(mut vm: Vm, v: u64) -> bool needs { Os } { vm.text.kept.lookup((hash_bytes(vm.strs[slot(v)].b) ^ vm.str_salt(v)) >> 2) == Option.Some(v) }
+pub fn Vm.is_kept_str(mut vm: Vm, v: u64) -> bool needs { Os } { { let code = vm.text_code(v); vm.text.kept.lookup(code) } == Option.Some(v) }
 /// rb: Kernel.String/1 -Kernel#String/1
 fn k_string(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at + 1]
@@ -1295,11 +1295,18 @@ fn Vm.want_regexp(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
 }
 /// rb: String#match/-1
 fn str_match(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    vm.arity(a, 1, 2)?
+    if a.n == 0 { vm.arity(a, 1, 2)? }
     let re = vm.want_regexp(vm.st[a.at + 1])?
     vm.st[a.at + 1] = vm.st[a.at]
     vm.st[a.at] = re
     let id = if vm.fast.op_match != 0 { vm.fast.op_match } else { vm.intern("match") }
+    if a.blk != NIL && vm.find_cached(vm.class_of(re), id) >= vm.fast.boot {
+        // A `match` of the program's own is not handed the block: what it finds is.
+        let args = vm.st[a.at + 1..a.at + 1 + a.n].to_vec()
+        let found = vm.call(re, id, args, NIL)?
+        if found == NIL { return NIL }
+        return vm.call(a.blk, vm.n.call, [found], NIL)?
+    }
     vm.send(id, a.at, a.n, UNDEF, a.blk, true)?
     MOVED
 }

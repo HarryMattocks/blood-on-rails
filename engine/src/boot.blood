@@ -31,6 +31,7 @@ pub fn Vm.new(move im: Image, move args: Vec<str>) -> Vm needs { Os } fails { Rb
     let strings = im.strings.len()
     let scripts = im.iseqs.len()
     let vm = Vm.blank(move im)
+    vm.fast.seed = std.bytes.load_u64_le(std.sys.Random.bytes(8) ?? [7, 1, 8, 2, 8, 1, 8, 2], 0)
     vm.sym_of = Vec.filled<u32>(strings, 0)
     vm.lits = Vec.filled<u64>(values, UNDEF)
     vm.iseq_at = Vec.filled<u32>(scripts, 0)

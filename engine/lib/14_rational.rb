@@ -3,10 +3,9 @@ class Rational < Numeric
   def numerator = @__numerator
   def denominator = @__denominator
   def to_r = self
-  def -@ = Rational.__raw(-@__numerator, @__denominator)
+  def -@ = __like(-@__numerator, @__denominator)
   def positive? = @__numerator > 0
   def negative? = @__numerator < 0
-  def zero? = @__numerator == 0
   def abs = @__numerator < 0 ? -self : self
   alias magnitude abs
   def to_f = @__numerator.__ratio(@__denominator)
@@ -16,7 +15,7 @@ class Rational < Numeric
 
   def __plus(other)
     case other
-    when Integer then Rational.__raw(@__numerator + other * @__denominator, @__denominator)
+    when Integer then __like(@__numerator + other * @__denominator, @__denominator)
     when Float then to_f + other
     when Rational then __add(other.numerator, other.denominator)
     else __coerce(other, :+)
@@ -25,7 +24,7 @@ class Rational < Numeric
 
   def __minus(other)
     case other
-    when Integer then Rational.__raw(@__numerator - other * @__denominator, @__denominator)
+    when Integer then __like(@__numerator - other * @__denominator, @__denominator)
     when Float then to_f - other
     when Rational then __add(-other.numerator, other.denominator)
     else __coerce(other, :-)
@@ -36,7 +35,7 @@ class Rational < Numeric
     shared = @__denominator.gcd(den)
     sum = @__numerator * (den / shared) + num * (@__denominator / shared)
     left = sum.gcd(shared)
-    Rational.__raw(sum / left, @__denominator / shared * (den / left))
+    __like(sum / left, @__denominator / shared * (den / left))
   end
 
   def __multiply(other)
@@ -67,7 +66,7 @@ class Rational < Numeric
   def __times(num, den)
     a = @__numerator.gcd(den)
     b = @__denominator.gcd(num)
-    Rational.__raw((@__numerator / a) * (num / b), (@__denominator / b) * (den / a))
+    __like((@__numerator / a) * (num / b), (@__denominator / b) * (den / a))
   end
 
   def fdiv(other)
@@ -77,17 +76,17 @@ class Rational < Numeric
   end
 
   def **(other)
-    return Rational.__raw(1, 1) if Numeric === other && !(Float === other) && other == 0
+    return __like(1, 1) if Numeric === other && !(Float === other) && other == 0
 
     other = other.numerator if Rational === other && other.denominator == 1
     if Numeric === other && !(Float === other) && @__denominator == 1
-      return Rational.__raw(1, 1) if @__numerator == 1
-      return Rational.__raw(other.odd? ? -1 : 1, 1) if @__numerator == -1 && Integer === other
+      return __like(1, 1) if @__numerator == 1
+      return __like(other.odd? ? -1 : 1, 1) if @__numerator == -1 && Integer === other
 
       if @__numerator == 0
         raise ZeroDivisionError, "divided by 0" if other < 0
 
-        return Rational.__raw(0, 1)
+        return __like(0, 1)
       end
     end
     case other
@@ -100,9 +99,9 @@ class Rational < Numeric
       num **= other.abs
       den **= other.abs
       return Float === den ? Float::NAN : num if Float === num
-      return Rational.__raw(0, 1) if Float === den
+      return __like(0, 1) if Float === den
 
-      den < 0 ? Rational.__raw(-num, -den) : Rational.__raw(num, den)
+      den < 0 ? __like(-num, -den) : __like(num, den)
     when Float, Rational then to_f**other
     else __coerce(other, :**)
     end
@@ -128,13 +127,13 @@ class Rational < Numeric
 
   def coerce(other)
     case other
-    when Integer then [Rational.__raw(other, 1), self]
+    when Integer then [__like(other, 1), self]
     when Float then [other, to_f]
     when Rational then [other, self]
     when Complex
       return [other, Complex.__raw(self, 0)] unless !(Float === other.imaginary) && other.imaginary == 0
 
-      [Float === other.real ? other.real.to_r : Rational.__raw(other.real, 1), self]
+      [Float === other.real ? other.real.to_r : __like(other.real, 1), self]
     else raise TypeError, "#{other.class} can't be coerced into #{self.class}"
     end
   end
@@ -243,7 +242,7 @@ class Rational < Numeric
       else
         den = 1
       end
-      scale = 10**exp.abs
+      scale = exp.abs.bit_length > 62 ? Float::INFINITY : 10**exp.abs
       if exp < 0
         return minus ? -Float::INFINITY : Float::INFINITY if Float === scale
 
@@ -340,7 +339,10 @@ class Rational < Numeric
       __new(a, __whole_part(b))
     end
 
-    private def convert(a, b = (alone = true; nil)) = __convert(a, b, alone, true)
+    private def convert(a, b = (alone = true; nil))
+      made = __convert(a, b, alone, true)
+      Integer === a && (alone || Integer === b) ? __raw(made.numerator, made.denominator) : made
+    end
   end
 end
 

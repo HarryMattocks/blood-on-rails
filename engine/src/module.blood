@@ -126,8 +126,27 @@ pub fn Vm.const_put(mut vm: Vm, cls: u32, id: u32, v: u64) {
         // In an anonymous module, a class keeps the first name it got.
         if !root && !vm.classes[k].named && vm.classes[slot(v)].name.len() > 0 { return }
         let title = vm.syms[id.to_u64()].clone()
+        if vm.text.odd.len() > 0 { vm.odd_name(slot(v).to_u32(), if root { 0 } else { cls }, id) }
         vm.name_class(slot(v).to_u32(), if root { title } else { "${vm.class_name(cls)}::$title" }, root || vm.classes[k].named)
     }
+}
+/// Note the bytes of a class's name when they are in an encoding of their own.
+@inline(never) fn Vm.odd_name(mut vm: Vm, c: u32, outer: u32, id: u32) {
+    if !vm.text.odd.contains(id) && !(outer != 0 && vm.text.odd_names.contains(outer)) { return }
+    let name: Vec<u8> = []
+    let enc = UTF8
+    if outer != 0 {
+        if vm.text.odd_names.get_view(outer) is .Some(o) { name.push_bytes(o.b); enc = o.enc } else { let t = vm.class_name(outer); name.push_bytes(t) }
+        name.push_bytes("::")
+    }
+    if vm.text.odd.get_view(id) is .Some(o) { name.push_bytes(o.b); enc = o.enc } else { name.push_bytes(vm.syms[id.to_u64()]) }
+    vm.text.odd_names.insert(c, Odd { enc, b: move name })
+}
+/// A class's name as a new string.
+pub fn Vm.class_text(mut vm: Vm, c: u32) -> u64 {
+    if vm.text.odd_names.len() > 0 && vm.text.odd_names.get_view(c) is .Some(o) { let b = o.b.clone(); let enc = o.enc; return vm.str_with(move b, enc) }
+    let t = vm.class_name(c)
+    vm.text(t)
 }
 fn Vm.name_class(mut vm: Vm, c: u32, name: str, good: bool) {
     let k = c.to_u64()
@@ -135,7 +154,10 @@ fn Vm.name_class(mut vm: Vm, c: u32, name: str, good: bool) {
     vm.classes[k].named = good
     if !good { return }
     for (id, v) in vm.classes[k].consts.entries() {
-        if kind(v) == K_CLASS && !vm.classes[slot(v)].named && !vm.classes[slot(v)].single { vm.name_class(slot(v).to_u32(), "$name::${vm.syms[id.to_u64()]}", true) }
+        if kind(v) == K_CLASS && !vm.classes[slot(v)].named && !vm.classes[slot(v)].single {
+            if vm.text.odd.len() > 0 { vm.odd_name(slot(v).to_u32(), c, id) }
+            vm.name_class(slot(v).to_u32(), "$name::${vm.syms[id.to_u64()]}", true)
+        }
     }
 }
 /// rb: Module#__name_for_now/1

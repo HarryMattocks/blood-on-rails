@@ -141,6 +141,9 @@ module ObjectSpace
 
     # Run finalizers, given as pairs of an id and a list. An error in one does not stop the rest.
     def __finalize(pairs)
+      # What other threads raise in this one waits until they are done.
+      now = Thread.current
+      now.__masks.push({ Object => :never })
       pairs.each do |id, list|
         list.each do |action|
           action.call(id)
@@ -154,6 +157,9 @@ module ObjectSpace
           $stderr.write(e.full_message(highlight: false)) unless $VERBOSE.nil?
         end
       end
+    ensure
+      now.__masks.pop
+      Thread.__look(now.__interrupts(false))
     end
   end
 

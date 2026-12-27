@@ -41,6 +41,9 @@ pub struct Strand {
 /// `turn` is its strand that runs. A parked thread waits for a wake, for `until`, or for files. A patient one may wait
 /// for ever without that being a deadlock, and a poked one has an interrupt to look at.
 pub struct Thr { obj: u64, turn: u32, live: bool, parked: bool, until: u64, files: Vec<u64>, hit: bool = false, woken: bool, poked: bool, patient: bool,
+    /// Interrupts are left that wait for it to block, and how much longer (or below 0, shorter) its turns are, as a power of two.
+    put_off: bool = false, turns: i64 = 0,
+   
     /// Woken on purpose, not to look at an interrupt or a file.
     called: bool = false }
 
@@ -563,16 +566,23 @@ fn Vm.note_signals(mut vm: Vm) needs { Os } {
     vm.poked(false)?
     if !vm.strands.many { return }
     let now = std.sys.Clock.now()
-    if vm.strands.since == 0 { vm.strands.since = now } else if now - vm.strands.since > TURN {
+    if vm.strands.since == 0 { vm.strands.since = now } else if now - vm.strands.since > vm.turn_time() {
         vm.give_way()
         vm.poked(false)?
     }
 }
 
+fn Vm.turn_time(vm: Vm) -> u64 { let k = vm.strands.threads[vm.strands.thread.to_u64()].turns; if k >= 0 { TURN << k.to_u64() } else { TURN >> (-k).to_u64() } }
+/// How long the turns of a thread are, by its priority.
+/// rb: Thread.__turns/2
+fn thread_turns(mut vm: Vm, a: Args) -> u64 { vm.strands.threads[to_int(vm.st[a.at + 1]).to_u64()].turns = to_int(vm.st[a.at + 2]); NIL }
+/// Note whether interrupts are left for when the running thread blocks.
+/// rb: Thread.__look/1
+fn thread_look(mut vm: Vm, a: Args) -> u64 { vm.strands.threads[vm.strands.thread.to_u64()].put_off = vm.st[a.at + 1] == TRUE; NIL }
 /// Let the running thread look at the interrupts waiting for it.
 fn Vm.poked(mut vm: Vm, blocking: bool) needs { Os } fails { Rb } {
     let t = vm.strands.thread.to_u64()
-    if !vm.strands.threads[t].poked || vm.strands.threads[t].obj == NIL { return }
+    if !vm.strands.threads[t].poked && !(blocking && vm.strands.threads[t].put_off) || vm.strands.threads[t].obj == NIL { return }
     vm.strands.threads[t].poked = false
     if vm.strands.stuck && t == 0 {
         vm.strands.stuck = false
@@ -584,7 +594,8 @@ fn Vm.poked(mut vm: Vm, blocking: bool) needs { Os } fails { Rb } {
         vm.raise_value(e)?
     }
     let id = vm.intern("__interrupts")
-    let _ = vm.call(vm.strands.threads[t].obj, id, [of_bool(blocking)], NIL)?
+    vm.strands.threads[t].put_off = false
+    vm.strands.threads[t].put_off = vm.call(vm.strands.threads[t].obj, id, [of_bool(blocking)], NIL)? == TRUE
 }
 /// The signals that arrived since last asked, one bit each.
 /// rb: Signal.__take/0

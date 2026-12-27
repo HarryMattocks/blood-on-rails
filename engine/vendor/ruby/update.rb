@@ -38,6 +38,9 @@ body << part["static int\nrb_econv_add_converter(", "void\nrb_econv_binmode("]
 body << part["static int\nmake_replacement(", "#if 1\n#define hash_fallback"]
 File.write "#{here}/transcode.c", "/* The converter engine of Ruby's transcode.c, copied by update.rb without the parts that deal in Ruby objects. */\n\n#{body}"
 
+# memory_view.c for the C API library, without the headers from inside Ruby.
+File.write "#{here}/memory_view.c", File.read("#{src}/memory_view.c").gsub(%r{^#include "(internal|vm_sync)[^"]*"\n}, "")
+
 # The converters, with their tables moved out into one binary file.
 FileUtils.mkdir_p "#{here}/trans"
 blob = "".b

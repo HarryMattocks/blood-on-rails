@@ -140,15 +140,20 @@ fn file_join(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.path_join(parts, mut open)?
 }
 fn Vm.path_join(mut vm: Vm, parts: [u64], mut open: Vec<u64>) -> u64 needs { Os } fails { Rb } {
-    if parts.len() == 0 { return vm.path_new([], BINARY) }
+    vm.path_join_of(parts, NIL, mut open)?
+}
+/// Join `parts`, or what is in the array `list`, whose items are read one by one as a program's `to_path` may change them.
+fn Vm.path_join_of(mut vm: Vm, parts: [u64], list: u64, mut open: Vec<u64>) -> u64 needs { Os } fails { Rb } {
     let r = NIL
-    for x in parts {
+    let at: u64 = 0
+    while at < (if list == NIL { parts.len() } else { vm.arrs[slot(list)].v.len() }) {
+        let x = if list == NIL { parts[at] } else { vm.arrs[slot(list)].v[at] }
+        at = at + 1
         let part = x
         if kind(x) == K_ARRAY {
             if open.contains(x) { vm.raise("ArgumentError", "recursive array")? }
             open.push(x)
-            let inner = vm.arrs[slot(x)].v.clone()
-            part = vm.path_join(inner, mut open)?
+            part = vm.path_join_of([], x, mut open)?
             open.truncate(open.len() - 1)
         } else { part = vm.want_path(x)? }
         if r == NIL { r = vm.str_copy(part); vm.strs[slot(r)].cls = 0; vm.hold_on(r); continue }
@@ -164,7 +169,14 @@ fn Vm.path_join(mut vm: Vm, parts: [u64], mut open: Vec<u64>) -> u64 needs { Os 
         vm.strs[slot(r)].enc = enc
         vm.strs[slot(r)].state = 0
     }
+    if r == NIL { return vm.path_new([], BINARY) }
     r
+}
+/// Whether to try again because no more files could be open: objects that nobody has any more may hold some.
+pub fn Vm.freed_files(mut vm: Vm, r: i64) -> bool needs { Os } {
+    if r != -24 && r != -23 && r != -12 { return false }
+    vm.collect()
+    true
 }
 
 /// The directory the program is in.
@@ -196,7 +208,6 @@ fn dir_home(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let s = vm.want_cstr(vm.st[a.at + 1])?
     let _ = vm.want_path(s)?
     let b = vm.strs[slot(s)].b.clone()
-    if b.len() == 0 { vm.raise("ArgumentError", "user  doesn't exist")? }
     vm.home_of(b)?
 }
 /// Make a path absolute. With `plain` a leading ~ is only a name.
@@ -259,7 +270,8 @@ fn file_is_absolute(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let 
 pub struct Links { from: Vec<Vec<u8>>, to: Vec<Vec<u8>>, open: Vec<bool> }
 /// Follow the parts of `rest` from `done`, whose first `root` bytes stay. With `strict` everything must be there, else
 /// the last part may be missing.
-fn Vm.follow(mut vm: Vm, mut done: Vec<u8>, mut root: u64, rest: [u8], e: u8, mut seen: Links, strict: bool, last: bool) needs { Os } fails { Rb } {
+/// `back` is the link these come from: it stands for itself when it leads nowhere and can still be opened, as `/dev/fd/5` does.
+fn Vm.follow(mut vm: Vm, mut done: Vec<u8>, mut root: u64, rest: [u8], e: u8, mut seen: Links, strict: bool, last: bool, back: [u8]) needs { Os } fails { Rb } {
     let i: u64 = 0
     while i < rest.len() {
         let from = i
@@ -285,6 +297,7 @@ fn Vm.follow(mut vm: Vm, mut done: Vec<u8>, mut root: u64, rest: [u8], e: u8, mu
         let st: [i64; 20] = [0; 20]
         let r = Sys.stat(whole, 0, mut st)
         if r < 0 {
+            if 0 - r == Sys.errno_of(7) && back.len() > 0 && Sys.stat(back, 1, mut st) == 0 { done = back.to_vec(); return }
             if 0 - r == Sys.errno_of(7) && !strict && last && ends { done = move whole; break }
             let p = vm.path_new(whole.clone(), vm.text.external)
             vm.errno_for(0 - r, "realpath_rec", p)?
@@ -296,11 +309,11 @@ fn Vm.follow(mut vm: Vm, mut done: Vec<u8>, mut root: u64, rest: [u8], e: u8, mu
             seen.open.push(true)
             if vm.fast.path_buf.len() < 65536 { vm.fast.path_buf = Vec.filled<u8>(65536, 0) }
             let k = Sys.readlink(whole, mut vm.fast.path_buf)
-            if k < 0 { let p = vm.path_new(move whole, vm.text.external); vm.errno_for(0 - k, "rb_readlink", p)? }
+            if k < 0 { let p = vm.path_new(whole.clone(), vm.text.external); vm.errno_for(0 - k, "rb_readlink", p)? }
             let link = vm.fast.path_buf[0..k.to_u64()].to_vec()
             let cut = past_slashes(link, 0)
             if cut > 0 { done = link[0..cut].to_vec(); root = cut }
-            vm.follow(mut done, mut root, link[cut..link.len()], e, mut seen, strict, last && ends)?
+            vm.follow(mut done, mut root, link[cut..link.len()], e, mut seen, strict, last && ends, whole)?
             seen.to[at] = done.clone()
             seen.open[at] = false
         } else { seen.from.push(whole.clone()); seen.to.push(whole.clone()); seen.open.push(false); done = whole.clone() }
@@ -314,14 +327,14 @@ fn Vm.real_by_hand(mut vm: Vm, path: u64, dir: u64, strict: bool) -> u64 needs {
     let seen = Links { from: [], to: [], open: [] }
     let done: Vec<u8> = []
     let root = past_slashes(b, 0)
-    if root > 0 { done.push(SLASH); vm.follow(mut done, mut root, b[root..b.len()], e, mut seen, strict, true)? } else {
+    if root > 0 { done.push(SLASH); vm.follow(mut done, mut root, b[root..b.len()], e, mut seen, strict, true, [])? } else {
         done.push(SLASH)
         let d: Vec<u8> = if dir == NIL { [] } else { vm.strs[slot(dir)].b.clone() }
         let k = past_slashes(d, 0)
         root = 1
-        if k == 0 { let c = vm.cwd()?; let w = vm.strs[slot(c)].b.clone(); vm.follow(mut done, mut root, w[past_slashes(w, 0)..w.len()], e, mut seen, strict, false)? }
-        vm.follow(mut done, mut root, d[k..d.len()], e, mut seen, strict, false)?
-        vm.follow(mut done, mut root, b, e, mut seen, strict, true)?
+        if k == 0 { let c = vm.cwd()?; let w = vm.strs[slot(c)].b.clone(); vm.follow(mut done, mut root, w[past_slashes(w, 0)..w.len()], e, mut seen, strict, false, [])? }
+        vm.follow(mut done, mut root, d[k..d.len()], e, mut seen, strict, false, [])?
+        vm.follow(mut done, mut root, b, e, mut seen, strict, true, [])?
     }
     vm.real_new(move done, from, e, false)?
 }
@@ -376,7 +389,7 @@ pub fn Vm.look(mut vm: Vm, v: u64, follow: bool, mut st: [i64; 20]) -> i64 needs
         let io = vm.try_io(v)?
         if io != NIL && follow { let f = vm.io_open(io)?; return Sys.fstat(vm.io.files[f].fd, mut st) }
     }
-    let s = vm.want_path(v)?
+    let s = vm.want_os_path(v)?
     Sys.stat(vm.strs[slot(s)].b, if follow { 1 } else { 0 }, mut st)
 }
 fn Vm.mode_is(mut vm: Vm, v: u64, follow: bool, mask: i64, want: i64) -> u64 needs { Os } fails { Rb } {
@@ -393,7 +406,7 @@ fn is_there(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mode_is(v
 /// rb: File.pipe?/1 FileTest.pipe?/1 -FileTest#pipe?/1
 fn is_pipe(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mode_is(vm.st[a.at + 1], true, S_KIND, 4096)? }
 /// rb: File.symlink?/1 FileTest.symlink?/1 -FileTest#symlink?/1
-fn is_symlink(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.want_path(vm.st[a.at + 1])?; vm.mode_is(s, false, S_KIND, 40960)? }
+fn is_symlink(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.want_os_path(vm.st[a.at + 1])?; vm.mode_is(s, false, S_KIND, 40960)? }
 /// rb: File.socket?/1 FileTest.socket?/1 -FileTest#socket?/1
 fn is_socket(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mode_is(vm.st[a.at + 1], true, S_KIND, 49152)? }
 /// rb: File.blockdev?/1 FileTest.blockdev?/1 -FileTest#blockdev?/1
@@ -414,14 +427,14 @@ fn file_has_size(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let st:
 fn file_size_of(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let st: [i64; 20] = [0; 20]; vm.look_or(vm.st[a.at + 1], true, mut st, "rb_file_s_size")?; vm.num(st[7]) }
 fn Vm.look_or(mut vm: Vm, v: u64, follow: bool, mut st: [i64; 20], func: str) needs { Os } fails { Rb } {
     let r = vm.look(v, follow, mut st)?
-    if r < 0 { let p = if kind(v) == K_STR { v } else { vm.want_path(v)? }; let _ = vm.errno_for(0 - r, func, p)? }
+    if r < 0 { let p = if kind(v) == K_STR { v } else { vm.want_os_path(v)? }; let _ = vm.errno_for(0 - r, func, p)? }
 }
 fn Vm.world(mut vm: Vm, v: u64, bit: i64) -> u64 needs { Os } fails { Rb } { let st: [i64; 20] = [0; 20]; if vm.look(v, true, mut st)? == 0 && st[2] & bit == bit { int(st[2] & 511) } else { NIL } }
 /// rb: File.world_readable?/1 FileTest.world_readable?/1 -FileTest#world_readable?/1
 fn is_world_readable(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.world(vm.st[a.at + 1], 4)? }
 /// rb: File.world_writable?/1 FileTest.world_writable?/1 -FileTest#world_writable?/1
 fn is_world_writable(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.world(vm.st[a.at + 1], 2)? }
-fn Vm.allowed(mut vm: Vm, v: u64, how: i64, real: bool) -> u64 needs { Os } fails { Rb } { let s = vm.want_path(v)?; of_bool(Sys.path_op(if real { 8 } else { 9 }, vm.strs[slot(s)].b, how) == 0) }
+fn Vm.allowed(mut vm: Vm, v: u64, how: i64, real: bool) -> u64 needs { Os } fails { Rb } { let s = vm.want_os_path(v)?; of_bool(Sys.path_op(if real { 8 } else { 9 }, vm.strs[slot(s)].b, how) == 0) }
 /// rb: File.readable?/1 FileTest.readable?/1 -FileTest#readable?/1
 fn is_readable(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.allowed(vm.st[a.at + 1], 4, false)? }
 /// rb: File.readable_real?/1 FileTest.readable_real?/1 -FileTest#readable_real?/1
@@ -473,7 +486,7 @@ fn file_birth(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let io = if kind(v) == K_STR { NIL } else { vm.try_io(v)? }
     let r = 0i64
     let p = NIL
-    if io != NIL { let f = vm.io_open(io)?; p = vm.io_path(f); r = Sys.birth([], vm.io.files[f].fd, mut s, mut n) } else { p = vm.want_path(v)?; r = Sys.birth(vm.strs[slot(p)].b, -1, mut s, mut n) }
+    if io != NIL { let f = vm.io_open(io)?; p = vm.io_path(f); r = Sys.birth([], vm.io.files[f].fd, mut s, mut n) } else { p = vm.want_os_path(v)?; r = Sys.birth(vm.strs[slot(p)].b, -1, mut s, mut n) }
     if r < 0 { vm.errno_for(0 - r, if io != NIL { "rb_file_birthtime" } else { "rb_file_s_birthtime" }, p)? }
     vm.arr_new([vm.num(s), vm.num(n)])
 }
@@ -488,7 +501,7 @@ fn file_paths(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let func = vm.lossy(vm.st[a.at + 4])
     let list = vm.arrs[slot(vm.st[a.at + 2])].v.clone()
     let paths: Vec<u64> = []
-    for x in list { let p = vm.want_path(x)?; vm.hold_on(p); paths.push(p) }
+    for x in list { let p = vm.want_os_path(x)?; vm.hold_on(p); paths.push(p) }
     for p in paths { let r = Sys.path_op(op, vm.strs[slot(p)].b, arg); if r < 0 { vm.errno_for(0 - r, func, p)? } }
     int(paths.len().to_i64())
 }
@@ -496,7 +509,7 @@ fn file_paths(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn file_chown(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let list = vm.arrs[slot(vm.st[a.at + 1])].v.clone()
     let paths: Vec<u64> = []
-    for x in list { let p = vm.want_path(x)?; vm.hold_on(p); paths.push(p) }
+    for x in list { let p = vm.want_os_path(x)?; vm.hold_on(p); paths.push(p) }
     for p in paths { let r = Sys.chown(vm.strs[slot(p)].b, -1, to_int(vm.st[a.at + 2]), to_int(vm.st[a.at + 3]), if truthy(vm.st[a.at + 4]) { 1 } else { 0 }); if r < 0 { vm.errno_for(0 - r, "apply2files", p)? } }
     int(paths.len().to_i64())
 }
@@ -508,7 +521,7 @@ fn file_utime(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let now = vm.st[a.at + 2] == NIL
     if !now { for i in 0..4 { t[i] = vm.want_int(vm.arrs[slot(vm.st[a.at + 2])].v[i])? } }
     let paths: Vec<u64> = []
-    for x in list { let p = vm.want_path(x)?; vm.hold_on(p); paths.push(p) }
+    for x in list { let p = vm.want_os_path(x)?; vm.hold_on(p); paths.push(p) }
     for p in paths { let r = Sys.utimens(vm.strs[slot(p)].b, t[0], t[1], t[2], t[3], if now { 1 } else { 0 }, if truthy(vm.st[a.at + 3]) { 1 } else { 0 }); if r < 0 { return vm.arr_new([int(0 - r), p]) } }
     NIL
 }
@@ -516,8 +529,8 @@ fn file_utime(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 /// rb: File.__two/3
 fn file_two(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let op = to_int(vm.st[a.at + 1]).to_i32()
-    let x = vm.want_path(vm.st[a.at + 2])?
-    let y = vm.want_path(vm.st[a.at + 3])?
+    let x = vm.want_os_path(vm.st[a.at + 2])?
+    let y = vm.want_os_path(vm.st[a.at + 3])?
     let r = Sys.two_paths(op, vm.strs[slot(x)].b, vm.strs[slot(y)].b)
     if r < 0 {
         let b: Vec<u8> = [40]
@@ -532,7 +545,7 @@ fn file_two(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 /// rb: File.readlink/1
 fn file_readlink(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let s = vm.want_path(vm.st[a.at + 1])?
+    let s = vm.want_os_path(vm.st[a.at + 1])?
     if vm.fast.path_buf.len() < 65536 { vm.fast.path_buf = Vec.filled<u8>(65536, 0) }
     let n = Sys.readlink(vm.strs[slot(s)].b, mut vm.fast.path_buf)
     if n < 0 { vm.errno_for(0 - n, "rb_readlink", s)? }
@@ -609,9 +622,10 @@ fn Vm.dir_at(mut vm: Vm, v: u64) -> i64 needs { Os } fails { Rb } {
 }
 /// rb: Dir#__open/1
 fn dir_open(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let s = vm.want_path(vm.st[a.at + 1])?
+    let s = vm.want_os_path(vm.st[a.at + 1])?
     if vm.io.dirs.remove(vm.st[a.at]) is .Some(h) { let _ = Sys.closedir(h) }
     let r = Sys.opendir(vm.strs[slot(s)].b)
+    if vm.freed_files(r) { r = Sys.opendir(vm.strs[slot(s)].b) }
     if r < 0 && r > -4096 { vm.errno_for(0 - r, "dir_initialize", s)? }
     vm.io.dirs.insert(vm.st[a.at], r)
     vm.str_copy(s)
@@ -648,7 +662,7 @@ fn dir_seek(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let at = vm.
 fn dir_rewind(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let d = vm.dir_at(vm.st[a.at])?; Sys.rewinddir(d); vm.st[a.at] }
 /// A directory argument without its trailing slashes.
 fn Vm.want_dir(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
-    let s = vm.want_path(v)?
+    let s = vm.want_os_path(v)?
     let b = vm.strs[slot(s)].b.clone()
     let e = vm.strs[slot(s)].enc
     let to = less_slashes(e, b, if b.len() > 0 && b[0] == SLASH { 1 } else { 0 }, b.len())
@@ -675,8 +689,9 @@ fn dir_go(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 /// rb: Dir.empty?/1
 fn dir_is_empty(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let s = vm.want_path(vm.st[a.at + 1])?
+    let s = vm.want_os_path(vm.st[a.at + 1])?
     let d = Sys.opendir(vm.strs[slot(s)].b)
+    if vm.freed_files(d) { d = Sys.opendir(vm.strs[slot(s)].b) }
     if 0 - d == Sys.errno_of(9) { return FALSE }
     if d < 0 && d > -4096 { vm.errno_for(0 - d, "rb_dir_s_empty_p", s)? }
     let b: [u8; 1024] = [0; 1024]

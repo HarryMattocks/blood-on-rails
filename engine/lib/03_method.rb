@@ -84,7 +84,7 @@ class Proc
 
   # `lambda` says how to see the parameters, as those of a lambda or not.
   def parameters(lambda: nil)
-    (from = __method) ? from.parameters : __parameters(lambda.nil? ? __lambda? : lambda)
+    (from = __of_method) ? from.parameters : __parameters(lambda.nil? ? __lambda? : lambda)
   end
 
   def self.__callable(other)

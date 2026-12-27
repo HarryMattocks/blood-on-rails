@@ -155,7 +155,8 @@ pub fn Comp.new(im: Image) -> Comp {
 
 /// Note a mistake in the program. The first one becomes the SyntaxError.
 /// A regexp literal, or one piece of an interpolated one, for Onigmo to check.
-pub struct Pattern { line: i64, text: Vec<u8>, enc: u8, opts: u32, whole: bool }
+/// `from` is the encoding the text was written in, and `enc` the one the regexp has.
+pub struct Pattern { line: i64, text: Vec<u8>, from: u8, enc: u8, opts: u32, whole: bool }
 
 pub fn Comp.wrong(mut c: Comp, line: i64, why: str) { c.bad.push((line, why.clone())) }
 

@@ -295,6 +295,12 @@ pub struct ClassCold {
 }
 
 pub struct Fast {
+    /// What hash codes start from in this run.
+    seed: u64 = 0,
+    /// The procs made of symbols lately, each with its symbol.
+    sym_procs: Vec<(u64, u64)> = [],
+    /// The `/…/o` and `BEGIN` bodies that are running for the first time, and the thread each is in.
+    onces: Vec<(u64, u32)> = [],
     ready: bool = false,
     bop_epoch: u32 = 0,
     bop_flags: u64 = 0,
@@ -1358,7 +1364,7 @@ fn Vm.specialize_code(mut vm: Vm, mut code: Vec<u32>, locals: u32, opts: [u32], 
     } else {
         while vm.fast.lit_hash.len() <= idx { vm.fast.lit_hash.push(0) }
     }
-    let code = (hash_bytes(vm.strs[slot(v)].b) ^ vm.str_salt(v)) >> 2
+    let code = vm.text_code(v)
     vm.fast.lit_hash[idx] = code + 1
     code
 }
@@ -1443,7 +1449,7 @@ pub const HASH_SLOW: u64 = 18446744073709551614
     if vm.hshs[hi].cls != 0 || vm.hshs[hi].frozen || vm.hshs[hi].by_id || vm.hshs[hi].walks != 0 || vm.hshs[hi].weak != 0 { return false }
     if is_int(k) {
         if bops & BOP_INT_EQL == 0 { return false }
-        let code = mix(k) >> 2
+        let code = vm.imm_code(k)
         let i = vm.hash_find_imm(hi, k, code)
         if i == HASH_SLOW { return false }
         if i != NONE { vm.hshs[hi].vals[i] = val } else { vm.hshs[hi].add(k, val, code) }
@@ -1451,7 +1457,7 @@ pub const HASH_SLOW: u64 = 18446744073709551614
     }
     if kind(k) == K_SYM {
         if bops & BOP_SYM_EQL == 0 { return false }
-        let code = mix(k) >> 2
+        let code = vm.imm_code(k)
         let i = vm.hash_find_imm(hi, k, code)
         if i == HASH_SLOW { return false }
         if i != NONE { vm.hshs[hi].vals[i] = val } else { vm.hshs[hi].add(k, val, code) }
@@ -1488,10 +1494,10 @@ pub const HASH_SLOW: u64 = 18446744073709551614
     let i = HASH_SLOW
     if is_int(k) {
         if bops & BOP_INT_EQL == 0 { return (false, UNDEF) }
-        i = vm.hash_find_imm(hi, k, mix(k) >> 2)
+        i = vm.hash_find_imm(hi, k, vm.imm_code(k))
     } else if kind(k) == K_SYM {
         if bops & BOP_SYM_EQL == 0 { return (false, UNDEF) }
-        i = vm.hash_find_imm(hi, k, mix(k) >> 2)
+        i = vm.hash_find_imm(hi, k, vm.imm_code(k))
     } else if kind(k) == K_STR && vm.strs[slot(k)].cls == 0 {
         if bops & BOP_STR_EQL == 0 { return (false, UNDEF) }
         let code = vm.str_hash_code(k)
@@ -1510,10 +1516,10 @@ pub const HASH_SLOW: u64 = 18446744073709551614
     let i = HASH_SLOW
     if is_int(k) {
         if bops & BOP_INT_EQL == 0 { return (2, UNDEF) }
-        i = vm.hash_find_imm(hi, k, mix(k) >> 2)
+        i = vm.hash_find_imm(hi, k, vm.imm_code(k))
     } else if kind(k) == K_SYM {
         if bops & BOP_SYM_EQL == 0 { return (2, UNDEF) }
-        i = vm.hash_find_imm(hi, k, mix(k) >> 2)
+        i = vm.hash_find_imm(hi, k, vm.imm_code(k))
     } else if kind(k) == K_STR && vm.strs[slot(k)].cls == 0 {
         if bops & BOP_STR_EQL == 0 { return (2, UNDEF) }
         let code = vm.str_hash_code(k)
@@ -2023,6 +2029,7 @@ pub const HASH_SLOW: u64 = 18446744073709551614
 
 /// GC root marking for inline constant caches (stale entries are cleared so dead objects can be collected).
 pub fn Vm.mark_fast(mut vm: Vm) {
+    for (_, p) in vm.fast.sym_procs { vm.heap.mark(p) }
     vm.fast.civ_epoch = vm.fast.civ_epoch + 1
     let ce = vm.fast.const_epoch
     for i in 0..vm.fast.const_caches.len() {

@@ -353,6 +353,7 @@ fn Vm.glob_in(mut vm: Vm, mut g: Glob, path: [u8], slash: bool, known: i32, list
     if magic || deep {
         let at = std.num.min(g.sub(path), path.len())
         let d = Sys.opendir_at(g.fd, path[at..path.len()])
+        if vm.freed_files(d) { d = Sys.opendir_at(g.fd, path[at..path.len()]) }
         if d < 0 && d > -4096 {
             let n = 0 - d
             if n == Sys.errno_of(7) || n == Sys.errno_of(9) { return }

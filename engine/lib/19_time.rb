@@ -455,7 +455,7 @@ class Time
     raise ArgumentError, "can't parse: #{text.inspect}" unless year
 
     at = year.size
-    count = year.delete("+-").size
+    count = year.size
     raise ArgumentError, "year must be 4 or more digits: #{s[at - count, count]}" if count < 4
     return __begin(year.to_i, 1, 1, 0, 0, 0, 0, zone) if at == s.size
 

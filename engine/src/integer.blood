@@ -129,18 +129,20 @@ fn int_remainder(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 
 /// A Rational from numbers already in lowest terms.
-pub fn Vm.rational(mut vm: Vm, num: u64, den: u64) -> u64 {
-    let r = vm.obj_new(vm.c.rational)
+pub fn Vm.rational(mut vm: Vm, num: u64, den: u64) -> u64 { vm.rational_of(vm.c.rational, num, den) }
+pub fn Vm.rational_of(mut vm: Vm, cls: u32, num: u64, den: u64) -> u64 {
+    let r = vm.obj_new(cls)
     vm.iv_put(r, vm.n.at_num, num)
     vm.iv_put(r, vm.n.at_den, den)
     vm.objs[slot(r)].frozen = true
     r
 }
 /// rb: Rational.__raw/2
-fn rational_raw(mut vm: Vm, a: Args) -> u64 { vm.rational(vm.st[a.at + 1], vm.st[a.at + 2]) }
+fn rational_raw(mut vm: Vm, a: Args) -> u64 { vm.rational_of(slot(vm.st[a.at]).to_u32(), vm.st[a.at + 1], vm.st[a.at + 2]) }
 
-pub fn Vm.complex(mut vm: Vm, real: u64, imaginary: u64) -> u64 {
-    let r = vm.obj_new(vm.c.complex)
+pub fn Vm.complex(mut vm: Vm, real: u64, imaginary: u64) -> u64 { vm.complex_of(vm.c.complex, real, imaginary) }
+pub fn Vm.complex_of(mut vm: Vm, cls: u32, real: u64, imaginary: u64) -> u64 {
+    let r = vm.obj_new(cls)
     let n = vm.intern("@__real")
     let d = vm.intern("@__imaginary")
     vm.iv_put(r, n, real)
@@ -148,8 +150,13 @@ pub fn Vm.complex(mut vm: Vm, real: u64, imaginary: u64) -> u64 {
     vm.objs[slot(r)].frozen = true
     r
 }
+/// One of the same class as the receiver, which may be a subclass.
+/// rb: Rational#__like/2
+fn rational_like(mut vm: Vm, a: Args) -> u64 { vm.rational_of(vm.objs[slot(vm.st[a.at])].cls, vm.st[a.at + 1], vm.st[a.at + 2]) }
+/// rb: Complex#__like/2
+fn complex_like(mut vm: Vm, a: Args) -> u64 { vm.complex_of(vm.objs[slot(vm.st[a.at])].cls, vm.st[a.at + 1], vm.st[a.at + 2]) }
 /// rb: Complex.__raw/2
-fn complex_raw(mut vm: Vm, a: Args) -> u64 { vm.complex(vm.st[a.at + 1], vm.st[a.at + 2]) }
+fn complex_raw(mut vm: Vm, a: Args) -> u64 { vm.complex_of(slot(vm.st[a.at]).to_u32(), vm.st[a.at + 1], vm.st[a.at + 2]) }
 
 /// A complex number of size `r` and an angle of `turn` half turns: what a negative number to a broken power is.
 fn Vm.polar(mut vm: Vm, r: f64, turn: f64) -> u64 needs { Os } fails { Rb } {

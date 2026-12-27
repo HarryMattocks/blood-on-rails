@@ -51,7 +51,17 @@ class String
   end
 
   def __each_line_with(separator = $/, chomp: false, &block)
-    __lines(separator, chomp).__each(&block)
+    list = __lines(separator, chomp)
+    if String === separator && !separator.frozen?
+      # Written over while the lines are given out, a separator would no longer be what they were cut by.
+      size = separator.__bytesize
+      list.__each_with_index do |line, i|
+        yield line
+        raise "string modified" if separator.__bytesize != size && i + 1 < list.__size
+      end
+    else
+      list.__each(&block)
+    end
     self
   end
 
@@ -81,7 +91,11 @@ class String
   end
 
   def __split_each(*args, &block)
-    __split(*args).__each(&block)
+    size = __bytesize
+    __split(*args).__each do |part|
+      yield part
+      raise "string modified" if __bytesize != size
+    end
     self
   end
 
@@ -245,9 +259,13 @@ class String
       return __mend(list, Encoding.__unicode?(encoding) ? "\u{FFFD}".encode(encoding) : __question)
     end
     pieces = []
+    size = __bytesize
     i = 0
     while i < list.size
-      pieces << __scrubbed_with(block.call(byteslice(list[i], list[i + 1] - list[i])))
+      piece = block.call(byteslice(list[i], list[i + 1] - list[i]))
+      raise "string modified" if __bytesize != size
+
+      pieces << __scrubbed_with(piece)
       i += 2
     end
     __mend(list, pieces)

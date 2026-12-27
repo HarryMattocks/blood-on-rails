@@ -1,3 +1,9 @@
+class Float
+  # By name, as C calls it, once a program has a `/` of its own.
+  def quo(other) = Float.__as_made?(:/) ? self / other : Numeric.__by_name(self, :/, other)
+  alias fdiv quo
+end
+
 class String
   def to_f = __to_f(false)
 end

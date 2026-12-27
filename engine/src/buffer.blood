@@ -25,6 +25,9 @@ const NO_PIECE: BufMem = BufMem { at: 0, size: 0, flags: 0 }
 fn Vm.piece(vm: Vm, v: u64) -> BufMem { vm.io.buffers.lookup(v) ?? NO_PIECE }
 fn Vm.buffer_u64(vm: Vm, a: Args, i: u64) -> u64 { to_int(vm.st[a.at + i]).to_u64() }
 
+/// Whether a string is only locked for as long as a buffer uses it, which shows as frozen too.
+/// rb: IO::Buffer.__held?/1
+fn buffer_held(mut vm: Vm, a: Args) -> u64 { of_bool(vm.io.held.lookup(vm.st[a.at + 1]) is .Some(_)) }
 /// Address, size and flags.
 /// rb: IO::Buffer#__piece/0
 fn buffer_piece(mut vm: Vm, a: Args) -> u64 { let p = vm.piece(vm.st[a.at]); vm.arr_new([int(p.at.to_i64()), int(p.size.to_i64()), int(p.flags.to_i64())]) }

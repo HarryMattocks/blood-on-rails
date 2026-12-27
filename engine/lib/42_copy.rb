@@ -32,10 +32,10 @@ class IO
 
     def __copy_end(given, ours)
       return nil if given.equal?(ARGF)
+      return nil unless IO === given || String === given || given.respond_to?(:to_path)
 
       io = IO.try_convert(given)
       return io if io
-      return nil unless String === given || given.respond_to?(:to_path)
 
       ours << (io = yield File.__path(given))
       io

@@ -949,7 +949,7 @@ fn Vm.call_site(mut vm: Vm, si: u64, blk_iseq: u32, mode: u8) needs { Os } fails
     if flags & A_BLOCK != 0 {
         let b = vm.pop()
         blk = vm.to_block(b)?
-        if vm.refined && kind(b) == K_SYM { vm.prcs[slot(blk)].cref = f.cref }
+        if vm.refined && kind(b) == K_SYM { let p = vm.prcs[slot(blk)]; blk = vm.prc_put(Prc { cref: f.cref, ..p }) }
         if kind(blk) == K_PROC { vm.prcs[slot(blk)].here = false }
     } else if blk_iseq != 0 {
         let fe = vm.ensure_env(fi)
@@ -1032,7 +1032,14 @@ fn Vm.call_site(mut vm: Vm, si: u64, blk_iseq: u32, mode: u8) needs { Os } fails
 pub fn Vm.to_block(mut vm: Vm, b: u64) -> u64 needs { Os } fails { Rb } {
     if b == NIL || kind(b) == K_PROC { return b }
     if kind(b) == K_SYM {
-        return vm.prc_put(Prc { iseq: 0, env: NIL, me: NIL, lambda: true, meth: 0, cref: 0, native: 1, val: b, cls: 0 })
+        // C keeps the last 67 of them, by symbol.
+        if vm.fast.sym_procs.len() == 0 { for _ in 0..67 { vm.fast.sym_procs.push((NIL, NIL)) } }
+        let at = slot(b) % 67
+        let (known, old) = vm.fast.sym_procs[at]
+        if known == b { return old }
+        let made = vm.prc_put(Prc { iseq: 0, env: NIL, me: NIL, lambda: true, meth: 0, cref: 0, native: 1, val: b, cls: 0 })
+        vm.fast.sym_procs[at] = (b, made)
+        return made
     }
     if kind(b) == K_METHOD {
         return vm.prc_put(Prc { iseq: 0, env: NIL, me: NIL, lambda: true, meth: 0, cref: 0, native: 2, val: b, cls: 0 })
@@ -1142,7 +1149,7 @@ fn Vm.cvar_class(vm: Vm, cref: u32) -> u32 {
 }
 
 fn Vm.define_class(mut vm: Vm, name: u32, flags: u32, base: u64, up: u64) -> u32 needs { Os } fails { Rb } {
-    if flags & 7 == 1 { return vm.singleton(base)? }
+    if flags & 7 == 1 { return vm.open_singleton(base)? }
     if kind(base) != K_CLASS { vm.raise("TypeError", "${vm.show(base)?} is not a class/module")? }
     let outer = slot(base).to_u32()
     let module = flags & 7 == 2
@@ -2311,11 +2318,24 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
             vm.frames[fi].pc = (at + 2).to_u32()
             let key = a.to_u64()
             if vm.once.lookup(key) is .Some(v) { vm.push(v); return at + 2 }
+            // Another thread that is on it is waited for. This one meeting it again just goes on.
+            let me = vm.strands.thread
+            let mine = false
+            while true {
+                let who = NONE
+                for i in 0..vm.fast.onces.len() { let (k, t) = vm.fast.onces[i]; if k == key { who = t.to_u64() } }
+                if who == NONE { vm.fast.onces.push((key, me)); mine = true; break }
+                if who == me.to_u64() { break }
+                vm.give_way()
+                vm.poked(false)?
+                if vm.once.lookup(key) is .Some(v) { vm.push(v); return at + 2 }
+            }
             let fe = vm.ensure_env(fi)
             vm.envs[slot(fe)].kept = true
             let body = vm.prc_put(Prc { iseq: a - 1, env: fe, me: f.me, lambda: false, meth: f.meth, cref: f.cref, native: 0, val: 0, cls: 0 })
-            let v = vm.call_proc(body, [])?
-            vm.once.insert(key, v)
+            let v = try { vm.call_proc(body, [])? } catch { Rb { .. } => { if mine { vm.fast.onces.retain { x => x.0 != key } }; fail Rb { n: 0 } } }
+            if mine { vm.fast.onces.retain { x => x.0 != key } }
+            if vm.once.lookup(key) is .Some(first) { v = first } else { vm.once.insert(key, v) }
             vm.push(v)
             return if !has_env { std.u64.MAX } else { at + 2 }
         },

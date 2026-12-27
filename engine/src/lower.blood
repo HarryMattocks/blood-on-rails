@@ -623,14 +623,15 @@ fn Comp.re_enc(c: Comp, n: u64) -> u8 {
 /// The encoding that characters, properties or escapes in a regexp hold it to, or -1: rb_reg_preprocess.
 fn re_held(b: [u8], e: u8) -> i64 {
     let i: u64 = 0
+    // A property holds it to its own encoding unless something else says which.
+    let otherwise: i64 = -1
     while i < b.len() {
         if b[i] >= 128 { return e.to_i64() }
         if b[i] != '\\' || i + 1 >= b.len() { i = i + 1; continue }
         let x = b[i + 1]
         i = i + 2
         match x {
-            'p' => { return e.to_i64() },
-            'P' => { return e.to_i64() },
+            'p' | 'P' => { otherwise = e.to_i64() },
             'x' => {
                 let v: u64 = 0
                 let n: u64 = 0
@@ -659,7 +660,7 @@ fn re_held(b: [u8], e: u8) -> i64 {
             },
         }
     }
-    -1
+    otherwise
 }
 fn hex_digit(x: u8) -> u64 {
     if x >= '0' && x <= '9' { (x - 48).to_u64() } else if x >= 'a' && x <= 'f' { (x - 87).to_u64() } else if x >= 'A' && x <= 'F' { (x - 55).to_u64() } else { 99 }
@@ -670,7 +671,7 @@ fn Comp.regex_lit(mut c: Comp, n: u64, text: [u8], line: i64) -> u64 {
     let e = c.re_enc(n)
     let held = re_held(text, e)
     let at = c.stop(n)
-    c.patterns.push(Pattern { line: at, text: text.to_vec(), enc: e, opts: f.to_u32(), whole: true })
+    c.patterns.push(Pattern { line: at, text: text.to_vec(), from: c.enc, enc: c.re_checked(text, e, f), opts: f.to_u32(), whole: true })
     if held >= 0 {
         f = f | 16
         if held != 0 { e = held.to_u8() }
@@ -682,6 +683,16 @@ fn Comp.regex_lit(mut c: Comp, n: u64, text: [u8], line: i64) -> u64 {
 
 fn Comp.set_enc(mut c: Comp, n: u64, e: u8) { let b = c.name_text(c.nodes[n].a).to_vec(); let t = c.text(b, e); c.nodes[n].a = t }
 
+/// The encoding a piece of a regexp is checked in: ASCII source may only hold ASCII.
+fn Comp.re_checked(c: Comp, text: [u8], e: u8, f: u64) -> u8 { if c.enc == ASCII && f & 48 == 0 && !std.bytes.is_ascii(text) { ASCII } else { e } }
+/// Note a piece of a regexp with code in it, to be checked.
+fn Comp.re_fragment(mut c: Comp, n: u64, piece: u64) {
+    let text = c.name_text(c.nodes[piece].a).to_vec()
+    let from = c.enc_of(c.nodes[piece].a)
+    let f = c.re_flags(n)
+    let e = c.re_checked(text, c.re_enc(n), f)
+    c.patterns.push(Pattern { line: c.stop(n), text: move text, from, enc: e, opts: f.to_u32(), whole: false })
+}
 /// Join texts side by side, as new_regexp does.
 fn Comp.join_fragments(mut c: Comp, s: u64) {
     let before = s
@@ -720,7 +731,17 @@ fn Comp.regexp(mut c: Comp, n: u64) -> u64 {
         else if c.k(s) != N_DSTR { let d = c.mk(N_DSTR, line, 0, 0, 0); c.dstr_append(d, s); s = d }
         c.dstr_append(s, p)
     }
-    if s != 0 && c.k(s) == N_DSTR { c.join_fragments(s) }
+    if s != 0 && c.k(s) == N_DSTR {
+        // Each piece has to be right by itself.
+        if c.nodes[s].a != 0 { c.re_fragment(n, s) }
+        let i = c.nodes[s].b
+        while i != 0 {
+            let one = c.nodes[i].a
+            if c.k(one) == N_STR || c.k(one) == N_DSTR && c.nodes[one].b == 0 { c.re_fragment(n, one) }
+            i = c.nodes[i].b
+        }
+        c.join_fragments(s)
+    }
     if s == 0 { return c.regex_lit(n, [], line) }
     let out = s
     if c.k(s) == N_STR || c.k(s) == N_DSTR && c.nodes[s].b == 0 {
@@ -737,16 +758,10 @@ fn Comp.regexp(mut c: Comp, n: u64) -> u64 {
         c.nodes[out].c = c.re_flags(n)
         let e = c.re_enc(n)
         if c.nodes[out].a != 0 { c.set_enc(out, e) }
-        let at = c.stop(n)
-        let opts = c.nodes[out].c.to_u32()
-        let lead = if c.nodes[out].a == 0 { [] } else { c.name_text(c.nodes[out].a).to_vec() }
-        c.patterns.push(Pattern { line: at, text: move lead, enc: e, opts, whole: false })
         let i = c.nodes[out].b
         while i != 0 {
             if c.k(c.nodes[i].a) == N_STR || c.k(c.nodes[i].a) == N_DSTR && c.nodes[c.nodes[i].a].b == 0 {
                 c.set_enc(c.nodes[i].a, e)
-                let piece = c.name_text(c.nodes[c.nodes[i].a].a).to_vec()
-                c.patterns.push(Pattern { line: at, text: move piece, enc: e, opts, whole: false })
             }
             i = c.nodes[i].b
         }

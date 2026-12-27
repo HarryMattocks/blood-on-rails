@@ -57,6 +57,13 @@ fn Vm.format_digits(mut vm: Vm, mut f: Filler, what: str) -> i64 needs { Os } fa
     if f.i >= f.src.len() { vm.format_wrong("malformed format string - %*[0-9]")? }
     n
 }
+/// An error that quotes a name from the format, in its encoding.
+fn Vm.format_named_wrong(mut vm: Vm, enc: u8, head: str, name: [u8], tail: str, more: [u8]) needs { Os } fails { Rb } {
+    let b: Vec<u8> = []
+    b.push_bytes(head); b.push_bytes(name); b.push_bytes(tail); b.push_bytes(more)
+    let t = vm.str_with(move b, enc)
+    let _ = vm.raise_text("ArgumentError", t)?
+}
 /// The argument a `*` stands for, with `f.i` after it.
 fn Vm.format_star(mut vm: Vm, mut f: Filler, what: str) -> i64 needs { Os } fails { Rb } {
     let from = f.i
@@ -71,10 +78,10 @@ fn Vm.format_named(mut vm: Vm, mut f: Filler, close: u8, before: u64) -> (u64, u
     if f.i >= f.src.len() { vm.format_wrong("malformed name - unmatched parenthesis")? }
     let name = f.src[from..f.i].to_vec()
     f.i = f.i + 1
-    let shown = std.text.from_utf8_lossy(f.src[from - 1..f.i])
-    if before != NIL { vm.format_wrong("named$shown after <${vm.syms[slot(before)]}>")? }
-    if f.picked > 0 { vm.format_wrong("named$shown after unnumbered(${f.picked})")? }
-    if f.picked == -1 { vm.format_wrong("named$shown after numbered")? }
+    let shown = f.src[from - 1..f.i].to_vec()
+    if before != NIL { let s = vm.sym_str(slot(before).to_u32()); let b = vm.strs[slot(s)].b.clone(); b.push('>'); vm.format_named_wrong(f.enc, "named", shown, " after <", b)? }
+    if f.picked > 0 { vm.format_named_wrong(f.enc, "named", shown, " after unnumbered(${f.picked})", [])? }
+    if f.picked == -1 { vm.format_named_wrong(f.enc, "named", shown, " after numbered", [])? }
     f.picked = -2
     if f.hash == NIL {
         if f.a.n != 2 { vm.format_wrong("one hash required")? }
@@ -88,7 +95,9 @@ fn Vm.format_named(mut vm: Vm, mut f: Filler, close: u8, before: u64) -> (u64, u
     if v == NIL {
         let k = vm.class_named("KeyError")
         let e = vm.obj_new(k)
-        let t = vm.text("key$shown not found")
+        let b: Vec<u8> = []
+        b.push_bytes("key"); b.push_bytes(shown); b.push_bytes(" not found")
+        let t = vm.str_with(move b, f.enc)
         vm.iv_put(e, vm.n.at_message, t)
         vm.iv_put(e, vm.intern("@__receiver"), f.hash)
         vm.iv_put(e, vm.intern("@__key"), key)
@@ -176,7 +185,7 @@ fn Vm.formatted(mut vm: Vm, a: Args, list: u64) -> u64 needs { Os } fails { Rb }
                     if len == 0 { vm.format_wrong("invalid codepoint 0x${in_base(k.to_u64(), 16)} in ${enc_name(f.enc)}")? }
                     if len < 0 && (k < 0 || (f.enc != ASCII && f.enc != BINARY)) { vm.format_wrong("invalid character")? }
                     if len < 0 { vm.raise("RangeError", "$k out of char range")? }
-                    vm.format_room(1, s.width - 1)?
+                    vm.format_room(std.num.max(len, 1).to_u64(), s.width - 1)?
                     if f.enc == ASCII && k > 127 { f.enc = BINARY }
                     if !s.minus { fill(mut out, ' ', s.width - 1) }
                     let one: Vec<u8> = []

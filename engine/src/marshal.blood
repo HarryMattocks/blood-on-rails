@@ -13,7 +13,7 @@ const DUMP_BUFFER: u64 = 8192
 const DUMP_STACK: u64 = 524288
 /// Classes whose objects keep what they hold in C in CRuby, for those that show nothing of it here. IO is no such class,
 /// but has a message of its own.
-const SEALED: [str; 12] = ["Thread", "Thread::Mutex", "Monitor", "Encoding::Converter", "ObjectSpace::WeakMap", "ObjectSpace::WeakKeyMap", "Dir", "File::Stat",
+const SEALED: [str; 13] = ["Time", "Thread", "Thread::Mutex", "Monitor", "Encoding::Converter", "ObjectSpace::WeakMap", "ObjectSpace::WeakKeyMap", "Dir", "File::Stat",
     "ThreadGroup", "Fiber", "Enumerator", "IO"]
 
 const HAS_MARSHAL: u8 = 1
@@ -79,7 +79,10 @@ fn Vm.dump_bytes(mut vm: Vm, mut d: Dump, b: [u8]) needs { Os } fails { Rb } {
     vm.dump_flow(mut d)?
 }
 fn Vm.dump_text(mut vm: Vm, mut d: Dump, v: u64) needs { Os } fails { Rb } {
-    vm.dump_long(mut d, vm.strs[slot(v)].b.len().to_i64())?
+    let len = vm.strs[slot(v)].b.len()
+    vm.dump_long(mut d, len.to_i64())?
+    // The stream may have been written to, which runs a program's code.
+    if vm.strs[slot(v)].b.len() != len { vm.raise("RuntimeError", "string modified during dump")? }
     d.out.push_bytes(vm.strs[slot(v)].b)
     vm.dump_flow(mut d)?
 }
@@ -172,8 +175,35 @@ fn Vm.dump_named(mut vm: Vm, what: str, path: str) needs { Os } fails { Rb } {
 fn Vm.dump_path(mut vm: Vm, cls: u32) -> str needs { Os } fails { Rb } {
     let path = vm.class_name(cls)
     vm.dump_named(if vm.classes[cls.to_u64()].module { "module" } else { "class" }, path)?
-    if vm.class_at(path)? != cls { vm.raise("TypeError", "$path can't be referred to")? }
+    let id = vm.path_id(cls)
+    if vm.class_at_id(id)? != cls { vm.raise("TypeError", "$path can't be referred to")? }
     path
+}
+/// The symbol of a class's name, in the encoding the name has.
+fn Vm.path_id(mut vm: Vm, cls: u32) -> u32 {
+    if vm.text.odd_names.get_view(cls) is .Some(o) { let b = o.b.clone(); let enc = o.enc; return vm.intern_bytes(move b, enc) }
+    vm.name_id(vm.class_name(cls))
+}
+/// The class or module at the path a symbol holds.
+fn Vm.class_at_id(mut vm: Vm, id: u32) -> u32 needs { Os } fails { Rb } {
+    if !vm.text.odd.contains(id) { return vm.class_at(vm.syms[id.to_u64()].clone())? }
+    let o = vm.text.odd.get(id) ?? Odd { enc: BINARY, b: [] }
+    if o.b.len() == 0 || o.b[0] == '#' { vm.raise("ArgumentError", "can't retrieve anonymous class ${vm.syms[id.to_u64()]}")? }
+    let at = vm.c.object
+    let i: u64 = 0
+    while i < o.b.len() {
+        let from = i
+        while i < o.b.len() && o.b[i] != ':' { i = i + 1 }
+        let part = o.b[from..i].to_vec()
+        let whole = i == o.b.len() || i + 1 < o.b.len() && o.b[i + 1] == ':'
+        let v = UNDEF
+        if whole { let name = vm.intern_bytes(move part, o.enc); v = vm.const_lookup(at, name, false, false)? }
+        if v == UNDEF { vm.raise("ArgumentError", "undefined class/module ${std.text.from_utf8_lossy(o.b[0..i])}")? }
+        if kind(v) != K_CLASS { vm.raise("TypeError", "${vm.syms[id.to_u64()]} does not refer to class/module")? }
+        at = slot(v).to_u32()
+        i = i + 2
+    }
+    at
 }
 /// The class or module at a path such as `A::B`.
 fn Vm.class_at(mut vm: Vm, path: str) -> u32 needs { Os } fails { Rb } {
@@ -196,7 +226,7 @@ fn Vm.class_at(mut vm: Vm, path: str) -> u32 needs { Os } fails { Rb } {
     at
 }
 fn Vm.dump_class_symbol(mut vm: Vm, mut d: Dump, cls: u32) needs { Os } fails { Rb } {
-    let id = match d.paths.lookup(cls) { .Some(id) => id, .None => { let path = vm.dump_path(cls)?; let id = vm.name_id(path); d.paths.insert(cls, id); id } }
+    let id = match d.paths.lookup(cls) { .Some(id) => id, .None => { let _ = vm.dump_path(cls)?; let id = vm.path_id(cls); d.paths.insert(cls, id); id } }
     vm.dump_symbol(mut d, id)?
 }
 
@@ -220,7 +250,7 @@ fn Vm.dump_extended(mut vm: Vm, mut d: Dump, v: u64) needs { Os } fails { Rb } {
         let path = vm.class_name(m)
         vm.dump_byte(mut d, 'e')?
         vm.dump_named("class", path)?
-        let id = vm.name_id(path)
+        let id = vm.path_id(m)
         vm.dump_symbol(mut d, id)?
     }
 }
@@ -575,8 +605,9 @@ fn Vm.dump_body(mut vm: Vm, mut d: Dump, v: u64, limit: i64) needs { Os } fails 
 }
 @inline(never) fn Vm.dump_module(mut vm: Vm, mut d: Dump, v: u64) needs { Os } fails { Rb } {
     if vm.classes[slot(v)].single { vm.raise("TypeError", "singleton class can't be dumped")? }
-    let path = vm.dump_path(slot(v).to_u32())?
-    let s = vm.text(path)
+    let _ = vm.dump_path(slot(v).to_u32())?
+    let id = vm.path_id(slot(v).to_u32())
+    let s = vm.sym_str(id)
     vm.dump_name(mut d, s, if vm.classes[slot(v)].module { 'm' } else { 'c' }, 0)?
 }
 @inline(never) fn Vm.dump_hash(mut vm: Vm, mut d: Dump, v: u64, limit: i64) needs { Os } fails { Rb } {
@@ -799,12 +830,12 @@ fn Vm.load_enc(mut vm: Vm, name: u32, v: u64) -> i64 needs { Os } fails { Rb } {
     if vm.syms[name.to_u64()] == "E" { if v == FALSE { return ASCII.to_i64() }; if v == TRUE { return UTF8.to_i64() } }
     -1
 }
-fn Vm.load_class(mut vm: Vm, path: str) -> u32 needs { Os } fails { Rb } {
-    let c = vm.class_at(path)?
-    if vm.classes[c.to_u64()].module { vm.raise("ArgumentError", "$path does not refer to class")? }
+fn Vm.load_class(mut vm: Vm, path: u32) -> u32 needs { Os } fails { Rb } {
+    let c = vm.class_at_id(path)?
+    if vm.classes[c.to_u64()].module { vm.raise("ArgumentError", "${vm.syms[path.to_u64()]} does not refer to class")? }
     c
 }
-fn Vm.load_class_symbol(mut vm: Vm, mut l: Load) -> u32 needs { Os } fails { Rb } { let id = vm.load_symbol(mut l)?; vm.load_class(vm.syms[id.to_u64()].clone())? }
+fn Vm.load_class_symbol(mut vm: Vm, mut l: Load) -> u32 needs { Os } fails { Rb } { let id = vm.load_symbol(mut l)?; vm.load_class(id)? }
 
 /// The pairs after an object. Tells whether one gave the encoding.
 fn Vm.load_after(mut vm: Vm, mut l: Load, v: u64) -> bool needs { Os } fails { Rb } {
@@ -820,7 +851,7 @@ fn Vm.load_after(mut vm: Vm, mut l: Load, v: u64) -> bool needs { Os } fails { R
 }
 @inline(never) fn Vm.load_pair(mut vm: Vm, v: u64, name: u32, x: u64) -> bool needs { Os } fails { Rb } {
     if vm.load_label(v, name, x)? { return true }
-    if vm.syms[name.to_u64()] == "K" {
+    if vm.syms[name.to_u64()] == "K" && !vm.text.odd.contains(name) {
         if kind(v) != K_HASH { vm.raise("ArgumentError", "ruby2_keywords flag is given but ${vm.load_shown(v)?} is not a Hash")? }
         vm.hshs[slot(v)].kw = true
     } else { vm.load_ivar(v, name, x)? }
@@ -866,7 +897,12 @@ fn Load.enter(mut l: Load, v: u64) -> u64 {
 }
 fn Load.fill(mut l: Load, at: u64, v: u64) { l.data[at] = v; l.partial.insert(v, true) }
 
-fn Vm.load_shared(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { let id = vm.intern("-@"); vm.call(v, id, [], NIL)? }
+/// A string frozen as `rb_str_to_interned_str` does it: one with a class or variables of its own stays itself.
+fn Vm.load_shared(mut vm: Vm, v: u64) -> u64 needs { Os } {
+    if vm.strs[slot(v)].cls != 0 || vm.extra.contains(v) { vm.strs[slot(v)].frozen = true; return v }
+    if !vm.strs[slot(v)].frozen { vm.strs[slot(v)].frozen = true }
+    vm.kept_str(v)
+}
 fn Vm.load_tell(mut vm: Vm, mut l: Load, v: u64) -> u64 needs { Os } fails { Rb } {
     if l.proc == NIL { return v }
     let r = vm.call(l.proc, vm.n.call, [v], NIL)?
@@ -878,7 +914,7 @@ fn Vm.load_tell(mut vm: Vm, mut l: Load, v: u64) -> u64 needs { Os } fails { Rb 
     if partial { return v }
     let v = v
     if l.partial.contains(v) { l.partial.insert(v, false) }
-    if l.freeze && kind(v) != K_CLASS { if kind(v) == K_STR { v = vm.load_shared(v)?; vm.hold_on(v) } else { let _ = vm.freeze(v) } }
+    if l.freeze && kind(v) != K_CLASS { if kind(v) == K_STR { v = vm.load_shared(v); vm.hold_on(v) } else { let _ = vm.freeze(v) } }
     vm.load_tell(mut l, v)?
 }
 /// Read one object. As in a dump, frames of what nests are kept small.
@@ -934,7 +970,7 @@ fn Vm.load_as(mut vm: Vm, mut l: Load, mark: u8, partial: bool, more: bool, mut 
             let v = l.data[n.to_u64()]
             if v == UNDEF { vm.raise("ArgumentError", "dump format error (bad link)")? }
             if !(l.partial.lookup(v) ?? false) {
-                if l.freeze && kind(v) == K_STR { v = vm.load_shared(v)?; vm.hold_on(v) }
+                if l.freeze && kind(v) == K_STR { v = vm.load_shared(v); vm.hold_on(v) }
                 v = vm.load_tell(mut l, v)?
             }
             v
@@ -955,7 +991,7 @@ fn Vm.load_as(mut vm: Vm, mut l: Load, mark: u8, partial: bool, more: bool, mut 
         'u' => { let v = vm.load_user(mut l, partial, more)?; more = false; v },
         'U' => vm.load_marshal(mut l, mut mods)?,
         '/' => { let v = vm.load_regexp(mut l, partial, more)?; more = false; v },
-        'c' | 'm' | 'M' => vm.load_module(mut l, mark, partial, more)?,
+        'c' | 'm' | 'M' => { let v = vm.load_module(mut l, mark, partial, more)?; more = false; v },
         'd' => vm.load_data(mut l, partial, mut mods)?,
         _ => vm.raise("ArgumentError", "dump format error(0x${in_base(mark.to_u64(), 16)})")?,
     }
@@ -996,7 +1032,9 @@ fn Vm.load_as(mut vm: Vm, mut l: Load, mark: u8, partial: bool, more: bool, mut 
         more = n > 0
     }
     let text = vm.lossy(path)
-    let c = if mark == 'c' { vm.load_class(text)? } else { vm.class_at(text)? }
+    let copy = vm.strs[slot(path)].b.clone()
+    let id = vm.intern_bytes(move copy, vm.strs[slot(path)].enc)
+    let c = if mark == 'c' { vm.load_class(id)? } else { vm.class_at_id(id)? }
     if mark == 'm' && !vm.classes[c.to_u64()].module { vm.raise("ArgumentError", "$text does not refer to module")? }
     if more { vm.raise("TypeError", "can't override instance variable of ${if mark == 'c' { "class" } else if mark == 'm' { "module" } else { "class/module" }} `$text'")? }
     let _ = l.enter(cls_val(c))
@@ -1083,13 +1121,17 @@ fn load_float(b: [u8]) -> f64 needs { CFloat } {
 }
 
 @inline(never) fn Vm.load_instance(mut vm: Vm, mut l: Load, partial: bool) -> u64 needs { Os } fails { Rb } {
-    let v = vm.load_blank(mut l)?
+    let at = l.enter(UNDEF)
+    let c = vm.load_class_symbol(mut l)?
+    if vm.classes[c.to_u64()].mro.contains(vm.c.rational) || vm.classes[c.to_u64()].mro.contains(vm.c.complex) {
+        let v = vm.load_number(mut l, at, c)?
+        return vm.load_done(mut l, v, partial)?
+    }
+    let v = vm.load_blank(mut l, at, c)?
     if kind(v) == K_RANGE { vm.load_range(mut l, v)? } else { let _ = vm.load_after(mut l, v)? }
     vm.load_done(mut l, v, partial)?
 }
-@inline(never) fn Vm.load_blank(mut vm: Vm, mut l: Load) -> u64 needs { Os } fails { Rb } {
-    let at = l.enter(UNDEF)
-    let c = vm.load_class_symbol(mut l)?
+@inline(never) fn Vm.load_blank(mut vm: Vm, mut l: Load, at: u64, c: u32) -> u64 needs { Os } fails { Rb } {
     let v = vm.load_alloc(c)?
     if vm.load_sealed(c) { vm.raise("ArgumentError", "dump format error")? }
     if kind(v) != K_RANGE && (kind(v) != K_OBJECT || vm.has_members(v)) { vm.raise("ArgumentError", "dump format error")? }
@@ -1164,7 +1206,7 @@ fn Vm.load_part(mut vm: Vm, v: u64, name: str) -> u64 { let id = vm.intern(name)
 @inline(never) fn Vm.load_extended(mut vm: Vm, mut l: Load, partial: bool, mut mods: Vec<u32>) -> u64 needs { Os } fails { Rb } {
     let id = vm.load_symbol(mut l)?
     let path = vm.syms[id.to_u64()].clone()
-    let m = vm.class_at(path)?
+    let m = vm.class_at_id(id)?
     if vm.classes[m.to_u64()].module {
         mods.push(m)
         let (v, _) = vm.load_next(mut l, true, false, mut mods)?
@@ -1187,7 +1229,7 @@ fn Vm.load_part(mut vm: Vm, v: u64, name: str) -> u64 { let id = vm.intern(name)
 @inline(never) fn Vm.load_user(mut vm: Vm, mut l: Load, partial: bool, more: bool) -> u64 needs { Os } fails { Rb } {
     let name = vm.load_symbol(mut l)?
     let path = vm.syms[name.to_u64()].clone()
-    let c = vm.load_class(path)?
+    let c = vm.load_class(name)?
     let id = vm.intern("_load")
     if !vm.responds(cls_val(c), id, true)? { vm.raise("TypeError", "class $path needs to have method `_load'")? }
     let b = vm.load_bytes(mut l)?
@@ -1205,23 +1247,19 @@ fn Vm.load_part(mut vm: Vm, v: u64, name: str) -> u64 { let id = vm.intern(name)
 @inline(never) fn Vm.load_marshal(mut vm: Vm, mut l: Load, mut mods: Vec<u32>) -> u64 needs { Os } fails { Rb } {
     let name = vm.load_symbol(mut l)?
     let path = vm.syms[name.to_u64()].clone()
-    let c = vm.load_class(path)?
-    if c == vm.c.rational || c == vm.c.complex {
+    let c = vm.load_class(name)?
+    let rational = vm.classes[c.to_u64()].mro.contains(vm.c.rational)
+    if rational || vm.classes[c.to_u64()].mro.contains(vm.c.complex) {
         let at = l.enter(UNDEF)
         let x = vm.load_object(mut l)?
-        let what = if c == vm.c.rational { "rational" } else { "complex" }
+        let what = if rational { "rational" } else { "complex" }
         if kind(x) != K_ARRAY { vm.raise("TypeError", "wrong argument type ${if x == NIL || x == TRUE || x == FALSE { vm.kind_name(x)? } else { vm.class_name(vm.real_class(x)) }} (expected Array)")? }
         let n = vm.arrs[slot(x)].v.len()
         if n != 2 { vm.raise("ArgumentError", "marshaled $what must have an array whose length is 2 but $n")? }
         let p = vm.arrs[slot(x)].v[0]
         let q = vm.arrs[slot(x)].v[1]
         let v = NIL
-        if c == vm.c.rational {
-            for y in [p, q] { if !is_int(y) && kind(y) != K_BIG { vm.raise("TypeError", "not an integer")? } }
-            if q == int(0) { vm.zero_division()? }
-            if (is_int(q) && to_int(q) < 0) || (!is_int(q) && vm.bigs[slot(q)].is_neg()) { p = vm.big(vm.to_big(p).neg()); q = vm.big(vm.to_big(q).neg()) }
-            v = vm.rational(p, q)
-        } else { v = vm.complex(p, q) }
+        v = if rational { vm.load_ratio(c, p, q)? } else { vm.complex_of(c, p, q) }
         l.fill(at, v)
         vm.load_extend(v, mut mods)?
         return vm.load_tell(mut l, v)?
@@ -1236,6 +1274,27 @@ fn Vm.load_part(mut vm: Vm, v: u64, name: str) -> u64 { let id = vm.intern(name)
     vm.load_copy(v, x)?
     if l.freeze { let _ = vm.freeze(v) }
     vm.load_tell(mut l, v)?
+}
+fn Vm.load_ratio(mut vm: Vm, c: u32, p: u64, q: u64) -> u64 needs { Os } fails { Rb } {
+    for y in [p, q] { if !is_int(y) && kind(y) != K_BIG { vm.raise("TypeError", "not an integer")? } }
+    if q == int(0) { vm.zero_division()? }
+    if (is_int(q) && to_int(q) >= 0) || (!is_int(q) && !vm.bigs[slot(q)].is_neg()) { return vm.rational_of(c, p, q) }
+    let (p, q) = (vm.big(vm.to_big(p).neg()), vm.big(vm.to_big(q).neg()))
+    vm.rational_of(c, p, q)
+}
+/// A Rational or Complex as Ruby 1.8 and 1.9 wrote them: an object with its parts as variables.
+@inline(never) fn Vm.load_number(mut vm: Vm, mut l: Load, at: u64, c: u32) -> u64 needs { Os } fails { Rb } {
+    let read = vm.obj_new(vm.c.object)
+    let _ = vm.load_after(mut l, read)?
+    let v = if vm.classes[c.to_u64()].mro.contains(vm.c.rational) {
+        let (p, q) = (vm.load_part(read, "@numerator"), vm.load_part(read, "@denominator"))
+        vm.load_ratio(c, p, q)?
+    } else {
+        let (p, q) = (vm.load_part(read, "@real"), vm.load_part(read, "@image"))
+        vm.complex_of(c, p, q)
+    }
+    l.fill(at, v)
+    v
 }
 /// Give an object the variables of another that it does not have.
 fn Vm.load_copy(mut vm: Vm, to: u64, from: u64) needs { Os } fails { Rb } {

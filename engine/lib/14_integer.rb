@@ -12,20 +12,39 @@ class Numeric
   def negative? = __coerced_with_zero(:<) ? true : false
 
   def __coerced_with_zero(op)
-    raise ArgumentError, "comparison of #{self.class} with 0 failed" unless respond_to?(op, true)
+    Numeric.__against_zero(self, op)
+  end
 
-    __send__(op, 0)
+  def self.__against_zero(x, op)
+    raise ArgumentError, "comparison of #{x.class} with 0 failed" unless __answers?(x, op)
+
+    x.__send__(op, 0)
+  end
+
+  # `x op y` by name, for a method that may be what that name leads to.
+  def self.__by_name(x, op, y)
+    calls = @__calls ||= []
+    me = Thread.current
+    if calls.__any? { |t, a, o, b| t.equal?(me) && a.equal?(x) && o == op && b.equal?(y) }
+      raise NameError.new("#{x}#{op}#{y}", op, receiver: x)
+    end
+
+    calls.__push([me, x, op, y])
+    begin
+      x.__send__(op, y)
+    ensure
+      calls.__pop
+    end
   end
 
   def +@ = self
 
   def -@
-    zero, me = coerce(0)
+    zero, me = 0.__pair(self)
     zero - me
   end
 
   def <=>(other) = equal?(other) ? 0 : nil
-  def eql?(other) = self.class == other.class && self == other ? true : false
   def abs = negative? ? -self : self
   alias magnitude abs
   def to_int = to_i
@@ -45,7 +64,7 @@ class Numeric
     me = self
     me, other = __pair(other) unless Numeric === other
     r = me % other
-    if r != 0 && ((me < 0 && other > 0) || (me > 0 && other < 0))
+    if r != 0 && ((Numeric.__against_zero(me, :<) && Numeric.__against_zero(other, :>)) || (Numeric.__against_zero(me, :>) && Numeric.__against_zero(other, :<)))
       return Float === other && other.infinite? ? me : r - other
     end
     r
@@ -186,6 +205,7 @@ class Numeric
     return 0 if half.nil?
 
     name = Symbol === half ? half.to_s : String === half ? half : half.respond_to?(:to_str) ? half.to_str : nil
+    raise Encoding::CompatibilityError, "ASCII incompatible encoding: #{name.encoding}" if name && !name.encoding.ascii_compatible?
     case name && name.downcase
     when "up" then 0
     when "down" then 1

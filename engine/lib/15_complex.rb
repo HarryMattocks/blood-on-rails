@@ -31,9 +31,9 @@ class Complex < Numeric
   def arg = Math.atan2(@__imaginary, @__real)
   alias angle arg
   alias phase arg
-  def conjugate = Complex.__raw(@__real, -@__imaginary)
+  def conjugate = __like(@__real, -@__imaginary)
   alias conj conjugate
-  def -@ = Complex.__raw(-@__real, -@__imaginary)
+  def -@ = __like(-@__real, -@__imaginary)
   def abs2 = Complex.__add(Complex.__mul(@__real, @__real), Complex.__mul(@__imaginary, @__imaginary))
   def finite? = @__real.finite? && @__imaginary.finite? ? true : false
   def infinite? = @__real.infinite? || @__imaginary.infinite? ? 1 : nil
@@ -53,23 +53,30 @@ class Complex < Numeric
   end
   alias magnitude abs
 
+  # What Complex.__new gives, of the receiver's class.
+  def __made(real, imaginary)
+    return __like(real, imaginary) unless Complex === real || Complex === imaginary
+
+    Complex.__new(real, imaginary)
+  end
+
   def +(other)
-    return Complex.__new(Complex.__add(@__real, other.real), Complex.__add(@__imaginary, other.imaginary)) if Complex === other
-    return Complex.__new(Complex.__add(@__real, other), @__imaginary) if Numeric === other && other.real?
+    return __made(Complex.__add(@__real, other.real), Complex.__add(@__imaginary, other.imaginary)) if Complex === other
+    return __made(Complex.__add(@__real, other), @__imaginary) if Numeric === other && other.real?
 
     __coerce(other, :+)
   end
 
   def -(other)
-    return Complex.__new(Complex.__sub(@__real, other.real), Complex.__sub(@__imaginary, other.imaginary)) if Complex === other
-    return Complex.__new(Complex.__sub(@__real, other), @__imaginary) if Numeric === other && other.real?
+    return __made(Complex.__sub(@__real, other.real), Complex.__sub(@__imaginary, other.imaginary)) if Complex === other
+    return __made(Complex.__sub(@__real, other), @__imaginary) if Numeric === other && other.real?
 
     __coerce(other, :-)
   end
 
   def *(other)
-    return Complex.__new(*Complex.__product(@__real, @__imaginary, other.real, other.imaginary)) if Complex === other
-    return Complex.__new(Complex.__mul(@__real, other), Complex.__mul(@__imaginary, other)) if Numeric === other && other.real?
+    return __made(*Complex.__product(@__real, @__imaginary, other.real, other.imaginary)) if Complex === other
+    return __made(Complex.__mul(@__real, other), Complex.__mul(@__imaginary, other)) if Numeric === other && other.real?
 
     __coerce(other, :*)
   end
@@ -96,10 +103,10 @@ class Complex < Numeric
         x = Complex.__add(Complex.__mul(a, r), b).__send__(how, n)
         y = Complex.__sub(Complex.__mul(b, r), a).__send__(how, n)
       end
-      return exact ? Complex.__new(Complex.__plain(x), Complex.__plain(y)) : Complex.__new(x, y)
+      return exact ? __made(Complex.__plain(x), Complex.__plain(y)) : __made(x, y)
     end
     if Numeric === other && other.real?
-      return Complex.__new(Complex.__plain(@__real.__send__(how, other)), Complex.__plain(@__imaginary.__send__(how, other)))
+      return __made(Complex.__plain(@__real.__send__(how, other)), Complex.__plain(@__imaginary.__send__(how, other)))
     end
 
     __coerce(other, how)
@@ -258,15 +265,22 @@ class Complex < Numeric
 
     # Adding an exact zero, or multiplying by an exact one, keeps the other as it is, signed zeros too.
     def __add(x, y)
+      return x.__send__(:+, y) unless x.class.__as_made?(:+)
       return y if Integer === x && x == 0
       return x if Integer === y && y == 0
 
       x + y
     end
 
-    def __sub(x, y) = Integer === y && y == 0 ? x : x - y
+    def __sub(x, y)
+      return x.__send__(:-, y) unless x.class.__as_made?(:-)
+
+      Integer === y && y == 0 ? x : x - y
+    end
 
     def __mul(x, y)
+      return x.__send__(:*, y) unless x.class.__as_made?(:*)
+
       if Integer === x
         return 0 if Integer === y && (x == 0 || y == 0)
         return y if x == 1
@@ -417,7 +431,10 @@ class Complex < Numeric
       __raw(__real(a), __real(b))
     end
 
-    private def convert(a, b = (alone = true; nil)) = __convert(a, b, alone, true)
+    private def convert(a, b = (alone = true; nil))
+      made = __convert(a, b, alone, true)
+      Numeric === a && a.real? && (alone || (Numeric === b && b.real?)) ? __raw(made.real, made.imaginary) : made
+    end
   end
 
   I = __raw(0, 1)

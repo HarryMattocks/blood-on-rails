@@ -293,11 +293,12 @@ module Enumerable
       return first ? list.__fold_from(1, list.__at(0), op) : list.__fold_from(0, memo, op)
     end
     memo = nil if first
+    plain = op == :+ && Integer.__as_made?(:+) && Float.__as_made?(:+) && Integer.public_method_defined?(:+)
     __each_one do |x|
       if first
         memo = x
         first = false
-      else memo = op == :+ ? memo + x : memo.__public_send(op, x)
+      else memo = plain ? memo + x : memo.__public_send(op, x)
       end
     end
     memo
@@ -333,8 +334,12 @@ module Enumerable
 
   def first(n = (one = true))
     if one
-      __each_one { |x| return x }
-      return nil
+      found = nil
+      __each_one do |x|
+        found = x
+        break
+      end
+      return found
     end
     n = __int(n)
     raise ArgumentError, "attempt to take negative size" if n < 0

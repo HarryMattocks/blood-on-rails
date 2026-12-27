@@ -1021,6 +1021,7 @@ fn Vm.io_write_all(mut vm: Vm, f: u64, items: [u64]) -> i64 needs { Os } fails {
 }
 /// rb: IO#write/-1
 fn io_write(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.poked(true)?
     let items: Vec<u64> = vm.st[a.at + 1..a.at + 1 + a.n].to_vec()
     if a.n == 1 { items[0] = vm.as_text(items[0])?; if vm.strs[slot(items[0])].b.len() == 0 { let _ = vm.io_made(vm.st[a.at])?; return int(0) } }
     let f = vm.io_open(vm.io_out(vm.st[a.at]))?
@@ -1046,7 +1047,17 @@ pub fn Vm.write_to(mut vm: Vm, v: u64, items: [u64]) needs { Os } fails { Rb } {
     let id = vm.intern("write")
     // An old `write` takes one argument.
     let m = vm.find(vm.class_of(v), id, 0)
-    if items.len() > 1 && m != 0 && vm.method_arity(m) == 1 { for x in items { let _ = vm.call(v, id, [x], NIL)? }; return }
+    if items.len() > 1 && m != 0 && vm.method_arity(m) == 1 {
+        if vm.fast.verbose && v != vm.global_plain("$$stderr") {
+            let own = vm.classes[vm.class_of(v).to_u64()].single
+            let said = if own { vm.inspect(v)? } else { vm.class_name(vm.class_of(v)) }
+            let ask = vm.intern("__deprecated")
+            let t = vm.text("$said${if own { "." } else { "#" }}write is outdated interface which accepts just one argument")
+            let _ = vm.call(vm.main, ask, [t], NIL)?
+        }
+        for x in items { let _ = vm.call(v, id, [x], NIL)? }
+        return
+    }
     let _ = vm.call(v, id, items, NIL)?
 }
 fn Vm.newline(mut vm: Vm) -> u64 { let r = vm.text("\n"); vm.strs[slot(r)].state = S_ASCII; r }
@@ -1081,6 +1092,7 @@ fn Vm.puts_to(mut vm: Vm, out: u64, items: [u64]) needs { Os } fails { Rb } {
 }
 /// rb: IO#puts/-1
 fn io_puts(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.poked(true)?
     let items: Vec<u64> = vm.st[a.at + 1..a.at + 1 + a.n].to_vec()
     vm.puts_to(vm.st[a.at], items)?
     NIL
@@ -1094,6 +1106,7 @@ fn io_puts_to(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 /// rb: -Kernel#puts/-1 Kernel.puts/-1
 fn k_puts(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.poked(true)?
     let items: Vec<u64> = vm.st[a.at + 1..a.at + 1 + a.n].to_vec()
     let out = vm.global_plain("$$stdout")
     if vm.io_plain(out) && vm.st[a.at] == vm.main { vm.puts_to(out, items)?; return NIL }
@@ -1186,6 +1199,7 @@ fn Vm.want_buffer(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { if v ==
 /// Hand over what was read: in the buffer given, which keeps its encoding, or as a new binary string.
 fn Vm.give_read(mut vm: Vm, into: u64, move b: Vec<u8>) -> u64 needs { Os } fails { Rb } {
     if into == NIL { return vm.str_put(move Str { b: move b, enc: BINARY, frozen: false, cls: 0 }) }
+    vm.unlock_buffer(into)
     vm.str_writable(into)?
     vm.strs[slot(into)].b = move b
     into
@@ -1236,6 +1250,9 @@ fn Vm.io_read_all(mut vm: Vm, f: u64, into: u64) -> u64 needs { Os } fails { Rb 
             if bad != NIL {
                 let end = vm.io.files[f].c.end
                 out.push_bytes(vm.io.files[f].c.b[0..end])
+                // What was read up to the error is lost, and the next read goes on after it.
+                vm.io.files[f].c.at = 0
+                vm.io.files[f].c.end = 0
                 if into != NIL { let _ = vm.give_read(into, move out)? }
                 return vm.raise_value(bad)?
             }
@@ -1277,6 +1294,20 @@ fn Vm.io_rest(mut vm: Vm, f: u64) -> u64 needs { Os } fails { Rb } {
 fn io_read(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if a.n > 2 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 0..2)")? }
     let into = vm.want_buffer(if a.n > 1 { vm.st[a.at + 2] } else { NIL })?
+    if into == NIL || !vm.strands.many { return vm.io_read_to(a, into)? }
+    vm.lock_buffer(into)?
+    let r = try { vm.io_read_to(a, into)? } catch { Rb { .. } => { vm.unlock_buffer(into); fail Rb { n: 0 } } }
+    vm.unlock_buffer(into)
+    r
+}
+/// No other thread may change a string while one waits for what goes into it.
+fn Vm.lock_buffer(mut vm: Vm, s: u64) needs { Os } fails { Rb } {
+    if vm.io.held.lookup(s) is .Some(_) { vm.raise("RuntimeError", "temporal locking already locked string")? }
+    vm.io.held.insert(s, true)
+    vm.strs[slot(s)].frozen = true
+}
+fn Vm.unlock_buffer(mut vm: Vm, s: u64) { if vm.io.held.remove(s) is .Some(_) { vm.strs[slot(s)].frozen = false } }
+fn Vm.io_read_to(mut vm: Vm, a: Args, into: u64) -> u64 needs { Os } fails { Rb } {
     let len = if a.n > 0 { vm.st[a.at + 1] } else { NIL }
     if len == NIL {
         let f = vm.io_open(vm.st[a.at])?
@@ -1284,6 +1315,8 @@ fn io_read(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         return vm.io_read_all(f, into)?
     }
     let n = vm.want_len(len)?
+    // As much as C could not make room for, with the zeros at the end that the buffer's encoding has.
+    if into != NIL && n >= 9223372036854775807 - enc_min(vm.strs[slot(into)].enc) { vm.raise("ArgumentError", "string size too big")? }
     let f = vm.io_open(vm.st[a.at])?
     vm.io_reads_bytes(f)?
     let out: Vec<u8> = []
@@ -1299,6 +1332,13 @@ fn io_partial(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let n = if how == 2 { let k = vm.want_int(vm.st[a.at + 1])?; if k < 0 { vm.raise("ArgumentError", "negative string size (or size too big)")? }; k.to_u64() } else { vm.want_len(vm.st[a.at + 1])? }
     let into = vm.want_buffer(vm.st[a.at + 2])?
     if how == 2 && n == 0 { return if into == NIL { vm.give_read(NIL, [])? } else { into } }
+    if into == NIL || !vm.strands.many || how == 1 { return vm.io_part_to(a, how, n, into)? }
+    vm.lock_buffer(into)?
+    let r = try { vm.io_part_to(a, how, n, into)? } catch { Rb { .. } => { vm.unlock_buffer(into); fail Rb { n: 0 } } }
+    vm.unlock_buffer(into)
+    r
+}
+fn Vm.io_part_to(mut vm: Vm, a: Args, how: i64, n: u64, into: u64) -> u64 needs { Os } fails { Rb } {
     let f = vm.io_open(vm.st[a.at])?
     vm.io_reads_bytes(f)?
     let out: Vec<u8> = []
@@ -1688,8 +1728,14 @@ fn io_ungetbyte(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if kind(v) == K_BIG { let id = vm.intern("&"); let x = vm.call(v, id, [int(255)], NIL)?; vm.io_back(f, [to_int(x).to_u8()]); return NIL }
     let s = vm.want_str(v)?
     let b = vm.strs[slot(s)].b.clone()
-    vm.io_back(f, b)
+    vm.io_unget(f, b)?
     NIL
+}
+/// Put back what a program gives, which has to fit the buffer there is.
+fn Vm.io_unget(mut vm: Vm, f: u64, b: [u8]) needs { Os } fails { Rb } {
+    let cap = vm.io.files[f].r.b.len()
+    if cap > 0 && vm.io.files[f].r.left() + b.len() > std.num.max(cap, 8192) { vm.raise("IOError", "ungetbyte failed")? }
+    vm.io_back(f, b)
 }
 /// rb: IO#ungetc/1
 fn io_ungetc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
@@ -1703,7 +1749,7 @@ fn io_ungetc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let s = vm.call(v, id, [e], NIL)?
         b = vm.strs[slot(s)].b.clone()
     } else { let s = vm.want_str(v)?; b = vm.strs[slot(s)].b.clone() }
-    if !vm.io.files[f].converts_in() { vm.io_back(f, b); return NIL }
+    if !vm.io.files[f].converts_in() { vm.io_unget(f, b)?; return NIL }
     let n = b.len()
     vm.io_reader(f, n)?
     let cap = vm.io.files[f].c.b.len()
@@ -1788,6 +1834,16 @@ pub fn Vm.want_path(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     if vm.strs[slot(s)].b.contains(0u8) { vm.raise("ArgumentError", "string contains null byte")? }
     s
 }
+/// The same for a call to the system. With a default internal encoding, names are kept in that and turned back here.
+pub fn Vm.want_os_path(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    let s = vm.want_path(v)?
+    if vm.text.internal == NONE { return s }
+    let e = vm.strs[slot(s)].enc
+    let to = vm.text.external
+    if e == BINARY || e == ASCII || e == to || vm.is_ascii(s) { return s }
+    let old = vm.now
+    try { vm.str_encoded(s, to, 0, NIL)? } catch { Rb { .. } => { vm.now = old; s } }
+}
 /// rb: File.path/1 File.__path/1
 fn file_path_of(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let s = vm.want_path(vm.st[a.at + 1])?
@@ -1809,10 +1865,12 @@ pub fn Vm.job(mut vm: Vm, op: i32, x: i64, y: i64, data: [u8]) -> (i64, u64) nee
 
 /// Open a path. A pipe with nobody at the other end does not stop other threads.
 fn Vm.sys_open(mut vm: Vm, path: u64, flags: i32, perm: u32) -> i64 needs { Os } fails { Rb } {
+    let again = false
     while true {
         let p = slot(path)
         let r = if vm.strands.many && Sys.is_free(flags) == 0 && Sys.is_fifo(vm.strs[p].b) != 0 { let b = vm.strs[p].b.clone(); let (r, _) = vm.job(3, flags.to_i64(), perm.to_i64(), b)?; r } else { Sys.open(vm.strs[p].b, flags, perm) }
         if 0 - r == Sys.errno_of(4) { vm.note_signals(); vm.poked(true)?; continue }
+        if !again && vm.freed_files(r) { again = true; continue }
         if r < 0 { vm.errno_for(0 - r, "rb_sysopen", path)? }
         return r
     }
@@ -1821,7 +1879,7 @@ fn Vm.sys_open(mut vm: Vm, path: u64, flags: i32, perm: u32) -> i64 needs { Os }
 /// rb: IO.sysopen/-2
 fn io_sysopen(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if a.n > 3 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 1..3)")? }
-    let path = vm.want_path(vm.st[a.at + 1])?
+    let path = vm.want_os_path(vm.st[a.at + 1])?
     let how = if a.n > 1 { vm.st[a.at + 2] } else { NIL }
     let perm = if a.n > 2 && vm.st[a.at + 3] != NIL { vm.want_int(vm.st[a.at + 3])? } else { 438 }
     let flags = 0i32
@@ -1856,8 +1914,8 @@ fn file_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
     let kw = vm.take_kw(a.at + 1)
     let n = vm.st.len() - a.at - 1
-    if n < 1 || n > 3 { vm.raise("ArgumentError", "wrong number of arguments (given $n, expected 1..3)")? }
     if vm.io_at(v) != NONE { vm.raise("RuntimeError", "reinitializing File")? }
+    if n < 1 || n > 3 { vm.raise("ArgumentError", "wrong number of arguments (given $n, expected 1..3)")? }
     let first = vm.st[a.at + 1]
     let how = if n > 1 { vm.st[a.at + 2] } else { NIL }
     let opts = if kw == UNDEF { NIL } else { kw }
@@ -1865,7 +1923,7 @@ fn file_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let fd = if is_int(first) { first } else if first & 3 != 0 || kind(first) == K_FLOAT { let k = vm.want_int(first)?; int(k) } else { let r = vm.maybe_call(first, vm.n.to_int)?; if r == UNDEF { NIL } else { r } }
         if fd != NIL { vm.io_use_fd(v, fd, how, opts)?; return NIL }
     }
-    let path = vm.want_path(first)?
+    let path = vm.want_os_path(first)?
     let m = vm.io_mode(how, if n > 2 { vm.st[a.at + 3] } else { NIL }, opts)?
     vm.io_open_path(v, path, m)?
     NIL
@@ -1925,6 +1983,7 @@ fn io_pipe(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let r = 0i32
     let w = 0i32
     let n = Sys.pipe(mut r, mut w)
+    if vm.freed_files(n) { n = Sys.pipe(mut r, mut w) }
     if n < 0 { vm.errno_for(0 - n, "", NIL)? }
     vm.arr_new([int(r.to_i64()), int(w.to_i64())])
 }
@@ -2003,6 +2062,12 @@ fn io_binmode(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if out != v { vm.io_make_binary(out)? }
     v
 }
+/// Say it is binary, and leave its encodings alone.
+/// rb: IO#__binary/0
+fn io_say_binary(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let f = vm.io_open(vm.st[a.at])?; vm.io.files[f].mode = vm.io.files[f].mode & ~M_TEXT | M_BIN; NIL }
+/// Whether it was given a descriptor yet.
+/// rb: IO#__made?/0
+fn io_is_made(mut vm: Vm, a: Args) -> u64 { of_bool(vm.io_at(vm.st[a.at]) != NONE) }
 /// rb: IO#binmode?/0
 fn io_is_binmode(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let f = vm.io_open(vm.st[a.at])?; of_bool(vm.io.files[f].mode & M_BIN != 0) }
 
@@ -2072,7 +2137,7 @@ fn Vm.recast(mut vm: Vm, v: u64, to: u32) -> u32 {
 /// rb: IO#__reopen_path/3
 fn io_reopen_path(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
-    let path = vm.want_path(vm.st[a.at + 1])?
+    let path = vm.want_os_path(vm.st[a.at + 1])?
     if vm.is_frozen(v) { let _ = vm.frozen_error(v)? }
     let f = vm.io_at(v)
     if f == NONE { f = vm.io_new(v, -1, 0) }
@@ -2249,7 +2314,8 @@ fn io_inspect(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let shut = vm.io.files[f].fd < 0
     if p == NIL { b.push_bytes(if shut { "(closed)" } else { "fd ${vm.io.files[f].fd}" }) } else { b.push_bytes(vm.strs[slot(p)].b); if shut { b.push_bytes(" (closed)") } }
     b.push('>')
-    vm.str_own(move b)
+    let enc = if p == NIL || std.bytes.is_ascii(b) { BINARY } else { vm.strs[slot(p)].enc }
+    vm.str_with(move b, enc)
 }
 /// How many bytes were read ahead and wait here.
 /// rb: IO#__waiting/0
@@ -2389,6 +2455,8 @@ fn io_control(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if s == NIL {
         let n = if arg == NIL || arg == FALSE { 0i64 } else if arg == TRUE { 1 } else { vm.want_int(arg)? }
         r = if ioctl { Sys.ioctl(fd, cmd.to_u64(), n) } else { Sys.fcntl(fd, cmd.to_i32(), n) }
+        // F_DUPFD: like every descriptor Ruby makes, the new one is not for programs that are started.
+        if !ioctl && cmd == 0 && r >= 0 { let _ = Sys.fcntl(r.to_i32(), 2, 1) }
     } else {
         vm.str_writable(s)?
         // Room for whatever the call writes, and a guard byte after it.
@@ -2546,7 +2614,12 @@ pub fn Vm.set_os_global(mut vm: Vm, id: u32, said: u32, v: u64) -> bool needs { 
         "$." => { let n = vm.want_i32(v)?; vm.io.last_line = n.to_i64(); vm.io.argf_line = n.to_i64(); true },
         "$$stdout" | "$>" | "$$stderr" => {
             let id = vm.intern("write")
-            if !vm.responds(v, id, false)? { vm.raise("TypeError", "${if name == "$$stderr" { "$$stderr" } else { name.clone() }} must have write method, ${vm.class_name(vm.real_class(v))} given")? }
+            if !vm.responds(v, id, false)? {
+                // The class's name is turned into the encoding of the rest.
+                let c = vm.class_text(vm.real_class(v))
+                let shown = try { vm.str_encoded(c, UTF8, 0, NIL)? } catch { Rb { .. } => c }
+                vm.raise("TypeError", "${vm.syms[said.to_u64()]} must have write method, ${vm.lossy(shown)} given")?
+            }
             let to = vm.intern(if name == "$>" { "$$stdout" } else { name })
             vm.globals.insert(to, v)
             true

@@ -64,12 +64,20 @@ class IO::Buffer
     end
 
     def map(io, size = nil, offset = 0, flags = 0)
-      if size.nil? then size = (File === io ? io : IO.for_fd(io.fileno, autoclose: false)).then { |file| file.stat.size }
+      if size.nil?
+        if IO === io
+          # What was written and not sent yet counts.
+          io.flush
+          size = io.stat.size
+        else size = Integer.__int(io.size)
+        end
       else size = __count(size, "Size")
       end
       offset = Integer.__int(offset)
       flags = __flags(flags)
       __experimental
+      raise TypeError, "expected IO or #fileno, #{io.class} given" unless IO === io || io.respond_to?(:fileno)
+
       at = __map_memory(io.fileno, size, offset, flags)
       Errno.__fail(-at, "io_buffer_map_file:mmap") if at < 0
       kind = flags & (READONLY | PRIVATE) | MAPPED | FILE__
@@ -204,7 +212,7 @@ class IO::Buffer
   end
 
   def __writable
-    raise AccessError, "Buffer is not writable!" if __piece[2] & READONLY != 0 || (IO::Buffer === @__source && @__source.frozen?)
+    raise AccessError, "Buffer is not writable!" if __piece[2] & READONLY != 0 || (@__source && @__source.frozen? && !IO::Buffer.__held?(@__source))
     raise InvalidatedError, "Buffer is invalid!" unless valid?
 
     IO::Buffer.__touched(__string)

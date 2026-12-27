@@ -20,6 +20,10 @@ ARGF = Class.__new do
 
   def initialize_copy(other)
     @__argv = @__argv.dup
+    if @__global
+      @__lineno = other.lineno
+      @__global = false
+    end
     self
   end
   private :initialize_copy
@@ -114,7 +118,11 @@ ARGF = Class.__new do
         return nil
       end
     else
-      kept = name + @__inplace
+      kept = begin
+        name + @__inplace.encode(name.encoding)
+      rescue EncodingError
+        name + @__inplace
+      end
       begin
         File.rename(name, kept)
       rescue SystemCallError => e
@@ -404,8 +412,8 @@ ARGF = Class.__new do
 
   def binmode? = @__binmode ? true : false
 
-  def external_encoding = __next_file ? @__file.external_encoding : Encoding.default_external
-  def internal_encoding = __next_file ? @__file.internal_encoding : Encoding.default_external
+  def external_encoding = @__file ? @__file.external_encoding : Encoding.default_external
+  def internal_encoding = @__file ? @__file.internal_encoding : Encoding.default_external
 
   def set_encoding(*args, **opts)
     raise ArgumentError, "no stream to set encoding" unless __next_file
@@ -437,7 +445,7 @@ ARGF = Class.__new do
 
   def lineno=(count)
     count = Integer.__int32(count)
-    @__global ? IO.__argf_line = count : IO.__last_line = @__lineno = count
+    @__global ? IO.__argf_line = count : @__lineno = count
   end
 
   # ---------- writing in place ----------
@@ -447,7 +455,9 @@ ARGF = Class.__new do
   def inplace_mode=(suffix)
     if !suffix then @__inplace = false
     else
-      suffix = Process.__text(suffix)
+      suffix = String.__given(suffix)
+      raise ArgumentError, "string contains null byte" if suffix.encoding.ascii_compatible? && suffix.include?("\0")
+
       @__inplace = suffix.empty? ? nil : suffix
     end
   end

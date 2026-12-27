@@ -179,8 +179,13 @@ class IO
         if opts[:binmode]
           raise ArgumentError, "both textmode and binmode specified" if opts[:textmode]
 
-          reader.binmode
-          writer.binmode
+          if ext.nil?
+            reader.binmode
+            writer.binmode
+          else
+            reader.__binary
+            writer.__binary
+          end
         end
       rescue Exception
         reader.close
@@ -371,6 +376,8 @@ class IO
   # ---------- closing ----------
 
   def close
+    raise IOError, "uninitialized stream" unless __made?
+
     pid = __pid
     __close
     Process.__wait_for(pid) if pid && pid != 0

@@ -864,9 +864,13 @@ class Thread
   # After a fork: this thread is the only one left, and the main one.
   def __alone
     ObjectSpace.each_object(Thread) { |t| t.__gone unless t.equal?(self) }
+    # Nobody else waits any more.
+    [Queue, ConditionVariable].each { |c| ObjectSpace.each_object(c, &:__alone) }
+    @__first_fiber = Fiber.current
+    @__first_fiber.__take_prev
     @__is_main = true
     @__id = 0
-    Thread.instance_variable_set(:@__main, self)
+    $__main_thread = self
     Thread.__name_main(self)
   end
 

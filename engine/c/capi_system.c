@@ -34,11 +34,12 @@ const int ruby_patchlevel = 0;
 VALUE rb_f_notimplement(int argc, const VALUE *argv, VALUE self, VALUE marker) { rb_notimplement(); }
 VALUE (*const rb_f_notimplement_)(int, const VALUE *, VALUE, VALUE) = rb_f_notimplement;
 /* As they are when an extension is loaded. */
+void Init_MemoryView(void);
 void bor_globals(void) {
   static int made;
   struct { VALUE *at; const char *name; } all[] = {{&rb_stdin, "$stdin"}, {&rb_stdout, "$stdout"}, {&rb_stderr, "$stderr"}, {&rb_fs, "$;"}, {&rb_output_fs, "$,"}, {&rb_rs, "$/"}, {&rb_output_rs, "$\\"}, {&rb_argv0, "$0"}};
   for (size_t i = 0; i < sizeof all / sizeof *all; i++) { *all[i].at = rb_gv_get(all[i].name); if (!made) rb_gc_register_address(all[i].at); }
-  if (!made) { rb_default_rs = rb_str_freeze(rb_utf8_str_new_cstr("\n")); rb_gc_register_address(&rb_default_rs); }
+  if (!made) { rb_default_rs = rb_str_freeze(rb_utf8_str_new_cstr("\n")); rb_gc_register_address(&rb_default_rs); Init_MemoryView(); }
   made = 1;
 }
 VALUE *(rb_ruby_verbose_ptr)(void) { static VALUE v; v = rb_gv_get("$VERBOSE"); return &v; }
@@ -335,17 +336,17 @@ VALUE (rb_io_print)(int argc, const VALUE *argv, VALUE io) {
 VALUE (rb_io_printf)(int argc, const VALUE *argv, VALUE io) { rb_io_write(io, rb_f_sprintf(argc, argv)); return Qnil; }
 static VALUE put_all(VALUE list, VALUE io, int again) {
   if (again) { rb_io_puts(1, (VALUE[]){rb_str_new_cstr("[...]")}, io); return Qtrue; }
+  if (NIL_P(list = rb_check_array_type(list))) return Qfalse;
   for (long i = 0; i < RARRAY_LEN(list); i++) rb_io_puts(1, (VALUE[]){rb_ary_entry(list, i)}, io);
   return Qtrue;
 }
 VALUE (rb_io_puts)(int argc, const VALUE *argv, VALUE io) {
   if (argc == 0) { rb_io_write(io, rb_default_rs); return Qnil; }
   for (int i = 0; i < argc; i++) {
-    VALUE line = rb_check_string_type(argv[i]);
-    if (NIL_P(line)) {
-      VALUE list = rb_check_array_type(argv[i]);
-      if (!NIL_P(list)) { rb_exec_recursive(put_all, list, io); continue; }
-      line = rb_obj_as_string(argv[i]);
+    VALUE line = argv[i];
+    if (!RB_TYPE_P(line, T_STRING)) {
+      if (RTEST(rb_exec_recursive(put_all, line, io))) continue;
+      line = rb_obj_as_string(line);
     }
     long n = RSTRING_LEN(line);
     if (n > 0 && RSTRING_PTR(line)[n - 1] == '\n') { rb_io_write(io, line); continue; }
@@ -744,6 +745,11 @@ static VALUE recursive(Recursive *f, VALUE g, VALUE pair, VALUE h) {
 #undef rb_exec_recursive_paired
 VALUE rb_exec_recursive(Recursive *f, VALUE g, VALUE h) { return recursive(f, g, 0, h); }
 VALUE rb_exec_recursive_paired(Recursive *f, VALUE g, VALUE p, VALUE h) { return recursive(f, g, p, h); }
+
+/* ---------- patterns ---------- */
+
+unsigned int (onig_get_parse_depth_limit)(void) { return NUM2UINT(rb_funcall(rb_cRegexp, rb_intern("\001depth"), 1, Qnil)); }
+int (onig_set_parse_depth_limit)(unsigned int depth) { rb_funcall(rb_cRegexp, rb_intern("\001depth"), 1, UINT2NUM(depth)); return 0; }
 
 /* ---------- ractors: there is one ---------- */
 

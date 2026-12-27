@@ -396,6 +396,8 @@ class RubyVM::FrozenCore::Command
         text << line.b
         break if line.b.match?(/\A__END__\r?\n?\z/)
       end
+      file.lineno = 0
+      $. = 0
     else text = file.read
     end
     text = text.b

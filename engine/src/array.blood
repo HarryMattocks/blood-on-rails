@@ -1392,7 +1392,7 @@ fn arr_fold(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let memo = vm.st[a.at + 2]
     let op = slot(vm.st[a.at + 3]).to_u32()
     let plus = vm.intern("+")
-    let own = vm.methods[vm.find(vm.c.integer, plus, 0).to_u64()].how == .Native
+    let own = { let m = vm.methods[vm.find(vm.c.integer, plus, 0).to_u64()]; m.how == .Native && m.vis == 0 }
     let base = vm.heap.held.len()
     while i < vm.arrs[me].v.len() {
         let x = vm.arrs[me].v[i]

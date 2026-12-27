@@ -45,6 +45,8 @@ pub struct TextState {
     internal: u64,
     /// Symbols that are neither ASCII nor UTF-8, and their numbers by encoding and bytes.
     odd: Map<u32, Odd>, odd_ids: Map<str, u32>,
+    /// The names of classes that are neither ASCII nor UTF-8. `Class.name` holds only what error messages show.
+    odd_names: Map<u32, Odd> = Map.new<u32, Odd>(),
     /// C's converters by `Encoding::Converter` object, and those to close.
     converters: Map<u64, u64>, closing: Vec<u64>,
     /// The one frozen string `-str` gives for each text, by its hash. It lasts as long as someone holds it.
@@ -363,6 +365,16 @@ pub fn Vm.intern_bytes(mut vm: Vm, move b: Vec<u8>, e: u8) -> u32 {
     vm.text.odd_ids.insert(move key, id)
     vm.text.odd.insert(id, Odd { enc: e, b: move b })
     id
+}
+/// The symbol for a name with something put around it, in the encoding of the name.
+pub fn Vm.id_around(mut vm: Vm, before: str, id: u32, after: str) -> u32 {
+    if vm.text.odd.len() > 0 && vm.text.odd.get_view(id) is .Some(o) {
+        let b: Vec<u8> = []
+        let enc = o.enc
+        b.push_bytes(before); b.push_bytes(o.b); b.push_bytes(after)
+        return vm.intern_bytes(move b, enc)
+    }
+    vm.name_id("$before${vm.syms[id.to_u64()]}$after")
 }
 /// A symbol's text as a new string.
 pub fn Vm.sym_str(mut vm: Vm, id: u32) -> u64 {

@@ -1,13 +1,15 @@
 class Thread
   class << self
-    attr_reader :abort_on_exception, :report_on_exception
+    # Asked of a subclass, these mean the same.
+    def abort_on_exception = $__threads_abort
+    def report_on_exception = $__threads_report
 
     def abort_on_exception=(on)
-      @abort_on_exception = on ? true : false
+      $__threads_abort = on ? true : false
     end
 
     def report_on_exception=(on)
-      @report_on_exception = on ? true : false
+      $__threads_report = on ? true : false
     end
 
     def new(*args, **opts, &block)
@@ -30,10 +32,14 @@ class Thread
     def allocate = raise(TypeError, "allocator undefined for #{self}")
 
     def current = __current
-    def main = @__main
+    def main = $__main_thread
     def exit = current.kill
 
-    def kill(thread) = thread.kill
+    def kill(thread)
+      raise TypeError, "wrong argument type #{Errno.__type(thread)} (expected VM/thread)" unless Thread === thread
+
+      thread.kill
+    end
 
     def stop
       raise ThreadError, "stopping only thread\n\tnote: use sleep to stop forever" if Thread.list.size == 1
@@ -104,8 +110,8 @@ class Thread
       nil
     end
   end
-  @report_on_exception = true
-  @abort_on_exception = false
+  $__threads_report = true
+  $__threads_abort = false
 
   def initialize(*args, **opts, &block)
     Kernel.raise ThreadError, "must be called with a block" unless block
@@ -129,6 +135,12 @@ class Thread
     @__storage = Fiber.current.__storage&.dup
     @__run = [args, opts, block]
     @__id = __spawn(method(:__main).to_proc)
+    Thread.__turns(@__id, @__priority) if @__priority != 0
+  end
+
+  # What the main thread is from when the others are ended.
+  def __over
+    @__over = true
   end
 
   def __become_main
@@ -140,12 +152,15 @@ class Thread
     @__group = ThreadGroup::Default
     @report_on_exception = true
     @abort_on_exception = false
-    Thread.instance_variable_set(:@__main, self)
+    $__main_thread = self
     Thread.__name_main(self)
     @__first_fiber = Fiber.current
   end
 
   def __started? = !@__id.nil?
+  def __ending? = @__killed
+  def __ended? = @__done
+  attr_accessor :__ends_on
   def __id = @__id
   def __masks = @__masks
   def __joiners = @__joiners || []
@@ -191,7 +206,7 @@ class Thread
     def __wake_one(list)
       while (waiting = list.shift)
         thread = waiting.__thread
-        next unless thread.alive?
+        next if thread.__ended?
 
         if (scheduler = thread.__scheduler) && !waiting.blocking?
           scheduler.unblock(waiting.__blocker, waiting)
@@ -203,7 +218,18 @@ class Thread
       false
     end
 
-    def __seconds(limit) = limit.nil? ? nil : (Float.__given(limit) * 1_000_000_000).clamp(-1.0, 9.2e18).to_i
+    # A time as `rb_num2dbl` reads it: anything with `to_f` will do.
+    def __seconds(limit)
+      return if limit.nil?
+
+      unless Numeric === limit
+        raise TypeError, "no implicit conversion to float from string" if String === limit
+        raise TypeError, "can't convert #{Numeric.__name(limit)} into Float" unless __answers?(limit, :to_f)
+
+        limit = limit.__send__(:to_f)
+      end
+      (Float.__given(limit) * 1_000_000_000).clamp(-1.0, 9.2e18).to_i
+    end
   end
 
   # What runs on the thread's own stack.
@@ -264,11 +290,11 @@ class Thread
     @__value
   end
 
-  def alive? = !@__done
+  def alive? = !@__done && !@__over
   def stop? = @__done || Thread.__state(@__id) != 0
 
   def status
-    return @__error ? nil : false if @__done
+    return @__error ? nil : false if @__done || @__over
     return "sleep" if !equal?(Thread.current) && Thread.__state(@__id) != 0
 
     @__killed ? "aborting" : "run"
@@ -283,20 +309,17 @@ class Thread
   end
 
   def raise(*args, **opts)
+    Kernel.raise ThreadError, "uninitialized thread" unless @__pending
     return nil if @__done
 
-    error = Thread.__exception(args, opts)
-    if equal?(Thread.current)
-      __interrupts(false)
-      __raise(error.exception)
-    end
-    @__pending << error
-    Thread.__poke(@__id)
+    @__pending << Thread.__exception(args, opts)
+    # For the running thread this is Kernel#raise, unless a handle_interrupt puts it off.
+    equal?(Thread.current) ? Thread.__look(__interrupts(false)) : Thread.__poke(@__id)
     nil
   end
 
   def kill
-    return self if @__done
+    return self if @__done || @__id.nil?
 
     Kernel.exit if @__is_main
     @__killed = true
@@ -339,6 +362,8 @@ class Thread
       end
       i += 1
     end
+    # Whether some are left for when the thread waits.
+    !@__pending.empty?
   end
 
   def __allowed?(error, blocking)
@@ -355,6 +380,7 @@ class Thread
   end
 
   def pending_interrupt?(type = nil)
+    return false unless @__pending
     return !@__pending.empty? if type.nil?
     Kernel.raise TypeError, "class or module required for rescue clause" unless Module === type
 
@@ -428,6 +454,7 @@ class Thread
 
   def priority=(value)
     @__priority = Integer.__int32(value).clamp(-3, 3)
+    Thread.__turns(@__id, @__priority) if @__id
     value
   end
 
@@ -629,7 +656,10 @@ class Thread
   end
 
   class ConditionVariable
+    undef_method :initialize_copy
+
     def initialize = @__waiting = []
+    def __alone = @__waiting&.clear
 
     def wait(mutex, limit = nil)
       now = Fiber.current
@@ -656,6 +686,8 @@ class Thread
   end
 
   class Queue
+    undef_method :initialize_copy
+
     def initialize(items = (none = true; []))
       unless none
         Kernel.raise TypeError, "can't convert #{items.class} into Array" unless items.respond_to?(:to_a)
@@ -670,7 +702,7 @@ class Thread
     def push(item)
       Kernel.raise ClosedQueueError, "queue closed" if @__closed
 
-      @__items.push(item)
+      (@__items || __unready).push(item)
       Thread.__wake_one(@__takers)
       self
     end
@@ -682,7 +714,7 @@ class Thread
 
       left = nil
       stop = Thread.__clock + Thread.__seconds(timeout) unless timeout.nil?
-      while @__items.empty?
+      while (@__items || __unready).empty?
         Kernel.raise ThreadError, "queue empty" if non_block
         return nil if @__closed
 
@@ -700,30 +732,39 @@ class Thread
     def close
       unless @__closed
         @__closed = true
-        Thread.__wake_one(@__takers) until @__takers.empty?
+        Thread.__wake_one(@__takers) until @__takers.nil? || @__takers.empty?
       end
       self
     end
 
     def closed? = @__closed ? true : false
-    def empty? = @__items.empty?
-    def length = @__items.size
+    def empty? = (@__items || __unready).empty?
+    def length = (@__items || __unready).size
     alias size length
 
     def clear
-      @__items.clear
+      (@__items || __unready).clear
       self
     end
 
-    def num_waiting = @__takers.size
+    def num_waiting = @__takers ? @__takers.size : 0
+
+    def __unready = Kernel.raise(TypeError, "#{inspect} not initialized")
+
+    # In the child of a fork, where the other threads are gone.
+    def __alone
+      @__takers&.clear
+      @__givers&.clear
+    end
+
     def freeze = Kernel.raise(TypeError, "cannot freeze #{inspect}")
     def marshal_dump = Kernel.raise(TypeError, "can't dump #{self.class}")
   end
 
   class SizedQueue < Queue
     def max = @__max
-    def empty? = @__items.empty?
-    def length = @__items.size
+    def empty? = (@__items || __unready).empty?
+    def length = (@__items || __unready).size
     alias size length
     def freeze = Kernel.raise(TypeError, "cannot freeze #{inspect}")
 
@@ -753,7 +794,7 @@ class Thread
       stop = Thread.__clock + Thread.__seconds(timeout) unless timeout.nil?
       while true
         Kernel.raise ClosedQueueError, "queue closed" if @__closed
-        break if @__items.size < @__max
+        break if (@__items || __unready).size < @__max
         Kernel.raise ThreadError, "queue full" if non_block
 
         if stop
@@ -777,17 +818,17 @@ class Thread
 
     def close
       super
-      Thread.__wake_one(@__givers) until @__givers.empty?
+      Thread.__wake_one(@__givers) until @__givers.nil? || @__givers.empty?
       self
     end
 
     def clear
       super
-      Thread.__wake_one(@__givers) until @__givers.empty?
+      Thread.__wake_one(@__givers) until @__givers.nil? || @__givers.empty?
       self
     end
 
-    def num_waiting = @__takers.size + @__givers.size
+    def num_waiting = @__takers ? @__takers.size + @__givers.size : 0
   end
 end
 

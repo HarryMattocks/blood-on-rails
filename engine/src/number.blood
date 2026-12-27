@@ -162,7 +162,7 @@ fn num_order(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.call(l, vm.n.cmp, [r], NIL)?
 }
 
-/// rb: Integer#hash/0 Float#hash/0 String#hash/0 Symbol#hash/0
+/// rb: Float#hash/0 String#hash/0
 fn any_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.code_value(vm.hash_code(vm.st[a.at])?) }
 
 /// rb: Integer#chr/-1

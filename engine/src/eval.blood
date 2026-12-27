@@ -457,7 +457,9 @@ pub fn Vm.scope_open(mut vm: Vm, f: Frame) -> u32 needs { Os } fails { Rb } {
 
 /// rb: Module.nesting/0
 fn mod_nesting(mut vm: Vm, a: Args) -> u64 {
-    let c = vm.frames[vm.frames.len() - 1].cref
+    // Called by a thread or a fiber itself, it is in no module.
+    let f = vm.frames[vm.frames.len() - 1]
+    let c = if vm.in_engine(f.iseq) { 0 } else { f.cref }
     let out: Vec<u64> = []
     while c != 0 && vm.crefs[c.to_u64()].up != 0 {
         let k = vm.crefs[c.to_u64()]

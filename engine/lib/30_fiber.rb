@@ -63,9 +63,18 @@ class Fiber
   def __main(first)
     args, opts = first
     TracePoint.__event(4096, @__thread, nil)
-    @__block.call(*args, **opts)
+    out = @__block.call(*args, **opts)
+    done = true
+    __end_child(nil) if equal?(@__thread.__first_fiber)
+    out
+  rescue Exception => e
+    done = true
+    # A fork in here made this the first fiber of a child.
+    equal?(@__thread.__first_fiber) ? __end_child(e) : __raise(e)
   ensure
     @__status = :terminated
+    # What ends the thread in here goes on in the fiber that comes next.
+    @__thread.__ends_on = true if !done && @__thread.__ending?
   end
 
   # The strand to go on with when this fiber ends: the one that resumed it, or its thread's first.
@@ -114,6 +123,10 @@ class Fiber
       __raise(e.exception)
     ensure
       from.__status = :resumed
+    end
+    if @__thread.__ends_on
+      @__thread.__ends_on = false
+      Thread.__end
     end
     TracePoint.__event(4096, Thread.current, nil)
     from.__last = out
