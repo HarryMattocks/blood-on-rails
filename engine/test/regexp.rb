@@ -15,15 +15,18 @@ end
 t { [/ab+c/ix, /a\/b/, /a#{1 + 1}\/b/m, /é/, /\n\t\u3042/, /a/n, /#{"x/y"}/, Regexp.new("a/b"), Regexp.new("\n\x01")] }
 t { [/ab+c/ix.to_s, /(?i-m:ab)/.to_s, /(?mix)a/.to_s, /(?i)/.to_s, /a\/b/.to_s, /(?-i:x)/i.to_s] }
 t { [/a/.source, /\//.source, /a/mix.options, /a/n.options, /é/.options, /a/u.options, /\xff/n.options] }
+t { [/a/.encoding, /é/.encoding, /a/u.encoding, /\xff/n.encoding, /a/n.encoding].map(&:to_s) } if defined?(Encoding)
 t { [/a/ == /a/, /a/ == /a/i, /a/.eql?(/a/), /a/.hash == /a/.hash, /a/u == /a/, { /a/ => 1 }[/a/]] }
 t { [/a/.frozen?, Regexp.new("a").frozen?, /a/.dup.frozen?, /a/.clone.frozen?, /a#{1}/.frozen?, Regexp.union("a").frozen?] }
 e { Regexp.new("(") }
 e { Regexp.new("[a") }
+e { Regexp.new("a**", true) }
 e { Regexp.new("*") }
 e { Regexp.new("\\xz") }
 e { Regexp.new("\\u12") }
 e { Regexp.new("(?<a") }
 e { Regexp.new("\\k<x>") }
+e { Regexp.new("x", "iq") }
 e { Regexp.new(3) }
 e { Regexp.new }
 e { Regexp.allocate.source }
@@ -31,6 +34,7 @@ e { Regexp.allocate =~ "a" }
 t { Regexp.allocate.inspect[0, 9] }
 e { /a/.send(:initialize, "b") }
 e { Regexp.new("a").send(:initialize, "b") }
+t { [Regexp.new("a", "mix"), Regexp.new("a", 5), Regexp.new("a", true), Regexp.new("a", false), Regexp.new(/a/i), Regexp.compile("q")] }
 e { x = "("; /#{x}/ }
 e { x = "[z"; /a#{x}/i }
 
@@ -46,9 +50,13 @@ e { /a/.match }
 t { "abc" =~ /z/; $~ }
 t { [/a/ =~ nil, $~] }
 def inner = "zz" =~ /(z)/
+t { "abc" =~ /(b)/; inner; $1 }
+t { "abc" =~ /(b)/; [1].each { "xyz" =~ /(y)/ }; $1 }
+t { "abc" =~ /(b)/; proc { $1 }.call }
 t { $~ = /b/.match("abc"); [$&, $~.begin(0)] }
 e { $~ = 3 }
 t { $~ = nil; [$~, $1, $&, $`, $', $+] }
+t { "ab" =~ /(a)(x)?/; [defined?($1), defined?($2), defined?($3), defined?($&), defined?($~), defined?($+)] }
 t { "zz" =~ /a/; [defined?($1), defined?($&)] }
 t { case "hello world" when /(?<w>w\w+)/; [$~[:w], $1, Regexp.last_match(1), Regexp.last_match(:w), Regexp.last_match]; end }
 
@@ -83,6 +91,7 @@ t { [Regexp.union, Regexp.union("a.b", /c/i), Regexp.union(["x", "y"]), Regexp.u
 e { Regexp.union(3) }
 e { Regexp.union("a", 3) }
 t { [Regexp.try_convert(/a/), Regexp.try_convert("a")] }
+t { [Regexp.linear_time?(/a+/), Regexp.linear_time?(/(a)\1/), Regexp.linear_time?("(?=a)"), Regexp.linear_time?("a", "i")] }
 t { [/(?<a>.)(?<b>.)(?<a>.)/.names, /(?<a>.)(?<b>.)(?<a>.)/.named_captures, /(.)/.names] }
 t { 3.times.map { |i| /#{i}x/o } }
 t { 3.times.map { |i| /#{i}x/ =~ "1x" } }
@@ -109,3 +118,12 @@ while (r = /x\((\d)\)/.match(long, at))
   n += r[1].to_i
 end
 t { [n, at] }
+s = "abc" * 200
+r = /b/.match(s)
+s << "zzz"
+s[0] = "Q"
+t { [r.string.size, r.pre_match, /Q/ =~ s, /zzz/ =~ s, s.size] }
+e { "\xff" =~ /a/ }
+e { "\xff" =~ /é/ }
+f = 200.times.map { |i| Regexp.new("k#{i}(\\d)") }
+t { f.each_with_index.sum { |q, i| q.match("k#{i}7")[1].to_i } }

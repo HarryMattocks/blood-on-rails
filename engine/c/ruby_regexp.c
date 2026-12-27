@@ -50,7 +50,8 @@ static void buf_str(Buf *b, const char *s) { buf_cat(b, s, (long)strlen(s)); }
 
 static __thread Buf result, warned, unescaped;
 
-void bor_re_warn(const char *s) { buf_str(&warned, s); buf_cat(&warned, "\n", 1); }
+/* Each warning is kept as its length and its text. */
+void bor_re_warn(const char *s) { int32_t n = (int32_t)strlen(s); buf_cat(&warned, (const char *)&n, sizeof n); buf_cat(&warned, s, n); }
 
 /* ---------- encodings by number ---------- */
 
@@ -890,7 +891,7 @@ static int preprocess(const char *p, const char *end, rb_encoding *enc, rb_encod
 typedef struct {
     regex_t *reg[VARIANTS];
     int enc[VARIANTS];
-    int n, cur, uses;
+    int n, cur, uses, noisy;
 } Pattern;
 
 static __thread uint64_t time_limit;
@@ -1022,7 +1023,7 @@ static regex_t *prepare(Pattern *p, const char *s, size_t len, int enc_index, in
     if (now == enc_index || (state == 0 && now == 2)) return p->reg[p->cur];
     if (!(how & ASCII_COMPAT) || (fixed && state != 0)) { *failed = -3; return NULL; }
     if (fixed) return p->reg[p->cur];
-    for (int i = 0; i < p->n; i++) if (p->enc[i] == enc_index) { p->cur = i; return p->reg[i]; }
+    for (int i = 0; i < p->n; i++) if (p->enc[i] == enc_index && !p->noisy) { p->cur = i; return p->reg[i]; }
 
     onig_errmsg_buffer err = "";
     rb_encoding *enc = enc_of(enc_index, how), *fixed_enc = 0;
@@ -1034,6 +1035,7 @@ static regex_t *prepare(Pattern *p, const char *s, size_t len, int enc_index, in
         return NULL;
     }
     int options = (int)p->reg[0]->options;
+    warned.n = 0;
     regex_t *reg = compile(unescaped.p, unescaped.n, enc, options, err);
     if (!reg) {
         result.n = 0;
@@ -1041,6 +1043,8 @@ static regex_t *prepare(Pattern *p, const char *s, size_t len, int enc_index, in
         *failed = -5;
         return NULL;
     }
+    /* CRuby compiles again whenever the encoding changes, so a pattern with a warning gives it again. */
+    if (warned.n) p->noisy = 1;
     int at = p->n < VARIANTS ? p->n++ : (p->cur + 1) % VARIANTS;
     if (p->reg[at]) onig_free(p->reg[at]);
     p->reg[at] = reg;
@@ -1053,7 +1057,7 @@ static regex_t *prepare(Pattern *p, const char *s, size_t len, int enc_index, in
 typedef struct {
     int32_t enc, how, state, fixed;
     /* 0 looks from `from` towards `to`; 1 matches at `from` only. */
-    int32_t mode, unused;
+    int32_t mode, verbose;
     int64_t from, to;
     uint64_t limit;
 } Search;
@@ -1063,8 +1067,11 @@ typedef struct {
  * message to take. */
 int64_t bor_re_search(Pattern *p, const char *src, size_t src_len, const UChar *str, size_t len, const Search *q, int64_t *regs, size_t regs_len) {
     int failed = 0;
+    regex_t *was = p->reg[p->cur];
+    bor_verbose = q->verbose;
     regex_t *reg = prepare(p, src, src_len, q->enc, q->how, q->state, q->fixed, &failed);
     if (!reg) return failed;
+    if (reg != was && warned.n) return -7;
     if (q->from < 0 || q->to < 0 || (size_t)q->from > len || (size_t)q->to > len) return -1;
     time_limit = q->limit;
     OnigRegion *r = regs_len ? &region : NULL;
@@ -1131,6 +1138,7 @@ size_t bor_re_embed(const char *s, size_t length, int enc_index, int how, int so
     rb_encoding *enc = enc_of(enc_index, how);
     const int embeddable = (int)OPTIONS;
     int options = source_options, opt;
+    warned.n = 0;
     char optbuf[OPTBUF_SIZE + 1];
     const UChar *ptr = (const UChar *)s;
     long len = (long)length;
@@ -1166,7 +1174,6 @@ size_t bor_re_embed(const char *s, size_t length, int enc_index, int how, int so
             regex_t *rp;
             rb_encoding *fixed_enc = 0;
             onig_errmsg_buffer errmsg = "";
-            size_t before = warned.n;
             ++ptr;
             len -= 2;
             if (preprocess((const char *)ptr, (const char *)ptr + len, enc, &fixed_enc, errmsg, options) == 0) {
@@ -1174,7 +1181,6 @@ size_t bor_re_embed(const char *s, size_t length, int enc_index, int how, int so
                 err = onig_new(&rp, (const UChar *)unescaped.p, (const UChar *)unescaped.p + unescaped.n, (OnigOptionType)options, enc->e, OnigDefaultSyntax, NULL);
                 if (!err) onig_free(rp);
             }
-            warned.n = before;
         }
         if (err) {
             options = source_options;

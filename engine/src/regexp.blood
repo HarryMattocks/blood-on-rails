@@ -15,7 +15,7 @@ pub struct Mat { str: u64, re: u64, at: Vec<i64>, chars: bool, frozen: bool, cls
 pub struct Seen { code: u64, text: Vec<u8>, enc: u8, given: u32, pattern: u64, enc_now: u8, opts: u32, groups: u32 }
 const SEEN: u64 = 128
 
-@derive(Copy) @repr(C) pub struct Search { enc: i32, how: i32, state: i32, fixed: i32, mode: i32, unused: i32, start: i64, stop: i64, limit: u64 }
+@derive(Copy) @repr(C) pub struct Search { enc: i32, how: i32, state: i32, fixed: i32, mode: i32, verbose: i32, start: i64, stop: i64, limit: u64 }
 
 pub shareable extern service Onig {
     fn new(src: [u8], enc: i32, how: i32, options: i32, verbose: i32, mut info: [i32]) -> u64 = "bor_re_new";
@@ -88,6 +88,19 @@ pub fn Vm.regexp_new(mut vm: Vm, src: u32, opts: u32) -> u64 {
     vm.reg_put(move Reg { pattern: 0, src: s, enc: e, opts, groups: 0, limit: 0, frozen: true, cls: 0 })
 }
 
+/// Print the warnings C kept.
+fn Vm.re_said(mut vm: Vm, said: [u8], enc: u8) needs { Os } fails { Rb } {
+    let i: u64 = 0
+    while i + 4 <= said.len() {
+        let n = i32_at(said, i).to_u64()
+        let t = vm.str_own(said[i + 4..i + 4 + n].to_vec())
+        vm.strs[slot(t)].enc = enc
+        let id = vm.intern("__rb_warn")
+        let _ = vm.call(vm.main, id, [t], NIL)?
+        i = i + 4 + n
+    }
+}
+
 /// Compile a pattern into `re`. The text must be a string value.
 fn Vm.re_compile(mut vm: Vm, re: u64, text: u64, given: u32) needs { Os } fails { Rb } {
     let verbose = vm.global_plain("$$VERBOSE") == TRUE
@@ -110,8 +123,7 @@ fn Vm.re_compile(mut vm: Vm, re: u64, text: u64, given: u32) needs { Os } fails 
     let p = Onig.new(vm.strs[slot(text)].b, enc.to_i32(), enc_how(enc), given.to_i32(), if verbose { 1 } else { 0 }, mut info)
     let said = taken(1)
     if said.len() > 0 {
-        let rest = std.text.from_utf8_lossy(said)
-        for line in rest.split("\n") { if line.len() > 0 { vm.warn(line)? } }
+        vm.re_said(said, enc)?
     }
     if p == 0 {
         let e = vm.str_own(taken(0))
@@ -124,7 +136,7 @@ fn Vm.re_compile(mut vm: Vm, re: u64, text: u64, given: u32) needs { Os } fails 
     vm.regs[r].opts = opts
     vm.regs[r].groups = info[2].to_u32()
     vm.re_source(r, text)
-    if verbose || vm.strs[slot(text)].b.len() > 4096 { return }
+    if said.len() > 0 || vm.strs[slot(text)].b.len() > 4096 { return }
     if vm.seen.len() == 0 { for _ in 0..SEEN { vm.seen.push(move Seen { code: 0, text: [], enc: 0, given: 0, pattern: 0, enc_now: 0, opts: 0, groups: 0 }) } }
     if vm.seen[at].pattern != 0 { Onig.free(vm.seen[at].pattern) }
     let b = vm.strs[slot(text)].b.clone()
@@ -255,7 +267,7 @@ fn re_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 fn Vm.re_code(vm: Vm, re: u64) -> i64 {
     let r = vm.regs[slot(re)]
-    ((hash_bytes(vm.strs[slot(r.src)].b) ^ (r.opts & 7).to_u64()) >> 2).to_i64()
+    ((hash_bytes(vm.strs[slot(r.src)].b) >> 2) ^ (r.opts & 7).to_u64()).to_i64()
 }
 /// rb: Regexp#==/1 Regexp#eql?/1
 fn re_eq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
@@ -296,6 +308,16 @@ fn Vm.re_embed(mut vm: Vm, re: u64, term: i32) -> u64 needs { Os } fails { Rb } 
     let _ = Onig.embed(vm.strs[slot(r.src)].b, e.to_i32(), enc_how(e), (r.opts & 7).to_i32(), term)
     let t = vm.str_own(taken(0))
     vm.strs[slot(t)].enc = e
+    let said = taken(1)
+    if said.len() > 0 {
+        // CRuby compiles the inside again here with $VERBOSE as false, whatever it is.
+        let id = vm.intern("$$VERBOSE")
+        let was = vm.global_get(id)?
+        vm.globals.insert(id, FALSE)
+        let ok = try { vm.re_said(said, e)?; true } catch { Rb { .. } => false }
+        vm.globals.insert(id, was)
+        if !ok { fail Rb { n: 0 } }
+    }
     t
 }
 /// rb: Regexp#to_s/0
@@ -390,9 +412,14 @@ fn Vm.re_run(mut vm: Vm, re: u64, s: u64, from: u64, to: u64, mode: i32, mut at:
         vm.warn("historical binary regexp match /.../n against ${enc_name(enc)} string")?
     }
     let limit = if vm.regs[slot(re)].limit != 0 { vm.regs[slot(re)].limit } else { vm.re_limit }
-    let q = Search { enc: enc.to_i32(), how: enc_how(enc), state: (state - 1).to_i32(), fixed: (opts >> 4 & 1).to_i32(), mode, unused: 0, start: from.to_i64(), stop: to.to_i64(), limit }
+    let q = Search { enc: enc.to_i32(), how: enc_how(enc), state: (state - 1).to_i32(), fixed: (opts >> 4 & 1).to_i32(), mode, verbose: if vm.global_plain("$$VERBOSE") == TRUE { 1 } else { 0 }, start: from.to_i64(), stop: to.to_i64(), limit }
     let hit = Onig.search(p, vm.strs[slot(vm.regs[slot(re)].src)].b, vm.strs[slot(s)].b, q, mut at)
     if hit >= -1 { return hit }
+    if hit == -7 {
+        // Compiled for another encoding, with warnings.
+        vm.re_said(taken(1), vm.regs[slot(re)].enc)?
+        return vm.re_run(re, s, from, to, mode, mut at)?
+    }
     match hit {
         -3 => vm.raise("Encoding::CompatibilityError", "incompatible encoding regexp match (${enc_name(Onig.enc(p).to_u8())} regexp with ${enc_name(enc)} string)")?,
         -4 => vm.raise("Regexp::TimeoutError", "regexp match timeout")?,
@@ -428,14 +455,17 @@ pub const LENT: u64 = 8
 }
 
 /// Search and make a MatchData, or NIL. Sets no variables.
-pub fn Vm.re_search(mut vm: Vm, re: u64, s: u64, from: u64, reverse: bool) -> u64 needs { Os } fails { Rb } {
+pub fn Vm.re_search(mut vm: Vm, re: u64, s: u64, from: u64, reverse: bool) -> u64 needs { Os } fails { Rb } { let (m, _) = vm.re_seek(re, s, from, reverse)?; m }
+/// The same, with the byte the search stopped at. That is before the start of the match when the pattern uses `\K`.
+fn Vm.re_seek(mut vm: Vm, re: u64, s: u64, from: u64, reverse: bool) -> (u64, u64) needs { Os } fails { Rb } {
     let len = vm.strs[slot(s)].b.len()
-    if from > len { return NIL }
+    if from > len { return (NIL, 0) }
     let _ = vm.re_ready(re)?
     let at = Vec.filled<i64>(vm.regs[slot(re)].groups.to_u64() * 2, -1)
-    if vm.re_run(re, s, from, if reverse { 0 } else { len }, 0, mut at)? < 0 { return NIL }
+    let hit = vm.re_run(re, s, from, if reverse { 0 } else { len }, 0, mut at)?
+    if hit < 0 { return (NIL, 0) }
     let str = vm.subject(s)
-    vm.mat_put(move Mat { str, re, at: move at, chars: false, frozen: false, cls: 0 })
+    (vm.mat_put(move Mat { str, re, at: move at, chars: false, frozen: false, cls: 0 }), hit.to_u64())
 }
 
 /// rb: Regexp#__search/3
@@ -493,10 +523,9 @@ fn re_tilde(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 /// Search from the start, set `$~` and return the character position.
 fn Vm.re_find(mut vm: Vm, re: u64, s: u64) -> u64 needs { Os } fails { Rb } {
-    let m = vm.re_search(re, s, 0, false)?
+    let (m, at) = vm.re_seek(re, s, 0, false)?
     vm.set_match(m)
     if m == NIL { return NIL }
-    let at = vm.mats[slot(m)].at[0].to_u64()
     int(vm.char_at(vm.mats[slot(m)].str, at).to_i64())
 }
 /// rb: Regexp#===/1
