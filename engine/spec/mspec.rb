@@ -45,7 +45,7 @@ module Spec
     rescue Exception => e
       error ||= e
     end
-    title = "#{group.full_name} #{name}"
+    title = "#{group.full_name} #{name}".gsub(/#<(\S+?):0x\h+/, "#<\\1:")
     results << [title, error]
     if error
       text = (error.message.to_s rescue "?")

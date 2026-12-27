@@ -153,6 +153,7 @@ fn Vm.trace(mut vm: Vm) {
                 vm.heap.mark(vm.envs[i].blk)
                 vm.heap.mark(vm.envs[i].me)
                 vm.heap.mark(vm.envs[i].last)
+                vm.heap.mark(vm.envs[i].line)
             },
             _ => (),
         }
@@ -187,6 +188,8 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
     vm.forget()
     vm.doom_strands(strands)
     vm.doom_converters()
+    vm.io_sweep()
+    vm.dir_sweep()
     // What is not marked goes back to its free list.
     vm.heap.free[K_STR].clear()
     for i in 0..vm.strs.len() { if !bit(vm.heap.marks[K_STR], i) { if vm.strs[i].b.cap() > 0 { vm.strs[i] = Str { b: [], enc: 1, frozen: false, cls: 0 } }; vm.heap.free[K_STR].push(i.to_u32()) } }
@@ -238,6 +241,7 @@ fn Vm.mark_roots(mut vm: Vm) {
     for p in vm.pending { vm.heap.mark(p.val) }
     vm.heap.mark(vm.now.val)
     vm.heap.mark(vm.main)
+    vm.io_marks()
     for c in vm.classes {
         vm.heap.mark(c.attached)
         for x in c.consts.values_view() { vm.heap.mark(x) }

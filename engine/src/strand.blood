@@ -34,7 +34,7 @@ pub struct Strand {
 
 /// `turn` is its strand that runs. A parked thread waits for a wake, for `until`, or for files. A patient one may wait
 /// for ever without that being a deadlock, and a poked one has an interrupt to look at.
-pub struct Thr { obj: u64, turn: u32, live: bool, parked: bool, until: u64, files: Vec<u64>, woken: bool, poked: bool, patient: bool }
+pub struct Thr { obj: u64, turn: u32, live: bool, parked: bool, until: u64, files: Vec<u64>, hit: bool = false, woken: bool, poked: bool, patient: bool }
 
 pub struct Strands {
     all: Vec<Strand>, now: u32, threads: Vec<Thr>, thread: u32, cell: u64, dead: u32, serial: u64,
@@ -389,12 +389,15 @@ pub fn Vm.wait_fd(mut vm: Vm, fd: i64, events: i64, ns: i64) -> u64 needs { Os }
 pub fn Vm.park(mut vm: Vm, until: u64, files: [u64]) -> bool needs { Os } fails { Rb } {
     let t = vm.strands.thread.to_u64()
     vm.strands.threads[t].until = until
+    vm.strands.threads[t].hit = false
     vm.strands.threads[t].files.clear()
     for i in 0..files.len() { vm.strands.threads[t].files.push(files[i]) }
     vm.strands.threads[t].parked = true
     let to = vm.next_thread()
     vm.hop(to)
     vm.strands.threads[t].parked = false
+    // Woken by something else, no file is ready.
+    if !vm.strands.threads[t].hit { for i in 0..files.len() { vm.strands.threads[t].files[i] = files[i] >> 16 << 16 } }
     let woken = vm.strands.threads[t].woken
     vm.strands.threads[t].woken = false
     vm.strands.threads[t].patient = false
@@ -452,6 +455,7 @@ fn Vm.next_thread(mut vm: Vm) -> u32 needs { Os } {
                     // The first ready file ends the wait, so forget the rest of what was asked.
                     if !vm.strands.threads[i].woken { for j in 0..vm.strands.threads[i].files.len() { vm.strands.threads[i].files[j] = vm.strands.threads[i].files[j] >> 16 << 16 } }
                     vm.strands.threads[i].files[at] = set[k]
+                    vm.strands.threads[i].hit = true
                     vm.strands.threads[i].woken = true
                 }
             }

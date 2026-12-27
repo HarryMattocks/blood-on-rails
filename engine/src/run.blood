@@ -130,6 +130,7 @@ pub fn Vm.env_new(mut vm: Vm, s: u32, up: u64, blk: u64, serial: u64, home: u64,
         vm.envs[i].meth = meth
         vm.envs[i].cref = cref
         vm.envs[i].last = NIL
+        vm.envs[i].line = NIL
         vm.envs[i].kept = false
         vm.envs[i].iseq = s
         return ref(K_ENV, i)

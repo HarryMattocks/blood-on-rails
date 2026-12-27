@@ -32,6 +32,8 @@ pub struct Env { v: Vec<u64>, up: u64, blk: u64, serial: u64, home: u64, me: u64
     kept: bool,
     /// The code its variables are from.
     iseq: u32 = 4294967295,
+    /// `$_`
+    line: u64 = NIL,
 }
 
 /// What a built-in is called with: the receiver is `st[at]` and the arguments follow it.
@@ -120,7 +122,7 @@ pub struct Vm {
     st: Vec<u64>, frames: Vec<Frame>, serial: u64, spare: Vec<u32>,
     globals: Map<u32, u64>, extra: Map<u64, Map<u32, u64>>, frozen: Map<u64, bool>,
     pending: Vec<Pending>, now: Pending, epoch: u32, kw: u64, err: u64, depth: u32,
-    n: Names, c: Classes, main: u64, out: std.bytes.Bytes, loaded: Map<str, bool>, args: Vec<str>, native: u32, showing: Vec<u64>, feature: Vec<str>, galias: Map<u32, u32>,
+    n: Names, c: Classes, main: u64, loaded: Map<str, bool>, args: Vec<str>, native: u32, showing: Vec<u64>, feature: Vec<str>, galias: Map<u32, u32>,
     /// Show the engine's own Ruby in backtraces.
     debug: bool,
     /// Some constant is private or deprecated.
@@ -130,6 +132,8 @@ pub struct Vm {
     /// Patterns compiled lately, the limit for every match in nanoseconds, and copies of long strings that matches keep.
     seen: Vec<Seen>, re_limit: u64, lent: Vec<(u64, u64)>,
     heap: Heap, weak: Weak, strands: Strands, text: TextState,
+    /// Open files and what the special variables about them hold.
+    io: IoState,
 }
 
 // ---------- making objects ----------

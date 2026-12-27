@@ -17,8 +17,8 @@ class RubyVM::FrozenCore
   define_method(:"core#raise") { |type, message| ::Kernel.raise(type, message) }
 end
 
-STDOUT = IO.new(1)
-STDERR = IO.new(2)
+STDIN, STDOUT, STDERR = IO.__standard
+$stdin = STDIN
 $stdout = STDOUT
 $stderr = STDERR
 $VERBOSE = false
@@ -26,7 +26,7 @@ $, = nil
 $/ = "\n"
 $LOAD_PATH = []
 $LOADED_FEATURES = []
-$__built_in = %w[enumerator thread thread.rb fiber rational complex set monitor continuation]
+$__built_in = %w[enumerator thread thread.rb fiber rational complex set monitor continuation io/wait io/nonblock fcntl]
 Thread.allocate.__become_main
 $PROGRAM_NAME = nil
 RUBY_VERSION = "3.3.14"

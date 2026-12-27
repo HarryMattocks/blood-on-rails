@@ -1,0 +1,713 @@
+/// Files by name: taking paths apart, what a file is, changing files, and reading directories. After CRuby's file.c and dir.c.
+namespace rb
+
+const SLASH: u8 = 47
+
+/// Where the character at `i` ends.
+@inline fn path_step(e: u8, b: [u8], i: u64) -> u64 needs { CEnc } { if b[i] < 128 { 1 } else { std.num.max(1, enc_step(e, b, i)) } }
+/// The start of the last run of slashes that something follows, or NONE.
+fn last_slash(e: u8, b: [u8], from: u64, to: u64) -> u64 needs { CEnc } {
+    let last = NONE
+    let i = from
+    while i < to {
+        if b[i] != SLASH { i = i + path_step(e, b, i); continue }
+        let at = i
+        while i < to && b[i] == SLASH { i = i + 1 }
+        if i >= to { break }
+        last = at
+    }
+    last
+}
+/// Where trailing slashes start.
+fn less_slashes(e: u8, b: [u8], from: u64, to: u64) -> u64 needs { CEnc } {
+    let i = from
+    while i < to {
+        if b[i] != SLASH { i = i + path_step(e, b, i); continue }
+        let at = i
+        while i < to && b[i] == SLASH { i = i + 1 }
+        if i >= to { return at }
+    }
+    to
+}
+fn past_slashes(b: [u8], from: u64) -> u64 { let i = from; while i < b.len() && b[i] == SLASH { i = i + 1 }; i }
+
+fn Vm.path_new(mut vm: Vm, move b: Vec<u8>, enc: u8) -> u64 { vm.str_put(move Str { b: move b, enc, frozen: false, cls: 0 }) }
+/// The encoding two pieces of a path go together in.
+fn Vm.path_enc(mut vm: Vm, one: u64, two: u64) -> u8 needs { Os } fails { Rb } {
+    let e = vm.enc_same(one, two)?
+    if e == ASCII { vm.strs[slot(one)].enc } else { e }
+}
+
+/// rb: File.dirname/-2
+fn file_dirname(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n > 2 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 1..2)")? }
+    let n = if a.n > 1 { vm.want_i32(vm.st[a.at + 2])? } else { 1 }
+    if n < 0 { vm.raise("ArgumentError", "negative level: $n")? }
+    let s = vm.want_path(vm.st[a.at + 1])?
+    vm.dirname(s, n.to_u64())
+}
+fn Vm.dirname(mut vm: Vm, s: u64, n: u64) -> u64 needs { Os } {
+    let e = vm.strs[slot(s)].enc
+    let b = vm.strs[slot(s)].b.clone()
+    let root = past_slashes(b, 0)
+    let from = if root > 1 { root - 1 } else { 0 }
+    let to = b.len()
+    let cut = root
+    if n <= (to - root + 1) / 2 {
+        if n == 0 { cut = to } else {
+            let seps: Vec<u64> = []
+            let i = root
+            while i < to {
+                if b[i] != SLASH { i = i + path_step(e, b, i); continue }
+                let at = i
+                while i < to && b[i] == SLASH { i = i + 1 }
+                if i >= to { break }
+                seps.push(at)
+            }
+            if seps.len() >= n { cut = seps[seps.len() - n] }
+        }
+    }
+    if cut == from { return vm.path_new([46], e) }
+    vm.path_new(b[from..cut].to_vec(), e)
+}
+/// Where the last part starts, where its suffix does, and where it ends.
+fn base_of(e: u8, b: [u8]) -> (u64, u64, u64) needs { CEnc } {
+    let name = past_slashes(b, 0)
+    if name == b.len() { return (name - 1, name, name) }
+    let p = last_slash(e, b, name, b.len())
+    let from = if p == NONE { name } else { past_slashes(b, p) }
+    let to = less_slashes(e, b, from, b.len())
+    let i = from
+    while i < to && b[i] == '.' { i = i + 1 }
+    let dot = to
+    while i < to { if b[i] == '.' { dot = i }; i = i + path_step(e, b, i) }
+    (from, dot, to)
+}
+/// rb: File.basename/-2
+fn file_basename(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n > 2 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 1..2)")? }
+    let ext = NIL
+    if a.n > 1 { ext = vm.want_str(vm.st[a.at + 2])?; if !enc_ascii(vm.strs[slot(ext)].enc) { let _ = vm.want_path(ext)? } }
+    let s = vm.want_path(vm.st[a.at + 1])?
+    let b = vm.strs[slot(s)].b.clone()
+    let e = vm.strs[slot(s)].enc
+    if b.len() == 0 { return vm.path_new([], e) }
+    let (from, dot, to) = base_of(e, b)
+    if ext != NIL && to > from && b[from] != SLASH {
+        let x = vm.strs[slot(ext)].b.clone()
+        if x.contains(0u8) { vm.raise("ArgumentError", "string contains null byte")? }
+        let cut = NONE
+        if x.len() > 1 && x[x.len() - 1] == '*' && path_step(vm.strs[slot(ext)].enc, x, 0) == x.len() - 1 {
+            if x[0] == '.' { cut = dot } else {
+                cut = to
+                let i = from
+                while i < to { if same_bytes(b[i..std.num.min(i + x.len() - 1, to)], x[0..x.len() - 1]) { cut = i }; i = i + path_step(e, b, i) }
+            }
+        } else if x.len() > 0 && x.len() <= to - from && enc_starts(e, b[from..to], to - from - x.len()) && same_bytes(b[to - x.len()..to], x) { cut = to - x.len() }
+        // Nothing left means that the suffix was the whole name.
+        if cut != NONE && cut > from { to = cut }
+    }
+    vm.path_new(b[from..to].to_vec(), e)
+}
+/// rb: File.extname/1
+fn file_extname(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.want_path(vm.st[a.at + 1])?
+    let e = vm.strs[slot(s)].enc
+    let b = vm.strs[slot(s)].b.clone()
+    let p = last_slash(e, b, 0, b.len())
+    let from = if p == NONE { 0 } else { past_slashes(b, p) }
+    let i = from
+    while i < b.len() && b[i] == '.' { i = i + 1 }
+    let dot = NONE
+    while i < b.len() && b[i] != SLASH { if b[i] == '.' { dot = i }; i = i + path_step(e, b, i) }
+    if dot == NONE || dot == from { return vm.path_new([], BINARY) }
+    vm.path_new(b[dot..i].to_vec(), e)
+}
+/// rb: File.split/1
+fn file_split(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.want_path(vm.st[a.at + 1])?
+    let dir = vm.dirname(s, 1)
+    let b = vm.strs[slot(s)].b.clone()
+    let e = vm.strs[slot(s)].enc
+    let base = if b.len() == 0 { vm.path_new([], e) } else { let (from, _, to) = base_of(e, b); vm.path_new(b[from..to].to_vec(), e) }
+    vm.arr_new([dir, base])
+}
+/// rb: File.join/-1
+fn file_join(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let parts: Vec<u64> = vm.st[a.at + 1..a.at + 1 + a.n].to_vec()
+    let open: Vec<u64> = []
+    vm.path_join(parts, mut open)?
+}
+fn Vm.path_join(mut vm: Vm, parts: [u64], mut open: Vec<u64>) -> u64 needs { Os } fails { Rb } {
+    if parts.len() == 0 { return vm.path_new([], BINARY) }
+    let r = NIL
+    for x in parts {
+        let part = x
+        if kind(x) == K_ARRAY {
+            if open.contains(x) { vm.raise("ArgumentError", "recursive array")? }
+            open.push(x)
+            let inner = vm.arrs[slot(x)].v.clone()
+            part = vm.path_join(inner, mut open)?
+            open.truncate(open.len() - 1)
+        } else { part = vm.want_path(x)? }
+        if r == NIL { r = vm.str_copy(part); vm.strs[slot(r)].cls = 0; vm.hold_on(r); continue }
+        let e = vm.strs[slot(r)].enc
+        let n = vm.strs[slot(r)].b.len()
+        let tail = less_slashes(e, vm.strs[slot(r)].b, 0, n)
+        let p = slot(part)
+        if vm.strs[p].b.len() > 0 && vm.strs[p].b[0] == SLASH { vm.strs[slot(r)].b.truncate(tail) } else if tail == n { vm.strs[slot(r)].b.push(SLASH) }
+        vm.strs[slot(r)].state = 0
+        let enc = vm.path_enc(r, part)?
+        let b = vm.strs[p].b.clone()
+        vm.strs[slot(r)].b.push_bytes(b)
+        vm.strs[slot(r)].enc = enc
+        vm.strs[slot(r)].state = 0
+    }
+    r
+}
+
+/// The directory the program is in.
+pub fn Vm.cwd(mut vm: Vm) -> u64 needs { Os } fails { Rb } {
+    let b = Vec.filled<u8>(4096, 0)
+    let n = Sys.getcwd(mut b)
+    while n < 0 && b.len() < 1048576 && b.len() < 262144 && 0 - n != Sys.errno_of(7) && 0 - n != Sys.errno_of(13) { b = Vec.filled<u8>(b.len() * 4, 0); n = Sys.getcwd(mut b) }
+    if n < 0 { vm.errno(0 - n, "getcwd")? }
+    b.truncate(n.to_u64())
+    vm.path_new(move b, UTF8)
+}
+/// rb: Dir.pwd/0 Dir.getwd/0
+fn dir_pwd(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.cwd()? }
+/// A user's home directory, or with no name this user's.
+fn Vm.home_of(mut vm: Vm, user: [u8]) -> u64 needs { Os } fails { Rb } {
+    let b = Vec.filled<u8>(4096, 0)
+    let n = Sys.home(user, mut b)
+    if n < 0 {
+        if user.len() > 0 { vm.raise("ArgumentError", "user ${std.text.from_utf8_lossy(user)} doesn't exist")? }
+        vm.raise("ArgumentError", "couldn't find home for uid `${Sys.id(0)}'")?
+    }
+    b.truncate(n.to_u64())
+    vm.path_new(move b, UTF8)
+}
+/// rb: Dir.home/-1
+fn dir_home(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n > 1 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 0..1)")? }
+    if a.n == 0 || vm.st[a.at + 1] == NIL { return vm.home_of([])? }
+    let s = vm.want_cstr(vm.st[a.at + 1])?
+    let _ = vm.want_path(s)?
+    let b = vm.strs[slot(s)].b.clone()
+    if b.len() == 0 { vm.raise("ArgumentError", "user  doesn't exist")? }
+    vm.home_of(b)?
+}
+/// Make a path absolute. With `plain` a leading ~ is only a name.
+pub fn Vm.path_expand(mut vm: Vm, name: u64, dir: u64, plain: bool) -> u64 needs { Os } fails { Rb } {
+    let b = vm.strs[slot(name)].b.clone()
+    let e = vm.strs[slot(name)].enc
+    let i: u64 = 0
+    let out: Vec<u8> = []
+    let base = NIL
+    if b.len() > 0 && b[0] == '~' && !plain {
+        i = 1
+        while i < b.len() && b[i] != SLASH { i = i + path_step(e, b, i) }
+        base = vm.home_of(b[1..i])?
+        let h = slot(base)
+        if vm.strs[h].b.len() == 0 || vm.strs[h].b[0] != SLASH { vm.raise("ArgumentError", if i > 1 { "non-absolute home of ${std.text.from_utf8_lossy(b[1..i])}" } else { "non-absolute home" })? }
+        out = vm.strs[h].b.clone()
+    } else if b.len() == 0 || b[0] != SLASH {
+        base = if dir != NIL { vm.path_expand(dir, NIL, plain)? } else { vm.cwd()? }
+        e = if dir == NIL && e == UTF8 { e } else { vm.path_enc(if dir != NIL { base } else { name }, if dir != NIL { name } else { base })? }
+        out = vm.strs[slot(base)].b.clone()
+        out.truncate(std.num.max(less_slashes(e, out, past_slashes(out, 0), out.len()), 1))
+    } else { i = past_slashes(b, 0); for _ in 0..i { out.push(SLASH) } }
+    if out.len() > 0 && out[out.len() - 1] == SLASH { out.truncate(out.len() - 1) }
+    // `out` never ends with a slash here. Leading ones stay.
+    let root: u64 = 0
+    while i < b.len() {
+        while i < b.len() && b[i] == SLASH { i = i + 1 }
+        let from = i
+        while i < b.len() && b[i] != SLASH { i = i + path_step(e, b, i) }
+        let n = i - from
+        if n == 0 || (n == 1 && b[from] == '.') { continue }
+        if n == 2 && b[from] == '.' && b[from + 1] == '.' {
+            let p = last_slash(e, out, root, out.len())
+            if p != NONE { out.truncate(p) }
+            continue
+        }
+        out.push(SLASH)
+        out.push_bytes(b[from..i])
+    }
+    if past_slashes(out, 0) == out.len() { out.push(SLASH) }
+    let r = vm.path_new(move out, if base != NIL && b.len() > 0 && b[0] == '~' && !plain { UTF8 } else { e })
+    let _ = vm.enc_same(name, r)?
+    r
+}
+/// rb: File.expand_path/-2
+fn file_expand(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.expand_args(a, false)? }
+/// rb: File.absolute_path/-2
+fn file_absolute(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.expand_args(a, true)? }
+fn Vm.expand_args(mut vm: Vm, a: Args, plain: bool) -> u64 needs { Os } fails { Rb } {
+    if a.n > 2 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 1..2)")? }
+    let s = vm.want_path(vm.st[a.at + 1])?
+    let d = if a.n > 1 && vm.st[a.at + 2] != NIL { vm.want_path(vm.st[a.at + 2])? } else { NIL }
+    vm.path_expand(s, d, plain)?
+}
+/// rb: File.absolute_path?/1
+fn file_is_absolute(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.want_path(vm.st[a.at + 1])?; of_bool(vm.strs[slot(s)].b.len() > 0 && vm.strs[slot(s)].b[0] == SLASH) }
+
+// ---------- real paths ----------
+
+pub struct Links { from: Vec<Vec<u8>>, to: Vec<Vec<u8>>, open: Vec<bool> }
+/// Follow the parts of `rest` from `done`, whose first `root` bytes stay. With `strict` everything must be there, else
+/// the last part may be missing.
+fn Vm.follow(mut vm: Vm, mut done: Vec<u8>, mut root: u64, rest: [u8], e: u8, mut seen: Links, strict: bool, last: bool) needs { Os } fails { Rb } {
+    let i: u64 = 0
+    while i < rest.len() {
+        let from = i
+        while i < rest.len() && rest[i] != SLASH { i = i + path_step(e, rest, i) }
+        let n = i - from
+        let ends = i == rest.len()
+        while i < rest.len() && rest[i] == SLASH { i = i + 1 }
+        if n == 0 || (n == 1 && rest[from] == '.') { continue }
+        if n == 2 && rest[from] == '.' && rest[from + 1] == '.' {
+            if root < done.len() { let p = last_slash(e, done, root, done.len()); done.truncate(if p == NONE { root } else { p }) }
+            continue
+        }
+        let whole = done.clone()
+        if root < whole.len() { whole.push(SLASH) }
+        whole.push_bytes(rest[from..from + n])
+        let known = NONE
+        for k in 0..seen.from.len() { if same_bytes(seen.from[k], whole) { known = k } }
+        if known != NONE {
+            if seen.open[known] { let p = vm.path_new(move whole, UTF8); vm.errno_for(Sys.errno_of(14), "realpath_rec", p)? }
+            done = seen.to[known].clone()
+            continue
+        }
+        let st: [i64; 20] = [0; 20]
+        let r = Sys.stat(whole, 0, mut st)
+        if r < 0 {
+            if 0 - r == Sys.errno_of(7) && !strict && last && ends { done = move whole; break }
+            let p = vm.path_new(whole.clone(), UTF8)
+            vm.errno_for(0 - r, "realpath_rec", p)?
+        }
+        if st[2] & 61440 == 40960 {
+            let at = seen.from.len()
+            seen.from.push(whole.clone())
+            seen.to.push([])
+            seen.open.push(true)
+            let link = Vec.filled<u8>(65536, 0)
+            let k = Sys.readlink(whole, mut link)
+            if k < 0 { let p = vm.path_new(move whole, UTF8); vm.errno_for(0 - k, "rb_readlink", p)? }
+            link.truncate(k.to_u64())
+            let cut = past_slashes(link, 0)
+            if cut > 0 { done = link[0..cut].to_vec(); root = cut }
+            vm.follow(mut done, mut root, link[cut..link.len()], e, mut seen, strict, last && ends)?
+            seen.to[at] = done.clone()
+            seen.open[at] = false
+        } else { seen.from.push(whole.clone()); seen.to.push(whole.clone()); seen.open.push(false); done = whole.clone() }
+    }
+}
+fn Vm.real_by_hand(mut vm: Vm, path: u64, dir: u64, strict: bool) -> u64 needs { Os } fails { Rb } {
+    let b = vm.strs[slot(path)].b.clone()
+    let e = vm.strs[slot(path)].enc
+    let from = if past_slashes(b, 0) > 0 { e } else if dir != NIL && past_slashes(vm.strs[slot(dir)].b, 0) > 0 { vm.strs[slot(dir)].enc } else { UTF8 }
+    if e == BINARY || e == ASCII { from = UTF8 }
+    let seen = Links { from: [], to: [], open: [] }
+    let done: Vec<u8> = []
+    let root = past_slashes(b, 0)
+    if root > 0 { done.push(SLASH); vm.follow(mut done, mut root, b[root..b.len()], e, mut seen, strict, true)? } else {
+        done.push(SLASH)
+        let d: Vec<u8> = if dir == NIL { [] } else { vm.strs[slot(dir)].b.clone() }
+        let k = past_slashes(d, 0)
+        root = 1
+        if k == 0 { let c = vm.cwd()?; let w = vm.strs[slot(c)].b.clone(); vm.follow(mut done, mut root, w[past_slashes(w, 0)..w.len()], e, mut seen, strict, false)? }
+        vm.follow(mut done, mut root, d[k..d.len()], e, mut seen, strict, false)?
+        vm.follow(mut done, mut root, b, e, mut seen, strict, true)?
+    }
+    vm.real_new(move done, from, e, false)?
+}
+/// The answer turned into the encoding the path came in, or left alone when that does not go.
+fn Vm.real_new(mut vm: Vm, move b: Vec<u8>, from: u8, e: u8, force: bool) -> u64 needs { Os } fails { Rb } {
+    let r = vm.path_new(move b, from)
+    if e != from {
+        if !vm.is_ascii(r) {
+            let old = vm.now
+            r = try { vm.str_encoded(r, e, 0, NIL)? } catch { Rb { .. } => { vm.now = old; r } }
+            if !force { return r }
+        }
+        vm.strs[slot(r)].enc = e
+        vm.strs[slot(r)].state = 0
+    }
+    if !force { return r }
+    if vm.str_state(r) == S_BROKEN { vm.strs[slot(r)].enc = UTF8; vm.strs[slot(r)].state = 0; if vm.str_state(r) == S_BROKEN { vm.strs[slot(r)].enc = BINARY; vm.strs[slot(r)].state = 0 } }
+    r
+}
+pub fn Vm.real_path(mut vm: Vm, path: u64, dir: u64) -> u64 needs { Os } fails { Rb } {
+    let whole = path
+    let b = vm.strs[slot(path)].b.clone()
+    if dir != NIL && (b.len() == 0 || b[0] != SLASH) { let open: Vec<u64> = []; whole = vm.path_join([dir, path], mut open)? }
+    let out = Vec.filled<u8>(65536, 0)
+    let n = Sys.realpath(vm.strs[slot(whole)].b, mut out)
+    if n >= 0 { out.truncate(n.to_u64()); return vm.real_new(move out, UTF8, vm.strs[slot(path)].enc, true)? }
+    // C's own refuses "file/../other" and some names that do exist.
+    let st: [i64; 20] = [0; 20]
+    if 0 - n == Sys.errno_of(9) || (0 - n == Sys.errno_of(7) && Sys.stat(vm.strs[slot(whole)].b, 1, mut st) == 0) { return vm.real_by_hand(path, dir, true)? }
+    vm.errno_for(0 - n, "rb_check_realpath_internal", whole)?
+}
+/// rb: File.realpath/-2
+fn file_realpath(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n > 2 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 1..2)")? }
+    let s = vm.want_path(vm.st[a.at + 1])?
+    let d = if a.n > 1 && vm.st[a.at + 2] != NIL { vm.want_path(vm.st[a.at + 2])? } else { NIL }
+    vm.real_path(s, d)?
+}
+/// rb: File.realdirpath/-2
+fn file_realdirpath(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n > 2 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 1..2)")? }
+    let s = vm.want_path(vm.st[a.at + 1])?
+    let d = if a.n > 1 && vm.st[a.at + 2] != NIL { vm.want_path(vm.st[a.at + 2])? } else { NIL }
+    vm.real_by_hand(s, d, false)?
+}
+
+// ---------- what a file is ----------
+
+/// Look at a file, by name or through an open one. Gives 0 or -errno.
+pub fn Vm.look(mut vm: Vm, v: u64, follow: bool, mut st: [i64; 20]) -> i64 needs { Os } fails { Rb } {
+    if kind(v) != K_STR {
+        let io = vm.try_io(v)?
+        if io != NIL && follow { let f = vm.io_open(io)?; return Sys.fstat(vm.io.files[f].fd, mut st) }
+    }
+    let s = vm.want_path(v)?
+    Sys.stat(vm.strs[slot(s)].b, if follow { 1 } else { 0 }, mut st)
+}
+fn Vm.mode_is(mut vm: Vm, v: u64, follow: bool, mask: i64, want: i64) -> u64 needs { Os } fails { Rb } {
+    let st: [i64; 20] = [0; 20]
+    of_bool(vm.look(v, follow, mut st)? == 0 && st[2] & mask == want)
+}
+const S_KIND: i64 = 61440
+/// rb: File.directory?/1 FileTest.directory?/1 -FileTest#directory?/1 Dir.exist?/1
+fn is_directory(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mode_is(vm.st[a.at + 1], true, S_KIND, 16384)? }
+/// rb: File.file?/1 FileTest.file?/1 -FileTest#file?/1
+fn is_file(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mode_is(vm.st[a.at + 1], true, S_KIND, 32768)? }
+/// rb: File.exist?/1 FileTest.exist?/1 -FileTest#exist?/1
+fn is_there(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mode_is(vm.st[a.at + 1], true, 0, 0)? }
+/// rb: File.pipe?/1 FileTest.pipe?/1 -FileTest#pipe?/1
+fn is_pipe(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mode_is(vm.st[a.at + 1], true, S_KIND, 4096)? }
+/// rb: File.symlink?/1 FileTest.symlink?/1 -FileTest#symlink?/1
+fn is_symlink(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.want_path(vm.st[a.at + 1])?; vm.mode_is(s, false, S_KIND, 40960)? }
+/// rb: File.socket?/1 FileTest.socket?/1 -FileTest#socket?/1
+fn is_socket(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mode_is(vm.st[a.at + 1], true, S_KIND, 49152)? }
+/// rb: File.blockdev?/1 FileTest.blockdev?/1 -FileTest#blockdev?/1
+fn is_block(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mode_is(vm.st[a.at + 1], true, S_KIND, 24576)? }
+/// rb: File.chardev?/1 FileTest.chardev?/1 -FileTest#chardev?/1
+fn is_chardev(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mode_is(vm.st[a.at + 1], true, S_KIND, 8192)? }
+/// rb: File.setuid?/1 FileTest.setuid?/1 -FileTest#setuid?/1
+fn is_setuid(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mode_is(vm.st[a.at + 1], true, 2048, 2048)? }
+/// rb: File.setgid?/1 FileTest.setgid?/1 -FileTest#setgid?/1
+fn is_setgid(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mode_is(vm.st[a.at + 1], true, 1024, 1024)? }
+/// rb: File.sticky?/1 FileTest.sticky?/1 -FileTest#sticky?/1
+fn is_sticky(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mode_is(vm.st[a.at + 1], true, 512, 512)? }
+/// rb: File.zero?/1 FileTest.zero?/1 -FileTest#zero?/1 File.empty?/1 FileTest.empty?/1 -FileTest#empty?/1
+fn is_zero(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let st: [i64; 20] = [0; 20]; of_bool(vm.look(vm.st[a.at + 1], true, mut st)? == 0 && st[7] == 0) }
+/// rb: File.size?/1 FileTest.size?/1 -FileTest#size?/1
+fn file_has_size(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let st: [i64; 20] = [0; 20]; if vm.look(vm.st[a.at + 1], true, mut st)? == 0 && st[7] != 0 { vm.num(st[7]) } else { NIL } }
+/// rb: File.size/1 FileTest.size/1 -FileTest#size/1
+fn file_size_of(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let st: [i64; 20] = [0; 20]; vm.look_or(vm.st[a.at + 1], true, mut st, "rb_file_s_size")?; vm.num(st[7]) }
+fn Vm.look_or(mut vm: Vm, v: u64, follow: bool, mut st: [i64; 20], func: str) needs { Os } fails { Rb } {
+    let r = vm.look(v, follow, mut st)?
+    if r < 0 { let p = if kind(v) == K_STR { v } else { vm.want_path(v)? }; let _ = vm.errno_for(0 - r, func, p)? }
+}
+fn Vm.world(mut vm: Vm, v: u64, bit: i64) -> u64 needs { Os } fails { Rb } { let st: [i64; 20] = [0; 20]; if vm.look(v, true, mut st)? == 0 && st[2] & bit == bit { int(st[2] & 511) } else { NIL } }
+/// rb: File.world_readable?/1 FileTest.world_readable?/1 -FileTest#world_readable?/1
+fn is_world_readable(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.world(vm.st[a.at + 1], 4)? }
+/// rb: File.world_writable?/1 FileTest.world_writable?/1 -FileTest#world_writable?/1
+fn is_world_writable(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.world(vm.st[a.at + 1], 2)? }
+fn Vm.allowed(mut vm: Vm, v: u64, how: i64, real: bool) -> u64 needs { Os } fails { Rb } { let s = vm.want_path(v)?; of_bool(Sys.path_op(if real { 8 } else { 9 }, vm.strs[slot(s)].b, how) == 0) }
+/// rb: File.readable?/1 FileTest.readable?/1 -FileTest#readable?/1
+fn is_readable(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.allowed(vm.st[a.at + 1], 4, false)? }
+/// rb: File.readable_real?/1 FileTest.readable_real?/1 -FileTest#readable_real?/1
+fn is_readable_real(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.allowed(vm.st[a.at + 1], 4, true)? }
+/// rb: File.writable?/1 FileTest.writable?/1 -FileTest#writable?/1
+fn is_writable(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.allowed(vm.st[a.at + 1], 2, false)? }
+/// rb: File.writable_real?/1 FileTest.writable_real?/1 -FileTest#writable_real?/1
+fn is_writable_real(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.allowed(vm.st[a.at + 1], 2, true)? }
+/// rb: File.executable?/1 FileTest.executable?/1 -FileTest#executable?/1
+fn is_executable(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.allowed(vm.st[a.at + 1], 1, false)? }
+/// rb: File.executable_real?/1 FileTest.executable_real?/1 -FileTest#executable_real?/1
+fn is_executable_real(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.allowed(vm.st[a.at + 1], 1, true)? }
+/// rb: File.owned?/1 FileTest.owned?/1 -FileTest#owned?/1
+fn is_owned(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let st: [i64; 20] = [0; 20]; of_bool(vm.look(vm.st[a.at + 1], true, mut st)? == 0 && st[4] == Sys.id(1)) }
+/// rb: File.grpowned?/1 FileTest.grpowned?/1 -FileTest#grpowned?/1
+fn is_grpowned(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let st: [i64; 20] = [0; 20]; of_bool(vm.look(vm.st[a.at + 1], true, mut st)? == 0 && Sys.in_group(st[5]) != 0) }
+/// rb: File.identical?/2 FileTest.identical?/2 -FileTest#identical?/2
+fn is_identical(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x: [i64; 20] = [0; 20]
+    let y: [i64; 20] = [0; 20]
+    if vm.look(vm.st[a.at + 1], true, mut x)? < 0 || vm.look(vm.st[a.at + 2], true, mut y)? < 0 { return FALSE }
+    of_bool(x[0] == y[0] && x[1] == y[1])
+}
+/// rb: File#__flush_writes/0
+fn file_flush_writes(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let f = vm.io_open(vm.st[a.at])?; if vm.io.files[f].mode & M_WRITE != 0 { vm.io_flush_or(f, "rb_io_flush_raw")? }; NIL }
+/// Everything `stat` says, as an array of numbers. The last argument names the C function for the error, nil gives nil then.
+/// rb: File.__stat/3
+fn file_stat(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let st: [i64; 20] = [0; 20]
+    let func = vm.st[a.at + 3]
+    if func == NIL { if vm.look(vm.st[a.at + 1], truthy(vm.st[a.at + 2]), mut st)? < 0 { return NIL } } else {
+        let name = vm.lossy(func)
+        vm.look_or(vm.st[a.at + 1], truthy(vm.st[a.at + 2]), mut st, name)?
+    }
+    let out: Vec<u64> = []
+    for i in 0..20 { out.push(vm.num(st[i])) }
+    vm.arr_new(move out)
+}
+/// User and group: 0 real user, 1 effective user, 2 real group, 3 effective group.
+/// rb: File.__id/1
+fn file_id(mut vm: Vm, a: Args) -> u64 needs { Os } { int(Sys.id(to_int(vm.st[a.at + 1]).to_i32())) }
+/// rb: File.__in_group?/1
+fn file_in_group(mut vm: Vm, a: Args) -> u64 needs { Os } { of_bool(Sys.in_group(to_int(vm.st[a.at + 1])) != 0) }
+/// When a file was made, as seconds and nanoseconds.
+/// rb: File.__birth/1
+fn file_birth(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let (s, n) = (0i64, 0i64)
+    let v = vm.st[a.at + 1]
+    let io = if kind(v) == K_STR { NIL } else { vm.try_io(v)? }
+    let r = 0i64
+    let p = NIL
+    if io != NIL { let f = vm.io_open(io)?; p = vm.io_path(f); r = Sys.birth([], vm.io.files[f].fd, mut s, mut n) } else { p = vm.want_path(v)?; r = Sys.birth(vm.strs[slot(p)].b, -1, mut s, mut n) }
+    if r < 0 { vm.errno_for(0 - r, if io != NIL { "rb_file_birthtime" } else { "rb_file_s_birthtime" }, p)? }
+    vm.arr_new([vm.num(s), vm.num(n)])
+}
+
+// ---------- changing files ----------
+
+/// One call on each of many paths, all of which are checked first: see bor_path_op for the numbers.
+/// rb: File.__paths/4
+fn file_paths(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let op = to_int(vm.st[a.at + 1]).to_i32()
+    let arg = vm.want_int(vm.st[a.at + 3])?
+    let func = vm.lossy(vm.st[a.at + 4])
+    let list = vm.arrs[slot(vm.st[a.at + 2])].v.clone()
+    let paths: Vec<u64> = []
+    for x in list { let p = vm.want_path(x)?; vm.hold_on(p); paths.push(p) }
+    for p in paths { let r = Sys.path_op(op, vm.strs[slot(p)].b, arg); if r < 0 { vm.errno_for(0 - r, func, p)? } }
+    int(paths.len().to_i64())
+}
+/// rb: File.__chown/4
+fn file_chown(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let list = vm.arrs[slot(vm.st[a.at + 1])].v.clone()
+    let paths: Vec<u64> = []
+    for x in list { let p = vm.want_path(x)?; vm.hold_on(p); paths.push(p) }
+    for p in paths { let r = Sys.chown(vm.strs[slot(p)].b, -1, to_int(vm.st[a.at + 2]), to_int(vm.st[a.at + 3]), if truthy(vm.st[a.at + 4]) { 1 } else { 0 }); if r < 0 { vm.errno_for(0 - r, "apply2files", p)? } }
+    int(paths.len().to_i64())
+}
+/// Times as seconds and nanoseconds, nil for now. Gives nil, or [errno, path].
+/// rb: File.__utime/3
+fn file_utime(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let list = vm.arrs[slot(vm.st[a.at + 1])].v.clone()
+    let t: Vec<i64> = [0, 0, 0, 0]
+    let now = vm.st[a.at + 2] == NIL
+    if !now { for i in 0..4 { t[i] = vm.want_int(vm.arrs[slot(vm.st[a.at + 2])].v[i])? } }
+    let paths: Vec<u64> = []
+    for x in list { let p = vm.want_path(x)?; vm.hold_on(p); paths.push(p) }
+    for p in paths { let r = Sys.utimens(vm.strs[slot(p)].b, t[0], t[1], t[2], t[3], if now { 1 } else { 0 }, if truthy(vm.st[a.at + 3]) { 1 } else { 0 }); if r < 0 { return vm.arr_new([int(0 - r), p]) } }
+    NIL
+}
+/// 0 rename, 1 link, 2 symlink.
+/// rb: File.__two/3
+fn file_two(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let op = to_int(vm.st[a.at + 1]).to_i32()
+    let x = vm.want_path(vm.st[a.at + 2])?
+    let y = vm.want_path(vm.st[a.at + 3])?
+    let r = Sys.two_paths(op, vm.strs[slot(x)].b, vm.strs[slot(y)].b)
+    if r < 0 {
+        let b: Vec<u8> = [40]
+        b.push_bytes(vm.strs[slot(x)].b)
+        b.push_bytes(", ")
+        b.push_bytes(vm.strs[slot(y)].b)
+        b.push(41)
+        let p = vm.path_new(move b, UTF8)
+        vm.errno_for(0 - r, if op == 0 { "rb_file_s_rename" } else if op == 1 { "rb_file_s_link" } else { "rb_file_s_symlink" }, p)?
+    }
+    int(0)
+}
+/// rb: File.readlink/1
+fn file_readlink(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.want_path(vm.st[a.at + 1])?
+    let b = Vec.filled<u8>(65536, 0)
+    let n = Sys.readlink(vm.strs[slot(s)].b, mut b)
+    if n < 0 { vm.errno_for(0 - n, "rb_readlink", s)? }
+    b.truncate(n.to_u64())
+    vm.path_new(move b, UTF8)
+}
+/// rb: File.umask/-1
+fn file_umask(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n > 1 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 0..1)")? }
+    int(Sys.umask(if a.n == 0 { -1 } else { vm.want_int(vm.st[a.at + 1])? & 65535 }))
+}
+/// An open file's own: 4 chmod, 10 truncate.
+/// rb: File#__do/3
+fn file_do(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let op = to_int(vm.st[a.at + 1]).to_i32()
+    let arg = vm.want_int(vm.st[a.at + 2])?
+    let f = vm.io_open(vm.st[a.at])?
+    if op == 10 {
+        if vm.io.files[f].mode & M_WRITE == 0 { vm.raise("IOError", "not opened for writing")? }
+        vm.io_flush_or(f, "rb_io_flush_raw")?
+    }
+    let r = Sys.fd_op(op, vm.io.files[f].fd, arg)
+    let func = vm.lossy(vm.st[a.at + 3])
+    if r < 0 { vm.io_fail(r, func, f)? }
+    int(0)
+}
+/// rb: File#__chown/2
+fn file_chown_open(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.st[a.at])?
+    let r = Sys.chown([], vm.io.files[f].fd, to_int(vm.st[a.at + 1]), to_int(vm.st[a.at + 2]), 1)
+    if r < 0 { vm.io_fail(r, "rb_file_chown", f)? }
+    int(0)
+}
+/// Lock the file, on a thread of its own when somebody else has it. False when that is not wanted.
+/// rb: File#flock/1
+fn file_flock(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let how = vm.want_i32(vm.st[a.at + 1])?
+    let f = vm.io_open(vm.st[a.at])?
+    if vm.io.files[f].mode & M_WRITE != 0 { vm.io_flush_or(f, "rb_io_flush_raw")? }
+    while true {
+        let fd = vm.io.files[f].fd
+        let r = Sys.fd_op(11, fd, (how | 4).to_i64())
+        if r < 0 && (0 - r == Sys.errno_of(0) || 0 - r == Sys.errno_of(13)) {
+            if how & 4 != 0 { return FALSE }
+            let (got, _) = vm.job(1, fd.to_i64(), how.to_i64(), [])?
+            r = got
+            vm.io_still(f)?
+        }
+        if 0 - r == Sys.errno_of(4) { vm.note_signals(); vm.poked(true)?; continue }
+        if r < 0 { vm.io_fail(r, "rb_file_flock", f)? }
+        return int(0)
+    }
+    NIL
+}
+
+// ---------- directories ----------
+
+/// A name the system gave, in the encoding asked for and turned into the default internal one.
+fn Vm.name_new(mut vm: Vm, move b: Vec<u8>, e: u8) -> u64 needs { Os } fails { Rb } {
+    let r = vm.path_new(move b, e)
+    if e == ASCII && !vm.is_ascii(r) { vm.strs[slot(r)].enc = BINARY; vm.strs[slot(r)].state = 0; return r }
+    if vm.text.internal == NONE || vm.text.internal == e || vm.is_ascii(r) { if vm.text.internal != NONE && vm.is_ascii(r) { vm.strs[slot(r)].enc = vm.text.internal.to_u8(); vm.strs[slot(r)].state = 0 }; return r }
+    let old = vm.now
+    let to = vm.text.internal.to_u8()
+    let t = try { vm.str_encoded(r, to, 0, NIL)? } catch { Rb { .. } => { vm.now = old; return r } }
+    let c = vm.str_copy(t)
+    c
+}
+fn Vm.dir_at(mut vm: Vm, v: u64) -> i64 needs { Os } fails { Rb } {
+    if vm.is_frozen(v) { let _ = vm.frozen_error(v)? }
+    let h = vm.io.dirs.lookup(v) ?? 0
+    if h == 0 { vm.raise("IOError", "closed directory")? }
+    h
+}
+/// rb: Dir#__open/1
+fn dir_open(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.want_path(vm.st[a.at + 1])?
+    if vm.io.dirs.remove(vm.st[a.at]) is .Some(h) { let _ = Sys.closedir(h) }
+    let r = Sys.opendir(vm.strs[slot(s)].b)
+    if r < 0 && r > -4096 { vm.errno_for(0 - r, "dir_initialize", s)? }
+    vm.io.dirs.insert(vm.st[a.at], r)
+    vm.str_copy(s)
+}
+/// rb: Dir#__open_fd/1
+fn dir_open_fd(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let r = Sys.fdopendir(vm.want_i32(vm.st[a.at + 1])?)
+    if r < 0 && r > -4096 { vm.errno(0 - r, "fdopendir")? }
+    vm.io.dirs.insert(vm.st[a.at], r)
+    NIL
+}
+/// rb: Dir#__close/0
+fn dir_close(mut vm: Vm, a: Args) -> u64 needs { Os } { if vm.io.dirs.remove(vm.st[a.at]) is .Some(h) { let _ = Sys.closedir(h) }; NIL }
+/// The next name, in the encoding given, or nil.
+/// rb: Dir#__read/1
+fn dir_read(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let d = vm.dir_at(vm.st[a.at])?
+    let b: [u8; 1024] = [0; 1024]
+    let kind = 0i32
+    let n = Sys.readdir(d, mut b, mut kind)
+    if n == -1 { return NIL }
+    if n < 0 { vm.errno_for(-1 - n, "", NIL)? }
+    vm.name_new(b[0..n.to_u64()].to_vec(), to_int(vm.st[a.at + 1]).to_u8())?
+}
+/// rb: Dir#__encoding_index/1
+fn dir_encoding(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { int(vm.want_enc(vm.st[a.at + 1])?.to_i64()) }
+/// rb: Dir#fileno/0
+fn dir_fileno(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let d = vm.dir_at(vm.st[a.at])?; int(Sys.dirfd(d)) }
+/// rb: Dir#tell/0 Dir#pos/0
+fn dir_tell(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let d = vm.dir_at(vm.st[a.at])?; vm.num(Sys.telldir(d)) }
+/// rb: Dir#seek/1
+fn dir_seek(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let at = vm.want_int(vm.st[a.at + 1])?; let d = vm.dir_at(vm.st[a.at])?; Sys.seekdir(d, at); vm.st[a.at] }
+/// rb: Dir#rewind/0
+fn dir_rewind(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let d = vm.dir_at(vm.st[a.at])?; Sys.rewinddir(d); vm.st[a.at] }
+/// A directory argument without its trailing slashes.
+fn Vm.want_dir(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    let s = vm.want_path(v)?
+    let b = vm.strs[slot(s)].b.clone()
+    let e = vm.strs[slot(s)].enc
+    let to = less_slashes(e, b, if b.len() > 0 && b[0] == SLASH { 1 } else { 0 }, b.len())
+    if to < b.len() { vm.path_new(b[0..to].to_vec(), e) } else { s }
+}
+/// Make (2), remove (1) or move the root (7) to a directory.
+/// rb: Dir.__do/3
+fn dir_do(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let op = to_int(vm.st[a.at + 1]).to_i32()
+    let arg = vm.want_int(vm.st[a.at + 3])?
+    let s = vm.want_dir(vm.st[a.at + 2])?
+    let r = Sys.path_op(op, vm.strs[slot(s)].b, arg)
+    if r < 0 { vm.errno_for(0 - r, if op == 2 { "dir_s_mkdir" } else if op == 1 { "dir_s_rmdir" } else { "dir_s_chroot" }, s)? }
+    int(0)
+}
+/// Go to a directory by name, or by descriptor.
+/// rb: Dir.__go/2
+fn dir_go(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at + 1]
+    if kind(v) != K_STR { let r = Sys.fd_op(6, vm.want_i32(v)?, 0); if r < 0 { vm.errno(0 - r, "fchdir")? }; return int(0) }
+    let r = Sys.path_op(6, vm.strs[slot(v)].b, 0)
+    if r < 0 { let func = vm.lossy(vm.st[a.at + 2]); vm.errno_for(0 - r, func, v)? }
+    int(0)
+}
+/// rb: Dir.empty?/1
+fn dir_is_empty(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.want_path(vm.st[a.at + 1])?
+    let d = Sys.opendir(vm.strs[slot(s)].b)
+    if 0 - d == Sys.errno_of(9) { return FALSE }
+    if d < 0 && d > -4096 { vm.errno_for(0 - d, "rb_dir_s_empty_p", s)? }
+    let b: [u8; 1024] = [0; 1024]
+    let kind = 0i32
+    let empty = true
+    while empty { let n = Sys.readdir(d, mut b, mut kind); if n < 0 { break }; if !(b[0] == '.' && (n == 1 || (n == 2 && b[1] == '.'))) { empty = false } }
+    let _ = Sys.closedir(d)
+    of_bool(empty)
+}
+/// Close directories whose objects are gone.
+fn Vm.dir_sweep(mut vm: Vm) needs { Os } {
+    if vm.io.dirs.len() == 0 { return }
+    let gone: Vec<u64> = []
+    for v in vm.io.dirs.keys_view() { if !vm.heap.marked(v) { gone.push(v) } }
+    for v in gone { if vm.io.dirs.remove(v) is .Some(h) { let _ = Sys.closedir(h) } }
+}
+
+/// The system's constants, as [name, value] pairs: 0 for files.
+/// rb: IO.__constants/1
+fn io_constants(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let out = vm.arr_new([])
+    let b: [u8; 64] = [0; 64]
+    let i: u64 = 0
+    while true {
+        let v = 0i64
+        let n = Sys.constant(to_int(vm.st[a.at + 1]).to_i32(), i, mut b, mut v)
+        if n < 0 { return out }
+        let id = vm.intern(std.text.from_utf8_lossy(b[0..n.to_u64()]))
+        let value = vm.num(v)
+        let pair = vm.arr_new([sym(id), value])
+        vm.arrs[slot(out)].v.push(pair)
+        i = i + 1
+    }
+    out
+}

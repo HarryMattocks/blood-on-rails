@@ -7,6 +7,72 @@ namespace rb
 pub shareable extern service Sys {
     fn errno_name(i: u64, mut n: i32, mut out: [u8]) -> i64 = "bor_errno_name";
     fn strerror(n: i32, mut out: [u8]) -> i64 = "bor_strerror";
+    fn errno_of(i: i32) -> i64 = "bor_errno_of";
+    fn getpid() -> i64 = "bor_getpid";
+    fn fd_kind(fd: i32, mut flags: i32) -> i64 = "bor_fd_kind";
+    fn is_free(flags: i32) -> i32 = "bor_is_free";
+    fn cloexec(fd: i32, on: i32) -> i64 = "bor_cloexec";
+    fn nonblock(fd: i32, on: i32) -> i64 = "bor_nonblock";
+    fn oflags(mode: u32) -> i32 = "bor_oflags";
+    fn fmode(flags: i32) -> u32 = "bor_fmode";
+    fn unnamed(flags: i32) -> i32 = "bor_unnamed";
+    fn open(path: [u8], flags: i32, perm: u32) -> i64 = "bor_open";
+    fn is_fifo(path: [u8]) -> i64 = "bor_is_fifo";
+    fn close(fd: i32) -> i64 = "bor_close";
+    fn dup(fd: i32) -> i64 = "bor_dup";
+    fn dup2(from: i32, to: i32) -> i64 = "bor_dup2";
+    fn pipe(mut r: i32, mut w: i32) -> i64 = "bor_pipe";
+    fn read(fd: i32, mut b: [u8], at: u64, n: u64, kind: i32) -> i64 = "bor_read";
+    fn write(fd: i32, a: [u8], b: [u8], max: u64, kind: i32) -> i64 = "bor_write";
+    fn pread(fd: i32, mut b: [u8], at: i64) -> i64 = "bor_pread";
+    fn pwrite(fd: i32, b: [u8], at: i64) -> i64 = "bor_pwrite";
+    fn seek(fd: i32, at: i64, from: i32) -> i64 = "bor_seek";
+    fn shutdown(fd: i32, how: i32) -> i64 = "bor_shutdown";
+    fn isatty(fd: i32) -> i64 = "bor_isatty";
+    fn fsync(fd: i32, data: i32) -> i64 = "bor_fsync";
+    fn fcntl(fd: i32, cmd: i32, arg: i64) -> i64 = "bor_fcntl";
+    fn fcntl_bytes(fd: i32, cmd: i32, @ptr mut b: [u8]) -> i64 = "bor_fcntl_bytes";
+    fn ioctl(fd: i32, cmd: u64, arg: i64) -> i64 = "bor_ioctl";
+    fn ioctl_bytes(fd: i32, cmd: u64, @ptr mut b: [u8]) -> i64 = "bor_ioctl_bytes";
+    fn unread(fd: i32) -> i64 = "bor_unread";
+    fn advise(fd: i32, at: i64, n: i64, how: i32) -> i64 = "bor_advise";
+    fn copy(from: i32, to: i32, at: i64, n: u64) -> i64 = "bor_copy";
+    fn winsize(fd: i32, mut rows: i32, mut cols: i32, mut x: i32, mut y: i32, set: i32) -> i64 = "bor_winsize";
+    fn tty_get(fd: i32, mut b: [u8]) -> i64 = "bor_tty_get";
+    fn tty_set(fd: i32, b: [u8]) -> i64 = "bor_tty_set";
+    fn tty_edit(mut b: [u8], what: i32, min: i32, time: i32, intr: i32) = "bor_tty_edit";
+    fn tty_echo(b: [u8]) -> i64 = "bor_tty_echo";
+    fn tty_flush(fd: i32, which: i32) -> i64 = "bor_tty_flush";
+    fn job_start(op: i32, a: i64, b: i64, data: [u8], mut fd: i32) -> i64 = "bor_job_start";
+    fn job_end(job: i64, give_up: i32, mut out: u64) -> i64 = "bor_job_end";
+    fn fstat(fd: i32, @ptr mut out: [i64]) -> i64 = "bor_fstat";
+    fn stat(path: [u8], follow: i32, @ptr mut out: [i64]) -> i64 = "bor_stat";
+    fn stat_at(fd: i32, path: [u8], follow: i32, @ptr mut out: [i64]) -> i64 = "bor_stat_at";
+    fn birth(path: [u8], fd: i32, mut sec: i64, mut nsec: i64) -> i64 = "bor_birth";
+    fn path_op(op: i32, path: [u8], arg: i64) -> i64 = "bor_path_op";
+    fn fd_op(op: i32, fd: i32, arg: i64) -> i64 = "bor_fd_op";
+    fn chown(path: [u8], fd: i32, uid: i64, gid: i64, follow: i32) -> i64 = "bor_chown";
+    fn two_paths(op: i32, a: [u8], b: [u8]) -> i64 = "bor_two_paths";
+    fn readlink(path: [u8], mut out: [u8]) -> i64 = "bor_readlink";
+    fn getcwd(mut out: [u8]) -> i64 = "bor_getcwd";
+    fn realpath(path: [u8], mut out: [u8]) -> i64 = "bor_realpath";
+    fn utimens(path: [u8], a: i64, an: i64, m: i64, mn: i64, now: i32, follow: i32) -> i64 = "bor_utimens";
+    fn umask(mask: i64) -> i64 = "bor_umask";
+    fn opendir(path: [u8]) -> i64 = "bor_opendir";
+    fn opendir_at(fd: i32, path: [u8]) -> i64 = "bor_opendir_at";
+    fn fdopendir(fd: i32) -> i64 = "bor_fdopendir";
+    fn closedir(d: i64) -> i64 = "bor_closedir";
+    fn dirfd(d: i64) -> i64 = "bor_dirfd";
+    fn telldir(d: i64) -> i64 = "bor_telldir";
+    fn seekdir(d: i64, at: i64) = "bor_seekdir";
+    fn rewinddir(d: i64) = "bor_rewinddir";
+    fn readdir(d: i64, mut out: [u8], mut kind: i32) -> i64 = "bor_readdir";
+    fn ignores_case(d: i64) -> i32 = "bor_ignores_case";
+    fn real_name(path: [u8], mut out: [u8]) -> i64 = "bor_real_name";
+    fn id(which: i32) -> i64 = "bor_id";
+    fn in_group(gid: i64) -> i32 = "bor_in_group";
+    fn home(user: [u8], mut out: [u8]) -> i64 = "bor_home";
+    fn constant(table: i32, i: u64, mut out: [u8], mut value: i64) -> i64 = "bor_constant";
     fn env_get(@ptr name: [u8], mut out: [u8]) -> i64 = "bor_env_get";
     fn env_line(i: u64, mut out: [u8]) -> i64 = "bor_env_line";
     fn env_size() -> i64 = "bor_env_size";
@@ -94,3 +160,8 @@ fn errno_fail(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn os_int(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { int(vm.want_i32(vm.st[a.at + 1])?.to_i64()) }
 /// rb: Errno.__str/1
 fn os_str(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.want_str(vm.st[a.at + 1])? }
+/// rb: Errno.__ary/1
+fn os_ary(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.want_array(vm.st[a.at + 1])? }
+/// What a value is called in "wrong argument type".
+/// rb: Errno.__type/1
+fn os_type(mut vm: Vm, a: Args) -> u64 needs { Os } { let name = vm.type_name(vm.st[a.at + 1]); vm.text(name) }

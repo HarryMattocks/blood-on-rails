@@ -1,0 +1,2457 @@
+/// Streams: what an open file is, reading and writing through buffers, waiting without stopping other threads, and
+/// changing encodings on the way. This follows CRuby's io.c, so that every error and every partial read is the same.
+///
+/// An IO object holds the number of its place in `vm.io.files` in `@__io`. Blocks and options live in lib/40_io.rb.
+namespace rb
+
+// What a stream may do and is, as CRuby numbers it.
+pub const M_READ: u32 = 1
+pub const M_WRITE: u32 = 2
+pub const M_BOTH: u32 = 3
+pub const M_BIN: u32 = 4
+pub const M_SYNC: u32 = 8
+pub const M_TTY: u32 = 16
+pub const M_DUPLEX: u32 = 32
+pub const M_APPEND: u32 = 64
+pub const M_CREATE: u32 = 128
+pub const M_EXCL: u32 = 1024
+pub const M_TRUNC: u32 = 2048
+pub const M_TEXT: u32 = 4096
+/// Not ours to close.
+pub const M_KEEP: u32 = 65536
+/// Writing to a closed pipe ends the program as the signal would.
+pub const M_SIGNAL: u32 = 131072
+pub const M_BOM: u32 = 1048576
+
+// Converter flags.
+const E_REPLACE_INVALID: i32 = 2
+const E_REPLACE_UNDEF: i32 = 32
+const E_HANDLERS: i32 = 255
+const E_UNIVERSAL: i32 = 256
+const E_NEWLINES: i32 = 32512
+const E_READ_NEWLINES: i32 = 3840
+const E_WRITE_NEWLINES: i32 = 28672
+const E_DECORATORS: i32 = 130816
+const E_STATEFUL: i32 = 15728640
+const E_PARTIAL: i32 = 131072
+const E_AFTER_OUTPUT: i32 = 262144
+
+// Kinds of descriptor.
+pub const FD_FILE: i32 = 0
+pub const FD_PIPE: i32 = 1
+pub const FD_SOCKET: i32 = 2
+pub const FD_TTY: i32 = 3
+
+pub const AGAIN: i64 = -1000000
+pub const INTR: i64 = -1000001
+pub const POLL_IN: i64 = 1
+pub const POLL_PRI: i64 = 2
+pub const POLL_OUT: i64 = 4
+
+/// No encoding given.
+const NO_ENC: i32 = -1
+/// Said to be none, which also turns the default internal encoding off.
+const NIL_ENC: i32 = -2
+
+/// Put bytes over what is there.
+fn copy_in(mut v: Vec<u8>, at: u64, b: [u8]) { v.copy_from_slice(at, b, 0, b.len()) }
+/// Bytes waiting between `at` and `end`.
+pub struct Buf { b: Vec<u8>, at: u64 = 0, end: u64 = 0 }
+fn Buf.new() -> Buf { Buf { b: [] } }
+@inline fn Buf.left(b: Buf) -> u64 { b.end - b.at }
+fn Buf.room(mut b: Buf, n: u64) { if b.b.len() < n { b.b = Vec.filled<u8>(n, 0) }; b.at = 0; b.end = 0 }
+
+/// How a stream changes text: read as `enc` from `enc2` when that is set, with converter flags and options.
+@derive(Copy) pub struct Conv { enc: i32, enc2: i32, flags: i32, opts: u64 }
+
+pub struct Fl {
+    owner: u64, fd: i32, mode: u32, lineno: i64, pid: i64, kind: i32,
+    /// The descriptor is in non-blocking mode.
+    free: bool,
+    /// Nanoseconds any wait may take, or -1.
+    limit: i64,
+    /// A writer is at work, and these threads wait for it.
+    busy: bool, queue: Vec<u64>,
+    r: Buf, c: Buf, w: Buf,
+    cv: Conv,
+    reader: u64, writer: u64, ready: bool, wide: i32, before: i32,
+}
+
+pub struct IoState {
+    files: Vec<Fl>, spare: Vec<u32>,
+    at_io: u32, at_path: u32, at_opts: u32, at_tied: u32,
+    /// The class, its own `write` and `puts`, and the standard three as they were at the start.
+    io: u32, file: u32, write: u32, stdin: u64, stdout: u64, stderr: u64,
+    /// `$.`, and where ARGF is.
+    last_line: i64, argf_line: i64, argf_file: u64,
+    status: u64,
+    /// The open directory behind each Dir.
+    dirs: Map<u64, i64>,
+}
+pub fn IoState.new() -> IoState {
+    IoState { files: [], spare: [], at_io: 0, at_path: 0, at_opts: 0, at_tied: 0, io: 0, file: 0, write: 0, stdin: NIL, stdout: NIL, stderr: NIL, last_line: 0, argf_line: 0, argf_file: NIL, status: NIL, dirs: Map.new<u64, i64>() }
+}
+
+pub fn Vm.io_classes(mut vm: Vm) {
+    vm.io.at_io = vm.intern("@__io")
+    vm.io.at_path = vm.intern("@__path")
+    vm.io.at_opts = vm.intern("@__opts")
+    vm.io.at_tied = vm.intern("@__tied")
+    let object = vm.c.object
+    vm.io.io = vm.core_class("IO", object)
+    let io = vm.io.io
+    vm.io.file = vm.core_class("File", io)
+    let _ = vm.core_class("Dir", object)
+    let _ = vm.module_new("FileTest")
+}
+
+// ---------- the open file behind an object ----------
+
+fn Vm.io_new(mut vm: Vm, owner: u64, fd: i32, mode: u32) -> u64 needs { Os } {
+    let flags = 0i32
+    let kind = if fd >= 0 { Sys.fd_kind(fd, mut flags) } else { 0 }
+    let made = Fl { owner, fd, mode, lineno: 0, pid: 0, kind: if kind < 0 { 0 } else { kind.to_i32() }, free: fd > 2 && Sys.is_free(flags) != 0, limit: -1, busy: false, queue: [],
+        r: Buf.new(), c: Buf.new(), w: Buf.new(), cv: Conv { enc: NO_ENC, enc2: NO_ENC, flags: 0, opts: NIL }, reader: 0, writer: 0, ready: false, wide: NO_ENC, before: 0 }
+    let i = vm.io.files.len()
+    if vm.io.spare.len() > 0 {
+        i = vm.io.spare[vm.io.spare.len() - 1].to_u64()
+        vm.io.spare.truncate(vm.io.spare.len() - 1)
+        vm.io.files[i] = move made
+    } else { vm.io.files.push(move made) }
+    vm.iv_put(owner, vm.io.at_io, int(i.to_i64()))
+    i
+}
+
+/// Point an open file at another descriptor.
+fn Vm.io_set_fd(mut vm: Vm, f: u64, fd: i32) needs { Os } {
+    let flags = 0i32
+    let kind = Sys.fd_kind(fd, mut flags)
+    vm.io.files[f].fd = fd
+    vm.io.files[f].kind = if kind < 0 { 0 } else { kind.to_i32() }
+    vm.io.files[f].free = fd > 2 && Sys.is_free(flags) != 0
+}
+fn Vm.io_check_tty(mut vm: Vm, f: u64) needs { Os } {
+    if vm.io.files[f].kind == FD_TTY && Sys.isatty(vm.io.files[f].fd) != 0 { vm.io.files[f].mode = vm.io.files[f].mode | M_TTY | M_DUPLEX }
+}
+
+/// The place of an IO object's file, or NONE when it has not been opened yet.
+@inline pub fn Vm.io_at(vm: Vm, v: u64) -> u64 {
+    let i = vm.iv_get(v, vm.io.at_io)
+    if is_int(i) && to_int(i).to_u64() < vm.io.files.len() && vm.io.files[to_int(i).to_u64()].owner == v { to_int(i).to_u64() } else { NONE }
+}
+fn Vm.io_made(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_at(v)
+    if f == NONE { vm.raise("IOError", "uninitialized stream")? }
+    f
+}
+/// The same for one that must be open.
+pub fn Vm.io_open(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if vm.is_frozen(v) { let _ = vm.frozen_error(v)? }
+    let f = vm.io_made(v)?
+    if vm.io.files[f].fd < 0 { vm.raise("IOError", "closed stream")? }
+    f
+}
+fn Vm.io_still(mut vm: Vm, f: u64) needs { Os } fails { Rb } { if vm.io.files[f].fd < 0 { let _ = vm.raise("IOError", "closed stream")? } }
+/// Where writing goes, for a stream with two ends.
+fn Vm.io_out(vm: Vm, v: u64) -> u64 { let t = vm.iv_get(v, vm.io.at_tied); if t == UNDEF || t == NIL { v } else { t } }
+pub fn Vm.io_path(vm: Vm, f: u64) -> u64 { let p = vm.iv_get(vm.io.files[f].owner, vm.io.at_path); if p == UNDEF { NIL } else { p } }
+fn Vm.io_fail(mut vm: Vm, n: i64, func: str, f: u64) -> u64 needs { Os } fails { Rb } {
+    let p = vm.io_path(f)
+    vm.errno_for(if n < 0 { 0 - n } else { n }, func, p)?
+}
+/// The same for a write, which may end the program quietly when the other side has gone.
+fn Vm.io_fail_write(mut vm: Vm, n: i64, func: str, f: u64) -> u64 needs { Os } fails { Rb } {
+    let p = vm.io_path(f)
+    let e = vm.errno_new(0 - n, func, p)?
+    if vm.io.files[f].mode & M_SIGNAL != 0 && 0 - n == Sys.errno_of(1) { let id = vm.intern("@__signo"); vm.iv_put(e, id, int(13)) }
+    vm.raise_value(e)?
+}
+
+/// A value as an IO object: itself, or what `to_io` gives. NIL when it is not one.
+pub fn Vm.try_io(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if kind(v) == K_OBJECT && vm.is_a(v, vm.io.io) { return v }
+    if kind(v) == K_STR || kind(v) == K_SYM || kind(v) == 63 { return NIL }
+    let id = vm.intern("to_io")
+    if !vm.responds(v, id, true)? { return NIL }
+    let r = vm.call(v, id, [], NIL)?
+    if r == NIL || (kind(r) == K_OBJECT && vm.is_a(r, vm.io.io)) { return r }
+    vm.raise("TypeError", "can't convert ${vm.type_name(v)} to IO (${vm.type_name(v)}#to_io gives ${vm.type_name(r)})")?
+}
+pub fn Vm.want_io(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    let r = vm.try_io(v)?
+    if r != NIL { return r }
+    vm.raise("TypeError", "no implicit conversion of ${vm.type_name(v)} into IO")?
+}
+/// A value as a string, or NIL when it does not convert.
+pub fn Vm.try_str(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if kind(v) == K_STR { return v }
+    if v & 3 != 0 || kind(v) == K_SPECIAL || kind(v) == K_SYM || kind(v) == K_FLOAT || kind(v) == K_BIG { return NIL }
+    let r = vm.maybe_call(v, vm.n.to_str)?
+    if r == UNDEF || r == NIL { return NIL }
+    if kind(r) == K_STR { return r }
+    vm.want_str(v)?
+}
+/// A value as the string `write` puts out.
+pub fn Vm.as_text(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if kind(v) == K_STR { return v }
+    let r = vm.call(v, vm.n.to_s, [], NIL)?
+    if kind(r) == K_STR { return r }
+    vm.text(vm.any_to_s(v))
+}
+
+// ---------- waiting ----------
+
+/// Wait for a file to be ready for `events`, for `ns` at most unless that is below 0. Gives poll's answer, 0 when the time is up.
+pub fn Vm.io_poll(mut vm: Vm, f: u64, events: i64, ns: i64) -> u64 needs { Os } fails { Rb } {
+    let fd = vm.io.files[f].fd
+    let end = if ns < 0 { 0 } else { std.sys.Clock.now() + std.num.max(1, ns).to_u64() }
+    while true {
+        let _ = vm.park(end, [fd.to_i64().to_u64() << 32 | events.to_u64()])?
+        let t = vm.strands.thread.to_u64()
+        let got = if vm.strands.threads[t].files.len() > 0 { vm.strands.threads[t].files[0] & 65535 } else { 0 }
+        vm.strands.threads[t].files.clear()
+        if vm.io.files[f].fd != fd { vm.raise("IOError", "stream closed in another thread")? }
+        if got != 0 { return got }
+        if end != 0 && std.sys.Clock.now() >= end { return 0 }
+    }
+    0
+}
+/// Wait as an operation on the stream itself does, within its `timeout`.
+fn Vm.io_wait(mut vm: Vm, f: u64, events: i64) needs { Os } fails { Rb } {
+    let ns = vm.io.files[f].limit
+    if vm.io_poll(f, events, ns)? == 0 { let _ = vm.raise("IO::TimeoutError", "Blocking operation timed out!")? }
+}
+/// Whether to look before touching the descriptor, because the call itself could block the whole program.
+@inline fn Fl.blocks(f: Fl) -> bool { (f.kind == FD_PIPE || f.kind == FD_TTY) && !f.free }
+
+/// Read once into `to` from `at`, waiting until there is something. Gives the number of bytes, 0 at the end, or -errno.
+fn Vm.io_read_into(mut vm: Vm, f: u64, mut to: Vec<u8>, at: u64, n: u64) -> i64 needs { Os } fails { Rb } {
+    if n == 0 { return 0 }
+    while true {
+        vm.io_still(f)?
+        if vm.io.files[f].blocks() { vm.io_wait(f, POLL_IN)? }
+        let r = Sys.read(vm.io.files[f].fd, mut to, at, n, vm.io.files[f].kind)
+        if r == AGAIN { vm.io_wait(f, POLL_IN)?; continue }
+        if r == INTR { vm.note_signals(); vm.poked(true)?; continue }
+        return r
+    }
+    0
+}
+
+/// Fill the empty read buffer. False at the end of the file.
+fn Vm.io_fill(mut vm: Vm, f: u64) -> bool needs { Os } fails { Rb } {
+    if vm.io.files[f].r.left() > 0 { return true }
+    while true {
+        vm.io_still(f)?
+        if vm.io.files[f].blocks() { vm.io_wait(f, POLL_IN)? }
+        // Another thread may have filled it while this one waited.
+        if vm.io.files[f].r.left() > 0 { return true }
+        if vm.io.files[f].r.b.len() == 0 { let n: u64 = if vm.io.files[f].converts_in() { 131072 } else { 8192 }; vm.io.files[f].r.room(n) }
+        let room = vm.io.files[f].r.b.len()
+        let r = Sys.read(vm.io.files[f].fd, mut vm.io.files[f].r.b, 0, room, vm.io.files[f].kind)
+        if r == AGAIN { vm.io_wait(f, POLL_IN)?; continue }
+        if r == INTR { vm.note_signals(); vm.poked(true)?; continue }
+        if r < 0 {
+            let t: Vec<u8> = []
+            t.push_bytes("fd:${vm.io.files[f].fd} ")
+            let p = vm.io_path(f)
+            if p != NIL { t.push_bytes(vm.strs[slot(p)].b) }
+            let what = vm.str_own(move t)
+            vm.errno_for(0 - r, "io_fillbuf", what)?
+        }
+        vm.io.files[f].r.at = 0
+        vm.io.files[f].r.end = r.to_u64()
+        return r > 0
+    }
+    false
+}
+
+/// Take the write side for this thread. Writers wait their turn, so that what each writes stays in one piece.
+fn Vm.io_lock(mut vm: Vm, f: u64) needs { Os } fails { Rb } {
+    while vm.io.files[f].busy {
+        vm.io.files[f].queue.push(vm.strands.thread.to_u64())
+        let _ = vm.park(0, [])?
+    }
+    vm.io.files[f].busy = true
+}
+fn Vm.io_unlock(mut vm: Vm, f: u64) {
+    vm.io.files[f].busy = false
+    while vm.io.files[f].queue.len() > 0 {
+        let t = vm.io.files[f].queue[vm.io.files[f].queue.len() - 1]
+        vm.io.files[f].queue.truncate(vm.io.files[f].queue.len() - 1)
+        vm.wake(t)
+    }
+}
+
+/// Write what the buffer holds and then `b`, waiting as often as it takes. Gives 0 or -errno.
+fn Vm.io_push(mut vm: Vm, f: u64, b: [u8]) -> i64 needs { Os } fails { Rb } {
+    vm.io_lock(f)?
+    let r = try { vm.io_push_held(f, b)? } catch { Rb { .. } => { vm.io_unlock(f); fail Rb { n: 0 } } }
+    vm.io_unlock(f)
+    r
+}
+fn Vm.io_push_held(mut vm: Vm, f: u64, b: [u8]) -> i64 needs { Os } fails { Rb } {
+    let at: u64 = 0
+    while vm.io.files[f].w.left() > 0 || at < b.len() {
+        vm.io_still(f)?
+        let blocks = vm.io.files[f].blocks()
+        if blocks { vm.io_wait(f, POLL_OUT)? }
+        let from = vm.io.files[f].w.at
+        let to = vm.io.files[f].w.end
+        // A pipe with room takes this much without blocking.
+        let r = Sys.write(vm.io.files[f].fd, vm.io.files[f].w.b[from..to], b[at..b.len()], if blocks { 4096 } else { 0 }, vm.io.files[f].kind)
+        if r == AGAIN { vm.io_wait(f, POLL_OUT)?; continue }
+        if r == INTR { vm.note_signals(); vm.poked(true)?; continue }
+        if r < 0 { return r }
+        let n = r.to_u64()
+        if n < to - from { vm.io.files[f].w.at = from + n } else { vm.io.files[f].w.at = 0; vm.io.files[f].w.end = 0; at = at + (n - (to - from)) }
+    }
+    0
+}
+/// Write out the buffer.
+pub fn Vm.io_flush(mut vm: Vm, f: u64) -> i64 needs { Os } fails { Rb } {
+    vm.io_still(f)?
+    if vm.io.files[f].w.left() == 0 { return 0 }
+    vm.io_push(f, [])?
+}
+fn Vm.io_flush_or(mut vm: Vm, f: u64, func: str) needs { Os } fails { Rb } {
+    let r = vm.io_flush(f)?
+    if r < 0 { let _ = vm.io_fail_write(r, func, f)? }
+}
+
+const WBUF: u64 = 8192
+/// Put bytes in the buffer, or write them out when it is full or the stream is not buffered.
+fn Vm.io_put(mut vm: Vm, f: u64, b: [u8], more: bool) -> i64 needs { Os } fails { Rb } {
+    if b.len() == 0 { return 0 }
+    let left = vm.io.files[f].w.left()
+    if (!more && vm.io.files[f].mode & (M_SYNC | M_TTY) != 0) || left + b.len() >= WBUF { return vm.io_push(f, b)? }
+    if vm.io.files[f].w.b.len() == 0 { vm.io.files[f].w.room(WBUF) }
+    if vm.io.files[f].w.at > 0 {
+        let from = vm.io.files[f].w.at
+        for i in 0..left { vm.io.files[f].w.b[i] = vm.io.files[f].w.b[from + i] }
+        vm.io.files[f].w.at = 0
+        vm.io.files[f].w.end = left
+    }
+    copy_in(mut vm.io.files[f].w.b, left, b)
+    vm.io.files[f].w.end = left + b.len()
+    0
+}
+
+/// Give back what was read ahead, before the position matters.
+fn Vm.io_unread(mut vm: Vm, f: u64) needs { Os } fails { Rb } {
+    vm.io_still(f)?
+    let n = vm.io.files[f].r.left()
+    if n == 0 || vm.io.files[f].mode & M_DUPLEX != 0 { return }
+    let r = Sys.seek(vm.io.files[f].fd, 0 - n.to_i64(), 1)
+    if r < 0 { if 0 - r == Sys.errno_of(3) { vm.io.files[f].mode = vm.io.files[f].mode | M_DUPLEX }; return }
+    vm.io.files[f].r.at = 0
+    vm.io.files[f].r.end = 0
+}
+fn Vm.io_settle(mut vm: Vm, f: u64, func: str) needs { Os } fails { Rb } { vm.io_flush_or(f, func)?; vm.io_unread(f)? }
+
+// ---------- may it? ----------
+
+fn Vm.io_reads(mut vm: Vm, f: u64) needs { Os } fails { Rb } {
+    vm.io_still(f)?
+    if vm.io.files[f].mode & M_READ == 0 { vm.raise("IOError", "not opened for reading")? }
+    if vm.io.files[f].w.left() > 0 { vm.io_flush_or(f, "rb_io_check_char_readable")? }
+    let v = vm.io.files[f].owner
+    let out = vm.io_out(v)
+    if out != v { let g = vm.io_at(out); if g != NONE && vm.io.files[g].fd >= 0 { vm.io_flush_or(g, "rb_io_check_char_readable")? } }
+}
+fn Vm.io_reads_bytes(mut vm: Vm, f: u64) needs { Os } fails { Rb } {
+    vm.io_reads(f)?
+    if vm.io.files[f].c.left() > 0 { let _ = vm.raise("IOError", "byte oriented operation for character buffered IO")? }
+}
+fn Vm.io_writes(mut vm: Vm, f: u64) needs { Os } fails { Rb } {
+    vm.io_still(f)?
+    if vm.io.files[f].mode & M_WRITE == 0 { vm.raise("IOError", "not opened for writing")? }
+    if vm.io.files[f].r.left() > 0 { vm.io_unread(f)? }
+}
+
+// ---------- encodings ----------
+
+@inline fn Fl.converts_in(f: Fl) -> bool { f.cv.enc2 >= 0 || f.mode & M_TEXT != 0 }
+@inline fn Fl.converts_out(f: Fl) -> bool { (f.cv.enc >= 0 && f.cv.enc != 0) || f.mode & M_TEXT != 0 || f.cv.flags & (E_DECORATORS | E_STATEFUL) != 0 }
+/// The encoding of text read from it.
+@inline fn Vm.io_enc(vm: Vm, f: u64) -> u8 { let e = vm.io.files[f].cv.enc; if e >= 0 { e.to_u8() } else { vm.text.external } }
+/// The encoding of what is in the file.
+@inline fn Vm.io_enc_in(vm: Vm, f: u64) -> u8 { let e = vm.io.files[f].cv.enc2; if e >= 0 { e.to_u8() } else { vm.io_enc(f) } }
+
+/// Settle an external and an internal encoding into how text is read.
+fn Vm.enc_pair_for(vm: Vm, ext: i32, int_enc: i32, mode: u32) -> (i32, i32) {
+    let by_default = ext < 0
+    let e = if by_default { vm.text.external.to_i32() } else { ext }
+    let i = int_enc
+    if e == 0 { i = NO_ENC } else if i == NO_ENC && vm.text.internal != NONE { i = vm.text.internal.to_i32() }
+    if i < 0 || (mode & M_BOM == 0 && i == e) { return (if by_default && i != e { NO_ENC } else { e }, NO_ENC) }
+    (i, e)
+}
+
+/// Read "ext", "ext:int" or "ext:-", with "BOM|" in front.
+fn Vm.enc_from_text(mut vm: Vm, text: [u8], mut mode: u32) -> (i32, i32) needs { Os } fails { Rb } {
+    let cut = NONE
+    for i in 0..text.len() { if text[i] == ':' { cut = i } }
+    let from: u64 = 0
+    let to = if cut == NONE { text.len() } else { cut }
+    if mode & M_BOM != 0 || (to > 4 && same_letters(text[0..4], b"bom|")) {
+        from = std.num.min(4, to)
+        if to - from >= 4 && same_letters(text[from..from + 4], b"utf-") { mode = mode | M_BOM } else {
+            vm.warn("BOM with non-UTF encoding ${std.text.from_utf8_lossy(text[from..text.len()])} is nonsense")?
+            mode = mode & ~M_BOM
+        }
+    }
+    let e: i64 = if from == to || to - from > 42 { -1 } else { vm.enc_named(text[from..to]) }
+    if e == -1 { vm.warn("Unsupported encoding ${std.text.from_utf8_lossy(text[from..to])} ignored")? }
+    let i = NO_ENC
+    if cut != NONE {
+        let name = text[cut + 1..text.len()]
+        if name.len() == 1 && name[0] == '-' { i = NIL_ENC } else {
+            let k = vm.enc_named(name)
+            if k < 0 { vm.warn("Unsupported encoding ${std.text.from_utf8_lossy(name)} ignored")? } else if mode & M_BOM == 0 && k == e { i = NIL_ENC } else { i = k.to_i32() }
+        }
+    }
+    vm.enc_pair_for(if e < 0 { NO_ENC } else { e.to_i32() }, i, mode)
+}
+
+fn Vm.opt(mut vm: Vm, h: u64, name: str) -> u64 needs { Os } fails { Rb } { let id = vm.intern(name); vm.hash_at(h, sym(id))? }
+fn Vm.opt_or_nil(mut vm: Vm, h: u64, name: str) -> u64 needs { Os } fails { Rb } { let v = vm.opt(h, name)?; if v == UNDEF { NIL } else { v } }
+fn Vm.is_sym(mut vm: Vm, v: u64, name: str) -> bool { let id = vm.intern(name); v == sym(id) }
+
+/// The converter flags in an options hash, and what of it a converter keeps.
+pub fn Vm.conv_options(mut vm: Vm, h: u64, start: i32) -> (i32, u64) needs { Os } fails { Rb } {
+    if h == NIL { return (start, NIL) }
+    let flags = start
+    let v = vm.opt_or_nil(h, "invalid")?
+    if v != NIL { if vm.is_sym(v, "replace") { flags = flags | E_REPLACE_INVALID } else { vm.raise("ArgumentError", "unknown value for invalid character option")? } }
+    v = vm.opt_or_nil(h, "undef")?
+    if v != NIL { if vm.is_sym(v, "replace") { flags = flags | E_REPLACE_UNDEF } else { vm.raise("ArgumentError", "unknown value for undefined character option")? } }
+    let with = vm.opt_or_nil(h, "replace")?
+    if with != NIL && flags & E_REPLACE_INVALID == 0 { flags = flags | E_REPLACE_UNDEF }
+    v = vm.opt_or_nil(h, "xml")?
+    if v != NIL {
+        if vm.is_sym(v, "text") { flags = flags | 32768 | 48 } else if vm.is_sym(v, "attr") { flags = flags | 65536 | 1048576 | 48 } else {
+            vm.raise("ArgumentError", if kind(v) == K_SYM { "unexpected value for xml option: ${vm.syms[slot(v)]}" } else { "unexpected value for xml option" })?
+        }
+    }
+    let given = 0i32
+    v = vm.opt_or_nil(h, "newline")?
+    if v != NIL {
+        given = 2
+        flags = flags & ~E_NEWLINES
+        if vm.is_sym(v, "universal") { flags = flags | E_UNIVERSAL } else if vm.is_sym(v, "crlf") { flags = flags | 4096 } else if vm.is_sym(v, "cr") { flags = flags | 8192 } else if vm.is_sym(v, "lf") { flags = flags | 16384 } else {
+            vm.raise("ArgumentError", if kind(v) == K_SYM { "unexpected value for newline option: ${vm.syms[slot(v)]}" } else { "unexpected value for newline option" })?
+        }
+    }
+    let set = 0i32
+    let names: [str; 4] = ["universal_newline", "crlf_newline", "cr_newline", "lf_newline"]
+    let bits: [i32; 4] = [E_UNIVERSAL, 4096, 8192, 16384]
+    for i in 0..4 {
+        v = vm.opt_or_nil(h, names[i])?
+        if truthy(v) { set = set | bits[i] }
+        if v != NIL { given = given | 1 }
+    }
+    if given == 1 { flags = flags & ~E_NEWLINES | set } else if given == 3 { vm.warn(":newline option precedes other newline options")? }
+    let keep = NIL
+    if with != NIL {
+        let s = vm.want_str(with)?
+        if vm.str_state(s) == S_BROKEN { vm.raise("ArgumentError", "replacement string is broken: ${vm.inspect(s)?} as ${enc_name(vm.strs[slot(s)].enc)}")? }
+        keep = vm.hash_new()
+        let id = vm.intern("replace")
+        let copy = vm.str_copy(s)
+        vm.strs[slot(copy)].frozen = true
+        vm.hash_put(keep, sym(id), copy)?
+    }
+    v = vm.opt_or_nil(h, "fallback")?
+    if v != NIL { if keep == NIL { keep = vm.hash_new() }; let id = vm.intern("fallback"); vm.hash_put(keep, sym(id), v)? }
+    (flags, keep)
+}
+
+/// What an open call asks for.
+@derive(Copy) pub struct Mode { mode: u32, flags: i32, cv: Conv, perm: u64, given: u64 }
+
+pub fn Vm.mode_from_text(mut vm: Vm, s: [u8]) -> u32 needs { Os } fails { Rb } {
+    let m: u32 = 0
+    let ok = s.len() > 0
+    if ok { match s[0] { 'r' => { m = M_READ }, 'w' => { m = M_WRITE | M_TRUNC | M_CREATE }, 'a' => { m = M_WRITE | M_APPEND | M_CREATE }, _ => { ok = false } } }
+    let i: u64 = 1
+    while ok && i < s.len() {
+        match s[i] {
+            'b' => { m = m | M_BIN },
+            't' => { m = m | M_TEXT },
+            '+' => { m = m | M_BOTH },
+            'x' => { if s[0] != 'w' { ok = false }; m = m | M_EXCL },
+            ':' => {
+                let end = i + 1
+                while end < s.len() && s[end] != ':' { end = end + 1 }
+                if end - i - 1 > 4 && same_letters(s[i + 1..i + 5], b"bom|") { m = m | M_BOM }
+                break
+            },
+            _ => { ok = false },
+        }
+        i = i + 1
+    }
+    if m & M_BIN != 0 && m & M_TEXT != 0 { ok = false }
+    if !ok { vm.raise("ArgumentError", "invalid access mode ${std.text.from_utf8_lossy(s)}")? }
+    m
+}
+
+/// A string without NUL bytes.
+pub fn Vm.want_cstr(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    let s = vm.want_str(v)?
+    if vm.strs[slot(s)].b.contains(0u8) { vm.raise("ArgumentError", "string contains null byte")? }
+    s
+}
+
+fn Vm.mode_checked(mut vm: Vm, mode: u32, cv: Conv) -> u32 needs { Os } fails { Rb } {
+    let e = if cv.enc >= 0 { cv.enc.to_u8() } else { vm.text.external }
+    if mode & M_READ != 0 && cv.enc2 < 0 && mode & M_BIN == 0 && !enc_ascii(e) { vm.raise("ArgumentError", "ASCII incompatible encoding needs binmode")? }
+    if mode & M_BIN != 0 && cv.flags & E_NEWLINES != 0 { vm.raise("ArgumentError", "newline decorator with binary mode")? }
+    if mode & M_BIN == 0 && cv.flags & E_NEWLINES != 0 { mode | M_TEXT } else if cv.flags & E_NEWLINES == 0 { mode & ~M_TEXT } else { mode }
+}
+
+/// Work out mode, flags, permissions and encodings from the arguments of `open`, with NIL for those not given.
+pub fn Vm.io_mode(mut vm: Vm, how: u64, perm: u64, opts: u64) -> Mode needs { Os } fails { Rb } {
+    let given = how
+    let mode: u32 = M_READ
+    let flags = 0i32
+    let (enc, enc2) = vm.enc_pair_for(NO_ENC, NO_ENC, 0)
+    let has_enc = false
+    let has_mode = false
+    let perm = perm
+    while true {
+        if given == NIL { mode = M_READ; flags = Sys.oflags(M_READ) } else {
+            let n = if is_int(given) { given } else if kind(given) == K_STR { NIL } else { let r = vm.maybe_call(given, vm.n.to_int)?; if r == UNDEF { NIL } else { r } }
+            if n != NIL {
+                flags = vm.want_i32(n)?
+                mode = Sys.fmode(flags)
+                given = int(flags.to_i64())
+            } else {
+                given = vm.want_cstr(given)?
+                let s = vm.strs[slot(given)].b.clone()
+                mode = vm.mode_from_text(s)?
+                flags = Sys.oflags(mode)
+                let cut = std.bytes.find_byte(s, 0, s.len(), ':')
+                if cut < s.len() {
+                    has_enc = true
+                    let (a, b) = vm.enc_from_text(s[cut + 1..s.len()], mut mode)?
+                    enc = a
+                    enc2 = b
+                } else {
+                    let (a, b) = vm.enc_pair_for(if mode & M_BIN != 0 { 0 } else { NO_ENC }, NO_ENC, mode)
+                    enc = a
+                    enc2 = b
+                }
+            }
+        }
+        if opts == NIL || has_mode { break }
+        let v = vm.opt_or_nil(opts, "mode")?
+        if v == NIL { break }
+        if given != NIL { vm.raise("ArgumentError", "mode specified twice")? }
+        has_mode = true
+        given = v
+    }
+    let cv = Conv { enc: NO_ENC, enc2: NO_ENC, flags: 0, opts: NIL }
+    if opts == NIL {
+        cv.flags = if mode & M_READ != 0 && mode & M_BIN == 0 && mode & M_TEXT != 0 { E_UNIVERSAL } else { 0 }
+        if mode & M_BIN != 0 && !has_enc { let (a, b) = vm.enc_pair_for(0, NO_ENC, mode); enc = a; enc2 = b }
+    } else {
+        let v = vm.opt_or_nil(opts, "flags")?
+        if v != NIL {
+            flags = flags | vm.want_i32(v)?
+            given = int(flags.to_i64())
+            mode = Sys.fmode(flags)
+        }
+        v = vm.opt_or_nil(opts, "textmode")?
+        if v != NIL {
+            if mode & M_TEXT != 0 { vm.raise("ArgumentError", "textmode specified twice")? }
+            if mode & M_BIN != 0 { vm.raise("ArgumentError", "both textmode and binmode specified")? }
+            if truthy(v) { mode = mode | M_TEXT }
+        }
+        v = vm.opt_or_nil(opts, "binmode")?
+        if v != NIL {
+            if mode & M_BIN != 0 { vm.raise("ArgumentError", "binmode specified twice")? }
+            if mode & M_TEXT != 0 { vm.raise("ArgumentError", "both textmode and binmode specified")? }
+            if truthy(v) { mode = mode | M_BIN }
+        }
+        if mode & M_BIN != 0 && !has_enc { let (a, b) = vm.enc_pair_for(0, NO_ENC, mode); enc = a; enc2 = b }
+        v = vm.opt_or_nil(opts, "perm")?
+        if v != NIL {
+            if perm != NIL && perm != UNDEF { vm.raise("ArgumentError", "perm specified twice")? }
+            if perm != UNDEF { perm = v }
+        }
+        cv.flags = if mode & M_READ != 0 && mode & M_BIN == 0 && mode & M_TEXT != 0 { E_UNIVERSAL } else { 0 }
+        let (found, a, b) = vm.enc_options(opts, mut mode)?
+        if found { if has_enc { vm.raise("ArgumentError", "encoding specified twice")? }; enc = a; enc2 = b }
+        let (f, keep) = vm.conv_options(opts, cv.flags)?
+        cv.flags = f
+        cv.opts = keep
+    }
+    cv.enc = enc
+    cv.enc2 = enc2
+    mode = vm.mode_checked(mode, cv)?
+    Mode { mode, flags, cv, perm, given }
+}
+
+/// `encoding:`, `external_encoding:` and `internal_encoding:`.
+fn Vm.enc_options(mut vm: Vm, opts: u64, mut mode: u32) -> (bool, i32, i32) needs { Os } fails { Rb } {
+    let one = vm.opt_or_nil(opts, "encoding")?
+    let ext = vm.opt(opts, "external_encoding")?
+    if ext == NIL { ext = UNDEF }
+    let within = vm.opt(opts, "internal_encoding")?
+    if (ext != UNDEF || within != UNDEF) && one != NIL {
+        let name = if kind(one) == K_STR { vm.lossy(one) } else { let e = vm.enc_of(one); if e >= 0 { enc_name(e.to_u8()) } else { "" } }
+        vm.warn("Ignoring encoding parameter '$name': ${if ext == UNDEF { "internal" } else { "external" }}_encoding is used")?
+        one = NIL
+    }
+    let e = NO_ENC
+    let i = NO_ENC
+    if ext != UNDEF { e = vm.want_enc(ext)?.to_i32() }
+    if within != UNDEF {
+        if within == NIL { i = NIL_ENC } else {
+            let s = vm.try_str(within)?
+            i = if s != NIL && vm.lossy(s) == "-" { NIL_ENC } else { vm.want_enc(within)?.to_i32() }
+        }
+        if e == i { i = NIL_ENC }
+    }
+    if one != NIL {
+        let s = vm.try_str(one)?
+        if s != NIL {
+            let t = vm.want_cstr(s)?
+            let b = vm.strs[slot(t)].b.clone()
+            let (p, q) = vm.enc_from_text(b, mut mode)?
+            return (true, p, q)
+        }
+        let k = vm.want_enc(one)?.to_i32()
+        let (p, q) = vm.enc_pair_for(k, NO_ENC, 0)
+        return (true, p, q)
+    }
+    if ext == UNDEF && within == UNDEF { return (false, NO_ENC, NO_ENC) }
+    let (p, q) = vm.enc_pair_for(e, i, 0)
+    (true, p, q)
+}
+
+/// `set_encoding`: two encodings, or one text naming both.
+fn Vm.io_set_enc(mut vm: Vm, f: u64, one: u64, two: u64, opts: u64) needs { Os } fails { Rb } {
+    let cv = vm.io.files[f].cv
+    let enc = NO_ENC
+    let enc2 = NO_ENC
+    if two != NIL {
+        enc2 = vm.enc_or_warn(one)?
+        let s = vm.try_str(two)?
+        if s != NIL && vm.lossy(s) == "-" { enc = enc2; enc2 = NO_ENC } else { enc = vm.enc_or_warn(two)?; if enc == enc2 { enc2 = NO_ENC } }
+        if enc2 == 0 { enc = enc2; enc2 = NO_ENC }
+        let (fl, keep) = vm.conv_options(opts, cv.flags)?
+        cv.flags = fl
+        cv.opts = keep
+    } else if one == NIL {
+        let (a, b) = vm.enc_pair_for(NO_ENC, NO_ENC, 0)
+        enc = a
+        enc2 = b
+        cv.opts = NIL
+    } else {
+        let s = vm.try_str(one)?
+        if s != NIL && enc_ascii(vm.strs[slot(s)].enc) {
+            let b = vm.strs[slot(s)].b.clone()
+            let mode: u32 = 0
+            let (p, q) = vm.enc_from_text(b, mut mode)?
+            enc = p
+            enc2 = q
+            let (fl, keep) = vm.conv_options(opts, cv.flags)?
+            cv.flags = fl
+            cv.opts = keep
+        } else {
+            let k = vm.enc_or_warn(one)?
+            let (p, q) = vm.enc_pair_for(k, NO_ENC, 0)
+            enc = p
+            enc2 = q
+            cv.opts = NIL
+        }
+    }
+    cv.enc = enc
+    cv.enc2 = enc2
+    vm.io.files[f].mode = vm.mode_checked(vm.io.files[f].mode, cv)?
+    vm.io_set_conv(f, cv)
+}
+fn Vm.io_set_conv(mut vm: Vm, f: u64, cv: Conv) needs { Os } {
+    vm.io.files[f].cv = cv
+    let v = vm.io.files[f].owner
+    vm.iv_put(v, vm.io.at_opts, cv.opts)
+    vm.io_drop_reader(f)
+    vm.io_drop_writer(f)
+}
+fn Vm.enc_or_warn(mut vm: Vm, v: u64) -> i32 needs { Os } fails { Rb } {
+    let e = vm.find_enc(v)?
+    if e < 0 { let s = vm.as_text(v)?; vm.warn("Unsupported encoding ${vm.lossy(s)} ignored")?; return NO_ENC }
+    e.to_i32()
+}
+
+// ---------- converters ----------
+
+fn Vm.conv_open(mut vm: Vm, from: str, to: str, flags: i32, opts: u64) -> u64 needs { Os } fails { Rb } {
+    let h = CConv.open(from, to, flags)
+    if h == 0 { vm.raise("Encoding::ConverterNotFoundError", "code converter not found (${if from == "" { "newline" } else { "$from to $to" }})")? }
+    if opts != NIL {
+        let with = vm.opt(opts, "replace")?
+        if with != UNDEF && with != NIL { let _ = CConv.set_replacement(h, vm.strs[slot(with)].b, enc_name(vm.strs[slot(with)].enc)) }
+    }
+    h
+}
+fn conv_says(h: u64, what: i32) -> Vec<u8> needs { CConv } {
+    let b: [u8; 256] = [0; 256]
+    let n = CConv.text(h, what, mut b)
+    if n <= 0 { return [] }
+    b[0..std.num.min(n.to_u64(), 256)].to_vec()
+}
+/// The error a converter stopped with, or NIL.
+pub fn Vm.conv_error(mut vm: Vm, h: u64) -> u64 needs { Os } {
+    let what = CConv.num(h, 2)
+    if what != 0 && what != 1 && what != 6 { return NIL }
+    let bytes = conv_says(h, 4)
+    let again = conv_says(h, 5)
+    let from = std.text.from_utf8_lossy(conv_says(h, 2))
+    let to = std.text.from_utf8_lossy(conv_says(h, 3))
+    let first = std.text.from_utf8_lossy(conv_says(h, 0))
+    let last = std.text.from_utf8_lossy(conv_says(h, 1))
+    let shown = std.bytes.Bytes.new()
+    str_show(mut shown, bytes, BINARY, BINARY)
+    let text = shown.into_str_lossy()
+    let cls = if what == 1 { "Encoding::UndefinedConversionError" } else { "Encoding::InvalidByteSequenceError" }
+    if what == 1 {
+        if from == "UTF-8" { let n = utf8_len(bytes, 0); if n > 0 { let t = std.bytes.Bytes.new(); t.push_hex(utf8_at(bytes, 0, n).to_u64(), 4, .Upper); text = "U+${t.into_str_lossy()}" } }
+        if from == first && to == last { text = "$text from $from to $to" } else {
+            text = "$text to $to in conversion from $first"
+            for i in 0..CConv.num(h, 0) {
+                let b: [u8; 256] = [0; 256]
+                let n = CConv.step(h, i, mut b).to_u64()
+                let k = std.bytes.find_byte(b, 0, std.num.min(n, 256), 0)
+                text = "$text to ${std.text.from_utf8_lossy(b[std.num.min(k + 1, 256)..std.num.min(n, 256)])}"
+            }
+        }
+    } else if what == 6 { text = "incomplete $text on $from" } else if again.len() > 0 {
+        let t = std.bytes.Bytes.new()
+        str_show(mut t, again, BINARY, BINARY)
+        text = "$text followed by ${t.into_str_lossy()} on $from"
+    } else { text = "$text on $from" }
+    let c = vm.class_named(cls)
+    let e = vm.obj_new(c)
+    let t = vm.text(text)
+    vm.iv_put(e, vm.n.at_message, t)
+    let names: [str; 4] = ["@source_encoding_name", "@destination_encoding_name", "@source_encoding", "@destination_encoding"]
+    for i in 0..4 {
+        let id = vm.intern(names[i])
+        let name = if i % 2 == 0 { from.clone() } else { to.clone() }
+        let k = vm.enc_named(name)
+        let x = if i < 2 { vm.text(name) } else if k >= 0 { vm.text.encs[k.to_u64()] } else { NIL }
+        vm.iv_put(e, id, x)
+    }
+    if what == 1 {
+        let k = vm.enc_named(from)
+        let x = vm.str_put(move Str { b: bytes.clone(), enc: if k >= 0 { k.to_u8() } else { BINARY }, frozen: false, cls: 0 })
+        let id = vm.intern("@error_char")
+        vm.iv_put(e, id, x)
+    } else {
+        let x = vm.str_put(move Str { b: bytes.clone(), enc: BINARY, frozen: false, cls: 0 })
+        let id = vm.intern("@error_bytes")
+        vm.iv_put(e, id, x)
+        let y = vm.str_put(move Str { b: again.clone(), enc: BINARY, frozen: false, cls: 0 })
+        let id2 = vm.intern("@readagain_bytes")
+        vm.iv_put(e, id2, y)
+        let id3 = vm.intern("@incomplete_input")
+        vm.iv_put(e, id3, of_bool(what == 6))
+    }
+    e
+}
+
+fn Vm.io_drop_reader(mut vm: Vm, f: u64) needs { CConv } {
+    if vm.io.files[f].reader != 0 { CConv.close(vm.io.files[f].reader); vm.io.files[f].reader = 0 }
+    vm.io.files[f].c = Buf.new()
+}
+fn Vm.io_drop_writer(mut vm: Vm, f: u64) needs { CConv } {
+    if vm.io.files[f].writer != 0 { CConv.close(vm.io.files[f].writer); vm.io.files[f].writer = 0 }
+    vm.io.files[f].ready = false
+}
+const CBUF: u64 = 131072
+fn Vm.io_reader(mut vm: Vm, f: u64, least: u64) needs { Os } fails { Rb } {
+    if vm.io.files[f].reader != 0 { return }
+    let cv = vm.io.files[f].cv
+    let from = if cv.enc2 >= 0 { enc_name(cv.enc2.to_u8()) } else { "" }
+    let to = if cv.enc2 >= 0 { enc_name(vm.io_enc(f)) } else { "" }
+    vm.io.files[f].reader = vm.conv_open(from, to, cv.flags & ~E_WRITE_NEWLINES, cv.opts)?
+    vm.io.files[f].c = Buf.new()
+    vm.io.files[f].c.room(std.num.max(CBUF, least))
+}
+
+/// Convert some more into the character buffer. False when there is no more. An error is given back in `bad`.
+fn Vm.io_convert(mut vm: Vm, f: u64, how: i32, mut bad: u64) -> bool needs { Os } fails { Rb } {
+    let cap = vm.io.files[f].c.b.len()
+    if vm.io.files[f].c.left() == cap { return true }
+    if vm.io.files[f].c.left() == 0 { vm.io.files[f].c.at = 0; vm.io.files[f].c.end = 0 } else if vm.io.files[f].c.end == cap { vm.io.files[f].c.slide() }
+    let before = vm.io.files[f].c.left()
+    while true {
+        let r = vm.io_convert_step(f, how | E_PARTIAL, false)
+        let e = vm.conv_error(vm.io.files[f].reader)
+        if e != NIL { bad = e; return true }
+        if vm.io.files[f].c.left() != before { return true }
+        if r == 4 { return false }
+        if r == 3 && vm.io.files[f].r.left() == 0 && !vm.io_fill(f)? {
+            if vm.io.files[f].reader == 0 { return false }
+            let _ = vm.io_convert_step(f, 0, true)
+            let last = vm.conv_error(vm.io.files[f].reader)
+            if last != NIL { bad = last; return true }
+            break
+        }
+    }
+    vm.io.files[f].c.left() != before
+}
+/// Move what is waiting to the front.
+fn Buf.slide(mut b: Buf) {
+    let n = b.end - b.at
+    for i in 0..n { b.b[i] = b.b[b.at + i] }
+    b.at = 0
+    b.end = n
+}
+fn Vm.io_convert_step(mut vm: Vm, f: u64, how: i32, last: bool) -> i32 needs { CConv } {
+    let h = vm.io.files[f].reader
+    let out = std.mem.take(mut vm.io.files[f].c.b)
+    let put = vm.io.files[f].c.end
+    let at = vm.io.files[f].r.at
+    let end = vm.io.files[f].r.end
+    let r = if last { let zero: u64 = 0; CConv.convert(h, [], mut zero, mut out, mut put, how) } else { CConv.convert(h, vm.io.files[f].r.b[0..end], mut at, mut out, mut put, how) }
+    vm.io.files[f].c.b = move out
+    vm.io.files[f].c.end = put
+    if last { return r }
+    vm.io.files[f].r.at = at
+    // Bytes the converter took in an earlier fill are no longer in the buffer: those stay with it.
+    let back = std.num.min(CConv.num(h, 3), std.num.min(at, 64).to_i32())
+    if back > 0 {
+        let b: [u8; 64] = [0; 64]
+        CConv.putback(h, mut b, back)
+        let k = back.to_u64()
+        for i in 0..k { vm.io.files[f].r.b[at - k + i] = b[i] }
+        vm.io.files[f].r.at = at - k
+    }
+    r
+}
+/// The same, raising the error.
+fn Vm.io_more(mut vm: Vm, f: u64) -> bool needs { Os } fails { Rb } {
+    let bad = NIL
+    let r = vm.io_convert(f, E_AFTER_OUTPUT, mut bad)?
+    if bad != NIL { vm.raise_value(bad)? }
+    r
+}
+
+/// Text as the stream's encodings want it. Gives the value itself when nothing changes.
+fn Vm.io_encoded(mut vm: Vm, f: u64, s: u64) -> u64 needs { Os } fails { Rb } {
+    if !vm.io.files[f].converts_out() { return s }
+    let cv = vm.io.files[f].cv
+    if !vm.io.files[f].ready {
+        let flags = cv.flags & ~E_READ_NEWLINES
+        vm.io.files[f].wide = NO_ENC
+        vm.io.files[f].before = 0
+        if cv.enc < 0 || (cv.enc == 0 && cv.enc2 < 0) { vm.io.files[f].writer = vm.conv_open("", "", flags, cv.opts)? } else {
+            let e = if cv.enc2 >= 0 { cv.enc2 } else { cv.enc }
+            let b: [u8; 64] = [0; 64]
+            let n = CConv.ascii(enc_name(e.to_u8()), mut b)
+            if n < 0 && cv.flags & E_STATEFUL == 0 { vm.io.files[f].before = flags } else {
+                vm.io.files[f].before = flags & ~E_STATEFUL
+                let from = if n >= 0 { std.text.from_utf8_lossy(b[0..n.to_u64()]) } else { "" }
+                vm.io.files[f].wide = if n >= 0 { vm.enc_named(from).to_i32() } else { e }
+                vm.io.files[f].writer = vm.conv_open(from, if n >= 0 { enc_name(e.to_u8()) } else { "" }, cv.flags & (E_HANDLERS | E_STATEFUL), cv.opts)?
+            }
+        }
+        vm.io.files[f].ready = true
+    }
+    let to = NO_ENC
+    if vm.io.files[f].writer != 0 {
+        if vm.io.files[f].wide >= 0 { to = vm.io.files[f].wide } else if vm.io.files[f].mode & M_BIN == 0 && vm.io.files[f].mode & M_TEXT != 0 && !enc_ascii(vm.strs[slot(s)].enc) {
+            vm.raise("ArgumentError", "ASCII incompatible string written for text mode IO without encoding conversion: ${enc_name(vm.strs[slot(s)].enc)}")?
+        }
+    } else if cv.enc2 >= 0 { to = cv.enc2 } else if cv.enc != 0 { to = cv.enc }
+    let r = s
+    if to >= 0 { r = vm.str_encoded(s, to.to_u8(), vm.io.files[f].before, cv.opts)? }
+    let h = vm.io.files[f].writer
+    if h != 0 {
+        let out: Vec<u8> = []
+        vm.conv_run(h, vm.strs[slot(r)].b.clone(), E_PARTIAL, mut out)?
+        r = vm.str_put(move Str { b: move out, enc: BINARY, frozen: true, cls: 0 })
+    }
+    r
+}
+/// `String#encode` for a stream, which leaves alone what is right already.
+fn Vm.str_encoded(mut vm: Vm, s: u64, to: u8, flags: i32, opts: u64) -> u64 needs { Os } fails { Rb } {
+    let e = vm.strs[slot(s)].enc
+    if flags & (E_DECORATORS | E_STATEFUL) == 0 {
+        if e == to || (enc_ascii(e) && enc_ascii(to) && vm.is_ascii(s)) { return s }
+    } else if vm.strs[slot(s)].b.len() == 0 { return s }
+    // The same encoding still has its newlines changed.
+    let same = e == to || (enc_ascii(e) && enc_ascii(to) && vm.is_ascii(s))
+    let from = if same { "" } else { enc_name(e) }
+    let h = CConv.open(from, if same { "" } else { enc_name(to) }, flags)
+    if h == 0 { vm.raise("Encoding::ConverterNotFoundError", "code converter not found ($from to ${enc_name(to)})")? }
+    if opts != NIL {
+        let with = vm.opt(opts, "replace")?
+        if with != UNDEF { let _ = CConv.set_replacement(h, vm.strs[slot(with)].b, enc_name(vm.strs[slot(with)].enc)) }
+    }
+    let out: Vec<u8> = []
+    let src = vm.strs[slot(s)].b.clone()
+    try { vm.conv_run(h, src, 0, mut out)? } catch { Rb { .. } => { CConv.close(h); fail Rb { n: 0 } } }
+    CConv.close(h)
+    vm.str_put(move Str { b: move out, enc: to, frozen: true, cls: 0 })
+}
+/// Run bytes through a converter, adding what comes out to `out`.
+fn Vm.conv_run(mut vm: Vm, h: u64, src: [u8], how: i32, mut out: Vec<u8>) needs { Os } fails { Rb } {
+    let at: u64 = 0
+    let room = Vec.filled<u8>(std.num.max(1024, src.len() + src.len() / 4), 0)
+    while true {
+        let put: u64 = 0
+        let r = CConv.convert(h, src, mut at, mut room, mut put, how)
+        out.push_bytes(room[0..put])
+        let e = vm.conv_error(h)
+        if e != NIL { vm.raise_value(e)? }
+        if r != 2 { return }
+    }
+}
+/// What the write converter still holds goes out when the stream closes.
+fn Vm.io_finish_writer(mut vm: Vm, f: u64) needs { Os } fails { Rb } {
+    let h = vm.io.files[f].writer
+    if h == 0 { return }
+    let out: Vec<u8> = []
+    vm.conv_run(h, [], 0, mut out)?
+    let r = vm.io_put(f, out, true)?
+    if r < 0 { let _ = vm.io_fail_write(r, "rb_io_close", f)? }
+}
+
+// ---------- writing ----------
+
+/// Write one text. `more` says that another comes right after it.
+fn Vm.io_write_text(mut vm: Vm, f: u64, s: u64, more: bool, func: str) -> i64 needs { Os } fails { Rb } {
+    let t = vm.io_encoded(f, s)?
+    let n = vm.strs[slot(t)].b.len()
+    let r = if vm.io.files[f].mode & (M_SYNC | M_TTY) == 0 && vm.io.files[f].w.left() + n < WBUF { vm.io_keep(f, slot(t)); 0 } else { let b = vm.strs[slot(t)].b.clone(); vm.io_put(f, b, more)? }
+    if r < 0 { vm.io_fail_write(r, func, f)? }
+    n.to_i64()
+}
+/// Small texts go straight into the buffer.
+@inline fn Vm.io_keep(mut vm: Vm, f: u64, s: u64) {
+    if vm.io.files[f].w.b.len() == 0 { vm.io.files[f].w.room(WBUF) }
+    let at = vm.io.files[f].w.end
+    let n = vm.strs[s].b.len()
+    if at + n > WBUF { vm.io.files[f].w.slide(); at = vm.io.files[f].w.end }
+    copy_in(mut vm.io.files[f].w.b, at, vm.strs[s].b)
+    vm.io.files[f].w.end = at + n
+}
+/// Write several texts. An unbuffered stream gets them in one go.
+fn Vm.io_write_all(mut vm: Vm, f: u64, items: [u64]) -> i64 needs { Os } fails { Rb } {
+    let total = 0i64
+    if vm.io.files[f].mode & (M_SYNC | M_TTY) == 0 {
+        for i in 0..items.len() { let s = vm.as_text(items[i])?; total = total + vm.io_write_text(f, s, i + 1 < items.len(), if items.len() == 1 { "io_write" } else { "io_writev" })? }
+        return total
+    }
+    let b: Vec<u8> = []
+    for x in items { let s = vm.as_text(x)?; let t = vm.io_encoded(f, s)?; b.push_bytes(vm.strs[slot(t)].b) }
+    let r = vm.io_put(f, b, false)?
+    if r < 0 { vm.io_fail_write(r, if items.len() == 1 { "io_write" } else { "io_writev" }, f)? }
+    b.len().to_i64()
+}
+/// rb: IO#write/-1
+fn io_write(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let items: Vec<u64> = vm.st[a.at + 1..a.at + 1 + a.n].to_vec()
+    if a.n == 1 { items[0] = vm.as_text(items[0])?; if vm.strs[slot(items[0])].b.len() == 0 { let _ = vm.io_made(vm.st[a.at])?; return int(0) } }
+    let f = vm.io_open(vm.io_out(vm.st[a.at]))?
+    vm.io_writes(f)?
+    int(vm.io_write_all(f, items)?)
+}
+/// Whether `write` on this object is IO's own, so that a call can be spared.
+fn Vm.io_plain(mut vm: Vm, v: u64) -> bool {
+    if kind(v) != K_OBJECT || !vm.is_a(v, vm.io.io) { return false }
+    let id = vm.intern("write")
+    let m = vm.find(vm.class_of(v), id, 0)
+    if vm.io.write == 0 { vm.io.write = vm.find(vm.io.io, id, 0) }
+    m == vm.io.write
+}
+/// Write texts to anything that has `write`.
+pub fn Vm.write_to(mut vm: Vm, v: u64, items: [u64]) needs { Os } fails { Rb } {
+    if vm.io_plain(v) {
+        let f = vm.io_open(vm.io_out(v))?
+        vm.io_writes(f)?
+        let _ = vm.io_write_all(f, items)?
+        return
+    }
+    let id = vm.intern("write")
+    // An old `write` takes one argument.
+    let m = vm.find(vm.class_of(v), id, 0)
+    if items.len() > 1 && m != 0 && vm.method_arity(m) == 1 { for x in items { let _ = vm.call(v, id, [x], NIL)? }; return }
+    let _ = vm.call(v, id, items, NIL)?
+}
+fn Vm.newline(mut vm: Vm) -> u64 { let r = vm.text("\n"); vm.strs[slot(r)].state = S_ASCII; r }
+fn Vm.puts_to(mut vm: Vm, out: u64, items: [u64]) needs { Os } fails { Rb } {
+    if items.len() == 0 { let nl = vm.newline(); vm.write_to(out, [nl])?; return }
+    for x in items {
+        let line = x
+        if kind(x) != K_STR {
+            let list = vm.check_array(x)?
+            if list != NIL {
+                if vm.showing.contains(x) { let t = vm.text("[...]"); let nl = vm.newline(); vm.write_to(out, [t, nl])?; continue }
+                vm.showing.push(x)
+                let base = vm.showing.len() - 1
+                let i: u64 = 0
+                while i < vm.arrs[slot(list)].v.len() {
+                    let y = vm.arrs[slot(list)].v[i]
+                    vm.hold_on(y)
+                    try { vm.puts_to(out, [y])? } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
+                    i = i + 1
+                }
+                vm.showing.truncate(base)
+                continue
+            }
+            line = vm.as_text(x)?
+        }
+        let n = vm.strs[slot(line)].b.len()
+        if n == 0 { let nl = vm.newline(); vm.write_to(out, [nl])?; continue }
+        let e = vm.strs[slot(line)].enc
+        let ends = if enc_min(e) == 1 { vm.strs[slot(line)].b[n - 1] == 10 } else { let k = (n - 1) / enc_min(e) * enc_min(e); enc_char(e, vm.strs[slot(line)].b, k) > 0 && enc_code(e, vm.strs[slot(line)].b, k, n - k) == 10 }
+        if ends { vm.write_to(out, [line])? } else { let nl = vm.newline(); vm.write_to(out, [line, nl])? }
+    }
+}
+/// rb: IO#puts/-1
+fn io_puts(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let items: Vec<u64> = vm.st[a.at + 1..a.at + 1 + a.n].to_vec()
+    vm.puts_to(vm.st[a.at], items)?
+    NIL
+}
+/// Any object with `write` can `puts`: the way `$stdout` stands in for one, StringIO and ARGF use this.
+/// rb: IO.__puts_to/2
+fn io_puts_to(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let items = vm.arrs[slot(vm.st[a.at + 2])].v.clone()
+    vm.puts_to(vm.st[a.at + 1], items)?
+    NIL
+}
+/// rb: -Kernel#puts/-1 Kernel.puts/-1
+fn k_puts(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let items: Vec<u64> = vm.st[a.at + 1..a.at + 1 + a.n].to_vec()
+    let out = vm.global_plain("$$stdout")
+    if vm.io_plain(out) && vm.st[a.at] == vm.main { vm.puts_to(out, items)?; return NIL }
+    let id = vm.intern("puts")
+    if vm.st[a.at] == out { vm.puts_to(out, items)?; return NIL }
+    vm.call(out, id, items, NIL)?
+}
+/// rb: -Kernel#p/-1 Kernel.p/-1
+fn k_p(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let items: Vec<u64> = vm.st[a.at + 1..a.at + 1 + a.n].to_vec()
+    for x in items {
+        let t = vm.call(x, vm.n.inspect, [], NIL)?
+        let s = if kind(t) == K_STR { t } else { vm.text(vm.any_to_s(t)) }
+        let nl = vm.newline()
+        let out = vm.global_plain("$$stdout")
+        vm.write_to(out, [s, nl])?
+    }
+    let out = vm.global_plain("$$stdout")
+    if kind(out) == K_OBJECT && vm.is_a(out, vm.io.io) { let f = vm.io_at(vm.io_out(out)); if f != NONE && vm.io.files[f].fd >= 0 && vm.io.files[f].mode & M_WRITE != 0 { vm.io_flush_or(f, "rb_io_flush_raw")? } }
+    if items.len() == 0 { NIL } else if items.len() == 1 { items[0] } else { vm.arr_new(move items) }
+}
+/// rb: IO#flush/0
+fn io_flush(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.io_out(vm.st[a.at]))?
+    if vm.io.files[f].mode & M_WRITE != 0 { vm.io_flush_or(f, "rb_io_flush_raw")? }
+    if vm.io.files[f].mode & M_READ != 0 { vm.io_unread(f)? }
+    vm.st[a.at]
+}
+/// rb: IO#sync/0
+fn io_sync(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let f = vm.io_open(vm.io_out(vm.st[a.at]))?; of_bool(vm.io.files[f].mode & M_SYNC != 0) }
+/// rb: IO#sync=/1
+fn io_set_sync(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.io_out(vm.st[a.at]))?
+    vm.io.files[f].mode = if truthy(vm.st[a.at + 1]) { vm.io.files[f].mode | M_SYNC } else { vm.io.files[f].mode & ~M_SYNC }
+    vm.st[a.at + 1]
+}
+/// rb: IO#__fsync/1
+fn io_fsync(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.io_out(vm.st[a.at]))?
+    vm.io_flush_or(f, "rb_io_fsync")?
+    let data: i64 = if truthy(vm.st[a.at + 1]) { 1 } else { 0 }
+    let r = if vm.strands.many { let (r, _) = vm.job(6, vm.io.files[f].fd.to_i64(), data, [])?; r } else { Sys.fsync(vm.io.files[f].fd, data.to_i32()) }
+    if r < 0 { vm.io_fail(r, "rb_io_fsync", f)? }
+    int(0)
+}
+/// Bytes straight to the descriptor. `write_nonblock` gives false when it would have to wait.
+/// rb: IO#__syswrite/2
+fn io_syswrite(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.as_text(vm.st[a.at + 1])?
+    let f = vm.io_open(vm.io_out(vm.st[a.at]))?
+    vm.io_writes(f)?
+    let now = truthy(vm.st[a.at + 2])
+    if now { vm.io_flush_or(f, "io_write_nonblock")? } else if vm.io.files[f].w.left() > 0 { vm.warn("syswrite for buffered IO")? }
+    if now { let _ = Sys.nonblock(vm.io.files[f].fd, 1); vm.io.files[f].free = true }
+    while true {
+        let blocks = vm.io.files[f].blocks()
+        if blocks { vm.io_wait(f, POLL_OUT)? }
+        let r = Sys.write(vm.io.files[f].fd, [], vm.strs[slot(s)].b, if blocks { 4096 } else { 0 }, vm.io.files[f].kind)
+        if r >= 0 { return int(r) }
+        if r == AGAIN && now { return FALSE }
+        if r == AGAIN { vm.io_wait(f, POLL_OUT)?; continue }
+        if r == INTR { vm.note_signals(); vm.poked(true)?; continue }
+        vm.io_fail(r, if now { "io_write_nonblock" } else { "rb_io_syswrite" }, f)?
+    }
+    NIL
+}
+/// rb: IO#pwrite/2
+fn io_pwrite(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.as_text(vm.st[a.at + 1])?
+    let at = vm.want_int(vm.st[a.at + 2])?
+    let f = vm.io_open(vm.io_out(vm.st[a.at]))?
+    vm.io_writes(f)?
+    let r = Sys.pwrite(vm.io.files[f].fd, vm.strs[slot(s)].b, at)
+    if r < 0 { vm.io_fail(r, "rb_io_pwrite", f)? }
+    int(r)
+}
+
+// ---------- reading ----------
+
+/// A length argument, which may not be negative.
+fn Vm.want_len(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    let n = vm.want_int(v)?
+    if n < 0 { vm.raise("ArgumentError", "negative length $n given")? }
+    n.to_u64()
+}
+/// The buffer argument, which must be a string that can change, or NIL.
+fn Vm.want_buffer(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { if v == NIL { return NIL }; let s = vm.want_str(v)?; vm.str_writable(s)?; s }
+/// Hand over what was read: in the buffer given, which keeps its encoding, or as a new binary string.
+fn Vm.give_read(mut vm: Vm, into: u64, move b: Vec<u8>) -> u64 needs { Os } fails { Rb } {
+    if into == NIL { return vm.str_put(move Str { b: move b, enc: BINARY, frozen: false, cls: 0 }) }
+    vm.str_writable(into)?
+    vm.strs[slot(into)].b = move b
+    into
+}
+/// Take up to `n` bytes that are waiting already.
+fn Vm.io_waiting(mut vm: Vm, f: u64, n: u64, mut to: Vec<u8>) -> u64 {
+    let k = std.num.min(n, vm.io.files[f].r.left())
+    if k == 0 { return 0 }
+    let at = vm.io.files[f].r.at
+    to.push_bytes(vm.io.files[f].r.b[at..at + k])
+    vm.io.files[f].r.at = at + k
+    k
+}
+/// Read `n` bytes, fewer only at the end, adding them to `to`.
+fn Vm.io_read_n(mut vm: Vm, f: u64, n: u64, mut to: Vec<u8>) needs { Os } fails { Rb } {
+    let left = n - vm.io_waiting(f, n, mut to)
+    let direct = left == n
+    while left > 0 {
+        if left >= 8192 || direct {
+            // Straight into place, a megabyte at a time, so that a wild length costs nothing.
+            let at = to.len()
+            let part = std.num.min(left, 1048576)
+            let b = Vec.filled<u8>(part, 0)
+            let r = vm.io_read_into(f, mut b, 0, part)?
+            if r < 0 { vm.io_fail(r, "io_fread", f)? }
+            if r == 0 { return }
+            if at == 0 && r.to_u64() == part { to = move b } else { to.push_bytes(b[0..r.to_u64()]) }
+            left = left - r.to_u64()
+        } else {
+            if !vm.io_fill(f)? { return }
+            left = left - vm.io_waiting(f, left, mut to)
+        }
+    }
+}
+/// Everything that is left, as text.
+fn Vm.io_read_all(mut vm: Vm, f: u64, into: u64) -> u64 needs { Os } fails { Rb } {
+    let out: Vec<u8> = []
+    if vm.io.files[f].converts_in() {
+        vm.io_reader(f, 0)?
+        while true {
+            let at = vm.io.files[f].c.at
+            let end = vm.io.files[f].c.end
+            out.push_bytes(vm.io.files[f].c.b[at..end])
+            vm.io.files[f].c.at = 0
+            vm.io.files[f].c.end = 0
+            let bad = NIL
+            let more = vm.io_convert(f, 0, mut bad)?
+            if bad != NIL {
+                let end = vm.io.files[f].c.end
+                out.push_bytes(vm.io.files[f].c.b[0..end])
+                if into != NIL { let _ = vm.give_read(into, move out)? }
+                return vm.raise_value(bad)?
+            }
+            if !more { break }
+        }
+        vm.io_drop_reader(f)
+    } else {
+        // The file's size says how much to ask for. What cannot say grows as it goes.
+        let _ = vm.io_waiting(f, NONE, mut out)
+        let rest = vm.io_rest(f)?
+        let ask = if rest == NONE { 8192 } else { rest + 1 }
+        while true {
+            let had = out.len()
+            let b = Vec.filled<u8>(ask, 0)
+            let r = vm.io_read_into(f, mut b, 0, ask)?
+            if r < 0 { vm.io_fail(r, "io_fread", f)? }
+            if r == 0 { break }
+            let n = r.to_u64()
+            if had == 0 { b.truncate(n); out = move b } else { out.push_bytes(b[0..n]) }
+            ask = if rest != NONE && n < ask { 1024 } else { std.num.min(std.num.max(8192, ask * 2), 1048576) }
+        }
+    }
+    let e = vm.io_enc(f)
+    if into == NIL { return vm.str_put(move Str { b: move out, enc: e, frozen: false, cls: 0 }) }
+    let r = vm.give_read(into, move out)?
+    vm.strs[slot(r)].enc = e
+    r
+}
+/// Bytes between here and the end of a plain file, or NONE for anything else.
+fn Vm.io_rest(mut vm: Vm, f: u64) -> u64 needs { Os } fails { Rb } {
+    if vm.io.files[f].kind != FD_FILE { return NONE }
+    let st: [i64; 20] = [0; 20]
+    if Sys.fstat(vm.io.files[f].fd, mut st) < 0 { return NONE }
+    vm.io_flush_or(f, "remain_size")?
+    let at = Sys.seek(vm.io.files[f].fd, 0, 1)
+    if st[7] >= at && at >= 0 && st[7] > 0 { (st[7] - at).to_u64() } else { NONE }
+}
+/// rb: IO#read/-1
+fn io_read(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n > 2 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 0..2)")? }
+    let into = vm.want_buffer(if a.n > 1 { vm.st[a.at + 2] } else { NIL })?
+    let len = if a.n > 0 { vm.st[a.at + 1] } else { NIL }
+    if len == NIL {
+        let f = vm.io_open(vm.st[a.at])?
+        vm.io_reads(f)?
+        return vm.io_read_all(f, into)?
+    }
+    let n = vm.want_len(len)?
+    let f = vm.io_open(vm.st[a.at])?
+    vm.io_reads_bytes(f)?
+    let out: Vec<u8> = []
+    if n > 0 { vm.io_read_n(f, n, mut out)? }
+    let none = out.len() == 0 && n > 0
+    let r = vm.give_read(into, move out)?
+    if none { NIL } else { r }
+}
+/// What one read gives: `how` is 0 to wait, 1 to give false instead of waiting, 2 for sysread. NIL at the end.
+/// rb: IO#__partial/3
+fn io_partial(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let how = to_int(vm.st[a.at + 3])
+    let n = if how == 2 { let k = vm.want_int(vm.st[a.at + 1])?; if k < 0 { vm.raise("ArgumentError", "negative string size (or size too big)")? }; k.to_u64() } else { vm.want_len(vm.st[a.at + 1])? }
+    let into = vm.want_buffer(vm.st[a.at + 2])?
+    if how == 2 && n == 0 { return if into == NIL { vm.give_read(NIL, [])? } else { into } }
+    let f = vm.io_open(vm.st[a.at])?
+    vm.io_reads_bytes(f)?
+    let out: Vec<u8> = []
+    if n == 0 { return vm.give_read(into, move out)? }
+    if how == 2 && vm.io.files[f].r.left() > 0 { vm.raise("IOError", "sysread for buffered IO")? }
+    if vm.io_waiting(f, n, mut out) == 0 {
+        // Never more at once than any descriptor gives.
+        let room = std.num.min(n, 1048576)
+        let b = Vec.filled<u8>(room, 0)
+        let r = 0i64
+        if how == 1 {
+            let _ = Sys.nonblock(vm.io.files[f].fd, 1)
+            vm.io.files[f].free = true
+            r = Sys.read(vm.io.files[f].fd, mut b, 0, room, vm.io.files[f].kind)
+            while r == INTR { vm.note_signals(); vm.poked(true)?; r = Sys.read(vm.io.files[f].fd, mut b, 0, room, vm.io.files[f].kind) }
+            if r == AGAIN { return FALSE }
+        } else { r = vm.io_read_into(f, mut b, 0, room)? }
+        if r < 0 { vm.io_fail(r, if how == 0 { "io_getpartial" } else if how == 1 { "io_read_nonblock" } else { "rb_io_sysread" }, f)? }
+        b.truncate(r.to_u64())
+        out = move b
+    }
+    let none = out.len() == 0
+    let r = vm.give_read(into, move out)?
+    if none { NIL } else { r }
+}
+/// rb: IO#pread/-3
+fn io_pread(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n > 3 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 2..3)")? }
+    let k = vm.want_int(vm.st[a.at + 1])?
+    if k < 0 { vm.raise("ArgumentError", "negative string size (or size too big)")? }
+    let at = vm.want_int(vm.st[a.at + 2])?
+    let into = vm.want_buffer(if a.n > 2 { vm.st[a.at + 3] } else { NIL })?
+    if k == 0 { return if into == NIL { vm.give_read(NIL, [])? } else { into } }
+    let f = vm.io_open(vm.st[a.at])?
+    vm.io_reads_bytes(f)?
+    let b = Vec.filled<u8>(std.num.min(k.to_u64(), 67108864), 0)
+    let r = Sys.pread(vm.io.files[f].fd, mut b, at)
+    if r < 0 { vm.io_fail(r, "rb_io_pread", f)? }
+    b.truncate(r.to_u64())
+    let s = vm.give_read(into, move b)?
+    if r == 0 { vm.raise("EOFError", "end of file reached")? }
+    s
+}
+
+// ---------- lines ----------
+
+/// The next place after `delim` in `b`, or NONE.
+fn after_char(e: u8, b: [u8], from: u64, to: u64, delim: i64) -> u64 needs { CEnc } {
+    if delim < 0 { return NONE }
+    if enc_min(e) == 1 { if delim > 255 { return NONE }; let i = std.bytes.find_byte(b, from, to, delim.to_u8()); return if i < to { i + 1 } else { NONE } }
+    let i = from
+    while i < to {
+        let n = enc_char(e, b[0..to], i)
+        if n <= 0 { i = i + enc_min(e); continue }
+        if enc_code(e, b, i, n.to_u64()).to_i64() == delim { return i + n.to_u64() }
+        i = i + n.to_u64()
+    }
+    NONE
+}
+/// Add to `line` up to `delim` or `limit` bytes. Gives the last byte's worth: the delimiter when found, -1 at the end.
+fn Vm.io_append(mut vm: Vm, f: u64, delim: i64, mut line: Vec<u8>, mut limit: i64, e: u8) -> i64 needs { Os } fails { Rb } {
+    let wide = vm.io.files[f].converts_in()
+    if wide { vm.io_reader(f, 0)? }
+    while true {
+        let at = if wide { vm.io.files[f].c.at } else { vm.io.files[f].r.at }
+        let end = if wide { vm.io.files[f].c.end } else { vm.io.files[f].r.end }
+        if end > at {
+            let to = if limit > 0 && limit.to_u64() < end - at { at + limit.to_u64() } else { end }
+            let hit = if wide { after_char(e, vm.io.files[f].c.b, at, to, delim) } else { after_char(e, vm.io.files[f].r.b, at, to, delim) }
+            if hit != NONE { to = hit }
+            if wide { line.push_bytes(vm.io.files[f].c.b[at..to]); vm.io.files[f].c.at = to } else { line.push_bytes(vm.io.files[f].r.b[at..to]); vm.io.files[f].r.at = to }
+            limit = limit - (to - at).to_i64()
+            if hit != NONE { return delim }
+            if limit == 0 { return line[line.len() - 1].to_i64() }
+        }
+        if wide { if !vm.io_more(f)? { vm.io_drop_reader(f); return -1 } } else if !vm.io_fill(f)? { return -1 }
+    }
+    -1
+}
+/// Skip any more of the same character. False at the end.
+fn Vm.io_swallow(mut vm: Vm, f: u64, c: u8) -> bool needs { Os } fails { Rb } {
+    let wide = vm.io.files[f].converts_in()
+    let e = vm.io_enc(f)
+    let step = if wide { enc_min(e) } else { 1 }
+    if wide { vm.io_reader(f, 0)? }
+    while true {
+        while true {
+            let at = if wide { vm.io.files[f].c.at } else { vm.io.files[f].r.at }
+            let end = if wide { vm.io.files[f].c.end } else { vm.io.files[f].r.end }
+            if at + step > end { break }
+            let x = if !wide { vm.io.files[f].r.b[at].to_u32() } else if step == 1 { vm.io.files[f].c.b[at].to_u32() } else { let n = enc_char(e, vm.io.files[f].c.b[0..end], at); if n <= 0 { return true }; enc_code(e, vm.io.files[f].c.b, at, n.to_u64()) }
+            if x != c.to_u32() { return true }
+            if wide { vm.io.files[f].c.at = at + step } else { vm.io.files[f].r.at = at + step }
+        }
+        if wide { if !vm.io_more(f)? { return false } } else if !vm.io_fill(f)? { return false }
+    }
+    false
+}
+
+/// How a call to `gets` cuts lines.
+@derive(Copy) pub struct Cut { sep: u64, limit: i64, chomp: bool }
+
+/// Read the arguments of `gets` and its like: a separator, a limit, `chomp:`.
+pub fn Vm.line_args(mut vm: Vm, a: Args) -> Cut needs { Os } fails { Rb } {
+    let kw = vm.take_kw(a.at + 1)
+    let n = vm.st.len() - a.at - 1
+    if n > 2 { vm.raise("ArgumentError", "wrong number of arguments (given $n, expected 0..2)")? }
+    let cut = Cut { sep: vm.global_plain("$/"), limit: -1, chomp: false }
+    let lim = NIL
+    if n == 1 {
+        let v = vm.st[a.at + 1]
+        let s = if v == NIL { NIL } else { vm.try_str(v)? }
+        if v == NIL || s != NIL { cut.sep = s } else { lim = v }
+    } else if n == 2 {
+        let v = vm.st[a.at + 1]
+        lim = vm.st[a.at + 2]
+        cut.sep = if v == NIL { NIL } else { vm.want_str(v)? }
+    }
+    if lim != NIL { cut.limit = vm.want_int(lim)? }
+    if kw != UNDEF { cut.chomp = truthy(vm.opt_or_nil(kw, "chomp")?) }
+    cut
+}
+fn Vm.is_newline(vm: Vm, s: u64) -> bool { kind(s) == K_STR && vm.strs[slot(s)].b.len() == 1 && vm.strs[slot(s)].b[0] == 10 && vm.strs[slot(s)].enc != BINARY }
+/// Check a separator against the stream's encoding.
+fn Vm.io_cut(mut vm: Vm, f: u64, cut: Cut) -> Cut needs { Os } fails { Rb } {
+    let cut = cut
+    if cut.sep == NIL { return cut }
+    let mine = vm.io_enc(f)
+    let his = vm.strs[slot(cut.sep)].enc
+    if mine == his || (vm.is_ascii(cut.sep) && (vm.strs[slot(cut.sep)].b.len() == 0 || enc_ascii(mine))) { return cut }
+    if cut.sep != vm.global_plain("$/") || !vm.is_newline(cut.sep) { vm.raise("ArgumentError", "encoding mismatch: ${enc_name(mine)} IO with ${enc_name(his)} RS")? }
+    let b: Vec<u8> = []
+    let _ = enc_push(mine, 10, mut b)
+    cut.sep = vm.str_put(move Str { b: move b, enc: mine, frozen: true, cls: 0 })
+    cut
+}
+
+/// Read a line, or NIL at the end. `counts` says whether it was a whole one.
+fn Vm.io_line(mut vm: Vm, f: u64, cut: Cut, mut counts: bool) -> u64 needs { Os } fails { Rb } {
+    vm.io_reads(f)?
+    let e = vm.io_enc(f)
+    counts = true
+    if cut.sep == NIL && cut.limit < 0 {
+        let s = vm.io_read_all(f, NIL)?
+        return if vm.strs[slot(s)].b.len() == 0 { NIL } else { s }
+    }
+    if cut.limit == 0 { counts = false; return vm.str_put(move Str { b: [], enc: e, frozen: false, cls: 0 }) }
+    let line: Vec<u8> = []
+    if vm.is_newline(cut.sep) && cut.limit < 0 && enc_ascii(e) && !vm.io.files[f].converts_in() {
+        while true {
+            let at = vm.io.files[f].r.at
+            let end = vm.io.files[f].r.end
+            if end > at {
+                let hit = std.bytes.find_byte(vm.io.files[f].r.b, at, end, 10)
+                let to = if hit < end { hit + 1 } else { end }
+                line.push_bytes(vm.io.files[f].r.b[at..to])
+                vm.io.files[f].r.at = to
+                if hit < end { if cut.chomp { let n = line.len() - 1; if n > 0 && line[n - 1] == 13 { n = n - 1 }; line.truncate(n) }; break }
+            }
+            if !vm.io_fill(f)? { if line.len() == 0 { return NIL }; break }
+        }
+        return vm.str_put(move Str { b: move line, enc: e, frozen: false, cls: 0 })
+    }
+    let sep: Vec<u8> = []
+    let last = -1i64
+    let blank = false
+    if cut.sep != NIL {
+        sep = vm.strs[slot(cut.sep)].b.clone()
+        if sep.len() == 0 {
+            blank = true
+            let _ = vm.io_swallow(f, 10)?
+            let _ = enc_push(e, 10, mut sep)
+            let _ = enc_push(e, 10, mut sep)
+            last = 10
+        } else if enc_min(e) == 1 { last = sep[sep.len() - 1].to_i64() } else {
+            if vm.strs[slot(cut.sep)].enc != e { let t = vm.str_encoded(cut.sep, e, 0, NIL)?; sep = vm.strs[slot(t)].b.clone() }
+            let k = enc_head(e, sep, sep.len() - 1)
+            let n = enc_char(e, sep, k)
+            if n <= 0 || k + n.to_u64() != sep.len() { vm.raise("ArgumentError", "broken separator")? }
+            last = enc_code(e, sep, k, n.to_u64()).to_i64()
+        }
+    }
+    let chomp_cr = cut.chomp && (cut.sep == NIL || (last == 10 && sep.len() == enc_min(e)))
+    let limit = cut.limit
+    let extra = 16i32
+    let c = 0i64
+    let cut_at = NONE
+    while true {
+        c = vm.io_append(f, last, mut line, mut limit, e)?
+        if c < 0 { break }
+        if c == last && line.len() >= sep.len() && sep.len() > 0 {
+            let p = line.len() - sep.len()
+            if enc_starts(e, line, p) && same_bytes(line[p..line.len()], sep) {
+                if cut.chomp { cut_at = if chomp_cr && p > 0 && line[p - 1] == 13 { p - 1 } else { p } }
+                break
+            }
+        }
+        if limit == 0 {
+            // Never cut inside a character.
+            let k = enc_head(e, line, line.len() - 1)
+            if extra > 0 && enc_char(e, line, k) < -1 { limit = 1; extra = extra - 1 } else { counts = false; break }
+        }
+    }
+    if blank && c >= 0 { let _ = vm.io_swallow(f, 10)? }
+    if line.len() == 0 { return NIL }
+    if cut_at != NONE { line.truncate(cut_at) }
+    vm.str_put(move Str { b: move line, enc: e, frozen: false, cls: 0 })
+}
+fn same_bytes(a: [u8], b: [u8]) -> bool { std.bytes.cmp(a, b) == .Equal }
+
+/// Read a line and count it.
+fn Vm.io_gets(mut vm: Vm, f: u64, cut: Cut) -> u64 needs { Os } fails { Rb } {
+    let counts = false
+    let s = vm.io_line(f, cut, mut counts)?
+    if s != NIL && counts {
+        vm.io.files[f].lineno = vm.io.files[f].lineno + 1
+        if vm.io.files[f].owner == vm.io.argf_file { vm.io.argf_line = vm.io.argf_line + 1; vm.io.last_line = vm.io.argf_line } else { vm.io.last_line = vm.io.files[f].lineno }
+    }
+    s
+}
+/// `gets` for the engine's own Ruby, which sets `$_` itself.
+/// rb: IO#__gets/-1
+fn io_gets(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let cut = vm.line_args(a)?
+    let f = vm.io_open(vm.st[a.at])?
+    let cut = vm.io_cut(f, cut)?
+    vm.io_gets(f, cut)?
+}
+/// The arguments of a line method: separator, limit (-1 for none) and whether to chomp.
+/// rb: IO.__line_args/-1
+fn io_line_args(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let c = vm.line_args(a)?; vm.arr_new([c.sep, int(c.limit), of_bool(c.chomp)]) }
+/// A line cut the way those say.
+/// rb: IO#__line/3
+fn io_cut_line(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.st[a.at])?
+    let cut = vm.io_cut(f, Cut { sep: vm.st[a.at + 1], limit: to_int(vm.st[a.at + 2]), chomp: truthy(vm.st[a.at + 3]) })?
+    vm.io_gets(f, cut)?
+}
+/// rb: IO#gets/-1
+fn io_gets_last(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = io_gets(mut vm, a)?; vm.set_last_line(s); s }
+/// rb: IO#readline/-1
+fn io_readline(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = io_gets(mut vm, a)?
+    vm.set_last_line(s)
+    if s == NIL { vm.raise("EOFError", "end of file reached")? }
+    s
+}
+/// rb: IO#readlines/-1 IO#to_a/-1
+fn io_readlines(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let cut = vm.line_args(a)?
+    let f = vm.io_open(vm.st[a.at])?
+    let cut = vm.io_cut(f, cut)?
+    if cut.limit == 0 { vm.raise("ArgumentError", "invalid limit: 0 for readlines")? }
+    let out = vm.arr_new([])
+    while true { let s = vm.io_gets(f, cut)?; if s == NIL { break }; vm.arrs[slot(out)].v.push(s) }
+    out
+}
+/// rb: IO#lineno/0
+fn io_lineno(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let f = vm.io_open(vm.st[a.at])?; vm.io_reads(f)?; int(vm.io.files[f].lineno) }
+/// rb: IO#lineno=/1
+fn io_set_lineno(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.st[a.at])?
+    vm.io_reads(f)?
+    vm.io.files[f].lineno = vm.want_i32(vm.st[a.at + 1])?.to_i64()
+    vm.st[a.at + 1]
+}
+/// ARGF's side of line counting: `$.`, its own count, and the file it is reading.
+/// rb: IO.__argf_line/0
+fn io_argf_line(mut vm: Vm, a: Args) -> u64 { int(vm.io.argf_line) }
+/// rb: IO.__argf_line=/1
+fn io_set_argf_line(mut vm: Vm, a: Args) -> u64 { vm.io.argf_line = to_int(vm.st[a.at + 1]); vm.io.last_line = vm.io.argf_line; vm.st[a.at + 1] }
+/// rb: IO.__argf_file=/1
+fn io_set_argf_file(mut vm: Vm, a: Args) -> u64 { vm.io.argf_file = vm.st[a.at + 1]; NIL }
+/// rb: IO.__last_line=/1
+fn io_set_last(mut vm: Vm, a: Args) -> u64 { vm.io.last_line = to_int(vm.st[a.at + 1]); NIL }
+
+// ---------- characters and bytes ----------
+
+fn Vm.io_char(mut vm: Vm, f: u64) -> u64 needs { Os } fails { Rb } {
+    let wide = vm.io.files[f].converts_in()
+    let e = if wide { vm.io_enc(f) } else { vm.io_enc_in(f) }
+    let b: Vec<u8> = []
+    if wide {
+        vm.io_reader(f, 0)?
+        while true {
+            let at = vm.io.files[f].c.at
+            let end = vm.io.files[f].c.end
+            if end > at {
+                let n = enc_char(e, vm.io.files[f].c.b[0..end], at)
+                if n >= -1 {
+                    let to = at + (if n > 0 { n.to_u64() } else { enc_step(e, vm.io.files[f].c.b[0..end], at) })
+                    b.push_bytes(vm.io.files[f].c.b[at..to])
+                    vm.io.files[f].c.at = to
+                    break
+                }
+                if end - at == vm.io.files[f].c.b.len() { vm.raise("IOError", "too long character")? }
+            }
+            if !vm.io_more(f)? {
+                if vm.io.files[f].c.left() == 0 { vm.io_drop_reader(f); return NIL }
+                let at = vm.io.files[f].c.at
+                b.push(vm.io.files[f].c.b[at])
+                vm.io.files[f].c.at = at + 1
+                if vm.io.files[f].c.left() == 0 { vm.io_drop_reader(f) }
+                break
+            }
+        }
+    } else {
+        if !vm.io_fill(f)? { return NIL }
+        let at = vm.io.files[f].r.at
+        let end = vm.io.files[f].r.end
+        let n = enc_char(e, vm.io.files[f].r.b[0..end], at)
+        let to = if n > 0 { at + n.to_u64() } else if n < -1 { end } else { at + 1 }
+        b.push_bytes(vm.io.files[f].r.b[at..to])
+        vm.io.files[f].r.at = to
+        if n < -1 {
+            while vm.io_fill(f)? {
+                let at = vm.io.files[f].r.at
+                b.push(vm.io.files[f].r.b[at])
+                vm.io.files[f].r.at = at + 1
+                if enc_char(e, b, 0) >= -1 { break }
+            }
+        }
+    }
+    vm.str_put(move Str { b: move b, enc: vm.io_enc(f), frozen: false, cls: 0 })
+}
+/// rb: IO#getc/0
+fn io_getc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let f = vm.io_open(vm.st[a.at])?; vm.io_reads(f)?; vm.io_char(f)? }
+/// A character's number, for each_codepoint, or NIL at the end.
+/// rb: IO#__codepoint/0
+fn io_codepoint(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.st[a.at])?
+    vm.io_reads(f)?
+    let s = vm.io_char(f)?
+    if s == NIL { return NIL }
+    let e = vm.strs[slot(s)].enc
+    if vm.str_state(s) == S_BROKEN { vm.raise("ArgumentError", "invalid byte sequence in ${enc_name(e)}")? }
+    int(enc_code(e, vm.strs[slot(s)].b, 0, vm.strs[slot(s)].b.len()).to_i64())
+}
+/// rb: IO#getbyte/0
+fn io_getbyte(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.st[a.at])?
+    vm.io_reads_bytes(f)?
+    if vm.io.files[f].fd == 0 && vm.io.files[f].mode & M_TTY != 0 {
+        let out = vm.global_plain("$$stdout")
+        if kind(out) == K_OBJECT && vm.is_a(out, vm.io.io) { let g = vm.io_at(out); if g != NONE && vm.io.files[g].fd >= 0 && vm.io.files[g].mode & M_TTY != 0 { vm.io_flush_or(g, "rb_io_flush_raw")? } }
+    }
+    vm.io_byte(f)?
+}
+fn Vm.io_byte(mut vm: Vm, f: u64) -> u64 needs { Os } fails { Rb } {
+    if !vm.io_fill(f)? { return NIL }
+    let at = vm.io.files[f].r.at
+    vm.io.files[f].r.at = at + 1
+    int(vm.io.files[f].r.b[at].to_i64())
+}
+/// Put bytes back in front of what is waiting.
+fn Vm.io_back(mut vm: Vm, f: u64, b: [u8]) {
+    let n = b.len()
+    if n == 0 { return }
+    let at = vm.io.files[f].r.at
+    if at < n {
+        let had = vm.io.files[f].r.left()
+        let cap: u64 = if vm.io.files[f].r.b.len() > 0 { vm.io.files[f].r.b.len() } else if vm.io.files[f].converts_in() { CBUF } else { 8192 }
+        let room = std.num.max(cap, had + n)
+        let made = Vec.filled<u8>(room, 0)
+        let end = vm.io.files[f].r.end
+        if had > 0 { copy_in(mut made, room - had, vm.io.files[f].r.b[at..end]) }
+        vm.io.files[f].r.b = move made
+        vm.io.files[f].r.at = room - had
+        vm.io.files[f].r.end = room
+        at = room - had
+    }
+    copy_in(mut vm.io.files[f].r.b, at - n, b)
+    vm.io.files[f].r.at = at - n
+}
+/// rb: IO#ungetbyte/1
+fn io_ungetbyte(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.st[a.at])?
+    vm.io_reads_bytes(f)?
+    let v = vm.st[a.at + 1]
+    if v == NIL { return NIL }
+    if is_int(v) { vm.io_back(f, [(to_int(v) & 255).to_u8()]); return NIL }
+    if kind(v) == K_BIG { let id = vm.intern("&"); let x = vm.call(v, id, [int(255)], NIL)?; vm.io_back(f, [to_int(x).to_u8()]); return NIL }
+    let s = vm.want_str(v)?
+    let b = vm.strs[slot(s)].b.clone()
+    vm.io_back(f, b)
+    NIL
+}
+/// rb: IO#ungetc/1
+fn io_ungetc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.st[a.at])?
+    vm.io_reads(f)?
+    let v = vm.st[a.at + 1]
+    let b: Vec<u8> = []
+    if is_int(v) || kind(v) == K_BIG {
+        let id = vm.intern("chr")
+        let e = vm.text.encs[vm.io_enc(f).to_u64()]
+        let s = vm.call(v, id, [e], NIL)?
+        b = vm.strs[slot(s)].b.clone()
+    } else { let s = vm.want_str(v)?; b = vm.strs[slot(s)].b.clone() }
+    if !vm.io.files[f].converts_in() { vm.io_back(f, b); return NIL }
+    let n = b.len()
+    vm.io_reader(f, n)?
+    let cap = vm.io.files[f].c.b.len()
+    let had = vm.io.files[f].c.left()
+    if cap - had < n { vm.raise("IOError", "ungetc failed")? }
+    if vm.io.files[f].c.at < n {
+        let made = Vec.filled<u8>(cap, 0)
+        let at = vm.io.files[f].c.at
+        if had > 0 { copy_in(mut made, cap - had, vm.io.files[f].c.b[at..at + had]) }
+        vm.io.files[f].c.b = move made
+        vm.io.files[f].c.at = cap - had
+        vm.io.files[f].c.end = cap
+    }
+    let at = vm.io.files[f].c.at - n
+    copy_in(mut vm.io.files[f].c.b, at, b)
+    vm.io.files[f].c.at = at
+    NIL
+}
+/// rb: IO#eof?/0 IO#eof/0
+fn io_eof(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.st[a.at])?
+    vm.io_reads(f)?
+    if vm.io.files[f].c.left() > 0 { return FALSE }
+    of_bool(!vm.io_fill(f)?)
+}
+
+// ---------- position ----------
+
+/// rb: IO#pos/0 IO#tell/0
+fn io_pos(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.st[a.at])?
+    vm.io_settle(f, "rb_io_tell")?
+    let r = Sys.seek(vm.io.files[f].fd, 0, 1)
+    if r < 0 { vm.io_fail(r, "rb_io_tell", f)? }
+    vm.num(r - vm.io.files[f].r.left().to_i64())
+}
+fn Vm.io_seek(mut vm: Vm, v: u64, at: i64, from: i32, func: str) -> i64 needs { Os } fails { Rb } {
+    let f = vm.io_open(v)?
+    vm.io_settle(f, func)?
+    let r = Sys.seek(vm.io.files[f].fd, at, from)
+    if r < 0 { vm.io_fail(r, func, f)? }
+    r
+}
+/// rb: IO#__seek/2
+fn io_seek(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let at = vm.want_int(vm.st[a.at + 1])?
+    let from = vm.want_i32(vm.st[a.at + 2])?
+    let _ = vm.io_seek(vm.st[a.at], at, from, "rb_io_seek")?
+    int(0)
+}
+/// rb: IO#pos=/1
+fn io_set_pos(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let at = vm.want_int(vm.st[a.at + 1])?; let r = vm.io_seek(vm.st[a.at], at, 0, "rb_io_set_pos")?; vm.num(r) }
+/// rb: IO#rewind/0
+fn io_rewind(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let _ = vm.io_seek(v, 0, 0, "rb_io_rewind")?
+    let f = vm.io_open(v)?
+    if v == vm.io.argf_file { vm.io.argf_line = vm.io.argf_line - vm.io.files[f].lineno }
+    vm.io.files[f].lineno = 0
+    if vm.io.files[f].reader != 0 { vm.io_drop_reader(f) }
+    int(0)
+}
+/// rb: IO#__sysseek/2
+fn io_sysseek(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let at = vm.want_int(vm.st[a.at + 1])?
+    let from = vm.want_i32(vm.st[a.at + 2])?
+    let f = vm.io_open(vm.st[a.at])?
+    if vm.io.files[f].mode & M_READ != 0 && (vm.io.files[f].r.left() > 0 || vm.io.files[f].c.left() > 0) { vm.raise("IOError", "sysseek for buffered IO")? }
+    if vm.io.files[f].mode & M_WRITE != 0 && vm.io.files[f].w.left() > 0 { vm.warn("sysseek for buffered IO")? }
+    let r = Sys.seek(vm.io.files[f].fd, at, from)
+    if r < 0 { vm.io_fail(r, "rb_io_sysseek", f)? }
+    vm.num(r)
+}
+
+// ---------- opening ----------
+
+/// A path argument: a string, or what `to_path` or `to_str` gives, without NUL bytes.
+pub fn Vm.want_path(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    let s = v
+    if kind(v) != K_STR { let id = vm.intern("to_path"); let r = if kind(v) == K_SPECIAL || v & 3 != 0 { UNDEF } else { vm.maybe_call(v, id)? }; s = vm.want_str(if r == UNDEF { v } else { r })? }
+    if !enc_ascii(vm.strs[slot(s)].enc) { vm.raise("Encoding::CompatibilityError", "path name must be ASCII-compatible string (${enc_name(vm.strs[slot(s)].enc)}): ${vm.inspect(s)?}")? }
+    if vm.strs[slot(s)].b.contains(0u8) { vm.raise("ArgumentError", "string contains null byte")? }
+    s
+}
+/// rb: File.path/1 File.__path/1
+fn file_path_of(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.want_path(vm.st[a.at + 1])?
+    let r = vm.str_copy(s)
+    vm.strs[slot(r)].cls = 0
+    r
+}
+
+/// Run a call that cannot be polled on a thread of its own and wait for it, so that other Ruby threads go on.
+pub fn Vm.job(mut vm: Vm, op: i32, x: i64, y: i64, data: [u8]) -> (i64, u64) needs { Os } fails { Rb } {
+    let fd = 0i32
+    let j = Sys.job_start(op, x, y, data, mut fd)
+    if j < 0 && j > -4096 { return (j, 0) }
+    let out: u64 = 0
+    try { let _ = vm.wait_fd(fd.to_i64(), POLL_IN, -1)? } catch { Rb { .. } => { let _ = Sys.job_end(j, 1, mut out); fail Rb { n: 0 } } }
+    let r = Sys.job_end(j, 0, mut out)
+    (r, out)
+}
+
+/// Open a path. A pipe with nobody at the other end does not stop other threads.
+fn Vm.sys_open(mut vm: Vm, path: u64, flags: i32, perm: u32) -> i64 needs { Os } fails { Rb } {
+    while true {
+        let p = slot(path)
+        let r = if vm.strands.many && Sys.is_free(flags) == 0 && Sys.is_fifo(vm.strs[p].b) != 0 { let b = vm.strs[p].b.clone(); let (r, _) = vm.job(3, flags.to_i64(), perm.to_i64(), b)?; r } else { Sys.open(vm.strs[p].b, flags, perm) }
+        if 0 - r == Sys.errno_of(4) { vm.note_signals(); vm.poked(true)?; continue }
+        if r < 0 { vm.errno_for(0 - r, "rb_sysopen", path)? }
+        return r
+    }
+    0
+}
+/// rb: IO.sysopen/-2
+fn io_sysopen(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n > 3 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 1..3)")? }
+    let path = vm.want_path(vm.st[a.at + 1])?
+    let how = if a.n > 1 { vm.st[a.at + 2] } else { NIL }
+    let perm = if a.n > 2 && vm.st[a.at + 3] != NIL { vm.want_int(vm.st[a.at + 3])? } else { 438 }
+    let flags = 0i32
+    if how != NIL {
+        let n = if is_int(how) { how } else if kind(how) == K_STR { NIL } else { let r = vm.maybe_call(how, vm.n.to_int)?; if r == UNDEF { NIL } else { r } }
+        if n != NIL { flags = vm.want_i32(n)? } else { let s = vm.want_cstr(how)?; let b = vm.strs[slot(s)].b.clone(); flags = Sys.oflags(vm.mode_from_text(b)?) }
+    }
+    int(vm.sys_open(path, flags, (perm & 4294967295).to_u32())?)
+}
+/// Open a path into an IO object that is new.
+fn Vm.io_open_path(mut vm: Vm, v: u64, path: u64, m: Mode) needs { Os } fails { Rb } {
+    let perm: i64 = if m.perm == NIL { 438 } else { vm.want_int(m.perm)? }
+    let mode = vm.mode_checked(m.mode, m.cv)?
+    let fd = vm.sys_open(path, m.flags, (perm & 4294967295).to_u32())?
+    let f = vm.io_new(v, fd.to_i32(), mode)
+    vm.io_set_conv(f, m.cv)
+    if Sys.unnamed(m.flags) == 0 { let p = vm.str_copy(path); vm.strs[slot(p)].cls = 0; vm.strs[slot(p)].frozen = true; vm.iv_put(v, vm.io.at_path, p) }
+    vm.io_check_tty(f)
+    if mode & M_BOM != 0 { let _ = vm.io_use_bom(f)? }
+}
+/// Open a path as an object of this class.
+/// rb: IO.__open_file/4
+fn io_open_file(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let m = vm.io_mode(vm.st[a.at + 2], vm.st[a.at + 3], vm.st[a.at + 4])?
+    let v = vm.allocate(slot(vm.st[a.at]).to_u32())?
+    vm.hold_on(v)
+    vm.io_open_path(v, vm.st[a.at + 1], m)?
+    v
+}
+/// rb: -File#initialize/-1
+fn file_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let kw = vm.take_kw(a.at + 1)
+    let n = vm.st.len() - a.at - 1
+    if n < 1 || n > 3 { vm.raise("ArgumentError", "wrong number of arguments (given $n, expected 1..3)")? }
+    if vm.io_at(v) != NONE { vm.raise("RuntimeError", "reinitializing File")? }
+    let first = vm.st[a.at + 1]
+    let how = if n > 1 { vm.st[a.at + 2] } else { NIL }
+    let opts = if kw == UNDEF { NIL } else { kw }
+    if n < 3 && kind(first) != K_STR && first != NIL {
+        let fd = if is_int(first) { first } else if first & 3 != 0 || kind(first) == K_FLOAT { let k = vm.want_int(first)?; int(k) } else { let r = vm.maybe_call(first, vm.n.to_int)?; if r == UNDEF { NIL } else { r } }
+        if fd != NIL { vm.io_use_fd(v, fd, how, opts)?; return NIL }
+    }
+    let path = vm.want_path(first)?
+    let m = vm.io_mode(how, if n > 2 { vm.st[a.at + 3] } else { NIL }, opts)?
+    vm.io_open_path(v, path, m)?
+    NIL
+}
+/// rb: -IO#initialize/-1
+fn io_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let kw = vm.take_kw(a.at + 1)
+    let n = vm.st.len() - a.at - 1
+    if n < 1 || n > 2 { vm.raise("ArgumentError", "wrong number of arguments (given $n, expected 1..2)")? }
+    vm.io_use_fd(v, vm.st[a.at + 1], if n > 1 { vm.st[a.at + 2] } else { NIL }, if kw == UNDEF { NIL } else { kw })?
+    NIL
+}
+fn Vm.io_use_fd(mut vm: Vm, v: u64, num: u64, how: u64, opts: u64) needs { Os } fails { Rb } {
+    let m = vm.io_mode(how, UNDEF, opts)?
+    let fd = vm.want_i32(num)?
+    let flags = 0i32
+    let kind = Sys.fd_kind(fd, mut flags)
+    if kind < 0 { vm.errno_for(0 - kind, "", NIL)? }
+    let real = Sys.fmode(flags)
+    let mode = m.mode
+    if m.given == NIL { mode = real } else if ~real & mode & M_BOTH != 0 { vm.errno_for(Sys.errno_of(2), "", NIL)? }
+    let path = NIL
+    if opts != NIL {
+        if vm.opt(opts, "autoclose")? == FALSE { mode = mode | M_KEEP }
+        path = vm.opt_or_nil(opts, "path")?
+        if path != NIL { let s = vm.want_str(path)?; path = vm.str_copy(s); vm.strs[slot(path)].frozen = true }
+    }
+    if vm.io_at(v) != NONE { vm.io_close(v)? }
+    let f = vm.io_new(v, fd, mode)
+    vm.io_set_conv(f, m.cv)
+    vm.iv_put(v, vm.io.at_path, path)
+    vm.io_check_tty(f)
+    if mode & M_BOM != 0 { let _ = vm.io_use_bom(f)? }
+}
+/// The standard three.
+/// rb: IO.__standard/0
+fn io_standard(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let out: Vec<u64> = []
+    let names: [str; 3] = ["<STDIN>", "<STDOUT>", "<STDERR>"]
+    for i in 0..3 {
+        let v = vm.obj_new(vm.io.io)
+        let f = vm.io_new(v, i.to_i32(), if i == 0 { M_READ | M_KEEP } else if i == 1 { M_WRITE | M_KEEP | M_SIGNAL } else { M_WRITE | M_KEEP | M_SYNC })
+        let p = vm.text(names[i])
+        vm.strs[slot(p)].frozen = true
+        vm.iv_put(v, vm.io.at_path, p)
+        vm.io_check_tty(f)
+        out.push(v)
+    }
+    vm.io.stdin = out[0]
+    vm.io.stdout = out[1]
+    vm.io.stderr = out[2]
+    vm.arr_new(move out)
+}
+/// rb: IO.__pipe/0
+fn io_pipe(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let r = 0i32
+    let w = 0i32
+    let n = Sys.pipe(mut r, mut w)
+    if n < 0 { vm.errno_for(0 - n, "", NIL)? }
+    vm.arr_new([int(r.to_i64()), int(w.to_i64())])
+}
+
+/// Look for a byte order mark. Gives the encoding it names, or 0.
+fn Vm.io_bom(mut vm: Vm, f: u64) -> i64 needs { Os } fails { Rb } {
+    if vm.io.files[f].mode & M_READ == 0 { return 0 }
+    let got: Vec<u8> = []
+    let marks: [([u8; 4], u64, str); 5] = [([239, 187, 191, 0], 3, "UTF-8"), ([254, 255, 0, 0], 2, "UTF-16BE"), ([255, 254, 0, 0], 4, "UTF-32LE"), ([255, 254, 0, 0], 2, "UTF-16LE"), ([0, 0, 254, 255], 4, "UTF-32BE")]
+    while got.len() < 4 {
+        // Read on only while some mark still fits.
+        let fits = got.len() == 0
+        for i in 0..5 { let (m, n, _) = marks[i]; if got.len() > 0 && got.len() < n && same_bytes(got, m[0..got.len()]) { fits = true } }
+        if !fits { break }
+        let c = vm.io_byte(f)?
+        if c == NIL { break }
+        got.push(to_int(c).to_u8())
+    }
+    for i in 0..5 {
+        let (m, n, name) = marks[i]
+        if got.len() >= n && same_bytes(got[0..n], m[0..n]) { vm.io_back(f, got[n..got.len()]); return vm.enc_named(name) }
+    }
+    vm.io_back(f, got)
+    0
+}
+fn Vm.io_use_bom(mut vm: Vm, f: u64) -> i64 needs { Os } fails { Rb } {
+    let e = vm.io_bom(f)?
+    if e == 0 { vm.io.files[f].cv.enc2 = NO_ENC; return 0 }
+    let within = if vm.io.files[f].cv.enc2 >= 0 { vm.text.encs[vm.io_enc(f).to_u64()] } else { NIL }
+    // Buffers stay: the bytes after the mark are in them.
+    vm.io_set_enc(f, vm.text.encs[e.to_u64()], within, NIL)?
+    e
+}
+/// rb: IO#set_encoding_by_bom/0
+fn io_by_bom(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.st[a.at])?
+    let cv = vm.io.files[f].cv
+    if vm.io.files[f].mode & M_BIN == 0 { vm.raise("ArgumentError", "ASCII incompatible encoding needs binmode")? }
+    if cv.enc2 >= 0 { vm.raise("ArgumentError", "encoding conversion is set")? }
+    if cv.enc > 0 { vm.raise("ArgumentError", "encoding is set to ${enc_name(cv.enc.to_u8())} already")? }
+    let e = vm.io_use_bom(f)?
+    if e == 0 { NIL } else { vm.text.encs[vm.io.files[f].cv.enc.to_u64()] }
+}
+/// rb: IO#external_encoding/0
+fn io_external(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_made(vm.io_out(vm.st[a.at]))?
+    let cv = vm.io.files[f].cv
+    if cv.enc2 >= 0 { return vm.text.encs[cv.enc2.to_u64()] }
+    if vm.io.files[f].mode & M_WRITE != 0 { return if cv.enc >= 0 { vm.text.encs[cv.enc.to_u64()] } else { NIL } }
+    vm.text.encs[vm.io_enc(f).to_u64()]
+}
+/// rb: IO#internal_encoding/0
+fn io_internal(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_made(vm.io_out(vm.st[a.at]))?
+    if vm.io.files[f].cv.enc2 < 0 { NIL } else { vm.text.encs[vm.io_enc(f).to_u64()] }
+}
+/// rb: IO#set_encoding/-2
+fn io_set_encoding(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let kw = vm.take_kw(a.at + 1)
+    let n = vm.st.len() - a.at - 1
+    if n < 1 || n > 2 { vm.raise("ArgumentError", "wrong number of arguments (given $n, expected 1..2)")? }
+    let f = vm.io_open(vm.st[a.at])?
+    vm.io_set_enc(f, vm.st[a.at + 1], if n > 1 { vm.st[a.at + 2] } else { NIL }, if kw == UNDEF { NIL } else { kw })?
+    vm.st[a.at]
+}
+fn Vm.io_make_binary(mut vm: Vm, v: u64) needs { Os } fails { Rb } {
+    let f = vm.io_open(v)?
+    vm.io.files[f].mode = vm.io.files[f].mode & ~M_TEXT | M_BIN
+    vm.io_set_conv(f, Conv { enc: 0, enc2: NO_ENC, flags: 0, opts: NIL })
+}
+/// rb: IO#binmode/0
+fn io_binmode(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    vm.io_make_binary(v)?
+    let out = vm.io_out(v)
+    if out != v { vm.io_make_binary(out)? }
+    v
+}
+/// rb: IO#binmode?/0
+fn io_is_binmode(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let f = vm.io_open(vm.st[a.at])?; of_bool(vm.io.files[f].mode & M_BIN != 0) }
+
+/// The mode as text, for errors.
+fn mode_text(m: u32) -> str {
+    let kind = if m & M_BIN != 0 { "b" } else if m & M_TEXT != 0 { "t" } else { "" }
+    if m & M_APPEND != 0 { return if m & M_BOTH == M_BOTH { "a$kind+" } else { "a$kind" } }
+    let x = if m & M_EXCL != 0 { "x" } else { "" }
+    if m & M_BOTH == M_READ { return "r$kind" }
+    if m & M_BOTH == M_WRITE { return "w$kind$x" }
+    if m & M_CREATE != 0 { "w$kind+$x" } else { "r$kind+" }
+}
+/// Become another stream.
+/// rb: IO#__reopen_io/1
+fn io_reopen_io(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let w = vm.st[a.at + 1]
+    let f = vm.io_open(v)?
+    let g = vm.io_open(w)?
+    if f == g { return v }
+    let mode = vm.io.files[f].mode
+    let his = vm.io.files[g].mode
+    let fd = vm.io.files[f].fd
+    if mode & M_KEEP != 0 && ((fd == 0 && his & M_READ == 0) || ((fd == 1 || fd == 2) && his & M_WRITE == 0)) {
+        let p = vm.io_path(f)
+        vm.raise("ArgumentError", "${if p == NIL { "" } else { vm.lossy(p) }} can't change access mode from \"${mode_text(mode)}\" to \"${mode_text(his)}\"")?
+    }
+    if mode & M_WRITE != 0 { vm.io_flush_or(f, "io_reopen")? } else { vm.io_settle(f, "io_reopen")? }
+    let at = -1i64
+    if his & M_READ != 0 { vm.io_settle(g, "io_reopen")?; at = Sys.seek(vm.io.files[g].fd, 0, 1) }
+    if his & M_WRITE != 0 { vm.io_flush_or(g, "io_reopen")? }
+    vm.io.files[f].mode = his | mode & M_KEEP
+    vm.io.files[f].pid = vm.io.files[g].pid
+    vm.io.files[f].lineno = vm.io.files[g].lineno
+    let p = vm.io_path(g)
+    if p != NIL || mode & M_KEEP == 0 { vm.iv_put(v, vm.io.at_path, p) }
+    let from = vm.io.files[g].fd
+    if fd != from {
+        let r = Sys.dup2(from, fd)
+        if r < 0 { vm.io_fail(r, "io_reopen", g)? }
+        vm.io_set_fd(f, fd)
+        vm.io.files[f].r.at = 0
+        vm.io.files[f].r.end = 0
+        if his & M_READ != 0 && at >= 0 { let _ = Sys.seek(fd, at, 0); let _ = Sys.seek(from, at, 0) }
+    }
+    if vm.io.files[f].mode & M_BIN != 0 { vm.io.files[f].mode = vm.io.files[f].mode & ~M_TEXT }
+    let c = vm.real_class(w)
+    vm.objs[slot(v)].cls = vm.recast(v, c)
+    v
+}
+/// Give an object another class. Its instance variables move to where that class keeps them.
+fn Vm.recast(mut vm: Vm, v: u64, to: u32) -> u32 {
+    let from = vm.objs[slot(v)].cls
+    if from == to { return to }
+    let names: Vec<(u32, u64)> = []
+    let i: u64 = 0
+    for k in vm.classes[from.to_u64()].shape.keys_view() { let x = vm.iv_get(v, k); if x != UNDEF { names.push((k, x)) }; i = i + 1 }
+    vm.objs[slot(v)].cls = to
+    vm.objs[slot(v)].iv = []
+    for (k, x) in names { vm.iv_put(v, k, x) }
+    to
+}
+/// Become a path.
+/// rb: IO#__reopen_path/3
+fn io_reopen_path(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let path = vm.want_path(vm.st[a.at + 1])?
+    if vm.is_frozen(v) { let _ = vm.frozen_error(v)? }
+    let f = vm.io_at(v)
+    if f == NONE { f = vm.io_new(v, -1, 0) }
+    let how = vm.st[a.at + 2]
+    let opts = vm.st[a.at + 3]
+    let mode = vm.io.files[f].mode
+    let flags = Sys.oflags(mode)
+    if how != NIL || opts != NIL {
+        let m = vm.io_mode(how, UNDEF, opts)?
+        if mode & M_KEEP != 0 && mode & M_BOTH & m.mode != mode & M_BOTH {
+            let p = vm.io_path(f)
+            vm.raise("ArgumentError", "${if p == NIL { "" } else { vm.lossy(p) }} can't change access mode from \"${mode_text(mode)}\" to \"${mode_text(m.mode)}\"")?
+        }
+        vm.io_set_conv(f, m.cv)
+        vm.io.files[f].mode = m.mode
+        flags = m.flags
+    }
+    let p = vm.str_copy(path)
+    vm.strs[slot(p)].frozen = true
+    vm.iv_put(v, vm.io.at_path, p)
+    if vm.io.files[f].fd < 0 { let fd = vm.sys_open(path, flags, 438)?; vm.io_set_fd(f, fd.to_i32()); return v }
+    if vm.io.files[f].mode & M_WRITE != 0 { vm.io_flush_or(f, "rb_io_reopen")? }
+    vm.io.files[f].r.at = 0
+    vm.io.files[f].r.end = 0
+    let fd = vm.sys_open(path, flags, 438)?
+    let r = Sys.dup2(fd.to_i32(), vm.io.files[f].fd)
+    let _ = Sys.close(fd.to_i32())
+    if r < 0 { vm.io_fail(r, "rb_io_reopen", f)? }
+    vm.io_set_fd(f, vm.io.files[f].fd)
+    vm.io_check_tty(f)
+    v
+}
+/// The copy a dup makes: the same file through a descriptor of its own.
+/// rb: -IO#__copy_from/1
+fn io_copy_from(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let w = vm.st[a.at + 1]
+    let g = vm.io_open(w)?
+    if vm.io.files[g].mode & M_WRITE != 0 { vm.io_flush_or(g, "rb_io_flush_raw")? }
+    if vm.io.files[g].mode & M_READ != 0 { vm.io_unread(g)? }
+    let fd = Sys.dup(vm.io.files[g].fd)
+    if fd < 0 { vm.errno_for(0 - fd, "", NIL)? }
+    let f = vm.io_new(v, fd.to_i32(), vm.io.files[g].mode & ~M_KEEP)
+    vm.io.files[f].pid = vm.io.files[g].pid
+    vm.io.files[f].lineno = vm.io.files[g].lineno
+    vm.io.files[f].limit = vm.io.files[g].limit
+    let cv = vm.io.files[g].cv
+    vm.io_set_conv(f, cv)
+    let p = vm.io_path(g)
+    vm.iv_put(v, vm.io.at_path, p)
+    NIL
+}
+
+// ---------- closing ----------
+
+/// Let go of the descriptor. Threads waiting for it are told.
+fn Vm.io_release(mut vm: Vm, f: u64) -> i64 needs { Os } {
+    let fd = vm.io.files[f].fd
+    let keep = vm.io.files[f].mode & M_KEEP != 0 || fd <= 2
+    vm.io.files[f].fd = -1
+    vm.io.files[f].mode = vm.io.files[f].mode & ~M_BOTH
+    for t in 0..vm.strands.threads.len() {
+        let waits = false
+        if vm.strands.threads[t].live && vm.strands.threads[t].parked { for x in vm.strands.threads[t].files { if x >> 32 == fd.to_u64() { waits = true } } }
+        if waits { vm.wake(t) }
+    }
+    vm.io.files[f].r = Buf.new()
+    vm.io.files[f].w = Buf.new()
+    vm.io_drop_reader(f)
+    vm.io_drop_writer(f)
+    if keep { 0 } else { Sys.close(fd) }
+}
+pub fn Vm.io_close(mut vm: Vm, v: u64) needs { Os } fails { Rb } {
+    let out = vm.io_out(v)
+    if out != v { let g = vm.io_at(out); if g != NONE && vm.io.files[g].fd >= 0 { vm.io_finish(g); let _ = vm.io_release(g) } }
+    let f = vm.io_at(v)
+    if f == NONE || vm.io.files[f].fd < 0 { return }
+    let wrong = false
+    let r = 0i64
+    try { vm.io_finish_writer(f)?; if vm.io.files[f].w.left() > 0 { r = vm.io_flush(f)? } } catch { Rb { .. } => { wrong = true } }
+    let e = vm.now
+    // An interrupt while flushing leaves the stream closed all the same.
+    let c = if vm.io.files[f].fd >= 0 { vm.io_release(f) } else { 0 }
+    if wrong { vm.now = e; fail Rb { n: 0 } }
+    if r < 0 { vm.io_fail(r, "rb_io_close", f)? }
+    if c < 0 { let _ = vm.io_fail(c, "rb_io_close", f)? }
+}
+/// Write out what can be written without waiting on other threads or raising: for streams nobody holds any more.
+fn Vm.io_finish(mut vm: Vm, f: u64) needs { Os } {
+    if vm.io.files[f].writer != 0 {
+        let b: [u8; 1024] = [0; 1024]
+        let at: u64 = 0
+        let put: u64 = 0
+        let _ = CConv.convert(vm.io.files[f].writer, [], mut at, mut b, mut put, 0)
+        let had = vm.io.files[f].w.at
+        let end = vm.io.files[f].w.end
+        let all = vm.io.files[f].w.b[had..end].to_vec()
+        all.push_bytes(b[0..put])
+        vm.io.files[f].w = Buf { at: 0, end: all.len(), b: move all }
+    }
+    while vm.io.files[f].w.left() > 0 {
+        let from = vm.io.files[f].w.at
+        let to = vm.io.files[f].w.end
+        let r = Sys.write(vm.io.files[f].fd, [], vm.io.files[f].w.b[from..to], 0, vm.io.files[f].kind)
+        if r == AGAIN { let set: Vec<u64> = [vm.io.files[f].fd.to_u64() << 32 | 4]; let _ = Stacks.wait(mut set, -1); continue }
+        if r == INTR { continue }
+        if r < 0 { break }
+        vm.io.files[f].w.at = from + r.to_u64()
+    }
+}
+/// What only this file holds.
+fn Vm.io_marks(mut vm: Vm) {
+    vm.heap.mark(vm.io.stdin)
+    vm.heap.mark(vm.io.stdout)
+    vm.heap.mark(vm.io.stderr)
+    vm.heap.mark(vm.io.argf_file)
+    vm.heap.mark(vm.io.status)
+    for f in vm.io.files { if f.fd >= 0 { vm.heap.mark(f.cv.opts) } }
+}
+/// Close files whose objects are gone. Called by the collector.
+fn Vm.io_sweep(mut vm: Vm) needs { Os } {
+    for f in 0..vm.io.files.len() {
+        let v = vm.io.files[f].owner
+        if v == NIL || vm.heap.marked(v) { continue }
+        if vm.io.files[f].fd >= 0 { vm.io_finish(f); let _ = vm.io_release(f) }
+        vm.io.files[f].owner = NIL
+        vm.io.spare.push(f.to_u32())
+    }
+}
+/// At the end of the program everything is written out.
+pub fn Vm.flush(mut vm: Vm) needs { Os } {
+    for f in 0..vm.io.files.len() { if vm.io.files[f].owner != NIL && vm.io.files[f].fd >= 0 { vm.io_finish(f) } }
+}
+/// Closes the descriptor. The Ruby side waits for the program a popen started.
+/// rb: IO#__close/0
+fn io_do_close(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.io_close(vm.st[a.at])?; NIL }
+/// rb: IO#closed?/0
+fn io_closed(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let out = vm.io_out(v)
+    if out != v { let g = vm.io_at(out); if g != NONE && vm.io.files[g].fd >= 0 { return FALSE } }
+    let f = vm.io_made(v)?
+    of_bool(vm.io.files[f].fd < 0)
+}
+
+// ---------- about the stream ----------
+
+/// rb: IO#fileno/0 IO#to_i/0
+fn io_fileno(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let f = vm.io_made(vm.st[a.at])?; vm.io_still(f)?; int(vm.io.files[f].fd.to_i64()) }
+/// rb: IO#tty?/0 IO#isatty/0
+fn io_tty(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let f = vm.io_open(vm.st[a.at])?; of_bool(Sys.isatty(vm.io.files[f].fd) != 0) }
+/// rb: IO#pid/0
+fn io_pid(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let f = vm.io_open(vm.st[a.at])?; if vm.io.files[f].pid == 0 { NIL } else { int(vm.io.files[f].pid) } }
+/// rb: IO#__pid=/1
+fn io_set_pid(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let f = vm.io_made(vm.st[a.at])?; vm.io.files[f].pid = to_int(vm.st[a.at + 1]); NIL }
+/// rb: IO#__pid/0
+fn io_get_pid(mut vm: Vm, a: Args) -> u64 { let f = vm.io_at(vm.st[a.at]); if f == NONE { int(0) } else { int(vm.io.files[f].pid) } }
+/// rb: IO#path/0 IO#to_path/0
+fn io_path(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_at(vm.st[a.at])
+    if f == NONE { return NIL }
+    let p = vm.io_path(f)
+    if p == NIL { NIL } else { vm.str_copy(p) }
+}
+/// rb: IO#inspect/0
+fn io_inspect(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let f = vm.io_at(v)
+    if f == NONE { return vm.text(vm.any_to_s(v)) }
+    let b: Vec<u8> = []
+    b.push_bytes("#<${vm.class_name(vm.real_class(v))}:")
+    let p = vm.io_path(f)
+    let shut = vm.io.files[f].fd < 0
+    if p == NIL { b.push_bytes(if shut { "(closed)" } else { "fd ${vm.io.files[f].fd}" }) } else { b.push_bytes(vm.strs[slot(p)].b); if shut { b.push_bytes(" (closed)") } }
+    b.push('>')
+    vm.str_own(move b)
+}
+/// The mode bits, and setting or clearing some.
+/// rb: IO#__mode/2
+fn io_mode_bits(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_made(vm.st[a.at])?
+    vm.io.files[f].mode = vm.io.files[f].mode & ~to_int(vm.st[a.at + 2]).to_u32() | to_int(vm.st[a.at + 1]).to_u32()
+    int(vm.io.files[f].mode.to_i64())
+}
+/// What kind of descriptor: 0 a file, 1 a pipe, 2 a socket, 3 a terminal or device.
+/// rb: IO#__kind/0
+fn io_kind(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let f = vm.io_made(vm.st[a.at])?; int(vm.io.files[f].kind.to_i64()) }
+/// rb: IO#__shutdown/1
+fn io_shutdown(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.st[a.at])?
+    let r = Sys.shutdown(vm.io.files[f].fd, to_int(vm.st[a.at + 1]).to_i32())
+    if r < 0 { vm.io_fail(r, if to_int(vm.st[a.at + 1]) == 0 { "rb_io_close_read" } else { "rb_io_close_write" }, f)? }
+    NIL
+}
+/// Take over another object's file, for a stream whose reading end is closed.
+/// rb: IO#__take_file/1
+fn io_take_file(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_made(vm.st[a.at])?
+    let g = vm.io_made(vm.st[a.at + 1])?
+    vm.io.files[g].pid = vm.io.files[f].pid
+    vm.io.files[f].pid = 0
+    vm.io.files[g].owner = vm.st[a.at]
+    vm.io.files[f].owner = vm.st[a.at + 1]
+    vm.iv_put(vm.st[a.at], vm.io.at_io, int(g.to_i64()))
+    vm.iv_put(vm.st[a.at + 1], vm.io.at_io, int(f.to_i64()))
+    NIL
+}
+/// Wait for events. NIL when the time is up.
+/// rb: IO#__wait/2
+fn io_wait(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.st[a.at])?
+    let ns = vm.st[a.at + 2]
+    let got = vm.io_poll(f, to_int(vm.st[a.at + 1]), if ns == NIL { vm.io.files[f].limit } else { to_int(ns) })?
+    if got == 0 { return NIL }
+    // The other side hanging up and errors count as ready.
+    let r: i64 = (if got & 25 != 0 { 1 } else { 0 }) | (if got & 12 != 0 { 4 } else { 0 }) | (got & 2).to_i64()
+    int(if got & 32 != 0 { r | to_int(vm.st[a.at + 1]) } else { r })
+}
+/// Wait for any of several descriptors, given as number and events by turns. Gives what is ready for each.
+/// rb: IO.__poll/2
+fn io_poll_many(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let list = vm.arrs[slot(vm.st[a.at + 1])].v.clone()
+    let ns = vm.st[a.at + 2]
+    let files: Vec<u64> = []
+    for i in 0..list.len() / 2 { files.push(to_int(list[i * 2]).to_u64() << 32 | to_int(list[i * 2 + 1]).to_u64()) }
+    let end = if ns == NIL { 0 } else { std.sys.Clock.now() + std.num.max(1, to_int(ns)).to_u64() }
+    let t = vm.strands.thread.to_u64()
+    let out: Vec<u64> = []
+    while true {
+        let _ = vm.park(end, files)?
+        out.clear()
+        let any = false
+        for x in vm.strands.threads[t].files { out.push(int((x & 65535).to_i64())); if x & 65535 != 0 { any = true } }
+        vm.strands.threads[t].files.clear()
+        if any || (end != 0 && std.sys.Clock.now() >= end) { break }
+    }
+    while out.len() < files.len() { out.push(int(0)) }
+    vm.arr_new(move out)
+}
+/// The number of the descriptor, below 0 when closed.
+/// rb: IO#__descriptor/0
+fn io_descriptor(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let f = vm.io_made(vm.st[a.at])?; int(vm.io.files[f].fd.to_i64()) }
+/// Bytes the system has waiting.
+/// rb: IO#__unread/0
+fn io_unread_count(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let f = vm.io_open(vm.st[a.at])?; int(std.num.max(0, Sys.unread(vm.io.files[f].fd))) }
+/// Bytes that are read already.
+/// rb: IO#__buffered/0
+fn io_buffered(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let f = vm.io_open(vm.st[a.at])?; int((vm.io.files[f].r.left() + vm.io.files[f].c.left()).to_i64()) }
+/// rb: IO#__limit=/1
+fn io_set_limit(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let f = vm.io_made(vm.st[a.at])?; vm.io.files[f].limit = if vm.st[a.at + 1] == NIL { -1 } else { to_int(vm.st[a.at + 1]) }; NIL }
+/// Check that reading (1) or writing (2) is allowed.
+/// rb: IO#__may/1
+fn io_may(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(if vm.st[a.at + 1] == int(2) { vm.io_out(vm.st[a.at]) } else { vm.st[a.at] })?
+    if vm.st[a.at + 1] == int(1) { vm.io_reads(f)? } else if vm.st[a.at + 1] == int(2) { vm.io_writes(f)? }
+    NIL
+}
+/// rb: IO.try_convert/1
+fn io_try_convert(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.try_io(vm.st[a.at + 1])? }
+/// rb: IO.__want/1
+fn io_want(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.want_io(vm.st[a.at + 1])? }
+/// The mode an open call would give, as [mode bits, flags, permissions]: for popen and pipe, which open by other means.
+/// rb: IO.__mode_of/3
+fn io_mode_of(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let m = vm.io_mode(vm.st[a.at + 1], vm.st[a.at + 2], vm.st[a.at + 3])?
+    vm.arr_new([int(m.mode.to_i64()), int(m.flags.to_i64()), if m.perm == UNDEF { NIL } else { m.perm }])
+}
+/// Use the encodings of a mode and options on a stream that is open.
+/// rb: IO#__mode_from/2
+fn io_mode_from(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_made(vm.st[a.at])?
+    let m = vm.io_mode(vm.st[a.at + 1], UNDEF, vm.st[a.at + 2])?
+    vm.io.files[f].mode = vm.io.files[f].mode & (M_BOTH | M_KEEP | M_SYNC | M_DUPLEX | M_TTY) | m.mode & (M_BIN | M_TEXT)
+    vm.io_set_conv(f, m.cv)
+    NIL
+}
+
+// ---------- fcntl and ioctl ----------
+
+/// rb: IO#__control/3
+fn io_control(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let cmd = vm.want_int(vm.st[a.at + 1])?
+    let arg = vm.st[a.at + 2]
+    let ioctl = truthy(vm.st[a.at + 3])
+    let f = vm.io_open(vm.st[a.at])?
+    let fd = vm.io.files[f].fd
+    let r = 0i64
+    let func = if ioctl { "rb_ioctl" } else { "rb_fcntl" }
+    let s = if arg == NIL || arg == TRUE || arg == FALSE || is_int(arg) { NIL } else { vm.try_str(arg)? }
+    if s == NIL {
+        let n = if arg == NIL || arg == FALSE { 0i64 } else if arg == TRUE { 1 } else { vm.want_int(arg)? }
+        r = if ioctl { Sys.ioctl(fd, cmd.to_u64(), n) } else { Sys.fcntl(fd, cmd.to_i32(), n) }
+    } else {
+        vm.str_writable(s)?
+        // Room for whatever the call writes, and a guard byte after it.
+        let room: u64 = 65536
+        let b = vm.strs[slot(s)].b.clone()
+        let had = b.len()
+        while b.len() < 256 { b.push(0) }
+        if ioctl { while b.len() < room / 4 { b.push(0) } }
+        b.push(17)
+        r = if ioctl { Sys.ioctl_bytes(fd, cmd.to_u64(), mut b) } else { Sys.fcntl_bytes(fd, cmd.to_i32(), mut b) }
+        if b[b.len() - 1] != 17 { vm.raise("ArgumentError", "return value overflowed string")? }
+        let want: u64 = if ioctl && cmd & 4294901760 != 0 { std.num.max(256, (cmd.to_u64() >> 16 & 16383)) } else { 256 }
+        b.truncate(std.num.max(had, want))
+        vm.strs[slot(s)].b = move b
+    }
+    if r < 0 { vm.io_fail(r, func, f)? }
+    // F_SETFL may have changed how it blocks.
+    if !ioctl { vm.io_set_fd(f, fd) }
+    vm.num(r)
+}
+/// rb: IO#close_on_exec?/0
+fn io_cloexec(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let out = vm.io_out(v)
+    if out != v { let g = vm.io_open(out)?; if Sys.cloexec(vm.io.files[g].fd, -1) == 0 { return FALSE } }
+    let f = vm.io_open(v)?
+    let r = Sys.cloexec(vm.io.files[f].fd, -1)
+    if r < 0 { vm.io_fail(r, "rb_io_close_on_exec_p", f)? }
+    of_bool(r != 0)
+}
+/// rb: IO#close_on_exec=/1
+fn io_set_cloexec(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let on = if truthy(vm.st[a.at + 1]) { 1i32 } else { 0i32 }
+    let out = vm.io_out(v)
+    if out != v { let g = vm.io_open(out)?; let _ = Sys.cloexec(vm.io.files[g].fd, on) }
+    let f = vm.io_open(v)?
+    let r = Sys.cloexec(vm.io.files[f].fd, on)
+    if r < 0 { vm.io_fail(r, "rb_io_set_close_on_exec", f)? }
+    NIL
+}
+/// rb: IO#__nonblock/1
+fn io_nonblock(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.st[a.at])?
+    let on = vm.st[a.at + 1]
+    if on != NIL { let r = Sys.nonblock(vm.io.files[f].fd, if truthy(on) { 1 } else { 0 }); if r < 0 { vm.io_fail(r, "rb_io_set_nonblock", f)? } }
+    let flags = 0i32
+    let _ = Sys.fd_kind(vm.io.files[f].fd, mut flags)
+    let free = Sys.is_free(flags) != 0
+    vm.io.files[f].free = free && vm.io.files[f].fd > 2
+    of_bool(free)
+}
+/// rb: IO#__advise/3
+fn io_advise(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.io_out(vm.st[a.at]))?
+    let r = Sys.advise(vm.io.files[f].fd, vm.want_int(vm.st[a.at + 2])?, vm.want_int(vm.st[a.at + 3])?, to_int(vm.st[a.at + 1]).to_i32())
+    vm.num(r)
+}
+/// Copy up to `n` bytes in the kernel. NIL when it has to be done by hand, false when the output is full.
+/// rb: IO.__copy_stream/4
+fn io_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let r = Sys.copy(to_int(vm.st[a.at + 1]).to_i32(), to_int(vm.st[a.at + 2]).to_i32(), to_int(vm.st[a.at + 3]), to_int(vm.st[a.at + 4]).to_u64())
+    if r >= 0 { return int(r) }
+    if 0 - r == Sys.errno_of(0) { return FALSE }
+    if r <= AGAIN { return NIL }
+    if 0 - r == Sys.errno_of(4) { vm.note_signals(); vm.poked(true)?; return int(0) }
+    let s = vm.text("copy_file_range")
+    vm.errno_for(0 - r, "", s)?
+}
+
+// ---------- terminals ----------
+
+/// rb: IO#__winsize/1
+fn io_winsize(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.st[a.at])?
+    let (r, c, x, y) = (0i32, 0i32, 0i32, 0i32)
+    let to = vm.st[a.at + 1]
+    if to != NIL { let v = vm.arrs[slot(to)].v.clone(); r = vm.want_i32(v[0])?; c = vm.want_i32(v[1])?; x = vm.want_i32(v[2])?; y = vm.want_i32(v[3])? }
+    let n = Sys.winsize(vm.io.files[f].fd, mut r, mut c, mut x, mut y, if to == NIL { 0 } else { 1 })
+    if n < 0 { vm.io_fail(n, "", f)? }
+    vm.arr_new([int(r.to_i64()), int(c.to_i64())])
+}
+/// A terminal's settings as a string, or set them.
+/// rb: IO#__termios/1
+fn io_termios(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.st[a.at])?
+    let to = vm.st[a.at + 1]
+    if to == NIL {
+        let b: [u8; 256] = [0; 256]
+        let n = Sys.tty_get(vm.io.files[f].fd, mut b)
+        if n < 0 { vm.io_fail(n, "", f)? }
+        return vm.str_put(move Str { b: b[0..n.to_u64()].to_vec(), enc: BINARY, frozen: true, cls: 0 })
+    }
+    let r = Sys.tty_set(vm.io.files[f].fd, vm.strs[slot(to)].b)
+    if r < 0 { vm.io_fail(r, "", f)? }
+    NIL
+}
+/// rb: IO.__termios_edit/5
+fn io_termios_edit(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let b = vm.strs[slot(vm.st[a.at + 1])].b.clone()
+    Sys.tty_edit(mut b, to_int(vm.st[a.at + 2]).to_i32(), to_int(vm.st[a.at + 3]).to_i32(), to_int(vm.st[a.at + 4]).to_i32(), to_int(vm.st[a.at + 5]).to_i32())
+    vm.str_put(move Str { b: move b, enc: BINARY, frozen: true, cls: 0 })
+}
+/// rb: IO.__termios_echo/1
+fn io_termios_echo(mut vm: Vm, a: Args) -> u64 needs { Os } { of_bool(Sys.tty_echo(vm.strs[slot(vm.st[a.at + 1])].b) != 0) }
+/// rb: IO#__tty_flush/1
+fn io_tty_flush(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let f = vm.io_open(vm.st[a.at])?
+    let r = Sys.tty_flush(vm.io.files[f].fd, to_int(vm.st[a.at + 1]).to_i32())
+    if r < 0 { vm.io_fail(r, "", f)? }
+    vm.st[a.at]
+}
+
+// ---------- globals ----------
+
+/// `$_` lives with the method's locals, as `$~` does.
+pub fn Vm.set_last_line(mut vm: Vm, s: u64) { let e = vm.match_env(); vm.envs[e].line = s }
+/// rb: Kernel#__last_line/0
+fn k_last_line(mut vm: Vm, a: Args) -> u64 { vm.envs[vm.match_env()].line }
+/// rb: Kernel#__last_line=/1
+fn k_set_last_line(mut vm: Vm, a: Args) -> u64 { vm.set_last_line(vm.st[a.at + 1]); NIL }
+
+/// The special variables of this file. UNDEF means it is not one of them.
+pub fn Vm.os_global(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
+    let name = vm.syms[id.to_u64()].clone()
+    if name.len() > 3 && name != "$$FILENAME" { return UNDEF }
+    match name {
+        "$$_" => vm.envs[vm.match_env()].line,
+        "$." => int(vm.io.last_line),
+        "$?" => vm.io.status,
+        "$$$$" => int(Sys.getpid()),
+        "$>" => vm.global_plain("$$stdout"),
+        "$-0" => vm.global_plain("$/"),
+        "$*" => { let id = vm.intern("ARGV"); vm.classes[vm.c.object.to_u64()].consts.lookup(id) ?? NIL },
+        "$<" => { let id = vm.intern("ARGF"); vm.classes[vm.c.object.to_u64()].consts.lookup(id) ?? NIL },
+        "$$FILENAME" => { let id = vm.intern("ARGF"); let v = vm.classes[vm.c.object.to_u64()].consts.lookup(id) ?? NIL; let f = vm.intern("filename"); vm.call(v, f, [], NIL)? },
+        _ => UNDEF,
+    }
+}
+/// Setting one. False when it has no rule here.
+pub fn Vm.set_os_global(mut vm: Vm, id: u32, v: u64) -> bool needs { Os } fails { Rb } {
+    let name = vm.syms[id.to_u64()].clone()
+    if name.len() > 3 && name != "$$FILENAME" && name != "$$stdout" && name != "$$stderr" { return false }
+    match name {
+        "$$_" => { vm.set_last_line(v); true },
+        "$." => { let n = vm.want_i32(v)?; vm.io.last_line = n.to_i64(); vm.io.argf_line = n.to_i64(); true },
+        "$$stdout" | "$>" | "$$stderr" => {
+            let id = vm.intern("write")
+            if !vm.responds(v, id, false)? { vm.raise("TypeError", "${if name == "$$stderr" { "$$stderr" } else { name.clone() }} must have write method, ${vm.class_name(vm.real_class(v))} given")? }
+            let to = vm.intern(if name == "$>" { "$$stdout" } else { name })
+            vm.globals.insert(to, v)
+            true
+        },
+        "$/" | "$-0" | "$," | "$;" | "$-F" | "$\\" => {
+            let any = (name == "$;" || name == "$-F") && kind(v) == K_REGEXP
+            if v != NIL && kind(v) != K_STR && !any { vm.raise("TypeError", "value of $name must be String${if name == "$;" || name == "$-F" { " or Regexp" } else { "" }}")? }
+            if v != NIL { let id = vm.intern("__deprecated"); let t = vm.text("`$name' is deprecated"); let _ = vm.call(vm.main, id, [t], NIL)? }
+            let to = vm.intern(match name { "$-0" => "$/", "$-F" => "$;", _ => name })
+            vm.globals.insert(to, v)
+            true
+        },
+        "$?" | "$$$$" | "$*" | "$<" | "$$FILENAME" => { let _ = vm.raise("NameError", "$name is a read-only variable")?; true },
+        _ => false,
+    }
+}

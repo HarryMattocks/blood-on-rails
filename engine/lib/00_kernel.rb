@@ -135,15 +135,6 @@ module Kernel
     __raise(UncaughtThrowError.new(tag, value, "uncaught throw #{tag.inspect}"))
   end
 
-  def puts(*items) = $stdout.puts(*items)
-  def print(*items) = $stdout.print(*items)
-  def putc(item) = $stdout.putc(item)
-
-  def p(*items)
-    items.each { |item| $stdout.puts(item.inspect) }
-    items.size > 1 ? items : items[0]
-  end
-
   def pp(*items) = p(*items)
   def warn(*messages, uplevel: nil, category: nil)
     return nil if $VERBOSE.nil? || messages.empty?
@@ -188,11 +179,6 @@ module Kernel
     return if was == ":" || $VERBOSE.nil?
 
     Warning.warn("#{was}: warning: previous definition of #{name.split("::").last} was here\n")
-  end
-
-  def printf(format, *args)
-    $stdout.write(format(format, *args))
-    nil
   end
 
   def caller(from = 1, count = (all = true; nil)) = Thread::Backtrace.__cut(Thread::Backtrace.__lines(__trace), from, all ? nil : count)

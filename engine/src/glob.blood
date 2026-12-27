@@ -1,0 +1,457 @@
+/// File.fnmatch and Dir.glob, after CRuby's dir.c.
+namespace rb
+
+const FN_RAW: i64 = 1
+const FN_PATH: i64 = 2
+const FN_DOT: i64 = 4
+const FN_CASE: i64 = 8
+const FN_BRACES: i64 = 16
+const FN_UNSORTED: i64 = 64
+const FN_SKIP_DOT: i64 = 128
+
+/// The byte at `i`, 0 past the end.
+@inline fn gat(b: [u8], i: u64) -> u8 { if i < b.len() { b[i] } else { 0 } }
+@inline fn gstep(e: u8, b: [u8], i: u64) -> u64 needs { CEnc } { if i >= b.len() { i } else { std.num.min(b.len(), i + path_step(e, b, i)) } }
+@inline fn gplain(b: [u8], i: u64, raw: bool) -> u64 { if !raw && gat(b, i) == '\\' { i + 1 } else { i } }
+@inline fn gend(b: [u8], i: u64, path: bool) -> bool { let c = gat(b, i); c == 0 || (path && c == SLASH) }
+fn gsame(a: [u8], i: u64, b: [u8], j: u64, n: u64) -> bool { n <= b.len() - std.num.min(j, b.len()) && i + n <= a.len() && same_bytes(a[i..i + n], b[j..j + n]) }
+@inline fn gup(c: u32) -> u32 { if c >= 97 && c < 123 { c - 32 } else { c } }
+/// The character at `i`. CRuby raises where there is none.
+fn gcode(e: u8, b: [u8], i: u64) -> u32 needs { CEnc } fails { Rb } {
+    if i >= b.len() { return 0 }
+    let n = enc_char(e, b, i)
+    if n <= 0 { fail Rb { n: 0 } }
+    enc_code(e, b, i, n.to_u64())
+}
+/// The set after "[" at `p` against the character at `s`: where the pattern goes on, or 0.
+fn gset(e: u8, pat: [u8], from: u64, b: [u8], s: u64, flags: i64) -> u64 needs { CEnc } fails { Rb } {
+    let p = from
+    let raw = flags & FN_RAW != 0
+    let fold = flags & FN_CASE != 0
+    let ok = false
+    let not = false
+    if p >= pat.len() { return 0 }
+    if pat[p] == '!' || pat[p] == '^' { not = true; p = p + 1 }
+    while gat(pat, p) != ']' {
+        let t1 = gplain(pat, p, raw)
+        if gat(pat, t1) == 0 { return 0 }
+        p = gstep(e, pat, t1)
+        let r = p - t1
+        if p >= pat.len() { return 0 }
+        if pat[p] == '-' && gat(pat, p + 1) != ']' {
+            let t2 = gplain(pat, p + 1, raw)
+            if gat(pat, t2) == 0 { return 0 }
+            p = gstep(e, pat, t2)
+            if ok { continue }
+            if gsame(pat, t1, b, s, r) || gsame(pat, t2, b, s, p - t2) { ok = true; continue }
+            let c = gcode(e, b, s)?
+            let lo = gcode(e, pat, t1)?
+            let hi = gcode(e, pat, t2)?
+            if fold { c = gup(c); lo = gup(lo); hi = gup(hi) }
+            if c < lo || c > hi { continue }
+        } else {
+            if ok { continue }
+            if gsame(pat, t1, b, s, r) { ok = true; continue }
+            if !fold { continue }
+            // CRuby looks at the character after this one.
+            if gup(gcode(e, b, s)?) != gup(gcode(e, pat, p)?) { continue }
+        }
+        ok = true
+    }
+    if ok == not { 0 } else { p + 1 }
+}
+/// Match up to the next slash (with FN_PATH) or to the end. Moves both places.
+fn gpart(e: u8, pat: [u8], mut pi: u64, b: [u8], mut si: u64, flags: i64) -> bool needs { CEnc } fails { Rb } {
+    let raw = flags & FN_RAW != 0
+    let path = flags & FN_PATH != 0
+    let fold = flags & FN_CASE != 0
+    let back = NONE
+    let sback: u64 = 0
+    if flags & FN_DOT == 0 && gat(b, si) == '.' && gat(pat, gplain(pat, pi, raw)) != '.' { return false }
+    while true {
+        let c = gat(pat, pi)
+        let ok = false
+        if c == '*' {
+            while gat(pat, pi) == '*' { pi = pi + 1 }
+            let q = gplain(pat, pi, raw)
+            if gend(pat, q, path) { pi = q; return true }
+            if gend(b, si, path) { return false }
+            back = pi
+            sback = si
+            continue
+        }
+        if c == '?' {
+            if gend(b, si, path) { return false }
+            pi = pi + 1
+            si = gstep(e, b, si)
+            continue
+        }
+        if c == '[' {
+            if gend(b, si, path) { return false }
+            let t = gset(e, pat, pi + 1, b, si, flags)?
+            if t != 0 { pi = t; si = gstep(e, b, si); continue }
+        } else {
+            pi = gplain(pat, pi, raw)
+            if gend(b, si, path) { return gend(pat, pi, path) }
+            if !gend(pat, pi, path) {
+                let n = enc_char(e, pat, pi)
+                if n > 0 {
+                    let r = n.to_u64()
+                    if gsame(pat, pi, b, si, r) { pi = pi + r; si = si + r; continue }
+                    if fold && gup(gcode(e, pat, pi)?) == gup(gcode(e, b, si)?) { pi = pi + r; si = gstep(e, b, si); ok = true }
+                }
+            }
+        }
+        if ok { continue }
+        if back == NONE { return false }
+        pi = back
+        sback = gstep(e, b, sback)
+        si = sback
+    }
+    false
+}
+fn gdeep(b: [u8], i: u64) -> bool { gat(b, i) == '*' && gat(b, i + 1) == '*' && gat(b, i + 2) == SLASH }
+/// Whether a pattern matches a text.
+pub fn name_matches(e: u8, pat: [u8], b: [u8], flags: i64) -> bool needs { CEnc } fails { Rb } {
+    let (p, s) = (0u64, 0u64)
+    if flags & FN_PATH == 0 { return gpart(e, pat, mut p, b, mut s, flags)? }
+    let back = NONE
+    let sback: u64 = 0
+    while true {
+        if gdeep(pat, p) { while gdeep(pat, p) { p = p + 3 }; back = p; sback = s }
+        if gpart(e, pat, mut p, b, mut s, flags)? {
+            while s < b.len() && b[s] != SLASH { s = gstep(e, b, s) }
+            if gat(pat, p) != 0 && s < b.len() { p = p + 1; s = s + 1; continue }
+            if gat(pat, p) == 0 && s >= b.len() { return true }
+        }
+        if back != NONE && !(flags & FN_DOT == 0 && gat(b, sback) == '.') {
+            while sback < b.len() && b[sback] != SLASH { sback = gstep(e, b, sback) }
+            if sback < b.len() { p = back; sback = sback + 1; s = sback; continue }
+        }
+        return false
+    }
+    false
+}
+/// Every pattern that the braces in one stand for. One with a brace that is not closed stands for none.
+fn braces(e: u8, b: [u8], raw: bool, mut out: Vec<Vec<u8>>) needs { CEnc } {
+    let (open, shut) = (NONE, NONE)
+    let nest = 0i64
+    let p: u64 = 0
+    while p < b.len() {
+        if b[p] == '{' { if nest == 0 { open = p }; nest = nest + 1 }
+        if b[p] == '}' && open != NONE { nest = nest - 1; if nest == 0 { shut = p; break } }
+        if b[p] == '\\' && !raw { p = p + 1; if p >= b.len() { break } }
+        p = gstep(e, b, p)
+    }
+    if open == NONE { out.push(b.to_vec()); return }
+    if shut == NONE { return }
+    p = open
+    while p < shut {
+        p = p + 1
+        let t = p
+        nest = 0
+        while p < shut && !(b[p] == ',' && nest == 0) {
+            if b[p] == '{' { nest = nest + 1 }
+            if b[p] == '}' { nest = nest - 1 }
+            if b[p] == '\\' && !raw { p = p + 1; if p == shut { break } }
+            p = gstep(e, b, p)
+        }
+        let one = b[0..open].to_vec()
+        one.push_bytes(b[t..p])
+        one.push_bytes(b[shut + 1..b.len()])
+        braces(e, one, raw, mut out)
+    }
+}
+
+/// rb: File.fnmatch/-3 File.fnmatch?/-3
+fn file_fnmatch(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n > 3 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 2..3)")? }
+    let flags = if a.n > 2 { vm.want_i32(vm.st[a.at + 3])?.to_i64() } else { 0 }
+    let pat = vm.want_cstr(vm.st[a.at + 1])?
+    let path = vm.want_path(vm.st[a.at + 2])?
+    let p = vm.strs[slot(pat)].b.clone()
+    let b = vm.strs[slot(path)].b.clone()
+    let ep = vm.strs[slot(pat)].enc
+    if flags & FN_BRACES != 0 {
+        let all: Vec<Vec<u8>> = []
+        braces(ep, p, flags & FN_RAW != 0, mut all)
+        let mixed = ep != vm.strs[slot(path)].enc
+        if mixed && !enc_ascii(ep) { return FALSE }
+        let far = mixed && !vm.is_ascii(path)
+        for one in all {
+            if far { let high = false; for c in one { if c > 127 { high = true } }; if high { continue } }
+            if vm.matches(ep, one, b, flags)? { return TRUE }
+        }
+        return FALSE
+    }
+    let e = vm.enc_pair(pat, path)
+    if e < 0 { return FALSE }
+    of_bool(vm.matches(e.to_u8(), p, b, flags)?)
+}
+fn Vm.matches(mut vm: Vm, e: u8, pat: [u8], b: [u8], flags: i64) -> bool needs { Os } fails { Rb } {
+    try { name_matches(e, pat, b, flags)? } catch { Rb { .. } => { vm.raise("ArgumentError", "invalid byte sequence in ${enc_name(e)}")?; false } }
+}
+
+// ---------- glob ----------
+
+const G_PLAIN: u8 = 0
+const G_MAGIC: u8 = 1
+const G_BRACE: u8 = 2
+/// "**/"
+const G_DEEP: u8 = 3
+/// The end of a pattern: anything, or only directories when it ends with a slash.
+const G_ALL: u8 = 4
+const G_DIR: u8 = 5
+
+/// What is known of a path.
+const T_UNKNOWN: i32 = 0
+const T_DIR: i32 = 1
+const T_LINK: i32 = 2
+const T_OTHER: i32 = 3
+const T_NONE: i32 = 4
+
+/// One part of a pattern. The next one follows it in the list.
+struct Piece { kind: u8, b: Vec<u8> }
+struct Entry { name: Vec<u8>, kind: i32 }
+pub struct Glob { e: u8, fd: i32, base: u64, pieces: Vec<Piece>, found: Vec<Vec<u8>> }
+
+/// The slash that ends the part at `from`, or the end.
+fn part_end(e: u8, b: [u8], from: u64, raw: bool) -> u64 needs { CEnc } {
+    let i = from
+    let open = false
+    while i < b.len() {
+        let c = b[i]
+        if c == '[' || c == '{' { open = true; i = i + 1; continue }
+        if c == ']' || c == '}' { open = false; i = i + 1; continue }
+        if c == SLASH { if !open { return i }; i = i + 1; continue }
+        if c == '\\' { i = i + 1; if !raw { i = i + 1 }; continue }
+        i = gstep(e, b, i)
+    }
+    b.len()
+}
+fn part_kind(e: u8, b: [u8], from: u64, to: u64, raw: bool) -> u8 needs { CEnc } {
+    let i = from
+    let magic = false
+    while i < to {
+        let c = b[i]
+        if c == '{' { return G_BRACE }
+        if c == '*' || c == '?' || c == '[' { magic = true }
+        if c == '\\' && !raw { i = i + 1; if i >= to { break } }
+        i = gstep(e, b, i)
+    }
+    if magic { G_MAGIC } else { G_PLAIN }
+}
+/// Take a pattern apart. The answer is its first piece.
+fn Glob.add(mut g: Glob, b: [u8], flags: i64) -> u64 needs { CEnc } {
+    let first = g.pieces.len()
+    let raw = flags & FN_RAW != 0
+    let e = g.e
+    let p: u64 = 0
+    let slash = false
+    let deep = false
+    while p < b.len() {
+        if gdeep(b, p) {
+            while gdeep(b, p) { p = p + 3; while gat(b, p) == SLASH { p = p + 1 } }
+            g.pieces.push(Piece { kind: G_DEEP, b: [] })
+            slash = true
+            deep = true
+            continue
+        }
+        let m = part_end(e, b, p, raw)
+        let kind = part_kind(e, b, p, m, raw)
+        // Plain parts in a row are one.
+        if kind == G_PLAIN && !deep { while m < b.len() { let m2 = part_end(e, b, m + 1, raw); if part_kind(e, b, m + 1, m2, raw) != G_PLAIN || m2 >= b.len() { break }; m = m2 } }
+        g.pieces.push(Piece { kind, b: b[p..m].to_vec() })
+        slash = m < b.len()
+        p = if slash { m + 1 } else { m }
+    }
+    g.pieces.push(Piece { kind: if slash { G_DIR } else { G_ALL }, b: [] })
+    first
+}
+fn bare(e: u8, b: [u8], raw: bool) -> Vec<u8> needs { CEnc } {
+    if raw || std.bytes.find_byte(b, 0, b.len(), 92) == b.len() { return b.to_vec() }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '\\' { i = i + 1; if i >= b.len() { break } }
+        let n = gstep(e, b, i)
+        out.push_bytes(b[i..n])
+        i = n
+    }
+    out
+}
+fn joined(path: [u8], slash: bool, name: [u8]) -> Vec<u8> {
+    let b = Vec.with_capacity<u8>(path.len() + name.len() + 1)
+    b.push_bytes(path)
+    if slash { b.push(SLASH) }
+    b.push_bytes(name)
+    b
+}
+/// The path as the system is asked for it: from the open directory when there is one.
+fn Glob.sub(g: Glob, path: [u8]) -> u64 { if g.fd < 0 || g.base == 0 { 0 } else { g.base + if gat(path, g.base) == SLASH { 1 } else { 0 } } }
+fn Vm.glob_kind(mut vm: Vm, g: Glob, path: [u8], follow: bool) -> i32 needs { Os } fails { Rb } {
+    let st: [i64; 20] = [0; 20]
+    let at = std.num.min(g.sub(path), path.len())
+    let r = Sys.stat_at(g.fd, path[at..path.len()], if follow { 1 } else { 0 }, mut st)
+    if r < 0 {
+        if 0 - r != Sys.errno_of(7) && 0 - r != Sys.errno_of(9) { vm.glob_warn(g, path, 0 - r)? }
+        return T_NONE
+    }
+    let k = st[2] & S_KIND
+    if k == 16384 { T_DIR } else if k == 40960 { T_LINK } else { T_OTHER }
+}
+fn Vm.glob_warn(mut vm: Vm, g: Glob, path: [u8], n: i64) needs { Os } fails { Rb } {
+    let name = std.text.from_utf8_lossy(path)
+    vm.caution("$name: ${error_text(n)}")?
+}
+/// Everything that the pieces in `list` match under `path`.
+fn Vm.glob_in(mut vm: Vm, mut g: Glob, path: [u8], slash: bool, known: i32, list: [u64], how: i64) needs { Os } fails { Rb } {
+    let e = g.e
+    let flags = how
+    let kind = known
+    let raw = flags & FN_RAW != 0
+    let (plain, brace, magic, deep, all, dir) = (false, false, false, false, false, false)
+    for at in list {
+        let p = at
+        if g.pieces[p].kind == G_DEEP { deep = true; p = p + 1 }
+        let k = g.pieces[p].kind
+        if k == G_PLAIN { plain = true } else if k == G_BRACE { if !deep || g.pieces[p].b.contains(SLASH) { brace = true } } else if k == G_MAGIC { magic = true } else if k == G_ALL { all = true } else if k == G_DIR { dir = true }
+    }
+    if brace {
+        // Write the rest of the first pattern out again and expand it as a whole.
+        let b: Vec<u8> = []
+        let p = list[0]
+        let some = false
+        while true {
+            let k = g.pieces[p].kind
+            if k == G_ALL { break }
+            if some { b.push(SLASH) }
+            some = true
+            if k == G_DIR { break }
+            if k == G_DEEP { b.push_bytes("**") } else { b.push_bytes(g.pieces[p].b) }
+            p = p + 1
+        }
+        let each: Vec<Vec<u8>> = []
+        braces(e, b, raw, mut each)
+        for one in each {
+            let keep = g.pieces.len()
+            let at = g.add(one, flags)
+            vm.glob_in(mut g, path, slash, kind, [at], flags)?
+            g.pieces.truncate(keep)
+        }
+        return
+    }
+    if path.len() > 0 {
+        if all && kind == T_UNKNOWN { kind = vm.glob_kind(g, path, false)? }
+        if dir && (kind == T_UNKNOWN || kind == T_LINK) { kind = vm.glob_kind(g, path, true)? }
+        let from = g.base + if g.base > 0 && gat(path, g.base) == SLASH { 1 } else { 0 }
+        let sub: [u8] = path[std.num.min(from, path.len())..path.len()]
+        if all && kind != T_NONE { g.found.push(sub.to_vec()) }
+        if dir && kind == T_DIR { g.found.push(joined(sub, slash, [])) }
+    }
+    if kind == T_NONE { return }
+    if magic || deep {
+        let at = std.num.min(g.sub(path), path.len())
+        let d = Sys.opendir_at(g.fd, path[at..path.len()])
+        if d < 0 && d > -4096 {
+            let n = 0 - d
+            if n == Sys.errno_of(7) || n == Sys.errno_of(9) { return }
+            if n == Sys.errno_of(13) { vm.glob_warn(g, path, n)?; return }
+            let p = vm.path_new(path.to_vec(), e)
+            vm.errno_for(n, "glob_func_error", p)?
+        }
+        let entries: Vec<Entry> = []
+        let name: [u8; 1024] = [0; 1024]
+        while true { let k = 0i32; let n = Sys.readdir(d, mut name, mut k); if n < 0 { break }; entries.push(Entry { name: name[0..n.to_u64()].to_vec(), kind: k }) }
+        if Sys.ignores_case(d) != 0 { flags = flags | FN_CASE }
+        let _ = Sys.closedir(d)
+        if flags & FN_UNSORTED == 0 { entries.sort_by(|a: Entry, b: Entry| -> std.Ordering { a.name.cmp(b.name) }) }
+        let skip = flags & FN_SKIP_DOT != 0
+        flags = flags | FN_SKIP_DOT
+        let deep_dots: u64 = if flags & FN_DOT != 0 { 2 } else { 1 }
+        for en in entries {
+            let dots: u64 = 0
+            let was = en.kind
+            if gat(en.name, 0) == '.' {
+                dots = 1
+                if en.name.len() == 1 {
+                    if (deep && flags & FN_DOT == 0) || skip { continue }
+                    dots = 2
+                    was = T_DIR
+                } else if en.name.len() == 2 && en.name[1] == '.' { continue }
+            }
+            let full = joined(path, slash, en.name)
+            if deep && dots < deep_dots && was == T_UNKNOWN { was = vm.glob_kind(g, full, false)? }
+            let next: Vec<u64> = []
+            for q in list {
+                let p = q
+                if g.pieces[p].kind == G_DEEP { if was == T_DIR && dots < deep_dots { next.push(p) }; p = p + 1 }
+                let k = g.pieces[p].kind
+                if k == G_BRACE {
+                    let each: Vec<Vec<u8>> = []
+                    braces(e, g.pieces[p].b, raw, mut each)
+                    for one in each { if vm.matches(e, one, en.name, flags)? { next.push(p + 1); break } }
+                } else if k == G_PLAIN || k == G_MAGIC { if vm.matches(e, g.pieces[p].b, en.name, flags)? { next.push(p + 1) } }
+            }
+            if next.len() > 0 { vm.glob_in(mut g, full, true, was, next, flags)? }
+        }
+    } else if plain {
+        let left: Vec<u64> = []
+        for p in list { left.push(if g.pieces[p].kind == G_PLAIN { p } else { NONE }) }
+        for i in 0..left.len() {
+            if left[i] == NONE { continue }
+            let name = bare(e, g.pieces[left[i]].b, raw)
+            let next: Vec<u64> = [left[i] + 1]
+            for j in i + 1..left.len() { if left[j] != NONE && vm.matches(e, g.pieces[left[j]].b, name, flags)? { next.push(left[j] + 1); left[j] = NONE } }
+            let full = joined(path, slash, name)
+            // Where case does not matter, the name is given as it is on the disk.
+            let real: [u8; 1024] = [0; 1024]
+            let n = Sys.real_name(full, mut real)
+            if n > 0 { full.truncate(less_slashes(e, full, 0, full.len())); let cut = last_slash(e, full, 0, full.len()); full.truncate(if cut == NONE { 0 } else { cut + 1 }); full.push_bytes(real[0..n.to_u64()]) }
+            vm.glob_in(mut g, full, true, T_UNKNOWN, next, flags)?
+        }
+    }
+}
+fn Vm.glob_from(mut vm: Vm, mut g: Glob, pat: [u8], base: [u8], based: bool, flags: i64) needs { Os } fails { Rb } {
+    if gat(pat, 0) == '{' {
+        let each: Vec<Vec<u8>> = []
+        braces(g.e, pat, flags & FN_RAW != 0, mut each)
+        for one in each { vm.glob_from(mut g, one, base, based, flags)? }
+        return
+    }
+    let rooted = gat(pat, 0) == SLASH
+    let start: Vec<u8> = if rooted { [SLASH] } else if based { base.to_vec() } else { [] }
+    g.base = if rooted { 0 } else { start.len() }
+    let keep = g.pieces.len()
+    let at = g.add(pat[if rooted { 1 } else { 0 }..pat.len()], flags)
+    let dirsep = !rooted && based
+    vm.glob_in(mut g, start, dirsep, T_UNKNOWN, [at], flags)?
+    g.pieces.truncate(keep)
+}
+/// The patterns (all checked), the flags, and nil, a path or an open directory to start from.
+/// rb: Dir.__glob/3
+fn dir_glob(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let out = vm.arr_new([])
+    vm.hold_on(out)
+    let flags = vm.want_i32(vm.st[a.at + 2])?.to_i64() & -9
+    let list = vm.arrs[slot(vm.st[a.at + 1])].v.clone()
+    let base = vm.st[a.at + 3]
+    for pat in list {
+        let e = vm.strs[slot(pat)].enc
+        if e == ASCII { e = vm.text.external }
+        if e == ASCII { e = BINARY }
+        let g = Glob { e, fd: -1, base: 0, pieces: [], found: [] }
+        let from: Vec<u8> = []
+        if base != NIL {
+            if kind(base) == K_STR { let _ = vm.enc_same(pat, base)?; from = vm.strs[slot(base)].b.clone() } else {
+                let d = vm.dir_at(base)?
+                g.fd = Sys.dirfd(d).to_i32()
+                from = [46]
+            }
+        }
+        let p = vm.strs[slot(pat)].b.clone()
+        vm.glob_from(mut g, p, from, base != NIL, flags)?
+        for b in g.found { let s = vm.name_new(b.clone(), e)?; vm.arrs[slot(out)].v.push(s) }
+    }
+    out
+}

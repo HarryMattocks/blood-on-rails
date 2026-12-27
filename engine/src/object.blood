@@ -1125,21 +1125,6 @@ fn k_error(mut vm: Vm, a: Args) -> u64 { vm.current_error() }
 /// rb: Kernel#__backtrace/1
 fn k_backtrace(mut vm: Vm, a: Args) -> u64 { let raw = vm.trace_now(true); vm.trace_text(raw) }
 
-/// rb: Kernel#__write/2
-fn k_write(mut vm: Vm, a: Args) -> u64 needs { Os } {
-    let s = slot(vm.st[a.at + 2])
-    if vm.st[a.at + 1] == int(2) { vm.flush(); std.sys.Stdio.write_err_bytes(vm.strs[s].b) ?? () } else {
-        vm.out.push_bytes(vm.strs[s].b)
-        if vm.out.len() > 65536 { vm.flush() }
-    }
-    NIL
-}
-pub fn Vm.flush(mut vm: Vm) needs { Os } {
-    if vm.out.len() == 0 { return }
-    std.sys.Stdio.write_out(vm.out.view_of()) ?? ()
-    vm.out.clear()
-}
-
 /// rb: Kernel#__load/2
 fn k_load(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     // Runs a script the build recorded. The flag says once only.
@@ -1179,7 +1164,7 @@ pub fn Vm.global_get(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
         "$~" => vm.last_match(),
         "$&" | "$`" | "$'" | "$+" => { let c = vm.syms[n.to_u64()].byte(1); vm.match_var(c) },
         "$=" => FALSE,
-        _ => vm.globals.lookup(n) ?? NIL,
+        _ => { let v = vm.os_global(n)?; if v != UNDEF { v } else { vm.globals.lookup(n) ?? NIL } },
     }
 }
 pub fn Vm.global_set(mut vm: Vm, id: u32, v: u64) needs { Os } fails { Rb } {
@@ -1191,7 +1176,7 @@ pub fn Vm.global_set(mut vm: Vm, id: u32, v: u64) needs { Os } fails { Rb } {
         },
         "$&" | "$`" | "$'" | "$+" => { let _ = vm.raise("NameError", "${vm.syms[id.to_u64()]} is a read-only variable")? },
         "$=" => (),
-        _ => { vm.globals.insert(n, v) },
+        _ => { if !vm.set_os_global(n, v)? { vm.globals.insert(n, v) } },
     }
 }
 /// A global without rules of its own.
