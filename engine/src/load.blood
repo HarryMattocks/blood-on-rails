@@ -103,6 +103,7 @@ fn auto_new(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if file == vm.auto_files.len() { vm.auto_files.push(AutoFile { path, by: 0, mutex: NIL }) }
     vm.classes[c].consts.insert(id, AUTO + vm.autos.len() << 8)
     vm.autos.push(Auto { file: file.to_u32(), cls: c.to_u32(), value: UNDEF, spot: NIL, skip: false })
+    vm.fast.const_epoch = vm.fast.const_epoch + 1
     let at = vm.here()
     if at != NIL { vm.classes[c].spots.insert(id, at) }
     TRUE
@@ -129,7 +130,12 @@ fn auto_set_mutex(mut vm: Vm, a: Args) -> u64 { vm.auto_files[vm.autos[to_int(vm
 /// rb: Module.__autoload_by/2
 fn auto_by(mut vm: Vm, a: Args) -> u64 {
     let f = vm.autos[to_int(vm.st[a.at + 1]).to_u64()].file.to_u64()
-    vm.auto_files[f].by = if truthy(vm.st[a.at + 2]) { vm.strands.all[vm.strands.now.to_u64()].serial } else { 0 }
+    let was = vm.auto_files[f].by
+    let now = if truthy(vm.st[a.at + 2]) { vm.strands.all[vm.strands.now.to_u64()].serial } else { 0 }
+    vm.auto_files[f].by = now
+    if was == 0 && now != 0 { vm.fast.auto_loading = vm.fast.auto_loading + 1 }
+    else if was != 0 && now == 0 && vm.fast.auto_loading > 0 { vm.fast.auto_loading = vm.fast.auto_loading - 1 }
+    vm.fast.const_epoch = vm.fast.const_epoch + 1
     NIL
 }
 /// What a file has set is for everybody now.
@@ -147,6 +153,7 @@ fn auto_apply(mut vm: Vm, a: Args) -> u64 {
         }
         vm.autos[i].value = UNDEF
     }
+    vm.fast.const_epoch = vm.fast.const_epoch + 1
     NIL
 }
 /// After the file: whether the constant is there. If not, the promise is gone too.
@@ -157,6 +164,7 @@ fn auto_done(mut vm: Vm, a: Args) -> u64 {
     let v = vm.classes[c].consts.lookup(id) ?? UNDEF
     if v != UNDEF && !is_autoload(v) { return TRUE }
     let _ = vm.classes[c].consts.shift_remove(id)
+    vm.fast.const_epoch = vm.fast.const_epoch + 1
     FALSE
 }
 

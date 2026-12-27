@@ -31,6 +31,7 @@ pub fn Vm.iseq(mut vm: Vm, i: u32) -> u32 needs { Os } {
     let pc: u64 = 0
     while pc < s.code.len() {
         let op = s.code[pc]
+        let at_op = pc
         let kinds = operands(op)
         let kb: [u8] = kinds
         for k in kb {
@@ -44,6 +45,15 @@ pub fn Vm.iseq(mut vm: Vm, i: u32) -> u32 needs { Os } {
                 s.code[pc] = vm.sites.len().to_u32()
                 vm.sites.push(Site { mid, flags: vm.im.calls[c].flags, argc: vm.im.calls[c].argc, keys: move keys, cls: 0, epoch: 0, meth: 0 })
             }
+        }
+        if op == 8 || op == 9 || op == 44 {
+            let sym_id = s.code[at_op + 1]
+            s.code[at_op + 1] = vm.fast.iv_caches.len().to_u32()
+            vm.fast.iv_caches.push(IvCache { name: sym_id, c0: 0, s0: 0, c1: 0, s1: 0 })
+        } else if op == 12 {
+            let sym_id = s.code[at_op + 1]
+            s.code[at_op + 1] = vm.fast.const_caches.len().to_u32()
+            vm.fast.const_caches.push(ConstCache { name: sym_id, epoch: 0, key: 0, lexical: false, val: UNDEF })
         }
         pc = pc + 1
     }
@@ -65,9 +75,12 @@ fn operands(op: u32) -> str {
 }
 
 /// A literal from the image. Strings, arrays and hashes here are shared and frozen; callers copy them.
-pub fn Vm.literal(mut vm: Vm, i: u32) -> u64 needs { Os } {
+@inline pub fn Vm.literal(mut vm: Vm, i: u32) -> u64 needs { Os } {
     let seen = vm.lits[i.to_u64()]
     if seen != UNDEF { return seen }
+    vm.literal_slow(i)
+}
+@inline(never) fn Vm.literal_slow(mut vm: Vm, i: u32) -> u64 needs { Os } {
     let at = vm.im.values[i.to_u64()].to_u64()
     let a = vm.im.at(at + 4)
     let v = match vm.im.at(at) {
@@ -702,12 +715,7 @@ fn Vm.call_site(mut vm: Vm, si: u64, blk_iseq: u32, mode: u8) needs { Os } fails
         vm.dispatch(r, cls, mid, at, argc, kw, blk, flags & (A_FCALL | A_VCALL) != 0)?
         return
     }
-    if vm.sites[si].cls != cls || vm.sites[si].epoch != vm.epoch {
-        vm.sites[si].meth = vm.find(cls, mid, 0)
-        vm.sites[si].cls = cls
-        vm.sites[si].epoch = vm.epoch
-    }
-    let m = vm.sites[si].meth
+    let m = vm.site_lookup(si, cls)
     if m != 0 && vm.methods[m.to_u64()].vis == 0 { vm.apply(m, at, argc, kw, blk, 0)?; return }
     if m == 0 && flags & A_VCALL != 0 {
         // A bare `foo` may have been meant as a local variable. `foo()`, `self.foo` and `send(:foo)` may not.
@@ -903,8 +911,60 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     pc = at + 3
                 },
                 7 => { let v = vm.pop(); vm.flip_put(f.env, a, v); pc = at + 2 },
-                8 => { let v = vm.iv_get(f.me, a); vm.push(if v == UNDEF { NIL } else { v }); pc = at + 2 },
-                9 => { vm.frames[fi].pc = (at + 2).to_u32(); let v = vm.pop(); vm.iv_set(f.me, a, v)?; pc = at + 2 },
+                8 => {
+                    let me = f.me
+                    if kind(me) == K_OBJECT {
+                        let oi = slot(me)
+                        let cls = vm.objs[oi].cls
+                        let ci = a.to_u64()
+                        let ic = vm.fast.iv_caches[ci]
+                        if cls == ic.c0 {
+                            let idx = ic.s0.to_u64()
+                            let v = if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] } else { UNDEF }
+                            vm.st.push(if v == UNDEF { NIL } else { v })
+                            pc = at + 2; continue
+                        }
+                        if cls == ic.c1 {
+                            let idx = ic.s1.to_u64()
+                            let v = if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] } else { UNDEF }
+                            vm.st.push(if v == UNDEF { NIL } else { v })
+                            pc = at + 2; continue
+                        }
+                        let v = vm.iv_get_miss(ci, oi, cls)
+                        vm.st.push(if v == UNDEF { NIL } else { v })
+                        pc = at + 2; continue
+                    }
+                    let v = vm.iv_get(me, vm.fast.iv_caches[a.to_u64()].name)
+                    vm.push(if v == UNDEF { NIL } else { v })
+                    pc = at + 2
+                },
+                9 => {
+                    let me = f.me
+                    if kind(me) == K_OBJECT {
+                        let oi = slot(me)
+                        if !vm.objs[oi].frozen {
+                            let cls = vm.objs[oi].cls
+                            let ci = a.to_u64()
+                            let ic = vm.fast.iv_caches[ci]
+                            let v = vm.pop()
+                            if cls == ic.c0 {
+                                let idx = ic.s0.to_u64()
+                                if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] = v; pc = at + 2; continue }
+                                while vm.objs[oi].iv.len() <= idx { vm.objs[oi].iv.push(UNDEF) }
+                                vm.objs[oi].iv[idx] = v; pc = at + 2; continue
+                            }
+                            if cls == ic.c1 {
+                                let idx = ic.s1.to_u64()
+                                if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] = v; pc = at + 2; continue }
+                                while vm.objs[oi].iv.len() <= idx { vm.objs[oi].iv.push(UNDEF) }
+                                vm.objs[oi].iv[idx] = v; pc = at + 2; continue
+                            }
+                            vm.iv_set_miss(ci, oi, cls, v)
+                            pc = at + 2; continue
+                        }
+                    }
+                    vm.frames[fi].pc = (at + 2).to_u32(); let v = vm.pop(); vm.iv_set(me, vm.fast.iv_caches[a.to_u64()].name, v)?; pc = at + 2
+                },
                 10 => {
                     vm.frames[fi].pc = (at + 2).to_u32()
                     let c = vm.cvar_from(f.cref, a)?
@@ -922,15 +982,29 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     pc = at + 2
                 },
                 12 => {
-                    vm.frames[fi].pc = (at + 2).to_u32()
                     let allow_nil = vm.pop()
                     let from = vm.pop()
                     let lexical = from == NIL && allow_nil == TRUE
+                    let ci = a.to_u64()
+                    let cc = vm.fast.const_caches[ci]
+                    let key = if lexical { f.cref } else if kind(from) == K_CLASS { slot(from).to_u32() } else { 0 }
+                    if cc.epoch == vm.fast.const_epoch && cc.lexical == lexical && cc.key == key && (lexical || kind(from) == K_CLASS) {
+                        vm.st.push(cc.val); pc = at + 2; continue
+                    }
+                    vm.frames[fi].pc = (at + 2).to_u32()
+                    let name = cc.name
                     if !lexical && kind(from) != K_CLASS { vm.raise("TypeError", "${vm.show(from)?} is not a class/module")? }
-                    let v = if lexical { vm.const_find(f.cref, a) } else { vm.const_from(slot(from).to_u32(), a) }
-                    if vm.marked && v != UNDEF { if vm.const_check(if lexical { vm.scope(f.cref) } else { slot(from).to_u32() }, a, lexical)? { v = UNDEF } }
-                    if is_autoload(v) { v = if lexical { vm.const_ready(v, BY_SCOPE, f.cref, a)? } else { vm.const_ready(v, FROM_OUTSIDE, slot(from).to_u32(), a)? } }
-                    if v == UNDEF { v = vm.const_missing(if lexical { vm.scope(f.cref) } else { slot(from).to_u32() }, a)?; vm.hidden = 0 }
+                    let raw = if lexical { vm.const_find(f.cref, name) } else { vm.const_from(key, name) }
+                    let v = raw
+                    let clean = raw != UNDEF && !is_autoload(raw) && vm.fast.auto_loading == 0
+                    if vm.marked && v != UNDEF {
+                        let owner = if lexical { vm.scope(f.cref) } else { key }
+                        if vm.const_flagged(owner, name, C_PRIVATE | C_DEPRECATED) { clean = false }
+                        if vm.const_check(owner, name, lexical)? { v = UNDEF }
+                    }
+                    if is_autoload(v) { v = if lexical { vm.const_ready(v, BY_SCOPE, f.cref, name)? } else { vm.const_ready(v, FROM_OUTSIDE, key, name)? } }
+                    if v == UNDEF { v = vm.const_missing(if lexical { vm.scope(f.cref) } else { key }, name)?; vm.hidden = 0 }
+                    else if clean { vm.fast.const_caches[ci] = ConstCache { name, epoch: vm.fast.const_epoch, key, lexical, val: v } }
                     vm.push(v)
                     pc = at + 2
                 },
@@ -1061,7 +1135,7 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     vm.push(if yes { if r == NIL { TRUE } else { r } } else { NIL })
                     pc = at + 4
                 },
-                44 => { let r = vm.literal(vm.iseqs[s].code[at + 2]); vm.push(if vm.iv_get(f.me, a) == UNDEF { NIL } else { r }); pc = at + 3 },
+                44 => { let r = vm.literal(vm.iseqs[s].code[at + 2]); vm.push(if vm.iv_get(f.me, vm.fast.iv_caches[a.to_u64()].name) == UNDEF { NIL } else { r }); pc = at + 3 },
                 45 => {
                     vm.frames[fi].pc = (at + 2).to_u32()
                     let pattern = vm.pop()
@@ -1113,8 +1187,40 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     pc = at + 3
                 },
                 51 => {
+                    let blk_i = vm.iseqs[s].code[at + 2]
+                    let si = a.to_u64()
+                    let sflags = vm.sites[si].flags
+                    if blk_i == 0 && sflags & (A_SPLAT | A_BLOCK | A_KW | A_KWSPLAT) == 0 && (!vm.refined || vm.crefs[f.cref.to_u64()].uses == 0) {
+                        let argc = vm.sites[si].argc.to_u64()
+                        let at_r = vm.st.len() - 1 - argc
+                        let me = vm.st[at_r]
+                        let cls = vm.class_of(me)
+                        let m = vm.site_lookup(si, cls)
+                        if m != 0 {
+                            let d = vm.methods[m.to_u64()]
+                            if d.vis == 0 {
+                                if d.how == .Reader && argc == 0 {
+                                    vm.st[at_r] = vm.site_reader(si, me, d.a)
+                                    pc = at + 3; continue
+                                }
+                                if d.how == .Writer && argc == 1 {
+                                    let x = vm.st[at_r + 1]
+                                    vm.frames[fi].pc = (at + 3).to_u32()
+                                    vm.site_writer(si, me, d.a, x)?
+                                    vm.st[at_r] = x
+                                    vm.st.truncate(at_r + 1)
+                                    pc = at + 3; continue
+                                }
+                                vm.frames[fi].pc = (at + 3).to_u32()
+                                vm.apply(m, at_r, argc, UNDEF, NIL, 0)?
+                                if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
+                                if vm.fast.bop_epoch != vm.epoch || vm.frames[fi].cref != f.cref { f.cref = vm.frames[fi].cref; bops = vm.bops_for(f.cref) }
+                                pc = at + 3; continue
+                            }
+                        }
+                    }
                     vm.frames[fi].pc = (at + 3).to_u32()
-                    vm.call_site(a.to_u64(), vm.iseqs[s].code[at + 2], 0)?
+                    vm.call_site(si, blk_i, 0)?
                     if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial { break }
                     if vm.fast.bop_epoch != vm.epoch || vm.frames[fi].cref != f.cref { f.cref = vm.frames[fi].cref; bops = vm.bops_for(f.cref) }
                     pc = at + 3

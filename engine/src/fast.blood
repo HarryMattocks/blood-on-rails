@@ -92,12 +92,21 @@ pub const BOP_INT_EQL: u64 = 1u64 << 56
 
 pub struct BopCheck { bit: u64, cls: u32, mid: u32, orig: u32 }
 
+@derive(Copy) pub struct IvCache { name: u32, c0: u32, s0: u32, c1: u32, s1: u32 }
+@derive(Copy) pub struct ConstCache { name: u32, epoch: u32, key: u32, lexical: bool, val: u64 }
+
 pub struct Fast {
     ready: bool = false,
     bop_epoch: u32 = 0,
     bop_flags: u64 = 0,
     bop_all: u64 = 0,
     bop_checks: Vec<BopCheck> = [],
+    /// Constant invalidation epoch and active autoload count.
+    const_epoch: u32 = 1,
+    auto_loading: u32 = 0,
+    /// Inline caches for getinstancevariable/setinstancevariable and getconstant.
+    iv_caches: Vec<IvCache> = [],
+    const_caches: Vec<ConstCache> = [],
     /// Cached hash code (+1, 0 = unset) for frozen string literals, indexed by literal id.
     lit_hash: Vec<u64> = [],
     /// Pre-interned operator names for specializing instructions during decode.
@@ -513,5 +522,152 @@ pub const HASH_SLOW: u64 = 18446744073709551614
         K_ARRAY => vm.arrs[slot(v)].cls == 0,
         K_HASH => vm.hshs[slot(v)].cls == 0,
         _ => false,
+    }
+}
+
+/// 4-entry polymorphic method cache lookup at call site `si`.
+@inline pub fn Vm.site_lookup(mut vm: Vm, si: u64, cls: u32) -> u32 {
+    if vm.sites[si].epoch == vm.epoch {
+        if vm.sites[si].cls == cls { return vm.sites[si].meth }
+        if vm.sites[si].c1 == cls { return vm.sites[si].m1 }
+        if vm.sites[si].c2 == cls { return vm.sites[si].m2 }
+        if vm.sites[si].c3 == cls { return vm.sites[si].m3 }
+        return vm.site_fill_poly(si, cls)
+    }
+    vm.site_fill_reset(si, cls)
+}
+
+@inline(never) fn Vm.site_fill_reset(mut vm: Vm, si: u64, cls: u32) -> u32 {
+    let m = vm.find(cls, vm.sites[si].mid, 0)
+    vm.sites[si].cls = cls
+    vm.sites[si].meth = m
+    vm.sites[si].c1 = 0
+    vm.sites[si].c2 = 0
+    vm.sites[si].c3 = 0
+    vm.sites[si].next = 1
+    vm.sites[si].iv_cls = 0
+    vm.sites[si].epoch = vm.epoch
+    m
+}
+
+@inline(never) fn Vm.site_fill_poly(mut vm: Vm, si: u64, cls: u32) -> u32 {
+    let m = vm.find(cls, vm.sites[si].mid, 0)
+    let slot_n = vm.sites[si].next
+    match slot_n {
+        0 => { vm.sites[si].cls = cls; vm.sites[si].meth = m; vm.sites[si].next = 1 },
+        1 => { vm.sites[si].c1 = cls; vm.sites[si].m1 = m; vm.sites[si].next = 2 },
+        2 => { vm.sites[si].c2 = cls; vm.sites[si].m2 = m; vm.sites[si].next = 3 },
+        _ => { vm.sites[si].c3 = cls; vm.sites[si].m3 = m; vm.sites[si].next = 0 },
+    }
+    m
+}
+
+/// Slow path for cached ivar read on a K_OBJECT: resolve shape slot and populate 2-entry cache.
+@inline(never) pub fn Vm.iv_get_miss(mut vm: Vm, ci: u64, oi: u64, cls: u32) -> u64 {
+    let name = vm.fast.iv_caches[ci].name
+    if vm.classes[cls.to_u64()].shape.lookup(name) is .Some(i) {
+        if vm.fast.iv_caches[ci].c0 == 0 {
+            vm.fast.iv_caches[ci].c0 = cls
+            vm.fast.iv_caches[ci].s0 = i
+        } else {
+            vm.fast.iv_caches[ci].c1 = vm.fast.iv_caches[ci].c0
+            vm.fast.iv_caches[ci].s1 = vm.fast.iv_caches[ci].s0
+            vm.fast.iv_caches[ci].c0 = cls
+            vm.fast.iv_caches[ci].s0 = i
+        }
+        if i.to_u64() < vm.objs[oi].iv.len() { return vm.objs[oi].iv[i.to_u64()] }
+    }
+    UNDEF
+}
+
+/// Slow path for cached ivar write on an unfrozen K_OBJECT: resolve/add shape slot and populate cache.
+@inline(never) pub fn Vm.iv_set_miss(mut vm: Vm, ci: u64, oi: u64, cls: u32, x: u64) {
+    let name = vm.fast.iv_caches[ci].name
+    let c = cls.to_u64()
+    let at = match vm.classes[c].shape.lookup(name) {
+        .Some(i) => i.to_u64(),
+        .None => {
+            let i = vm.classes[c].shape.len()
+            vm.classes[c].shape.insert(name, i.to_u32())
+            i
+        },
+    }
+    if vm.fast.iv_caches[ci].c0 == 0 {
+        vm.fast.iv_caches[ci].c0 = cls
+        vm.fast.iv_caches[ci].s0 = at.to_u32()
+    } else {
+        vm.fast.iv_caches[ci].c1 = vm.fast.iv_caches[ci].c0
+        vm.fast.iv_caches[ci].s1 = vm.fast.iv_caches[ci].s0
+        vm.fast.iv_caches[ci].c0 = cls
+        vm.fast.iv_caches[ci].s0 = at.to_u32()
+    }
+    while vm.objs[oi].iv.len() <= at { vm.objs[oi].iv.push(UNDEF) }
+    vm.objs[oi].iv[at] = x
+}
+
+/// Fast attr_reader via Site ivar slot cache.
+@inline pub fn Vm.site_reader(mut vm: Vm, si: u64, me: u64, iv_name: u32) -> u64 {
+    if kind(me) == K_OBJECT {
+        let oi = slot(me)
+        let cls = vm.objs[oi].cls
+        if vm.sites[si].iv_cls == cls {
+            let idx = vm.sites[si].iv_idx.to_u64()
+            let v = if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] } else { UNDEF }
+            return if v == UNDEF { NIL } else { v }
+        }
+        if vm.classes[cls.to_u64()].shape.lookup(iv_name) is .Some(i) {
+            vm.sites[si].iv_cls = cls
+            vm.sites[si].iv_idx = i
+            let v = if i.to_u64() < vm.objs[oi].iv.len() { vm.objs[oi].iv[i.to_u64()] } else { UNDEF }
+            return if v == UNDEF { NIL } else { v }
+        }
+        return NIL
+    }
+    let r = vm.iv_get(me, iv_name)
+    if r == UNDEF { NIL } else { r }
+}
+
+/// Fast attr_writer via Site ivar slot cache.
+@inline pub fn Vm.site_writer(mut vm: Vm, si: u64, me: u64, iv_name: u32, x: u64) needs { Os } fails { Rb } {
+    if kind(me) == K_OBJECT {
+        let oi = slot(me)
+        if !vm.objs[oi].frozen {
+            let cls = vm.objs[oi].cls
+            if vm.sites[si].iv_cls == cls {
+                let idx = vm.sites[si].iv_idx.to_u64()
+                if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] = x; return }
+                while vm.objs[oi].iv.len() <= idx { vm.objs[oi].iv.push(UNDEF) }
+                vm.objs[oi].iv[idx] = x
+                return
+            }
+            let c = cls.to_u64()
+            let at = match vm.classes[c].shape.lookup(iv_name) {
+                .Some(i) => i.to_u64(),
+                .None => {
+                    let i = vm.classes[c].shape.len()
+                    vm.classes[c].shape.insert(iv_name, i.to_u32())
+                    i
+                },
+            }
+            vm.sites[si].iv_cls = cls
+            vm.sites[si].iv_idx = at.to_u32()
+            while vm.objs[oi].iv.len() <= at { vm.objs[oi].iv.push(UNDEF) }
+            vm.objs[oi].iv[at] = x
+            return
+        }
+    }
+    vm.iv_set(me, iv_name, x)?
+}
+
+/// GC root marking for inline constant caches (stale entries are cleared so dead objects can be collected).
+pub fn Vm.mark_fast(mut vm: Vm) {
+    let ce = vm.fast.const_epoch
+    for i in 0..vm.fast.const_caches.len() {
+        if vm.fast.const_caches[i].epoch == ce {
+            vm.heap.mark(vm.fast.const_caches[i].val)
+        } else {
+            vm.fast.const_caches[i].val = UNDEF
+            vm.fast.const_caches[i].epoch = 0
+        }
     }
 }

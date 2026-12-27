@@ -99,7 +99,9 @@ pub const F_DROP: u8 = 16
 /// `target` is a frame's serial, or 0 for the nearest frame that can take it.
 @derive(Copy) pub struct Pending { kind: Kind, val: u64, target: u64, iseq: u32 }
 
-pub struct Site { mid: u32, flags: u32, argc: u32, keys: Vec<u64>, cls: u32, epoch: u32, meth: u32 }
+pub struct Site { mid: u32, flags: u32, argc: u32, keys: Vec<u64>, cls: u32, epoch: u32, meth: u32,
+    c1: u32 = 0, m1: u32 = 0, c2: u32 = 0, m2: u32 = 0, c3: u32 = 0, m3: u32 = 0, next: u8 = 0,
+    iv_cls: u32 = 0, iv_idx: u32 = 0 }
 
 /// Methods and names the engine itself uses, looked up once.
 pub struct Names {
@@ -259,6 +261,7 @@ fn Vm.spread(vm: Vm, m: u32, mut out: Vec<u32>, below: u32) {
 /// Work out the order methods are looked up in, for a class and everything below it.
 pub fn Vm.relink(mut vm: Vm, id: u32) {
     vm.epoch = vm.epoch + 1
+    vm.fast.const_epoch = vm.fast.const_epoch + 1
     let mro: Vec<u32> = []
     let up = vm.classes[id.to_u64()].up
     let c = vm.classes[id.to_u64()]
@@ -282,7 +285,7 @@ pub fn Vm.relink_users(mut vm: Vm, m: u32) {
     for h in hit { vm.relink(h) }
 }
 
-pub fn Vm.class_of(vm: Vm, v: u64) -> u32 {
+@inline pub fn Vm.class_of(vm: Vm, v: u64) -> u32 {
     if is_int(v) { return vm.c.integer }
     if v & 3 == 2 { return vm.c.float }
     match kind(v) {
@@ -350,6 +353,7 @@ pub fn Vm.singleton(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
     }
     vm.classes[s.to_u64()].single = true
     vm.classes[s.to_u64()].attached = v
+    vm.fast.const_epoch = vm.fast.const_epoch + 1
     if vm.evals.looking { vm.look_again(v, s) }
     s
 }
@@ -391,6 +395,7 @@ pub fn Vm.def(mut vm: Vm, cls: u32, mid: u32, m: Method) -> u32 {
 pub fn Vm.const_set(mut vm: Vm, cls: u32, name: str, v: u64) {
     let id = vm.intern(name)
     vm.classes[cls.to_u64()].consts.insert(id, v)
+    vm.fast.const_epoch = vm.fast.const_epoch + 1
 }
 
 /// A class's full name, or `#<Class:...>`.

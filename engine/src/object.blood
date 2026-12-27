@@ -979,7 +979,7 @@ fn mod_constants(mut vm: Vm, a: Args) -> u64 {
 fn mod_const_remove(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_name(vm.st[a.at + 1])?
     match vm.classes[slot(vm.st[a.at])].consts.shift_remove(id) {
-        .Some(v) => if is_autoload(v) { NIL } else { v },
+        .Some(v) => { vm.fast.const_epoch = vm.fast.const_epoch + 1; if is_autoload(v) { NIL } else { v } },
         .None => vm.raise("NameError", "constant ${vm.class_name(slot(vm.st[a.at]).to_u32())}::${vm.syms[id.to_u64()]} not defined")?,
     }
 }

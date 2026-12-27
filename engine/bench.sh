@@ -2,6 +2,7 @@
 # Benchmark the Blood Ruby engine against CRuby (no YJIT and with YJIT).
 # Usage: ./bench.sh [FILE...]   (default: bench/*.rb test/speed.rb)
 cd "$(dirname "$0")" || exit 1
+. ./snapshot.sh
 out=${BOR_OUT:-$HOME/.local/share/bor/out}
 ruby=${BOR_RUBY:-$HOME/.local/share/mise/installs/ruby/3.3.14/bin/ruby}
 rb="$out/rb"

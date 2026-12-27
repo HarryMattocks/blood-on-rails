@@ -118,6 +118,7 @@ pub fn Vm.const_put(mut vm: Vm, cls: u32, id: u32, v: u64) {
         let at = vm.here()
         if at != NIL { vm.classes[k].spots.insert(id, at) }
     }
+    vm.fast.const_epoch = vm.fast.const_epoch + 1
     if kind(v) == K_CLASS && !vm.classes[slot(v)].named && !vm.classes[slot(v)].single {
         let root = cls == vm.c.object
         // In an anonymous module, a class keeps the first name it got.
@@ -191,6 +192,7 @@ fn mod_mark(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         vm.classes[c].marks.insert(id, if on { was | flag } else { was & (255 - flag) })
     }
     vm.marked = true
+    vm.fast.const_epoch = vm.fast.const_epoch + 1
     NIL
 }
 /// rb: Module#remove_class_variable/1
