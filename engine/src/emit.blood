@@ -625,9 +625,6 @@ fn Comp.gen_node(mut c: Comp, l: u64, n: u64, d: Nd, popped: bool) {
         },
         N_DEFINED => { if !popped { c.gen_defined(l, d, true) } },
         N_POSTEXE => {
-            let k = c.s
-            while (match c.scopes[k].kind { T_BLOCK => true, T_RESCUE => true, T_ENSURE => true, _ => false }) && c.scopes[k].up != 0 { k = c.scopes[k].up }
-            if c.scopes[k].kind == T_METHOD { c.cautions.push((c.nodes[d.b].line, "END in method; use at_exit", false)) }
             let name = c.block_name(c.s)
             let code = c.aside(name, T_BLOCK, line, d.a)
             c.op1(l, line, O_ONCE, code)

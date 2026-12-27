@@ -23,8 +23,8 @@ class Ractor
     undef_method :instance_variable_get rescue nil
   end
 
-  LOCK__ = Thread::Mutex.new
-  CHANGED__ = Thread::ConditionVariable.new
+  LOCK__ = Thread::Mutex.__new
+  CHANGED__ = Thread::ConditionVariable.__new
   @__last = 0
   @__live = 0
 
@@ -200,9 +200,9 @@ class Ractor
     Ractor.__count(1)
     count = args.size
     me = self
-    @__thread = Thread.new do
+    @__thread = Thread.__new do
       Thread.current.__ractor = me
-      given = Array.new(count) { me.__receive }
+      given = Array.__new(count) { me.__receive }
       me.__finish([:value, me.instance_exec(*given, &block)])
     rescue Exception => e
       me.__finish([:error, e])
@@ -297,7 +297,7 @@ class Ractor
     CHANGED__.broadcast
     return entry[1] unless entry[0] == :error
 
-    error = RemoteError.new("thrown by remote Ractor.")
+    error = RemoteError.__new("thrown by remote Ractor.")
     error.instance_variable_set(:@ractor, self)
     raise error, cause: entry[1]
   end

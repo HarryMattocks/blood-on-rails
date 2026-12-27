@@ -111,8 +111,15 @@ fn mod_use(mut vm: Vm, a: Args) -> u64 {
         let c = vm.crefs[f.cref.to_u64()]
         let uses = vm.uses_add(c.uses, list)
         vm.crefs.push(Cref { uses, ..c })
-        vm.frames[i].cref = vm.crefs.len().to_u32() - 1
-        if f.env != NIL { vm.envs[slot(f.env)].cref = vm.crefs.len().to_u32() - 1 }
+        let new = vm.crefs.len().to_u32() - 1
+        vm.frames[i].cref = new
+        if f.env != NIL { vm.envs[slot(f.env)].cref = new }
+        if vm.evals.bound.0 == f.serial {
+            // Text in a binding shares its scope with the code the binding is of, and what runs or waits in there.
+            for k in 0..vm.frames.len() { if vm.frames[k].cref == f.cref { vm.frames[k].cref = new } }
+            for k in 0..vm.envs.len() { if vm.envs[k].cref == f.cref { vm.envs[k].cref = new } }
+            for k in 0..vm.prcs.len() { if vm.prcs[k].cref == f.cref { vm.prcs[k].cref = new } }
+        }
         break
     }
     NIL

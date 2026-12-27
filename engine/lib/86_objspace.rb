@@ -82,7 +82,7 @@ RubyVM::FrozenCore.built_in["objspace.so"] = lambda do
 
     def reachable_objects_from_root = ObjectSpace.__roots.to_h { |name, refs| [name, ObjectSpace.__told(refs)] }.compare_by_identity
 
-    def internal_class_of(object) = InternalObjectWrapper === object ? nil : object.class
+    def internal_class_of(object) = InternalObjectWrapper === object ? nil : Kernel.instance_method(:class).bind_call(object)
 
     def internal_super_of(object)
       raise ArgumentError, "class or module is expected" unless Module === object

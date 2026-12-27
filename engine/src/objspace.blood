@@ -152,7 +152,7 @@ fn Vm.refs_of(mut vm: Vm, v: u64) -> Vec<u64> {
 /// rb: ObjectSpace.__refs/1
 fn os_heap_refs(mut vm: Vm, a: Args) -> u64 {
     let v = vm.st[a.at + 1]
-    if !is_heaped(v) { return NIL }
+    if !is_heaped(v) && kind(v) != K_FLOAT { return NIL }
     vm.split_refs(vm.refs_of(v))
 }
 /// rb: ObjectSpace.__inner_refs/1

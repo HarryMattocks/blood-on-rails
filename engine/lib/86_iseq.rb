@@ -115,7 +115,7 @@ class RubyVM::InstructionSequence
       when Hash
         compile_option.to_h do |name, value|
           to = given[name]
-          [name, name == :debug_level ? (to.nil? ? value : to.to_int) : to == true || to == false ? to : value]
+          [name, name == :debug_level ? (to.nil? ? value : Integer.__int32(to)) : to == true || to == false ? to : value]
         end
       else raise TypeError, "Compile option must be Hash/true/false/nil"
       end
@@ -123,12 +123,12 @@ class RubyVM::InstructionSequence
 
     def __bits(options)
       names = %i[inline_const_cache peephole_optimization tailcall_optimization specialized_instruction operands_unification]
-      names.each_with_index.sum { |name, i| options[name] ? 1 << i : 0 }
+      names.each_with_index.sum { |name, i| options[name] ? 1 << i : 0 } | (options[:debug_frozen_string_literal] ? 32 : 0)
     end
 
     def __make(source, file, path, line, label, options)
       made = __at(RubyVM::FrozenCore.__iseq_compile(source, file, path, line, label, __bits(options), options[:frozen_string_literal]))
-      made.instance_variable_set(:@__lines, source.lines) if RubyVM.keep_script_lines
+      made.instance_variable_set(:@__lines, source.lines.freeze) if RubyVM.keep_script_lines
       made
     end
 
@@ -145,8 +145,8 @@ class RubyVM::InstructionSequence
   def __code = @__code
 
   def eval = RubyVM::FrozenCore.__iseq_eval(@__code)
-  def path = __info[0]
-  def label = __info[2]
+  def path = -__info[0]
+  def label = -__info[2]
   def first_lineno = __info[3]
 
   def absolute_path

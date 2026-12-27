@@ -527,6 +527,7 @@ class Thread
 
         count = count.to_int
         raise ArgumentError, "negative size (#{count})" if count < 0
+        return [] if count == 0
 
         list[from, count]
       end

@@ -1,6 +1,6 @@
 # The part of the coverage library that CRuby has in C; Ruby's own coverage.rb is on top. src/cover.blood counts.
 RubyVM::FrozenCore.built_in["coverage.so"] = lambda do
-  coverage = Module.new do
+  coverage = Module.__new do
     @__state = :idle
     @__mode = nil
 

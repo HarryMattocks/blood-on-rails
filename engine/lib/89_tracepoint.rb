@@ -22,7 +22,7 @@ class TracePoint
     end
 
     def trace(*events, &block)
-      made = new(*events, &block)
+      made = __new(*events, &block)
       made.enable
       made
     end
@@ -225,7 +225,7 @@ module Kernel
     return nil if function.nil?
     raise TypeError, "trace_func needs to be Proc" unless Proc === function
 
-    trace = TracePoint.new(:line, :class, :end, :call, :return, :c_call, :c_return, :raise) do |tp|
+    trace = TracePoint.__new(:line, :class, :end, :call, :return, :c_call, :c_return, :raise) do |tp|
       function.call(tp.event.name.tr("_", "-"), tp.path, tp.lineno, tp.method_id, tp.binding, TracePoint.__plain_class(tp.defined_class))
     end
     RubyVM::FrozenCore.__trace_func = trace
@@ -245,7 +245,7 @@ module Kernel
 
   def untrace_var(name, command = nil)
     name = String.__given(name).to_sym unless Symbol === name
-    raise NameError.new("undefined global variable #{name}", name) unless global_variables.include?(name) || RubyVM::FrozenCore.__watched.key?(name)
+    raise NameError.__new("undefined global variable #{name}", name) unless global_variables.include?(name) || RubyVM::FrozenCore.__watched.key?(name)
 
     list = RubyVM::FrozenCore.__watched[name] || []
     if command.nil?
@@ -278,7 +278,7 @@ class Thread
   end
 
   def __add_trace_func(function)
-    trace = TracePoint.new(:line, :class, :end, :call, :return, :c_call, :c_return, :raise) do |tp|
+    trace = TracePoint.__new(:line, :class, :end, :call, :return, :c_call, :c_return, :raise) do |tp|
       function.call(tp.event.name.tr("_", "-"), tp.path, tp.lineno, tp.method_id, tp.binding, TracePoint.__plain_class(tp.defined_class))
     end
     (@__trace_funcs ||= []) << trace

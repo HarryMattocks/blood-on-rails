@@ -295,6 +295,8 @@ fn Vm.trace_nested(mut vm: Vm, fi: u64, m: u32, me: u64, args: Vec<u64>) needs {
         if name == "const_set" { on_me.push("const_added") }
         if name == "include" { for x in args { each.push((x, "append_features")); each.push((x, "included")) } }
         if name == "prepend" { for x in args { each.push((x, "prepend_features")); each.push((x, "prepended")) } }
+    } else if owner == "BasicObject" {
+        if name == "!=" { on_me.push("==") }
     } else if owner == "IO" {
         if name == "puts" || name == "print" || name == "<<" { on_me.push("write") }
     } else if owner == "Kernel" {

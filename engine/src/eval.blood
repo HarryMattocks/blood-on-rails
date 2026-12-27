@@ -21,6 +21,8 @@ pub struct Evals {
     always: bool, started: bool,
     /// Some scope has a `look`.
     looking: bool,
+    /// The latest frame that was started for text in a binding, and that binding.
+    bound: (u64, u64),
     /// What Coverage counts.
     cover: Counting,
     /// Where objects were made, for objspace.
@@ -38,7 +40,7 @@ pub struct Evals {
     /// TOPLEVEL_BINDING, and the code of the main script, whose variables it takes on.
     top: u64 = NIL, top_code: u32 = NO_NAMES,
 }
-pub fn Evals.new() -> Evals { Evals { comp: .None, past: [], at: Map.new<u64, Vec<u32>>(), reals: Map.new<u32, str>(), always: false, started: false, looking: false, cover: Counting.new(), births: Births.new(), tracing: Tracing.new(), watched: Map.new<u32, bool>(), named: Map.new<u32, bool>() } }
+pub fn Evals.new() -> Evals { Evals { comp: .None, past: [], at: Map.new<u64, Vec<u32>>(), reals: Map.new<u32, str>(), always: false, started: false, looking: false, bound: (0, NIL), cover: Counting.new(), births: Births.new(), tracing: Tracing.new(), watched: Map.new<u32, bool>(), named: Map.new<u32, bool>() } }
 
 /// No code: the `iseq` of an Env whose variables have no names.
 pub const NO_NAMES: u32 = 4294967295
@@ -95,12 +97,14 @@ pub fn Vm.compile_job(mut vm: Vm, src: u64, path: u64, move job: Job) -> u32 nee
     if covered { vm.cover_file(mut c, job, first, own) }
     if job.kind == T_MAIN { vm.evals.data = c.data_at; vm.evals.enc = c.enc }
     let cautions = c.cautions.clone()
+    let read_as = c.enc
     // The state of a flip-flop is that of one eval, so its code is not used for another.
     let once = job.kind == T_EVAL && c.flips > 0 || covered
     if once { vm.evals.flips = vm.evals.flips + c.flips }
     vm.evals.comp = .Some(move c)
     let file = job.path.clone()
     let evaluated = job.kind == T_EVAL
+    let job_kind = job.kind
     let n = vm.evals.past.len().to_u32()
     vm.evals.past.push(Past { job: move job, first: first.to_u32(), count: (vm.im.iseqs.len() - first).to_u32(), skip: 0, lost: false, cautions: cautions.clone() })
     if !once {
@@ -108,6 +112,17 @@ pub fn Vm.compile_job(mut vm: Vm, src: u64, path: u64, move job: Job) -> u32 nee
         let more = same.clone()
         more.push(n)
         vm.evals.at.insert(key, move more)
+    }
+    if job_kind != T_EVAL {
+        let to = vm.script_lines()
+        if to != NIL {
+            let text = vm.str_with(vm.strs[slot(src)].b.clone(), read_as)
+            vm.hold(text)
+            let id = vm.intern("lines")
+            let lines = vm.call(text, id, [], NIL)?
+            vm.hold(lines)
+            vm.hash_put(to, path, lines)?
+        }
     }
     if vm.evals.tracing.wanted & EV_COMPILED != 0 { vm.compiled(src, evaluated, code.to_i64() - 1)? }
     if cautions.len() > 0 { vm.say_cautions(file, cautions)? }
@@ -141,7 +156,7 @@ fn Vm.set_out(mut vm: Vm, mut c: Comp, job: Job, how: Style, told: bool) -> u64 
         around.push([])
     }
     c.frozen = job.frozen == 1
-    c.traced = !told && (vm.evals.traced || truthy(vm.global_plain("$$DEBUG")))
+    c.traced = !told && (job.bits & 32 != 0 || vm.evals.traced || truthy(vm.global_plain("$$DEBUG")))
     c.modes = job.modes
     c.telling = told
     c.spanning = told || c.covering
@@ -152,6 +167,12 @@ fn Vm.set_out(mut vm: Vm, mut c: Comp, job: Job, how: Style, told: bool) -> u64 
 /// In the number of a text's encoding: a full path follows it after a zero byte. Only the compiler has texts like this.
 const REAL: u8 = 128
 
+/// The hash in SCRIPT_LINES__, where a program may ask for the lines of the files it loads, or NIL.
+fn Vm.script_lines(mut vm: Vm) -> u64 {
+    let id = vm.intern("SCRIPT_LINES__")
+    let v = vm.classes[vm.c.object.to_u64()].consts.lookup(id) ?? NIL
+    if kind(v) == K_HASH { v } else { NIL }
+}
 /// Tell a TracePoint about new code.
 fn Vm.compiled(mut vm: Vm, src: u64, evaluated: bool, code: i64) needs { Os } fails { Rb } {
     let to = vm.class_named("TracePoint")
@@ -227,7 +248,7 @@ fn Vm.outer_scope(vm: Vm, mut c: Comp, s: u32) -> Vec<Vec<u8>> {
     if s == NO_NAMES { c.open(T_TOP, 0, 0, c.s, false); return names }
     let q = vm.iseqs[s.to_u64()]
     let name = c.name(vm.im.text(q.name), vm.im.strings[q.name.to_u64()].2.to_u8())
-    c.open(q.kind.to_u64(), name, q.line.to_i64(), c.s, false)
+    c.open(q.kind.to_u64(), name, q.line.to_i32().to_i64(), c.s, false)
     let table: Vec<u64> = []
     for i in 0..q.locals.to_u64() {
         if i >= q.names.len() || q.names[i] == 0 { table.push(c.hide()); continue }
@@ -363,6 +384,7 @@ fn Vm.eval_in(mut vm: Vm, to: u64, src: u64, path: u64, line: i64, at: u64) -> u
     vm.st.truncate(at)
     let e = vm.enter_eval(s, vm.envs[b].up, vm.envs[b].me, vm.envs[b].meth, vm.envs[b].cref, to_int(vm.envs[b].v[B_VIS]).to_u8())
     if vm.iseqs[s.to_u64()].locals > 0 { vm.envs[slot(e)].kept = true; vm.envs[b].up = e }
+    vm.evals.bound = (vm.frames[vm.frames.len() - 1].serial, to)
     MOVED
 }
 
@@ -471,11 +493,11 @@ fn proc_binding(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if p.native == 2 {
         let m = vm.mths[slot(p.val)]
         let d = vm.methods[m.meth.to_u64()]
-        if d.how == .Code { let s = vm.iseq(d.a); return vm.binding_new(NIL, m.me, m.meth, d.cref, s, vm.iseqs[s.to_u64()].line.to_i64(), 0) }
+        if d.how == .Code { let s = vm.iseq(d.a); return vm.binding_new(NIL, m.me, m.meth, d.cref, s, vm.iseqs[s.to_u64()].line.to_i32().to_i64(), 0) }
     }
     if p.native != 0 || vm.in_engine(vm.iseq(p.iseq)) { vm.raise("ArgumentError", "Can't create Binding from C level Proc")? }
     let s = vm.iseq(p.iseq)
-    vm.binding_new(p.env, p.me, p.meth, p.cref, s, vm.iseqs[s.to_u64()].line.to_i64(), 0)
+    vm.binding_new(p.env, p.me, p.meth, p.cref, s, vm.iseqs[s.to_u64()].line.to_i32().to_i64(), 0)
 }
 
 /// rb: Binding#clone/0
@@ -621,7 +643,7 @@ pub fn Vm.file_code(mut vm: Vm, path: str) -> Option<u32> needs { Os } fails { R
 fn Vm.code_of(mut vm: Vm, path: str, first: bool) -> Option<u32> needs { Os } fails { Rb } {
     vm.evals.started = true
     if !first { if vm.asked_code(path)? is .Some(i) { return .Some(vm.iseq(i)) } }
-    if !vm.evals.always && !vm.evals.cover.on { if vm.im.scripts.lookup_str(path) is .Some(s) { return .Some(vm.iseq(s)) } }
+    if !vm.evals.always && !vm.evals.cover.on && vm.script_lines() == NIL { if vm.im.scripts.lookup_str(path) is .Some(s) { return .Some(vm.iseq(s)) } }
     let bytes: Vec<u8> = []
     let found = try { bytes = std.sys.Fs.read(path)?; true } catch { _ => false }
     if !found { return .None }

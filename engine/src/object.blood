@@ -322,7 +322,7 @@ fn Vm.iseq_where(mut vm: Vm, i: u32) -> u64 needs { Os } {
     let s = vm.iseq(i).to_u64()
     if vm.iseqs[s].own { return NIL }
     let path = vm.text(std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s].path)))
-    vm.arr_new([path, int(vm.iseqs[s].line.to_i64())])
+    vm.arr_new([path, int(vm.iseqs[s].line.to_i32().to_i64())])
 }
 
 /// rb: -Kernel#iterator?/0
@@ -824,11 +824,11 @@ fn Vm.accessor(mut vm: Vm, a: Args, read: bool, write: bool) -> u64 needs { Os }
     let m = vm.classes[c.to_u64()].methods.lookup(id) ?? 0
     if m == 0 || vm.global_plain("$$VERBOSE") != TRUE { return }
     let d = vm.methods[m.to_u64()]
-    if d.how == .Gone || d.fwd || d.root != 0 && d.root != id || d.how == now.how && d.a == now.a && d.val == now.val { return }
+    if d.how == .Gone || d.fwd || d.root != 0 || d.how == now.how && d.a == now.a && d.val == now.val { return }
     for (name, x) in vm.classes[c.to_u64()].methods.entries() { let e = vm.methods[x.to_u64()]; if name != id && e.how == d.how && e.a == d.a && e.val == d.val { return } }
     let name = vm.syms[id.to_u64()].clone()
     // CRuby's own `pp` and `irb` only load the library that has the real ones.
-    if (name == "pp" || name == "irb") && vm.is_engines(m) { return }
+    if (name == "pp" || name == "irb") && vm.is_builtin(m) { return }
     vm.warn("method redefined; discarding old $name")?
     let s = match d.how { .Code => d.a, .Proc => vm.prcs[slot(d.val)].iseq, _ => { return } }
     let i = vm.iseq(s)
