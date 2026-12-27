@@ -311,7 +311,8 @@ fn hash_r2k(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 pub fn attr_name(s: str) -> bool {
     if s.len() == 0 || digit(s.byte(0)) { return false }
     let bytes: [u8] = s
-    for b in bytes { if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || digit(b) || b == '_' || b >= 128) { return false } }
+    // 1 starts the engine's private names.
+    for b in bytes { if !(b == 1 || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || digit(b) || b == '_' || b >= 128) { return false } }
     true
 }
 

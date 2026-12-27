@@ -86,6 +86,7 @@ class Pack
   def add(iseq, source = nil, text: source)
     text ||= File.binread(iseq.absolute_path) if iseq.absolute_path && File.exist?(iseq.absolute_path)
     @no_keywords = no_keywords(text, iseq.first_lineno)
+    @own = iseq.path == "<engine>"
     @evaluated = source || iseq.absolute_path.nil?
     key = source ? "eval:#{Digest::SHA1.hexdigest(source)}:#{iseq.path}:#{iseq.first_lineno}" : iseq.absolute_path || iseq.path
     @scripts[string(key)] ||= iseq(iseq.to_a)
@@ -117,6 +118,17 @@ class Pack
       def each(&) = @rows.each_key(&)
     end
 
+    # The bytes of a name. The engine's private ones, `__x`, `@__x` and `X__`, are kept so that no program can write them:
+    # Vm.intern does the same for names in the engine's code.
+    def name(sym)
+      text = sym.name
+      if @own
+        text = text.sub(/\A(@{0,2})__(?!(?:send|id|method|callee|dir)__\z)(?=.)/, "\\1\x01")
+        text = "\x01#{text}" if text.match?(/\A[A-Z]\w*__\z/) || text == "FrozenCore"
+      end
+      string(text)
+    end
+
     def string(s)
       enc = ENCODINGS.fetch(s.encoding)
       @strings.add([s.b.freeze, enc])
@@ -130,7 +142,7 @@ class Pack
       when Integer then v.bit_length < 62 ? [3, *[v].pack("q<").unpack("V2")] : [4, string(v.to_s(16))]
       when Float then [5, *[v].pack("E").unpack("V2")]
       when String then [6, string(v)]
-      when Symbol then [7, string(v.name)]
+      when Symbol then [7, name(v)]
       when Regexp then [8, string(v.source), v.options]
       when Array then v.map { value(_1) }.then { [9, _1.size, *_1] }
       when Hash then v.flat_map { |k, x| [value(k), value(x)] }.then { [10, _1.size / 2, *_1] }
@@ -145,7 +157,7 @@ class Pack
 
     def call(ci)
       kw = ci[:kw_arg] || []
-      @calls.add([ci[:mid] ? string(ci[:mid].name) + 1 : 0, ci[:flag], ci[:orig_argc], kw.size, *kw.map { value(_1) }])
+      @calls.add([ci[:mid] ? name(ci[:mid]) + 1 : 0, ci[:flag], ci[:orig_argc], kw.size, *kw.map { value(_1) }])
     end
 
     # type, name, path, first line, locals, stack, then parameters, local names, code, catch table and lines.
@@ -197,7 +209,7 @@ class Pack
       case kind
       when "n" then Integer(arg) & 0xffffffff
       when "v" then value(arg)
-      when "y" then string(arg.name)
+      when "y" then name(arg)
       when "l" then labels.fetch(arg)
       when "i" then arg ? iseq(arg) + 1 : 0
       when "c" then call(arg)

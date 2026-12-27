@@ -1,8 +1,7 @@
 class NilClass
-  TEXT = "".dup.force_encoding(Encoding::US_ASCII).freeze
-  private_constant :TEXT
+  TEXT__ = "".dup.force_encoding(Encoding::US_ASCII).freeze
 
-  def to_s = TEXT
+  def to_s = TEXT__
   def to_a = []
   def to_h = {}
   def to_i = 0
@@ -25,10 +24,9 @@ class NilClass
 end
 
 class TrueClass
-  TEXT = "true".dup.force_encoding(Encoding::US_ASCII).freeze
-  private_constant :TEXT
+  TEXT__ = "true".dup.force_encoding(Encoding::US_ASCII).freeze
 
-  def to_s = TEXT
+  def to_s = TEXT__
   alias inspect to_s
   def &(other) = other ? true : false
   def |(_other) = true
@@ -37,10 +35,9 @@ class TrueClass
 end
 
 class FalseClass
-  TEXT = "false".dup.force_encoding(Encoding::US_ASCII).freeze
-  private_constant :TEXT
+  TEXT__ = "false".dup.force_encoding(Encoding::US_ASCII).freeze
 
-  def to_s = TEXT
+  def to_s = TEXT__
   alias inspect to_s
   def &(_other) = false
   def |(other) = other ? true : false

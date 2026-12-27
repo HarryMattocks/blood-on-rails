@@ -212,7 +212,24 @@ pub fn Vm.to_big(vm: Vm, v: u64) -> std.bigint.BigInt { if is_int(v) { std.bigin
 
 // ---------- names ----------
 
+/// The symbol for a name in the engine's own code. One that starts with `__` is a private name, which no program can write.
 pub fn Vm.intern(mut vm: Vm, s: str) -> u32 {
+    if s.len() > 2 && (s.byte(0) == '_' || s.byte(0) == '@') || s == "FrozenCore" { let own = own_name(s); return vm.name_id(own) }
+    vm.name_id(s)
+}
+/// `__x` as `\u{1}x`, except what Ruby itself has under such a name. pack.rb does the same for the library.
+fn own_name(s: str) -> str {
+    if s == "FrozenCore" { return "\u{1}FrozenCore" }
+    let at: u64 = if s.starts_with("@@") { 2 } else if s.byte(0) == '@' { 1 } else { 0 }
+    let rest = s[at..s.len()]
+    if !rest.starts_with("__") || rest == "__send__" || rest == "__id__" || rest == "__method__" || rest == "__callee__" || rest == "__dir__" { return s.clone() }
+    "${s[0..at]}\u{1}${rest[2..rest.len()]}"
+}
+/// Whether a name is one of the engine's private ones.
+pub fn is_own_name(s: str) -> bool { s.len() > 0 && (s.byte(0) == 1 || s.byte(0) == '@' && s.len() > 1 && s.byte(1) == 1) }
+
+/// The symbol for a name that comes from a program.
+pub fn Vm.name_id(mut vm: Vm, s: str) -> u32 {
     if vm.sym_ids.lookup_str(s) is .Some(id) { return id }
     let id = vm.syms.len().to_u32()
     vm.syms.push(s.clone())
@@ -441,7 +458,7 @@ pub fn Vm.iv_get(vm: Vm, v: u64, name: u32) -> u64 {
 }
 
 pub fn Vm.iv_set(mut vm: Vm, v: u64, name: u32, x: u64) needs { Os } fails { Rb } {
-    if vm.is_frozen(v) && !(vm.syms[name.to_u64()].starts_with("@__") && vm.is_a(v, vm.class_named("Thread"))) {
+    if vm.is_frozen(v) && !(is_own_name(vm.syms[name.to_u64()]) && vm.is_a(v, vm.class_named("Thread"))) {
         // A frozen thread still runs, so the engine's own notes on it go on changing.
         vm.frozen_error(v)?
     }

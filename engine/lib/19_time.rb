@@ -2,12 +2,12 @@
 class Time
   include Comparable
 
-  UTC = __ascii("UTC")
-  CTIME = __ascii("%a %b %e %T %Y")
-  IN_UTC = __ascii("%Y-%m-%d %H:%M:%S UTC")
-  IN_ZONE = __ascii("%Y-%m-%d %H:%M:%S %z")
-  PLAIN = __ascii("%Y-%m-%d %H:%M:%S")
-  COMMON_YEARS = [
+  UTC__ = __ascii("UTC")
+  CTIME__ = __ascii("%a %b %e %T %Y")
+  IN_UTC__ = __ascii("%Y-%m-%d %H:%M:%S UTC")
+  IN_ZONE__ = __ascii("%Y-%m-%d %H:%M:%S %z")
+  PLAIN__ = __ascii("%Y-%m-%d %H:%M:%S")
+  COMMON_YEARS__ = [
     [2034, 2035, 2036, 2031, 2032, 2027, 2033],
     [2026, 2027, 2033, 2034, 2035, 2030, 2031],
     [2026, 2032, 2033, 2034, 2035, 2030, 2036],
@@ -21,8 +21,7 @@ class Time
     [2026, 2032, 2033, 2034, 2035, 2030, 2036],
     [2030, 2036, 2026, 2032, 2033, 2034, 2035]
   ].freeze
-  LEAP_FEBRUARIES = [2032, 2016, 2028, 2012, 2024, 2036, 2020].freeze
-  private_constant :COMMON_YEARS, :LEAP_FEBRUARIES, :UTC, :CTIME, :IN_UTC, :IN_ZONE, :PLAIN
+  LEAP_FEBRUARIES__ = [2032, 2016, 2028, 2012, 2024, 2036, 2020].freeze
 
   class << self
     def now(in: (none = true; nil))
@@ -49,7 +48,7 @@ class Time
 
     def __utc(*args)
       year, fields, sub = __given(args)
-      __make(__epoch(year, fields) * 1_000_000_000 + sub, 1, 0, UTC)
+      __make(__epoch(year, fields) * 1_000_000_000 + sub, 1, 0, UTC__)
     end
 
     def __local_time(*args)
@@ -222,7 +221,7 @@ class Time
       else
         mon = fields >> 22 & 15
         wday = __fields(__second(year % 400, mon << 22 | 1 << 17, 0))[1] >> 26 & 7
-        like = mon == 2 && __leap?(year) ? LEAP_FEBRUARIES[wday] : COMMON_YEARS[mon - 1][wday]
+        like = mon == 2 && __leap?(year) ? LEAP_FEBRUARIES__[wday] : COMMON_YEARS__[mon - 1][wday]
         found = __local(__second(like, fields, 0))
       end
       return [0, 0, "UTC"] unless found
@@ -624,7 +623,7 @@ class Time
     return self if __mode == 1
 
     @__mode = 1
-    __set(nil, nil, 1, 0, UTC)
+    __set(nil, nil, 1, 0, UTC__)
     self
   end
 
@@ -735,7 +734,7 @@ class Time
 
   def zone
     @__tm || __fill
-    return UTC.dup if @__mode == 1
+    return UTC__.dup if @__mode == 1
 
     String === @__zone ? @__zone.dup : @__zone
   end
@@ -900,14 +899,14 @@ class Time
     __strftime(format, true)
   end
 
-  def ctime = __strftime(CTIME, false)
+  def ctime = __strftime(CTIME__, false)
   alias asctime ctime
 
-  def to_s = __strftime(__mode == 1 ? IN_UTC : IN_ZONE, false)
+  def to_s = __strftime(__mode == 1 ? IN_UTC__ : IN_ZONE__, false)
 
   def inspect
     ns = __ns
-    text = __strftime(PLAIN, false)
+    text = __strftime(PLAIN__, false)
     sub = ns % 1_000_000_000
     if Rational === sub
       text << " " << Rational(sub, 1_000_000_000).to_s

@@ -170,8 +170,8 @@ class Hash
   def __merge(*others)
     others.each do |other|
       __to_hash(other).each_pair do |k, v|
-        old = __find(k, NONE)
-        if NONE.equal?(old) then store(k, v)
+        old = __find(k, NONE__)
+        if NONE__.equal?(old) then store(k, v)
         else
           __walk
           begin
@@ -185,8 +185,7 @@ class Hash
     end
     self
   end
-  NONE = Object.new.freeze
-  private_constant :NONE
+  NONE__ = Object.new.freeze
 
   def transform_values(&block)
     return to_enum(:transform_values) { size } unless block
@@ -222,8 +221,8 @@ class Hash
 
   def __rename(key, names)
     if names
-      found = names.__find(key, NONE)
-      return found unless NONE.equal?(found)
+      found = names.__find(key, NONE__)
+      return found unless NONE__.equal?(found)
     end
     block_given? ? yield : key
   end

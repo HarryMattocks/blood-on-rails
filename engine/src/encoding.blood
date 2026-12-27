@@ -354,7 +354,7 @@ pub fn Vm.intern_str(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
 /// The same for bytes already looked at. ASCII text is one symbol whatever its encoding.
 pub fn Vm.intern_bytes(mut vm: Vm, move b: Vec<u8>, e: u8) -> u32 {
     let t = std.text.from_utf8_lossy(b)
-    if e == UTF8 || (enc_ascii(e) && std.bytes.is_ascii(b)) { return vm.intern(t) }
+    if e == UTF8 || (enc_ascii(e) && std.bytes.is_ascii(b)) { return vm.name_id(t) }
     let key = "$e:${std.text.to_hex(b)}"
     if vm.text.odd_ids.lookup_str(key) is .Some(id) { return id }
     // `syms` holds only what error messages show.

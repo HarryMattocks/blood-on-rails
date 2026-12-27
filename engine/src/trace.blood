@@ -20,7 +20,7 @@ fn Vm.note_builtin(vm: Vm, m: u32, mut out: Vec<u64>) {
     if m == 0 { return }
     let d = vm.methods[m.to_u64()]
     let name: str = vm.syms[d.name.to_u64()]
-    if d.owner == vm.c.proc || name.starts_with("__") || d.name == vm.n.method_missing || name == "send" { return }
+    if d.owner == vm.c.proc || is_own_name(name) || d.name == vm.n.method_missing || name == "send" { return }
     if out.len() == 0 && (name == "raise" || name == "fail") { return }
     let e = at_builtin(m)
     if out.len() > 0 && out[out.len() - 1] == e { return }

@@ -9,7 +9,7 @@ module Etc
   Group.instance_variable_set(:@__group, true)
 
   # Going through all users or all groups.
-  module Entries
+  module Entries__
     include Enumerable
 
     def each(&block)
@@ -57,9 +57,8 @@ module Etc
       __made(Process.__entry(@__group, 0, id)) or raise ArgumentError, "can't find #{@__group ? "group" : "user"} for #{id}"
     end
   end
-  private_constant :Entries
-  Passwd.extend(Entries)
-  Group.extend(Entries)
+  Passwd.extend(Entries__)
+  Group.extend(Entries__)
 
   class << self
     def getlogin = Process.__login

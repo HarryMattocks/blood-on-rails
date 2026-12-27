@@ -296,7 +296,7 @@ fn Moment.to_tm(m: Moment) -> Tm {
 fn time_utc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let m = match vm.plain_date(a.at + 1, a.n) { .Some(x) => x, .None => { return vm.in_ruby(a, "__utc")? } }
     let t = vm.obj_new(slot(vm.st[a.at]).to_u32())
-    let name = vm.intern("UTC")
+    let name = vm.intern("\u{1}UTC__")
     let zone = vm.classes[vm.c.time.to_u64()].consts.lookup(name) ?? NIL
     vm.time_put(t, vm.num(vm.second_utc(m.year, m.tm, 0) * NANO), int(MODE_UTC), int(0), zone)
     t

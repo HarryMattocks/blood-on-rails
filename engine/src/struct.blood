@@ -120,7 +120,7 @@ fn struct_setup(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         vm.classes[c].shape.insert(iv, i.to_u32())
         vm.def(id, mid, Method { how: .Reader, a: iv, val: 0, owner: id, name: mid, vis: 0, cref: 0, arity: 0 })
         if !data {
-            let w = vm.intern("$name=")
+            let w = vm.name_id("$name=")
             vm.def(id, w, Method { how: .Writer, a: iv, val: 0, owner: id, name: w, vis: 0, cref: 0, arity: 1 })
         }
     }

@@ -188,7 +188,7 @@ fn Vm.class_at(mut vm: Vm, path: str) -> u32 needs { Os } fails { Rb } {
         let whole = true
         if i < b.len() { if i + 1 < b.len() && b[i + 1] == ':' { i = i + 2 } else { whole = false } }
         let v = UNDEF
-        if whole { let id = vm.intern(path[from..to].clone()); v = vm.const_lookup(at, id, false, false)? }
+        if whole { let id = vm.name_id(path[from..to].clone()); v = vm.const_lookup(at, id, false, false)? }
         if v == UNDEF { vm.raise("ArgumentError", "undefined class/module ${path[0..i]}")? }
         if kind(v) != K_CLASS { vm.raise("TypeError", "$path does not refer to class/module")? }
         at = slot(v).to_u32()
@@ -196,7 +196,7 @@ fn Vm.class_at(mut vm: Vm, path: str) -> u32 needs { Os } fails { Rb } {
     at
 }
 fn Vm.dump_class_symbol(mut vm: Vm, mut d: Dump, cls: u32) needs { Os } fails { Rb } {
-    let id = match d.paths.lookup(cls) { .Some(id) => id, .None => { let path = vm.dump_path(cls)?; let id = vm.intern(path); d.paths.insert(cls, id); id } }
+    let id = match d.paths.lookup(cls) { .Some(id) => id, .None => { let path = vm.dump_path(cls)?; let id = vm.name_id(path); d.paths.insert(cls, id); id } }
     vm.dump_symbol(mut d, id)?
 }
 
@@ -205,7 +205,7 @@ fn Vm.dump_extended(mut vm: Vm, mut d: Dump, v: u64) needs { Os } fails { Rb } {
     let c = vm.class_of(v)
     if !vm.classes[c.to_u64()].single { return }
     let own = vm.classes[c.to_u64()].methods.len() > 0
-    for k in vm.classes[c.to_u64()].iv.keys() { if !vm.syms[k.to_u64()].starts_with("@__") { own = true } }
+    for k in vm.classes[c.to_u64()].iv.keys() { if !is_own_name(vm.syms[k.to_u64()]) { own = true } }
     if own { vm.raise("TypeError", "singleton can't be dumped")? }
     let real = vm.real_class(v)
     let front = vm.classes[c.to_u64()].prepends.len() > 0
@@ -217,7 +217,7 @@ fn Vm.dump_extended(mut vm: Vm, mut d: Dump, v: u64) needs { Os } fails { Rb } {
         let path = vm.class_name(m)
         vm.dump_byte(mut d, 'e')?
         vm.dump_named("class", path)?
-        let id = vm.intern(path)
+        let id = vm.name_id(path)
         vm.dump_symbol(mut d, id)?
     }
 }
@@ -292,7 +292,7 @@ fn Vm.dump_sealed(vm: Vm, v: u64) -> bool {
     let o = vm.objs[slot(v)]
     if vm.classes[o.cls.to_u64()].mro.contains(vm.c.exception) || vm.enc_of(v) >= 0 { return false }
     for (name, i) in vm.classes[o.cls.to_u64()].shape.entries() {
-        if i.to_u64() < o.iv.len() && o.iv[i.to_u64()] != UNDEF && vm.syms[name.to_u64()].starts_with("@__") { return true }
+        if i.to_u64() < o.iv.len() && o.iv[i.to_u64()] != UNDEF && is_own_name(vm.syms[name.to_u64()]) { return true }
     }
     false
 }
@@ -326,7 +326,8 @@ fn Vm.dump_sealed(vm: Vm, v: u64) -> bool {
         let x = vm.objs[slot(v)].iv[i.to_u64()]
         if x == UNDEF { continue }
         let s = vm.syms[name.to_u64()].clone()
-        if !s.starts_with("@__") { list.push((name, x)); continue }
+        if !is_own_name(s) { list.push((name, x)); continue }
+        s = "@__${s[2..s.len()]}"
         if name == vm.n.at_trace || name == vm.n.at_backtrace || name == vm.n.at_cause || name == given || name == plain || s == "@__caused" || s == "@__locations" { continue }
         if s == "@__receiver" && (names || vm.is_a(v, vm.class_named("FrozenError"))) { continue }
         if late && (s == "@__args" || s == "@__private") { continue }

@@ -249,7 +249,7 @@ fn Vm.param_list(mut vm: Vm, list: [(str, str)]) -> u64 {
     for i in 0..list.len() {
         let (how, name) = list[i]
         let one: Vec<u64> = [sym(vm.intern(how))]
-        if name == "\0" { one.push(NIL) } else if name.len() > 0 { one.push(sym(vm.intern(name))) }
+        if name == "\0" { one.push(NIL) } else if name.len() > 0 { one.push(sym(vm.name_id(name))) }
         out.push(vm.arr_new(move one))
     }
     vm.arr_new(move out)
@@ -479,7 +479,7 @@ fn Vm.ivars(vm: Vm, v: u64) -> Vec<u32> {
         K_CLASS => { for k in vm.classes[slot(v)].iv.keys() { out.push(k) } },
         _ => if vm.extra.get_view(v) is .Some(m) { for k in m.keys() { out.push(k) } },
     }
-    out.retain { n => !vm.syms[n.to_u64()].starts_with("@__") }
+    out.retain { n => !is_own_name(vm.syms[n.to_u64()]) }
     out
 }
 
@@ -619,7 +619,7 @@ fn Vm.names_of(mut vm: Vm, from: [u32], vis: u8) -> u64 {
             if seen.contains(name) { continue }
             seen.insert(name, true)
             let d = vm.methods[m.to_u64()]
-            if d.how == .Gone || vm.syms[name.to_u64()].starts_with("__") && vm.syms[name.to_u64()] != "__send__" && vm.syms[name.to_u64()] != "__id__" { continue }
+            if d.how == .Gone || is_own_name(vm.syms[name.to_u64()]) { continue }
             if d.vis == vis || (vis == 4 && d.vis != 1) { out.push(sym(name)) }
         }
     }
@@ -766,9 +766,9 @@ fn Vm.accessor(mut vm: Vm, a: Args, read: bool, write: bool) -> u64 needs { Os }
         let name = vm.syms[id.to_u64()].clone()
         if !attr_name(name) { vm.name_error("invalid attribute name `$name'", id, vm.st[a.at])? }
         vm.may_change(c)?
-        let iv = vm.intern("@$name")
+        let iv = vm.name_id("@$name")
         if read { vm.def(c, id, Method { how: .Reader, a: iv, val: 0, owner: c, name: id, vis, cref: 0, arity: 0 }); out.push(sym(id)); vm.added(c, id)? }
-        if write { let w = vm.intern("$name="); vm.def(c, w, Method { how: .Writer, a: iv, val: 0, owner: c, name: w, vis, cref: 0, arity: 1 }); out.push(sym(w)); vm.added(c, w)? }
+        if write { let w = vm.name_id("$name="); vm.def(c, w, Method { how: .Writer, a: iv, val: 0, owner: c, name: w, vis, cref: 0, arity: 1 }); out.push(sym(w)); vm.added(c, w)? }
     }
     vm.arr_new(move out)
 }
@@ -908,7 +908,7 @@ fn Vm.const_path(mut vm: Vm, v: u64, me: u64) -> Vec<u32> needs { Os } fails { R
     let i: u64 = 0
     for part in whole.split("::") {
         if !(const_name(part) || part.len() == 0 && i == 0 && whole.len() > 2) { vm.name_error("wrong constant name $whole", id, me)? }
-        out.push(vm.intern(part))
+        out.push(vm.name_id(part))
         i = i + 1
     }
     out

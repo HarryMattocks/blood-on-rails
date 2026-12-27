@@ -25,6 +25,9 @@ Dir[File.join(DIR, "*.blood")].sort.each do |path|
   end
 end
 
+# A private name, which starts with `__`, as Vm.intern has it.
+own = ->(name) { name.sub(/\A__(?!(?:send|id|method|callee|dir)__\z)/, "\\u{1}") }
+
 seen = {}
 rows = entries.each_with_index.flat_map do |(fn, names, _), id|
   names.map do |name|
@@ -32,7 +35,7 @@ rows = entries.each_with_index.flat_map do |(fn, names, _), id|
     hidden, owner, dot, method, arity = $~.captures
     abort "defined twice: #{name}" if seen[owner + dot + method]
     seen[owner + dot + method] = true
-    %(    ("#{owner}", #{dot == '.'}, "#{method.gsub('$', '$$')}", #{id}, #{arity}, #{hidden == '-' ? 1 : 0}),)
+    %(    ("#{owner}", #{dot == '.'}, "#{own[method].gsub('$', '$$')}", #{id}, #{arity}, #{hidden == '-' ? 1 : 0}),)
   end
 end
 arms = entries.each_with_index.map { |(fn, _, fails), id| "        #{id} => #{fn}(mut vm, a)#{'?' if fails}," }

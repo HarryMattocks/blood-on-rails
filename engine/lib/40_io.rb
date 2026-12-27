@@ -35,12 +35,11 @@ class IO
   WRITABLE = 4
 
   # Mode bits, as src/io.blood has them.
-  READS = 1
-  WRITES = 2
-  BINARY = 4
-  DUPLEX = 32
-  KEEPS = 65536
-  private_constant :READS, :WRITES, :BINARY, :DUPLEX, :KEEPS
+  READS__ = 1
+  WRITES__ = 2
+  BINARY__ = 4
+  DUPLEX__ = 32
+  KEEPS__ = 65536
 
   class << self
     def new(*args, **opts, &block)
@@ -363,10 +362,9 @@ class IO
 
   # ---------- position ----------
 
-  WHENCE = { SET: 0, CUR: 1, END: 2, DATA: 3, HOLE: 4 }.freeze
-  private_constant :WHENCE
+  WHENCE__ = { SET: 0, CUR: 1, END: 2, DATA: 3, HOLE: 4 }.freeze
 
-  def __whence(from) = Symbol === from ? WHENCE[from] || raise(ArgumentError, "unknown whence: #{from}") : Integer.__int(from)
+  def __whence(from) = Symbol === from ? WHENCE__[from] || raise(ArgumentError, "unknown whence: #{from}") : Integer.__int(from)
   def seek(offset, from = SEEK_SET) = __seek(offset, __whence(from))
   def sysseek(offset, from = SEEK_SET) = __sysseek(offset, __whence(from))
 
@@ -384,7 +382,7 @@ class IO
 
     if __kind == 2
       __shutdown(0)
-      return __mode(0, READS) & WRITES == 0 ? close : nil
+      return __mode(0, READS__) & WRITES__ == 0 ? close : nil
     end
     unless equal?(out = __out)
       __take_file(out)
@@ -392,7 +390,7 @@ class IO
       out.__close
       return nil
     end
-    raise IOError, "closing non-duplex IO for reading" if __mode(0, 0) & (DUPLEX | WRITES) == WRITES
+    raise IOError, "closing non-duplex IO for reading" if __mode(0, 0) & (DUPLEX__ | WRITES__) == WRITES__
 
     close
   end
@@ -404,9 +402,9 @@ class IO
     if out.__kind == 2
       out.flush
       out.__shutdown(1)
-      return out.__mode(0, WRITES) & READS == 0 ? out.close : nil
+      return out.__mode(0, WRITES__) & READS__ == 0 ? out.close : nil
     end
-    raise IOError, "closing non-duplex IO for writing" if out.__mode(0, 0) & (DUPLEX | READS) == READS
+    raise IOError, "closing non-duplex IO for writing" if out.__mode(0, 0) & (DUPLEX__ | READS__) == READS__
 
     @__tied = nil unless equal?(out)
     out.close
@@ -415,12 +413,12 @@ class IO
 
   def autoclose?
     fileno
-    __mode(0, 0) & KEEPS == 0
+    __mode(0, 0) & KEEPS__ == 0
   end
 
   def autoclose=(value)
     fileno
-    value ? __mode(0, KEEPS) : __mode(KEEPS, 0)
+    value ? __mode(0, KEEPS__) : __mode(KEEPS__, 0)
   end
 
   def reopen(other, mode = (one = true; nil), **opts)
@@ -467,10 +465,9 @@ class IO
     (got = __out.__await(WRITABLE, timeout)) ? self : got
   end
 
-  WAITS = {
+  WAITS__ = {
     r: 1, read: 1, readable: 1, w: 4, write: 4, writable: 4, rw: 5, read_write: 5, readable_writable: 5
   }.freeze
-  private_constant :WAITS
 
   def wait(*args)
     if args.size == 2 && args.none?(Symbol)
@@ -485,7 +482,7 @@ class IO
     timeout = nil
     given = false
     args.each do |arg|
-      if Symbol === arg then events |= WAITS[arg] || raise(ArgumentError, "unsupported mode: #{arg}")
+      if Symbol === arg then events |= WAITS__[arg] || raise(ArgumentError, "unsupported mode: #{arg}")
       else
         raise ArgumentError, "timeout given more than once" if given
 
@@ -504,13 +501,12 @@ class IO
   def fcntl(command, arg = 0) = __control(command, arg, false)
   def ioctl(command, arg = 0) = __control(command, arg, true)
 
-  ADVICE = { normal: 0, sequential: 2, random: 1, willneed: 3, dontneed: 4, noreuse: 5 }.freeze
-  private_constant :ADVICE
+  ADVICE__ = { normal: 0, sequential: 2, random: 1, willneed: 3, dontneed: 4, noreuse: 5 }.freeze
 
   def advise(advice, offset = 0, length = 0)
     raise TypeError, "wrong argument type #{Errno.__type(advice)} (expected Symbol)" unless Symbol === advice
 
-    number = ADVICE[advice] or raise NotImplementedError, "Unsupported advice: #{advice.inspect}"
+    number = ADVICE__[advice] or raise NotImplementedError, "Unsupported advice: #{advice.inspect}"
     offset ||= 0
     length ||= 0
     error = __advise(number, offset, length)

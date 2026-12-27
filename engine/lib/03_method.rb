@@ -1,6 +1,6 @@
 # Method, UnboundMethod and Proc.
 
-module MethodText
+module MethodText__
   # "(a, b=..., *rest, k:, **opts, &block)"
   def self.parameters(list)
     all = list.size == 3 && list[0] == %i[rest *] && list[1] == %i[keyrest **] && list[2] == %i[block &]
@@ -36,7 +36,6 @@ module MethodText
     text
   end
 end
-Object.__send__(:private_constant, :MethodText)
 
 class Method
   def inspect
@@ -47,16 +46,16 @@ class Method
       held = from.attached_object
       if me.equal?(held)
         if home.equal?(from) || Module === me
-          return "#<#{self.class}: #{me.inspect}.#{MethodText.tail(self)}>" if home.singleton_class?
+          return "#<#{self.class}: #{me.inspect}.#{MethodText__.tail(self)}>" if home.singleton_class?
         end
       end
       from = from.superclass while from.singleton_class? && !(Module === from.attached_object)
     end
     if home.singleton_class? && !home.equal?(from)
-      return "#<#{self.class}: #{me.inspect}(#{home.attached_object.inspect}).#{MethodText.tail(self)}>"
+      return "#<#{self.class}: #{me.inspect}(#{home.attached_object.inspect}).#{MethodText__.tail(self)}>"
     end
 
-    "#<#{self.class}: #{from.inspect}#{"(#{home})" unless home.equal?(from)}##{MethodText.tail(self)}>"
+    "#<#{self.class}: #{from.inspect}#{"(#{home})" unless home.equal?(from)}##{MethodText__.tail(self)}>"
   end
   alias to_s inspect
 
@@ -70,7 +69,7 @@ end
 class UnboundMethod
   def dup = super
   def clone = super
-  def inspect = "#<#{self.class}: #{__home.inspect}##{MethodText.tail(self)}>"
+  def inspect = "#<#{self.class}: #{__home.inspect}##{MethodText__.tail(self)}>"
   alias to_s inspect
 end
 

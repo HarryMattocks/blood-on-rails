@@ -123,17 +123,16 @@ class Enumerator
   end
 
   # Built-in methods that give a block one value at a time over arrays, hashes and ranges.
-  SINGLE = {
+  SINGLE__ = {
     each: true, each_entry: true, reverse_each: true, map: true, collect: true, map!: true, collect!: true, flat_map: true,
     collect_concat: true, select: true, filter: true, find_all: true, reject: true, filter_map: true, each_slice: true,
     each_cons: true, group_by: true, partition: true, sort_by: true, min_by: true, max_by: true, find: true, detect: true,
     find_index: true, index: true, each_index: true, each_key: true, each_value: true, times: true, each_char: true,
   }.freeze
-  private_constant :SINGLE
 
   # Walk with each step's values as one, giving the block's results back to what is walked.
   def __walk(&block)
-    return each(&block) if SINGLE.key?(@__name) && @__object.__single?
+    return each(&block) if SINGLE__.key?(@__name) && @__object.__single?
 
     each { |*x| yield(x.__size > 1 ? x : x.__at(0)) }
   end
@@ -516,7 +515,7 @@ class Enumerator
   # A lazy enumerator has a list of steps, which one walker takes each value of the source through.
   class Lazy < Enumerator
     # `name` and `args` are for showing it, and `value` is what the step needs besides its block.
-    class Step
+    class Step__
       attr_reader :kind, :block, :value, :name, :args
 
       def initialize(kind, block, value, name, args)
@@ -536,9 +535,8 @@ class Enumerator
         end
       end
     end
-    private_constant :Step
 
-    class Walk
+    class Walk__
       def initialize(steps, out)
         @steps = steps
         @out = out
@@ -646,7 +644,7 @@ class Enumerator
             value = [value, *step.value.map { |list| list.__at(n) }]
           when :zip
             lists = (@state[i] ||= step.value.map(&:to_enum))
-            value = [value, *lists.map { |list| Walk.following(list) }]
+            value = [value, *lists.map { |list| Walk__.following(list) }]
             packed = true
           end
           i += 1
@@ -662,7 +660,6 @@ class Enumerator
         nil
       end
     end
-    private_constant :Walk
 
     %i[map collect flat_map collect_concat select find_all filter filter_map reject grep grep_v zip take take_while
        drop drop_while uniq].each do |name|
@@ -699,7 +696,7 @@ class Enumerator
       return super unless @__steps && block && args.empty? && opts.empty?
       return nil if @__steps.any? { |step| step.kind == :take && step.value == 0 }
 
-      walk = Walk.new(@__steps, Yielder.new(&block))
+      walk = Walk__.new(@__steps, Yielder.new(&block))
       @__source.each do |*x|
         break unless walk.go(0, x.__size > 1 ? x : x.__at(0), x.__size > 1)
 
@@ -715,7 +712,7 @@ class Enumerator
 
     def __add(kind, block = nil, value = nil, args = [])
       name = __frame_name
-      steps = (@__steps || []) + [Step.new(kind, block, value, name, args)]
+      steps = (@__steps || []) + [Step__.new(kind, block, value, name, args)]
       Lazy.allocate.__with(@__steps ? @__source : self, steps)
     end
 

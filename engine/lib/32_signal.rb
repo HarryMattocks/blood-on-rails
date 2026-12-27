@@ -1,22 +1,21 @@
 # Signals, after CRuby's signal.c.
 module Signal
-  LIST = { "EXIT" => 0, "HUP" => 1, "INT" => 2, "QUIT" => 3, "ILL" => 4, "TRAP" => 5, "ABRT" => 6, "IOT" => 6, "FPE" => 8, "KILL" => 9,
+  LIST__ = { "EXIT" => 0, "HUP" => 1, "INT" => 2, "QUIT" => 3, "ILL" => 4, "TRAP" => 5, "ABRT" => 6, "IOT" => 6, "FPE" => 8, "KILL" => 9,
            "BUS" => 7, "SEGV" => 11, "SYS" => 31, "PIPE" => 13, "ALRM" => 14, "TERM" => 15, "URG" => 23, "STOP" => 19, "TSTP" => 20,
            "CONT" => 18, "CHLD" => 17, "CLD" => 17, "TTIN" => 21, "TTOU" => 22, "IO" => 29, "XCPU" => 24, "XFSZ" => 25, "VTALRM" => 26,
            "PROF" => 27, "WINCH" => 28, "USR1" => 10, "USR2" => 12, "PWR" => 30, "POLL" => 29 }.freeze
-  RESERVED = [4, 7, 8, 11, 26].freeze
+  RESERVED__ = [4, 7, 8, 11, 26].freeze
   # The signals that raise in the main thread unless trapped.
-  RAISING = [1, 2, 3, 14, 15, 10, 12].freeze
-  private_constant :LIST, :RESERVED, :RAISING
+  RAISING__ = [1, 2, 3, 14, 15, 10, 12].freeze
   # What the program gave for each signal: nil and true as in CRuby, :exit, or something to call. No entry: the default.
   @commands = {}
 
   class << self
-    def list = LIST.dup
+    def list = LIST__.dup
 
     def signame(number)
       number = Integer.__int32(number)
-      LIST.each { |name, n| return name.dup if n == number }
+      LIST__.each { |name, n| return name.dup if n == number }
       nil
     end
 
@@ -33,7 +32,7 @@ module Signal
       raise ArgumentError, "negative signal name: #{text}" if text.start_with?("-")
 
       name = text.delete_prefix("SIG")
-      number = LIST[name]
+      number = LIST__[name]
       raise ArgumentError, "unsupported signal `SIG#{name}'" if number.nil? || number == 0 && !exit
 
       [number, "SIG#{name}"]
@@ -45,7 +44,7 @@ module Signal
         raise ArgumentError, "invalid signal number (#{number})" if number < 0 || number > 64
       else number, = __named(signal, true)
       end
-      raise ArgumentError, "can't trap reserved signal: SIG#{signame(number)}" if RESERVED.include?(number)
+      raise ArgumentError, "can't trap reserved signal: SIG#{signame(number)}" if RESERVED__.include?(number)
 
       how = 2
       if none
@@ -77,11 +76,11 @@ module Signal
     end
 
     # What CRuby itself does with a signal the program leaves alone.
-    def __usual(number) = RAISING.include?(number) || number == 17 ? 2 : number == 13 || number == 31 ? 3 : 0
+    def __usual(number) = RAISING__.include?(number) || number == 17 ? 2 : number == 13 || number == 31 ? 3 : 0
 
     # Take the signals over as the ruby command does. Those the parent process had ignored stay so.
     def __begin
-      [*RAISING, 13, 31, 17].each { |number| __set(number, 1) if __set(number, __usual(number)) == 1 }
+      [*RAISING__, 13, 31, 17].each { |number| __set(number, 1) if __set(number, __usual(number)) == 1 }
     end
 
     # Run the handlers of the signals that have come in. Only the main thread does.
@@ -98,7 +97,7 @@ module Signal
         case (command = @commands.fetch(number, :default))
         when :default
           if number == 2 then Kernel.raise(Interrupt, "")
-          elsif RAISING.include?(number) then Kernel.raise(SignalException, "SIG#{signame(number)}")
+          elsif RAISING__.include?(number) then Kernel.raise(SignalException, "SIG#{signame(number)}")
           end
         when :exit then Kernel.exit
         when nil, true then nil

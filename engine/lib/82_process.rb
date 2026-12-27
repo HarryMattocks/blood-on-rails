@@ -85,7 +85,7 @@ module Process
   end
 
   # One program to run: what it is called with, and every option checked.
-  class Plan
+  class Plan__
     SHELL_WORDS = %w[! . : break case continue do done elif else esac eval exec exit export fi for if in readonly return set shift
                      then times trap unset until while].freeze
     # What bor_run could not do, by number.
@@ -369,10 +369,9 @@ module Process
 
     def raises? = @given[:exception]
   end
-  private_constant :Plan
 
   class << self
-    def __plan(args, **opts) = Plan.new(args, **opts)
+    def __plan(args, **opts) = Plan__.new(args, **opts)
 
     def __flag(value, name)
       return false if value.nil?
@@ -613,7 +612,7 @@ module Process
   # ---------- users and groups ----------
 
   # What UID and GID have in common. The numbers are those of bor_process.
-  module Ids
+  module Ids__
     def rid = __id_of(0)
     def eid = __id_of(1)
     def re_exchangeable? = true
@@ -728,16 +727,15 @@ module Process
       end
     end
   end
-  private_constant :Ids
 
   module UID
-    extend Ids
+    extend Ids__
     def self.__id_of(which) = Process.__user_id(which)
     @__first = Process.__user_id(1)
   end
 
   module GID
-    extend Ids
+    extend Ids__
     def self.__id_of(which) = Process.__user_id(which + 2)
     @__first = Process.__user_id(3)
   end

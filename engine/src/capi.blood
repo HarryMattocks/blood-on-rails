@@ -428,7 +428,7 @@ fn c_str_order(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } { vm.str_cmp(x, y
 /// c: intern
 fn c_intern(mut vm: Vm, at: u64, n: u64, enc: u64) -> u64 needs { Os } fails { Rb } {
     let b = lent_bytes(at, n).clone()
-    if std.bytes.is_ascii(b) { return vm.intern(std.text.from_utf8_lossy(b)).to_u64() }
+    if std.bytes.is_ascii(b) { return vm.name_id(std.text.from_utf8_lossy(b)).to_u64() }
     let v = vm.str_with(move b, enc.to_u8())
     vm.intern_str(v)?.to_u64()
 }

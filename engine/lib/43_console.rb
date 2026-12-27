@@ -1,11 +1,10 @@
 # Terminals, after ext/io/console/console.c. The settings of one are a string of bytes that c/os.c reads and changes.
 RubyVM::FrozenCore.built_in["io/console"] = lambda do
   class IO
-    RAW = 0
-    COOKED = 1
-    NO_ECHO = 3
-    ECHO = 4
-    private_constant :RAW, :COOKED, :NO_ECHO, :ECHO
+    RAW__ = 0
+    COOKED__ = 1
+    NO_ECHO__ = 3
+    ECHO__ = 4
 
     class ConsoleMode
       VERSION = "0.7.1"
@@ -25,7 +24,7 @@ RubyVM::FrozenCore.built_in["io/console"] = lambda do
       private :initialize_copy
 
       def echo=(flag)
-        @__bytes = IO.__termios_edit(@__bytes, flag ? ECHO : NO_ECHO, -1, -1, 0)
+        @__bytes = IO.__termios_edit(@__bytes, flag ? ECHO__ : NO_ECHO__, -1, -1, 0)
       end
 
       def raw!(...)
@@ -47,7 +46,7 @@ RubyVM::FrozenCore.built_in["io/console"] = lambda do
         [min.nil? ? 1 : Integer.__int32(min), time.nil? ? 0 : Integer.__int32(time * 10), intr ? 1 : 0]
       end
 
-      def __raw(bytes, options) = __termios_edit(bytes, RAW, *(options || [-1, -1, 0]))
+      def __raw(bytes, options) = __termios_edit(bytes, RAW__, *(options || [-1, -1, 0]))
 
       def console(*args)
         name, *rest = args
@@ -127,9 +126,9 @@ RubyVM::FrozenCore.built_in["io/console"] = lambda do
       __set_mode(->(old) { IO.__raw(old, options) })
     end
 
-    def cooked(&block) = __with_mode(->(old) { IO.__termios_edit(old, COOKED, -1, -1, 0) }, &block)
-    def cooked! = __set_mode(->(old) { IO.__termios_edit(old, COOKED, -1, -1, 0) })
-    def noecho(&block) = __with_mode(->(old) { IO.__termios_edit(old, NO_ECHO, -1, -1, 0) }, &block)
+    def cooked(&block) = __with_mode(->(old) { IO.__termios_edit(old, COOKED__, -1, -1, 0) }, &block)
+    def cooked! = __set_mode(->(old) { IO.__termios_edit(old, COOKED__, -1, -1, 0) })
+    def noecho(&block) = __with_mode(->(old) { IO.__termios_edit(old, NO_ECHO__, -1, -1, 0) }, &block)
 
     def getch(...)
       options = IO.__raw_options(...)
@@ -137,7 +136,7 @@ RubyVM::FrozenCore.built_in["io/console"] = lambda do
     end
 
     def echo=(flag)
-      __set_mode(->(old) { IO.__termios_edit(old, flag ? ECHO : NO_ECHO, -1, -1, 0) })
+      __set_mode(->(old) { IO.__termios_edit(old, flag ? ECHO__ : NO_ECHO__, -1, -1, 0) })
     end
 
     def echo? = IO.__termios_echo(__termios(nil))

@@ -608,7 +608,7 @@ pub fn Vm.refined_match(mut vm: Vm, pattern: u64, target: u64) -> bool needs { O
 pub fn Vm.copy_state(mut vm: Vm, from: u64, to: u64) {
     for (id, v) in vm.classes[from].consts.entries() { vm.classes[to].consts.insert(id, v) }
     for (id, v) in vm.classes[from].cvars.entries() { vm.classes[to].cvars.insert(id, v) }
-    for (id, v) in vm.classes[from].iv.entries() { if !vm.syms[id.to_u64()].starts_with("@__") { vm.classes[to].iv.insert(id, v) } }
+    for (id, v) in vm.classes[from].iv.entries() { if !is_own_name(vm.syms[id.to_u64()]) { vm.classes[to].iv.insert(id, v) } }
     let marks = vm.classes[from].marks.clone()
     vm.classes[to].marks = move marks
     let spots = vm.classes[from].spots.clone()
@@ -616,18 +616,6 @@ pub fn Vm.copy_state(mut vm: Vm, from: u64, to: u64) {
     vm.epoch = vm.epoch + 1
 }
 
-/// Whether a method is a helper of the engine that no list shows. A program may use such names itself.
-pub fn Vm.is_inner(vm: Vm, name: u32, m: u32) -> bool {
-    let s: str = vm.syms[name.to_u64()]
-    if !s.starts_with("__") || s == "__send__" || s == "__id__" { return false }
-    let d = vm.methods[m.to_u64()]
-    if !vm.syms[d.name.to_u64()].starts_with("__") { return false }
-    if d.how != .Code { return d.how == .Native }
-    let seen = vm.iseq_at[d.a.to_u64()]
-    if seen != 0 { return vm.iseqs[seen.to_u64() - 1].own }
-    let body = vm.im.iseq(d.a)
-    std.text.from_utf8_lossy(vm.im.text(body.path)) == "<engine>"
-}
 /// What `to_s` gives, for a message.
 pub fn Vm.shown_as(mut vm: Vm, v: u64) -> str needs { Os } fails { Rb } {
     let s = vm.call(v, vm.n.to_s, [], NIL)?
