@@ -32,7 +32,7 @@ fn Vm.has_own(mut vm: Vm, v: u64, id: u32) -> bool {
 
 /// The hash code `eql?` keys share.
 pub fn Vm.hash_code(mut vm: Vm, k: u64) -> u64 needs { Os } fails { Rb } {
-    if kind(k) == K_STR && vm.strs[slot(k)].cls == 0 { return hash_bytes(vm.strs[slot(k)].b) }
+    if kind(k) == K_STR && vm.strs[slot(k)].cls == 0 { return hash_bytes(vm.strs[slot(k)].b) ^ vm.str_salt(k) }
     if k & 3 == 1 || kind(k) == K_SYM { return mix(k) }
     let h = vm.code_in(k)?
     if h == LOOPS { 0 } else { h }
@@ -42,7 +42,7 @@ fn Vm.code_in(mut vm: Vm, k: u64) -> u64 needs { Os } fails { Rb } {
     let what = kind(k)
     if what != K_OBJECT && !vm.has_own(k, vm.n.hash) {
         return match what {
-            K_STR => hash_bytes(vm.strs[slot(k)].b),
+            K_STR => hash_bytes(vm.strs[slot(k)].b) ^ vm.str_salt(k),
             K_BIG => hash_bytes(vm.bigs[slot(k)].to_str_radix(16)),
             K_ARRAY => vm.arr_code(k)?,
             K_HASH => vm.hsh_code(k)?,
@@ -120,12 +120,6 @@ fn Vm.rng_code(mut vm: Vm, k: u64) -> u64 needs { Os } fails { Rb } {
     mix(a ^ mix(b) ^ of_bool(vm.rngs[r].open))
 }
 
-/// Whether two strings are the same characters: the same bytes, in one encoding or in ASCII.
-pub fn Vm.str_same(vm: Vm, a: u64, b: u64) -> bool {
-    let p = vm.strs[slot(a)]
-    let q = vm.strs[slot(b)]
-    std.bytes.eq(p.b, q.b) && (p.enc == q.enc || std.bytes.is_ascii(p.b))
-}
 
 /// `a.eql?(b)`: equal without converting between kinds of number.
 pub fn Vm.eql(mut vm: Vm, a: u64, b: u64) -> bool needs { Os } fails { Rb } {

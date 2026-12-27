@@ -903,7 +903,7 @@ pub fn Vm.mat_show(mut vm: Vm, mut out: std.bytes.Bytes, m: u64) needs { Os } fa
             out.push_byte(':')
         }
         let v = vm.mat_group(m, i)
-        if v == NIL { out.push_str("nil") } else { str_show(mut out, vm.strs[slot(v)].b, vm.strs[slot(v)].enc) }
+        if v == NIL { out.push_str("nil") } else { str_show(mut out, vm.strs[slot(v)].b, vm.strs[slot(v)].enc, vm.show_enc()) }
     }
     out.push_byte('>')
 }

@@ -879,12 +879,9 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     pc = at + 2
                 },
                 21 => {
-                    let n = a.to_u64()
-                    let from = vm.st.len() - n
-                    let b: Vec<u8> = []
-                    for i in from..vm.st.len() { let x = vm.st[i]; if kind(x) == K_STR { b.push_bytes(vm.strs[slot(x)].b) } }
+                    let from = vm.st.len() - a.to_u64()
+                    let v = vm.str_join(from)?
                     vm.st.truncate(from)
-                    let v = vm.str_own(move b)
                     vm.push(v)
                     pc = at + 2
                 },
@@ -905,7 +902,7 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     vm.push(r)
                     pc = at + 3
                 },
-                24 => { let v = vm.pop(); let t = std.text.from_utf8_lossy(vm.strs[slot(v)].b); let id = vm.intern(t); vm.push(sym(id)); pc = at + 1 },
+                24 => { let v = vm.pop(); let id = vm.intern_str(v)?; vm.push(sym(id)); pc = at + 1 },
                 25 | 26 => {
                     let from = vm.st.len() - a.to_u64()
                     let v: Vec<u64> = vm.st[from..vm.st.len()].to_vec()

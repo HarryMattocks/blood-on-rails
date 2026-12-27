@@ -17,6 +17,8 @@ pub shareable extern service CEnc {
     fn char(enc: i32, b: [u8], at: u64) -> i32 = "bor_enc_char";
     fn scan(enc: i32, b: [u8], mut count: u64) -> i32 = "bor_enc_scan";
     fn code(enc: i32, b: [u8], at: u64) -> u32 = "bor_enc_code";
+    fn crypt(text: [u8], salt: [u8], mut out: [u8]) -> i32 = "bor_crypt";
+    fn longest(enc: i32) -> i32 = "bor_enc_longest";
     fn code_len(enc: i32, code: u32) -> i32 = "bor_enc_code_len";
     fn put(enc: i32, code: u32, @ptr mut out: [u8]) -> i32 = "bor_enc_put";
     fn is(enc: i32, code: u32, ctype: i32) -> i32 = "bor_enc_is";
@@ -41,9 +43,11 @@ pub struct TextState {
     odd: Map<u32, Odd>, odd_ids: Map<str, u32>,
     /// C's converters by `Encoding::Converter` object, and those to close.
     converters: Map<u64, u64>, closing: Vec<u64>,
+    /// The one frozen string `-str` gives for each text, by its hash. It lasts as long as someone holds it.
+    kept: Map<u64, u64>,
 }
 pub struct Odd { enc: u8, b: Vec<u8> }
-pub fn TextState.new() -> TextState { TextState { encs: [], external: UTF8, internal: NONE, odd: Map.new<u32, Odd>(), odd_ids: Map.new<str, u32>(), converters: Map.new<u64, u64>(), closing: [] } }
+pub fn TextState.new() -> TextState { TextState { encs: [], external: UTF8, internal: NONE, odd: Map.new<u32, Odd>(), odd_ids: Map.new<str, u32>(), converters: Map.new<u64, u64>(), closing: [], kept: Map.new<u64, u64>() } }
 
 @inline pub fn enc_name(e: u8) -> str { ENCS[e.to_u64()].0 }
 /// The fewest bytes in a character.
@@ -317,7 +321,7 @@ pub fn Vm.intern_str(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
     let e = vm.strs[slot(v)].enc
     if how == S_BROKEN {
         let t = std.bytes.Bytes.new()
-        str_show(mut t, vm.strs[slot(v)].b, e)
+        str_show(mut t, vm.strs[slot(v)].b, e, vm.show_enc())
         vm.raise("EncodingError", "invalid symbol in encoding ${enc_name(e)} :${t.into_str_lossy()}")?
     }
     let b = vm.strs[slot(v)].b.clone()

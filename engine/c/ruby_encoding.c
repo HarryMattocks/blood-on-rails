@@ -42,6 +42,9 @@ uint32_t bor_enc_code(int enc, const UChar *p, size_t len, size_t at) {
     return ONIGENC_MBC_TO_CODE(bor_enc(enc), p + at, p + len);
 }
 
+/* The most bytes a character can have. */
+int bor_enc_longest(int enc) { return ONIGENC_MBC_MAXLEN(bor_enc(enc)); }
+
 /* Bytes that hold `code`: 0 or less when the encoding has no such character. */
 int bor_enc_code_len(int enc, uint32_t code) {
     return ONIGENC_CODE_TO_MBCLEN(bor_enc(enc), code);

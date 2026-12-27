@@ -82,8 +82,7 @@ pub fn Vm.want_name(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
     let s = v
     if kind(v) != K_STR && kind(v) == K_OBJECT && vm.responds(v, vm.n.to_str, true)? { s = vm.call(v, vm.n.to_str, [], NIL)? }
     if kind(s) != K_STR { let t = vm.inspect(v)?; vm.raise("TypeError", "$t is not a symbol nor a string")? }
-    let t = std.text.from_utf8_lossy(vm.strs[slot(s)].b)
-    vm.intern(t)
+    vm.intern_str(s)?
 }
 
 /// rb: Proc#call/-1 Proc#()/-1 Proc#yield/-1 Proc#===/-1 Proc#[]/-1
@@ -1007,8 +1006,8 @@ pub fn Vm.show_in(mut vm: Vm, mut out: std.bytes.Bytes, v: u64) needs { Os } fai
     let m = vm.find(vm.class_of(v), vm.n.inspect, 0)
     if m == 0 || vm.methods[m.to_u64()].how == .Native && (kind(v) != K_OBJECT || vm.methods[m.to_u64()].owner == vm.c.kernel) {
         match kind(v) {
-            K_STR => { str_show(mut out, vm.strs[slot(v)].b, vm.strs[slot(v)].enc); return },
-            K_SYM => { sym_show(mut out, vm.syms[slot(v)]); return },
+            K_STR => { str_show(mut out, vm.strs[slot(v)].b, vm.strs[slot(v)].enc, vm.show_enc()); return },
+            K_SYM => { vm.sym_show(mut out, slot(v).to_u32()); return },
             K_BIG => { out.push_str(vm.bigs[slot(v)].to_str()); return },
             K_CLASS => { out.push_str(vm.class_name(slot(v).to_u32())); return },
             K_ARRAY => {
@@ -1093,7 +1092,7 @@ fn any_inspect(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     // The caller asked for this built-in by name, so an `inspect` defined above it must not run again.
     let out = std.bytes.Bytes.new()
     vm.show_in(mut out, v)?
-    vm.str_own(out.into_vec())
+    vm.str_with(out.into_vec(), vm.show_enc())
 }
 /// rb: Kernel#to_s/0
 fn obj_to_s(mut vm: Vm, a: Args) -> u64 {

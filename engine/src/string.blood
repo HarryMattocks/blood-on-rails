@@ -1,4 +1,6 @@
-/// String and Symbol. Encodings: 0 binary, 1 UTF-8, 2 US-ASCII.
+/// String: making, comparing, searching, cutting and changing. src/edit.blood has what works character by character.
+///
+/// A character position counts characters and a byte position bytes. They are the same when `Vm.bytewise` says so.
 namespace rb
 
 @inline pub fn digit(c: u8) -> bool { std.text.is_ascii_digit(c) }
@@ -6,124 +8,145 @@ namespace rb
 @inline pub fn alnum(c: u8) -> bool { std.text.is_ascii_alnum(c) }
 @inline pub fn space(c: u8) -> bool { c == 32 || (c >= 9 && c <= 13) }
 
+// ---------- making strings ----------
+
+/// A new plain string with an encoding.
+pub fn Vm.str_with(mut vm: Vm, move b: Vec<u8>, enc: u8) -> u64 { vm.str_put(move Str { b: move b, enc, frozen: false, cls: 0 }) }
+
 pub fn Vm.str_copy(mut vm: Vm, v: u64) -> u64 {
-    let b = vm.strs[slot(v)].b.clone()
-    let enc = vm.strs[slot(v)].enc
-    vm.str_put(move Str { b: move b, enc, frozen: false, cls: 0 })
+    let s = vm.strs[slot(v)]
+    let enc = s.enc
+    let state = s.state
+    let b = s.b.clone()
+    vm.str_put(move Str { b: move b, enc, frozen: false, cls: 0, state })
 }
 
 /// Text Ruby labels US-ASCII, such as numbers.
-pub fn Vm.text_ascii(mut vm: Vm, s: str) -> u64 { let r = vm.str_new(s); vm.strs[slot(r)].enc = 2; r }
+pub fn Vm.text_ascii(mut vm: Vm, s: str) -> u64 { let r = vm.str_new(s); vm.strs[slot(r)].enc = ASCII; r }
 
-/// A string argument, converting as Ruby does.
-pub fn Vm.want_str(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
-    if kind(v) == K_STR { return v }
-    if v != NIL && v != TRUE && v != FALSE && kind(v) != K_SYM && !is_num(v) && vm.responds(v, vm.n.to_str, true)? {
-        let r = vm.call(v, vm.n.to_str, [], NIL)?
-        if kind(r) == K_STR { return r }
-        vm.raise("TypeError", "can't convert ${vm.class_name(vm.real_class(v))} to String (${vm.class_name(vm.real_class(v))}#to_str gives ${vm.class_name(vm.real_class(r))})")?
-    }
-    let what = if v == NIL || v == TRUE || v == FALSE { vm.kind_name(v)? } else { vm.class_name(vm.real_class(v)) }
-    vm.raise("TypeError", "no implicit conversion of $what into String")?
+/// A new string like `v` holding some of its bytes.
+pub fn Vm.str_part(mut vm: Vm, v: u64, from: u64, to: u64) -> u64 {
+    let s = vm.strs[slot(v)]
+    let enc = s.enc
+    let state = if s.state == S_ASCII { S_ASCII } else { 0 }
+    let b = s.b[from..to].to_vec()
+    vm.str_put(move Str { b: move b, enc, frozen: false, cls: 0, state })
 }
 
 pub fn Vm.lossy(vm: Vm, v: u64) -> str { std.text.from_utf8_lossy(vm.strs[slot(v)].b) }
 
-fn hex_in(mut out: std.bytes.Bytes, n: u64, width: u64) { out.push_hex(n, width, .Upper) }
-
-/// A string as Ruby source.
-pub fn str_show(mut out: std.bytes.Bytes, b: [u8], enc: u8) {
-    out.push_byte('"')
-    let i: u64 = 0
-    while i < b.len() {
-        let c = b[i]
-        let next = if i + 1 < b.len() { b[i + 1] } else { 0u8 }
-        if c == '"' || c == '\\' || (c == '#' && (next == '{' || next == '$' || next == '@')) { out.push_byte('\\'); out.push_byte(c) }
-        else if c >= 32 && c < 127 { out.push_byte(c) }
-        else if c < 128 {
-            match c {
-                10 => out.push_str("\\n"), 13 => out.push_str("\\r"), 9 => out.push_str("\\t"), 12 => out.push_str("\\f"),
-                11 => out.push_str("\\v"), 8 => out.push_str("\\b"), 7 => out.push_str("\\a"), 27 => out.push_str("\\e"),
-                _ => { out.push_str("\\x"); hex_in(mut out, c.to_u64(), 2) },
-            }
-        } else {
-            let n = if enc == 1 { utf8_len(b, i) } else { 0 }
-            if n == 0 { out.push_str("\\x"); hex_in(mut out, c.to_u64(), 2) } else {
-                let cp = utf8_at(b, i, n)
-                if printable(cp) { out.push_bytes(b[i..i + n]) } else if cp < 65536 { out.push_str("\\u"); hex_in(mut out, cp.to_u64(), 4) } else { out.push_str("\\u{"); hex_in(mut out, cp.to_u64(), 0); out.push_byte('}') }
-                i = i + n
-                continue
-            }
-        }
-        i = i + 1
-    }
-    out.push_byte('"')
+/// Call this before changing a string's bytes or encoding, and after converting arguments.
+pub fn Vm.str_writable(mut vm: Vm, v: u64) needs { Os } fails { Rb } {
+    if vm.strs[slot(v)].frozen { let _ = vm.frozen_error(v)? }
+    vm.strs[slot(v)].state = 0
+    vm.str_unlend(v)
 }
 
-fn printable(cp: u32) -> bool { !(cp < 160 || cp == 173 || (cp >= 8203 && cp <= 8207) || (cp >= 8232 && cp <= 8238) || (cp >= 8288 && cp <= 8303) || cp == 65279 || (cp >= 57344 && cp <= 63743) || (cp >= 65520 && cp <= 65531) || cp >= 917504) }
+// ---------- arguments ----------
 
-/// Bytes in the character at `i`, or 0 if it is not valid UTF-8.
-pub fn utf8_len(b: [u8], i: u64) -> u64 {
-    let c = b[i]
-    if c < 128 { return 1 }
-    let n: u64 = if c >= 194 && c < 224 { 2 } else if c >= 224 && c < 240 { 3 } else if c >= 240 && c < 245 { 4 } else { return 0 }
-    if i + n > b.len() { return 0 }
-    for k in 1..n { if b[i + k] & 192 != 128 { return 0 } }
-    let d = b[i + 1]
-    if (c == 224 && d < 160) || (c == 237 && d >= 160) || (c == 240 && d < 144) || (c == 244 && d >= 144) { return 0 }
-    n
-}
-pub fn utf8_at(b: [u8], i: u64, n: u64) -> u32 {
-    let c = b[i].to_u32()
-    match n {
-        1 => c, 2 => (c & 31) << 6 | b[i + 1].to_u32() & 63,
-        3 => (c & 15) << 12 | (b[i + 1].to_u32() & 63) << 6 | b[i + 2].to_u32() & 63,
-        _ => (c & 7) << 18 | (b[i + 1].to_u32() & 63) << 12 | (b[i + 2].to_u32() & 63) << 6 | b[i + 3].to_u32() & 63,
-    }
+/// Raise unless a built-in got between `least` and `most` arguments.
+fn Vm.arity(mut vm: Vm, a: Args, least: u64, most: u64) needs { Os } fails { Rb } {
+    if a.n < least || a.n > most { let _ = vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected ${if least == most { "$least" } else { "$least..$most" }})")? }
 }
 
-fn plain_name(s: str) -> bool {
-    let b: [u8] = s
-    if b.len() == 0 { return false }
-    let i: u64 = 0
-    if b[0] == '$' { i = 1; if b.len() == 2 && !(alnum(b[1]) || b[1] == '_') { return b[1] > 32 && b[1] < 127 && b[1] != '#' && b[1] != '%' && b[1] != '(' && b[1] != ')' } }
-    if b[0] == '@' { i = if b.len() > 1 && b[1] == '@' { 2 } else { 1 } }
-    if i >= b.len() || !(alpha(b[i]) || b[i] == '_' || b[i] >= 128) { return false }
-    while i < b.len() && (alnum(b[i]) || b[i] == '_' || b[i] >= 128) { i = i + 1 }
-    if i == b.len() { return true }
-    if i + 1 == b.len() && b[0] != '$' && b[0] != '@' { return b[i] == '?' || b[i] == '!' || b[i] == '=' }
-    false
+/// A string argument, converting as Ruby does.
+pub fn Vm.want_str(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if kind(v) == K_STR { return v }
+    let r = vm.maybe_str(v)?
+    if r != NIL { return r }
+    let what = if v == NIL || v == TRUE || v == FALSE { vm.kind_name(v)? } else { vm.class_name(vm.real_class(v)) }
+    vm.raise("TypeError", "no implicit conversion of $what into String")?
 }
-const OPERATORS: str = " + - * / % ** == != < > <= >= <=> === [] []= << >> ! =~ !~ & | ^ ~ +@ -@ ` "
-pub fn sym_show(mut out: std.bytes.Bytes, s: str) {
-    out.push_byte(':')
-    if plain_name(s) || (s.len() > 0 && !s.contains(" ") && OPERATORS.contains(" $s ")) { out.push_str(s) } else { str_show(mut out, s, 1) }
+/// `v` as a string if it is one or has `to_str`, else nil.
+pub fn Vm.maybe_str(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if kind(v) == K_STR { return v }
+    if v == NIL || v == TRUE || v == FALSE || kind(v) == K_SYM || is_num(v) || !vm.responds(v, vm.n.to_str, true)? { return NIL }
+    let r = vm.call(v, vm.n.to_str, [], NIL)?
+    if kind(r) == K_STR || r == NIL { return r }
+    vm.raise("TypeError", "can't convert ${vm.class_name(vm.real_class(v))} to String (${vm.class_name(vm.real_class(v))}#to_str gives ${vm.class_name(vm.real_class(r))})")?
+}
+/// `v.to_s` as a string value.
+pub fn Vm.plain_text(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if kind(v) == K_STR { return v }
+    let r = vm.call(v, vm.n.to_s, [], NIL)?
+    if kind(r) == K_STR { r } else { vm.text(vm.any_to_s(v)) }
 }
 
-/// Step over one character. A broken byte counts as one.
-@inline pub fn step(b: [u8], i: u64) -> u64 { let n = utf8_len(b, i); if n == 0 { 1 } else { n } }
-
-pub fn Vm.str_len(mut vm: Vm, v: u64) -> u64 needs { Os } {
-    if vm.bytewise(v) { return vm.strs[slot(v)].b.len() }
-    let b: [u8] = vm.strs[slot(v)].b
-    let n: u64 = 0
-    let i: u64 = 0
-    while i < b.len() { i = i + step(b, i); n = n + 1 }
-    n
+/// Where a range falls in something `n` long: start and length, or none if it starts outside.
+pub fn Vm.span(mut vm: Vm, r: u64, n: i64) -> Option<(i64, i64)> needs { Os } fails { Rb } {
+    let g = slot(r)
+    let from = if vm.rngs[g].a == NIL { 0 } else { vm.want_int(vm.rngs[g].a)? }
+    let to = if vm.rngs[g].b == NIL { -1 } else { vm.want_int(vm.rngs[g].b)? }
+    let open = vm.rngs[g].open && vm.rngs[g].b != NIL
+    if from < 0 { from = from + n }
+    if from < 0 || from > n { return .None }
+    if to < 0 { to = to + n }
+    if !open && to < n { to = to + 1 }
+    .Some((from, std.num.max(std.num.min(to, n) - from, 0)))
 }
-/// The byte where character `k` starts, or the end.
-fn char_pos(b: [u8], from: u64, k: u64) -> u64 {
+/// The same for assignment: the length may pass the end, and a start outside raises.
+fn Vm.span_set(mut vm: Vm, r: u64, n: i64) -> (i64, i64) needs { Os } fails { Rb } {
+    if vm.span(r, n)? is .Some(p) { return p }
+    let t = vm.inspect(r)?
+    vm.raise("RangeError", "$t out of range")?
+    (0, 0)
+}
+
+// ---------- characters and bytes ----------
+
+/// The byte `k` characters after `from`, and how many characters were missing.
+pub fn walk(e: u8, b: [u8], from: u64, k: u64) -> (u64, u64) needs { CEnc } {
     let i = from
     let left = k
-    while left > 0 && i < b.len() { i = i + step(b, i); left = left - 1 }
-    i
+    while left > 0 && i < b.len() { i = i + enc_step(e, b, i); left = left - 1 }
+    (i, left)
 }
-
-/// A new string like `v` holding some of its bytes.
-pub fn Vm.str_part(mut vm: Vm, v: u64, from: u64, to: u64) -> u64 {
-    let b = vm.strs[slot(v)].b[from..to].to_vec()
-    let enc = vm.strs[slot(v)].enc
-    vm.str_put(move Str { b: move b, enc, frozen: false, cls: 0 })
+/// How many characters are in some bytes.
+pub fn chars_in(e: u8, b: [u8]) -> u64 needs { CEnc } {
+    let i: u64 = 0
+    let n: u64 = 0
+    while i < b.len() { i = i + enc_step(e, b, i); n = n + 1 }
+    n
+}
+pub fn Vm.str_len(mut vm: Vm, v: u64) -> u64 needs { Os } {
+    if vm.bytewise(v) { return vm.strs[slot(v)].b.len() }
+    vm.char_no(v, vm.strs[slot(v)].b.len())
+}
+/// Which character starts at a byte.
+pub fn Vm.char_no(mut vm: Vm, v: u64, byte: u64) -> u64 needs { Os } {
+    if vm.bytewise(v) { return byte }
+    let s = vm.strs[slot(v)]
+    if s.enc != UTF8 || s.state != S_VALID { return chars_in(s.enc, s.b[0..byte]) }
+    let b: [u8] = s.b[0..byte]
+    let n: u64 = 0
+    for c in b { if c & 192 != 128 { n = n + 1 } }
+    n
+}
+/// The byte `k` characters after byte `from`, and how many characters were missing.
+pub fn Vm.byte_of(mut vm: Vm, v: u64, from: u64, k: u64) -> (u64, u64) needs { Os } {
+    let n = vm.strs[slot(v)].b.len()
+    if vm.bytewise(v) { return if k <= n - from { (from + k, 0) } else { (n, k - (n - from)) } }
+    let s = vm.strs[slot(v)]
+    if s.enc != UTF8 || s.state != S_VALID { return walk(s.enc, s.b, from, k) }
+    let b: [u8] = s.b
+    let i = from
+    let left = k
+    while left > 0 && i < n {
+        let c = b[i]
+        i = i + (if c < 128 { 1u64 } else if c < 224 { 2 } else if c < 240 { 3 } else { 4 })
+        left = left - 1
+    }
+    (i, left)
+}
+/// The bytes of `len` characters from character `from`, which may count from the end. None when it is outside.
+pub fn Vm.bytes_of(mut vm: Vm, v: u64, from: i64, len: i64) -> Option<(u64, u64)> needs { Os } {
+    if len < 0 { return .None }
+    let at = from
+    if at < 0 { at = at + vm.str_len(v).to_i64(); if at < 0 { return .None } }
+    let (i, short) = vm.byte_of(v, 0, at.to_u64())
+    if short > 0 { return .None }
+    let (j, _) = vm.byte_of(v, i, len.to_u64())
+    .Some((i, j))
 }
 
 /// rb: String#length/0 String#size/0
@@ -134,150 +157,611 @@ fn str_bytesize(mut vm: Vm, a: Args) -> u64 { int(vm.strs[slot(vm.st[a.at])].b.l
 fn str_empty(mut vm: Vm, a: Args) -> u64 { of_bool(vm.strs[slot(vm.st[a.at])].b.len() == 0) }
 /// rb: String#to_s/0 String#to_str/0
 fn str_to_s(mut vm: Vm, a: Args) -> u64 { let v = vm.st[a.at]; if vm.strs[slot(v)].cls == 0 || vm.real_class(v) == vm.c.string { v } else { vm.str_copy(v) } }
-/// Call this before changing a string's bytes or encoding.
-pub fn Vm.str_writable(mut vm: Vm, v: u64) needs { Os } fails { Rb } {
-    if vm.strs[slot(v)].frozen { let _ = vm.frozen_error(v)? }
-    vm.strs[slot(v)].state = 0
-    vm.str_unlend(v)
+
+// ---------- new, copies and frozen strings ----------
+
+/// rb: -String#initialize/-1
+fn str_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let kw = vm.take_kw(a.at + 1)
+    let n = vm.st.len() - a.at - 1
+    if n > 1 { vm.raise("ArgumentError", "wrong number of arguments (given $n, expected 0..1)")? }
+    let enc: i64 = -1
+    if kw != UNDEF {
+        let e = sym(vm.intern("encoding"))
+        let c = sym(vm.intern("capacity"))
+        let odd: Vec<str> = []
+        for (k, _) in vm.pairs(kw) { if k != e && k != c { odd.push(vm.inspect(k)?) } }
+        if odd.len() > 0 { vm.raise("ArgumentError", "unknown keyword${if odd.len() > 1 { "s" } else { "" }}: ${std.text.join(odd, ", ")}")? }
+        let x = vm.hash_at(kw, e)?
+        if x != UNDEF && x != NIL { enc = vm.want_enc(x)?.to_i64() }
+        let y = vm.hash_at(kw, c)?
+        if y != UNDEF && y != NIL { let _ = vm.want_int(y)? }
+    }
+    if n == 1 { vm.str_set(v, vm.st[a.at + 1])? }
+    if enc >= 0 { vm.str_writable(v)?; vm.strs[slot(v)].enc = enc.to_u8() }
+    v
+}
+/// Give a string the content of another.
+pub fn Vm.str_set(mut vm: Vm, x: u64, from: u64) needs { Os } fails { Rb } {
+    vm.str_writable(x)?
+    if x == from { return }
+    let y = vm.want_str(from)?
+    vm.str_writable(x)?
+    let b = vm.strs[slot(y)].b.clone()
+    vm.strs[slot(x)].b = move b
+    vm.strs[slot(x)].enc = vm.strs[slot(y)].enc
+    vm.strs[slot(x)].state = vm.strs[slot(y)].state
+}
+/// rb: String#replace/1 String#initialize_copy/1
+fn str_replace(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.str_set(vm.st[a.at], vm.st[a.at + 1])?; vm.st[a.at] }
+/// rb: String.try_convert/1
+fn str_try(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.maybe_str(vm.st[a.at + 1])? }
+/// rb: String#clear/0
+fn str_clear(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = vm.st[a.at]; vm.str_writable(v)?; vm.strs[slot(v)].b = []; v }
+/// A copy that keeps the class, singleton methods aside.
+/// rb: String#+@/0
+fn str_unfrozen(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    if !vm.strs[slot(v)].frozen { return v }
+    let id = vm.intern("dup")
+    vm.call(v, id, [], NIL)?
+}
+/// The one frozen string with this content.
+/// rb: String#-@/0 String#dedup/0
+fn str_dedup(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let bare = (vm.strs[slot(v)].cls == 0 || vm.class_of(v) == vm.c.string) && !vm.extra.contains(v)
+    if vm.strs[slot(v)].frozen && !bare { return v }
+    let code = vm.hash_code(v)?
+    if vm.text.kept.lookup(code) is .Some(old) {
+        if vm.strs[slot(old)].enc == vm.strs[slot(v)].enc && std.bytes.eq(vm.strs[slot(old)].b, vm.strs[slot(v)].b) { return old }
+    }
+    let r = v
+    if !vm.strs[slot(v)].frozen { r = vm.str_copy(v); vm.strs[slot(r)].frozen = true }
+    vm.text.kept.insert(code, r)
+    r
 }
 
-/// The encoding of a string joined from two.
-fn Vm.enc_join(vm: Vm, x: u64, y: u64) -> u8 {
-    let p = vm.strs[slot(x)]
-    let q = vm.strs[slot(y)]
-    if p.enc == q.enc || q.b.len() == 0 { return p.enc }
-    if p.b.len() == 0 { return if std.bytes.is_ascii(q.b) && p.enc == 1 { p.enc } else { q.enc } }
-    if std.bytes.is_ascii(q.b) { p.enc } else { q.enc }
+// ---------- joining ----------
+
+/// Append a string, settling on an encoding that holds both.
+pub fn Vm.str_add(mut vm: Vm, x: u64, y: u64) needs { Os } fails { Rb } {
+    let i = slot(x)
+    let j = slot(y)
+    let p = vm.strs[i].enc
+    let q = vm.strs[j].enc
+    let was = vm.strs[i].state
+    let first = vm.strs[i].b.len() == 0
+    if vm.strs[j].b.len() == 0 && (p == q || !enc_ascii(p) || !enc_ascii(q)) { return }
+    let enc = p
+    let state: u8 = 0
+    if p == q {
+        if first { state = vm.strs[j].state } else if was != 0 && was != S_BROKEN {
+            let s = vm.str_state(y)
+            state = if s == S_ASCII { was } else { s }
+        }
+    } else if !enc_ascii(p) || !enc_ascii(q) {
+        if !first { let _ = vm.enc_clash(p, q)? }
+        enc = q
+        state = vm.strs[j].state
+    } else {
+        let s = vm.str_state(y)
+        let mine = if first { S_ASCII } else if s == S_ASCII && p != BINARY { was } else { vm.str_state(x) }
+        if s != S_ASCII {
+            if mine != S_ASCII { let _ = vm.enc_clash(p, q)? }
+            enc = q
+            state = s
+        } else { state = if mine == S_BROKEN { 0 } else { mine } }
+    }
+    if i == j { let b = vm.strs[i].b.clone(); vm.strs[i].b.push_bytes(b) } else {
+        let b = std.mem.take(mut vm.strs[i].b)
+        b.push_bytes(vm.strs[j].b)
+        vm.strs[i].b = move b
+    }
+    vm.strs[i].enc = enc
+    vm.strs[i].state = state
 }
+/// What a string built from literals and `#{...}` holds: pieces from `from` up on the stack.
+pub fn Vm.str_join(mut vm: Vm, from: u64) -> u64 needs { Os } fails { Rb } {
+    let n = vm.st.len()
+    if from == n { return vm.str_with([], BINARY) }
+    let size: u64 = 0
+    for i in from..n { size = size + vm.strs[slot(vm.st[i])].b.len() }
+    let r = vm.str_with(Vec.with_capacity<u8>(size), vm.strs[slot(vm.st[from])].enc)
+    for i in from..n {
+        let y = vm.st[i]
+        vm.str_add(r, y)?
+        if vm.strs[slot(r)].enc == ASCII && vm.strs[slot(y)].enc != ASCII { vm.strs[slot(r)].enc = vm.strs[slot(y)].enc; vm.strs[slot(r)].state = 0 }
+    }
+    r
+}
+/// The encoding of a string joined from two that go together.
+pub fn Vm.enc_join(mut vm: Vm, x: u64, y: u64) -> u8 needs { Os } { let e = vm.enc_pair(x, y); if e < 0 { vm.strs[slot(x)].enc } else { e.to_u8() } }
 
 /// rb: String#+/1
 fn str_plus(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let x = vm.st[a.at]
     let y = vm.want_str(vm.st[a.at + 1])?
-    let enc = vm.enc_join(x, y)
+    let enc = vm.enc_same(x, y)?
+    let p = vm.strs[slot(x)].state
+    let q = vm.strs[slot(y)].state
     let b: Vec<u8> = Vec.with_capacity<u8>(vm.strs[slot(x)].b.len() + vm.strs[slot(y)].b.len())
     b.push_bytes(vm.strs[slot(x)].b)
     b.push_bytes(vm.strs[slot(y)].b)
-    let r = vm.str_own(move b)
-    vm.strs[slot(r)].enc = enc
+    let r = vm.str_with(move b, enc)
+    vm.strs[slot(r)].state = if p == S_ASCII { q } else if q == S_ASCII && p == S_VALID { p } else if p == q && p == S_VALID { p } else { 0 }
     r
 }
+/// The bytes of a character by number, raising when the encoding has none.
+pub fn Vm.char_bytes(mut vm: Vm, code: u64, e: u8) -> Vec<u8> needs { Os } fails { Rb } {
+    let out: Vec<u8> = []
+    if e == BINARY || e == ASCII {
+        if code > 255 { vm.raise("RangeError", "$code out of char range")? }
+        out.push(code.to_u8())
+        return out
+    }
+    let n = CEnc.code_len(e.to_i32(), code.to_u32())
+    if n == 0 || n == -401 { vm.raise("RangeError", "$code out of char range")? }
+    if n > 0 && enc_push(e, code.to_u32(), mut out) && enc_char(e, out, 0) == n.to_i64() { return out }
+    let h: Vec<u8> = []
+    h.push_hex(code, 0, .Upper)
+    vm.raise("RangeError", "invalid codepoint 0x${std.text.from_utf8_lossy(h)} in ${enc_name(e)}")?
+    out
+}
+fn Vm.str_push(mut vm: Vm, x: u64, v: u64) needs { Os } fails { Rb } {
+    if kind(v) == K_BIG { vm.raise("RangeError", "bignum out of char range")? }
+    if !is_int(v) { let y = vm.want_str(v)?; vm.str_writable_keep(x)?; vm.str_add(x, y)?; return }
+    let n = to_int(v)
+    if n < 0 || n > 4294967295 { vm.raise("RangeError", "$n out of char range")? }
+    let e = vm.strs[slot(x)].enc
+    let b = vm.char_bytes(n.to_u64(), e)?
+    let was = vm.strs[slot(x)].state
+    vm.strs[slot(x)].b.push_bytes(b)
+    if e == ASCII && n > 127 { vm.strs[slot(x)].enc = BINARY }
+    vm.strs[slot(x)].state = if was == S_ASCII && n < 128 { was } else { 0 }
+}
+/// Raise if a string is frozen, but keep what is known of its bytes.
+@inline fn Vm.str_writable_keep(mut vm: Vm, v: u64) needs { Os } fails { Rb } { if vm.strs[slot(v)].frozen { let _ = vm.frozen_error(v)? }; vm.str_unlend(v) }
+
 /// rb: String#<</1
 fn str_append(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let x = vm.st[a.at]
-    vm.str_writable(x)?
-    let v = vm.st[a.at + 1]
-    if is_int(v) {
-        let n = to_int(v)
-        if n < 0 || n > 1114111 { vm.raise("RangeError", "$n out of char range")? }
-        if vm.strs[slot(x)].enc == 1 { let t = std.text.from_scalar(n.to_u32()); vm.strs[slot(x)].b.push_bytes(t) } else { vm.strs[slot(x)].b.push(n.to_u8()) }
-        return x
-    }
-    let y = vm.want_str(v)?
-    let enc = vm.enc_join(x, y)
-    let more = vm.strs[slot(y)].b.clone()
-    vm.strs[slot(x)].b.push_bytes(more)
-    vm.strs[slot(x)].enc = enc
+    vm.str_writable_keep(x)?
+    vm.str_push(x, vm.st[a.at + 1])?
+    x
+}
+/// rb: String#concat/-1
+fn str_concat(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    vm.str_writable_keep(x)?
+    if a.n == 1 { vm.str_push(x, vm.st[a.at + 1])?; return x }
+    if a.n == 0 { return x }
+    let more = vm.str_with([], vm.strs[slot(x)].enc)
+    for i in 0..a.n { vm.str_push(more, vm.st[a.at + 1 + i])? }
+    vm.str_writable_keep(x)?
+    vm.str_add(x, more)?
+    x
+}
+/// rb: String#prepend/-1
+fn str_prepend(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    vm.str_writable_keep(x)?
+    if a.n == 1 { vm.str_update(x, 0, 0, vm.st[a.at + 1])?; return x }
+    if a.n == 0 { return x }
+    let more = vm.str_with([], vm.strs[slot(x)].enc)
+    for i in 0..a.n { let y = vm.want_str(vm.st[a.at + 1 + i])?; vm.str_add(more, y)? }
+    vm.str_update(x, 0, 0, more)?
     x
 }
 /// rb: String#*/1
 fn str_times(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let x = slot(vm.st[a.at])
     let n = vm.want_int(vm.st[a.at + 1])?
-    if n < 0 { vm.raise("ArgumentError", "argument must be non-negative")? }
-    let b: Vec<u8> = Vec.with_capacity<u8>(vm.strs[x].b.len() * n.to_u64())
-    for _ in 0..n { b.push_bytes(vm.strs[x].b) }
-    let r = vm.str_own(move b)
-    vm.strs[slot(r)].enc = vm.strs[x].enc
+    if n < 0 { vm.raise("ArgumentError", "negative argument")? }
+    let size = vm.strs[x].b.len()
+    if size > 0 && n.to_u64() > 9223372036854775807 / size { vm.raise("ArgumentError", "argument too big")? }
+    let total = size * n.to_u64()
+    if total > STR_ROOM { vm.raise("NoMemoryError", "failed to allocate memory")? }
+    let b: Vec<u8> = Vec.with_capacity<u8>(total)
+    if total > 0 { for _ in 0..n { b.push_bytes(vm.strs[x].b) } }
+    let r = vm.str_with(move b, vm.strs[x].enc)
+    if vm.strs[x].state != S_BROKEN { vm.strs[slot(r)].state = vm.strs[x].state }
     r
+}
+/// The most bytes one string may ask for at once.
+const STR_ROOM: u64 = 17179869184
+
+// ---------- comparing ----------
+
+/// Whether equal bytes in the two strings mean equal text.
+fn Vm.comparable(mut vm: Vm, x: u64, y: u64) -> bool needs { Os } {
+    let p = vm.strs[slot(x)].enc
+    let q = vm.strs[slot(y)].enc
+    if p == q || vm.strs[slot(x)].b.len() == 0 || vm.strs[slot(y)].b.len() == 0 { return true }
+    let s = vm.is_ascii(x)
+    let t = vm.is_ascii(y)
+    (s && (t || enc_ascii(q))) || (t && enc_ascii(p))
+}
+pub fn Vm.str_same(mut vm: Vm, x: u64, y: u64) -> bool needs { Os } {
+    x == y || (std.bytes.eq(vm.strs[slot(x)].b, vm.strs[slot(y)].b) && vm.comparable(x, y))
+}
+/// -1, 0 or 1.
+pub fn Vm.str_cmp(mut vm: Vm, x: u64, y: u64) -> i64 needs { Os } {
+    if x == y { return 0 }
+    match std.bytes.cmp(vm.strs[slot(x)].b, vm.strs[slot(y)].b) {
+        .Less => -1, .Greater => 1,
+        .Equal => if vm.comparable(x, y) { 0 } else if vm.strs[slot(x)].enc > vm.strs[slot(y)].enc { 1 } else { -1 },
+    }
+}
+/// What tells apart, in a hash, equal bytes that are different text.
+pub fn Vm.str_salt(mut vm: Vm, v: u64) -> u64 needs { Os } {
+    let e = vm.strs[slot(v)].enc
+    if e == UTF8 || vm.strs[slot(v)].b.len() == 0 || vm.is_ascii(v) { 0 } else { (e.to_u64() + 1) << 32 }
 }
 /// rb: String#==/1 String#===/1
 fn str_eq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let y = vm.st[a.at + 1]
-    if kind(y) == K_STR { return of_bool(std.bytes.eq(vm.strs[slot(vm.st[a.at])].b, vm.strs[slot(y)].b)) }
+    if kind(y) == K_STR { return of_bool(vm.str_same(vm.st[a.at], y)) }
     if kind(y) != K_OBJECT || !vm.responds(y, vm.n.to_str, false)? { return FALSE }
     of_bool(truthy(vm.call(y, vm.n.eq, [vm.st[a.at]], NIL)?))
 }
 /// rb: String#<=>/1
-fn str_order(mut vm: Vm, a: Args) -> u64 {
-    let y = vm.st[a.at + 1]
-    if kind(y) != K_STR { return NIL }
-    int(match std.bytes.cmp(vm.strs[slot(vm.st[a.at])].b, vm.strs[slot(y)].b) { .Less => -1, .Equal => 0, .Greater => 1 })
-}
-/// rb: String#replace/1 String#initialize_copy/1
-fn str_replace(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+fn str_order(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let x = vm.st[a.at]
-    vm.str_writable(x)?
-    let y = vm.want_str(vm.st[a.at + 1])?
-    let b = vm.strs[slot(y)].b.clone()
-    vm.strs[slot(x)].b = move b
-    vm.strs[slot(x)].enc = vm.strs[slot(y)].enc
-    x
+    let y = vm.st[a.at + 1]
+    let s = vm.maybe_str(y)?
+    if s != NIL { return int(vm.str_cmp(x, s)) }
+    if kind(y) != K_OBJECT { return NIL }
+    // Ask the other way round, unless that is where the question came from.
+    if vm.showing.contains(y) { return NIL }
+    vm.showing.push(y)
+    let n = vm.showing.len()
+    let c = try { vm.call(y, vm.n.cmp, [x], NIL)? } catch { Rb { .. } => { vm.showing.truncate(n - 1); fail Rb { n: 0 } } }
+    vm.showing.truncate(n - 1)
+    if c == NIL { return NIL }
+    if is_num(c) { return int(match vm.num_cmp(c, int(0)) { 1 => -1, -1 => 1, _ => 0 }) }
+    let more = vm.intern(">")
+    if truthy(vm.call(c, more, [int(0)], NIL)?) { return int(-1) }
+    let less = vm.intern("<")
+    int(if truthy(vm.call(c, less, [int(0)], NIL)?) { 1 } else { 0 })
 }
-/// Part of a string by character position and length, or nil when it starts past the end.
-/// rb: String#__sub/2
-fn str_sub(mut vm: Vm, a: Args) -> u64 needs { Os } {
-    let v = vm.st[a.at]
-    let from = to_int(vm.st[a.at + 1])
-    let len = to_int(vm.st[a.at + 2])
-    let n = vm.str_len(v).to_i64()
-    if from < 0 { from = from + n }
-    if from < 0 || from > n || len < 0 { return NIL }
-    let size = std.num.min(len, n - from).to_u64()
-    if vm.bytewise(v) { return vm.str_part(v, from.to_u64(), from.to_u64() + size) }
-    let i = char_pos(vm.strs[slot(v)].b, 0, from.to_u64())
-    let j = char_pos(vm.strs[slot(v)].b, i, size)
-    vm.str_part(v, i, j)
+/// rb: String#casecmp/1
+fn str_casecmp(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.maybe_str(vm.st[a.at + 1])?
+    if y == NIL { return NIL }
+    vm.fold_cmp(x, y)
 }
-/// rb: String#byteslice/-2
-fn str_byteslice(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let v = vm.st[a.at]
-    let n = vm.strs[slot(v)].b.len().to_i64()
-    let from: i64 = 0
-    let len: i64 = 1
-    if kind(vm.st[a.at + 1]) == K_RANGE {
-        if vm.span(vm.st[a.at + 1], n)? is .Some(p) { from = p.0; len = p.1 } else { return NIL }
-    } else {
-        from = vm.want_int(vm.st[a.at + 1])?
-        if a.n > 1 { len = vm.want_int(vm.st[a.at + 2])? }
-        if from < 0 { from = from + n }
-        if from < 0 || from > n || len < 0 || (a.n == 1 && from == n) { return NIL }
-    }
-    vm.str_part(v, from.to_u64(), std.num.min(from + len, n).to_u64())
-}
-/// Where a range falls in something `n` long: start and length, or none if it starts outside.
-pub fn Vm.span(mut vm: Vm, r: u64, n: i64) -> Option<(i64, i64)> needs { Os } fails { Rb } {
-    let g = slot(r)
-    let from = if vm.rngs[g].a == NIL { 0 } else { vm.want_int(vm.rngs[g].a)? }
-    let to = if vm.rngs[g].b == NIL { n } else { vm.want_int(vm.rngs[g].b)? }
-    if to < 0 { to = to + n }
-    if !(vm.rngs[g].open || vm.rngs[g].b == NIL) { to = to + 1 }
-    if from < 0 { from = from + n }
-    if from < 0 || from > n { return .None }
-    .Some((from, std.num.max(std.num.min(to, n) - from, 0)))
-}
-/// rb: String#__index/2
-fn str_index(mut vm: Vm, a: Args) -> u64 {
-    // Character position of a string at or after a character position, or nil.
-    let v = vm.st[a.at]
-    let b: [u8] = vm.strs[slot(v)].b
-    let needle: [u8] = vm.strs[slot(vm.st[a.at + 1])].b
-    let from = char_pos(b, 0, to_int(vm.st[a.at + 2]).to_u64())
-    let at = std.bytes.find(b, from, b.len(), needle)
-    if at + needle.len() > b.len() { return NIL }
-    let n: u64 = 0
+fn Vm.fold_cmp(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } {
+    let e = vm.enc_pair(x, y)
+    if e < 0 { return NIL }
+    let e = e.to_u8()
+    let plain = vm.bytewise(x) && vm.bytewise(y)
+    let p: [u8] = vm.strs[slot(x)].b
+    let q: [u8] = vm.strs[slot(y)].b
     let i: u64 = 0
-    while i < at { i = i + step(b, i); n = n + 1 }
-    int(n.to_i64())
+    let j: u64 = 0
+    while i < p.len() && j < q.len() {
+        if plain || (enc_ascii(e) && p[i] < 128 && q[j] < 128) {
+            let c = ascii_down(p[i])
+            let d = ascii_down(q[j])
+            if c != d { return int(if c < d { -1 } else { 1 }) }
+            i = i + 1
+            j = j + 1
+            continue
+        }
+        let m = enc_step(e, p, i)
+        let n = enc_step(e, q, j)
+        // Wide encodings fold ASCII letters by their number.
+        if !enc_ascii(e) && enc_char(e, p, i) > 0 && enc_char(e, q, j) > 0 {
+            let c = enc_code(e, p, i, m)
+            let d = enc_code(e, q, j, n)
+            if c < 128 && d < 128 {
+                let c = ascii_down(c.to_u8())
+                let d = ascii_down(d.to_u8())
+                if c != d { return int(if c < d { -1 } else { 1 }) }
+                i = i + m
+                j = j + n
+                continue
+            }
+        }
+        let k = std.num.min(m, n)
+        match std.bytes.cmp(p[i..i + k], q[j..j + k]) { .Less => { return int(-1) }, .Greater => { return int(1) }, .Equal => () }
+        if m != n { return int(if m < n { -1 } else { 1 }) }
+        i = i + m
+        j = j + n
+    }
+    int(if p.len() == q.len() { 0 } else if p.len() > q.len() { 1 } else { -1 })
 }
+/// rb: String#casecmp?/1
+fn str_casecmp_p(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.maybe_str(vm.st[a.at + 1])?
+    if y == NIL { return NIL }
+    if vm.enc_pair(x, y) < 0 { return NIL }
+    let p = vm.recase(x, C_FOLD)?
+    let q = vm.recase(y, C_FOLD)?
+    of_bool(vm.str_same(p, q))
+}
+
+// ---------- searching ----------
+
+/// The byte where `sub` is next found at or after byte `from`, or -1. Only whole characters count.
+pub fn Vm.find_str(mut vm: Vm, v: u64, sub: u64, from: u64) -> i64 needs { Os } fails { Rb } {
+    let e = vm.enc_same(v, sub)?
+    if vm.str_state(sub) == S_BROKEN { return -1 }
+    let b: [u8] = vm.strs[slot(v)].b
+    let t: [u8] = vm.strs[slot(sub)].b
+    let i = from
+    while i + t.len() <= b.len() {
+        if t.len() == 0 { return i.to_i64() }
+        let at = std.bytes.find(b, i, b.len(), t)
+        if at + t.len() > b.len() { return -1 }
+        if e == UTF8 || enc_single(e) { return at.to_i64() }
+        // Bytes that only look like it, from the middle of a character, are passed over.
+        let head = i + enc_head(e, b[i..b.len()], at - i)
+        if head == at { return at.to_i64() }
+        i = head + enc_step(e, b, head)
+    }
+    -1
+}
+/// The byte where `sub` is last found at or before byte `from`, or -1.
+fn Vm.rfind_str(mut vm: Vm, v: u64, sub: u64, from: u64) -> i64 needs { Os } fails { Rb } {
+    let e = vm.enc_same(v, sub)?
+    if vm.str_state(sub) == S_BROKEN { return -1 }
+    let b: [u8] = vm.strs[slot(v)].b
+    let t: [u8] = vm.strs[slot(sub)].b
+    if t.len() > b.len() { return -1 }
+    let i = std.num.min(from, b.len() - t.len())
+    if t.len() == 0 { return i.to_i64() }
+    while true {
+        if b[i] == t[0] && std.bytes.eq(b[i..i + t.len()], t) && enc_starts(e, b, i) { return i.to_i64() }
+        if i == 0 { return -1 }
+        i = i - 1
+    }
+    -1
+}
+
+/// Search with a Regexp from a byte, set `$~` and return the match, or nil.
+pub fn Vm.seek(mut vm: Vm, re: u64, v: u64, from: u64, back: bool) -> u64 needs { Os } fails { Rb } {
+    let id = vm.intern("__search")
+    let m = vm.call(re, id, [v, int(from.to_i64()), of_bool(back)], NIL)?
+    vm.set_match(m)
+    m
+}
+/// The bytes a match's group covers, or -1 twice.
+pub fn Vm.match_bytes(mut vm: Vm, m: u64, n: i64) -> (i64, i64) needs { Os } fails { Rb } {
+    let i = vm.intern("__begin_byte")
+    let j = vm.intern("__end_byte")
+    let x = vm.call(m, i, [int(n)], NIL)?
+    if x == NIL { return (-1, -1) }
+    (to_int(x), to_int(vm.call(m, j, [int(n)], NIL)?))
+}
+
+/// Shared by index and byteindex: where to start, or none when that is outside.
+fn Vm.search_from(mut vm: Vm, a: Args, n: i64) -> Option<i64> needs { Os } fails { Rb } {
+    vm.arity(a, 1, 2)?
+    if a.n < 2 { return .Some(0) }
+    let pos = vm.want_int(vm.st[a.at + 2])?
+    if pos < 0 { pos = pos + n }
+    if pos >= 0 && pos <= n { return .Some(pos) }
+    if kind(vm.st[a.at + 1]) == K_REGEXP { vm.set_match(NIL) }
+    .None
+}
+fn Vm.on_boundary(mut vm: Vm, v: u64, i: u64) needs { Os } fails { Rb } {
+    if !enc_starts(vm.strs[slot(v)].enc, vm.strs[slot(v)].b, i) { let _ = vm.raise("IndexError", "offset $i does not land on character boundary")? }
+}
+/// rb: String#index/-1
+fn str_index(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let n = if a.n > 1 { vm.str_len(v).to_i64() } else { 0 }
+    let from: u64 = 0
+    if vm.search_from(a, n)? is .Some(k) { let (i, _) = vm.byte_of(v, 0, k.to_u64()); from = i } else { return NIL }
+    let sub = vm.st[a.at + 1]
+    let at: i64 = -1
+    if kind(sub) == K_REGEXP {
+        let m = vm.seek(sub, v, from, false)?
+        if m == NIL { return NIL }
+        let (i, _) = vm.match_bytes(m, 0)?
+        at = i
+    } else { let s = vm.want_str(sub)?; at = vm.find_str(v, s, from)? }
+    if at < 0 { NIL } else { int(vm.char_no(v, at.to_u64()).to_i64()) }
+}
+/// rb: String#byteindex/-1
+fn str_byteindex(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let from: u64 = 0
+    if vm.search_from(a, vm.strs[slot(v)].b.len().to_i64())? is .Some(k) { from = k.to_u64() } else { return NIL }
+    vm.on_boundary(v, from)?
+    let sub = vm.st[a.at + 1]
+    if kind(sub) == K_REGEXP {
+        let m = vm.seek(sub, v, from, false)?
+        if m == NIL { return NIL }
+        let (i, _) = vm.match_bytes(m, 0)?
+        return int(i)
+    }
+    let s = vm.want_str(sub)?
+    let at = vm.find_str(v, s, from)?
+    if at < 0 { NIL } else { int(at) }
+}
+/// The place of a string at or after a byte, for the engine's own Ruby.
 /// rb: String#__byteindex/2
-fn str_byteindex(mut vm: Vm, a: Args) -> u64 {
-    let b: [u8] = vm.strs[slot(vm.st[a.at])].b
-    let needle: [u8] = vm.strs[slot(vm.st[a.at + 1])].b
+fn str_find(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let from = to_int(vm.st[a.at + 2]).to_u64()
-    if from > b.len() { return NIL }
-    let at = std.bytes.find(b, from, b.len(), needle)
-    if at + needle.len() > b.len() { NIL } else { int(at.to_i64()) }
+    if from > vm.strs[slot(vm.st[a.at])].b.len() { return NIL }
+    let at = vm.find_str(vm.st[a.at], vm.st[a.at + 1], from)?
+    if at < 0 { NIL } else { int(at) }
+}
+/// Shared by rindex and byterindex: where to start, or none.
+fn Vm.rsearch_from(mut vm: Vm, a: Args, n: i64) -> Option<i64> needs { Os } fails { Rb } {
+    vm.arity(a, 1, 2)?
+    if a.n < 2 { return .Some(n) }
+    let pos = vm.want_int(vm.st[a.at + 2])?
+    if pos < 0 { pos = pos + n }
+    if pos < 0 { if kind(vm.st[a.at + 1]) == K_REGEXP { vm.set_match(NIL) }; return .None }
+    .Some(std.num.min(pos, n))
+}
+/// rb: String#rindex/-1
+fn str_rindex(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let n = vm.str_len(v).to_i64()
+    let from: u64 = 0
+    if vm.rsearch_from(a, n)? is .Some(k) { let (i, _) = vm.byte_of(v, 0, k.to_u64()); from = i } else { return NIL }
+    let sub = vm.st[a.at + 1]
+    let at: i64 = -1
+    if kind(sub) == K_REGEXP {
+        let m = vm.seek(sub, v, from, true)?
+        if m == NIL { return NIL }
+        let (i, _) = vm.match_bytes(m, 0)?
+        at = i
+    } else { let s = vm.want_str(sub)?; at = vm.rfind_str(v, s, from)? }
+    if at < 0 { NIL } else { int(vm.char_no(v, at.to_u64()).to_i64()) }
+}
+/// rb: String#byterindex/-1
+fn str_byterindex(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let from: u64 = 0
+    if vm.rsearch_from(a, vm.strs[slot(v)].b.len().to_i64())? is .Some(k) { from = k.to_u64() } else { return NIL }
+    vm.on_boundary(v, from)?
+    let sub = vm.st[a.at + 1]
+    if kind(sub) == K_REGEXP {
+        let m = vm.seek(sub, v, from, true)?
+        if m == NIL { return NIL }
+        let (i, _) = vm.match_bytes(m, 0)?
+        return int(i)
+    }
+    let s = vm.want_str(sub)?
+    let at = vm.rfind_str(v, s, from)?
+    if at < 0 { NIL } else { int(at) }
+}
+/// rb: String#include?/1
+fn str_include(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.want_str(vm.st[a.at + 1])?; of_bool(vm.find_str(vm.st[a.at], s, 0)? >= 0) }
+
+/// Whether `v` starts with `p`, and the start is whole characters.
+fn Vm.starts(mut vm: Vm, v: u64, p: u64) -> bool needs { Os } fails { Rb } {
+    let e = vm.enc_same(v, p)?
+    let n = vm.strs[slot(p)].b.len()
+    std.bytes.starts_with(vm.strs[slot(v)].b, vm.strs[slot(p)].b) && enc_starts(e, vm.strs[slot(v)].b, n)
+}
+fn Vm.ends(mut vm: Vm, v: u64, p: u64) -> bool needs { Os } fails { Rb } {
+    let e = vm.enc_same(v, p)?
+    if !std.bytes.ends_with(vm.strs[slot(v)].b, vm.strs[slot(p)].b) { return false }
+    enc_starts(e, vm.strs[slot(v)].b, vm.strs[slot(v)].b.len() - vm.strs[slot(p)].b.len())
+}
+/// rb: String#start_with?/-1
+fn str_starts(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    for i in 0..a.n {
+        let p = vm.st[a.at + 1 + i]
+        if kind(p) == K_REGEXP { let id = vm.intern("__match_start?"); if truthy(vm.call(vm.st[a.at], id, [p], NIL)?) { return TRUE }; continue }
+        let s = vm.want_str(p)?
+        if vm.starts(vm.st[a.at], s)? { return TRUE }
+    }
+    FALSE
+}
+/// rb: String#end_with?/-1
+fn str_ends(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    for i in 0..a.n { let s = vm.want_str(vm.st[a.at + 1 + i])?; if vm.ends(vm.st[a.at], s)? { return TRUE } }
+    FALSE
+}
+/// Bytes a prefix or suffix takes, or 0 when it is not there.
+fn Vm.fix_len(mut vm: Vm, v: u64, given: u64, front: bool) -> u64 needs { Os } fails { Rb } {
+    let p = vm.want_str(given)?
+    let broken = vm.str_state(p) == S_BROKEN
+    let n = vm.strs[slot(p)].b.len()
+    if !front { return if !broken && vm.ends(v, p)? { n } else { 0 } }
+    let e = vm.strs[slot(v)].enc
+    if !broken || !enc_ascii(e) || !enc_ascii(vm.strs[slot(p)].enc) { e = vm.enc_same(v, p)? }
+    if !std.bytes.starts_with(vm.strs[slot(v)].b, vm.strs[slot(p)].b) { return 0 }
+    if broken && (vm.str_state(v) != S_BROKEN || !enc_starts(e, vm.strs[slot(v)].b, n)) { return 0 }
+    n
+}
+/// rb: String#delete_prefix/1
+fn str_no_prefix(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = vm.st[a.at]; let n = vm.fix_len(v, vm.st[a.at + 1], true)?; vm.str_part(v, n, vm.strs[slot(v)].b.len()) }
+/// rb: String#delete_suffix/1
+fn str_no_suffix(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = vm.st[a.at]; let n = vm.fix_len(v, vm.st[a.at + 1], false)?; vm.str_part(v, 0, vm.strs[slot(v)].b.len() - n) }
+/// rb: String#delete_prefix!/1
+fn str_no_prefix_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    vm.str_writable(v)?
+    let n = vm.fix_len(v, vm.st[a.at + 1], true)?
+    if n == 0 { return NIL }
+    vm.splice(v, 0, n, [])?
+    v
+}
+/// rb: String#delete_suffix!/1
+fn str_no_suffix_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    vm.str_writable(v)?
+    let n = vm.fix_len(v, vm.st[a.at + 1], false)?
+    if n == 0 { return NIL }
+    let len = vm.strs[slot(v)].b.len()
+    vm.splice(v, len - n, len, [])?
+    v
+}
+
+// ---------- cutting ----------
+
+/// Part of a string by character position and length, or nil.
+fn Vm.str_sub(mut vm: Vm, v: u64, from: i64, len: i64) -> u64 needs { Os } { if vm.bytes_of(v, from, len) is .Some(p) { vm.str_part(v, p.0, p.1) } else { NIL } }
+/// One character, or nil past the end.
+fn Vm.str_char(mut vm: Vm, v: u64, at: i64) -> u64 needs { Os } { if vm.bytes_of(v, at, 1) is .Some(p) { if p.0 < p.1 { return vm.str_part(v, p.0, p.1) } }; NIL }
+
+/// rb: String#[]/-1 String#slice/-1
+fn str_aref(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arity(a, 1, 2)?
+    let v = vm.st[a.at]
+    let x = vm.st[a.at + 1]
+    if a.n == 2 {
+        if kind(x) == K_REGEXP { return vm.str_group(v, x, vm.st[a.at + 2])? }
+        let from = vm.want_int(x)?
+        let len = vm.want_int(vm.st[a.at + 2])?
+        return vm.str_sub(v, from, len)
+    }
+    if is_int(x) { return vm.str_char(v, to_int(x)) }
+    match kind(x) {
+        K_REGEXP => vm.str_group(v, x, int(0))?,
+        K_STR => if vm.find_str(v, x, 0)? < 0 { NIL } else { vm.str_copy(x) },
+        K_RANGE => { let n = vm.str_len(v).to_i64(); if vm.span(x, n)? is .Some(p) { vm.str_sub(v, p.0, p.1) } else { NIL } },
+        _ => { let i = vm.want_int(x)?; vm.str_char(v, i) },
+    }
+}
+/// `s[/re/, group]`.
+fn Vm.str_group(mut vm: Vm, v: u64, re: u64, group: u64) -> u64 needs { Os } fails { Rb } {
+    let m = vm.seek(re, v, 0, false)?
+    if m == NIL { return NIL }
+    let g = if kind(group) == K_SYM || kind(group) == K_STR { group } else { int(vm.want_i32(group)?.to_i64()) }
+    let id = vm.intern("[]")
+    vm.call(m, id, [g], NIL)?
+}
+/// Part of a string by character position and length, for the engine's own Ruby.
+/// rb: String#__sub/2
+fn str_sub(mut vm: Vm, a: Args) -> u64 needs { Os } { vm.str_sub(vm.st[a.at], to_int(vm.st[a.at + 1]), to_int(vm.st[a.at + 2])) }
+/// Part of a string between two bytes.
+/// rb: String#__cut/2
+fn str_cut_bytes(mut vm: Vm, a: Args) -> u64 { vm.str_part(vm.st[a.at], to_int(vm.st[a.at + 1]).to_u64(), to_int(vm.st[a.at + 2]).to_u64()) }
+/// rb: String#chr/0
+fn str_chr(mut vm: Vm, a: Args) -> u64 needs { Os } { vm.str_sub(vm.st[a.at], 0, 1) }
+
+/// Part of a string by byte position and length, or nil.
+fn Vm.str_bytes_sub(mut vm: Vm, v: u64, from: i64, len: i64, blank: bool) -> u64 {
+    let n = vm.strs[slot(v)].b.len().to_i64()
+    if from > n || len < 0 { return NIL }
+    let i = if from < 0 { from + n } else { from }
+    if i < 0 { return NIL }
+    let k = std.num.min(len, n - i)
+    if k == 0 && !blank { return NIL }
+    vm.str_part(v, i.to_u64(), (i + k).to_u64())
+}
+/// rb: String#byteslice/-1
+fn str_byteslice(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arity(a, 1, 2)?
+    let v = vm.st[a.at]
+    let x = vm.st[a.at + 1]
+    if a.n == 2 { let from = vm.want_int(x)?; let len = vm.want_int(vm.st[a.at + 2])?; return vm.str_bytes_sub(v, from, len, true) }
+    if kind(x) == K_RANGE { let n = vm.strs[slot(v)].b.len().to_i64(); return if vm.span(x, n)? is .Some(p) { vm.str_bytes_sub(v, p.0, p.1, true) } else { NIL } }
+    let i = vm.want_int(x)?
+    vm.str_bytes_sub(v, i, 1, false)
 }
 /// rb: String#getbyte/1
 fn str_getbyte(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
@@ -286,194 +770,434 @@ fn str_getbyte(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if i < 0 { i = i + n }
     if i < 0 || i >= n { NIL } else { int(vm.strs[slot(vm.st[a.at])].b[i.to_u64()].to_i64()) }
 }
-/// rb: String#start_with?/-1
-fn str_starts(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    for i in 0..a.n {
-        let p = vm.st[a.at + 1 + i]
-        if kind(p) == K_REGEXP { let id = vm.intern("__match_start?"); if truthy(vm.call(vm.st[a.at], id, [p], NIL)?) { return TRUE }; continue }
-        let s = vm.want_str(p)?
-        if std.bytes.starts_with(vm.strs[slot(vm.st[a.at])].b, vm.strs[slot(s)].b) { return TRUE }
-    }
-    FALSE
-}
-/// rb: String#end_with?/-1
-fn str_ends(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    for i in 0..a.n { let s = vm.want_str(vm.st[a.at + 1 + i])?; if std.bytes.ends_with(vm.strs[slot(vm.st[a.at])].b, vm.strs[slot(s)].b) { return TRUE } }
-    FALSE
-}
-/// rb: String#__upcase/0
-fn str_upcase(mut vm: Vm, a: Args) -> u64 { let v = vm.st[a.at]; let t = vm.lossy(v).upper(); let r = vm.text(t); vm.strs[slot(r)].enc = vm.strs[slot(v)].enc; r }
-/// rb: String#__downcase/0
-fn str_downcase(mut vm: Vm, a: Args) -> u64 { let v = vm.st[a.at]; let t = vm.lossy(v).lower(); let r = vm.text(t); vm.strs[slot(r)].enc = vm.strs[slot(v)].enc; r }
-/// rb: String#__reverse/0
-fn str_reverse(mut vm: Vm, a: Args) -> u64 needs { Os } {
+/// rb: String#setbyte/2
+fn str_setbyte(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
-    let wide = !vm.bytewise(v)
-    let b: [u8] = vm.strs[slot(v)].b
-    let at = b.len()
-    let out: Vec<u8> = Vec.filled<u8>(b.len(), 0)
-    let i: u64 = 0
-    while i < b.len() {
-        let n = if wide { step(b, i) } else { 1 }
-        at = at - n
-        for k in 0..n { out[at + k] = b[i + k] }
-        i = i + n
+    let i = vm.want_int(vm.st[a.at + 1])?
+    vm.str_writable(v)?
+    let n = vm.strs[slot(v)].b.len().to_i64()
+    if i < -n || i >= n { vm.raise("IndexError", "index $i out of string")? }
+    let id = vm.intern("to_int")
+    let x = vm.st[a.at + 2]
+    let whole = if is_int(x) || kind(x) == K_BIG { x } else if is_float(x) { vm.call(x, id, [], NIL)? } else { int(vm.want_int(x)?) }
+    let and = vm.intern("&")
+    let c = to_int(vm.call(whole, and, [int(255)], NIL)?).to_u8()
+    vm.str_writable(v)?
+    let n = vm.strs[slot(v)].b.len().to_i64()
+    if i >= n || i < -n { return x }
+    vm.strs[slot(v)].b[(if i < 0 { i + n } else { i }).to_u64()] = c
+    x
+}
+
+// ---------- changing ----------
+
+/// Put bytes in place of bytes `from` to `to`.
+pub fn Vm.splice(mut vm: Vm, v: u64, from: u64, to: u64, more: [u8]) needs { Os } fails { Rb } {
+    vm.str_writable(v)?
+    let i = slot(v)
+    if to == vm.strs[i].b.len() { vm.strs[i].b.truncate(from); vm.strs[i].b.push_bytes(more); return }
+    let old = std.mem.take(mut vm.strs[i].b)
+    let b: Vec<u8> = Vec.with_capacity<u8>(old.len() - (to - from) + more.len())
+    b.push_bytes(old[0..from])
+    b.push_bytes(more)
+    b.push_bytes(old[to..old.len()])
+    vm.strs[i].b = move b
+}
+/// Put a string in place of `len` characters from `from`.
+fn Vm.str_update(mut vm: Vm, v: u64, from: i64, len: i64, val: u64) needs { Os } fails { Rb } {
+    if len < 0 { vm.raise("IndexError", "negative length $len")? }
+    let y = vm.want_str(val)?
+    let e = vm.enc_same(v, y)?
+    let n = vm.str_len(v).to_i64()
+    if from > n || from < -n { vm.raise("IndexError", "index $from out of string")? }
+    let at = if from < 0 { from + n } else { from }
+    let (i, _) = vm.byte_of(v, 0, at.to_u64())
+    let (j, _) = vm.byte_of(v, i, std.num.min(len, n - at).to_u64())
+    let b = vm.strs[slot(y)].b.clone()
+    vm.splice(v, i, j, b)?
+    vm.strs[slot(v)].enc = e
+}
+/// The bytes of a group that must have matched, for `s[/re/, group] = x`.
+fn Vm.group_bytes(mut vm: Vm, v: u64, re: u64, group: u64) -> (u64, u64) needs { Os } fails { Rb } {
+    let m = vm.seek(re, v, 0, false)?
+    if m == NIL { vm.raise("IndexError", "regexp not matched")? }
+    let (n, name) = vm.group_no(m, group)?
+    let id = vm.intern("size")
+    let size = to_int(vm.call(m, id, [], NIL)?)
+    if n >= size || n <= -size { vm.raise("IndexError", "index $n out of regexp")? }
+    let (i, j) = if name { vm.named_bytes(m, group)? } else { vm.match_bytes(m, if n < 0 { n + size } else { n })? }
+    if i < 0 { let k = if name { vm.group_index(m, group)? } else if n < 0 { n + size } else { n }; vm.raise("IndexError", "regexp group $k not matched")? }
+    (i.to_u64(), j.to_u64())
+}
+/// A group's number, or whether it is a name.
+fn Vm.group_no(mut vm: Vm, m: u64, group: u64) -> (i64, bool) needs { Os } fails { Rb } {
+    if kind(group) == K_SYM || kind(group) == K_STR { (0, true) } else { (vm.want_i32(group)?.to_i64(), false) }
+}
+fn Vm.named_bytes(mut vm: Vm, m: u64, name: u64) -> (i64, i64) needs { Os } fails { Rb } {
+    let id = vm.intern("byteoffset")
+    let p = vm.call(m, id, [name], NIL)?
+    let x = vm.arrs[slot(p)].v[0]
+    if x == NIL { (-1, -1) } else { (to_int(x), to_int(vm.arrs[slot(p)].v[1])) }
+}
+/// The number of a named group.
+fn Vm.group_index(mut vm: Vm, m: u64, name: u64) -> i64 needs { Os } fails { Rb } {
+    let id = vm.intern("__group_index")
+    to_int(vm.call(m, id, [name], NIL)?)
+}
+/// rb: String#[]=/-1
+fn str_aset(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arity(a, 2, 3)?
+    let v = vm.st[a.at]
+    let x = vm.st[a.at + 1]
+    let val = vm.st[a.at + a.n]
+    if kind(x) == K_REGEXP {
+        let (i, j) = vm.group_bytes(v, x, if a.n == 3 { vm.st[a.at + 2] } else { int(0) })?
+        let y = vm.want_str(val)?
+        let e = vm.enc_same(v, y)?
+        let b = vm.strs[slot(y)].b.clone()
+        vm.splice(v, i, j, b)?
+        vm.strs[slot(v)].enc = e
+        return val
     }
-    let r = vm.str_own(move out)
-    vm.strs[slot(r)].enc = vm.strs[slot(v)].enc
+    if a.n == 3 { let from = vm.want_int(x)?; let len = vm.want_int(vm.st[a.at + 2])?; vm.str_update(v, from, len, val)?; return val }
+    match kind(x) {
+        K_STR => {
+            let at = vm.find_str(v, x, 0)?
+            if at < 0 { vm.raise("IndexError", "string not matched")? }
+            let from = vm.char_no(v, at.to_u64()).to_i64()
+            let len = vm.str_len(x).to_i64()
+            vm.str_update(v, from, len, val)?
+        },
+        K_RANGE => { let n = vm.str_len(v).to_i64(); let (from, len) = vm.span_set(x, n)?; vm.str_update(v, from, len, val)? },
+        _ => { let i = vm.want_int(x)?; vm.str_update(v, i, 1, val)? },
+    }
+    val
+}
+/// rb: String#insert/2
+fn str_insert(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let at = vm.want_int(vm.st[a.at + 1])?
+    if at == -1 { let y = vm.want_str(vm.st[a.at + 2])?; vm.str_writable_keep(v)?; vm.str_add(v, y)?; return v }
+    vm.str_update(v, if at < 0 { at + 1 } else { at }, 0, vm.st[a.at + 2])?
+    v
+}
+/// rb: String#slice!/-1
+fn str_slice_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arity(a, 1, 2)?
+    let v = vm.st[a.at]
+    vm.str_writable(v)?
+    let x = vm.st[a.at + 1]
+    let hit: Option<(u64, u64)> = .None
+    if kind(x) == K_REGEXP {
+        let m = vm.seek(x, v, 0, false)?
+        if m == NIL { return NIL }
+        let g = if a.n == 2 { vm.st[a.at + 2] } else { int(0) }
+        let (n, name) = vm.group_no(m, g)?
+        let (i, j) = if name { vm.named_bytes(m, g)? } else {
+            let id = vm.intern("size")
+            let size = to_int(vm.call(m, id, [], NIL)?)
+            if n < 0 { n = n + size; if n <= 0 { return NIL } }
+            if n >= size { return NIL }
+            vm.match_bytes(m, n)?
+        }
+        if i < 0 { return NIL }
+        hit = .Some((i.to_u64(), j.to_u64()))
+    } else if a.n == 2 { let from = vm.want_int(x)?; let len = vm.want_int(vm.st[a.at + 2])?; hit = vm.bytes_of(v, from, len) } else {
+        match kind(x) {
+            K_STR => { let at = vm.find_str(v, x, 0)?; if at >= 0 { hit = .Some((at.to_u64(), at.to_u64() + vm.strs[slot(x)].b.len())) } },
+            K_RANGE => { let n = vm.str_len(v).to_i64(); if vm.span(x, n)? is .Some(p) { hit = vm.bytes_of(v, p.0, p.1) } },
+            _ => { let i = vm.want_int(x)?; hit = vm.bytes_of(v, i, 1); if hit is .Some(p) { if p.0 == p.1 { return NIL } } },
+        }
+    }
+    if hit is .Some(p) {
+        let r = vm.str_part(v, p.0, p.1)
+        vm.splice(v, p.0, p.1, [])?
+        return r
+    }
+    NIL
+}
+/// Byte positions for bytesplice: inside the string and between characters.
+fn Vm.byte_span(mut vm: Vm, v: u64, from: i64, len: i64) -> (u64, u64) needs { Os } fails { Rb } {
+    let n = vm.strs[slot(v)].b.len().to_i64()
+    if len < 0 { vm.raise("IndexError", "negative length $len")? }
+    if from > n || from < -n { vm.raise("IndexError", "index $from out of string")? }
+    let i = if from < 0 { from + n } else { from }
+    let j = i + std.num.min(len, n - i)
+    vm.on_boundary(v, i.to_u64())?
+    vm.on_boundary(v, j.to_u64())?
+    (i.to_u64(), j.to_u64())
+}
+fn Vm.want_range(mut vm: Vm, v: u64, n: i64) -> (i64, i64) needs { Os } fails { Rb } {
+    if kind(v) != K_RANGE { vm.raise("TypeError", "wrong argument type ${vm.kind_name(v)?} (expected Range)")? }
+    vm.span_set(v, n)?
+}
+/// rb: String#bytesplice/-1
+fn str_bytesplice(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arity(a, 2, 5)?
+    if a.n == 4 { vm.raise("ArgumentError", "wrong number of arguments (given 4, expected 2, 3, or 5)")? }
+    let v = vm.st[a.at]
+    let x = vm.st[a.at + 1]
+    let n = vm.strs[slot(v)].b.len().to_i64()
+    let by_range = a.n == 2 || (a.n == 3 && !is_int(x) && kind(x) != K_BIG)
+    let (from, len) = if by_range { vm.want_range(x, n)? } else { (vm.want_int(x)?, vm.want_int(vm.st[a.at + 2])?) }
+    let y = vm.want_str(vm.st[a.at + (if by_range { 2 } else { 3 })])?
+    let m = vm.strs[slot(y)].b.len().to_i64()
+    let (vfrom, vlen): (i64, i64) = if by_range && a.n == 3 { vm.want_range(vm.st[a.at + 3], m)? } else if a.n == 5 { (vm.want_int(vm.st[a.at + 4])?, vm.want_int(vm.st[a.at + 5])?) } else { (0, m) }
+    let (i, j) = vm.byte_span(v, from, len)?
+    let (p, q) = vm.byte_span(y, vfrom, vlen)?
+    let e = vm.enc_same(v, y)?
+    let b = vm.strs[slot(y)].b[p..q].to_vec()
+    vm.splice(v, i, j, b)?
+    vm.strs[slot(v)].enc = e
+    v
+}
+
+// ---------- sub and gsub ----------
+
+/// A pattern: a Regexp as it is, or a string to look for as it stands.
+fn Vm.want_pattern(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if kind(v) == K_REGEXP { return v }
+    let s = vm.maybe_str(v)?
+    if s == NIL { let what = vm.kind_name(v)?; vm.raise("TypeError", "wrong argument type $what (expected Regexp)")? }
+    if vm.str_state(s) == S_BROKEN {
+        // A string that is not valid text fails as a pattern made from it does.
+        let id = vm.intern("new")
+        let _ = vm.call(cls_val(vm.c.regexp), id, [s], NIL)?
+    }
+    s
+}
+/// Look for a pattern from a byte: where it starts and ends, and the match when it is a Regexp's. -1 when it is not there.
+fn Vm.pattern_at(mut vm: Vm, pat: u64, v: u64, from: u64) -> (i64, i64, u64) needs { Os } fails { Rb } {
+    if from > vm.strs[slot(v)].b.len() { return (-1, -1, NIL) }
+    if kind(pat) == K_STR {
+        let at = vm.find_str(v, pat, from)?
+        return (at, at + vm.strs[slot(pat)].b.len().to_i64(), NIL)
+    }
+    let id = vm.intern("__search")
+    let m = vm.call(pat, id, [v, int(from.to_i64()), FALSE], NIL)?
+    if m == NIL { return (-1, -1, NIL) }
+    let (i, j) = vm.match_bytes(m, 0)?
+    (i, j, m)
+}
+/// The match a plain string makes.
+fn Vm.plain_match(mut vm: Vm, v: u64, from: i64, to: i64) -> u64 needs { Os } fails { Rb } {
+    let id = vm.intern("__of")
+    let c = vm.class_named("MatchData")
+    vm.call(cls_val(c), id, [v, int(from), int(to - from)], NIL)?
+}
+/// What a replacement says at a match, with its backslashes filled in.
+fn Vm.filled_in(mut vm: Vm, with: u64, m: u64) -> u64 needs { Os } fails { Rb } {
+    let id = vm.intern("__expand")
+    vm.call(m, id, [with], NIL)?
+}
+/// The text put in place of a match: from the hash if there is one, else from the replacement.
+fn Vm.instead(mut vm: Vm, v: u64, with: u64, table: u64, i: i64, j: i64, m: u64) -> u64 needs { Os } fails { Rb } {
+    if table != NIL {
+        let key = vm.str_part(v, i.to_u64(), j.to_u64())
+        let id = vm.intern("[]")
+        let x = vm.call(table, id, [key], NIL)?
+        return vm.plain_text(x)?
+    }
+    if !vm.strs[slot(with)].b.contains('\\') { return with }
+    let m = if m == NIL { vm.plain_match(v, i, j)? } else { m }
+    vm.filled_in(with, m)?
+}
+/// Go on in a method written in Ruby, with the same arguments and block.
+fn Vm.in_ruby(mut vm: Vm, a: Args, name: str) -> u64 needs { Os } fails { Rb } {
+    let id = vm.intern(name)
+    let kw = vm.take_kw(a.at + 1)
+    vm.send(id, a.at, vm.st.len() - a.at - 1, kw, a.blk, true)?
+    MOVED
+}
+
+/// Replace the first match in `v` itself. False when there is none.
+fn Vm.sub_in(mut vm: Vm, v: u64, pat: u64, given: u64) -> bool needs { Os } fails { Rb } {
+    let table = vm.check_hash(given)?
+    let with = if table == NIL { vm.want_str(given)? } else { NIL }
+    let pat = vm.want_pattern(pat)?
+    vm.str_writable_keep(v)?
+    let (i, j, m) = vm.pattern_at(pat, v, 0)?
+    if i < 0 { vm.set_match(NIL); return false }
+    let m = if m == NIL { vm.plain_match(v, i, j)? } else { m }
+    vm.set_match(m)
+    let r = vm.instead(v, with, table, i, j, m)?
+    vm.put_instead(v, i.to_u64(), j.to_u64(), r)?
+    true
+}
+/// Put `r` in place of some bytes, where what is left must go with it.
+fn Vm.put_instead(mut vm: Vm, v: u64, i: u64, j: u64, r: u64) needs { Os } fails { Rb } {
+    let e = vm.enc_pair(v, r)
+    if e < 0 {
+        let p = vm.strs[slot(v)].enc
+        let q = vm.strs[slot(r)].enc
+        let n = vm.strs[slot(v)].b.len()
+        if enc_state(p, vm.strs[slot(v)].b[0..i]) != S_ASCII || enc_state(p, vm.strs[slot(v)].b[j..n]) != S_ASCII { let _ = vm.enc_clash(p, q)? }
+        e = q.to_i64()
+    }
+    let b = vm.strs[slot(r)].b.clone()
+    vm.splice(v, i, j, b)?
+    vm.strs[slot(v)].enc = e.to_u8()
+}
+/// The same for the half that runs a block, in Ruby.
+/// rb: String#__put/3
+fn str_put_instead(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.put_instead(vm.st[a.at], to_int(vm.st[a.at + 1]).to_u64(), to_int(vm.st[a.at + 2]).to_u64(), vm.st[a.at + 3])?
+    vm.st[a.at]
+}
+/// Look for a pattern from a byte and set `$~`.
+/// rb: String#__match_from/2
+fn str_match_from(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let (i, j, m) = vm.pattern_at(vm.st[a.at + 1], v, to_int(vm.st[a.at + 2]).to_u64())?
+    let m = if i < 0 { NIL } else if m == NIL { vm.plain_match(v, i, j)? } else { m }
+    vm.set_match(m)
+    m
+}
+/// rb: Kernel#__set_match/1
+fn k_set_match(mut vm: Vm, a: Args) -> u64 { vm.set_match(vm.st[a.at + 1]); NIL }
+/// rb: String#__pattern/1
+fn str_pattern(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.want_pattern(vm.st[a.at + 1])? }
+/// Bytes in the character at a byte, at least one.
+/// rb: String#__step/1
+fn str_step(mut vm: Vm, a: Args) -> u64 needs { Os } { let s = vm.strs[slot(vm.st[a.at])]; int(enc_step(s.enc, s.b, to_int(vm.st[a.at + 1]).to_u64()).to_i64()) }
+
+/// rb: String#sub!/-1
+fn str_sub_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arity(a, if a.blk == NIL { 2 } else { 1 }, 2)?
+    if a.n == 1 { return vm.in_ruby(a, "__sub_each!")? }
+    if vm.sub_in(vm.st[a.at], vm.st[a.at + 1], vm.st[a.at + 2])? { vm.st[a.at] } else { NIL }
+}
+/// rb: String#sub/-1
+fn str_sub_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arity(a, if a.blk == NIL { 2 } else { 1 }, 2)?
+    let r = vm.str_copy(vm.st[a.at])
+    vm.st[a.at] = r
+    if a.n == 1 { return vm.in_ruby(a, "__sub_each")? }
+    let _ = vm.sub_in(r, vm.st[a.at + 1], vm.st[a.at + 2])?
     r
 }
-/// Trim whitespace and NULs: 1 the left, 2 the right, 3 both.
-/// rb: String#__strip/1
-fn str_strip(mut vm: Vm, a: Args) -> u64 {
-    let v = vm.st[a.at]
-    let how = to_int(vm.st[a.at + 1])
-    let b: [u8] = vm.strs[slot(v)].b
-    let i: u64 = 0
-    let j = b.len()
-    if how & 1 != 0 { while i < j && (b[i] == 32 || (b[i] >= 9 && b[i] <= 13) || b[i] == 0) { i = i + 1 } }
-    if how & 2 != 0 { while j > i && (b[j - 1] == 32 || (b[j - 1] >= 9 && b[j - 1] <= 13) || b[j - 1] == 0) { j = j - 1 } }
-    vm.str_part(v, i, j)
-}
-/// rb: String#__split/2
-fn str_split(mut vm: Vm, a: Args) -> u64 needs { Os } {
-    // By a plain string, or by runs of whitespace when it is a single space. The limit is 0 for none.
-    let v = vm.st[a.at]
-    let sep = slot(vm.st[a.at + 1])
-    let limit = to_int(vm.st[a.at + 2])
-    let n = vm.strs[slot(v)].b.len()
-    let cuts: Vec<(u64, u64)> = []
-    let awk = vm.strs[sep].b.len() == 1 && vm.strs[sep].b[0] == 32
-    let i: u64 = 0
+/// Replace every match: a new string, or nil when there is no match.
+fn Vm.gsub_all(mut vm: Vm, v: u64, pat: u64, given: u64) -> u64 needs { Os } fails { Rb } {
+    let table = vm.check_hash(given)?
+    let with = if table == NIL { vm.want_str(given)? } else { NIL }
+    let pat = vm.want_pattern(pat)?
+    let (i, j, m) = vm.pattern_at(pat, v, 0)?
+    if i < 0 { vm.set_match(NIL); return NIL }
+    let e = vm.strs[slot(v)].enc
+    let out = vm.str_with(Vec.with_capacity<u8>(vm.strs[slot(v)].b.len() + 30), e)
+    let state = vm.str_state(v)
     let from: u64 = 0
-    if awk {
-        while i < n && space(vm.strs[slot(v)].b[i]) { i = i + 1 }
-        from = i
-        while i < n {
-            if limit > 0 && cuts.len().to_i64() + 1 >= limit { break }
-            if space(vm.strs[slot(v)].b[i]) {
-                cuts.push((from, i))
-                while i < n && space(vm.strs[slot(v)].b[i]) { i = i + 1 }
-                from = i
-            } else { i = i + 1 }
+    let last = (i, j, m)
+    let kept = vm.heap.held.len()
+    while i >= 0 {
+        last = (i, j, m)
+        if m != NIL { vm.set_match(m) }
+        let r = vm.instead(v, with, table, i, j, m)?
+        if vm.strs[slot(v)].b.len() < j.to_u64() { vm.raise("RuntimeError", "string modified")? }
+        vm.add_bytes(out, v, from, i.to_u64(), state)?
+        vm.str_add(out, r)?
+        from = j.to_u64()
+        let n = vm.strs[slot(v)].b.len()
+        if i == j {
+            if from >= n { from = n; break }
+            let k = enc_step(e, vm.strs[slot(v)].b, from)
+            vm.add_bytes(out, v, from, from + k, state)?
+            from = from + k
         }
-        if from < n || limit != 0 { cuts.push((from, n)) }
-    } else if vm.strs[sep].b.len() == 0 {
-        let wide = !vm.bytewise(v)
-        while i < n {
-            if limit > 0 && cuts.len().to_i64() + 1 >= limit { break }
-            let k = if wide { step(vm.strs[slot(v)].b, i) } else { 1 }
-            cuts.push((i, i + k))
-            i = i + k
-        }
-        if i < n || limit != 0 { cuts.push((i, n)) }
-    } else {
-        let w = vm.strs[sep].b.len()
-        while true {
-            if limit > 0 && cuts.len().to_i64() + 1 >= limit { break }
-            let at = std.bytes.find(vm.strs[slot(v)].b, from, n, vm.strs[sep].b)
-            if at + w > n { break }
-            cuts.push((from, at))
-            from = at + w
-        }
-        cuts.push((from, n))
+        // Matches made on the way are not needed again.
+        if m == NIL && table == NIL { vm.heap.held.truncate(kept) }
+        let (i2, j2, m2) = vm.pattern_at(pat, v, from)?
+        i = i2
+        j = j2
+        m = m2
     }
-    if limit == 0 { while cuts.len() > 0 && cuts[cuts.len() - 1].0 == cuts[cuts.len() - 1].1 { cuts.truncate(cuts.len() - 1) } }
-    let out: Vec<u64> = Vec.with_capacity<u64>(cuts.len())
-    for c in cuts { let (x, y) = c; out.push(vm.str_part(v, x, y)) }
-    vm.arr_new(move out)
+    vm.add_bytes(out, v, from, vm.strs[slot(v)].b.len(), state)?
+    let (i, j, m) = last
+    let m = if m == NIL { vm.plain_match(v, i, j)? } else { m }
+    vm.set_match(m)
+    out
 }
-/// rb: String#__replace_all/3
-fn str_replace_all(mut vm: Vm, a: Args) -> u64 {
-    // Replace a plain string, once or everywhere.
+/// Append some bytes of a string. `state` is that of the whole string.
+fn Vm.add_bytes(mut vm: Vm, out: u64, v: u64, from: u64, to: u64, state: u8) needs { Os } fails { Rb } {
+    if from >= to { return }
+    let e = vm.strs[slot(v)].enc
+    let o = slot(out)
+    if vm.strs[o].enc == e {
+        let b = std.mem.take(mut vm.strs[o].b)
+        let first = b.len() == 0
+        b.push_bytes(vm.strs[slot(v)].b[from..to])
+        vm.strs[o].b = move b
+        vm.strs[o].state = if state == S_ASCII && (first || vm.strs[o].state == S_ASCII) { S_ASCII } else { 0 }
+        return
+    }
+    let part = vm.str_part(v, from, to)
+    vm.str_add(out, part)?
+}
+/// rb: String#gsub/-1
+fn str_gsub(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arity(a, 1, 2)?
+    if a.n == 1 { return vm.in_ruby(a, "__gsub_each")? }
     let v = vm.st[a.at]
-    let from = slot(vm.st[a.at + 1])
-    let to = slot(vm.st[a.at + 2])
-    let once = truthy(vm.st[a.at + 3])
-    let out: Vec<u8> = []
-    let n = vm.strs[slot(v)].b.len()
-    let w = vm.strs[from].b.len()
-    let i: u64 = 0
-    while i <= n {
-        let at = std.bytes.find(vm.strs[slot(v)].b, i, n, vm.strs[from].b)
-        if at + w > n { break }
-        out.push_bytes(vm.strs[slot(v)].b[i..at])
-        out.push_bytes(vm.strs[to].b)
-        i = at + w
-        if w == 0 { if at < n { let k = step(vm.strs[slot(v)].b, at); out.push_bytes(vm.strs[slot(v)].b[at..at + k]); i = at + k } else { i = n + 1 } }
-        if once { break }
-    }
-    if i < n { out.push_bytes(vm.strs[slot(v)].b[i..n]) }
-    let r = vm.str_own(move out)
-    vm.strs[slot(r)].enc = vm.enc_join(v, vm.st[a.at + 2])
-    r
+    let r = vm.gsub_all(v, vm.st[a.at + 1], vm.st[a.at + 2])?
+    if r == NIL { vm.str_copy(v) } else { r }
 }
-/// rb: String#__chars/0
-fn str_chars(mut vm: Vm, a: Args) -> u64 needs { Os } {
+/// rb: String#gsub!/-1
+fn str_gsub_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.str_writable_keep(vm.st[a.at])?
+    vm.arity(a, 1, 2)?
+    if a.n == 1 { return vm.in_ruby(a, "__gsub_each!")? }
     let v = vm.st[a.at]
-    let wide = !vm.bytewise(v)
-    let out: Vec<u64> = []
-    let i: u64 = 0
-    while i < vm.strs[slot(v)].b.len() { let k = if wide { step(vm.strs[slot(v)].b, i) } else { 1 }; out.push(vm.str_part(v, i, i + k)); i = i + k }
-    vm.arr_new(move out)
+    let r = vm.gsub_all(v, vm.st[a.at + 1], vm.st[a.at + 2])?
+    if r == NIL { return NIL }
+    vm.str_set(v, r)?
+    v
 }
-/// rb: String#__bytes/0
-fn str_bytes(mut vm: Vm, a: Args) -> u64 { let out: Vec<u64> = []; for c in vm.strs[slot(vm.st[a.at])].b { out.push(int(c.to_i64())) }; vm.arr_new(move out) }
-/// rb: String#ord/0
-fn str_ord(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+
+// ---------- matching ----------
+
+/// rb: String#=~/1
+fn str_tilde(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let re = vm.st[a.at + 1]
     let v = vm.st[a.at]
-    let b: [u8] = vm.strs[slot(v)].b
-    if b.len() == 0 { return vm.raise("ArgumentError", "empty string")? }
-    if vm.strs[slot(v)].enc != 1 || b[0] < 128 { return int(b[0].to_i64()) }
-    let n = utf8_len(b, 0)
-    if n == 0 { return vm.raise("ArgumentError", "invalid byte sequence in UTF-8")? }
-    int(utf8_at(b, 0, n).to_i64())
-}
-/// Read an integer from the front of a string. Strict fails on anything left over.
-fn read_int(b: [u8], base: i64, strict: bool) -> Option<std.bigint.BigInt> {
-    let i: u64 = 0
-    let n = b.len()
-    while i < n && space(b[i]) { i = i + 1 }
-    let neg = false
-    if i < n && (b[i] == '-' || b[i] == '+') { neg = b[i] == '-'; i = i + 1 }
-    let radix = base
-    if i + 1 < n && b[i] == '0' {
-        let k = b[i + 1] | 32
-        let found: i64 = if k == 'x' { 16 } else if k == 'b' { 2 } else if k == 'o' { 8 } else if k == 'd' { 10 } else { 0 }
-        if found != 0 && (base == found || base == 0) { radix = found; i = i + 2 } else if base == 0 { radix = 8; i = i + 1; if b[i] == '_' { i = i + 1 } }
+    if kind(re) == K_STR { vm.raise("TypeError", "type mismatch: String given")? }
+    if kind(re) == K_REGEXP {
+        let m = vm.seek(re, v, 0, false)?
+        if m == NIL { return NIL }
+        let (i, _) = vm.match_bytes(m, 0)?
+        return int(vm.char_no(v, i.to_u64()).to_i64())
     }
-    if radix == 0 { radix = 10 }
-    let digits = std.bytes.Bytes.new()
-    let last_line = false
-    while i < n {
-        let c = b[i]
-        if c == '_' { if last_line || digits.len() == 0 { break }; last_line = true; i = i + 1; continue }
-        let d: i64 = if c >= '0' && c <= '9' { (c - '0').to_i64() } else if c | 32 >= 'a' && c | 32 <= 'z' && c < 128 { (c | 32).to_i64() - 87 } else { 99 }
-        if d >= radix { break }
-        digits.push_byte(c)
-        last_line = false
-        i = i + 1
-    }
-    if strict {
-        if digits.len() == 0 && !(base == 0 && radix == 8) || last_line { return .None }
-        while i < n && space(b[i]) { i = i + 1 }
-        if i < n { return .None }
-    }
-    if digits.len() == 0 { return .Some(std.bigint.BigInt.zero()) }
-    let t = digits.into_str_lossy()
-    let r = std.bigint.BigInt.parse_radix(t, radix.to_u32()) ?? std.bigint.BigInt.zero()
-    .Some(if neg { r.neg() } else { r })
+    let id = vm.intern("=~")
+    vm.call(re, id, [v], NIL)?
 }
-/// rb: String#to_i/-1
-fn str_to_i(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let base = if a.n > 0 { vm.want_int(vm.st[a.at + 1])? } else { 10 }
-    if base < 0 || base == 1 || base > 36 { vm.raise("ArgumentError", "invalid radix $base")? }
-    if read_int(vm.strs[slot(vm.st[a.at])].b, base, false) is .Some(r) { let n = r.clone(); vm.big(move n) } else { int(0) }
+/// A Regexp from a pattern argument, compiling a string.
+fn Vm.want_regexp(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if kind(v) == K_REGEXP { return v }
+    let s = vm.maybe_str(v)?
+    if s == NIL { let what = vm.kind_name(v)?; vm.raise("TypeError", "wrong argument type $what (expected Regexp)")? }
+    let id = vm.intern("new")
+    vm.call(cls_val(vm.c.regexp), id, [s], NIL)?
 }
-/// rb: String#__to_i/1
-fn str_strict_i(mut vm: Vm, a: Args) -> u64 {
-    if read_int(vm.strs[slot(vm.st[a.at])].b, to_int(vm.st[a.at + 1]), true) is .Some(r) { let n = r.clone(); vm.big(move n) } else { NIL }
+/// rb: String#match/-1
+fn str_match(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arity(a, 1, 2)?
+    let re = vm.want_regexp(vm.st[a.at + 1])?
+    vm.st[a.at + 1] = vm.st[a.at]
+    vm.st[a.at] = re
+    let id = vm.intern("match")
+    vm.send(id, a.at, a.n, UNDEF, a.blk, true)?
+    MOVED
 }
+/// rb: String#match?/-1
+fn str_matches(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arity(a, 1, 2)?
+    let re = vm.want_regexp(vm.st[a.at + 1])?
+    vm.st[a.at + 1] = vm.st[a.at]
+    vm.st[a.at] = re
+    let id = vm.intern("match?")
+    vm.send(id, a.at, a.n, UNDEF, NIL, true)?
+    MOVED
+}
+
 /// rb: String#__enc/0
 fn str_enc(mut vm: Vm, a: Args) -> u64 { int(vm.strs[slot(vm.st[a.at])].enc.to_i64()) }
 /// rb: String#__set_enc/1

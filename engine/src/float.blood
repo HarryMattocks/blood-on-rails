@@ -25,13 +25,6 @@ fn f_to_s(mut vm: Vm, a: Args) -> u64 needs { Os } {
     vm.str_put(move Str { b: move b, enc: 2, frozen: false, cls: 0 })
 }
 
-/// Numbers are read from text only in encodings that hold ASCII as it is.
-fn Vm.need_ascii(mut vm: Vm, v: u64) needs { Os } fails { Rb } {
-    let e = vm.strs[slot(v)].enc
-    if e < 3 || e > 6 { return }
-    let name = match e { 3 => "UTF-16BE", 4 => "UTF-16LE", 5 => "UTF-32BE", _ => "UTF-32LE" }
-    let _ = vm.raise("Encoding::CompatibilityError", "ASCII incompatible encoding: $name")?
-}
 
 /// Read a float from text: `String#to_f`, or with true `Float()`, where nil means it is not one.
 /// rb: String#__to_f/1

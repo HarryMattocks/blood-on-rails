@@ -1,0 +1,1341 @@
+/// String, character by character: showing, sets of characters (`tr`, `delete`), `succ`, case, trimming, splitting,
+/// lines, `scrub` and `dump`.
+namespace rb
+
+// ---------- showing ----------
+
+/// The encoding `inspect` writes in.
+pub fn Vm.show_enc(vm: Vm) -> u8 {
+    let e = if vm.text.internal != NONE { vm.text.internal.to_u8() } else { vm.text.external }
+    if enc_ascii(e) { e } else { ASCII }
+}
+/// The letter after a backslash for a control character, or 0.
+fn short_escape(c: u32) -> u8 {
+    match c { 10 => 'n', 13 => 'r', 9 => 't', 12 => 'f', 11 => 'v', 8 => 'b', 7 => 'a', 27 => 'e', _ => 0 }
+}
+fn push_escaped(mut out: std.bytes.Bytes, c: u32, unicode: bool) {
+    if unicode {
+        if c >= 32 && c < 127 { out.push_byte(c.to_u8()) }
+        else if c < 65536 { out.push_str("\\u"); out.push_hex(c.to_u64(), 4, .Upper) }
+        else { out.push_str("\\u{"); out.push_hex(c.to_u64(), 0, .Upper); out.push_byte('}') }
+    } else if c < 256 { out.push_str("\\x"); out.push_hex(c.to_u64(), 2, .Upper) }
+    else { out.push_str("\\x{"); out.push_hex(c.to_u64(), 0, .Upper); out.push_byte('}') }
+}
+/// Bytes in the UTF-8 character at `i`, 0 when it is broken.
+pub fn utf8_len(b: [u8], i: u64) -> u64 {
+    let c = b[i]
+    if c < 128 { return 1 }
+    let n: u64 = if c >= 194 && c < 224 { 2 } else if c >= 224 && c < 240 { 3 } else if c >= 240 && c < 245 { 4 } else { return 0 }
+    if i + n > b.len() { return 0 }
+    for k in 1..n { if b[i + k] & 192 != 128 { return 0 } }
+    let d = b[i + 1]
+    if (c == 224 && d < 160) || (c == 237 && d >= 160) || (c == 240 && d < 144) || (c == 244 && d >= 144) { return 0 }
+    n
+}
+pub fn utf8_at(b: [u8], i: u64, n: u64) -> u32 {
+    let c = b[i].to_u32()
+    match n {
+        1 => c, 2 => (c & 31) << 6 | b[i + 1].to_u32() & 63,
+        3 => (c & 15) << 12 | (b[i + 1].to_u32() & 63) << 6 | b[i + 2].to_u32() & 63,
+        _ => (c & 7) << 18 | (b[i + 1].to_u32() & 63) << 12 | (b[i + 2].to_u32() & 63) << 6 | b[i + 3].to_u32() & 63,
+    }
+}
+/// A string as Ruby source, written in encoding `res`.
+pub fn str_show(mut out: std.bytes.Bytes, b: [u8], e: u8, res: u8) needs { CEnc } {
+    out.push_byte('"')
+    let ascii = enc_ascii(e)
+    let unicode = enc_unicode(e)
+    let i: u64 = 0
+    while i < b.len() {
+        let n = if b[i] < 128 && ascii { 1 } else { enc_char(e, b, i) }
+        if n <= 0 {
+            for _ in 0..std.num.min(enc_min(e), b.len() - i) { out.push_str("\\x"); out.push_hex(b[i].to_u64(), 2, .Upper); i = i + 1 }
+            continue
+        }
+        let n = n.to_u64()
+        let c = enc_code(e, b, i, n)
+        let next = i + n
+        if ascii || unicode {
+            let special = c == 34 || c == 92
+            if c == 35 && next < b.len() {
+                let m = enc_char(e, b, next)
+                if m > 0 { let d = enc_code(e, b, next, m.to_u64()); special = d == 36 || d == 64 || d == 123 }
+            }
+            if special { out.push_byte('\\'); if ascii || e == res { out.push_bytes(b[i..next]); i = next; continue } }
+        }
+        let short = short_escape(c)
+        if short != 0 { out.push_byte('\\'); out.push_byte(short) }
+        else if (ascii && c >= 32 && c < 127) || (e == res && c >= 128 && c != 133 && enc_is(e, c, T_PRINT)) { out.push_bytes(b[i..next]) }
+        else { push_escaped(mut out, c, unicode) }
+        i = next
+    }
+    out.push_byte('"')
+}
+
+fn is_name_char(c: u8) -> bool { alnum(c) || c == '_' || c >= 128 }
+/// Whether a symbol can be written without quotes.
+fn plain_name(b: [u8], e: u8) -> bool needs { CEnc } {
+    if b.len() == 0 || !enc_ascii(e) { return false }
+    let i: u64 = 0
+    // 0 a local or constant, 1 anything that takes no `=`, `?` or `!`.
+    let sigil = false
+    match b[0] {
+        '$' => {
+            if b.len() == 1 { return false }
+            if b.len() == 2 && "~*$?!@/\\;,.=:<>\"&`'+0".contains(std.text.from_scalar(b[1].to_u32())) && b[1] < 128 { return true }
+            if b[1] == '-' { return b.len() > 2 && is_name_char(b[2]) && 2 + enc_step(e, b, 2) == b.len() }
+            if digit(b[1]) { for k in 1..b.len() { if !digit(b[k]) { return false } }; return true }
+            i = 1
+            sigil = true
+        },
+        '@' => { i = if b.len() > 1 && b[1] == '@' { 2 } else { 1 }; sigil = true },
+        _ => {
+            if b[0] < 128 && !alpha(b[0]) && b[0] != '_' {
+                let ops: [str; 28] = ["+", "-", "*", "/", "%", "**", "==", "<", ">", "<=", ">=", "<=>", "===", "[]", "[]=", "<<", ">>", "!", "=~", "!~", "&", "|", "^", "~", "+@", "-@", "`", "!="]
+                for o in ops { let t: [u8] = o; if std.bytes.eq(t, b) { return true } }
+                return false
+            }
+        },
+    }
+    if i >= b.len() || !(alpha(b[i]) || b[i] == '_' || b[i] >= 128) { return false }
+    while i < b.len() && is_name_char(b[i]) { i = i + enc_step(e, b, i) }
+    if i < b.len() && !sigil && (b[i] == '!' || b[i] == '?' || b[i] == '=') { i = i + 1 }
+    if i < b.len() { return false }
+    let k: u64 = 0
+    while k < b.len() {
+        let n = enc_char(e, b, k)
+        if n <= 0 || !enc_is(e, enc_code(e, b, k, n.to_u64()), T_PRINT) { return false }
+        k = k + n.to_u64()
+    }
+    true
+}
+/// `v.inspect` as a string value.
+pub fn Vm.inspected(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    let out = std.bytes.Bytes.new()
+    vm.show_in(mut out, v)?
+    vm.str_with(out.into_vec(), vm.show_enc())
+}
+/// A symbol as Ruby source.
+pub fn Vm.sym_show(vm: Vm, mut out: std.bytes.Bytes, id: u32) needs { CEnc } {
+    out.push_byte(':')
+    let res = vm.show_enc()
+    if vm.text.odd.len() > 0 { if vm.text.odd.get_view(id) is .Some(o) { if o.enc == res && plain_name(o.b, o.enc) { out.push_bytes(o.b) } else { str_show(mut out, o.b, o.enc, res) }; return } }
+    let b: [u8] = vm.syms[id.to_u64()]
+    if (res == UTF8 || std.bytes.is_ascii(b)) && plain_name(b, UTF8) { out.push_bytes(b) } else { str_show(mut out, b, if std.bytes.is_ascii(b) { ASCII } else { UTF8 }, res) }
+}
+
+/// rb: String#dump/0
+fn str_dump(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let e = vm.strs[slot(vm.st[a.at])].enc
+    let b: [u8] = vm.strs[slot(vm.st[a.at])].b
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        let next = if i + 1 < b.len() { b[i + 1] } else { 0u8 }
+        let short = short_escape(c.to_u32())
+        if c == '"' || c == '\\' || (c == '#' && (next == '$' || next == '@' || next == '{')) { out.push_byte('\\'); out.push_byte(c) }
+        else if short != 0 { out.push_byte('\\'); out.push_byte(short) }
+        else if c >= 32 && c < 127 { out.push_byte(c) }
+        else {
+            let n = if e == UTF8 && c > 127 { utf8_len(b, i) } else { 0 }
+            if n > 0 { push_escaped(mut out, utf8_at(b, i, n), true); i = i + n; continue }
+            // A lone control character is \u in UTF-8 only when it is a whole character, which ASCII ones are.
+            if e == UTF8 && c < 128 { out.push_str("\\x"); out.push_hex(c.to_u64(), 2, .Upper) } else { out.push_str("\\x"); out.push_hex(c.to_u64(), 2, .Upper) }
+        }
+        i = i + 1
+    }
+    out.push_byte('"')
+    if enc_ascii(e) { return vm.str_with(out.into_vec(), e) }
+    out.push_str(".dup.force_encoding(\"${enc_name(e)}\")")
+    vm.str_with(out.into_vec(), BINARY)
+}
+
+fn Vm.bad_dump(mut vm: Vm, why: str) needs { Os } fails { Rb } { let _ = vm.raise("RuntimeError", why)? }
+/// Up to `most` hex digits: their value and how many there were.
+fn read_hex(b: [u8], from: u64, most: u64) -> (u64, u64) {
+    let x: u64 = 0
+    let n: u64 = 0
+    while n < most && from + n < b.len() {
+        let c = b[from + n]
+        let d: u8 = if digit(c) { c - '0' } else if (c | 32) >= 'a' && (c | 32) <= 'f' { (c | 32) - 87 } else { break }
+        x = x << 4 | d.to_u64()
+        n = n + 1
+    }
+    (x, n)
+}
+/// rb: String#undump/0
+fn str_undump(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let e = vm.strs[slot(v)].enc
+    vm.need_ascii(v)?
+    if !vm.is_ascii(v) { vm.bad_dump("non-ASCII character detected")? }
+    let b = vm.strs[slot(v)].b.clone()
+    if b.contains(0u8) { vm.bad_dump("string contains null byte")? }
+    let wrong = "invalid dumped string; not wrapped with '\"' nor '\"...\".force_encoding(\"...\")' form"
+    if b.len() < 2 || b[0] != '"' { vm.bad_dump(wrong)? }
+    let out: Vec<u8> = []
+    let i: u64 = 1
+    let utf8 = false
+    let binary = false
+    while true {
+        if i >= b.len() { vm.bad_dump("unterminated dumped string")? }
+        let c = b[i]
+        i = i + 1
+        if c == '"' {
+            if i == b.len() { break }
+            let dup: [u8] = ".dup"
+            let force: [u8] = ".force_encoding(\""
+            if b.len() - i > dup.len() && std.bytes.starts_with(b[i..b.len()], dup) { i = i + dup.len() }
+            if b.len() - i <= force.len() || !std.bytes.starts_with(b[i..b.len()], force) { vm.bad_dump(wrong)? }
+            i = i + force.len()
+            if utf8 { vm.bad_dump("dumped string contained Unicode escape but used force_encoding")? }
+            let j = i
+            while j < b.len() && b[j] != '"' { j = j + 1 }
+            if j + 2 != b.len() || b[j + 1] != ')' { vm.bad_dump(wrong)? }
+            let k = vm.enc_named(b[i..j])
+            if k < 0 { vm.bad_dump("dumped string has unknown encoding name")? }
+            e = k.to_u8()
+            break
+        }
+        if c != '\\' { out.push(c); continue }
+        if i >= b.len() { vm.bad_dump("invalid escape")? }
+        let c = b[i]
+        i = i + 1
+        match c {
+            'n' => out.push(10), 'r' => out.push(13), 't' => out.push(9), 'f' => out.push(12), 'v' => out.push(11), 'b' => out.push(8), 'a' => out.push(7), 'e' => out.push(27),
+            'u' => {
+                if binary { vm.bad_dump("hex escape and Unicode escape are mixed")? }
+                utf8 = true
+                if i >= b.len() { vm.bad_dump("invalid Unicode escape")? }
+                e = UTF8
+                let many = b[i] == '{'
+                if many { i = i + 1 }
+                while true {
+                    if many {
+                        if i >= b.len() { vm.bad_dump("unterminated Unicode escape")? }
+                        if b[i] == '}' { i = i + 1; break }
+                        if space(b[i]) { i = i + 1; continue }
+                    }
+                    let (x, n) = read_hex(b, i, if many { 16 } else { 4 })
+                    if if many { n == 0 || n > 6 } else { n != 4 } { vm.bad_dump("invalid Unicode escape")? }
+                    if x > 1114111 { vm.bad_dump("invalid Unicode codepoint (too large)")? }
+                    if x >= 55296 && x <= 57343 { vm.bad_dump("invalid Unicode codepoint")? }
+                    let _ = enc_push(UTF8, x.to_u32(), mut out)
+                    i = i + n
+                    if !many { break }
+                }
+            },
+            'x' => {
+                if utf8 { vm.bad_dump("hex escape and Unicode escape are mixed")? }
+                binary = true
+                if i >= b.len() { vm.bad_dump("invalid hex escape")? }
+                let (x, n) = read_hex(b, i, 2)
+                if n != 2 { vm.bad_dump("invalid hex escape")? }
+                out.push(x.to_u8())
+                i = i + 2
+            },
+            '\\' | '"' | '#' => out.push(c),
+            _ => { out.push('\\'); out.push(c) },
+        }
+    }
+    vm.str_with(move out, e)
+}
+/// Raise unless ASCII bytes stand for themselves in a string's encoding.
+pub fn Vm.need_ascii(mut vm: Vm, v: u64) needs { Os } fails { Rb } {
+    let e = vm.strs[slot(v)].enc
+    if !enc_ascii(e) { let _ = vm.raise("Encoding::CompatibilityError", "ASCII incompatible encoding: ${enc_name(e)}")? }
+}
+
+// ---------- characters by number ----------
+
+/// The number and size of the character at a byte, raising when it is broken.
+pub fn Vm.code_at(mut vm: Vm, v: u64, i: u64, e: u8) -> (u32, u64) needs { Os } fails { Rb } {
+    let b: [u8] = vm.strs[slot(v)].b
+    if i >= b.len() { vm.raise("ArgumentError", "empty string")?; return (0, 1) }
+    if b[i] < 128 && enc_ascii(e) { return (b[i].to_u32(), 1) }
+    let n = enc_char(e, b, i)
+    if n <= 0 { vm.raise("ArgumentError", "invalid byte sequence in ${enc_name(e)}")?; return (0, 1) }
+    (enc_code(e, b, i, n.to_u64()), n.to_u64())
+}
+/// rb: String#ord/0
+fn str_ord(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = vm.st[a.at]; let (c, _) = vm.code_at(v, 0, vm.strs[slot(v)].enc)?; int(c.to_i64()) }
+/// rb: String#__codepoints/0
+fn str_codepoints(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let e = vm.strs[slot(v)].enc
+    let out: Vec<u64> = []
+    if vm.bytewise(v) { for c in vm.strs[slot(v)].b { out.push(int(c.to_i64())) }; return vm.arr_new(move out) }
+    let i: u64 = 0
+    while i < vm.strs[slot(v)].b.len() { let (c, n) = vm.code_at(v, i, e)?; out.push(int(c.to_i64())); i = i + n }
+    vm.arr_new(move out)
+}
+/// The number of the character at a byte.
+/// rb: String#__code/1
+fn str_code(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = vm.st[a.at]; let (c, _) = vm.code_at(v, to_int(vm.st[a.at + 1]).to_u64(), vm.strs[slot(v)].enc)?; int(c.to_i64()) }
+/// rb: String#__chars/0
+fn str_chars(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let v = vm.st[a.at]
+    let wide = !vm.bytewise(v)
+    let e = vm.strs[slot(v)].enc
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < vm.strs[slot(v)].b.len() { let k = if wide { enc_step(e, vm.strs[slot(v)].b, i) } else { 1 }; out.push(vm.str_part(v, i, i + k)); i = i + k }
+    vm.arr_new(move out)
+}
+/// rb: String#__bytes/0
+fn str_bytes(mut vm: Vm, a: Args) -> u64 { let out: Vec<u64> = []; for c in vm.strs[slot(vm.st[a.at])].b { out.push(int(c.to_i64())) }; vm.arr_new(move out) }
+
+/// rb: String#reverse/0
+fn str_reverse(mut vm: Vm, a: Args) -> u64 needs { Os } { vm.reversed(vm.st[a.at]) }
+fn Vm.reversed(mut vm: Vm, v: u64) -> u64 needs { Os } {
+    let wide = !vm.bytewise(v)
+    let e = vm.strs[slot(v)].enc
+    let state = vm.str_state(v)
+    let b: [u8] = vm.strs[slot(v)].b
+    let at = b.len()
+    let out: Vec<u8> = Vec.filled<u8>(b.len(), 0)
+    let i: u64 = 0
+    while i < b.len() {
+        let n = if wide { enc_step(e, b, i) } else { 1 }
+        at = at - n
+        for k in 0..n { out[at + k] = b[i + k] }
+        i = i + n
+    }
+    let r = vm.str_with(move out, e)
+    vm.strs[slot(r)].state = if state == S_BROKEN { 0 } else { state }
+    r
+}
+/// rb: String#reverse!/0
+fn str_reverse_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = vm.st[a.at]; vm.str_writable(v)?; let r = vm.reversed(v); vm.str_set(v, r)?; v }
+
+// ---------- sets of characters ----------
+
+/// The ranges a set such as `a-z_` names, from byte `i`.
+fn Vm.set_ranges(mut vm: Vm, s: u64, from: u64, e: u8) -> Vec<(u32, u32)> needs { Os } fails { Rb } {
+    let out: Vec<(u32, u32)> = []
+    let end = vm.strs[slot(s)].b.len()
+    let i = from
+    while i < end {
+        let n = vm.is_char(s, i, e, '\\')
+        if n > 0 && i + n < end { i = i + n }
+        let (lo, n) = vm.code_at(s, i, e)?
+        i = i + n
+        let hi = lo
+        let n = vm.is_char(s, i, e, '-')
+        if n > 0 && i + n < end {
+            i = i + n
+            let (c, n) = vm.code_at(s, i, e)?
+            i = i + n
+            hi = c
+            if lo > hi {
+                if lo < 128 && hi < 128 { vm.raise("ArgumentError", "invalid range \"${std.text.from_scalar(lo)}-${std.text.from_scalar(hi)}\" in string transliteration")? }
+                vm.raise("ArgumentError", "invalid range in string transliteration")?
+            }
+        }
+        out.push((lo, hi))
+    }
+    out
+}
+/// Bytes in the character at `i` when it is `c`, else 0.
+fn Vm.is_char(vm: Vm, s: u64, i: u64, e: u8, c: u8) -> u64 needs { Os } {
+    let b: [u8] = vm.strs[slot(s)].b
+    if i >= b.len() { return 0 }
+    if enc_ascii(e) { return if b[i] == c { 1 } else { 0 } }
+    let n = enc_char(e, b, i)
+    if n > 0 && enc_code(e, b, i, n.to_u64()) == c.to_u32() { n.to_u64() } else { 0 }
+}
+/// Whether an encoding has a character of this number.
+fn has_code(e: u8, c: u32) -> bool needs { CEnc } {
+    if c < 128 && enc_ascii(e) { return true }
+    if e == UTF8 { return c < 55296 || (c > 57343 && c <= 1114111) }
+    CEnc.code_len(e.to_i32(), c) > 0
+}
+/// Ranges spelt out, one number for each character.
+fn spell(r: [(u32, u32)], e: u8) -> Vec<u32> needs { CEnc } {
+    let out: Vec<u32> = []
+    for (lo, hi) in r { out.push(lo); let c = lo; while c < hi { c = c + 1; if c == hi || has_code(e, c) { out.push(c) } } }
+    out
+}
+
+/// Characters in all of several sets: a table for the first 256 numbers, and the sets themselves for the rest.
+struct CharSet { low: Vec<bool>, sets: Vec<(bool, Vec<(u32, u32)>)> }
+fn CharSet.has(s: CharSet, c: u32) -> bool {
+    if c < 256 { return s.low[c.to_u64()] }
+    for (not, ranges) in s.sets { if in_ranges(ranges, c) == not { return false } }
+    true
+}
+fn in_ranges(r: [(u32, u32)], c: u32) -> bool { for (lo, hi) in r { if c >= lo && c <= hi { return true } }; false }
+
+/// The set the arguments of `delete`, `count` and `squeeze` name together, and the encoding to read characters in.
+fn Vm.char_set(mut vm: Vm, v: u64, a: Args) -> (CharSet, u8) needs { Os } fails { Rb } {
+    let out = CharSet { low: Vec.filled<bool>(256, true), sets: [] }
+    let e = vm.strs[slot(v)].enc
+    for i in 0..a.n {
+        let s = vm.want_str(vm.st[a.at + 1 + i])?
+        e = vm.enc_same(v, s)?
+        let n = if vm.strs[slot(s)].b.len() > 1 { vm.is_char(s, 0, e, '^') } else { 0 }
+        let ranges = vm.set_ranges(s, n, e)?
+        let hit = Vec.filled<bool>(256, false)
+        for (lo, hi) in ranges { if lo < 256 { for c in lo..std.num.min(hi, 255) + 1 { hit[c.to_u64()] = true } } }
+        for c in 0..256 { if hit[c] == (n > 0) { out.low[c] = false } }
+        out.sets.push((n > 0, move ranges))
+    }
+    (move out, e)
+}
+/// Take out the characters of a set. False when there were none.
+fn Vm.delete_in(mut vm: Vm, v: u64, a: Args) -> bool needs { Os } fails { Rb } {
+    if vm.strs[slot(v)].b.len() == 0 { return false }
+    if a.n == 0 { vm.raise("ArgumentError", "wrong number of arguments (given 0, expected 1+)")? }
+    let (set, e) = vm.char_set(v, a)?
+    if vm.strs[slot(v)].frozen { let _ = vm.frozen_error(v)? }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < vm.strs[slot(v)].b.len() {
+        let (c, n) = vm.code_at(v, i, e)?
+        if !set.has(c) { out.push_bytes(vm.strs[slot(v)].b[i..i + n]) }
+        i = i + n
+    }
+    if out.len() == i { return false }
+    vm.str_writable(v)?
+    vm.strs[slot(v)].b = move out
+    true
+}
+/// rb: String#delete!/-1
+fn str_delete_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = vm.st[a.at]; if vm.delete_in(v, a)? { v } else { NIL } }
+/// rb: String#delete/-1
+fn str_delete(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let r = vm.str_copy(vm.st[a.at]); let _ = vm.delete_in(r, a)?; r }
+
+fn Vm.squeeze_in(mut vm: Vm, v: u64, a: Args) -> bool needs { Os } fails { Rb } {
+    let single = vm.bytewise(v)
+    let (set, e) = vm.char_set(v, a)?
+    for i in 0..a.n { let s = vm.want_str(vm.st[a.at + 1 + i])?; if !vm.bytewise(s) { single = false } }
+    if vm.strs[slot(v)].frozen { let _ = vm.frozen_error(v)? }
+    let out: Vec<u8> = []
+    let last: u32 = 4294967295
+    let i: u64 = 0
+    while i < vm.strs[slot(v)].b.len() {
+        let (c, n) = if single { (vm.strs[slot(v)].b[i].to_u32(), 1u64) } else { vm.code_at(v, i, e)? }
+        if c != last || !set.has(c) { out.push_bytes(vm.strs[slot(v)].b[i..i + n]); last = c }
+        i = i + n
+    }
+    if out.len() == i { return false }
+    vm.str_writable(v)?
+    vm.strs[slot(v)].b = move out
+    true
+}
+/// rb: String#squeeze!/-1
+fn str_squeeze_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = vm.st[a.at]; if vm.squeeze_in(v, a)? { v } else { NIL } }
+/// rb: String#squeeze/-1
+fn str_squeeze(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let r = vm.str_copy(vm.st[a.at]); let _ = vm.squeeze_in(r, a)?; r }
+/// rb: String#count/-1
+fn str_count(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n == 0 { vm.raise("ArgumentError", "wrong number of arguments (given 0, expected 1+)")? }
+    let v = vm.st[a.at]
+    let (set, e) = vm.char_set(v, a)?
+    let hits: i64 = 0
+    let i: u64 = 0
+    while i < vm.strs[slot(v)].b.len() { let (c, n) = vm.code_at(v, i, e)?; if set.has(c) { hits = hits + 1 }; i = i + n }
+    int(hits)
+}
+
+/// `tr` in place, with `squeeze` as `tr_s`. False when nothing changed.
+fn Vm.tr_in(mut vm: Vm, v: u64, a: Args, squeeze: bool) -> bool needs { Os } fails { Rb } {
+    let src = vm.want_str(vm.st[a.at + 1])?
+    let to = vm.want_str(vm.st[a.at + 2])?
+    if vm.strs[slot(v)].b.len() == 0 { return false }
+    if vm.strs[slot(to)].b.len() == 0 { return vm.delete_in(v, Args { at: a.at, n: 1, blk: NIL })? }
+    let e1 = vm.enc_same(v, src)?
+    let e = if vm.enc_same(v, to)? == e1 { e1 } else { vm.enc_same(src, to)? }
+    let caret = if vm.strs[slot(src)].b.len() > 1 { vm.is_char(src, 0, e, '^') } else { 0 }
+    if caret >= vm.strs[slot(src)].b.len() { caret = 0 }
+    let from = vm.set_ranges(src, caret, e)?
+    let ranges = vm.set_ranges(to, 0, e)?
+    let (_, last) = ranges[ranges.len() - 1]
+    // What each of the first 256 characters becomes, NO_CODE for itself. The rest are in `high`.
+    let low = Vec.filled<u32>(256, NO_CODE)
+    let high = Map.new<u32, u32>()
+    // Whether some replacement takes more than one byte.
+    let wide = false
+    if caret > 0 {
+        for c in 0..256 { if !in_ranges(from, c.to_u32()) { low[c] = last } }
+    } else {
+        let with = spell(ranges, e)
+        let k: u64 = 0
+        for c in spell(from, e) {
+            let r = if k < with.len() { with[k] } else { last }
+            k = k + 1
+            if c < 256 { low[c.to_u64()] = r; if r > 127 && !enc_single(e) { wide = true } } else { high.insert(c, r) }
+        }
+    }
+    if vm.strs[slot(v)].frozen { let _ = vm.frozen_error(v)? }
+    let far = false
+    for (_, hi) in from { if hi > 255 { far = true } }
+    let single = !squeeze && vm.bytewise(v) && (enc_single(e) || (!far && !wide))
+    let out: Vec<u8> = Vec.with_capacity<u8>(vm.strs[slot(v)].b.len())
+    let changed = false
+    let save = NO_CODE
+    let i: u64 = 0
+    while i < vm.strs[slot(v)].b.len() {
+        let (c, n) = if single { (vm.strs[slot(v)].b[i].to_u32(), 1u64) } else { vm.code_at(v, i, e1)? }
+        let r = if c < 256 { low[c.to_u64()] } else if caret > 0 { if in_ranges(from, c) || (squeeze && !far) { NO_CODE } else { last } } else { high.lookup(c) ?? NO_CODE }
+        if r == NO_CODE { out.push_bytes(vm.strs[slot(v)].b[i..i + n]); save = NO_CODE } else {
+            // CRuby writes only the low byte of a wider character here.
+            if single { out.push((r & 255).to_u8()); changed = true }
+            else if !squeeze || save != r { let _ = enc_push(e, r, mut out); changed = true }
+            save = r
+        }
+        i = i + n
+    }
+    if !changed { return false }
+    vm.str_writable(v)?
+    vm.strs[slot(v)].b = move out
+    vm.strs[slot(v)].enc = e
+    true
+}
+const NO_CODE: u32 = 4294967295
+/// rb: String#tr!/2
+fn str_tr_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = vm.st[a.at]; if vm.tr_in(v, a, false)? { v } else { NIL } }
+/// rb: String#tr/2
+fn str_tr(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let r = vm.str_copy(vm.st[a.at]); let _ = vm.tr_in(r, a, false)?; r }
+/// rb: String#tr_s!/2
+fn str_tr_s_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = vm.st[a.at]; if vm.tr_in(v, a, true)? { v } else { NIL } }
+/// rb: String#tr_s/2
+fn str_tr_s(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let r = vm.str_copy(vm.st[a.at]); let _ = vm.tr_in(r, a, true)?; r }
+
+// ---------- succ ----------
+
+@derive(Copy, Eq) enum Near { None, Found, Wrapped }
+
+/// The next (or the one before) character of the same size, in place.
+fn near_char(mut p: Vec<u8>, e: u8, up: bool) -> Near needs { CEnc } {
+    let len = p.len()
+    if enc_min(e) > 1 {
+        let n = enc_char(e, p, 0)
+        if n <= 0 { return .None }
+        let c = enc_code(e, p, 0, n.to_u64())
+        if !up && c == 0 { return .None }
+        let c = if up { c + 1 } else { c - 1 }
+        let l = CEnc.code_len(e.to_i32(), c)
+        if l == 0 { return .None }
+        if l.to_i64() != len.to_i64() { return .Wrapped }
+        p.clear()
+        let _ = enc_push(e, c, mut p)
+        return if p.len() > 0 && enc_char(e, p, 0) > 0 { .Found } else { .None }
+    }
+    let edge: u8 = if up { 255 } else { 0 }
+    let past: u8 = if up { 0 } else { 255 }
+    while true {
+        let i = len
+        while i > 0 && p[i - 1] == edge { p[i - 1] = past; i = i - 1 }
+        if i == 0 { return .Wrapped }
+        p[i - 1] = if up { p[i - 1] + 1 } else { p[i - 1] - 1 }
+        let l = enc_char(e, p, 0)
+        if l > 0 {
+            if l.to_u64() == len { return .Found }
+            for k in l.to_u64()..len { p[k] = edge }
+        }
+        if l == -1 && i < len {
+            // Skip the numbers that share this broken start.
+            let k = len - 1
+            while k > 0 && enc_char(e, p[0..k], 0) == -1 { k = k - 1 }
+            for j in k + 1..len { p[j] = edge }
+        }
+    }
+    .None
+}
+/// The next letter or digit of the same kind, in place. `carry` is what a wrap adds in front.
+fn next_alnum(mut p: Vec<u8>, e: u8, mut carry: Vec<u8>) -> Near needs { CEnc } {
+    let c = enc_code(e, p, 0, p.len())
+    let kind = if enc_is(e, c, T_DIGIT) { T_DIGIT } else if enc_is(e, c, T_ALPHA) { T_ALPHA } else { return .None }
+    let save = p.clone()
+    for _ in 0..2 { if near_char(mut p, e, true) == .Found && enc_is(e, enc_code(e, p, 0, p.len()), kind) { return .Found } }
+    p = move save
+    let range: u64 = 1
+    while true {
+        let back = p.clone()
+        if near_char(mut p, e, false) != .Found || !enc_is(e, enc_code(e, p, 0, p.len()), kind) { p = move back; break }
+        range = range + 1
+    }
+    if range == 1 { return .None }
+    carry = p.clone()
+    if kind == T_DIGIT { let _ = near_char(mut carry, e, true) }
+    .Wrapped
+}
+fn char_before(e: u8, b: [u8], i: u64) -> u64 needs { CEnc } { if enc_single(e) { i - 1 } else { enc_head(e, b, i - 1) } }
+
+pub fn str_next(mut b: Vec<u8>, e: u8) needs { CEnc } {
+    let end = b.len()
+    if end == 0 { return }
+    if enc_ascii(e) {
+        // The common case: the last character counts up by itself.
+        let c = b[end - 1]
+        if (c >= 'a' && c < 'z') || (c >= 'A' && c < 'Z') || (c >= '0' && c < '9') { if enc_single(e) || enc_head(e, b, end - 1) == end - 1 { b[end - 1] = c + 1; return } }
+    }
+    let carry: Vec<u8> = [1]
+    let at: u64 = 0
+    let found = false
+    let how: Near = .Found
+    let last: u64 = 0
+    let s = end
+    while s > 0 {
+        s = char_before(e, b, s)
+        if how == .None && found {
+            if if alpha(b[last]) { digit(b[s]) } else if digit(b[last]) { alpha(b[s]) } else { false } { break }
+        }
+        let n = enc_char(e, b, s)
+        if n <= 0 { continue }
+        let n = n.to_u64()
+        let p = b[s..s + n].to_vec()
+        how = next_alnum(mut p, e, mut carry)
+        if how == .None { continue }
+        for k in 0..n { b[s + k] = p[k] }
+        if how == .Found { return }
+        last = s
+        found = true
+        at = s
+    }
+    if !found {
+        carry = [1]
+        s = end
+        while s > 0 {
+            s = char_before(e, b, s)
+            let n = enc_char(e, b, s)
+            if n <= 0 { continue }
+            let n = n.to_u64()
+            let p = b[s..s + n].to_vec()
+            let how = near_char(mut p, e, true)
+            if how != .None { for k in 0..std.num.min(n, p.len()) { b[s + k] = p[k] } }
+            if how == .Found { return }
+            let p = b[s..s + n].to_vec()
+            if enc_char(e, p, 0) != n.to_i64() { let _ = near_char(mut p, e, true); for k in 0..std.num.min(n, p.len()) { b[s + k] = p[k] } }
+            if !enc_ascii(e) { carry = b[s..s + n].to_vec() }
+            at = s
+        }
+    }
+    let rest = b[at..end].to_vec()
+    b.truncate(at)
+    b.push_bytes(carry)
+    b.push_bytes(rest)
+}
+/// rb: String#succ/0 String#next/0
+fn str_succ(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let v = vm.st[a.at]
+    let b = vm.strs[slot(v)].b.clone()
+    let e = vm.strs[slot(v)].enc
+    str_next(mut b, e)
+    vm.str_with(move b, e)
+}
+/// rb: String#succ!/0 String#next!/0
+fn str_succ_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    vm.str_writable(v)?
+    let b = std.mem.take(mut vm.strs[slot(v)].b)
+    str_next(mut b, vm.strs[slot(v)].enc)
+    vm.strs[slot(v)].b = move b
+    v
+}
+
+// ---------- case ----------
+
+const C_UP: u32 = 8192
+const C_DOWN: u32 = 16384
+const C_TITLE: u32 = 32768
+const C_MODIFIED: u32 = 262144
+pub const C_FOLD: u32 = 524288
+const C_TURKISH: u32 = 1048576
+const C_LITHUANIAN: u32 = 2097152
+const C_ASCII: u32 = 4194304
+
+fn Vm.case_options(mut vm: Vm, a: Args, flags: u32) -> u32 needs { Os } fails { Rb } {
+    if a.n == 0 { return flags }
+    if a.n > 2 { vm.raise("ArgumentError", "too many options")? }
+    let turkic = sym(vm.intern("turkic"))
+    let lithuanian = sym(vm.intern("lithuanian"))
+    let x = vm.st[a.at + 1]
+    if x == turkic || x == lithuanian {
+        let mine = if x == turkic { C_TURKISH } else { C_LITHUANIAN }
+        if a.n == 1 { return flags | mine }
+        if vm.st[a.at + 2] != (if x == turkic { lithuanian } else { turkic }) { vm.raise("ArgumentError", "invalid second option")? }
+        return flags | C_TURKISH | C_LITHUANIAN
+    }
+    if a.n > 1 { vm.raise("ArgumentError", "too many options")? }
+    if x == sym(vm.intern("ascii")) { return flags | C_ASCII }
+    if x != sym(vm.intern("fold")) { vm.raise("ArgumentError", "invalid option")? }
+    if flags & (C_UP | C_DOWN) != C_DOWN { vm.raise("ArgumentError", "option :fold only allowed for downcasing")? }
+    flags ^ (C_FOLD | C_DOWN)
+}
+/// A string with its case changed, and whether that changed anything.
+fn Vm.recased(mut vm: Vm, v: u64, given: u32) -> (u64, bool) needs { Os } fails { Rb } {
+    let e = vm.strs[slot(v)].enc
+    if enc_dummy(e) { vm.raise("Encoding::CompatibilityError", "incompatible encoding with this operation: ${enc_name(e)}")? }
+    let state = vm.str_state(v)
+    let flags = given
+    if (flags & C_ASCII != 0 && (e == UTF8 || enc_single(e))) || (flags & C_TURKISH == 0 && state == S_ASCII) {
+        let b = vm.strs[slot(v)].b.clone()
+        let changed = false
+        for i in 0..b.len() {
+            let c = b[i]
+            let r = if flags & C_TITLE != 0 { if i == 0 { ascii_up(c) } else { ascii_down(c) } }
+                else if flags & (C_UP | C_DOWN) == C_UP | C_DOWN { if c >= 'a' && c <= 'z' { ascii_up(c) } else { ascii_down(c) } }
+                else if flags & C_UP != 0 { ascii_up(c) } else { ascii_down(c) }
+            if r != c { b[i] = r; changed = true }
+        }
+        let r = vm.str_with(move b, e)
+        vm.strs[slot(r)].state = state
+        return (r, changed)
+    }
+    let out: Vec<u8> = []
+    let n = vm.strs[slot(v)].b.len()
+    let buf = Vec.filled<u8>(std.num.min(n * 2, 65536) + 64, 0)
+    let at: u64 = 0
+    while at < n {
+        let k = CEnc.map_case(e.to_i32(), mut flags, vm.strs[slot(v)].b, mut at, mut buf)
+        if k < 0 { vm.raise("ArgumentError", "input string invalid")? }
+        out.push_bytes(buf[0..k.to_u64()])
+    }
+    (vm.str_with(move out, e), flags & C_MODIFIED != 0)
+}
+pub fn Vm.recase(mut vm: Vm, v: u64, flags: u32) -> u64 needs { Os } fails { Rb } { let (r, _) = vm.recased(v, flags)?; r }
+fn Vm.case_copy(mut vm: Vm, a: Args, flags: u32) -> u64 needs { Os } fails { Rb } { let f = vm.case_options(a, flags)?; vm.recase(vm.st[a.at], f)? }
+fn Vm.case_now(mut vm: Vm, a: Args, flags: u32) -> u64 needs { Os } fails { Rb } {
+    let f = vm.case_options(a, flags)?
+    let v = vm.st[a.at]
+    if vm.strs[slot(v)].frozen { let _ = vm.frozen_error(v)? }
+    let (r, changed) = vm.recased(v, f)?
+    if !changed { return NIL }
+    vm.str_set(v, r)?
+    v
+}
+/// rb: String#upcase/-1
+fn str_upcase(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.case_copy(a, C_UP)? }
+/// rb: String#downcase/-1
+fn str_downcase(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.case_copy(a, C_DOWN)? }
+/// rb: String#capitalize/-1
+fn str_capitalize(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.case_copy(a, C_UP | C_TITLE)? }
+/// rb: String#swapcase/-1
+fn str_swapcase(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.case_copy(a, C_UP | C_DOWN)? }
+/// rb: String#upcase!/-1
+fn str_upcase_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.case_now(a, C_UP)? }
+/// rb: String#downcase!/-1
+fn str_downcase_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.case_now(a, C_DOWN)? }
+/// rb: String#capitalize!/-1
+fn str_capitalize_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.case_now(a, C_UP | C_TITLE)? }
+/// rb: String#swapcase!/-1
+fn str_swapcase_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.case_now(a, C_UP | C_DOWN)? }
+
+// ---------- trimming ----------
+
+fn blank(c: u32) -> bool { c == 0 || c == 32 || (c >= 9 && c <= 13) }
+/// Where the text starts after white space and NULs.
+fn Vm.lstrip_at(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    let e = vm.strs[slot(v)].enc
+    let plain = vm.bytewise(v)
+    let i: u64 = 0
+    while i < vm.strs[slot(v)].b.len() {
+        let (c, n) = if plain { (vm.strs[slot(v)].b[i].to_u32(), 1u64) } else { vm.code_at(v, i, e)? }
+        if !blank(c) { break }
+        i = i + n
+    }
+    i
+}
+/// Where the text ends before white space and NULs, looking no further back than `from`.
+fn Vm.rstrip_at(mut vm: Vm, v: u64, from: u64) -> u64 needs { Os } fails { Rb } {
+    let e = vm.strs[slot(v)].enc
+    if enc_dummy(e) { vm.raise("Encoding::CompatibilityError", "incompatible encoding with this operation: ${enc_name(e)}")? }
+    if vm.str_state(v) == S_BROKEN { vm.raise("ArgumentError", "invalid byte sequence in ${enc_name(e)}")? }
+    let b: [u8] = vm.strs[slot(v)].b
+    let j = b.len()
+    // No encoding that holds ASCII uses these bytes inside a longer character.
+    if enc_ascii(e) { while j > from && blank(b[j - 1].to_u32()) { j = j - 1 }; return j }
+    while j > from {
+        let i = enc_head(e, b, j - 1)
+        if !blank(enc_code(e, b, i, j - i)) { break }
+        j = i
+    }
+    j
+}
+fn Vm.strip_ends(mut vm: Vm, v: u64, how: u64) -> (u64, u64) needs { Os } fails { Rb } {
+    let i = if how & 1 != 0 { vm.lstrip_at(v)? } else { 0 }
+    let j = if how & 2 != 0 { vm.rstrip_at(v, i)? } else { vm.strs[slot(v)].b.len() }
+    (i, j)
+}
+fn Vm.strip_copy(mut vm: Vm, a: Args, how: u64) -> u64 needs { Os } fails { Rb } { let v = vm.st[a.at]; let (i, j) = vm.strip_ends(v, how)?; vm.str_part(v, i, j) }
+fn Vm.strip_now(mut vm: Vm, a: Args, how: u64) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    if vm.strs[slot(v)].frozen { let _ = vm.frozen_error(v)? }
+    let (i, j) = vm.strip_ends(v, how)?
+    if i == 0 && j == vm.strs[slot(v)].b.len() { return NIL }
+    vm.keep_part(v, i, j)?
+    v
+}
+/// Cut a string down to some of its bytes.
+fn Vm.keep_part(mut vm: Vm, v: u64, i: u64, j: u64) needs { Os } fails { Rb } {
+    vm.str_writable(v)?
+    if i == 0 { vm.strs[slot(v)].b.truncate(j); return }
+    let b = vm.strs[slot(v)].b[i..j].to_vec()
+    vm.strs[slot(v)].b = move b
+}
+/// rb: String#strip/0
+fn str_strip(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.strip_copy(a, 3)? }
+/// rb: String#lstrip/0
+fn str_lstrip(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.strip_copy(a, 1)? }
+/// rb: String#rstrip/0
+fn str_rstrip(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.strip_copy(a, 2)? }
+/// rb: String#strip!/0
+fn str_strip_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.strip_now(a, 3)? }
+/// rb: String#lstrip!/0
+fn str_lstrip_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.strip_now(a, 1)? }
+/// rb: String#rstrip!/0
+fn str_rstrip_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.strip_now(a, 2)? }
+
+/// The byte before `end` where the last character starts, when it is `c`. Else `end`.
+fn before_char(b: [u8], e: u8, end: u64, from: u64, c: u8) -> u64 needs { CEnc } {
+    if end <= from { return end }
+    if enc_ascii(e) { return if b[end - 1] == c { end - 1 } else { end } }
+    let i = enc_head(e, b, end - 1)
+    if i >= from && enc_char(e, b[0..end], i) == (end - i).to_i64() && enc_code(e, b, i, end - i) == c.to_u32() { i } else { end }
+}
+/// The end without one line ending: `\n`, `\r\n`, or a lone `\r` when `cr` allows.
+fn line_end(b: [u8], e: u8, end: u64, from: u64, cr: bool) -> u64 needs { CEnc } {
+    let i = before_char(b, e, end, from, 10)
+    if i < end { before_char(b, e, i, from, 13) } else if cr { before_char(b, e, end, from, 13) } else { end }
+}
+/// rb: String#chop/0
+fn str_chop(mut vm: Vm, a: Args) -> u64 needs { Os } { let v = vm.st[a.at]; vm.str_part(v, 0, vm.chopped(v)) }
+/// rb: String#chop!/0
+fn str_chop_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    vm.str_writable(v)?
+    if vm.strs[slot(v)].b.len() == 0 { return NIL }
+    vm.strs[slot(v)].b.truncate(vm.chopped(v))
+    v
+}
+fn Vm.chopped(vm: Vm, v: u64) -> u64 needs { Os } {
+    let e = vm.strs[slot(v)].enc
+    let b: [u8] = vm.strs[slot(v)].b
+    if b.len() == 0 { return 0 }
+    let i = line_end(b, e, b.len(), 0, false)
+    if i < b.len() { i } else { char_before(e, b, b.len()) }
+}
+/// The end of a string without a line separator, or without the usual endings when it is UNDEF.
+fn Vm.chomped(mut vm: Vm, v: u64, rs: u64) -> u64 needs { Os } fails { Rb } {
+    let e = vm.strs[slot(v)].enc
+    let n = vm.strs[slot(v)].b.len()
+    if n == 0 { return 0 }
+    if rs == UNDEF { return line_end(vm.strs[slot(v)].b, e, n, 0, true) }
+    let k = vm.strs[slot(rs)].b.len()
+    if k == 0 {
+        let end = n
+        while true { let i = before_char(vm.strs[slot(v)].b, e, end, 0, 10); if i == end { return end }; end = before_char(vm.strs[slot(v)].b, e, i, 0, 13) }
+    }
+    if k > n { return n }
+    let re = vm.strs[slot(rs)].enc
+    if before_char(vm.strs[slot(rs)].b, re, k, 0, 10) == 0 { return line_end(vm.strs[slot(v)].b, e, n, 0, true) }
+    let both = vm.enc_same(v, rs)?
+    if vm.str_state(rs) == S_BROKEN { return n }
+    if std.bytes.ends_with(vm.strs[slot(v)].b, vm.strs[slot(rs)].b) && enc_starts(both, vm.strs[slot(v)].b, n - k) { n - k } else { n }
+}
+/// The separator an argument or `$/` gives. NIL means none, UNDEF the usual one.
+fn Vm.separator(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arity(a, 0, 1)?
+    if a.n > 0 { return if vm.st[a.at + 1] == NIL { NIL } else { vm.want_str(vm.st[a.at + 1])? } }
+    vm.line_break()?
+}
+/// `$/`, or UNDEF when it is as it was at the start.
+fn Vm.line_break(mut vm: Vm) -> u64 needs { Os } fails { Rb } {
+    let id = vm.intern("$$/")
+    let v = vm.global_get(id)?
+    if kind(v) == K_STR && vm.strs[slot(v)].b.len() == 1 && vm.strs[slot(v)].b[0] == 10 { UNDEF } else { v }
+}
+/// rb: String#chomp/-1
+fn str_chomp(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let rs = vm.separator(a)?
+    if rs == NIL { return vm.str_copy(v) }
+    let n = vm.chomped(v, rs)?
+    vm.str_part(v, 0, n)
+}
+/// rb: String#chomp!/-1
+fn str_chomp_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    if vm.strs[slot(v)].frozen { let _ = vm.frozen_error(v)? }
+    if vm.strs[slot(v)].b.len() == 0 && a.n < 2 { return NIL }
+    let rs = vm.separator(a)?
+    if rs == NIL { return NIL }
+    let n = vm.chomped(v, rs)?
+    if n >= vm.strs[slot(v)].b.len() { return NIL }
+    vm.str_writable(v)?
+    vm.strs[slot(v)].b.truncate(n)
+    v
+}
+
+// ---------- splitting ----------
+
+/// Raise if a string is not valid text.
+fn Vm.not_broken(mut vm: Vm, v: u64) needs { Os } fails { Rb } {
+    if vm.str_state(v) == S_BROKEN { let _ = vm.raise("ArgumentError", "invalid byte sequence in ${enc_name(vm.strs[slot(v)].enc)}")? }
+}
+/// rb: String#split/-1
+fn str_split(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arity(a, 0, 2)?
+    if a.blk != NIL { return vm.in_ruby(a, "__split_each")? }
+    vm.split(a)?
+}
+/// rb: String#__split/-1
+fn str_split_list(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.split(a)? }
+
+fn Vm.split(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let lim = if a.n == 2 { vm.want_i32(vm.st[a.at + 2])?.to_i64() } else { 0 }
+    let n = vm.strs[slot(v)].b.len()
+    if lim == 1 {
+        if n == 0 { return vm.arr_new([]) }
+        let one = vm.str_copy(v)
+        return vm.arr_new([one])
+    }
+    let sep = if a.n > 0 { vm.st[a.at + 1] } else { NIL }
+    // 0 white space, 1 a string, 2 every character, 3 a pattern.
+    let how: u64 = 1
+    if sep == NIL {
+        let id = vm.intern("$$;")
+        sep = vm.global_get(id)?
+        if sep == NIL { how = 0 }
+    }
+    if how != 0 && kind(sep) != K_REGEXP {
+        let s = vm.maybe_str(sep)?
+        if s == NIL { let what = vm.kind_name(sep)?; vm.raise("TypeError", "wrong argument type $what (expected Regexp)")? }
+        sep = s
+    }
+    if kind(sep) == K_REGEXP {
+        how = 3
+        let id = vm.intern("source")
+        let src = vm.call(sep, id, [], NIL)?
+        if vm.strs[slot(src)].b.len() == 0 { how = 2 } else if vm.is_blank(src) { how = 1; sep = src }
+    } else if how != 0 {
+        vm.not_broken(sep)?
+        if vm.strs[slot(sep)].b.len() == 0 { how = 2 } else if vm.is_blank(sep) { how = 0 }
+    }
+    let cuts: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let left = if lim > 0 { lim.to_u64() - 1 } else { NONE }
+    let e = vm.strs[slot(v)].enc
+    match how {
+        0 => {
+            let plain = vm.is_ascii(v)
+            let i: u64 = 0
+            let inside = false
+            while i < n {
+                let (c, k) = if plain { (vm.strs[slot(v)].b[i].to_u32(), 1u64) } else { vm.code_at(v, i, e)? }
+                let gap = c == 32 || (c >= 9 && c <= 13) || (plain && c == 0)
+                if inside { if gap { cuts.push((from, i)); inside = false; from = i + k } }
+                else if gap { from = i + k } else {
+                    inside = true
+                    if cuts.len() >= left { break }
+                }
+                i = i + k
+            }
+        },
+        1 => {
+            vm.not_broken(v)?
+            let _ = vm.enc_same(v, sep)?
+            let w = vm.strs[slot(sep)].b.len()
+            while cuts.len() < left {
+                let at = vm.find_str(v, sep, from)?
+                if at < 0 { break }
+                cuts.push((from, at.to_u64()))
+                from = at.to_u64() + w
+            }
+        },
+        2 => {
+            vm.not_broken(v)?
+            while from < n && cuts.len() < left { let k = enc_step(e, vm.strs[slot(v)].b, from); cuts.push((from, from + k)); from = from + k }
+        },
+        _ => {
+            let done: u64 = 0
+            let start: u64 = 0
+            let empty = false
+            let id = vm.intern("__search")
+            let size = vm.intern("size")
+            let last = NIL
+            while done < left {
+                let m = if start > n { NIL } else { vm.call(sep, id, [v, int(start.to_i64()), FALSE], NIL)? }
+                if m == NIL { break }
+                let (i, j) = vm.match_bytes(m, 0)?
+                if i == j && i.to_u64() == start {
+                    if n == 0 { cuts.push((0, 0)); break }
+                    if !empty {
+                        start = if start == n { start + 1 } else { start + enc_step(e, vm.strs[slot(v)].b, start) }
+                        empty = true
+                        continue
+                    }
+                    cuts.push((from, from + enc_step(e, vm.strs[slot(v)].b, from)))
+                    from = start
+                } else {
+                    cuts.push((from, i.to_u64()))
+                    from = j.to_u64()
+                    start = from
+                }
+                last = m
+                empty = false
+                let groups = to_int(vm.call(m, size, [], NIL)?)
+                for g in 1..groups { let (i, j) = vm.match_bytes(m, g)?; if i >= 0 { cuts.push((i.to_u64(), j.to_u64())) } }
+                done = done + 1
+            }
+        },
+    }
+    if n > 0 && (lim != 0 || n > from) { cuts.push((from, n)) }
+    if lim == 0 { while cuts.len() > 0 && cuts[cuts.len() - 1].0 == cuts[cuts.len() - 1].1 { cuts.truncate(cuts.len() - 1) } }
+    let out: Vec<u64> = Vec.with_capacity<u64>(cuts.len())
+    for c in cuts { let (x, y) = c; out.push(vm.str_part(v, x, y)) }
+    vm.arr_new(move out)
+}
+/// Whether a string is one space.
+fn Vm.is_blank(vm: Vm, s: u64) -> bool needs { Os } { let n = vm.is_char(s, 0, vm.strs[slot(s)].enc, ' '); n > 0 && n == vm.strs[slot(s)].b.len() }
+
+/// rb: String#partition/1
+fn str_partition(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let sep = vm.st[a.at + 1]
+    let hit: (i64, i64) = (-1, -1)
+    if kind(sep) == K_REGEXP {
+        let m = vm.seek(sep, v, 0, false)?
+        if m != NIL { hit = vm.match_bytes(m, 0)?; sep = vm.str_part(v, hit.0.to_u64(), hit.1.to_u64()) }
+    } else {
+        sep = vm.want_separator(sep)?
+        let at = vm.find_str(v, sep, 0)?
+        hit = (at, at + vm.strs[slot(sep)].b.len().to_i64())
+    }
+    let n = vm.strs[slot(v)].b.len()
+    let x = vm.str_part(v, 0, if hit.0 < 0 { n } else { hit.0.to_u64() })
+    if hit.0 < 0 { sep = vm.str_part(v, 0, 0) }
+    let y = if hit.0 < 0 { vm.str_part(v, 0, 0) } else { vm.str_part(v, hit.1.to_u64(), n) }
+    vm.arr_new([x, sep, y])
+}
+fn Vm.want_separator(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    let s = vm.maybe_str(v)?
+    if s == NIL { let what = vm.kind_name(v)?; vm.raise("TypeError", "type mismatch: $what given")? }
+    s
+}
+/// rb: String#rpartition/1
+fn str_rpartition(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let sep = vm.st[a.at + 1]
+    let n = vm.strs[slot(v)].b.len()
+    let hit: (i64, i64) = (-1, -1)
+    if kind(sep) == K_REGEXP {
+        let m = vm.seek(sep, v, n, true)?
+        if m != NIL { hit = vm.match_bytes(m, 0)?; sep = vm.str_part(v, hit.0.to_u64(), hit.1.to_u64()) }
+    } else {
+        sep = vm.want_separator(sep)?
+        let at = vm.rfind_str(v, sep, n)?
+        hit = (at, at + vm.strs[slot(sep)].b.len().to_i64())
+    }
+    let x = vm.str_part(v, 0, if hit.0 < 0 { 0 } else { hit.0.to_u64() })
+    if hit.0 < 0 { sep = vm.str_part(v, 0, 0) }
+    let y = vm.str_part(v, if hit.0 < 0 { 0 } else { hit.1.to_u64() }, n)
+    vm.arr_new([x, sep, y])
+}
+/// rb: String#__scan/1
+fn str_scan(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let pat = vm.want_pattern(vm.st[a.at + 1])?
+    vm.not_broken(v)?
+    let out: Vec<u64> = []
+    let from: u64 = 0
+    let last: (i64, i64, u64) = (-1, -1, NIL)
+    let size = vm.intern("size")
+    let e = vm.strs[slot(v)].enc
+    let groups: i64 = -1
+    while true {
+        let (i, j, m) = vm.pattern_at(pat, v, from)?
+        if i < 0 { break }
+        last = (i, j, m)
+        if groups < 0 { groups = if m == NIL { 1 } else { to_int(vm.call(m, size, [], NIL)?) } }
+        if groups == 1 { out.push(vm.str_part(v, i.to_u64(), j.to_u64())) } else {
+            let row: Vec<u64> = []
+            for g in 1..groups { let (x, y) = vm.match_bytes(m, g)?; row.push(if x < 0 { NIL } else { vm.str_part(v, x.to_u64(), y.to_u64()) }) }
+            out.push(vm.arr_new(move row))
+        }
+        from = j.to_u64()
+        if i == j { from = if from < vm.strs[slot(v)].b.len() { from + enc_step(e, vm.strs[slot(v)].b, from) } else { from + 1 } }
+    }
+    let (i, j, m) = last
+    let m = if i < 0 { NIL } else if m == NIL { vm.plain_match(v, i, j)? } else { m }
+    vm.set_match(m)
+    vm.arr_new(move out)
+}
+
+// ---------- lines ----------
+
+/// The lines of a string as an array. The separator is nil for none and left out for `$/`.
+/// rb: String#__lines/2
+fn str_lines(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let rs = vm.st[a.at + 1]
+    let chomp = truthy(vm.st[a.at + 2])
+    if rs == NIL { return vm.arr_new([v]) }
+    let n = vm.strs[slot(v)].b.len()
+    if n == 0 { return vm.arr_new([]) }
+    let rs = vm.want_str(rs)?
+    let e = vm.strs[slot(v)].enc
+    // The usual separator works in any encoding.
+    let usual = vm.strs[slot(rs)].b.len() == 1 && vm.strs[slot(rs)].b[0] == 10 && enc_ascii(vm.strs[slot(rs)].enc)
+    if !usual || enc_ascii(e) { e = vm.enc_same(v, rs)? }
+    let mark = rs
+    if usual && !enc_ascii(e) { let b: Vec<u8> = []; let _ = enc_push(e, 10, mut b); mark = vm.str_with(move b, e) }
+    let cuts: Vec<(u64, u64)> = []
+    if vm.strs[slot(rs)].b.len() == 0 { paragraphs(vm.strs[slot(v)].b, e, chomp, mut cuts) } else {
+        let w = vm.strs[slot(mark)].b.len()
+        let newline = before_char(vm.strs[slot(mark)].b, e, w, 0, 10) == 0
+        let from: u64 = 0
+        while from < n {
+            let at = vm.find_line(v, mark, from, e)
+            if at < 0 { break }
+            let end = at.to_u64() + w
+            cuts.push((from, if !chomp { end } else if newline { line_end(vm.strs[slot(v)].b, e, end, from, false) } else { at.to_u64() }))
+            from = end
+        }
+        if from < n {
+            let end = n
+            if chomp {
+                if newline { end = line_end(vm.strs[slot(v)].b, e, n, from, false) }
+                else if n - from >= w && std.bytes.ends_with(vm.strs[slot(v)].b, vm.strs[slot(mark)].b) { end = n - w }
+            }
+            cuts.push((from, end))
+        }
+    }
+    let out: Vec<u64> = Vec.with_capacity<u64>(cuts.len())
+    for c in cuts { let (x, y) = c; out.push(vm.str_part(v, x, y)) }
+    vm.arr_new(move out)
+}
+/// Like `find_str`, for a separator that has been checked.
+fn Vm.find_line(vm: Vm, v: u64, mark: u64, from: u64, e: u8) -> i64 needs { Os } {
+    let b: [u8] = vm.strs[slot(v)].b
+    let t: [u8] = vm.strs[slot(mark)].b
+    let i = from
+    while i + t.len() <= b.len() {
+        let at = std.bytes.find(b, i, b.len(), t)
+        if at + t.len() > b.len() { return -1 }
+        if enc_single(e) || e == UTF8 { return at.to_i64() }
+        let head = i + enc_head(e, b[i..b.len()], at - i)
+        if head == at { return at.to_i64() }
+        i = head + enc_step(e, b, head)
+    }
+    -1
+}
+/// Bytes in the line ending at `i`, `\n` or `\r\n`, or 0.
+fn ending(b: [u8], e: u8, i: u64) -> u64 needs { CEnc } {
+    let at = i
+    if at >= b.len() { return 0 }
+    let n = enc_char(e, b, at)
+    if n > 0 && enc_code(e, b, at, n.to_u64()) == 13 { at = at + n.to_u64(); if at >= b.len() { return 0 }; n = enc_char(e, b, at) }
+    if n > 0 && enc_code(e, b, at, n.to_u64()) == 10 { at + n.to_u64() - i } else { 0 }
+}
+/// Lines separated by one or more empty ones.
+fn paragraphs(b: [u8], e: u8, chomp: bool, mut cuts: Vec<(u64, u64)>) needs { CEnc } {
+    let n = b.len()
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let k = ending(b, e, i)
+        if k == 0 { i = i + enc_step(e, b, i); continue }
+        let m = ending(b, e, i + k)
+        if m == 0 { i = i + k; continue }
+        // Two endings in a row close a paragraph. Any more are skipped.
+        let end = i + k + m
+        cuts.push((from, if chomp { i } else { end }))
+        while true { let k = ending(b, e, end); if k == 0 { break }; end = end + k }
+        i = end
+        from = end
+    }
+    if from < n { cuts.push((from, n)) }
+}
+
+// ---------- padding ----------
+
+fn Vm.justify(mut vm: Vm, a: Args, how: u64) -> u64 needs { Os } fails { Rb } {
+    vm.arity(a, 1, 2)?
+    let v = vm.st[a.at]
+    let e = vm.strs[slot(v)].enc
+    let width = vm.want_int(vm.st[a.at + 1])?
+    let pad = NIL
+    let chars: u64 = 1
+    if a.n == 2 {
+        pad = vm.want_str(vm.st[a.at + 2])?
+        e = vm.enc_same(v, pad)?
+        chars = vm.str_len(pad)
+        if chars == 0 { vm.raise("ArgumentError", "zero width padding")? }
+    }
+    let len = vm.str_len(v)
+    if width < 0 || len >= width.to_u64() { return vm.str_copy(v) }
+    let gap = width.to_u64() - len
+    let left = match how { 0 => 0, 1 => gap, _ => gap / 2 }
+    let size = if pad == NIL { 1 } else { vm.strs[slot(pad)].b.len() }
+    if gap / chars >= 9223372036854775807 / size { vm.raise("ArgumentError", "argument too big")? }
+    if gap / chars * size > STR_ROOM { vm.raise("NoMemoryError", "failed to allocate memory")? }
+    let out: Vec<u8> = Vec.with_capacity<u8>(vm.strs[slot(v)].b.len() + (gap / chars + 2) * size)
+    vm.pad_out(mut out, pad, left, chars)
+    out.push_bytes(vm.strs[slot(v)].b)
+    vm.pad_out(mut out, pad, gap - left, chars)
+    vm.str_with(move out, e)
+}
+fn Vm.pad_out(mut vm: Vm, mut out: Vec<u8>, pad: u64, n: u64, chars: u64) needs { Os } {
+    if pad == NIL { for _ in 0..n { out.push(' ') }; return }
+    for _ in 0..n / chars { out.push_bytes(vm.strs[slot(pad)].b) }
+    let (end, _) = vm.byte_of(pad, 0, n % chars)
+    out.push_bytes(vm.strs[slot(pad)].b[0..end])
+}
+/// rb: String#ljust/-1
+fn str_ljust(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.justify(a, 0)? }
+/// rb: String#rjust/-1
+fn str_rjust(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.justify(a, 1)? }
+/// rb: String#center/-1
+fn str_center(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.justify(a, 2)? }
+
+// ---------- scrub ----------
+
+/// The bytes of the broken pieces of a string: start and end, one after the other. Nil when there are none.
+/// rb: String#__broken/0
+fn str_broken(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let v = vm.st[a.at]
+    if vm.str_state(v) != S_BROKEN { return NIL }
+    let e = vm.strs[slot(v)].enc
+    if enc_dummy(e) { return NIL }
+    let b: [u8] = vm.strs[slot(v)].b
+    let least = enc_min(e)
+    let most = CEnc.longest(e.to_i32()).to_u64()
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < b.len() {
+        let n = enc_char(e, b, i)
+        if n > 0 { i = i + n.to_u64(); continue }
+        out.push(int(i.to_i64()))
+        if n < -1 { i = b.len(); out.push(int(i.to_i64())); break }
+        // As much as could have begun a character goes together.
+        let k = std.num.min(most, b.len() - i)
+        if k <= least * 2 { k = least } else {
+            k = k - least
+            while k > least && enc_char(e, b[i..i + k], 0) == -1 { k = k - least }
+        }
+        i = std.num.min(i + k, b.len())
+        out.push(int(i.to_i64()))
+    }
+    vm.arr_new(move out)
+}
+/// A string with the pieces `__broken` found replaced by those of an array, or all by one string.
+/// rb: String#__mend/2
+fn str_mend(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let v = vm.st[a.at]
+    let list = slot(vm.st[a.at + 1])
+    let with = vm.st[a.at + 2]
+    let out: Vec<u8> = []
+    let from: u64 = 0
+    for k in 0..vm.arrs[list].v.len() / 2 {
+        out.push_bytes(vm.strs[slot(v)].b[from..to_int(vm.arrs[list].v[k * 2]).to_u64()])
+        out.push_bytes(vm.strs[slot(if kind(with) == K_STR { with } else { vm.arrs[slot(with)].v[k] })].b)
+        from = to_int(vm.arrs[list].v[k * 2 + 1]).to_u64()
+    }
+    out.push_bytes(vm.strs[slot(v)].b[from..vm.strs[slot(v)].b.len()])
+    vm.str_with(move out, vm.strs[slot(v)].enc)
+}
+
+// ---------- numbers ----------
+
+/// rb: String#sum/-1
+fn str_sum(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arity(a, 0, 1)?
+    let bits = if a.n > 0 { vm.want_i32(vm.st[a.at + 1])? } else { 16 }
+    let sum: u64 = 0
+    for c in vm.strs[slot(vm.st[a.at])].b { sum = sum + c.to_u64() }
+    if bits > 0 && bits < 63 { sum = sum & ((1u64 << bits.to_u64()) - 1) }
+    int(sum.to_i64())
+}
+/// Read an integer from the front of a string, as far as it goes. A base below 1 goes by the prefix.
+fn read_int(b: [u8], base: i64) -> std.bigint.BigInt {
+    let i: u64 = 0
+    let n = b.len()
+    while i < n && space(b[i]) { i = i + 1 }
+    let neg = false
+    if i < n && (b[i] == '-' || b[i] == '+') { neg = b[i] == '-'; i = i + 1 }
+    let radix = if base == 0 || base == -1 { 10 } else if base < 0 { -base } else { base }
+    if i + 1 < n && b[i] == '0' {
+        let found: i64 = match b[i + 1] | 32 { 'x' => 16, 'b' => 2, 'o' => 8, 'd' => 10, _ => 0 }
+        if found != 0 && (base == found || base <= 0) { radix = found; i = i + 2 } else if base <= 0 { radix = 8 }
+    }
+    let digits: Vec<u8> = []
+    let small: i64 = 0
+    let last: u8 = '_'
+    while i < n {
+        let c = b[i]
+        if c == '_' { if last == '_' { break } } else {
+            let d = digit_of(c)
+            if d >= radix { break }
+            if digits.len() <= 11 { small = small * radix + d }
+            digits.push(c)
+        }
+        last = c
+        i = i + 1
+    }
+    let r = if digits.len() <= 11 { std.bigint.BigInt.from_i64(small) } else { std.bigint.BigInt.parse_radix(std.text.from_utf8_lossy(digits), radix.to_u32()) ?? std.bigint.BigInt.zero() }
+    if neg { r.neg() } else { r }
+}
+/// rb: String#to_i/-1
+fn str_to_i(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arity(a, 0, 1)?
+    let base = if a.n > 0 { vm.want_i32(vm.st[a.at + 1])?.to_i64() } else { 10 }
+    if base < 0 || base == 1 || base > 36 { vm.raise("ArgumentError", "invalid radix $base")? }
+    vm.need_ascii(vm.st[a.at])?
+    vm.big(read_int(vm.strs[slot(vm.st[a.at])].b, base))
+}
+/// rb: String#hex/0
+fn str_hex(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.need_ascii(vm.st[a.at])?; vm.big(read_int(vm.strs[slot(vm.st[a.at])].b, 16)) }
+/// rb: String#oct/0
+fn str_oct(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.need_ascii(vm.st[a.at])?; vm.big(read_int(vm.strs[slot(vm.st[a.at])].b, -8)) }
+
+/// Whether a string is only digits.
+/// rb: String#__digits?/0
+fn str_digits(mut vm: Vm, a: Args) -> u64 { let n: u64 = 0; for c in vm.strs[slot(vm.st[a.at])].b { if !digit(c) { return FALSE }; n = n + 1 }; of_bool(n > 0) }
+/// An argument that has to be a string, or turn into one with `to_str`.
+/// rb: String.__str/1
+fn str_wanted(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.want_str(vm.st[a.at + 1])? }
+/// The pieces a pattern that always matches cuts a string into.
+/// rb: String#__clusters/1
+fn str_clusters(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let out: Vec<u64> = []
+    let from: u64 = 0
+    while from < vm.strs[slot(v)].b.len() {
+        let (_, j, _) = vm.pattern_at(vm.st[a.at + 1], v, from)?
+        if j <= from.to_i64() { break }
+        out.push(int(j))
+        from = j.to_u64()
+    }
+    let from: u64 = 0
+    let parts: Vec<u64> = Vec.with_capacity<u64>(out.len())
+    for j in out { parts.push(vm.str_part(v, from, to_int(j).to_u64())); from = to_int(j).to_u64() }
+    vm.arr_new(move parts)
+}
+
+/// rb: String#crypt/1
+fn str_crypt(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    let salt = vm.want_str(vm.st[a.at + 1])?
+    for s in [v, salt] { if enc_min(vm.strs[slot(s)].enc) > 1 { vm.raise("ArgumentError", "wide char encoding: ${enc_name(vm.strs[slot(s)].enc)}")? } }
+    if vm.strs[slot(v)].b.contains(0u8) { vm.raise("ArgumentError", "string contains null byte")? }
+    let t = vm.strs[slot(salt)].b.clone()
+    if t.len() < 2 || t[0] == 0 || t[1] == 0 { vm.raise("ArgumentError", "salt too short (need >=2 bytes)")? }
+    let out = Vec.filled<u8>(512, 0)
+    let n = CEnc.crypt(vm.strs[slot(v)].b, t, mut out)
+    if n == -1 { vm.raise("NotImplementedError", "String#crypt needs the system's libcrypt, which is not installed")? }
+    if n < 0 { vm.errno((-n - 1).to_i64(), "crypt")? }
+    vm.str_with(out[0..n.to_u64()].to_vec(), BINARY)
+}
+
+// ---------- symbols ----------
+
+/// rb: Symbol#to_proc/0
+fn sym_proc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.to_block(vm.st[a.at])? }
+/// rb: Symbol.all_symbols/0
+fn sym_all(mut vm: Vm, a: Args) -> u64 { let out: Vec<u64> = []; for i in 0..vm.syms.len() { out.push(sym(i.to_u32())) }; vm.arr_new(move out) }
