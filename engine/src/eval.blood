@@ -101,7 +101,14 @@ pub fn Vm.compile_job(mut vm: Vm, src: u64, path: u64, move job: Job) -> u32 nee
     // The state of a flip-flop is that of one eval, so its code is not used for another.
     let once = job.kind == T_EVAL && c.flips > 0 || covered
     if once { vm.evals.flips = vm.evals.flips + c.flips }
-    vm.evals.comp = .Some(move c)
+    // Release compiler scratch immediately after compiling files (and clear large AST buffers even for eval).
+    if job.kind == T_EVAL {
+        c.src = []; c.tape = []; c.lines = []; c.consts = []; c.names = []; c.spots = []; c.kinds = []; c.bytes = []
+        c.nodes = []; c.tables = []; c.params = []; c.els = []; c.scopes = []; c.guards = []; c.spans = []; c.marks = []; c.traces = []
+        vm.evals.comp = .Some(move c)
+    } else {
+        vm.evals.comp = .None
+    }
     let file = job.path.clone()
     let evaluated = job.kind == T_EVAL
     let job_kind = job.kind
@@ -193,7 +200,7 @@ pub fn Vm.refuse(mut vm: Vm, move c: Comp, move patterns: Vec<u8>, enc: u8, path
     let grammar = class == "SyntaxError" && c.kinds.len() > 0
     let source = if grammar { c.src.clone() } else { [] }
     let first = c.first
-    vm.evals.comp = .Some(move c)
+    vm.evals.comp = .None
     vm.say_cautions(file, before)?
     if grammar {
         // CRuby's own grammar has the words: lib/86_complaint.rb.
@@ -300,22 +307,22 @@ fn Vm.adopt(mut vm: Vm, mut c: Comp) {
             while r[len + 1] != 0 { len = len + 1 }
             vm.evals.reals.insert(vm.im.strings.len().to_u32(), std.text.from_utf8_lossy(r[len + 2..r.len()]))
         }
-        vm.im.strings.push((MORE | vm.im.more.len().to_u32(), len.to_u32(), (r[0] & ~REAL).to_u32()))
-        append(mut vm.im.more, r[1..len + 1])
+        let pos = vm.im.more_append(r[1..len + 1])
+        vm.im.strings.push((pos, len.to_u32(), (r[0] & ~REAL).to_u32()))
         vm.sym_of.push(0)
         c.strs_out = c.strs_out + 1
     }
     while c.vals_out < c.vals.len() {
         let r = c.vals.row(c.vals_out)
-        vm.im.values.push(MORE | vm.im.more.len().to_u32())
-        append(mut vm.im.more, r[1..r.len()])
+        let pos = vm.im.more_append(r[1..r.len()])
+        vm.im.values.push(pos)
         vm.lits.push(UNDEF)
         c.vals_out = c.vals_out + 1
     }
     for x in c.calls { vm.im.calls.push(Call { mid: x.mid, flags: x.flags, argc: x.argc, keys: x.keys.clone() }) }
     for w in c.iseqs {
-        vm.im.iseqs.push(MORE | vm.im.more.len().to_u32())
-        for x in w { vm.im.more.push_u32_le(x) }
+        let pos = vm.im.more_append_words(w)
+        vm.im.iseqs.push(pos)
         vm.iseq_at.push(0)
     }
     c.calls = []
@@ -624,7 +631,7 @@ fn binding_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     c.iseqs.push(move words)
     let code = c.iseq_base
     vm.adopt(mut c)
-    vm.evals.comp = .Some(move c)
+    vm.evals.comp = .None
     let s = vm.iseq(code.to_u32())
     let up = vm.envs[b].up
     let home = if up == NIL { 0 } else { vm.envs[slot(up)].home }

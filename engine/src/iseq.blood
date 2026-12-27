@@ -170,12 +170,12 @@ fn iseq_tell(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let pieces = move c.iseqs
     c.iseqs = []
     vm.adopt(mut c)
-    let size = vm.im.more.len()
+    let mark = vm.im.more_mark()
     c.iseqs = move pieces
     vm.adopt(mut c)
     let out: Vec<u64> = []
     for i in first..vm.im.iseqs.len() { let row = vm.told_code(mut c, i - first, first); out.push(row) }
-    vm.im.more.truncate(size)
+    vm.im.more_rewind(mark)
     vm.im.iseqs.truncate(first)
     vm.iseq_at.truncate(first)
     vm.im.calls.truncate(calls)
@@ -373,8 +373,8 @@ fn Image.value_row(im: Image, i: u32) -> Vec<u32> {
 /// All the words of a piece of code.
 fn Image.code_row(im: Image, i: u32) -> Vec<u32> {
     let at = im.iseqs[i.to_u64()]
-    let b: [u8] = if at >= MORE { im.more } else { im.bytes }
-    let c = Cur { at: (at & MORE - 1).to_u64() }
+    let b: [u8] = if at >= MORE { im.more_chunks[((at & (MORE - 1)) >> MORE_SHIFT).to_u64()] } else { im.bytes }
+    let c = Cur { at: if at >= MORE { (at & MORE_MASK).to_u64() } else { at.to_u64() } }
     let out = words(b, mut c, 8)
     let more = out[7] + 6
     take_words(mut out, b, mut c, more)
@@ -530,18 +530,16 @@ fn iseq_load(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let code_at = vals_at + nvals * 4
     let body_at = code_at + ncode * 4
     let text_at = body_at + h[4] * 4
-    let base = vm.im.more.len()
     // Code goes in as it is, and so do the strings; calls and values are told apart here.
-    let part = b[body_at..text_at + h[6]].to_vec()
-    vm.im.more.append_copy(part)
-    let chars = base + h[4] * 4
+    let base_pos = vm.im.more_append(b[body_at..text_at + h[6]])
+    let chars_delta = h[4] * 4
     let i = rows_at
     while i < vals_at {
         if word(b, i + 12) != 0 {
             let from = text_at + word(b, i + 12).to_u64() - 1
             vm.evals.reals.insert(vm.im.strings.len().to_u32(), std.text.from_utf8_lossy(b[from..from + word(b, i + 16).to_u64()]))
         }
-        vm.im.strings.push((MORE | (chars + word(b, i).to_u64()).to_u32(), word(b, i + 4), word(b, i + 8)))
+        vm.im.strings.push((base_pos + (chars_delta + word(b, i).to_u64()).to_u32(), word(b, i + 4), word(b, i + 8)))
         vm.sym_of.push(0)
         i = i + 20
     }
@@ -552,8 +550,8 @@ fn iseq_load(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let size: u64 = match tag { 9 => word(b, body_at + at + 4).to_u64() + 2, 10 => word(b, body_at + at + 4).to_u64() * 2 + 2, 11 => 4, 0 => 1, 1 => 1, 2 => 1, _ => 3 }
         let w: Vec<u32> = [tag]
         for j in 1..size { w.push(if j == 2 && tag > 3 && tag < 9 && tag != 5 && tag != 8 || tag > 13 && j == 2 { 0 } else { word(b, body_at + at + j * 4) }) }
-        for (j, kind) in value_words(w) { let add = if kind == 's' { strs } else { vals }; set_word(mut vm.im.more, base + at + j.to_u64() * 4, w[j.to_u64()] + add) }
-        vm.im.values.push(MORE | (base + at).to_u32())
+        for (j, kind) in value_words(w) { let add = if kind == 's' { strs } else { vals }; vm.im.more_set_word(base_pos, at + j.to_u64() * 4, w[j.to_u64()] + add) }
+        vm.im.values.push(base_pos + at.to_u32())
         vm.lits.push(UNDEF)
     }
     let c = body_at + h[5] * 4
@@ -565,7 +563,7 @@ fn iseq_load(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         vm.im.calls.push(Call { mid: if mid == 0 { 0u32 } else { mid + strs }, flags: word(b, c + 4), argc: word(b, c + 8), keys: move keys })
         c = c + 16 + n * 4
     }
-    for k in 0..ncode { vm.im.iseqs.push(MORE | (base + word(b, code_at + k * 4).to_u64() * 4).to_u32()); vm.iseq_at.push(0) }
+    for k in 0..ncode { vm.im.iseqs.push(base_pos + (word(b, code_at + k * 4).to_u64() * 4).to_u32()); vm.iseq_at.push(0) }
     let label_at = text_at + h[6]
     let path_at = label_at + h[9]
     let src_at = path_at + h[14]
