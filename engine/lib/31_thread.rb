@@ -11,7 +11,7 @@ class Thread
     end
 
     def new(*args, **opts, &block)
-      made = allocate
+      made = __blank
       made.__send__(:initialize, *args, **opts, &block)
       raise ThreadError, "uninitialized thread - check `#{self}#initialize'" unless made.__started?
 
@@ -21,11 +21,13 @@ class Thread
     def start(*args, **opts, &block)
       raise ArgumentError, "tried to create Proc object without a block" unless block
 
-      made = allocate
+      made = __blank
       made.__begin(args, opts, block)
       made
     end
     alias fork start
+
+    def allocate = raise(TypeError, "allocator undefined for #{self}")
 
     def current = __current
     def main = @__main
@@ -36,33 +38,48 @@ class Thread
     def stop
       raise ThreadError, "stopping only thread\n\tnote: use sleep to stop forever" if Thread.list.size == 1
 
-      __park(nil, false)
+      nil until __park(nil, false)
       nil
+    end
+
+    # What the threads were doing when none of them could go on.
+    def __deadlock
+      threads = list
+      at = ->(x) { "0x%016x" % (x.object_id << 3) }
+      text = "No live threads left. Deadlock?\n#{threads.size} threads, #{threads.size} sleeps current:#{at.(current)} main thread:#{at.(main)}\n"
+      threads.each do |t|
+        text << "* #{t.inspect.sub(/ \w+>\z/, " sleep_forever>")}\n   rb_thread_t:#{at.(t)} native:#{at.(t)} int:0"
+        t.__joiners.each { |fiber| text << "\n    depended by: tb_thread_id:#{at.(fiber.__thread)}" }
+        text << "\n   \n"
+      end
+      text
     end
 
     # The exception that raise(*args) would raise.
     def __exception(args, opts)
-      return RuntimeError.new("unhandled exception") if args.empty? && opts.empty?
+      return RuntimeError.new("") if args.empty? && opts.empty?
+
+      args.push(opts) unless opts.empty?
+      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..3)" if args.size > 3
 
       type, message, trace = args
-      opts = opts.dup
-      cause = opts.delete(:cause) if opts.key?(:cause)
-      made = if String === type then RuntimeError.new(type)
-      elsif !type.respond_to?(:exception) then raise(TypeError, "exception class/object expected")
-      elsif args.size > 1 then type.exception(message, **opts)
-      else opts.empty? ? type.exception : type.exception(opts)
+      if args.size == 1 && String === type then made = RuntimeError.new(type)
+      else
+        raise TypeError, "exception class/object expected" unless type.respond_to?(:exception, true)
+
+        made = args.size > 1 ? type.__send__(:exception, message) : type.__send__(:exception)
       end
       raise TypeError, "exception object expected" unless Exception === made
 
-      made.set_backtrace(trace) if trace
-      made.__set_cause(cause) if cause
+      made.set_backtrace(trace) if args.size > 2
+      made.__set_cause($!) unless made.__has_cause?
       made
     end
 
     def handle_interrupt(mask)
       raise ArgumentError, "block is needed." unless block_given?
 
-      mask = mask.to_hash
+      mask = Hash.__given(mask)
       mask.each_value do |timing|
         raise ArgumentError, "unknown mask signature" unless timing == :immediate || timing == :on_blocking || timing == :never
       end
@@ -83,7 +100,7 @@ class Thread
     def each_caller_location(...)
       raise LocalJumpError, "no block given" unless block_given?
 
-      caller_locations(2).each(...)
+      caller_locations(1).each(...)
       nil
     end
   end
@@ -91,14 +108,16 @@ class Thread
   @abort_on_exception = false
 
   def initialize(*args, **opts, &block)
-    raise ThreadError, "must be called with a block" unless block
-    raise ThreadError, "already initialized thread" if @__id
+    Kernel.raise ThreadError, "must be called with a block" unless block
+    Kernel.raise ThreadError, "already initialized thread#{" - #{@__where.join(":")}" if @__where}" if @__id
 
     __begin(args, opts, block)
   end
 
   def __begin(args, opts, block)
     from = Thread.current
+    Kernel.raise ThreadError, "can't start a new thread (frozen ThreadGroup)" if from.group.frozen?
+
     @__where = block.source_location
     @__group = from.group
     @__masks = from.__masks.dup
@@ -122,12 +141,69 @@ class Thread
     @abort_on_exception = false
     Thread.instance_variable_set(:@__main, self)
     Thread.__name_main(self)
+    @__first_fiber = Fiber.current
   end
 
   def __started? = !@__id.nil?
   def __id = @__id
   def __masks = @__masks
+  def __joiners = @__joiners || []
   def __first_fiber = @__first_fiber
+  def __scheduler = @__scheduler
+
+  # A mutex this thread holds has others waiting for it, who go on if the thread ends with it.
+  def __keeps(mutex) = (@__mutexes ||= {}.compare_by_identity)[mutex] = true
+
+  # A scheduler that is replaced runs what it still has to the end first.
+  def __schedule_with(scheduler)
+    if (old = @__scheduler)
+      begin
+        if old.respond_to?(:scheduler_close, true) then old.__send__(:scheduler_close)
+        elsif old.respond_to?(:close, true) then old.__send__(:close)
+        end
+      ensure
+        @__scheduler = nil
+      end
+    end
+    @__scheduler = scheduler
+  end
+
+  class << self
+    # Wait as one of `list` until __wake_one is called on it, or for `left` nanoseconds. A fiber under a scheduler
+    # waits there, so that its thread's other fibers go on.
+    # The scheduler is told `name` when the wait is over.
+    def __wait(list, blocker, left, name = blocker, quiet = false)
+      now = Fiber.current
+      now.__blocker = name
+      list << now
+      begin
+        if (scheduler = Fiber.current_scheduler)
+          scheduler.block(blocker, left && left / 1e9)
+        else
+          quiet ? __park_quietly : __park(left, false)
+        end
+      ensure
+        list.__drop(now)
+      end
+    end
+
+    def __wake_one(list)
+      while (waiting = list.shift)
+        thread = waiting.__thread
+        next unless thread.alive?
+
+        if (scheduler = thread.__scheduler) && !waiting.blocking?
+          scheduler.unblock(waiting.__blocker, waiting)
+        else
+          __wake(thread.__id)
+        end
+        return true
+      end
+      false
+    end
+
+    def __seconds(limit) = limit.nil? ? nil : (Float.__given(limit) * 1_000_000_000).clamp(-1.0, 9.2e18).to_i
+  end
 
   # What runs on the thread's own stack.
   def __main(_first)
@@ -135,44 +211,39 @@ class Thread
     @__run = nil
     @__first_fiber = Fiber.current
     @__first_fiber.instance_variable_set(:@__storage, @__storage)
-    __interrupts(false)
-    @__value = block.call(*args, **opts)
-  rescue SystemExit => e
-    @__error = e
-    Thread.main.raise(e) unless @__is_main
-  rescue Exception => e
-    @__error = e
-    if @report_on_exception && !@__joined
-      $stderr.write("#{inspect} terminated with exception (report_on_exception is true):\n#{e.full_message}")
+    begin
+      __interrupts(false)
+      made = block.call(*args, **opts)
+    ensure
+      __schedule_with(nil) if @__scheduler
     end
+    @__value = made
+  rescue SystemExit => e
+    @__ending = true
+    @__error = e
+    Thread.main.raise(e)
+  rescue Exception => e
+    @__ending = true
+    @__error = e
+    $stderr.write("#{inspect} terminated with exception (report_on_exception is true):\n#{e.full_message}") if @report_on_exception
     Thread.main.raise(e) if @abort_on_exception || Thread.abort_on_exception || $DEBUG
   ensure
     @__done = true
-    @__joiners&.each { |t| Thread.__wake(t.__id) if t.alive? }
-    @__joiners = nil
+    Thread.__wake_one(@__joiners) until @__joiners.nil? || @__joiners.empty?
+    @__mutexes&.each_key { |m| m.__let_go(self) }
   end
 
   def join(limit = nil)
-    raise ThreadError, "Target thread must not be current thread" if equal?(Thread.current)
-    raise ThreadError, "Target thread must not be main thread" if @__is_main
+    left = Thread.__seconds(limit)
+    Kernel.raise ThreadError, "Target thread must not be current thread" if equal?(Thread.current)
+    Kernel.raise ThreadError, "Target thread must not be main thread" if @__is_main
 
-    seconds = case limit
-    when nil then nil
-    when Numeric then limit
-    else raise TypeError, "timeout must be non-negative" unless limit.respond_to?(:to_f)
-         limit.to_f
-    end
-    stop = seconds && Thread.__clock + (seconds * 1_000_000_000).to_i
+    stop = left && Thread.__clock + left
     until @__done
-      left = stop && stop - Thread.__clock
       return nil if left && left <= 0
 
-      (@__joiners ||= []) << Thread.current
-      begin
-        Thread.__park(left, false)
-      ensure
-        @__joiners&.delete(Thread.current)
-      end
+      Thread.__wait(@__joiners ||= [], self, left, Thread.current)
+      left = stop - Thread.__clock if stop
     end
     Kernel.raise(@__error) if @__error
 
@@ -189,18 +260,17 @@ class Thread
 
   def status
     return @__error ? nil : false if @__done
-    return "aborting" if @__killed
-    return "run" if equal?(Thread.current)
+    return "sleep" if !equal?(Thread.current) && Thread.__state(@__id) != 0
 
-    Thread.__state(@__id) == 0 ? "run" : "sleep"
+    @__killed ? "aborting" : "run"
   end
 
   def __status_name
     return "dead" if @__done
-    return "aborting" if @__killed
-    return "run" if equal?(Thread.current)
+    state = equal?(Thread.current) ? 0 : Thread.__state(@__id)
+    return %w[sleep sleep_forever][state - 1] if state != 0
 
-    %w[run sleep sleep_forever][Thread.__state(@__id)]
+    @__killed ? "aborting" : "run"
   end
 
   def raise(*args, **opts)
@@ -209,7 +279,7 @@ class Thread
     error = Thread.__exception(args, opts)
     if equal?(Thread.current)
       __interrupts(false)
-      __raise(error)
+      __raise(error.exception)
     end
     @__pending << error
     Thread.__poke(@__id)
@@ -247,14 +317,16 @@ class Thread
 
   # Raise what is waiting for this thread, unless a handle_interrupt puts it off.
   def __interrupts(blocking)
-    Signal.__deliver if @__is_main
+    Signal.__deliver if @__is_main && !$__trapping
+    return if @__ending
+
     i = 0
     while i < @__pending.size
       error = @__pending[i]
       if __allowed?(error, blocking)
         @__pending.delete_at(i)
         Thread.__poke(@__id) unless @__pending.empty?
-        error.nil? ? Thread.__end : __raise(error)
+        error.nil? ? Thread.__end : __raise(error.exception)
       end
       i += 1
     end
@@ -301,7 +373,7 @@ class Thread
   def keys = __now_fiber.__locals.keys
 
   def fetch(name, default = (none = true), &block)
-    warn("block supersedes default value argument") if block && !none
+    __rb_warn("block supersedes default value argument") if block && !none
     locals = __now_fiber.__locals
     key = __key(name)
     return locals[key] if locals.key?(key)
@@ -327,8 +399,9 @@ class Thread
 
   def name=(text)
     unless text.nil?
-      text = text.to_str
+      text = String.__given(text)
       Kernel.raise ArgumentError, "ASCII incompatible encoding (#{text.encoding})" unless text.encoding.ascii_compatible?
+      Kernel.raise ArgumentError, "string contains null byte" if text.include?("\0")
     end
     @name = text&.dup&.freeze
   end
@@ -344,7 +417,7 @@ class Thread
   def priority = @__priority
 
   def priority=(value)
-    @__priority = value.to_int.clamp(-3, 3)
+    @__priority = Integer.__int32(value).clamp(-3, 3)
     value
   end
 
@@ -356,16 +429,17 @@ class Thread
   def native_thread_id = @__done ? nil : Process.pid
 
   def backtrace(from = 0, count = (all = true; nil))
-    @__done ? nil : Backtrace.__cut(Backtrace.__lines(Thread.__trace(@__id)), from, all ? nil : count)
+    @__done ? nil : Backtrace.__cut(Backtrace.__lines(Thread.__trace_of(@__id)), from, all ? nil : count)
   end
 
   def backtrace_locations(from = 0, count = (all = true; nil))
-    @__done ? nil : Backtrace.__cut(Backtrace.__locations(Thread.__trace(@__id)), from, all ? nil : count)
+    @__done ? nil : Backtrace.__cut(Backtrace.__locations(Thread.__trace_of(@__id)), from, all ? nil : count)
   end
 
   def to_s
     text = Kernel.instance_method(:to_s).bind_call(self).delete_suffix(">")
-    "#{text}#{"@#{@name}" if @name}#{" #{@__where.join(":")}" if @__where} #{__status_name}>"
+    text = "#{text}#{"@#{@name}" if @name}#{" #{@__where.join(":")}" if @__where} #{__status_name}>"
+    text.ascii_only? ? text.b : text
   end
   alias inspect to_s
 
@@ -440,51 +514,61 @@ class Thread
   end
 
   class Mutex
-    def locked? = !@__owner.nil? && !Thread.__home(@__owner).nil?
-    def owned? = @__owner == Thread.__me
+    def locked? = !@__owner.nil? && @__owner.__thread.alive?
+    def owned? = @__owner.equal?(Fiber.current)
 
     def try_lock
       return false if locked?
 
-      @__owner = Thread.__me
+      @__owner = Fiber.current
       true
     end
 
     def lock
-      me = Thread.__me
-      Kernel.raise ThreadError, "deadlock; recursive locking" if @__owner == me
-
-      while @__owner && (home = Thread.__home(@__owner))
-        now = Thread.current
-        if home.equal?(now) && !Thread.ignore_deadlock
-          Kernel.raise ThreadError, "deadlock; lock already owned by another fiber belonging to the same thread"
-        end
-
-        (@__waiting ||= []) << now
-        begin
-          Thread.__park(nil, false)
-        ensure
-          @__waiting.delete(now)
-        end
-      end
+      me = Fiber.current
+      Kernel.raise ThreadError, "can't be called from trap context" if $__trapping && Thread.current.equal?(Thread.main)
+      __take(me, false) if @__owner
       @__owner = me
       self
     end
 
+    # Wait until nobody holds it. A quiet wait leaves interrupts for later.
+    def __take(me, quiet)
+      Kernel.raise ThreadError, "deadlock; recursive locking" if @__owner.equal?(me)
+
+      while @__owner && (home = @__owner.__thread).alive?
+        if home.equal?(me.__thread) && !Thread.ignore_deadlock && !Fiber.current_scheduler
+          Kernel.raise ThreadError, "deadlock; lock already owned by another fiber belonging to the same thread"
+        end
+
+        home.__keeps(self)
+        Thread.__wait(@__waiting ||= [], self, nil, self, quiet)
+      end
+      me.__thread.__keeps(self) unless @__waiting.nil? || @__waiting.empty?
+    end
+
+    def __lock_quietly
+      me = Fiber.current
+      __take(me, true) if @__owner
+      @__owner = me
+    end
+
+    # The thread that held this has ended.
+    def __let_go(thread)
+      return unless @__owner && @__owner.__thread.equal?(thread)
+
+      @__owner = nil
+      Thread.__wake_one(@__waiting) if @__waiting
+    end
+
     def unlock
-      if @__owner != (me = Thread.__me)
+      unless @__owner.equal?(Fiber.current)
         Kernel.raise ThreadError, locked? ? "Attempt to unlock a mutex which is locked by another thread/fiber" : "Attempt to unlock a mutex which is not locked"
       end
 
       @__owner = nil
-      __wake_one
+      Thread.__wake_one(@__waiting) if @__waiting
       self
-    end
-
-    def __wake_one
-      while (waiting = @__waiting&.shift)
-        return Thread.__wake(waiting.__id) if waiting.alive?
-      end
     end
 
     def synchronize
@@ -499,47 +583,44 @@ class Thread
     end
 
     def sleep(limit = nil)
-      Kernel.raise ArgumentError, "time interval must not be negative" if limit && limit < 0
-
-      started = Thread.__clock
+      ns = Thread.__interval(limit) unless limit.nil?
       unlock
-      woken = nil
+      started = Thread.__clock
+      woken = true
       begin
-        woken = Thread.__park(limit && (limit * 1_000_000_000).to_i, false)
+        if (scheduler = Fiber.current_scheduler)
+          scheduler.kernel_sleep(limit)
+        elsif ns != 0
+          woken = Thread.__park(ns, false) != false
+        end
       ensure
-        lock
+        __lock_quietly
       end
-      limit.nil? || woken ? ((Thread.__clock - started) / 1e9).round : nil
+      woken || ns.nil? ? ((Thread.__clock - started) / 1e9).round : nil
     end
   end
 
   class ConditionVariable
+    def initialize = @__waiting = []
+
     def wait(mutex, limit = nil)
-      now = Thread.current
-      waiting = (@__waiting ||= [])
-      waiting << now
+      now = Fiber.current
+      @__waiting << now
       begin
         mutex.sleep(limit)
       ensure
-        waiting.delete(now)
+        @__waiting.__drop(now)
       end
-      # Timed out if nothing woke it: Mutex#sleep says which.
-      mutex
     end
 
     def signal
-      while (waiting = @__waiting&.shift)
-        next unless waiting.alive?
-
-        Thread.__wake(waiting.__id)
-        break
-      end
+      Thread.__wake_one(@__waiting)
       self
     end
 
     def broadcast
-      waiting = @__waiting || []
-      waiting.shift.then { |t| Thread.__wake(t.__id) if t.alive? } until waiting.empty?
+      count = @__waiting.size
+      Thread.__wake_one(@__waiting) while (count -= 1) >= 0
       self
     end
 
@@ -562,53 +643,36 @@ class Thread
       Kernel.raise ClosedQueueError, "queue closed" if @__closed
 
       @__items.push(item)
-      __wake(@__takers)
+      Thread.__wake_one(@__takers)
       self
     end
     alias << push
     alias enq push
 
     def pop(non_block = false, timeout: nil)
-      Kernel.raise ArgumentError, "can't set a timeout if non_block is enabled" if non_block && timeout
+      Kernel.raise ArgumentError, "can't set a timeout if non_block is enabled" if non_block && !timeout.nil?
 
-      stop = nil
+      left = nil
+      stop = Thread.__clock + Thread.__seconds(timeout) unless timeout.nil?
       while @__items.empty?
         Kernel.raise ThreadError, "queue empty" if non_block
         return nil if @__closed
 
-        left = nil
-        if timeout
-          stop ||= Thread.__clock + (Float(timeout) * 1_000_000_000).to_i
+        if stop
           left = stop - Thread.__clock
           return nil if left <= 0
         end
-        __wait(@__takers, left)
+        Thread.__wait(@__takers, self, left)
       end
       @__items.shift
     end
     alias shift pop
     alias deq pop
 
-    def __wait(list, left)
-      now = Thread.current
-      list << now
-      begin
-        Thread.__park(left, false)
-      ensure
-        list.delete(now)
-      end
-    end
-
-    def __wake(list)
-      while (waiting = list.shift)
-        return Thread.__wake(waiting.__id) if waiting.alive?
-      end
-    end
-
     def close
       unless @__closed
         @__closed = true
-        __wake(@__takers) until @__takers.empty?
+        Thread.__wake_one(@__takers) until @__takers.empty?
       end
       self
     end
@@ -629,42 +693,42 @@ class Thread
   end
 
   class SizedQueue < Queue
-    attr_reader :max
+    def max = @__max
 
     def initialize(max)
-      max = Integer(max)
+      max = Integer.__int64(max)
       Kernel.raise ArgumentError, "queue size must be positive" unless max > 0
 
       super()
-      @max = max
+      @__max = max
       @__givers = []
     end
 
     def max=(value)
+      value = Integer.__int64(value)
       Kernel.raise ArgumentError, "queue size must be positive" unless value > 0
 
-      room = value - @max
-      @max = value
-      room.times { __wake(@__givers) } if room > 0
+      room = value - @__max
+      @__max = value
+      room.times { Thread.__wake_one(@__givers) } if room > 0
       value
     end
 
     def push(item, non_block = false, timeout: nil)
-      Kernel.raise ArgumentError, "can't set a timeout if non_block is enabled" if non_block && timeout
+      Kernel.raise ArgumentError, "can't set a timeout if non_block is enabled" if non_block && !timeout.nil?
 
-      stop = nil
+      left = nil
+      stop = Thread.__clock + Thread.__seconds(timeout) unless timeout.nil?
       while true
         Kernel.raise ClosedQueueError, "queue closed" if @__closed
-        break if @__items.size < @max
+        break if @__items.size < @__max
         Kernel.raise ThreadError, "queue full" if non_block
 
-        left = nil
-        if timeout
-          stop ||= Thread.__clock + (Float(timeout) * 1_000_000_000).to_i
+        if stop
           left = stop - Thread.__clock
           return nil if left <= 0
         end
-        __wait(@__givers, left)
+        Thread.__wait(@__givers, self, left)
       end
       super(item)
     end
@@ -673,7 +737,7 @@ class Thread
 
     def pop(...)
       item = super
-      __wake(@__givers) if @__items.size < @max
+      Thread.__wake_one(@__givers) if @__items.size < @__max
       item
     end
     alias shift pop
@@ -681,18 +745,17 @@ class Thread
 
     def close
       super
-      __wake(@__givers) until @__givers.empty?
+      Thread.__wake_one(@__givers) until @__givers.empty?
       self
     end
 
     def clear
       super
-      __wake(@__givers) until @__givers.empty?
+      Thread.__wake_one(@__givers) until @__givers.empty?
       self
     end
 
     def num_waiting = @__takers.size + @__givers.size
-    def instance_variables = super - [:@max]
   end
 end
 
@@ -728,13 +791,13 @@ end
 # A lock its owner may take again. In CRuby this is the monitor extension.
 class Monitor
   def try_enter
-    if @__owner == Thread.__me
+    if @__owner == Fiber.current
       @__count += 1
       return true
     end
     return false unless (@__lock ||= Mutex.new).try_lock
 
-    @__owner = Thread.__me
+    @__owner = Fiber.current
     @__count = 1
     true
   end
@@ -742,7 +805,7 @@ class Monitor
   alias mon_try_enter try_enter
 
   def enter
-    if @__owner == (me = Thread.__me)
+    if @__owner == (me = Fiber.current)
       @__count += 1
     else
       (@__lock ||= Mutex.new).lock
@@ -768,16 +831,16 @@ class Monitor
     begin
       yield
     ensure
-      exit if mon_owned?
+      exit
     end
   end
   alias mon_synchronize synchronize
 
   def mon_locked? = @__lock ? @__lock.locked? : false
-  def mon_owned? = @__owner == Thread.__me && mon_locked?
+  def mon_owned? = @__owner == Fiber.current && mon_locked?
 
   def mon_check_owner
-    raise ThreadError, "current thread not owner" unless @__owner == Thread.__me
+    raise ThreadError, "current thread not owner" unless @__owner == Fiber.current
 
     nil
   end
@@ -791,7 +854,7 @@ class Monitor
     begin
       condition.wait(@__lock, timeout)
     ensure
-      @__owner = Thread.__me
+      @__owner = Fiber.current
       @__count = count
     end
     true
@@ -857,92 +920,31 @@ module MonitorMixin
   end
 end
 
-module Signal
-  LIST = { "EXIT" => 0, "HUP" => 1, "INT" => 2, "QUIT" => 3, "ILL" => 4, "TRAP" => 5, "ABRT" => 6, "IOT" => 6, "BUS" => 7, "FPE" => 8,
-           "KILL" => 9, "USR1" => 10, "SEGV" => 11, "USR2" => 12, "PIPE" => 13, "ALRM" => 14, "TERM" => 15, "STKFLT" => 16, "CHLD" => 17,
-           "CLD" => 17, "CONT" => 18, "STOP" => 19, "TSTP" => 20, "TTIN" => 21, "TTOU" => 22, "URG" => 23, "XCPU" => 24, "XFSZ" => 25,
-           "VTALRM" => 26, "PROF" => 27, "WINCH" => 28, "IO" => 29, "POLL" => 29, "PWR" => 30, "SYS" => 31 }.freeze
-  private_constant :LIST
-  @handlers = {}
+class Thread
+  # A length of time in nanoseconds, as sleep takes it.
+  def self.__interval(limit)
+    raise TypeError, "can't convert #{limit.class} into time interval" unless Numeric === limit || limit.respond_to?(:divmod)
+    raise ArgumentError, "time interval must not be negative" if limit < 0
 
-  class << self
-    def list = LIST.dup
-
-    def signame(number)
-      LIST.each { |name, n| return name.dup if n == number }
-      nil
-    end
-
-    def __number(signal)
-      if Integer === signal
-        raise ArgumentError, "invalid signal number (#{signal})" if signal < 0 || signal > 64
-
-        return signal
-      end
-      raise ArgumentError, "bad signal type #{signal.class}" unless Symbol === signal || signal.respond_to?(:to_str)
-
-      name = Symbol === signal ? signal.name : signal.to_str
-      LIST.fetch(name.delete_prefix("SIG")) { raise ArgumentError, "unsupported signal `SIG#{name.delete_prefix("SIG")}'" }
-    end
-
-    def trap(signal, command = (none = true), &block)
-      number = __number(signal)
-      raise ArgumentError, "can't trap reserved signal: SIG#{signame(number)}" if [4, 8, 9, 11, 19, 26].include?(number)
-      raise ArgumentError, "tried to create Proc object without a block" if none && !block
-
-      command = block if none
-      how = case command
-      when nil, "", "SIG_IGN", "IGNORE" then command.nil? ? (command = nil; 1) : (command = "IGNORE"; 1)
-      when "DEFAULT", "SIG_DFL", "SYSTEM_DEFAULT"
-        [2, 1, 15, 14, 10, 12].include?(number) && command != "SYSTEM_DEFAULT" ? (command = "DEFAULT"; 2) : 0
-      when "EXIT" then 2
-      else 2
-      end
-      old = @handlers.fetch(number, number == 0 ? nil : "DEFAULT")
-      @handlers[number] = command
-      __set(number, how) unless number == 0
-      old
-    end
-
-    # Run the handlers of the signals that have come in. Only the main thread does.
-    def __deliver
-      bits = __take
-      return if bits == 0
-
-      1.upto(62) do |number|
-        next if bits[number] == 0
-
-        case (handler = @handlers.fetch(number, "DEFAULT"))
-        when "DEFAULT"
-          Kernel.__send__(:__raise, number == 2 ? Interrupt.new("") : SignalException.new("SIG#{signame(number)}"))
-        when "EXIT" then Kernel.exit
-        when nil, "IGNORE" then nil
-        else handler.call(number)
-        end
-      end
-    end
-
-    def __at_exit = @handlers[0].respond_to?(:call) ? @handlers[0].call(0) : nil
+    (limit * 1_000_000_000).to_i
   end
 end
 
 module Kernel
-  def sleep(limit = (forever = true))
+  def sleep(limit = (none = true; nil))
     started = Thread.__clock
-    if forever || limit.nil?
-      raise TypeError, "can't convert NilClass into time interval" unless forever
-
-      Thread.__park(nil, true)
+    if (scheduler = Fiber.current_scheduler)
+      none ? scheduler.kernel_sleep : scheduler.kernel_sleep(limit)
+    elsif limit.nil?
+      nil until Thread.__park(nil, true)
     else
-      raise TypeError, "can't convert #{limit.class} into time interval" unless Numeric === limit || limit.respond_to?(:divmod)
-      raise ArgumentError, "time interval must not be negative" if limit < 0
-
-      ns = (limit * 1_000_000_000).to_i
-      ns.zero? ? Thread.pass : Thread.__park(ns, true)
+      left = Thread.__interval(limit)
+      stop = started + left
+      Thread.pass if left == 0
+      left = stop - Thread.__clock while left > 0 && !Thread.__park(left, true)
     end
     ((Thread.__clock - started) / 1e9).round
   end
 
-  def trap(...) = Signal.trap(...)
-  private :sleep, :trap
+  private :sleep
 end

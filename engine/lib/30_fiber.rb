@@ -15,6 +15,7 @@ class Fiber
     @__blocking = blocking ? true : false
     @__storage = Fiber.__storage(storage)
     @__status = :created
+    @__thread = Thread.current
     @__id = __make(method(:__main).to_proc)
   end
 
@@ -27,7 +28,7 @@ class Fiber
 
       given.each_key { |k| Kernel.raise TypeError, "wrong argument type #{k.class} (expected Symbol)" unless Symbol === k }
       given.dup
-    else Kernel.raise TypeError, "Storage must be a hash"
+    else Kernel.raise TypeError, "storage must be a hash"
     end
   end
 
@@ -53,7 +54,10 @@ class Fiber
   def __prev=(fiber)
     @__prev = fiber
   end
-  attr_accessor :__yielding, :__resuming, :__status
+  attr_accessor :__yielding, :__resuming, :__status, :__last
+  attr_reader :__killed, :__thread
+  # What this fiber waits for, as a scheduler is told when the wait is over.
+  attr_accessor :__blocker
 
   # What runs on the fiber's own stack. The value goes to whoever resumed it.
   def __main(first)
@@ -66,9 +70,13 @@ class Fiber
   # The strand to go on with when this fiber ends: the one that resumed it, or its thread's first.
   def __back
     @__status = :terminated
-    to = @__prev || (@__thread || Thread.current).__first_fiber
-    @__prev = nil
-    to.__resuming = nil
+    if (to = @__prev)
+      @__prev = nil
+      to.__resuming = nil
+    else
+      to = @__thread.__first_fiber
+      to = to.__resuming while to.__resuming
+    end
     to.__status = :resumed
     to.__id
   end
@@ -84,7 +92,7 @@ class Fiber
       __raise(args) if how == 1
       return Fiber.__pass(args, opts)
     end
-    Kernel.raise FiberError, "fiber called across threads" unless (@__thread ||= Thread.current).equal?(Thread.current)
+    Kernel.raise FiberError, "fiber called across threads" unless @__thread.equal?(Thread.current)
     Kernel.raise FiberError, "dead fiber called" if @__status == :terminated
 
     if resuming
@@ -96,8 +104,18 @@ class Fiber
     from.__status = resuming ? :resuming : :suspended
     value = how != 0 ? args : (@__status == :created ? [args, opts] : Fiber.__pass(args, opts))
     @__status = :resumed
-    out = Fiber.__switch(@__id, value, how)
-    from.__status = :resumed
+    begin
+      out = Fiber.__switch(@__id, value, how)
+    rescue Exception => e
+      out = from.__last = e
+      Fiber.__end if from.__killed
+      __raise(e.exception)
+    ensure
+      from.__status = :resumed
+    end
+    from.__last = out
+    # A fiber told to end goes on ending, whoever switches back to it.
+    Fiber.__end if from.__killed
     out
   end
 
@@ -149,7 +167,9 @@ class Fiber
   end
 
   def __deliver(value, how)
-    if @__resuming
+    if equal?(Fiber.current)
+      __raise(how == 1 ? value : RuntimeError.new(""))
+    elsif @__resuming
       @__resuming.__deliver(value, how)
     elsif @__status == :suspended && !@__yielding
       __switch(value, nil, how, false, false)
@@ -220,16 +240,31 @@ class Fiber
 
   def to_s
     where = @__block&.source_location
-    "#{Kernel.instance_method(:to_s).bind_call(self).delete_suffix(">")}#{" #{where.join(":")}" if where} (#{@__status})>"
+    status = @__resuming ? "suspended by resuming" : @__status == :resuming ? "resumed" : @__status
+    "#{Kernel.instance_method(:to_s).bind_call(self).delete_suffix(">")}#{" #{where.join(":")}" if where} (#{status})>".b
   end
   alias inspect to_s
 
-  def backtrace(*) = @__status == :terminated ? nil : []
-  def backtrace_locations(*) = @__status == :terminated ? nil : []
-  def self.scheduler = Thread.current.instance_variable_get(:@__scheduler)
-  def self.current_scheduler = current.blocking? ? nil : scheduler
+  def backtrace(from = 0, count = (all = true; nil)) = Thread::Backtrace.__cut(Thread::Backtrace.__lines(__frames), from, all ? nil : count)
+  def backtrace_locations(from = 0, count = (all = true; nil)) = Thread::Backtrace.__cut(Thread::Backtrace.__locations(__frames), from, all ? nil : count)
+  def __frames = @__status == :terminated || @__status == :created ? [] : Fiber.__trace_of(@__id)
 
-  def self.set_scheduler(scheduler)
-    Kernel.raise NotImplementedError, "engine: Fiber schedulers are not built yet" if scheduler
+  class << self
+    def scheduler = Thread.current.__scheduler
+    def current_scheduler = (scheduler = Thread.current.__scheduler) && !current.blocking? ? scheduler : nil
+
+    def set_scheduler(scheduler)
+      unless scheduler.nil?
+        %i[block unblock kernel_sleep io_wait].each do |name|
+          Kernel.raise ArgumentError, "Scheduler must implement ##{name}" unless scheduler.respond_to?(name)
+        end
+      end
+      Thread.current.__schedule_with(scheduler)
+    end
+
+    def schedule(*args, **opts, &block)
+      scheduler = self.scheduler or Kernel.raise RuntimeError, "No scheduler is available!"
+      scheduler.fiber(*args, **opts, &block)
+    end
   end
 end

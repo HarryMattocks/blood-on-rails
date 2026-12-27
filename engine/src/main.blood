@@ -25,7 +25,10 @@ fn run_script(move im: Image, move args: Vec<str>) -> u8 needs { Os } {
         if !vm.script("<engine>")? { std.sys.Stdio.eprintln("engine: the image has no core library"); return 1 }
         let path = vm.text(name)
         let start = vm.intern("__start")
-        to_int(vm.call(vm.main, start, [path], NIL)?).to_u8()
+        let n = to_int(vm.call(vm.main, start, [path], NIL)?)
+        // Ended by a signal: whoever started us is told so.
+        if n < 0 { vm.flush(); Stacks.quit(n.to_i32()) }
+        n.to_u8()
     } catch { Rb { .. } => {
         let first = vm.now.val
         let t = try { let id = vm.intern("full_message"); vm.lossy(vm.call(first, id, [], NIL)?) } catch { Rb { .. } => vm.plain_report(first) }

@@ -205,11 +205,11 @@ class Complex < Numeric
   end
 
   def <=>(other)
-    return __compare(other) unless Numeric === other
+    return __compare_with(other) unless Numeric === other
     return nil unless @__imaginary == 0
     return other.imaginary == 0 ? @__real <=> other.real : nil if Complex === other
 
-    other.real? ? @__real <=> other : @__real.__compare(other)
+    other.real? ? @__real <=> other : @__real.__compare_with(other)
   end
 
   def coerce(other)

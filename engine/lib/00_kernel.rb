@@ -92,17 +92,17 @@ module Kernel
 
   def raise(error = (none = true; $!), message = (plain = true), trace = (untraced = true), cause: (same = true), **opts)
     if none
-      Kernel.__raise(ArgumentError.new("only cause is given with no arguments")) unless same
+      __raise(ArgumentError.new("only cause is given with no arguments")) unless same
       error ||= RuntimeError.new("")
     elsif String === error
-      error = plain && opts.empty? ? RuntimeError.new(error) : plain ? RuntimeError.new(error, **opts) : Kernel.__raise(TypeError.new("exception class/object expected"))
+      error = plain && opts.empty? ? RuntimeError.new(error) : plain ? RuntimeError.new(error, **opts) : __raise(TypeError.new("exception class/object expected"))
     elsif error.respond_to?(:exception)
       if plain then error = opts.empty? ? error.exception : error.exception(**opts)
       else error = opts.empty? ? error.exception(message) : error.exception(message, **opts)
       end
-      Kernel.__raise(TypeError.new("exception object expected")) unless Exception === error
+      __raise(TypeError.new("exception object expected")) unless Exception === error
     else
-      Kernel.__raise(TypeError.new("exception class/object expected"))
+      __raise(TypeError.new("exception class/object expected"))
     end
     error.set_backtrace(trace) unless untraced || trace.nil?
     if same
@@ -188,22 +188,6 @@ module Kernel
   end
 
   def __dir_of(path) = File.dirname(File.realpath(path))
-
-  def abort(message = nil)
-    $stderr.puts(message) if message
-    exit(1)
-  end
-
-  def exit(status = true)
-    raise SystemExit.new(status == true ? 0 : status == false ? 1 : status)
-  end
-
-  def exit!(status = 0) = exit(status)
-
-  def at_exit(&block)
-    ($__at_exit ||= []) << block
-    block
-  end
 
   def String(value) = value.respond_to?(:to_str) ? value.to_str : value.to_s
 

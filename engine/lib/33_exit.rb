@@ -1,0 +1,98 @@
+# How a program ends, after CRuby's eval.c and eval_jump.c.
+module Kernel
+  private
+
+  def abort(message = (none = true; nil))
+    if none
+      $stderr.write($!.full_message) if $!
+      raise SystemExit.new(1, "exit")
+    end
+    message = String.__given(message)
+    $stderr.puts(message)
+    raise SystemExit.new(1, message)
+  end
+
+  def exit(status = true) = raise(SystemExit.new(__exit_status(status), "exit"))
+  # At once: no at_exit, no ensure, nothing written that still waits.
+  def exit!(status = false) = Signal.__quit(__exit_status(status) & 255)
+  def __exit_status(status) = status == true ? 0 : status == false ? 1 : Integer.__int32(status)
+
+  def at_exit(&block)
+    raise ArgumentError, "called without block" unless block
+
+    ($__at_exit ||= []) << block
+    block
+  end
+
+  # Runs the program and reports as the ruby command does. Returns the exit status.
+  def __start(path)
+    Signal.__begin
+    error = nil
+    begin
+      __load(path, true).nil? and raise LoadError.new("cannot load such file -- #{path}", path: path)
+    rescue Exception => e
+      error = e
+    end
+    status, signal = __finish(error)
+    ObjectSpace.__finalize(ObjectSpace.__finals)
+    signal ? -signal : status & 255
+  end
+
+  def __finish(error)
+    late = __teardown(error)
+    status, signal, = late.nil? || late.equal?(error) ? 0 : __ending(late)
+    if error
+      its_status, its_signal, says = __ending(error)
+      status = its_status || status unless late && !late.equal?(error) && __ending(late)[0]
+      signal = its_signal || signal
+      text = error.full_message if says
+    end
+    (Thread.list - [Thread.current]).each(&:kill).each { |t| t.join rescue nil }
+    $stderr.write(text) if text
+    [status || 0, signal]
+  end
+
+  # What an error that nobody rescued makes of the exit: a status or a signal, and whether it is shown.
+  def __ending(error)
+    case error
+    when SystemExit then [error.status, nil, false]
+    when SignalException then [nil, error.signo, !error.instance_of?(SignalException)]
+    else [1, nil, true]
+    end
+  end
+
+  # Runs what waits for the end of the program, with `$!` as it was. Returns the last error.
+  def __teardown(error)
+    if error
+      begin
+        __raise(error)
+      rescue Exception
+        return __run_exits(error)
+      end
+    end
+    __run_exits(nil)
+  end
+
+  def __run_exits(last)
+    begin
+      Thread.current.__schedule_with(nil)
+    rescue Exception => e
+      __report(last = e)
+    end
+    begin
+      Signal.__at_exit
+    rescue Exception => e
+      last = e
+    end
+    while (block = $__at_exit&.pop)
+      begin
+        block.call
+      rescue Exception => e
+        __report(last = e)
+      end
+    end
+    last
+  end
+
+  def __report(error) = __ending(error)[2] && $stderr.write(error.full_message)
+end

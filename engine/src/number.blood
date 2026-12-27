@@ -69,7 +69,7 @@ fn num_pair(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 
 /// What `<=>` gives when only `y` knows how to compare the two.
-/// rb: Numeric#__compare/1
+/// rb: Numeric#__compare_with/1
 fn num_coerce_cmp(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let (l, r) = vm.coerce_pair(vm.st[a.at], vm.st[a.at + 1], false)?
     if l == UNDEF { return NIL }

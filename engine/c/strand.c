@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -113,8 +114,32 @@ void bor_stack_free(uint32_t id) {
   } else munmap(map, STACK_BYTES);
 }
 
+static uint32_t standing;
+/* How many bytes of machine stack the running strand has left. */
+uint64_t bor_stack_left(void) {
+  static char *base;
+  char here, *low = base;
+  if (standing && strands[standing].map) low = strands[standing].map + GUARD_BYTES;
+  else if (!base) {
+#if defined(__APPLE__)
+    low = (char *)pthread_get_stackaddr_np(pthread_self()) - pthread_get_stacksize_np(pthread_self());
+#else
+    pthread_attr_t at;
+    void *from = 0;
+    size_t size;
+    if (pthread_getattr_np(pthread_self(), &at)) return UINT64_MAX;
+    pthread_attr_getstack(&at, &from, &size);
+    pthread_attr_destroy(&at);
+    low = from;
+#endif
+    base = low;
+  }
+  return &here > low ? (uint64_t)(&here - low) : 0;
+}
+
 void bor_stack_switch(uint32_t from, uint32_t to) {
   if (!strands) { strands = calloc(64, sizeof(Strand)); room = 64; }
+  standing = to;
   bor_stack_swap(&strands[from].sp, strands[to].sp);
 }
 
@@ -130,17 +155,35 @@ static void on_signal(int sig) {
   errno = keep;
 }
 
-/* What to do with a signal: 0 the system's default, 1 ignore, 2 note it for the engine. Returns -1 if refused. */
+static void on_nothing(int sig) { (void)sig; }
+
+/* What to do with a signal: 0 the system's default, 1 ignore, 2 note it for the engine, 3 nothing, which unlike 1 a
+   program started from here does not inherit. Returns what was done until now, or -1 if refused. */
 int32_t bor_signal(int32_t sig, int32_t how) {
   if (wake[0] < 0) {
     if (pipe(wake)) return -1;
     for (int i = 0; i < 2; i++) { fcntl(wake[i], F_SETFL, O_NONBLOCK); fcntl(wake[i], F_SETFD, FD_CLOEXEC); }
   }
-  struct sigaction a;
+  struct sigaction a, was;
   memset(&a, 0, sizeof a);
-  a.sa_handler = how == 0 ? SIG_DFL : how == 1 ? SIG_IGN : on_signal;
+  a.sa_handler = how == 0 ? SIG_DFL : how == 1 ? SIG_IGN : how == 2 ? on_signal : on_nothing;
   sigemptyset(&a.sa_mask);
-  return sigaction(sig, &a, 0);
+  if (sigaction(sig, &a, &was)) return -1;
+  return was.sa_handler == SIG_DFL ? 0 : was.sa_handler == SIG_IGN ? 1 : was.sa_handler == on_signal ? 2 : 3;
+}
+
+/* Ends the process now, with a status, or below 0 by that signal. */
+void bor_quit(int32_t status) {
+  if (status < 0) {
+    sigset_t one;
+    signal(-status, SIG_DFL);
+    sigemptyset(&one);
+    sigaddset(&one, -status);
+    raise(-status);
+    pthread_sigmask(SIG_UNBLOCK, &one, 0);
+    status = 128 - status;
+  }
+  _exit(status);
 }
 
 /* The signals noted since last asked, one bit each. */

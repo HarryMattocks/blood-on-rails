@@ -114,7 +114,7 @@ class Rational < Numeric
     when Integer then @__numerator <=> other * @__denominator
     when Rational then @__numerator * other.denominator <=> other.numerator * @__denominator
     when Float then to_f <=> other
-    else __compare(other)
+    else __compare_with(other)
     end
   end
 

@@ -420,7 +420,10 @@ pub fn Vm.iv_get(vm: Vm, v: u64, name: u32) -> u64 {
 }
 
 pub fn Vm.iv_set(mut vm: Vm, v: u64, name: u32, x: u64) needs { Os } fails { Rb } {
-    if vm.is_frozen(v) { vm.frozen_error(v)? }
+    if vm.is_frozen(v) && !(vm.syms[name.to_u64()].starts_with("@__") && vm.is_a(v, vm.class_named("Thread"))) {
+        // A frozen thread still runs, so the engine's own notes on it go on changing.
+        vm.frozen_error(v)?
+    }
     vm.iv_put(v, name, x)
 }
 
@@ -498,7 +501,10 @@ pub fn Vm.raise_value(mut vm: Vm, e: u64) -> u64 needs { Os } fails { Rb } {
 /// Note where an error comes from and make it the one on its way up.
 @inline(never) fn Vm.hold(mut vm: Vm, e: u64) {
     let bt = vm.n.at_trace
-    if vm.iv_get(e, bt) == UNDEF && vm.iv_get(e, vm.n.at_backtrace) == UNDEF && !vm.is_frozen(e) {
+    // `set_backtrace(nil)` asks for a new one.
+    let given = vm.iv_get(e, vm.n.at_backtrace)
+    if (given == NIL || given == UNDEF && vm.iv_get(e, bt) == UNDEF) && !vm.is_frozen(e) {
+        if given == NIL { vm.iv_put(e, vm.n.at_backtrace, UNDEF); let g = vm.intern("@__given"); vm.iv_put(e, g, UNDEF) }
         let raw = vm.trace_now(false)
         vm.iv_put(e, bt, raw)
         let cause = vm.n.at_cause

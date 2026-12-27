@@ -301,8 +301,7 @@ class SignalException < Exception
 
       text = args.size > 1 ? args[1] : (name = Signal.signame(number)) ? "SIG#{name}" : "SIG#{number}"
     else
-      number = Signal.__number(args[0])
-      text = "SIG#{(Symbol === args[0] ? args[0].name : args[0].to_str).delete_prefix("SIG")}"
+      number, text = Signal.__named(args[0])
     end
     super(text)
     @__signo = number

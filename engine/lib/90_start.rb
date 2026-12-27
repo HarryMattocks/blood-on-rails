@@ -27,7 +27,7 @@ $/ = "\n"
 $LOAD_PATH = []
 $LOADED_FEATURES = []
 $__built_in = %w[enumerator thread thread.rb fiber rational complex set monitor continuation io/wait io/nonblock fcntl]
-Thread.allocate.__become_main
+Thread.__blank.__become_main
 $PROGRAM_NAME = nil
 RUBY_VERSION = "3.3.14"
 RUBY_ENGINE = "ruby"
@@ -49,33 +49,6 @@ class Object
       yield name if name.start_with?("/")
       $LOAD_PATH.each { |dir| yield "#{dir}/#{name}" }
     end
-  end
-
-  # Runs the program and reports as the ruby command does. Returns the exit status.
-  def __start(path)
-    status = 0
-    begin
-      __load(path, true).nil? and raise LoadError.new("cannot load such file -- #{path}", path: path)
-    rescue SystemExit => e
-      status = e.status
-    rescue Exception => e
-      $stderr.puts(e.full_message)
-      status = 1
-    end
-    Signal.__at_exit
-    while (block = ($__at_exit || []).pop)
-      begin
-        block.call
-      rescue SystemExit => e
-        status = e.status
-      rescue Exception => e
-        $stderr.puts(e.full_message)
-        status = 1
-      end
-    end
-    (Thread.list - [Thread.current]).each(&:kill).each { |t| t.join rescue nil }
-    ObjectSpace.__finalize(ObjectSpace.__finals)
-    status
   end
 end
 
