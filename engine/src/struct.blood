@@ -257,7 +257,7 @@ fn struct_values_at(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     }
     vm.arr_new(move out)
 }
-/// rb: Struct#to_h/0 Data#to_h/0
+/// rb: Struct#to_h/0 Data#to_h/0 Struct#__to_h/0 Data#__to_h/0
 fn struct_to_h(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if a.blk != NIL { return vm.go_on(a, "__to_h_with")? }
     let me = vm.st[a.at]

@@ -109,12 +109,12 @@ class Data
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0)" unless args.empty?
     return self if changes.empty?
 
-    self.class.__make(**to_h, **changes)
+    self.class.__make(**__to_h, **changes)
   end
 
   def __to_h_with(&block)
     out = {}
-    to_h.each { |k, v| out.__add_pair(yield(k, v)) }
+    __to_h.each { |k, v| out.__add_pair(yield(k, v)) }
     out
   end
 end
