@@ -15,7 +15,8 @@ T
 command=$1; shift
 # The app's compiled gems live beside it.
 app=$PWD; while [ "$app" != / ] && [ ! -e "$app/Gemfile" ]; do app=$(dirname "$app"); done
-[ "$app" = / ] || export BOR_EXT="${BOR_EXT:-$app/.bor/ext}"
+# So does Bootsnap's cache of compiled files: CRuby cannot read ours, nor the engine CRuby's.
+[ "$app" = / ] || export BOR_EXT="${BOR_EXT:-$app/.bor/ext}" BOOTSNAP_CACHE_DIR="${BOOTSNAP_CACHE_DIR:-$app/.bor/cache}"
 # Every `ruby` that is started from here is the engine.
 run() { PATH="$bin:$PATH" exec "$@"; }
 case $command in
