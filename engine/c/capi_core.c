@@ -9,6 +9,8 @@
 BorHost bor_host;
 void bor_globals(void);
 void bor_at_end(void);
+void bor_settle_flags(void);
+void bor_thread_start(void);
 
 #define C(var, path) VALUE var;
 #define N(var) VALUE var;
@@ -75,6 +77,7 @@ void bor_escape(void) {
 void bor_go_on(const Pending *why) { raw(go_on, why->w, 0, 0, 0, 0); bor_escape(); }
 
 /* What rb_protect caught last, for rb_errinfo and rb_jump_tag. */
+#define NOTHING ((Pending){{0, Qnil, 0, 0}})
 static Pending caught = {{0, Qnil, 0, 0}};
 
 int bor_try(VALUE (*body)(VALUE), VALUE arg, VALUE *result, Pending *why) {
@@ -114,7 +117,7 @@ void (rb_jump_tag)(int state) {
   if (why.w[0] == 0 && NIL_P(why.w[1])) rb_raise(rb_eRuntimeError, "rb_jump_tag without an error");
   bor_go_on(&why);
 }
-VALUE (rb_errinfo)(void) { return caught.w[0] == 0 && !NIL_P(caught.w[1]) ? (VALUE)caught.w[1] : ask0(error_now); }
+VALUE (rb_errinfo)(void) { return caught.w[0] == 0 ? (VALUE)caught.w[1] : Qnil; }
 void (rb_set_errinfo)(VALUE err) {
   if (!NIL_P(err) && !RTEST(rb_obj_is_kind_of(err, rb_eException))) rb_raise(rb_eTypeError, "assigning non-exception to $!");
   caught = (Pending){{0, err, 0, 0}};
@@ -190,7 +193,7 @@ void (rb_error_frozen_object)(VALUE v) { ask1(frozen_error, v); bor_escape(); }
 #undef rb_check_frozen
 void rb_check_frozen(VALUE v) { ask1(check_frozen, v); }
 void (rb_notimplement)(void) { rb_raise(rb_eNotImpError, "%" PRIsVALUE "() function is unimplemented on this machine", rb_id2str(rb_frame_this_func())); }
-VALUE (rb_syserr_new_str)(int n, VALUE text) { VALUE a[2] = {text, INT2FIX(n)}; return rb_class_new_instance(2, a, rb_eSystemCallError); }
+VALUE (rb_syserr_new_str)(int n, VALUE text) { return bor_call(rb_eSystemCallError, "new", 2, text, INT2FIX(n)); }
 VALUE (rb_syserr_new)(int n, const char *text) { return rb_syserr_new_str(n, text ? rb_str_new_cstr(text) : Qnil); }
 void (rb_syserr_fail_str)(int n, VALUE text) { rb_exc_raise(rb_syserr_new_str(n, text)); }
 void (rb_syserr_fail)(int n, const char *text) { rb_exc_raise(rb_syserr_new(n, text)); }
@@ -348,23 +351,29 @@ void (rb_alias)(VALUE k, ID to, ID from) { ask3(method_alias, k, bor_id(to), bor
 void (rb_define_alias)(VALUE k, const char *to, const char *from) { rb_alias(k, rb_intern(to), rb_intern(from)); }
 void (rb_define_alloc_func)(VALUE k, rb_alloc_func_t f) { ask3(allocator, k, 1, f); }
 void (rb_undef_alloc_func)(VALUE k) { ask3(allocator, k, 1, 0); }
-rb_alloc_func_t (rb_get_alloc_func)(VALUE k) { return (rb_alloc_func_t)ask1(allocator, k); }
+static VALUE plain(VALUE k) { return ask1(allocate_plain, k); }
+rb_alloc_func_t (rb_get_alloc_func)(VALUE k) { uint64_t f = ask1(allocator, k); return f == UINT64_MAX ? plain : (rb_alloc_func_t)f; }
 ID (rb_frame_this_func)(void) { uint64_t n = ask2(method_now, TOP->method, 0); return n == UINT64_MAX ? 0 : bor_from_id(n); }
 ID (rb_frame_callee)(void) { return rb_frame_this_func(); }
 
 /* ---------- calls ---------- */
 
-static uint64_t kw_how(int splat) { return splat == RB_PASS_KEYWORDS || (splat == RB_PASS_CALLED_KEYWORDS && rb_keyword_given_p()) ? HOW_KW : 0; }
+/* Keywords must be a hash. */
+static uint64_t kw_how(int splat, int argc, const VALUE *argv) {
+  if (splat != RB_PASS_KEYWORDS && !(splat == RB_PASS_CALLED_KEYWORDS && rb_keyword_given_p())) return 0;
+  if (argc > 0 && !RB_TYPE_P(argv[argc - 1], T_HASH)) rb_convert_type_with_id(argv[argc - 1], T_HASH, "Hash", rb_intern("to_hash"));
+  return HOW_KW;
+}
 static VALUE call(VALUE me, ID id, uint64_t how, int argc, const VALUE *argv, VALUE blk) { return ask(call, me, bor_id(id), how | (uint32_t)argc, argv, blk); }
 int (rb_keyword_given_p)(void) { return TOP->kw; }
 VALUE (rb_funcallv)(VALUE me, ID id, int argc, const VALUE *argv) { return call(me, id, 0, argc, argv, Qnil); }
-VALUE (rb_funcallv_kw)(VALUE me, ID id, int argc, const VALUE *argv, int kw) { return call(me, id, kw_how(kw), argc, argv, Qnil); }
+VALUE (rb_funcallv_kw)(VALUE me, ID id, int argc, const VALUE *argv, int kw) { return call(me, id, kw_how(kw, argc, argv), argc, argv, Qnil); }
 VALUE (rb_funcallv_public)(VALUE me, ID id, int argc, const VALUE *argv) { return call(me, id, HOW_PUBLIC, argc, argv, Qnil); }
-VALUE (rb_funcallv_public_kw)(VALUE me, ID id, int argc, const VALUE *argv, int kw) { return call(me, id, HOW_PUBLIC | kw_how(kw), argc, argv, Qnil); }
+VALUE (rb_funcallv_public_kw)(VALUE me, ID id, int argc, const VALUE *argv, int kw) { return call(me, id, HOW_PUBLIC | kw_how(kw, argc, argv), argc, argv, Qnil); }
 VALUE (rb_funcall_with_block)(VALUE me, ID id, int argc, const VALUE *argv, VALUE blk) { return call(me, id, HOW_PUBLIC, argc, argv, blk); }
-VALUE (rb_funcall_with_block_kw)(VALUE me, ID id, int argc, const VALUE *argv, VALUE blk, int kw) { return call(me, id, HOW_PUBLIC | kw_how(kw), argc, argv, blk); }
+VALUE (rb_funcall_with_block_kw)(VALUE me, ID id, int argc, const VALUE *argv, VALUE blk, int kw) { return call(me, id, HOW_PUBLIC | kw_how(kw, argc, argv), argc, argv, blk); }
 VALUE (rb_funcall_passing_block)(VALUE me, ID id, int argc, const VALUE *argv) { return call(me, id, HOW_PUBLIC, argc, argv, TOP->blk); }
-VALUE (rb_call_super_kw)(int argc, const VALUE *argv, int kw) { return ask(call_super, TOP->self, TOP->method, kw_how(kw) | (uint32_t)argc, argv, TOP->blk); }
+VALUE (rb_call_super_kw)(int argc, const VALUE *argv, int kw) { return ask(call_super, TOP->self, TOP->method, kw_how(kw, argc, argv) | (uint32_t)argc, argv, TOP->blk); }
 VALUE (rb_call_super)(int argc, const VALUE *argv) { return rb_call_super_kw(argc, argv, RB_NO_KEYWORDS); }
 VALUE (rb_current_receiver)(void) { return TOP->self; }
 #undef rb_funcall
@@ -411,7 +420,7 @@ int (rb_block_given_p)(void) { return RTEST(TOP->blk); }
 void (rb_need_block)(void) { if (!rb_block_given_p()) rb_raise(rb_eLocalJumpError, "no block given"); }
 static VALUE yield(VALUE blk, uint64_t how, int argc, const VALUE *argv, VALUE pass) { return ask4(yield, blk, how | (uint32_t)argc, argv, pass); }
 VALUE (rb_yield_values2)(int argc, const VALUE *argv) { return yield(TOP->blk, 0, argc, argv, Qnil); }
-VALUE (rb_yield_values_kw)(int argc, const VALUE *argv, int kw) { return yield(TOP->blk, kw_how(kw), argc, argv, Qnil); }
+VALUE (rb_yield_values_kw)(int argc, const VALUE *argv, int kw) { return yield(TOP->blk, kw_how(kw, argc, argv), argc, argv, Qnil); }
 VALUE (rb_yield)(VALUE v) { return v == Qundef ? rb_yield_values2(0, 0) : rb_yield_values2(1, &v); }
 VALUE (rb_yield_splat)(VALUE list) {
   VALUE a = rb_check_array_type(list);
@@ -437,23 +446,23 @@ VALUE (rb_block_proc)(void) {
 VALUE (rb_block_lambda)(void) { return rb_block_proc(); }
 VALUE (rb_obj_is_proc)(VALUE v) { return RTEST(rb_obj_is_kind_of(v, rb_cProc)) ? Qtrue : Qfalse; }
 VALUE (rb_proc_call)(VALUE p, VALUE args) { VALUE r = yield(p, 0, (int)RARRAY_LEN(args), RARRAY_CONST_PTR(args), Qnil); RB_GC_GUARD(args); return r; }
-VALUE (rb_proc_call_kw)(VALUE p, VALUE args, int kw) { VALUE r = yield(p, kw_how(kw), (int)RARRAY_LEN(args), RARRAY_CONST_PTR(args), Qnil); RB_GC_GUARD(args); return r; }
+VALUE (rb_proc_call_kw)(VALUE p, VALUE args, int kw) { VALUE r = yield(p, kw_how(kw, (int)RARRAY_LEN(args), RARRAY_CONST_PTR(args)), (int)RARRAY_LEN(args), RARRAY_CONST_PTR(args), Qnil); RB_GC_GUARD(args); return r; }
 VALUE (rb_proc_call_with_block)(VALUE p, int argc, const VALUE *argv, VALUE blk) { return yield(p, 0, argc, argv, blk); }
-VALUE (rb_proc_call_with_block_kw)(VALUE p, int argc, const VALUE *argv, VALUE blk, int kw) { return yield(p, kw_how(kw), argc, argv, blk); }
+VALUE (rb_proc_call_with_block_kw)(VALUE p, int argc, const VALUE *argv, VALUE blk, int kw) { return yield(p, kw_how(kw, argc, argv), argc, argv, blk); }
 int (rb_proc_arity)(VALUE p) { return NUM2INT(bor_core(p, rb_cProc, "arity", 0)); }
 
 /* Each rb_block_call has a number, which rb_iter_break in its block throws to. */
 static uint64_t calls;
 #define THROW 6
 #undef rb_proc_new
-VALUE rb_proc_new(rb_block_call_func_t f, VALUE data) { return ask4(block_new, f, data, 0, 0); }
+VALUE rb_proc_new(rb_block_call_func_t f, VALUE data) { return ask(block_new, f, data, 0, 0, TOP->blk); }
 typedef struct { VALUE me; ID id; int argc; const VALUE *argv; VALUE blk; uint64_t how; } Call;
 static VALUE block_body(VALUE p) { Call *c = (Call *)p; return call(c->me, c->id, c->how, c->argc, c->argv, c->blk); }
 #undef rb_block_call
 #undef rb_block_call_kw
 VALUE rb_block_call_kw(VALUE me, ID id, int argc, const VALUE *argv, rb_block_call_func_t f, VALUE data, int kw) {
   uint64_t tag = ++calls;
-  Call c = {me, id, argc, argv, f ? (VALUE)ask4(block_new, f, data, 0, tag) : TOP->blk, kw_how(kw)};
+  Call c = {me, id, argc, argv, f ? (VALUE)ask(block_new, f, data, 0, tag, TOP->blk) : TOP->blk, kw_how(kw, argc, argv)};
   VALUE r = Qnil;
   Pending why;
   if (!bor_try(block_body, (VALUE)&c, &r, &why)) return r;
@@ -462,9 +471,9 @@ VALUE rb_block_call_kw(VALUE me, ID id, int argc, const VALUE *argv, rb_block_ca
 }
 VALUE rb_block_call(VALUE me, ID id, int argc, const VALUE *argv, rb_block_call_func_t f, VALUE data) { return rb_block_call_kw(me, id, argc, argv, f, data, RB_NO_KEYWORDS); }
 void (rb_iter_break_value)(VALUE v) {
-  uint64_t tag = 0;
-  for (BorFrame *f = TOP; f && !tag; f = f->prev) if (f->method >> 63) tag = f->method & ~(1ull << 63);
-  if (!tag) rb_raise(rb_eLocalJumpError, "break from proc-closure");
+  /* From a method: out of the Ruby block that called it. */
+  if (!(TOP->method >> 63)) { ask1(break, v); bor_escape(); }
+  uint64_t tag = TOP->method & ~(1ull << 63);
   Pending why = {{THROW, v, 1ull << 62 | tag, 0}};
   bor_go_on(&why);
 }
@@ -645,6 +654,7 @@ VALUE bor_path(const char *path) {
 
 /* The first stay: finds the operators' numbers and the classes that headers name. */
 static void start(void) {
+  bor_thread_start();
   for (size_t i = 0; i < sizeof ops - 1; i++) {
     op_ids[i] = ask3(intern, ops + i, 1, 1);
     if (op_ids[i] > op_top) op_top = op_ids[i];
@@ -664,18 +674,23 @@ static uint64_t enter(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t 
   f.blk = Qnil;
   f.method = 0;
   f.kw = 0;
-  if (_setjmp(f.jump)) { TOP = f.prev; return BOR_FAIL; }
+  /* What rb_protect caught is forgotten between one method and the next. */
+  Pending was = caught;
+  int fresh = op == E_CALL || op == E_INIT;
+  if (fresh) caught = NOTHING;
+  if (_setjmp(f.jump)) { TOP = f.prev; if (fresh) caught = was; return BOR_FAIL; }
   TOP = &f;
   uint64_t r = Qnil;
   switch (op) {
     case E_CALL:
-      f.self = args[0]; f.blk = b; f.kw = (int)c; f.method = d;
+      f.self = args[0]; f.blk = b; f.kw = (int)(c & 1); f.method = d;
+      if (c & 2) bor_globals();
       r = run(fns[a].f, fns[a].arity, args[0], (int)n - 1, args + 1);
       break;
     case E_BLOCK:
       /* The number of the rb_block_call comes with the keyword flag. */
-      f.blk = c; f.kw = (int)(d & 1); f.method = d >> 1 ? 1ull << 63 | d >> 1 : 0;
-      r = ((rb_block_call_func_t)a)(n ? args[0] : Qnil, b, (int)n, args, c);
+      f.blk = args[0]; f.kw = (int)(d & 1); f.method = d >> 1 ? 1ull << 63 | d >> 1 : 0;
+      r = ((rb_block_call_func_t)a)(n > 1 ? args[1] : Qnil, b, (int)n - 1, args + 1, c);
       break;
     case E_INIT:
       bor_globals();
@@ -692,7 +707,9 @@ static uint64_t enter(uint32_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t 
       sweep();
       break;
   }
+  bor_settle_flags();
   TOP = f.prev;
+  if (fresh) caught = was;
   return r;
 }
 

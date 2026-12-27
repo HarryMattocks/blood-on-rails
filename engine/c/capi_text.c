@@ -157,7 +157,7 @@ int (rb_uv_to_utf8)(char b[6], unsigned long u) {
   int n = u <= 0x7ff ? 2 : u <= 0xffff ? 3 : u <= 0x1fffff ? 4 : u <= 0x3ffffff ? 5 : 6;
   if (u > 0x7fffffff) rb_raise(rb_eRangeError, "pack(U): value out of range");
   for (int i = n - 1; i > 0; i--) { b[i] = (char)(0x80 | (u & 0x3f)); u >>= 6; }
-  b[0] = (char)((0xf00 >> n & 0xff) | u);
+  b[0] = (char)((0xff00 >> n & 0xff) | u);
   return n;
 }
 int (rb_enc_symname2_p)(const char *s, long n, rb_encoding *e) { VALUE i = rb_inspect(rb_id2sym(rb_intern3(s, n, e))); return RSTRING_PTR(i)[1] != '"'; }

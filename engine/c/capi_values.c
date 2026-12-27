@@ -98,10 +98,28 @@ void bor_flags_set(VALUE v, VALUE on, VALUE off) {
   if (was) st_insert(extra_flags, v, was); else st_delete(extra_flags, &v, 0);
 }
 /* Copies of what CRuby would show of a value, the last 64 asked for. */
+static struct { VALUE v, given; struct RBasic *at; } shown_flags[64];
+static unsigned shown_count;
+/* C may set flags in what bor_basic gave it, `RBASIC(v)->flags |= FL_FREEZE`. They take effect when it returns. */
+void bor_settle_flags(void) {
+  unsigned n = shown_count;
+  shown_count = 0;
+  for (unsigned i = 0; i < n; i++) {
+    VALUE now = shown_flags[i].at->flags, was = shown_flags[i].given;
+    if (now != was) bor_flags_set(shown_flags[i].v, now & ~was, was & ~now);
+  }
+}
+static struct RBasic *watched(VALUE v, struct RBasic *b) {
+  if (shown_count == 64) bor_settle_flags();
+  shown_flags[shown_count].v = v;
+  shown_flags[shown_count].given = b->flags;
+  shown_flags[shown_count++].at = b;
+  return b;
+}
 struct RBasic *bor_basic(VALUE v) {
   static union { struct RBasic basic; struct RString str; struct RArray ary; struct RObject obj; struct RFile file; struct RRegexp re; char room[128]; } ring[64];
   static unsigned at;
-  if (is_data(v)) return &bor_datas[v >> 8]->basic;
+  if (is_data(v)) { struct RBasic *b = &bor_datas[v >> 8]->basic; b->flags = bor_flags(v); return watched(v, b); }
   if (RB_SPECIAL_CONST_P(v)) rb_raise(rb_eTypeError, "%+" PRIsVALUE " has no structure", v);
   typeof(&ring[0]) r = &ring[at++ % 64];
   memset(r, 0, sizeof *r);
@@ -114,7 +132,7 @@ struct RBasic *bor_basic(VALUE v) {
     case T_REGEXP: *(VALUE *)&r->re.src = bor_call(v, "source", 0); break;
     default: break;
   }
-  return &r->basic;
+  return watched(v, &r->basic);
 }
 void (rb_check_type)(VALUE v, int t) {
   /* A typed object is not what someone who asks for T_DATA like this expects. */
@@ -186,7 +204,7 @@ static VALUE integral(VALUE v, double high) {
     double d = rb_float_value(v);
     if (!(d < high && d > -9223372036854777856.0)) {
       char text[64];
-      snprintf(text, sizeof text, "%-.10g", d);
+      if (isnan(d) || isinf(d)) strcpy(text, isnan(d) ? "NaN" : d < 0 ? "-Inf" : "Inf"); else snprintf(text, sizeof text, "%-.10g", d);
       rb_raise(rb_eRangeError, "float %s out of range of integer", text);
     }
     return rb_dbl2big(d);
@@ -244,7 +262,11 @@ double (rb_big2dbl)(VALUE v) {
   return d;
 }
 double (rb_num2dbl)(VALUE v) {
-  if (RB_TYPE_P(v, T_STRING)) rb_raise(rb_eTypeError, "no implicit conversion to float from string");
+  if (!RB_FLOAT_TYPE_P(v) && !INTEGER(v)) {
+    const char *s = RB_TYPE_P(v, T_STRING) ? "string" : shown(v);
+    if (s) rb_raise(rb_eTypeError, "no implicit conversion to float from %s", s);
+    v = rb_convert_type_with_id(v, T_FLOAT, "Float", rb_intern("to_f"));
+  }
   uint64_t b;
   ask2(float_bits, v, &b);
   double d;
@@ -502,7 +524,9 @@ VALUE (rb_get_values_at)(VALUE v, long n, int argc, const VALUE *argv, VALUE (*f
 /* ---------- hashes ---------- */
 
 VALUE (rb_hash_new)(void) { return ask1(hash_new, 0); }
-VALUE (rb_hash_new_capa)(long n) { return ask1(hash_new, 0); }
+VALUE (rb_hash_new_capa)(long n) {
+  if (n < 0) rb_raise(rb_eRuntimeError, "st_table too big");
+  return ask1(hash_new, 0); }
 VALUE (rb_ident_hash_new)(void) { return ask1(hash_new, 1); }
 VALUE (rb_hash_aset)(VALUE h, VALUE k, VALUE v) { return ask3(hash_aset, h, k, v); }
 VALUE (rb_hash_lookup2)(VALUE h, VALUE k, VALUE missing) { return ask3(hash_look, h, k, missing); }
@@ -802,7 +826,7 @@ static int scan(int kw, int argc, const VALUE *argv, const char *fmt, va_list ap
   if (hash) NEXT(keys);
   if (blk) NEXT(rb_block_given_p() ? rb_block_proc() : Qnil);
 #undef NEXT
-  return argc;
+  return n;
 }
 #undef rb_scan_args
 #undef rb_scan_args_kw

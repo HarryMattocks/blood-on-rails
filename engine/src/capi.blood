@@ -41,8 +41,10 @@ pub struct Capi {
     types: Map<u32, u64>,
     /// The built-ins that run C, and the hidden method behind every C block.
     call: u32, block: u32,
+    /// A global variable was set since C last looked: `rb_stdout` and its like follow.
+    stale: bool,
 }
-pub fn Capi.new() -> Capi { Capi { spot: Spot { n: 0 }, on: false, allocs: Map.new<u32, u64>(), first: Map.new<u64, u32>(), looked: 0, globals: Map.new<u32, (u64, u64, u64)>(), types: Map.new<u32, u64>(), call: 0, block: 0 } }
+pub fn Capi.new() -> Capi { Capi { spot: Spot { n: 0 }, on: false, allocs: Map.new<u32, u64>(), first: Map.new<u64, u32>(), looked: 0, globals: Map.new<u32, (u64, u64, u64)>(), types: Map.new<u32, u64>(), call: 0, block: 0, stale: false } }
 
 // c/capi.h has the same numbers.
 const E_CALL: u32 = 0
@@ -139,6 +141,7 @@ fn Vm.kw_last(mut vm: Vm, a: Args) -> u64 {
 fn capi_call(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let m = vm.native
     let kw = vm.kw_last(a)
+    if vm.capi.stale { vm.capi.stale = false; kw = kw | 2 }
     let i = vm.methods[m.to_u64()].val >> 1
     if vm.capi.spot.n != 0 { vm = Vm.blank(Image.none()) }
     let r = Cext.enter(mut vm.capi.spot, E_CALL, i, a.blk, kw, m.to_u64(), vm.st[a.at..a.at + a.n + 1])
@@ -146,7 +149,8 @@ fn capi_call(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     r
 }
 /// A block written in C. The receiver is a list: its function, the two halves of what it was made with, that again if it
-/// may be a value, for the collector, and the number of the `rb_block_call` it belongs to.
+/// may be a value, for the collector, the number of the `rb_block_call` it belongs to, and the block of the method that
+/// made it.
 /// rb: RubyVM::FrozenCore.__c_block/-1
 fn capi_block(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let me = slot(vm.st[a.at])
@@ -154,7 +158,8 @@ fn capi_block(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let data = vm.arrs[me].v[1] >> 1 << 32 | vm.arrs[me].v[2] >> 1
     let kw = vm.kw_last(a) | vm.arrs[me].v[4] >> 1 << 1
     if vm.capi.spot.n != 0 { vm = Vm.blank(Image.none()) }
-    let r = Cext.enter(mut vm.capi.spot, E_BLOCK, f, data, a.blk, kw, vm.st[a.at + 1..a.at + a.n + 1])
+    vm.st[a.at] = vm.arrs[me].v[5]
+    let r = Cext.enter(mut vm.capi.spot, E_BLOCK, f, data, a.blk, kw, vm.st[a.at..a.at + a.n + 1])
     if r == FAIL { fail Rb { n: 0 } }
     r
 }
@@ -190,6 +195,7 @@ pub fn Vm.capi_global(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
     if vm.capi.globals.lookup(id) is .Some(g) { let r = vm.into_c(E_GET, g.0, sym(id), g.2, 0, [])?; vm.hold_on(r); r } else { UNDEF }
 }
 pub fn Vm.capi_global_set(mut vm: Vm, id: u32, v: u64) -> bool needs { Os } fails { Rb } {
+    vm.capi.stale = true
     if vm.capi.globals.lookup(id) is .Some(g) { vm.into_c(E_SET, g.1, sym(id), g.2, v, [])?; true } else { false }
 }
 
@@ -244,7 +250,7 @@ pub fn Vm.capi_sweep(mut vm: Vm) needs { Os } {
 /// Every call C makes to the engine. `r` is what the function in question returns.
 @c_fn("bor_api")
 fn bor_api(op: u32, a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
-    provide { std.sys.Host, Libc, CFloat, Onig, Stacks, Sys, std.Unsafe, CEnc, CConv, Prism, Cext } {
+    provide { std.sys.Host, Libc, CFloat, Onig, Stacks, Sys, Net, std.Unsafe, CEnc, CConv, Prism, Cext } {
         let p: std.ffi.MutPtr<Vec<Vm>> = std.ffi.MutPtr.from_raw(Cext.cell())
         let vm = p.take()
         let held = vm[0].heap.held.len()
@@ -648,7 +654,16 @@ fn c_allocator(mut vm: Vm, c: u64, set: u64, f: u64) -> u64 needs { Os } fails {
     let id = slot(c).to_u32()
     if set != 0 { vm.want_class(c)?; vm.capi.allocs.insert(id, f); return 0 }
     while id != 0 { if vm.capi.allocs.lookup(id) is .Some(f) { return f }; id = vm.classes[id.to_u64()].up }
-    0
+    match vm.classes[slot(c)].base { K_STR | K_ARRAY | K_HASH | K_RANGE | K_OBJECT | K_REGEXP => NONE, _ => 0 }
+}
+/// An object as the engine makes them, whatever allocators there are.
+/// c: allocate_plain
+fn c_allocate_plain(mut vm: Vm, c: u64) -> u64 needs { Os } fails { Rb } {
+    vm.capi.on = false
+    let r = try { vm.allocate(slot(c).to_u32())? } catch { Rb { .. } => FAIL }
+    vm.capi.on = true
+    if r == FAIL { fail Rb { n: 0 } }
+    r
 }
 /// c: allocate
 fn c_allocate(mut vm: Vm, c: u64) -> u64 needs { Os } fails { Rb } { vm.want_class(c)?; vm.allocate(slot(c).to_u32())? }
@@ -773,8 +788,8 @@ fn c_yield(mut vm: Vm, p: u64, how: u64, argv: u64, blk: u64) -> u64 needs { Os 
 }
 /// A block that runs a C function.
 /// c: block_new
-fn c_block_new(mut vm: Vm, f: u64, data: u64, lambda: u64, tag: u64) -> u64 {
-    let me = vm.arr_new([f << 1 | 1, data >> 32 << 1 | 1, (data & 4294967295) << 1 | 1, if vm.may_be(data) { data } else { NIL }, tag << 1 | 1])
+fn c_block_new(mut vm: Vm, f: u64, data: u64, lambda: u64, tag: u64, blk: u64) -> u64 {
+    let me = vm.arr_new([f << 1 | 1, data >> 32 << 1 | 1, (data & 4294967295) << 1 | 1, if vm.may_be(data) { data } else { NIL }, tag << 1 | 1, blk])
     let m = vm.mth_put(Mth { me, meth: vm.capi.block, bound: true })
     vm.prc_put(Prc { iseq: 0, env: NIL, me: NIL, lambda: lambda != 0, meth: 0, cref: 0, native: 2, val: m, cls: 0 })
 }
@@ -812,9 +827,25 @@ fn c_go_on(mut vm: Vm, from: u64) -> u64 needs { Os } fails { Rb } {
     vm.now = Pending { kind: k, val: peek(from + 8), target: peek(from + 16), iseq: peek(from + 24).to_u32() }
     fail Rb { n: 0 }
 }
-/// The error that Ruby code is handling.
-/// c: error_now
-fn c_error_now(mut vm: Vm) -> u64 { vm.current_error() }
+/// Leave the call that the running Ruby block was given to, as `break` in it does.
+/// c: break
+fn c_break(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if vm.frames.len() == 0 { vm.jump_error("break from proc-closure", v, "break")? }
+    let f = vm.frames[vm.frames.len() - 1]
+    let e = f.env
+    let x = f
+    while x.flags & F_HANDLER != 0 {
+        e = vm.envs[slot(e)].up
+        x = vm.frame_of(vm.envs[slot(e)].serial) ?? f
+    }
+    if x.flags & F_LAMBDA != 0 { vm.now = Pending { kind: .Return, val: v, target: x.serial, iseq: 0 }; fail Rb { n: 0 } }
+    let up = if e == NIL { NIL } else { vm.envs[slot(e)].up }
+    let target = if up == NIL { 0 } else { vm.envs[slot(up)].serial }
+    let live = if vm.frame_of(target) is .Some(t) { vm.calls_with(t, x.iseq) } else { false }
+    if !live { vm.jump_error("break from proc-closure", v, "break")? }
+    vm.now = Pending { kind: .Break, val: v, target, iseq: 0 }
+    fail Rb { n: 0 }
+}
 
 // ---------- the rest ----------
 
@@ -829,8 +860,16 @@ fn c_check_ints(mut vm: Vm) -> u64 needs { Os } fails { Rb } { if vm.strands.man
 /// How many threads there are.
 /// c: thread_count
 fn c_thread_count(mut vm: Vm) -> u64 { let n = 0u64; for t in vm.strands.threads { if t.live { n = n + 1 } }; n }
-/// c: wait_fd
-fn c_wait_fd(mut vm: Vm, fd: u64, events: u64, ns: u64) -> u64 needs { Os } fails { Rb } { vm.wait_fd(fd.to_i64(), events.to_i64(), ns.to_i64())? }
+/// Let other threads run until a file is ready, `ns` have passed (0 for never) or something wakes this thread. 1 if ready.
+/// c: park
+fn c_park(mut vm: Vm, fd: u64, events: u64, ns: u64) -> u64 needs { Os } fails { Rb } {
+    let end = if ns == 0 { 0 } else { std.sys.Clock.now() + ns }
+    let _ = vm.park(end, [fd << 32 | events])?
+    let t = vm.strands.thread.to_u64()
+    let got = vm.strands.threads[t].files.len() > 0 && vm.strands.threads[t].files[0] & 65535 != 0
+    vm.strands.threads[t].files.clear()
+    if got { 1 } else { 0 }
+}
 /// The line of Ruby that is running and, with `to`, its file as a string.
 /// c: source
 fn c_source(mut vm: Vm, to: u64) -> u64 needs { Os } {

@@ -35,6 +35,7 @@ module Kernel
     end
     status, signal = __finish(error)
     ObjectSpace.__finalize_all
+    RubyVM::FrozenCore.__close
     signal ? -signal : status & 255
   end
 

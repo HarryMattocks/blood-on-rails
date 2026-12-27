@@ -7,6 +7,9 @@
 #include <ruby/vm.h>
 #include <fcntl.h>
 #include <math.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -83,12 +86,21 @@ VALUE (rb_struct_define_without_accessor)(const char *name, VALUE up, rb_alloc_f
 VALUE (rb_data_define)(VALUE up, ...) {
   va_list ap;
   va_start(ap, up);
+  if (up) Check_Type(up, T_CLASS);
   VALUE names = list_of(va_arg(ap, const char *), ap);
   va_end(ap);
   return rb_funcallv(up ? up : bor_path("Data"), rb_intern("define"), (int)RARRAY_LEN(names), RARRAY_CONST_PTR(names));
 }
 VALUE (rb_struct_alloc)(VALUE k, VALUE values) { return rb_class_new_instance((int)RARRAY_LEN(values), RARRAY_CONST_PTR(values), k); }
-VALUE (rb_struct_initialize)(VALUE s, VALUE values) { rb_funcallv(s, rb_intern("initialize"), (int)RARRAY_LEN(values), RARRAY_CONST_PTR(values)); return Qnil; }
+VALUE (rb_struct_initialize)(VALUE s, VALUE values) {
+  if (RTEST(rb_obj_is_kind_of(s, bor_path("Data")))) {
+    VALUE names = rb_struct_members(s), h = rb_hash_new();
+    if (RARRAY_LEN(values) > RARRAY_LEN(names)) rb_raise(rb_eArgError, "struct size differs");
+    for (long i = 0; i < RARRAY_LEN(names); i++) rb_hash_aset(h, rb_ary_entry(names, i), rb_ary_entry(values, i));
+    rb_funcallv_kw(s, rb_intern("initialize"), 1, &h, RB_PASS_KEYWORDS);
+    return Qnil;
+  }
+  rb_funcallv(s, rb_intern("initialize"), (int)RARRAY_LEN(values), RARRAY_CONST_PTR(values)); return Qnil; }
 VALUE (rb_struct_alloc_noinit)(VALUE k) { return rb_obj_alloc(k); }
 VALUE (rb_struct_s_members)(VALUE k) { return bor_call(k, "members", 0); }
 VALUE (rb_struct_members)(VALUE s) { return bor_call(s, "members", 0); }
@@ -123,7 +135,7 @@ int (rb_range_values)(VALUE r, VALUE *a, VALUE *b, int *open) {
   return 1;
 }
 static VALUE span(VALUE a, VALUE b, long *begp, long *lenp, long len, int open, int err) {
-  long beg = NIL_P(a) ? 0 : NUM2LONG(a), end = NIL_P(b) ? -1 : NUM2LONG(b), was = beg, last = end;
+  long beg = NIL_P(a) ? 0 : NUM2LONG(a), end = NIL_P(b) ? -1 : NUM2LONG(b);
   if (NIL_P(b)) open = 0;
   if (beg < 0) { beg += len; if (beg < 0) goto out; }
   if (end < 0) end += len;
@@ -133,7 +145,6 @@ static VALUE span(VALUE a, VALUE b, long *begp, long *lenp, long len, int open, 
   *lenp = end - beg < 0 ? 0 : end - beg;
   return Qtrue;
 out:
-  (void)was; (void)last;
   return Qnil;
 }
 VALUE (rb_range_beg_len)(VALUE r, long *begp, long *lenp, long len, int err) {
@@ -161,18 +172,16 @@ VALUE (rb_arithmetic_sequence_beg_len_step)(VALUE v, long *begp, long *lenp, lon
     if (c.exclude_end && !NIL_P(c.end)) { if (c.end == LONG2FIX(-1)) c.end = Qnil; else c.end = bor_call(c.end, "+", 1, INT2FIX(1)); c.exclude_end = 0; }
     VALUE t = c.begin; c.begin = c.end; c.end = t;
   }
-  if (err == 0 && (step < -1 || step > 1)) { if (span(c.begin, c.end, begp, lenp, len, c.exclude_end, 1) == Qtrue) { if (*begp > len) goto out; if (*lenp > len) goto out; } }
-  VALUE ok = span(c.begin, c.end, begp, lenp, len, c.exclude_end, err);
-  if (!NIL_P(ok) || !err) return ok;
-out:
+  if (err == 0 && (step < -1 || step > 1)) { if (span(c.begin, c.end, begp, lenp, len, c.exclude_end, 1) == Qtrue) { if (*begp <= len && *lenp <= len) return Qtrue; } }
+  else return span(c.begin, c.end, begp, lenp, len, c.exclude_end, err);
   rb_raise(rb_eRangeError, "%+" PRIsVALUE " out of range", v);
 }
 
 /* ---------- times ---------- */
 
-VALUE (rb_time_nano_new)(time_t s, long ns) { return bor_call(rb_cTime, "at", 3, rb_ll2inum(s), LONG2NUM(ns), SYM("nsec")); }
-VALUE (rb_time_new)(time_t s, long us) { return bor_call(rb_cTime, "at", 2, rb_ll2inum(s), LONG2NUM(us)); }
-VALUE (rb_time_num_new)(VALUE v, VALUE off) { VALUE t = bor_call(rb_cTime, "at", 1, v); return NIL_P(off) ? t : bor_call(t, "localtime", 1, off); }
+VALUE (rb_time_nano_new)(time_t s, long ns) { return bor_core(rb_cTime, rb_singleton_class(rb_cTime), "at", 3, rb_ll2inum(s), LONG2NUM(ns), SYM("nsec")); }
+VALUE (rb_time_new)(time_t s, long us) { return bor_core(rb_cTime, rb_singleton_class(rb_cTime), "at", 2, rb_ll2inum(s), LONG2NUM(us)); }
+VALUE (rb_time_num_new)(VALUE v, VALUE off) { VALUE t = bor_core(rb_cTime, rb_singleton_class(rb_cTime), "at", 1, v); return NIL_P(off) ? t : bor_call(t, "localtime", 1, off); }
 VALUE (rb_time_timespec_new)(const struct timespec *ts, int off) {
   VALUE t = rb_time_nano_new(ts->tv_sec, ts->tv_nsec);
   if (off > -86400 && off < 86400) return bor_call(t, "localtime", 1, INT2FIX(off));
@@ -337,6 +346,11 @@ int (rb_cloexec_pipe)(int fds[2]) { if (pipe(fds)) return -1; rb_maygvl_fd_fix_c
 int (rb_pipe)(int *fds) { return rb_cloexec_pipe(fds); }
 int (rb_reserved_fd_p)(int fd) { return 0; }
 
+#undef vsnprintf
+#undef snprintf
+int (ruby_vsnprintf)(char *to, size_t n, const char *fmt, va_list ap) { return vsnprintf(to, n, fmt, ap); }
+int (ruby_snprintf)(char *to, size_t n, const char *fmt, ...) { va_list ap; va_start(ap, fmt); int r = vsnprintf(to, n, fmt, ap); va_end(ap); return r; }
+
 /* ---------- threads ---------- */
 
 static VALUE current(void) { return bor_call(rb_cThread, "current", 0); }
@@ -366,22 +380,132 @@ VALUE (rb_thread_create)(VALUE (*f)(void *), void *arg) {
   s->f = f; s->arg = arg;
   return rb_block_call(rb_cThread, rb_intern("new"), 0, 0, started, (VALUE)s);
 }
-int (ruby_native_thread_p)(void) { return 1; }
-int (ruby_thread_has_gvl_p)(void) { return 1; }
-/* The engine runs one thing at a time, and so C that lets go of the lock keeps it: the other threads wait. */
+/* C that lets go of the lock runs on a helper, a machine thread of its own, while the Ruby thread that called it waits
+   as it would for a file: other Ruby threads go on, and it can be woken. Helpers are kept and used again. */
+typedef struct Helper {
+  struct Helper *next;
+  pthread_t thread;
+  pthread_mutex_t lock;
+  pthread_cond_t go;
+  int said[2], busy, answered;
+  void *(*f)(void *);
+  void *arg, *result;
+  int err;
+  /* rb_thread_call_with_gvl from the helper. */
+  void *(*back)(void *);
+  void *back_arg, *back_result;
+} Helper;
+static Helper *idle;
+static __thread Helper *helper_here;
+static pthread_t engine_thread;
+static void say(Helper *h, char what) { while (write(h->said[1], &what, 1) < 0 && errno == EINTR) {} }
+static void *help(void *p) {
+  Helper *h = helper_here = p;
+  pthread_mutex_lock(&h->lock);
+  for (;;) {
+    while (!h->busy) pthread_cond_wait(&h->go, &h->lock);
+    pthread_mutex_unlock(&h->lock);
+    errno = h->err;
+    h->result = h->f(h->arg);
+    h->err = errno;
+    pthread_mutex_lock(&h->lock);
+    h->busy = 0;
+    say(h, 'd');
+  }
+  return 0;
+}
+static void on_poke(int sig) { (void)sig; }
+static Helper *helper_new(void) {
+  Helper *h = calloc(1, sizeof *h);
+  if (!h) return 0;
+  if (rb_cloexec_pipe(h->said)) { free(h); return 0; }
+  struct sigaction now, poke = {.sa_handler = on_poke};
+  sigaction(SIGVTALRM, 0, &now);
+  if (now.sa_handler == SIG_DFL) sigaction(SIGVTALRM, &poke, 0);
+  pthread_mutex_init(&h->lock, 0);
+  pthread_cond_init(&h->go, 0);
+  /* Signals are the engine's thread's business. */
+  sigset_t all, was;
+  sigfillset(&all);
+  sigdelset(&all, SIGVTALRM);
+  pthread_sigmask(SIG_SETMASK, &all, &was);
+  int bad = pthread_create(&h->thread, 0, help, h);
+  pthread_sigmask(SIG_SETMASK, &was, 0);
+  if (bad) { close(h->said[0]); close(h->said[1]); free(h); return 0; }
+  return h;
+}
+static VALUE park(VALUE p) { uint64_t *a = (uint64_t *)p; return ask3(park, a[0], POLLIN, a[1]); }
+static void unblock(Helper *h, rb_unblock_function_t *ubf, void *arg) {
+  if (ubf == RUBY_UBF_IO || ubf == RUBY_UBF_PROCESS) pthread_kill(h->thread, SIGVTALRM); else if (ubf) ubf(arg);
+}
+int (ruby_native_thread_p)(void) { return helper_here || pthread_equal(pthread_self(), engine_thread); }
+int (ruby_thread_has_gvl_p)(void) { return pthread_equal(pthread_self(), engine_thread); }
+void bor_thread_start(void) { engine_thread = pthread_self(); }
 void *(rb_nogvl)(void *(*f)(void *), void *arg, rb_unblock_function_t *ubf, void *arg2, int flags) {
-  if (!(flags & RB_NOGVL_INTR_FAIL)) ask0(check_ints);
-  void *r = f(arg);
-  int keep = errno;
-  if (!(flags & RB_NOGVL_INTR_FAIL)) ask0(check_ints);
+  int keep = errno, soft = flags & RB_NOGVL_INTR_FAIL;
+  if (!soft) ask0(check_ints);
+  Helper *h = 0;
+  /* Nobody is waiting and nothing could stop it: no need for another thread. */
+  if (ubf || ask0(thread_count) > 1) { h = idle; if (h) idle = h->next; else h = helper_new(); }
+  if (!h) {
+    errno = keep;
+    void *r = f(arg);
+    keep = errno;
+    if (!soft) ask0(check_ints);
+    errno = keep;
+    return r;
+  }
+  pthread_mutex_lock(&h->lock);
+  h->f = f;
+  h->arg = arg;
+  h->err = keep;
+  h->busy = 1;
+  pthread_cond_signal(&h->go);
+  pthread_mutex_unlock(&h->lock);
+  uint64_t what[2] = {(uint64_t)h->said[0], 0};
+  Pending why;
+  int failed = 0, poked = 0;
+  for (;;) {
+    VALUE ready = 0;
+    Pending now;
+    /* Once told to stop, it may take a while, and may have missed it. */
+    what[1] = poked ? 10000000 : 0;
+    if (bor_try(park, (VALUE)what, &ready, &now)) { if (!failed) why = now; failed = 1; ready = 0; }
+    if (!ready) { poked = 1; unblock(h, ubf, arg2); continue; }
+    char c = 0;
+    if (read(h->said[0], &c, 1) != 1) continue;
+    if (c == 'd') break;
+    h->back_result = h->back(h->back_arg);
+    pthread_mutex_lock(&h->lock);
+    h->answered = 1;
+    pthread_cond_signal(&h->go);
+    pthread_mutex_unlock(&h->lock);
+  }
+  void *r = h->result;
+  keep = h->err;
+  h->next = idle;
+  idle = h;
+  if (failed) bor_go_on(&why);
+  if (!soft) ask0(check_ints);
   errno = keep;
   return r;
 }
+void *(rb_thread_call_with_gvl)(void *(*f)(void *), void *arg) {
+  Helper *h = helper_here;
+  if (!h) return f(arg);
+  h->back = f;
+  h->back_arg = arg;
+  say(h, 'c');
+  pthread_mutex_lock(&h->lock);
+  while (!h->answered) pthread_cond_wait(&h->go, &h->lock);
+  h->answered = 0;
+  pthread_mutex_unlock(&h->lock);
+  return h->back_result;
+}
 void *(rb_thread_call_without_gvl)(void *(*f)(void *), void *arg, rb_unblock_function_t *ubf, void *arg2) { return rb_nogvl(f, arg, ubf, arg2, 0); }
 void *(rb_thread_call_without_gvl2)(void *(*f)(void *), void *arg, rb_unblock_function_t *ubf, void *arg2) { return rb_nogvl(f, arg, ubf, arg2, RB_NOGVL_INTR_FAIL); }
-void *(rb_thread_call_with_gvl)(void *(*f)(void *), void *arg) { return f(arg); }
-VALUE (rb_thread_io_blocking_region)(rb_blocking_function_t *f, void *arg, int fd) { ask0(check_ints); return f(arg); }
-VALUE (rb_thread_blocking_region)(rb_blocking_function_t *f, void *arg, rb_unblock_function_t *ubf, void *arg2) { ask0(check_ints); return f(arg); }
+VALUE (rb_thread_io_blocking_region)(rb_blocking_function_t *f, void *arg, int fd) { return (VALUE)rb_nogvl((void *(*)(void *))f, arg, RUBY_UBF_IO, 0, 0); }
+VALUE (rb_thread_blocking_region)(rb_blocking_function_t *f, void *arg, rb_unblock_function_t *ubf, void *arg2) { return (VALUE)rb_nogvl((void *(*)(void *))f, arg, ubf, arg2, 0); }
 
 static VALUE for_fd(int fd) { VALUE h = rb_hash_new(); rb_hash_aset(h, SYM("autoclose"), Qfalse); VALUE a[2] = {INT2FIX(fd), h}; return rb_funcallv_kw(rb_cIO, rb_intern("for_fd"), 2, a, RB_PASS_KEYWORDS); }
 int (rb_wait_for_single_fd)(int fd, int events, struct timeval *t) {
@@ -510,7 +634,7 @@ VALUE (rb_eval_cmd_kw)(VALUE cmd, VALUE args, int kw) {
   if (!RB_TYPE_P(cmd, T_STRING)) return rb_funcallv_kw(cmd, rb_intern("call"), (int)RARRAY_LEN(args), RARRAY_CONST_PTR(args), kw);
   return bor_call(rb_mKernel, "eval", 2, cmd, bor_path("TOPLEVEL_BINDING"));
 }
-VALUE (rb_binding_new)(void) { return bor_call(rb_mKernel, "binding", 0); }
+VALUE (rb_binding_new)(void) { rb_raise(rb_eRuntimeError, "Cannot create Binding object for non-Ruby caller"); }
 VALUE (rb_require)(const char *name) { return bor_call(rb_mKernel, "require", 1, rb_str_new_cstr(name)); }
 VALUE (rb_f_require)(VALUE me, VALUE name) { return bor_call(rb_mKernel, "require", 1, name); }
 VALUE (rb_require_string)(VALUE name) { return bor_call(rb_mKernel, "require", 1, name); }

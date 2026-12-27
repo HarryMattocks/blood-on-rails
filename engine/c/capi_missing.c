@@ -1,4 +1,4 @@
-/* Written by capi_missing.rb. Do not edit. What the C API library does not have yet: 477 functions. */
+/* Written by capi_missing.rb. Do not edit. What the C API library does not have yet: 475 functions. */
 __attribute__((noreturn)) void bor_missing(const char *name);
 #define MISSING(name) void name(void) { bor_missing(#name); }
 MISSING(onig_capture_tree_traverse)
@@ -469,7 +469,6 @@ MISSING(ruby_show_copyright)
 MISSING(ruby_show_version)
 MISSING(ruby_sig_finalize)
 MISSING(ruby_signal_name)
-MISSING(ruby_snprintf)
 MISSING(ruby_stack_check)
 MISSING(ruby_stack_length)
 MISSING(ruby_stop)
@@ -477,4 +476,3 @@ MISSING(ruby_strdup)
 MISSING(ruby_strtoul)
 MISSING(ruby_sysinit)
 MISSING(ruby_unsetenv)
-MISSING(ruby_vsnprintf)

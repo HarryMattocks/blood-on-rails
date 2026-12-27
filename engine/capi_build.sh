@@ -14,4 +14,4 @@ for f in c/ruby_st.c vendor/ruby/regenc.c vendor/ruby/enc/ascii.c; do
 done
 for p in $pids; do wait "$p" || bad=1; done
 [ -z "$bad" ] || exit 1
-${CC:-gcc} -shared -o "$1/bor_capi.so.new" "$o"/*.o -lm -ldl && mv "$1/bor_capi.so.new" "$1/bor_capi.so"
+${CC:-gcc} -shared -o "$1/bor_capi.so.new" "$o"/*.o -lm -ldl -lpthread -lpthread && mv "$1/bor_capi.so.new" "$1/bor_capi.so"
