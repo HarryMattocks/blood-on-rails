@@ -322,6 +322,12 @@ module Process
 
     def dup_to(fd, from) = @dups << [fd, from]
 
+    # In a session of its own, on a terminal, as far as it was not sent elsewhere.
+    def on_terminal(file)
+      3.times { |fd| dup_to(fd, file) unless @dups.any? { |to, _| to == fd } }
+      @given[:pgroup] = -2
+    end
+
     # Runs it, in our place or as a child, and gives the child's number. On failure gives the error's number below 0 and
     # what failed, and `$?` tells about the child that tried.
     def run(in_place = false)

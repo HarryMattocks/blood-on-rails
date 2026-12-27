@@ -235,3 +235,13 @@ fn process_config(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if r < 0 { vm.errno(0 - r, if vm.st[a.at + 1] == int(0) { "sysconf" } else { "fpathconf" })? }
     if out == -1 { NIL } else { vm.num(out) }
 }
+/// A new terminal, which others may not write to when the argument says so: both ends and its name, or nil.
+/// rb: Process.__terminal/1
+fn process_terminal(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let b: [u8; 256] = [0; 256]
+    let (x, y) = (0i32, 0i32)
+    let n = Sys.terminal(if truthy(vm.st[a.at + 1]) { 1 } else { 0 }, mut x, mut y, mut b)
+    if n < 0 { return NIL }
+    let name = vm.path_new(b[0..n.to_u64()].to_vec(), vm.text.external)
+    vm.arr_new([int(x.to_i64()), int(y.to_i64()), name])
+}

@@ -9,6 +9,7 @@
 #include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
+#include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -163,6 +164,11 @@ static int run_plan(Plan *p, int32_t *where) {
   if (p->mask >= 0) umask((mode_t)p->mask);
   int e = redirect(p, where);
   if (e) return e;
+  if (p->group == -2) {
+    /* A session of its own on the terminal it now has. */
+    setsid();
+    ioctl(0, TIOCSCTTY, 0);
+  }
   for (int i = 0; i < p->closes; i++) if (close((int)p->close_these[i]) < 0) return fail_at(where, AT_CLOSE);
   if (p->others) close_others(p);
   for (int i = 0; i < p->children; i++) {
@@ -610,4 +616,21 @@ int64_t bor_syscall(int64_t number, const int64_t *args, size_t n, const int64_t
   long r = syscall((long)number, a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
 #endif
   return r == -1 ? -(int64_t)errno : (int64_t)r;
+}
+
+/* A new terminal: both ends and its name. With `closed` nobody else may write to it. */
+int64_t bor_terminal(int32_t closed, int32_t *main_end, int32_t *other, char *name, size_t cap) {
+  int m = posix_openpt(O_RDWR | O_NOCTTY), s = -1;
+  if (m < 0) return -(int64_t)errno;
+  bor_fix_cloexec(m);
+  const char *n;
+  if (grantpt(m) < 0 || unlockpt(m) < 0 || !(n = ptsname(m)) || strlen(n) >= cap || (closed && chmod(n, 0600) < 0) || (s = open(n, O_RDWR | O_NOCTTY | O_CLOEXEC)) < 0) {
+    int e = errno;
+    close(m);
+    return -(int64_t)e;
+  }
+  strcpy(name, n);
+  *main_end = m;
+  *other = s;
+  return (int64_t)strlen(n);
 }

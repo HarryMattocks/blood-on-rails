@@ -90,6 +90,7 @@ pub shareable extern service Sys {
     fn group(how: i32, id: i64, name: [u8], mut out: [u8], @ptr mut ids: [i64]) -> i64 = "bor_group";
     fn login(mut out: [u8]) -> i64 = "bor_login";
     fn uname(mut out: [u8]) -> i64 = "bor_uname";
+    fn terminal(closed: i32, mut main_end: i32, mut other: i32, mut name: [u8]) -> i64 = "bor_terminal";
     fn syscall(number: i64, args: [i64], at: [i64], mut text: [u8]) -> i64 = "bor_syscall";
     fn cpus() -> i64 = "bor_cpus";
     fn sysconf(what: i32, mut out: i64) -> i64 = "bor_sysconf";
