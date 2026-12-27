@@ -245,6 +245,8 @@ pub fn Vm.kept_str(mut vm: Vm, v: u64) -> u64 needs { Os } {
     vm.text.kept.insert(code, v)
     v
 }
+/// Whether a frozen string is the one kept for its text.
+pub fn Vm.is_kept_str(mut vm: Vm, v: u64) -> bool needs { Os } { vm.text.kept.lookup((hash_bytes(vm.strs[slot(v)].b) ^ vm.str_salt(v)) >> 2) == Option.Some(v) }
 /// rb: Kernel.String/1 -Kernel#String/1
 fn k_string(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at + 1]

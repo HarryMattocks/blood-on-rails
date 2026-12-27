@@ -469,6 +469,7 @@ pub fn Vm.singleton(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
     let now = vm.class_of(v)
     if vm.classes[now.to_u64()].single && vm.classes[now.to_u64()].attached == v { return now }
     match v { NIL => { return vm.c.nil }, TRUE => { return vm.c.tru }, FALSE => { return vm.c.fals }, _ => () }
+    if kind(v) == K_STR && vm.strs[slot(v)].frozen && vm.is_kept_str(v) { vm.raise("TypeError", "can't define singleton")? }
     let s = vm.class_new("", now, false)
     match kind(v) {
         K_OBJECT => { vm.objs[slot(v)].cls = s },

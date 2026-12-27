@@ -111,12 +111,21 @@ fn obj_missing(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 
 fn Vm.send_on(mut vm: Vm, a: Args, own: bool) -> u64 needs { Os } fails { Rb } {
+    if a.n == 0 { vm.raise("ArgumentError", "no method name given")? }
     let id = vm.want_name(vm.st[a.at + 1])?
     let kw = vm.take_kw(a.at + 2)
     let n = vm.st.len() - a.at - 2
     for i in 0..n { vm.st[a.at + 1 + i] = vm.st[a.at + 2 + i] }
     vm.st.truncate(a.at + 1 + n)
     let uses = vm.uses_here()
+    if !own {
+        // Whoever asks, a protected method is not public.
+        let cls = vm.class_of(vm.st[a.at])
+        let m = if uses != 0 { vm.find_refined(cls, id, uses) } else { vm.find_cached(cls, id) }
+        let vis = if m == 0 { 0u8 } else { vm.methods[m.to_u64()].vis }
+        vm.reach(m, vis, vis == 1 || vis == 2, cls, id, a.at, n, kw, a.blk)?
+        return MOVED
+    }
     if uses != 0 {
         let cls = vm.class_of(vm.st[a.at])
         vm.dispatch(vm.find_refined(cls, id, uses), cls, id, a.at, n, kw, a.blk, own)?
@@ -125,9 +134,9 @@ fn Vm.send_on(mut vm: Vm, a: Args, own: bool) -> u64 needs { Os } fails { Rb } {
     vm.send(id, a.at, n, kw, a.blk, own)?
     MOVED
 }
-/// rb: Kernel#send/-2 BasicObject#__send__/-2
+/// rb: Kernel#send/-1 BasicObject#__send__/-1
 fn obj_send(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.send_on(a, true)? }
-/// rb: Kernel#public_send/-2
+/// rb: Kernel#public_send/-1
 fn obj_public_send(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.send_on(a, false)? }
 
 /// A method name given as a symbol or string.
@@ -208,6 +217,7 @@ fn k_lambda(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     // Only a block written here becomes a lambda; `&proc` keeps what it was.
     let b = slot(a.blk)
     if vm.prcs[b].here { vm.prcs[b].lambda = true }
+    else if !vm.prcs[b].lambda && vm.prcs[b].native != 1 { vm.raise("ArgumentError", "the lambda method requires a literal block")? }
     a.blk
 }
 /// rb: -Kernel#proc/0
@@ -670,7 +680,10 @@ fn obj_single_methods(mut vm: Vm, a: Args) -> u64 {
     if !vm.classes[c].single { return vm.arr_new([]) }
     let out = vm.names_in(c, false, 4)
     if a.n == 0 || truthy(vm.st[a.at + 1]) {
-        let more = vm.classes[c].includes.clone()
+        // The modules it was extended with, and what those include: all before its class.
+        let more: Vec<u32> = []
+        let own = vm.real_class(v)
+        for m in vm.classes[c].mro { if m.to_u64() == c { continue }; if !vm.classes[m.to_u64()].module || vm.classes[own.to_u64()].mro.contains(m) { break }; more.push(m) }
         for m in more { let r = vm.names_in(m.to_u64(), false, 4); for x in vm.arrs[slot(r)].v.clone() { if !vm.arrs[slot(out)].v.contains(x) { vm.arrs[slot(out)].v.push(x) } } }
         if kind(v) == K_CLASS {
             let up = vm.classes[slot(v)].up
@@ -1380,7 +1393,10 @@ pub fn Vm.global_get(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
         "$~" => vm.last_match(),
         "$&" | "$`" | "$'" | "$+" => { let c = vm.syms[n.to_u64()].byte(1); vm.match_var(c) },
         "$=" => FALSE,
-        _ => { let v = vm.os_global(n)?; if v != UNDEF { v } else { vm.globals.lookup(n) ?? NIL } },
+        _ => { let v = vm.os_global(n)?; if v != UNDEF { v } else if vm.globals.lookup(n) is .Some(x) { x } else {
+            if vm.global_plain("$$VERBOSE") == TRUE && !vm.in_engine(vm.frames[vm.frames.len() - 1].iseq) { vm.warn("global variable `${vm.syms[id.to_u64()]}' not initialized")? }
+            NIL
+        } },
     }
 }
 pub fn Vm.global_set(mut vm: Vm, id: u32, v: u64) needs { Os } fails { Rb } {
@@ -1391,7 +1407,17 @@ pub fn Vm.global_set(mut vm: Vm, id: u32, v: u64) needs { Os } fails { Rb } {
             if v != NIL && kind(v) != K_MATCH { vm.raise("TypeError", "wrong argument type ${if v == TRUE { "true" } else if v == FALSE { "false" } else { vm.class_name(vm.real_class(v)) }} (expected MatchData)")? }
             vm.set_match(v)
         },
-        "$&" | "$`" | "$'" | "$+" => { let _ = vm.raise("NameError", "${vm.syms[id.to_u64()]} is a read-only variable")? },
+        "$@" => {
+            let e = vm.current_error()
+            if e == NIL { vm.raise("ArgumentError", "$$! not set")? }
+            let set = vm.intern("set_backtrace")
+            let _ = vm.call(e, set, [v], NIL)?
+        },
+        "$!" | "$&" | "$`" | "$'" | "$+" => { let _ = vm.raise("NameError", "${vm.syms[id.to_u64()]} is a read-only variable")? },
+        "$$LOAD_PATH" | "$$LOADED_FEATURES" => {
+            if !vm.in_engine(vm.frames[vm.frames.len() - 1].iseq) { let _ = vm.raise("NameError", "${vm.syms[id.to_u64()]} is a read-only variable")? }
+            vm.globals.insert(n, v)
+        },
         "$=" => (),
         _ => { if !vm.set_os_global(n, v)? { vm.globals.insert(n, v) } },
     }

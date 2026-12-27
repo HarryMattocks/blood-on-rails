@@ -431,12 +431,13 @@ class Thread
     value
   end
 
-  def group = @__done ? nil : @__group
+  def group = @__group
   def __group=(group)
     @__group = group
   end
 
-  def native_thread_id = @__done ? nil : Process.pid
+  # All run on one thread of the system. Still each has a number of its own, as programs tell threads apart by it.
+  def native_thread_id = @__done ? nil : Process.pid + (equal?(Thread.main) ? 0 : @__id)
 
   def backtrace(from = 0, count = (all = true; nil))
     @__done ? nil : Backtrace.__cut(Backtrace.__lines(Thread.__trace_of(@__id)), from, all ? nil : count)
@@ -954,6 +955,13 @@ class Thread
   # A length of time in nanoseconds, as sleep takes it.
   def self.__interval(limit)
     raise TypeError, "can't convert #{limit.class} into time interval" unless Numeric === limit || limit.respond_to?(:divmod)
+    unless Integer === limit || Float === limit
+      parts = Array.try_convert(limit.divmod(1)) or raise TypeError, "can't convert #{limit.class} into time interval"
+      limit = Integer.__int(parts[0]) * 1_000_000_000 + Integer.__int(parts[1] * 1_000_000_000)
+      raise ArgumentError, "time interval must not be negative" if limit < 0
+
+      return limit
+    end
     raise ArgumentError, "time interval must not be negative" if limit < 0
 
     (limit * 1_000_000_000).to_i

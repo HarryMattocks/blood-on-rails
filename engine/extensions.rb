@@ -19,7 +19,7 @@ class Extensions
   HERE = __dir__
   SETUP = File.join(HERE, "extension_setup.rb")
   # Those of Ruby that are not built from its source: the engine has them itself, or they look inside CRuby.
-  OWN = %w[continuation coverage etc fcntl io/console/size io/wait io/nonblock monitor objspace pathname pty rbconfig/sizeof ripper
+  OWN = %w[continuation coverage etc fcntl io/console/size io/wait io/nonblock monitor objspace pathname pty ripper
            rubyvm socket stringio strscan win32 win32ole -test-].freeze
 
   def initialize(out)

@@ -2533,7 +2533,7 @@ pub fn Vm.os_global(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
 /// Setting one. False when it has no rule here.
 pub fn Vm.set_os_global(mut vm: Vm, id: u32, v: u64) -> bool needs { Os } fails { Rb } {
     let name = vm.syms[id.to_u64()].clone()
-    if name.len() > 3 && name != "$$FILENAME" && name != "$$stdout" && name != "$$stderr" { return false }
+    if name.len() > 3 && name != "$$FILENAME" && name != "$$VERBOSE" && name != "$$stdout" && name != "$$stderr" { return false }
     match name {
         "$$_" => { vm.set_last_line(v); true },
         "$." => { let n = vm.want_i32(v)?; vm.io.last_line = n.to_i64(); vm.io.argf_line = n.to_i64(); true },
@@ -2559,6 +2559,11 @@ pub fn Vm.set_os_global(mut vm: Vm, id: u32, v: u64) -> bool needs { Os } fails 
             vm.strs[slot(c)].frozen = true
             vm.strs[slot(c)].cls = 0
             vm.globals.insert(id, c)
+            true
+        },
+        "$$VERBOSE" | "$-v" | "$-w" => {
+            let to = vm.intern("$$VERBOSE")
+            vm.globals.insert(to, if v == NIL { NIL } else { of_bool(truthy(v)) })
             true
         },
         "$-a" | "$-l" | "$-p" | "$-W" => { let _ = vm.raise("NameError", "$name is a read-only variable")?; true },

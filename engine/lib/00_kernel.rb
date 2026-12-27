@@ -4,7 +4,7 @@ module Kernel
   def !~(other) = !(self =~ other)
   def <=>(other) = equal?(other) || self == other ? 0 : nil
   def itself = self
-  def then = block_given? ? yield(self) : __to_enum(:then)
+  def then = block_given? ? yield(self) : to_enum(:then) { 1 }
   alias yield_self then
 
   def tap
@@ -61,7 +61,11 @@ module Kernel
     found
   end
 
-  def define_singleton_method(name, body = nil, &block) = singleton_class.define_method(name, body || block)
+  def define_singleton_method(name, body = (none = true; nil), &block)
+    raise ArgumentError, "tried to create Proc object without a block" if none && !block
+
+    singleton_class.define_method(name, none ? block : body)
+  end
   def methods(all = true) = all ? __method_names(true, 4) : singleton_methods(false)
   def public_methods(all = true) = __method_names(all, 0)
   def private_methods(all = true) = __method_names(all, 1)
@@ -110,7 +114,7 @@ module Kernel
       # An error raised again inside a rescue of what it caused must not become its own cause.
       error.__set_cause($!) unless none || error.__has_cause?
     else
-      error.__set_cause(cause)
+      error.__set_cause(cause) unless cause.nil? && error.__has_cause?
     end
     __raise(error)
   end
@@ -149,7 +153,7 @@ module Kernel
 
     text = messages[0]
     unless uplevel.nil?
-      level = uplevel.to_int
+      level = Integer.__int(uplevel)
       raise ArgumentError, "negative level (#{level})" if level < 0
 
       where = Thread::Backtrace.__locations(__trace).reject { |l| l.path.start_with?("<internal:") }[level]
@@ -162,10 +166,10 @@ module Kernel
       raise TypeError, "no implicit conversion of #{category.class} into Symbol" unless category.respond_to?(:to_sym)
 
       category = category.to_sym
-      return nil unless Warning[category]
+      Warning.__category(category)
     end
     if Object.equal?(self) || !Warning.equal?(self)
-      category.nil? || Warning.method(:warn).arity == 1 ? Warning.warn(text) : Warning.warn(text, category: category)
+      Warning.method(:warn).arity == 1 ? Warning.warn(text) : Warning.warn(text, category: category)
     else
       $stderr.write(text)
     end
@@ -178,6 +182,16 @@ module Kernel
 
     where = Thread::Backtrace.__locations(__trace)[0]
     Warning.warn("#{"#{where.path}:#{where.lineno}: " if where}warning: #{message}\n")
+  end
+
+  def __respond_to_here(method)
+    return unless Warning[:deprecated]
+
+    me = method.receiver
+    who = method.owner.singleton_class? || me.singleton_class.instance_methods(false).any? ? "#{me}." : "#{me.class}#"
+    __rb_warn("#{who}respond_to?(:respond_to_missing?) uses the deprecated method signature, which takes one parameter")
+    path, line = method.source_location
+    Warning.warn("#{path}:#{line}: warning: respond_to? is defined here\n") if path
   end
 
   def __deprecated(message) = Warning[:deprecated] ? __rb_warn(message) : nil
