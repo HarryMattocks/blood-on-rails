@@ -21,7 +21,7 @@ module ObjectSpace
 
     def []=(key, value)
       __pairs[key] = value
-      value.object_id
+      value.__id__
     end
 
     def [](key) = __pairs[key]
@@ -127,7 +127,7 @@ module ObjectSpace
       case x
       when nil, true, false, Symbol then true
       when Integer then x.bit_length < 63
-      when Float then x.object_id & 3 == 2
+      when Float then x.__id__ & 3 == 2
       else false
       end
     end

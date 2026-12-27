@@ -1074,7 +1074,7 @@ pub fn Vm.show_in(mut vm: Vm, mut out: std.bytes.Bytes, v: u64) needs { Os } fai
     if kind(t) == K_STR { vm.show_given(mut out, t) } else { out.push_str(vm.any_to_s(r)) }
 }
 
-/// rb: Kernel#inspect/0 Array#inspect/0 Array#to_s/0 Hash#inspect/0 Hash#to_s/0 String#inspect/0 Symbol#inspect/0 Range#inspect/0 Proc#inspect/0 Proc#to_s/0 Method#inspect/0 UnboundMethod#inspect/0 NilClass#inspect/0
+/// rb: Kernel#inspect/0 Array#inspect/0 Array#to_s/0 Hash#inspect/0 Hash#to_s/0 String#inspect/0 Symbol#inspect/0 Proc#inspect/0 Proc#to_s/0 Method#inspect/0 UnboundMethod#inspect/0 NilClass#inspect/0
 fn any_inspect(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
     // The caller asked for this built-in by name, so an `inspect` defined above it must not run again.
@@ -1197,10 +1197,15 @@ fn Vm.match_env(vm: Vm) -> u64 {
     while i > 0 {
         i = i - 1
         let f = vm.frames[i]
-        if vm.in_engine(f.iseq) { continue }
         let e = f.env
         while vm.envs[slot(e)].up != NIL { e = vm.envs[slot(e)].up }
-        return slot(e)
+        if !vm.in_engine(f.iseq) { return slot(e) }
+        if e != f.env {
+            // A block of the engine's own works for whoever called the method it is in, not for whoever yields to it.
+            let k = i
+            while k > 0 && vm.frames[k - 1].env != e { k = k - 1 }
+            if k > 0 { i = k - 1 }
+        }
     }
     0
 }

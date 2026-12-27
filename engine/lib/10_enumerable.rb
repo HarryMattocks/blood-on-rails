@@ -59,16 +59,23 @@ module Enumerable
 
   def to_a(*args, **opts)
     out = []
-    __each_one(*args, **opts) { |x| out << x }
+    __each_one(*args, **opts) { |x| out << x; nil }
     out
   end
   alias entries to_a
 
-  def map
-    return to_enum(__called) { __size_or_nil } unless block_given?
+  # `each` may look at how many arguments the block takes.
+  def map(&block)
+    return to_enum(__called) { __size_or_nil } unless block
 
     out = []
-    if __yields_one? then each { |x| out << yield(x) }
+    if __yields_one?
+      # A lambda gets the key and the value of a pair as two arguments.
+      if Hash === self && block.lambda? && !block.arity.between?(-2, 1) then each { |x| out << yield(x[0], x[1]) }
+      else each { |x| out << yield(x) }
+      end
+    elsif !block.lambda? && block.arity == 1 then each { |x| out << yield(x) }
+    elsif !block.lambda? && block.arity == 2 then each { |x, y| out << yield(x, y) }
     else each { |*x| out << yield(*x) }
     end
     out
@@ -276,9 +283,7 @@ module Enumerable
 
     state = [init, 0.0, Float === init, nil]
     if block_given?
-      if __yields_one? then each { |x| state.__sum_step(yield(x)) }
-      else each { |*x| state.__sum_step(yield(*x)) }
-      end
+      __each_one { |x| state.__sum_step(yield(x)) }
     else __each_one { |x| state.__sum_step(x) }
     end
     state.__sum_end
@@ -348,7 +353,7 @@ module Enumerable
 
     out = []
     dropping = true
-    each { |*x| dropping &&= yield(*x); out << Enumerable.__one(x) unless dropping }
+    __each_one { |x| dropping &&= yield(x); out << x unless dropping }
     out
   end
 
@@ -592,7 +597,10 @@ module Enumerable
         end
       end
       i += 1
-      out ? out << row : yield(row)
+      if out then out << row
+      elsif row.__size == 1 then yield x
+      else yield row
+      end
     end
     out
   end
@@ -703,7 +711,8 @@ module Enumerable
       part = nil
       from.each do |*x|
         x = Enumerable.__one(x)
-        if part && (none ? block.call(x) : pattern === x)
+        first = none ? block.call(x) : pattern === x
+        if part && first
           out << part
           part = [x]
         else (part ||= []) << x
@@ -770,15 +779,25 @@ module Enumerable
     out
   end
 
-  def grep(pattern)
-    out = []
-    __each_one { |x| out << (block_given? ? yield(x) : x) if pattern === x }
-    out
+  def grep(pattern, &block)
+    __grep(pattern, true, block)
   end
 
-  def grep_v(pattern)
+  def grep_v(pattern, &block)
+    __grep(pattern, false, block)
+  end
+
+  def __grep(pattern, want, block)
     out = []
-    __each_one { |x| out << (block_given? ? yield(x) : x) unless pattern === x }
+    if block then __each_one { |x| out << block.call(x) if (pattern === x ? true : false) == want }
+    elsif Regexp === pattern && pattern.method(:===).owner == Regexp
+      # Without a block `$~` stays as it was.
+      __each_one do |x|
+        text = Symbol === x ? x : __try_string(x)
+        out << x if (text.nil? ? false : pattern.match?(text)) == want
+      end
+    else __each_one { |x| out << x if (pattern === x ? true : false) == want }
+    end
     out
   end
 

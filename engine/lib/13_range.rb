@@ -101,7 +101,7 @@ class Range
     to = self.end
     unless block
       args = none ? [] : [n]
-      n = __int(n) unless Numeric === n
+      n = Integer.__int(n) unless Numeric === n
       raise ArgumentError, "step can't be 0" if n == 0
 
       if Numeric === from ? to.nil? || Numeric === to : from.nil? && Numeric === to
@@ -122,8 +122,8 @@ class Range
       end
     elsif Symbol === from && (to.nil? || Symbol === to) then __every(n, block) { |out| __each_text(from.name, to&.name) { |x| out.call(x.to_sym) } }
     elsif Float === from || Float === to || Float === n
-      # As Kernel#Float converts, so that what is not a number is refused.
-      Float(from).__float_each(to.nil? ? Float::INFINITY : Float(to), Float(n), exclude_end?, &block)
+      # What is not a number is refused.
+      __float(from).__float_each(to.nil? ? Float::INFINITY : __float(to), __float(n), exclude_end?, &block)
     elsif Numeric === from || __like_int?(from) || __like_int?(to)
       x = from
       i = 0
@@ -140,12 +140,20 @@ class Range
   alias % step
 
   def __step(n)
-    n = __int(n) unless Numeric === n
+    n = Integer.__int(n) unless Numeric === n
     order = __order(n, 0) || __compare(n, 0)
     raise ArgumentError, "step can't be negative" if order < 0
     raise ArgumentError, "step can't be 0" if order == 0
 
     n
+  end
+
+  def __float(x)
+    case x
+    when nil, true, false then raise TypeError, "no implicit conversion to float from #{x.inspect}"
+    when String then raise TypeError, "no implicit conversion to float from string"
+    else Float(x)
+    end
   end
 
   def __like_int?(value) = !value.nil? && value.respond_to?(:to_int, true) && Integer === value.to_int
@@ -412,21 +420,5 @@ class Range
     raise TypeError, "wrong argument type #{said.class} (must be numeric, true, false or nil)" unless Numeric === said
 
     __order(said, 0) || __compare(said, 0)
-  end
-
-  def to_s = +"#{self.begin}" << (exclude_end? ? "..." : "..") << "#{self.end}"
-
-  def inspect
-    dots = exclude_end? ? "..." : ".."
-    return "(... #{dots} ...)" unless __enter(self, 2)
-
-    begin
-      from = self.begin
-      to = self.end
-      text = +"#{from.inspect if !from.nil? || to.nil?}" << dots
-      from.nil? || !to.nil? ? text << to.inspect : text
-    ensure
-      __leave
-    end
   end
 end

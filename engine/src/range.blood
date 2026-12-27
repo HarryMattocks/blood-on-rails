@@ -126,3 +126,43 @@ fn range_at_place(mut vm: Vm, a: Args) -> u64 {
     let d = f64.from_bits(n.abs().to_u64())
     vm.float(if n < 0 { -d } else { d })
 }
+/// The range a literal makes: its ends must have an order.
+pub fn Vm.range_of(mut vm: Vm, x: u64, y: u64, open: bool) -> u64 needs { Os } fails { Rb } {
+    if !(is_int(x) && is_int(y)) && x != NIL && y != NIL {
+        vm.hold_on(x)
+        vm.hold_on(y)
+        if vm.order_of(x, y)? == NIL { vm.raise("ArgumentError", "bad value for range")? }
+    }
+    vm.range_new(x, y, open)
+}
+/// rb: Range#to_s/0
+fn range_to_s(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let g = vm.rngs[slot(vm.st[a.at])]
+    let x = vm.plain_text(g.a)?
+    let y = vm.plain_text(g.b)?
+    vm.range_text(x, g.open, y)?
+}
+/// rb: Range#inspect/0
+fn range_inspect(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let g = vm.rngs[slot(me)]
+    if vm.showing.contains(me) { return vm.text(if g.open { "(... ... ...)" } else { "(... .. ...)" }) }
+    vm.not_too_deep()?
+    let base = vm.showing.len()
+    vm.showing.push(me)
+    let both = try {
+        let x = if g.a != NIL || g.b == NIL { vm.inspected(g.a)? } else { vm.str_with([], BINARY) }
+        let y = if g.a == NIL || g.b != NIL { vm.inspected(g.b)? } else { vm.str_with([], ASCII) }
+        (x, y)
+    } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
+    vm.showing.truncate(base)
+    vm.range_text(both.0, g.open, both.1)?
+}
+fn Vm.range_text(mut vm: Vm, x: u64, open: bool, y: u64) -> u64 needs { Os } fails { Rb } {
+    let r = vm.str_copy(x)
+    vm.strs[slot(r)].frozen = false
+    let dots = vm.str_with(std.bytes.of_str(if open { "..." } else { ".." }), ASCII)
+    vm.str_add(r, dots)?
+    vm.str_add(r, y)?
+    r
+}

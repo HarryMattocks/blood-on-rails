@@ -28,8 +28,11 @@ pub fn Vm.end_in_block(mut vm: Vm, a: Args, x: u64) -> u64 needs { Os } fails { 
 }
 
 /// A warning about the line that called into the core.
-pub fn Vm.caution(mut vm: Vm, text: str) needs { Os } fails { Rb } {
-    let id = vm.intern("__caution")
+pub fn Vm.caution(mut vm: Vm, text: str) needs { Os } fails { Rb } { vm.warn_with("__caution", text)? }
+/// The same about something on its way out, shown only when `Warning[:deprecated]` is on.
+fn Vm.deprecated(mut vm: Vm, text: str) needs { Os } fails { Rb } { vm.warn_with("__deprecated", text)? }
+fn Vm.warn_with(mut vm: Vm, how: str, text: str) needs { Os } fails { Rb } {
+    let id = vm.intern(how)
     let t = vm.text(text)
     let _ = vm.call(vm.main, id, [t], NIL)?
 }
@@ -1442,7 +1445,8 @@ pub fn Vm.check_string(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
 fn arr_join(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.expect(a, 0, 1)?
     let sep = if a.n > 0 { vm.st[a.at + 1] } else { NIL }
-    if sep == NIL { let comma = vm.intern("$$,"); sep = vm.global_get(comma)?; if sep != NIL { vm.caution("$$, is set to non-nil value")? } }
+    // The engine's own Ruby joins as if it were C.
+    if sep == NIL && !vm.in_engine(vm.frames[vm.frames.len() - 1].iseq) { let comma = vm.intern("$$,"); sep = vm.global_get(comma)?; if sep != NIL { vm.deprecated("$$, is set to non-nil value")? } }
     vm.join(vm.st[a.at], sep)?
 }
 fn Vm.join(mut vm: Vm, list: u64, sep: u64) -> u64 needs { Os } fails { Rb } {

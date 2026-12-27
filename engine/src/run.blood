@@ -968,7 +968,7 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     vm.push(h)
                     pc = at + 2
                 },
-                34 => { let b = vm.pop(); let x = vm.pop(); let r = vm.range_new(x, b, a == 1); vm.push(r); pc = at + 2 },
+                34 => { let b = vm.pop(); let x = vm.pop(); let r = vm.range_of(x, b, a == 1)?; vm.push(r); pc = at + 2 },
                 35 => { let _ = vm.pop(); pc = at + 1 },
                 36 => { vm.push(vm.top(0)); pc = at + 1 },
                 37 => { let from = vm.st.len() - a.to_u64(); for i in 0..a.to_u64() { vm.push(vm.st[from + i]) }; pc = at + 2 },
