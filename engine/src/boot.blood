@@ -1,11 +1,11 @@
 /// Starting up: the classes everything else needs, then the Ruby half of the core.
 namespace rb
 
-const TREE: [(str, str, u64); 39] = [
+const TREE: [(str, str, u64); 40] = [
     ("Object", "BasicObject", 5), ("Module", "Object", 6), ("Class", "Module", 6), ("NilClass", "Object", 0), ("TrueClass", "Object", 0),
     ("FalseClass", "Object", 0), ("Numeric", "Object", 5), ("Integer", "Numeric", 0), ("Float", "Numeric", 0), ("String", "Object", 2),
     ("Symbol", "Object", 0), ("Array", "Object", 3), ("Hash", "Object", 4), ("Range", "Object", 0), ("Proc", "Object", 0), ("Method", "Object", 0),
-    ("UnboundMethod", "Object", 0), ("Regexp", "Object", 0), ("Binding", "Object", 0), ("Exception", "Object", 5), ("ScriptError", "Exception", 5),
+    ("UnboundMethod", "Object", 0), ("Regexp", "Object", 11), ("MatchData", "Object", 14), ("Binding", "Object", 0), ("Exception", "Object", 5), ("ScriptError", "Exception", 5),
     ("NotImplementedError", "ScriptError", 5), ("LoadError", "ScriptError", 5), ("NoMemoryError", "Exception", 5), ("SystemStackError", "Exception", 5),
     ("StandardError", "Exception", 5), ("ArgumentError", "StandardError", 5), ("NameError", "StandardError", 5), ("NoMethodError", "NameError", 5),
     ("RuntimeError", "StandardError", 5), ("FrozenError", "RuntimeError", 5), ("TypeError", "StandardError", 5), ("ZeroDivisionError", "StandardError", 5),
@@ -16,7 +16,7 @@ const TREE: [(str, str, u64); 39] = [
 /// A Vm with nothing in it. One also stands in for the real one while that changes stacks.
 pub fn Vm.blank(move im: Image) -> Vm {
     Vm {
-        im: move im, strs: [], arrs: [], hshs: [], objs: [], rngs: [], envs: [], prcs: [], mths: [], flts: [], bigs: [],
+        im: move im, strs: [], arrs: [], hshs: [], objs: [], rngs: [], envs: [], prcs: [], mths: [], flts: [], bigs: [], regs: [], mats: [], seen: [], re_limit: 0, lent: [],
         classes: [], methods: [], crefs: [], syms: [], sym_ids: Map.new<str, u32>(), sym_of: [], lits: [],
         iseqs: [], iseq_at: [], sites: [], once: Map.new<u64, u64>(), st: [], frames: [], serial: 0,
         spare: [], globals: Map.new<u32, u64>(), galias: Map.new<u32, u32>(), extra: Map.new<u64, Map<u32, u64>>(), frozen: Map.new<u64, bool>(),
@@ -84,6 +84,7 @@ pub fn Vm.new(move im: Image, move args: Vec<str>) -> Vm needs { Os } fails { Rb
     vm.c.method = vm.class_named("Method")
     vm.c.umethod = vm.class_named("UnboundMethod")
     vm.c.regexp = vm.class_named("Regexp")
+    vm.c.matchdata = vm.class_named("MatchData")
     vm.c.binding = vm.class_named("Binding")
     vm.classes[vm.c.object.to_u64()].includes.push(vm.c.kernel)
     vm.relink(vm.c.basic)
@@ -119,7 +120,7 @@ fn Names.none() -> Names {
     Names { initialize: 0, method_missing: 0, to_s: 0, inspect: 0, eqq: 0, eq: 0, eql: 0, hash: 0, call: 0, respond_to_missing: 0, message: 0, to_ary: 0, to_a: 0, to_proc: 0, inherited: 0, const_missing: 0, included: 0, method_added: 0, singleton_method_added: 0, to_hash: 0, to_str: 0, allocate: 0, cmp: 0, each: 0, backtrace: 0, coerce: 0, new: 0, pow_rational: 0, to_int: 0, to_sym: 0, exception: 0, at_message: 0, at_backtrace: 0, at_cause: 0, at_index: 0, at_name: 0 }
 }
 fn Classes.none() -> Classes {
-    Classes { rational: 0, complex: 0, time: 0, random: 0, basic: 0, object: 0, module: 0, class: 0, kernel: 0, comparable: 0, enumerable: 0, nil: 0, tru: 0, fals: 0, integer: 0, float: 0, numeric: 0, string: 0, symbol: 0, array: 0, hash: 0, range: 0, proc: 0, method: 0, umethod: 0, exception: 0, regexp: 0, binding: 0, core: 0 }
+    Classes { rational: 0, complex: 0, time: 0, random: 0, basic: 0, object: 0, module: 0, class: 0, kernel: 0, comparable: 0, enumerable: 0, nil: 0, tru: 0, fals: 0, integer: 0, float: 0, numeric: 0, string: 0, symbol: 0, array: 0, hash: 0, range: 0, proc: 0, method: 0, umethod: 0, exception: 0, regexp: 0, matchdata: 0, binding: 0, core: 0 }
 }
 
 fn Vm.names(mut vm: Vm) {

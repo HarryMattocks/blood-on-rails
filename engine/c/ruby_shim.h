@@ -74,6 +74,9 @@ static inline void *bor_alloc(void *p) {
 #define UNREACHABLE_RETURN(x) return (x)
 #define LIKELY(x) __builtin_expect(!!(x), 1)
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
+#define RB_GNUC_EXTENSION __extension__
+#define RB_GNUC_EXTENSION_BLOCK(x) __extension__ ({ x; })
+#define NO_SANITIZE(what, function) function
 #define rb_bug(...) (fprintf(stderr, "[BUG] " __VA_ARGS__), abort())
 /* The one place that raises in the code shared by all is a character outside an encoding: say so by its result. */
 #define rb_raise(error, ...) return -400

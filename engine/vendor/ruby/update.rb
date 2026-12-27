@@ -9,7 +9,7 @@ src = File.expand_path(ARGV.fetch(0))
 here = __dir__
 engine = File.expand_path("../..", here)
 
-plain = %w[regenc.c regenc.h regint.h encindex.h transcode_data.h include/ruby/onigmo.h include/ruby/st.h enc/unicode.c enc/unicode/15.0.0/casefold.h enc/unicode/15.0.0/name2ctype.h]
+plain = %w[regcomp.c regenc.c regenc.h regerror.c regexec.c regint.h regparse.c regparse.h regsyntax.c st.c encindex.h transcode_data.h include/ruby/onigmo.h include/ruby/st.h enc/unicode.c enc/unicode/15.0.0/casefold.h enc/unicode/15.0.0/name2ctype.h]
 plain += Dir.children("#{src}/enc").grep(/\.[ch]\z/).reject { |f| f =~ /encdb|encinit|mktable|unicode|gb2312/ }.map { |f| "enc/#{f}" }
 plain.sort.uniq.each do |f|
   FileUtils.mkdir_p File.dirname("#{here}/#{f}")

@@ -1,0 +1,996 @@
+/// Regexp and MatchData, on the matcher CRuby uses (c/ruby_regexp.c).
+///
+/// A Regexp from the program's own text is compiled the first time it is used: the build has checked it already.
+namespace rb
+
+/// `pattern` is C's compiled pattern, 0 until it is needed. `src` is NIL before `initialize`.
+/// `opts` holds Ruby's option bits: 1 i, 2 x, 4 m, 16 fixed encoding, 32 no encoding.
+pub struct Reg { pattern: u64, src: u64, enc: u8, opts: u32, groups: u32, limit: u64, frozen: bool, cls: u32 }
+
+/// `at` has where each group starts and ends in bytes, -1 for a group without a match. Once somebody asks for character
+/// positions they follow. `re` is NIL when a plain string was looked for, and UNDEF before the match is filled in.
+pub struct Mat { str: u64, re: u64, at: Vec<i64>, chars: bool, frozen: bool, cls: u32 }
+
+/// A pattern text seen lately and what it compiled to, so that `/#{x}/` in a loop compiles once.
+pub struct Seen { code: u64, text: Vec<u8>, enc: u8, given: u32, pattern: u64, enc_now: u8, opts: u32, groups: u32 }
+const SEEN: u64 = 128
+
+@derive(Copy) @repr(C) pub struct Search { enc: i32, how: i32, state: i32, fixed: i32, mode: i32, unused: i32, start: i64, stop: i64, limit: u64 }
+
+pub shareable extern service Onig {
+    fn new(src: [u8], enc: i32, how: i32, options: i32, verbose: i32, mut info: [i32]) -> u64 = "bor_re_new";
+    fn free(p: u64) = "bor_re_free";
+    fn share(p: u64) -> u64 = "bor_re_share";
+    fn search(p: u64, src: [u8], text: [u8], q: Search, mut regs: [i64]) -> i64 = "bor_re_search";
+    fn take(which: i32, mut out: [u8]) -> u64 = "bor_re_take";
+    fn enc(p: u64) -> i32 = "bor_re_enc";
+    fn numbered(p: u64) -> i32 = "bor_re_numbered";
+    fn linear(p: u64) -> i32 = "bor_re_linear";
+    fn names(p: u64) -> u64 = "bor_re_names";
+    fn group(p: u64, name: [u8], regs: [i64]) -> i32 = "bor_re_group";
+    fn embed(src: [u8], enc: i32, how: i32, options: i32, term: i32) -> u64 = "bor_re_embed";
+    fn inspect(src: [u8], enc: i32, how: i32, options: i32, none: i32, shown: i32, shown_how: i32) -> u64 = "bor_re_inspect";
+    fn quote(src: [u8], enc: i32, how: i32) -> u64 = "bor_re_quote";
+    fn piece(src: [u8], enc: i32, how: i32, options: i32) -> i32 = "bor_re_piece";
+    fn chars(enc: i32, text: [u8], mut regs: [i64]) = "bor_re_chars";
+    fn byte_at(text: [u8], enc: i32, how: i32, mut n: u64) -> u64 = "bor_re_byte_at";
+}
+
+/// What C needs to know of an encoding: 1 holds ASCII as it is, 2 is a dummy, 4 is a form of Unicode.
+fn enc_how(e: u8) -> i32 {
+    let (_, _, dummy, ascii, _, unicode) = ENCS[e.to_u64()]
+    (if ascii { 1 } else { 0 }) | (if dummy { 2 } else { 0 }) | (if unicode { 4 } else { 0 })
+}
+
+/// The text C left behind by its last call.
+fn taken(which: i32) -> Vec<u8> needs { Os } {
+    let b = Vec.filled<u8>(256, 0)
+    let n = Onig.take(which, mut b)
+    if n > b.len() { b = Vec.filled<u8>(n, 0); let _ = Onig.take(which, mut b) }
+    b.truncate(n)
+    b
+}
+
+/// Bytes `from` to `to` of a string, as a new string.
+pub fn Vm.str_cut(mut vm: Vm, v: u64, from: u64, to: u64) -> u64 {
+    let s = vm.strs[slot(v)]
+    let state = if s.state == 1 { 1u8 } else { 0u8 }
+    let enc = s.enc
+    let b = s.b[from..to].to_vec()
+    vm.str_put(move Str { b: move b, enc, frozen: false, cls: 0, state })
+}
+
+// ---------- making them ----------
+
+pub fn Vm.reg_put(mut vm: Vm, move x: Reg) -> u64 {
+    let i = vm.heap.take(K_REGEXP)
+    if i == NONE { vm.regs.push(move x); i = vm.regs.len() - 1 } else { vm.regs[i] = move x }
+    let v = ref(K_REGEXP, i)
+    vm.heap.held.push(v)
+    v
+}
+pub fn Vm.mat_put(mut vm: Vm, move x: Mat) -> u64 {
+    let i = vm.heap.take(K_MATCH)
+    if i == NONE { vm.mats.push(move x); i = vm.mats.len() - 1 } else { vm.mats[i] = move x }
+    let v = ref(K_MATCH, i)
+    vm.heap.held.push(v)
+    v
+}
+pub fn Vm.re_blank(mut vm: Vm, cls: u32) -> u64 {
+    vm.reg_put(move Reg { pattern: 0, src: NIL, enc: 2, opts: 0, groups: 0, limit: 0, frozen: false, cls: if cls == vm.c.regexp { 0 } else { cls } })
+}
+
+/// A Regexp from the image.
+pub fn Vm.regexp_new(mut vm: Vm, src: u32, opts: u32) -> u64 {
+    let (_, _, enc) = vm.im.strings[src.to_u64()]
+    let e = enc.to_u8()
+    let s = vm.str_put(move Str { b: vm.im.text(src).to_vec(), enc: e, frozen: true, cls: 0 })
+    vm.reg_put(move Reg { pattern: 0, src: s, enc: e, opts, groups: 0, limit: 0, frozen: true, cls: 0 })
+}
+
+/// Compile a pattern into `re`. The text must be a string value.
+fn Vm.re_compile(mut vm: Vm, re: u64, text: u64, given: u32) needs { Os } fails { Rb } {
+    let verbose = vm.global_plain("$$VERBOSE") == TRUE
+    let enc = vm.strs[slot(text)].enc
+    let r = slot(re)
+    let code = hash_bytes(vm.strs[slot(text)].b) ^ given.to_u64() ^ enc.to_u64() << 8
+    let at = code % SEEN
+    if !verbose && vm.seen.len() > 0 {
+        let k = vm.seen[at]
+        if k.pattern != 0 && k.code == code && k.enc == enc && k.given == given && std.bytes.eq(k.text, vm.strs[slot(text)].b) {
+            vm.regs[r].pattern = Onig.share(k.pattern)
+            vm.regs[r].enc = k.enc_now
+            vm.regs[r].opts = k.opts
+            vm.regs[r].groups = k.groups
+            vm.re_source(r, text)
+            return
+        }
+    }
+    let info: Vec<i32> = [0, 0, 0, 0]
+    let p = Onig.new(vm.strs[slot(text)].b, enc.to_i32(), enc_how(enc), given.to_i32(), if verbose { 1 } else { 0 }, mut info)
+    let said = taken(1)
+    if said.len() > 0 {
+        let rest = std.text.from_utf8_lossy(said)
+        for line in rest.split("\n") { if line.len() > 0 { vm.warn(line)? } }
+    }
+    if p == 0 {
+        let e = vm.str_own(taken(0))
+        vm.strs[slot(e)].enc = enc
+        vm.raise_text("RegexpError", e)?
+    }
+    let opts = (info[1] | info[3] & 7).to_u32()
+    vm.regs[r].pattern = p
+    vm.regs[r].enc = info[0].to_u8()
+    vm.regs[r].opts = opts
+    vm.regs[r].groups = info[2].to_u32()
+    vm.re_source(r, text)
+    if verbose || vm.strs[slot(text)].b.len() > 4096 { return }
+    if vm.seen.len() == 0 { for _ in 0..SEEN { vm.seen.push(move Seen { code: 0, text: [], enc: 0, given: 0, pattern: 0, enc_now: 0, opts: 0, groups: 0 }) } }
+    if vm.seen[at].pattern != 0 { Onig.free(vm.seen[at].pattern) }
+    let b = vm.strs[slot(text)].b.clone()
+    vm.seen[at] = move Seen { code, text: move b, enc, given, pattern: Onig.share(p), enc_now: info[0].to_u8(), opts, groups: info[2].to_u32() }
+}
+
+/// Keep the pattern's text, labelled with the encoding the pattern got.
+fn Vm.re_source(mut vm: Vm, r: u64, text: u64) {
+    let enc = vm.regs[r].enc
+    let s = vm.strs[slot(text)]
+    if s.frozen && s.cls == 0 && s.enc == enc { vm.regs[r].src = text; return }
+    let b = s.b.clone()
+    vm.regs[r].src = vm.str_put(move Str { b: move b, enc, frozen: true, cls: 0 })
+}
+
+/// The compiled pattern, compiling it when this is the first use.
+fn Vm.re_ready(mut vm: Vm, re: u64) -> u64 needs { Os } fails { Rb } {
+    let r = slot(re)
+    if vm.regs[r].pattern == 0 {
+        if vm.regs[r].src == NIL { vm.raise("TypeError", "uninitialized Regexp")? }
+        let info: Vec<i32> = [0, 0, 0, 0]
+        let p = Onig.new(vm.strs[slot(vm.regs[r].src)].b, vm.regs[r].enc.to_i32(), enc_how(vm.regs[r].enc), vm.regs[r].opts.to_i32(), 0, mut info)
+        if p == 0 { let e = vm.str_own(taken(0)); vm.raise_text("RegexpError", e)? }
+        vm.regs[r].pattern = p
+        vm.regs[r].groups = info[2].to_u32()
+    }
+    vm.regs[r].pattern
+}
+fn Vm.re_check(mut vm: Vm, re: u64) needs { Os } fails { Rb } { if vm.regs[slot(re)].src == NIL { let _ = vm.raise("TypeError", "uninitialized Regexp")? } }
+
+/// `/a#{b}c/`: the pieces are strings by now.
+pub fn Vm.regexp_from(mut vm: Vm, pieces: [u64], opts: u32) -> u64 needs { Os } fails { Rb } {
+    let forced = -1i32
+    let b: Vec<u8> = []
+    let enc = if pieces.len() > 0 { vm.strs[slot(pieces[0])].enc } else { 1u8 }
+    let plain = true
+    for v in pieces {
+        let e = vm.strs[slot(v)].enc
+        let ascii = vm.str_state(v) == 1
+        let as_enc = e
+        if opts & 32 != 0 && e != 0 {
+            if !ascii { vm.raise("RegexpError", "/.../n has a non escaped non ASCII character in non ASCII-8BIT script")? }
+            as_enc = 0
+        }
+        // Nothing to look for in a piece of plain text.
+        let simple = ascii && !vm.strs[slot(v)].b.contains('\\')
+        let f = if simple { -1 } else { Onig.piece(vm.strs[slot(v)].b, as_enc.to_i32(), enc_how(as_enc), opts.to_i32()) }
+        if f == -2 { let t = std.text.from_utf8_lossy(taken(0)); vm.raise("ArgumentError", t)? }
+        if f >= 0 {
+            if forced >= 0 && forced != f { vm.raise("RegexpError", "encoding mismatch in dynamic regexp : ${enc_name(forced.to_u8())} and ${enc_name(f.to_u8())}")? }
+            forced = f
+        }
+        if !ascii {
+            if !plain && enc != e { vm.raise("Encoding::CompatibilityError", "incompatible character encodings: ${enc_name(enc)} and ${enc_name(e)}")? }
+            enc = e
+            plain = false
+        }
+        b.push_bytes(vm.strs[slot(v)].b)
+    }
+    if forced >= 0 { enc = forced.to_u8() }
+    let text = vm.str_put(move Str { b: move b, enc, frozen: true, cls: 0 })
+    let re = vm.re_blank(vm.c.regexp)
+    vm.re_compile(re, text, opts)?
+    vm.regs[slot(re)].frozen = true
+    re
+}
+
+/// rb: -Regexp#__init/2
+fn re_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let re = vm.st[a.at]
+    vm.re_fresh(re)?
+    let text = vm.want_str(vm.st[a.at + 1])?
+    vm.re_compile(re, text, to_int(vm.st[a.at + 2]).to_u32() & 55)?
+    re
+}
+fn Vm.re_fresh(mut vm: Vm, re: u64) needs { Os } fails { Rb } {
+    if vm.regs[slot(re)].frozen { vm.frozen_error(re)? }
+    if vm.regs[slot(re)].src != NIL { let _ = vm.raise("TypeError", "already initialized regexp")? }
+}
+/// rb: -Regexp#initialize_copy/1
+fn re_init_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let re = vm.st[a.at]
+    let from = vm.st[a.at + 1]
+    if re == from { return re }
+    if vm.regs[slot(re)].frozen { vm.frozen_error(re)? }
+    if kind(from) != K_REGEXP || vm.real_class(from) != vm.real_class(re) { vm.raise("TypeError", "initialize_copy should take same class object")? }
+    vm.re_copy(re, from)?
+    re
+}
+/// rb: -Regexp#__copy_from/1
+fn re_copy_from(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.re_copy(vm.st[a.at], vm.st[a.at + 1])?; NIL }
+fn Vm.re_copy(mut vm: Vm, re: u64, from: u64) needs { Os } fails { Rb } {
+    vm.re_check(from)?
+    vm.re_fresh(re)?
+    let p = vm.re_ready(from)?
+    vm.regs[slot(re)].pattern = Onig.share(p)
+    let r = slot(from)
+    let src = vm.regs[r].src
+    let enc = vm.regs[r].enc
+    let opts = vm.regs[r].opts
+    let groups = vm.regs[r].groups
+    let limit = vm.regs[r].limit
+    let to = slot(re)
+    vm.regs[to].src = src
+    vm.regs[to].enc = enc
+    vm.regs[to].opts = opts
+    vm.regs[to].groups = groups
+    vm.regs[to].limit = limit
+}
+
+// ---------- looking at one ----------
+
+/// rb: Regexp#source/0
+fn re_source_text(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.re_check(vm.st[a.at])?; vm.str_copy(vm.regs[slot(vm.st[a.at])].src) }
+/// rb: Regexp#options/0
+fn re_options(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.re_check(vm.st[a.at])?; int(vm.regs[slot(vm.st[a.at])].opts.to_i64()) }
+/// rb: Regexp#casefold?/0
+fn re_casefold(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.re_check(vm.st[a.at])?; of_bool(vm.regs[slot(vm.st[a.at])].opts & 1 != 0) }
+/// rb: Regexp#fixed_encoding?/0
+fn re_fixed(mut vm: Vm, a: Args) -> u64 { of_bool(vm.regs[slot(vm.st[a.at])].opts & 16 != 0) }
+/// rb: Regexp#__enc/0
+fn re_enc(mut vm: Vm, a: Args) -> u64 { int(vm.regs[slot(vm.st[a.at])].enc.to_i64()) }
+/// rb: Regexp#hash/0
+fn re_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let re = vm.st[a.at]
+    vm.re_check(re)?
+    int(vm.re_code(re))
+}
+fn Vm.re_code(vm: Vm, re: u64) -> i64 {
+    let r = vm.regs[slot(re)]
+    ((hash_bytes(vm.strs[slot(r.src)].b) ^ (r.opts & 7).to_u64()) >> 2).to_i64()
+}
+/// rb: Regexp#==/1 Regexp#eql?/1
+fn re_eq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.st[a.at + 1]
+    if x == y { return TRUE }
+    if kind(y) != K_REGEXP { return FALSE }
+    vm.re_check(x)?
+    vm.re_check(y)?
+    of_bool(vm.re_same(x, y))
+}
+fn Vm.re_same(vm: Vm, x: u64, y: u64) -> bool {
+    let p = vm.regs[slot(x)]
+    let q = vm.regs[slot(y)]
+    p.opts & 23 == q.opts & 23 && p.enc == q.enc && std.bytes.eq(vm.strs[slot(p.src)].b, vm.strs[slot(q.src)].b)
+}
+
+/// The text of `inspect`.
+pub fn Vm.re_show(vm: Vm, re: u64) -> Vec<u8> needs { Os } {
+    let r = vm.regs[slot(re)]
+    if r.src == NIL { return std.bytes.of_str(vm.any_to_s(re)) }
+    let _ = Onig.inspect(vm.strs[slot(r.src)].b, r.enc.to_i32(), enc_how(r.enc), r.opts.to_i32(), if r.opts & 32 != 0 { 1 } else { 0 }, 1, enc_how(1))
+    taken(0)
+}
+/// rb: Regexp#inspect/0
+fn re_inspect(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let re = vm.st[a.at]
+    let e = vm.regs[slot(re)].enc
+    let r = vm.str_own(vm.re_show(re))
+    vm.strs[slot(r)].enc = if enc_how(e) & 1 != 0 { e } else { 2 }
+    r
+}
+/// `term` is escaped inside the pattern, unless it is -1.
+fn Vm.re_embed(mut vm: Vm, re: u64, term: i32) -> u64 needs { Os } fails { Rb } {
+    vm.re_check(re)?
+    let r = vm.regs[slot(re)]
+    let e = r.enc
+    let _ = Onig.embed(vm.strs[slot(r.src)].b, e.to_i32(), enc_how(e), (r.opts & 7).to_i32(), term)
+    let t = vm.str_own(taken(0))
+    vm.strs[slot(t)].enc = e
+    t
+}
+/// rb: Regexp#to_s/0
+fn re_to_s(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.re_embed(vm.st[a.at], 47)? }
+
+/// Group names in order, each with the groups that have it.
+fn Vm.re_groups(mut vm: Vm, re: u64) -> Vec<(Vec<u8>, Vec<i32>)> needs { Os } fails { Rb } {
+    let p = vm.re_ready(re)?
+    let out: Vec<(Vec<u8>, Vec<i32>)> = []
+    if Onig.names(p) == 0 { return out }
+    let b = taken(0)
+    let i: u64 = 0
+    while i < b.len() {
+        let len = i32_at(b, i).to_u64()
+        let n = i32_at(b, i + 4).to_u64()
+        i = i + 8
+        let name = b[i..i + len].to_vec()
+        i = i + len
+        let groups: Vec<i32> = []
+        for k in 0..n { groups.push(i32_at(b, i + k * 4)) }
+        i = i + n * 4
+        out.push((move name, move groups))
+    }
+    out
+}
+fn i32_at(b: [u8], i: u64) -> i32 { (b[i].to_u32() | b[i + 1].to_u32() << 8 | b[i + 2].to_u32() << 16 | b[i + 3].to_u32() << 24).to_i32() }
+
+/// rb: Regexp#__groups/0
+fn re_group_list(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let re = vm.st[a.at]
+    let list = vm.re_groups(re)?
+    let enc = Onig.enc(vm.regs[slot(re)].pattern).to_u8()
+    let out: Vec<u64> = []
+    for (name, groups) in list {
+        let s = vm.str_put(move Str { b: name.clone(), enc, frozen: false, cls: 0 })
+        let nums: Vec<u64> = []
+        for g in groups { nums.push(int(g.to_i64())) }
+        let l = vm.arr_new(move nums)
+        out.push(vm.arr_new([s, l]))
+    }
+    vm.arr_new(move out)
+}
+/// rb: Regexp#names/0
+fn re_names(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.re_name_list(vm.st[a.at])? }
+fn Vm.re_name_list(mut vm: Vm, re: u64) -> u64 needs { Os } fails { Rb } {
+    let list = vm.re_groups(re)?
+    let enc = Onig.enc(vm.regs[slot(re)].pattern).to_u8()
+    let out: Vec<u64> = []
+    for (name, _) in list { out.push(vm.str_put(move Str { b: name.clone(), enc, frozen: false, cls: 0 })) }
+    vm.arr_new(move out)
+}
+/// rb: Regexp#__linear?/0
+fn re_linear(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let p = vm.re_ready(vm.st[a.at])?; of_bool(Onig.linear(p) != 0) }
+
+/// Seconds to nanoseconds, with 0 for no limit.
+fn Vm.want_limit(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if v == NIL { return 0 }
+    if kind(v) == K_STR { vm.raise("TypeError", "no implicit conversion to float from string")? }
+    let x = vm.want_float(v)?
+    if !(x > 0.0) { let t = vm.plain_text(v)?; vm.raise("ArgumentError", "invalid timeout: ${vm.lossy(t)}")? }
+    if x > 9.0e9 { 9000000000000000000 } else { (x * 1.0e9).to_u64() }
+}
+fn Vm.limit_value(mut vm: Vm, n: u64) -> u64 { if n == 0 { NIL } else { vm.float(n.to_f64() / 1.0e9) } }
+/// rb: Regexp#timeout/0
+fn re_timeout(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.re_check(vm.st[a.at])?; vm.limit_value(vm.regs[slot(vm.st[a.at])].limit) }
+/// rb: -Regexp#__limit/1
+fn re_set_limit(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let n = vm.want_limit(vm.st[a.at + 1])?; vm.regs[slot(vm.st[a.at])].limit = n; NIL }
+/// rb: Regexp.timeout/0
+fn re_all_timeout(mut vm: Vm, a: Args) -> u64 { vm.limit_value(vm.re_limit) }
+/// rb: Regexp.timeout=/1
+fn re_set_all_timeout(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.re_limit = vm.want_limit(vm.st[a.at + 1])?; vm.st[a.at + 1] }
+
+// ---------- searching ----------
+
+/// The string a pattern is given: a symbol stands for its name.
+fn Vm.re_operand(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if kind(v) == K_STR { return v }
+    if kind(v) == K_SYM { return vm.call(v, vm.n.to_s, [], NIL)? }
+    vm.want_str(v)?
+}
+
+/// Run a pattern over a string. `mode` 0 searches from `from` towards `to`, 1 matches at `from` only. Fills `at` unless it is
+/// empty. Returns where the match starts, or -1.
+fn Vm.re_run(mut vm: Vm, re: u64, s: u64, from: u64, to: u64, mode: i32, mut at: Vec<i64>) -> i64 needs { Os } fails { Rb } {
+    let p = vm.re_ready(re)?
+    let state = vm.str_state(s)
+    let enc = vm.strs[slot(s)].enc
+    if state == 3 { vm.raise("ArgumentError", "regex against invalid byte sequence in ${enc_name(enc)}")? }
+    let r = vm.regs[slot(re)]
+    let opts = r.opts
+    if opts & 48 == 32 && state != 1 && enc != 0 && enc_how(enc) & 1 != 0 && Onig.enc(p) != enc.to_i32() {
+        vm.warn("historical binary regexp match /.../n against ${enc_name(enc)} string")?
+    }
+    let limit = if vm.regs[slot(re)].limit != 0 { vm.regs[slot(re)].limit } else { vm.re_limit }
+    let q = Search { enc: enc.to_i32(), how: enc_how(enc), state: (state - 1).to_i32(), fixed: (opts >> 4 & 1).to_i32(), mode, unused: 0, start: from.to_i64(), stop: to.to_i64(), limit }
+    let hit = Onig.search(p, vm.strs[slot(vm.regs[slot(re)].src)].b, vm.strs[slot(s)].b, q, mut at)
+    if hit >= -1 { return hit }
+    match hit {
+        -3 => vm.raise("Encoding::CompatibilityError", "incompatible encoding regexp match (${enc_name(Onig.enc(p).to_u8())} regexp with ${enc_name(enc)} string)")?,
+        -4 => vm.raise("Regexp::TimeoutError", "regexp match timeout")?,
+        -5 => { let t = std.text.from_utf8_lossy(taken(0)); let d = std.text.from_utf8_lossy(vm.re_show(re)); vm.raise("RegexpError", "$t: $d")? },
+        _ => { let t = std.text.from_utf8_lossy(taken(0)); vm.raise("ArgumentError", t)? },
+    }
+    -1
+}
+
+/// The frozen string a MatchData keeps. A long string that does not change between matches is copied once.
+fn Vm.subject(mut vm: Vm, s: u64) -> u64 {
+    if vm.strs[slot(s)].frozen { return s }
+    let long = vm.strs[slot(s)].b.len() >= 256
+    let at = slot(s) % LENT
+    if long && vm.lent.len() > 0 { let (from, copy) = vm.lent[at]; if from == s { return copy } }
+    let c = vm.real_class(s)
+    let r = vm.str_copy(s)
+    let i = slot(r)
+    let state = vm.strs[slot(s)].state
+    vm.strs[i].state = state
+    vm.strs[i].frozen = true
+    if c != vm.c.string { vm.strs[i].cls = c }
+    if long {
+        while vm.lent.len() < LENT { vm.lent.push((0, 0)) }
+        vm.lent[at] = (s, r)
+    }
+    r
+}
+pub const LENT: u64 = 8
+/// The string is about to change, so the copy that matches kept of it is of no more use.
+@inline pub fn Vm.str_unlend(mut vm: Vm, v: u64) {
+    if vm.lent.len() > 0 { let at = slot(v) % LENT; let (from, _) = vm.lent[at]; if from == v { vm.lent[at] = (0, 0) } }
+}
+
+/// Search and make a MatchData, or NIL. Sets no variables.
+pub fn Vm.re_search(mut vm: Vm, re: u64, s: u64, from: u64, reverse: bool) -> u64 needs { Os } fails { Rb } {
+    let len = vm.strs[slot(s)].b.len()
+    if from > len { return NIL }
+    let _ = vm.re_ready(re)?
+    let at = Vec.filled<i64>(vm.regs[slot(re)].groups.to_u64() * 2, -1)
+    if vm.re_run(re, s, from, if reverse { 0 } else { len }, 0, mut at)? < 0 { return NIL }
+    let str = vm.subject(s)
+    vm.mat_put(move Mat { str, re, at: move at, chars: false, frozen: false, cls: 0 })
+}
+
+/// rb: Regexp#__search/3
+fn re_search_at(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let from = to_int(vm.st[a.at + 2])
+    if from < 0 { return NIL }
+    vm.re_search(vm.st[a.at], vm.st[a.at + 1], from.to_u64(), truthy(vm.st[a.at + 3]))?
+}
+/// A match that starts right at a byte offset, or nil.
+/// rb: Regexp#__match_at/2
+fn re_match_at(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let re = vm.st[a.at]
+    let s = vm.st[a.at + 1]
+    let from = to_int(vm.st[a.at + 2])
+    if from < 0 || from.to_u64() > vm.strs[slot(s)].b.len() { return NIL }
+    let _ = vm.re_ready(re)?
+    let at = Vec.filled<i64>(vm.regs[slot(re)].groups.to_u64() * 2, -1)
+    if vm.re_run(re, s, from.to_u64(), from.to_u64(), 1, mut at)? < 0 { return NIL }
+    let str = vm.subject(s)
+    vm.mat_put(move Mat { str, re, at: move at, chars: false, frozen: false, cls: 0 })
+}
+/// What `$~` is after finding a plain string at a byte offset.
+/// rb: MatchData.__of/3
+fn mat_of(mut vm: Vm, a: Args) -> u64 {
+    let str = vm.subject(vm.st[a.at + 1])
+    let from = to_int(vm.st[a.at + 2])
+    vm.mat_put(move Mat { str, re: NIL, at: [from, from + to_int(vm.st[a.at + 3])], chars: false, frozen: false, cls: 0 })
+}
+
+/// Character number for a byte offset.
+fn Vm.char_at(mut vm: Vm, s: u64, byte: u64) -> u64 needs { Os } {
+    let e = vm.strs[slot(s)].enc
+    if enc_single(e) || vm.str_state(s) == 1 { return byte }
+    let one: Vec<i64> = [byte.to_i64()]
+    Onig.chars(e.to_i32(), vm.strs[slot(s)].b, mut one)
+    one[0].to_u64()
+}
+/// Byte offset of a character, and whether the string is long enough to have it. One past the end counts.
+fn Vm.byte_at(mut vm: Vm, s: u64, char: u64) -> (u64, bool) needs { Os } {
+    let e = vm.strs[slot(s)].enc
+    let len = vm.strs[slot(s)].b.len()
+    if enc_single(e) || vm.str_state(s) == 1 { return (std.num.min(char, len), char <= len) }
+    let left = char
+    let at = Onig.byte_at(vm.strs[slot(s)].b, e.to_i32(), enc_how(e), mut left)
+    (at, left == 0)
+}
+fn Vm.char_count(mut vm: Vm, s: u64) -> u64 needs { Os } { vm.char_at(s, vm.strs[slot(s)].b.len()) }
+
+/// rb: Regexp#=~/1
+fn re_tilde(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at + 1]
+    if v == NIL { vm.set_match(NIL); return NIL }
+    let s = vm.re_operand(v)?
+    vm.re_find(vm.st[a.at], s)?
+}
+/// Search from the start, set `$~` and return the character position.
+fn Vm.re_find(mut vm: Vm, re: u64, s: u64) -> u64 needs { Os } fails { Rb } {
+    let m = vm.re_search(re, s, 0, false)?
+    vm.set_match(m)
+    if m == NIL { return NIL }
+    let at = vm.mats[slot(m)].at[0].to_u64()
+    int(vm.char_at(vm.mats[slot(m)].str, at).to_i64())
+}
+/// rb: Regexp#===/1
+fn re_eqq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at + 1]
+    let s = NIL
+    if kind(v) == K_STR || kind(v) == K_SYM { s = vm.re_operand(v)? }
+    else if v & 3 == 0 && kind(v) >= K_STR && vm.responds(v, vm.n.to_str, true)? {
+        let r = vm.call(v, vm.n.to_str, [], NIL)?
+        if r != NIL { s = vm.want_str(v)? }
+    }
+    if s == NIL { vm.set_match(NIL); return FALSE }
+    let m = vm.re_search(vm.st[a.at], s, 0, false)?
+    vm.set_match(m)
+    of_bool(m != NIL)
+}
+/// rb: Regexp#~/0
+fn re_line(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let id = vm.intern("$$_")
+    let v = vm.global_get(id)?
+    if kind(v) != K_STR { vm.set_match(NIL); return NIL }
+    vm.re_find(vm.st[a.at], v)?
+}
+/// rb: Regexp#match/-1
+fn re_match(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n < 1 || a.n > 2 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 1..2)")? }
+    let pos = if a.n == 2 { vm.want_int(vm.st[a.at + 2])? } else { 0 }
+    let v = vm.st[a.at + 1]
+    if v == NIL { vm.set_match(NIL); return NIL }
+    let s = vm.re_operand(v)?
+    let from: u64 = 0
+    if pos != 0 {
+        if pos < 0 { pos = pos + vm.char_count(s).to_i64() }
+        if pos < 0 { vm.set_match(NIL); return NIL }
+        let (at, _) = vm.byte_at(s, pos.to_u64())
+        from = at
+    }
+    let m = vm.re_search(vm.st[a.at], s, from, false)?
+    vm.set_match(m)
+    // `then` hands the match to the block.
+    if m != NIL && a.blk != NIL { let id = vm.intern("then"); return vm.call(m, id, [], a.blk)? }
+    m
+}
+/// rb: Regexp#match?/-1
+fn re_matches(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if a.n < 1 || a.n > 2 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 1..2)")? }
+    let pos = if a.n == 2 { vm.want_int(vm.st[a.at + 2])? } else { 0 }
+    let v = vm.st[a.at + 1]
+    if v == NIL { return FALSE }
+    let s = vm.re_operand(v)?
+    let from: u64 = 0
+    if pos != 0 {
+        if pos < 0 { pos = pos + vm.char_count(s).to_i64() }
+        if pos < 0 { return FALSE }
+        let (at, there) = vm.byte_at(s, pos.to_u64())
+        if !there { return FALSE }
+        from = at
+    }
+    let none: Vec<i64> = []
+    of_bool(vm.re_run(vm.st[a.at], s, from, vm.strs[slot(s)].b.len(), 0, mut none)? >= 0)
+}
+/// rb: String#__match_start?/1
+fn str_match_start(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.st[a.at]
+    let re = vm.st[a.at + 1]
+    let _ = vm.re_ready(re)?
+    let at = Vec.filled<i64>(vm.regs[slot(re)].groups.to_u64() * 2, -1)
+    if vm.re_run(re, s, 0, 0, 1, mut at)? < 0 { vm.set_match(NIL); return FALSE }
+    let str = vm.subject(s)
+    let m = vm.mat_put(move Mat { str, re, at: move at, chars: false, frozen: false, cls: 0 })
+    vm.set_match(m)
+    TRUE
+}
+
+// ---------- escape and union ----------
+
+fn Vm.re_quote(mut vm: Vm, s: u64) -> u64 needs { Os } {
+    let e = vm.strs[slot(s)].enc
+    let enc = if vm.str_state(s) == 1 { 2u8 } else { e }
+    let _ = Onig.quote(vm.strs[slot(s)].b, e.to_i32(), enc_how(e))
+    vm.str_put(move Str { b: taken(0), enc, frozen: false, cls: 0 })
+}
+/// rb: Regexp.escape/1 Regexp.quote/1
+fn re_escape(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.re_operand(vm.st[a.at + 1])?; vm.re_quote(s) }
+
+/// The Regexp a value turns into, or NIL.
+fn Vm.to_regexp(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
+    if kind(v) == K_REGEXP { return v }
+    let id = vm.intern("to_regexp")
+    if kind(v) < K_STR || !vm.responds(v, id, true)? { return NIL }
+    let r = vm.call(v, id, [], NIL)?
+    if r != NIL && kind(r) != K_REGEXP {
+        let name = vm.class_name(vm.real_class(v))
+        vm.raise("TypeError", "can't convert $name to Regexp ($name#to_regexp gives ${vm.class_name(vm.real_class(r))})")?
+    }
+    r
+}
+/// rb: Regexp.try_convert/1
+fn re_try(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.to_regexp(vm.st[a.at + 1])? }
+
+/// rb: Regexp.union/-1
+fn re_union(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let list: Vec<u64> = []
+    for i in 0..a.n { list.push(vm.st[a.at + 1 + i]) }
+    if a.n == 1 { let l = vm.to_ary(list[0])?; if l != NIL { list = vm.arrs[slot(l)].v.clone(); vm.hold_on(l) } }
+    let make = vm.classes[vm.c.regexp.to_u64()].name.clone()
+    if list.len() == 0 { let t = vm.text("(?!)"); return vm.re_make(t)? }
+    if list.len() == 1 {
+        let r = vm.to_regexp(list[0])?
+        if r != NIL { return r }
+        let s = vm.re_operand(list[0])?
+        let q = vm.re_quote(s)
+        return vm.re_make(q)?
+    }
+    let b: Vec<u8> = []
+    let ascii = false
+    let fixed = 255u8
+    let wide = 255u8
+    for i in 0..list.len() {
+        let r = vm.to_regexp(list[i])?
+        let part = NIL
+        let e = 0u8
+        let mixed = true
+        if r != NIL {
+            vm.re_check(r)?
+            e = vm.regs[slot(r)].enc
+            mixed = vm.regs[slot(r)].opts & 16 != 0
+            part = vm.re_embed(r, -1)?
+        } else {
+            let s = vm.re_operand(list[i])?
+            e = vm.strs[slot(s)].enc
+            mixed = vm.str_state(s) != 1
+            part = vm.re_quote(s)
+        }
+        if enc_how(e) & 1 == 0 {
+            if wide == 255 { wide = e } else if wide != e { vm.raise("ArgumentError", "incompatible encodings: ${enc_name(wide)} and ${enc_name(e)}")? }
+        } else if mixed {
+            if fixed == 255 { fixed = e } else if fixed != e { vm.raise("ArgumentError", "incompatible encodings: ${enc_name(fixed)} and ${enc_name(e)}")? }
+        } else { ascii = true }
+        if wide != 255 {
+            if ascii { vm.raise("ArgumentError", "ASCII incompatible encoding: ${enc_name(wide)}")? }
+            if fixed != 255 { vm.raise("ArgumentError", "incompatible encodings: ${enc_name(wide)} and ${enc_name(fixed)}")? }
+        }
+        if i > 0 {
+            match wide { 3 => b.push_bytes([0u8, 124]), 4 => b.push_bytes([124u8, 0]), 5 => b.push_bytes([0u8, 0, 0, 124]), 6 => b.push_bytes([124u8, 0, 0, 0]), _ => b.push(124) }
+        }
+        b.push_bytes(vm.strs[slot(part)].b)
+    }
+    let enc = if wide != 255 { wide } else if fixed != 255 { fixed } else { 0u8 }
+    let t = vm.str_put(move Str { b: move b, enc, frozen: true, cls: 0 })
+    vm.re_make(t)?
+}
+/// A Regexp from text, as `Regexp.new` makes it.
+fn Vm.re_make(mut vm: Vm, text: u64) -> u64 needs { Os } fails { Rb } {
+    let re = vm.re_blank(vm.c.regexp)
+    vm.re_compile(re, text, 0)?
+    re
+}
+
+// ---------- MatchData ----------
+
+fn Vm.mat_check(mut vm: Vm, m: u64) needs { Os } fails { Rb } { if vm.mats[slot(m)].re == UNDEF { let _ = vm.raise("TypeError", "uninitialized MatchData")? } }
+@inline fn Vm.mat_groups(vm: Vm, m: u64) -> i64 { let x = vm.mats[slot(m)]; (if x.chars { x.at.len() / 4 } else { x.at.len() / 2 }).to_i64() }
+
+/// The text of a group, or NIL. Negative numbers count from the end but never reach the whole match.
+pub fn Vm.mat_group(mut vm: Vm, m: u64, n: i64) -> u64 {
+    let count = vm.mat_groups(m)
+    let i = if n < 0 { n + count } else { n }
+    if i >= count || (n < 0 && i <= 0) { return NIL }
+    let from = vm.mats[slot(m)].at[i.to_u64() * 2]
+    if from < 0 { return NIL }
+    vm.str_cut(vm.mats[slot(m)].str, from.to_u64(), vm.mats[slot(m)].at[i.to_u64() * 2 + 1].to_u64())
+}
+
+/// The bytes of a name given as a string or symbol.
+fn Vm.name_bytes(mut vm: Vm, v: u64) -> Vec<u8> { if kind(v) == K_SYM { let t = vm.sym_str(slot(v).to_u32()); vm.strs[slot(t)].b.clone() } else { vm.strs[slot(v)].b.clone() } }
+
+/// The group a name stands for, below 1 when there is none.
+fn Vm.mat_named(mut vm: Vm, m: u64, name: [u8]) -> i64 needs { Os } fails { Rb } {
+    let re = vm.mats[slot(m)].re
+    if re == NIL { return 0 }
+    let p = vm.re_ready(re)?
+    let n = vm.mat_groups(m).to_u64() * 2
+    Onig.group(p, name, vm.mats[slot(m)].at[0..n]).to_i64()
+}
+fn Vm.no_group(mut vm: Vm, name: [u8]) -> i64 needs { Os } fails { Rb } {
+    let t = std.text.from_utf8_lossy(name)
+    let _ = vm.raise("IndexError", "undefined group name reference: $t")?
+    0
+}
+/// A group number from a number or a name.
+fn Vm.mat_number(mut vm: Vm, m: u64, v: u64) -> i64 needs { Os } fails { Rb } {
+    if is_int(v) { return to_int(v) }
+    vm.mat_check(m)?
+    if kind(v) != K_SYM && kind(v) != K_STR { return vm.want_i32(v)?.to_i64() }
+    let name = vm.name_bytes(v)
+    let n = vm.mat_named(m, name)?
+    if n < 1 { vm.no_group(name)? } else { n }
+}
+/// A group that must exist, by number or name.
+fn Vm.mat_index(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let m = vm.st[a.at]
+    vm.mat_check(m)?
+    let n = vm.mat_number(m, vm.st[a.at + 1])?
+    if n < 0 || n >= vm.mat_groups(m) { vm.raise("IndexError", "index $n out of matches")? }
+    n.to_u64()
+}
+/// Work out character positions, all at once and only the first time.
+fn Vm.mat_chars(mut vm: Vm, m: u64) needs { Os } {
+    let i = slot(m)
+    if vm.mats[i].chars { return }
+    let s = vm.mats[i].str
+    let at = vm.mats[i].at.clone()
+    if !enc_single(vm.strs[slot(s)].enc) && vm.str_state(s) != 1 { Onig.chars(vm.strs[slot(s)].enc.to_i32(), vm.strs[slot(s)].b, mut at) }
+    for x in at { vm.mats[i].at.push(x) }
+    vm.mats[i].chars = true
+}
+fn Vm.mat_char(mut vm: Vm, m: u64, k: u64) -> i64 needs { Os } { vm.mat_chars(m); vm.mats[slot(m)].at[vm.mats[slot(m)].at.len() / 2 + k] }
+
+/// rb: MatchData#begin/1
+fn mat_begin(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let n = vm.mat_index(a)?
+    let m = vm.st[a.at]
+    if vm.mats[slot(m)].at[n * 2] < 0 { NIL } else { int(vm.mat_char(m, n * 2)) }
+}
+/// rb: MatchData#end/1
+fn mat_end(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let n = vm.mat_index(a)?
+    let m = vm.st[a.at]
+    if vm.mats[slot(m)].at[n * 2] < 0 { NIL } else { int(vm.mat_char(m, n * 2 + 1)) }
+}
+/// rb: MatchData#offset/1
+fn mat_offset(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let n = vm.mat_index(a)?
+    let m = vm.st[a.at]
+    if vm.mats[slot(m)].at[n * 2] < 0 { return vm.arr_new([NIL, NIL]) }
+    let x = vm.mat_char(m, n * 2)
+    let y = vm.mat_char(m, n * 2 + 1)
+    vm.arr_new([int(x), int(y)])
+}
+/// rb: MatchData#byteoffset/1
+fn mat_byteoffset(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let n = vm.mat_index(a)?
+    let x = vm.mats[slot(vm.st[a.at])].at[n * 2]
+    let y = vm.mats[slot(vm.st[a.at])].at[n * 2 + 1]
+    vm.arr_new(if x < 0 { [NIL, NIL] } else { [int(x), int(y)] })
+}
+/// rb: MatchData#__begin_byte/1
+fn mat_begin_byte(mut vm: Vm, a: Args) -> u64 { let x = vm.mats[slot(vm.st[a.at])].at[to_int(vm.st[a.at + 1]).to_u64() * 2]; if x < 0 { NIL } else { int(x) } }
+/// rb: MatchData#__end_byte/1
+fn mat_end_byte(mut vm: Vm, a: Args) -> u64 { let x = vm.mats[slot(vm.st[a.at])].at[to_int(vm.st[a.at + 1]).to_u64() * 2 + 1]; if x < 0 { NIL } else { int(x) } }
+/// The number of the group a name stands for in this match.
+/// rb: MatchData#__group_index/1
+fn mat_group_index(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let n = vm.mat_number(vm.st[a.at], vm.st[a.at + 1])?; int(n) }
+/// rb: MatchData#match/1
+fn mat_nth(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let n = vm.mat_index(a)?; vm.mat_group(vm.st[a.at], n.to_i64()) }
+/// rb: MatchData#match_length/1
+fn mat_nth_length(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let n = vm.mat_index(a)?
+    let m = vm.st[a.at]
+    if vm.mats[slot(m)].at[n * 2] < 0 { return NIL }
+    int(vm.mat_char(m, n * 2 + 1) - vm.mat_char(m, n * 2))
+}
+/// rb: MatchData#size/0 MatchData#length/0
+fn mat_size(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mat_check(vm.st[a.at])?; int(vm.mat_groups(vm.st[a.at])) }
+/// rb: MatchData#string/0
+fn mat_string(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mat_check(vm.st[a.at])?; vm.mats[slot(vm.st[a.at])].str }
+/// rb: MatchData#regexp/0
+fn mat_regexp(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mat_re(vm.st[a.at])? }
+fn Vm.mat_re(mut vm: Vm, m: u64) -> u64 needs { Os } fails { Rb } {
+    vm.mat_check(m)?
+    if vm.mats[slot(m)].re == NIL {
+        // `$~` after looking for a plain string.
+        let s = vm.mat_group(m, 0)
+        let q = vm.re_quote(s)
+        let re = vm.re_make(q)?
+        vm.regs[slot(re)].frozen = true
+        vm.mats[slot(m)].re = re
+    }
+    vm.mats[slot(m)].re
+}
+/// The Regexp, or nil after looking for a plain string.
+/// rb: MatchData#__regexp/0
+fn mat_re_only(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mat_check(vm.st[a.at])?; vm.mats[slot(vm.st[a.at])].re }
+/// rb: MatchData#names/0
+fn mat_names(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.mat_check(vm.st[a.at])?
+    let re = vm.mats[slot(vm.st[a.at])].re
+    if re == NIL { vm.arr_new([]) } else { vm.re_name_list(re)? }
+}
+fn Vm.mat_list(mut vm: Vm, m: u64, from: i64) -> u64 needs { Os } fails { Rb } {
+    vm.mat_check(m)?
+    let out: Vec<u64> = []
+    for i in from..vm.mat_groups(m) { out.push(vm.mat_group(m, i)) }
+    vm.arr_new(move out)
+}
+/// rb: MatchData#to_a/0
+fn mat_to_a(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mat_list(vm.st[a.at], 0)? }
+/// rb: MatchData#captures/0 MatchData#deconstruct/0
+fn mat_captures(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mat_list(vm.st[a.at], 1)? }
+/// rb: MatchData#to_s/0
+fn mat_to_s(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mat_check(vm.st[a.at])?; vm.mat_group(vm.st[a.at], 0) }
+/// rb: MatchData#pre_match/0
+fn mat_pre(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mat_check(vm.st[a.at])?; vm.mat_before(vm.st[a.at]) }
+/// rb: MatchData#post_match/0
+fn mat_post(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.mat_check(vm.st[a.at])?; vm.mat_after(vm.st[a.at]) }
+fn Vm.mat_before(mut vm: Vm, m: u64) -> u64 { let x = vm.mats[slot(m)].at[0].to_u64(); vm.str_cut(vm.mats[slot(m)].str, 0, x) }
+fn Vm.mat_after(mut vm: Vm, m: u64) -> u64 { let s = vm.mats[slot(m)].str; let x = vm.mats[slot(m)].at[1].to_u64(); vm.str_cut(s, x, vm.strs[slot(s)].b.len()) }
+/// `$+`: the last group that matched.
+fn Vm.mat_last(mut vm: Vm, m: u64) -> u64 {
+    let i = vm.mat_groups(m) - 1
+    while i > 0 { if vm.mats[slot(m)].at[i.to_u64() * 2] >= 0 { return vm.mat_group(m, i) }; i = i - 1 }
+    NIL
+}
+
+/// rb: MatchData#[]/-1
+fn mat_at(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let m = vm.st[a.at]
+    vm.mat_check(m)?
+    if a.n < 1 || a.n > 2 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 1..2)")? }
+    let v = vm.st[a.at + 1]
+    if a.n == 1 || vm.st[a.at + 2] == NIL {
+        if is_int(v) { return vm.mat_group(m, to_int(v)) }
+        if kind(v) == K_SYM || kind(v) == K_STR { let n = vm.mat_number(m, v)?; return vm.mat_group(m, n) }
+        if kind(v) != K_RANGE && kind(v) != K_OBJECT { let n = vm.want_i32(v)?; return vm.mat_group(m, n.to_i64()) }
+    }
+    // A range or a start and length means the same as for an Array.
+    let all = vm.mat_list(m, 0)?
+    let id = vm.intern("[]")
+    let args: Vec<u64> = vm.st[a.at + 1..a.at + 1 + (if a.n == 2 && vm.st[a.at + 2] == NIL { 1 } else { a.n })].to_vec()
+    vm.call(all, id, args, NIL)?
+}
+/// rb: MatchData#__group/1
+fn mat_named_group(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let m = vm.st[a.at]
+    let name = vm.name_bytes(vm.st[a.at + 1])
+    let n = vm.mat_named(m, name)?
+    if n < 0 { UNDEF_GROUP } else { vm.mat_group(m, n) }
+}
+/// What `__group` says when no group has the name.
+const UNDEF_GROUP: u64 = FALSE
+
+/// rb: MatchData#==/1 MatchData#eql?/1
+fn mat_eq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let x = vm.st[a.at]
+    let y = vm.st[a.at + 1]
+    if x == y { return TRUE }
+    if kind(y) != K_MATCH || vm.mats[slot(x)].re == UNDEF || vm.mats[slot(y)].re == UNDEF { return FALSE }
+    if !vm.eq(vm.mats[slot(x)].str, vm.mats[slot(y)].str)? { return FALSE }
+    let p = vm.mat_re(x)?
+    let q = vm.mat_re(y)?
+    if !vm.re_same(p, q) || vm.mat_groups(x) != vm.mat_groups(y) { return FALSE }
+    for i in 0..vm.mat_groups(x).to_u64() * 2 { if vm.mats[slot(x)].at[i] != vm.mats[slot(y)].at[i] { return FALSE } }
+    TRUE
+}
+/// rb: MatchData#hash/0
+fn mat_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let m = vm.st[a.at]
+    let re = vm.mat_re(m)?
+    let h = vm.re_code(re).to_u64() ^ hash_bytes(vm.strs[slot(vm.mats[slot(m)].str)].b)
+    for i in 0..vm.mat_groups(m).to_u64() * 2 { h = h.wrapping_mul(1099511628211) ^ vm.mats[slot(m)].at[i].to_u64() }
+    int((h >> 2).to_i64())
+}
+/// rb: -MatchData#initialize_copy/1
+fn mat_init_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let m = vm.st[a.at]
+    let from = vm.st[a.at + 1]
+    if m == from { return m }
+    if vm.mats[slot(m)].frozen { vm.frozen_error(m)? }
+    if kind(from) != K_MATCH || vm.real_class(from) != vm.real_class(m) { vm.raise("TypeError", "initialize_copy should take same class object")? }
+    let x = vm.mats[slot(from)]
+    let str = x.str
+    let re = x.re
+    let at = x.at.clone()
+    let chars = x.chars
+    let i = slot(m)
+    vm.mats[i].str = str
+    vm.mats[i].re = re
+    vm.mats[i].at = move at
+    vm.mats[i].chars = chars
+    m
+}
+
+/// rb: MatchData#inspect/0
+fn mat_inspect(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let out = std.bytes.Bytes.new()
+    vm.mat_show(mut out, vm.st[a.at])?
+    vm.str_own(out.into_vec())
+}
+pub fn Vm.mat_show(mut vm: Vm, mut out: std.bytes.Bytes, m: u64) needs { Os } fails { Rb } {
+    let name = vm.class_name(vm.real_class(m))
+    let re = vm.mats[slot(m)].re
+    if re == UNDEF { out.push_str("#<$name:0x${hex16(slot(m))}>"); return }
+    if re == NIL { let t = vm.mat_group(m, 0); out.push_str("#<$name: "); out.push_bytes(vm.strs[slot(t)].b); out.push_str(">"); return }
+    let count = vm.mat_groups(m)
+    let names: Vec<Vec<u8>> = []
+    for _ in 0..count { names.push([]) }
+    for (n, groups) in vm.re_groups(re)? { for g in groups { names[g.to_u64()] = n.clone() } }
+    out.push_str("#<$name")
+    for i in 0..count {
+        out.push_byte(' ')
+        if i > 0 {
+            if names[i.to_u64()].len() > 0 { out.push_bytes(names[i.to_u64()]) } else { out.push_i64(i) }
+            out.push_byte(':')
+        }
+        let v = vm.mat_group(m, i)
+        if v == NIL { out.push_str("nil") } else { str_show(mut out, vm.strs[slot(v)].b, vm.strs[slot(v)].enc) }
+    }
+    out.push_byte('>')
+}
+
+/// The replacement text of `sub` with `\1`, `\k<name>` and the like filled in from this match.
+/// rb: MatchData#__expand/1
+fn mat_expand(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let m = vm.st[a.at]
+    let s = vm.st[a.at + 1]
+    if !vm.strs[slot(s)].b.contains('\\') { return s }
+    let b = vm.strs[slot(s)].b.clone()
+    let enc = vm.strs[slot(s)].enc
+    let plain = enc_single(enc) || enc == 1
+    let subject = vm.mats[slot(m)].str
+    let count = vm.mat_groups(m)
+    let out: Vec<u8> = []
+    let used = false
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] >= 128 && !plain {
+            let n = enc_step(enc, b, i)
+            out.push_bytes(b[i..i + n])
+            i = i + n
+            continue
+        }
+        if b[i] != '\\' || i + 1 == b.len() { out.push(b[i]); i = i + 1; continue }
+        let c = b[i + 1]
+        let from = i
+        i = i + 2
+        let group = -1i64
+        match c {
+            '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => {
+                let re = vm.mats[slot(m)].re
+                if re == NIL { continue }
+                let p = vm.re_ready(re)?
+                if Onig.numbered(p) == 0 { continue }
+                group = (c - '0').to_i64()
+            },
+            'k' => {
+                if i >= b.len() || b[i] != '<' { out.push('\\'); out.push('k'); continue }
+                let end = i + 1
+                while end < b.len() && b[end] != '>' { end = end + 1 }
+                if end >= b.len() { vm.raise("RuntimeError", "invalid group name reference format")? }
+                group = vm.mat_named(m, b[i + 1..end])?
+                if group < 1 { group = vm.no_group(b[i + 1..end])? }
+                i = end + 1
+            },
+            '0' | '&' => { group = 0 },
+            '`' => { out.push_bytes(vm.strs[slot(subject)].b[0..vm.mats[slot(m)].at[0].to_u64()]); used = true; continue },
+            '\'' => { out.push_bytes(vm.strs[slot(subject)].b[vm.mats[slot(m)].at[1].to_u64()..vm.strs[slot(subject)].b.len()]); used = true; continue },
+            '+' => {
+                group = count - 1
+                while group > 0 && vm.mats[slot(m)].at[group.to_u64() * 2] < 0 { group = group - 1 }
+                if group == 0 { continue }
+            },
+            '\\' => { out.push('\\'); continue },
+            _ => {
+                let n = if c >= 128 && !plain { enc_step(enc, b, from + 1) } else { 1 }
+                out.push_bytes(b[from..from + 1 + n])
+                i = from + 1 + n
+                continue
+            },
+        }
+        if group >= count || vm.mats[slot(m)].at[group.to_u64() * 2] < 0 { continue }
+        let g = group.to_u64() * 2
+        out.push_bytes(vm.strs[slot(subject)].b[vm.mats[slot(m)].at[g].to_u64()..vm.mats[slot(m)].at[g + 1].to_u64()])
+        used = true
+    }
+    // Text taken from the string brings its encoding when the template is plain ASCII.
+    let joined = if used && vm.str_state(s) == 1 && vm.str_state(subject) != 1 { vm.strs[slot(subject)].enc } else { enc }
+    vm.str_put(move Str { b: move out, enc: joined, frozen: false, cls: 0 })
+}
+
+// ---------- the variables a match sets ----------
+
+/// `Regexp.last_match`, with a group when one is asked for.
+/// rb: Regexp.last_match/-1
+fn re_last_match(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let m = vm.last_match()
+    if a.n > 1 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 0..1)")? }
+    if a.n == 0 || m == NIL { return m }
+    let n = vm.mat_number(m, vm.st[a.at + 1])?
+    vm.mat_group(m, n)
+}
+/// `$&`, `` $` ``, `$'` and `$+`.
+pub fn Vm.match_var(mut vm: Vm, c: u8) -> u64 {
+    let m = vm.last_match()
+    if m == NIL { return NIL }
+    match c { '&' => vm.mat_group(m, 0), '`' => vm.mat_before(m), '\'' => vm.mat_after(m), _ => vm.mat_last(m) }
+}

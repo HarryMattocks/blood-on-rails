@@ -143,6 +143,8 @@ fn Vm.trace(mut vm: Vm) {
             K_RANGE => { vm.heap.mark(vm.rngs[i].a); vm.heap.mark(vm.rngs[i].b) },
             K_PROC => { vm.heap.mark(vm.prcs[i].env); vm.heap.mark(vm.prcs[i].me); vm.heap.mark(vm.prcs[i].val) },
             K_METHOD => { vm.heap.mark(vm.mths[i].me) },
+            K_REGEXP => { vm.heap.mark(vm.regs[i].src) },
+            K_MATCH => { vm.heap.mark(vm.mats[i].str); vm.heap.mark(vm.mats[i].re) },
             K_ENV => {
                 for x in vm.envs[i].v { vm.heap.mark(x) }
                 vm.heap.mark(vm.envs[i].up)
@@ -158,7 +160,7 @@ fn Vm.trace(mut vm: Vm) {
 fn size_marks(mut m: Vec<u64>, n: u64) { m.clear(); while m.len() <= n / 64 { m.push(0) } }
 
 /// Free everything that can no longer be reached.
-pub fn Vm.collect(mut vm: Vm) {
+pub fn Vm.collect(mut vm: Vm) needs { Os } {
     size_marks(mut vm.heap.marks[K_STR], vm.strs.len())
     size_marks(mut vm.heap.marks[K_ARRAY], vm.arrs.len())
     size_marks(mut vm.heap.marks[K_HASH], vm.hshs.len())
@@ -169,6 +171,9 @@ pub fn Vm.collect(mut vm: Vm) {
     size_marks(mut vm.heap.marks[K_BIG], vm.bigs.len())
     size_marks(mut vm.heap.marks[K_ENV], vm.envs.len())
     size_marks(mut vm.heap.marks[K_METHOD], vm.mths.len())
+    size_marks(mut vm.heap.marks[K_REGEXP], vm.regs.len())
+    size_marks(mut vm.heap.marks[K_MATCH], vm.mats.len())
+    vm.lent.clear()
     vm.heap.live = 0
     let strands: Vec<bool> = []
     vm.mark_roots()
@@ -193,6 +198,13 @@ pub fn Vm.collect(mut vm: Vm) {
     for i in 0..vm.prcs.len() { if !bit(vm.heap.marks[K_PROC], i) { vm.heap.free[K_PROC].push(i.to_u32()) } }
     vm.heap.free[K_METHOD].clear()
     for i in 0..vm.mths.len() { if !bit(vm.heap.marks[K_METHOD], i) { vm.heap.free[K_METHOD].push(i.to_u32()) } }
+    vm.heap.free[K_REGEXP].clear()
+    for i in 0..vm.regs.len() { if !bit(vm.heap.marks[K_REGEXP], i) {
+        if vm.regs[i].pattern != 0 { Onig.free(vm.regs[i].pattern); vm.regs[i].pattern = 0 }
+        vm.heap.free[K_REGEXP].push(i.to_u32())
+    } }
+    vm.heap.free[K_MATCH].clear()
+    for i in 0..vm.mats.len() { if !bit(vm.heap.marks[K_MATCH], i) { if vm.mats[i].at.cap() > 0 { vm.mats[i].at = [] }; vm.heap.free[K_MATCH].push(i.to_u32()) } }
     vm.heap.free[K_FLOAT].clear()
     for i in 0..vm.flts.len() { if !bit(vm.heap.marks[K_FLOAT], i) { vm.heap.free[K_FLOAT].push(i.to_u32()) } }
     vm.heap.free[K_BIG].clear()

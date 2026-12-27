@@ -120,7 +120,7 @@ fn Vm.reap(mut vm: Vm) needs { Os } {
 /// Where a new stack starts. It ends by switching away for good.
 @c_fn("bor_strand_body")
 fn strand_body(cell: u64) {
-    provide { std.sys.Host, Libc, CFloat, Stacks, Sys, std.Unsafe, CEnc, CConv } {
+    provide { std.sys.Host, Libc, CFloat, Onig, Stacks, Sys, std.Unsafe, CEnc, CConv } {
         let p: std.ffi.MutPtr<Vm> = std.ffi.MutPtr.from_raw(cell)
         let vm = p.take()
         vm.reap()

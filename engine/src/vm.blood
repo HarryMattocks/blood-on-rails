@@ -5,7 +5,7 @@ namespace rb
 pub struct Rb { n: u8 }
 
 /// What built-in methods may ask of the machine.
-pub bundle Os = { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Libc, CFloat, Stacks, Sys, std.Unsafe, CEnc, CConv }
+pub bundle Os = { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Libc, CFloat, Onig, Stacks, Sys, std.Unsafe, CEnc, CConv }
 
 /// `enc` is a place in `Encoding.list`. `state` remembers what the bytes are (see encoding.blood) until they change:
 /// call `str_writable` before changing `b` or `enc`.
@@ -80,13 +80,13 @@ pub struct Classes {
     rational: u32, complex: u32, time: u32, random: u32,
     basic: u32, object: u32, module: u32, class: u32, kernel: u32, comparable: u32, enumerable: u32, nil: u32, tru: u32,
     fals: u32, integer: u32, float: u32, numeric: u32, string: u32, symbol: u32, array: u32, hash: u32, range: u32, proc: u32,
-    method: u32, umethod: u32, exception: u32, regexp: u32, binding: u32, core: u32,
+    method: u32, umethod: u32, exception: u32, regexp: u32, matchdata: u32, binding: u32, core: u32,
 }
 
 pub struct Vm {
     im: Image,
     strs: Vec<Str>, arrs: Vec<Arr>, hshs: Vec<Hsh>, objs: Vec<Obj>, rngs: Vec<Rng>, envs: Vec<Env>, prcs: Vec<Prc>,
-    mths: Vec<Mth>, flts: Vec<f64>, bigs: Vec<std.bigint.BigInt>, classes: Vec<Class>, methods: Vec<Method>, crefs: Vec<Cref>,
+    mths: Vec<Mth>, flts: Vec<f64>, bigs: Vec<std.bigint.BigInt>, regs: Vec<Reg>, mats: Vec<Mat>, classes: Vec<Class>, methods: Vec<Method>, crefs: Vec<Cref>,
     syms: Vec<str>, sym_ids: Map<str, u32>, sym_of: Vec<u32>, lits: Vec<u64>,
     iseqs: Vec<Iseq>, iseq_at: Vec<u32>, sites: Vec<Site>, once: Map<u64, u64>,
     st: Vec<u64>, frames: Vec<Frame>, serial: u64, spare: Vec<u32>,
@@ -95,6 +95,8 @@ pub struct Vm {
     n: Names, c: Classes, main: u64, out: std.bytes.Bytes, loaded: Map<str, bool>, args: Vec<str>, native: u32, showing: Vec<u64>, feature: Vec<str>, galias: Map<u32, u32>,
     /// Show the engine's own Ruby in backtraces.
     debug: bool,
+    /// Patterns compiled lately, the limit for every match in nanoseconds, and copies of long strings that matches keep.
+    seen: Vec<Seen>, re_limit: u64, lent: Vec<(u64, u64)>,
     heap: Heap, strands: Strands, text: TextState,
 }
 
@@ -251,6 +253,8 @@ pub fn Vm.class_of(vm: Vm, v: u64) -> u32 {
         },
         K_PROC => { let c = vm.prcs[slot(v)].cls; if c == 0 { vm.c.proc } else { c } },
         K_RANGE => vm.c.range,
+        K_REGEXP => { let c = vm.regs[slot(v)].cls; if c == 0 { vm.c.regexp } else { c } },
+        K_MATCH => { let c = vm.mats[slot(v)].cls; if c == 0 { vm.c.matchdata } else { c } },
         K_FLOAT => vm.c.float,
         K_BIG => vm.c.integer,
         K_METHOD => if vm.mths[slot(v)].bound { vm.c.method } else { vm.c.umethod },
@@ -290,6 +294,8 @@ pub fn Vm.singleton(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
         K_ARRAY => { vm.arrs[slot(v)].cls = s },
         K_HASH => { vm.hshs[slot(v)].cls = s },
         K_PROC => { vm.prcs[slot(v)].cls = s },
+        K_REGEXP => { vm.regs[slot(v)].cls = s },
+        K_MATCH => { vm.mats[slot(v)].cls = s },
         _ => { let _ = vm.raise("TypeError", "can't define singleton")? },
     }
     vm.classes[s.to_u64()].single = true
@@ -405,6 +411,8 @@ pub fn Vm.is_frozen(vm: Vm, v: u64) -> bool {
         K_ARRAY => vm.arrs[slot(v)].frozen,
         K_HASH => vm.hshs[slot(v)].frozen,
         K_CLASS => vm.classes[slot(v)].frozen,
+        K_REGEXP => vm.regs[slot(v)].frozen,
+        K_MATCH => vm.mats[slot(v)].frozen,
         K_PROC => false,
         K_ENV => false,
         K_METHOD => false,
@@ -425,6 +433,14 @@ pub fn Vm.raise(mut vm: Vm, cls: str, msg: str) -> u64 needs { Os } fails { Rb }
     let c = vm.class_named(cls)
     let e = vm.obj_new(c)
     let text = vm.text(msg)
+    vm.iv_put(e, vm.n.at_message, text)
+    vm.raise_value(e)?
+}
+
+/// Raise with a string value for the message, which keeps its bytes and encoding.
+pub fn Vm.raise_text(mut vm: Vm, cls: str, text: u64) -> u64 needs { Os } fails { Rb } {
+    let c = vm.class_named(cls)
+    let e = vm.obj_new(c)
     vm.iv_put(e, vm.n.at_message, text)
     vm.raise_value(e)?
 }

@@ -761,7 +761,7 @@ pub fn Vm.show(vm: Vm, v: u64) -> str needs { Os } fails { Rb } {
             else { "#<${vm.class_name(vm.real_class(v))}>" } }
 }
 
-pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))}>" }
+pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))}:0x${hex16(slot(v))}>" }
 
 // ---------- the loop ----------
 
@@ -840,7 +840,7 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     pc = at + 2
                 },
                 14 => { vm.frames[fi].pc = (at + 2).to_u32(); let v = vm.global_get(a)?; vm.push(v); pc = at + 2 },
-                15 => { let v = vm.pop(); vm.global_set(a, v); pc = at + 2 },
+                15 => { let v = vm.pop(); vm.global_set(a, v)?; pc = at + 2 },
                 16 => { vm.push(NIL); pc = at + 1 },
                 17 => { vm.push(f.me); pc = at + 1 },
                 18 => { let v = vm.literal(a); vm.push(v); pc = at + 2 },
@@ -876,10 +876,9 @@ fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
                     vm.frames[fi].pc = (at + 3).to_u32()
                     let n = vm.iseqs[s].code[at + 2].to_u64()
                     let from = vm.st.len() - n
-                    let b: Vec<u8> = []
-                    for i in from..vm.st.len() { b.push_bytes(vm.strs[slot(vm.st[i])].b) }
+                    let pieces: Vec<u64> = vm.st[from..vm.st.len()].to_vec()
+                    let r = vm.regexp_from(pieces, a)?
                     vm.st.truncate(from)
-                    let r = vm.regexp_from(b, a)?
                     vm.push(r)
                     pc = at + 3
                 },
@@ -1131,6 +1130,7 @@ fn Vm.is_defined(mut vm: Vm, what: u32, name: u64, v: u64, f: Frame) -> bool nee
         6 => vm.const_find(f.cref, id) != UNDEF,
         17 => kind(v) == K_CLASS && vm.const_in(slot(v).to_u32(), id, false) != UNDEF,
         7 => { let m = vm.find(vm.class_of(v), id, 0); (m != 0 && vm.methods[m.to_u64()].vis == 0) || vm.responds(v, id, false)? },
+        15 => vm.special_get(0, to_int(name).to_u32())? != NIL,
         16 => vm.responds(f.me, id, true)?,
         8 => vm.block_of(f.env) != NIL,
         9 => f.meth != 0 && vm.find(vm.class_of(f.me), vm.methods[f.meth.to_u64()].name, vm.methods[f.meth.to_u64()].owner) != 0,

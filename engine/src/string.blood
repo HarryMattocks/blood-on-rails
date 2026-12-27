@@ -134,7 +134,12 @@ fn str_bytesize(mut vm: Vm, a: Args) -> u64 { int(vm.strs[slot(vm.st[a.at])].b.l
 fn str_empty(mut vm: Vm, a: Args) -> u64 { of_bool(vm.strs[slot(vm.st[a.at])].b.len() == 0) }
 /// rb: String#to_s/0 String#to_str/0
 fn str_to_s(mut vm: Vm, a: Args) -> u64 { let v = vm.st[a.at]; if vm.strs[slot(v)].cls == 0 || vm.real_class(v) == vm.c.string { v } else { vm.str_copy(v) } }
-pub fn Vm.str_writable(mut vm: Vm, v: u64) needs { Os } fails { Rb } { if vm.strs[slot(v)].frozen { let _ = vm.frozen_error(v)? }; vm.strs[slot(v)].state = 0 }
+/// Call this before changing a string's bytes or encoding.
+pub fn Vm.str_writable(mut vm: Vm, v: u64) needs { Os } fails { Rb } {
+    if vm.strs[slot(v)].frozen { let _ = vm.frozen_error(v)? }
+    vm.strs[slot(v)].state = 0
+    vm.str_unlend(v)
+}
 
 /// The encoding of a string joined from two.
 fn Vm.enc_join(vm: Vm, x: u64, y: u64) -> u8 {
@@ -478,7 +483,3 @@ fn str_set_enc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.strs[slot(v)].enc = to_int(vm.st[a.at + 1]).to_u8()
     v
 }
-// ---------- regexps: the matcher is still to come ----------
-
-pub fn Vm.regexp_new(mut vm: Vm, src: u32, opts: u32) -> u64 { NIL }
-pub fn Vm.regexp_from(mut vm: Vm, src: [u8], opts: u32) -> u64 needs { Os } fails { Rb } { vm.raise("NotImplementedError", "engine: regexps")? }

@@ -22,6 +22,7 @@ pub fn Vm.allocate(mut vm: Vm, cls: u32) -> u64 needs { Os } fails { Rb } {
         K_ARRAY => { let v = vm.arr_new([]); vm.arrs[slot(v)].cls = cls; v },
         K_HASH => { let v = vm.hash_new(); vm.hshs[slot(v)].cls = cls; v },
         K_OBJECT => vm.obj_new(cls),
+        K_REGEXP => vm.re_blank(cls),
         _ => vm.raise("TypeError", "allocator undefined for ${vm.class_name(cls)}")?,
     }
     v
@@ -323,6 +324,7 @@ fn obj_freeze(mut vm: Vm, a: Args) -> u64 {
     match kind(v) {
         K_OBJECT => { vm.objs[slot(v)].frozen = true }, K_STR => { vm.strs[slot(v)].frozen = true }, K_ARRAY => { vm.arrs[slot(v)].frozen = true },
         K_HASH => { vm.hshs[slot(v)].frozen = true }, K_CLASS => { vm.classes[slot(v)].frozen = true },
+        K_REGEXP => { vm.regs[slot(v)].frozen = true }, K_MATCH => { vm.mats[slot(v)].frozen = true },
         K_PROC | K_METHOD | K_ENV => { vm.frozen.insert(v, true) }, _ => (),
     }
     v
@@ -360,6 +362,9 @@ fn Vm.shallow(mut vm: Vm, v: u64) -> u64 {
             r
         },
         K_PROC => { let p = vm.prcs[slot(v)]; vm.prc_put(p) },
+        // `initialize_copy` fills these in.
+        K_REGEXP => { let r = vm.re_blank(c); vm.copy_ivars(v, r); r },
+        K_MATCH => { let r = vm.mat_put(move Mat { str: NIL, re: UNDEF, at: [], chars: false, frozen: false, cls: if c == vm.c.matchdata { 0 } else { c } }); vm.copy_ivars(v, r); r },
         _ => v,
     }
 }
@@ -1040,6 +1045,8 @@ pub fn Vm.show_in(mut vm: Vm, mut out: std.bytes.Bytes, v: u64) needs { Os } fai
                 vm.showing.truncate(vm.showing.len() - 1)
                 return
             },
+            K_REGEXP => { out.push_bytes(vm.re_show(v)); return },
+            K_MATCH => { vm.mat_show(mut out, v)?; return },
             _ => { out.push_str(vm.any_to_s(v)); return },
         }
     }
@@ -1152,13 +1159,34 @@ pub fn Vm.global_get(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
         "$!" => vm.current_error(),
         "$@" => { let e = vm.current_error(); if e == NIL { NIL } else { vm.call(e, vm.n.backtrace, [], NIL)? } },
         "$~" => vm.last_match(),
+        "$&" | "$`" | "$'" | "$+" => { let c = vm.syms[n.to_u64()].byte(1); vm.match_var(c) },
+        "$=" => FALSE,
         _ => vm.globals.lookup(n) ?? NIL,
     }
 }
-pub fn Vm.global_set(mut vm: Vm, id: u32, v: u64) { let n = vm.galias.lookup(id) ?? id; vm.globals.insert(n, v) }
+pub fn Vm.global_set(mut vm: Vm, id: u32, v: u64) needs { Os } fails { Rb } {
+    let n = vm.galias.lookup(id) ?? id
+    match vm.syms[n.to_u64()] {
+        "$~" => {
+            if v != NIL && kind(v) != K_MATCH { vm.raise("TypeError", "wrong argument type ${if v == TRUE { "true" } else if v == FALSE { "false" } else { vm.class_name(vm.real_class(v)) }} (expected MatchData)")? }
+            vm.set_match(v)
+        },
+        "$&" | "$`" | "$'" | "$+" => { let _ = vm.raise("NameError", "${vm.syms[n.to_u64()]} is a read-only variable")? },
+        "$=" => (),
+        _ => { vm.globals.insert(n, v) },
+    }
+}
+/// A global without rules of its own.
+pub fn Vm.global_plain(mut vm: Vm, name: str) -> u64 { let id = vm.intern(name); vm.globals.lookup(vm.galias.lookup(id) ?? id) ?? NIL }
+/// Print a warning as CRuby's own code does, unless warnings are off.
+pub fn Vm.warn(mut vm: Vm, text: str) needs { Os } fails { Rb } {
+    let id = vm.intern("__rb_warn")
+    let t = vm.text(text)
+    let _ = vm.call(vm.main, id, [t], NIL)?
+}
 
 /// Whether bytecode is the engine's own Ruby.
-pub fn Vm.in_engine(vm: Vm, iseq: u32) -> bool { std.bytes.eq(vm.im.text(vm.iseqs[iseq.to_u64()].path), "<engine>") }
+pub fn Vm.in_engine(vm: Vm, iseq: u32) -> bool { vm.iseqs[iseq.to_u64()].own }
 
 /// The method-level locals a match is remembered in, looking past the engine's own Ruby code.
 fn Vm.match_env(vm: Vm) -> u64 {
@@ -1181,13 +1209,8 @@ pub fn Vm.special_get(mut vm: Vm, key: u32, what: u32) -> u64 needs { Os } fails
     if what == 0 { let v = vm.iv_get(vm.frames[vm.frames.len() - 1].env, key); return if v == UNDEF { NIL } else { v } }
     let m = vm.last_match()
     if m == NIL { return NIL }
-    if what & 1 == 1 {
-        let name = match (what >> 1).to_u8() { '&' => "to_s", '`' => "pre_match", '\'' => "post_match", _ => "__last_group" }
-        let id = vm.intern(name)
-        return vm.call(m, id, [], NIL)?
-    }
-    let id = vm.intern("[]")
-    vm.call(m, id, [int((what >> 1).to_i64())], NIL)?
+    if what & 1 == 1 { return vm.match_var((what >> 1).to_u8()) }
+    vm.mat_group(m, (what >> 1).to_i64())
 }
 
 /// A constant's value, after running what `autoload` promised. UNDEF stays UNDEF.
