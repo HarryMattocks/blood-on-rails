@@ -445,7 +445,16 @@ fn Comp.gen_node(mut c: Comp, l: u64, n: u64, d: Nd, popped: bool) {
         N_MATCH3 => { c.gen_match(l, d, popped) },
         N_LIT => { if !popped { c.op1(l, line, O_PUTOBJECT, d.a) } },
         N_CORE => { if !popped { c.op1(l, line, O_PUTSPECIALOBJECT, VMCORE) } },
-        N_STR => { if !popped { let v = c.val_str(d.a); c.op1(l, line, if c.frozen { O_PUTOBJECT } else { O_PUTSTRING }, v) } },
+        N_STR => { if !popped && c.frozen && c.traced {
+            // --debug-frozen-string-literal: the string knows where it was written.
+            c.op1(l, line, O_PUTSPECIALOBJECT, 1)
+            let v = c.val_str(d.a)
+            c.op1(l, line, O_PUTSTRING, v)
+            let p = c.val_str(c.path)
+            c.op1(l, line, O_PUTOBJECT, p)
+            let at = c.val_int(line); c.op1(l, line, O_PUTOBJECT, at)
+            c.call(l, line, "core#frozen_at", 3)
+        } else if !popped { let v = c.val_str(d.a); c.op1(l, line, if c.frozen { O_PUTOBJECT } else { O_PUTSTRING }, v) } },
         N_DSTR => { c.gen_dstr(l, d); if popped { c.op(l, line, O_POP) } },
         N_XSTR => {
             c.op(l, line, O_PUTSELF)

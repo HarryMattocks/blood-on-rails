@@ -129,9 +129,11 @@ pub fn Vm.script_name(mut vm: Vm) -> u64 { if vm.args.len() == 0 { return vm.tex
 /// An argument, before a default internal encoding can be set.
 fn Vm.from_shell(mut vm: Vm, s: str) -> u64 { let b: [u8] = s; let e = if vm.text.locale == ASCII && !std.bytes.is_ascii(b) { BINARY } else { vm.text.locale }; vm.str_with(b.to_vec(), e) }
 /// rb: Process.__arguments/0
-fn process_arguments(mut vm: Vm, a: Args) -> u64 {
+fn process_arguments(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let out: Vec<u64> = []
-    for i in 1..vm.args.len() { let arg = vm.args[i].clone(); out.push(vm.from_shell(arg)) }
+    // After the image and the script.
+    let all = std.os.args_bytes()
+    for i in 2..all.len() { let arg = all[i].view_of().to_vec(); out.push(vm.from_outside(move arg, vm.text.locale)) }
     vm.arr_new(move out)
 }
 /// Both limits, set first when given.

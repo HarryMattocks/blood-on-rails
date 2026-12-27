@@ -11,7 +11,7 @@ class IO
       if writer
         writer = writer.__out
         writer.fileno
-        raise IOError, "not opened for writing" if writer.__mode(0, 0) & WRITES == 0
+        raise IOError, "not opened for writing" if writer.__mode(0, 0) & WRITES__ == 0
 
         writer.binmode
       end

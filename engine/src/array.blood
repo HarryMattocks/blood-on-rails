@@ -142,7 +142,7 @@ fn Vm.arr_splice(mut vm: Vm, v: u64, from: i64, n: i64, put: Vec<u64>) needs { O
     let size = vm.count_of(v)
     if n < 0 { vm.raise("IndexError", "negative length ($n)")? }
     let at = if from < 0 { from + size } else { from }
-    if at < 0 { vm.raise("IndexError", "index $from too small for array; minimum: -$size")? }
+    if at < 0 { vm.raise("IndexError", "index $from too small for array; minimum: ${if size == 0 { "0" } else { "-$size" }}")? }
     if at > ARY_MAX - put.len().to_i64() { vm.raise("IndexError", "index $at too big")? }
     vm.room(at)?
     while vm.count_of(v) < at { vm.arrs[s].v.push(NIL) }
@@ -154,7 +154,7 @@ fn Vm.arr_store(mut vm: Vm, v: u64, i: i64, x: u64) needs { Os } fails { Rb } {
     let s = slot(v)
     let n = vm.count_of(v)
     let at = if i < 0 { i + n } else { i }
-    if at < 0 { vm.raise("IndexError", "index $i too small for array; minimum: -$n")? }
+    if at < 0 { vm.raise("IndexError", "index $i too small for array; minimum: ${if n == 0 { "0" } else { "-$n" }}")? }
     if at >= n {
         if at >= ARY_MAX { vm.raise("IndexError", "index $at too big")? }
         vm.room(at)?

@@ -1,3 +1,11 @@
 #!/bin/sh
-# Stands in for the ruby command in specs that start one: packs the script and runs it on the engine.
-exec "$BOR_RUBY" -W0 --disable-gems "$(dirname "$0")/exe.rb" "$@"
+# The ruby command of the engine, for specs that start one. The image is made when something in it is newer.
+here=$(dirname "$0")/..; image="$BOR_OUT/ruby.img"
+if [ ! -e "$image" ] || [ -n "$(find "$here/lib" "$here/pack.rb" "$here/command.rb" -newer "$image" | head -1)" ]; then
+  "$BOR_RUBY" -W0 --disable-gems "$here/pack.rb" "$image.$$" --command && mv "$image.$$" "$image" || exit 1
+fi
+# An engine built before it could do this has the old way.
+grep -aqs '<command>' "$BOR_OUT/rb" || exec "$BOR_RUBY" -W0 --disable-gems "$here/spec/exe.rb" "$@"
+# Without RubyGems, which takes time to read, unless the switches are about that.
+case "$*" in *--enable*|*--disable*) exec "$BOR_OUT/rb" "$image" "$0" "$@" ;; esac
+exec "$BOR_OUT/rb" "$image" "$0" --disable-gems "$@"

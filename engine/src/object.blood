@@ -467,7 +467,7 @@ fn obj_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let c = vm.class_of(v)
         if vm.classes[c.to_u64()].single && truthy(vm.st[a.at + 1]) { c } else { 0 }
     }
-    if from != 0 && r != v { let to = vm.singleton(r)?; vm.copy_methods(from, to) }
+    if from != 0 && r != v { let to = vm.singleton(r)?; vm.copy_methods(from, to); vm.copy_state(from.to_u64(), to.to_u64()) }
     r
 }
 
@@ -1324,7 +1324,7 @@ fn k_caller_path(mut vm: Vm, a: Args) -> u64 {
     while i > 0 {
         i = i - 1
         let p = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[vm.frames[i].iseq.to_u64()].path))
-        if p != "<engine>" { return vm.text(p) }
+        if p != "<engine>" { let full = vm.full_path(p); return vm.text(full) }
     }
     NIL
 }
@@ -1442,7 +1442,7 @@ fn Vm.global_hooked(vm: Vm, id: u32) -> bool {
 /// `$1`, `$&` and friends, and the hidden state of flip-flops.
 pub fn Vm.special_get(mut vm: Vm, key: u32, what: u32) -> u64 needs { Os } fails { Rb } {
     if what == 0 && key == 0 { return vm.last_line() }
-    if what == 0 { let v = vm.iv_get(vm.frames[vm.frames.len() - 1].env, key); return if v == UNDEF { NIL } else { v } }
+    if what == 0 { let v = vm.flip_get(key); return if v == UNDEF { NIL } else { v } }
     let m = vm.last_match()
     if m == NIL { return NIL }
     if what & 1 == 1 { return vm.match_var((what >> 1).to_u8()) }

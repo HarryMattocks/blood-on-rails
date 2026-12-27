@@ -88,7 +88,9 @@ pub fn Vm.may_change(mut vm: Vm, c: u32) needs { Os } fails { Rb } {
 }
 pub fn Vm.freeze_error(mut vm: Vm, kind_of: str, what: str, v: u64) needs { Os } fails { Rb } {
     let e = vm.obj_new(vm.class_named("FrozenError"))
-    let t = vm.text("can't modify frozen $kind_of: $what")
+    let at_created = vm.intern("@__created")
+    let created = if kind(v) == K_STR { vm.iv_get(v, at_created) } else { UNDEF }
+    let t = vm.text("can't modify frozen $kind_of: $what${if created != UNDEF { vm.lossy(created) } else { "" }}")
     vm.iv_put(e, vm.n.at_message, t)
     let at_receiver = vm.intern("@__receiver")
     vm.iv_put(e, at_receiver, v)

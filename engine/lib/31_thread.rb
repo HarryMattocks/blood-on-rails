@@ -467,7 +467,8 @@ class Thread
       def absolute_path
         return nil unless @__filed
 
-        @__absolute ||= File.exist?(@path) ? File.realpath(@path) : File.expand_path(@path)
+        path = RubyVM::FrozenCore.__full_path(@path)
+        @__absolute ||= File.exist?(path) ? File.realpath(path) : File.expand_path(path)
       end
 
       def base_label
@@ -516,7 +517,10 @@ class Thread
         list[from, count]
       end
 
-      def limit = -1
+      def limit = @limit || -1
+      def __limit=(count)
+        @limit = count
+      end
     end
   end
 

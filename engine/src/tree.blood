@@ -42,8 +42,8 @@ pub fn Comp.parse(mut c: Comp, frozen: i8, main: bool, around: Vec<Vec<Vec<u8>>>
     let enc = enc_name(c.enc)
     let eb: [u8] = enc
     push_sized(mut o, eb)
-    o.push(frozen.to_u8())
-    o.push(0)
+    o.push(if frozen < 0 { 255u8 } else { frozen.to_u8() })
+    o.push(c.modes)
     o.push(1) // Ruby 3.3
     o.push(0)
     o.push(if main { 1u8 } else { 0u8 })

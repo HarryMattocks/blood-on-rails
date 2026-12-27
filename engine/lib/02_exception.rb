@@ -141,13 +141,18 @@ class Exception
     count = lines.size
     width = (count - 1).to_s.size
     skip = SystemStackError === self && count > 18 ? 9 : -1
+    left = count - 18 + 5
+    if (limit = Thread::Backtrace.limit) >= 0 && count > limit + 2
+      skip = limit + 1
+      left = count - skip
+    end
     out = ""
     i = 1
     while i < count
       if i == skip
-        left = count - 18 + 5
         out << "\t ... #{left} levels...\n"
         i += left
+        break if i >= count
       end
       line = lines[reverse ? count - i : i]
       out << "\t#{"#{(count - i).to_s.rjust(width)}: " if reverse}from #{line}\n" if String === line

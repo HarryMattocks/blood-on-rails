@@ -15,6 +15,10 @@ end
 
 class RubyVM::FrozenCore
   define_method(:"core#raise") { |*error| ::Kernel.raise(*error) }
+  define_method(:"core#frozen_at") do |text, path, line|
+    text.instance_variable_set(:@__created, ", created at #{path}:#{line}")
+    text.freeze
+  end
 end
 
 STDIN, STDOUT, STDERR = IO.__standard
@@ -26,6 +30,10 @@ $, = nil
 $/ = "\n"
 Thread.__blank.__become_main
 alias $PROGRAM_NAME $0
+$DEBUG = false
+alias $-d $DEBUG
+alias $-v $VERBOSE
+alias $-w $VERBOSE
 RUBY_VERSION = "3.3.14"
 RUBY_ENGINE = "ruby"
 RUBY_PLATFORM = "x86_64-linux"

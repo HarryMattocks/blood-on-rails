@@ -1657,7 +1657,8 @@ fn Comp.low_node(mut c: Comp, n: u64) -> u64 {
             let o = if e == 0 { 0 } else { let at = c.start(e); c.stmts(c.at(e, ELSE_STATEMENTS), at) }
             c.new_if(N_UNLESS, t, b, o, line)
         },
-        P_WHILE => c.loop_node(n, N_WHILE, WHILE_PREDICATE, WHILE_STATEMENTS, c.has(n, WHILE_CLOSING), line),
+        // One without a place is what -n and -p put around the program.
+        P_WHILE => c.loop_node(n, N_WHILE, WHILE_PREDICATE, WHILE_STATEMENTS, c.has(n, WHILE_CLOSING) || c.at(n, 2) == 0, line),
         P_UNTIL => c.loop_node(n, N_UNTIL, UNTIL_PREDICATE, UNTIL_STATEMENTS, c.has(n, UNTIL_CLOSING), line),
         P_IMPLICIT => c.low(c.at(n, IMPLICIT_VALUE)),
         P_INTERPOLATED_REGULAR_EXPRESSION => c.regexp(n),

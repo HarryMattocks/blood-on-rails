@@ -96,6 +96,10 @@ pub struct Comp {
     filed: bool,
     /// How many flip-flops there are, and what their numbers go on from: those of an eval live with the code around it.
     flips: u64, flip_base: u64,
+    /// Prism's bits for the switches -a -e -l -n -p.
+    modes: u8,
+    /// Frozen strings are to know where they were written.
+    traced: bool,
     tape: Vec<u32>, lines: Vec<u32>, near: u64, consts: Vec<u64>, names: Vec<u32>, spots: Vec<(u32, u32)>, kinds: Vec<u32>, bytes: Vec<u8>, data_at: u64,
     nodes: Vec<Nd>, tables: Vec<Vec<u64>>, params: Vec<Params>, begins: u64, hidden: u64, deep: bool, alone: bool, bare: u64, share: u64,
     els: Vec<El>, scopes: Vec<Scope>, s: u64, guards: Vec<Guard>, depth: u64,
@@ -109,7 +113,7 @@ pub fn Comp.new(im: Image) -> Comp {
         strs: Pool.new(), vals: Pool.new(), calls: [], iseqs: [],
         str_base: im.strings.len(), val_base: im.values.len(), call_base: im.calls.len(), iseq_base: im.iseqs.len(), strs_out: 0, vals_out: 0,
         nil_: 0, true_: 0, false_: 0, empty_hash: 0,
-        src: [], path: 0, first: 1, enc: 1, frozen: false, filed: true, flips: 0, flip_base: 0,
+        src: [], path: 0, first: 1, enc: 1, frozen: false, filed: true, flips: 0, flip_base: 0, modes: 0, traced: false,
         tape: [], lines: [], near: 0, consts: [], names: [], spots: [], kinds: [], bytes: [], data_at: 0,
         nodes: [], tables: [], params: [], begins: 0, hidden: 0, deep: false, alone: false, bare: 0, share: 0,
         els: [], scopes: [], s: 0, guards: [], depth: 0, bad: [], cautions: [], patterns: [], lacking: "",

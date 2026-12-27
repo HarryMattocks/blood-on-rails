@@ -952,9 +952,9 @@ class IO
     def __popen(plan, mode, opts)
       mode = mode.respond_to?(:to_int) ? Integer.__int(mode) : Process.__text(mode) unless mode.nil? || Integer === mode
       can, = __mode_of(mode, nil, opts)
-      if can & WRITES != 0 then its_in, our_out = __pipe
+      if can & WRITES__ != 0 then its_in, our_out = __pipe
       end
-      if can & READS != 0 then our_in, its_out = __pipe
+      if can & READS__ != 0 then our_in, its_out = __pipe
       end
       ends = [its_in, its_out].compact
       if plan

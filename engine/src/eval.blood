@@ -13,6 +13,10 @@ pub struct Evals {
     looking: bool,
     /// Flip-flops in evals so far, from where those of files stop.
     flips: u64 = 1048576,
+    /// From the command line: Prism's bits for -a -e -l -n -p, and whether string literals are frozen (-1 for neither).
+    modes: u8 = 0, frozen: i8 = -1, traced: bool = false,
+    /// The main script's path as given and in full, and where its data begins, plus one.
+    given: str = "", real: Option<str> = .None, data: u64 = 0, enc: u8 = 1,
     /// TOPLEVEL_BINDING, and the code of the main script, whose variables it takes on.
     top: u64 = NIL, top_code: u32 = NO_NAMES,
 }
@@ -69,7 +73,10 @@ fn Vm.compile(mut vm: Vm, src: u64, path: u64, line: i64, kind: u64, env: u64) -
         // The last list is for the text's own.
         around.push([])
     }
-    let root = c.parse(-1, kind == T_MAIN, around, kind == T_EVAL)
+    c.frozen = vm.evals.frozen == 1
+    c.traced = vm.evals.traced || truthy(vm.global_plain("$$DEBUG"))
+    c.modes = if kind == T_MAIN { vm.evals.modes } else { 0 }
+    let root = c.parse(vm.evals.frozen, kind == T_MAIN, around, kind == T_EVAL)
     let code = c.program(root, id, kind, if kind == T_EVAL { line } else { 1 })
     let patterns = c.check_patterns()
     if code == 0 || patterns.len() > 0 {
@@ -92,6 +99,7 @@ fn Vm.compile(mut vm: Vm, src: u64, path: u64, line: i64, kind: u64, env: u64) -
         return 0
     }
     vm.adopt(mut c)
+    if kind == T_MAIN { vm.evals.data = c.data_at; vm.evals.enc = c.enc }
     let cautions = c.cautions.clone()
     // The state of a flip-flop is that of one eval, so its code is not used for another.
     let once = kind == T_EVAL && c.flips > 0
@@ -631,4 +639,58 @@ pub fn Vm.copy_state(mut vm: Vm, from: u64, to: u64) {
 pub fn Vm.shown_as(mut vm: Vm, v: u64) -> str needs { Os } fails { Rb } {
     let s = vm.call(v, vm.n.to_s, [], NIL)?
     if kind(s) == K_STR { std.text.from_utf8_lossy(vm.strs[slot(s)].b) } else { vm.any_to_s(v) }
+}
+
+// ---------- the ruby command (command.rb) ----------
+
+/// Compile the program: (text, path, line, modes, full path). Gives its number, where its data begins or nil, and its encoding.
+/// rb: RubyVM::FrozenCore.__compile_main/5
+fn core_compile_main(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.evals.modes = to_int(vm.st[a.at + 4]).to_u8()
+    vm.evals.given = vm.lossy(vm.st[a.at + 2])
+    vm.evals.real = if vm.st[a.at + 5] == NIL { .None } else { .Some(vm.lossy(vm.st[a.at + 5])) }
+    vm.evals.data = 0
+    let s = vm.compile(vm.st[a.at + 1], vm.st[a.at + 2], to_int(vm.st[a.at + 3]), T_MAIN, NIL)?
+    let data = if vm.evals.data == 0 { NIL } else {
+        // From the line after __END__.
+        let b: [u8] = vm.strs[slot(vm.st[a.at + 1])].b
+        let i = vm.evals.data - 1
+        while i < b.len() && b[i] != '\n' { i = i + 1 }
+        int((if i < b.len() { i + 1 } else { i }).to_i64())
+    }
+    let enc = vm.text(enc_name(vm.evals.enc))
+    vm.arr_new([int(s.to_i64()), data, enc])
+}
+
+/// rb: RubyVM::FrozenCore.__run_main/1
+fn core_run_main(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = to_int(vm.st[a.at + 1]).to_u32()
+    vm.evals.top_code = s
+    vm.crefs.push(Cref { cls: vm.c.object, up: 0, eval: false })
+    let stop = vm.frames.len()
+    vm.enter_body(s, vm.main, vm.crefs.len().to_u32() - 1)
+    vm.frames[vm.frames.len() - 1].vis = 1
+    vm.settle(stop)?
+    NIL
+}
+
+/// rb: RubyVM::FrozenCore.__frozen_literals=/1
+fn core_frozen_literals(mut vm: Vm, a: Args) -> u64 { vm.evals.frozen = if truthy(vm.st[a.at + 1]) { 1 } else { 0 }; NIL }
+
+/// rb: RubyVM::FrozenCore.__trace_literals/0
+fn core_trace_literals(mut vm: Vm, a: Args) -> u64 { vm.evals.traced = true; NIL }
+
+/// rb: RubyVM::FrozenCore.__set_global/2
+fn core_set_global(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.global_set(slot(vm.st[a.at + 1]).to_u32(), vm.st[a.at + 2])?; NIL }
+
+/// The full path of a file whose path code was compiled with. The main script's is from before any chdir.
+pub fn Vm.full_path(vm: Vm, path: str) -> str {
+    if path == vm.evals.given { if vm.evals.real is .Some(p) { return p.clone() } }
+    path.clone()
+}
+/// rb: RubyVM::FrozenCore.__full_path/1
+fn core_full_path(mut vm: Vm, a: Args) -> u64 {
+    let given = vm.lossy(vm.st[a.at + 1])
+    let p = vm.full_path(given)
+    if p == given { vm.st[a.at + 1] } else { vm.text(p) }
 }

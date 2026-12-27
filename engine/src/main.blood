@@ -23,7 +23,8 @@ fn run_script(move im: Image, move args: Vec<str>) -> u8 needs { Os } {
     if std.sys.Env.var("BOR_GC") is .Some(_) { vm.heap.stress = true; vm.set_limit() }
     let code = try {
         if !vm.script("<engine>")? { std.sys.Stdio.eprintln("engine: the image has no core library"); return 1 }
-        let path = vm.text(name)
+        // An image that is the ruby command takes the arguments itself.
+        let path = vm.text(if vm.im.scripts.lookup_str("<command>") is .Some(_) { "<command>" } else { name })
         let start = vm.intern("__start")
         let n = to_int(vm.call(vm.main, start, [path], NIL)?)
         // Ended by a signal: whoever started us is told so.

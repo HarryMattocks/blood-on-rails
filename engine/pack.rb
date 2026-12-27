@@ -61,6 +61,13 @@ class Pack
     source.b.each_line.with_index([first, 1].max).filter_map { |line, n| [line.match?(/\bdef\b/) ? :method : :block, n] if line.match?(/[(|,]\s*\*\*nil\s*[)|,;]/) }
   end
 
+  # The ruby command: the switches and what they do. The engine runs it as its own code.
+  def command
+    source = File.read(File.join(__dir__, "command.rb"))
+    add(RubyVM::InstructionSequence.compile(source, "<engine>", "<command>", 1, **OPTIONS))
+    self
+  end
+
   # Record what +block+ compiles.
   def record
     old = RubyVM::InstructionSequence.compile_option
@@ -233,6 +240,7 @@ end
 
 if $PROGRAM_NAME == __FILE__
   out, *files = ARGV
-  abort "usage: ruby pack.rb OUT FILE..." if files.empty?
+  abort "usage: ruby pack.rb OUT FILE... | OUT --command" if files.empty?
+  exit File.binwrite(out, Pack.new.core.command.to_s).positive? if files == ["--command"]
   File.binwrite(out, files.each_with_object(Pack.new.core) { |f, p| p.compile(f, main: f == files[0]) }.to_s)
 end

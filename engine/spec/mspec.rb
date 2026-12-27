@@ -1,4 +1,5 @@
 # A small stand-in for mspec, enough to run ruby/spec's core files on the engine and on CRuby alike.
+require "rbconfig"
 class SpecExpectationNotMetError < StandardError; end
 
 module Spec
