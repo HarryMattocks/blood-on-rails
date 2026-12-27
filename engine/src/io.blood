@@ -89,9 +89,11 @@ pub struct IoState {
     dirs: Map<u64, i64>,
     /// How many addresses were asked for their names.
     asked: u64 = 0,
+    /// The memory of each IO::Buffer, and the strings that only their buffer may change now.
+    buffers: Map<u64, BufMem>, held: Map<u64, bool>,
 }
 pub fn IoState.new() -> IoState {
-    IoState { files: [], spare: [], at_io: 0, at_path: 0, at_opts: 0, at_tied: 0, io: 0, file: 0, write: 0, stdin: NIL, stdout: NIL, stderr: NIL, last_line: 0, argf_line: 0, argf_file: NIL, status: NIL, dirs: Map.new<u64, i64>() }
+    IoState { files: [], spare: [], at_io: 0, at_path: 0, at_opts: 0, at_tied: 0, io: 0, file: 0, write: 0, stdin: NIL, stdout: NIL, stderr: NIL, last_line: 0, argf_line: 0, argf_file: NIL, status: NIL, dirs: Map.new<u64, i64>(), buffers: Map.new<u64, BufMem>(), held: Map.new<u64, bool>() }
 }
 
 pub fn Vm.io_classes(mut vm: Vm) {
@@ -105,6 +107,8 @@ pub fn Vm.io_classes(mut vm: Vm) {
     vm.io.file = vm.core_class("File", io)
     let _ = vm.core_class("Dir", object)
     let _ = vm.module_new("FileTest")
+    let buffer = vm.class_new("IO::Buffer", object, false)
+    vm.const_set(io, "Buffer", cls_val(buffer))
     let _ = vm.core_class("StringIO", object)
     let _ = vm.core_class("StringScanner", object)
 }
@@ -248,13 +252,24 @@ fn Vm.io_hold(mut vm: Vm, f: u64, events: i64) needs { Os } fails { Rb } {
 /// Whether to look before touching the descriptor, because the call itself could block the whole program.
 @inline fn Fl.blocks(f: Fl) -> bool { (f.kind == FD_PIPE || f.kind == FD_TTY) && !f.free }
 
+/// What a scheduler read, put in place: how many bytes, or the error.
+fn Vm.io_took(vm: Vm, got: u64, mut to: Vec<u8>, at: u64) -> i64 needs { Os } {
+    if kind(got) != K_STR { return if 0 - to_int(got) == Sys.errno_of(0) { AGAIN } else { to_int(got) } }
+    let n = std.num.min(vm.strs[slot(got)].b.len(), to.len() - at)
+    copy_in(mut to, at, vm.strs[slot(got)].b[0..n])
+    n.to_i64()
+}
+
 /// Read once into `to` from `at`, waiting until there is something. Gives the number of bytes, 0 at the end, or -errno.
 fn Vm.io_read_into(mut vm: Vm, f: u64, mut to: Vec<u8>, at: u64, n: u64) -> i64 needs { Os } fails { Rb } {
     if n == 0 { return 0 }
     while true {
         vm.io_still(f)?
-        if vm.io.files[f].blocks() { vm.io_hold(f, POLL_IN)? }
-        let r = Sys.read(vm.io.files[f].fd, mut to, at, n, vm.io.files[f].kind)
+        let got = vm.by_scheduler("io_read", vm.io.files[f].owner, NIL, n, NIL)?
+        let r = if got != UNDEF { vm.io_took(got, mut to, at) } else {
+            if vm.io.files[f].blocks() { vm.io_hold(f, POLL_IN)? }
+            Sys.read(vm.io.files[f].fd, mut to, at, n, vm.io.files[f].kind)
+        }
         if r == AGAIN { vm.io_wait(f, POLL_IN)?; continue }
         if r == INTR { vm.note_signals(); vm.poked(true)?; continue }
         return r
@@ -267,12 +282,14 @@ fn Vm.io_fill(mut vm: Vm, f: u64) -> bool needs { Os } fails { Rb } {
     if vm.io.files[f].r.left() > 0 { return true }
     while true {
         vm.io_still(f)?
-        if vm.io.files[f].blocks() { vm.io_hold(f, POLL_IN)? }
+        let size: u64 = if vm.io.files[f].converts_in() { 131072 } else { 8192 }
+        let got = vm.by_scheduler("io_read", vm.io.files[f].owner, NIL, size, NIL)?
+        if got == UNDEF && vm.io.files[f].blocks() { vm.io_hold(f, POLL_IN)? }
         // Another thread may have filled it while this one waited.
         if vm.io.files[f].r.left() > 0 { return true }
         if vm.io.files[f].r.b.len() == 0 { let n: u64 = if vm.io.files[f].converts_in() { 131072 } else { 8192 }; vm.io.files[f].r.room(n) }
         let room = vm.io.files[f].r.b.len()
-        let r = Sys.read(vm.io.files[f].fd, mut vm.io.files[f].r.b, 0, room, vm.io.files[f].kind)
+        let r = if got != UNDEF { let b = std.mem.take(mut vm.io.files[f].r.b); let r = vm.io_took(got, mut b, 0); vm.io.files[f].r.b = move b; r } else { Sys.read(vm.io.files[f].fd, mut vm.io.files[f].r.b, 0, room, vm.io.files[f].kind) }
         if r == AGAIN { vm.io_wait(f, POLL_IN)?; continue }
         if r == INTR { vm.note_signals(); vm.poked(true)?; continue }
         if r < 0 {
@@ -318,10 +335,24 @@ fn Vm.io_push_held(mut vm: Vm, f: u64, b: [u8]) -> i64 needs { Os } fails { Rb }
     let at: u64 = 0
     while vm.io.files[f].w.left() > 0 || at < b.len() {
         vm.io_still(f)?
-        let blocks = vm.io.files[f].blocks()
-        if blocks { vm.io_hold(f, POLL_OUT)? }
         let from = vm.io.files[f].w.at
         let to = vm.io.files[f].w.end
+        let took = NONE
+        if vm.scheduler_now()? != NIL {
+            let part: Vec<u8> = if from < to { vm.io.files[f].w.b[from..to].to_vec() } else { b[at..b.len()].to_vec() }
+            let data = vm.str_with(move part, BINARY)
+            let got = vm.by_scheduler("io_write", vm.io.files[f].owner, data, 0, NIL)?
+            if got != UNDEF {
+                if to_int(got) < 0 { if 0 - to_int(got) == Sys.errno_of(0) { vm.io_wait(f, POLL_OUT)?; continue }; return to_int(got) }
+                took = to_int(got).to_u64()
+            }
+        }
+        if took != NONE {
+            if from < to { if took < to - from { vm.io.files[f].w.at = from + took } else { vm.io.files[f].w.at = 0; vm.io.files[f].w.end = 0 } } else { at = at + took }
+            continue
+        }
+        let blocks = vm.io.files[f].blocks()
+        if blocks { vm.io_hold(f, POLL_OUT)? }
         // A pipe with room takes this much without blocking.
         let r = Sys.write(vm.io.files[f].fd, vm.io.files[f].w.b[from..to], b[at..b.len()], if blocks { 4096 } else { 0 }, vm.io.files[f].kind)
         if r == AGAIN { vm.io_wait(f, POLL_OUT)?; continue }
@@ -1125,7 +1156,9 @@ fn io_pwrite(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let at = vm.want_int(vm.st[a.at + 2])?
     let f = vm.io_open(vm.io_out(vm.st[a.at]))?
     vm.io_writes(f)?
-    let r = Sys.pwrite(vm.io.files[f].fd, vm.strs[slot(s)].b, at)
+    let place = vm.num(at)
+    let got = vm.by_scheduler("io_pwrite", vm.io.files[f].owner, s, 0, place)?
+    let r = if got != UNDEF { to_int(got) } else { Sys.pwrite(vm.io.files[f].fd, vm.strs[slot(s)].b, at) }
     if r < 0 { vm.io_fail(r, "rb_io_pwrite", f)? }
     int(r)
 }
@@ -1292,7 +1325,9 @@ fn io_pread(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let f = vm.io_open(vm.st[a.at])?
     vm.io_reads_bytes(f)?
     let b = Vec.filled<u8>(std.num.min(k.to_u64(), 67108864), 0)
-    let r = Sys.pread(vm.io.files[f].fd, mut b, at)
+    let place = vm.num(at)
+    let got = vm.by_scheduler("io_pread", vm.io.files[f].owner, NIL, b.len(), place)?
+    let r = if got != UNDEF { vm.io_took(got, mut b, 0) } else { Sys.pread(vm.io.files[f].fd, mut b, at) }
     if r < 0 { vm.io_fail(r, "rb_io_pread", f)? }
     b.truncate(r.to_u64())
     let s = vm.give_read(into, move b)?

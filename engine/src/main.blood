@@ -2,7 +2,7 @@ namespace rb
 
 /// `rb IMAGE SCRIPT [ARGS...]`: run one of the image's scripts.
 pub fn main() -> u8 {
-    provide { std.sys.Host, Libc, CFloat, Onig, Stacks, Sys, Net, std.Unsafe, CEnc, CConv, Prism, Cext } {
+    provide { std.sys.Host, Libc, CFloat, Onig, Stacks, Sys, Net, Mem, std.Unsafe, CEnc, CConv, Prism, Cext } {
         try {
             let args = std.os.args()
             if args.len() > 2 && args[0] == "--compile" { return dump(args[1..args.len()])? }

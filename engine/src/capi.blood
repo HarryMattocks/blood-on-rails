@@ -270,7 +270,7 @@ pub fn Vm.capi_sweep(mut vm: Vm) needs { Os } {
 /// Every call C makes to the engine. `r` is what the function in question returns.
 @c_fn("bor_api")
 fn bor_api(op: u32, a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
-    provide { std.sys.Host, Libc, CFloat, Onig, Stacks, Sys, Net, std.Unsafe, CEnc, CConv, Prism, Cext } {
+    provide { std.sys.Host, Libc, CFloat, Onig, Stacks, Sys, Net, Mem, std.Unsafe, CEnc, CConv, Prism, Cext } {
         let p: std.ffi.MutPtr<Vec<Vm>> = std.ffi.MutPtr.from_raw(Cext.cell())
         let vm = p.take()
         let held = vm[0].heap.held.len()

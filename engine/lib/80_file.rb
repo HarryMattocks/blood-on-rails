@@ -234,8 +234,7 @@ module Kernel
              end
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected #{wanted + 1})" if args.size != wanted + 1
 
-    args[1..].each { |path| File.path(path) unless IO === path }
-    path, other = args[1], args[2]
+    path, other = args[1..].map { |one| IO === one ? one : File.path(one) }
     case name
     when "b" then File.blockdev?(path)
     when "c" then File.chardev?(path)

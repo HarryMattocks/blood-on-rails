@@ -687,6 +687,7 @@ fn dir_is_empty(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 /// Close directories whose objects are gone.
 fn Vm.dir_sweep(mut vm: Vm) needs { Os } {
+    vm.buffer_sweep()
     if vm.io.dirs.len() == 0 { return }
     let gone: Vec<u64> = []
     for v in vm.io.dirs.keys_view() { if !vm.heap.marked(v) { gone.push(v) } }

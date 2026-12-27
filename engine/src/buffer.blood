@@ -1,0 +1,128 @@
+/// The memory behind IO::Buffer. What its methods check is in lib/47_buffer.rb.
+namespace rb
+
+pub shareable extern service Mem {
+    fn create(size: u64, flags: u32) -> i64 = "bor_buffer_new";
+    fn map(fd: i32, size: u64, from: i64, flags: u32) -> i64 = "bor_buffer_map";
+    fn free(at: u64, size: u64, flags: u32) = "bor_buffer_free";
+    fn resize(at: u64, old: u64, size: u64, flags: u32) -> i64 = "bor_buffer_resize";
+    fn at(b: [u8]) -> u64 = "bor_buffer_at";
+    fn get(at: u64, mut out: [u8]) = "bor_buffer_get";
+    fn put(at: u64, b: [u8]) = "bor_buffer_put";
+    fn move_bytes(to: u64, from: u64, n: u64) = "bor_buffer_move";
+    fn fill(at: u64, byte: i32, n: u64) = "bor_buffer_fill";
+    fn compare(a: u64, b: u64, n: u64) -> i64 = "bor_buffer_compare";
+    fn mask(op: i32, out: u64, from: u64, n: u64, mask: u64, m: u64) = "bor_buffer_mask";
+    fn io(op: i32, fd: i32, at: u64, n: u64, from: i64) -> i64 = "bor_buffer_io";
+    fn waits(fd: i32) -> i64 = "bor_buffer_waits";
+    fn page() -> i64 = "bor_buffer_page";
+}
+
+/// Where a buffer's bytes are, how many, and what kind they are. What it takes them from is in its `@__source`.
+@derive(Copy) pub struct BufMem { at: u64, size: u64, flags: u32 }
+const NO_PIECE: BufMem = BufMem { at: 0, size: 0, flags: 0 }
+
+fn Vm.piece(vm: Vm, v: u64) -> BufMem { vm.io.buffers.lookup(v) ?? NO_PIECE }
+fn Vm.buffer_u64(vm: Vm, a: Args, i: u64) -> u64 { to_int(vm.st[a.at + i]).to_u64() }
+
+/// Address, size and flags.
+/// rb: IO::Buffer#__piece/0
+fn buffer_piece(mut vm: Vm, a: Args) -> u64 { let p = vm.piece(vm.st[a.at]); vm.arr_new([int(p.at.to_i64()), int(p.size.to_i64()), int(p.flags.to_i64())]) }
+/// rb: IO::Buffer#__set_piece/3
+fn buffer_set_piece(mut vm: Vm, a: Args) -> u64 {
+    let p = BufMem { at: vm.buffer_u64(a, 1), size: vm.buffer_u64(a, 2), flags: vm.buffer_u64(a, 3).to_u32() }
+    if p.at == 0 && p.flags == 0 { let _ = vm.io.buffers.remove(vm.st[a.at]) } else { vm.io.buffers.insert(vm.st[a.at], p) }
+    vm.st[a.at]
+}
+/// New memory: size and flags. Its address, 0 when there is none, or below 0 the error.
+/// rb: IO::Buffer.__new_memory/2
+fn buffer_new(mut vm: Vm, a: Args) -> u64 needs { Os } { int(Mem.create(vm.buffer_u64(a, 1), vm.buffer_u64(a, 2).to_u32())) }
+/// A file's bytes: descriptor, size, offset and flags.
+/// rb: IO::Buffer.__map_memory/4
+fn buffer_map(mut vm: Vm, a: Args) -> u64 needs { Os } { int(Mem.map(to_int(vm.st[a.at + 1]).to_i32(), vm.buffer_u64(a, 2), to_int(vm.st[a.at + 3]), vm.buffer_u64(a, 4).to_u32())) }
+/// rb: IO::Buffer.__free_memory/3
+fn buffer_free(mut vm: Vm, a: Args) -> u64 needs { Os } { Mem.free(vm.buffer_u64(a, 1), vm.buffer_u64(a, 2), vm.buffer_u64(a, 3).to_u32()); NIL }
+/// rb: IO::Buffer.__resize_memory/4
+fn buffer_resize(mut vm: Vm, a: Args) -> u64 needs { Os } { int(Mem.resize(vm.buffer_u64(a, 1), vm.buffer_u64(a, 2), vm.buffer_u64(a, 3), vm.buffer_u64(a, 4).to_u32())) }
+/// Where a string has its bytes. It may be changed there when the second argument says so.
+/// rb: IO::Buffer.__address/2
+fn buffer_address(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.st[a.at + 1]
+    if truthy(vm.st[a.at + 2]) { vm.str_writable(s)? }
+    if vm.strs[slot(s)].b.len() == 0 { vm.strs[slot(s)].b.reserve(1) }
+    int(Mem.at(vm.strs[slot(s)].b).to_i64())
+}
+/// The bytes of a string were changed through its buffer.
+/// rb: IO::Buffer.__touched/1
+fn buffer_touched(mut vm: Vm, a: Args) -> u64 { let s = vm.st[a.at + 1]; if kind(s) == K_STR { vm.strs[slot(s)].state = 0 }; NIL }
+/// rb: IO::Buffer.__get/2
+fn buffer_get(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let b = Vec.filled<u8>(vm.buffer_u64(a, 2), 0)
+    Mem.get(vm.buffer_u64(a, 1), mut b)
+    vm.str_with(move b, BINARY)
+}
+/// rb: IO::Buffer.__put/2
+fn buffer_put(mut vm: Vm, a: Args) -> u64 needs { Os } { Mem.put(vm.buffer_u64(a, 1), vm.strs[slot(vm.st[a.at + 2])].b); NIL }
+/// rb: IO::Buffer.__move/3
+fn buffer_move(mut vm: Vm, a: Args) -> u64 needs { Os } { Mem.move_bytes(vm.buffer_u64(a, 1), vm.buffer_u64(a, 2), vm.buffer_u64(a, 3)); NIL }
+/// rb: IO::Buffer.__fill/3
+fn buffer_fill(mut vm: Vm, a: Args) -> u64 needs { Os } { Mem.fill(vm.buffer_u64(a, 1), to_int(vm.st[a.at + 2]).to_i32(), vm.buffer_u64(a, 3)); NIL }
+/// rb: IO::Buffer.__order/3
+fn buffer_order(mut vm: Vm, a: Args) -> u64 needs { Os } { int(Mem.compare(vm.buffer_u64(a, 1), vm.buffer_u64(a, 2), vm.buffer_u64(a, 3))) }
+/// And (0), or (1), xor (2) and not (3): where to, where from, how many, the mask and its size.
+/// rb: IO::Buffer.__mask/6
+fn buffer_mask(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    Mem.mask(to_int(vm.st[a.at + 1]).to_i32(), vm.buffer_u64(a, 2), vm.buffer_u64(a, 3), vm.buffer_u64(a, 4), vm.buffer_u64(a, 5), vm.buffer_u64(a, 6))
+    NIL
+}
+/// Read (0), write (1), pread (2) or pwrite (3) at least `length` bytes: number, descriptor, address, room, length and place in the file.
+/// Gives how many, or below 0 the error. Where the system would make everybody wait, only this thread does.
+/// rb: IO::Buffer.__transfer/6
+fn buffer_transfer(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let op = to_int(vm.st[a.at + 1]).to_i32()
+    let fd = to_int(vm.st[a.at + 2]).to_i32()
+    let at = vm.buffer_u64(a, 3)
+    let room = vm.buffer_u64(a, 4)
+    let length = vm.buffer_u64(a, 5)
+    let from = to_int(vm.st[a.at + 6])
+    let waits = op < 2 && Mem.waits(fd) != 0
+    let total: u64 = 0
+    while true {
+        if waits { let _ = vm.wait_fd(fd.to_i64(), if op == 0 { POLL_IN } else { POLL_OUT }, -1)? }
+        let r = Mem.io(op, fd, at + total, if waits && op == 1 { std.num.min(room - total, 4096) } else { room - total }, from + total.to_i64())
+        if r < 0 { return int(r) }
+        total = total + r.to_u64()
+        if r == 0 || total >= length { return int(total.to_i64()) }
+    }
+    NIL
+}
+/// rb: IO::Buffer.__page/0
+fn buffer_page(mut vm: Vm, a: Args) -> u64 needs { Os } { int(Mem.page()) }
+/// Give back the memory of buffers that are gone.
+pub fn Vm.buffer_sweep(mut vm: Vm) needs { Os } {
+    if vm.io.buffers.len() == 0 { return }
+    let gone: Vec<u64> = []
+    for v in vm.io.buffers.keys_view() { if !vm.heap.marked(v) { gone.push(v) } }
+    for v in gone { if vm.io.buffers.remove(v) is .Some(p) { Mem.free(p.at, p.size, p.flags) } }
+}
+/// Nobody but its buffer may change a string for as long as this is on. Gives whether it was not so before.
+/// rb: IO::Buffer.__lock/2
+fn buffer_lock(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.st[a.at + 1]
+    if !truthy(vm.st[a.at + 2]) { let _ = vm.io.held.remove(s); vm.strs[slot(s)].frozen = false; return TRUE }
+    if vm.io.held.lookup(s) is .Some(_) { vm.raise("RuntimeError", "temporal locking already locked string")? }
+    if vm.strs[slot(s)].frozen { return FALSE }
+    vm.io.held.insert(s, true)
+    vm.strs[slot(s)].frozen = true
+    TRUE
+}
+/// What the fiber's scheduler makes of an operation on a stream: UNDEF when there is none or it has no such hook. A read gives the bytes, a write
+/// how many, and both below 0 the error.
+pub fn Vm.by_scheduler(mut vm: Vm, name: str, io: u64, data: u64, size: u64, from: u64) -> u64 needs { Os } fails { Rb } {
+    let with = vm.scheduler_now()?
+    if with == NIL { return UNDEF }
+    let hook = vm.intern(name)
+    if !vm.responds(with, hook, true)? { return UNDEF }
+    let id = vm.intern("__scheduled")
+    vm.call(cls_val(vm.class_named("IO::Buffer")), id, [with, sym(hook), io, data, int(size.to_i64()), from], NIL)?
+}

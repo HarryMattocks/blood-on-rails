@@ -525,6 +525,8 @@ class Thread
   end
 
   class Mutex
+    def initialize = nil
+
     def locked? = !@__owner.nil? && @__owner.__thread.alive?
     def owned? = @__owner.equal?(Fiber.current)
 
@@ -705,6 +707,10 @@ class Thread
 
   class SizedQueue < Queue
     def max = @__max
+    def empty? = @__items.empty?
+    def length = @__items.size
+    alias size length
+    def freeze = Kernel.raise(TypeError, "cannot freeze #{inspect}")
 
     def initialize(max)
       max = Integer.__int64(max)

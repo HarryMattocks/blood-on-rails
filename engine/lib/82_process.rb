@@ -612,7 +612,8 @@ module Process
   # ---------- users and groups ----------
 
   # What UID and GID have in common. The numbers are those of bor_process.
-  module Ids__
+  # What both have as methods of their own.
+  Ids__ = proc do
     def rid = __id_of(0)
     def eid = __id_of(1)
     def re_exchangeable? = true
@@ -729,13 +730,13 @@ module Process
   end
 
   module UID
-    extend Ids__
+    singleton_class.class_eval(&Ids__)
     def self.__id_of(which) = Process.__user_id(which)
     @__first = Process.__user_id(1)
   end
 
   module GID
-    extend Ids__
+    singleton_class.class_eval(&Ids__)
     def self.__id_of(which) = Process.__user_id(which + 2)
     @__first = Process.__user_id(3)
   end
@@ -900,6 +901,8 @@ module Kernel
       raise SystemCallError.new(plan.name, -pid)
     end
     status = Process.__await(pid, 0)
+    raise TypeError, "wrong argument type #{Errno.__type(status)} (expected Process::Status)" unless Process::Status === status
+
     Process.__last(status)
     return true if status.to_i == 0
 
@@ -993,4 +996,17 @@ class IO
       Signal.__quit(0)
     end
   end
+end
+
+module Process
+  def clock_gettime(...) = Process.clock_gettime(...)
+  def clock_getres(...) = Process.clock_getres(...)
+  private :clock_gettime, :clock_getres
+end
+
+module Signal
+  def list = Signal.list
+  def signame(number) = Signal.signame(number)
+  def trap(...) = Signal.trap(...)
+  private :list, :signame, :trap
 end
