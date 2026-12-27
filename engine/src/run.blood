@@ -541,6 +541,7 @@ fn Vm.throw_op(mut vm: Vm, state: u32, val: u64) needs { Os } fails { Rb } {
                 if live is .Some(x) { if x.flags & F_LAMBDA != 0 { target = x.serial; break } }
                 e = vm.envs[slot(e)].up
             }
+            target = vm.return_home(target)
             if vm.frame_of(target).is_none() { vm.raise("LocalJumpError", "unexpected return")? }
             vm.now = Pending { kind: .Return, val, target, iseq: 0 }
         },

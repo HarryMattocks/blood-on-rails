@@ -130,7 +130,8 @@ fn Comp.read_tree(mut c: Comp, b: [u8]) -> u64 {
         let _ = vary(b, mut r)
         let line = c.line_at(at)
         // The last byte says whether it takes $VERBOSE to see it.
-        c.cautions.push((line, move said, byte(b, mut r) != 0))
+        let quiet = byte(b, mut r) != 0
+        for w in caution_words(said) { c.cautions.push((line, w.clone(), quiet)) }
     }
     r.at = r.at + 1
     let pool = word(b, r.at).to_u64()

@@ -996,6 +996,8 @@ fn Comp.block_scope(mut c: Comp, n: u64, locals: u64, params: u64, body: u64, li
     let table: Vec<u64> = []
     let args: u64 = 0
     let p = c.at(n, params)
+    let alone = c.alone
+    c.alone = p == 0 || c.type(p) == P_NUMBERED_PARAMETERS
     if p != 0 {
         if c.type(p) == P_BLOCK_PARAMETERS {
             let q = c.at(p, BLOCK_PARAMETERS_PARAMETERS)
@@ -1006,6 +1008,7 @@ fn Comp.block_scope(mut c: Comp, n: u64, locals: u64, params: u64, body: u64, li
     let b = c.body(c.at(n, body), line)
     let all = c.names_at(n, locals, table)
     c.deep = deep
+    c.alone = alone
     c.scope(move all, args, b, line, last)
 }
 
@@ -1272,6 +1275,10 @@ fn Comp.call_node(mut c: Comp, n: u64) -> u64 {
     let command = !parens && (many > 0 || passed)
     if recv == 0 {
         if c.flag(n, PF_CALL_VARIABLE_CALL) {
+            if c.alone && std.bytes.eq(c.name_text(c.named(n, CALL_NAME)), b"it") {
+                let at = c.start(n)
+                c.cautions.push((at, "`it` calls without arguments will refer to the first block param in Ruby 3.4; use it() or self.it", false))
+            }
             let t = c.name_text(id)
             let odd = t.len() > 0 && (t[t.len() - 1] == '?' || t[t.len() - 1] == '!')
             return c.mk(if odd { N_FCALL } else { N_VCALL }, line, 0, id, 0)
@@ -1785,10 +1792,13 @@ fn Comp.cpath(mut c: Comp, n: u64) -> u64 {
 
 fn Comp.module_body(mut c: Comp, n: u64, locals: u64, body: u64, line: i64) -> u64 {
     let deep = c.deep
+    let alone = c.alone
     c.deep = false
+    c.alone = false
     let b = c.body(c.at(n, body), line)
     c.set_line_body(b, line)
     c.deep = deep
+    c.alone = alone
     let table = c.names_at(n, locals, [])
     let end = c.stop(n)
     c.scope(move table, 0, b, end, end)
@@ -1798,11 +1808,14 @@ fn Comp.def_node(mut c: Comp, n: u64, line: i64) -> u64 {
     let r = c.at(n, DEF_RECEIVER)
     let recv = if r == 0 { 0 } else { c.low(r) }
     let deep = c.deep
+    let alone = c.alone
     c.deep = false
+    c.alone = false
     let table: Vec<u64> = []
     let args = c.parameters(c.at(n, DEF_PARAMETERS), line, mut table)
     let b = c.body(c.at(n, DEF_BODY), line)
     c.deep = deep
+    c.alone = alone
     b = c.remove_begin(b)
     let hold = c.mk(N_BEGIN, line, b, 0, 0)
     c.reduce(hold, 0)

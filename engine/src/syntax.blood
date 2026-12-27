@@ -38,6 +38,10 @@ fn fault_words(kind: str) -> (str, bool) {
         "EXPRESSION_NOT_WRITABLE_SELF" => ("Can't change the value of self", true),
         "EXPRESSION_NOT_WRITABLE_TRUE" => ("Can't assign to true", true),
         "EXPRESSION_NOT_WRITABLE_NUMBERED" | "PARAMETER_NUMBERED_RESERVED" => ("@ is reserved for numbered parameter", false),
+        "INVALID_LOCAL_VARIABLE_READ" => ("identifier @ is not valid to get", false),
+        "INVALID_LOCAL_VARIABLE_WRITE" => ("identifier @ is not valid to set", false),
+        "BEGIN_LONELY_ELSE" => ("else without rescue is useless", true),
+        "PATTERN_HASH_KEY_INTERPOLATED" => ("symbol literal with interpolation is not allowed", true),
         "GLOBAL_VARIABLE_BARE" => ("'$$' without identifiers is not allowed as a global variable name", false),
         "HEREDOC_TERM" => ("can't find string \"@\" anywhere before EOF", false),
         "INCOMPLETE_QUESTION_MARK" => ("incomplete character syntax", false),
@@ -99,6 +103,8 @@ pub fn Comp.complaint(mut c: Comp) -> (str, Vec<u8>) {
     }
     if kind == "REGEXP_UNKNOWN_OPTIONS" { t.push_str(":$line: $why"); c.show_line(mut t, from, to); return ("SyntaxError", t) }
     let (words, shown) = fault_words(kind)
+    if kind == "BEGIN_LONELY_ELSE" { to = std.num.min(from + 4, to) }
+    if kind == "UNEXPECTED_TOKEN_IGNORE" && to == from + 4 && std.bytes.eq(c.src[from..to], b"else") { words = "else without rescue is useless"; shown = true }
     if words.len() > 0 {
         t.push_str(":$line: ")
         let w: [u8] = words
@@ -116,6 +122,35 @@ pub fn Comp.complaint(mut c: Comp) -> (str, Vec<u8>) {
     if shown { c.show_line(mut t, from, to) }
     ("SyntaxError", t)
 }
+
+/// Prism's words for a warning in those of CRuby 3.3's own parser, which makes two of one.
+pub fn caution_words(said: str) -> Vec<str> {
+    if said.starts_with("'") && said.contains("is interpreted as binary operator even though") {
+        let at = words_at(said, " even though", 0)
+        let end = words_at(said, "' after", 0)
+        return ["`${words_in(said, 1, end)}' after local variable or literal is interpreted as binary operator", words_in(said, at + 1, said.len())]
+    }
+    if said.starts_with("ambiguous `/`") { return ["ambiguity between regexp and two divisions: wrap regexp in parentheses or add a space after `/' operator"] }
+    if said.starts_with("ambiguous first argument") { return [if said.contains("`-`") { "ambiguous first argument; put parentheses or a space even after `-' operator" } else { "ambiguous first argument; put parentheses or a space even after `+' operator" }] }
+    if said.starts_with("ambiguous `") {
+        let end = words_at(said, "` has been", 0)
+        return ["`${words_in(said, 11, end)}' interpreted as argument prefix"]
+    }
+    if said.starts_with("'when' clause on line ") {
+        let at = words_at(said, "clause on line ", 22)
+        let end = words_at(said, " and is ignored", 0)
+        return ["duplicated `when' clause with line ${words_in(said, at + 15, end)} is ignored"]
+    }
+    if said.starts_with("'") { return ["`${words_in(said, 1, said.len())}"] }
+    if said.starts_with("`") && said.contains("` at the end of line") {
+        let at = words_at(said, "` at", 0)
+        return ["${words_in(said, 0, at)}'${words_in(said, at + 1, said.len())}"]
+    }
+    [said.clone()]
+}
+
+fn words_at(s: str, what: str, from: u64) -> u64 { std.text.find_from(s, what, from) catch { _ => s.len() } }
+fn words_in(s: str, from: u64, to: u64) -> str { let b: [u8] = s; std.text.from_utf8_lossy(b[from..to]) }
 
 /// Have Onigmo check the regexp literals. Returns what is wrong with them, a line for each, and notes its warnings.
 pub fn Comp.check_patterns(mut c: Comp) -> Vec<u8> needs { Onig } {
@@ -141,6 +176,7 @@ pub fn Comp.check_patterns(mut c: Comp) -> Vec<u8> needs { Onig } {
         append(mut out, path)
         out.push_str(":$line: ")
         append(mut out, wrong)
+        if !p.whole { out.push_str(": /"); append(mut out, p.text); out.push('/') }
     }
     out
 }

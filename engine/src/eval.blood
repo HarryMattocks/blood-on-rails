@@ -72,13 +72,18 @@ fn Vm.compile(mut vm: Vm, src: u64, path: u64, line: i64, kind: u64, env: u64) -
         c.calls = []
         c.iseqs = []
         let lacking = c.lacking.clone()
+        let stop = if c.bad.len() > 0 { c.bad[0].0 } else { 9223372036854775807 }
+        let before: Vec<(i64, str, bool)> = []
+        for (at, w, quiet) in c.cautions { if at <= stop { before.push((at, w.clone(), quiet)) } }
         let (class, said) = if c.bad.len() > 0 { c.complaint() } else if patterns.len() > 0 { ("SyntaxError", move patterns) } else { ("NotImplementedError", std.bytes.of_str("engine: $lacking")) }
         vm.evals.comp = .Some(move c)
+        vm.say_cautions(file, before)?
         let e = vm.obj_new(vm.class_named(class))
         vm.hold(e)
         let t = vm.str_own(move said)
         vm.strs[slot(t)].enc = enc
         vm.iv_put(e, vm.n.at_message, t)
+        if class == "SyntaxError" { let at_path = vm.intern("@__path"); vm.iv_put(e, at_path, path) }
         let _ = vm.raise_value(e)?
         return 0
     }
@@ -511,4 +516,36 @@ fn Vm.code_of(mut vm: Vm, path: str, first: bool) -> Option<u32> needs { Os } fa
     let file = vm.text(path)
     vm.hold(file)
     .Some(vm.compile(src, file, 1, if first { T_MAIN } else { T_TOP }, NIL)?)
+}
+
+/// Where a `return` meant for this frame or method goes, or 0 for nowhere: from a class body it is the method around
+/// it, and a file takes no return from an eval that is in a block. vm_throw_start.
+pub fn Vm.return_home(mut vm: Vm, home: u64) -> u64 {
+    let target = home
+    let in_class = false
+    let deep = false
+    let i = vm.frames.len()
+    while i > 0 {
+        i = i - 1
+        let f = vm.frames[i]
+        if target == 0 { target = f.home }
+        let k = vm.iseqs[f.iseq.to_u64()].kind.to_u64()
+        if k == T_EVAL && f.home == target {
+            let e = vm.envs[slot(f.env)].up
+            while e != NIL {
+                let s = vm.envs[slot(e)].iseq
+                if s != NO_NAMES {
+                    k = vm.iseqs[s.to_u64()].kind.to_u64()
+                    if k != T_RESCUE && k != T_ENSURE && k != T_EVAL { break }
+                }
+                e = vm.envs[slot(e)].up
+            }
+            deep = e != NIL && k != T_TOP && k != T_MAIN
+        }
+        if in_class && f.home == target && f.flags & F_LAMBDA != 0 { return f.serial }
+        if f.serial != target { continue }
+        if k == T_CLASS { in_class = true; target = 0; continue }
+        return if (k == T_TOP || k == T_MAIN) && (in_class || deep) { 0 } else { target }
+    }
+    0
 }

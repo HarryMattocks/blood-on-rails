@@ -95,7 +95,7 @@ pub struct Comp {
     /// The text is a file's, not one for eval.
     filed: bool,
     tape: Vec<u32>, lines: Vec<u32>, near: u64, consts: Vec<u64>, names: Vec<u32>, spots: Vec<(u32, u32)>, kinds: Vec<u32>, bytes: Vec<u8>, data_at: u64,
-    nodes: Vec<Nd>, tables: Vec<Vec<u64>>, params: Vec<Params>, begins: u64, hidden: u64, deep: bool, bare: u64, share: u64,
+    nodes: Vec<Nd>, tables: Vec<Vec<u64>>, params: Vec<Params>, begins: u64, hidden: u64, deep: bool, alone: bool, bare: u64, share: u64,
     els: Vec<El>, scopes: Vec<Scope>, s: u64, guards: Vec<Guard>, depth: u64,
     bad: Vec<(i64, str)>, cautions: Vec<(i64, str, bool)>, patterns: Vec<Pattern>,
     /// Something the engine cannot take yet, which is not the program's fault.
@@ -109,7 +109,7 @@ pub fn Comp.new(im: Image) -> Comp {
         nil_: 0, true_: 0, false_: 0, empty_hash: 0,
         src: [], path: 0, first: 1, enc: 1, frozen: false, filed: true,
         tape: [], lines: [], near: 0, consts: [], names: [], spots: [], kinds: [], bytes: [], data_at: 0,
-        nodes: [], tables: [], params: [], begins: 0, hidden: 0, deep: false, bare: 0, share: 0,
+        nodes: [], tables: [], params: [], begins: 0, hidden: 0, deep: false, alone: false, bare: 0, share: 0,
         els: [], scopes: [], s: 0, guards: [], depth: 0, bad: [], cautions: [], patterns: [], lacking: "",
     }
     c.nil_ = c.val([0])
