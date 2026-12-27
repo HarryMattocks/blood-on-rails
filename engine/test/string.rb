@@ -139,3 +139,10 @@ m = Mine.new("abc"); f = Mine.new("abc").freeze; i = "abc".dup; i.instance_varia
 p (-m).class, (-m).equal?(m), (-f).equal?(f), (-i).equal?(-"abc"), (-i).instance_variables, (-(+"abc")).equal?(-"abc"), i.frozen?, m.frozen?
 fi = "abc".dup; fi.instance_variable_set(:@a, 1); fi.freeze; p (-fi).equal?(fi), (-fi).instance_variables
 sg = "abc".dup; def sg.x = 1; p (-sg).equal?("abc".freeze), sg.dup.singleton_methods
+
+# Loops that go eight bytes at a time.
+[*0..127].each_slice(1) { |c| x = c.pack("C") * 9; print x.upcase == x.each_char.map(&:upcase).join, x.swapcase == x.each_char.map(&:swapcase).join ? "" : "!" }
+puts
+t = "aé日\u{1F600}bcdefgh ĳ kLmNoP" * 3
+p (0...t.size).map { |i| t[i] } == t.chars, (0..t.size).all? { |i| t[i, 5] == t.each_char.to_a[i, 5].join }, (0..t.size).map { |i| t.index("b", i) }, t.upcase(:ascii), t.swapcase(:ascii), t.capitalize(:ascii), t.size
+p "aabbccdd  ee".squeeze, "aabbccdd  ee".squeeze("a-c"), "mississippi".delete("sp"), "mississippi".count("^i"), "abcdefghijk".tr("a-e", "x"), "\xE9\xE9a".dup.force_encoding("ISO-8859-1").squeeze, ("\xFFaa".delete("a") rescue $!.message)

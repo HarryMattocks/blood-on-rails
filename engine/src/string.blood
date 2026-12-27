@@ -119,6 +119,8 @@ pub fn Vm.str_len(mut vm: Vm, v: u64) -> u64 needs { Os } {
     if vm.bytewise(v) { return vm.strs[slot(v)].b.len() }
     vm.char_no(v, vm.strs[slot(v)].b.len())
 }
+/// How many of 8 bytes of UTF-8 start a character.
+@inline fn starts_in(w: u64) -> u64 { 8 - (w >> 7 & ~(w >> 6) & 72340172838076673).popcount() }
 /// Which character starts at a byte.
 pub fn Vm.char_no(mut vm: Vm, v: u64, byte: u64) -> u64 needs { Os } {
     if vm.bytewise(v) { return byte }
@@ -126,7 +128,9 @@ pub fn Vm.char_no(mut vm: Vm, v: u64, byte: u64) -> u64 needs { Os } {
     if s.enc != UTF8 || s.state != S_VALID { return chars_in(s.enc, s.b[0..byte]) }
     let b: [u8] = s.b[0..byte]
     let n: u64 = 0
-    for c in b { if c & 192 != 128 { n = n + 1 } }
+    let i: u64 = 0
+    while i + 8 <= b.len() { n = n + starts_in(std.bytes.load_u64_le(b, i)); i = i + 8 }
+    while i < b.len() { if b[i] & 192 != 128 { n = n + 1 }; i = i + 1 }
     n
 }
 /// The byte `k` characters after byte `from`, and how many characters were missing.
@@ -138,6 +142,13 @@ pub fn Vm.byte_of(mut vm: Vm, v: u64, from: u64, k: u64) -> (u64, u64) needs { O
     let b: [u8] = s.b
     let i = from
     let left = k
+    while left >= 8 && i + 8 <= n {
+        let c = starts_in(std.bytes.load_u64_le(b, i))
+        left = left - c
+        i = i + 8
+    }
+    // The last character may go on.
+    if i > from { while i < n && b[i] & 192 == 128 { i = i + 1 } }
     while left > 0 && i < n {
         let c = b[i]
         i = i + (if c < 128 { 1u64 } else if c < 224 { 2 } else if c < 240 { 3 } else { 4 })

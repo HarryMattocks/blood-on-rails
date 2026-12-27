@@ -388,6 +388,18 @@ fn Vm.delete_in(mut vm: Vm, v: u64, a: Args) -> bool needs { Os } fails { Rb } {
     if a.n == 0 { vm.raise("ArgumentError", "wrong number of arguments (given 0, expected 1+)")? }
     let (set, e) = vm.char_set(v, a)?
     if vm.strs[slot(v)].frozen { let _ = vm.frozen_error(v)? }
+    if vm.bytewise(v) && vm.str_state(v) != S_BROKEN {
+        let b = vm.strs[slot(v)].b.clone()
+        let k: u64 = 0
+        for i in 0..b.len() { let c = b[i]; if !set.low[c.to_u64()] { b[k] = c; k = k + 1 } }
+        if k == b.len() { return false }
+        b.truncate(k)
+        let state = vm.str_state(v)
+        vm.str_writable(v)?
+        vm.strs[slot(v)].b = move b
+        vm.strs[slot(v)].state = if state == S_ASCII { state } else { 0 }
+        return true
+    }
     let out: Vec<u8> = []
     let i: u64 = 0
     while i < vm.strs[slot(v)].b.len() {
@@ -410,11 +422,23 @@ fn Vm.squeeze_in(mut vm: Vm, v: u64, a: Args) -> bool needs { Os } fails { Rb } 
     let single = vm.bytewise(v)
     for i in 0..a.n { if !vm.bytewise(vm.st[a.at + 1 + i]) { single = false } }
     if vm.strs[slot(v)].frozen { let _ = vm.frozen_error(v)? }
+    if single {
+        let b = vm.strs[slot(v)].b.clone()
+        let k: u64 = 0
+        for i in 0..b.len() { let c = b[i]; if i == 0 || c != b[k - 1] || !set.low[c.to_u64()] { b[k] = c; k = k + 1 } }
+        if k == b.len() { return false }
+        b.truncate(k)
+        let state = vm.str_state(v)
+        vm.str_writable(v)?
+        vm.strs[slot(v)].b = move b
+        vm.strs[slot(v)].state = if state == S_ASCII { state } else { 0 }
+        return true
+    }
     let out: Vec<u8> = []
     let last: u32 = 4294967295
     let i: u64 = 0
     while i < vm.strs[slot(v)].b.len() {
-        let (c, n) = if single { (vm.strs[slot(v)].b[i].to_u32(), 1u64) } else { vm.code_at(v, i, e)? }
+        let (c, n) = vm.code_at(v, i, e)?
         if c != last || !set.has(c) { out.push_bytes(vm.strs[slot(v)].b[i..i + n]); last = c }
         i = i + n
     }
@@ -434,6 +458,10 @@ fn str_count(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let (set, e) = vm.char_set(v, a)?
     let hits: i64 = 0
     let i: u64 = 0
+    if vm.bytewise(v) && vm.str_state(v) != S_BROKEN {
+        for c in vm.strs[slot(v)].b { if set.low[c.to_u64()] { hits = hits + 1 } }
+        return int(hits)
+    }
     while i < vm.strs[slot(v)].b.len() { let (c, n) = vm.code_at(v, i, e)?; if set.has(c) { hits = hits + 1 }; i = i + n }
     int(hits)
 }
@@ -471,17 +499,26 @@ fn Vm.tr_in(mut vm: Vm, v: u64, a: Args, squeeze: bool) -> bool needs { Os } fai
     let far = false
     for (_, hi) in from { if hi > 255 { far = true } }
     let single = !squeeze && vm.bytewise(v) && (enc_single(e) || (!far && !wide))
+    if single {
+        // CRuby writes only the low byte of a wider character here.
+        let b = vm.strs[slot(v)].b.clone()
+        let changed = false
+        for i in 0..b.len() { let r = low[b[i].to_u64()]; if r != NO_CODE { b[i] = (r & 255).to_u8(); changed = true } }
+        if !changed { return false }
+        vm.str_writable(v)?
+        vm.strs[slot(v)].b = move b
+        vm.strs[slot(v)].enc = e
+        return true
+    }
     let out: Vec<u8> = Vec.with_capacity<u8>(vm.strs[slot(v)].b.len())
     let changed = false
     let save = NO_CODE
     let i: u64 = 0
     while i < vm.strs[slot(v)].b.len() {
-        let (c, n) = if single { (vm.strs[slot(v)].b[i].to_u32(), 1u64) } else { vm.code_at(v, i, e1)? }
+        let (c, n) = vm.code_at(v, i, e1)?
         let r = if c < 256 { low[c.to_u64()] } else if caret > 0 { if in_ranges(from, c) || (squeeze && !far) { NO_CODE } else { last } } else { high.lookup(c) ?? NO_CODE }
         if r == NO_CODE { out.push_bytes(vm.strs[slot(v)].b[i..i + n]); save = NO_CODE } else {
-            // CRuby writes only the low byte of a wider character here.
-            if single { out.push((r & 255).to_u8()); changed = true }
-            else if !squeeze || save != r { let _ = enc_push(e, r, mut out); changed = true }
+            if !squeeze || save != r { let _ = enc_push(e, r, mut out); changed = true }
             save = r
         }
         i = i + n
@@ -664,6 +701,33 @@ fn Vm.case_options(mut vm: Vm, a: Args, flags: u32) -> u32 needs { Os } fails { 
     if flags & (C_UP | C_DOWN) != C_DOWN { vm.raise("ArgumentError", "option :fold only allowed for downcasing")? }
     flags ^ (C_FOLD | C_DOWN)
 }
+/// Change the case of ASCII letters from byte `from`: small ones to capitals, the other way round, or both.
+fn flip_case(mut b: Vec<u8>, from: u64, up: bool, down: bool) -> bool {
+    let changed = false
+    let ones: u64 = 72340172838076673
+    let tops = ones << 7
+    let n = b.len()
+    let i = from
+    while i < n {
+        if i + 8 <= n {
+            let w = std.bytes.load_u64_le(b, i)
+            if w & tops == 0 {
+                // The top bit of each byte tells whether it is a letter to change.
+                let small = if up { (w + ones * 31) ^ (w + ones * 5) } else { 0 }
+                let big = if down { (w + ones * 63) ^ (w + ones * 37) } else { 0 }
+                let hit = (small | big) & tops
+                if hit != 0 { b.put_u64_le(i, w ^ hit >> 2); changed = true }
+                i = i + 8
+                continue
+            }
+        }
+        let c = b[i]
+        let r = if up && c >= 'a' && c <= 'z' { ascii_up(c) } else if down { if c >= 'A' && c <= 'Z' { ascii_down(c) } else { c } } else { c }
+        if r != c { b[i] = r; changed = true }
+        i = i + 1
+    }
+    changed
+}
 /// A string with its case changed, and whether that changed anything.
 fn Vm.recased(mut vm: Vm, v: u64, given: u32) -> (u64, bool) needs { Os } fails { Rb } {
     let e = vm.strs[slot(v)].enc
@@ -675,13 +739,10 @@ fn Vm.recased(mut vm: Vm, v: u64, given: u32) -> (u64, bool) needs { Os } fails 
     if (flags & C_ASCII != 0 && (e == UTF8 || enc_single(e)) && !strict) || (flags & C_TURKISH == 0 && state == S_ASCII) {
         let b = vm.strs[slot(v)].b.clone()
         let changed = false
-        for i in 0..b.len() {
-            let c = b[i]
-            let r = if flags & C_TITLE != 0 { if i == 0 { ascii_up(c) } else { ascii_down(c) } }
-                else if flags & (C_UP | C_DOWN) == C_UP | C_DOWN { if c >= 'a' && c <= 'z' { ascii_up(c) } else { ascii_down(c) } }
-                else if flags & C_UP != 0 { ascii_up(c) } else { ascii_down(c) }
-            if r != c { b[i] = r; changed = true }
-        }
+        if flags & C_TITLE != 0 {
+            if b.len() > 0 && ascii_up(b[0]) != b[0] { b[0] = ascii_up(b[0]); changed = true }
+            if flip_case(mut b, 1, false, true) { changed = true }
+        } else { changed = flip_case(mut b, 0, flags & C_UP != 0, flags & C_DOWN != 0) }
         let r = vm.str_with(move b, e)
         vm.strs[slot(r)].state = state
         return (r, changed)
