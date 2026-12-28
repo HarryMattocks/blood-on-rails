@@ -161,7 +161,9 @@ pub fn Vm.go_strand_end(mut vm: Vm) needs { Os } {
     let ti = vm.frames.len() - 1
     let f = vm.frames[ti]
     vm.frames.truncate(ti)
-    if f.env != NIL { vm.env_done(f.env) }
+    // Its variables go back to be used again. A block made in this frame may still be held, and would name them:
+    // the frame is over, so nothing is held any more, as between frames in the old loop.
+    if f.env != NIL { vm.env_done(f.env); vm.heap.held.truncate(vm.heap.floor) }
     vm.go.s.mat_fp = fp - REC
     let at = vm.go.st + (f.base - f.drop).to_u64() * 8
     vm.sw(at, if f.flags & F_NEW != 0 { f.me } else { v })
@@ -341,7 +343,9 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
         return 3
     }
     if len + 1 == n && fp > vm.go.s.entry_fp {
-        // The frame is gone (a `leave` or a jump out that the old loop did): its caller goes on.
+        // The frame is gone (a `leave` or a jump out that the old loop did): its caller goes on. Nothing is held
+        // between frames; what the frame gave back is on the stack.
+        vm.heap.held.truncate(vm.heap.floor)
         vm.go.s.mat_fp = fp - REC
         let clp = vm.go_lp(len - 1)
         if clp != vm.fr(fp - REC + 8) { vm.fw(fp - REC + 8, clp); vm.fw(fp - REC + 40, vm.go_sixth(vm.frames[len - 1])) }

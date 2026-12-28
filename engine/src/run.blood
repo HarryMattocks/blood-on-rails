@@ -2655,10 +2655,14 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
     while vm.frames.len() > stop {
         // The new loop asked for one instruction (`Vm.go_old`), and it has been done.
         if vm.go.s.one == 2 { vm.go.s.one = 0; return }
-        // Between instructions nothing is held by the engine itself. One instruction done for the new loop is not
-        // such a place: what the instructions before it made may be on its way from the stack into a built-in.
-        if vm.go.s.one == 0 { vm.heap.held.truncate(vm.heap.floor) }
-        if vm.heap.born >= vm.heap.limit { vm.collect(); vm.let_go(); if vm.weak.due.len() > 0 { vm.finish()? } }
+        // Between frames nothing is held by the engine itself. One instruction done for the new loop is not such a
+        // place: a built-in that takes a value off the stack and then calls Ruby counts on what the instructions
+        // before it made still being held, as it is in this loop for as long as it stays in one frame. The new loop
+        // has its own places for letting go and for collections (`Vm.go_poll`, `Vm.go_leave_cold`).
+        if vm.go.s.one == 0 {
+            vm.heap.held.truncate(vm.heap.floor)
+            if vm.heap.born >= vm.heap.limit { vm.collect(); vm.let_go(); if vm.weak.due.len() > 0 { vm.finish()? } }
+        }
         let fi = vm.frames.len() - 1
         let f = vm.frames[fi]
         let s = f.iseq.to_u64()
