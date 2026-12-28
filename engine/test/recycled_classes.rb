@@ -24,3 +24,8 @@ p wrong
   GC.start
 end
 p wrong
+# A string class with its own initialize_copy: a clone starts empty, and no other string is touched by that.
+class Own < String; attr_reader :ivar; def initialize(o) = (super; @ivar = 1); def initialize_copy(o) = ($r = object_id); end
+keep = Array.new(300) { |i| "text #{i}".freeze }
+2000.times { |i| o = Own.new("string"); c = o.clone; wrong += 1 if $r != c.object_id || c.ivar != 1 || c != "" || o != "string" }
+p wrong, keep.each_with_index.count { |s, i| s != "text #{i}" }

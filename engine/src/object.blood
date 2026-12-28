@@ -583,7 +583,7 @@ fn Vm.do_copy(mut vm: Vm, v: u64, cloning: bool) -> u64 needs { Os } fails { Rb 
         if vm.find_cached(vm.class_of(v), fill) >= vm.fast.boot {
             match kind(r) {
                 K_ARRAY => { vm.arr_clear_vec(slot(r)) },
-                K_STR => { vm.str_writable(slot(r))?; vm.strs[slot(r)].b = [] },
+                K_STR => { vm.str_writable(r)?; vm.strs[slot(r)].b = [] },
                 _ => { let c = vm.hshs[slot(r)].cls; r = vm.hash_new(); vm.hshs[slot(r)].cls = c; vm.copy_ivars(v, r) },
             }
         }
