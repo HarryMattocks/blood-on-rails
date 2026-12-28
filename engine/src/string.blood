@@ -304,9 +304,25 @@ pub fn Vm.str_add(mut vm: Vm, x: u64, y: u64) needs { Os } fails { Rb } {
     let j = slot(y)
     let p = vm.strs[i].enc
     let q = vm.strs[j].enc
+    let ylen = vm.strs[j].b.len()
+    if p == q && i != j {
+        if ylen == 0 { return }
+        let was = vm.strs[i].state
+        let ys = vm.strs[j].state
+        let state: u8 = if vm.strs[i].b.len() == 0 { ys }
+            else if was == S_ASCII && ys == S_ASCII { S_ASCII }
+            else if (was == S_ASCII || was == S_VALID) && (ys == S_ASCII || ys == S_VALID) { S_VALID }
+            else if was != 0 && was != S_BROKEN { let s = vm.str_state(y); if s == S_ASCII { was } else { s } }
+            else { 0 }
+        let b = std.mem.take(mut vm.strs[i].b)
+        b.push_bytes(vm.strs[j].b)
+        vm.strs[i].b = move b
+        vm.strs[i].state = state
+        return
+    }
     let was = vm.strs[i].state
     let first = vm.strs[i].b.len() == 0
-    if vm.strs[j].b.len() == 0 && (p == q || !enc_ascii(p) || !enc_ascii(q)) { return }
+    if ylen == 0 && (p == q || !enc_ascii(p) || !enc_ascii(q)) { return }
     let enc = p
     let state: u8 = 0
     if p == q {
@@ -357,13 +373,32 @@ fn str_plus(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let x = vm.st[a.at]
     let y = vm.want_str(vm.st[a.at + 1])?
     let enc = vm.enc_same(x, y)?
-    let p = vm.strs[slot(x)].state
-    let q = vm.strs[slot(y)].state
-    let b: Vec<u8> = Vec.with_capacity<u8>(vm.strs[slot(x)].b.len() + vm.strs[slot(y)].b.len())
-    b.push_bytes(vm.strs[slot(x)].b)
-    b.push_bytes(vm.strs[slot(y)].b)
-    let r = vm.str_with(move b, enc)
-    vm.strs[slot(r)].state = if p == S_ASCII { q } else if q == S_ASCII && p == S_VALID { p } else if p == q && p == S_VALID { p } else { 0 }
+    let xi = slot(x); let yi = slot(y)
+    let p = vm.strs[xi].state
+    let q = vm.strs[yi].state
+    let state = if p == S_ASCII { q } else if q == S_ASCII && p == S_VALID { p } else if p == q && p == S_VALID { p } else { 0 }
+    let need = vm.strs[xi].b.len() + vm.strs[yi].b.len()
+    let i = vm.heap.take(K_STR)
+    if i == NONE {
+        let b: Vec<u8> = Vec.with_capacity<u8>(need)
+        b.push_bytes(vm.strs[xi].b)
+        b.push_bytes(vm.strs[yi].b)
+        vm.strs.push(Str { b: move b, enc, frozen: false, cls: 0, state })
+        vm.heap.weigh(need / 64)
+        let r = vm.heap.born_ref(K_STR, vm.strs.len() - 1)
+        vm.heap.held.push(r)
+        return r
+    }
+    let buf = std.mem.take(mut vm.strs[i].b)
+    buf.clear()
+    buf.push_bytes(vm.strs[xi].b)
+    buf.push_bytes(vm.strs[yi].b)
+    vm.strs[i].b = move buf
+    vm.strs[i].enc = enc; vm.strs[i].frozen = false; vm.strs[i].cls = 0
+    vm.strs[i].state = state; vm.strs[i].ended = false; vm.strs[i].hash = 0
+    vm.heap.weigh(need / 64)
+    let r = vm.heap.born_ref(K_STR, i)
+    vm.heap.held.push(r)
     r
 }
 /// The bytes of a character by number, raising when the encoding has none.
@@ -383,6 +418,7 @@ pub fn Vm.char_bytes(mut vm: Vm, code: u64, e: u8) -> Vec<u8> needs { Os } fails
     out
 }
 fn Vm.str_push(mut vm: Vm, x: u64, v: u64) needs { Os } fails { Rb } {
+    if kind(v) == K_STR { vm.str_writable_keep(x)?; vm.str_add(x, v)?; return }
     if kind(v) == K_BIG { vm.raise("RangeError", "bignum out of char range")? }
     if !is_int(v) { let y = vm.want_str(v)?; vm.str_writable_keep(x)?; vm.str_add(x, y)?; return }
     let n = to_int(v)
@@ -463,7 +499,12 @@ fn Vm.comparable(mut vm: Vm, x: u64, y: u64) -> bool needs { Os } {
     (s && (t || enc_ascii(q))) || (t && enc_ascii(p))
 }
 pub fn Vm.str_same(mut vm: Vm, x: u64, y: u64) -> bool needs { Os } {
-    x == y || (std.bytes.eq(vm.strs[slot(x)].b, vm.strs[slot(y)].b) && vm.comparable(x, y))
+    if x == y { return true }
+    let a = slot(x)
+    let b = slot(y)
+    if vm.strs[a].b.len() != vm.strs[b].b.len() { return false }
+    if !std.bytes.eq(vm.strs[a].b, vm.strs[b].b) { return false }
+    vm.strs[a].enc == vm.strs[b].enc || vm.comparable(x, y)
 }
 /// -1, 0 or 1.
 pub fn Vm.str_cmp(mut vm: Vm, x: u64, y: u64) -> i64 needs { Os } {
@@ -568,10 +609,25 @@ fn str_casecmp_p(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 
 /// The byte where `sub` is next found at or after byte `from`, or -1. Only whole characters count.
 pub fn Vm.find_str(mut vm: Vm, v: u64, sub: u64, from: u64) -> i64 needs { Os } fails { Rb } {
+    let vi = slot(v)
+    let si = slot(sub)
+    let ev = vm.strs[vi].enc
+    let es = vm.strs[si].enc
+    if ev == es && (ev == UTF8 || ev == ASCII || ev == BINARY) {
+        if ev == UTF8 && vm.strs[si].state != S_ASCII && vm.strs[si].state != S_VALID {
+            if vm.str_state(sub) == S_BROKEN { return -1 }
+        }
+        let b: [u8] = vm.strs[vi].b
+        let t: [u8] = vm.strs[si].b
+        if t.len() == 0 { return if from <= b.len() { from.to_i64() } else { -1 } }
+        if from + t.len() > b.len() { return -1 }
+        let at = std.bytes.find(b, from, b.len(), t)
+        return if at + t.len() > b.len() { -1 } else { at.to_i64() }
+    }
     let e = vm.enc_same(v, sub)?
     if vm.str_state(sub) == S_BROKEN { return -1 }
-    let b: [u8] = vm.strs[slot(v)].b
-    let t: [u8] = vm.strs[slot(sub)].b
+    let b: [u8] = vm.strs[vi].b
+    let t: [u8] = vm.strs[si].b
     let i = from
     while i + t.len() <= b.len() {
         if t.len() == 0 { return i.to_i64() }
@@ -721,15 +777,35 @@ fn str_include(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = v
 
 /// Whether `v` starts with `p`, and the start is whole characters.
 fn Vm.starts(mut vm: Vm, v: u64, p: u64) -> bool needs { Os } fails { Rb } {
+    let vi = slot(v); let pi = slot(p)
+    let ev = vm.strs[vi].enc; let ep = vm.strs[pi].enc
+    if ev == ep && (ev == UTF8 || ev == ASCII || ev == BINARY) {
+        let pn = vm.strs[pi].b.len()
+        let vn = vm.strs[vi].b.len()
+        if pn == 0 { return true }
+        if pn > vn { return false }
+        if !std.bytes.starts_with(vm.strs[vi].b, vm.strs[pi].b) { return false }
+        return ev != UTF8 || pn == vn || (vm.strs[vi].b[pn] & 192) != 128
+    }
     let e = vm.enc_same(v, p)?
-    let n = vm.strs[slot(p)].b.len()
-    std.bytes.starts_with(vm.strs[slot(v)].b, vm.strs[slot(p)].b) && enc_next_head(e, vm.strs[slot(v)].b, n) == n
+    let n = vm.strs[pi].b.len()
+    std.bytes.starts_with(vm.strs[vi].b, vm.strs[pi].b) && enc_next_head(e, vm.strs[vi].b, n) == n
 }
 fn Vm.ends(mut vm: Vm, v: u64, p: u64) -> bool needs { Os } fails { Rb } {
+    let vi = slot(v); let pi = slot(p)
+    let ev = vm.strs[vi].enc; let ep = vm.strs[pi].enc
+    if ev == ep && (ev == UTF8 || ev == ASCII || ev == BINARY) {
+        let pn = vm.strs[pi].b.len()
+        let vn = vm.strs[vi].b.len()
+        if pn == 0 { return true }
+        if pn > vn { return false }
+        if !std.bytes.ends_with(vm.strs[vi].b, vm.strs[pi].b) { return false }
+        return ev != UTF8 || (vm.strs[vi].b[vn - pn] & 192) != 128
+    }
     let e = vm.enc_same(v, p)?
-    if vm.strs[slot(p)].b.len() == 0 { return true }
-    if !std.bytes.ends_with(vm.strs[slot(v)].b, vm.strs[slot(p)].b) { return false }
-    enc_starts(e, vm.strs[slot(v)].b, vm.strs[slot(v)].b.len() - vm.strs[slot(p)].b.len())
+    if vm.strs[pi].b.len() == 0 { return true }
+    if !std.bytes.ends_with(vm.strs[vi].b, vm.strs[pi].b) { return false }
+    enc_starts(e, vm.strs[vi].b, vm.strs[vi].b.len() - vm.strs[pi].b.len())
 }
 /// rb: String#start_with?/-1
 fn str_starts(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {

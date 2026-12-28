@@ -743,6 +743,143 @@ fn time_strftime(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 
 // ---------- the clocks ----------
 
+fn gcd_i64(a: i64, b: i64) -> i64 {
+    let x = a
+    let y = b
+    while y != 0 { let t = x % y; x = y; y = t }
+    x
+}
+
+fn Vm.clock_in_unit(mut vm: Vm, ticks: i64, per: i64, unit: u64) -> u64 needs { Os } fails { Rb } {
+    if unit == NIL { return vm.float(ticks.to_f64() / per.to_f64()) }
+    if kind(unit) == K_SYM {
+        let name = vm.syms[slot(unit)]
+        if per == 1000000000 {
+            match name {
+                "float_second" => { return vm.float(ticks.to_f64() / 1000000000.0) },
+                "second" => { return vm.num(ticks / 1000000000) },
+                "float_millisecond" => { return vm.float(ticks.to_f64() / 1000000.0) },
+                "millisecond" => { return vm.num(ticks / 1000000) },
+                "float_microsecond" => { return vm.float(ticks.to_f64() / 1000.0) },
+                "microsecond" => { return vm.num(ticks / 1000) },
+                "nanosecond" => { return vm.num(ticks) },
+                _ => (),
+            }
+        } else {
+            let is_float = false
+            let times: i64 = 0
+            match name {
+                "float_second" => { times = 1; is_float = true },
+                "second" => { times = 1 },
+                "float_millisecond" => { times = 1000; is_float = true },
+                "millisecond" => { times = 1000 },
+                "float_microsecond" => { times = 1000000; is_float = true },
+                "microsecond" => { times = 1000000 },
+                "nanosecond" => { times = 1000000000 },
+                _ => (),
+            }
+            if times != 0 {
+                let g = gcd_i64(times, per)
+                let t2 = times / g
+                let p2 = per / g
+                if is_float { return vm.float(ticks.to_f64() * t2.to_f64() / p2.to_f64()) }
+                return vm.num(ticks * t2 / p2)
+            }
+        }
+    }
+    let s = vm.plain_text(unit)?
+    vm.raise("ArgumentError", "unexpected unit: ${vm.lossy(s)}")?
+    NIL
+}
+
+/// rb: Process.clock_gettime/-1
+fn process_clock_gettime(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arity(a, 1, 2)?
+    let clock = vm.st[a.at + 1]
+    let unit = if a.n >= 2 { vm.st[a.at + 2] } else { NIL }
+    if is_int(clock) {
+        let id = to_int(clock).to_i32()
+        let t = Timespec { sec: 0, nsec: 0 }
+        if Libc.clock_gettime(id, mut t) != 0 {
+            vm.errno(Sys.errno_of(2), "clock_gettime(${vm.inspect(clock)?})")?
+        }
+        let ticks = t.sec * 1000000000 + t.nsec
+        if unit == NIL { return vm.float(ticks.to_f64() / 1000000000.0) }
+        return vm.clock_in_unit(ticks, 1000000000, unit)?
+    }
+    if kind(clock) == K_SYM {
+        let name = vm.syms[slot(clock)]
+        let used: [i64; 18] = [0; 18]
+        match name {
+            "GETTIMEOFDAY_BASED_CLOCK_REALTIME" => {
+                let t = Timespec { sec: 0, nsec: 0 }
+                let _ = Libc.clock_gettime(0, mut t)
+                let ticks = t.sec * 1000000000 + (t.nsec - t.nsec % 1000)
+                return vm.clock_in_unit(ticks, 1000000000, unit)?
+            },
+            "TIME_BASED_CLOCK_REALTIME" => {
+                let t = Timespec { sec: 0, nsec: 0 }
+                let _ = Libc.clock_gettime(0, mut t)
+                return vm.clock_in_unit(t.sec * 1000000000, 1000000000, unit)?
+            },
+            "TIMES_BASED_CLOCK_MONOTONIC" => {
+                return vm.clock_in_unit(Libc.times(mut used), 100, unit)?
+            },
+            "GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID" => {
+                let _ = Libc.getrusage(0, mut used)
+                let ticks = ((used[0] + used[2]) * 1000000 + used[1] + used[3]) * 1000
+                return vm.clock_in_unit(ticks, 1000000000, unit)?
+            },
+            "TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID" => {
+                let _ = Libc.times(mut used)
+                return vm.clock_in_unit(used[0] + used[1], 100, unit)?
+            },
+            "CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID" => {
+                return vm.clock_in_unit(Libc.clock(), 1000000, unit)?
+            },
+            _ => {
+                vm.errno(Sys.errno_of(2), "clock_gettime(${vm.inspect(clock)?})")?
+            },
+        }
+    }
+    let id = vm.want_i32(clock)?
+    let t = Timespec { sec: 0, nsec: 0 }
+    if Libc.clock_gettime(id, mut t) != 0 {
+        vm.errno(Sys.errno_of(2), "clock_gettime(${vm.inspect(clock)?})")?
+    }
+    vm.clock_in_unit(t.sec * 1000000000 + t.nsec, 1000000000, unit)?
+}
+
+/// rb: Process.clock_getres/-1
+fn process_clock_getres(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.arity(a, 1, 2)?
+    let clock = vm.st[a.at + 1]
+    let unit = if a.n >= 2 { vm.st[a.at + 2] } else { NIL }
+    let ticks: i64 = 0
+    let per: i64 = 1000000000
+    if kind(clock) == K_SYM {
+        match vm.syms[slot(clock)] {
+            "GETTIMEOFDAY_BASED_CLOCK_REALTIME" | "GETRUSAGE_BASED_CLOCK_PROCESS_CPUTIME_ID" => { ticks = 1000; per = 1000000000 },
+            "TIME_BASED_CLOCK_REALTIME" => { ticks = 1000000000; per = 1000000000 },
+            "TIMES_BASED_CLOCK_MONOTONIC" | "TIMES_BASED_CLOCK_PROCESS_CPUTIME_ID" => { ticks = 1; per = 100 },
+            "CLOCK_BASED_CLOCK_PROCESS_CPUTIME_ID" => { ticks = 1; per = 1000000 },
+            _ => { vm.errno(Sys.errno_of(2), "clock_getres(${vm.inspect(clock)?})")? },
+        }
+    } else {
+        let id = vm.want_i32(clock)?
+        let t = Timespec { sec: 0, nsec: 0 }
+        if Libc.clock_getres(id, mut t) != 0 {
+            vm.errno(Sys.errno_of(2), "clock_getres(${vm.inspect(clock)?})")?
+        }
+        ticks = t.sec * 1000000000 + t.nsec
+        per = 1000000000
+    }
+    if kind(unit) == K_SYM && vm.syms[slot(unit)] == "hertz" {
+        return vm.float(per.to_f64() / ticks.to_f64())
+    }
+    vm.clock_in_unit(ticks, per, unit)?
+}
+
 /// A number that depends on what is asked for: [seconds, nanoseconds] of one of the system's clocks (0) or of how fine
 /// it is (1), or nil for no such clock; ticks since some time (2); the processor time used, in ticks as times() counts
 /// them (3), in microseconds from getrusage (4), or as clock() counts it (5).

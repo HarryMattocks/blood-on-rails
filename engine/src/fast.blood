@@ -1967,7 +1967,6 @@ pub const HASH_SLOW: u64 = 18446744073709551614
     }
     let buf = std.mem.take(mut vm.strs[i].b)
     buf.clear()
-    if buf.cap() < need { buf.reserve(need - buf.cap()) }
     buf.push_bytes(vm.strs[xi].b)
     buf.push_bytes(vm.strs[yi].b)
     vm.strs[i].b = move buf

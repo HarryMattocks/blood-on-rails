@@ -438,9 +438,7 @@ fn Vm.shallow(mut vm: Vm, v: u64) -> u64 {
             r
         },
         K_ARRAY => {
-            let x = vm.arrs[slot(v)].v.clone()
-            let r = vm.arr_new(move x)
-            if c != vm.c.array { vm.arrs[slot(r)].cls = c }
+            let r = vm.arr_dup_warm(slot(v), if c == vm.c.array { 0 } else { c })
             vm.copy_ivars(v, r)
             r
         },
@@ -469,10 +467,10 @@ fn Vm.shallow(mut vm: Vm, v: u64) -> u64 {
 }
 
 fn Vm.copy_object(mut vm: Vm, v: u64, cls: u32) -> u64 {
-    let r = vm.obj_new(cls)
     let from = vm.objs[slot(v)].cls
+    if from == cls { return vm.obj_dup_warm(slot(v), cls) }
+    let r = vm.obj_new(cls)
     let iv = vm.objs[slot(v)].iv.clone()
-    if from == cls { vm.obj_iv_set_vec(slot(r), move iv); return r }
     // A singleton's shape can hold more than its class's, so copy those by name.
     let si = vm.classes[from.to_u64()].shape_i
     if si != 0 {
@@ -547,9 +545,7 @@ fn Vm.copy_ivars(mut vm: Vm, from: u64, to: u64) {
     }
 }
 
-/// rb: Kernel#__copy/1
-fn obj_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let v = vm.st[a.at]
+fn Vm.do_copy(mut vm: Vm, v: u64, cloning: bool) -> u64 needs { Os } fails { Rb } {
     if kind(v) == K_CLASS {
         if slot(v).to_u32() == vm.c.basic { vm.raise("TypeError", "can't copy the root class")? }
         if vm.classes[slot(v)].single { vm.raise("TypeError", "can't copy singleton class")? }
@@ -561,11 +557,11 @@ fn obj_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     // `clone` keeps singleton methods, and a class keeps its own even through `dup`.
     let from = if kind(v) == K_CLASS { vm.classes[slot(v)].meta } else {
         let c = vm.class_of(v)
-        if vm.classes[c.to_u64()].single && (truthy(vm.st[a.at + 1]) || kind(v) == K_METHOD) { c } else { 0 }
+        if vm.classes[c.to_u64()].single && (cloning || kind(v) == K_METHOD) { c } else { 0 }
     }
     // A program's own `initialize_copy` fills in what these hold.
-    if r != v && (kind(r) == K_ARRAY || kind(r) == K_HASH || kind(r) == K_STR && truthy(vm.st[a.at + 1])) {
-        let fill = vm.intern("initialize_copy")
+    if r != v && (kind(r) == K_ARRAY || kind(r) == K_HASH || kind(r) == K_STR && cloning) {
+        let fill = if vm.fast.op_init_copy != 0 { vm.fast.op_init_copy } else { vm.intern("initialize_copy") }
         if vm.find_cached(vm.class_of(v), fill) >= vm.fast.boot {
             match kind(r) {
                 K_ARRAY => { vm.arr_clear_vec(slot(r)) },
@@ -577,6 +573,11 @@ fn obj_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if from != 0 && r != v { vm.copy_single(v, r)? }
     if kind(r) == K_CLASS { vm.fast.fresh.push(slot(r).to_u32()) }
     r
+}
+
+/// rb: Kernel#__copy/1
+fn obj_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.do_copy(vm.st[a.at], truthy(vm.st[a.at + 1]))?
 }
 
 /// Give a copy the singleton class of what it is a copy of.

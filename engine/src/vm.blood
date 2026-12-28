@@ -226,11 +226,9 @@ pub fn Vm.str_new(mut vm: Vm, b: [u8]) -> u64 {
         vm.heap.held.push(v)
         return v
     }
-    let buf = std.mem.take(mut vm.strs[i].b)
-    buf.clear()
-    buf.push_bytes(b)
-    let len = buf.len()
-    vm.strs[i].b = move buf
+    vm.strs[i].b.clear()
+    vm.strs[i].b.push_bytes(b)
+    let len = vm.strs[i].b.len()
     vm.strs[i].enc = 1; vm.strs[i].frozen = false; vm.strs[i].cls = 0
     vm.strs[i].state = 0; vm.strs[i].ended = false; vm.strs[i].hash = 0
     vm.heap.weigh(len / 64)

@@ -474,7 +474,6 @@ pub fn Vm.str_put(mut vm: Vm, move x: Str) -> u64 {
     }
     let b = std.mem.take(mut vm.strs[i].b)
     b.clear()
-    if b.cap() < size { b.reserve(size - b.cap()) }
     for k in from..n { b.push_bytes(vm.strs[slot(vm.st[k])].b) }
     vm.strs[i].b = move b
     vm.strs[i].enc = out_enc
@@ -562,6 +561,100 @@ pub fn Vm.obj_put(mut vm: Vm, move x: Obj) -> u64 {
     let v = vm.heap.born_ref(K_OBJECT, i)
     vm.heap.held.push(v)
     v
+}
+/// Duplicate an Array into a pooled warm buffer without intermediate Vec allocation.
+pub fn Vm.arr_dup_warm(mut vm: Vm, src: u64, cls: u32) -> u64 {
+    let n = vm.arrs[src].v.len()
+    let i = vm.heap.take(K_ARRAY)
+    if i == NONE {
+        let v = vm.arrs[src].v.clone()
+        vm.arrs.push(Arr { v: move v, frozen: false, cls })
+        i = vm.arrs.len() - 1
+    } else {
+        vm.arrs[i].v.clear()
+        for k in 0..n { let x = vm.arrs[src].v[k]; vm.arrs[i].v.push(x) }
+        vm.arrs[i].frozen = false
+        vm.arrs[i].cls = cls
+    }
+    vm.heap.weigh(n / 8)
+    let r = vm.heap.born_ref(K_ARRAY, i)
+    vm.heap.held.push(r)
+    r
+}
+/// Duplicate a K_OBJECT of the same class into a pooled warm buffer without intermediate Vec allocation.
+pub fn Vm.obj_dup_warm(mut vm: Vm, src: u64, cls: u32) -> u64 {
+    let n = vm.objs[src].iv.len()
+    let i = vm.heap.take(K_OBJECT)
+    if i == NONE {
+        let iv = vm.objs[src].iv.clone()
+        vm.objs.push(Obj { cls, frozen: false, iv: move iv })
+        i = vm.objs.len() - 1
+    } else {
+        vm.objs[i].cls = cls
+        vm.objs[i].frozen = false
+        vm.objs[i].iv.clear()
+        for k in 0..n { let x = vm.objs[src].iv[k]; vm.objs[i].iv.push(x) }
+    }
+    let r = vm.heap.born_ref(K_OBJECT, i)
+    vm.heap.held.push(r)
+    r
+}
+/// Duplicate a Hash into a pooled warm buffer when small (avoids 4 Vec::clone allocs and warm-buffer drops).
+pub fn Vm.hsh_dup_warm(mut vm: Vm, src: u64) -> u64 {
+    let n = vm.hshs[src].keys.len()
+    let live = vm.hshs[src].live
+    let head = vm.hshs[src].head
+    let by_id = vm.hshs[src].by_id
+    if vm.hshs[src].table.len() == 0 {
+        let i = vm.heap.take(K_HASH)
+        if i == NONE {
+            let keys = vm.hshs[src].keys.clone()
+            let vals = vm.hshs[src].vals.clone()
+            let codes = vm.hshs[src].codes.clone()
+            vm.hshs.push(Hsh { keys: move keys, vals: move vals, codes: move codes, table: [], live, preset: NIL, maker: NIL, frozen: false, cls: 0, by_id, kw: false, head })
+            i = vm.hshs.len() - 1
+        } else {
+            vm.hshs[i].keys.clear()
+            vm.hshs[i].vals.clear()
+            vm.hshs[i].codes.clear()
+            vm.hshs[i].table.clear()
+            for k in 0..n {
+                let kk = vm.hshs[src].keys[k]
+                let vv = vm.hshs[src].vals[k]
+                let cc = vm.hshs[src].codes[k]
+                vm.hshs[i].keys.push(kk)
+                vm.hshs[i].vals.push(vv)
+                vm.hshs[i].codes.push(cc)
+            }
+            vm.hshs[i].live = live
+            vm.hshs[i].head = head
+            vm.hshs[i].by_id = by_id
+            vm.hshs[i].preset = NIL
+            vm.hshs[i].maker = NIL
+            vm.hshs[i].frozen = false
+            vm.hshs[i].cls = 0
+            vm.hshs[i].kw = false
+            vm.hshs[i].walks = 0
+            vm.hshs[i].weak = 0
+        }
+        if live * 2 < n { vm.hshs[i].rebuild() }
+        vm.heap.weigh(n / 3)
+        let r = vm.heap.born_ref(K_HASH, i)
+        vm.heap.held.push(r)
+        return r
+    }
+    let keys = vm.hshs[src].keys.clone()
+    let vals = vm.hshs[src].vals.clone()
+    let codes = vm.hshs[src].codes.clone()
+    let table = vm.hshs[src].table.clone()
+    let i = vm.heap.take_cold(K_HASH)
+    let x = Hsh { keys: move keys, vals: move vals, codes: move codes, table: move table, live, preset: NIL, maker: NIL, frozen: false, cls: 0, by_id, kw: false, head }
+    if i == NONE { vm.hshs.push(move x); i = vm.hshs.len() - 1 } else { vm.hshs[i] = move x }
+    if live * 2 < n { vm.hshs[i].rebuild() }
+    vm.heap.weigh(n / 3)
+    let r = vm.heap.born_ref(K_HASH, i)
+    vm.heap.held.push(r)
+    r
 }
 pub fn Vm.rng_put(mut vm: Vm, move x: Rng) -> u64 {
     let i = vm.heap.take(K_RANGE)

@@ -432,11 +432,7 @@ fn Hsh.wipe(mut h: Hsh) {
 pub fn Vm.hash_wipe(mut vm: Vm, h: u64) { vm.hshs[slot(h)].wipe() }
 
 /// A new plain hash with the same pairs.
-pub fn Vm.hash_dup(mut vm: Vm, h: u64) -> u64 {
-    let r = vm.hash_new()
-    vm.hash_copy(r, h)
-    r
-}
+pub fn Vm.hash_dup(mut vm: Vm, h: u64) -> u64 { vm.hsh_dup_warm(slot(h)) }
 /// Give `h` the pairs of `from`, and its way of comparing keys.
 fn Vm.hash_copy(mut vm: Vm, h: u64, from: u64) {
     let s = slot(from)
