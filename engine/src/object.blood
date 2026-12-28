@@ -1635,6 +1635,15 @@ pub fn Vm.global_get(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
         vm.outside_global(id)?
     }
     let n = vm.galias.lookup(id) ?? id
+    if vm.strands.outside {
+        let s: str = vm.syms[n.to_u64()]
+        let std_i: i64 = if s == "$$stdin" { 0 } else if s == "$$stdout" || s == "$>" { 1 } else if s == "$$stderr" { 2 } else { -1 }
+        if std_i >= 0 {
+            let rc = cls_val(vm.class_named("Ractor"))
+            let mid = vm.intern("__std_get")
+            return vm.call(rc, mid, [int(std_i)], NIL)?
+        }
+    }
     if vm.capi.on && vm.capi.globals.len() > 0 { let v = vm.capi_global(n)?; if v != UNDEF { return v } }
     match vm.syms[n.to_u64()] {
         "$!" => { if id == n && vm.sym_bang == 0 { vm.sym_bang = id }; vm.current_error() },
@@ -1659,6 +1668,19 @@ pub fn Vm.global_set(mut vm: Vm, id: u32, v: u64) needs { Os } fails { Rb } {
     vm.global_epoch = vm.global_epoch + 1
     if vm.strands.outside { vm.outside_global(id)? }
     let n = vm.galias.lookup(id) ?? id
+    if vm.strands.outside {
+        let s: str = vm.syms[n.to_u64()]
+        let std_i: i64 = if s == "$$stdin" { 0 } else if s == "$$stdout" || s == "$>" { 1 } else if s == "$$stderr" { 2 } else { -1 }
+        if std_i >= 0 {
+            if std_i > 0 && vm.find(vm.class_of(v), vm.io.write, 0) == 0 {
+                vm.raise("TypeError", "$s must have write method, ${vm.class_name(vm.real_class(v))} given")?
+            }
+            let rc = cls_val(vm.class_named("Ractor"))
+            let mid = vm.intern("__std_set")
+            let _ = vm.call(rc, mid, [int(std_i), v], NIL)?
+            return
+        }
+    }
     if vm.capi.on && vm.capi_global_set(n, v)? { return }
     match vm.syms[n.to_u64()] {
         "$~" => {

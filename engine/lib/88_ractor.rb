@@ -40,6 +40,7 @@ class Ractor
           uplevel: 0, category: :experimental)
       end
       name = String.__given(name) unless name.nil?
+      ($stdout.flush rescue nil)
       from = Thread::Backtrace.__locations(__trace)[0]
       made = __blank
       made.__begin("#{from.path}:#{from.lineno}", name, args, __isolated(block, "isolate a Proc", false))
@@ -80,6 +81,8 @@ class Ractor
     # Whether there was ever more than one, and whether this is the main one.
     def __several? = @__last > 1
     def __here_only? = Thread.current.__ractor.nil?
+    def __std_get(idx) = current.__ractor_std_get(idx)
+    def __std_set(idx, val) = current.__ractor_std_set(idx, val)
 
     # ---------- shareable objects ----------
 
@@ -140,6 +143,7 @@ class Ractor
     def __copied(obj, seen, how)
       return obj if __all_shareable?(obj, {}.compare_by_identity)
       return seen[obj] if seen.key?(obj)
+      raise TypeError, "can not #{how} #{obj.class} object" if NameError === obj
 
       copy = Proc === obj || Method === obj ? nil : obj.clone(freeze: false)
       raise Error, "can not #{how} #{obj.class} object." unless copy && __sharable_kind?(obj)
@@ -260,6 +264,16 @@ class Ractor
     @__locals[__local_key(key)] = value
   end
 
+  def __ractor_std_get(idx)
+    @__stdio ||= [nil, nil, nil]
+    @__stdio[idx] ||= IO.__wrap_std(idx)
+  end
+
+  def __ractor_std_set(idx, val)
+    @__stdio ||= [nil, nil, nil]
+    @__stdio[idx] = val
+  end
+
   def send(obj, move: false)
     obj = Ractor.__given_over(obj, move)
     LOCK__.synchronize do
@@ -325,6 +339,8 @@ class Ractor
   end
 
   def __finish(entry)
+    (@__stdio[1].flush rescue nil) if @__stdio && @__stdio[1]
+    (@__stdio[2].flush rescue nil) if @__stdio && @__stdio[2]
     LOCK__.synchronize do
       @__no_more = true
       @__state = "terminated"

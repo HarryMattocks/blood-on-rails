@@ -1806,7 +1806,7 @@ pub const HASH_SLOW: u64 = 18446744073709551614
             mf.a = d.a
         },
         .Proc => {
-            if kind(d.val) == K_PROC {
+            if !vm.strands.sides && kind(d.val) == K_PROC {
                 let pi = slot(d.val)
                 let p = vm.prcs[pi]
                 if p.native == 0 {
@@ -2568,7 +2568,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
             }
         },
         .Proc => {
-            if kind(d.val) == K_PROC {
+            if !vm.strands.sides && kind(d.val) == K_PROC {
                 let p = vm.prcs[slot(d.val)]
                 if p.native == 0 {
                     let cs = vm.iseq(p.iseq)

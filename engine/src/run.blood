@@ -653,7 +653,12 @@ pub fn Vm.apply(mut vm: Vm, m: u32, at: u64, argc: u64, kw: u64, blk: u64, flags
             vm.st.truncate(at)
             vm.push(x)
         },
-        .Proc => { vm.enter_proc(d.val, me, m, at, at + 1, argc, kw, blk, F_LAMBDA | flags, 0)? },
+        .Proc => {
+            if vm.strands.outside && vm.is_outside() && !vm.shareable(d.val)? {
+                let _ = vm.raise("RuntimeError", "defined with an un-shareable Proc in a different Ractor")?
+            }
+            vm.enter_proc(d.val, me, m, at, at + 1, argc, kw, blk, F_LAMBDA | flags, 0)?
+        },
         .Gone => (),
     }
 }

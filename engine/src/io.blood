@@ -1108,11 +1108,14 @@ fn io_puts_to(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.puts_to(vm.st[a.at + 1], items)?
     NIL
 }
+fn Vm.cur_stdout(mut vm: Vm) -> u64 needs { Os } fails { Rb } {
+    if vm.strands.outside { let id = vm.intern("$$stdout"); vm.global_get(id)? } else { vm.global_plain("$$stdout") }
+}
 /// rb: -Kernel#puts/-1 Kernel.puts/-1
 fn k_puts(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.poked(true)?
     let items: Vec<u64> = vm.st[a.at + 1..a.at + 1 + a.n].to_vec()
-    let out = vm.global_plain("$$stdout")
+    let out = vm.cur_stdout()?
     if vm.io_plain(out) && vm.st[a.at] == vm.main { vm.puts_to(out, items)?; return NIL }
     let id = vm.intern("puts")
     if vm.st[a.at] == out { vm.puts_to(out, items)?; return NIL }
@@ -1134,10 +1137,10 @@ fn Vm.p_all(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let t = vm.call(x, vm.n.inspect, [], NIL)?
         let s = if kind(t) == K_STR { t } else { vm.text(vm.any_to_s(t)) }
         let nl = vm.newline()
-        let out = vm.global_plain("$$stdout")
+        let out = vm.cur_stdout()?
         vm.write_to(out, [s, nl])?
     }
-    let out = vm.global_plain("$$stdout")
+    let out = vm.cur_stdout()?
     if kind(out) == K_OBJECT && vm.is_a(out, vm.io.io) { let f = vm.io_at(vm.io_out(out)); if f != NONE && vm.io.files[f].fd >= 0 && vm.io.files[f].mode & M_WRITE != 0 { vm.io_flush_or(f, "rb_io_flush_raw")? } }
     if items.len() == 0 { NIL } else if items.len() == 1 { items[0] } else { vm.arr_new(move items) }
 }
@@ -1990,6 +1993,19 @@ fn io_standard(mut vm: Vm, a: Args) -> u64 needs { Os } {
     vm.io.stdout = out[1]
     vm.io.stderr = out[2]
     vm.arr_new(move out)
+}
+/// Fresh non-autoclose IO wrapper for standard descriptor 0, 1, or 2 (per-Ractor $stdin/$stdout/$stderr).
+/// rb: IO.__wrap_std/1
+fn io_wrap_std(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let i = to_int(vm.st[a.at + 1]).to_u64()
+    let names: [str; 3] = ["<STDIN>", "<STDOUT>", "<STDERR>"]
+    let v = vm.obj_new(vm.io.io)
+    let f = vm.io_new(v, i.to_i32(), if i == 0 { M_READ | M_KEEP } else if i == 1 { M_WRITE | M_KEEP | M_SIGNAL } else { M_WRITE | M_KEEP | M_SYNC })
+    let p = vm.text(names[i])
+    vm.strs[slot(p)].frozen = true
+    vm.iv_put(v, vm.io.at_path, p)
+    vm.io_check_tty(f)
+    v
 }
 /// rb: IO.__pipe/0
 fn io_pipe(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
