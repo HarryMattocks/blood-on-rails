@@ -30,13 +30,23 @@ namespace rb
 @inline pub fn Vm.go_bases(mut vm: Vm) needs { Os } {
     if vm.go.seen != vm.go.gen || vm.st.cap() != vm.go.st_cap || vm.fast.code.cap() != vm.go.code_cap || vm.sites.cap() != vm.go.sites_cap
         || vm.lits.cap() != vm.go.lits_cap || vm.go.s.fr_base == 0 { vm.go_bases_take() }
+    vm.go_lims()
+}
+/// After something that may have added code, sites or literals (a method's code is unpacked when it is first called):
+/// take the bases again. True when one of them moved, and no address the loop holds is good any more.
+@inline(never) pub fn Vm.go_rebase(mut vm: Vm) -> bool needs { Os } {
+    let at = (vm.go.st, vm.go.code, vm.go.sites, vm.go.lits)
+    vm.go_bases()
+    vm.go.st != at.0 || vm.go.code != at.1 || vm.go.sites != at.2 || vm.go.lits != at.3
 }
 @inline(never) fn Vm.go_bases_take(mut vm: Vm) needs { Os } {
-    // Reserved once: the main strand's stack 64 MB, any other 4 MB; the code 64 MB; the sites 128 MB. Untouched pages cost nothing.
+    // Reserved once: the main strand's stack 64 MB, any other 4 MB; the code 64 MB; the sites 128 MB; the literals 32 MB.
+    // Untouched pages cost nothing.
     let want: u64 = if vm.strands.now == 0 { 8388608 } else { 524288 }
     if vm.st.cap() < want { vm.st.reserve(want) }
     if vm.fast.code.cap() < 67108864 { vm.fast.code.reserve(67108864) }
     if vm.sites.cap() < 2097152 { vm.sites.reserve(2097152) }
+    if vm.lits.cap() < 4194304 { vm.lits.reserve(4194304) }
     vm.go.st = Mem.at64(vm.st)
     vm.go.st_cap = vm.st.cap()
     vm.go.st_lim = vm.go.st + vm.go.st_cap * 8
@@ -76,8 +86,9 @@ pub fn Vm.go_strand_end(mut vm: Vm) needs { Os } {
 }
 
 @inline @overflow(wrap) fn Vm.go_cbase(vm: Vm, fi: u64) -> u64 {
-    let f = vm.frames[fi]
-    vm.go.code + (if f.cbase != 0 { f.cbase.to_u64() } else { vm.iseqs[f.iseq.to_u64()].code_at.to_u64() }) * 4
+    // Field by field: a copy of the whole frame would go through the machine stack.
+    let cb = vm.frames[fi].cbase
+    vm.go.code + (if cb != 0 { cb.to_u64() } else { vm.iseqs[vm.frames[fi].iseq.to_u64()].code_at.to_u64() }) * 4
 }
 
 /// Give every record up to `fp` its interpreter frame, and the frame on top its pc. Returns that frame's place.
@@ -86,7 +97,7 @@ pub fn Vm.go_strand_end(mut vm: Vm) needs { Os } {
     while p <= fp {
         // The frame below goes on where this one returns to.
         let ci = vm.frames.len() - 1
-        vm.frames[ci].pc = ((vm.fr(p) - vm.go_cbase(ci)) >> 2).to_u32()
+        vm.frames[ci].pc = ((vm.fr(p) - vm.fr(p - REC + 48)) >> 2).to_u32()
         let w3 = vm.fr(p + 24)
         let w4 = vm.fr(p + 32)
         let iseq = (w3 & 4294967295).to_u32()
@@ -95,19 +106,21 @@ pub fn Vm.go_strand_end(mut vm: Vm) needs { Os } {
         let serial = vm.next_serial()
         let cbase = vm.iseqs[iseq.to_u64()].code_at
         if (w4 >> 32) & G_PROC != 0 {
-            let d = vm.prcs[w4 & 4294967295]
+            let pi = w4 & 4294967295
+            let fh = vm.prcs[pi].fast_home
             vm.frames.push(Frame {
-                iseq, pc: 0, base: (ep + nloc).to_u32(), me: vm.fr(p + 16), env: NIL, meth: d.meth, cref: (w3 >> 32).to_u32(),
-                serial, home: if d.fast_home != 0 { d.fast_home } else { serial }, flags: F_BLOCK | if d.lambda { F_LAMBDA } else { 0 }, vis: 0,
-                nloc: (nloc + 2).to_u16(), err: NIL, up: d.env, blk: NIL, ep: ep.to_u32(),
+                iseq, pc: 0, base: (ep + nloc).to_u32(), me: vm.fr(p + 16), env: NIL, meth: vm.prcs[pi].meth, cref: (w3 >> 32).to_u32(),
+                serial, home: if fh != 0 { fh } else { serial }, flags: F_BLOCK | if vm.prcs[pi].lambda { F_LAMBDA } else { 0 }, vis: 0,
+                nloc: (nloc + 2).to_u16(), err: NIL, up: vm.prcs[pi].env, blk: NIL, ep: ep.to_u32(),
                 drop: nloc.to_u32(), cbase,
             })
         } else if (w4 >> 32) & G_BLOCK != 0 {
-            let pf = vm.frames[w4 & 4294967295]
+            let pfi = w4 & 4294967295
+            let ph = vm.frames[pfi].home
             vm.frames.push(Frame {
-                iseq, pc: 0, base: (ep + nloc).to_u32(), me: vm.fr(p + 16), env: NIL, meth: pf.meth, cref: pf.cref,
-                serial, home: if pf.home != 0 { pf.home } else { serial }, flags: F_BLOCK, vis: 0,
-                nloc: (nloc + 2).to_u16(), err: NIL, up: if (w4 >> 32) & G_SKIP != 0 { NIL } else { pf.env }, blk: NIL, ep: ep.to_u32(),
+                iseq, pc: 0, base: (ep + nloc).to_u32(), me: vm.fr(p + 16), env: NIL, meth: vm.frames[pfi].meth, cref: vm.frames[pfi].cref,
+                serial, home: if ph != 0 { ph } else { serial }, flags: F_BLOCK, vis: 0,
+                nloc: (nloc + 2).to_u16(), err: NIL, up: if (w4 >> 32) & G_SKIP != 0 { NIL } else { vm.frames[pfi].env }, blk: NIL, ep: ep.to_u32(),
                 drop: nloc.to_u32(), cbase,
             })
         } else {
@@ -126,7 +139,7 @@ pub fn Vm.go_strand_end(mut vm: Vm) needs { Os } {
     }
     vm.go.s.mat_fp = fp
     let ti = vm.frames.len() - 1
-    vm.frames[ti].pc = ((ip - vm.go_cbase(ti)) >> 2).to_u32()
+    vm.frames[ti].pc = ((ip - vm.fr(fp + 48)) >> 2).to_u32()
     ti
 }
 
@@ -159,14 +172,15 @@ pub fn Vm.go_strand_end(mut vm: Vm) needs { Os } {
         return 0
     }
     let ti = vm.frames.len() - 1
-    let f = vm.frames[ti]
+    let env = vm.frames[ti].env
+    let at = vm.go.st + (vm.frames[ti].base - vm.frames[ti].drop).to_u64() * 8
+    let res = if vm.frames[ti].flags & F_NEW != 0 { vm.frames[ti].me } else { v }
     vm.frames.truncate(ti)
     // Its variables go back to be used again. A block made in this frame may still be held, and would name them:
     // the frame is over, so nothing is held any more, as between frames in the old loop.
-    if f.env != NIL { vm.env_done(f.env); vm.heap.held.truncate(vm.heap.floor) }
+    if env != NIL { vm.env_done(env); vm.heap.held.truncate(vm.heap.floor) }
     vm.go.s.mat_fp = fp - REC
-    let at = vm.go.st + (f.base - f.drop).to_u64() * 8
-    vm.sw(at, if f.flags & F_NEW != 0 { f.me } else { v })
+    vm.sw(at, res)
     // What ran in this frame may have put a refinement in force in the caller's scope (`using`): then the old loop goes on there.
     if vm.refined && vm.crefs[vm.frames[ti - 1].cref.to_u64()].uses != 0 { vm.go_st(at + 8); return 0 }
     // Or it moved the caller's variables to the heap (a binding, a block that outlives its call).
@@ -220,15 +234,19 @@ fn Vm.go_poll_in(mut vm: Vm, ip: u64, sp: u64, fp: u64) -> u8 needs { Os } fails
         && vm.evals.tracing.wanted == 0 && vm.evals.tracing.marked == 0 && vm.heap.born < vm.heap.limit && vm.strands.beat > 2
 }
 
-/// Run the frame at `fi`, which is on top, in the new loop.
-pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
-    vm.go_bases()
+/// The checked form's limits: what has been added since the bases were taken is in range too.
+@inline pub fn Vm.go_lims(mut vm: Vm) {
     if RAW_CHECK {
-        // What has been added since the bases were taken is in range too.
         vm.go.code_lim = vm.go.code + vm.fast.code.len()
         vm.go.sites_lim = vm.go.sites + vm.sites.len() * 64
         vm.go.lits_lim = vm.go.lits + vm.lits.len() * 8
     }
+}
+
+/// Run the frame at `fi`, which is on top, in the new loop.
+pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
+    vm.go_bases()
+    vm.go_lims()
     let f = vm.frames[fi]
     let sp = vm.go.st + vm.st.len() * 8
     if vm.go.s.fr_base == 0 || vm.go.s.fr_top + REC >= vm.go.s.fr_lim || sp + ROOM >= vm.go.st_lim { vm.go.skip = true; return }
@@ -310,7 +328,7 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
         if lp == vm.fr(fp + 8) { return 2 }
         vm.fw(fp + 8, lp)
         vm.fw(fp + 40, vm.go_sixth(vm.frames[n - 1]))
-        vm.go.t_ip = vm.go_cbase(n - 1) + vm.frames[n - 1].pc.to_u64() * 4
+        vm.go.t_ip = vm.fr(fp + 48) + vm.frames[n - 1].pc.to_u64() * 4
         vm.go.t_sp = vm.go.st + vm.st.len() * 8
         vm.go.t_lp = lp
         vm.go.t_fp = fp
@@ -319,6 +337,9 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
     }
     if len == n + 1 && vm.frames[n - 1].serial == serial {
         // A frame was pushed for the instruction: the run takes it in, with a record that has its frame already.
+        // Making the block it was given may have moved the caller's variables to the heap.
+        let clp = vm.go_lp(n - 1)
+        if clp != vm.fr(fp + 8) { vm.fw(fp + 8, clp); vm.fw(fp + 40, vm.go_sixth(vm.frames[n - 1])) }
         let f = vm.frames[n]
         let nfp = fp + REC
         let sp = vm.go.st + vm.st.len() * 8
@@ -326,7 +347,7 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
             || nfp + REC >= vm.go.s.fr_lim || sp + ROOM >= vm.go.st_lim { return 0 }
         let block = f.flags & F_BLOCK != 0
         let cb = vm.go_cbase(n)
-        vm.fw(nfp, vm.go_cbase(n - 1) + vm.frames[n - 1].pc.to_u64() * 4)
+        vm.fw(nfp, vm.fr(fp + 48) + vm.frames[n - 1].pc.to_u64() * 4)
         let nlp = vm.go_lp(n)
         vm.fw(nfp + 8, nlp)
         vm.fw(nfp + 16, f.me)
@@ -349,7 +370,7 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
         vm.go.s.mat_fp = fp - REC
         let clp = vm.go_lp(len - 1)
         if clp != vm.fr(fp - REC + 8) { vm.fw(fp - REC + 8, clp); vm.fw(fp - REC + 40, vm.go_sixth(vm.frames[len - 1])) }
-        vm.go.t_ip = vm.go_cbase(len - 1) + vm.frames[len - 1].pc.to_u64() * 4
+        vm.go.t_ip = vm.fr(fp - REC + 48) + vm.frames[len - 1].pc.to_u64() * 4
         vm.go.t_sp = vm.go.st + vm.st.len() * 8
         vm.go.t_lp = clp
         vm.go.t_fp = fp - REC
@@ -368,7 +389,8 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
         let (hit, v) = vm.hash_get_fast(slot(x), vm.sr(sp - 8), vm.fast.bop_flags)
         if hit { vm.sw(sp - 16, v); return vm.go_to(ip + 12, sp - 8, lp, fp, me) }
     }
-    vm.go_old(ip, sp, lp, fp, me)
+    vm.go.a0 = W_OP | 12 << 8
+    vm.go_slow(ip, sp, lp, fp, me)
 }
 
 /// `<<`
@@ -385,7 +407,8 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
     } else if kind(x) == K_STR && kind(y) == K_STR && vm.fast.bop_flags & BOP_STR_LTLT != 0 {
         if vm.str_ltlt_fast(x, y) { return vm.go_to(ip + 12, sp - 8, lp, fp, me) }
     }
-    vm.go_old(ip, sp, lp, fp, me)
+    vm.go.a0 = W_OP | 12 << 8
+    vm.go_slow(ip, sp, lp, fp, me)
 }
 
 /// `[]=`
@@ -408,7 +431,8 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
     } else if kind(x) == K_HASH && vm.fast.bop_flags & BOP_HSH_ASET != 0 {
         if vm.hash_set_fast(slot(x), k, val, vm.fast.bop_flags) { vm.sw(sp - 24, val); return vm.go_to(ip + 12, sp - 16, lp, fp, me) }
     }
-    vm.go_old(ip, sp, lp, fp, me)
+    vm.go.a0 = W_OP | 12 << 8
+    vm.go_slow(ip, sp, lp, fp, me)
 }
 
 /// `to_s`
@@ -418,12 +442,13 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
     if is_int(x) && b & BOP_INT_TO_S != 0 { vm.sw(sp - 8, vm.str_from_int(to_int(x))); return vm.go_to(ip + 12, sp, lp, fp, me) }
     if kind(x) == K_STR && b & BOP_STR_TO_S != 0 && vm.strs[slot(x)].cls == 0 { return vm.go_to(ip + 12, sp, lp, fp, me) }
     if kind(x) == K_SYM && b & BOP_SYM_TO_S != 0 { vm.sw(sp - 8, vm.sym_str(slot(x).to_u32())); return vm.go_to(ip + 12, sp, lp, fp, me) }
-    vm.go_old(ip, sp, lp, fp, me)
+    vm.go.a0 = W_OP | 12 << 8
+    vm.go_slow(ip, sp, lp, fp, me)
 }
 
 /// A local indexed by a literal.
 @inline(never) pub fn Vm.go_loc_aref_lit(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
-    let x = vm.sr(lp + vm.cr(ip + 4).to_u64() * 8)
+    let x = vm.vr(lp + vm.cr(ip + 4).to_u64() * 8)
     let lit_idx = vm.cr(ip + 16)
     let y = vm.literal(lit_idx)
     let b = vm.fast.bop_flags
@@ -463,12 +488,25 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
     let r = vm.go_native_in(ip, sp, fp, how, sb)
     if r == 3 { return vm.go_to(vm.go.t_ip, vm.go.t_sp, vm.go.t_lp, vm.go.t_fp, vm.go.t_me) }
     if r != 2 { return r }
-    vm.go_to(ip + (how >> 8), vm.go.st + vm.st.len() * 8, lp, fp, me)
+    vm.go_to(ip + ((how >> 8) & 255), vm.go.st + vm.st.len() * 8, lp, fp, me)
+}
+
+/// A send that is not the quick case of its function in the loop. Most of those are calls of built-ins: that first,
+/// and whatever else it is after. `vm.go.a0` and `a1` are as for `Vm.go_send_other`.
+@inline(never) @overflow(wrap) pub fn Vm.go_send_slow(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let how = vm.go.a0
+    let sb = vm.go.a1
+    let recv = vm.sr(sp - 8 - (how & 255) * 8)
+    if vm.t8(sb + 62) != FK_NATIVE || vm.t64(sb) != vm.epoch.to_u64() | vm.fast_class_of(recv).to_u64() << 32 { return vm.go_send_cold(ip, sp, lp, fp, me) }
+    let r = vm.go_native_in(ip, sp, fp, how & 65535, sb)
+    if r == 3 { return vm.go_to(vm.go.t_ip, vm.go.t_sp, vm.go.t_lp, vm.go.t_fp, vm.go.t_me) }
+    if r != 2 { return r }
+    vm.go_to(ip + ((how >> 8) & 255), vm.go.st + vm.st.len() * 8, lp, fp, me)
 }
 /// 0: the run ends; 1: something was raised; 2: the result is in place and the frame is as it was; 3: as `Vm.go_after`.
 @inline(never) @overflow(wrap) fn Vm.go_native_in(mut vm: Vm, ip: u64, sp: u64, fp: u64, how: u64, sb: u64) -> u64 needs { Os } {
     // A built-in may ask for the frames, raise, or call Ruby: all of them are where it looks.
-    let nip = ip + (how >> 8)
+    let nip = ip + ((how >> 8) & 255)
     let ti = vm.go_mat(nip, fp)
     vm.go_st(sp)
     let argc = how & 255
@@ -513,7 +551,12 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
         else if vm.sites[si].c1 == cls { poly_m = vm.sites[si].m1 }
         else { poly_m = vm.site_lookup_slow(si, cls) }
     } else {
+        // Resolving may unpack the method's code. Should that move anything, the old loop does this instruction again
+        // from the interpreter's frame, which is made first.
+        let _ = vm.go_mat(ip, fp)
+        vm.go_st(if how & 65536 != 0 { sp - 8 } else { sp })
         fk = vm.site_resolve_fast(si, recv, cls, argc)
+        if vm.go_rebase() { return 0 }
         if fk == FK_CODE || fk == FK_NATIVE || fk == FK_READER || fk == FK_TRIV_IVAR || fk == FK_TRIV_SELF { return 4 }
     }
     let nip = ip + ((how >> 8) & 255)
@@ -539,7 +582,13 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
     let b = vm.fr(fp + 40)
     let pi = slot(b)
     if vm.prcs[pi].native == 0 {
-        if vm.prcs[pi].fast_lead == -2 { vm.prc_prepare_fast(pi) }
+        if vm.prcs[pi].fast_lead == -2 {
+            // As for a send to a site that is not resolved yet.
+            let _ = vm.go_mat(ip, fp)
+            vm.go_st(sp)
+            vm.prc_prepare_fast(pi)
+            if vm.go_rebase() { return 0 }
+        }
         let d = vm.prcs[pi]
         let fl = d.fast_lead.to_i64()
         let nfp = fp + REC
@@ -576,7 +625,14 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
         let argc = vm.cr(ip + 8).to_u64()
         let meth = (w4 & 4294967295).to_u32()
         let cls = vm.class_of(me)
-        let fk = if vm.sites[si].epoch == vm.epoch && vm.sites[si].cls == cls && vm.sites[si].f_from == meth { vm.sites[si].fk } else { vm.site_resolve_super(si, cls, meth, argc) }
+        let fk = if vm.sites[si].epoch == vm.epoch && vm.sites[si].cls == cls && vm.sites[si].f_from == meth { vm.sites[si].fk } else {
+            // As for a send to a site that is not resolved yet.
+            let _ = vm.go_mat(ip, fp)
+            vm.go_st(sp)
+            let k = vm.site_resolve_super(si, cls, meth, argc)
+            if vm.go_rebase() { return 0 }
+            k
+        }
         let st = vm.sites[si]
         if fk == FK_CODE && !(vm.refined && vm.crefs[st.f_cref.to_u64()].uses != 0) {
             let at_r = sp - 8 - argc * 8
@@ -595,16 +651,17 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
             return vm.go_to(cb + st.f_pc.to_u64() * 4, at_r + 8 + (if nloc > argc { nloc } else { argc }) * 8, at_r + 8, nfp, me)
         }
     }
-    vm.go_old(ip, sp, lp, fp, me)
+    vm.go.a0 = W_SUPER_KW | 12 << 8
+    vm.go_slow(ip, sp, lp, fp, me)
 }
 
 /// Where a frame's locals are: on the stack at its `ep`, or in its environment's own buffer when they have
 /// moved to the heap. The buffer stays where it is for as long as the frame runs: nothing grows it.
-@inline(never) pub fn Vm.go_lp(mut vm: Vm, fi: u64) -> u64 needs { Os } {
-    let f = vm.frames[fi]
-    if f.env == NIL { return vm.go.st + f.ep.to_u64() * 8 }
-    if vm.envs[slot(f.env)].v.len() == 0 { return 8 }
-    Mem.at64(vm.envs[slot(f.env)].v)
+@inline pub fn Vm.go_lp(mut vm: Vm, fi: u64) -> u64 needs { Os } {
+    let e = vm.frames[fi].env
+    if e == NIL { return vm.go.st + vm.frames[fi].ep.to_u64() * 8 }
+    if vm.envs[slot(e)].v.len() == 0 { return 8 }
+    Mem.at64(vm.envs[slot(e)].v)
 }
 
 /// The sixth word of a record made from an interpreter frame: a method's block, or the scope around a block.
@@ -619,3 +676,448 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
 /// `anytostring` for what gave no string. In a function of its own: the text it makes on the way must be dropped
 /// before the loop goes on, and a drop after the last call would keep that call from being a jump.
 @inline(never) pub fn Vm.go_any_text(mut vm: Vm, v: u64) -> u64 { vm.text(vm.any_to_s(v)) }
+
+// ---------- instructions done out of line on the interpreter's frame, without the old loop ----------
+
+/// An operator's own send: its site is the first operand.
+pub const W_OP: u64 = 1
+pub const W_SEND_BLK: u64 = 2
+pub const W_SEND_AMP: u64 = 3
+/// `OP_SEND_KW`, `OP_SUPER_PLAIN`, `OP_SUPER_KW`
+pub const W_SUPER_KW: u64 = 4
+/// `send` and `invokesuper` in their general forms
+pub const W_SEND: u64 = 5
+pub const W_SUPER: u64 = 6
+
+/// Do the instruction at `ip` on the interpreter's frame. `vm.go.a0` says which kind it is (`W_*`) and, from bit 8,
+/// how many bytes long.
+@inline(never) pub fn Vm.go_slow(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let r = vm.go_slow_in(ip, sp, fp, vm.go.a0)
+    if r == 3 { return vm.go_to(vm.go.t_ip, vm.go.t_sp, vm.go.t_lp, vm.go.t_fp, vm.go.t_me) }
+    if r != 2 { return r }
+    let ti = vm.frames.len() - 1
+    vm.go_to(vm.fr(fp + 48) + vm.frames[ti].pc.to_u64() * 4, vm.go.st + vm.st.len() * 8, lp, fp, me)
+}
+/// 0: the run ends; 1: something was raised; 2 and 3: as `Vm.go_after`.
+@inline(never) @overflow(wrap) fn Vm.go_slow_in(mut vm: Vm, ip: u64, sp: u64, fp: u64, how: u64) -> u64 needs { Os } {
+    let ti = vm.go_mat(ip + (how >> 8), fp)
+    vm.go_st(sp)
+    let f = vm.frames[ti]
+    let at = (vm.go.st, vm.go.code, vm.go.sites, vm.go.lits)
+    // Whatever it starts runs above this run's records.
+    let top = vm.go.s.fr_top
+    vm.go.s.fr_top = fp + REC
+    let a = vm.cr(ip + 4)
+    let ok = try {
+        match how & 255 {
+            W_OP => { let _ = vm.op_slow(ti, a.to_u64(), f.pc, f.serial, f.env)? },
+            W_SEND_BLK => { let _ = vm.x_send_blk(ti, a.to_u64(), vm.cr(ip + 8), f.pc)? },
+            W_SEND_AMP => { let _ = vm.send_amp_step(ti, (a & 16777215).to_u64(), (a >> 24).to_u64(), f.pc, f.serial, f.env, false)? },
+            W_SUPER_KW => {
+                let cbase = if f.cbase != 0 { f.cbase.to_u64() } else { vm.iseqs[f.iseq.to_u64()].code_at.to_u64() }
+                let _ = vm.step_super_kw(ti, vm.cr(ip) & 1023, a, cbase, f.pc.to_u64() - 3, false, f.env != NIL)?
+            },
+            W_SEND => {
+                let si = a.to_u64()
+                let blk_i = vm.cr(ip + 8)
+                let quick = blk_i == 0 && vm.sites[si].flags & A_KWSPLAT != 0 && vm.sites[si].flags & (A_SPLAT | A_BLOCK | A_KW) == 0
+                if !(quick && vm.kw_hash_call_fast(si, ti, f.pc, NIL)) {
+                    vm.call_site(si, blk_i, 0)?
+                    if vm.sites[si].flags & A_TAIL != 0 { vm.tail_frame(ti, f.serial) }
+                }
+            },
+            _ => {
+                let si = a.to_u64()
+                let blk_i = vm.cr(ip + 8)
+                let quick = blk_i == 0 && vm.sites[si].flags & A_KWSPLAT != 0 && vm.sites[si].flags & (A_SPLAT | A_BLOCK | A_KW) == 0
+                let done = false
+                if quick {
+                    let blk = if f.env == NIL && f.up == NIL { f.blk } else { vm.frame_block(ti) }
+                    if blk & BLK_INLINE_BIT != 0 { blk = vm.materialize_inline_blk(blk); vm.frames[ti].blk = blk }
+                    done = vm.kw_hash_super_fast(si, ti, f.pc, blk)
+                }
+                if !done {
+                    vm.call_site(si, blk_i, 1)?
+                    if vm.sites[si].flags & A_TAIL != 0 { vm.tail_frame(ti, f.serial) }
+                }
+            },
+        }
+        true
+    } catch { Rb { .. } => false }
+    vm.go.s.fr_top = top
+    if !ok { return 1 }
+    vm.go_bases()
+    if vm.go.st != at.0 || vm.go.code != at.1 || vm.go.sites != at.2 || vm.go.lits != at.3 || !vm.go_ok() { return 0 }
+    vm.go_after(ti + 1, f.serial, fp)
+}
+
+/// A send with a literal block that the loop's own function leaves out: the block reads the variables around it, the
+/// method takes it as a value, or the target is a built-in or another kind of method.
+fn Vm.x_send_blk(mut vm: Vm, fi: u64, si: u64, blk_i: u32, next_pc: u32) -> u8 needs { Os } fails { Rb } {
+    let f = vm.frames[fi]
+    let argc = vm.sites[si].argc.to_u64()
+    let at_r = vm.st.len() - 1 - argc
+    let me = vm.st[at_r]
+    let cls = vm.fast_class_of(me)
+    let fk: u8 = FK_NONE
+    let poly_m: u32 = 0
+    if vm.sites[si].epoch == vm.epoch {
+        if vm.sites[si].cls == cls { fk = vm.sites[si].fk }
+        else if vm.sites[si].c1 == cls { poly_m = vm.sites[si].m1 }
+        else { poly_m = vm.site_lookup_slow(si, cls) }
+    } else {
+        fk = vm.site_resolve_fast(si, me, cls, argc)
+    }
+    if fk == FK_CODE && vm.frames.len() <= vm.fast.deep {
+        let cs = vm.sites[si].f_iseq
+        let bslot = vm.sites[si].f_from.to_u64()
+        let bs_p1 = vm.iseq_at[(blk_i - 1).to_u64()]
+        let no_cap = bslot == 0 && vm.iseqs[cs.to_u64()].no_capture
+        let skip_env = no_cap && bs_p1 != 0 && vm.iseqs[bs_p1.to_u64() - 1].no_outer
+        let fe: u64 = if skip_env { NIL } else { let e = vm.ensure_env(fi); vm.keep(e); e }
+        let blk: u64 = if no_cap && bs_p1 != 0 {
+            BLK_INLINE_BIT | ((blk_i.to_u64() - 1) << 32) | (fi << 9) | (if skip_env { 256u64 } else { 0u64 }) | 2u64
+        } else {
+            vm.make_blk_prc(blk_i, fe, f.me, f.meth, f.cref, f.home)
+        }
+        let nloc = vm.sites[si].f_nloc.to_u64()
+        if nloc > argc { for _ in argc..nloc { vm.st.push(NIL) } }
+        if bslot != 0 { vm.st[at_r + bslot] = blk }
+        let serial = vm.next_serial()
+        vm.frames[fi].pc = next_pc
+        vm.frames.push(Frame {
+            iseq: cs, pc: vm.sites[si].f_pc, base: (at_r + 1 + nloc).to_u32(), me, env: NIL,
+            meth: vm.sites[si].meth, cref: vm.sites[si].f_cref, serial, home: serial, flags: 0, vis: 0,
+            nloc: (nloc + 2).to_u16(), err: NIL, up: NIL, blk, ep: (at_r + 1).to_u32(),
+            drop: (1 + nloc).to_u32(), cbase: vm.sites[si].f_a,
+        })
+        return 1
+    } else if fk == FK_HASH_FETCH && argc == 1 && kind(me) == K_HASH {
+        let (st_h, hv) = vm.hash_lookup_fast(slot(me), vm.st[at_r + 1], vm.fast.bop_flags)
+        if st_h == 1 {
+            vm.st[at_r] = hv
+            vm.st.truncate(at_r + 1)
+            return 0
+        }
+    } else if fk == FK_NATIVE {
+        let fe = vm.ensure_env(fi)
+        vm.keep(fe)
+        let blk = vm.make_blk_prc(blk_i, fe, f.me, f.meth, f.cref, f.home)
+        return if vm.call_native_fast(fi, at_r, argc, blk, vm.sites[si].f_a, vm.sites[si].f_from, next_pc, f.serial, fe)? { 1 } else { 0 }
+    }
+    // Another class's method is not this one's, which may have none.
+    let m_blk = if poly_m != 0 { poly_m } else if vm.sites[si].cls == cls { vm.sites[si].meth } else { 0 }
+    vm.send_blk_mf(fi, si, argc, at_r, m_blk, blk_i, next_pc, f.serial, f.env)?
+}
+
+// ---------- more instructions whose quick cases call something ----------
+
+/// `==` and `!=` between strings and between floats; the rest is the operator's own send.
+@inline(never) pub fn Vm.go_eq(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let x = vm.sr(sp - 16)
+    let y = vm.sr(sp - 8)
+    let b = vm.fast.bop_flags
+    let op = vm.cr(ip) & 1023
+    let ne = op == OP_NEQ || op == OP_NEQ_BU
+    let res: i8 = -1
+    if kind(x) == K_STR && kind(y) == K_STR && b & (if ne { BOP_STR_NEQ } else { BOP_STR_EQ }) != 0 && vm.strs[slot(x)].cls == 0 {
+        res = if x == y || (vm.strs[slot(x)].b.len() == vm.strs[slot(y)].b.len() && vm.str_same(x, y)) { 1 } else { 0 }
+    } else if is_float(x) && is_float(y) && b & (if ne { BOP_FLT_NEQ } else { BOP_FLT_EQ }) != 0 {
+        res = if vm.to_f(x) == vm.to_f(y) { 1 } else { 0 }
+    }
+    if res >= 0 {
+        let yes = (res == 1) != ne
+        if op == OP_EQ || op == OP_NEQ { vm.sw(sp - 16, of_bool(yes)); return vm.go_to(ip + 12, sp - 8, lp, fp, me) }
+        if op == OP_EQ_BU || op == OP_NEQ_BU {
+            if yes { return vm.go_to(ip + 20, sp - 16, lp, fp, me) }
+            let to = vm.fr(fp + 48) + vm.cr(ip + 8).to_u64() * 4
+            if to > ip { return vm.go_to(to, sp - 16, lp, fp, me) }
+        }
+        // A jump back has its safepoint in the branch that follows, as it was written.
+        vm.sw(sp - 16, of_bool((res == 1) != (op == OP_NEQ_BU)))
+        return vm.go_to(ip + 12, sp - 8, lp, fp, me)
+    }
+    vm.go.a0 = W_OP | 12 << 8
+    vm.go_slow(ip, sp, lp, fp, me)
+}
+
+/// An instance variable that the site's two classes do not cover.
+@inline(never) pub fn Vm.go_ivar(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    if vm.strands.outside { return vm.go_old(ip, sp, lp, fp, me) }
+    let ci = vm.cr(ip + 4).to_u64()
+    if me & 255 == 20 && vm.objs[me >> 8].cls == vm.fast.iv_caches[ci].c1 {
+        let idx = vm.fast.iv_caches[ci].s1.to_u64()
+        let w = if idx < vm.objs[me >> 8].iv.len() { vm.objs[me >> 8].iv[idx] } else { UNDEF }
+        vm.sw(sp, if w == UNDEF { NIL } else { w })
+        return vm.go_to(ip + 8, sp + 8, lp, fp, me)
+    }
+    let v = if me & 255 == 20 { vm.iv_get_miss(ci, me >> 8, vm.objs[me >> 8].cls) }
+        else if me & 255 == 24 { vm.civ_get((me >> 8).to_u32(), vm.fast.iv_caches[ci].name) }
+        else { vm.iv_get(me, vm.fast.iv_caches[ci].name) }
+    vm.sw(sp, if v == UNDEF { NIL } else { v })
+    vm.go_to(ip + 8, sp + 8, lp, fp, me)
+}
+
+@inline(never) pub fn Vm.go_ivar_set(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    if me & 255 == 20 && !vm.objs[me >> 8].frozen && !vm.strands.outside {
+        let oi = me >> 8
+        let cls = vm.objs[oi].cls
+        let ci = vm.cr(ip + 4).to_u64()
+        let ic = vm.fast.iv_caches[ci]
+        let v = vm.sr(sp - 8)
+        if cls == ic.c0 { vm.obj_iv_set(oi, ic.s0.to_u64(), v) }
+        else if cls == ic.c1 { vm.obj_iv_set(oi, ic.s1.to_u64(), v) }
+        else { vm.iv_set_miss(ci, oi, cls, v) }
+        return vm.go_to(ip + 8, sp - 8, lp, fp, me)
+    }
+    vm.go_old(ip, sp, lp, fp, me)
+}
+
+/// A store to a local of a frame whose variables are on the heap: the collector hears of it.
+@inline(never) @overflow(wrap) pub fn Vm.go_setloc_heap(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let a = vm.cr(ip + 4).to_u64()
+    let idx = if vm.cr(ip) & 1023 == OP_SETLOC0 { a } else { vm.iseqs[vm.fr(fp + 24) & 4294967295].locals.to_u64() + 2 - a }
+    // Such a frame has its interpreter frame, and is on top.
+    let e = slot(vm.frames[vm.frames.len() - 1].env)
+    if RAW_CHECK { assert vm.go.s.mat_fp == fp && Mem.at64(vm.envs[e].v) == lp }
+    vm.env_set(e, idx, vm.sr(sp - 8))
+    vm.go_to(ip + 12, sp - 8, lp, fp, me)
+}
+
+/// A store to a local of the scope around a block.
+@inline(never) pub fn Vm.go_setloc1(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let up = vm.fr(fp + 40)
+    if (vm.fr(fp + 32) >> 32) & G_BLOCK != 0 && up != UNDEF && up != NIL {
+        let e = slot(up)
+        vm.env_set(e, vm.envs[e].v.len() + 2 - vm.cr(ip + 4).to_u64(), vm.sr(sp - 8))
+        return vm.go_to(ip + 12, sp - 8, lp, fp, me)
+    }
+    vm.go_old(ip, sp, lp, fp, me)
+}
+
+/// A hash's pair at a place, as an array of two.
+@inline(never) pub fn Vm.go_hsh_pair(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let x = vm.sr(sp - 16)
+    let y = vm.sr(sp - 8)
+    if kind(x) == K_HASH && is_int(y) {
+        let hi = slot(x)
+        let i = to_int(y).to_u64()
+        vm.sw(sp - 16, if i < vm.hshs[hi].keys.len() { vm.arr_pair_st(vm.hshs[hi].keys[i], vm.hshs[hi].vals[i]) } else { NIL })
+        return vm.go_to(ip + 12, sp - 8, lp, fp, me)
+    }
+    vm.go.a0 = W_OP | 12 << 8
+    vm.go_slow(ip, sp, lp, fp, me)
+}
+
+// ---------- instructions that call something in the middle: whole, in functions of their own ----------
+
+/// A send whose target is neither a method in Ruby nor a built-in: the small kinds here, as the old loop has them in
+/// its own arm, the rest in `Vm.go_send_other`. `vm.go.a0` and `a1` are as for that one.
+@inline(never) @overflow(wrap) pub fn Vm.go_send_small(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    // The work is in a function of its own, so that going on is the last thing this one does, and a jump.
+    let at_r = sp - 8 - (vm.go.a0 & 255) * 8
+    let res = vm.go_send_small_in(at_r, fp)
+    if res != UNDEF { vm.sw(at_r, res); return vm.go_to(ip + ((vm.go.a0 >> 8) & 255), at_r + 8, lp, fp, me) }
+    vm.go_send_other(ip, sp, lp, fp, me)
+}
+/// What the send gives, or UNDEF when it is not one of the small kinds.
+@inline(never) @overflow(wrap) fn Vm.go_send_small_in(mut vm: Vm, at_r: u64, fp: u64) -> u64 needs { Os } {
+    let argc = vm.go.a0 & 255
+    let recv = vm.sr(at_r)
+    let si = (vm.go.a1 - vm.go.sites) >> 6
+    let cls = vm.fast_class_of(recv)
+    if vm.sites[si].epoch == vm.epoch && vm.sites[si].cls == cls {
+        let fk = vm.sites[si].fk
+        let a1 = if argc >= 1 { vm.sr(at_r + 8) } else { NIL }
+        let res = UNDEF
+        if fk == FK_READER { res = vm.site_reader(si, recv, vm.sites[si].f_a) }
+        else if fk == FK_TRIV_IVAR { res = vm.triv_ivar(vm.sites[si].f_a.to_u64(), recv) }
+        else if fk == FK_TRIV_SELF { res = recv }
+        else if fk == FK_TRIV_CONST { let la = vm.sites[si].f_a; res = if la == TRIV_NIL_LIT { NIL } else { vm.literal(la) } }
+        else if fk == FK_TRIV_ARG0 { res = a1 }
+        else if fk == FK_CLASS { res = cls_val(if !vm.classes[cls.to_u64()].single { cls } else { vm.real_class(recv) }) }
+        else if fk == FK_THREAD_CUR { res = vm.strands.threads[vm.strands.thread.to_u64()].obj }
+        else if fk == FK_MOD_EQQ && kind(recv) == K_CLASS { res = of_bool(vm.is_a(a1, slot(recv).to_u32())) }
+        else if fk == FK_IS_A && kind(a1) == K_CLASS { res = of_bool(vm.is_a(recv, slot(a1).to_u32())) }
+        else if fk == FK_HASH_KEY && kind(recv) == K_HASH {
+            let (st_h, _) = vm.hash_lookup_fast(slot(recv), a1, vm.fast.bop_flags)
+            if st_h != 2 { res = of_bool(st_h == 1) }
+        } else if fk == FK_HASH_FETCH && kind(recv) == K_HASH {
+            let (st_h, hv) = vm.hash_lookup_fast(slot(recv), a1, vm.fast.bop_flags)
+            if st_h == 1 { res = hv } else if st_h == 0 && argc == 2 { res = vm.sr(at_r + 16) }
+        } else if fk == FK_STR_TO_S && kind(recv) == K_STR && vm.strs[slot(recv)].cls == 0 { res = recv }
+        else if fk == FK_DUP { res = vm.dup_fast(recv, cls) }
+        else if fk == FK_GETBYTE && kind(recv) == K_STR && is_int(a1) {
+            let n = vm.strs[slot(recv)].b.len().to_i64()
+            let k = if to_int(a1) < 0 { to_int(a1) + n } else { to_int(a1) }
+            res = if k < 0 || k >= n { NIL } else { int(vm.strs[slot(recv)].b[k.to_u64()].to_i64()) }
+        } else if fk == FK_INT_XOR && is_int(recv) && is_int(a1) { res = int(to_int(recv) ^ to_int(a1)) }
+        else if fk == FK_BLOCK_GIVEN {
+            let b = vm.fr(fp + 40)
+            if (vm.fr(fp + 32) >> 32) & G_BLOCK == 0 && b != UNDEF { res = of_bool(b != NIL) }
+            else if vm.go.s.mat_fp == fp { res = of_bool(vm.frame_block(vm.frames.len() - 1) != NIL) }
+        } else if fk == FK_WRITER && argc == 1 && recv & 255 == 20 && !vm.objs[recv >> 8].frozen && vm.sites[si].f_iseq == vm.objs[recv >> 8].cls {
+            vm.obj_iv_set(recv >> 8, vm.sites[si].f_pc.to_u64(), a1)
+            res = a1
+        }
+        return res
+    }
+    UNDEF
+}
+
+/// `!` and `nil?`
+@inline(never) pub fn Vm.go_not(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let x = vm.sr(sp - 8)
+    let b = vm.fast.bop_flags
+    let op = vm.cr(ip) & 1023
+    if op == OP_NOT || op == OP_NOT_BU {
+        if (x == NIL && b & BOP_NIL_NOT != 0) || (x == FALSE && b & BOP_FALSE_NOT != 0) { vm.sw(sp - 8, TRUE); return vm.go_to(ip + 12, sp, lp, fp, me) }
+        if b & BOP_OBJ_NOT != 0 && vm.is_plain_truthy_core(x) { vm.sw(sp - 8, FALSE); return vm.go_to(ip + 12, sp, lp, fp, me) }
+    } else {
+        if x == NIL && b & BOP_NIL_NIL != 0 { vm.sw(sp - 8, TRUE); return vm.go_to(ip + 12, sp, lp, fp, me) }
+        if b & BOP_OBJ_NIL != 0 && (x == FALSE || vm.is_plain_truthy_core(x)) { vm.sw(sp - 8, FALSE); return vm.go_to(ip + 12, sp, lp, fp, me) }
+    }
+    vm.go.a0 = W_OP | 12 << 8
+    vm.go_slow(ip, sp, lp, fp, me)
+}
+
+/// The instructions that make a string or an array from what is on the stack.
+@inline(never) @overflow(wrap) pub fn Vm.go_text(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let op = vm.cr(ip) & 1023
+    let a = vm.cr(ip + 4)
+    if op == 20 {
+        let lit = vm.literal(a)
+        vm.sw(sp, vm.str_dup_lit(lit))
+        return vm.go_to(ip + 8, sp + 8, lp, fp, me)
+    }
+    if op == 21 {
+        let n = a.to_u64()
+        vm.go_st(sp)
+        let v = vm.str_join_fast(vm.st.len() - n)
+        if v == UNDEF { return vm.go_old(ip, sp, lp, fp, me) }
+        vm.sw(sp - n * 8, v)
+        return vm.go_to(ip + 8, sp - n * 8 + 8, lp, fp, me)
+    }
+    if op == 22 {
+        let r = vm.sr(sp - 8)
+        vm.sw(sp - 16, if kind(r) == K_STR { r } else { vm.go_any_text(vm.sr(sp - 16)) })
+        return vm.go_to(ip + 4, sp - 8, lp, fp, me)
+    }
+    if op == 25 {
+        let n = a.to_u64()
+        vm.go_st(sp)
+        let r = vm.arr_from_st(vm.st.len() - n, n)
+        vm.sw(sp - n * 8, r)
+        return vm.go_to(ip + 8, sp - n * 8 + 8, lp, fp, me)
+    }
+    // objtostring
+    let v = vm.sr(sp - 8)
+    if kind(v) == K_STR { return vm.go_to(ip + 8, sp, lp, fp, me) }
+    if is_int(v) && vm.fast.bop_flags & BOP_INT_TO_S != 0 { vm.sw(sp - 8, vm.str_from_int(to_int(v))); return vm.go_to(ip + 8, sp, lp, fp, me) }
+    vm.go_old(ip, sp, lp, fp, me)
+}
+
+/// `dupn` and `opt_reverse`
+@inline(never) @overflow(wrap) pub fn Vm.go_shuffle(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let n = vm.cr(ip + 4).to_u64()
+    if vm.cr(ip) & 1023 == 37 {
+        let i = 0
+        while i < n { vm.sw(sp + i * 8, vm.sr(sp - n * 8 + i * 8)); i = i + 1 }
+        return vm.go_to(ip + 8, sp + n * 8, lp, fp, me)
+    }
+    let from = sp - n * 8
+    let i = 0
+    while i < n / 2 { let x = vm.sr(from + i * 8); vm.sw(from + i * 8, vm.sr(from + (n - 1 - i) * 8)); vm.sw(from + (n - 1 - i) * 8, x); i = i + 1 }
+    vm.go_to(ip + 8, sp, lp, fp, me)
+}
+
+/// The next place in a hash that holds a pair, from a place on.
+@inline(never) pub fn Vm.go_hsh_next(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let x = vm.sr(sp - 16)
+    let y = vm.sr(sp - 8)
+    if kind(x) == K_HASH && is_int(y) {
+        let hi = slot(x)
+        let i: u64 = if to_int(y) < 0 { 0 } else { to_int(y).to_u64() }
+        if i < vm.hshs[hi].head { i = vm.hshs[hi].head }
+        let n = vm.hshs[hi].keys.len()
+        let res = NIL
+        while i < n {
+            if vm.hshs[hi].keys[i] != UNDEF { res = int(i.to_i64()); break }
+            i = i + 1
+        }
+        vm.sw(sp - 16, res)
+        return vm.go_to(ip + 12, sp - 8, lp, fp, me)
+    }
+    vm.go.a0 = W_OP | 12 << 8
+    vm.go_slow(ip, sp, lp, fp, me)
+}
+
+/// An instance variable read and a branch on it, in one instruction.
+@inline(never) pub fn Vm.go_ivar_branch(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let v = vm.triv_ivar(vm.cr(ip + 4).to_u64(), me)
+    let to = vm.fr(fp + 48) + vm.cr(ip + 8).to_u64() * 4
+    if vm.cr(ip) & 1023 == OP_GETIVAR_BU {
+        if truthy(v) { return vm.go_to(ip + 16, sp, lp, fp, me) }
+        if to <= ip && vm.go_tick() { return vm.go_poll_at(ip, sp, lp, fp, me) }
+        return vm.go_to(to, sp, lp, fp, me)
+    }
+    if truthy(v) {
+        if to <= ip && vm.go_tick() { return vm.go_poll_at(ip, sp, lp, fp, me) }
+        vm.sw(sp, v)
+        return vm.go_to(to, sp + 8, lp, fp, me)
+    }
+    vm.go_to(ip + 24, sp, lp, fp, me)
+}
+
+/// A local of a scope around a block.
+@inline(never) pub fn Vm.go_getloc_up(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let up = vm.fr(fp + 40)
+    if (vm.fr(fp + 32) >> 32) & G_BLOCK != 0 && up != UNDEF && up != NIL {
+        let e = vm.up_env(up, vm.cr(ip + 8) - 1)
+        vm.sw(sp, vm.envs[e].v[vm.envs[e].v.len() + 2 - vm.cr(ip + 4).to_u64()])
+        return vm.go_to(ip + 12, sp + 8, lp, fp, me)
+    }
+    vm.go_old(ip, sp, lp, fp, me)
+}
+
+/// Make the interpreter's frame for the record on top, and do the instruction at `ip` again.
+@inline(never) pub fn Vm.go_mat_again(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let _ = vm.go_mat(ip, fp)
+    vm.go_to(ip, sp, lp, fp, me)
+}
+
+/// A send that is not the quick case of its function in the loop: a receiver that is not a plain object, a limit
+/// reached, a refinement in force, a safepoint due, a built-in, or another kind of target. `vm.go.a0` and `a1`
+/// are as for `Vm.go_send_other`; the receiver and the arguments are on the stack.
+@inline(never) @overflow(wrap) pub fn Vm.go_send_cold(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let how = vm.go.a0
+    let sb = vm.go.a1
+    let argc = how & 255
+    let len = (how >> 8) & 255
+    let at_r = sp - 8 - argc * 8
+    let recv = vm.sr(at_r)
+    // The stack as the instruction found it, for whoever does it again.
+    let osp = if how & 65536 != 0 { sp - 8 } else { sp }
+    if vm.t64(sb) == vm.epoch.to_u64() | vm.fast_class_of(recv).to_u64() << 32 {
+        let fk = vm.t8(sb + 62)
+        if fk == FK_CODE {
+            if fp + REC >= vm.go.s.fr_lim || sp + ROOM >= vm.go.st_lim { return vm.go_out(ip, osp, lp, fp) }
+            if vm.refined && vm.crefs[vm.t32(sb + 32).to_u64()].uses != 0 { return vm.go_old(ip, osp, lp, fp, me) }
+            if vm.go_tick() { return vm.go_poll_at(ip, osp, lp, fp, me) }
+            let nloc = vm.t16(sb + 60).to_u64()
+            let k = argc
+            while k < nloc { vm.sw(at_r + 8 + k * 8, NIL); k = k + 1 }
+            let nfp = fp + REC
+            vm.fw(nfp, ip + len)
+            vm.fw(nfp + 8, at_r + 8)
+            vm.fw(nfp + 16, recv)
+            vm.fw(nfp + 24, vm.t32(sb + 24).to_u64() | vm.t32(sb + 32).to_u64() << 32)
+            vm.fw(nfp + 32, vm.t32(sb + 8).to_u64())
+            vm.fw(nfp + 40, NIL)
+            vm.fw(nfp + 48, vm.go.code + vm.t32(sb + 36).to_u64() * 4)
+            return vm.go_to(vm.go.code + (vm.t32(sb + 36).to_u64() + vm.t32(sb + 28).to_u64()) * 4, at_r + 8 + (if nloc > argc { nloc } else { argc }) * 8, at_r + 8, nfp, recv)
+        }
+        if fk == FK_NATIVE { vm.go.a0 = argc | len << 8; return vm.go_native(ip, sp, lp, fp, me) }
+    }
+    vm.go_send_small(ip, sp, lp, fp, me)
+}
