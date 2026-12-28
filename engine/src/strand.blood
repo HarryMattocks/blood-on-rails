@@ -72,6 +72,11 @@ pub struct Strands {
     /// Reusable poll buffers for `next_thread` (avoids per-switch Vec allocs).
     poll_set: Vec<u64> = [],
     poll_who: Vec<(u64, u64)> = [],
+    /// Cached symbol/class IDs for fast Fiber/Thread/Mutex/Monitor natives.
+    at_owner: u32 = 0, at_waiting: u32 = 0, at_count: u32 = 0, at_lock: u32 = 0,
+    at_storage: u32 = 0, at_locals: u32 = 0, at_first_fiber: u32 = 0,
+    g_trapping: u32 = 0, c_mutex: u32 = 0, m_mtx_lock: u32 = 0, m_mtx_unlock: u32 = 0,
+    sym_lock: u32 = 0, sym_unlock: u32 = 0,
 }
 
 /// Steps between looks, and how long a thread keeps its turn.
@@ -701,3 +706,329 @@ fn waiting_drop(mut vm: Vm, a: Args) -> u64 {
 fn given_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.want_hash(vm.st[a.at + 1])? }
 /// rb: Integer.__int64/1
 fn given_int(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let n = vm.want_int(vm.st[a.at + 1])?; vm.num(n) }
+
+// ---------- fast Fiber, Thread locals, Mutex and Monitor ----------
+
+pub fn Vm.strand_classes(mut vm: Vm) {
+    let thr = vm.class_named("Thread")
+    let mtx = vm.class_new("Thread::Mutex", vm.c.object, false)
+    vm.classes[mtx.to_u64()].base = K_OBJECT
+    vm.const_set(thr, "Mutex", cls_val(mtx))
+    let mon = vm.class_new("Monitor", vm.c.object, false)
+    vm.classes[mon.to_u64()].base = K_OBJECT
+    vm.const_set(vm.c.object, "Monitor", cls_val(mon))
+    vm.strands.c_mutex = mtx
+}
+
+@inline(never) fn Vm.init_strand_syms(mut vm: Vm) {
+    vm.strands.at_owner = vm.intern("@__owner")
+    vm.strands.at_waiting = vm.intern("@__waiting")
+    vm.strands.at_count = vm.intern("@__count")
+    vm.strands.at_lock = vm.intern("@__lock")
+    vm.strands.at_storage = vm.intern("@__storage")
+    vm.strands.at_locals = vm.intern("@__locals")
+    vm.strands.at_first_fiber = vm.intern("@__first_fiber")
+    vm.strands.g_trapping = vm.intern("$$__trapping")
+    vm.strands.sym_lock = vm.intern("lock")
+    vm.strands.sym_unlock = vm.intern("unlock")
+    vm.strands.m_mtx_lock = vm.find(vm.strands.c_mutex, vm.strands.sym_lock, 0)
+    vm.strands.m_mtx_unlock = vm.find(vm.strands.c_mutex, vm.strands.sym_unlock, 0)
+}
+
+@inline(always) fn Vm.ensure_strand_syms(mut vm: Vm) {
+    if vm.strands.at_owner == 0 { vm.init_strand_syms() }
+}
+
+@inline(always) fn Vm.is_trapping_main(vm: Vm) -> bool {
+    if vm.strands.thread != 0 { return false }
+    let g = vm.globals.lookup(vm.strands.g_trapping) ?? NIL
+    truthy(g)
+}
+
+/// rb: Fiber.current/0
+fn fiber_current(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let cur = vm.strands.all[vm.strands.now.to_u64()].obj
+    if cur != NIL { return cur }
+    vm.go_on(a, "__current_slow")?
+}
+
+/// rb: Fiber.[]/1
+fn fiber_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let k = vm.st[a.at + 1]
+    if kind(k) != K_SYM { vm.raise("TypeError", "wrong argument type ${vm.class_name(vm.real_class(k))} (expected Symbol)")? }
+    let cur = vm.strands.all[vm.strands.now.to_u64()].obj
+    if cur == NIL { return vm.go_on(a, "__fget_slow")? }
+    vm.ensure_strand_syms()
+    let st = vm.iv_get(cur, vm.strands.at_storage)
+    if kind(st) != K_HASH { return NIL }
+    let r = vm.hash_at(st, k)?
+    if r == UNDEF { NIL } else { r }
+}
+
+/// rb: Fiber.[]=/2
+fn fiber_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let k = vm.st[a.at + 1]
+    let val = vm.st[a.at + 2]
+    if kind(k) != K_SYM { vm.raise("TypeError", "wrong argument type ${vm.class_name(vm.real_class(k))} (expected Symbol)")? }
+    let cur = vm.strands.all[vm.strands.now.to_u64()].obj
+    if cur == NIL { return vm.go_on(a, "__fset_slow")? }
+    vm.ensure_strand_syms()
+    let st = vm.iv_get(cur, vm.strands.at_storage)
+    if val == NIL {
+        if kind(st) != K_HASH { return NIL }
+        let old = vm.hash_del(st, k)?
+        return if old == UNDEF { NIL } else { old }
+    }
+    if kind(st) != K_HASH {
+        st = vm.hash_new()
+        vm.iv_put(cur, vm.strands.at_storage, st)
+    }
+    vm.hash_put(st, k, val)?
+    val
+}
+
+@inline fn Vm.thread_key_fast(mut vm: Vm, k: u64) -> u64 needs { Os } fails { Rb } {
+    if kind(k) == K_SYM { return k }
+    if kind(k) == K_STR && vm.strs[slot(k)].cls == 0 { return sym(vm.intern_str_mortal(k)?) }
+    UNDEF
+}
+
+@inline fn Vm.thread_fiber_fast(mut vm: Vm, thr: u64) -> u64 {
+    if thr == vm.strands.threads[vm.strands.thread.to_u64()].obj {
+        return vm.strands.all[vm.strands.now.to_u64()].obj
+    }
+    vm.ensure_strand_syms()
+    let f = vm.iv_get(thr, vm.strands.at_first_fiber)
+    if f == UNDEF { NIL } else { f }
+}
+
+/// rb: Thread#[]/1
+fn thread_local_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let thr = vm.st[a.at]
+    let key = vm.thread_key_fast(vm.st[a.at + 1])?
+    let fib = vm.thread_fiber_fast(thr)
+    if key == UNDEF || fib == NIL { return vm.go_on(a, "__tget_slow")? }
+    vm.ensure_strand_syms()
+    let locs = vm.iv_get(fib, vm.strands.at_locals)
+    if kind(locs) != K_HASH { return NIL }
+    let r = vm.hash_at(locs, key)?
+    if r == UNDEF { NIL } else { r }
+}
+
+/// rb: Thread#[]=/2
+fn thread_local_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let thr = vm.st[a.at]
+    let val = vm.st[a.at + 2]
+    if vm.is_frozen(thr) { return vm.go_on(a, "__tset_slow")? }
+    let key = vm.thread_key_fast(vm.st[a.at + 1])?
+    let fib = vm.thread_fiber_fast(thr)
+    if key == UNDEF || fib == NIL { return vm.go_on(a, "__tset_slow")? }
+    vm.ensure_strand_syms()
+    let locs = vm.iv_get(fib, vm.strands.at_locals)
+    if val == NIL {
+        if kind(locs) == K_HASH { let _ = vm.hash_del(locs, key)? }
+        return NIL
+    }
+    if kind(locs) != K_HASH {
+        locs = vm.hash_new()
+        vm.iv_put(fib, vm.strands.at_locals, locs)
+    }
+    vm.hash_put(locs, key, val)?
+    val
+}
+
+/// rb: Thread#key?/1
+fn thread_local_key(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let thr = vm.st[a.at]
+    let key = vm.thread_key_fast(vm.st[a.at + 1])?
+    let fib = vm.thread_fiber_fast(thr)
+    if key == UNDEF || fib == NIL { return vm.go_on(a, "__tkey_slow")? }
+    vm.ensure_strand_syms()
+    let locs = vm.iv_get(fib, vm.strands.at_locals)
+    if kind(locs) != K_HASH { return FALSE }
+    of_bool(vm.hash_at(locs, key)? != UNDEF)
+}
+
+/// rb: Thread::Mutex#owned?/0
+fn mutex_owned(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.strands.all[vm.strands.now.to_u64()].obj
+    if me == NIL { return vm.go_on(a, "__owned_slow")? }
+    vm.ensure_strand_syms()
+    of_bool(vm.iv_get(vm.st[a.at], vm.strands.at_owner) == me)
+}
+
+/// rb: Thread::Mutex#locked?/0
+fn mutex_locked(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.ensure_strand_syms()
+    let o = vm.iv_get(vm.st[a.at], vm.strands.at_owner)
+    if o == UNDEF || o == NIL { return FALSE }
+    vm.go_on(a, "__locked_slow")?
+}
+
+/// rb: Thread::Mutex#try_lock/0
+fn mutex_try_lock(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.strands.all[vm.strands.now.to_u64()].obj
+    let self_v = vm.st[a.at]
+    if me == NIL || kind(self_v) != K_OBJECT { return vm.go_on(a, "__try_lock_slow")? }
+    vm.ensure_strand_syms()
+    let o = vm.iv_get(self_v, vm.strands.at_owner)
+    if o == UNDEF || o == NIL {
+        vm.iv_put(self_v, vm.strands.at_owner, me)
+        return TRUE
+    }
+    vm.go_on(a, "__try_lock_slow")?
+}
+
+/// rb: Thread::Mutex#lock/0
+fn mutex_lock(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.strands.all[vm.strands.now.to_u64()].obj
+    let self_v = vm.st[a.at]
+    if me == NIL || kind(self_v) != K_OBJECT { return vm.go_on(a, "__lock_slow")? }
+    vm.ensure_strand_syms()
+    if vm.is_trapping_main() { return vm.go_on(a, "__lock_slow")? }
+    let o = vm.iv_get(self_v, vm.strands.at_owner)
+    if o == UNDEF || o == NIL {
+        vm.iv_put(self_v, vm.strands.at_owner, me)
+        return self_v
+    }
+    vm.go_on(a, "__lock_slow")?
+}
+
+/// rb: Thread::Mutex#unlock/0
+fn mutex_unlock(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.strands.all[vm.strands.now.to_u64()].obj
+    let self_v = vm.st[a.at]
+    if me == NIL || kind(self_v) != K_OBJECT { return vm.go_on(a, "__unlock_slow")? }
+    vm.ensure_strand_syms()
+    if vm.iv_get(self_v, vm.strands.at_owner) != me { return vm.go_on(a, "__unlock_slow")? }
+    let w = vm.iv_get(self_v, vm.strands.at_waiting)
+    if kind(w) == K_ARRAY && vm.arrs[slot(w)].v.len() > 0 { return vm.go_on(a, "__unlock_slow")? }
+    vm.iv_put(self_v, vm.strands.at_owner, NIL)
+    self_v
+}
+
+/// rb: Monitor#enter/0 Monitor#mon_enter/0
+fn monitor_enter(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.strands.all[vm.strands.now.to_u64()].obj
+    let self_v = vm.st[a.at]
+    if me == NIL || kind(self_v) != K_OBJECT { return vm.go_on(a, "__enter_slow")? }
+    vm.ensure_strand_syms()
+    let o = vm.iv_get(self_v, vm.strands.at_owner)
+    if o == me {
+        let cnt = vm.iv_get(self_v, vm.strands.at_count)
+        if is_int(cnt) && fits(to_int(cnt) + 1) {
+            vm.iv_put(self_v, vm.strands.at_count, int(to_int(cnt) + 1))
+            return NIL
+        }
+        return vm.go_on(a, "__enter_slow")?
+    }
+    if o == UNDEF || o == NIL {
+        let lk = vm.iv_get(self_v, vm.strands.at_lock)
+        if kind(lk) == K_OBJECT && vm.objs[slot(lk)].cls == vm.strands.c_mutex
+            && !vm.is_trapping_main()
+            && vm.find_cached(vm.strands.c_mutex, vm.strands.sym_lock) == vm.strands.m_mtx_lock {
+            let lo = vm.iv_get(lk, vm.strands.at_owner)
+            if lo == UNDEF || lo == NIL {
+                vm.iv_put(lk, vm.strands.at_owner, me)
+                vm.iv_put(self_v, vm.strands.at_owner, me)
+                vm.iv_put(self_v, vm.strands.at_count, int(1))
+                return NIL
+            }
+        }
+    }
+    vm.go_on(a, "__enter_slow")?
+}
+
+/// rb: Monitor#exit/0 Monitor#mon_exit/0
+fn monitor_exit(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.strands.all[vm.strands.now.to_u64()].obj
+    let self_v = vm.st[a.at]
+    if me == NIL || kind(self_v) != K_OBJECT { return vm.go_on(a, "__exit_slow")? }
+    vm.ensure_strand_syms()
+    if vm.iv_get(self_v, vm.strands.at_owner) != me { return vm.go_on(a, "__exit_slow")? }
+    let cnt = vm.iv_get(self_v, vm.strands.at_count)
+    if !is_int(cnt) { return vm.go_on(a, "__exit_slow")? }
+    let nc = to_int(cnt) - 1
+    if nc > 0 {
+        vm.iv_put(self_v, vm.strands.at_count, int(nc))
+        return NIL
+    }
+    if nc == 0 {
+        let lk = vm.iv_get(self_v, vm.strands.at_lock)
+        if kind(lk) == K_OBJECT && vm.objs[slot(lk)].cls == vm.strands.c_mutex
+            && vm.find_cached(vm.strands.c_mutex, vm.strands.sym_unlock) == vm.strands.m_mtx_unlock
+            && vm.iv_get(lk, vm.strands.at_owner) == me {
+            let w = vm.iv_get(lk, vm.strands.at_waiting)
+            if w == UNDEF || w == NIL || (kind(w) == K_ARRAY && vm.arrs[slot(w)].v.len() == 0) {
+                vm.iv_put(self_v, vm.strands.at_count, int(0))
+                vm.iv_put(self_v, vm.strands.at_owner, NIL)
+                vm.iv_put(lk, vm.strands.at_owner, NIL)
+                return NIL
+            }
+        }
+    }
+    vm.go_on(a, "__exit_slow")?
+}
+
+/// rb: Monitor#try_enter/0 Monitor#try_mon_enter/0 Monitor#mon_try_enter/0
+fn monitor_try_enter(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.strands.all[vm.strands.now.to_u64()].obj
+    let self_v = vm.st[a.at]
+    if me == NIL || kind(self_v) != K_OBJECT { return vm.go_on(a, "__try_enter_slow")? }
+    vm.ensure_strand_syms()
+    let o = vm.iv_get(self_v, vm.strands.at_owner)
+    if o == me {
+        let cnt = vm.iv_get(self_v, vm.strands.at_count)
+        if is_int(cnt) && fits(to_int(cnt) + 1) {
+            vm.iv_put(self_v, vm.strands.at_count, int(to_int(cnt) + 1))
+            return TRUE
+        }
+        return vm.go_on(a, "__try_enter_slow")?
+    }
+    if o == UNDEF || o == NIL {
+        let lk = vm.iv_get(self_v, vm.strands.at_lock)
+        if kind(lk) == K_OBJECT && vm.objs[slot(lk)].cls == vm.strands.c_mutex {
+            let lo = vm.iv_get(lk, vm.strands.at_owner)
+            if lo == UNDEF || lo == NIL {
+                vm.iv_put(lk, vm.strands.at_owner, me)
+                vm.iv_put(self_v, vm.strands.at_owner, me)
+                vm.iv_put(self_v, vm.strands.at_count, int(1))
+                return TRUE
+            }
+        }
+    }
+    vm.go_on(a, "__try_enter_slow")?
+}
+
+/// rb: Monitor#mon_check_owner/0
+fn monitor_check_owner(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.strands.all[vm.strands.now.to_u64()].obj
+    let self_v = vm.st[a.at]
+    vm.ensure_strand_syms()
+    if me != NIL && kind(self_v) == K_OBJECT && vm.iv_get(self_v, vm.strands.at_owner) == me { return NIL }
+    vm.raise("ThreadError", "current thread not owner")?
+}
+
+/// rb: Monitor#mon_owned?/0
+fn monitor_owned(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.strands.all[vm.strands.now.to_u64()].obj
+    let self_v = vm.st[a.at]
+    if me == NIL || kind(self_v) != K_OBJECT { return vm.go_on(a, "__mon_owned_slow")? }
+    vm.ensure_strand_syms()
+    if vm.iv_get(self_v, vm.strands.at_owner) != me { return FALSE }
+    vm.go_on(a, "__mon_owned_slow")?
+}
+
+/// rb: Monitor#mon_locked?/0
+fn monitor_locked(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let self_v = vm.st[a.at]
+    if kind(self_v) != K_OBJECT { return vm.go_on(a, "__mon_locked_slow")? }
+    vm.ensure_strand_syms()
+    let lk = vm.iv_get(self_v, vm.strands.at_lock)
+    if lk == UNDEF || lk == NIL { return FALSE }
+    if kind(lk) == K_OBJECT && vm.objs[slot(lk)].cls == vm.strands.c_mutex {
+        let lo = vm.iv_get(lk, vm.strands.at_owner)
+        if lo == UNDEF || lo == NIL { return FALSE }
+    }
+    vm.go_on(a, "__mon_locked_slow")?
+}

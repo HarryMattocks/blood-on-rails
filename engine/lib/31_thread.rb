@@ -413,16 +413,16 @@ class Thread
     name.to_str.to_sym
   end
 
-  def [](name) = __now_fiber.__locals[__key(name)]
+  def __tget_slow(name) = __now_fiber.__locals[__key(name)]
 
-  def []=(name, value)
+  def __tset_slow(name, value)
     Kernel.raise FrozenError.new("can't modify frozen thread locals", receiver: self) if frozen?
 
     value.nil? ? __now_fiber.__locals.delete(__key(name)) : __now_fiber.__locals[__key(name)] = value
     value
   end
 
-  def key?(name) = __now_fiber.__locals.key?(__key(name))
+  def __tkey_slow(name) = __now_fiber.__locals.key?(__key(name))
   def keys = __now_fiber.__locals.keys
 
   def fetch(name, default = (none = true), &block)
@@ -586,17 +586,17 @@ class Thread
   class Mutex
     def initialize = nil
 
-    def locked? = !@__owner.nil? && @__owner.__thread.alive?
-    def owned? = @__owner.equal?(Fiber.current)
+    def __locked_slow = !@__owner.nil? && @__owner.__thread.alive?
+    def __owned_slow = @__owner.equal?(Fiber.current)
 
-    def try_lock
+    def __try_lock_slow
       return false if locked?
 
       @__owner = Fiber.current
       true
     end
 
-    def lock
+    def __lock_slow
       me = Fiber.current
       Kernel.raise ThreadError, "can't be called from trap context" if $__trapping && Thread.current.equal?(Thread.main)
       __take(me, false) if @__owner
@@ -633,7 +633,7 @@ class Thread
       Thread.__wake_one(@__waiting) if @__waiting
     end
 
-    def unlock
+    def __unlock_slow
       unless @__owner.equal?(Fiber.current)
         Kernel.raise ThreadError, locked? ? "Attempt to unlock a mutex which is locked by another thread/fiber" : "Attempt to unlock a mutex which is not locked"
       end
@@ -880,7 +880,7 @@ end
 
 # A lock its owner may take again. In CRuby this is the monitor extension.
 class Monitor
-  def try_enter
+  def __try_enter_slow
     if @__owner == Fiber.current
       @__count += 1
       return true
@@ -891,10 +891,8 @@ class Monitor
     @__count = 1
     true
   end
-  alias try_mon_enter try_enter
-  alias mon_try_enter try_enter
 
-  def enter
+  def __enter_slow
     if @__owner == (me = Fiber.current)
       @__count += 1
     else
@@ -904,9 +902,8 @@ class Monitor
     end
     nil
   end
-  alias mon_enter enter
 
-  def exit
+  def __exit_slow
     mon_check_owner
     if (@__count -= 1) == 0
       @__owner = nil
@@ -914,7 +911,6 @@ class Monitor
     end
     nil
   end
-  alias mon_exit exit
 
   def synchronize
     enter
@@ -926,14 +922,8 @@ class Monitor
   end
   alias mon_synchronize synchronize
 
-  def mon_locked? = @__lock ? @__lock.locked? : false
-  def mon_owned? = @__owner == Fiber.current && mon_locked?
-
-  def mon_check_owner
-    raise ThreadError, "current thread not owner" unless @__owner == Fiber.current
-
-    nil
-  end
+  def __mon_locked_slow = @__lock ? @__lock.locked? : false
+  def __mon_owned_slow = @__owner == Fiber.current && mon_locked?
 
   def new_cond = MonitorMixin::ConditionVariable.new(self)
 

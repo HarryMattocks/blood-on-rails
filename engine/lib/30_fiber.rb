@@ -33,7 +33,7 @@ class Fiber
   end
 
   # The running fiber. A thread's first one gets its object here.
-  def self.current
+  def self.__current_slow
     __now || begin
       root = __alloc
       root.__root(__adopt(root))
@@ -240,13 +240,13 @@ class Fiber
     value.nil? ? @__storage&.delete(key) : (@__storage ||= {})[key] = value
   end
 
-  def self.[](key)
+  def self.__fget_slow(key)
     Kernel.raise TypeError, "wrong argument type #{key.class} (expected Symbol)" unless Symbol === key
 
     current.__storage&.[](key)
   end
 
-  def self.[]=(key, value)
+  def self.__fset_slow(key, value)
     Kernel.raise TypeError, "wrong argument type #{key.class} (expected Symbol)" unless Symbol === key
 
     current.__set(key, value)
