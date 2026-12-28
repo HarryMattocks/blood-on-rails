@@ -94,7 +94,15 @@ pub fn Vm.go_strand_end(mut vm: Vm) needs { Os } {
         let ep = (vm.fr(p + 8) - vm.go.st) >> 3
         let serial = vm.next_serial()
         let cbase = vm.iseqs[iseq.to_u64()].code_at
-        if (w4 >> 32) & G_BLOCK != 0 {
+        if (w4 >> 32) & G_PROC != 0 {
+            let d = vm.prcs[w4 & 4294967295]
+            vm.frames.push(Frame {
+                iseq, pc: 0, base: (ep + nloc).to_u32(), me: vm.fr(p + 16), env: NIL, meth: d.meth, cref: (w3 >> 32).to_u32(),
+                serial, home: if d.fast_home != 0 { d.fast_home } else { serial }, flags: F_BLOCK | if d.lambda { F_LAMBDA } else { 0 }, vis: 0,
+                nloc: (nloc + 2).to_u16(), err: NIL, up: d.env, blk: NIL, ep: ep.to_u32(),
+                drop: nloc.to_u32(), cbase,
+            })
+        } else if (w4 >> 32) & G_BLOCK != 0 {
             let pf = vm.frames[w4 & 4294967295]
             vm.frames.push(Frame {
                 iseq, pc: 0, base: (ep + nloc).to_u32(), me: vm.fr(p + 16), env: NIL, meth: pf.meth, cref: pf.cref,
@@ -452,4 +460,111 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
     if vm.go.st != at.0 || vm.go.code != at.1 || vm.go.sites != at.2 || vm.go.lits != at.3 || !vm.go_ok() { return 0 }
     if res == 2 { return if vm.refined && vm.crefs[vm.frames[ti].cref.to_u64()].uses != 0 { 0 } else { 2 } }
     vm.go_after(n, serial, fp)
+}
+
+/// A send that hit none of the quick kinds: another kind of target, another class at the site, or a site that
+/// is not resolved yet. `how` is as for `Vm.go_native`, with bit 16 set when the loop pushed the receiver itself.
+@inline(never) pub fn Vm.go_send_other(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64, how: u64, sb: u64) -> u64 needs { Os } {
+    let r = vm.go_send_other_in(ip, sp, fp, how, sb)
+    // The site is resolved now, to something the loop's own function does.
+    if r == 4 { return vm.go_to(ip, if how & 65536 != 0 { sp - 8 } else { sp }, lp, fp, me) }
+    if r == 3 { return vm.go_to(vm.go.t_ip, vm.go.t_sp, vm.go.t_lp, vm.go.t_fp, vm.go.t_me) }
+    if r != 2 { return r }
+    vm.go_to(ip + ((how >> 8) & 255), vm.go.st + vm.st.len() * 8, lp, fp, me)
+}
+@inline(never) @overflow(wrap) fn Vm.go_send_other_in(mut vm: Vm, ip: u64, sp: u64, fp: u64, how: u64, sb: u64) -> u64 needs { Os } {
+    let argc = how & 255
+    let si = (sb - vm.go.sites) >> 6
+    let recv = vm.sr(sp - 8 - argc * 8)
+    let cls = vm.fast_class_of(recv)
+    let fk: u8 = FK_NONE
+    let poly_m: u32 = 0
+    if vm.sites[si].epoch == vm.epoch {
+        if vm.sites[si].cls == cls { fk = vm.sites[si].fk }
+        else if vm.sites[si].c1 == cls { poly_m = vm.sites[si].m1 }
+        else { poly_m = vm.site_lookup_slow(si, cls) }
+    } else {
+        fk = vm.site_resolve_fast(si, recv, cls, argc)
+        if fk == FK_CODE || fk == FK_NATIVE || fk == FK_READER || fk == FK_TRIV_IVAR || fk == FK_TRIV_SELF { return 4 }
+    }
+    let nip = ip + ((how >> 8) & 255)
+    let ti = vm.go_mat(nip, fp)
+    vm.go_st(sp)
+    let n = ti + 1
+    let serial = vm.frames[ti].serial
+    let at = (vm.go.st, vm.go.code, vm.go.sites, vm.go.lits)
+    let next_pc = vm.frames[ti].pc
+    let top = vm.go.s.fr_top
+    vm.go.s.fr_top = fp + REC
+    let ok = try { let _ = vm.send_plain_extra(ti, si, argc, vm.st.len() - 1 - argc, recv, cls, fk, poly_m, next_pc, serial, NIL)?; true } catch { Rb { .. } => false }
+    vm.go.s.fr_top = top
+    if !ok { return 1 }
+    vm.go_bases()
+    if vm.go.st != at.0 || vm.go.code != at.1 || vm.go.sites != at.2 || vm.go.lits != at.3 || !vm.go_ok() { return 0 }
+    vm.go_after(n, serial, fp)
+}
+
+/// `yield` to a proc: its frame is a record that names the proc.
+@inline(never) @overflow(wrap) pub fn Vm.go_yield_proc(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let argc = (vm.cr(ip + 4) >> 24).to_u64()
+    let b = vm.fr(fp + 40)
+    let pi = slot(b)
+    if vm.prcs[pi].native == 0 {
+        if vm.prcs[pi].fast_lead == -2 { vm.prc_prepare_fast(pi) }
+        let d = vm.prcs[pi]
+        let fl = d.fast_lead.to_i64()
+        let nfp = fp + REC
+        if fl >= 0 && argc == fl.to_u64() && nfp + REC < vm.go.s.fr_lim && sp + ROOM < vm.go.st_lim && !(vm.refined && vm.crefs[d.cref.to_u64()].uses != 0) && !vm.go_tick() {
+            let lead = fl.to_u64()
+            let first = sp - argc * 8
+            let v0 = if argc == 1 { vm.sr(first) } else { NIL }
+            if d.fast_no_spread || argc != 1 || lead == 0 || is_int(v0) || kind(v0) == K_STR || kind(v0) == K_SYM || kind(v0) == K_FLOAT {
+                let nloc = d.fast_nloc.to_u64()
+                let k = lead
+                while k < nloc { vm.sw(first + k * 8, NIL); k = k + 1 }
+                let cb = vm.go.code + d.fast_cbase.to_u64() * 4
+                vm.fw(nfp, ip + 8)
+                vm.fw(nfp + 8, first)
+                vm.fw(nfp + 16, d.me)
+                vm.fw(nfp + 24, d.fast_bs.to_u64() | d.cref.to_u64() << 32)
+                vm.fw(nfp + 32, pi | (G_BLOCK | G_PROC) << 32)
+                vm.fw(nfp + 40, d.env)
+                vm.fw(nfp + 48, cb)
+                return vm.go_to(cb, first + nloc * 8, first, nfp, d.me)
+            }
+        }
+    }
+    vm.go_old(ip, sp, lp, fp, me)
+}
+
+/// `super` with plain arguments, from a method's own frame.
+@inline(never) @overflow(wrap) pub fn Vm.go_super(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let w4 = vm.fr(fp + 32)
+    let blk = vm.fr(fp + 40)
+    let nfp = fp + REC
+    if (w4 >> 32) & G_BLOCK == 0 && blk != UNDEF && nfp + REC < vm.go.s.fr_lim && sp + ROOM < vm.go.st_lim && !vm.go_tick() {
+        let si = vm.cr(ip + 4).to_u64()
+        let argc = vm.cr(ip + 8).to_u64()
+        let meth = (w4 & 4294967295).to_u32()
+        let cls = vm.class_of(me)
+        let fk = if vm.sites[si].epoch == vm.epoch && vm.sites[si].cls == cls && vm.sites[si].f_from == meth { vm.sites[si].fk } else { vm.site_resolve_super(si, cls, meth, argc) }
+        let st = vm.sites[si]
+        if fk == FK_CODE && !(vm.refined && vm.crefs[st.f_cref.to_u64()].uses != 0) {
+            let at_r = sp - 8 - argc * 8
+            vm.sw(at_r, me)
+            let nloc = st.f_nloc.to_u64()
+            let k = argc
+            while k < nloc { vm.sw(at_r + 8 + k * 8, NIL); k = k + 1 }
+            let cb = vm.go.code + st.f_a.to_u64() * 4
+            vm.fw(nfp, ip + 12)
+            vm.fw(nfp + 8, at_r + 8)
+            vm.fw(nfp + 16, me)
+            vm.fw(nfp + 24, st.f_iseq.to_u64() | st.f_cref.to_u64() << 32)
+            vm.fw(nfp + 32, st.meth.to_u64())
+            vm.fw(nfp + 40, blk)
+            vm.fw(nfp + 48, cb)
+            return vm.go_to(cb + st.f_pc.to_u64() * 4, at_r + 8 + (if nloc > argc { nloc } else { argc }) * 8, at_r + 8, nfp, me)
+        }
+    }
+    vm.go_old(ip, sp, lp, fp, me)
 }

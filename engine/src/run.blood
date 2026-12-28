@@ -1406,7 +1406,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
 /// (`FK_CODE_KW0`, `FK_CODE_REST`, `FK_NEW_*`, `FK_PROC`, `FK_WRITER`, `FK_IV_*`, `FK_RESPOND_TO`, `FK_MM`)
 /// AND polymorphic `poly_m` calls via per-method `MethodFast` (zero `vm.iseq`/`fast_code_pc`).
 /// Returns 0 = continue, 1 = break, 2 = entered fi+1.
-@inline(never) fn Vm.send_plain_extra(mut vm: Vm, fi: u64, si: u64, argc: u64, at_r: u64, me: u64, cls: u32, fk: u8, poly_m: u32, next_pc: u32, serial: u64, old_env: u64) -> u8 needs { Os } fails { Rb } {
+@inline(never) pub fn Vm.send_plain_extra(mut vm: Vm, fi: u64, si: u64, argc: u64, at_r: u64, me: u64, cls: u32, fk: u8, poly_m: u32, next_pc: u32, serial: u64, old_env: u64) -> u8 needs { Os } fails { Rb } {
     if fk == FK_WRITER {
         let x = vm.st[at_r + 1]
         vm.frames[fi].pc = next_pc

@@ -22,6 +22,8 @@ pub const G_BLOCK: u64 = 1
 pub const G_MAT: u64 = 2
 pub const G_SKIP: u64 = 4
 pub const G_ENTRY: u64 = 8
+/// A block's frame that was entered through a proc: the fifth word names the proc, not a frame.
+pub const G_PROC: u64 = 16
 /// The most a frame can need above its stack pointer when it is entered: 65,000 locals and the 130,000 slots
 /// `Vm.room_for` allows any code, in bytes.
 pub const ROOM: u64 = 1600000

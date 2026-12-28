@@ -330,7 +330,7 @@ let a = vm.cr(ip + 4)
             }
         }
     }
-    OUT
+    return vm.go_send_other(ip, sp, lp, fp, me, argc | 12 << 8, sb)
 BLOOD
 H['OP_PUTSELF_SEND0'] = <<'BLOOD'.chomp
 let at_r = sp
@@ -374,7 +374,8 @@ let at_r = sp
             return vm.go_native(ip, at_r + 8, lp, fp, me, 16 << 8, sb)
         }
     }
-    OUT
+    vm.sw(at_r, recv)
+    return vm.go_send_other(ip, at_r + 8, lp, fp, me, 16 << 8 | 65536, sb)
 BLOOD
 H['OP_GETLOC0_SEND0'] = <<'BLOOD'.chomp
 let at_r = sp
@@ -418,7 +419,8 @@ let at_r = sp
             return vm.go_native(ip, at_r + 8, lp, fp, me, 24 << 8, sb)
         }
     }
-    OUT
+    vm.sw(at_r, recv)
+    return vm.go_send_other(ip, at_r + 8, lp, fp, me, 24 << 8 | 65536, sb)
 BLOOD
 H['OP_SEND_BLK'] = <<'BLOOD'.chomp
 let sb = vm.go.sites + vm.cr(ip + 4).to_u64() * 64
@@ -477,12 +479,13 @@ let a = vm.cr(ip + 4)
                 vm.fw(nfp + 16, pme)
                 vm.fw(nfp + 24, bsu | vm.frames[pfi].cref.to_u64() << 32)
                 vm.fw(nfp + 32, pfi | (G_BLOCK | (if b & 256 != 0 { G_SKIP } else { 0 })) << 32)
-                vm.fw(nfp + 40, UNDEF)
+                vm.fw(nfp + 40, if b & 256 != 0 { UNDEF } else { vm.frames[pfi].env })
                 vm.fw(nfp + 48, vm.go.code + vm.iseqs[bsu].code_at.to_u64() * 4)
                 GO(vm.go.code + vm.iseqs[bsu].code_at.to_u64() * 4, first + nloc * 8, first, nfp, pme)
             }
         }
     }
+    if (vm.fr(fp + 32) >> 32) & G_BLOCK == 0 && kind(b) == K_PROC && vm.spread == NIL { return vm.go_yield_proc(ip, sp, lp, fp, me) }
     OUT
 BLOOD
 H['55'] = <<'BLOOD'.chomp
@@ -648,6 +651,78 @@ BLOOD
 H['OP_LOC_AREF_LIT'] = <<'BLOOD'.chomp
 return vm.go_loc_aref_lit(ip, sp, lp, fp, me)
 BLOOD
+H['OP_SUPER_PLAIN'] = <<'BLOOD'.chomp
+return vm.go_super(ip, sp, lp, fp, me)
+BLOOD
+H['1'] = <<'BLOOD'.chomp
+let w4 = vm.fr(fp + 32)
+    let level = vm.cr(ip + 8)
+    if level == 0 {
+        let nl = vm.iseqs[vm.fr(fp + 24) & 4294967295].locals.to_u64() + 2
+        vm.sw(sp, vm.sr(lp + (nl - vm.cr(ip + 4).to_u64()) * 8))
+        NEXT(ip + 12, sp + 8)
+    }
+    let up = vm.fr(fp + 40)
+    if (w4 >> 32) & G_BLOCK != 0 && up != UNDEF && up != NIL {
+        let e = vm.up_env(up, level - 1)
+        vm.sw(sp, vm.envs[e].v[vm.envs[e].v.len() + 2 - vm.cr(ip + 4).to_u64()])
+        NEXT(ip + 12, sp + 8)
+    }
+    OUT
+BLOOD
+H['3'] = <<'BLOOD'.chomp
+let w4 = vm.fr(fp + 32)
+    let level = vm.cr(ip + 8)
+    if level == 0 {
+        let nl = vm.iseqs[vm.fr(fp + 24) & 4294967295].locals.to_u64() + 2
+        vm.sw(sp, vm.sr(lp + (nl - vm.cr(ip + 4).to_u64()) * 8))
+        NEXT(ip + 12, sp + 8)
+    }
+    let up = vm.fr(fp + 40)
+    if (w4 >> 32) & G_BLOCK != 0 && up != UNDEF && up != NIL {
+        let e = vm.up_env(up, level - 1)
+        vm.sw(sp, vm.envs[e].v[vm.envs[e].v.len() + 2 - vm.cr(ip + 4).to_u64()])
+        NEXT(ip + 12, sp + 8)
+    }
+    OUT
+BLOOD
+H['5'] = <<'BLOOD'.chomp
+let w4 = vm.fr(fp + 32)
+    let level = vm.cr(ip + 8)
+    if level == 0 {
+        let nl = vm.iseqs[vm.fr(fp + 24) & 4294967295].locals.to_u64() + 2
+        vm.sw(sp, vm.sr(lp + (nl - vm.cr(ip + 4).to_u64()) * 8))
+        NEXT(ip + 12, sp + 8)
+    }
+    let up = vm.fr(fp + 40)
+    if (w4 >> 32) & G_BLOCK != 0 && up != UNDEF && up != NIL {
+        let e = vm.up_env(up, level - 1)
+        vm.sw(sp, vm.envs[e].v[vm.envs[e].v.len() + 2 - vm.cr(ip + 4).to_u64()])
+        NEXT(ip + 12, sp + 8)
+    }
+    OUT
+BLOOD
+H['2'] = <<'BLOOD'.chomp
+if vm.cr(ip + 8) == 0 {
+        let nl = vm.iseqs[vm.fr(fp + 24) & 4294967295].locals.to_u64() + 2
+        vm.sw(lp + (nl - vm.cr(ip + 4).to_u64()) * 8, vm.sr(sp - 8))
+        NEXT(ip + 12, sp - 8)
+    }
+    OUT
+BLOOD
+H['4'] = <<'BLOOD'.chomp
+if vm.cr(ip + 8) == 0 {
+        let nl = vm.iseqs[vm.fr(fp + 24) & 4294967295].locals.to_u64() + 2
+        vm.sw(lp + (nl - vm.cr(ip + 4).to_u64()) * 8, vm.sr(sp - 8))
+        NEXT(ip + 12, sp - 8)
+    }
+    OUT
+BLOOD
+# A fused instruction whose first part is one of the above keeps the rest of its code as it was written: after that
+# part the loop goes on at the branch that follows.
+{ "OP_PUTSELF_SEND0_BU" => "OP_PUTSELF_SEND0", "OP_PUTSELF_SEND0_BIF" => "OP_PUTSELF_SEND0", "OP_EQ_BU" => "OP_EQ",
+  "OP_NIL_BU" => "OP_NIL", "OP_NIL_BIF" => "OP_NIL", "OP_EMPTY_BU" => "OP_EMPTY", "OP_EMPTY_BIF" => "OP_EMPTY",
+  "OP_NOT_BU" => "OP_NOT" }.each { |fused, first| H[fused] = H.fetch(first) }
 
 SIG = "mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64"
 # A release build makes the call of the next instruction a jump. A build without optimisation does not, and would use
