@@ -4,22 +4,22 @@ namespace rb
 /// rb: Float#+/1
 fn f_add(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let y = vm.st[a.at + 1]
-    if is_num(y) { vm.float(vm.to_f(vm.st[a.at]) + vm.to_f(y)) } else { vm.coerce(vm.st[a.at], y, "+")? }
+    if is_num(y) { vm.float(vm.to_f(vm.st[a.at]) + vm.big_f(y)?) } else { vm.coerce(vm.st[a.at], y, "+")? }
 }
 /// rb: Float#-/1
 fn f_sub(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let y = vm.st[a.at + 1]
-    if is_num(y) { vm.float(vm.to_f(vm.st[a.at]) - vm.to_f(y)) } else { vm.coerce(vm.st[a.at], y, "-")? }
+    if is_num(y) { vm.float(vm.to_f(vm.st[a.at]) - vm.big_f(y)?) } else { vm.coerce(vm.st[a.at], y, "-")? }
 }
 /// rb: Float#*/1
 fn f_mul(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let y = vm.st[a.at + 1]
-    if is_num(y) { vm.float(vm.to_f(vm.st[a.at]) * vm.to_f(y)) } else { vm.coerce(vm.st[a.at], y, "*")? }
+    if is_num(y) { vm.float(vm.to_f(vm.st[a.at]) * vm.big_f(y)?) } else { vm.coerce(vm.st[a.at], y, "*")? }
 }
 /// rb: Float#//1
 fn f_div(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let y = vm.st[a.at + 1]
-    if is_num(y) { vm.float(vm.to_f(vm.st[a.at]) / vm.to_f(y)) } else { vm.coerce(vm.st[a.at], y, "/")? }
+    if is_num(y) { vm.float(vm.to_f(vm.st[a.at]) / vm.big_f(y)?) } else { vm.coerce(vm.st[a.at], y, "/")? }
 }
 
 /// Quotient and remainder rounding down, from numeric.c's flodivmod. The quotient is only rounded when `both` are wanted.
@@ -42,20 +42,20 @@ fn Vm.f_divmod_pair(mut vm: Vm, x: f64, y: f64) -> u64 needs { Os } fails { Rb }
 fn f_modulo(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let y = vm.st[a.at + 1]
     if !is_num(y) { return vm.coerce(vm.st[a.at], y, "%")? }
-    let (_, m) = vm.f_divmod(vm.to_f(vm.st[a.at]), vm.to_f(y), false)?
+    let (_, m) = vm.f_divmod(vm.to_f(vm.st[a.at]), vm.big_f(y)?, false)?
     vm.float(m)
 }
 /// rb: Float#divmod/1
 fn f_divmod_(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let y = vm.st[a.at + 1]
-    if is_num(y) { vm.f_divmod_pair(vm.to_f(vm.st[a.at]), vm.to_f(y))? } else { vm.coerce(vm.st[a.at], y, "divmod")? }
+    if is_num(y) { vm.f_divmod_pair(vm.to_f(vm.st[a.at]), vm.big_f(y)?)? } else { vm.coerce(vm.st[a.at], y, "divmod")? }
 }
 /// rb: Float#**/1
 fn f_pow(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let y = vm.st[a.at + 1]
     if !is_num(y) { return vm.coerce(vm.st[a.at], y, "**")? }
     let x = vm.to_f(vm.st[a.at])
-    let e = vm.to_f(y)
+    let e = vm.big_f(y)?
     if y == int(2) { return vm.float(x * x) }
     if is_float(y) && x < 0.0 && e != e.round() { return vm.polar(Libc.pow(-x, e), e)? }
     vm.float(Libc.pow(x, e))

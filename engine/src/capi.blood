@@ -339,7 +339,7 @@ fn capi_memsize(mut vm: Vm, a: Args) -> u64 needs { Os } {
         K_STR => { let n = vm.strs[slot(v)].b.len(); if n > 23 { n + 1 } else { 0 } },
         K_ARRAY => { let n = vm.arrs[slot(v)].v.len(); if n > 3 { n * 8 } else { 0 } },
         K_HASH => vm.hshs[slot(v)].keys.len() * 24,
-        K_OBJECT => { let n = vm.objs[slot(v)].iv.len() * 8; (if n > 24 { n } else { 0 }) + if vm.capi.on { Cext.size(slot(v)) } else { 0 } },
+        K_OBJECT => { let n: u64 = 0; for x in vm.objs[slot(v)].iv { if x != UNDEF { n = n + 8 } }; (if n > 24 { n } else { 0 }) + if vm.capi.on { Cext.size(slot(v)) } else { 0 } },
         _ => 0,
     }
     if kind(v) == 63 || kind(v) < K_STR { int(0) } else { int((40 + more).to_i64()) }

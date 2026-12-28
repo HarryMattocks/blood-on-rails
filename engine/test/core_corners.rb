@@ -67,3 +67,15 @@ p t.join.value
 # Short text many times over.
 s = "ab" * 100_001
 p s.size, s[-3..], "x" * 0, ("é" * 5000).size
+
+# A division long enough to go in steps.
+n = 7**300_001
+d = -(3**250_001)
+q, r = n.divmod(d)
+p q * d + r == n, r <= 0 && r > d, q.hash == (n / d).hash, (-n).remainder(d).negative?, (n * d) / d == n, (n * d - 1).divmod(d)[1] == -1
+
+# Long numbers as text.
+p (10**40_000 - 1).to_s == "9" * 40_000, (-(7**60_000)).to_s.to_i == -(7**60_000), (1 << 200_000).to_s(16) == "1#{"0" * 50_000}", (36**20_000).to_s(36).size
+$VERBOSE = true
+$stderr = $stdout
+p (2**5000).to_f, 1.0 + 2**5000, -(2**5000) * 1.0

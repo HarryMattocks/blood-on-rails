@@ -209,8 +209,14 @@ pub fn Vm.want_int(mut vm: Vm, v: u64) -> i64 needs { Os } fails { Rb } {
     r
 }
 
+/// A number as a Float, with a warning when it is too big for one: `rb_big2dbl`.
+@inline pub fn Vm.big_f(mut vm: Vm, v: u64) -> f64 needs { Os } fails { Rb } {
+    let f = vm.to_f(v)
+    if !f.is_finite() && kind(v) == K_BIG { vm.warn_loud("Integer out of Float range")? }
+    f
+}
 pub fn Vm.want_float(mut vm: Vm, v: u64) -> f64 needs { Os } fails { Rb } {
-    if is_num(v) { return vm.to_f(v) }
+    if is_num(v) { return vm.big_f(v)? }
     let to_f = vm.intern("to_f")
     let numeric = vm.c.numeric
     if vm.is_a(v, numeric) {

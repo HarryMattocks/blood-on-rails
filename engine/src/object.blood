@@ -1648,6 +1648,11 @@ pub fn Vm.warn(mut vm: Vm, text: str) needs { Os } fails { Rb } {
     let _ = vm.call(vm.main, id, [t], NIL)?
 }
 
+/// Only with -w: `rb_warning`.
+pub fn Vm.warn_loud(mut vm: Vm, text: str) needs { Os } fails { Rb } {
+    if vm.global_plain("$$VERBOSE") == TRUE { vm.warn(text)? }
+}
+
 /// Whether bytecode is the engine's own Ruby.
 pub fn Vm.in_engine(vm: Vm, iseq: u32) -> bool { vm.iseqs[iseq.to_u64()].own }
 

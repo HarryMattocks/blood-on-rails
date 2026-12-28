@@ -27,7 +27,7 @@ fn int_add(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let x = vm.st[a.at]
     let y = vm.st[a.at + 1]
     if is_int(x) && is_int(y) { return vm.num(to_int(x) + to_int(y)) }
-    if is_float(y) { return vm.float(vm.to_f(x) + vm.to_f(y)) }
+    if is_float(y) { return vm.float(vm.big_f(x)? + vm.to_f(y)) }
     if !is_num(y) { return vm.coerce(x, y, "+")? }
     let r = vm.to_big(x).add(vm.to_big(y))
     vm.big(move r)
@@ -38,7 +38,7 @@ fn int_sub(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let x = vm.st[a.at]
     let y = vm.st[a.at + 1]
     if is_int(x) && is_int(y) { return vm.num(to_int(x) - to_int(y)) }
-    if is_float(y) { return vm.float(vm.to_f(x) - vm.to_f(y)) }
+    if is_float(y) { return vm.float(vm.big_f(x)? - vm.to_f(y)) }
     if !is_num(y) { return vm.coerce(x, y, "-")? }
     let r = vm.to_big(x).sub(vm.to_big(y))
     vm.big(move r)
@@ -52,7 +52,7 @@ fn int_mul(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let r = to_int(x).checked_mul(to_int(y)) ?? std.i64.MIN
         if r != std.i64.MIN { return vm.num(r) }
     }
-    if is_float(y) { return vm.float(vm.to_f(x) * vm.to_f(y)) }
+    if is_float(y) { return vm.float(vm.big_f(x)? * vm.to_f(y)) }
     if !is_num(y) { return vm.coerce(x, y, "*")? }
     let r = vm.to_big(x).mul(vm.to_big(y))
     vm.big(move r)
@@ -61,13 +61,42 @@ fn int_mul(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn floor_div(x: i64, y: i64) -> i64 { let q = x / y; if x % y != 0 && (x < 0) != (y < 0) { q - 1 } else { q } }
 fn floor_mod(x: i64, y: i64) -> i64 { let r = x % y; if r != 0 && (r < 0) != (y < 0) { r + y } else { r } }
 
+/// How much one step of a long division does: bits of the quotient times bits of the divisor, some milliseconds.
+const DIV_STEP: u64 = 4294967296
+/// Quotient and remainder, rounding towards zero. One that takes long goes in steps, and signals and other threads have
+/// their turn in between, as with `bigdivrem_restoring` of bignum.c.
+fn Vm.long_div(mut vm: Vm, n: std.bigint.BigInt, d: std.bigint.BigInt) -> (std.bigint.BigInt, std.bigint.BigInt) needs { Os } fails { Rb } {
+    let long = n.bit_len()
+    let by = d.bit_len()
+    if by == 0 || long <= by || (long - by) / 64 < DIV_STEP / 64 / by { return n.div_rem(d) ?? (std.bigint.BigInt.zero(), std.bigint.BigInt.zero()) }
+    let digit = std.num.max(1, DIV_STEP / by / 64) * 64
+    let den = d.abs()
+    let rest = n.abs()
+    let q = std.bigint.BigInt.zero()
+    let r = std.bigint.BigInt.zero()
+    let i = (long - by) / digit + 1
+    while i > 0 {
+        i = i - 1
+        // The next digit of the dividend, the first time all that comes before it too.
+        let top = rest.shr(i * digit)
+        rest = rest.sub(top.shl(i * digit))
+        let (part, left) = r.shl(digit).add(top).div_rem(den) ?? (std.bigint.BigInt.zero(), std.bigint.BigInt.zero())
+        q = q.shl(digit).add(part)
+        r = left
+        vm.note_signals()
+        if vm.strands.many { vm.give_way() }
+        vm.poked(false)?
+    }
+    (if n.is_neg() != d.is_neg() { q.neg() } else { q }, if n.is_neg() { r.neg() } else { r })
+}
+
 /// Quotient and remainder of integers, rounding down.
 pub fn Vm.divmod(mut vm: Vm, x: u64, y: u64) -> (u64, u64) needs { Os } fails { Rb } {
     if y == int(0) { vm.zero_division()? }
     if is_int(x) && is_int(y) { let q = vm.num(floor_div(to_int(x), to_int(y))); return (q, int(floor_mod(to_int(x), to_int(y)))) }
     let n = vm.to_big(x)
     let d = vm.to_big(y)
-    let (q, r) = n.div_rem(d) ?? (std.bigint.BigInt.zero(), std.bigint.BigInt.zero())
+    let (q, r) = vm.long_div(n, d)?
     if !r.is_zero() && r.is_neg() != d.is_neg() {
         q = q.sub(std.bigint.BigInt.one())
         r = r.add(d)
@@ -81,7 +110,7 @@ pub fn Vm.divmod(mut vm: Vm, x: u64, y: u64) -> (u64, u64) needs { Os } fails { 
 fn int_div(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let x = vm.st[a.at]
     let y = vm.st[a.at + 1]
-    if is_float(y) { return vm.float(vm.to_f(x) / vm.to_f(y)) }
+    if is_float(y) { return vm.float(vm.big_f(x)? / vm.to_f(y)) }
     if !is_num(y) { return vm.coerce(x, y, "/")? }
     let (q, _) = vm.divmod(x, y)?
     q
@@ -92,7 +121,7 @@ fn int_idiv(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let y = vm.st[a.at + 1]
     if is_float(y) {
         if vm.to_f(y) == 0.0 { vm.zero_division()? }
-        return vm.f_whole((vm.to_f(x) / vm.to_f(y)).floor())?
+        return vm.f_whole((vm.big_f(x)? / vm.to_f(y)).floor())?
     }
     if !is_num(y) { return vm.coerce(x, y, "div")? }
     let (q, _) = vm.divmod(x, y)?
@@ -103,7 +132,7 @@ fn int_idiv(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn int_mod(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let x = vm.st[a.at]
     let y = vm.st[a.at + 1]
-    if is_float(y) { let (_, m) = vm.f_divmod(vm.to_f(x), vm.to_f(y), false)?; return vm.float(m) }
+    if is_float(y) { let (_, m) = vm.f_divmod(vm.big_f(x)?, vm.to_f(y), false)?; return vm.float(m) }
     if !is_num(y) { return vm.coerce(x, y, "%")? }
     let (_, r) = vm.divmod(x, y)?
     r
@@ -112,7 +141,7 @@ fn int_mod(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn int_divmod(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let x = vm.st[a.at]
     let y = vm.st[a.at + 1]
-    if is_float(y) { return vm.f_divmod_pair(vm.to_f(x), vm.to_f(y))? }
+    if is_float(y) { return vm.f_divmod_pair(vm.big_f(x)?, vm.to_f(y))? }
     if !is_num(y) { return vm.coerce(x, y, "divmod")? }
     let (q, r) = vm.divmod(x, y)?
     vm.arr_new([q, r])
@@ -189,7 +218,7 @@ fn Vm.power(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } fails { Rb } {
     }
     let warn = vm.intern("__power_too_big")
     vm.call(vm.main, warn, [], NIL)?
-    let base = vm.to_f(x)
+    let base = vm.big_f(x)?
     vm.float(Libc.pow(if is_int(x) { base.abs() } else { base }, vm.to_f(y)))
 }
 
@@ -198,7 +227,7 @@ fn int_pow(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let x = vm.st[a.at]
     let y = vm.st[a.at + 1]
     if is_float(y) {
-        let base = vm.to_f(x)
+        let base = vm.big_f(x)?
         let e = vm.to_f(y)
         if base < 0.0 && e != e.round() { return vm.polar(Libc.pow(-base, e), e)? }
         return vm.float(Libc.pow(base, e))
@@ -373,14 +402,42 @@ fn int_to_s(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if a.n > 1 { vm.raise("ArgumentError", "wrong number of arguments (given ${a.n}, expected 0..1)")? }
     let base = if a.n > 0 { vm.want_i32(vm.st[a.at + 1])? } else { 10 }
     if base < 2 || base > 36 { vm.raise("ArgumentError", "invalid radix $base")? }
+    if kind(x) == K_BIG && vm.bigs[slot(x)].bit_len() > TEXT_BITS {
+        let n = vm.bigs[slot(x)].clone()
+        let out: Vec<u8> = []
+        if n.is_neg() { out.push('-'); n = n.neg() }
+        let powers: Vec<(u64, std.bigint.BigInt)> = []
+        vm.long_text(n, base.to_u32(), 0, mut powers, mut out)?
+        return vm.str_with(move out, ASCII)
+    }
     let t = vm.int_text(x, base.to_u32())
     vm.text_ascii(t)
+}
+/// Up to how many bits a number is made into text in one go.
+const TEXT_BITS: u64 = 32768
+/// The digits of a long number, half by half. `width` is how many there have to be, 0 for as many as there are, and
+/// `powers` the powers of the base worked out so far.
+fn Vm.long_text(mut vm: Vm, n: std.bigint.BigInt, base: u32, width: u64, mut powers: Vec<(u64, std.bigint.BigInt)>, mut out: Vec<u8>) needs { Os } fails { Rb } {
+    if n.bit_len() <= TEXT_BITS {
+        let t = n.to_str_radix(base)
+        for _ in t.len()..std.num.max(width, t.len()) { out.push('0') }
+        out.push_bytes(t)
+        return
+    }
+    let half = (if width > 0 { width } else { (n.bit_len().to_f64() / base.to_f64().log2()).to_i64().to_u64() }) / 2
+    let k: u64 = 0
+    while k < powers.len() && powers[k].0 != half { k = k + 1 }
+    if k == powers.len() { powers.push((half, std.bigint.BigInt.from_u64(base.to_u64()).pow(half.to_u32()))) }
+    let by = powers[k].1.clone()
+    let (q, r) = vm.long_div(n, by)?
+    vm.long_text(q, base, if width > 0 { width - half } else { 0 }, mut powers, mut out)?
+    vm.long_text(r, base, half, mut powers, mut out)?
 }
 
 pub fn Vm.int_text(vm: Vm, x: u64, base: u32) -> str { if is_int(x) && base == 10 { "${to_int(x)}" } else { vm.to_big(x).to_str_radix(base) } }
 
 /// rb: Integer#to_f/0
-fn int_to_f(mut vm: Vm, a: Args) -> u64 { vm.float(vm.to_f(vm.st[a.at])) }
+fn int_to_f(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let f = vm.big_f(vm.st[a.at])?; vm.float(f) }
 /// rb: Integer#to_i/0 Integer#to_int/0
 fn int_to_i(mut vm: Vm, a: Args) -> u64 { vm.st[a.at] }
 /// rb: Integer#size/0
