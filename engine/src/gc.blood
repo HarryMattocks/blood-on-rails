@@ -22,7 +22,7 @@ struct GcRun { at: u64, took: u64, live: u64, slots: u64, by_hand: bool, why: u6
 
 /// How many new objects start the next collection.
 pub fn Vm.set_limit(mut vm: Vm) {
-    let target = if vm.heap.force_limit > 0 { vm.heap.force_limit } else if vm.heap.old_live == 0 { LEAST } else { MINOR_LIMIT }
+    let target = if vm.heap.force_limit > 0 { vm.heap.force_limit } else if vm.heap.old_live < 90000 { LEAST } else { MINOR_LIMIT }
     vm.heap.limit = if vm.heap.tally.asked { 0 } else if vm.heap.tally.off { NONE } else if vm.heap.stress { 1 } else { target }
 }
 
@@ -64,6 +64,7 @@ pub fn Vm.major_due(vm: Vm) -> u64 {
 fn Vm.gc_slots(vm: Vm) -> (u64, u64) {
     let free: u64 = 0
     for l in vm.heap.free { free = free + l.len() }
+    for l in vm.heap.warm_free { free = free + l.len() }
     let slots = vm.classes.len() + vm.strs.len() + vm.arrs.len() + vm.hshs.len() + vm.objs.len() + vm.rngs.len() + vm.prcs.len() + vm.mths.len() + vm.regs.len() + vm.mats.len() + vm.flts.len() + vm.bigs.len() + vm.envs.len()
     (slots, free)
 }

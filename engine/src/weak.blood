@@ -151,7 +151,7 @@ fn os_all(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         size_marks(mut free, n)
         for i in vm.heap.free[k] { free[i.to_u64() >> 6] = free[i.to_u64() >> 6] | 1u64 << (i.to_u64() & 63) }
         for i in 0..n {
-            if bit(free, i) || k == K_OBJECT && vm.objs[i].cls == 0 || k == K_HASH && vm.hshs[i].weak != 0 { continue }
+            if vm.heap.is_free(k, i) || k == K_OBJECT && vm.objs[i].cls == 0 || k == K_HASH && vm.hshs[i].weak != 0 { continue }
             let v = ref(k, i)
             if cls == 0 || vm.is_a(v, cls) { out.push(v) }
         }
@@ -171,7 +171,7 @@ fn os_counts(mut vm: Vm, a: Args) -> u64 {
     let used: Vec<u64> = []
     for k in VISIBLE {
         let n = vm.slots(k)
-        used.push(int((n - vm.heap.free[k].len()).to_i64()))
+        used.push(int((n - vm.heap.free[k].len() - vm.heap.warm_free[k].len()).to_i64()))
     }
     let modules: i64 = 0
     for c in vm.classes { if c.module { modules = modules + 1 } }
@@ -179,7 +179,7 @@ fn os_counts(mut vm: Vm, a: Args) -> u64 {
     for n in used { out.push(n) }
     out.push(int(vm.classes.len().to_i64() - modules))
     out.push(int(modules))
-    out.push(int((vm.envs.len() - vm.heap.free[K_ENV].len()).to_i64()))
+    out.push(int((vm.envs.len() - vm.heap.free[K_ENV].len() - vm.heap.warm_free[K_ENV].len()).to_i64()))
     vm.arr_new(move out)
 }
 /// rb: ObjectSpace.__from_id/1

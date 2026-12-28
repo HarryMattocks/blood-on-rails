@@ -7,9 +7,9 @@
 namespace rb
 
 pub struct Heap {
-    /// Free slot numbers and mark bits, by kind.
-    free: Vec<Vec<u32>>, marks: Vec<Vec<u64>>,
-    /// Generational GC bitmaps: `old[k]` marks promoted old-gen slots; `rem_bits[k]` deduplicates `rem`; `free_bits[k]` marks slots in free.
+    /// Cold (empty-buffer) free slot numbers, warm (reusable-buffer) free slot numbers, and mark bits, by kind.
+    free: Vec<Vec<u32>>, warm_free: Vec<Vec<u32>>, marks: Vec<Vec<u64>>,
+    /// Generational GC bitmaps: `old[k]` marks promoted old-gen slots; `rem_bits[k]` deduplicates `rem`; `free_bits[k]` marks slots in free/warm_free.
     old: Vec<Vec<u64>>, rem_bits: Vec<Vec<u64>>, free_bits: Vec<Vec<u64>>,
     /// Newly allocated (age-0) and age-1 survivor tagged values.
     young: Vec<u64> = [], surv: Vec<u64> = [],
@@ -41,25 +41,33 @@ pub struct Heap {
     tally: Tally = Tally { },
 }
 const KINDS: u64 = 16
-const LEAST: u64 = 80000
+const LEAST: u64 = 24000
 const MINOR_LIMIT: u64 = 64000
 
 pub fn Heap.new() -> Heap {
     let free: Vec<Vec<u32>> = []
+    let warm_free: Vec<Vec<u32>> = []
     let marks: Vec<Vec<u64>> = []
     let old: Vec<Vec<u64>> = []
     let rem_bits: Vec<Vec<u64>> = []
     let free_bits: Vec<Vec<u64>> = []
-    for _ in 0..KINDS { free.push([]); marks.push([]); old.push([]); rem_bits.push([]); free_bits.push([]) }
-    Heap { free: move free, marks: move marks, old: move old, rem_bits: move rem_bits, free_bits: move free_bits, held: [], floor: 0, born: 0, limit: LEAST, work: [], runs: 0, live: 0, stress: false }
+    for _ in 0..KINDS { free.push([]); warm_free.push([]); marks.push([]); old.push([]); rem_bits.push([]); free_bits.push([]) }
+    Heap { free: move free, warm_free: move warm_free, marks: move marks, old: move old, rem_bits: move rem_bits, free_bits: move free_bits, held: [], floor: 0, born: 0, limit: LEAST, work: [], runs: 0, live: 0, stress: false }
 }
 
 /// Keep a value alive until the built-in that is running returns.
 @inline pub fn Vm.hold_on(mut vm: Vm, v: u64) { vm.heap.held.push(v) }
 
-/// A free slot of a kind, or NONE to add one.
+/// A free slot of a kind (warm buffer preferred LIFO), or NONE to add one.
 @inline fn Heap.take(mut h: Heap, kind: u64) -> u64 {
     h.born = h.born + 1
+    let wn = h.warm_free[kind].len()
+    if wn > 0 {
+        let i = h.warm_free[kind][wn - 1].to_u64()
+        h.warm_free[kind].truncate(wn - 1)
+        h.clear_free(kind, i)
+        return i
+    }
     let n = h.free[kind].len()
     if n == 0 { return NONE }
     let i = h.free[kind][n - 1].to_u64()
@@ -499,7 +507,7 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
     }
 }
 
-/// Free one dead young object `v` back to its free list (keeping bounded warm backing pools).
+/// Free one dead young object `v` back to its warm or cold free list.
 fn Vm.sweep_dead_young(mut vm: Vm, v: u64) needs { Os } {
     let k = kind(v)
     let i = slot(v)
@@ -507,48 +515,48 @@ fn Vm.sweep_dead_young(mut vm: Vm, v: u64) needs { Os } {
     match k {
         K_STR => {
             let c = vm.strs[i].b.cap()
-            if c > 0 && c <= 128 && vm.heap.free[K_STR].len() < 6144 {
+            if c > 0 && c <= 128 && vm.heap.warm_free[K_STR].len() < 6144 {
                 vm.strs[i].b.clear(); vm.strs[i].cls = 0; vm.strs[i].frozen = false; vm.strs[i].state = 0; vm.strs[i].ended = false; vm.strs[i].hash = 0
-            } else if c > 0 {
-                vm.strs[i] = Str { b: [], enc: 1, frozen: false, cls: 0 }
+                vm.heap.warm_free[K_STR].push(i.to_u32())
             } else {
-                vm.strs[i].cls = 0; vm.strs[i].frozen = false; vm.strs[i].state = 0; vm.strs[i].ended = false; vm.strs[i].hash = 0
+                if c > 0 { vm.strs[i] = Str { b: [], enc: 1, frozen: false, cls: 0 } }
+                else { vm.strs[i].cls = 0; vm.strs[i].frozen = false; vm.strs[i].state = 0; vm.strs[i].ended = false; vm.strs[i].hash = 0 }
+                vm.heap.free[K_STR].push(i.to_u32())
             }
-            vm.heap.free[K_STR].push(i.to_u32())
         },
         K_ARRAY => {
             let c = vm.arrs[i].v.cap()
-            if c > 0 && c <= 32 && vm.heap.free[K_ARRAY].len() < 6144 {
+            if c > 0 && c <= 32 && vm.heap.warm_free[K_ARRAY].len() < 6144 {
                 vm.arrs[i].v.clear(); vm.arrs[i].cls = 0; vm.arrs[i].frozen = false
-            } else if c > 0 {
-                vm.arrs[i] = Arr { v: [], frozen: false, cls: 0 }
+                vm.heap.warm_free[K_ARRAY].push(i.to_u32())
             } else {
-                vm.arrs[i].cls = 0; vm.arrs[i].frozen = false
+                if c > 0 { vm.arrs[i] = Arr { v: [], frozen: false, cls: 0 } }
+                else { vm.arrs[i].cls = 0; vm.arrs[i].frozen = false }
+                vm.heap.free[K_ARRAY].push(i.to_u32())
             }
-            vm.heap.free[K_ARRAY].push(i.to_u32())
         },
         K_HASH => {
             let kc = vm.hshs[i].keys.cap()
-            if kc > 0 && kc <= 16 && vm.hshs[i].table.cap() == 0 && vm.heap.free[K_HASH].len() < 1536 {
+            if kc > 0 && kc <= 16 && vm.hshs[i].table.cap() == 0 && vm.heap.warm_free[K_HASH].len() < 1536 {
                 vm.hshs[i].keys.clear(); vm.hshs[i].vals.clear(); vm.hshs[i].codes.clear(); vm.hshs[i].live = 0; vm.hshs[i].preset = NIL; vm.hshs[i].maker = NIL; vm.hshs[i].frozen = false; vm.hshs[i].cls = 0; vm.hshs[i].by_id = false; vm.hshs[i].kw = false; vm.hshs[i].head = 0; vm.hshs[i].walks = 0; vm.hshs[i].weak = 0
-            } else if kc > 0 || vm.hshs[i].table.cap() > 0 {
-                vm.hshs[i] = Hsh { keys: [], vals: [], codes: [], table: [], live: 0, preset: NIL, maker: NIL, frozen: false, cls: 0, by_id: false, kw: false }
+                vm.heap.warm_free[K_HASH].push(i.to_u32())
             } else {
-                vm.hshs[i].live = 0; vm.hshs[i].preset = NIL; vm.hshs[i].maker = NIL; vm.hshs[i].frozen = false; vm.hshs[i].cls = 0; vm.hshs[i].by_id = false; vm.hshs[i].kw = false; vm.hshs[i].head = 0; vm.hshs[i].walks = 0; vm.hshs[i].weak = 0
+                if kc > 0 || vm.hshs[i].table.cap() > 0 { vm.hshs[i] = Hsh { keys: [], vals: [], codes: [], table: [], live: 0, preset: NIL, maker: NIL, frozen: false, cls: 0, by_id: false, kw: false } }
+                else { vm.hshs[i].live = 0; vm.hshs[i].preset = NIL; vm.hshs[i].maker = NIL; vm.hshs[i].frozen = false; vm.hshs[i].cls = 0; vm.hshs[i].by_id = false; vm.hshs[i].kw = false; vm.hshs[i].head = 0; vm.hshs[i].walks = 0; vm.hshs[i].weak = 0 }
+                vm.heap.free[K_HASH].push(i.to_u32())
             }
-            vm.heap.free[K_HASH].push(i.to_u32())
         },
         K_OBJECT => {
             vm.capi_doom(i)
             let c = vm.objs[i].iv.cap()
-            if c > 0 && c <= 16 && vm.heap.free[K_OBJECT].len() < 4096 {
+            if c > 0 && c <= 16 && vm.heap.warm_free[K_OBJECT].len() < 4096 {
                 vm.objs[i].iv.clear(); vm.objs[i].cls = 0; vm.objs[i].frozen = false
-            } else if c > 0 {
-                vm.objs[i] = Obj { cls: 0, frozen: false, iv: [] }
+                vm.heap.warm_free[K_OBJECT].push(i.to_u32())
             } else {
-                vm.objs[i].cls = 0; vm.objs[i].frozen = false
+                if c > 0 { vm.objs[i] = Obj { cls: 0, frozen: false, iv: [] } }
+                else { vm.objs[i].cls = 0; vm.objs[i].frozen = false }
+                vm.heap.free[K_OBJECT].push(i.to_u32())
             }
-            vm.heap.free[K_OBJECT].push(i.to_u32())
         },
         K_REGEXP => {
             if vm.regs[i].pattern != 0 { Onig.free(vm.regs[i].pattern); vm.regs[i].pattern = 0 }
@@ -567,12 +575,13 @@ fn Vm.sweep_dead_young(mut vm: Vm, v: u64) needs { Os } {
             if !vm.envs[i].freed {
                 vm.envs[i].freed = true
                 let c = vm.envs[i].v.cap()
-                if c > 0 && c <= 16 && vm.heap.free[K_ENV].len() < 1536 {
+                if c > 0 && c <= 16 && vm.heap.warm_free[K_ENV].len() < 1536 {
                     vm.envs[i].v.clear()
-                } else if c > 0 {
-                    vm.envs[i].v = []
+                    vm.heap.warm_free[K_ENV].push(i.to_u32())
+                } else {
+                    if c > 0 { vm.envs[i].v = [] }
+                    vm.heap.free[K_ENV].push(i.to_u32())
                 }
-                vm.heap.free[K_ENV].push(i.to_u32())
             }
         },
         _ => {
@@ -637,6 +646,10 @@ fn Vm.collect_minor(mut vm: Vm) needs { Os } {
         let v = prev_surv[k]
         let vk = kind(v)
         let vi = slot(v)
+        if vk == K_ENV && vm.envs[vi].freed {
+            vm.envs[vi].in_gen = false
+            continue
+        }
         if bit(vm.heap.marks[vk], vi) {
             if vk == K_ENV { vm.envs[vi].in_gen = false }
             vm.heap.set_old(vk, vi)
@@ -657,7 +670,13 @@ fn Vm.collect_minor(mut vm: Vm) needs { Os } {
     let next_surv: Vec<u64> = []
     for k in 0..prev_young.len() {
         let v = prev_young[k]
-        if bit(vm.heap.marks[kind(v)], slot(v)) {
+        let vk = kind(v)
+        let vi = slot(v)
+        if vk == K_ENV && vm.envs[vi].freed {
+            vm.envs[vi].in_gen = false
+            continue
+        }
+        if bit(vm.heap.marks[vk], vi) {
             next_surv.push(v)
         } else {
             vm.sweep_dead_young(v)
@@ -755,15 +774,15 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
             }
         }
     }
-    // What is not marked goes back to its free list. Keep a bounded hot pool warm (at the back of `free` so `take` pops warm first).
+    // What is not marked goes back to its warm or cold free list.
     vm.heap.free[K_STR].clear()
-    let warm_str: Vec<u32> = []
+    vm.heap.warm_free[K_STR].clear()
     for i in 0..vm.strs.len() {
         if !bit(vm.heap.marks[K_STR], i) {
             let c = vm.strs[i].b.cap()
-            if c > 0 && c <= 128 && warm_str.len() < 6144 {
+            if c > 0 && c <= 128 && vm.heap.warm_free[K_STR].len() < 6144 {
                 vm.strs[i].b.clear(); vm.strs[i].cls = 0; vm.strs[i].frozen = false; vm.strs[i].state = 0; vm.strs[i].ended = false; vm.strs[i].hash = 0
-                warm_str.push(i.to_u32())
+                vm.heap.warm_free[K_STR].push(i.to_u32())
             } else {
                 if c > 0 { vm.strs[i] = Str { b: [], enc: 1, frozen: false, cls: 0 } }
                 else { vm.strs[i].cls = 0; vm.strs[i].frozen = false; vm.strs[i].state = 0; vm.strs[i].ended = false; vm.strs[i].hash = 0 }
@@ -771,17 +790,16 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
             }
         }
     }
-    for x in warm_str { vm.heap.free[K_STR].push(x) }
     vm.heap.free[K_ARRAY].clear()
-    let warm_arr: Vec<u32> = []
+    vm.heap.warm_free[K_ARRAY].clear()
     let kept_big: u64 = 0
     for i in 0..vm.arrs.len() {
         if !bit(vm.heap.marks[K_ARRAY], i) {
             let c = vm.arrs[i].v.cap()
-            if (c > 0 && c <= 32 && warm_arr.len() < 6144) || (c > 32 && c <= 2048 && kept_big < 8) {
+            if (c > 0 && c <= 32 && vm.heap.warm_free[K_ARRAY].len() < 6144) || (c > 32 && c <= 2048 && kept_big < 8) {
                 if c > 32 { kept_big = kept_big + 1 }
                 vm.arrs[i].v.clear(); vm.arrs[i].cls = 0; vm.arrs[i].frozen = false
-                warm_arr.push(i.to_u32())
+                vm.heap.warm_free[K_ARRAY].push(i.to_u32())
             } else {
                 if c > 0 { vm.arrs[i] = Arr { v: [], frozen: false, cls: 0 } }
                 else { vm.arrs[i].cls = 0; vm.arrs[i].frozen = false }
@@ -792,15 +810,14 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
     for ai in prev_shady_arrs {
         if bit(vm.heap.marks[K_ARRAY], ai.to_u64()) && !vm.arrs[ai.to_u64()].frozen { vm.heap.shady_arrs.push(ai) }
     }
-    for x in warm_arr { vm.heap.free[K_ARRAY].push(x) }
     vm.heap.free[K_HASH].clear()
-    let warm_hsh: Vec<u32> = []
+    vm.heap.warm_free[K_HASH].clear()
     for i in 0..vm.hshs.len() {
         if !bit(vm.heap.marks[K_HASH], i) {
             let kc = vm.hshs[i].keys.cap()
-            if kc > 0 && kc <= 16 && vm.hshs[i].table.cap() == 0 && warm_hsh.len() < 1536 {
+            if kc > 0 && kc <= 16 && vm.hshs[i].table.cap() == 0 && vm.heap.warm_free[K_HASH].len() < 1536 {
                 vm.hshs[i].keys.clear(); vm.hshs[i].vals.clear(); vm.hshs[i].codes.clear(); vm.hshs[i].live = 0; vm.hshs[i].preset = NIL; vm.hshs[i].maker = NIL; vm.hshs[i].frozen = false; vm.hshs[i].cls = 0; vm.hshs[i].by_id = false; vm.hshs[i].kw = false; vm.hshs[i].head = 0; vm.hshs[i].walks = 0; vm.hshs[i].weak = 0
-                warm_hsh.push(i.to_u32())
+                vm.heap.warm_free[K_HASH].push(i.to_u32())
             } else {
                 if kc > 0 || vm.hshs[i].table.cap() > 0 { vm.hshs[i] = Hsh { keys: [], vals: [], codes: [], table: [], live: 0, preset: NIL, maker: NIL, frozen: false, cls: 0, by_id: false, kw: false } }
                 else { vm.hshs[i].live = 0; vm.hshs[i].preset = NIL; vm.hshs[i].maker = NIL; vm.hshs[i].frozen = false; vm.hshs[i].cls = 0; vm.hshs[i].by_id = false; vm.hshs[i].kw = false; vm.hshs[i].head = 0; vm.hshs[i].walks = 0; vm.hshs[i].weak = 0 }
@@ -810,16 +827,15 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
             vm.heap.shady_hshs.push(i.to_u32())
         }
     }
-    for x in warm_hsh { vm.heap.free[K_HASH].push(x) }
     vm.heap.free[K_OBJECT].clear()
-    let warm_obj: Vec<u32> = []
+    vm.heap.warm_free[K_OBJECT].clear()
     for i in 0..vm.objs.len() {
         if !bit(vm.heap.marks[K_OBJECT], i) {
             vm.capi_doom(i)
             let c = vm.objs[i].iv.cap()
-            if c > 0 && c <= 16 && warm_obj.len() < 4096 {
+            if c > 0 && c <= 16 && vm.heap.warm_free[K_OBJECT].len() < 4096 {
                 vm.objs[i].iv.clear(); vm.objs[i].cls = 0; vm.objs[i].frozen = false
-                warm_obj.push(i.to_u32())
+                vm.heap.warm_free[K_OBJECT].push(i.to_u32())
             } else {
                 if c > 0 { vm.objs[i] = Obj { cls: 0, frozen: false, iv: [] } }
                 else { vm.objs[i].cls = 0; vm.objs[i].frozen = false }
@@ -829,7 +845,6 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
             vm.heap.shady_objs.push(i.to_u32())
         }
     }
-    for x in warm_obj { vm.heap.free[K_OBJECT].push(x) }
     vm.heap.free[K_RANGE].clear()
     for i in 0..vm.rngs.len() { if !bit(vm.heap.marks[K_RANGE], i) { vm.heap.free[K_RANGE].push(i.to_u32()) } }
     vm.heap.free[K_PROC].clear()
@@ -847,25 +862,22 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
     for i in 0..vm.flts.len() { if !bit(vm.heap.marks[K_FLOAT], i) { vm.heap.free[K_FLOAT].push(i.to_u32()) } }
     vm.heap.free[K_BIG].clear()
     for i in 0..vm.bigs.len() { if !bit(vm.heap.marks[K_BIG], i) { vm.bigs[i] = std.bigint.BigInt.zero(); vm.heap.free[K_BIG].push(i.to_u32()) } }
-    let envs = std.mem.take(mut vm.heap.free[K_ENV])
-    envs.clear()
-    let warm_env: Vec<u32> = []
+    vm.heap.free[K_ENV].clear()
+    vm.heap.warm_free[K_ENV].clear()
     for i in 0..vm.envs.len() {
         vm.envs[i].in_gen = false
         if !bit(vm.heap.marks[K_ENV], i) {
             vm.envs[i].freed = true
             let c = vm.envs[i].v.cap()
-            if c > 0 && c <= 16 && warm_env.len() < 1536 {
+            if c > 0 && c <= 16 && vm.heap.warm_free[K_ENV].len() < 1536 {
                 vm.envs[i].v.clear()
-                warm_env.push(i.to_u32())
+                vm.heap.warm_free[K_ENV].push(i.to_u32())
             } else {
                 if c > 0 { vm.envs[i].v = [] }
-                envs.push(i.to_u32())
+                vm.heap.free[K_ENV].push(i.to_u32())
             }
         }
     }
-    for x in warm_env { envs.push(x) }
-    vm.heap.free[K_ENV] = move envs
     // Release idle compiler scratch on major GC.
     vm.evals.comp = .None
     vm.heap.old_live = vm.heap.live
@@ -961,6 +973,17 @@ fn Vm.mark_roots_minor(mut vm: Vm, old_rem: [u64]) needs { Os } {
             if vm.heap.is_old(k, i) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: free[$k] slot=$i has old bit set"); bad = bad + 1 }
             if check_gen && w < vm.heap.marks[k].len() && vm.heap.marks[k][w] & b != 0 {
                 std.sys.Stdio.eprintln("GC_VERIFY_FAIL: reachable slot in free[$k] slot=$i"); bad = bad + 1
+            }
+        }
+        for idx in 0..vm.heap.warm_free[k].len() {
+            let i = vm.heap.warm_free[k][idx].to_u64()
+            let w = i >> 6
+            let b = 1u64 << (i & 63)
+            if seen_free[k][w] & b != 0 { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: dup in warm_free[$k] slot=$i"); bad = bad + 1 }
+            seen_free[k][w] = seen_free[k][w] | b
+            if vm.heap.is_old(k, i) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: warm_free[$k] slot=$i has old bit set"); bad = bad + 1 }
+            if check_gen && w < vm.heap.marks[k].len() && vm.heap.marks[k][w] & b != 0 {
+                std.sys.Stdio.eprintln("GC_VERIFY_FAIL: reachable slot in warm_free[$k] slot=$i"); bad = bad + 1
             }
         }
         for w in 0..seen_free[k].len() {

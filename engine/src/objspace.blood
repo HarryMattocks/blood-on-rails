@@ -12,11 +12,11 @@ pub const EV_ALLOC: u32 = 536870912
 
 pub struct Births {
     on: bool, thread: u32,
-    /// Slots by kind, and the free ones, when last looked.
-    slots: Vec<u64>, free: Vec<Vec<u32>>,
+    /// Slots by kind, and the free ones (cold + warm), when last looked.
+    slots: Vec<u64>, free: Vec<Vec<u32>>, warm_free: Vec<Vec<u32>> = [],
     steps: Vec<BirthStep>, known: Map<u64, Birth>,
 }
-pub fn Births.new() -> Births { Births { on: false, thread: 0, slots: [], free: [], steps: [], known: Map.new<u64, Birth>() } }
+pub fn Births.new() -> Births { Births { on: false, thread: 0, slots: [], free: [], warm_free: [], steps: [], known: Map.new<u64, Birth>() } }
 
 fn Vm.all_slots(vm: Vm, k: u64) -> u64 { if k == K_CLASS { vm.classes.len() } else { vm.slots(k) } }
 
@@ -24,9 +24,11 @@ fn Vm.all_slots(vm: Vm, k: u64) -> u64 { if k == K_CLASS { vm.classes.len() } el
 fn Vm.births_reset(mut vm: Vm) {
     vm.evals.births.slots = []
     vm.evals.births.free = []
+    vm.evals.births.warm_free = []
     for k in 0..KINDS {
         vm.evals.births.slots.push(vm.all_slots(k))
         vm.evals.births.free.push(vm.heap.free[k].clone())
+        vm.evals.births.warm_free.push(vm.heap.warm_free[k].clone())
     }
 }
 /// Whatever was made since the last look was made by the instruction that ran.
@@ -41,9 +43,18 @@ pub fn Vm.births_note(mut vm: Vm) {
         vm.evals.births.slots[k] = slots
         let left = vm.heap.free[k].len()
         let had = vm.evals.births.free[k].len()
-        if left > had { vm.evals.births.free[k] = vm.heap.free[k].clone(); continue }
-        for j in left..had { found.push(ref(k, vm.evals.births.free[k][j].to_u64())) }
-        vm.evals.births.free[k].truncate(left)
+        if left > had { vm.evals.births.free[k] = vm.heap.free[k].clone() }
+        else {
+            for j in left..had { found.push(ref(k, vm.evals.births.free[k][j].to_u64())) }
+            vm.evals.births.free[k].truncate(left)
+        }
+        let wleft = vm.heap.warm_free[k].len()
+        let whad = vm.evals.births.warm_free[k].len()
+        if wleft > whad { vm.evals.births.warm_free[k] = vm.heap.warm_free[k].clone() }
+        else {
+            for j in wleft..whad { found.push(ref(k, vm.evals.births.warm_free[k][j].to_u64())) }
+            vm.evals.births.warm_free[k].truncate(wleft)
+        }
     }
     for v in found { vm.evals.births.known.insert(v, at) }
 }
@@ -349,10 +360,7 @@ fn os_dump_heap(mut vm: Vm, a: Args) -> u64 needs { Os } {
     for i in 1..vm.classes.len() { all.push(cls_val(i.to_u32())) }
     for k in [K_STR, K_ARRAY, K_HASH, K_OBJECT, K_RANGE, K_PROC, K_METHOD, K_REGEXP, K_MATCH, K_BIG, K_ENV] {
         let n = vm.slots(k)
-        let free: Vec<u64> = []
-        size_marks(mut free, n)
-        for i in vm.heap.free[k] { free[i.to_u64() >> 6] = free[i.to_u64() >> 6] | 1u64 << (i.to_u64() & 63) }
-        for i in 0..n { if !bit(free, i) && !(k == K_OBJECT && vm.objs[i].cls == 0) { all.push(ref(k, i)) } }
+        for i in 0..n { if !vm.heap.is_free(k, i) && !(k == K_OBJECT && vm.objs[i].cls == 0) { all.push(ref(k, i)) } }
     }
     for v in all {
         if since > 0 { if vm.evals.births.known.lookup(v) is .Some(b) { if b.run.to_i64() < since { continue } } else { continue } }

@@ -159,10 +159,19 @@ fn operands(op: u32) -> str {
 /// The variables of code `s`.
 pub fn Vm.env_new(mut vm: Vm, s: u32, up: u64, blk: u64, serial: u64, home: u64, me: u64, meth: u32, cref: u32) -> u64 {
     let size = if s == NO_NAMES { 0u32 } else { vm.iseqs[s.to_u64()].locals }
-    let n = vm.heap.free[K_ENV].len()
-    if n > 0 {
-        let i = vm.heap.free[K_ENV][n - 1].to_u64()
-        vm.heap.free[K_ENV].truncate(n - 1)
+    let i: u64 = NONE
+    let wn = vm.heap.warm_free[K_ENV].len()
+    if wn > 0 {
+        i = vm.heap.warm_free[K_ENV][wn - 1].to_u64()
+        vm.heap.warm_free[K_ENV].truncate(wn - 1)
+    } else {
+        let n = vm.heap.free[K_ENV].len()
+        if n > 0 {
+            i = vm.heap.free[K_ENV][n - 1].to_u64()
+            vm.heap.free[K_ENV].truncate(n - 1)
+        }
+    }
+    if i != NONE {
         vm.heap.clear_free(K_ENV, i)
         while vm.envs[i].v.len() < size.to_u64() { vm.envs[i].v.push(NIL) }
         vm.envs[i].up = up
@@ -191,10 +200,16 @@ pub fn Vm.env_new(mut vm: Vm, s: u32, up: u64, blk: u64, serial: u64, home: u64,
 @inline fn Vm.env_done(mut vm: Vm, e: u64) {
     let i = slot(e)
     if vm.envs[i].kept || vm.heap.is_old(K_ENV, i) { return }
-    vm.envs[i].v.clear()
     vm.envs[i].freed = true
     vm.heap.set_free(K_ENV, i)
-    vm.heap.free[K_ENV].push(i.to_u32())
+    let c = vm.envs[i].v.cap()
+    if c > 0 && c <= 16 && vm.heap.warm_free[K_ENV].len() < 1536 {
+        vm.envs[i].v.clear()
+        vm.heap.warm_free[K_ENV].push(i.to_u32())
+    } else {
+        if c > 0 { vm.envs[i].v = [] }
+        vm.heap.free[K_ENV].push(i.to_u32())
+    }
 }
 
 pub fn Vm.next_serial(mut vm: Vm) -> u64 { vm.serial = vm.serial + 1; vm.serial }
@@ -1599,6 +1614,39 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                 vm.st[at_r] = vm.st[at_r + 1]; vm.st.truncate(at_r + 1); return 0
             } else if mk == MF_CLASS && argc == 0 {
                 vm.st[at_r] = cls_val(if !vm.classes[cls.to_u64()].single { cls } else { vm.real_class(me) }); return 0
+            } else if mk == MF_THREAD_CUR && argc == 0 {
+                vm.st[at_r] = vm.strands.threads[vm.strands.thread.to_u64()].obj; return 0
+            } else if mk == MF_STR_TO_S && argc == 0 && kind(me) == K_STR && vm.strs[slot(me)].cls == 0 {
+                return 0
+            } else if mk == MF_GETBYTE && argc == 1 && kind(me) == K_STR && is_int(vm.st[at_r + 1]) {
+                let si_s = slot(me)
+                let n = vm.strs[si_s].b.len().to_i64()
+                let idx = to_int(vm.st[at_r + 1])
+                let k = if idx < 0 { idx + n } else { idx }
+                vm.st[at_r] = if k < 0 || k >= n { NIL } else { int(vm.strs[si_s].b[k.to_u64()].to_i64()) }
+                vm.st.truncate(at_r + 1); return 0
+            } else if mk == MF_SETBYTE && argc == 2 && kind(me) == K_STR && is_int(vm.st[at_r + 1]) && is_int(vm.st[at_r + 2]) {
+                let si_s = slot(me)
+                if !vm.strs[si_s].frozen && vm.lent.len() == 0 {
+                    let n = vm.strs[si_s].b.len().to_i64()
+                    let idx = to_int(vm.st[at_r + 1])
+                    let k = if idx < 0 { idx + n } else { idx }
+                    if k >= 0 && k < n {
+                        let x = vm.st[at_r + 2]
+                        vm.strs[si_s].b[k.to_u64()] = (to_int(x) & 255).to_u8()
+                        vm.strs[si_s].state = 0; vm.strs[si_s].ended = false
+                        vm.st[at_r] = x; vm.st.truncate(at_r + 1); return 0
+                    }
+                }
+            } else if mk == MF_INT_XOR && argc == 1 && is_int(me) && is_int(vm.st[at_r + 1]) {
+                vm.st[at_r] = int(to_int(me) ^ to_int(vm.st[at_r + 1])); vm.st.truncate(at_r + 1); return 0
+            } else if mk == MF_HASH_KEY && argc == 1 && kind(me) == K_HASH {
+                let (st_h, _) = vm.hash_lookup_fast(slot(me), vm.st[at_r + 1], vm.bops_for(vm.frames[fi].cref))
+                if st_h != 2 { vm.st[at_r] = of_bool(st_h == 1); vm.st.truncate(at_r + 1); return 0 }
+            } else if mk == MF_HASH_FETCH && (argc == 1 || argc == 2) && kind(me) == K_HASH {
+                let (st_h, hv) = vm.hash_lookup_fast(slot(me), vm.st[at_r + 1], vm.bops_for(vm.frames[fi].cref))
+                if st_h == 1 { vm.st[at_r] = hv; vm.st.truncate(at_r + 1); return 0 }
+                else if st_h == 0 && argc == 2 { vm.st[at_r] = vm.st[at_r + 2]; vm.st.truncate(at_r + 1); return 0 }
             } else if mk == MF_MOD_EQQ && argc == 1 && kind(me) == K_CLASS {
                 vm.st[at_r] = of_bool(vm.is_a(vm.st[at_r + 1], slot(me).to_u32())); vm.st.truncate(at_r + 1); return 0
             } else if mk == MF_IS_A && argc == 1 && kind(vm.st[at_r + 1]) == K_CLASS {
@@ -3586,6 +3634,30 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                             let (st_h, hv) = vm.hash_lookup_fast(slot(me), vm.st[at_r + 1], bops)
                             if st_h == 1 { vm.st[at_r] = hv; vm.st.truncate(at_r + 1); ip = ip + 12; continue }
                             else if st_h == 0 && argc == 2 { vm.st[at_r] = vm.st[at_r + 2]; vm.st.truncate(at_r + 1); ip = ip + 12; continue }
+                        } else if fk == FK_STR_TO_S && kind(me) == K_STR && vm.strs[slot(me)].cls == 0 {
+                            ip = ip + 12; continue
+                        } else if fk == FK_GETBYTE && kind(me) == K_STR && is_int(vm.st[at_r + 1]) {
+                            let si_s = slot(me)
+                            let n = vm.strs[si_s].b.len().to_i64()
+                            let idx = to_int(vm.st[at_r + 1])
+                            let k = if idx < 0 { idx + n } else { idx }
+                            vm.st[at_r] = if k < 0 || k >= n { NIL } else { int(vm.strs[si_s].b[k.to_u64()].to_i64()) }
+                            vm.st.truncate(at_r + 1); ip = ip + 12; continue
+                        } else if fk == FK_SETBYTE && kind(me) == K_STR && is_int(vm.st[at_r + 1]) && is_int(vm.st[at_r + 2]) {
+                            let si_s = slot(me)
+                            if !vm.strs[si_s].frozen && vm.lent.len() == 0 {
+                                let n = vm.strs[si_s].b.len().to_i64()
+                                let idx = to_int(vm.st[at_r + 1])
+                                let k = if idx < 0 { idx + n } else { idx }
+                                if k >= 0 && k < n {
+                                    let x = vm.st[at_r + 2]
+                                    vm.strs[si_s].b[k.to_u64()] = (to_int(x) & 255).to_u8()
+                                    vm.strs[si_s].state = 0; vm.strs[si_s].ended = false
+                                    vm.st[at_r] = x; vm.st.truncate(at_r + 1); ip = ip + 12; continue
+                                }
+                            }
+                        } else if fk == FK_INT_XOR && is_int(me) && is_int(vm.st[at_r + 1]) {
+                            vm.st[at_r] = int(to_int(me) ^ to_int(vm.st[at_r + 1])); vm.st.truncate(at_r + 1); ip = ip + 12; continue
                         } else if fk == FK_BLOCK_GIVEN {
                             let b = if !has_env && f.up == NIL { f.blk } else { vm.frame_block(fi) }
                             vm.st[at_r] = of_bool(b != NIL); ip = ip + 12; continue
@@ -3637,6 +3709,8 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                             vm.st.push(of_bool(b != NIL)); ip = ip + 16; continue
                         } else if fk == FK_CLASS {
                             vm.st.push(cls_val(if !vm.classes[cls.to_u64()].single { cls } else { vm.real_class(me) })); ip = ip + 16; continue
+                        } else if fk == FK_STR_TO_S && kind(me) == K_STR && vm.strs[slot(me)].cls == 0 {
+                            vm.st.push(me); ip = ip + 16; continue
                         } else if fk == FK_THREAD_CUR {
                             vm.st.push(vm.strands.threads[vm.strands.thread.to_u64()].obj); ip = ip + 16; continue
                         } else if fk == FK_CODE && vm.frames.len() <= vm.fast.deep {
@@ -3772,6 +3846,263 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                     if vm.op_slow(fi, std.bytes.load_u32_le(vm.fast.code, ip + 28).to_u64(), next_pc.to_u32(), f.serial, f.env)? != 0 { break }
                     if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
                     ip = ip + 36
+                },
+                OP_LOC_AREF_LIT => {
+                    let i1 = a.to_u64()
+                    let is_pstr = std.bytes.load_u32_le(vm.fast.code, ip + 8)
+                    let lit_idx = std.bytes.load_u32_le(vm.fast.code, ip + 16)
+                    let x = if has_env { vm.envs[env].v[i1] } else { vm.st[ep + i1] }
+                    let y = vm.literal(lit_idx)
+                    if kind(x) == K_HASH && bops & BOP_HSH_AREF != 0 {
+                        let hi = slot(x)
+                        if vm.hshs[hi].cls == 0 && !vm.hshs[hi].by_id {
+                            if vm.hshs[hi].live == 0 {
+                                if vm.hshs[hi].maker == NIL && bops & BOP_HSH_DEFAULT != 0 {
+                                    vm.st.push(vm.hshs[hi].preset); ip = ip + 32; continue
+                                }
+                            } else if kind(y) == K_STR && bops & BOP_STR_EQL != 0 {
+                                let code = vm.lit_str_hash(lit_idx, y)
+                                let idx = vm.hash_find_str(hi, y, code)
+                                if idx != NONE && idx != HASH_SLOW {
+                                    vm.st.push(vm.hshs[hi].vals[idx]); ip = ip + 32; continue
+                                }
+                                if idx == NONE && vm.hshs[hi].maker == NIL && bops & BOP_HSH_DEFAULT != 0 {
+                                    vm.st.push(vm.hshs[hi].preset); ip = ip + 32; continue
+                                }
+                            } else {
+                                let (hit, v) = vm.hash_get_fast(hi, y, bops)
+                                if hit { vm.st.push(v); ip = ip + 32; continue }
+                            }
+                        }
+                    } else if kind(x) == K_ARRAY && is_int(y) && bops & BOP_ARY_AREF != 0 {
+                        let ai = slot(x)
+                        if vm.arrs[ai].cls == 0 {
+                            let n = vm.arrs[ai].v.len().to_i64()
+                            let idx = to_int(y)
+                            let k = if idx < 0 { idx + n } else { idx }
+                            vm.st.push(if k < 0 || k >= n { NIL } else { vm.arrs[ai].v[k.to_u64()] })
+                            ip = ip + 32; continue
+                        }
+                    }
+                    vm.st.push(x)
+                    vm.st.push(if is_pstr != 0 { vm.str_dup_lit(y) } else { y })
+                    let next_pc = ((ip - cbase_b) >> 2) + 8
+                    if vm.op_slow(fi, std.bytes.load_u32_le(vm.fast.code, ip + 24).to_u64(), next_pc.to_u32(), f.serial, f.env)? != 0 { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    ip = ip + 32
+                },
+                OP_IVAR_AREF_LIT => {
+                    let x = vm.triv_ivar(a.to_u64(), f.me)
+                    let op2 = std.bytes.load_u32_le(vm.fast.code, ip + 8)
+                    let lit_idx = std.bytes.load_u32_le(vm.fast.code, ip + 12)
+                    let y = vm.literal(lit_idx)
+                    if kind(x) == K_HASH && bops & BOP_HSH_AREF != 0 {
+                        let hi = slot(x)
+                        if vm.hshs[hi].cls == 0 && !vm.hshs[hi].by_id {
+                            if vm.hshs[hi].live == 0 {
+                                if vm.hshs[hi].maker == NIL && bops & BOP_HSH_DEFAULT != 0 {
+                                    vm.st.push(vm.hshs[hi].preset); ip = ip + 28; continue
+                                }
+                            } else if kind(y) == K_STR && bops & BOP_STR_EQL != 0 {
+                                let code = vm.lit_str_hash(lit_idx, y)
+                                let idx = vm.hash_find_str(hi, y, code)
+                                if idx != NONE && idx != HASH_SLOW {
+                                    vm.st.push(vm.hshs[hi].vals[idx]); ip = ip + 28; continue
+                                }
+                                if idx == NONE && vm.hshs[hi].maker == NIL && bops & BOP_HSH_DEFAULT != 0 {
+                                    vm.st.push(vm.hshs[hi].preset); ip = ip + 28; continue
+                                }
+                            } else {
+                                let (hit, v) = vm.hash_get_fast(hi, y, bops)
+                                if hit { vm.st.push(v); ip = ip + 28; continue }
+                            }
+                        }
+                    } else if kind(x) == K_ARRAY && is_int(y) && bops & BOP_ARY_AREF != 0 {
+                        let ai = slot(x)
+                        if vm.arrs[ai].cls == 0 {
+                            let n = vm.arrs[ai].v.len().to_i64()
+                            let idx = to_int(y)
+                            let k = if idx < 0 { idx + n } else { idx }
+                            vm.st.push(if k < 0 || k >= n { NIL } else { vm.arrs[ai].v[k.to_u64()] })
+                            ip = ip + 28; continue
+                        }
+                    }
+                    vm.st.push(x)
+                    vm.st.push(if op2 == 20 { vm.str_dup_lit(y) } else { y })
+                    let next_pc = ((ip - cbase_b) >> 2) + 7
+                    if vm.op_slow(fi, std.bytes.load_u32_le(vm.fast.code, ip + 20).to_u64(), next_pc.to_u32(), f.serial, f.env)? != 0 { break }
+                    if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
+                    ip = ip + 28
+                },
+                OP_PUTSELF_SEND0_BU | OP_PUTSELF_SEND0_BIF => {
+                    let si = a.to_u64()
+                    let me = f.me
+                    let branch_pc = ((ip - cbase_b) >> 2) + 4
+                    if !has_uses {
+                        let cls = vm.fast_class_of(me)
+                        let fk: u8 = FK_NONE
+                        let poly_m: u32 = 0
+                        if vm.sites[si].epoch == vm.epoch {
+                            if vm.sites[si].cls == cls { fk = vm.sites[si].fk }
+                            else if vm.sites[si].c1 == cls { poly_m = vm.sites[si].m1 }
+                            else { poly_m = vm.site_lookup_slow(si, cls) }
+                        } else {
+                            fk = vm.site_resolve_fast(si, me, cls, 0)
+                        }
+                        let rv: u64 = UNDEF
+                        if fk == FK_READER { rv = vm.site_reader(si, me, vm.sites[si].f_a) }
+                        else if fk == FK_TRIV_IVAR { rv = vm.triv_ivar(vm.sites[si].f_a.to_u64(), me) }
+                        else if fk == FK_TRIV_SELF { rv = me }
+                        else if fk == FK_TRIV_CONST { let la = vm.sites[si].f_a; rv = if la == TRIV_NIL_LIT { NIL } else { vm.literal(la) } }
+                        else if fk == FK_BLOCK_GIVEN { let b = if !has_env && f.up == NIL { f.blk } else { vm.frame_block(fi) }; rv = of_bool(b != NIL) }
+                        else if fk == FK_CLASS { rv = cls_val(if !vm.classes[cls.to_u64()].single { cls } else { vm.real_class(me) }) }
+                        else if fk == FK_THREAD_CUR { rv = vm.strands.threads[vm.strands.thread.to_u64()].obj }
+                        else if fk == FK_STR_TO_S && kind(me) == K_STR && vm.strs[slot(me)].cls == 0 { rv = me }
+                        if rv != UNDEF {
+                            let take_jump = if op == OP_PUTSELF_SEND0_BU { !truthy(rv) } else { truthy(rv) }
+                            if take_jump {
+                                let target = std.bytes.load_u32_le(vm.fast.code, ip + 8)
+                                let tip = cbase_b + target.to_u64() * 4
+                                if tip < ip {
+                                    if vm.strands.beat > 1 { vm.strands.beat = vm.strands.beat - 1 }
+                                    if vm.strands.beat <= 1 || vm.heap.born >= vm.heap.limit || vm.heap.held.len() > vm.heap.floor + 4096 { vm.frames[fi].pc = target; break }
+                                }
+                                ip = tip
+                            } else { ip = ip + 24 }
+                            continue
+                        }
+                        if fk == FK_CODE && vm.frames.len() <= 10000 {
+                            let at_r = vm.st.len()
+                            vm.st.push(me)
+                            let nloc = vm.sites[si].f_nloc.to_u64()
+                            for _ in 0..nloc { vm.st.push(NIL) }
+                            let serial = vm.next_serial()
+                            vm.frames[fi].pc = branch_pc.to_u32()
+                            let cs = vm.sites[si].f_iseq
+                            let cref_n = vm.sites[si].f_cref
+                            let cb = vm.sites[si].f_a
+                            let nf = Frame {
+                                iseq: cs, pc: vm.sites[si].f_pc, base: (at_r + 1 + nloc).to_u32(), me, env: NIL,
+                                meth: vm.sites[si].meth, cref: cref_n, serial, home: serial, flags: 0, vis: 0,
+                                nloc: (nloc + 2).to_u16(), err: NIL, up: NIL, blk: NIL, ep: (at_r + 1).to_u32(),
+                                drop: (1 + nloc).to_u32(), cbase: cb,
+                            }
+                            vm.frames.push(nf)
+                            if vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && (!vm.refined || vm.crefs[cref_n.to_u64()].uses == 0) {
+                                vm.strands.beat = vm.strands.beat - 1
+                                fi = fi + 1; f = nf; s = cs.to_u64(); cbase = cb.to_u64()
+                                cbase_b = cbase << 2u64; ip = cbase_b + nf.pc.to_u64() * 4
+                                has_env = false; env = 0; ep = at_r + 1; locals = nloc + 2
+                                continue
+                            }
+                            break
+                        }
+                        let at_r = vm.st.len()
+                        vm.st.push(me)
+                        if fk == FK_NATIVE {
+                            if vm.call_native_fast(fi, at_r, 0, NIL, vm.sites[si].f_a, vm.sites[si].f_from, branch_pc.to_u32(), f.serial, f.env)? { break }
+                            if vm.fast.bop_epoch != vm.epoch || vm.frames[fi].cref != f.cref { f.cref = vm.frames[fi].cref; bops = vm.bops_for(f.cref) }
+                            ip = ip + 16; continue
+                        }
+                        let rc = vm.send_plain_extra(fi, si, 0, at_r, me, cls, fk, poly_m, branch_pc.to_u32(), f.serial, f.env)?
+                        if rc == 2 {
+                            fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64()
+                            cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4
+                            has_env = false; env = 0; ep = f.ep.to_u64(); locals = f.nloc.to_u64()
+                            continue
+                        }
+                        if rc != 0 { break }
+                        if vm.fast.bop_epoch != vm.epoch || vm.frames[fi].cref != f.cref { f.cref = vm.frames[fi].cref; bops = vm.bops_for(f.cref) }
+                        ip = ip + 16; continue
+                    }
+                    vm.st.push(me)
+                    vm.frames[fi].pc = branch_pc.to_u32()
+                    vm.call_site(si, 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial || vm.frames[fi].env != f.env { break }
+                    if vm.fast.bop_epoch != vm.epoch || vm.frames[fi].cref != f.cref { f.cref = vm.frames[fi].cref; bops = vm.bops_for(f.cref) }
+                    ip = ip + 16
+                },
+                OP_GETLOC0_SEND0 => {
+                    let me = if has_env { vm.envs[env].v[a.to_u64()] } else { vm.st[ep + a.to_u64()] }
+                    let si = std.bytes.load_u32_le(vm.fast.code, ip + 8).to_u64()
+                    let next_pc = ((ip - cbase_b) >> 2) + 6
+                    if !has_uses {
+                        let cls = vm.fast_class_of(me)
+                        let fk: u8 = FK_NONE
+                        let poly_m: u32 = 0
+                        if vm.sites[si].epoch == vm.epoch {
+                            if vm.sites[si].cls == cls { fk = vm.sites[si].fk }
+                            else if vm.sites[si].c1 == cls { poly_m = vm.sites[si].m1 }
+                            else { poly_m = vm.site_lookup_slow(si, cls) }
+                        } else {
+                            fk = vm.site_resolve_fast(si, me, cls, 0)
+                        }
+                        if fk == FK_READER {
+                            vm.st.push(vm.site_reader(si, me, vm.sites[si].f_a)); ip = ip + 24; continue
+                        } else if fk == FK_TRIV_IVAR {
+                            vm.st.push(vm.triv_ivar(vm.sites[si].f_a.to_u64(), me)); ip = ip + 24; continue
+                        } else if fk == FK_TRIV_SELF {
+                            vm.st.push(me); ip = ip + 24; continue
+                        } else if fk == FK_TRIV_CONST {
+                            let la = vm.sites[si].f_a
+                            vm.st.push(if la == TRIV_NIL_LIT { NIL } else { vm.literal(la) }); ip = ip + 24; continue
+                        } else if fk == FK_CLASS {
+                            vm.st.push(cls_val(if !vm.classes[cls.to_u64()].single { cls } else { vm.real_class(me) })); ip = ip + 24; continue
+                        } else if fk == FK_THREAD_CUR {
+                            vm.st.push(vm.strands.threads[vm.strands.thread.to_u64()].obj); ip = ip + 24; continue
+                        } else if fk == FK_STR_TO_S && kind(me) == K_STR && vm.strs[slot(me)].cls == 0 {
+                            vm.st.push(me); ip = ip + 24; continue
+                        } else if fk == FK_CODE && vm.frames.len() <= 10000 {
+                            let at_r = vm.st.len()
+                            vm.st.push(me)
+                            let nloc = vm.sites[si].f_nloc.to_u64()
+                            for _ in 0..nloc { vm.st.push(NIL) }
+                            let serial = vm.next_serial()
+                            vm.frames[fi].pc = next_pc.to_u32()
+                            let cs = vm.sites[si].f_iseq
+                            let cref_n = vm.sites[si].f_cref
+                            let cb = vm.sites[si].f_a
+                            let nf = Frame {
+                                iseq: cs, pc: vm.sites[si].f_pc, base: (at_r + 1 + nloc).to_u32(), me, env: NIL,
+                                meth: vm.sites[si].meth, cref: cref_n, serial, home: serial, flags: 0, vis: 0,
+                                nloc: (nloc + 2).to_u16(), err: NIL, up: NIL, blk: NIL, ep: (at_r + 1).to_u32(),
+                                drop: (1 + nloc).to_u32(), cbase: cb,
+                            }
+                            vm.frames.push(nf)
+                            if vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && (!vm.refined || vm.crefs[cref_n.to_u64()].uses == 0) {
+                                vm.strands.beat = vm.strands.beat - 1
+                                fi = fi + 1; f = nf; s = cs.to_u64(); cbase = cb.to_u64()
+                                cbase_b = cbase << 2u64; ip = cbase_b + nf.pc.to_u64() * 4
+                                has_env = false; env = 0; ep = at_r + 1; locals = nloc + 2
+                                continue
+                            }
+                            break
+                        } else if fk == FK_NATIVE {
+                            let at_r = vm.st.len()
+                            vm.st.push(me)
+                            if vm.call_native_fast(fi, at_r, 0, NIL, vm.sites[si].f_a, vm.sites[si].f_from, next_pc.to_u32(), f.serial, f.env)? { break }
+                            if vm.fast.bop_epoch != vm.epoch || vm.frames[fi].cref != f.cref { f.cref = vm.frames[fi].cref; bops = vm.bops_for(f.cref) }
+                            ip = ip + 24; continue
+                        }
+                        let at_r = vm.st.len()
+                        vm.st.push(me)
+                        let rc = vm.send_plain_extra(fi, si, 0, at_r, me, cls, fk, poly_m, next_pc.to_u32(), f.serial, f.env)?
+                        if rc == 2 {
+                            fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64()
+                            cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4
+                            has_env = false; env = 0; ep = f.ep.to_u64(); locals = f.nloc.to_u64()
+                            continue
+                        }
+                        if rc != 0 { break }
+                        if vm.fast.bop_epoch != vm.epoch || vm.frames[fi].cref != f.cref { f.cref = vm.frames[fi].cref; bops = vm.bops_for(f.cref) }
+                        ip = ip + 24; continue
+                    }
+                    vm.st.push(me)
+                    vm.frames[fi].pc = next_pc.to_u32()
+                    vm.call_site(si, 0, 0)?
+                    if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial || vm.frames[fi].env != f.env { break }
+                    if vm.fast.bop_epoch != vm.epoch || vm.frames[fi].cref != f.cref { f.cref = vm.frames[fi].cref; bops = vm.bops_for(f.cref) }
+                    ip = ip + 24
                 },
                 OP_SEND_BLK => {
                     let si = a.to_u64()
