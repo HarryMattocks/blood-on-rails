@@ -25,7 +25,7 @@ s.noecho { p s.echo? }
 m.write "q"
 p s.getch
 m.write "secret\n"
-p s.getpass("? "), m.readpartial(20)
+p s.getpass("? "), m.gets
 p PTY.open { |a, b| [a.closed?, b.closed?] }
 pid = spawn("sleep 5")
 p PTY.check(pid)

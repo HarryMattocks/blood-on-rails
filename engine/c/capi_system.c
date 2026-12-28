@@ -427,7 +427,7 @@ VALUE (rb_thread_create)(VALUE (*f)(void *), void *arg) {
 /* C that lets go of the lock runs on a helper, a machine thread of its own, while the Ruby thread that called it waits
    as it would for a file: other Ruby threads go on, and it can be woken. Helpers are kept and used again. */
 typedef struct Helper {
-  struct Helper *next;
+  struct Helper *next, *made_before;
   pthread_t thread;
   pthread_mutex_t lock;
   pthread_cond_t go;
@@ -439,7 +439,7 @@ typedef struct Helper {
   void *(*back)(void *);
   void *back_arg, *back_result;
 } Helper;
-static Helper *idle;
+static Helper *idle, *made_last;
 static __thread Helper *helper_here __attribute__((tls_model("initial-exec")));
 static pthread_t engine_thread;
 static void say(Helper *h, char what) { while (write(h->said[1], &what, 1) < 0 && errno == EINTR) {} }
@@ -477,6 +477,8 @@ static Helper *helper_new(void) {
   int bad = pthread_create(&h->thread, 0, help, h);
   pthread_sigmask(SIG_SETMASK, &was, 0);
   if (bad) { close(h->said[0]); close(h->said[1]); free(h); return 0; }
+  h->made_before = made_last;
+  made_last = h;
   return h;
 }
 static VALUE park(VALUE p) { uint64_t *a = (uint64_t *)p; return ask3(park, a[0], POLLIN, a[1]); }
@@ -485,7 +487,6 @@ static void unblock(Helper *h, rb_unblock_function_t *ubf, void *arg) {
 }
 int (ruby_native_thread_p)(void) { return helper_here || pthread_equal(pthread_self(), engine_thread); }
 int (ruby_thread_has_gvl_p)(void) { return pthread_equal(pthread_self(), engine_thread); }
-void bor_thread_start(void) { engine_thread = pthread_self(); }
 /* With no other Ruby thread, such C runs right here. Only a signal could want to stop it, and then a watcher, another
    machine thread, calls its unblock function, again and again until it is done: it may not have been listening yet. */
 static struct { pthread_mutex_t lock; sem_t poked; pthread_t thread; int made, active, wanted; rb_unblock_function_t *ubf; void *arg; } watch = {.lock = PTHREAD_MUTEX_INITIALIZER};
@@ -517,6 +518,20 @@ static int watcher_start(void) {
   watch.made = pthread_create(&watch.thread, 0, watcher, 0) ? -1 : 1;
   pthread_sigmask(SIG_SETMASK, &was, 0);
   return watch.made > 0;
+}
+/* A forked child has the thread that forked and no other: helpers and the watcher are made anew there. */
+static void alone_now(void) {
+  if (helper_here) return;
+  for (Helper *h = made_last; h; h = h->made_before) { close(h->said[0]); close(h->said[1]); }
+  idle = made_last = 0;
+  if (watch.made <= 0) return;
+  watch.made = 0;
+  pthread_mutex_init(&watch.lock, 0);
+  if (watch.active) watcher_start();
+}
+void bor_thread_start(void) {
+  if (!engine_thread) pthread_atfork(0, 0, alone_now);
+  engine_thread = pthread_self();
 }
 static void *run_here(void *(*f)(void *), void *arg, rb_unblock_function_t *ubf, void *arg2, int keep) {
   pthread_mutex_lock(&watch.lock);

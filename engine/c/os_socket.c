@@ -312,6 +312,10 @@ uint64_t bor_addrinfo_take(uint64_t list, int64_t *nums, size_t many, unsigned c
 /* The other way: an address, its length and flags in; the answer is kept until it is taken. */
 typedef struct { int32_t flags, len; unsigned char addr[]; } Reverse;
 static pthread_mutex_t held = PTHREAD_MUTEX_INITIALIZER;
+/* Nobody holds it while the program forks, so the child does not find it locked for good. */
+static void hold(void) { pthread_mutex_lock(&held); }
+static void let_go(void) { pthread_mutex_unlock(&held); }
+__attribute__((constructor)) static void at_fork(void) { pthread_atfork(hold, let_go, let_go); }
 static int reverse(const unsigned char *p, size_t n, int flags, char *host, size_t host_cap, char *serv, size_t serv_cap) {
   Address a;
   memset(&a, 0, sizeof a);

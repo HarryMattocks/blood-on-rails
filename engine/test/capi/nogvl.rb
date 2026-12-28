@@ -19,3 +19,11 @@ t = Thread.new { N.wait_pipe }; sleep 0.1; p took { t.kill; t.join.status }
 t = Thread.new { N.with(-> { Thread.current[:a] = 1; raise "inside" }) rescue $!.message }; p t.value
 p 3.times.map { |i| Thread.new { N.reads("x" * i * 100) } }.map(&:value)
 n = 0; t = Thread.new { loop { n += 1; Thread.pass } }; N.wait_io(100); t.kill; p n > 10
+# A forked child has none of the machine threads the parent made for this.
+kid = fork do
+  $stdout.sync = true
+  p took { 2.times.map { Thread.new { N.wait_io(100) } }.each(&:join).size }
+  job = later(:USR1); p took { N.wait_pipe }; Process.wait(job)
+  job = later(:USR1); p took { N.wait_io(5000) }; Process.wait(job)
+end
+Process.wait(kid); p $?.exitstatus, took { 2.times.map { Thread.new { N.wait_io(100) } }.each(&:join).size }

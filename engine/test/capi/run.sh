@@ -11,7 +11,7 @@ one() { n=$1; d=$out/capi-test/$n; mkdir -p "$d/c" "$d/e"; w="-O2 -g -fPIC -shar
   "$r/bin/ruby" -W0 "$pack" "$d/t.img" "$PWD/test/capi/$n.rb" || return 1
   "$r/bin/ruby" -W0 -I"$d/c" "test/capi/$n.rb" >"$d/want" 2>"$d/want.err"; a=$?
   for gc in "" 1; do
-    env ${gc:+BOR_GC=1} RUBYLIB="$d/e" timeout -k 1 60 "$out/rb" "$d/t.img" "$PWD/test/capi/$n.rb" >"$d/got" 2>"$d/got.err"; b=$?
+    env ${gc:+BOR_GC=1} RUBYLIB="$d/e" timeout -k 1 ${BOR_LIMIT:-60} "$out/rb" "$d/t.img" "$PWD/test/capi/$n.rb" >"$d/got" 2>"$d/got.err"; b=$?
     if cmp -s "$d/want" "$d/got" && [ $a = $b ]; then echo "ok $n${gc:+ (collecting always)}"; else echo "== $n${gc:+ (collecting always)}: exit $a, engine $b"; diff "$d/want" "$d/got" | head -${LINES_MAX:-14}; head -5 "$d/got.err"; fi
   done; }
 for n in "${names[@]}"; do one "$n" & done; wait

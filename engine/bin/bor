@@ -4,7 +4,7 @@ self=$(readlink -f "$0"); bin=${self%/bor}; export BOR_HOME="${BOR_HOME:-${bin%/
 usage() {
   cat <<'T'
 bor build [--slim]   get the app in this folder ready: compile its C gems, after bundle install, and once per Gemfile.lock.
-                     --slim keeps only what is needed to run
+                     --slim keeps only what is needed to run, not CRuby's Bootsnap cache either
 bor server ...       rails server on the engine
 bor rails ...        any rails command: console, runner, test, db:migrate
 bor exec COMMAND     bundle exec on the engine: puma, rake, bin/jobs
@@ -25,12 +25,14 @@ case $command in
     [ -n "$app" ] || fail "no Gemfile.lock here or above: run bundle install first"
     ruby=${BOR_CRUBY:-$(cruby)}; [ -n "$ruby" ] || fail "no Ruby found that installed the gems"
     cd "$app" && mkdir -p .bor/ext && ln -sf "$BOR_HOME/bor_capi.so" .bor/bor_capi.so || exit 1
+    # Git, and tools that look through the app as Git would, such as Tailwind, leave the folder out.
+    echo '*' > .bor/.gitignore
     "$ruby" -W0 "$BOR_HOME/build/extensions.rb" .bor bundle Gemfile.lock || exit 1
     if grep -q '^    bootsnap (' Gemfile.lock; then
       export BOR_EXT="$PWD/.bor/ext" BOOTSNAP_CACHE_DIR="$PWD/.bor/cache"
       PATH="$bin:$PATH" "$bin/ruby" -S bundle exec bootsnap precompile --gemfile $(ls -d app lib config 2>/dev/null) || exit 1
     fi
-    [ "$1" != --slim ] || rm -rf .bor/build .bor/source ;;
+    [ "$1" != --slim ] || rm -rf .bor/build .bor/source tmp/cache/bootsnap ;;
   server) cd "${app:-.}" && run "$bin/ruby" bin/rails server "$@" ;;
   rails) cd "${app:-.}" && run "$bin/ruby" bin/rails "$@" ;;
   exec) run "$bin/ruby" -S bundle exec "$@" ;;
