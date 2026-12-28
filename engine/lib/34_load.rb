@@ -13,9 +13,15 @@ class RubyVM::FrozenCore
   @built_in = {}
   @index = {}
   @indexed = []
+  @indexed_id = nil
+  @indexed_ver = -1
+  @indexed_len = -1
   @real = {}
   @reals = {}
   @paths_seen = []
+  @paths_id = nil
+  @paths_ver = -1
+  @paths_len = -1
   @paths = []
   @path_set = {}
   # Path => [thread, those waiting] of the files that are running.
@@ -52,17 +58,26 @@ class RubyVM::FrozenCore
     # ---------- the load path ----------
 
     def __paths
-      unless @paths_seen == $LOAD_PATH && @paths_fixed
+      lp = $LOAD_PATH
+      if @paths_fixed && Array === lp && @paths_id == lp.object_id && @paths_ver == lp.__ver && @paths_len == lp.__size
+        return @paths
+      end
+      unless @paths_seen == lp && @paths_fixed
         @paths_fixed = true
-        @paths = $LOAD_PATH.map do |dir|
+        @paths = lp.map do |dir|
           text = File.path(dir)
           @paths_fixed = false if !(String === dir) || !text.start_with?("/")
           dir.freeze if String === dir
           text = File.expand_path(text)
           File.exist?(text) ? File.realpath(text) : text
         end
-        @paths_seen = $LOAD_PATH.dup
+        @paths_seen = lp.dup
         @path_set = @paths.to_h { |dir| [dir, true] }
+      end
+      if Array === lp
+        @paths_id = lp.object_id
+        @paths_ver = lp.__ver
+        @paths_len = lp.__size
       end
       @paths
     end
@@ -70,9 +85,7 @@ class RubyVM::FrozenCore
     def __loadable?(path)
       return true if __recorded?(path)
 
-      # As bytes, which no encoding set for the program changes.
-      path = path.b unless path.ascii_only?
-      File.exist?(path) && !File.directory?(path) && File.readable?(path)
+      __file_loadable?(path)
     end
 
     # The full path of a file named as it is, or nil.
@@ -83,7 +96,20 @@ class RubyVM::FrozenCore
       end
       return nil if name.empty?
 
-      __paths.each do |dir|
+      paths = __paths
+      if !name.include?("..") && !name.include?("./") && !name.include?("//") && !name.end_with?("/.") && name != "."
+        i = 0
+        n = paths.__size
+        while i < n
+          dir = paths.__at(i)
+          full = dir.bytesize == 1 ? "/#{name}" : "#{dir}/#{name}"
+          return full if __loadable?(full)
+
+          i += 1
+        end
+        return nil
+      end
+      paths.each do |dir|
         full = File.expand_path(name, dir)
         return full if __loadable?(full)
       end
@@ -97,8 +123,23 @@ class RubyVM::FrozenCore
         kinds.each { |ext| return [full + ext, ext] if __loadable?(full + ext) }
         return nil
       end
+      paths = __paths
       # A .rb anywhere comes before a .so.
-      fulls = __paths.map { |dir| File.expand_path(name, dir) }
+      if !name.include?("..") && !name.include?("./") && !name.include?("//") && !name.end_with?("/.") && name != "."
+        kinds.each do |ext|
+          i = 0
+          n = paths.__size
+          while i < n
+            dir = paths.__at(i)
+            full = dir.bytesize == 1 ? "/#{name}#{ext}" : "#{dir}/#{name}#{ext}"
+            return [full, ext] if __loadable?(full)
+
+            i += 1
+          end
+        end
+        return nil
+      end
+      fulls = paths.map { |dir| File.expand_path(name, dir) }
       kinds.each { |ext| fulls.each { |full| return [full + ext, ext] if __loadable?(full + ext) } }
       nil
     end
@@ -123,16 +164,32 @@ class RubyVM::FrozenCore
     end
 
     def __index
-      return @index if @indexed == $LOADED_FEATURES
+      lf = $LOADED_FEATURES
+      if Array === lf && @indexed_id == lf.object_id && @indexed_ver == lf.__ver && @indexed_len == lf.__size
+        return @index
+      end
+      if @indexed == lf
+        if Array === lf
+          @indexed_id = lf.object_id
+          @indexed_ver = lf.__ver
+          @indexed_len = lf.__size
+        end
+        return @index
+      end
 
       @index = {}
-      features = $LOADED_FEATURES.dup
+      features = lf.dup
       unless features.all?(String)
         features.map! { |f| String === f ? f : String.__given(f) }
-        $LOADED_FEATURES.replace(features)
+        lf.replace(features)
       end
       features.each { |f| __enter(f) }
       @indexed = features
+      if Array === lf
+        @indexed_id = lf.object_id
+        @indexed_ver = lf.__ver
+        @indexed_len = lf.__size
+      end
       before = @real
       @real = {}
       @reals = {}
@@ -371,6 +428,11 @@ class RubyVM::FrozenCore
       path = path.dup.freeze
       $LOADED_FEATURES << path
       @indexed << path
+      if Array === $LOADED_FEATURES
+        @indexed_id = $LOADED_FEATURES.object_id
+        @indexed_ver = $LOADED_FEATURES.__ver
+        @indexed_len = $LOADED_FEATURES.__size
+      end
       __enter(path)
       @real[path] = real
       @reals[real] = true

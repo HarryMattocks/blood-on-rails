@@ -543,18 +543,21 @@ class Thread
       def __lines(raw) = __trace_lines(raw)
 
       def __locations(raw)
-        out = []
-        parts = __trace_places(raw)
-        i = 0
-        while i < parts.__size
-          made = Location.__blank
-          made.__send__(:initialize, parts.__at(i), parts.__at(i + 1), parts.__at(i + 2), parts.__at(i + 3))
-          made.instance_variable_set(:@__raw, raw)
-          made.instance_variable_set(:@__index, i / 4)
-          out << made
-          i += 4
-        end
-        out
+        __locations_cut(Location, raw, 0, nil)
+      end
+
+      def __caller_lines(raw, from, count)
+        fast = __lines_cut(raw, from, count)
+        return fast unless fast.equal?(false)
+
+        __cut(__trace_lines(raw), from, count)
+      end
+
+      def __caller_locations(raw, from, count)
+        fast = __locations_cut(Location, raw, from, count)
+        return fast unless fast.equal?(false)
+
+        __cut(__locations(raw), from, count)
       end
 
       # The part `caller` and its relatives are asked for.

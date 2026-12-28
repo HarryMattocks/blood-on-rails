@@ -162,50 +162,126 @@ fn Vm.is_operator(vm: Vm, e: u64, place: u64, now: bool) -> bool {
     d.owner != vm.c.array || name == "<<" || is_int(vm.st[vm.st.len() - argc])
 }
 
+/// Format one entry `raw[i]` into `(path, lineno, label, filed)`.
+fn Vm.trace_entry(mut vm: Vm, raw: [u64], i: u64) -> (u64, i64, u64, bool) {
+    let e = to_int(raw[i])
+    let line: u32 = 0
+    let path = ""
+    let label = ""
+    let filed = true
+    if e & 1 == 1 {
+        let d = vm.methods[(e >> 1).to_u64()]
+        label = vm.syms[if d.root != 0 && !vm.is_own_method(d) { d.root } else { d.name }.to_u64()].clone()
+        let (p, l) = vm.inner_place(d, label)
+        path = p
+        line = l
+        if line == 0 {
+            let k = i + 1
+            while k < raw.len() && to_int(raw[k]) & 1 == 1 { k = k + 1 }
+            if k < raw.len() {
+                let x = to_int(raw[k])
+                let s = (x >> 25).to_u32()
+                path = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s.to_u64()].path))
+                line = vm.line_of(s, (x >> 1 & 16777215).to_u32())
+                filed = vm.iseqs[s.to_u64()].flags & 8 == 0
+            } else {
+                k = i
+                while k > 0 && to_int(raw[k]) & 1 == 1 { k = k - 1 }
+                if to_int(raw[k]) & 1 == 0 { path = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[(to_int(raw[k]) >> 25).to_u64()].path)) }
+            }
+        } else { filed = false }
+    } else {
+        let s = (e >> 25).to_u64()
+        path = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s].path))
+        label = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s].name))
+        line = vm.line_of(s.to_u32(), (e >> 1 & 16777215).to_u32())
+        filed = vm.iseqs[s].flags & 8 == 0
+    }
+    let p = vm.text(path)
+    let l = vm.text(label)
+    (p, line.to_i32().to_i64(), l, filed)
+}
+
+/// Directly construct `Location` objects for `raw[from, count]` without formatting skipped frames.
+/// Returns `false` if `from`/`count` need slow Ruby coercion/Range handling.
+/// rb: Thread::Backtrace.__locations_cut/4
+fn trace_locations_cut(mut vm: Vm, a: Args) -> u64 {
+    let loc_cls = slot(vm.st[a.at + 1]).to_u32()
+    let raw_v = vm.st[a.at + 2]
+    let from_v = vm.st[a.at + 3]
+    let count_v = vm.st[a.at + 4]
+    if !is_int(from_v) { return FALSE }
+    let from_i = to_int(from_v)
+    if from_i < 0 { return FALSE }
+    if count_v != NIL && (!is_int(count_v) || to_int(count_v) < 0) { return FALSE }
+    let raw = vm.arrs[slot(raw_v)].v.clone()
+    let n = raw.len()
+    let start = from_i.to_u64()
+    if count_v != NIL && to_int(count_v) == 0 { return vm.arr_new([]) }
+    if start > n { return NIL }
+    if start == n { return vm.arr_new([]) }
+    let stop = if count_v == NIL { n } else { std.num.min(n, start + to_int(count_v).to_u64()) }
+    let iv_path = vm.intern("@path")
+    let iv_lineno = vm.intern("@lineno")
+    let iv_label = vm.intern("@label")
+    let iv_filed = vm.intern("@\u{1}filed")
+    let iv_raw = vm.intern("@\u{1}raw")
+    let iv_index = vm.intern("@\u{1}index")
+    let out: Vec<u64> = Vec.with_capacity<u64>(stop - start)
+    for i in start..stop {
+        let (p, ln, l, filed) = vm.trace_entry(raw, i)
+        let obj = vm.obj_new(loc_cls)
+        vm.iv_put(obj, iv_path, p)
+        vm.iv_put(obj, iv_lineno, int(ln))
+        vm.iv_put(obj, iv_label, l)
+        vm.iv_put(obj, iv_filed, of_bool(filed))
+        vm.iv_put(obj, iv_raw, raw_v)
+        vm.iv_put(obj, iv_index, int(i.to_i64()))
+        out.push(obj)
+    }
+    vm.arr_new(move out)
+}
+
+/// Directly format backtrace line strings for `raw[from, count]` without formatting skipped frames.
+/// Returns `false` if `from`/`count` need slow Ruby coercion/Range handling.
+/// rb: Thread::Backtrace.__lines_cut/3
+fn trace_lines_cut(mut vm: Vm, a: Args) -> u64 {
+    let raw_v = vm.st[a.at + 1]
+    let from_v = vm.st[a.at + 2]
+    let count_v = vm.st[a.at + 3]
+    if !is_int(from_v) { return FALSE }
+    let from_i = to_int(from_v)
+    if from_i < 0 { return FALSE }
+    if count_v != NIL && (!is_int(count_v) || to_int(count_v) < 0) { return FALSE }
+    let raw = vm.arrs[slot(raw_v)].v.clone()
+    let n = raw.len()
+    let start = from_i.to_u64()
+    if count_v != NIL && to_int(count_v) == 0 { return vm.arr_new([]) }
+    if start > n { return NIL }
+    if start == n { return vm.arr_new([]) }
+    let stop = if count_v == NIL { n } else { std.num.min(n, start + to_int(count_v).to_u64()) }
+    let out: Vec<u64> = Vec.with_capacity<u64>(stop - start)
+    for i in start..stop {
+        let (p, ln, l, _) = vm.trace_entry(raw, i)
+        let b: Vec<u8> = vm.strs[slot(p)].b.clone()
+        if ln != 0 { b.push_str(":$ln") }
+        b.push_str(":in `")
+        b.push_bytes(vm.strs[slot(l)].b)
+        b.push_str("'")
+        out.push(vm.str_own(move b))
+    }
+    vm.arr_new(move out)
+}
+
 /// Path, line, label, and whether the code came from a file, for each entry: four values in a row.
 /// rb: Kernel#__trace_places/1
 fn trace_places(mut vm: Vm, a: Args) -> u64 {
     let raw = vm.arrs[slot(vm.st[a.at + 1])].v.clone()
-    let out: Vec<u64> = []
+    let out: Vec<u64> = Vec.with_capacity<u64>(raw.len() * 4)
     for i in 0..raw.len() {
-        let e = to_int(raw[i])
-        let line: u32 = 0
-        let path = ""
-        let label = ""
-        let filed = true
-        if e & 1 == 1 {
-            let d = vm.methods[(e >> 1).to_u64()]
-            label = vm.syms[if d.root != 0 && !vm.is_own_method(d) { d.root } else { d.name }.to_u64()].clone()
-            let (p, l) = vm.inner_place(d, label)
-            path = p
-            line = l
-            if line == 0 {
-                let k = i + 1
-                while k < raw.len() && to_int(raw[k]) & 1 == 1 { k = k + 1 }
-                if k < raw.len() {
-                    let x = to_int(raw[k])
-                    let s = (x >> 25).to_u32()
-                    path = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s.to_u64()].path))
-                    line = vm.line_of(s, (x >> 1 & 16777215).to_u32())
-                    filed = vm.iseqs[s.to_u64()].flags & 8 == 0
-                } else {
-                    // The first thing of a fiber: it has the file of what it calls, and no line.
-                    k = i
-                    while k > 0 && to_int(raw[k]) & 1 == 1 { k = k - 1 }
-                    if to_int(raw[k]) & 1 == 0 { path = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[(to_int(raw[k]) >> 25).to_u64()].path)) }
-                }
-            } else { filed = false }
-        } else {
-            let s = (e >> 25).to_u64()
-            path = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s].path))
-            label = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s].name))
-            line = vm.line_of(s.to_u32(), (e >> 1 & 16777215).to_u32())
-            filed = vm.iseqs[s].flags & 8 == 0
-        }
-        let p = vm.text(path)
+        let (p, ln, l, filed) = vm.trace_entry(raw, i)
         out.push(p)
-        out.push(int(line.to_i32().to_i64()))
-        let l = vm.text(label)
+        out.push(int(ln))
         out.push(l)
         out.push(of_bool(filed))
     }

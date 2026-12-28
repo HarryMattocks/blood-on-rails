@@ -198,26 +198,35 @@ pub fn Heap.new() -> Heap {
 // --- structural barriered stores ---
 // Every heap container field or element store goes through these helpers so the generational write barrier cannot be missed.
 
+@inline(always) @overflow(wrap) pub fn Vm.arr_bump(mut vm: Vm, ai: u64) {
+    vm.arrs[ai].ver = vm.arrs[ai].ver + 1
+}
 @inline(always) pub fn Vm.arr_set(mut vm: Vm, ai: u64, idx: u64, val: u64) {
     vm.arrs[ai].v[idx] = val
+    vm.arr_bump(ai)
     vm.wb(K_ARRAY, ai, val)
 }
 @inline(always) pub fn Vm.arr_push(mut vm: Vm, ai: u64, val: u64) {
     vm.arrs[ai].v.push(val)
+    vm.arr_bump(ai)
     vm.wb(K_ARRAY, ai, val)
 }
 @inline pub fn Vm.arr_set_vec(mut vm: Vm, ai: u64, move v: Vec<u64>) {
     vm.arrs[ai].v = move v
+    vm.arr_bump(ai)
     vm.wb_container(K_ARRAY, ai)
 }
 @inline pub fn Vm.arr_clear_vec(mut vm: Vm, ai: u64) {
     vm.arrs[ai].v = []
+    vm.arr_bump(ai)
 }
 @inline pub fn Vm.arr_append(mut vm: Vm, ai: u64, more: Vec<u64>) {
     vm.arrs[ai].v.append_copy(more)
+    vm.arr_bump(ai)
     vm.wb_container(K_ARRAY, ai)
 }
 @inline pub fn Vm.arr_splice_vec(mut vm: Vm, ai: u64, from: u64, n: u64, put: Vec<u64>) {
+    vm.arr_bump(ai)
     let old = vm.arrs[ai].v.len()
     let more = put.len()
     if more > n {

@@ -213,10 +213,10 @@ module Kernel
     Warning.warn("#{was}: warning: previous definition of #{name.split("::").last} was here\n")
   end
 
-  def caller(from = 1, count = (all = true; nil)) = Thread::Backtrace.__cut(Thread::Backtrace.__lines(__trace), from, all ? nil : count)
+  def caller(from = 1, count = (all = true; nil)) = Thread::Backtrace.__caller_lines(__trace, from, all ? nil : count)
 
   def caller_locations(from = 1, count = (all = true; nil))
-    Thread::Backtrace.__cut(Thread::Backtrace.__locations(__trace), from, all ? nil : count)
+    Thread::Backtrace.__caller_locations(__trace, from, all ? nil : count)
   end
 
   def __dir_of(path) = File.dirname(File.realpath(path))

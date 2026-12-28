@@ -435,6 +435,19 @@ fn is_world_readable(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.
 /// rb: File.world_writable?/1 FileTest.world_writable?/1 -FileTest#world_writable?/1
 fn is_world_writable(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.world(vm.st[a.at + 1], 2)? }
 fn Vm.allowed(mut vm: Vm, v: u64, how: i64, real: bool) -> u64 needs { Os } fails { Rb } { let s = vm.want_os_path(v)?; of_bool(Sys.path_op(if real { 8 } else { 9 }, vm.strs[slot(s)].b, how) == 0) }
+/// Fast check for require: existing, non-directory, readable file in one stat + access (only on hit).
+/// rb: RubyVM::FrozenCore.__file_loadable?/1
+fn fs_loadable(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let s = vm.st[a.at + 1]
+    if kind(s) != K_STR { return FALSE }
+    let b = vm.strs[slot(s)].b
+    for c in b { if c == 0 { return FALSE } }
+    let st: [i64; 20] = [0; 20]
+    if Sys.stat(b, 1, mut st) != 0 { return FALSE }
+    if st[2] & S_KIND == 16384 { return FALSE }
+    of_bool(Sys.path_op(9, b, 4) == 0)
+}
+
 /// rb: File.readable?/1 FileTest.readable?/1 -FileTest#readable?/1
 fn is_readable(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.allowed(vm.st[a.at + 1], 4, false)? }
 /// rb: File.readable_real?/1 FileTest.readable_real?/1 -FileTest#readable_real?/1

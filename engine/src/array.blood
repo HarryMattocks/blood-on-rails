@@ -112,7 +112,10 @@ pub fn Vm.not_too_deep(mut vm: Vm) needs { Os } fails { Rb } { if Stacks.left() 
 
 // ---------- helpers ----------
 
-fn Vm.arr_writable(mut vm: Vm, v: u64) needs { Os } fails { Rb } { if vm.arrs[slot(v)].frozen { let _ = vm.frozen_error(v)? }; vm.wb_container(K_ARRAY, slot(v)) }
+fn Vm.arr_writable(mut vm: Vm, v: u64) needs { Os } fails { Rb } { if vm.arrs[slot(v)].frozen { let _ = vm.frozen_error(v)? }; vm.arr_bump(slot(v)); vm.wb_container(K_ARRAY, slot(v)) }
+
+/// rb: Array#__ver/0
+fn arr_ver(mut vm: Vm, a: Args) -> u64 { int(vm.arrs[slot(vm.st[a.at])].ver.to_i64()) }
 
 @inline fn Vm.count_of(vm: Vm, v: u64) -> i64 { vm.arrs[slot(v)].v.len().to_i64() }
 
