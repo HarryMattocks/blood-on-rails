@@ -320,15 +320,42 @@ fn push_quoted(mut out: Vec<u8>, b: [u8], most: i64) {
 
 // ---------- unpack ----------
 
+/// rb: String#unpack/-1
+fn str_unpack_fast(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let kw = vm.take_kw(a.at + 1)
+    let n = vm.st.len() - a.at - 1
+    if n == 1 && kw == UNDEF && a.blk == NIL {
+        return vm.str_unpack_impl(vm.st[a.at], vm.st[a.at + 1], int(0), FALSE)?
+    }
+    let id = vm.intern("__unpack_slow")
+    vm.send(id, a.at, n, kw, a.blk, true)?
+    MOVED
+}
+
+/// rb: String#unpack1/-1
+fn str_unpack1_fast(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let kw = vm.take_kw(a.at + 1)
+    let n = vm.st.len() - a.at - 1
+    if n == 1 && kw == UNDEF {
+        return vm.str_unpack_impl(vm.st[a.at], vm.st[a.at + 1], int(0), TRUE)?
+    }
+    let id = vm.intern("__unpack1_slow")
+    vm.send(id, a.at, n, kw, a.blk, true)?
+    MOVED
+}
+
 /// `unpack(format, offset, one)`: every value as an array, or the first alone. With nil for `one`, only those there are.
 /// rb: String#__unpack/3
 fn str_unpack(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let v = vm.st[a.at]
-    let fmt = vm.want_str(vm.st[a.at + 1])?
+    vm.str_unpack_impl(vm.st[a.at], vm.st[a.at + 1], vm.st[a.at + 2], vm.st[a.at + 3])?
+}
+
+fn Vm.str_unpack_impl(mut vm: Vm, v: u64, fmt_v: u64, from_v: u64, mode_v: u64) -> u64 needs { Os } fails { Rb } {
+    let fmt = vm.want_str(fmt_v)?
     vm.need_ascii(fmt)?
-    let from = vm.want_int(vm.st[a.at + 2])?
-    let one = truthy(vm.st[a.at + 3])
-    let short = vm.st[a.at + 3] == NIL
+    let from = vm.want_int(from_v)?
+    let one = truthy(mode_v)
+    let short = mode_v == NIL
     if from < 0 { vm.raise("ArgumentError", "offset can't be negative")? }
     if from > vm.strs[slot(v)].b.len().to_i64() { vm.raise("ArgumentError", "offset outside of string")? }
     let f = vm.strs[slot(fmt)].b.clone()

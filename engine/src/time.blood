@@ -329,6 +329,324 @@ fn time_of_local(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     }
     vm.in_ruby(a, "__local_time")?
 }
+/// Fast offset parser for common ASCII zone strings ("UTC", "Z", "+HH:MM", "-HH:MM").
+/// Returns: 0 = not handled (fallback to Ruby), 1 = :utc, 2 = fixed offset in `out_off`.
+fn parse_zone_str(b: [u8], mut out_off: i64) -> u8 {
+    let n = b.len()
+    if n == 1 && b[0] == 'Z' { return 1 }
+    if n == 3 && (b[0] == 'U' || b[0] == 'u') && (b[1] == 'T' || b[1] == 't') && (b[2] == 'C' || b[2] == 'c') { return 1 }
+    if n == 6 && (b[0] == '+' || b[0] == '-') && b[3] == ':' {
+        let d1 = b[1]; let d2 = b[2]; let d4 = b[4]; let d5 = b[5]
+        if d1 >= '0' && d1 <= '9' && d2 >= '0' && d2 <= '9' && d4 >= '0' && d4 <= '5' && d5 >= '0' && d5 <= '9' {
+            let hh = (d1 - '0').to_i64() * 10 + (d2 - '0').to_i64()
+            let mm = (d4 - '0').to_i64() * 10 + (d5 - '0').to_i64()
+            let off = hh * 3600 + mm * 60
+            if off < 86400 {
+                if b[0] == '-' {
+                    if off == 0 { return 1 }
+                    out_off = -off
+                } else {
+                    out_off = off
+                }
+                return 2
+            }
+        }
+    }
+    0
+}
+
+/// rb: -Time#initialize/-1
+fn time_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let kw = vm.take_kw(a.at + 1)
+    let n = vm.st.len() - a.at - 1
+    let me = vm.st[a.at]
+    if kw == UNDEF && n <= 7 && !vm.is_frozen(me) {
+        let cur_ns = vm.iv_get(me, vm.n.at_ns)
+        if cur_ns == UNDEF || cur_ns == NIL {
+            if n == 0 {
+                let ts = Timespec { sec: 0, nsec: 0 }
+                let _ = Libc.clock_gettime(0, mut ts)
+                vm.time_put(me, int(ts.sec * NANO + ts.nsec), int(MODE_LOCAL), NIL, NIL)
+                return me
+            }
+            let yv = vm.st[a.at + 1]
+            if is_int(yv) {
+                let p: [i64; 6] = [to_int(yv), 1, 1, 0, 0, 0]
+                let lim = if n < 6 { n } else { 6 }
+                let ok = true
+                for i in 1..lim {
+                    let v = vm.st[a.at + 1 + i]
+                    if v == NIL { continue }
+                    if !is_int(v) { ok = false; break }
+                    p[i] = to_int(v)
+                }
+                if ok && p[1] >= 1 && p[1] <= 12 && p[2] >= 1 && p[2] <= month_days(p[0], p[1])
+                    && p[3] >= 0 && p[3] <= 23 && p[4] >= 0 && p[4] <= 59 && p[5] >= 0 && p[5] <= 59
+                {
+                    let tm = pack_tm(p[5], p[4], p[3], p[2], p[1], 7, 0, 3)
+                    let zone = if n == 7 { vm.st[a.at + 7] } else { NIL }
+                    if zone == NIL {
+                        if p[0] >= 1700 && p[0] <= 2100 {
+                            Libc.tzset()
+                            if find_local(Moment { year: p[0], tm }.to_tm()) is .Some(second) {
+                                vm.time_put(me, vm.num(second * NANO), int(MODE_LOCAL), NIL, NIL)
+                                vm.time_fill(me)?
+                                return me
+                            }
+                        }
+                    } else if is_int(zone) {
+                        let off = to_int(zone)
+                        if off > -86400 && off < 86400 && p[0] >= -LAST_YEAR && p[0] <= LAST_YEAR {
+                            let second = vm.second_utc(p[0], tm, off)
+                            if second >= -FAR && second <= FAR {
+                                vm.iv_put(me, vm.n.at_ns, int(second * NANO))
+                                vm.iv_put(me, vm.n.at_year, NIL)
+                                vm.iv_put(me, vm.n.at_tm, NIL)
+                                vm.iv_put(me, vm.n.at_mode, int(2))
+                                vm.iv_put(me, vm.n.at_off, zone)
+                                vm.iv_put(me, vm.n.at_zone, NIL)
+                                return me
+                            }
+                        }
+                    } else if kind(zone) == K_STR && vm.strs[slot(zone)].enc <= 2 {
+                        let off: i64 = 0
+                        let zkind = parse_zone_str(vm.strs[slot(zone)].b, mut off)
+                        if zkind == 1 && p[0] >= -LAST_YEAR && p[0] <= LAST_YEAR {
+                            let second = vm.second_utc(p[0], tm, 0)
+                            if second >= -FAR && second <= FAR {
+                                vm.iv_put(me, vm.n.at_ns, int(second * NANO))
+                                vm.iv_put(me, vm.n.at_year, int(p[0]))
+                                vm.iv_put(me, vm.n.at_tm, int(tm & ~(3 << 38)))
+                                vm.iv_put(me, vm.n.at_mode, int(MODE_UTC))
+                                vm.iv_put(me, vm.n.at_off, int(0))
+                                vm.iv_put(me, vm.n.at_zone, vm.text(""))
+                                return me
+                            }
+                        } else if zkind == 2 && p[0] >= -LAST_YEAR && p[0] <= LAST_YEAR {
+                            let second = vm.second_utc(p[0], tm, off)
+                            if second >= -FAR && second <= FAR {
+                                vm.iv_put(me, vm.n.at_ns, int(second * NANO))
+                                vm.iv_put(me, vm.n.at_year, NIL)
+                                vm.iv_put(me, vm.n.at_tm, NIL)
+                                vm.iv_put(me, vm.n.at_mode, int(2))
+                                vm.iv_put(me, vm.n.at_off, int(off))
+                                vm.iv_put(me, vm.n.at_zone, NIL)
+                                return me
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let id = vm.intern("__init_slow")
+    vm.send(id, a.at, n, kw, a.blk, true)?
+    MOVED
+}
+
+/// Fast Time#+, Time#-, and field readers.
+/// rb: Time#+/1
+fn time_add(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let other = vm.st[a.at + 1]
+    if is_int(other) {
+        let ns = vm.iv_get(me, vm.n.at_ns)
+        let mode = vm.iv_get(me, vm.n.at_mode)
+        if is_int(ns) && is_int(mode) {
+            let d = to_int(other)
+            if d >= -FAR && d <= FAR {
+                let ns_i = to_int(ns)
+                let dn = d * NANO
+                if (dn >= 0 && ns_i <= 4611686018427387903 - dn) || (dn < 0 && ns_i >= -4611686018427387904 - dn) {
+                    let off = vm.iv_get(me, vm.n.at_off)
+                    let zone = vm.iv_get(me, vm.n.at_zone)
+                    let t = vm.obj_new(vm.c.time)
+                    vm.time_put(t, int(ns_i + dn), mode, if off == UNDEF { NIL } else { off }, if zone == UNDEF { NIL } else { zone })
+                    return t
+                }
+            }
+        }
+    }
+    vm.in_ruby(a, "__plus_slow")?
+}
+
+/// rb: Time#-/1
+fn time_sub(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let other = vm.st[a.at + 1]
+    let ns = vm.iv_get(me, vm.n.at_ns)
+    if is_int(ns) {
+        if is_int(other) {
+            let mode = vm.iv_get(me, vm.n.at_mode)
+            if is_int(mode) {
+                let d = to_int(other)
+                if d >= -FAR && d <= FAR {
+                    let ns_i = to_int(ns)
+                    let dn = -d * NANO
+                    if (dn >= 0 && ns_i <= 4611686018427387903 - dn) || (dn < 0 && ns_i >= -4611686018427387904 - dn) {
+                        let off = vm.iv_get(me, vm.n.at_off)
+                        let zone = vm.iv_get(me, vm.n.at_zone)
+                        let t = vm.obj_new(vm.c.time)
+                        vm.time_put(t, int(ns_i + dn), mode, if off == UNDEF { NIL } else { off }, if zone == UNDEF { NIL } else { zone })
+                        return t
+                    }
+                }
+            }
+        } else if kind(other) == K_OBJECT && vm.objs[slot(other)].cls == vm.c.time {
+            let ons = vm.iv_get(other, vm.n.at_ns)
+            if is_int(ons) {
+                let gap = to_int(ns) - to_int(ons)
+                return vm.float(gap.to_f64() / 1000000000.0)
+            }
+        }
+    }
+    vm.in_ruby(a, "__minus_slow")?
+}
+
+/// rb: Time#to_i/0 Time#tv_sec/0
+fn time_to_i(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let ns = vm.iv_get(vm.st[a.at], vm.n.at_ns)
+    if is_int(ns) { return int(floor_div(to_int(ns), NANO)) }
+    vm.in_ruby(a, "__to_i_slow")?
+}
+
+/// rb: Time#usec/0 Time#tv_usec/0
+fn time_usec(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let ns = vm.iv_get(vm.st[a.at], vm.n.at_ns)
+    if is_int(ns) { return int(floor_mod(to_int(ns), NANO) / 1000) }
+    vm.in_ruby(a, "__usec_slow")?
+}
+
+/// rb: Time#nsec/0 Time#tv_nsec/0
+fn time_nsec(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let ns = vm.iv_get(vm.st[a.at], vm.n.at_ns)
+    if is_int(ns) { return int(floor_mod(to_int(ns), NANO)) }
+    vm.in_ruby(a, "__nsec_slow")?
+}
+
+/// rb: Time#subsec/0
+fn time_subsec(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let ns = vm.iv_get(vm.st[a.at], vm.n.at_ns)
+    if is_int(ns) && floor_mod(to_int(ns), NANO) == 0 { return int(0) }
+    vm.in_ruby(a, "__subsec_slow")?
+}
+
+@inline fn Vm.time_tm_val(mut vm: Vm, me: u64) -> Option<i64> needs { Os } fails { Rb } {
+    let tm = vm.iv_get(me, vm.n.at_tm)
+    if is_int(tm) { return .Some(to_int(tm)) }
+    let ns = vm.iv_get(me, vm.n.at_ns)
+    if ns == UNDEF || ns == NIL { return .None }
+    let filled = vm.time_fill(me)?
+    if is_int(filled) { .Some(to_int(filled)) } else { .None }
+}
+
+/// rb: Time#year/0
+fn time_year(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    if vm.time_tm_val(me)? is .Some(_) {
+        let y = vm.iv_get(me, vm.n.at_year)
+        if y != UNDEF { return y }
+    }
+    vm.in_ruby(a, "__year_slow")?
+}
+
+/// rb: Time#mon/0 Time#month/0
+fn time_mon(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if vm.time_tm_val(vm.st[a.at])? is .Some(tm) { return int((tm >> 22) & 15) }
+    vm.in_ruby(a, "__mon_slow")?
+}
+
+/// rb: Time#mday/0 Time#day/0
+fn time_mday(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if vm.time_tm_val(vm.st[a.at])? is .Some(tm) { return int((tm >> 17) & 31) }
+    vm.in_ruby(a, "__mday_slow")?
+}
+
+/// rb: Time#hour/0
+fn time_hour(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if vm.time_tm_val(vm.st[a.at])? is .Some(tm) { return int((tm >> 12) & 31) }
+    vm.in_ruby(a, "__hour_slow")?
+}
+
+/// rb: Time#min/0
+fn time_min(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if vm.time_tm_val(vm.st[a.at])? is .Some(tm) { return int((tm >> 6) & 63) }
+    vm.in_ruby(a, "__min_slow")?
+}
+
+/// rb: Time#sec/0
+fn time_sec(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if vm.time_tm_val(vm.st[a.at])? is .Some(tm) { return int(tm & 63) }
+    vm.in_ruby(a, "__sec_slow")?
+}
+
+/// rb: Time#wday/0
+fn time_wday(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if vm.time_tm_val(vm.st[a.at])? is .Some(tm) {
+        let d = (tm >> 26) & 7
+        if d != 7 { return int(d) }
+    }
+    vm.in_ruby(a, "__wday_slow")?
+}
+
+/// rb: Time#yday/0
+fn time_yday(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    if vm.time_tm_val(vm.st[a.at])? is .Some(tm) {
+        let d = (tm >> 29) & 511
+        if d != 0 { return int(d) }
+    }
+    vm.in_ruby(a, "__yday_slow")?
+}
+
+/// rb: Time#utc_offset/0 Time#gmtoff/0 Time#gmt_offset/0
+fn time_utc_offset(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let m = vm.iv_get(me, vm.n.at_mode)
+    if is_int(m) {
+        if to_int(m) == MODE_UTC { return int(0) }
+        if vm.time_tm_val(me)? is .Some(_) {
+            let off = vm.iv_get(me, vm.n.at_off)
+            if off != UNDEF { return off }
+        }
+    }
+    vm.in_ruby(a, "__utc_offset_slow")?
+}
+
+/// rb: Time#utc?/0 Time#gmt?/0
+fn time_utc_q(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let m = vm.iv_get(vm.st[a.at], vm.n.at_mode)
+    if is_int(m) { return of_bool(to_int(m) == MODE_UTC) }
+    vm.in_ruby(a, "__utc_q_slow")?
+}
+
+/// rb: Time#<=>/1
+fn time_cmp(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let other = vm.st[a.at + 1]
+    let ns1 = vm.iv_get(me, vm.n.at_ns)
+    if is_int(ns1) && kind(other) == K_OBJECT && vm.objs[slot(other)].cls == vm.c.time {
+        let ns2 = vm.iv_get(other, vm.n.at_ns)
+        if is_int(ns2) {
+            let a1 = to_int(ns1)
+            let a2 = to_int(ns2)
+            return int(if a1 < a2 { -1 } else if a1 > a2 { 1 } else { 0 })
+        }
+    }
+    vm.in_ruby(a, "__cmp_slow")?
+}
+
+/// rb: Time#eql?/1
+fn time_eql(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let other = vm.st[a.at + 1]
+    let ns1 = vm.iv_get(me, vm.n.at_ns)
+    if is_int(ns1) && kind(other) == K_OBJECT && vm.objs[slot(other)].cls == vm.c.time {
+        let ns2 = vm.iv_get(other, vm.n.at_ns)
+        if is_int(ns2) { return of_bool(ns1 == ns2) }
+    }
+    vm.in_ruby(a, "__eql_slow")?
+}
+
 /// Begin a time on the local clock from whole numbers in range. False when that can't be done.
 /// rb: Time#__begin_plain/6
 fn time_begin_plain(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {

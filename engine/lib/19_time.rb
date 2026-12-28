@@ -334,7 +334,7 @@ class Time
     end
   end
 
-  def initialize(year = (now = true), mon = (str = year; nil), mday = nil, hour = nil, min = nil, sec = nil, zone = nil,
+  def __init_slow(year = (now = true), mon = (str = year; nil), mday = nil, hour = nil, min = nil, sec = nil, zone = nil,
                  in: (none = true; nil), precision: 9)
     unless none
       other = {in:}[:in]
@@ -676,8 +676,7 @@ class Time
 
   # --- reading ---
 
-  def to_i = __ns.div(1_000_000_000)
-  alias tv_sec to_i
+  def __to_i_slow = __ns.div(1_000_000_000)
 
   def to_f
     ns = __ns
@@ -687,31 +686,27 @@ class Time
   end
 
   def to_r = Rational(__ns, 1_000_000_000)
-  def usec = (__ns % 1_000_000_000).div(1000)
-  alias tv_usec usec
-  def nsec = (__ns % 1_000_000_000).to_i
-  alias tv_nsec nsec
-  def subsec = Time.__whole(Rational(__ns % 1_000_000_000, 1_000_000_000))
+  def __usec_slow = (__ns % 1_000_000_000).div(1000)
+  def __nsec_slow = (__ns % 1_000_000_000).to_i
+  def __subsec_slow = Time.__whole(Rational(__ns % 1_000_000_000, 1_000_000_000))
 
-  def year
+  def __year_slow
     @__tm || __fill
     @__year
   end
 
-  def mon = (@__tm || __fill) >> 22 & 15
-  alias month mon
-  def mday = (@__tm || __fill) >> 17 & 31
-  alias day mday
-  def hour = (@__tm || __fill) >> 12 & 31
-  def min = (@__tm || __fill) >> 6 & 63
-  def sec = (@__tm || __fill) & 63
+  def __mon_slow = (@__tm || __fill) >> 22 & 15
+  def __mday_slow = (@__tm || __fill) >> 17 & 31
+  def __hour_slow = (@__tm || __fill) >> 12 & 31
+  def __min_slow = (@__tm || __fill) >> 6 & 63
+  def __sec_slow = (@__tm || __fill) & 63
 
-  def wday
+  def __wday_slow
     day = (@__tm || __fill) >> 26 & 7
     day == 7 ? __whole >> 26 & 7 : day
   end
 
-  def yday
+  def __yday_slow
     day = (@__tm || __fill) >> 29 & 511
     day == 0 ? __whole >> 29 & 511 : day
   end
@@ -739,17 +734,14 @@ class Time
     String === @__zone ? @__zone.dup : @__zone
   end
 
-  def utc_offset
+  def __utc_offset_slow
     return 0 if __mode == 1
 
     @__tm || __fill
     @__off
   end
-  alias gmtoff utc_offset
-  alias gmt_offset utc_offset
 
-  def utc? = __mode == 1
-  alias gmt? utc?
+  def __utc_q_slow = __mode == 1
 
   def to_a
     __whole if __yday == 0
@@ -785,14 +777,14 @@ class Time
 
   # --- comparing ---
 
-  def <=>(other)
+  def __cmp_slow(other)
     ns = __ns
     return ns <=> other.__ns if Time.__time?(other)
 
     __turned(other)
   end
 
-  def eql?(other)
+  def __eql_slow(other)
     ns = __ns
     Time.__time?(other) && ns == other.__ns
   end
@@ -803,14 +795,14 @@ class Time
 
   def __moved(ns, by = Time) = by.__make(Time.__whole(ns), *__place)
 
-  def +(other)
+  def __plus_slow(other)
     ns = __ns
     raise TypeError, "time + time?" if Time.__time?(other)
 
     __moved(ns + Time.__nanos(Time.__exact(other)))
   end
 
-  def -(other)
+  def __minus_slow(other)
     ns = __ns
     unless Time.__time?(other)
       return __moved(ns - Time.__nanos(Time.__exact(other)))
@@ -1089,7 +1081,9 @@ end
 Time.__lend(:sec, :min, :hour, :mday, :day, :mon, :month, :year, :isdst, :dst?, :zone, :gmtoff, :gmt_offset, :utc_offset,
             :utc?, :gmt?, :to_s, :inspect, :to_a, :tv_sec, :tv_usec, :usec, :tv_nsec, :nsec, :subsec, :to_i, :to_f, :to_r,
             :wday, :yday, :__fill, :__set, :__strftime, :__ns, :__mode, :__place, :__settle, :__fields, :__moved, :__twin, :__work_out,
-            :__whole, :__to_zone, :__zone_name, :__digits, :__gmtime, :__renew)
+            :__whole, :__to_zone, :__zone_name, :__digits, :__gmtime, :__renew,
+            :__to_i_slow, :__usec_slow, :__nsec_slow, :__subsec_slow, :__year_slow, :__mon_slow, :__mday_slow,
+            :__hour_slow, :__min_slow, :__sec_slow, :__wday_slow, :__yday_slow, :__utc_offset_slow, :__utc_q_slow)
 
 # What zone objects are given: like a Time in UTC, but its zone is not known.
 Time.__tm.class_eval do

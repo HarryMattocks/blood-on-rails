@@ -322,14 +322,14 @@ class String
     end
   end
 
-  def unpack(format, offset: 0, &block)
+  def __unpack_slow(format, offset: 0, &block)
     return __unpack(format, offset, false) unless block
 
     __unpack(format, offset, nil).__each(&block)
     nil
   end
 
-  def unpack1(format, offset: 0) = __unpack(format, offset, true)
+  def __unpack1_slow(format, offset: 0) = __unpack(format, offset, true)
 end
 
 class Array
