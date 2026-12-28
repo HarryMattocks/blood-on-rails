@@ -6,7 +6,8 @@
 namespace rb
 
 /// A file that defines constants on first use. `by` is the serial number of the strand that is loading it, or 0.
-pub struct AutoFile { path: str, by: u64, mutex: u64 }
+/// `uses` counts the entries that name it.
+pub struct AutoFile { path: str, by: u64, mutex: u64, uses: u32 = 0 }
 pub struct Auto { file: u32, cls: u32, value: u64, spot: u64, skip: bool }
 const AUTO: u64 = 1073741824
 
@@ -88,9 +89,27 @@ pub fn Vm.mark_autos(mut vm: Vm) {
     for a in vm.autos {
         vm.heap.mark(a.value)
         vm.heap.mark(a.spot)
-        if !vm.heap.minor { vm.mark_cls(a.cls) }
+        // A class is not kept by what it has yet to load, only while that goes on.
+        if !vm.heap.minor && a.cls != 0 && (a.value != UNDEF || vm.auto_files[a.file.to_u64()].by != 0) { vm.mark_cls(a.cls) }
     }
     for f in vm.auto_files { vm.heap.mark(f.mutex) }
+}
+
+/// Let go of the entries of classes that are gone.
+pub fn Vm.sweep_autos(mut vm: Vm) {
+    for i in 0..vm.autos.len() {
+        let a = vm.autos[i]
+        if a.cls == 0 || vm.heap.marked(cls_val(a.cls)) { continue }
+        let f = a.file.to_u64()
+        vm.autos[i] = Auto { file: 0, cls: 0, value: UNDEF, spot: NIL, skip: false }
+        vm.fast.auto_free.push(i.to_u32())
+        vm.auto_files[f].uses = vm.auto_files[f].uses - 1
+        if vm.auto_files[f].uses == 0 {
+            let _ = vm.evals.auto_at.remove(vm.auto_files[f].path)
+            vm.auto_files[f] = AutoFile { path: "", by: 0, mutex: NIL }
+            vm.fast.file_free.push(f.to_u32())
+        }
+    }
 }
 
 /// Promise a constant. False when it is there already.
@@ -102,11 +121,19 @@ fn auto_new(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let old = vm.classes[c].consts.lookup(id) ?? UNDEF
     if old != UNDEF && !is_autoload(old) { return FALSE }
     let path = std.text.from_utf8_lossy(vm.strs[slot(vm.st[a.at + 2])].b)
-    let file = vm.auto_files.len()
-    for i in 0..vm.auto_files.len() { if vm.auto_files[i].path == path { file = i; break } }
-    if file == vm.auto_files.len() { vm.auto_files.push(AutoFile { path, by: 0, mutex: NIL }) }
-    vm.classes[c].consts.insert(id, AUTO + vm.autos.len() << 8)
-    vm.autos.push(Auto { file: file.to_u32(), cls: c.to_u32(), value: UNDEF, spot: NIL, skip: false })
+    let file: u64 = 0
+    if vm.evals.auto_at.lookup_str(path) is .Some(at) { file = at.to_u64() } else {
+        vm.evals.auto_at.insert(path.clone(), 0)
+        let f = AutoFile { path: path.clone(), by: 0, mutex: NIL }
+        file = (vm.fast.file_free.pop() ?? vm.auto_files.len().to_u32()).to_u64()
+        if file < vm.auto_files.len() { vm.auto_files[file] = move f } else { vm.auto_files.push(move f) }
+        vm.evals.auto_at.insert(path, file.to_u32())
+    }
+    vm.auto_files[file].uses = vm.auto_files[file].uses + 1
+    let entry = Auto { file: file.to_u32(), cls: c.to_u32(), value: UNDEF, spot: NIL, skip: false }
+    let n = (vm.fast.auto_free.pop() ?? vm.autos.len().to_u32()).to_u64()
+    if n < vm.autos.len() { vm.autos[n] = entry } else { vm.autos.push(entry) }
+    vm.classes[c].consts.insert(id, AUTO + n << 8)
     vm.fast.const_epoch = vm.fast.const_epoch + 1
     let at = vm.here()
     if at != NIL { let ci = vm.ensure_cold(c); vm.fast.class_cold[ci].spots.insert(id, at) }

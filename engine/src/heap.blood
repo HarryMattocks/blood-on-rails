@@ -27,6 +27,7 @@ pub struct Heap {
     lits_old: u64 = 0, methods_old: u64 = 0,
     /// Major-GC tracking for recyclable methods, immortal (pinned) symbols, and class cold/shape pools.
     meth_marks: Vec<u64> = [], meth_free: Vec<u32> = [],
+    uses_marks: Vec<u64> = [],
     sym_pin: Vec<u64> = [],
     cold_free: Vec<u32> = [], shape_free: Vec<u32> = [],
     /// When `BOR_GC_VERIFY=1` is set, verify every minor GC mark set against a full root+old-gen scan.
@@ -751,8 +752,17 @@ pub fn Vm.mark_cref(mut vm: Vm, cref: u32) {
         let cu = cur.to_u64()
         if cu >= vm.crefs.len() { break }
         vm.mark_cls(vm.crefs[cu].cls)
+        let uses = vm.crefs[cu].uses
+        if uses != 0 { vm.mark_uses(uses) }
         cur = vm.crefs[cu].up
     }
+}
+/// The refinements in force somewhere.
+fn Vm.mark_uses(mut vm: Vm, uses: u32) {
+    let u = uses.to_u64()
+    if vm.heap.minor || bit(vm.heap.uses_marks, u) { return }
+    vm.heap.uses_marks[u >> 6] = vm.heap.uses_marks[u >> 6] | 1u64 << (u & 63)
+    for k in 0..vm.uses[u].len() { let (of, r) = vm.uses[u][k]; vm.mark_cls(of); vm.mark_cls(r) }
 }
 
 pub fn Vm.mark_meth(mut vm: Vm, m: u32) {
@@ -855,7 +865,7 @@ pub fn Vm.mark_meth(mut vm: Vm, m: u32) {
                     let (rk, rr) = vm.fast.class_cold[ci].refinements[k]
                     vm.mark_cls(rk); vm.mark_cls(rr)
                 }
-                for k in 0..vm.fast.class_cold[ci].bodies.len() { vm.mark_cls(vm.fast.class_cold[ci].bodies[k]) }
+                for k in 0..vm.fast.class_cold[ci].bodies.len() { vm.mark_uses(vm.fast.class_cold[ci].bodies[k]) }
             }
         },
         _ => (),
@@ -1179,6 +1189,7 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
     size_marks(mut vm.heap.marks[K_REGEXP], vm.regs.len())
     size_marks(mut vm.heap.marks[K_MATCH], vm.mats.len())
     size_marks(mut vm.heap.meth_marks, vm.methods.len())
+    size_marks(mut vm.heap.uses_marks, vm.uses.len())
     vm.fast.const_epoch = vm.fast.const_epoch + 1
     vm.lent.clear()
     vm.heap.weak.clear()
@@ -1370,6 +1381,8 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
         }
     }
     if freed_cls {
+        for u in 1..vm.uses.len() { if vm.uses[u].len() > 0 && !bit(vm.heap.uses_marks, u) { vm.uses[u] = [] } }
+        vm.sweep_autos()
         if vm.weak.sealed.len() > 0 {
             let keep: Vec<u32> = []
             for k in 0..vm.weak.sealed.len() { let c = vm.weak.sealed[k]; if bit(vm.heap.marks[K_CLASS], c.to_u64()) { keep.push(c) } }
@@ -1385,7 +1398,7 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
             for k in 0..vm.fast.fresh.len() { let c = vm.fast.fresh[k]; if bit(vm.heap.marks[K_CLASS], c.to_u64()) { keep.push(c) } }
             vm.fast.fresh = move keep
         }
-        vm.epoch = vm.epoch + 1
+        vm.bump(NO_CLASS)
         vm.fast.const_epoch = vm.fast.const_epoch + 1
         vm.fast.civ_epoch = vm.fast.civ_epoch + 1
         vm.fast.shape_epoch = vm.fast.shape_epoch + 1
@@ -1416,7 +1429,7 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
     }
     if freed_meth {
         vm.fast.turns.clear()
-        vm.epoch = vm.epoch + 1
+        vm.bump(NO_CLASS)
     }
     // Sweep unreachable dynamic (mortal) symbols and compact `sym_ids` when any are freed.
     let freed_syms: u64 = 0
@@ -1780,9 +1793,6 @@ fn Vm.mark_roots(mut vm: Vm) needs { Os } {
     for i in 1..bm { vm.mark_meth(i.to_u32()) }
     for t in 0..vm.fast.twins.len() { let (tc, _, tm) = vm.fast.twins[t]; vm.mark_cls(tc); vm.mark_meth(tm) }
     for g in 0..vm.fast.guests.len() { vm.mark_cls(vm.fast.guests[g]) }
-    for u in 0..vm.uses.len() {
-        for k in 0..vm.uses[u].len() { let (uk, ur) = vm.uses[u][k]; vm.mark_cls(uk); vm.mark_cls(ur) }
-    }
     if vm.capi.on {
         vm.mark_meth(vm.capi.block)
         for c in vm.capi.allocs.keys_view() { vm.mark_cls(c) }

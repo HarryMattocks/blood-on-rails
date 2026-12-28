@@ -48,7 +48,7 @@ const A_ZSUPER: u32 = 512
         if vm.evals.tracing.marked == 0 { s.lines = []; s.stops = [] }
     }
     vm.iseqs.push(move s)
-    if vm.evals.tracing.marked != 0 { vm.mark_code(vm.iseqs.len() - 1, i) }
+    if vm.evals.tracing.marked != 0 && !vm.evals.tracing.aimed { vm.mark_code(vm.iseqs.len() - 1, i) }
     vm.iseq_at[i.to_u64()] = vm.iseqs.len().to_u32()
     vm.iseqs.len().to_u32() - 1
 }

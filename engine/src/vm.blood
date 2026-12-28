@@ -547,7 +547,7 @@ pub fn Vm.class_new(mut vm: Vm, name: str, up: u32, module: bool) -> u32 {
         vm.classes[up.to_u64()].subs.push(id)
         vm.shape_copy(id.to_u64(), up.to_u64())
     }
-    vm.epoch = vm.epoch + 1
+    vm.bump(NO_CLASS)
     vm.fast.const_epoch = vm.fast.const_epoch + 1
     vm.fast.civ_epoch = vm.fast.civ_epoch + 1
     vm.relink_tree(id)
@@ -633,7 +633,7 @@ pub fn Vm.add_module(mut vm: Vm, to: u32, m: u32, front: bool) {
             }
         }
     }
-    vm.epoch = vm.epoch + 1
+    vm.bump(to)
     vm.fast.const_epoch = vm.fast.const_epoch + 1
     vm.fast.civ_epoch = vm.fast.civ_epoch + 1
     let object = false
@@ -676,7 +676,7 @@ fn Vm.relink_tree(mut vm: Vm, id: u32) {
 }
 
 pub fn Vm.relink(mut vm: Vm, id: u32) {
-    vm.epoch = vm.epoch + 1
+    vm.bump(id)
     vm.fast.const_epoch = vm.fast.const_epoch + 1
     vm.fast.civ_epoch = vm.fast.civ_epoch + 1
     vm.relink_tree(id)
@@ -770,7 +770,7 @@ pub fn Vm.singleton(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
         vm.wb_root(v)
         vm.classes[id].meta = s
         vm.sync_class_meta(id.to_u32())
-        vm.epoch = vm.epoch + 1
+        vm.bump(NO_CLASS)
         if vm.evals.looking { vm.look_again(v, s) }
         return s
     }
@@ -913,7 +913,7 @@ pub fn Vm.def(mut vm: Vm, cls: u32, mid: u32, m: Method) -> u32 {
     let id = vm.method_add(Method { owner: cls, name: mid, vis, ..m })
     vm.classes[cls.to_u64()].methods.insert(mid, id)
     vm.classes[cls.to_u64()].m_bloom = vm.classes[cls.to_u64()].m_bloom | mid_bloom(mid)
-    vm.epoch = vm.epoch + 1
+    vm.bump(cls)
     vm.forward(mid)
     id
 }

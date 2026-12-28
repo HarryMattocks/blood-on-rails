@@ -94,7 +94,9 @@ class RubyVM::InstructionSequence
 
     def load_from_binary(binary)
       binary = String.__given(binary)
-      made = __at(RubyVM::FrozenCore.__iseq_load(binary))
+      # Code stays, so the same binary is taken in once.
+      code = (@__taken_in ||= {})[[binary.hash, binary.bytesize]] ||= RubyVM::FrozenCore.__iseq_load(binary)
+      made = __at(code)
       made.instance_variable_set(:@__binary, binary)
       __loaded[RubyVM::FrozenCore.__iseq_home(made.__code)[0]] = made
       made

@@ -14,6 +14,8 @@ class Hash
   end
 
   private def __keyword_preset
+    return unless Warning[:deprecated]
+
     __warn("Calling Hash.new with keyword arguments is deprecated and will be removed in Ruby 3.4; use Hash.new({ key: value }) instead", uplevel: 0, category: :deprecated)
   end
 

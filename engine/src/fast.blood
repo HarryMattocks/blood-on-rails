@@ -325,6 +325,10 @@ pub struct Fast {
     onces: Vec<(u64, u32)> = [],
     ready: bool = false,
     bop_epoch: u32 = 0,
+    /// Free places in `autos` and `auto_files`.
+    auto_free: Vec<u32> = [], file_free: Vec<u32> = [],
+    /// By class: whether the operators are looked up there.
+    bop_seen: Vec<bool> = [],
     bop_flags: u64 = 0,
     /// `$DEBUG` is on, and its name. How many errors being raised are asked for their backtrace, one inside the other.
     debugging: bool = false,
@@ -853,13 +857,26 @@ pub fn Vm.init_bops(mut vm: Vm) needs { Os } {
     for k in 0..vm.frames.len() { vm.frames[k].cbase = vm.iseqs[vm.frames[k].iseq.to_u64()].code_at }
 }
 
+/// For `bump`: a change that no class there was before can see.
+pub const NO_CLASS: u32 = 4294967295
+/// What was looked up of methods may be another now: this class, or all below it, changed. When that is no class that the
+/// operators are looked up in, those are as they were.
+@inline(never) pub fn Vm.bump(mut vm: Vm, cls: u32) {
+    let c = cls.to_u64()
+    let same = vm.fast.bop_epoch == vm.epoch && (c >= vm.fast.bop_seen.len() || !vm.fast.bop_seen[c])
+    vm.epoch = vm.epoch + 1
+    if same { vm.fast.bop_epoch = vm.epoch }
+}
+
 /// Recompute active BOP bits whenever vm.epoch has changed.
 @inline(never) pub fn Vm.refresh_bops(mut vm: Vm) {
     if !vm.fast.ready { vm.fast.bop_flags = 0; return }
     let flags = vm.fast.bop_all
     let n = vm.fast.bop_checks.len()
+    let seen = Vec.filled<bool>(vm.classes.len(), false)
     for i in 0..n {
         let c = vm.fast.bop_checks[i]
+        if !seen[c.cls.to_u64()] { seen[c.cls.to_u64()] = true; for x in vm.classes[c.cls.to_u64()].mro { seen[x.to_u64()] = true } }
         if flags & c.bit == 0 { continue }
         let m = vm.find(c.cls, c.mid, 0)
         if m != c.orig || vm.methods[m.to_u64()].vis != 0 || vm.methods[m.to_u64()].how == .Gone {
@@ -868,6 +885,7 @@ pub fn Vm.init_bops(mut vm: Vm) needs { Os } {
     }
     vm.fast.bop_flags = flags
     vm.fast.bop_epoch = vm.epoch
+    vm.fast.bop_seen = move seen
 }
 
 /// Active BOP flags for the current frame (0 if refinements are active in this cref).
@@ -2840,6 +2858,8 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
         if argc < lead || argc > lead + nopt { return 0 }
         start_pc = vm.iseqs[csu].opts[argc - lead]
     }
+    let was = vm.sites[si].kw_plan
+    if was != 0 && vm.fast.kw_plans[was.to_u64() - 1].iseq == cs { return was }
     let ex = vm.sites[si].extra
     let n_given: u64 = if ex == 0 { 0 } else { vm.fast.site_extra[ex.to_u64() - 1].keys.len() }
     let n_keys = vm.iseqs[csu].keys.len()
@@ -2880,12 +2900,17 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
     if matched != n_given { return 0 }
     let in_order = true
     for j in 0..n_given { if slots[j].to_u64() != argc + j { in_order = false; break } }
-    let plan_id = vm.fast.kw_plans.len().to_u32() + 1
-    vm.fast.kw_plans.push(KwPlan {
+    let plan = KwPlan {
         iseq: cs, slots: move slots, defaults: move defaults,
         kwbits_slot: vm.iseqs[csu].kwbits - 1, unset,
         lead: vm.iseqs[csu].lead, locals: vm.iseqs[csu].locals, start_pc, in_order,
-    })
+    }
+    // A call has one plan: with receivers of several classes the next takes the place of the last.
+    let plan_id = vm.sites[si].kw_plan
+    if plan_id != 0 { vm.fast.kw_plans[plan_id.to_u64() - 1] = move plan } else {
+        vm.fast.kw_plans.push(move plan)
+        plan_id = vm.fast.kw_plans.len().to_u32()
+    }
     vm.sites[si].kw_plan = plan_id
     plan_id
 }

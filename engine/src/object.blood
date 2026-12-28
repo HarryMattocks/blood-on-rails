@@ -394,7 +394,9 @@ fn obj_instance_of(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let c
 /// rb: Module#===/1
 fn mod_eqq(mut vm: Vm, a: Args) -> u64 { of_bool(vm.is_a(vm.st[a.at + 1], slot(vm.st[a.at]).to_u32())) }
 /// rb: Kernel#nil?/0
-fn obj_nil(mut vm: Vm, a: Args) -> u64 { of_bool(vm.st[a.at] == NIL) }
+fn obj_nil(mut vm: Vm, a: Args) -> u64 { FALSE }
+/// rb: NilClass#nil?/0
+fn nil_nil(mut vm: Vm, a: Args) -> u64 { TRUE }
 
 /// rb: Kernel#respond_to?/-2
 fn obj_responds(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
@@ -849,7 +851,7 @@ fn Vm.set_vis(mut vm: Vm, a: Args, vis: u8) -> u64 needs { Os } fails { Rb } {
         let d = vm.methods[m.to_u64()]
         let want = if vis == 3 { 1u8 } else { vis }
         if d.vis != want {
-            if own != 0 { vm.methods[m.to_u64()].vis = want; vm.epoch = vm.epoch + 1 } else {
+            if own != 0 { vm.methods[m.to_u64()].vis = want; vm.bump(c.to_u32()) } else {
                 let n = vm.def(c.to_u32(), id, Method { fwd: true, ..d }).to_u64()
                 vm.methods[n] = Method { vis: want, name: id, seat: c.to_u32(), fwd: true, ..d }
                 let cu = c.to_u32()
@@ -1078,7 +1080,7 @@ fn mod_remove(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         if had == 0 || vm.methods[had.to_u64()].how == .Gone && !vm.methods[had.to_u64()].fwd { vm.name_error("method `${vm.syms[id.to_u64()]}' not defined in ${vm.class_name(c.to_u32())}", id, vm.st[a.at])? }
         vm.keep_twin(c.to_u32(), id)
         let _ = vm.classes[c].methods.shift_remove(id)
-        vm.epoch = vm.epoch + 1
+        vm.bump(c.to_u32())
         vm.forward(id)
         if vm.classes[c].single { let h = vm.intern("singleton_method_removed"); vm.hook(vm.classes[c].attached, h, sym(id))? } else { let h = vm.intern("method_removed"); vm.hook(vm.st[a.at], h, sym(id))? }
     }

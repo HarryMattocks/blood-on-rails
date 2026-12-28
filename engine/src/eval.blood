@@ -34,6 +34,8 @@ pub struct Evals {
     tracing: Tracing, watched: Map<u32, bool>,
     /// Global variables that code names, set or not.
     named: Map<u32, bool>,
+    /// The places in `auto_files`, by path.
+    auto_at: Map<str, u32>,
     /// Flip-flops in evals so far, from where those of files stop.
     flips: u64 = 1048576,
     /// From the command line: Prism's bits for -a -e -l -n -p, and whether string literals are frozen (-1 for neither).
@@ -45,7 +47,7 @@ pub struct Evals {
     /// RubyVM.keep_script_lines.
     keeps: bool = false,
 }
-pub fn Evals.new() -> Evals { Evals { comp: .None, past: [], at: Map.new<u64, Vec<u32>>(), reals: Map.new<u32, str>(), always: false, started: false, looking: false, bound: (0, NIL), cover: Counting.new(), births: Births.new(), tracing: Tracing.new(), watched: Map.new<u32, bool>(), named: Map.new<u32, bool>() } }
+pub fn Evals.new() -> Evals { Evals { comp: .None, past: [], at: Map.new<u64, Vec<u32>>(), reals: Map.new<u32, str>(), always: false, started: false, looking: false, bound: (0, NIL), cover: Counting.new(), births: Births.new(), tracing: Tracing.new(), watched: Map.new<u32, bool>(), named: Map.new<u32, bool>(), auto_at: Map.new<str, u32>() } }
 
 /// No code: the `iseq` of an Env whose variables have no names.
 pub const NO_NAMES: u32 = 4294967295

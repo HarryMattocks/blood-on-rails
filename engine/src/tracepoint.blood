@@ -43,6 +43,8 @@ pub struct Tracing {
     short: Vec<(u32, u8)>,
     /// The code of each piece as it was, to go on with when nothing traces any more.
     fast: Vec<(u32, Vec<u32>)>,
+    /// Every hook is for code of its own, and only that is marked.
+    aimed: bool = false,
 }
 pub fn Tracing.new() -> Tracing { Tracing { wanted: 0, marked: 0, hooks: [], busy: [], off: .None, going: [], short: [], fast: [] } }
 
@@ -180,11 +182,16 @@ fn Vm.remark(mut vm: Vm) needs { Os } {
     for h in vm.evals.tracing.hooks { want = want | h.events }
     vm.evals.tracing.wanted = want
     let kinds = want & (EV_LINE | EV_CLASS | EV_END | EV_CALL | EV_RETURN | EV_C_CALL | EV_C_RETURN | EV_B_CALL | EV_B_RETURN | EV_RESCUE) | if vm.evals.cover.running { EV_COVER } else { 0 } | if vm.evals.births.on { EV_ALLOC } else { 0 }
-    if kinds == vm.evals.tracing.marked { return }
+    let codes: Vec<u32> = []
+    let aimed = vm.evals.tracing.hooks.len() > 0 && !vm.evals.cover.running && !vm.evals.births.on
+    for h in vm.evals.tracing.hooks { if h.codes.len() == 0 { aimed = false } else { for s in h.codes { codes.push(s) } } }
+    let was_aimed = vm.evals.tracing.aimed
+    if kinds == vm.evals.tracing.marked && !aimed && !was_aimed { return }
     let was = vm.evals.tracing.marked
     vm.evals.tracing.marked = kinds
+    vm.evals.tracing.aimed = aimed
     vm.evals.tracing.off = .None
-    if kinds == 0 {
+    if kinds == 0 || aimed || was_aimed {
         for k in 0..vm.evals.tracing.fast.len() {
             let s = vm.evals.tracing.fast[k].0.to_u64()
             vm.replace_code(s, vm.evals.tracing.fast[k].1)
@@ -192,7 +199,13 @@ fn Vm.remark(mut vm: Vm) needs { Os } {
         for k in 0..vm.evals.tracing.short.len() { let (s, t) = vm.evals.tracing.short[k]; vm.iseqs[s.to_u64()].trivial = t }
         vm.evals.tracing.fast = []
         vm.evals.tracing.short = []
+        was = 0
+    }
+    if kinds == 0 {
         vm.evals.tracing.going = []
+    } else if aimed {
+        let done: Vec<u32> = []
+        for s in codes { if !done.contains(s) { done.push(s); let i = vm.iseqs[s.to_u64()].img_i; vm.mark_code(s.to_u64(), i) } }
     } else if was != 0 {
         for k in 0..vm.evals.tracing.fast.len() { let s = vm.evals.tracing.fast[k].0.to_u64(); vm.mark_places(s) }
         // Coverage alone marks only what it covers.
@@ -202,7 +215,7 @@ fn Vm.remark(mut vm: Vm) needs { Os } {
     } else {
         for i in 0..vm.iseq_at.len() { let s = vm.iseq_at[i]; if s != 0 { vm.mark_code(s.to_u64() - 1, i.to_u32()) } }
     }
-    vm.epoch = vm.epoch + 1
+    vm.bump(NO_CLASS)
 }
 
 /// The interpreter met a mark. Say what happens here, then leave the plain instruction in place to be run.
