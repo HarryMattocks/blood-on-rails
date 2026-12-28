@@ -72,11 +72,17 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
 
     # ---------- options ----------
 
+    INT0__ = [0].pack("i").freeze
+    INT1__ = [1].pack("i").freeze
+
     def __family = @__family ||= (name = IO.__net_name(__fd, false); Integer === name ? 0 : IO.__net_parts(name)[0])
     def __type = __option_of(Socket::SOL_SOCKET, Socket::SO_TYPE, "getsockopt(SO_TYPE)").unpack1("i")
 
     def __option_of(level, option, what)
-      got = IO.__net_option(__fd, level, option)
+      fd = __descriptor
+      raise IOError, "closed stream" if fd < 0
+
+      got = IO.__net_option(fd, level, option)
       Integer === got ? Errno.__fail(-got, what) : got
     end
 
@@ -84,11 +90,16 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
       if one then level, option, value = level.level, level.optname, level.data
       elsif two then raise ArgumentError, "wrong number of arguments (given 2, expected 3)"
       end
-      number = __fd
-      level = Socket.__level(__family, level)
-      option = Socket.__option(__family, level, option)
-      value = case value
-              when Integer, true, false then [value == true ? 1 : value ? Integer.__int32(value) : 0].pack("i")
+      number = __descriptor
+      raise IOError, "closed stream" if number < 0
+
+      level = Integer === level ? Integer.__int32(level) : Socket.__level(__family, level)
+      option = Integer === option ? Integer.__int32(option) : Socket.__option(__family, level, option)
+      value = if value == true then INT1__
+              elsif value == false then INT0__
+              elsif Integer === value
+                v = Integer.__int32(value)
+                v == 0 ? INT0__ : v == 1 ? INT1__ : [v].pack("i")
               else Errno.__str(value)
               end
       got = IO.__net_call(4, number, level, option, value)
@@ -97,9 +108,10 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
     end
 
     def getsockopt(level, option)
-      level = Socket.__level(__family, level)
-      option = Socket.__option(__family, level, option)
-      Socket::Option.__new(__family, level, option, __option_of(level, option, __about("getsockopt(2)")))
+      fam = @__family || __family
+      level = Integer === level ? Integer.__int32(level) : Socket.__level(fam, level)
+      option = Integer === option ? Integer.__int32(option) : Socket.__option(fam, level, option)
+      Socket::Option.__made(fam, level, option, __option_of(level, option, __about("getsockopt(2)")))
     end
 
     def __about(what) = (path = @__path) ? "#{what} for #{Socket.__plain(path)}" : what
@@ -151,7 +163,10 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
       text = text.to_s unless String === text
       __may(2)
       flush
-      got = IO.__net_send(__fd, text, Socket::MSG_DONTWAIT, nil, nil)
+      fd = __descriptor
+      raise IOError, "closed stream" if fd < 0
+
+      got = IO.__net_send(fd, text, Socket::MSG_DONTWAIT, nil, nil)
       if got == false
         return :wait_writable if exception == false
 
@@ -243,12 +258,16 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
       length = Integer.__int(length)
       raise ArgumentError, "negative string size (or size too big)" if length < 0
 
-      buffer = Errno.__str(buffer) unless buffer.nil?
-      raise FrozenError.__new("can't modify frozen String: #{buffer.inspect}", receiver: buffer) if buffer&.frozen?
-      __fd
+      unless buffer.nil?
+        buffer = Errno.__str(buffer) unless String === buffer
+        raise FrozenError.__new("can't modify frozen String: #{buffer.inspect}", receiver: buffer) if buffer.frozen?
+      end
+      fd = __descriptor
+      raise IOError, "closed stream" if fd < 0
+
       if length == 0 || __buffered > 0 then got = super(length, buffer)
       else
-        got = IO.__net_receive(__fd, length, Socket::MSG_DONTWAIT, 0)
+        got = IO.__net_receive(fd, length, Socket::MSG_DONTWAIT, 0)
         if got == false
           return :wait_readable if exception == false
 
@@ -437,6 +456,8 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
 
       # A constant's value from its name or number.
       def __number(kind, given, wrong = nil)
+        return Integer.__int32(given) if Integer === given
+
         text = Symbol === given ? given.name : String.try_convert(given)
         return Integer.__int32(given) if text.nil?
 
@@ -471,8 +492,14 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
 
       def __option_kind(family, level)
         return :so if level == SOL_SOCKET
+        return nil unless family == AF_INET || family == AF_INET6
 
-        __ip?(family) ? { IPPROTO_IP => :ip, IPPROTO_IPV6 => :ipv6, IPPROTO_TCP => :tcp, IPPROTO_UDP => :udp }[level] : nil
+        case level
+        when IPPROTO_IP then :ip
+        when IPPROTO_IPV6 then :ipv6
+        when IPPROTO_TCP then :tcp
+        when IPPROTO_UDP then :udp
+        end
       end
 
       def __option(family, level, given)
@@ -1474,10 +1501,12 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
     class_eval(&Socket::Shown__)
 
     class << self
+      def __made(family, level, option, data) = __alloc.__set(family, level, option, data)
+
       def __pack(family, level, option, data)
         family = Socket.__number(:family, family)
         level = Socket.__level(family, level)
-        __new(family, level, Socket.__option(family, level, option), data)
+        __made(family, level, Socket.__option(family, level, option), data)
       end
 
       def int(family, level, option, value) = __pack(family, level, option, [Integer.__int32(value)].pack("i"))
@@ -1493,6 +1522,14 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
       def __small = RUBY_PLATFORM.include?("linux") ? :int : :byte
       def ipv4_multicast_ttl(value) = __send__(__small, :INET, :IP, :MULTICAST_TTL, value)
       def ipv4_multicast_loop(value) = __send__(__small, :INET, :IP, :MULTICAST_LOOP, value)
+    end
+
+    def __set(family, level, option, data)
+      @__family = family
+      @__level = level
+      @__option = option
+      @__data = data
+      self
     end
 
     def initialize(family, level, option, data)
