@@ -45,14 +45,15 @@ fn Vm.has_own(mut vm: Vm, v: u64, id: u32) -> bool {
     m != 0 && vm.methods[m.to_u64()].how != .Native
 }
 
-/// Cached hash code for a plain string (`cls == 0`). Caches in `Str.hash` when frozen.
+/// Cached hash code for a plain string (`cls == 0`). Caches in `Str.hash` (low 63 bits) when frozen.
 @inline pub fn Vm.str_hash_code(mut vm: Vm, k: u64) -> u64 needs { Os } {
     let si = slot(k)
     if vm.strs[si].frozen {
-        let h = vm.strs[si].hash
+        let raw = vm.strs[si].hash
+        let h = raw & STR_HASH_MASK
         if h != 0 { return h - 1 }
         let c = vm.text_code(k)
-        vm.strs[si].hash = c + 1
+        vm.strs[si].hash = (raw & STR_EXTRA_BIT) | (c + 1)
         return c
     }
     vm.text_code(k)
@@ -356,9 +357,30 @@ fn Hsh.rebuild(mut h: Hsh) {
 
 /// Set a pair. A string key that can change is copied and frozen, as Ruby does.
 pub fn Vm.hash_put(mut vm: Vm, h: u64, k: u64, v: u64) needs { Os } fails { Rb } {
+    let hi = slot(h)
+    if vm.fast.ready && !vm.hshs[hi].by_id && vm.fast.bop_epoch == vm.epoch {
+        let bops = vm.fast.bop_flags
+        if kind(k) == K_STR && vm.strs[slot(k)].cls == 0 && bops & BOP_STR_EQL != 0 {
+            let code = vm.str_hash_code(k)
+            let i = vm.hash_find_str(hi, k, code)
+            if i != HASH_SLOW {
+                if i != NONE { vm.hsh_set_val(hi, i, v); return }
+                vm.hash_add(h, k, v, code)?
+                return
+            }
+        } else if (is_int(k) && bops & BOP_INT_EQL != 0) || (kind(k) == K_SYM && bops & BOP_SYM_EQL != 0) {
+            let code = vm.imm_code(k)
+            let i = vm.hash_find_imm(hi, k, code)
+            if i != HASH_SLOW {
+                if i != NONE { vm.hsh_set_val(hi, i, v); return }
+                vm.hash_add(h, k, v, code)?
+                return
+            }
+        }
+    }
     let code = vm.code_for(h, k)?
     let i = vm.hash_find(h, k, code)?
-    if i != NONE { vm.hsh_set_val(slot(h), i, v); return }
+    if i != NONE { vm.hsh_set_val(hi, i, v); return }
     vm.hash_add(h, k, v, code)?
 }
 /// Set a pair unless the key is there already.
@@ -371,7 +393,7 @@ fn Vm.hash_add(mut vm: Vm, h: u64, k: u64, v: u64, code: u64) needs { Os } fails
     if vm.hshs[s].walks > 0 { vm.raise("RuntimeError", "can't add a new key into hash during iteration")? }
     let key = k
     if kind(k) == K_STR && !vm.strs[slot(k)].frozen && !vm.hshs[s].by_id && vm.hshs[s].weak == 0 {
-        let bare = vm.strs[slot(k)].cls == 0 && !vm.extra.contains(k)
+        let bare = vm.strs[slot(k)].cls == 0 && !vm.str_has_extra(slot(k))
         if bare { key = vm.kept_for(k, code) }
         if key == k {
             key = vm.str_copy(k)
@@ -645,10 +667,7 @@ fn hash_length(mut vm: Vm, a: Args) -> u64 { int(vm.hshs[slot(vm.st[a.at])].live
 fn hash_empty(mut vm: Vm, a: Args) -> u64 { of_bool(vm.hshs[slot(vm.st[a.at])].live == 0) }
 /// Every key, or every value.
 fn Vm.hash_side(mut vm: Vm, h: u64, keys: bool) -> u64 {
-    let s = slot(h)
-    let out = Vec.with_capacity<u64>(vm.hshs[s].live)
-    for i in vm.hshs[s].head..vm.hshs[s].keys.len() { if vm.hshs[s].keys[i] != UNDEF { out.push(if keys { vm.hshs[s].keys[i] } else { vm.hshs[s].vals[i] }) } }
-    vm.arr_new(move out)
+    vm.arr_hash_side_warm(slot(h), keys)
 }
 /// rb: Hash#keys/0
 fn hash_keys(mut vm: Vm, a: Args) -> u64 { vm.hash_side(vm.st[a.at], true) }

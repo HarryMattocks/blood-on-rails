@@ -402,12 +402,58 @@ pub fn Vm.sym_str(mut vm: Vm, id: u32) -> u64 {
     if vm.text.odd.len() > 0 {
         if vm.text.odd.get_view(id) is .Some(o) { let b = o.b.clone(); let enc = o.enc; return vm.str_put(move Str { b: move b, enc, frozen: false, cls: 0 }) }
     }
-    let b: Vec<u8> = std.bytes.of_str(vm.syms[id.to_u64()])
-    let plain = std.bytes.is_ascii(b)
-    vm.str_put(move Str { b: move b, enc: if plain { ASCII } else { UTF8 }, frozen: false, cls: 0, state: if plain { S_ASCII } else { S_VALID } })
+    let s = vm.syms[id.to_u64()]
+    let plain = std.bytes.is_ascii(s)
+    let enc = if plain { ASCII } else { UTF8 }
+    let state = if plain { S_ASCII } else { S_VALID }
+    let i = vm.heap.take(K_STR)
+    if i == NONE {
+        let b: Vec<u8> = std.bytes.of_str(s)
+        let len = b.len()
+        vm.strs.push(Str { b: move b, enc, frozen: false, cls: 0, state })
+        vm.heap.weigh(len / 64)
+        let r = vm.heap.born_ref(K_STR, vm.strs.len() - 1)
+        vm.heap.held.push(r)
+        return r
+    }
+    vm.strs[i].b.clear()
+    vm.strs[i].b.push_bytes(s)
+    let len = vm.strs[i].b.len()
+    vm.strs[i].enc = enc
+    vm.strs[i].frozen = false
+    vm.strs[i].cls = 0
+    vm.strs[i].state = state
+    vm.strs[i].ended = false
+    vm.strs[i].hash = 0
+    vm.heap.weigh(len / 64)
+    let r = vm.heap.born_ref(K_STR, i)
+    vm.heap.held.push(r)
+    r
 }
 /// rb: Symbol#to_s/0 Symbol#id2name/0
 fn sym_to_s(mut vm: Vm, a: Args) -> u64 { vm.sym_str(slot(vm.st[a.at]).to_u32()) }
+/// rb: Symbol#==/1 Symbol#===/1
+fn sym_eq(mut vm: Vm, a: Args) -> u64 { of_bool(vm.st[a.at] == vm.st[a.at + 1]) }
+/// rb: Symbol#to_sym/0 Symbol#intern/0
+fn sym_self(mut vm: Vm, a: Args) -> u64 { vm.st[a.at] }
+/// rb: Symbol#empty?/0
+fn sym_empty(mut vm: Vm, a: Args) -> u64 {
+    let id = slot(vm.st[a.at]).to_u32()
+    if vm.text.odd.len() > 0 {
+        if vm.text.odd.get_view(id) is .Some(o) { return of_bool(o.b.len() == 0) }
+    }
+    of_bool(vm.syms[id.to_u64()].len() == 0)
+}
+/// rb: Symbol#length/0 Symbol#size/0
+fn sym_len(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    let id = slot(vm.st[a.at]).to_u32()
+    if vm.text.odd.len() == 0 || !vm.text.odd.contains(id) {
+        let s = vm.syms[id.to_u64()]
+        if std.bytes.is_ascii(s) { return int(s.len().to_i64()) }
+    }
+    let name = sym_name(mut vm, a)
+    int(vm.char_count(name).to_i64())
+}
 /// rb: Symbol#name/0
 fn sym_name(mut vm: Vm, a: Args) -> u64 {
     let v = vm.st[a.at]

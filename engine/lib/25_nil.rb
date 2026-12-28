@@ -20,7 +20,6 @@ class NilClass
   def |(other) = other ? true : false
   alias ^ |
   def =~(_other) = nil
-  def ===(other) = equal?(other)
 end
 
 class TrueClass
@@ -31,7 +30,6 @@ class TrueClass
   def &(other) = other ? true : false
   def |(_other) = true
   def ^(other) = !other
-  def ===(other) = equal?(other)
 end
 
 class FalseClass
@@ -42,5 +40,4 @@ class FalseClass
   def &(_other) = false
   def |(other) = other ? true : false
   alias ^ |
-  def ===(other) = equal?(other)
 end

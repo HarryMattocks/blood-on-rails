@@ -40,9 +40,29 @@ pub fn Vm.uses_here(vm: Vm) -> u32 {
 pub fn Vm.find_here(vm: Vm, cls: u32, mid: u32) -> u32 { vm.find_refined(cls, mid, vm.uses_here()) }
 
 /// What super means in a refinement: the refined class itself, whatever else is in force.
-pub fn Vm.find_below(mut vm: Vm, cls: u32, mid: u32, d: Method) -> u32 {
+@overflow(wrap) pub fn Vm.find_below(mut vm: Vm, cls: u32, mid: u32, d: Method) -> u32 {
     let owner = d.owner
     let k = vm.classes[owner.to_u64()].refines
+    if k == 0 && !vm.classes[cls.to_u64()].twice {
+        if vm.fast.ready {
+            if vm.super_cache.len() == 0 {
+                vm.super_cache = Vec.filled<SuperEntry>(512, SuperEntry { cls: 0, mid: 0, owner: 0, epoch: 0, meth: 0 })
+            }
+            let idx = ((cls.to_u64() * 2654435761u64 ^ mid.to_u64() * 40503u64 ^ owner.to_u64() * 11400714819323198485u64) >> 12) & 511
+            let e = vm.super_cache[idx]
+            if e.epoch == vm.epoch && e.cls == cls && e.mid == mid && e.owner == owner { return e.meth }
+            let m = if vm.classes[owner.to_u64()].module && !vm.classes[cls.to_u64()].mro.contains(owner) {
+                vm.find_cached(cls, mid)
+            } else {
+                vm.find(cls, mid, owner)
+            }
+            vm.super_cache[idx] = SuperEntry { cls, mid, owner, epoch: vm.epoch, meth: m }
+            return m
+        }
+        // A module's method bound to an object that does not have the module goes on from the object's class.
+        if vm.classes[owner.to_u64()].module && !vm.classes[cls.to_u64()].mro.contains(owner) { return vm.find(cls, mid, 0) }
+        return vm.find(cls, mid, owner)
+    }
     if k == 0 && vm.classes[cls.to_u64()].twice {
         let n = vm.classes[cls.to_u64()].mro.len()
         let i: u64 = 0
@@ -58,9 +78,6 @@ pub fn Vm.find_below(mut vm: Vm, cls: u32, mid: u32, d: Method) -> u32 {
             }
             return if is_own_name(vm.syms[mid.to_u64()]) { vm.find(cls, mid, owner) } else { 0 }
         }
-    }
-    if k == 0 {
-        // A module's method bound to an object that does not have the module goes on from the object's class.
         if vm.classes[owner.to_u64()].module && !vm.classes[cls.to_u64()].mro.contains(owner) { return vm.find(cls, mid, 0) }
         return vm.find(cls, mid, owner)
     }

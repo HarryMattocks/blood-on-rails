@@ -7,15 +7,18 @@ pub struct Rb { n: u8 }
 /// What built-in methods may ask of the machine.
 pub bundle Os = { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Libc, CFloat, Onig, Stacks, Sys, Net, Mem, std.Unsafe, CEnc, CConv, Prism, Cext }
 
+pub const STR_EXTRA_BIT: u64 = 9223372036854775808
+pub const STR_HASH_MASK: u64 = 9223372036854775807
+
 /// `enc` is a place in `Encoding.list`. `state` remembers what the bytes are (see encoding.blood) until they change:
 /// call `str_writable` before changing `b` or `enc`.
 pub struct Str { b: Vec<u8>, enc: u8, frozen: bool, cls: u32, state: u8 = 0,
     /// C has been told where the bytes are, and a NUL follows them.
     ended: bool = false,
-    /// Cached `hash_code + 1` for frozen plain strings (0 = unset).
+    /// Bit 63: `has_extra` (entry in `vm.extra`). Low 63 bits: cached `hash_code + 1` for frozen plain strings (0 = unset).
     hash: u64 = 0,
 }
-pub struct Arr { v: Vec<u64>, frozen: bool, cls: u32 }
+pub struct Arr { v: Vec<u64>, frozen: bool, cls: u32, has_extra: bool = false }
 /// Insertion order in `keys`, with UNDEF where a pair was deleted. `codes` holds each key's hash.
 /// `table` is empty for a small hash, else open addressing over pair numbers plus one.
 pub struct Hsh { keys: Vec<u64>, vals: Vec<u64>, codes: Vec<u64>, table: Vec<u32>, live: u64, preset: u64, maker: u64, frozen: bool, cls: u32, by_id: bool, kw: bool,
@@ -23,6 +26,7 @@ pub struct Hsh { keys: Vec<u64>, vals: Vec<u64>, codes: Vec<u64>, table: Vec<u32
     head: u64 = 0, walks: u32 = 0,
     /// For WeakKeyMap 1, which does not keep its keys alive, and for WeakMap 2, which does not keep its values either.
     weak: u8 = 0,
+    has_extra: bool = false,
 }
 pub struct Obj { cls: u32, frozen: bool, iv: Vec<u64> }
 pub struct Rng { a: u64, b: u64, open: bool, cls: u32 = 0,
@@ -79,7 +83,11 @@ pub struct Class {
     mro_bloom: u64 = 0,
     /// Some module comes more than once in `mro`.
     twice: bool = false,
+    /// Cached C-allocator check: 0 = unknown, 1 = none, 2 = has C allocator.
+    c_alloc_state: u8 = 0,
 }
+
+@derive(Copy) pub struct SuperEntry { cls: u32, mid: u32, owner: u32, epoch: u32, meth: u32 }
 
 @derive(Copy, Eq) pub enum How { Code, Native, Reader, Writer, Proc, Gone,
     /// Written in C by an extension. It runs as a native does, and counts as the program's own.
@@ -211,6 +219,8 @@ pub struct Vm {
     leaps: Leaps = Leaps { known: false },
     fast: Fast = Fast { },
     capi: Capi,
+    super_cache: Vec<SuperEntry> = [],
+    re_at: Vec<i64> = [],
 }
 
 // ---------- making objects ----------
@@ -267,6 +277,7 @@ pub fn Vm.hash_new(mut vm: Vm) -> u64 {
         vm.hshs[i].head = 0
         vm.hshs[i].walks = 0
         vm.hshs[i].weak = 0
+        vm.hshs[i].has_extra = false
     }
     let v = vm.heap.born_ref(K_HASH, i)
     vm.heap.held.push(v)
@@ -957,6 +968,17 @@ pub fn Vm.class_named(mut vm: Vm, name: str) -> u32 {
 
 // ---------- instance variables ----------
 
+@inline pub fn Vm.str_has_extra(vm: Vm, si: u64) -> bool { vm.strs[si].hash & STR_EXTRA_BIT != 0 }
+
+@inline pub fn Vm.has_extra(vm: Vm, v: u64) -> bool {
+    match kind(v) {
+        K_STR => vm.strs[slot(v)].hash & STR_EXTRA_BIT != 0,
+        K_ARRAY => vm.arrs[slot(v)].has_extra,
+        K_HASH => vm.hshs[slot(v)].has_extra,
+        _ => vm.extra.len() > 0 && vm.extra.contains(v),
+    }
+}
+
 @overflow(wrap) pub fn Vm.iv_get(vm: Vm, v: u64, name: u32) -> u64 {
     match kind(v) {
         K_OBJECT => {
@@ -987,7 +1009,7 @@ pub fn Vm.class_named(mut vm: Vm, name: str) -> u32 {
             }
             vm.class_iv_get(cs.to_u64(), name)
         },
-        _ => if vm.extra.get_view(v) is .Some(m) { m.lookup(name) ?? UNDEF } else { UNDEF },
+        _ => if !vm.has_extra(v) { UNDEF } else if vm.extra.get_view(v) is .Some(m) { m.lookup(name) ?? UNDEF } else { UNDEF },
     }
 }
 

@@ -380,7 +380,7 @@ fn data_new(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     else { vm.expect(a, 0, n)? }
     // Without an `initialize` of its own, a full set of values goes straight in.
     let base = vm.class_named("Data")
-    if !named && a.n == n && vm.methods[vm.find(cls, vm.n.initialize, 0).to_u64()].owner == base {
+    if !named && a.n == n && vm.methods[vm.find_cached(cls, vm.n.initialize).to_u64()].owner == base {
         let v = vm.allocate(cls)?
         for i in 0..n { vm.field_put(v, i, vm.st[a.at + 1 + i]) }
         vm.objs[slot(v)].frozen = true

@@ -338,6 +338,12 @@ pub fn Heap.new() -> Heap {
 
 pub fn Vm.extra_put(mut vm: Vm, v: u64, name: u32, x: u64) {
     vm.pin_sym(name)
+    match kind(v) {
+        K_STR => { vm.strs[slot(v)].hash = vm.strs[slot(v)].hash | STR_EXTRA_BIT },
+        K_ARRAY => { vm.arrs[slot(v)].has_extra = true },
+        K_HASH => { vm.hshs[slot(v)].has_extra = true },
+        _ => (),
+    }
     let had = vm.extra.contains(v)
     let i = vm.extra.ensure(v, Map.new<u32, u64>())
     vm.extra.with_value_mut(i) { mut m => m.insert(name, x) }
@@ -348,6 +354,12 @@ pub fn Vm.extra_put(mut vm: Vm, v: u64, name: u32, x: u64) {
     }
 }
 pub fn Vm.extra_insert_map(mut vm: Vm, v: u64, move m: Map<u32, u64>) {
+    match kind(v) {
+        K_STR => { vm.strs[slot(v)].hash = vm.strs[slot(v)].hash | STR_EXTRA_BIT },
+        K_ARRAY => { vm.arrs[slot(v)].has_extra = true },
+        K_HASH => { vm.hshs[slot(v)].has_extra = true },
+        _ => (),
+    }
     let had = vm.extra.contains(v)
     if vm.heap.is_young_val(v) {
         if !had { vm.heap.extra_young.push(v) }
@@ -505,6 +517,7 @@ pub fn Vm.str_put(mut vm: Vm, move x: Str) -> u64 {
     for k in 0..count { vm.arrs[i].v.push(vm.st[from + k]) }
     vm.arrs[i].frozen = false
     vm.arrs[i].cls = 0
+    vm.arrs[i].has_extra = false
     vm.heap.weigh(count / 8)
     let r = vm.heap.born_ref(K_ARRAY, i)
     vm.heap.held.push(r)
@@ -524,6 +537,7 @@ pub fn Vm.str_put(mut vm: Vm, move x: Str) -> u64 {
     vm.arrs[i].v.push(b)
     vm.arrs[i].frozen = false
     vm.arrs[i].cls = 0
+    vm.arrs[i].has_extra = false
     vm.heap.born_ref(K_ARRAY, i)
 }
 /// Allocate an empty array with pre-reserved capacity `cap`, reusing a pooled free-list buffer when big enough.
@@ -535,9 +549,10 @@ pub fn Vm.arr_cap_new(mut vm: Vm, cap: u64) -> u64 {
         i = vm.arrs.len() - 1
     } else {
         vm.arrs[i].v.clear()
-        if vm.arrs[i].v.cap() < cap { vm.arrs[i].v.reserve(cap - vm.arrs[i].v.cap()) }
+        if cap > 0 { vm.arrs[i].v.reserve(cap) }
         vm.arrs[i].frozen = false
         vm.arrs[i].cls = 0
+        vm.arrs[i].has_extra = false
     }
     let r = vm.heap.born_ref(K_ARRAY, i)
     vm.heap.held.push(r)
@@ -578,11 +593,109 @@ pub fn Vm.arr_dup_warm(mut vm: Vm, src: u64, cls: u32) -> u64 {
         for k in 0..n { let x = vm.arrs[src].v[k]; vm.arrs[i].v.push(x) }
         vm.arrs[i].frozen = false
         vm.arrs[i].cls = cls
+        vm.arrs[i].has_extra = false
     }
     vm.heap.weigh(n / 8)
     let r = vm.heap.born_ref(K_ARRAY, i)
     vm.heap.held.push(r)
     r
+}
+/// Concatenate two Arrays into a pooled warm buffer when small.
+pub fn Vm.arr_plus_warm(mut vm: Vm, a: u64, b: u64) -> u64 {
+    let na = vm.arrs[a].v.len()
+    let nb = vm.arrs[b].v.len()
+    let total = na + nb
+    if total <= 32 {
+        let i = vm.heap.take(K_ARRAY)
+        if i != NONE {
+            vm.arrs[i].v.clear()
+            for k in 0..na { let x = vm.arrs[a].v[k]; vm.arrs[i].v.push(x) }
+            for k in 0..nb { let x = vm.arrs[b].v[k]; vm.arrs[i].v.push(x) }
+            vm.arrs[i].frozen = false
+            vm.arrs[i].cls = 0
+            vm.arrs[i].has_extra = false
+            vm.heap.weigh(total / 8)
+            let r = vm.heap.born_ref(K_ARRAY, i)
+            vm.heap.held.push(r)
+            return r
+        }
+    }
+    let out = Vec.with_capacity<u64>(total)
+    out.append_copy(vm.arrs[a].v)
+    out.append_copy(vm.arrs[b].v)
+    vm.arr_new(move out)
+}
+/// Slice an Array into a pooled warm buffer when small.
+pub fn Vm.arr_part_warm(mut vm: Vm, src: u64, from: u64, n: u64) -> u64 {
+    if n <= 32 {
+        let i = vm.heap.take(K_ARRAY)
+        if i != NONE {
+            vm.arrs[i].v.clear()
+            for k in from..from + n { let x = vm.arrs[src].v[k]; vm.arrs[i].v.push(x) }
+            vm.arrs[i].frozen = false
+            vm.arrs[i].cls = 0
+            vm.arrs[i].has_extra = false
+            vm.heap.weigh(n / 8)
+            let r = vm.heap.born_ref(K_ARRAY, i)
+            vm.heap.held.push(r)
+            return r
+        }
+    }
+    let part = vm.arrs[src].v.slice(from, from + n)
+    vm.arr_new(move part)
+}
+/// Build an Array from raw C-API words (or empty with capacity) into a pooled warm buffer when small.
+pub fn Vm.arr_capi_warm(mut vm: Vm, vals: [u64], room: u64) -> u64 {
+    let n = vals.len()
+    let cap = std.num.max(n, room)
+    if cap <= 32 {
+        let i = vm.heap.take(K_ARRAY)
+        if i != NONE {
+            vm.arrs[i].v.clear()
+            if cap > 0 { vm.arrs[i].v.reserve(cap) }
+            for k in 0..n { vm.arrs[i].v.push(vals[k]) }
+            vm.arrs[i].frozen = false
+            vm.arrs[i].cls = 0
+            vm.arrs[i].has_extra = false
+            vm.heap.weigh(n / 8)
+            let r = vm.heap.born_ref(K_ARRAY, i)
+            vm.heap.held.push(r)
+            return r
+        }
+    }
+    let v: Vec<u64> = []
+    if cap > 0 { v.reserve(cap) }
+    for x in vals { v.push(x) }
+    vm.arr_new(move v)
+}
+/// Collect a Hash's keys or values into a pooled warm buffer when small.
+pub fn Vm.arr_hash_side_warm(mut vm: Vm, s: u64, keys: bool) -> u64 {
+    let live = vm.hshs[s].live
+    let from = vm.hshs[s].head
+    let end = vm.hshs[s].keys.len()
+    if live <= 32 {
+        let i = vm.heap.take(K_ARRAY)
+        if i != NONE {
+            vm.arrs[i].v.clear()
+            for k in from..end {
+                let kk = vm.hshs[s].keys[k]
+                if kk != UNDEF { vm.arrs[i].v.push(if keys { kk } else { vm.hshs[s].vals[k] }) }
+            }
+            vm.arrs[i].frozen = false
+            vm.arrs[i].cls = 0
+            vm.arrs[i].has_extra = false
+            vm.heap.weigh(live / 8)
+            let r = vm.heap.born_ref(K_ARRAY, i)
+            vm.heap.held.push(r)
+            return r
+        }
+    }
+    let out = Vec.with_capacity<u64>(live)
+    for k in from..end {
+        let kk = vm.hshs[s].keys[k]
+        if kk != UNDEF { out.push(if keys { kk } else { vm.hshs[s].vals[k] }) }
+    }
+    vm.arr_new(move out)
 }
 /// Duplicate a K_OBJECT of the same class into a pooled warm buffer without intermediate Vec allocation.
 pub fn Vm.obj_dup_warm(mut vm: Vm, src: u64, cls: u32) -> u64 {
@@ -639,6 +752,7 @@ pub fn Vm.hsh_dup_warm(mut vm: Vm, src: u64) -> u64 {
             vm.hshs[i].kw = false
             vm.hshs[i].walks = 0
             vm.hshs[i].weak = 0
+            vm.hshs[i].has_extra = false
         }
         if live * 2 < n { vm.hshs[i].rebuild() }
         vm.heap.weigh(n / 3)
@@ -976,22 +1090,22 @@ fn Vm.sweep_dead_young(mut vm: Vm, v: u64) needs { Os } {
         K_ARRAY => {
             let c = vm.arrs[i].v.cap()
             if c > 0 && c <= 32 && vm.heap.warm_free[K_ARRAY].len() < 4096 {
-                vm.arrs[i].v.clear(); vm.arrs[i].cls = 0; vm.arrs[i].frozen = false
+                vm.arrs[i].v.clear(); vm.arrs[i].cls = 0; vm.arrs[i].frozen = false; vm.arrs[i].has_extra = false
                 vm.heap.warm_free[K_ARRAY].push(i.to_u32())
             } else {
                 if c > 0 { vm.arrs[i] = Arr { v: [], frozen: false, cls: 0 } }
-                else { vm.arrs[i].cls = 0; vm.arrs[i].frozen = false }
+                else { vm.arrs[i].cls = 0; vm.arrs[i].frozen = false; vm.arrs[i].has_extra = false }
                 vm.heap.free[K_ARRAY].push(i.to_u32())
             }
         },
         K_HASH => {
             let kc = vm.hshs[i].keys.cap()
             if kc > 0 && kc <= 16 && vm.hshs[i].table.cap() == 0 && vm.heap.warm_free[K_HASH].len() < 1024 {
-                vm.hshs[i].keys.clear(); vm.hshs[i].vals.clear(); vm.hshs[i].codes.clear(); vm.hshs[i].live = 0; vm.hshs[i].preset = NIL; vm.hshs[i].maker = NIL; vm.hshs[i].frozen = false; vm.hshs[i].cls = 0; vm.hshs[i].by_id = false; vm.hshs[i].kw = false; vm.hshs[i].head = 0; vm.hshs[i].walks = 0; vm.hshs[i].weak = 0
+                vm.hshs[i].keys.clear(); vm.hshs[i].vals.clear(); vm.hshs[i].codes.clear(); vm.hshs[i].live = 0; vm.hshs[i].preset = NIL; vm.hshs[i].maker = NIL; vm.hshs[i].frozen = false; vm.hshs[i].cls = 0; vm.hshs[i].by_id = false; vm.hshs[i].kw = false; vm.hshs[i].head = 0; vm.hshs[i].walks = 0; vm.hshs[i].weak = 0; vm.hshs[i].has_extra = false
                 vm.heap.warm_free[K_HASH].push(i.to_u32())
             } else {
                 if kc > 0 || vm.hshs[i].table.cap() > 0 { vm.hshs[i] = Hsh { keys: [], vals: [], codes: [], table: [], live: 0, preset: NIL, maker: NIL, frozen: false, cls: 0, by_id: false, kw: false } }
-                else { vm.hshs[i].live = 0; vm.hshs[i].preset = NIL; vm.hshs[i].maker = NIL; vm.hshs[i].frozen = false; vm.hshs[i].cls = 0; vm.hshs[i].by_id = false; vm.hshs[i].kw = false; vm.hshs[i].head = 0; vm.hshs[i].walks = 0; vm.hshs[i].weak = 0 }
+                else { vm.hshs[i].live = 0; vm.hshs[i].preset = NIL; vm.hshs[i].maker = NIL; vm.hshs[i].frozen = false; vm.hshs[i].cls = 0; vm.hshs[i].by_id = false; vm.hshs[i].kw = false; vm.hshs[i].head = 0; vm.hshs[i].walks = 0; vm.hshs[i].weak = 0; vm.hshs[i].has_extra = false }
                 vm.heap.free[K_HASH].push(i.to_u32())
             }
         },
@@ -1292,11 +1406,11 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
             let c = vm.arrs[i].v.cap()
             if (c > 0 && c <= 32 && vm.heap.warm_free[K_ARRAY].len() < 4096) || (c > 32 && c <= 2048 && kept_big < 8) {
                 if c > 32 { kept_big = kept_big + 1 }
-                vm.arrs[i].v.clear(); vm.arrs[i].cls = 0; vm.arrs[i].frozen = false
+                vm.arrs[i].v.clear(); vm.arrs[i].cls = 0; vm.arrs[i].frozen = false; vm.arrs[i].has_extra = false
                 vm.heap.warm_free[K_ARRAY].push(i.to_u32())
             } else {
                 if c > 0 { vm.arrs[i] = Arr { v: [], frozen: false, cls: 0 } }
-                else { vm.arrs[i].cls = 0; vm.arrs[i].frozen = false }
+                else { vm.arrs[i].cls = 0; vm.arrs[i].frozen = false; vm.arrs[i].has_extra = false }
                 vm.heap.free[K_ARRAY].push(i.to_u32())
             }
         }
@@ -1310,11 +1424,11 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
         if !bit(vm.heap.marks[K_HASH], i) {
             let kc = vm.hshs[i].keys.cap()
             if kc > 0 && kc <= 16 && vm.hshs[i].table.cap() == 0 && vm.heap.warm_free[K_HASH].len() < 1024 {
-                vm.hshs[i].keys.clear(); vm.hshs[i].vals.clear(); vm.hshs[i].codes.clear(); vm.hshs[i].live = 0; vm.hshs[i].preset = NIL; vm.hshs[i].maker = NIL; vm.hshs[i].frozen = false; vm.hshs[i].cls = 0; vm.hshs[i].by_id = false; vm.hshs[i].kw = false; vm.hshs[i].head = 0; vm.hshs[i].walks = 0; vm.hshs[i].weak = 0
+                vm.hshs[i].keys.clear(); vm.hshs[i].vals.clear(); vm.hshs[i].codes.clear(); vm.hshs[i].live = 0; vm.hshs[i].preset = NIL; vm.hshs[i].maker = NIL; vm.hshs[i].frozen = false; vm.hshs[i].cls = 0; vm.hshs[i].by_id = false; vm.hshs[i].kw = false; vm.hshs[i].head = 0; vm.hshs[i].walks = 0; vm.hshs[i].weak = 0; vm.hshs[i].has_extra = false
                 vm.heap.warm_free[K_HASH].push(i.to_u32())
             } else {
                 if kc > 0 || vm.hshs[i].table.cap() > 0 { vm.hshs[i] = Hsh { keys: [], vals: [], codes: [], table: [], live: 0, preset: NIL, maker: NIL, frozen: false, cls: 0, by_id: false, kw: false } }
-                else { vm.hshs[i].live = 0; vm.hshs[i].preset = NIL; vm.hshs[i].maker = NIL; vm.hshs[i].frozen = false; vm.hshs[i].cls = 0; vm.hshs[i].by_id = false; vm.hshs[i].kw = false; vm.hshs[i].head = 0; vm.hshs[i].walks = 0; vm.hshs[i].weak = 0 }
+                else { vm.hshs[i].live = 0; vm.hshs[i].preset = NIL; vm.hshs[i].maker = NIL; vm.hshs[i].frozen = false; vm.hshs[i].cls = 0; vm.hshs[i].by_id = false; vm.hshs[i].kw = false; vm.hshs[i].head = 0; vm.hshs[i].walks = 0; vm.hshs[i].weak = 0; vm.hshs[i].has_extra = false }
                 vm.heap.free[K_HASH].push(i.to_u32())
             }
         } else if vm.hshs[i].weak != 0 {

@@ -216,7 +216,7 @@ VALUE (rb_filesystem_str_new_cstr)(const char *p) { return rb_filesystem_str_new
 VALUE (rb_str_buf_new)(long room) { return ask2(str_buf, room < 0 ? 0 : room, ASCII8); }
 VALUE (rb_str_tmp_new)(long n) { return make(0, n, ASCII8); }
 VALUE (rb_str_new_shared)(VALUE s) { return rb_str_dup(s); }
-VALUE (rb_str_new_frozen)(VALUE s) { return RTEST(ask1(frozen, s)) ? s : rb_str_freeze(rb_str_dup(s)); }
+VALUE (rb_str_new_frozen)(VALUE s) { return RTEST(rb_obj_frozen_p(s)) ? s : rb_str_freeze(rb_str_dup(s)); }
 VALUE (rb_str_new_with_class)(VALUE like, const char *p, long n) { return ask2(set_class, make(p, n, rb_enc_get_index(like)), rb_obj_class(like)); }
 /* An equal string in another encoding is not it. */
 static VALUE kept(VALUE s) { VALUE k = ask1(str_kept, s); return rb_enc_get_index(k) == rb_enc_get_index(s) ? k : rb_str_freeze(s); }
@@ -273,6 +273,20 @@ VALUE (rb_str_resize)(VALUE s, long n) {
 }
 VALUE (rb_str_cat)(VALUE s, const char *p, long n) {
   if (n < 0) rb_raise(rb_eArgError, "negative string size (or size too big)");
+  if (VIEW(s, BOR_STR)) {
+    char *i = STR(s);
+    if (!U8(i, bor_view.str.frozen)) {
+      if (n == 0) { U8(i, bor_view.str.state) = 0; U8(i, bor_view.str.ended) = 0; return s; }
+      BorVec *b = VEC(i, bor_view.str.b);
+      if (b->len < 256 && b->len + (uint64_t)n < b->cap && !(p >= b->at && p < b->at + b->len)) {
+        memcpy(b->at + b->len, p, (size_t)n);
+        b->len += (uint64_t)n;
+        U8(i, bor_view.str.state) = 0;
+        U8(i, bor_view.str.ended) = 0;
+        return s;
+      }
+    }
+  }
   return ask3(str_cat, s, p, n);
 }
 VALUE (rb_str_cat_cstr)(VALUE s, const char *p) { return rb_str_cat(s, must(p), (long)strlen(p)); }
@@ -285,7 +299,18 @@ VALUE rb_str_buf_cat(VALUE s, const char *p, long n) { return rb_str_cat(s, p, n
 VALUE rb_str_buf_cat2(VALUE s, const char *p) { return rb_str_cat_cstr(s, p); }
 VALUE (rb_str_append)(VALUE s, VALUE more) { StringValue(more); return ask2(str_append, s, more); }
 VALUE (rb_str_buf_append)(VALUE s, VALUE more) { return ask2(str_append, s, more); }
-VALUE (rb_enc_str_buf_cat)(VALUE s, const char *p, long n, rb_encoding *e) { return ask2(str_append, s, rb_enc_str_new(p, n, e)); }
+VALUE (rb_enc_str_buf_cat)(VALUE s, const char *p, long n, rb_encoding *e) {
+  if (n >= 0 && e && VIEW(s, BOR_STR)) {
+    int se = U8(STR(s), bor_view.str.enc), ee = rb_enc_to_index(e);
+    if (se == ee) return rb_str_cat(s, p, n);
+    if ((se == UTF8 || se == ASCII8) && ee == USASCII) {
+      int ascii = 1;
+      for (long k = 0; k < n; k++) if ((unsigned char)p[k] >= 0x80) { ascii = 0; break; }
+      if (ascii) return rb_str_cat(s, p, n);
+    }
+  }
+  return ask2(str_append, s, rb_enc_str_new(p, n, e));
+}
 VALUE rb_str_buf_cat_ascii(VALUE s, const char *p) { return rb_enc_str_buf_cat(s, p, (long)strlen(p), rb_usascii_encoding()); }
 VALUE (rb_str_concat)(VALUE s, VALUE more) { return bor_core(s, rb_cString, "<<", 1, more); }
 VALUE (rb_str_freeze)(VALUE s) { return rb_obj_freeze(s); }

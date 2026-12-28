@@ -121,8 +121,7 @@ fn Vm.room(mut vm: Vm, n: i64) needs { Os } fails { Rb } { if n > ARY_ROOM { let
 
 /// A new array of `list[from..from + n]`.
 fn Vm.arr_part(mut vm: Vm, v: u64, from: u64, n: u64) -> u64 {
-    let part = vm.arrs[slot(v)].v.slice(from, from + n)
-    vm.arr_new(move part)
+    vm.arr_part_warm(slot(v), from, n)
 }
 
 /// Take `n` items out at `from` and put `put` in their place.
@@ -1113,10 +1112,7 @@ fn arr_rotate_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.arr
 /// rb: Array#+/1
 fn arr_plus(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let o = vm.want_array(vm.st[a.at + 1])?
-    let out = Vec.with_capacity<u64>(vm.arrs[slot(vm.st[a.at])].v.len() + vm.arrs[slot(o)].v.len())
-    out.append_copy(vm.arrs[slot(vm.st[a.at])].v)
-    out.append_copy(vm.arrs[slot(o)].v)
-    vm.arr_new(move out)
+    vm.arr_plus_warm(slot(vm.st[a.at]), slot(o))
 }
 /// rb: Array#*/1
 fn arr_times(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {

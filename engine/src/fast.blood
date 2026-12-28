@@ -1593,7 +1593,7 @@ pub const HASH_SLOW: u64 = 18446744073709551614
         if i != NONE { vm.hsh_set_val(hi, i, val); return true }
         let key = k
         if !vm.strs[slot(k)].frozen {
-            let bare = !vm.extra.contains(k)
+            let bare = !vm.str_has_extra(slot(k))
             if bare { key = vm.kept_for(k, code) }
             if key == k {
                 key = vm.str_copy(k)
@@ -2240,7 +2240,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
 /// Fast `Kernel#dup` for plain built-in values (when `initialize_dup` and `initialize_copy` are untouched).
 /// Returns `UNDEF` if slow path is needed.
 @inline(never) pub fn Vm.dup_fast(mut vm: Vm, me: u64, cls: u32) -> u64 needs { Os } {
-    if (vm.weak.finals.len() != 0 && vm.weak.finals.contains(me)) || vm.extra.contains(me) { return UNDEF }
+    if (vm.weak.finals.len() != 0 && vm.weak.finals.contains(me)) || vm.has_extra(me) { return UNDEF }
     if is_int(me) || me & 3 == 2 || me == NIL || me == TRUE || me == FALSE { return me }
     match kind(me) {
         K_SYM | K_FLOAT | K_BIG => me,

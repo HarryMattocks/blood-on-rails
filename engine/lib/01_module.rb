@@ -43,11 +43,6 @@ class Module
     __constants_here
   end
 
-  def include?(other)
-    Module.__only_module(other)
-    !equal?(other) && __ancestors.__include?(other)
-  end
-
   def included_modules = __ancestors.__reject { |m| Class === m || m.equal?(self) }
   def <(other) = equal?(other) ? false : __le(other)
   def >=(other) = __same_kind(other).__le(self)
@@ -67,7 +62,6 @@ class Module
     below.nil? ? nil : (below ? -1 : 1)
   end
 
-  def ==(other) = equal?(other)
   def freeze = super
 
   def method_defined?(name, inherit = true)

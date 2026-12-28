@@ -510,11 +510,16 @@ fn Vm.re_seek(mut vm: Vm, re: u64, s: u64, from: u64, reverse: bool) -> (u64, u6
     let len = vm.strs[slot(s)].b.len()
     if from > len { return (NIL, 0) }
     let _ = vm.re_ready(re)?
-    let at = Vec.filled<i64>(vm.regs[slot(re)].groups.to_u64() * 2, -1)
-    let hit = vm.re_run(re, s, from, if reverse { 0 } else { len }, 0, mut at)?
-    if hit < 0 { return (NIL, 0) }
+    let need = vm.regs[slot(re)].groups.to_u64() * 2
+    let at = std.mem.take(mut vm.re_at)
+    at.clear()
+    for _ in 0..need { at.push(-1) }
+    let hit = try { vm.re_run(re, s, from, if reverse { 0 } else { len }, 0, mut at)? } catch { Rb { .. } => { vm.re_at = move at; fail Rb { n: 0 } } }
+    if hit < 0 { vm.re_at = move at; return (NIL, 0) }
+    let kept = at.clone()
+    vm.re_at = move at
     let str = vm.subject(s)
-    (vm.mat_put(move Mat { str, re, at: move at, chars: false, frozen: false, cls: 0 }), hit.to_u64())
+    (vm.mat_put(move Mat { str, re, at: move kept, chars: false, frozen: false, cls: 0 }), hit.to_u64())
 }
 
 /// rb: Regexp#__search/3
@@ -531,10 +536,16 @@ fn re_match_at(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let from = to_int(vm.st[a.at + 2])
     if from < 0 || from.to_u64() > vm.strs[slot(s)].b.len() { return NIL }
     let _ = vm.re_ready(re)?
-    let at = Vec.filled<i64>(vm.regs[slot(re)].groups.to_u64() * 2, -1)
-    if vm.re_run(re, s, from.to_u64(), from.to_u64(), 1, mut at)? < 0 { return NIL }
+    let need = vm.regs[slot(re)].groups.to_u64() * 2
+    let at = std.mem.take(mut vm.re_at)
+    at.clear()
+    for _ in 0..need { at.push(-1) }
+    let hit = try { vm.re_run(re, s, from.to_u64(), from.to_u64(), 1, mut at)? } catch { Rb { .. } => { vm.re_at = move at; fail Rb { n: 0 } } }
+    if hit < 0 { vm.re_at = move at; return NIL }
+    let kept = at.clone()
+    vm.re_at = move at
     let str = vm.subject(s)
-    vm.mat_put(move Mat { str, re, at: move at, chars: false, frozen: false, cls: 0 })
+    vm.mat_put(move Mat { str, re, at: move kept, chars: false, frozen: false, cls: 0 })
 }
 /// What `$~` is after finding a plain string at a byte offset.
 /// rb: MatchData.__of/3
@@ -641,10 +652,16 @@ fn str_match_start(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let s = vm.st[a.at]
     let re = vm.st[a.at + 1]
     let _ = vm.re_ready(re)?
-    let at = Vec.filled<i64>(vm.regs[slot(re)].groups.to_u64() * 2, -1)
-    if vm.re_run(re, s, 0, 0, 1, mut at)? < 0 { vm.set_match(NIL); return FALSE }
+    let need = vm.regs[slot(re)].groups.to_u64() * 2
+    let at = std.mem.take(mut vm.re_at)
+    at.clear()
+    for _ in 0..need { at.push(-1) }
+    let hit = try { vm.re_run(re, s, 0, 0, 1, mut at)? } catch { Rb { .. } => { vm.re_at = move at; fail Rb { n: 0 } } }
+    if hit < 0 { vm.re_at = move at; vm.set_match(NIL); return FALSE }
+    let kept = at.clone()
+    vm.re_at = move at
     let str = vm.subject(s)
-    let m = vm.mat_put(move Mat { str, re, at: move at, chars: false, frozen: false, cls: 0 })
+    let m = vm.mat_put(move Mat { str, re, at: move kept, chars: false, frozen: false, cls: 0 })
     vm.set_match(m)
     TRUE
 }

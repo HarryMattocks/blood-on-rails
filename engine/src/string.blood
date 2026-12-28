@@ -264,7 +264,7 @@ fn str_unfrozen(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 /// rb: String#-@/0 String#dedup/0
 fn str_dedup(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
-    let bare = (vm.strs[slot(v)].cls == 0 || vm.class_of(v) == vm.c.string) && !vm.extra.contains(v)
+    let bare = (vm.strs[slot(v)].cls == 0 || vm.class_of(v) == vm.c.string) && !vm.str_has_extra(slot(v))
     if vm.strs[slot(v)].frozen && !bare { return v }
     if vm.strs[slot(v)].frozen { return vm.kept_str(v) }
     let r = vm.str_copy(v)

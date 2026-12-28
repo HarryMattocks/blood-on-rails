@@ -253,6 +253,8 @@ fn capi_block(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 /// Whether class `cls` (or any superclass) has a C-extension allocator registered in `vm.capi.allocs`.
 pub fn Vm.has_c_alloc(vm: Vm, cls: u32) -> bool {
     if !vm.capi.on || vm.capi.allocs.len() == 0 { return false }
+    let st = vm.classes[cls.to_u64()].c_alloc_state
+    if st != 0 { return st == 2 }
     let c = cls
     while c != 0 {
         if vm.capi.allocs.contains(c) { return true }
@@ -263,10 +265,11 @@ pub fn Vm.has_c_alloc(vm: Vm, cls: u32) -> bool {
 
 /// An object of a class with an allocator written in C, or UNDEF.
 @inline(never) pub fn Vm.capi_alloc(mut vm: Vm, cls: u32) -> u64 needs { Os } fails { Rb } {
-    if vm.capi.allocs.len() == 0 { return UNDEF }
+    if vm.capi.allocs.len() == 0 || vm.classes[cls.to_u64()].c_alloc_state == 1 { return UNDEF }
     let c = cls
     while c != 0 {
         if vm.capi.allocs.lookup(c) is .Some(f) {
+            vm.classes[cls.to_u64()].c_alloc_state = 2
             if f == 0 { vm.raise("TypeError", "allocator undefined for ${vm.class_name(cls)}")? }
             let v = vm.into_c(E_ALLOC, f, cls_val(cls), 0, 0, [])?
             vm.hold_on(v)
@@ -275,6 +278,7 @@ pub fn Vm.has_c_alloc(vm: Vm, cls: u32) -> bool {
         }
         c = vm.classes[c.to_u64()].up
     }
+    vm.classes[cls.to_u64()].c_alloc_state = 1
     UNDEF
 }
 /// A copy of an object made in C, for `dup` and `clone`: a new one from its allocator, with the same instance variables.
@@ -439,11 +443,16 @@ fn c_str_new(mut vm: Vm, at: u64, n: u64, enc: u64) -> u64 needs { Os } {
     let i = if at != 0 && n < 256 { vm.heap.take(K_STR) } else { NONE }
     if i != NONE {
         // Into the buffer of one that is gone.
-        let b = std.mem.take(mut vm.strs[i].b)
-        b.clear()
+        vm.strs[i].b.clear()
         let from = lent_bytes(at, n)
-        b.push_bytes(from)
-        vm.strs[i] = Str { b: move b, enc: enc.to_u8(), frozen: false, cls: 0 }
+        vm.strs[i].b.push_bytes(from)
+        vm.strs[i].enc = enc.to_u8()
+        vm.strs[i].frozen = false
+        vm.strs[i].cls = 0
+        vm.strs[i].state = 0
+        vm.strs[i].ended = false
+        vm.strs[i].hash = 0
+        vm.heap.weigh(n / 64)
         let v = vm.heap.born_ref(K_STR, i)
         vm.hold_on(v)
         return v
@@ -455,7 +464,25 @@ fn c_str_new(mut vm: Vm, at: u64, n: u64, enc: u64) -> u64 needs { Os } {
 }
 /// An empty string with room for some bytes.
 /// c: str_buf
-fn c_str_buf(mut vm: Vm, room: u64, enc: u64) -> u64 { let b: Vec<u8> = []; b.reserve(room + 4); vm.str_with(move b, enc.to_u8()) }
+fn c_str_buf(mut vm: Vm, room: u64, enc: u64) -> u64 {
+    if room < 124 {
+        let i = vm.heap.take(K_STR)
+        if i != NONE {
+            vm.strs[i].b.clear()
+            vm.strs[i].b.reserve(room + 4)
+            vm.strs[i].enc = enc.to_u8()
+            vm.strs[i].frozen = false
+            vm.strs[i].cls = 0
+            vm.strs[i].state = 0
+            vm.strs[i].ended = false
+            vm.strs[i].hash = 0
+            let v = vm.heap.born_ref(K_STR, i)
+            vm.heap.held.push(v)
+            return v
+        }
+    }
+    let b: Vec<u8> = []; b.reserve(room + 4); vm.str_with(move b, enc.to_u8())
+}
 
 fn Vm.c_want(mut vm: Vm, v: u64, k: u64, name: str) needs { Os } fails { Rb } {
     if kind(v) != k { let _ = vm.raise("TypeError", "wrong argument type ${vm.type_shown(v)} (expected $name)")? }
@@ -470,7 +497,7 @@ fn c_str_mem(mut vm: Vm, v: u64, len: u64) -> u64 needs { Os } fails { Rb } {
     let n = vm.strs[i].b.len()
     if len != 0 { poke(len, n) }
     if !vm.strs[i].ended {
-        for _ in 0..enc_min(vm.strs[i].enc) { vm.strs[i].b.push(0) }
+        if vm.strs[i].enc <= 2 { vm.strs[i].b.push(0) } else { for _ in 0..enc_min(vm.strs[i].enc) { vm.strs[i].b.push(0) } }
         vm.strs[i].b.truncate(n)
         vm.strs[i].ended = true
     }
@@ -510,6 +537,11 @@ fn c_str_cat(mut vm: Vm, v: u64, at: u64, n: u64) -> u64 needs { Os } fails { Rb
     if n == 0 { return v }
     // It may be part of the string itself.
     let i = slot(v)
+    if vm.strs[i].b.len() == 0 {
+        let from = lent_bytes(at, n)
+        vm.strs[i].b.push_bytes(from)
+        return v
+    }
     let own = lend_bytes(mut vm.strs[i].b)
     if at >= own && at < own + vm.strs[i].b.len() { let copy = lent_bytes(at, n).clone(); vm.strs[i].b.push_bytes(copy) } else { let from = lent_bytes(at, n); vm.strs[i].b.push_bytes(from) }
     v
@@ -673,10 +705,11 @@ fn c_big_from(mut vm: Vm, at: u64, n: u64, neg: u64) -> u64 needs { Os } {
 
 /// c: ary_new
 fn c_ary_new(mut vm: Vm, at: u64, n: u64, room: u64) -> u64 needs { Os } {
-    let v: Vec<u64> = []
-    v.reserve(std.num.max(n, room))
-    if n > 0 { let from = lent_words(at, n); for x in from { v.push(x) } }
-    vm.arr_new(move v)
+    if n > 0 {
+        let from = lent_words(at, n)
+        return vm.arr_capi_warm(from, room)
+    }
+    vm.arr_capi_warm([], room)
 }
 /// c: ary_len
 fn c_ary_len(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { vm.c_want(v, K_ARRAY, "Array")?; vm.arrs[slot(v)].v.len() }
@@ -830,7 +863,13 @@ fn c_method_now(mut vm: Vm, m: u64, owner: u64) -> u64 { if m == 0 { return NONE
 /// c: allocator
 fn c_allocator(mut vm: Vm, c: u64, set: u64, f: u64) -> u64 needs { Os } fails { Rb } {
     let id = slot(c).to_u32()
-    if set != 0 { vm.want_class(c)?; vm.capi.allocs.insert(id, f); vm.epoch = vm.epoch + 1; return 0 }
+    if set != 0 {
+        vm.want_class(c)?
+        vm.capi.allocs.insert(id, f)
+        for k in 0..vm.classes.len() { vm.classes[k].c_alloc_state = 0 }
+        vm.epoch = vm.epoch + 1
+        return 0
+    }
     while id != 0 { if vm.capi.allocs.lookup(id) is .Some(f) { return f }; id = vm.classes[id.to_u64()].up }
     match vm.classes[slot(c)].base { K_STR | K_ARRAY | K_HASH | K_RANGE | K_OBJECT | K_REGEXP => NONE, _ => 0 }
 }

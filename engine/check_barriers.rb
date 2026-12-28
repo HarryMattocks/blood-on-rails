@@ -28,7 +28,7 @@ RAW_STORES = [
 # - C-API raw array pointer exposure (`c_ary_ptr` marks array shady; `c_apply` reads only),
 # - `std.mem.take` moving out of a brand-new temporary array in `arr_uniq_now`.
 ALLOWED = {
-  "src/heap.blood"  => %w[Vm.arr_from_st Vm.arr_pair_st Vm.arr_dup_warm Vm.obj_dup_warm Vm.hsh_dup_warm Vm.sweep_dead_young Vm.collect_major],
+  "src/heap.blood"  => %w[Vm.arr_from_st Vm.arr_pair_st Vm.arr_dup_warm Vm.arr_plus_warm Vm.arr_part_warm Vm.arr_capi_warm Vm.arr_hash_side_warm Vm.obj_dup_warm Vm.hsh_dup_warm Vm.sweep_dead_young Vm.collect_major],
   "src/run.blood"   => %w[Vm.env_new Vm.env_done],
   "src/vm.blood"    => %w[Vm.hash_new Vm.obj_new_st Vm.obj_new_iv1],
   "src/fast.blood"  => %w[Vm.dup_fast],

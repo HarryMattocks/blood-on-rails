@@ -1,13 +1,6 @@
 class Symbol
   include Comparable
 
-  def ==(other) = equal?(other)
-  alias === ==
-  def to_sym = self
-  alias intern to_sym
-  def length = name.length
-  alias size length
-  def empty? = name.empty?
   def encoding = name.encoding
   def <=>(other) = Symbol === other ? name <=> other.name : nil
   def casecmp(other) = Symbol === other ? name.casecmp(other.name) : nil

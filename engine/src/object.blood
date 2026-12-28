@@ -53,6 +53,7 @@ fn class_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let base = vm.classes[slot(up)].base
     vm.classes[c.to_u64()].up = k
     vm.classes[c.to_u64()].base = base
+    vm.classes[c.to_u64()].c_alloc_state = 0
     vm.shape_copy(c.to_u64(), slot(up))
     vm.classes[slot(up)].subs.push(c)
     vm.relink(c)
@@ -392,6 +393,22 @@ fn obj_is_a(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let c = vm.w
 fn obj_instance_of(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let c = vm.want_class(vm.st[a.at + 1])?; of_bool(vm.real_class(vm.st[a.at]) == c) }
 /// rb: Module#===/1
 fn mod_eqq(mut vm: Vm, a: Args) -> u64 { of_bool(vm.is_a(vm.st[a.at + 1], slot(vm.st[a.at]).to_u32())) }
+/// rb: Module#==/1 NilClass#===/1 TrueClass#===/1 FalseClass#===/1
+fn val_same(mut vm: Vm, a: Args) -> u64 { of_bool(vm.st[a.at] == vm.st[a.at + 1]) }
+/// rb: Module#include?/1
+fn mod_include_q(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]
+    let other = vm.st[a.at + 1]
+    if kind(other) != K_CLASS || !vm.classes[slot(other)].module {
+        vm.raise("TypeError", "wrong argument type ${vm.class_name(vm.real_class(other))} (expected Module)")?
+    }
+    if me == other { return FALSE }
+    let c = slot(me)
+    let o = slot(other).to_u32()
+    let mask = mid_bloom(o)
+    if vm.classes[c].mro_bloom & mask != mask { return FALSE }
+    of_bool(vm.classes[c].mro.contains(o))
+}
 /// rb: Kernel#nil?/0
 fn obj_nil(mut vm: Vm, a: Args) -> u64 { FALSE }
 /// rb: NilClass#nil?/0
@@ -539,6 +556,7 @@ fn Vm.copy_class(mut vm: Vm, id: u64) -> u64 {
 }
 
 fn Vm.copy_ivars(mut vm: Vm, from: u64, to: u64) {
+    if !vm.has_extra(from) { return }
     if vm.extra.lookup(from) is .Some(m) {
         if vm.fast.at_single != 0 { let _ = m.remove(vm.fast.at_single) }
         vm.extra_insert_map(to, move m)
@@ -622,7 +640,7 @@ fn Vm.ivars(vm: Vm, v: u64) -> Vec<u32> {
             let ci = vm.classes[slot(v)].cold
             if ci != 0 { for k in vm.fast.class_cold[ci.to_u64() - 1].iv.keys() { out.push(k) } }
         },
-        _ => if vm.extra.get_view(v) is .Some(m) { for k in m.keys() { if (m.lookup(k) ?? UNDEF) != UNDEF { out.push(k) } } },
+        _ => if vm.has_extra(v) { if vm.extra.get_view(v) is .Some(m) { for k in m.keys() { if (m.lookup(k) ?? UNDEF) != UNDEF { out.push(k) } } } },
     }
     out.retain { n => !is_own_name(vm.syms[n.to_u64()]) }
     out
@@ -813,7 +831,7 @@ fn obj_single_methods(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn mod_visibility(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_name(vm.st[a.at + 1])?
     let c = slot(vm.st[a.at])
-    let m = if truthy(vm.st[a.at + 2]) { vm.find(c.to_u32(), id, 0) } else { vm.classes[c].methods.lookup(id) ?? 0 }
+    let m = if truthy(vm.st[a.at + 2]) { vm.find_cached(c.to_u32(), id) } else { vm.classes[c].methods.lookup(id) ?? 0 }
     if m == 0 || vm.methods[m.to_u64()].how == .Gone { NIL } else { int(vm.methods[m.to_u64()].vis.to_i64()) }
 }
 
@@ -1000,7 +1018,7 @@ fn Vm.added(mut vm: Vm, c: u32, id: u32) needs { Os } fails { Rb } {
 }
 /// Call a hook such as `method_added`, unless it is still the empty built-in.
 pub fn Vm.hook(mut vm: Vm, v: u64, id: u32, x: u64) needs { Os } fails { Rb } {
-    let m = vm.find(vm.class_of(v), id, 0)
+    let m = vm.find_cached(vm.class_of(v), id)
     if m != 0 && vm.methods[m.to_u64()].how == .Native { return }
     let _ = vm.call(v, id, [x], NIL)?
 }

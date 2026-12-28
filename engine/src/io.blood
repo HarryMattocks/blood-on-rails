@@ -1036,8 +1036,8 @@ fn io_write(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn Vm.io_plain(mut vm: Vm, v: u64) -> bool {
     if kind(v) != K_OBJECT || !vm.is_a(v, vm.io.io) { return false }
     let id = vm.intern("write")
-    let m = vm.find(vm.class_of(v), id, 0)
-    if vm.io.write == 0 { vm.io.write = vm.find(vm.io.io, id, 0) }
+    let m = vm.find_cached(vm.class_of(v), id)
+    if vm.io.write == 0 { vm.io.write = vm.find_cached(vm.io.io, id) }
     m == vm.io.write
 }
 /// Write texts to anything that has `write`.
@@ -1050,7 +1050,7 @@ pub fn Vm.write_to(mut vm: Vm, v: u64, items: [u64]) needs { Os } fails { Rb } {
     }
     let id = vm.intern("write")
     // An old `write` takes one argument.
-    let m = vm.find(vm.class_of(v), id, 0)
+    let m = vm.find_cached(vm.class_of(v), id)
     if items.len() > 1 && m != 0 && vm.method_arity(m) == 1 {
         if vm.fast.verbose && v != vm.global_plain("$$stderr") {
             let own = vm.classes[vm.class_of(v).to_u64()].single

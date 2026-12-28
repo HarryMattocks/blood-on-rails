@@ -283,7 +283,7 @@ fn Vm.dump_extras(mut vm: Vm, v: u64, enc: u8) -> u64 {
     let n = if enc != BINARY { 1u64 } else { 0 }
     if !vm.dump_apart(v) { return n }
     if kind(v) == K_HASH && vm.hshs[slot(v)].kw { n = n + 1 }
-    if kind(v) == K_OBJECT || vm.extra.contains(v) { n = n + vm.dump_ivars(v).len() }
+    if kind(v) == K_OBJECT || vm.has_extra(v) { n = n + vm.dump_ivars(v).len() }
     n
 }
 fn Vm.dump_enc_of(vm: Vm, v: u64) -> u8 { match kind(v) { K_STR => vm.strs[slot(v)].enc, K_REGEXP => vm.regs[slot(v)].enc, _ => BINARY } }
@@ -297,7 +297,7 @@ fn Vm.dump_after(mut vm: Vm, mut d: Dump, n: u64, v: u64, enc: u8, me: u64, limi
         vm.dump_symbol(mut d, mark)?
         vm.dump_byte(mut d, 'T')?
     }
-    if kind(v) == K_OBJECT || vm.extra.contains(v) { let list = vm.dump_ivars(v); vm.dump_pairs(mut d, v, list, me, limit)? }
+    if kind(v) == K_OBJECT || vm.has_extra(v) { let list = vm.dump_ivars(v); vm.dump_pairs(mut d, v, list, me, limit)? }
 }
 fn Vm.dump_pairs(mut vm: Vm, mut d: Dump, v: u64, list: [u32], me: u64, limit: i64) needs { Os } fails { Rb } {
     let before = vm.dump_ivars(me)
@@ -907,7 +907,7 @@ fn Load.fill(mut l: Load, at: u64, v: u64) { l.data[at] = v; l.partial.insert(v,
 
 /// A string frozen as `rb_str_to_interned_str` does it: one with a class or variables of its own stays itself.
 fn Vm.load_shared(mut vm: Vm, v: u64) -> u64 needs { Os } {
-    if vm.strs[slot(v)].cls != 0 || vm.extra.contains(v) { vm.strs[slot(v)].frozen = true; return v }
+    if vm.strs[slot(v)].cls != 0 || vm.str_has_extra(slot(v)) { vm.strs[slot(v)].frozen = true; return v }
     if !vm.strs[slot(v)].frozen { vm.strs[slot(v)].frozen = true }
     vm.kept_str(v)
 }
@@ -1306,7 +1306,7 @@ fn Vm.load_ratio(mut vm: Vm, c: u32, p: u64, q: u64) -> u64 needs { Os } fails {
 }
 /// Give an object the variables of another that it does not have.
 fn Vm.load_copy(mut vm: Vm, to: u64, from: u64) needs { Os } fails { Rb } {
-    if is_int(from) || is_float(from) || (kind(from) != K_OBJECT && kind(from) != K_CLASS && !vm.extra.contains(from)) { return }
+    if is_int(from) || is_float(from) || (kind(from) != K_OBJECT && kind(from) != K_CLASS && !vm.has_extra(from)) { return }
     for name in vm.dump_ivars(from) { if vm.iv_get(to, name) == UNDEF { let x = vm.iv_get(from, name); vm.iv_set(to, name, x)? } }
 }
 

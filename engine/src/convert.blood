@@ -245,7 +245,7 @@ pub fn Vm.recoded(mut vm: Vm, move b: Vec<u8>, e: u8, to: u8) -> u64 needs { Os 
 }
 /// `v.dup` for a string, without the hooks.
 fn Vm.dup_of(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
-    if vm.strs[slot(v)].cls == 0 && !vm.extra.contains(v) { return vm.str_copy(v) }
+    if vm.strs[slot(v)].cls == 0 && !vm.str_has_extra(slot(v)) { return vm.str_copy(v) }
     let id = vm.intern("dup")
     vm.call(v, id, [], NIL)?
 }
