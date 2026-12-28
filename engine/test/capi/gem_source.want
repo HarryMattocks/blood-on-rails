@@ -1,0 +1,5 @@
+named source, right checksum: from the private source; unchecked []
+named source, no checksum in the lock: from the private source; unchecked ["bor_fake-1.0"]
+another gem under the same name: the checksum of bor_fake-1.0.gem is ..., and Gemfile.lock has ...
+the named source does not have it: file://ROOT/empty/ has no bor_fake-1.0.gem, and no other source is asked
+a gem the lock does not name: Gemfile.lock names no gem source for it

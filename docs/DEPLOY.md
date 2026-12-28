@@ -24,7 +24,9 @@ Add `.bor` to `.dockerignore`, so that a local build is not copied in.
 - The base image is the official Ruby image with the engine in `/opt/bor` beside CRuby. The versions of Ruby must match: 3.3.14 for now.
 - Until `bor build` has run, `ruby` is CRuby, so `bundle install` works as it always did.
 - `bor build` compiles the C gems named in `Gemfile.lock` against the engine's own headers, into `.bor/ext`. For gems that come compiled
-  (nokogiri, sqlite3, ffi), it fetches the source of the same version. It takes a few minutes, and Docker keeps the result until `Gemfile.lock` changes.
+  (nokogiri, sqlite3, ffi), it fetches the source of the same version. It asks only the gem source that
+  `Gemfile.lock` names for that gem, compares the file with the lockfile's checksum when there is one for the source gem, and
+  fails if that source does not have it; it lists the gems it fetched without a checksum to compare with. It takes a few minutes, and Docker keeps the result until `Gemfile.lock` changes.
 - From then on `ruby` is the engine in that app, whoever calls it: `bin/rails`, `bundle exec puma`, a script with
   `#!/usr/local/bin/ruby`, or a program that such a script starts.
 - Bootsnap's cache for the engine is kept in `.bor/cache`, apart from CRuby's. With `--slim`, CRuby's is removed.

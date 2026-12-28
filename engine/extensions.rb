@@ -17,6 +17,58 @@ require "rubygems/package"
 
 class Extensions
   HERE = __dir__
+
+  # Where the source of a gem that came compiled is fetched from: the source its Gemfile.lock names for it, and no other.
+  # A same-named gem on the public index must never stand in for one from a private source.
+  class Sources
+    attr_reader :unchecked
+
+    def initialize(lock)
+      require "bundler"
+      require "digest"
+      require "rubygems/remote_fetcher"
+      @remotes = {}
+      Bundler::LockfileParser.new(lock).specs.each do |spec|
+        @remotes[spec.name] = spec.source.remotes.map(&:to_s) if spec.source.respond_to?(:remotes)
+      end
+      # The lockfile's own section, where Bundler wrote one: `name (version) sha256=...`, with the platform after the
+      # version for the compiled ones. The source gem is the entry without a platform.
+      @sums = lock[/^CHECKSUMS\n(.*?)(?=^\S|\z)/m, 1].to_s.scan(/^  (\S+) \(([^)]+)\) sha256=(\h{64})$/).to_h { |n, v, sum| ["#{n}-#{v}", sum] }
+      @unchecked = []
+    end
+
+    def known?(name) = @remotes.key?(name)
+
+    # The file, or nil and the reason.
+    def fetch(name, version, into)
+      full = "#{name}-#{version}"
+      remotes = @remotes[name]
+      return [nil, "Gemfile.lock names no gem source for it"] if remotes.nil? || remotes.empty?
+
+      data = nil
+      remotes.each do |remote|
+        uri = Gem::URI.join(remote.end_with?("/") ? remote : "#{remote}/", "gems/#{full}.gem")
+        user = Bundler.settings.credentials_for(Gem::URI(remote)) if uri.userinfo.nil? && uri.scheme != "file"
+        uri.userinfo = user if user
+        data = begin
+          uri.scheme == "file" ? File.binread(Gem::URI::DEFAULT_PARSER.unescape(uri.path)) : Gem::RemoteFetcher.fetcher.fetch_path(uri)
+        rescue Gem::RemoteFetcher::FetchError, SystemCallError
+          nil
+        end
+        break if data
+      end
+      return [nil, "#{remotes.join(", ")} has no #{full}.gem, and no other source is asked"] unless data
+
+      sum = Digest::SHA256.hexdigest(data)
+      want = @sums[full]
+      return [nil, "the checksum of #{full}.gem is #{sum}, and Gemfile.lock has #{want}"] if want && want != sum
+
+      @unchecked << full unless want
+      file = File.join(into, "#{full}.gem")
+      File.binwrite(file, data)
+      [file, nil]
+    end
+  end
   SETUP = File.join(HERE, "extension_setup.rb")
   # Those of Ruby that are not built from its source: the engine has them itself, or they look inside CRuby.
   OWN = %w[continuation coverage etc fcntl io/console/size io/wait io/nonblock monitor objspace pathname pty ripper
@@ -29,6 +81,7 @@ class Extensions
     @tools = "#{@out}/source/tools"
     @failed = []
     @jobs = Queue.new
+    @sources = nil
   end
 
   def ruby(source, names)
@@ -67,6 +120,7 @@ class Extensions
     ENV["BUNDLE_GEMFILE"] ||= File.join(File.dirname(File.expand_path(lock)), "Gemfile")
     Gem.use_paths(Bundler.bundle_path.to_s, [*Gem.path, Bundler.bundle_path.to_s].uniq)
     wanted = Bundler::LockfileParser.new(File.read(lock)).specs.map(&:full_name)
+    @sources = Sources.new(File.read(lock))
     here = Gem::Specification.map(&:full_name) & wanted
     abort "none of the gems in #{lock} are installed: run bundle install first" if here.empty? && wanted.any?
     gems(here)
@@ -77,6 +131,9 @@ class Extensions
     many = (ENV["BOR_JOBS"] || (Etc.nprocessors / 3).clamp(1, 4)).to_i
     @jobs.close
     Array.new(many) { Thread.new { while (job = @jobs.pop) do compile(*job) end } }.each(&:join)
+    if @sources && @sources.unchecked.any?
+      puts "fetched without a checksum in Gemfile.lock to check against: #{@sources.unchecked.join(" ")}"
+    end
     puts @failed.empty? ? "all built" : "failed: #{@failed.join(" ")}"
     exit @failed.empty?
   end
@@ -98,11 +155,19 @@ class Extensions
     unless File.directory?(source)
       FileUtils.mkdir_p("#{@out}/source")
       gem = "#{source}.gem"
-      ok = File.exist?(gem) || system(RbConfig.ruby, "-S", "gem", "fetch", spec.name, "-v", spec.version.to_s, "--platform", "ruby",
-        chdir: "#{@out}/source", out: File::NULL, err: File::NULL)
-      unless ok
-        puts "FAILED #{name}: no source gem"
-        return @failed << name
+      unless File.exist?(gem)
+        # With a Gemfile.lock: from the source it names for this gem, checked against its checksum, or not at all.
+        # Without one (`extensions.rb OUT gems`) there is nothing to go by but the gem command's own sources.
+        if @sources
+          _, why = @sources.fetch(spec.name, spec.version.to_s, "#{@out}/source")
+        else
+          why = "no source gem" unless system(RbConfig.ruby, "-S", "gem", "fetch", spec.name, "-v", spec.version.to_s, "--platform", "ruby",
+            chdir: "#{@out}/source", out: File::NULL, err: File::NULL)
+        end
+        if why
+          puts "FAILED #{name}: #{why}"
+          return @failed << name
+        end
       end
       Gem::Package.new(gem).extract_files(source)
     end
