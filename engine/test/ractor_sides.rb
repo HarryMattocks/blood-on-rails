@@ -17,7 +17,7 @@ p Ractor.new { Nowhere rescue $!.class }.take
 begin
   Ractor.new { s = "x"; trap(:INT) { p s } }.take
 rescue Ractor::RemoteError => e
-  p e.cause.class
+  p e.cause
 end
 class Shared
   class << self
@@ -27,7 +27,7 @@ class Shared
 end
 Shared.name_ = "frozen".freeze
 Shared.list = [1]
-p Ractor.new { [Shared.name_, (Shared.list rescue $!.class), (Shared.own rescue $!.class), (Shared.name_ = "y" rescue $!.class)] }.take
+p Ractor.new { [Shared.name_, (Shared.list rescue $!.class), (Shared.own rescue $!.class), begin; Shared.name_ = "y"; rescue Ractor::Error; $!.class; end] }.take
 Ractor.current << 1 << 2
 a = []
 Ractor.receive_if { |m| (Ractor.receive rescue a << [$!.class, m]); true }

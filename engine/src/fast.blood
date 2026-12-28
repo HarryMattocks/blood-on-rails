@@ -1769,12 +1769,13 @@ pub const HASH_SLOW: u64 = 18446744073709551614
                 }
             }
         },
+        // With several ractors these ask who wants to know.
         .Reader => {
-            mf.kind = MF_READER
+            if !vm.strands.sides { mf.kind = MF_READER }
             mf.a = d.a
         },
         .Writer => {
-            mf.kind = MF_WRITER
+            if !vm.strands.sides { mf.kind = MF_WRITER }
             mf.a = d.a
         },
         .Proc => {
@@ -2522,7 +2523,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
             }
         },
         .Reader => {
-            if argc == 0 {
+            if argc == 0 && !vm.strands.sides {
                 vm.sites[si].fk = FK_READER
                 vm.sites[si].f_iseq = 0
                 vm.sites[si].f_pc = 0
@@ -2531,7 +2532,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
             }
         },
         .Writer => {
-            if argc == 1 {
+            if argc == 1 && !vm.strands.sides {
                 vm.sites[si].fk = FK_WRITER
                 vm.sites[si].f_iseq = 0
                 vm.sites[si].f_pc = 0

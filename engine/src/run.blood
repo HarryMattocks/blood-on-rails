@@ -635,6 +635,7 @@ pub fn Vm.apply(mut vm: Vm, m: u32, at: u64, argc: u64, kw: u64, blk: u64, flags
         .Reader => {
             if argc != 0 || kw != UNDEF && vm.hshs[slot(kw)].live > 0 { vm.plain_count(argc, kw, 0)? }
             let r = vm.iv_get(me, d.a)
+            if vm.strands.outside && kind(me) == K_CLASS { vm.outside_ivar(r)? }
             vm.st.truncate(at)
             vm.push(if r == UNDEF { NIL } else { r })
         },
