@@ -10,6 +10,13 @@ Runs Ruby bytecode on Blood. `pack.rb` turns Ruby files into one image; the engi
     ./spec.sh core/array core/hash # run ruby/spec files, and count what passes on CRuby and passes here
     ./spec.sh -v core/array/push   # show why each example fails
 
+Switches read from the environment when the engine starts. In every build, and they only slow it down or print:
+`BOR_DEBUG` (the engine's own Ruby in backtraces), `BOR_GC` (collect at every chance), `BOR_GC_LIMIT=N` (collect after N
+allocations), `BOR_GC_VERIFY` (check the collector's books at every collection, and stop at the first fault),
+`BOR_MEMSTAT` (sizes of the engine's tables at exit), `BOR_GO_LOG` (what the call paths do, to stderr). `BOR_CAPI` names
+the C API library to load and is set by `bin/ruby`. In test builds only, not in a package (`package.sh` builds with
+`BOR_PACKAGE=1`): `BOR_GO` (the second instruction loop) and `BOR_COMPILE` (compile every `eval` afresh).
+
 Sharing a checkout: set `BOR_OUT` to a directory of your own and `BOR_MINE` to the files you are changing, such as
 `BOR_MINE="src/string.blood lib/16_*.rb"`. Builds and tests then use the last commit plus those files.
 

@@ -2741,7 +2741,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
             if vm.fast.bop_epoch != vm.epoch { vm.refresh_bops() }
             vm.fast.bop_flags
         }
-        if vm.go.on && vm.go.s.one == 0 {
+        if TEST_BUILD && vm.go.on && vm.go.s.one == 0 {
             // The new loop takes the frame if it can; what it does not do comes back here with `skip` set.
             if !vm.go.skip && !has_uses && vm.go_can(f) {
                 vm.go_run(fi)?

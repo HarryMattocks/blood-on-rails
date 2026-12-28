@@ -765,7 +765,11 @@ end
 File.write(File.join(__dir__, "src/loop.blood"), out.join("\n"))
 # A release build reads and writes without tests; every other build tests each address (see src/raw.blood).
 checked = !ENV["BOR_MODE"].to_s.include?("--release")
-mode = "// Written by loop.rb. Do not edit.\nnamespace rb\n\npub const RAW_CHECK: bool = #{checked}\n"
+# A package (package.sh sets BOR_PACKAGE=1) is built without what only tests need: the second loop cannot be switched on
+# in it, nor can the switches that change what a program does.
+test_build = ENV["BOR_PACKAGE"] != "1"
+mode = "// Written by loop.rb. Do not edit.\nnamespace rb\n\npub const RAW_CHECK: bool = #{checked}\n" \
+  "/// False in a package: BOR_GO and BOR_COMPILE are not read there, and the second loop's code is left out.\npub const TEST_BUILD: bool = #{test_build}\n"
 path = File.join(__dir__, "src/raw_mode.blood")
 File.write(path, mode) unless File.exist?(path) && File.read(path) == mode
 puts "#{H.size} instructions in the new loop"

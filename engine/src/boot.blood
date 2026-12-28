@@ -39,9 +39,10 @@ pub fn Vm.new(move im: Image, move args: Vec<str>) -> Vm needs { Os } fails { Rb
     vm.frames = Vec.with_capacity<Frame>(1024)
     vm.args = move args
     vm.debug = std.sys.Env.var("BOR_DEBUG") is .Some(_)
-    vm.go.on = std.sys.Env.var("BOR_GO") is .Some(_)
+    // The second loop and the switch that changes how code is compiled exist in test builds only (see loop.rb).
+    vm.go.on = TEST_BUILD && std.sys.Env.var("BOR_GO") is .Some(_)
     vm.go.log = std.sys.Env.var("BOR_GO_LOG") is .Some(_)
-    vm.evals.always = std.sys.Env.var("BOR_COMPILE") is .Some(_)
+    vm.evals.always = TEST_BUILD && std.sys.Env.var("BOR_COMPILE") is .Some(_)
     vm.names()
     // Number 0 means "none" for classes, methods and scopes.
     let _ = vm.class_new("", 0, false)

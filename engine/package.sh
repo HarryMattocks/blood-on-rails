@@ -8,6 +8,8 @@ export BOR_ARCHHDR="${BOR_ARCHHDR:-$("$BOR_RUBY" -rrbconfig -e 'print RbConfig::
 # A release is laid out by a profile of real work: the engine is built once to count what runs, run on the repo's own
 # benchmarks (bench/, the last of them a small web application), and built again with those counts. That takes one
 # more build of the engine and half a minute of training. BOR_PGO=0 leaves it out; so does a missing tool, which is said.
+# What only tests need is left out of a package: the second instruction loop and the switches that change behaviour.
+export BOR_PACKAGE=1
 mode=${BOR_MODE:---release}; profdata=${LLVM_PROFDATA:-llvm-profdata}; profile="$dir/profile"; plain=
 if [ "${BOR_PGO:-1}" = 0 ]; then plain="BOR_PGO=0"
 elif ! echo "$mode" | grep -q -e --release; then plain="not a release build"
