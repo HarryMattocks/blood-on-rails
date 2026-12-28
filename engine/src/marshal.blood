@@ -320,9 +320,10 @@ fn Vm.dump_pairs(mut vm: Vm, mut d: Dump, v: u64, list: [u32], me: u64, limit: i
     if !same { let _ = vm.raise("RuntimeError", "instance variable added to ${vm.class_name(vm.class_of(me))} instance")? }
 }
 
-/// Whether an object keeps its state where only the engine sees it, as built-in classes with C data do in CRuby.
+/// Whether an object keeps its state where only the engine or an extension sees it, as classes with C data do in CRuby.
 fn Vm.dump_sealed(vm: Vm, v: u64) -> bool {
     let o = vm.objs[slot(v)]
+    if o.c_data { return true }
     if vm.classes[o.cls.to_u64()].mro.contains(vm.c.exception) || vm.enc_of(v) >= 0 { return false }
     let si = vm.classes[o.cls.to_u64()].shape_i
     if si != 0 {
