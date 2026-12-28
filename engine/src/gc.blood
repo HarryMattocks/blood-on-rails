@@ -53,7 +53,7 @@ fn Vm.gc_note(mut vm: Vm, began: u64, marked: u64) needs { Os } {
 /// How many objects get old before a major collection.
 fn Vm.old_limit(vm: Vm) -> u64 {
     if vm.heap.tally.factor > 0.0 { return std.num.max(0, (vm.heap.old_live.to_f64() * (vm.heap.tally.factor - 1.0)).to_i64()).to_u64() }
-    std.num.max(24000, vm.heap.old_live / 2)
+    std.num.max(32000, vm.heap.old_live)
 }
 /// Why the next collection has to be a major one: 0 it has not, 1 asked for, 2 nothing is old yet, 3 too much got old.
 pub fn Vm.major_due(vm: Vm) -> u64 {

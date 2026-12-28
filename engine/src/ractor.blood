@@ -89,6 +89,26 @@ fn ractor_isolate(mut vm: Vm, a: Args) -> u64 {
 /// rb: Ractor.__shareable_proc?/1
 fn ractor_shareable_proc(mut vm: Vm, a: Args) -> u64 { let mark = vm.intern("@__shareable"); of_bool(vm.iv_get(vm.st[a.at + 1], mark) == TRUE) }
 
+/// Fast check for trivially shareable values (immediates, classes/modules, frozen plain strings/regexps with no ivars).
+/// Returns true if definitely shareable, false if full Ruby check is needed.
+/// rb: Ractor.__fast_shareable?/1
+fn ractor_fast_shareable(mut vm: Vm, a: Args) -> u64 {
+    let v = vm.st[a.at + 1]
+    if v == NIL || v == TRUE || v == FALSE || is_int(v) { return TRUE }
+    match kind(v) {
+        K_FLOAT | K_BIG | K_SYM | K_CLASS => TRUE,
+        K_STR => {
+            let s = slot(v)
+            of_bool(vm.strs[s].frozen && vm.strs[s].cls == 0 && (vm.strs[s].hash >> 63) == 0)
+        },
+        K_REGEXP => {
+            let s = slot(v)
+            of_bool(vm.regs[s].frozen && vm.regs[s].cls == 0 && !vm.extra.contains(v))
+        },
+        _ => FALSE,
+    }
+}
+
 /// Nothing is left of an object that went to another ractor.
 /// rb: Ractor.__moved!/1
 fn ractor_moved(mut vm: Vm, a: Args) -> u64 {

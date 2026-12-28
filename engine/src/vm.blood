@@ -435,13 +435,58 @@ pub fn Vm.name_id_mortal(mut vm: Vm, s: str) -> u32 {
     id
 }
 
+@inline fn bytes_eq_str(b: [u8], s: str) -> bool {
+    let sb: [u8] = s
+    if b.len() != sb.len() { return false }
+    for i in 0..b.len() { if b[i] != sb[i] { return false } }
+    true
+}
+
+/// Zero-allocation symbol lookup from UTF-8/ASCII bytes on `sym_cache` hit.
+pub fn Vm.name_id_bytes(mut vm: Vm, b: [u8]) -> u32 {
+    if vm.fast.sym_cache.len() > 0 {
+        let h = hash_bytes(b) & 2047
+        let cid = vm.fast.sym_cache[h]
+        if cid != 0 && bytes_eq_str(b, vm.syms[cid.to_u64()]) { return cid }
+        let s = std.text.from_utf8_lossy(b)
+        if vm.sym_ids.lookup_str(s) is .Some(id) {
+            vm.pin_sym(id)
+            vm.fast.sym_cache[h] = id
+            return id
+        }
+        let id = vm.sym_slot_take(s.clone(), true)
+        vm.sym_ids.insert(move s, id)
+        vm.fast.sym_cache[h] = id
+        return id
+    }
+    let s = std.text.from_utf8_lossy(b)
+    if vm.sym_ids.lookup_str(s) is .Some(id) { vm.pin_sym(id); return id }
+    let id = vm.sym_slot_take(s.clone(), true)
+    vm.sym_ids.insert(move s, id)
+    id
+}
+
+pub fn Vm.name_id_mortal_bytes(mut vm: Vm, b: [u8]) -> u32 {
+    if vm.fast.sym_cache.len() > 0 {
+        let h = hash_bytes(b) & 2047
+        let cid = vm.fast.sym_cache[h]
+        if cid != 0 && bytes_eq_str(b, vm.syms[cid.to_u64()]) { return cid }
+    }
+    let s = std.text.from_utf8_lossy(b)
+    if vm.sym_ids.lookup_str(s) is .Some(id) { return id }
+    let id = vm.sym_slot_take(s.clone(), false)
+    vm.sym_ids.insert(move s, id)
+    id
+}
+
 @inline pub fn sym(id: u32) -> u64 { ref(K_SYM, id.to_u64()) }
 
 pub fn Vm.sym_text(mut vm: Vm, i: u32) -> u32 {
     let seen = vm.sym_of[i.to_u64()]
     if seen != 0 { return seen - 1 }
     let (_, _, enc) = vm.im.strings[i.to_u64()]
-    let id = vm.intern_bytes(vm.im.text(i).to_vec(), enc.to_u8())
+    let b = vm.im.text(i)
+    let id = if enc == 1 || enc == 2 { vm.name_id_bytes(b) } else { vm.intern_bytes(b.to_vec(), enc.to_u8()) }
     vm.sym_of[i.to_u64()] = id + 1
     id
 }

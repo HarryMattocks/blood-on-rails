@@ -94,18 +94,24 @@ class RubyVM::InstructionSequence
 
     def load_from_binary(binary)
       binary = String.__given(binary)
-      # Code stays, so the same binary is taken in once. Key on the 20-byte header (includes checksum) + size, O(1).
-      key = binary.bytesize >= 20 ? [binary.byteslice(0, 20), binary.bytesize] : nil
-      cached = key && (@__taken_in ||= {})[key]
-      if cached && cached[1] == binary
-        code = cached[0]
+      # Code stays, so small repeated binaries (e.g. test loops) reuse the loaded code in O(1).
+      if binary.bytesize <= 4096 && binary.bytesize >= 20
+        key = [binary.byteslice(0, 20), binary.bytesize]
+        cached = (@__taken_in ||= {})[key]
+        if cached && cached[1] == binary
+          code = cached[0]
+        else
+          code = RubyVM::FrozenCore.__iseq_load(binary)
+          @__taken_in[key] = [code, binary.dup]
+        end
       else
         code = RubyVM::FrozenCore.__iseq_load(binary)
-        (@__taken_in ||= {})[key] = [code, binary.dup] if key && binary.bytesize <= 4096
       end
       made = __at(code)
-      made.instance_variable_set(:@__binary, binary) if RubyVM::FrozenCore.__iseq_part(binary, false)
-      __loaded[RubyVM::FrozenCore.__iseq_home(made.__code)[0]] = made
+      if RubyVM::FrozenCore.__iseq_part(binary, false)
+        made.instance_variable_set(:@__binary, binary)
+        __loaded[RubyVM::FrozenCore.__iseq_home(code)[0]] = made
+      end
       made
     end
 

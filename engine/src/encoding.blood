@@ -350,8 +350,12 @@ pub fn Vm.intern_str(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
         str_show(mut t, vm.strs[slot(v)].b, e, vm.show_enc())
         vm.raise("EncodingError", "invalid symbol in encoding ${enc_name(e)} :${t.into_str_lossy()}")?
     }
+    let eff = if how == S_ASCII { ASCII } else { e }
+    if eff == UTF8 || (enc_ascii(eff) && how == S_ASCII) {
+        return vm.name_id_bytes(vm.strs[slot(v)].b)
+    }
     let b = vm.strs[slot(v)].b.clone()
-    vm.intern_bytes(move b, if how == S_ASCII { ASCII } else { e })
+    vm.intern_bytes(move b, eff)
 }
 /// Dynamic (mortal, GC-able) symbol for `String#to_sym` / `String#intern`.
 pub fn Vm.intern_str_mortal(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
@@ -362,8 +366,12 @@ pub fn Vm.intern_str_mortal(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb }
         str_show(mut t, vm.strs[slot(v)].b, e, vm.show_enc())
         vm.raise("EncodingError", "invalid symbol in encoding ${enc_name(e)} :${t.into_str_lossy()}")?
     }
+    let eff = if how == S_ASCII { ASCII } else { e }
+    if eff == UTF8 || (enc_ascii(eff) && how == S_ASCII) {
+        return vm.name_id_mortal_bytes(vm.strs[slot(v)].b)
+    }
     let b = vm.strs[slot(v)].b.clone()
-    vm.intern_bytes_mortal(move b, if how == S_ASCII { ASCII } else { e })
+    vm.intern_bytes_mortal(move b, eff)
 }
 /// The same for bytes already looked at. ASCII text is one symbol whatever its encoding.
 pub fn Vm.intern_bytes(mut vm: Vm, move b: Vec<u8>, e: u8) -> u32 {

@@ -51,7 +51,7 @@ pub struct Heap {
 }
 const KINDS: u64 = 16
 const LEAST: u64 = 32000
-const MINOR_LIMIT: u64 = 14000
+const MINOR_LIMIT: u64 = 32000
 
 pub fn Heap.new() -> Heap {
     let free: Vec<Vec<u32>> = []

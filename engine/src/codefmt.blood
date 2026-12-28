@@ -1025,31 +1025,36 @@ pub fn verify_unit(
             if nm != 0 && nm - 1 >= nstrs { fail BadImage { why: "local name out of range" } }
         }
 
-        // Decode instructions & build instruction-boundary bitmap
+        // Decode instructions, build instruction-boundary bitmap, and validate non-jump operands in one pass.
         let ncode = r.varu(b)?.to_u64()
         if ncode == 0 || ncode > 4194304 { fail BadImage { why: "bad code length" } }
         if max_line_pc.to_u64() > ncode { fail BadImage { why: "line pc out of range" } }
         code.clear()
         is_insn.clear()
+        let has_jump = false
         while code.len() < ncode {
             let pc = code.len()
             let raw_op = r.u8(b)?
             if raw_op == OP_SHORT_GETLOC0 {
                 let a = r.varu(b)?
                 if pc + 3 > ncode { fail BadImage { why: "insn past end" } }
+                if a < 3 || a > locals + 2 { fail BadImage { why: "local index out of range" } }
                 code.push(1); code.push(a); code.push(0)
                 is_insn.push(1); is_insn.push(0); is_insn.push(0)
             } else if raw_op == OP_SHORT_SETLOC0 {
                 let a = r.varu(b)?
                 if pc + 3 > ncode { fail BadImage { why: "insn past end" } }
+                if a < 3 || a > locals + 2 { fail BadImage { why: "local index out of range" } }
                 code.push(2); code.push(a); code.push(0)
                 is_insn.push(1); is_insn.push(0); is_insn.push(0)
             } else if raw_op == OP_SHORT_SEND0 {
                 let ci = r.varu(b)?
                 if pc + 3 > ncode { fail BadImage { why: "insn past end" } }
+                if ci >= ncalls { fail BadImage { why: "call index out of range" } }
                 code.push(51); code.push(ci); code.push(0)
                 is_insn.push(1); is_insn.push(0); is_insn.push(0)
             } else if raw_op >= 57 && raw_op <= 60 {
+                has_jump = true
                 let delta = r.vari(b)?
                 let tgt = pc.to_i32() + delta
                 if tgt < 0 || tgt.to_u64() >= ncode || pc + 2 > ncode { fail BadImage { why: "jump out of range" } }
@@ -1061,7 +1066,74 @@ pub fn verify_unit(
                 if pc + 1 + nw > ncode { fail BadImage { why: "insn past end" } }
                 code.push(op)
                 is_insn.push(1)
-                for _ in 0..nw { code.push(r.varu(b)?); is_insn.push(0) }
+                let a0: u32 = 0
+                let a1: u32 = 0
+                let a2: u32 = 0
+                if nw >= 1 { a0 = r.varu(b)?; code.push(a0); is_insn.push(0) }
+                if nw >= 2 { a1 = r.varu(b)?; code.push(a1); is_insn.push(0) }
+                if nw >= 3 { a2 = r.varu(b)?; code.push(a2); is_insn.push(0) }
+                match op {
+                    1 | 2 | 3 | 4 | 5 => {
+                        if a1 == 0 {
+                            if a0 < 3 || a0 > locals + 2 { fail BadImage { why: "local index out of range" } }
+                        } else {
+                            if a0 < 3 || a0 > MAX_LOCALS + 2 || a1 > 256 { fail BadImage { why: "outer local out of range" } }
+                            outer_refs.push((idx.to_u32(), a0, a1))
+                        }
+                    },
+                    8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 => {
+                        if a0 >= nstrs { fail BadImage { why: "sym operand out of range" } }
+                    },
+                    18 | 31 => {
+                        if a0 >= nvals { fail BadImage { why: "val operand out of range" } }
+                    },
+                    19 => {
+                        if a0 == 0 || a0 > 3 { fail BadImage { why: "bad special object" } }
+                    },
+                    20 => {
+                        if a0 >= nvals || val_tags[a0.to_u64()] != 6 { fail BadImage { why: "putstring not string" } }
+                    },
+                    27 => {
+                        if a0 >= nvals || val_tags[a0.to_u64()] != 9 { fail BadImage { why: "duparray not array" } }
+                    },
+                    28 => {
+                        if a0 >= nvals || val_tags[a0.to_u64()] != 10 { fail BadImage { why: "duphash not hash" } }
+                    },
+                    29 => {
+                        if a0 > MAX_STACK { fail BadImage { why: "expandarray too large" } }
+                    },
+                    33 => {
+                        if a0 & 1 != 0 || a0 > MAX_STACK { fail BadImage { why: "bad newhash count" } }
+                    },
+                    43 => {
+                        if a1 >= nvals || a2 >= nvals { fail BadImage { why: "defined val out of range" } }
+                    },
+                    44 => {
+                        if a0 >= nstrs || a1 >= nvals { fail BadImage { why: "definedivar out of range" } }
+                    },
+                    46 => {
+                        if a0 < 3 || a0 > locals + 2 || a1 >= 64 { fail BadImage { why: "checkkeyword out of range" } }
+                    },
+                    48 | 49 | 50 => {
+                        if a0 >= nstrs || a1 == 0 || a1 - 1 >= niseqs.to_u32() || a1 - 1 == idx.to_u32() { fail BadImage { why: "define operand out of range" } }
+                        if parent[(a1 - 1).to_u64()] == 0 { parent[(a1 - 1).to_u64()] = idx.to_u32() + 1 }
+                    },
+                    51 | 53 => {
+                        if a0 >= ncalls { fail BadImage { why: "call index out of range" } }
+                        if a1 != 0 {
+                            if a1 - 1 >= niseqs.to_u32() || a1 - 1 == idx.to_u32() { fail BadImage { why: "block iseq out of range" } }
+                            if parent[(a1 - 1).to_u64()] == 0 { parent[(a1 - 1).to_u64()] = idx.to_u32() + 1 }
+                        }
+                    },
+                    52 | 54 => {
+                        if a0 >= ncalls { fail BadImage { why: "call index out of range" } }
+                    },
+                    61 => {
+                        if a0 == 0 || a0 - 1 >= niseqs.to_u32() || a0 - 1 == idx.to_u32() { fail BadImage { why: "once iseq out of range" } }
+                        if parent[(a0 - 1).to_u64()] == 0 { parent[(a0 - 1).to_u64()] = idx.to_u32() + 1 }
+                    },
+                    _ => (),
+                }
             } else {
                 fail BadImage { why: "invalid opcode" }
             }
@@ -1112,100 +1184,63 @@ pub fn verify_unit(
         }
         if r.at != end { fail BadImage { why: "trailing iseq bytes" } }
 
-        // Validate all instruction operands
-        let pc: u64 = 0
-        while pc < ncode {
-            let op = code[pc]
-            let w = op_width(op)
-            match op {
-                1 | 2 | 3 | 4 | 5 => {
-                    let a = code[pc + 1]
-                    let lv = code[pc + 2]
-                    if lv == 0 {
-                        if a < 3 || a > locals + 2 { fail BadImage { why: "local index out of range" } }
-                    } else {
-                        if a < 3 || a > MAX_LOCALS + 2 || lv > 256 { fail BadImage { why: "outer local out of range" } }
-                        outer_refs.push((idx.to_u32(), a, lv))
-                    }
-                },
-                8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 => {
-                    if code[pc + 1] >= nstrs { fail BadImage { why: "sym operand out of range" } }
-                },
-                18 | 31 => {
-                    if code[pc + 1] >= nvals { fail BadImage { why: "val operand out of range" } }
-                },
-                19 => {
-                    let a = code[pc + 1]
-                    if a == 0 || a > 3 { fail BadImage { why: "bad special object" } }
-                },
-                20 => {
-                    let vi = code[pc + 1]
-                    if vi >= nvals || val_tags[vi.to_u64()] != 6 { fail BadImage { why: "putstring not string" } }
-                },
-                27 => {
-                    let vi = code[pc + 1]
-                    if vi >= nvals || val_tags[vi.to_u64()] != 9 { fail BadImage { why: "duparray not array" } }
-                },
-                28 => {
-                    let vi = code[pc + 1]
-                    if vi >= nvals || val_tags[vi.to_u64()] != 10 { fail BadImage { why: "duphash not hash" } }
-                },
-                29 => {
-                    if code[pc + 1] > MAX_STACK { fail BadImage { why: "expandarray too large" } }
-                },
-                33 => {
-                    if code[pc + 1] & 1 != 0 || code[pc + 1] > MAX_STACK { fail BadImage { why: "bad newhash count" } }
-                },
-                43 => {
-                    if code[pc + 2] >= nvals || code[pc + 3] >= nvals { fail BadImage { why: "defined val out of range" } }
-                },
-                44 => {
-                    if code[pc + 1] >= nstrs || code[pc + 2] >= nvals { fail BadImage { why: "definedivar out of range" } }
-                },
-                46 => {
-                    let a = code[pc + 1]
-                    let bit = code[pc + 2]
-                    if a < 3 || a > locals + 2 || bit >= 64 { fail BadImage { why: "checkkeyword out of range" } }
-                },
-                48 => {
-                    let sym_i = code[pc + 1]
-                    let child = code[pc + 2]
-                    if sym_i >= nstrs || child == 0 || child - 1 >= niseqs.to_u32() || child - 1 == idx.to_u32() { fail BadImage { why: "defineclass operand out of range" } }
-                    if parent[(child - 1).to_u64()] == 0 { parent[(child - 1).to_u64()] = idx.to_u32() + 1 }
-                },
-                49 | 50 => {
-                    let sym_i = code[pc + 1]
-                    let child = code[pc + 2]
-                    if sym_i >= nstrs || child == 0 || child - 1 >= niseqs.to_u32() || child - 1 == idx.to_u32() { fail BadImage { why: "definemethod operand out of range" } }
-                    if parent[(child - 1).to_u64()] == 0 { parent[(child - 1).to_u64()] = idx.to_u32() + 1 }
-                },
-                51 | 53 => {
-                    let ci = code[pc + 1]
-                    let blk = code[pc + 2]
-                    if ci >= ncalls { fail BadImage { why: "call index out of range" } }
-                    if blk != 0 {
-                        if blk - 1 >= niseqs.to_u32() || blk - 1 == idx.to_u32() { fail BadImage { why: "block iseq out of range" } }
-                        if parent[(blk - 1).to_u64()] == 0 { parent[(blk - 1).to_u64()] = idx.to_u32() + 1 }
-                    }
-                },
-                52 | 54 => {
-                    if code[pc + 1] >= ncalls { fail BadImage { why: "call index out of range" } }
-                },
-                57 | 58 | 59 | 60 => {
+        // Validate jump targets (only needed when code has jumps/branches)
+        if has_jump {
+            let pc: u64 = 0
+            while pc < ncode {
+                let op = code[pc]
+                if op >= 57 && op <= 60 {
                     let tgt = code[pc + 1].to_u64()
                     if tgt >= ncode || is_insn[tgt] == 0 { fail BadImage { why: "jump target not insn" } }
-                },
-                61 => {
-                    let child = code[pc + 1]
-                    if child == 0 || child - 1 >= niseqs.to_u32() || child - 1 == idx.to_u32() { fail BadImage { why: "once iseq out of range" } }
-                    if parent[(child - 1).to_u64()] == 0 { parent[(child - 1).to_u64()] = idx.to_u32() + 1 }
-                },
-                _ => (),
+                }
+                pc = pc + 1 + op_width(op)
             }
-            pc = pc + 1 + w
         }
 
-        // Abstract stack-depth verification (worklist over instruction PCs)
+        // Abstract stack-depth verification: fast linear sweep for straight-line code, worklist for CFG.
+        let max_st = stack.to_i32()
+        if !has_jump && opts.len() == 0 && catches.len() == 0 {
+            let cur: u64 = 0
+            let d: i64 = 0
+            while true {
+                let op = code[cur]
+                let w = op_width(op)
+                let (need, delta): (i64, i64) = match op {
+                    0 => (0, 0),
+                    1 | 3 | 5 | 6 | 8 | 10 | 14 | 16 | 17 | 18 | 19 | 20 | 27 | 28 | 44 | 46 | 61 => (0, 1),
+                    2 | 4 | 7 | 9 | 11 | 15 | 35 | 50 | 58 | 59 | 60 => (1, -1),
+                    12 | 22 | 30 | 34 | 45 | 48 => (2, -1),
+                    13 => (2, -2),
+                    21 | 25 | 26 => { let n = code[cur + 1].to_i64(); (n, 1 - n) },
+                    23 => { let n = code[cur + 2].to_i64(); (n, 1 - n) },
+                    24 | 31 | 43 | 47 | 52 => (1, 0),
+                    29 => { let n = code[cur + 1].to_i64(); let flag = (code[cur + 2] & 1).to_i64(); (1, n - 1 + flag) },
+                    32 | 38 => (2, 0),
+                    33 => { let n = code[cur + 1].to_i64(); (n, 1 - n) },
+                    36 => (1, 1),
+                    37 => { let n = code[cur + 1].to_i64(); (n, n) },
+                    39 => { let n = code[cur + 1].to_i64(); (n, 0) },
+                    40 => { let n = code[cur + 1].to_i64(); (n + 1, 1) },
+                    41 => { let n = code[cur + 1].to_i64(); (n + 1, 0) },
+                    42 => { let n = code[cur + 1].to_i64(); (n, -n) },
+                    49 => (0, 0),
+                    51 | 53 => { let tk = call_taken[code[cur + 1].to_u64()].to_i64(); (1 + tk, -tk) },
+                    54 => { let tk = call_taken[code[cur + 1].to_u64()].to_i64(); (tk, 1 - tk) },
+                    55 | 56 => (1, -1),
+                    _ => (0, 0),
+                }
+                if d < need { fail BadImage { why: "stack underflow" } }
+                let nd = d + delta
+                if nd < 0 || nd > max_st.to_i64() { fail BadImage { why: "stack overflow" } }
+                if op == 55 || op == 56 { break }
+                let next_pc = cur + 1 + w
+                if next_pc >= ncode { fail BadImage { why: "code falls off end" } }
+                cur = next_pc
+                d = nd
+            }
+            continue
+        }
+
         while depth.len() < ncode { depth.push(-1) }
         for j in 0..ncode { depth[j] = -1 }
         work.clear()
@@ -1222,7 +1257,6 @@ pub fn verify_unit(
             if depth[p] < 0 { depth[p] = d; work.push(c.cont) }
         }
 
-        let max_st = stack.to_i32()
         while work.len() > 0 {
             let cur = (work.pop() ?? 0).to_u64()
             let d = depth[cur]

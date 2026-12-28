@@ -62,9 +62,11 @@ class Ractor
       me.__select(ractors, own, !silent, yield_value, move)
     end
 
-    def shareable?(obj) = obj.equal?(ENV) || __all_shareable?(obj, {}.compare_by_identity)
+    def shareable?(obj) = __fast_shareable?(obj) || obj.equal?(ENV) || __all_shareable?(obj, {}.compare_by_identity)
 
     def make_shareable(obj, copy: false)
+      return obj if __fast_shareable?(obj)
+
       obj = __copied(obj, {}.compare_by_identity, "copy") if copy
       __make_shareable(obj, {}.compare_by_identity)
       obj
@@ -91,6 +93,8 @@ class Ractor
     end
 
     def __all_shareable?(obj, seen)
+      return true if __fast_shareable?(obj)
+
       case obj
       when nil, true, false, Integer, Float, Symbol, Module, Ractor, Encoding then return true
       when Proc then return __shareable_proc?(obj)
@@ -120,7 +124,7 @@ class Ractor
     end
 
     def __make_shareable(obj, seen)
-      return if __all_shareable?(obj, {}.compare_by_identity) || seen[obj]
+      return if __fast_shareable?(obj) || seen[obj] || __all_shareable?(obj, {}.compare_by_identity)
       return __isolated(obj, "make a Proc shareable", true) if Proc === obj
       raise Error, "can not make shareable object for #{obj}" unless __sharable_kind?(obj)
 
