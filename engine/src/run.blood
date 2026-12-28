@@ -1405,6 +1405,12 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
             }
             return 1
         }
+        // An operator whose quick case did not apply (a string's `[]`, a hash's `[]` with a default, `<<` on a subclass)
+        // is most often still a built-in that the site knows: called as a plain send calls it, not by the general path.
+        if fk == FK_NATIVE {
+            return if vm.call_native_fast(fi, at_r, argc, NIL, vm.sites[si].f_a, vm.sites[si].f_from, next_pc, serial, old_env)? { 1 } else { 0 }
+        }
+        if fk == FK_TRIV_SELF && argc == 0 { return 0 }
     }
     if vm.fast.bop_flags != vm.fast.bop_all && vm.iseqs[vm.frames[fi].iseq.to_u64()].own && vm.op_own(si)? {
         return if vm.frames.len() != fi + 1 || vm.frames[fi].serial != serial || vm.frames[fi].env != old_env { 1 } else { 0 }
@@ -2000,6 +2006,19 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                 return 2
             }
             return 1
+        }
+        // The method above is very often a built-in (Object#initialize, respond_to_missing?, method_missing): the site
+        // knows which, and it is called as a plain send calls one.
+        let m = vm.sites[si].meth
+        if m != 0 && vm.sites[si].epoch == vm.epoch && vm.sites[si].cls == cls && vm.sites[si].f_from == f.meth && vm.methods[m.to_u64()].how == .Native {
+            let ar = vm.methods[m.to_u64()].arity
+            if if ar >= 0 { argc == ar.to_u64() } else if ar == -1 { true } else { argc >= (-ar - 1).to_u64() } {
+                let at_r = vm.st.len() - 1 - argc
+                vm.st[at_r] = me
+                let blk = if !has_env && f.up == NIL { f.blk } else { vm.frame_block(fi) }
+                if blk & BLK_INLINE_BIT != 0 { blk = vm.materialize_inline_blk(blk); vm.frames[fi].blk = blk }
+                return if vm.call_native_fast(fi, at_r, argc, blk, vm.methods[m.to_u64()].a, m, next_pc, f.serial, f.env)? { 1 } else { 0 }
+            }
         }
         vm.frames[fi].pc = next_pc
         vm.call_site(si, 0, 1)?
