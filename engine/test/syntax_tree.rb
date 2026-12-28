@@ -16,6 +16,26 @@ p show(AST.parse("\u{feff}nil"))
 rescue SyntaxError => e
   puts e.message
 end
+at_exit { p :last }
+def forks
+  pid = fork do
+    at_exit { p $!.class }
+    $stderr.reopen($stdout)
+    break
+  end
+  p Process.wait2(pid)[1].exitstatus
+end
+forks
+kanji = "\x82\xa0".dup.force_encoding("cp932")
+['"X" "\u1234"', '/#{"\u1234"}#{"X"}/', '/#{"\u1234"}#{"X"}#{1}/'].each do |text|
+  eval(text.dup.force_encoding("cp932").gsub("X", kanji))
+rescue SyntaxError => e
+  puts e.message
+end
+odd = Object.new
+odd.instance_variable_set(:@a, "\u3042")
+odd.instance_variable_set("@\u3046".encode("euc-jp"), 2)
+puts odd.inspect.sub(/0x\h+/, "")
 p AST.parse("1\n__END__\nx\n", keep_script_lines: true).script_lines
 RubyVM.keep_script_lines = true
 p show(AST.of(eval("\nproc { |a| a + 1 }")))

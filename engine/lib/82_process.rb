@@ -903,10 +903,22 @@ module Kernel
     return nil unless block_given?
 
     error = nil
+    ended = false
     begin
       yield
+      ended = true
     rescue Exception => e
       error = e
+      ended = true
+    ensure
+      # A jump out of the block has nowhere to go here.
+      unless ended
+        jump = __jump
+        at = caller(0, 1).first[/\A.*:\d+/]
+        __run_exits(nil)
+        $stderr.write("#{at}:in `fork': unexpected #{jump}\n")
+        Process.__end(1)
+      end
     end
     __end_child(error)
   end

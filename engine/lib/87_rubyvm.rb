@@ -111,20 +111,22 @@ module RubyVM::AbstractSyntaxTree
         cut = text.b.rstrip.force_encoding(text.encoding)
         lines = cut.lines
         # Without a newline after it that is where it starts.
-        stop = [[lines.size, 1].max, lines.empty? ? 0 : lines.last.bytesize - (text.end_with?("\n") ? 0 : lines.last.b[/\w+\z|.\z/n].size)]
+        full = [[lines.size, 1].max, lines.empty? ? 0 : lines.last.bytesize]
+        stop = text.end_with?("\n") || lines.empty? ? full : [full[0], full[1] - lines.last.b[/\w+\z|.\z/n].size]
         tree = nil
         (1..cut.scan(/\b(?:def|begin|if|unless|while|until|case|for|class|module|do)\b/).size).each do |count|
           root, rows, *rest = RubyVM::FrozenCore.__ast("#{cut}\n#{"end\n" * count}", path, 1, false)
           0.step(rows.size - 9, 9) do |at|
-            rows[at + 5, 2] = stop if ([rows[at + 5], rows[at + 6]] <=> stop) > 0
-            rows[at + 7, 2] = stop if ([rows[at + 7], rows[at + 8]] <=> stop) > 0
+            empty = rows[at + 5, 2] == rows[at + 7, 2]
+            rows[at + 5, 2] = full if (rows[at + 5, 2] <=> full) > 0
+            rows[at + 7, 2] = empty ? full : stop if (rows[at + 7, 2] <=> full) > 0
           end
           break tree = [root, rows, *rest.first(2)]
         rescue SyntaxError
           next
         end
         # A SCOPE without variables whose body is the ERROR.
-        tree ||= [1, [0] * 9 + [TYPES__.index(:SCOPE) + 1, 0, 0, 2, 0, 1, 0, *stop] + [TYPES__.index(:ERROR) + 1, 0, 0, 0, 0, 1, 0, *stop], [[]], []]
+        tree ||= [1, [0] * 9 + [TYPES__.index(:SCOPE) + 1, 0, 0, 2, 0, 1, 0, *full] + [TYPES__.index(:ERROR) + 1, 0, 0, 0, 0, 1, 0, *full], [[]], []]
         __node([*tree.drop(1), keep ? text.lines : nil, tokens ? RubyVM::FrozenCore.__tokens(text, path, 1) : nil], tree[0])
       end
 

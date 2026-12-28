@@ -229,6 +229,10 @@ pub fn Vm.from_outside(mut vm: Vm, move b: Vec<u8>, e: u8) -> u64 needs { Os } {
     if vm.text.internal == NONE || vm.text.internal == e.to_u64() { return vm.str_with(move b, e) }
     let to = vm.text.internal.to_u8()
     if plain && enc_ascii(e) && enc_ascii(to) { return vm.str_with(move b, to) }
+    vm.recoded(move b, e, to)
+}
+/// Text in one encoding turned into another, or as it is where that has no such characters.
+pub fn Vm.recoded(mut vm: Vm, move b: Vec<u8>, e: u8, to: u8) -> u64 needs { Os } {
     let h = CConv.open(enc_name(e), enc_name(to), 0)
     if h != 0 {
         let at: u64 = 0

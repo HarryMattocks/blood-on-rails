@@ -702,10 +702,7 @@ fn Comp.join_fragments(mut c: Comp, s: u64) {
         if c.k(one) != N_STR && !(c.k(one) == N_DSTR && c.nodes[one].b == 0) { before = 0; i = c.nodes[i].b; continue }
         if before == 0 || before == s && c.nodes[s].a == 0 { before = i; i = c.nodes[i].b; continue }
         let to = if before == s { s } else { c.nodes[before].a }
-        let b = c.name_text(c.nodes[to].a).to_vec()
-        append(mut b, c.name_text(c.nodes[one].a).to_vec())
-        let e = c.enc_of(c.nodes[to].a)
-        let t = c.text(b, e)
+        let t = c.glue(c.nodes[to].a, c.nodes[one].a)
         c.nodes[to].a = t
         c.nodes[before].b = c.nodes[i].b
         i = c.nodes[i].b

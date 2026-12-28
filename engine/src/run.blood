@@ -1011,13 +1011,13 @@ fn Vm.crosses_lambda(vm: Vm, target: u64) -> bool {
     if k == 0 { return false }
     let t = vm.frames[k - 1]
     let kind_ = vm.iseqs[t.iseq.to_u64()].kind.to_u64()
-    if t.env == NIL || kind_ != T_TOP && kind_ != T_MAIN { return false }
+    if kind_ != T_TOP && kind_ != T_MAIN { return false }
     for i in k..vm.frames.len() {
         let f = vm.frames[i]
         if f.flags & F_LAMBDA == 0 { continue }
         let e = if f.env != NIL { f.env } else { f.up }
-        if e == NIL { continue }
-        if vm.outer_env(e) == t.env { return true }
+        // One that uses no variables around it does not know where it was written, but its file, class and self tell.
+        if e != NIL && vm.outer_env(e) == vm.outer_env(t.env) || e == NIL && f.meth == 0 && f.me == t.me && vm.iseqs[f.iseq.to_u64()].path == vm.iseqs[t.iseq.to_u64()].path { return true }
     }
     false
 }
@@ -1179,6 +1179,13 @@ fn Vm.super_self(mut vm: Vm, f: Frame, owner: u32) needs { Os } fails { Rb } {
     let from = vm.shown_as(cls_val(vm.real_class(f.me)))?
     let to = vm.shown_as(cls_val(of))?
     let _ = vm.raise("TypeError", "self has wrong type to call super in this context: $from (expected $to)")?
+}
+
+/// What an ensure clause was entered for.
+/// rb: Kernel#__jump/0
+fn k_jump(mut vm: Vm, a: Args) -> u64 {
+    let n = vm.pending.len()
+    vm.text(if n == 0 { "end" } else { match vm.pending[n - 1].kind { .Break => "break", .Next => "next", .Return => "return", .Throw => "throw", .Redo => "redo", _ => "end" } })
 }
 
 /// What `&x` passes: nil, a proc, or something with `to_proc`.

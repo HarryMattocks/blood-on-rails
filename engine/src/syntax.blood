@@ -106,6 +106,7 @@ pub fn Comp.complaint(mut c: Comp) -> (str, Vec<u8>) needs { CEnc } {
         c.show_line(mut t, from, to)
         return ("SyntaxError", t)
     }
+    if kind == "STRING_CONCATENATION_ENCODING" { t.push_str(":$line: $why"); return ("SyntaxError", t) }
     if kind == "REGEXP_UNKNOWN_OPTIONS" { t.push_str(":$line: $why"); c.show_line(mut t, from, to); return ("SyntaxError", t) }
     // Bytes that are no character are what is wrong, whatever Prism makes of them.
     let broken = from
@@ -131,7 +132,7 @@ pub fn Comp.complaint(mut c: Comp) -> (str, Vec<u8>) needs { CEnc } {
         while i < to && c.src[i] >= 'a' && c.src[i] <= 'z' { i = i + 1 }
         t.push_str(":$line: Invalid ")
         append(mut t, c.src[from..i])
-        c.show_line(mut t, from, i)
+        c.show_line(mut t, from, if kind == "INVALID_YIELD" { i } else { to })
         return ("SyntaxError", t)
     }
     if kind == "BEGIN_LONELY_ELSE" { to = std.num.min(from + 4, to) }

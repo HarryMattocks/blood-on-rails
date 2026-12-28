@@ -1504,7 +1504,12 @@ pub fn Vm.show_how(mut vm: Vm, mut out: std.bytes.Bytes, v: u64, own: bool) need
                 for n in names {
                     out.push_str(if first { " " } else { ", " })
                     first = false
-                    out.push_str(vm.syms[n.to_u64()])
+                    // A name in another encoding is told in that of the rest.
+                    if vm.text.odd.contains(n) {
+                        let b = vm.sym_bytes(n)
+                        let t = vm.recoded(move b, vm.sym_enc(n), vm.show_enc())
+                        out.push_bytes(vm.strs[slot(t)].b)
+                    } else { out.push_str(vm.syms[n.to_u64()]) }
                     out.push_byte('=')
                     vm.show_in(mut out, vm.iv_get(v, n))?
                 }
