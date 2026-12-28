@@ -175,7 +175,7 @@ fn Vm.path_join_of(mut vm: Vm, parts: [u64], list: u64, mut open: Vec<u64>) -> u
 /// Whether to try again because no more files could be open: objects that nobody has any more may hold some.
 pub fn Vm.freed_files(mut vm: Vm, r: i64) -> bool needs { Os } {
     if r != -24 && r != -23 && r != -12 { return false }
-    vm.collect()
+    vm.collect_all()
     true
 }
 

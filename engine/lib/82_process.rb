@@ -567,6 +567,7 @@ module Process
   def times = Tms.__new(*Process.__times.map { |ns| (ns / 1_000_000_000).to_f + ns % 1_000_000_000 / 1000 / 1e6 })
 
   def warmup
+    ObjectSpace.__know_strings
     GC.compact
     Process.__trim
     true

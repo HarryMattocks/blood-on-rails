@@ -1089,7 +1089,13 @@ fn c_frames(mut vm: Vm, me: u64) -> u64 needs { Os } fails { Rb } {
 }
 
 /// c: collect
-fn c_collect(mut vm: Vm) -> u64 needs { Os } fails { Rb } { vm.capi_collect(); if vm.weak.due.len() > 0 { vm.finish()? }; NIL }
+fn c_collect(mut vm: Vm) -> u64 needs { Os } fails { Rb } {
+    vm.heap.tally.small = false
+    vm.heap.tally.asked = true
+    vm.capi_collect()
+    if vm.weak.due.len() > 0 { vm.finish()? }
+    NIL
+}
 /// Count memory that C took for an object.
 /// c: weigh
 fn c_weigh(mut vm: Vm, bytes: u64) -> u64 { vm.heap.weigh(bytes / 64); 0 }

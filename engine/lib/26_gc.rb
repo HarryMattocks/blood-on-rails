@@ -8,7 +8,6 @@ module GC
   OPTS = %w[USE_RGENGC RGENGC_ESTIMATE_OLDMALLOC GC_ENABLE_LAZY_SWEEP GC_COMPACTION_SUPPORTED].freeze
   @__stress = false
   @__auto_compact = false
-  @__compactions = 0
   @__lazy = false
   MAJOR_BY__ = [nil, :force, :nofree, :oldgen].freeze
   STAT__ = %i[
@@ -29,7 +28,7 @@ module GC
   class << self
     def start(full_mark: true, immediate_mark: true, immediate_sweep: true)
       @__lazy = !immediate_sweep
-      __run(full_mark)
+      __run(full_mark, false)
     end
 
     def stress = @__stress
@@ -46,8 +45,7 @@ module GC
     end
 
     def compact
-      @__compactions += 1
-      __run(true)
+      __run(true, true)
       latest_compact_info
     end
 

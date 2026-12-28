@@ -333,6 +333,9 @@ fn Vm.dump_one(mut vm: Vm, mut w: Writer, v: u64, a: Args) needs { Os } {
     let old = kind(v) >= K_STR && kind(v) != K_CLASS && vm.heap.is_old(kind(v), slot(v))
     w.out.push_str(", \"flags\":{\"wb_protected\":true${if old { ", \"old\":true, \"uncollectible\":true, \"marked\":true" } else { "" }}}}\n")
 }
+/// Work out the state of every string, for Process.warmup.
+/// rb: ObjectSpace.__know_strings/0
+fn os_know(mut vm: Vm, a: Args) -> u64 needs { Os } { for i in 0..vm.strs.len() { let _ = vm.str_state(ref(K_STR, i)) }; NIL }
 /// One object as JSON.
 /// rb: ObjectSpace.__dump/1
 fn os_dump(mut vm: Vm, a: Args) -> u64 needs { Os } {

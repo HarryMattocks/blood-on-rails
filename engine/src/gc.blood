@@ -9,6 +9,8 @@ pub struct Tally {
     off: bool = false, asked: bool = false, by_hand: bool = false,
     /// What was asked for is a minor collection. How many were major, and why the last one was (see `Vm.major_due`).
     small: bool = false, majors: u64 = 0, why: u64 = 0,
+    /// How often GC.compact was called.
+    compacts: u64 = 0,
     /// Weak references the last collection met, and those it kept.
     weak: u64 = 0, kept: u64 = 0,
     /// RUBY_GC_HEAP_OLDOBJECT_LIMIT_FACTOR, 0 for the engine's own rule, and what 100 old objects allow in unprotected ones.
@@ -69,9 +71,11 @@ fn Vm.gc_slots(vm: Vm) -> (u64, u64) {
     (slots, free)
 }
 
+/// Collect now, old objects too.
+pub fn Vm.collect_all(mut vm: Vm) needs { Os } { vm.heap.tally.small = false; vm.heap.tally.asked = true; vm.collect() }
 /// Collect as soon as this built-in is done.
-/// rb: GC.__run/1
-fn gc_run(mut vm: Vm, a: Args) -> u64 { vm.heap.tally.small = !truthy(vm.st[a.at + 1]); vm.heap.tally.asked = true; vm.set_limit(); NIL }
+/// rb: GC.__run/2
+fn gc_run(mut vm: Vm, a: Args) -> u64 { if truthy(vm.st[a.at + 2]) { vm.heap.tally.compacts = vm.heap.tally.compacts + 1 }; vm.heap.tally.small = !truthy(vm.st[a.at + 1]); vm.heap.tally.asked = true; vm.set_limit(); NIL }
 /// rb: GC.count/0
 fn gc_count(mut vm: Vm, a: Args) -> u64 { int(vm.heap.runs.to_i64()) }
 /// rb: GC.enable/0
@@ -123,7 +127,7 @@ fn gc_fill(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let ms: u64 = 1000000
         [vm.heap.runs, (t.marking + t.sweeping) / ms, t.marking / ms, t.sweeping / ms, pages, pages + room, room, slots,
             slots - free, free, vm.weak.due.len(), vm.heap.live, pages, 0, pages, 0, made, gone, t.bulk * 64, 16777216,
-            vm.heap.runs - t.majors, t.majors, 0, 0, t.weak, shady, (old.to_f64() * t.ratio).to_i64().to_u64(), old, old + vm.old_limit(), t.bulk * 64, 16777216]
+            vm.heap.runs - t.majors, t.majors, t.compacts, 0, 0, shady, (old.to_f64() * t.ratio).to_i64().to_u64(), old, old + vm.old_limit(), t.bulk * 64, 16777216]
     } else if to_int(which) == 0 { [40, room, pages, slots, 0, 0, pages, 0, t.majors, 0, made, gone] }
     else { [40 << to_int(which).to_u64(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
     for i in 0..n.len() { vm.hash_put(vm.st[a.at + 1], vm.arrs[slot(vm.st[a.at + 2])].v[i], int(n[i].to_i64()))? }
