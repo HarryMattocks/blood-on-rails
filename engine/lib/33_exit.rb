@@ -48,8 +48,18 @@ module Kernel
       signal = its_signal || signal
     end
     Thread.current.__over
-    others = Thread.list.reject { |t| t.equal?(Thread.current) }
-    others.each(&:kill).each { |t| t.join rescue nil }
+    list = Thread.list
+    me = Thread.current
+    others = []
+    while (t = list.__pop)
+      unless t.equal?(me)
+        t.kill
+        others.__push(t)
+      end
+    end
+    while (t = others.__pop)
+      t.join rescue nil
+    end
     error.__print if says
     [status || 0, signal]
   end
@@ -95,7 +105,7 @@ module Kernel
   # The error of one block is `$!` in the ones after it.
   def __run_blocks(last)
     ended = false
-    while (block = $__at_exit&.pop)
+    while (block = $__at_exit&.__pop)
       begin
         block.call
       rescue Exception => e

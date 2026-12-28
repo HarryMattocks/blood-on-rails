@@ -1588,7 +1588,7 @@ fn core_merge_kwd(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 /// rb: RubyVM::FrozenCore#lambda/0
 fn core_lambda(mut vm: Vm, a: Args) -> u64 { vm.prcs[slot(a.blk)].lambda = true; a.blk }
 /// rb: RubyVM::FrozenCore#core#set_postexe/0
-fn core_at_exit(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let id = vm.intern("at_exit"); vm.call(vm.main, id, [], a.blk)? }
+fn core_at_exit(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let id = vm.intern("at_exit"); let _ = vm.call(vm.main, id, [], a.blk)?; NIL }
 
 // ---------- raising, output, loading ----------
 
