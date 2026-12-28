@@ -11,5 +11,7 @@ p a([1, 2]) { |k, v| [k, v] }, b([1, 2]) { |k, v| [k, v] }, c([1, 2]), d([1, 2])
 p a([1, 2]) { |k| k }, a([1, 2]) { |*k| k }, a([1, 2]) { |k, *v| [k, v] }, a([1, 2]) { |k, v = 3| [k, v] }, a([1, 2], 3) { |k, v| [k, v] }, a { |k, v| [k, v] }
 p a([1, 2]) { |k, v, z: 0| [k, v, z] }, f([1, 2]) { |k, v| [k, v] }, f([1, 2]) { |k, v, z: 0| [k, v, z] }, a([1, 2]) { |k, **o| [k, o] }, f([1, 2]) { |k, v, **o| [k, v, o] }
 p a([1, 2]) { |k, | k }, a([1, 2]) { |k, (v, w)| [k, v, w] }, a([1, 2]) { |k, v, &b| [k, v, b] }, a([[1, 2]]) { |(k, v), w| [k, v, w] }
+def g(list) = yield(*list)
+p g([[1, 2], Hash.ruby2_keywords_hash({})]) { |k, v, **nil| [k, v] }, a([1, 2]) { |k, v, **nil| [k, v] }
 require "pp"
 pp({ key: 42, "s" => [1, { a: nil }] })

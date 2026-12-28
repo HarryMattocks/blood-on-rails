@@ -298,7 +298,7 @@ fn Vm.bind(mut vm: Vm, s: u32, e: u64, first: u64, argc: u64, kw: u64, blk: u64,
     if kw != UNDEF && vm.iseqs[si].flags & 2 != 0 && vm.hshs[slot(kw)].live > 0 { vm.bad_args(si, ei, "no keywords accepted")? }
     // Keywords that come to nothing do not keep a block of plain parameters from spreading an array. They do for all others.
     let none = kw != UNDEF && lenient && vm.hshs[slot(kw)].live == 0 && vm.iseqs[si].opts.len() == 0 && vm.iseqs[si].rest == 0 && vm.iseqs[si].posts == 0
-        && vm.iseqs[si].keys.len() == 0 && vm.iseqs[si].kwrest == 0 && vm.iseqs[si].block == 0
+        && vm.iseqs[si].keys.len() == 0 && vm.iseqs[si].kwrest == 0 && vm.iseqs[si].block == 0 && vm.iseqs[si].flags & 2 == 0
     let args: Vec<u64> = []
     for i in 0..argc { args.push(vm.st[first + i]) }
     let posts = vm.iseqs[si].posts.to_u64()
