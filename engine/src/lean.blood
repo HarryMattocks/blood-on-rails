@@ -143,7 +143,10 @@ pub fn Vm.go_strand_end(mut vm: Vm) needs { Os } {
 }
 
 /// `leave` of a frame that has an interpreter frame: the one the run began with, or one made since.
-@inline(never) @overflow(wrap) pub fn Vm.go_leave_cold(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64, v: u64) -> u64 needs { Os } {
+/// It takes no more than the loop's own six arguments, as every function does that the loop ends in: a seventh would
+/// go on the machine stack, and the call could not be a jump.
+@inline(never) @overflow(wrap) pub fn Vm.go_leave_cold(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let v = if vm.cr(ip) == 55 { vm.sr(sp - 8) } else { vm.vr(lp + vm.cr(ip + 4).to_u64() * 8) }
     let w4 = vm.fr(fp + 32)
     if (w4 >> 32) & G_ENTRY != 0 {
         let fi = vm.go.s.entry_fi
@@ -157,15 +160,18 @@ pub fn Vm.go_strand_end(mut vm: Vm) needs { Os } {
     }
     let ti = vm.frames.len() - 1
     let f = vm.frames[ti]
-    // Its variables, or its caller's, went to the heap while something else ran: the old loop does this `leave`.
-    if f.env != NIL || vm.frames[ti - 1].env != NIL { return vm.go_old(ip, sp, lp, fp, me) }
     vm.frames.truncate(ti)
+    if f.env != NIL { vm.env_done(f.env) }
     vm.go.s.mat_fp = fp - REC
     let at = vm.go.st + (f.base - f.drop).to_u64() * 8
     vm.sw(at, if f.flags & F_NEW != 0 { f.me } else { v })
     // What ran in this frame may have put a refinement in force in the caller's scope (`using`): then the old loop goes on there.
     if vm.refined && vm.crefs[vm.frames[ti - 1].cref.to_u64()].uses != 0 { vm.go_st(at + 8); return 0 }
-    vm.go_to(vm.fr(fp), at + 8, vm.fr(fp - REC + 8), fp - REC, vm.fr(fp - REC + 16))
+    // Or it moved the caller's variables to the heap (a binding, a block that outlives its call).
+    let clp = vm.go_lp(ti - 1)
+    if clp != vm.fr(fp - REC + 8) { vm.fw(fp - REC + 8, clp); vm.fw(fp - REC + 40, vm.go_sixth(vm.frames[ti - 1])) }
+    if vm.heap.born >= vm.heap.limit { return vm.go_poll_at(vm.fr(fp), at + 8, clp, fp - REC, vm.fr(fp - REC + 16)) }
+    vm.go_to(vm.fr(fp), at + 8, clp, fp - REC, vm.fr(fp - REC + 16))
 }
 
 /// What the old loop does between frames: let go of what built-ins held, collect, give signals and other threads
@@ -193,7 +199,7 @@ fn Vm.go_poll_in(mut vm: Vm, ip: u64, sp: u64, fp: u64) -> u8 needs { Os } fails
     // Another strand may have had its turn, with its own stack: the bases are this strand's again before anything reads them.
     vm.go_bases()
     let moved = vm.go.st != at.0 || vm.go.code != at.1 || vm.go.sites != at.2 || vm.go.lits != at.3
-    if moved || vm.frames.len() != n || vm.frames[ti].serial != serial || vm.frames[ti].env != NIL || vm.st.len() != len || vm.fast.bop_epoch != vm.epoch
+    if moved || vm.frames.len() != n || vm.frames[ti].serial != serial || vm.go_lp(ti) != vm.fr(fp + 8) || vm.st.len() != len || vm.fast.bop_epoch != vm.epoch
         || vm.evals.tracing.wanted != 0 || vm.evals.tracing.marked != 0 || (vm.strands.beat <= 2 && !own) || vm.heap.born >= vm.heap.limit { 1u8 } else { 0u8 }
 }
 
@@ -208,7 +214,7 @@ fn Vm.go_poll_in(mut vm: Vm, ip: u64, sp: u64, fp: u64) -> u8 needs { Os } fails
 /// Whether a frame on top can run in the new loop now. The caller has seen that no refinement is in force in its scope;
 /// the loop asks the same of every frame it enters.
 @inline pub fn Vm.go_can(vm: Vm, f: Frame) -> bool {
-    f.env == NIL && f.flags & F_HANDLER == 0 && vm.fast.ready && vm.fast.bop_epoch == vm.epoch
+    f.flags & F_HANDLER == 0 && vm.fast.ready && vm.fast.bop_epoch == vm.epoch
         && vm.evals.tracing.wanted == 0 && vm.evals.tracing.marked == 0 && vm.heap.born < vm.heap.limit && vm.strands.beat > 2
 }
 
@@ -229,7 +235,7 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
     let was = (vm.go.s.entry_fp, vm.go.s.entry_fi, vm.go.s.mat_fp, vm.go.s.fr_top)
     let fp = vm.go.s.fr_top
     let cb = vm.go.code + (if f.cbase != 0 { f.cbase.to_u64() } else { vm.iseqs[f.iseq.to_u64()].code_at.to_u64() }) * 4
-    let lp = vm.go.st + f.ep.to_u64() * 8
+    let lp = vm.go_lp(fi)
     vm.fw(fp, 0)
     vm.fw(fp + 8, lp)
     vm.fw(fp + 16, f.me)
@@ -237,7 +243,7 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
     // A method's frame keeps its block in the sixth word, a block's the scope around it.
     let block = f.flags & F_BLOCK != 0
     vm.fw(fp + 32, (G_ENTRY | G_MAT | (if block { G_BLOCK } else { 0 })) << 32)
-    vm.fw(fp + 40, if block { f.up } else if f.up == NIL { f.blk } else { UNDEF })
+    vm.fw(fp + 40, vm.go_sixth(f))
     vm.fw(fp + 48, cb)
     vm.go.s.entry_fp = fp
     vm.go.s.entry_fi = fi
@@ -280,9 +286,9 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
     // Whatever it starts runs above this run's records.
     let top = vm.go.s.fr_top
     vm.go.s.fr_top = fp + REC
-    vm.go.one = 1
+    vm.go.s.one = 1
     let ok = try { vm.steps(ti)?; true } catch { Rb { .. } => false }
-    vm.go.one = 0
+    vm.go.s.one = 0
     vm.go.s.fr_top = top
     if !ok { return 1 }
     vm.go_bases()
@@ -296,38 +302,52 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
     let len = vm.frames.len()
     if len == n {
         // `using` may have put a refinement in force in this very scope.
-        return if vm.frames[n - 1].serial != serial || vm.frames[n - 1].env != NIL || (vm.refined && vm.crefs[vm.frames[n - 1].cref.to_u64()].uses != 0) { 0 } else { 2 }
+        if vm.frames[n - 1].serial != serial || (vm.refined && vm.crefs[vm.frames[n - 1].cref.to_u64()].uses != 0) { return 0 }
+        // Its variables may have moved to the heap meanwhile: the record follows them.
+        let lp = vm.go_lp(n - 1)
+        if lp == vm.fr(fp + 8) { return 2 }
+        vm.fw(fp + 8, lp)
+        vm.fw(fp + 40, vm.go_sixth(vm.frames[n - 1]))
+        vm.go.t_ip = vm.go_cbase(n - 1) + vm.frames[n - 1].pc.to_u64() * 4
+        vm.go.t_sp = vm.go.st + vm.st.len() * 8
+        vm.go.t_lp = lp
+        vm.go.t_fp = fp
+        vm.go.t_me = vm.frames[n - 1].me
+        return 3
     }
     if len == n + 1 && vm.frames[n - 1].serial == serial {
         // A frame was pushed for the instruction: the run takes it in, with a record that has its frame already.
         let f = vm.frames[n]
         let nfp = fp + REC
         let sp = vm.go.st + vm.st.len() * 8
-        if f.env != NIL || f.flags & F_HANDLER != 0 || (vm.refined && vm.crefs[f.cref.to_u64()].uses != 0)
+        if f.flags & F_HANDLER != 0 || (vm.refined && vm.crefs[f.cref.to_u64()].uses != 0)
             || nfp + REC >= vm.go.s.fr_lim || sp + ROOM >= vm.go.st_lim { return 0 }
         let block = f.flags & F_BLOCK != 0
         let cb = vm.go_cbase(n)
         vm.fw(nfp, vm.go_cbase(n - 1) + vm.frames[n - 1].pc.to_u64() * 4)
-        vm.fw(nfp + 8, vm.go.st + f.ep.to_u64() * 8)
+        let nlp = vm.go_lp(n)
+        vm.fw(nfp + 8, nlp)
         vm.fw(nfp + 16, f.me)
         vm.fw(nfp + 24, f.iseq.to_u64() | f.cref.to_u64() << 32)
         vm.fw(nfp + 32, f.meth.to_u64() | (G_MAT | (if block { G_BLOCK } else { 0 })) << 32)
-        vm.fw(nfp + 40, if block { f.up } else if f.up == NIL { f.blk } else { UNDEF })
+        vm.fw(nfp + 40, vm.go_sixth(f))
         vm.fw(nfp + 48, cb)
         vm.go.s.mat_fp = nfp
         vm.go.t_ip = cb + f.pc.to_u64() * 4
         vm.go.t_sp = sp
-        vm.go.t_lp = vm.go.st + f.ep.to_u64() * 8
+        vm.go.t_lp = nlp
         vm.go.t_fp = nfp
         vm.go.t_me = f.me
         return 3
     }
-    if len + 1 == n && fp > vm.go.s.entry_fp && vm.frames[len - 1].env == NIL {
+    if len + 1 == n && fp > vm.go.s.entry_fp {
         // The frame is gone (a `leave` or a jump out that the old loop did): its caller goes on.
         vm.go.s.mat_fp = fp - REC
+        let clp = vm.go_lp(len - 1)
+        if clp != vm.fr(fp - REC + 8) { vm.fw(fp - REC + 8, clp); vm.fw(fp - REC + 40, vm.go_sixth(vm.frames[len - 1])) }
         vm.go.t_ip = vm.go_cbase(len - 1) + vm.frames[len - 1].pc.to_u64() * 4
         vm.go.t_sp = vm.go.st + vm.st.len() * 8
-        vm.go.t_lp = vm.fr(fp - REC + 8)
+        vm.go.t_lp = clp
         vm.go.t_fp = fp - REC
         vm.go.t_me = vm.fr(fp - REC + 16)
         return if vm.refined && vm.crefs[vm.frames[len - 1].cref.to_u64()].uses != 0 { 0 } else { 3 }
@@ -432,7 +452,10 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
 
 /// A call of a built-in that the site has cached. The receiver and `how & 255` arguments are on top of the stack;
 /// the instruction is `how >> 8` bytes long; `sb` is the site.
-@inline(never) pub fn Vm.go_native(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64, how: u64, sb: u64) -> u64 needs { Os } {
+/// Both are handed over in `vm.go.a0` and `a1`, to keep to six arguments.
+@inline(never) pub fn Vm.go_native(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let how = vm.go.a0
+    let sb = vm.go.a1
     let r = vm.go_native_in(ip, sp, fp, how, sb)
     if r == 3 { return vm.go_to(vm.go.t_ip, vm.go.t_sp, vm.go.t_lp, vm.go.t_fp, vm.go.t_me) }
     if r != 2 { return r }
@@ -464,7 +487,9 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
 
 /// A send that hit none of the quick kinds: another kind of target, another class at the site, or a site that
 /// is not resolved yet. `how` is as for `Vm.go_native`, with bit 16 set when the loop pushed the receiver itself.
-@inline(never) pub fn Vm.go_send_other(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64, how: u64, sb: u64) -> u64 needs { Os } {
+@inline(never) pub fn Vm.go_send_other(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let how = vm.go.a0
+    let sb = vm.go.a1
     let r = vm.go_send_other_in(ip, sp, fp, how, sb)
     // The site is resolved now, to something the loop's own function does.
     if r == 4 { return vm.go_to(ip, if how & 65536 != 0 { sp - 8 } else { sp }, lp, fp, me) }
@@ -568,3 +593,25 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
     }
     vm.go_old(ip, sp, lp, fp, me)
 }
+
+/// Where a frame's locals are: on the stack at its `ep`, or in its environment's own buffer when they have
+/// moved to the heap. The buffer stays where it is for as long as the frame runs: nothing grows it.
+@inline(never) pub fn Vm.go_lp(mut vm: Vm, fi: u64) -> u64 needs { Os } {
+    let f = vm.frames[fi]
+    if f.env == NIL { return vm.go.st + f.ep.to_u64() * 8 }
+    if vm.envs[slot(f.env)].v.len() == 0 { return 8 }
+    Mem.at64(vm.envs[slot(f.env)].v)
+}
+
+/// The sixth word of a record made from an interpreter frame: a method's block, or the scope around a block.
+@inline fn Vm.go_sixth(vm: Vm, f: Frame) -> u64 {
+    if f.flags & F_BLOCK != 0 { return if f.env != NIL { vm.envs[slot(f.env)].up } else { f.up } }
+    if f.env == NIL && f.up == NIL { f.blk } else { UNDEF }
+}
+
+/// Whether a locals base is an environment's buffer, where a store must tell the collector.
+@inline(always) @overflow(wrap) pub fn Vm.go_heap(vm: Vm, lp: u64) -> bool { lp - vm.go.st >= vm.go.st_lim - vm.go.st }
+
+/// `anytostring` for what gave no string. In a function of its own: the text it makes on the way must be dropped
+/// before the loop goes on, and a drop after the last call would keep that call from being a jump.
+@inline(never) pub fn Vm.go_any_text(mut vm: Vm, v: u64) -> u64 { vm.text(vm.any_to_s(v)) }

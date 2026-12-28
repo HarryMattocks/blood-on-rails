@@ -6,16 +6,18 @@
 # In a body: NEXT(ip, sp) goes on in the same frame, GO(ip, sp, lp, fp, me) in another, and OUT has the old loop
 # do this one instruction (Vm.go_old). A body must not call anything that is not inlined
 # except as the last thing it does: a call in the middle makes the compiler save registers on every entry.
-# Memory is read and written through the accessors of src/raw.blood only.
+# For the same reason nothing it ends in may take more than these six arguments: a seventh goes on the machine stack,
+# and then the call is not a jump. Memory is read and written through the accessors of src/raw.blood only.
 #
 # An instruction that has no function here is run by the old loop in run.blood, until the last has moved.
 
 H = {}
 H['OP_GETLOC0'] = <<'BLOOD'.chomp
-vm.sw(sp, vm.sr(lp + vm.cr(ip + 4).to_u64() * 8)); NEXT(ip + 12, sp + 8)
+vm.sw(sp, vm.vr(lp + vm.cr(ip + 4).to_u64() * 8)); NEXT(ip + 12, sp + 8)
 BLOOD
 H['OP_SETLOC0'] = <<'BLOOD'.chomp
-vm.sw(lp + vm.cr(ip + 4).to_u64() * 8, vm.sr(sp - 8)); NEXT(ip + 12, sp - 8)
+if vm.go_heap(lp) { OUT }
+    vm.vw(lp + vm.cr(ip + 4).to_u64() * 8, vm.sr(sp - 8)); NEXT(ip + 12, sp - 8)
 BLOOD
 H['16'] = <<'BLOOD'.chomp
 vm.sw(sp, NIL); NEXT(ip + 4, sp + 8)
@@ -71,7 +73,7 @@ if vm.sr(sp - 8) == NIL {
     NEXT(ip + 8, sp - 8)
 BLOOD
 H['OP_LOC_LT_LIT_BU'] = <<'BLOOD'.chomp
-let x = vm.sr(lp + vm.cr(ip + 4).to_u64() * 8)
+let x = vm.vr(lp + vm.cr(ip + 4).to_u64() * 8)
     let y = vm.lr(vm.go.lits + vm.cr(ip + 16).to_u64() * 8)
     if is_int(x) && is_int(y) && vm.fast.bop_flags & BOP_INT_LT != 0 {
         if x.to_i64() < y.to_i64() { NEXT(ip + 40, sp) }
@@ -82,7 +84,7 @@ let x = vm.sr(lp + vm.cr(ip + 4).to_u64() * 8)
     OUT
 BLOOD
 H['OP_LOC_LT_LIT_BIF'] = <<'BLOOD'.chomp
-let x = vm.sr(lp + vm.cr(ip + 4).to_u64() * 8)
+let x = vm.vr(lp + vm.cr(ip + 4).to_u64() * 8)
     let y = vm.lr(vm.go.lits + vm.cr(ip + 16).to_u64() * 8)
     if is_int(x) && is_int(y) && vm.fast.bop_flags & BOP_INT_LT != 0 {
         if x.to_i64() < y.to_i64() { let to = vm.fr(fp + 48) + vm.cr(ip + 8).to_u64() * 4; if to <= ip && vm.go_tick() { return vm.go_poll_at(ip, sp, lp, fp, me) }; NEXT(to, sp) }
@@ -91,16 +93,16 @@ let x = vm.sr(lp + vm.cr(ip + 4).to_u64() * 8)
     OUT
 BLOOD
 H['OP_LOC_ADD_LIT_SET'] = <<'BLOOD'.chomp
-let x = vm.sr(lp + vm.cr(ip + 4).to_u64() * 8)
+let x = vm.vr(lp + vm.cr(ip + 4).to_u64() * 8)
     let y = vm.lr(vm.go.lits + vm.cr(ip + 16).to_u64() * 8)
     if is_int(x) && is_int(y) && vm.fast.bop_flags & BOP_INT_PLUS != 0 {
         let r = to_int(x) + to_int(y)
-        if fits(r) { vm.sw(lp + vm.cr(ip + 8).to_u64() * 8, int(r)); NEXT(ip + 44, sp) }
+        if fits(r) && !vm.go_heap(lp) { vm.vw(lp + vm.cr(ip + 8).to_u64() * 8, int(r)); NEXT(ip + 44, sp) }
     }
     OUT
 BLOOD
 H['OP_SELF_LOC_OP_LIT'] = <<'BLOOD'.chomp
-let x = vm.sr(lp + vm.cr(ip + 4).to_u64() * 8)
+let x = vm.vr(lp + vm.cr(ip + 4).to_u64() * 8)
     let y = vm.lr(vm.go.lits + vm.cr(ip + 20).to_u64() * 8)
     let sub = vm.cr(ip + 8)
     if is_int(x) && is_int(y) {
@@ -231,7 +233,7 @@ BLOOD
 H['22'] = <<'BLOOD'.chomp
 let r = vm.sr(sp - 8)
     if kind(r) == K_STR { vm.sw(sp - 16, r); NEXT(ip + 4, sp - 8) }
-    vm.sw(sp - 16, vm.text(vm.any_to_s(vm.sr(sp - 16))))
+    vm.sw(sp - 16, vm.go_any_text(vm.sr(sp - 16)))
     NEXT(ip + 4, sp - 8)
 BLOOD
 H['OP_SIZE'] = <<'BLOOD'.chomp
@@ -245,8 +247,8 @@ let x = vm.sr(sp - 8)
     OUT
 BLOOD
 H['OP_LOC_AREF_LOC'] = <<'BLOOD'.chomp
-let x = vm.sr(lp + vm.cr(ip + 4).to_u64() * 8)
-    let y = vm.sr(lp + vm.cr(ip + 8).to_u64() * 8)
+let x = vm.vr(lp + vm.cr(ip + 4).to_u64() * 8)
+    let y = vm.vr(lp + vm.cr(ip + 8).to_u64() * 8)
     if kind(x) == K_ARRAY && is_int(y) && vm.fast.bop_flags & BOP_ARY_AREF != 0 {
         let ai = slot(x)
         if vm.arrs[ai].cls == 0 {
@@ -320,7 +322,7 @@ let a = vm.cr(ip + 4)
             vm.sw(at_r, vm.sr(at_r + 8))
             NEXT(ip + 12, at_r + 8)
         } else if fk == FK_NATIVE {
-            return vm.go_native(ip, sp, lp, fp, me, argc | 12 << 8, sb)
+            vm.go.a0 = argc | 12 << 8; vm.go.a1 = sb; return vm.go_native(ip, sp, lp, fp, me)
         } else if fk == FK_WRITER {
             if recv & 255 == 20 && !vm.objs[recv >> 8].frozen && vm.t32(sb + 24) == vm.objs[recv >> 8].cls {
                 let x = vm.sr(at_r + 8)
@@ -330,7 +332,7 @@ let a = vm.cr(ip + 4)
             }
         }
     }
-    return vm.go_send_other(ip, sp, lp, fp, me, argc | 12 << 8, sb)
+    vm.go.a0 = argc | 12 << 8; vm.go.a1 = sb; return vm.go_send_other(ip, sp, lp, fp, me)
 BLOOD
 H['OP_PUTSELF_SEND0'] = <<'BLOOD'.chomp
 let at_r = sp
@@ -371,15 +373,15 @@ let at_r = sp
             NEXT(ip + 16, at_r + 8)
         } else if fk == FK_NATIVE {
             vm.sw(at_r, recv)
-            return vm.go_native(ip, at_r + 8, lp, fp, me, 16 << 8, sb)
+            vm.go.a0 = 16 << 8; vm.go.a1 = sb; return vm.go_native(ip, at_r + 8, lp, fp, me)
         }
     }
     vm.sw(at_r, recv)
-    return vm.go_send_other(ip, at_r + 8, lp, fp, me, 16 << 8 | 65536, sb)
+    vm.go.a0 = 16 << 8 | 65536; vm.go.a1 = sb; return vm.go_send_other(ip, at_r + 8, lp, fp, me)
 BLOOD
 H['OP_GETLOC0_SEND0'] = <<'BLOOD'.chomp
 let at_r = sp
-    let recv = vm.sr(lp + vm.cr(ip + 4).to_u64() * 8)
+    let recv = vm.vr(lp + vm.cr(ip + 4).to_u64() * 8)
     let sb = vm.go.sites + vm.cr(ip + 8).to_u64() * 64
     if vm.t64(sb) == vm.epoch.to_u64() | vm.go_cls(recv).to_u64() << 32 {
         let fk = vm.t8(sb + 62)
@@ -416,11 +418,11 @@ let at_r = sp
             NEXT(ip + 24, at_r + 8)
         } else if fk == FK_NATIVE {
             vm.sw(at_r, recv)
-            return vm.go_native(ip, at_r + 8, lp, fp, me, 24 << 8, sb)
+            vm.go.a0 = 24 << 8; vm.go.a1 = sb; return vm.go_native(ip, at_r + 8, lp, fp, me)
         }
     }
     vm.sw(at_r, recv)
-    return vm.go_send_other(ip, at_r + 8, lp, fp, me, 24 << 8 | 65536, sb)
+    vm.go.a0 = 24 << 8 | 65536; vm.go.a1 = sb; return vm.go_send_other(ip, at_r + 8, lp, fp, me)
 BLOOD
 H['OP_SEND_BLK'] = <<'BLOOD'.chomp
 let sb = vm.go.sites + vm.cr(ip + 4).to_u64() * 64
@@ -491,17 +493,21 @@ BLOOD
 H['55'] = <<'BLOOD'.chomp
 let v = vm.sr(sp - 8)
     let w4 = vm.fr(fp + 32)
-    if (w4 >> 32) & (G_MAT | G_ENTRY) != 0 { return vm.go_leave_cold(ip, sp, lp, fp, me, v) }
+    if (w4 >> 32) & (G_MAT | G_ENTRY) != 0 { return vm.go_leave_cold(ip, sp, lp, fp, me) }
     let at = if (w4 >> 32) & G_BLOCK != 0 { lp } else { lp - 8 }
     vm.sw(at, v)
+    // A collection that is due has its turn where the caller goes on, as in the old loop.
+    if vm.heap.born >= vm.heap.limit { return vm.go_poll_at(vm.fr(fp), at + 8, vm.fr(fp - REC + 8), fp - REC, vm.fr(fp - REC + 16)) }
     GO(vm.fr(fp), at + 8, vm.fr(fp - REC + 8), fp - REC, vm.fr(fp - REC + 16))
 BLOOD
 H['OP_LOC_LEAVE'] = <<'BLOOD'.chomp
-let v = vm.sr(lp + vm.cr(ip + 4).to_u64() * 8)
+let v = vm.vr(lp + vm.cr(ip + 4).to_u64() * 8)
     let w4 = vm.fr(fp + 32)
-    if (w4 >> 32) & (G_MAT | G_ENTRY) != 0 { return vm.go_leave_cold(ip, sp, lp, fp, me, v) }
+    if (w4 >> 32) & (G_MAT | G_ENTRY) != 0 { return vm.go_leave_cold(ip, sp, lp, fp, me) }
     let at = if (w4 >> 32) & G_BLOCK != 0 { lp } else { lp - 8 }
     vm.sw(at, v)
+    // A collection that is due has its turn where the caller goes on, as in the old loop.
+    if vm.heap.born >= vm.heap.limit { return vm.go_poll_at(vm.fr(fp), at + 8, vm.fr(fp - REC + 8), fp - REC, vm.fr(fp - REC + 16)) }
     GO(vm.fr(fp), at + 8, vm.fr(fp - REC + 8), fp - REC, vm.fr(fp - REC + 16))
 BLOOD
 H['0'] = <<'BLOOD'.chomp
@@ -523,7 +529,7 @@ let up = vm.fr(fp + 40)
     OUT
 BLOOD
 H['OP_SELF_ARY_AT_LOC'] = <<'BLOOD'.chomp
-let y = vm.sr(lp + vm.cr(ip + 8).to_u64() * 8)
+let y = vm.vr(lp + vm.cr(ip + 8).to_u64() * 8)
     if kind(me) == K_ARRAY && is_int(y) {
         let ai = slot(me)
         let n = vm.arrs[ai].v.len().to_i64()
@@ -534,7 +540,7 @@ let y = vm.sr(lp + vm.cr(ip + 8).to_u64() * 8)
     OUT
 BLOOD
 H['OP_LOC_LT_ARYSIZE_BIF'] = <<'BLOOD'.chomp
-let x = vm.sr(lp + vm.cr(ip + 4).to_u64() * 8)
+let x = vm.vr(lp + vm.cr(ip + 4).to_u64() * 8)
     if is_int(x) && kind(me) == K_ARRAY && vm.fast.bop_flags & BOP_INT_LT != 0 {
         if to_int(x) < vm.arrs[slot(me)].v.len().to_i64() {
             let to = vm.fr(fp + 48) + vm.cr(ip + 8).to_u64() * 4
@@ -554,13 +560,13 @@ let from = vm.sr(sp - 8)
     OUT
 BLOOD
 H['OP_GETLOC0_BU'] = <<'BLOOD'.chomp
-if truthy(vm.sr(lp + vm.cr(ip + 4).to_u64() * 8)) { NEXT(ip + 20, sp) }
+if truthy(vm.vr(lp + vm.cr(ip + 4).to_u64() * 8)) { NEXT(ip + 20, sp) }
     let to = vm.fr(fp + 48) + vm.cr(ip + 8).to_u64() * 4
     if to <= ip && vm.go_tick() { return vm.go_poll_at(ip, sp, lp, fp, me) }
     NEXT(to, sp)
 BLOOD
 H['OP_GETLOC0_BIF'] = <<'BLOOD'.chomp
-if truthy(vm.sr(lp + vm.cr(ip + 4).to_u64() * 8)) {
+if truthy(vm.vr(lp + vm.cr(ip + 4).to_u64() * 8)) {
         let to = vm.fr(fp + 48) + vm.cr(ip + 8).to_u64() * 4
         if to <= ip && vm.go_tick() { return vm.go_poll_at(ip, sp, lp, fp, me) }
         NEXT(to, sp)
@@ -659,7 +665,7 @@ let w4 = vm.fr(fp + 32)
     let level = vm.cr(ip + 8)
     if level == 0 {
         let nl = vm.iseqs[vm.fr(fp + 24) & 4294967295].locals.to_u64() + 2
-        vm.sw(sp, vm.sr(lp + (nl - vm.cr(ip + 4).to_u64()) * 8))
+        vm.sw(sp, vm.vr(lp + (nl - vm.cr(ip + 4).to_u64()) * 8))
         NEXT(ip + 12, sp + 8)
     }
     let up = vm.fr(fp + 40)
@@ -675,7 +681,7 @@ let w4 = vm.fr(fp + 32)
     let level = vm.cr(ip + 8)
     if level == 0 {
         let nl = vm.iseqs[vm.fr(fp + 24) & 4294967295].locals.to_u64() + 2
-        vm.sw(sp, vm.sr(lp + (nl - vm.cr(ip + 4).to_u64()) * 8))
+        vm.sw(sp, vm.vr(lp + (nl - vm.cr(ip + 4).to_u64()) * 8))
         NEXT(ip + 12, sp + 8)
     }
     let up = vm.fr(fp + 40)
@@ -691,7 +697,7 @@ let w4 = vm.fr(fp + 32)
     let level = vm.cr(ip + 8)
     if level == 0 {
         let nl = vm.iseqs[vm.fr(fp + 24) & 4294967295].locals.to_u64() + 2
-        vm.sw(sp, vm.sr(lp + (nl - vm.cr(ip + 4).to_u64()) * 8))
+        vm.sw(sp, vm.vr(lp + (nl - vm.cr(ip + 4).to_u64()) * 8))
         NEXT(ip + 12, sp + 8)
     }
     let up = vm.fr(fp + 40)
@@ -703,17 +709,17 @@ let w4 = vm.fr(fp + 32)
     OUT
 BLOOD
 H['2'] = <<'BLOOD'.chomp
-if vm.cr(ip + 8) == 0 {
+if vm.cr(ip + 8) == 0 && !vm.go_heap(lp) {
         let nl = vm.iseqs[vm.fr(fp + 24) & 4294967295].locals.to_u64() + 2
-        vm.sw(lp + (nl - vm.cr(ip + 4).to_u64()) * 8, vm.sr(sp - 8))
+        vm.vw(lp + (nl - vm.cr(ip + 4).to_u64()) * 8, vm.sr(sp - 8))
         NEXT(ip + 12, sp - 8)
     }
     OUT
 BLOOD
 H['4'] = <<'BLOOD'.chomp
-if vm.cr(ip + 8) == 0 {
+if vm.cr(ip + 8) == 0 && !vm.go_heap(lp) {
         let nl = vm.iseqs[vm.fr(fp + 24) & 4294967295].locals.to_u64() + 2
-        vm.sw(lp + (nl - vm.cr(ip + 4).to_u64()) * 8, vm.sr(sp - 8))
+        vm.vw(lp + (nl - vm.cr(ip + 4).to_u64()) * 8, vm.sr(sp - 8))
         NEXT(ip + 12, sp - 8)
     }
     OUT

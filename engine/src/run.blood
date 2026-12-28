@@ -824,7 +824,11 @@ fn Vm.settle(mut vm: Vm, stop: u64) -> u64 needs { Os } fails { Rb } {
         vm.frames[stop].flags = vm.frames[stop].flags | F_NEST
         vm.native = 0
         vm.heap.floor = vm.heap.held.len()
+        // The run that called the built-in may be in the middle of one instruction for the new loop.
+        let one = vm.go.s.one
+        vm.go.s.one = 0
         let ok = try { vm.run(stop)?; true } catch { Rb { .. } => false }
+        vm.go.s.one = one
         vm.depth = vm.depth - 1
         vm.native = native
         vm.heap.held.truncate(vm.heap.floor)
@@ -2650,9 +2654,10 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
 @overflow(wrap) pub fn Vm.steps(mut vm: Vm, stop: u64) needs { Os } fails { Rb } {
     while vm.frames.len() > stop {
         // The new loop asked for one instruction (`Vm.go_old`), and it has been done.
-        if vm.go.one == 2 { vm.go.one = 0; return }
-        // Between instructions nothing is held by the engine itself.
-        vm.heap.held.truncate(vm.heap.floor)
+        if vm.go.s.one == 2 { vm.go.s.one = 0; return }
+        // Between instructions nothing is held by the engine itself. One instruction done for the new loop is not
+        // such a place: what the instructions before it made may be on its way from the stack into a built-in.
+        if vm.go.s.one == 0 { vm.heap.held.truncate(vm.heap.floor) }
         if vm.heap.born >= vm.heap.limit { vm.collect(); vm.let_go(); if vm.weak.due.len() > 0 { vm.finish()? } }
         let fi = vm.frames.len() - 1
         let f = vm.frames[fi]
@@ -2671,7 +2676,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
             if vm.fast.bop_epoch != vm.epoch { vm.refresh_bops() }
             vm.fast.bop_flags
         }
-        if vm.go.on && vm.go.one == 0 {
+        if vm.go.on && vm.go.s.one == 0 {
             // The new loop takes the frame if it can; what it does not do comes back here with `skip` set.
             if !vm.go.skip && !has_uses && vm.go_can(f) {
                 vm.go_run(fi)?
@@ -2680,9 +2685,9 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
             vm.go.skip = false
         }
         while true {
-            if vm.go.one != 0 {
-                if vm.go.one == 2 { vm.frames[fi].pc = ((ip - cbase_b) >> 2).to_u32(); vm.go.one = 0; return }
-                vm.go.one = 2
+            if vm.go.s.one != 0 {
+                if vm.go.s.one == 2 { vm.frames[fi].pc = ((ip - cbase_b) >> 2).to_u32(); vm.go.s.one = 0; return }
+                vm.go.s.one = 2
             }
             let w01 = std.bytes.load_u64_le(vm.fast.code, ip)
             let op = w01.to_u32()

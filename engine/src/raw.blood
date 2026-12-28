@@ -10,6 +10,28 @@
 /// The reasons below lean on properties of the bytecode (branch targets, operand numbers, stack depth) that our own
 /// compiler gives. Code that comes from outside (Bootsnap's cache, `load_from_binary`, an image) is not checked for
 /// them yet, and until it is the new loop runs only when BOR_GO is set.
+///
+/// What the loader must check once, for every piece of code that did not come from our own compiler in this process,
+/// before the loop may read it without tests (the numbers are those of `operands` in run.blood):
+///   1. Instructions: every word that is run as an instruction is one that `operands` knows, and has all its operand
+///      words inside the code. The code ends in `leave`, and no instruction's operands run past the end.
+///   2. Jump targets (`l` operands, the targets of the catch table, and the entry points of optional arguments) are
+///      the first word of an instruction of the same code.
+///   3. Locals: an index and level operand names a slot that exists: the index is from 3 to the code's locals plus 2
+///      at level 0, and the level is no deeper than the code is nested in.
+///   4. Stack depth: on every path the operand stack never goes below empty and never above the code's `stack`
+///      number, the depth is the same wherever two paths meet, `locals + stack` is within ROOM, and `topn`, `setn`,
+///      `dupn`, `adjuststack`, `opt_reverse`, `newarray`, `newhash`, `concatstrings`, `toregexp` and `expandarray`
+///      take no more than is there. A send takes its receiver and `argc` values (and the keywords the call names,
+///      and the block argument when the flag says so).
+///   5. Numbers of things: a `v` operand is a value of the image, a `y` operand a name of it, a `c` operand a call of
+///      it, an `i` operand a piece of code of it or 0. A call's `argc` and flags are what the instruction's own
+///      stack use above says; its keyword list is inside the image.
+///   6. Catch tables: `from`, `to` and `cont` are instruction starts with from <= to, the stack depth `sp` is no more
+///      than the code's `stack`, and the body is a piece of code of the image or 0.
+///   7. Parameters: lead, optional, rest, post, keyword and block slots lie inside the locals and do not overlap.
+/// Code that fails any of these must not be loaded: the error names the file. `Vm.resolve_code` then writes the
+/// numbers of sites and caches itself, so those need no check.
 namespace rb
 
 /// One frame record: where the caller goes on, the frame's locals, self, code and scope, method (or the frame a block
@@ -35,14 +57,15 @@ pub struct GoStrand {
     /// The run that is going on: its first record, that frame's place among the interpreter's frames, and the
     /// highest record that has an interpreter frame.
     entry_fp: u64 = 0, entry_fi: u64 = 0, mat_fp: u64 = 0,
+    /// The old loop is to run one instruction and return: 1 before it, 2 after. It belongs to the run that asked:
+    /// a run that a built-in starts meanwhile has its own (`Vm.settle`).
+    one: u8 = 0,
 }
 
 pub struct Go {
     on: bool = false,
     /// The old loop must run the frame on top although the new one could.
     skip: bool = false,
-    /// The old loop is to run one instruction and return: 1 before it, 2 after.
-    one: u8 = 0,
     log: bool = false,
     /// Bases and ends of the value stack, the code, the call sites and the literals, and what they were taken at.
     st: u64 = 0, st_lim: u64 = 0, code: u64 = 0, code_lim: u64 = 0, sites: u64 = 0, sites_lim: u64 = 0, lits: u64 = 0, lits_lim: u64 = 0,
@@ -53,6 +76,8 @@ pub struct Go {
     s: GoStrand = GoStrand { },
     /// Where the loop goes on, in builds whose calls of the next instruction are not jumps (see loop.rb).
     t_ip: u64 = 0, t_sp: u64 = 0, t_lp: u64 = 0, t_fp: u64 = 0, t_me: u64 = 0,
+    /// What a function of the loop hands to one that is out of line, beyond the six arguments.
+    a0: u64 = 0, a1: u64 = 0,
     /// Counts: runs, interpreter frames made, and hand-overs to the old loop by instruction.
     runs: u64 = 0, mats: u64 = 0, outs: Vec<u64> = [],
 }
@@ -66,6 +91,18 @@ pub struct Go {
 }
 @inline(always) @overflow(wrap) pub fn Vm.sw(vm: Vm, at: u64, v: u64) needs { std.Unsafe } {
     if RAW_CHECK { assert at >= vm.go.st && at + 8 <= vm.go.st_lim && at & 7 == 0 }
+    std.ffi.store<u64>(at, v)
+}
+
+/// A frame's locals: on the value stack as above, or, when they have moved to the heap, in the environment's own
+/// buffer, whose address `Vm.go_lp` took and which holds exactly the code's locals. An index is in range because it
+/// is an operand counted against that code's locals. Only the stack's part can be tested here.
+@inline(always) @overflow(wrap) pub fn Vm.vr(vm: Vm, at: u64) -> u64 needs { std.Unsafe } {
+    if RAW_CHECK { assert at & 7 == 0 && at > 4096 && (at < vm.go.st || at + 8 > vm.go.st_lim || at >= vm.go.st) }
+    std.ffi.load<u64>(at)
+}
+@inline(always) @overflow(wrap) pub fn Vm.vw(vm: Vm, at: u64, v: u64) needs { std.Unsafe } {
+    if RAW_CHECK { assert at & 7 == 0 && at >= vm.go.st && at + 8 <= vm.go.st_lim }
     std.ffi.store<u64>(at, v)
 }
 
