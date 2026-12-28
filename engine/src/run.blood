@@ -2041,6 +2041,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
 
 /// Out-of-line `OP_SEND_BLK` slow handler using resolved `m`. Returns 0 = continue, 1 = break, 2 = entered fi+1.
 @inline(never) fn Vm.send_blk_mf(mut vm: Vm, fi: u64, si: u64, argc: u64, at_r: u64, m: u32, blk_i: u32, next_pc: u32, serial: u64, old_env: u64) -> u8 needs { Os } fails { Rb } {
+    if vm.go.log { std.sys.Stdio.eprintln("blk! other ${vm.syms[vm.sites[si].mid.to_u64()]} method $m had-env ${old_env != NIL}") }
     if m != 0 {
         let mu = m.to_u64()
         let mf = if mu < vm.fast.mfast.len() && vm.fast.mfast[mu].epoch == vm.epoch { vm.fast.mfast[mu] } else { vm.method_resolve_fast(m) }
@@ -4379,6 +4380,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                             let bs_p1 = vm.iseq_at[(blk_i - 1).to_u64()]
                             let no_cap = bslot == 0 && vm.iseqs[cs.to_u64()].no_capture
                             let skip_env = no_cap && bs_p1 != 0 && vm.iseqs[bs_p1.to_u64() - 1].no_outer
+                            if vm.go.log { std.sys.Stdio.eprintln("blk! ruby ${vm.syms[vm.sites[si].mid.to_u64()]} takes-block-as-value ${!no_cap} block-reads-outside ${!(bs_p1 != 0 && vm.iseqs[bs_p1.to_u64() - 1].no_outer)} had-env $has_env") }
                             let fe: u64 = if skip_env { NIL } else {
                                 let e_use = if has_env { f.env } else {
                                     let e_new = vm.ensure_env(fi)
@@ -4423,6 +4425,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                                 ip = ip + 12; continue
                             }
                         } else if fk == FK_NATIVE {
+                            if vm.go.log { let bq = vm.iseq_at[(blk_i - 1).to_u64()]; std.sys.Stdio.eprintln("blk! builtin ${vm.syms[vm.sites[si].mid.to_u64()]} block-reads-outside ${!(bq != 0 && vm.iseqs[bq.to_u64() - 1].no_outer)} had-env $has_env") }
                             let fe = if has_env { f.env } else {
                                 let e_new = vm.ensure_env(fi)
                                 f.env = e_new; has_env = true; env = slot(e_new)
