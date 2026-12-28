@@ -908,7 +908,7 @@ fn Vm.separator(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 /// `$/`, or UNDEF when it is as it was at the start.
 fn Vm.line_break(mut vm: Vm) -> u64 needs { Os } fails { Rb } {
     let id = if vm.fast.op_g_slash != 0 { vm.fast.op_g_slash } else { vm.intern("$$/") }
-    let v = vm.global_get(id)?
+    let v = if vm.strands.outside { vm.global_plain("$/") } else { vm.global_get(id)? }
     if kind(v) == K_STR && vm.strs[slot(v)].b.len() == 1 && vm.strs[slot(v)].b[0] == 10 { UNDEF } else { v }
 }
 /// rb: String#chomp/-1
@@ -961,7 +961,7 @@ fn Vm.split(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let how: u64 = 1
     if sep == NIL {
         let id = if vm.fast.op_g_semi != 0 { vm.fast.op_g_semi } else { vm.intern("$$;") }
-        sep = vm.global_get(id)?
+        sep = if vm.strands.outside { vm.global_plain("$$;") } else { vm.global_get(id)? }
         if sep == NIL { how = 0 }
     }
     if how != 0 && kind(sep) != K_REGEXP {
@@ -1147,7 +1147,7 @@ fn str_lines(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let n = vm.strs[slot(v)].b.len()
     let e = vm.strs[slot(v)].enc
     let slash = if vm.fast.op_g_slash != 0 { vm.fast.op_g_slash } else { vm.intern("$$/") }
-    let usual = !enc_ascii(e) && vm.global_get(slash)? == rs && vm.line_break()? == UNDEF
+    let usual = !enc_ascii(e) && (if vm.strands.outside { vm.global_plain("$/") } else { vm.global_get(slash)? }) == rs && vm.line_break()? == UNDEF
     if !usual { e = vm.enc_same(v, rs)? }
     let ends = vm.strs[slot(rs)].b.len() == enc_min(e) && before_char(vm.strs[slot(rs)].b, e, enc_min(e), 0, 10) == 0
     let mark = rs
