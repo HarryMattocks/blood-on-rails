@@ -2941,7 +2941,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                 },
                 57 => {
                     let tip = cbase_b + a.to_u64() * 4
-                    if tip < ip {
+                    if tip <= ip {
                         if vm.strands.beat > 1 { vm.strands.beat = vm.strands.beat - 1 }
                         if vm.strands.beat <= 1 || vm.heap.born >= vm.heap.limit || vm.heap.held.len() > vm.heap.floor + 4096 { vm.frames[fi].pc = a; break }
                     }
@@ -2950,15 +2950,33 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                 58 => {
                     if truthy(vm.pop()) {
                         let tip = cbase_b + a.to_u64() * 4
-                        if tip < ip {
+                        if tip <= ip {
                             if vm.strands.beat > 1 { vm.strands.beat = vm.strands.beat - 1 }
                             if vm.strands.beat <= 1 || vm.heap.born >= vm.heap.limit || vm.heap.held.len() > vm.heap.floor + 4096 { vm.frames[fi].pc = a; break }
                         }
                         ip = tip
                     } else { ip = ip + 8 }
                 },
-                59 => { ip = if truthy(vm.pop()) { ip + 8 } else { cbase_b + a.to_u64() * 4 } },
-                60 => { ip = if vm.pop() == NIL { cbase_b + a.to_u64() * 4 } else { ip + 8 } },
+                59 => {
+                    if truthy(vm.pop()) { ip = ip + 8 } else {
+                        let tip = cbase_b + a.to_u64() * 4
+                        if tip <= ip {
+                            if vm.strands.beat > 1 { vm.strands.beat = vm.strands.beat - 1 }
+                            if vm.strands.beat <= 1 || vm.heap.born >= vm.heap.limit || vm.heap.held.len() > vm.heap.floor + 4096 { vm.frames[fi].pc = a; break }
+                        }
+                        ip = tip
+                    }
+                },
+                60 => {
+                    if vm.pop() == NIL {
+                        let tip = cbase_b + a.to_u64() * 4
+                        if tip <= ip {
+                            if vm.strands.beat > 1 { vm.strands.beat = vm.strands.beat - 1 }
+                            if vm.strands.beat <= 1 || vm.heap.born >= vm.heap.limit || vm.heap.held.len() > vm.heap.floor + 4096 { vm.frames[fi].pc = a; break }
+                        }
+                        ip = tip
+                    } else { ip = ip + 8 }
+                },
                 OP_PLUS => {
                     let top = vm.st.len() - 1
                     let x = vm.st[top - 1]
@@ -3375,7 +3393,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                         if take_jump {
                             let target = std.bytes.load_u32_le(vm.fast.code, ip + 8)
                             let tip = cbase_b + target.to_u64() * 4
-                            if tip < ip {
+                            if tip <= ip {
                                 if vm.strands.beat > 1 { vm.strands.beat = vm.strands.beat - 1 }
                                 if vm.strands.beat <= 1 || vm.heap.born >= vm.heap.limit || vm.heap.held.len() > vm.heap.floor + 4096 { vm.frames[fi].pc = target; break }
                             }
@@ -3413,7 +3431,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                         if take_jump {
                             let target = std.bytes.load_u32_le(vm.fast.code, ip + 8)
                             let tip = cbase_b + target.to_u64() * 4
-                            if tip < ip {
+                            if tip <= ip {
                                 if vm.strands.beat > 1 { vm.strands.beat = vm.strands.beat - 1 }
                                 if vm.strands.beat <= 1 || vm.heap.born >= vm.heap.limit || vm.heap.held.len() > vm.heap.floor + 4096 { vm.frames[fi].pc = target; break }
                             }
@@ -3506,7 +3524,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                     if is_int(x) && is_int(y) && bops & BOP_INT_LT != 0 {
                         if x.to_i64() < y.to_i64() {
                             let tip = cbase_b + target.to_u64() * 4
-                            if tip < ip {
+                            if tip <= ip {
                                 if vm.strands.beat > 1 { vm.strands.beat = vm.strands.beat - 1 }
                                 if vm.strands.beat <= 1 || vm.heap.born >= vm.heap.limit || vm.heap.held.len() > vm.heap.floor + 4096 { vm.frames[fi].pc = target; break }
                             }
@@ -3575,7 +3593,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                         if x.to_i64() < y.to_i64() {
                             let target = std.bytes.load_u32_le(vm.fast.code, ip + 8)
                             let tip = cbase_b + target.to_u64() * 4
-                            if tip < ip {
+                            if tip <= ip {
                                 if vm.strands.beat > 1 { vm.strands.beat = vm.strands.beat - 1 }
                                 if vm.strands.beat <= 1 || vm.heap.born >= vm.heap.limit || vm.heap.held.len() > vm.heap.floor + 4096 { vm.frames[fi].pc = target; break }
                             }
@@ -3941,7 +3959,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                     if truthy(v) {
                         let target = std.bytes.load_u32_le(vm.fast.code, ip + 8)
                         let tip = cbase_b + target.to_u64() * 4
-                        if tip < ip {
+                        if tip <= ip {
                             if vm.strands.beat > 1 { vm.strands.beat = vm.strands.beat - 1 }
                             if vm.strands.beat <= 1 || vm.heap.born >= vm.heap.limit || vm.heap.held.len() > vm.heap.floor + 4096 { vm.frames[fi].pc = target; break }
                         }
@@ -4113,7 +4131,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                             if take_jump {
                                 let target = std.bytes.load_u32_le(vm.fast.code, ip + 8)
                                 let tip = cbase_b + target.to_u64() * 4
-                                if tip < ip {
+                                if tip <= ip {
                                     if vm.strands.beat > 1 { vm.strands.beat = vm.strands.beat - 1 }
                                     if vm.strands.beat <= 1 || vm.heap.born >= vm.heap.limit || vm.heap.held.len() > vm.heap.floor + 4096 { vm.frames[fi].pc = target; break }
                                 }
@@ -4595,7 +4613,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                         if x.to_i64() < y.to_i64() {
                             let target = std.bytes.load_u32_le(vm.fast.code, ip + 8)
                             let tip = cbase_b + target.to_u64() * 4
-                            if tip < ip {
+                            if tip <= ip {
                                 if vm.strands.beat > 1 { vm.strands.beat = vm.strands.beat - 1 }
                                 if vm.strands.beat <= 1 || vm.heap.born >= vm.heap.limit || vm.heap.held.len() > vm.heap.floor + 4096 { vm.frames[fi].pc = target; break }
                             }
@@ -4617,7 +4635,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                         if to_int(x) < n {
                             let target = std.bytes.load_u32_le(vm.fast.code, ip + 8)
                             let tip = cbase_b + target.to_u64() * 4
-                            if tip < ip {
+                            if tip <= ip {
                                 if vm.strands.beat > 1 { vm.strands.beat = vm.strands.beat - 1 }
                                 if vm.strands.beat <= 1 || vm.heap.born >= vm.heap.limit || vm.heap.held.len() > vm.heap.floor + 4096 { vm.frames[fi].pc = target; break }
                             }

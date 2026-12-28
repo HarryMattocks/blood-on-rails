@@ -1178,7 +1178,7 @@ fn Vm.specialize_code(mut vm: Vm, mut code: Vec<u32>, locals: u32, opts: [u32], 
             }
             // 10 words: getloc0 + putobject + OP_LT + branchif/branchunless  (`while i < N` / `n < 2 ?`)
             if pc + 10 <= n && !targets[pc + 3] && !targets[pc + 5] && !targets[pc + 8]
-                && code[pc + 3] == 18 && code[pc + 5] == OP_LT && (code[pc + 8] == 58 || code[pc + 8] == 59) {
+                && code[pc + 3] == 18 && code[pc + 5] == OP_LT && (code[pc + 8] == 58 || code[pc + 8] == 59 && code[pc + 9].to_u64() > pc) {
                 code[pc] = if code[pc + 8] == 58 { OP_LOC_LT_LIT_BIF } else { OP_LOC_LT_LIT_BU }
                 code[pc + 2] = code[pc + 9]
                 pc = pc + 10; continue
@@ -1220,7 +1220,9 @@ fn Vm.specialize_code(mut vm: Vm, mut code: Vec<u32>, locals: u32, opts: [u32], 
                 pc = pc + 6; continue
             }
             // 5 words: getloc0 + branchunless / branchif (`if x` / `unless x`)
-            if pc + 5 <= n && !targets[pc + 3] && (code[pc + 3] == 59 || code[pc + 3] == 58) {
+            // Not to jump back with, which has to let others have their turn: the instructions put together here that jump
+            // unless something is so do not look.
+            if pc + 5 <= n && !targets[pc + 3] && (code[pc + 3] == 59 && code[pc + 4].to_u64() > pc || code[pc + 3] == 58) {
                 code[pc] = if code[pc + 3] == 59 { OP_GETLOC0_BU } else { OP_GETLOC0_BIF }
                 code[pc + 2] = code[pc + 4]
                 pc = pc + 5; continue
@@ -1239,13 +1241,13 @@ fn Vm.specialize_code(mut vm: Vm, mut code: Vec<u32>, locals: u32, opts: [u32], 
             }
             // 6 words: getivar + dup + branchif + pop (`@x ||= ...`)
             if pc + 6 <= n && !targets[pc + 2] && !targets[pc + 3] && !targets[pc + 5]
-                && code[pc + 2] == 36 && code[pc + 3] == 58 && code[pc + 5] == 35 {
+                && code[pc + 2] == 36 && code[pc + 3] == 58 && code[pc + 5] == 35 && code[pc + 4].to_u64() > pc {
                 code[pc] = OP_GETIVAR_DUP_BIF
                 code[pc + 2] = code[pc + 4]
                 pc = pc + 6; continue
             }
             // 4 words: getivar + branchunless (`if @x`)
-            if pc + 4 <= n && !targets[pc + 2] && code[pc + 2] == 59 {
+            if pc + 4 <= n && !targets[pc + 2] && code[pc + 2] == 59 && code[pc + 3].to_u64() > pc {
                 code[pc] = OP_GETIVAR_BU
                 code[pc + 2] = code[pc + 3]
                 pc = pc + 4; continue
@@ -1417,17 +1419,17 @@ fn Vm.specialize_code(mut vm: Vm, mut code: Vec<u32>, locals: u32, opts: [u32], 
             // 5 words: putstring + OP_LTLT  (`buf << "literal"`)
             code[pc] = OP_LTLT_STR
             pc = pc + 5; continue
-        } else if op == OP_LT && pc + 5 <= n && !targets[pc + 3] && (code[pc + 3] == 58 || code[pc + 3] == 59) {
+        } else if op == OP_LT && pc + 5 <= n && !targets[pc + 3] && (code[pc + 3] == 58 || code[pc + 3] == 59 && code[pc + 4].to_u64() > pc) {
             // 5 words: OP_LT + branchif/branchunless  (`while i < self`)
             code[pc] = if code[pc + 3] == 58 { OP_LT_BIF } else { OP_LT_BU }
             code[pc + 2] = code[pc + 4]
             pc = pc + 5; continue
-        } else if op == OP_EQ && pc + 5 <= n && !targets[pc + 3] && code[pc + 3] == 59 {
+        } else if op == OP_EQ && pc + 5 <= n && !targets[pc + 3] && code[pc + 3] == 59 && code[pc + 4].to_u64() > pc {
             // 5 words: OP_EQ + branchunless (`if x == y`)
             code[pc] = OP_EQ_BU
             code[pc + 2] = code[pc + 4]
             pc = pc + 5; continue
-        } else if op == OP_NEQ && pc + 5 <= n && !targets[pc + 3] && code[pc + 3] == 59 {
+        } else if op == OP_NEQ && pc + 5 <= n && !targets[pc + 3] && code[pc + 3] == 59 && code[pc + 4].to_u64() > pc {
             // 5 words: OP_NEQ + branchunless (`if x != y`)
             code[pc] = OP_NEQ_BU
             code[pc + 2] = code[pc + 4]
@@ -1442,7 +1444,7 @@ fn Vm.specialize_code(mut vm: Vm, mut code: Vec<u32>, locals: u32, opts: [u32], 
             code[pc] = if code[pc + 3] == 59 { OP_EMPTY_BU } else { OP_EMPTY_BIF }
             code[pc + 2] = code[pc + 4]
             pc = pc + 5; continue
-        } else if op == OP_NOT && pc + 5 <= n && !targets[pc + 3] && code[pc + 3] == 59 {
+        } else if op == OP_NOT && pc + 5 <= n && !targets[pc + 3] && code[pc + 3] == 59 && code[pc + 4].to_u64() > pc {
             // 5 words: OP_NOT + branchunless (`if !x`)
             code[pc] = OP_NOT_BU
             code[pc + 2] = code[pc + 4]
