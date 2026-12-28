@@ -9,8 +9,11 @@ Adversarial differential tester comparing CRuby 3.3.14, the engine's old loop (`
 - `gen_batch.rb` — generates length-prefixed batches mixing `FuzzGen` and `SeedPool` programs in a single Ruby start.
 - `batch_worker.rb` — runs hundreds of programs per process start inside isolated `Module.new` scopes (`mod.extend(mod)`), capturing stdout, exceptions, normalized backtraces, and process RSS.
 - `run.py` — orchestrator: generates batches + solo destructive tests, runs them across all targets (with periodic `BOR_GC_LIMIT=500` / `BOR_GC_VERIFY=1`), watches crashes, >10 s hangs, and RSS growth, confirms every diff standalone, and automatically delta-debug shrinks failures to minimal reproducers.
+- `soak.rb` — per-feature memory soak running 27 language/runtime categories alone in a loop (default `N=2000`, `GC.start` + RSS every 500) on both CRuby and Blood-on-Rails, printing a comparison table.
 
 ## Usage
+
+Differential fuzzer:
 
 ```sh
 python3 engine/fuzz/run.py \
@@ -20,4 +23,13 @@ python3 engine/fuzz/run.py \
   --out-dir ~/.local/share/bor/out-neon/fuzz_runs \
   --target 200000 \
   --batch-size 200
+```
+
+Per-feature memory soak:
+
+```sh
+ruby engine/fuzz/soak.rb \
+  --cruby ~/.local/share/mise/installs/ruby/3.3.14/bin/ruby \
+  --engine ~/.local/share/bor/out-neon/fuzz_release/bin/ruby \
+  --n 2000
 ```
