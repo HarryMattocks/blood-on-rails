@@ -11,6 +11,7 @@ const A_FCALL: u32 = 4
 const A_VCALL: u32 = 8
 const A_KW: u32 = 32
 const A_KWSPLAT: u32 = 64
+const A_TAIL: u32 = 128
 const A_ZSUPER: u32 = 512
 
 @inline pub fn Vm.push(mut vm: Vm, v: u64) { vm.st.push(v) }
@@ -33,7 +34,9 @@ const A_ZSUPER: u32 = 512
     s.own = std.text.from_utf8_lossy(vm.im.text(s.path)) == "<engine>"
     vm.resolve_code(mut s.code)
     vm.classify_iseq(mut s)
-    if vm.fast.ready { vm.specialize_iseq(mut s) }
+    let tails = false
+    for (from, to) in vm.evals.tails { if i >= from && i < to { tails = true } }
+    if tails { vm.mark_tails(s) } else if vm.fast.ready { vm.specialize_iseq(mut s) }
     // A plain `leave` that tracing returns with, and the operand every instruction is read with.
     s.code.push(55)
     s.code.push(0)
@@ -48,6 +51,47 @@ const A_ZSUPER: u32 = 512
     if vm.evals.tracing.marked != 0 { vm.mark_code(vm.iseqs.len() - 1, i) }
     vm.iseq_at[i.to_u64()] = vm.iseqs.len().to_u32()
     vm.iseqs.len().to_u32() - 1
+}
+
+/// Mark the calls that are the last thing a method or block does, outside anything it catches, as `iseq_peephole_optimize` does.
+fn Vm.mark_tails(mut vm: Vm, s: Iseq) {
+    if s.kind.to_u64() != T_METHOD && s.kind.to_u64() != T_BLOCK { return }
+    let pc: u64 = 0
+    while pc < s.code.len() {
+        let op = s.code[pc]
+        let next = pc + 1 + operands(op).len()
+        if (op == 51 || op == 53) && s.code[pc + 2] == 0 {
+            let at = next
+            while at < s.code.len() && s.code[at] == 57 { at = s.code[at + 1].to_u64() }
+            let caught = false
+            for c in s.catches { if c.kind <= 1 && c.from.to_u64() < next && next <= c.to.to_u64() { caught = true } }
+            if at < s.code.len() && s.code[at] == 55 && !caught {
+                let si = s.code[pc + 1].to_u64()
+                vm.sites[si].flags = vm.sites[si].flags | A_TAIL
+            }
+        }
+        pc = next
+    }
+}
+/// The frame at `fi` did a call as its last act: what it called takes its place.
+@inline(never) fn Vm.tail_frame(mut vm: Vm, fi: u64, serial: u64) {
+    if vm.frames.len() != fi + 2 { return }
+    let f = vm.frames[fi]
+    let g = vm.frames[fi + 1]
+    if f.serial != serial || f.flags & (F_NEW | F_HANDLER) != 0 || g.flags & F_NEW != 0 || vm.iseqs[g.iseq.to_u64()].own { return }
+    let to = (f.base - f.drop).to_u64()
+    let from = (g.base - g.drop).to_u64()
+    for i in from..vm.st.len() { vm.st[to + i - from] = vm.st[i] }
+    vm.st.truncate(vm.st.len() - (from - to))
+    let by = (from - to).to_u32()
+    vm.frames[fi + 1].base = g.base - by
+    if g.ep != 0 { vm.frames[fi + 1].ep = g.ep - by }
+    vm.frames[fi + 1].flags = g.flags | f.flags & F_NEST
+    vm.frames[fi + 1].via = f.via
+    let g2 = vm.frames[fi + 1]
+    vm.frames[fi] = g2
+    vm.frames.truncate(fi + 1)
+    if f.env != NIL { vm.env_done(f.env) }
 }
 
 /// Give code its names, calls and caches in place of the image's numbers.
@@ -2717,6 +2761,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                     }
                     vm.frames[fi].pc = next_pc.to_u32()
                     vm.call_site(si, blk_i, 0)?
+                    if vm.sites[si].flags & A_TAIL != 0 { vm.tail_frame(fi, f.serial); break }
                     if vm.frames.len() != fi + 1 || vm.frames[fi].serial != f.serial || vm.frames[fi].env != f.env { break }
                     if vm.fast.bop_epoch != vm.epoch || vm.frames[fi].cref != f.cref { f.cref = vm.frames[fi].cref; bops = vm.bops_for(f.cref) }
                     ip = ip + 12
@@ -2753,6 +2798,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                     }
                     vm.frames[fi].pc = next_pc.to_u32()
                     vm.call_site(si, blk_i, 1)?
+                    if vm.sites[si].flags & A_TAIL != 0 { vm.tail_frame(fi, f.serial) }
                     break
                 },
                 54 => {

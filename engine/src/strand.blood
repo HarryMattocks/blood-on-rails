@@ -233,7 +233,14 @@ fn Vm.taken(mut vm: Vm) -> u64 needs { Os } fails { Rb } {
     vm.strands.all[m].pass = NIL
     vm.strands.all[m].how = GIVE
     vm.hold_on(v)
-    if how == RAISE { return vm.raise_value(v)? }
+    if how == RAISE {
+        // A TracePoint hears of the switch before the error.
+        if vm.evals.tracing.wanted & 4096 != 0 {
+            let id = vm.intern("__switched")
+            let _ = vm.call(cls_val(vm.class_named("Fiber")), id, [], NIL)?
+        }
+        return vm.raise_value(v)?
+    }
     if how == KILL { vm.now = Pending { kind: .Kill, val: NIL, target: 0, iseq: 0 }; fail Rb { n: 0 } }
     if how == DROP {
         vm.strands.all[m].pass = v

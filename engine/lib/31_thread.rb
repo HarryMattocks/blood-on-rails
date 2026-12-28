@@ -104,7 +104,10 @@ class Thread
     def each_caller_location(...)
       raise LocalJumpError, "no block given" unless block_given?
 
-      caller_locations(1).each(...)
+      # An enumerator over this is a caller too.
+      if (by = Thread.__called_by) then Thread::Backtrace.__locations([by, *__trace]).each(...)
+      else caller_locations(1)&.each(...)
+      end
       nil
     end
   end
@@ -261,6 +264,7 @@ class Thread
     Thread.main.raise(e) if @abort_on_exception || Thread.abort_on_exception || $DEBUG
   ensure
     TracePoint.__event(2048, self, nil)
+    @__trace_funcs&.each(&:disable)
     @__done = true
     Thread.__wake_one(@__joiners) until @__joiners.nil? || @__joiners.empty?
     @__mutexes&.each_key { |m| m.__let_go(self) }

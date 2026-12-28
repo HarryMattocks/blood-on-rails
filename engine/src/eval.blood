@@ -23,6 +23,8 @@ pub struct Evals {
     looking: bool,
     /// The latest frame that was started for text in a binding, and that binding.
     bound: (u64, u64),
+    /// Code compiled with tailcall_optimization, as ranges of numbers in the image.
+    tails: Vec<(u32, u32)> = [],
     /// What Coverage counts.
     cover: Counting,
     /// Where objects were made, for objspace.
@@ -113,6 +115,7 @@ pub fn Vm.compile_job(mut vm: Vm, src: u64, path: u64, move job: Job) -> u32 nee
     let evaluated = job.kind == T_EVAL
     let job_kind = job.kind
     let n = vm.evals.past.len().to_u32()
+    if job.bits & 4 != 0 { vm.evals.tails.push((first.to_u32(), vm.im.iseqs.len().to_u32())) }
     vm.evals.past.push(Past { job: move job, first: first.to_u32(), count: (vm.im.iseqs.len() - first).to_u32(), skip: 0, lost: false, cautions: cautions.clone() })
     if !once {
         let same = vm.evals.at.lookup(key) ?? []
@@ -208,7 +211,12 @@ pub fn Vm.refuse(mut vm: Vm, move c: Comp, move patterns: Vec<u8>, enc: u8, path
         vm.hold(text)
         let to = cls_val(vm.class_named("RubyVM::FrozenCore"))
         let id = vm.intern("__complaint")
-        let better = vm.call(to, id, [text, path, int(first)], NIL)?
+        // What it loads for that is nobody's business.
+        let watching = vm.evals.tracing.wanted
+        vm.evals.tracing.wanted = 0
+        let better = try { vm.call(to, id, [text, path, int(first)], NIL)? } catch { Rb { .. } => UNDEF }
+        vm.evals.tracing.wanted = watching
+        if better == UNDEF { fail Rb { n: 0 } }
         if kind(better) == K_STR { said = vm.strs[slot(better)].b.clone() }
     }
     let e = vm.obj_new(vm.class_named(class))

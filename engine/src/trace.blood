@@ -44,6 +44,36 @@ fn Vm.note_builtin_each(vm: Vm, m: u32, me: u64, mut out: Vec<u64>) {
     vm.note_builtin(m, mut out)
 }
 
+/// An entry even when it is the same as the one before it, which is another call.
+fn Vm.note_again(vm: Vm, m: u32, mut out: Vec<u64>) {
+    let n = out.len()
+    vm.note_builtin(m, mut out)
+    if out.len() == n && n > 0 && out[n - 1] == at_builtin(m) { out.push(at_builtin(m)) }
+}
+fn Vm.is_enumerator(mut vm: Vm, v: u64) -> bool {
+    if kind(v) != K_OBJECT { return false }
+    vm.real_class(v) == vm.class_named("Enumerator")
+}
+/// What an enumerator goes through to get its values, innermost first. False when a method of the program gives them.
+fn Vm.note_enumerator(mut vm: Vm, e: u64, deep: u32, mut out: Vec<u64>) -> bool {
+    let at_object = vm.intern("@__object")
+    let at_name = vm.intern("@__name")
+    let of = vm.iv_get(e, at_object)
+    let name = vm.iv_get(e, at_name)
+    if of == UNDEF || kind(name) != K_SYM || deep > 20 { return false }
+    let m = vm.find(vm.class_of(of), slot(name).to_u32(), 0)
+    if m == 0 || !vm.is_builtin(m) { return false }
+    let below = vm.is_enumerator(of)
+    if below && !vm.note_enumerator(of, deep + 1, mut out) { return false }
+    if vm.methods[m.to_u64()].owner == vm.c.enumerable {
+        let each = vm.find(vm.class_of(of), vm.n.each, 0)
+        if each == 0 || !vm.is_builtin(each) { return false }
+        vm.note_again(each, mut out)
+    }
+    vm.note_again(m, mut out)
+    true
+}
+
 /// The running frames, innermost first. `quiet` leaves out the built-in that asks.
 pub fn Vm.trace_now(mut vm: Vm, quiet: bool) -> u64 {
     let out: Vec<u64> = []
@@ -58,7 +88,12 @@ pub fn Vm.trace_now(mut vm: Vm, quiet: bool) -> u64 {
             // A run of the engine's own Ruby stands for the one built-in the program called.
             let j = i
             while j > 0 && vm.iseqs[vm.frames[j - 1].iseq.to_u64()].own { j = j - 1 }
-            if !(first && quiet) {
+            let base = vm.frames[j]
+            if !first && base.meth != 0 && vm.is_enumerator(base.me) && vm.note_enumerator(base.me, 0, mut out) {
+                // Its own `each` stands between, unless it is a method that Enumerator has itself.
+                if vm.methods[base.meth.to_u64()].owner == vm.c.enumerable { let e = vm.find(vm.class_of(base.me), vm.n.each, 0); vm.note_builtin(e, mut out) }
+                vm.note_again(base.meth, mut out)
+            } else if !(first && quiet) {
                 let k = i
                 while k > j {
                     let x = vm.frames[k]
@@ -153,6 +188,11 @@ fn trace_places(mut vm: Vm, a: Args) -> u64 {
                     path = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s.to_u64()].path))
                     line = vm.line_of(s, (x >> 1 & 16777215).to_u32())
                     filed = vm.iseqs[s.to_u64()].flags & 8 == 0
+                } else {
+                    // The first thing of a fiber: it has the file of what it calls, and no line.
+                    k = i
+                    while k > 0 && to_int(raw[k]) & 1 == 1 { k = k - 1 }
+                    if to_int(raw[k]) & 1 == 0 { path = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[(to_int(raw[k]) >> 25).to_u64()].path)) }
                 }
             } else { filed = false }
         } else {
@@ -188,6 +228,14 @@ pub fn Vm.inner_place(vm: Vm, d: Method, name: str) -> (str, u32) {
     ("", 0)
 }
 
+/// The built-in that the asking one was called by, when that is another of the library's own.
+/// rb: Thread.__called_by/0
+fn trace_called_by(mut vm: Vm, a: Args) -> u64 {
+    let i = vm.frames.len() - 1
+    let me = vm.frames[i].meth
+    while i > 0 && vm.iseqs[vm.frames[i - 1].iseq.to_u64()].own { i = i - 1 }
+    if vm.frames[i].meth == me || vm.frames[i].meth == 0 || is_own_name(vm.syms[vm.methods[vm.frames[i].meth.to_u64()].name.to_u64()]) || vm.methods[vm.frames[i].meth.to_u64()].name == vm.n.each { NIL } else { at_builtin(vm.frames[i].meth) }
+}
 /// rb: Kernel#__trace/0
 fn k_trace(mut vm: Vm, a: Args) -> u64 { vm.trace_now(true) }
 

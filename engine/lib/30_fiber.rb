@@ -70,7 +70,7 @@ class Fiber
   rescue Exception => e
     done = true
     # A fork in here made this the first fiber of a child.
-    equal?(@__thread.__first_fiber) ? __end_child(e) : __raise(e)
+    equal?(@__thread.__first_fiber) ? __end_child(e) : __raise_on(e)
   ensure
     @__status = :terminated
     # What ends the thread in here goes on in the fiber that comes next.
@@ -90,6 +90,8 @@ class Fiber
     to.__status = :resumed
     to.__id
   end
+
+  def self.__switched = TracePoint.__event(4096, Thread.current, nil)
 
   def self.__pass(args, opts)
     args << opts unless opts.empty?
@@ -117,10 +119,9 @@ class Fiber
     begin
       out = Fiber.__switch(@__id, value, how)
     rescue Exception => e
-      TracePoint.__event(4096, Thread.current, nil)
       out = from.__last = e
       Fiber.__end if from.__killed
-      __raise(e.exception)
+      __raise_on(e.exception)
     ensure
       from.__status = :resumed
     end

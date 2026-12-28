@@ -64,7 +64,7 @@ fn class_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn class_new_obj(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let cls = slot(vm.st[a.at]).to_u32()
     let c = cls.to_u64()
-    if vm.classes[c].new_epoch == vm.epoch && vm.classes[c].new_init != 0 {
+    if vm.classes[c].new_epoch == vm.epoch && vm.classes[c].new_init != 0 && vm.evals.tracing.wanted == 0 {
         let v = vm.obj_new(cls)
         vm.st[a.at] = v
         let kw = vm.take_kw(a.at + 1)
@@ -85,6 +85,7 @@ fn class_new_obj(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         vm.classes[c].new_kind = 0
         vm.classes[c].new_epoch = vm.epoch
     }
+    if vm.evals.tracing.wanted & (EV_C_CALL | EV_C_RETURN) != 0 && m != 0 { vm.trace_made(m, v)? }
     // A class may have no initialize any more.
     if m == 0 { let args = vm.st[a.at + 1..vm.st.len()].to_vec(); let _ = vm.no_method(v, vm.n.initialize, 0, false, args)?; return v }
     vm.apply(m, a.at, vm.st.len() - a.at - 1, kw, a.blk, F_NEW)?
@@ -1071,7 +1072,7 @@ fn mod_remove(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         vm.may_change(c.to_u32())?
         if vm.is_vital(id) || id == vm.n.initialize { vm.vital_warning(c.to_u32(), id, "removing")? }
         let had = vm.classes[c].methods.lookup(id) ?? 0
-        if had == 0 || vm.methods[had.to_u64()].how == .Gone { vm.name_error("method `${vm.syms[id.to_u64()]}' not defined in ${vm.class_name(c.to_u32())}", id, vm.st[a.at])? }
+        if had == 0 || vm.methods[had.to_u64()].how == .Gone && !vm.methods[had.to_u64()].fwd { vm.name_error("method `${vm.syms[id.to_u64()]}' not defined in ${vm.class_name(c.to_u32())}", id, vm.st[a.at])? }
         vm.keep_twin(c.to_u32(), id)
         let _ = vm.classes[c].methods.shift_remove(id)
         vm.epoch = vm.epoch + 1
@@ -1566,6 +1567,16 @@ fn core_at_exit(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let id =
 
 // ---------- raising, output, loading ----------
 
+/// An error goes on its way, which a TracePoint has heard of already.
+/// rb: -Kernel#__raise_on/1
+fn k_raise_on(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.native = 0
+    let was = vm.evals.tracing.wanted
+    vm.evals.tracing.wanted = was & ~EV_RAISE
+    let _ = try { vm.raise_value(vm.st[a.at + 1])? } catch { Rb { .. } => NIL }
+    vm.evals.tracing.wanted = was
+    fail Rb { n: 0 }
+}
 /// rb: -Kernel#__raise/1
 fn k_raise(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.native = 0; vm.raise_value(vm.st[a.at + 1])? }
 /// rb: Kernel#__now_error/0

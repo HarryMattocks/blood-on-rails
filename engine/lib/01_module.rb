@@ -145,7 +145,8 @@ class Module
     raise FrozenError.__new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
 
     [name, *names].each do |name|
-      case instance_method(name).__ruby2_keywords(self)
+      found = !(Class === self) && !method_defined?(name) && !private_method_defined?(name) ? Object.instance_method(name) : instance_method(name)
+      case found.__ruby2_keywords(self)
       when 1 then __rb_warn("Skipping set of ruby2_keywords flag for #{name.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)} (method accepts keywords or post arguments or method does not accept argument splat)")
       when 2 then __rb_warn("Skipping set of ruby2_keywords flag for #{name.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)} (can only set in method defining module)")
       when 3 then __rb_warn("Skipping set of ruby2_keywords flag for #{name.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)} (method not defined in Ruby)")
