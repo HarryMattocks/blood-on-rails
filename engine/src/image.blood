@@ -153,45 +153,94 @@ pub fn Image.load(move bytes: Vec<u8>) -> Image fails { BadImage } {
     if bytes.len() < 12 { fail BadImage { why: "too short" } }
     let b: [u8] = bytes
     if word(b, 0) != 1230131010 { fail BadImage { why: "not a Blood on Rails image" } }
-    if word(b, 4) != 2 { fail BadImage { why: "made by another version" } }
-    let c = Cur { at: 8 }
-    for _ in 0..next(b, mut c) {
-        let len = next(b, mut c)
-        let enc = next(b, mut c)
-        strings.push((c.at.to_u32(), len, enc))
-        c.at = c.at + (len.to_u64() + 3) / 4 * 4
-    }
-    for _ in 0..next(b, mut c) {
-        values.push(c.at.to_u32())
-        let extra: u32 = match next(b, mut c) {
-            0 => 0, 1 => 0, 2 => 0,
-            3 => 2, 5 => 2, 8 => 2, 12 => 2, 13 => 2, 11 => 3,
-            9 => word(b, c.at) + 1,
-            10 => word(b, c.at) * 2 + 1,
-            _ => 1,
+    let ver = word(b, 4)
+    if ver != IMG_VERSION { fail BadImage { why: "made by another version (${ver} for ${IMG_VERSION})" } }
+    if check_sum(b, 12, b.len()) != word(b, 8) { fail BadImage { why: "broken image checksum" } }
+
+    let r = R { at: 12, end: b.len() }
+    let nstrs = r.varu(b)?
+    if nstrs > 4000000 { fail BadImage { why: "too many strings" } }
+    strings = Vec.with_capacity< (u32, u32, u32) >(nstrs.to_u64())
+    let str_spans: Vec<(u64, u64, u32)> = Vec.with_capacity<(u64, u64, u32)>(nstrs.to_u64())
+    for _ in 0..nstrs {
+        let hdr = r.varu(b)?
+        let len = (hdr >> 2).to_u64()
+        let mode = hdr & 3u32
+        let enc: u32 = if mode < 3 { mode } else {
+            let e = r.varu(b)?
+            if e & 256u32 != 0 {
+                let rlen = r.varu(b)?.to_u64()
+                let _ = r.take(rlen)?
+            }
+            e & 255u32
         }
-        c.at = c.at + extra.to_u64() * 4
+        if enc.to_u64() >= ENCS.len() { fail BadImage { why: "bad string encoding" } }
+        let at = r.take(len)?
+        strings.push((at.to_u32(), len.to_u32(), enc))
+        str_spans.push((at, len, enc))
     }
-    for _ in 0..next(b, mut c) {
-        let mid = next(b, mut c)
-        let flags = next(b, mut c)
-        let argc = next(b, mut c)
-        let n = next(b, mut c)
+
+    let nvals = r.varu(b)?
+    if nvals > 4000000 { fail BadImage { why: "too many values" } }
+    values = Vec.with_capacity<u32>(nvals.to_u64())
+    let val_tags: Vec<u8> = Vec.with_capacity<u8>(nvals.to_u64())
+    let im_more: Image = Image.none()
+    let val_words: Vec<u32> = []
+    for vi in 0..nvals {
+        val_words.clear()
+        let tag = decode_value_checked(b, mut r, vi, nstrs, str_spans, val_tags, 0, 0, mut val_words)?
+        val_tags.push(tag)
+        let pos = im_more.more_append_words(val_words)
+        values.push(pos)
+    }
+
+    let ncalls = r.varu(b)?
+    if ncalls > 4000000 { fail BadImage { why: "too many calls" } }
+    calls = Vec.with_capacity<ImgCall>(ncalls.to_u64())
+    let call_taken: Vec<u32> = Vec.with_capacity<u32>(ncalls.to_u64())
+    for _ in 0..ncalls {
+        let mid = r.varu(b)?
+        let flags = r.varu(b)?
+        let argc_kw = r.varu(b)?
+        let argc = argc_kw >> 1
+        let nkeys = if argc_kw & 1 != 0 { r.varu(b)? } else { 0u32 }
+        let taken = verify_call(mid, flags, argc, nkeys, nstrs)?
         let kat = call_keys.len().to_u32()
-        for _ in 0..n { call_keys.push(next(b, mut c)) }
-        calls.push(ImgCall { mid, flags, argc, keys_at: kat, keys_len: n })
+        for _ in 0..nkeys {
+            let kv = r.varu(b)?
+            if kv >= nvals || val_tags[kv.to_u64()] != 7 { fail BadImage { why: "bad call keyword" } }
+            call_keys.push(kv)
+        }
+        calls.push(ImgCall { mid, flags, argc, keys_at: kat, keys_len: nkeys })
+        call_taken.push(taken)
     }
-    for _ in 0..next(b, mut c) {
-        let n = next(b, mut c)
-        iseqs.push(c.at.to_u32())
-        c.at = c.at + n.to_u64() * 4
+
+    let niseqs = r.varu(b)?
+    if niseqs > 2000000 { fail BadImage { why: "too many iseqs" } }
+    iseqs = Vec.with_capacity<u32>(niseqs.to_u64())
+    let iseq_spans: Vec<(u64, u64)> = Vec.with_capacity<(u64, u64)>(niseqs.to_u64())
+    for _ in 0..niseqs {
+        let at_len = r.at
+        let blen = r.varu(b)?.to_u64()
+        let start = r.take(blen)?
+        iseqs.push(at_len.to_u32())
+        iseq_spans.push((start, start + blen))
     }
-    for _ in 0..next(b, mut c) {
-        let (at, len, _) = strings[next(b, mut c).to_u64()]
+
+    let nscripts = r.varu(b)?
+    if nscripts > 1000000 { fail BadImage { why: "too many scripts" } }
+    for _ in 0..nscripts {
+        let ks = r.varu(b)?
+        let si = r.varu(b)?
+        if ks >= nstrs || si >= niseqs { fail BadImage { why: "bad script entry" } }
+        let (at, len, _) = strings[ks.to_u64()]
         let key = std.text.from_utf8_lossy(b[at.to_u64()..(at + len).to_u64()])
-        scripts.insert(move key, next(b, mut c))
+        scripts.insert(move key, si)
     }
-    Image { bytes: move bytes, strings, values, calls, call_keys, iseqs, scripts, more_chunks: [], packs: [] }
+    if r.at != b.len() { fail BadImage { why: "trailing bytes in image" } }
+
+    verify_unit(b, iseq_spans, nstrs, nvals, val_tags, ncalls, call_taken)?
+    Image { bytes: move bytes, strings, values, calls, call_keys, iseqs, scripts, more_chunks: move im_more.more_chunks, packs: [] }
 }
 
 pub fn Image.text(im: Image, i: u32) -> [u8] {
@@ -208,51 +257,23 @@ pub fn Image.text(im: Image, i: u32) -> [u8] {
 pub fn Image.iseq(im: Image, i: u32) -> Iseq {
     let at = im.iseqs[i.to_u64()]
     let b: [u8] = if at >= MORE { im.more_chunks[((at & (MORE - 1)) >> MORE_SHIFT).to_u64()] } else { im.bytes }
-    let c = Cur { at: if at >= MORE { (at & MORE_MASK).to_u64() } else { at.to_u64() } }
-    let kind = next(b, mut c)
-    let name = next(b, mut c)
-    let path = next(b, mut c)
-    let line = next(b, mut c)
-    let locals = next(b, mut c)
-    let stack = next(b, mut c)
-    let lead = next(b, mut c)
-    let n = next(b, mut c)
-    let opts = words(b, mut c, n)
-    let rest = next(b, mut c)
-    let posts = next(b, mut c)
-    let post_at = next(b, mut c)
-    let nkeys = next(b, mut c)
-    let required = next(b, mut c)
-    let kwbits = next(b, mut c)
-    let keys: Vec<Key> = []
-    for _ in 0..nkeys {
-        let key = next(b, mut c)
-        keys.push(Key { name: key, preset: next(b, mut c) })
-    }
-    let kwrest = next(b, mut c)
-    let block = next(b, mut c)
-    let flags = next(b, mut c)
-    let nnames = next(b, mut c)
-    let names = words(b, mut c, nnames)
-    let ncode = next(b, mut c)
-    let code = words(b, mut c, ncode)
-    let catches: Vec<Catch> = []
-    for _ in 0..next(b, mut c) {
-        let k = next(b, mut c)
-        let iseq = next(b, mut c)
-        let from = next(b, mut c)
-        let to = next(b, mut c)
-        let cont = next(b, mut c)
-        catches.push(Catch { kind: k, iseq, from, to, cont, sp: next(b, mut c) })
-    }
-    let nlines = next(b, mut c)
-    let lines = words(b, mut c, nlines * 2)
-    let nstops = next(b, mut c)
-    let stops = words(b, mut c, nstops)
-    let q = Iseq { kind, name, path, line, locals, stack, lead, opts, rest, posts, post_at, keys, required, kwbits, kwrest,
-        block, flags, names, code, catches, lines, stops, own: false }
+    let pos = if at >= MORE { (at & MORE_MASK).to_u64() } else { at.to_u64() }
+    // Skip framing byte-length varint (verified at load time)
+    let p = pos
+    while b[p] >= 128 { p = p + 1 }
+    p = p + 1
+    let q = decode_iseq_fast(b, p)
     if im.packs.len() > 0 && i >= im.packs[0].first { im.shift(i, mut q) }
     q
+}
+
+/// Zero-allocation line number lookup directly from a verified compact v3 iseq.
+pub fn Image.line_of(im: Image, i: u32, pc: u32) -> u32 {
+    let at = im.iseqs[i.to_u64()]
+    let b: [u8] = if at >= MORE { im.more_chunks[((at & (MORE - 1)) >> MORE_SHIFT).to_u64()] } else { im.bytes }
+    let p = if at >= MORE { (at & MORE_MASK).to_u64() } else { at.to_u64() }
+    while b[p] >= 128 { p = p + 1 }
+    decode_line_of(b, p + 1, pc)
 }
 
 /// The word, or eight-byte number, at a byte offset.

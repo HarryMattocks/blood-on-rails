@@ -94,10 +94,17 @@ class RubyVM::InstructionSequence
 
     def load_from_binary(binary)
       binary = String.__given(binary)
-      # Code stays, so the same binary is taken in once.
-      code = (@__taken_in ||= {})[[binary.hash, binary.bytesize]] ||= RubyVM::FrozenCore.__iseq_load(binary)
+      # Code stays, so the same binary is taken in once. Key on the 20-byte header (includes checksum) + size, O(1).
+      key = binary.bytesize >= 20 ? [binary.byteslice(0, 20), binary.bytesize] : nil
+      cached = key && (@__taken_in ||= {})[key]
+      if cached && cached[1] == binary
+        code = cached[0]
+      else
+        code = RubyVM::FrozenCore.__iseq_load(binary)
+        (@__taken_in ||= {})[key] = [code, binary.dup] if key && binary.bytesize <= 4096
+      end
       made = __at(code)
-      made.instance_variable_set(:@__binary, binary)
+      made.instance_variable_set(:@__binary, binary) if RubyVM::FrozenCore.__iseq_part(binary, false)
       __loaded[RubyVM::FrozenCore.__iseq_home(made.__code)[0]] = made
       made
     end
@@ -180,7 +187,9 @@ class RubyVM::InstructionSequence
     raise "should be top of iseq" unless %i[top main method].include?(KINDS__[__info[4]])
 
     extra = String.__given(extra) if extra
-    RubyVM::FrozenCore.__iseq_dump(@__code, __source || "", nil, extra)
+    file = __info[1]
+    keep = file.nil? || !File.file?(file)
+    RubyVM::FrozenCore.__iseq_dump(@__code, __source || "", keep, extra)
   end
 
   def to_a
@@ -204,7 +213,10 @@ class RubyVM::InstructionSequence
     home = RubyVM::FrozenCore.__iseq_home(@__code)
     return home[2] if home && home[2]
     from = home && RubyVM::InstructionSequence.__loaded[home[0]]
-    return RubyVM::FrozenCore.__iseq_part(from.__send__(:__binary), false) if from
+    if from && (bin = from.__send__(:__binary))
+      embedded = RubyVM::FrozenCore.__iseq_part(bin, false)
+      return embedded if embedded
+    end
 
     file = absolute_path
     text = path == "-e" ? RubyVM::FrozenCore.__script : (File.binread(file).force_encoding(Encoding::UTF_8) if file && File.file?(file))

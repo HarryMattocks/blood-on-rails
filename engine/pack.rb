@@ -12,7 +12,7 @@ require "rbconfig"
 #   iseqs    count, then { word count, words }     see #iseq
 #   scripts  count, then { key string, iseq }      a path, or "eval:<sha1>:<path>:<line>"
 class Pack
-  VERSION = 2
+  VERSION = 3
   OPTIONS = { specialized_instruction: false, operands_unification: false, inline_const_cache: false,
               instructions_unification: false, tailcall_optimization: false }.freeze
   # The engine's instruction numbers. Order is the contract: append only.
@@ -111,16 +111,227 @@ class Pack
   end
 
   def to_s
-    out = "BORI".b << [VERSION].pack("V")
-    out << [@strings.size].pack("V")
-    @strings.each { |bytes, enc| out << [bytes.bytesize, enc].pack("V2") << bytes << "\0" * (-bytes.bytesize % 4) }
-    [@values, @calls].each { |t| out << [t.size].pack("V"); t.each { |words| out << words.pack("V*") } }
-    out << [@iseqs.size].pack("V")
-    @iseqs.each { |words| out << [words.size].pack("V") << words.pack("V*") }
-    out << [@scripts.size].pack("V") << @scripts.to_a.flatten.pack("V*")
+    out = "BORI".b << [VERSION, 0].pack("V2")
+    put_varu(out, @strings.size)
+    @strings.each do |bytes, enc|
+      if enc <= 2
+        put_varu(out, (bytes.bytesize << 2) | enc)
+      else
+        put_varu(out, (bytes.bytesize << 2) | 3)
+        put_varu(out, enc)
+      end
+      out << bytes
+    end
+    put_varu(out, @values.size)
+    @values.each { |words| put_value(out, words) }
+    put_varu(out, @calls.size)
+    @calls.each do |words|
+      mid, flags, argc, nkeys = words[0], words[1], words[2], words[3]
+      put_varu(out, mid)
+      put_varu(out, flags)
+      put_varu(out, (argc << 1) | (nkeys > 0 ? 1 : 0))
+      if nkeys > 0
+        put_varu(out, nkeys)
+        nkeys.times { |k| put_varu(out, words[4 + k]) }
+      end
+    end
+    put_varu(out, @iseqs.size)
+    @iseqs.each do |words|
+      buf = "".b
+      put_iseq(buf, words)
+      put_varu(out, buf.bytesize)
+      out << buf
+    end
+    put_varu(out, @scripts.size)
+    @scripts.each { |ks, si| put_varu(out, ks); put_varu(out, si) }
+    out[8, 4] = [bor_checksum(out, 12, out.bytesize)].pack("V")
+    out
   end
 
   private
+    def put_varu(out, v)
+      x = v & 0xffffffff
+      while x >= 128
+        out << ((x & 127) | 128)
+        x >>= 7
+      end
+      out << x
+    end
+
+    def put_varu64(out, v)
+      x = v & 0xffffffffffffffff
+      while x >= 128
+        out << ((x & 127) | 128)
+        x >>= 7
+      end
+      out << x
+    end
+
+    def put_vari(out, v)
+      v = [v].pack("l<").unpack1("l<")
+      u = ((v << 1) ^ (v >> 31)) & 0xffffffff
+      put_varu(out, u)
+    end
+
+    def put_vari64(out, v)
+      u = ((v << 1) ^ (v >> 63)) & 0xffffffffffffffff
+      put_varu64(out, u)
+    end
+
+    def bor_checksum(b, from, to)
+      h = 14695981039346656037
+      mask = 0xffffffffffffffff
+      i = from
+      while i + 8 <= to
+        lo, hi = b.byteslice(i, 8).unpack("V2")
+        h = ((h ^ lo ^ (hi << 32)) * 1099511628211) & mask
+        h = (h ^ (h >> 29)) & mask
+        i += 8
+      end
+      while i < to
+        h = ((h ^ b.getbyte(i)) * 1099511628211) & mask
+        i += 1
+      end
+      (h ^ (h >> 32)) & 0xffffffff
+    end
+
+    def put_value(out, w)
+      tag = w[0]
+      out << tag
+      case tag
+      when 0, 1, 2 then nil
+      when 3
+        v = [w[1], w[2]].pack("V2").unpack1("q<")
+        put_vari64(out, v)
+      when 5
+        out << [w[1], w[2]].pack("V2")
+      when 4, 6, 7, 14, 15
+        put_varu(out, w[1])
+      when 8, 12, 13
+        put_varu(out, w[1]); put_varu(out, w[2])
+      when 9
+        n = w[1]; put_varu(out, n)
+        n.times { |k| put_varu(out, w[2 + k]) }
+      when 10
+        n = w[1]; put_varu(out, n)
+        (n * 2).times { |k| put_varu(out, w[2 + k]) }
+      when 11
+        put_varu(out, w[1]); put_varu(out, w[2]); out << w[3]
+      end
+    end
+
+    OP_WIDTHS = OPS.each_with_object([]) { |(name, num), a| a[num] = (OPERANDS.key?(name) ? OPERANDS[name].delete("x").size : 0) }.freeze
+
+    def put_iseq(out, w)
+      kind, name, path, line, locals, stack, lead, nopts = w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]
+      i = 8 + nopts
+      rest, posts, post_at, nkeys, required, kwbits = w[i], w[i + 1], w[i + 2], w[i + 3], w[i + 4], w[i + 5]
+      keys_at = i + 6
+      i = keys_at + nkeys * 2
+      kwrest, block, flags, nnames = w[i], w[i + 1], w[i + 2], w[i + 3]
+      names_at = i + 4
+      i = names_at + nnames
+      ncode = w[i]; code_at = i + 1; i = code_at + ncode
+      ncatches = w[i]; catches_at = i + 1; i = catches_at + ncatches * 6
+      nlines = w[i]; lines_at = i + 1; i = lines_at + nlines * 2
+      nstops = w[i]; stops_at = i + 1
+
+      lead_nib = lead < 15 ? lead : 15
+      out << ((kind & 15) | (lead_nib << 4))
+      put_varu(out, lead) if lead >= 15
+      put_varu(out, name)
+      put_varu(out, path)
+      put_vari(out, line)
+      put_varu(out, locals)
+      put_varu(out, stack)
+
+      hflags = 0
+      hflags |= 1 if nopts > 0
+      hflags |= 2 if rest != 0 || posts != 0 || post_at != 0
+      hflags |= 4 if nkeys > 0
+      hflags |= 8 if kwrest != 0 || block != 0
+      hflags |= 16 if flags != 0
+      hflags |= 32 if ncatches > 0
+      hflags |= 64 if nlines > 0
+      hflags |= 128 if nstops > 0
+      out << hflags
+
+      if nlines > 0
+        put_varu(out, nlines)
+        prev_pc = 0; prev_ln = [line].pack("l<").unpack1("l<")
+        nlines.times do |k|
+          lpc = w[lines_at + k * 2]
+          lno = [w[lines_at + k * 2 + 1]].pack("l<").unpack1("l<")
+          put_varu(out, lpc - prev_pc)
+          put_vari(out, lno - prev_ln)
+          prev_pc = lpc; prev_ln = lno
+        end
+      end
+
+      if nopts > 0
+        put_varu(out, nopts)
+        nopts.times { |k| put_varu(out, w[8 + k]) }
+      end
+      if (hflags & 2) != 0
+        put_varu(out, rest); put_varu(out, posts); put_varu(out, post_at)
+      end
+      if nkeys > 0
+        put_varu(out, nkeys); put_varu(out, required); put_varu(out, kwbits)
+        nkeys.times { |k| put_varu(out, w[keys_at + k * 2]); put_varu(out, w[keys_at + k * 2 + 1]) }
+      end
+      if (hflags & 8) != 0
+        put_varu(out, kwrest); put_varu(out, block)
+      end
+      put_varu(out, flags) if flags != 0
+      nnames.times { |k| put_varu(out, w[names_at + k]) }
+
+      put_varu(out, ncode)
+      pc = 0
+      while pc < ncode
+        op = w[code_at + pc]
+        if op == 1 && w[code_at + pc + 2] == 0
+          out << 64; put_varu(out, w[code_at + pc + 1]); pc += 3
+        elsif op == 2 && w[code_at + pc + 2] == 0
+          out << 65; put_varu(out, w[code_at + pc + 1]); pc += 3
+        elsif op == 51 && w[code_at + pc + 2] == 0
+          out << 66; put_varu(out, w[code_at + pc + 1]); pc += 3
+        elsif op >= 57 && op <= 60
+          out << op; put_vari(out, w[code_at + pc + 1] - pc); pc += 2
+        else
+          out << op
+          nw = OP_WIDTHS[op]
+          nw.times { |k| put_varu(out, w[code_at + pc + 1 + k]) }
+          pc += 1 + nw
+        end
+      end
+
+      if ncatches > 0
+        put_varu(out, ncatches)
+        ncatches.times do |k|
+          ca = catches_at + k * 6
+          out << w[ca]
+          put_varu(out, w[ca + 1])
+          from = w[ca + 2]; to = w[ca + 3]
+          put_varu(out, from)
+          put_varu(out, to >= from ? to - from : 0)
+          put_varu(out, w[ca + 4])
+          sp = w[ca + 5] & 0xffffffff
+          put_varu(out, sp == 0xffffffff ? 0 : sp + 1)
+        end
+      end
+
+      if nstops > 0
+        put_varu(out, nstops)
+        prev_pc = 0
+        nstops.times do |k|
+          st = w[stops_at + k]
+          spc = st & 0x1fffffff
+          sbits = (st >> 29) & 7
+          put_varu(out, ((spc - prev_pc) << 3) | sbits)
+          prev_pc = spc
+        end
+      end
+    end
     # Where Ruby keeps its own library, as `ruby --disable-gems` has it in $LOAD_PATH.
     def load_path
       dirs = $LOAD_PATH.map(&:to_s).select { |dir| dir.start_with?(RbConfig::CONFIG["rubylibprefix"]) && !dir.include?("/gems/") }

@@ -34,33 +34,35 @@ pub fn Comp.compile_file(mut c: Comp, move src: Vec<u8>, path: str) -> u64 needs
     0
 }
 
-fn put_padded(mut o: Vec<u8>, b: [u8]) { append(mut o, b); while o.len() % 4 != 0 { o.push(0) } }
-
-/// Everything compiled so far as an image of its own.
+/// Everything compiled so far as a compact v3 image of its own.
 pub fn Comp.image(c: Comp, scripts: Vec<(u64, u64)>) -> Vec<u8> {
     let o: Vec<u8> = []
     o.push_str("BORI")
-    o.push_u32_le(2)
-    o.push_u32_le(c.strs.len().to_u32())
+    o.push_u32_le(IMG_VERSION)
+    o.push_u32_le(0)
+    put_varu(mut o, c.strs.len().to_u32())
+    let empty_b: [u8; 0] = []
     for i in 0..c.strs.len() {
         let r = c.strs.row(i)
-        o.push_u32_le((r.len() - 1).to_u32())
-        o.push_u32_le(r[0].to_u32())
-        put_padded(mut o, r[1..r.len()])
+        put_string(mut o, r[1..r.len()], r[0].to_u32(), false, empty_b)
     }
-    o.push_u32_le(c.vals.len().to_u32())
-    for i in 0..c.vals.len() { let r = c.vals.row(i); append(mut o, r[1..r.len()]) }
-    o.push_u32_le(c.calls.len().to_u32())
+    put_varu(mut o, c.vals.len().to_u32())
+    for i in 0..c.vals.len() {
+        let r = c.vals.row(i)
+        let n = (r.len() - 1) / 4
+        let ws: Vec<u32> = Vec.with_capacity<u32>(n)
+        for k in 0..n { ws.push(word(r, 1 + k * 4)) }
+        put_value_row(mut o, ws)
+    }
+    put_varu(mut o, c.calls.len().to_u32())
     for x in c.calls {
-        o.push_u32_le(x.mid)
-        o.push_u32_le(x.flags)
-        o.push_u32_le(x.argc)
-        o.push_u32_le(x.keys.len().to_u32())
-        for k in x.keys { o.push_u32_le(k) }
+        put_call(mut o, x.mid, x.flags, x.argc, x.keys)
     }
-    o.push_u32_le(c.iseqs.len().to_u32())
-    for w in c.iseqs { o.push_u32_le(w.len().to_u32()); for x in w { o.push_u32_le(x) } }
-    o.push_u32_le(scripts.len().to_u32())
-    for s in scripts { o.push_u32_le(s.0.to_u32()); o.push_u32_le(s.1.to_u32()) }
+    put_varu(mut o, c.iseqs.len().to_u32())
+    for w in c.iseqs { encode_iseq_framed(w, mut o) }
+    put_varu(mut o, scripts.len().to_u32())
+    for s in scripts { put_varu(mut o, s.0.to_u32()); put_varu(mut o, s.1.to_u32()) }
+    let sum = check_sum(o, 12, o.len())
+    set_word(mut o, 8, sum)
     o
 }

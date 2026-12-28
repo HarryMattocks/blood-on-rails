@@ -339,8 +339,11 @@ fn Vm.adopt(mut vm: Vm, mut c: Comp) {
         for k in x.keys { vm.im.call_keys.push(k) }
         vm.im.calls.push(ImgCall { mid: x.mid, flags: x.flags, argc: x.argc, keys_at: kat, keys_len: x.keys.len().to_u32() })
     }
+    let enc_buf: Vec<u8> = []
     for w in c.iseqs {
-        let pos = vm.im.more_append_words(w)
+        enc_buf.clear()
+        encode_iseq_framed(w, mut enc_buf)
+        let pos = vm.im.more_append(enc_buf)
         vm.im.iseqs.push(pos)
         vm.iseq_at.push(0)
     }

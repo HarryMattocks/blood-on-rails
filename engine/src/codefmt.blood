@@ -1,0 +1,1326 @@
+/// Compact v3 binary codec (for BORI v3 images and BORC v3 compiled code) and always-on bytecode verifier.
+///
+/// Format v3 layout (shared by BORI v3 and BORC v3):
+///   - Variable-length unsigned (LEB128) and signed (ZigZag + LEB128) integers.
+///   - Strings: count, then per string: hdr = (len << 2) | mode (0=BINARY, 1=UTF8, 2=ASCII, 3=explicit enc[+0x100 if real]),
+///     optional enc (+ optional real_len & real_bytes), then raw bytes[len] with no padding.
+///   - Values: count, then per value: 1-byte tag (0..15) + compact payload (DAG order: child indices < current index).
+///   - Calls: count, then per call: mid, flags, (argc << 1) | has_kw, optional (nkeys, key_val_idx...).
+///   - Iseqs: count, then per iseq: byte_len (varu) followed by compact iseq bytes (stays compact in Image memory).
+///     Inside an iseq:
+///       kind_lead (u8), optional lead (varu if >= 15), name, path, line (vari), locals, stack,
+///       hflags (u8 bitmask for opts/rest-posts/keys/kwrest-block/flags/catches/lines/stops),
+///       optional local names (locals entries),
+///       code_words (varu) + compact instructions (1-byte op + varint operands; short forms 64=getlocal0, 65=setlocal0, 66=send0;
+///       branch targets as ZigZag delta from pc; 255+varu escape for told ops >= 1000),
+///       optional catches, delta-encoded lines, delta-encoded stops.
+namespace rb
+
+pub const IMG_VERSION: u32 = 3
+pub const PACKED_VERSION: u32 = 3
+
+pub const OP_SHORT_GETLOC0: u8 = 64
+pub const OP_SHORT_SETLOC0: u8 = 65
+pub const OP_SHORT_SEND0: u8 = 66
+pub const OP_ESCAPE: u8 = 255
+
+pub const H_OPTS: u8 = 1
+pub const H_REST_POST: u8 = 2
+pub const H_KEYS: u8 = 4
+pub const H_KW_BLK: u8 = 8
+pub const H_FLAGS: u8 = 16
+pub const H_CATCHES: u8 = 32
+pub const H_LINES: u8 = 64
+pub const H_STOPS: u8 = 128
+
+const MAX_LOCALS: u32 = 65000
+const MAX_STACK: u32 = 130000
+
+// ---------- bounds-checked binary reader ----------
+
+pub struct R { at: u64, end: u64 }
+
+@inline pub fn R.u8(mut r: R, b: [u8]) -> u8 fails { BadImage } {
+    if r.at >= r.end { fail BadImage { why: "truncated" } }
+    let x = b[r.at]
+    r.at = r.at + 1
+    x
+}
+
+@inline pub fn R.u32_le(mut r: R, b: [u8]) -> u32 fails { BadImage } {
+    if r.at + 4 > r.end { fail BadImage { why: "truncated" } }
+    let x = word(b, r.at)
+    r.at = r.at + 4
+    x
+}
+
+@inline pub fn R.u64_le(mut r: R, b: [u8]) -> u64 fails { BadImage } {
+    if r.at + 8 > r.end { fail BadImage { why: "truncated" } }
+    let lo = word(b, r.at).to_u64()
+    let hi = word(b, r.at + 4).to_u64()
+    r.at = r.at + 8
+    lo | (hi << 32)
+}
+
+@inline(always) pub fn R.varu(mut r: R, b: [u8]) -> u32 fails { BadImage } {
+    if r.at < r.end {
+        let x0 = b[r.at]
+        if x0 < 128 {
+            r.at = r.at + 1
+            return x0.to_u32()
+        }
+    }
+    r.varu_slow(b)?
+}
+
+@inline(never) fn R.varu_slow(mut r: R, b: [u8]) -> u32 fails { BadImage } {
+    if r.at >= r.end { fail BadImage { why: "truncated" } }
+    let x0 = b[r.at]
+    r.at = r.at + 1
+    let v: u32 = (x0 & 127).to_u32()
+    let shift: u32 = 7
+    while true {
+        if r.at >= r.end { fail BadImage { why: "truncated varint" } }
+        let x = b[r.at]
+        r.at = r.at + 1
+        if shift == 28 && x > 15 { fail BadImage { why: "varint overflow" } }
+        v = v | ((x & 127).to_u32() << shift)
+        if x < 128 { return v }
+        shift = shift + 7
+        if shift > 28 { fail BadImage { why: "varint too long" } }
+    }
+    v
+}
+
+@inline(always) fn op_width(op: u32) -> u64 {
+    match op {
+        0 | 16 | 17 | 22 | 24 | 30 | 32 | 35 | 36 | 38 | 55 => 0,
+        7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 18 | 19 | 20 | 21 | 25 | 26 | 27 | 28 | 31 | 33 | 34 | 37 | 39 | 40 | 41 | 42 | 45 | 47 | 52 | 54 | 56 | 57 | 58 | 59 | 60 | 61 => 1,
+        1 | 2 | 3 | 4 | 5 | 6 | 23 | 29 | 44 | 46 | 49 | 50 | 51 | 53 => 2,
+        43 | 48 => 3,
+        _ => 0,
+    }
+}
+
+/// Fast unchecked varint reader for bytes already verified by `verify_unit`.
+@inline(always) fn fast_varu(b: [u8], mut at: u64) -> u32 {
+    let x0 = b[at]
+    at = at + 1
+    if x0 < 128 { return x0.to_u32() }
+    let v: u32 = (x0 & 127).to_u32()
+    let shift: u32 = 7
+    while true {
+        let x = b[at]
+        at = at + 1
+        v = v | ((x & 127).to_u32() << shift)
+        if x < 128 { return v }
+        shift = shift + 7
+    }
+    v
+}
+
+@inline(always) @overflow(wrap) fn fast_vari(b: [u8], mut at: u64) -> i32 {
+    let u = fast_varu(b, mut at)
+    ((u >> 1) ^ (0u32 - (u & 1))).to_i32()
+}
+
+@inline pub fn R.varu64(mut r: R, b: [u8]) -> u64 fails { BadImage } {
+    if r.at >= r.end { fail BadImage { why: "truncated" } }
+    let x0 = b[r.at]
+    r.at = r.at + 1
+    if x0 < 128 { return x0.to_u64() }
+    let v: u64 = (x0 & 127).to_u64()
+    let shift: u64 = 7
+    while true {
+        if r.at >= r.end { fail BadImage { why: "truncated varint64" } }
+        let x = b[r.at]
+        r.at = r.at + 1
+        if shift == 63 && x > 1 { fail BadImage { why: "varint64 overflow" } }
+        v = v | ((x & 127).to_u64() << shift)
+        if x < 128 { return v }
+        shift = shift + 7
+        if shift > 63 { fail BadImage { why: "varint64 too long" } }
+    }
+    v
+}
+
+@inline @overflow(wrap) pub fn R.vari(mut r: R, b: [u8]) -> i32 fails { BadImage } {
+    let u = r.varu(b)?
+    ((u >> 1) ^ (0u32 - (u & 1))).to_i32()
+}
+
+@inline @overflow(wrap) pub fn R.vari64(mut r: R, b: [u8]) -> i64 fails { BadImage } {
+    let u = r.varu64(b)?
+    ((u >> 1) ^ (0u64 - (u & 1))).to_i64()
+}
+
+@inline pub fn R.take(mut r: R, n: u64) -> u64 fails { BadImage } {
+    if n > r.end - r.at { fail BadImage { why: "truncated slice" } }
+    let at = r.at
+    r.at = r.at + n
+    at
+}
+
+// ---------- compact writers ----------
+
+@inline pub fn put_varu(mut o: Vec<u8>, v: u32) {
+    let x = v
+    while x >= 128 {
+        o.push(((x & 127) | 128).to_u8())
+        x = x >> 7
+    }
+    o.push(x.to_u8())
+}
+
+@inline pub fn put_varu64(mut o: Vec<u8>, v: u64) {
+    let x = v
+    while x >= 128 {
+        o.push(((x & 127) | 128).to_u8())
+        x = x >> 7
+    }
+    o.push(x.to_u8())
+}
+
+@inline @overflow(wrap) pub fn put_vari(mut o: Vec<u8>, v: i32) {
+    let u = ((v << 1) ^ (v >> 31)).to_u32()
+    put_varu(mut o, u)
+}
+
+@inline @overflow(wrap) pub fn put_vari64(mut o: Vec<u8>, v: i64) {
+    let u = ((v << 1) ^ (v >> 63)).to_u64()
+    put_varu64(mut o, u)
+}
+
+pub fn put_u64_le(mut o: Vec<u8>, v: u64) {
+    o.push_u32_le((v & 4294967295u64).to_u32())
+    o.push_u32_le((v >> 32).to_u32())
+}
+
+/// Encode one string entry (no padding; optional real path).
+pub fn put_string(mut o: Vec<u8>, text: [u8], enc: u32, has_real: bool, real: [u8]) {
+    let len = text.len().to_u32()
+    if !has_real && enc <= 2 {
+        put_varu(mut o, (len << 2) | enc)
+    } else {
+        put_varu(mut o, (len << 2) | 3)
+        put_varu(mut o, enc | if has_real { 256u32 } else { 0u32 })
+        if has_real {
+            put_varu(mut o, real.len().to_u32())
+            o.push_bytes(real)
+        }
+    }
+    o.push_bytes(text)
+}
+
+/// Encode one literal value from its u32 word row `[tag, ...]`.
+pub fn put_value_row(mut o: Vec<u8>, w: [u32]) {
+    let tag = w[0]
+    o.push(tag.to_u8())
+    match tag {
+        0 | 1 | 2 => (),
+        3 => {
+            let v = (w[1].to_u64() | (w[2].to_u64() << 32)).to_i64()
+            put_vari64(mut o, v)
+        },
+        5 => {
+            o.push_u32_le(w[1])
+            o.push_u32_le(w[2])
+        },
+        4 | 6 | 7 | 14 | 15 => { put_varu(mut o, w[1]) },
+        8 => { put_varu(mut o, w[1]); put_varu(mut o, w[2]) },
+        9 => {
+            let n = w[1]
+            put_varu(mut o, n)
+            for k in 0..n.to_u64() { put_varu(mut o, w[2 + k]) }
+        },
+        10 => {
+            let n = w[1]
+            put_varu(mut o, n)
+            for k in 0..(n.to_u64() * 2) { put_varu(mut o, w[2 + k]) }
+        },
+        11 => { put_varu(mut o, w[1]); put_varu(mut o, w[2]); o.push(w[3].to_u8()) },
+        12 | 13 => { put_varu(mut o, w[1]); put_varu(mut o, w[2]) },
+        _ => (),
+    }
+}
+
+/// Encode one call entry.
+pub fn put_call(mut o: Vec<u8>, mid: u32, flags: u32, argc: u32, keys: [u32]) {
+    put_varu(mut o, mid)
+    put_varu(mut o, flags)
+    let has_kw: u32 = if keys.len() > 0 { 1 } else { 0 }
+    put_varu(mut o, (argc << 1) | has_kw)
+    if keys.len() > 0 {
+        put_varu(mut o, keys.len().to_u32())
+        for k in keys { put_varu(mut o, k) }
+    }
+}
+
+/// Encode an iseq u32 word vector (from `Comp.finish` or `code_row`) into compact v3 bytes.
+pub fn encode_iseq_words(w: [u32], mut o: Vec<u8>) {
+    let kind = w[0]
+    let name = w[1]
+    let path = w[2]
+    let line = w[3].to_i32()
+    let locals = w[4]
+    let stack = w[5]
+    let lead = w[6]
+    let nopts = w[7].to_u64()
+    let i: u64 = 8 + nopts
+    let rest = w[i]
+    let posts = w[i + 1]
+    let post_at = w[i + 2]
+    let nkeys = w[i + 3].to_u64()
+    let required = w[i + 4]
+    let kwbits = w[i + 5]
+    let keys_at = i + 6
+    i = keys_at + nkeys * 2
+    let kwrest = w[i]
+    let block = w[i + 1]
+    let flags = w[i + 2]
+    let nnames = w[i + 3].to_u64()
+    let names_at = i + 4
+    i = names_at + nnames
+    let ncode = w[i].to_u64()
+    let code_at = i + 1
+    i = code_at + ncode
+    let ncatches = w[i].to_u64()
+    let catches_at = i + 1
+    i = catches_at + ncatches * 6
+    let nlines = w[i].to_u64()
+    let lines_at = i + 1
+    i = lines_at + nlines * 2
+    let nstops = w[i].to_u64()
+    let stops_at = i + 1
+
+    let lead_nib: u8 = if lead < 15 { lead.to_u8() } else { 15u8 }
+    o.push((kind & 15).to_u8() | (lead_nib << 4))
+    if lead >= 15 { put_varu(mut o, lead) }
+    put_varu(mut o, name)
+    put_varu(mut o, path)
+    put_vari(mut o, line)
+    put_varu(mut o, locals)
+    put_varu(mut o, stack)
+
+    let hflags: u8 = 0
+    if nopts > 0 { hflags = hflags | H_OPTS }
+    if rest != 0 || posts != 0 || post_at != 0 { hflags = hflags | H_REST_POST }
+    if nkeys > 0 { hflags = hflags | H_KEYS }
+    if kwrest != 0 || block != 0 { hflags = hflags | H_KW_BLK }
+    if flags != 0 { hflags = hflags | H_FLAGS }
+    if ncatches > 0 { hflags = hflags | H_CATCHES }
+    if nlines > 0 { hflags = hflags | H_LINES }
+    if nstops > 0 { hflags = hflags | H_STOPS }
+    o.push(hflags)
+
+    // Lines right after hflags for O(1)-prefix line lookup (no code decode needed)
+    if nlines > 0 {
+        put_varu(mut o, nlines.to_u32())
+        let prev_pc: u32 = 0
+        let prev_ln: i32 = line
+        for k in 0..nlines {
+            let lpc = w[lines_at + k * 2]
+            let lno = w[lines_at + k * 2 + 1].to_i32()
+            put_varu(mut o, lpc - prev_pc)
+            put_vari(mut o, lno - prev_ln)
+            prev_pc = lpc
+            prev_ln = lno
+        }
+    }
+
+    if nopts > 0 {
+        put_varu(mut o, nopts.to_u32())
+        for k in 0..nopts { put_varu(mut o, w[8 + k]) }
+    }
+    if hflags & H_REST_POST != 0 {
+        put_varu(mut o, rest)
+        put_varu(mut o, posts)
+        put_varu(mut o, post_at)
+    }
+    if nkeys > 0 {
+        put_varu(mut o, nkeys.to_u32())
+        put_varu(mut o, required)
+        put_varu(mut o, kwbits)
+        for k in 0..nkeys {
+            put_varu(mut o, w[keys_at + k * 2])
+            put_varu(mut o, w[keys_at + k * 2 + 1])
+        }
+    }
+    if hflags & H_KW_BLK != 0 {
+        put_varu(mut o, kwrest)
+        put_varu(mut o, block)
+    }
+    if flags != 0 { put_varu(mut o, flags) }
+
+    if nnames > 0 {
+        for k in 0..nnames { put_varu(mut o, w[names_at + k]) }
+    }
+
+    // Instructions
+    put_varu(mut o, ncode.to_u32())
+    let pc: u64 = 0
+    while pc < ncode {
+        let op = w[code_at + pc]
+        if op >= 1000 {
+            o.push(OP_ESCAPE)
+            put_varu(mut o, op)
+            let kinds: [u8] = told_kinds(op.to_u64())
+            for k in 0..kinds.len() { put_varu(mut o, w[code_at + pc + 1 + k]) }
+            pc = pc + 1 + kinds.len()
+        } else if op == 1 && w[code_at + pc + 2] == 0 {
+            o.push(OP_SHORT_GETLOC0)
+            put_varu(mut o, w[code_at + pc + 1])
+            pc = pc + 3
+        } else if op == 2 && w[code_at + pc + 2] == 0 {
+            o.push(OP_SHORT_SETLOC0)
+            put_varu(mut o, w[code_at + pc + 1])
+            pc = pc + 3
+        } else if op == 51 && w[code_at + pc + 2] == 0 {
+            o.push(OP_SHORT_SEND0)
+            put_varu(mut o, w[code_at + pc + 1])
+            pc = pc + 3
+        } else if op >= 57 && op <= 60 {
+            o.push(op.to_u8())
+            let target = w[code_at + pc + 1].to_i32()
+            put_vari(mut o, target - pc.to_i32())
+            pc = pc + 2
+        } else {
+            o.push(op.to_u8())
+            let kinds: [u8] = operands(op)
+            for k in 0..kinds.len() { put_varu(mut o, w[code_at + pc + 1 + k]) }
+            pc = pc + 1 + kinds.len()
+        }
+    }
+
+    // Catches
+    if ncatches > 0 {
+        put_varu(mut o, ncatches.to_u32())
+        for k in 0..ncatches {
+            let ca = catches_at + k * 6
+            o.push(w[ca].to_u8())
+            put_varu(mut o, w[ca + 1])
+            let from = w[ca + 2]
+            let to = w[ca + 3]
+            put_varu(mut o, from)
+            put_varu(mut o, if to >= from { to - from } else { 0 })
+            put_varu(mut o, w[ca + 4])
+            let sp = w[ca + 5]
+            put_varu(mut o, if sp == 4294967295u32 { 0u32 } else { sp + 1 })
+        }
+    }
+
+    // Stops (delta-encoded pc with 3-bit event flags in low bits)
+    if nstops > 0 {
+        put_varu(mut o, nstops.to_u32())
+        let prev_pc: u32 = 0
+        for k in 0..nstops {
+            let st = w[stops_at + k]
+            let spc = st & 536870911u32
+            let sbits = (st >> 29) & 7u32
+            put_varu(mut o, ((spc - prev_pc) << 3) | sbits)
+            prev_pc = spc
+        }
+    }
+}
+
+/// Encode `w` with a leading varint byte length into `o`.
+pub fn encode_iseq_framed(w: [u32], mut o: Vec<u8>) {
+    let tmp: Vec<u8> = Vec.with_capacity<u8>(w.len() + 32)
+    encode_iseq_words(w, mut tmp)
+    put_varu(mut o, tmp.len().to_u32())
+    o.push_bytes(tmp)
+}
+
+// ---------- compact decoders ----------
+
+/// Zero-allocation line number lookup from a verified compact v3 iseq header.
+pub fn decode_line_of(b: [u8], from: u64, pc: u32) -> u32 {
+    let at = from
+    let kl = b[at]
+    at = at + 1
+    if (kl >> 4) >= 15 { let _ = fast_varu(b, mut at) }
+    let _ = fast_varu(b, mut at) // name
+    let _ = fast_varu(b, mut at) // path
+    let line = fast_vari(b, mut at)
+    let _ = fast_varu(b, mut at) // locals
+    let _ = fast_varu(b, mut at) // stack
+    let hflags = b[at]
+    at = at + 1
+    if hflags & H_LINES == 0 { return line.to_u32() }
+    let nlines = fast_varu(b, mut at)
+    let prev_pc: u32 = 0
+    let prev_ln: i32 = line
+    let best: i32 = line
+    for _ in 0..nlines {
+        prev_pc = prev_pc + fast_varu(b, mut at)
+        prev_ln = prev_ln + fast_vari(b, mut at)
+        if prev_pc >= pc { break }
+        best = prev_ln
+    }
+    best.to_u32()
+}
+
+/// Fast decoder for an already-verified compact v3 iseq (no error checks/propagation per operand).
+pub fn decode_iseq_fast(b: [u8], from: u64) -> Iseq {
+    let at = from
+    let kl = b[at]
+    at = at + 1
+    let kind = (kl & 15).to_u32()
+    let lead_nib = (kl >> 4).to_u32()
+    let lead = if lead_nib < 15 { lead_nib } else { fast_varu(b, mut at) }
+    let name = fast_varu(b, mut at)
+    let path = fast_varu(b, mut at)
+    let line = fast_vari(b, mut at).to_u32()
+    let locals = fast_varu(b, mut at)
+    let stack = fast_varu(b, mut at)
+    let hflags = b[at]
+    at = at + 1
+
+    let lines: Vec<u32> = []
+    if hflags & H_LINES != 0 {
+        let nlines = fast_varu(b, mut at)
+        lines = Vec.with_capacity<u32>(nlines.to_u64() * 2)
+        let prev_pc: u32 = 0
+        let prev_ln: i32 = line.to_i32()
+        for _ in 0..nlines {
+            prev_pc = prev_pc + fast_varu(b, mut at)
+            prev_ln = prev_ln + fast_vari(b, mut at)
+            lines.push(prev_pc)
+            lines.push(prev_ln.to_u32())
+        }
+    }
+
+    let opts: Vec<u32> = []
+    if hflags & H_OPTS != 0 {
+        let nopts = fast_varu(b, mut at)
+        opts = Vec.with_capacity<u32>(nopts.to_u64())
+        for _ in 0..nopts { opts.push(fast_varu(b, mut at)) }
+    }
+    let rest: u32 = 0
+    let posts: u32 = 0
+    let post_at: u32 = 0
+    if hflags & H_REST_POST != 0 {
+        rest = fast_varu(b, mut at)
+        posts = fast_varu(b, mut at)
+        post_at = fast_varu(b, mut at)
+    }
+    let keys: Vec<Key> = []
+    let required: u32 = 0
+    let kwbits: u32 = 0
+    if hflags & H_KEYS != 0 {
+        let nkeys = fast_varu(b, mut at)
+        required = fast_varu(b, mut at)
+        kwbits = fast_varu(b, mut at)
+        keys = Vec.with_capacity<Key>(nkeys.to_u64())
+        for _ in 0..nkeys {
+            let kn = fast_varu(b, mut at)
+            let kp = fast_varu(b, mut at)
+            keys.push(Key { name: kn, preset: kp })
+        }
+    }
+    let kwrest: u32 = 0
+    let block: u32 = 0
+    if hflags & H_KW_BLK != 0 {
+        kwrest = fast_varu(b, mut at)
+        block = fast_varu(b, mut at)
+    }
+    let flags: u32 = if hflags & H_FLAGS != 0 { fast_varu(b, mut at) } else { 0 }
+
+    let names: Vec<u32> = if locals > 0 { Vec.with_capacity<u32>(locals.to_u64()) } else { [] }
+    for _ in 0..locals { names.push(fast_varu(b, mut at)) }
+
+    let ncode = fast_varu(b, mut at).to_u64()
+    let code: Vec<u32> = Vec.with_capacity<u32>(ncode)
+    while code.len() < ncode {
+        let raw_op = b[at]
+        at = at + 1
+        if raw_op == OP_SHORT_GETLOC0 {
+            code.push(1)
+            code.push(fast_varu(b, mut at))
+            code.push(0)
+        } else if raw_op == OP_SHORT_SETLOC0 {
+            code.push(2)
+            code.push(fast_varu(b, mut at))
+            code.push(0)
+        } else if raw_op == OP_SHORT_SEND0 {
+            code.push(51)
+            code.push(fast_varu(b, mut at))
+            code.push(0)
+        } else if raw_op >= 57 && raw_op <= 60 {
+            let pc = code.len().to_i32()
+            let delta = fast_vari(b, mut at)
+            code.push(raw_op.to_u32())
+            code.push((pc + delta).to_u32())
+        } else if raw_op == OP_ESCAPE {
+            let op = fast_varu(b, mut at)
+            code.push(op)
+            let kinds: [u8] = told_kinds(op.to_u64())
+            for _ in 0..kinds.len() { code.push(fast_varu(b, mut at)) }
+        } else {
+            let op = raw_op.to_u32()
+            code.push(op)
+            let nw = op_width(op)
+            for _ in 0..nw { code.push(fast_varu(b, mut at)) }
+        }
+    }
+
+    let catches: Vec<Catch> = []
+    if hflags & H_CATCHES != 0 {
+        let ncatches = fast_varu(b, mut at)
+        catches = Vec.with_capacity<Catch>(ncatches.to_u64())
+        for _ in 0..ncatches {
+            let ck = b[at].to_u32()
+            at = at + 1
+            let ci = fast_varu(b, mut at)
+            let cf = fast_varu(b, mut at)
+            let ctd = fast_varu(b, mut at)
+            let cc = fast_varu(b, mut at)
+            let csp_raw = fast_varu(b, mut at)
+            let csp = if csp_raw == 0 { 4294967295u32 } else { csp_raw - 1 }
+            catches.push(Catch { kind: ck, iseq: ci, from: cf, to: cf + ctd, cont: cc, sp: csp })
+        }
+    }
+
+    let stops: Vec<u32> = []
+    if hflags & H_STOPS != 0 {
+        let nstops = fast_varu(b, mut at)
+        stops = Vec.with_capacity<u32>(nstops.to_u64())
+        let prev_pc: u32 = 0
+        for _ in 0..nstops {
+            let v = fast_varu(b, mut at)
+            prev_pc = prev_pc + (v >> 3)
+            stops.push(prev_pc | ((v & 7u32) << 29))
+        }
+    }
+
+    Iseq {
+        kind, name, path, line, locals, stack, lead, opts, rest, posts, post_at, keys, required, kwbits, kwrest,
+        block, flags, names, code, catches, lines, stops, own: false
+    }
+}
+
+/// Decode one compact v3 iseq byte slice `[from..end)` into an `Iseq`.
+pub fn decode_iseq(b: [u8], from: u64, end: u64) -> Iseq fails { BadImage } {
+    let r = R { at: from, end }
+    let kl = r.u8(b)?
+    let kind = (kl & 15).to_u32()
+    let lead_nib = (kl >> 4).to_u32()
+    let lead = if lead_nib < 15 { lead_nib } else { r.varu(b)? }
+    let name = r.varu(b)?
+    let path = r.varu(b)?
+    let line = r.vari(b)?.to_u32()
+    let locals = r.varu(b)?
+    let stack = r.varu(b)?
+    let hflags = r.u8(b)?
+
+    let lines: Vec<u32> = []
+    if hflags & H_LINES != 0 {
+        let nlines = r.varu(b)?
+        lines = Vec.with_capacity<u32>(nlines.to_u64() * 2)
+        let prev_pc: u32 = 0
+        let prev_ln: i32 = line.to_i32()
+        for _ in 0..nlines {
+            let dpc = r.varu(b)?
+            let dln = r.vari(b)?
+            prev_pc = prev_pc + dpc
+            prev_ln = prev_ln + dln
+            lines.push(prev_pc)
+            lines.push(prev_ln.to_u32())
+        }
+    }
+
+    let opts: Vec<u32> = []
+    if hflags & H_OPTS != 0 {
+        let nopts = r.varu(b)?
+        opts = Vec.with_capacity<u32>(nopts.to_u64())
+        for _ in 0..nopts { opts.push(r.varu(b)?) }
+    }
+    let rest: u32 = 0
+    let posts: u32 = 0
+    let post_at: u32 = 0
+    if hflags & H_REST_POST != 0 {
+        rest = r.varu(b)?
+        posts = r.varu(b)?
+        post_at = r.varu(b)?
+    }
+    let keys: Vec<Key> = []
+    let required: u32 = 0
+    let kwbits: u32 = 0
+    if hflags & H_KEYS != 0 {
+        let nkeys = r.varu(b)?
+        required = r.varu(b)?
+        kwbits = r.varu(b)?
+        keys = Vec.with_capacity<Key>(nkeys.to_u64())
+        for _ in 0..nkeys {
+            let kn = r.varu(b)?
+            let kp = r.varu(b)?
+            keys.push(Key { name: kn, preset: kp })
+        }
+    }
+    let kwrest: u32 = 0
+    let block: u32 = 0
+    if hflags & H_KW_BLK != 0 {
+        kwrest = r.varu(b)?
+        block = r.varu(b)?
+    }
+    let flags: u32 = if hflags & H_FLAGS != 0 { r.varu(b)? } else { 0 }
+
+    let names: Vec<u32> = if locals > 0 { Vec.with_capacity<u32>(locals.to_u64()) } else { [] }
+    for _ in 0..locals { names.push(r.varu(b)?) }
+
+    let ncode = r.varu(b)?.to_u64()
+    if ncode > 4194304 { fail BadImage { why: "code too large" } }
+    let code: Vec<u32> = Vec.with_capacity<u32>(ncode)
+    while code.len() < ncode {
+        let raw_op = r.u8(b)?
+        if raw_op == OP_SHORT_GETLOC0 {
+            code.push(1)
+            code.push(r.varu(b)?)
+            code.push(0)
+        } else if raw_op == OP_SHORT_SETLOC0 {
+            code.push(2)
+            code.push(r.varu(b)?)
+            code.push(0)
+        } else if raw_op == OP_SHORT_SEND0 {
+            code.push(51)
+            code.push(r.varu(b)?)
+            code.push(0)
+        } else if raw_op >= 57 && raw_op <= 60 {
+            let pc = code.len().to_i32()
+            let delta = r.vari(b)?
+            let tgt = pc + delta
+            if tgt < 0 { fail BadImage { why: "negative jump target" } }
+            code.push(raw_op.to_u32())
+            code.push(tgt.to_u32())
+        } else if raw_op == OP_ESCAPE {
+            let op = r.varu(b)?
+            code.push(op)
+            let kinds: [u8] = told_kinds(op.to_u64())
+            for _ in 0..kinds.len() { code.push(r.varu(b)?) }
+        } else if raw_op <= 61 {
+            let op = raw_op.to_u32()
+            code.push(op)
+            let kinds: [u8] = operands(op)
+            for _ in 0..kinds.len() { code.push(r.varu(b)?) }
+        } else {
+            fail BadImage { why: "unknown opcode" }
+        }
+    }
+    if code.len() != ncode { fail BadImage { why: "instruction length mismatch" } }
+
+    let catches: Vec<Catch> = []
+    if hflags & H_CATCHES != 0 {
+        let ncatches = r.varu(b)?
+        catches = Vec.with_capacity<Catch>(ncatches.to_u64())
+        for _ in 0..ncatches {
+            let ck = r.u8(b)?.to_u32()
+            let ci = r.varu(b)?
+            let cf = r.varu(b)?
+            let ctd = r.varu(b)?
+            let cc = r.varu(b)?
+            let csp_raw = r.varu(b)?
+            let csp = if csp_raw == 0 { 4294967295u32 } else { csp_raw - 1 }
+            catches.push(Catch { kind: ck, iseq: ci, from: cf, to: cf + ctd, cont: cc, sp: csp })
+        }
+    }
+
+    let stops: Vec<u32> = []
+    if hflags & H_STOPS != 0 {
+        let nstops = r.varu(b)?
+        stops = Vec.with_capacity<u32>(nstops.to_u64())
+        let prev_pc: u32 = 0
+        for _ in 0..nstops {
+            let v = r.varu(b)?
+            prev_pc = prev_pc + (v >> 3)
+            stops.push(prev_pc | ((v & 7u32) << 29))
+        }
+    }
+
+    if r.at != end { fail BadImage { why: "trailing bytes in iseq" } }
+    Iseq {
+        kind, name, path, line, locals, stack, lead, opts, rest, posts, post_at, keys, required, kwbits, kwrest,
+        block, flags, names, code, catches, lines, stops, own: false
+    }
+}
+
+/// Convert a decoded `Iseq` back to the flat u32 word row layout (used by `iseq_dump`).
+pub fn iseq_to_words(q: Iseq) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(q.code.len() + q.lines.len() + 32)
+    out.push(q.kind)
+    out.push(q.name)
+    out.push(q.path)
+    out.push(q.line)
+    out.push(q.locals)
+    out.push(q.stack)
+    out.push(q.lead)
+    out.push(q.opts.len().to_u32())
+    for x in q.opts { out.push(x) }
+    out.push(q.rest)
+    out.push(q.posts)
+    out.push(q.post_at)
+    out.push(q.keys.len().to_u32())
+    out.push(q.required)
+    out.push(q.kwbits)
+    for k in q.keys { out.push(k.name); out.push(k.preset) }
+    out.push(q.kwrest)
+    out.push(q.block)
+    out.push(q.flags)
+    out.push(q.names.len().to_u32())
+    for x in q.names { out.push(x) }
+    out.push(q.code.len().to_u32())
+    for x in q.code { out.push(x) }
+    out.push(q.catches.len().to_u32())
+    for c in q.catches {
+        out.push(c.kind)
+        out.push(c.iseq)
+        out.push(c.from)
+        out.push(c.to)
+        out.push(c.cont)
+        out.push(c.sp)
+    }
+    out.push((q.lines.len() / 2).to_u32())
+    for x in q.lines { out.push(x) }
+    out.push(q.stops.len().to_u32())
+    for x in q.stops { out.push(x) }
+    out
+}
+
+/// Decode one compact v3 value entry directly into u32 words (for `im.values` compatibility with `im.at`/`im.at64`)
+/// and return its tag while validating all child indices (DAG: child < cur_idx) and string/encoding bounds.
+pub fn decode_value_checked(
+    b: [u8],
+    mut r: R,
+    cur_idx: u32,
+    nstrs: u32,
+    str_spans: [(u64, u64, u32)],
+    val_tags: [u8],
+    str_base: u32,
+    val_base: u32,
+    mut words_out: Vec<u32>,
+) -> u8 fails { BadImage } {
+    let tag = r.u8(b)?
+    if tag > 15 { fail BadImage { why: "bad value tag" } }
+    words_out.push(tag.to_u32())
+    match tag {
+        0 | 1 | 2 => (),
+        3 => {
+            let v = r.vari64(b)?
+            if !fits(v) { fail BadImage { why: "fixnum out of range" } }
+            let u = v.to_u64()
+            words_out.push((u & 4294967295u64).to_u32())
+            words_out.push((u >> 32).to_u32())
+        },
+        4 => {
+            let si = r.varu(b)?
+            if si >= nstrs { fail BadImage { why: "bignum string out of range" } }
+            let (s_at, s_len, _) = str_spans[si.to_u64()]
+            if s_len == 0 { fail BadImage { why: "empty bignum" } }
+            for k in 0..s_len {
+                let ch = b[s_at + k]
+                let ok = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F') || (k == 0 && ch == '-')
+                if !ok { fail BadImage { why: "bad bignum hex" } }
+            }
+            words_out.push(si + str_base)
+        },
+        5 => {
+            let bits = r.u64_le(b)?
+            words_out.push((bits & 4294967295u64).to_u32())
+            words_out.push((bits >> 32).to_u32())
+        },
+        6 | 7 => {
+            let si = r.varu(b)?
+            if si >= nstrs { fail BadImage { why: "string/sym index out of range" } }
+            words_out.push(si + str_base)
+        },
+        8 => {
+            let si = r.varu(b)?
+            let opts = r.varu(b)?
+            if si >= nstrs { fail BadImage { why: "regexp string out of range" } }
+            words_out.push(si + str_base)
+            words_out.push(opts)
+        },
+        9 => {
+            let n = r.varu(b)?
+            if n > 1000000 { fail BadImage { why: "array literal too large" } }
+            words_out.push(n)
+            for _ in 0..n {
+                let vi = r.varu(b)?
+                if vi >= cur_idx { fail BadImage { why: "array literal value out of range" } }
+                words_out.push(vi + val_base)
+            }
+        },
+        10 => {
+            let n = r.varu(b)?
+            if n > 500000 { fail BadImage { why: "hash literal too large" } }
+            words_out.push(n)
+            for _ in 0..(n * 2) {
+                let vi = r.varu(b)?
+                if vi >= cur_idx { fail BadImage { why: "hash literal value out of range" } }
+                words_out.push(vi + val_base)
+            }
+        },
+        11 => {
+            let a = r.varu(b)?
+            let e = r.varu(b)?
+            let ex = r.u8(b)?
+            if a >= cur_idx || e >= cur_idx || ex > 1 { fail BadImage { why: "bad range literal" } }
+            words_out.push(a + val_base)
+            words_out.push(e + val_base)
+            words_out.push(ex.to_u32())
+        },
+        12 => {
+            let num = r.varu(b)?
+            let den = r.varu(b)?
+            if num >= cur_idx || den >= cur_idx { fail BadImage { why: "bad rational literal" } }
+            let nt = val_tags[num.to_u64()]
+            let dt = val_tags[den.to_u64()]
+            if (nt != 3 && nt != 4) || (dt != 3 && dt != 4) { fail BadImage { why: "non-integer rational literal" } }
+            words_out.push(num + val_base)
+            words_out.push(den + val_base)
+        },
+        13 => {
+            let re = r.varu(b)?
+            let im = r.varu(b)?
+            if re >= cur_idx || im >= cur_idx { fail BadImage { why: "bad complex literal" } }
+            let rt = val_tags[re.to_u64()]
+            let it = val_tags[im.to_u64()]
+            if (rt != 3 && rt != 4 && rt != 5 && rt != 12) || (it != 3 && it != 4 && it != 5 && it != 12) { fail BadImage { why: "non-numeric complex literal" } }
+            words_out.push(re + val_base)
+            words_out.push(im + val_base)
+        },
+        14 => {
+            let si = r.varu(b)?
+            if si >= nstrs { fail BadImage { why: "module literal out of range" } }
+            let (_, s_len, _) = str_spans[si.to_u64()]
+            if s_len == 0 { fail BadImage { why: "empty module literal" } }
+            words_out.push(si + str_base)
+        },
+        15 => {
+            let si = r.varu(b)?
+            if si >= nstrs { fail BadImage { why: "encoding literal out of range" } }
+            let (s_at, s_len, _) = str_spans[si.to_u64()]
+            let ei = enc_index(b[s_at..s_at + s_len])
+            if ei < 0 || ei.to_u64() >= ENCS.len() { fail BadImage { why: "unknown encoding literal" } }
+            words_out.push(si + str_base)
+        },
+        _ => { fail BadImage { why: "bad value tag" } },
+    }
+    tag
+}
+
+/// Validate call-info invariants required by `Vm.call_site` and return stack-taken count.
+pub fn verify_call(mid: u32, flags: u32, argc: u32, nkeys: u32, nstrs: u32) -> u32 fails { BadImage } {
+    if mid != 0 && mid - 1 >= nstrs { fail BadImage { why: "call mid out of range" } }
+    if flags > 4095 { fail BadImage { why: "bad call flags" } }
+    if argc > 65000 || nkeys > 65000 { fail BadImage { why: "call argc/keys too large" } }
+    let has_kw = flags & 32 != 0
+    if has_kw != (nkeys > 0) { fail BadImage { why: "call A_KW/nkeys mismatch" } }
+    let min_argc: u32 = (if flags & 1 != 0 { 1u32 } else { 0u32 }) + (if !has_kw && flags & 64 != 0 { 1u32 } else { 0u32 })
+    if argc < min_argc { fail BadImage { why: "call argc smaller than splat/kwsplat" } }
+    let taken = argc + nkeys + if flags & 2 != 0 { 1u32 } else { 0u32 }
+    if taken > MAX_STACK { fail BadImage { why: "call taken > stack limit" } }
+    taken
+}
+
+// ---------- always-on bytecode verifier ----------
+
+/// Verify all iseqs in a loaded BORI or BORC unit:
+///   - every table index (strings, values + literal tags, calls, child iseqs)
+///   - acyclic child iseq nesting and lexical scope local bounds (level == 0 and level > 0)
+///   - every jump/branch/opt/catch/line/stop PC is a valid instruction boundary inside code bounds
+///   - abstract stack depth at every reachable instruction: no underflow, no overflow above `stack` (<= 130000),
+///     consistent depths at merge points, and no fall-off-end of code.
+pub fn verify_unit(
+    b: [u8],
+    iseq_spans: [(u64, u64)],
+    nstrs: u32,
+    nvals: u32,
+    val_tags: [u8],
+    ncalls: u32,
+    call_taken: [u32],
+) fails { BadImage } {
+    let niseqs = iseq_spans.len()
+    let locals_of: Vec<u32> = Vec.filled<u32>(niseqs, 0)
+    let kinds_of: Vec<u8> = Vec.filled<u8>(niseqs, 0)
+    // parent[child] = parent_idx + 1 (0 = root/unparented); child_lists for DAG acyclicity check
+    let parent: Vec<u32> = Vec.filled<u32>(niseqs, 0)
+    let outer_refs: Vec<(u32, u32, u32)> = [] // (iseq_idx, a, level) for level > 0 local checks
+
+    // Reused scratch buffers across all iseqs in this file/image
+    let is_insn: Vec<u8> = []
+    let depth: Vec<i32> = []
+    let work: Vec<u32> = []
+    let code: Vec<u32> = []
+    let opts: Vec<u32> = []
+    let catches: Vec<Catch> = []
+
+    for idx in 0..niseqs {
+        let (from, end) = iseq_spans[idx]
+        let r = R { at: from, end }
+        let kl = r.u8(b)?
+        let kind = (kl & 15).to_u32()
+        if kind > 8 { fail BadImage { why: "bad iseq kind" } }
+        let lead_nib = (kl >> 4).to_u32()
+        let lead = if lead_nib < 15 { lead_nib } else { r.varu(b)? }
+        let name = r.varu(b)?
+        let path = r.varu(b)?
+        let _line = r.vari(b)?
+        let locals = r.varu(b)?
+        let stack = r.varu(b)?
+        let hflags = r.u8(b)?
+
+        if name >= nstrs || path >= nstrs { fail BadImage { why: "iseq name/path out of range" } }
+        if locals > MAX_LOCALS || stack > MAX_STACK { fail BadImage { why: "locals/stack limit exceeded" } }
+        if lead > locals { fail BadImage { why: "lead > locals" } }
+        locals_of[idx] = locals
+        kinds_of[idx] = kind.to_u8()
+
+        // Validate lines (right after hflags)
+        let max_line_pc: u32 = 0
+        if hflags & H_LINES != 0 {
+            let nlines = r.varu(b)?
+            let prev_pc: u32 = 0
+            for _ in 0..nlines {
+                let dpc = r.varu(b)?
+                let _dln = r.vari(b)?
+                prev_pc = prev_pc + dpc
+            }
+            max_line_pc = prev_pc
+        }
+
+        opts.clear()
+        if hflags & H_OPTS != 0 {
+            let nopts = r.varu(b)?
+            if nopts == 0 || nopts > locals + 1 || lead + (nopts - 1) > locals { fail BadImage { why: "too many opt params" } }
+            for _ in 0..nopts { opts.push(r.varu(b)?) }
+        }
+        if hflags & H_REST_POST != 0 {
+            let rest = r.varu(b)?
+            let posts = r.varu(b)?
+            let post_at = r.varu(b)?
+            if rest > locals || posts > locals || post_at > locals { fail BadImage { why: "bad rest/post params" } }
+            if posts > 0 && (post_at + posts > locals) { fail BadImage { why: "post params out of range" } }
+        }
+        if hflags & H_KEYS != 0 {
+            let nkeys = r.varu(b)?
+            let required = r.varu(b)?
+            let kwbits = r.varu(b)?
+            if nkeys > locals || required > nkeys || kwbits > locals { fail BadImage { why: "bad keyword params" } }
+            if nkeys > 0 && (kwbits < nkeys + 1 || nkeys - required > 63) { fail BadImage { why: "bad kwbits slot" } }
+            for _ in 0..nkeys {
+                let kn = r.varu(b)?
+                let kp = r.varu(b)?
+                if kn >= nvals || val_tags[kn.to_u64()] != 7 { fail BadImage { why: "bad keyword name literal" } }
+                if kp != 0 && kp - 1 >= nvals { fail BadImage { why: "bad keyword preset literal" } }
+            }
+        }
+        if hflags & H_KW_BLK != 0 {
+            let kwrest = r.varu(b)?
+            let block = r.varu(b)?
+            if kwrest > locals || block > locals { fail BadImage { why: "bad kwrest/block slot" } }
+        }
+        if hflags & H_FLAGS != 0 { let _ = r.varu(b)? }
+        for _ in 0..locals {
+            let nm = r.varu(b)?
+            if nm != 0 && nm - 1 >= nstrs { fail BadImage { why: "local name out of range" } }
+        }
+
+        // Decode instructions & build instruction-boundary bitmap
+        let ncode = r.varu(b)?.to_u64()
+        if ncode == 0 || ncode > 4194304 { fail BadImage { why: "bad code length" } }
+        if max_line_pc.to_u64() > ncode { fail BadImage { why: "line pc out of range" } }
+        code.clear()
+        is_insn.clear()
+        while code.len() < ncode {
+            let pc = code.len()
+            let raw_op = r.u8(b)?
+            if raw_op == OP_SHORT_GETLOC0 {
+                let a = r.varu(b)?
+                if pc + 3 > ncode { fail BadImage { why: "insn past end" } }
+                code.push(1); code.push(a); code.push(0)
+                is_insn.push(1); is_insn.push(0); is_insn.push(0)
+            } else if raw_op == OP_SHORT_SETLOC0 {
+                let a = r.varu(b)?
+                if pc + 3 > ncode { fail BadImage { why: "insn past end" } }
+                code.push(2); code.push(a); code.push(0)
+                is_insn.push(1); is_insn.push(0); is_insn.push(0)
+            } else if raw_op == OP_SHORT_SEND0 {
+                let ci = r.varu(b)?
+                if pc + 3 > ncode { fail BadImage { why: "insn past end" } }
+                code.push(51); code.push(ci); code.push(0)
+                is_insn.push(1); is_insn.push(0); is_insn.push(0)
+            } else if raw_op >= 57 && raw_op <= 60 {
+                let delta = r.vari(b)?
+                let tgt = pc.to_i32() + delta
+                if tgt < 0 || tgt.to_u64() >= ncode || pc + 2 > ncode { fail BadImage { why: "jump out of range" } }
+                code.push(raw_op.to_u32()); code.push(tgt.to_u32())
+                is_insn.push(1); is_insn.push(0)
+            } else if raw_op <= 61 {
+                let op = raw_op.to_u32()
+                let nw = op_width(op)
+                if pc + 1 + nw > ncode { fail BadImage { why: "insn past end" } }
+                code.push(op)
+                is_insn.push(1)
+                for _ in 0..nw { code.push(r.varu(b)?); is_insn.push(0) }
+            } else {
+                fail BadImage { why: "invalid opcode" }
+            }
+        }
+
+        // Validate opt entry PCs
+        for opc in opts {
+            if opc.to_u64() >= ncode || is_insn[opc.to_u64()] == 0 { fail BadImage { why: "opt pc not an instruction" } }
+        }
+
+        // Decode & validate catches
+        catches.clear()
+        if hflags & H_CATCHES != 0 {
+            let ncatches = r.varu(b)?
+            if ncatches > 65536 { fail BadImage { why: "too many catches" } }
+            for _ in 0..ncatches {
+                let ck = r.u8(b)?.to_u32()
+                let ci = r.varu(b)?
+                let cf = r.varu(b)?
+                let ctd = r.varu(b)?
+                let cc = r.varu(b)?
+                let csp_raw = r.varu(b)?
+                let csp = if csp_raw == 0 { 4294967295u32 } else { csp_raw - 1 }
+                let ct = cf + ctd
+                if ck > 5 { fail BadImage { why: "bad catch kind" } }
+                if ci != 0 {
+                    if ci - 1 >= niseqs.to_u32() || ci - 1 == idx.to_u32() { fail BadImage { why: "bad catch iseq" } }
+                    if parent[(ci - 1).to_u64()] == 0 { parent[(ci - 1).to_u64()] = idx.to_u32() + 1 }
+                }
+                if cf.to_u64() > ncode || ct.to_u64() > ncode || cf > ct { fail BadImage { why: "bad catch range" } }
+                if cf.to_u64() < ncode && is_insn[cf.to_u64()] == 0 { fail BadImage { why: "catch from not insn" } }
+                if ct.to_u64() < ncode && is_insn[ct.to_u64()] == 0 { fail BadImage { why: "catch to not insn" } }
+                if cc.to_u64() >= ncode || is_insn[cc.to_u64()] == 0 { fail BadImage { why: "catch cont not insn" } }
+                if csp != 4294967295u32 && csp > stack { fail BadImage { why: "catch sp > stack" } }
+                catches.push(Catch { kind: ck, iseq: ci, from: cf, to: ct, cont: cc, sp: csp })
+            }
+        }
+
+        // Validate stops
+        if hflags & H_STOPS != 0 {
+            let nstops = r.varu(b)?
+            let prev_pc: u32 = 0
+            for _ in 0..nstops {
+                let v = r.varu(b)?
+                prev_pc = prev_pc + (v >> 3)
+                if prev_pc.to_u64() >= ncode || is_insn[prev_pc.to_u64()] == 0 { fail BadImage { why: "stop pc not insn" } }
+            }
+        }
+        if r.at != end { fail BadImage { why: "trailing iseq bytes" } }
+
+        // Validate all instruction operands
+        let pc: u64 = 0
+        while pc < ncode {
+            let op = code[pc]
+            let w = op_width(op)
+            match op {
+                1 | 2 | 3 | 4 | 5 => {
+                    let a = code[pc + 1]
+                    let lv = code[pc + 2]
+                    if lv == 0 {
+                        if a < 3 || a > locals + 2 { fail BadImage { why: "local index out of range" } }
+                    } else {
+                        if a < 3 || a > MAX_LOCALS + 2 || lv > 256 { fail BadImage { why: "outer local out of range" } }
+                        outer_refs.push((idx.to_u32(), a, lv))
+                    }
+                },
+                8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 => {
+                    if code[pc + 1] >= nstrs { fail BadImage { why: "sym operand out of range" } }
+                },
+                18 | 31 => {
+                    if code[pc + 1] >= nvals { fail BadImage { why: "val operand out of range" } }
+                },
+                19 => {
+                    let a = code[pc + 1]
+                    if a == 0 || a > 3 { fail BadImage { why: "bad special object" } }
+                },
+                20 => {
+                    let vi = code[pc + 1]
+                    if vi >= nvals || val_tags[vi.to_u64()] != 6 { fail BadImage { why: "putstring not string" } }
+                },
+                27 => {
+                    let vi = code[pc + 1]
+                    if vi >= nvals || val_tags[vi.to_u64()] != 9 { fail BadImage { why: "duparray not array" } }
+                },
+                28 => {
+                    let vi = code[pc + 1]
+                    if vi >= nvals || val_tags[vi.to_u64()] != 10 { fail BadImage { why: "duphash not hash" } }
+                },
+                29 => {
+                    if code[pc + 1] > MAX_STACK { fail BadImage { why: "expandarray too large" } }
+                },
+                33 => {
+                    if code[pc + 1] & 1 != 0 || code[pc + 1] > MAX_STACK { fail BadImage { why: "bad newhash count" } }
+                },
+                43 => {
+                    if code[pc + 2] >= nvals || code[pc + 3] >= nvals { fail BadImage { why: "defined val out of range" } }
+                },
+                44 => {
+                    if code[pc + 1] >= nstrs || code[pc + 2] >= nvals { fail BadImage { why: "definedivar out of range" } }
+                },
+                46 => {
+                    let a = code[pc + 1]
+                    let bit = code[pc + 2]
+                    if a < 3 || a > locals + 2 || bit >= 64 { fail BadImage { why: "checkkeyword out of range" } }
+                },
+                48 => {
+                    let sym_i = code[pc + 1]
+                    let child = code[pc + 2]
+                    if sym_i >= nstrs || child == 0 || child - 1 >= niseqs.to_u32() || child - 1 == idx.to_u32() { fail BadImage { why: "defineclass operand out of range" } }
+                    if parent[(child - 1).to_u64()] == 0 { parent[(child - 1).to_u64()] = idx.to_u32() + 1 }
+                },
+                49 | 50 => {
+                    let sym_i = code[pc + 1]
+                    let child = code[pc + 2]
+                    if sym_i >= nstrs || child == 0 || child - 1 >= niseqs.to_u32() || child - 1 == idx.to_u32() { fail BadImage { why: "definemethod operand out of range" } }
+                    if parent[(child - 1).to_u64()] == 0 { parent[(child - 1).to_u64()] = idx.to_u32() + 1 }
+                },
+                51 | 53 => {
+                    let ci = code[pc + 1]
+                    let blk = code[pc + 2]
+                    if ci >= ncalls { fail BadImage { why: "call index out of range" } }
+                    if blk != 0 {
+                        if blk - 1 >= niseqs.to_u32() || blk - 1 == idx.to_u32() { fail BadImage { why: "block iseq out of range" } }
+                        if parent[(blk - 1).to_u64()] == 0 { parent[(blk - 1).to_u64()] = idx.to_u32() + 1 }
+                    }
+                },
+                52 | 54 => {
+                    if code[pc + 1] >= ncalls { fail BadImage { why: "call index out of range" } }
+                },
+                57 | 58 | 59 | 60 => {
+                    let tgt = code[pc + 1].to_u64()
+                    if tgt >= ncode || is_insn[tgt] == 0 { fail BadImage { why: "jump target not insn" } }
+                },
+                61 => {
+                    let child = code[pc + 1]
+                    if child == 0 || child - 1 >= niseqs.to_u32() || child - 1 == idx.to_u32() { fail BadImage { why: "once iseq out of range" } }
+                    if parent[(child - 1).to_u64()] == 0 { parent[(child - 1).to_u64()] = idx.to_u32() + 1 }
+                },
+                _ => (),
+            }
+            pc = pc + 1 + w
+        }
+
+        // Abstract stack-depth verification (worklist over instruction PCs)
+        while depth.len() < ncode { depth.push(-1) }
+        for j in 0..ncode { depth[j] = -1 }
+        work.clear()
+        depth[0] = 0
+        work.push(0)
+        for opc in opts {
+            let p = opc.to_u64()
+            if depth[p] < 0 { depth[p] = 0; work.push(opc) }
+        }
+        for c in catches {
+            let p = c.cont.to_u64()
+            let d: i32 = if c.sp == 4294967295u32 { 0 } else if c.kind == 0 || c.kind == 3 || c.kind == 5 { c.sp.to_i32() + 1 } else { c.sp.to_i32() }
+            if d < 0 || d.to_u32() > stack { fail BadImage { why: "catch cont depth out of range" } }
+            if depth[p] < 0 { depth[p] = d; work.push(c.cont) }
+        }
+
+        let max_st = stack.to_i32()
+        while work.len() > 0 {
+            let cur = (work.pop() ?? 0).to_u64()
+            let d = depth[cur]
+            while true {
+                let op = code[cur]
+                let w = op_width(op)
+                let (need, delta): (i64, i64) = match op {
+                    0 => (0, 0),
+                    1 | 3 | 5 | 6 | 8 | 10 | 14 | 16 | 17 | 18 | 19 | 20 | 27 | 28 | 44 | 46 | 61 => (0, 1),
+                    2 | 4 | 7 | 9 | 11 | 15 | 35 | 50 | 58 | 59 | 60 => (1, -1),
+                    12 | 22 | 30 | 34 | 45 | 48 => (2, -1),
+                    13 => (2, -2),
+                    21 | 25 | 26 => { let n = code[cur + 1].to_i64(); (n, 1 - n) },
+                    23 => { let n = code[cur + 2].to_i64(); (n, 1 - n) },
+                    24 | 31 | 43 | 47 | 52 => (1, 0),
+                    29 => { let n = code[cur + 1].to_i64(); let flag = (code[cur + 2] & 1).to_i64(); (1, n - 1 + flag) },
+                    32 | 38 => (2, 0),
+                    33 => { let n = code[cur + 1].to_i64(); (n, 1 - n) },
+                    36 => (1, 1),
+                    37 => { let n = code[cur + 1].to_i64(); (n, n) },
+                    39 => { let n = code[cur + 1].to_i64(); (n, 0) },
+                    40 => { let n = code[cur + 1].to_i64(); (n + 1, 1) },
+                    41 => { let n = code[cur + 1].to_i64(); (n + 1, 0) },
+                    42 => { let n = code[cur + 1].to_i64(); (n, -n) },
+                    49 => (0, 0),
+                    51 | 53 => { let tk = call_taken[code[cur + 1].to_u64()].to_i64(); (1 + tk, -tk) },
+                    54 => { let tk = call_taken[code[cur + 1].to_u64()].to_i64(); (tk, 1 - tk) },
+                    55 | 56 => (1, -1),
+                    57 => (0, 0),
+                    _ => (0, 0),
+                }
+                if d.to_i64() < need { fail BadImage { why: "stack underflow" } }
+                let nd64 = d.to_i64() + delta
+                if nd64 < 0 || nd64 > max_st.to_i64() { fail BadImage { why: "stack overflow" } }
+                let nd = nd64.to_i32()
+                if op == 55 || op == 56 { break }
+                if op == 57 {
+                    let tgt = code[cur + 1].to_u64()
+                    if depth[tgt] < 0 { depth[tgt] = nd; work.push(tgt.to_u32()) }
+                    else if depth[tgt] != nd { fail BadImage { why: "inconsistent stack depth at jump" } }
+                    break
+                }
+                if op >= 58 && op <= 60 {
+                    let tgt = code[cur + 1].to_u64()
+                    if depth[tgt] < 0 { depth[tgt] = nd; work.push(tgt.to_u32()) }
+                    else if depth[tgt] != nd { fail BadImage { why: "inconsistent stack depth at branch" } }
+                }
+                let next_pc = cur + 1 + w
+                if next_pc >= ncode { fail BadImage { why: "code falls off end" } }
+                if depth[next_pc] >= 0 {
+                    if depth[next_pc] != nd { fail BadImage { why: "inconsistent stack depth at join" } }
+                    break
+                }
+                depth[next_pc] = nd
+                cur = next_pc
+                d = nd
+            }
+        }
+    }
+
+    // Verify acyclic parent links (no cycles among iseqs)
+    let color: Vec<u8> = Vec.filled<u8>(niseqs, 0)
+    for i in 0..niseqs {
+        if color[i] != 0 { continue }
+        let cur = i
+        while color[cur] == 0 {
+            color[cur] = 1
+            let p = parent[cur]
+            if p == 0 { break }
+            let pi = (p - 1).to_u64()
+            if color[pi] == 1 { fail BadImage { why: "cyclic iseq nesting" } }
+            cur = pi
+        }
+        cur = i
+        while color[cur] == 1 {
+            color[cur] = 2
+            let p = parent[cur]
+            if p == 0 { break }
+            cur = (p - 1).to_u64()
+        }
+    }
+
+    // Verify outer local references (level > 0) against enclosing lexical locals
+    for (idx, a, lv) in outer_refs {
+        let cur = idx.to_u64()
+        let steps = lv
+        let hit_eval = kinds_of[cur] == 6
+        while steps > 0 {
+            let p = parent[cur]
+            if p == 0 { break }
+            cur = (p - 1).to_u64()
+            if kinds_of[cur] == 6 { hit_eval = true }
+            steps = steps - 1
+        }
+        if steps == 0 {
+            if a < 3 || a > locals_of[cur] + 2 { fail BadImage { why: "outer local index out of range" } }
+        } else if !hit_eval {
+            fail BadImage { why: "outer local level exceeds nesting" }
+        }
+    }
+}

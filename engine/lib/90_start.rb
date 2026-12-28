@@ -48,7 +48,7 @@ RUBY_RELEASE_DATE = "2026-11-19".freeze
 RUBY_REVISION = "f4c37f481b434fd34a132bdb91992bfde162aef8".freeze
 RUBY_COPYRIGHT = "ruby - Copyright (C) 1993-2026 Yukihiro Matsumoto".freeze
 RUBY_ENGINE_VERSION = RUBY_VERSION
-RUBY_DESCRIPTION = "ruby #{RUBY_VERSION} (#{RUBY_RELEASE_DATE} revision #{RUBY_REVISION[0, 10]}) [#{RUBY_PLATFORM}]".freeze
+RUBY_DESCRIPTION = "ruby #{RUBY_VERSION} (#{RUBY_RELEASE_DATE} revision #{RUBY_REVISION[0, 10]}) +BOR3 [#{RUBY_PLATFORM}]".freeze
 
 class << self
   def to_s = "main"

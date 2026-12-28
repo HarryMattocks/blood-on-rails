@@ -1157,13 +1157,7 @@ pub fn Vm.line_of(vm: Vm, iseq: u32, pc: u32) -> u32 {
         return line
     }
     if s.img_i != 4294967295u32 {
-        let q = vm.im.iseq(s.img_i)
-        let i: u64 = 0
-        while i + 1 < q.lines.len() {
-            if q.lines[i] >= pc { break }
-            line = q.lines[i + 1]
-            i = i + 2
-        }
+        return vm.im.line_of(s.img_i, pc)
     }
     line
 }
