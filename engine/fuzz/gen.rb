@@ -606,7 +606,7 @@ class FuzzGen
     out << "      in [^pin, y] then [:pinned, y]"
     out << "      in [a, *mid, z] if a + z > 2 then [:arr, a, mid, z]"
     out << "      in {a: 1, b: [u, v]} => whole then [:hsh, u, v, whole[:a]]"
-    out << "      in /foo(?<num>\\d+)/ then [:re, num]"
+    out << "      in /foo(\\d+)/ then [:re, obj]"
     out << "      else [:no, obj.class.name]"
     out << "      end"
     out << "  res << r"
@@ -1286,7 +1286,7 @@ class FuzzGen
     when 2
       out << "  if i == 2; o.remove_instance_variable(:@y) if o.instance_variable_defined?(:@y); end"
     when 3
-      out << "  if i == 2; remove_const(:C_VAL); const_set(:C_VAL, 99); end"
+      out << "  if i == 2; m_ = is_a?(Module) ? self : self.class; m_.send(:remove_const, :C_VAL) if m_.const_defined?(:C_VAL, false); m_.const_set(:C_VAL, 99); end"
     when 4
       out << "  if i == 2; tp = TracePoint.new(:call, :return) { |_| }; res << tp.enable { o.bump(1) }; end"
     end

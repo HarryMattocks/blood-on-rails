@@ -8,6 +8,7 @@ reproducers, tracks RSS growth, and records deduplicated findings.
 """
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -40,6 +41,8 @@ def norm_standalone_stderr(s: str, path: str) -> str:
         if "warning:" in line and "RUBYOPT" in line:
             continue
         line = line.replace(path, "(prog)")
+        # Normalize CRuby's `<internal:numeric>:237:in `times'` to match BOR's `(prog):N:in `times'`
+        line = re.sub(r"\tfrom <internal:[^>]+>:\d+:in ", "\tfrom (internal):in ", line)
         line = norm_text(line)
         out.append(line)
     return "\n".join(out)
@@ -176,7 +179,7 @@ def compare_standalone(src: str, targets, timeout_s: float, gc_env: dict, tmpdir
     for name, bin_path, extra_env in targets:
         cmd = [bin_path]
         if name == "cruby":
-            cmd.extend(["--disable-yjit", "-W0", pstr])
+            cmd.extend(["--disable-yjit", "--disable-error_highlight", "-W0", pstr])
         else:
             cmd.extend(["-W0", pstr])
         e = dict(extra_env)
@@ -508,11 +511,13 @@ def main():
                 if pkind == "seed_mut":
                     seed_cnt += 1
 
-            # Run batch on all targets
+            # Run batch on all targets in parallel
             batch_res = {}
             parsed = {}
             crashed_targets = []
-            for name, bin_path, extra_env in targets:
+
+            def run_one_target(t):
+                name, bin_path, extra_env = t
                 e = dict(extra_env)
                 if name != "cruby":
                     e.update(gc_env)
@@ -521,21 +526,22 @@ def main():
                 env = make_env(os.environ, e)
                 cmd = [bin_path]
                 if name == "cruby":
-                    cmd.extend(["--disable-yjit", "-W0", str(BATCH_WORKER), str(batch_file)])
+                    cmd.extend(["--disable-yjit", "--disable-error_highlight", "-W0", str(BATCH_WORKER), str(batch_file)])
                 else:
                     cmd.extend(["-W0", str(BATCH_WORKER), str(batch_file)])
-                # Batch timeout: allow up to 35s for 200 programs (especially checked+GC_VERIFY),
-                # while standalone confirmation strictly enforces args.timeout (10s)!
                 b_timeout = max(args.timeout * 3.5, 20.0) if name != "new-checked" else max(args.timeout * 6.0, 45.0)
-                r = run_cmd(cmd, env, b_timeout)
-                batch_res[name] = r
-                status = classify_target_result(r)
-                p_out, rss = parse_batch_output(r["out"])
-                parsed[name] = p_out
-                if rss > 0:
-                    stats["rss_samples"][name].append(rss)
-                if status != "OK":
-                    crashed_targets.append((name, bin_path, extra_env, status, r))
+                return (name, bin_path, extra_env, run_cmd(cmd, env, b_timeout))
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(targets)) as pool:
+                for name, bin_path, extra_env, r in pool.map(run_one_target, targets):
+                    batch_res[name] = r
+                    status = classify_target_result(r)
+                    p_out, rss = parse_batch_output(r["out"])
+                    parsed[name] = p_out
+                    if rss > 0:
+                        stats["rss_samples"][name].append(rss)
+                    if status != "OK":
+                        crashed_targets.append((name, bin_path, extra_env, status, r))
 
             # Collect suspect program IDs: any diff vs cruby OR any missing ID from crashed target
             suspects = set()
