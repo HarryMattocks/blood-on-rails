@@ -39,6 +39,8 @@ pub struct Go {
     on: bool = false,
     /// The old loop must run the frame on top although the new one could.
     skip: bool = false,
+    /// The old loop is to run one instruction and return: 1 before it, 2 after.
+    one: u8 = 0,
     log: bool = false,
     /// Bases and ends of the value stack, the code, the call sites and the literals, and what they were taken at.
     st: u64 = 0, st_lim: u64 = 0, code: u64 = 0, code_lim: u64 = 0, sites: u64 = 0, sites_lim: u64 = 0, lits: u64 = 0, lits_lim: u64 = 0,

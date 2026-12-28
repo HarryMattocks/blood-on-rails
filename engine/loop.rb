@@ -3,8 +3,8 @@
 # which the compiler makes a jump, so the code pointer, the stack pointer, the locals' base, the frame record and self
 # stay in registers from one instruction to the next and nothing is saved or restored between them.
 #
-# In a body: NEXT(ip, sp) goes on in the same frame, GO(ip, sp, lp, fp, me) in another, and OUT leaves for the old loop
-# at this instruction, with everything where that loop looks for it. A body must not call anything that is not inlined
+# In a body: NEXT(ip, sp) goes on in the same frame, GO(ip, sp, lp, fp, me) in another, and OUT has the old loop
+# do this one instruction (Vm.go_old). A body must not call anything that is not inlined
 # except as the last thing it does: a call in the middle makes the compiler save registers on every entry.
 # Memory is read and written through the accessors of src/raw.blood only.
 #
@@ -194,7 +194,7 @@ let x = vm.sr(sp - 16)
             NEXT(ip + 12, sp - 8)
         }
     }
-    OUT
+    return vm.go_aref(ip, sp, lp, fp, me)
 BLOOD
 H['8'] = <<'BLOOD'.chomp
 if me & 255 == 20 {
@@ -287,7 +287,7 @@ let a = vm.cr(ip + 4)
     if vm.t64(sb) == vm.epoch.to_u64() | vm.go_cls(recv).to_u64() << 32 {
         let fk = vm.t8(sb + 62)
         if fk == FK_CODE {
-            if fp + REC >= vm.go.s.fr_lim || sp + ROOM >= vm.go.st_lim { OUT }
+            if fp + REC >= vm.go.s.fr_lim || sp + ROOM >= vm.go.st_lim { return vm.go_out(ip, sp, lp, fp) }
             if vm.refined && vm.crefs[vm.t32(sb + 32).to_u64()].uses != 0 { OUT }
             if vm.go_tick() { return vm.go_poll_at(ip, sp, lp, fp, me) }
             let nloc = vm.t16(sb + 60).to_u64()
@@ -319,6 +319,8 @@ let a = vm.cr(ip + 4)
         } else if fk == FK_TRIV_ARG0 {
             vm.sw(at_r, vm.sr(at_r + 8))
             NEXT(ip + 12, at_r + 8)
+        } else if fk == FK_NATIVE {
+            return vm.go_native(ip, sp, lp, fp, me, argc | 12 << 8, sb)
         } else if fk == FK_WRITER {
             if recv & 255 == 20 && !vm.objs[recv >> 8].frozen && vm.t32(sb + 24) == vm.objs[recv >> 8].cls {
                 let x = vm.sr(at_r + 8)
@@ -338,7 +340,7 @@ let at_r = sp
         let fk = vm.t8(sb + 62)
         if fk == FK_CODE {
             vm.sw(at_r, recv)
-            if fp + REC >= vm.go.s.fr_lim || sp + ROOM >= vm.go.st_lim { OUT }
+            if fp + REC >= vm.go.s.fr_lim || sp + ROOM >= vm.go.st_lim { return vm.go_out(ip, sp, lp, fp) }
             if vm.refined && vm.crefs[vm.t32(sb + 32).to_u64()].uses != 0 { OUT }
             if vm.go_tick() { return vm.go_poll_at(ip, sp, lp, fp, me) }
             let nloc = vm.t16(sb + 60).to_u64()
@@ -367,6 +369,9 @@ let at_r = sp
         } else if fk == FK_TRIV_SELF {
             vm.sw(at_r, recv)
             NEXT(ip + 16, at_r + 8)
+        } else if fk == FK_NATIVE {
+            vm.sw(at_r, recv)
+            return vm.go_native(ip, at_r + 8, lp, fp, me, 16 << 8, sb)
         }
     }
     OUT
@@ -379,7 +384,7 @@ let at_r = sp
         let fk = vm.t8(sb + 62)
         if fk == FK_CODE {
             vm.sw(at_r, recv)
-            if fp + REC >= vm.go.s.fr_lim || sp + ROOM >= vm.go.st_lim { OUT }
+            if fp + REC >= vm.go.s.fr_lim || sp + ROOM >= vm.go.st_lim { return vm.go_out(ip, sp, lp, fp) }
             if vm.refined && vm.crefs[vm.t32(sb + 32).to_u64()].uses != 0 { OUT }
             if vm.go_tick() { return vm.go_poll_at(ip, sp, lp, fp, me) }
             let nloc = vm.t16(sb + 60).to_u64()
@@ -408,6 +413,9 @@ let at_r = sp
         } else if fk == FK_TRIV_SELF {
             vm.sw(at_r, recv)
             NEXT(ip + 24, at_r + 8)
+        } else if fk == FK_NATIVE {
+            vm.sw(at_r, recv)
+            return vm.go_native(ip, at_r + 8, lp, fp, me, 24 << 8, sb)
         }
     }
     OUT
@@ -424,7 +432,7 @@ let sb = vm.go.sites + vm.cr(ip + 4).to_u64() * 64
             // The block names this frame by its place among the interpreter's frames.
             let fi = vm.go_mat(ip, fp)
             let blk = BLK_INLINE_BIT | ((blk_i.to_u64() - 1) << 32) | (fi << 9) | 256u64 | 2u64
-            if fp + REC >= vm.go.s.fr_lim || sp + ROOM >= vm.go.st_lim { OUT }
+            if fp + REC >= vm.go.s.fr_lim || sp + ROOM >= vm.go.st_lim { return vm.go_out(ip, sp, lp, fp) }
             if vm.refined && vm.crefs[vm.t32(sb + 32).to_u64()].uses != 0 { OUT }
             if vm.go_tick() { return vm.go_poll_at(ip, sp, lp, fp, me) }
             let nloc = vm.t16(sb + 60).to_u64()
@@ -447,7 +455,7 @@ H['OP_YIELD_PLAIN'] = <<'BLOOD'.chomp
 let a = vm.cr(ip + 4)
     let argc = (a >> 24).to_u64()
     let b = vm.fr(fp + 40)
-    if b != UNDEF && b & BLK_INLINE_BIT != 0 && vm.spread == NIL {
+    if (vm.fr(fp + 32) >> 32) & G_BLOCK == 0 && b != UNDEF && b & BLK_INLINE_BIT != 0 && vm.spread == NIL {
         let bs_p1 = vm.iseq_at[(b >> 32) & 1073741823]
         if bs_p1 != 0 {
             let bsu = bs_p1.to_u64() - 1
@@ -455,7 +463,7 @@ let a = vm.cr(ip + 4)
             let first = sp - argc * 8
             if vm.iseqs[bsu].simple && vm.iseqs[bsu].lead < 120 && vm.iseqs[bsu].locals < 65000 && argc == lead
                 && (argc != 1 || vm.iseqs[bsu].flags & 1 != 0 || is_int(vm.sr(first)) || kind(vm.sr(first)) == K_STR || kind(vm.sr(first)) == K_SYM) {
-                if fp + REC >= vm.go.s.fr_lim || sp + ROOM >= vm.go.st_lim { OUT }
+                if fp + REC >= vm.go.s.fr_lim || sp + ROOM >= vm.go.st_lim { return vm.go_out(ip, sp, lp, fp) }
                 if vm.refined && vm.crefs[vm.frames[(b >> 9) & 8388607].cref.to_u64()].uses != 0 { OUT }
             if vm.go_tick() { return vm.go_poll_at(ip, sp, lp, fp, me) }
                 let pfi = (b >> 9) & 8388607
@@ -493,6 +501,153 @@ let v = vm.sr(lp + vm.cr(ip + 4).to_u64() * 8)
     vm.sw(at, v)
     GO(vm.fr(fp), at + 8, vm.fr(fp - REC + 8), fp - REC, vm.fr(fp - REC + 16))
 BLOOD
+H['0'] = <<'BLOOD'.chomp
+NEXT(ip + 4, sp)
+BLOOD
+H['40'] = <<'BLOOD'.chomp
+vm.sw(sp, vm.sr(sp - 8 - vm.cr(ip + 4).to_u64() * 8)); NEXT(ip + 8, sp + 8)
+BLOOD
+H['41'] = <<'BLOOD'.chomp
+vm.sw(sp - 8 - vm.cr(ip + 4).to_u64() * 8, vm.sr(sp - 8)); NEXT(ip + 8, sp)
+BLOOD
+H['OP_GETLOC1'] = <<'BLOOD'.chomp
+let up = vm.fr(fp + 40)
+    if (vm.fr(fp + 32) >> 32) & G_BLOCK != 0 && up != UNDEF && up != NIL {
+        let e = slot(up)
+        vm.sw(sp, vm.envs[e].v[vm.envs[e].v.len() + 2 - vm.cr(ip + 4).to_u64()])
+        NEXT(ip + 12, sp + 8)
+    }
+    OUT
+BLOOD
+H['OP_SELF_ARY_AT_LOC'] = <<'BLOOD'.chomp
+let y = vm.sr(lp + vm.cr(ip + 8).to_u64() * 8)
+    if kind(me) == K_ARRAY && is_int(y) {
+        let ai = slot(me)
+        let n = vm.arrs[ai].v.len().to_i64()
+        let k = if to_int(y) < 0 { to_int(y) + n } else { to_int(y) }
+        vm.sw(sp, if k < 0 || k >= n { NIL } else { vm.arrs[ai].v[k.to_u64()] })
+        NEXT(ip + 28, sp + 8)
+    }
+    OUT
+BLOOD
+H['OP_LOC_LT_ARYSIZE_BIF'] = <<'BLOOD'.chomp
+let x = vm.sr(lp + vm.cr(ip + 4).to_u64() * 8)
+    if is_int(x) && kind(me) == K_ARRAY && vm.fast.bop_flags & BOP_INT_LT != 0 {
+        if to_int(x) < vm.arrs[slot(me)].v.len().to_i64() {
+            let to = vm.fr(fp + 48) + vm.cr(ip + 8).to_u64() * 4
+            if to <= ip && vm.go_tick() { return vm.go_poll_at(ip, sp, lp, fp, me) }
+            NEXT(to, sp)
+        }
+        NEXT(ip + 48, sp)
+    }
+    OUT
+BLOOD
+H['OP_GETCONST_QUAL'] = <<'BLOOD'.chomp
+let from = vm.sr(sp - 8)
+    if kind(from) == K_CLASS {
+        let cc = vm.fast.const_caches[vm.cr(ip + 12).to_u64()]
+        if cc.epoch == vm.fast.const_epoch && !cc.lexical && cc.key == slot(from).to_u32() { vm.sw(sp - 8, cc.val); NEXT(ip + 16, sp) }
+    }
+    OUT
+BLOOD
+H['OP_GETLOC0_BU'] = <<'BLOOD'.chomp
+if truthy(vm.sr(lp + vm.cr(ip + 4).to_u64() * 8)) { NEXT(ip + 20, sp) }
+    let to = vm.fr(fp + 48) + vm.cr(ip + 8).to_u64() * 4
+    if to <= ip && vm.go_tick() { return vm.go_poll_at(ip, sp, lp, fp, me) }
+    NEXT(to, sp)
+BLOOD
+H['OP_GETLOC0_BIF'] = <<'BLOOD'.chomp
+if truthy(vm.sr(lp + vm.cr(ip + 4).to_u64() * 8)) {
+        let to = vm.fr(fp + 48) + vm.cr(ip + 8).to_u64() * 4
+        if to <= ip && vm.go_tick() { return vm.go_poll_at(ip, sp, lp, fp, me) }
+        NEXT(to, sp)
+    }
+    NEXT(ip + 20, sp)
+BLOOD
+H['OP_GETIVAR_BU'] = <<'BLOOD'.chomp
+if truthy(vm.triv_ivar(vm.cr(ip + 4).to_u64(), me)) { NEXT(ip + 16, sp) }
+    let to = vm.fr(fp + 48) + vm.cr(ip + 8).to_u64() * 4
+    if to <= ip && vm.go_tick() { return vm.go_poll_at(ip, sp, lp, fp, me) }
+    NEXT(to, sp)
+BLOOD
+H['OP_GETIVAR_DUP_BIF'] = <<'BLOOD'.chomp
+let v = vm.triv_ivar(vm.cr(ip + 4).to_u64(), me)
+    if truthy(v) {
+        let to = vm.fr(fp + 48) + vm.cr(ip + 8).to_u64() * 4
+        if to <= ip && vm.go_tick() { return vm.go_poll_at(ip, sp, lp, fp, me) }
+        vm.sw(sp, v)
+        NEXT(to, sp + 8)
+    }
+    NEXT(ip + 24, sp)
+BLOOD
+H['OP_ARY_ISIZE'] = <<'BLOOD'.chomp
+let x = vm.sr(sp - 8)
+    if kind(x) == K_ARRAY { vm.sw(sp - 8, int(vm.arrs[slot(x)].v.len().to_i64())); NEXT(ip + 12, sp) }
+    OUT
+BLOOD
+H['OP_ARY_IAT'] = <<'BLOOD'.chomp
+let x = vm.sr(sp - 16)
+    let y = vm.sr(sp - 8)
+    if kind(x) == K_ARRAY && is_int(y) {
+        let ai = slot(x)
+        let n = vm.arrs[ai].v.len().to_i64()
+        let k = if to_int(y) < 0 { to_int(y) + n } else { to_int(y) }
+        vm.sw(sp - 16, if k < 0 || k >= n { NIL } else { vm.arrs[ai].v[k.to_u64()] })
+        NEXT(ip + 12, sp - 8)
+    }
+    OUT
+BLOOD
+H['OP_EQ'] = <<'BLOOD'.chomp
+let x = vm.sr(sp - 16)
+    let y = vm.sr(sp - 8)
+    let b = vm.fast.bop_flags
+    if (is_int(x) && is_int(y) && b & BOP_INT_EQ != 0) || (kind(x) == K_SYM && kind(y) == K_SYM && b & BOP_SYM_EQ != 0) {
+        vm.sw(sp - 16, of_bool(x == y)); NEXT(ip + 12, sp - 8)
+    }
+    if (x == NIL && b & BOP_NIL_EQ != 0) || (x == TRUE && b & BOP_TRUE_EQ != 0) || (x == FALSE && b & BOP_FALSE_EQ != 0) {
+        vm.sw(sp - 16, of_bool(y == x)); NEXT(ip + 12, sp - 8)
+    }
+    OUT
+BLOOD
+H['OP_NOT'] = <<'BLOOD'.chomp
+let x = vm.sr(sp - 8)
+    if (x == NIL && vm.fast.bop_flags & BOP_NIL_NOT != 0) || (x == FALSE && vm.fast.bop_flags & BOP_FALSE_NOT != 0) { vm.sw(sp - 8, TRUE); NEXT(ip + 12, sp) }
+    if vm.fast.bop_flags & BOP_OBJ_NOT != 0 && vm.is_plain_truthy_core(x) { vm.sw(sp - 8, FALSE); NEXT(ip + 12, sp) }
+    OUT
+BLOOD
+H['OP_NIL'] = <<'BLOOD'.chomp
+let x = vm.sr(sp - 8)
+    if x == NIL && vm.fast.bop_flags & BOP_NIL_NIL != 0 { vm.sw(sp - 8, TRUE); NEXT(ip + 12, sp) }
+    if vm.fast.bop_flags & BOP_OBJ_NIL != 0 && (x == FALSE || vm.is_plain_truthy_core(x)) { vm.sw(sp - 8, FALSE); NEXT(ip + 12, sp) }
+    OUT
+BLOOD
+H['OP_EMPTY'] = <<'BLOOD'.chomp
+let x = vm.sr(sp - 8)
+    let b = vm.fast.bop_flags
+    if kind(x) == K_ARRAY && b & BOP_ARY_EMPTY != 0 && vm.arrs[slot(x)].cls == 0 { vm.sw(sp - 8, of_bool(vm.arrs[slot(x)].v.len() == 0)); NEXT(ip + 12, sp) }
+    if kind(x) == K_HASH && b & BOP_HSH_EMPTY != 0 && vm.hshs[slot(x)].cls == 0 { vm.sw(sp - 8, of_bool(vm.hshs[slot(x)].live == 0)); NEXT(ip + 12, sp) }
+    if kind(x) == K_STR && b & BOP_STR_EMPTY != 0 && vm.strs[slot(x)].cls == 0 { vm.sw(sp - 8, of_bool(vm.strs[slot(x)].b.len() == 0)); NEXT(ip + 12, sp) }
+    OUT
+BLOOD
+H['25'] = <<'BLOOD'.chomp
+let n = vm.cr(ip + 4).to_u64()
+    vm.go_st(sp)
+    let r = vm.arr_from_st(vm.st.len() - n, n)
+    vm.sw(sp - n * 8, r)
+    NEXT(ip + 8, sp - n * 8 + 8)
+BLOOD
+H['OP_LTLT'] = <<'BLOOD'.chomp
+return vm.go_ltlt(ip, sp, lp, fp, me)
+BLOOD
+H['OP_ASET'] = <<'BLOOD'.chomp
+return vm.go_aset(ip, sp, lp, fp, me)
+BLOOD
+H['OP_TO_S'] = <<'BLOOD'.chomp
+return vm.go_to_s(ip, sp, lp, fp, me)
+BLOOD
+H['OP_LOC_AREF_LIT'] = <<'BLOOD'.chomp
+return vm.go_loc_aref_lit(ip, sp, lp, fp, me)
+BLOOD
 
 SIG = "mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64"
 # A release build makes the call of the next instruction a jump. A build without optimisation does not, and would use
@@ -527,7 +682,7 @@ def jumps(args)
   ip, sp, lp, fp, me = args
   arms = NAMES.map { |label, fn| " #{label} => { return #{fn}(mut vm, i#{n}, s#{n}, l#{n}, f#{n}, m#{n}) }," }.join
   "{ let i#{n} = #{ip}; let s#{n} = #{sp}; let l#{n} = #{lp}; let f#{n} = #{fp}; let m#{n} = #{me}; " \
-    "match vm.cr(i#{n}) {#{arms} _ => { return vm.go_out(i#{n}, s#{n}, l#{n}, f#{n}) }, } }"
+    "match vm.cr(i#{n}) {#{arms} _ => { return vm.go_old(i#{n}, s#{n}, l#{n}, f#{n}, m#{n}) }, } }"
 end
 
 def expand(text)
@@ -539,7 +694,7 @@ def expand(text)
     end
     text = res << text[i..]
   end
-  text.gsub("OUT", "{ return vm.go_out(ip, sp, lp, fp) }")
+  text.gsub("OUT", "{ return vm.go_old(ip, sp, lp, fp, me) }")
 end
 
 out = ["// Written by loop.rb. Do not edit.", "namespace rb", ""]
@@ -562,7 +717,7 @@ else
         while true {
             let r = match vm.cr(i) {
     #{arms}
-                _ => vm.go_out(i, s, l, f),
+                _ => vm.go_old(i, s, l, f, m),
             }
             if r != 2 { return r }
             i = vm.go.t_ip

@@ -113,6 +113,7 @@ pub fn Vm.go_strand_end(mut vm: Vm) needs { Os } {
         }
         vm.fw(p + 32, w4 | G_MAT << 32)
         vm.go.mats = vm.go.mats + 1
+        if vm.go.log { std.sys.Stdio.eprintln("go! frame made") }
         p = p + REC
     }
     vm.go.s.mat_fp = fp
@@ -147,12 +148,15 @@ pub fn Vm.go_strand_end(mut vm: Vm) needs { Os } {
         return 0
     }
     let ti = vm.frames.len() - 1
-    // Its variables, or its caller's, went to the heap while a built-in ran: the old loop knows how to go on.
-    if vm.frames[ti].env != NIL || vm.frames[ti - 1].env != NIL { return vm.go_out(ip, sp, lp, fp) }
+    let f = vm.frames[ti]
+    // Its variables, or its caller's, went to the heap while something else ran: the old loop does this `leave`.
+    if f.env != NIL || vm.frames[ti - 1].env != NIL { return vm.go_old(ip, sp, lp, fp, me) }
     vm.frames.truncate(ti)
     vm.go.s.mat_fp = fp - REC
-    let at = if (w4 >> 32) & G_BLOCK != 0 { lp } else { lp - 8 }
-    vm.sw(at, v)
+    let at = vm.go.st + (f.base - f.drop).to_u64() * 8
+    vm.sw(at, if f.flags & F_NEW != 0 { f.me } else { v })
+    // What ran in this frame may have put a refinement in force in the caller's scope (`using`): then the old loop goes on there.
+    if vm.refined && vm.crefs[vm.frames[ti - 1].cref.to_u64()].uses != 0 { vm.go_st(at + 8); return 0 }
     vm.go_to(vm.fr(fp), at + 8, vm.fr(fp - REC + 8), fp - REC, vm.fr(fp - REC + 16))
 }
 
@@ -213,6 +217,7 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
     let sp = vm.go.st + vm.st.len() * 8
     if vm.go.s.fr_base == 0 || vm.go.s.fr_top + REC >= vm.go.s.fr_lim || sp + ROOM >= vm.go.st_lim { vm.go.skip = true; return }
     vm.go.runs = vm.go.runs + 1
+    if vm.go.log { std.sys.Stdio.eprintln("go! run") }
     let was = (vm.go.s.entry_fp, vm.go.s.entry_fi, vm.go.s.mat_fp, vm.go.s.fr_top)
     let fp = vm.go.s.fr_top
     let cb = vm.go.code + (if f.cbase != 0 { f.cbase.to_u64() } else { vm.iseqs[f.iseq.to_u64()].code_at.to_u64() }) * 4
@@ -221,8 +226,10 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
     vm.fw(fp + 8, lp)
     vm.fw(fp + 16, f.me)
     vm.fw(fp + 24, f.iseq.to_u64() | f.cref.to_u64() << 32)
-    vm.fw(fp + 32, (G_ENTRY | G_MAT) << 32)
-    vm.fw(fp + 40, if f.flags & F_BLOCK == 0 && f.up == NIL { f.blk } else { UNDEF })
+    // A method's frame keeps its block in the sixth word, a block's the scope around it.
+    let block = f.flags & F_BLOCK != 0
+    vm.fw(fp + 32, (G_ENTRY | G_MAT | (if block { G_BLOCK } else { 0 })) << 32)
+    vm.fw(fp + 40, if block { f.up } else if f.up == NIL { f.blk } else { UNDEF })
     vm.fw(fp + 48, cb)
     vm.go.s.entry_fp = fp
     vm.go.s.entry_fi = fi
@@ -234,4 +241,215 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
     vm.go.s.mat_fp = was.2
     vm.go.s.fr_top = was.3
     if !ok { fail Rb { n: 0 } }
+}
+
+/// Whether what the new loop takes for granted still holds after something else has run.
+@inline pub fn Vm.go_ok(vm: Vm) -> bool {
+    vm.fast.bop_epoch == vm.epoch && vm.evals.tracing.wanted == 0 && vm.evals.tracing.marked == 0
+}
+
+/// The instruction at `ip` has no function of its own here, or met a case its function leaves out: the old loop
+/// does this one instruction, and the new loop goes on if the frame on top is still the same one.
+@inline(never) pub fn Vm.go_old(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    // The work is in a function of its own so that going on is the last thing this one does, and a jump.
+    let r = vm.go_old_in(ip, sp, fp)
+    if r == 3 { return vm.go_to(vm.go.t_ip, vm.go.t_sp, vm.go.t_lp, vm.go.t_fp, vm.go.t_me) }
+    if r != 2 { return r }
+    let ti = vm.frames.len() - 1
+    vm.go_to(vm.fr(fp + 48) + vm.frames[ti].pc.to_u64() * 4, vm.go.st + vm.st.len() * 8, lp, fp, me)
+}
+/// 0: the run ends; 1: something was raised; 2: go on in the frame on top, at its pc; 3: go on where `vm.go.t_*` say.
+@inline(never) fn Vm.go_old_in(mut vm: Vm, ip: u64, sp: u64, fp: u64) -> u64 needs { Os } {
+    let ti = vm.go_mat(ip, fp)
+    vm.go_st(sp)
+    let op = vm.cr(ip).to_u64() & 1023
+    if vm.go.outs.len() == 0 { for _ in 0..1024 { vm.go.outs.push(0) } }
+    vm.go.outs[op] = vm.go.outs[op] + 1
+    if vm.go.log { std.sys.Stdio.eprintln("go: old loop does instruction $op") }
+    let n = vm.frames.len()
+    let serial = vm.frames[ti].serial
+    let at = (vm.go.st, vm.go.code, vm.go.sites, vm.go.lits)
+    // Whatever it starts runs above this run's records.
+    let top = vm.go.s.fr_top
+    vm.go.s.fr_top = fp + REC
+    vm.go.one = 1
+    let ok = try { vm.steps(ti)?; true } catch { Rb { .. } => false }
+    vm.go.one = 0
+    vm.go.s.fr_top = top
+    if !ok { return 1 }
+    vm.go_bases()
+    if vm.go.st != at.0 || vm.go.code != at.1 || vm.go.sites != at.2 || vm.go.lits != at.3 || !vm.go_ok() { return 0 }
+    vm.go_after(n, serial, fp)
+}
+
+/// Something else has run while the frame of record `fp` was on top of `n` frames. 2: it still is, unchanged;
+/// 3: a frame came or this one went, and the run goes on in what is on top now (`vm.go.t_*`); 0: the run ends.
+@inline(never) @overflow(wrap) pub fn Vm.go_after(mut vm: Vm, n: u64, serial: u64, fp: u64) -> u64 needs { Os } {
+    let len = vm.frames.len()
+    if len == n {
+        // `using` may have put a refinement in force in this very scope.
+        return if vm.frames[n - 1].serial != serial || vm.frames[n - 1].env != NIL || (vm.refined && vm.crefs[vm.frames[n - 1].cref.to_u64()].uses != 0) { 0 } else { 2 }
+    }
+    if len == n + 1 && vm.frames[n - 1].serial == serial {
+        // A frame was pushed for the instruction: the run takes it in, with a record that has its frame already.
+        let f = vm.frames[n]
+        let nfp = fp + REC
+        let sp = vm.go.st + vm.st.len() * 8
+        if f.env != NIL || f.flags & F_HANDLER != 0 || (vm.refined && vm.crefs[f.cref.to_u64()].uses != 0)
+            || nfp + REC >= vm.go.s.fr_lim || sp + ROOM >= vm.go.st_lim { return 0 }
+        let block = f.flags & F_BLOCK != 0
+        let cb = vm.go_cbase(n)
+        vm.fw(nfp, vm.go_cbase(n - 1) + vm.frames[n - 1].pc.to_u64() * 4)
+        vm.fw(nfp + 8, vm.go.st + f.ep.to_u64() * 8)
+        vm.fw(nfp + 16, f.me)
+        vm.fw(nfp + 24, f.iseq.to_u64() | f.cref.to_u64() << 32)
+        vm.fw(nfp + 32, f.meth.to_u64() | (G_MAT | (if block { G_BLOCK } else { 0 })) << 32)
+        vm.fw(nfp + 40, if block { f.up } else if f.up == NIL { f.blk } else { UNDEF })
+        vm.fw(nfp + 48, cb)
+        vm.go.s.mat_fp = nfp
+        vm.go.t_ip = cb + f.pc.to_u64() * 4
+        vm.go.t_sp = sp
+        vm.go.t_lp = vm.go.st + f.ep.to_u64() * 8
+        vm.go.t_fp = nfp
+        vm.go.t_me = f.me
+        return 3
+    }
+    if len + 1 == n && fp > vm.go.s.entry_fp && vm.frames[len - 1].env == NIL {
+        // The frame is gone (a `leave` or a jump out that the old loop did): its caller goes on.
+        vm.go.s.mat_fp = fp - REC
+        vm.go.t_ip = vm.go_cbase(len - 1) + vm.frames[len - 1].pc.to_u64() * 4
+        vm.go.t_sp = vm.go.st + vm.st.len() * 8
+        vm.go.t_lp = vm.fr(fp - REC + 8)
+        vm.go.t_fp = fp - REC
+        vm.go.t_me = vm.fr(fp - REC + 16)
+        return if vm.refined && vm.crefs[vm.frames[len - 1].cref.to_u64()].uses != 0 { 0 } else { 3 }
+    }
+    0
+}
+
+// ---------- instructions whose quick cases call something: out of line, so that the loop's own functions save nothing ----------
+
+/// `[]` on what is not a plain array.
+@inline(never) pub fn Vm.go_aref(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let x = vm.sr(sp - 16)
+    if kind(x) == K_HASH && vm.fast.bop_flags & BOP_HSH_AREF != 0 {
+        let (hit, v) = vm.hash_get_fast(slot(x), vm.sr(sp - 8), vm.fast.bop_flags)
+        if hit { vm.sw(sp - 16, v); return vm.go_to(ip + 12, sp - 8, lp, fp, me) }
+    }
+    vm.go_old(ip, sp, lp, fp, me)
+}
+
+/// `<<`
+@inline(never) pub fn Vm.go_ltlt(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let x = vm.sr(sp - 16)
+    let y = vm.sr(sp - 8)
+    if kind(x) == K_ARRAY && vm.fast.bop_flags & BOP_ARY_LTLT != 0 {
+        let ai = slot(x)
+        if vm.arrs[ai].cls == 0 && !vm.arrs[ai].frozen {
+            vm.arrs[ai].v.push(y)
+            vm.wb(K_ARRAY, ai, y)
+            return vm.go_to(ip + 12, sp - 8, lp, fp, me)
+        }
+    } else if kind(x) == K_STR && kind(y) == K_STR && vm.fast.bop_flags & BOP_STR_LTLT != 0 {
+        if vm.str_ltlt_fast(x, y) { return vm.go_to(ip + 12, sp - 8, lp, fp, me) }
+    }
+    vm.go_old(ip, sp, lp, fp, me)
+}
+
+/// `[]=`
+@inline(never) pub fn Vm.go_aset(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let x = vm.sr(sp - 24)
+    let k = vm.sr(sp - 16)
+    let val = vm.sr(sp - 8)
+    if kind(x) == K_ARRAY && is_int(k) && vm.fast.bop_flags & BOP_ARY_ASET != 0 {
+        let ai = slot(x)
+        if vm.arrs[ai].cls == 0 && !vm.arrs[ai].frozen {
+            let n = vm.arrs[ai].v.len().to_i64()
+            let pos = if to_int(k) < 0 { to_int(k) + n } else { to_int(k) }
+            if pos >= 0 && pos < n {
+                vm.arrs[ai].v[pos.to_u64()] = val
+                vm.wb(K_ARRAY, ai, val)
+                vm.sw(sp - 24, val)
+                return vm.go_to(ip + 12, sp - 16, lp, fp, me)
+            }
+        }
+    } else if kind(x) == K_HASH && vm.fast.bop_flags & BOP_HSH_ASET != 0 {
+        if vm.hash_set_fast(slot(x), k, val, vm.fast.bop_flags) { vm.sw(sp - 24, val); return vm.go_to(ip + 12, sp - 16, lp, fp, me) }
+    }
+    vm.go_old(ip, sp, lp, fp, me)
+}
+
+/// `to_s`
+@inline(never) pub fn Vm.go_to_s(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let x = vm.sr(sp - 8)
+    let b = vm.fast.bop_flags
+    if is_int(x) && b & BOP_INT_TO_S != 0 { vm.sw(sp - 8, vm.str_from_int(to_int(x))); return vm.go_to(ip + 12, sp, lp, fp, me) }
+    if kind(x) == K_STR && b & BOP_STR_TO_S != 0 && vm.strs[slot(x)].cls == 0 { return vm.go_to(ip + 12, sp, lp, fp, me) }
+    if kind(x) == K_SYM && b & BOP_SYM_TO_S != 0 { vm.sw(sp - 8, vm.sym_str(slot(x).to_u32())); return vm.go_to(ip + 12, sp, lp, fp, me) }
+    vm.go_old(ip, sp, lp, fp, me)
+}
+
+/// A local indexed by a literal.
+@inline(never) pub fn Vm.go_loc_aref_lit(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let x = vm.sr(lp + vm.cr(ip + 4).to_u64() * 8)
+    let lit_idx = vm.cr(ip + 16)
+    let y = vm.literal(lit_idx)
+    let b = vm.fast.bop_flags
+    if kind(x) == K_HASH && b & BOP_HSH_AREF != 0 {
+        let hi = slot(x)
+        if vm.hshs[hi].cls == 0 && !vm.hshs[hi].by_id {
+            if vm.hshs[hi].live == 0 {
+                if vm.hshs[hi].maker == NIL && b & BOP_HSH_DEFAULT != 0 { vm.sw(sp, vm.hshs[hi].preset); return vm.go_to(ip + 32, sp + 8, lp, fp, me) }
+            } else if kind(y) == K_STR && b & BOP_STR_EQL != 0 {
+                let code = vm.lit_str_hash(lit_idx, y)
+                let idx = vm.hash_find_str(hi, y, code)
+                if idx != NONE && idx != HASH_SLOW { vm.sw(sp, vm.hshs[hi].vals[idx]); return vm.go_to(ip + 32, sp + 8, lp, fp, me) }
+                if idx == NONE && vm.hshs[hi].maker == NIL && b & BOP_HSH_DEFAULT != 0 { vm.sw(sp, vm.hshs[hi].preset); return vm.go_to(ip + 32, sp + 8, lp, fp, me) }
+            } else {
+                let (hit, v) = vm.hash_get_fast(hi, y, b)
+                if hit { vm.sw(sp, v); return vm.go_to(ip + 32, sp + 8, lp, fp, me) }
+            }
+        }
+    } else if kind(x) == K_ARRAY && is_int(y) && b & BOP_ARY_AREF != 0 {
+        let ai = slot(x)
+        if vm.arrs[ai].cls == 0 {
+            let n = vm.arrs[ai].v.len().to_i64()
+            let k = if to_int(y) < 0 { to_int(y) + n } else { to_int(y) }
+            vm.sw(sp, if k < 0 || k >= n { NIL } else { vm.arrs[ai].v[k.to_u64()] })
+            return vm.go_to(ip + 32, sp + 8, lp, fp, me)
+        }
+    }
+    vm.go_old(ip, sp, lp, fp, me)
+}
+
+/// A call of a built-in that the site has cached. The receiver and `how & 255` arguments are on top of the stack;
+/// the instruction is `how >> 8` bytes long; `sb` is the site.
+@inline(never) pub fn Vm.go_native(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64, how: u64, sb: u64) -> u64 needs { Os } {
+    let r = vm.go_native_in(ip, sp, fp, how, sb)
+    if r == 3 { return vm.go_to(vm.go.t_ip, vm.go.t_sp, vm.go.t_lp, vm.go.t_fp, vm.go.t_me) }
+    if r != 2 { return r }
+    vm.go_to(ip + (how >> 8), vm.go.st + vm.st.len() * 8, lp, fp, me)
+}
+/// 0: the run ends; 1: something was raised; 2: the result is in place and the frame is as it was; 3: as `Vm.go_after`.
+@inline(never) @overflow(wrap) fn Vm.go_native_in(mut vm: Vm, ip: u64, sp: u64, fp: u64, how: u64, sb: u64) -> u64 needs { Os } {
+    // A built-in may ask for the frames, raise, or call Ruby: all of them are where it looks.
+    let nip = ip + (how >> 8)
+    let ti = vm.go_mat(nip, fp)
+    vm.go_st(sp)
+    let argc = how & 255
+    let serial = vm.frames[ti].serial
+    let at = (vm.go.st, vm.go.code, vm.go.sites, vm.go.lits)
+    let next_pc = vm.frames[ti].pc
+    let fn_a = vm.t32(sb + 36)
+    let m_id = vm.t32(sb + 40)
+    let top = vm.go.s.fr_top
+    vm.go.s.fr_top = fp + REC
+    let n = ti + 1
+    let res = try { if vm.call_native_fast(ti, vm.st.len() - 1 - argc, argc, NIL, fn_a, m_id, next_pc, serial, NIL)? { 0u64 } else { 2u64 } } catch { Rb { .. } => 1u64 }
+    vm.go.s.fr_top = top
+    if res == 1 { return 1 }
+    vm.go_bases()
+    if vm.go.st != at.0 || vm.go.code != at.1 || vm.go.sites != at.2 || vm.go.lits != at.3 || !vm.go_ok() { return 0 }
+    if res == 2 { return if vm.refined && vm.crefs[vm.frames[ti].cref.to_u64()].uses != 0 { 0 } else { 2 } }
+    vm.go_after(n, serial, fp)
 }
