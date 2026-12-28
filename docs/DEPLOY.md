@@ -27,7 +27,8 @@ Add `.bor` to `.dockerignore`, so that a local build is not copied in.
   (nokogiri, sqlite3, ffi), it fetches the source of the same version. It takes a few minutes, and Docker keeps the result until `Gemfile.lock` changes.
 - From then on `ruby` is the engine in that app, whoever calls it: `bin/rails`, `bundle exec puma`, a script with
   `#!/usr/local/bin/ruby`, or a program that such a script starts.
-- Bootsnap's cache for the engine is kept in `.bor/cache`, apart from CRuby's.
+- Bootsnap's cache for the engine is kept in `.bor/cache`, apart from CRuby's. With `--slim`, CRuby's is removed.
+- `.bor` holds a `.gitignore`, so Git and tools such as Tailwind leave it out.
 
 To go back, undo the two changes.
 
