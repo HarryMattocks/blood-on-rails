@@ -216,7 +216,27 @@ pub struct Vm {
 // ---------- making objects ----------
 
 pub fn Vm.str_new(mut vm: Vm, b: [u8]) -> u64 {
-    vm.str_put(move Str { b: b.to_vec(), enc: 1, frozen: false, cls: 0 })
+    let i = vm.heap.take(K_STR)
+    if i == NONE {
+        let bv = b.to_vec()
+        let len = bv.len()
+        vm.strs.push(Str { b: move bv, enc: 1, frozen: false, cls: 0 })
+        vm.heap.weigh(len / 64)
+        let v = vm.heap.born_ref(K_STR, vm.strs.len() - 1)
+        vm.heap.held.push(v)
+        return v
+    }
+    let buf = std.mem.take(mut vm.strs[i].b)
+    buf.clear()
+    buf.push_bytes(b)
+    let len = buf.len()
+    vm.strs[i].b = move buf
+    vm.strs[i].enc = 1; vm.strs[i].frozen = false; vm.strs[i].cls = 0
+    vm.strs[i].state = 0; vm.strs[i].ended = false; vm.strs[i].hash = 0
+    vm.heap.weigh(len / 64)
+    let v = vm.heap.born_ref(K_STR, i)
+    vm.heap.held.push(v)
+    v
 }
 
 pub fn Vm.str_own(mut vm: Vm, move b: Vec<u8>) -> u64 {
@@ -369,6 +389,20 @@ pub fn Vm.sym_slot_take(mut vm: Vm, move t: str, pin: bool) -> u32 {
 
 /// The symbol for a name that comes from a program (immortal/pinned).
 pub fn Vm.name_id(mut vm: Vm, s: str) -> u32 {
+    if vm.fast.sym_cache.len() > 0 {
+        let h = hash_bytes(s) & 2047
+        let cid = vm.fast.sym_cache[h]
+        if cid != 0 && vm.syms[cid.to_u64()] == s { return cid }
+        if vm.sym_ids.lookup_str(s) is .Some(id) {
+            vm.pin_sym(id)
+            vm.fast.sym_cache[h] = id
+            return id
+        }
+        let id = vm.sym_slot_take(s.clone(), true)
+        vm.sym_ids.insert(s.clone(), id)
+        vm.fast.sym_cache[h] = id
+        return id
+    }
     if vm.sym_ids.lookup_str(s) is .Some(id) { vm.pin_sym(id); return id }
     let id = vm.sym_slot_take(s.clone(), true)
     vm.sym_ids.insert(s.clone(), id)

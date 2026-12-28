@@ -14,11 +14,30 @@ namespace rb
 pub fn Vm.str_with(mut vm: Vm, move b: Vec<u8>, enc: u8) -> u64 { vm.str_put(move Str { b: move b, enc, frozen: false, cls: 0 }) }
 
 pub fn Vm.str_copy(mut vm: Vm, v: u64) -> u64 {
-    let s = vm.strs[slot(v)]
-    let enc = s.enc
-    let state = s.state
-    let b = s.b.clone()
-    vm.str_put(move Str { b: move b, enc, frozen: false, cls: 0, state })
+    let src = slot(v)
+    let enc = vm.strs[src].enc
+    let state = vm.strs[src].state
+    let i = vm.heap.take(K_STR)
+    if i == NONE {
+        let b = vm.strs[src].b.clone()
+        let len = b.len()
+        vm.strs.push(Str { b: move b, enc, frozen: false, cls: 0, state })
+        vm.heap.weigh(len / 64)
+        let r = vm.heap.born_ref(K_STR, vm.strs.len() - 1)
+        vm.heap.held.push(r)
+        return r
+    }
+    let buf = std.mem.take(mut vm.strs[i].b)
+    buf.clear()
+    buf.push_bytes(vm.strs[src].b)
+    let len = buf.len()
+    vm.strs[i].b = move buf
+    vm.strs[i].enc = enc; vm.strs[i].frozen = false; vm.strs[i].cls = 0
+    vm.strs[i].state = state; vm.strs[i].ended = false; vm.strs[i].hash = 0
+    vm.heap.weigh(len / 64)
+    let r = vm.heap.born_ref(K_STR, i)
+    vm.heap.held.push(r)
+    r
 }
 
 /// Text Ruby labels US-ASCII, such as numbers.

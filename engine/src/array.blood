@@ -1573,7 +1573,7 @@ fn k_array(mut vm: Vm, a: Args) -> u64 {
     let v = vm.st[a.at]
     if kind(v) != K_ARRAY { return NIL }
     if vm.arrs[slot(v)].cls != 0 {
-        let m = vm.find(vm.class_of(v), vm.n.each, 0)
+        let m = vm.find_cached(vm.class_of(v), vm.n.each)
         if vm.methods[m.to_u64()].owner != vm.c.array { return NIL }
     }
     // A program that reopened Array to redefine `each` is asked as C asks, by name.
@@ -1639,7 +1639,7 @@ fn enum_packed(mut vm: Vm, a: Args) -> u64 { of_bool(vm.spread != NIL && vm.st[a
 fn k_yields_one(mut vm: Vm, a: Args) -> u64 {
     let k = kind(vm.st[a.at])
     if k != K_ARRAY && k != K_HASH && k != K_RANGE { return FALSE }
-    let m = vm.find(vm.class_of(vm.st[a.at]), vm.n.each, 0)
+    let m = vm.find_cached(vm.class_of(vm.st[a.at]), vm.n.each)
     let c = vm.methods[m.to_u64()].owner
     of_bool(c == vm.c.array || c == vm.c.hash || c == vm.c.range)
 }

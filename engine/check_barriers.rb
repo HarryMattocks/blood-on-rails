@@ -31,6 +31,7 @@ ALLOWED = {
   "src/heap.blood"  => %w[Vm.arr_from_st Vm.arr_pair_st Vm.sweep_dead_young Vm.collect_major],
   "src/run.blood"   => %w[Vm.env_new Vm.env_done],
   "src/vm.blood"    => %w[Vm.hash_new Vm.obj_new_st Vm.obj_new_iv1],
+  "src/fast.blood"  => %w[Vm.dup_fast],
   "src/capi.blood"  => %w[c_ary_ptr c_call_super],
   "src/array.blood" => %w[arr_uniq_now],
 }.freeze

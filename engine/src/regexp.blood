@@ -58,11 +58,30 @@ fn taken(which: i32) -> Vec<u8> needs { Onig } {
 
 /// Bytes `from` to `to` of a string, as a new string.
 pub fn Vm.str_cut(mut vm: Vm, v: u64, from: u64, to: u64) -> u64 {
-    let s = vm.strs[slot(v)]
-    let state = if s.state == 1 { 1u8 } else { 0u8 }
-    let enc = s.enc
-    let b = s.b[from..to].to_vec()
-    vm.str_put(move Str { b: move b, enc, frozen: false, cls: 0, state })
+    let src = slot(v)
+    let state = if vm.strs[src].state == 1 { 1u8 } else { 0u8 }
+    let enc = vm.strs[src].enc
+    let i = vm.heap.take(K_STR)
+    if i == NONE {
+        let b = vm.strs[src].b[from..to].to_vec()
+        let len = b.len()
+        vm.strs.push(Str { b: move b, enc, frozen: false, cls: 0, state })
+        vm.heap.weigh(len / 64)
+        let r = vm.heap.born_ref(K_STR, vm.strs.len() - 1)
+        vm.heap.held.push(r)
+        return r
+    }
+    let buf = std.mem.take(mut vm.strs[i].b)
+    buf.clear()
+    buf.push_bytes(vm.strs[src].b[from..to])
+    let len = buf.len()
+    vm.strs[i].b = move buf
+    vm.strs[i].enc = enc; vm.strs[i].frozen = false; vm.strs[i].cls = 0
+    vm.strs[i].state = state; vm.strs[i].ended = false; vm.strs[i].hash = 0
+    vm.heap.weigh(len / 64)
+    let r = vm.heap.born_ref(K_STR, i)
+    vm.heap.held.push(r)
+    r
 }
 
 // ---------- making them ----------

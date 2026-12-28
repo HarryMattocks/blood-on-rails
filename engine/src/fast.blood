@@ -116,6 +116,9 @@ pub const FK_STR_TO_S: u8 = 27
 pub const FK_GETBYTE: u8 = 28
 pub const FK_SETBYTE: u8 = 29
 pub const FK_INT_XOR: u8 = 30
+pub const FK_DUP: u8 = 31
+
+pub const BLK_INLINE_BIT: u64 = 1u64 << 62
 
 pub const MF_UNSET: u8 = 0
 pub const MF_SLOW: u8 = 1
@@ -145,6 +148,7 @@ pub const MF_STR_TO_S: u8 = 24
 pub const MF_GETBYTE: u8 = 25
 pub const MF_SETBYTE: u8 = 26
 pub const MF_INT_XOR: u8 = 27
+pub const MF_DUP: u8 = 28
 
 pub const NEW_SLOW: u8 = 1
 pub const NEW_EMPTY: u8 = 2
@@ -294,6 +298,7 @@ pub struct KwPlan {
     unset: i64,
     lead: u32,
     locals: u32,
+    start_pc: u32 = 0,
     in_order: bool,
 }
 
@@ -387,6 +392,8 @@ pub struct Fast {
     /// Direct-mapped 4096-entry `(cls, iv_name) -> shape_idx + 1` cache (0 = missing at shape_epoch).
     shape_epoch: u32 = 1,
     shape_cache: Vec<ShapeEntry> = [],
+    /// Direct-mapped 2048-entry symbol intern cache (`hash_bytes(s) & 2047 -> sym_id`).
+    sym_cache: Vec<u32> = [],
     /// Bloom filters and per-class index for `Vm.forwards` (eliminates O(N^2) scans during boot).
     fwd_bloom: u64 = 0,
     fwd_cls_bloom: u64 = 0,
@@ -424,6 +431,7 @@ pub struct Fast {
     op_key_q: u32 = 0, op_has_key: u32 = 0, op_include: u32 = 0, op_member: u32 = 0,
     op_fetch: u32 = 0, op_cur_thread: u32 = 0,
     op_to_str: u32 = 0, op_getbyte: u32 = 0, op_setbyte: u32 = 0, op_bitxor: u32 = 0,
+    op_dup: u32 = 0, op_init_dup: u32 = 0, op_init_copy: u32 = 0,
     op_begin_byte: u32 = 0, op_end_byte: u32 = 0, op_match_start: u32 = 0,
     op_g_last: u32 = 0, op_then: u32 = 0, op_to_regexp: u32 = 0,
     m_thread_cur: u32 = 0, m_thread_dunder_cur: u32 = 0,
@@ -673,6 +681,9 @@ pub fn Vm.init_bops(mut vm: Vm) needs { Os } {
     vm.fast.op_getbyte = vm.intern("getbyte")
     vm.fast.op_setbyte = vm.intern("setbyte")
     vm.fast.op_bitxor = vm.intern("^")
+    vm.fast.op_dup = vm.intern("dup")
+    vm.fast.op_init_dup = vm.intern("initialize_dup")
+    vm.fast.op_init_copy = vm.intern("initialize_copy")
     vm.fast.op_begin_byte = vm.intern("__begin_byte")
     vm.fast.op_end_byte = vm.intern("__end_byte")
     vm.fast.op_match_start = vm.intern("__match_start?")
@@ -687,6 +698,7 @@ pub fn Vm.init_bops(mut vm: Vm) needs { Os } {
     vm.fast.mcache = Vec.filled<MCache>(32768, MCache { cls: 0, mid: 0, epoch: 0, meth: 0 })
     vm.fast.civ_cache = Vec.filled<CivEntry>(4096, CivEntry { cls: 0, name: 0, epoch: 0, val: UNDEF })
     vm.fast.shape_cache = Vec.filled<ShapeEntry>(4096, ShapeEntry { cls: 0, name: 0, epoch: 0, idx: 0 })
+    vm.fast.sym_cache = Vec.filled<u32>(2048, 0)
     vm.refresh_all_class_meta()
     vm.fast.bop_checks.clear()
     vm.fast.bop_all = 18446744073709551615u64
@@ -925,7 +937,7 @@ pub fn Vm.specialize_iseq(mut vm: Vm, mut s: Iseq) {
 /// Check whether an iseq (after specialization) accesses any outer Env (`no_outer`) or can capture a passed block (`no_capture`).
 fn Vm.analyze_env_flags(vm: Vm, code: [u32], bslot: u32, catches: [Catch]) -> (bool, bool) {
     let no_out = catches.len() == 0
-    let no_cap = bslot == 0
+    let no_cap = bslot == 0 && catches.len() == 0
     let n = code.len()
     let pc: u64 = 0
     while pc < n && (no_out || no_cap) {
@@ -955,13 +967,13 @@ fn Vm.analyze_env_flags(vm: Vm, code: [u32], bslot: u32, catches: [Catch]) -> (b
             || op == 6 || op == 7 || op == 43 || op == 48 || op == 49 || op == 50 || op == 53 || op == 54 || op == 61
             || op == OP_SUPER_PLAIN || op == OP_SUPER_KW || op == OP_YIELD_PLAIN || op == OP_SEND_BLK || op == OP_SEND_AMP {
             if op != OP_YIELD_PLAIN && op != 54 { no_out = false } else { no_out = false }
-            if op == 48 || op == 49 || op == 50 || op == 53 || op == OP_SUPER_PLAIN || op == OP_SUPER_KW || op == 61 { no_cap = false }
+            if op == 48 || op == 49 || op == 50 || op == 53 || op == OP_SUPER_PLAIN || op == OP_SUPER_KW || op == 61 || op == OP_SEND_BLK || op == OP_SEND_AMP { no_cap = false }
         } else if op == 51 || op == OP_SEND_PLAIN || op == OP_SEND_KW || op == OP_PUTSELF_SEND0
             || op == OP_PUTSELF_SEND0_BU || op == OP_PUTSELF_SEND0_BIF || op == OP_GETLOC0_SEND0 {
             let si = if op == OP_SEND_PLAIN { (code[pc + 1] & 16777215).to_u64() }
                 else if op == OP_GETLOC0_SEND0 { code[pc + 2].to_u64() }
                 else { code[pc + 1].to_u64() }
-            if op == 51 && code[pc + 2] != 0 { no_out = false }
+            if op == 51 && code[pc + 2] != 0 { no_out = false; no_cap = false }
             let mid = vm.sites[si].mid
             if mid == vm.fast.op_eval || mid == vm.fast.op_binding || mid == vm.fast.op_local_vars
                 || mid == vm.fast.op_proc || mid == vm.fast.op_lambda || mid == vm.n.new
@@ -1689,6 +1701,8 @@ pub const HASH_SLOW: u64 = 18446744073709551614
                 && vm.find_cached(d.owner, vm.fast.op_cur_thread) == vm.fast.m_thread_dunder_cur {
                 mf.kind = MF_THREAD_CUR
                 mf.a = 1
+            } else if d.owner == vm.c.kernel && d.name == vm.fast.op_dup {
+                mf.kind = MF_DUP
             } else {
                 let cs = vm.iseq(d.a)
                 let csu = cs.to_u64()
@@ -2176,7 +2190,99 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
     vm.ensure_env_slow(fi)
 }
 
+/// Materialize a zero-alloc inline block tag (`BLK_INLINE_BIT`) into a real `K_PROC` object.
+@inline(never) pub fn Vm.materialize_inline_blk(mut vm: Vm, blk: u64) -> u64 {
+    let blk_iseq = ((blk >> 32) & 1073741823).to_u32()
+    let pfi = ((blk >> 9) & 8388607)
+    let skip_env = (blk & 256) != 0
+    let pf = vm.frames[pfi]
+    let fe = if skip_env { NIL } else { pf.env }
+    vm.make_blk_prc(blk_iseq + 1, fe, pf.me, pf.meth, pf.cref, pf.home)
+}
+
+/// Fast `Kernel#dup` for plain built-in values (when `initialize_dup` and `initialize_copy` are untouched).
+/// Returns `UNDEF` if slow path is needed.
+@inline(never) pub fn Vm.dup_fast(mut vm: Vm, me: u64, cls: u32) -> u64 needs { Os } {
+    if vm.weak.finals.len() != 0 || vm.extra.contains(me) { return UNDEF }
+    if is_int(me) || me & 3 == 2 || me == NIL || me == TRUE || me == FALSE { return me }
+    match kind(me) {
+        K_SYM | K_FLOAT | K_BIG => me,
+        K_STR => {
+            if vm.strs[slot(me)].cls != 0 { return UNDEF }
+            if vm.find_cached(cls, vm.fast.op_init_copy) >= vm.fast.boot { return UNDEF }
+            vm.str_copy(me)
+        },
+        K_ARRAY => {
+            let src = slot(me)
+            if vm.arrs[src].cls != 0 { return UNDEF }
+            if vm.find_cached(cls, vm.fast.op_init_copy) >= vm.fast.boot { return UNDEF }
+            let i = vm.heap.take(K_ARRAY)
+            if i == NONE {
+                let v = vm.arrs[src].v.clone()
+                let len = v.len()
+                vm.arrs.push(Arr { v: move v, frozen: false, cls: 0 })
+                vm.heap.weigh(len / 8)
+                let r = vm.heap.born_ref(K_ARRAY, vm.arrs.len() - 1)
+                vm.heap.held.push(r)
+                return r
+            }
+            let buf = std.mem.take(mut vm.arrs[i].v)
+            buf.clear()
+            for x in vm.arrs[src].v { buf.push(x) }
+            let len = buf.len()
+            vm.arrs[i].v = move buf
+            vm.arrs[i].frozen = false; vm.arrs[i].cls = 0
+            vm.heap.weigh(len / 8)
+            let r = vm.heap.born_ref(K_ARRAY, i)
+            vm.heap.held.push(r)
+            r
+        },
+        K_HASH => {
+            let src = slot(me)
+            if vm.hshs[src].cls != 0 || vm.hshs[src].weak != 0 { return UNDEF }
+            if vm.find_cached(cls, vm.fast.op_init_copy) >= vm.fast.boot { return UNDEF }
+            let r = vm.hash_dup(me)
+            let pre = vm.hshs[src].preset
+            let mak = vm.hshs[src].maker
+            vm.hsh_set_preset(slot(r), pre)
+            vm.hsh_set_maker(slot(r), mak)
+            r
+        },
+        K_OBJECT => {
+            if vm.classes[cls.to_u64()].single || (vm.capi.on && Cext.has(slot(me)) != 0) { return UNDEF }
+            for si in 0..vm.weak.sealed.len() {
+                let sc = vm.weak.sealed[si]
+                if vm.classes[cls.to_u64()].mro_bloom & mid_bloom(sc) == mid_bloom(sc) && vm.classes[cls.to_u64()].mro.contains(sc) { return UNDEF }
+            }
+            let ic = vm.find_cached(cls, vm.fast.op_init_copy)
+            if ic == 0 || vm.methods[ic.to_u64()].owner != vm.c.kernel { return UNDEF }
+            let src = slot(me)
+            let i = vm.heap.take(K_OBJECT)
+            if i == NONE {
+                let iv = vm.objs[src].iv.clone()
+                vm.objs.push(Obj { cls, frozen: false, iv: move iv })
+                let r = vm.heap.born_ref(K_OBJECT, vm.objs.len() - 1)
+                vm.heap.held.push(r)
+                return r
+            }
+            let buf = std.mem.take(mut vm.objs[i].iv)
+            buf.clear()
+            for x in vm.objs[src].iv { buf.push(x) }
+            vm.objs[i].iv = move buf
+            vm.objs[i].cls = cls; vm.objs[i].frozen = false
+            let r = vm.heap.born_ref(K_OBJECT, i)
+            vm.heap.held.push(r)
+            r
+        },
+        _ => UNDEF,
+    }
+}
+
 @inline(never) fn Vm.ensure_env_slow(mut vm: Vm, fi: u64) -> u64 {
+    if vm.frames[fi].blk & BLK_INLINE_BIT != 0 {
+        let mb = vm.materialize_inline_blk(vm.frames[fi].blk)
+        vm.frames[fi].blk = mb
+    }
     let f = vm.frames[fi]
     let e = vm.env_new(f.iseq, f.up, f.blk, f.serial, f.home, f.me, f.meth, f.cref)
     let ei = slot(e)
@@ -2336,6 +2442,19 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
                 && vm.find_cached(cls, vm.fast.op_cur_thread) == vm.fast.m_thread_dunder_cur {
                 vm.sites[si].fk = FK_THREAD_CUR
                 return FK_THREAD_CUR
+            }
+            if argc == 0 && d.owner == vm.c.kernel && d.name == vm.fast.op_dup {
+                let idup = vm.find_cached(cls, vm.fast.op_init_dup)
+                if idup != 0 && vm.methods[idup.to_u64()].owner == vm.c.kernel {
+                    let icopy = vm.find_cached(cls, vm.fast.op_init_copy)
+                    if icopy != 0 {
+                        let co = vm.methods[icopy.to_u64()].owner
+                        if co == vm.c.kernel || co == vm.c.string || co == vm.c.array || co == vm.c.hash {
+                            vm.sites[si].fk = FK_DUP
+                            return FK_DUP
+                        }
+                    }
+                }
             }
             let cs = vm.iseq(d.a)
             let csu = cs.to_u64()
@@ -2688,10 +2807,20 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
 /// Build or reuse a zero-alloc keyword binding plan for (site `si`, callee `cs`, positional `argc`).
 @inline(never) fn Vm.build_kw_plan(mut vm: Vm, si: u64, cs: u32, argc: u64) -> u32 needs { Os } {
     let csu = cs.to_u64()
-    if vm.iseqs[csu].opts.len() != 0 || vm.iseqs[csu].rest != 0 || vm.iseqs[csu].posts != 0
-        || vm.iseqs[csu].kwrest != 0 || vm.iseqs[csu].block != 0 || vm.iseqs[csu].keys.len() == 0
-        || vm.iseqs[csu].flags & 2 != 0 || argc != vm.iseqs[csu].lead.to_u64() {
+    if vm.iseqs[csu].rest != 0 || vm.iseqs[csu].posts != 0
+        || vm.iseqs[csu].kwrest != 0 || vm.iseqs[csu].keys.len() == 0
+        || vm.iseqs[csu].flags & 2 != 0 {
         return 0
+    }
+    let lead = vm.iseqs[csu].lead.to_u64()
+    let olen = vm.iseqs[csu].opts.len()
+    let start_pc: u32 = 0
+    if olen == 0 {
+        if argc != lead { return 0 }
+    } else {
+        let nopt = olen - 1
+        if argc < lead || argc > lead + nopt { return 0 }
+        start_pc = vm.iseqs[csu].opts[argc - lead]
     }
     let ex = vm.sites[si].extra
     let n_given: u64 = if ex == 0 { 0 } else { vm.fast.site_extra[ex.to_u64() - 1].keys.len() }
@@ -2737,7 +2866,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
     vm.fast.kw_plans.push(KwPlan {
         iseq: cs, slots: move slots, defaults: move defaults,
         kwbits_slot: vm.iseqs[csu].kwbits - 1, unset,
-        lead: vm.iseqs[csu].lead, locals: vm.iseqs[csu].locals, in_order,
+        lead: vm.iseqs[csu].lead, locals: vm.iseqs[csu].locals, start_pc, in_order,
     })
     vm.sites[si].kw_plan = plan_id
     plan_id
@@ -2754,8 +2883,33 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
     let m = vm.site_lookup(si, cls)
     if m == 0 { return false }
     let d = vm.methods[m.to_u64()]
-    if (d.vis != 0 && vm.sites[si].flags & (A_FCALL | A_VCALL) == 0) || d.how != .Code { return false }
-    if vm.frames.len() > vm.fast.deep { return false }
+    if d.vis != 0 && vm.sites[si].flags & (A_FCALL | A_VCALL) == 0 { return false }
+    let is_new = false
+    let target_cls: u32 = 0
+    if d.how == .Native && d.owner == vm.c.class && d.name == vm.n.new && kind(me) == K_CLASS {
+        target_cls = slot(me).to_u32()
+        let tc = target_cls.to_u64()
+        if vm.has_c_alloc(target_cls) || vm.classes[tc].single || target_cls == vm.c.class
+            || (vm.classes[tc].up == 0 && !vm.classes[tc].module && target_cls != vm.c.basic)
+            || vm.classes[tc].base != K_OBJECT
+            || (vm.classes[tc].mro_bloom & mid_bloom(vm.c.module) == mid_bloom(vm.c.module) && vm.classes[tc].mro.contains(vm.c.module)) {
+            return false
+        }
+        for ssi in 0..vm.weak.sealed.len() {
+            let sc = vm.weak.sealed[ssi]
+            if vm.classes[tc].mro_bloom & mid_bloom(sc) == mid_bloom(sc) && vm.classes[tc].mro.contains(sc) { return false }
+        }
+        let alloc_m = vm.find_cached(cls, vm.n.allocate)
+        if alloc_m == 0 || vm.methods[alloc_m.to_u64()].how != .Native || vm.methods[alloc_m.to_u64()].owner != vm.c.class { return false }
+        let init_m = vm.find_cached(target_cls, vm.n.initialize)
+        if init_m == 0 || vm.methods[init_m.to_u64()].how != .Code { return false }
+        m = init_m
+        d = vm.methods[init_m.to_u64()]
+        is_new = true
+    } else if d.how != .Code {
+        return false
+    }
+    if vm.frames.len() > 10000 { return false }
     let cs = vm.iseq(d.a)
     let pid = vm.sites[si].kw_plan
     if pid == 0 || vm.fast.kw_plans[pid.to_u64() - 1].iseq != cs {
@@ -2764,6 +2918,10 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
     }
     let pi = pid.to_u64() - 1
     let nloc = vm.fast.kw_plans[pi].locals.to_u64()
+    if is_new {
+        me = vm.obj_new_st(target_cls)
+        vm.st[at_r] = me
+    }
     let ep = at_r + 1
     if vm.fast.kw_plans[pi].in_order {
         let have = argc + nkw
@@ -2786,8 +2944,8 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
     let serial = vm.next_serial()
     vm.frames[fi].pc = next_pc
     vm.frames.push(Frame {
-        iseq: cs, pc: 0, base: (ep + nloc).to_u32(), me, env: NIL, meth: m, cref: d.cref,
-        serial, home: serial, flags: 0, vis: 0, nloc: (nloc + 2).to_u16(), err: NIL, up: NIL, blk: NIL,
+        iseq: cs, pc: vm.fast.kw_plans[pi].start_pc, base: (ep + nloc).to_u32(), me, env: NIL, meth: m, cref: d.cref,
+        serial, home: serial, flags: if is_new { F_NEW } else { 0 }, vis: 0, nloc: (nloc + 2).to_u16(), err: NIL, up: NIL, blk: NIL,
         ep: ep.to_u32(), drop: (1 + nloc).to_u32(), cbase: vm.iseqs[cs.to_u64()].code_at,
     })
     true
@@ -2847,10 +3005,12 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
         vm.st[ep + sl.to_u64()] = v
     }
     vm.st[ep + vm.fast.kw_plans[pi].kwbits_slot.to_u64()] = int(vm.fast.kw_plans[pi].unset)
+    let bslot = vm.iseqs[cs.to_u64()].block.to_u64()
+    if bslot != 0 { vm.st[ep + bslot - 1] = blk }
     let serial = vm.next_serial()
     vm.frames[fi].pc = next_pc
     vm.frames.push(Frame {
-        iseq: cs, pc: 0, base: (ep + nloc).to_u32(), me, env: NIL, meth: m, cref: d.cref,
+        iseq: cs, pc: vm.fast.kw_plans[pi].start_pc, base: (ep + nloc).to_u32(), me, env: NIL, meth: m, cref: d.cref,
         serial, home: serial, flags: 0, vis: 0, nloc: (nloc + 2).to_u16(), err: NIL, up: NIL, blk,
         ep: ep.to_u32(), drop: (1 + nloc).to_u32(), cbase: vm.iseqs[cs.to_u64()].code_at,
     })

@@ -904,6 +904,12 @@ fn hash_find_or(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = 
 /// rb: -Kernel#__two?/0
 fn block_two(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let blk = if a.blk != NIL { a.blk } else if vm.frames.len() > 0 { vm.frame_block(vm.frames.len() - 1) } else { NIL }
+    if blk & BLK_INLINE_BIT != 0 {
+        let bs_p1 = vm.iseq_at[(blk >> 32) & 1073741823]
+        if bs_p1 == 0 { return FALSE }
+        let n = vm.iseq_arity(bs_p1 - 1, false)
+        return of_bool(n > 1 || n < -2)
+    }
     if blk == NIL || kind(blk) != K_PROC { return FALSE }
     let p = vm.prcs[slot(blk)]
     if p.lambda || p.native != 0 { return FALSE }

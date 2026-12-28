@@ -45,7 +45,7 @@ pub struct Heap {
     tally: Tally = Tally { },
 }
 const KINDS: u64 = 16
-const LEAST: u64 = 24000
+const LEAST: u64 = 48000
 const MINOR_LIMIT: u64 = 64000
 
 pub fn Heap.new() -> Heap {
@@ -790,7 +790,7 @@ fn Vm.sweep_dead_young(mut vm: Vm, v: u64) needs { Os } {
     match k {
         K_STR => {
             let c = vm.strs[i].b.cap()
-            if c > 0 && c <= 128 && vm.heap.warm_free[K_STR].len() < 6144 {
+            if c > 0 && c <= 128 && vm.heap.warm_free[K_STR].len() < 2048 {
                 vm.strs[i].b.clear(); vm.strs[i].cls = 0; vm.strs[i].frozen = false; vm.strs[i].state = 0; vm.strs[i].ended = false; vm.strs[i].hash = 0
                 vm.heap.warm_free[K_STR].push(i.to_u32())
             } else {
@@ -801,7 +801,7 @@ fn Vm.sweep_dead_young(mut vm: Vm, v: u64) needs { Os } {
         },
         K_ARRAY => {
             let c = vm.arrs[i].v.cap()
-            if c > 0 && c <= 32 && vm.heap.warm_free[K_ARRAY].len() < 6144 {
+            if c > 0 && c <= 32 && vm.heap.warm_free[K_ARRAY].len() < 2048 {
                 vm.arrs[i].v.clear(); vm.arrs[i].cls = 0; vm.arrs[i].frozen = false
                 vm.heap.warm_free[K_ARRAY].push(i.to_u32())
             } else {
@@ -812,7 +812,7 @@ fn Vm.sweep_dead_young(mut vm: Vm, v: u64) needs { Os } {
         },
         K_HASH => {
             let kc = vm.hshs[i].keys.cap()
-            if kc > 0 && kc <= 16 && vm.hshs[i].table.cap() == 0 && vm.heap.warm_free[K_HASH].len() < 1536 {
+            if kc > 0 && kc <= 16 && vm.hshs[i].table.cap() == 0 && vm.heap.warm_free[K_HASH].len() < 512 {
                 vm.hshs[i].keys.clear(); vm.hshs[i].vals.clear(); vm.hshs[i].codes.clear(); vm.hshs[i].live = 0; vm.hshs[i].preset = NIL; vm.hshs[i].maker = NIL; vm.hshs[i].frozen = false; vm.hshs[i].cls = 0; vm.hshs[i].by_id = false; vm.hshs[i].kw = false; vm.hshs[i].head = 0; vm.hshs[i].walks = 0; vm.hshs[i].weak = 0
                 vm.heap.warm_free[K_HASH].push(i.to_u32())
             } else {
@@ -824,7 +824,7 @@ fn Vm.sweep_dead_young(mut vm: Vm, v: u64) needs { Os } {
         K_OBJECT => {
             vm.capi_doom(i)
             let c = vm.objs[i].iv.cap()
-            if c > 0 && c <= 16 && vm.heap.warm_free[K_OBJECT].len() < 4096 {
+            if c > 0 && c <= 16 && vm.heap.warm_free[K_OBJECT].len() < 1024 {
                 vm.objs[i].iv.clear(); vm.objs[i].cls = 0; vm.objs[i].frozen = false
                 vm.heap.warm_free[K_OBJECT].push(i.to_u32())
             } else {
@@ -850,7 +850,7 @@ fn Vm.sweep_dead_young(mut vm: Vm, v: u64) needs { Os } {
             if !vm.envs[i].freed {
                 vm.envs[i].freed = true
                 let c = vm.envs[i].v.cap()
-                if c > 0 && c <= 16 && vm.heap.warm_free[K_ENV].len() < 1536 {
+                if c > 0 && c <= 16 && vm.heap.warm_free[K_ENV].len() < 512 {
                     vm.envs[i].v.clear()
                     vm.heap.warm_free[K_ENV].push(i.to_u32())
                 } else {
@@ -1070,7 +1070,7 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
     for i in 0..vm.strs.len() {
         if !bit(vm.heap.marks[K_STR], i) {
             let c = vm.strs[i].b.cap()
-            if c > 0 && c <= 128 && vm.heap.warm_free[K_STR].len() < 6144 {
+            if c > 0 && c <= 128 && vm.heap.warm_free[K_STR].len() < 2048 {
                 vm.strs[i].b.clear(); vm.strs[i].cls = 0; vm.strs[i].frozen = false; vm.strs[i].state = 0; vm.strs[i].ended = false; vm.strs[i].hash = 0
                 vm.heap.warm_free[K_STR].push(i.to_u32())
             } else {
@@ -1086,7 +1086,7 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
     for i in 0..vm.arrs.len() {
         if !bit(vm.heap.marks[K_ARRAY], i) {
             let c = vm.arrs[i].v.cap()
-            if (c > 0 && c <= 32 && vm.heap.warm_free[K_ARRAY].len() < 6144) || (c > 32 && c <= 2048 && kept_big < 8) {
+            if (c > 0 && c <= 32 && vm.heap.warm_free[K_ARRAY].len() < 2048) || (c > 32 && c <= 2048 && kept_big < 8) {
                 if c > 32 { kept_big = kept_big + 1 }
                 vm.arrs[i].v.clear(); vm.arrs[i].cls = 0; vm.arrs[i].frozen = false
                 vm.heap.warm_free[K_ARRAY].push(i.to_u32())
@@ -1105,7 +1105,7 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
     for i in 0..vm.hshs.len() {
         if !bit(vm.heap.marks[K_HASH], i) {
             let kc = vm.hshs[i].keys.cap()
-            if kc > 0 && kc <= 16 && vm.hshs[i].table.cap() == 0 && vm.heap.warm_free[K_HASH].len() < 1536 {
+            if kc > 0 && kc <= 16 && vm.hshs[i].table.cap() == 0 && vm.heap.warm_free[K_HASH].len() < 512 {
                 vm.hshs[i].keys.clear(); vm.hshs[i].vals.clear(); vm.hshs[i].codes.clear(); vm.hshs[i].live = 0; vm.hshs[i].preset = NIL; vm.hshs[i].maker = NIL; vm.hshs[i].frozen = false; vm.hshs[i].cls = 0; vm.hshs[i].by_id = false; vm.hshs[i].kw = false; vm.hshs[i].head = 0; vm.hshs[i].walks = 0; vm.hshs[i].weak = 0
                 vm.heap.warm_free[K_HASH].push(i.to_u32())
             } else {
@@ -1123,7 +1123,7 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
         if !bit(vm.heap.marks[K_OBJECT], i) {
             vm.capi_doom(i)
             let c = vm.objs[i].iv.cap()
-            if c > 0 && c <= 16 && vm.heap.warm_free[K_OBJECT].len() < 4096 {
+            if c > 0 && c <= 16 && vm.heap.warm_free[K_OBJECT].len() < 1024 {
                 vm.objs[i].iv.clear(); vm.objs[i].cls = 0; vm.objs[i].frozen = false
                 vm.heap.warm_free[K_OBJECT].push(i.to_u32())
             } else {
@@ -1159,7 +1159,7 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
         if !bit(vm.heap.marks[K_ENV], i) {
             vm.envs[i].freed = true
             let c = vm.envs[i].v.cap()
-            if c > 0 && c <= 16 && vm.heap.warm_free[K_ENV].len() < 1536 {
+            if c > 0 && c <= 16 && vm.heap.warm_free[K_ENV].len() < 512 {
                 vm.envs[i].v.clear()
                 vm.heap.warm_free[K_ENV].push(i.to_u32())
             } else {
@@ -1280,6 +1280,7 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
             }
             vm.text.odd_ids = move new_odd
         }
+        for k in 0..vm.fast.sym_cache.len() { vm.fast.sym_cache[k] = 0 }
         if vm.fast.sym_procs.len() > 0 {
             let keep: Vec<(u64, u64)> = []
             for k in 0..vm.fast.sym_procs.len() {
