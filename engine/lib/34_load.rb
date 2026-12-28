@@ -265,7 +265,7 @@ class RubyVM::FrozenCore
       name = File.path(name)
       kind, path = __search(name)
       if kind.nil?
-        return __provide_built_in("#{name.delete_suffix(".so")}.so") if __built_in?(name)
+        return __provide_built_in("#{name.delete_suffix(".so")}.so") if __built_in?(name) || __linked_in?(name)
 
         raise LoadError.__new("cannot load such file -- #{name}", path: name)
       end
@@ -318,6 +318,19 @@ class RubyVM::FrozenCore
 
     # A name that ends in ".so" is only the part of a library that CRuby has in C.
     def __built_in?(name) = @built_in.key?(name) || @built_in.key?(name.delete_suffix(".so").delete_suffix(".rb"))
+
+    # An extension that CRuby has inside its own program, so that no file of CRuby's stands for it: Prism.
+    def __linked_in?(name)
+      return false if name.empty? || name.start_with?("/", "~", ".")
+
+      name = "#{name.delete_suffix(".so")}.so"
+      path = "#{@own_dirs[1]}/#{name}"
+      ours = __ours(path)
+      return false if ours == path
+
+      @built_in[name] = -> { __run_extension(ours) }
+      true
+    end
 
     # One of Ruby's own library files that the engine has built in.
     def __own_file?(path)

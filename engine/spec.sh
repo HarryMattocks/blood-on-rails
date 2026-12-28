@@ -1,6 +1,7 @@
 #!/bin/sh
 # Run ruby/spec files on the engine and on CRuby. Usage: spec.sh [-v] core/array/push core/integer ...
 # Prints what passes on CRuby and fails here. -v adds the reason for each. BOR_JOBS files run at once.
+# BOR_COMMAND=1: with the engine as the ruby command, RubyGems and all, just as CRuby is run (needs cmd.img, made by pack.rb --command).
 cd "$(dirname "$0")" || exit 1
 . ./snapshot.sh
 export BOR_OUT="${BOR_OUT:-$HOME/.local/share/bor/out}"
@@ -16,9 +17,11 @@ fi
 
 if [ "$1" = --one ]; then
   f=$2; short=${f#"$BOR_SPECS"/}; t=$(mktemp -d "$BOR_OUT/spec.XXXXXX"); trap 'rm -rf "$t"' EXIT; export BOR_TMP="$t"
-  "$BOR_RUBY" -W0 spec/pack.rb "$t/img" "$f" 2> "$t/pack" || { echo "!! $short: cannot pack: $(head -1 "$t/pack")"; echo "#0 0 0"; exit; }
+  [ -n "$BOR_COMMAND" ] || "$BOR_RUBY" -W0 spec/pack.rb "$t/img" "$f" 2> "$t/pack" || { echo "!! $short: cannot pack: $(head -1 "$t/pack")"; echo "#0 0 0"; exit; }
   (cd "$t" && timeout -k 1 20 "$BOR_RUBY" -W0 -r "$OLDPWD/spec/ruby.rb" "$f" 2> /dev/null | grep -a '^ok ' | LC_ALL=C sort -u > want)
-  (cd "$t" && RUBYLIB="$BOR_GEMS" timeout -k 1 20 "$BOR_OUT/rb" img "$f" 2> err > all; echo $? > code; grep -a '^ok ' all | LC_ALL=C sort -u > got)
+  if [ -n "$BOR_COMMAND" ]; then (cd "$t" && timeout -k 1 "${BOR_LIMIT:-60}" "$BOR_OUT/rb" "$BOR_OUT/cmd.img" ruby -W0 -r "$OLDPWD/spec/ruby.rb" "$f" 2> err > all; echo $? > code)
+  else (cd "$t" && RUBYLIB="$BOR_GEMS" timeout -k 1 "${BOR_LIMIT:-20}" "$BOR_OUT/rb" img "$f" 2> err > all; echo $? > code); fi
+  grep -a '^ok ' "$t/all" | LC_ALL=C sort -u > "$t/got"
   want=$(wc -l < "$t/want"); both=$(LC_ALL=C comm -12 "$t/want" "$t/got" 2> /dev/null | wc -l)
   if [ "$want" = "$both" ]; then echo "#$both $want 1"; exit; fi
   # Written in one go, so that files running side by side do not mix their lines.
