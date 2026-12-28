@@ -28,8 +28,8 @@ Rails, gems and app code are all just Ruby. Nothing here may special-case a gem 
 ## Values and heap
 
 - `VALUE` is a tagged `u64`: small integers, inline floats, symbols, nil/true/false, else a kind and a slot number.
-- Each kind of object (string, array, hash, object, proc...) has its own slab, a Blood `Vec`. No unsafe code in the
-  engine. If measurements show slots cost too much, only the accessors change.
+- Each kind of object (string, array, hash, object, proc...) has its own slab, a Blood `Vec`. Raw memory access is
+  kept to named accessors in one file, checked in test builds; the rest of the engine has none.
 - Mark and sweep, only at safepoints between instructions, so built-in methods never see a collection part-way.
 
 ## Frames, threads and fibers
