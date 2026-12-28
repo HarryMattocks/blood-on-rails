@@ -181,7 +181,7 @@ fn Vm.go_poll_in(mut vm: Vm, ip: u64, sp: u64, fp: u64) -> u8 needs { Os } fails
     // Another strand may have had its turn, with its own stack: the bases are this strand's again before anything reads them.
     vm.go_bases()
     let moved = vm.go.st != at.0 || vm.go.code != at.1 || vm.go.sites != at.2 || vm.go.lits != at.3
-    if moved || vm.frames.len() != n || vm.frames[ti].serial != serial || vm.frames[ti].env != NIL || vm.st.len() != len || vm.refined || vm.fast.bop_epoch != vm.epoch
+    if moved || vm.frames.len() != n || vm.frames[ti].serial != serial || vm.frames[ti].env != NIL || vm.st.len() != len || vm.fast.bop_epoch != vm.epoch
         || vm.evals.tracing.wanted != 0 || vm.evals.tracing.marked != 0 || (vm.strands.beat <= 2 && !own) || vm.heap.born >= vm.heap.limit { 1u8 } else { 0u8 }
 }
 
@@ -193,9 +193,10 @@ fn Vm.go_poll_in(mut vm: Vm, ip: u64, sp: u64, fp: u64) -> u8 needs { Os } fails
     vm.go_to(ip, sp, lp, fp, me)
 }
 
-/// Whether the frame at `fi`, on top, can run in the new loop now.
+/// Whether a frame on top can run in the new loop now. The caller has seen that no refinement is in force in its scope;
+/// the loop asks the same of every frame it enters.
 @inline pub fn Vm.go_can(vm: Vm, f: Frame) -> bool {
-    f.env == NIL && f.flags & F_HANDLER == 0 && vm.fast.ready && vm.fast.bop_epoch == vm.epoch && !vm.refined
+    f.env == NIL && f.flags & F_HANDLER == 0 && vm.fast.ready && vm.fast.bop_epoch == vm.epoch
         && vm.evals.tracing.wanted == 0 && vm.evals.tracing.marked == 0 && vm.heap.born < vm.heap.limit && vm.strands.beat > 2
 }
 
