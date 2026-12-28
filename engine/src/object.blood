@@ -539,6 +539,7 @@ fn Vm.copy_class(mut vm: Vm, id: u64) -> u64 {
     let base = vm.classes[id].base
     for x in consts.values_view() { vm.wb_root(x) }
     vm.classes[n.to_u64()].consts = move consts
+    vm.classes[n.to_u64()].c_bloom = vm.classes[id].c_bloom
     let ci = vm.classes[id].cold
     if ci != 0 {
         let cvars = vm.fast.class_cold[ci.to_u64() - 1].cvars.clone()

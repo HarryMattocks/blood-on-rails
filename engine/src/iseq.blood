@@ -548,9 +548,9 @@ pub fn set_word(mut b: Vec<u8>, at: u64, x: u32) {
 /// Where the parts of a binary are, or why it is none.
 fn Vm.binary_ok(mut vm: Vm, b: [u8]) -> str {
     if b.len() < HEAD_BYTES + 4 { return "broken binary format" }
-    if word(b, 0) != PACKED { return "unknown binary format" }
+    if word(b, 0) != PACKED { return "broken binary format" }
     let ver = word(b, 4)
-    if ver != PACKED_VERSION { return "unmatched version file (${ver}.0 for ${PACKED_VERSION}.0)" }
+    if ver != PACKED_VERSION { return "broken binary format" }
     let size = word(b, 8).to_u64()
     let extra = word(b, 12).to_u64()
     if size < HEAD_BYTES + 4 || size > b.len() || extra > b.len() - size || check_sum(b, 20, size) != word(b, 16) { return "broken binary format" }
