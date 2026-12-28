@@ -284,7 +284,7 @@ pub fn Vm.has_c_alloc(vm: Vm, cls: u32) -> bool {
 /// A copy of an object made in C, for `dup` and `clone`: a new one from its allocator, with the same instance variables.
 /// UNDEF for any other object.
 @inline(never) pub fn Vm.capi_copy(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
-    if kind(v) != K_OBJECT || Cext.has(slot(v)) == 0 { return UNDEF }
+    if kind(v) != K_OBJECT || !vm.objs[slot(v)].c_data { return UNDEF }
     let r = vm.capi_alloc(vm.real_class(v))?
     if r == UNDEF { vm.raise("TypeError", "allocator undefined for ${vm.class_name(vm.real_class(v))}")? }
     let si = vm.classes[vm.objs[slot(v)].cls.to_u64()].shape_i
@@ -298,6 +298,7 @@ pub fn Vm.capi_global(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
 }
 pub fn Vm.capi_global_set(mut vm: Vm, id: u32, v: u64) -> bool needs { Os } fails { Rb } {
     vm.capi.stale = true
+    vm.global_epoch = vm.global_epoch + 1
     if vm.capi.globals.lookup(id) is .Some(g) { vm.into_c(E_SET, g.1, sym(id), g.2, v, [])?; true } else { false }
 }
 
@@ -886,7 +887,11 @@ fn c_allocate_plain(mut vm: Vm, c: u64) -> u64 needs { Os } fails { Rb } {
 fn c_allocate(mut vm: Vm, c: u64) -> u64 needs { Os } fails { Rb } { vm.want_class(c)?; vm.allocate(slot(c).to_u32())? }
 /// A bare object, for what C will hang its data on.
 /// c: object
-fn c_object(mut vm: Vm, c: u64) -> u64 { vm.obj_new(slot(c).to_u32()) }
+fn c_object(mut vm: Vm, c: u64) -> u64 {
+    let v = vm.obj_new(slot(c).to_u32())
+    vm.objs[slot(v)].c_data = true
+    v
+}
 /// Give an object another class, as it is made.
 /// c: set_class
 fn c_set_class(mut vm: Vm, v: u64, c: u64) -> u64 {
@@ -922,7 +927,7 @@ fn c_const_set(mut vm: Vm, c: u64, id: u64, v: u64) -> u64 needs { Os } fails { 
 /// c: global
 fn c_global(mut vm: Vm, id: u64, set: u64, v: u64) -> u64 needs { Os } fails { Rb } { if set != 0 { vm.global_set(id.to_u32(), v)?; v } else { vm.global_get(id.to_u32())? } }
 /// c: global_hook
-fn c_global_hook(mut vm: Vm, id: u64, get: u64, set: u64, data: u64) -> u64 { vm.capi.globals.insert(id.to_u32(), (get, set, data)); let i = id.to_u32(); if !vm.globals.contains(i) { vm.globals.insert(i, NIL) }; 0 }
+fn c_global_hook(mut vm: Vm, id: u64, get: u64, set: u64, data: u64) -> u64 { vm.capi.globals.insert(id.to_u32(), (get, set, data)); let i = id.to_u32(); if !vm.globals.contains(i) { vm.globals.insert(i, NIL) }; vm.global_epoch = vm.global_epoch + 1; 0 }
 /// c: id_of
 fn c_id_of(mut vm: Vm, v: u64) -> u64 { vm.id_of(v) }
 /// c: eql

@@ -1565,7 +1565,7 @@ fn obj_to_s(mut vm: Vm, a: Args) -> u64 {
 /// rb: RubyVM::FrozenCore#core#set_method_alias/3
 fn core_alias(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.alias(slot(vm.st[a.at + 1]).to_u32(), slot(vm.st[a.at + 2]).to_u32(), slot(vm.st[a.at + 3]).to_u32())?; NIL }
 /// rb: RubyVM::FrozenCore#core#set_variable_alias/2
-fn core_gvar_alias(mut vm: Vm, a: Args) -> u64 { vm.galias.insert(slot(vm.st[a.at + 1]).to_u32(), slot(vm.st[a.at + 2]).to_u32()); NIL }
+fn core_gvar_alias(mut vm: Vm, a: Args) -> u64 { vm.galias.insert(slot(vm.st[a.at + 1]).to_u32(), slot(vm.st[a.at + 2]).to_u32()); vm.global_epoch = vm.global_epoch + 1; NIL }
 /// rb: RubyVM::FrozenCore#core#undef_method/2
 fn core_undef(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.undef(slot(vm.st[a.at + 1]), slot(vm.st[a.at + 2]).to_u32())?; NIL }
 /// rb: RubyVM::FrozenCore#core#hash_merge_ptr/-2
@@ -1623,16 +1623,31 @@ fn k_caller_path(mut vm: Vm, a: Args) -> u64 {
 
 /// Read a global.
 pub fn Vm.global_get(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
-    if vm.strands.outside { vm.outside_global(id)? }
+    if !vm.strands.outside {
+        if id == vm.sym_bang && id != 0 { return vm.current_error() }
+        if id == vm.sym_tilde && id != 0 { return vm.last_match() }
+        if vm.global_cache.len() > 0 {
+            let e = vm.global_cache[id.to_u64() & 255]
+            if e.epoch == vm.global_epoch && e.id == id { return e.val }
+        }
+    } else {
+        vm.outside_global(id)?
+    }
     let n = vm.galias.lookup(id) ?? id
-    if vm.capi.on { let v = vm.capi_global(n)?; if v != UNDEF { return v } }
+    if vm.capi.on && vm.capi.globals.len() > 0 { let v = vm.capi_global(n)?; if v != UNDEF { return v } }
     match vm.syms[n.to_u64()] {
-        "$!" => vm.current_error(),
+        "$!" => { if id == n && vm.sym_bang == 0 { vm.sym_bang = id }; vm.current_error() },
         "$@" => { let e = vm.current_error(); if e == NIL { NIL } else { let check = vm.intern("__check_backtrace"); let b = vm.call(e, vm.n.backtrace, [], NIL)?; vm.call(cls_val(vm.c.exception), check, [b], NIL)? } },
-        "$~" => vm.last_match(),
+        "$~" => { if id == n && vm.sym_tilde == 0 { vm.sym_tilde = id }; vm.last_match() },
         "$&" | "$`" | "$'" | "$+" => { let c = vm.syms[n.to_u64()].byte(1); vm.match_var(c) },
         "$=" => { let ask = vm.intern("__deprecated"); let t = vm.text("variable $= is no longer effective"); let _ = vm.call(vm.main, ask, [t], NIL)?; FALSE },
-        _ => { let v = vm.os_global(n)?; if v != UNDEF { v } else if vm.globals.lookup(n) is .Some(x) { x } else {
+        _ => { let v = vm.os_global(n)?; if v != UNDEF { v } else if vm.globals.lookup(n) is .Some(x) {
+            if !vm.strands.outside && vm.fast.ready {
+                if vm.global_cache.len() == 0 { vm.global_cache = Vec.filled<GlobalEntry>(256, GlobalEntry { id: 0, epoch: 0, val: NIL }) }
+                vm.global_cache[id.to_u64() & 255] = GlobalEntry { id, epoch: vm.global_epoch, val: x }
+            }
+            x
+        } else {
             if vm.fast.verbose && !vm.in_engine(vm.frames[vm.frames.len() - 1].iseq) { vm.warn("global variable `${vm.syms[id.to_u64()]}' not initialized")? }
             NIL
         } },
@@ -1640,6 +1655,7 @@ pub fn Vm.global_get(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
 }
 pub fn Vm.global_set(mut vm: Vm, id: u32, v: u64) needs { Os } fails { Rb } {
     vm.pin_sym(id)
+    vm.global_epoch = vm.global_epoch + 1
     if vm.strands.outside { vm.outside_global(id)? }
     let n = vm.galias.lookup(id) ?? id
     if vm.capi.on && vm.capi_global_set(n, v)? { return }

@@ -28,7 +28,7 @@ pub struct Hsh { keys: Vec<u64>, vals: Vec<u64>, codes: Vec<u64>, table: Vec<u32
     weak: u8 = 0,
     has_extra: bool = false,
 }
-pub struct Obj { cls: u32, frozen: bool, iv: Vec<u64> }
+pub struct Obj { cls: u32, frozen: bool, c_data: bool = false, iv: Vec<u64> }
 pub struct Rng { a: u64, b: u64, open: bool, cls: u32 = 0,
     /// Frozen, as ranges are, unless it was copied or made by a subclass; or waiting for `initialize`.
     state: u8 = 0,
@@ -88,6 +88,7 @@ pub struct Class {
 }
 
 @derive(Copy) pub struct SuperEntry { cls: u32, mid: u32, owner: u32, epoch: u32, meth: u32 }
+@derive(Copy) pub struct GlobalEntry { id: u32, epoch: u32, val: u64 }
 
 @derive(Copy, Eq) pub enum How { Code, Native, Reader, Writer, Proc, Gone,
     /// Written in C by an extension. It runs as a native does, and counts as the program's own.
@@ -221,6 +222,10 @@ pub struct Vm {
     capi: Capi,
     super_cache: Vec<SuperEntry> = [],
     re_at: Vec<i64> = [],
+    global_epoch: u32 = 1,
+    global_cache: Vec<GlobalEntry> = [],
+    sym_bang: u32 = 0,
+    sym_tilde: u32 = 0,
 }
 
 // ---------- making objects ----------
@@ -295,6 +300,7 @@ pub fn Vm.hash_new(mut vm: Vm) -> u64 {
     } else {
         vm.objs[i].cls = cls
         vm.objs[i].frozen = false
+        vm.objs[i].c_data = false
         vm.objs[i].iv.clear()
         for _ in 0..pre { vm.objs[i].iv.push(UNDEF) }
     }
@@ -318,6 +324,7 @@ pub fn Vm.obj_new(mut vm: Vm, cls: u32) -> u64 {
     }
     vm.objs[i].cls = cls
     vm.objs[i].frozen = false
+    vm.objs[i].c_data = false
     vm.objs[i].iv.clear()
     for _ in 0..idx { vm.objs[i].iv.push(UNDEF) }
     vm.objs[i].iv.push(val)

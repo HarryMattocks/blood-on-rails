@@ -1482,12 +1482,14 @@ pub const HASH_SLOW: u64 = 18446744073709551614
 
 /// Fast hash lookup for a string key with precomputed hash code (plain hash, !by_id, BOP_STR_EQL active).
 @inline(never) pub fn Vm.hash_find_str(mut vm: Vm, hi: u64, k: u64, code: u64) -> u64 needs { Os } {
+    if vm.hshs[hi].live == 0 { return NONE }
     let ks = slot(k)
     let k_enc = vm.strs[ks].enc
+    let k_len = vm.strs[ks].b.len()
     let tlen = vm.hshs[hi].table.len()
     if tlen == 0 {
         let n = vm.hshs[hi].keys.len()
-        let i: u64 = 0
+        let i: u64 = vm.hshs[hi].head
         while i < n {
             if vm.hshs[hi].codes[i] == code {
                 let x = vm.hshs[hi].keys[i]
@@ -1495,8 +1497,10 @@ pub const HASH_SLOW: u64 = 18446744073709551614
                 if kind(x) == K_STR {
                     let xs = slot(x)
                     if vm.strs[xs].cls == 0 {
-                        let eq = if vm.strs[xs].enc == k_enc { std.bytes.eq(vm.strs[ks].b, vm.strs[xs].b) } else { vm.str_same(k, x) }
-                        if eq { return i }
+                        if vm.strs[xs].b.len() == k_len {
+                            let eq = if vm.strs[xs].enc == k_enc { std.bytes.eq(vm.strs[ks].b, vm.strs[xs].b) } else { vm.str_same(k, x) }
+                            if eq { return i }
+                        }
                     } else {
                         return HASH_SLOW
                     }
@@ -1520,8 +1524,10 @@ pub const HASH_SLOW: u64 = 18446744073709551614
             if kind(x) == K_STR {
                 let xs = slot(x)
                 if vm.strs[xs].cls == 0 {
-                    let eq = if vm.strs[xs].enc == k_enc { std.bytes.eq(vm.strs[ks].b, vm.strs[xs].b) } else { vm.str_same(k, x) }
-                    if eq { return i }
+                    if vm.strs[xs].b.len() == k_len {
+                        let eq = if vm.strs[xs].enc == k_enc { std.bytes.eq(vm.strs[ks].b, vm.strs[xs].b) } else { vm.str_same(k, x) }
+                        if eq { return i }
+                    }
                 } else {
                     return HASH_SLOW
                 }
@@ -2253,26 +2259,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
             let src = slot(me)
             if vm.arrs[src].cls != 0 { return UNDEF }
             if vm.find_cached(cls, vm.fast.op_init_copy) >= vm.fast.boot { return UNDEF }
-            let i = vm.heap.take(K_ARRAY)
-            if i == NONE {
-                let v = vm.arrs[src].v.clone()
-                let len = v.len()
-                vm.arrs.push(Arr { v: move v, frozen: false, cls: 0 })
-                vm.heap.weigh(len / 8)
-                let r = vm.heap.born_ref(K_ARRAY, vm.arrs.len() - 1)
-                vm.heap.held.push(r)
-                return r
-            }
-            let buf = std.mem.take(mut vm.arrs[i].v)
-            buf.clear()
-            for x in vm.arrs[src].v { buf.push(x) }
-            let len = buf.len()
-            vm.arrs[i].v = move buf
-            vm.arrs[i].frozen = false; vm.arrs[i].cls = 0
-            vm.heap.weigh(len / 8)
-            let r = vm.heap.born_ref(K_ARRAY, i)
-            vm.heap.held.push(r)
-            r
+            vm.arr_dup_warm(src, 0)
         },
         K_HASH => {
             let src = slot(me)
@@ -2286,30 +2273,14 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
             r
         },
         K_OBJECT => {
-            if vm.classes[cls.to_u64()].single || (vm.capi.on && Cext.has(slot(me)) != 0) { return UNDEF }
+            if vm.classes[cls.to_u64()].single || vm.objs[slot(me)].c_data { return UNDEF }
             for si in 0..vm.weak.sealed.len() {
                 let sc = vm.weak.sealed[si]
                 if vm.classes[cls.to_u64()].mro_bloom & mid_bloom(sc) == mid_bloom(sc) && vm.classes[cls.to_u64()].mro.contains(sc) { return UNDEF }
             }
             let ic = vm.find_cached(cls, vm.fast.op_init_copy)
             if ic == 0 || vm.methods[ic.to_u64()].owner != vm.c.kernel { return UNDEF }
-            let src = slot(me)
-            let i = vm.heap.take(K_OBJECT)
-            if i == NONE {
-                let iv = vm.objs[src].iv.clone()
-                vm.objs.push(Obj { cls, frozen: false, iv: move iv })
-                let r = vm.heap.born_ref(K_OBJECT, vm.objs.len() - 1)
-                vm.heap.held.push(r)
-                return r
-            }
-            let buf = std.mem.take(mut vm.objs[i].iv)
-            buf.clear()
-            for x in vm.objs[src].iv { buf.push(x) }
-            vm.objs[i].iv = move buf
-            vm.objs[i].cls = cls; vm.objs[i].frozen = false
-            let r = vm.heap.born_ref(K_OBJECT, i)
-            vm.heap.held.push(r)
-            r
+            vm.obj_dup_warm(slot(me), cls)
         },
         _ => UNDEF,
     }

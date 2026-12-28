@@ -385,6 +385,25 @@ pub fn Vm.hash_put(mut vm: Vm, h: u64, k: u64, v: u64) needs { Os } fails { Rb }
 }
 /// Set a pair unless the key is there already.
 pub fn Vm.hash_first(mut vm: Vm, h: u64, k: u64, v: u64) needs { Os } fails { Rb } {
+    let hi = slot(h)
+    if vm.fast.ready && !vm.hshs[hi].by_id && vm.fast.bop_epoch == vm.epoch {
+        let bops = vm.fast.bop_flags
+        if kind(k) == K_STR && vm.strs[slot(k)].cls == 0 && bops & BOP_STR_EQL != 0 {
+            let code = vm.str_hash_code(k)
+            let i = vm.hash_find_str(hi, k, code)
+            if i != HASH_SLOW {
+                if i == NONE { vm.hash_add(h, k, v, code)? }
+                return
+            }
+        } else if (is_int(k) && bops & BOP_INT_EQL != 0) || (kind(k) == K_SYM && bops & BOP_SYM_EQL != 0) {
+            let code = vm.imm_code(k)
+            let i = vm.hash_find_imm(hi, k, code)
+            if i != HASH_SLOW {
+                if i == NONE { vm.hash_add(h, k, v, code)? }
+                return
+            }
+        }
+    }
     let code = vm.code_for(h, k)?
     if vm.hash_find(h, k, code)? == NONE { vm.hash_add(h, k, v, code)? }
 }
@@ -426,12 +445,28 @@ fn Hsh.add(mut h: Hsh, k: u64, v: u64, code: u64) {
 
 /// Remove `k` and return its value, or UNDEF.
 pub fn Vm.hash_del(mut vm: Vm, h: u64, k: u64) -> u64 needs { Os } fails { Rb } {
-    if vm.hshs[slot(h)].live == 0 { return UNDEF }
+    let hi = slot(h)
+    if vm.hshs[hi].live == 0 { return UNDEF }
+    if vm.fast.ready && !vm.hshs[hi].by_id && vm.fast.bop_epoch == vm.epoch {
+        let bops = vm.fast.bop_flags
+        let i = HASH_SLOW
+        if kind(k) == K_STR && vm.strs[slot(k)].cls == 0 && bops & BOP_STR_EQL != 0 {
+            i = vm.hash_find_str(hi, k, vm.str_hash_code(k))
+        } else if (is_int(k) && bops & BOP_INT_EQL != 0) || (kind(k) == K_SYM && bops & BOP_SYM_EQL != 0) {
+            i = vm.hash_find_imm(hi, k, vm.imm_code(k))
+        }
+        if i != HASH_SLOW {
+            if i == NONE { return UNDEF }
+            let v = vm.hshs[hi].vals[i]
+            vm.hshs[hi].drop_at(i)
+            return v
+        }
+    }
     let code = vm.code_for(h, k)?
     let i = vm.hash_find(h, k, code)?
     if i == NONE { return UNDEF }
-    let v = vm.hshs[slot(h)].vals[i]
-    vm.hshs[slot(h)].drop_at(i)
+    let v = vm.hshs[hi].vals[i]
+    vm.hshs[hi].drop_at(i)
     v
 }
 /// Remove the pair at a place. The places of the others stay as they are.
@@ -796,20 +831,32 @@ fn hash_assoc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 
 /// Put every pair of the hashes given in `h`.
 fn Vm.hash_take_in(mut vm: Vm, h: u64, a: Args) needs { Os } fails { Rb } {
+    let hi = slot(h)
+    let fast_ok = vm.fast.ready && !vm.hshs[hi].by_id && vm.fast.bop_epoch == vm.epoch
+    let bops = if fast_ok { vm.fast.bop_flags } else { 0u64 }
     for i in 0..a.n {
         let o = vm.want_hash(vm.st[a.at + 1 + i])?
         if o == h { continue }
         let t = slot(o)
+        let same_id = vm.hshs[t].by_id == vm.hshs[hi].by_id
         let j = vm.hshs[t].head
         while j < vm.hshs[t].keys.len() {
             let k = vm.hshs[t].keys[j]
             if k != UNDEF {
                 let v = vm.hshs[t].vals[j]
-                if vm.hshs[t].by_id == vm.hshs[slot(h)].by_id {
+                if same_id {
                     // The code is known, and a string key is already the hash's own.
                     let code = vm.hshs[t].codes[j]
-                    let at = vm.hash_find(h, k, code)?
-                    if at == NONE { vm.hash_add(h, k, v, code)? } else { vm.hsh_set_val(slot(h), at, v) }
+                    let at = HASH_SLOW
+                    if fast_ok {
+                        if kind(k) == K_STR && vm.strs[slot(k)].cls == 0 && bops & BOP_STR_EQL != 0 {
+                            at = vm.hash_find_str(hi, k, code)
+                        } else if (is_int(k) && bops & BOP_INT_EQL != 0) || (kind(k) == K_SYM && bops & BOP_SYM_EQL != 0) {
+                            at = vm.hash_find_imm(hi, k, code)
+                        }
+                    }
+                    if at == HASH_SLOW { at = vm.hash_find(h, k, code)? }
+                    if at == NONE { vm.hash_add(h, k, v, code)? } else { vm.hsh_set_val(hi, at, v) }
                 } else { vm.hash_put(h, k, v)? }
             }
             j = j + 1
