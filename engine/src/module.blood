@@ -407,6 +407,7 @@ pub fn Vm.const_id(mut vm: Vm, id: u32) -> bool needs { Os } {
     if !vm.text.odd.contains(id) { return const_name(vm.syms[id.to_u64()]) }
     if !enc_ascii(vm.sym_enc(id)) { return false }
     let b = vm.sym_bytes(id)
+    if b.len() > 0 && b[0] < 128 { return const_name(std.text.from_utf8_lossy(b)) }
     let t = vm.recoded(move b, vm.sym_enc(id), 1)
     vm.strs[slot(t)].enc == 1 && const_name(std.text.from_utf8_lossy(vm.strs[slot(t)].b))
 }

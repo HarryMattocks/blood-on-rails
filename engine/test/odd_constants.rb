@@ -8,5 +8,10 @@ names.each do |n|
   m.__send__(:remove_const, n)
   p m.const_defined?(n), m.module_eval("class #{n}; self; end") == m.const_get(n)
 end
+m = Module.new
+m.const_set("V\u{3c0}".b, 1)
+m.const_set("V\u{3c0}".encode("euc-jp"), 2)
+p m.constants, m.constants.map(&:encoding), m.constants.map { |c| m.const_get(c) }
+p((m.const_set("\u{391}".b, 1) rescue $!.class))
 %w[utf-16be utf-16le utf-32le].each { |e| Module.new.const_set("X\u{3042}".encode(e), 1) rescue p $!.class }
 ["\u{fe}", "\u{e0}"].map { |c| c.encode("iso-8859-15") }.push("\u{3b1}".encode("cp932"), "\u{3042}".encode("euc-jp")).each { |n| Module.new.const_set(n, 1) rescue p $!.class }
