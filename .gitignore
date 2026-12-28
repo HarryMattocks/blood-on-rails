@@ -5,3 +5,5 @@ build/
 *.o
 __pycache__/
 engine/src/natives.blood
+engine/src/loop.blood
+engine/src/raw_mode.blood
