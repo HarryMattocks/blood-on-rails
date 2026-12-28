@@ -921,6 +921,7 @@ fn Vm.mark_roots_minor(mut vm: Vm, old_rem: [u64]) needs { Os } {
     for x in vm.showing { vm.heap.mark(x) }
     for x in vm.globals.values_view() { vm.heap.mark(x) }
     for x in vm.once.values_view() { vm.heap.mark(x) }
+    for k in vm.weak.finals.keys_view() { vm.heap.mark(k) }
     for x in vm.weak.finals.values_view() { vm.heap.mark(x) }
     for (_, x) in vm.weak.due { vm.heap.mark(x) }
     for p in vm.pending { vm.heap.mark(p.val) }
@@ -1086,6 +1087,12 @@ fn Vm.mark_roots_minor(mut vm: Vm, old_rem: [u64]) needs { Os } {
         }
     }
     if !vm.heap.marked(vm.evals.top) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: evals.top"); bad = bad + 1 }
+    for k in vm.weak.finals.keys_view() {
+        if !vm.heap.marked(k) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: weak.finals.key -> k=${kind(k)} slot=${slot(k)}"); bad = bad + 1 }
+    }
+    for x in vm.weak.finals.values_view() {
+        if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: weak.finals.val -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
+    }
     for i in 0..vm.classes.len() {
         if !vm.heap.marked(vm.classes[i].attached) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: class[$i].attached"); bad = bad + 1 }
         for x in vm.classes[i].consts.values_view() {

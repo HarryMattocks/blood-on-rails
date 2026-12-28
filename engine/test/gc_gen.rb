@@ -69,3 +69,23 @@ box.instance_variable_set(:@w, ["nested_" + "elem"])
 30_000.times { "tmp_" + "junk" }
 p [box.instance_variable_get(:@v), box.instance_variable_get(:@w)]
 
+# Test Hash#__set_val write barrier (used by transform_values!): old hash receiving young values across minor GC.
+old_h = { a: "one", b: "two", c: "three" }
+GC.start # promote old_h to old generation
+old_h.transform_values! { |v| v + "_x" }
+3.times { 30_000.times { "junk_" + "str" } }
+p old_h
+
+# Test finalizers: objects with finalizers survive minor collections and finalize on major GC.
+fin_fired = false
+def make_finalized(&cb)
+  o = Object.new
+  ObjectSpace.define_finalizer(o, cb)
+  nil
+end
+make_finalized { fin_fired = true }
+1_000.times { "alloc_" + "minor" }
+p fin_fired
+GC.start
+p fin_fired
+

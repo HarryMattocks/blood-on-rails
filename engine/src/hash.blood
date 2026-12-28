@@ -892,7 +892,11 @@ fn hash_set_val(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.hash_writable(vm.st[a.at])?
     let i = vm.place(a)
     let s = slot(vm.st[a.at])
-    if i != NONE && vm.hshs[s].keys[i] != UNDEF { vm.hshs[s].vals[i] = vm.st[a.at + 2] }
+    if i != NONE && vm.hshs[s].keys[i] != UNDEF {
+        let v = vm.st[a.at + 2]
+        vm.hshs[s].vals[i] = v
+        vm.wb(K_HASH, s, v)
+    }
     NIL
 }
 /// rb: Hash#__check/0
