@@ -64,7 +64,7 @@ fn Vm.cover_file(mut vm: Vm, mut c: Comp, job: Job, first: u64, own: bool) {
     }
     let f = vm.evals.cover.by.lookup(name) ?? 0
     let methods_only = job.kind == T_EVAL && mode & COVER_EVAL == 0
-    for k in 0..vm.im.iseqs.len() - first {
+    for k in 0..c.traces.len() {
         let i = (first + k).to_u32()
         vm.evals.cover.codes.insert(i, f)
         let top = c.traces[k][0].to_u64()

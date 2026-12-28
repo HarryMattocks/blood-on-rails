@@ -1674,6 +1674,7 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
         vm.fast.turns.clear()
         vm.bump(NO_CLASS)
     }
+    vm.code_gc_sweep(strands)
     // Sweep unreachable dynamic (mortal) symbols and compact `sym_ids` when any are freed.
     let freed_syms: u64 = 0
     let freed_odd = false

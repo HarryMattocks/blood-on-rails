@@ -225,6 +225,7 @@ pub struct Vm {
     leaps: Leaps = Leaps { known: false },
     fast: Fast = Fast { },
     go: Go = Go { },
+    code_gc: CodeGc = CodeGc.new(),
     capi: Capi,
     super_cache: Vec<SuperEntry> = [],
     re_at: Vec<i64> = [],

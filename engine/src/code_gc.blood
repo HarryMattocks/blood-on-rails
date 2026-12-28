@@ -1,0 +1,925 @@
+/// Dynamic code reclamation: frees unreachable eval / reloaded code units, decoded iseqs,
+/// flat bytecode spans, call sites, inline caches, jump tables, and image chunks on major GC.
+namespace rb
+
+/// Coalescing sorted span allocator over u32 index ranges `(start, len)`.
+pub struct SpanPool {
+    spans: Vec<(u32, u32)> = [],
+}
+
+/// Allocate a contiguous span of `need` slots (first-fit), or `.None` to bump the backing table.
+pub fn SpanPool.alloc(mut p: SpanPool, need: u32) -> Option<u32> {
+    if need == 0 { return .None }
+    let n = p.spans.len()
+    for i in 0..n {
+        let (st, ln) = p.spans[i]
+        if ln >= need {
+            if ln == need {
+                if i + 1 < n { p.spans.copy_within(i, i + 1, n - i - 1) }
+                p.spans.truncate(n - 1)
+            } else {
+                p.spans[i] = (st + need, ln - need)
+            }
+            return .Some(st)
+        }
+    }
+    .None
+}
+
+/// Return `[start, start + len)` to the pool, coalescing with adjacent free spans.
+pub fn SpanPool.free(mut p: SpanPool, start: u32, len: u32) {
+    if len == 0 { return }
+    let n = p.spans.len()
+    let lo: u64 = 0
+    let hi = n
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if p.spans[mid].0 < start { lo = mid + 1 } else { hi = mid }
+    }
+    let merge_prev = lo > 0 && p.spans[lo - 1].0 + p.spans[lo - 1].1 == start
+    let merge_next = lo < n && start + len == p.spans[lo].0
+    if merge_prev && merge_next {
+        let new_len = p.spans[lo - 1].1 + len + p.spans[lo].1
+        p.spans[lo - 1] = (p.spans[lo - 1].0, new_len)
+        if lo + 1 < n { p.spans.copy_within(lo, lo + 1, n - lo - 1) }
+        p.spans.truncate(n - 1)
+    } else if merge_prev {
+        p.spans[lo - 1] = (p.spans[lo - 1].0, p.spans[lo - 1].1 + len)
+    } else if merge_next {
+        p.spans[lo] = (start, len + p.spans[lo].1)
+    } else {
+        p.spans.push((start, len))
+        if lo < n {
+            p.spans.copy_within(lo + 1, lo, n - lo)
+            p.spans[lo] = (start, len)
+        }
+    }
+}
+
+pub fn SpanPool.total(p: SpanPool) -> u64 {
+    let t: u64 = 0
+    for i in 0..p.spans.len() { t = t + p.spans[i].1.to_u64() }
+    t
+}
+
+/// Owned runtime caches/sites belonging to one decoded runtime `Iseq`.
+pub struct IseqRes {
+    sites: Vec<u32> = [],
+    iv_caches: Vec<u32> = [],
+    const_caches: Vec<u32> = [],
+    case_tables: Vec<u32> = [],
+}
+
+/// One dynamically compiled or binary-loaded unit in `vm.im`.
+pub struct CodeUnit {
+    past_idx: u32,
+    pack_idx: u32,
+    str_from: u32, str_len: u32,
+    val_from: u32, val_len: u32,
+    call_from: u32, call_len: u32,
+    ck_from: u32, ck_len: u32,
+    iseq_from: u32, iseq_len: u32,
+    chunks: Vec<u32>,
+    grace: u8 = 0,
+    dead: bool = false,
+}
+
+pub struct CodeGc {
+    boot_iseqs: u32 = 0,
+    boot_img_iseqs: u32 = 0,
+    c_iseq: u32 = 0,
+    c_bt_loc: u32 = 0,
+    at_code: u32 = 0,
+    at_raw: u32 = 0,
+    /// Decoded runtime iseq currently recording owned caches (`s + 1`, 0 = none).
+    cur_iseq: u32 = 0,
+    res: Vec<IseqRes> = [],
+    /// Parallel to `vm.im.iseqs`: `uid + 1` (0 = boot/unmanaged), and `past_idx + 1` (0 = none).
+    iseq_unit: Vec<u32> = [],
+    iseq_past: Vec<u32> = [],
+    units: Vec<CodeUnit> = [],
+    unit_free: Vec<u32> = [],
+    /// Decoded-layer free lists & coalescing flat-code span pool.
+    iseq_free: Vec<u32> = [],
+    code_spans: SpanPool = SpanPool { },
+    site_free: Vec<u32> = [],
+    site_extra_free: Vec<u32> = [],
+    iv_cache_free: Vec<u32> = [],
+    const_cache_free: Vec<u32> = [],
+    case_table_free: Vec<u32> = [],
+    kw_plan_free: Vec<u32> = [],
+    /// Image-layer span pools & metadata free lists.
+    str_spans: SpanPool = SpanPool { },
+    val_spans: SpanPool = SpanPool { },
+    call_spans: SpanPool = SpanPool { },
+    ck_spans: SpanPool = SpanPool { },
+    iseq_spans: SpanPool = SpanPool { },
+    past_free: Vec<u32> = [],
+    pack_free: Vec<u32> = [],
+    reclaimed_units: u64 = 0,
+    reclaimed_iseqs: u64 = 0,
+}
+
+pub fn CodeGc.new() -> CodeGc { CodeGc { } }
+
+/// Snapshot boot watermarks once core library finishes loading; pin boot chunks so runtime units use fresh chunks.
+pub fn Vm.code_gc_init_boot(mut vm: Vm) {
+    vm.code_gc.boot_iseqs = vm.iseqs.len().to_u32()
+    vm.code_gc.boot_img_iseqs = vm.im.iseqs.len().to_u32()
+    vm.code_gc.c_iseq = vm.class_named("RubyVM::InstructionSequence")
+    vm.code_gc.c_bt_loc = vm.class_named("Thread::Backtrace::Location")
+    vm.code_gc.at_code = vm.intern("@__code")
+    vm.code_gc.at_raw = vm.intern("@__raw")
+    while vm.code_gc.res.len() < vm.iseqs.len() { vm.code_gc.res.push(IseqRes { }) }
+    while vm.code_gc.iseq_unit.len() < vm.im.iseqs.len() { vm.code_gc.iseq_unit.push(0) }
+    while vm.code_gc.iseq_past.len() < vm.im.iseqs.len() { vm.code_gc.iseq_past.push(0) }
+    while vm.im.pack_of_iseq.len() < vm.im.iseqs.len() { vm.im.pack_of_iseq.push(0) }
+    while vm.im.chunk_live.len() < vm.im.more_chunks.len() { vm.im.chunk_live.push(0) }
+    for cid in 0..vm.im.chunk_live.len() { vm.im.chunk_live[cid] = 1000000000u32 }
+    vm.im.cur_chunk = 4294967295u32
+}
+
+/// Record the `more_chunks` chunk ID touched by a `MORE`-tagged offset.
+pub fn note_chunk(mut chunks: Vec<u32>, pos: u32) {
+    if pos < MORE { return }
+    let cid = (pos & (MORE - 1)) >> MORE_SHIFT
+    if !chunks.contains(cid) { chunks.push(cid) }
+}
+
+// ---------- decoded-layer allocators ----------
+
+fn blank_iseq() -> Iseq {
+    Iseq {
+        kind: 0, name: 0, path: 0, line: 0, locals: 0, stack: 0,
+        lead: 0, opts: [], rest: 0, posts: 0, post_at: 0,
+        keys: [], required: 0, kwbits: 0, kwrest: 0, block: 0, flags: 0,
+        names: [], code: [], catches: [], lines: [], stops: [], own: false,
+    }
+}
+
+pub fn Vm.alloc_iseq_slot(mut vm: Vm, manage: bool) -> u32 {
+    if manage {
+        let n = vm.code_gc.iseq_free.len()
+        if n > 0 {
+            let idx = vm.code_gc.iseq_free[n - 1]
+            vm.code_gc.iseq_free.truncate(n - 1)
+            while vm.code_gc.res.len() <= idx.to_u64() { vm.code_gc.res.push(IseqRes { }) }
+            vm.code_gc.res[idx.to_u64()] = IseqRes { }
+            return idx
+        }
+    }
+    let idx = vm.iseqs.len().to_u32()
+    vm.iseqs.push(blank_iseq())
+    while vm.code_gc.res.len() <= idx.to_u64() { vm.code_gc.res.push(IseqRes { }) }
+    idx
+}
+
+pub fn Vm.alloc_site(mut vm: Vm, s: Site) -> u32 {
+    let n = vm.code_gc.site_free.len()
+    let idx: u32 = if n > 0 {
+        let i = vm.code_gc.site_free[n - 1]
+        vm.code_gc.site_free.truncate(n - 1)
+        vm.sites[i.to_u64()] = s
+        i
+    } else {
+        let i = vm.sites.len().to_u32()
+        vm.sites.push(s)
+        i
+    }
+    let cur = vm.code_gc.cur_iseq
+    if cur != 0 { vm.code_gc.res[cur.to_u64() - 1].sites.push(idx) }
+    idx
+}
+
+/// Allocate a `SiteExtra` entry and return its 1-based index.
+pub fn Vm.alloc_site_extra(mut vm: Vm, move e: SiteExtra) -> u32 {
+    let n = vm.code_gc.site_extra_free.len()
+    if n > 0 {
+        let i1 = vm.code_gc.site_extra_free[n - 1]
+        vm.code_gc.site_extra_free.truncate(n - 1)
+        vm.fast.site_extra[i1.to_u64() - 1] = move e
+        return i1
+    }
+    vm.fast.site_extra.push(move e)
+    vm.fast.site_extra.len().to_u32()
+}
+
+pub fn Vm.alloc_iv_cache(mut vm: Vm, c: IvCache) -> u32 {
+    let n = vm.code_gc.iv_cache_free.len()
+    let idx: u32 = if n > 0 {
+        let i = vm.code_gc.iv_cache_free[n - 1]
+        vm.code_gc.iv_cache_free.truncate(n - 1)
+        vm.fast.iv_caches[i.to_u64()] = c
+        i
+    } else {
+        let i = vm.fast.iv_caches.len().to_u32()
+        vm.fast.iv_caches.push(c)
+        i
+    }
+    let cur = vm.code_gc.cur_iseq
+    if cur != 0 { vm.code_gc.res[cur.to_u64() - 1].iv_caches.push(idx) }
+    idx
+}
+
+pub fn Vm.alloc_const_cache(mut vm: Vm, c: ConstCache) -> u32 {
+    let n = vm.code_gc.const_cache_free.len()
+    let idx: u32 = if n > 0 {
+        let i = vm.code_gc.const_cache_free[n - 1]
+        vm.code_gc.const_cache_free.truncate(n - 1)
+        vm.fast.const_caches[i.to_u64()] = c
+        i
+    } else {
+        let i = vm.fast.const_caches.len().to_u32()
+        vm.fast.const_caches.push(c)
+        i
+    }
+    let cur = vm.code_gc.cur_iseq
+    if cur != 0 { vm.code_gc.res[cur.to_u64() - 1].const_caches.push(idx) }
+    idx
+}
+
+pub fn Vm.alloc_case_table(mut vm: Vm, move t: CaseTable) -> u32 {
+    let n = vm.code_gc.case_table_free.len()
+    let idx: u32 = if n > 0 {
+        let i = vm.code_gc.case_table_free[n - 1]
+        vm.code_gc.case_table_free.truncate(n - 1)
+        vm.fast.case_tables[i.to_u64()] = move t
+        i
+    } else {
+        let i = vm.fast.case_tables.len().to_u32()
+        vm.fast.case_tables.push(move t)
+        i
+    }
+    let cur = vm.code_gc.cur_iseq
+    if cur != 0 { vm.code_gc.res[cur.to_u64() - 1].case_tables.push(idx) }
+    idx
+}
+
+/// Allocate a `KwPlan` entry and return its 1-based index.
+pub fn Vm.alloc_kw_plan(mut vm: Vm, move p: KwPlan) -> u32 {
+    let n = vm.code_gc.kw_plan_free.len()
+    if n > 0 {
+        let i1 = vm.code_gc.kw_plan_free[n - 1]
+        vm.code_gc.kw_plan_free.truncate(n - 1)
+        vm.fast.kw_plans[i1.to_u64() - 1] = move p
+        return i1
+    }
+    vm.fast.kw_plans.push(move p)
+    vm.fast.kw_plans.len().to_u32()
+}
+
+pub fn Vm.alloc_past(mut vm: Vm, move p: Past) -> u32 {
+    let n = vm.code_gc.past_free.len()
+    if n > 0 {
+        let i = vm.code_gc.past_free[n - 1]
+        vm.code_gc.past_free.truncate(n - 1)
+        vm.evals.past[i.to_u64()] = move p
+        return i
+    }
+    let i = vm.evals.past.len().to_u32()
+    vm.evals.past.push(move p)
+    i
+}
+
+pub fn Vm.alloc_pack(mut vm: Vm, p: Pack) -> u32 {
+    let n = vm.code_gc.pack_free.len()
+    if n > 0 {
+        let i = vm.code_gc.pack_free[n - 1]
+        vm.code_gc.pack_free.truncate(n - 1)
+        vm.im.packs[i.to_u64()] = p
+        return i
+    }
+    let i = vm.im.packs.len().to_u32()
+    vm.im.packs.push(p)
+    i
+}
+
+// ---------- image-layer span allocators ----------
+
+pub fn Vm.code_gc_alloc_strs(mut vm: Vm, count: u32) -> u32 {
+    if count == 0 { return vm.im.strings.len().to_u32() }
+    if vm.code_gc.str_spans.alloc(count) is .Some(base) { return base }
+    let base = vm.im.strings.len().to_u32()
+    for _ in 0..count { vm.im.strings.push((0, 0, 1)); vm.sym_of.push(0) }
+    base
+}
+
+pub fn Vm.code_gc_alloc_vals(mut vm: Vm, count: u32) -> u32 {
+    if count == 0 { return vm.im.values.len().to_u32() }
+    if vm.code_gc.val_spans.alloc(count) is .Some(base) { return base }
+    let base = vm.im.values.len().to_u32()
+    for _ in 0..count { vm.im.values.push(0); vm.lits.push(UNDEF) }
+    base
+}
+
+pub fn Vm.code_gc_alloc_calls(mut vm: Vm, count: u32) -> u32 {
+    if count == 0 { return vm.im.calls.len().to_u32() }
+    if vm.code_gc.call_spans.alloc(count) is .Some(base) { return base }
+    let base = vm.im.calls.len().to_u32()
+    for _ in 0..count { vm.im.calls.push(ImgCall { mid: 0, flags: 0, argc: 0, keys_at: 0, keys_len: 0 }) }
+    base
+}
+
+pub fn Vm.code_gc_alloc_ck(mut vm: Vm, count: u32) -> u32 {
+    if count == 0 { return vm.im.call_keys.len().to_u32() }
+    if vm.code_gc.ck_spans.alloc(count) is .Some(base) { return base }
+    let base = vm.im.call_keys.len().to_u32()
+    for _ in 0..count { vm.im.call_keys.push(0) }
+    base
+}
+
+pub fn Vm.code_gc_alloc_iseqs(mut vm: Vm, count: u32) -> u32 {
+    if count == 0 { return vm.im.iseqs.len().to_u32() }
+    if vm.code_gc.iseq_spans.alloc(count) is .Some(base) { return base }
+    let base = vm.im.iseqs.len().to_u32()
+    for _ in 0..count {
+        vm.im.iseqs.push(0)
+        vm.iseq_at.push(0)
+        vm.im.pack_of_iseq.push(0)
+        vm.code_gc.iseq_unit.push(0)
+        vm.code_gc.iseq_past.push(0)
+    }
+    base
+}
+
+/// Register a newly populated `CodeUnit`, increment its chunk refcounts, and bind `iseq_unit` & `iseq_past`.
+pub fn Vm.code_gc_register_unit(mut vm: Vm, move u: CodeUnit) -> u32 {
+    let iseq_from = u.iseq_from.to_u64()
+    let iseq_len = u.iseq_len.to_u64()
+    let past_idx = u.past_idx
+    while vm.im.chunk_live.len() < vm.im.more_chunks.len() { vm.im.chunk_live.push(0) }
+    for k in 0..u.chunks.len() {
+        let cid = u.chunks[k].to_u64()
+        vm.im.chunk_live[cid] = vm.im.chunk_live[cid] + 1
+    }
+    let fn_len = vm.code_gc.unit_free.len()
+    let uid: u32 = if fn_len > 0 {
+        let i = vm.code_gc.unit_free[fn_len - 1]
+        vm.code_gc.unit_free.truncate(fn_len - 1)
+        vm.code_gc.units[i.to_u64()] = move u
+        i
+    } else {
+        let i = vm.code_gc.units.len().to_u32()
+        vm.code_gc.units.push(move u)
+        i
+    }
+    while vm.code_gc.iseq_unit.len() < iseq_from + iseq_len { vm.code_gc.iseq_unit.push(0) }
+    while vm.code_gc.iseq_past.len() < iseq_from + iseq_len { vm.code_gc.iseq_past.push(0) }
+    for k in iseq_from..(iseq_from + iseq_len) {
+        vm.code_gc.iseq_unit[k] = uid + 1
+        vm.code_gc.iseq_past[k] = if past_idx == NO_NAMES { 0 } else { past_idx + 1 }
+    }
+    vm.heap.old_added = vm.heap.old_added + iseq_len * 32 + 64
+    uid
+}
+
+/// Bind `past_idx` onto `iseq_past` for `[from, from + count)` (used for pre-boot units too).
+pub fn Vm.code_gc_set_past(mut vm: Vm, from: u32, count: u32, past_idx: u32) {
+    let f = from.to_u64()
+    let end = f + count.to_u64()
+    while vm.code_gc.iseq_past.len() < end { vm.code_gc.iseq_past.push(0) }
+    for k in f..end { vm.code_gc.iseq_past[k] = past_idx + 1 }
+}
+
+/// Adopt a relative-indexed `Comp` (`str_base=1, val_base=1, call_base=0, iseq_base=0`) into reusable image spans.
+/// Returns `(uid, iseq_base, iseq_count)`.
+pub fn Vm.adopt_unit(mut vm: Vm, mut c: Comp) -> (u32, u32, u32) {
+    let nstrs = c.strs.len().to_u32()
+    let nvals = c.vals.len().to_u32()
+    let ncalls = c.calls.len().to_u32()
+    let nck: u32 = 0
+    for k in 0..c.calls.len() { nck = nck + c.calls[k].keys.len().to_u32() }
+    let niseqs = c.iseqs.len().to_u32()
+
+    let str_base = vm.code_gc_alloc_strs(nstrs)
+    let val_base = vm.code_gc_alloc_vals(nvals)
+    let call_base = vm.code_gc_alloc_calls(ncalls)
+    let ck_base = vm.code_gc_alloc_ck(nck)
+    let iseq_base = vm.code_gc_alloc_iseqs(niseqs)
+
+    let sb_old = c.str_base.to_u32()
+    let vb_old = c.val_base.to_u32()
+    let cb_old = c.call_base.to_u32()
+    let ib_old = c.iseq_base.to_u32()
+    let chunks: Vec<u32> = []
+
+    // Strings
+    for i in 0..c.strs.len() {
+        let r = c.strs.row(i)
+        let len = r.len() - 1
+        let dst = str_base + i.to_u32()
+        if r[0] & REAL != 0 {
+            len = 0
+            while r[len + 1] != 0 { len = len + 1 }
+            vm.evals.reals.insert(dst, std.text.from_utf8_lossy(r[len + 2..r.len()]))
+        }
+        let pos = vm.im.more_append(r[1..len + 1])
+        note_chunk(mut chunks, pos)
+        vm.im.strings[dst.to_u64()] = (pos, len.to_u32(), (r[0] & ~REAL).to_u32())
+        vm.sym_of[dst.to_u64()] = 0
+    }
+
+    // Values (remap relative str/val indices to allocated spans)
+    let vwords: Vec<u32> = []
+    for i in 0..c.vals.len() {
+        let r = c.vals.row(i)
+        let nw = (r.len() - 1) / 4
+        vwords.clear()
+        for j in 0..nw { vwords.push(word(r, 1 + j * 4)) }
+        for (j, k) in value_words(vwords) {
+            let ju = j.to_u64()
+            vwords[ju] = if k == 's' { vwords[ju] - sb_old + str_base } else { vwords[ju] - vb_old + val_base }
+        }
+        let pos = vm.im.more_append_words(vwords)
+        note_chunk(mut chunks, pos)
+        let dst = val_base + i.to_u32()
+        vm.im.values[dst.to_u64()] = pos
+        vm.lits[dst.to_u64()] = UNDEF
+    }
+
+    // Calls & call_keys
+    let ck_at = ck_base
+    for i in 0..c.calls.len() {
+        let x = c.calls[i]
+        let kat = ck_at
+        for k in x.keys {
+            vm.im.call_keys[ck_at.to_u64()] = k - vb_old + val_base
+            ck_at = ck_at + 1
+        }
+        let mid: u32 = if x.mid == 0 { 0u32 } else { x.mid - sb_old + str_base }
+        vm.im.calls[(call_base + i.to_u32()).to_u64()] = ImgCall { mid, flags: x.flags, argc: x.argc, keys_at: kat, keys_len: x.keys.len().to_u32() }
+    }
+
+    // Iseqs (remap relative indices before compact v3 framing)
+    let enc_buf: Vec<u8> = []
+    for i in 0..c.iseqs.len() {
+        let w = c.iseqs[i].clone()
+        for (idx, k) in code_words(w) {
+            let iu = idx.to_u64()
+            let cur = w[iu]
+            match k {
+                's' => { w[iu] = cur - sb_old + str_base },
+                'S' => { if cur != 0 { w[iu] = cur - sb_old + str_base } },
+                'v' => { w[iu] = cur - vb_old + val_base },
+                'V' => { if cur != 0 { w[iu] = cur - vb_old + val_base } },
+                'c' => { w[iu] = cur - cb_old + call_base },
+                _ => { if cur != 0 { w[iu] = cur - ib_old + iseq_base } },
+            }
+        }
+        enc_buf.clear()
+        encode_iseq_framed(w, mut enc_buf)
+        let pos = vm.im.more_append(enc_buf)
+        note_chunk(mut chunks, pos)
+        let dst = (iseq_base + i.to_u32()).to_u64()
+        vm.im.iseqs[dst] = pos
+        vm.iseq_at[dst] = 0
+        vm.im.pack_of_iseq[dst] = 0
+    }
+
+    c.calls = []
+    c.iseqs = []
+    let uid = vm.code_gc_register_unit(CodeUnit {
+        past_idx: NO_NAMES, pack_idx: NO_NAMES,
+        str_from: str_base, str_len: nstrs,
+        val_from: val_base, val_len: nvals,
+        call_from: call_base, call_len: ncalls,
+        ck_from: ck_base, ck_len: nck,
+        iseq_from: iseq_base, iseq_len: niseqs,
+        chunks: move chunks,
+    })
+    (uid, iseq_base, niseqs)
+}
+
+// ---------- major-GC mark & sweep of dynamic code units ----------
+
+fn mark_unit_for_img(vm: Vm, img_i: u32, mut marked: Vec<bool>, mut work: Vec<u32>) {
+    let iu = img_i.to_u64()
+    if img_i < vm.code_gc.boot_img_iseqs || iu >= vm.code_gc.iseq_unit.len() { return }
+    let u1 = vm.code_gc.iseq_unit[iu]
+    if u1 == 0 { return }
+    let uid = u1 - 1
+    if !marked[uid.to_u64()] {
+        marked[uid.to_u64()] = true
+        work.push(uid)
+    }
+}
+
+fn mark_unit_for_dec(vm: Vm, s: u32, mut marked: Vec<bool>, mut work: Vec<u32>) {
+    let su = s.to_u64()
+    if s < vm.code_gc.boot_iseqs || su >= vm.iseqs.len() { return }
+    let ii = vm.iseqs[su].img_i
+    if ii != NO_NAMES { mark_unit_for_img(vm, ii, mut marked, mut work) }
+}
+
+/// Free one decoded `Iseq` and all of its owned bytecode spans, sites, site_extra, kw_plans, caches, and case tables.
+fn Vm.reclaim_decoded_iseq(mut vm: Vm, s: u32) {
+    let su = s.to_u64()
+    let tc_opt = vm.evals.tracing.cache.lookup(s)
+    if tc_opt is .Some(tc) {
+        let _ = vm.evals.tracing.cache.remove(s)
+        if tc.fast_at != 0 {
+            let n = tc.fast_len + 2
+            for k in 0..n.to_u64() { vm.code_put_word(tc.fast_at.to_u64() + k, 0) }
+            vm.code_gc.code_spans.free(tc.fast_at, n)
+        }
+        if tc.plain_at != 0 && tc.plain_at != tc.fast_at {
+            let n = tc.plain_len + 2
+            for k in 0..n.to_u64() { vm.code_put_word(tc.plain_at.to_u64() + k, 0) }
+            vm.code_gc.code_spans.free(tc.plain_at, n)
+        }
+        if vm.evals.tracing.active.len() > 0 {
+            let keep: Vec<u32> = []
+            for k in 0..vm.evals.tracing.active.len() { if vm.evals.tracing.active[k] != s { keep.push(vm.evals.tracing.active[k]) } }
+            vm.evals.tracing.active = move keep
+        }
+        if vm.evals.tracing.short.len() > 0 {
+            let keep: Vec<(u32, u8)> = []
+            for k in 0..vm.evals.tracing.short.len() { if vm.evals.tracing.short[k].0 != s { keep.push(vm.evals.tracing.short[k]) } }
+            vm.evals.tracing.short = move keep
+        }
+    } else if vm.iseqs[su].code_at != 0 {
+        let at = vm.iseqs[su].code_at
+        let n = vm.iseqs[su].code_len + 2
+        for k in 0..n.to_u64() { vm.code_put_word(at.to_u64() + k, 0) }
+        vm.code_gc.code_spans.free(at, n)
+    }
+
+    if su < vm.code_gc.res.len() {
+        let sites = std.mem.take(mut vm.code_gc.res[su].sites)
+        let iv_caches = std.mem.take(mut vm.code_gc.res[su].iv_caches)
+        let const_caches = std.mem.take(mut vm.code_gc.res[su].const_caches)
+        let case_tables = std.mem.take(mut vm.code_gc.res[su].case_tables)
+        for si in sites {
+            let siu = si.to_u64()
+            let ex = vm.sites[siu].extra
+            if ex != 0 {
+                vm.fast.site_extra[ex.to_u64() - 1] = SiteExtra { keys: [] }
+                vm.code_gc.site_extra_free.push(ex)
+            }
+            let kp = vm.sites[siu].kw_plan
+            if kp != 0 {
+                vm.fast.kw_plans[kp.to_u64() - 1] = KwPlan { iseq: NO_NAMES, slots: [], defaults: [], kwbits_slot: 0, unset: 0, lead: 0, locals: 0, start_pc: 0, in_order: false }
+                vm.code_gc.kw_plan_free.push(kp)
+            }
+            vm.sites[siu] = Site { epoch: 0, cls: 0, meth: 0, mid: 0, flags: 0, argc: 0 }
+            vm.code_gc.site_free.push(si)
+        }
+        for ci in iv_caches {
+            vm.fast.iv_caches[ci.to_u64()] = IvCache { name: 0, c0: 0, s0: 0, c1: 0, s1: 0 }
+            vm.code_gc.iv_cache_free.push(ci)
+        }
+        for ci in const_caches {
+            vm.fast.const_caches[ci.to_u64()] = ConstCache { name: 0, epoch: 0, key: 0, lexical: false, val: UNDEF }
+            vm.code_gc.const_cache_free.push(ci)
+        }
+        for ti in case_tables {
+            vm.fast.case_tables[ti.to_u64()] = CaseTable { else_pc: 0 }
+            vm.code_gc.case_table_free.push(ti)
+        }
+    }
+
+    vm.iseqs[su] = blank_iseq()
+    vm.code_gc.iseq_free.push(s)
+    vm.code_gc.reclaimed_iseqs = vm.code_gc.reclaimed_iseqs + 1
+}
+
+/// Reclaim unreachable dynamic `CodeUnit`s (with a 1-major-GC grace period) during `Vm.collect_major`.
+pub fn Vm.code_gc_sweep(mut vm: Vm, strands: [bool]) needs { Os } {
+    if !vm.fast.ready || vm.code_gc.units.len() == 0 { return }
+    // Coverage and ObjectSpace allocation tracing intentionally retain code/path metadata for the session.
+    if vm.evals.cover.on || vm.evals.births.on || vm.evals.births.known.len() > 0 { return }
+
+    let n_units = vm.code_gc.units.len()
+    let unit_marked = Vec.filled<bool>(n_units, false)
+    let work: Vec<u32> = []
+
+    // 1. Active frames & live strands' frames.
+    for i in 0..vm.frames.len() { mark_unit_for_dec(vm, vm.frames[i].iseq, mut unit_marked, mut work) }
+    for si in 0..vm.strands.all.len() {
+        if si == vm.strands.now.to_u64() || (si < strands.len() && strands[si]) {
+            let nf = vm.strands.all[si].frames.len()
+            for fi in 0..nf { mark_unit_for_dec(vm, vm.strands.all[si].frames[fi].iseq, mut unit_marked, mut work) }
+        }
+    }
+
+    // 2. Live runtime Methods with `.Code`.
+    let m_start = if vm.fast.boot > 0 { vm.fast.boot.to_u64() } else { vm.methods.len() }
+    for i in m_start..vm.methods.len() {
+        if bit(vm.heap.meth_marks, i) && vm.methods[i].how == .Code {
+            mark_unit_for_img(vm, vm.methods[i].a, mut unit_marked, mut work)
+        }
+    }
+
+    // 3. Live Procs (`iseq` img index and `fast_bs` decoded index).
+    for i in 0..vm.prcs.len() {
+        if bit(vm.heap.marks[K_PROC], i) {
+            if vm.prcs[i].native == 0 { mark_unit_for_img(vm, vm.prcs[i].iseq, mut unit_marked, mut work) }
+            if vm.prcs[i].fast_bs != NO_NAMES { mark_unit_for_dec(vm, vm.prcs[i].fast_bs, mut unit_marked, mut work) }
+        }
+    }
+
+    // 4. Live Envs.
+    for i in 0..vm.envs.len() {
+        if bit(vm.heap.marks[K_ENV], i) && vm.envs[i].iseq != NO_NAMES {
+            mark_unit_for_dec(vm, vm.envs[i].iseq, mut unit_marked, mut work)
+        }
+    }
+
+    // 5. Live RubyVM::InstructionSequence, Thread::Backtrace::Location, and Exception objects.
+    let n_cls = vm.classes.len()
+    let cls_kind = Vec.filled<u8>(n_cls, 0u8)
+    let cls_slot = Vec.filled<u32>(n_cls, NO_NAMES)
+    let c_iseq = vm.code_gc.c_iseq
+    let c_bt_loc = vm.code_gc.c_bt_loc
+    let c_exc = vm.c.exception
+    let at_code = vm.code_gc.at_code
+    let at_raw = vm.code_gc.at_raw
+    let at_trace = vm.n.at_trace
+    for c in 1..n_cls {
+        if !bit(vm.heap.marks[K_CLASS], c) { continue }
+        let cu = c.to_u32()
+        if cu == c_iseq || (c_iseq != 0 && vm.classes[c].mro.contains(c_iseq)) {
+            if vm.shape_lookup(c, at_code) is .Some(sl) { cls_kind[c] = 1; cls_slot[c] = sl }
+        } else if cu == c_bt_loc || (c_bt_loc != 0 && vm.classes[c].mro.contains(c_bt_loc)) {
+            if vm.shape_lookup(c, at_raw) is .Some(sl) { cls_kind[c] = 2; cls_slot[c] = sl }
+        } else if cu == c_exc || (c_exc != 0 && vm.classes[c].mro.contains(c_exc)) {
+            if vm.shape_lookup(c, at_trace) is .Some(sl) { cls_kind[c] = 3; cls_slot[c] = sl }
+        }
+    }
+    for i in 0..vm.objs.len() {
+        if !bit(vm.heap.marks[K_OBJECT], i) { continue }
+        let oc = vm.objs[i].cls.to_u64()
+        if oc >= n_cls { continue }
+        let ck = cls_kind[oc]
+        if ck == 0 { continue }
+        let sl = cls_slot[oc].to_u64()
+        if sl >= vm.objs[i].iv.len() { continue }
+        let val = vm.objs[i].iv[sl]
+        if ck == 1 {
+            if is_int(val) {
+                let n = to_int(val)
+                if n >= 0 { mark_unit_for_img(vm, n.to_u32(), mut unit_marked, mut work) }
+            }
+        } else if kind(val) == K_ARRAY {
+            let ai = slot(val)
+            let nv = vm.arrs[ai].v.len()
+            for j in 0..nv {
+                let x = vm.arrs[ai].v[j]
+                if is_int(x) {
+                    let xi = to_int(x)
+                    if xi >= 0 && (xi & 1) == 0 {
+                        mark_unit_for_dec(vm, (xi >> 25).to_u32(), mut unit_marked, mut work)
+                    }
+                }
+            }
+        }
+    }
+
+    // 6. Global code roots (top_code, tracing hooks/off, pending leaps).
+    if vm.evals.top_code != NO_NAMES { mark_unit_for_dec(vm, vm.evals.top_code, mut unit_marked, mut work) }
+    for h in vm.evals.tracing.hooks {
+        for s in h.codes { mark_unit_for_dec(vm, s, mut unit_marked, mut work) }
+    }
+    if vm.evals.tracing.off is .Some((s, _)) { mark_unit_for_dec(vm, s, mut unit_marked, mut work) }
+    for p in vm.pending { if p.iseq != 0 { mark_unit_for_dec(vm, p.iseq, mut unit_marked, mut work) } }
+    if vm.now.iseq != 0 { mark_unit_for_dec(vm, vm.now.iseq, mut unit_marked, mut work) }
+
+    // 7. Transitive closure over live Past.job.chain outer scopes.
+    while work.len() > 0 {
+        let uid = work[work.len() - 1].to_u64()
+        work.truncate(work.len() - 1)
+        let pid = vm.code_gc.units[uid].past_idx
+        if pid != NO_NAMES {
+            let ch_len = vm.evals.past[pid.to_u64()].job.chain.len()
+            for j in 0..ch_len {
+                let s = vm.evals.past[pid.to_u64()].job.chain[j]
+                if s != NO_NAMES { mark_unit_for_dec(vm, s, mut unit_marked, mut work) }
+            }
+        }
+    }
+
+    // 8. Sweep unreachable units (grace=0 -> grace=1; grace>=1 -> reclaim).
+    let any_dropped_at = false
+    let any_freed_iseq = false
+    let freed_iseq_bits = Vec.filled<u64>(vm.iseqs.len() / 64 + 1, 0)
+    for uid in 0..n_units {
+        if vm.code_gc.units[uid].dead { continue }
+        if unit_marked[uid] {
+            vm.code_gc.units[uid].grace = 0
+            continue
+        }
+        if vm.code_gc.units[uid].grace == 0 {
+            vm.code_gc.units[uid].grace = 1
+            any_dropped_at = true
+            continue
+        }
+        any_dropped_at = true
+        let u_past = vm.code_gc.units[uid].past_idx
+        let u_pack = vm.code_gc.units[uid].pack_idx
+        let u_str_from = vm.code_gc.units[uid].str_from
+        let u_str_len = vm.code_gc.units[uid].str_len
+        let u_val_from = vm.code_gc.units[uid].val_from
+        let u_val_len = vm.code_gc.units[uid].val_len
+        let u_call_from = vm.code_gc.units[uid].call_from
+        let u_call_len = vm.code_gc.units[uid].call_len
+        let u_ck_from = vm.code_gc.units[uid].ck_from
+        let u_ck_len = vm.code_gc.units[uid].ck_len
+        let u_iseq_from = vm.code_gc.units[uid].iseq_from
+        let u_iseq_len = vm.code_gc.units[uid].iseq_len
+        let u_chunks = std.mem.take(mut vm.code_gc.units[uid].chunks)
+        vm.code_gc.units[uid] = CodeUnit {
+            past_idx: NO_NAMES, pack_idx: NO_NAMES,
+            str_from: 0, str_len: 0, val_from: 0, val_len: 0,
+            call_from: 0, call_len: 0, ck_from: 0, ck_len: 0,
+            iseq_from: 0, iseq_len: 0, chunks: [], grace: 0, dead: true,
+        }
+        vm.code_gc.unit_free.push(uid.to_u32())
+        vm.code_gc.reclaimed_units = vm.code_gc.reclaimed_units + 1
+
+        // Reclaim decoded iseqs and clear image-iseq mappings + `once` entries.
+        let i_from = u_iseq_from.to_u64()
+        let i_end = i_from + u_iseq_len.to_u64()
+        for img_i in i_from..i_end {
+            vm.code_gc.iseq_unit[img_i] = 0
+            vm.code_gc.iseq_past[img_i] = 0
+            if img_i < vm.im.pack_of_iseq.len() { vm.im.pack_of_iseq[img_i] = 0 }
+            if vm.once.len() > 0 { let _ = vm.once.remove(img_i + 1) }
+            let s1 = vm.iseq_at[img_i]
+            if s1 != 0 {
+                let s = s1 - 1
+                vm.iseq_at[img_i] = 0
+                if s >= vm.code_gc.boot_iseqs {
+                    any_freed_iseq = true
+                    let su = s.to_u64()
+                    freed_iseq_bits[su >> 6] = freed_iseq_bits[su >> 6] | (1u64 << (su & 63))
+                    vm.reclaim_decoded_iseq(s)
+                }
+            }
+            vm.im.iseqs[img_i] = 0
+        }
+        vm.code_gc.iseq_spans.free(u_iseq_from, u_iseq_len)
+
+        // Reclaim strings / sym_of / reals.
+        let s_from = u_str_from.to_u64()
+        let s_end = s_from + u_str_len.to_u64()
+        for si in s_from..s_end {
+            vm.sym_of[si] = 0
+            vm.im.strings[si] = (0, 0, 1)
+            if vm.evals.reals.len() > 0 { let _ = vm.evals.reals.remove(si.to_u32()) }
+        }
+        vm.code_gc.str_spans.free(u_str_from, u_str_len)
+
+        // Reclaim values / lits / lit_hash.
+        let v_from = u_val_from.to_u64()
+        let v_end = v_from + u_val_len.to_u64()
+        for vi in v_from..v_end {
+            vm.lits[vi] = UNDEF
+            vm.im.values[vi] = 0
+            if vi < vm.fast.lit_hash.len() { vm.fast.lit_hash[vi] = 0 }
+        }
+        vm.code_gc.val_spans.free(u_val_from, u_val_len)
+
+        // Reclaim calls & call_keys.
+        vm.code_gc.call_spans.free(u_call_from, u_call_len)
+        vm.code_gc.ck_spans.free(u_ck_from, u_ck_len)
+
+        // Reclaim Pack slot.
+        if u_pack != NO_NAMES {
+            vm.im.packs[u_pack.to_u64()] = Pack { first: 0, count: 0, strs: 0, vals: 0, calls: 0 }
+            vm.code_gc.pack_free.push(u_pack)
+        }
+
+        // Reclaim Past slot.
+        if u_past != NO_NAMES {
+            vm.evals.past[u_past.to_u64()] = Past {
+                job: Job { src: [], enc: 1, path: [], path_enc: 1, line: 0, kind: 0, chain: [] },
+                first: 0, count: 0, skip: 0, lost: true, cautions: [],
+            }
+            vm.code_gc.past_free.push(u_past)
+        }
+
+        // Remove any tailcall range for this unit.
+        if vm.evals.tails.len() > 0 {
+            let keep: Vec<(u32, u32)> = []
+            for k in 0..vm.evals.tails.len() {
+                let (tf, tt) = vm.evals.tails[k]
+                if tf != u_iseq_from || tt != u_iseq_from + u_iseq_len { keep.push((tf, tt)) }
+            }
+            vm.evals.tails = move keep
+        }
+
+        // Release chunk refcounts; free 256 KB chunk buffers when live count hits 0.
+        for k in 0..u_chunks.len() {
+            let cid = u_chunks[k]
+            let cidu = cid.to_u64()
+            if cidu < vm.im.chunk_live.len() && vm.im.chunk_live[cidu] > 0 && vm.im.chunk_live[cidu] < 1000000000u32 {
+                vm.im.chunk_live[cidu] = vm.im.chunk_live[cidu] - 1
+                if vm.im.chunk_live[cidu] == 0 {
+                    if vm.im.cur_chunk == cid {
+                        vm.im.more_chunks[cidu].clear()
+                    } else {
+                        vm.im.more_chunks[cidu] = []
+                        vm.im.chunk_free.push(cid)
+                    }
+                }
+            }
+        }
+    }
+
+    // 9. Prune weak evals.at compile cache for any unit that entered grace or died.
+    if any_dropped_at && vm.evals.at.len() > 0 {
+        let new_at = Map.new<u64, Vec<u32>>()
+        let ks = vm.evals.at.keys_view()
+        let vs = vm.evals.at.values_view()
+        for idx in 0..ks.len() {
+            let keep: Vec<u32> = []
+            let list = vs[idx]
+            for j in 0..list.len() {
+                let pi = list[j]
+                let p = vm.evals.past[pi.to_u64()]
+                if p.count == 0 { continue }
+                let f = p.first.to_u64()
+                if f < vm.code_gc.iseq_unit.len() {
+                    let u1 = vm.code_gc.iseq_unit[f]
+                    if u1 != 0 {
+                        let uu = u1.to_u64() - 1
+                        if vm.code_gc.units[uu].dead || vm.code_gc.units[uu].grace > 0 { continue }
+                    }
+                }
+                keep.push(pi)
+            }
+            if keep.len() > 0 { new_at.insert(ks[idx], move keep) }
+        }
+        vm.evals.at = move new_at
+    }
+
+    // 10. Invalidate caches referencing any freed decoded iseq.
+    if any_freed_iseq {
+        vm.bump(NO_CLASS)
+        vm.fast.code_gen = vm.fast.code_gen + 1
+        for k in 0..vm.fast.kw_plans.len() {
+            let cs = vm.fast.kw_plans[k].iseq
+            if cs != NO_NAMES && cs.to_u64() < vm.iseqs.len() && bit(freed_iseq_bits, cs.to_u64()) {
+                vm.fast.kw_plans[k].iseq = NO_NAMES
+            }
+        }
+    }
+
+    if vm.heap.verify { vm.verify_code_gc(strands) }
+}
+
+/// Auditor (`BOR_GC_VERIFY=1`): verify no live Frame, Method, Proc, or Env references a freed decoded iseq or dead CodeUnit.
+@inline(never) fn Vm.verify_code_gc(vm: Vm, strands: [bool]) needs { Os } {
+    let bad: u64 = 0
+    let free_iseq = Vec.filled<bool>(vm.iseqs.len(), false)
+    for s in vm.code_gc.iseq_free {
+        if s.to_u64() < free_iseq.len() {
+            if free_iseq[s.to_u64()] { std.sys.Stdio.eprintln("GC_VERIFY_CODE: dup iseq_free $s"); bad = bad + 1 }
+            free_iseq[s.to_u64()] = true
+        }
+    }
+    for i in 0..vm.frames.len() {
+        let s = vm.frames[i].iseq.to_u64()
+        if s >= vm.iseqs.len() || free_iseq[s] { std.sys.Stdio.eprintln("GC_VERIFY_CODE: frame[$i] -> freed iseq $s"); bad = bad + 1 }
+    }
+    for si in 0..vm.strands.all.len() {
+        if si == vm.strands.now.to_u64() || (si < strands.len() && strands[si]) {
+            for fi in 0..vm.strands.all[si].frames.len() {
+                let s = vm.strands.all[si].frames[fi].iseq.to_u64()
+                if s >= vm.iseqs.len() || free_iseq[s] { std.sys.Stdio.eprintln("GC_VERIFY_CODE: strand[$si].frame[$fi] -> freed iseq $s"); bad = bad + 1 }
+            }
+        }
+    }
+    let m_start = if vm.fast.boot > 0 { vm.fast.boot.to_u64() } else { vm.methods.len() }
+    for i in m_start..vm.methods.len() {
+        if bit(vm.heap.meth_marks, i) && vm.methods[i].how == .Code {
+            let ii = vm.methods[i].a.to_u64()
+            if ii >= vm.code_gc.boot_img_iseqs.to_u64() && (ii >= vm.code_gc.iseq_unit.len() || vm.code_gc.iseq_unit[ii] == 0) {
+                std.sys.Stdio.eprintln("GC_VERIFY_CODE: live method[$i] -> dead img_iseq $ii"); bad = bad + 1
+            }
+        }
+    }
+    for i in 0..vm.prcs.len() {
+        if bit(vm.heap.marks[K_PROC], i) {
+            if vm.prcs[i].native == 0 {
+                let ii = vm.prcs[i].iseq.to_u64()
+                if ii >= vm.code_gc.boot_img_iseqs.to_u64() && (ii >= vm.code_gc.iseq_unit.len() || vm.code_gc.iseq_unit[ii] == 0) {
+                    std.sys.Stdio.eprintln("GC_VERIFY_CODE: live proc[$i] -> dead img_iseq $ii"); bad = bad + 1
+                }
+            }
+            let bs = vm.prcs[i].fast_bs
+            if bs != NO_NAMES && (bs.to_u64() >= vm.iseqs.len() || free_iseq[bs.to_u64()]) {
+                std.sys.Stdio.eprintln("GC_VERIFY_CODE: live proc[$i].fast_bs -> freed iseq $bs"); bad = bad + 1
+            }
+        }
+    }
+    for i in 0..vm.envs.len() {
+        if bit(vm.heap.marks[K_ENV], i) && vm.envs[i].iseq != NO_NAMES {
+            let s = vm.envs[i].iseq.to_u64()
+            if s >= vm.iseqs.len() || free_iseq[s] {
+                std.sys.Stdio.eprintln("GC_VERIFY_CODE: live env[$i] -> freed iseq $s"); bad = bad + 1
+            }
+        }
+    }
+    if bad > 0 { std.sys.Stdio.eprintln("GC_VERIFY_CODE_FAIL TOTAL=$bad"); assert bad == 0 }
+}

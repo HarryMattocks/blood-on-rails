@@ -63,7 +63,7 @@ fn core_ast(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         params.push(vm.arr_new(move l))
     }
     let data_at = c.data_at
-    vm.evals.comp = .Some(move c)
+    vm.evals.comp = .None
     let tables_v = vm.arr_new(move tables)
     let params_v = vm.arr_new(move params)
     let rows_v = vm.arr_new(move rows)

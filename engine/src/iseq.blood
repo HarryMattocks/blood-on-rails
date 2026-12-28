@@ -106,14 +106,12 @@ fn children_of(q: Iseq) -> Vec<u32> {
     }
     out
 }
-/// The compile some code came from, as its place in `past`.
+/// The compile some code came from, as its place in `past` (O(1) via `code_gc.iseq_past`).
 fn Vm.past_of(vm: Vm, i: u32) -> Option<u64> {
-    let lo: u64 = 0
-    let hi = vm.evals.past.len()
-    while lo < hi {
-        let mid = (lo + hi) / 2
-        let p = vm.evals.past[mid]
-        if i < p.first { hi = mid } else if i >= p.first + p.count { lo = mid + 1 } else { return .Some(mid) }
+    let iu = i.to_u64()
+    if iu < vm.code_gc.iseq_past.len() {
+        let p1 = vm.code_gc.iseq_past[iu]
+        if p1 != 0 { return .Some(p1.to_u64() - 1) }
     }
     .None
 }
@@ -188,10 +186,11 @@ fn iseq_tell(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.im.more_rewind(mark)
     vm.im.iseqs.truncate(first)
     vm.iseq_at.truncate(first)
+    vm.im.pack_of_iseq.truncate(first)
+    vm.code_gc.iseq_unit.truncate(first)
+    vm.code_gc.iseq_past.truncate(first)
     vm.im.calls.truncate(calls)
-    c.iseq_base = first
-    c.call_base = calls
-    vm.evals.comp = .Some(move c)
+    vm.evals.comp = .None
     vm.arr_new(move out)
 }
 fn Vm.told_code(mut vm: Vm, mut c: Comp, i: u64, first: u64) -> u64 needs { Os } {
@@ -284,14 +283,12 @@ fn Vm.told_call(mut vm: Vm, i: u32) -> u64 needs { Os } {
 
 /// Pieces of code from a binary: from number `first`, with these to add to the numbers in them.
 @derive(Copy) pub struct Pack { first: u32, count: u32, strs: u32, vals: u32, calls: u32 }
-/// The binary that code came from, if it did.
+/// The binary that code came from, if it did (O(1) via `im.pack_of_iseq`).
 fn Image.pack_of(im: Image, i: u32) -> Option<Pack> {
-    let lo: u64 = 0
-    let hi = im.packs.len()
-    while lo < hi {
-        let mid = (lo + hi) / 2
-        let p = im.packs[mid]
-        if i < p.first { hi = mid } else if i >= p.first + p.count { lo = mid + 1 } else { return .Some(p) }
+    let iu = i.to_u64()
+    if iu < im.pack_of_iseq.len() {
+        let pi = im.pack_of_iseq[iu]
+        if pi != 0 { return .Some(im.packs[pi.to_u64() - 1]) }
     }
     .None
 }
@@ -695,54 +692,93 @@ fn iseq_load(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let why = vm.binary_ok(vm.strs[me].b)
     if why != "" { vm.raise("RuntimeError", why)? }
     let size = word(vm.strs[me].b, 8).to_u64()
-    let strs = vm.im.strings.len().to_u32()
-    let vals = vm.im.values.len().to_u32()
-    let calls = vm.im.calls.len().to_u32()
-    let code = vm.im.iseqs.len().to_u32()
 
-    let p = try { parse_and_verify_borc(vm.strs[me].b, size, strs, vals)? } catch {
+    let p = try { parse_and_verify_borc(vm.strs[me].b, size, 0, 0)? } catch {
         BadImage { .. } => { vm.raise("RuntimeError", "broken binary format")?; return NIL }
     }
 
-    // Commit verified pack into vm.im
+    // Allocate reusable spans (only after verification succeeds).
     vm.evals.comp = .None
+    let nstrs = p.str_spans.len().to_u32()
+    let nvals = p.val_word_offs.len().to_u32()
+    let ncalls = p.calls_out.len().to_u32()
+    let nck = p.call_keys_out.len().to_u32()
+    let ncode = p.iseq_rel_offs.len().to_u32()
+
+    let strs = vm.code_gc_alloc_strs(nstrs)
+    let vals = vm.code_gc_alloc_vals(nvals)
+    let calls = vm.code_gc_alloc_calls(ncalls)
+    let ck_base = vm.code_gc_alloc_ck(nck)
+    let code = vm.code_gc_alloc_iseqs(ncode)
+
+    let chunks: Vec<u32> = []
     let b: [u8] = vm.strs[me].b
 
-    // Pack raw string bytes contiguously into more_chunks (zero padding)
+    // Pack raw string bytes contiguously into more_chunks (zero padding).
     let str_pos = vm.im.more_reserve(p.str_total_bytes)
+    note_chunk(mut chunks, str_pos)
     let str_cid = ((str_pos & (MORE - 1)) >> MORE_SHIFT).to_u64()
     let str_off: u32 = 0
-    for (sat, slen, enc) in p.str_spans {
+    for idx in 0..p.str_spans.len() {
+        let (sat, slen, enc) = p.str_spans[idx]
         vm.im.more_chunks[str_cid].push_bytes(b[sat..sat + slen])
-        vm.im.strings.push((str_pos + str_off, slen.to_u32(), enc))
-        vm.sym_of.push(0)
+        let dst = (strs + idx.to_u32()).to_u64()
+        vm.im.strings[dst] = (str_pos + str_off, slen.to_u32(), enc)
+        vm.sym_of[dst] = 0
         str_off = str_off + slen.to_u32()
     }
     for (si, rat, rlen) in p.reals {
         vm.evals.reals.insert(strs + si, std.text.from_utf8_lossy(b[rat..rat + rlen]))
     }
 
-    // Append unpacked values (word-aligned for fast im.at/im.at64)
+    // Shift value words from 0-based to allocated (strs, vals) spans, then append word-aligned.
+    for vi in 0..p.val_word_offs.len() {
+        let off = p.val_word_offs[vi].to_u64()
+        let tag = p.val_words_flat[off]
+        match tag {
+            4 | 6 | 7 | 8 | 14 | 15 => { p.val_words_flat[off + 1] = p.val_words_flat[off + 1] + strs },
+            11 | 12 | 13 => {
+                p.val_words_flat[off + 1] = p.val_words_flat[off + 1] + vals
+                p.val_words_flat[off + 2] = p.val_words_flat[off + 2] + vals
+            },
+            9 => {
+                let n = p.val_words_flat[off + 1].to_u64()
+                for j in 0..n { p.val_words_flat[off + 2 + j] = p.val_words_flat[off + 2 + j] + vals }
+            },
+            10 => {
+                let n = p.val_words_flat[off + 1].to_u64() * 2
+                for j in 0..n { p.val_words_flat[off + 2 + j] = p.val_words_flat[off + 2 + j] + vals }
+            },
+            _ => (),
+        }
+    }
     let val_base_pos = vm.im.more_append_words(p.val_words_flat)
-    for woff in p.val_word_offs {
-        vm.im.values.push(val_base_pos + woff * 4)
-        vm.lits.push(UNDEF)
+    note_chunk(mut chunks, val_base_pos)
+    for idx in 0..p.val_word_offs.len() {
+        let dst = (vals + idx.to_u32()).to_u64()
+        vm.im.values[dst] = val_base_pos + p.val_word_offs[idx] * 4
+        vm.lits[dst] = UNDEF
     }
 
-    // Append calls
-    let ck_base = vm.im.call_keys.len().to_u32()
-    for kv in p.call_keys_out { vm.im.call_keys.push(kv) }
-    for ck in p.calls_out {
-        vm.im.calls.push(ImgCall { mid: ck.mid, flags: ck.flags, argc: ck.argc, keys_at: ck_base + ck.keys_at, keys_len: ck.keys_len })
+    // Write shifted call_keys and calls into allocated spans.
+    for j in 0..p.call_keys_out.len() {
+        vm.im.call_keys[(ck_base + j.to_u32()).to_u64()] = p.call_keys_out[j] + vals
+    }
+    for j in 0..p.calls_out.len() {
+        let ck = p.calls_out[j]
+        let mid = if ck.mid == 0 { 0u32 } else { ck.mid + strs }
+        vm.im.calls[(calls + j.to_u32()).to_u64()] = ImgCall { mid, flags: ck.flags, argc: ck.argc, keys_at: ck_base + ck.keys_at, keys_len: ck.keys_len }
     }
 
-    // Append compact framed iseq bytes contiguously (stays compact in memory!)
+    // Append compact framed iseq bytes contiguously (stays compact in memory!).
     let iseq_base_pos = vm.im.more_append(b[p.iseq_framed_at..p.iseq_framed_end])
-    let ncode = p.iseq_rel_offs.len().to_u32()
-    vm.im.packs.push(Pack { first: code, count: ncode, strs, vals, calls })
-    for roff in p.iseq_rel_offs {
-        vm.im.iseqs.push(iseq_base_pos + roff)
-        vm.iseq_at.push(0)
+    note_chunk(mut chunks, iseq_base_pos)
+    let pack_idx = vm.alloc_pack(Pack { first: code, count: ncode, strs, vals, calls })
+    for idx in 0..p.iseq_rel_offs.len() {
+        let dst = (code + idx.to_u32()).to_u64()
+        vm.im.iseqs[dst] = iseq_base_pos + p.iseq_rel_offs[idx]
+        vm.iseq_at[dst] = 0
+        vm.im.pack_of_iseq[dst] = pack_idx + 1
     }
 
     let mark: Vec<u8> = Vec.with_capacity<u8>(8)
@@ -753,7 +789,20 @@ fn iseq_load(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         line: p.line, kind: p.kind.to_u64(), chain: [], label: std.text.from_utf8_lossy(b[p.label_at..p.label_at + p.label_len]),
         frozen: p.frozen, bits: p.bits,
     }
-    vm.evals.past.push(Past { job: move job, first: code, count: ncode, skip: p.skip, lost: true, cautions: [] })
+    let past_idx = vm.alloc_past(Past { job: move job, first: code, count: ncode, skip: p.skip, lost: true, cautions: [] })
+    if vm.fast.ready {
+        let _ = vm.code_gc_register_unit(CodeUnit {
+            past_idx, pack_idx,
+            str_from: strs, str_len: nstrs,
+            val_from: vals, val_len: nvals,
+            call_from: calls, call_len: ncalls,
+            ck_from: ck_base, ck_len: nck,
+            iseq_from: code, iseq_len: ncode,
+            chunks: move chunks,
+        })
+    } else {
+        vm.code_gc_set_past(code, ncode, past_idx)
+    }
     int(code.to_i64())
 }
 /// The text a binary was made from (or nil if not embedded), or the extra data that was put with it: (bytes, whether extra).

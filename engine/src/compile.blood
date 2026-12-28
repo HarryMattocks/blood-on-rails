@@ -153,6 +153,24 @@ pub fn Comp.new(im: Image) -> Comp {
     c
 }
 
+/// Self-contained compiler with relative bases (`str_base=1, val_base=1, call_base=0, iseq_base=0`) for reclaimable units.
+pub fn Comp.new_rel() -> Comp {
+    let c = Comp {
+        strs: Pool.new(), vals: Pool.new(), calls: [], iseqs: [],
+        str_base: 1, val_base: 1, call_base: 0, iseq_base: 0, strs_out: 0, vals_out: 0,
+        nil_: 0, true_: 0, false_: 0, empty_hash: 0,
+        src: [], path: 0, filing: 0, first: 1, enc: 1, frozen: false, filed: true, flips: 0, flip_base: 0, modes: 0, traced: false, spanning: false, spans: [], span: (0, 0), now: 0, marks: [], traces: [], telling: false, how: Style.plain(), events: [], slots: [], told: [], cases: [], paths: [], table: 0, quickly: false, covering: false, branching: false, bases: [], arms: [], arms_at: [], around: (0, 0), nothing: (0, 0), after: 0, eager: false, starred: false,
+        tape: [], lines: [], near: 0, consts: [], names: [], spots: [], kinds: [], bytes: [], data_at: 0,
+        nodes: [], tables: [], params: [], begins: 0, hidden: 0, level: 0, alone: false, bare: 0, share: 0,
+        els: [], scopes: [], s: 0, guards: [], depth: 0, bad: [], cautions: [], patterns: [], lacking: "",
+    }
+    c.nil_ = c.val([0])
+    c.false_ = c.val([1])
+    c.true_ = c.val([2])
+    c.empty_hash = c.val([10, 0])
+    c
+}
+
 /// Note a mistake in the program. The first one becomes the SyntaxError.
 /// A regexp literal, or one piece of an interpolated one, for Onigmo to check.
 /// `from` is the encoding the text was written in, and `enc` the one the regexp has.

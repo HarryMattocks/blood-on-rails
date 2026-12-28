@@ -503,9 +503,18 @@ pub fn Vm.refresh_all_class_meta(mut vm: Vm) {
     vm.fast.code[at + 3] = (w >> 24).to_u8()
 }
 
-/// Append a finalized bytecode sequence to the flat `vm.fast.code` buffer and return its non-zero word offset.
+/// Write a finalized bytecode sequence into `vm.fast.code` (reusing freed spans first) and return its non-zero word offset.
 pub fn Vm.pack_code(mut vm: Vm, code: [u32]) -> u32 {
     if vm.fast.code.len() == 0 { vm.fast.code.push_u32_le(0) }
+    let need = (code.len() + 2).to_u32()
+    if vm.code_gc.code_spans.alloc(need) is .Some(at) {
+        let base = at.to_u64()
+        for k in 0..code.len() { vm.code_put_word(base + k, code[k]) }
+        vm.code_put_word(base + code.len(), 0)
+        vm.code_put_word(base + code.len() + 1, 0)
+        vm.fast.code_gen = vm.fast.code_gen + 1
+        return at
+    }
     let at = (vm.fast.code.len() / 4).to_u32()
     for w in code { vm.fast.code.push_u32_le(w) }
     // Pad 8 extra bytes so 64-bit fetches at the final instruction stay in bounds.
@@ -599,10 +608,9 @@ pub fn Vm.site_keys_len(vm: Vm, si: u64) -> u64 {
 pub fn Vm.site_extra_ensure(mut vm: Vm, si: u64) -> u64 {
     let ex = vm.sites[si].extra
     if ex != 0 { return ex.to_u64() - 1 }
-    let idx = vm.fast.site_extra.len()
-    vm.fast.site_extra.push(SiteExtra { keys: [] })
-    vm.sites[si].extra = (idx + 1).to_u32()
-    idx
+    let i1 = vm.alloc_site_extra(SiteExtra { keys: [] })
+    vm.sites[si].extra = i1
+    i1.to_u64() - 1
 }
 
 fn Vm.bop_watch(mut vm: Vm, bit: u64, cls: u32, mid: u32) {
@@ -875,6 +883,7 @@ pub fn Vm.init_bops(mut vm: Vm) needs { Os } {
         }
     }
     for k in 0..vm.frames.len() { vm.frames[k].cbase = vm.iseqs[vm.frames[k].iseq.to_u64()].code_at }
+    vm.code_gc_init_boot()
 }
 
 /// For `bump`: a change that no class there was before can see.
@@ -1392,8 +1401,7 @@ fn Vm.specialize_code(mut vm: Vm, mut code: Vec<u32>, locals: u32, opts: [u32], 
                                 }
                             }
                         }
-                        let tid = vm.fast.case_tables.len().to_u32()
-                        vm.fast.case_tables.push(move tbl)
+                        let tid = vm.alloc_case_table(move tbl)
                         code[pc] = OP_CASE_DISPATCH
                         code[pc + 1] = tid
                         pc = cur; continue
@@ -2902,8 +2910,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
     // A call has one plan: with receivers of several classes the next takes the place of the last.
     let plan_id = vm.sites[si].kw_plan
     if plan_id != 0 { vm.fast.kw_plans[plan_id.to_u64() - 1] = move plan } else {
-        vm.fast.kw_plans.push(move plan)
-        plan_id = vm.fast.kw_plans.len().to_u32()
+        plan_id = vm.alloc_kw_plan(move plan)
     }
     vm.sites[si].kw_plan = plan_id
     plan_id
@@ -3208,6 +3215,7 @@ pub fn Vm.memstat(vm: Vm) needs { Os } {
     let strand_st: u64 = 0
     for st_s in vm.strands.all { strand_st = strand_st + st_s.st.cap() * 8 }
     std.sys.Stdio.eprintln("uses/strands:   uses=${vm.uses.len()} strands=${vm.strands.all.len()} strand_st=${strand_st/1024} KB evals_at=${vm.evals.at.len()}")
+    std.sys.Stdio.eprintln("code_gc:        units=${vm.code_gc.units.len()} (free=${vm.code_gc.unit_free.len()}) reclaimed=${vm.code_gc.reclaimed_units}u/${vm.code_gc.reclaimed_iseqs}i free_iseq=${vm.code_gc.iseq_free.len()} free_code_w=${vm.code_gc.code_spans.total()} free_sites=${vm.code_gc.site_free.len()} free_chunks=${vm.im.chunk_free.len()}")
 }
 
 /// Fast kwsplat method call (`foo(..., **opts)`) directly from a plain keyword Hash into a lazy stack-Env frame.

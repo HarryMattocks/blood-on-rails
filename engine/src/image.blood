@@ -47,15 +47,21 @@ pub struct Image {
     call_keys: Vec<u32> = [],
     iseqs: Vec<u32>,
     scripts: Map<str, u32>,
-    /// What the compiler/iseq_load added while running, in <=1 MB exact chunks (22-bit offset per chunk, up to 512 chunks = 2 GB).
+    /// What the compiler/iseq_load added while running, in <=256 KB reclaimable chunks (22-bit offset per chunk, up to 512 chunks).
     more_chunks: Vec<Vec<u8>>,
-    /// Code loaded from binaries, which has numbers of its own, in the order it came: see iseq.blood.
+    /// Active chunk index in `more_chunks` (u32::MAX if none), per-chunk live unit refcounts, and freed chunk IDs.
+    cur_chunk: u32 = 4294967295u32,
+    chunk_live: Vec<u32> = [],
+    chunk_free: Vec<u32> = [],
+    /// Code loaded from binaries, which has numbers of its own: see iseq.blood.
     packs: Vec<Pack>,
+    /// O(1) lookup from image iseq index -> `packs` index + 1 (0 = not from a binary pack).
+    pack_of_iseq: Vec<u32> = [],
 }
 pub const MORE: u32 = 2147483648
 pub const MORE_SHIFT: u32 = 22
 pub const MORE_MASK: u32 = 4194303
-const MORE_SOFT: u64 = 1048576
+const MORE_SOFT: u64 = 262144
 pub const STOP_START: u32 = 536870912
 pub const STOP_LINE: u32 = 1073741824
 pub const STOP_RESCUE: u32 = 2147483648
@@ -64,18 +70,29 @@ pub fn Image.none() -> Image { Image { bytes: [], strings: [], values: [], calls
 
 /// Ensure the active `more_chunks` chunk has room for `need` contiguous bytes and return its `MORE`-tagged base offset.
 pub fn Image.more_reserve(mut im: Image, need: u64) -> u32 {
-    let n = im.more_chunks.len()
-    if n > 0 {
-        let cur = n - 1
+    if im.cur_chunk != 4294967295u32 {
+        let cur = im.cur_chunk.to_u64()
         let len = im.more_chunks[cur].len()
         if len + need <= im.more_chunks[cur].cap() && len + need <= MORE_MASK.to_u64() {
-            return MORE | (cur.to_u32() << MORE_SHIFT) | len.to_u32()
+            return MORE | (im.cur_chunk << MORE_SHIFT) | len.to_u32()
         }
     }
     let cap = if need > MORE_SOFT { need } else { MORE_SOFT }
-    let cid = im.more_chunks.len()
-    im.more_chunks.push(Vec.with_capacity<u8>(cap))
-    MORE | (cid.to_u32() << MORE_SHIFT)
+    let fn_len = im.chunk_free.len()
+    let cid: u32 = if fn_len > 0 {
+        let c = im.chunk_free[fn_len - 1]
+        im.chunk_free.truncate(fn_len - 1)
+        im.more_chunks[c.to_u64()] = Vec.with_capacity<u8>(cap)
+        if c.to_u64() < im.chunk_live.len() { im.chunk_live[c.to_u64()] = 0 }
+        c
+    } else {
+        let c = im.more_chunks.len().to_u32()
+        im.more_chunks.push(Vec.with_capacity<u8>(cap))
+        im.chunk_live.push(0)
+        c
+    }
+    im.cur_chunk = cid
+    MORE | (cid << MORE_SHIFT)
 }
 
 /// Append `data` contiguously into `more_chunks` and return its `MORE`-tagged start offset.
@@ -107,14 +124,21 @@ pub fn Image.more_set_word(mut im: Image, pos: u32, delta: u64, x: u32) {
 
 /// Snapshot current `more_chunks` position so temporary `told` iseqs can be rewound.
 pub fn Image.more_mark(im: Image) -> (u64, u64) {
-    let n = im.more_chunks.len()
-    if n == 0 { (0, 0) } else { (n, im.more_chunks[n - 1].len()) }
+    if im.cur_chunk == 4294967295u32 { (4294967295u64, 0) }
+    else { (im.cur_chunk.to_u64(), im.more_chunks[im.cur_chunk.to_u64()].len()) }
 }
 
 pub fn Image.more_rewind(mut im: Image, mark: (u64, u64)) {
-    let (n, len) = mark
-    im.more_chunks.truncate(n)
-    if n > 0 { im.more_chunks[n - 1].truncate(len) }
+    let (cid, len) = mark
+    if cid != 4294967295u64 && im.cur_chunk == cid.to_u32() {
+        im.more_chunks[cid].truncate(len)
+    } else if im.cur_chunk != 4294967295u32 {
+        let cur = im.cur_chunk.to_u64()
+        if cur < im.chunk_live.len() && im.chunk_live[cur] == 0 {
+            im.more_chunks[cur].clear()
+        }
+        if cid != 4294967295u64 { im.cur_chunk = cid.to_u32(); im.more_chunks[cid].truncate(len) }
+    }
 }
 
 /// Return `(total_len, total_cap)` across all `more_chunks`.
@@ -263,7 +287,7 @@ pub fn Image.iseq(im: Image, i: u32) -> Iseq {
     while b[p] >= 128 { p = p + 1 }
     p = p + 1
     let q = decode_iseq_fast(b, p)
-    if im.packs.len() > 0 && i >= im.packs[0].first { im.shift(i, mut q) }
+    if i.to_u64() < im.pack_of_iseq.len() && im.pack_of_iseq[i.to_u64()] != 0 { im.shift(i, mut q) }
     q
 }
 

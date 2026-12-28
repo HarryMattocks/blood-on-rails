@@ -81,6 +81,7 @@ pub fn Vm.compile_job(mut vm: Vm, src: u64, path: u64, move job: Job) -> u32 nee
     if !covered { if vm.evals.at.lookup(key) is .Some(list) {
         for i in list {
             let p = vm.evals.past[i.to_u64()]
+            if p.count == 0 { continue }
             let a = p.job
             let near = if a.chain.len() > 0 { a.chain[0] } else { NO_NAMES }
             if near == up && a.kind == job.kind && a.line == job.line && a.enc == job.enc && a.frozen == job.frozen && a.bits == job.bits && a.label == job.label
@@ -92,7 +93,8 @@ pub fn Vm.compile_job(mut vm: Vm, src: u64, path: u64, move job: Job) -> u32 nee
         }
     } }
     if !enc_ascii(job.enc) { vm.raise("ArgumentError", "ASCII incompatible encoding: ${enc_name(job.enc)}")? }
-    let c = vm.evals.comp.take() ?? Comp.new(vm.im)
+    let manage = vm.fast.ready
+    let c = if manage { Comp.new_rel() } else { vm.evals.comp.take() ?? Comp.new(vm.im) }
     c.covering = covered
     c.branching = covered && vm.evals.cover.mode & 2 != 0
     let code = vm.set_out(mut c, job, Style.plain(), false)
@@ -100,8 +102,22 @@ pub fn Vm.compile_job(mut vm: Vm, src: u64, path: u64, move job: Job) -> u32 nee
     c.branching = false
     let patterns = c.check_patterns()
     if code == 0 || patterns.len() > 0 { vm.refuse(move c, move patterns, job.enc, path)?; return 0 }
-    let first = vm.im.iseqs.len()
-    vm.adopt(mut c)
+    let uid: u32 = NO_NAMES
+    let first: u64 = 0
+    let ncode: u32 = 0
+    let final_code: u32 = 0
+    if manage {
+        let (u, ib, nc) = vm.adopt_unit(mut c)
+        uid = u
+        first = ib.to_u64()
+        ncode = nc
+        final_code = ib + code.to_u32() - 1
+    } else {
+        first = vm.im.iseqs.len()
+        vm.adopt(mut c)
+        ncode = (vm.im.iseqs.len() - first).to_u32()
+        final_code = code.to_u32() - 1
+    }
     if covered { vm.cover_file(mut c, job, first, own) }
     if job.kind == T_MAIN { vm.evals.data = c.data_at; vm.evals.enc = c.enc }
     let cautions = c.cautions.clone()
@@ -109,32 +125,17 @@ pub fn Vm.compile_job(mut vm: Vm, src: u64, path: u64, move job: Job) -> u32 nee
     // The state of a flip-flop is that of one eval, so its code is not used for another.
     let once = job.kind == T_EVAL && c.flips > 0 || covered
     if once { vm.evals.flips = vm.evals.flips + c.flips }
-    // Release compiler scratch immediately after compiling files (and clear large AST buffers even for eval).
-    if job.kind == T_EVAL {
-        c.src = []; c.tape = []; c.lines = []; c.consts = []; c.names = []; c.spots = []; c.kinds = []; c.bytes = []
-        c.nodes = []; c.tables = []; c.params = []; c.els = []; c.scopes = []; c.guards = []; c.spans = []; c.marks = []; c.traces = []
-        vm.evals.comp = .Some(move c)
-    } else {
-        vm.evals.comp = .None
-    }
+    vm.evals.comp = .None
     let file = job.path.clone()
     let evaluated = job.kind == T_EVAL
     let job_kind = job.kind
-    let n = vm.evals.past.len().to_u32()
-    if job.bits & 4 != 0 { vm.evals.tails.push((first.to_u32(), vm.im.iseqs.len().to_u32())) }
-    vm.evals.past.push(Past { job: move job, first: first.to_u32(), count: (vm.im.iseqs.len() - first).to_u32(), skip: 0, lost: false, cautions: cautions.clone() })
+    if job.bits & 4 != 0 { vm.evals.tails.push((first.to_u32(), first.to_u32() + ncode)) }
+    let n = vm.alloc_past(Past { job: move job, first: first.to_u32(), count: ncode, skip: 0, lost: false, cautions: cautions.clone() })
+    if uid != NO_NAMES { vm.code_gc.units[uid.to_u64()].past_idx = n }
+    vm.code_gc_set_past(first.to_u32(), ncode, n)
     if !once {
         if vm.evals.at.len() >= 2048 {
-            // Bound the eval text cache and release source buffers of older non-kept T_EVAL entries.
             vm.evals.at = Map.new<u64, Vec<u32>>()
-            let keep_tail = if vm.evals.past.len() > 256 { vm.evals.past.len() - 256 } else { 0 }
-            for k in 0..keep_tail {
-                if vm.evals.past[k].job.kind == T_EVAL && vm.evals.past[k].job.bits & 64 == 0 && !vm.evals.past[k].lost {
-                    vm.evals.past[k].job.src = []
-                    vm.evals.past[k].job.chain = []
-                    vm.evals.past[k].cautions = []
-                }
-            }
         }
         let same = vm.evals.at.lookup(key) ?? []
         let more = same.clone()
@@ -152,9 +153,9 @@ pub fn Vm.compile_job(mut vm: Vm, src: u64, path: u64, move job: Job) -> u32 nee
             vm.hash_put(to, path, lines)?
         }
     }
-    if vm.evals.tracing.wanted & EV_COMPILED != 0 { vm.compiled(src, evaluated, code.to_i64() - 1)? }
+    if vm.evals.tracing.wanted & EV_COMPILED != 0 { vm.compiled(src, evaluated, final_code.to_i64())? }
     if cautions.len() > 0 { vm.say_cautions(file, cautions)? }
-    code.to_u32() - 1
+    final_code
 }
 /// Hand a job to the compiler, with the instructions CRuby would have if it is only told of. Returns its number plus one, or 0.
 fn Vm.set_out(mut vm: Vm, mut c: Comp, job: Job, how: Style, told: bool) -> u64 needs { Os } {
@@ -358,6 +359,9 @@ fn Vm.adopt(mut vm: Vm, mut c: Comp) {
         let pos = vm.im.more_append(enc_buf)
         vm.im.iseqs.push(pos)
         vm.iseq_at.push(0)
+        vm.im.pack_of_iseq.push(0)
+        vm.code_gc.iseq_unit.push(0)
+        vm.code_gc.iseq_past.push(0)
     }
     c.calls = []
     c.iseqs = []
@@ -681,15 +685,22 @@ fn binding_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at + 2]
     if vm.local_at(vm.envs[b].up, id) is .Some(x) { vm.env_set(x.0, x.1, v); return v }
     // A new one gets an Env to itself, with code that only names it.
-    let c = vm.evals.comp.take() ?? Comp.new(vm.im)
+    let manage = vm.fast.ready
+    let c = if manage { Comp.new_rel() } else { vm.evals.comp.take() ?? Comp.new(vm.im) }
     let name = c.name(vm.sym_bytes(id), vm.sym_enc(id))
     let path = c.text([], 1)
     let words: Vec<u32> = [T_EVAL.to_u32(), path.to_u32(), path.to_u32(), 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 1, name.to_u32() + 1, 2, O_PUTNIL.to_u32(), O_LEAVE.to_u32(), 0, 0, 0]
     c.iseqs.push(move words)
-    let code = c.iseq_base
-    vm.adopt(mut c)
+    let code: u32 = if manage {
+        let (_, ib, _) = vm.adopt_unit(mut c)
+        ib
+    } else {
+        let ib = c.iseq_base.to_u32()
+        vm.adopt(mut c)
+        ib
+    }
     vm.evals.comp = .None
-    let s = vm.iseq(code.to_u32())
+    let s = vm.iseq(code)
     let up = vm.envs[b].up
     let home = if up == NIL { 0 } else { vm.envs[slot(up)].home }
     let e = vm.env_new(s, up, NIL, vm.next_serial(), home, vm.envs[b].me, vm.envs[b].meth, vm.envs[b].cref)

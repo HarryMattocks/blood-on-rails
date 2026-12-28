@@ -94,19 +94,26 @@ class RubyVM::InstructionSequence
 
     def load_from_binary(binary)
       binary = String.__given(binary)
-      # Code stays, so small repeated binaries (e.g. test loops) reuse the loaded code in O(1).
+      # Reuse small repeated binaries in O(1) while keeping the InstructionSequence object alive (bounded cache).
       if binary.bytesize <= 4096 && binary.bytesize >= 20
         key = [binary.byteslice(0, 20), binary.bytesize]
-        cached = (@__taken_in ||= {})[key]
+        taken = (@__taken_in ||= {})
+        cached = taken[key]
         if cached && cached[1] == binary
-          code = cached[0]
+          return cached[0]
         else
           code = RubyVM::FrozenCore.__iseq_load(binary)
-          @__taken_in[key] = [code, binary.dup]
+          made = __at(code)
+          if RubyVM::FrozenCore.__iseq_part(binary, false)
+            made.instance_variable_set(:@__binary, binary)
+            __loaded[RubyVM::FrozenCore.__iseq_home(code)[0]] = made
+          end
+          taken.clear if taken.size >= 256
+          taken[key] = [made, binary.dup]
+          return made
         end
-      else
-        code = RubyVM::FrozenCore.__iseq_load(binary)
       end
+      code = RubyVM::FrozenCore.__iseq_load(binary)
       made = __at(code)
       if RubyVM::FrozenCore.__iseq_part(binary, false)
         made.instance_variable_set(:@__binary, binary)

@@ -32,11 +32,16 @@ const A_ZSUPER: u32 = 512
 @inline(never) fn Vm.iseq_slow(mut vm: Vm, i: u32) -> u32 needs { Os } {
     let s = vm.im.iseq(i)
     s.own = std.text.from_utf8_lossy(vm.im.text(s.path)) == "<engine>"
+    let manage = vm.fast.ready && i >= vm.code_gc.boot_img_iseqs
+    let s_idx = vm.alloc_iseq_slot(manage)
+    let prev_cur = vm.code_gc.cur_iseq
+    if manage { vm.code_gc.cur_iseq = s_idx + 1 }
     vm.resolve_code(mut s.code)
     vm.classify_iseq(mut s)
     let tails = false
     for (from, to) in vm.evals.tails { if i >= from && i < to { tails = true } }
     if tails { vm.mark_tails(s) } else if vm.fast.ready { vm.specialize_iseq(mut s) }
+    vm.code_gc.cur_iseq = prev_cur
     // A plain `leave` that tracing returns with, and the operand every instruction is read with.
     s.code.push(55)
     s.code.push(0)
@@ -46,11 +51,12 @@ const A_ZSUPER: u32 = 512
     if vm.fast.ready {
         s.code = []
         if vm.evals.tracing.marked == 0 { s.lines = []; s.stops = [] }
+        if manage { vm.heap.old_added = vm.heap.old_added + 24 }
     }
-    vm.iseqs.push(move s)
-    if vm.evals.tracing.marked != 0 && !vm.evals.tracing.aimed { vm.mark_code(vm.iseqs.len() - 1, i) }
-    vm.iseq_at[i.to_u64()] = vm.iseqs.len().to_u32()
-    vm.iseqs.len().to_u32() - 1
+    vm.iseqs[s_idx.to_u64()] = move s
+    vm.iseq_at[i.to_u64()] = s_idx + 1
+    if vm.evals.tracing.marked != 0 && !vm.evals.tracing.aimed { vm.mark_code(s_idx.to_u64(), i) }
+    s_idx
 }
 
 /// Mark the calls that are the last thing a method or block does, outside anything it catches, as `iseq_peephole_optimize` does.
@@ -113,21 +119,17 @@ pub fn Vm.resolve_code(mut vm: Vm, mut code: Vec<u32>) needs { Os } {
                 let klen = vm.im.calls[c].keys_len.to_u64()
                 for kj in 0..klen { keys.push(vm.literal(vm.im.call_keys[kat + kj])) }
                 let extra: u32 = if keys.len() > 0 {
-                    vm.fast.site_extra.push(SiteExtra { keys: move keys })
-                    vm.fast.site_extra.len().to_u32()
+                    vm.alloc_site_extra(SiteExtra { keys: move keys })
                 } else { 0 }
-                code[pc] = vm.sites.len().to_u32()
-                vm.sites.push(Site { mid, flags: vm.im.calls[c].flags, argc: vm.im.calls[c].argc, cls: 0, epoch: 0, meth: 0, extra })
+                code[pc] = vm.alloc_site(Site { mid, flags: vm.im.calls[c].flags, argc: vm.im.calls[c].argc, cls: 0, epoch: 0, meth: 0, extra })
             }
         }
         if op == 8 || op == 9 || op == 44 {
             let sym_id = code[at_op + 1]
-            code[at_op + 1] = vm.fast.iv_caches.len().to_u32()
-            vm.fast.iv_caches.push(IvCache { name: sym_id, c0: 0, s0: 0, c1: 0, s1: 0 })
+            code[at_op + 1] = vm.alloc_iv_cache(IvCache { name: sym_id, c0: 0, s0: 0, c1: 0, s1: 0 })
         } else if op == 12 {
             let sym_id = code[at_op + 1]
-            code[at_op + 1] = vm.fast.const_caches.len().to_u32()
-            vm.fast.const_caches.push(ConstCache { name: sym_id, epoch: 0, key: 0, lexical: false, val: UNDEF })
+            code[at_op + 1] = vm.alloc_const_cache(ConstCache { name: sym_id, epoch: 0, key: 0, lexical: false, val: UNDEF })
         }
         pc = pc + 1
     }
