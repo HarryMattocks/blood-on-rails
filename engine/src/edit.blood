@@ -1094,7 +1094,7 @@ fn str_rpartition(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let m = vm.seek(sep, v, n, true)?
         if m != NIL { hit = vm.match_bytes(m, 0)?; sep = vm.str_part(v, hit.0.to_u64(), hit.1.to_u64()) }
     } else {
-        let at = vm.rfind_str(v, sep, n)?
+        let at = vm.rfind_chars(v, sep, n)?
         hit = (at, at + vm.strs[slot(sep)].b.len().to_i64())
     }
     let x = vm.str_part(v, 0, if hit.0 < 0 { 0 } else { hit.0.to_u64() })

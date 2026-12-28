@@ -669,6 +669,16 @@ fn Vm.rfind_str(mut vm: Vm, v: u64, sub: u64, from: u64) -> i64 needs { Os } fai
     -1
 }
 
+/// The same, but no further on than where the last could be when counted in characters.
+fn Vm.rfind_chars(mut vm: Vm, v: u64, sub: u64, from: u64) -> i64 needs { Os } fails { Rb } {
+    let _ = vm.enc_same(v, sub)?
+    let n = vm.str_len(v)
+    let m = vm.str_len(sub)
+    if n < m { return -1 }
+    let (last, _) = vm.byte_of(v, 0, n - m)
+    vm.rfind_str(v, sub, std.num.min(from, last))?
+}
+
 /// Search with a Regexp from a byte, set `$~` and return the match, or nil.
 pub fn Vm.seek(mut vm: Vm, re: u64, v: u64, from: u64, back: bool) -> u64 needs { Os } fails { Rb } {
     let id = if vm.fast.op_search != 0 { vm.fast.op_search } else { vm.intern("__search") }
@@ -766,12 +776,7 @@ fn str_rindex(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         at = i
     } else {
         let s = vm.want_str(sub)?
-        // By characters, no further on than where the last could be.
-        let _ = vm.enc_same(v, s)?
-        let m = vm.str_len(s).to_i64()
-        if n < m { return NIL }
-        let (last, _) = vm.byte_of(v, 0, (n - m).to_u64())
-        at = vm.rfind_str(v, s, std.num.min(from, last))?
+        at = vm.rfind_chars(v, s, from)?
     }
     if at < 0 { NIL } else { int(vm.char_no(v, at.to_u64()).to_i64()) }
 }
