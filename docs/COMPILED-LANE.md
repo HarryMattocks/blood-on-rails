@@ -373,6 +373,49 @@ cannot share the interpreter's 104-byte frame at every call, as "The design" abo
 record, and interpreter frames made from it on demand (at an exit, an unwind, a backtrace, a binding, a collection).
 That is more work and more risk than this document first said. Steps 2 and 3 keep their place and their value.
 
+## Unchecked access, proof of concept: a quarter off `fib`, the page not shown
+
+28 December, 04:10, engine at dce445a. Scripts and builds in `~/.local/share/bor/out-call` (`poc2.py` to `poc4.py` apply
+the change to `run.blood`; `raw.blood` is the accessor file). **Nothing was committed to the engine**: the proof did not
+pass the bar set for it (a quarter off `fib(30)` and 10% on `/posts`).
+
+What was built: `std.ffi.load` and `std.ffi.store` in our fork of the standard library (a plain machine load and store;
+the library's own `Ptr.read` is a call with a null test, 10 instructions); in the loop a stack base, stack pointer and
+code pointer held in locals; every arm first makes the stack vector agree with the loop's stack pointer, and 25 arms have
+an unchecked path before that. The tests that cannot change while only such paths run (refinements, the collector's
+limit, the thread beat, the epoch) are made once after each call out instead of at every call and return.
+
+| `fib`, machine instructions a call | |
+|---|---:|
+| Before | 504 |
+| Stack and code unchecked for the six instructions `fib` uses | 440 |
+| and the per-call tests made once after each call out | 383 |
+| and 19 more arms converted (the page's most frequent) | 400 to 420 |
+
+- `fib(30)` 91 to 100 ms against 104 to 115 on the same busy machine. The 72 test files of the engine give the same
+  output as CRuby on the proof build.
+- Frames and call sites were still checked vectors. Per call that leaves about 35 for writing the frame, 30 for copying
+  it into the loop's locals on each switch, and 30 for the site.
+- **`/posts` got worse, 9.2 million instructions a request against 7.9.** Every arm not yet converted pays for the
+  hand-over (make the vector agree, read the pointers again), and the page spends most of its steps in such arms and
+  in calls out. Doubling the hand-over on purpose added 0.45 million, so it does not explain all of the loss; the
+  rest is the old arms compiling worse with nine more values alive in the function.
+- The numbers move by 5 to 10% with changes that should not matter (383 became 420 by adding arms `fib` never
+  runs). In one 112 KB function the compiler's choice of registers decides more than the source does.
+
+What the proof says about the form of the loop:
+
+- Unchecked access pays only when the whole loop is converted, so that no arm pays a hand-over, and when few values
+  are alive. Both point away from one large function.
+- **Blood does turn a call in tail position into a jump**, also for functions that can fail: a test of two functions
+  calling each other three million deep runs in constant stack, and the machine code ends in `jmp`. So the loop can be
+  written as one small function per instruction that ends by calling the next, with code pointer, stack pointer and
+  locals base as arguments in registers. The language does not promise it; a test with a long straight-line method
+  would guard it.
+- That form, with the bases reserved once so they never move, is the one to build. It is a rewrite of the loop
+  (about 150 arms, 2,000 lines), not a change to it, and should be proved on `fib` and `/posts` at about twenty
+  instructions before the rest is moved.
+
 ## What would make it fail
 
 - **The runtime share does not come down.** Then the best case is level with YJIT and the lane is not worth its build
