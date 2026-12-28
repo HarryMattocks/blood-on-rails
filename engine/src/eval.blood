@@ -124,6 +124,18 @@ pub fn Vm.compile_job(mut vm: Vm, src: u64, path: u64, move job: Job) -> u32 nee
     if job.bits & 4 != 0 { vm.evals.tails.push((first.to_u32(), vm.im.iseqs.len().to_u32())) }
     vm.evals.past.push(Past { job: move job, first: first.to_u32(), count: (vm.im.iseqs.len() - first).to_u32(), skip: 0, lost: false, cautions: cautions.clone() })
     if !once {
+        if vm.evals.at.len() >= 2048 {
+            // Bound the eval text cache and release source buffers of older non-kept T_EVAL entries.
+            vm.evals.at = Map.new<u64, Vec<u32>>()
+            let keep_tail = if vm.evals.past.len() > 256 { vm.evals.past.len() - 256 } else { 0 }
+            for k in 0..keep_tail {
+                if vm.evals.past[k].job.kind == T_EVAL && vm.evals.past[k].job.bits & 64 == 0 && !vm.evals.past[k].lost {
+                    vm.evals.past[k].job.src = []
+                    vm.evals.past[k].job.chain = []
+                    vm.evals.past[k].cautions = []
+                }
+            }
+        }
         let same = vm.evals.at.lookup(key) ?? []
         let more = same.clone()
         more.push(n)

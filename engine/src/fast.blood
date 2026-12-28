@@ -541,6 +541,25 @@ pub fn Vm.set_code(mut vm: Vm, s: u64, pc: u64, word: u32) {
     }
 }
 
+/// Point `vm.iseqs[s]` at an already-packed bytecode slice in `vm.fast.code` without re-packing.
+pub fn Vm.switch_code(mut vm: Vm, s: u64, at: u32, len: u32) {
+    vm.iseqs[s].code_at = at
+    vm.iseqs[s].code_len = len
+    vm.fast.code_gen = vm.fast.code_gen + 1
+    let su = s.to_u32()
+    for k in 0..vm.frames.len() {
+        if vm.frames[k].iseq == su { vm.frames[k].cbase = at }
+    }
+    for k in 0..vm.prcs.len() {
+        if vm.prcs[k].fast_bs == su { vm.prcs[k].fast_cbase = at }
+    }
+    for k in 0..vm.fast.mfast.len() {
+        if vm.fast.mfast[k].iseq == su && (vm.fast.mfast[k].kind == MF_CODE || vm.fast.mfast[k].kind == MF_CODE_OPTS || vm.fast.mfast[k].kind == MF_PROC) {
+            vm.fast.mfast[k].cbase = at
+        }
+    }
+}
+
 /// Replace `vm.iseqs[s]`'s bytecode in `vm.fast.code`.
 pub fn Vm.replace_code(mut vm: Vm, s: u64, code: Vec<u32>) {
     let base = vm.iseqs[s].code_at.to_u64()
@@ -3186,6 +3205,9 @@ pub fn Vm.memstat(vm: Vm) needs { Os } {
     std.sys.Stdio.eprintln("objs:           len=${vm.objs.len()} cap=${vm.objs.cap()} struct=${vm.objs.cap()*32/1024} KB buf=${obj_bytes/1024} KB")
     std.sys.Stdio.eprintln("envs/prcs:      envs=${vm.envs.len()} (${vm.envs.cap()*96/1024} KB + buf=${env_bytes/1024} KB) prcs=${vm.prcs.len()} (${vm.prcs.cap()*88/1024} KB)")
     std.sys.Stdio.eprintln("regs/mats/rngs: regs=${vm.regs.len()} mats=${vm.mats.len()} rngs=${vm.rngs.len()}")
+    let strand_st: u64 = 0
+    for st_s in vm.strands.all { strand_st = strand_st + st_s.st.cap() * 8 }
+    std.sys.Stdio.eprintln("uses/strands:   uses=${vm.uses.len()} strands=${vm.strands.all.len()} strand_st=${strand_st/1024} KB evals_at=${vm.evals.at.len()}")
 }
 
 /// Fast kwsplat method call (`foo(..., **opts)`) directly from a plain keyword Hash into a lazy stack-Env frame.

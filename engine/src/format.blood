@@ -88,7 +88,8 @@ fn Vm.format_named(mut vm: Vm, mut f: Filler, close: u8, before: u64) -> (u64, u
         f.hash = vm.check_hash(vm.st[f.a.at + 2])?
         if f.hash == NIL { vm.format_wrong("one hash required")? }
     }
-    let key = sym(vm.intern_bytes(move name, f.enc))
+    let key = sym(vm.intern_bytes_mortal(move name, f.enc))
+    vm.hold(key)
     let v = vm.hash_at(f.hash, key)?
     if v != UNDEF { return (v, key) }
     let v = vm.hash_default(f.hash, key)?

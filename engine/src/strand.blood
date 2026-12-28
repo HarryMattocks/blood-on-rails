@@ -107,6 +107,10 @@ fn Vm.strand_new(mut vm: Vm, obj: u64, body: u64, thread: u32) -> u32 needs { Os
     s.thread = thread
     s.serial = vm.strands.serial
     if id.to_u64() == vm.strands.all.len() { vm.strands.all.push(move s) } else { vm.strands.all[id.to_u64()] = move s }
+    // Charge fiber/thread stack weight to GC pressure so abandoned fibers trigger collection promptly.
+    vm.heap.born = vm.heap.born + 256
+    vm.heap.old_added = vm.heap.old_added + 256
+    vm.heap.tally.bulk = vm.heap.tally.bulk + 256
     id
 }
 
@@ -237,9 +241,11 @@ fn Vm.strand_run(move vm: Vm) needs { Os } {
     vm.strands.all[m].obj = NIL
     vm.strands.all[m].body = NIL
     vm.strands.dead = me
-    vm.heap.held.clear()
-    vm.frames.clear()
-    vm.st.clear()
+    vm.heap.held = []
+    vm.frames = []
+    vm.st = []
+    vm.pending = []
+    vm.showing = []
     vm.go_strand_end()
     vm.hop_exit(to)
 }

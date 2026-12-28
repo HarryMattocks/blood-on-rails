@@ -30,6 +30,9 @@ struct Hook { obj: u64, events: u32, thread: u64, codes: Vec<u32>, line: i64, me
 /// The event its end is.
 fn Going.back(g: Going) -> u32 { if g.inner { EV_RETURN } else { EV_C_RETURN } }
 
+/// Cached bytecode slices for an iseq that has been traced: its specialized code and its plain resolved code.
+@derive(Copy) struct TracedCode { fast_at: u32, fast_len: u32, plain_at: u32, plain_len: u32 }
+
 pub struct Tracing {
     /// Every event somebody wants, and those the marks are for.
     wanted: u32, marked: u32,
@@ -41,12 +44,14 @@ pub struct Tracing {
     going: Vec<Going>,
     /// Short methods that run without a frame when nothing traces.
     short: Vec<(u32, u8)>,
-    /// The code of each piece as it was, to go on with when nothing traces any more.
-    fast: Vec<(u32, Vec<u32>)>,
+    /// Cached fast/plain code slices in `vm.fast.code` per iseq, resolved and packed at most once.
+    cache: Map<u32, TracedCode>,
+    /// Iseqs currently switched to their plain slice.
+    active: Vec<u32>,
     /// Every hook is for code of its own, and only that is marked.
     aimed: bool = false,
 }
-pub fn Tracing.new() -> Tracing { Tracing { wanted: 0, marked: 0, hooks: [], busy: [], off: .None, going: [], short: [], fast: [] } }
+pub fn Tracing.new() -> Tracing { Tracing { wanted: 0, marked: 0, hooks: [], busy: [], off: .None, going: [], short: [], cache: Map.new<u32, TracedCode>(), active: [] } }
 
 /// The built-in methods CRuby 3.3 has in Ruby, which it traces as such: file, class, name and line.
 const IN_RUBY: [(str, str, str, u32); 55] = [
@@ -154,16 +159,34 @@ pub fn Vm.mark_code(mut vm: Vm, s: u64, i: u32) needs { Os } {
     if vm.iseqs[s].own { return }
     if vm.evals.tracing.marked & EV_COVER != 0 && !vm.cover_code(s, i) && vm.evals.tracing.marked == EV_COVER { return }
     if vm.iseqs[s].trivial != 0 { vm.evals.tracing.short.push((s.to_u32(), vm.iseqs[s].trivial)); vm.iseqs[s].trivial = 0 }
-    let raw = vm.im.iseq(i)
-    if vm.iseqs[s].lines.len() == 0 { vm.iseqs[s].lines = raw.lines }
-    if vm.iseqs[s].stops.len() == 0 { vm.iseqs[s].stops = raw.stops }
-    vm.resolve_code(mut raw.code)
-    // A plain `leave` for `traced`, then the padding.
-    raw.code.push(55)
-    raw.code.push(0)
-    let fast = vm.copy_iseq_code(s)
-    vm.replace_code(s, raw.code)
-    vm.evals.tracing.fast.push((s.to_u32(), move fast))
+    let su = s.to_u32()
+    if vm.evals.tracing.cache.lookup(su) is .Some(tc) {
+        if vm.iseqs[s].code_at != tc.plain_at {
+            vm.switch_code(s, tc.plain_at, tc.plain_len)
+            vm.evals.tracing.active.push(su)
+        }
+    } else {
+        if vm.iseqs[s].code_at == 0 && vm.iseqs[s].code.len() > 0 {
+            let at0 = vm.pack_code(vm.iseqs[s].code)
+            vm.iseqs[s].code_at = at0
+            vm.iseqs[s].code_len = vm.iseqs[s].code.len().to_u32()
+            vm.iseqs[s].code = []
+        }
+        let fast_at = vm.iseqs[s].code_at
+        let fast_len = vm.iseqs[s].code_len
+        let raw = vm.im.iseq(i)
+        if vm.iseqs[s].lines.len() == 0 { vm.iseqs[s].lines = raw.lines }
+        if vm.iseqs[s].stops.len() == 0 { vm.iseqs[s].stops = raw.stops }
+        vm.resolve_code(mut raw.code)
+        // A plain `leave` for `traced`, then the padding.
+        raw.code.push(55)
+        raw.code.push(0)
+        let plain_at = vm.pack_code(raw.code)
+        let plain_len = raw.code.len().to_u32()
+        vm.evals.tracing.cache.insert(su, TracedCode { fast_at, fast_len, plain_at, plain_len })
+        vm.switch_code(s, plain_at, plain_len)
+        vm.evals.tracing.active.push(su)
+    }
     vm.mark_places(s)
 }
 fn Vm.mark_places(mut vm: Vm, s: u64) {
@@ -192,12 +215,14 @@ fn Vm.remark(mut vm: Vm) needs { Os } {
     vm.evals.tracing.aimed = aimed
     vm.evals.tracing.off = .None
     if kinds == 0 || aimed || was_aimed {
-        for k in 0..vm.evals.tracing.fast.len() {
-            let s = vm.evals.tracing.fast[k].0.to_u64()
-            vm.replace_code(s, vm.evals.tracing.fast[k].1)
+        for k in 0..vm.evals.tracing.active.len() {
+            let su = vm.evals.tracing.active[k]
+            if vm.evals.tracing.cache.lookup(su) is .Some(tc) {
+                vm.switch_code(su.to_u64(), tc.fast_at, tc.fast_len)
+            }
         }
         for k in 0..vm.evals.tracing.short.len() { let (s, t) = vm.evals.tracing.short[k]; vm.iseqs[s.to_u64()].trivial = t }
-        vm.evals.tracing.fast = []
+        vm.evals.tracing.active = []
         vm.evals.tracing.short = []
         was = 0
     }
@@ -207,10 +232,10 @@ fn Vm.remark(mut vm: Vm) needs { Os } {
         let done: Vec<u32> = []
         for s in codes { if !done.contains(s) { done.push(s); let i = vm.iseqs[s.to_u64()].img_i; vm.mark_code(s.to_u64(), i) } }
     } else if was != 0 {
-        for k in 0..vm.evals.tracing.fast.len() { let s = vm.evals.tracing.fast[k].0.to_u64(); vm.mark_places(s) }
+        for k in 0..vm.evals.tracing.active.len() { let s = vm.evals.tracing.active[k].to_u64(); vm.mark_places(s) }
         // Coverage alone marks only what it covers.
         let done: Map<u32, bool> = Map.new<u32, bool>()
-        for (s, _) in vm.evals.tracing.fast { done.insert(s, true) }
+        for s in vm.evals.tracing.active { done.insert(s, true) }
         for i in 0..vm.iseq_at.len() { let s = vm.iseq_at[i]; if s != 0 && !done.contains(s - 1) { vm.mark_code(s.to_u64() - 1, i.to_u32()) } }
     } else {
         for i in 0..vm.iseq_at.len() { let s = vm.iseq_at[i]; if s != 0 { vm.mark_code(s.to_u64() - 1, i.to_u32()) } }

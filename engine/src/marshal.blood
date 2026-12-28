@@ -806,7 +806,8 @@ fn Vm.load_new_symbol(mut vm: Vm, mut l: Load, named: bool) -> u32 needs { Os } 
     let b = vm.load_bytes(mut l)?
     let at = l.symbols.len()
     let copy = b.clone()
-    let id = vm.intern_bytes(move copy, BINARY)
+    let id = vm.intern_bytes_mortal(move copy, BINARY)
+    vm.hold(sym(id))
     l.symbols.push(id)
     if !named { return id }
     let e: i64 = -1
@@ -821,7 +822,8 @@ fn Vm.load_new_symbol(mut vm: Vm, mut l: Load, named: bool) -> u32 needs { Os } 
     let copy = b.clone()
     let s = vm.str_with(move copy, e.to_u8())
     if vm.str_state(s) == S_BROKEN { vm.raise("ArgumentError", "invalid byte sequence in ${enc_name(e.to_u8())}: ${vm.inspect(s)?}")? }
-    id = vm.intern_str(s)?
+    id = vm.intern_str_mortal(s)?
+    vm.hold(sym(id))
     l.symbols[at] = id
     id
 }

@@ -41,6 +41,7 @@ fn run_script(move im: Image, move args: Vec<str>) -> u8 needs { Os } {
         std.sys.Stdio.eprintln(t)
         1
     } }
+    if std.sys.Env.var("BOR_MEMSTAT") is .Some(_) { vm.memstat() }
     vm.flush()
     code
 }
