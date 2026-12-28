@@ -8,8 +8,8 @@
 /// The value stack stays a vector because every built-in reads its arguments from it by index.
 ///
 /// The reasons below lean on properties of the bytecode (branch targets, operand numbers, stack depth) that our own
-/// compiler gives. Code that comes from outside (Bootsnap's cache, `load_from_binary`, an image) is not checked for
-/// them yet, and until it is the new loop runs only when BOR_GO is set.
+/// compiler gives. Code that comes from outside (Bootsnap's cache, `load_from_binary`, an image) is checked for
+/// them when it is loaded (src/codefmt.blood). An instruction added to the loop is added to that check.
 ///
 /// What the loader must check once, for every piece of code that did not come from our own compiler in this process,
 /// before the loop may read it without tests (the numbers are those of `operands` in run.blood):
@@ -78,8 +78,6 @@ pub struct Go {
     t_ip: u64 = 0, t_sp: u64 = 0, t_lp: u64 = 0, t_fp: u64 = 0, t_me: u64 = 0,
     /// What a function of the loop hands to one that is out of line, beyond the six arguments.
     a0: u64 = 0, a1: u64 = 0,
-    /// Counts: runs, interpreter frames made, and hand-overs to the old loop by instruction.
-    runs: u64 = 0, mats: u64 = 0, outs: Vec<u64> = [],
 }
 
 /// Value stack. In range because a frame is entered only with ROOM bytes free above its stack pointer

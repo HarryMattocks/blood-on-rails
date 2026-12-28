@@ -133,7 +133,6 @@ pub fn Vm.go_strand_end(mut vm: Vm) needs { Os } {
             })
         }
         vm.fw(p + 32, w4 | G_MAT << 32)
-        vm.go.mats = vm.go.mats + 1
         if vm.go.log { std.sys.Stdio.eprintln("go! frame made") }
         p = p + REC
     }
@@ -149,8 +148,6 @@ pub fn Vm.go_strand_end(mut vm: Vm) needs { Os } {
     vm.go_st(sp)
     vm.go.skip = true
     let op = vm.cr(ip).to_u64() & 1023
-    if vm.go.outs.len() == 0 { for _ in 0..1024 { vm.go.outs.push(0) } }
-    vm.go.outs[op] = vm.go.outs[op] + 1
     if vm.go.log { std.sys.Stdio.eprintln("go: out at instruction $op") }
     0
 }
@@ -160,6 +157,7 @@ pub fn Vm.go_strand_end(mut vm: Vm) needs { Os } {
 /// go on the machine stack, and the call could not be a jump.
 @inline(never) @overflow(wrap) pub fn Vm.go_leave_cold(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
     let v = if vm.cr(ip) == 55 { vm.sr(sp - 8) } else { vm.vr(lp + vm.cr(ip + 4).to_u64() * 8) }
+    if vm.go.log { vm.go_note(1) }
     let w4 = vm.fr(fp + 32)
     if (w4 >> 32) & G_ENTRY != 0 {
         let fi = vm.go.s.entry_fi
@@ -250,7 +248,6 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
     let f = vm.frames[fi]
     let sp = vm.go.st + vm.st.len() * 8
     if vm.go.s.fr_base == 0 || vm.go.s.fr_top + REC >= vm.go.s.fr_lim || sp + ROOM >= vm.go.st_lim { vm.go.skip = true; return }
-    vm.go.runs = vm.go.runs + 1
     if vm.go.log { std.sys.Stdio.eprintln("go! run") }
     let was = (vm.go.s.entry_fp, vm.go.s.entry_fi, vm.go.s.mat_fp, vm.go.s.fr_top)
     let fp = vm.go.s.fr_top
@@ -297,8 +294,6 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
     let ti = vm.go_mat(ip, fp)
     vm.go_st(sp)
     let op = vm.cr(ip).to_u64() & 1023
-    if vm.go.outs.len() == 0 { for _ in 0..1024 { vm.go.outs.push(0) } }
-    vm.go.outs[op] = vm.go.outs[op] + 1
     if vm.go.log { std.sys.Stdio.eprintln("go: old loop does instruction $op") }
     let n = vm.frames.len()
     let serial = vm.frames[ti].serial
@@ -320,6 +315,7 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
 /// 3: a frame came or this one went, and the run goes on in what is on top now (`vm.go.t_*`); 0: the run ends.
 @inline(never) @overflow(wrap) pub fn Vm.go_after(mut vm: Vm, n: u64, serial: u64, fp: u64) -> u64 needs { Os } {
     let len = vm.frames.len()
+    if vm.go.log { std.sys.Stdio.eprintln("go! after ${len.to_i64() - n.to_i64()}") }
     if len == n {
         // `using` may have put a refinement in force in this very scope.
         if vm.frames[n - 1].serial != serial || (vm.refined && vm.crefs[vm.frames[n - 1].cref.to_u64()].uses != 0) { return 0 }
@@ -510,6 +506,7 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
     let ti = vm.go_mat(nip, fp)
     vm.go_st(sp)
     let argc = how & 255
+    if vm.go.log { std.sys.Stdio.eprintln("go! native") }
     let serial = vm.frames[ti].serial
     let at = (vm.go.st, vm.go.code, vm.go.sites, vm.go.lits)
     let next_pc = vm.frames[ti].pc
@@ -563,6 +560,7 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
     let ti = vm.go_mat(nip, fp)
     vm.go_st(sp)
     let n = ti + 1
+    if vm.go.log { std.sys.Stdio.eprintln("go! other kind $fk poly $poly_m") }
     let serial = vm.frames[ti].serial
     let at = (vm.go.st, vm.go.code, vm.go.sites, vm.go.lits)
     let next_pc = vm.frames[ti].pc
@@ -703,6 +701,7 @@ pub const W_SUPER: u64 = 6
     let ti = vm.go_mat(ip + (how >> 8), fp)
     vm.go_st(sp)
     let f = vm.frames[ti]
+    if vm.go.log { std.sys.Stdio.eprintln("go! slow ${how & 255} for ${vm.cr(ip) & 1023}") }
     let at = (vm.go.st, vm.go.code, vm.go.sites, vm.go.lits)
     // Whatever it starts runs above this run's records.
     let top = vm.go.s.fr_top
@@ -1098,9 +1097,11 @@ fn Vm.x_send_blk(mut vm: Vm, fi: u64, si: u64, blk_i: u32, next_pc: u32) -> u8 n
     let recv = vm.sr(at_r)
     // The stack as the instruction found it, for whoever does it again.
     let osp = if how & 65536 != 0 { sp - 8 } else { sp }
+    if vm.go.log { vm.go_note(100 + (if vm.t64(sb) == vm.epoch.to_u64() | vm.fast_class_of(recv).to_u64() << 32 { vm.t8(sb + 62).to_u64() } else if vm.t32(sb) == vm.epoch { 90 } else { 99 })) }
     if vm.t64(sb) == vm.epoch.to_u64() | vm.fast_class_of(recv).to_u64() << 32 {
         let fk = vm.t8(sb + 62)
         if fk == FK_CODE {
+            if vm.go.log { vm.go_note(if vm.refined { 3 } else if vm.go_cls(recv) == 0 { 400 + (recv & 255) } else if vm.strands.beat <= 2 || vm.heap.born >= vm.heap.limit { 5 } else { 6 }) }
             if fp + REC >= vm.go.s.fr_lim || sp + ROOM >= vm.go.st_lim { return vm.go_out(ip, osp, lp, fp) }
             if vm.refined && vm.crefs[vm.t32(sb + 32).to_u64()].uses != 0 { return vm.go_old(ip, osp, lp, fp, me) }
             if vm.go_tick() { return vm.go_poll_at(ip, osp, lp, fp, me) }
@@ -1120,4 +1121,13 @@ fn Vm.x_send_blk(mut vm: Vm, fi: u64, si: u64, blk_i: u32, next_pc: u32) -> u8 n
         if fk == FK_NATIVE { vm.go.a0 = argc | len << 8; return vm.go_native(ip, sp, lp, fp, me) }
     }
     vm.go_send_small(ip, sp, lp, fp, me)
+}
+
+/// A line in the log (BOR_GO_LOG), from a function whose last call must stay a jump: a text made there would have to
+/// be dropped after that call.
+@inline(never) pub fn Vm.go_note(vm: Vm, what: u64) needs { Os } {
+    if what >= 400 { std.sys.Stdio.eprintln("go! method not quick: receiver tag ${what - 400}"); return }
+    if what >= 100 { return }
+    if what >= 3 { std.sys.Stdio.eprintln(if what == 3 { "go! method not quick: refinements" } else if what == 5 { "go! method not quick: safepoint" } else { "go! method not quick: other" }); return }
+    std.sys.Stdio.eprintln(if what == 1 { "go! leave" } else { "go! note" })
 }

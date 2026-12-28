@@ -257,76 +257,41 @@ H['21'] = <<'BLOOD'.chomp
 return vm.go_text(ip, sp, lp, fp, me)
 BLOOD
 H['OP_SEND_PLAIN'] = <<'BLOOD'.chomp
-// The quick case only: an object's method in Ruby, with room and no safepoint due. Everything else is `Vm.go_send_slow`.
+// The quick case only: a method in Ruby, with room and no safepoint due; `g_enter` makes its frame. Everything else
+    // is `Vm.go_send_slow`.
     let a = vm.cr(ip + 4)
-    let argc = (a >> 24).to_u64()
-    let at_r = sp - 8 - argc * 8
+    let at_r = sp - 8 - (a >> 24).to_u64() * 8
     let recv = vm.sr(at_r)
     let sb = vm.go.sites + (a & 16777215).to_u64() * 64
-    if recv & 255 == 20 && vm.t64(sb) == vm.epoch.to_u64() | vm.objs[recv >> 8].cls.to_u64() << 32 && vm.t8(sb + 62) == FK_CODE
-        && fp + REC < vm.go.s.fr_lim && sp + ROOM < vm.go.st_lim && !vm.refined && !vm.go_tick() {
-        let nloc = vm.t16(sb + 60).to_u64()
-        let k = argc
-        while k < nloc { vm.sw(at_r + 8 + k * 8, NIL); k = k + 1 }
-        let nfp = fp + REC
-        vm.fw(nfp, ip + 12)
-        vm.fw(nfp + 8, at_r + 8)
-        vm.fw(nfp + 16, recv)
-        vm.fw(nfp + 24, vm.t32(sb + 24).to_u64() | vm.t32(sb + 32).to_u64() << 32)
-        vm.fw(nfp + 32, vm.t32(sb + 8).to_u64())
-        vm.fw(nfp + 40, NIL)
-        vm.fw(nfp + 48, vm.go.code + vm.t32(sb + 36).to_u64() * 4)
-        GO(vm.go.code + (vm.t32(sb + 36).to_u64() + vm.t32(sb + 28).to_u64()) * 4, at_r + 8 + (if nloc > argc { nloc } else { argc }) * 8, at_r + 8, nfp, recv)
+    if vm.t64(sb) == vm.epoch.to_u64() | vm.go_cls(recv).to_u64() << 32 && vm.t8(sb + 62) == FK_CODE
+        && fp + REC < vm.go.s.fr_lim && sp + ROOM < vm.go.st_lim && (!vm.refined || vm.crefs[vm.t32(sb + 32).to_u64()].uses == 0) && !vm.go_tick() {
+        return g_enter(mut vm, ip + 12, at_r + 8, sb, fp, recv)
     }
-    vm.go.a0 = argc | 12 << 8; vm.go.a1 = sb; return vm.go_send_slow(ip, sp, lp, fp, me)
+    vm.go.a0 = (a >> 24).to_u64() | 12 << 8; vm.go.a1 = sb; return vm.go_send_slow(ip, sp, lp, fp, me)
 BLOOD
 H['OP_PUTSELF_SEND0'] = <<'BLOOD'.chomp
-// The quick case only: an object's method in Ruby, with room and no safepoint due. Everything else is `Vm.go_send_slow`.
-    let at_r = sp
+// The quick case only: a method in Ruby, with room and no safepoint due; `g_enter` makes its frame. Everything else
+    // is `Vm.go_send_slow`.
     let recv = me
     let sb = vm.go.sites + vm.cr(ip + 4).to_u64() * 64
-    if recv & 255 == 20 && vm.t64(sb) == vm.epoch.to_u64() | vm.objs[recv >> 8].cls.to_u64() << 32 && vm.t8(sb + 62) == FK_CODE
-        && fp + REC < vm.go.s.fr_lim && sp + ROOM < vm.go.st_lim && !vm.refined && !vm.go_tick() {
-        vm.sw(at_r, recv)
-        let nloc = vm.t16(sb + 60).to_u64()
-        let k = 0
-        while k < nloc { vm.sw(at_r + 8 + k * 8, NIL); k = k + 1 }
-        let nfp = fp + REC
-        vm.fw(nfp, ip + 16)
-        vm.fw(nfp + 8, at_r + 8)
-        vm.fw(nfp + 16, recv)
-        vm.fw(nfp + 24, vm.t32(sb + 24).to_u64() | vm.t32(sb + 32).to_u64() << 32)
-        vm.fw(nfp + 32, vm.t32(sb + 8).to_u64())
-        vm.fw(nfp + 40, NIL)
-        vm.fw(nfp + 48, vm.go.code + vm.t32(sb + 36).to_u64() * 4)
-        GO(vm.go.code + (vm.t32(sb + 36).to_u64() + vm.t32(sb + 28).to_u64()) * 4, at_r + 8 + (if nloc > 0 { nloc } else { 0 }) * 8, at_r + 8, nfp, recv)
+    vm.sw(sp, recv)
+    if vm.t64(sb) == vm.epoch.to_u64() | vm.go_cls(recv).to_u64() << 32 && vm.t8(sb + 62) == FK_CODE
+        && fp + REC < vm.go.s.fr_lim && sp + ROOM < vm.go.st_lim && (!vm.refined || vm.crefs[vm.t32(sb + 32).to_u64()].uses == 0) && !vm.go_tick() {
+        return g_enter(mut vm, ip + 16, sp + 8, sb, fp, recv)
     }
-    vm.sw(at_r, recv)
-    vm.go.a0 = 16 << 8 | 65536; vm.go.a1 = sb; return vm.go_send_slow(ip, at_r + 8, lp, fp, me)
+    vm.go.a0 = 16 << 8 | 65536; vm.go.a1 = sb; return vm.go_send_slow(ip, sp + 8, lp, fp, me)
 BLOOD
 H['OP_GETLOC0_SEND0'] = <<'BLOOD'.chomp
-// The quick case only: an object's method in Ruby, with room and no safepoint due. Everything else is `Vm.go_send_slow`.
-    let at_r = sp
+// The quick case only: a method in Ruby, with room and no safepoint due; `g_enter` makes its frame. Everything else
+    // is `Vm.go_send_slow`.
     let recv = vm.vr(lp + vm.cr(ip + 4).to_u64() * 8)
     let sb = vm.go.sites + vm.cr(ip + 8).to_u64() * 64
-    if recv & 255 == 20 && vm.t64(sb) == vm.epoch.to_u64() | vm.objs[recv >> 8].cls.to_u64() << 32 && vm.t8(sb + 62) == FK_CODE
-        && fp + REC < vm.go.s.fr_lim && sp + ROOM < vm.go.st_lim && !vm.refined && !vm.go_tick() {
-        vm.sw(at_r, recv)
-        let nloc = vm.t16(sb + 60).to_u64()
-        let k = 0
-        while k < nloc { vm.sw(at_r + 8 + k * 8, NIL); k = k + 1 }
-        let nfp = fp + REC
-        vm.fw(nfp, ip + 24)
-        vm.fw(nfp + 8, at_r + 8)
-        vm.fw(nfp + 16, recv)
-        vm.fw(nfp + 24, vm.t32(sb + 24).to_u64() | vm.t32(sb + 32).to_u64() << 32)
-        vm.fw(nfp + 32, vm.t32(sb + 8).to_u64())
-        vm.fw(nfp + 40, NIL)
-        vm.fw(nfp + 48, vm.go.code + vm.t32(sb + 36).to_u64() * 4)
-        GO(vm.go.code + (vm.t32(sb + 36).to_u64() + vm.t32(sb + 28).to_u64()) * 4, at_r + 8 + (if nloc > 0 { nloc } else { 0 }) * 8, at_r + 8, nfp, recv)
+    vm.sw(sp, recv)
+    if vm.t64(sb) == vm.epoch.to_u64() | vm.go_cls(recv).to_u64() << 32 && vm.t8(sb + 62) == FK_CODE
+        && fp + REC < vm.go.s.fr_lim && sp + ROOM < vm.go.st_lim && (!vm.refined || vm.crefs[vm.t32(sb + 32).to_u64()].uses == 0) && !vm.go_tick() {
+        return g_enter(mut vm, ip + 24, sp + 8, sb, fp, recv)
     }
-    vm.sw(at_r, recv)
-    vm.go.a0 = 24 << 8 | 65536; vm.go.a1 = sb; return vm.go_send_slow(ip, at_r + 8, lp, fp, me)
+    vm.go.a0 = 24 << 8 | 65536; vm.go.a1 = sb; return vm.go_send_slow(ip, sp + 8, lp, fp, me)
 BLOOD
 H['OP_SEND_BLK'] = <<'BLOOD'.chomp
 let sb = vm.go.sites + vm.cr(ip + 4).to_u64() * 64
@@ -684,6 +649,28 @@ BLOOD
   "OP_NIL_BU" => "OP_NIL", "OP_NIL_BIF" => "OP_NIL", "OP_EMPTY_BU" => "OP_EMPTY", "OP_EMPTY_BIF" => "OP_EMPTY",
   "OP_NOT_BU" => "OP_NOT" }.each { |fused, first| H[fused] = H.fetch(first) }
 
+# Parts of instructions: functions with the loop's six arguments that are reached from an instruction's function by a
+# jump, where one function would need more registers than there are without saving some.
+P = {}
+# Enter a method in Ruby that a site has cached: `ip` is where the caller goes on, `sp` where the method's locals start
+# (its arguments are there, the receiver below them), `lp` the site, `me` the receiver.
+P['g_enter'] = <<'BLOOD'.chomp
+let sb = lp
+    let nloc = vm.t16(sb + 60).to_u64()
+    let argc = vm.t32(sb + 20).to_u64()
+    let k = argc
+    while k < nloc { vm.sw(sp + k * 8, NIL); k = k + 1 }
+    let nfp = fp + REC
+    vm.fw(nfp, ip)
+    vm.fw(nfp + 8, sp)
+    vm.fw(nfp + 16, me)
+    vm.fw(nfp + 24, vm.t32(sb + 24).to_u64() | vm.t32(sb + 32).to_u64() << 32)
+    vm.fw(nfp + 32, vm.t32(sb + 8).to_u64())
+    vm.fw(nfp + 40, NIL)
+    vm.fw(nfp + 48, vm.go.code + vm.t32(sb + 36).to_u64() * 4)
+    GO(vm.go.code + (vm.t32(sb + 36).to_u64() + vm.t32(sb + 28).to_u64()) * 4, sp + (if nloc > argc { nloc } else { argc }) * 8, sp, nfp, me)
+BLOOD
+
 SIG = "mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64"
 # A release build makes the call of the next instruction a jump. A build without optimisation does not, and would use
 # machine stack for every instruction; there each function hands the next state back to a loop instead (status 2).
@@ -737,6 +724,9 @@ end
 out = ["// Written by loop.rb. Do not edit.", "namespace rb", ""]
 H.each do |label, body|
   out << "@overflow(wrap) fn #{NAMES[label]}(#{SIG}) -> u64 needs { Os } {\n    #{expand(body)}\n}\n"
+end
+P.each do |name, body|
+  out << "@inline(never) @overflow(wrap) fn #{name}(#{SIG}) -> u64 needs { Os } {\n    #{expand(body)}\n}\n"
 end
 if JUMPS
   out << "/// The instruction at `ip`.\n@inline(never) pub fn g_next(#{SIG}) -> u64 needs { Os } {\n    #{jumps(%w[ip sp lp fp me])}\n}\n"
