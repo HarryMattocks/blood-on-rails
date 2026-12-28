@@ -121,9 +121,13 @@ fn Vm.find_below_refined(mut vm: Vm, cls: u32, mid: u32, d: Method, uses: u32) -
 fn Vm.uses_add(mut vm: Vm, old: u32, list: [(u32, u32)]) -> u32 {
     let all = vm.uses[old.to_u64()].clone()
     for i in 0..list.len() { let x = list[i]; if !all.contains(x) { all.push(x) } }
-    vm.uses.push(move all)
     vm.refined = true
-    vm.uses.len().to_u32() - 1
+    let n = (vm.heap.uses_free.pop() ?? vm.uses.len().to_u32()).to_u64()
+    if n >= vm.uses.len() { vm.uses.push(move all); return n.to_u32() }
+    vm.uses[n] = move all
+    let w = n >> 6
+    if w < vm.heap.uses_late.len() { vm.heap.uses_late[w] = vm.heap.uses_late[w] & ~(1u64 << (n & 63)) }
+    n.to_u32()
 }
 
 /// The refinement a module has for a class, made on first use. Its body then runs with it in force.

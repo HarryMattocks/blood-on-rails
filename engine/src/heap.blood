@@ -27,7 +27,7 @@ pub struct Heap {
     lits_old: u64 = 0, methods_old: u64 = 0,
     /// Major-GC tracking for recyclable methods, immortal (pinned) symbols, and class cold/shape pools.
     meth_marks: Vec<u64> = [], meth_free: Vec<u32> = [],
-    uses_marks: Vec<u64> = [],
+    uses_marks: Vec<u64> = [], uses_late: Vec<u64> = [], uses_free: Vec<u32> = [],
     /// Scopes (`crefs`): marks, those that the last major collection did not reach, and free places.
     cref_marks: Vec<u64> = [], cref_late: Vec<u64> = [], cref_free: Vec<u32> = [],
     sym_pin: Vec<u64> = [],
@@ -897,6 +897,16 @@ fn Vm.sweep_crefs(mut vm: Vm) {
         if i >> 6 < vm.heap.cref_late.len() && bit(vm.heap.cref_late, i) { vm.crefs[i] = Cref { cls: 0, up: 0, eval: false }; vm.heap.cref_free.push(i.to_u32()) }
     }
     vm.heap.cref_late = move late
+    // The lists of refinements in force too.
+    let gone: Vec<u64> = []
+    size_marks(mut gone, vm.uses.len())
+    vm.heap.uses_free.clear()
+    for u in 1..vm.uses.len() {
+        if bit(vm.heap.uses_marks, u) { continue }
+        gone[u >> 6] = gone[u >> 6] | 1u64 << (u & 63)
+        if u >> 6 < vm.heap.uses_late.len() && bit(vm.heap.uses_late, u) { vm.uses[u] = []; vm.heap.uses_free.push(u.to_u32()) }
+    }
+    vm.heap.uses_late = move gone
 }
 /// The refinements in force somewhere.
 fn Vm.mark_uses(mut vm: Vm, uses: u32) {
@@ -1542,7 +1552,6 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
         }
     }
     if freed_cls {
-        for u in 1..vm.uses.len() { if vm.uses[u].len() > 0 && !bit(vm.heap.uses_marks, u) { vm.uses[u] = [] } }
         vm.sweep_autos()
         if vm.weak.sealed.len() > 0 {
             let keep: Vec<u32> = []
