@@ -85,7 +85,11 @@ pub fn Vm.const_spot(vm: Vm, cls: u32, id: u32) -> u64 {
     vm.class_spot(cls.to_u64(), id)
 }
 pub fn Vm.mark_autos(mut vm: Vm) {
-    for a in vm.autos { vm.heap.mark(a.value) }
+    for a in vm.autos {
+        vm.heap.mark(a.value)
+        vm.heap.mark(a.spot)
+        if !vm.heap.minor { vm.mark_cls(a.cls) }
+    }
     for f in vm.auto_files { vm.heap.mark(f.mutex) }
 }
 

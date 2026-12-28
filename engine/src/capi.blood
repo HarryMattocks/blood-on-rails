@@ -311,7 +311,9 @@ fn Vm.mark_words(mut vm: Vm, at: u64, n: u64) needs { Os } {
 fn Vm.may_be(vm: Vm, v: u64) -> bool {
     if v & 3 != 0 { return false }
     let k = v >> 2 & 63
-    if k < K_STR || k == K_CLASS || k > K_MATCH { return false }
+    if k == K_SYM { return !vm.heap.minor && slot(v) < vm.syms.len() && !vm.heap.is_free(K_SYM, slot(v)) }
+    if k == K_CLASS { return !vm.heap.minor && slot(v) > 0 && slot(v) < vm.classes.len() && !vm.heap.is_free(K_CLASS, slot(v)) }
+    if k < K_STR || k > K_MATCH { return false }
     let i = slot(v)
     i < vm.slots(k) && !vm.heap.is_free(k, i)
 }
@@ -617,10 +619,10 @@ fn c_known_id(mut vm: Vm, at: u64, n: u64) -> u64 needs { Os } {
     if vm.sym_ids.lookup_str(std.text.from_utf8_lossy(b)) is .Some(id) { id.to_u64() } else { NONE }
 }
 /// c: id_str
-fn c_id_str(mut vm: Vm, id: u64) -> u64 { if id < vm.syms.len() { vm.sym_str(id.to_u32()) } else { NIL } }
+fn c_id_str(mut vm: Vm, id: u64) -> u64 { if id < vm.syms.len() && !vm.heap.is_free(K_SYM, id) { vm.sym_str(id.to_u32()) } else { NIL } }
 /// The number of a method name given as a symbol or string.
 /// c: want_id
-fn c_want_id(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { vm.want_name(v)?.to_u64() }
+fn c_want_id(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } { let id = vm.want_name(v)?; vm.pin_sym(id); id.to_u64() }
 
 // ---------- numbers ----------
 

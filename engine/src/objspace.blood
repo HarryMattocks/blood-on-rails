@@ -194,7 +194,7 @@ fn os_roots(mut vm: Vm, a: Args) -> u64 {
 fn Vm.root_lists(vm: Vm) -> Vec<(str, Vec<u64>)> {
     let own: Vec<u64> = [vm.main]
     for x in vm.lits { own.push(x) }
-    for i in 1..vm.classes.len() { own.push(cls_val(i.to_u32())) }
+    for i in 1..vm.classes.len() { if !vm.heap.is_free(K_CLASS, i) { own.push(cls_val(i.to_u32())) } }
     let stack: Vec<u64> = []
     for x in vm.st { stack.push(x) }
     for f in vm.frames { for x in [f.me, f.env, f.blk] { stack.push(x) } }
@@ -360,7 +360,7 @@ fn os_dump_heap(mut vm: Vm, a: Args) -> u64 needs { Os } {
     }
     if shapes != NIL { vm.dump_shapes(mut w.out, to_int(shapes).to_u64()) }
     let all: Vec<u64> = []
-    for i in 1..vm.classes.len() { all.push(cls_val(i.to_u32())) }
+    for i in 1..vm.classes.len() { if !vm.heap.is_free(K_CLASS, i) { all.push(cls_val(i.to_u32())) } }
     for k in [K_STR, K_ARRAY, K_HASH, K_OBJECT, K_RANGE, K_PROC, K_METHOD, K_REGEXP, K_MATCH, K_BIG, K_ENV] {
         let n = vm.slots(k)
         for i in 0..n { if !vm.heap.is_free(k, i) && !(k == K_OBJECT && vm.objs[i].cls == 0) { all.push(ref(k, i)) } }

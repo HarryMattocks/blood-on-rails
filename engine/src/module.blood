@@ -157,6 +157,7 @@ pub fn Vm.const_write(mut vm: Vm, cls: u32, name: u32, v: u64) needs { Os } fail
 
 /// Set a constant, and name a class that had no name for good, with the ones inside it.
 pub fn Vm.const_put(mut vm: Vm, cls: u32, id: u32, v: u64) {
+    vm.pin_sym(id)
     let k = cls.to_u64()
     if !vm.auto_set(cls, id, v) {
         vm.classes[k].consts.insert(id, v)
@@ -307,8 +308,10 @@ fn meth_from(mut vm: Vm, a: Args) -> u64 { let o = vm.mths[slot(vm.st[a.at])]; i
 /// rb: Kernel#__method_from/2
 fn obj_method_from(mut vm: Vm, a: Args) -> u64 {
     let c = vm.real_class(vm.st[a.at])
-    vm.methods.push(Method { how: .Proc, a: 1, val: vm.st[a.at + 2], owner: c, name: slot(vm.st[a.at + 1]).to_u32(), vis: 0, cref: 0, arity: 0 })
-    vm.mth_put(Mth { me: vm.st[a.at], meth: vm.methods.len().to_u32() - 1, bound: true })
+    let mid = slot(vm.st[a.at + 1]).to_u32()
+    vm.pin_sym(mid)
+    let id = vm.method_add(Method { how: .Proc, a: 1, val: vm.st[a.at + 2], owner: c, name: mid, vis: 0, cref: 0, arity: 0 })
+    vm.mth_put(Mth { me: vm.st[a.at], meth: id, bound: true })
 }
 /// 0 public, 1 private, 2 protected.
 /// rb: Method#__visibility/0 UnboundMethod#__visibility/0

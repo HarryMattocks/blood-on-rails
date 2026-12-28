@@ -349,11 +349,36 @@ fn own_name(s: str) -> str {
 /// Whether a name is one of the engine's private ones.
 pub fn is_own_name(s: str) -> bool { s.len() > 0 && (s.byte(0) == 1 || s.byte(0) == '@' && s.len() > 1 && s.byte(1) == 1) }
 
-/// The symbol for a name that comes from a program.
+/// Allocate or recycle a `K_SYM` slot with text `t`. Pinned symbols are immortal; mortal ones are collected at major GC.
+pub fn Vm.sym_slot_take(mut vm: Vm, move t: str, pin: bool) -> u32 {
+    let n = vm.heap.free[K_SYM].len()
+    let id: u32 = if n > 0 {
+        let i = vm.heap.free[K_SYM][n - 1]
+        vm.heap.free[K_SYM].truncate(n - 1)
+        vm.heap.clear_free(K_SYM, i.to_u64())
+        vm.syms[i.to_u64()] = move t
+        i
+    } else {
+        let i = vm.syms.len().to_u32()
+        vm.syms.push(move t)
+        i
+    }
+    if pin { vm.pin_sym(id) } else { vm.heap.old_added = vm.heap.old_added + 2; vm.heap.born = vm.heap.born + 1 }
+    id
+}
+
+/// The symbol for a name that comes from a program (immortal/pinned).
 pub fn Vm.name_id(mut vm: Vm, s: str) -> u32 {
+    if vm.sym_ids.lookup_str(s) is .Some(id) { vm.pin_sym(id); return id }
+    let id = vm.sym_slot_take(s.clone(), true)
+    vm.sym_ids.insert(s.clone(), id)
+    id
+}
+
+/// Dynamic (mortal, GC-able) symbol for `String#to_sym` / `String#intern`.
+pub fn Vm.name_id_mortal(mut vm: Vm, s: str) -> u32 {
     if vm.sym_ids.lookup_str(s) is .Some(id) { return id }
-    let id = vm.syms.len().to_u32()
-    vm.syms.push(s.clone())
+    let id = vm.sym_slot_take(s.clone(), false)
     vm.sym_ids.insert(s.clone(), id)
     id
 }
@@ -375,6 +400,13 @@ pub fn Vm.sym_text(mut vm: Vm, i: u32) -> u32 {
 @inline pub fn Vm.ensure_cold(mut vm: Vm, c: u64) -> u64 {
     let idx = vm.classes[c].cold
     if idx != 0 { return idx.to_u64() - 1 }
+    let fn_len = vm.heap.cold_free.len()
+    if fn_len > 0 {
+        let ci = vm.heap.cold_free[fn_len - 1]
+        vm.heap.cold_free.truncate(fn_len - 1)
+        vm.classes[c].cold = ci
+        return ci.to_u64() - 1
+    }
     let ni = vm.fast.class_cold.len()
     vm.fast.class_cold.push(ClassCold { })
     vm.classes[c].cold = (ni + 1).to_u32()
@@ -384,6 +416,13 @@ pub fn Vm.sym_text(mut vm: Vm, i: u32) -> u32 {
 @inline pub fn Vm.ensure_shape(mut vm: Vm, c: u64) -> u64 {
     let idx = vm.classes[c].shape_i
     if idx != 0 { return idx.to_u64() - 1 }
+    let fn_len = vm.heap.shape_free.len()
+    if fn_len > 0 {
+        let si = vm.heap.shape_free[fn_len - 1]
+        vm.heap.shape_free.truncate(fn_len - 1)
+        vm.classes[c].shape_i = si
+        return si.to_u64() - 1
+    }
     let ni = vm.fast.class_shapes.len()
     vm.fast.class_shapes.push(Map.new<u32, u32>())
     vm.classes[c].shape_i = (ni + 1).to_u32()
@@ -394,6 +433,7 @@ pub fn Vm.sym_text(mut vm: Vm, i: u32) -> u32 {
     if si == 0 { .None } else { vm.fast.class_shapes[si.to_u64() - 1].lookup(name) }
 }
 @inline pub fn Vm.shape_add(mut vm: Vm, c: u64, name: u32) -> u64 {
+    vm.pin_sym(name)
     let si = vm.ensure_shape(c)
     let i = vm.fast.class_shapes[si].len()
     vm.fast.class_shapes[si].insert(name, i.to_u32())
@@ -406,9 +446,17 @@ pub fn Vm.sym_text(mut vm: Vm, i: u32) -> u32 {
     if si == 0 { return }
     let cp = vm.fast.class_shapes[si.to_u64() - 1].clone()
     let n = cp.len()
-    let di = vm.fast.class_shapes.len()
-    vm.fast.class_shapes.push(move cp)
-    vm.classes[dst].shape_i = (di + 1).to_u32()
+    let fn_len = vm.heap.shape_free.len()
+    if fn_len > 0 {
+        let di = vm.heap.shape_free[fn_len - 1]
+        vm.heap.shape_free.truncate(fn_len - 1)
+        vm.fast.class_shapes[di.to_u64() - 1] = move cp
+        vm.classes[dst].shape_i = di
+    } else {
+        let di = vm.fast.class_shapes.len()
+        vm.fast.class_shapes.push(move cp)
+        vm.classes[dst].shape_i = (di + 1).to_u32()
+    }
     vm.classes[dst].shape_n = if n > 65535 { 65535u16 } else { n.to_u16() }
 }
 @inline pub fn Vm.class_iv_get(vm: Vm, c: u64, name: u32) -> u64 {
@@ -416,6 +464,7 @@ pub fn Vm.sym_text(mut vm: Vm, i: u32) -> u32 {
     if ci == 0 { UNDEF } else { vm.fast.class_cold[ci.to_u64() - 1].iv.lookup(name) ?? UNDEF }
 }
 @inline pub fn Vm.class_iv_set(mut vm: Vm, c: u64, name: u32, v: u64) {
+    vm.pin_sym(name)
     let ci = vm.ensure_cold(c)
     vm.fast.class_cold[ci].iv.insert(name, v)
     vm.wb_root(v)
@@ -429,6 +478,7 @@ pub fn Vm.sym_text(mut vm: Vm, i: u32) -> u32 {
     if ci == 0 { .None } else { vm.fast.class_cold[ci.to_u64() - 1].cvars.lookup(name) }
 }
 @inline pub fn Vm.class_cvar_set(mut vm: Vm, c: u64, name: u32, v: u64) {
+    vm.pin_sym(name)
     let ci = vm.ensure_cold(c)
     vm.fast.class_cold[ci].cvars.insert(name, v)
     vm.wb_root(v)
@@ -443,11 +493,24 @@ pub fn Vm.sym_text(mut vm: Vm, i: u32) -> u32 {
 }
 
 pub fn Vm.class_new(mut vm: Vm, name: str, up: u32, module: bool) -> u32 {
-    let id = vm.classes.len().to_u32()
     let base = if up == 0 { K_OBJECT } else { vm.classes[up.to_u64()].base }
-    vm.classes.push(Class { name: name.clone(), up, module, single: false, attached: 0, frozen: false,
+    let fresh_cls = Class { name: name.clone(), up, module, single: false, attached: 0, frozen: false,
         methods: Map.new<u32, u32>(), consts: Map.new<u32, u64>(),
-        includes: [], prepends: [], subs: [], mro: [], meta: 0, base, named: name.len() > 0, refines: 0, home: 0 })
+        includes: [], prepends: [], subs: [], mro: [], meta: 0, base, named: name.len() > 0, refines: 0, home: 0 }
+    let fn_len = vm.heap.free[K_CLASS].len()
+    let id: u32 = if fn_len > 0 {
+        let i = vm.heap.free[K_CLASS][fn_len - 1]
+        vm.heap.free[K_CLASS].truncate(fn_len - 1)
+        vm.heap.clear_free(K_CLASS, i.to_u64())
+        vm.classes[i.to_u64()] = move fresh_cls
+        i
+    } else {
+        let i = vm.classes.len().to_u32()
+        vm.classes.push(move fresh_cls)
+        i
+    }
+    vm.heap.old_added = vm.heap.old_added + 25
+    vm.heap.born = vm.heap.born + 25
     if up != 0 {
         vm.classes[up.to_u64()].subs.push(id)
         vm.shape_copy(id.to_u64(), up.to_u64())
@@ -515,6 +578,7 @@ pub fn Vm.add_module(mut vm: Vm, to: u32, m: u32, front: bool) {
     if vm.classes[to.to_u64()].module {
         let mb = mid_bloom(to)
         for i in 1..vm.classes.len() {
+            if vm.heap.is_free(K_CLASS, i) { continue }
             let t = i.to_u32()
             if t == to || vm.classes[i].mro_bloom & mb != mb || !(vm.classes[i].prepends.contains(to) || vm.classes[i].includes.contains(to)) { continue }
             let k: u64 = 0
@@ -552,9 +616,7 @@ pub fn Vm.add_module(mut vm: Vm, to: u32, m: u32, front: bool) {
     let key = m.to_u64() << 32 | turn.to_u64()
     if vm.fast.turns.lookup(key) is .Some(seen) { return seen }
     let d = vm.methods[m.to_u64()]
-    vm.methods.push(Method { turn, ..d })
-    vm.wb_root(d.val)
-    let id = vm.methods.len().to_u32() - 1
+    let id = vm.method_add(Method { turn, ..d })
     vm.fast.turns.insert(key, id)
     id
 }
@@ -790,17 +852,33 @@ fn Vm.born_private(vm: Vm, name: u32) -> bool {
     s == "initialize" || s == "initialize_copy" || s == "initialize_clone" || s == "initialize_dup" || s == "respond_to_missing?"
 }
 
+pub fn Vm.method_add(mut vm: Vm, m: Method) -> u32 {
+    let fn_len = vm.heap.meth_free.len()
+    let id: u32 = if fn_len > 0 {
+        let i = vm.heap.meth_free[fn_len - 1]
+        vm.heap.meth_free.truncate(fn_len - 1)
+        vm.methods[i.to_u64()] = m
+        if i.to_u64() < vm.fast.mfast.len() { vm.fast.mfast[i.to_u64()] = MethodFast { } }
+        i
+    } else {
+        let i = vm.methods.len().to_u32()
+        vm.methods.push(m)
+        i
+    }
+    vm.wb_root(m.val)
+    id
+}
+
 pub fn Vm.def(mut vm: Vm, cls: u32, mid: u32, m: Method) -> u32 {
+    vm.pin_sym(mid)
     if vm.fast.ready {
         vm.keep_twin(cls, mid)
         if vm.fast.plain_conv && vm.conv_name(mid) && (cls < vm.fast.boot_classes || vm.fast.guests.contains(cls)) { vm.fast.plain_conv = false }
         let bit = vm.touch_bit(mid)
         if bit != 0 && vm.fast.touched & bit == 0 && (cls < vm.fast.boot_classes || vm.fast.guests.contains(cls)) { vm.fast.touched = vm.fast.touched | bit }
     }
-    let id = vm.methods.len().to_u32()
     let vis = if m.vis == 0 && !vm.classes[cls.to_u64()].single && vm.born_private(mid) { 1u8 } else { m.vis }
-    vm.methods.push(Method { owner: cls, name: mid, vis, ..m })
-    vm.wb_root(m.val)
+    let id = vm.method_add(Method { owner: cls, name: mid, vis, ..m })
     vm.classes[cls.to_u64()].methods.insert(mid, id)
     vm.classes[cls.to_u64()].m_bloom = vm.classes[cls.to_u64()].m_bloom | mid_bloom(mid)
     vm.epoch = vm.epoch + 1
@@ -909,6 +987,7 @@ pub fn Vm.iv_put(mut vm: Vm, v: u64, name: u32, x: u64) {
         },
         K_CLASS => { vm.class_iv_set(slot(v), name, x); vm.fast.civ_epoch = vm.fast.civ_epoch + 1 },
         _ => {
+            vm.pin_sym(name)
             let i = vm.extra.ensure(v, Map.new<u32, u64>())
             vm.extra.with_value_mut(i) { mut m => m.insert(name, x) }
         },

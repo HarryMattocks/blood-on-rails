@@ -124,3 +124,20 @@ w = Worker.new
 thrs = 4.times.map { |i| Thread.new("t#{i}", &w.method(:run)) }
 p thrs.map(&:value)
 
+# Test major-GC collection of unreachable classes, singleton classes, and dynamic symbols.
+live_cls = Class.new { def hi; :live_ok; end }
+live_obj = Object.new
+def live_obj.tag; "singleton_ok"; end
+live_sym = ("keep_sym_" + "live").to_sym
+
+200.times do |i|
+  c = Class.new { define_method(:m) { i } }
+  c.new.m
+  o = Object.new
+  o.define_singleton_method(:s) { i }
+  o.s
+  ("mortal_sym_#{i}_" + "tmp").to_sym
+end
+GC.start
+p [live_cls.new.hi, live_obj.tag, live_sym, Symbol.all_symbols.include?(live_sym)]
+

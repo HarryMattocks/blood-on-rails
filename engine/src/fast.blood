@@ -2123,7 +2123,10 @@ pub const HASH_SLOW: u64 = 18446744073709551614
 
 /// GC root marking for inline constant caches (stale entries are cleared so dead objects can be collected).
 pub fn Vm.mark_fast(mut vm: Vm) {
-    for (_, p) in vm.fast.sym_procs { vm.heap.mark(p) }
+    for idx in 0..vm.fast.sym_procs.len() {
+        let (sv, p) = vm.fast.sym_procs[idx]
+        if vm.heap.is_sym_pinned(slot(sv)) { vm.heap.mark(p) }
+    }
     vm.fast.civ_epoch = vm.fast.civ_epoch + 1
     let ce = vm.fast.const_epoch
     for i in 0..vm.fast.const_caches.len() {

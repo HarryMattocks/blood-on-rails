@@ -157,6 +157,7 @@ fn os_all(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         }
     }
     for i in 1..vm.classes.len() {
+        if vm.heap.is_free(K_CLASS, i) { continue }
         // The singleton class of a class shows only once it has one itself.
         if vm.classes[i].single && kind(vm.classes[i].attached) == K_CLASS && vm.classes[i].meta == 0 && !vm.weak.opened.contains(i.to_u32()) { continue }
         let v = cls_val(i.to_u32())
@@ -173,11 +174,17 @@ fn os_counts(mut vm: Vm, a: Args) -> u64 {
         let n = vm.slots(k)
         used.push(int((n - vm.heap.free[k].len() - vm.heap.warm_free[k].len()).to_i64()))
     }
+    let live_cls: i64 = 0
     let modules: i64 = 0
-    for c in vm.classes { if c.module { modules = modules + 1 } }
+    for i in 1..vm.classes.len() {
+        if !vm.heap.is_free(K_CLASS, i) {
+            live_cls = live_cls + 1
+            if vm.classes[i].module { modules = modules + 1 }
+        }
+    }
     let out: Vec<u64> = [int(total.to_i64()), int(free.to_i64())]
     for n in used { out.push(n) }
-    out.push(int(vm.classes.len().to_i64() - modules))
+    out.push(int(live_cls - modules))
     out.push(int(modules))
     out.push(int((vm.envs.len() - vm.heap.free[K_ENV].len() - vm.heap.warm_free[K_ENV].len()).to_i64()))
     vm.arr_new(move out)
@@ -191,7 +198,7 @@ fn os_from_id(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         match n { 0 => { return FALSE }, 4 => { return NIL }, 20 => { return TRUE }, -9223372036854775806 => { return vm.float(0.0) }, _ => () }
         if n & 3 == 2 { return n.to_u64() }
         if n > 0 && n % 20 == 8 {
-            if n % 400 == 8 && (n / 400).to_u64() < vm.syms.len() { return sym((n / 400).to_u32()) }
+            if n % 400 == 8 && (n / 400).to_u64() < vm.syms.len() && !vm.heap.is_free(K_SYM, (n / 400).to_u64()) { return sym((n / 400).to_u32()) }
             let hex = std.bytes.Bytes.new()
             hex.push_hex(n.to_u64(), 0, .Lower)
             vm.raise("RangeError", "0x${hex.into_str_lossy()} is not symbol id value")?

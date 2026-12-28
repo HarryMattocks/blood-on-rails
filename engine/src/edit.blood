@@ -1441,6 +1441,6 @@ fn sym_all(mut vm: Vm, a: Args) -> u64 {
         if vm.im.at(at) == 7 { let _ = vm.sym_text(vm.im.at(at + 4)) }
     }
     let out: Vec<u64> = []
-    for i in 0..vm.syms.len() { out.push(sym(i.to_u32())) }
+    for i in 0..vm.syms.len() { if !vm.heap.is_free(K_SYM, i) { out.push(sym(i.to_u32())) } }
     vm.arr_new(move out)
 }

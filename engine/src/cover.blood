@@ -185,8 +185,9 @@ fn cover_peek(mut vm: Vm, a: Args) -> u64 {
             let to = m
             if d.root != 0 {
                 let body = vm.cover_body(m)
-                let i = m
-                while i > 0 { i = i - 1; if vm.methods[i.to_u64()].root == 0 && vm.methods[i.to_u64()].name == d.root && vm.cover_body(i) == body { to = i; break } }
+                for i in 1..vm.methods.len() {
+                    if vm.methods[i].root == 0 && vm.methods[i].name == d.root && vm.cover_body(i.to_u32()) == body { to = i.to_u32(); break }
+                }
             }
             calls.insert(to, (calls.lookup(to) ?? 0) + n)
         }

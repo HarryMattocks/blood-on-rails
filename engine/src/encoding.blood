@@ -340,7 +340,7 @@ fn str_binary(mut vm: Vm, a: Args) -> u64 { let r = vm.str_copy(vm.st[a.at]); vm
 
 // ---------- symbols ----------
 
-/// The symbol for a string's text, in the encoding Ruby gives it.
+/// The symbol for a string's text, in the encoding Ruby gives it (immortal/pinned).
 pub fn Vm.intern_str(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
     let how = vm.str_state(v)
     let e = vm.strs[slot(v)].enc
@@ -353,15 +353,36 @@ pub fn Vm.intern_str(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
     let b = vm.strs[slot(v)].b.clone()
     vm.intern_bytes(move b, if how == S_ASCII { ASCII } else { e })
 }
+/// Dynamic (mortal, GC-able) symbol for `String#to_sym` / `String#intern`.
+pub fn Vm.intern_str_mortal(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
+    let how = vm.str_state(v)
+    let e = vm.strs[slot(v)].enc
+    if how == S_BROKEN && e != ASCII && enc_ascii(e) {
+        let t = std.bytes.Bytes.new()
+        str_show(mut t, vm.strs[slot(v)].b, e, vm.show_enc())
+        vm.raise("EncodingError", "invalid symbol in encoding ${enc_name(e)} :${t.into_str_lossy()}")?
+    }
+    let b = vm.strs[slot(v)].b.clone()
+    vm.intern_bytes_mortal(move b, if how == S_ASCII { ASCII } else { e })
+}
 /// The same for bytes already looked at. ASCII text is one symbol whatever its encoding.
 pub fn Vm.intern_bytes(mut vm: Vm, move b: Vec<u8>, e: u8) -> u32 {
     let t = std.text.from_utf8_lossy(b)
     if e == UTF8 || (enc_ascii(e) && std.bytes.is_ascii(b)) { return vm.name_id(t) }
     let key = "$e:${std.text.to_hex(b)}"
+    if vm.text.odd_ids.lookup_str(key) is .Some(id) { vm.pin_sym(id); return id }
+    let id = vm.sym_slot_take(move t, true)
+    vm.text.odd_ids.insert(move key, id)
+    vm.text.odd.insert(id, Odd { enc: e, b: move b })
+    id
+}
+/// Dynamic (mortal) variant of `intern_bytes` for `String#to_sym` / `String#intern`.
+pub fn Vm.intern_bytes_mortal(mut vm: Vm, move b: Vec<u8>, e: u8) -> u32 {
+    let t = std.text.from_utf8_lossy(b)
+    if e == UTF8 || (enc_ascii(e) && std.bytes.is_ascii(b)) { return vm.name_id_mortal(t) }
+    let key = "$e:${std.text.to_hex(b)}"
     if vm.text.odd_ids.lookup_str(key) is .Some(id) { return id }
-    // `syms` holds only what error messages show.
-    let id = vm.syms.len().to_u32()
-    vm.syms.push(move t)
+    let id = vm.sym_slot_take(move t, false)
     vm.text.odd_ids.insert(move key, id)
     vm.text.odd.insert(id, Odd { enc: e, b: move b })
     id
@@ -399,4 +420,4 @@ fn sym_name(mut vm: Vm, a: Args) -> u64 {
     r
 }
 /// rb: String#to_sym/0 String#intern/0
-fn str_to_sym(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { sym(vm.intern_str(vm.st[a.at])?) }
+fn str_to_sym(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { sym(vm.intern_str_mortal(vm.st[a.at])?) }

@@ -505,9 +505,7 @@ fn Vm.copy_methods(mut vm: Vm, from: u32, to: u32) {
             for (old, new) in known { if old == d.cref { d.cref = new; hit = true; break } }
             if !hit { let new = vm.copy_cref(d.cref, from, to); known.push((d.cref, new)); d.cref = new }
         }
-        vm.methods.push(Method { owner: to, ..d })
-        vm.wb_root(d.val)
-        let id = vm.methods.len().to_u32() - 1
+        let id = vm.method_add(Method { owner: to, ..d })
         vm.classes[to.to_u64()].methods.insert(name, id)
         vm.classes[to.to_u64()].m_bloom = vm.classes[to.to_u64()].m_bloom | mid_bloom(name)
     }
@@ -1274,9 +1272,7 @@ fn Vm.kept_method(mut vm: Vm, m: u32) -> u32 {
         let was = vm.methods[seen.to_u64()]
         if was.how == d.how && was.a == d.a && was.val == d.val && was.vis == d.vis && was.owner == d.owner { return seen }
     }
-    vm.methods.push(Method { ..d })
-    vm.wb_root(d.val)
-    let id = vm.methods.len().to_u32() - 1
+    let id = vm.method_add(Method { ..d })
     vm.fast.turns.insert(key, id)
     id
 }
@@ -1576,7 +1572,7 @@ fn core_at_exit(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let id =
 fn k_raise_on(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.native = 0
     let was = vm.evals.tracing.wanted
-    vm.evals.tracing.wanted = was & ~EV_RAISE
+    vm.evals.tracing.wanted = was & ~(EV_RAISE | EV_C_CALL | EV_C_RETURN)
     let _ = try { vm.raise_value(vm.st[a.at + 1])? } catch { Rb { .. } => NIL }
     vm.evals.tracing.wanted = was
     fail Rb { n: 0 }
@@ -1619,6 +1615,7 @@ pub fn Vm.global_get(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
     }
 }
 pub fn Vm.global_set(mut vm: Vm, id: u32, v: u64) needs { Os } fails { Rb } {
+    vm.pin_sym(id)
     if vm.strands.outside { vm.outside_global(id)? }
     let n = vm.galias.lookup(id) ?? id
     if vm.capi.on && vm.capi_global_set(n, v)? { return }

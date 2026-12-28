@@ -23,6 +23,10 @@ pub struct Heap {
     minor: bool = false,
     old_live: u64 = 0, old_added: u64 = 0,
     lits_old: u64 = 0, methods_old: u64 = 0,
+    /// Major-GC tracking for recyclable methods, immortal (pinned) symbols, and class cold/shape pools.
+    meth_marks: Vec<u64> = [], meth_free: Vec<u32> = [],
+    sym_pin: Vec<u64> = [],
+    cold_free: Vec<u32> = [], shape_free: Vec<u32> = [],
     /// When `BOR_GC_VERIFY=1` is set, verify every minor GC mark set against a full root+old-gen scan.
     verify: bool = false,
     /// Optional `BOR_GC_LIMIT` override for testing GC at arbitrary allocation intervals.
@@ -91,6 +95,19 @@ pub fn Heap.new() -> Heap {
     let w = i >> 6
     if w < h.free_bits[k].len() { h.free_bits[k][w] = h.free_bits[k][w] & ~(1u64 << (i & 63)) }
 }
+
+@inline(always) pub fn Heap.is_sym_pinned(h: Heap, i: u64) -> bool {
+    let w = i >> 6
+    w < h.sym_pin.len() && (h.sym_pin[w] >> (i & 63) & 1) != 0
+}
+
+@inline(always) pub fn Heap.pin_sym(mut h: Heap, i: u64) {
+    let w = i >> 6
+    while h.sym_pin.len() <= w { h.sym_pin.push(0) }
+    h.sym_pin[w] = h.sym_pin[w] | (1u64 << (i & 63))
+}
+
+@inline(always) pub fn Vm.pin_sym(mut vm: Vm, id: u32) { vm.heap.pin_sym(id.to_u64()) }
 
 /// Register a newly allocated/reused slot `(k, i)` in the young generation and return its tagged value.
 @inline pub fn Heap.born_ref(mut h: Heap, k: u64, i: u64) -> u64 {
@@ -539,52 +556,169 @@ pub fn Vm.big_put(mut vm: Vm, move x: std.bigint.BigInt) -> u64 {
 @inline fn Heap.mark(mut h: Heap, v: u64) {
     if v & 3 != 0 { return }
     let k = v >> 2 & 63
-    if k < K_STR || k == K_CLASS { return }
+    if k == K_SPECIAL || k >= KINDS { return }
+    if h.minor {
+        if k < K_STR || k == K_CLASS { return }
+        let i = slot(v)
+        let w = i >> 6
+        let b = 1u64 << (i & 63)
+        if w < h.old[k].len() && h.old[k][w] & b != 0 { return }
+        if h.marks[k][w] & b != 0 { return }
+        h.marks[k][w] = h.marks[k][w] | b
+        h.live = h.live + 1
+        if k != K_STR && k != K_FLOAT && k != K_BIG { h.work.push(v) }
+        return
+    }
     let i = slot(v)
     let w = i >> 6
     let b = 1u64 << (i & 63)
-    if h.minor && w < h.old[k].len() && h.old[k][w] & b != 0 { return }
+    if w >= h.marks[k].len() { return }
     if h.marks[k][w] & b != 0 { return }
     h.marks[k][w] = h.marks[k][w] | b
+    if k == K_SYM { return }
     h.live = h.live + 1
-    if k != K_STR && k != K_FLOAT && k != K_BIG { h.work.push(v) }
+    if k != K_FLOAT && k != K_BIG { h.work.push(v) }
 }
 
 fn Heap.marked(h: Heap, v: u64) -> bool {
     if v & 3 != 0 { return true }
     let k = v >> 2 & 63
-    if k < K_STR || k == K_CLASS { return true }
+    if k == K_SPECIAL || k >= KINDS { return true }
+    if h.minor {
+        if k < K_STR || k == K_CLASS { return true }
+        let i = slot(v)
+        let w = i >> 6
+        let sh = i & 63
+        if w < h.old[k].len() && (h.old[k][w] >> sh & 1) == 1 { return true }
+        return h.marks[k][w] >> sh & 1 == 1
+    }
     let i = slot(v)
     let w = i >> 6
     let sh = i & 63
-    if h.minor && w < h.old[k].len() && (h.old[k][w] >> sh & 1) == 1 { return true }
-    h.marks[k][w] >> sh & 1 == 1
+    if k == K_SYM {
+        if h.is_sym_pinned(i) { return true }
+        return w < h.marks[K_SYM].len() && (h.marks[K_SYM][w] >> sh & 1) == 1
+    }
+    w < h.marks[k].len() && (h.marks[k][w] >> sh & 1) == 1
+}
+
+@inline pub fn Vm.mark_cls(mut vm: Vm, c: u32) {
+    if !vm.heap.minor && c != 0 { vm.heap.mark(cls_val(c)) }
+}
+
+pub fn Vm.mark_cref(mut vm: Vm, cref: u32) {
+    if vm.heap.minor { return }
+    let cur = cref
+    while cur != 0 {
+        let cu = cur.to_u64()
+        if cu >= vm.crefs.len() { break }
+        vm.mark_cls(vm.crefs[cu].cls)
+        cur = vm.crefs[cu].up
+    }
+}
+
+pub fn Vm.mark_meth(mut vm: Vm, m: u32) {
+    if vm.heap.minor || m == 0 { return }
+    let mu = m.to_u64()
+    if mu >= vm.methods.len() { return }
+    let w = mu >> 6
+    let b = 1u64 << (mu & 63)
+    if w >= vm.heap.meth_marks.len() || vm.heap.meth_marks[w] & b != 0 { return }
+    vm.heap.meth_marks[w] = vm.heap.meth_marks[w] | b
+    let d = vm.methods[mu]
+    vm.heap.mark(d.val)
+    vm.mark_cls(d.owner)
+    vm.mark_cref(d.cref)
 }
 
 /// Trace one container `v`'s outgoing references (used by `trace` and minor GC remembered set).
 @inline fn Vm.trace_one(mut vm: Vm, v: u64) needs { Os } {
     let i = slot(v)
+    let major = !vm.heap.minor
     match kind(v) {
-        K_ARRAY => { for x in vm.arrs[i].v { vm.heap.mark(x) } },
+        K_STR => { if major && vm.strs[i].cls != 0 { vm.mark_cls(vm.strs[i].cls) } },
+        K_ARRAY => {
+            if major && vm.arrs[i].cls != 0 { vm.mark_cls(vm.arrs[i].cls) }
+            for x in vm.arrs[i].v { vm.heap.mark(x) }
+        },
         K_HASH => {
+            if major && vm.hshs[i].cls != 0 { vm.mark_cls(vm.hshs[i].cls) }
             if vm.hshs[i].weak == 0 { for x in vm.hshs[i].keys { vm.heap.mark(x) } } else { vm.heap.weak.push(v) }
             if vm.hshs[i].weak < 2 { for x in vm.hshs[i].vals { vm.heap.mark(x) } }
             vm.heap.mark(vm.hshs[i].preset)
             vm.heap.mark(vm.hshs[i].maker)
         },
-        K_OBJECT => { for x in vm.objs[i].iv { vm.heap.mark(x) }; if vm.capi.on { vm.capi_mark(i) } },
-        K_RANGE => { vm.heap.mark(vm.rngs[i].a); vm.heap.mark(vm.rngs[i].b) },
-        K_PROC => { vm.heap.mark(vm.prcs[i].env); vm.heap.mark(vm.prcs[i].me); vm.heap.mark(vm.prcs[i].val) },
-        K_METHOD => { vm.heap.mark(vm.mths[i].me) },
-        K_REGEXP => { vm.heap.mark(vm.regs[i].src) },
-        K_MATCH => { vm.heap.mark(vm.mats[i].str); vm.heap.mark(vm.mats[i].re) },
+        K_OBJECT => {
+            if major && vm.objs[i].cls != 0 { vm.mark_cls(vm.objs[i].cls) }
+            for x in vm.objs[i].iv { vm.heap.mark(x) }
+            if vm.capi.on { vm.capi_mark(i) }
+        },
+        K_RANGE => {
+            if major && vm.rngs[i].cls != 0 { vm.mark_cls(vm.rngs[i].cls) }
+            vm.heap.mark(vm.rngs[i].a); vm.heap.mark(vm.rngs[i].b)
+        },
+        K_PROC => {
+            if major {
+                if vm.prcs[i].cls != 0 { vm.mark_cls(vm.prcs[i].cls) }
+                vm.mark_meth(vm.prcs[i].meth)
+                vm.mark_cref(vm.prcs[i].cref)
+            }
+            vm.heap.mark(vm.prcs[i].env); vm.heap.mark(vm.prcs[i].me); vm.heap.mark(vm.prcs[i].val)
+        },
+        K_METHOD => {
+            if major { vm.mark_meth(vm.mths[i].meth) }
+            vm.heap.mark(vm.mths[i].me)
+        },
+        K_REGEXP => {
+            if major && vm.regs[i].cls != 0 { vm.mark_cls(vm.regs[i].cls) }
+            vm.heap.mark(vm.regs[i].src)
+        },
+        K_MATCH => {
+            if major && vm.mats[i].cls != 0 { vm.mark_cls(vm.mats[i].cls) }
+            vm.heap.mark(vm.mats[i].str); vm.heap.mark(vm.mats[i].re)
+        },
         K_ENV => {
+            if major {
+                vm.mark_meth(vm.envs[i].meth)
+                vm.mark_cref(vm.envs[i].cref)
+            }
             for x in vm.envs[i].v { vm.heap.mark(x) }
             vm.heap.mark(vm.envs[i].up)
             vm.heap.mark(vm.envs[i].blk)
             vm.heap.mark(vm.envs[i].me)
             vm.heap.mark(vm.envs[i].last)
             vm.heap.mark(vm.envs[i].line)
+        },
+        K_CLASS => {
+            let c_up = vm.classes[i].up
+            let c_meta = vm.classes[i].meta
+            let c_ref = vm.classes[i].refines
+            let c_home = vm.classes[i].home
+            let c_att = vm.classes[i].attached
+            let c_cold = vm.classes[i].cold
+            vm.mark_cls(c_up)
+            vm.mark_cls(c_meta)
+            vm.mark_cls(c_ref)
+            vm.mark_cls(c_home)
+            vm.heap.mark(c_att)
+            for k in 0..vm.classes[i].includes.len() { vm.mark_cls(vm.classes[i].includes[k]) }
+            for k in 0..vm.classes[i].prepends.len() { vm.mark_cls(vm.classes[i].prepends[k]) }
+            for k in 0..vm.classes[i].mro.len() { vm.mark_cls(vm.classes[i].mro[k]) }
+            for x in vm.classes[i].consts.values_view() { vm.heap.mark(x) }
+            let ms: Vec<u32> = []
+            for m in vm.classes[i].methods.values_view() { ms.push(m) }
+            for m in ms { vm.mark_meth(m) }
+            if c_cold != 0 {
+                let ci = c_cold.to_u64() - 1
+                for x in vm.fast.class_cold[ci].cvars.values_view() { vm.heap.mark(x) }
+                for x in vm.fast.class_cold[ci].iv.values_view() { vm.heap.mark(x) }
+                for x in vm.fast.class_cold[ci].spots.values_view() { vm.heap.mark(x) }
+                for k in 0..vm.fast.class_cold[ci].refinements.len() {
+                    let (rk, rr) = vm.fast.class_cold[ci].refinements[k]
+                    vm.mark_cls(rk); vm.mark_cls(rr)
+                }
+                for k in 0..vm.fast.class_cold[ci].bodies.len() { vm.mark_cls(vm.fast.class_cold[ci].bodies[k]) }
+            }
         },
         _ => (),
     }
@@ -773,6 +907,7 @@ fn Vm.collect_minor(mut vm: Vm) needs { Os } {
     vm.trace()
     vm.mark_extras()
     while vm.mark_strands(false, mut strands) { vm.trace(); vm.mark_extras() }
+    vm.sweep_extras()
     if vm.heap.verify { vm.verify_minor_gc(strands) }
     vm.forget()
     vm.doom_strands(strands)
@@ -863,10 +998,12 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
     let prev_shady_arrs = std.mem.take(mut vm.heap.shady_arrs)
     vm.heap.shady_hshs.clear()
     vm.heap.shady_objs.clear()
+    size_marks(mut vm.heap.marks[K_SYM], vm.syms.len())
     size_marks(mut vm.heap.marks[K_STR], vm.strs.len())
     size_marks(mut vm.heap.marks[K_ARRAY], vm.arrs.len())
     size_marks(mut vm.heap.marks[K_HASH], vm.hshs.len())
     size_marks(mut vm.heap.marks[K_OBJECT], vm.objs.len())
+    size_marks(mut vm.heap.marks[K_CLASS], vm.classes.len())
     size_marks(mut vm.heap.marks[K_PROC], vm.prcs.len())
     size_marks(mut vm.heap.marks[K_RANGE], vm.rngs.len())
     size_marks(mut vm.heap.marks[K_FLOAT], vm.flts.len())
@@ -875,6 +1012,8 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
     size_marks(mut vm.heap.marks[K_METHOD], vm.mths.len())
     size_marks(mut vm.heap.marks[K_REGEXP], vm.regs.len())
     size_marks(mut vm.heap.marks[K_MATCH], vm.mats.len())
+    size_marks(mut vm.heap.meth_marks, vm.methods.len())
+    vm.fast.const_epoch = vm.fast.const_epoch + 1
     vm.lent.clear()
     vm.heap.weak.clear()
     vm.heap.live = 0
@@ -884,6 +1023,14 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
     vm.trace()
     vm.mark_extras()
     while vm.mark_strands(false, mut strands) { vm.trace(); vm.mark_extras() }
+    // Keep cached Symbol#to_proc procs for mortal symbols that turned out to be live.
+    let more_sp = false
+    for idx in 0..vm.fast.sym_procs.len() {
+        let (sv, p) = vm.fast.sym_procs[idx]
+        if vm.heap.marked(sv) && !vm.heap.marked(p) { vm.heap.mark(p); more_sp = true }
+    }
+    if more_sp { vm.trace(); vm.mark_extras() }
+    vm.sweep_extras()
     vm.forget()
     vm.doom_strands(strands)
     vm.doom_converters()
@@ -892,17 +1039,17 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
     let marked = vm.gc_clock()
     // Copy final mark bitmaps directly into `old` bitmaps and clear `rem_bits` and `free_bits`.
     for k in 0..KINDS {
+        if k == K_SYM { continue }
         vm.heap.old[k] = vm.heap.marks[k].clone()
         size_marks(mut vm.heap.rem_bits[k], vm.heap.old[k].len() * 64)
         size_marks(mut vm.heap.free_bits[k], vm.heap.old[k].len() * 64)
     }
     for k in K_STR..KINDS {
-        if k == K_CLASS { continue }
         let n_k: u64 = match k {
             K_STR => vm.strs.len(), K_ARRAY => vm.arrs.len(), K_HASH => vm.hshs.len(), K_OBJECT => vm.objs.len(),
-            K_PROC => vm.prcs.len(), K_RANGE => vm.rngs.len(), K_FLOAT => vm.flts.len(), K_BIG => vm.bigs.len(),
-            K_REGEXP => vm.regs.len(), K_ENV => vm.envs.len(), K_METHOD => vm.mths.len(), K_MATCH => vm.mats.len(),
-            _ => 0,
+            K_CLASS => vm.classes.len(), K_PROC => vm.prcs.len(), K_RANGE => vm.rngs.len(), K_FLOAT => vm.flts.len(),
+            K_BIG => vm.bigs.len(), K_REGEXP => vm.regs.len(), K_ENV => vm.envs.len(), K_METHOD => vm.mths.len(),
+            K_MATCH => vm.mats.len(), _ => 0,
         }
         let nw = vm.heap.marks[k].len()
         for w in 0..nw { vm.heap.free_bits[k][w] = ~vm.heap.marks[k][w] }
@@ -915,6 +1062,8 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
             }
         }
     }
+    // Slot 0 of classes is the unused sentinel, never free-listed.
+    if vm.classes.len() > 0 { vm.heap.clear_free(K_CLASS, 0) }
     // What is not marked goes back to its warm or cold free list.
     vm.heap.free[K_STR].clear()
     vm.heap.warm_free[K_STR].clear()
@@ -1017,6 +1166,127 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
                 if c > 0 { vm.envs[i].v = [] }
                 vm.heap.free[K_ENV].push(i.to_u32())
             }
+        }
+    }
+    // Sweep unreachable classes and singleton classes.
+    let freed_cls = false
+    vm.heap.free[K_CLASS].clear()
+    for i in 1..vm.classes.len() {
+        if !bit(vm.heap.marks[K_CLASS], i) {
+            if vm.classes[i].up != 0 || vm.classes[i].mro.len() > 0 || vm.classes[i].methods.len() > 0 || vm.classes[i].consts.len() > 0 || vm.classes[i].cold != 0 || vm.classes[i].shape_i != 0 || vm.classes[i].name.len() > 0 {
+                freed_cls = true
+                if vm.classes[i].cold != 0 {
+                    let ci = vm.classes[i].cold
+                    vm.fast.class_cold[ci.to_u64() - 1] = ClassCold { }
+                    vm.heap.cold_free.push(ci)
+                }
+                if vm.classes[i].shape_i != 0 {
+                    let si = vm.classes[i].shape_i
+                    vm.fast.class_shapes[si.to_u64() - 1] = Map.new<u32, u32>()
+                    vm.heap.shape_free.push(si)
+                }
+                vm.classes[i] = Class {
+                    name: "", up: 0, module: false, single: false, attached: 0, frozen: false,
+                    methods: Map.new<u32, u32>(), consts: Map.new<u32, u64>(),
+                    includes: [], prepends: [], subs: [], mro: [], meta: 0, base: K_OBJECT,
+                    named: false, refines: 0, home: 0,
+                }
+            }
+            vm.heap.free[K_CLASS].push(i.to_u32())
+        } else if vm.classes[i].subs.len() > 0 {
+            let keep: Vec<u32> = []
+            let dropped = false
+            for k in 0..vm.classes[i].subs.len() {
+                let sub = vm.classes[i].subs[k]
+                if bit(vm.heap.marks[K_CLASS], sub.to_u64()) { keep.push(sub) } else { dropped = true }
+            }
+            if dropped { vm.classes[i].subs = move keep }
+        }
+    }
+    if freed_cls {
+        if vm.weak.sealed.len() > 0 {
+            let keep: Vec<u32> = []
+            for k in 0..vm.weak.sealed.len() { let c = vm.weak.sealed[k]; if bit(vm.heap.marks[K_CLASS], c.to_u64()) { keep.push(c) } }
+            vm.weak.sealed = move keep
+        }
+        if vm.weak.opened.len() > 0 {
+            let dead_o: Vec<u32> = []
+            for c in vm.weak.opened.keys_view() { if !bit(vm.heap.marks[K_CLASS], c.to_u64()) { dead_o.push(c) } }
+            for c in dead_o { let _ = vm.weak.opened.remove(c) }
+        }
+        if vm.fast.fresh.len() > 0 {
+            let keep: Vec<u32> = []
+            for k in 0..vm.fast.fresh.len() { let c = vm.fast.fresh[k]; if bit(vm.heap.marks[K_CLASS], c.to_u64()) { keep.push(c) } }
+            vm.fast.fresh = move keep
+        }
+        vm.epoch = vm.epoch + 1
+        vm.fast.const_epoch = vm.fast.const_epoch + 1
+        vm.fast.civ_epoch = vm.fast.civ_epoch + 1
+        vm.fast.shape_epoch = vm.fast.shape_epoch + 1
+        for k in 0..vm.fast.iv_caches.len() {
+            vm.fast.iv_caches[k].c0 = 0
+            vm.fast.iv_caches[k].c1 = 0
+        }
+    }
+    // Sweep unreachable runtime methods (boot methods `< vm.fast.boot` stay permanent).
+    let freed_meth = false
+    vm.heap.meth_free.clear()
+    let m_start = if vm.fast.boot > 0 { vm.fast.boot.to_u64() } else { vm.methods.len() }
+    for i in m_start..vm.methods.len() {
+        if !bit(vm.heap.meth_marks, i) {
+            if vm.methods[i].owner != 0 || vm.methods[i].val != NIL {
+                freed_meth = true
+                vm.methods[i].how = .Gone
+                vm.methods[i].val = NIL
+                vm.methods[i].owner = 0
+                vm.methods[i].a = 0
+                vm.methods[i].cref = 0
+                if i < vm.fast.mfast.len() { vm.fast.mfast[i] = MethodFast { } }
+            }
+            vm.heap.meth_free.push(i.to_u32())
+        }
+    }
+    if freed_meth {
+        vm.fast.turns.clear()
+        vm.epoch = vm.epoch + 1
+    }
+    // Sweep unreachable dynamic (mortal) symbols and compact `sym_ids` when any are freed.
+    let freed_syms: u64 = 0
+    let freed_odd = false
+    for i in 0..vm.syms.len() {
+        if !vm.heap.is_free(K_SYM, i) && !vm.heap.is_sym_pinned(i) && !bit(vm.heap.marks[K_SYM], i) {
+            freed_syms = freed_syms + 1
+            vm.heap.set_free(K_SYM, i)
+            vm.heap.free[K_SYM].push(i.to_u32())
+            vm.syms[i] = ""
+            if vm.text.odd.len() > 0 && vm.text.odd.contains(i.to_u32()) {
+                let _ = vm.text.odd.remove(i.to_u32())
+                freed_odd = true
+            }
+        }
+    }
+    if freed_syms > 0 {
+        let new_ids = Map.new<str, u32>()
+        for i in 0..vm.syms.len() {
+            if !vm.heap.is_free(K_SYM, i) && (vm.text.odd.len() == 0 || !vm.text.odd.contains(i.to_u32())) {
+                new_ids.insert(vm.syms[i].clone(), i.to_u32())
+            }
+        }
+        vm.sym_ids = move new_ids
+        if freed_odd {
+            let new_odd = Map.new<str, u32>()
+            for (oid, o) in vm.text.odd.entries() {
+                new_odd.insert("${o.enc}:${std.text.to_hex(o.b)}", oid)
+            }
+            vm.text.odd_ids = move new_odd
+        }
+        if vm.fast.sym_procs.len() > 0 {
+            let keep: Vec<(u64, u64)> = []
+            for k in 0..vm.fast.sym_procs.len() {
+                let (sv, p) = vm.fast.sym_procs[k]
+                if !vm.heap.is_free(K_SYM, slot(sv)) { keep.push((sv, p)) }
+            }
+            vm.fast.sym_procs = move keep
         }
     }
     // Release idle compiler scratch on major GC.
@@ -1218,6 +1488,7 @@ fn Vm.mark_roots_minor(mut vm: Vm, old_rem: [u64]) needs { Os } {
         if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: lits[$i] -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
     }
     for i in 0..vm.methods.len() {
+        if vm.methods[i].how == .Gone && vm.methods[i].owner == 0 { continue }
         let x = vm.methods[i].val
         if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: methods[$i].val -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
     }
@@ -1240,6 +1511,7 @@ fn Vm.mark_roots_minor(mut vm: Vm, old_rem: [u64]) needs { Os } {
         if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: weak.finals.val -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
     }
     for i in 0..vm.classes.len() {
+        if vm.heap.is_free(K_CLASS, i) { continue }
         if !vm.heap.marked(vm.classes[i].attached) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: class[$i].attached"); bad = bad + 1 }
         for x in vm.classes[i].consts.values_view() {
             if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: class[$i].consts -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
@@ -1311,11 +1583,37 @@ fn Vm.mark_roots_minor(mut vm: Vm, old_rem: [u64]) needs { Os } {
 fn Vm.mark_roots(mut vm: Vm) needs { Os } {
     for x in vm.st { vm.heap.mark(x) }
     for i in 0..vm.heap.held.len() { let x = vm.heap.held[i]; vm.heap.mark(x) }
-    for f in vm.frames { vm.heap.mark(f.me); vm.heap.mark(f.env); vm.heap.mark(f.up); vm.heap.mark(f.blk); vm.heap.mark(f.err) }
+    for f in vm.frames {
+        vm.heap.mark(f.me); vm.heap.mark(f.env); vm.heap.mark(f.up); vm.heap.mark(f.blk); vm.heap.mark(f.err)
+        vm.mark_cref(f.cref)
+        vm.mark_meth(f.meth)
+    }
     for x in vm.lits { vm.heap.mark(x) }
-    for m in vm.methods { vm.heap.mark(m.val) }
+    // Root all boot classes and boot methods (or all of them if still in early boot).
+    let bc = if vm.fast.boot_classes > 0 { vm.fast.boot_classes.to_u64() } else { vm.classes.len() }
+    for i in 1..bc { vm.mark_cls(i.to_u32()) }
+    let bm = if vm.fast.boot > 0 { vm.fast.boot.to_u64() } else { vm.methods.len() }
+    for i in 1..bm { vm.mark_meth(i.to_u32()) }
+    for t in 0..vm.fast.twins.len() { let (tc, _, tm) = vm.fast.twins[t]; vm.mark_cls(tc); vm.mark_meth(tm) }
+    for g in 0..vm.fast.guests.len() { vm.mark_cls(vm.fast.guests[g]) }
+    for u in 0..vm.uses.len() {
+        for k in 0..vm.uses[u].len() { let (uk, ur) = vm.uses[u][k]; vm.mark_cls(uk); vm.mark_cls(ur) }
+    }
+    if vm.capi.on {
+        vm.mark_meth(vm.capi.block)
+        for c in vm.capi.allocs.keys_view() { vm.mark_cls(c) }
+        for c in vm.capi.types.keys_view() { vm.mark_cls(c) }
+        let cf: Vec<u32> = []
+        for m in vm.capi.first.values_view() { cf.push(m) }
+        for m in cf { vm.mark_meth(m) }
+    }
     vm.mark_autos()
     vm.mark_fast()
+    if vm.evals.cover.on {
+        let cm: Vec<u32> = []
+        for m in vm.evals.cover.calls.keys_view() { cm.push(m) }
+        for m in cm { vm.mark_meth(m) }
+    }
     for x in vm.showing { vm.heap.mark(x) }
     for x in vm.globals.values_view() { vm.heap.mark(x) }
     for x in vm.once.values_view() { vm.heap.mark(x) }
@@ -1328,27 +1626,31 @@ fn Vm.mark_roots(mut vm: Vm) needs { Os } {
     vm.heap.mark(vm.evals.top)
     vm.io_marks()
     vm.capi_marks()
-    for c in vm.classes {
-        vm.heap.mark(c.attached)
-        for x in c.consts.values_view() { vm.heap.mark(x) }
-    }
-    for cc in vm.fast.class_cold {
-        for x in cc.cvars.values_view() { vm.heap.mark(x) }
-        for x in cc.iv.values_view() { vm.heap.mark(x) }
-    }
 }
 
 /// Instance variables of values that have no room for their own live as long as the value does.
 fn Vm.mark_extras(mut vm: Vm) needs { Os } {
+    let major = !vm.heap.minor
+    let at_s = vm.fast.at_single
     let more = true
     while more {
         let before = vm.heap.live
         for i in 0..vm.extra.len() {
-            if vm.heap.marked(vm.extra.keys_view()[i]) { for x in vm.extra.values_view()[i].values_view() { vm.heap.mark(x) } }
+            if vm.heap.marked(vm.extra.keys_view()[i]) {
+                for x in vm.extra.values_view()[i].values_view() { vm.heap.mark(x) }
+                if major && at_s != 0 {
+                    if vm.extra.values_view()[i].lookup(at_s) is .Some(sv) {
+                        if is_int(sv) { vm.mark_cls(to_int(sv).to_u32()) }
+                    }
+                }
+            }
         }
         vm.trace()
         more = vm.heap.live != before
     }
+}
+
+fn Vm.sweep_extras(mut vm: Vm) {
     if vm.extra.len() > 0 {
         let gone: Vec<u64> = []
         for k in vm.extra.keys_view() { if !vm.heap.marked(k) { gone.push(k) } }
