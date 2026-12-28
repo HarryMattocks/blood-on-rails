@@ -122,6 +122,22 @@ fn net_receive(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     }
     NIL
 }
+/// Receive bytes only (no address or control messages), for read_nonblock.
+/// rb: IO.__net_read/3
+fn net_read(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let data = Vec.filled<u8>(to_int(vm.st[a.at + 2]).to_u64(), 0)
+    let no_from: Vec<u8> = []
+    let no_ctl: Vec<u8> = []
+    let no_lens: Vec<i64> = []
+    while true {
+        let r = Net.receive(vm.net_i32(a, 1), mut data, vm.net_i32(a, 3), mut no_from, mut no_ctl, mut no_lens)
+        if r == INTR { vm.note_signals(); vm.poked(true)?; continue }
+        if r < 0 { return vm.net_said(r)? }
+        data.truncate(r.to_u64())
+        return vm.str_with(move data, BINARY)
+    }
+    NIL
+}
 /// A control message as bytes: level, type, data, and whether it is the last.
 /// rb: IO.__net_control/4
 fn net_control(mut vm: Vm, a: Args) -> u64 needs { Os } {

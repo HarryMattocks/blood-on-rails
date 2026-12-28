@@ -24,7 +24,7 @@ class Time
   LEAP_FEBRUARIES__ = [2032, 2016, 2028, 2012, 2024, 2036, 2020].freeze
 
   class << self
-    def now(in: (none = true; nil))
+    def __now(in: (none = true; nil))
       t = __make(__clock, 0, nil, nil)
       return t if none
 

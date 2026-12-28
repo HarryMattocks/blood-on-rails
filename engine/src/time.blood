@@ -251,6 +251,21 @@ fn time_clock(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let _ = Libc.clock_gettime(0, mut t)
     int(t.sec * NANO + t.nsec)
 }
+/// rb: Time.now/-1
+fn time_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let kw = vm.take_kw(a.at + 1)
+    let n = vm.st.len() - a.at - 1
+    if n == 0 && kw == UNDEF {
+        let ts = Timespec { sec: 0, nsec: 0 }
+        let _ = Libc.clock_gettime(0, mut ts)
+        let t = vm.obj_new(slot(vm.st[a.at]).to_u32())
+        vm.time_put(t, int(ts.sec * NANO + ts.nsec), int(MODE_LOCAL), NIL, NIL)
+        return t
+    }
+    let id = vm.intern("__now")
+    vm.send(id, a.at, n, kw, NIL, true)?
+    MOVED
+}
 
 fn Vm.time_put(mut vm: Vm, me: u64, ns: u64, mode: u64, off: u64, zone: u64) {
     vm.iv_put(me, vm.n.at_ns, ns)

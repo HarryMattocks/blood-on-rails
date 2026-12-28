@@ -195,7 +195,18 @@ fn str_encode(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let n = vm.st.len() - a.at - 1
     if kw == UNDEF {
         let v = vm.st[a.at]
-        if n == 0 && vm.text.internal == NONE { return vm.dup_of(v)? }
+        if n == 0 {
+            if vm.text.internal == NONE { return vm.dup_of(v)? }
+            let to = vm.text.internal.to_u8()
+            let own = vm.strs[slot(v)].enc
+            if own == to { return vm.dup_of(v)? }
+            if enc_ascii(own) && enc_ascii(to) && vm.is_ascii(v) {
+                let r = vm.dup_of(v)?
+                vm.strs[slot(r)].enc = to
+                vm.strs[slot(r)].state = 0
+                return r
+            }
+        }
         if n == 1 || n == 2 {
             let to = vm.enc_of(vm.st[a.at + 1])
             if to < 0 && kind(vm.st[a.at + 1]) == K_STR && enc_ascii(vm.strs[slot(vm.st[a.at + 1])].enc) { to = vm.enc_named(vm.strs[slot(vm.st[a.at + 1])].b) }
@@ -233,7 +244,17 @@ fn str_encode_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let kw = vm.take_kw(a.at + 1)
     let n = vm.st.len() - a.at - 1
     if kw == UNDEF {
-        if n == 0 && vm.text.internal == NONE { return v }
+        if n == 0 {
+            if vm.text.internal == NONE { return v }
+            let to = vm.text.internal.to_u8()
+            let own = vm.strs[slot(v)].enc
+            if own == to { return v }
+            if enc_ascii(own) && enc_ascii(to) && vm.is_ascii(v) {
+                vm.str_writable(v)?
+                vm.strs[slot(v)].enc = to
+                return v
+            }
+        }
         if n == 1 || n == 2 {
             let to = vm.enc_of(vm.st[a.at + 1])
             if to < 0 && kind(vm.st[a.at + 1]) == K_STR && enc_ascii(vm.strs[slot(vm.st[a.at + 1])].enc) { to = vm.enc_named(vm.strs[slot(vm.st[a.at + 1])].b) }

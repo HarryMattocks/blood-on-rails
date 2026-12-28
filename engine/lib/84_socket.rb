@@ -267,14 +267,13 @@ RubyVM::FrozenCore.built_in["socket.so"] = lambda do
 
       if length == 0 || __buffered > 0 then got = super(length, buffer)
       else
-        got = IO.__net_receive(fd, length, Socket::MSG_DONTWAIT, 0)
+        got = IO.__net_read(fd, length, Socket::MSG_DONTWAIT)
         if got == false
           return :wait_readable if exception == false
 
           raise EAGAINWaitReadable, "read would block"
         end
         Errno.__fail(-got) if Integer === got
-        got = got[0]
         if got.empty?
           buffer&.replace("".encode(buffer.encoding))
           return nil if exception == false

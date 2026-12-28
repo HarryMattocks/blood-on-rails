@@ -84,12 +84,20 @@ fn Vm.pack_item(mut vm: Vm, list: u64, mut k: u64) -> u64 needs { Os } fails { R
     vm.arrs[slot(list)].v[k - 1]
 }
 fn Vm.not_itself(mut vm: Vm, item: u64, buffer: u64) needs { Os } fails { Rb } { if item == buffer { let _ = vm.raise("ArgumentError", "cannot pack buffer object into itself")? } }
+/// rb: Array#pack/-1
+fn arr_pack_fast(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let kw = vm.take_kw(a.at + 1)
+    let n = vm.st.len() - a.at - 1
+    if n == 1 && kw == UNDEF { return vm.pack_do(vm.st[a.at], vm.st[a.at + 1], NIL)? }
+    let id = vm.intern("__pack_slow")
+    vm.send(id, a.at, n, kw, NIL, true)?
+    MOVED
+}
 /// rb: Array#__pack/2
-fn arr_pack(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
-    let list = vm.st[a.at]
-    let fmt = vm.want_str(vm.st[a.at + 1])?
+fn arr_pack(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.pack_do(vm.st[a.at], vm.st[a.at + 1], vm.st[a.at + 2])? }
+fn Vm.pack_do(mut vm: Vm, list: u64, fmt_v: u64, buffer: u64) -> u64 needs { Os } fails { Rb } {
+    let fmt = vm.want_str(fmt_v)?
     vm.need_ascii(fmt)?
-    let buffer = vm.st[a.at + 2]
     if buffer != NIL {
         if kind(buffer) != K_STR { vm.raise("TypeError", "buffer must be String, not ${vm.class_name(vm.real_class(buffer))}")? }
         vm.str_writable(buffer)?

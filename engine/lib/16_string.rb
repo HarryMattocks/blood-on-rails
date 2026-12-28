@@ -333,5 +333,5 @@ class String
 end
 
 class Array
-  def pack(format, buffer: nil) = __pack(format, buffer)
+  def __pack_slow(format, buffer: nil) = __pack(format, buffer)
 end
