@@ -724,7 +724,7 @@ fn io_constants(mut vm: Vm, a: Args) -> u64 needs { Os } {
         let id = vm.intern(std.text.from_utf8_lossy(b[0..n.to_u64()]))
         let value = vm.num(v)
         let pair = vm.arr_new([sym(id), value])
-        vm.arrs[slot(out)].v.push(pair)
+        vm.arr_push(slot(out), pair)
         i = i + 1
     }
     out

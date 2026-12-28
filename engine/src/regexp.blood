@@ -154,10 +154,10 @@ fn Vm.re_compile(mut vm: Vm, re: u64, text: u64, given: u32) needs { Os } fails 
 fn Vm.re_source(mut vm: Vm, r: u64, text: u64) {
     let enc = vm.regs[r].enc
     let s = vm.strs[slot(text)]
-    if s.frozen && s.cls == 0 && s.enc == enc { vm.regs[r].src = text; vm.wb(K_REGEXP, r, text); return }
+    if s.frozen && s.cls == 0 && s.enc == enc { vm.reg_set_src(r, text); return }
     let b = s.b.clone()
     let ns = vm.str_put(move Str { b: move b, enc, frozen: true, cls: 0 })
-    vm.regs[r].src = ns
+    vm.reg_set_src(r, ns)
     vm.wb(K_REGEXP, r, ns)
 }
 
@@ -268,8 +268,7 @@ fn Vm.re_copy(mut vm: Vm, re: u64, from: u64) needs { Os } fails { Rb } {
     let groups = vm.regs[r].groups
     let limit = vm.regs[r].limit
     let to = slot(re)
-    vm.regs[to].src = src
-    vm.wb(K_REGEXP, to, src)
+    vm.reg_set_src(to, src)
     vm.regs[to].enc = enc
     vm.regs[to].opts = opts
     vm.regs[to].groups = groups
@@ -842,8 +841,7 @@ fn Vm.mat_re(mut vm: Vm, m: u64) -> u64 needs { Os } fails { Rb } {
         let q = vm.re_quote(s)
         let re = vm.re_make(q)?
         vm.regs[slot(re)].frozen = true
-        vm.mats[slot(m)].re = re
-        vm.wb(K_MATCH, slot(m), re)
+        vm.mat_set_re(slot(m), re)
     }
     vm.mats[slot(m)].re
 }
@@ -942,9 +940,8 @@ fn mat_init_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let at = x.at.clone()
     let chars = x.chars
     let i = slot(m)
-    vm.mats[i].str = str
-    vm.mats[i].re = re
-    vm.wb(K_MATCH, i, str); vm.wb(K_MATCH, i, re)
+    vm.mat_set_str(i, str)
+    vm.mat_set_re(i, re)
     vm.mats[i].at = move at
     vm.mats[i].chars = chars
     m

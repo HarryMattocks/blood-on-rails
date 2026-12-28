@@ -94,7 +94,7 @@ pub fn Vm.finish(mut vm: Vm) needs { Os } fails { Rb } {
 }
 fn Vm.finals_list(mut vm: Vm, move due: Vec<(i64, u64)>) -> u64 {
     let out = vm.arr_new([])
-    for (id, procs) in due { let pair = vm.arr_new([int(id), procs]); vm.arrs[slot(out)].v.push(pair) }
+    for (id, procs) in due { let pair = vm.arr_new([int(id), procs]); vm.arr_push(slot(out), pair) }
     out
 }
 

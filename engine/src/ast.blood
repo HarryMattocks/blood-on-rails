@@ -70,7 +70,7 @@ fn core_ast(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
             let s = vm.im.iseq((first + i).to_u32())
             let shape = vm.shape(s)
             let own = vm.words_value(steps[i])
-            vm.arrs[slot(shape)].v.push(own)
+            vm.arr_push(slot(shape), own)
             codes.push(shape)
         }
     }

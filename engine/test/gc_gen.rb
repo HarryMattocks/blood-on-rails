@@ -89,3 +89,27 @@ p fin_fired
 GC.start
 p fin_fired
 
+# Test structural write barriers across StringIO, StringScanner, Array, Struct, and outer Env slots.
+require "stringio"
+require "strscan"
+old_sio = StringIO.new("init")
+old_sc = StringScanner.new("init")
+old_arr = ["a", "b", "c"]
+SBox = Struct.new(:x, :y)
+old_st = SBox.new("i", "j")
+outer_var = "init"
+outer_set = proc { |v| outer_var = v }
+outer_get = proc { outer_var }
+GC.start # promote all containers to old generation
+
+old_sio.string = "young_" + "sio"
+old_sc.string = "young_" + "scan_123"
+old_sc.scan(Regexp.new("young_" + "scan"))
+old_arr << ("young_" + "push")
+old_arr[1] = "young_" + "idx"
+old_arr.unshift("young_" + "unsh")
+old_st.x = "young_" + "struct"
+outer_set.call("young_" + "env")
+3.times { 30_000.times { "junk_" + "gc" } }
+p [old_sio.read, old_sc.matched, old_arr, old_st.x, outer_get.call]
+

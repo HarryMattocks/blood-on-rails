@@ -1012,8 +1012,7 @@ fn Vm.load_as(mut vm: Vm, mut l: Load, mark: u8, partial: bool, more: bool, mut 
     let v = vm.load_list(mut l, n)?
     while n > 0 {
         let x = vm.load_object(mut l)?
-        vm.arrs[slot(v)].v.push(x)
-        vm.wb(K_ARRAY, slot(v), x)
+        vm.arr_push(slot(v), x)
         l.readable = l.readable - 1
         n = n - 1
     }
@@ -1076,7 +1075,7 @@ fn Vm.load_as(mut vm: Vm, mut l: Load, mark: u8, partial: bool, more: bool, mut 
         n = n - 1
     }
     l.readable = l.readable + 2
-    if mark == '}' { let x = vm.load_object(mut l)?; vm.hshs[slot(v)].preset = x; vm.wb(K_HASH, slot(v), x) }
+    if mark == '}' { let x = vm.load_object(mut l)?; vm.hsh_set_preset(slot(v), x) }
     vm.load_done(mut l, v, partial)?
 }
 
@@ -1157,9 +1156,7 @@ fn load_float(b: [u8]) -> f64 needs { CFloat } {
     let y = vm.load_part(read, "end")
     if !(is_int(x) && is_int(y)) && x != NIL && y != NIL && vm.order_of(x, y)? == NIL { vm.raise("ArgumentError", "bad value for range")? }
     let r = slot(v)
-    vm.rngs[r].a = x
-    vm.rngs[r].b = y
-    vm.wb(K_RANGE, r, x); vm.wb(K_RANGE, r, y)
+    vm.rng_set(r, x, y)
     vm.rngs[r].open = truthy(excl)
     vm.rngs[r].state = if vm.rngs[r].cls == 0 { 0 } else { R_LOOSE }
 }

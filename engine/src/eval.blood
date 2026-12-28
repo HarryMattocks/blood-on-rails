@@ -420,7 +420,7 @@ fn Vm.eval_in(mut vm: Vm, to: u64, src: u64, path: u64, line: i64, at: u64) -> u
     vm.st.truncate(at)
     vm.room_for(s)?
     let e = vm.enter_eval(s, vm.envs[b].up, vm.envs[b].me, vm.envs[b].meth, vm.envs[b].cref, to_int(vm.envs[b].v[B_VIS]).to_u8())
-    if vm.iseqs[s.to_u64()].locals > 0 { vm.envs[slot(e)].kept = true; vm.envs[b].up = e; vm.wb(K_ENV, b, e) }
+    if vm.iseqs[s.to_u64()].locals > 0 { vm.envs[slot(e)].kept = true; vm.env_set_up(b, e) }
     vm.evals.bound = (vm.frames[vm.frames.len() - 1].serial, to)
     MOVED
 }
@@ -494,7 +494,7 @@ const B_VIS: u64 = 2
 /// Make TOPLEVEL_BINDING. The main script has not begun.
 pub fn Vm.binding_boot(mut vm: Vm) {
     vm.evals.top = vm.binding_new(NIL, vm.main, 0, 1, 0, 0, 1)
-    vm.envs[slot(vm.evals.top)].v[B_CODE] = NIL
+    vm.env_set(slot(vm.evals.top), B_CODE, NIL)
     let id = vm.intern("TOPLEVEL_BINDING")
     vm.classes[vm.c.object.to_u64()].consts.insert(id, vm.evals.top)
     vm.wb_root(vm.evals.top)
@@ -505,9 +505,8 @@ pub fn Vm.binding_main(mut vm: Vm, env: u64, cref: u32) {
     vm.keep(env)
     // What a file required before set there stays around them.
     let before = vm.envs[slot(vm.evals.top)].up
-    if before != NIL && before != env && vm.envs[slot(env)].up == NIL { vm.envs[slot(env)].up = before; vm.wb(K_ENV, slot(env), before) }
-    vm.envs[slot(vm.evals.top)].up = env
-    vm.wb(K_ENV, slot(vm.evals.top), env)
+    if before != NIL && before != env && vm.envs[slot(env)].up == NIL { vm.env_set_up(slot(env), before) }
+    vm.env_set_up(slot(vm.evals.top), env)
     vm.envs[slot(vm.evals.top)].cref = cref
 }
 
@@ -517,7 +516,7 @@ fn Vm.binding_new(mut vm: Vm, env: u64, me: u64, meth: u32, cref: u32, code: u32
     if env != NIL { vm.keep(env) }
     let b = vm.env_new(NO_NAMES, env, NIL, 0, 0, me, meth, cref)
     vm.envs[slot(b)].kept = true
-    vm.envs[slot(b)].v = [int(code.to_i64()), int(line), int(vis.to_i64())]
+    vm.env_set_vec(slot(b), [int(code.to_i64()), int(line), int(vis.to_i64())])
     b
 }
 
@@ -555,7 +554,8 @@ fn binding_dup(mut vm: Vm, a: Args) -> u64 {
     let b = slot(vm.st[a.at])
     let e = vm.env_new(NO_NAMES, vm.envs[b].up, NIL, 0, 0, vm.envs[b].me, vm.envs[b].meth, vm.envs[b].cref)
     vm.envs[slot(e)].kept = true
-    vm.envs[slot(e)].v = vm.envs[b].v.clone()
+    let copy_v = vm.envs[b].v.clone()
+    vm.env_set_vec(slot(e), move copy_v)
     vm.copy_ivars(vm.st[a.at], e)
     e
 }
@@ -657,7 +657,7 @@ fn binding_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_local(a)?
     let b = slot(vm.st[a.at])
     let v = vm.st[a.at + 2]
-    if vm.local_at(vm.envs[b].up, id) is .Some(x) { vm.envs[x.0].v[x.1] = v; vm.wb(K_ENV, x.0, v); return v }
+    if vm.local_at(vm.envs[b].up, id) is .Some(x) { vm.env_set(x.0, x.1, v); return v }
     // A new one gets an Env to itself, with code that only names it.
     let c = vm.evals.comp.take() ?? Comp.new(vm.im)
     let name = c.name(vm.sym_bytes(id), vm.sym_enc(id))
@@ -672,9 +672,8 @@ fn binding_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let home = if up == NIL { 0 } else { vm.envs[slot(up)].home }
     let e = vm.env_new(s, up, NIL, vm.next_serial(), home, vm.envs[b].me, vm.envs[b].meth, vm.envs[b].cref)
     vm.envs[slot(e)].kept = true
-    vm.envs[slot(e)].v[0] = v
-    vm.envs[b].up = e
-    vm.wb(K_ENV, b, e)
+    vm.env_set(slot(e), 0, v)
+    vm.env_set_up(b, e)
     v
 }
 

@@ -358,7 +358,7 @@ fn Hsh.rebuild(mut h: Hsh) {
 pub fn Vm.hash_put(mut vm: Vm, h: u64, k: u64, v: u64) needs { Os } fails { Rb } {
     let code = vm.code_for(h, k)?
     let i = vm.hash_find(h, k, code)?
-    if i != NONE { vm.hshs[slot(h)].vals[i] = v; vm.wb(K_HASH, slot(h), v); return }
+    if i != NONE { vm.hsh_set_val(slot(h), i, v); return }
     vm.hash_add(h, k, v, code)?
 }
 /// Set a pair unless the key is there already.
@@ -379,8 +379,7 @@ fn Vm.hash_add(mut vm: Vm, h: u64, k: u64, v: u64, code: u64) needs { Os } fails
             if bare { vm.text.kept.insert(code, key); vm.heap.kept_young.push(code) }
         }
     }
-    vm.hshs[s].add(key, v, code)
-    vm.wb(K_HASH, s, key); vm.wb(K_HASH, s, v)
+    vm.hsh_add(s, key, v, code)
 }
 /// The one frozen string with the text of a plain one, if there is one so far, else the string itself.
 fn Vm.kept_for(vm: Vm, v: u64, code: u64) -> u64 {
@@ -446,9 +445,7 @@ fn Vm.hash_copy(mut vm: Vm, h: u64, from: u64) {
     let codes = vm.hshs[s].codes.clone()
     let table = vm.hshs[s].table.clone()
     let d = slot(h)
-    vm.hshs[d].keys = move keys
-    vm.hshs[d].vals = move vals
-    vm.wb_container(K_HASH, d)
+    vm.hsh_set_pairs(d, move keys, move vals)
     vm.hshs[d].codes = move codes
     vm.hshs[d].table = move table
     vm.hshs[d].live = vm.hshs[s].live
@@ -494,8 +491,10 @@ fn Vm.hash_twin(mut vm: Vm, h: u64) -> u64 {
     let r = vm.hash_dup(h)
     let c = vm.real_class(h)
     vm.hshs[slot(r)].cls = if c == vm.c.hash { 0 } else { c }
-    vm.hshs[slot(r)].preset = vm.hshs[slot(h)].preset
-    vm.hshs[slot(r)].maker = vm.hshs[slot(h)].maker
+    let pre = vm.hshs[slot(h)].preset
+    let mak = vm.hshs[slot(h)].maker
+    vm.hsh_set_preset(slot(r), pre)
+    vm.hsh_set_maker(slot(r), mak)
     r
 }
 
@@ -562,7 +561,7 @@ fn hash_preset(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.hshs[h].preset
 }
 /// rb: Hash#default=/1
-fn hash_set_preset(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_writable(vm.st[a.at])?; let h = slot(vm.st[a.at]); let x = vm.st[a.at + 1]; vm.hshs[h].preset = x; vm.hshs[h].maker = NIL; vm.wb(K_HASH, h, x); x }
+fn hash_set_preset(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_writable(vm.st[a.at])?; let h = slot(vm.st[a.at]); let x = vm.st[a.at + 1]; vm.hsh_set_preset(h, x); vm.hsh_set_maker(h, NIL); x }
 /// rb: -Hash#initialize/-1
 fn hash_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let me = vm.st[a.at]
@@ -581,17 +580,16 @@ fn hash_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
             let id = vm.intern("__keyword_preset")
             let _ = vm.call(me, id, [], NIL)?
         }
-        vm.hshs[h].preset = x
-        vm.wb(K_HASH, h, x)
-    } else { vm.hshs[h].preset = NIL }
-    vm.hshs[h].maker = a.blk
+        vm.hsh_set_preset(h, x)
+    } else { vm.hsh_set_preset(h, NIL) }
+    vm.hsh_set_maker(h, a.blk)
     vm.wb(K_HASH, h, a.blk)
     me
 }
 /// rb: Hash#default_proc/0
 fn hash_maker(mut vm: Vm, a: Args) -> u64 { vm.hshs[slot(vm.st[a.at])].maker }
 /// rb: Hash#__maker=/1
-fn hash_set_maker(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_writable(vm.st[a.at])?; let h = slot(vm.st[a.at]); let x = vm.st[a.at + 1]; vm.hshs[h].maker = x; vm.hshs[h].preset = NIL; vm.wb(K_HASH, h, x); x }
+fn hash_set_maker(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_writable(vm.st[a.at])?; let h = slot(vm.st[a.at]); let x = vm.st[a.at + 1]; vm.hsh_set_maker(h, x); vm.hsh_set_preset(h, NIL); x }
 /// rb: Hash#[]=/2 Hash#store/2
 fn hash_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.hash_writable(vm.st[a.at])?; vm.hash_put(vm.st[a.at], vm.st[a.at + 1], vm.st[a.at + 2])?; vm.st[a.at + 2] }
 /// rb: Hash#key?/1 Hash#has_key?/1 Hash#include?/1 Hash#member?/1
@@ -685,9 +683,8 @@ fn hash_replace(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.hash_copy(me, o)
     let pre = vm.hshs[slot(o)].preset
     let mak = vm.hshs[slot(o)].maker
-    vm.hshs[slot(me)].preset = pre
-    vm.hshs[slot(me)].maker = mak
-    vm.wb(K_HASH, slot(me), pre); vm.wb(K_HASH, slot(me), mak)
+    vm.hsh_set_preset(slot(me), pre)
+    vm.hsh_set_maker(slot(me), mak)
     me
 }
 /// rb: Hash#rehash/0
@@ -797,7 +794,7 @@ fn Vm.hash_take_in(mut vm: Vm, h: u64, a: Args) needs { Os } fails { Rb } {
                     // The code is known, and a string key is already the hash's own.
                     let code = vm.hshs[t].codes[j]
                     let at = vm.hash_find(h, k, code)?
-                    if at == NONE { vm.hash_add(h, k, v, code)? } else { vm.hshs[slot(h)].vals[at] = v; vm.wb(K_HASH, slot(h), v) }
+                    if at == NONE { vm.hash_add(h, k, v, code)? } else { vm.hsh_set_val(slot(h), at, v) }
                 } else { vm.hash_put(h, k, v)? }
             }
             j = j + 1
@@ -892,11 +889,7 @@ fn hash_set_val(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.hash_writable(vm.st[a.at])?
     let i = vm.place(a)
     let s = slot(vm.st[a.at])
-    if i != NONE && vm.hshs[s].keys[i] != UNDEF {
-        let v = vm.st[a.at + 2]
-        vm.hshs[s].vals[i] = v
-        vm.wb(K_HASH, s, v)
-    }
+    if i != NONE && vm.hshs[s].keys[i] != UNDEF { vm.hsh_set_val(s, i, vm.st[a.at + 2]) }
     NIL
 }
 /// rb: Hash#__check/0
@@ -953,7 +946,7 @@ fn Vm.count_in(mut vm: Vm, h: u64, x: u64) needs { Os } fails { Rb } {
     if i == NONE { vm.hash_add(h, x, int(1), code)?; return }
     let old = vm.hshs[slot(h)].vals[i]
     if !is_int(old) && kind(old) != K_BIG { vm.raise("TypeError", "wrong argument type ${vm.type_name(old)} (expected Integer)")? }
-    if is_int(old) && fits(to_int(old) + 1) { vm.hshs[slot(h)].vals[i] = int(to_int(old) + 1); return }
+    if is_int(old) && fits(to_int(old) + 1) { vm.hsh_set_val(slot(h), i, int(to_int(old) + 1)); return }
     let plus = vm.intern("+")
     let n = vm.call(old, plus, [int(1)], NIL)?
     vm.hash_put(h, x, n)?

@@ -687,12 +687,12 @@ fn c_ary_ptr(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
     lend_words(mut vm.arrs[i].v)
 }
 /// c: ary_push
-fn c_ary_push(mut vm: Vm, v: u64, x: u64) -> u64 needs { Os } fails { Rb } { vm.arr_writable(v)?; vm.arrs[slot(v)].v.push(x); v }
+fn c_ary_push(mut vm: Vm, v: u64, x: u64) -> u64 needs { Os } fails { Rb } { vm.arr_writable(v)?; vm.arr_push(slot(v), x); v }
 /// c: ary_cat
 fn c_ary_cat(mut vm: Vm, v: u64, at: u64, n: u64) -> u64 needs { Os } fails { Rb } {
     vm.arr_writable(v)?
     let from = lent_words(at, n).clone()
-    for x in from { vm.arrs[slot(v)].v.push(x) }
+    for x in from { vm.arr_push(slot(v), x) }
     v
 }
 /// c: ary_entry
@@ -737,7 +737,7 @@ fn c_hash_next(mut vm: Vm, h: u64, from: u64, key: u64, val: u64) -> u64 needs {
 /// c: hash_walk
 fn c_hash_walk(mut vm: Vm, h: u64, on: u64) -> u64 { let s = slot(h); if on != 0 { vm.hshs[s].walks = vm.hshs[s].walks + 1 } else if vm.hshs[s].walks > 0 { vm.hshs[s].walks = vm.hshs[s].walks - 1 }; 0 }
 /// c: hash_preset
-fn c_hash_preset(mut vm: Vm, h: u64, set: u64, v: u64) -> u64 { let s = slot(h); if set != 0 { vm.hshs[s].preset = v; vm.hshs[s].maker = NIL; vm.wb(K_HASH, s, v) }; if vm.hshs[s].maker != NIL { vm.hshs[s].maker } else { vm.hshs[s].preset } }
+fn c_hash_preset(mut vm: Vm, h: u64, set: u64, v: u64) -> u64 { let s = slot(h); if set != 0 { vm.hsh_set_preset(s, v); vm.hsh_set_maker(s, NIL) }; if vm.hshs[s].maker != NIL { vm.hshs[s].maker } else { vm.hshs[s].preset } }
 
 // ---------- objects and classes ----------
 
@@ -1084,7 +1084,7 @@ fn c_frames(mut vm: Vm, me: u64) -> u64 needs { Os } fails { Rb } {
     }
     let all = vm.arr_new([places])
     vm.hold_on(all)
-    for list in [selves, owners, binds, depths] { let l = vm.arr_new(list.clone()); vm.arrs[slot(all)].v.push(l) }
+    for list in [selves, owners, binds, depths] { let l = vm.arr_new(list.clone()); vm.arr_push(slot(all), l) }
     all
 }
 

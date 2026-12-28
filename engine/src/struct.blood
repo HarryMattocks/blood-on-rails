@@ -32,10 +32,7 @@ fn Vm.fields(mut vm: Vm, v: u64) -> Vec<u64> needs { Os } fails { Rb } {
     out
 }
 fn Vm.field_put(mut vm: Vm, v: u64, i: u64, x: u64) {
-    let s = slot(v)
-    while vm.objs[s].iv.len() <= i { vm.objs[s].iv.push(UNDEF) }
-    vm.objs[s].iv[i] = x
-    vm.wb(K_OBJECT, s, x)
+    vm.obj_iv_set(slot(v), i, x)
 }
 /// The place of the member a symbol, string or number names, or -1.
 fn Vm.member_at(mut vm: Vm, v: u64, name: u64) -> i64 needs { Os } fails { Rb } {
@@ -165,7 +162,7 @@ fn Vm.fields_from(mut vm: Vm, v: u64, h: u64) -> u64 needs { Os } fails { Rb } {
         let at = vm.member_at(v, k)?
         if at >= 0 { vm.field_put(v, at.to_u64(), x) } else {
             if odd == NIL { odd = vm.arr_new([]); vm.hold_on(odd) }
-            vm.arrs[slot(odd)].v.push(k)
+            vm.arr_push(slot(odd), k)
         }
     }
     odd

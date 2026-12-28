@@ -1222,15 +1222,15 @@ fn str_gsub_next(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if out == NIL {
         let enc = vm.strs[slot(v)].enc
         out = vm.str_put(move Str { b: Vec.with_capacity<u8>(size + 16), enc, frozen: false, cls: 0 })
-        vm.arrs[st_i].v[3] = out
+        vm.arr_set(st_i, 3, out)
     }
     let first = i.to_u64()
     let end = j.to_u64()
     if first > from { vm.add_bytes(out, v, from, first, vm.strs[slot(v)].state)? }
-    vm.arrs[st_i].v[0] = int(end.to_i64())
-    vm.arrs[st_i].v[1] = int(end.to_i64())
-    vm.arrs[st_i].v[2] = mat
-    vm.arrs[st_i].v[4] = of_bool(first == end)
+    vm.arr_set(st_i, 0, int(end.to_i64()))
+    vm.arr_set(st_i, 1, int(end.to_i64()))
+    vm.arr_set(st_i, 2, mat)
+    vm.arr_set(st_i, 4, of_bool(first == end))
     vm.str_part(v, first, end)
 }
 /// Handle zero-length match advance after block yield in gsub.
@@ -1241,15 +1241,15 @@ fn str_gsub_zero(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let at = to_int(vm.arrs[st_i].v[0]).to_u64()
     let size = vm.strs[slot(v)].b.len()
     if at >= size {
-        vm.arrs[st_i].v[0] = int((size + 1).to_i64())
+        vm.arr_set(st_i, 0, int((size + 1).to_i64()))
         return NIL
     }
     let step = enc_step(vm.strs[slot(v)].enc, vm.strs[slot(v)].b, at)
     let next_at = at + step
     let out = vm.arrs[st_i].v[3]
     vm.add_bytes(out, v, at, next_at, vm.strs[slot(v)].state)?
-    vm.arrs[st_i].v[0] = int(next_at.to_i64())
-    vm.arrs[st_i].v[1] = int(next_at.to_i64())
+    vm.arr_set(st_i, 0, int(next_at.to_i64()))
+    vm.arr_set(st_i, 1, int(next_at.to_i64()))
     NIL
 }
 /// rb: String#gsub/-1

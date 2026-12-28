@@ -41,11 +41,11 @@ fn Vm.scan_part(mut vm: Vm, s: u64, from: i64, to: i64) -> u64 {
 }
 /// Forget the groups and set the whole match.
 fn Vm.scan_whole(mut vm: Vm, s: u64, n: i64) {
-    for i in SC_REGS..vm.arrs[s].v.len() { vm.arrs[s].v[i] = int(-1) }
-    while vm.arrs[s].v.len() < SC_REGS + 2 { vm.arrs[s].v.push(int(-1)) }
+    for i in SC_REGS..vm.arrs[s].v.len() { vm.arr_set(s, i, int(-1)) }
+    while vm.arrs[s].v.len() < SC_REGS + 2 { vm.arr_push(s, int(-1)) }
     let from = if vm.arrs[s].v[SC_FIXED] == TRUE { vm.scan_num(s, SC_POS) } else { 0 }
-    vm.arrs[s].v[SC_REGS] = int(from)
-    vm.arrs[s].v[SC_REGS + 1] = int(from + n)
+    vm.arr_set(s, SC_REGS, int(from))
+    vm.arr_set(s, SC_REGS + 1, int(from + n))
 }
 
 /// rb: -StringScanner#initialize/-1
@@ -67,9 +67,9 @@ fn scan_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
             fixed = truthy(vm.opt_or_nil(h, "fixed_anchor")?)
         }
     }
-    vm.arrs[s].v[SC_FIXED] = of_bool(fixed)
+    vm.arr_set(s, SC_FIXED, of_bool(fixed))
     let text = vm.want_str(vm.st[a.at + 1])?
-    vm.arrs[s].v[SC_STR] = text
+    vm.arr_set(s, SC_STR, text)
     vm.st[a.at]
 }
 /// A copy does not keep the pattern, nor where anchors are.
@@ -85,18 +85,18 @@ fn scan_copy(mut vm: Vm, a: Args) -> u64 {
     vm.st[a.at]
 }
 /// rb: StringScanner#reset/0
-fn scan_reset(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.scan_of(vm.st[a.at])?; vm.arrs[s].v[SC_POS] = int(0); vm.arrs[s].v[SC_HIT] = FALSE; vm.st[a.at] }
+fn scan_reset(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.scan_of(vm.st[a.at])?; vm.arr_set(s, SC_POS, int(0)); vm.arr_set(s, SC_HIT, FALSE); vm.st[a.at] }
 /// rb: StringScanner#terminate/0
-fn scan_terminate(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.scan_of(vm.st[a.at])?; vm.arrs[s].v[SC_POS] = int(vm.scan_len(s)); vm.arrs[s].v[SC_HIT] = FALSE; vm.st[a.at] }
+fn scan_terminate(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.scan_of(vm.st[a.at])?; vm.arr_set(s, SC_POS, int(vm.scan_len(s))); vm.arr_set(s, SC_HIT, FALSE); vm.st[a.at] }
 /// rb: StringScanner#string/0
 fn scan_string(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.scan_of(vm.st[a.at])?; vm.arrs[s].v[SC_STR] }
 /// rb: StringScanner#string=/1
 fn scan_set_string(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let s = vm.scan_state(vm.st[a.at])
     let text = vm.want_str(vm.st[a.at + 1])?
-    vm.arrs[s].v[SC_STR] = text
-    vm.arrs[s].v[SC_POS] = int(0)
-    vm.arrs[s].v[SC_HIT] = FALSE
+    vm.arr_set(s, SC_STR, text)
+    vm.arr_set(s, SC_POS, int(0))
+    vm.arr_set(s, SC_HIT, FALSE)
     text
 }
 /// rb: StringScanner#concat/1 StringScanner#<</1
@@ -117,7 +117,7 @@ fn scan_set_pos(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let len = vm.scan_len(s)
     if n < 0 { n = n + len }
     if n < 0 || n > len { vm.raise("RangeError", "index out of range")? }
-    vm.arrs[s].v[SC_POS] = int(n)
+    vm.arr_set(s, SC_POS, int(n))
     int(n)
 }
 /// rb: StringScanner#charpos/0
@@ -136,13 +136,13 @@ fn Vm.scan(mut vm: Vm, a: Args, moves: bool, gets: bool, here: bool) -> u64 need
         pat = vm.want_str(pat)?
     }
     let s = vm.scan_of(vm.st[a.at])?
-    vm.arrs[s].v[SC_HIT] = FALSE
+    vm.arr_set(s, SC_HIT, FALSE)
     let pos = vm.scan_num(s, SC_POS)
     let len = vm.scan_len(s)
     if pos > len { return NIL }
     let text = vm.arrs[s].v[SC_STR]
     if by_re {
-        vm.arrs[s].v[SC_RE] = pat
+        vm.arr_set(s, SC_RE, pat)
         let _ = vm.re_ready(pat)?
         let n = vm.regs[slot(pat)].groups.to_u64() * 2
         let regs = Vec.filled<i64>(n, -1)
@@ -151,17 +151,17 @@ fn Vm.scan(mut vm: Vm, a: Args, moves: bool, gets: bool, here: bool) -> u64 need
         let hit = vm.re_run_in(pat, text, base.to_u64(), from, if here { from } else { (len - base).to_u64() }, if here { 1 } else { 0 }, mut regs)?
         vm.arrs[s].v.truncate(SC_REGS)
         if hit < 0 { return NIL }
-        for i in 0..n { vm.arrs[s].v.push(int(regs[i])) }
+        for i in 0..n { vm.arr_push(s, int(regs[i])) }
     } else {
         let _ = vm.enc_same(text, pat)?
         let n = vm.strs[slot(pat)].b.len()
         if (len - pos).to_u64() < n || vm.strs[slot(text)].b[pos.to_u64()..pos.to_u64() + n] != vm.strs[slot(pat)].b { return NIL }
         vm.scan_whole(s, n.to_i64())
     }
-    vm.arrs[s].v[SC_HIT] = TRUE
-    vm.arrs[s].v[SC_PREV] = int(pos)
+    vm.arr_set(s, SC_HIT, TRUE)
+    vm.arr_set(s, SC_PREV, int(pos))
     let end = vm.scan_num(s, SC_REGS + 1) + vm.scan_base(s)
-    if moves { vm.arrs[s].v[SC_POS] = int(end) }
+    if moves { vm.arr_set(s, SC_POS, int(end)) }
     if gets { vm.scan_part(s, pos, end) } else { int(end - pos) }
 }
 /// rb: StringScanner#scan/1
@@ -187,16 +187,16 @@ fn scan_search_full(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let 
 
 fn Vm.scan_step(mut vm: Vm, a: Args, whole: bool) -> u64 needs { Os } fails { Rb } {
     let s = vm.scan_of(vm.st[a.at])?
-    vm.arrs[s].v[SC_HIT] = FALSE
+    vm.arr_set(s, SC_HIT, FALSE)
     let pos = vm.scan_num(s, SC_POS)
     let len = vm.scan_len(s)
     if pos >= len { return NIL }
     let i = vm.scan_str(s)
     let n = if whole { std.num.min(std.num.max(1, enc_step(vm.strs[i].enc, vm.strs[i].b, pos.to_u64())).to_i64(), len - pos) } else { 1 }
     vm.scan_whole(s, n)
-    vm.arrs[s].v[SC_PREV] = int(pos)
-    vm.arrs[s].v[SC_POS] = int(pos + n)
-    vm.arrs[s].v[SC_HIT] = TRUE
+    vm.arr_set(s, SC_PREV, int(pos))
+    vm.arr_set(s, SC_POS, int(pos + n))
+    vm.arr_set(s, SC_HIT, TRUE)
     vm.scan_part(s, pos, pos + n)
 }
 /// rb: StringScanner#getch/0
@@ -218,8 +218,9 @@ fn scan_peek(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn scan_unscan(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let s = vm.scan_of(vm.st[a.at])?
     if vm.arrs[s].v[SC_HIT] != TRUE { vm.raise("StringScanner::Error", "unscan failed: previous match record not exist")? }
-    vm.arrs[s].v[SC_POS] = vm.arrs[s].v[SC_PREV]
-    vm.arrs[s].v[SC_HIT] = FALSE
+    let prev = vm.arrs[s].v[SC_PREV]
+    vm.arr_set(s, SC_POS, prev)
+    vm.arr_set(s, SC_HIT, FALSE)
     vm.st[a.at]
 }
 /// rb: StringScanner#beginning_of_line?/0 StringScanner#bol?/0

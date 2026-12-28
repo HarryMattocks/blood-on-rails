@@ -38,7 +38,7 @@ fn Vm.sio_writes(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
 fn Vm.sio_str(vm: Vm, s: u64) -> u64 { slot(vm.arrs[s].v[SIO_STR]) }
 fn Vm.sio_len(vm: Vm, s: u64) -> u64 { let v = vm.arrs[s].v[SIO_STR]; if kind(v) == K_STR { vm.strs[slot(v)].b.len() } else { 0 } }
 fn Vm.sio_pos(mut vm: Vm, s: u64) -> u64 needs { Os } fails { Rb } { vm.want_int(vm.arrs[s].v[SIO_POS])?.to_u64() }
-fn Vm.sio_to(mut vm: Vm, s: u64, pos: u64) { let n = vm.num(pos.to_i64()); vm.arrs[s].v[SIO_POS] = n }
+fn Vm.sio_to(mut vm: Vm, s: u64, pos: u64) { let n = vm.num(pos.to_i64()); vm.arr_set(s, SIO_POS, n) }
 fn Vm.sio_enc(vm: Vm, s: u64) -> u8 {
     let e = to_int(vm.arrs[s].v[SIO_ENC])
     if e >= 0 { return e.to_u8() }
@@ -83,14 +83,14 @@ fn mark_of(b: [u8]) -> (u64, str) {
     (0, "")
 }
 fn Vm.sio_use_mark(mut vm: Vm, s: u64) -> bool needs { Os } fails { Rb } {
-    vm.arrs[s].v[SIO_ENC] = int(-1)
+    vm.arr_set(s, SIO_ENC, int(-1))
     if kind(vm.arrs[s].v[SIO_STR]) != K_STR { return false }
     let (n, name) = mark_of(vm.strs[vm.sio_str(s)].b)
     if n == 0 { return false }
     let e = vm.enc_named(name)
     vm.sio_to(s, n)
     if vm.sio_mode(s) & M_WRITE != 0 { vm.sio_mark(s, e.to_u8())? }
-    vm.arrs[s].v[SIO_ENC] = int(e)
+    vm.arr_set(s, SIO_ENC, int(e))
     true
 }
 /// rb: -StringIO#initialize/-1 -StringIO#__begin/-1
@@ -109,17 +109,17 @@ fn sio_begin(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let how = if n > 1 { vm.st[a.at + 2] } else { NIL }
     let m = vm.io_mode(how, NIL, if kw == UNDEF { NIL } else { kw })?
     let mode = m.mode
-    vm.arrs[s].v[SIO_MODE] = int(mode.to_i64())
+    vm.arr_set(s, SIO_MODE, int(mode.to_i64()))
     let text = if n > 0 { vm.want_str(vm.st[a.at + 1])? } else { let e = vm.text.external; vm.str_put(move Str { b: [], enc: e, frozen: false, cls: 0 }) }
     if vm.strs[slot(text)].frozen {
         if mode & M_WRITE != 0 { vm.errno_for(Sys.errno_of(13), "", NIL)? }
     } else if how == NIL && (kw == UNDEF || vm.opt_or_nil(kw, "mode")? == NIL) { mode = mode | M_WRITE }
-    vm.arrs[s].v[SIO_MODE] = int(mode.to_i64())
+    vm.arr_set(s, SIO_MODE, int(mode.to_i64()))
     if mode & M_TRUNC != 0 { vm.sio_resize(text, 0)? }
-    vm.arrs[s].v[SIO_STR] = text
-    vm.arrs[s].v[SIO_ENC] = int(if n == 1 { vm.strs[slot(text)].enc.to_i64() } else if m.cv.enc >= 0 { m.cv.enc.to_i64() } else { -1 })
-    vm.arrs[s].v[SIO_POS] = int(0)
-    vm.arrs[s].v[SIO_LINE] = int(0)
+    vm.arr_set(s, SIO_STR, text)
+    vm.arr_set(s, SIO_ENC, int(if n == 1 { vm.strs[slot(text)].enc.to_i64() } else if m.cv.enc >= 0 { m.cv.enc.to_i64() } else { -1 }))
+    vm.arr_set(s, SIO_POS, int(0))
+    vm.arr_set(s, SIO_LINE, int(0))
     if mode & M_BOM != 0 { let _ = vm.sio_use_mark(s)? }
     vm.sio_allow(v, vm.sio_own(v) | mode & M_BOTH)
     v
@@ -128,8 +128,8 @@ fn sio_begin(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 /// rb: -StringIO#__end/0
 fn sio_end(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let s = vm.sio(vm.st[a.at])?
-    vm.arrs[s].v[SIO_STR] = NIL
-    vm.arrs[s].v[SIO_MODE] = int((vm.sio_mode(s) & ~M_BOTH).to_i64())
+    vm.arr_set(s, SIO_STR, NIL)
+    vm.arr_set(s, SIO_MODE, int((vm.sio_mode(s) & ~M_BOTH).to_i64()))
     vm.st[a.at]
 }
 /// Share the string and the position of another StringIO.
@@ -149,12 +149,12 @@ fn sio_string(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm
 /// rb: StringIO#string=/1
 fn sio_set_string(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let s = vm.sio(vm.st[a.at])?
-    vm.arrs[s].v[SIO_MODE] = int((vm.sio_mode(s) & ~M_BOTH).to_i64())
+    vm.arr_set(s, SIO_MODE, int((vm.sio_mode(s) & ~M_BOTH).to_i64()))
     let text = vm.want_str(vm.st[a.at + 1])?
-    vm.arrs[s].v[SIO_MODE] = int(if vm.strs[slot(text)].frozen { M_READ } else { M_BOTH }.to_i64())
-    vm.arrs[s].v[SIO_POS] = int(0)
-    vm.arrs[s].v[SIO_LINE] = int(0)
-    vm.arrs[s].v[SIO_STR] = text
+    vm.arr_set(s, SIO_MODE, int(if vm.strs[slot(text)].frozen { M_READ } else { M_BOTH }.to_i64()))
+    vm.arr_set(s, SIO_POS, int(0))
+    vm.arr_set(s, SIO_LINE, int(0))
+    vm.arr_set(s, SIO_STR, text)
     text
 }
 /// rb: StringIO#close/0
@@ -202,7 +202,7 @@ fn sio_set_sync(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let _ = 
 /// rb: StringIO#binmode/0
 fn sio_binmode(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let s = vm.sio(vm.st[a.at])?
-    vm.arrs[s].v[SIO_ENC] = int(0)
+    vm.arr_set(s, SIO_ENC, int(0))
     if vm.sio_may(vm.st[a.at], s, M_WRITE) { vm.sio_mark(s, BINARY)? }
     vm.st[a.at]
 }
@@ -230,7 +230,7 @@ fn sio_set_encoding(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let m = vm.io_mode(how, NIL, NIL)?
         e = if m.cv.enc2 >= 0 { m.cv.enc2.to_i64() } else { -1 }
     }
-    vm.arrs[s].v[SIO_ENC] = int(e)
+    vm.arr_set(s, SIO_ENC, int(e))
     if vm.sio_may(vm.st[a.at], s, M_WRITE) { vm.sio_mark(s, if e < 0 { BINARY } else { e.to_u8() })? }
     vm.st[a.at]
 }
@@ -249,7 +249,7 @@ fn sio_set_lineno(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let s = vm.sio(vm.st[a.at])?
     let n = vm.want_int(vm.st[a.at + 1])?
     let n = vm.num(n)
-    vm.arrs[s].v[SIO_LINE] = n
+    vm.arr_set(s, SIO_LINE, n)
     vm.st[a.at + 1]
 }
 /// rb: StringIO#pos/0 StringIO#tell/0
@@ -263,7 +263,7 @@ fn sio_set_pos(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.st[a.at + 1]
 }
 /// rb: StringIO#rewind/0
-fn sio_rewind(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.sio(vm.st[a.at])?; vm.arrs[s].v[SIO_POS] = int(0); vm.arrs[s].v[SIO_LINE] = int(0); int(0) }
+fn sio_rewind(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let s = vm.sio(vm.st[a.at])?; vm.arr_set(s, SIO_POS, int(0)); vm.arr_set(s, SIO_LINE, int(0)); int(0) }
 /// rb: StringIO#seek/-1
 fn sio_seek(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let s = vm.sio(vm.st[a.at])?
@@ -431,7 +431,7 @@ fn Vm.sio_line(mut vm: Vm, s: u64, cut: Cut) -> u64 needs { Os } fails { Rb } {
     vm.sio_to(s, next)
     let n = vm.want_int(vm.arrs[s].v[SIO_LINE])?
     let n = vm.num(if n == 9223372036854775807 { -9223372036854775808 } else { n + 1 })
-    vm.arrs[s].v[SIO_LINE] = n
+    vm.arr_set(s, SIO_LINE, n)
     vm.sio_part(s, from, to, e)
 }
 /// rb: StringIO#gets/-1
@@ -542,7 +542,7 @@ fn Vm.sio_back(mut vm: Vm, s: u64, b: [u8]) needs { Os } fails { Rb } {
         let made = b.to_vec()
         if pos < len { made.push_bytes(vm.strs[slot(v)].b[pos..len]) }
         vm.strs[slot(v)].b = move made
-        vm.arrs[s].v[SIO_POS] = int(0)
+        vm.arr_set(s, SIO_POS, int(0))
         return
     }
     if pos > len { vm.sio_resize(v, pos)? }

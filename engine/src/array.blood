@@ -126,18 +126,6 @@ fn Vm.arr_part(mut vm: Vm, v: u64, from: u64, n: u64) -> u64 {
 }
 
 /// Take `n` items out at `from` and put `put` in their place.
-fn splice(mut v: Vec<u64>, from: u64, n: u64, put: Vec<u64>) {
-    let old = v.len()
-    let more = put.len()
-    if more > n {
-        v.reserve(more - n)
-        for _ in 0..more - n { v.push(NIL) }
-    }
-    if more != n && from + n < old { v.copy_within(from + more, from + n, old - from - n) }
-    if more < n { v.truncate(old + more - n) }
-    for i in 0..more { v[from + i] = put[i] }
-}
-
 /// `list[from, n] = put`, with the array grown to reach `from`.
 fn Vm.arr_splice(mut vm: Vm, v: u64, from: i64, n: i64, put: Vec<u64>) needs { Os } fails { Rb } {
     let s = slot(v)
@@ -147,9 +135,9 @@ fn Vm.arr_splice(mut vm: Vm, v: u64, from: i64, n: i64, put: Vec<u64>) needs { O
     if at < 0 { vm.raise("IndexError", "index $from too small for array; minimum: ${if size == 0 { "0" } else { "-$size" }}")? }
     if at > ARY_MAX - put.len().to_i64() { vm.raise("IndexError", "index $at too big")? }
     vm.room(at)?
-    while vm.count_of(v) < at { vm.arrs[s].v.push(NIL) }
+    while vm.count_of(v) < at { vm.arr_push(s, NIL) }
     let gone = std.num.min(n, vm.count_of(v) - at)
-    splice(mut vm.arrs[s].v, at.to_u64(), gone.to_u64(), put)
+    vm.arr_splice_vec(s, at.to_u64(), gone.to_u64(), put)
 }
 
 fn Vm.arr_store(mut vm: Vm, v: u64, i: i64, x: u64) needs { Os } fails { Rb } {
@@ -160,9 +148,9 @@ fn Vm.arr_store(mut vm: Vm, v: u64, i: i64, x: u64) needs { Os } fails { Rb } {
     if at >= n {
         if at >= ARY_MAX { vm.raise("IndexError", "index $at too big")? }
         vm.room(at)?
-        while vm.count_of(v) < at { vm.arrs[s].v.push(NIL) }
-        vm.arrs[s].v.push(x)
-    } else { vm.arrs[s].v[at.to_u64()] = x }
+        while vm.count_of(v) < at { vm.arr_push(s, NIL) }
+        vm.arr_push(s, x)
+    } else { vm.arr_set(s, at.to_u64(), x) }
 }
 
 /// Begin, end and whether the end is left out, for a range or an object that acts as one.
@@ -229,7 +217,7 @@ fn arr_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let size = vm.st[a.at + 1]
     if a.n == 1 && !is_int(size) {
         let from = vm.check_array(size)?
-        if from != NIL { let c = vm.arrs[slot(from)].v.clone(); vm.arr_writable(me)?; vm.arrs[slot(me)].v = move c; return me }
+        if from != NIL { let c = vm.arrs[slot(from)].v.clone(); vm.arr_writable(me)?; vm.arr_set_vec(slot(me), move c); return me }
     }
     let n = vm.want_int(size)?
     if n < 0 { vm.raise("ArgumentError", "negative array size")? }
@@ -241,7 +229,8 @@ fn arr_init(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         return vm.go_on(Args { at: a.at, n: 1, blk: a.blk }, "__make")?
     }
     vm.room(n)?
-    vm.arrs[slot(me)].v = Vec.filled<u64>(n.to_u64(), if a.n == 2 { vm.st[a.at + 2] } else { NIL })
+    let filled = Vec.filled<u64>(n.to_u64(), if a.n == 2 { vm.st[a.at + 2] } else { NIL })
+    vm.arr_set_vec(slot(me), move filled)
     me
 }
 /// rb: Array#replace/1 -Array#initialize_copy/1
@@ -251,7 +240,7 @@ fn arr_replace(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let o = vm.want_array(vm.st[a.at + 1])?
     if o == v { return v }
     let c = vm.arrs[slot(o)].v.clone()
-    vm.arrs[slot(v)].v = move c
+    vm.arr_set_vec(slot(v), move c)
     v
 }
 /// rb: Array#to_a/0
@@ -427,14 +416,14 @@ fn Vm.as_items(mut vm: Vm, x: u64) -> Vec<u64> needs { Os } fails { Rb } {
 fn arr_push(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
     vm.arr_writable(v)?
-    for i in 0..a.n { vm.arrs[slot(v)].v.push(vm.st[a.at + 1 + i]) }
+    for i in 0..a.n { vm.arr_push(slot(v), vm.st[a.at + 1 + i]) }
     v
 }
 /// rb: Array#<</1
 fn arr_append(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
     vm.arr_writable(v)?
-    vm.arrs[slot(v)].v.push(vm.st[a.at + 1])
+    vm.arr_push(slot(v), vm.st[a.at + 1])
     v
 }
 /// rb: Array#pop/-1
@@ -473,7 +462,7 @@ fn arr_unshift(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
     vm.arr_writable(v)?
     let put: Vec<u64> = vm.st[a.at + 1..a.at + 1 + a.n].to_vec()
-    splice(mut vm.arrs[slot(v)].v, 0, 0, put)
+    vm.arr_splice_vec(slot(v), 0, 0, put)
     v
 }
 /// rb: Array#insert/-2
@@ -494,11 +483,11 @@ fn arr_concat(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.arr_writable(v)?
     let more: Vec<u64> = []
     for i in 0..a.n { let o = vm.want_array(vm.st[a.at + 1 + i])?; more.append_copy(vm.arrs[slot(o)].v) }
-    vm.arrs[slot(v)].v.append_copy(more)
+    vm.arr_append(slot(v), more)
     v
 }
 /// rb: Array#clear/0
-fn arr_clear(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = vm.st[a.at]; vm.arr_writable(v)?; vm.arrs[slot(v)].v = []; v }
+fn arr_clear(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let v = vm.st[a.at]; vm.arr_writable(v)?; vm.arr_clear_vec(slot(v)); v }
 /// rb: Array#delete_at/1
 fn arr_delete_at(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.arr_writable(vm.st[a.at])?
@@ -510,7 +499,7 @@ fn Vm.arr_remove(mut vm: Vm, v: u64, i: i64) -> u64 {
     let at = if i < 0 { i + n } else { i }
     if at < 0 || at >= n { return NIL }
     let r = vm.arrs[slot(v)].v[at.to_u64()]
-    splice(mut vm.arrs[slot(v)].v, at.to_u64(), 1, [])
+    vm.arr_splice_vec(slot(v), at.to_u64(), 1, [])
     r
 }
 /// rb: Array#delete/1
@@ -525,7 +514,7 @@ fn arr_delete(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let e = vm.arrs[s].v[i]
         i = i + 1
         if vm.eq(e, x)? { found = e; vm.hold_on(e); continue }
-        if i - 1 != to { vm.arr_writable(me)?; if to < vm.arrs[s].v.len() { vm.arrs[s].v[to] = e } }
+        if i - 1 != to { vm.arr_writable(me)?; if to < vm.arrs[s].v.len() { vm.arr_set(s, to, e) } }
         to = to + 1
     }
     if found == UNDEF { return if a.blk == NIL { NIL } else { vm.end_in_block(a, x)? } }
@@ -555,7 +544,7 @@ fn arr_cut(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         n = std.num.min(n, size - from)
     }
     let r = vm.arr_part(me, from.to_u64(), n.to_u64())
-    splice(mut vm.arrs[slot(me)].v, from.to_u64(), n.to_u64(), [])
+    vm.arr_splice_vec(slot(me), from.to_u64(), n.to_u64(), [])
     r
 }
 /// rb: Array#fill/-1
@@ -581,7 +570,7 @@ fn arr_fill(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if n < 0 { return me }
     if from >= ARY_MAX || n > ARY_MAX - from { vm.raise("ArgumentError", "argument too big")? }
     vm.room(from + n)?
-    while vm.count_of(me) < from + n { vm.arrs[s].v.push(NIL) }
+    while vm.count_of(me) < from + n { vm.arr_push(s, NIL) }
     if a.blk != NIL {
         vm.st.truncate(a.at + 1)
         vm.push(int(from))
@@ -589,7 +578,7 @@ fn arr_fill(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         return vm.go_on(Args { at: a.at, n: 2, blk: a.blk }, "__fill")?
     }
     let x = vm.st[a.at + 1]
-    for i in from.to_u64()..(from + n).to_u64() { vm.arrs[s].v[i] = x }
+    for i in from.to_u64()..(from + n).to_u64() { vm.arr_set(s, i, x) }
     me
 }
 /// Drop everything from one place up to another: what a block did not keep.
@@ -600,7 +589,7 @@ fn arr_close(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let from = std.num.min(to_int(vm.st[a.at + 2]).to_u64(), vm.arrs[slot(me)].v.len())
     if to >= from { return FALSE }
     vm.arr_writable(me)?
-    splice(mut vm.arrs[slot(me)].v, to, from - to, [])
+    vm.arr_splice_vec(slot(me), to, from - to, [])
     TRUE
 }
 /// Put an item where a kept one belongs, if the array still reaches that far.
@@ -609,7 +598,7 @@ fn arr_put_at(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.arr_writable(vm.st[a.at])?
     let s = slot(vm.st[a.at])
     let i = to_int(vm.st[a.at + 1]).to_u64()
-    if i < vm.arrs[s].v.len() { vm.arrs[s].v[i] = vm.st[a.at + 2] }
+    if i < vm.arrs[s].v.len() { vm.arr_set(s, i, vm.st[a.at + 2]) }
     NIL
 }
 /// rb: Array#__check/0
@@ -930,7 +919,7 @@ fn Vm.sort_array(mut vm: Vm, v: u64, p: u64) needs { Os } fails { Rb } {
     if p != NIL || keys.len() < 100000 { vm.hold_all(keys) }
     vm.sort_in(mut keys, mut [], p)?
     vm.arr_writable(v)?
-    vm.arrs[slot(v)].v = move keys
+    vm.arr_set_vec(slot(v), move keys)
 }
 /// The items in the order of the keys given.
 /// rb: Array#__sort_by/1
@@ -1169,7 +1158,7 @@ fn Vm.common(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } fails { Rb } {
     if vm.arrs[slot(x)].v.len() <= FEW && vm.arrs[slot(y)].v.len() <= FEW {
         while i < vm.arrs[slot(x)].v.len() {
             let e = vm.arrs[slot(x)].v[i]
-            if vm.holds(y, e)? && !vm.holds(out, e)? { vm.arrs[slot(out)].v.push(e) }
+            if vm.holds(y, e)? && !vm.holds(out, e)? { vm.arr_push(slot(out), e) }
             i = i + 1
         }
         return out
@@ -1178,7 +1167,7 @@ fn Vm.common(mut vm: Vm, x: u64, y: u64) -> u64 needs { Os } fails { Rb } {
     vm.index_items(h, y)?
     while i < vm.arrs[slot(x)].v.len() {
         let e = vm.arrs[slot(x)].v[i]
-        if vm.hash_del(h, e)? != UNDEF { vm.arrs[slot(out)].v.push(e) }
+        if vm.hash_del(h, e)? != UNDEF { vm.arr_push(slot(out), e) }
         i = i + 1
     }
     out
@@ -1218,7 +1207,7 @@ fn Vm.distinct(mut vm: Vm, lists: Vec<u64>, hashed: bool) -> u64 needs { Os } fa
         let out = vm.arr_new([])
         for l in lists {
             let i: u64 = 0
-            while i < vm.arrs[slot(l)].v.len() { let x = vm.arrs[slot(l)].v[i]; if !(if hashed { vm.holds_as_key(out, x)? } else { vm.holds(out, x)? }) { vm.arrs[slot(out)].v.push(x) }; i = i + 1 }
+            while i < vm.arrs[slot(l)].v.len() { let x = vm.arrs[slot(l)].v[i]; if !(if hashed { vm.holds_as_key(out, x)? } else { vm.holds(out, x)? }) { vm.arr_push(slot(out), x) }; i = i + 1 }
         }
         return out
     }
@@ -1245,7 +1234,7 @@ fn arr_uniq_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if vm.count_of(r) == vm.count_of(me) { return NIL }
     vm.arr_writable(me)?
     let c = std.mem.take(mut vm.arrs[slot(r)].v)
-    vm.arrs[slot(me)].v = move c
+    vm.arr_set_vec(slot(me), move c)
     me
 }
 /// rb: Array#compact/0
@@ -1310,7 +1299,7 @@ fn arr_flatten_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.arr_writable(v)?
     let depth = vm.flat_depth(a)?
     if depth == 0 { return NIL }
-    if vm.flat(v, depth)? is .Some(out) { vm.arr_writable(v)?; vm.arrs[slot(v)].v = out.clone(); return v }
+    if vm.flat(v, depth)? is .Some(out) { vm.arr_writable(v)?; let oc = out.clone(); vm.arr_set_vec(slot(v), move oc); return v }
     NIL
 }
 /// rb: Array#transpose/0
@@ -1479,10 +1468,10 @@ fn arr_sum_step(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let st = slot(vm.st[a.at])
     let s = Sum { total: vm.arrs[st].v[0], lost: vm.to_f(vm.arrs[st].v[1]), float: truthy(vm.arrs[st].v[2]), exact: truthy(vm.arrs[st].v[3]), loose: vm.arrs[st].v[3] == NIL }
     vm.sum_step(mut s, vm.st[a.at + 1])?
-    vm.arrs[st].v[0] = s.total
-    if s.float { vm.arrs[st].v[1] = vm.float(s.lost) }
-    vm.arrs[st].v[2] = of_bool(s.float)
-    if !s.loose { vm.arrs[st].v[3] = of_bool(s.exact) }
+    vm.arr_set(st, 0, s.total)
+    if s.float { let fl = vm.float(s.lost); vm.arr_set(st, 1, fl) }
+    vm.arr_set(st, 2, of_bool(s.float))
+    if !s.loose { vm.arr_set(st, 3, of_bool(s.exact)) }
     NIL
 }
 /// rb: Array#__sum_end/0

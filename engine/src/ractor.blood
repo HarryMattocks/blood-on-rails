@@ -62,13 +62,12 @@ fn ractor_isolate(mut vm: Vm, a: Args) -> u64 {
         let d = (vm.envs[from].serial, vm.envs[from].home, vm.envs[from].me, vm.envs[from].meth, vm.envs[from].cref, vm.envs[from].iseq)
         let new = vm.env_new(d.5, up, NIL, d.0, d.1, d.2, d.3, d.4)
         let v = vm.envs[from].v.clone()
-        vm.envs[slot(new)].v = move v
+        vm.env_set_vec(slot(new), move v)
         vm.envs[slot(new)].kept = true
         vm.hold(new)
         up = new
     }
-    vm.prcs[slot(p)].env = up
-    vm.wb(K_PROC, slot(p), up)
+    vm.prc_set_env(slot(p), up)
     let mark = vm.intern("@__shareable")
     vm.iv_put(p, mark, TRUE)
     p
@@ -82,9 +81,9 @@ fn ractor_moved(mut vm: Vm, a: Args) -> u64 {
     let v = vm.st[a.at + 1]
     let c = vm.class_named("Ractor::MovedObject")
     match kind(v) {
-        K_OBJECT => { vm.objs[slot(v)].cls = c; vm.objs[slot(v)].iv = [] },
+        K_OBJECT => { vm.objs[slot(v)].cls = c; vm.obj_iv_clear(slot(v)) },
         K_STR => { vm.strs[slot(v)].cls = c; vm.strs[slot(v)].b = [] },
-        K_ARRAY => { vm.arrs[slot(v)].cls = c; vm.arrs[slot(v)].v = [] },
+        K_ARRAY => { vm.arrs[slot(v)].cls = c; vm.arr_clear_vec(slot(v)) },
         K_HASH => { vm.hshs[slot(v)].cls = c },
         K_REGEXP => { vm.regs[slot(v)].cls = c },
         K_RANGE => { vm.rngs[slot(v)].cls = c },

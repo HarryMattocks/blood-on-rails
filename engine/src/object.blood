@@ -449,8 +449,8 @@ fn Vm.shallow(mut vm: Vm, v: u64) -> u64 {
             if c != vm.c.hash { vm.hshs[slot(r)].cls = c }
             let preset = vm.hshs[slot(v)].preset
             let maker = vm.hshs[slot(v)].maker
-            vm.hshs[slot(r)].preset = preset
-            vm.hshs[slot(r)].maker = maker
+            vm.hsh_set_preset(slot(r), preset)
+            vm.hsh_set_maker(slot(r), maker)
             vm.copy_ivars(v, r)
             r
         },
@@ -472,7 +472,7 @@ fn Vm.copy_object(mut vm: Vm, v: u64, cls: u32) -> u64 {
     let r = vm.obj_new(cls)
     let from = vm.objs[slot(v)].cls
     let iv = vm.objs[slot(v)].iv.clone()
-    if from == cls { vm.objs[slot(r)].iv = move iv; return r }
+    if from == cls { vm.obj_iv_set_vec(slot(r), move iv); return r }
     // A singleton's shape can hold more than its class's, so copy those by name.
     let si = vm.classes[from.to_u64()].shape_i
     if si != 0 {
@@ -570,7 +570,7 @@ fn obj_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let fill = vm.intern("initialize_copy")
         if vm.find_cached(vm.class_of(v), fill) >= vm.fast.boot {
             match kind(r) {
-                K_ARRAY => { vm.arrs[slot(r)].v = [] },
+                K_ARRAY => { vm.arr_clear_vec(slot(r)) },
                 K_STR => { vm.str_writable(slot(r))?; vm.strs[slot(r)].b = [] },
                 _ => { let c = vm.hshs[slot(r)].cls; r = vm.hash_new(); vm.hshs[slot(r)].cls = c; vm.copy_ivars(v, r) },
             }
@@ -792,12 +792,12 @@ fn obj_single_methods(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         let more: Vec<u32> = []
         let own = vm.real_class(v)
         for m in vm.classes[c].mro { if m.to_u64() == c { continue }; if !vm.classes[m.to_u64()].module || vm.classes[own.to_u64()].mro.contains(m) { break }; more.push(m) }
-        for m in more { let r = vm.names_in(m.to_u64(), false, 4); for x in vm.arrs[slot(r)].v.clone() { if !vm.arrs[slot(out)].v.contains(x) { vm.arrs[slot(out)].v.push(x) } } }
+        for m in more { let r = vm.names_in(m.to_u64(), false, 4); for x in vm.arrs[slot(r)].v.clone() { if !vm.arrs[slot(out)].v.contains(x) { vm.arr_push(slot(out), x) } } }
         if kind(v) == K_CLASS {
             let up = vm.classes[slot(v)].up
             while up != 0 {
                 let meta = vm.classes[up.to_u64()].meta
-                if meta != 0 && up != vm.c.object && up != vm.c.basic { let r = vm.names_in(meta.to_u64(), false, 4); for x in vm.arrs[slot(r)].v.clone() { if !vm.arrs[slot(out)].v.contains(x) { vm.arrs[slot(out)].v.push(x) } } }
+                if meta != 0 && up != vm.c.object && up != vm.c.basic { let r = vm.names_in(meta.to_u64(), false, 4); for x in vm.arrs[slot(r)].v.clone() { if !vm.arrs[slot(out)].v.contains(x) { vm.arr_push(slot(out), x) } } }
                 up = vm.classes[up.to_u64()].up
             }
         }
@@ -1724,7 +1724,7 @@ pub fn Vm.last_match(vm: Vm) -> u64 {
 }
 pub fn Vm.set_match(mut vm: Vm, m: u64) {
     let e = vm.match_env_mut()
-    if vm.match_apart(e) { vm.strands.all[vm.strands.now.to_u64()].last = m } else { vm.envs[e].last = m; vm.wb(K_ENV, e, m) }
+    if vm.match_apart(e) { vm.strands.all[vm.strands.now.to_u64()].last = m } else { vm.env_set_last(e, m) }
 }
 
 /// Globals that count as defined whatever they hold.

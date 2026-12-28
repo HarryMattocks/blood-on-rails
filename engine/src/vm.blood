@@ -903,9 +903,7 @@ pub fn Vm.iv_put(mut vm: Vm, v: u64, name: u32, x: u64) {
                 vm.fast.shape_epoch = vm.fast.shape_epoch + 1
                 i
             }
-            while vm.objs[oi].iv.len() <= at { vm.objs[oi].iv.push(UNDEF) }
-            vm.objs[oi].iv[at] = x
-            vm.wb(K_OBJECT, oi, x)
+            vm.obj_iv_set(oi, at, x)
         },
         K_CLASS => { vm.class_iv_set(slot(v), name, x); vm.fast.civ_epoch = vm.fast.civ_epoch + 1 },
         _ => {

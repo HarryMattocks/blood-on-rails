@@ -188,7 +188,7 @@ fn arr_pack(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
                     let at: u64 = 0
                     if v != NIL { v = vm.want_str(v)?; vm.not_itself(v, buffer)?; at = c_str_mem(mut vm, v, 0)? }
                     if pointed == NIL { pointed = vm.arr_new([]) }
-                    vm.arrs[slot(pointed)].v.push(v)
+                    vm.arr_push(slot(pointed), v)
                     push_uint(mut out, at, 8, false)
                     n = n - 1
                 }

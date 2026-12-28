@@ -1609,7 +1609,7 @@ fn io_readlines(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let cut = vm.io_cut(f, cut)?
     if cut.limit == 0 { vm.raise("ArgumentError", "invalid limit: 0 for readlines")? }
     let out = vm.arr_new([])
-    while true { let s = vm.io_gets(f, cut)?; if s == NIL { break }; vm.arrs[slot(out)].v.push(s) }
+    while true { let s = vm.io_gets(f, cut)?; if s == NIL { break }; vm.arr_push(slot(out), s) }
     out
 }
 /// rb: IO#lineno/0
@@ -2142,7 +2142,7 @@ fn Vm.recast(mut vm: Vm, v: u64, to: u32) -> u32 {
         for k in vm.fast.class_shapes[si.to_u64() - 1].keys_view() { let x = vm.iv_get(v, k); if x != UNDEF { names.push((k, x)) }; i = i + 1 }
     }
     vm.objs[slot(v)].cls = to
-    vm.objs[slot(v)].iv = []
+    vm.obj_iv_clear(slot(v))
     for (k, x) in names { vm.iv_put(v, k, x) }
     to
 }
@@ -2586,7 +2586,7 @@ fn io_tty_flush(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 // ---------- globals ----------
 
 /// `$_` lives with the method's locals, as `$~` does.
-pub fn Vm.set_last_line(mut vm: Vm, s: u64) { let e = vm.match_env_mut(); if vm.match_apart(e) { vm.strands.all[vm.strands.now.to_u64()].line = s } else { vm.envs[e].line = s; vm.wb(K_ENV, e, s) } }
+pub fn Vm.set_last_line(mut vm: Vm, s: u64) { let e = vm.match_env_mut(); if vm.match_apart(e) { vm.strands.all[vm.strands.now.to_u64()].line = s } else { vm.env_set_line(e, s) } }
 pub fn Vm.last_line(vm: Vm) -> u64 { let e = vm.match_env(); if e == NONE { return NIL }; if vm.match_apart(e) { vm.strands.all[vm.strands.now.to_u64()].line } else { vm.envs[e].line } }
 /// rb: Kernel#__last_line/0
 fn k_last_line(mut vm: Vm, a: Args) -> u64 { vm.last_line() }

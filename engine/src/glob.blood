@@ -452,7 +452,7 @@ fn dir_glob(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         }
         let p = vm.strs[slot(pat)].b.clone()
         vm.glob_from(mut g, p, from, base != NIL, flags)?
-        for b in g.found { let s = vm.name_new(b.clone(), e)?; vm.arrs[slot(out)].v.push(s) }
+        for b in g.found { let s = vm.name_new(b.clone(), e)?; vm.arr_push(slot(out), s) }
     }
     out
 }

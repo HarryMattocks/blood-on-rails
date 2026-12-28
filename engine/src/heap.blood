@@ -155,6 +155,147 @@ pub fn Heap.new() -> Heap {
     if !vm.heap.is_old(vk, slot(val)) { vm.heap.rem_vals.push(val) }
 }
 
+// --- structural barriered stores ---
+// Every heap container field or element store goes through these helpers so the generational write barrier cannot be missed.
+
+@inline(always) pub fn Vm.arr_set(mut vm: Vm, ai: u64, idx: u64, val: u64) {
+    vm.arrs[ai].v[idx] = val
+    vm.wb(K_ARRAY, ai, val)
+}
+@inline(always) pub fn Vm.arr_push(mut vm: Vm, ai: u64, val: u64) {
+    vm.arrs[ai].v.push(val)
+    vm.wb(K_ARRAY, ai, val)
+}
+@inline pub fn Vm.arr_set_vec(mut vm: Vm, ai: u64, move v: Vec<u64>) {
+    vm.arrs[ai].v = move v
+    vm.wb_container(K_ARRAY, ai)
+}
+@inline pub fn Vm.arr_clear_vec(mut vm: Vm, ai: u64) {
+    vm.arrs[ai].v = []
+}
+@inline pub fn Vm.arr_append(mut vm: Vm, ai: u64, more: Vec<u64>) {
+    vm.arrs[ai].v.append_copy(more)
+    vm.wb_container(K_ARRAY, ai)
+}
+@inline pub fn Vm.arr_splice_vec(mut vm: Vm, ai: u64, from: u64, n: u64, put: Vec<u64>) {
+    let old = vm.arrs[ai].v.len()
+    let more = put.len()
+    if more > n {
+        vm.arrs[ai].v.reserve(more - n)
+        for _ in 0..more - n { vm.arrs[ai].v.push(NIL) }
+    }
+    if more != n && from + n < old { vm.arrs[ai].v.copy_within(from + more, from + n, old - from - n) }
+    if more < n { vm.arrs[ai].v.truncate(old + more - n) }
+    for i in 0..more { vm.arrs[ai].v[from + i] = put[i] }
+    if more > 0 { vm.wb_container(K_ARRAY, ai) }
+}
+@inline(always) pub fn Vm.arr_swap_at(mut vm: Vm, ai: u64, i: u64, j: u64) {
+    let x = vm.arrs[ai].v[i]
+    vm.arrs[ai].v[i] = vm.arrs[ai].v[j]
+    vm.arrs[ai].v[j] = x
+}
+
+@inline(always) pub fn Vm.hsh_set_val(mut vm: Vm, hi: u64, idx: u64, val: u64) {
+    vm.hshs[hi].vals[idx] = val
+    vm.wb(K_HASH, hi, val)
+}
+@inline(always) pub fn Vm.hsh_add(mut vm: Vm, hi: u64, k: u64, val: u64, code: u64) {
+    vm.hshs[hi].add(k, val, code)
+    vm.wb(K_HASH, hi, k)
+    vm.wb(K_HASH, hi, val)
+}
+@inline pub fn Vm.hsh_set_pairs(mut vm: Vm, hi: u64, move keys: Vec<u64>, move vals: Vec<u64>) {
+    vm.hshs[hi].keys = move keys
+    vm.hshs[hi].vals = move vals
+    vm.wb_container(K_HASH, hi)
+}
+@inline(always) pub fn Vm.hsh_set_preset(mut vm: Vm, hi: u64, val: u64) {
+    vm.hshs[hi].preset = val
+    vm.wb(K_HASH, hi, val)
+}
+@inline(always) pub fn Vm.hsh_set_maker(mut vm: Vm, hi: u64, val: u64) {
+    vm.hshs[hi].maker = val
+    vm.wb(K_HASH, hi, val)
+}
+
+@inline(always) pub fn Vm.obj_iv_set(mut vm: Vm, oi: u64, idx: u64, val: u64) {
+    if idx >= vm.objs[oi].iv.len() { while vm.objs[oi].iv.len() <= idx { vm.objs[oi].iv.push(UNDEF) } }
+    vm.objs[oi].iv[idx] = val
+    vm.wb(K_OBJECT, oi, val)
+}
+@inline pub fn Vm.obj_iv_set_vec(mut vm: Vm, oi: u64, move iv: Vec<u64>) {
+    vm.objs[oi].iv = move iv
+    vm.wb_container(K_OBJECT, oi)
+}
+@inline pub fn Vm.obj_iv_clear(mut vm: Vm, oi: u64) {
+    vm.objs[oi].iv = []
+}
+
+@inline(always) pub fn Vm.env_set(mut vm: Vm, ei: u64, idx: u64, val: u64) {
+    vm.envs[ei].v[idx] = val
+    vm.wb(K_ENV, ei, val)
+}
+@inline pub fn Vm.env_set_vec(mut vm: Vm, ei: u64, move v: Vec<u64>) {
+    vm.envs[ei].v = move v
+    vm.wb_container(K_ENV, ei)
+}
+@inline(always) pub fn Vm.env_set_up(mut vm: Vm, ei: u64, val: u64) {
+    vm.envs[ei].up = val
+    vm.wb(K_ENV, ei, val)
+}
+@inline(always) pub fn Vm.env_set_blk(mut vm: Vm, ei: u64, val: u64) {
+    vm.envs[ei].blk = val
+    vm.wb(K_ENV, ei, val)
+}
+@inline(always) pub fn Vm.env_set_me(mut vm: Vm, ei: u64, val: u64) {
+    vm.envs[ei].me = val
+    vm.wb(K_ENV, ei, val)
+}
+@inline(always) pub fn Vm.env_set_last(mut vm: Vm, ei: u64, val: u64) {
+    vm.envs[ei].last = val
+    vm.wb(K_ENV, ei, val)
+}
+@inline(always) pub fn Vm.env_set_line(mut vm: Vm, ei: u64, val: u64) {
+    vm.envs[ei].line = val
+    vm.wb(K_ENV, ei, val)
+}
+
+@inline(always) pub fn Vm.prc_set_env(mut vm: Vm, pi: u64, val: u64) {
+    vm.prcs[pi].env = val
+    vm.wb(K_PROC, pi, val)
+}
+@inline(always) pub fn Vm.prc_set_me(mut vm: Vm, pi: u64, val: u64) {
+    vm.prcs[pi].me = val
+    vm.wb(K_PROC, pi, val)
+}
+@inline(always) pub fn Vm.prc_set_val(mut vm: Vm, pi: u64, val: u64) {
+    vm.prcs[pi].val = val
+    vm.wb(K_PROC, pi, val)
+}
+@inline(always) pub fn Vm.rng_set(mut vm: Vm, ri: u64, a: u64, b: u64) {
+    vm.rngs[ri].a = a
+    vm.rngs[ri].b = b
+    vm.wb(K_RANGE, ri, a)
+    vm.wb(K_RANGE, ri, b)
+}
+@inline(always) pub fn Vm.mat_set_re(mut vm: Vm, mi: u64, val: u64) {
+    vm.mats[mi].re = val
+    vm.wb(K_MATCH, mi, val)
+}
+@inline(always) pub fn Vm.mat_set_str(mut vm: Vm, mi: u64, val: u64) {
+    vm.mats[mi].str = val
+    vm.wb(K_MATCH, mi, val)
+}
+@inline(always) pub fn Vm.reg_set_src(mut vm: Vm, ri: u64, val: u64) {
+    vm.regs[ri].src = val
+    vm.wb(K_REGEXP, ri, val)
+}
+@inline(always) pub fn Vm.mth_set_me(mut vm: Vm, mi: u64, val: u64) {
+    vm.mths[mi].me = val
+    vm.wb(K_METHOD, mi, val)
+}
+// --- end structural barriered stores ---
+
 /// Count something big as more than one object.
 @inline pub fn Heap.weigh(mut h: Heap, n: u64) { h.born = h.born + n; h.tally.bulk = h.tally.bulk + n }
 
