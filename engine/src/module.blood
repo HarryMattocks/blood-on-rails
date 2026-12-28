@@ -347,7 +347,7 @@ fn proc_r2k(mut vm: Vm, a: Args) -> u64 needs { Os } { let p = vm.prcs[slot(vm.s
 /// rb: UnboundMethod#__ruby2_keywords/1
 fn meth_r2k(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let d = vm.methods[vm.mths[slot(vm.st[a.at])].meth.to_u64()]
-    if cls_val(d.owner) != vm.st[a.at + 1] { return int(2) }
+    if cls_val(if d.seat != 0 { d.seat } else { d.owner }) != vm.st[a.at + 1] { return int(2) }
     int(match d.how { .Code => vm.carry_keywords(d.a), .Proc => if vm.prcs[slot(d.val)].native != 0 { 3 } else { vm.carry_keywords(vm.prcs[slot(d.val)].iseq) }, _ => 3 })
 }
 /// Whether a hash is keywords on their way through `*args`.

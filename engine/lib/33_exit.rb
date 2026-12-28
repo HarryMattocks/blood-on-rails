@@ -48,7 +48,8 @@ module Kernel
       signal = its_signal || signal
     end
     Thread.current.__over
-    (Thread.list - [Thread.current]).each(&:kill).each { |t| t.join rescue nil }
+    others = Thread.list.reject { |t| t.equal?(Thread.current) }
+    others.each(&:kill).each { |t| t.join rescue nil }
     error.__print if says
     [status || 0, signal]
   end

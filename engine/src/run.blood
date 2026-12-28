@@ -184,6 +184,7 @@ pub fn Vm.env_new(mut vm: Vm, s: u32, up: u64, blk: u64, serial: u64, home: u64,
         vm.envs[i].last = NIL
         vm.envs[i].line = NIL
         vm.envs[i].kept = false
+        vm.envs[i].lambda = false
         vm.envs[i].freed = false
         vm.envs[i].iseq = s
         if !vm.envs[i].in_gen {
@@ -263,7 +264,7 @@ fn Vm.bind(mut vm: Vm, s: u32, e: u64, first: u64, argc: u64, kw: u64, blk: u64,
         args.push(h)
     }
     // A block given one array spreads it over its parameters.
-    if lenient && args.len() == 1 && (lead + posts > 1 || nopt > 0 && lead + posts + nopt > 1 || (lead + posts > 0 || nopt > 0) && rest != 0 || lead == 1 && vm.iseqs[si].flags & 1 == 0 && takes_kw == false) {
+    if lenient && kw == UNDEF && args.len() == 1 && (lead + posts > 1 || nopt > 0 && lead + posts + nopt > 1 || (lead + posts > 0 || nopt > 0) && rest != 0 || lead == 1 && vm.iseqs[si].flags & 1 == 0 && takes_kw == false) {
         // Its to_ary may run while only this function knows the scope.
         vm.hold_on(e)
         let a = vm.check_array(args[0])?
@@ -676,6 +677,7 @@ pub fn Vm.enter_proc(mut vm: Vm, p: u64, me: u64, m: u32, at: u64, first: u64, a
     let meth = if m == 0 { d.meth } else { m }
     let scope = if cref == 0 { d.cref } else { cref }
     let e = vm.env_new(s, d.env, blk, serial, home, self_, meth, scope)
+    vm.envs[slot(e)].lambda = d.lambda
     let pc = vm.bind(s, e, first, argc, kw, blk, !lambda || packed)?
     vm.st.truncate(at)
     if vm.frames.len() > vm.fast.deep { vm.raise("SystemStackError", "stack level too deep")? }
@@ -709,6 +711,12 @@ fn Vm.reach(mut vm: Vm, m: u32, vis: u8, hidden: bool, cls: u32, mid: u32, at: u
         return
     }
     let args = vm.st[at + 1..at + 1 + argc].to_vec()
+    if mid == vm.n.method_missing && m == 0 {
+        // Nobody has even that: what it was called with says what is missing.
+        if argc == 0 { vm.raise("ArgumentError", "no method name given")? }
+        let named = vm.want_name(args[0])?
+        let _ = vm.no_method(vm.st[at], named, vis, false, args[1..args.len()])?
+    }
     vm.fast.missing_how = vm.fast.missing
     let _ = vm.no_method(vm.st[at], mid, vis, false, args)?
 }
@@ -735,7 +743,7 @@ pub fn Vm.no_method(mut vm: Vm, me: u64, mid: u32, vis: u8, bare: bool, args: [u
     if !bare && own { let at_private = vm.intern("@__private"); vm.iv_put(e, at_private, TRUE) }
     let fi = vm.frames.len()
     while fi > 0 && vm.iseqs[vm.frames[fi - 1].iseq.to_u64()].own { fi = fi - 1 }
-    if fi > 0 { let at_locals = vm.intern("@__locals"); let fe = vm.ensure_env(fi - 1); let list = vm.locals_from(fe); vm.iv_put(e, at_locals, list) }
+    if fi > 0 { let at_locals = vm.intern("@__locals"); let list = vm.locals_of(fi - 1); vm.iv_put(e, at_locals, list) }
     vm.raise_value(e)?
 }
 
@@ -888,6 +896,7 @@ fn Vm.throw_op(mut vm: Vm, state: u32, val: u64) needs { Os } fails { Rb } {
                 while e != NIL {
                     let live = vm.frame_of(vm.envs[slot(e)].serial)
                     if live is .Some(x) { if x.flags & F_LAMBDA != 0 { target = x.serial; break } }
+                    else if vm.envs[slot(e)].lambda { target = vm.envs[slot(e)].serial; break }
                     e = vm.envs[slot(e)].up
                 }
             }
@@ -1118,6 +1127,7 @@ pub fn Vm.to_block(mut vm: Vm, b: u64) -> u64 needs { Os } fails { Rb } {
         return made
     }
     if kind(b) == K_METHOD {
+        if !vm.mths[slot(b)].bound { vm.raise("TypeError", "wrong argument type UnboundMethod (expected Proc)")? }
         return vm.prc_put(Prc { iseq: 0, env: NIL, me: NIL, lambda: true, meth: 0, cref: 0, native: 2, val: b, cls: 0 })
     }
     let m = vm.find_here(vm.class_of(b), vm.n.to_proc)

@@ -139,6 +139,7 @@ class Proc
 
   def inspect
     text = Kernel.instance_method(:to_s).bind_call(self).delete_suffix(">")
+    text = text.sub(/\A#<.*(?=:0x\h+\z)/m) { "#<#{self.class}" } unless instance_of?(Proc)
     if (name = __symbol)
       text << "(&#{name.inspect})"
     elsif (where = __source_location)

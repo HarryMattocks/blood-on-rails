@@ -145,11 +145,10 @@ class Module
     raise FrozenError.__new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
 
     [name, *names].each do |name|
-      shown = name.to_s.dup.force_encoding(Encoding::UTF_8)
       case instance_method(name).__ruby2_keywords(self)
-      when 1 then __rb_warn("Skipping set of ruby2_keywords flag for #{shown} (method accepts keywords or post arguments or method does not accept argument splat)")
-      when 2 then raise NameError.__new("method `#{name}' is not defined in #{self}", name.to_sym, receiver: self)
-      when 3 then __rb_warn("Skipping set of ruby2_keywords flag for #{shown} (method not defined in Ruby)")
+      when 1 then __rb_warn("Skipping set of ruby2_keywords flag for #{name.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)} (method accepts keywords or post arguments or method does not accept argument splat)")
+      when 2 then __rb_warn("Skipping set of ruby2_keywords flag for #{name.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)} (can only set in method defining module)")
+      when 3 then __rb_warn("Skipping set of ruby2_keywords flag for #{name.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)} (method not defined in Ruby)")
       end
     end
     nil

@@ -514,8 +514,9 @@ fn Vm.binding_new(mut vm: Vm, env: u64, me: u64, meth: u32, cref: u32, code: u32
 }
 
 /// rb: -Kernel#binding/0
-fn k_binding(mut vm: Vm, a: Args) -> u64 {
+fn k_binding(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let fi = vm.frames.len() - 1
+    if vm.in_engine(vm.frames[fi].iseq) { vm.raise("RuntimeError", "Cannot create Binding object for non-Ruby caller")? }
     let fe = vm.ensure_env(fi)
     let f = vm.frames[fi]
     vm.binding_new(fe, f.me, f.meth, f.cref, f.iseq, vm.line_of(f.iseq, f.pc).to_i32().to_i64(), f.vis)
@@ -535,8 +536,9 @@ fn proc_binding(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 
 /// rb: Binding#clone/0
-fn binding_clone(mut vm: Vm, a: Args) -> u64 {
+fn binding_clone(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let e = binding_dup(mut vm, a)
+    vm.copy_single(vm.st[a.at], e)?
     if vm.is_frozen(vm.st[a.at]) { vm.frozen.insert(e, true) }
     e
 }
@@ -546,6 +548,7 @@ fn binding_dup(mut vm: Vm, a: Args) -> u64 {
     let e = vm.env_new(NO_NAMES, vm.envs[b].up, NIL, 0, 0, vm.envs[b].me, vm.envs[b].meth, vm.envs[b].cref)
     vm.envs[slot(e)].kept = true
     vm.envs[slot(e)].v = vm.envs[b].v.clone()
+    vm.copy_ivars(vm.st[a.at], e)
     e
 }
 
@@ -587,19 +590,28 @@ fn local_name(b: [u8]) -> bool {
 
 pub fn Vm.locals_from(mut vm: Vm, env: u64) -> u64 {
     let out: Vec<u64> = []
+    vm.locals_up(mut out, env)
+    vm.arr_new(move out)
+}
+fn Vm.locals_up(mut vm: Vm, mut out: Vec<u64>, env: u64) {
     let e = env
-    while e != NIL {
-        let s = vm.envs[slot(e)].iseq
-        if s != NO_NAMES {
-            for i in 0..vm.iseqs[s.to_u64()].names.len() {
-                let n = vm.iseqs[s.to_u64()].names[i]
-                if n == 0 || !local_name(vm.im.text(n - 1)) { continue }
-                let v = sym(vm.sym_text(n - 1))
-                if !out.contains(v) { out.push(v) }
-            }
-        }
-        e = vm.envs[slot(e)].up
+    while e != NIL { vm.locals_in(mut out, vm.envs[slot(e)].iseq); e = vm.envs[slot(e)].up }
+}
+fn Vm.locals_in(mut vm: Vm, mut out: Vec<u64>, s: u32) {
+    if s == NO_NAMES { return }
+    for i in 0..vm.iseqs[s.to_u64()].names.len() {
+        let n = vm.iseqs[s.to_u64()].names[i]
+        if n == 0 || !local_name(vm.im.text(n - 1)) { continue }
+        let v = sym(vm.sym_text(n - 1))
+        if !out.contains(v) { out.push(v) }
     }
+}
+/// The same for a frame, which keeps its variables where they are: the code that runs it may not look again.
+pub fn Vm.locals_of(mut vm: Vm, fi: u64) -> u64 {
+    let f = vm.frames[fi]
+    let out: Vec<u64> = []
+    vm.locals_in(mut out, f.iseq)
+    vm.locals_up(mut out, if f.env != NIL { vm.envs[slot(f.env)].up } else { f.up })
     vm.arr_new(move out)
 }
 
@@ -749,6 +761,13 @@ fn Vm.outer_env(vm: Vm, env: u64) -> u64 {
 }
 pub fn Vm.flip_put(mut vm: Vm, env: u64, key: u32, v: u64) {
     let e = vm.outer_env(env)
+    if vm.match_apart(slot(e)) {
+        // What a thread or fiber runs has its own, as it has its own `$~`.
+        let s = vm.strands.now.to_u64()
+        for i in 0..vm.strands.all[s].flips.len() { if vm.strands.all[s].flips[i].0 == key { vm.strands.all[s].flips[i] = (key, truthy(v)); return } }
+        vm.strands.all[s].flips.push((key, truthy(v)))
+        return
+    }
     vm.envs[slot(e)].kept = true
     vm.iv_put(e, key, v)
 }
@@ -756,7 +775,12 @@ pub fn Vm.flip_get(vm: Vm, key: u32) -> u64 {
     let f = vm.frames[vm.frames.len() - 1]
     let e = if f.env != NIL { f.env } else { f.up }
     if e == NIL { return UNDEF }
-    vm.iv_get(vm.outer_env(e), key)
+    let outer = vm.outer_env(e)
+    if vm.match_apart(slot(outer)) {
+        for (k, on) in vm.strands.all[vm.strands.now.to_u64()].flips { if k == key { return of_bool(on) } }
+        return UNDEF
+    }
+    vm.iv_get(outer, key)
 }
 
 /// `pattern === target` for `case`, `rescue` and patterns where refinements are in use: they and hidden methods count.

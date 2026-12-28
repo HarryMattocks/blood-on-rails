@@ -35,6 +35,8 @@ pub const R_NEW: u8 = 2
 pub struct Env { v: Vec<u64>, up: u64, blk: u64, serial: u64, home: u64, me: u64, meth: u32, cref: u32, last: u64,
     /// A block or binding holds this, so it outlives its frame.
     kept: bool,
+    /// They are those of a lambda.
+    lambda: bool = false,
     /// Generational GC tracking for LIFO `env_done` recycling without duplicate `young` or `free` entries.
     in_gen: bool = false,
     freed: bool = false,
@@ -642,12 +644,18 @@ pub fn Vm.relink(mut vm: Vm, id: u32) {
         K_MATCH => { let c = vm.mats[v >> 8].cls; if c == 0 { vm.c.matchdata } else { c } },
         K_FLOAT => vm.c.float,
         K_BIG => vm.c.integer,
-        K_METHOD => if vm.mths[v >> 8].bound { vm.c.method } else { vm.c.umethod },
-        K_ENV => vm.c.binding,
+        // The few that have a singleton class keep it with their instance variables.
+        K_METHOD => { let own = vm.odd_class(v); if own != 0 { own } else if vm.mths[v >> 8].bound { vm.c.method } else { vm.c.umethod } },
+        K_ENV => { let own = vm.odd_class(v); if own != 0 { own } else { vm.c.binding } },
         _ => match v { NIL => vm.c.nil, TRUE => vm.c.tru, FALSE => vm.c.fals, _ => vm.c.core },
     }
 }
 
+fn Vm.odd_class(vm: Vm, v: u64) -> u32 {
+    if vm.fast.at_single == 0 { return 0 }
+    if vm.extra.get_view(v) is .Some(m) { if m.lookup(vm.fast.at_single) is .Some(c) { return to_int(c).to_u32() } }
+    0
+}
 /// The class without singletons, as `Object#class` gives it.
 pub fn Vm.real_class(vm: Vm, v: u64) -> u32 {
     let c = vm.class_of(v)
@@ -685,6 +693,7 @@ pub fn Vm.singleton(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
         K_REGEXP => { vm.regs[slot(v)].cls = s },
         K_RANGE => { vm.rngs[slot(v)].cls = s },
         K_MATCH => { vm.mats[slot(v)].cls = s },
+        K_METHOD | K_ENV => { vm.fast.at_single = vm.intern("@__single"); vm.iv_put(v, vm.fast.at_single, int(s.to_i64())) },
         _ => { let _ = vm.raise("TypeError", "can't define singleton")? },
     }
     vm.classes[s.to_u64()].single = true

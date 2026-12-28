@@ -245,13 +245,11 @@ fn proc_to_proc(mut vm: Vm, a: Args) -> u64 { vm.st[a.at] }
 /// The arity Ruby reports for bytecode.
 fn Vm.iseq_arity(mut vm: Vm, i: u32, lambda: bool) -> i64 needs { Os } {
     let q = vm.iseqs[vm.iseq(i).to_u64()]
-    let need = (q.lead + q.posts).to_i64()
+    // After rb_proc_min_max_arity: for a proc only a rest makes the number open.
     let must_kw = q.required > 0
-    let opt = q.opts.len() > 0 || q.rest != 0
-    if opt && (lambda || q.rest != 0 || q.lead + q.posts > 0 && q.rest != 0) { return -(need + if must_kw { 1 } else { 0 }) - 1 }
-    if opt { return -need - 1 }
-    if must_kw { return need + 1 }
-    if (q.keys.len() > 0 || q.kwrest != 0) && lambda { return -need - 1 }
+    let need = (q.lead + q.posts).to_i64() + if must_kw { 1 } else { 0 }
+    let more = q.opts.len() > 0 || (q.keys.len() > 0 || q.kwrest != 0) && !must_kw
+    if q.rest != 0 || lambda && more { return -need - 1 }
     need
 }
 
@@ -330,6 +328,8 @@ fn Vm.iseq_where(mut vm: Vm, i: u32) -> u64 needs { Os } {
     let s = vm.iseq(i).to_u64()
     if vm.iseqs[s].own { return NIL }
     let path = vm.text(std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s].path)))
+    vm.strs[slot(path)].frozen = true
+    path = vm.kept_str(path)
     vm.arr_new([path, int(vm.iseqs[s].line.to_i32().to_i64())])
 }
 
@@ -542,7 +542,10 @@ fn Vm.copy_class(mut vm: Vm, id: u64) -> u64 {
 }
 
 fn Vm.copy_ivars(mut vm: Vm, from: u64, to: u64) {
-    if vm.extra.lookup(from) is .Some(m) { vm.extra.insert(to, move m) }
+    if vm.extra.lookup(from) is .Some(m) {
+        if vm.fast.at_single != 0 { let _ = m.remove(vm.fast.at_single) }
+        vm.extra.insert(to, move m)
+    }
 }
 
 /// rb: Kernel#__copy/1
@@ -559,20 +562,35 @@ fn obj_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     // `clone` keeps singleton methods, and a class keeps its own even through `dup`.
     let from = if kind(v) == K_CLASS { vm.classes[slot(v)].meta } else {
         let c = vm.class_of(v)
-        if vm.classes[c.to_u64()].single && truthy(vm.st[a.at + 1]) { c } else { 0 }
+        if vm.classes[c.to_u64()].single && (truthy(vm.st[a.at + 1]) || kind(v) == K_METHOD) { c } else { 0 }
     }
-    if from != 0 && r != v {
-        let to = vm.singleton(r)?
-        vm.copy_methods(from, to)
-        vm.copy_state(from.to_u64(), to.to_u64())
-        // Its singleton class may have one of its own.
-        let above = vm.classes[from.to_u64()].meta
-        if above != 0 && kind(v) != K_CLASS { let more = vm.singleton(cls_val(to))?; vm.copy_methods(above, more); vm.copy_state(above.to_u64(), more.to_u64()) }
+    // A program's own `initialize_copy` fills in what these hold.
+    if r != v && (kind(r) == K_ARRAY || kind(r) == K_HASH || kind(r) == K_STR && truthy(vm.st[a.at + 1])) {
+        let fill = vm.intern("initialize_copy")
+        if vm.find_cached(vm.class_of(v), fill) >= vm.fast.boot {
+            match kind(r) {
+                K_ARRAY => { vm.arrs[slot(r)].v = [] },
+                K_STR => { vm.str_writable(slot(r))?; vm.strs[slot(r)].b = [] },
+                _ => { let c = vm.hshs[slot(r)].cls; r = vm.hash_new(); vm.hshs[slot(r)].cls = c; vm.copy_ivars(v, r) },
+            }
+        }
     }
+    if from != 0 && r != v { vm.copy_single(v, r)? }
     if kind(r) == K_CLASS { vm.fast.fresh.push(slot(r).to_u32()) }
     r
 }
 
+/// Give a copy the singleton class of what it is a copy of.
+pub fn Vm.copy_single(mut vm: Vm, v: u64, r: u64) needs { Os } fails { Rb } {
+    let from = if kind(v) == K_CLASS { vm.classes[slot(v)].meta } else { let c = vm.class_of(v); if vm.classes[c.to_u64()].single { c } else { 0 } }
+    if from == 0 { return }
+    let to = vm.singleton(r)?
+    vm.copy_methods(from, to)
+    vm.copy_state(from.to_u64(), to.to_u64())
+    // Its singleton class may have one of its own.
+    let above = vm.classes[from.to_u64()].meta
+    if above != 0 && kind(v) != K_CLASS { let more = vm.singleton(cls_val(to))?; vm.copy_methods(above, more); vm.copy_state(above.to_u64(), more.to_u64()) }
+}
 /// Whether a class or module may still take what another has: only a new copy may.
 /// rb: -Module#__take_copy/1
 fn mod_take_copy(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
@@ -747,7 +765,7 @@ fn Vm.names_of(mut vm: Vm, from: [u32], vis: u8) -> u64 {
             if seen.contains(name) { continue }
             seen.insert(name, true)
             let d = vm.methods[m.to_u64()]
-            if d.how == .Gone || is_own_name(vm.syms[name.to_u64()]) { continue }
+            if d.how == .Gone && !d.fwd || is_own_name(vm.syms[name.to_u64()]) { continue }
             if d.vis == vis || (vis == 4 && d.vis != 1) { out.push(sym(name)) }
         }
     }
@@ -923,7 +941,7 @@ pub fn Vm.vis_now(vm: Vm, i: u64) -> u8 {
 fn Vm.scope_vis(vm: Vm, c: u32) -> u8 {
     let i = vm.frames.len() - 1
     let f = vm.frames[i]
-    if f.me != cls_val(c) || f.meth != 0 || vm.crefs[f.cref.to_u64()].cls != c { return 0 }
+    if f.me != cls_val(c) || vm.crefs[f.cref.to_u64()].cls != c { return 0 }
     vm.frames[vm.vis_frame(i)].vis
 }
 /// rb: -Module#private/-1
@@ -946,8 +964,10 @@ fn Vm.accessor(mut vm: Vm, a: Args, read: bool, write: bool) -> u64 needs { Os }
         if !attr_name(name) { vm.name_error("invalid attribute name `$name'", id, vm.st[a.at])? }
         vm.may_change(c)?
         let iv = vm.id_around("@", id, "")
-        if read { vm.def(c, id, Method { how: .Reader, a: iv, val: 0, owner: c, name: id, vis, cref: 0, arity: 0 }); out.push(sym(id)); vm.added(c, id)? }
-        if write { let w = vm.id_around("", id, "="); vm.def(c, w, Method { how: .Writer, a: iv, val: 0, owner: c, name: w, vis, cref: 0, arity: 1 }); out.push(sym(w)); vm.added(c, w)? }
+        let here = vm.here()
+        if here == NIL { here = 0 }
+        if read { vm.def(c, id, Method { how: .Reader, a: iv, val: here, owner: c, name: id, vis, cref: 0, arity: 0 }); out.push(sym(id)); vm.added(c, id)? }
+        if write { let w = vm.id_around("", id, "="); vm.def(c, w, Method { how: .Writer, a: iv, val: here, owner: c, name: w, vis, cref: 0, arity: 1 }); out.push(sym(w)); vm.added(c, w)? }
     }
     vm.arr_new(move out)
 }
@@ -956,7 +976,7 @@ fn Vm.accessor(mut vm: Vm, a: Args, read: bool, write: bool) -> u64 needs { Os }
     let m = vm.classes[c.to_u64()].methods.lookup(id) ?? 0
     if m == 0 || !vm.fast.verbose { return }
     let d = vm.methods[m.to_u64()]
-    if d.how == .Gone || d.fwd || d.root != 0 || d.how == now.how && d.a == now.a && d.val == now.val { return }
+    if d.how == .Gone || d.fwd || d.root != 0 || d.how == now.how && d.a == now.a && (d.val == now.val || d.how == .Reader || d.how == .Writer) { return }
     for (name, x) in vm.classes[c.to_u64()].methods.entries() { let e = vm.methods[x.to_u64()]; if name != id && e.how == d.how && e.a == d.a && e.val == d.val { return } }
     let name = vm.syms[id.to_u64()].clone()
     // CRuby's own `pp` and `irb` only load the library that has the real ones.
@@ -998,6 +1018,7 @@ fn mod_attr_accessor(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.
 
 /// rb: Module#define_method/-2
 fn mod_define(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    vm.expect(a, 1, 2)?
     let c = slot(vm.st[a.at]).to_u32()
     let id = vm.want_name(vm.st[a.at + 1])?
     let body = if a.n > 1 { vm.st[a.at + 2] } else { a.blk }
@@ -1125,6 +1146,7 @@ fn mod_const_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_name(vm.st[a.at + 1])?
     let s = vm.syms[id.to_u64()].clone()
     if !const_name(s) { vm.name_error("wrong constant name $s", id, vm.st[a.at])? }
+    if vm.is_frozen(vm.st[a.at]) { vm.frozen_error(vm.st[a.at])? }
     vm.const_write(slot(vm.st[a.at]).to_u32(), id, vm.st[a.at + 2])?
     vm.hook(vm.st[a.at], vm.n.const_added, sym(id))?
     vm.st[a.at + 2]
@@ -1234,7 +1256,24 @@ fn obj_method(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_name(vm.st[a.at + 1])?
     let m = vm.find_here(vm.class_of(v), id)
     if m == 0 { return NIL }
+    m = vm.kept_method(m)
     vm.mth_put(Mth { me: v, meth: m, bound: true })
+}
+/// The method that a method object keeps. Where a class only set the visibility, what it stands for now stays its own, whatever
+/// happens to the classes above.
+fn Vm.kept_method(mut vm: Vm, m: u32) -> u32 {
+    let d = vm.methods[m.to_u64()]
+    if !d.fwd { return m }
+    let key = 1u64 << 63 | m.to_u64()
+    if vm.fast.turns.lookup(key) is .Some(seen) {
+        let was = vm.methods[seen.to_u64()]
+        if was.how == d.how && was.a == d.a && was.val == d.val && was.vis == d.vis && was.owner == d.owner { return seen }
+    }
+    vm.methods.push(Method { ..d })
+    vm.wb_root(d.val)
+    let id = vm.methods.len().to_u32() - 1
+    vm.fast.turns.insert(key, id)
+    id
 }
 /// rb: Module#instance_method/1
 fn mod_method(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
@@ -1242,6 +1281,7 @@ fn mod_method(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_name(vm.st[a.at + 1])?
     let m = vm.find_here(c.to_u32(), id)
     if m == 0 { vm.undefined(c, id)? }
+    m = vm.kept_method(m)
     vm.mth_put(Mth { me: vm.st[a.at], meth: m, bound: false })
 }
 /// rb: Module#public_instance_method/1
@@ -1252,6 +1292,7 @@ fn mod_public_method(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if m == 0 { vm.undefined(c, id)? }
     let vis = vm.methods[m.to_u64()].vis
     if vis != 0 { vm.name_error("method `${vm.syms[id.to_u64()]}' for ${if vm.classes[c].module { "module" } else { "class" }} `${vm.class_name(c.to_u32())}' is ${if vis == 1 { "private" } else { "protected" }}", id, vm.st[a.at])? }
+    m = vm.kept_method(m)
     vm.mth_put(Mth { me: vm.st[a.at], meth: m, bound: false })
 }
 /// rb: Method#call/-1 Method#()/-1 Method#[]/-1 Method#===/-1
@@ -1308,7 +1349,7 @@ fn meth_eq(mut vm: Vm, a: Args) -> u64 {
 pub fn Vm.same_method(vm: Vm, x: u64, y: u64) -> bool {
     let p = vm.mths[slot(x)]
     let q = vm.mths[slot(y)]
-    if p.bound != q.bound || p.bound && p.me != q.me { return false }
+    if p.bound != q.bound || p.bound && p.me != q.me || vm.class_of(x) != vm.class_of(y) { return false }
     if p.meth == q.meth { return true }
     let d = vm.methods[p.meth.to_u64()]
     let e = vm.methods[q.meth.to_u64()]
@@ -1346,7 +1387,15 @@ fn Vm.method_params(mut vm: Vm, m: u32) -> u64 needs { Os } {
 }
 fn Vm.method_where(mut vm: Vm, m: u32) -> u64 needs { Os } {
     let d = vm.methods[m.to_u64()]
-    match d.how { .Code => vm.iseq_where(d.a), .Proc => vm.iseq_where(vm.prcs[slot(d.val)].iseq), _ => NIL }
+    match d.how { .Code => vm.iseq_where(d.a), .Proc => vm.iseq_where(vm.prcs[slot(d.val)].iseq),
+        // Where attr_reader or the like was called.
+        .Reader | .Writer => if d.val == 0 { NIL } else {
+            let s = (to_int(d.val) >> 25).to_u64()
+            let path = vm.text(std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s].path)))
+            let line = vm.line_of(s.to_u32(), (to_int(d.val) >> 1 & 16777215).to_u32())
+            vm.arr_new([path, int(line.to_i32().to_i64())])
+        },
+        _ => NIL }
 }
 /// rb: Method#super_method/0 UnboundMethod#super_method/0
 fn meth_super(mut vm: Vm, a: Args) -> u64 {
@@ -1608,7 +1657,7 @@ fn Vm.match_env(vm: Vm) -> u64 {
             // A block of the engine's own works for whoever called the method it is in, not for whoever yields to it.
             let k = i
             while k > 0 && vm.frames[k - 1].env != e { k = k - 1 }
-            if k > 0 { i = k - 1 }
+            if k > 0 { i = k - 1 } else if vm.given_from(e) is .Some(out) { return out }
         }
     }
     0
@@ -1629,10 +1678,16 @@ pub fn Vm.match_env_mut(mut vm: Vm) -> u64 {
         if e != f.env {
             let k = i
             while k > 0 && vm.frames[k - 1].env != e { k = k - 1 }
-            if k > 0 { i = k - 1 }
+            if k > 0 { i = k - 1 } else if vm.given_from(e) is .Some(out) { return out }
         }
     }
     0
+}
+/// Where the block that a method was given is written, when that method has ended.
+fn Vm.given_from(vm: Vm, e: u64) -> Option<u64> {
+    let b = vm.envs[slot(e)].blk
+    if kind(b) != K_PROC || vm.prcs[slot(b)].native != 0 || vm.prcs[slot(b)].env == NIL { return .None }
+    .Some(slot(vm.outer_env(vm.prcs[slot(b)].env)))
 }
 /// Whether `env` is where the block began that a Fiber or Thread runs. That block has a last match of its own.
 fn Vm.match_apart(vm: Vm, env: u64) -> bool {

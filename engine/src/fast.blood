@@ -329,6 +329,8 @@ pub struct Fast {
     missing: u8 = 0,
     missing_how: u8 = 0,
     outermost: u32 = 0,
+    /// The name of where a method object or a binding keeps its singleton class, once there is one.
+    at_single: u32 = 0,
     /// Copies of classes that have not been through `initialize_copy` yet.
     fresh: Vec<u32> = [],
     /// Methods as `Vm.at_turn` made them, by method and turn.
@@ -2192,6 +2194,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
         vm.st[ep + i] = NIL
     }
     vm.frames[fi].env = e
+    vm.envs[ei].lambda = f.flags & F_LAMBDA != 0
     e
 }
 

@@ -36,6 +36,8 @@ pub struct Strand {
     /// `$~` and `$_` of the block it runs.
     last: u64, line: u64,
     pass: u64, how: u8, thread: u32, serial: u64, live: bool, root: bool, begun: bool,
+    /// The flip-flops of the block it runs that are on or off.
+    flips: Vec<(u32, bool)> = [],
 }
 
 /// `turn` is its strand that runs. A parked thread waits for a wake, for `until`, or for files. A patient one may wait
