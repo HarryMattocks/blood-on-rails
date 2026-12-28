@@ -161,6 +161,7 @@ pub fn Vm.const_put(mut vm: Vm, cls: u32, id: u32, v: u64) {
     let k = cls.to_u64()
     if !vm.auto_set(cls, id, v) {
         vm.classes[k].consts.insert(id, v)
+        vm.classes[k].c_bloom = vm.classes[k].c_bloom | mid_bloom(id)
         vm.wb_root(v)
         let at = vm.here()
         if at != NIL { let ci = vm.ensure_cold(k); vm.fast.class_cold[ci].spots.insert(id, at) }

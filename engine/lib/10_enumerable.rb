@@ -1,10 +1,5 @@
 module Comparable
-  # A method that needs an answer from `<=>` passes it to __sign, which gives -1, 0 or 1, or raises when it is nil.
-  def <(other) = __sign(self <=> other, self, other) < 0
-  def <=(other) = __sign(self <=> other, self, other) <= 0
-  def >(other) = __sign(self <=> other, self, other) > 0
-  def >=(other) = __sign(self <=> other, self, other) >= 0
-  def between?(low, high) = __sign(self <=> low, self, low) >= 0 && __sign(self <=> high, self, high) <= 0
+  # `<`, `<=`, `>`, `>=`, and `between?` are in src/time.blood.
 
   def clamp(low, high = (range = true))
     if range

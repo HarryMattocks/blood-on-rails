@@ -506,6 +506,7 @@ pub fn Vm.binding_boot(mut vm: Vm) {
     vm.env_set(slot(vm.evals.top), B_CODE, NIL)
     let id = vm.intern("TOPLEVEL_BINDING")
     vm.classes[vm.c.object.to_u64()].consts.insert(id, vm.evals.top)
+    vm.classes[vm.c.object.to_u64()].c_bloom = vm.classes[vm.c.object.to_u64()].c_bloom | mid_bloom(id)
     vm.wb_root(vm.evals.top)
 }
 /// The main script begins: its variables are the ones of TOPLEVEL_BINDING.
@@ -813,7 +814,11 @@ pub fn Vm.refined_match(mut vm: Vm, pattern: u64, target: u64) -> bool needs { O
 
 /// What a singleton class holds besides methods goes with it when its object is cloned.
 pub fn Vm.copy_state(mut vm: Vm, from: u64, to: u64) {
-    for (id, v) in vm.classes[from].consts.entries() { vm.classes[to].consts.insert(id, v); vm.wb_root(v) }
+    for (id, v) in vm.classes[from].consts.entries() {
+        vm.classes[to].consts.insert(id, v)
+        vm.classes[to].c_bloom = vm.classes[to].c_bloom | mid_bloom(id)
+        vm.wb_root(v)
+    }
     let ci = vm.classes[from].cold
     if ci != 0 {
         let cu = ci.to_u64() - 1

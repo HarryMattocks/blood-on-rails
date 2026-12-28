@@ -647,6 +647,59 @@ fn time_eql(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.in_ruby(a, "__eql_slow")?
 }
 
+/// Fast Comparable#<, <=, >, >=, between? (handles Time directly, calls <=> + sign for everything else).
+@inline fn Vm.time_cmp_fast(mut vm: Vm, me: u64, other: u64) -> Option<i64> {
+    if kind(me) == K_OBJECT && vm.objs[slot(me)].cls == vm.c.time && kind(other) == K_OBJECT && vm.objs[slot(other)].cls == vm.c.time {
+        let m = vm.find_cached(vm.c.time, vm.n.cmp)
+        if m != 0 && vm.methods[m.to_u64()].how == .Native {
+            let ns1 = vm.iv_get(me, vm.n.at_ns)
+            let ns2 = vm.iv_get(other, vm.n.at_ns)
+            if is_int(ns1) && is_int(ns2) {
+                let a1 = to_int(ns1); let a2 = to_int(ns2)
+                return .Some(if a1 < a2 { -1 } else if a1 > a2 { 1 } else { 0 })
+            }
+        }
+    }
+    .None
+}
+
+/// rb: Comparable#</1
+fn cmp_lt(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]; let other = vm.st[a.at + 1]
+    if vm.time_cmp_fast(me, other) is .Some(s) { return of_bool(s < 0) }
+    let r = vm.call(me, vm.n.cmp, [other], NIL)?
+    of_bool(vm.sign(r, me, other)? < 0)
+}
+/// rb: Comparable#<=/1
+fn cmp_le(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]; let other = vm.st[a.at + 1]
+    if vm.time_cmp_fast(me, other) is .Some(s) { return of_bool(s <= 0) }
+    let r = vm.call(me, vm.n.cmp, [other], NIL)?
+    of_bool(vm.sign(r, me, other)? <= 0)
+}
+/// rb: Comparable#>/1
+fn cmp_gt(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]; let other = vm.st[a.at + 1]
+    if vm.time_cmp_fast(me, other) is .Some(s) { return of_bool(s > 0) }
+    let r = vm.call(me, vm.n.cmp, [other], NIL)?
+    of_bool(vm.sign(r, me, other)? > 0)
+}
+/// rb: Comparable#>=/1
+fn cmp_ge(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]; let other = vm.st[a.at + 1]
+    if vm.time_cmp_fast(me, other) is .Some(s) { return of_bool(s >= 0) }
+    let r = vm.call(me, vm.n.cmp, [other], NIL)?
+    of_bool(vm.sign(r, me, other)? >= 0)
+}
+/// rb: Comparable#between?/2
+fn cmp_between(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let me = vm.st[a.at]; let low = vm.st[a.at + 1]; let high = vm.st[a.at + 2]
+    let s1 = if vm.time_cmp_fast(me, low) is .Some(s) { s } else { let r = vm.call(me, vm.n.cmp, [low], NIL)?; vm.sign(r, me, low)? }
+    if s1 < 0 { return FALSE }
+    let s2 = if vm.time_cmp_fast(me, high) is .Some(s) { s } else { let r = vm.call(me, vm.n.cmp, [high], NIL)?; vm.sign(r, me, high)? }
+    of_bool(s2 <= 0)
+}
+
 /// Begin a time on the local clock from whole numbers in range. False when that can't be done.
 /// rb: Time#__begin_plain/6
 fn time_begin_plain(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {

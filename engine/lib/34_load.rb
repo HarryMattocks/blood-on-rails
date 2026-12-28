@@ -145,16 +145,7 @@ class RubyVM::FrozenCore
     end
 
     # ---------- what is loaded ----------
-
-    def __ext(name)
-      at = name.rindex(".")
-      at && !name.index("/", at) ? name[at, name.size] : nil
-    end
-
-    def __last(name)
-      at = name.rindex("/")
-      at ? name[at + 1, name.size] : name
-    end
+    # __ext, __last, and __feature_scan are in src/load.blood.
 
     def __enter(feature)
       last = __last(feature)
@@ -203,24 +194,15 @@ class RubyVM::FrozenCore
     def __feature?(name, ext, rb, expanded)
       @passing = nil
       base = ext ? name.delete_suffix(ext) : name
-      __index[__last(name)]&.each do |f|
-        if f.start_with?(base) then rest = f[base.size, f.size]
-        else
-          next if expanded
-          next unless (at = f.rindex("/#{base}"))
-
-          rest = f[at + 1 + base.size, f.size]
-          next if rest.include?("/") || (__paths; !@path_set.key?(f[0, at]))
-
+      list = __index[__last(name)]
+      if list
+        __paths unless expanded
+        hit = __feature_scan(list, base, ext, rb, expanded ? nil : @path_set)
+        if hit.equal?(true)
           expanded = true
+        elsif hit
+          return hit
         end
-        if rest.empty?
-          next if ext
-
-          return :u
-        end
-        return :s if (!rb || !ext) && (rest == ".so" || rest == ".o")
-        return :r if (rb || !ext) && rest == ".rb"
       end
       return nil if @running.empty?
 

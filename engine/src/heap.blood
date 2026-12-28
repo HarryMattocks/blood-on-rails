@@ -1550,14 +1550,25 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
                 }
             }
             vm.heap.free[K_CLASS].push(i.to_u32())
-        } else if vm.classes[i].subs.len() > 0 {
-            let keep: Vec<u32> = []
-            let dropped = false
-            for k in 0..vm.classes[i].subs.len() {
-                let sub = vm.classes[i].subs[k]
-                if bit(vm.heap.marks[K_CLASS], sub.to_u64()) { keep.push(sub) } else { dropped = true }
+        } else {
+            if vm.classes[i].subs.len() > 0 {
+                let keep: Vec<u32> = []
+                let dropped = false
+                for k in 0..vm.classes[i].subs.len() {
+                    let sub = vm.classes[i].subs[k]
+                    if bit(vm.heap.marks[K_CLASS], sub.to_u64()) { keep.push(sub) } else { dropped = true }
+                }
+                if dropped { vm.classes[i].subs = move keep }
             }
-            if dropped { vm.classes[i].subs = move keep }
+            if vm.classes[i].includers.len() > 0 {
+                let keep: Vec<u32> = []
+                let dropped = false
+                for k in 0..vm.classes[i].includers.len() {
+                    let inc = vm.classes[i].includers[k]
+                    if bit(vm.heap.marks[K_CLASS], inc.to_u64()) { keep.push(inc) } else { dropped = true }
+                }
+                if dropped { vm.classes[i].includers = move keep }
+            }
         }
     }
     if freed_cls {

@@ -79,8 +79,12 @@ pub struct Class {
     new_a: u32 = 0,
     /// 2-bit-per-method Bloom filter over `methods` keys to skip non-matching MRO modules in Vm.find.
     m_bloom: u64 = 0,
+    /// 2-bit-per-constant Bloom filter over `consts` keys to skip non-matching MRO modules in Vm.const_at.
+    c_bloom: u64 = 0,
     /// 2-bit-per-class Bloom filter over `mro` entries to reject negative `is_a?` / `===` checks in O(1).
     mro_bloom: u64 = 0,
+    /// For a module: classes and modules that directly include or prepend it (avoids O(all classes) scan in add_module).
+    includers: Vec<u32> = [],
     /// Some module comes more than once in `mro`.
     twice: bool = false,
     /// Cached C-allocator check: 0 = unknown, 1 = none, 2 = has C allocator.
@@ -664,6 +668,12 @@ fn Vm.weave(mut vm: Vm, t: u32, head: u64, o: u64, mods: [u32], front: bool) -> 
     while list[place] != t { place = place + 1 }
     vm.classes[t.to_u64()].prepends = list[0..place].to_vec()
     vm.classes[t.to_u64()].includes = list[place + 1..list.len()].to_vec()
+    for x in mods {
+        let xi = x.to_u64()
+        if x != t && vm.classes[xi].module && !vm.classes[xi].includers.contains(t) {
+            vm.classes[xi].includers.push(t)
+        }
+    }
     true
 }
 /// Include or prepend a module, in every class that has `to` as well.
@@ -673,11 +683,11 @@ pub fn Vm.add_module(mut vm: Vm, to: u32, m: u32, front: bool) {
     let changed: Vec<u32> = []
     if vm.weave(to, 0, old.len(), mods, front) { changed.push(to) }
     if vm.classes[to.to_u64()].module {
-        let mb = mid_bloom(to)
-        for i in 1..vm.classes.len() {
-            if vm.heap.is_free(K_CLASS, i) { continue }
-            let t = i.to_u32()
-            if t == to || vm.classes[i].mro_bloom & mb != mb || !(vm.classes[i].prepends.contains(to) || vm.classes[i].includes.contains(to)) { continue }
+        let inc = vm.classes[to.to_u64()].includers.clone()
+        for t in inc {
+            let i = t.to_u64()
+            if t == to || vm.heap.is_free(K_CLASS, i) { continue }
+            if !(vm.classes[i].prepends.contains(to) || vm.classes[i].includes.contains(to)) { continue }
             let k: u64 = 0
             while true {
                 let list = vm.own_chain(t)
@@ -986,6 +996,7 @@ pub fn Vm.def(mut vm: Vm, cls: u32, mid: u32, m: Method) -> u32 {
 pub fn Vm.const_set(mut vm: Vm, cls: u32, name: str, v: u64) {
     let id = vm.intern(name)
     vm.classes[cls.to_u64()].consts.insert(id, v)
+    vm.classes[cls.to_u64()].c_bloom = vm.classes[cls.to_u64()].c_bloom | mid_bloom(id)
     vm.wb_root(v)
     vm.fast.const_epoch = vm.fast.const_epoch + 1
 }

@@ -14,8 +14,11 @@ const AUTO: u64 = 1073741824
 @inline pub fn is_autoload(v: u64) -> bool { v & 255 == 0 && v != UNDEF && slot(v) >= AUTO }
 
 /// A class's own constant as the running strand sees it: a value, a mark, or UNDEF.
-@inline pub fn Vm.const_at(vm: Vm, cls: u32, name: u32) -> u64 {
-    let v = vm.classes[cls.to_u64()].consts.lookup(name) ?? UNDEF
+@inline @overflow(wrap) pub fn Vm.const_at(vm: Vm, cls: u32, name: u32) -> u64 {
+    let c = cls.to_u64()
+    let mask = mid_bloom(name)
+    if vm.classes[c].c_bloom & mask != mask { return UNDEF }
+    let v = vm.classes[c].consts.lookup(name) ?? UNDEF
     if is_autoload(v) { vm.auto_seen(v) } else { v }
 }
 fn Vm.auto_mine(vm: Vm, i: u64) -> bool {
@@ -134,6 +137,7 @@ fn auto_new(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let n = (vm.fast.auto_free.pop() ?? vm.autos.len().to_u32()).to_u64()
     if n < vm.autos.len() { vm.autos[n] = entry } else { vm.autos.push(entry) }
     vm.classes[c].consts.insert(id, AUTO + n << 8)
+    vm.classes[c].c_bloom = vm.classes[c].c_bloom | mid_bloom(id)
     vm.fast.const_epoch = vm.fast.const_epoch + 1
     let at = vm.here()
     if at != NIL { let ci = vm.ensure_cold(c); vm.fast.class_cold[ci].spots.insert(id, at) }
@@ -181,6 +185,7 @@ fn auto_apply(mut vm: Vm, a: Args) -> u64 {
             if v != mark { continue }
             let av = vm.autos[i].value
             vm.classes[c].consts.insert(id, av)
+            vm.classes[c].c_bloom = vm.classes[c].c_bloom | mid_bloom(id)
             vm.wb_root(av)
             if vm.autos[i].spot != NIL { let ci = vm.ensure_cold(c); vm.fast.class_cold[ci].spots.insert(id, vm.autos[i].spot) }
         }
@@ -260,4 +265,118 @@ fn mod_constants_here(mut vm: Vm, a: Args) -> u64 needs { Os } {
     for k in vm.classes[vm.scope(f.cref).to_u64()].mro { from.push(k) }
     for k in from { for n in vm.classes[k.to_u64()].consts.keys() { if vm.const_id(n) && !out.contains(sym(n)) { out.push(sym(n)) } } }
     vm.arr_new(move out)
+}
+
+/// Fast feature-name helpers for `lib/34_load.rb`.
+/// rb: RubyVM::FrozenCore.__ext/1
+fn load_ext(mut vm: Vm, a: Args) -> u64 {
+    let s = vm.st[a.at + 1]
+    if kind(s) != K_STR { return NIL }
+    let si = slot(s)
+    let enc = vm.strs[si].enc
+    let b = vm.strs[si].b
+    let i = b.len()
+    while i > 0 {
+        i = i - 1
+        let c = b[i]
+        if c == '/' { return NIL }
+        if c == '.' {
+            let out = b[i..b.len()].to_vec()
+            return vm.str_put(move Str { b: move out, enc, frozen: false, cls: 0 })
+        }
+    }
+    NIL
+}
+
+/// rb: RubyVM::FrozenCore.__last/1
+fn load_last(mut vm: Vm, a: Args) -> u64 {
+    let s = vm.st[a.at + 1]
+    if kind(s) != K_STR { return s }
+    let si = slot(s)
+    let enc = vm.strs[si].enc
+    let b = vm.strs[si].b
+    let i = b.len()
+    while i > 0 {
+        i = i - 1
+        if b[i] == '/' {
+            let out = b[i + 1..b.len()].to_vec()
+            return vm.str_put(move Str { b: move out, enc, frozen: false, cls: 0 })
+        }
+    }
+    s
+}
+
+@inline fn bytes_eq(a: [u8], from: u64, b: [u8]) -> bool {
+    for k in 0..b.len() { if a[from + k] != b[k] { return false } }
+    true
+}
+
+/// Fast inner scan of `RubyVM::FrozenCore.__feature?` over `@index[last]`.
+/// Returns `:r`, `:s`, `:u`, `true` (if no hit but `expanded` became true), or `nil`.
+/// rb: RubyVM::FrozenCore.__feature_scan/5
+fn load_feature_scan(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let list_v = vm.st[a.at + 1]
+    if list_v == NIL || kind(list_v) != K_ARRAY { return NIL }
+    let base_v = vm.st[a.at + 2]
+    let has_ext = truthy(vm.st[a.at + 3])
+    let rb = truthy(vm.st[a.at + 4])
+    let path_set = vm.st[a.at + 5]
+    let expanded = path_set == NIL
+    let became_exp = false
+    let bb = vm.strs[slot(base_v)].b.clone()
+    let blen = bb.len()
+    let li = slot(list_v)
+    let n = vm.arrs[li].v.len()
+    for idx in 0..n {
+        let fv = vm.arrs[li].v[idx]
+        if kind(fv) != K_STR { continue }
+        let fs = slot(fv)
+        let fb = vm.strs[fs].b
+        let flen = fb.len()
+        if flen < blen { continue }
+        let rest_at: u64 = 0
+        if bytes_eq(fb, 0, bb) {
+            rest_at = blen
+        } else {
+            if expanded { continue }
+            // Find last occurrence of "/<base>" where rest has no '/'
+            let found = false
+            let pos = flen - blen
+            while pos > 0 {
+                if fb[pos - 1] == '/' && bytes_eq(fb, pos, bb) {
+                    let ra = pos + blen
+                    let has_slash = false
+                    for k in ra..flen { if fb[k] == '/' { has_slash = true; break } }
+                    if !has_slash {
+                        let prefix = fb[0..pos - 1].to_vec()
+                        let ps = vm.str_put(move Str { b: move prefix, enc: vm.strs[fs].enc, frozen: false, cls: 0 })
+                        vm.hold_on(ps)
+                        let hit = vm.hash_at(path_set, ps)?
+                        if hit != UNDEF {
+                            rest_at = ra
+                            expanded = true
+                            became_exp = true
+                            found = true
+                        }
+                    }
+                    break
+                }
+                pos = pos - 1
+            }
+            if !found { continue }
+        }
+        let fb2 = vm.strs[fs].b
+        let rlen = fb2.len() - rest_at
+        if rlen == 0 {
+            if has_ext { continue }
+            return sym(vm.intern("u"))
+        }
+        if (!rb || !has_ext) && ((rlen == 3 && fb2[rest_at] == '.' && fb2[rest_at + 1] == 's' && fb2[rest_at + 2] == 'o') || (rlen == 2 && fb2[rest_at] == '.' && fb2[rest_at + 1] == 'o')) {
+            return sym(vm.intern("s"))
+        }
+        if (rb || !has_ext) && rlen == 3 && fb2[rest_at] == '.' && fb2[rest_at + 1] == 'r' && fb2[rest_at + 2] == 'b' {
+            return sym(vm.intern("r"))
+        }
+    }
+    if became_exp { TRUE } else { NIL }
 }
