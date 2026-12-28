@@ -316,6 +316,63 @@ After step 3 the engine should pass CRuby's interpreter clearly; after step 5 it
 step 4 on the numbers of steps 1 to 3: compiled code makes the same calls and uses the same runtime, so if those
 targets are missed the lane will not pay either.
 
+## Step 1, tried: a call cannot be made cheap by trimming the loop
+
+28 December, 03:15, engine at 344a50a. Tools and builds are in `~/.local/share/bor/out-call` (`micro.sh`, `trace.sh`,
+`trsum.py`, `trasm.py`, `pline.sh`, `plsum.py`). **Nothing was committed to the engine: nothing tried showed a gain.**
+
+Machine instructions for one iteration of a loop inside a method, less the empty loop (`micro.sh`; the first column is
+the empty loop itself):
+
+| | loop | local copy | call, 2 args | `yield` | block that captures | `each`, 3 | keyword call | optional arg | `new` | `x + i` | `a[1]` | instance variable |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| engine | 213 | 77 | 464 | 788 | 987 | 2,899 | 644 | 517 | 1,352 | 74 | 142 | 159 |
+| CRuby, YJIT off | 133 | 29 | 204 | 480 | 509 | 1,599 | 406 | 262 | 1,328 | 67 | 79 | 205 |
+| YJIT | 27 | 4 | 59 | 105 | 110 | 1,260 | 60 | 60 | 1,014 | 12 | 36 | 58 |
+
+What the instructions are, from an exact trace of the machine code that runs (`trace.sh` steps the engine in a debugger
+and names the source line of every instruction):
+
+- **Fetching and dispatching one engine instruction is 16 machine instructions**: 6 check that the code offset is inside
+  the code vector, 2 load, 2 check the opcode's range, 6 decode and jump. On `/posts` this alone is 7.4% of all the
+  instructions the process runs, 18% of the loop's.
+- **Reading a local is 36**: the 16, a test whether the locals are on the stack or the heap, and a checked read and a
+  checked push, each of which loads the vector's length and its pointer from memory again.
+- **A call of plain Ruby code and its return are about 320**: the send 197 and the `leave` 129, dispatch included. The
+  send: decode 7, refinements 2, the receiver from the stack 9, its class 12, the site's epoch and class 12, the jump on
+  the kind of target 11, depth 5, extra locals 8, the frame's serial 5, the caller's pc 10, the site's fields 10, writing
+  the 104-byte frame 35, the safepoint tests 10, the loop's own state for the new frame 25, dispatch 16. No piece is
+  large. `fib` is 504 a call, five engine instructions of about 100 each.
+- On `/posts` the loop is 41% of the process's instructions: dispatch 7.4, plain sends 4.2, the receiver's class 3.2,
+  `leave` 2.0, instance variable reads 1.7, sends to self 1.6, sends with a block 1.3, constants 1.3, the rest under 1 each.
+
+What was tried, on `fib` (504 instructions a call before):
+
+| Change | Instructions a call | |
+|---|---:|---|
+| Four fields of the running frame in locals instead of a copy of all 16; the rest read from the frame | 518 | worse, undone |
+| The call site read once into a local instead of field by field | 506 | the compiler had merged the reads already, undone |
+| Profile-guided build (`blood build --pgo`), trained on `fib`, the micro kinds, the 26 methods and the three pages | 488 | `fib(30)` 113 to 100 ms; `/posts` 290 to 309 (median of five, busy machine) |
+
+Why trimming does not work: the loop is one 112 KB function with about 30 values alive across every instruction, so
+they live in memory, and every access to the stack, the frames or a site is a checked vector access that must load
+the length and pointer again because any store may have changed them. The cost is in the form, spread evenly.
+The targets of step 1 (`fib(30)` under 60 ms, 40 machine instructions a step) are **not reachable this way**.
+
+What would lower it:
+
+- **The profile-guided build**: 7 to 11% now, for a build flag and a recorded profile. It is the only gain found.
+- **Fewer engine instructions.** Each pair fused saves about 28 (one dispatch, one push and pop). Worth about 1% of a
+  request for each 5% of the steps removed.
+- **Unchecked access to the stack and the code** inside the loop, with the stack top and code base held in registers.
+  That is what makes the difference to CRuby's 204 and it is a decision about the language rule, not a trim.
+
+What this changes for steps 4 to 6: the lean model's 21 ms came from a small function whose state is in registers,
+and only compiled code has that form. So the cheap call arrives with step 4, not before it. But compiled code then
+cannot share the interpreter's 104-byte frame at every call, as "The design" above says: it needs its own one-word
+record, and interpreter frames made from it on demand (at an exit, an unwind, a backtrace, a binding, a collection).
+That is more work and more risk than this document first said. Steps 2 and 3 keep their place and their value.
+
 ## What would make it fail
 
 - **The runtime share does not come down.** Then the best case is level with YJIT and the lane is not worth its build
