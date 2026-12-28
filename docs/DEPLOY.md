@@ -35,7 +35,7 @@ To go back, undo the two changes.
 ## Making the base image
 
 `package.sh` builds the engine for the C library of the system it runs on, so it runs inside the official Ruby image, with `clang`, `lld`,
-`llvm` (for `llvm-profdata`, of the same version as `clang`), `build-essential`, `pkg-config`, `git`, `rsync` and the headers of OpenSSL, zlib, libyaml and libffi installed:
+`llvm` (for `llvm-profdata`, of the same version as `clang`), `libclang-rt-19-dev` (on Debian; the version of `clang` again), `build-essential`, `pkg-config`, `git`, `rsync` and the headers of OpenSSL, zlib, libyaml and libffi installed:
 
 ```sh
 sh engine/package.sh /opt/bor /path/to/ruby-3.3.14      # an unpacked release of Ruby
