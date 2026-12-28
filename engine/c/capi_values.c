@@ -805,7 +805,7 @@ static VALUE known(VALUE under, ID id) { return rb_const_defined_at(under, id) ?
 static VALUE class_under(VALUE under, ID id, VALUE up, int top) {
   VALUE k = known(under, id);
   if (k) {
-    if (!RB_TYPE_P(k, T_CLASS)) rb_raise(rb_eTypeError, "%" PRIsVALUE " is not a class", top ? rb_id2str(id) : rb_sprintf("%" PRIsVALUE "::%" PRIsVALUE, rb_class_path(under), rb_id2str(id)));
+    if (!RB_TYPE_P(k, T_CLASS)) rb_raise(rb_eTypeError, "%" PRIsVALUE " is not a class (%" PRIsVALUE ")", top ? rb_id2str(id) : rb_sprintf("%" PRIsVALUE "::%" PRIsVALUE, rb_class_path(under), rb_id2str(id)), rb_obj_class(k));
     if (up && rb_class_real((VALUE)ask1(class_up, k)) != up) rb_raise(rb_eTypeError, "superclass mismatch for class %" PRIsVALUE, top ? rb_id2str(id) : rb_sprintf("%" PRIsVALUE "::%" PRIsVALUE, rb_class_path(under), rb_id2str(id)));
     rb_gc_register_mark_object(k);
     return k;
@@ -823,7 +823,7 @@ VALUE (rb_define_class_under)(VALUE under, const char *name, VALUE up) { return 
 VALUE (rb_define_class_id)(ID id, VALUE up) { return rb_class_new(up ? up : rb_cObject); }
 VALUE (rb_define_module_id_under)(VALUE under, ID id) {
   VALUE m = known(under, id);
-  if (m) { if (!RB_TYPE_P(m, T_MODULE)) rb_raise(rb_eTypeError, "%" PRIsVALUE " is not a module", under == rb_cObject ? rb_id2str(id) : rb_sprintf("%" PRIsVALUE "::%" PRIsVALUE, rb_class_path(under), rb_id2str(id))); }
+  if (m) { if (!RB_TYPE_P(m, T_MODULE)) rb_raise(rb_eTypeError, "%" PRIsVALUE " is not a module (%" PRIsVALUE ")", under == rb_cObject ? rb_id2str(id) : rb_sprintf("%" PRIsVALUE "::%" PRIsVALUE, rb_class_path(under), rb_id2str(id)), rb_obj_class(m)); }
   else rb_const_set(under, id, m = rb_module_new());
   rb_gc_register_mark_object(m);
   return m;

@@ -41,7 +41,10 @@ class << RubyVM::FrozenCore
       end
 
       def on_parse_error(message)
-        @__said << __placed(message, column, token.to_s.bytesize)
+        # For this one the place is after the `\u{`.
+        if message == "invalid Unicode escape" && token == "\\u{" then @__said << __placed(message, column + 3, 0)
+        else @__said << __placed(message, column, token.to_s.bytesize)
+        end
       end
 
       def compile_error(message)
@@ -51,7 +54,8 @@ class << RubyVM::FrozenCore
 
         @__said << case message
                  when /\Aunterminated/ then __placed(message, (@__lines[lineno - @__first] || "").chomp("\r").bytesize, 0)
-                 when /without identifiers is|is not allowed as|\Aunknown regexp option/ then __placed(message, column, token.to_s.bytesize)
+                 when /\A`(.+)' is not allowed as/ then __placed(message, column, $1.bytesize)
+                 when /without identifiers is|\Aunknown regexp option/ then __placed(message, column, token.to_s.bytesize)
                  else "#{@__path}:#{lineno}: #{message}"
                  end
       end

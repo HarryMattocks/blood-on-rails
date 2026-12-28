@@ -61,6 +61,6 @@ end
 scanner = StringScanner
 Object.__send__(:remove_const, :StringScanner)
 RubyVM::FrozenCore.built_in["strscan"] = lambda do
-  Object.const_set(:StringScanner, scanner)
+  RubyVM::FrozenCore.__define(:StringScanner, scanner)
   Object.const_set(:ScanError, scanner::Error) unless Object.const_defined?(:ScanError)
 end

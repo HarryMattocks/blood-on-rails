@@ -10155,6 +10155,22 @@ pm_heredoc_update_common_whitespace(pm_parser_t *parser, const uint8_t *cursor, 
     if (common_whitespace == NULL || *common_whitespace == 0) return;
 
     size_t whitespace = 0;
+    /* The engine's one change to Prism: CRuby 3.3's parse.y counts on from lines of nothing but spaces to the next one with
+     * text, unless the heredoc is raw. The line with `<<~` ends the search. */
+    if (parser->lex_modes.current->as.heredoc.base.quote != PM_HEREDOC_QUOTE_SINGLE) {
+        const uint8_t *from = cursor;
+        while (from > parser->start) {
+            const uint8_t *line = from - 1;
+            if (line > parser->start && *line == '\n' && line[-1] == '\r') line--;
+            while (line > parser->start && (line[-1] == ' ' || line[-1] == '\t')) line--;
+            if (line == parser->start || line[-1] != '\n') break;
+            from = line;
+        }
+        for (; from < cursor; from++) {
+            if (*from == ' ') whitespace++;
+            else if (*from == '\t') whitespace = (whitespace / PM_TAB_WHITESPACE_SIZE + 1) * PM_TAB_WHITESPACE_SIZE;
+        }
+    }
     while (cursor < parser->end) {
         if (*cursor == ' ') {
             whitespace++;

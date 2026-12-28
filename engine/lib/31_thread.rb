@@ -241,6 +241,7 @@ class Thread
     @__first_fiber = Fiber.current
     @__first_fiber.instance_variable_set(:@__locals, early.__locals) if early
     @__first_fiber.instance_variable_set(:@__storage, @__storage)
+    Thread.__apart if @__ractor
     begin
       __interrupts(false)
       TracePoint.__event(1024, self, nil)

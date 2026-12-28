@@ -677,6 +677,7 @@ pub fn Vm.singleton(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
         vm.classes[id].meta = s
         vm.sync_class_meta(id.to_u32())
         vm.epoch = vm.epoch + 1
+        if vm.evals.looking { vm.look_again(v, s) }
         return s
     }
     let now = vm.class_of(v)
@@ -885,6 +886,7 @@ pub fn Vm.iv_set(mut vm: Vm, v: u64, name: u32, x: u64) needs { Os } fails { Rb 
         // A frozen thread still runs, so the engine's own notes on it go on changing.
         vm.frozen_error(v)?
     }
+    if vm.strands.outside && kind(v) == K_CLASS && !is_own_name(vm.syms[name.to_u64()]) && vm.is_outside() { vm.isolated("can not set instance variables of classes/modules by non-main Ractors")? }
     vm.iv_put(v, name, x)
 }
 

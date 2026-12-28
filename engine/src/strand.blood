@@ -47,7 +47,9 @@ pub struct Thr { obj: u64, turn: u32, live: bool, parked: bool, until: u64, file
     put_off: bool = false, turns: i64 = 0,
    
     /// Woken on purpose, not to look at an interrupt or a file.
-    called: bool = false }
+    called: bool = false,
+    /// It runs in a ractor other than the main one.
+    apart: bool = false }
 
 pub struct Strands {
     all: Vec<Strand>, now: u32, threads: Vec<Thr>, thread: u32, cell: u64, dead: u32, serial: u64,
@@ -57,6 +59,8 @@ pub struct Strands {
     noted: u64,
     /// Thread.ignore_deadlock
     patience: bool,
+    /// The running thread is in a ractor other than the main one: what is not shareable is out of its reach.
+    outside: bool = false,
     /// Every thread waits for another.
     stuck: bool,
     /// Reusable poll buffers for `next_thread` (avoids per-switch Vec allocs).
@@ -522,6 +526,7 @@ fn Vm.next_thread(mut vm: Vm) -> u32 needs { Os } {
                 vm.strands.threads[0].poked = true
                 vm.strands.threads[0].woken = true
                 vm.strands.thread = 0
+                vm.side_changes()
                 return vm.strands.threads[0].turn
             }
             let ns: i64 = if ready { 0 } else if soonest == 0 { -1 } else if soonest <= now { 0 } else { (soonest - now).to_i64() }
@@ -547,6 +552,7 @@ fn Vm.next_thread(mut vm: Vm) -> u32 needs { Os } {
                 vm.strands.poll_set = move set
                 vm.strands.poll_who = move who
                 vm.strands.thread = i.to_u32()
+                vm.side_changes()
                 vm.strands.since = 0
                 vm.strands.beat = if vm.strands.threads[i].poked { 1 } else { BEAT }
                 return vm.strands.threads[i].turn
@@ -558,6 +564,21 @@ fn Vm.next_thread(mut vm: Vm) -> u32 needs { Os } {
     0
 }
 
+/// Another thread's turn. What one side has looked up is not for the other.
+@inline fn Vm.side_changes(mut vm: Vm) {
+    let out = vm.strands.threads[vm.strands.thread.to_u64()].apart
+    if out != vm.strands.outside { vm.strands.outside = out; vm.fast.const_epoch = vm.fast.const_epoch + 1 }
+}
+/// rb: Thread.__apart/0
+fn thread_apart(mut vm: Vm, a: Args) -> u64 { vm.strands.threads[vm.strands.thread.to_u64()].apart = true; vm.side_changes(); NIL }
+/// Whether the program itself, not the library, is running outside the main ractor.
+@inline(never) pub fn Vm.is_outside(vm: Vm) -> bool { vm.strands.outside && vm.frames.len() > 0 && !vm.in_engine(vm.frames[vm.frames.len() - 1].iseq) }
+pub fn Vm.shareable(mut vm: Vm, v: u64) -> bool needs { Os } fails { Rb } {
+    if v & 3 != 0 || kind(v) <= K_SYM || kind(v) == K_CLASS { return true }
+    let id = vm.intern("shareable?")
+    truthy(vm.call(cls_val(vm.class_named("Ractor")), id, [v], NIL)?)
+}
+pub fn Vm.isolated(mut vm: Vm, what: str) needs { Os } fails { Rb } { let _ = vm.raise("Ractor::IsolationError", what)? }
 /// Signals go to the main thread.
 fn Vm.note_signals(mut vm: Vm) needs { Os } {
     let got = Stacks.signals()

@@ -39,13 +39,78 @@
 static _Thread_local pm_buffer_t *kept;
 
 /* Parse `src` with Prism's packed options and say how long the result is. */
+/* Whether a parameter's default uses the parameter itself, as CRuby's parser tells: it forgets which parameter it is at once a
+ * block's or lambda's parameters begin, and looks into no method or class. */
+typedef struct { pm_constant_id_t name; bool forgot, used; } default_walk;
+static pm_visit_result_t in_default(const pm_node_t *node, void *data) {
+    default_walk *w = data;
+    switch (PM_NODE_TYPE(node)) {
+        case PM_BLOCK_PARAMETERS_NODE: w->forgot = true; return PM_VISIT_SKIP;
+        case PM_LOCAL_VARIABLE_READ_NODE: w->used |= !w->forgot && ((const pm_local_variable_read_node_t *) node)->name == w->name; return PM_VISIT_SKIP;
+        case PM_LOCAL_VARIABLE_AND_WRITE_NODE: w->used |= !w->forgot && ((const pm_local_variable_and_write_node_t *) node)->name == w->name; return PM_VISIT_DESCEND;
+        case PM_LOCAL_VARIABLE_OR_WRITE_NODE: w->used |= !w->forgot && ((const pm_local_variable_or_write_node_t *) node)->name == w->name; return PM_VISIT_DESCEND;
+        case PM_LOCAL_VARIABLE_OPERATOR_WRITE_NODE: w->used |= !w->forgot && ((const pm_local_variable_operator_write_node_t *) node)->name == w->name; return PM_VISIT_DESCEND;
+        case PM_DEF_NODE: if (((const pm_def_node_t *) node)->receiver) pm_visit_node(((const pm_def_node_t *) node)->receiver, in_default, data); return PM_VISIT_SKIP;
+        case PM_CLASS_NODE: if (((const pm_class_node_t *) node)->superclass) pm_visit_node(((const pm_class_node_t *) node)->superclass, in_default, data); return PM_VISIT_SKIP;
+        case PM_MODULE_NODE: return PM_VISIT_SKIP;
+        case PM_SINGLETON_CLASS_NODE: pm_visit_node(((const pm_singleton_class_node_t *) node)->expression, in_default, data); return PM_VISIT_SKIP;
+        default: return PM_VISIT_DESCEND;
+    }
+}
+/* Prism only counts how often the name is read: take back what it said where CRuby says nothing. */
+static pm_visit_result_t judge_default(const pm_node_t *node, void *data) {
+    pm_list_t *errors = data;
+    const pm_node_t *value;
+    uint32_t start;
+    default_walk w = { 0, false, false };
+    if (PM_NODE_TYPE_P(node, PM_OPTIONAL_PARAMETER_NODE)) {
+        const pm_optional_parameter_node_t *p = (const pm_optional_parameter_node_t *) node;
+        w.name = p->name, value = p->value, start = p->name_loc.start;
+    } else if (PM_NODE_TYPE_P(node, PM_OPTIONAL_KEYWORD_PARAMETER_NODE)) {
+        const pm_optional_keyword_parameter_node_t *p = (const pm_optional_keyword_parameter_node_t *) node;
+        w.name = p->name, value = p->value, start = p->name_loc.start;
+    } else return PM_VISIT_DESCEND;
+    pm_visit_node(value, in_default, &w);
+    if (w.used) return PM_VISIT_DESCEND;
+    pm_list_node_t *before = NULL;
+    for (pm_list_node_t *at = errors->head; at; before = at, at = at->next) {
+        pm_diagnostic_t *d = (pm_diagnostic_t *) at;
+        if (d->diag_id != PM_ERR_PARAMETER_CIRCULAR || d->location.start != start) continue;
+        if (before) before->next = at->next;
+        else errors->head = at->next;
+        if (errors->tail == at) errors->tail = before;
+        errors->size--;
+        break;
+    }
+    return PM_VISIT_DESCEND;
+}
+/* pm_serialize_parse, with that look at the errors. */
+static void serialize(pm_buffer_t *buffer, const uint8_t *source, size_t size, const char *data) {
+    pm_options_t options = { 0 };
+    pm_options_read(&options, data);
+    pm_arena_t arena = { 0 };
+    pm_parser_t parser;
+    pm_parser_init(&arena, &parser, source, size, &options);
+    pm_node_t *node = pm_parse(&parser);
+    for (pm_list_node_t *at = parser.error_list.head; at; at = at->next) {
+        if (((pm_diagnostic_t *) at)->diag_id != PM_ERR_PARAMETER_CIRCULAR) continue;
+        pm_visit_node(node, judge_default, &parser.error_list);
+        break;
+    }
+    pm_serialize_header(buffer);
+    pm_serialize_content(&parser, node, buffer);
+    pm_buffer_append_byte(buffer, '\0');
+    pm_parser_cleanup(&parser);
+    pm_arena_cleanup(&arena);
+    pm_options_cleanup(&options);
+}
 uint64_t bor_prism_parse(const uint8_t *src, size_t n, const uint8_t *opts, size_t on) {
     (void) on;
     if (kept) pm_buffer_free(kept);
     kept = pm_buffer_new();
     if (!kept) return 0;
     /* An empty slice may have no address at all, and Prism wants one. */
-    pm_serialize_parse(kept, n ? src : (const uint8_t *) "", n, (const char *) opts);
+    serialize(kept, n ? src : (const uint8_t *) "", n, (const char *) opts);
     return pm_buffer_length(kept);
 }
 

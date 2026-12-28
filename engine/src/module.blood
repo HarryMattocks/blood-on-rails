@@ -61,6 +61,22 @@ pub fn Vm.name_error_of(mut vm: Vm, text: str, name: u64, me: u64) needs { Os } 
 fn Vm.outside_refinement(mut vm: Vm, me: u64) needs { Os } fails { Rb } {
     if vm.refined && kind(me) == K_CLASS && vm.classes[slot(me)].refines != 0 { vm.warn("not defined at the refinement, but at the outer class/module")? }
 }
+/// A class's instance variable was read outside the main ractor.
+@inline(never) pub fn Vm.outside_ivar(mut vm: Vm, v: u64) needs { Os } fails { Rb } {
+    if v != UNDEF && vm.is_outside() && !vm.shareable(v)? { vm.isolated("can not get unshareable values from instance variables of classes/modules from non-main Ractors")? }
+}
+/// An object that every ractor may have, and that can still change, keeps its variables to the main one.
+@inline(never) pub fn Vm.outside_object(mut vm: Vm, v: u64) needs { Os } fails { Rb } {
+    if vm.is_outside() && !vm.is_frozen(v) && vm.shareable(v)? { vm.isolated("can not access instance variables of shareable objects from non-main Ractors")? }
+}
+/// Global variables that every ractor has for itself, or that hold nothing of a program's.
+fn is_ractor_local(name: str) -> bool {
+    " @ ! _ stdin stdout > stderr -i ~ & ` ' + -p -l -a VERBOSE -v -w -W DEBUG -d ? ".contains(" ${name[1..name.len()]} ") || name.len() == 2 && name.byte(1) == 36 || name.len() > 1 && digit(name.byte(1))
+}
+pub fn Vm.outside_global(mut vm: Vm, id: u32) needs { Os } fails { Rb } {
+    let name = vm.syms[id.to_u64()].clone()
+    if vm.is_outside() && !is_ractor_local(name) { vm.isolated("can not access global variables $name from non-main Ractors")? }
+}
 /// Methods that much depends on.
 pub fn Vm.is_vital(vm: Vm, id: u32) -> bool {
     let s: str = vm.syms[id.to_u64()]
@@ -127,6 +143,7 @@ pub fn Vm.freeze_error(mut vm: Vm, kind_of: str, what: str, v: u64) needs { Os }
 pub fn Vm.const_write(mut vm: Vm, cls: u32, name: u32, v: u64) needs { Os } fails { Rb } {
     let k = cls.to_u64()
     if vm.classes[k].frozen { let _ = vm.frozen_error(cls_val(cls))? }
+    if vm.strands.outside && vm.is_outside() && !vm.shareable(v)? { vm.isolated("can not set constants with non-shareable objects by non-main Ractors")? }
     let old = vm.classes[k].consts.lookup(name) ?? UNDEF
     if old != UNDEF && !is_autoload(old) && vm.here() != NIL {
         let full = if cls == vm.c.object { vm.syms[name.to_u64()].clone() } else { "${vm.class_name(cls)}::${vm.syms[name.to_u64()]}" }

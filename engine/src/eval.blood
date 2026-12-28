@@ -200,7 +200,7 @@ pub fn Vm.refuse(mut vm: Vm, move c: Comp, move patterns: Vec<u8>, enc: u8, path
     let before: Vec<(i64, str, bool)> = []
     for (at, w, quiet) in c.cautions { if at <= stop { before.push((at, w.clone(), quiet)) } }
     let (class, said) = if c.bad.len() > 0 { c.complaint() } else if patterns.len() > 0 { ("SyntaxError", move patterns) } else { ("NotImplementedError", std.bytes.of_str("engine: $lacking")) }
-    let grammar = class == "SyntaxError" && c.kinds.len() > 0
+    let grammar = class == "SyntaxError" && c.kinds.len() > 0 && FAULTS[c.kinds[0].to_u64()] != "EXPRESSION_NOT_WRITABLE_NUMBERED"
     let source = if grammar { c.src.clone() } else { [] }
     let first = c.first
     vm.evals.comp = .None

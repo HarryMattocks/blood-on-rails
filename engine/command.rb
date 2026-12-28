@@ -27,7 +27,7 @@ class RubyVM::FrozenCore::Command
       warning("RJIT and YJIT cannot both be enabled at the same time. Exiting")
       raise SystemExit.new(1)
     end
-    puts RUBY_DESCRIPTION if @dump.include?("version") || @dump.include?("version_v")
+    puts(@prism ? RUBY_DESCRIPTION.sub(" [", " +PRISM [") : RUBY_DESCRIPTION) if @dump.include?("version") || @dump.include?("version_v")
     return if @dump.include?("version")
     return puts(RUBY_COPYRIGHT) if @dump.include?("copyright")
 
@@ -255,7 +255,7 @@ class RubyVM::FrozenCore::Command
   def long(text, args, from_env)
     name = text[/\A(?:enable|disable|debug|rjit|yjit)(?=[-=]|\z)|\A[^=]*/]
     value = text[name.size + 1..] if text.size > name.size
-    raise "invalid option --#{text}  (-h will show valid options)" if value.nil? && text.end_with?("-") || !known?(name, value)
+    raise "invalid option --#{text}  (-h will show valid options)" if value.nil? && text.end_with?("-") || text == "debug-" || !known?(name, value)
     raise "invalid switch in RUBYOPT: --#{name}" if from_env && NOT_IN_ENV__.include?(name)
 
     if ARGUMENTS__.include?(name)
@@ -281,6 +281,7 @@ class RubyVM::FrozenCore::Command
       raise "unknown parser #{value}" unless %w[prism parse.y].include?(value)
 
       if value == "prism"
+        @prism = true
         warning("The compiler based on the Prism parser is currently experimental and compatibility with the compiler based on " \
                 "parse.y is not yet complete. Please report any issues you find on the `ruby/prism` issue tracker.")
       end
@@ -378,6 +379,9 @@ class RubyVM::FrozenCore::Command
     name
   end
 
+  # Said here, so the compiler need not.
+  def cr_warning(line) = !$VERBOSE.nil? && line.end_with?("\r\n") ? $stderr.write("#{@name}: warning: shebang line ending with \\r may cause problems\n") : nil
+
   def read
     file = if @script == "-" then $stdin
            else
@@ -402,7 +406,8 @@ class RubyVM::FrozenCore::Command
     end
     text = text.b
     first = 1
-    if @skip || (text.start_with?("#!") && !text[/\A.*/].include?("ruby"))
+    if @skip || (text.start_with?("#!") && text.bytesize > 2 && !text[/\A.*/].include?("ruby"))
+      cr_warning(text[/\A.*\n?/]) if text.start_with?("#!")
       at = 0
       first = 0
       lines = text.lines
@@ -420,7 +425,7 @@ class RubyVM::FrozenCore::Command
     end
     if text.start_with?("#!")
       line = text[/\A.*\n?/]
-      warning("shebang line ending with \\r may cause problems") if line.end_with?("\r\n")
+      cr_warning(line)
       if (from = line.index(" -", line.index("ruby")))
         @level = nil
         more(line[from + 1..].chomp, false)
@@ -453,6 +458,9 @@ class RubyVM::FrozenCore::Command
 
   # What is ready before the program is read: warnings, the name, and the libraries asked for.
   def prepare
+    if ENV["RUBY_FREE_AT_EXIT"] && Warning[:experimental] && !$VERBOSE.nil?
+      warning("Free at exit is experimental and may be unstable")
+    end
     @warn.each { |name, on| Warning[name] = on unless name == :performance_default }
     GC.__parameters if __env_gc
     RubyVM::FrozenCore.__frozen_literals = @features["frozen_string_literal"] if @features.key?("frozen_string_literal")

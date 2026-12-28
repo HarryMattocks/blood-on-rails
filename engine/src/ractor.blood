@@ -37,6 +37,20 @@ fn ractor_outer(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let r = vm.arr_new(move read)
     vm.arr_new([w, r, of_bool(yields)])
 }
+/// What a variable outside a proc holds, even one that has no name in a program, such as `*`.
+/// rb: Ractor.__outer_value/2
+fn ractor_outer_value(mut vm: Vm, a: Args) -> u64 {
+    let e = vm.prcs[slot(vm.st[a.at + 1])].env
+    while e != NIL {
+        let s = vm.envs[slot(e)].iseq
+        if s != NO_NAMES {
+            let names = vm.iseqs[s.to_u64()].names.clone()
+            for i in 0..names.len() { if names[i] != 0 && i < vm.envs[slot(e)].v.len() && sym(vm.sym_text(names[i] - 1)) == vm.st[a.at + 2] { return vm.envs[slot(e)].v[i] } }
+        }
+        e = vm.envs[slot(e)].up
+    }
+    NIL
+}
 /// The name of variable `a` as code sees it that many scopes above `env`.
 fn Vm.outer_name(mut vm: Vm, env: u64, level: u32, a: u32) -> u64 {
     let e = env

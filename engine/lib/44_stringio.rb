@@ -141,4 +141,4 @@ end
 
 stringio = StringIO
 Object.__send__(:remove_const, :StringIO)
-RubyVM::FrozenCore.built_in["stringio"] = -> { Object.const_set(:StringIO, stringio) }
+RubyVM::FrozenCore.built_in["stringio"] = -> { RubyVM::FrozenCore.__define(:StringIO, stringio) }

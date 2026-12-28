@@ -46,6 +46,7 @@ class Ractor
       made
     end
 
+    def allocate = raise(TypeError, "allocator undefined for #{self}")
     def current = Thread.current.__ractor || main
     def count = @__live
     def receive = current.__receive
@@ -61,7 +62,7 @@ class Ractor
       me.__select(ractors, own, !silent, yield_value, move)
     end
 
-    def shareable?(obj) = __all_shareable?(obj, {}.compare_by_identity)
+    def shareable?(obj) = obj.equal?(ENV) || __all_shareable?(obj, {}.compare_by_identity)
 
     def make_shareable(obj, copy: false)
       obj = __copied(obj, {}.compare_by_identity, "copy") if copy
@@ -179,7 +180,7 @@ class Ractor
         raise IsolationError, "Proc's self is not shareable: #{proc}" unless shareable?(proc.binding.receiver)
 
         read.uniq.each do |name|
-          value = proc.binding.local_variable_get(name)
+          value = __outer_value(proc, name)
           next if shareable?(value)
 
           raise IsolationError, "can not make shareable Proc because it can refer unshareable object #{value.inspect} from variable `#{name}'"
@@ -194,6 +195,9 @@ class Ractor
 
   attr_reader :name
 
+  def dup = Ractor.allocate
+  def clone(freeze: nil) = Ractor.allocate
+
   def __begin(place, name, args, block)
     __set_up(place, name)
     @__incoming = args.map { |arg| Ractor.__given_over(arg, false) }
@@ -202,6 +206,7 @@ class Ractor
     me = self
     @__thread = Thread.__new do
       Thread.current.__ractor = me
+      Thread.__apart
       given = Array.__new(count) { me.__receive }
       me.__finish([:value, me.instance_exec(*given, &block)])
     rescue Exception => e
@@ -277,6 +282,7 @@ class Ractor
     LOCK__.synchronize do
       was = @__shut ? true : false
       @__shut = true
+      @__outgoing.clear
       CHANGED__.broadcast
       was
     end
@@ -344,7 +350,7 @@ class Ractor
       ensure
         @__choosing = false
         seen[box[0]] = true
-        LOCK__.synchronize { @__incoming.delete_at(@__incoming.index { |obj| obj.equal?(box[0]) }) } if wanted || !done
+        LOCK__.synchronize { (at = @__incoming.index { |obj| obj.equal?(box[0]) }) && @__incoming.delete_at(at) } if wanted || !done
       end
       return box[0] if wanted
     end

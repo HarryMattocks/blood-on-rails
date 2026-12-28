@@ -28,7 +28,8 @@ class RubyVM::FrozenCore
     # The load path at the start: RUBYLIB, then Ruby's own library.
     def __begin(dirs, own)
       @own_dirs = own
-      $LOAD_PATH.concat((ENV["RUBYLIB"] || "").split(":").reject(&:empty?).map { |dir| File.expand_path(dir) }, dirs)
+      given = (ENV["RUBYLIB"] || "").b.split(":").reject(&:empty?).map { |dir| File.expand_path(dir).force_encoding(Encoding.default_external) }
+      $LOAD_PATH.concat(given, dirs)
     end
 
     def __libdir = @own_dirs[0]
@@ -312,7 +313,12 @@ class RubyVM::FrozenCore
       return unless Proc === start
 
       @built_in[name] = true
-      start.call
+      begin
+        start.call
+        start = true
+      ensure
+        @built_in[name] = start
+      end
     end
 
     def __start_own(path)
@@ -358,6 +364,15 @@ class RubyVM::FrozenCore
       end
       true
     end
+  end
+end
+class << RubyVM::FrozenCore
+  # What an extension in C defines, unless the program has something else by that name.
+  def __define(name, value)
+    if Object.const_defined?(name, false) && value.class != (there = Object.const_get(name, false)).class
+      raise TypeError, "#{name} is not a #{value.class.name.downcase} (#{there.class})"
+    end
+    Object.const_set(name, value)
   end
 end
 %w[enumerator thread fiber rational complex ruby2_keywords set set/sorted_set monitor fcntl].each { |name| RubyVM::FrozenCore.built_in[name] = true }

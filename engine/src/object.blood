@@ -491,7 +491,7 @@ fn Vm.copy_cref(mut vm: Vm, cref: u32, from: u32, to: u32) -> u32 {
         up = vm.copy_cref(c.up, from, to)
         if up == c.up { return cref }
     }
-    vm.crefs.push(Cref { cls: if c.cls == from { to } else { c.cls }, up, ..c })
+    vm.crefs.push(Cref { cls: if c.cls == from { to } else { c.cls }, up, eval: false, ..c })
     vm.crefs.len().to_u32() - 1
 }
 /// Copy methods from one class to another. Methods remember their class for super, so each copy needs its own.
@@ -586,6 +586,10 @@ pub fn Vm.copy_single(mut vm: Vm, v: u64, r: u64) needs { Os } fails { Rb } {
     let from = if kind(v) == K_CLASS { vm.classes[slot(v)].meta } else { let c = vm.class_of(v); if vm.classes[c.to_u64()].single { c } else { 0 } }
     if from == 0 { return }
     let to = vm.singleton(r)?
+    if kind(v) == K_CLASS && vm.classes[slot(v)].module {
+        let cls = vm.real_class(v)
+        if cls != vm.c.module { vm.classes[to.to_u64()].up = cls; vm.relink(to) }
+    }
     vm.copy_methods(from, to)
     vm.copy_state(from.to_u64(), to.to_u64())
     // Its singleton class may have one of its own.
@@ -633,9 +637,9 @@ fn obj_ivars(mut vm: Vm, a: Args) -> u64 {
     vm.arr_new(move out)
 }
 /// rb: Kernel#instance_variable_get/1
-fn obj_iv_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let id = vm.want_ivar(vm.st[a.at + 1], vm.st[a.at])?; let v = vm.iv_get(vm.st[a.at], id); if v == UNDEF { NIL } else { v } }
+fn obj_iv_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let id = vm.want_ivar(vm.st[a.at + 1], vm.st[a.at])?; let v = vm.iv_get(vm.st[a.at], id); if vm.strands.outside { if kind(vm.st[a.at]) == K_CLASS { vm.outside_ivar(v)? } else { vm.outside_object(vm.st[a.at])? } }; if v == UNDEF { NIL } else { v } }
 /// rb: Kernel#instance_variable_set/2
-fn obj_iv_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let id = vm.want_ivar(vm.st[a.at + 1], vm.st[a.at])?; let v = vm.st[a.at + 2]; vm.iv_set(vm.st[a.at], id, v)?; v }
+fn obj_iv_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let id = vm.want_ivar(vm.st[a.at + 1], vm.st[a.at])?; let v = vm.st[a.at + 2]; if vm.strands.outside && kind(vm.st[a.at]) != K_CLASS { vm.outside_object(vm.st[a.at])? }; vm.iv_set(vm.st[a.at], id, v)?; v }
 /// rb: Kernel#instance_variable_defined?/1
 fn obj_iv_has(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let id = vm.want_ivar(vm.st[a.at + 1], vm.st[a.at])?; of_bool(vm.iv_get(vm.st[a.at], id) != UNDEF) }
 /// rb: Kernel#remove_instance_variable/1
@@ -1599,6 +1603,7 @@ fn k_caller_path(mut vm: Vm, a: Args) -> u64 {
 
 /// Read a global.
 pub fn Vm.global_get(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
+    if vm.strands.outside { vm.outside_global(id)? }
     let n = vm.galias.lookup(id) ?? id
     if vm.capi.on { let v = vm.capi_global(n)?; if v != UNDEF { return v } }
     match vm.syms[n.to_u64()] {
@@ -1614,6 +1619,7 @@ pub fn Vm.global_get(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
     }
 }
 pub fn Vm.global_set(mut vm: Vm, id: u32, v: u64) needs { Os } fails { Rb } {
+    if vm.strands.outside { vm.outside_global(id)? }
     let n = vm.galias.lookup(id) ?? id
     if vm.capi.on && vm.capi_global_set(n, v)? { return }
     match vm.syms[n.to_u64()] {

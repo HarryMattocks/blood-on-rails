@@ -945,7 +945,7 @@ fn Vm.throw_op(mut vm: Vm, state: u32, val: u64) needs { Os } fails { Rb } {
                 }
             }
             target = vm.return_home(target)
-            if vm.frame_of(target).is_none() {
+            if vm.frame_of(target).is_none() || vm.crosses_lambda(target) {
                 if f.meth == 0 && f.me == vm.main { let out = vm.intern("@__outermost"); vm.fast.outermost = out }
                 vm.jump_error("unexpected return", val, "return")?
             }
@@ -955,12 +955,21 @@ fn Vm.throw_op(mut vm: Vm, state: u32, val: u64) needs { Os } fails { Rb } {
             if loose { vm.now = Pending { kind: .Break, val, target: 0, iseq: 0 } } else {
                 let _ = vm.ensure_env(fi)
                 let f2 = vm.frames[fi]
-                // Skip rescue and ensure bodies up to the block itself.
+                // Skip rescue and ensure bodies up to the block itself, and class bodies to the code around them.
                 let e = f2.env
                 let x = f2
-                while x.flags & F_HANDLER != 0 {
-                    e = vm.envs[slot(e)].up
-                    x = vm.frame_of(vm.envs[slot(e)].serial) ?? f2
+                while x.flags & F_HANDLER != 0 || vm.iseqs[x.iseq.to_u64()].kind.to_u64() == T_CLASS {
+                    if x.flags & F_HANDLER != 0 {
+                        e = vm.envs[slot(e)].up
+                        x = vm.frame_of(vm.envs[slot(e)].serial) ?? f2
+                        if x.serial == f2.serial { break }
+                        continue
+                    }
+                    let k = vm.frames.len()
+                    while k > 0 && vm.frames[k - 1].serial != x.serial { k = k - 1 }
+                    if k < 2 { break }
+                    e = vm.ensure_env(k - 2)
+                    x = vm.frames[k - 2]
                 }
                 if x.flags & F_LAMBDA != 0 { vm.now = Pending { kind: .Return, val, target: x.serial, iseq: 0 } } else {
                     let up = vm.envs[slot(e)].up
@@ -994,6 +1003,23 @@ fn Vm.throw_op(mut vm: Vm, state: u32, val: u64) needs { Os } fails { Rb } {
     fail Rb { n: 0 }
 }
 
+/// Whether a `return` out of the program or a file would go through one of its lambdas.
+fn Vm.crosses_lambda(vm: Vm, target: u64) -> bool {
+    let k = vm.frames.len()
+    while k > 0 && vm.frames[k - 1].serial != target { k = k - 1 }
+    if k == 0 { return false }
+    let t = vm.frames[k - 1]
+    let kind_ = vm.iseqs[t.iseq.to_u64()].kind.to_u64()
+    if t.env == NIL || kind_ != T_TOP && kind_ != T_MAIN { return false }
+    for i in k..vm.frames.len() {
+        let f = vm.frames[i]
+        if f.flags & F_LAMBDA == 0 { continue }
+        let e = if f.env != NIL { f.env } else { f.up }
+        if e == NIL { continue }
+        if vm.outer_env(e) == t.env { return true }
+    }
+    false
+}
 /// Whether a frame is waiting for a call that was given this block.
 fn Vm.calls_with(vm: Vm, f: Frame, block: u32) -> bool {
     let s = f.iseq.to_u64()
@@ -1267,6 +1293,7 @@ pub fn Vm.cvar_front(vm: Vm, cls: u32) -> u32 {
     if c.single && kind(c.attached) == K_CLASS { slot(c.attached).to_u32() } else { cls }
 }
 pub fn Vm.cvar_in(mut vm: Vm, cls: u32, name: u32) -> u32 needs { Os } fails { Rb } {
+    if vm.strands.outside && vm.is_outside() { vm.isolated("can not access class variables from non-main Ractors")? }
     let first: u32 = 0
     let last: u32 = 0
     for k in vm.classes[vm.cvar_front(cls).to_u64()].mro { if vm.class_cvar_has(k.to_u64(), name) { if first == 0 { first = k }; last = k } }
@@ -2061,6 +2088,10 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
         // Its file may have made it private or deprecated.
         if vm.marked && v != UNDEF && vm.const_check(if lexical { vm.scope(f.cref) } else { key }, name, lexical)? { v = UNDEF }
     }
+    if vm.strands.outside && v != UNDEF && vm.is_outside() && !vm.shareable(v)? {
+        let home = vm.const_home(if lexical { vm.scope(f.cref) } else { key }, name)
+        vm.isolated("can not access non-shareable objects in constant ${vm.class_name(home)}::${vm.syms[name.to_u64()]} by non-main Ractor.")?
+    }
     if v == UNDEF { v = vm.const_missing(if lexical { vm.scope(f.cref) } else { key }, name)?; vm.hidden = 0 }
     else if clean { vm.fast.const_caches[ci] = ConstCache { name, epoch: vm.fast.const_epoch, key, lexical, val: v } }
     vm.push(v)
@@ -2632,6 +2663,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                         ip = ip + 8; continue
                     } else if me & 255 == 24 {
                         let v = vm.civ_get((me >> 8).to_u32(), vm.fast.iv_caches[a.to_u64()].name)
+                        if vm.strands.outside { vm.frames[fi].pc = (((ip - cbase_b) >> 2) + 2).to_u32(); vm.outside_ivar(v)? }
                         vm.st.push(if v == UNDEF { NIL } else { v })
                         ip = ip + 8; continue
                     }

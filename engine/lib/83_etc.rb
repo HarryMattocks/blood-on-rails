@@ -100,7 +100,7 @@ end
 etc = Etc
 Object.__send__(:remove_const, :Etc)
 RubyVM::FrozenCore.built_in["etc"] = lambda do
-  Object.const_set(:Etc, etc)
+  RubyVM::FrozenCore.__define(:Etc, etc)
   class IO
     def pathconf(name) = Process.__config(2, Integer.__int32(name), fileno)
   end
