@@ -699,7 +699,7 @@ pub fn Vm.init_bops(mut vm: Vm) needs { Os } {
     let def_mid = vm.fast.op_default
 
     vm.fast.rt_cache = Vec.filled<RtEntry>(256, RtEntry { cls: 0, id: 0, epoch: 0, res: 0 })
-    vm.fast.mcache = Vec.filled<MCache>(32768, MCache { cls: 0, mid: 0, epoch: 0, meth: 0 })
+    vm.fast.mcache = Vec.filled<MCache>(4096, MCache { cls: 0, mid: 0, epoch: 0, meth: 0 })
     vm.fast.civ_cache = Vec.filled<CivEntry>(4096, CivEntry { cls: 0, name: 0, epoch: 0, val: UNDEF })
     vm.fast.shape_cache = Vec.filled<ShapeEntry>(4096, ShapeEntry { cls: 0, name: 0, epoch: 0, idx: 0 })
     vm.fast.sym_cache = Vec.filled<u32>(2048, 0)
@@ -1688,10 +1688,10 @@ pub const HASH_SLOW: u64 = 18446744073709551614
     vm.site_fill_reset(si, cls)
 }
 
-/// Global 32K 2-way set-associative method lookup cache (512 KB) behind inline caches.
+/// Global 4K 2-way set-associative method lookup cache (64 KB) behind inline caches.
 @inline @overflow(wrap) pub fn Vm.find_cached(mut vm: Vm, cls: u32, mid: u32) -> u32 {
     if vm.fast.ready {
-        let set = ((cls.to_u64() * 2654435761u64 ^ mid.to_u64() * 11400714819323198485u64) >> 18) & 16383
+        let set = ((cls.to_u64() * 2654435761u64 ^ mid.to_u64() * 11400714819323198485u64) >> 18) & 2047
         let i0 = set << 1
         let e0 = vm.fast.mcache[i0]
         if e0.epoch == vm.epoch && e0.cls == cls && e0.mid == mid { return e0.meth }
