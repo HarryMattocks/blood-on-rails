@@ -297,6 +297,10 @@ pub struct ClassCold {
 pub struct Fast {
     /// What hash codes start from in this run.
     seed: u64 = 0,
+    /// How many frames there may be: more is `stack level too deep`.
+    deep: u64 = 10000,
+    /// How many `hash` methods of a program are being asked, one inside the other.
+    hashing: u32 = 0,
     /// The procs made of symbols lately, each with its symbol.
     sym_procs: Vec<(u64, u64)> = [],
     /// The `/…/o` and `BEGIN` bodies that are running for the first time, and the thread each is in.
@@ -2671,7 +2675,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
     if m == 0 { return false }
     let d = vm.methods[m.to_u64()]
     if (d.vis != 0 && vm.sites[si].flags & (A_FCALL | A_VCALL) == 0) || d.how != .Code { return false }
-    if vm.frames.len() > 10000 { return false }
+    if vm.frames.len() > vm.fast.deep { return false }
     let cs = vm.iseq(d.a)
     let pid = vm.sites[si].kw_plan
     if pid == 0 || vm.fast.kw_plans[pid.to_u64() - 1].iseq != cs {
@@ -2712,7 +2716,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
 /// Zero-alloc keyword `super` call (explicit `super(..., k: v)`). Returns true if a frame was pushed.
 @inline(never) pub fn Vm.kw_call_fast_super(mut vm: Vm, si: u64, fi: u64, next_pc: u32, blk: u64) -> bool needs { Os } {
     let f = vm.frames[fi]
-    if f.meth == 0 || vm.frames.len() > 10000 { return false }
+    if f.meth == 0 || vm.frames.len() > vm.fast.deep { return false }
     let ex = vm.sites[si].extra
     let nkw: u64 = if ex == 0 { 0 } else { vm.fast.site_extra[ex.to_u64() - 1].keys.len() }
     let argc = vm.sites[si].argc.to_u64()
@@ -2776,7 +2780,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
 /// Fast `zsuper` / kwsplat call directly from a small keyword Hash into a lazy stack-Env frame.
 @inline(never) pub fn Vm.kw_hash_super_fast(mut vm: Vm, si: u64, fi: u64, next_pc: u32, blk: u64) -> bool needs { Os } {
     let f = vm.frames[fi]
-    if f.meth == 0 || vm.frames.len() > 10000 { return false }
+    if f.meth == 0 || vm.frames.len() > vm.fast.deep { return false }
     let s_argc = vm.sites[si].argc.to_u64()
     if s_argc == 0 { return false }
     let kw_h = vm.st[vm.st.len() - 1]
@@ -2928,7 +2932,7 @@ pub fn Vm.memstat(vm: Vm) needs { Os } {
 
 /// Fast kwsplat method call (`foo(..., **opts)`) directly from a plain keyword Hash into a lazy stack-Env frame.
 @inline(never) pub fn Vm.kw_hash_call_fast(mut vm: Vm, si: u64, fi: u64, next_pc: u32, blk: u64) -> bool needs { Os } {
-    if vm.frames.len() > 10000 { return false }
+    if vm.frames.len() > vm.fast.deep { return false }
     let s_argc = vm.sites[si].argc.to_u64()
     if s_argc == 0 { return false }
     let kw_h = vm.st[vm.st.len() - 1]

@@ -21,12 +21,18 @@ class RubyVM::FrozenCore
   end
 end
 
+[Encoding, Thread, Thread::Backtrace::Location, TracePoint, Enumerator::ArithmeticSequence, RubyVM::InstructionSequence,
+ RubyVM::AbstractSyntaxTree::Node].each(&:__sealed)
+Refinement.singleton_class.undef_method(:allocate)
+
 STDIN, STDOUT, STDERR = IO.__standard
 $stdin = STDIN
 $stdout = STDOUT
 $stderr = STDERR
 $VERBOSE = false
 $, = nil
+$; = nil
+$\ = nil
 $/ = "\n"
 Thread.__blank.__become_main
 alias $PROGRAM_NAME $0

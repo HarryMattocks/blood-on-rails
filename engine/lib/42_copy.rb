@@ -68,7 +68,7 @@ class IO
       raise ArgumentError, "cannot specify src_offset for non-IO" if reader.nil? && offset >= 0
 
       done = 0
-      buffer = +""
+      buffer = "".b
       plain = reader.nil? && !from.respond_to?(:readpartial)
       until length == 0
         size = length < 0 ? 16_384 : [length, 16_384].min

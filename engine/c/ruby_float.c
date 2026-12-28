@@ -146,7 +146,10 @@ int64_t bor_float_format(double value, int32_t conv, int32_t flags, int32_t widt
     if (prec >= 0) p += snprintf(p, 13, ".%d", prec);
     *p++ = (char)conv;
     *p = 0;
-    return bsd_snprintf(out, cap, fmt, value);
+    int ret = bsd_snprintf(out, cap, fmt, value);
+    /* It counts wrong past a thousand digits. What it wrote is right, when there was room. */
+    size_t n = strlen(out);
+    return ret >= 0 && n + 1 < cap ? (int64_t)n : ret;
 }
 
 /* ---- rb_cstr_to_dbl ---- */

@@ -470,10 +470,9 @@ fn ensure_marks_len(mut m: Vec<u64>, n: u64) { while m.len() <= n / 64 { m.push(
 
 /// Free everything that can no longer be reached (minor GC when safe, major GC when old-gen grows or forced).
 pub fn Vm.collect(mut vm: Vm) needs { Os } {
-    let major_thr = std.num.max(120000, vm.heap.old_live / 2)
-    let need_major = vm.heap.tally.asked || vm.heap.stress || vm.evals.births.on
-        || vm.heap.old_live == 0 || vm.heap.old_added >= major_thr
-    if need_major {
+    vm.heap.tally.why = vm.major_due()
+    if vm.heap.tally.why != 0 {
+        vm.heap.tally.majors = vm.heap.tally.majors + 1
         vm.collect_major()
     } else {
         vm.collect_minor()

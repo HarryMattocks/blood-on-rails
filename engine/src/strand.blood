@@ -415,7 +415,8 @@ fn thread_poke(mut vm: Vm, a: Args) -> u64 {
 /// rb: Thread.__state/1
 fn thread_state(mut vm: Vm, a: Args) -> u64 {
     let t = vm.strands.threads[to_int(vm.st[a.at + 1]).to_u64()]
-    int(if !t.parked || t.woken { 0 } else if t.until != 0 { 1 } else { 2 })
+    // One that is only interrupted, or has its file ready, counts as asleep until it has its turn.
+    int(if !t.parked || t.woken && t.called { 0 } else if t.until != 0 { 1 } else { 2 })
 }
 /// rb: Thread.__trace_of/1
 fn thread_trace(mut vm: Vm, a: Args) -> u64 { let id = vm.strands.threads[to_int(vm.st[a.at + 1]).to_u64()].turn; vm.strand_trace(id) }

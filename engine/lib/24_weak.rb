@@ -135,18 +135,20 @@ module ObjectSpace
     # Run all finalizers at the end of the program, with those that they define.
     def __finalize_all
       until (left = __finals).empty?
-        __finalize(left)
+        __finalize(left, false)
       end
     end
 
     # Run finalizers, given as pairs of an id and a list. An error in one does not stop the rest.
-    def __finalize(pairs)
-      # What other threads raise in this one waits until they are done.
+    # `busy` when nobody asked for them just now: then signals wait until they are done.
+    def __finalize(pairs, busy)
+      # What other threads raise in this one waits too.
       now = Thread.current
+      was, now.__busy = now.__busy, busy
       now.__masks.push({ Object => :never })
       pairs.each do |id, list|
         list.each do |action|
-          action.call(id)
+          action.__send__(:call, id)
         rescue Exception => e
           text = "Exception in finalizer #{action.inspect}"
           # At the end no line is running, and CRuby names only the program.
@@ -159,6 +161,7 @@ module ObjectSpace
       end
     ensure
       now.__masks.pop
+      now.__busy = was
       Thread.__look(now.__interrupts(false))
     end
   end
@@ -171,14 +174,15 @@ module ObjectSpace
     ObjectSpace.__all(of).each { |x| yield x }.size
   end
 
-  def garbage_collect(full_mark: true, immediate_mark: true, immediate_sweep: true) = GC.__run
+  def garbage_collect(full_mark: true, immediate_mark: true, immediate_sweep: true) = GC.start(full_mark:, immediate_mark:, immediate_sweep:)
 
   def count_objects(into = nil)
     raise TypeError, "non-hash given" unless into.nil? || Hash === into
 
+    # Counted before anything is made here.
+    total, free, object, string, array, hash, range, proc, method, regexp, match, float, big, classes, modules, scopes = ObjectSpace.__counts
     into ||= {}
     into.each_key { |name| into[name] = 0 }
-    total, free, object, string, array, hash, range, proc, method, regexp, match, float, big, classes, modules, scopes = ObjectSpace.__counts
     into[:TOTAL] = total
     into[:FREE] = free
     { T_OBJECT: object, T_CLASS: classes, T_MODULE: modules, T_FLOAT: float, T_STRING: string, T_REGEXP: regexp, T_ARRAY: array, T_HASH: hash,

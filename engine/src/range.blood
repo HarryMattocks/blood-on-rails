@@ -107,7 +107,7 @@ fn range_to_a(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let hi = vm.rngs[s].b
     if hi == NIL { vm.raise("RangeError", "cannot convert endless range to an array")? }
     let each = vm.find(vm.class_of(vm.st[a.at]), vm.n.each, 0)
-    if !is_int(lo) || !is_int(hi) || vm.methods[each.to_u64()].owner != vm.c.range { return vm.go_on(a, "__to_a")? }
+    if !is_int(lo) || !is_int(hi) || vm.methods[each.to_u64()].owner != vm.c.range || vm.fast.ready && each >= vm.fast.boot { return vm.go_on(a, "__to_a")? }
     let from = to_int(lo)
     let to = to_int(hi) - if vm.rngs[s].open { 1 } else { 0 }
     if to < from { return vm.arr_new([]) }

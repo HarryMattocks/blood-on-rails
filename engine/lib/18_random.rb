@@ -1,6 +1,7 @@
 # Random and the methods that take one. The generator is in src/random.blood.
 class Random::Base
   def initialize(seed = (none = true))
+    __check_frozen
     Random.__start(self, none ? Random.new_seed : Integer.__int(seed))
   end
 

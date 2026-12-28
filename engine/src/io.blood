@@ -362,7 +362,11 @@ fn Vm.io_push_held(mut vm: Vm, f: u64, b: [u8]) -> i64 needs { Os } fails { Rb }
             continue
         }
         let blocks = vm.io.files[f].blocks()
-        if blocks { vm.io_hold(f, POLL_OUT)? }
+        if blocks {
+            // With room there is no wait, and no other thread sees this one asleep.
+            let set: Vec<u64> = [vm.io.files[f].fd.to_u64() << 32 | POLL_OUT.to_u64()]
+            if Stacks.wait(mut set, 0) > 0 { vm.poked(true)?; vm.io_still(f)? } else { vm.io_hold(f, POLL_OUT)? }
+        }
         // A pipe with room takes this much without blocking.
         let r = Sys.write(vm.io.files[f].fd, vm.io.files[f].w.b[from..to], b[at..b.len()], if blocks { 4096 } else { 0 }, vm.io.files[f].kind)
         if r == AGAIN { vm.io_wait(f, POLL_OUT)?; continue }
@@ -1116,6 +1120,15 @@ fn k_puts(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 }
 /// rb: -Kernel#p/-1 Kernel.p/-1
 fn k_p(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    // Nothing that a handle_interrupt puts off until the thread waits comes in between.
+    let t = vm.strands.thread.to_u64()
+    let off = vm.strands.threads[t].put_off
+    if off { vm.strands.threads[t].put_off = false }
+    let r = try { vm.p_all(a)? } catch { Rb { .. } => { if off { vm.strands.threads[t].put_off = true }; fail Rb { n: 0 } } }
+    if off { vm.strands.threads[t].put_off = true }
+    r
+}
+fn Vm.p_all(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let items: Vec<u64> = vm.st[a.at + 1..a.at + 1 + a.n].to_vec()
     for x in items {
         let t = vm.call(x, vm.n.inspect, [], NIL)?

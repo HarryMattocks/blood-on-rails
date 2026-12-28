@@ -400,7 +400,6 @@ class Enumerator
     def self.__make(first, last, step, open, from) = __blank.__fill(first, last, step, open, from)
     class << self
       undef_method :new
-      def allocate = raise(TypeError, "allocator undefined for #{self}")
     end
 
     def __fill(first, last, step, open, from)

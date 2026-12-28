@@ -7,12 +7,18 @@ pub struct Tally {
     made: u64 = 0, bulk: u64 = 0,
     /// GC.disable was called; the program asked for the next collection, or for the last one.
     off: bool = false, asked: bool = false, by_hand: bool = false,
+    /// What was asked for is a minor collection. How many were major, and why the last one was (see `Vm.major_due`).
+    small: bool = false, majors: u64 = 0, why: u64 = 0,
+    /// Weak references the last collection met, and those it kept.
+    weak: u64 = 0, kept: u64 = 0,
+    /// RUBY_GC_HEAP_OLDOBJECT_LIMIT_FACTOR, 0 for the engine's own rule, and what 100 old objects allow in unprotected ones.
+    factor: f64 = 0.0, ratio: f64 = 0.01,
     untimed: bool = false, marking: u64 = 0, sweeping: u64 = 0,
     /// For GC::Profiler.
     watch: bool = false, records: Vec<GcRun> = [],
 }
 /// One collection. Times are in nanoseconds of processor time.
-struct GcRun { at: u64, took: u64, live: u64, slots: u64, by_hand: bool }
+struct GcRun { at: u64, took: u64, live: u64, slots: u64, by_hand: bool, why: u64, weak: u64, kept: u64 }
 
 /// How many new objects start the next collection.
 pub fn Vm.set_limit(mut vm: Vm) {
@@ -38,8 +44,20 @@ fn Vm.gc_note(mut vm: Vm, began: u64, marked: u64) needs { Os } {
     }
     if vm.heap.tally.watch {
         let (slots, free) = vm.gc_slots()
-        vm.heap.tally.records.push(GcRun { at: began, took: now - began, live: slots - free, slots, by_hand: vm.heap.tally.by_hand })
+        vm.heap.tally.records.push(GcRun { at: began, took: now - began, live: slots - free, slots, by_hand: vm.heap.tally.by_hand, why: vm.heap.tally.why, weak: vm.heap.tally.weak, kept: vm.heap.tally.kept })
     }
+}
+
+/// How many objects get old before a major collection.
+fn Vm.old_limit(vm: Vm) -> u64 {
+    if vm.heap.tally.factor > 0.0 { return std.num.max(0, (vm.heap.old_live.to_f64() * (vm.heap.tally.factor - 1.0)).to_i64()).to_u64() }
+    std.num.max(120000, vm.heap.old_live / 2)
+}
+/// Why the next collection has to be a major one: 0 it has not, 1 asked for, 2 nothing is old yet, 3 too much got old.
+pub fn Vm.major_due(vm: Vm) -> u64 {
+    if vm.heap.stress || vm.evals.births.on || vm.heap.tally.asked && !vm.heap.tally.small { 1 }
+    else if vm.heap.old_live == 0 { 2 }
+    else if vm.heap.old_added >= vm.old_limit() { 3 } else { 0 }
 }
 
 /// All slots, and the free ones.
@@ -51,8 +69,8 @@ fn Vm.gc_slots(vm: Vm) -> (u64, u64) {
 }
 
 /// Collect as soon as this built-in is done.
-/// rb: GC.__run/0
-fn gc_run(mut vm: Vm, a: Args) -> u64 { vm.heap.tally.asked = true; vm.set_limit(); NIL }
+/// rb: GC.__run/1
+fn gc_run(mut vm: Vm, a: Args) -> u64 { vm.heap.tally.small = !truthy(vm.st[a.at + 1]); vm.heap.tally.asked = true; vm.set_limit(); NIL }
 /// rb: GC.count/0
 fn gc_count(mut vm: Vm, a: Args) -> u64 { int(vm.heap.runs.to_i64()) }
 /// rb: GC.enable/0
@@ -67,21 +85,48 @@ fn gc_timed(mut vm: Vm, a: Args) -> u64 { of_bool(!vm.heap.tally.untimed) }
 fn gc_set_timed(mut vm: Vm, a: Args) -> u64 { vm.heap.tally.untimed = !truthy(vm.st[a.at + 1]); vm.st[a.at + 1] }
 /// rb: GC.total_time/0
 fn gc_total_time(mut vm: Vm, a: Args) -> u64 { int((vm.heap.tally.marking + vm.heap.tally.sweeping).to_i64()) }
-/// Whether the program asked for the last collection.
-/// rb: GC.__by_hand/0
-fn gc_by_hand(mut vm: Vm, a: Args) -> u64 { of_bool(vm.heap.tally.by_hand) }
+/// Whether the program asked for the last collection, why it was a major one, the weak references it met and kept,
+/// and why the next one will be a major one.
+/// rb: GC.__last/0
+fn gc_last(mut vm: Vm, a: Args) -> u64 {
+    let t = vm.heap.tally
+    let due = if vm.heap.runs == 0 || vm.heap.stress { 0 } else { vm.major_due() }
+    vm.arr_new([of_bool(t.by_hand), int(t.why.to_i64()), int(t.weak.to_i64()), int(t.kept.to_i64()), int(due.to_i64())])
+}
+/// Both from the environment; the first is nil when it has none.
+/// rb: GC.__tune/2
+fn gc_tune(mut vm: Vm, a: Args) -> u64 {
+    if vm.st[a.at + 1] != NIL { vm.heap.tally.factor = vm.to_f(vm.st[a.at + 1]) }
+    vm.heap.tally.ratio = vm.to_f(vm.st[a.at + 2])
+    NIL
+}
 
 /// Objects made so far: read before and after a block, it says how many the block made.
 /// rb: GC.__made/0
 fn gc_made(mut vm: Vm, a: Args) -> u64 { int((vm.heap.tally.made + vm.heap.born - vm.heap.tally.bulk).to_i64()) }
-/// rb: GC.__numbers/0
-fn gc_numbers(mut vm: Vm, a: Args) -> u64 {
+/// Set each of `names` in a hash: with nil the numbers of GC.stat, else those of one heap, of which only the first is used.
+/// Nothing is made on the way, so that the numbers still hold afterwards.
+/// rb: GC.__fill/3
+fn gc_fill(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let (slots, free) = vm.gc_slots()
     let t = vm.heap.tally
-    let out: Vec<u64> = []
-    let made = vm.heap.tally.made + vm.heap.born - vm.heap.tally.bulk
-    for n in [slots, free, vm.heap.live, vm.weak.due.len(), t.bulk * 64, t.marking, t.sweeping, made] { out.push(int(n.to_i64())) }
-    vm.arr_new(move out)
+    let made = t.made + vm.heap.born - t.bulk
+    let gone = made - std.num.min(made, slots - free)
+    let pages = (slots + 1637) / 1638
+    // How far the heap may grow before the next collection.
+    let room = if vm.heap.limit == NONE || vm.heap.limit <= vm.heap.born + free { 0 } else { (vm.heap.limit - vm.heap.born - free + 1637) / 1638 }
+    let shady = vm.heap.shady_arrs.len() + vm.heap.shady_hshs.len() + vm.heap.shady_objs.len()
+    let old = vm.heap.old_live
+    let which = vm.st[a.at + 3]
+    let n: Vec<u64> = if which == NIL {
+        let ms: u64 = 1000000
+        [vm.heap.runs, (t.marking + t.sweeping) / ms, t.marking / ms, t.sweeping / ms, pages, pages + room, room, slots,
+            slots - free, free, vm.weak.due.len(), vm.heap.live, pages, 0, pages, 0, made, gone, t.bulk * 64, 16777216,
+            vm.heap.runs - t.majors, t.majors, 0, 0, t.weak, shady, (old.to_f64() * t.ratio).to_i64().to_u64(), old, old + vm.old_limit(), t.bulk * 64, 16777216]
+    } else if to_int(which) == 0 { [40, room, pages, slots, 0, 0, pages, 0, t.majors, 0, made, gone] }
+    else { [40 << to_int(which).to_u64(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+    for i in 0..n.len() { vm.hash_put(vm.st[a.at + 1], vm.arrs[slot(vm.st[a.at + 2])].v[i], int(n[i].to_i64()))? }
+    vm.st[a.at + 1]
 }
 
 /// rb: GC.__watched?/0
@@ -94,7 +139,7 @@ fn gc_forget_runs(mut vm: Vm, a: Args) -> u64 { vm.heap.tally.records = []; NIL 
 fn gc_records(mut vm: Vm, a: Args) -> u64 {
     let out: Vec<u64> = []
     for r in vm.heap.tally.records {
-        out.push(vm.arr_new([int(r.at.to_i64()), int(r.took.to_i64()), int(r.live.to_i64()), int(r.slots.to_i64()), of_bool(r.by_hand)]))
+        out.push(vm.arr_new([int(r.at.to_i64()), int(r.took.to_i64()), int(r.live.to_i64()), int(r.slots.to_i64()), of_bool(r.by_hand), int(r.why.to_i64()), int(r.weak.to_i64()), int(r.kept.to_i64())]))
     }
     vm.arr_new(move out)
 }

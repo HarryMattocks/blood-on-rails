@@ -560,7 +560,7 @@ fn Vm.dump_body(mut vm: Vm, mut d: Dump, v: u64, limit: i64) needs { Os } fails 
             vm.dump_long(mut d, 3)?
             let excl = vm.intern("excl")
             vm.dump_symbol(mut d, excl)?
-            vm.dump_byte(mut d, if vm.rngs[slot(v)].open { 'T' } else { 'F' })?
+            vm.dump_byte(mut d, if vm.rngs[slot(v)].state == R_NEW { '0' } else if vm.rngs[slot(v)].open { 'T' } else { 'F' })?
             let begin = vm.intern("begin")
             vm.dump_symbol(mut d, begin)?
             vm.dump_object(mut d, vm.rngs[slot(v)].a, limit)?
@@ -955,6 +955,7 @@ fn Vm.load_kind(vm: Vm, v: u64) -> u64 { if kind(v) == K_OBJECT && vm.has_member
 fn Vm.load_alloc(mut vm: Vm, c: u32) -> u64 needs { Os } fails { Rb } {
     if vm.find(vm.class_of(cls_val(c)), vm.n.allocate, 0) == 0 { vm.raise("TypeError", "allocator undefined for ${vm.class_name(c)}")? }
     if vm.classes[c.to_u64()].mro.contains(vm.class_named("Thread")) { vm.raise("TypeError", "allocator undefined for ${vm.class_name(c)}")? }
+    vm.not_sealed(c)?
     vm.allocate(c)?
 }
 

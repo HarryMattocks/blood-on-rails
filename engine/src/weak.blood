@@ -4,10 +4,14 @@ namespace rb
 pub struct Weak {
     /// The ids given out so far, by object, and the next one.
     ids: Map<u64, i64>, next: i64,
+    /// The objects by id, once `_id2ref` was called.
+    back: Map<i64, u64> = Map.new<i64, u64>(), both: bool = false,
     /// Arrays of finalizers by object, and those to run now, each with the id its object had.
     finals: Map<u64, u64>, due: Vec<(i64, u64)>,
     /// Singleton classes of classes that a program opened or asked for: only those are shown.
     opened: Map<u32, bool> = Map.new<u32, bool>(),
+    /// Classes whose objects only the engine makes: no `allocate`, and no copies.
+    sealed: Vec<u32> = [],
 }
 pub fn Weak.new() -> Weak { Weak { ids: Map.new<u64, i64>(), next: 40, finals: Map.new<u64, u64>(), due: [] } }
 
@@ -25,9 +29,19 @@ fn Vm.heap_id(mut vm: Vm, v: u64) -> i64 {
     let id = vm.weak.next
     vm.weak.next = id + 20
     vm.weak.ids.insert(v, id)
+    if vm.weak.both { vm.weak.back.insert(id, v) }
     id
 }
 
+/// How deep calls may go, by the size asked for what CRuby keeps them in.
+/// rb: RubyVM.__room/1
+fn rubyvm_room(mut vm: Vm, a: Args) -> u64 { vm.fast.deep = std.num.max(150, to_int(vm.st[a.at + 1]) / 105).to_u64(); NIL }
+/// rb: Class#__sealed/0
+fn class_seal(mut vm: Vm, a: Args) -> u64 { vm.weak.sealed.push(slot(vm.st[a.at]).to_u32()); NIL }
+/// Raise if a program may not make an object of this class.
+pub fn Vm.not_sealed(mut vm: Vm, cls: u32) needs { Os } fails { Rb } {
+    for i in 0..vm.weak.sealed.len() { let c = vm.weak.sealed[i]; if vm.classes[cls.to_u64()].mro_bloom & mid_bloom(c) == mid_bloom(c) && vm.classes[cls.to_u64()].mro.contains(c) { let _ = vm.raise("TypeError", "allocator undefined for ${vm.class_name(cls)}")? } }
+}
 /// A program sees the singleton class of a class.
 pub fn Vm.open_singleton(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
     let s = vm.singleton(v)?
@@ -37,19 +51,25 @@ pub fn Vm.open_singleton(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
 /// A copy of an object has the finalizers of the original, and shares the list.
 pub fn Vm.copy_finals(mut vm: Vm, to: u64, from: u64) {
     if vm.weak.finals.len() == 0 || to == from { return }
-    if vm.weak.finals.lookup(from) is .Some(list) { vm.weak.finals.insert(to, list) }
+    if vm.weak.finals.lookup(from) is .Some(list) { vm.weak.finals.insert(to, list); vm.wb_root(list) }
 }
 /// After marking: drop from weak hashes, ids and finalizers what is about to go.
 pub fn Vm.forget(mut vm: Vm) {
+    let met: u64 = 0
+    let kept: u64 = 0
     for h in vm.heap.weak.clone() {
         let s = slot(h)
+        met = met + vm.hshs[s].live
         let i: u64 = 0
         while i < vm.hshs[s].keys.len() {
             let k = vm.hshs[s].keys[i]
             if k != UNDEF && !(vm.heap.marked(k) && vm.heap.marked(vm.hshs[s].vals[i])) { vm.hshs[s].drop_at(i) }
             i = i + 1
         }
+        kept = kept + vm.hshs[s].live
     }
+    vm.heap.tally.weak = met
+    vm.heap.tally.kept = kept
     let gone: Vec<u64> = []
     for k in vm.weak.finals.keys_view() { if !vm.heap.marked(k) { gone.push(k) } }
     for k in gone {
@@ -59,7 +79,10 @@ pub fn Vm.forget(mut vm: Vm) {
     }
     gone.clear()
     for k in vm.weak.ids.keys_view() { if !vm.heap.marked(k) { gone.push(k) } }
-    for k in gone { let _ = vm.weak.ids.remove(k) }
+    for k in gone {
+        if vm.weak.both { let _ = vm.weak.back.remove(vm.weak.ids.lookup(k) ?? 0) }
+        let _ = vm.weak.ids.remove(k)
+    }
 }
 
 /// Run the finalizers of objects that are gone.
@@ -67,7 +90,7 @@ pub fn Vm.finish(mut vm: Vm) needs { Os } fails { Rb } {
     let list = vm.finals_list(std.mem.take(mut vm.weak.due))
     let id = vm.intern("__finalize")
     let space = cls_val(vm.class_named("ObjectSpace"))
-    let _ = vm.call(space, id, [list], NIL)?
+    let _ = vm.call(space, id, [list, of_bool(!vm.heap.tally.by_hand)], NIL)?
 }
 fn Vm.finals_list(mut vm: Vm, move due: Vec<(i64, u64)>) -> u64 {
     let out = vm.arr_new([])
@@ -173,7 +196,8 @@ fn os_from_id(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
             hex.push_hex(n.to_u64(), 0, .Lower)
             vm.raise("RangeError", "0x${hex.into_str_lossy()} is not symbol id value")?
         }
-        for v in vm.weak.ids.keys() { if vm.weak.ids.lookup(v) == .Some(n) { return v } }
+        if !vm.weak.both { vm.weak.both = true; for v in vm.weak.ids.keys() { vm.weak.back.insert(vm.weak.ids.lookup(v) ?? 0, v) } }
+        if vm.weak.back.lookup(n) is .Some(v) { return v }
         if n > 0 && n < vm.weak.next { vm.raise("RangeError", "\"$n\" is recycled object")? }
     }
     vm.raise("RangeError", "\"${vm.to_big(given).to_str()}\" is not id value")?

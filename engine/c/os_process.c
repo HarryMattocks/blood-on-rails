@@ -347,7 +347,8 @@ int64_t bor_process(int32_t op, int64_t a, int64_t b, int64_t c, int64_t *out) {
 #if defined(__linux__)
     case 23: r = malloc_trim(0); break;
 #endif
-    case 24: r = raise((int)a); break;
+    /* Blood's runtime reports a crash for SIGTRAP: not when the program sends it to itself. */
+    case 24: if (b && a == SIGTRAP) signal(SIGTRAP, SIG_DFL); r = raise((int)a); break;
     default: return -ENOSYS;
   }
   if (r < 0) return -errno;

@@ -78,6 +78,9 @@ module Signal
     # What CRuby itself does with a signal the program leaves alone.
     def __usual(number) = RAISING__.include?(number) || number == 17 ? 2 : number == 13 || number == 31 ? 3 : 0
 
+    # Whether the program left a signal alone.
+    def __alone?(number) = !@commands.key?(number)
+
     # Take the signals over as the ruby command does. Those the parent process had ignored stay so.
     def __begin
       [*RAISING__, 13, 31, 17].each { |number| __set(number, 1) if __set(number, __usual(number)) == 1 }

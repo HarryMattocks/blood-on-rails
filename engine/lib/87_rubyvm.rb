@@ -197,8 +197,13 @@ module RubyVM::AbstractSyntaxTree
 end
 
 class RubyVM
-  DEFAULT_PARAMS = { thread_vm_stack_size: 1_048_576, thread_machine_stack_size: 1_048_576, fiber_vm_stack_size: 131_072,
-                     fiber_machine_stack_size: 524_288 }.freeze
+  # What the environment asks for, no less than the least, in whole pages.
+  DEFAULT_PARAMS = { thread_vm_stack_size: [1_048_576, 16_384], thread_machine_stack_size: [1_048_576, 131_072], fiber_vm_stack_size: [131_072, 16_384],
+                     fiber_machine_stack_size: [524_288, 131_072] }.to_h do |name, (usual, least)|
+    given = ENV["RUBY_#{name.name.upcase}"]
+    [name, given ? ([given.to_i, least].max + 4095) / 4096 * 4096 : usual]
+  end.freeze
+  __room(DEFAULT_PARAMS[:thread_vm_stack_size]) if ENV["RUBY_THREAD_VM_STACK_SIZE"]
   OPTS = ["direct threaded code", "operands unification", "inline method cache"]
   INSTRUCTION_NAMES = %w[
     nop getlocal setlocal getblockparam setblockparam getblockparamproxy getspecial setspecial

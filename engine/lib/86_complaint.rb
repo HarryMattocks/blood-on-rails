@@ -51,7 +51,7 @@ class << RubyVM::FrozenCore
 
         @__said << case message
                  when /\Aunterminated/ then __placed(message, (@__lines[lineno - @__first] || "").chomp("\r").bytesize, 0)
-                 when /without identifiers is|is not allowed as/ then __placed(message, column, token.to_s.bytesize)
+                 when /without identifiers is|is not allowed as|\Aunknown regexp option/ then __placed(message, column, token.to_s.bytesize)
                  else "#{@__path}:#{lineno}: #{message}"
                  end
       end

@@ -43,8 +43,6 @@ class RubyVM::InstructionSequence
                 debug_frozen_string_literal: false, coverage_enabled: true, debug_level: 0 }
 
   class << self
-    def allocate = raise(TypeError, "allocator undefined for #{self}")
-
     def compile(*args, **options)
       count = args.size + (options.empty? ? 0 : 1)
       raise ArgumentError, "wrong number of arguments (given #{count}, expected 1#{count == 0 ? "+" : "..5"})" unless count.between?(1, 5)

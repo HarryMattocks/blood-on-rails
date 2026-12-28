@@ -331,7 +331,11 @@ pub fn Vm.struct_code(mut vm: Vm, v: u64) -> u64 needs { Os } fails { Rb } {
 fn struct_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let me = vm.st[a.at]
     let h = mix(vm.real_class(me).to_u64())
-    for i in 0..vm.width(me)? { h = mix(h ^ vm.hash_code(vm.field(me, i))?) }
+    for i in 0..vm.width(me)? {
+        let c = vm.code_in(vm.field(me, i))?
+        if c == LOOPS { if vm.fast.hashing > 0 { return vm.code_out(c)? }; c = 0 }
+        h = mix(h ^ c)
+    }
     vm.code_value(h >> 2)
 }
 

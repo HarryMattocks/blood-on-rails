@@ -566,6 +566,7 @@ fn file_do(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if op == 10 {
         if vm.io.files[f].mode & M_WRITE == 0 { vm.raise("IOError", "not opened for writing")? }
         vm.io_flush_or(f, "rb_io_flush_raw")?
+        vm.io_unread(f)?
     }
     let r = Sys.fd_op(op, vm.io.files[f].fd, arg)
     let func = vm.lossy(vm.st[a.at + 3])

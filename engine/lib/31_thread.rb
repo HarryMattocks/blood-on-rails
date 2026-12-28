@@ -29,8 +29,6 @@ class Thread
     end
     alias fork start
 
-    def allocate = raise(TypeError, "allocator undefined for #{self}")
-
     def current = __current
     def main = $__main_thread
     def exit = current.kill
@@ -324,12 +322,20 @@ class Thread
     Kernel.exit if @__is_main
     @__killed = true
     if equal?(Thread.current)
-      Thread.__end
+      __die
     else
       @__pending << nil
       Thread.__poke(@__id)
     end
     self
+  end
+  # Running finalizers, with signals to wait until they are done.
+  attr_accessor :__busy
+
+  # What else was to be raised here is forgotten.
+  def __die
+    @__pending.clear
+    Thread.__end
   end
   alias terminate kill
   alias exit kill
@@ -349,19 +355,25 @@ class Thread
 
   # Raise what is waiting for this thread, unless a handle_interrupt puts it off.
   def __interrupts(blocking)
-    Signal.__deliver if @__is_main && !$__trapping
+    Signal.__deliver if @__is_main && !$__trapping && !__busy
     return if @__ending
 
-    i = 0
+    # The first ones were looked at before, and nothing changed for them: not to go over a long list each time.
+    @__refused = 0 unless @__refused && @__refused_in.equal?(@__masks.__last)
+    i = blocking ? 0 : @__refused
     while i < @__pending.size
       error = @__pending[i]
       if __allowed?(error, blocking)
         @__pending.delete_at(i)
+        @__refused -= 1 if i < @__refused
+        __die if error.nil?
         Thread.__poke(@__id) unless @__pending.empty?
         error.nil? ? Thread.__end : __raise(error.exception)
       end
       i += 1
     end
+    @__refused_in = @__masks.__last
+    @__refused = @__pending.size
     # Whether some are left for when the thread waits.
     !@__pending.empty?
   end
@@ -519,7 +531,7 @@ class Thread
       def inspect = to_s.inspect
       def instance_variables = []
     end
-    Location.singleton_class.undef_method(:new, :allocate)
+    Location.singleton_class.undef_method(:new)
     singleton_class.undef_method(:new)
 
     class << self

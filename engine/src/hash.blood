@@ -22,8 +22,16 @@ pub fn Vm.code_value(vm: Vm, code: u64) -> u64 { int(code.to_i64()) }
 /// Where the search for a code starts. Codes that a program made up may differ in any of their bits.
 @inline fn spot(code: u64, mask: u64) -> u64 { mix(code) & mask }
 
-/// A code as `hash` returns it. That it met itself is remembered for whoever asked from further out, past Ruby code.
-fn Vm.code_out(mut vm: Vm, code: u64) -> u64 { vm.looped = code == LOOPS; vm.code_value(if code == LOOPS { 0 } else { code }) }
+/// The target of a throw that no frame of a program takes.
+const OUTERMOST: u64 = 18446744073709551615
+/// A code as `hash` returns it. One that met itself goes straight to the outermost `hash`, past what a program's own
+/// `hash` methods still have to do, as `rb_exec_recursive_outer` does.
+fn Vm.code_out(mut vm: Vm, code: u64) -> u64 fails { Rb } {
+    if code == LOOPS && vm.fast.hashing > 0 && vm.showing.len() > 0 {
+        vm.now = Pending { kind: .Throw, val: NIL, target: OUTERMOST, iseq: 0 }
+        fail Rb { n: 0 }
+    }
+    vm.looped = code == LOOPS; vm.code_value(if code == LOOPS { 0 } else { code }) }
 
 /// What a list or hash that contains itself has for a code, on its way to the outermost one.
 const LOOPS: u64 = 9223372036854775808
@@ -94,7 +102,15 @@ fn Vm.code_in(mut vm: Vm, k: u64) -> u64 needs { Os } fails { Rb } {
         return h
     }
     vm.looped = false
-    let r = try { vm.call(k, vm.n.hash, [], NIL)? } catch { Rb { .. } => { vm.showing.truncate(base); fail Rb { n: 0 } } }
+    let old = vm.now
+    vm.fast.hashing = vm.fast.hashing + 1
+    let r = try { vm.call(k, vm.n.hash, [], NIL)? } catch { Rb { .. } => {
+        vm.fast.hashing = vm.fast.hashing - 1
+        vm.showing.truncate(base)
+        if vm.now.kind == .Throw && vm.now.target == OUTERMOST { vm.now = old; return LOOPS }
+        fail Rb { n: 0 }
+    } }
+    vm.fast.hashing = vm.fast.hashing - 1
     vm.showing.truncate(base)
     if vm.looped { vm.looped = false; return LOOPS }
     if is_int(r) { to_int(r).to_u64() } else if kind(r) == K_BIG { hash_bytes(vm.bigs[slot(r)].to_str_radix(16)) >> 2 } else { vm.want_int(r)?.to_u64() }
@@ -440,6 +456,8 @@ fn Vm.hash_copy(mut vm: Vm, h: u64, from: u64) {
     vm.hshs[d].by_id = vm.hshs[s].by_id
     // Do not carry many deleted pairs along.
     if vm.hshs[d].live * 2 < vm.hshs[d].keys.len() { vm.hshs[d].rebuild() }
+    // As a list of the same size weighs.
+    vm.heap.weigh(vm.hshs[d].keys.len() / 3)
 }
 
 /// The live pairs, in order.
@@ -692,7 +710,7 @@ fn hash_eq(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 /// rb: Array#eql?/1 Hash#eql?/1 Range#eql?/1
 fn coll_eql(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { of_bool(vm.st[a.at] == vm.st[a.at + 1] || vm.eql_kind(vm.st[a.at], vm.st[a.at + 1])?) }
 /// rb: Hash#hash/0
-fn hash_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let c = vm.hsh_code(vm.st[a.at])?; vm.code_out(c) }
+fn hash_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let c = vm.hsh_code(vm.st[a.at])?; vm.code_out(c)? }
 /// rb: Range#hash/0
 fn range_hash(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let c = vm.rng_code(vm.st[a.at])?; vm.code_value(c) }
 /// rb: Hash#to_hash/0

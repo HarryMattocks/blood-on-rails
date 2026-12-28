@@ -103,9 +103,9 @@ module Process
       @opens = []
       @children = []
       args = args.dup
-      opts = args.empty? ? nil : Hash.try_convert(args[-1])
+      opts = args.empty? ? nil : Process.__options(args[-1])
       args.pop if opts
-      env = args.empty? ? nil : Hash.try_convert(args[0])
+      env = args.empty? ? nil : Process.__options(args[0])
       args.shift if env
       raise ArgumentError, "wrong number of arguments (given 0, expected 1+)" if args.empty?
 
@@ -193,7 +193,7 @@ module Process
     def add(key, value)
       case key
       when Symbol
-        if key.start_with?("rlimit_") && (type = Process.__limit_named(key.name.delete_prefix("rlimit_").upcase))
+        if key.start_with?("rlimit_") && key == key.downcase && (type = Process.__limit_named(key.name.delete_prefix("rlimit_").upcase))
           limit(type, value)
           return true
         end
@@ -394,6 +394,8 @@ module Process
   end
 
   class << self
+    # The hash among the arguments, if it is one: a text or a list is not asked.
+    def __options(x) = String === x || Array === x ? nil : Hash.try_convert(x)
     def __plan(args, **opts) = Plan__.__new(args, **opts)
 
     def __flag(value, name)
@@ -442,9 +444,9 @@ module Process
       return status.pid, status.__error
     end
 
-    def __wait_for(pid)
+    def __wait_for(pid, flags = 0)
       __last(nil)
-      __waited(pid, 0)
+      __waited(pid, flags)
     end
 
     def last_status = $?
@@ -538,7 +540,7 @@ module Process
       # A signal to ourselves is here before this returns.
       if number < 0 then Process.__call(9, -pid, -number, 0, nil)
       elsif number > 64 && mine && pid == Process.pid then next
-      elsif number != 0 && mine && pid == Process.pid && ![4, 7, 8, 9, 11, 19].include?(number) then Process.__call(24, number, 0, 0, nil)
+      elsif number != 0 && mine && pid == Process.pid && ![4, 7, 8, 9, 11, 19].include?(number) then Process.__call(24, number, Signal.__alone?(number) ? 1 : 0, 0, nil)
       else Process.__call(9, pid, number, 0, nil)
       end
     end
@@ -565,7 +567,7 @@ module Process
   def times = Tms.__new(*Process.__times.map { |ns| (ns / 1_000_000_000).to_f + ns % 1_000_000_000 / 1000 / 1e6 })
 
   def warmup
-    GC.start
+    GC.compact
     Process.__trim
     true
   end
@@ -868,6 +870,8 @@ class Thread
     [Queue, ConditionVariable].each { |c| ObjectSpace.each_object(c, &:__alone) }
     @__first_fiber = Fiber.current
     @__first_fiber.__take_prev
+    # The child has random numbers of its own.
+    Random.__start(Random, Random.new_seed)
     @__is_main = true
     @__id = 0
     $__main_thread = self
@@ -953,9 +957,9 @@ end
 class IO
   class << self
     def popen(*args, &block)
-      opts = args.size > 1 ? Hash.try_convert(args[-1]) : nil
+      opts = args.size > 1 ? Process.__options(args[-1]) : nil
       args.pop if opts
-      env = args.size > 1 ? Hash.try_convert(args[0]) : nil
+      env = args.size > 1 ? Process.__options(args[0]) : nil
       args.shift if env
       unless args.size.between?(1, 2)
         extra = opts ? 1 : 0
@@ -975,7 +979,11 @@ class IO
       io = __popen(plan, mode, opts)
       return io.nil? ? __in_child(&block) : io unless block && io
 
-      __closing(io) { yield io }
+      begin
+        yield io
+      ensure
+        io.__close_pipe
+      end
     end
 
     # Starts a program with pipes to its input, output or both. Nil in the child when it is a copy of this one.

@@ -319,7 +319,8 @@ fn Vm.dump_one(mut vm: Vm, mut w: Writer, v: u64, a: Args) needs { Os } {
     let size = to_int(capi_memsize(mut vm, a))
     if inner { size = 40 + vm.envs[i].v.len().to_i64() * 8 }
     if size > 0 { w.out.push_str(", \"memsize\":$size") }
-    w.out.push_str(", \"flags\":{\"wb_protected\":true}}\n")
+    let old = kind(v) >= K_STR && kind(v) != K_CLASS && vm.heap.is_old(kind(v), slot(v))
+    w.out.push_str(", \"flags\":{\"wb_protected\":true${if old { ", \"old\":true, \"uncollectible\":true, \"marked\":true" } else { "" }}}}\n")
 }
 /// One object as JSON.
 /// rb: ObjectSpace.__dump/1

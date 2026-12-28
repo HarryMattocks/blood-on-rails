@@ -400,7 +400,13 @@ fn str_times(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let total = size * n.to_u64()
     if total > STR_ROOM { vm.raise("NoMemoryError", "failed to allocate memory")? }
     let b: Vec<u8> = Vec.with_capacity<u8>(total)
-    if total > 0 { for _ in 0..n { b.push_bytes(vm.strs[x].b) } }
+    if total > 0 {
+        // Short text is repeated a page at a time.
+        let part = vm.strs[x].b.clone()
+        while part.len() < 4096 && part.len() * 2 <= total { part.push_bytes(part.clone()) }
+        while b.len() + part.len() <= total { b.push_bytes(part) }
+        b.push_bytes(part[0..total - b.len()])
+    }
     let r = vm.str_with(move b, vm.strs[x].enc)
     if vm.strs[x].state != S_BROKEN { vm.strs[slot(r)].state = vm.strs[x].state }
     r

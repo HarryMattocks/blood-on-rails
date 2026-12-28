@@ -384,6 +384,15 @@ class IO
     nil
   end
 
+  # At the end of a popen with a block. A thread that is being killed does not wait for the program.
+  def __close_pipe
+    return if closed?
+
+    pid = __pid
+    __close
+    Process.__wait_for(pid, Thread.current.__ending? ? 1 : 0) if pid && pid != 0
+  end
+
   def close_read
     return nil if __descriptor < 0
 

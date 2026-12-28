@@ -15,7 +15,6 @@ class Encoding
 
   class << self
     undef_method :new
-    undef_method :allocate
 
     def aliases = __aliases.to_h { |name, encoding| [name, encoding.name] }
     def name_list = list.map(&:name) + __aliases.map(&:first) + (default_internal ? [] : ["internal"])

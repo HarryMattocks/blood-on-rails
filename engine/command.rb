@@ -454,6 +454,7 @@ class RubyVM::FrozenCore::Command
   # What is ready before the program is read: warnings, the name, and the libraries asked for.
   def prepare
     @warn.each { |name, on| Warning[name] = on unless name == :performance_default }
+    GC.__parameters if __env_gc
     RubyVM::FrozenCore.__frozen_literals = @features["frozen_string_literal"] if @features.key?("frozen_string_literal")
     # What only shows the program does not get ready to run it.
     showing = !(@dump & LATE__).empty?
