@@ -416,6 +416,51 @@ What the proof says about the form of the loop:
   (about 150 arms, 2,000 lines), not a change to it, and should be proved on `fib` and `/posts` at about twenty
   instructions before the rest is moved.
 
+## The loop as small functions: the proof passed, the conversion has begun
+
+28 December, 06:30. Commits 935f687 and af8692b (engine), 49dda6c on the fork's `rails` branch (`std.ffi.load` and
+`store`), 1e3fad5 (`ENGINE`). The new loop is in the engine, **off unless `BOR_GO` is set**; 44 of about 150
+instructions have moved.
+
+The form: `engine/loop.rb` writes `src/loop.blood`, one function for each instruction, each ending by calling the next.
+A release build makes that call a jump, so code pointer, stack pointer, locals base, frame record and self are the
+function's six arguments and stay in registers; the hot functions have no prologue and save nothing. A local read is
+13 machine instructions with its dispatch (36 in the old loop). A call pushes a seven-word record and nothing else; the
+interpreter's 104-byte frames are made from records only when something asks (a block that names its frame, a
+safepoint, the old loop). Stack, code, call sites and literals are read through the accessors of `src/raw.blood`,
+which test every address in builds that are not releases; those builds also use a loop-driven form, because without
+optimisation the call is not a jump. `test/loop_jumps.rb` guards the jump form.
+
+Machine instructions for one iteration (`micro.sh`), the programs of the proof never entering the old loop:
+
+| | old loop | new loop | fewer by | CRuby | YJIT |
+|---|---:|---:|---:|---:|---:|
+| `fib`, one call | 510 | 247 | 2.1 | 281 | 67 |
+| a method that yields 10 times to a block | 5,956 | 3,112 | 1.9 | 4,432 | 843 |
+| attribute read and write | 458 | 233 | 2.0 | 258 | 138 |
+| a method that reads an instance variable and adds | 513 | 259 | 2.0 | 238 | 66 |
+| `while` over an array of 10, summing | 1,565 | 752 | 2.1 | 871 | 231 |
+| string interpolation | 2,023 | 1,907 | 1.1 | 1,732 | 1,653 |
+
+`fib(30)`: **53 ms** (51.7 to 53.6) against 108 to 137 in the old loop, 70 for CRuby and 12 for YJIT, same machine, same minute.
+
+Checked: the engine's test files, also with `BOR_GC_LIMIT=500 BOR_GC_VERIFY=1`; ruby/spec language and core kernel,
+proc, fiber, thread, exception and tracepoint (5,520 of 5,522); CRuby's test_proc, test_fiber, test_thread, test_call,
+test_method, test_backtrace, test_settracefunc and test_iseq. Each gives the same result with the new loop on as with
+it off, in the checked build and in the release build.
+
+`/posts` today, with 44 instructions moved: **5,796 hand-overs to the old loop per request** out of about 51,000
+steps. By instruction: plain sends to built-ins and to cached kinds not yet moved 775, `[]` on hashes 410, `nop` 347,
+sends to self 315, the array loop's compare 285, a block's read of its parent's local 278, sends with a block 268,
+qualified constants 248, `super` 160, and about thirty more under 150 each. The page is not faster yet and is not
+expected to be until these have moved: each hand-over makes interpreter frames and enters the old loop.
+
+Not done yet, in the order planned: calls of built-ins from the new loop (the largest class of hand-over); the
+remaining instructions; blocks that capture and frames whose variables are on the heap; checking bytecode that comes
+from outside before the loop trusts it (until then the loop stays behind `BOR_GO`); a mapping in place of the
+fixed-capacity vectors for code and sites (the value stack stays a vector, since every built-in indexes it);
+the old loop's removal; the profile-guided packaging.
+
 ## What would make it fail
 
 - **The runtime share does not come down.** Then the best case is level with YJIT and the lane is not worth its build
