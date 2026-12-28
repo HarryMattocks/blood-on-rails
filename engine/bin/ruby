@@ -9,4 +9,6 @@ if [ -z "$BOR_EXT" ]; then
   [ -n "$app" ] && export BOR_EXT="$app/.bor/ext" BOOTSNAP_CACHE_DIR="${BOOTSNAP_CACHE_DIR:-$app/.bor/cache}"
 fi
 export BOR_HOME="$home" BOR_SELF="$self"
-exec "$home/rb" "$home/ruby.img" ruby "$@"
+# The name it was called by, for what it says: a shell script is not told whether the caller wrote the path.
+name=$self; case ":$PATH:" in *":${0%/*}:"*) name=ruby ;; esac
+exec "$home/rb" "$home/ruby.img" "$name" "$@"

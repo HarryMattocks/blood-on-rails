@@ -115,7 +115,7 @@ fn Comp.read_tree(mut c: Comp, b: [u8]) -> u64 {
         let wide = vary(b, mut r)
         r.at = r.at + 1
         // Whether code may leave or yield here is for the compiler to say, which knows what an eval is in.
-        if FAULTS[kind] == "INVALID_BLOCK_EXIT" || FAULTS[kind] == "INVALID_YIELD" { continue }
+        if !c.spanning && (FAULTS[kind] == "INVALID_BLOCK_EXIT" || FAULTS[kind] == "INVALID_YIELD") { continue }
         // Onigmo judges patterns, once they are all known.
         if FAULTS[kind] == "INVALID_MULTIBYTE_ESCAPE" || FAULTS[kind].starts_with("REGEXP_") && FAULTS[kind] != "REGEXP_TERM" && FAULTS[kind] != "REGEXP_UNKNOWN_OPTIONS" { continue }
         let line = c.line_at(at)
@@ -133,6 +133,8 @@ fn Comp.read_tree(mut c: Comp, b: [u8]) -> u64 {
         let line = c.line_at(at)
         // The last byte says whether it takes $VERBOSE to see it.
         let quiet = byte(b, mut r) != 0
+        // The ruby command says that itself.
+        if said.starts_with("shebang line") { continue }
         for w in caution_words(said) { c.cautions.push((line, w.clone(), quiet)) }
     }
     r.at = r.at + 1

@@ -367,12 +367,25 @@ class RubyVM::FrozenCore::Command
 
   # ---------- the program ----------
 
+  TOO_LONG__ = "openpath: pathname too long (ignored)\n"
+  def cut(text) = text.bytesize > 100 ? "#{text.byteslice(0, 100)}\"..." : "#{text}\""
+
   def search(name)
+    if name.bytesize >= 4096
+      warning("#{TOO_LONG__}\tFile \"#{cut(name)}\n") if $VERBOSE
+      return name
+    end
     return name if name.include?("/")
 
     [ENV["RUBYPATH"], ENV["PATH"]].compact.each do |list|
       list.split(":").each do |dir|
-        full = File.join(dir.empty? ? "." : dir, name)
+        # As dln_find.c has it, whose room for a path is PATH_MAX.
+        dir = "#{ENV["HOME"]}#{dir[1..]}" if dir == "~" || dir.start_with?("~/")
+        full = dir.empty? || dir.end_with?("/") ? dir + name : "#{dir}/#{name}"
+        if full.bytesize > 4094
+          warning(TOO_LONG__ + "\tDirectory \"#{cut(dir)}\n\tFile \"#{cut(name)}\n") if $VERBOSE
+          next
+        end
         return full if File.file?(full)
       end
     end
@@ -398,7 +411,7 @@ class RubyVM::FrozenCore::Command
       text = +"".b
       while (line = file.gets("\n"))
         text << line.b
-        break if line.b.match?(/\A__END__\r?\n?\z/)
+        break if line.b.match?(/\A__END__\r?\n?\z/) && !open?(text)
       end
       file.lineno = 0
       $. = 0
@@ -426,7 +439,7 @@ class RubyVM::FrozenCore::Command
     if text.start_with?("#!")
       line = text[/\A.*\n?/]
       cr_warning(line)
-      if (from = line.index(" -", line.index("ruby")))
+      if (from = line.index(" -", line.index("ruby") || line.size))
         @level = nil
         more(line[from + 1..].chomp, false)
         encodings
@@ -434,6 +447,14 @@ class RubyVM::FrozenCore::Command
     end
     text.force_encoding(@source || (file.equal?($stdin) ? Encoding.find("locale") : Encoding::UTF_8))
     [text, first, file.equal?($stdin) ? file : nil, @script == "-" ? nil : File.realpath(@script)]
+  end
+
+  # Whether a text ends in the middle of a string, a heredoc or a comment, where __END__ is as good as any other line.
+  def open?(text)
+    RubyVM::InstructionSequence.compile(text.sub(/__END__\r?\n?\z/, ""))
+    false
+  rescue SyntaxError => e
+    e.message.match?(/unterminated|can't find string|embedded document meets end of file/)
   end
 
   def encodings

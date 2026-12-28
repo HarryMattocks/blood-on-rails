@@ -1149,13 +1149,7 @@ fn Vm.call_site(mut vm: Vm, si: u64, blk_iseq: u32, mode: u8) needs { Os } fails
     }
     let mid = vm.sites[si].mid
     let cls = vm.class_of(vm.st[at])
-    if vm.refined && vm.crefs[f.cref.to_u64()].uses != 0 {
-        let r = vm.find_refined(cls, mid, vm.crefs[f.cref.to_u64()].uses)
-        if r == 0 { vm.fast.missing_how = if flags & A_VCALL != 0 { MISS_VCALL } else if flags & A_FCALL != 0 { MISS_FCALL } else { 0 } }
-        vm.dispatch(r, cls, mid, at, argc, kw, blk, flags & (A_FCALL | A_VCALL) != 0)?
-        return
-    }
-    let m = vm.site_lookup(si, cls)
+    let m = if vm.refined && vm.crefs[f.cref.to_u64()].uses != 0 { vm.find_refined(cls, mid, vm.crefs[f.cref.to_u64()].uses) } else { vm.site_lookup(si, cls) }
     if m != 0 && vm.methods[m.to_u64()].vis == 0 { vm.apply(m, at, argc, kw, blk, 0)?; return }
     if m == 0 && flags & A_VCALL != 0 {
         // A bare `foo` may have been meant as a local variable. `foo()`, `self.foo` and `send(:foo)` may not.
@@ -1509,7 +1503,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
         }
     } else if fk == FK_IV_GET {
         let arg0 = vm.st[at_r + 1]
-        if kind(me) == K_OBJECT && kind(arg0) == K_SYM {
+        if kind(me) == K_OBJECT && kind(arg0) == K_SYM && !vm.strands.outside {
             let oi = slot(me)
             let sid = slot(arg0).to_u32()
             if vm.sites[si].f_iseq == cls && vm.sites[si].f_from == sid {
@@ -1535,7 +1529,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
     } else if fk == FK_IV_SET {
         let arg0 = vm.st[at_r + 1]
         let val = vm.st[at_r + 2]
-        if kind(me) == K_OBJECT && kind(arg0) == K_SYM {
+        if kind(me) == K_OBJECT && kind(arg0) == K_SYM && !vm.strands.outside {
             let oi = slot(me)
             if !vm.objs[oi].frozen {
                 let sid = slot(arg0).to_u32()
@@ -2724,6 +2718,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                             vm.st.push(if v == UNDEF { NIL } else { v })
                             ip = ip + 8; continue
                         }
+                        if vm.strands.outside { vm.frames[fi].pc = (((ip - cbase_b) >> 2) + 2).to_u32(); vm.outside_object(me)? }
                         let v = vm.iv_get_miss(ci, oi, cls)
                         vm.st.push(if v == UNDEF { NIL } else { v })
                         ip = ip + 8; continue
@@ -2752,6 +2747,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                             if cls == ic.c1 {
                                 vm.obj_iv_set(oi, ic.s1.to_u64(), v); ip = ip + 8; continue
                             }
+                            if vm.strands.outside { vm.frames[fi].pc = (((ip - cbase_b) >> 2) + 2).to_u32(); vm.outside_object(me)? }
                             vm.iv_set_miss(ci, oi, cls, v)
                             ip = ip + 8; continue
                         }

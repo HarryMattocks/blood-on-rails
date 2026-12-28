@@ -180,13 +180,16 @@ fn k_recorded(mut vm: Vm, a: Args) -> u64 {
     let path = std.text.from_utf8_lossy(vm.strs[slot(vm.st[a.at + 1])].b)
     of_bool(vm.im.scripts.lookup_str(path) is .Some(_))
 }
-/// Run a file: its path, the module its constants and methods go to or nil, and self. Gives nil if it cannot be read.
-/// rb: Kernel#__run_file/3
+/// Run a file: its path, the module its constants and methods go to or nil, self, and its text or nil. Gives nil if it cannot
+/// be read.
+/// rb: Kernel#__run_file/4
 fn k_run_file(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let path = std.text.from_utf8_lossy(vm.strs[slot(vm.st[a.at + 1])].b)
     let wrap = vm.st[a.at + 2]
     let me = vm.st[a.at + 3]
-    if vm.file_code(path)? is .Some(body) {
+    let text = vm.st[a.at + 4]
+    let code: Option<u32> = if text != NIL { .Some(vm.compile(text, vm.st[a.at + 1], 1, T_TOP, NIL)?) } else { vm.file_code(path)? }
+    if code is .Some(body) {
         let stop = vm.frames.len()
         // Each file has a scope of its own, for the refinements it uses.
         vm.crefs.push(Cref { cls: vm.c.object, up: 0, eval: false })

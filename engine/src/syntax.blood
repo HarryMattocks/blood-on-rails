@@ -126,6 +126,14 @@ pub fn Comp.complaint(mut c: Comp) -> (str, Vec<u8>) needs { CEnc } {
         while i > 0 && (c.src[i - 1] == '_' || c.src[i - 1] >= 'a' && c.src[i - 1] <= 'z' || c.src[i - 1] >= 'A' && c.src[i - 1] <= 'Z') { i = i - 1 }
         from = i
     }
+    if kind == "INVALID_BLOCK_EXIT" || kind == "INVALID_YIELD" {
+        let i = from
+        while i < to && c.src[i] >= 'a' && c.src[i] <= 'z' { i = i + 1 }
+        t.push_str(":$line: Invalid ")
+        append(mut t, c.src[from..i])
+        c.show_line(mut t, from, i)
+        return ("SyntaxError", t)
+    }
     if kind == "BEGIN_LONELY_ELSE" { to = std.num.min(from + 4, to) }
     if kind == "UNEXPECTED_TOKEN_IGNORE" && to == from + 4 && std.bytes.eq(c.src[from..to], b"else") { words = "else without rescue is useless"; shown = true }
     if words.len() > 0 {

@@ -125,9 +125,7 @@ class RubyVM::InstructionSequence
     end
 
     def __make(source, file, path, line, label, options)
-      made = __at(RubyVM::FrozenCore.__iseq_compile(source, file, path, line, label, __bits(options), options[:frozen_string_literal]))
-      made.instance_variable_set(:@__lines, source.lines.freeze) if RubyVM.keep_script_lines
-      made
+      __at(RubyVM::FrozenCore.__iseq_compile(source, file, path, line, label, __bits(options), options[:frozen_string_literal]))
     end
 
     # The object for some code, by its number: always the same one while it is around.
@@ -160,7 +158,7 @@ class RubyVM::InstructionSequence
 
   def base_label = label.sub(/\A(?:(?:block(?: \(\d+ levels\))?|rescue|ensure) in )+/, "")
   def inspect = "<#{self.class}:#{label}@#{path}:#{first_lineno}>"
-  def script_lines = @__parent ? @__parent.script_lines : @__lines
+  def script_lines = @__parent ? @__parent.script_lines : @__lines ||= RubyVM::FrozenCore.__iseq_text(@__code)&.lines&.freeze
 
   def each_child
     RubyVM::FrozenCore.__iseq_children(@__code).each { |code| yield RubyVM::InstructionSequence.__at(code, self) }

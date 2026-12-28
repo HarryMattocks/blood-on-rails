@@ -1558,7 +1558,7 @@ fn Comp.index_op(mut c: Comp, n: u64, recv: u64, args: u64, block: u64, value: u
     let r = c.low(c.at(n, recv))
     let a = c.args(c.at(n, args), c.at(n, block), 0)
     let line = c.start(n)
-    if a == 0 { a = c.mk(N_ZLIST, line, 0, 0, 0) } else if c.at(n, args) != 0 { c.place_at(a, c.tape[c.at(n, args) + 1], c.end_of(c.at(n, args))) }
+    if a == 0 { a = c.mk(N_ZLIST, line, 0, 0, 0) } else if c.at(n, args) != 0 { c.place_at(a, c.tape[c.at(n, args) + 1], c.end_of(if c.at(n, block) != 0 { c.at(n, block) } else { c.at(n, args) })) }
     let v = c.low(c.at(n, value))
     let out = c.mk(N_OP_ASGN1, c.line_of(r), r, op, a)
     c.nodes[out].d = v

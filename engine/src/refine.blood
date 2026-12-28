@@ -145,6 +145,12 @@ fn mod_refine(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     cls_val(r)
 }
 
+/// Whether an env is this one or one made inside it. All are inside none.
+fn Vm.env_inside(vm: Vm, env: u64, around: u64) -> bool {
+    let e = env
+    while around != NIL && e != around { if e == NIL { return false }; e = vm.envs[slot(e)].up }
+    true
+}
 /// Bring a module's refinements into force for the code that follows in the file or class body that asks.
 /// rb: Module#__use/1
 fn mod_use(mut vm: Vm, a: Args) -> u64 {
@@ -166,18 +172,23 @@ fn mod_use(mut vm: Vm, a: Args) -> u64 {
         let uses = vm.uses_add(c.uses, list)
         vm.crefs.push(Cref { uses, ..c })
         let new = vm.crefs.len().to_u32() - 1
-        vm.frames[i].cref = new
-        if f.env != NIL {
-            vm.envs[slot(f.env)].cref = new
-            // The blocks written here run in the scope as it is by then.
-            for k in 0..vm.prcs.len() {
-                if vm.prcs[k].cref != f.cref || vm.prcs[k].env == NIL { continue }
-                let e = vm.prcs[k].env
-                let mine = f.env
-                while vm.envs[slot(e)].up != NIL { e = vm.envs[slot(e)].up }
-                while vm.envs[slot(mine)].up != NIL { mine = vm.envs[slot(mine)].up }
-                if e == mine { vm.prcs[k].cref = new }
-            }
+        // The code around a block, and the blocks written here, run in the scope as it is by then.
+        // An eval's own scope is not that of the code around it.
+        let from = i + 1
+        let around = NIL
+        while from > 0 {
+            from = from - 1
+            let g = vm.frames[from]
+            if g.home == f.home && g.cref == f.cref && vm.iseqs[g.iseq.to_u64()].kind.to_u64() == T_EVAL { around = g.env; break }
+        }
+        let running: Vec<u32> = []
+        for k in from..vm.frames.len() {
+            if vm.frames[k].cref == f.cref && vm.frames[k].home == f.home { vm.frames[k].cref = new; running.push(vm.frames[k].iseq) }
+        }
+        for k in 0..vm.envs.len() { if vm.envs[k].cref == f.cref && vm.envs[k].home == f.home && vm.env_inside(ref(K_ENV, k), around) { vm.envs[k].cref = new } }
+        for k in 0..vm.prcs.len() {
+            let p = vm.prcs[k]
+            if p.cref == f.cref && (if p.env == NIL { running.contains(p.iseq) } else { vm.envs[slot(p.env)].home == f.home && vm.env_inside(p.env, around) }) { vm.prcs[k].cref = new }
         }
         if vm.evals.bound.0 == f.serial {
             // Text in a binding shares its scope with the code the binding is of, and what runs or waits in there.

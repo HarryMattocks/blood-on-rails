@@ -7,7 +7,8 @@ namespace rb
 /// A binary may hold a method only: `skip` is how many pieces of its text came before.
 struct Past { job: Job, first: u32, count: u32, skip: u32, lost: bool, cautions: Vec<(i64, str, bool)> }
 /// A text to compile, and how: `chain` is the code around it, innermost first, `label` a name other than the usual one, `real`
-/// the full path to say it has, and `bits` the options only RubyVM::InstructionSequence shows.
+/// the full path to say it has, and `bits` the options only RubyVM::InstructionSequence shows, and 64 where its text may be
+/// asked for.
 pub struct Job {
     src: Vec<u8>, enc: u8, path: Vec<u8>, path_enc: u8, line: i64, kind: u64, chain: Vec<u32>,
     label: str = "", real: Option<Vec<u8>> = .None, frozen: i8 = -1, modes: u8 = 0, bits: i64 = 0,
@@ -41,6 +42,8 @@ pub struct Evals {
     given: str = "", real: Option<str> = .None, data: u64 = 0, enc: u8 = 1,
     /// TOPLEVEL_BINDING, and the code of the main script, whose variables it takes on.
     top: u64 = NIL, top_code: u32 = NO_NAMES,
+    /// RubyVM.keep_script_lines.
+    keeps: bool = false,
 }
 pub fn Evals.new() -> Evals { Evals { comp: .None, past: [], at: Map.new<u64, Vec<u32>>(), reals: Map.new<u32, str>(), always: false, started: false, looking: false, bound: (0, NIL), cover: Counting.new(), births: Births.new(), tracing: Tracing.new(), watched: Map.new<u32, bool>(), named: Map.new<u32, bool>() } }
 
@@ -68,6 +71,7 @@ fn Vm.compile(mut vm: Vm, src: u64, path: u64, line: i64, kind: u64, env: u64) -
 }
 /// The same for any job. Returns its number in the image.
 pub fn Vm.compile_job(mut vm: Vm, src: u64, path: u64, move job: Job) -> u32 needs { Os } fails { Rb } {
+    if vm.evals.keeps { job.bits = job.bits | 64 }
     let up = if job.chain.len() == 0 { NO_NAMES } else { job.chain[0] }
     let label: [u8] = job.label
     let (covered, own) = vm.cover_job(job)

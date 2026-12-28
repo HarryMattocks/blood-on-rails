@@ -471,7 +471,7 @@ fn Vm.trace_hidden(mut vm: Vm, fi: u64, s: u64, at: u64, op: u32) needs { Os } f
         if vm.iseq_word(s, at + 1) & 4 != 0 || top < 2 { return }
         let pattern = vm.st[top - 1]
         let m = vm.find_here(vm.class_of(pattern), vm.n.eqq)
-        vm.fire_both(fi, m, vm.n.eqq, pattern, NIL)?
+        vm.fire_both(fi, m, vm.n.eqq, pattern, if kind(pattern) == K_CLASS { if vm.is_a(vm.st[top - 2], slot(pattern).to_u32()) { TRUE } else { FALSE } } else { NIL })?
         return
     }
     if op == 48 {

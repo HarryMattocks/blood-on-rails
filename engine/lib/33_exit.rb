@@ -29,7 +29,7 @@ module Kernel
     Signal.__begin
     error = nil
     begin
-      __run_file(path, nil, self).nil? and raise LoadError.__new("cannot load such file -- #{path}", path: path)
+      __run_file(path, nil, self, nil).nil? and raise LoadError.__new("cannot load such file -- #{path}", path: path)
     rescue Exception => e
       error = e
     end

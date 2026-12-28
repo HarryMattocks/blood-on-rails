@@ -67,7 +67,13 @@ class RubyVM::FrozenCore
       @paths
     end
 
-    def __loadable?(path) = __recorded?(path) || (File.exist?(path) && !File.directory?(path) && File.readable?(path))
+    def __loadable?(path)
+      return true if __recorded?(path)
+
+      # As bytes, which no encoding set for the program changes.
+      path = path.b unless path.ascii_only?
+      File.exist?(path) && !File.directory?(path) && File.readable?(path)
+    end
 
     # The full path of a file named as it is, or nil.
     def __find(name)
@@ -120,9 +126,13 @@ class RubyVM::FrozenCore
       return @index if @indexed == $LOADED_FEATURES
 
       @index = {}
-      $LOADED_FEATURES.map! { |f| String === f ? f : String.__given(f) } unless $LOADED_FEATURES.all?(String)
-      $LOADED_FEATURES.each { |f| __enter(f) }
-      @indexed = $LOADED_FEATURES.dup
+      features = $LOADED_FEATURES.dup
+      unless features.all?(String)
+        features.map! { |f| String === f ? f : String.__given(f) }
+        $LOADED_FEATURES.replace(features)
+      end
+      features.each { |f| __enter(f) }
+      @indexed = features
       before = @real
       @real = {}
       @reals = {}
@@ -235,6 +245,9 @@ class RubyVM::FrozenCore
           end
           return false
         end
+        # Its thread is in the process this one was forked from.
+        break unless running[0].alive?
+
         Thread.__wait(running[1], self, nil)
         return false if running[2]
       end
@@ -274,12 +287,25 @@ class RubyVM::FrozenCore
       true
     end
 
+    # The text of a file that the engine cannot read by itself: a pipe, which other threads may write, or one whose name is not
+    # in UTF-8.
+    def __text(path)
+      path = path.b unless path.ascii_only?
+      if File.pipe?(path)
+        File.open(path, File::RDONLY | File::NONBLOCK) do |io|
+          io.wait_readable
+          io.read
+        end
+      elsif !path.dup.force_encoding("UTF-8").valid_encoding? then File.binread(path)
+      end&.force_encoding("UTF-8")
+    end
+
     def __run(kind, path)
       return __run_extension(__ours(path)) if kind == :s
 
       wrapper, @wrapper = @wrapper, nil
       begin
-        __run_file(path, nil, __main).nil? and raise LoadError.__new("cannot load such file -- #{path}", path: path)
+        __run_file(path, nil, __main, __text(path)).nil? and raise LoadError.__new("cannot load such file -- #{path}", path: path)
         # What a program starts to run more Ruby is this engine too.
         if (me = ENV["BOR_SELF"]) && path == "#{@own_dirs[1]}/rbconfig.rb"
           RbConfig.singleton_class.__send__(:remove_method, :ruby)
@@ -358,7 +384,7 @@ class RubyVM::FrozenCore
         @wrapper = Module === wrap ? wrap : Module.__new if wrap
         me = __main
         me = me.clone.extend(@wrapper) if @wrapper
-        __run_file(path, @wrapper, me).nil? and raise LoadError.__new("cannot load such file -- #{name}", path: name)
+        __run_file(path, @wrapper, me, __text(path)).nil? and raise LoadError.__new("cannot load such file -- #{name}", path: name)
       ensure
         @wrapper = was
       end

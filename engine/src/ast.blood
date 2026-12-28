@@ -6,11 +6,13 @@ namespace rb
 fn Comp.line_column(mut c: Comp, at: u32) -> (i64, i64) {
     if at & SAME_LINE != 0 { let (line, col) = c.line_column((at & ~SAME_LINE) - 1); return (line, col + 1) }
     let line = c.line_at(at.to_u64())
-    (line, at.to_i64() - c.lines[(line - c.first).to_u64()].to_i64())
+    // A byte order mark is no part of its line.
+    let mark = if line == c.first && at >= 3 && c.src.len() >= 3 && c.src[0] == 239 && c.src[1] == 187 && c.src[2] == 191 { 3 } else { 0 }
+    (line, at.to_i64() - c.lines[(line - c.first).to_u64()].to_i64() - mark)
 }
 
 /// Parse text: (text, path, first line). Gives the number of the root, nine numbers a node (kind, a, b, c, d, first line and
-/// column, last line and column), the tables of locals, and the parameters.
+/// column, last line and column), the tables of locals, the parameters, the code, and where the text after __END__ starts or 0.
 /// With a true fourth argument also what was made of it: see `shapes`.
 /// rb: RubyVM::FrozenCore.__ast/4
 fn core_ast(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
@@ -60,6 +62,7 @@ fn core_ast(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         l.push(of_bool(p.no_kw))
         params.push(vm.arr_new(move l))
     }
+    let data_at = c.data_at
     vm.evals.comp = .Some(move c)
     let tables_v = vm.arr_new(move tables)
     let params_v = vm.arr_new(move params)
@@ -75,7 +78,7 @@ fn core_ast(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         }
     }
     let codes_v = vm.arr_new(move codes)
-    vm.arr_new([int(scope.to_i64()), rows_v, tables_v, params_v, codes_v])
+    vm.arr_new([int(scope.to_i64()), rows_v, tables_v, params_v, codes_v, int(data_at.to_i64())])
 }
 fn Vm.words_value(mut vm: Vm, w: [u32]) -> u64 { let l: Vec<u64> = []; for x in w { l.push(int(x.to_i64())) }; vm.arr_new(move l) }
 
@@ -87,18 +90,21 @@ fn Vm.shape(mut vm: Vm, s: Iseq) -> u64 {
     vm.arr_new([int(kind.to_i64()), int(s.line.to_i32().to_i64()), name, int(s.code.len().to_i64()), lines])
 }
 /// Code as the compiler left it: what runs may have been changed for speed.
-fn Vm.raw_shape(mut vm: Vm, s: u64) -> u64 {
-    for i in 0..vm.iseq_at.len() { if vm.iseq_at[i].to_u64() == s + 1 { let raw = vm.im.iseq(i.to_u32()); return vm.shape(raw) } }
-    NIL
+fn Vm.raw_shape(mut vm: Vm, s: u64) -> (u64, u64) {
+    for i in 0..vm.iseq_at.len() {
+        if vm.iseq_at[i].to_u64() == s + 1 { let raw = vm.im.iseq(i.to_u32()); let text = vm.kept_text(i.to_u32()); return (if text != NIL { int((i - vm.evals.past[vm.past_of(i.to_u32()) ?? 0].first.to_u64()).to_i64()) } else { vm.shape(raw) }, text) }
+    }
+    (NIL, NIL)
 }
-/// The code of a place in a backtrace: its path, whether it is from an eval, where in it, and its shape.
+/// The code of a place in a backtrace: its path, whether it is from an eval, where in it, its shape, and its text if kept. With
+/// a text the shape is only its number among the code compiled from that.
 /// rb: RubyVM::FrozenCore.__code_at/1
 fn core_code_at(mut vm: Vm, a: Args) -> u64 {
     let e = to_int(vm.st[a.at + 1])
     let s = (e >> 25).to_u64()
     let path = vm.text(std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s].path)))
-    let shape = vm.raw_shape(s)
-    vm.arr_new([path, of_bool(vm.iseqs[s].flags & 8 != 0), int(e >> 1 & 16777215), shape])
+    let (shape, text) = vm.raw_shape(s)
+    vm.arr_new([path, of_bool(vm.iseqs[s].flags & 8 != 0), int(e >> 1 & 16777215), shape, text])
 }
 /// The same for the code of a proc or method written in Ruby, else nil.
 /// rb: RubyVM::FrozenCore.__code_of/1
@@ -113,8 +119,8 @@ fn core_code_of(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let s = vm.iseq(i).to_u64()
     if vm.iseqs[s].own { return NIL }
     let path = vm.text(std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s].path)))
-    let shape = vm.raw_shape(s)
-    vm.arr_new([path, of_bool(vm.iseqs[s].flags & 8 != 0), NIL, shape])
+    let (shape, text) = vm.raw_shape(s)
+    vm.arr_new([path, of_bool(vm.iseqs[s].flags & 8 != 0), NIL, shape, text])
 }
 
 /// What a number in a node stands for: a name, a literal or a text.

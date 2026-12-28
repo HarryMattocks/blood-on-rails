@@ -39,6 +39,11 @@
 static _Thread_local pm_buffer_t *kept;
 
 /* Parse `src` with Prism's packed options and say how long the result is. */
+/* The complaints that CRuby's parser is less quick to make. */
+static bool doubtful(const pm_diagnostic_t *d) {
+    return d->diag_id == PM_ERR_PARAMETER_CIRCULAR || d->diag_id == PM_ERR_INVALID_RETRY_AFTER_ELSE
+        || d->diag_id == PM_ERR_INVALID_RETRY_AFTER_ENSURE || d->diag_id == PM_ERR_INVALID_RETRY_WITHOUT_RESCUE;
+}
 /* Whether a parameter's default uses the parameter itself, as CRuby's parser tells: it forgets which parameter it is at once a
  * block's or lambda's parameters begin, and looks into no method or class. */
 typedef struct { pm_constant_id_t name; bool forgot, used; } default_walk;
@@ -57,9 +62,21 @@ static pm_visit_result_t in_default(const pm_node_t *node, void *data) {
         default: return PM_VISIT_DESCEND;
     }
 }
+/* Take back what Prism said of this place. */
+static void take_back(pm_list_t *errors, uint32_t start) {
+    pm_list_node_t *before = NULL;
+    for (pm_list_node_t *at = errors->head; at; before = at, at = at->next) {
+        pm_diagnostic_t *d = (pm_diagnostic_t *) at;
+        if (!doubtful(d) || d->location.start != start) continue;
+        if (before) before->next = at->next;
+        else errors->head = at->next;
+        if (errors->tail == at) errors->tail = before;
+        errors->size--;
+        return;
+    }
+}
 /* Prism only counts how often the name is read: take back what it said where CRuby says nothing. */
 static pm_visit_result_t judge_default(const pm_node_t *node, void *data) {
-    pm_list_t *errors = data;
     const pm_node_t *value;
     uint32_t start;
     default_walk w = { 0, false, false };
@@ -71,18 +88,35 @@ static pm_visit_result_t judge_default(const pm_node_t *node, void *data) {
         w.name = p->name, value = p->value, start = p->name_loc.start;
     } else return PM_VISIT_DESCEND;
     pm_visit_node(value, in_default, &w);
-    if (w.used) return PM_VISIT_DESCEND;
-    pm_list_node_t *before = NULL;
-    for (pm_list_node_t *at = errors->head; at; before = at, at = at->next) {
-        pm_diagnostic_t *d = (pm_diagnostic_t *) at;
-        if (d->diag_id != PM_ERR_PARAMETER_CIRCULAR || d->location.start != start) continue;
-        if (before) before->next = at->next;
-        else errors->head = at->next;
-        if (errors->tail == at) errors->tail = before;
-        errors->size--;
-        break;
-    }
+    if (!w.used) take_back(data, start);
     return PM_VISIT_DESCEND;
+}
+/* The same for `retry`: any rescue clause around it in the same method or class body will do for the parser. */
+typedef struct { pm_list_t *errors; bool rescued; } retry_walk;
+static pm_visit_result_t judge_retry(const pm_node_t *node, void *data) {
+    retry_walk *w = data, inner = *w;
+    switch (PM_NODE_TYPE(node)) {
+        case PM_RETRY_NODE: if (w->rescued) take_back(w->errors, node->location.start); return PM_VISIT_SKIP;
+        case PM_RESCUE_NODE: {
+            const pm_rescue_node_t *r = (const pm_rescue_node_t *) node;
+            for (size_t i = 0; i < r->exceptions.size; i++) pm_visit_node(r->exceptions.nodes[i], judge_retry, data);
+            inner.rescued = true;
+            if (r->statements) pm_visit_node((const pm_node_t *) r->statements, judge_retry, &inner);
+            if (r->subsequent) pm_visit_node((const pm_node_t *) r->subsequent, judge_retry, data);
+            return PM_VISIT_SKIP;
+        }
+        case PM_RESCUE_MODIFIER_NODE:
+            pm_visit_node(((const pm_rescue_modifier_node_t *) node)->expression, judge_retry, data);
+            inner.rescued = true;
+            pm_visit_node(((const pm_rescue_modifier_node_t *) node)->rescue_expression, judge_retry, &inner);
+            return PM_VISIT_SKIP;
+        case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE: case PM_SINGLETON_CLASS_NODE: case PM_PRE_EXECUTION_NODE:
+        case PM_POST_EXECUTION_NODE:
+            inner.rescued = false;
+            pm_visit_child_nodes(node, judge_retry, &inner);
+            return PM_VISIT_SKIP;
+        default: return PM_VISIT_DESCEND;
+    }
 }
 /* pm_serialize_parse, with that look at the errors. */
 static void serialize(pm_buffer_t *buffer, const uint8_t *source, size_t size, const char *data) {
@@ -93,8 +127,10 @@ static void serialize(pm_buffer_t *buffer, const uint8_t *source, size_t size, c
     pm_parser_init(&arena, &parser, source, size, &options);
     pm_node_t *node = pm_parse(&parser);
     for (pm_list_node_t *at = parser.error_list.head; at; at = at->next) {
-        if (((pm_diagnostic_t *) at)->diag_id != PM_ERR_PARAMETER_CIRCULAR) continue;
+        if (!doubtful((pm_diagnostic_t *) at)) continue;
+        retry_walk w = { &parser.error_list, false };
         pm_visit_node(node, judge_default, &parser.error_list);
+        pm_visit_node(node, judge_retry, &w);
         break;
     }
     pm_serialize_header(buffer);

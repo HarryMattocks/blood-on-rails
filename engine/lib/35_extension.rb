@@ -2,6 +2,9 @@
 class << RubyVM::FrozenCore
   # Loads the file and calls its Init function, which has the file's name up to the first dot.
   def __run_extension(path)
+    # All encodings, and the ways between them, are built in.
+    return if path.start_with?("#{@own_dirs[1]}/enc/")
+
     name = File.basename(path)
     name = name[0, name.index(".") || name.size]
     done = __open(path, "Init_#{name}")

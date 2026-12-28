@@ -78,6 +78,16 @@ fn iseq_real(mut vm: Vm, a: Args) -> u64 {
     NIL
 }
 /// The numbers of the code directly inside some code: first what it catches with, each once.
+/// The text that code came from, if that was to be kept, else nil.
+/// rb: RubyVM::FrozenCore.__iseq_text/1
+fn iseq_text(mut vm: Vm, a: Args) -> u64 { vm.kept_text(to_int(vm.st[a.at + 1]).to_u32()) }
+fn Vm.kept_text(mut vm: Vm, i: u32) -> u64 {
+    let at = vm.past_of(i) ?? return NIL
+    if vm.evals.past[at].job.bits & 64 == 0 { return NIL }
+    vm.str_with(vm.evals.past[at].job.src.clone(), vm.evals.past[at].job.enc)
+}
+/// rb: RubyVM.__keeps=/1
+fn rubyvm_keeps(mut vm: Vm, a: Args) -> u64 { vm.evals.keeps = truthy(vm.st[a.at + 1]); NIL }
 /// rb: RubyVM::FrozenCore.__iseq_children/1
 fn iseq_children(mut vm: Vm, a: Args) -> u64 {
     let q = vm.im.iseq(to_int(vm.st[a.at + 1]).to_u32())
