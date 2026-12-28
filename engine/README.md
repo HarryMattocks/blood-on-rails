@@ -23,6 +23,7 @@ Sharing a checkout: set `BOR_OUT` to a directory of your own and `BOR_MINE` to t
 | `src/value.blood` | How a value is encoded |
 | `src/vm.blood` | Engine state, classes, method lookup, raising |
 | `src/run.blood` | The instruction loop, calls, arguments, unwinding |
+| `loop.rb` `src/lean.blood` `src/raw.blood` | A second instruction loop, one function per instruction, with unchecked access to the stack and the code. Off: it runs only when `BOR_GO` is set, is slower than the first on Rails pages, and is kept for the compiler work (docs/COMPILED-LANE.md). Do not set `BOR_GO` in production |
 | `src/heap.blood` | Allocation and garbage collection |
 | `src/object.blood` | Kernel, Module, Class, Proc, Method |
 | `src/number.blood` `string.blood` `array.blood` `hash.blood` `format.blood` | The rest of the core |
