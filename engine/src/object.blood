@@ -418,7 +418,7 @@ pub fn Vm.freeze(mut vm: Vm, v: u64) -> u64 {
         K_OBJECT => { vm.objs[slot(v)].frozen = true }, K_STR => { vm.strs[slot(v)].frozen = true }, K_ARRAY => { vm.arrs[slot(v)].frozen = true },
         K_HASH => { vm.hshs[slot(v)].frozen = true }, K_RANGE => { vm.rngs[slot(v)].state = 0 }, K_CLASS => { vm.classes[slot(v)].frozen = true },
         K_REGEXP => { vm.regs[slot(v)].frozen = true }, K_MATCH => { vm.mats[slot(v)].frozen = true },
-        K_PROC | K_METHOD | K_ENV => { vm.frozen.insert(v, true) }, _ => (),
+        K_PROC | K_METHOD | K_ENV => { vm.frozen_add(v) }, _ => (),
     }
     v
 }
@@ -543,7 +543,7 @@ fn Vm.copy_class(mut vm: Vm, id: u64) -> u64 {
 fn Vm.copy_ivars(mut vm: Vm, from: u64, to: u64) {
     if vm.extra.lookup(from) is .Some(m) {
         if vm.fast.at_single != 0 { let _ = m.remove(vm.fast.at_single) }
-        vm.extra.insert(to, move m)
+        vm.extra_insert_map(to, move m)
     }
 }
 

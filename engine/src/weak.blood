@@ -29,6 +29,7 @@ fn Vm.heap_id(mut vm: Vm, v: u64) -> i64 {
     let id = vm.weak.next
     vm.weak.next = id + 20
     vm.weak.ids.insert(v, id)
+    if vm.heap.is_young_val(v) { vm.heap.ids_young.push(v) }
     if vm.weak.both { vm.weak.back.insert(id, v) }
     id
 }
@@ -70,6 +71,20 @@ pub fn Vm.forget(mut vm: Vm) {
     }
     vm.heap.tally.weak = met
     vm.heap.tally.kept = kept
+    if vm.heap.minor {
+        if vm.heap.ids_young.len() > 0 {
+            let prev = std.mem.take(mut vm.heap.ids_young)
+            for k in prev {
+                if vm.heap.marked(k) {
+                    vm.heap.ids_young.push(k)
+                } else {
+                    if vm.weak.both { let _ = vm.weak.back.remove(vm.weak.ids.lookup(k) ?? 0) }
+                    let _ = vm.weak.ids.remove(k)
+                }
+            }
+        }
+        return
+    }
     let gone: Vec<u64> = []
     for k in vm.weak.finals.keys_view() { if !vm.heap.marked(k) { gone.push(k) } }
     for k in gone {

@@ -1020,11 +1020,7 @@ pub fn Vm.iv_put(mut vm: Vm, v: u64, name: u32, x: u64) {
             vm.obj_iv_set(oi, at, x)
         },
         K_CLASS => { vm.class_iv_set(slot(v), name, x); vm.fast.civ_epoch = vm.fast.civ_epoch + 1 },
-        _ => {
-            vm.pin_sym(name)
-            let i = vm.extra.ensure(v, Map.new<u32, u64>())
-            vm.extra.with_value_mut(i) { mut m => m.insert(name, x) }
-        },
+        _ => { vm.extra_put(v, name, x) },
     }
 }
 

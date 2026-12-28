@@ -550,7 +550,7 @@ fn proc_binding(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn binding_clone(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let e = binding_dup(mut vm, a)
     vm.copy_single(vm.st[a.at], e)?
-    if vm.is_frozen(vm.st[a.at]) { vm.frozen.insert(e, true) }
+    if vm.is_frozen(vm.st[a.at]) { vm.frozen_add(e) }
     e
 }
 /// rb: Binding#dup/0

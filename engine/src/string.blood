@@ -45,11 +45,29 @@ pub fn Vm.text_ascii(mut vm: Vm, s: str) -> u64 { let r = vm.str_new(s); vm.strs
 
 /// A new string like `v` holding some of its bytes.
 pub fn Vm.str_part(mut vm: Vm, v: u64, from: u64, to: u64) -> u64 {
-    let s = vm.strs[slot(v)]
-    let enc = s.enc
-    let state = if s.state == S_ASCII { S_ASCII } else { 0 }
-    let b = s.b[from..to].to_vec()
-    vm.str_put(move Str { b: move b, enc, frozen: false, cls: 0, state })
+    let src = slot(v)
+    let enc = vm.strs[src].enc
+    let state = if vm.strs[src].state == S_ASCII { S_ASCII } else { 0 }
+    let len = to - from
+    let i = vm.heap.take(K_STR)
+    if i == NONE {
+        let b = vm.strs[src].b[from..to].to_vec()
+        vm.strs.push(Str { b: move b, enc, frozen: false, cls: 0, state })
+        vm.heap.weigh(len / 64)
+        let r = vm.heap.born_ref(K_STR, vm.strs.len() - 1)
+        vm.heap.held.push(r)
+        return r
+    }
+    let buf = std.mem.take(mut vm.strs[i].b)
+    buf.clear()
+    buf.push_bytes(vm.strs[src].b[from..to])
+    vm.strs[i].b = move buf
+    vm.strs[i].enc = enc; vm.strs[i].frozen = false; vm.strs[i].cls = 0
+    vm.strs[i].state = state; vm.strs[i].ended = false; vm.strs[i].hash = 0
+    vm.heap.weigh(len / 64)
+    let r = vm.heap.born_ref(K_STR, i)
+    vm.heap.held.push(r)
+    r
 }
 
 pub fn Vm.lossy(vm: Vm, v: u64) -> str { std.text.from_utf8_lossy(vm.strs[slot(v)].b) }

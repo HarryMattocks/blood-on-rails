@@ -937,7 +937,7 @@ pub fn Vm.specialize_iseq(mut vm: Vm, mut s: Iseq) {
 /// Check whether an iseq (after specialization) accesses any outer Env (`no_outer`) or can capture a passed block (`no_capture`).
 fn Vm.analyze_env_flags(vm: Vm, code: [u32], bslot: u32, catches: [Catch]) -> (bool, bool) {
     let no_out = catches.len() == 0
-    let no_cap = bslot == 0 && catches.len() == 0
+    let no_cap = bslot == 0
     let n = code.len()
     let pc: u64 = 0
     while pc < n && (no_out || no_cap) {
@@ -1952,11 +1952,30 @@ pub const HASH_SLOW: u64 = 18446744073709551614
     let xi = slot(x); let yi = slot(y)
     let enc = vm.strs[xi].enc
     let p = vm.strs[xi].state; let q = vm.strs[yi].state
-    let b: Vec<u8> = Vec.with_capacity<u8>(vm.strs[xi].b.len() + vm.strs[yi].b.len())
-    b.push_bytes(vm.strs[xi].b)
-    b.push_bytes(vm.strs[yi].b)
-    let r = vm.str_with(move b, enc)
-    vm.strs[slot(r)].state = if p == S_ASCII { q } else if q == S_ASCII && p == S_VALID { p } else if p == q && p == S_VALID { p } else { 0 }
+    let state = if p == S_ASCII { q } else if q == S_ASCII && p == S_VALID { p } else if p == q && p == S_VALID { p } else { 0 }
+    let need = vm.strs[xi].b.len() + vm.strs[yi].b.len()
+    let i = vm.heap.take(K_STR)
+    if i == NONE {
+        let b: Vec<u8> = Vec.with_capacity<u8>(need)
+        b.push_bytes(vm.strs[xi].b)
+        b.push_bytes(vm.strs[yi].b)
+        vm.strs.push(Str { b: move b, enc, frozen: false, cls: 0, state })
+        vm.heap.weigh(need / 64)
+        let r = vm.heap.born_ref(K_STR, vm.strs.len() - 1)
+        vm.heap.held.push(r)
+        return r
+    }
+    let buf = std.mem.take(mut vm.strs[i].b)
+    buf.clear()
+    if buf.cap() < need { buf.reserve(need - buf.cap()) }
+    buf.push_bytes(vm.strs[xi].b)
+    buf.push_bytes(vm.strs[yi].b)
+    vm.strs[i].b = move buf
+    vm.strs[i].enc = enc; vm.strs[i].frozen = false; vm.strs[i].cls = 0
+    vm.strs[i].state = state; vm.strs[i].ended = false; vm.strs[i].hash = 0
+    vm.heap.weigh(need / 64)
+    let r = vm.heap.born_ref(K_STR, i)
+    vm.heap.held.push(r)
     r
 }
 
@@ -2203,7 +2222,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
 /// Fast `Kernel#dup` for plain built-in values (when `initialize_dup` and `initialize_copy` are untouched).
 /// Returns `UNDEF` if slow path is needed.
 @inline(never) pub fn Vm.dup_fast(mut vm: Vm, me: u64, cls: u32) -> u64 needs { Os } {
-    if vm.weak.finals.len() != 0 || vm.extra.contains(me) { return UNDEF }
+    if (vm.weak.finals.len() != 0 && vm.weak.finals.contains(me)) || vm.extra.contains(me) { return UNDEF }
     if is_int(me) || me & 3 == 2 || me == NIL || me == TRUE || me == FALSE { return me }
     match kind(me) {
         K_SYM | K_FLOAT | K_BIG => me,
