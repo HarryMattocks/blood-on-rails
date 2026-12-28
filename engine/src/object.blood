@@ -825,7 +825,7 @@ fn Vm.set_vis(mut vm: Vm, a: Args, vis: u8) -> u64 needs { Os } fails { Rb } {
     if vis == 3 && !vm.classes[c].module { vm.raise("TypeError", "module_function must be called for modules")? }
     if a.n == 0 {
         let f = vm.frames[vm.frames.len() - 1]
-        if f.meth != 0 && f.flags & (F_BLOCK | F_HANDLER) == 0 && !vm.in_engine(f.iseq) {
+        if vm.iseqs[f.iseq.to_u64()].kind.to_u64() == T_METHOD && !vm.in_engine(f.iseq) {
             vm.warn("calling ${match vis { 1 => "private", 2 => "protected", 3 => "module_function", _ => "public" }} without arguments inside a method may not have the intended effect")?
         }
         let n = vm.vis_frame(vm.frames.len() - 1)
