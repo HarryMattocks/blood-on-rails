@@ -1300,6 +1300,8 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
             vm.fast.iv_caches[k].c0 = 0
             vm.fast.iv_caches[k].c1 = 0
         }
+        // An entry that found something is believed without its epoch, and the class's number will be given out again.
+        for k in 0..vm.fast.shape_cache.len() { vm.fast.shape_cache[k].cls = 0; vm.fast.shape_cache[k].idx = 0; vm.fast.shape_cache[k].epoch = 0 }
     }
     // Sweep unreachable runtime methods (boot methods `< vm.fast.boot` stay permanent).
     let freed_meth = false
