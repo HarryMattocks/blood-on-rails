@@ -22,7 +22,7 @@ struct GcRun { at: u64, took: u64, live: u64, slots: u64, by_hand: bool, why: u6
 
 /// How many new objects start the next collection.
 pub fn Vm.set_limit(mut vm: Vm) {
-    let target = if vm.heap.old_live == 0 { LEAST } else { MINOR_LIMIT }
+    let target = if vm.heap.force_limit > 0 { vm.heap.force_limit } else if vm.heap.old_live == 0 { LEAST } else { MINOR_LIMIT }
     vm.heap.limit = if vm.heap.tally.asked { 0 } else if vm.heap.tally.off { NONE } else if vm.heap.stress { 1 } else { target }
 }
 

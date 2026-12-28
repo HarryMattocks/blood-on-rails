@@ -311,7 +311,9 @@ fn Vm.mark_words(mut vm: Vm, at: u64, n: u64) needs { Os } {
 fn Vm.may_be(vm: Vm, v: u64) -> bool {
     if v & 3 != 0 { return false }
     let k = v >> 2 & 63
-    k >= K_STR && k != K_CLASS && k <= K_MATCH && slot(v) < vm.slots(k)
+    if k < K_STR || k == K_CLASS || k > K_MATCH { return false }
+    let i = slot(v)
+    i < vm.slots(k) && !vm.heap.is_free(k, i)
 }
 /// What C holds on the running strand's stack, and what it asked to keep.
 pub fn Vm.capi_marks(mut vm: Vm) needs { Os } {
@@ -440,7 +442,7 @@ fn c_str_new(mut vm: Vm, at: u64, n: u64, enc: u64) -> u64 needs { Os } {
         let from = lent_bytes(at, n)
         b.push_bytes(from)
         vm.strs[i] = Str { b: move b, enc: enc.to_u8(), frozen: false, cls: 0 }
-        let v = ref(K_STR, i)
+        let v = vm.heap.born_ref(K_STR, i)
         vm.hold_on(v)
         return v
     }

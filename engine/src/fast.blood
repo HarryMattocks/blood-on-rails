@@ -781,6 +781,14 @@ pub fn Vm.init_bops(mut vm: Vm) needs { Os } {
     }
     vm.fast.verbose = vm.global_plain("$$VERBOSE") == TRUE
     vm.heap.verify = std.sys.Env.var("BOR_GC_VERIFY") is .Some(_)
+    if std.sys.Env.var("BOR_GC_LIMIT") is .Some(lim_s) {
+        let lv: u64 = 0
+        for i in 0..lim_s.len() {
+            let b = lim_s.byte(i)
+            if b >= '0' && b <= '9' { lv = lv * 10 + (b - '0').to_u64() }
+        }
+        if lv > 0 { vm.heap.force_limit = lv; vm.set_limit() }
+    }
     vm.fast.bop_epoch = 0
     vm.refresh_bops()
     // Specialize any core-library iseqs decoded before boot finished (e.g. Array#each, Integer#times) and pack flat code.

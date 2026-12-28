@@ -9,8 +9,8 @@ namespace rb
 pub struct Heap {
     /// Free slot numbers and mark bits, by kind.
     free: Vec<Vec<u32>>, marks: Vec<Vec<u64>>,
-    /// Generational GC bitmaps: `old[k]` marks promoted old-gen slots; `rem_bits[k]` deduplicates `rem`.
-    old: Vec<Vec<u64>>, rem_bits: Vec<Vec<u64>>,
+    /// Generational GC bitmaps: `old[k]` marks promoted old-gen slots; `rem_bits[k]` deduplicates `rem`; `free_bits[k]` marks slots in free.
+    old: Vec<Vec<u64>>, rem_bits: Vec<Vec<u64>>, free_bits: Vec<Vec<u64>>,
     /// Newly allocated (age-0) and age-1 survivor tagged values.
     young: Vec<u64> = [], surv: Vec<u64> = [],
     /// Remembered old-gen containers that may point to young objects, and root values written since last GC.
@@ -25,6 +25,8 @@ pub struct Heap {
     lits_old: u64 = 0, methods_old: u64 = 0,
     /// When `BOR_GC_VERIFY=1` is set, verify every minor GC mark set against a full root+old-gen scan.
     verify: bool = false,
+    /// Optional `BOR_GC_LIMIT` override for testing GC at arbitrary allocation intervals.
+    force_limit: u64 = 0,
     held: Vec<u64>,
     /// How much of `held` belongs to built-ins further down.
     floor: u64,
@@ -47,8 +49,9 @@ pub fn Heap.new() -> Heap {
     let marks: Vec<Vec<u64>> = []
     let old: Vec<Vec<u64>> = []
     let rem_bits: Vec<Vec<u64>> = []
-    for _ in 0..KINDS { free.push([]); marks.push([]); old.push([]); rem_bits.push([]) }
-    Heap { free: move free, marks: move marks, old: move old, rem_bits: move rem_bits, held: [], floor: 0, born: 0, limit: LEAST, work: [], runs: 0, live: 0, stress: false }
+    let free_bits: Vec<Vec<u64>> = []
+    for _ in 0..KINDS { free.push([]); marks.push([]); old.push([]); rem_bits.push([]); free_bits.push([]) }
+    Heap { free: move free, marks: move marks, old: move old, rem_bits: move rem_bits, free_bits: move free_bits, held: [], floor: 0, born: 0, limit: LEAST, work: [], runs: 0, live: 0, stress: false }
 }
 
 /// Keep a value alive until the built-in that is running returns.
@@ -61,7 +64,24 @@ pub fn Heap.new() -> Heap {
     if n == 0 { return NONE }
     let i = h.free[kind][n - 1].to_u64()
     h.free[kind].truncate(n - 1)
+    h.clear_free(kind, i)
     i
+}
+
+@inline(always) pub fn Heap.is_free(h: Heap, k: u64, i: u64) -> bool {
+    let w = i >> 6
+    w < h.free_bits[k].len() && (h.free_bits[k][w] >> (i & 63) & 1) != 0
+}
+
+@inline(always) pub fn Heap.set_free(mut h: Heap, k: u64, i: u64) {
+    let w = i >> 6
+    while h.free_bits[k].len() <= w { h.free_bits[k].push(0) }
+    h.free_bits[k][w] = h.free_bits[k][w] | (1u64 << (i & 63))
+}
+
+@inline(always) pub fn Heap.clear_free(mut h: Heap, k: u64, i: u64) {
+    let w = i >> 6
+    if w < h.free_bits[k].len() { h.free_bits[k][w] = h.free_bits[k][w] & ~(1u64 << (i & 63)) }
 }
 
 /// Register a newly allocated/reused slot `(k, i)` in the young generation and return its tagged value.
@@ -483,6 +503,7 @@ pub fn Vm.collect(mut vm: Vm) needs { Os } {
 fn Vm.sweep_dead_young(mut vm: Vm, v: u64) needs { Os } {
     let k = kind(v)
     let i = slot(v)
+    vm.heap.set_free(k, i)
     match k {
         K_STR => {
             let c = vm.strs[i].b.cap()
@@ -602,7 +623,7 @@ fn Vm.collect_minor(mut vm: Vm) needs { Os } {
     vm.trace()
     vm.mark_extras()
     while vm.mark_strands(false, mut strands) { vm.trace(); vm.mark_extras() }
-    if vm.heap.verify { vm.verify_minor_gc() }
+    if vm.heap.verify { vm.verify_minor_gc(strands) }
     vm.forget()
     vm.doom_strands(strands)
     vm.doom_converters()
@@ -666,6 +687,7 @@ fn Vm.collect_minor(mut vm: Vm) needs { Os } {
     vm.heap.born = 0
     vm.gc_note(began, marked)
     vm.set_limit()
+    if vm.heap.verify { vm.verify_free_lists(false) }
     vm.capi_sweep()
 }
 
@@ -708,10 +730,30 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
     vm.io_sweep()
     vm.dir_sweep()
     let marked = vm.gc_clock()
-    // Copy final mark bitmaps directly into `old` bitmaps and clear `rem_bits`.
+    // Copy final mark bitmaps directly into `old` bitmaps and clear `rem_bits` and `free_bits`.
     for k in 0..KINDS {
         vm.heap.old[k] = vm.heap.marks[k].clone()
         size_marks(mut vm.heap.rem_bits[k], vm.heap.old[k].len() * 64)
+        size_marks(mut vm.heap.free_bits[k], vm.heap.old[k].len() * 64)
+    }
+    for k in K_STR..KINDS {
+        if k == K_CLASS { continue }
+        let n_k: u64 = match k {
+            K_STR => vm.strs.len(), K_ARRAY => vm.arrs.len(), K_HASH => vm.hshs.len(), K_OBJECT => vm.objs.len(),
+            K_PROC => vm.prcs.len(), K_RANGE => vm.rngs.len(), K_FLOAT => vm.flts.len(), K_BIG => vm.bigs.len(),
+            K_REGEXP => vm.regs.len(), K_ENV => vm.envs.len(), K_METHOD => vm.mths.len(), K_MATCH => vm.mats.len(),
+            _ => 0,
+        }
+        let nw = vm.heap.marks[k].len()
+        for w in 0..nw { vm.heap.free_bits[k][w] = ~vm.heap.marks[k][w] }
+        let rem_b = n_k & 63
+        if nw > 0 {
+            let last_w = n_k >> 6
+            if last_w < nw {
+                vm.heap.free_bits[k][last_w] = if rem_b == 0 { 0 } else { vm.heap.free_bits[k][last_w] & ((1u64 << rem_b) - 1) }
+                for w in (last_w + 1)..nw { vm.heap.free_bits[k][w] = 0 }
+            }
+        }
     }
     // What is not marked goes back to its free list. Keep a bounded hot pool warm (at the back of `free` so `take` pops warm first).
     vm.heap.free[K_STR].clear()
@@ -836,6 +878,7 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
     vm.heap.born = 0
     vm.gc_note(began, marked)
     vm.set_limit()
+    if vm.heap.verify { vm.verify_free_lists(false) }
     if vm.evals.births.on || vm.evals.births.known.len() > 0 { vm.births_swept() }
     vm.capi_sweep()
 }
@@ -861,6 +904,7 @@ fn Vm.mark_roots_minor(mut vm: Vm, old_rem: [u64]) needs { Os } {
     }
     vm.heap.methods_old = vm.methods.len()
     vm.mark_autos()
+    for (_, p) in vm.fast.sym_procs { vm.heap.mark(p) }
     vm.fast.civ_epoch = vm.fast.civ_epoch + 1
     for x in vm.showing { vm.heap.mark(x) }
     for x in vm.globals.values_view() { vm.heap.mark(x) }
@@ -871,6 +915,7 @@ fn Vm.mark_roots_minor(mut vm: Vm, old_rem: [u64]) needs { Os } {
     vm.heap.mark(vm.now.val)
     vm.heap.mark(vm.main)
     vm.heap.mark(vm.spread)
+    vm.heap.mark(vm.evals.top)
     vm.io_marks()
     vm.capi_marks()
     // Remembered old containers.
@@ -892,9 +937,112 @@ fn Vm.mark_roots_minor(mut vm: Vm, old_rem: [u64]) needs { Os } {
     for k in 0..vm.heap.shady_objs.len() { vm.capi_mark(vm.heap.shady_objs[k].to_u64()) }
 }
 
-/// Optional write-barrier auditor (`BOR_GC_VERIFY=1`): fails loudly if any root or old object points to an unmarked young value.
-@inline(never) fn Vm.verify_minor_gc(vm: Vm) needs { Os } {
+/// Verify free-list and generational-list invariants (no duplicates, no free+old, no reachable free slot).
+@inline(never) fn Vm.verify_free_lists(vm: Vm, check_gen: bool) needs { Os } {
     let bad: u64 = 0
+    let seen_free: Vec<Vec<u64>> = []
+    for k in 0..KINDS {
+        let cap_k: u64 = match k {
+            K_STR => vm.strs.len(), K_ARRAY => vm.arrs.len(), K_HASH => vm.hshs.len(), K_OBJECT => vm.objs.len(),
+            K_PROC => vm.prcs.len(), K_RANGE => vm.rngs.len(), K_FLOAT => vm.flts.len(), K_BIG => vm.bigs.len(),
+            K_REGEXP => vm.regs.len(), K_ENV => vm.envs.len(), K_METHOD => vm.mths.len(), K_MATCH => vm.mats.len(),
+            _ => 0,
+        }
+        seen_free.push(Vec.filled<u64>(cap_k / 64 + 1, 0))
+    }
+    for k in K_STR..KINDS {
+        if k == K_CLASS { continue }
+        for idx in 0..vm.heap.free[k].len() {
+            let i = vm.heap.free[k][idx].to_u64()
+            let w = i >> 6
+            let b = 1u64 << (i & 63)
+            if seen_free[k][w] & b != 0 { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: dup in free[$k] slot=$i"); bad = bad + 1 }
+            seen_free[k][w] = seen_free[k][w] | b
+            if vm.heap.is_old(k, i) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: free[$k] slot=$i has old bit set"); bad = bad + 1 }
+            if check_gen && w < vm.heap.marks[k].len() && vm.heap.marks[k][w] & b != 0 {
+                std.sys.Stdio.eprintln("GC_VERIFY_FAIL: reachable slot in free[$k] slot=$i"); bad = bad + 1
+            }
+        }
+        for w in 0..seen_free[k].len() {
+            let fb = if w < vm.heap.free_bits[k].len() { vm.heap.free_bits[k][w] } else { 0 }
+            if fb != seen_free[k][w] {
+                std.sys.Stdio.eprintln("GC_VERIFY_FAIL: free_bits[$k][$w] mismatch"); bad = bad + 1
+            }
+        }
+    }
+    if check_gen {
+        let seen_gen: Vec<Vec<u64>> = []
+        for k in 0..KINDS {
+            seen_gen.push(Vec.filled<u64>(seen_free[k].len(), 0))
+        }
+        for idx in 0..vm.heap.young.len() {
+            let v = vm.heap.young[idx]
+            let k = kind(v); let i = slot(v); let w = i >> 6; let b = 1u64 << (i & 63)
+            if seen_gen[k][w] & b != 0 { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: dup in young k=$k slot=$i"); bad = bad + 1 }
+            seen_gen[k][w] = seen_gen[k][w] | b
+            if vm.heap.is_old(k, i) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: young k=$k slot=$i has old bit set"); bad = bad + 1 }
+            if k != K_ENV && seen_free[k][w] & b != 0 { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: young k=$k slot=$i also in free list"); bad = bad + 1 }
+        }
+        for idx in 0..vm.heap.surv.len() {
+            let v = vm.heap.surv[idx]
+            let k = kind(v); let i = slot(v); let w = i >> 6; let b = 1u64 << (i & 63)
+            if seen_gen[k][w] & b != 0 { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: dup in surv/young k=$k slot=$i"); bad = bad + 1 }
+            seen_gen[k][w] = seen_gen[k][w] | b
+            if vm.heap.is_old(k, i) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: surv k=$k slot=$i has old bit set"); bad = bad + 1 }
+            if k != K_ENV && seen_free[k][w] & b != 0 { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: surv k=$k slot=$i also in free list"); bad = bad + 1 }
+        }
+        for i in 0..vm.envs.len() {
+            let w = i >> 6; let b = 1u64 << (i & 63)
+            if vm.envs[i].freed {
+                if seen_free[K_ENV][w] & b == 0 { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: Env[$i].freed=true but not in free list"); bad = bad + 1 }
+                if w < vm.heap.marks[K_ENV].len() && vm.heap.marks[K_ENV][w] & b != 0 {
+                    std.sys.Stdio.eprintln("GC_VERIFY_FAIL: Env[$i].freed=true but reachable/marked"); bad = bad + 1
+                }
+            } else if seen_free[K_ENV][w] & b != 0 {
+                std.sys.Stdio.eprintln("GC_VERIFY_FAIL: Env[$i] in free list but freed=false"); bad = bad + 1
+            }
+        }
+    }
+    if bad > 0 { std.sys.Stdio.eprintln("GC_VERIFY_FREE_FAIL TOTAL=$bad"); assert bad == 0 }
+}
+
+/// Optional write-barrier auditor (`BOR_GC_VERIFY=1`): fails loudly if any root, stack, frame, strand, or old object
+/// points to an unmarked young value, or if any free-list / generation invariant is violated.
+@inline(never) fn Vm.verify_minor_gc(vm: Vm, strands: [bool]) needs { Os } {
+    let bad: u64 = 0
+    for i in 0..vm.st.len() {
+        let x = vm.st[i]
+        if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: st[$i] -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
+    }
+    for i in 0..vm.heap.held.len() {
+        let x = vm.heap.held[i]
+        if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: held[$i] -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
+    }
+    for i in 0..vm.frames.len() {
+        let f = vm.frames[i]
+        for x in [f.me, f.env, f.up, f.blk, f.err] {
+            if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: frame[$i] -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
+        }
+    }
+    for i in 0..vm.strands.threads.len() {
+        let x = vm.strands.threads[i].obj
+        if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: thread[$i].obj -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
+    }
+    for i in 0..vm.strands.all.len() {
+        if i < strands.len() && strands[i] && i != vm.strands.now.to_u64() {
+            let s = vm.strands.all[i]
+            for x in [s.obj, s.body, s.last, s.line, s.pass, s.now.val] {
+                if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: strand[$i].hdr -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
+            }
+            for x in s.st { if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: strand[$i].st -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 } }
+            for x in s.held { if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: strand[$i].held -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 } }
+            for f in s.frames {
+                for x in [f.me, f.env, f.up, f.blk, f.err] {
+                    if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: strand[$i].frame -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
+                }
+            }
+        }
+    }
     for i in 0..vm.lits.len() {
         let x = vm.lits[i]
         if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: lits[$i] -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
@@ -903,6 +1051,18 @@ fn Vm.mark_roots_minor(mut vm: Vm, old_rem: [u64]) needs { Os } {
         let x = vm.methods[i].val
         if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: methods[$i].val -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
     }
+    for i in 0..vm.fast.sym_procs.len() {
+        let (_, p) = vm.fast.sym_procs[i]
+        if !vm.heap.marked(p) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: sym_procs[$i] -> k=${kind(p)} slot=${slot(p)}"); bad = bad + 1 }
+    }
+    let ce = vm.fast.const_epoch
+    for i in 0..vm.fast.const_caches.len() {
+        if vm.fast.const_caches[i].epoch == ce {
+            let x = vm.fast.const_caches[i].val
+            if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: const_caches[$i] -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
+        }
+    }
+    if !vm.heap.marked(vm.evals.top) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: evals.top"); bad = bad + 1 }
     for i in 0..vm.classes.len() {
         if !vm.heap.marked(vm.classes[i].attached) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: class[$i].attached"); bad = bad + 1 }
         for x in vm.classes[i].consts.values_view() {
@@ -969,6 +1129,7 @@ fn Vm.mark_roots_minor(mut vm: Vm, old_rem: [u64]) needs { Os } {
         }
     }
     if bad > 0 { std.sys.Stdio.eprintln("GC_VERIFY_FAIL TOTAL=$bad"); assert bad == 0 }
+    vm.verify_free_lists(true)
 }
 
 fn Vm.mark_roots(mut vm: Vm) needs { Os } {
@@ -988,6 +1149,7 @@ fn Vm.mark_roots(mut vm: Vm) needs { Os } {
     vm.heap.mark(vm.now.val)
     vm.heap.mark(vm.main)
     vm.heap.mark(vm.spread)
+    vm.heap.mark(vm.evals.top)
     vm.io_marks()
     vm.capi_marks()
     for c in vm.classes {

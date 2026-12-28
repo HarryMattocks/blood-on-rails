@@ -163,6 +163,7 @@ pub fn Vm.env_new(mut vm: Vm, s: u32, up: u64, blk: u64, serial: u64, home: u64,
     if n > 0 {
         let i = vm.heap.free[K_ENV][n - 1].to_u64()
         vm.heap.free[K_ENV].truncate(n - 1)
+        vm.heap.clear_free(K_ENV, i)
         while vm.envs[i].v.len() < size.to_u64() { vm.envs[i].v.push(NIL) }
         vm.envs[i].up = up
         vm.envs[i].blk = blk
@@ -192,6 +193,7 @@ pub fn Vm.env_new(mut vm: Vm, s: u32, up: u64, blk: u64, serial: u64, home: u64,
     if vm.envs[i].kept || vm.heap.is_old(K_ENV, i) { return }
     vm.envs[i].v.clear()
     vm.envs[i].freed = true
+    vm.heap.set_free(K_ENV, i)
     vm.heap.free[K_ENV].push(i.to_u32())
 }
 
@@ -272,7 +274,7 @@ fn Vm.bind(mut vm: Vm, s: u32, e: u64, first: u64, argc: u64, kw: u64, blk: u64,
     }
     let pa = vm.iseqs[si].post_at.to_u64()
     for i in 0..posts { vm.envs[ei].v[pa + i] = args[at + i] }
-    if takes_kw { vm.bind_keys(si, ei, kw, lenient)? }
+    if takes_kw { vm.hold_on(e); vm.bind_keys(si, ei, kw, lenient)? }
     if vm.iseqs[si].block != 0 { vm.envs[ei].v[vm.iseqs[si].block.to_u64() - 1] = blk }
     if nopt > 0 { vm.iseqs[si].opts[given] } else { 0 }
 }
@@ -1438,8 +1440,9 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                 let sid = slot(arg0).to_u32()
                 if vm.sites[si].f_iseq == cls && vm.sites[si].f_from == sid {
                     let idx = vm.sites[si].f_pc.to_u64()
-                    if idx < vm.objs[oi].iv.len() { vm.objs[oi].iv[idx] = val }
-                    else { while vm.objs[oi].iv.len() <= idx { vm.objs[oi].iv.push(UNDEF) }; vm.objs[oi].iv[idx] = val }
+                    while vm.objs[oi].iv.len() <= idx { vm.objs[oi].iv.push(UNDEF) }
+                    vm.objs[oi].iv[idx] = val
+                    vm.wb(K_OBJECT, oi, val)
                     vm.st[at_r] = val; vm.st.truncate(at_r + 1); return 0
                 }
                 if vm.iv_name_ok(sid) {
@@ -1453,6 +1456,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                     vm.sites[si].f_pc = at_i.to_u32()
                     while vm.objs[oi].iv.len() <= at_i { vm.objs[oi].iv.push(UNDEF) }
                     vm.objs[oi].iv[at_i] = val
+                    vm.wb(K_OBJECT, oi, val)
                     vm.st[at_r] = val; vm.st.truncate(at_r + 1); return 0
                 }
             }
@@ -2409,7 +2413,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                 if vm.once.lookup(key) is .Some(v) { vm.push(v); return at + 2 }
             }
             let fe = vm.ensure_env(fi)
-            vm.envs[slot(fe)].kept = true
+            vm.keep(fe)
             let body = vm.prc_put(Prc { iseq: a - 1, env: fe, me: f.me, lambda: false, meth: f.meth, cref: f.cref, native: 0, val: 0, cls: 0 })
             let v = try { vm.call_proc(body, [])? } catch { Rb { .. } => { if mine { vm.fast.onces.retain { x => x.0 != key } }; fail Rb { n: 0 } } }
             if mine { vm.fast.onces.retain { x => x.0 != key } }
