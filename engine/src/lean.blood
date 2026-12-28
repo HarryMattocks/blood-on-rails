@@ -594,7 +594,7 @@ pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
             let lead = fl.to_u64()
             let first = sp - argc * 8
             let v0 = if argc == 1 { vm.sr(first) } else { NIL }
-            if d.fast_no_spread || argc != 1 || lead == 0 || is_int(v0) || kind(v0) == K_STR || kind(v0) == K_SYM || kind(v0) == K_FLOAT {
+            if d.fast_no_spread || argc != 1 || lead == 0 || ((is_int(v0) || kind(v0) == K_STR || kind(v0) == K_SYM || kind(v0) == K_FLOAT) && vm.no_to_ary(v0)) {
                 let nloc = d.fast_nloc.to_u64()
                 let k = lead
                 while k < nloc { vm.sw(first + k * 8, NIL); k = k + 1 }

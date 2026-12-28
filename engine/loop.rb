@@ -336,7 +336,7 @@ let a = vm.cr(ip + 4)
             let lead = vm.iseqs[bsu].lead.to_u64()
             let first = sp - argc * 8
             if vm.iseqs[bsu].simple && vm.iseqs[bsu].lead < 120 && vm.iseqs[bsu].locals < 65000 && argc == lead
-                && (argc != 1 || vm.iseqs[bsu].flags & 1 != 0 || is_int(vm.sr(first)) || kind(vm.sr(first)) == K_STR || kind(vm.sr(first)) == K_SYM) {
+                && (argc != 1 || vm.iseqs[bsu].flags & 1 != 0 || ((is_int(vm.sr(first)) || kind(vm.sr(first)) == K_STR || kind(vm.sr(first)) == K_SYM) && vm.no_to_ary(vm.sr(first)))) {
                 if fp + REC >= vm.go.s.fr_lim || sp + ROOM >= vm.go.st_lim { return vm.go_out(ip, sp, lp, fp) }
                 if vm.refined && vm.crefs[vm.frames[(b >> 9) & 8388607].cref.to_u64()].uses != 0 { OUT }
             if vm.go_tick() { return vm.go_poll_at(ip, sp, lp, fp, me) }

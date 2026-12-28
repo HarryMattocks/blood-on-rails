@@ -259,6 +259,9 @@ pub fn Vm.env_new(mut vm: Vm, s: u32, up: u64, blk: u64, serial: u64, home: u64,
 
 pub fn Vm.next_serial(mut vm: Vm) -> u64 { vm.serial = vm.serial + 1; vm.serial }
 
+/// Whether a value yielded alone to a block with several parameters stays one: nothing has given it a `to_ary`.
+@inline(never) pub fn Vm.no_to_ary(mut vm: Vm, v: u64) -> bool { vm.find_cached(vm.class_of(v), vm.n.to_ary) == 0 }
+
 /// An error about arguments. The method they were for is the innermost line of its backtrace.
 fn Vm.bad_args(mut vm: Vm, s: u64, e: u64, text: str) -> u64 needs { Os } fails { Rb } {
     let was = vm.native
@@ -405,6 +408,7 @@ pub fn Vm.apply(mut vm: Vm, m: u32, at: u64, argc: u64, kw: u64, blk: u64, flags
         .Code => {
             let s = vm.iseq(d.a)
             let su = s.to_u64()
+            if vm.go.log { std.sys.Stdio.eprintln("ap! ${vm.syms[d.name.to_u64()]} argc $argc kw ${kw != UNDEF} blk ${blk != NIL} shape ${vm.iseqs[su].fast_kind} simple ${vm.iseqs[su].simple}") }
             if kw == UNDEF {
                 let fk_i = vm.iseqs[su].fast_kind
                 let ok = false
@@ -697,7 +701,7 @@ pub fn Vm.enter_proc(mut vm: Vm, p: u64, me: u64, m: u32, at: u64, first: u64, a
             let ok_one = if lambda || lead == 0 || argc != 1 || (lead == 1 && vm.iseqs[su].flags & 1 != 0) { true } else {
                 let v0 = vm.st[first]
                 let k0 = kind(v0)
-                k0 == 63 || k0 == K_STR || k0 == K_SYM || k0 == K_SPECIAL || k0 == K_FLOAT || k0 == K_BIG
+                (k0 == 63 || k0 == K_STR || k0 == K_SYM || k0 == K_SPECIAL || k0 == K_FLOAT || k0 == K_BIG) && vm.no_to_ary(v0)
             }
             if ok_one {
                 if vm.frames.len() > vm.fast.deep { vm.raise("SystemStackError", "stack level too deep")? }
@@ -1085,6 +1089,7 @@ fn Vm.call_site(mut vm: Vm, si: u64, blk_iseq: u32, mode: u8) needs { Os } fails
     let fi = vm.frames.len() - 1
     let f = vm.frames[fi]
     let blk = NIL
+    if vm.go.log { std.sys.Stdio.eprintln("cs! ${vm.syms[vm.sites[si].mid.to_u64()]} flags $flags mode $mode block ${blk_iseq != 0} kind ${vm.sites[si].fk}") }
     if flags & A_BLOCK != 0 {
         let b = vm.pop()
         blk = vm.to_block(b)?
@@ -1373,6 +1378,8 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
 @inline(never) fn Vm.op_slow(mut vm: Vm, fi: u64, si: u64, next_pc: u32, serial: u64, old_env: u64) -> u8 needs { Os } fails { Rb } {
     vm.frames[fi].pc = next_pc
     let has_uses = vm.refined && vm.crefs[vm.frames[fi].cref.to_u64()].uses != 0
+    // The library's own code counts with the numbers' own operators, whatever a program has made of Integer#+ or #<.
+    if vm.fast.bop_flags != vm.fast.bop_all && vm.iseqs[vm.frames[fi].iseq.to_u64()].own && vm.op_own_int(fi, si) { return 0 }
     if !has_uses && vm.sites[si].flags & (A_BLOCK | A_SPLAT | A_KW | A_KWSPLAT) == 0 {
         let argc = vm.sites[si].argc.to_u64()
         let at_r = vm.st.len() - 1 - argc
@@ -2492,7 +2499,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
         24 => {
             vm.frames[fi].pc = (at + 1).to_u32()
             let v = vm.pop()
-            let id = vm.intern_str(v)?
+            let id = vm.intern_str_mortal(v)?
             vm.push(sym(id))
             return if vm.frames[fi].env != f_env { std.u64.MAX } else { at + 1 }
         },
@@ -2631,6 +2638,33 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
 /// An operator in the engine's own code, on a number, text, list or other value of the core library whose class a program
 /// has reopened to redefine it: the operator as it was is called, as C would call its own function. `<=>`, `===` and
 /// the named methods are called as the program has them, as C calls them by name.
+/// One of the operators the library counts with, between two small integers on top of the stack: done here.
+/// Not the comparison in Integer#times: CRuby has that method in Ruby too, and there a program's Integer#< decides.
+fn Vm.op_own_int(mut vm: Vm, fi: u64, si: u64) -> bool {
+    if vm.sites[si].argc != 1 || vm.sites[si].flags & (A_BLOCK | A_SPLAT | A_KW | A_KWSPLAT) != 0 || vm.st.len() < 2 { return false }
+    let at = vm.st.len() - 2
+    let x = vm.st[at]
+    let y = vm.st[at + 1]
+    if !is_int(x) || !is_int(y) { return false }
+    let a = to_int(x)
+    let b = to_int(y)
+    let meth = vm.frames[fi].meth.to_u64()
+    if meth != 0 && vm.syms[vm.methods[meth].name.to_u64()] == "times" && vm.syms[vm.sites[si].mid.to_u64()] == "<" { return false }
+    let r = match vm.syms[vm.sites[si].mid.to_u64()] {
+        "+" => { let v = a + b; if !fits(v) { return false }; int(v) },
+        "-" => { let v = a - b; if !fits(v) { return false }; int(v) },
+        "<" => of_bool(a < b),
+        "<=" => of_bool(a <= b),
+        ">" => of_bool(a > b),
+        ">=" => of_bool(a >= b),
+        "==" => of_bool(a == b),
+        _ => { return false },
+    }
+    vm.st[at] = r
+    vm.st.truncate(at + 1)
+    true
+}
+
 fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
     if vm.sites[si].flags & (A_BLOCK | A_SPLAT | A_KW | A_KWSPLAT) != 0 || !vm.iseqs[vm.frames[vm.frames.len() - 1].iseq.to_u64()].own { return false }
     let argc = vm.sites[si].argc.to_u64()
@@ -4447,7 +4481,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                                             let v0 = vm.st[first]
                                             if is_int(v0) { true } else {
                                                 let k0 = kind(v0)
-                                                k0 == 63 || k0 == K_STR || k0 == K_SYM || k0 == K_SPECIAL || k0 == K_FLOAT || k0 == K_BIG
+                                                (k0 == 63 || k0 == K_STR || k0 == K_SYM || k0 == K_SPECIAL || k0 == K_FLOAT || k0 == K_BIG) && vm.no_to_ary(v0)
                                             }
                                         }
                                         if ok_one {
@@ -4495,7 +4529,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                                             let v0 = vm.st[first]
                                             if is_int(v0) { true } else {
                                                 let k0 = kind(v0)
-                                                k0 == 63 || k0 == K_STR || k0 == K_SYM || k0 == K_SPECIAL || k0 == K_FLOAT || k0 == K_BIG
+                                                (k0 == 63 || k0 == K_STR || k0 == K_SYM || k0 == K_SPECIAL || k0 == K_FLOAT || k0 == K_BIG) && vm.no_to_ary(v0)
                                             }
                                         }
                                         if ok_one {
