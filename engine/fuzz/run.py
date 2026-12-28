@@ -463,6 +463,24 @@ def main():
     cur_seed = args.start_seed
     batch_num = 0
 
+    # Startup sanity check: ensure batch_worker.rb runs and returns OK + RSS on every target
+    with tempfile.TemporaryDirectory(prefix="bor_fuzz_probe_") as ptmp:
+        pbatch = Path(ptmp) / "probe.txt"
+        write_batch_file(pbatch, [(0, "p 1 + 1")])
+        for name, bin_path, extra_env in targets:
+            env = make_env(os.environ, extra_env)
+            cmd = [bin_path]
+            if name == "cruby":
+                cmd.extend(["--disable-yjit", "--disable-error_highlight", "-W0", str(BATCH_WORKER), str(pbatch)])
+            else:
+                cmd.extend(["-W0", str(BATCH_WORKER), str(pbatch)])
+            r = run_cmd(cmd, env, 15.0)
+            p_out, rss = parse_batch_output(r["out"])
+            if r["rc"] != 0 or 0 not in p_out or rss <= 0:
+                log(f"FATAL: target '{name}' ({bin_path}) failed startup probe: rc={r['rc']} out={r['out'][:200]!r} err={r['err'][:300]!r}")
+                sys.exit(2)
+            log(f"probe ok: {name} rss={rss // 1024}MB")
+
     with tempfile.TemporaryDirectory(prefix="bor_fuzz_") as td:
         tmpdir = Path(td)
         batch_file = tmpdir / "batch.txt"
