@@ -7,6 +7,8 @@ pub shareable extern service Mem {
     fn free(at: u64, size: u64, flags: u32) = "bor_buffer_free";
     fn resize(at: u64, old: u64, size: u64, flags: u32) -> i64 = "bor_buffer_resize";
     fn at(b: [u8]) -> u64 = "bor_buffer_at";
+    fn at64(b: [u64]) -> u64 = "bor_buffer_at";
+    fn at_sites(b: [Site]) -> u64 = "bor_buffer_at";
     fn get(at: u64, mut out: [u8]) = "bor_buffer_get";
     fn put(at: u64, b: [u8]) = "bor_buffer_put";
     fn move_bytes(to: u64, from: u64, n: u64) = "bor_buffer_move";

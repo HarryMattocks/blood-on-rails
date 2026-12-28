@@ -9,7 +9,7 @@ if [ -n "$BOR_MINE" ]; then
     [ "$mine" = - ] && continue
     if [ -e "$mine" ]; then mkdir -p "$fresh/$(dirname "$mine")"; cp -r "$mine" "$fresh/$(dirname "$mine")/"; else rm -f "$fresh/$mine"; fi
   done
-  rsync -rc --delete --exclude .blood --exclude build --exclude src/natives.blood "$fresh/" "$tree/" || exit 1
+  rsync -rc --delete --exclude .blood --exclude build --exclude src/natives.blood --exclude src/loop.blood --exclude src/raw_mode.blood "$fresh/" "$tree/" || exit 1
   export BOR_MINE= BOR_TREE=
   exec sh "$tree/$(basename "$0")" "$@"
 fi

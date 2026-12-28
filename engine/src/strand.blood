@@ -31,6 +31,8 @@ const DROP: u8 = 3
 /// A strand that is not running keeps its half of the Vm here.
 pub struct Strand {
     st: Vec<u64>, frames: Vec<Frame>, pending: Vec<Pending>, now: Pending, showing: Vec<u64>, held: Vec<u64>, floor: u64, depth: u32, native: u32,
+    /// The new loop's frame records and run.
+    go: GoStrand = GoStrand { },
     /// The Fiber or Thread, and what it runs when it first gets a turn.
     obj: u64, body: u64,
     /// `$~` and `$_` of the block it runs.
@@ -107,6 +109,8 @@ fn Vm.strand_new(mut vm: Vm, obj: u64, body: u64, thread: u32) -> u32 needs { Os
 fn Vm.trade(mut vm: Vm, id: u32) {
     let i = id.to_u64()
     std.mem.swap(mut vm.st, mut vm.strands.all[i].st)
+    std.mem.swap(mut vm.go.s, mut vm.strands.all[i].go)
+    vm.go.gen = vm.go.gen + 1
     std.mem.swap(mut vm.frames, mut vm.strands.all[i].frames)
     std.mem.swap(mut vm.pending, mut vm.strands.all[i].pending)
     std.mem.swap(mut vm.showing, mut vm.strands.all[i].showing)
@@ -231,6 +235,7 @@ fn Vm.strand_run(move vm: Vm) needs { Os } {
     vm.heap.held.clear()
     vm.frames.clear()
     vm.st.clear()
+    vm.go_strand_end()
     vm.hop_exit(to)
 }
 

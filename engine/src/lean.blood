@@ -1,0 +1,236 @@
+/// Around the new instruction loop (src/loop.blood, written by loop.rb): entering a frame, leaving for the old loop,
+/// safepoints, and making the interpreter's frames from lean records when something asks for them.
+///
+/// A run takes the frame on top of `vm.frames` and goes on until that frame returns or something comes up that the
+/// new loop does not do. Calls it makes inside push a seven-word record (REC) and nothing else. Whoever needs the
+/// frames as the rest of the engine knows them (a block that names its frame, a safepoint, the old loop) first calls
+/// `Vm.go_mat`, which makes a `Frame` for every record that has none.
+namespace rb
+
+/// A place where a collection or another thread may be due.
+@inline pub fn Vm.go_tick(mut vm: Vm) -> bool {
+    let b = vm.strands.beat
+    if b <= 2 || vm.heap.born >= vm.heap.limit { return true }
+    vm.strands.beat = b - 1
+    false
+}
+
+/// The class of a receiver where that is one load; 0 where it takes more, which no call site has cached.
+@inline(always) @overflow(wrap) pub fn Vm.go_cls(vm: Vm, v: u64) -> u32 {
+    if v & 255 == 20 { return vm.objs[v >> 8].cls }
+    if v & 1 == 1 { return vm.c.integer }
+    if v & 255 == 8 { let c = vm.strs[v >> 8].cls; return if c == 0 { vm.c.string } else { c } }
+    if v & 255 == 24 { return vm.fast.class_meta[v >> 8] }
+    if v & 255 == 16 { let c = vm.hshs[v >> 8].cls; return if c == 0 { vm.c.hash } else { c } }
+    if v & 255 == 12 { let c = vm.arrs[v >> 8].cls; return if c == 0 { vm.c.array } else { c } }
+    0
+}
+
+/// Take the bases again if anything that holds them may have moved: another strand's stack came in, or a vector grew.
+@inline pub fn Vm.go_bases(mut vm: Vm) needs { Os } {
+    if vm.go.seen != vm.go.gen || vm.st.cap() != vm.go.st_cap || vm.fast.code.cap() != vm.go.code_cap || vm.sites.cap() != vm.go.sites_cap
+        || vm.lits.cap() != vm.go.lits_cap || vm.go.s.fr_base == 0 { vm.go_bases_take() }
+}
+@inline(never) fn Vm.go_bases_take(mut vm: Vm) needs { Os } {
+    // Reserved once: the main strand's stack 64 MB, any other 4 MB; the code 64 MB; the sites 128 MB. Untouched pages cost nothing.
+    let want: u64 = if vm.strands.now == 0 { 8388608 } else { 524288 }
+    if vm.st.cap() < want { vm.st.reserve(want) }
+    if vm.fast.code.cap() < 67108864 { vm.fast.code.reserve(67108864) }
+    if vm.sites.cap() < 2097152 { vm.sites.reserve(2097152) }
+    vm.go.st = Mem.at64(vm.st)
+    vm.go.st_cap = vm.st.cap()
+    vm.go.st_lim = vm.go.st + vm.go.st_cap * 8
+    vm.go.code = Mem.at(vm.fast.code)
+    vm.go.code_cap = vm.fast.code.cap()
+    vm.go.code_lim = vm.go.code + vm.fast.code.len()
+    vm.go.sites = Mem.at_sites(vm.sites)
+    vm.go.sites_cap = vm.sites.cap()
+    vm.go.sites_lim = vm.go.sites + vm.sites.len() * 64
+    vm.go.lits = Mem.at64(vm.lits)
+    vm.go.lits_cap = vm.lits.cap()
+    vm.go.lits_lim = vm.go.lits + vm.lits.len() * 8
+    if vm.go.s.fr_base == 0 {
+        let at = Mem.create(REC * (RECS + 2), 4)
+        if at > 0 {
+            vm.go.s.fr_base = at.to_u64()
+            vm.go.s.fr_top = vm.go.s.fr_base
+            vm.go.s.fr_lim = vm.go.s.fr_base + REC * RECS
+        }
+    }
+    vm.go.seen = vm.go.gen
+}
+
+/// A strand has ended: its records go back.
+pub fn Vm.go_strand_end(mut vm: Vm) needs { Os } {
+    if vm.go.s.fr_base != 0 { Mem.free(vm.go.s.fr_base, REC * (RECS + 2), 4) }
+    vm.go.s.fr_base = 0
+    vm.go.s.fr_top = 0
+    vm.go.s.fr_lim = 0
+}
+
+/// Make the stack vector as long as the loop's stack pointer says.
+@inline(never) @overflow(wrap) pub fn Vm.go_st(mut vm: Vm, sp: u64) needs { std.Unsafe } {
+    let want = (sp - vm.go.st) >> 3
+    let n = vm.st.len()
+    if want < n { vm.st.truncate(want) } else { for i in n..want { vm.st.push(vm.sr(vm.go.st + i * 8)) } }
+}
+
+@inline @overflow(wrap) fn Vm.go_cbase(vm: Vm, fi: u64) -> u64 {
+    let f = vm.frames[fi]
+    vm.go.code + (if f.cbase != 0 { f.cbase.to_u64() } else { vm.iseqs[f.iseq.to_u64()].code_at.to_u64() }) * 4
+}
+
+/// Give every record up to `fp` its interpreter frame, and the frame on top its pc. Returns that frame's place.
+@inline(never) @overflow(wrap) pub fn Vm.go_mat(mut vm: Vm, ip: u64, fp: u64) -> u64 needs { Os } {
+    let p = vm.go.s.mat_fp + REC
+    while p <= fp {
+        // The frame below goes on where this one returns to.
+        let ci = vm.frames.len() - 1
+        vm.frames[ci].pc = ((vm.fr(p) - vm.go_cbase(ci)) >> 2).to_u32()
+        let w3 = vm.fr(p + 24)
+        let w4 = vm.fr(p + 32)
+        let iseq = (w3 & 4294967295).to_u32()
+        let nloc = vm.iseqs[iseq.to_u64()].locals.to_u64()
+        let ep = (vm.fr(p + 8) - vm.go.st) >> 3
+        let serial = vm.next_serial()
+        let cbase = vm.iseqs[iseq.to_u64()].code_at
+        if (w4 >> 32) & G_BLOCK != 0 {
+            let pf = vm.frames[w4 & 4294967295]
+            vm.frames.push(Frame {
+                iseq, pc: 0, base: (ep + nloc).to_u32(), me: vm.fr(p + 16), env: NIL, meth: pf.meth, cref: pf.cref,
+                serial, home: if pf.home != 0 { pf.home } else { serial }, flags: F_BLOCK, vis: 0,
+                nloc: (nloc + 2).to_u16(), err: NIL, up: if (w4 >> 32) & G_SKIP != 0 { NIL } else { pf.env }, blk: NIL, ep: ep.to_u32(),
+                drop: nloc.to_u32(), cbase,
+            })
+        } else {
+            let blk = vm.fr(p + 40)
+            vm.frames.push(Frame {
+                iseq, pc: 0, base: (ep + nloc).to_u32(), me: vm.fr(p + 16), env: NIL, meth: (w4 & 4294967295).to_u32(), cref: (w3 >> 32).to_u32(),
+                serial, home: serial, flags: 0, vis: 0,
+                nloc: (nloc + 2).to_u16(), err: NIL, up: NIL, blk: if blk == UNDEF { NIL } else { blk }, ep: ep.to_u32(),
+                drop: (1 + nloc).to_u32(), cbase,
+            })
+        }
+        vm.fw(p + 32, w4 | G_MAT << 32)
+        vm.go.mats = vm.go.mats + 1
+        p = p + REC
+    }
+    vm.go.s.mat_fp = fp
+    let ti = vm.frames.len() - 1
+    vm.frames[ti].pc = ((ip - vm.go_cbase(ti)) >> 2).to_u32()
+    ti
+}
+
+/// Leave for the old loop at the instruction at `ip`: everything is where that loop looks for it.
+@inline(never) pub fn Vm.go_out(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64) -> u64 needs { Os } {
+    let _ = vm.go_mat(ip, fp)
+    vm.go_st(sp)
+    vm.go.skip = true
+    let op = vm.cr(ip).to_u64() & 1023
+    if vm.go.outs.len() == 0 { for _ in 0..1024 { vm.go.outs.push(0) } }
+    vm.go.outs[op] = vm.go.outs[op] + 1
+    if vm.go.log { std.sys.Stdio.eprintln("go: out at instruction $op") }
+    0
+}
+
+/// `leave` of a frame that has an interpreter frame: the one the run began with, or one made since.
+@inline(never) @overflow(wrap) pub fn Vm.go_leave_cold(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64, v: u64) -> u64 needs { Os } {
+    let w4 = vm.fr(fp + 32)
+    if (w4 >> 32) & G_ENTRY != 0 {
+        let fi = vm.go.s.entry_fi
+        let f = vm.frames[fi]
+        vm.go_st(sp)
+        vm.st.truncate((f.base - f.drop).to_u64())
+        vm.frames.truncate(fi)
+        if f.env != NIL { vm.env_done(f.env) }
+        vm.st.push(if f.flags & F_NEW != 0 { f.me } else { v })
+        return 0
+    }
+    let ti = vm.frames.len() - 1
+    // Its variables, or its caller's, went to the heap while a built-in ran: the old loop knows how to go on.
+    if vm.frames[ti].env != NIL || vm.frames[ti - 1].env != NIL { return vm.go_out(ip, sp, lp, fp) }
+    vm.frames.truncate(ti)
+    vm.go.s.mat_fp = fp - REC
+    let at = if (w4 >> 32) & G_BLOCK != 0 { lp } else { lp - 8 }
+    vm.sw(at, v)
+    vm.go_to(vm.fr(fp), at + 8, vm.fr(fp - REC + 8), fp - REC, vm.fr(fp - REC + 16))
+}
+
+/// What the old loop does between frames: let go of what built-ins held, collect, give signals and other threads
+/// their turn. 0 when the new loop can go on as it was, 1 when it cannot, 2 when something was raised.
+@inline(never) pub fn Vm.go_poll(mut vm: Vm, ip: u64, sp: u64, fp: u64) -> u8 needs { Os } {
+    let r = try { vm.go_poll_in(ip, sp, fp)? } catch { Rb { .. } => 2u8 }
+    r
+}
+fn Vm.go_poll_in(mut vm: Vm, ip: u64, sp: u64, fp: u64) -> u8 needs { Os } fails { Rb } {
+    let ti = vm.go_mat(ip, fp)
+    vm.go_st(sp)
+    let n = vm.frames.len()
+    let serial = vm.frames[ti].serial
+    let len = vm.st.len()
+    let at = (vm.go.st, vm.go.code, vm.go.sites, vm.go.lits)
+    // A finalizer or a signal's handler may start a run of its own: above this one's records.
+    let top = vm.go.s.fr_top
+    vm.go.s.fr_top = fp + REC
+    vm.heap.held.truncate(vm.heap.floor)
+    if vm.heap.born >= vm.heap.limit { vm.collect(); vm.let_go(); if vm.weak.due.len() > 0 { vm.finish()? } }
+    // The beat is up: signals and other threads have their turn, unless this is the library's own code.
+    let own = vm.iseqs[vm.frames[ti].iseq.to_u64()].own
+    if vm.strands.beat <= 2 { vm.strands.beat = 0; vm.pulse(own)? }
+    vm.go.s.fr_top = top
+    // Another strand may have had its turn, with its own stack: the bases are this strand's again before anything reads them.
+    vm.go_bases()
+    let moved = vm.go.st != at.0 || vm.go.code != at.1 || vm.go.sites != at.2 || vm.go.lits != at.3
+    if moved || vm.frames.len() != n || vm.frames[ti].serial != serial || vm.frames[ti].env != NIL || vm.st.len() != len || vm.refined || vm.fast.bop_epoch != vm.epoch
+        || vm.evals.tracing.wanted != 0 || vm.evals.tracing.marked != 0 || (vm.strands.beat <= 2 && !own) || vm.heap.born >= vm.heap.limit { 1u8 } else { 0u8 }
+}
+
+/// A safepoint is due at the instruction at `ip`: see to it, and do that instruction.
+@inline(never) pub fn Vm.go_poll_at(mut vm: Vm, ip: u64, sp: u64, lp: u64, fp: u64, me: u64) -> u64 needs { Os } {
+    let pr = vm.go_poll(ip, sp, fp)
+    if pr == 2 { return 1 }
+    if pr == 1 || vm.go_tick() { return vm.go_out(ip, sp, lp, fp) }
+    vm.go_to(ip, sp, lp, fp, me)
+}
+
+/// Whether the frame at `fi`, on top, can run in the new loop now.
+@inline pub fn Vm.go_can(vm: Vm, f: Frame) -> bool {
+    f.env == NIL && f.flags & F_HANDLER == 0 && vm.fast.ready && vm.fast.bop_epoch == vm.epoch && !vm.refined
+        && vm.evals.tracing.wanted == 0 && vm.evals.tracing.marked == 0 && vm.heap.born < vm.heap.limit && vm.strands.beat > 2
+}
+
+/// Run the frame at `fi`, which is on top, in the new loop.
+pub fn Vm.go_run(mut vm: Vm, fi: u64) needs { Os } fails { Rb } {
+    vm.go_bases()
+    if RAW_CHECK {
+        // What has been added since the bases were taken is in range too.
+        vm.go.code_lim = vm.go.code + vm.fast.code.len()
+        vm.go.sites_lim = vm.go.sites + vm.sites.len() * 64
+        vm.go.lits_lim = vm.go.lits + vm.lits.len() * 8
+    }
+    let f = vm.frames[fi]
+    let sp = vm.go.st + vm.st.len() * 8
+    if vm.go.s.fr_base == 0 || vm.go.s.fr_top + REC >= vm.go.s.fr_lim || sp + ROOM >= vm.go.st_lim { vm.go.skip = true; return }
+    vm.go.runs = vm.go.runs + 1
+    let was = (vm.go.s.entry_fp, vm.go.s.entry_fi, vm.go.s.mat_fp, vm.go.s.fr_top)
+    let fp = vm.go.s.fr_top
+    let cb = vm.go.code + (if f.cbase != 0 { f.cbase.to_u64() } else { vm.iseqs[f.iseq.to_u64()].code_at.to_u64() }) * 4
+    let lp = vm.go.st + f.ep.to_u64() * 8
+    vm.fw(fp, 0)
+    vm.fw(fp + 8, lp)
+    vm.fw(fp + 16, f.me)
+    vm.fw(fp + 24, f.iseq.to_u64() | f.cref.to_u64() << 32)
+    vm.fw(fp + 32, (G_ENTRY | G_MAT) << 32)
+    vm.fw(fp + 40, if f.flags & F_BLOCK == 0 && f.up == NIL { f.blk } else { UNDEF })
+    vm.fw(fp + 48, cb)
+    vm.go.s.entry_fp = fp
+    vm.go.s.entry_fi = fi
+    vm.go.s.mat_fp = fp
+    vm.go.s.fr_top = fp + REC
+    let ok = g_next(mut vm, cb + f.pc.to_u64() * 4, sp, lp, fp, f.me) == 0
+    vm.go.s.entry_fp = was.0
+    vm.go.s.entry_fi = was.1
+    vm.go.s.mat_fp = was.2
+    vm.go.s.fr_top = was.3
+    if !ok { fail Rb { n: 0 } }
+}

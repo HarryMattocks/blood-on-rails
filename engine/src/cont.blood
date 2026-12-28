@@ -95,6 +95,7 @@ fn Vm.leap_land(mut vm: Vm, p: Pending) needs { Os } fails { Rb } {
     vm.frames = move out
     let st = vm.strands.all[id].st.clone()
     vm.st = move st
+    vm.go.gen = vm.go.gen + 1
     let pending = vm.strands.all[id].pending.clone()
     vm.pending = move pending
     let showing = vm.strands.all[id].showing.clone()

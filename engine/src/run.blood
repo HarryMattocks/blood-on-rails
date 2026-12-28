@@ -2669,6 +2669,14 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
             if vm.fast.bop_epoch != vm.epoch { vm.refresh_bops() }
             vm.fast.bop_flags
         }
+        if vm.go.on {
+            // The new loop takes the frame if it can; what it does not do comes back here with `skip` set.
+            if !vm.go.skip && !has_uses && vm.go_can(f) {
+                vm.go_run(fi)?
+                continue
+            }
+            vm.go.skip = false
+        }
         while true {
             let w01 = std.bytes.load_u64_le(vm.fast.code, ip)
             let op = w01.to_u32()
@@ -2842,7 +2850,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                     let next_pc = ((ip - cbase_b) >> 2) + 3
                     if blk_i == 0 && !has_uses && vm.sites[si].flags & A_KWSPLAT != 0 && vm.sites[si].flags & (A_SPLAT | A_BLOCK | A_KW) == 0 {
                         if vm.kw_hash_call_fast(si, fi, next_pc.to_u32(), NIL) {
-                            if vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && (!vm.refined || vm.crefs[vm.frames[fi + 1].cref.to_u64()].uses == 0) {
+                            if !vm.go.on && vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && (!vm.refined || vm.crefs[vm.frames[fi + 1].cref.to_u64()].uses == 0) {
                                 vm.strands.beat = vm.strands.beat - 1
                                 fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64()
                                 cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4
@@ -2880,7 +2888,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                         let blk = if !has_env && f.up == NIL { f.blk } else { vm.frame_block(fi) }
             if blk & BLK_INLINE_BIT != 0 { blk = vm.materialize_inline_blk(blk); vm.frames[fi].blk = blk }
                         if vm.kw_hash_super_fast(si, fi, next_pc.to_u32(), blk) {
-                            if vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && !has_uses && (!vm.refined || vm.crefs[vm.frames[fi + 1].cref.to_u64()].uses == 0) {
+                            if !vm.go.on && vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && !has_uses && (!vm.refined || vm.crefs[vm.frames[fi + 1].cref.to_u64()].uses == 0) {
                                 vm.strands.beat = vm.strands.beat - 1
                                 fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64()
                                 cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4
@@ -2904,7 +2912,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                     vm.frames.truncate(fi)
                     if f.env != NIL { vm.env_done(f.env) }
                     vm.st.push(if f.flags & F_NEW != 0 { f.me } else { v })
-                    if fi > stop && !has_uses && vm.heap.born < vm.heap.limit && vm.heap.held.len() <= vm.heap.floor + 4096 && vm.fast.bop_epoch == vm.epoch && (!vm.refined || vm.crefs[vm.frames[fi - 1].cref.to_u64()].uses == 0) {
+                    if !vm.go.on && fi > stop && !has_uses && vm.heap.born < vm.heap.limit && vm.heap.held.len() <= vm.heap.floor + 4096 && vm.fast.bop_epoch == vm.epoch && (!vm.refined || vm.crefs[vm.frames[fi - 1].cref.to_u64()].uses == 0) {
                         fi = fi - 1
                         f = vm.frames[fi]
                         s = f.iseq.to_u64()
@@ -2926,7 +2934,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                         vm.frames.truncate(fi)
                         if f.env != NIL { vm.env_done(f.env) }
                         vm.st.push(if f.flags & F_NEW != 0 { f.me } else { v })
-                        if fi > stop && !has_uses && vm.heap.born < vm.heap.limit && vm.heap.held.len() <= vm.heap.floor + 4096 && vm.fast.bop_epoch == vm.epoch && (!vm.refined || vm.crefs[vm.frames[fi - 1].cref.to_u64()].uses == 0) {
+                        if !vm.go.on && fi > stop && !has_uses && vm.heap.born < vm.heap.limit && vm.heap.held.len() <= vm.heap.floor + 4096 && vm.fast.bop_epoch == vm.epoch && (!vm.refined || vm.crefs[vm.frames[fi - 1].cref.to_u64()].uses == 0) {
                             fi = fi - 1
                             f = vm.frames[fi]
                             s = f.iseq.to_u64()
@@ -3034,7 +3042,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                 OP_DIV | OP_MOD | OP_AND | OP_OR | OP_SUCC | OP_CMP | OP_SIGN => {
                     let next_pc = ((ip - cbase_b) >> 2) + 3
                     let rc = vm.step_arith_rare(fi, op, a, next_pc.to_u32(), f.serial, f.env, bops)?
-                    if rc == 2 {
+                    if !vm.go.on && rc == 2 {
                         fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64()
                         cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4
                         has_env = false; env = 0; ep = f.ep.to_u64(); locals = f.nloc.to_u64(); continue
@@ -3054,7 +3062,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                     }
                     let next_pc = ((ip - cbase_b) >> 2) + 3
                     let rc = vm.op_slow(fi, a.to_u64(), next_pc.to_u32(), f.serial, f.env)?
-                    if rc == 2 { fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64(); cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4; has_env = false; env = 0; ep = f.ep.to_u64(); locals = f.nloc.to_u64(); continue }
+                    if !vm.go.on && rc == 2 { fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64(); cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4; has_env = false; env = 0; ep = f.ep.to_u64(); locals = f.nloc.to_u64(); continue }
                     if rc != 0 { break }
                     if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
                     ip = ip + 12
@@ -3070,7 +3078,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                     }
                     let next_pc = ((ip - cbase_b) >> 2) + 3
                     let rc = vm.op_slow(fi, a.to_u64(), next_pc.to_u32(), f.serial, f.env)?
-                    if rc == 2 { fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64(); cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4; has_env = false; env = 0; ep = f.ep.to_u64(); locals = f.nloc.to_u64(); continue }
+                    if !vm.go.on && rc == 2 { fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64(); cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4; has_env = false; env = 0; ep = f.ep.to_u64(); locals = f.nloc.to_u64(); continue }
                     if rc != 0 { break }
                     if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
                     ip = ip + 12
@@ -3086,7 +3094,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                     }
                     let next_pc = ((ip - cbase_b) >> 2) + 3
                     let rc = vm.op_slow(fi, a.to_u64(), next_pc.to_u32(), f.serial, f.env)?
-                    if rc == 2 { fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64(); cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4; has_env = false; env = 0; ep = f.ep.to_u64(); locals = f.nloc.to_u64(); continue }
+                    if !vm.go.on && rc == 2 { fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64(); cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4; has_env = false; env = 0; ep = f.ep.to_u64(); locals = f.nloc.to_u64(); continue }
                     if rc != 0 { break }
                     if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
                     ip = ip + 12
@@ -3102,7 +3110,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                     }
                     let next_pc = ((ip - cbase_b) >> 2) + 3
                     let rc = vm.op_slow(fi, a.to_u64(), next_pc.to_u32(), f.serial, f.env)?
-                    if rc == 2 { fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64(); cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4; has_env = false; env = 0; ep = f.ep.to_u64(); locals = f.nloc.to_u64(); continue }
+                    if !vm.go.on && rc == 2 { fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64(); cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4; has_env = false; env = 0; ep = f.ep.to_u64(); locals = f.nloc.to_u64(); continue }
                     if rc != 0 { break }
                     if vm.fast.bop_epoch != vm.epoch { bops = vm.bops_for(f.cref) }
                     ip = ip + 12
@@ -3630,7 +3638,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                     vm.frames.truncate(fi)
                     if f.env != NIL { vm.env_done(f.env) }
                     vm.st.push(if f.flags & F_NEW != 0 { f.me } else { v })
-                    if fi > stop && !has_uses && vm.heap.born < vm.heap.limit && vm.heap.held.len() <= vm.heap.floor + 4096 && vm.fast.bop_epoch == vm.epoch && (!vm.refined || vm.crefs[vm.frames[fi - 1].cref.to_u64()].uses == 0) {
+                    if !vm.go.on && fi > stop && !has_uses && vm.heap.born < vm.heap.limit && vm.heap.held.len() <= vm.heap.floor + 4096 && vm.fast.bop_epoch == vm.epoch && (!vm.refined || vm.crefs[vm.frames[fi - 1].cref.to_u64()].uses == 0) {
                         fi = fi - 1
                         f = vm.frames[fi]
                         s = f.iseq.to_u64()
@@ -3759,7 +3767,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                                     drop: (1 + nloc).to_u32(), cbase: cb,
                                 }
                                 vm.frames.push(nf)
-                                if vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && (!vm.refined || vm.crefs[cref_n.to_u64()].uses == 0) {
+                                if !vm.go.on && vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && (!vm.refined || vm.crefs[cref_n.to_u64()].uses == 0) {
                                     vm.strands.beat = vm.strands.beat - 1
                                     fi = fi + 1; f = nf; s = cs.to_u64(); cbase = cb.to_u64()
                                     cbase_b = cbase << 2u64; ip = cbase_b + nf.pc.to_u64() * 4
@@ -3832,7 +3840,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                             vm.st[at_r] = of_bool(b != NIL); ip = ip + 12; continue
                         }
                         let rc = vm.send_plain_extra(fi, si, argc, at_r, me, cls, fk, poly_m, next_pc.to_u32(), f.serial, f.env)?
-                        if rc == 2 {
+                        if !vm.go.on && rc == 2 {
                             fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64()
                             cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4
                             has_env = false; env = 0; ep = f.ep.to_u64(); locals = f.nloc.to_u64()
@@ -3902,7 +3910,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                                 drop: (1 + nloc).to_u32(), cbase: cb,
                             }
                             vm.frames.push(nf)
-                            if vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && (!vm.refined || vm.crefs[cref_n.to_u64()].uses == 0) {
+                            if !vm.go.on && vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && (!vm.refined || vm.crefs[cref_n.to_u64()].uses == 0) {
                                 vm.strands.beat = vm.strands.beat - 1
                                 fi = fi + 1; f = nf; s = cs.to_u64(); cbase = cb.to_u64()
                                 cbase_b = cbase << 2u64; ip = cbase_b + nf.pc.to_u64() * 4
@@ -3921,7 +3929,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                         let at_r = vm.st.len()
                         vm.st.push(me)
                         let rc = vm.send_plain_extra(fi, si, 0, at_r, me, cls, fk, poly_m, next_pc.to_u32(), f.serial, f.env)?
-                        if rc == 2 {
+                        if !vm.go.on && rc == 2 {
                             fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64()
                             cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4
                             has_env = false; env = 0; ep = f.ep.to_u64(); locals = f.nloc.to_u64()
@@ -4160,7 +4168,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                                 drop: (1 + nloc).to_u32(), cbase: cb,
                             }
                             vm.frames.push(nf)
-                            if vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && (!vm.refined || vm.crefs[cref_n.to_u64()].uses == 0) {
+                            if !vm.go.on && vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && (!vm.refined || vm.crefs[cref_n.to_u64()].uses == 0) {
                                 vm.strands.beat = vm.strands.beat - 1
                                 fi = fi + 1; f = nf; s = cs.to_u64(); cbase = cb.to_u64()
                                 cbase_b = cbase << 2u64; ip = cbase_b + nf.pc.to_u64() * 4
@@ -4177,7 +4185,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                             ip = ip + 16; continue
                         }
                         let rc = vm.send_plain_extra(fi, si, 0, at_r, me, cls, fk, poly_m, branch_pc.to_u32(), f.serial, f.env)?
-                        if rc == 2 {
+                        if !vm.go.on && rc == 2 {
                             fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64()
                             cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4
                             has_env = false; env = 0; ep = f.ep.to_u64(); locals = f.nloc.to_u64()
@@ -4244,7 +4252,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                                 drop: (1 + nloc).to_u32(), cbase: cb,
                             }
                             vm.frames.push(nf)
-                            if vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && (!vm.refined || vm.crefs[cref_n.to_u64()].uses == 0) {
+                            if !vm.go.on && vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && (!vm.refined || vm.crefs[cref_n.to_u64()].uses == 0) {
                                 vm.strands.beat = vm.strands.beat - 1
                                 fi = fi + 1; f = nf; s = cs.to_u64(); cbase = cb.to_u64()
                                 cbase_b = cbase << 2u64; ip = cbase_b + nf.pc.to_u64() * 4
@@ -4262,7 +4270,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                         let at_r = vm.st.len()
                         vm.st.push(me)
                         let rc = vm.send_plain_extra(fi, si, 0, at_r, me, cls, fk, poly_m, next_pc.to_u32(), f.serial, f.env)?
-                        if rc == 2 {
+                        if !vm.go.on && rc == 2 {
                             fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64()
                             cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4
                             has_env = false; env = 0; ep = f.ep.to_u64(); locals = f.nloc.to_u64()
@@ -4331,7 +4339,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                                 drop: (1 + nloc).to_u32(), cbase: cb,
                             }
                             vm.frames.push(nf)
-                            if vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && (!vm.refined || vm.crefs[cref_n.to_u64()].uses == 0) {
+                            if !vm.go.on && vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && (!vm.refined || vm.crefs[cref_n.to_u64()].uses == 0) {
                                 vm.strands.beat = vm.strands.beat - 1
                                 fi = fi + 1; f = nf; s = cs.to_u64(); cbase = cb.to_u64()
                                 cbase_b = cbase << 2u64; ip = cbase_b + nf.pc.to_u64() * 4
@@ -4362,7 +4370,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                         // Another class's method is not this one's, which may have none.
                         let m_blk = if poly_m != 0 { poly_m } else if vm.sites[si].cls == cls { vm.sites[si].meth } else { 0 }
                         let rc = vm.send_blk_mf(fi, si, argc, at_r, m_blk, blk_i, next_pc.to_u32(), f.serial, f.env)?
-                        if rc == 2 {
+                        if !vm.go.on && rc == 2 {
                             fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64()
                             cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4
                             has_env = false; env = 0; ep = f.ep.to_u64(); locals = f.nloc.to_u64()
@@ -4382,7 +4390,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                 OP_SEND_AMP => {
                     let next_pc = ((ip - cbase_b) >> 2) + 3
                     let rc = vm.send_amp_step(fi, (a & 16777215).to_u64(), (a >> 24).to_u64(), next_pc.to_u32(), f.serial, f.env, has_uses)?
-                    if rc == 2 {
+                    if !vm.go.on && rc == 2 {
                         fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64()
                         cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4
                         has_env = false; env = 0; ep = f.ep.to_u64(); locals = f.nloc.to_u64()
@@ -4395,7 +4403,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                 OP_SEND_KW | OP_SUPER_PLAIN | OP_SUPER_KW => {
                     let next_pc = ((ip - cbase_b) >> 2) + 3
                     let rc = vm.step_super_kw(fi, op, a, cbase, (ip - cbase_b) >> 2, has_uses, has_env)?
-                    if rc == 2 {
+                    if !vm.go.on && rc == 2 {
                         fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64()
                         cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4
                         has_env = false; env = 0; ep = f.ep.to_u64(); locals = f.nloc.to_u64()
@@ -4444,7 +4452,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                                                 drop: nloc.to_u32(), cbase: cb,
                                             }
                                             vm.frames.push(nf)
-                                            if vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && !has_uses && (!vm.refined || vm.crefs[pf.cref.to_u64()].uses == 0) {
+                                            if !vm.go.on && vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && !has_uses && (!vm.refined || vm.crefs[pf.cref.to_u64()].uses == 0) {
                                                 vm.strands.beat = vm.strands.beat - 1
                                                 fi = fi + 1; f = nf; s = bsu; cbase = cb.to_u64()
                                                 cbase_b = cbase << 2u64; ip = cbase_b
@@ -4490,7 +4498,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                                                 drop: nloc.to_u32(), cbase: cb,
                                             }
                                             vm.frames.push(nf)
-                                            if vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && !has_uses && (!vm.refined || vm.crefs[d.cref.to_u64()].uses == 0) {
+                                            if !vm.go.on && vm.strands.beat > 1 && vm.heap.born < vm.heap.limit && !has_uses && (!vm.refined || vm.crefs[d.cref.to_u64()].uses == 0) {
                                                 vm.strands.beat = vm.strands.beat - 1
                                                 fi = fi + 1; f = nf; s = d.fast_bs.to_u64(); cbase = cb.to_u64()
                                                 cbase_b = cbase << 2u64; ip = cbase_b
@@ -4508,13 +4516,13 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                                     ip = ip + 8
                                     continue
                                 }
-                                if rc == 2 {
+                                if !vm.go.on && rc == 2 {
                                     fi = fi + 1; f = vm.frames[fi]; s = f.iseq.to_u64(); cbase = f.cbase.to_u64()
                                     cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4
                                     has_env = false; env = 0; ep = f.ep.to_u64(); locals = f.nloc.to_u64()
                                     continue
                                 }
-                                if rc == 1 { break }
+                                if rc == 1 || rc == 2 { break }
                             }
                         }
                     }
@@ -4535,7 +4543,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                             vm.frames.truncate(fi)
                             if f.env != NIL { vm.env_done(f.env) }
                             vm.st.push(if f.flags & F_NEW != 0 { f.me } else { res })
-                            if fi > stop && !has_uses && vm.heap.born < vm.heap.limit && vm.heap.held.len() <= vm.heap.floor + 4096 && vm.fast.bop_epoch == vm.epoch && (!vm.refined || vm.crefs[vm.frames[fi - 1].cref.to_u64()].uses == 0) {
+                            if !vm.go.on && fi > stop && !has_uses && vm.heap.born < vm.heap.limit && vm.heap.held.len() <= vm.heap.floor + 4096 && vm.fast.bop_epoch == vm.epoch && (!vm.refined || vm.crefs[vm.frames[fi - 1].cref.to_u64()].uses == 0) {
                                 fi = fi - 1; f = vm.frames[fi]; s = f.iseq.to_u64()
                                 cbase = if f.cbase != 0 { f.cbase.to_u64() } else { vm.iseqs[s].code_at.to_u64() }
                                 cbase_b = cbase << 2u64; ip = cbase_b + f.pc.to_u64() * 4
