@@ -113,3 +113,14 @@ outer_set.call("young_" + "env")
 3.times { 30_000.times { "junk_" + "gc" } }
 p [old_sio.read, old_sc.matched, old_arr, old_st.x, outer_get.call]
 
+# Test current strand body/pass root marking across minor GCs in threads using Method#to_proc.
+class Worker
+  def run(tag)
+    1_500.times { "thr_" + tag }
+    tag
+  end
+end
+w = Worker.new
+thrs = 4.times.map { |i| Thread.new("t#{i}", &w.method(:run)) }
+p thrs.map(&:value)
+

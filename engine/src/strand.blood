@@ -280,11 +280,13 @@ pub fn Vm.mark_strands(mut vm: Vm, first: bool, mut done: Vec<bool>) -> bool nee
     if first {
         for _ in vm.strands.all { done.push(false) }
         for t in vm.strands.threads { vm.heap.mark(t.obj) }
-        done[vm.strands.now.to_u64()] = true
-        let s = vm.strands.all[vm.strands.now.to_u64()].obj
-        vm.heap.mark(s)
-        vm.heap.mark(vm.strands.all[vm.strands.now.to_u64()].last)
-        vm.heap.mark(vm.strands.all[vm.strands.now.to_u64()].line)
+        let now_i = vm.strands.now.to_u64()
+        done[now_i] = true
+        vm.heap.mark(vm.strands.all[now_i].obj)
+        vm.heap.mark(vm.strands.all[now_i].body)
+        vm.heap.mark(vm.strands.all[now_i].pass)
+        vm.heap.mark(vm.strands.all[now_i].last)
+        vm.heap.mark(vm.strands.all[now_i].line)
     }
     for i in 0..vm.strands.all.len() {
         if done[i] || !vm.strands.all[i].live { continue }

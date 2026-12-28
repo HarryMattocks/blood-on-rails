@@ -1194,7 +1194,12 @@ fn Vm.mark_roots_minor(mut vm: Vm, old_rem: [u64]) needs { Os } {
         if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: thread[$i].obj -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
     }
     for i in 0..vm.strands.all.len() {
-        if i < strands.len() && strands[i] && i != vm.strands.now.to_u64() {
+        if i == vm.strands.now.to_u64() {
+            let s = vm.strands.all[i]
+            for x in [s.obj, s.body, s.last, s.line, s.pass] {
+                if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: strand_now[$i].hdr -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
+            }
+        } else if i < strands.len() && strands[i] {
             let s = vm.strands.all[i]
             for x in [s.obj, s.body, s.last, s.line, s.pass, s.now.val] {
                 if !vm.heap.marked(x) { std.sys.Stdio.eprintln("GC_VERIFY_FAIL: strand[$i].hdr -> k=${kind(x)} slot=${slot(x)}"); bad = bad + 1 }
