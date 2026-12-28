@@ -170,8 +170,7 @@ fn mod_use(mut vm: Vm, a: Args) -> u64 {
         // Methods defined earlier keep the scope they have.
         let c = vm.crefs[f.cref.to_u64()]
         let uses = vm.uses_add(c.uses, list)
-        vm.crefs.push(Cref { uses, ..c })
-        let new = vm.crefs.len().to_u32() - 1
+        let new = vm.cref_new(Cref { uses, ..c })
         // The code around a block, and the blocks written here, run in the scope as it is by then.
         // An eval's own scope is not that of the code around it.
         let from = i + 1
@@ -249,8 +248,8 @@ fn refinement_import(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     for (name, m) in vm.classes[from].methods.entries() {
         let d = vm.methods[m.to_u64()]
         if d.how != .Code || vm.is_own_method(d) { vm.raise("ArgumentError", "Can't import method which is not defined with Ruby code: ${vm.class_name(from.to_u32())}#${vm.syms[name.to_u64()]}")? }
-        vm.crefs.push(Cref { uses, ..vm.crefs[d.cref.to_u64()] })
-        vm.def(to, name, Method { cref: vm.crefs.len().to_u32() - 1, ..d })
+        let scope = vm.cref_new(Cref { uses, ..vm.crefs[d.cref.to_u64()] })
+        vm.def(to, name, Method { cref: scope, ..d })
     }
     NIL
 }

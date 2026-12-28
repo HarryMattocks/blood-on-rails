@@ -219,9 +219,9 @@ fn k_run_file(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if code is .Some(body) {
         let stop = vm.frames.len()
         // Each file has a scope of its own, for the refinements it uses.
-        vm.crefs.push(Cref { cls: vm.c.object, up: 0, eval: false })
-        if wrap != NIL { let up = vm.crefs.len().to_u32() - 1; vm.crefs.push(Cref { cls: slot(wrap).to_u32(), up, eval: false }) }
-        vm.enter_body(body, me, vm.crefs.len().to_u32() - 1)
+        let scope = vm.cref_new(Cref { cls: vm.c.object, up: 0, eval: false })
+        if wrap != NIL { scope = vm.cref_new(Cref { cls: slot(wrap).to_u32(), up: scope, eval: false }) }
+        vm.enter_body(body, me, scope)
         // What a file defines outside any class is private.
         vm.frames[vm.frames.len() - 1].vis = 1
         vm.settle(stop)?

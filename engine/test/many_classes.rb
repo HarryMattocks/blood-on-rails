@@ -9,7 +9,10 @@ Array.include(later)
 p ops
 later.define_method(:size) { 7 }
 p ops
-Array.prepend(Module.new { def size = super + 10 })
+$more = 10
+Array.prepend(Module.new { def size = super + $more })
+p ops
+$more = 0
 p ops
 sub = Class.new(Array) { def size = -1 }
 p sub.new([1]).size, ops
@@ -77,6 +80,16 @@ GC.start
 50.times { Module.new { refine(Class.new) { def x = 1 } } }
 GC.start
 p made.map { |k| k.new.go }.uniq.size, made.last.new.go
+
+# Scopes that blocks were given for a moment, and those that something still runs in.
+kept = 20.times.map { |i| Object.new.instance_eval { @i = i; [self, proc { def self.mine = @i * 2; Comparable }, binding] } }
+3.times { 2000.times { Object.new.instance_exec(1) { |x| x } }; Class.new.class_eval { def z = 1 }; GC.start }
+kept.each { |_, code| code.call }
+p kept.map { |me, _| me.mine }.sum, kept[3][2].eval("@i"), kept.map { |_, code| code.call }.uniq
+fibers = 5.times.map { |i| Fiber.new { Object.new.instance_exec(i) { |x| Fiber.yield x; self.class } } }
+p fibers.map(&:resume)
+3.times { 1000.times { Class.new.class_exec { } }; GC.start }
+p fibers.map(&:resume)
 
 # Tracing aimed at one method, and then at all.
 def aimed = 1

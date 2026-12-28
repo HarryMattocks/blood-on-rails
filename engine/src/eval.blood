@@ -449,8 +449,7 @@ pub fn Vm.eval_text(mut vm: Vm, a: Args, me: u64, cls: u32) -> u64 needs { Os } 
     // The singleton class is made only when something is defined in it.
     let look = if cls == 0 { vm.class_of(me) } else { 0 }
     if cls == 0 { vm.evals.looking = true }
-    vm.crefs.push(Cref { cls, up: f.cref, eval: false, uses: vm.crefs[f.cref.to_u64()].uses, look })
-    let cref = vm.crefs.len().to_u32() - 1
+    let cref = vm.cref_new(Cref { cls, up: f.cref, eval: false, uses: vm.crefs[f.cref.to_u64()].uses, look })
     let s = vm.compile(src, path, line, T_EVAL, fe)?
     vm.st.truncate(a.at)
     vm.room_for(s)?
@@ -861,9 +860,9 @@ fn core_compile_main(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn core_run_main(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let s = to_int(vm.st[a.at + 1]).to_u32()
     vm.evals.top_code = s
-    vm.crefs.push(Cref { cls: vm.c.object, up: 0, eval: false })
+    let scope = vm.cref_new(Cref { cls: vm.c.object, up: 0, eval: false })
     let stop = vm.frames.len()
-    vm.enter_body(s, vm.main, vm.crefs.len().to_u32() - 1)
+    vm.enter_body(s, vm.main, scope)
     vm.frames[vm.frames.len() - 1].vis = 1
     vm.settle(stop)?
     NIL

@@ -2557,9 +2557,9 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
             let base = vm.pop()
             let c = vm.define_class(a, vm.code_word(cbase + at + 3), base, up)?
             let in_ = vm.frames[fi].cref
-            vm.crefs.push(Cref { cls: c, up: in_, eval: false, uses: vm.crefs[in_.to_u64()].uses })
+            let scope = vm.cref_new(Cref { cls: c, up: in_, eval: false, uses: vm.crefs[in_.to_u64()].uses })
             let body = vm.iseq(vm.code_word(cbase + at + 2) - 1)
-            vm.enter_body(body, cls_val(c), vm.crefs.len().to_u32() - 1)
+            vm.enter_body(body, cls_val(c), scope)
             return std.u64.MAX
         },
         49 | 50 => {

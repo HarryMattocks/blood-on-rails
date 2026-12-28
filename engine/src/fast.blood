@@ -348,7 +348,7 @@ pub struct Fast {
     bop_checks: Vec<BopCheck> = [],
     /// How many methods and classes there were when the core library had loaded: the ones below are its own.
     boot: u32 = 0,
-    boot_classes: u32 = 0,
+    boot_classes: u32 = 0, boot_crefs: u64 = 0,
     /// The core methods a program replaced or removed: class, name, and the method as it was.
     twins: Vec<(u32, u32, u32)> = [],
     /// While no program has given a core class `to_ary`, `to_str`, `to_hash`, `to_int`, `respond_to?` or `method_missing`,
@@ -808,6 +808,7 @@ pub fn Vm.init_bops(mut vm: Vm) needs { Os } {
     vm.fast.ready = true
     vm.fast.boot = vm.methods.len().to_u32()
     vm.fast.boot_classes = vm.classes.len().to_u32()
+    vm.fast.boot_crefs = vm.crefs.len()
     let thr_cls = vm.class_named("Thread")
     vm.fast.c_thread = thr_cls
     if thr_cls != 0 {

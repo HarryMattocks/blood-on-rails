@@ -174,8 +174,7 @@ fn proc_call(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn Vm.scope_new(mut vm: Vm, p: u64, cls: u32) -> u32 {
     let up = if kind(p) == K_PROC { vm.prcs[slot(p)].cref } else { 1 }
     let uses = vm.crefs[up.to_u64()].uses
-    vm.crefs.push(Cref { cls, up: if up == 0 { 1 } else { up }, eval: true, uses })
-    vm.crefs.len().to_u32() - 1
+    vm.cref_new(Cref { cls, up: if up == 0 { 1 } else { up }, eval: true, uses })
 }
 
 /// rb: BasicObject#instance_exec/-1
@@ -491,8 +490,7 @@ fn Vm.copy_cref(mut vm: Vm, cref: u32, from: u32, to: u32) -> u32 {
         up = vm.copy_cref(c.up, from, to)
         if up == c.up { return cref }
     }
-    vm.crefs.push(Cref { cls: if c.cls == from { to } else { c.cls }, up, eval: false, ..c })
-    vm.crefs.len().to_u32() - 1
+    vm.cref_new(Cref { cls: if c.cls == from { to } else { c.cls }, up, eval: false, ..c })
 }
 /// Copy methods from one class to another. Methods remember their class for super, so each copy needs its own.
 fn Vm.copy_methods(mut vm: Vm, from: u32, to: u32) {

@@ -37,9 +37,9 @@ fn iseq_eval(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let s = vm.iseq(to_int(vm.st[a.at + 1]).to_u32())
     let k = vm.iseqs[s.to_u64()].kind.to_u64()
     if k != T_TOP && k != T_MAIN { vm.raise("TypeError", "Not a toplevel InstructionSequence")? }
-    vm.crefs.push(Cref { cls: vm.c.object, up: 0, eval: false })
+    let scope = vm.cref_new(Cref { cls: vm.c.object, up: 0, eval: false })
     let stop = vm.frames.len()
-    vm.enter_body(s, vm.main, vm.crefs.len().to_u32() - 1)
+    vm.enter_body(s, vm.main, scope)
     vm.frames[vm.frames.len() - 1].vis = 1
     vm.settle(stop)?
 }

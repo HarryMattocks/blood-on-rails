@@ -28,6 +28,8 @@ pub struct Heap {
     /// Major-GC tracking for recyclable methods, immortal (pinned) symbols, and class cold/shape pools.
     meth_marks: Vec<u64> = [], meth_free: Vec<u32> = [],
     uses_marks: Vec<u64> = [],
+    /// Scopes (`crefs`): marks, those that the last major collection did not reach, and free places.
+    cref_marks: Vec<u64> = [], cref_late: Vec<u64> = [], cref_free: Vec<u32> = [],
     sym_pin: Vec<u64> = [],
     cold_free: Vec<u32> = [], shape_free: Vec<u32> = [],
     /// When `BOR_GC_VERIFY=1` is set, verify every minor GC mark set against a full root+old-gen scan.
@@ -750,12 +752,36 @@ pub fn Vm.mark_cref(mut vm: Vm, cref: u32) {
     let cur = cref
     while cur != 0 {
         let cu = cur.to_u64()
-        if cu >= vm.crefs.len() { break }
+        if cu >= vm.crefs.len() || bit(vm.heap.cref_marks, cu) { break }
+        vm.heap.cref_marks[cu >> 6] = vm.heap.cref_marks[cu >> 6] | 1u64 << (cu & 63)
         vm.mark_cls(vm.crefs[cu].cls)
         let uses = vm.crefs[cu].uses
         if uses != 0 { vm.mark_uses(uses) }
         cur = vm.crefs[cu].up
     }
+}
+/// A new scope, in a free place if there is one.
+pub fn Vm.cref_new(mut vm: Vm, c: Cref) -> u32 {
+    // Only a major collection frees them.
+    vm.heap.old_added = vm.heap.old_added + 1
+    let n = (vm.heap.cref_free.pop() ?? vm.crefs.len().to_u32()).to_u64()
+    if n >= vm.crefs.len() { vm.crefs.push(c); return n.to_u32() }
+    vm.crefs[n] = c
+    let w = n >> 6
+    if w < vm.heap.cref_late.len() { vm.heap.cref_late[w] = vm.heap.cref_late[w] & ~(1u64 << (n & 63)) }
+    n.to_u32()
+}
+/// Free the scopes that two major collections running did not reach: one may have been in the hands of a built-in method.
+fn Vm.sweep_crefs(mut vm: Vm) {
+    let late: Vec<u64> = []
+    size_marks(mut late, vm.crefs.len())
+    vm.heap.cref_free.clear()
+    for i in vm.fast.boot_crefs..vm.crefs.len() {
+        if bit(vm.heap.cref_marks, i) { continue }
+        late[i >> 6] = late[i >> 6] | 1u64 << (i & 63)
+        if i >> 6 < vm.heap.cref_late.len() && bit(vm.heap.cref_late, i) { vm.crefs[i] = Cref { cls: 0, up: 0, eval: false }; vm.heap.cref_free.push(i.to_u32()) }
+    }
+    vm.heap.cref_late = move late
 }
 /// The refinements in force somewhere.
 fn Vm.mark_uses(mut vm: Vm, uses: u32) {
@@ -1190,6 +1216,7 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
     size_marks(mut vm.heap.marks[K_MATCH], vm.mats.len())
     size_marks(mut vm.heap.meth_marks, vm.methods.len())
     size_marks(mut vm.heap.uses_marks, vm.uses.len())
+    size_marks(mut vm.heap.cref_marks, vm.crefs.len())
     vm.fast.const_epoch = vm.fast.const_epoch + 1
     vm.lent.clear()
     vm.heap.weak.clear()
@@ -1409,6 +1436,7 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
         // An entry that found something is believed without its epoch, and the class's number will be given out again.
         for k in 0..vm.fast.shape_cache.len() { vm.fast.shape_cache[k].cls = 0; vm.fast.shape_cache[k].idx = 0; vm.fast.shape_cache[k].epoch = 0 }
     }
+    if vm.fast.boot_classes > 0 { vm.sweep_crefs() }
     // Sweep unreachable runtime methods (boot methods `< vm.fast.boot` stay permanent).
     let freed_meth = false
     vm.heap.meth_free.clear()
