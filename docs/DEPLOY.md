@@ -35,13 +35,18 @@ To go back, undo the two changes.
 ## Making the base image
 
 `package.sh` builds the engine for the C library of the system it runs on, so it runs inside the official Ruby image, with `clang`, `lld`,
-`build-essential`, `pkg-config`, `git`, `rsync` and the headers of OpenSSL, zlib, libyaml and libffi installed:
+`llvm` (for `llvm-profdata`, of the same version as `clang`), `build-essential`, `pkg-config`, `git`, `rsync` and the headers of OpenSSL, zlib, libyaml and libffi installed:
 
 ```sh
 sh engine/package.sh /opt/bor /path/to/ruby-3.3.14      # an unpacked release of Ruby
 cp engine/docker/ruby /opt/bor/
 docker build -t blood-on-rails:3.3.14-slim -f engine/docker/Dockerfile /opt/bor
 ```
+
+A release is laid out by a profile of real work: `package.sh` builds the engine once to count what runs, runs it on the
+benchmarks in `engine/bench` (the last is a small web application with ERB pages), and builds it again with those counts.
+That is one more build of the engine and under a minute of training. If `llvm-profdata` is missing or cannot read the
+counts, or a step fails, the package is a plain build and `package.sh` says so in one line; `BOR_PGO=0` asks for that.
 
 ## Locally
 
