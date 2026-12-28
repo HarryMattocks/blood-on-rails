@@ -246,7 +246,8 @@ class RubyVM
     given = ENV["RUBY_#{name.name.upcase}"]
     [name, given ? ([given.to_i, least].max + 4095) / 4096 * 4096 : usual]
   end.freeze
-  __room(DEFAULT_PARAMS[:thread_vm_stack_size]) if ENV["RUBY_THREAD_VM_STACK_SIZE"]
+  __room(DEFAULT_PARAMS[:thread_vm_stack_size], false) if ENV["RUBY_THREAD_VM_STACK_SIZE"]
+  __room(DEFAULT_PARAMS[:fiber_vm_stack_size], true) if ENV["RUBY_FIBER_VM_STACK_SIZE"]
   OPTS = ["direct threaded code", "operands unification", "inline method cache"]
   INSTRUCTION_NAMES = %w[
     nop getlocal setlocal getblockparam setblockparam getblockparamproxy getspecial setspecial

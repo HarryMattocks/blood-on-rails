@@ -278,7 +278,7 @@ class RubyVM::FrozenCore
           done = true
           return false
         end
-        __own_file?(path) ? __start_own(path) : __run(kind, path)
+        __own_file?(path) ? __start_own(path) : __run(kind, path, real)
         done = true
         __provide(path, real)
       ensure
@@ -300,12 +300,12 @@ class RubyVM::FrozenCore
       end&.force_encoding("UTF-8")
     end
 
-    def __run(kind, path)
+    def __run(kind, path, real)
       return __run_extension(__ours(path)) if kind == :s
 
       wrapper, @wrapper = @wrapper, nil
       begin
-        __run_file(path, nil, __main, __text(path)).nil? and raise LoadError.__new("cannot load such file -- #{path}", path: path)
+        __run_file(path, nil, __main, __text(path), real).nil? and raise LoadError.__new("cannot load such file -- #{path}", path: path)
         # What a program starts to run more Ruby is this engine too.
         if (me = ENV["BOR_SELF"]) && path == "#{@own_dirs[1]}/rbconfig.rb"
           RbConfig.singleton_class.__send__(:remove_method, :ruby)
@@ -384,7 +384,7 @@ class RubyVM::FrozenCore
         @wrapper = Module === wrap ? wrap : Module.__new if wrap
         me = __main
         me = me.clone.extend(@wrapper) if @wrapper
-        __run_file(path, @wrapper, me, __text(path)).nil? and raise LoadError.__new("cannot load such file -- #{name}", path: name)
+        __run_file(path, @wrapper, me, __text(path), __real(path)).nil? and raise LoadError.__new("cannot load such file -- #{name}", path: name)
       ensure
         @wrapper = was
       end

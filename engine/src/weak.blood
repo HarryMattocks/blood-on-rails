@@ -35,8 +35,12 @@ fn Vm.heap_id(mut vm: Vm, v: u64) -> i64 {
 }
 
 /// How deep calls may go, by the size asked for what CRuby keeps them in.
-/// rb: RubyVM.__room/1
-fn rubyvm_room(mut vm: Vm, a: Args) -> u64 { vm.fast.deep = std.num.max(150, to_int(vm.st[a.at + 1]) / 105).to_u64(); NIL }
+/// rb: RubyVM.__room/2
+fn rubyvm_room(mut vm: Vm, a: Args) -> u64 {
+    let deep = std.num.max(150, to_int(vm.st[a.at + 1]) / 105).to_u64()
+    if truthy(vm.st[a.at + 2]) { vm.strands.fiber_room = deep } else { vm.strands.thread_room = deep; vm.fast.deep = deep }
+    NIL
+}
 /// rb: Class#__sealed/0
 fn class_seal(mut vm: Vm, a: Args) -> u64 { vm.weak.sealed.push(slot(vm.st[a.at]).to_u32()); NIL }
 /// Raise if a program may not make an object of this class.

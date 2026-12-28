@@ -207,9 +207,9 @@ fn k_recorded(mut vm: Vm, a: Args) -> u64 {
     let path = std.text.from_utf8_lossy(vm.strs[slot(vm.st[a.at + 1])].b)
     of_bool(vm.im.scripts.lookup_str(path) is .Some(_))
 }
-/// Run a file: its path, the module its constants and methods go to or nil, self, and its text or nil. Gives nil if it cannot
-/// be read.
-/// rb: Kernel#__run_file/4
+/// Run a file: its path, the module its constants and methods go to or nil, self, its text or nil, and the path without
+/// symbolic links. Gives nil if it cannot be read.
+/// rb: Kernel#__run_file/5
 fn k_run_file(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let path = std.text.from_utf8_lossy(vm.strs[slot(vm.st[a.at + 1])].b)
     let wrap = vm.st[a.at + 2]
@@ -217,6 +217,8 @@ fn k_run_file(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let text = vm.st[a.at + 4]
     let code: Option<u32> = if text != NIL { .Some(vm.compile(text, vm.st[a.at + 1], 1, T_TOP, NIL)?) } else { vm.file_code(path)? }
     if code is .Some(body) {
+        let real = vm.lossy(vm.st[a.at + 5])
+        if real != path { let at = vm.iseqs[body.to_u64()].path; vm.evals.reals.insert(at, real) }
         let stop = vm.frames.len()
         // Each file has a scope of its own, for the refinements it uses.
         let scope = vm.cref_new(Cref { cls: vm.c.object, up: 0, eval: false })

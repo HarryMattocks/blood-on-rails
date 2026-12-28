@@ -2953,7 +2953,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
     } else if d.how != .Code {
         return false
     }
-    if vm.frames.len() > 10000 { return false }
+    if vm.frames.len() > vm.fast.deep { return false }
     let cs = vm.iseq(d.a)
     let pid = vm.sites[si].kw_plan
     if pid == 0 || vm.fast.kw_plans[pid.to_u64() - 1].iseq != cs {

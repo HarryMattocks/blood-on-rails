@@ -170,6 +170,16 @@ fn cover_clear(mut vm: Vm, a: Args) -> u64 {
     NIL
 }
 fn Vm.place_row(mut vm: Vm, place: Vec<i64>) -> u64 { let l: Vec<u64> = []; for x in place { l.push(int(x)) }; vm.arr_new(move l) }
+/// The method of this class with this code that has the name it was written with, or the method itself.
+fn Vm.cover_first(vm: Vm, m: u32) -> u32 {
+    let d = vm.methods[m.to_u64()]
+    if d.root == 0 { return m }
+    let body = vm.cover_body(m)
+    for i in 1..vm.methods.len() {
+        if vm.methods[i].root == 0 && vm.methods[i].name == d.root && vm.methods[i].owner == d.owner && vm.cover_body(i.to_u32()) == body { return i.to_u32() }
+    }
+    m
+}
 /// The counts so far, a row for each file: its path, lines, forks and methods. A fork is its kind, its place, and rows of a name, a
 /// place and a count; a method its class, its name, its place and a count.
 /// rb: RubyVM::FrozenCore.__cover_peek/0
@@ -181,14 +191,7 @@ fn cover_peek(mut vm: Vm, a: Args) -> u64 {
     let calls: Map<u32, i64> = Map.new<u32, i64>()
     if vm.evals.cover.mode & COVER_METHODS != 0 {
         for (m, n) in vm.evals.cover.calls.entries() {
-            let d = vm.methods[m.to_u64()]
-            let to = m
-            if d.root != 0 {
-                let body = vm.cover_body(m)
-                for i in 1..vm.methods.len() {
-                    if vm.methods[i].root == 0 && vm.methods[i].name == d.root && vm.cover_body(i.to_u32()) == body { to = i.to_u32(); break }
-                }
-            }
+            let to = vm.cover_first(m)
             calls.insert(to, (calls.lookup(to) ?? 0) + n)
         }
     }
@@ -219,11 +222,11 @@ fn cover_peek(mut vm: Vm, a: Args) -> u64 {
         if vm.evals.cover.mode & COVER_METHODS != 0 {
             for m in 0..vm.methods.len() {
                 let body = vm.cover_body(m.to_u32())
-                if body == 0 || vm.methods[m].root != 0 || (vm.evals.cover.codes.lookup((body - 1).to_u32()) ?? 18446744073709551615) != f { continue }
+                if body == 0 || vm.methods[m].root != 0 && vm.cover_first(m.to_u32()) != m.to_u32() || (vm.evals.cover.codes.lookup((body - 1).to_u32()) ?? 18446744073709551615) != f { continue }
                 if vm.evals.cover.places.lookup((body - 1).to_u32()) is .Some(p) {
                     let place = p.clone()
                     let at = vm.place_row(place)
-                    let row = vm.arr_new([cls_val(vm.methods[m].owner), sym(vm.methods[m].name), at, int(calls.lookup(m.to_u32()) ?? 0)])
+                    let row = vm.arr_new([cls_val(vm.methods[m].owner), sym(if vm.methods[m].root != 0 { vm.methods[m].root } else { vm.methods[m].name }), at, int(calls.lookup(m.to_u32()) ?? 0)])
                     meths.push(row)
                 }
             }

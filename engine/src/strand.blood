@@ -61,6 +61,8 @@ pub struct Strands {
     patience: bool,
     /// The running thread is in a ractor other than the main one: what is not shareable is out of its reach.
     outside: bool = false,
+    /// How deep calls may go in a thread and in a fiber.
+    thread_room: u64 = 10000, fiber_room: u64 = 10000,
     /// Every thread waits for another.
     stuck: bool,
     /// Reusable poll buffers for `next_thread` (avoids per-switch Vec allocs).
@@ -111,6 +113,7 @@ fn Vm.trade(mut vm: Vm, id: u32) {
     std.mem.swap(mut vm.heap.floor, mut vm.strands.all[i].floor)
     std.mem.swap(mut vm.depth, mut vm.strands.all[i].depth)
     std.mem.swap(mut vm.native, mut vm.strands.all[i].native)
+    vm.fast.deep = if vm.strands.all[i].root { vm.strands.thread_room } else { vm.strands.fiber_room }
 }
 
 fn Vm.leave(mut vm: Vm) needs { Os } {

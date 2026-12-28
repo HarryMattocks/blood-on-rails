@@ -166,7 +166,8 @@ fn Vm.set_out(mut vm: Vm, mut c: Comp, job: Job, how: Style, told: bool) -> u64 
             i = i - 1
             let s = job.chain[i]
             around.push(vm.outer_scope(mut c, s))
-            if s != NO_NAMES { id = c.scopes[c.s].name }
+            // A scope only for the variables a binding was given has no name.
+            if s != NO_NAMES && c.name_text(c.scopes[c.s].name).len() > 0 { id = c.scopes[c.s].name }
         }
         // The last list is for the text's own.
         around.push([])
