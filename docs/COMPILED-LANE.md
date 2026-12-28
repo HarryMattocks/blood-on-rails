@@ -461,6 +461,45 @@ from outside before the loop trusts it (until then the loop stays behind `BOR_GO
 fixed-capacity vectors for code and sites (the value stack stays a vector, since every built-in indexes it);
 the old loop's removal; the profile-guided packaging.
 
+## The conversion, part way: what the pages say
+
+State on 28 December 2026, new loop on with `BOR_GO=1`, same build for both loops, per request after warm-up
+(`count.sh`, 1,500 requests):
+
+| Page | Old loop | New loop |
+|---|---|---|
+| /posts | 7.25 M instructions, 9.91 M cycles, 2.45 ms | 8.3 M, 11.2 M, 2.77 ms |
+| /posts.json | 5.70 M, 7.57 M, 1.89 ms | 6.6 M, 8.7 M, 2.15 ms |
+| /up | 3.54 M, 4.80 M, 1.19 ms | 4.1 M, 5.3 M, 1.30 ms |
+
+`fib(30)` is 56 ms at 211 instructions a call (old loop 108 to 137 ms, about 500). So the new loop is twice as quick
+where Ruby calls Ruby, and a seventh slower on a page. It stays off by default.
+
+Where a request of /posts goes (profile by function, thousands of instructions):
+
+- The old loop spends 3,040 in itself, out of 7,250. The other 4,200 are built-ins, the general call paths, hashes,
+  strings and the collector, and are the same whichever loop runs. That part alone is more than all of YJIT's 2,940.
+- The new loop spends 1,940 in its instruction functions (420 of them in the shared dispatcher, seven or eight
+  instructions for each of about 55,000 bytecodes), 1,525 in the helpers around them, and 170 in the old loop for the
+  625 instructions a request it still hands over.
+- The helpers are the cost of having two kinds of frame. A request makes about 6,000 calls with the lean record alone,
+  but 1,900 of those records get an interpreter frame after all because the method calls a built-in or does something
+  the loop leaves out, 1,440 more frames are pushed by the slow paths and taken in, and 3,360 frames leave by the
+  cold path. Making frames costs 226, taking them in and checking afterwards 225, the cold leave 143, bringing the
+  stack vector's length up to date 73.
+
+What this means: the lean record wins where frames are never looked at, and a page looks at more than half of them.
+A loop of this form that kept one kind of frame would be the old loop again in other clothes. What is left to gain on a
+page from the loop alone is the dispatch and the frame traffic, a few per cent at best once every helper is trimmed;
+the larger part of a request is outside the loop.
+
+Found by measuring, and fixed: the quick send gave up whenever any refinement existed anywhere in the process (the
+blog has one), so every method call took the cold path; an instance variable's second cached class was not looked at;
+sends to nil, symbols, true and false and the small built-in kinds took the general call. A function of the loop
+that needs more than the three registers the calling convention leaves free saves and restores up to seven on every
+instruction; the language has no function pointers that can be jumped through, so the dispatch stays a table in one
+shared function or a copy in each.
+
 ## What would make it fail
 
 - **The runtime share does not come down.** Then the best case is level with YJIT and the lane is not worth its build
