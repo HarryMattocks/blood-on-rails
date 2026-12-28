@@ -75,6 +75,10 @@ class Ractor
 
     def __count(by) = @__live += by
 
+    # Whether there was ever more than one, and whether this is the main one.
+    def __several? = @__last > 1
+    def __here_only? = Thread.current.__ractor.nil?
+
     # ---------- shareable objects ----------
 
     # Whether a frozen object of its kind may be shared.
@@ -108,6 +112,8 @@ class Ractor
         obj.each_pair { |key, value| parts << key << value }
       when Struct, Data then parts.concat(obj.to_h.values)
       when Range then parts << obj.begin << obj.end
+      when Complex then parts << obj.real << obj.imaginary
+      when Rational then parts << obj.numerator << obj.denominator
       when Set then parts.concat(obj.to_a)
       end
       parts
@@ -207,11 +213,17 @@ class Ractor
     @__thread = Thread.__new do
       Thread.current.__ractor = me
       Thread.__apart
+      ended = nil
       given = Array.__new(count) { me.__receive }
-      me.__finish([:value, me.instance_exec(*given, &block)])
+      ended = [:value, me.instance_exec(*given, &block)]
     rescue Exception => e
-      me.__finish([:error, e])
+      ended = [:error, e]
       raise
+    ensure
+      # Its other threads end with it. Without an end of its own it was killed.
+      others = Thread.list.select { |t| t.__ractor.equal?(me) && !t.equal?(Thread.current) }
+      others.each(&:kill).each { |t| t.join rescue nil }
+      me.__finish(ended || [:value, nil])
     end
   end
 
@@ -319,6 +331,8 @@ class Ractor
   end
 
   def __receive
+    raise Error, "can not call receive/receive_if recursively" if @__choosing
+
     LOCK__.synchronize do
       while @__incoming.empty?
         raise ClosedError, "The incoming port is already closed" if @__no_more
@@ -373,7 +387,6 @@ class Ractor
   end
 
   def __select(ractors, own, gives, value, move)
-    value = Ractor.__given_over(value, move) if gives
     LOCK__.synchronize do
       while true
         return [:receive, @__incoming.shift] if own && !@__incoming.empty?
@@ -382,7 +395,8 @@ class Ractor
         return [ready, ready.__hand_over] if ready
 
         if gives && @__takers > 0
-          @__outgoing << (entry = [:yield, value, false])
+          # Not before somebody takes it: until then it is still the program's.
+          @__outgoing << (entry = [:yield, Ractor.__given_over(value, move), false])
           CHANGED__.broadcast
           CHANGED__.wait(LOCK__) until entry[2]
           return [:yield, nil]

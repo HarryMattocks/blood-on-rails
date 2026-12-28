@@ -50,7 +50,7 @@ module Signal
       if none
         raise ArgumentError, "tried to create Proc object without a block" unless block
 
-        command = block
+        command = Ractor.__here_only? ? block : Ractor.make_shareable(block)
       elsif command.nil? then how = 1
       else
         text = Symbol === command ? command.name : String.try_convert(command)

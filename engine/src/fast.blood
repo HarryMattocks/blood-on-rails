@@ -2208,7 +2208,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
     if !simple || s.catches.len() != 0 { return }
     let n = s.code.len()
     if s.lead == 0 {
-        if n == 3 && s.code[0] == 8 && s.code[2] == 55 {
+        if n == 3 && s.code[0] == 8 && s.code[2] == 55 && !vm.strands.sides {
             s.trivial = TRIV_IVAR
             s.triv_a = s.code[1]
         } else if n == 2 && s.code[0] == 17 && s.code[1] == 55 {
@@ -2222,7 +2222,7 @@ pub fn Vm.classify_iseq(vm: Vm, mut s: Iseq) {
         }
     } else if s.lead == 1 && n == 4 && s.code[0] == 1 && s.code[1] == s.locals + 2 && s.code[2] == 0 && s.code[3] == 55 {
         s.trivial = TRIV_ARG0
-    } else if s.lead == 1 && n == 7 && s.code[0] == 1 && s.code[1] == s.locals + 2 && s.code[2] == 0 && s.code[3] == 36 && s.code[4] == 9 && s.code[6] == 55 {
+    } else if s.lead == 1 && n == 7 && s.code[0] == 1 && s.code[1] == s.locals + 2 && s.code[2] == 0 && s.code[3] == 36 && s.code[4] == 9 && s.code[6] == 55 && !vm.strands.sides {
         s.trivial = TRIV_SET_IVAR
         s.triv_a = s.code[5]
     }

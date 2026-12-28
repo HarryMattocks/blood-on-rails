@@ -171,7 +171,9 @@ module ObjectSpace
   def each_object(of = nil)
     return __to_enum(:each_object, *(of.nil? ? [] : [of])) unless block_given?
 
-    ObjectSpace.__all(of).each { |x| yield x }.size
+    found = ObjectSpace.__all(of)
+    found.select! { |x| Ractor.shareable?(x) } if Ractor.__several?
+    found.each { |x| yield x }.size
   end
 
   def garbage_collect(full_mark: true, immediate_mark: true, immediate_sweep: true) = GC.start(full_mark:, immediate_mark:, immediate_sweep:)
@@ -215,5 +217,10 @@ module ObjectSpace
     object
   end
 
-  def _id2ref(id) = ObjectSpace.__from_id(id)
+  def _id2ref(id)
+    found = ObjectSpace.__from_id(id)
+    raise RangeError, "#{id.to_s.inspect} is id of the unshareable object on multi-ractor" if Ractor.__several? && !Ractor.shareable?(found)
+
+    found
+  end
 end

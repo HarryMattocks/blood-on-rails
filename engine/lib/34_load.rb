@@ -440,6 +440,8 @@ class Module
     mutex = Module.__autoload_mutex(entry)
     return false if mutex&.owned?
 
+    raise Ractor::UnsafeError, "require by autoload on non-main Ractor is not supported (#{name})" unless Ractor.__here_only?
+
     unless mutex&.locked?
       provided = RubyVM::FrozenCore.__provided(path)
       return false if provided == true || (provided && provided == __caller_path)

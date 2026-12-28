@@ -61,6 +61,8 @@ pub struct Strands {
     patience: bool,
     /// The running thread is in a ractor other than the main one: what is not shareable is out of its reach.
     outside: bool = false,
+    /// There was a ractor besides the main one.
+    sides: bool = false,
     /// How deep calls may go in a thread and in a fiber.
     thread_room: u64 = 10000, fiber_room: u64 = 10000,
     /// Every thread waits for another.
@@ -578,7 +580,17 @@ fn Vm.next_thread(mut vm: Vm) -> u32 needs { Os } {
     if out != vm.strands.outside { vm.strands.outside = out; vm.fast.const_epoch = vm.fast.const_epoch + 1 }
 }
 /// rb: Thread.__apart/0
-fn thread_apart(mut vm: Vm, a: Args) -> u64 { vm.strands.threads[vm.strands.thread.to_u64()].apart = true; vm.side_changes(); NIL }
+fn thread_apart(mut vm: Vm, a: Args) -> u64 {
+    if !vm.strands.sides {
+        // Methods that only read or set a variable run without a frame, and without a look at who asks: no more.
+        vm.strands.sides = true
+        for i in 0..vm.iseqs.len() { let t = vm.iseqs[i].trivial; if t == TRIV_IVAR || t == TRIV_SET_IVAR { vm.iseqs[i].trivial = 0 } }
+        vm.epoch = vm.epoch + 1
+    }
+    vm.strands.threads[vm.strands.thread.to_u64()].apart = true
+    vm.side_changes()
+    NIL
+}
 /// Whether the program itself, not the library, is running outside the main ractor.
 @inline(never) pub fn Vm.is_outside(vm: Vm) -> bool { vm.strands.outside && vm.frames.len() > 0 && !vm.in_engine(vm.frames[vm.frames.len() - 1].iseq) }
 pub fn Vm.shareable(mut vm: Vm, v: u64) -> bool needs { Os } fails { Rb } {
