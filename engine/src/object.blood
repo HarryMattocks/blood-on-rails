@@ -1127,12 +1127,12 @@ fn Vm.const_path(mut vm: Vm, v: u64, me: u64) -> Vec<u32> needs { Os } fails { R
     let whole = vm.syms[id.to_u64()].clone()
     let out: Vec<u32> = []
     if v == sym(id) {
-        if !const_name(whole) { vm.name_error("wrong constant name $whole", id, me)? }
+        if !vm.const_id(id) { vm.name_error("wrong constant name $whole", id, me)? }
         out.push(id)
         return out
     }
     // A name in another encoding keeps it.
-    if const_name(whole) { out.push(id); return out }
+    if vm.const_id(id) { out.push(id); return out }
     let i: u64 = 0
     for part in whole.split("::") {
         if !(const_name(part) || part.len() == 0 && i == 0 && whole.len() > 2) { vm.name_error("wrong constant name $whole", id, me)? }
@@ -1167,7 +1167,7 @@ fn Vm.const_lookup(mut vm: Vm, cls: u32, id: u32, deep: bool, object_too: bool) 
 fn mod_const_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_name(vm.st[a.at + 1])?
     let s = vm.syms[id.to_u64()].clone()
-    if !const_name(s) { vm.name_error("wrong constant name $s", id, vm.st[a.at])? }
+    if !vm.const_id(id) { vm.name_error("wrong constant name $s", id, vm.st[a.at])? }
     if vm.is_frozen(vm.st[a.at]) { vm.frozen_error(vm.st[a.at])? }
     vm.const_write(slot(vm.st[a.at]).to_u32(), id, vm.st[a.at + 2])?
     vm.hook(vm.st[a.at], vm.n.const_added, sym(id))?
@@ -1193,14 +1193,14 @@ fn mod_const_has(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     TRUE
 }
 /// rb: Module#constants/-1
-fn mod_constants(mut vm: Vm, a: Args) -> u64 {
+fn mod_constants(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let c = slot(vm.st[a.at])
     let out: Vec<u64> = []
     let deep = a.n == 0 || truthy(vm.st[a.at + 1])
     for k in vm.classes[c].mro.clone() {
         if !deep && k.to_u64() != c { continue }
         if k == vm.c.object && c != k.to_u64() { break }
-        for n in vm.classes[k.to_u64()].consts.keys() { if vm.class_mark(k.to_u64(), n) & C_PRIVATE == 0 && const_name(vm.syms[n.to_u64()]) && !out.contains(sym(n)) { out.push(sym(n)) } }
+        for n in vm.classes[k.to_u64()].consts.keys() { if vm.class_mark(k.to_u64(), n) & C_PRIVATE == 0 && vm.const_id(n) && !out.contains(sym(n)) { out.push(sym(n)) } }
     }
     vm.arr_new(move out)
 }

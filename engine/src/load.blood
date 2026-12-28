@@ -251,13 +251,13 @@ fn k_cbase(mut vm: Vm, a: Args) -> u64 {
 fn mod_file_vis(mut vm: Vm, a: Args) -> u64 { vm.frames[vm.caller()].vis = to_int(vm.st[a.at + 1]).to_u8(); NIL }
 /// The constants code sees where it asks, from the innermost class outwards.
 /// rb: Module.__constants_here/0
-fn mod_constants_here(mut vm: Vm, a: Args) -> u64 {
+fn mod_constants_here(mut vm: Vm, a: Args) -> u64 needs { Os } {
     let f = vm.frames[vm.caller()]
     let out: Vec<u64> = []
     let c = f.cref
     let from: Vec<u32> = []
     while c != 0 { let k = vm.crefs[c.to_u64()]; if k.up != 0 && !k.eval { from.push(k.cls) }; c = k.up }
     for k in vm.classes[vm.scope(f.cref).to_u64()].mro { from.push(k) }
-    for k in from { for n in vm.classes[k.to_u64()].consts.keys() { if const_name(vm.syms[n.to_u64()]) && !out.contains(sym(n)) { out.push(sym(n)) } } }
+    for k in from { for n in vm.classes[k.to_u64()].consts.keys() { if vm.const_id(n) && !out.contains(sym(n)) { out.push(sym(n)) } } }
     vm.arr_new(move out)
 }

@@ -402,6 +402,14 @@ pub fn const_name(s: str) -> bool {
     let first = s[0..n]
     std.text.lower(first) != first && attr_name(s)
 }
+/// The same for a name in any encoding.
+pub fn Vm.const_id(mut vm: Vm, id: u32) -> bool needs { Os } {
+    if !vm.text.odd.contains(id) { return const_name(vm.syms[id.to_u64()]) }
+    if !enc_ascii(vm.sym_enc(id)) { return false }
+    let b = vm.sym_bytes(id)
+    let t = vm.recoded(move b, vm.sym_enc(id), 1)
+    vm.strs[slot(t)].enc == 1 && const_name(std.text.from_utf8_lossy(vm.strs[slot(t)].b))
+}
 /// rb: Module#__constant_name?/1
 fn mod_const_name(mut vm: Vm, a: Args) -> u64 { of_bool(const_name(std.text.from_utf8_lossy(vm.strs[slot(vm.st[a.at + 1])].b))) }
 /// A class as messages name it: by its `name`, or without one by its `inspect`, if the program has its own.
