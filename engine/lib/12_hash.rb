@@ -36,14 +36,20 @@ class Hash
 
   def each
     return __to_enum(__called) { size } unless block_given?
+    return self unless (i = __next(0))
 
     __walk
-    i = -1
     begin
       if __two?
-        yield __key(i), __val(i) while (i = __next(i + 1))
+        while i
+          yield __key(i), __val(i)
+          i = __next(i + 1)
+        end
       else
-        yield __pair(i) while (i = __next(i + 1))
+        while i
+          yield __pair(i)
+          i = __next(i + 1)
+        end
       end
     ensure
       __walked
@@ -54,11 +60,14 @@ class Hash
 
   def each_key
     return __to_enum(:each_key) { size } unless block_given?
+    return self unless (i = __next(0))
 
     __walk
-    i = -1
     begin
-      yield __key(i) while (i = __next(i + 1))
+      while i
+        yield __key(i)
+        i = __next(i + 1)
+      end
     ensure
       __walked
     end
@@ -67,11 +76,14 @@ class Hash
 
   def each_value
     return __to_enum(:each_value) { size } unless block_given?
+    return self unless (i = __next(0))
 
     __walk
-    i = -1
     begin
-      yield __val(i) while (i = __next(i + 1))
+      while i
+        yield __val(i)
+        i = __next(i + 1)
+      end
     ensure
       __walked
     end
@@ -87,63 +99,115 @@ class Hash
     lambda { |key| hash.__get(key) }
   end
 
-  # Drop the pairs for which the block does not say `want`.
-  def __keep(want)
-    __check
-    before = __size
-    __walk
-    i = -1
-    begin
-      while (i = __next(i + 1))
-        __drop(i) if yield(__key(i), __val(i)) ? !want : want
-      end
-    ensure
-      __walked
-    end
-    before != __size
-  end
-
-  def select(&block)
-    return __to_enum(__called) { size } unless block
+  def select
+    return __to_enum(__called) { size } unless block_given?
 
     out = __bare
-    out.__keep(true, &block)
+    return out unless (i = out.__next(0))
+
+    out.__walk
+    begin
+      while i
+        out.__drop(i) unless yield(out.__key(i), out.__val(i))
+        i = out.__next(i + 1)
+      end
+    ensure
+      out.__walked
+    end
     out
   end
   alias filter select
 
-  def reject(&block)
-    return __to_enum(:reject) { size } unless block
+  def reject
+    return __to_enum(:reject) { size } unless block_given?
 
     out = __bare
-    out.__keep(false, &block)
+    return out unless (i = out.__next(0))
+
+    out.__walk
+    begin
+      while i
+        out.__drop(i) if yield(out.__key(i), out.__val(i))
+        i = out.__next(i + 1)
+      end
+    ensure
+      out.__walked
+    end
     out
   end
 
-  def select!(&block)
-    return __to_enum(__called) { size } unless block
+  def select!
+    return __to_enum(__called) { size } unless block_given?
 
-    __keep(true, &block) ? self : nil
+    __check
+    return nil unless (i = __next(0))
+
+    before = __size
+    __walk
+    begin
+      while i
+        __drop(i) unless yield(__key(i), __val(i))
+        i = __next(i + 1)
+      end
+    ensure
+      __walked
+    end
+    before != __size ? self : nil
   end
   alias filter! select!
 
-  def keep_if(&block)
-    return __to_enum(:keep_if) { size } unless block
+  def keep_if
+    return __to_enum(:keep_if) { size } unless block_given?
 
-    __keep(true, &block)
+    __check
+    return self unless (i = __next(0))
+
+    __walk
+    begin
+      while i
+        __drop(i) unless yield(__key(i), __val(i))
+        i = __next(i + 1)
+      end
+    ensure
+      __walked
+    end
     self
   end
 
-  def reject!(&block)
-    return __to_enum(:reject!) { size } unless block
+  def reject!
+    return __to_enum(:reject!) { size } unless block_given?
 
-    __keep(false, &block) ? self : nil
+    __check
+    return nil unless (i = __next(0))
+
+    before = __size
+    __walk
+    begin
+      while i
+        __drop(i) if yield(__key(i), __val(i))
+        i = __next(i + 1)
+      end
+    ensure
+      __walked
+    end
+    before != __size ? self : nil
   end
 
-  def delete_if(&block)
-    return __to_enum(:delete_if) { size } unless block
+  def delete_if
+    return __to_enum(:delete_if) { size } unless block_given?
 
-    __keep(false, &block)
+    __check
+    return self unless (i = __next(0))
+
+    __walk
+    begin
+      while i
+        __drop(i) if yield(__key(i), __val(i))
+        i = __next(i + 1)
+      end
+    ensure
+      __walked
+    end
     self
   end
 
@@ -189,11 +253,21 @@ class Hash
   end
   NONE__ = Object.__new.freeze
 
-  def transform_values(&block)
-    return __to_enum(:transform_values) { size } unless block
+  def transform_values
+    return __to_enum(:transform_values) { size } unless block_given?
 
     out = __bare
-    out.__transform_values!(&block)
+    return out unless (i = out.__next(0))
+
+    out.__walk
+    begin
+      while i
+        out.__set_val(i, yield(out.__val(i)))
+        i = out.__next(i + 1)
+      end
+    ensure
+      out.__walked
+    end
     out
   end
 
@@ -201,10 +275,14 @@ class Hash
     return __to_enum(:transform_values!) { size } unless block_given?
 
     __check
+    return self unless (i = __next(0))
+
     __walk
-    i = -1
     begin
-      __set_val(i, yield(__val(i))) while (i = __next(i + 1))
+      while i
+        __set_val(i, yield(__val(i)))
+        i = __next(i + 1)
+      end
     ensure
       __walked
     end
@@ -216,17 +294,34 @@ class Hash
 
     names = none ? nil : __to_hash(names)
     out = {}
-    __each_pair { |k, v| out[__rename(k, names) { yield k }] = v } if block_given?
-    __each_pair { |k, v| out[__rename(k, names)] = v } unless block_given?
-    out
-  end
+    return out unless (i = __next(0))
 
-  def __rename(key, names)
-    if names
-      found = names.__find(key, NONE__)
-      return found unless NONE__.equal?(found)
+    __walk
+    begin
+      if names.nil?
+        while i
+          out.__store(yield(__key(i)), __val(i))
+          i = __next(i + 1)
+        end
+      elsif block_given?
+        while i
+          k = __key(i)
+          found = names.__find(k, NONE__)
+          out.__store(NONE__.equal?(found) ? yield(k) : found, __val(i))
+          i = __next(i + 1)
+        end
+      else
+        while i
+          k = __key(i)
+          found = names.__find(k, NONE__)
+          out.__store(NONE__.equal?(found) ? k : found, __val(i))
+          i = __next(i + 1)
+        end
+      end
+    ensure
+      __walked
     end
-    block_given? ? yield : key
+    out
   end
 
   def transform_keys!(names = (none = true))
@@ -234,12 +329,42 @@ class Hash
 
     names = none ? nil : __to_hash(names)
     __check
+    return self if __empty?
+
+    ks = __keys
+    vs = __values
+    n = ks.__size
+    i = 0
     made = {}
-    __keys.__zip(__values) do |k, v|
-      name = block_given? ? __rename(k, names) { yield k } : __rename(k, names)
-      __delete(k) unless made.__key?(k)
-      __store(name, v)
-      made[name] = nil
+    if names.nil?
+      while i < n
+        k = ks.__at(i)
+        name = yield(k)
+        __delete(k) unless made.__key?(k)
+        __store(name, vs.__at(i))
+        made[name] = nil
+        i += 1
+      end
+    elsif block_given?
+      while i < n
+        k = ks.__at(i)
+        found = names.__find(k, NONE__)
+        name = NONE__.equal?(found) ? yield(k) : found
+        __delete(k) unless made.__key?(k)
+        __store(name, vs.__at(i))
+        made[name] = nil
+        i += 1
+      end
+    else
+      while i < n
+        k = ks.__at(i)
+        found = names.__find(k, NONE__)
+        name = NONE__.equal?(found) ? k : found
+        __delete(k) unless made.__key?(k)
+        __store(name, vs.__at(i))
+        made[name] = nil
+        i += 1
+      end
     end
     self
   end

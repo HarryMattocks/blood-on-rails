@@ -983,7 +983,14 @@ module MonitorMixin
   def mon_exit = @mon_data.exit
   def mon_locked? = @mon_data.mon_locked?
   def mon_owned? = @mon_data.mon_owned?
-  def mon_synchronize(&block) = @mon_data.synchronize(&block)
+  def mon_synchronize
+    @mon_data.enter
+    begin
+      yield
+    ensure
+      @mon_data.exit
+    end
+  end
   alias synchronize mon_synchronize
   def new_cond = ::MonitorMixin::ConditionVariable.new(@mon_data)
 

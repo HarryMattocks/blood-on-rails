@@ -101,50 +101,84 @@ class Array
     out
   end
 
-  # Keep the items for which the block says `want`, and leave a consistent array if it stops early.
-  def __keep(want)
+  def select!
+    return __to_enum(__called) { size } unless block_given?
+
     __check
     from = to = 0
     begin
       while from < __size
         x = __at(from)
-        keep = yield(x) ? want : !want
+        if yield(x)
+          __put(to, x) if from != to
+          to += 1
+        end
         from += 1
-        next unless keep
-
-        __put(to, x) if from - 1 != to
-        to += 1
       end
     ensure
       __close(to, from)
     end
-    from != to
-  end
-
-  def select!(&block)
-    return __to_enum(__called) { size } unless block
-
-    __keep(true, &block) ? self : nil
+    from != to ? self : nil
   end
   alias filter! select!
 
-  def keep_if(&block)
-    return __to_enum(:keep_if) { size } unless block
+  def keep_if
+    return __to_enum(:keep_if) { size } unless block_given?
 
-    __keep(true, &block)
+    __check
+    from = to = 0
+    begin
+      while from < __size
+        x = __at(from)
+        if yield(x)
+          __put(to, x) if from != to
+          to += 1
+        end
+        from += 1
+      end
+    ensure
+      __close(to, from)
+    end
     self
   end
 
-  def reject!(&block)
-    return __to_enum(:reject!) { size } unless block
+  def reject!
+    return __to_enum(:reject!) { size } unless block_given?
 
-    __keep(false, &block) ? self : nil
+    __check
+    from = to = 0
+    begin
+      while from < __size
+        x = __at(from)
+        unless yield(x)
+          __put(to, x) if from != to
+          to += 1
+        end
+        from += 1
+      end
+    ensure
+      __close(to, from)
+    end
+    from != to ? self : nil
   end
 
-  def delete_if(&block)
-    return __to_enum(:delete_if) { size } unless block
+  def delete_if
+    return __to_enum(:delete_if) { size } unless block_given?
 
-    __keep(false, &block)
+    __check
+    from = to = 0
+    begin
+      while from < __size
+        x = __at(from)
+        unless yield(x)
+          __put(to, x) if from != to
+          to += 1
+        end
+        from += 1
+      end
+    ensure
+      __close(to, from)
+    end
     self
   end
 

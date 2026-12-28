@@ -85,6 +85,27 @@ module Enumerable
     return __to_enum(__called) { __size_or_nil } unless block
 
     out = []
+    if (h = __hash)
+      return out unless (i = h.__next(0))
+
+      h.__walk
+      begin
+        if block.lambda? && !block.arity.__between?(-2, 1)
+          while i
+            out << yield(h.__key(i), h.__val(i))
+            i = h.__next(i + 1)
+          end
+        else
+          while i
+            out << yield(h.__pair(i))
+            i = h.__next(i + 1)
+          end
+        end
+      ensure
+        h.__walked
+      end
+      return out
+    end
     if __yields_one?
       # A lambda gets the key and the value of a pair as two arguments.
       if Hash === self && block.lambda? && !block.arity.__between?(-2, 1) then each { |x| out << yield(x[0], x[1]) }
@@ -190,12 +211,28 @@ module Enumerable
     return __to_enum(:each_with_index, *args) { __size_or_nil } unless block_given?
 
     i = 0
-    if args.empty? && (list = __array)
-      while i < list.__size
-        yield list.__at(i), i
-        i += 1
+    if args.empty?
+      if (list = __array)
+        while i < list.__size
+          yield list.__at(i), i
+          i += 1
+        end
+        return self
+      elsif (h = __hash)
+        return self unless (k = h.__next(0))
+
+        h.__walk
+        begin
+          while k
+            yield h.__pair(k), i
+            i += 1
+            k = h.__next(k + 1)
+          end
+        ensure
+          h.__walked
+        end
+        return self
       end
-      return self
     end
     __pass_each(*args) do |x|
       n = i
@@ -215,10 +252,14 @@ module Enumerable
         i += 1
       end
     elsif (h = __hash)
+      return memo unless (i = h.__next(0))
+
       h.__walk
-      i = -1
       begin
-        yield h.__pair(i), memo while (i = h.__next(i + 1))
+        while i
+          yield h.__pair(i), memo
+          i = h.__next(i + 1)
+        end
       ensure
         h.__walked
       end
@@ -274,6 +315,23 @@ module Enumerable
       while i < list.__size
         memo = yield(memo, list.__at(i))
         i += 1
+      end
+      return memo
+    elsif (h = __hash)
+      return memo unless (k = h.__next(0))
+
+      h.__walk
+      begin
+        if none
+          memo = h.__pair(k)
+          k = h.__next(k + 1)
+        end
+        while k
+          memo = yield(memo, h.__pair(k))
+          k = h.__next(k + 1)
+        end
+      ensure
+        h.__walked
       end
       return memo
     end
