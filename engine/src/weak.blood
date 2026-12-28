@@ -12,6 +12,8 @@ pub struct Weak {
     opened: Map<u32, bool> = Map.new<u32, bool>(),
     /// Classes whose objects only the engine makes: no `allocate`, and no copies.
     sealed: Vec<u32> = [],
+    /// Cached `@__pairs` ivar name for ObjectSpace::WeakMap.
+    at_pairs: u32 = 0,
 }
 pub fn Weak.new() -> Weak { Weak { ids: Map.new<u64, i64>(), next: 40, finals: Map.new<u64, u64>(), due: [] } }
 
@@ -148,6 +150,43 @@ fn os_weak(mut vm: Vm, a: Args) -> u64 {
     vm.hshs[slot(h)].weak = how.to_u8()
     vm.hshs[slot(h)].by_id = how == 2
     h
+}
+
+pub fn Vm.weak_classes(mut vm: Vm) {
+    let os = vm.class_named("ObjectSpace")
+    let wm = vm.class_new("ObjectSpace::WeakMap", vm.c.object, false)
+    vm.const_set(os, "WeakMap", cls_val(wm))
+}
+fn Vm.wm_pairs(mut vm: Vm, v: u64, make: bool) -> u64 {
+    if vm.weak.at_pairs == 0 { vm.weak.at_pairs = vm.intern("@__pairs") }
+    let p = vm.iv_get(v, vm.weak.at_pairs)
+    if p != UNDEF && kind(p) == K_HASH { return p }
+    if !make { return UNDEF }
+    let h = vm.hash_new()
+    vm.hshs[slot(h)].weak = 2
+    vm.hshs[slot(h)].by_id = true
+    vm.iv_put(v, vm.weak.at_pairs, h)
+    h
+}
+/// rb: ObjectSpace::WeakMap#[]/1
+fn wm_get(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let p = vm.wm_pairs(vm.st[a.at], false)
+    if p == UNDEF { return NIL }
+    let v = vm.hash_at(p, vm.st[a.at + 1])?
+    if v == UNDEF { NIL } else { v }
+}
+/// rb: ObjectSpace::WeakMap#key?/1 ObjectSpace::WeakMap#include?/1 ObjectSpace::WeakMap#member?/1
+fn wm_key(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let p = vm.wm_pairs(vm.st[a.at], false)
+    if p == UNDEF { return FALSE }
+    of_bool(vm.hash_at(p, vm.st[a.at + 1])? != UNDEF)
+}
+/// rb: ObjectSpace::WeakMap#[]=/2
+fn wm_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let p = vm.wm_pairs(vm.st[a.at], true)
+    let val = vm.st[a.at + 2]
+    vm.hash_put(p, vm.st[a.at + 1], val)?
+    vm.id_of(val)
 }
 
 /// The kinds of value that have slots a program can see.

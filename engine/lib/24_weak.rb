@@ -19,16 +19,6 @@ module ObjectSpace
     end
     private :initialize_copy
 
-    def []=(key, value)
-      __pairs[key] = value
-      value.__id__
-    end
-
-    def [](key) = __pairs[key]
-    def key?(key) = __pairs.key?(key)
-    alias include? key?
-    alias member? key?
-
     def delete(key)
       pairs = __pairs
       return pairs.delete(key) if pairs.key?(key)

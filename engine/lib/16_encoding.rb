@@ -388,7 +388,7 @@ class String
     text.equal?(self) ? dup.force_encoding(encoding) : __same_kind(text.force_encoding(encoding))
   end
 
-  def encode!(to = (bare = true), from = nil, **options)
+  def __encode!(to = (bare = true), from = nil, **options)
     raise FrozenError.__new("can't modify frozen #{self.class}: #{inspect}", receiver: self) if frozen?
 
     text, encoding = __transcode(bare, to, from, options)

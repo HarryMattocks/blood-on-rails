@@ -848,6 +848,23 @@ fn str_ends(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     for i in 0..a.n { let s = vm.want_str(vm.st[a.at + 1 + i])?; if vm.ends(vm.st[a.at], s)? { return TRUE } }
     FALSE
 }
+/// rb: Symbol#start_with?/-1
+fn sym_starts(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = sym_name(mut vm, a)
+    for i in 0..a.n {
+        let p = vm.st[a.at + 1 + i]
+        if kind(p) == K_REGEXP { let id = if vm.fast.op_match_start != 0 { vm.fast.op_match_start } else { vm.intern("__match_start?") }; if truthy(vm.call(v, id, [p], NIL)?) { return TRUE }; continue }
+        let s = vm.want_str(p)?
+        if vm.starts(v, s)? { return TRUE }
+    }
+    FALSE
+}
+/// rb: Symbol#end_with?/-1
+fn sym_ends(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = sym_name(mut vm, a)
+    for i in 0..a.n { let s = vm.want_str(vm.st[a.at + 1 + i])?; if vm.ends(v, s)? { return TRUE } }
+    FALSE
+}
 /// Bytes a prefix or suffix takes, or 0 when it is not there.
 fn Vm.fix_len(mut vm: Vm, v: u64, given: u64, front: bool) -> u64 needs { Os } fails { Rb } {
     let p = vm.want_str(given)?

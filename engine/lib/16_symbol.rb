@@ -10,8 +10,6 @@ class Symbol
   def match?(...) = to_s.match?(...)
   def [](*args) = to_s[*args]
   alias slice []
-  def start_with?(...) = to_s.start_with?(...)
-  def end_with?(...) = to_s.end_with?(...)
   def succ = name.succ.to_sym
   alias next succ
   def upcase(...) = name.upcase(...).to_sym

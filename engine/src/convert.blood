@@ -188,37 +188,85 @@ fn enc_is_unicode(mut vm: Vm, a: Args) -> u64 { of_bool(enc_unicode(vm.enc_of(vm
 /// rb: Encoding.__common/2
 fn enc_common(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { let e = vm.enc_same(vm.st[a.at + 1], vm.st[a.at + 2])?; vm.text.encs[e.to_u64()] }
 
-/// `encode(to)` and `encode(to, from)`. The rest is in Ruby, and so are the errors.
+/// `encode()`, `encode(to)` and `encode(to, from)`. The rest is in Ruby, and so are the errors.
 /// rb: String#encode/-1
 fn str_encode(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let kw = vm.take_kw(a.at + 1)
     let n = vm.st.len() - a.at - 1
-    if kw == UNDEF && (n == 1 || n == 2) {
+    if kw == UNDEF {
         let v = vm.st[a.at]
-        let to = vm.enc_of(vm.st[a.at + 1])
-        if to < 0 && kind(vm.st[a.at + 1]) == K_STR { to = vm.enc_named(vm.strs[slot(vm.st[a.at + 1])].b) }
-        let own = vm.strs[slot(v)].enc.to_i64()
-        let from = if n == 1 || vm.st[a.at + 2] == NIL { own } else { vm.enc_of(vm.st[a.at + 2]) }
-        if from < 0 && kind(vm.st[a.at + 2]) == K_STR { from = vm.enc_named(vm.strs[slot(vm.st[a.at + 2])].b) }
-        if to >= 0 && from >= 0 {
-            let same = to == from
-            if same || (enc_ascii(to.to_u8()) && enc_ascii(from.to_u8()) && vm.is_ascii(v)) {
-                let r = vm.dup_of(v)?
-                if !same || n == 2 { vm.strs[slot(r)].enc = to.to_u8(); vm.strs[slot(r)].state = 0 }
-                return r
-            }
-            vm.close_converters()
-            let h = CConv.open(enc_name(from.to_u8()), enc_name(to.to_u8()), 0)
-            if h != 0 {
-                let at: u64 = 0
-                let out: Vec<u8> = []
-                let r = feed(h, vm.strs[slot(v)].b, mut at, mut out, 0)
-                CConv.close(h)
-                if r == 4 { let t = vm.str_with(move out, to.to_u8()); vm.strs[slot(t)].cls = vm.strs[slot(v)].cls; return t }
+        if n == 0 && vm.text.internal == NONE { return vm.dup_of(v)? }
+        if n == 1 || n == 2 {
+            let to = vm.enc_of(vm.st[a.at + 1])
+            if to < 0 && kind(vm.st[a.at + 1]) == K_STR && enc_ascii(vm.strs[slot(vm.st[a.at + 1])].enc) { to = vm.enc_named(vm.strs[slot(vm.st[a.at + 1])].b) }
+            let own = vm.strs[slot(v)].enc.to_i64()
+            let from = if n == 1 || vm.st[a.at + 2] == NIL { own } else { vm.enc_of(vm.st[a.at + 2]) }
+            if from < 0 && n == 2 && kind(vm.st[a.at + 2]) == K_STR && enc_ascii(vm.strs[slot(vm.st[a.at + 2])].enc) { from = vm.enc_named(vm.strs[slot(vm.st[a.at + 2])].b) }
+            if to >= 0 && from >= 0 {
+                let same = to == from
+                if same || (enc_ascii(to.to_u8()) && enc_ascii(from.to_u8()) && vm.is_ascii(v)) {
+                    let r = vm.dup_of(v)?
+                    if !same || n == 2 { vm.strs[slot(r)].enc = to.to_u8(); vm.strs[slot(r)].state = 0 }
+                    return r
+                }
+                vm.close_converters()
+                let h = CConv.open(enc_name(from.to_u8()), enc_name(to.to_u8()), 0)
+                if h != 0 {
+                    let at: u64 = 0
+                    let out: Vec<u8> = []
+                    let r = feed(h, vm.strs[slot(v)].b, mut at, mut out, 0)
+                    CConv.close(h)
+                    if r == 4 { let t = vm.str_with(move out, to.to_u8()); vm.strs[slot(t)].cls = vm.strs[slot(v)].cls; return t }
+                }
             }
         }
     }
     let id = vm.intern("__encode")
+    vm.send(id, a.at, n, kw, NIL, true)?
+    MOVED
+}
+/// `encode!()`, `encode!(to)` and `encode!(to, from)`. The rest is in Ruby, and so are the errors.
+/// rb: String#encode!/-1
+fn str_encode_now(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
+    let v = vm.st[a.at]
+    if vm.strs[slot(v)].frozen { let _ = vm.frozen_error(v)? }
+    let kw = vm.take_kw(a.at + 1)
+    let n = vm.st.len() - a.at - 1
+    if kw == UNDEF {
+        if n == 0 && vm.text.internal == NONE { return v }
+        if n == 1 || n == 2 {
+            let to = vm.enc_of(vm.st[a.at + 1])
+            if to < 0 && kind(vm.st[a.at + 1]) == K_STR && enc_ascii(vm.strs[slot(vm.st[a.at + 1])].enc) { to = vm.enc_named(vm.strs[slot(vm.st[a.at + 1])].b) }
+            let own = vm.strs[slot(v)].enc.to_i64()
+            let from = if n == 1 || vm.st[a.at + 2] == NIL { own } else { vm.enc_of(vm.st[a.at + 2]) }
+            if from < 0 && n == 2 && kind(vm.st[a.at + 2]) == K_STR && enc_ascii(vm.strs[slot(vm.st[a.at + 2])].enc) { from = vm.enc_named(vm.strs[slot(vm.st[a.at + 2])].b) }
+            if to >= 0 && from >= 0 {
+                let same = to == from
+                if same || (enc_ascii(to.to_u8()) && enc_ascii(from.to_u8()) && vm.is_ascii(v)) {
+                    if vm.strs[slot(v)].enc != to.to_u8() {
+                        vm.str_writable(v)?
+                        vm.strs[slot(v)].enc = to.to_u8()
+                    }
+                    return v
+                }
+                vm.close_converters()
+                let h = CConv.open(enc_name(from.to_u8()), enc_name(to.to_u8()), 0)
+                if h != 0 {
+                    let at: u64 = 0
+                    let out: Vec<u8> = []
+                    let r = feed(h, vm.strs[slot(v)].b, mut at, mut out, 0)
+                    CConv.close(h)
+                    if r == 4 {
+                        vm.str_writable(v)?
+                        vm.strs[slot(v)].b = move out
+                        vm.strs[slot(v)].enc = to.to_u8()
+                        return v
+                    }
+                }
+            }
+        }
+    }
+    let id = vm.intern("__encode!")
     vm.send(id, a.at, n, kw, NIL, true)?
     MOVED
 }

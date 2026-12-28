@@ -70,6 +70,7 @@ pub fn Vm.new(move im: Image, move args: Vec<str>) -> Vm needs { Os } fails { Rb
     let _ = vm.module_new("Signal")
     vm.number_classes()
     vm.os_classes()
+    vm.weak_classes()
     vm.io_classes()
     vm.strand_classes()
     let rv = vm.class_new("RubyVM", vm.c.object, false)
