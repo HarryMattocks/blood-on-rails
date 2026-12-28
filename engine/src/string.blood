@@ -614,7 +614,7 @@ pub fn Vm.find_str(mut vm: Vm, v: u64, sub: u64, from: u64) -> i64 needs { Os } 
     let ev = vm.strs[vi].enc
     let es = vm.strs[si].enc
     if ev == es && (ev == UTF8 || ev == ASCII || ev == BINARY) {
-        if ev == UTF8 && vm.strs[si].state != S_ASCII && vm.strs[si].state != S_VALID {
+        if ev != BINARY && vm.strs[si].state != S_ASCII && vm.strs[si].state != S_VALID {
             if vm.str_state(sub) == S_BROKEN { return -1 }
         }
         let b: [u8] = vm.strs[vi].b
@@ -649,6 +649,18 @@ fn Vm.rfind_str(mut vm: Vm, v: u64, sub: u64, from: u64) -> i64 needs { Os } fai
     if t.len() > b.len() { return -1 }
     let i = std.num.min(from, b.len() - t.len())
     if t.len() == 0 { return i.to_i64() }
+    if e != UTF8 && !enc_single(e) && from > 0 {
+        // CRuby looks for the first byte alone. Found inside a character, it goes on before that character, not at its start.
+        let left = std.num.min(from + 1, b.len())
+        while left > 0 {
+            let hit = left - 1
+            while b[hit] != t[0] { if hit == 0 { return -1 }; hit = hit - 1 }
+            let head = enc_head(e, b, hit)
+            if head == hit && hit + t.len() <= b.len() && std.bytes.eq(b[hit..hit + t.len()], t) { return hit.to_i64() }
+            left = head
+        }
+        return -1
+    }
     while true {
         if b[i] == t[0] && std.bytes.eq(b[i..i + t.len()], t) && enc_starts(e, b, i) { return i.to_i64() }
         if i == 0 { return -1 }
@@ -752,7 +764,15 @@ fn str_rindex(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         if m == NIL { return NIL }
         let (i, _) = vm.match_bytes(m, 0)?
         at = i
-    } else { let s = vm.want_str(sub)?; at = vm.rfind_str(v, s, from)? }
+    } else {
+        let s = vm.want_str(sub)?
+        // By characters, no further on than where the last could be.
+        let _ = vm.enc_same(v, s)?
+        let m = vm.str_len(s).to_i64()
+        if n < m { return NIL }
+        let (last, _) = vm.byte_of(v, 0, (n - m).to_u64())
+        at = vm.rfind_str(v, s, std.num.min(from, last))?
+    }
     if at < 0 { NIL } else { int(vm.char_no(v, at.to_u64()).to_i64()) }
 }
 /// rb: String#byterindex/-1
@@ -785,7 +805,7 @@ fn Vm.starts(mut vm: Vm, v: u64, p: u64) -> bool needs { Os } fails { Rb } {
         if pn == 0 { return true }
         if pn > vn { return false }
         if !std.bytes.starts_with(vm.strs[vi].b, vm.strs[pi].b) { return false }
-        return ev != UTF8 || pn == vn || (vm.strs[vi].b[pn] & 192) != 128
+        if ev != UTF8 || pn == vn || (vm.strs[vi].b[pn] & 192) != 128 { return true }
     }
     let e = vm.enc_same(v, p)?
     let n = vm.strs[pi].b.len()
@@ -800,7 +820,8 @@ fn Vm.ends(mut vm: Vm, v: u64, p: u64) -> bool needs { Os } fails { Rb } {
         if pn == 0 { return true }
         if pn > vn { return false }
         if !std.bytes.ends_with(vm.strs[vi].b, vm.strs[pi].b) { return false }
-        return ev != UTF8 || (vm.strs[vi].b[vn - pn] & 192) != 128
+        // A byte that goes on a character may still begin one where the text is broken.
+        if ev != UTF8 || (vm.strs[vi].b[vn - pn] & 192) != 128 { return true }
     }
     let e = vm.enc_same(v, p)?
     if vm.strs[pi].b.len() == 0 { return true }
