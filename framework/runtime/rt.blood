@@ -14,7 +14,7 @@ namespace rt
 /// Something was raised. What, is in `Rt.err`.
 @derive(Copy) pub struct Raise {}
 
-@derive(Copy) pub enum Err { None, Elsewhere, NoRoute, Error, NotFound, NoMethod, ParameterMissing, BadRequest, InvalidToken, UnknownFormat, RecordInvalid, Database, Range }
+@derive(Copy) pub enum Err { None, Elsewhere, NoRoute, Error, NotFound, NoMethod, ParameterMissing, BadRequest, InvalidToken, UnknownFormat, RecordInvalid, Database, Range, Argument, BadAddress, BadMime }
 
 /// A parameter: a hash, a list, or text. Children are chained by `next`; 0 is no node.
 @derive(Copy) pub struct Param { kind: u8, key: S, val: S, first: u32, last: u32, next: u32 }
@@ -671,7 +671,7 @@ pub fn Rt.path_param(mut r: Rt, key: S, i: u64) {
 /// error is met, logged and reported by the app as it always was.
 pub fn Rt.passes(r: Rt) -> bool {
     if r.err is .NoRoute { return true }
-    !r.wrote && (r.rescues || r.err is .Elsewhere | .Error | .NoMethod | .Database | .Range)
+    !r.wrote && (r.rescues || r.err is .Elsewhere | .Error | .NoMethod | .Database | .Range | .Argument | .BadAddress | .BadMime)
 }
 @cold pub fn Rt.elsewhere(mut r: Rt, why: str) -> Raise { r.raise(if r.wrote { .Error } else { .Elsewhere }, why) }
 

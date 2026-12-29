@@ -5,6 +5,7 @@ namespace front_only
 layer Nothing: front.App {
     fn answer(mut _req: http.Request) -> http.Response { http.Response { status: 0, content_type: "", headers: "", body: .Empty } }
     fn any() -> bool { false }
+    fn learn(_facts: [u8]) -> str { "-" }
 }
 
 pub fn main() -> u8 {

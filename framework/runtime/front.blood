@@ -9,8 +9,11 @@ namespace front
 pub service App {
     /// The answer, or status 0 when the request is not for the compiled part. Then nothing has been written anywhere.
     fn answer(mut req: http.Request) -> http.Response;
-    /// Whether any route was compiled.
+    /// Whether a compiled route may answer now. Not before the facts have come.
     fn any() -> bool;
+    /// The facts of the place the app is served in, as the helper sent them. The answer is why the compiled routes stay
+    /// off, or nothing when they are on from now.
+    fn learn(facts: [u8]) -> str;
 }
 
 const HOLD: u64 = 262_144
@@ -240,7 +243,7 @@ fn no_req() -> Req {
 
 pub struct Front {
     conf: Config, cache: Cache, memo: Memo, conns: Map<u64, Conn>, idle: Vec<Idle>, next: u64, listener: i32, stopping: bool, stop_by: u64,
-    supervised: bool, poll: std.sys.Poller,
+    supervised: bool, poll: std.sys.Poller, asked: bool,
 }
 
 fn later(e: std.sys.IoError) -> bool { e.kind is .WouldBlock || e.kind is .Other { code: 4 } }
@@ -1156,6 +1159,20 @@ fn Front.accept(mut f: Front, now: u64) needs { Needs } {
 }
 
 /// Connections whose time is up, and requests waiting for the engine to come back.
+/// Everything goes to the app's own server until the helper has said what the app is here: its settings, its secrets,
+/// what its middleware hold. Then the compiled routes are switched on, or one line says why they stay off.
+fn Front.ask(mut f: Front) needs { Needs } {
+    let n = Sys.facts_poll(f.conf.target.to_i32(), 0)
+    if n == 0 - 1 { return }
+    f.asked = true
+    let b = std.bytes.Bytes.zeroed(std.num.max(n, 0).to_u64()).into_vec()
+    if n > 0 { Sys.facts_take(mut b) }
+    let why = if n >= 0 { App.learn(b) } else { App.learn("bor-facts - off the helper that asks the app did not answer\n") }
+    // A value may be a secret: nothing of it stays in memory that is not used.
+    for i in 0..b.len() { b[i] = 0 }
+    if why.is_empty() { say("INFO", "Compiled routes are on", []) } else if why != "-" { say("INFO", "Compiled routes stay off", [("why", why)]) }
+}
+
 fn Front.tick(mut f: Front, now: u64) needs { Needs } {
     let due: Vec<u64> = []
     let late: Vec<u64> = []
@@ -1243,7 +1260,7 @@ pub fn serve(move conf: Config, listener: i32, supervised: bool) -> u8 needs { s
     let poll = try { std.sys.Poll.open()? } catch { _ => return 1 }
     let seed = std.sys.Clock.now()
     let f = Front { conf, cache: Cache { capacity: 0, max_item: 0, size: 0, keys: [], items: Map.new(), seed }, memo: Memo { budget: 0, size: 0, keys: [], head: 0, items: Map.new(), a: seed ^ 0x9E3779B97F4A7C15, b: seed.wrapping_mul(0xD6E8FEB86659FD93) }, conns: Map.new(), idle: [], next: 1, listener: fd, stopping: false, stop_by: 0,
-        supervised, poll }
+        supervised, poll, asked: false }
     f.cache.capacity = f.conf.cache_size
     f.cache.max_item = f.conf.max_item
     f.memo.budget = f.conf.memo_size
@@ -1287,6 +1304,7 @@ fn Front.run(mut f: Front, signals: std.sys.SignalWatcher) -> u8 needs { std.sys
             else { f.turn(e.token.raw / 2, now) }
         }
         if now - ticked >= 250_000_000 { ticked = now
+            if !f.asked { f.ask() }
             f.tick(now) }
         if f.stopping {
             // Connections that are between requests go at once; the others get five seconds, as with Thruster.

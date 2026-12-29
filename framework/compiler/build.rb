@@ -4,6 +4,7 @@ require "openssl"
 require_relative "core"
 require_relative "models"
 require_relative "web"
+require_relative "middleware"
 
 module Bor
   # Writes the Blood package for an app.
@@ -21,7 +22,16 @@ module Bor
       end
       # A route that does not compile is left to the engine, with the reason kept for `bor check`.
       begin
-        c.run { table = @app.routes.filter_map { |r| next if @skipped.key?(r); @trying = r; r.controller == "rails/health" ? [r, nil] : [r, c.action(r)] } }
+        c.run { table = @app.routes.filter_map { |r| next if @skipped.key?(r); @trying = r; r.controller == "rails/health" ? [r, nil] : [r, c.action(r)] }; c.around(table) }
+      rescue Blocked => e
+        # Something that stands before every page cannot be compiled: then no page is.
+        @app.routes.each { |r| @skipped[r] = Unsupported.new("not compiled, so that nothing goes round it: #{e.message}", e.at || "config") }
+        c = Compiler.new(@app)
+        retry
+      rescue Refused => e
+        e.routes.each { |r| @skipped[r] = e }
+        c = Compiler.new(@app)
+        retry
       rescue Unsupported => e
         @skipped[@trying] = e
         c = Compiler.new(@app)
@@ -38,7 +48,10 @@ module Bor
       FileUtils.mv("#{dir}/db_pg.c", "#{dir}/db.c") if @app.adapter == :pg
       FileUtils.rm_f("#{dir}/db_pg.c")
       File.write("#{dir}/package.blood", format(File.read("#{ROOT}/runtime/package.blood.in"), db: @app.adapter == :pg ? "pq" : "sqlite3", url: "https://github.com/HarryMattocks/blood-engine", rev: ENV.fetch("BOR_REV") { File.read("#{ROOT}/../ENGINE").strip }))
+      @app.asks_at = File.expand_path("#{dir}/facts.json")
       File.write("#{dir}/app.blood", source)
+      # What the program asks the app when it starts: questions only, never an answer.
+      File.write("#{dir}/facts.json", @app.facts.to_json)
     end
   end
 
@@ -50,6 +63,8 @@ module Bor
       fields = ["rt: rt.Rt", "inner: std.bytes.Bytes"]
       fresh = ["rt: move r", "inner: std.bytes.Bytes.new()"]
       reset = ["cx.rt.reset()", "cx.inner.clear()"]
+      fields.push("facts: rt.Facts", "mw: rt.Mw")
+      fresh.push("facts: rt.Facts.new(conf.clone())", "mw: rt.Mw.new()")
       models.each { |m| fields << "r_#{flat(m).underscore}: Vec<R_#{flat(m)}>"; fresh << "r_#{flat(m).underscore}: []"; reset << "cx.r_#{flat(m).underscore}.truncate(0)" }
       @arrays.each { |n, b| fields << "a_#{n}: Vec<Vec<#{b}>>"; fresh << "a_#{n}: []"; reset << "cx.a_#{n}.truncate(0)" }
       @ivars.each { |(cls, n), t| next unless t; f = ivar_name(cls, n); fields << "#{f}: #{blood(opt(t))}"; fresh << "#{f}: .None"; reset << "cx.#{f} = .None" }
@@ -69,7 +84,8 @@ module Bor
       end
       out << "fail cx.rt.raise(.NoRoute, \"no route\")" << "}"
       hdr = "x-frame-options: SAMEORIGIN\r\nx-xss-protection: 0\r\nx-content-type-options: nosniff\r\nx-permitted-cross-domain-policies: none\r\nreferrer-policy: strict-origin-when-cross-origin\r\n"
-      out << MAIN.sub("%PG%", pg?.to_s).sub("%WANTED%") { "[#{(@headers || {}).keys.map { |h| q(h) }.join(", ")}]" }.sub("%ROUTES%", table.size.to_s).sub("%HEALTH%") { health(table) }.sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
+      out << learned
+      out << main_for(MAIN).sub("%PG%", pg?.to_s).sub("%WANTED%") { "[#{(@headers || {}).keys.map { |h| q(h) }.join(", ")}]" }.sub("%ROUTES%", table.size.to_s).sub("%HEALTH%") { health(table) }.sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
       indent(out.join("\n"))
     end
     # Whether a request is for a health page, as a test in Blood.
@@ -136,8 +152,10 @@ module Bor
     BLOOD
 
     MAIN = <<~'BLOOD'
-      fn answer(mut cx: Cx, req: http.Request, conf: rt.Config) -> http.Response needs { rt.Sqlite, crypt.Ssl, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+      fn answer(mut cx: Cx, req: http.Request, _first: rt.Config) -> http.Response needs { rt.Sqlite, crypt.Ssl, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
       %RESET%
+      // The settings as the app has them where it is served.
+      let conf = cx.facts.conf.clone()
       cx.rt.started = std.sys.Clock.now()
       cx.rt.now = std.sys.Clock.wall().ns / 1000
       let done = try {
@@ -179,7 +197,8 @@ module Bor
       if %HEALTH% { return http.Response { status: 0, content_type: "", headers: "", body: .Empty } }
       state.with_mutex { mut cx => answer(mut cx, req, conf) }
       }
-      fn any() -> bool { usable }
+      fn any() -> bool { usable && state.with_mutex { mut cx => cx.facts.on } }
+      fn learn(facts: [u8]) -> str { if usable { state.with_mutex { mut cx => learn(mut cx, facts) } } else { "-" } }
       }
 
       pub fn main() -> u8 {
@@ -210,6 +229,14 @@ module Bor
       std.sync.Shared.release_mutex(move state)
       return ended
       }
+      // Alone, nothing is served before the app has been asked what it is here.
+      if std.sys.Env.var("BOR_FACTS") is .None { front.Sys.setenv("BOR_FACTS", %ASK%) }
+      let sent = front.Sys.facts_poll(0, 1)
+      let facts = std.bytes.Bytes.zeroed(std.num.max(sent, 0).to_u64()).into_vec()
+      if sent > 0 { front.Sys.facts_take(mut facts) }
+      let why = if sent >= 0 { state.with_mutex { mut cx => learn(mut cx, facts) } } else { "the command in BOR_FACTS, which asks the app, gave nothing" }
+      if !why.is_empty() { std.sync.Shared.release_mutex(move state)
+      return fatal("the compiled routes cannot be used: $why") }
       let code = try {
       provide { http.LiteralLookup, http.SseHub.None, http.WorkerLane.None, http.Ticker.None, http.PipeLane.None, Web(state, conf) } {
       let listener = http.listen_reuseport_on(if std.sys.Env.var("BOR_BIND") is .Some(_) { http.ANY_ADDR } else { http.LOOPBACK }, port.to_u16())?

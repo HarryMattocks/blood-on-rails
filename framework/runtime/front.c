@@ -244,3 +244,62 @@ void bor_setenv(const uint8_t *name, size_t n, const uint8_t *value, size_t m) {
   if (k && v) setenv(k, v, 1);
   free(k); free(v);
 }
+
+// ---------- the facts helper ----------
+
+// The helper is the command in BOR_FACTS: a short-lived Ruby process that starts the app with this server's environment
+// and writes the facts to its standard output, which is a pipe to us. Nothing of it is written anywhere else.
+static int facts_state, facts_fd = -1; static pid_t facts_pid; static char *facts_buf; static size_t facts_len, facts_cap; static time_t facts_at;
+
+// -1 not yet, -2 there are none (no command, or the helper failed), otherwise how many bytes wait in bor_facts_take.
+// With `target`, the helper starts once the app's own server answers there, so that two of them never start side by side.
+// With `block`, the call returns only when the helper has ended.
+int64_t bor_facts_poll(int32_t target, int32_t block) {
+  if (facts_state == 0) {
+    const char *cmd = getenv("BOR_FACTS");
+    if (!cmd || !*cmd) { facts_state = 3; return -2; }
+    if (target > 0 && !answers(target)) return -1;
+    int p[2]; if (pipe2(p, O_CLOEXEC) < 0) { facts_state = 3; return -2; }
+    pid_t parent = getpid();
+    facts_pid = fork();
+    if (facts_pid < 0) { close(p[0]); close(p[1]); facts_state = 3; return -2; }
+    if (facts_pid == 0) {
+      prctl(PR_SET_PDEATHSIG, SIGKILL);
+      if (getppid() != parent) _exit(1);
+      sigset_t none; sigemptyset(&none); sigprocmask(SIG_SETMASK, &none, 0);
+      dup2(p[1], 1);
+      // Not the listening socket, nor any connection.
+      for (int fd = 3; fd < 4096; fd++) close(fd);
+      execl("/bin/sh", "sh", "-c", cmd, (char *)0);
+      _exit(127);
+    }
+    close(p[1]); facts_fd = p[0]; facts_at = time(0); facts_state = 1;
+    if (!block) fcntl(facts_fd, F_SETFL, fcntl(facts_fd, F_GETFL) | O_NONBLOCK);
+  }
+  if (facts_state == 1) {
+    for (;;) {
+      if (facts_len + 65536 > facts_cap) { facts_cap = facts_cap ? facts_cap * 2 : 131072; facts_buf = realloc(facts_buf, facts_cap); if (!facts_buf) { facts_state = 3; return -2; } }
+      ssize_t n = read(facts_fd, facts_buf + facts_len, 65536);
+      if (n > 0) { facts_len += (size_t)n; if (facts_len > (64u << 20)) n = 0; else continue; }
+      if (n < 0 && errno == EINTR) continue;
+      if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+        // An app that takes five minutes to start has not started.
+        if (time(0) - facts_at < 300) return -1;
+        kill(facts_pid, SIGKILL);
+      }
+      break;
+    }
+    close(facts_fd); facts_fd = -1;
+    int status = 0; pid_t w; do w = waitpid(facts_pid, &status, 0); while (w < 0 && errno == EINTR);
+    facts_state = w == facts_pid && WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 2 : 3;
+  }
+  return facts_state == 2 ? (int64_t)facts_len : -2;
+}
+
+// Hands the helper's answer over, once, and forgets it.
+void bor_facts_take(uint8_t *to, size_t cap) {
+  if (facts_state != 2) return;
+  memcpy(to, facts_buf, cap < facts_len ? cap : facts_len);
+  // A value may be a secret: nothing of it stays behind.
+  memset(facts_buf, 0, facts_cap); free(facts_buf); facts_buf = 0; facts_len = facts_cap = 0;
+}

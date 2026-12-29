@@ -19,14 +19,19 @@ class C:
         return r.status,H,t
     def token(s,action):
         i=s.last.find(f'action="{action}"'); m=re.search(r'name="authenticity_token" value="([^"]+)"',s.last[i:]); return html.unescape(m[1]) if i>=0 and m else "none"
-def clean(t): return re.sub(r'\d{4}-\d\d-\d\d([T ])\d\d:\d\d:\d\d(\.\d+)?',r'TIME\1',re.sub(r'(name="authenticity_token" value|name="csrf-token" content)="[^"]*"',r'\1=""',t))
+def clean(t): return re.sub(r'\d{4}-\d\d-\d\d([T ])\d\d:\d\d:\d\d(\.\d+)?',r'TIME\1',re.sub(r'(name="authenticity_token" value|name="csrf-token" content|name="csp-nonce" content)="[^"]*"',r'\1=""',t))
+# The nonce of a content security policy is new for every answer, but the header and the page must name the same one.
+def nonces(r): return set(re.findall(r"'nonce-([^']+)'"," ".join(v for k,v in r[1] if k.startswith("content-security-policy")))+re.findall(r'name="csp-nonce" content="([^"]*)"',r[2]))
 SKIP={"date","server","x-request-id","x-runtime","etag","content-length","connection","keep-alive"}
-def heads(h): return sorted((k,re.sub(r"=[^;]{30,}","=..",v)) for k,v in h if k not in SKIP)
+def heads(h): return sorted((k,re.sub(r"'nonce-[^']+'","'nonce-..'",re.sub(r"=[^;]{30,}","=..",v)).strip()) for k,v in h if k not in SKIP)
 A,B=C(ports["rails"]),C(ports["blood"]); same=diff=0
 def go(name,f):
     global same,diff
     a,b=f(A),f(B); w=[]
     if a[0]!=b[0]: w.append(f"status {a[0]} {b[0]}")
+    for who,r in(("rails",a),("blood",b)):
+        if len(nonces(r))>1: w.append(f"{who}: more than one nonce in an answer {nonces(r)}")
+    if len(nonces(a))!=len(nonces(b)): w.append(f"nonces: rails {len(nonces(a))}, blood {len(nonces(b))}")
     ha,hb=heads(a[1]),heads(b[1])
     if ha!=hb: w.append(f"rails {[x for x in ha if x not in hb]}\n   blood {[x for x in hb if x not in ha]}")
     x,y=clean(a[2]),clean(b[2])

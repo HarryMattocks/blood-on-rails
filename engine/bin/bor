@@ -51,6 +51,8 @@ routes() {
     tail -n 20 .bor/routes.log; echo "bor: the routes could not be compiled (above): Ruby answers every request"; rm -rf .bor/front-src; return 0
   fi
   grep -m1 "^compiled " .bor/routes.log; echo "bor check says what keeps the others with Ruby"
+  # The questions the server asks the app when it starts. Kept when the sources go (--slim).
+  cp .bor/front-src/facts.json .bor/facts.json 2>/dev/null
   # With no route compiled there is nothing to build: the package's own front hands every request to the engine.
   if grep -q "^compiled 0 of" .bor/routes.log; then rm -rf .bor/front-src; return 0; fi
   if ! (cd .bor/front-src && "$blood" pkg lock > lock.log 2>&1 && "$blood" build ${BOR_MODE:---release} -o ../front > build.log 2>&1); then
@@ -65,6 +67,12 @@ rest=${BOR_ENGINE:-ruby}
 case $command in build | server | check)
   n=$#; while [ $n -gt 0 ]; do a=$1; shift; if [ "$a" = --engine ]; then rest=blood; else set -- "$@" "$a"; fi; n=$((n - 1)); done ;;
 esac
+# When the server starts, a short-lived Ruby process asks the app what it is here (its settings, its secrets, what its
+# middleware hold) and tells the compiled routes, which stay off until then. $1 is the Ruby that runs the app.
+asking() {
+  [ -z "$BOR_FACTS" ] && [ -f "$app/.bor/facts.json" ] && [ -f "$framework/compiler/start.rb" ] || return 0
+  export BOR_FACTS="'$1' -W0 -rbundler/setup '$framework/compiler/start.rb' '$app/.bor/facts.json'"
+}
 case $rest in ruby | blood) ;; *) fail "BOR_ENGINE is ruby or blood, not $rest" ;; esac
 [ $rest = ruby ] || [ -x "$BOR_HOME/rb" ] || fail "this package has no Blood engine: make it with engine/package.sh"
 case $command in
@@ -90,16 +98,18 @@ case $command in
     case $1 in -p) port=$2; shift 2 ;; --port=*) port=${1#--port=}; shift ;; -p*) port=${1#-p}; shift ;; esac
     f=$(front); [ -x "$f" ] || fail "no front server at $f: this package was made without framework/package.sh"
     export HTTP_PORT=$port TARGET_PORT=${TARGET_PORT:-$((port + 1))}
-    if [ $rest = blood ]; then PATH="$bin:$PATH" exec "$f" server "$bin/ruby" bin/rails server -b 127.0.0.1 -p "$TARGET_PORT" "$@"; fi
+    if [ $rest = blood ]; then asking "$bin/ruby"; PATH="$bin:$PATH" exec "$f" server "$bin/ruby" bin/rails server -b 127.0.0.1 -p "$TARGET_PORT" "$@"; fi
     ruby=${BOR_CRUBY:-$(cruby)}; [ -n "$ruby" ] || fail "no Ruby found for the routes that are not compiled (bor server --engine needs none)"
+    asking "$ruby"
     # Rails turns YJIT on by itself since 7.2; this is for the apps that do not.
     PATH="${ruby%/*}:$PATH" RUBY_YJIT_ENABLE=${RUBY_YJIT_ENABLE-1} exec "$f" server "$ruby" bin/rails server -b 127.0.0.1 -p "$TARGET_PORT" "$@" ;;
   thrust)
     # As Thruster: its settings and defaults (HTTP_PORT 80, TARGET_PORT 3000), our front, and the command behind it.
     [ $# -gt 0 ] || fail "thrust: missing upstream command"
     f=$(front); [ -x "$f" ] || fail "no front server at $f: this package was made without framework/package.sh"
-    if [ $rest = blood ]; then PATH="$bin:$PATH" exec "$f" server "$@"; fi
+    if [ $rest = blood ]; then asking "$bin/ruby"; PATH="$bin:$PATH" exec "$f" server "$@"; fi
     ruby=${BOR_CRUBY:-$(cruby)}; [ -z "$ruby" ] || PATH="${ruby%/*}:$PATH"
+    [ -z "$ruby" ] || asking "$ruby"
     exec "$f" server "$@" ;;
   check)
     [ -n "$app" ] || fail "no Gemfile.lock here or above"

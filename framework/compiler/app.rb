@@ -23,7 +23,8 @@ module Bor
     def initialize(dir)
       @dir = File.expand_path(dir)
       Dir.chdir(@dir)
-      ENV["SECRET_KEY_BASE_DUMMY"] ||= "1" unless ENV["SECRET_KEY_BASE"]
+      # The helper that asks the app at the server's start (start.rb) has the real secret, or none is to be had.
+      ENV["SECRET_KEY_BASE_DUMMY"] ||= "1" unless ENV["SECRET_KEY_BASE"] || ENV["BOR_SERVING"]
       ENV["RAILS_ENV"] ||= "production"
       require File.join(@dir, "config/environment")
       Rails.application.eager_load!
@@ -53,24 +54,18 @@ module Bor
       Rack::Runtime Rack::MethodOverride ActionDispatch::RequestId ActionDispatch::RemoteIp Rails::Rack::SilenceRequest Rails::Rack::Logger ActionDispatch::ShowExceptions ActionDispatch::DebugExceptions
       ActionDispatch::Callbacks ActionDispatch::Cookies ActionDispatch::Session::CookieStore ActionDispatch::Flash ActionDispatch::ContentSecurityPolicy::Middleware ActionDispatch::PermissionsPolicy::Middleware
       Rack::Head Rack::ConditionalGet Rack::ETag Rack::TempfileReaper ActionDispatch::Reloader ActiveRecord::Migration::CheckPending Propshaft::Server Propshaft::QuietAssets]
-    # Why no page of this app may be answered by compiled code, or nil. A middleware of the app's own may guard its pages,
-    # and a page that went round it would be a hole, not a speed-up.
+    # Why no page of this app may be answered by compiled code, or nil. The app's own middleware, its host rules and its
+    # policies are compiled around the pages (middleware.rb); what is asked here is asked again when the server starts.
     def guarded
-      own = Rails.application.middleware.map(&:name) - PLAIN
-      return "the app's own middleware (#{own.join(", ")})" if own.any?
-      return "config.hosts" if config.hosts.any?
-      return "a content security policy" if config.content_security_policy
-      return "a permissions policy" if config.permissions_policy
       return "sessions that are not in the cookie" unless cookie_sessions?
+      # The compiled server writes the Strict-Transport-Security header of new Rails apps, and marks cookies secure.
+      return "its own ssl_options" if config.force_ssl && (config.ssl_options.to_h[:secure_cookies] == false ||
+        ActionDispatch::SSL.new(nil, **config.ssl_options.to_h.slice(:hsts)).instance_variable_get(:@hsts_header) != "max-age=63072000; includeSubDomains")
       d = config.action_dispatch
       # The front makes the cookie keys itself, the way Rails has since 7.0.
       plain = d.signed_cookie_salt == "signed cookie" && d.authenticated_encrypted_cookie_salt == "authenticated encrypted cookie" && d.signed_cookie_digest.nil? && d.use_authenticated_cookie_encryption &&
         d.cookies_serializer.to_s == "json" && ActiveSupport::KeyGenerator.hash_digest_class == OpenSSL::Digest::SHA256 && d.cookies_rotations.then { _1.signed.empty? && _1.encrypted.empty? }
       return "its own way of signing cookies" unless plain
-      # What the compiled server fixes at build time must not come from the environment it is built in.
-      files = ["config/application.rb", "config/environments/#{Rails.env}.rb", *Dir["config/initializers/*.rb"]]
-      moving = files.flat_map { |f| File.exist?(path(f)) ? File.readlines(path(f)) : [] }.find { |l| l !~ /^\s*#/ && l.match?(/force_ssl|assume_ssl|session_store|default_headers|ssl_options/) && l.include?("ENV") }
-      return "a setting read from the environment (#{moving.strip[0, 60]})" if moving
       return "a time zone other than UTC (#{config.time_zone})" unless [nil, "UTC", "Etc/UTC"].include?(config.time_zone)
       return "a language other than English (#{I18n.default_locale})" unless I18n.default_locale == :en
       words = { "errors.format" => "%{attribute} %{message}", "errors.messages.blank" => "can't be blank", "errors.messages.required" => "must exist", "errors.messages.taken" => "has already been taken",

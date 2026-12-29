@@ -1,0 +1,405 @@
+/// What the app is where it is served, and what stands around every page: the facts the helper sends when the server
+/// starts, the request as an app's own middleware reads it, and the answer as each of them sees it on the way out.
+namespace rt
+
+// ---------- facts ----------
+
+pub enum Fact { Nil, Text(S), Flag(bool), Int(i64), Float(f64), List(Vec<S>) }
+
+/// Nothing compiled answers before `on`. `conf` is the settings with the facts put in.
+pub struct Facts { on: bool, why: str, vals: Vec<Fact>, conf: Config }
+
+pub fn Facts.new(move conf: Config) -> Facts { Facts { on: false, why: "", vals: [], conf } }
+@inline pub fn Facts.text(f: Facts, i: u64) -> S { match f.vals[i] { .Text(s) => s, _ => S { v: 0 } } }
+@inline pub fn Facts.flag(f: Facts, i: u64) -> bool { match f.vals[i] { .Flag(b) => b, _ => false } }
+@inline pub fn Facts.int(f: Facts, i: u64) -> i64 { match f.vals[i] { .Int(n) => n, _ => 0 } }
+@inline pub fn Facts.float(f: Facts, i: u64) -> f64 { match f.vals[i] { .Float(n) => n, _ => 0.0 } }
+pub fn Facts.list(f: Facts, i: u64) -> Vec<S> { match f.vals[i] { .List(l) => l.clone(), _ => [] } }
+
+/// A number in decimal up to the end of its line; `at` moves past the line.
+fn fact_number(b: [u8], mut at: u64) -> i64 {
+    let minus = at < b.len() && b[at] == '-'
+    if minus { at += 1 }
+    let n: i64 = 0
+    while at < b.len() && b[at] >= '0' && b[at] <= '9' { n = n.wrapping_mul(10).wrapping_add((b[at] - '0').to_i64())
+        at += 1 }
+    at += 1
+    if minus { 0 - n } else { n }
+}
+fn fact_text(mut r: Rt, b: [u8], mut at: u64) -> Option<S> {
+    if at >= b.len() || b[at] != 'T' { return .None }
+    at += 1
+    let n = fact_number(b, mut at).to_u64()
+    if at + n > b.len() { return .None }
+    let s = r.str(b[at..at + n])
+    at += n + 1
+    .Some(s)
+}
+
+/// Reads what the helper sent: `bor-facts ID N` and the values, or `bor-facts ID off WHY`. The texts are kept with the
+/// program's own, for as long as it runs. False, with `why` set, when the compiled routes have to stay off.
+pub fn Facts.load(mut f: Facts, mut r: Rt, b: [u8], id: str, kinds: str) -> bool {
+    let nl = std.bytes.find_byte(b, 0, b.len(), '\n')
+    if nl >= b.len() { f.why = "the helper gave no answer"
+        return false }
+    let head = std.text.from_utf8_lossy(b[0..nl])
+    let want = "bor-facts $id "
+    if !head.starts_with(want) { f.why = "the facts are those of another build"
+        return false }
+    if head.len() >= want.len() + 4 && std.bytes.eq(b[want.len()..want.len() + 4], "off ") { f.why = std.text.from_utf8_lossy(b[want.len() + 4..nl])
+        return false }
+    r.text.truncate(r.keep)
+    let at = nl + 1
+    let vals: Vec<Fact> = []
+    for k in std.bytes.of_str(kinds) {
+        if at >= b.len() || b[at] != k { f.why = "the facts do not fit this build"
+            return false }
+        if k == 'T' { let .Some(s) = fact_text(mut r, b, mut at) else { f.why = "the facts are cut short"
+                return false }
+            vals.push(.Text(s)) }
+        else if k == 'L' {
+            at += 1
+            let n = fact_number(b, mut at)
+            let l: Vec<S> = []
+            for _i in 0..n { let .Some(s) = fact_text(mut r, b, mut at) else { f.why = "the facts are cut short"
+                    return false }
+                l.push(s) }
+            vals.push(.List(move l))
+        }
+        else { at += 1
+            let n = fact_number(b, mut at)
+            if k == 'N' { vals.push(.Nil) } else if k == 'B' { vals.push(.Flag(n != 0)) } else if k == 'I' { vals.push(.Int(n)) } else { vals.push(.Float(std.f64.from_bits(n.to_u64()))) } }
+    }
+    r.keep = r.text.len()
+    f.vals = move vals
+    true
+}
+
+// ---------- the request, as middleware reads it ----------
+
+pub const ST_ETAG: u8 = 1
+pub const ST_FRESH: u8 = 2
+pub const ST_COOKIES: u8 = 3
+pub const ST_REQUEST_ID: u8 = 4
+pub const ST_RUNTIME: u8 = 5
+pub const ST_SSL: u8 = 6
+
+/// One request between the middleware of the app. `env` holds the keys the compiled middleware ask for, in the order
+/// the compiler numbered them: 0 not there, 1 there, 2 not to be told here (sent twice, or spelt with an underscore).
+/// The answer's headers become visible to a middleware when the one that writes them has been passed on the way out.
+pub struct Mw {
+    env: Vec<(u8, S)>, reads: bool, known: bool, opened: bool, nonce: str,
+    status: u16, ctype: str, body: http.Body, heads: Vec<(str, str)>, hid: Vec<(u8, str, str)>, fresh: bool,
+}
+pub fn Mw.new() -> Mw { Mw { env: [], reads: true, known: true, opened: false, nonce: "", status: 200, ctype: "", body: .Empty, heads: [], hid: [], fresh: false } }
+
+fn lower_dash(b: [u8]) -> (str, bool) {
+    let o = std.bytes.Bytes.with_capacity(b.len())
+    let under = false
+    for c in b { if c == '_' { under = true
+            o.push_byte('-') } else if c >= 'A' && c <= 'Z' { o.push_byte(c + 32) } else { o.push_byte(c) } }
+    (o.into_str_lossy(), under)
+}
+/// A request header by its name in small letters: how often it was sent, and its value.
+fn wire_header(raw: [u8], name: str) -> (u8, u64, u64) {
+    let at = std.bytes.find_byte(raw, 0, raw.len(), '\n') + 1
+    let found: u8 = 0
+    let from: u64 = 0
+    let to: u64 = 0
+    while at < raw.len() {
+        let nl = std.bytes.find_byte(raw, at, raw.len(), '\n')
+        let end = if nl > at && raw[nl - 1] == '\r' { nl - 1 } else { nl }
+        if end == at { break }
+        let colon = std.bytes.find_byte(raw, at, end, ':')
+        if colon < end {
+            let (n, under) = lower_dash(raw[at..colon])
+            if n == name {
+                // Sent twice, or with an underscore: the app server joins or picks, and Rails is asked.
+                found = if found > 0 || under { 2 } else { 1 }
+                from = colon + 1
+                to = end
+                while from < to && (raw[from] == ' ' || raw[from] == '\t') { from += 1 }
+                while to > from && (raw[to - 1] == ' ' || raw[to - 1] == '\t') { to -= 1 }
+            }
+        }
+        at = nl + 1
+    }
+    (found, from, to)
+}
+
+/// Starts a request: the keys of `env` the middleware will ask for, as the app server would give them.
+pub fn Mw.begin(mut m: Mw, mut r: Rt, req: http.Request, keys: [str]) {
+    m.env.truncate(0)
+    m.nonce = ""
+    m.status = 200
+    m.ctype = ""
+    m.body = .Empty
+    m.heads.truncate(0)
+    m.hid.truncate(0)
+    m.fresh = false
+    m.opened = false
+    m.reads = req.method() is .Get | .Head
+    m.known = req.method() is .Get | .Head | .Post | .Put | .Patch | .Delete
+    let raw = req.rx.view_of()
+    for k in keys {
+        if k == "PATH_INFO" { m.env.push((1, r.str(req.path()))) }
+        else if k == "QUERY_STRING" { m.env.push((1, r.str(req.query()))) }
+        else if k == "SCRIPT_NAME" { m.env.push((1, S { v: 0 })) }
+        else if k == "REQUEST_METHOD" {
+            let sp = std.bytes.find_byte(raw, 0, raw.len(), ' ')
+            m.env.push((1, r.str(raw[0..std.num.min(sp, raw.len())])))
+        }
+        else if k == "RAW_POST_DATA" { m.env.push((1, r.str(req.body_bytes()))) }
+        else if !k.starts_with("HTTP_") && k != "CONTENT_TYPE" && k != "CONTENT_LENGTH" { m.env.push((0, S { v: 0 })) }
+        else {
+            let name = if k == "CONTENT_TYPE" { "content-type" } else if k == "CONTENT_LENGTH" { "content-length" } else { lower_dash(std.bytes.of_str(k)[5..k.len()]).0 }
+            let (found, from, to) = wire_header(raw, name)
+            m.env.push((found, if found == 1 { r.str(raw[from..to]) } else { S { v: 0 } }))
+        }
+    }
+}
+pub fn Mw.env(m: Mw, mut r: Rt, i: u64) -> Option<S> fails { Raise } {
+    let (state, v) = m.env[i]
+    if state == 2 { fail r.elsewhere("a header that was sent twice") }
+    if state == 1 { .Some(v) } else { .None }
+}
+pub fn Mw.env_set(mut m: Mw, i: u64, v: Option<S>) { m.env[i] = match v { .Some(s) => (1, s), .None => (0, S { v: 0 }) } }
+/// What a middleware changed, for the page that reads it afterwards.
+pub fn Mw.env_text(m: Mw, r: Rt, i: u64) -> Option<str> { if m.env[i].0 == 1 { .Some(r.owned(m.env[i].1)) } else { .None } }
+
+// ---------- the answer, as middleware sees it on the way out ----------
+
+/// Takes the finished answer of the page. Each header waits until the middleware that writes it has been passed.
+pub fn Mw.take(mut m: Mw, move a: http.Response) {
+    let http.Response { status, content_type, headers, body } = move a
+    m.fresh = status == 304
+    m.status = if status == 304 { 200 } else { status }
+    m.ctype = move content_type
+    m.body = move body
+    m.heads.truncate(0)
+    m.hid.truncate(0)
+    let lines: [u8] = headers
+    let at: u64 = 0
+    while at < lines.len() {
+        let nl = std.bytes.find_byte(lines, at, lines.len(), '\n')
+        let e = if nl > at && lines[nl - 1] == '\r' { nl - 1 } else { nl }
+        let colon = std.bytes.find_byte(lines, at, e, ':')
+        if colon < e {
+            let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(lines[at..colon]))
+            let from = colon + 1
+            while from < e && lines[from] == ' ' { from += 1 }
+            let value = std.text.from_utf8_lossy(lines[from..e])
+            let stage: u8 = if name == "etag" || name == "cache-control" { ST_ETAG } else if name == "set-cookie" { ST_COOKIES } else if name == "x-request-id" { ST_REQUEST_ID }
+                else if name == "x-runtime" { ST_RUNTIME } else if name == "strict-transport-security" { ST_SSL } else { 0 }
+            if stage == 0 { m.heads.push((move name, move value)) } else { m.hid.push((stage, move name, move value)) }
+        }
+        at = nl + 1
+    }
+}
+/// One of Rails' own middleware has been passed: what it writes is in the answer from here on.
+pub fn Mw.pass(mut m: Mw, stage: u8) {
+    if stage == ST_FRESH { if m.fresh && m.status == 200 { m.status = 304 }
+        return }
+    for i in 0..m.hid.len() {
+        if m.hid[i].0 != stage { continue }
+        let name = m.hid[i].1.clone()
+        // Rack::ETag leaves a cache-control that is there already.
+        if stage == ST_ETAG && name == "cache-control" && m.has(name) { continue }
+        m.heads.push((move name, m.hid[i].2.clone()))
+    }
+    m.hid.retain { h => h.0 != stage }
+}
+pub fn Mw.has(m: Mw, name: str) -> bool {
+    if name == "content-type" { return !m.ctype.is_empty() }
+    for i in 0..m.heads.len() { if m.heads[i].0 == name { return true } }
+    false
+}
+pub fn Mw.get(m: Mw, mut r: Rt, name: str) -> Option<S> {
+    if name == "content-type" { if m.ctype.is_empty() { return .None }
+        let c = m.ctype.clone()
+        return .Some(r.str(c)) }
+    for i in 0..m.heads.len() { if m.heads[i].0 == name { let v = m.heads[i].1.clone()
+        return .Some(r.str(v)) } }
+    .None
+}
+pub fn Mw.put(mut m: Mw, name: str, value: str) {
+    if name == "content-type" { m.ctype = value.clone()
+        return }
+    for i in 0..m.heads.len() { if m.heads[i].0 == name { m.heads[i].1 = value.clone()
+        return } }
+    m.heads.push((name.clone(), value.clone()))
+}
+pub fn Mw.del(mut m: Mw, name: str) {
+    if name == "content-type" { m.ctype = ""
+        return }
+    m.heads.retain { h => h.0 != name }
+}
+/// The answer as it leaves the outermost middleware.
+pub fn Mw.give(mut m: Mw) -> http.Response {
+    let o = std.bytes.Bytes.with_capacity(1024)
+    for i in 0..m.heads.len() { o.push_str(m.heads[i].0)
+        o.push_str(": ")
+        o.push_str(m.heads[i].1)
+        o.push_str("\r\n") }
+    let body = std.mem.replace(mut m.body, .Empty)
+    http.Response { status: m.status, content_type: m.ctype.clone(), headers: o.into_str_lossy(), body: if m.status == 304 { .Empty } else { move body } }
+}
+
+// ---------- what Rails' own middleware decide, and small things middleware call ----------
+
+/// REQUEST_METHOD as a middleware inside Rack::MethodOverride sees it: a POST may have become another method.
+pub fn Mw.verb_in(m: Mw, mut r: Rt, i: u64) -> S fails { Raise } {
+    let v = m.env[i].1
+    if !std.bytes.eq(r.view(v), "POST") { return v }
+    if !m.opened { fail r.elsewhere("a form that could not be read") }
+    let now = r.method.clone()
+    r.str(now)
+}
+
+fn host_like(host: [u8], want: [u8]) -> bool {
+    // A name of the list with no port takes any port: (?::\d+)? at the end.
+    let ported = false
+    let d = want.len()
+    while d > 0 && want[d - 1] >= '0' && want[d - 1] <= '9' { d -= 1 }
+    if d < want.len() && d > 0 && want[d - 1] == ':' { ported = true }
+    let end = host.len()
+    if !ported {
+        let e = end
+        while e > 0 && host[e - 1] >= '0' && host[e - 1] <= '9' { e -= 1 }
+        if e < end && e > 0 && host[e - 1] == ':' { end = e - 1 }
+    }
+    let h = host[0..end]
+    if want.len() > 0 && want[0] == '.' {
+        let rest = want[1..want.len()]
+        if std.bytes.eq(h, rest) { return true }
+        if h.len() < rest.len() + 2 || !std.bytes.eq(h[h.len() - rest.len()..h.len()], rest) || h[h.len() - rest.len() - 1] != '.' { return false }
+        // One part in front, of letters, digits and dashes.
+        for c in h[0..h.len() - rest.len() - 1] { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { return false } }
+        return true
+    }
+    std.bytes.eq(h, want)
+}
+fn host_listed(r: Rt, list: [S], host: [u8]) -> bool {
+    let low = std.bytes.Bytes.with_capacity(host.len())
+    for c in host { if c >= 128 { return false }
+        low.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
+    for a in list { if host_like(low.view_of(), r.view(a)) { return true } }
+    false
+}
+/// ActionDispatch::HostAuthorization, for the plain names of config.hosts: Host has to be one of them, and so has the
+/// last name in X-Forwarded-Host when there is one. False is not "blocked": Rails knows the rest of the list.
+pub fn Mw.host_ok(m: Mw, mut r: Rt, list: [S], host: u64, forwarded: u64) -> bool fails { Raise } {
+    let .Some(h) = m.env(mut r, host)? else { return false }
+    if !host_listed(r, list, r.view(h)) { return false }
+    let .Some(f) = m.env(mut r, forwarded)? else { return true }
+    if r.blank(f) { return true }
+    let b = r.view(f)
+    let from: u64 = 0
+    for i in 0..b.len() { if b[i] == ',' { from = i + 1 } }
+    if from >= b.len() { return false }
+    if from > 0 && (b[from] == ' ' || (b[from] >= 9 && b[from] <= 13)) { from += 1 }
+    if from >= b.len() { return false }
+    let last = S.at(f.from() + from, b.len() - from)
+    if r.blank(last) { return false }
+    host_listed(r, list, r.view(last))
+}
+
+/// The policy with this request's nonce where the helper left a mark for it.
+pub fn csp_fill(template: [u8], nonce: str) -> str {
+    let o = std.bytes.Bytes.with_capacity(template.len() + 64)
+    for c in template { if c == 2 { o.push_str(nonce) } else { o.push_byte(c) } }
+    o.into_str_lossy()
+}
+
+/// A header the page reads, as a middleware left it.
+pub fn Rt.header_put(mut r: Rt, name: str, v: Option<str>) {
+    r.headers.retain { h => h.0 != name }
+    if v is .Some(t) { r.headers.push((name.clone(), t.clone())) }
+}
+/// SecureRandom.base64, urlsafe_base64 and hex.
+pub fn Rt.random_text(mut r: Rt, n: i64, how: u8) -> S needs { crypt.Ssl } fails { Raise } {
+    if n < 0 || n > 4096 { fail r.elsewhere("a random text of that length") }
+    let b = r.rand(n.to_u64())?
+    let t = if how == 0 { std.enc.base64_str(b, .Standard) } else if how == 1 { std.enc.base64_str(b, .UrlNoPad) } else { std.enc.hex_str(b) }
+    r.str(t)
+}
+/// ActiveSupport::SecurityUtils.secure_compare
+pub fn Rt.secure_same(r: Rt, a: S, b: S) -> bool needs { crypt.Ssl } { a.len() == b.len() && crypt.equal(r.view(a), r.view(b)) }
+
+// ---------- patterns ----------
+
+fn hex_of(c: u8) -> u8 { if c <= '9' { c - '0' } else { c - 'a' + 10 } }
+fn rx_at(p: [u8], pc: u64) -> u64 { p[pc].to_u64() | (p[pc + 1].to_u64() << 8) }
+fn rx_in(p: [u8], at: u64, c: u8) -> bool { (p[at + (c >> 3).to_u64()] >> (c & 7)) & 1 == 1 }
+fn rx_word(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+/// Whether a place in the text is what the pattern asks for there: 1 \A, 2 \z, 3 \Z, 4 ^, 5 $, 6 \b, 7 \B.
+fn rx_place(kind: u8, b: [u8], pos: u64) -> bool {
+    let n = b.len()
+    if kind == 1 { return pos == 0 }
+    if kind == 2 { return pos == n }
+    if kind == 3 { return pos == n || (pos + 1 == n && b[pos] == '\n') }
+    if kind == 4 { return pos == 0 || b[pos - 1] == '\n' }
+    if kind == 5 { return pos == n || b[pos] == '\n' }
+    let before = pos > 0 && rx_word(b[pos - 1])
+    let after = pos < n && rx_word(b[pos])
+    if kind == 6 { before != after } else { before == after }
+}
+/// Follows what takes no character from `from`, and notes in `list` where a character is wanted. True when the end of
+/// the pattern is reached.
+fn rx_add(p: [u8], b: [u8], pos: u64, from: u64, mut list: Vec<u64>, mut mark: Vec<u64>, gen: u64, mut todo: Vec<u64>) -> bool {
+    todo.push(from)
+    let found = false
+    while todo.len() > 0 {
+        let pc = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        if mark[pc] == gen { continue }
+        mark[pc] = gen
+        let op = p[pc]
+        if op == 0 { found = true }
+        else if op == 1 { list.push(pc) }
+        else if op == 2 { todo.push(rx_at(p, pc + 3))
+            todo.push(rx_at(p, pc + 1)) }
+        else if op == 3 { todo.push(rx_at(p, pc + 1)) }
+        else if op == 4 { if rx_place(p[pc + 1], b, pos) { todo.push(pc + 2) } }
+        else {
+            let side = p[pc + 1]
+            let there = if side < 2 { pos > 0 && rx_in(p, pc + 2, b[pos - 1]) } else { pos < b.len() && rx_in(p, pc + 2, b[pos]) }
+            if there == (side == 0 || side == 2) { todo.push(pc + 18) }
+        }
+    }
+    found
+}
+/// Whether the pattern (a program of regex.rb, in hexadecimal) is found anywhere in the text. Every thread of the search
+/// moves through the text together, so no pattern takes long.
+fn rx_found(hex: [u8], b: [u8]) -> bool {
+    let p: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < hex.len() { p.push(hex_of(hex[i]) * 16 + hex_of(hex[i + 1]))
+        i += 2 }
+    let mark: Vec<u64> = []
+    for _k in 0..p.len() { mark.push(0) }
+    let now: Vec<u64> = []
+    let next: Vec<u64> = []
+    let todo: Vec<u64> = []
+    let gen: u64 = 1
+    if rx_add(p, b, 0, 0, mut now, mut mark, gen, mut todo) { return true }
+    for pos in 0..b.len() {
+        gen += 1
+        next.truncate(0)
+        let c = b[pos]
+        for k in 0..now.len() { if rx_in(p, now[k] + 1, c) { if rx_add(p, b, pos + 1, now[k] + 17, mut next, mut mark, gen, mut todo) { return true } } }
+        // The pattern may also start here.
+        if rx_add(p, b, pos + 1, 0, mut next, mut mark, gen, mut todo) { return true }
+        let t = move now
+        now = move next
+        next = move t
+    }
+    false
+}
+/// `text.match?(pattern)`. A text that is not ASCII is matched by Rails, which knows its encoding.
+pub fn Rt.rx(mut r: Rt, prog: S, s: S) -> bool fails { Raise } {
+    let plain = true
+    for c in r.view(s) { if c >= 128 { plain = false } }
+    if !plain { fail r.elsewhere("a pattern on a text that is not ASCII") }
+    rx_found(r.view(prog), r.view(s))
+}

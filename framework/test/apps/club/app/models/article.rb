@@ -1,5 +1,7 @@
 class Article < ApplicationRecord
-  PER_PAGE = 10
+  # How many to a page, and what the club writes about: each house of the club sets its own where it is served.
+  PER_PAGE = Integer(ENV.fetch("CLUB_PER_PAGE", "10"))
+  TOPICS = ENV.fetch("CLUB_TOPICS", "news,notes").split(",")
 
   belongs_to :user
   has_many :comments, dependent: :destroy

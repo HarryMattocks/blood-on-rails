@@ -39,6 +39,8 @@ pub shareable extern service Sys {
     fn close(fd: i32) = "bor_close";
     fn supervise(args: [u8], split: u32, listener: i32, target: i32) -> i32 = "bor_supervise";
     fn setenv(name: [u8], value: [u8]) = "bor_setenv";
+    fn facts_poll(target: i32, block: i32) -> i64 = "bor_facts_poll";
+    fn facts_take(mut to: [u8]) = "bor_facts_take";
 }
 
 /// A file being sent after `X-Sendfile`: what is left of it.
