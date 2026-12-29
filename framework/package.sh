@@ -8,6 +8,6 @@ blood=${BLOOD:-$(command -v blood || echo "$HOME/.blood/bin/blood")}
 rev=${BOR_REV:-$(cat ../ENGINE)}
 rm -rf "$dir/framework" && mkdir -p "$dir/framework" && cp -r compiler runtime "$dir/framework/" && echo "$rev" > "$dir/framework/ENGINE" || exit 1
 work="$dir/front-src"; rm -rf "$work"; mkdir -p "$work" || exit 1
-cp runtime/front*.blood runtime/front.c "$work/" && sed -e "s|%{url}|https://github.com/HarryMattocks/blood-engine|" -e "s|%{rev}|$rev|" runtime/front_package.blood.in > "$work/package.blood" || exit 1
+cp runtime/front*.blood runtime/crypt.blood runtime/front.c runtime/crypt.c "$work/" && sed -e "s|%{url}|https://github.com/HarryMattocks/blood-engine|" -e "s|%{rev}|$rev|" runtime/front_package.blood.in > "$work/package.blood" || exit 1
 (cd "$work" && "$blood" pkg lock > lock.log 2>&1 && "$blood" build ${BOR_MODE:---release} -o "$dir/front" > build.log 2>&1) || { cat "$work/lock.log" "$work/build.log" 2>/dev/null | tail -20; echo "framework/package.sh: the front could not be built" >&2; exit 1; }
 rm -rf "$work"; echo "framework/package.sh: $dir/front"

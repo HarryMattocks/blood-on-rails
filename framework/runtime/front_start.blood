@@ -35,7 +35,7 @@ fn unbase64(s: str) -> Option<Vec<u8>> {
 }
 
 /// The text of an encrypted credentials file: AES-128-GCM under the master key, around a marshalled string.
-fn open_credentials(file: str, key_hex: str) -> Option<str> {
+fn open_credentials(file: str, key_hex: str) -> Option<str> needs { crypt.Ssl } {
     let parts = trim(file).split("--")
     if parts.len() != 3 { return .None }
     let key = match (try std.enc.hex_decode_vec(trim(key_hex))) { .Ok(k) => k, .Err(_) => return .None }
@@ -43,9 +43,8 @@ fn open_credentials(file: str, key_hex: str) -> Option<str> {
     let iv = unbase64(parts[1])?
     let tag = unbase64(parts[2])?
     sealed.push_bytes(tag)
-    let plain = std.bytes.Bytes.new()
-    if (try std.crypto.aes_gcm_open(key, iv, "", sealed, mut plain)) is .Err(_) { return .None }
-    let b = plain.view_of()
+    let plain = crypt.open(key, iv, sealed)?
+    let b: [u8] = plain
     if b.len() < 4 || b[0] != 4 || b[1] != 8 { return .None }
     let at: u64 = 2
     if b[at] == 'I' { at += 1 }
@@ -68,7 +67,7 @@ fn yaml_secret(text: str) -> Option<str> {
 }
 
 /// The app's secret: SECRET_KEY_BASE, or the one in its encrypted credentials, opened with RAILS_MASTER_KEY or the key file.
-fn secret_key_base() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+fn secret_key_base() -> Option<str> needs { crypt.Ssl, std.sys.Env, std.sys.Fs } {
     if std.sys.Env.var("SECRET_KEY_BASE") is .Some(s) { if !s.is_empty() { return .Some(s) } }
     let env = std.sys.Env.var("RAILS_ENV") ?? "production"
     for (file, key_file) in [("config/credentials/$env.yml.enc", "config/credentials/$env.key"), ("config/credentials.yml.enc", "config/master.key")] {
@@ -83,18 +82,18 @@ fn secret_key_base() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
 
 /// Puts the keys Rails derives for its cookies where the compiled routes look for them. False when the secret cannot
 /// be found; the compiled routes then stay off and the engine answers everything.
-pub fn cookie_keys() -> bool needs { std.sys.Env, std.sys.Fs, Sys } {
+pub fn cookie_keys() -> bool needs { crypt.Ssl, std.sys.Env, std.sys.Fs, Sys } {
     if std.sys.Env.var("BOR_COOKIE_KEY") is .Some(k) { if !k.is_empty() { return true } }
     let .Some(secret) = secret_key_base() else { return false }
-    let .Ok(sealed) = (try std.crypto.pbkdf2_hmac_sha256(secret, "authenticated encrypted cookie", 1000, 32)) else { return false }
-    let .Ok(signed) = (try std.crypto.pbkdf2_hmac_sha256(secret, "signed cookie", 1000, 64)) else { return false }
+    let .Some(sealed) = crypt.pbkdf2_sha256(secret, "authenticated encrypted cookie", 1000, 32) else { return false }
+    let .Some(signed) = crypt.pbkdf2_sha256(secret, "signed cookie", 1000, 64) else { return false }
     Sys.setenv("BOR_COOKIE_KEY", std.enc.hex_str(sealed))
     Sys.setenv("BOR_SIGNED_KEY", std.enc.hex_str(signed))
     true
 }
 
 /// `server COMMAND...`: opens the port, starts the front and COMMAND, and stays until COMMAND has ended for good.
-pub fn supervise() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, Sys } {
+pub fn supervise() -> u8 needs { crypt.Ssl, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, Sys } {
     let conf = settings()
     if env("TLS_DOMAIN") is .Some(d) { if !d.is_empty() {
         std.sys.Stdio.eprintln("bor: TLS_DOMAIN is set, but this server does not get certificates itself: put a proxy that does in front of it, or unset TLS_DOMAIN")

@@ -22,4 +22,11 @@ go("update",m("patch",48,"/articles/48/edit",{"article[title]":"Changed"})); go(
 go("publish",lambda c:form(c,"/articles/48","/articles/48/publish",{})); go("published",get("/articles/48")); go("home",get("/"))
 go("remove comment",lambda c:form(c,"/articles/3","/articles/3/comments/1",{"_method":"delete"}))
 sweep("in again")
+def broken(how):
+    def f(c):
+        keep=dict(c.jar); c.ask("GET","/articles/new")
+        for k in list(c.jar): c.jar[k]=how(c.jar[k])
+        r=c.ask("GET","/articles"); c.jar=keep; return r
+    return f
+go("cookie with a changed end",broken(lambda v:v[:-3]+("AAA" if v[-3:]!="AAA" else "BBB"))); go("cookie with a changed start",broken(lambda v:"X"+v[1:])); go("half a cookie",broken(lambda v:v[:len(v)//2])); go("empty cookies",broken(lambda v:"")); go("rubbish cookies",broken(lambda v:"%00--%ff--==")); go("three empty parts",broken(lambda v:"----"))
 go("delete",m("delete",3,"/articles/3")); go("deleted",get("/articles/3")); go("list",get("/articles")); go("delete theirs",m("delete",2,"/articles/48"))

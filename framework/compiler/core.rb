@@ -426,7 +426,7 @@ module Bor
       end
       name
     end
-    NEEDS = "rt.Sqlite, std.sys.Random, std.sys.Clock"
+    NEEDS = "rt.Sqlite, crypt.Ssl, std.sys.Clock"
     def ret(key) = (t = @types[[:ret, key]]; t.nil? || t == :never ? :nil : t)
 
     # A method the app wrote. Compiled once for each set of argument types; what is left out gets its default inside.

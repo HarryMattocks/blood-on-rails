@@ -136,7 +136,7 @@ module Bor
     BLOOD
 
     MAIN = <<~'BLOOD'
-      fn answer(mut cx: Cx, req: http.Request, conf: rt.Config) -> http.Response needs { rt.Sqlite, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+      fn answer(mut cx: Cx, req: http.Request, conf: rt.Config) -> http.Response needs { rt.Sqlite, crypt.Ssl, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
       %RESET%
       cx.rt.started = std.sys.Clock.now()
       cx.rt.now = std.sys.Clock.wall().ns / 1000
@@ -160,7 +160,7 @@ module Bor
       done
       }
 
-      layer Web(state: std.sync.Shared<std.sync.Mutex<Cx>>, conf: rt.Config): http.Exchange needs { rt.Sqlite, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } {
+      layer Web(state: std.sync.Shared<std.sync.Mutex<Cx>>, conf: rt.Config): http.Exchange needs { rt.Sqlite, crypt.Ssl, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
       fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
       fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
       if rt.public_file(req.path(), conf) is .Some(f) { return .Reply(f) }
@@ -173,7 +173,7 @@ module Bor
       1
       }
 
-      layer Compiled(state: std.sync.Shared<std.sync.Mutex<Cx>>, conf: rt.Config, usable: bool): front.App needs { rt.Sqlite, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } {
+      layer Compiled(state: std.sync.Shared<std.sync.Mutex<Cx>>, conf: rt.Config, usable: bool): front.App needs { rt.Sqlite, crypt.Ssl, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
       fn answer(mut req: http.Request) -> http.Response {
       // The health page says that the whole app is up, so the engine gives it.
       if %HEALTH% { return http.Response { status: 0, content_type: "", headers: "", body: .Empty } }
@@ -183,7 +183,7 @@ module Bor
       }
 
       pub fn main() -> u8 {
-      provide { std.sys.Host, std.tasks.PoolTasks, rt.Sqlite, front.Sys } {
+      provide { std.sys.Host, crypt.Ssl, std.tasks.PoolTasks, rt.Sqlite, front.Sys } {
       // `server COMMAND` keeps the front and the app's own server running; `front` is the front; no word is this program alone.
       let role = front.role()
       if role == front.SUPERVISE { return front.supervise() }

@@ -6,7 +6,7 @@ fn bare(name: str, host: str, secure: bool) -> str {
     if host.ends_with(port) { "$name${host[0..host.len() - port.len()].clone()}" } else { "$name$host" }
 }
 
-pub fn Rt.open(mut r: Rt, req: http.Request, conf: Config) fails { Raise } {
+pub fn Rt.open(mut r: Rt, req: http.Request, conf: Config) needs { crypt.Ssl } fails { Raise } {
     r.method = match req.method() { .Get => "GET", .Head => "GET", .Post => "POST", .Put => "PUT", .Patch => "PATCH", .Delete => "DELETE", .Options => "OPTIONS", _ => "OTHER" }
     // Turbo asks for a page without its layout: rare, and Rails' own code knows how.
     if req.header("turbo-frame").is_some() { fail r.elsewhere("a Turbo Frame request") }
@@ -128,9 +128,9 @@ fn Rt.json_param(mut r: Rt, into: u32, key: S, v: std.json.Value) {
 // ---------- random bytes, CSRF ----------
 
 /// Random bytes from a small pool, so a page with many forms makes one system call.
-fn Rt.rand(mut r: Rt, n: u64) -> Vec<u8> needs { std.sys.Random } fails { Raise } {
+fn Rt.rand(mut r: Rt, n: u64) -> Vec<u8> needs { crypt.Ssl } fails { Raise } {
     if r.pool.len() < r.pool_at + n {
-        r.pool = std.sys.Random.bytes(4096) ?? fail r.raise(.Error, "no random bytes")
+        r.pool = crypt.random(4096) ?? fail r.raise(.Error, "no random bytes")
         r.pool_at = 0
     }
     let b = r.pool[r.pool_at..r.pool_at + n].to_vec()
@@ -143,26 +143,26 @@ fn unb64(s: str) -> Option<Vec<u8>> {
     let t = s[0..n].clone().replace("+", "-").replace("/", "_")
     match (try std.enc.base64_decode_vec(t, .UrlNoPad)) { .Ok(v) => .Some(v), .Err(_) => .None }
 }
-fn Rt.secret(mut r: Rt) -> Vec<u8> needs { std.sys.Random } fails { Raise } {
+fn Rt.secret(mut r: Rt) -> Vec<u8> needs { crypt.Ssl } fails { Raise } {
     if r.csrf.is_empty() { r.csrf = std.enc.base64_str(r.rand(32)?, .UrlNoPad) }
     r.live = true
     unb64(r.csrf) ?? fail r.raise(.InvalidToken, "bad session token")
 }
-fn Rt.mask(mut r: Rt, what: str) needs { std.sys.Random } fails { Raise } {
-    let raw = std.crypto.hmac_sha256(r.secret()?, what)
+fn Rt.mask(mut r: Rt, what: str) needs { crypt.Ssl } fails { Raise } {
+    let raw = crypt.hmac_sha256(r.secret()?, what)
     let both = r.rand(32)?
     for i in 0..32u64 { both.push(both[i] ^ raw[i]) }
     r.out.push_str(std.enc.base64_str(both, .UrlNoPad))
 }
 /// The page's own token, written to the page.
-pub fn Rt.csrf_page(mut r: Rt) needs { std.sys.Random } fails { Raise } { r.mask("!real_csrf_token")? }
+pub fn Rt.csrf_page(mut r: Rt) needs { crypt.Ssl } fails { Raise } { r.mask("!real_csrf_token")? }
 /// The token of one form: good for its address and method only.
-pub fn Rt.csrf_form(mut r: Rt, action: S, method: str) needs { std.sys.Random } fails { Raise } {
+pub fn Rt.csrf_form(mut r: Rt, action: S, method: str) needs { crypt.Ssl } fails { Raise } {
     let a = r.owned(action)
     if a.ends_with("/") { a = a[0..a.len() - 1].clone() }
     r.mask("$a#$method")?
 }
-pub fn Rt.verify_csrf(mut r: Rt) needs { std.sys.Random } fails { Raise } {
+pub fn Rt.verify_csrf(mut r: Rt) needs { crypt.Ssl } fails { Raise } {
     if r.method == "GET" { return }
     if r.origin is .Some(o) { if o != r.base { fail r.raise(.InvalidToken, "HTTP Origin header didn't match request.base_url") } }
     if !r.csrf.is_empty() {
@@ -177,8 +177,8 @@ pub fn Rt.verify_csrf(mut r: Rt) needs { std.sys.Random } fails { Raise } {
             let got: Vec<u8> = []
             if d.len() == 32 { got = d.clone() }
             if d.len() == 64 { for i in 0..32u64 { got.push(d[i] ^ d[i + 32]) } }
-            if got.len() == 32 && (std.crypto.ct_eq(got, real) || std.crypto.ct_eq(got, std.crypto.hmac_sha256(real, "!real_csrf_token"))
-                || std.crypto.ct_eq(got, std.crypto.hmac_sha256(real, "$p#$m"))) { return }
+            if got.len() == 32 && (crypt.equal(got, real) || crypt.equal(got, crypt.hmac_sha256(real, "!real_csrf_token"))
+                || crypt.equal(got, crypt.hmac_sha256(real, "$p#$m"))) { return }
         }
     }
     fail r.raise(.InvalidToken, "Can't verify CSRF token authenticity.")
@@ -190,7 +190,7 @@ pub fn Rt.verify_csrf(mut r: Rt) needs { std.sys.Random } fails { Raise } {
 @derive(std.Json) struct Envelope { _rails: Meta }
 
 /// A cookie that cannot be read is no session, as in Rails.
-fn Rt.load_session(mut r: Rt, header: str, conf: Config) {
+fn Rt.load_session(mut r: Rt, header: str, conf: Config) needs { crypt.Ssl } {
     let .Some(v) = read_cookie(header, conf) else { return }
     let .Object { keys, values } = v else { return }
     for i in 0..keys.len() {
@@ -203,7 +203,7 @@ fn Rt.load_session(mut r: Rt, header: str, conf: Config) {
         } else { r.more.push((k, std.json.encode(values[i]))) }
     }
 }
-fn read_cookie(header: str, conf: Config) -> Option<std.json.Value> {
+fn read_cookie(header: str, conf: Config) -> Option<std.json.Value> needs { crypt.Ssl } {
     let raw = http.Cookie.get(header, conf.session_name)?
     let un = ""
     if (try std.enc.push_percent_decode_form(mut un, raw.replace("+", "%2B"))) is .Err(_) { return .None }
@@ -214,9 +214,8 @@ fn read_cookie(header: str, conf: Config) -> Option<std.json.Value> {
     let tag = unb64(parts[2])?
     if tag.len() != 16 || iv.len() != 12 { return .None }
     sealed.push_bytes(tag)
-    let plain = std.bytes.Bytes.new()
-    if (try std.crypto.aes_gcm_open(conf.cookie_key, iv, "", sealed, mut plain)) is .Err(_) { return .None }
-    let .Ok(text) = (try plain.to_str()) else { return .None }
+    let plain = crypt.open(conf.cookie_key, iv, sealed)?
+    let .Ok(text) = (try std.text.from_utf8(plain)) else { return .None }
     let .Ok(env) = (try std.json.decode<Envelope>(text)) else { return .None }
     if env._rails.pur != "cookie.${conf.session_name}" { return .None }
     let inner = unb64(env._rails.message)?
@@ -238,7 +237,7 @@ pub fn Rt.flash_set(mut r: Rt, key: str, v: S) { let t = r.owned(v)
 
 fn json_str(mut o: std.bytes.Bytes, s: str) { std.json.push_str_with(mut o, s, std.json.PutStrOptions {}) }
 
-fn Rt.session_cookie(mut r: Rt, conf: Config) -> str needs { std.sys.Random } fails { Raise } {
+fn Rt.session_cookie(mut r: Rt, conf: Config) -> str needs { crypt.Ssl } fails { Raise } {
     if r.sid.is_empty() { r.sid = std.enc.hex_str(r.rand(16)?) }
     let j = std.bytes.Bytes.new()
     j.push_str("{\"session_id\":")
@@ -264,10 +263,9 @@ fn Rt.session_cookie(mut r: Rt, conf: Config) -> str needs { std.sys.Random } fa
     j.push_str("}")
     let env = "{\"_rails\":{\"message\":\"${std.enc.base64_str(j, .Standard)}\",\"exp\":null,\"pur\":\"cookie.${conf.session_name}\"}}"
     let iv = r.rand(12)?
-    let sealed = std.bytes.Bytes.new()
-    std.crypto.aes_gcm_seal(conf.cookie_key, iv, "", env, mut sealed) ?? fail r.raise(.Error, "the session could not be sealed")
+    let sealed = crypt.seal(conf.cookie_key, iv, env) ?? fail r.raise(.Error, "the session could not be sealed")
     let n = sealed.len() - 16
-    let joined = "${std.enc.base64_str(sealed.view_of()[0..n], .Standard)}--${std.enc.base64_str(iv, .Standard)}--${std.enc.base64_str(sealed.view_of()[n..n + 16], .Standard)}"
+    let joined = "${std.enc.base64_str(sealed[0..n], .Standard)}--${std.enc.base64_str(iv, .Standard)}--${std.enc.base64_str(sealed[n..n + 16], .Standard)}"
     let o = "${conf.session_name}="
     std.enc.push_percent(mut o, joined, .Component)
     o.push(if conf.https { "; path=/; secure; httponly; samesite=lax" } else { "; path=/; httponly; samesite=lax" })
@@ -293,7 +291,7 @@ fn uuid(b: [u8]) -> str {
     let k = (b[8] >> 6).to_u64()
     "${h[0..8].clone()}-${h[8..12].clone()}-4${h[13..16].clone()}-${v[k..k + 1].clone()}${h[17..20].clone()}-${h[20..32].clone()}"
 }
-fn Rt.tail(mut r: Rt, mut head: std.bytes.Bytes, conf: Config) needs { std.sys.Random, std.sys.Clock } fails { Raise } {
+fn Rt.tail(mut r: Rt, mut head: std.bytes.Bytes, conf: Config) needs { crypt.Ssl, std.sys.Clock } fails { Raise } {
     let id = match r.req_id { .Some(v) => v.clone(), .None => uuid(r.rand(16)?) }
     head.push_str("x-request-id: ")
     head.push_str(id)
@@ -306,7 +304,7 @@ fn Rt.tail(mut r: Rt, mut head: std.bytes.Bytes, conf: Config) needs { std.sys.R
     if conf.hsts { head.push_str("strict-transport-security: max-age=63072000; includeSubDomains\r\n") }
 }
 
-pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { std.sys.Random, std.sys.Clock } fails { Raise } {
+pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { crypt.Ssl, std.sys.Clock } fails { Raise } {
     let head = std.bytes.Bytes.with_capacity(1024)
     head.push_str(conf.defaults)
     if r.links.len() > 0 { head.push_str("link: ")
@@ -318,7 +316,7 @@ pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { std.sys.Rando
     if r.vary && r.out.len() > 0 { head.push_str("vary: Accept, X-Requested-With\r\n") }
     let status = r.status
     if (status == 200 || status == 201) && r.out.len() > 0 {
-        let sum = std.enc.hex_32(std.crypto.sha256(r.out))
+        let sum = std.enc.hex_str(crypt.sha256(r.out))
         let tag = "W/\"${sum[0..32].clone()}\""
         head.push_str("etag: ")
         head.push_str(tag)
@@ -335,7 +333,7 @@ pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { std.sys.Rando
 }
 
 /// What went wrong, as Rails answers it in production: the page in public/, or an empty body.
-pub fn Rt.failed_answer(mut r: Rt, conf: Config) -> http.Response needs { std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+pub fn Rt.failed_answer(mut r: Rt, conf: Config) -> http.Response needs { crypt.Ssl, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let status: u16 = match r.err { .NotFound => 404, .NoRoute => 404, .ParameterMissing => 400, .BadRequest => 400, .InvalidToken => 422, .UnknownFormat => 406, .RecordInvalid => 422, _ => 500 }
     if status == 500 { std.sys.Stdio.eprintln("${r.method} ${r.path}: ${r.err_msg}") }
     let head = std.bytes.Bytes.new()
@@ -464,12 +462,12 @@ pub fn Rt.cookie(mut r: Rt, name: S) -> Option<S> {
     .Some(r.str(un))
 }
 /// `cookies.signed[:name]`: the value as text. A bad signature, or one past its time, reads as nil.
-pub fn Rt.cookie_signed(mut r: Rt, name: S) -> Option<S> {
+pub fn Rt.cookie_signed(mut r: Rt, name: S) -> Option<S> needs { crypt.Ssl } {
     let c = r.cookie(name)?
     let parts = r.owned(c).split("--")
     if parts.len() != 2 { return .None }
     let .Ok(sum) = (try std.enc.hex_decode_vec(parts[1])) else { return .None }
-    if !std.crypto.ct_eq(sum, std.crypto.hmac_sha1(r.signed_key, parts[0])) { return .None }
+    if !crypt.equal(sum, crypt.hmac_sha1(r.signed_key, parts[0])) { return .None }
     let .Ok(text) = (try std.text.from_utf8(unb64(parts[0])?)) else { return .None }
     let .Ok(env) = (try std.json.decode<Envelope>(text)) else { return .None }
     if env._rails.pur != "cookie.${r.owned(name)}" { return .None }
