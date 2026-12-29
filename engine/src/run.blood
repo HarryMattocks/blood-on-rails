@@ -2729,7 +2729,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
         // has its own places for letting go and for collections (`Vm.go_poll`, `Vm.go_leave_cold`).
         if vm.go.s.one == 0 {
             vm.heap.held.truncate(vm.heap.floor)
-            if vm.heap.born >= vm.heap.limit { vm.collect(); vm.let_go(); if vm.weak.due.len() > 0 { vm.finish()? } }
+            if vm.heap.born >= vm.heap.limit { vm.collect(); vm.let_go(); if vm.weak.due.len() > 0 { vm.finish()? }; vm.memory_check()? }
         }
         let fi = vm.frames.len() - 1
         let f = vm.frames[fi]
@@ -3304,7 +3304,8 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                     let y = vm.st[top]
                     if kind(x) == K_ARRAY && bops & BOP_ARY_LTLT != 0 {
                         let ai = slot(x)
-                        if vm.arrs[ai].cls == 0 && !vm.arrs[ai].frozen {
+                        // A large list that has to grow goes the slow way, which asks for the room and can raise (Vm.grow_room).
+                        if vm.arrs[ai].cls == 0 && !vm.arrs[ai].frozen && (vm.arrs[ai].v.len() < 262144 || vm.can_grow(vm.arrs[ai].v.len(), vm.arrs[ai].v.cap(), 1, 8)) {
                             vm.arr_push(ai, y); vm.st.truncate(top); ip = ip + 12; continue
                         }
                     } else if kind(x) == K_STR && kind(y) == K_STR && bops & BOP_STR_LTLT != 0 {

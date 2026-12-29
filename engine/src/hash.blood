@@ -371,6 +371,8 @@ pub fn Vm.hash_first(mut vm: Vm, h: u64, k: u64, v: u64) needs { Os } fails { Rb
 fn Vm.hash_add(mut vm: Vm, h: u64, k: u64, v: u64, code: u64) needs { Os } fails { Rb } {
     let s = slot(h)
     if vm.hshs[s].walks > 0 { vm.raise("RuntimeError", "can't add a new key into hash during iteration")? }
+    // A pair takes three words in the lists and its place in the table, which is rebuilt at twice the size: 64 bytes for each.
+    if vm.hshs[s].keys.len() >= 65536 { vm.grow_room(vm.hshs[s].keys.len(), vm.hshs[s].keys.cap(), 1, 64)? }
     let key = k
     if kind(k) == K_STR && !vm.strs[slot(k)].frozen && !vm.hshs[s].by_id && vm.hshs[s].weak == 0 {
         let bare = vm.strs[slot(k)].cls == 0 && !vm.str_has_extra(slot(k))

@@ -1238,6 +1238,7 @@ fn Vm.io_read_n(mut vm: Vm, f: u64, n: u64, mut to: Vec<u8>) needs { Os } fails 
             // Straight into place, a megabyte at a time, so that a wild length costs nothing.
             let at = to.len()
             let part = std.num.min(left, 1048576)
+            if at + part >= 2097152 { vm.grow_room(at, to.cap(), part, 1)? }
             let b = Vec.filled<u8>(part, 0)
             let r = vm.io_read_into(f, mut b, 0, part)?
             if r < 0 { vm.io_fail(r, "io_fread", f)? }

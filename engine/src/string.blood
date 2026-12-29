@@ -305,6 +305,7 @@ pub fn Vm.str_add(mut vm: Vm, x: u64, y: u64) needs { Os } fails { Rb } {
     let p = vm.strs[i].enc
     let q = vm.strs[j].enc
     let ylen = vm.strs[j].b.len()
+    if vm.strs[i].b.len() + ylen >= 2097152 { vm.grow_room(vm.strs[i].b.len(), vm.strs[i].b.cap(), ylen, 1)? }
     if p == q && i != j {
         if ylen == 0 { return }
         let was = vm.strs[i].state

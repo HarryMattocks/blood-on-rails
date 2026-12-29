@@ -418,6 +418,7 @@ fn Vm.as_items(mut vm: Vm, x: u64) -> Vec<u64> needs { Os } fails { Rb } {
 fn arr_push(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
     vm.arr_writable(v)?
+    if vm.arrs[slot(v)].v.len() + a.n >= 262144 { vm.grow_room(vm.arrs[slot(v)].v.len(), vm.arrs[slot(v)].v.cap(), a.n, 8)? }
     for i in 0..a.n { vm.arr_push(slot(v), vm.st[a.at + 1 + i]) }
     v
 }
@@ -425,6 +426,7 @@ fn arr_push(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn arr_append(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
     vm.arr_writable(v)?
+    if vm.arrs[slot(v)].v.len() >= 262144 { vm.grow_room(vm.arrs[slot(v)].v.len(), vm.arrs[slot(v)].v.cap(), 1, 8)? }
     vm.arr_push(slot(v), vm.st[a.at + 1])
     v
 }
@@ -485,6 +487,7 @@ fn arr_concat(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.arr_writable(v)?
     let more: Vec<u64> = []
     for i in 0..a.n { let o = vm.want_array(vm.st[a.at + 1 + i])?; more.append_copy(vm.arrs[slot(o)].v) }
+    vm.grow_room(vm.arrs[slot(v)].v.len(), vm.arrs[slot(v)].v.cap(), more.len(), 8)?
     vm.arr_append(slot(v), more)
     v
 }
@@ -1499,6 +1502,10 @@ fn arr_join(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn Vm.join(mut vm: Vm, list: u64, sep: u64) -> u64 needs { Os } fails { Rb } {
     let r = vm.str_with([], ASCII)
     if vm.arrs[slot(list)].v.len() == 0 { return r }
+    // The result is at least as long as the strings in the list: asked for before it is put together.
+    let total: u64 = 0
+    for x in vm.arrs[slot(list)].v { if kind(x) == K_STR { total = total + vm.strs[slot(x)].b.len() } }
+    if total >= BIG_GROW { vm.grow_room(0, 0, total, 1)? }
     let between = if sep == NIL { NIL } else { vm.want_str(sep)? }
     // The strings the list starts with. A conversion may change the list, so they are added after the first one.
     let lead: u64 = 0

@@ -1091,6 +1091,50 @@ fn size_marks(mut m: Vec<u64>, n: u64) { m.clear(); while m.len() <= n / 64 { m.
 fn ensure_marks_len(mut m: Vec<u64>, n: u64) { while m.len() <= n / 64 { m.push(0) } }
 
 /// Free everything that can no longer be reached (minor GC when safe, major GC when old-gen grows or forced).
+/// What must still be had after a collection for the program to go on: room for the next round of small objects
+/// and for an error, its message and whoever rescues it.
+pub const HEADROOM: u64 = 67108864
+
+/// Whether the system would give `bytes` more: asked by mapping them and giving them back, untouched.
+pub fn Vm.has_room(vm: Vm, bytes: u64) -> bool needs { Os } {
+    let at = Mem.create(bytes, 4)
+    if at <= 0 { return false }
+    Mem.free(at.to_u64(), bytes, 4)
+    true
+}
+
+/// The size from which a container's growth is asked of the system first: below it the reserve above covers the request.
+pub const BIG_GROW: u64 = 4194304
+
+/// Whether a container that holds `len` of `cap` items of `size` bytes can take `more`: there is room in it, the
+/// piece it would grow to is small, or the system has that piece. A vector doubles when it grows.
+pub fn Vm.can_grow(vm: Vm, len: u64, cap: u64, more: u64, size: u64) -> bool needs { Os } {
+    if len + more <= cap { return true }
+    let want = (if len + more > cap * 2 { len + more } else { cap * 2 }) * size
+    // A large buffer grows in place where the system can extend its mapping, so what is asked for is what is added.
+    want < BIG_GROW || vm.has_room(want - cap * size)
+}
+
+/// The same for a built-in that can raise: when the piece is refused, everything is collected and it is asked once
+/// more, as CRuby does, and then it is NoMemoryError, before the allocator's own refusal ends the process.
+pub fn Vm.grow_room(mut vm: Vm, len: u64, cap: u64, more: u64, size: u64) needs { Os } fails { Rb } {
+    if vm.can_grow(len, cap, more, size) { return }
+    vm.collect_all()
+    if vm.can_grow(len, cap, more, size) { return }
+    let _ = vm.raise("NoMemoryError", "failed to allocate memory")?
+}
+
+/// After a collection at a safepoint: when memory is nearly gone, everything is collected and it is asked once more,
+/// as CRuby does before it gives up; then NoMemoryError is raised while there is still room to raise and to rescue it.
+/// Without this the allocator's refusal a little later would end the process.
+pub fn Vm.memory_check(mut vm: Vm) needs { Os } fails { Rb } {
+    if vm.has_room(HEADROOM) { return }
+    vm.collect_all()
+    vm.let_go()
+    if vm.has_room(HEADROOM) { return }
+    let _ = vm.raise("NoMemoryError", "failed to allocate memory")?
+}
+
 pub fn Vm.collect(mut vm: Vm) needs { Os } {
     vm.heap.tally.why = vm.major_due()
     if vm.heap.tally.why != 0 {

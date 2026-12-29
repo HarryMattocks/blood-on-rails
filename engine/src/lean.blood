@@ -205,7 +205,7 @@ fn Vm.go_poll_in(mut vm: Vm, ip: u64, sp: u64, fp: u64) -> u8 needs { Os } fails
     let top = vm.go.s.fr_top
     vm.go.s.fr_top = fp + REC
     vm.heap.held.truncate(vm.heap.floor)
-    if vm.heap.born >= vm.heap.limit { vm.collect(); vm.let_go(); if vm.weak.due.len() > 0 { vm.finish()? } }
+    if vm.heap.born >= vm.heap.limit { vm.collect(); vm.let_go(); if vm.weak.due.len() > 0 { vm.finish()? }; vm.memory_check()? }
     // The beat is up: signals and other threads have their turn, unless this is the library's own code.
     let own = vm.iseqs[vm.frames[ti].iseq.to_u64()].own
     if vm.strands.beat <= 2 { vm.strands.beat = 0; vm.pulse(own)? }
