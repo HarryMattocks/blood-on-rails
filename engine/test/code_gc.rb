@@ -80,3 +80,17 @@ h.all?(&method(:__cy_y).tap { |m| seen = m })
 got = []
 h.all? { |x| got << x; true }
 p [:hash_all, got]
+
+# 9. Accessor source_location, const_source_location, Binding#source_location, and inline block across GC.
+holder_cls = Class.new
+eval("holder_cls.attr_reader :__gc_attr; holder_cls::GC_CONST = 7", binding, "holder_eval.rb", 101)
+saved_binding = eval("x_bind = 9; binding", binding, "bind_eval.rb", 202)
+20.times { |i| eval("tmp = #{i}") }
+GC.start; GC.start
+p [:holder_locs, holder_cls.instance_method(:__gc_attr).source_location, holder_cls.const_source_location(:GC_CONST), saved_binding.source_location]
+
+def __yield_after_gc
+  GC.start; GC.start
+  yield 7
+end
+p [:inline_blk, eval("__yield_after_gc { |n| n * 6 }")]

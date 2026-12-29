@@ -18,7 +18,7 @@ pub struct Str { b: Vec<u8>, enc: u8, frozen: bool, cls: u32, state: u8 = 0,
     /// Bit 63: `has_extra` (entry in `vm.extra`). Low 63 bits: cached `hash_code + 1` for frozen plain strings (0 = unset).
     hash: u64 = 0,
 }
-pub struct Arr { v: Vec<u64>, frozen: bool, cls: u32, has_extra: bool = false, ver: u16 = 0 }
+pub struct Arr { v: Vec<u64>, frozen: bool, cls: u32, has_extra: bool = false, is_trace: bool = false, ver: u16 = 0 }
 /// Insertion order in `keys`, with UNDEF where a pair was deleted. `codes` holds each key's hash.
 /// `table` is empty for a small hash, else open addressing over pair numbers plus one.
 pub struct Hsh { keys: Vec<u64>, vals: Vec<u64>, codes: Vec<u64>, table: Vec<u32>, live: u64, preset: u64, maker: u64, frozen: bool, cls: u32, by_id: bool, kw: bool,

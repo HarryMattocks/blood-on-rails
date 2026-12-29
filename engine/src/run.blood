@@ -30,6 +30,7 @@ const A_ZSUPER: u32 = 512
     vm.iseq_slow(i)
 }
 @inline(never) fn Vm.iseq_slow(mut vm: Vm, i: u32) -> u32 needs { Os } {
+    let pin = vm.code_gc_pin_img(i)
     let s = vm.im.iseq(i)
     s.own = std.text.from_utf8_lossy(vm.im.text(s.path)) == "<engine>"
     let manage = vm.fast.ready && i >= vm.code_gc.boot_img_iseqs
@@ -56,6 +57,7 @@ const A_ZSUPER: u32 = 512
     vm.iseqs[s_idx.to_u64()] = move s
     vm.iseq_at[i.to_u64()] = s_idx + 1
     if vm.evals.tracing.marked != 0 && !vm.evals.tracing.aimed { vm.mark_code(s_idx.to_u64(), i) }
+    vm.code_gc_unpin(pin)
     s_idx
 }
 

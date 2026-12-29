@@ -128,7 +128,9 @@ pub fn Vm.trace_now(mut vm: Vm, quiet: bool) -> u64 {
             if si < vm.sites.len() && vm.sites[si].mid == id { let m = vm.find(vm.class_of(cls_val(vm.c.object)), id, 0); if m != 0 { seen.push(at_builtin(m)) } }
         }
     }
-    vm.arr_new(move seen)
+    let arr = vm.arr_new(move seen)
+    vm.arrs[slot(arr)].is_trace = true
+    arr
 }
 fn Vm.is_named(vm: Vm, e: u64, name: str) -> bool { to_int(e) & 1 == 1 && vm.syms[vm.methods[(to_int(e) >> 1).to_u64()].name.to_u64()] == name }
 /// `raise` makes its error by `exception`, which is another name of `new`.

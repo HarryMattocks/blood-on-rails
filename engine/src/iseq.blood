@@ -15,8 +15,17 @@ fn Vm.asked_code(mut vm: Vm, path: str) -> Option<u32> needs { Os } fails { Rb }
     .Some(to_int(vm.call(v, number, [], NIL)?).to_u32())
 }
 
+/// Wrap image iseq index `code` in a rooted `RubyVM::InstructionSequence` object with `@__code` already set.
+fn Vm.iseq_wrap(mut vm: Vm, code: u32) -> u64 {
+    let cls = if vm.code_gc.c_iseq != 0 { vm.code_gc.c_iseq } else { vm.class_named("RubyVM::InstructionSequence") }
+    let at_code = if vm.code_gc.at_code != 0 { vm.code_gc.at_code } else { vm.intern("@__code") }
+    let obj = vm.obj_new(cls)
+    vm.iv_put(obj, at_code, int(code.to_i64()))
+    obj
+}
+
 /// Compile text to be shown and run: (text, path, full path or nil, first line, label, options as bits, whether literals are
-/// frozen or nil). Gives its number.
+/// frozen or nil). Gives a rooted InstructionSequence object.
 /// rb: RubyVM::FrozenCore.__iseq_compile/7
 fn iseq_compile(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let src = vm.st[a.at + 1]
@@ -30,7 +39,7 @@ fn iseq_compile(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         real: if real == NIL { .None } else { .Some(vm.strs[slot(real)].b.clone()) },
         frozen: if vm.st[a.at + 7] == NIL { -1 } else if truthy(vm.st[a.at + 7]) { 1 } else { 0 }, bits: to_int(vm.st[a.at + 6]),
     })?
-    int(i.to_i64())
+    vm.iseq_wrap(i)
 }
 /// rb: RubyVM::FrozenCore.__iseq_eval/1
 fn iseq_eval(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
@@ -65,7 +74,7 @@ fn iseq_of(mut vm: Vm, a: Args) -> u64 needs { Os } {
         match d.how { .Code => { i = d.a }, .Proc => { vm.st[a.at + 1] = d.val; return iseq_of(mut vm, a) }, _ => { return NIL } }
     } else { return NIL }
     let s = vm.iseq(i).to_u64()
-    if vm.iseqs[s].own { NIL } else { int(i.to_i64()) }
+    if vm.iseqs[s].own { NIL } else { vm.iseq_wrap(i) }
 }
 /// What tells some code from the rest of its file: see `shape`.
 /// rb: RubyVM::FrozenCore.__iseq_shape/1
@@ -803,7 +812,7 @@ fn iseq_load(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     } else {
         vm.code_gc_set_past(code, ncode, past_idx)
     }
-    int(code.to_i64())
+    vm.iseq_wrap(code)
 }
 /// The text a binary was made from (or nil if not embedded), or the extra data that was put with it: (bytes, whether extra).
 /// rb: RubyVM::FrozenCore.__iseq_part/2

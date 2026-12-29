@@ -87,7 +87,13 @@ pub fn Vm.compile_job(mut vm: Vm, src: u64, path: u64, move job: Job) -> u32 nee
             if near == up && a.kind == job.kind && a.line == job.line && a.enc == job.enc && a.frozen == job.frozen && a.bits == job.bits && a.label == job.label
                 && std.bytes.eq(a.src, job.src) && std.bytes.eq(a.path, job.path) && a.real == job.real {
                 let first = p.first
-                if p.cautions.len() > 0 { let list = p.cautions.clone(); vm.say_cautions(job.path, list)? }
+                if p.cautions.len() > 0 {
+                    let pin = vm.code_gc_pin_img(first)
+                    let list = p.cautions.clone()
+                    let ok = try { vm.say_cautions(job.path, list)?; true } catch { Rb { .. } => false }
+                    vm.code_gc_unpin(pin)
+                    if !ok { fail Rb { n: 0 } }
+                }
                 return first
             }
         }
@@ -142,19 +148,25 @@ pub fn Vm.compile_job(mut vm: Vm, src: u64, path: u64, move job: Job) -> u32 nee
         more.push(n)
         vm.evals.at.insert(key, move more)
     }
-    if job_kind != T_EVAL {
-        let to = vm.script_lines()
-        if to != NIL {
-            let text = vm.str_with(vm.strs[slot(src)].b.clone(), read_as)
-            vm.hold(text)
-            let id = vm.intern("lines")
-            let lines = vm.call(text, id, [], NIL)?
-            vm.hold(lines)
-            vm.hash_put(to, path, lines)?
+    let pin = vm.code_gc_pin_unit(uid)
+    let ok = try {
+        if job_kind != T_EVAL {
+            let to = vm.script_lines()
+            if to != NIL {
+                let text = vm.str_with(vm.strs[slot(src)].b.clone(), read_as)
+                vm.hold(text)
+                let id = vm.intern("lines")
+                let lines = vm.call(text, id, [], NIL)?
+                vm.hold(lines)
+                vm.hash_put(to, path, lines)?
+            }
         }
-    }
-    if vm.evals.tracing.wanted & EV_COMPILED != 0 { vm.compiled(src, evaluated, final_code.to_i64())? }
-    if cautions.len() > 0 { vm.say_cautions(file, cautions)? }
+        if vm.evals.tracing.wanted & EV_COMPILED != 0 { vm.compiled(src, evaluated, final_code.to_i64())? }
+        if cautions.len() > 0 { vm.say_cautions(file, cautions)? }
+        true
+    } catch { Rb { .. } => false }
+    vm.code_gc_unpin(pin)
+    if !ok { fail Rb { n: 0 } }
     final_code
 }
 /// Hand a job to the compiler, with the instructions CRuby would have if it is only told of. Returns its number plus one, or 0.
@@ -874,6 +886,7 @@ fn core_compile_main(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.evals.real = if vm.st[a.at + 5] == NIL { .None } else { .Some(vm.lossy(vm.st[a.at + 5])) }
     vm.evals.data = 0
     let s = vm.compile(vm.st[a.at + 1], vm.st[a.at + 2], to_int(vm.st[a.at + 3]), T_MAIN, NIL)?
+    vm.evals.top_code = s
     let data = if vm.evals.data == 0 { NIL } else {
         // From the line after __END__.
         let b: [u8] = vm.strs[slot(vm.st[a.at + 1])].b

@@ -529,6 +529,7 @@ pub fn Vm.str_put(mut vm: Vm, move x: Str) -> u64 {
     vm.arrs[i].frozen = false
     vm.arrs[i].cls = 0
     vm.arrs[i].has_extra = false
+    vm.arrs[i].is_trace = false
     vm.heap.weigh(count / 8)
     let r = vm.heap.born_ref(K_ARRAY, i)
     vm.heap.held.push(r)
@@ -549,6 +550,7 @@ pub fn Vm.str_put(mut vm: Vm, move x: Str) -> u64 {
     vm.arrs[i].frozen = false
     vm.arrs[i].cls = 0
     vm.arrs[i].has_extra = false
+    vm.arrs[i].is_trace = false
     vm.heap.born_ref(K_ARRAY, i)
 }
 /// Allocate an empty array with pre-reserved capacity `cap`, reusing a pooled free-list buffer when big enough.
@@ -564,6 +566,7 @@ pub fn Vm.arr_cap_new(mut vm: Vm, cap: u64) -> u64 {
         vm.arrs[i].frozen = false
         vm.arrs[i].cls = 0
         vm.arrs[i].has_extra = false
+        vm.arrs[i].is_trace = false
     }
     let r = vm.heap.born_ref(K_ARRAY, i)
     vm.heap.held.push(r)
@@ -594,10 +597,11 @@ pub fn Vm.obj_put(mut vm: Vm, move x: Obj) -> u64 {
 /// Duplicate an Array into a pooled warm buffer without intermediate Vec allocation.
 pub fn Vm.arr_dup_warm(mut vm: Vm, src: u64, cls: u32) -> u64 {
     let n = vm.arrs[src].v.len()
+    let tr = vm.arrs[src].is_trace
     let i = vm.heap.take(K_ARRAY)
     if i == NONE {
         let v = vm.arrs[src].v.clone()
-        vm.arrs.push(Arr { v: move v, frozen: false, cls })
+        vm.arrs.push(Arr { v: move v, frozen: false, cls, is_trace: tr })
         i = vm.arrs.len() - 1
     } else {
         vm.arrs[i].v.clear()
@@ -605,6 +609,7 @@ pub fn Vm.arr_dup_warm(mut vm: Vm, src: u64, cls: u32) -> u64 {
         vm.arrs[i].frozen = false
         vm.arrs[i].cls = cls
         vm.arrs[i].has_extra = false
+        vm.arrs[i].is_trace = tr
     }
     vm.heap.weigh(n / 8)
     let r = vm.heap.born_ref(K_ARRAY, i)
@@ -625,6 +630,7 @@ pub fn Vm.arr_plus_warm(mut vm: Vm, a: u64, b: u64) -> u64 {
             vm.arrs[i].frozen = false
             vm.arrs[i].cls = 0
             vm.arrs[i].has_extra = false
+            vm.arrs[i].is_trace = false
             vm.heap.weigh(total / 8)
             let r = vm.heap.born_ref(K_ARRAY, i)
             vm.heap.held.push(r)
@@ -646,6 +652,7 @@ pub fn Vm.arr_part_warm(mut vm: Vm, src: u64, from: u64, n: u64) -> u64 {
             vm.arrs[i].frozen = false
             vm.arrs[i].cls = 0
             vm.arrs[i].has_extra = false
+            vm.arrs[i].is_trace = false
             vm.heap.weigh(n / 8)
             let r = vm.heap.born_ref(K_ARRAY, i)
             vm.heap.held.push(r)
@@ -668,6 +675,7 @@ pub fn Vm.arr_capi_warm(mut vm: Vm, vals: [u64], room: u64) -> u64 {
             vm.arrs[i].frozen = false
             vm.arrs[i].cls = 0
             vm.arrs[i].has_extra = false
+            vm.arrs[i].is_trace = false
             vm.heap.weigh(n / 8)
             let r = vm.heap.born_ref(K_ARRAY, i)
             vm.heap.held.push(r)
@@ -695,6 +703,7 @@ pub fn Vm.arr_hash_side_warm(mut vm: Vm, s: u64, keys: bool) -> u64 {
             vm.arrs[i].frozen = false
             vm.arrs[i].cls = 0
             vm.arrs[i].has_extra = false
+            vm.arrs[i].is_trace = false
             vm.heap.weigh(live / 8)
             let r = vm.heap.born_ref(K_ARRAY, i)
             vm.heap.held.push(r)
@@ -1121,7 +1130,7 @@ fn Vm.sweep_dead_young(mut vm: Vm, v: u64) needs { Os } {
         K_ARRAY => {
             let n = vm.arrs[i].v.len()
             if n > 0 && n <= 32 && vm.heap.warm_free[K_ARRAY].len() < 4096 {
-                vm.arrs[i].v.clear(); vm.arrs[i].cls = 0; vm.arrs[i].frozen = false; vm.arrs[i].has_extra = false
+                vm.arrs[i].v.clear(); vm.arrs[i].cls = 0; vm.arrs[i].frozen = false; vm.arrs[i].has_extra = false; vm.arrs[i].is_trace = false
                 vm.heap.warm_free[K_ARRAY].push(i.to_u32())
             } else if n > 0 {
                 vm.arrs[i] = Arr { v: [], frozen: false, cls: 0 }
@@ -1129,11 +1138,11 @@ fn Vm.sweep_dead_young(mut vm: Vm, v: u64) needs { Os } {
             } else {
                 let c = vm.arrs[i].v.cap()
                 if c > 0 && c <= 32 && vm.heap.warm_free[K_ARRAY].len() < 4096 {
-                    vm.arrs[i].cls = 0; vm.arrs[i].frozen = false; vm.arrs[i].has_extra = false
+                    vm.arrs[i].cls = 0; vm.arrs[i].frozen = false; vm.arrs[i].has_extra = false; vm.arrs[i].is_trace = false
                     vm.heap.warm_free[K_ARRAY].push(i.to_u32())
                 } else {
                     if c > 0 { vm.arrs[i] = Arr { v: [], frozen: false, cls: 0 } }
-                    else { vm.arrs[i].cls = 0; vm.arrs[i].frozen = false; vm.arrs[i].has_extra = false }
+                    else { vm.arrs[i].cls = 0; vm.arrs[i].frozen = false; vm.arrs[i].has_extra = false; vm.arrs[i].is_trace = false }
                     vm.heap.free[K_ARRAY].push(i.to_u32())
                 }
             }
@@ -1491,11 +1500,11 @@ fn Vm.collect_major(mut vm: Vm) needs { Os } {
             let c = vm.arrs[i].v.cap()
             if (c > 0 && c <= 32 && vm.heap.warm_free[K_ARRAY].len() < 4096) || (c > 32 && c <= 2048 && kept_big < 8) {
                 if c > 32 { kept_big = kept_big + 1 }
-                vm.arrs[i].v.clear(); vm.arrs[i].cls = 0; vm.arrs[i].frozen = false; vm.arrs[i].has_extra = false
+                vm.arrs[i].v.clear(); vm.arrs[i].cls = 0; vm.arrs[i].frozen = false; vm.arrs[i].has_extra = false; vm.arrs[i].is_trace = false
                 vm.heap.warm_free[K_ARRAY].push(i.to_u32())
             } else {
                 if c > 0 { vm.arrs[i] = Arr { v: [], frozen: false, cls: 0 } }
-                else { vm.arrs[i].cls = 0; vm.arrs[i].frozen = false; vm.arrs[i].has_extra = false }
+                else { vm.arrs[i].cls = 0; vm.arrs[i].frozen = false; vm.arrs[i].has_extra = false; vm.arrs[i].is_trace = false }
                 vm.heap.free[K_ARRAY].push(i.to_u32())
             }
         }
@@ -1765,6 +1774,9 @@ fn Vm.mark_roots_minor(mut vm: Vm, old_rem: [u64]) needs { Os } {
     vm.heap.mark(vm.main)
     vm.heap.mark(vm.spread)
     vm.heap.mark(vm.evals.top)
+    vm.heap.mark(vm.evals.bound.1)
+    for h in vm.evals.tracing.hooks { vm.heap.mark(h.obj) }
+    for g in vm.evals.tracing.going { vm.heap.mark(g.me) }
     vm.io_marks()
     vm.capi_marks()
     // Remembered old containers.
@@ -2062,6 +2074,9 @@ fn Vm.mark_roots(mut vm: Vm) needs { Os } {
     vm.heap.mark(vm.main)
     vm.heap.mark(vm.spread)
     vm.heap.mark(vm.evals.top)
+    vm.heap.mark(vm.evals.bound.1)
+    for h in vm.evals.tracing.hooks { vm.heap.mark(h.obj); vm.mark_meth(h.meth) }
+    for g in vm.evals.tracing.going { vm.heap.mark(g.me); vm.mark_meth(g.meth) }
     vm.io_marks()
     vm.capi_marks()
 }

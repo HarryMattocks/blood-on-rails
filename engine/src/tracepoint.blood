@@ -178,7 +178,7 @@ pub fn Vm.mark_code(mut vm: Vm, s: u64, i: u32) needs { Os } {
         if vm.iseqs[s].lines.len() == 0 { vm.iseqs[s].lines = raw.lines }
         if vm.iseqs[s].stops.len() == 0 { vm.iseqs[s].stops = raw.stops }
         let prev_cur = vm.code_gc.cur_iseq
-        if vm.fast.ready && su >= vm.code_gc.boot_iseqs { vm.code_gc.cur_iseq = su + 1 }
+        if vm.fast.ready && i >= vm.code_gc.boot_img_iseqs { vm.code_gc.cur_iseq = su + 1 }
         vm.resolve_code(mut raw.code)
         vm.code_gc.cur_iseq = prev_cur
         // A plain `leave` for `traced`, then the padding.
@@ -553,11 +553,14 @@ pub fn Vm.traced_const_missing(mut vm: Vm, cls: u32, name: u32) -> u64 needs { O
 pub fn Vm.trace_leave(mut vm: Vm, fi: u64, value: u64) needs { Os } {
     let f = vm.frames[fi]
     let now = vm.now
+    let held = vm.heap.held.len()
+    vm.hold_on(now.val)
+    vm.hold_on(value)
     while vm.evals.tracing.going.len() > 0 {
         let g = vm.evals.tracing.going[vm.evals.tracing.going.len() - 1]
         if g.serial != f.serial { break }
         let _ = vm.evals.tracing.going.pop() ?? g
-        if vm.evals.tracing.wanted & g.back() != 0 && !vm.is_tracing() { try { vm.fire(g.back(), fi, g.meth, g.mid, g.me, NIL)? } catch { Rb { .. } => { now = vm.now } } }
+        if vm.evals.tracing.wanted & g.back() != 0 && !vm.is_tracing() { try { vm.fire(g.back(), fi, g.meth, g.mid, g.me, NIL)? } catch { Rb { .. } => { now = vm.now; vm.hold_on(now.val) } } }
     }
     // `break` leaves its block with a value.
     let value = value
@@ -567,23 +570,27 @@ pub fn Vm.trace_leave(mut vm: Vm, fi: u64, value: u64) needs { Os } {
     }
     let e = match vm.iseqs[f.iseq.to_u64()].kind.to_u64() { T_METHOD => EV_RETURN, T_BLOCK => EV_B_RETURN, T_CLASS => EV_END, _ => 0 }
     if vm.evals.tracing.wanted & e != 0 && !vm.iseqs[f.iseq.to_u64()].own && !vm.is_tracing() {
-        try { vm.fire(e, fi, f.meth, 0, f.me, value)? } catch { Rb { .. } => { now = vm.now } }
+        try { vm.fire(e, fi, f.meth, 0, f.me, value)? } catch { Rb { .. } => { now = vm.now; vm.hold_on(now.val) } }
     }
     if vm.evals.tracing.wanted & EV_RETURN != 0 && vm.is_block_method(f) && !vm.is_tracing() {
-        try { vm.fire(EV_RETURN, fi, f.meth, 0, f.me, value)? } catch { Rb { .. } => { now = vm.now } }
+        try { vm.fire(EV_RETURN, fi, f.meth, 0, f.me, value)? } catch { Rb { .. } => { now = vm.now; vm.hold_on(now.val) } }
     }
     vm.now = now
+    vm.heap.held.truncate(held)
 }
 /// The built-in methods that were called from a frame an error is rescued in are done.
 pub fn Vm.trace_caught(mut vm: Vm, fi: u64) needs { Os } {
     let now = vm.now
+    let held = vm.heap.held.len()
+    vm.hold_on(now.val)
     while vm.evals.tracing.going.len() > 0 {
         let g = vm.evals.tracing.going[vm.evals.tracing.going.len() - 1]
         if g.serial != vm.frames[fi].serial { break }
         let _ = vm.evals.tracing.going.pop() ?? g
-        if vm.evals.tracing.wanted & g.back() != 0 && !vm.is_tracing() { try { vm.fire(g.back(), fi, g.meth, g.mid, g.me, NIL)? } catch { Rb { .. } => { now = vm.now } } }
+        if vm.evals.tracing.wanted & g.back() != 0 && !vm.is_tracing() { try { vm.fire(g.back(), fi, g.meth, g.mid, g.me, NIL)? } catch { Rb { .. } => { now = vm.now; vm.hold_on(now.val) } } }
     }
     vm.now = now
+    vm.heap.held.truncate(held)
 }
 
 /// An error was raised.
@@ -593,31 +600,39 @@ pub fn Vm.trace_raise(mut vm: Vm, e: u64) needs { Os } fails { Rb } {
     while i > 0 && vm.iseqs[vm.frames[i - 1].iseq.to_u64()].own { i = i - 1 }
     if i == 0 { return }
     let now = vm.now
+    let held = vm.heap.held.len()
+    vm.hold_on(now.val)
+    vm.hold_on(e)
     let fi = i - 1
     let me = vm.frames[fi].me
-    let n = vm.evals.tracing.going.len()
-    if n > 0 && vm.evals.tracing.going[n - 1].serial == vm.frames[fi].serial {
-        let g = vm.evals.tracing.going[n - 1]
-        let name: str = vm.syms[g.mid.to_u64()]
-        if (name == "raise" || name == "fail") && vm.methods[g.meth.to_u64()].owner == vm.c.kernel {
-            // `raise` makes the error and is done before the error is said to be raised.
-            let c = vm.class_of(e)
-            let id = vm.intern("exception")
-            let made = if g.made { vm.find(vm.class_of(cls_val(vm.real_class(e))), id, 0) } else { 0 }
-            let told = made != 0 && vm.is_builtin(made)
-            let of = cls_val(vm.real_class(e))
-            if told && vm.evals.tracing.wanted & EV_C_CALL != 0 { vm.fire(EV_C_CALL, fi, made, id, of, UNDEF)? }
-            vm.fire_both(fi, vm.find(c, vm.n.initialize, 0), vm.n.initialize, e, e)?
-            if told && vm.evals.tracing.wanted & EV_C_RETURN != 0 { vm.fire(EV_C_RETURN, fi, made, id, of, e)? }
-            vm.evals.tracing.going.truncate(n - 1)
-            if vm.evals.tracing.wanted & EV_C_RETURN != 0 { vm.fire(EV_C_RETURN, fi, g.meth, g.mid, g.me, NIL)? }
-            vm.fire_both(fi, vm.find(c, vm.n.backtrace, 0), vm.n.backtrace, e, NIL)?
+    let ok = try {
+        let n = vm.evals.tracing.going.len()
+        if n > 0 && vm.evals.tracing.going[n - 1].serial == vm.frames[fi].serial {
+            let g = vm.evals.tracing.going[n - 1]
+            let name: str = vm.syms[g.mid.to_u64()]
+            if (name == "raise" || name == "fail") && vm.methods[g.meth.to_u64()].owner == vm.c.kernel {
+                // `raise` makes the error and is done before the error is said to be raised.
+                let c = vm.class_of(e)
+                let id = vm.intern("exception")
+                let made = if g.made { vm.find(vm.class_of(cls_val(vm.real_class(e))), id, 0) } else { 0 }
+                let told = made != 0 && vm.is_builtin(made)
+                let of = cls_val(vm.real_class(e))
+                if told && vm.evals.tracing.wanted & EV_C_CALL != 0 { vm.fire(EV_C_CALL, fi, made, id, of, UNDEF)? }
+                vm.fire_both(fi, vm.find(c, vm.n.initialize, 0), vm.n.initialize, e, e)?
+                if told && vm.evals.tracing.wanted & EV_C_RETURN != 0 { vm.fire(EV_C_RETURN, fi, made, id, of, e)? }
+                vm.evals.tracing.going.truncate(n - 1)
+                if vm.evals.tracing.wanted & EV_C_RETURN != 0 { vm.fire(EV_C_RETURN, fi, g.meth, g.mid, g.me, NIL)? }
+                vm.fire_both(fi, vm.find(c, vm.n.backtrace, 0), vm.n.backtrace, e, NIL)?
+            }
         }
-    }
-    // The built-in method it is raised in, or the program's own.
-    let inside = if i < vm.frames.len() { vm.frames[i].meth } else { vm.native }
-    let quiet = inside == 0 || is_own_name(vm.syms[vm.methods[inside.to_u64()].name.to_u64()]) || vm.syms[vm.methods[inside.to_u64()].name.to_u64()] == "raise"
-    vm.fire(EV_RAISE, fi, if quiet { vm.frames[fi].meth } else { inside }, 0, me, e)?
+        // The built-in method it is raised in, or the program's own.
+        let inside = if i < vm.frames.len() { vm.frames[i].meth } else { vm.native }
+        let quiet = inside == 0 || is_own_name(vm.syms[vm.methods[inside.to_u64()].name.to_u64()]) || vm.syms[vm.methods[inside.to_u64()].name.to_u64()] == "raise"
+        vm.fire(EV_RAISE, fi, if quiet { vm.frames[fi].meth } else { inside }, 0, me, e)?
+        true
+    } catch { Rb { .. } => false }
+    vm.heap.held.truncate(held)
+    if !ok { fail Rb { n: 0 } }
     vm.now = now
 }
 

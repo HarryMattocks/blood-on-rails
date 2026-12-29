@@ -86,7 +86,7 @@ class RubyVM::InstructionSequence
     def of(body)
       return body if RubyVM::InstructionSequence === body
 
-      code = RubyVM::FrozenCore.__iseq_of(body) and __at(code)
+      obj = RubyVM::FrozenCore.__iseq_of(body) and __intern(obj)
     end
 
     def disasm(body) = of(body)&.disasm
@@ -102,8 +102,8 @@ class RubyVM::InstructionSequence
         if cached && cached[1] == binary
           return cached[0]
         else
-          code = RubyVM::FrozenCore.__iseq_load(binary)
-          made = __at(code)
+          made = __intern(RubyVM::FrozenCore.__iseq_load(binary))
+          code = made.__code
           if RubyVM::FrozenCore.__iseq_part(binary, false)
             made.instance_variable_set(:@__binary, binary)
             __loaded[RubyVM::FrozenCore.__iseq_home(code)[0]] = made
@@ -113,8 +113,8 @@ class RubyVM::InstructionSequence
           return made
         end
       end
-      code = RubyVM::FrozenCore.__iseq_load(binary)
-      made = __at(code)
+      made = __intern(RubyVM::FrozenCore.__iseq_load(binary))
+      code = made.__code
       if RubyVM::FrozenCore.__iseq_part(binary, false)
         made.instance_variable_set(:@__binary, binary)
         __loaded[RubyVM::FrozenCore.__iseq_home(code)[0]] = made
@@ -147,7 +147,14 @@ class RubyVM::InstructionSequence
     end
 
     def __make(source, file, path, line, label, options)
-      __at(RubyVM::FrozenCore.__iseq_compile(source, file, path, line, label, __bits(options), options[:frozen_string_literal]))
+      __intern(RubyVM::FrozenCore.__iseq_compile(source, file, path, line, label, __bits(options), options[:frozen_string_literal]))
+    end
+
+    # Deduplicate an already-rooted InstructionSequence object by its @__code.
+    def __intern(obj, parent = nil)
+      code = obj.__code
+      @__made ||= ObjectSpace::WeakMap.new
+      @__made[code] ||= obj.tap { |made| made.instance_variable_set(:@__parent, parent) if parent }
     end
 
     # The object for some code, by its number: always the same one while it is around.
