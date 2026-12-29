@@ -43,7 +43,7 @@ pub struct Rt {
     binds: Vec<Bind>,
     rels: Vec<Rel>,
     failed: Vec<Failed>,
-    db: u64, stmts: Map<str, u64>, in_tx: bool, wrote: bool, preload: Vec<(u32, S)>, typed: Vec<(u64, S, S)>,
+    db: u64, stmts: Map<str, u64>, in_tx: bool, wrote: bool, pg: bool, preload: Vec<(u32, S)>, typed: Vec<(u64, S, S)>,
     // the request
     method: str, path: str, base: str, format: S, format_given: bool,
     agent: str, origin: Option<str>, token: Option<str>, none_match: Option<str>, req_id: Option<str>,
@@ -61,7 +61,7 @@ pub fn Rt.new(db: u64) -> Rt {
     let nil = S { v: 0 }
     Rt {
         text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "",
-        params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, preload: [], typed: [], signed_key: [], cookie_header: "", query: "",
+        params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, pg: false, preload: [], typed: [], signed_key: [], cookie_header: "", query: "",
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], started: 0, now: 0, sid: "", csrf: "", live: false, more: [], flash: [], flash_next: [], flash_read: false,
         status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0,
@@ -609,7 +609,7 @@ pub fn Rt.rel_open(mut r: Rt, of: u32, head: S) -> u64 needs { Sqlite } fails { 
     let st = r.sql(r.done(at))?
     r.text.truncate(at)
     for i in 0..q.count.to_u64() { r.bind(st, (i + 1).to_i32(), r.binds[q.from.to_u64() + i]) }
-    if q.limit >= 0 || q.offset > 0 { r.bind(st, (q.count + 1).to_i32(), .Int(q.limit))
+    if q.limit >= 0 || q.offset > 0 { r.bind(st, (q.count + 1).to_i32(), if q.limit < 0 && r.pg { .Null } else { .Int(q.limit) })
         r.bind(st, (q.count + 2).to_i32(), .Int(q.offset)) }
     st
 }

@@ -3,6 +3,9 @@ module Bor
   class Compiler
     def setup = @ivars = {}
 
+    def pg? = @app.adapter == :pg
+    def is = pg? ? "IS NOT DISTINCT FROM" : "IS"
+    def is_not = pg? ? "IS DISTINCT FROM" : "IS NOT"
     def pool(c) = "cx.r_#{c.gsub("::", "_").underscore}"
     def flat(c) = c.gsub("::", "_")
     def rec(v) = "#{pool(v.type[1])}[#{v.code}.to_u64()]"
@@ -178,7 +181,7 @@ module Bor
             out << "if !(#{test}) { #{say["is not included in the list"]} }"
           when "UniquenessValidator"
             raise Unsupported.new("uniqueness with options", c) unless o.except(:case_sensitive).empty?
-            out << "{ let st = cx.rt.sql(#{text("SELECT 1 FROM \"#{@app.table(c)}\" WHERE \"#{a}\" IS ? AND \"id\" IS NOT ? LIMIT 1")})?" << "let b1 = #{BINDS[k.type] % at}" << "cx.rt.bind(st, 1, b1)" <<
+            out << "{ let st = cx.rt.sql(#{text("SELECT 1 FROM \"#{@app.table(c)}\" WHERE \"#{a}\" #{is} ? AND \"id\" #{is_not} ? LIMIT 1")})?" << "let b1 = #{BINDS[k.type] % at}" << "cx.rt.bind(st, 1, b1)" <<
               "cx.rt.bind(st, 2, rt.int_bind(#{pool(c)}[me.to_u64()].c_id))" << "let there = cx.rt.step(st)?" << "rt.Sqlite.reset(st)" << "if there { #{say["has already been taken"]} } }"
           else raise Unsupported.new("validates with #{kind}", c) end
         end
@@ -209,9 +212,9 @@ module Bor
       own.each { |k| out << "if mask & #{1 << idx[k.name]} != 0 { let b = #{BINDS[k.type] % "#{at}.c_#{k.name}"}" << "cx.rt.bind(st, i, b)" << "i += 1 }" }
       out << "cx.rt.bind(st, i, rt.int_bind(#{at}.c_id))" << "cx.rt.run(st)? }" << "} else {"
       %w[created_at updated_at].select(&stamp).each { |n| out << "if #{at}.c_#{n} is .None { #{at}.c_#{n} = .Some(cx.rt.now) }" }
-      out << "let st = cx.rt.sql(#{text("INSERT INTO \"#{t}\" (#{own.map { "\"#{_1.name}\"" }.join(", ")}) VALUES (#{own.map { "?" }.join(", ")})")})?"
+      out << "let st = cx.rt.sql(#{text("INSERT INTO \"#{t}\" (#{own.map { "\"#{_1.name}\"" }.join(", ")}) VALUES (#{own.map { "?" }.join(", ")}) RETURNING \"id\"")})?"
       own.each_with_index { |k, i| out << "{ let b = #{BINDS[k.type] % "#{at}.c_#{k.name}"}" << "cx.rt.bind(st, #{i + 1}, b) }" }
-      out << "cx.rt.run(st)?" << "#{at}.c_id = .Some(rt.Sqlite.last_id(cx.rt.db))" << "#{at}.saved = true" << "}" << "#{at}.mask = 0"
+      out << "let _ = cx.rt.step(st)?" << "#{at}.c_id = .Some(rt.Sqlite.col_int(st, 0))" << "rt.Sqlite.reset(st)" << "#{at}.saved = true" << "}" << "#{at}.mask = 0"
       out.concat(inside(c, name) { |x| model_callbacks(c, :save, :after, x) })
       out << "true" << "}"
     end
@@ -407,7 +410,7 @@ module Bor
         v = for_column(c, col, v, n)
         if v.type == :str && set_fails(c, col) == "?" then v = hold("tidy_#{model_fn(c, :set, col.name)}(mut cx, #{v.code})?", :str) end
         next hold("cx.rt.rel_where(#{q.code}, #{text("\"#{@app.table(c)}\".\"#{k}\" IS NULL")}, [])", me.type) if v.type == :nil
-        hold("cx.rt.rel_where(#{q.code}, #{text("\"#{@app.table(c)}\".\"#{k}\" #{opt?(v.type) ? "IS" : "="} ?")}, [#{bind(v)}])", me.type)
+        hold("cx.rt.rel_where(#{q.code}, #{text("\"#{@app.table(c)}\".\"#{k}\" #{opt?(v.type) ? is : "="} ?")}, [#{bind(v)}])", me.type)
       end
     end
     # A scope's block, or a class method of the model, run on this query.
@@ -452,7 +455,7 @@ module Bor
         end
       end
       if (r = @app.reflection(c, name)) && args.empty?
-        nope("the association #{name}", n) if r.polymorphic? || r.through_reflection? || r.type || !r.klass.primary_key
+        nope("the association #{name}", n) if r.polymorphic? || r.through_reflection? || r.type || r.options[:primary_key]
         to = r.klass.name
         if r.macro == :belongs_to
           f = "get_#{flat(c)}_#{name}"

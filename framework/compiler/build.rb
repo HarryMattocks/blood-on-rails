@@ -31,7 +31,10 @@ module Bor
     def write(dir)
       FileUtils.mkdir_p(dir)
       FileUtils.cp(Dir["#{ROOT}/runtime/*.{blood,c}"], dir)
-      File.write("#{dir}/package.blood", format(File.read("#{ROOT}/runtime/package.blood.in"), url: "https://github.com/HarryMattocks/blood-engine", rev: ENV.fetch("BOR_REV") { File.read("#{ROOT}/../ENGINE").strip }))
+      # One of the two database layers; both have the same calls.
+      FileUtils.mv("#{dir}/db_pg.c", "#{dir}/db.c") if @app.adapter == :pg
+      FileUtils.rm_f("#{dir}/db_pg.c")
+      File.write("#{dir}/package.blood", format(File.read("#{ROOT}/runtime/package.blood.in"), db: @app.adapter == :pg ? "pq" : "sqlite3", url: "https://github.com/HarryMattocks/blood-engine", rev: ENV.fetch("BOR_REV") { File.read("#{ROOT}/../ENGINE").strip }))
       File.write("#{dir}/app.blood", source)
     end
   end
@@ -63,7 +66,7 @@ module Bor
       end
       out << "fail cx.rt.raise(.NotFound, \"no route\")" << "}"
       hdr = "x-frame-options: SAMEORIGIN\r\nx-xss-protection: 0\r\nx-content-type-options: nosniff\r\nx-permitted-cross-domain-policies: none\r\nreferrer-policy: strict-origin-when-cross-origin\r\n"
-      out << MAIN.sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
+      out << MAIN.sub("%PG%", pg?.to_s).sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
       indent(out.join("\n"))
     end
     # Easier to read when something has to be looked up.
@@ -165,10 +168,11 @@ module Bor
       provide { std.sys.Host, std.tasks.PoolTasks, rt.Sqlite } {
       let port = std.num.parse_i64(std.sys.Env.var("PORT") ?? "3000") ?? return fatal("PORT is not a number")
       let .Some(hex) = std.sys.Env.var("BOR_COOKIE_KEY") else { return fatal("BOR_COOKIE_KEY is not set") }
-      let path = std.sys.Env.var("DATABASE_PATH") ?? "storage/production.sqlite3"
+      let path = std.sys.Env.var("DATABASE_PATH") ?? std.sys.Env.var("DATABASE_URL") ?? "storage/production.sqlite3"
       let db = rt.Sqlite.open(path)
       if db == 0 { return fatal("cannot open the database $path") }
       let r = rt.Rt.new(db)
+      r.pg = %PG%
       if std.sys.Env.var("BOR_SIGNED_KEY") is .Some(k) { r.signed_key = std.enc.hex_decode_vec(k) ?? return fatal("BOR_SIGNED_KEY is not hex") }
       r.text.push_str(%BLOB%)
       r.keep = r.text.len()

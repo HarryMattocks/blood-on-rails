@@ -38,6 +38,7 @@ module Bor
     def path(*p) = File.join(@dir, *p)
     def rel(f) = f.to_s.delete_prefix(@dir + "/")
     def config = Rails.application.config
+    def adapter = ActiveRecord::Base.connection_db_config.adapter.to_s.then { |a| a.start_with?("sqlite") ? :sqlite : a.match?(/postg/) ? :pg : raise(Unsupported.new("the database #{a}")) }
     def https? = !!(config.assume_ssl || config.force_ssl)
     def hsts? = !!config.force_ssl
     def session_name = Rails.application.config.session_options[:key].to_s

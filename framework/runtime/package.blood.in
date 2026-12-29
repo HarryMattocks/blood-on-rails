@@ -3,7 +3,7 @@ Package {
     entry: "app.main"
     ffi: Ffi {
         symbols: ["bor_db_*"]
-        common: Link { c_sources: ["db.c"], c_flags: ["-O2"], libs: ["sqlite3"] }
+        common: Link { c_sources: ["db.c"], c_flags: ["-O2"], libs: ["%{db}"] }
     }
     deps: [
         Dep { name: "http", source: .Git { url: "%{url}", rev: "%{rev}", path: "pkg/http" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
