@@ -1,4 +1,38 @@
-# Deploying a Rails app on the engine
+# Deploying a Rails app
+
+## With Ruby behind the compiled routes
+
+This is the default. Ruby stays installed and serves what is not compiled.
+
+You need, where the app is built: clang, git, Blood 0.0.25 at `~/.blood/bin/blood`, the headers of the database the app uses
+(`libsqlite3-dev` or `libpq-dev`) and `zlib1g-dev`. Where it runs: the libraries themselves, which a Rails image has already.
+
+```sh
+git clone https://github.com/HarryMattocks/blood-on-rails
+sh blood-on-rails/framework/package.sh /opt/bor     # bor, the front server and the route compiler; under a minute
+export PATH="/opt/bor/bin:$PATH"
+
+cd shop
+bin/rails assets:precompile     # first: compiled pages name the assets as they are now
+bor build                       # writes .bor/front; again after every change to the app
+bor server -p 3000              # Rails listens on 3001, on this machine only
+```
+
+- **Settings.** `bor server` reads what the app reads. The compiled routes need the app's secret, from `SECRET_KEY_BASE` or
+  from the credentials with `RAILS_MASTER_KEY` or `config/master.key`, and the database, from `DATABASE_URL`, or for SQLite
+  `DATABASE_PATH` (`storage/production.sqlite3` if neither is set). Without them, Rails answers every request.
+- **HTTPS.** Neither Thruster's certificates nor HTTP/2 are here: put a proxy in front that ends HTTPS.
+- **An existing `CMD ["./bin/thrust", "./bin/rails", "server"]`** becomes `CMD ["bor", "thrust", "./bin/rails", "server"]`:
+  the same settings, our front in Thruster's place.
+- **In a Docker image**, run `bor build --slim` in the build stage after `assets:precompile`, and copy `/opt/bor` into the final
+  image. These steps were run on a clean Debian 13 with Ruby 3.3.14, as the official image has it, but not yet through
+  `docker build`.
+- **To go back**, start Rails as before. Nothing in the app has changed.
+
+## With no Ruby: the Blood engine
+
+`bor build --engine`, then `bor server --engine`. This needs the engine, which is made once per machine or image, below.
+In an image from it, `ruby` is the engine for whoever calls it, and `./bin/thrust ./bin/rails server` needs no change.
 
 The app does not change. Its Dockerfile changes in two places.
 
@@ -13,7 +47,7 @@ and in the build stage, right after the gems are installed:
  RUN bundle install && ...
 +
 +# Compile the C gems for Blood
-+RUN bor build --slim
++RUN bor build --engine --slim
 ```
 
 Everything else in the file Rails generates stays: `assets:precompile`, the entrypoint, `bin/thrust`, `bin/rails server`, `bin/jobs`.
@@ -26,7 +60,7 @@ server in Thruster's place, and `bin/rails server` on the engine behind it.
 
 - The base image is the official Ruby image with the engine in `/opt/bor` beside CRuby. The versions of Ruby must match: 3.3.14 for now.
 - Until `bor build` has run, `ruby` is CRuby, so `bundle install` works as it always did.
-- `bor build` compiles the C gems named in `Gemfile.lock` against the engine's own headers, into `.bor/ext`. For gems that come compiled
+- `bor build --engine` compiles the C gems named in `Gemfile.lock` against the engine's own headers, into `.bor/ext`. For gems that come compiled
   (nokogiri, sqlite3, ffi), it fetches the source of the same version. It asks only the gem source that
   `Gemfile.lock` names for that gem, compares the file with the lockfile's checksum when there is one for the source gem, and
   fails if that source does not have it; it lists the gems it fetched without a checksum to compare with. It takes a few minutes, and Docker keeps the result until `Gemfile.lock` changes.
@@ -189,9 +223,9 @@ With a folder made by `package.sh` (here `/opt/bor`) and CRuby 3.3.14 as the `ru
 
 ```sh
 export PATH="/opt/bor/bin:$PATH"   # bor only; `ruby` stays CRuby outside of bor
-bor build          # after bundle install, once per Gemfile.lock; with Blood installed, the routes too
+bor build --engine   # after bundle install, once per Gemfile.lock; with Blood installed, the routes too
 bor check          # which routes compile
-bor server         # the front, the compiled routes, and rails server on the engine
+bor server --engine  # the front, the compiled routes, and rails server on the engine
 bor rails console
 ```
 

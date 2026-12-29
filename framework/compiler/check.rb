@@ -11,12 +11,12 @@ module Bor
       build.source
       done, left = build.table.map(&:first), build.skipped
       total = done.size + left.size
-      puts "#{done.size} of #{total} routes compile to Blood. The engine answers the other #{left.size}."
+      puts "#{done.size} of #{total} routes compile to Blood. Ruby answers the other #{left.size}."
       if @all
         done.each { puts "  compiled  #{_1}  #{_1.controller}##{_1.action}" }
         left.each { |r, e| puts "  engine    #{r}  #{r.controller}##{r.action}: #{e.message} (#{e.at})" }
       elsif left.any?
-        puts "What keeps them with the engine, most frequent first:"
+        puts "What keeps them there, most frequent first:"
         left.group_by { |_, e| [e.message.gsub(/\s+/, " "), e.at] }.sort_by { |_, rs| -rs.size }.each do |(why, at), rs|
           puts "#{rs.size.to_s.rjust(5)}  #{why}  (#{at})  for instance #{rs[0][0]}"
         end

@@ -71,6 +71,9 @@ mark { background: var(--vein); color: var(--black); font-weight: 600; padding: 
 .bench .bar { width: 48%; padding-inline: 1.5rem }
 .bar span { display: block; height: 13px; background: repeating-linear-gradient(135deg, var(--vein) 0 4px, #c81e36 4px 5px) }
 .bar .r { background: var(--bone); height: 5px; margin-top: 3px }
+.sub { font-size: 1rem; font-weight: 600; color: #fff; margin-top: 3rem }
+.after { color: var(--dim); margin: .4rem 0 1rem; max-width: 46rem }
+.two { max-width: 34rem }
 .x { color: var(--vein); white-space: nowrap }
 .note { color: var(--dim); font-size: .9375rem; margin-top: 1.5rem; max-width: 46rem }
 .small { display: none !important }

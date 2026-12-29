@@ -10,7 +10,7 @@ if [ -z "$BOR_EXT" ]; then
 fi
 export BOR_HOME="$home" BOR_SELF="$self"
 # bin/thrust, which Rails puts in front of its server: the same settings, but our front and no second program.
-case ${1##*/} in thrust) if [ -f "$1" ] && [ -x "$home/front" ] && grep -q 'Gem.bin_path("thruster"' "$1" 2> /dev/null; then shift; exec "${self%/ruby}/bor" thrust "$@"; fi ;; esac
+case ${1##*/} in thrust) if [ -f "$1" ] && [ -x "$home/front" ] && grep -q 'Gem.bin_path("thruster"' "$1" 2> /dev/null; then shift; export BOR_ENGINE=blood; exec "${self%/ruby}/bor" thrust "$@"; fi ;; esac
 # The name it was called by, for what it says: a shell script is not told whether the caller wrote the path.
 name=$self; case ":$PATH:" in *":${0%/*}:"*) name=ruby ;; esac
 exec "$home/rb" "$home/ruby.img" "$name" "$@"

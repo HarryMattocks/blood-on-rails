@@ -1,8 +1,9 @@
 #!/bin/sh
-# Adds the front server and the route compiler to a folder made by engine/package.sh: package.sh DIR.
+# Puts `bor`, the front server and the route compiler in a folder that can be moved: package.sh DIR.
+# That is all an app needs whose other routes run on Ruby. For the Blood engine too, make DIR with engine/package.sh first.
 # DIR/front is the front with no compiled route; DIR/framework is what `bor build` compiles an app's routes with.
 cd "$(dirname "$0")" || exit 1
-dir=${1:?a folder made by engine/package.sh}; dir=$(cd "$dir" && pwd) || exit 1
+dir=${1:?a folder}; mkdir -p "$dir/bin" && cp ../engine/bin/bor "$dir/bin/bor" || exit 1; dir=$(cd "$dir" && pwd) || exit 1
 blood=${BLOOD:-$(command -v blood || echo "$HOME/.blood/bin/blood")}
 rev=${BOR_REV:-$(cat ../ENGINE)}
 rm -rf "$dir/framework" && mkdir -p "$dir/framework" && cp -r compiler runtime "$dir/framework/" && echo "$rev" > "$dir/framework/ENGINE" || exit 1

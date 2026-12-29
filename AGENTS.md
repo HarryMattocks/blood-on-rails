@@ -1,33 +1,30 @@
 # Agents
 
-This repository is the compiler and server behind `bor`. Apps made with it are ordinary Rails apps and need no knowledge of this code.
+This repository is Blood on Rails: a compiler for Rails apps, the server that puts compiled routes in front of Rails, and a Ruby engine that can stand in for Ruby. Apps are ordinary Rails apps and need no knowledge of this code.
 
-**The rule:** a native answer is identical to Rails', or Rails gives the answer. When unsure, raise `Unsupported` at build time or `bor.Punt` at run time.
+**The rule:** a compiled answer is identical to Rails', or Rails gives the answer. When unsure, raise `Unsupported` while compiling, or `cx.rt.elsewhere("why")` while serving.
 
 | To change | Read |
 |---|---|
-| What compiles | `lib/bor/compiler.rb`, `lib/bor/model.rb` |
-| What stops a whole app | `App#blockers` in `lib/bor/app.rb` |
-| The generated server | `lib/bor/builder.rb`, `runtime/bor.blood` |
-| WebSockets | `runtime/tunnel.blood` |
-| How answers are compared | `lib/bor/verify.rb` |
+| What compiles | `framework/compiler`: `core.rb` (Ruby), `models.rb` (Active Record), `web.rb` (controllers, views) |
+| What compiled code calls | `framework/runtime` |
+| The server in front | `framework/runtime/front.blood` |
+| How Ruby runs | `engine/README.md`, `docs/TRANSLATOR.md` |
+| C extensions | `docs/C-EXTENSIONS.md` |
 | Blood itself | `ENGINE` pins a commit of the `blood-engine` fork |
 
-Background: `docs/HOW_IT_WORKS.md`. What to do next: `docs/ROADMAP.md`. Device shells: `docs/PROTOCOL.md`.
+Background: `docs/HOW_IT_WORKS.md`. What to do next: `docs/ROADMAP.md`.
 
 ## Check your work
 
-```sh
-ruby test/unit_test.rb
-cd some_app && RAILS_ENV=production LOCAL=1 bin/bor verify --dev   # must end with "0 different"
-ruby test/websocket_test.rb PORT                                   # against a running bor server
-```
+- Compiler: build an app in `framework/test/apps`, serve it beside Rails on a copy of the same database, and run `framework/test/compare.py RAILS_PORT BLOOD_PORT framework/test/club.asks`. It must end with `0 different`.
+- Engine: `cd engine && ./dev.sh build` compares every test with CRuby; `./spec.sh FOLDER` runs ruby/spec.
 
 ## Do not
 
-- Edit `tmp/bor` in an app. It is generated.
-- Write keys or tokens into generated code. They are passed in the environment.
-- Report a speed without the command, the machine and two runs.
+- Let a compiled page skip a check the app makes. `App#guarded` decides; add to its list only what you have read.
+- Write keys or tokens into generated code. They come from the environment.
+- Report a speed without the command, the machine, and what else was running.
 
 ## Publish the site
 

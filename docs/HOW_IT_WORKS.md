@@ -1,40 +1,42 @@
 # How it works
 
 ```
-browser ──► Blood server ──► native route: SQL, HTML, reply
-                 │
-                 ├─ anything it cannot reproduce exactly ──► Rails (private port)
-                 └─ WebSocket ──► relay, byte for byte ─────► Rails (Action Cable)
+browser ──► front ──► compiled route ──► database
+              │
+              └─ everything else ──► Rails, on Ruby with YJIT ──► database
 ```
 
-## Build
+The front and the compiled routes are one Blood program. It shares the database, the session cookie and the app's keys with Rails, which listens on this machine only. `bor server --engine` runs Rails on our own Ruby engine instead.
 
-| Step | Where | What happens |
+## The compiler
+
+`framework/compiler`, written in Ruby and run at build time.
+
+| Step | File | What happens |
 |---|---|---|
-| Boot | `lib/bor/app.rb` | Starts the real app. Gems and metaprogramming run, so the compiler reads finished classes, routes, callbacks and validators. `blockers` lists what keeps the whole app on Rails. |
-| Read models | `lib/bor/model.rb` | Columns, associations, validations and the SQL ActiveRecord really sends. |
-| Compile | `lib/bor/compiler.rb` | One route becomes one Blood function: callbacks, action, template and layout. Ruby is parsed by Prism, ERB by Rails' own compiler. |
-| Probe | `lib/bor/probe.rb` | Calls real helpers with marker values, then turns the markers into holes for run-time values. |
-| Write | `lib/bor/builder.rb` | Writes the Blood package to `tmp/bor`. A route that Blood refuses goes back to Rails. |
+| Ask | `app.rb` | Starts the app once and asks Rails for its finished routes, callbacks, validations, associations, enums and constants. Concerns, macros and gems have had their say by then. Columns come from `db/schema.rb`, so a build needs no database. |
+| Compile | `core.rb` | Reads the methods with Prism and works out every type, going over the program until nothing changes. A method is compiled once for each set of argument types. Blocks are written out where they are called. |
+| Rails | `models.rb`, `web.rb` | Queries, saving, controllers, helpers, forms and templates. The parts of a page that never change become plain text. |
+| Write | `build.rb` | One Blood program. A route that cannot be compiled is left out, with its reason. |
 
-An error inside the compiler costs one route, never the build.
+The compiler never guesses. What it does not know stops that route, with the file and the line.
 
-## Run
+## Memory
 
-`lib/bor/server.rb` starts the native servers and one Puma behind them. They share the database, the session cookie and the app's keys. Keys are passed at start and never written into the binary.
+Every Ruby value in compiled code is a small number. What it stands for, such as a record, a list or a text, lives in memory that belongs to the request, and that memory is cut back to where it was when the answer is sent. So there is no garbage collector and no counting, and Ruby's rule that two names can mean one object holds by itself. It is also why nothing asks you about ownership.
 
-- **Hand-over.** Native code raises `bor.Punt` when it meets something it does not reproduce exactly. The request then goes to Rails as if Blood had never seen it. After a write it never replays: it answers 500.
-- **Host and headers.** Blood's HTTP client writes its own `Host`, so the original travels as `x-bor-host` and `lib/bor/behind.rb` puts it back. Any `x-bor-*` header from outside is dropped.
-- **WebSockets.** `runtime/tunnel.blood` joins the browser's connection to one with Rails. Rails accepts or refuses it. One task runs every tunnel, and a slow reader pauses its writer at 256 KB.
+## Handing over
 
-## Action Cable and AnyCable
+The front gives a request to Rails when no compiled route matches, or when compiled code meets something it does not do exactly as Rails does: unusual HTML in `simple_format`, a Turbo Frame, an error the app handles with `rescue_from`. This only happens before anything has been written. A request is never run twice after a write.
 
-In-process Action Cable works through the relay. With AnyCable, browsers connect to the AnyCable server instead, so nothing passes through `bor`. Broadcasts come from Rails in both cases.
-
-## Proof
-
-`bor verify` copies the database twice, sends the same requests to Rails and to the compiled app, and compares status, headers, body and tables. It exits 1 on any difference.
+An app's own middleware, `config.hosts` and security policies may guard its pages. A compiled page would go round them, so for such an app no page is compiled.
 
 ## The engine
 
-The server uses [our fork of Blood](https://github.com/HarryMattocks/blood-engine), pinned by commit in `ENGINE`. To work on the fork, set `BOR_ENGINE=file:///path/to/blood-engine`.
+`engine/` runs Rails apps as they are, in place of CRuby 3.3, for a server with no Ruby on it. It has its own compiler from Ruby source to Ruby's bytecode, an interpreter, a collector and Ruby's C interface, so gems written in C are compiled against it unchanged. [TRANSLATOR.md](TRANSLATOR.md) describes it. It passes all 31,443 examples of [ruby/spec](https://github.com/ruby/spec) for Ruby 3.3.
+
+We also compiled ordinary Ruby ahead of time inside the engine. Small loops became much faster, whole pages slower, so it is not used: [COMPILED-LANE.md](COMPILED-LANE.md) has the measurements. The speed of compiled routes comes from knowing the types, not from skipping an interpreter.
+
+## Proof
+
+`framework/test/compare.py` sends the same requests to Rails and to the compiled app, each with its own copy of the database, and compares status, headers and body: pages, forms, wrong tokens, bad input, signed in and signed out. Times, tokens and ids are the only differences allowed. The club site gives 124 answers of 124, and 132 of 132 when `bor server` answers, with Rails behind it and people signing in and out.

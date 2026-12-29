@@ -1,41 +1,38 @@
 # Roadmap
 
-**Goal: any Rails app runs on Blood, with the same answers as Rails.**
+**Goal: every Rails app works, as much of it as we can prove correct is compiled, and in the end nothing is left for Ruby.**
 
-There are two measures, and they are kept apart:
+Two measures, kept apart:
 
-- **Runs**: the app works through `bor server`, whichever side answers. The target is every app.
-- **Native**: the share of requests Blood answers itself. The target is as close to all of them as we can prove correct.
-
-The yardstick is a large existing Rails app on Postgres, with stored sessions, its own middleware and error handlers. Today **none** of its routes compile.
+- **Runs:** the app works, whoever answers. This is where we are.
+- **Compiled:** the share of requests answered by native code.
 
 ## Runs
 
 | | State |
 |---|---|
-| WebSockets, Action Cable | Works |
-| Default Rails 8 apps on SQLite | Works |
-| An app where nothing compiles yet | Not started: `bor` refuses to serve it |
-| Visitor's IP address | Rails sees 127.0.0.1 unless a proxy in front sets `X-Forwarded-For` |
+| Rails 8 apps, SQLite and PostgreSQL, C gems, jobs, WebSockets | Works |
+| Two large private apps (55,000 and 158,000 lines of Ruby) | Work: 9,377 tests of their own and every page we compared give the same results as on CRuby |
+| Ruby 3.4 and 4.0 | Not tested with the compiler. The Blood engine is Ruby 3.3 |
+| arm64, macOS | Not tested |
 
-## Native, in the order that app needs it
+## Compiled, in this order
 
-1. Postgres, through Blood's own driver
-2. Sessions stored in the database, and session options
-3. Rack middleware: run it natively when it is simple, or prove it does nothing for this request
-4. `rescue_from`, `rescue`, `around_action`
-5. Route constraints, defaults and engines
-6. Session and cookie writes, sign-in and sign-out
-7. JSON and Jbuilder
-8. Model callbacks, transactions, the remaining validations
-9. Turbo Streams and broadcasts, including to AnyCable
-10. Rails.cache, jobs, mail
-11. Uploads and Active Storage
+1. An app's own middleware: compile what is simple, prove the rest does nothing for a request. Until then no page of such an app is compiled, and most large apps are such an app
+2. `config.hosts`, content security and permissions policies
+3. `rescue` and `rescue_from`
+4. Optional parts, patterns and fixed values in routes; engines
+5. `rate_limit`, `Rails.cache` and fragment caches
+6. Translations and time zones
+7. Polymorphic and `through` associations, joins, decimal, date and JSON columns
+8. Turbo Frames and Streams
+9. Sign-in, cookies that are written, mail and jobs
+10. Values of more than one type, so that code whose types cannot be found is slower, not refused
 
 ## Limits we do not expect to remove
 
-Some code has no source to compile: gems written in C, `eval` of text that arrives at run time, and code that rewrites classes while serving. Those paths stay on Ruby. `bor routes` names them.
+Text that becomes code while serving, and classes rewritten while serving, stay with Ruby or the engine.
 
 ## Devices
 
-`hosts/` holds native shells for web, Linux, Windows and Apple devices. Rails apps do not run in them yet.
+`hosts/` holds native shells for web, Linux, Windows and Apple devices, which speak [PROTOCOL.md](PROTOCOL.md). Rails apps do not run in them yet.
