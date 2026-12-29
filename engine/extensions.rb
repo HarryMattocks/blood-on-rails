@@ -39,6 +39,8 @@ class Extensions
 
     def known?(name) = @remotes.key?(name)
 
+    def remotes(name) = @remotes[name] || []
+
     # The file, or nil and the reason.
     def fetch(name, version, into)
       full = "#{name}-#{version}"
@@ -82,6 +84,7 @@ class Extensions
     @failed = []
     @jobs = Queue.new
     @sources = nil
+    @tools_from = []
   end
 
   def ruby(source, names)
@@ -134,6 +137,7 @@ class Extensions
     if @sources && @sources.unchecked.any?
       puts "fetched without a checksum in Gemfile.lock to check against: #{@sources.unchecked.join(" ")}"
     end
+    puts "installed for the build only, not named in Gemfile.lock: #{@tools_from.uniq.join("; ")}" if @tools_from.any?
     puts @failed.empty? ? "all built" : "failed: #{@failed.join(" ")}"
     exit @failed.empty?
   end
@@ -176,8 +180,17 @@ class Extensions
     from.runtime_dependencies.each do |need|
       next if Gem::Specification.any? { |have| have.name == need.name && need.requirement.satisfied_by?(have.version) }
 
-      system({ "GEM_PATH" => @tools }, RbConfig.ruby, "-S", "gem", "install", need.name, "-v", need.requirement.to_s, "--install-dir", @tools,
-        "--no-document", out: File::NULL, err: File::NULL) or puts "cannot install #{need}"
+      # A gem the build of this one needs and the program does not (mini_portile2): Gemfile.lock does not name it, so it
+      # comes from the source of the gem that needs it and from no other, and is said by name and version at the end.
+      from_here = @sources ? @sources.remotes(spec.name) : []
+      only = from_here.empty? ? [] : ["--clear-sources", *from_here.flat_map { |remote| ["--source", remote] }]
+      if system({ "GEM_PATH" => @tools }, RbConfig.ruby, "-S", "gem", "install", need.name, "-v", need.requirement.to_s, "--install-dir", @tools,
+        "--no-document", *only, out: File::NULL, err: File::NULL)
+        got = Dir["#{@tools}/gems/#{need.name}-[0-9]*"].map { |dir| File.basename(dir) }.max
+        @tools_from << "#{got || need.name} from #{from_here.empty? ? "the gem command's own sources" : from_here.join(", ")}"
+      else
+        puts "cannot install #{need}#{" from #{from_here.join(", ")}" unless from_here.empty?}"
+      end
     end
     from.extensions.each do |file|
       next unless file.end_with?("extconf.rb")
