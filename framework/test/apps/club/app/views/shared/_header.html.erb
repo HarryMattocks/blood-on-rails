@@ -1,6 +1,7 @@
 <header>
   <%= link_to "Club", root_path %>
   <small><%= house_line %></small>
+  <% if ApplicationHelper::MOTTO %><em><%= ApplicationHelper::MOTTO %></em><% end %>
   <% if current_user %>
     Signed in as <%= current_user.name %> <%= button_to "Sign out", session_path, method: :delete %>
   <% else %>

@@ -83,3 +83,5 @@ Rails.application.config.middleware.insert_before ActionDispatch::ShowExceptions
 Rails.application.config.middleware.insert_before ActionDispatch::Cookies, OwnCookies
 Rails.application.config.middleware.insert_before ActionDispatch::Cookies, Seen, "cookies"
 Rails.application.config.middleware.use Seen, "inside"
+# A house that wants to see more adds one more: the stack is then not the one the app was built with.
+Rails.application.config.middleware.use Seen, "extra" if ENV["CLUB_EXTRA"] == "1"

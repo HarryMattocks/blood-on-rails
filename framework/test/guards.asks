@@ -1,0 +1,116 @@
+# The club behind `bor server`, with a key at the door (CLUB_KEY) and the settings of a house that the build did not
+# know. Run by compare.py: every answer is compared with Rails', and for every request the log of the compiled routes
+# (BOR_LOG_FILE, written with BOR_LOG=1) is read to see who answered. What a guard stops must never be answered by
+# compiled code: `watch(..., "rails")` fails when it was.
+import os,time,socket
+KEY=os.environ.get("CLUB_KEY",""); LOG=os.environ.get("BOR_LOG_FILE"); EXPECT=os.environ.get("EXPECT","on"); wrong=0
+plain=C.ask
+def keyed(s,m,path,form=None,h={},json=None): return plain(s,m,path,form,dict({"X-Club-Key":KEY},**h),json)
+C.ask=keyed
+def served():
+    if not LOG: return []
+    return [l for l in open(LOG,errors="replace").read().split("\n") if re.match(r"^[A-Z]+ /\S* [1-9]\d* \d+us$",l)]
+def watch(name,f,want):
+    global wrong,diff
+    n=len(served()); r=go(name,f); time.sleep(0.03); new=served()[n:]
+    # With the compiled routes off, Rails answers everything. With no key at the door, the door stops nobody.
+    if EXPECT=="off": want="rails"
+    if want=="door": want="rails" if KEY else "compiled"
+    if (want=="rails" and new) or (want=="compiled" and not new):
+        wrong+=1; diff+=1; print("WRONG SERVER",name,"\n   wanted",want,"\n   compiled answers in the log:",new)
+    return r
+def get(p,**h): return lambda c:c.ask("GET",p,h={k.replace("_","-"):v for k,v in h.items()})
+def bare(p,**h): return lambda c:plain(c,"GET",p,h={k.replace("_","-"):v for k,v in h.items()})
+# A request written by hand, for what http.client will not send: a header twice, a name with an underscore.
+def raw(path,lines,method="GET"):
+    def f(c):
+        s=socket.create_connection(("127.0.0.1",c.p),timeout=20)
+        s.sendall((f"{method} {path} HTTP/1.1\r\nHost: blog.test\r\nX-Forwarded-Proto: https\r\nUser-Agent: {UA}\r\nAccept: text/html\r\nConnection: close\r\n"+"".join(l+"\r\n" for l in lines)+"\r\n").encode())
+        d=b""
+        while True:
+            x=s.recv(65536)
+            if not x: break
+            d+=x
+        head,_,body=d.partition(b"\r\n\r\n"); ls=head.decode("latin1").split("\r\n")
+        H=[(l.split(":",1)[0].lower(),l.split(":",1)[1].strip()) for l in ls[1:] if ":" in l]
+        if ("transfer-encoding","chunked") in H:
+            out=b""
+            while body:
+                n,_,body=body.partition(b"\r\n"); n=int(n,16)
+                if n==0: break
+                out+=body[:n]; body=body[n+2:]
+            body=out
+        return int(ls[0].split()[1]),[x for x in H if x[0]!="transfer-encoding"],body.decode("utf8","replace")
+    return f
+def form(c,page,action,extra):
+    c.ask("GET",page); d=dict(extra); d["authenticity_token"]=c.token(action); return c.ask("POST",action,d)
+
+# ---------- pages the door lets through are compiled, with the house's own settings ----------
+for p in ["/","/articles","/articles?page=2","/articles/1","/articles/2","/session/new","/articles/1/preview","/preferences"]: watch("in "+p,get(p),"compiled")
+watch("open without a key",bare("/session/new"),"compiled")
+watch("open without a key, other path",bare("/passwords/new"),"compiled")
+watch("a page that is not there",get("/articles/9999"),"compiled")
+watch("comment",lambda c:form(c,"/articles/2","/articles/2/comments",{"comment[author]":"Zoë","comment[body]":"Through the door"}),"compiled")
+watch("comment shown",get("/articles/2"),"compiled")
+
+# ---------- the door ----------
+watch("no key",bare("/articles"),"door")
+watch("no key, one article",bare("/articles/1"),"door")
+watch("wrong key",get("/articles",X_Club_Key="s3cret-kex"),"door")
+watch("key too long",get("/articles",X_Club_Key=KEY+"x"),"door")
+watch("key in other letters",get("/articles",X_Club_Key=KEY.upper()),"door")
+watch("empty key",get("/articles",X_Club_Key=""),"door")
+watch("key in the query only",bare("/articles?x_club_key="+KEY),"door")
+watch("key sent twice",raw("/articles",["X-Club-Key: "+KEY,"X-Club-Key: "+KEY]),"door")
+watch("key and a wrong one",raw("/articles",["X-Club-Key: "+KEY,"X-Club-Key: nope"]),"door")
+watch("a wrong one and the key",raw("/articles",["X-Club-Key: nope","X-Club-Key: "+KEY]),"door")
+watch("key under an underscore",raw("/articles",["X_Club_Key: "+KEY]),"door")
+watch("key both ways",raw("/articles",["X_Club_Key: nope","X-Club-Key: "+KEY]),"door")
+watch("no key, a form sent",lambda c:plain(c,"POST","/articles/2/comments",{"comment[author]":"A","comment[body]":"no key"}),"door")
+watch("no key, not there",bare("/articles/9999"),"door")
+watch("no key, path under an open one",bare("/session/new/x"),"door")
+watch("no key, open path in other letters",bare("/Session/new"),"door")
+
+# ---------- config.hosts ----------
+watch("the house's own name",get("/articles",Host="north.test"),"compiled")
+watch("a name under the club's",get("/articles",Host="reading.club.test"),"compiled")
+watch("with a port",get("/articles",Host="blog.test:8080"),"compiled")
+watch("in capitals",get("/articles",Host="BLOG.TEST"),"compiled")
+watch("the one with its port",get("/articles",Host="club.test:8443"),"compiled")
+watch("another host",get("/articles",Host="evil.test"),"rails")
+watch("another host, a form sent",lambda c:c.ask("POST","/articles/2/comments",{"comment[author]":"A","comment[body]":"other host"},h={"Host":"evil.test"}),"rails")
+watch("two names under the club's",get("/articles",Host="a.b.club.test"),"rails")
+watch("a name that only ends alike",get("/articles",Host="notblog.test"),"rails")
+watch("a name that only starts alike",get("/articles",Host="blog.test.evil.test"),"rails")
+watch("a port that is no number",get("/articles",Host="blog.test:x"),"rails")
+watch("forwarded for another host",get("/articles",X_Forwarded_Host="evil.test"),"rails")
+watch("forwarded, the last one counts",get("/articles",X_Forwarded_Host="blog.test, evil.test"),"rails")
+watch("another host and no key",bare("/articles",Host="evil.test"),"rails")
+watch("health, any host",bare("/up",Host="evil.test"),"rails")
+
+# ---------- what one middleware leaves for the others, and for the page ----------
+watch("a visitor",get("/articles/1",X_Visitor="  Ann "),"compiled")
+watch("a visitor Rails has to spell",get("/articles/1",X_Visitor="Zoë"),"rails")
+watch("an old browser",get("/articles",User_Agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.0.0 Safari/537.36"),"compiled")
+watch("the club's reader on that browser",get("/articles",User_Agent="ClubReader/2 AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.0.0 Safari/537.36"),"compiled")
+
+# ---------- an answer put in the place of the page's ----------
+watch("from the old site, not there",get("/articles/9999",X_Old_Site="1"),"rails")
+watch("from the old site, there",get("/articles/1",X_Old_Site="1"),"compiled")
+watch("not from the old site",get("/articles/9999",X_Old_Site="0"),"compiled")
+
+# ---------- no policy header on an answer that has not changed ----------
+def again(c):
+    a=c.ask("GET","/rules"); return c.ask("GET","/rules",h={"If-None-Match":dict(a[1]).get("etag","none")})
+watch("rules",get("/rules"),"compiled")
+r=watch("rules, not changed",again,"compiled")
+if r[1][0]!=304: diff+=1; print("rules, not changed: not a 304 but",r[1][0])
+
+# ---------- the whole visit, signed in, behind the door ----------
+src=open(os.path.join(os.path.dirname(sys.argv[3]),"club.asks")).read()
+a,b=src.split("for c in(A,B): c.jar=",1); exec(a)
+def login(email,pw): return lambda c:form(c,"/session/new","/session",{"email_address":email,"password":pw})
+go("wrong password",login("ada@example.com","no")); go("sign in",login(" ADA@example.com ","correct horse")); watch("home, signed in",get("/"),"compiled")
+exec(b.split("\n",1)[1])
+watch("no key, signed in",bare("/articles/new"),"door")
+if LOG: print(len(served()),"answers by compiled code;",wrong,"by the wrong server")

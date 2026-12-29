@@ -55,12 +55,14 @@ module Bor
 
     # A constant whose value may differ where the app is served is asked for at the start.
     def constant(x, n)
-      return super if x.is_a?(Module) || x.nil?
+      return super if x.is_a?(Module)
       name = n.slice.delete_prefix("::")
       owner = name.include?("::") ? @app.const(name.rpartition("::")[0], @fn.mod) : @fn.mod
       short = name.rpartition("::")[2]
-      return super unless @app.varies?(short, owner)
-      holder = [*(owner.is_a?(Module) ? owner.name.to_s.split("::").then { |p| p.size.downto(1).map { |k| Object.const_get(p.first(k).join("::")) } } : []), Object].find { _1.const_defined?(short, false) } || Object
+      scopes = owner.is_a?(Module) ? owner.name.to_s.split("::").then { |p| p.size.downto(1).map { |k| Object.const_get(p.first(k).join("::")) } } : []
+      holder = [*scopes, Object].find { _1.const_defined?(short, false) } || [*scopes, Object].find { _1.const_defined?(short) }
+      # Not found is not the same as nothing: a constant may be nil where the app is built and a text where it is served.
+      return super unless holder && @app.varies?(short, owner)
       full = holder == Object ? short : "#{holder.name}::#{short}"
       fact(["const", full], "the constant #{full}", n)
     end
@@ -370,6 +372,9 @@ module Bor
         v = settle(expr(args[1]))
         nope("env[#{k.inspect}] = #{show(v.type)}", n) unless %i[str nil].include?(bare(v.type))
         written(k)
+        # The page reads this one as text.
+        emit "let _ = cx.rt.sound(#{v.code})?" if MOVED[k] && v.type == :str
+        nope("env[#{k.inspect}] may become nothing, and the page reads it", n) if MOVED[k] && v.type != :str
         emit "cx.mw.env_set(#{env_at(k)}, #{coerce(v, [:opt, :str]).code})"
         v
       when :delete
@@ -420,7 +425,7 @@ module Bor
         v = settle(expr(args[1]))
         v = need(v, :to_str) if opt?(v.type)
         nope("a header that is #{show(v.type)}", n) unless %i[str safe sym].include?(v.type)
-        emit "cx.mw.put(#{k}, cx.rt.owned(#{v.code}))"
+        emit "cx.mw.put(#{k}, cx.rt.sound(#{v.code})?)"
         v
       when :delete
         k = name.(args[0])
@@ -572,11 +577,22 @@ module Bor
       hold("cx.rt.rx(#{text(Rx.compile(re))}, #{text.code})?", :bool)
     end
     def regex_call(me, n, args, _used) = n.name == :match? && args.size == 1 ? matched(need(expr(args[0]), :match?), me, n) : nil
+    # What depends on how a text is encoded. What a middleware reads from the request is bytes to Ruby, and text here.
+    ENCODED = %i[downcase upcase capitalize swapcase length size truncate humanize reverse chars]
     def str_call(me, n, args, used)
       if n.name == :match? && args.size == 1 && (p = pre(args[0])).type == :regex
         @pre.delete(args[0])
         return matched(me, p, n)
       end
+      if @fn.kind == :middleware && ENCODED.include?(n.name)
+        me = settle(me)
+        emit "cx.rt.plain(#{me.code})?"
+      end
+      super
+    end
+    def on_string_node(n) = @fn.kind == :middleware && !n.unescaped.ascii_only? ? nope("a text that is not ASCII, in a middleware", n) : super
+    def on_interpolated_string_node(n)
+      nope("a text that is not ASCII, in a middleware", n) if @fn.kind == :middleware && n.parts.grep(Prism::StringNode).any? { !_1.unescaped.ascii_only? }
       super
     end
     alias sym_call str_call

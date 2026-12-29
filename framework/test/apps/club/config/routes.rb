@@ -7,6 +7,7 @@ Rails.application.routes.draw do
     resource :preview, only: :show
   end
   resource :preferences, only: %i[show update destroy]
+  get "rules" => "rules#show"
   get "up" => "rails/health#show", as: :rails_health_check
   root "articles#index"
 end

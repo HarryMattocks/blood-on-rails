@@ -43,10 +43,12 @@ pub fn Facts.load(mut f: Facts, mut r: Rt, b: [u8], id: str, kinds: str) -> bool
     if nl >= b.len() { f.why = "the helper gave no answer"
         return false }
     let head = std.text.from_utf8_lossy(b[0..nl])
+    // Why not, whoever says so: the helper, or the front when there was no helper to hear.
+    let off = std.bytes.find(b, 0, nl, " off ")
+    if head.starts_with("bor-facts ") && off < nl { f.why = std.text.from_utf8_lossy(b[off + 5..nl])
+        return false }
     let want = "bor-facts $id "
     if !head.starts_with(want) { f.why = "the facts are those of another build"
-        return false }
-    if head.len() >= want.len() + 4 && std.bytes.eq(b[want.len()..want.len() + 4], "off ") { f.why = std.text.from_utf8_lossy(b[want.len() + 4..nl])
         return false }
     r.text.truncate(r.keep)
     let at = nl + 1
@@ -315,6 +317,21 @@ pub fn csp_fill(template: [u8], nonce: str) -> str {
 pub fn Rt.header_put(mut r: Rt, name: str, v: Option<str>) {
     r.headers.retain { h => h.0 != name }
     if v is .Some(t) { r.headers.push((name.clone(), t.clone())) }
+}
+/// A text that is ASCII, or Rails is asked: to Ruby what came with the request is bytes, and letters and lengths of
+/// bytes are not those of text.
+pub fn Rt.plain(mut r: Rt, s: S) fails { Raise } {
+    let ok = true
+    for c in r.view(s) { if c >= 128 { ok = false } }
+    if !ok { fail r.elsewhere("a text from the request that is not ASCII") }
+}
+/// A text as the answer's headers can carry it. One that is not UTF-8 is Rails' to send.
+pub fn Rt.sound(mut r: Rt, s: S) -> str fails { Raise } {
+    if !valid(r.view(s)) { fail r.elsewhere("a header that is not UTF-8") }
+    let ok = true
+    for c in r.view(s) { if c == '\r' || c == '\n' || c == 0 { ok = false } }
+    if !ok { fail r.elsewhere("a header with a line break") }
+    r.owned(s)
 }
 /// SecureRandom.base64, urlsafe_base64 and hex.
 pub fn Rt.random_text(mut r: Rt, n: i64, how: u8) -> S needs { crypt.Ssl } fails { Raise } {
