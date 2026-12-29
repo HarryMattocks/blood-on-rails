@@ -66,6 +66,16 @@ module Bor
       plain = d.signed_cookie_salt == "signed cookie" && d.authenticated_encrypted_cookie_salt == "authenticated encrypted cookie" && d.signed_cookie_digest.nil? && d.use_authenticated_cookie_encryption &&
         d.cookies_serializer.to_s == "json" && ActiveSupport::KeyGenerator.hash_digest_class == OpenSSL::Digest::SHA256 && d.cookies_rotations.then { _1.signed.empty? && _1.encrypted.empty? }
       return "its own way of signing cookies" unless plain
+      # What the compiled server fixes at build time must not come from the environment it is built in.
+      files = ["config/application.rb", "config/environments/#{Rails.env}.rb", *Dir["config/initializers/*.rb"]]
+      moving = files.flat_map { |f| File.exist?(path(f)) ? File.readlines(path(f)) : [] }.find { |l| l !~ /^\s*#/ && l.match?(/force_ssl|assume_ssl|session_store|default_headers|ssl_options/) && l.include?("ENV") }
+      return "a setting read from the environment (#{moving.strip[0, 60]})" if moving
+      return "a time zone other than UTC (#{config.time_zone})" unless [nil, "UTC", "Etc/UTC"].include?(config.time_zone)
+      return "a language other than English (#{I18n.default_locale})" unless I18n.default_locale == :en
+      words = { "errors.format" => "%{attribute} %{message}", "errors.messages.blank" => "can't be blank", "errors.messages.required" => "must exist", "errors.messages.taken" => "has already been taken",
+                "errors.messages.inclusion" => "is not included in the list", "date.month_names" => [nil, *Date::MONTHNAMES.compact], "helpers.submit.create" => "Create %{model}", "helpers.submit.update" => "Update %{model}" }
+      own = words.find { |k, v| I18n.t(k, raise: true) != v rescue true }
+      return "its own wording of #{own[0]}" if own
       return "a relative_url_root" if config.relative_url_root.present?
       "engines mounted in the routes" if false
     end
@@ -79,6 +89,25 @@ module Bor
       nil
     rescue NameError
       nil
+    end
+    # Whether a constant's value may differ between the machine that builds and the one that serves: then it is not fixed
+    # in the compiled code. Follows the constants it is made from.
+    OUTSIDE = /\bENV\b|credentials|Rails\.(application|configuration|root|env|cache)|\bconfig\b|Time\.|Date\.|Random|SecureRandom|rand\b|Socket|File\.|IO\.|Dir\b|Process|`/
+    def varies?(name, from, seen = [])
+      owner = from.is_a?(Module) ? from : Object
+      return false if seen.include?([owner, name])
+      seen << [owner, name]
+      file, line = (owner.const_source_location(name) rescue nil)
+      return true if file.nil? || line.to_i.zero? || !File.exist?(file)
+      nodes(file)
+      @consts ||= {}
+      @consts[file] ||= (l = []; w = ->(n) { l << n if n.is_a?(Prism::ConstantWriteNode); n.compact_child_nodes.each(&w) }; w[Prism.parse_file(file).value]; l)
+      node = @consts[file].find { _1.location.start_line == line && _1.name.to_s == name.to_s } or return true
+      return true if OUTSIDE.match?(node.value.slice)
+      used = []
+      w = ->(n) { used << n.name if n.is_a?(Prism::ConstantReadNode); n.compact_child_nodes.each(&w) }
+      w[node.value]
+      used.any? { |u| c = const(u.to_s, from); !c.is_a?(Module) && !c.nil? && varies?(u, from, seen) }
     end
     def model?(c) = c.is_a?(Class) && c < ActiveRecord::Base && !c.abstract_class?
     def model(name) = Object.const_get(name)

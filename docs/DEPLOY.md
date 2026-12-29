@@ -24,9 +24,12 @@ bor server -p 3000              # Rails listens on 3001, on this machine only
 - **HTTPS.** Neither Thruster's certificates nor HTTP/2 are here: put a proxy in front that ends HTTPS.
 - **An existing `CMD ["./bin/thrust", "./bin/rails", "server"]`** becomes `CMD ["bor", "thrust", "./bin/rails", "server"]`:
   the same settings, our front in Thruster's place.
-- **In a Docker image**, run `bor build --slim` in the build stage after `assets:precompile`, and copy `/opt/bor` into the final
-  image. These steps were run on a clean Debian 13 with Ruby 3.3.14, as the official image has it, but not yet through
-  `docker build`.
+- **In a Docker image**, make a small image that holds `/opt/bor`, built on the same Debian as the app's image, and copy it into
+  the app's final stage: `COPY --from=blood-on-rails-front /opt/bor /opt/bor` and `ENV PATH="/opt/bor/bin:$PATH"`. To compile the
+  routes, run `bor build --slim` in the build stage after `assets:precompile`; that stage needs Blood and clang. The first part
+  was tried with a large app's own Dockerfile, the second only outside Docker, on a clean Debian 13.
+- **Values from the environment** are not fixed at build time: a route that needs a constant made from `ENV`, the credentials or
+  the clock is not compiled.
 - **To go back**, start Rails as before. Nothing in the app has changed.
 
 ## With no Ruby: the Blood engine

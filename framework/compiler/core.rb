@@ -484,6 +484,9 @@ module Bor
     def constant(x, n)
       return V.new(nil, [:class, x]) if x.is_a?(Module)
       nope("the constant #{n.slice}", n) if x.nil?
+      name = n.slice.delete_prefix("::")
+      owner = name.include?("::") ? @app.const(name.rpartition("::")[0], @fn.mod) : @fn.mod
+      nope("the constant #{name}, whose value may change where the app is served", n) if @app.varies?(name.rpartition("::")[2], owner)
       from_ruby(x) || nope("the constant #{n.slice} (#{x.class})", n)
     end
     # A Ruby object the build knows, as a value of the program.
