@@ -1,0 +1,653 @@
+/// What every compiled app shares: request memory, text, errors, output, parameters and SQL.
+///
+/// Every Ruby value is a small number that copies freely. What it stands for lives in the request's own memory (`Rt`
+/// and the pools the compiler adds), which is cut back to where it was when the request ends. So nothing is counted,
+/// nothing is collected, and two names for one object are simply the same number.
+namespace rt
+
+/// Text: where it starts in `Rt.text` and how long it is.
+@derive(Copy, Eq) pub struct S { v: u64 }
+@inline(always) pub fn S.at(from: u64, len: u64) -> S { S { v: (from << 32) | len } }
+@inline(always) pub fn S.from(s: S) -> u64 { s.v >> 32 }
+@inline(always) pub fn S.len(s: S) -> u64 { s.v & 0xFFFF_FFFF }
+
+/// Something was raised. What, is in `Rt.err`.
+@derive(Copy) pub struct Raise {}
+
+@derive(Copy) pub enum Err { None, Error, NotFound, NoMethod, ParameterMissing, BadRequest, InvalidToken, UnknownFormat, RecordInvalid, Database, Range }
+
+/// A parameter: a hash, a list, or text. Children are chained by `next`; 0 is no node.
+@derive(Copy) pub struct Param { kind: u8, key: S, val: S, first: u32, last: u32, next: u32 }
+pub const HASH: u8 = 1
+pub const LIST: u8 = 2
+pub const TEXT: u8 = 3
+pub const NULL: u8 = 4
+
+@derive(Copy) pub enum Bind { Null, Int(i64), Real(f64), Text(S) }
+
+/// `Post.where(...).order(...)`, not run yet.
+@derive(Copy) pub struct Rel { cond: S, order: S, limit: i64, offset: i64, from: u32, count: u32, rows: Option<u32> }
+
+/// One failed validation of the record `owner`.
+@derive(Copy) pub struct Failed { owner: u64, attr: S, msg: S }
+
+pub struct Config { cookie_key: Vec<u8>, session_name: str, https: bool, defaults: str, public_dir: str, log: bool }
+
+pub struct Rt {
+    text: std.bytes.Bytes,
+    keep: u64,
+    out: std.bytes.Bytes,
+    err: Err, err_msg: str,
+    params: Vec<Param>,
+    slots: Vec<(S, S)>,
+    binds: Vec<Bind>,
+    rels: Vec<Rel>,
+    failed: Vec<Failed>,
+    db: u64, stmts: Map<str, u64>, in_tx: bool,
+    // the request
+    method: str, path: str, base: str, format: S, format_given: bool,
+    agent: str, origin: Option<str>, token: Option<str>, none_match: Option<str>, req_id: Option<str>,
+    segs: Vec<S>,
+    started: u64, now: i64,
+    // the session
+    sid: str, csrf: str, live: bool, more: Vec<(str, str)>, flash: Vec<(str, str)>, flash_next: Vec<(str, str)>, flash_read: bool,
+    // the answer
+    status: u16, location: str, links: str, ctype: str, performed: bool, vary: bool,
+    pool: Vec<u8>, pool_at: u64,
+}
+
+pub fn Rt.new(db: u64) -> Rt {
+    let nil = S { v: 0 }
+    Rt {
+        text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "",
+        params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false,
+        method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
+        segs: [], started: 0, now: 0, sid: "", csrf: "", live: false, more: [], flash: [], flash_next: [], flash_read: false,
+        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0,
+    }
+}
+
+/// Forgets the last request. Text of the program itself, put there at the start, stays.
+pub fn Rt.reset(mut r: Rt) {
+    r.text.truncate(r.keep)
+    r.out.clear()
+    r.err = .None
+    r.params.truncate(0)
+    r.slots.truncate(0)
+    r.binds.truncate(0)
+    r.rels.truncate(0)
+    r.failed.truncate(0)
+    r.segs.truncate(0)
+    r.sid = ""
+    r.csrf = ""
+    r.live = false
+    r.more = []
+    r.flash = []
+    r.flash_next = []
+    r.flash_read = false
+    r.status = 200
+    r.location = ""
+    r.links = ""
+    r.ctype = ""
+    r.performed = false
+    r.vary = false
+}
+
+// ---------- text ----------
+
+pub fn Rt.str(mut r: Rt, b: [u8]) -> S {
+    let at = r.text.len()
+    r.text.push_bytes(b)
+    S.at(at, b.len())
+}
+@inline(always) pub fn Rt.view(r: Rt, s: S) -> [u8] { r.text.view_range(s.from(), s.from() + s.len()) }
+pub fn Rt.owned(r: Rt, s: S) -> str { std.text.from_utf8_lossy(r.view(s)) }
+pub fn Rt.same(r: Rt, a: S, b: S) -> bool { a.v == b.v || (a.len() == b.len() && std.bytes.eq(r.view(a), r.view(b))) }
+/// The start of a text built piece by piece at the end of `Rt.text`; `done` ends it.
+@inline(always) pub fn Rt.begin(r: Rt) -> u64 { r.text.len() }
+@inline(always) pub fn Rt.done(r: Rt, at: u64) -> S { S.at(at, r.text.len() - at) }
+pub fn Rt.add(mut r: Rt, s: S) {
+    let n = s.len()
+    let at = r.text.len()
+    r.text.reserve(n)
+    r.text.resize(at + n, 0)
+    r.text.copy_within(at, s.from(), n)
+}
+pub fn Rt.add_int(mut r: Rt, n: i64) { r.text.push_i64(n) }
+pub fn Rt.chars(r: Rt, s: S) -> i64 {
+    let n: i64 = 0
+    for c in r.view(s) { if (c & 0xC0) != 0x80 { n += 1 } }
+    n
+}
+/// What String#blank? calls blank: Unicode spaces too.
+pub fn Rt.blank(r: Rt, s: S) -> bool {
+    let b = r.view(s)
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == ' ' || (c >= 9 && c <= 13) { i += 1 }
+        else if c == 0xC2 && i + 1 < b.len() && (b[i + 1] == 0x85 || b[i + 1] == 0xA0) { i += 2 }
+        else if i + 2 < b.len() && ((c == 0xE1 && b[i + 1] == 0x9A && b[i + 2] == 0x80)
+            || (c == 0xE2 && b[i + 1] == 0x80 && ((b[i + 2] >= 0x80 && b[i + 2] <= 0x8A) || b[i + 2] == 0xA8 || b[i + 2] == 0xA9 || b[i + 2] == 0xAF))
+            || (c == 0xE2 && b[i + 1] == 0x81 && b[i + 2] == 0x9F) || (c == 0xE3 && b[i + 1] == 0x80 && b[i + 2] == 0x80)) { i += 3 }
+        else { return false }
+    }
+    true
+}
+
+// ---------- errors ----------
+
+pub fn Rt.raise(mut r: Rt, e: Err, msg: str) -> Raise {
+    r.err = e
+    r.err_msg = msg.clone()
+    Raise {}
+}
+@cold pub fn Rt.nil_call(mut r: Rt, name: str) -> Raise { r.raise(.NoMethod, "undefined method '$name' for nil") }
+
+// Integers are 64 bits wide. A result that does not fit is an error, never a wrong number.
+@inline pub fn Rt.iadd(mut r: Rt, a: i64, b: i64) -> i64 fails { Raise } {
+    let c = a.wrapping_add(b)
+    if ((a ^ c) & (b ^ c)) < 0 { fail r.raise(.Range, "integer out of 64 bits") }
+    c
+}
+@inline pub fn Rt.isub(mut r: Rt, a: i64, b: i64) -> i64 fails { Raise } {
+    let c = a.wrapping_sub(b)
+    if ((a ^ b) & (a ^ c)) < 0 { fail r.raise(.Range, "integer out of 64 bits") }
+    c
+}
+pub fn Rt.imul(mut r: Rt, a: i64, b: i64) -> i64 fails { Raise } {
+    let c = a.wrapping_mul(b)
+    if a != 0 && (c / a != b || (a == 0 - 1 && b == std.i64.MIN)) { fail r.raise(.Range, "integer out of 64 bits") }
+    c
+}
+
+// ---------- output ----------
+
+@inline(always) pub fn Rt.lit(mut r: Rt, s: str) { r.out.push_str(s) }
+@inline(always) pub fn Rt.raw(mut r: Rt, s: S) { r.out.push_bytes(r.text.view_range(s.from(), s.from() + s.len())) }
+@inline(always) pub fn Rt.int(mut r: Rt, n: i64) { r.out.push_i64(n) }
+@inline(always) pub fn Rt.bool(mut r: Rt, b: bool) { r.out.push_str(if b { "true" } else { "false" }) }
+pub fn Rt.esc(mut r: Rt, s: S) {
+    let b = r.text.view_range(s.from(), s.from() + s.len())
+    let from: u64 = 0
+    for i in 0..b.len() {
+        let c = b[i]
+        if c > '>' || (c != '&' && c != '<' && c != '>' && c != '"' && c != '\'') { continue }
+        r.out.push_bytes(b[from..i])
+        r.out.push_str(match c { '&' => "&amp;", '<' => "&lt;", '>' => "&gt;", '"' => "&quot;", _ => "&#39;" })
+        from = i + 1
+    }
+    r.out.push_bytes(b[from..b.len()])
+}
+/// Takes back what was written to the page since `at`, as text.
+pub fn Rt.cut(mut r: Rt, at: u64) -> S {
+    let from = r.text.len()
+    r.text.push_bytes(r.out.view_range(at, r.out.len()))
+    r.out.truncate(at)
+    S.at(from, r.text.len() - from)
+}
+pub fn Rt.slot_add(mut r: Rt, name: S, s: S) { r.slots.push((name, s)) }
+pub fn Rt.slot(mut r: Rt, name: S) -> Option<S> {
+    let n: u64 = 0
+    let one = S { v: 0 }
+    for i in 0..r.slots.len() { if r.slots[i].0 == name { n += 1
+        one = r.slots[i].1 } }
+    if n == 0 { return .None }
+    if n == 1 { return .Some(one) }
+    let at = r.begin()
+    for i in 0..r.slots.len() { if r.slots[i].0 == name { r.add(r.slots[i].1) } }
+    .Some(r.done(at))
+}
+
+/// JSON text, escaped as Rails does: also <, >, & and the two line separators.
+pub fn Rt.json(mut r: Rt, s: S) {
+    let b = r.text.view_range(s.from(), s.from() + s.len())
+    let hex: [u8] = "0123456789abcdef"
+    r.out.push_byte('"')
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        let sep = c == 0xE2 && i + 2 < b.len() && b[i + 1] == 0x80 && (b[i + 2] == 0xA8 || b[i + 2] == 0xA9)
+        if c >= 32 && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' && !sep { i += 1
+            continue }
+        r.out.push_bytes(b[from..i])
+        if sep {
+            r.out.push_str(if b[i + 2] == 0xA8 { "\\u2028" } else { "\\u2029" })
+            i += 3
+        } else {
+            match c {
+                '"' => r.out.push_str("\\\"")
+                '\\' => r.out.push_str("\\\\")
+                '\n' => r.out.push_str("\\n")
+                '\r' => r.out.push_str("\\r")
+                '\t' => r.out.push_str("\\t")
+                8 => r.out.push_str("\\b")
+                12 => r.out.push_str("\\f")
+                _ => {
+                    r.out.push_str("\\u00")
+                    r.out.push_byte(hex[(c >> 4).to_u64()])
+                    r.out.push_byte(hex[(c & 15).to_u64()])
+                }
+            }
+            i += 1
+        }
+        from = i
+    }
+    r.out.push_bytes(b[from..b.len()])
+    r.out.push_byte('"')
+}
+
+// ---------- time: microseconds since 1970, in UTC ----------
+
+pub struct Civil { y: i64, m: i64, d: i64, h: i64, i: i64, s: i64, us: i64 }
+pub fn civil(t: i64) -> Civil {
+    let day: i64 = 86_400_000_000
+    let days = if t >= 0 { t / day } else { 0 - ((0 - t + day - 1) / day) }
+    let rest = t - days * day
+    let z = days + 719468
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let sec = rest / 1_000_000
+    Civil { y: yoe + era * 400 + (if m <= 2 { 1 } else { 0 }), m, d: doy - (153 * mp + 2) / 5 + 1, h: sec / 3600, i: sec / 60 % 60, s: sec % 60, us: rest % 1_000_000 }
+}
+pub fn days_of(y0: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y0 - 1 } else { y0 }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let yoe = y - era * 400
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+fn digits(mut o: std.bytes.Bytes, n: i64, width: u64) {
+    let at = o.len()
+    o.resize(at + width, '0')
+    let k = n
+    let i = width
+    while i > 0 { i -= 1
+        o.set(at + i, '0' + (k % 10).to_u8())
+        k = k / 10 }
+}
+fn stamp(mut o: std.bytes.Bytes, t: i64, mid: u8, frac: u64) {
+    let c = civil(t)
+    digits(mut o, c.y, 4)
+    o.push_byte('-')
+    digits(mut o, c.m, 2)
+    o.push_byte('-')
+    digits(mut o, c.d, 2)
+    o.push_byte(mid)
+    digits(mut o, c.h, 2)
+    o.push_byte(':')
+    digits(mut o, c.i, 2)
+    o.push_byte(':')
+    digits(mut o, c.s, 2)
+    if frac == 3 { o.push_byte('.')
+        digits(mut o, c.us / 1000, 3) }
+    if frac == 6 { o.push_byte('.')
+        digits(mut o, c.us, 6) }
+}
+/// Time#to_s in the page: `2026-12-27 18:06:54 UTC`.
+pub fn Rt.time(mut r: Rt, t: i64) { stamp(mut r.out, t, ' ', 0)
+    r.out.push_str(" UTC") }
+pub fn Rt.json_time(mut r: Rt, t: i64) { r.out.push_byte('"')
+    stamp(mut r.out, t, 'T', 3)
+    r.out.push_str("Z\"") }
+fn two(b: [u8], at: u64) -> i64 { (b[at] - '0').to_i64() * 10 + (b[at + 1] - '0').to_i64() }
+/// What the adapter stores: `2026-12-27 18:06:54.188695`.
+fn read_time(b: [u8]) -> Option<i64> {
+    if b.len() < 10 { return .None }
+    for i in 0..b.len() { if !(b[i] >= '0' && b[i] <= '9') && b[i] != '-' && b[i] != ':' && b[i] != '.' && b[i] != ' ' && b[i] != 'T' && b[i] != 'Z' { return .None } }
+    for i in [0u64, 1, 2, 3, 5, 6, 8, 9] { if b[i] < '0' || b[i] > '9' { return .None } }
+    let t = days_of(two(b, 0) * 100 + two(b, 2), two(b, 5), two(b, 8)) * 86_400
+    let us: i64 = 0
+    if b.len() >= 16 {
+        for i in [11u64, 12, 14, 15] { if b[i] < '0' || b[i] > '9' { return .None } }
+        t += two(b, 11) * 3600 + two(b, 14) * 60
+        if b.len() >= 19 {
+            if b[17] < '0' || b[17] > '9' || b[18] < '0' || b[18] > '9' { return .None }
+            t += two(b, 17)
+            let scale: i64 = 100_000
+            for i in 20..std.num.min(b.len(), 26) { if b[i] >= '0' && b[i] <= '9' { us += (b[i] - '0').to_i64() * scale
+                scale = scale / 10 } }
+        }
+    }
+    .Some(t * 1_000_000 + us)
+}
+
+// ---------- parameters ----------
+
+pub fn Rt.node(mut r: Rt, p: Param) -> u32 {
+    if r.params.len() == 0 { r.params.push(Param { kind: 0, key: S { v: 0 }, val: S { v: 0 }, first: 0, last: 0, next: 0 }) }
+    r.params.push(p)
+    (r.params.len() - 1).to_u32()
+}
+fn Rt.child(mut r: Rt, of: u32, p: Param) -> u32 {
+    let n = r.node(p)
+    let last = r.params[of.to_u64()].last
+    if last == 0 { r.params[of.to_u64()].first = n } else { r.params[last.to_u64()].next = n }
+    r.params[of.to_u64()].last = n
+    n
+}
+pub fn Rt.param(r: Rt, of: u32, key: S) -> u32 {
+    let at = r.params[of.to_u64()].first
+    while at != 0 {
+        if r.same(r.params[at.to_u64()].key, key) { return at }
+        at = r.params[at.to_u64()].next
+    }
+    0
+}
+/// `params[:key]` as text; nil when it is missing or not plain text.
+pub fn Rt.param_text(r: Rt, of: u32, key: S) -> Option<S> {
+    let n = r.param(of, key)
+    if n == 0 || r.params[n.to_u64()].kind != TEXT { return .None }
+    .Some(r.params[n.to_u64()].val)
+}
+/// `params.expect(:id)`
+pub fn Rt.expect_text(mut r: Rt, of: u32, key: S) -> S fails { Raise } {
+    let v = r.param_text(of, key)
+    if v is .Some(s) && !r.blank(s) { return s }
+    fail r.missing(key)
+}
+pub fn Rt.missing(mut r: Rt, key: S) -> Raise { let k = r.owned(key)
+    r.raise(.ParameterMissing, "param is missing or the value is empty or invalid: $k") }
+/// `params.expect(post: [...])`: a hash that holds at least one of the names.
+pub fn Rt.expect_hash(mut r: Rt, of: u32, key: S, names: [S]) -> u32 fails { Raise } {
+    let n = r.param(of, key)
+    if n != 0 && r.params[n.to_u64()].kind == HASH {
+        for name in names { let c = r.param(n, name)
+            if c != 0 && r.params[c.to_u64()].kind != HASH && r.params[c.to_u64()].kind != LIST { return n } }
+    }
+    fail r.missing(key)
+}
+fn unform(mut r: Rt, b: [u8]) -> S fails { Raise } {
+    let at = r.text.len()
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == '+' { c = ' ' }
+        else if c == '%' {
+            if i + 2 >= b.len() { fail r.raise(.BadRequest, "invalid %-encoding") }
+            let (.Some(h), .Some(l)) = (nibble(b[i + 1]), nibble(b[i + 2])) else { fail r.raise(.BadRequest, "invalid %-encoding") }
+            c = h * 16 + l
+            i += 2
+        }
+        r.text.push_byte(c)
+        i += 1
+    }
+    let s = r.done(at)
+    if !valid(r.view(s)) { fail r.raise(.BadRequest, "invalid UTF-8 in a parameter") }
+    s
+}
+fn valid(b: [u8]) -> bool { (try std.bytes.validate_utf8(b)) is .Ok(_) }
+fn nibble(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+/// `a=1&post[title]=x&tags[]=y`, nested as Rack does it.
+pub fn Rt.read_form(mut r: Rt, root: u32, b: [u8]) fails { Raise } {
+    let at: u64 = 0
+    while at < b.len() {
+        let end = std.bytes.find_byte(b, at, b.len(), '&')
+        if end > at {
+            let eq = std.bytes.find_byte(b, at, end, '=')
+            let key = unform(mut r, b[at..eq])?
+            let val = if eq < end { unform(mut r, b[eq + 1..end])? } else { S { v: 0 } }
+            r.put_param(root, key, val, if eq < end { TEXT } else { NULL })?
+            if r.params.len() > 5000 { fail r.raise(.BadRequest, "too many parameters") }
+        }
+        at = end + 1
+    }
+}
+fn Rt.put_param(mut r: Rt, root: u32, key: S, val: S, kind: u8) fails { Raise } {
+    let from = key.from()
+    let len = key.len()
+    let stop = std.bytes.find_byte(r.view(key), 0, len, '[')
+    if stop == 0 || len == 0 { return }
+    let into = root
+    let name = S.at(from, stop)
+    let at = stop
+    let deep: u64 = 0
+    while at < len && r.text.byte(from + at) == '[' {
+        let close = std.bytes.find_byte(r.view(key), at, len, ']')
+        if close >= len { break }
+        deep += 1
+        if deep > 32 { fail r.raise(.BadRequest, "parameters nested too deeply") }
+        let list = close == at + 1
+        let want = if list { LIST } else { HASH }
+        let n = if name.len() == 0 { r.last_or_new(into, want, S.at(from + at + 1, close - at - 1)) } else { r.param(into, name) }
+        if n == 0 { n = r.child(into, Param { kind: want, key: name, val: S { v: 0 }, first: 0, last: 0, next: 0 }) }
+        else if r.params[n.to_u64()].kind != want { fail r.raise(.BadRequest, "a parameter is used in two ways") }
+        into = n
+        name = S.at(from + at + 1, close - at - 1)
+        at = close + 1
+    }
+    let old = if name.len() == 0 { 0u32 } else { r.param(into, name) }
+    if old != 0 {
+        if r.params[old.to_u64()].kind == HASH || r.params[old.to_u64()].kind == LIST { fail r.raise(.BadRequest, "a parameter is used in two ways") }
+        r.params[old.to_u64()].val = val
+        r.params[old.to_u64()].kind = kind
+    } else { let _ = r.child(into, Param { kind, key: name, val, first: 0, last: 0, next: 0 }) }
+}
+/// Inside a list: the last element while it has no `key` yet, else a new one.
+fn Rt.last_or_new(mut r: Rt, list: u32, want: u8, key: S) -> u32 {
+    let last = r.params[list.to_u64()].last
+    if last != 0 && want == HASH && r.params[last.to_u64()].kind == HASH && r.param(last, key) == 0 { last } else { 0 }
+}
+
+// ---------- casting what a form sends to a column's type ----------
+
+pub fn Rt.cast_int(r: Rt, s: S) -> Option<i64> {
+    let b = r.view(s)
+    let i: u64 = 0
+    while i < b.len() && (b[i] == ' ' || (b[i] >= 9 && b[i] <= 13)) { i += 1 }
+    if i == b.len() { return .None }
+    let neg = b[i] == '-'
+    if b[i] == '-' || b[i] == '+' { i += 1 }
+    let n: i64 = 0
+    let last: u8 = '_'
+    while i < b.len() && ((b[i] >= '0' && b[i] <= '9') || (b[i] == '_' && last != '_')) {
+        if b[i] != '_' { if n > 900_000_000_000_000_000 { return .None }
+            n = n * 10 + (b[i] - '0').to_i64() }
+        last = b[i]
+        i += 1
+    }
+    .Some(if neg { 0 - n } else { n })
+}
+pub fn Rt.cast_bool(r: Rt, s: S) -> Option<bool> {
+    let b = r.view(s)
+    if b.len() == 0 { return .None }
+    for no in ["0", "f", "F", "false", "FALSE", "off", "OFF"] { if std.bytes.eq(b, no) { return .Some(false) } }
+    .Some(true)
+}
+pub fn Rt.cast_float(r: Rt, s: S) -> Option<f64> {
+    let t = std.text.trim_view(r.owned(s)).to_owned()
+    if t.is_empty() { return .None }
+    let n = t.len()
+    while n > 0 { if (try std.num.parse_f64(t[0..n])) is .Ok(f) { return .Some(f) }
+        n -= 1 }
+    .Some(0.0)
+}
+pub fn Rt.cast_time(r: Rt, s: S) -> Option<i64> { read_time(r.view(s)) }
+
+// ---------- SQL ----------
+
+pub shareable extern service Sqlite {
+    fn open(path: [u8]) -> u64 = "bor_db_open";
+    fn prepare(db: u64, sql: [u8]) -> u64 = "bor_db_prepare";
+    fn bind_int(s: u64, i: i32, v: i64) = "bor_db_int";
+    fn bind_real(s: u64, i: i32, v: f64) = "bor_db_real";
+    fn bind_text(s: u64, i: i32, v: [u8]) = "bor_db_text";
+    fn bind_null(s: u64, i: i32) = "bor_db_null";
+    fn step(s: u64) -> i32 = "bor_db_step";
+    fn reset(s: u64) = "bor_db_reset";
+    fn is_null(s: u64, i: i32) -> i32 = "bor_db_is_null";
+    fn col_int(s: u64, i: i32) -> i64 = "bor_db_col_int";
+    fn col_real(s: u64, i: i32) -> f64 = "bor_db_col_real";
+    fn col_len(s: u64, i: i32) -> u64 = "bor_db_col_len";
+    fn col_copy(s: u64, i: i32, mut to: [u8]) = "bor_db_col_copy";
+    fn last_id(db: u64) -> i64 = "bor_db_last_id";
+    fn changes(db: u64) -> i64 = "bor_db_changes";
+    fn error(db: u64, mut to: [u8]) -> u64 = "bor_db_error";
+}
+
+pub fn Rt.db_error(mut r: Rt) -> Raise needs { Sqlite } {
+    let m = std.bytes.Bytes.zeroed(500)
+    let n = Sqlite.error(r.db, mut m.slice_mut(0, 500))
+    m.truncate(n)
+    r.raise(.Database, m.into_str_lossy())
+}
+/// A statement for this SQL, prepared once per connection.
+pub fn Rt.sql(mut r: Rt, sql: S) -> u64 needs { Sqlite } fails { Raise } {
+    let key = r.owned(sql)
+    if (try r.stmts.get(key)) is .Ok(s) { return s }
+    let s = Sqlite.prepare(r.db, key)
+    if s == 0 { fail r.db_error() }
+    r.stmts.insert(move key, s)
+    s
+}
+pub fn Rt.bind(r: Rt, st: u64, i: i32, b: Bind) needs { Sqlite } {
+    match b {
+        .Null => Sqlite.bind_null(st, i)
+        .Int(n) => Sqlite.bind_int(st, i, n)
+        .Real(f) => Sqlite.bind_real(st, i, f)
+        .Text(s) => Sqlite.bind_text(st, i, r.view(s))
+    }
+}
+pub fn Rt.step(mut r: Rt, st: u64) -> bool needs { Sqlite } fails { Raise } {
+    let k = Sqlite.step(st)
+    if k < 0 { let e = r.db_error()
+        Sqlite.reset(st)
+        fail e }
+    if k == 0 { Sqlite.reset(st) }
+    k == 1
+}
+pub fn Rt.run(mut r: Rt, st: u64) needs { Sqlite } fails { Raise } { while r.step(st)? {} }
+pub fn Rt.exec(mut r: Rt, sql: S) needs { Sqlite } fails { Raise } { let st = r.sql(sql)?
+    r.run(st)? }
+
+pub fn Rt.col_int(r: Rt, st: u64, i: i32) -> Option<i64> needs { Sqlite } { if Sqlite.is_null(st, i) != 0 { .None } else { .Some(Sqlite.col_int(st, i)) } }
+pub fn Rt.col_bool(r: Rt, st: u64, i: i32) -> Option<bool> needs { Sqlite } { if Sqlite.is_null(st, i) != 0 { .None } else { .Some(Sqlite.col_int(st, i) != 0) } }
+pub fn Rt.col_float(r: Rt, st: u64, i: i32) -> Option<f64> needs { Sqlite } { if Sqlite.is_null(st, i) != 0 { .None } else { .Some(Sqlite.col_real(st, i)) } }
+pub fn Rt.col_str(mut r: Rt, st: u64, i: i32) -> Option<S> needs { Sqlite } {
+    if Sqlite.is_null(st, i) != 0 { return .None }
+    let n = Sqlite.col_len(st, i)
+    let at = r.text.len()
+    r.text.resize(at + n, 0)
+    Sqlite.col_copy(st, i, mut r.text.slice_mut(at, at + n))
+    .Some(S.at(at, n))
+}
+pub fn Rt.col_time(mut r: Rt, st: u64, i: i32) -> Option<i64> needs { Sqlite } {
+    let at = r.text.len()
+    let .Some(s) = r.col_str(st, i) else { return .None }
+    let t = read_time(r.view(s))
+    r.text.truncate(at)
+    t
+}
+pub fn Rt.time_bind(mut r: Rt, t: Option<i64>) -> Bind {
+    let .Some(v) = t else { return .Null }
+    let at = r.begin()
+    stamp(mut r.text, v, ' ', 6)
+    .Text(r.done(at))
+}
+pub fn int_bind(v: Option<i64>) -> Bind { match v { .Some(n) => .Int(n), .None => .Null } }
+pub fn bool_bind(v: Option<bool>) -> Bind { match v { .Some(b) => .Int(if b { 1 } else { 0 }), .None => .Null } }
+pub fn str_bind(v: Option<S>) -> Bind { match v { .Some(s) => .Text(s), .None => .Null } }
+pub fn float_bind(v: Option<f64>) -> Bind { match v { .Some(f) => .Real(f), .None => .Null } }
+
+pub fn Rt.rel(mut r: Rt) -> u32 {
+    let none = S { v: 0 }
+    r.rels.push(Rel { cond: none, order: none, limit: 0 - 1, offset: 0, from: 0, count: 0, rows: .None })
+    (r.rels.len() - 1).to_u32()
+}
+/// A relation like `of`, with one more condition and its values.
+pub fn Rt.rel_where(mut r: Rt, of: u32, cond: S, values: [Bind]) -> u32 {
+    let q = r.rels[of.to_u64()]
+    let from = r.binds.len()
+    for i in 0..q.count.to_u64() { r.binds.push(r.binds[q.from.to_u64() + i]) }
+    for v in values { r.binds.push(v) }
+    let at = r.begin()
+    r.add(q.cond)
+    if q.cond.len() > 0 { r.text.push_str(" AND ") }
+    r.add(cond)
+    r.rels.push(Rel { cond: r.done(at), from: from.to_u32(), count: (r.binds.len() - from).to_u32(), rows: .None, ..q })
+    (r.rels.len() - 1).to_u32()
+}
+pub fn Rt.rel_order(mut r: Rt, of: u32, order: S) -> u32 {
+    let q = r.rels[of.to_u64()]
+    let at = r.begin()
+    r.add(q.order)
+    if q.order.len() > 0 { r.text.push_str(", ") }
+    r.add(order)
+    r.rels.push(Rel { order: r.done(at), rows: .None, ..q })
+    (r.rels.len() - 1).to_u32()
+}
+pub fn Rt.rel_limit(mut r: Rt, of: u32, n: i64, skip: Option<i64>) -> u32 {
+    let q = r.rels[of.to_u64()]
+    r.rels.push(match skip { .Some(k) => Rel { offset: k, rows: .None, ..q }, .None => Rel { limit: n, rows: .None, ..q } })
+    (r.rels.len() - 1).to_u32()
+}
+/// The statement for `head` (SELECT ... FROM ...) and this relation, with its values bound.
+pub fn Rt.rel_open(mut r: Rt, of: u32, head: S) -> u64 needs { Sqlite } fails { Raise } {
+    let q = r.rels[of.to_u64()]
+    let at = r.begin()
+    r.add(head)
+    if q.cond.len() > 0 { r.text.push_str(" WHERE ")
+        r.add(q.cond) }
+    if q.order.len() > 0 { r.text.push_str(" ORDER BY ")
+        r.add(q.order) }
+    if q.limit >= 0 || q.offset > 0 { r.text.push_str(" LIMIT ? OFFSET ?") }
+    let st = r.sql(r.done(at))?
+    r.text.truncate(at)
+    for i in 0..q.count.to_u64() { r.bind(st, (i + 1).to_i32(), r.binds[q.from.to_u64() + i]) }
+    if q.limit >= 0 || q.offset > 0 { r.bind(st, (q.count + 1).to_i32(), .Int(q.limit))
+        r.bind(st, (q.count + 2).to_i32(), .Int(q.offset)) }
+    st
+}
+
+pub fn Rt.fail_on(mut r: Rt, owner: u64, attr: S, msg: S) { r.failed.push(Failed { owner, attr, msg }) }
+pub fn Rt.failures(r: Rt, owner: u64) -> i64 { let n: i64 = 0
+    for i in 0..r.failed.len() { if r.failed[i].owner == owner { n += 1 } }
+    n }
+pub fn Rt.failed_on(r: Rt, owner: u64, attr: S) -> bool { for i in 0..r.failed.len() { if r.failed[i].owner == owner && r.same(r.failed[i].attr, attr) { return true } }
+    false }
+pub fn Rt.forgive(mut r: Rt, owner: u64) { r.failed.retain { f => f.owner != owner } }
+/// `{"title":["can't be blank"]}`
+pub fn Rt.json_failures(mut r: Rt, owner: u64) {
+    r.lit("{")
+    let first = true
+    for i in 0..r.failed.len() {
+        if r.failed[i].owner != owner { continue }
+        let attr = r.failed[i].attr
+        let seen = false
+        for j in 0..i { if r.failed[j].owner == owner && r.same(r.failed[j].attr, attr) { seen = true } }
+        if seen { continue }
+        if !first { r.lit(",") }
+        first = false
+        r.json(attr)
+        r.lit(":[")
+        let any = false
+        for j in i..r.failed.len() { if r.failed[j].owner == owner && r.same(r.failed[j].attr, attr) {
+            if any { r.lit(",") }
+            any = true
+            r.json(r.failed[j].msg) } }
+        r.lit("]")
+    }
+    r.lit("}")
+}
+
+/// Whether the address's part `i` is this word.
+pub fn Rt.is(r: Rt, i: u64, word: str) -> bool { std.bytes.eq(r.view(r.segs[i]), word) }
+/// A part of the address as a parameter. It wins over one of the same name from the query or the form.
+pub fn Rt.path_param(mut r: Rt, key: S, i: u64) {
+    let v = r.segs[i]
+    let n = r.param(1, key)
+    if n != 0 { r.params[n.to_u64()].kind = TEXT
+        r.params[n.to_u64()].val = v
+        r.params[n.to_u64()].first = 0 }
+    else { let _ = r.child(1, Param { kind: TEXT, key, val: v, first: 0, last: 0, next: 0 }) }
+}

@@ -1,0 +1,415 @@
+/// The web side of the runtime: reading a request, the session cookie Rails can read too, CSRF, and the answer.
+namespace rt
+
+fn bare(name: str, host: str, secure: bool) -> str {
+    let port = if secure { ":443" } else { ":80" }
+    if host.ends_with(port) { "$name${host[0..host.len() - port.len()].clone()}" } else { "$name$host" }
+}
+
+pub fn Rt.open(mut r: Rt, req: http.Request, conf: Config) fails { Raise } {
+    r.method = match req.method() { .Get => "GET", .Head => "GET", .Post => "POST", .Put => "PUT", .Patch => "PATCH", .Delete => "DELETE", .Options => "OPTIONS", _ => "OTHER" }
+    let id = req.header("x-request-id")
+    r.req_id = .None
+    if id is .Some(v) {
+        // Rails keeps the letters it knows and at most 255 of them.
+        let o = std.bytes.Bytes.new()
+        for c in std.bytes.of_str(v) { if o.len() < 255 && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { o.push_byte(c) } }
+        if o.len() > 0 { r.req_id = .Some(o.into_str_lossy()) }
+    }
+    r.agent = req.header("user-agent") ?? ""
+    r.origin = req.header("origin")
+    r.token = req.header("x-csrf-token")
+    r.none_match = req.header("if-none-match")
+    let host = req.header("host") ?? "localhost"
+    let secure = conf.https || (match req.header("x-forwarded-proto") { .Some(p) => p == "https", .None => false })
+    r.base = bare(if secure { "https://" } else { "http://" }, host, secure)
+
+    let _ = r.node(Param { kind: HASH, key: S { v: 0 }, val: S { v: 0 }, first: 0, last: 0, next: 0 })
+    let raw = req.path()
+    r.path = std.text.from_utf8_lossy(raw)
+    // Segments, decoded; the last one gives the format.
+    let end = raw.len()
+    while end > 1 && raw[end - 1] == '/' { end -= 1 }
+    r.format = r.str("html")
+    r.format_given = false
+    let last: u64 = 0
+    for i in 0..end { if raw[i] == '/' { last = i } }
+    let dot = end
+    for i in last..end { if raw[i] == '.' && i > last + 1 { dot = i } }
+    if dot < end && dot + 1 < end { r.format = r.str(raw[dot + 1..end])
+        r.format_given = true
+        end = dot }
+    let at: u64 = 1
+    while at < end {
+        let stop = std.bytes.find_byte(raw, at, end, '/')
+        if stop > at { let s = segment(mut r, raw[at..stop])?
+            r.segs.push(s) }
+        at = stop + 1
+    }
+    if !r.format_given {
+        if req.header("accept") is .Some(a) {
+            r.vary = true
+            let first = std.text.trim_view(a.split(",")[0]).to_owned()
+            let kind = first.split(";")[0].clone()
+            let wild = a.contains(",") && a.contains("*/*")
+            if !wild && kind == "application/json" { r.format = r.str("json") }
+            else if !wild && kind != "text/html" && kind != "*/*" && kind != "application/xhtml+xml" && kind != "text/*" && !a.contains("text/html") && !a.contains("*/*") { r.format = r.str(kind) }
+        }
+    }
+    r.read_form(1, req.query())?
+    let body = req.body_bytes()
+    if body.len() > 0 && r.method != "GET" {
+        let kind = std.text.ascii_lower_str(req.header("content-type") ?? "")
+        if kind.starts_with("application/x-www-form-urlencoded") { r.read_form(1, body)? }
+        else if kind.starts_with("application/json") {
+            let v = std.json.Value.parse(std.bytes.to_str(body) ?? fail r.raise(.BadRequest, "invalid JSON")) ?? fail r.raise(.BadRequest, "invalid JSON")
+            r.json_params(1, v)
+        }
+    }
+    if r.method == "POST" {
+        let key = r.str("_method")
+        if r.param_text(1, key) is .Some(m) {
+            let want = std.text.ascii_upper_str(r.owned(m))
+            if want == "PATCH" || want == "PUT" || want == "DELETE" { r.method = want }
+        }
+    }
+    if req.header("cookie") is .Some(c) { r.load_session(c, conf) }
+}
+
+fn segment(mut r: Rt, b: [u8]) -> S fails { Raise } {
+    let at = r.text.len()
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == '%' && i + 2 < b.len() + 0 {
+            let (.Some(h), .Some(l)) = (nibble(b[i + 1]), nibble(b[i + 2])) else { fail r.raise(.BadRequest, "invalid %-encoding") }
+            c = h * 16 + l
+            i += 2
+        }
+        r.text.push_byte(c)
+        i += 1
+    }
+    let s = r.done(at)
+    if !valid(r.view(s)) { fail r.raise(.BadRequest, "invalid UTF-8 in the path") }
+    s
+}
+
+fn Rt.json_params(mut r: Rt, into: u32, v: std.json.Value) {
+    let none = S { v: 0 }
+    match v {
+        .Object { keys, values } => { for i in 0..keys.len() { let k = r.str(keys[i])
+            r.json_param(into, k, values[i]) } }
+        _ => { let k = r.str("_json")
+            r.json_param(into, k, v) }
+    }
+    let _ = none
+}
+fn Rt.json_param(mut r: Rt, into: u32, key: S, v: std.json.Value) {
+    let blank = Param { kind: TEXT, key, val: S { v: 0 }, first: 0, last: 0, next: 0 }
+    match v {
+        .Object { .. } => { let n = r.child(into, Param { kind: HASH, ..blank })
+            r.json_params(n, v) }
+        .List(xs) => { let n = r.child(into, Param { kind: LIST, ..blank })
+            for i in 0..xs.len() { r.json_param(n, S { v: 0 }, xs[i]) } }
+        .Null => { let _ = r.child(into, Param { kind: NULL, ..blank }) }
+        .Str(s) => { let t = r.str(s)
+            let _ = r.child(into, Param { val: t, ..blank }) }
+        _ => { let t = r.str(std.json.encode(v))
+            let _ = r.child(into, Param { val: t, ..blank }) }
+    }
+}
+
+// ---------- random bytes, CSRF ----------
+
+/// Random bytes from a small pool, so a page with many forms makes one system call.
+fn Rt.rand(mut r: Rt, n: u64) -> Vec<u8> needs { std.sys.Random } fails { Raise } {
+    if r.pool.len() < r.pool_at + n {
+        r.pool = std.sys.Random.bytes(4096) ?? fail r.raise(.Error, "no random bytes")
+        r.pool_at = 0
+    }
+    let b = r.pool[r.pool_at..r.pool_at + n].to_vec()
+    r.pool_at += n
+    b
+}
+fn unb64(s: str) -> Option<Vec<u8>> {
+    let n = s.len()
+    while n > 0 && s.byte(n - 1) == '=' { n -= 1 }
+    let t = s[0..n].clone().replace("+", "-").replace("/", "_")
+    match (try std.enc.base64_decode_vec(t, .UrlNoPad)) { .Ok(v) => .Some(v), .Err(_) => .None }
+}
+fn Rt.secret(mut r: Rt) -> Vec<u8> needs { std.sys.Random } fails { Raise } {
+    if r.csrf.is_empty() { r.csrf = std.enc.base64_str(r.rand(32)?, .UrlNoPad) }
+    r.live = true
+    unb64(r.csrf) ?? fail r.raise(.InvalidToken, "bad session token")
+}
+fn Rt.mask(mut r: Rt, what: str) needs { std.sys.Random } fails { Raise } {
+    let raw = std.crypto.hmac_sha256(r.secret()?, what)
+    let both = r.rand(32)?
+    for i in 0..32u64 { both.push(both[i] ^ raw[i]) }
+    r.out.push_str(std.enc.base64_str(both, .UrlNoPad))
+}
+/// The page's own token, written to the page.
+pub fn Rt.csrf_page(mut r: Rt) needs { std.sys.Random } fails { Raise } { r.mask("!real_csrf_token")? }
+/// The token of one form: good for its address and method only.
+pub fn Rt.csrf_form(mut r: Rt, action: S, method: str) needs { std.sys.Random } fails { Raise } {
+    let a = r.owned(action)
+    if a.ends_with("/") { a = a[0..a.len() - 1].clone() }
+    r.mask("$a#$method")?
+}
+pub fn Rt.verify_csrf(mut r: Rt) needs { std.sys.Random } fails { Raise } {
+    if r.method == "GET" { return }
+    if r.origin is .Some(o) { if o != r.base { fail r.raise(.InvalidToken, "HTTP Origin header didn't match request.base_url") } }
+    if !r.csrf.is_empty() {
+        let real = r.secret()?
+        let m = std.text.ascii_lower_str(r.method)
+        let p = if r.path.ends_with("/") { r.path[0..r.path.len() - 1].clone() } else { r.path.clone() }
+        let key = r.str("authenticity_token")
+        let given: Option<str> = match r.param_text(1, key) { .Some(s) => .Some(r.owned(s)), .None => .None }
+        for t in [given, r.token.clone()] {
+            let .Some(tok) = t else { continue }
+            let .Some(d) = unb64(tok) else { continue }
+            let got: Vec<u8> = []
+            if d.len() == 32 { got = d.clone() }
+            if d.len() == 64 { for i in 0..32u64 { got.push(d[i] ^ d[i + 32]) } }
+            if got.len() == 32 && (std.crypto.ct_eq(got, real) || std.crypto.ct_eq(got, std.crypto.hmac_sha256(real, "!real_csrf_token"))
+                || std.crypto.ct_eq(got, std.crypto.hmac_sha256(real, "$p#$m"))) { return }
+        }
+    }
+    fail r.raise(.InvalidToken, "Can't verify CSRF token authenticity.")
+}
+
+// ---------- session cookie: the format of Rails 7 and 8, so both can share it ----------
+
+@derive(std.Json) struct Meta { message: str, exp: Option<str>, pur: str }
+@derive(std.Json) struct Envelope { _rails: Meta }
+
+/// A cookie that cannot be read is no session, as in Rails.
+fn Rt.load_session(mut r: Rt, header: str, conf: Config) {
+    let .Some(v) = read_cookie(header, conf) else { return }
+    let .Object { keys, values } = v else { return }
+    for i in 0..keys.len() {
+        let k = keys[i].clone()
+        if k == "session_id" { r.sid = values[i].as_str() ?? "" }
+        else if k == "_csrf_token" { r.csrf = values[i].as_str() ?? "" }
+        else if k == "flash" {
+            if (try values[i].get("flashes")) is .Ok(f) { if f is .Object { keys: names, values: texts } {
+                for j in 0..names.len() { if texts[j].as_str() is .Some(t) { r.flash.push((names[j].clone(), t)) } } } }
+        } else { r.more.push((k, std.json.encode(values[i]))) }
+    }
+}
+fn read_cookie(header: str, conf: Config) -> Option<std.json.Value> {
+    let raw = http.Cookie.get(header, conf.session_name)?
+    let un = ""
+    if (try std.enc.push_percent_decode_form(mut un, raw.replace("+", "%2B"))) is .Err(_) { return .None }
+    let parts = un.split("--")
+    if parts.len() != 3 { return .None }
+    let sealed = unb64(parts[0])?
+    let iv = unb64(parts[1])?
+    let tag = unb64(parts[2])?
+    if tag.len() != 16 || iv.len() != 12 { return .None }
+    sealed.push_bytes(tag)
+    let plain = std.bytes.Bytes.new()
+    if (try std.crypto.aes_gcm_open(conf.cookie_key, iv, "", sealed, mut plain)) is .Err(_) { return .None }
+    let .Ok(text) = (try plain.to_str()) else { return .None }
+    let .Ok(env) = (try std.json.decode<Envelope>(text)) else { return .None }
+    if env._rails.pur != "cookie.${conf.session_name}" { return .None }
+    let inner = unb64(env._rails.message)?
+    let .Ok(json) = (try std.text.from_utf8(inner)) else { return .None }
+    match (try std.json.Value.parse(json)) { .Ok(v) => .Some(v), .Err(_) => .None }
+}
+
+pub fn Rt.flash_get(mut r: Rt, key: str) -> Option<S> {
+    // What was shown is swept from the session, which is then written again.
+    if r.flash.len() > 0 { r.live = true }
+    r.flash_read = true
+    for i in 0..r.flash.len() { if r.flash[i].0 == key { let t = r.flash[i].1.clone()
+        return .Some(r.str(t)) } }
+    .None
+}
+pub fn Rt.flash_set(mut r: Rt, key: str, v: S) { let t = r.owned(v)
+    r.flash_next.push((key.clone(), t))
+    r.live = true }
+
+fn json_str(mut o: std.bytes.Bytes, s: str) { std.json.push_str_with(mut o, s, std.json.PutStrOptions {}) }
+
+fn Rt.session_cookie(mut r: Rt, conf: Config) -> str needs { std.sys.Random } fails { Raise } {
+    if r.sid.is_empty() { r.sid = std.enc.hex_str(r.rand(16)?) }
+    let j = std.bytes.Bytes.new()
+    j.push_str("{\"session_id\":")
+    json_str(mut j, r.sid)
+    if !r.csrf.is_empty() { j.push_str(",\"_csrf_token\":")
+        json_str(mut j, r.csrf) }
+    for (k, v) in r.more { j.push_str(",")
+        json_str(mut j, k)
+        j.push_str(":")
+        j.push_str(v) }
+    // A flash nobody looked at waits for the next page.
+    if !r.flash_read && r.flash_next.len() == 0 { r.flash_next = r.flash.clone() }
+    if r.flash_next.len() > 0 {
+        j.push_str(",\"flash\":{\"discard\":[],\"flashes\":{")
+        for i in 0..r.flash_next.len() {
+            if i > 0 { j.push_str(",") }
+            json_str(mut j, r.flash_next[i].0)
+            j.push_str(":")
+            json_str(mut j, r.flash_next[i].1)
+        }
+        j.push_str("}}")
+    }
+    j.push_str("}")
+    let env = "{\"_rails\":{\"message\":\"${std.enc.base64_str(j, .Standard)}\",\"exp\":null,\"pur\":\"cookie.${conf.session_name}\"}}"
+    let iv = r.rand(12)?
+    let sealed = std.bytes.Bytes.new()
+    std.crypto.aes_gcm_seal(conf.cookie_key, iv, "", env, mut sealed) ?? fail r.raise(.Error, "the session could not be sealed")
+    let n = sealed.len() - 16
+    let joined = "${std.enc.base64_str(sealed.view_of()[0..n], .Standard)}--${std.enc.base64_str(iv, .Standard)}--${std.enc.base64_str(sealed.view_of()[n..n + 16], .Standard)}"
+    let o = "${conf.session_name}="
+    std.enc.push_percent(mut o, joined, .Component)
+    o.push(if conf.https { "; path=/; secure; httponly; samesite=lax" } else { "; path=/; httponly; samesite=lax" })
+    o
+}
+
+// ---------- the answer ----------
+
+pub fn Rt.redirect(mut r: Rt, to: S, status: u16) {
+    let t = r.owned(to)
+    r.location = if t.starts_with("/") { "${r.base}$t" } else { t }
+    r.status = status
+    r.ctype = "text/html; charset=utf-8"
+    r.performed = true
+}
+pub fn Rt.link(mut r: Rt, l: str) { if r.links.len() > 0 { r.links.push(",") }
+    r.links.push(l) }
+pub fn Rt.wants(r: Rt, format: str) -> bool { std.bytes.eq(r.view(r.format), format) }
+
+fn uuid(b: [u8]) -> str {
+    let h = std.enc.hex_str(b)
+    let v = "89ab"
+    let k = (b[8] >> 6).to_u64()
+    "${h[0..8].clone()}-${h[8..12].clone()}-4${h[13..16].clone()}-${v[k..k + 1].clone()}${h[17..20].clone()}-${h[20..32].clone()}"
+}
+fn Rt.tail(mut r: Rt, mut head: std.bytes.Bytes, conf: Config) needs { std.sys.Random, std.sys.Clock } fails { Raise } {
+    let id = match r.req_id { .Some(v) => v.clone(), .None => uuid(r.rand(16)?) }
+    head.push_str("x-request-id: ")
+    head.push_str(id)
+    let us = (std.sys.Clock.now() - r.started) / 1000
+    head.push_str("\r\nx-runtime: ")
+    head.push_u64(us / 1_000_000)
+    head.push_byte('.')
+    digits(mut head, (us % 1_000_000).to_i64(), 6)
+    head.push_str("\r\n")
+    if conf.https { head.push_str("strict-transport-security: max-age=63072000; includeSubDomains\r\n") }
+}
+
+pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { std.sys.Random, std.sys.Clock } fails { Raise } {
+    let head = std.bytes.Bytes.with_capacity(1024)
+    head.push_str(conf.defaults)
+    if r.links.len() > 0 { head.push_str("link: ")
+        head.push_str(r.links)
+        head.push_str("\r\n") }
+    if r.location.len() > 0 { head.push_str("location: ")
+        head.push_str(r.location)
+        head.push_str("\r\n") }
+    if r.vary && r.out.len() > 0 { head.push_str("vary: Accept, X-Requested-With\r\n") }
+    let status = r.status
+    if (status == 200 || status == 201) && r.out.len() > 0 {
+        let sum = std.enc.hex_32(std.crypto.sha256(r.out))
+        let tag = "W/\"${sum[0..32].clone()}\""
+        head.push_str("etag: ")
+        head.push_str(tag)
+        head.push_str("\r\ncache-control: max-age=0, private, must-revalidate\r\n")
+        if r.none_match is .Some(m) { if m == tag && r.method == "GET" { status = 304 } }
+    } else { head.push_str("cache-control: no-cache\r\n") }
+    if r.live { head.push_str("set-cookie: ")
+        head.push_str(r.session_cookie(conf)?)
+        head.push_str("\r\n") }
+    r.tail(mut head, conf)?
+    let ct = if status == 304 || status == 204 { "" } else { r.ctype.clone() }
+    let b: http.Body = if status == 304 || status == 204 { .Empty } else { .Bytes(r.out.view_of().to_vec()) }
+    http.Response { status, content_type: ct, headers: head.into_str_lossy(), body: b }
+}
+
+/// What went wrong, as Rails answers it in production: the page in public/, or an empty body.
+pub fn Rt.failed_answer(mut r: Rt, conf: Config) -> http.Response needs { std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let status: u16 = match r.err { .NotFound => 404, .ParameterMissing => 400, .BadRequest => 400, .InvalidToken => 422, .UnknownFormat => 406, .RecordInvalid => 422, _ => 500 }
+    if status == 500 { std.sys.Stdio.eprintln("${r.method} ${r.path}: ${r.err_msg}") }
+    let head = std.bytes.Bytes.new()
+    r.tail(mut head, conf) ?? ()
+    let page = std.sys.Fs.read_text("${conf.public_dir}/$status.html") ?? ""
+    // Where the client asked for data, the error is data too.
+    let name = match status { 400 => "Bad Request", 404 => "Not Found", 406 => "Not Acceptable", 422 => "Unprocessable Content", _ => "Internal Server Error" }
+    if r.wants("json") || r.wants("application/json") {
+        return http.Response { status, content_type: "application/json; charset=UTF-8", headers: head.into_str_lossy(), body: .Text("{\"status\":$status,\"error\":\"$name\"}") }
+    }
+    if r.wants("xml") || r.wants("application/xml") {
+        return http.Response { status, content_type: "application/xml; charset=UTF-8", headers: head.into_str_lossy(),
+            body: .Text("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<hash>\n  <status type=\"integer\">$status</status>\n  <error>$name</error>\n</hash>\n") }
+    }
+    http.Response { status, content_type: "text/html; charset=UTF-8", headers: head.into_str_lossy(), body: if page.is_empty() { .Empty } else { .Text(page) } }
+}
+
+// ---------- files in public/ ----------
+
+fn kind_of(name: str) -> str {
+    for (end, kind) in [(".html", "text/html"), (".css", "text/css"), (".js", "text/javascript"), (".json", "application/json"), (".map", "application/json"), (".png", "image/png"), (".svg", "image/svg+xml"),
+        (".ico", "image/vnd.microsoft.icon"), (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".gif", "image/gif"), (".webp", "image/webp"), (".txt", "text/plain"), (".woff2", "font/woff2"), (".woff", "font/woff")] {
+        if name.ends_with(end) { return kind.clone() }
+    }
+    "application/octet-stream"
+}
+pub fn public_file(path: [u8], conf: Config) -> Option<http.Response> needs { std.sys.Fs } {
+    let .Ok(p) = (try std.bytes.to_str(path)) else { return .None }
+    // Only plain names, and only those with an extension: everything else is the app's.
+    if p.contains("..") || p.contains("%") || p.contains("//") || !p.contains(".") || p.contains("/.") { return .None }
+    for c in std.bytes.of_str(p) { if c < 32 { return .None } }
+    let data = std.bytes.Bytes.new()
+    if (try std.sys.Fs.read_into("${conf.public_dir}$p", mut data)) is .Err(_) { return .None }
+    let when = match (try std.sys.Fs.stat("${conf.public_dir}$p")) { .Ok(s) => http_date(s.modified.ns / 1000), .Err(_) => "" }
+    let head = "last-modified: $when\r\ncache-control: public, max-age=31556952\r\n"
+    if conf.https { head.push("strict-transport-security: max-age=63072000; includeSubDomains\r\n") }
+    .Some(http.Response { status: 200, content_type: kind_of(p), headers: head, body: .Bytes(data.into_vec()) })
+}
+
+/// `allow_browser versions: :modern`: Safari 17.2, Chrome 120, Firefox 121, Opera 106, no Internet Explorer.
+pub fn Rt.modern(r: Rt) -> bool {
+    let a = r.agent
+    if a.contains("MSIE ") || a.contains("Trident/") { return false }
+    if version(a, "OPR/") is .Some(v) { return v >= 1060 }
+    if version(a, "Firefox/") is .Some(v) { return v >= 1210 }
+    if version(a, "Chrome/") is .Some(v) { return v >= 1200 }
+    if a.contains("Safari/") { if version(a, "Version/") is .Some(v) { return v >= 172 } }
+    true
+}
+fn version(agent: str, mark: str) -> Option<i64> {
+    let .Ok(at) = (try std.text.find(agent, mark)) else { return .None }
+    let b: [u8] = agent
+    let i = at + mark.len()
+    let n: i64 = 0
+    while i < b.len() && b[i] >= '0' && b[i] <= '9' && n < 100_000 { n = n * 10 + (b[i] - '0').to_i64()
+        i += 1 }
+    let tenth: i64 = 0
+    if i + 1 < b.len() && b[i] == '.' && b[i + 1] >= '0' && b[i + 1] <= '9' { tenth = (b[i + 1] - '0').to_i64() }
+    .Some(n * 10 + tenth)
+}
+
+/// `Tue, 29 Dec 2026 19:11:40 GMT`
+fn http_date(t: i64) -> str {
+    let c = civil(t)
+    let day = ((t / 86_400_000_000 + 4) % 7 * 3).to_u64()
+    let month = ((c.m - 1) * 3).to_u64()
+    let days = "SunMonTueWedThuFriSat"
+    let months = "JanFebMarAprMayJunJulAugSepOctNovDec"
+    let o = std.bytes.Bytes.new()
+    o.push_str(days[day..day + 3])
+    o.push_str(", ")
+    digits(mut o, c.d, 2)
+    o.push_str(" ${months[month..month + 3].clone()} ")
+    digits(mut o, c.y, 4)
+    o.push_byte(' ')
+    digits(mut o, c.h, 2)
+    o.push_byte(':')
+    digits(mut o, c.i, 2)
+    o.push_byte(':')
+    digits(mut o, c.s, 2)
+    o.push_str(" GMT")
+    o.into_str_lossy()
+}
