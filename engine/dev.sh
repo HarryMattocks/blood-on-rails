@@ -14,8 +14,9 @@ if [ "$1" = build ]; then
   shift
   # The engine uses our fork's standard library.
   export BLOOD_STD_STORE="${BLOOD_STD_STORE:-$HOME/.local/share/bor/std-store}"
-  [ -d "$BLOOD_STD_STORE/k2-std" ] || { echo "build the standard library first: see FORK.md in github.com/HarryMattocks/blood"; exit 1; }
+  [ -d "$BLOOD_STD_STORE/k2-std" ] || { echo "build the fork's standard library first, at the commit in ../ENGINE: see docs/DEPLOY.md, Making the base image (github.com/HarryMattocks/blood-engine, FORK.md)"; exit 1; }
   # One build at a time on this machine: each needs a lot of memory.
+  [ -x "$HOME/.blood/bin/blood" ] || { echo "Blood is not installed: ~/.blood/bin/blood is missing (see docs/DEPLOY.md, Making the base image)"; exit 1; }
   "$ruby" natives.rb && "$ruby" loop.rb > /dev/null && flock "${TMPDIR:-/tmp}/blood-build.lock" "$HOME/.blood/bin/blood" build ${BOR_MODE:---dev} -o "$out/rb" || exit 1
 fi
 [ $# -eq 0 ] && set -- test/*.rb

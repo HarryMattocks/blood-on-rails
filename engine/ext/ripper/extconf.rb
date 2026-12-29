@@ -6,6 +6,8 @@ require "mkmf"
 
 source = ENV.fetch("BOR_RUBY_SOURCE")
 abort "no ripper.c in #{source}: use a release of Ruby, not its repository" unless File.exist?("#{source}/ext/ripper/ripper.c")
+# A release has no probes.h: Ruby's own build makes it, from this file when it is built without DTrace.
+File.write("probes.h", File.read("#{source}/probes.dmyh")) unless File.exist?("#{source}/probes.h")
 
 # Functions of CRuby that stand on their own, from one to the one before another.
 piece = lambda do |file, from, to|

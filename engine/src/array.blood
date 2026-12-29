@@ -466,6 +466,7 @@ fn arr_unshift(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at]
     vm.arr_writable(v)?
     let put: Vec<u64> = vm.st[a.at + 1..a.at + 1 + a.n].to_vec()
+    if vm.arrs[slot(v)].v.len() + a.n >= 262144 { vm.grow_room(vm.arrs[slot(v)].v.len(), vm.arrs[slot(v)].v.cap(), a.n, 8)? }
     vm.arr_splice_vec(slot(v), 0, 0, put)
     v
 }
@@ -478,6 +479,7 @@ fn arr_insert(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let n = vm.count_of(v)
     if i < -n - 1 { vm.raise("IndexError", "index $i too small for array; minimum: -${n + 1}")? }
     let put: Vec<u64> = vm.st[a.at + 2..a.at + 1 + a.n].to_vec()
+    if vm.arrs[slot(v)].v.len() + put.len() >= 262144 { vm.grow_room(vm.arrs[slot(v)].v.len(), vm.arrs[slot(v)].v.cap(), put.len(), 8)? }
     vm.arr_splice(v, if i < 0 { i + n + 1 } else { i }, 0, put)?
     v
 }

@@ -147,12 +147,14 @@ fn Vm.pack_do(mut vm: Vm, list: u64, fmt_v: u64, buffer: u64) -> u64 needs { Os 
                 if v != NIL { let t = vm.want_str(v)?; vm.not_itself(t, buffer)?; b = vm.strs[slot(t)].b.clone() }
                 if s.star { n = b.len().to_i64() }
                 if n > STR_ROOM.to_i64() { vm.raise("NoMemoryError", "failed to allocate memory")? }
+                if n >= 2097152 { vm.grow_room(out.len(), out.cap(), n.to_u64(), 1)? }
                 pack_text(mut out, s, b, n.to_u64())
             },
             'x' | 'X' | '@' => {
                 let have = out.len().to_i64()
                 if s.c == 'x' { n = have + n } else if s.c == 'X' { if n > have { vm.raise("ArgumentError", "X outside of string")? }; n = have - n }
                 if n > STR_ROOM.to_i64() { vm.raise("NoMemoryError", "failed to allocate memory")? }
+                if n - have >= 2097152 { vm.grow_room(out.len(), out.cap(), (n - have).to_u64(), 1)? }
                 if n < have { out.truncate(n.to_u64()) } else { for _ in have..n { out.push(0) } }
             },
             'U' => while n > 0 {
