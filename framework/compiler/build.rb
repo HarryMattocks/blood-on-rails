@@ -16,6 +16,9 @@ module Bor
       c = Compiler.new(@app)
       table = nil
       @skipped = {}
+      if (why = @app.guarded)
+        @app.routes.each { |r| @skipped[r] = Unsupported.new("not compiled, so that nothing goes round it: #{why}", "config") }
+      end
       # A route that does not compile is left to the engine, with the reason kept for `bor check`.
       begin
         c.run { table = @app.routes.filter_map { |r| next if @skipped.key?(r); @trying = r; r.controller == "rails/health" ? [r, nil] : [r, c.action(r)] } }
@@ -66,7 +69,7 @@ module Bor
       end
       out << "fail cx.rt.raise(.NotFound, \"no route\")" << "}"
       hdr = "x-frame-options: SAMEORIGIN\r\nx-xss-protection: 0\r\nx-content-type-options: nosniff\r\nx-permitted-cross-domain-policies: none\r\nreferrer-policy: strict-origin-when-cross-origin\r\n"
-      out << MAIN.sub("%PG%", pg?.to_s).sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
+      out << MAIN.sub("%PG%", pg?.to_s).sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
       indent(out.join("\n"))
     end
     # Easier to read when something has to be looked up.
@@ -176,7 +179,7 @@ module Bor
       if std.sys.Env.var("BOR_SIGNED_KEY") is .Some(k) { r.signed_key = std.enc.hex_decode_vec(k) ?? return fatal("BOR_SIGNED_KEY is not hex") }
       r.text.push_str(%BLOB%)
       r.keep = r.text.len()
-      let conf = rt.Config { cookie_key: std.enc.hex_decode_vec(hex) ?? return fatal("BOR_COOKIE_KEY is not hex"), session_name: %SESSION%, https: %HTTPS%, defaults: %DEFAULTS%,
+      let conf = rt.Config { cookie_key: std.enc.hex_decode_vec(hex) ?? return fatal("BOR_COOKIE_KEY is not hex"), session_name: %SESSION%, https: %HTTPS%, hsts: %HSTS%, redirect_http: %REDIRECT%, defaults: %DEFAULTS%,
       public_dir: std.sys.Env.var("PUBLIC_DIR") ?? "public", log: std.sys.Env.var("BOR_LOG") is .Some(_) }
       let state = std.sync.Shared.new_mutex(Cx { %FRESH% })
       let code = try {

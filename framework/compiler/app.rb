@@ -41,9 +41,29 @@ module Bor
     def adapter = ActiveRecord::Base.connection_db_config.adapter.to_s.then { |a| a.start_with?("sqlite") ? :sqlite : a.match?(/postg/) ? :pg : raise(Unsupported.new("the database #{a}")) }
     def https? = !!(config.assume_ssl || config.force_ssl)
     def hsts? = !!config.force_ssl
+    # Plain HTTP is answered with a redirect, which is Rails' to write.
+    def redirects_http? = config.force_ssl && !config.assume_ssl
     def session_name = Rails.application.config.session_options[:key].to_s
-    def cookie_sessions? = config.session_store.to_s.include?("CookieStore")
+    def cookie_sessions? = Rails.application.middleware.any? { _1.name == "ActionDispatch::Session::CookieStore" }
     def default_headers = (config.action_dispatch.default_headers || {}).to_h
+
+    # What stands before every page in a plain Rails app. The compiled server does the work of each of these.
+    PLAIN = %w[ActionDispatch::HostAuthorization ActionDispatch::AssumeSSL ActionDispatch::SSL Rack::Sendfile ActionDispatch::Static ActionDispatch::Executor ActiveSupport::Cache::Strategy::LocalCache
+      Rack::Runtime Rack::MethodOverride ActionDispatch::RequestId ActionDispatch::RemoteIp Rails::Rack::SilenceRequest Rails::Rack::Logger ActionDispatch::ShowExceptions ActionDispatch::DebugExceptions
+      ActionDispatch::Callbacks ActionDispatch::Cookies ActionDispatch::Session::CookieStore ActionDispatch::Flash ActionDispatch::ContentSecurityPolicy::Middleware ActionDispatch::PermissionsPolicy::Middleware
+      Rack::Head Rack::ConditionalGet Rack::ETag Rack::TempfileReaper ActionDispatch::Reloader ActiveRecord::Migration::CheckPending Propshaft::Server Propshaft::QuietAssets]
+    # Why no page of this app may be answered by compiled code, or nil. A middleware of the app's own may guard its pages,
+    # and a page that went round it would be a hole, not a speed-up.
+    def guarded
+      own = Rails.application.middleware.map(&:name) - PLAIN
+      return "the app's own middleware (#{own.join(", ")})" if own.any?
+      return "config.hosts" if config.hosts.any?
+      return "a content security policy" if config.content_security_policy
+      return "a permissions policy" if config.permissions_policy
+      return "sessions that are not in the cookie" unless cookie_sessions?
+      return "a relative_url_root" if config.relative_url_root.present?
+      "engines mounted in the routes" if false
+    end
 
     # ---------- classes ----------
 

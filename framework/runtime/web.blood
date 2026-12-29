@@ -23,6 +23,7 @@ pub fn Rt.open(mut r: Rt, req: http.Request, conf: Config) fails { Raise } {
     r.token = req.header("x-csrf-token")
     r.none_match = req.header("if-none-match")
     let host = req.header("host") ?? "localhost"
+    if conf.redirect_http && (req.header("x-forwarded-proto") ?? "") != "https" { fail r.elsewhere("plain HTTP, which config.force_ssl redirects") }
     let secure = conf.https || (match req.header("x-forwarded-proto") { .Some(p) => p == "https", .None => false })
     r.base = bare(if secure { "https://" } else { "http://" }, host, secure)
 
@@ -302,7 +303,7 @@ fn Rt.tail(mut r: Rt, mut head: std.bytes.Bytes, conf: Config) needs { std.sys.R
     head.push_byte('.')
     digits(mut head, (us % 1_000_000).to_i64(), 6)
     head.push_str("\r\n")
-    if conf.https { head.push_str("strict-transport-security: max-age=63072000; includeSubDomains\r\n") }
+    if conf.hsts { head.push_str("strict-transport-security: max-age=63072000; includeSubDomains\r\n") }
 }
 
 pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { std.sys.Random, std.sys.Clock } fails { Raise } {
@@ -370,7 +371,7 @@ pub fn public_file(path: [u8], conf: Config) -> Option<http.Response> needs { st
     if (try std.sys.Fs.read_into("${conf.public_dir}$p", mut data)) is .Err(_) { return .None }
     let when = match (try std.sys.Fs.stat("${conf.public_dir}$p")) { .Ok(s) => http_date(s.modified.ns / 1000), .Err(_) => "" }
     let head = "last-modified: $when\r\ncache-control: public, max-age=31556952\r\n"
-    if conf.https { head.push("strict-transport-security: max-age=63072000; includeSubDomains\r\n") }
+    if conf.hsts { head.push("strict-transport-security: max-age=63072000; includeSubDomains\r\n") }
     .Some(http.Response { status: 200, content_type: kind_of(p), headers: head, body: .Bytes(data.into_vec()) })
 }
 

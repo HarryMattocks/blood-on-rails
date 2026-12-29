@@ -231,10 +231,13 @@ module Bor
       k = @app.const(cls) or raise Unsupported.new("no #{cls}", "config/routes.rb")
       raise Unsupported.new("a controller of a gem", cls) if @app.framework?(Object.const_source_location(cls)[0]) || !Object.const_source_location(cls)[0].start_with?(@app.dir)
       raise Unsupported.new("an address with patterns or fixed values", r.to_s) if r.needs.any? || r.defaults.any? || r.segs.any? { _1.start_with?("?", "*") || _1.include?("(") || _1.match?(/.:/) }
-      raise Unsupported.new("rescue_from", cls) if k.rescue_handlers.any?
+      # An error goes to the engine, which runs the app's own handler, as long as nothing was written.
+      raise Unsupported.new("rescue_from, on an action that may write", cls) if k.rescue_handlers.any? && r.verb != "GET"
+      @rescues = k.rescue_handlers.any?
       key = [:action, cls, r.action]
       name = "a_#{r.controller.gsub(/\W/, "_")}_#{r.action}"
       function(key, name, file: @app.rel(Object.const_source_location(cls)[0]), cls:, mod: k, kind: :controller, action: r.action) do
+        emit "cx.rt.rescues = true" if @rescues
         d = @app.find_def(cls, r.action.to_sym)
         raise Unsupported.new("no such action", "#{cls}##{r.action}") if !d && @app.view_names("#{k.controller_path}/#{r.action}").empty?
         after = []
