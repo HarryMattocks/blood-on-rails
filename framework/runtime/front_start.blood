@@ -1,0 +1,135 @@
+/// How the front is started: `server COMMAND...` keeps the front and the app's own server (the engine) running side by
+/// side, `front` is the front itself. Also what both need before they start: the keys of the app's cookies.
+namespace front
+
+pub const ALONE: u8 = 0
+pub const SUPERVISE: u8 = 1
+pub const FRONT: u8 = 2
+
+pub fn role() -> u8 needs { std.sys.Env } {
+    match std.sys.Env.arg(0) ?? "" { "server" => SUPERVISE, "front" => FRONT, _ => ALONE }
+}
+
+/// One of Ruby's Marshal numbers at `at`, which moves past it.
+fn marshal_int(b: [u8], mut at: u64) -> Option<u64> {
+    if at >= b.len() { return .None }
+    let c = b[at]
+    at += 1
+    if c == 0 { return .Some(0) }
+    if c >= 1 && c <= 4 {
+        if at + c.to_u64() > b.len() { return .None }
+        let n: u64 = 0
+        for i in 0..c.to_u64() { n = n | (b[at + i].to_u64() << (i * 8)) }
+        at += c.to_u64()
+        return .Some(n)
+    }
+    if c >= 6 && c <= 127 { return .Some(c.to_u64() - 5) }
+    .None
+}
+
+fn unbase64(s: str) -> Option<Vec<u8>> {
+    let n = s.len()
+    while n > 0 && s.byte(n - 1) == '=' { n -= 1 }
+    let t = s[0..n].clone().replace("+", "-").replace("/", "_")
+    match (try std.enc.base64_decode_vec(t, .UrlNoPad)) { .Ok(v) => .Some(v), .Err(_) => .None }
+}
+
+/// The text of an encrypted credentials file: AES-128-GCM under the master key, around a marshalled string.
+fn open_credentials(file: str, key_hex: str) -> Option<str> {
+    let parts = trim(file).split("--")
+    if parts.len() != 3 { return .None }
+    let key = match (try std.enc.hex_decode_vec(trim(key_hex))) { .Ok(k) => k, .Err(_) => return .None }
+    let sealed = unbase64(parts[0])?
+    let iv = unbase64(parts[1])?
+    let tag = unbase64(parts[2])?
+    sealed.push_bytes(tag)
+    let plain = std.bytes.Bytes.new()
+    if (try std.crypto.aes_gcm_open(key, iv, "", sealed, mut plain)) is .Err(_) { return .None }
+    let b = plain.view_of()
+    if b.len() < 4 || b[0] != 4 || b[1] != 8 { return .None }
+    let at: u64 = 2
+    if b[at] == 'I' { at += 1 }
+    if at >= b.len() || b[at] != '"' { return .None }
+    at += 1
+    let n = marshal_int(b, mut at)?
+    if at + n > b.len() { return .None }
+    .Some(std.text.from_utf8_lossy(b[at..at + n]))
+}
+
+/// `secret_key_base` at the top level of a YAML text.
+fn yaml_secret(text: str) -> Option<str> {
+    for line in text.split("\n") {
+        if !line.starts_with("secret_key_base:") { continue }
+        let v = trim(line[16..line.len()].clone())
+        if v.len() >= 2 && ((v.byte(0) == '"' && v.byte(v.len() - 1) == '"') || (v.byte(0) == '\'' && v.byte(v.len() - 1) == '\'')) { v = v[1..v.len() - 1].clone() }
+        if !v.is_empty() { return .Some(v) }
+    }
+    .None
+}
+
+/// The app's secret: SECRET_KEY_BASE, or the one in its encrypted credentials, opened with RAILS_MASTER_KEY or the key file.
+fn secret_key_base() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("SECRET_KEY_BASE") is .Some(s) { if !s.is_empty() { return .Some(s) } }
+    let env = std.sys.Env.var("RAILS_ENV") ?? "production"
+    for (file, key_file) in [("config/credentials/$env.yml.enc", "config/credentials/$env.key"), ("config/credentials.yml.enc", "config/master.key")] {
+        let sealed = std.sys.Fs.read_text(file) ?? ""
+        if sealed.is_empty() { continue }
+        let key = match std.sys.Env.var("RAILS_MASTER_KEY") { .Some(k) => k, .None => (std.sys.Fs.read_text(key_file) ?? "") }
+        if key.is_empty() { return .None }
+        return yaml_secret(open_credentials(sealed, key)?)
+    }
+    .None
+}
+
+/// Puts the keys Rails derives for its cookies where the compiled routes look for them. False when the secret cannot
+/// be found; the compiled routes then stay off and the engine answers everything.
+pub fn cookie_keys() -> bool needs { std.sys.Env, std.sys.Fs, Sys } {
+    if std.sys.Env.var("BOR_COOKIE_KEY") is .Some(k) { if !k.is_empty() { return true } }
+    let .Some(secret) = secret_key_base() else { return false }
+    let .Ok(sealed) = (try std.crypto.pbkdf2_hmac_sha256(secret, "authenticated encrypted cookie", 1000, 32)) else { return false }
+    let .Ok(signed) = (try std.crypto.pbkdf2_hmac_sha256(secret, "signed cookie", 1000, 64)) else { return false }
+    Sys.setenv("BOR_COOKIE_KEY", std.enc.hex_str(sealed))
+    Sys.setenv("BOR_SIGNED_KEY", std.enc.hex_str(signed))
+    true
+}
+
+/// `server COMMAND...`: opens the port, starts the front and COMMAND, and stays until COMMAND has ended for good.
+pub fn supervise() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, Sys } {
+    let conf = settings()
+    if env("TLS_DOMAIN") is .Some(d) { if !d.is_empty() {
+        std.sys.Stdio.eprintln("bor: TLS_DOMAIN is set, but this server does not get certificates itself: put a proxy that does in front of it, or unset TLS_DOMAIN")
+        return 1
+    } }
+    let me = try { std.sys.Process.self_path()? } catch { _ => { std.sys.Stdio.eprintln("bor: cannot find the program's own file")
+        return 1 } }
+    let args = std.bytes.Bytes.new()
+    args.push_str(me)
+    args.push_byte(0)
+    args.push_str("front")
+    args.push_byte(0)
+    let i: u64 = 1
+    loop {
+        let .Some(a) = std.sys.Env.arg_bytes(i) else { break }
+        args.push_bytes(a.view_of())
+        args.push_byte(0)
+        i += 1
+    }
+    if i == 1 { std.sys.Stdio.eprintln("bor: no command for the app's own server")
+        return 1 }
+    let listener = Sys.listen(conf.port.to_i32(), 0)
+    if listener < 0 { say("ERROR", "Failed to start HTTP listener", [("port", "${conf.port}")])
+        return 1 }
+    if !cookie_keys() { say("INFO", "The app's secret was not found, so the compiled routes are off and the engine answers every request", []) }
+    Sys.setenv("PORT", "${conf.target}")
+    Sys.setenv("BOR_LISTEN_FD", "3")
+    say("INFO", "Server started", [("http", ":${conf.port}")])
+    let code = Sys.supervise(args.view_of(), 2, listener, conf.target.to_i32())
+    say("INFO", "Server stopped", [])
+    std.num.clamp(code, 0, 255).to_u8()
+}
+
+/// `front`: the front itself, on the socket `server` opened, or on HTTP_PORT when started by hand.
+pub fn worker() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Sys, App } {
+    let inherited = std.sys.Env.var("BOR_LISTEN_FD") is .Some(_)
+    serve(settings(), if inherited { 3 } else { 0 - 1 }, inherited)
+}

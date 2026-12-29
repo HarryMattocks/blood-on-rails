@@ -1,0 +1,255 @@
+/// Header fields as Go's net/http keeps them, because the front answers as Thruster does and Thruster is net/http:
+/// a name in its canonical spelling, every value it was given in order, and names in alphabetical order when written.
+namespace front
+
+pub struct Hdr { key: str, value: str }
+pub struct Headers { list: Vec<Hdr> }
+
+pub fn Headers.new() -> Headers { Headers { list: [] } }
+
+fn token_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == '\'' || c == '*'
+        || c == '+' || c == '-' || c == '.' || c == '^' || c == '_' || c == '`' || c == '|' || c == '~'
+}
+
+/// `content-type` and `CONTENT-TYPE` are `Content-Type`. A name that is not a token is left as it is.
+pub fn canon(name: [u8]) -> str {
+    for c in name { if !token_byte(c) { return std.text.from_utf8_lossy(name) } }
+    let o = std.bytes.Bytes.with_capacity(name.len())
+    let upper = true
+    for c in name {
+        let d = c
+        if upper && c >= 'a' && c <= 'z' { d = c - 32 }
+        if !upper && c >= 'A' && c <= 'Z' { d = c + 32 }
+        o.push_byte(d)
+        upper = c == '-'
+    }
+    o.into_str_lossy()
+}
+
+pub fn Headers.add(mut h: Headers, key: str, value: str) { h.list.push(Hdr { key: key.clone(), value: value.clone() }) }
+pub fn Headers.del(mut h: Headers, key: str) { h.list.retain { x => x.key != key } }
+pub fn Headers.set(mut h: Headers, key: str, value: str) {
+    h.del(key)
+    h.add(key, value)
+}
+pub fn Headers.has(h: Headers, key: str) -> bool {
+    for x in h.list { if x.key == key { return true } }
+    false
+}
+/// The first value, or nothing: Go's `Header.Get`, where a missing field and an empty one are the same.
+pub fn Headers.get(h: Headers, key: str) -> str {
+    for x in h.list { if x.key == key { return x.value.clone() } }
+    ""
+}
+pub fn Headers.values(h: Headers, key: str) -> Vec<str> {
+    let o: Vec<str> = []
+    for x in h.list { if x.key == key { o.push(x.value.clone()) } }
+    o
+}
+pub fn Headers.duplicate(h: Headers) -> Headers {
+    let o = Headers.new()
+    for x in h.list { o.add(x.key, x.value) }
+    o
+}
+/// Go's `maps.Copy(dst, src)`: a name in `src` replaces that name in `dst`.
+pub fn Headers.take_over(mut h: Headers, src: Headers) {
+    let seen: Vec<str> = []
+    for x in src.list {
+        if !seen.contains(x.key) { h.del(x.key)
+            seen.push(x.key.clone()) }
+        h.add(x.key, x.value)
+    }
+}
+/// The names, each once, in alphabetical order.
+pub fn Headers.keys(h: Headers) -> Vec<str> {
+    let o: Vec<str> = []
+    for x in h.list { if !o.contains(x.key) { o.push(x.key.clone()) } }
+    o.sort()
+    o
+}
+/// Written as net/http writes them: by name, a line per value, with line breaks in a value made spaces.
+pub fn Headers.write(h: Headers, mut o: std.bytes.Bytes, skip: [str]) {
+    for k in h.keys() {
+        let out = false
+        for s in skip { if s == k { out = true } }
+        if out { continue }
+        for x in h.list {
+            if x.key != k { continue }
+            o.push_str(k)
+            o.push_str(": ")
+            let b: [u8] = x.value
+            let from: u64 = 0
+            let end = b.len()
+            while from < end && (b[from] == ' ' || b[from] == '\t') { from += 1 }
+            while end > from && (b[end - 1] == ' ' || b[end - 1] == '\t') { end -= 1 }
+            for i in from..end { o.push_byte(if b[i] == '\r' || b[i] == '\n' { ' ' } else { b[i] }) }
+            o.push_str("\r\n")
+        }
+    }
+}
+
+/// Whether a comma-separated field value names `token`, whatever its case.
+pub fn has_token(value: str, token: str) -> bool {
+    for part in value.split(",") { if std.text.ascii_lower_str(std.text.trim_view(part).to_owned()) == token { return true } }
+    false
+}
+pub fn Headers.names_token(h: Headers, key: str, token: str) -> bool {
+    for v in h.values(key) { if has_token(v, token) { return true } }
+    false
+}
+
+pub fn lower(s: str) -> str { std.text.ascii_lower_str(s) }
+pub fn trim(s: str) -> str { std.text.trim_view(s).to_owned() }
+
+/// The head of a message: its first line and its fields. `end` is where the body starts.
+pub struct Head { line: str, headers: Headers, end: u64 }
+
+/// Where the head at the start of `b` ends (after its empty line), if it is all there. `from` is how far an earlier
+/// look got.
+pub fn head_end(b: [u8], from: u64) -> Option<u64> {
+    let i = if from > 3 { from - 3 } else { 0 }
+    while i < b.len() {
+        let at = std.bytes.find_byte(b, i, b.len(), '\n')
+        if at >= b.len() { return .None }
+        if at + 1 < b.len() && b[at + 1] == '\n' { return .Some(at + 2) }
+        if at + 2 < b.len() && b[at + 1] == '\r' && b[at + 2] == '\n' { return .Some(at + 3) }
+        i = at + 1
+    }
+    .None
+}
+
+/// The lines of a head. A line that starts with a space continues the one before, as net/http reads it.
+/// Nothing when a line is not `name: value` or a name is not a token.
+pub fn read_head(b: [u8], end: u64) -> Option<Head> {
+    let stop = std.bytes.find_byte(b, 0, end, '\n')
+    let first_end = if stop > 0 && b[stop - 1] == '\r' { stop - 1 } else { stop }
+    let line = std.text.from_utf8_lossy(b[0..first_end])
+    let h = Headers.new()
+    let at = stop + 1
+    while at < end {
+        let nl = std.bytes.find_byte(b, at, end, '\n')
+        let e = if nl > at && b[nl - 1] == '\r' { nl - 1 } else { nl }
+        if e == at { break }
+        if b[at] == ' ' || b[at] == '\t' {
+            // A continuation: joined to the value before with one space.
+            let n = h.list.len()
+            if n == 0 { return .None }
+            let more = trim(std.text.from_utf8_lossy(b[at..e]))
+            h.list[n - 1].value = "${h.list[n - 1].value} $more"
+        } else {
+            let colon = std.bytes.find_byte(b, at, e, ':')
+            if colon >= e || colon == at { return .None }
+            for i in at..colon { if !token_byte(b[i]) { return .None } }
+            let v = colon + 1
+            let ve = e
+            while v < ve && (b[v] == ' ' || b[v] == '\t') { v += 1 }
+            while ve > v && (b[ve - 1] == ' ' || b[ve - 1] == '\t') { ve -= 1 }
+            // Bytes a field value may not hold.
+            for i in v..ve { if (b[i] < 32 && b[i] != '\t') || b[i] == 127 { return .None } }
+            h.list.push(Hdr { key: canon(b[at..colon]), value: std.text.from_utf8_lossy(b[v..ve]) })
+        }
+        at = nl + 1
+    }
+    .Some(Head { line, headers: h, end })
+}
+
+/// A whole number of bytes, as `Content-Length` gives it.
+pub fn length_of(s: str) -> Option<u64> {
+    let b: [u8] = s
+    if b.len() == 0 || b.len() > 18 { return .None }
+    let n: u64 = 0
+    for c in b { if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_u64() }
+    .Some(n)
+}
+
+pub fn status_text(code: u16) -> str {
+    match code {
+        100 => "Continue", 101 => "Switching Protocols", 102 => "Processing", 103 => "Early Hints",
+        200 => "OK", 201 => "Created", 202 => "Accepted", 203 => "Non-Authoritative Information", 204 => "No Content", 205 => "Reset Content",
+        206 => "Partial Content", 207 => "Multi-Status", 208 => "Already Reported", 226 => "IM Used",
+        300 => "Multiple Choices", 301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified", 305 => "Use Proxy",
+        307 => "Temporary Redirect", 308 => "Permanent Redirect",
+        400 => "Bad Request", 401 => "Unauthorized", 402 => "Payment Required", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed",
+        406 => "Not Acceptable", 407 => "Proxy Authentication Required", 408 => "Request Timeout", 409 => "Conflict", 410 => "Gone",
+        411 => "Length Required", 412 => "Precondition Failed", 413 => "Request Entity Too Large", 414 => "Request URI Too Long",
+        415 => "Unsupported Media Type", 416 => "Requested Range Not Satisfiable", 417 => "Expectation Failed", 418 => "I'm a teapot",
+        421 => "Misdirected Request", 422 => "Unprocessable Entity", 423 => "Locked", 424 => "Failed Dependency", 425 => "Too Early",
+        426 => "Upgrade Required", 428 => "Precondition Required", 429 => "Too Many Requests", 431 => "Request Header Fields Too Large",
+        451 => "Unavailable For Legal Reasons",
+        500 => "Internal Server Error", 501 => "Not Implemented", 502 => "Bad Gateway", 503 => "Service Unavailable", 504 => "Gateway Timeout",
+        505 => "HTTP Version Not Supported", 506 => "Variant Also Negotiates", 507 => "Insufficient Storage", 508 => "Loop Detected",
+        510 => "Not Extended", 511 => "Network Authentication Required",
+        _ => "",
+    }
+}
+
+fn digits2(mut o: std.bytes.Bytes, n: i64) { o.push_byte('0' + (n / 10 % 10).to_u8())
+    o.push_byte('0' + (n % 10).to_u8()) }
+/// `Tue, 29 Dec 2026 19:11:40 GMT` for seconds since 1970.
+pub fn http_date(secs: i64) -> str {
+    let c = rt.civil(secs * 1_000_000)
+    let day = ((secs / 86_400 + 4) % 7 * 3).to_u64()
+    let month = ((c.m - 1) * 3).to_u64()
+    let days = "SunMonTueWedThuFriSat"
+    let months = "JanFebMarAprMayJunJulAugSepOctNovDec"
+    let o = std.bytes.Bytes.new()
+    o.push_str(days[day..day + 3])
+    o.push_str(", ")
+    digits2(mut o, c.d)
+    o.push_byte(' ')
+    o.push_str(months[month..month + 3])
+    o.push_byte(' ')
+    digits2(mut o, c.y / 100)
+    digits2(mut o, c.y % 100)
+    o.push_byte(' ')
+    digits2(mut o, c.h)
+    o.push_byte(':')
+    digits2(mut o, c.i)
+    o.push_byte(':')
+    digits2(mut o, c.s)
+    o.push_str(" GMT")
+    o.into_str_lossy()
+}
+fn num(w: str) -> i64 { match length_of(w) { .Some(n) => n.to_i64(), .None => 0 - 1 } }
+fn mon(w: str) -> i64 {
+    if w.len() != 3 { return 0 - 1 }
+    match (try std.text.find("JanFebMarAprMayJunJulAugSepOctNovDec", w)) { .Ok(i) => if i % 3 == 0 { (i / 3).to_i64() + 1 } else { 0 - 1 }, .Err(_) => 0 - 1 }
+}
+/// Seconds since 1970 for a date in one of the three forms HTTP allows; nothing for anything else.
+pub fn read_http_date(s: str) -> Option<i64> {
+    let b: [u8] = s
+    // Words and numbers, whatever separates them.
+    let words: Vec<str> = []
+    let at: u64 = 0
+    while at < b.len() {
+        while at < b.len() && (b[at] == ' ' || b[at] == ',' || b[at] == '-' || b[at] == ':') { at += 1 }
+        let e = at
+        while e < b.len() && b[e] != ' ' && b[e] != ',' && b[e] != '-' && b[e] != ':' { e += 1 }
+        if e > at { words.push(std.text.from_utf8_lossy(b[at..e])) }
+        at = e
+    }
+    if words.len() < 7 { return .None }
+    let (y, m, d, hh, mm, ss) = if words.len() == 8 && words[7] == "GMT" {
+        // Sun, 06 Nov 1994 08:49:37 GMT and Sunday, 06-Nov-94 08:49:37 GMT
+        let year = num(words[3])
+        (if words[3].len() == 2 && year >= 0 { if year < 70 { year + 2000 } else { year + 1900 } } else { year }, mon(words[2]), num(words[1]), num(words[4]), num(words[5]), num(words[6]))
+    } else if words.len() == 7 {
+        // Sun Nov  6 08:49:37 1994
+        (num(words[6]), mon(words[1]), num(words[2]), num(words[3]), num(words[4]), num(words[5]))
+    } else { return .None }
+    if y < 0 || m < 1 || d < 1 || d > 31 || hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 60 { return .None }
+    .Some(rt.days_of(y, m, d) * 86_400 + hh * 3600 + mm * 60 + ss)
+}
+
+pub fn push_hex(mut o: std.bytes.Bytes, n: u64) {
+    let d: [u8] = "0123456789abcdef"
+    let shift: u64 = 60
+    while shift > 0 && (n >> shift) == 0 { shift -= 4 }
+    loop {
+        o.push_byte(d[(n >> shift) & 15])
+        if shift == 0 { break }
+        shift -= 4
+    }
+}

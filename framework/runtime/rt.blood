@@ -14,7 +14,7 @@ namespace rt
 /// Something was raised. What, is in `Rt.err`.
 @derive(Copy) pub struct Raise {}
 
-@derive(Copy) pub enum Err { None, Elsewhere, Error, NotFound, NoMethod, ParameterMissing, BadRequest, InvalidToken, UnknownFormat, RecordInvalid, Database, Range }
+@derive(Copy) pub enum Err { None, Elsewhere, NoRoute, Error, NotFound, NoMethod, ParameterMissing, BadRequest, InvalidToken, UnknownFormat, RecordInvalid, Database, Range }
 
 /// A parameter: a hash, a list, or text. Children are chained by `next`; 0 is no node.
 @derive(Copy) pub struct Param { kind: u8, key: S, val: S, first: u32, last: u32, next: u32 }
@@ -31,7 +31,7 @@ pub const NULL: u8 = 4
 /// One failed validation of the record `owner`.
 @derive(Copy) pub struct Failed { owner: u64, attr: S, msg: S }
 
-pub struct Config { cookie_key: Vec<u8>, session_name: str, https: bool, hsts: bool, redirect_http: bool, defaults: str, public_dir: str, log: bool }
+pub struct Config { cookie_key: Vec<u8>, session_name: str, https: bool, hsts: bool, redirect_http: bool, defaults: str, public_dir: str, log: bool, engine: bool }
 
 pub struct Rt {
     text: std.bytes.Bytes,

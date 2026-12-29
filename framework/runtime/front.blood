@@ -1,0 +1,1217 @@
+/// The front server: what stands between the browser and the app. It answers what the compiled part can answer and
+/// hands everything else to the engine on a private port, unchanged, and it does Thruster's work on the way: the cache,
+/// X-Sendfile, compression, the forwarding headers and the 502 page.
+///
+/// One thread, one poller. A connection is a small state machine that never blocks.
+namespace front
+
+/// The compiled routes of the app.
+pub service App {
+    /// The answer, or status 0 when the request is not for the compiled part. Then nothing has been written anywhere.
+    fn answer(mut req: http.Request) -> http.Response;
+    /// Whether any route was compiled.
+    fn any() -> bool;
+}
+
+const HOLD: u64 = 262_144
+const READ: u64 = 65_536
+const SMALL_BODY: u64 = 1_048_576
+const MAX_HEAD: u64 = 1_048_576
+const LISTEN: u64 = 0
+const SIGNAL: u64 = 1
+
+// ---------- the cache: Thruster's MemoryCache ----------
+
+struct Entry { last: u64, expires: u64, code: u16, h: Headers, vary: Headers, body: Vec<u8>, size: u64 }
+pub struct Cache { capacity: u64, max_item: u64, size: u64, keys: Vec<str>, items: Map<str, Entry>, seed: u64 }
+
+/// What a request is known by: method, host, path and query as they are sent on, and the values of the headers the
+/// answer varies on.
+struct Key { text: str, size: u64 }
+
+fn Cache.get(mut c: Cache, key: str, now: u64) -> Option<(u16, Headers, Headers, Vec<u8>)> {
+    let found: Option<(u16, Headers, Headers, Vec<u8>)> = .None
+    let _ = c.items.modify(key.clone()) { mut e =>
+        if e.expires >= now {
+            e.last = now
+            found = .Some((e.code, e.h.duplicate(), e.vary.duplicate(), e.body.clone()))
+        }
+    }
+    found
+}
+fn Cache.random(mut c: Cache, n: u64) -> u64 {
+    c.seed = c.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (c.seed >> 33) % n
+}
+fn Cache.evict(mut c: Cache, now: u64) {
+    if c.keys.len() == 0 { c.size = 0
+        return }
+    let at: u64 = 0
+    let oldest: u64 = 0
+    let chosen = false
+    // Five at random; the one used longest ago goes, or the first that has expired.
+    for _ in 0..5u64 {
+        let i = c.random(c.keys.len())
+        let (last, expires) = match c.items.get_view(c.keys[i]) { .Some(e) => (e.last, e.expires), .None => (0u64, 0u64) }
+        if expires < now { at = i
+            chosen = true
+            break }
+        if !chosen || last < oldest { oldest = last
+            at = i
+            chosen = true }
+    }
+    let key = c.keys[at].clone()
+    let n = c.keys.len() - 1
+    c.keys[at] = c.keys[n].clone()
+    c.keys.truncate(n)
+    if c.items.remove(key) is .Some(e) { c.size -= std.num.min(c.size, e.size) }
+}
+fn Cache.set(mut c: Cache, key: Key, code: u16, h: Headers, vary: Headers, body: [u8], expires: u64, now: u64) {
+    // The size Thruster counts is that of its own encoding of the answer; this is the same content, counted plainly.
+    let value: u64 = body.len() + 64
+    for x in h.list { value += x.key.len() + x.value.len() + 4 }
+    for x in vary.list { value += x.key.len() + x.value.len() + 4 }
+    let size = key.size + value
+    if value > c.max_item || size > c.capacity { return }
+    let limit = c.capacity - size
+    while c.size > limit && c.keys.len() > 0 { c.evict(now) }
+    if c.items.remove(key.text) is .Some(old) { c.size -= std.num.min(c.size, old.size) } else { c.keys.push(key.text.clone()) }
+    c.items.insert(key.text.clone(), Entry { last: now, expires, code, h: h.duplicate(), vary: vary.duplicate(), body: body.to_vec(), size })
+    c.size += size
+}
+
+/// Go's `Variant`: the request headers named by an answer's `Vary`.
+fn variant_names(h: Headers) -> Vec<str> {
+    let names = vary_names(h)
+    names.sort()
+    let o: Vec<str> = []
+    for n in names { if o.len() == 0 || o[o.len() - 1] != n { o.push(n.clone()) } }
+    o
+}
+fn cache_key(r: Req, names: Vec<str>) -> Key {
+    let vary = ""
+    let first = true
+    for n in names {
+        if !first { vary.push("\n") }
+        first = false
+        vary.push(n)
+        if r.h.has(n) { vary.push("=")
+            vary.push(join(r.h.values(n), "\x00")) }
+    }
+    Key { text: "${r.method}\x01${r.host}\x01${r.path}\x01${r.query}\x01$vary", size: r.method.len() + r.host.len() + r.path.len() + r.query.len() + vary.len() }
+}
+fn variant_matches(r: Req, names: Vec<str>, kept: Headers) -> bool {
+    for n in names {
+        if kept.has(n) != r.h.has(n) { return false }
+        let a = kept.values(n)
+        let b = r.h.values(n)
+        if a.len() != b.len() { return false }
+        for i in 0..a.len() { if a[i] != b[i] { return false } }
+    }
+    true
+}
+fn variant_header(r: Req, names: Vec<str>) -> Headers {
+    let o = Headers.new()
+    for n in names { for v in r.h.values(n) { o.add(n, v) } }
+    o
+}
+fn should_cache(r: Req) -> bool {
+    if r.method != "GET" && r.method != "HEAD" { return false }
+    if r.h.has("Upgrade") || r.h.has("Range") || r.has_body() || r.opaque { return false }
+    for line in r.h.values("Connection") { for part in line.split(",") {
+        let t = lower(trim(part))
+        if !t.is_empty() && t != "close" && t != "keep-alive" { return false }
+    } }
+    for x in r.h.list { if x.key.contains("_") { return false } }
+    true
+}
+
+// ---------- chunked bodies ----------
+
+struct Dechunk { state: u8, left: u64 }
+enum Piece { Data { from: u64, to: u64 }, More, End, Bad }
+fn Dechunk.new() -> Dechunk { Dechunk { state: 0, left: 0 } }
+/// The next piece of a chunked body in `b` from `at` on, which moves past what was read.
+fn Dechunk.next(mut d: Dechunk, b: [u8], mut at: u64) -> Piece {
+    loop {
+        if d.state == 1 {
+            if at >= b.len() { return .More }
+            let n = std.num.min(d.left, b.len() - at)
+            let from = at
+            at += n
+            d.left -= n
+            if d.left == 0 { d.state = 2 }
+            return .Data { from, to: from + n }
+        }
+        // A line: a size, the end of a chunk, or a trailer.
+        let nl = std.bytes.find_byte(b, at, b.len(), '\n')
+        if nl >= b.len() { return if b.len() - at > 16384 { .Bad } else { .More } }
+        let end = if nl > at && b[nl - 1] == '\r' { nl - 1 } else { nl }
+        if d.state == 2 {
+            if end != at { return .Bad }
+            d.state = 0
+        } else if d.state == 3 {
+            if end == at { at = nl + 1
+                d.state = 4
+                return .End }
+        } else if d.state == 0 {
+            let n: u64 = 0
+            let digits: u64 = 0
+            let i = at
+            while i < end {
+                let c = b[i]
+                let v: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 } else if c >= 'A' && c <= 'F' { (c - 'A').to_u64() + 10 } else { 99 }
+                if v == 99 { break }
+                if digits >= 15 { return .Bad }
+                n = n * 16 + v
+                digits += 1
+                i += 1
+            }
+            while i < end && (b[i] == ' ' || b[i] == '\t') { i += 1 }
+            if digits == 0 || (i < end && b[i] != ';') { return .Bad }
+            d.left = n
+            d.state = if n == 0 { 3 } else { 1 }
+        } else { return .End }
+        at = nl + 1
+    }
+}
+
+// ---------- connections ----------
+
+/// The connection to the engine for one request.
+struct Up {
+    fd: i32, dialled: bool, reused: bool, redial_at: u64,
+    out: std.bytes.Bytes, sent: u64, rx: std.bytes.Bytes, scan: u64,
+    phase: u8, framing: u8, left: u64, de: Dechunk, streaming: bool, reusable: bool, wrote: bool, watched: u8,
+}
+const UP_HEAD: u8 = 0
+const UP_BODY: u8 = 1
+const UP_DONE: u8 = 2
+const F_NONE: u8 = 0
+const F_LENGTH: u8 = 1
+const F_CHUNKED: u8 = 2
+const F_CLOSE: u8 = 3
+
+struct Idle { fd: i32, since: u64 }
+
+const ST_HEAD: u8 = 0
+const ST_BODY: u8 = 1
+const ST_UP: u8 = 2
+const ST_FILE: u8 = 3
+const ST_DRAIN: u8 = 4
+const ST_TUNNEL: u8 = 5
+
+struct Conn {
+    fd: i32, remote: str, rx: std.bytes.Bytes, scan: u64, sent: u64, watched: u8, state: u8, served: u64,
+    r: Req, o: Out, up: Option<Up>,
+    // the request's body
+    body_left: u64, de: Dechunk, body_done: bool, body_seen: u64, continued: bool, eof: bool,
+    // the cache
+    key: Option<Key>,
+    read_by: u64, write_by: u64, gone: bool,
+}
+
+fn no_req() -> Req {
+    Req { method: "", target: "", path: "", query: "", url_path: "", opaque: false, minor: 1, h: Headers.new(), host: "", length: 0, chunked: false, wants_close: false, keep10: false, up_type: "", remote: "", started: 0 }
+}
+
+pub struct Front {
+    conf: Config, cache: Cache, conns: Map<u64, Conn>, idle: Vec<Idle>, next: u64, listener: i32, stopping: bool, stop_by: u64,
+    supervised: bool, poll: std.sys.Poller,
+}
+
+fn later(e: std.sys.IoError) -> bool { e.kind is .WouldBlock || e.kind is .Other { code: 4 } }
+fn hang_up(fd: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
+
+enum Step { Moved { n: u64 }, Later, Gone }
+fn read_from(fd: i32, mut into: std.bytes.Bytes) -> Step needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let r = try { std.sys.Net.recv_upto(f, mut into, READ)? } catch { e => {
+        let _ = std.os.into_raw(move f)
+        return if later(e) { .Later } else { .Gone }
+    } }
+    let _ = std.os.into_raw(move f)
+    .Moved { n: r }
+}
+/// Writes what the socket takes now. False when the connection is dead.
+fn write_to(fd: i32, tx: std.bytes.Bytes, mut sent: u64) -> bool needs { std.sys.Net } {
+    while sent < tx.len() {
+        let f = std.os.from_raw(fd)
+        let n = try { std.sys.Net.send_from(f, tx, sent)? } catch { x => {
+            let _ = std.os.into_raw(move f)
+            return later(x)
+        } }
+        let _ = std.os.into_raw(move f)
+        if n == 0 { return false }
+        sent += n
+    }
+    true
+}
+
+fn watch(mut p: std.sys.Poller, fd: i32, mut watched: u8, token: u64, read: bool, write: bool) needs { std.sys.Poll } {
+    let want: u8 = (if read { 1 } else { 0 }) + (if write { 2 } else { 0 })
+    if want == watched { return }
+    try {
+        if want == 0 { std.sys.Poll.deregister(mut p, fd)? }
+        else {
+            let what = if want == 1 { std.sys.Interest.of(.Readable) } else if want == 2 { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable).with(.Writable) }
+            if watched == 0 { std.sys.Poll.register(mut p, fd, std.sys.Token { raw: token }, what)? }
+            else { std.sys.Poll.modify(mut p, fd, std.sys.Token { raw: token }, what)? }
+        }
+        watched = want
+    } catch { _ => () }
+}
+
+// ---------- reading a request ----------
+
+fn hex_val(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+/// A path with its escapes taken out; nothing when an escape is not one.
+fn unescape(p: [u8]) -> Option<Vec<u8>> {
+    let o: Vec<u8> = []
+    let i: u64 = 0
+    while i < p.len() {
+        if p[i] == '%' {
+            if i + 2 >= p.len() { return .None }
+            let (.Some(h), .Some(l)) = (hex_val(p[i + 1]), hex_val(p[i + 2])) else { return .None }
+            o.push(h * 16 + l)
+            i += 3
+        } else { o.push(p[i])
+            i += 1 }
+    }
+    .Some(o)
+}
+/// Whether Go keeps a path as it was sent: only bytes it would itself leave in a path, or escapes.
+fn kept_as_sent(p: [u8]) -> bool {
+    for c in p {
+        let fine = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' || c == '%'
+            || c == '!' || c == '$' || c == '&' || c == '\'' || c == '(' || c == ')' || c == '*' || c == '+' || c == ',' || c == ';' || c == '=' || c == ':' || c == '@' || c == '[' || c == ']' || c == '/'
+        if !fine { return false }
+    }
+    true
+}
+fn escape_path(p: [u8]) -> str {
+    let hex: [u8] = "0123456789ABCDEF"
+    let o = std.bytes.Bytes.new()
+    for c in p {
+        let fine = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~'
+            || c == '$' || c == '&' || c == '+' || c == ',' || c == '/' || c == ':' || c == ';' || c == '=' || c == '@'
+        if fine { o.push_byte(c) } else { o.push_byte('%')
+            o.push_byte(hex[(c >> 4).to_u64()])
+            o.push_byte(hex[(c & 15).to_u64()]) }
+    }
+    o.into_str_lossy()
+}
+
+enum Asked { Fine(Req), Refuse { code: u16, why: str } }
+
+/// A request head as Go's server reads it.
+fn read_request(b: [u8], end: u64, remote: str, now: u64) -> Asked {
+    let bad = Asked.Refuse { code: 400, why: "" }
+    let .Some(head) = read_head(b, end) else { return bad }
+    let words = head.line.split(" ")
+    if words.len() != 3 { return bad }
+    let method = words[0].clone()
+    let target = words[1].clone()
+    let proto = words[2].clone()
+    if method.is_empty() { return bad }
+    for c in std.bytes.of_str(method) { if !token_byte(c) { return bad } }
+    if proto != "HTTP/1.1" && proto != "HTTP/1.0" {
+        if proto.starts_with("HTTP/") { return .Refuse { code: 505, why: ": unsupported protocol version" } }
+        return bad
+    }
+    let minor: u8 = if proto == "HTTP/1.1" { 1 } else { 0 }
+    let h = head.headers
+    // The target: a path with an optional query, or a whole address whose host then wins over the Host field.
+    let host = ""
+    let rest = target.clone()
+    let opaque = false
+    if !target.starts_with("/") {
+        if target == "*" { rest = "*" }
+        else if target.starts_with("http://") || target.starts_with("https://") {
+            let after = if target.starts_with("http://") { 7u64 } else { 8 }
+            let slash = std.bytes.find_byte(target, after, target.len(), '/')
+            let q = std.bytes.find_byte(target, after, target.len(), '?')
+            let stop = std.num.min(slash, q)
+            host = target[after..stop].clone()
+            rest = target[stop..target.len()].clone()
+        } else if method == "CONNECT" { return bad }
+        else { opaque = target.contains(":")
+            if !opaque { return bad } }
+    }
+    let qm = std.bytes.find_byte(rest, 0, rest.len(), '?')
+    let raw_path = rest[0..qm].clone()
+    let query = if qm < rest.len() { rest[qm..rest.len()].clone() } else { "" }
+    let .Some(plain) = unescape(raw_path) else { return bad }
+    for c in std.bytes.of_str(rest) { if c < 0x20 || c == 0x7F || c == '#' { return bad } }
+    let path = if kept_as_sent(raw_path) { raw_path.clone() } else { escape_path(plain) }
+    if path.is_empty() && !opaque && rest != "*" { path = "/" }
+    // Host: one, and only one, in HTTP/1.1.
+    let hosts = h.values("Host")
+    if minor >= 1 && hosts.len() == 0 && host.is_empty() { return .Refuse { code: 400, why: ": missing required Host header" } }
+    if hosts.len() > 1 { return .Refuse { code: 400, why: ": too many Host headers" } }
+    if host.is_empty() && hosts.len() == 1 { host = hosts[0].clone() }
+    for c in std.bytes.of_str(host) { if c <= ' ' || c == 0x7F || c == '/' || c == '\\' || c == '"' || c == '<' || c == '>' || c == '^' || c == '`' || c == '{' || c == '|' || c == '}' || c == '#' || c == '?' {
+        return .Refuse { code: 400, why: ": malformed Host header" } } }
+    h.del("Host")
+    // The body's framing.
+    let chunked = false
+    let te = h.values("Transfer-Encoding")
+    if te.len() > 0 {
+        if te.len() > 1 || lower(trim(te[0])) != "chunked" { return .Refuse { code: 501, why: ": Unsupported transfer encoding" } }
+        if minor < 1 { return bad }
+        chunked = true
+        h.del("Transfer-Encoding")
+        h.del("Content-Length")
+    }
+    let length: u64 = 0
+    let lens = h.values("Content-Length")
+    if lens.len() > 0 {
+        let first = trim(lens[0])
+        for l in lens { if trim(l) != first { return bad } }
+        let .Some(n) = length_of(first) else { return bad }
+        length = n
+        h.set("Content-Length", first)
+    }
+    if method == "GET" || method == "HEAD" { if chunked { length = 0 } }
+    let wants_close = if minor >= 1 { h.names_token("Connection", "close") } else { !h.names_token("Connection", "keep-alive") }
+    let keep10 = minor == 0 && h.names_token("Connection", "keep-alive")
+    let up_type = if h.names_token("Connection", "upgrade") { h.get("Upgrade") } else { "" }
+    .Fine(Req { method, target, path, query, url_path: std.text.from_utf8_lossy(plain), opaque, minor, h, host, length, chunked, wants_close, keep10, up_type, remote: remote.clone(), started: now })
+}
+
+/// The request as Go's reverse proxy sends it to the app, after Thruster's handlers have had their say: the line, Host,
+/// the length, then every other field by name.
+fn forwarded(r: Req, conf: Config) -> std.bytes.Bytes {
+    let h = r.h.duplicate()
+    for line in r.h.values("Connection") { for part in line.split(",") {
+        let name = trim(part)
+        if !name.is_empty() { h.del(canon(name)) }
+    } }
+    for k in ["Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"] { h.del(k) }
+    if r.h.names_token("Te", "trailers") { h.set("Te", "trailers") }
+    if !r.up_type.is_empty() { h.set("Connection", "Upgrade")
+        h.set("Upgrade", r.up_type) }
+    for k in ["Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"] { h.del(k) }
+    let prior = if conf.forward { r.h.values("X-Forwarded-For") } else { [] }
+    h.set("X-Forwarded-For", if prior.len() > 0 { "${join(prior, ", ")}, ${r.remote}" } else { r.remote.clone() })
+    h.set("X-Forwarded-Host", r.host)
+    h.set("X-Forwarded-Proto", "http")
+    if conf.forward {
+        for k in ["X-Forwarded-Host", "X-Forwarded-Proto"] { let v = r.h.get(k)
+            if !v.is_empty() { h.set(k, v) } }
+    }
+    for k in ["X-Request-Id", "X-Request-Start"] { let v = r.h.get(k)
+        if !v.is_empty() { h.set(k, v) } }
+    let o = std.bytes.Bytes.with_capacity(1024)
+    o.push_str(r.method)
+    o.push_byte(' ')
+    if r.opaque || r.path == "*" { o.push_str(r.target) } else { o.push_str(r.path)
+        o.push_str(r.query) }
+    o.push_str(" HTTP/1.1\r\nHost: ")
+    o.push_str(r.host)
+    o.push_str("\r\n")
+    let agent = h.get("User-Agent")
+    if !agent.is_empty() { o.push_str("User-Agent: $agent\r\n") }
+    if r.chunked { o.push_str("Transfer-Encoding: chunked\r\n") }
+    else if r.length > 0 { o.push_str("Content-Length: ${r.length}\r\n") }
+    else if r.method == "POST" || r.method == "PUT" || r.method == "PATCH" { o.push_str("Content-Length: 0\r\n") }
+    h.write(mut o, ["Host", "User-Agent", "Content-Length", "Transfer-Encoding", "Trailer"])
+    o.push_str("\r\n")
+    o
+}
+
+// ---------- the log ----------
+
+fn two(mut o: std.bytes.Bytes, n: i64) { o.push_byte('0' + (n / 10 % 10).to_u8())
+    o.push_byte('0' + (n % 10).to_u8()) }
+fn join(parts: Vec<str>, by: str) -> str {
+    let o = ""
+    for i in 0..parts.len() { if i > 0 { o.push(by) }
+        o.push(parts[i]) }
+    o
+}
+fn json_text(mut o: std.bytes.Bytes, s: str) { std.json.push_str_with(mut o, s, std.json.PutStrOptions {}) }
+fn stamp(mut o: std.bytes.Bytes) needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    let c = rt.civil(ns / 1000)
+    o.push_i64(c.y)
+    o.push_byte('-')
+    two(mut o, c.m)
+    o.push_byte('-')
+    two(mut o, c.d)
+    o.push_byte('T')
+    two(mut o, c.h)
+    o.push_byte(':')
+    two(mut o, c.i)
+    o.push_byte(':')
+    two(mut o, c.s)
+    o.push_byte('.')
+    let frac = ns % 1_000_000_000
+    let scale: i64 = 100_000_000
+    while scale > 0 { o.push_byte('0' + (frac / scale % 10).to_u8())
+        scale = scale / 10 }
+    o.push_byte('Z')
+}
+fn say(level: str, msg: str, pairs: [(str, str)]) needs { std.sys.Clock, std.sys.Stdio } {
+    let o = std.bytes.Bytes.new()
+    o.push_str("{\"time\":\"")
+    stamp(mut o)
+    o.push_str("\",\"level\":\"$level\",\"msg\":")
+    json_text(mut o, msg)
+    for (k, v) in pairs { o.push_byte(',')
+        json_text(mut o, k)
+        o.push_byte(':')
+        json_text(mut o, v) }
+    o.push_str("}\n")
+    std.sys.Stdio.write_out(o.view_of()) ?? ()
+}
+fn log_request(c: Conn, now: u64) needs { std.sys.Clock, std.sys.Stdio } {
+    let r = c.r
+    let o = std.bytes.Bytes.new()
+    o.push_str("{\"time\":\"")
+    stamp(mut o)
+    o.push_str("\",\"level\":\"INFO\",\"msg\":\"Request\",\"request_id\":")
+    let id = r.h.get("X-Request-Id")
+    json_text(mut o, if id.len() > 255 { std.text.from_utf8_lossy(std.bytes.of_str(id)[0..255]) } else { id })
+    o.push_str(",\"path\":")
+    json_text(mut o, r.url_path)
+    o.push_str(",\"status\":${c.o.status},\"dur\":${(now - r.started) / 1_000_000},\"method\":")
+    json_text(mut o, r.method)
+    o.push_str(",\"req_content_length\":${if r.chunked { "-1" } else { "${r.length}" }},\"req_content_type\":")
+    json_text(mut o, r.h.get("Content-Type"))
+    o.push_str(",\"resp_content_length\":${c.o.written},\"resp_content_type\":")
+    json_text(mut o, c.o.h.get("Content-Type"))
+    o.push_str(",\"remote_addr\":")
+    let xff = r.h.get("X-Forwarded-For")
+    json_text(mut o, if xff.is_empty() { r.remote.clone() } else { xff })
+    o.push_str(",\"user_agent\":")
+    json_text(mut o, r.h.get("User-Agent"))
+    o.push_str(",\"cache\":")
+    json_text(mut o, c.o.h.get("X-Cache"))
+    o.push_str(",\"query\":")
+    json_text(mut o, if r.query.len() > 0 { r.query[1..r.query.len()].clone() } else { "" })
+    o.push_str(",\"proto\":\"HTTP/1.${r.minor}\"}\n")
+    std.sys.Stdio.write_out(o.view_of()) ?? ()
+}
+
+// ---------- one request ----------
+
+bundle Needs = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, Sys, App }
+
+/// Go's answer to a request it cannot read, after which it closes the connection.
+fn Front.refuse(mut f: Front, mut c: Conn, code: u16, why: str) {
+    let text = "$code ${status_text(code)}$why"
+    c.o.tx.push_str("HTTP/1.1 $code ${status_text(code)}\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n$text")
+    c.state = ST_DRAIN
+    c.o.close = true
+    c.rx.clear()
+}
+
+fn Front.begin(mut f: Front, mut c: Conn, end: u64, now: u64) needs { Needs } {
+    let asked = read_request(c.rx.view_of(), end, c.remote, now)
+    c.rx.consume(end)
+    c.scan = 0
+    match move asked {
+        .Fine(r) => { c.r = move r }
+        .Refuse { code, why } => { f.refuse(mut c, code, why)
+            return }
+    }
+    c.served += 1
+    c.o.begin(c.r, f.conf)
+    c.body_left = c.r.length
+    c.body_done = !c.r.has_body()
+    c.body_seen = 0
+    c.de = Dechunk.new()
+    c.continued = false
+    c.key = .None
+    if f.conf.write_ns > 0 { c.write_by = now + f.conf.write_ns }
+    // Thruster's handlers, outermost first.
+    if f.conf.gzip {
+        c.o.h.add("Vary", "Accept-Encoding")
+        c.o.enc = pick_encoding(c.r)
+        if f.conf.guard && (c.r.h.has("Cookie") || c.r.h.has("Authorization") || c.r.h.has("X-Csrf-Token")) { c.o.h.set("No-Gzip-Compression", "1") }
+    }
+    if !f.conf.forward || c.r.h.get("X-Request-Id").is_empty() {
+        let id = ""
+        match (try std.Uuid.v4()) { .Ok(u) => u.push_text(mut id), .Err(_) => () }
+        c.r.h.set("X-Request-Id", id)
+    }
+    c.o.h.set("X-Request-Id", c.r.h.get("X-Request-Id"))
+    if c.r.h.get("X-Request-Start").is_empty() { c.r.h.set("X-Request-Start", "t=${std.sys.Clock.wall().ns / 1_000_000}") }
+    if f.conf.sendfile { c.r.h.set("X-Sendfile-Type", "X-Sendfile") } else { c.r.h.del("X-Sendfile-Type") }
+    if f.conf.max_body > 0 && c.r.length > f.conf.max_body {
+        c.o.close = true
+        c.o.sf_write_header(c.r, 413)
+        return f.finish(mut c, now)
+    }
+    // The cache.
+    if should_cache(c.r) {
+        let names: Vec<str> = []
+        let key = cache_key(c.r, names)
+        let attempt: u64 = 0
+        loop {
+            if key.size > 8192 { break }
+            let .Some((code, h, kept, body)) = f.cache.get(key.text, now / 1_000_000_000) else { break }
+            names = variant_names(h)
+            if variant_matches(c.r, names, kept) { return f.serve_cached(mut c, code, h, body, now) }
+            if attempt >= 2 { break }
+            attempt += 1
+            key = cache_key(c.r, names)
+        }
+        if key.size <= 8192 { c.o.stashing = true
+            c.key = .Some(key) }
+    }
+    if !c.o.stashing { c.o.h.set("X-Cache", "bypass") }
+    f.route(mut c, now)
+}
+
+fn Front.serve_cached(mut f: Front, mut c: Conn, code: u16, h: Headers, body: Vec<u8>, now: u64) needs { Needs } {
+    c.o.h.take_over(h)
+    c.o.h.set("X-Cache", "hit")
+    let tag = h.get("Etag")
+    let fresh = false
+    if !tag.is_empty() { for t in c.r.h.get("If-None-Match").split(",") { if trim(t) == tag { fresh = true } } }
+    if fresh { c.o.sf_write_header(c.r, 304) }
+    else { c.o.sf_write_header(c.r, code)
+        c.o.sf_write(c.r, body) }
+    f.finish(mut c, now)
+}
+
+/// Whether the compiled part may be asked: a method and a body it reads.
+fn Front.compiled(f: Front, c: Conn) -> bool needs { App } {
+    if !App.any() || !c.r.up_type.is_empty() || c.r.chunked || c.r.length > SMALL_BODY || c.r.opaque { return false }
+    let m = c.r.method
+    if m != "GET" && m != "HEAD" && m != "POST" && m != "PUT" && m != "PATCH" && m != "DELETE" { return false }
+    if c.r.h.has("Expect") { return false }
+    !lower(c.r.h.get("Content-Type")).starts_with("multipart/")
+}
+
+fn Front.route(mut f: Front, mut c: Conn, now: u64) needs { Needs } {
+    if f.compiled(c) {
+        if c.rx.len() < c.r.length { c.state = ST_BODY
+            return }
+        let whole = forwarded(c.r, f.conf)
+        let n = c.r.length
+        whole.push_bytes(c.rx.view_range(0, n))
+        let scan: u64 = 0
+        if http.next_request(whole.view_of(), mut scan, SMALL_BODY) is .Whole { req } {
+            let ask = http.Request.from_wire(req, move whole)
+            let a = App.answer(mut ask)
+            if a.status != 0 {
+                c.rx.consume(n)
+                c.body_left = 0
+                c.body_done = true
+                return f.serve_compiled(mut c, move a, now)
+            }
+        }
+    }
+    c.state = ST_UP
+    f.dial(mut c, now)
+    f.pump(mut c, now)
+}
+
+/// The compiled part's answer, sent as the app server would have sent it to Thruster.
+fn Front.serve_compiled(mut f: Front, mut c: Conn, move a: http.Response, now: u64) needs { Needs } {
+    let http.Response { status, content_type, headers, body } = move a
+    let lines: [u8] = headers
+    let at: u64 = 0
+    while at < lines.len() {
+        let nl = std.bytes.find_byte(lines, at, lines.len(), '\n')
+        let e = if nl > at && lines[nl - 1] == '\r' { nl - 1 } else { nl }
+        let colon = std.bytes.find_byte(lines, at, e, ':')
+        if colon < e {
+            let key = canon(lines[at..colon])
+            if key != "X-Request-Id" { c.o.add(key, trim(std.text.from_utf8_lossy(lines[colon + 1..e]))) }
+        }
+        at = nl + 1
+    }
+    let bytes = body.as_bytes()
+    let allowed = status >= 200 && status != 204 && status != 304
+    if !content_type.is_empty() { c.o.add("Content-Type", content_type) }
+    else if allowed && bytes.len() > 0 { c.o.add("Content-Type", "text/plain; charset=utf-8") }
+    if allowed { c.o.add("Content-Length", "${bytes.len()}") }
+    c.o.c_write_header(c.r, status)
+    if allowed { c.o.c_write(c.r, bytes) }
+    f.finish(mut c, now)
+}
+
+/// The handler has returned: the rest of a file, the end of the answer, the cache, the log.
+fn Front.finish(mut f: Front, mut c: Conn, now: u64) needs { Needs } {
+    if c.o.file is .Some(_) { c.state = ST_FILE
+        return f.pump_file(mut c, now) }
+    c.o.z_close()
+    if c.o.stashing {
+        if cache_status(c.o.c_code, c.o.c_h, c.o.overflowed) is .Some(life) {
+            let names = variant_names(c.o.c_h)
+            if cache_key(c.r, names).size <= 8192 { if c.key is .Some(key) {
+                f.cache.set(key, c.o.c_code, c.o.c_h, variant_header(c.r, names), c.o.stash.view_of(), now / 1_000_000_000 + life, now / 1_000_000_000)
+            } }
+        }
+    }
+    if f.conf.log { log_request(c, now) }
+    // What is left unread of the request cannot be told from the next one.
+    if !c.body_done { c.o.close = true }
+    c.state = ST_DRAIN
+}
+
+fn Front.pump_file(mut f: Front, mut c: Conn, now: u64) needs { Needs } {
+    while c.o.tx.len() - c.sent < HOLD {
+        if !c.o.pump_file() { return f.finish(mut c, now) }
+    }
+}
+
+/// The 502 page, or the bare status, when the app cannot be reached.
+fn Front.bad_gateway(mut f: Front, mut c: Conn, why: str, now: u64) needs { Needs } {
+    say("INFO", "Unable to proxy request", [("request_id", c.r.h.get("X-Request-Id")), ("path", c.r.url_path.clone()), ("error", why.clone())])
+    f.drop_up(mut c, false)
+    if c.o.wrote || c.o.z_wrote || c.o.sf_wrote || c.o.c_wrote { c.gone = true
+        return }
+    if f.conf.bad_gateway is .Some(page) {
+        if c.o.stashing { c.o.c_h.set("Content-Type", "text/html") } else { c.o.h.set("Content-Type", "text/html") }
+        c.o.c_write_header(c.r, 502)
+        c.o.c_write(c.r, page)
+    } else { c.o.c_write_header(c.r, 502) }
+    f.finish(mut c, now)
+}
+
+// ---------- the engine's side ----------
+
+fn Front.dial(mut f: Front, mut c: Conn, now: u64) needs { Needs } {
+    let out = forwarded(c.r, f.conf)
+    let up = Up { fd: 0 - 1, dialled: false, reused: false, redial_at: 0, out, sent: 0, rx: std.bytes.Bytes.new(), scan: 0, phase: UP_HEAD, framing: F_NONE, left: 0,
+        de: Dechunk.new(), streaming: false, reusable: false, wrote: false, watched: 0 }
+    // A connection kept from an earlier request, if the engine has not closed it since.
+    while f.idle.len() > 0 {
+        let i = f.idle.len() - 1
+        let fd = f.idle[i].fd
+        f.idle.truncate(i)
+        if Sys.gone(fd) == 0 { up.fd = fd
+            up.dialled = true
+            up.reused = true
+            break }
+        hang_up(fd)
+    }
+    if up.fd < 0 { f.connect(mut up, now) }
+    c.up = .Some(up)
+}
+fn Front.connect(f: Front, mut up: Up, now: u64) needs { std.sys.Net, Sys } {
+    let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]), f.conf.target)
+    up.redial_at = 0
+    match (try std.sys.Net.connect_start(addr)) {
+        .Ok(started) => match started {
+            .Connected { fd } => { up.fd = std.os.into_raw(move fd)
+                up.dialled = true
+                Sys.nodelay(up.fd) }
+            .InProgress { fd } => { up.fd = std.os.into_raw(move fd)
+                up.dialled = false }
+        }
+        .Err(_) => { up.fd = 0 - 1
+            up.redial_at = now + 100_000_000 }
+    }
+}
+
+/// Lets go of the engine's connection: back among the idle ones when it can serve another request, else closed.
+fn Front.drop_up(mut f: Front, mut c: Conn, keep: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Some(up) = std.mem.take(mut c.up) else { return }
+    if up.fd < 0 { return }
+    if up.watched != 0 { std.sys.Poll.deregister(mut f.poll, up.fd) ?? () }
+    if keep && f.idle.len() < 64 && !f.stopping { f.idle.push(Idle { fd: up.fd, since: std.sys.Clock.now() }) } else { hang_up(up.fd) }
+}
+
+/// Moves what can move between the browser and the engine for the request in hand.
+fn Front.pump(mut f: Front, mut c: Conn, now: u64) needs { Needs } {
+    let .Some(up) = std.mem.take(mut c.up) else { return }
+    let verdict = f.exchange(mut c, mut up, now)
+    c.up = .Some(up)
+    match verdict {
+        0 => ()
+        1 => { let keep = match c.up { .Some(u) => u.reusable && c.body_done, .None => false }
+            f.drop_up(mut c, keep)
+            f.finish(mut c, now) }
+        2 => f.bad_gateway(mut c, "the app closed the connection", now)
+        3 => { f.drop_up(mut c, false)
+            c.gone = true }
+        4 => f.bad_gateway(mut c, "the app is not answering", now)
+        _ => ()
+    }
+}
+
+/// 0 go on, 1 the answer is complete, 2 the engine failed, 3 give the connection up, 4 the engine cannot be reached.
+fn Front.exchange(mut f: Front, mut c: Conn, mut up: Up, now: u64) -> u8 needs { Needs } {
+    if up.fd < 0 {
+        if now < up.redial_at { return 0 }
+        f.connect(mut up, now)
+        if up.fd < 0 { return if now - c.r.started < f.conf.wait_ns { 0 } else { 4 } }
+    }
+    if !up.dialled {
+        let fd = std.os.from_raw(up.fd)
+        let ok = try { std.sys.Net.connect_finish(fd)?
+            1u8 } catch { e => if later(e) || e.kind is .Other { code: 115 } || e.kind is .Other { code: 114 } { 0u8 } else { 2u8 } }
+        let _ = std.os.into_raw(move fd)
+        if ok == 0 { return 0 }
+        if ok == 2 {
+            // Nobody is listening: while the engine starts, the request waits for it.
+            if up.watched != 0 { std.sys.Poll.deregister(mut f.poll, up.fd) ?? ()
+                up.watched = 0 }
+            hang_up(up.fd)
+            up.fd = 0 - 1
+            if now - c.r.started >= f.conf.wait_ns { return 4 }
+            up.redial_at = now + 100_000_000
+            return 0
+        }
+        up.dialled = true
+        Sys.nodelay(up.fd)
+    }
+    if c.state == ST_TUNNEL { return f.tunnel(mut c, mut up) }
+    // The request's body, as far as the engine keeps up.
+    if !c.body_done && up.out.len() - up.sent < HOLD {
+        if !c.continued && c.r.h.names_token("Expect", "100-continue") && c.r.minor >= 1 { c.continued = true
+            c.o.tx.push_str("HTTP/1.1 100 Continue\r\n\r\n") }
+        if c.r.chunked {
+            let at: u64 = 0
+            loop {
+                match c.de.next(c.rx.view_of(), mut at) {
+                    .Data { from, to } => {
+                        push_hex(mut up.out, to - from)
+                        up.out.push_str("\r\n")
+                        up.out.push_bytes(c.rx.view_range(from, to))
+                        up.out.push_str("\r\n")
+                        c.body_seen += to - from
+                    }
+                    .More => break
+                    .End => { up.out.push_str("0\r\n\r\n")
+                        c.body_done = true
+                        break }
+                    .Bad => return 2
+                }
+            }
+            c.rx.consume(at)
+        } else {
+            let n = std.num.min(c.body_left, c.rx.len())
+            up.out.push_bytes(c.rx.view_range(0, n))
+            c.rx.consume(n)
+            c.body_left -= n
+            c.body_seen += n
+            if c.body_left == 0 { c.body_done = true }
+        }
+        if f.conf.max_body > 0 && c.body_seen > f.conf.max_body {
+            if c.o.c_wrote || c.o.sf_wrote { return 3 }
+            f.drop_later(mut up)
+            c.o.close = true
+            c.o.c_write_header(c.r, 413)
+            return 1
+        }
+        if c.eof && !c.body_done { return 3 }
+    }
+    if up.sent < up.out.len() {
+        up.wrote = true
+        if !write_to(up.fd, up.out, mut up.sent) { if up.phase == UP_HEAD && up.rx.len() == 0 { return 2 } }
+        if up.sent == up.out.len() { up.out.clear()
+            up.sent = 0 }
+    }
+    // The answer, as far as the browser keeps up.
+    let ended = false
+    while c.o.tx.len() - c.sent < HOLD && up.phase != UP_DONE {
+        match read_from(up.fd, mut up.rx) {
+            .Later => break
+            .Gone => { ended = true
+                break }
+            .Moved { n } => { if n == 0 { ended = true
+                break } }
+        }
+        let v = f.answer(mut c, mut up, now)
+        if v != 0 { return v }
+    }
+    if ended {
+        let v = f.answer(mut c, mut up, now)
+        if v != 0 { return v }
+        if up.phase == UP_BODY && up.framing == F_CLOSE { up.phase = UP_DONE
+            up.reusable = false
+            return 1 }
+        if up.phase == UP_HEAD && !c.o.c_wrote && !c.o.sf_wrote { return 2 }
+        return 3
+    }
+    if up.phase == UP_DONE { return 1 }
+    0
+}
+fn Front.drop_later(f: Front, mut up: Up) { up.reusable = false }
+
+/// Reads what has come from the engine: informational answers, the head, the body.
+fn Front.answer(mut f: Front, mut c: Conn, mut up: Up, now: u64) -> u8 needs { Needs } {
+    while up.phase == UP_HEAD {
+        let .Some(end) = head_end(up.rx.view_of(), up.scan) else {
+            up.scan = up.rx.len()
+            return if up.rx.len() > MAX_HEAD { 2 } else { 0 }
+        }
+        let .Some(head) = read_head(up.rx.view_of(), end) else { return 2 }
+        up.rx.consume(end)
+        up.scan = 0
+        let words = head.line.split(" ")
+        if words.len() < 2 || !words[0].starts_with("HTTP/1.") { return 2 }
+        let .Some(n) = length_of(words[1]) else { return 2 }
+        let code = n.to_u16()
+        let h = head.headers
+        if code == 101 { return f.upgrade(mut c, mut up, mut h) }
+        if code >= 100 && code <= 199 {
+            // The app's "go on" was for us. Any other early answer is the browser's.
+            if code == 100 && c.r.h.names_token("Expect", "100-continue") { continue }
+            for x in h.list { c.o.add(x.key, x.value) }
+            c.o.c_write_header(c.r, code)
+            if c.o.stashing { c.o.c_h = Headers.new() } else { c.o.h = Headers.new() }
+            continue
+        }
+        // Go's reverse proxy: what belongs to one connection only is not passed on, and the request id is Thruster's.
+        let closing = h.names_token("Connection", "close") || words[0] == "HTTP/1.0"
+        let te = h.values("Transfer-Encoding")
+        let chunked = te.len() > 0 && lower(trim(te[te.len() - 1])) == "chunked"
+        let length = h.get("Content-Length")
+        for line in h.values("Connection") { for part in line.split(",") {
+            let name = trim(part)
+            if !name.is_empty() { h.del(canon(name)) }
+        } }
+        for k in ["Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"] { h.del(k) }
+        h.del("X-Request-Id")
+        let bodiless = c.r.method == "HEAD" || code == 204 || code == 304
+        if bodiless { up.framing = F_NONE }
+        else if chunked { up.framing = F_CHUNKED
+            h.del("Content-Length") }
+        else if !length.is_empty() {
+            let .Some(n) = length_of(trim(length)) else { return 2 }
+            up.framing = if n == 0 { F_NONE } else { F_LENGTH }
+            up.left = n
+        } else { up.framing = F_CLOSE }
+        up.reusable = !closing && up.framing != F_CLOSE
+        // Go flushes at once what has no length, and events.
+        up.streaming = up.framing == F_CHUNKED || up.framing == F_CLOSE || lower(h.get("Content-Type")).starts_with("text/event-stream")
+        for x in h.list { c.o.add(x.key, x.value) }
+        c.o.c_write_header(c.r, code)
+        up.phase = if up.framing == F_NONE { UP_DONE } else { UP_BODY }
+    }
+    if up.phase == UP_BODY {
+        let wrote = false
+        if up.framing == F_LENGTH {
+            let n = std.num.min(up.left, up.rx.len())
+            if n > 0 { c.o.c_write(c.r, up.rx.view_range(0, n))
+                up.rx.consume(n)
+                up.left -= n
+                wrote = true }
+            if up.left == 0 { up.phase = UP_DONE }
+        } else if up.framing == F_CLOSE {
+            if up.rx.len() > 0 { c.o.c_write(c.r, up.rx.view_of())
+                up.rx.clear()
+                wrote = true }
+        } else {
+            let at: u64 = 0
+            loop {
+                match up.de.next(up.rx.view_of(), mut at) {
+                    .Data { from, to } => { c.o.c_write(c.r, up.rx.view_range(from, to))
+                        wrote = true }
+                    .More => break
+                    .End => { up.phase = UP_DONE
+                        break }
+                    .Bad => return 3
+                }
+            }
+            up.rx.consume(at)
+        }
+        if wrote && up.streaming && up.phase != UP_DONE { c.o.sf_flush(c.r) }
+    }
+    0
+}
+
+/// The app agreed to switch protocols: its answer goes out as it is, and from here on bytes pass both ways untouched.
+fn Front.upgrade(mut f: Front, mut c: Conn, mut up: Up, mut h: Headers) -> u8 needs { Needs } {
+    let wanted = c.r.up_type
+    if lower(h.get("Upgrade")) != lower(wanted) || wanted.is_empty() { return 2 }
+    h.del("X-Request-Id")
+    for x in h.list { c.o.h.add(x.key, x.value) }
+    c.o.tx.push_str("HTTP/1.1 101 Switching Protocols\r\n")
+    c.o.h.write(mut c.o.tx, [])
+    c.o.tx.push_str("\r\n")
+    c.o.status = 101
+    c.o.hijacked = true
+    c.state = ST_TUNNEL
+    c.read_by = 0
+    c.write_by = 0
+    if f.conf.log { log_request(c, std.sys.Clock.now()) }
+    f.tunnel(mut c, mut up)
+}
+fn Front.tunnel(mut f: Front, mut c: Conn, mut up: Up) -> u8 needs { Needs } {
+    // From the engine to the browser.
+    if up.rx.len() > 0 { c.o.tx.push_bytes(up.rx.view_of())
+        up.rx.clear() }
+    let over = false
+    while c.o.tx.len() - c.sent < HOLD {
+        match read_from(up.fd, mut c.o.tx) {
+            .Later => break
+            .Gone => { over = true
+                break }
+            .Moved { n } => { if n == 0 { over = true
+                break } }
+        }
+    }
+    // From the browser to the engine.
+    if c.rx.len() > 0 { up.out.push_bytes(c.rx.view_of())
+        c.rx.clear() }
+    if !write_to(up.fd, up.out, mut up.sent) { return 3 }
+    if up.sent == up.out.len() { up.out.clear()
+        up.sent = 0 }
+    if c.eof && up.out.len() == 0 { return 3 }
+    if over {
+        // What the engine sent last still goes to the browser.
+        let _ = write_to(c.fd, c.o.tx, mut c.sent)
+        return 3
+    }
+    0
+}
+
+pub fn Out.sf_flush(mut o: Out, r: Req) needs { std.sys.Clock, Sys } {
+    if o.sendfile && !o.sf_wrote { o.sf_write_header(r, 200) }
+    if o.sending { return }
+    o.z_flush()
+}
+
+// ---------- the loop ----------
+
+/// Everything a connection can do now, after its sockets said something or a timer ran out.
+fn Front.step(mut f: Front, mut c: Conn, id: u64, now: u64) needs { Needs } {
+    // Read what the browser sent, unless there is no room for it.
+    let reading = c.state == ST_HEAD || c.state == ST_BODY || c.state == ST_TUNNEL || (c.state == ST_UP && c.rx.len() < HOLD)
+    if reading && !c.eof {
+        let was = c.rx.len()
+        loop {
+            match read_from(c.fd, mut c.rx) {
+                .Later => break
+                .Gone => { c.gone = true
+                    break }
+                .Moved { n } => { if n == 0 { c.eof = true
+                    break }
+                    if c.rx.len() >= HOLD * 2 { break } }
+            }
+        }
+        if c.state == ST_HEAD && was == 0 && c.rx.len() > 0 && f.conf.read_ns > 0 { c.read_by = now + f.conf.read_ns }
+    }
+    let turns: u64 = 0
+    while !c.gone && turns < 64 {
+        turns += 1
+        if c.state == ST_HEAD {
+            if c.o.tx.len() > c.sent { break }
+            if head_end(c.rx.view_of(), c.scan) is .Some(end) { f.begin(mut c, end, now)
+                continue }
+            c.scan = c.rx.len()
+            if c.rx.len() > MAX_HEAD { f.refuse(mut c, 431, "")
+                continue }
+            if c.eof || (f.stopping && c.rx.len() == 0) { c.gone = true }
+            break
+        }
+        if c.state == ST_BODY {
+            if c.rx.len() >= c.r.length { f.route(mut c, now)
+                continue }
+            if c.eof { c.gone = true }
+            break
+        }
+        if c.state == ST_UP || c.state == ST_TUNNEL {
+            // A browser that hangs up before the answer has started is not waited for.
+            if c.eof && c.state == ST_UP && !c.o.c_wrote && !c.o.sf_wrote && c.body_done { f.drop_up(mut c, false)
+                c.gone = true
+                break }
+            f.pump(mut c, now)
+            if c.state == ST_UP || c.state == ST_TUNNEL { break }
+            continue
+        }
+        if c.state == ST_FILE { f.pump_file(mut c, now)
+            if c.state == ST_FILE { break }
+            continue }
+        break
+    }
+    if c.gone { return }
+    if !write_to(c.fd, c.o.tx, mut c.sent) { c.gone = true
+        return }
+    if c.sent == c.o.tx.len() { c.o.tx.clear()
+        c.sent = 0 }
+    if c.state == ST_FILE && c.o.tx.len() - c.sent < HOLD { f.pump_file(mut c, now)
+        if !write_to(c.fd, c.o.tx, mut c.sent) { c.gone = true
+            return } }
+    if c.state == ST_UP && c.up is .Some(_) && c.o.tx.len() - c.sent < HOLD { f.pump(mut c, now) }
+    if c.state == ST_DRAIN && c.o.tx.len() == c.sent {
+        if c.o.close || f.stopping { c.gone = true
+            return }
+        // The next request on this connection.
+        c.state = ST_HEAD
+        c.scan = 0
+        c.write_by = 0
+        c.read_by = now + (if f.conf.idle_ns > 0 { f.conf.idle_ns } else { f.conf.read_ns })
+        if c.rx.len() > 0 { if f.conf.read_ns > 0 { c.read_by = now + f.conf.read_ns }
+            return f.step(mut c, id, now) }
+    }
+    f.watch(mut c, id)
+}
+
+fn Front.watch(mut f: Front, mut c: Conn, id: u64) needs { std.sys.Poll } {
+    let out = c.o.tx.len() > c.sent
+    let read = !c.eof && (c.state == ST_HEAD || c.state == ST_BODY || ((c.state == ST_UP || c.state == ST_TUNNEL) && c.rx.len() < HOLD))
+    watch(mut f.poll, c.fd, mut c.watched, id * 2, read, out)
+    let .Some(up) = std.mem.take(mut c.up) else { return }
+    if up.fd >= 0 {
+        let want_read = up.dialled && c.o.tx.len() - c.sent < HOLD && (up.phase != UP_DONE || c.state == ST_TUNNEL)
+        let want_write = !up.dialled || up.out.len() > up.sent
+        watch(mut f.poll, up.fd, mut up.watched, id * 2 + 1, want_read, want_write)
+    }
+    c.up = .Some(up)
+}
+
+fn Front.close(mut f: Front, mut c: Conn) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, Sys } {
+    f.drop_up(mut c, false)
+    if c.watched != 0 { std.sys.Poll.deregister(mut f.poll, c.fd) ?? () }
+    hang_up(c.fd)
+    if c.o.z != 0 { Sys.gz_free(c.o.z)
+        c.o.z = 0 }
+    if c.o.file is .Some(file) { Sys.close(file.fd)
+        c.o.file = .None }
+}
+
+fn Front.accept(mut f: Front, now: u64) needs { Needs } {
+    let addr = std.bytes.Bytes.zeroed(64)
+    for _ in 0..64u64 {
+        let got = Sys.accept(f.listener, mut addr.slice_mut(0, 64))
+        if got < 0 { break }
+        let fd = (got & 0xFFFF_FFFF).to_i32()
+        let n = (got >> 32).to_u64()
+        let id = f.next
+        f.next += 1
+        let c = Conn { fd, remote: std.text.from_utf8_lossy(addr.view_range(0, n)), rx: std.bytes.Bytes.new(), scan: 0, sent: 0, watched: 0, state: ST_HEAD, served: 0,
+            r: no_req(), o: Out.new(), up: .None, body_left: 0, de: Dechunk.new(), body_done: true, body_seen: 0, continued: false, eof: false, key: .None,
+            read_by: if f.conf.read_ns > 0 { now + f.conf.read_ns } else { 0 }, write_by: 0, gone: false }
+        f.step(mut c, id, now)
+        if c.gone { f.close(mut c) } else { f.conns.insert(id, c) }
+    }
+}
+
+/// Connections whose time is up, and requests waiting for the engine to come back.
+fn Front.tick(mut f: Front, now: u64) needs { Needs } {
+    let due: Vec<u64> = []
+    let late: Vec<u64> = []
+    f.conns.for_each { id, c =>
+        if (c.read_by != 0 && now >= c.read_by && (c.state == ST_HEAD || c.state == ST_BODY || (c.state == ST_UP && !c.body_done))) || (c.write_by != 0 && now >= c.write_by && c.state != ST_HEAD && c.state != ST_TUNNEL) { late.push(id) }
+        else if c.up is .Some(up) { if up.fd < 0 && now >= up.redial_at { due.push(id) } }
+    }
+    for id in late { if f.conns.remove(id) is .Some(c) { let x = c
+        f.close(mut x) } }
+    for id in due { f.turn(id, now) }
+    let keep: Vec<Idle> = []
+    for i in f.idle { if now - i.since > 10_000_000_000 || Sys.gone(i.fd) != 0 { hang_up(i.fd) } else { keep.push(Idle { fd: i.fd, since: i.since }) } }
+    f.idle = keep
+}
+
+fn Front.turn(mut f: Front, id: u64, now: u64) needs { Needs } {
+    let .Some(c) = f.conns.remove(id) else { return }
+    let x = c
+    f.step(mut x, id, now)
+    if x.gone { f.close(mut x) } else { f.conns.insert(id, x) }
+}
+
+fn env(name: str) -> Option<str> needs { std.sys.Env } { match std.sys.Env.var("THRUSTER_$name") { .Some(v) => .Some(v), .None => std.sys.Env.var(name) } }
+fn env_int(name: str, or: i64) -> i64 needs { std.sys.Env } {
+    let .Some(v) = env(name) else { return or }
+    // Go's Atoi: a sign and digits, nothing else.
+    let b: [u8] = v
+    if b.len() == 0 { return or }
+    let from: u64 = if b[0] == '-' || b[0] == '+' { 1 } else { 0 }
+    if from == b.len() || b.len() > 18 { return or }
+    let n: i64 = 0
+    for i in from..b.len() { if b[i] < '0' || b[i] > '9' { return or }
+        n = n * 10 + (b[i] - '0').to_i64() }
+    if b[0] == '-' { 0 - n } else { n }
+}
+fn env_bool(name: str, or: bool) -> bool needs { std.sys.Env } {
+    let .Some(v) = env(name) else { return or }
+    // Go's ParseBool.
+    if v == "1" || v == "t" || v == "T" || v == "TRUE" || v == "true" || v == "True" { return true }
+    if v == "0" || v == "f" || v == "F" || v == "FALSE" || v == "false" || v == "False" { return false }
+    or
+}
+fn seconds(name: str, or: i64) -> u64 needs { std.sys.Env } { std.num.max(env_int(name, or), 0).to_u64() * 1_000_000_000 }
+
+/// Thruster's settings, under its own names, with or without `THRUSTER_` in front.
+pub fn settings() -> Config needs { std.sys.Env, std.sys.Fs } {
+    let page = env("BAD_GATEWAY_PAGE") ?? "./public/502.html"
+    let data = std.bytes.Bytes.new()
+    let found = (try std.sys.Fs.read_into(page, mut data)) is .Ok(_)
+    Config {
+        target: std.num.clamp(env_int("TARGET_PORT", 3000), 1, 65535).to_u16(), port: std.num.clamp(env_int("HTTP_PORT", 80), 1, 65535).to_u16(),
+        cache_size: std.num.max(env_int("CACHE_SIZE", 67_108_864), 0).to_u64(), max_item: std.num.max(env_int("MAX_CACHE_ITEM_SIZE", 1_048_576), 0).to_u64(),
+        sendfile: env_bool("X_SENDFILE_ENABLED", true), gzip: env_bool("GZIP_COMPRESSION_ENABLED", true), guard: env_bool("GZIP_COMPRESSION_DISABLE_ON_AUTH", false),
+        jitter: std.num.max(env_int("GZIP_COMPRESSION_JITTER", 32), 0).to_u64(), max_body: std.num.max(env_int("MAX_REQUEST_BODY", 0), 0).to_u64(),
+        bad_gateway: if found { .Some(data.into_vec()) } else { .None },
+        idle_ns: seconds("HTTP_IDLE_TIMEOUT", 60), read_ns: seconds("HTTP_READ_TIMEOUT", 30), write_ns: seconds("HTTP_WRITE_TIMEOUT", 30), wait_ns: seconds("BOR_ENGINE_WAIT", 30),
+        forward: env_bool("FORWARD_HEADERS", true), log: env_bool("LOG_REQUESTS", true), debug: env_bool("DEBUG", false),
+    }
+}
+
+/// Serves until told to stop. `listener` is a listening socket that is ours already, or negative to open the port here.
+pub fn serve(move conf: Config, listener: i32, supervised: bool) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Sys, App } {
+    let fd = if listener >= 0 { listener } else { Sys.listen(conf.port.to_i32(), 0) }
+    if fd < 0 { say("ERROR", "Failed to start HTTP listener", [("port", "${conf.port}")])
+        return 1 }
+    let poll = try { std.sys.Poll.open()? } catch { _ => return 1 }
+    let seed = std.sys.Clock.now()
+    let f = Front { conf, cache: Cache { capacity: 0, max_item: 0, size: 0, keys: [], items: Map.new(), seed }, conns: Map.new(), idle: [], next: 1, listener: fd, stopping: false, stop_by: 0,
+        supervised, poll }
+    f.cache.capacity = f.conf.cache_size
+    f.cache.max_item = f.conf.max_item
+    let signals = try { std.sys.Signals.open([.Term, .Int, .Quit])? } catch { _ => return 1 }
+    let code = f.run(signals)
+    for i in f.idle { hang_up(i.fd) }
+    std.sys.Signals.close(move signals) ?? ()
+    let Front { poll: p, .. } = move f
+    let q = p
+    std.sys.Poll.close(mut q) ?? ()
+    code
+}
+
+fn Front.run(mut f: Front, signals: std.sys.SignalWatcher) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Signals, Sys, App } {
+    try {
+        std.sys.Poll.register(mut f.poll, f.listener, std.sys.Token { raw: LISTEN }, std.sys.Interest.of(.Readable))?
+        if std.sys.Signals.poll_fd(signals) is .Some(s) { std.sys.Poll.register_fd(mut f.poll, s, std.sys.Token { raw: SIGNAL }, std.sys.Interest.of(.Readable))? }
+    } catch { _ => return 1 }
+    if !f.supervised { say("INFO", "Server started", [("http", ":${f.conf.port}")]) }
+    let events: Vec<std.sys.PollEvent> = Vec.new()
+    let ticked = std.sys.Clock.now()
+    loop {
+        let _ = try { std.sys.Poll.wait(mut f.poll, mut events, .Some(250_000_000))? } catch { _ => 0u64 }
+        let now = std.sys.Clock.now()
+        for e in events {
+            if e.token.raw == LISTEN { if !f.stopping { f.accept(now) } }
+            else if e.token.raw == SIGNAL {
+                loop {
+                    let got = try { std.sys.Signals.try_recv(signals)? } catch { _ => .None }
+                    let .Some(s) = got else { break }
+                    // Under `bor server` the supervisor decides: it sends TERM when the engine has ended.
+                    if f.supervised && !(s is .Term) { continue }
+                    if !f.stopping {
+                        f.stopping = true
+                        f.stop_by = now + 5_000_000_000
+                        std.sys.Poll.deregister(mut f.poll, f.listener) ?? ()
+                    }
+                }
+            }
+            else { f.turn(e.token.raw / 2, now) }
+        }
+        if now - ticked >= 250_000_000 { ticked = now
+            f.tick(now) }
+        if f.stopping {
+            // Connections that are between requests go at once; the others get five seconds, as with Thruster.
+            let idle: Vec<u64> = []
+            f.conns.for_each { id, c => if (c.state == ST_HEAD && c.rx.len() == 0) || now >= f.stop_by { idle.push(id) } }
+            for id in idle { if f.conns.remove(id) is .Some(c) { let x = c
+                f.close(mut x) } }
+            if f.conns.len() == 0 { break }
+        }
+    }
+    0
+}

@@ -1,0 +1,863 @@
+/// One answer on its way to the browser, through the same steps and in the same order as in Thruster (Go's net/http
+/// underneath): the cache, X-Sendfile, compression, and the server that frames the bytes. Each step is written after
+/// the Go it stands for, so that what leaves here is what leaves Thruster.
+namespace front
+
+pub struct Config {
+    target: u16, port: u16,
+    cache_size: u64, max_item: u64, sendfile: bool, gzip: bool, guard: bool, jitter: u64, max_body: u64,
+    bad_gateway: Option<Vec<u8>>,
+    idle_ns: u64, read_ns: u64, write_ns: u64, wait_ns: u64,
+    forward: bool, log: bool, debug: bool,
+}
+
+/// A request as the handlers see it. `h` is Go's `r.Header`: canonical names, Host taken out.
+pub struct Req {
+    method: str, target: str, path: str, query: str, url_path: str, opaque: bool, minor: u8,
+    h: Headers, host: str,
+    length: u64, chunked: bool, wants_close: bool, keep10: bool, up_type: str,
+    remote: str, started: u64,
+}
+
+pub fn Req.head_only(r: Req) -> bool { r.method == "HEAD" }
+pub fn Req.has_body(r: Req) -> bool { r.chunked || r.length > 0 }
+
+pub shareable extern service Sys {
+    fn listen(port: i32, loopback: i32) -> i32 = "bor_listen";
+    fn accept(listener: i32, mut addr: [u8]) -> i64 = "bor_accept";
+    fn gone(fd: i32) -> i32 = "bor_gone";
+    fn nodelay(fd: i32) = "bor_nodelay";
+    fn gz_new(level: i32, comment: [u8]) -> u64 = "bor_gz_new";
+    fn gz_push(z: u64, data: [u8], flush: i32) -> u64 = "bor_gz_push";
+    fn gz_take(z: u64, mut to: [u8]) -> u64 = "bor_gz_take";
+    fn gz_free(z: u64) = "bor_gz_free";
+    fn stat(path: [u8], mut out: [u8]) -> i32 = "bor_stat";
+    fn open(path: [u8]) -> i32 = "bor_open";
+    fn pread(fd: i32, mut to: [u8], at: u64) -> i64 = "bor_pread";
+    fn close(fd: i32) = "bor_close";
+    fn supervise(args: [u8], split: u32, listener: i32, target: i32) -> i32 = "bor_supervise";
+    fn setenv(name: [u8], value: [u8]) = "bor_setenv";
+}
+
+/// A file being sent after `X-Sendfile`: what is left of it.
+pub struct Sending { fd: i32, at: u64, left: u64 }
+
+pub struct Out {
+    tx: std.bytes.Bytes,
+    // what the log line says
+    status: u16, written: u64,
+    // the server
+    h: Headers, wrote: bool, code: u16, sent: Headers, length: i64, pre: std.bytes.Bytes, head_sent: bool, chunking: bool,
+    close: bool, head_only: bool, minor: u8, keep10: bool, wants_close: bool, done: bool, body_out: u64, hijacked: bool,
+    // compression
+    enc: u8, z_code: u16, z_wrote: bool, z_buf: std.bytes.Bytes, z_ignore: bool, z_on: bool, z: u64, z_started: bool, pad: str, jitter: u64,
+    // X-Sendfile
+    sendfile: bool, sf_wrote: bool, sending: bool, file: Option<Sending>,
+    // the cache
+    stashing: bool, c_code: u16, c_h: Headers, c_wrote: bool, stash: std.bytes.Bytes, overflowed: bool, max_item: u64,
+}
+
+pub const ENC_NONE: u8 = 0
+pub const ENC_GZIP: u8 = 1
+pub const ENC_ZSTD: u8 = 2
+const MIN_SIZE: u64 = 1024
+const JITTER_BUFFER: u64 = 65536
+
+pub fn Out.new() -> Out {
+    Out {
+        tx: std.bytes.Bytes.new(), status: 200, written: 0,
+        h: Headers.new(), wrote: false, code: 0, sent: Headers.new(), length: 0 - 1, pre: std.bytes.Bytes.new(), head_sent: false, chunking: false,
+        close: false, head_only: false, minor: 1, keep10: false, wants_close: false, done: false, body_out: 0, hijacked: false,
+        enc: ENC_NONE, z_code: 0, z_wrote: false, z_buf: std.bytes.Bytes.new(), z_ignore: false, z_on: false, z: 0, z_started: false, pad: "", jitter: 0,
+        sendfile: false, sf_wrote: false, sending: false, file: .None,
+        stashing: false, c_code: 200, c_h: Headers.new(), c_wrote: false, stash: std.bytes.Bytes.new(), overflowed: false, max_item: 0,
+    }
+}
+
+/// Ready for the answer to `r`. What is still waiting in `tx` for the browser stays.
+pub fn Out.begin(mut o: Out, r: Req, conf: Config) needs { Sys } {
+    if o.z != 0 { Sys.gz_free(o.z) }
+    if o.file is .Some(f) { Sys.close(f.fd) }
+    let tx = std.mem.take(mut o.tx)
+    o = Out.new()
+    o.tx = move tx
+    o.head_only = r.head_only()
+    o.minor = r.minor
+    o.keep10 = r.keep10
+    o.wants_close = r.wants_close
+    o.sendfile = conf.sendfile
+    o.max_item = conf.max_item
+    o.jitter = conf.jitter
+}
+
+fn body_allowed(code: u16) -> bool { !((code >= 100 && code <= 199) || code == 204 || code == 304) }
+
+// ---------- the server: Go's response and chunkWriter ----------
+
+fn status_line(mut tx: std.bytes.Bytes, minor: u8, code: u16) {
+    tx.push_str(if minor >= 1 { "HTTP/1.1 " } else { "HTTP/1.0 " })
+    tx.push_u64(code.to_u64())
+    tx.push_byte(' ')
+    let t = status_text(code)
+    if t.is_empty() { tx.push_str("status code ")
+        tx.push_u64(code.to_u64()) } else { tx.push_str(t) }
+    tx.push_str("\r\n")
+}
+
+pub fn Out.write_header(mut o: Out, code: u16) needs { std.sys.Clock } {
+    if o.wrote || o.hijacked { return }
+    if code >= 100 && code <= 199 && code != 101 {
+        // An informational answer goes out at once, with the fields set so far.
+        status_line(mut o.tx, o.minor, code)
+        o.h.write(mut o.tx, ["Content-Length", "Transfer-Encoding"])
+        o.tx.push_str("\r\n")
+        return
+    }
+    o.wrote = true
+    o.code = code
+    o.status = code
+    o.sent = o.h.duplicate()
+    o.length = 0 - 1
+    let cl = o.sent.get("Content-Length")
+    if !cl.is_empty() {
+        match length_of(trim(cl)) { .Some(n) => { o.length = n.to_i64() }, .None => o.sent.del("Content-Length") }
+    } else if o.sent.has("Content-Length") { o.sent.del("Content-Length") }
+}
+
+pub fn Out.write(mut o: Out, b: [u8]) needs { std.sys.Clock } {
+    if o.hijacked { return }
+    if !o.wrote { o.write_header(200) }
+    if b.len() == 0 || !body_allowed(o.code) { return }
+    let n = b.len()
+    // More than the declared length is not sent.
+    if o.length >= 0 && o.written + n > o.length.to_u64() { n = o.length.to_u64() - std.num.min(o.written, o.length.to_u64()) }
+    o.written += n
+    if o.head_only || n == 0 { return }
+    o.pre.push_bytes(b[0..n])
+    if o.pre.len() >= 2048 { o.emit(false) }
+}
+
+pub fn Out.flush(mut o: Out) needs { std.sys.Clock } {
+    if o.hijacked { return }
+    if !o.wrote { o.write_header(200) }
+    o.emit(false)
+}
+
+/// The handler has returned.
+pub fn Out.finish(mut o: Out) needs { std.sys.Clock } {
+    if o.hijacked || o.done { return }
+    if !o.wrote { o.write_header(200) }
+    o.done = true
+    o.emit(true)
+    if o.chunking { o.tx.push_str("0\r\n\r\n") }
+    // A body shorter than its declared length cannot be followed by another answer.
+    if o.length >= 0 && o.written < o.length.to_u64() && !o.head_only && body_allowed(o.code) { o.close = true }
+}
+
+fn Out.emit(mut o: Out, done: bool) needs { std.sys.Clock } {
+    if !o.head_sent { o.send_head(done) }
+    if o.pre.len() == 0 { return }
+    if !o.head_only {
+        if o.chunking {
+            push_hex(mut o.tx, o.pre.len())
+            o.tx.push_str("\r\n")
+            o.tx.push_bytes(o.pre.view_of())
+            o.tx.push_str("\r\n")
+        } else { o.tx.push_bytes(o.pre.view_of()) }
+        o.body_out += o.pre.len()
+    }
+    o.pre.clear()
+}
+
+/// chunkWriter.writeHeader: what the server adds to and takes from the handler's fields.
+fn Out.send_head(mut o: Out, done: bool) needs { std.sys.Clock } {
+    o.head_sent = true
+    let code = o.code
+    let p = o.pre.len()
+    let te = o.sent.get("Transfer-Encoding")
+    let has_te = !te.is_empty()
+    let set_length: Option<u64> = .None
+    let set_type = ""
+    let set_conn: Option<str> = .None
+    let set_te = false
+    if done && !has_te && body_allowed(code) && !o.sent.has("Content-Length") && (!o.head_only || p > 0) {
+        o.length = p.to_i64()
+        set_length = .Some(p)
+    }
+    if o.keep10 {
+        let sent_length = !o.sent.get("Content-Length").is_empty()
+        if sent_length && o.sent.get("Connection") == "keep-alive" { o.close = false }
+    }
+    let has_cl = o.length != 0 - 1
+    if o.keep10 && (o.head_only || has_cl || !body_allowed(code)) {
+        if !o.sent.has("Connection") { set_conn = .Some("keep-alive") }
+    } else if o.minor < 1 || o.wants_close { o.close = true }
+    if o.sent.get("Connection") == "close" { o.close = true }
+    if body_allowed(code) {
+        if o.sent.get("Content-Encoding").is_empty() && !o.sent.has("Content-Type") && !has_te && p > 0 { set_type = sniff(o.pre.view_of()) }
+    } else {
+        // 304 keeps what describes the page; 1xx and 204 do not say a length either.
+        if code == 304 { for k in ["Content-Type", "Content-Length", "Transfer-Encoding"] { o.sent.del(k) } }
+        else { for k in ["Content-Length", "Transfer-Encoding"] { o.sent.del(k) } }
+    }
+    let date = if o.sent.has("Date") { "" } else { http_date(std.sys.Clock.wall().ns / 1_000_000_000) }
+    if has_cl && has_te && te != "identity" { o.sent.del("Content-Length")
+        has_cl = false }
+    if o.head_only || !body_allowed(code) || code == 204 { o.sent.del("Transfer-Encoding") }
+    else if has_cl { o.sent.del("Transfer-Encoding") }
+    else if o.minor >= 1 {
+        if has_te && te == "identity" { o.close = true
+            o.sent.del("Transfer-Encoding") }
+        else { o.chunking = true
+            set_te = true
+            if has_te && te == "chunked" { o.sent.del("Transfer-Encoding") } }
+    } else { o.close = true
+        o.sent.del("Transfer-Encoding") }
+    if o.chunking { o.sent.del("Content-Length") }
+    if o.close && !has_token(o.sent.get("Connection"), "close") && code != 101 {
+        o.sent.del("Connection")
+        set_conn = .Some(if o.minor >= 1 { "close" } else { "" })
+    }
+    status_line(mut o.tx, o.minor, code)
+    o.sent.write(mut o.tx, [])
+    if !set_type.is_empty() { o.tx.push_str("Content-Type: $set_type\r\n") }
+    if set_conn is .Some(c) { if !c.is_empty() { o.tx.push_str("Connection: $c\r\n") } }
+    if set_te { o.tx.push_str("Transfer-Encoding: chunked\r\n") }
+    if !date.is_empty() { o.tx.push_str("Date: $date\r\n") }
+    if set_length is .Some(n) { o.tx.push_str("Content-Length: $n\r\n") }
+    o.tx.push_str("\r\n")
+}
+
+/// Go's `http.Error`.
+fn Out.error(mut o: Out, text: str, code: u16) needs { std.sys.Clock, Sys } {
+    o.h.del("Content-Length")
+    o.h.set("Content-Type", "text/plain; charset=utf-8")
+    o.h.set("X-Content-Type-Options", "nosniff")
+    o.z_write_header(code)
+    o.z_write("$text\n")
+}
+
+// ---------- compression: gzhttp's writer ----------
+
+/// How much a coding is wanted in `Accept-Encoding`: 0 when it is not named.
+fn wanted(header: str, coding: str) -> f64 {
+    for part in header.split(",") {
+        let bits = part.split(";")
+        if lower(trim(bits[0])) != coding { continue }
+        let q: f64 = 1.0
+        for i in 1..bits.len() {
+            let b = trim(bits[i])
+            if b.len() >= 2 && lower(b[0..2].clone()) == "q=" {
+                q = std.num.parse_f64(b[2..b.len()]) ?? 0.0
+                if q < 0.0 { q = 0.0 }
+                if q > 1.0 { q = 1.0 }
+            }
+        }
+        return q
+    }
+    0.0
+}
+/// Which coding gzhttp picks: zstd when the browser likes it at least as much as gzip.
+pub fn pick_encoding(r: Req) -> u8 {
+    if r.method == "HEAD" { return ENC_NONE }
+    let ae = r.h.get("Accept-Encoding")
+    if ae.is_empty() { return ENC_NONE }
+    let g = wanted(ae, "gzip")
+    let z = wanted(ae, "zstd")
+    if g <= 0.0 && z <= 0.0 { return ENC_NONE }
+    if z <= 0.0 { return ENC_GZIP }
+    if g <= 0.0 || z >= g { return ENC_ZSTD }
+    ENC_GZIP
+}
+
+/// What is worth compressing: not media and archives that are compressed already, and not the images Thruster names.
+fn compressible(kind: str) -> bool {
+    let ct = trim(lower(kind))
+    if ct.is_empty() { return true }
+    for s in ["compress", "zip", "snappy", "lzma", "xz", "zstd", "brotli", "stuffit"] { if ct.contains(s) { return false } }
+    for p in ["video/", "audio/", "image/jp"] { if ct.starts_with(p) { return false } }
+    let raw = lower(kind)
+    for p in ["image/jpeg", "image/jpg", "image/png", "image/apng", "image/webp", "image/gif", "image/avif", "image/heic", "image/heif", "image/jxl"] { if raw.starts_with(p) { return false } }
+    true
+}
+
+fn atoi(s: str) -> u64 { length_of(s) ?? 0 }
+
+pub fn Out.z_write_header(mut o: Out, code: u16) needs { std.sys.Clock } {
+    if o.enc == ENC_NONE { return o.write_header(code) }
+    if o.z_wrote { return }
+    if code >= 100 && code <= 199 { return o.write_header(code) }
+    o.z_wrote = true
+    o.z_code = code
+}
+
+pub fn Out.z_write(mut o: Out, b: [u8]) needs { std.sys.Clock, Sys } {
+    if o.enc == ENC_NONE { return o.write(b) }
+    if !o.z_wrote { o.z_write_header(200) }
+    if o.z_on { return o.squeeze(b, 0) }
+    if o.z_ignore { return o.write(b) }
+    let want = if o.jitter > 0 { JITTER_BUFFER } else { MIN_SIZE }
+    let add = b.len()
+    if o.z_buf.len() + add > want { add = want - o.z_buf.len() }
+    o.z_buf.push_bytes(b[0..add])
+    let remain = b[add..b.len()]
+    if !o.h.has("No-Gzip-Compression") && o.h.get("Content-Encoding").is_empty() && o.h.get("Content-Range").is_empty() {
+        let cl = atoi(o.h.get("Content-Length"))
+        let ct = o.h.get("Content-Type")
+        if cl == 0 || (cl >= MIN_SIZE && (ct.is_empty() || compressible(ct))) {
+            if (o.z_buf.len() < MIN_SIZE && cl == 0) || (o.jitter > 0 && o.z_buf.len() < JITTER_BUFFER) { return }
+            if cl >= MIN_SIZE || o.z_buf.len() >= MIN_SIZE {
+                if ct.is_empty() && body_allowed(o.z_code) && o.z_buf.len() > 0 {
+                    ct = sniff(o.z_buf.view_of())
+                    if !o.h.has("Content-Type") { o.h.set("Content-Type", ct) }
+                }
+                if compressible(ct) {
+                    o.start_compression(remain)
+                    if remain.len() > 0 { o.squeeze(remain, 0) }
+                    return
+                }
+            }
+        }
+    }
+    o.start_plain()
+    if remain.len() > 0 { o.write(remain) }
+}
+
+fn Out.start_plain(mut o: Out) needs { std.sys.Clock } {
+    o.h.del("No-Gzip-Compression")
+    if o.z_code != 0 { o.write_header(o.z_code)
+        o.z_code = 0 }
+    o.z_ignore = true
+    if o.z_buf.len() == 0 { return }
+    let b = std.mem.take(mut o.z_buf)
+    o.write(b.view_of())
+}
+
+fn Out.start_compression(mut o: Out, remain: [u8]) needs { std.sys.Clock, Sys } {
+    o.h.set("Content-Encoding", if o.enc == ENC_GZIP { "gzip" } else { "zstd" })
+    o.h.del("Content-Length")
+    o.h.del("Accept-Ranges")
+    if o.z_code != 0 { o.write_header(o.z_code)
+        o.z_code = 0 }
+    if o.z_buf.len() == 0 { return }
+    o.z_on = true
+    if o.jitter > 0 {
+        // The padding's length comes from the page itself, so the same page is always padded alike.
+        let n = std.num.min(o.z_buf.len(), JITTER_BUFFER)
+        let h = std.hash.crc32c(o.z_buf.view_range(0, n))
+        if remain.len() > 0 && n < JITTER_BUFFER { h = std.hash.crc32c_from(h, remain[0..std.num.min(remain.len(), JITTER_BUFFER - n)]) }
+        let rng = ((h << 19) | (h >> 13)) ^ 0xab0755deu32
+        let all = "Padding-".repeat(1 + o.jitter / 8)
+        let len = 1 + rng.to_u64() % o.jitter
+        o.pad = all[0..len].clone()
+    }
+    if o.enc == ENC_GZIP { o.z = Sys.gz_new(6, o.pad) }
+    let b = std.mem.take(mut o.z_buf)
+    o.squeeze(b.view_of(), 0)
+}
+
+/// Compresses `b`. `how`: 0 more will come, 1 the browser must be able to read all so far, 2 the end.
+fn Out.squeeze(mut o: Out, b: [u8], how: i32) needs { std.sys.Clock, Sys } {
+    if o.enc == ENC_GZIP {
+        if o.z == 0 { return }
+        let n = Sys.gz_push(o.z, b, how)
+        if n > 0 {
+            let piece = std.bytes.Bytes.zeroed(n)
+            let got = Sys.gz_take(o.z, mut piece.slice_mut(0, n))
+            o.write(piece.view_range(0, got))
+        }
+        return
+    }
+    // zstd: what has been gathered becomes a frame of its own when it must go out; frames follow one another.
+    o.z_buf.push_bytes(b)
+    if how == 0 && o.z_buf.len() < 131072 { return }
+    if o.z_buf.len() > 0 {
+        let frame = std.compress.zstd.compress(o.z_buf.view_of())
+        o.z_buf.clear()
+        o.z_started = true
+        o.write(frame)
+    }
+    if how == 2 {
+        if !o.z_started { o.write(std.compress.zstd.compress("")) }
+        if !o.pad.is_empty() {
+            // A frame the reader skips: its mark, its length, the padding.
+            let skip = std.bytes.Bytes.new()
+            skip.push_u32_le(0x184D2A50)
+            skip.push_u32_le(o.pad.len().to_u32())
+            skip.push_str(o.pad)
+            o.write(skip.view_of())
+        }
+    }
+}
+
+pub fn Out.z_flush(mut o: Out) needs { std.sys.Clock, Sys } {
+    if o.enc == ENC_NONE { return o.flush() }
+    if !o.z_on && !o.z_ignore {
+        if o.z_buf.len() == 0 { return }
+        let cl = atoi(o.h.get("Content-Length"))
+        let ct = o.h.get("Content-Type")
+        if ct.is_empty() && body_allowed(o.z_code) {
+            ct = sniff(o.z_buf.view_of())
+            if !o.h.has("Content-Type") { o.h.set("Content-Type", ct) }
+        }
+        if cl == 0 { cl = MIN_SIZE }
+        if !o.h.has("No-Gzip-Compression") && o.h.get("Content-Encoding").is_empty() && o.h.get("Content-Range").is_empty() && cl >= MIN_SIZE && compressible(ct) { o.start_compression("") }
+        else { o.start_plain() }
+    }
+    if o.z_on { o.squeeze("", 1) }
+    o.flush()
+}
+
+/// The handler has returned: gzhttp's Close, then the server's own end of the answer.
+pub fn Out.z_close(mut o: Out) needs { std.sys.Clock, Sys } {
+    if o.enc != ENC_NONE && !o.z_ignore {
+        if !o.z_on {
+            let ct = o.h.get("Content-Type")
+            if ct.is_empty() && body_allowed(o.z_code) && o.z_buf.len() > 0 {
+                ct = sniff(o.z_buf.view_of())
+                if !o.h.has("Content-Type") { o.h.set("Content-Type", ct) }
+            }
+            if o.z_buf.len() < MIN_SIZE || o.h.has("No-Gzip-Compression") || !o.h.get("Content-Encoding").is_empty() || !o.h.get("Content-Range").is_empty() || !compressible(ct) { o.start_plain() }
+            else { o.start_compression("") }
+        }
+        if o.z_on { o.squeeze("", 2) }
+    }
+    o.h.del("No-Gzip-Compression")
+    if o.z != 0 { Sys.gz_free(o.z)
+        o.z = 0 }
+    o.finish()
+}
+
+// ---------- X-Sendfile ----------
+
+pub fn Out.sf_write_header(mut o: Out, r: Req, code: u16) needs { std.sys.Clock, Sys } {
+    if !o.sendfile { return o.z_write_header(code) }
+    let name = o.h.get("X-Sendfile")
+    o.h.del("X-Sendfile")
+    o.sending = !name.is_empty()
+    o.sf_wrote = true
+    if o.sending { o.serve_file(r, name) } else { o.z_write_header(code) }
+}
+pub fn Out.sf_write(mut o: Out, r: Req, b: [u8]) needs { std.sys.Clock, Sys } {
+    if !o.sendfile { return o.z_write(b) }
+    if !o.sf_wrote { o.sf_write_header(r, 200) }
+    if o.sending { return }
+    o.z_write(b)
+}
+
+struct Range { start: u64, length: u64 }
+enum Ranges { Fine(Vec<Range>), Invalid, NoOverlap }
+
+fn number(s: str) -> Option<u64> { if s.len() > 0 && s.byte(0) == '+' { length_of(s[1..s.len()].clone()) } else { length_of(s) } }
+
+fn parse_range(s: str, size: u64) -> Ranges {
+    if s.is_empty() { return .Fine([]) }
+    if !s.starts_with("bytes=") { return .Invalid }
+    let spec = s[6..s.len()].clone()
+    let parts = spec.split(",")
+    // More ranges than Go allows are as none.
+    if parts.len() > 100 { return .Fine([]) }
+    let out: Vec<Range> = []
+    let none = false
+    for raw in parts {
+        let ra = trim(raw)
+        if ra.is_empty() { continue }
+        let .Ok(dash) = (try std.text.find(ra, "-")) else { return .Invalid }
+        let start = trim(ra[0..dash].clone())
+        let end = trim(ra[dash + 1..ra.len()].clone())
+        if start.is_empty() {
+            if end.is_empty() || end.byte(0) == '-' { return .Invalid }
+            let .Some(i) = number(end) else { return .Invalid }
+            let n = std.num.min(i, size)
+            out.push(Range { start: size - n, length: n })
+        } else {
+            let .Some(i) = number(start) else { return .Invalid }
+            if i >= size { none = true
+                continue }
+            if end.is_empty() { out.push(Range { start: i, length: size - i }) }
+            else {
+                let .Some(j) = number(end) else { return .Invalid }
+                if i > j { return .Invalid }
+                out.push(Range { start: i, length: std.num.min(j, size - 1) - i + 1 })
+            }
+        }
+    }
+    if none && out.len() == 0 { return .NoOverlap }
+    .Fine(out)
+}
+
+/// The next entity tag in a list, and where the rest starts.
+fn scan_etag(s: str) -> (str, str) {
+    let t = trim(s)
+    let b: [u8] = t
+    let start: u64 = if t.starts_with("W/") { 2 } else { 0 }
+    if b.len() < start + 2 || b[start] != '"' { return ("", "") }
+    for i in start + 1..b.len() {
+        let c = b[i]
+        if c == 0x21 || (c >= 0x23 && c <= 0x7E) || c >= 0x80 { continue }
+        if c == '"' { return (std.text.from_utf8_lossy(b[0..i + 1]), std.text.from_utf8_lossy(b[i + 1..b.len()])) }
+        return ("", "")
+    }
+    ("", "")
+}
+fn weak(tag: str) -> str { if tag.starts_with("W/") { tag[2..tag.len()].clone() } else { tag.clone() } }
+// 0 no such condition, 1 it holds, 2 it does not.
+fn if_match(o: Out, r: Req) -> u8 {
+    let im = r.h.get("If-Match")
+    if im.is_empty() { return 0 }
+    loop {
+        im = trim(im)
+        if im.is_empty() { break }
+        if im.byte(0) == ',' { im = im[1..im.len()].clone()
+            continue }
+        if im.byte(0) == '*' { return 1 }
+        let (tag, rest) = scan_etag(im)
+        if tag.is_empty() { break }
+        if tag == o.h.get("Etag") && tag.byte(0) == '"' { return 1 }
+        im = rest
+    }
+    2
+}
+fn if_none_match(o: Out, r: Req) -> u8 {
+    let inm = r.h.get("If-None-Match")
+    if inm.is_empty() { return 0 }
+    loop {
+        inm = trim(inm)
+        if inm.is_empty() { break }
+        if inm.byte(0) == ',' { inm = inm[1..inm.len()].clone()
+            continue }
+        if inm.byte(0) == '*' { return 2 }
+        let (tag, rest) = scan_etag(inm)
+        if tag.is_empty() { break }
+        if weak(tag) == weak(o.h.get("Etag")) { return 2 }
+        inm = rest
+    }
+    1
+}
+fn Out.not_modified(mut o: Out) needs { std.sys.Clock } {
+    o.h.del("Content-Type")
+    o.h.del("Content-Length")
+    o.h.del("Content-Encoding")
+    if !o.h.get("Etag").is_empty() { o.h.del("Last-Modified") }
+    o.z_write_header(304)
+}
+
+fn Out.serve_error(mut o: Out, text: str, code: u16) needs { std.sys.Clock, Sys } {
+    for k in ["Cache-Control", "Content-Encoding", "Etag", "Last-Modified"] { o.h.del(k) }
+    o.error(text, code)
+}
+
+fn dot_dot(path: str) -> bool {
+    for part in path.split("/") { if part == ".." { return true } }
+    for part in path.split("\\") { if part == ".." { return true } }
+    false
+}
+
+fn base_of(path: str) -> str {
+    let p = path.clone()
+    while p.len() > 1 && p.ends_with("/") { p = p[0..p.len() - 1].clone() }
+    match (try std.text.rfind(p, "/")) { .Ok(i) => if p.len() > i + 1 { p[i + 1..p.len()].clone() } else { "/" }, .Err(_) => if p.is_empty() { "." } else { p } }
+}
+
+fn Out.local_redirect(mut o: Out, r: Req, to: str) needs { std.sys.Clock, Sys } {
+    if r.path.contains("%2f") || r.path.contains("%2F") {
+        return o.error("404 page not found", 404)
+    }
+    let q = if r.query.len() > 1 { r.query.clone() } else { "" }
+    o.h.set("Location", "$to$q")
+    o.z_write_header(301)
+}
+
+/// Go's `http.ServeFile`, as Thruster calls it for the file an answer names in `X-Sendfile`.
+fn Out.serve_file(mut o: Out, r: Req, name: str) needs { std.sys.Clock, Sys } {
+    let info = std.bytes.Bytes.zeroed(16)
+    let kind = Sys.stat(name, mut info.slice_mut(0, 16))
+    // The length is said here because ServeFile leaves it out for a file that is stored compressed.
+    if kind < 0 { o.h.del("Content-Length") } else { o.h.set("Content-Length", "${le64(info.view_of(), 0)}") }
+    if dot_dot(r.url_path) { return o.serve_error("invalid URL path", 400) }
+    if r.url_path.ends_with("/index.html") { return o.local_redirect(r, "./") }
+    if kind < 0 { return o.serve_error("404 page not found", 404) }
+    let path = name.clone()
+    if kind == 1 {
+        if r.url_path.is_empty() || !r.url_path.ends_with("/") { return o.local_redirect(r, "${base_of(r.url_path)}/") }
+        let index = "${if name.ends_with("/") { name[0..name.len() - 1].clone() } else { name.clone() }}/index.html"
+        if Sys.stat(index, mut info.slice_mut(0, 16)) != 0 {
+            // Go would list the folder here. An app that names a folder has made a mistake; say so.
+            return o.serve_error("403 Forbidden", 403)
+        }
+        path = index
+    }
+    let size = le64(info.view_of(), 0)
+    let mtime = le64(info.view_of(), 8).to_i64()
+    if mtime != 0 { o.h.set("Last-Modified", http_date(mtime)) }
+    // The conditions a browser may put on its request.
+    let ch = if_match(o, r)
+    if ch == 0 {
+        let ius = r.h.get("If-Unmodified-Since")
+        if !ius.is_empty() && mtime != 0 { if read_http_date(ius) is .Some(t) { ch = if mtime <= t { 1 } else { 2 } } }
+    }
+    if ch == 2 { return o.z_write_header(412) }
+    let get = r.method == "GET" || r.method == "HEAD"
+    let inm = if_none_match(o, r)
+    if inm == 2 { if get { return o.not_modified() } else { return o.z_write_header(412) } }
+    if inm == 0 && get {
+        let ims = r.h.get("If-Modified-Since")
+        if !ims.is_empty() && mtime != 0 { if read_http_date(ims) is .Some(t) { if mtime <= t { return o.not_modified() } } }
+    }
+    let range = r.h.get("Range")
+    if !range.is_empty() && get {
+        let ir = r.h.get("If-Range")
+        if !ir.is_empty() {
+            let (tag, _) = scan_etag(ir)
+            let holds = if !tag.is_empty() { tag == o.h.get("Etag") && tag.byte(0) == '"' }
+                else { mtime != 0 && (match read_http_date(ir) { .Some(t) => t == mtime, .None => false }) }
+            if !holds { range = "" }
+        }
+    }
+    let ctype = o.h.get("Content-Type")
+    let fd = Sys.open(path)
+    if fd < 0 { return o.serve_error("403 Forbidden", 403) }
+    if !o.h.has("Content-Type") {
+        ctype = type_by_extension(path)
+        if ctype.is_empty() {
+            let first = std.bytes.Bytes.zeroed(512)
+            let n = Sys.pread(fd, mut first.slice_mut(0, 512), 0)
+            ctype = sniff(first.view_range(0, std.num.max(n, 0).to_u64()))
+        }
+        o.h.set("Content-Type", ctype)
+    }
+    let code: u16 = 200
+    let start: u64 = 0
+    let send = size
+    let ranges: Vec<Range> = []
+    match parse_range(range, size) {
+        .Fine(rs) => { ranges = rs }
+        .NoOverlap => {
+            if size != 0 {
+                o.h.set("Content-Range", "bytes */$size")
+                Sys.close(fd)
+                return o.serve_error("invalid range: failed to overlap", 416)
+            }
+        }
+        .Invalid => { Sys.close(fd)
+            return o.serve_error("invalid range", 416) }
+    }
+    let sum: u64 = 0
+    for ra in ranges { sum += ra.length }
+    // Several ranges would be a multipart answer; the whole file is a correct answer to them too.
+    if sum > size || ranges.len() > 1 { ranges = [] }
+    if ranges.len() == 1 {
+        start = ranges[0].start
+        send = ranges[0].length
+        code = 206
+        o.h.set("Content-Range", "bytes $start-${start + send - 1}/$size")
+    }
+    o.h.set("Accept-Ranges", "bytes")
+    if ranges.len() > 0 || o.h.get("Content-Encoding").is_empty() { o.h.set("Content-Length", "$send") }
+    o.z_write_header(code)
+    if r.method == "HEAD" || send == 0 { Sys.close(fd)
+        return }
+    o.file = .Some(Sending { fd, at: start, left: send })
+}
+
+/// Sends the next piece of the file. False when there is no more.
+pub fn Out.pump_file(mut o: Out) -> bool needs { std.sys.Clock, Sys } {
+    let .Some(f) = o.file else { return false }
+    let want = std.num.min(f.left, 65536)
+    let piece = std.bytes.Bytes.zeroed(want)
+    let n = Sys.pread(f.fd, mut piece.slice_mut(0, want), f.at)
+    if n <= 0 {
+        Sys.close(f.fd)
+        o.file = .None
+        return false
+    }
+    o.z_write(piece.view_range(0, n.to_u64()))
+    let left = f.left - n.to_u64()
+    if left == 0 {
+        Sys.close(f.fd)
+        o.file = .None
+        return false
+    }
+    o.file = .Some(Sending { fd: f.fd, at: f.at + n.to_u64(), left })
+    true
+}
+
+/// The kinds Go knows without asking the system.
+fn type_by_extension(path: str) -> str {
+    let .Ok(dot) = (try std.text.rfind(path, ".")) else { return "" }
+    if path[dot..path.len()].contains("/") { return "" }
+    match lower(path[dot..path.len()].clone()) {
+        ".avif" => "image/avif", ".css" => "text/css; charset=utf-8", ".gif" => "image/gif", ".htm" => "text/html; charset=utf-8", ".html" => "text/html; charset=utf-8",
+        ".jpeg" => "image/jpeg", ".jpg" => "image/jpeg", ".js" => "text/javascript; charset=utf-8", ".json" => "application/json", ".mjs" => "text/javascript; charset=utf-8",
+        ".pdf" => "application/pdf", ".png" => "image/png", ".svg" => "image/svg+xml", ".wasm" => "application/wasm", ".webp" => "image/webp", ".xml" => "text/xml; charset=utf-8",
+        _ => "",
+    }
+}
+
+// ---------- the cache's writer: Thruster's CacheableResponse ----------
+
+pub fn vary_names(h: Headers) -> Vec<str> {
+    let o: Vec<str> = []
+    for line in h.values("Vary") { for part in line.split(",") {
+        let n = trim(part)
+        if !n.is_empty() { o.push(canon(n.replace("_", "-"))) }
+    } }
+    o
+}
+
+pub struct CacheControl { names: Vec<str>, values: Vec<str>, malformed: bool }
+pub fn CacheControl.has(c: CacheControl, name: str) -> bool { c.names.contains(name) }
+
+fn split_outside_quotes(s: str) -> (Vec<str>, bool) {
+    let b: [u8] = s
+    let parts: Vec<str> = []
+    let start: u64 = 0
+    let quoted = false
+    let i: u64 = 0
+    while i < b.len() {
+        if quoted && b[i] == '\\' && i + 1 < b.len() { i += 1 }
+        else if b[i] == '"' { quoted = !quoted }
+        else if b[i] == ',' && !quoted { parts.push(std.text.from_utf8_lossy(b[start..i]))
+            start = i + 1 }
+        i += 1
+    }
+    parts.push(std.text.from_utf8_lossy(b[start..b.len()]))
+    (parts, !quoted)
+}
+pub fn cache_control(h: Headers) -> CacheControl {
+    let cc = CacheControl { names: [], values: [], malformed: false }
+    for line in h.values("Cache-Control") {
+        let (parts, balanced) = split_outside_quotes(line)
+        if !balanced { cc.malformed = true }
+        for d in parts {
+            let t = trim(d)
+            let (name, value) = match (try std.text.find(t, "=")) { .Ok(i) => (t[0..i].clone(), t[i + 1..t.len()].clone()), .Err(_) => (t.clone(), "") }
+            let n = lower(trim(name))
+            if n.is_empty() { continue }
+            let v = trim(value)
+            if v.len() >= 2 && v.byte(0) == '"' && v.byte(v.len() - 1) == '"' { v = v[1..v.len() - 1].clone() }
+            cc.names.push(n)
+            cc.values.push(v)
+        }
+    }
+    cc
+}
+/// For how many seconds a shared cache may keep the answer: `s-maxage` before `max-age`, and only a plain number.
+fn CacheControl.lifetime(c: CacheControl) -> Option<u64> {
+    for name in ["s-maxage", "max-age"] {
+        let found: Vec<str> = []
+        for i in 0..c.names.len() { if c.names[i] == name { found.push(c.values[i].clone()) } }
+        if found.len() == 0 { continue }
+        if found.len() != 1 { return .None }
+        let b: [u8] = found[0]
+        if b.len() == 0 || b.len() > 20 { return .None }
+        let n: u64 = 0
+        for ch in b { if ch < '0' || ch > '9' { return .None }
+            if n > 1_000_000_000_000_000 { return .None }
+            n = n * 10 + (ch - '0').to_u64() }
+        if n == 0 { return .None }
+        return .Some(std.num.min(n, 2_147_483_647))
+    }
+    .None
+}
+
+/// Whether Thruster would keep this answer, and for how many seconds.
+pub fn cache_status(code: u16, h: Headers, overflowed: bool) -> Option<u64> {
+    if overflowed { return .None }
+    if code < 200 || code > 399 || code == 304 { return .None }
+    if h.has("Content-Range") || code == 206 { return .None }
+    for name in vary_names(h) { if name == "*" || name == "X-Forwarded-For" || name == "X-Forwarded-Host" || name == "X-Forwarded-Proto" { return .None } }
+    let cc = cache_control(h)
+    if cc.malformed || !cc.has("public") || cc.has("private") || cc.has("no-store") || cc.has("no-cache") { return .None }
+    cc.lifetime()
+}
+
+/// The headers of an answer the cache watches, before they are written: Go's `CacheableResponse.Header()`.
+pub fn Out.c_write_header(mut o: Out, r: Req, code: u16) needs { std.sys.Clock, Sys } {
+    if !o.stashing { return o.sf_write_header(r, code) }
+    o.c_code = code
+    if cache_status(code, o.c_h, o.overflowed) is .Some(_) { o.c_h.del("Set-Cookie") }
+    o.h.take_over(o.c_h)
+    o.h.set("X-Cache", "miss")
+    o.c_wrote = true
+    o.sf_write_header(r, code)
+}
+pub fn Out.c_write(mut o: Out, r: Req, b: [u8]) needs { std.sys.Clock, Sys } {
+    if !o.stashing { return o.sf_write(r, b) }
+    if !o.c_wrote { o.c_write_header(r, 200) }
+    if o.stash.len() + b.len() > o.max_item { o.overflowed = true } else { o.stash.push_bytes(b) }
+    o.sf_write(r, b)
+}
+/// The fields the proxy fills: the cache's own while it watches, else the answer's.
+pub fn Out.add(mut o: Out, key: str, value: str) { if o.stashing { o.c_h.add(key, value) } else { o.h.add(key, value) } }
+
+// ---------- what kind of content bytes are: Go's DetectContentType ----------
+
+fn starts(b: [u8], sig: [u8]) -> bool { b.len() >= sig.len() && std.bytes.eq(b[0..sig.len()], sig) }
+fn html_sig(b: [u8], sig: str) -> bool {
+    let s: [u8] = sig
+    if b.len() < s.len() + 1 { return false }
+    for i in 0..s.len() {
+        let c = b[i]
+        if c >= 'a' && c <= 'z' { c = c - 32 }
+        if c != s[i] { return false }
+    }
+    b[s.len()] == ' ' || b[s.len()] == '>'
+}
+pub fn sniff(all: [u8]) -> str {
+    let data = if all.len() > 512 { all[0..512] } else { all }
+    let at: u64 = 0
+    while at < data.len() && (data[at] == '\t' || data[at] == '\n' || data[at] == 12 || data[at] == '\r' || data[at] == ' ') { at += 1 }
+    let b = data[at..data.len()]
+    for tag in ["<!DOCTYPE HTML", "<HTML", "<HEAD", "<SCRIPT", "<IFRAME", "<H1", "<DIV", "<FONT", "<TABLE", "<A", "<STYLE", "<TITLE", "<B", "<BODY", "<BR", "<P"] {
+        if html_sig(b, tag) { return "text/html; charset=utf-8" }
+    }
+    if starts(b, "<!--") { return "text/html; charset=utf-8" }
+    if starts(b, "<?xml") { return "text/xml; charset=utf-8" }
+    if starts(data, "%PDF-") { return "application/pdf" }
+    if starts(data, "%!PS-Adobe-") { return "application/postscript" }
+    if starts(data, [0xFEu8, 0xFF]) && data.len() >= 4 { return "text/plain; charset=utf-16be" }
+    if starts(data, [0xFFu8, 0xFE]) && data.len() >= 4 { return "text/plain; charset=utf-16le" }
+    if starts(data, [0xEFu8, 0xBB, 0xBF]) { return "text/plain; charset=utf-8" }
+    if starts(data, [0u8, 0, 1, 0]) { return "image/x-icon" }
+    if starts(data, [0u8, 0, 2, 0]) { return "image/x-icon" }
+    if starts(data, "BM") { return "image/bmp" }
+    if starts(data, "GIF87a") || starts(data, "GIF89a") { return "image/gif" }
+    if data.len() >= 14 && starts(data, "RIFF") && std.bytes.eq(data[8..14], "WEBPVP") { return "image/webp" }
+    if starts(data, [0x89u8, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A]) { return "image/png" }
+    if starts(data, [0xFFu8, 0xD8, 0xFF]) { return "image/jpeg" }
+    if data.len() >= 12 && starts(data, "FORM") && std.bytes.eq(data[8..12], "AIFF") { return "audio/aiff" }
+    if starts(data, "ID3") { return "audio/mpeg" }
+    if starts(data, "OggS\x00") { return "application/ogg" }
+    if starts(data, "MThd\x00\x00\x00\x06") { return "audio/midi" }
+    if data.len() >= 12 && starts(data, "RIFF") && std.bytes.eq(data[8..12], "AVI ") { return "video/avi" }
+    if data.len() >= 12 && starts(data, "RIFF") && std.bytes.eq(data[8..12], "WAVE") { return "audio/wave" }
+    if data.len() >= 12 && std.bytes.eq(data[4..8], "ftyp") {
+        let size = (data[0].to_u64() << 24) | (data[1].to_u64() << 16) | (data[2].to_u64() << 8) | data[3].to_u64()
+        if size % 4 == 0 && data.len() >= size {
+            let st: u64 = 8
+            while st + 3 <= size { if st != 12 && std.bytes.eq(data[st..st + 3], "mp4") { return "video/mp4" }
+                st += 4 }
+        }
+    }
+    if starts(data, [0x1Au8, 0x45, 0xDF, 0xA3]) { return "video/webm" }
+    if data.len() >= 36 && std.bytes.eq(data[34..36], "LP") { return "application/vnd.ms-fontobject" }
+    if starts(data, [0u8, 1, 0, 0]) { return "font/ttf" }
+    if starts(data, "OTTO") { return "font/otf" }
+    if starts(data, "ttcf") { return "font/collection" }
+    if starts(data, "wOFF") { return "font/woff" }
+    if starts(data, "wOF2") { return "font/woff2" }
+    if starts(data, [0x1Fu8, 0x8B, 0x08]) { return "application/x-gzip" }
+    if starts(data, "PK\x03\x04") { return "application/zip" }
+    if starts(data, "Rar!\x1A\x07\x00") || starts(data, "Rar!\x1A\x07\x01\x00") { return "application/x-rar-compressed" }
+    if starts(data, "\x00asm") { return "application/wasm" }
+    for c in b { if c <= 0x08 || c == 0x0B || (c >= 0x0E && c <= 0x1A) || (c >= 0x1C && c <= 0x1F) { return "application/octet-stream" } }
+    if data.len() == 0 { return "text/plain; charset=utf-8" }
+    "text/plain; charset=utf-8"
+}
+
+fn le64(b: [u8], at: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..8u64 { n = n | (b[at + i].to_u64() << (i * 8)) }
+    n
+}

@@ -2,8 +2,8 @@ Package {
     name: "app"
     entry: "app.main"
     ffi: Ffi {
-        symbols: ["bor_db_*"]
-        common: Link { c_sources: ["db.c"], c_flags: ["-O2"], libs: ["%{db}"] }
+        symbols: ["bor_*"]
+        common: Link { c_sources: ["db.c", "front.c"], c_flags: ["-O2"], libs: ["%{db}", "z"] }
     }
     deps: [
         Dep { name: "http", source: .Git { url: "%{url}", rev: "%{rev}", path: "pkg/http" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

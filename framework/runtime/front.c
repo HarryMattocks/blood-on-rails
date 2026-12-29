@@ -1,0 +1,246 @@
+// What the front asks of the system and of zlib: the listening socket, the two processes `bor server` keeps alive,
+// and a gzip stream that can be flushed in the middle.
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#include <zlib.h>
+
+// ---------- the listening socket ----------
+
+// Every address, IPv6 and IPv4 on one socket where the system has IPv6. Negative on failure.
+int32_t bor_listen(int32_t port, int32_t loopback) {
+  int one = 1, zero = 0;
+  int fd = loopback ? -1 : socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  if (fd >= 0) {
+    struct sockaddr_in6 a = {0};
+    a.sin6_family = AF_INET6; a.sin6_port = htons((uint16_t)port); a.sin6_addr = in6addr_any;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof zero);
+    if (bind(fd, (struct sockaddr *)&a, sizeof a) == 0 && listen(fd, 1024) == 0) return fd;
+    int e = errno; close(fd);
+    if (e == EADDRINUSE || e == EACCES) { errno = e; return -1; }
+  }
+  fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  if (fd < 0) return -1;
+  struct sockaddr_in a = {0};
+  a.sin_family = AF_INET; a.sin_port = htons((uint16_t)port); a.sin_addr.s_addr = htonl(loopback ? INADDR_LOOPBACK : INADDR_ANY);
+  setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  if (bind(fd, (struct sockaddr *)&a, sizeof a) == 0 && listen(fd, 1024) == 0) return fd;
+  int e = errno; close(fd); errno = e;
+  return -1;
+}
+
+// The next connection, not blocking: its descriptor in the low half, the length of the other end's address, written to
+// `addr` as text, in the high half. -1 when there is none now.
+int64_t bor_accept(int32_t listener, uint8_t *addr, size_t cap) {
+  struct sockaddr_storage s; socklen_t n = sizeof s;
+  int fd = accept4(listener, (struct sockaddr *)&s, &n, SOCK_NONBLOCK | SOCK_CLOEXEC);
+  if (fd < 0) return -1;
+  int one = 1; setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+  char text[64] = "";
+  if (s.ss_family == AF_INET) inet_ntop(AF_INET, &((struct sockaddr_in *)&s)->sin_addr, text, sizeof text);
+  else if (s.ss_family == AF_INET6) {
+    struct in6_addr *a = &((struct sockaddr_in6 *)&s)->sin6_addr;
+    if (IN6_IS_ADDR_V4MAPPED(a)) inet_ntop(AF_INET, a->s6_addr + 12, text, sizeof text); else inet_ntop(AF_INET6, a, text, sizeof text);
+  }
+  size_t k = strlen(text); if (k > cap) k = cap;
+  memcpy(addr, text, k);
+  return ((int64_t)k << 32) | (int64_t)fd;
+}
+
+// 1 when the other end has closed or failed a connection nobody is reading, 0 while it is quiet and open.
+int32_t bor_gone(int32_t fd) {
+  char c;
+  ssize_t n = recv(fd, &c, 1, MSG_PEEK | MSG_DONTWAIT);
+  if (n == 0) return 1;
+  if (n < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? 0 : 1;
+  return 2;
+}
+
+void bor_nodelay(int32_t fd) { int one = 1; setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one); }
+
+// ---------- gzip ----------
+
+typedef struct { z_stream z; gz_header head; char comment[80]; uint8_t *out; size_t len, cap; } Gz;
+
+void *bor_gz_new(int32_t level, const uint8_t *comment, size_t n) {
+  Gz *g = calloc(1, sizeof *g);
+  if (!g) return 0;
+  if (deflateInit2(&g->z, level, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) { free(g); return 0; }
+  if (n > 0) {
+    if (n > sizeof g->comment - 1) n = sizeof g->comment - 1;
+    memcpy(g->comment, comment, n);
+    g->head.comment = (Bytef *)g->comment; g->head.os = 255;
+    deflateSetHeader(&g->z, &g->head);
+  }
+  return g;
+}
+// Compresses `in` and keeps the result until bor_gz_take. `flush`: 0 no, 1 so that the reader can decode all so far, 2 the end.
+// Returns how much is waiting.
+uint64_t bor_gz_push(void *p, const uint8_t *in, size_t n, int32_t flush) {
+  Gz *g = p;
+  g->z.next_in = (Bytef *)in; g->z.avail_in = (uInt)n;
+  int how = flush == 2 ? Z_FINISH : flush == 1 ? Z_SYNC_FLUSH : Z_NO_FLUSH;
+  for (;;) {
+    if (g->cap - g->len < 16384) {
+      size_t cap = g->cap ? g->cap * 2 : 32768; uint8_t *o = realloc(g->out, cap);
+      if (!o) break;
+      g->out = o; g->cap = cap;
+    }
+    g->z.next_out = g->out + g->len; g->z.avail_out = (uInt)(g->cap - g->len);
+    int r = deflate(&g->z, how);
+    g->len = g->cap - g->z.avail_out;
+    if (r == Z_STREAM_END || r == Z_BUF_ERROR || r == Z_STREAM_ERROR) break;
+    if (g->z.avail_in == 0 && g->z.avail_out > 0) break;
+  }
+  return g->len;
+}
+uint64_t bor_gz_take(void *p, uint8_t *to, size_t cap) {
+  Gz *g = p; size_t n = g->len < cap ? g->len : cap;
+  memcpy(to, g->out, n); memmove(g->out, g->out + n, g->len - n); g->len -= n;
+  return n;
+}
+void bor_gz_free(void *p) { Gz *g = p; if (!g) return; deflateEnd(&g->z); free(g->out); free(g); }
+
+// ---------- files ----------
+
+// Size and time of change (seconds) of a file. 0 when it is one, 1 a directory, -1 anything else or missing.
+// Into `out`: the size, then the time, 8 bytes each.
+int32_t bor_stat(const uint8_t *path, size_t n, uint8_t *out, size_t cap) {
+  struct stat s; char *p = strndup((const char *)path, n);
+  if (!p || cap < 16) { free(p); return -1; }
+  int r = stat(p, &s); free(p);
+  if (r != 0) return -1;
+  uint64_t size = (uint64_t)s.st_size; int64_t mtime = (int64_t)s.st_mtime;
+  memcpy(out, &size, 8); memcpy(out + 8, &mtime, 8);
+  return S_ISREG(s.st_mode) ? 0 : S_ISDIR(s.st_mode) ? 1 : -1;
+}
+int32_t bor_open(const uint8_t *path, size_t n) {
+  char *p = strndup((const char *)path, n); if (!p) return -1;
+  int fd = open(p, O_RDONLY | O_CLOEXEC); free(p);
+  return fd;
+}
+int64_t bor_pread(int32_t fd, uint8_t *to, size_t n, uint64_t at) { ssize_t r; do r = pread(fd, to, n, (off_t)at); while (r < 0 && errno == EINTR); return r; }
+void bor_close(int32_t fd) { close(fd); }
+
+// ---------- the supervisor ----------
+
+static void say(const char *level, const char *msg, const char *key, const char *value) {
+  struct timeval tv; gettimeofday(&tv, 0); struct tm t; gmtime_r(&tv.tv_sec, &t);
+  char when[40]; strftime(when, sizeof when, "%Y-%m-%dT%H:%M:%S", &t);
+  if (key) printf("{\"time\":\"%s.%06ldZ\",\"level\":\"%s\",\"msg\":\"%s\",\"%s\":\"%s\"}\n", when, (long)tv.tv_usec, level, msg, key, value);
+  else printf("{\"time\":\"%s.%06ldZ\",\"level\":\"%s\",\"msg\":\"%s\"}\n", when, (long)tv.tv_usec, level, msg);
+  fflush(stdout);
+}
+
+static pid_t start(char **argv, int keep_fd, int group, const sigset_t *old) {
+  pid_t parent = getpid();
+  pid_t pid = fork();
+  if (pid != 0) return pid;
+  // Gone with the supervisor, however that ends.
+  prctl(PR_SET_PDEATHSIG, SIGKILL);
+  if (getppid() != parent) _exit(1);
+  if (group) setpgid(0, 0);
+  sigprocmask(SIG_SETMASK, old, 0);
+  if (keep_fd >= 0 && keep_fd != 3) { dup2(keep_fd, 3); close(keep_fd); }
+  if (keep_fd >= 0) { int f = fcntl(3, F_GETFD); fcntl(3, F_SETFD, f & ~FD_CLOEXEC); }
+  execvp(argv[0], argv);
+  fprintf(stderr, "bor: cannot start %s: %s\n", argv[0], strerror(errno));
+  _exit(127);
+}
+
+static int answers(int port) {
+  int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) return 0;
+  struct sockaddr_in a = {0};
+  a.sin_family = AF_INET; a.sin_port = htons((uint16_t)port); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  int ok = connect(fd, (struct sockaddr *)&a, sizeof a) == 0;
+  close(fd);
+  return ok;
+}
+
+static int code_of(int status) { return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status); }
+
+// Starts the front (`argv[0..split]`, which inherits the listening socket as descriptor 3) and the engine (the rest), and
+// keeps both running: one that ends by itself is started again, but an engine that never got as far as answering ends
+// everything, with its status. TERM, INT and QUIT go to the engine, as Thruster passes them on; when it has ended the front
+// is told to finish, and the status is the engine's. Nothing started here outlives this process.
+int32_t bor_supervise(const uint8_t *blob, size_t len, uint32_t split, int32_t listener, int32_t target) {
+  char *argv[256]; int n = 0;
+  for (size_t at = 0; at < len && n < 254; at += strlen((const char *)blob + at) + 1) argv[n++] = (char *)blob + at;
+  if ((int)split >= n) { fprintf(stderr, "bor: no command to start\n"); return 1; }
+  char **front = calloc(split + 1, sizeof *front), **engine = calloc(n - split + 1, sizeof *engine);
+  memcpy(front, argv, split * sizeof *front); memcpy(engine, argv + split, (n - split) * sizeof *engine);
+
+  sigset_t set, old; sigemptyset(&set);
+  int watched[] = {SIGTERM, SIGINT, SIGQUIT, SIGHUP, SIGCHLD, SIGUSR1, SIGUSR2};
+  for (unsigned i = 0; i < sizeof watched / sizeof *watched; i++) sigaddset(&set, watched[i]);
+  sigprocmask(SIG_BLOCK, &set, &old);
+
+  pid_t fp = start(front, listener, 0, &old), ep = start(engine, -1, 1, &old);
+  if (fp < 0 || ep < 0) { fprintf(stderr, "bor: cannot start a process: %s\n", strerror(errno)); if (fp > 0) kill(fp, SIGKILL); if (ep > 0) kill(-ep, SIGKILL); return 1; }
+  int ready = 0, ever = 0, stopping = 0, result = 0, quick = 0;
+  time_t engine_at = time(0), front_at = engine_at, again_at = 0;
+  for (;;) {
+    struct timespec wait = {ready && !again_at ? 3600 : 0, ready && !again_at ? 0 : 100000000};
+    int sig = sigtimedwait(&set, 0, &wait);
+    if (sig == SIGCHLD || sig < 0) {
+      int status; pid_t pid;
+      while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+        if (pid == ep) {
+          ep = 0; ready = 0; result = code_of(status);
+          if (stopping) continue;
+          if (!ever) { fprintf(stderr, "bor: the app ended before it answered (status %d)\n", result); stopping = 2; continue; }
+          // Not faster than once a second, and slower when it keeps failing.
+          quick = time(0) - engine_at < 10 ? quick + 1 : 0;
+          again_at = time(0) + (quick > 5 ? 10 : quick > 0 ? quick : 1);
+          char why[40]; snprintf(why, sizeof why, "%d", result); say("ERROR", "The app ended; starting it again", "status", why);
+        } else if (pid == fp) {
+          fp = 0;
+          if (stopping) continue;
+          char why[40]; snprintf(why, sizeof why, "%d", code_of(status)); say("ERROR", "The front ended; starting it again", "status", why);
+          if (time(0) - front_at < 2) { struct timespec nap = {1, 0}; nanosleep(&nap, 0); }
+          front_at = time(0); fp = start(front, listener, 0, &old);
+        }
+      }
+    } else if (sig == SIGTERM || sig == SIGINT || sig == SIGQUIT) {
+      if (!stopping) say("INFO", "Relaying signal to upstream process", "signal", sig == SIGTERM ? "terminated" : sig == SIGINT ? "interrupt" : "quit");
+      stopping = 1; again_at = 0;
+      if (ep > 0) kill(ep, sig); else result = 128 + sig;
+    } else if (sig > 0 && ep > 0) kill(ep, sig);
+    if (stopping) {
+      if (ep > 0) continue;
+      // The engine has ended: whatever it left in its group goes, and the front finishes what it has in hand.
+      if (fp > 0) { if (stopping == 1) { stopping = 3; kill(fp, SIGTERM); } else if (stopping == 2) { stopping = 3; kill(fp, SIGTERM); } continue; }
+      break;
+    }
+    if (again_at && time(0) >= again_at && ep == 0) { again_at = 0; engine_at = time(0); ep = start(engine, -1, 1, &old); if (ep < 0) ep = 0, again_at = time(0) + 1; }
+    if (!ready && ep > 0 && answers(target)) {
+      ready = 1;
+      if (!ever) { char p[16]; snprintf(p, sizeof p, "%d", target); say("INFO", "Ready", "app", p); }
+      ever = 1;
+    }
+  }
+  return result;
+}
+
+void bor_setenv(const uint8_t *name, size_t n, const uint8_t *value, size_t m) {
+  char *k = strndup((const char *)name, n), *v = strndup((const char *)value, m);
+  if (k && v) setenv(k, v, 1);
+  free(k); free(v);
+}

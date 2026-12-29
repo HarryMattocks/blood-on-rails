@@ -336,7 +336,7 @@ pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { std.sys.Rando
 
 /// What went wrong, as Rails answers it in production: the page in public/, or an empty body.
 pub fn Rt.failed_answer(mut r: Rt, conf: Config) -> http.Response needs { std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
-    let status: u16 = match r.err { .NotFound => 404, .ParameterMissing => 400, .BadRequest => 400, .InvalidToken => 422, .UnknownFormat => 406, .RecordInvalid => 422, _ => 500 }
+    let status: u16 = match r.err { .NotFound => 404, .NoRoute => 404, .ParameterMissing => 400, .BadRequest => 400, .InvalidToken => 422, .UnknownFormat => 406, .RecordInvalid => 422, _ => 500 }
     if status == 500 { std.sys.Stdio.eprintln("${r.method} ${r.path}: ${r.err_msg}") }
     let head = std.bytes.Bytes.new()
     r.tail(mut head, conf) ?? ()

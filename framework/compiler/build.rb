@@ -67,9 +67,9 @@ module Bor
         r.segs.each_with_index { |s, i| out << "cx.rt.path_param(#{text(s[1..])}, #{i})" if s.start_with?(":") }
         out << (f ? "return #{f}(mut cx)?" : "cx.rt.lit(#{q(%(<!DOCTYPE html><html><body style="background-color: green"></body></html>))})\ncx.rt.ctype = \"text/html; charset=utf-8\"\nreturn .None") << "}"
       end
-      out << "fail cx.rt.raise(.NotFound, \"no route\")" << "}"
+      out << "fail cx.rt.raise(.NoRoute, \"no route\")" << "}"
       hdr = "x-frame-options: SAMEORIGIN\r\nx-xss-protection: 0\r\nx-content-type-options: nosniff\r\nx-permitted-cross-domain-policies: none\r\nreferrer-policy: strict-origin-when-cross-origin\r\n"
-      out << MAIN.sub("%PG%", pg?.to_s).sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
+      out << MAIN.sub("%PG%", pg?.to_s).sub("%ROUTES%", table.size.to_s).sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
       indent(out.join("\n"))
     end
     # Easier to read when something has to be looked up.
@@ -148,7 +148,8 @@ module Bor
       cx.rt.finish(conf)?
       } catch { rt.Raise { .. } => {
       cx.rt.undo_tx()
-      cx.rt.failed_answer(conf)
+      // With the engine behind us, what is not ours is handed over: status 0 says so to the front.
+      if conf.engine && (cx.rt.err is .Elsewhere || cx.rt.err is .NoRoute) { http.Response { status: 0, content_type: "", headers: "", body: .Empty } } else { cx.rt.failed_answer(conf) }
       } }
       if conf.log { std.sys.Stdio.eprintln("${cx.rt.method} ${cx.rt.path} ${done.status} ${(std.sys.Clock.now() - cx.rt.started) / 1000}us") }
       done
@@ -167,21 +168,38 @@ module Bor
       1
       }
 
+      layer Compiled(state: std.sync.Shared<std.sync.Mutex<Cx>>, conf: rt.Config, usable: bool): front.App needs { rt.Sqlite, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } {
+      fn answer(mut req: http.Request) -> http.Response { state.with_mutex { mut cx => answer(mut cx, req, conf) } }
+      fn any() -> bool { usable }
+      }
+
       pub fn main() -> u8 {
-      provide { std.sys.Host, std.tasks.PoolTasks, rt.Sqlite } {
+      provide { std.sys.Host, std.tasks.PoolTasks, rt.Sqlite, front.Sys } {
+      // `server COMMAND` keeps the front and the app's own server running; `front` is the front; no word is this program alone.
+      let role = front.role()
+      if role == front.SUPERVISE { return front.supervise() }
+      let engine = role == front.FRONT
       let port = std.num.parse_i64(std.sys.Env.var("PORT") ?? "3000") ?? return fatal("PORT is not a number")
-      let .Some(hex) = std.sys.Env.var("BOR_COOKIE_KEY") else { return fatal("BOR_COOKIE_KEY is not set") }
+      let hex = std.sys.Env.var("BOR_COOKIE_KEY") ?? ""
+      if hex.is_empty() && !engine { return fatal("BOR_COOKIE_KEY is not set") }
       let path = std.sys.Env.var("DATABASE_PATH") ?? std.sys.Env.var("DATABASE_URL") ?? "storage/production.sqlite3"
       let db = rt.Sqlite.open(path)
-      if db == 0 { return fatal("cannot open the database $path") }
+      if db == 0 && !engine { return fatal("cannot open the database $path") }
+      // Beside the engine nothing here is fatal: without the database or the keys, the engine answers everything.
+      let usable = db != 0 && !hex.is_empty() && %ROUTES%u64 > 0
       let r = rt.Rt.new(db)
       r.pg = %PG%
       if std.sys.Env.var("BOR_SIGNED_KEY") is .Some(k) { r.signed_key = std.enc.hex_decode_vec(k) ?? return fatal("BOR_SIGNED_KEY is not hex") }
       r.text.push_str(%BLOB%)
       r.keep = r.text.len()
       let conf = rt.Config { cookie_key: std.enc.hex_decode_vec(hex) ?? return fatal("BOR_COOKIE_KEY is not hex"), session_name: %SESSION%, https: %HTTPS%, hsts: %HSTS%, redirect_http: %REDIRECT%, defaults: %DEFAULTS%,
-      public_dir: std.sys.Env.var("PUBLIC_DIR") ?? "public", log: std.sys.Env.var("BOR_LOG") is .Some(_) }
+      public_dir: std.sys.Env.var("PUBLIC_DIR") ?? "public", log: std.sys.Env.var("BOR_LOG") is .Some(_), engine }
       let state = std.sync.Shared.new_mutex(Cx { %FRESH% })
+      if engine {
+      let ended = provide { Compiled(state, conf, usable) } { front.worker() }
+      std.sync.Shared.release_mutex(move state)
+      return ended
+      }
       let code = try {
       provide { http.LiteralLookup, http.SseHub.None, http.WorkerLane.None, http.Ticker.None, http.PipeLane.None, Web(state, conf) } {
       let listener = http.listen_reuseport_on(if std.sys.Env.var("BOR_BIND") is .Some(_) { http.ANY_ADDR } else { http.LOOPBACK }, port.to_u16())?
