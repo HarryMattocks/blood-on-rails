@@ -52,7 +52,7 @@ pub struct Out {
     h: Headers, wrote: bool, code: u16, sent: Headers, length: i64, pre: std.bytes.Bytes, head_sent: bool, chunking: bool,
     close: bool, head_only: bool, minor: u8, keep10: bool, wants_close: bool, done: bool, body_out: u64, hijacked: bool,
     // compression
-    enc: u8, z_code: u16, z_wrote: bool, z_buf: std.bytes.Bytes, z_ignore: bool, z_on: bool, z: u64, z_started: bool, pad: str, jitter: u64, z_hold: bool, z_all: std.bytes.Bytes, hold_max: u64, lasting: bool,
+    enc: u8, z_code: u16, z_wrote: bool, z_buf: std.bytes.Bytes, z_ignore: bool, z_on: bool, z: u64, z_started: bool, pad: str, jitter: u64, z_hold: bool, z_all: std.bytes.Bytes, hold_max: u64, lasting: bool, guard: bool,
     // X-Sendfile
     sendfile: bool, sf_wrote: bool, sending: bool, file: Option<Sending>,
     // the cache
@@ -70,7 +70,7 @@ pub fn Out.new() -> Out {
         tx: std.bytes.Bytes.new(), status: 200, written: 0,
         h: Headers.new(), wrote: false, code: 0, sent: Headers.new(), length: 0 - 1, pre: std.bytes.Bytes.new(), head_sent: false, chunking: false,
         close: false, head_only: false, minor: 1, keep10: false, wants_close: false, done: false, body_out: 0, hijacked: false,
-        enc: ENC_NONE, z_code: 0, z_wrote: false, z_buf: std.bytes.Bytes.new(), z_ignore: false, z_on: false, z: 0, z_started: false, pad: "", jitter: 0, z_hold: false, z_all: std.bytes.Bytes.new(), hold_max: 0, lasting: false,
+        enc: ENC_NONE, z_code: 0, z_wrote: false, z_buf: std.bytes.Bytes.new(), z_ignore: false, z_on: false, z: 0, z_started: false, pad: "", jitter: 0, z_hold: false, z_all: std.bytes.Bytes.new(), hold_max: 0, lasting: false, guard: false,
         sendfile: false, sf_wrote: false, sending: false, file: .None,
         stashing: false, c_code: 200, c_h: Headers.new(), c_wrote: false, stash: std.bytes.Bytes.new(), overflowed: false, max_item: 0,
     }
@@ -91,6 +91,7 @@ pub fn Out.begin(mut o: Out, r: Req, conf: Config) needs { Sys } {
     o.max_item = conf.max_item
     o.jitter = conf.jitter
     o.hold_max = conf.hold_max
+    o.guard = conf.gzip && conf.guard
 }
 
 fn body_allowed(code: u16) -> bool { !((code >= 100 && code <= 199) || code == 204 || code == 304) }
@@ -119,6 +120,12 @@ pub fn Out.write_header(mut o: Out, code: u16) needs { std.sys.Clock } {
     o.wrote = true
     o.code = code
     o.status = code
+    // Thruster's guard looks at the answer here, after the choice to compress has been made, and its mark goes out with
+    // the answer. So does ours.
+    if o.guard {
+        let cc = cache_control(o.h)
+        if o.h.has("Set-Cookie") || cc.malformed || cc.has("private") || cc.has("no-store") || vary_names(o.h).contains("Cookie") { o.h.set("No-Gzip-Compression", "1") }
+    }
     o.sent = o.h.duplicate()
     o.length = 0 - 1
     let cl = o.sent.get("Content-Length")

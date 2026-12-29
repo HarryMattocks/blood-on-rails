@@ -597,11 +597,6 @@ fn Front.begin(mut f: Front, mut c: Conn, end: u64, now: u64) needs { Needs } {
     c.o.h.set("X-Request-Id", c.r.h.get("X-Request-Id"))
     if c.r.h.get("X-Request-Start").is_empty() { c.r.h.set("X-Request-Start", "t=${std.sys.Clock.wall().ns / 1_000_000}") }
     if f.conf.sendfile { c.r.h.set("X-Sendfile-Type", "X-Sendfile") } else { c.r.h.del("X-Sendfile-Type") }
-    if f.conf.max_body > 0 && c.r.length > f.conf.max_body {
-        c.o.close = true
-        c.o.sf_write_header(c.r, 413)
-        return f.finish(mut c, now)
-    }
     // The cache.
     if should_cache(c.r) {
         let names: Vec<str> = []
@@ -620,6 +615,11 @@ fn Front.begin(mut f: Front, mut c: Conn, end: u64, now: u64) needs { Needs } {
             c.key = .Some(key) }
     }
     if !c.o.stashing { c.o.h.set("X-Cache", "bypass") }
+    if f.conf.max_body > 0 && c.r.length > f.conf.max_body {
+        c.o.close = true
+        c.o.c_write_header(c.r, 413)
+        return f.finish(mut c, now)
+    }
     f.route(mut c, now)
 }
 
@@ -1163,8 +1163,15 @@ fn Front.tick(mut f: Front, now: u64) needs { Needs } {
         if (c.read_by != 0 && now >= c.read_by && (c.state == ST_HEAD || c.state == ST_BODY || (c.state == ST_UP && !c.body_done))) || (c.write_by != 0 && now >= c.write_by && c.state != ST_HEAD && c.state != ST_TUNNEL) { late.push(id) }
         else if c.up is .Some(up) { if up.fd < 0 && now >= up.redial_at { due.push(id) } }
     }
-    for id in late { if f.conns.remove(id) is .Some(c) { let x = c
-        f.close(mut x) } }
+    for id in late { if f.conns.remove(id) is .Some(c) {
+        let x = c
+        // Go answers a head that did not arrive in time; a connection that sent nothing is closed without a word.
+        if x.state == ST_HEAD && x.rx.len() > 0 && x.o.tx.len() == x.sent {
+            x.o.tx.push_str("HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request")
+            let _ = write_to(x.fd, x.o.tx, mut x.sent)
+        }
+        f.close(mut x)
+    } }
     for id in due { f.turn(id, now) }
     let keep: Vec<Idle> = []
     for i in f.idle { if (now > i.since && now - i.since > 10_000_000_000) || Sys.gone(i.fd) != 0 { hang_up(i.fd) } else { keep.push(Idle { fd: i.fd, since: i.since }) } }

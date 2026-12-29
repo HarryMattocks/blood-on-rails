@@ -19,6 +19,9 @@ and in the build stage, right after the gems are installed:
 Everything else in the file Rails generates stays: `assets:precompile`, the entrypoint, `bin/thrust`, `bin/rails server`, `bin/jobs`.
 Add `.bor` to `.dockerignore`, so that a local build is not copied in.
 
+`CMD ["./bin/thrust", "./bin/rails", "server"]` then starts three things, all on Blood: a small supervisor, the front
+server in Thruster's place, and `bin/rails server` on the engine behind it.
+
 ## What happens
 
 - The base image is the official Ruby image with the engine in `/opt/bor` beside CRuby. The versions of Ruby must match: 3.3.14 for now.
@@ -30,9 +33,106 @@ Add `.bor` to `.dockerignore`, so that a local build is not copied in.
 - From then on `ruby` is the engine in that app, whoever calls it: `bin/rails`, `bundle exec puma`, a script with
   `#!/usr/local/bin/ruby`, or a program that such a script starts.
 - Bootsnap's cache for the engine is kept in `.bor/cache`, apart from CRuby's. With `--slim`, CRuby's is removed.
+- `bin/thrust COMMAND` no longer starts Thruster's program. The engine sees that the script is Thruster's and starts
+  `bor thrust COMMAND` instead: the front server described below, with Thruster's settings and defaults, and
+  `COMMAND` on the engine. The `thruster` gem stays in the Gemfile; its program is not run.
 - `.bor` holds a `.gitignore`, so Git and tools such as Tailwind leave it out.
 
 To go back, undo the two changes.
+
+## The front server
+
+It stands where Thruster stands, and is written in Blood (`framework/runtime/front*.blood`). It was written from
+Thruster's source and Go's `net/http`, which Thruster is made of, and is compared with the `thrust` program request by
+request: status line, every header and its order, and the body.
+
+What it does as Thruster does:
+
+- **Passes requests to the app** on `TARGET_PORT` as Go's reverse proxy would: the same `Host`, every header (those
+  that belong to one connection are not passed on), the body as it comes, with or without a length. The answer comes
+  back as it is: streamed, with early answers (`103`), for `HEAD`, `304`, chunked, of any size.
+- **`X-Forwarded-For`, `-Host`, `-Proto`**, `X-Request-Id` (kept when the client sent one, else made) and
+  `X-Request-Start`, by Thruster's rules, `FORWARD_HEADERS` included.
+- **WebSockets** and other upgrades: the app answers the request itself, and from then on bytes pass both ways untouched.
+- **The cache** of answers that say `Cache-Control: public` with a lifetime: the same key (method, host, path and
+  query as sent, and the headers named by `Vary`), the same rules for what is kept, the same limits (`CACHE_SIZE`,
+  `MAX_CACHE_ITEM_SIZE`), `X-Cache: hit`, `miss` or `bypass`. The rules are those of Thruster 0.1.30, which keeps less
+  than 0.1.27 did: nothing for a request with an underscore in a header name or with other words in `Connection`,
+  no partial answers, and the path is compared as it was sent.
+- **`X-Sendfile`**: the file an answer names is sent as Go's `ServeFile` sends it: `Range`, `If-Modified-Since`,
+  `If-None-Match`, `If-Range`, `Last-Modified`, `HEAD`. This is how the files in `public/` are served: Rails' own
+  static-file code answers the request with the app's settings (its headers, its `.gz` and `.br` files), and the
+  front sends the bytes; with a lifetime, the answer is in the cache from then on.
+- **Compression** with gzip or zstd, whichever the browser prefers (zstd when it likes both alike, as Thruster 0.1.27
+  does), from 1,024 bytes, not for images, video, audio and archives, with the padding against length attacks
+  (`GZIP_COMPRESSION_JITTER`), and not at all on request (`GZIP_COMPRESSION_ENABLED`, `GZIP_COMPRESSION_DISABLE_ON_AUTH`).
+- **The 502 page** (`BAD_GATEWAY_PAGE`, `public/502.html`) when the app cannot be reached, `413` over
+  `MAX_REQUEST_BODY`, Go's own answers to requests that cannot be read, the three timeouts (`HTTP_IDLE_TIMEOUT`,
+  `HTTP_READ_TIMEOUT`, `HTTP_WRITE_TIMEOUT`), and a line of JSON for every request (`LOG_REQUESTS`).
+
+Its settings are Thruster's, under the same names, with or without `THRUSTER_` in front:
+
+| Setting | Default | |
+|---|---|---|
+| `HTTP_PORT` | 80 | where the front listens |
+| `TARGET_PORT` | 3000 | where the app listens; `PORT` is set to it for the app |
+| `CACHE_SIZE`, `MAX_CACHE_ITEM_SIZE` | 64 MB, 1 MB | the cache |
+| `X_SENDFILE_ENABLED`, `GZIP_COMPRESSION_ENABLED` | on | |
+| `GZIP_COMPRESSION_DISABLE_ON_AUTH`, `GZIP_COMPRESSION_JITTER` | off, 32 | |
+| `MAX_REQUEST_BODY` | 0, no limit | |
+| `BAD_GATEWAY_PAGE` | `./public/502.html` | |
+| `HTTP_IDLE_TIMEOUT`, `HTTP_READ_TIMEOUT`, `HTTP_WRITE_TIMEOUT` | 60, 30, 30 seconds | |
+| `FORWARD_HEADERS`, `LOG_REQUESTS`, `DEBUG` | on, on, off | |
+
+Where it differs from Thruster:
+
+- **No TLS.** It does not get certificates (`TLS_DOMAIN`, `ACME_DIRECTORY`, `EAB_KID`, `EAB_HMAC_KEY`, `STORAGE_PATH`,
+  `HTTPS_PORT`), and it does not speak HTTP/2 (`H2C_ENABLED`). With `TLS_DOMAIN` set it refuses to start and says so,
+  rather than serve on port 80 what was meant for 443. Behind Kamal's proxy or a load balancer nothing changes.
+- **It keeps the app running.** Thruster ends when the app ends. Here an app that ends after it has once answered is
+  started again (after a second, more slowly if it keeps failing), and so is the front if it should end. An app that
+  never gets as far as answering ends everything, with its status, as before. `TERM`, `INT` and `QUIT` go to the app;
+  when it has ended, the front finishes the requests it has in hand (five seconds at most) and the status is the app's.
+  Nothing that was started outlives the supervisor, however that ends.
+- **A request waits for an app that is starting**, up to `BOR_ENGINE_WAIT` seconds (30; 0 gives the 502 page at once, as
+  Thruster does). A request is never sent to the app twice: if a connection fails after anything was written to it,
+  the answer is 502.
+- **A compressed file or cached answer is kept compressed** (`BOR_COMPRESSED_CACHE`, 32 MB; 0 for none), so the same
+  bytes are not compressed again for every request. What the browser gets is the same.
+- **Several ranges in one request** (`Range: bytes=0-9,20-29`) get the whole file, which is a correct answer, where
+  Go sends a multipart answer. A file named by `X-Sendfile` that is a folder gets 403, where Go lists the folder.
+  Trailers after a chunked body are not passed on.
+
+`bor server` is the same three programs for use by hand: `-p` or `PORT` (3000) is where the app is reached, and the
+engine listens on the next port, on this machine only.
+
+## Compiled routes
+
+`bor check` says which of the app's routes compile to Blood and what keeps the others with the engine; `bor check
+--all` lists every route. It starts the app once, on the engine, and writes nothing.
+
+`bor build` compiles those routes into `.bor/front`, a front server with them inside, when the app's code and the
+Blood compiler are both there. A compiled route is answered by the front itself, with no Ruby; every other request,
+and any request a compiled route finds is not its own before it has written anything, goes to the engine as above.
+The health page (`/up`) is always the engine's, so that it means the whole app is up.
+
+In Rails' Dockerfile the app's code arrives after the gems, so compiling the routes is a third change, after
+`assets:precompile`, in an image that has Blood (0.0.25, with our fork's standard library; see below) as `blood` on
+the `PATH` or under `/opt/bor/blood`:
+
+```diff
+ RUN SECRET_KEY_BASE_DUMMY=1 ./bin/rails assets:precompile
++RUN bor build --routes --slim
+```
+
+Without it, or where nothing compiles, the package's own front is used and the engine answers everything; that is the
+two-change deploy, and it is complete. This third step has been run on a development machine only, not yet in Docker.
+
+The compiled routes read and write Rails' own session cookie, so they need the app's `secret_key_base`. The front
+finds it where Rails does: `SECRET_KEY_BASE`, or the encrypted credentials (`config/credentials/<env>.yml.enc`, then
+`config/credentials.yml.enc`) opened with `RAILS_MASTER_KEY` or the key file. It assumes Rails' defaults since 7.0
+for the rest (SHA-256, the usual salts). If the secret cannot be found, it says so in one line and leaves every
+request to the engine. `BOR_COMPILED=0` does the same on purpose.
 
 ## What a server needs
 
@@ -73,6 +173,7 @@ Then, from the folder that holds `blood-on-rails`, `blood-engine` and `ruby-3.3.
 
 ```sh
 sh blood-on-rails/engine/package.sh /opt/bor "$PWD/ruby-3.3.14"
+sh blood-on-rails/framework/package.sh /opt/bor     # the front server (/opt/bor/front) and the route compiler; about a minute
 cp blood-on-rails/engine/docker/ruby /opt/bor/
 docker build -t blood-on-rails:3.3.14-slim -f blood-on-rails/engine/docker/Dockerfile /opt/bor
 ```
@@ -88,11 +189,11 @@ With a folder made by `package.sh` (here `/opt/bor`) and CRuby 3.3.14 as the `ru
 
 ```sh
 export PATH="/opt/bor/bin:$PATH"   # bor only; `ruby` stays CRuby outside of bor
-bor build          # after bundle install, once per Gemfile.lock
-bor server
+bor build          # after bundle install, once per Gemfile.lock; with Blood installed, the routes too
+bor check          # which routes compile
+bor server         # the front, the compiled routes, and rails server on the engine
 bor rails console
 ```
 
-`bor rails ...` is any Rails command on the engine (`runner`, `db:migrate`, `test`), `bor exec ...` is `bundle exec`, and
-`bor ruby FILE` runs a program. This is `engine/bin/bor`; the `bin/bor` at the top of the repository belongs to the
-earlier approach and is another program.
+`bor rails ...` is any Rails command on the engine (`runner`, `db:migrate`, `test`), `bor exec ...` is `bundle exec`
+(`bor exec bin/jobs`), and `bor ruby FILE` runs a program. There is one `bor`: `engine/bin/bor`.

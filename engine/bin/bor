@@ -37,9 +37,13 @@ routes() {
   rev=${BOR_REV:-$(cat "$framework/ENGINE" 2>/dev/null || cat "$framework/../ENGINE")}
   export BOR_EXT="${BOR_EXT:-$PWD/.bor/ext}" BOOTSNAP_CACHE_DIR="${BOOTSNAP_CACHE_DIR:-$PWD/.bor/cache}"
   rm -rf .bor/front-src .bor/front
-  if ! BOR_REV=$rev RAILS_ENV=${RAILS_ENV:-production} PATH="$bin:$PATH" "$bin/ruby" -W0 -rbundler/setup "$framework/compiler/build.rb" . .bor/front-src; then
-    echo "bor: the routes could not be compiled (above): the engine answers every request"; rm -rf .bor/front-src; return 0
+  mkdir -p .bor/front-src
+  if ! BOR_REV=$rev RAILS_ENV=${RAILS_ENV:-production} PATH="$bin:$PATH" "$bin/ruby" -W0 -rbundler/setup "$framework/compiler/build.rb" . .bor/front-src > .bor/routes.log 2>&1; then
+    tail -n 20 .bor/routes.log; echo "bor: the routes could not be compiled (above): the engine answers every request"; rm -rf .bor/front-src; return 0
   fi
+  grep -m1 "^compiled " .bor/routes.log; echo "bor check says what keeps the others with the engine"
+  # With no route compiled there is nothing to build: the package's own front hands every request to the engine.
+  if grep -q "^compiled 0 of" .bor/routes.log; then rm -rf .bor/front-src; return 0; fi
   if ! (cd .bor/front-src && "$blood" pkg lock > lock.log 2>&1 && "$blood" build ${BOR_MODE:---release} -o ../front > build.log 2>&1); then
     tail -n 20 .bor/front-src/lock.log .bor/front-src/build.log 2>/dev/null
     echo "bor: the compiled routes could not be built (above): the engine answers every request"; rm -f .bor/front
