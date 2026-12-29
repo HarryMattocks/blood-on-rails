@@ -309,10 +309,29 @@ fn escape_path(p: [u8]) -> str {
 
 enum Asked { Fine(Req), Refuse { code: u16, why: str } }
 
+/// What Go says is wrong with a head it cannot read; nothing for a line that is not a field at all.
+fn head_fault(b: [u8], end: u64) -> str {
+    let at = std.bytes.find_byte(b, 0, end, '\n') + 1
+    while at < end {
+        let nl = std.bytes.find_byte(b, at, end, '\n')
+        let e = if nl > at && b[nl - 1] == '\r' { nl - 1 } else { nl }
+        if e == at { break }
+        if b[at] != ' ' && b[at] != '\t' {
+            let colon = std.bytes.find_byte(b, at, e, ':')
+            if colon >= e { return "" }
+            if colon == at { return "" }
+            for i in at..colon { if !token_byte(b[i]) { return ": invalid header name" } }
+            for i in colon + 1..e { if (b[i] < 32 && b[i] != '\t') || b[i] == 127 { return ": invalid header value" } }
+        }
+        at = nl + 1
+    }
+    ""
+}
+
 /// A request head as Go's server reads it.
 fn read_request(b: [u8], end: u64, remote: str, now: u64) -> Asked {
     let bad = Asked.Refuse { code: 400, why: "" }
-    let .Some(head) = read_head(b, end) else { return bad }
+    let .Some(head) = read_head(b, end) else { return .Refuse { code: 400, why: head_fault(b, end) } }
     let words = head.line.split(" ")
     if words.len() != 3 { return bad }
     let method = words[0].clone()
@@ -353,7 +372,7 @@ fn read_request(b: [u8], end: u64, remote: str, now: u64) -> Asked {
     // Host: one, and only one, in HTTP/1.1.
     let hosts = h.values("Host")
     if minor >= 1 && hosts.len() == 0 && host.is_empty() { return .Refuse { code: 400, why: ": missing required Host header" } }
-    if hosts.len() > 1 { return .Refuse { code: 400, why: ": too many Host headers" } }
+    if hosts.len() > 1 { return bad }
     if host.is_empty() && hosts.len() == 1 { host = hosts[0].clone() }
     for c in std.bytes.of_str(host) { if c <= ' ' || c == 0x7F || c == '/' || c == '\\' || c == '"' || c == '<' || c == '>' || c == '^' || c == '`' || c == '{' || c == '|' || c == '}' || c == '#' || c == '?' {
         return .Refuse { code: 400, why: ": malformed Host header" } } }
@@ -362,7 +381,7 @@ fn read_request(b: [u8], end: u64, remote: str, now: u64) -> Asked {
     let chunked = false
     let te = h.values("Transfer-Encoding")
     if te.len() > 0 {
-        if te.len() > 1 || lower(trim(te[0])) != "chunked" { return .Refuse { code: 501, why: ": Unsupported transfer encoding" } }
+        if te.len() > 1 || lower(trim(te[0])) != "chunked" { return .Refuse { code: 501, why: "" } }
         if minor < 1 { return bad }
         chunked = true
         h.del("Transfer-Encoding")
@@ -413,7 +432,8 @@ fn forwarded(r: Req, conf: Config) -> std.bytes.Bytes {
     if r.opaque || r.path == "*" { o.push_str(r.target) } else { o.push_str(r.path)
         o.push_str(r.query) }
     o.push_str(" HTTP/1.1\r\nHost: ")
-    o.push_str(r.host)
+    // Without a host Go's client names the one it is connected to.
+    if r.host.is_empty() { o.push_str("localhost:${conf.target}") } else { o.push_str(r.host) }
     o.push_str("\r\n")
     let agent = h.get("User-Agent")
     if !agent.is_empty() { o.push_str("User-Agent: $agent\r\n") }
@@ -505,8 +525,9 @@ bundle Needs = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.s
 
 /// Go's answer to a request it cannot read, after which it closes the connection.
 fn Front.refuse(mut f: Front, mut c: Conn, code: u16, why: str) {
-    let text = "$code ${status_text(code)}$why"
-    c.o.tx.push_str("HTTP/1.1 $code ${status_text(code)}\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n$text")
+    // Go says the reason on the status line too, except for an encoding it does not know.
+    let text = if code == 501 { "Unsupported transfer encoding" } else { "$code ${status_text(code)}$why" }
+    c.o.tx.push_str("HTTP/1.1 $code ${status_text(code)}${if code == 501 { "" } else { why.clone() }}\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n$text")
     c.state = ST_DRAIN
     c.o.close = true
     c.rx.clear()
@@ -530,6 +551,15 @@ fn Front.begin(mut f: Front, mut c: Conn, end: u64, now: u64) needs { Needs } {
     c.continued = false
     c.key = .None
     if f.conf.write_ns > 0 { c.write_by = now + f.conf.write_ns }
+    if c.r.method == "OPTIONS" && c.r.target == "*" {
+        // Go's server answers this itself.
+        c.o.h.set("Content-Length", "0")
+        c.o.write_header(200)
+        c.o.finish()
+        if !c.body_done { c.o.close = true }
+        c.state = ST_DRAIN
+        return
+    }
     // Thruster's handlers, outermost first.
     if f.conf.gzip {
         c.o.h.add("Vary", "Accept-Encoding")
@@ -770,8 +800,6 @@ fn Front.exchange(mut f: Front, mut c: Conn, mut up: Up, now: u64) -> u8 needs {
     if c.state == ST_TUNNEL { return f.tunnel(mut c, mut up) }
     // The request's body, as far as the engine keeps up.
     if !c.body_done && up.out.len() - up.sent < HOLD {
-        if !c.continued && c.r.h.names_token("Expect", "100-continue") && c.r.minor >= 1 { c.continued = true
-            c.o.tx.push_str("HTTP/1.1 100 Continue\r\n\r\n") }
         if c.r.chunked {
             let at: u64 = 0
             loop {
@@ -858,8 +886,7 @@ fn Front.answer(mut f: Front, mut c: Conn, mut up: Up, now: u64) -> u8 needs { N
         let h = head.headers
         if code == 101 { return f.upgrade(mut c, mut up, mut h) }
         if code >= 100 && code <= 199 {
-            // The app's "go on" was for us. Any other early answer is the browser's.
-            if code == 100 && c.r.h.names_token("Expect", "100-continue") { continue }
+            // Go passes every early answer on with the fields set so far, and then forgets those fields.
             for x in h.list { c.o.add(x.key, x.value) }
             c.o.c_write_header(c.r, code)
             if c.o.stashing { c.o.c_h = Headers.new() } else { c.o.h = Headers.new() }

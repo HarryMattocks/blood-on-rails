@@ -69,8 +69,13 @@ module Bor
       end
       out << "fail cx.rt.raise(.NoRoute, \"no route\")" << "}"
       hdr = "x-frame-options: SAMEORIGIN\r\nx-xss-protection: 0\r\nx-content-type-options: nosniff\r\nx-permitted-cross-domain-policies: none\r\nreferrer-policy: strict-origin-when-cross-origin\r\n"
-      out << MAIN.sub("%PG%", pg?.to_s).sub("%ROUTES%", table.size.to_s).sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
+      out << MAIN.sub("%PG%", pg?.to_s).sub("%ROUTES%", table.size.to_s).sub("%HEALTH%") { health(table) }.sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
       indent(out.join("\n"))
+    end
+    # Whether a request is for a health page, as a test in Blood.
+    def health(table)
+      paths = table.filter_map { |r, _| "/#{r.segs.join("/")}" if r.controller == "rails/health" }
+      paths.empty? ? "false" : paths.map { "std.bytes.eq(req.path(), #{q(_1)})" }.join(" || ")
     end
     # Easier to read when something has to be looked up.
     def indent(s)
@@ -169,7 +174,11 @@ module Bor
       }
 
       layer Compiled(state: std.sync.Shared<std.sync.Mutex<Cx>>, conf: rt.Config, usable: bool): front.App needs { rt.Sqlite, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio } {
-      fn answer(mut req: http.Request) -> http.Response { state.with_mutex { mut cx => answer(mut cx, req, conf) } }
+      fn answer(mut req: http.Request) -> http.Response {
+      // The health page says that the whole app is up, so the engine gives it.
+      if %HEALTH% { return http.Response { status: 0, content_type: "", headers: "", body: .Empty } }
+      state.with_mutex { mut cx => answer(mut cx, req, conf) }
+      }
       fn any() -> bool { usable }
       }
 
@@ -186,7 +195,7 @@ module Bor
       let db = rt.Sqlite.open(path)
       if db == 0 && !engine { return fatal("cannot open the database $path") }
       // Beside the engine nothing here is fatal: without the database or the keys, the engine answers everything.
-      let usable = db != 0 && !hex.is_empty() && %ROUTES%u64 > 0
+      let usable = db != 0 && !hex.is_empty() && %ROUTES%u64 > 0 && (std.sys.Env.var("BOR_COMPILED") ?? "1") != "0"
       let r = rt.Rt.new(db)
       r.pg = %PG%
       if std.sys.Env.var("BOR_SIGNED_KEY") is .Some(k) { r.signed_key = std.enc.hex_decode_vec(k) ?? return fatal("BOR_SIGNED_KEY is not hex") }

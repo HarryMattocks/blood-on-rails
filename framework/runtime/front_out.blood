@@ -220,11 +220,11 @@ fn Out.send_head(mut o: Out, done: bool) needs { std.sys.Clock } {
     }
     status_line(mut o.tx, o.minor, code)
     o.sent.write(mut o.tx, [])
+    if !date.is_empty() { o.tx.push_str("Date: $date\r\n") }
+    if set_length is .Some(n) { o.tx.push_str("Content-Length: $n\r\n") }
     if !set_type.is_empty() { o.tx.push_str("Content-Type: $set_type\r\n") }
     if set_conn is .Some(c) { if !c.is_empty() { o.tx.push_str("Connection: $c\r\n") } }
     if set_te { o.tx.push_str("Transfer-Encoding: chunked\r\n") }
-    if !date.is_empty() { o.tx.push_str("Date: $date\r\n") }
-    if set_length is .Some(n) { o.tx.push_str("Content-Length: $n\r\n") }
     o.tx.push_str("\r\n")
 }
 
