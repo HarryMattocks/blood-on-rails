@@ -80,6 +80,29 @@ fn Cache.set(mut c: Cache, key: Key, code: u16, h: Headers, vary: Headers, body:
     c.size += size
 }
 
+/// Bodies already compressed, by what they were before: the same page or file is not compressed twice. Oldest out first.
+struct Memo { budget: u64, size: u64, keys: Vec<str>, head: u64, items: Map<str, Vec<u8>>, a: u64, b: u64 }
+fn Memo.key(m: Memo, o: Out) -> str {
+    let all = o.z_all.view_of()
+    "${o.enc}:${all.len()}:${std.hash.xxh64(all, m.a)}:${std.hash.wyhash(all, m.b)}:${o.pad.len()}"
+}
+fn Memo.put(mut m: Memo, key: str, value: Vec<u8>) {
+    if value.len() > m.budget / 4 || m.items.contains(key.clone()) { return }
+    while m.size + value.len() > m.budget && m.head < m.keys.len() {
+        if m.items.remove(m.keys[m.head].clone()) is .Some(old) { m.size -= std.num.min(m.size, old.len()) }
+        m.head += 1
+    }
+    if m.head > 1024 && m.head * 2 > m.keys.len() {
+        let rest: Vec<str> = []
+        for i in m.head..m.keys.len() { rest.push(m.keys[i].clone()) }
+        m.keys = rest
+        m.head = 0
+    }
+    m.size += value.len()
+    m.keys.push(key.clone())
+    m.items.insert(key.clone(), value.clone())
+}
+
 /// Go's `Variant`: the request headers named by an answer's `Vary`.
 fn variant_names(h: Headers) -> Vec<str> {
     let names = vary_names(h)
@@ -216,7 +239,7 @@ fn no_req() -> Req {
 }
 
 pub struct Front {
-    conf: Config, cache: Cache, conns: Map<u64, Conn>, idle: Vec<Idle>, next: u64, listener: i32, stopping: bool, stop_by: u64,
+    conf: Config, cache: Cache, memo: Memo, conns: Map<u64, Conn>, idle: Vec<Idle>, next: u64, listener: i32, stopping: bool, stop_by: u64,
     supervised: bool, poll: std.sys.Poller,
 }
 
@@ -500,7 +523,7 @@ fn log_request(c: Conn, now: u64) needs { std.sys.Clock, std.sys.Stdio } {
     json_text(mut o, if id.len() > 255 { std.text.from_utf8_lossy(std.bytes.of_str(id)[0..255]) } else { id })
     o.push_str(",\"path\":")
     json_text(mut o, r.url_path)
-    o.push_str(",\"status\":${c.o.status},\"dur\":${(now - r.started) / 1_000_000},\"method\":")
+    o.push_str(",\"status\":${c.o.status},\"dur\":${(if now > r.started { now - r.started } else { 0 }) / 1_000_000},\"method\":")
     json_text(mut o, r.method)
     o.push_str(",\"req_content_length\":${if r.chunked { "-1" } else { "${r.length}" }},\"req_content_type\":")
     json_text(mut o, r.h.get("Content-Type"))
@@ -603,6 +626,7 @@ fn Front.begin(mut f: Front, mut c: Conn, end: u64, now: u64) needs { Needs } {
 fn Front.serve_cached(mut f: Front, mut c: Conn, code: u16, h: Headers, body: Vec<u8>, now: u64) needs { Needs } {
     c.o.h.take_over(h)
     c.o.h.set("X-Cache", "hit")
+    c.o.lasting = true
     let tag = h.get("Etag")
     let fresh = false
     if !tag.is_empty() { for t in c.r.h.get("If-None-Match").split(",") { if trim(t) == tag { fresh = true } } }
@@ -674,6 +698,18 @@ fn Front.serve_compiled(mut f: Front, mut c: Conn, move a: http.Response, now: u
 fn Front.finish(mut f: Front, mut c: Conn, now: u64) needs { Needs } {
     if c.o.file is .Some(_) { c.state = ST_FILE
         return f.pump_file(mut c, now) }
+    c.o.z_settle()
+    if c.o.z_hold {
+        let key = f.memo.key(c.o)
+        let kept: Option<Vec<u8>> = match f.memo.items.get_view(key.clone()) { .Some(v) => .Some(v.to_owned()), .None => .None }
+        let all = match kept { .Some(v) => v, .None => { let made = c.o.compress_held()
+            f.memo.put(key, made)
+            made } }
+        c.o.z_hold = false
+        c.o.z_on = false
+        c.o.z_all.clear()
+        c.o.write(all)
+    }
     c.o.z_close()
     if c.o.stashing {
         if cache_status(c.o.c_code, c.o.c_h, c.o.overflowed) is .Some(life) {
@@ -776,7 +812,7 @@ fn Front.exchange(mut f: Front, mut c: Conn, mut up: Up, now: u64) -> u8 needs {
     if up.fd < 0 {
         if now < up.redial_at { return 0 }
         f.connect(mut up, now)
-        if up.fd < 0 { return if now - c.r.started < f.conf.wait_ns { 0 } else { 4 } }
+        if up.fd < 0 { return if now < c.r.started + f.conf.wait_ns { 0 } else { 4 } }
     }
     if !up.dialled {
         let fd = std.os.from_raw(up.fd)
@@ -790,7 +826,7 @@ fn Front.exchange(mut f: Front, mut c: Conn, mut up: Up, now: u64) -> u8 needs {
                 up.watched = 0 }
             hang_up(up.fd)
             up.fd = 0 - 1
-            if now - c.r.started >= f.conf.wait_ns { return 4 }
+            if now >= c.r.started + f.conf.wait_ns { return 4 }
             up.redial_at = now + 100_000_000
             return 0
         }
@@ -1131,7 +1167,7 @@ fn Front.tick(mut f: Front, now: u64) needs { Needs } {
         f.close(mut x) } }
     for id in due { f.turn(id, now) }
     let keep: Vec<Idle> = []
-    for i in f.idle { if now - i.since > 10_000_000_000 || Sys.gone(i.fd) != 0 { hang_up(i.fd) } else { keep.push(Idle { fd: i.fd, since: i.since }) } }
+    for i in f.idle { if (now > i.since && now - i.since > 10_000_000_000) || Sys.gone(i.fd) != 0 { hang_up(i.fd) } else { keep.push(Idle { fd: i.fd, since: i.since }) } }
     f.idle = keep
 }
 
@@ -1142,6 +1178,17 @@ fn Front.turn(mut f: Front, id: u64, now: u64) needs { Needs } {
     if x.gone { f.close(mut x) } else { f.conns.insert(id, x) }
 }
 
+/// The memo's keys must not be guessable from outside, so its two hashes start from random numbers.
+fn let_seed(mut f: Front) -> bool needs { std.sys.Random } {
+    let .Ok(r) = (try std.sys.Random.bytes(16)) else { return false }
+    let a: u64 = 0
+    let b: u64 = 0
+    for i in 0..8u64 { a = (a << 8) | r[i].to_u64()
+        b = (b << 8) | r[i + 8].to_u64() }
+    f.memo.a = a
+    f.memo.b = b
+    true
+}
 fn env(name: str) -> Option<str> needs { std.sys.Env } { match std.sys.Env.var("THRUSTER_$name") { .Some(v) => .Some(v), .None => std.sys.Env.var(name) } }
 fn env_int(name: str, or: i64) -> i64 needs { std.sys.Env } {
     let .Some(v) = env(name) else { return or }
@@ -1162,7 +1209,7 @@ fn env_bool(name: str, or: bool) -> bool needs { std.sys.Env } {
     if v == "0" || v == "f" || v == "F" || v == "FALSE" || v == "false" || v == "False" { return false }
     or
 }
-fn seconds(name: str, or: i64) -> u64 needs { std.sys.Env } { std.num.max(env_int(name, or), 0).to_u64() * 1_000_000_000 }
+fn seconds(name: str, or: i64) -> u64 needs { std.sys.Env } { std.num.clamp(env_int(name, or), 0, 1_000_000_000).to_u64() * 1_000_000_000 }
 
 /// Thruster's settings, under its own names, with or without `THRUSTER_` in front.
 pub fn settings() -> Config needs { std.sys.Env, std.sys.Fs } {
@@ -1177,6 +1224,7 @@ pub fn settings() -> Config needs { std.sys.Env, std.sys.Fs } {
         bad_gateway: if found { .Some(data.into_vec()) } else { .None },
         idle_ns: seconds("HTTP_IDLE_TIMEOUT", 60), read_ns: seconds("HTTP_READ_TIMEOUT", 30), write_ns: seconds("HTTP_WRITE_TIMEOUT", 30), wait_ns: seconds("BOR_ENGINE_WAIT", 30),
         forward: env_bool("FORWARD_HEADERS", true), log: env_bool("LOG_REQUESTS", true), debug: env_bool("DEBUG", false),
+        hold_max: if env_int("BOR_COMPRESSED_CACHE", 33_554_432) > 0 { 2_097_152 } else { 0 }, memo_size: std.num.max(env_int("BOR_COMPRESSED_CACHE", 33_554_432), 0).to_u64(),
     }
 }
 
@@ -1187,10 +1235,12 @@ pub fn serve(move conf: Config, listener: i32, supervised: bool) -> u8 needs { s
         return 1 }
     let poll = try { std.sys.Poll.open()? } catch { _ => return 1 }
     let seed = std.sys.Clock.now()
-    let f = Front { conf, cache: Cache { capacity: 0, max_item: 0, size: 0, keys: [], items: Map.new(), seed }, conns: Map.new(), idle: [], next: 1, listener: fd, stopping: false, stop_by: 0,
+    let f = Front { conf, cache: Cache { capacity: 0, max_item: 0, size: 0, keys: [], items: Map.new(), seed }, memo: Memo { budget: 0, size: 0, keys: [], head: 0, items: Map.new(), a: seed ^ 0x9E3779B97F4A7C15, b: seed.wrapping_mul(0xD6E8FEB86659FD93) }, conns: Map.new(), idle: [], next: 1, listener: fd, stopping: false, stop_by: 0,
         supervised, poll }
     f.cache.capacity = f.conf.cache_size
     f.cache.max_item = f.conf.max_item
+    f.memo.budget = f.conf.memo_size
+    if let_seed(mut f) { }
     let signals = try { std.sys.Signals.open([.Term, .Int, .Quit])? } catch { _ => return 1 }
     let code = f.run(signals)
     for i in f.idle { hang_up(i.fd) }
