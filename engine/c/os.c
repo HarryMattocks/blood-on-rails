@@ -1201,20 +1201,35 @@ int64_t bor_job_end(int64_t job, int32_t give_up, uint64_t *out) {
    can be kept. Nothing registered with at_exit runs. Every other _exit (a child that could not exec, exit!) just exits. */
 #include <sys/syscall.h>
 extern int bor_quitting;
+/* The runtime says what trapped with dprintf and gives no other sign of it. This takes that call too, to see whether the
+   trap was the allocator's refusal, and prints as before. */
+#include <stdarg.h>
+#include <stdio.h>
+static int bor_trap_no_memory;
+int dprintf(int fd, const char *format, ...) {
+  char text[1024];
+  va_list args;
+  va_start(args, format);
+  int n = vsnprintf(text, sizeof text, format, args);
+  va_end(args);
+  if (n < 0) return n;
+  size_t len = (size_t)n < sizeof text ? (size_t)n : sizeof text - 1;
+  if (strstr(text, "blood trap: arena_out_of_memory") || strstr(text, "blood trap: host_memory_limit")) bor_trap_no_memory = 1;
+  ssize_t w = write(fd, text, len);
+  return w < 0 ? -1 : n;
+}
 void _exit(int code) {
   static int once;
   /* 101 is the runtime's status for a trap; the engine's own exits (exit!, a signal's default) go through bor_quit. */
   if (code == 101 && !once && !bor_quitting) {
     once = 1;
-    /* Out of memory is not a fault of the engine. Where a piece of some megabytes cannot be had either, that is what the
-       trap was, and the process ends as CRuby does when it cannot even raise NoMemoryError: the same line, status 1. */
-    void *probe = malloc(16u << 20);
-    if (!probe) {
+    /* Out of memory is not a fault of the engine: the process ends as CRuby does when it cannot even raise
+       NoMemoryError, with the same line and status 1. */
+    if (bor_trap_no_memory) {
       static const char full[] = "[FATAL] failed to allocate memory\n";
       ssize_t m = write(2, full, sizeof full - 1); (void)m;
       for (;;) syscall(SYS_exit_group, 1);
     }
-    free(probe);
     static const char say[] =
       "\n[BUG] the Blood engine stopped itself: the lines above say where, in the engine's own code.\n"
       "ruby 3.3.14 on Blood on Rails, engine built " __DATE__ " " __TIME__ "\n"

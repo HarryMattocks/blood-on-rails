@@ -16,7 +16,7 @@ out=$(BOR_TRAP=1 run -e 'Thread.new { __send__(:"\u0001trap!") }.join; puts "WEN
 echo "$out" | grep -q "WENT ON" && say "the process went on after a trap in a thread"
 run -e 'exit!(101)'; [ $? = 101 ] || say "exit!(101) is not a trap"
 # Out of memory is no fault of the engine: the line CRuby prints when it cannot go on, and status 1. Under a limit, always.
-out=$( (ulimit -v 1500000; run -e 'a = []; loop { a << ("x" * 100_000) }' 2>&1) ); status=$?
+out=$( (ulimit -v 600000; run -e 'a = []; loop { a << ("x" * 100_000) }' 2>&1) ); status=$?
 [ $status = 1 ] || say "running out of memory should end with status 1, not $status"
 echo "$out" | grep -q "^\[FATAL\] failed to allocate memory" || say "running out of memory does not say so"
 echo "$out" | grep -q "^\[BUG\]" && say "running out of memory is reported as a fault of the engine"
