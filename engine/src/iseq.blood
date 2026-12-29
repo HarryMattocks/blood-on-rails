@@ -25,21 +25,70 @@ fn Vm.iseq_wrap(mut vm: Vm, code: u32) -> u64 {
 }
 
 /// Compile text to be shown and run: (text, path, full path or nil, first line, label, options as bits, whether literals are
-/// frozen or nil). Gives a rooted InstructionSequence object.
-/// rb: RubyVM::FrozenCore.__iseq_compile/7
+/// frozen or nil, whether to embed source in BORC).
+/// When no compilation hooks (`Coverage`, `TracePoint(:script_compiled)`, `SCRIPT_LINES__`, `keep_script_lines`) are active,
+/// encodes directly to a BORC binary kept on the Ruby `InstructionSequence` object so `compile_file(p).to_binary` (Bootsnap)
+/// and `compile(s).to_a` leak zero bytes into `vm.im`.
+/// rb: RubyVM::FrozenCore.__iseq_compile/8
 fn iseq_compile(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let src = vm.st[a.at + 1]
     let path = vm.st[a.at + 2]
     let real = vm.st[a.at + 3]
     let line = vm.want_int(vm.st[a.at + 4])?
     if line < -2147483648 || line > 2147483647 { vm.raise("RangeError", "integer $line too ${if line < 0 { "small" } else { "big" }} to convert to `int'")? }
-    let i = vm.compile_job(src, path, Job {
-        src: vm.strs[slot(src)].b.clone(), enc: vm.strs[slot(src)].enc, path: vm.strs[slot(path)].b.clone(), path_enc: vm.strs[slot(path)].enc,
+    let enc = vm.strs[slot(src)].enc
+    let job = Job {
+        src: vm.strs[slot(src)].b.clone(), enc, path: vm.strs[slot(path)].b.clone(), path_enc: vm.strs[slot(path)].enc,
         line, kind: T_TOP, chain: [], label: vm.lossy(vm.st[a.at + 5]),
         real: if real == NIL { .None } else { .Some(vm.strs[slot(real)].b.clone()) },
         frozen: if vm.st[a.at + 7] == NIL { -1 } else if truthy(vm.st[a.at + 7]) { 1 } else { 0 }, bits: to_int(vm.st[a.at + 6]),
-    })?
-    vm.iseq_wrap(i)
+    }
+    let keep_src = truthy(vm.st[a.at + 8])
+    let direct = vm.evals.cover.on || (vm.evals.tracing.wanted & EV_COMPILED) != 0 || vm.script_lines() != NIL || vm.evals.keeps
+    if direct {
+        let i = vm.compile_job(src, path, move job)?
+        return vm.iseq_wrap(i)
+    }
+    if !enc_ascii(job.enc) { vm.raise("ArgumentError", "ASCII incompatible encoding: ${enc_name(job.enc)}")? }
+    let c = Comp.new_rel()
+    let code = vm.set_out(mut c, job, Style.plain(), false)
+    let patterns = c.check_patterns()
+    if code == 0 || patterns.len() > 0 { vm.refuse(move c, move patterns, job.enc, path)?; return NIL }
+    if c.cautions.len() > 0 { vm.say_cautions(job.path, c.cautions.clone())? }
+    let root_i = code - 1
+    let borc = vm.comp_to_borc(c, job, keep_src)
+    let w0 = c.iseqs[root_i]
+    let p_str = vm.comp_str_val(c, w0[2])
+    let r_str = if job.real is .Some(rb) { vm.text(std.text.from_utf8_lossy(rb)) } else { p_str }
+    let n_str = vm.comp_str_val(c, w0[1])
+    let info = vm.arr_new([p_str, r_str, n_str, int(w0[3].to_i32().to_i64()), int(w0[0].to_i64()), of_bool(job.real.is_some())])
+    let cls = if vm.code_gc.c_iseq != 0 { vm.code_gc.c_iseq } else { vm.class_named("RubyVM::InstructionSequence") }
+    let obj = vm.obj_new(cls)
+    let at_borc = vm.intern("@__borc")
+    let at_info = vm.intern("@__info")
+    let at_keep = vm.intern("@__keep")
+    let at_bits = vm.intern("@__bits")
+    let at_frz = vm.intern("@__frozen")
+    vm.iv_put(obj, at_borc, borc)
+    vm.iv_put(obj, at_info, info)
+    vm.iv_put(obj, at_keep, of_bool(keep_src))
+    vm.iv_put(obj, at_bits, int(job.bits))
+    vm.iv_put(obj, at_frz, if job.frozen < 0 { NIL } else { of_bool(job.frozen == 1) })
+    obj
+}
+
+/// Return a copy of BORC bytes with optional extra data appended (O(1), no re-encoding).
+/// rb: RubyVM::FrozenCore.__borc_extra/2
+fn borc_extra(mut vm: Vm, a: Args) -> u64 {
+    let b = vm.strs[slot(vm.st[a.at + 1])].b.clone()
+    let extra = vm.st[a.at + 2]
+    if extra != NIL {
+        let size = word(b, 8).to_u64()
+        b.truncate(size)
+        b.append_copy(vm.strs[slot(extra)].b)
+        set_word(mut b, 12, (b.len() - size).to_u32())
+    }
+    vm.str_with(move b, 0)
 }
 /// rb: RubyVM::FrozenCore.__iseq_eval/1
 fn iseq_eval(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
@@ -161,6 +210,7 @@ fn vm_stat(mut vm: Vm, a: Args) -> u64 {
 
 /// Compile a text again as CRuby would, and tell what came of it: (its compile's number, or nil for a plain file, then the text,
 /// path, first line, label, options and frozen literals). One row for each piece of code, in the order they are made.
+/// Reads directly from a local `Comp.new_rel()` without adopting anything into `vm.im`.
 /// rb: RubyVM::FrozenCore.__iseq_tell/7
 fn iseq_tell(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let src = vm.st[a.at + 2]
@@ -176,65 +226,79 @@ fn iseq_tell(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     }
     job.src = vm.strs[slot(src)].b.clone()
     job.enc = vm.strs[slot(src)].enc
-    let c = vm.evals.comp.take() ?? Comp.new(vm.im)
+    let c = Comp.new_rel()
     let code = vm.set_out(mut c, job, Style.of(bits), true)
     c.telling = false
     c.spanning = false
     if code == 0 { vm.refuse(move c, [], job.enc, path)?; return NIL }
-    // The code goes into the image to be read, and out again.
-    let first = vm.im.iseqs.len()
-    let calls = vm.im.calls.len()
-    let pieces = move c.iseqs
-    c.iseqs = []
-    vm.adopt(mut c)
-    let mark = vm.im.more_mark()
-    c.iseqs = move pieces
-    vm.adopt(mut c)
+    let val_cache = Vec.filled<u64>(c.vals.len(), UNDEF)
     let out: Vec<u64> = []
-    for i in first..vm.im.iseqs.len() { let row = vm.told_code(mut c, i - first, first); out.push(row) }
-    vm.im.more_rewind(mark)
-    vm.im.iseqs.truncate(first)
-    vm.iseq_at.truncate(first)
-    vm.im.pack_of_iseq.truncate(first)
-    vm.code_gc.iseq_unit.truncate(first)
-    vm.code_gc.iseq_past.truncate(first)
-    vm.im.calls.truncate(calls)
-    vm.evals.comp = .None
+    for i in 0..c.iseqs.len() { let row = vm.told_code_comp(mut c, i, mut val_cache); out.push(row) }
     vm.arr_new(move out)
 }
-fn Vm.told_code(mut vm: Vm, mut c: Comp, i: u64, first: u64) -> u64 needs { Os } {
-    let q = vm.im.iseq((first + i).to_u32())
-    let names: Vec<u64> = []
-    for n in q.names { let v = if n == 0 { NIL } else { sym(vm.sym_text(n - 1)) }; names.push(v) }
+fn Vm.told_code_comp(mut vm: Vm, mut c: Comp, i: u64, mut val_cache: Vec<u64>) -> u64 needs { Os } {
+    let w = c.iseqs[i]
+    let kind = w[0]
+    let name_id = w[1]
+    let line = w[3]
+    let stack = w[5]
+    let lead = w[6]
+    let nopts = w[7].to_u64()
+    let opts = vm.words_value(w[8..8 + nopts])
+    let at: u64 = 8 + nopts
+    let rest = w[at]
+    let posts = w[at + 1]
+    let post_at = w[at + 2]
+    let nkeys = w[at + 3].to_u64()
+    let required = w[at + 4]
+    let kwbits = w[at + 5]
+    at = at + 6
     let keys: Vec<u64> = []
-    for k in q.keys {
-        let name = vm.literal(k.name)
-        let one: Vec<u64> = [name]
-        if k.preset != 0 { let v = vm.literal(k.preset - 1); one.push(v) }
+    for _ in 0..nkeys {
+        let kname = vm.comp_literal(c, w[at], mut val_cache)
+        let kpreset = w[at + 1]
+        let one: Vec<u64> = [kname]
+        if kpreset != 0 { let v = vm.comp_literal(c, kpreset - 1, mut val_cache); one.push(v) }
         let row = vm.arr_new(move one)
         keys.push(row)
+        at = at + 2
     }
+    let kwrest = w[at]
+    let block = w[at + 1]
+    let flags = w[at + 2]
+    let nnames = w[at + 3].to_u64()
+    at = at + 4
+    let names: Vec<u64> = []
+    for _ in 0..nnames {
+        let n = w[at]
+        let v = if n == 0 { NIL } else { sym(vm.comp_sym(c, n - 1)) }
+        names.push(v)
+        at = at + 1
+    }
+    let ncode = w[at].to_u64()
+    at = at + 1
+    let code_end = at + ncode
     let code: Vec<u64> = []
-    let pc: u64 = 0
-    while pc < q.code.len() {
-        let op = q.code[pc]
+    let pc = at
+    while pc < code_end {
+        let op = w[pc]
         let row: Vec<u64> = [int(op.to_i64())]
         let kinds: [u8] = told_kinds(op.to_u64())
         for j in 0..kinds.len() {
-            let x = q.code[pc + 1 + j]
+            let x = w[pc + 1 + j]
             let v = match kinds[j] {
-                'v' => vm.literal(x),
-                'y' => sym(vm.sym_text(x)),
-                'i' => if x == 0 { NIL } else { int((x.to_u64() - 1 - first).to_i64()) },
-                'c' => vm.told_call(x),
+                'v' => vm.comp_literal(c, x, mut val_cache),
+                'y' => sym(vm.comp_sym(c, x)),
+                'i' => if x == 0 { NIL } else { int((x.to_u64() - 1).to_i64()) },
+                'c' => vm.told_call_comp(c, x, mut val_cache),
                 'h' => {
                     let l: Vec<u64> = []
-                    for (value, to) in c.cases[x.to_u64()] { let v = vm.literal(value.to_u32()); l.push(v); l.push(int(to.to_i64())) }
+                    for (value, to) in c.cases[x.to_u64()] { let v = vm.comp_literal(c, value.to_u32(), mut val_cache); l.push(v); l.push(int(to.to_i64())) }
                     vm.arr_new(move l)
                 },
                 'p' => {
                     let l: Vec<u64> = []
-                    for n in c.paths[x.to_u64()] { let id = if n == 0 { vm.intern("") } else { vm.sym_text(n.to_u32()) }; l.push(sym(id)) }
+                    for n in c.paths[x.to_u64()] { let id = if n == 0 { vm.intern("") } else { vm.comp_sym(c, n.to_u32()) }; l.push(sym(id)) }
                     vm.arr_new(move l)
                 },
                 _ => int(x.to_i64()),
@@ -245,10 +309,15 @@ fn Vm.told_code(mut vm: Vm, mut c: Comp, i: u64, first: u64) -> u64 needs { Os }
         code.push(r)
         pc = pc + 1 + kinds.len()
     }
+    at = code_end
+    let ncatches = w[at].to_u64()
+    at = at + 1
     let catches: Vec<u64> = []
-    for x in q.catches {
-        let r = vm.arr_new([int(x.kind.to_i64()), if x.iseq == 0 { NIL } else { int((x.iseq.to_u64() - 1 - first).to_i64()) }, int(x.from.to_i64()), int(x.to.to_i64()), int(x.cont.to_i64()), int(x.sp.to_i64())])
+    for _ in 0..ncatches {
+        let ci = w[at + 1]
+        let r = vm.arr_new([int(w[at].to_i64()), if ci == 0 { NIL } else { int((ci.to_u64() - 1).to_i64()) }, int(w[at + 2].to_i64()), int(w[at + 3].to_i64()), int(w[at + 4].to_i64()), int(w[at + 5].to_i64())])
         catches.push(r)
+        at = at + 6
     }
     let told: Vec<u64> = []
     for j in 0..c.told[i].len() { let x = c.told[i][j]; told.push(int(if j % 4 == 1 { x.to_i32().to_i64() } else { x.to_i64() })) }
@@ -259,28 +328,25 @@ fn Vm.told_code(mut vm: Vm, mut c: Comp, i: u64, first: u64) -> u64 needs { Os }
         let (l2, c2) = c.line_column(to)
         (l1, c1, l2, c2)
     }
-    let name = vm.im_str(q.name)
+    let name = vm.comp_str_val(c, name_id)
     let locals = vm.arr_new(move names)
-    let opts = vm.words_value(q.opts)
     let keyed = vm.arr_new(move keys)
     let steps = vm.arr_new(move code)
     let caught = vm.arr_new(move catches)
     let notes = vm.arr_new(move told)
     let place = vm.arr_new([int(l1), int(c1), int(l2), int(c2)])
     let n: Vec<u64> = []
-    for x in [q.kind, q.stack, q.lead, q.rest, q.posts, q.post_at, q.required, q.kwbits, q.kwrest, q.block, q.flags] { n.push(int(x.to_i64())) }
+    for x in [kind, stack, lead, rest, posts, post_at, required, kwbits, kwrest, block, flags] { n.push(int(x.to_i64())) }
     let numbers = vm.arr_new(move n)
-    vm.arr_new([name, int(q.line.to_i32().to_i64()), numbers, locals, opts, keyed, steps, caught, notes, int(top.to_i64()), place])
+    vm.arr_new([name, int(line.to_i32().to_i64()), numbers, locals, opts, keyed, steps, caught, notes, int(top.to_i64()), place])
 }
-fn Vm.told_call(mut vm: Vm, i: u32) -> u64 needs { Os } {
-    let k = i.to_u64()
-    let mid = if vm.im.calls[k].mid == 0 { NIL } else { sym(vm.sym_text(vm.im.calls[k].mid - 1)) }
+fn Vm.told_call_comp(mut vm: Vm, c: Comp, i: u32, mut val_cache: Vec<u64>) -> u64 needs { Os } {
+    let ck = c.calls[i.to_u64()]
+    let mid = if ck.mid == 0 { NIL } else { sym(vm.comp_sym(c, ck.mid - 1)) }
     let keys: Vec<u64> = []
-    let kat = vm.im.calls[k].keys_at.to_u64()
-    let klen = vm.im.calls[k].keys_len.to_u64()
-    for j in 0..klen { let v = vm.literal(vm.im.call_keys[kat + j]); keys.push(v) }
+    for kv in ck.keys { let v = vm.comp_literal(c, kv, mut val_cache); keys.push(v) }
     let list = vm.arr_new(move keys)
-    vm.arr_new([mid, int(vm.im.calls[k].flags.to_i64()), int(vm.im.calls[k].argc.to_i64()), list])
+    vm.arr_new([mid, int(ck.flags.to_i64()), int(ck.argc.to_i64()), list])
 }
 
 // ---------- as bytes ----------
@@ -380,7 +446,7 @@ fn value_words(w: [u32]) -> Vec<(u32, u8)> {
     }
 }
 fn Image.value_row(im: Image, i: u32) -> Vec<u32> {
-    let at = im.values[i.to_u64()].to_u64()
+    let at = im.values[i.to_u64()]
     let tag = im.at(at)
     let n: u64 = match tag { 0 => 0, 1 => 0, 2 => 0, 3 => 2, 5 => 2, 8 => 2, 12 => 2, 13 => 2, 11 => 3, 9 => im.at(at + 4).to_u64() + 1, 10 => im.at(at + 4).to_u64() * 2 + 1, _ => 1 }
     let out: Vec<u32> = [tag]
@@ -399,6 +465,132 @@ fn pack_val_post(im: Image, i: u32, mut vals: Packing, mut strs: Packing) -> u32
         if k == 's' { let _ = strs.number(child) } else { let _ = pack_val_post(im, child, mut vals, mut strs) }
     }
     vals.number(i)
+}
+
+fn pack_comp_val_post(c: Comp, v_id: u32, mut vals: Packing, mut strs: Packing) -> u32 {
+    if vals.seen.lookup(v_id) is .Some(n) { return n }
+    let r = c.vals.row(v_id.to_u64() - c.val_base)
+    let nw = (r.len() - 1) / 4
+    let w: Vec<u32> = Vec.with_capacity<u32>(nw)
+    for j in 0..nw { w.push(word(r, 1 + j * 4)) }
+    for (j, k) in value_words(w) {
+        let child = w[j.to_u64()]
+        if k == 's' { let _ = strs.number(child) } else { let _ = pack_comp_val_post(c, child, mut vals, mut strs) }
+    }
+    vals.number(v_id)
+}
+
+/// Encode a self-contained `Comp.new_rel()` directly into compact BORC v3 bytes without touching `vm.im`.
+fn Vm.comp_to_borc(mut vm: Vm, c: Comp, job: Job, keep_src_in: bool) -> u64 {
+    let (strs, vals, calls, code) = (Packing.new(), Packing.new(), Packing.new(), Packing.new())
+    for i in 0..c.iseqs.len() { let _ = code.number(i.to_u32()) }
+    let rows_w: Vec<Vec<u32>> = Vec.with_capacity<Vec<u32>>(c.iseqs.len())
+    let alike: Map<str, u32> = Map.new<str, u32>()
+    for idx in 0..c.iseqs.len() {
+        let w = c.iseqs[idx].clone()
+        for (i, k) in code_words(w) {
+            let plus: u32 = if k < 'a' { 1 } else { 0 }
+            if w[i.to_u64()] < plus { continue }
+            let n = w[i.to_u64()] - plus
+            let new = match k | 32 {
+                's' => strs.number(n),
+                'v' => pack_comp_val_post(c, n, mut vals, mut strs),
+                'c' => {
+                    let ck = c.calls[n.to_u64()]
+                    let same = "${ck.mid} ${ck.flags} ${ck.argc} ${ck.keys}"
+                    let first = alike.lookup(same) ?? n
+                    alike.insert(move same, first)
+                    let cid = calls.number(first)
+                    if ck.mid != 0 { let _ = strs.number(ck.mid - 1) }
+                    for kv in ck.keys { let _ = pack_comp_val_post(c, kv, mut vals, mut strs) }
+                    cid
+                },
+                _ => code.number(n),
+            }
+            w[i.to_u64()] = new + plus
+        }
+        rows_w.push(move w)
+    }
+
+    let text: [u8] = job.src
+    let keep_src = keep_src_in && text.len() > 0
+    let label: [u8] = job.label
+    let b: Vec<u8> = Vec.with_capacity<u8>(rows_w.len() * 64 + 256)
+    b.push_u32_le(PACKED)
+    b.push_u32_le(PACKED_VERSION)
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+
+    let f_enc: u8 = ((job.frozen.to_i64() + 1) & 3).to_u8()
+    let mflags: u8 = (if keep_src { 1u8 } else { 0u8 })
+        | (if label.len() > 0 { 2u8 } else { 0u8 })
+        | (if job.path.len() > 0 { 4u8 } else { 0u8 })
+        | (if job.bits != 0 { 16u8 } else { 0u8 })
+        | (f_enc << 5)
+    b.push(mflags)
+    b.push(job.kind.to_u8())
+    put_vari(mut b, job.line.to_i32())
+    put_varu(mut b, job.enc.to_u32())
+    put_varu(mut b, job.path_enc.to_u32())
+    put_varu(mut b, text.len().to_u32())
+    b.push_u32_le(check_sum(text, 0, text.len()))
+    if job.bits != 0 { put_varu(mut b, job.bits.to_u32()) }
+    if label.len() > 0 { put_varu(mut b, label.len().to_u32()); append(mut b, label) }
+    if job.path.len() > 0 { put_varu(mut b, job.path.len().to_u32()); b.push_bytes(job.path) }
+
+    // Strings
+    put_varu(mut b, strs.list.len().to_u32())
+    let empty_b: [u8; 0] = []
+    for x in strs.list {
+        let r = c.strs.row(x.to_u64() - c.str_base)
+        let (slen, enc) = comp_str_parts(r)
+        if r[0] & REAL != 0 {
+            put_string(mut b, r[1..1 + slen], enc.to_u32(), true, r[2 + slen..r.len()])
+        } else {
+            put_string(mut b, r[1..1 + slen], enc.to_u32(), false, empty_b)
+        }
+    }
+
+    // Values (post-order DAG)
+    put_varu(mut b, vals.list.len().to_u32())
+    let vw: Vec<u32> = []
+    for x in vals.list {
+        let r = c.vals.row(x.to_u64() - c.val_base)
+        let nw = (r.len() - 1) / 4
+        vw.clear()
+        for j in 0..nw { vw.push(word(r, 1 + j * 4)) }
+        for (i, k) in value_words(vw) {
+            let n = vw[i.to_u64()]
+            vw[i.to_u64()] = if k == 's' { strs.seen.lookup(n) ?? 0 } else { vals.seen.lookup(n) ?? 0 }
+        }
+        put_value_row(mut b, vw)
+    }
+
+    // Calls
+    put_varu(mut b, calls.list.len().to_u32())
+    for x in calls.list {
+        let ck = c.calls[x.to_u64()]
+        let mid = if ck.mid == 0 { 0u32 } else { (strs.seen.lookup(ck.mid - 1) ?? 0) + 1 }
+        let ks: Vec<u32> = Vec.with_capacity<u32>(ck.keys.len())
+        for kv in ck.keys { ks.push(vals.seen.lookup(kv) ?? 0) }
+        put_call(mut b, mid, ck.flags, ck.argc, ks)
+    }
+
+    // Iseqs
+    put_varu(mut b, rows_w.len().to_u32())
+    for w in rows_w { encode_iseq_framed(w, mut b) }
+
+    if keep_src {
+        b.push_bytes(text)
+        b.push_u32_le(text.len().to_u32())
+    }
+    let size = b.len()
+    set_word(mut b, 8, size.to_u32())
+    set_word(mut b, 12, 0)
+    let sum = check_sum(b, 20, size)
+    set_word(mut b, 16, sum)
+    vm.str_with(move b, 0)
 }
 
 /// Some code and all inside it as compact v3 bytes: (its number, its text, whether to embed source text, extra data or nil).
@@ -706,14 +898,22 @@ fn iseq_load(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         BadImage { .. } => { vm.raise("RuntimeError", "broken binary format")?; return NIL }
     }
 
-    // Allocate reusable spans (only after verification succeeds).
+    // Allocate reusable spans (only after verification and limit checks succeed).
     vm.evals.comp = .None
     let nstrs = p.str_spans.len().to_u32()
     let nvals = p.val_word_offs.len().to_u32()
     let ncalls = p.calls_out.len().to_u32()
     let nck = p.call_keys_out.len().to_u32()
     let ncode = p.iseq_rel_offs.len().to_u32()
+    let est_words = (p.iseq_framed_end - p.iseq_framed_at) / 2 + ncode.to_u64() * 4
+    vm.code_storage_check(nstrs.to_u64(), nvals.to_u64(), ncalls.to_u64(), nck.to_u64(), ncode.to_u64(), est_words)?
+    let max_str = limit_img_str_len()
+    for idx in 0..p.str_spans.len() {
+        if p.str_spans[idx].1 > max_str { vm.raise("NoMemoryError", "code string literal exceeds limit")? }
+    }
 
+    let small = vm.code_gc.enabled
+    let msnap = vm.im.more_snap()
     let strs = vm.code_gc_alloc_strs(nstrs)
     let vals = vm.code_gc_alloc_vals(nvals)
     let calls = vm.code_gc_alloc_calls(ncalls)
@@ -724,20 +924,25 @@ fn iseq_load(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let b: [u8] = vm.strs[me].b
 
     // Pack raw string bytes contiguously into more_chunks (zero padding).
-    let str_pos = vm.im.more_reserve(p.str_total_bytes)
+    let str_pos = match vm.im.more_reserve(p.str_total_bytes, small) {
+        .Some(pos) => pos,
+        .None => {
+            vm.im.more_rollback(msnap, chunks)
+            vm.code_gc_abort_spans(strs, nstrs, vals, nvals, calls, ncalls, ck_base, nck, code, ncode)
+            vm.raise("NoMemoryError", "code storage limit exceeded")?
+            return NIL
+        },
+    }
     note_chunk(mut chunks, str_pos)
-    let str_cid = ((str_pos & (MORE - 1)) >> MORE_SHIFT).to_u64()
-    let str_off: u32 = 0
+    let str_cid = (str_pos & (MORE - 1)) >> MORE_SHIFT
+    let str_off: u64 = 0
     for idx in 0..p.str_spans.len() {
         let (sat, slen, enc) = p.str_spans[idx]
         vm.im.more_chunks[str_cid].push_bytes(b[sat..sat + slen])
         let dst = (strs + idx.to_u32()).to_u64()
         vm.im.strings[dst] = (str_pos + str_off, slen.to_u32(), enc)
         vm.sym_of[dst] = 0
-        str_off = str_off + slen.to_u32()
-    }
-    for (si, rat, rlen) in p.reals {
-        vm.evals.reals.insert(strs + si, std.text.from_utf8_lossy(b[rat..rat + rlen]))
+        str_off = str_off + slen
     }
 
     // Shift value words from 0-based to allocated (strs, vals) spans, then append word-aligned.
@@ -761,11 +966,19 @@ fn iseq_load(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
             _ => (),
         }
     }
-    let val_base_pos = vm.im.more_append_words(p.val_words_flat)
+    let val_base_pos = match vm.im.more_append_words(p.val_words_flat, small) {
+        .Some(pos) => pos,
+        .None => {
+            vm.im.more_rollback(msnap, chunks)
+            vm.code_gc_abort_spans(strs, nstrs, vals, nvals, calls, ncalls, ck_base, nck, code, ncode)
+            vm.raise("NoMemoryError", "code storage limit exceeded")?
+            return NIL
+        },
+    }
     note_chunk(mut chunks, val_base_pos)
     for idx in 0..p.val_word_offs.len() {
         let dst = (vals + idx.to_u32()).to_u64()
-        vm.im.values[dst] = val_base_pos + p.val_word_offs[idx] * 4
+        vm.im.values[dst] = val_base_pos + p.val_word_offs[idx].to_u64() * 4
         vm.lits[dst] = UNDEF
     }
 
@@ -780,25 +993,44 @@ fn iseq_load(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     }
 
     // Append compact framed iseq bytes contiguously (stays compact in memory!).
-    let iseq_base_pos = vm.im.more_append(b[p.iseq_framed_at..p.iseq_framed_end])
+    let iseq_base_pos = match vm.im.more_append(b[p.iseq_framed_at..p.iseq_framed_end], small) {
+        .Some(pos) => pos,
+        .None => {
+            vm.im.more_rollback(msnap, chunks)
+            vm.code_gc_abort_spans(strs, nstrs, vals, nvals, calls, ncalls, ck_base, nck, code, ncode)
+            vm.raise("NoMemoryError", "code storage limit exceeded")?
+            return NIL
+        },
+    }
     note_chunk(mut chunks, iseq_base_pos)
+    for (si, rat, rlen) in p.reals {
+        vm.evals.reals.insert(strs + si, std.text.from_utf8_lossy(b[rat..rat + rlen]))
+    }
     let pack_idx = vm.alloc_pack(Pack { first: code, count: ncode, strs, vals, calls })
     for idx in 0..p.iseq_rel_offs.len() {
         let dst = (code + idx.to_u32()).to_u64()
-        vm.im.iseqs[dst] = iseq_base_pos + p.iseq_rel_offs[idx]
+        vm.im.iseqs[dst] = iseq_base_pos + p.iseq_rel_offs[idx].to_u64()
         vm.iseq_at[dst] = 0
         vm.im.pack_of_iseq[dst] = pack_idx + 1
     }
+    if p.bits & 4 != 0 { vm.evals.tails.push((code, code + ncode)) }
 
-    let mark: Vec<u8> = Vec.with_capacity<u8>(8)
-    mark.push_u32_le(p.mark_len)
-    mark.push_u32_le(p.mark_sum)
+    let embedded_src = p.mflags & 1 != 0
+    let past_src: Vec<u8> = if embedded_src {
+        let slen = word(b, size - 4).to_u64()
+        b[size - 4 - slen..size - 4].to_vec()
+    } else {
+        let mark: Vec<u8> = Vec.with_capacity<u8>(8)
+        mark.push_u32_le(p.mark_len)
+        mark.push_u32_le(p.mark_sum)
+        mark
+    }
     let job = Job {
-        src: move mark, enc: p.text_enc, path: b[p.path_at..p.path_at + p.path_len].to_vec(), path_enc: p.path_enc,
+        src: move past_src, enc: p.text_enc, path: b[p.path_at..p.path_at + p.path_len].to_vec(), path_enc: p.path_enc,
         line: p.line, kind: p.kind.to_u64(), chain: [], label: std.text.from_utf8_lossy(b[p.label_at..p.label_at + p.label_len]),
         frozen: p.frozen, bits: p.bits,
     }
-    let past_idx = vm.alloc_past(Past { job: move job, first: code, count: ncode, skip: p.skip, lost: true, cautions: [] })
+    let past_idx = vm.alloc_past(Past { job: move job, first: code, count: ncode, skip: p.skip, lost: !embedded_src, cautions: [] })
     if vm.fast.ready && vm.code_gc.enabled {
         let _ = vm.code_gc_register_unit(CodeUnit {
             past_idx, pack_idx,

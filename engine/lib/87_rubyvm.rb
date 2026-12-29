@@ -39,7 +39,7 @@ module RubyVM::AbstractSyntaxTree
       return if path.nil? || evaluated && path != "-e"
 
       text = path == "-e" ? RubyVM::FrozenCore.__script : File.binread(RubyVM::FrozenCore.__full_path(path))
-      __node_in(Node.__tree_and_code(text.dup.force_encoding(Encoding::UTF_8), path, false)[1], shape, at)
+      __node_in(RubyVM::FrozenCore.__ast(text.dup.force_encoding(Encoding::UTF_8), path, 1, 2)[4], shape, at)
     end
 
     private
@@ -115,25 +115,25 @@ module RubyVM::AbstractSyntaxTree
         stop = text.end_with?("\n") || lines.empty? ? full : [full[0], full[1] - lines.last.b[/\w+\z|.\z/n].size]
         tree = nil
         (1..cut.scan(/\b(?:def|begin|if|unless|while|until|case|for|class|module|do)\b/).size).each do |count|
-          root, rows, *rest = RubyVM::FrozenCore.__ast("#{cut}\n#{"end\n" * count}", path, 1, false)
+          root, rows, tables, params, _codes, _data, strs, vals = RubyVM::FrozenCore.__ast("#{cut}\n#{"end\n" * count}", path, 1, false)
           0.step(rows.size - 9, 9) do |at|
             empty = rows[at + 5, 2] == rows[at + 7, 2]
             rows[at + 5, 2] = full if (rows[at + 5, 2] <=> full) > 0
             rows[at + 7, 2] = empty ? full : stop if (rows[at + 7, 2] <=> full) > 0
           end
-          break tree = [root, rows, *rest.first(2)]
+          break tree = [root, rows, tables, params, strs, vals]
         rescue SyntaxError
           next
         end
         # A SCOPE without variables whose body is the ERROR.
-        tree ||= [1, [0] * 9 + [TYPES__.index(:SCOPE) + 1, 0, 0, 2, 0, 1, 0, *full] + [TYPES__.index(:ERROR) + 1, 0, 0, 0, 0, 1, 0, *full], [[]], []]
-        __node([*tree.drop(1), keep ? text.lines : nil, tokens ? RubyVM::FrozenCore.__tokens(text, path, 1) : nil], tree[0])
+        tree ||= [1, [0] * 9 + [TYPES__.index(:SCOPE) + 1, 0, 0, 2, 0, 1, 0, *full] + [TYPES__.index(:ERROR) + 1, 0, 0, 0, 0, 1, 0, *full], [[]], [], [], []]
+        __node([tree[1], tree[2], tree[3], keep ? text.lines : nil, tokens ? RubyVM::FrozenCore.__tokens(text, path, 1) : nil, tree[4], tree[5]], tree[0])
       end
 
       def __tree_and_code(text, path, keep, line = 1, code = true, tokens: false)
-        root, rows, tables, params, codes, data = RubyVM::FrozenCore.__ast(text, path, line, code)
+        root, rows, tables, params, codes, data, strs, vals = RubyVM::FrozenCore.__ast(text, path, line, code)
         lines = (data == 0 ? text : text.byteslice(0, data - 1) + text.byteslice(data - 1..).lines.first).lines if keep
-        [__node([rows, tables, params, lines, tokens ? RubyVM::FrozenCore.__tokens(text, path, line) : nil], root), codes]
+        [__node([rows, tables, params, lines, tokens ? RubyVM::FrozenCore.__tokens(text, path, line) : nil, strs, vals], root), codes]
       end
 
       def __node(tree, at)
@@ -212,10 +212,10 @@ module RubyVM::AbstractSyntaxTree
       when :NTH_REF then [:"$#{a}"]
       when :BACK_REF then [:"$#{a.chr}"]
       when :MATCH2 then c == 0 ? [__child(a), __child(b)] : [__child(a), __child(b), __child(c)]
-      when :LIT, :MATCH then [RubyVM::FrozenCore.__ast_literal(a)]
+      when :LIT, :MATCH then [@__tree[6][a - 1]]
       when :STR, :XSTR then [__text(a)]
       when :DSTR, :DXSTR, :DREGX, :DSYM
-        return [RubyVM::FrozenCore.__ast_literal(a), nil, nil] if kind == :DREGX && d == 1
+        return [@__tree[6][a - 1], nil, nil] if kind == :DREGX && d == 1
 
         b == 0 ? [__text(a), nil, nil] : [__text(a), __child(@__tree[0][b * 9 + 1]), __child(@__tree[0][b * 9 + 2])]
       when :POSTARG then [__child(a), __child(b)]
@@ -234,8 +234,13 @@ module RubyVM::AbstractSyntaxTree
       MARKS__[at] || Node.__node(@__tree, at)
     end
 
-    def __name(id) = MARKS__[id] || RubyVM::FrozenCore.__ast_name(id)
-    def __text(id) = id == 0 ? nil : RubyVM::FrozenCore.__ast_text(id)
+    def __name(id)
+      return MARKS__[id] if MARKS__.key?(id)
+      return nil if id == 0 || id >= 1099511627776
+
+      @__tree[5][id - 1].to_sym
+    end
+    def __text(id) = id == 0 ? nil : @__tree[5][id - 1].dup
   end
 end
 

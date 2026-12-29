@@ -2,7 +2,10 @@
 namespace rb
 
 /// One entry of a trace: a place in bytecode, or a built-in method called from the place of the entry after it.
-fn at_place(iseq: u32, pc: u32) -> u64 { int(iseq.to_i64() << 25 | pc.to_i64() << 1) }
+fn at_place(iseq: u32, pc: u32) -> u64 {
+    let cpc = if pc > 16777215 { 16777215u32 } else { pc }
+    int(iseq.to_i64() << 25 | cpc.to_i64() << 1)
+}
 fn at_builtin(m: u32) -> u64 { int(m.to_i64() << 1 | 1) }
 
 /// Where the program itself is now, looking past the engine's own Ruby. NIL when it is nowhere.
@@ -183,17 +186,23 @@ fn Vm.trace_entry(mut vm: Vm, raw: [u64], i: u64) -> (u64, i64, u64, bool) {
             if k < raw.len() {
                 let x = to_int(raw[k])
                 let s = (x >> 25).to_u32()
+                if TEST_BUILD && vm.code_gc.audit { vm.audit_dec_iseq(s) }
                 path = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s.to_u64()].path))
                 line = vm.line_of(s, (x >> 1 & 16777215).to_u32())
                 filed = vm.iseqs[s.to_u64()].flags & 8 == 0
             } else {
                 k = i
                 while k > 0 && to_int(raw[k]) & 1 == 1 { k = k - 1 }
-                if to_int(raw[k]) & 1 == 0 { path = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[(to_int(raw[k]) >> 25).to_u64()].path)) }
+                if to_int(raw[k]) & 1 == 0 {
+                    let s = (to_int(raw[k]) >> 25).to_u32()
+                    if TEST_BUILD && vm.code_gc.audit { vm.audit_dec_iseq(s) }
+                    path = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s.to_u64()].path))
+                }
             }
         } else { filed = false }
     } else {
         let s = (e >> 25).to_u64()
+        if TEST_BUILD && vm.code_gc.audit { vm.audit_dec_iseq(s.to_u32()) }
         path = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s].path))
         label = std.text.from_utf8_lossy(vm.im.text(vm.iseqs[s].name))
         line = vm.line_of(s.to_u32(), (e >> 1 & 16777215).to_u32())

@@ -166,7 +166,7 @@ pub fn Vm.const_put(mut vm: Vm, cls: u32, id: u32, v: u64) {
         let at = vm.here()
         if at != NIL { let ci = vm.ensure_cold(k); vm.fast.class_cold[ci].spots.insert(id, at) }
     }
-    vm.fast.const_epoch = vm.fast.const_epoch + 1
+    vm.bump_const_epoch()
     if kind(v) == K_CLASS && !vm.classes[slot(v)].named && !vm.classes[slot(v)].single {
         let root = cls == vm.c.object
         // In an anonymous module, a class keeps the first name it got.
@@ -257,7 +257,7 @@ fn mod_mark(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let on = truthy(vm.st[a.at + 3])
     vm.may_change(c.to_u32())?
     vm.marked = true
-    vm.fast.const_epoch = vm.fast.const_epoch + 1
+    vm.bump_const_epoch()
     for x in vm.arrs[slot(vm.st[a.at + 1])].v.clone() {
         let id = vm.want_name(x)?
         if !vm.classes[c].consts.contains(id) { vm.name_error("constant ${vm.class_name(c.to_u32())}::${vm.syms[id.to_u64()]} not defined", id, vm.st[a.at])? }
@@ -266,7 +266,7 @@ fn mod_mark(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         vm.fast.class_cold[ci].marks.insert(id, if on { was | flag } else { was & (255 - flag) })
     }
     vm.marked = true
-    vm.fast.const_epoch = vm.fast.const_epoch + 1
+    vm.bump_const_epoch()
     NIL
 }
 /// rb: Module#remove_class_variable/1

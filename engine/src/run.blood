@@ -26,6 +26,7 @@ const A_ZSUPER: u32 = 512
 /// Decode a method the first time it is needed.
 @inline pub fn Vm.iseq(mut vm: Vm, i: u32) -> u32 needs { Os } {
     let seen = vm.iseq_at[i.to_u64()]
+    if TEST_BUILD && vm.code_gc.audit { vm.audit_img_iseq(i, seen) }
     if seen != 0 { return seen - 1 }
     vm.iseq_slow(i)
 }
@@ -56,6 +57,7 @@ const A_ZSUPER: u32 = 512
     }
     vm.iseqs[s_idx.to_u64()] = move s
     vm.iseq_at[i.to_u64()] = s_idx + 1
+    if TEST_BUILD && vm.code_gc.audit { vm.audit_iseq_decode(i, s_idx) }
     if vm.evals.tracing.marked != 0 && !vm.evals.tracing.aimed { vm.mark_code(s_idx.to_u64(), i) }
     vm.code_gc_unpin(pin)
     s_idx
@@ -115,6 +117,7 @@ pub fn Vm.resolve_code(mut vm: Vm, mut code: Vec<u32>) needs { Os } {
             if k == 'y' { code[pc] = vm.sym_text(code[pc]); if op == 14 || op == 15 { vm.evals.named.insert(code[pc], true) } }
             if k == 'c' {
                 let c = code[pc].to_u64()
+                if TEST_BUILD && vm.code_gc.audit { vm.audit_call_info(c.to_u32()) }
                 let mid = if vm.im.calls[c].mid == 0 { 0u32 } else { vm.sym_text(vm.im.calls[c].mid - 1) }
                 let keys: Vec<u64> = []
                 let kat = vm.im.calls[c].keys_at.to_u64()
@@ -150,12 +153,13 @@ fn operands(op: u32) -> str {
 
 /// A literal from the image. Strings, arrays and hashes here are shared and frozen; callers copy them.
 @inline pub fn Vm.literal(mut vm: Vm, i: u32) -> u64 needs { Os } {
+    if TEST_BUILD && vm.code_gc.audit { vm.audit_lit(i) }
     let seen = vm.lits[i.to_u64()]
     if seen != UNDEF { return seen }
     vm.literal_slow(i)
 }
 @inline(never) fn Vm.literal_slow(mut vm: Vm, i: u32) -> u64 needs { Os } {
-    let at = vm.im.values[i.to_u64()].to_u64()
+    let at = vm.im.values[i.to_u64()]
     let a = vm.im.at(at + 4)
     let v = match vm.im.at(at) {
         0 => NIL, 1 => FALSE, 2 => TRUE,
@@ -1137,6 +1141,7 @@ fn Vm.call_site(mut vm: Vm, si: u64, blk_iseq: u32, mode: u8) needs { Os } fails
                     let last = vm.arrs[ai].v[len - 1]
                     if kind(last) == K_HASH && vm.hshs[slot(last)].kw { kw = last; len = len - 1 }
                 }
+                if vm.st.len() + len > limit_stack_slots() { vm.raise("SystemStackError", "stack level too deep")? }
                 argc = argc + len
                 for i in 0..len { vm.st.push(vm.arrs[ai].v[i]) }
             } else {
@@ -1578,7 +1583,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                     let c = cls.to_u64()
                     let at_i = match vm.shape_lookup(c, sid) {
                         .Some(i) => i.to_u64(),
-                        .None => { let i = vm.shape_add(c, sid); vm.fast.shape_epoch = vm.fast.shape_epoch + 1; i },
+                        .None => { let i = vm.shape_add(c, sid); vm.bump_shape_epoch(); i },
                     }
                     vm.sites[si].f_iseq = cls
                     vm.sites[si].f_from = sid
@@ -2074,7 +2079,7 @@ pub fn Vm.any_to_s(vm: Vm, v: u64) -> str { "#<${vm.class_name(vm.real_class(v))
                         vm.keep(e_use)
                         e_use
                     }
-                    let blk: u64 = if bslot == 0 && no_cap && bs_p1 != 0 {
+                    let blk: u64 = if bslot == 0 && no_cap && bs_p1 != 0 && (blk_i.to_u64() - 1) < limit_inline_blk_iseq() && fi < limit_inline_blk_fi() {
                         BLK_INLINE_BIT | ((blk_i.to_u64() - 1) << 32) | (fi << 9) | (if skip_env { 256u64 } else { 0u64 }) | 2u64
                     } else {
                         let f = vm.frames[fi]
@@ -2729,6 +2734,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
         let fi = vm.frames.len() - 1
         let f = vm.frames[fi]
         let s = f.iseq.to_u64()
+        if TEST_BUILD && vm.code_gc.audit { vm.audit_dec_iseq(f.iseq) }
         vm.strands.beat = vm.strands.beat - 1
         if vm.strands.beat == 0 { vm.pulse(vm.iseqs[s].own)? }
         let cbase = if f.cbase != 0 { f.cbase.to_u64() } else { vm.iseqs[s].code_at.to_u64() }
@@ -2925,6 +2931,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                 51 => {
                     let blk_i = std.bytes.load_u32_le(vm.fast.code, ip + 8)
                     let si = a.to_u64()
+                    if TEST_BUILD && vm.code_gc.audit { vm.audit_site_use(fi, si) }
                     let next_pc = ((ip - cbase_b) >> 2) + 3
                     if blk_i == 0 && !has_uses && vm.sites[si].flags & A_KWSPLAT != 0 && vm.sites[si].flags & (A_SPLAT | A_BLOCK | A_KW) == 0 {
                         if vm.kw_hash_call_fast(si, fi, next_pc.to_u32(), NIL) {
@@ -3810,6 +3817,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                 },
                 OP_SEND_PLAIN => {
                     let si = (a & 16777215).to_u64()
+                    if TEST_BUILD && vm.code_gc.audit { vm.audit_site_use(fi, si) }
                     let argc = (a >> 24).to_u64()
                     let next_pc = ((ip - cbase_b) >> 2) + 3
                     if !has_uses {
@@ -4367,6 +4375,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                 },
                 OP_SEND_BLK => {
                     let si = a.to_u64()
+                    if TEST_BUILD && vm.code_gc.audit { vm.audit_site_use(fi, si) }
                     let blk_i = std.bytes.load_u32_le(vm.fast.code, ip + 8)
                     let next_pc = ((ip - cbase_b) >> 2) + 3
                     if !has_uses {
@@ -4399,7 +4408,7 @@ fn Vm.op_own(mut vm: Vm, si: u64) -> bool needs { Os } fails { Rb } {
                                 vm.keep(e_use)
                                 e_use
                             }
-                            let blk: u64 = if no_cap && bs_p1 != 0 {
+                            let blk: u64 = if no_cap && bs_p1 != 0 && (blk_i.to_u64() - 1) < limit_inline_blk_iseq() && fi < limit_inline_blk_fi() {
                                 BLK_INLINE_BIT | ((blk_i.to_u64() - 1) << 32) | (fi << 9) | (if skip_env { 256u64 } else { 0u64 }) | 2u64
                             } else {
                                 vm.make_blk_prc(blk_i, fe, f.me, f.meth, f.cref, f.home)

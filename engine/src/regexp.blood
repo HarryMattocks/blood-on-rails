@@ -361,10 +361,10 @@ fn Vm.re_embed(mut vm: Vm, re: u64, term: i32) -> u64 needs { Os } fails { Rb } 
         let id = vm.intern("$$VERBOSE")
         let was = vm.global_get(id)?
         vm.globals.insert(id, FALSE)
-        vm.global_epoch = vm.global_epoch + 1
+        vm.bump_global_epoch()
         let ok = try { vm.re_said(said, e)?; true } catch { Rb { .. } => false }
         vm.globals.insert(id, was)
-        vm.global_epoch = vm.global_epoch + 1
+        vm.bump_global_epoch()
         if !ok { fail Rb { n: 0 } }
     }
     t

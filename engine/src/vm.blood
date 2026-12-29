@@ -487,6 +487,7 @@ pub fn Vm.name_id_mortal_bytes(mut vm: Vm, b: [u8]) -> u32 {
 @inline pub fn sym(id: u32) -> u64 { ref(K_SYM, id.to_u64()) }
 
 pub fn Vm.sym_text(mut vm: Vm, i: u32) -> u32 {
+    if TEST_BUILD && vm.code_gc.audit { vm.audit_sym_of(i) }
     let seen = vm.sym_of[i.to_u64()]
     if seen != 0 { return seen - 1 }
     let (_, _, enc) = vm.im.strings[i.to_u64()]
@@ -618,8 +619,8 @@ pub fn Vm.class_new(mut vm: Vm, name: str, up: u32, module: bool) -> u32 {
         vm.shape_copy(id.to_u64(), up.to_u64())
     }
     vm.bump(NO_CLASS)
-    vm.fast.const_epoch = vm.fast.const_epoch + 1
-    vm.fast.civ_epoch = vm.fast.civ_epoch + 1
+    vm.bump_const_epoch()
+    vm.bump_civ_epoch()
     vm.relink_tree(id)
     vm.sync_class_meta(id)
     id
@@ -710,8 +711,8 @@ pub fn Vm.add_module(mut vm: Vm, to: u32, m: u32, front: bool) {
         }
     }
     vm.bump(to)
-    vm.fast.const_epoch = vm.fast.const_epoch + 1
-    vm.fast.civ_epoch = vm.fast.civ_epoch + 1
+    vm.bump_const_epoch()
+    vm.bump_civ_epoch()
     let object = false
     for t in changed { vm.relink_tree(t); if t == vm.c.object { object = true } }
     if object && vm.forwards.len() > 0 { vm.forward_modules() }
@@ -753,8 +754,8 @@ fn Vm.relink_tree(mut vm: Vm, id: u32) {
 
 pub fn Vm.relink(mut vm: Vm, id: u32) {
     vm.bump(id)
-    vm.fast.const_epoch = vm.fast.const_epoch + 1
-    vm.fast.civ_epoch = vm.fast.civ_epoch + 1
+    vm.bump_const_epoch()
+    vm.bump_civ_epoch()
     vm.relink_tree(id)
     if id == vm.c.object && vm.forwards.len() > 0 { vm.forward_modules() }
 }
@@ -870,7 +871,7 @@ pub fn Vm.singleton(mut vm: Vm, v: u64) -> u32 needs { Os } fails { Rb } {
     vm.classes[s.to_u64()].single = true
     vm.classes[s.to_u64()].attached = v
     vm.wb_root(v)
-    vm.fast.const_epoch = vm.fast.const_epoch + 1
+    vm.bump_const_epoch()
     if vm.evals.looking { vm.look_again(v, s) }
     s
 }
@@ -999,7 +1000,7 @@ pub fn Vm.const_set(mut vm: Vm, cls: u32, name: str, v: u64) {
     vm.classes[cls.to_u64()].consts.insert(id, v)
     vm.classes[cls.to_u64()].c_bloom = vm.classes[cls.to_u64()].c_bloom | mid_bloom(id)
     vm.wb_root(v)
-    vm.fast.const_epoch = vm.fast.const_epoch + 1
+    vm.bump_const_epoch()
 }
 
 /// A class's full name, or `#<Class:...>`.
@@ -1100,12 +1101,12 @@ pub fn Vm.iv_put(mut vm: Vm, v: u64, name: u32, x: u64) {
                 (hit - 1).to_u64()
             } else {
                 let i = vm.shape_add(cls, name)
-                vm.fast.shape_epoch = vm.fast.shape_epoch + 1
+                vm.bump_shape_epoch()
                 i
             }
             vm.obj_iv_set(oi, at, x)
         },
-        K_CLASS => { vm.class_iv_set(slot(v), name, x); vm.fast.civ_epoch = vm.fast.civ_epoch + 1 },
+        K_CLASS => { vm.class_iv_set(slot(v), name, x); vm.bump_civ_epoch() },
         _ => { vm.extra_put(v, name, x) },
     }
 }

@@ -970,7 +970,7 @@ pub fn verify_unit(
         let hflags = r.u8(b)?
 
         if name >= nstrs || path >= nstrs { fail BadImage { why: "iseq name/path out of range" } }
-        if locals > MAX_LOCALS || stack > MAX_STACK { fail BadImage { why: "locals/stack limit exceeded" } }
+        if locals.to_u64() > limit_locals() || stack > MAX_STACK { fail BadImage { why: "locals/stack limit exceeded" } }
         if lead > locals { fail BadImage { why: "lead > locals" } }
         locals_of[idx] = locals
         kinds_of[idx] = kind.to_u8()
@@ -1027,7 +1027,7 @@ pub fn verify_unit(
 
         // Decode instructions, build instruction-boundary bitmap, and validate non-jump operands in one pass.
         let ncode = r.varu(b)?.to_u64()
-        if ncode == 0 || ncode > 4194304 { fail BadImage { why: "bad code length" } }
+        if ncode == 0 || ncode > 4194304 || ncode > limit_iseq_code() { fail BadImage { why: "bad code length" } }
         if max_line_pc.to_u64() > ncode { fail BadImage { why: "line pc out of range" } }
         code.clear()
         is_insn.clear()
@@ -1148,7 +1148,7 @@ pub fn verify_unit(
         catches.clear()
         if hflags & H_CATCHES != 0 {
             let ncatches = r.varu(b)?
-            if ncatches > 65536 { fail BadImage { why: "too many catches" } }
+            if ncatches.to_u64() > limit_catches() { fail BadImage { why: "too many catches" } }
             for _ in 0..ncatches {
                 let ck = r.u8(b)?.to_u32()
                 let ci = r.varu(b)?

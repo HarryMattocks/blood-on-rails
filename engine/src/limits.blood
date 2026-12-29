@@ -1,0 +1,19 @@
+/// Hard capacity and bit-width limits for packed runtime fields.
+/// Normal builds allow multi-GB code and multi-year uptime; `BOR_SMALL_LIMITS=1` (`SMALL_LIMITS == true`)
+/// lowers unreachable production limits so tests exercise every limit check and epoch wraparound in seconds.
+namespace rb
+
+@inline(always) pub fn limit_more_chunks() -> u64 { if SMALL_LIMITS { 14 } else { 1048576 } }
+@inline(always) pub fn limit_more_chunk_bytes() -> u64 { if SMALL_LIMITS { 262144 } else { 4294967295 } }
+@inline(always) pub fn limit_img_str_len() -> u64 { if SMALL_LIMITS { 262144 } else { 4294967295 } }
+@inline(always) pub fn limit_img_iseqs() -> u64 { if SMALL_LIMITS { 12000 } else { 1073741823 } }
+@inline(always) pub fn limit_dec_iseqs() -> u64 { if SMALL_LIMITS { 12000 } else { 4294967290 } }
+@inline(always) pub fn limit_code_words() -> u64 { if SMALL_LIMITS { 400000 } else { 1073741823 } }
+@inline(always) pub fn limit_iseq_code() -> u64 { if SMALL_LIMITS { 8192 } else { 16777215 } }
+@inline(always) pub fn limit_locals() -> u64 { if SMALL_LIMITS { 2000 } else { 65000 } }
+@inline(always) pub fn limit_catches() -> u64 { if SMALL_LIMITS { 512 } else { 65536 } }
+@inline(always) pub fn limit_epoch() -> u32 { if SMALL_LIMITS { 64 } else { 4294967290 } }
+@inline(always) pub fn limit_inline_blk_iseq() -> u64 { if SMALL_LIMITS { 5000 } else { 1073741824 } }
+@inline(always) pub fn limit_inline_blk_fi() -> u64 { if SMALL_LIMITS { 32 } else { 8388608 } }
+@inline(always) pub fn limit_stack_slots() -> u64 { if SMALL_LIMITS { 262144 } else { 67108864 } }
+@inline(always) pub fn limit_u32_table() -> u64 { if SMALL_LIMITS { 500000 } else { 4294967290 } }

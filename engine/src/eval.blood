@@ -113,14 +113,14 @@ pub fn Vm.compile_job(mut vm: Vm, src: u64, path: u64, move job: Job) -> u32 nee
     let ncode: u32 = 0
     let final_code: u32 = 0
     if manage {
-        let (u, ib, nc) = vm.adopt_unit(mut c)
+        let (u, ib, nc) = vm.adopt_unit(mut c)?
         uid = u
         first = ib.to_u64()
         ncode = nc
         final_code = ib + code.to_u32() - 1
     } else {
         first = vm.im.iseqs.len()
-        vm.adopt(mut c)
+        vm.adopt(mut c)?
         ncode = (vm.im.iseqs.len() - first).to_u32()
         final_code = code.to_u32() - 1
     }
@@ -324,7 +324,7 @@ fn Vm.outer_scope(vm: Vm, mut c: Comp, s: u32) -> Vec<Vec<u8>> {
     c.scopes[i].post_at = q.post_at.to_u64()
     for k in q.keys {
         // The keyword's name, as a literal of the compiler's own.
-        let id = vm.im.at(vm.im.values[k.name.to_u64()].to_u64() + 4)
+        let id = vm.im.at(vm.im.values[k.name.to_u64()] + 4)
         let name = c.name(vm.im.text(id), vm.im.strings[id.to_u64()].2.to_u8())
         let key = c.val_sym(name)
         c.scopes[i].keys.push((key, k.preset.to_u64()))
@@ -337,8 +337,32 @@ fn Vm.outer_scope(vm: Vm, mut c: Comp, s: u32) -> Vec<Vec<u8>> {
     names
 }
 
-/// Move what the compiler made into the image.
-fn Vm.adopt(mut vm: Vm, mut c: Comp) {
+/// Move what the compiler made into the image. Raises `NoMemoryError` (with atomic rollback) if storage limits are exceeded.
+fn Vm.adopt(mut vm: Vm, mut c: Comp) needs { Os } fails { Rb } {
+    let nstrs = c.strs.len() - c.strs_out
+    let nvals = c.vals.len() - c.vals_out
+    let ncalls = c.calls.len()
+    let nck: u64 = 0
+    for x in c.calls { nck = nck + x.keys.len() }
+    let niseqs = c.iseqs.len()
+    let est_words: u64 = 0
+    for w in c.iseqs { est_words = est_words + w.len() + 4 }
+    vm.code_storage_check(nstrs, nvals, ncalls, nck, niseqs, est_words)?
+    let max_str = limit_img_str_len()
+    for i in c.strs_out..c.strs.len() {
+        if c.strs.row(i).len() > max_str + 1 { vm.raise("NoMemoryError", "code string literal exceeds limit")? }
+    }
+
+    let msnap = vm.im.more_snap()
+    let s0 = vm.im.strings.len()
+    let v0 = vm.im.values.len()
+    let c0 = vm.im.calls.len()
+    let ck0 = vm.im.call_keys.len()
+    let i0 = vm.im.iseqs.len()
+    let so0 = c.strs_out
+    let vo0 = c.vals_out
+    let oom = false
+
     while c.strs_out < c.strs.len() {
         let r = c.strs.row(c.strs_out)
         let len = r.len() - 1
@@ -347,38 +371,57 @@ fn Vm.adopt(mut vm: Vm, mut c: Comp) {
             while r[len + 1] != 0 { len = len + 1 }
             vm.evals.reals.insert(vm.im.strings.len().to_u32(), std.text.from_utf8_lossy(r[len + 2..r.len()]))
         }
-        let pos = vm.im.more_append(r[1..len + 1])
-        vm.im.strings.push((pos, len.to_u32(), (r[0] & ~REAL).to_u32()))
-        vm.sym_of.push(0)
-        c.strs_out = c.strs_out + 1
+        if vm.im.more_append(r[1..len + 1], false) is .Some(pos) {
+            vm.im.strings.push((pos, len.to_u32(), (r[0] & ~REAL).to_u32()))
+            vm.sym_of.push(0)
+            c.strs_out = c.strs_out + 1
+        } else { oom = true; break }
     }
-    while c.vals_out < c.vals.len() {
-        let r = c.vals.row(c.vals_out)
-        let pos = vm.im.more_append(r[1..r.len()])
-        vm.im.values.push(pos)
-        vm.lits.push(UNDEF)
-        c.vals_out = c.vals_out + 1
+    if !oom {
+        while c.vals_out < c.vals.len() {
+            let r = c.vals.row(c.vals_out)
+            if vm.im.more_append(r[1..r.len()], false) is .Some(pos) {
+                vm.im.values.push(pos)
+                vm.lits.push(UNDEF)
+                c.vals_out = c.vals_out + 1
+            } else { oom = true; break }
+        }
     }
-    for x in c.calls {
-        let kat = vm.im.call_keys.len().to_u32()
-        for k in x.keys { vm.im.call_keys.push(k) }
-        vm.im.calls.push(ImgCall { mid: x.mid, flags: x.flags, argc: x.argc, keys_at: kat, keys_len: x.keys.len().to_u32() })
+    if !oom {
+        for x in c.calls {
+            let kat = vm.im.call_keys.len().to_u32()
+            for k in x.keys { vm.im.call_keys.push(k) }
+            vm.im.calls.push(ImgCall { mid: x.mid, flags: x.flags, argc: x.argc, keys_at: kat, keys_len: x.keys.len().to_u32() })
+        }
+        let enc_buf: Vec<u8> = []
+        for w in c.iseqs {
+            enc_buf.clear()
+            encode_iseq_framed(w, mut enc_buf)
+            if vm.im.more_append(enc_buf, false) is .Some(pos) {
+                vm.im.iseqs.push(pos)
+                vm.iseq_at.push(0)
+                vm.im.pack_of_iseq.push(0)
+                vm.code_gc.iseq_unit.push(0)
+                vm.code_gc.iseq_past.push(0)
+            } else { oom = true; break }
+        }
     }
-    let enc_buf: Vec<u8> = []
-    for w in c.iseqs {
-        enc_buf.clear()
-        encode_iseq_framed(w, mut enc_buf)
-        let pos = vm.im.more_append(enc_buf)
-        vm.im.iseqs.push(pos)
-        vm.iseq_at.push(0)
-        vm.im.pack_of_iseq.push(0)
-        vm.code_gc.iseq_unit.push(0)
-        vm.code_gc.iseq_past.push(0)
+    if oom {
+        for k in s0..vm.im.strings.len() { if vm.evals.reals.len() > 0 { let _ = vm.evals.reals.remove(k.to_u32()) } }
+        vm.im.strings.truncate(s0); vm.sym_of.truncate(s0)
+        vm.im.values.truncate(v0); vm.lits.truncate(v0)
+        vm.im.calls.truncate(c0); vm.im.call_keys.truncate(ck0)
+        vm.im.iseqs.truncate(i0); vm.iseq_at.truncate(i0); vm.im.pack_of_iseq.truncate(i0)
+        vm.code_gc.iseq_unit.truncate(i0); vm.code_gc.iseq_past.truncate(i0)
+        c.strs_out = so0; c.vals_out = vo0
+        vm.im.more_rollback(msnap, [])
+        vm.raise("NoMemoryError", "code storage limit exceeded")?
     }
     c.calls = []
     c.iseqs = []
     c.call_base = vm.im.calls.len()
     c.iseq_base = vm.im.iseqs.len()
+    if TEST_BUILD && vm.code_gc.audit { vm.audit_adopt_unmanaged() }
 }
 
 // ---------- eval ----------
@@ -607,6 +650,7 @@ fn binding_location(mut vm: Vm, a: Args) -> u64 {
     let code = vm.envs[b].v[B_CODE]
     if code == NIL { let main = vm.text("<main>"); return vm.arr_new([main, vm.envs[b].v[B_LINE]]) }
     let s = to_int(code).to_u64()
+    if TEST_BUILD && vm.code_gc.audit { vm.audit_dec_iseq(s.to_u32()) }
     let path = vm.str_new(vm.im.text(vm.iseqs[s].path))
     vm.arr_new([path, vm.envs[b].v[B_LINE]])
 }
@@ -704,11 +748,11 @@ fn binding_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let words: Vec<u32> = [T_EVAL.to_u32(), path.to_u32(), path.to_u32(), 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 1, name.to_u32() + 1, 2, O_PUTNIL.to_u32(), O_LEAVE.to_u32(), 0, 0, 0]
     c.iseqs.push(move words)
     let code: u32 = if manage {
-        let (_, ib, _) = vm.adopt_unit(mut c)
+        let (_, ib, _) = vm.adopt_unit(mut c)?
         ib
     } else {
         let ib = c.iseq_base.to_u32()
-        vm.adopt(mut c)
+        vm.adopt(mut c)?
         ib
     }
     vm.evals.comp = .None
@@ -867,7 +911,7 @@ pub fn Vm.copy_state(mut vm: Vm, from: u64, to: u64) {
         vm.fast.class_cold[di].marks = move marks
         vm.fast.class_cold[di].spots = move spots
     }
-    vm.epoch = vm.epoch + 1
+    vm.bump_epoch()
 }
 
 /// What `to_s` gives, for a message.
@@ -927,6 +971,7 @@ fn core_set_global(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.gl
 
 /// The full path of some code.
 pub fn Vm.path_of(vm: Vm, s: u64) -> str {
+    if TEST_BUILD && vm.code_gc.audit { vm.audit_dec_iseq(s.to_u32()) }
     let i = vm.iseqs[s].path
     if vm.evals.reals.lookup(i) is .Some(p) { return p.clone() }
     vm.full_path(std.text.from_utf8_lossy(vm.im.text(i)))

@@ -874,6 +874,9 @@ pub fn Comp.finish(mut c: Comp, l: u64, number: u64) {
     }
     for t in c.scopes[s].traps { if t.kind < C_BREAK { c.scopes[s].catches = true; break } }
     let q = c.scopes[s]
+    if q.table.len() > limit_locals() { c.wrong(q.line, "too many local variables") }
+    if code.len() > limit_iseq_code() { c.wrong(q.line, "bytecode too large") }
+    if q.catches && q.traps.len() > limit_catches() { c.wrong(q.line, "too many rescue/ensure clauses") }
     let w: Vec<u32> = Vec.with_capacity<u32>(code.len() + lines.len() + 40)
     for x in [q.kind, q.name, c.filing] { w.push(x.to_u32()) }
     w.push(q.line.to_u32())

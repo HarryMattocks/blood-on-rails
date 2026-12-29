@@ -11,21 +11,152 @@ fn Comp.line_column(mut c: Comp, at: u32) -> (i64, i64) {
     (line, at.to_i64() - c.lines[(line - c.first).to_u64()].to_i64() - mark)
 }
 
-/// Parse text: (text, path, first line). Gives the number of the root, nine numbers a node (kind, a, b, c, d, first line and
-/// column, last line and column), the tables of locals, the parameters, the code, and where the text after __END__ starts or 0.
-/// With a true fourth argument also what was made of it: see `shapes`.
+/// Helper: extract `(bytes_slice_len, enc)` from a `Comp.strs` row, stripping any `REAL` full-path suffix.
+pub fn comp_str_parts(r: [u8]) -> (u64, u8) {
+    let enc = r[0] & ~REAL
+    if r[0] & REAL != 0 {
+        let len: u64 = 0
+        while r[len + 1] != 0 { len = len + 1 }
+        return (len, enc)
+    }
+    (r.len() - 1, enc)
+}
+
+/// Convert a relative `Comp` string ID (`id >= c.str_base`) into a fresh Ruby `String` without touching `vm.im`.
+pub fn Vm.comp_str_val(mut vm: Vm, c: Comp, id: u32) -> u64 {
+    let r = c.strs.row(id.to_u64() - c.str_base)
+    let (len, enc) = comp_str_parts(r)
+    vm.str_with(r[1..1 + len].to_vec(), enc)
+}
+
+/// Convert a relative `Comp` string ID (`id >= c.str_base`) into a Ruby symbol ID without touching `vm.im`.
+pub fn Vm.comp_sym(mut vm: Vm, c: Comp, id: u32) -> u32 {
+    let r = c.strs.row(id.to_u64() - c.str_base)
+    let (len, enc) = comp_str_parts(r)
+    let b = r[1..1 + len]
+    if enc == 1 || enc == 2 { vm.name_id_bytes(b) } else { vm.intern_bytes(b.to_vec(), enc) }
+}
+
+/// Materialize a relative `Comp` literal (`id >= c.val_base`) into a Ruby value without touching `vm.im`.
+pub fn Vm.comp_literal(mut vm: Vm, c: Comp, id: u32, mut cache: Vec<u64>) -> u64 needs { Os } {
+    let idx = id.to_u64() - c.val_base
+    if idx < cache.len() && cache[idx] != UNDEF { return cache[idx] }
+    let r = c.vals.row(idx)
+    let tag = word(r, 1)
+    let a = if r.len() >= 9 { word(r, 5) } else { 0u32 }
+    let v = match tag {
+        0 => NIL,
+        1 => FALSE,
+        2 => TRUE,
+        3 => int((word(r, 5).to_u64() | (word(r, 9).to_u64() << 32)).to_i64()),
+        4 => {
+            let sr = c.strs.row(a.to_u64() - c.str_base)
+            let (slen, _) = comp_str_parts(sr)
+            let t = std.text.from_utf8_lossy(sr[1..1 + slen])
+            let n = std.bigint.BigInt.parse_radix(t, 16) ?? std.bigint.BigInt.zero()
+            vm.big(move n)
+        },
+        5 => vm.float(f64.from_bits(word(r, 5).to_u64() | (word(r, 9).to_u64() << 32))),
+        6 => {
+            let sr = c.strs.row(a.to_u64() - c.str_base)
+            let (slen, enc) = comp_str_parts(sr)
+            let sv = vm.str_put(move Str { b: sr[1..1 + slen].to_vec(), enc, frozen: true, cls: 0 })
+            vm.kept_str(sv)
+        },
+        7 => sym(vm.comp_sym(c, a)),
+        8 => {
+            let sr = c.strs.row(a.to_u64() - c.str_base)
+            let (slen, enc) = comp_str_parts(sr)
+            let sv = vm.str_put(move Str { b: sr[1..1 + slen].to_vec(), enc, frozen: true, cls: 0 })
+            vm.reg_put(move Reg { pattern: 0, src: sv, enc, opts: word(r, 9), groups: 0, limit: 0, frozen: true, cls: 0 })
+        },
+        9 => {
+            let out: Vec<u64> = []
+            for k in 0..a.to_u64() { out.push(vm.comp_literal(c, word(r, 9 + k * 4), mut cache)) }
+            let av = vm.arr_new(move out)
+            vm.arrs[slot(av)].frozen = true
+            av
+        },
+        10 => {
+            let h = vm.hash_new()
+            for k in 0..a.to_u64() {
+                let kv = vm.comp_literal(c, word(r, 9 + k * 8), mut cache)
+                let vv = vm.comp_literal(c, word(r, 13 + k * 8), mut cache)
+                vm.hash_put(h, kv, vv) ?? ()
+            }
+            vm.hshs[slot(h)].frozen = true
+            h
+        },
+        11 => {
+            let from = vm.comp_literal(c, a, mut cache)
+            let to = vm.comp_literal(c, word(r, 9), mut cache)
+            vm.range_new(from, to, word(r, 13) == 1)
+        },
+        12 => {
+            let n = vm.comp_literal(c, a, mut cache)
+            let d = vm.comp_literal(c, word(r, 9), mut cache)
+            vm.rational(n, d)
+        },
+        13 => {
+            let re = vm.comp_literal(c, a, mut cache)
+            let im = vm.comp_literal(c, word(r, 9), mut cache)
+            vm.complex(re, im)
+        },
+        14 => {
+            let sr = c.strs.row(a.to_u64() - c.str_base)
+            let (slen, _) = comp_str_parts(sr)
+            cls_val(vm.class_named(std.text.from_utf8_lossy(sr[1..1 + slen])))
+        },
+        15 => {
+            let sr = c.strs.row(a.to_u64() - c.str_base)
+            let (slen, _) = comp_str_parts(sr)
+            vm.text.encs[enc_index(sr[1..1 + slen]).to_u64()]
+        },
+        _ => NIL,
+    }
+    if idx < cache.len() { cache[idx] = v }
+    v
+}
+
+/// Compute `shape` directly from a `Comp.iseqs` word vector without touching `vm.im`.
+fn Vm.shape_from_comp(mut vm: Vm, c: Comp, w: [u32]) -> u64 {
+    let kind = if w[0].to_u64() == T_MAIN { T_TOP } else { w[0].to_u64() }
+    let name = if kind == T_TOP { NIL } else {
+        let sr = c.strs.row(w[1].to_u64() - c.str_base)
+        let (slen, _) = comp_str_parts(sr)
+        vm.text(std.text.from_utf8_lossy(sr[1..1 + slen]))
+    }
+    let line = w[3].to_i32().to_i64()
+    let at: u64 = 8 + w[7].to_u64() + 3
+    let nkeys = w[at].to_u64()
+    at = at + 3 + nkeys * 2 + 3
+    let nnames = w[at].to_u64()
+    at = at + 1 + nnames
+    let ncode = w[at].to_u64()
+    at = at + 1 + ncode
+    let ncatches = w[at].to_u64()
+    at = at + 1 + ncatches * 6
+    let nlines = w[at].to_u64()
+    let lines = vm.words_value(w[at + 1..at + 1 + nlines * 2])
+    vm.arr_new([int(kind.to_i64()), int(line), name, int(ncode.to_i64()), lines])
+}
+
+/// Parse text: (text, path, first line, coded: false/true/2=codes-only).
+/// Keeps all strings and literals on the returned Ruby arrays so nothing is leaked into `vm.im`.
 /// rb: RubyVM::FrozenCore.__ast/4
 fn core_ast(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let src = vm.want_str(vm.st[a.at + 1])?
     let path = vm.st[a.at + 2]
     let enc = vm.strs[slot(src)].enc
     if !enc_ascii(enc) { vm.raise("ArgumentError", "ASCII incompatible encoding: ${enc_name(enc)}")? }
-    let c = vm.evals.comp.take() ?? Comp.new(vm.im)
+    let c = Comp.new_rel()
     c.begin(vm.strs[slot(src)].b.clone(), vm.strs[slot(path)].b, vm.strs[slot(path)].enc, to_int(vm.st[a.at + 3]), enc)
     c.spanning = true
     let root = c.parse(-1, false, [], false)
     let scope = if root == 0 { 0 } else { c.grow(root, false) }
-    let coded = truthy(vm.st[a.at + 4]) && scope != 0 && c.bad.len() == 0 && c.lacking.len() == 0
+    let code_arg = vm.st[a.at + 4]
+    let codes_only = is_int(code_arg) && to_int(code_arg) == 2
+    let coded = (codes_only || truthy(code_arg)) && scope != 0 && c.bad.len() == 0 && c.lacking.len() == 0
     if coded {
         c.traces = []
         c.iseqs.push([])
@@ -40,9 +171,20 @@ fn core_ast(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     c.spanning = false
     let patterns = c.check_patterns()
     if c.bad.len() > 0 || c.lacking.len() > 0 || patterns.len() > 0 { vm.refuse(move c, move patterns, enc, path)?; return NIL }
-    let first = vm.im.iseqs.len()
-    let steps = c.traces.clone()
-    vm.adopt(mut c)
+    let codes: Vec<u64> = []
+    if coded {
+        for i in 0..c.traces.len() {
+            let shape = vm.shape_from_comp(c, c.iseqs[i])
+            let own = vm.words_value(c.traces[i])
+            vm.arr_push(slot(shape), own)
+            codes.push(shape)
+        }
+    }
+    let codes_v = vm.arr_new(move codes)
+    let data_at = c.data_at
+    if codes_only {
+        return vm.arr_new([int(scope.to_i64()), NIL, NIL, NIL, codes_v, int(data_at.to_i64()), NIL, NIL])
+    }
     let rows: Vec<u64> = Vec.with_capacity<u64>(c.nodes.len() * 9)
     for i in 0..c.nodes.len() {
         let d = c.nodes[i]
@@ -62,23 +204,22 @@ fn core_ast(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         l.push(of_bool(p.no_kw))
         params.push(vm.arr_new(move l))
     }
-    let data_at = c.data_at
-    vm.evals.comp = .None
+    let ast_strs: Vec<u64> = Vec.with_capacity<u64>(c.strs.len())
+    for i in 0..c.strs.len() {
+        let s = vm.comp_str_val(c, (c.str_base + i).to_u32())
+        vm.strs[slot(s)].frozen = true
+        ast_strs.push(s)
+    }
+    let val_cache = Vec.filled<u64>(c.vals.len(), UNDEF)
+    for i in 0..c.vals.len() {
+        let _ = vm.comp_literal(c, (c.val_base + i).to_u32(), mut val_cache)
+    }
     let tables_v = vm.arr_new(move tables)
     let params_v = vm.arr_new(move params)
     let rows_v = vm.arr_new(move rows)
-    let codes: Vec<u64> = []
-    if coded {
-        for i in 0..steps.len() {
-            let s = vm.im.iseq((first + i).to_u32())
-            let shape = vm.shape(s)
-            let own = vm.words_value(steps[i])
-            vm.arr_push(slot(shape), own)
-            codes.push(shape)
-        }
-    }
-    let codes_v = vm.arr_new(move codes)
-    vm.arr_new([int(scope.to_i64()), rows_v, tables_v, params_v, codes_v, int(data_at.to_i64())])
+    let strs_v = vm.arr_new(move ast_strs)
+    let vals_v = vm.arr_new(move val_cache)
+    vm.arr_new([int(scope.to_i64()), rows_v, tables_v, params_v, codes_v, int(data_at.to_i64()), strs_v, vals_v])
 }
 fn Vm.words_value(mut vm: Vm, w: [u32]) -> u64 { let l: Vec<u64> = []; for x in w { l.push(int(x.to_i64())) }; vm.arr_new(move l) }
 

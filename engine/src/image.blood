@@ -41,13 +41,13 @@ pub struct Call { mid: u32, flags: u32, argc: u32, keys: Vec<u32> }
 
 pub struct Image {
     bytes: Vec<u8>,
-    strings: Vec<(u32, u32, u32)>,
-    values: Vec<u32>,
+    strings: Vec<(u64, u32, u32)>,
+    values: Vec<u64>,
     calls: Vec<ImgCall>,
     call_keys: Vec<u32> = [],
-    iseqs: Vec<u32>,
+    iseqs: Vec<u64>,
     scripts: Map<str, u32>,
-    /// What the compiler/iseq_load added while running, in <=256 KB reclaimable chunks (22-bit offset per chunk, up to 512 chunks).
+    /// What the compiler/iseq_load added while running, in reclaimable chunks (u64 positions: bit 63 = MORE, 31-bit cid, 32-bit offset).
     more_chunks: Vec<Vec<u8>>,
     /// Active chunk index in `more_chunks` (u32::MAX if none), per-chunk live unit refcounts, and freed chunk IDs.
     cur_chunk: u32 = 4294967295u32,
@@ -58,26 +58,69 @@ pub struct Image {
     /// O(1) lookup from image iseq index -> `packs` index + 1 (0 = not from a binary pack).
     pack_of_iseq: Vec<u32> = [],
 }
-pub const MORE: u32 = 2147483648
-pub const MORE_SHIFT: u32 = 22
-pub const MORE_MASK: u32 = 4194303
-const MORE_SOFT: u64 = 262144
+pub const MORE: u64 = 9223372036854775808u64
+pub const MORE_SHIFT: u64 = 32
+pub const MORE_MASK: u64 = 4294967295u64
+const MORE_SOFT_GC: u64 = 262144
+const MORE_SOFT_MAX: u64 = 4194304
 pub const STOP_START: u32 = 536870912
 pub const STOP_LINE: u32 = 1073741824
 pub const STOP_RESCUE: u32 = 2147483648
 
 pub fn Image.none() -> Image { Image { bytes: [], strings: [], values: [], calls: [], call_keys: [], iseqs: [], scripts: Map.new<str, u32>(), more_chunks: [], packs: [] } }
 
-/// Ensure the active `more_chunks` chunk has room for `need` contiguous bytes and return its `MORE`-tagged base offset.
-pub fn Image.more_reserve(mut im: Image, need: u64) -> u32 {
+/// Snapshot of `more_chunks` state so a failed adoption (`NoMemoryError`) can roll back cleanly.
+@derive(Copy) pub struct MoreSnap { nchunks: u64, cur: u32, cur_len: u64 }
+
+pub fn Image.more_snap(im: Image) -> MoreSnap {
+    let cur = im.cur_chunk
+    let cur_len = if cur != 4294967295u32 { im.more_chunks[cur.to_u64()].len() } else { 0 }
+    MoreSnap { nchunks: im.more_chunks.len(), cur, cur_len }
+}
+
+/// Roll back `more_chunks` to `snap` (returning any newly recycled chunks in `used` to `chunk_free`).
+pub fn Image.more_rollback(mut im: Image, snap: MoreSnap, used: [u32]) {
+    if snap.cur != 4294967295u32 && snap.cur.to_u64() < im.more_chunks.len() {
+        im.more_chunks[snap.cur.to_u64()].truncate(snap.cur_len)
+    }
+    for cid in used {
+        let cu = cid.to_u64()
+        if cid != snap.cur && cu < snap.nchunks && cu < im.chunk_live.len() && im.chunk_live[cu] == 0 {
+            im.more_chunks[cu] = []
+            im.chunk_free.push(cid)
+        }
+    }
+    if im.more_chunks.len() > snap.nchunks {
+        im.more_chunks.truncate(snap.nchunks)
+        if im.chunk_live.len() > snap.nchunks { im.chunk_live.truncate(snap.nchunks) }
+    }
+    im.cur_chunk = snap.cur
+}
+
+/// Ensure the active `more_chunks` chunk has room for `need` contiguous bytes and return its `MORE`-tagged base offset,
+/// or `.None` if chunk count or per-chunk offset limit would be exceeded.
+pub fn Image.more_reserve(mut im: Image, need: u64, small: bool) -> Option<u64> {
+    let max_bytes = limit_more_chunk_bytes()
+    if need > max_bytes { return .None }
     if im.cur_chunk != 4294967295u32 {
         let cur = im.cur_chunk.to_u64()
         let len = im.more_chunks[cur].len()
-        if len + need <= im.more_chunks[cur].cap() && len + need <= MORE_MASK.to_u64() {
-            return MORE | (im.cur_chunk << MORE_SHIFT) | len.to_u32()
+        if len + need <= im.more_chunks[cur].cap() && len + need <= max_bytes {
+            return .Some(MORE | (cur << MORE_SHIFT) | len)
         }
     }
-    let cap = if need > MORE_SOFT { need } else { MORE_SOFT }
+    let soft: u64 = if small {
+        MORE_SOFT_GC
+    } else {
+        let n = im.more_chunks.len()
+        if n < 4 { MORE_SOFT_GC }
+        else if n < 8 { 524288 }
+        else if n < 16 { 1048576 }
+        else if n < 32 { 2097152 }
+        else { MORE_SOFT_MAX }
+    }
+    let cap = if need > soft { need } else { soft }
+    if cap > max_bytes { return .None }
     let fn_len = im.chunk_free.len()
     let cid: u32 = if fn_len > 0 {
         let c = im.chunk_free[fn_len - 1]
@@ -86,36 +129,38 @@ pub fn Image.more_reserve(mut im: Image, need: u64) -> u32 {
         if c.to_u64() < im.chunk_live.len() { im.chunk_live[c.to_u64()] = 0 }
         c
     } else {
-        let c = im.more_chunks.len().to_u32()
+        let n = im.more_chunks.len()
+        if n >= limit_more_chunks() { return .None }
+        let c = n.to_u32()
         im.more_chunks.push(Vec.with_capacity<u8>(cap))
         im.chunk_live.push(0)
         c
     }
     im.cur_chunk = cid
-    MORE | (cid << MORE_SHIFT)
+    .Some(MORE | (cid.to_u64() << MORE_SHIFT))
 }
 
 /// Append `data` contiguously into `more_chunks` and return its `MORE`-tagged start offset.
-pub fn Image.more_append(mut im: Image, data: [u8]) -> u32 {
-    let pos = im.more_reserve(data.len())
-    let cid = ((pos & (MORE - 1)) >> MORE_SHIFT).to_u64()
+pub fn Image.more_append(mut im: Image, data: [u8], small: bool) -> Option<u64> {
+    let pos = match im.more_reserve(data.len(), small) { .Some(p) => p, .None => return .None }
+    let cid = (pos & (MORE - 1)) >> MORE_SHIFT
     im.more_chunks[cid].push_bytes(data)
-    pos
+    .Some(pos)
 }
 
 /// Append `words` (as little-endian u32s) contiguously into `more_chunks` and return its `MORE`-tagged start offset.
-pub fn Image.more_append_words(mut im: Image, ws: [u32]) -> u32 {
-    let pos = im.more_reserve(ws.len() * 4)
-    let cid = ((pos & (MORE - 1)) >> MORE_SHIFT).to_u64()
+pub fn Image.more_append_words(mut im: Image, ws: [u32], small: bool) -> Option<u64> {
+    let pos = match im.more_reserve(ws.len() * 4, small) { .Some(p) => p, .None => return .None }
+    let cid = (pos & (MORE - 1)) >> MORE_SHIFT
     for x in ws { im.more_chunks[cid].push_u32_le(x) }
-    pos
+    .Some(pos)
 }
 
 /// Write a little-endian u32 at a `MORE`-tagged offset `pos` plus byte delta `delta`.
-pub fn Image.more_set_word(mut im: Image, pos: u32, delta: u64, x: u32) {
+pub fn Image.more_set_word(mut im: Image, pos: u64, delta: u64, x: u32) {
     let raw = pos & (MORE - 1)
-    let cid = (raw >> MORE_SHIFT).to_u64()
-    let at = (raw & MORE_MASK).to_u64() + delta
+    let cid = raw >> MORE_SHIFT
+    let at = (raw & MORE_MASK) + delta
     im.more_chunks[cid][at] = (x & 255).to_u8()
     im.more_chunks[cid][at + 1] = (x >> 8 & 255).to_u8()
     im.more_chunks[cid][at + 2] = (x >> 16 & 255).to_u8()
@@ -168,11 +213,11 @@ fn words(b: [u8], mut c: Cur, n: u32) -> Vec<u32> {
 }
 
 pub fn Image.load(move bytes: Vec<u8>) -> Image fails { BadImage } {
-    let strings: Vec<(u32, u32, u32)> = []
-    let values: Vec<u32> = []
+    let strings: Vec<(u64, u32, u32)> = []
+    let values: Vec<u64> = []
     let calls: Vec<ImgCall> = []
     let call_keys: Vec<u32> = []
-    let iseqs: Vec<u32> = []
+    let iseqs: Vec<u64> = []
     let scripts: Map<str, u32> = Map.new<str, u32>()
     if bytes.len() < 12 { fail BadImage { why: "too short" } }
     let b: [u8] = bytes
@@ -184,7 +229,7 @@ pub fn Image.load(move bytes: Vec<u8>) -> Image fails { BadImage } {
     let r = R { at: 12, end: b.len() }
     let nstrs = r.varu(b)?
     if nstrs > 4000000 { fail BadImage { why: "too many strings" } }
-    strings = Vec.with_capacity< (u32, u32, u32) >(nstrs.to_u64())
+    strings = Vec.with_capacity< (u64, u32, u32) >(nstrs.to_u64())
     let str_spans: Vec<(u64, u64, u32)> = Vec.with_capacity<(u64, u64, u32)>(nstrs.to_u64())
     for _ in 0..nstrs {
         let hdr = r.varu(b)?
@@ -200,13 +245,13 @@ pub fn Image.load(move bytes: Vec<u8>) -> Image fails { BadImage } {
         }
         if enc.to_u64() >= ENCS.len() { fail BadImage { why: "bad string encoding" } }
         let at = r.take(len)?
-        strings.push((at.to_u32(), len.to_u32(), enc))
+        strings.push((at, len.to_u32(), enc))
         str_spans.push((at, len, enc))
     }
 
     let nvals = r.varu(b)?
     if nvals > 4000000 { fail BadImage { why: "too many values" } }
-    values = Vec.with_capacity<u32>(nvals.to_u64())
+    values = Vec.with_capacity<u64>(nvals.to_u64())
     let val_tags: Vec<u8> = Vec.with_capacity<u8>(nvals.to_u64())
     let im_more: Image = Image.none()
     let val_words: Vec<u32> = []
@@ -214,7 +259,10 @@ pub fn Image.load(move bytes: Vec<u8>) -> Image fails { BadImage } {
         val_words.clear()
         let tag = decode_value_checked(b, mut r, vi, nstrs, str_spans, val_tags, 0, 0, mut val_words)?
         val_tags.push(tag)
-        let pos = im_more.more_append_words(val_words)
+        let pos = match im_more.more_append_words(val_words, false) {
+            .Some(p) => p,
+            .None => { fail BadImage { why: "image value storage limit exceeded" } },
+        }
         values.push(pos)
     }
 
@@ -241,13 +289,13 @@ pub fn Image.load(move bytes: Vec<u8>) -> Image fails { BadImage } {
 
     let niseqs = r.varu(b)?
     if niseqs > 2000000 { fail BadImage { why: "too many iseqs" } }
-    iseqs = Vec.with_capacity<u32>(niseqs.to_u64())
+    iseqs = Vec.with_capacity<u64>(niseqs.to_u64())
     let iseq_spans: Vec<(u64, u64)> = Vec.with_capacity<(u64, u64)>(niseqs.to_u64())
     for _ in 0..niseqs {
         let at_len = r.at
         let blen = r.varu(b)?.to_u64()
         let start = r.take(blen)?
-        iseqs.push(at_len.to_u32())
+        iseqs.push(at_len)
         iseq_spans.push((start, start + blen))
     }
 
@@ -258,7 +306,7 @@ pub fn Image.load(move bytes: Vec<u8>) -> Image fails { BadImage } {
         let si = r.varu(b)?
         if ks >= nstrs || si >= niseqs { fail BadImage { why: "bad script entry" } }
         let (at, len, _) = strings[ks.to_u64()]
-        let key = std.text.from_utf8_lossy(b[at.to_u64()..(at + len).to_u64()])
+        let key = std.text.from_utf8_lossy(b[at..(at + len.to_u64())])
         scripts.insert(move key, si)
     }
     if r.at != b.len() { fail BadImage { why: "trailing bytes in image" } }
@@ -271,17 +319,17 @@ pub fn Image.text(im: Image, i: u32) -> [u8] {
     let (at, len, _) = im.strings[i.to_u64()]
     if at >= MORE {
         let raw = at - MORE
-        let cid = (raw >> MORE_SHIFT).to_u64()
-        let from = (raw & MORE_MASK).to_u64()
+        let cid = raw >> MORE_SHIFT
+        let from = raw & MORE_MASK
         return im.more_chunks[cid][from..from + len.to_u64()]
     }
-    im.bytes[at.to_u64()..(at + len).to_u64()]
+    im.bytes[at..(at + len.to_u64())]
 }
 
 pub fn Image.iseq(im: Image, i: u32) -> Iseq {
     let at = im.iseqs[i.to_u64()]
-    let b: [u8] = if at >= MORE { im.more_chunks[((at & (MORE - 1)) >> MORE_SHIFT).to_u64()] } else { im.bytes }
-    let pos = if at >= MORE { (at & MORE_MASK).to_u64() } else { at.to_u64() }
+    let b: [u8] = if at >= MORE { im.more_chunks[(at & (MORE - 1)) >> MORE_SHIFT] } else { im.bytes }
+    let pos = if at >= MORE { at & MORE_MASK } else { at }
     // Skip framing byte-length varint (verified at load time)
     let p = pos
     while b[p] >= 128 { p = p + 1 }
@@ -294,17 +342,17 @@ pub fn Image.iseq(im: Image, i: u32) -> Iseq {
 /// Zero-allocation line number lookup directly from a verified compact v3 iseq.
 pub fn Image.line_of(im: Image, i: u32, pc: u32) -> u32 {
     let at = im.iseqs[i.to_u64()]
-    let b: [u8] = if at >= MORE { im.more_chunks[((at & (MORE - 1)) >> MORE_SHIFT).to_u64()] } else { im.bytes }
-    let p = if at >= MORE { (at & MORE_MASK).to_u64() } else { at.to_u64() }
+    let b: [u8] = if at >= MORE { im.more_chunks[(at & (MORE - 1)) >> MORE_SHIFT] } else { im.bytes }
+    let p = if at >= MORE { at & MORE_MASK } else { at }
     while b[p] >= 128 { p = p + 1 }
     decode_line_of(b, p + 1, pc)
 }
 
 /// The word, or eight-byte number, at a byte offset.
 @inline pub fn Image.at(im: Image, at: u64) -> u32 {
-    if at >= 2147483648 {
-        let raw = at - 2147483648
-        word(im.more_chunks[raw >> MORE_SHIFT.to_u64()], raw & MORE_MASK.to_u64())
+    if at >= MORE {
+        let raw = at - MORE
+        word(im.more_chunks[raw >> MORE_SHIFT], raw & MORE_MASK)
     } else {
         word(im.bytes, at)
     }

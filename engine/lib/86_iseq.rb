@@ -57,7 +57,10 @@ class RubyVM::InstructionSequence
       raise ArgumentError, "string contains null byte" if file.b.include?("\0")
 
       source = File === source ? source.read : String.__given(source)
-      __make(source, file, path, line, "<compiled>", options)
+      keep = path.nil? || !File.file?(path)
+      made = __make(source, file, path, line, "<compiled>", options, keep)
+      made.instance_variable_set(:@__src, source) if !keep && made.instance_variable_get(:@__borc)
+      made
     end
     alias new compile
     alias compile_prism compile
@@ -70,7 +73,7 @@ class RubyVM::InstructionSequence
       given = options unless options.empty?
       file = File.path(file)
       source = File.open(file, "rb", &:read).force_encoding(Encoding::UTF_8)
-      __make(source, file, File.realpath(file), 1, "<main>", __options(given))
+      __make(source, file, File.realpath(file), 1, "<main>", __options(given), false)
     end
     alias compile_file_prism compile_file
 
@@ -146,8 +149,9 @@ class RubyVM::InstructionSequence
       names.each_with_index.sum { |name, i| options[name] ? 1 << i : 0 } | (options[:debug_frozen_string_literal] ? 32 : 0)
     end
 
-    def __make(source, file, path, line, label, options)
-      __intern(RubyVM::FrozenCore.__iseq_compile(source, file, path, line, label, __bits(options), options[:frozen_string_literal]))
+    def __make(source, file, path, line, label, options, keep = true)
+      obj = RubyVM::FrozenCore.__iseq_compile(source, file, path, line, label, __bits(options), options[:frozen_string_literal], keep)
+      obj.instance_variable_get(:@__borc) ? obj : __intern(obj)
     end
 
     # Deduplicate an already-rooted InstructionSequence object by its @__code.
@@ -167,9 +171,24 @@ class RubyVM::InstructionSequence
     end
   end
 
-  def __code = @__code
+  def __code = @__code || __materialize
 
-  def eval = RubyVM::FrozenCore.__iseq_eval(@__code)
+  def __materialize
+    borc = @__borc
+    loaded = RubyVM::FrozenCore.__iseq_load(borc)
+    code = loaded.instance_variable_get(:@__code)
+    @__code = code
+    @__borc = nil
+    if RubyVM::FrozenCore.__iseq_part(borc, false)
+      @__binary = borc
+      RubyVM::InstructionSequence.__loaded[RubyVM::FrozenCore.__iseq_home(code)[0]] = self
+    end
+    made = RubyVM::InstructionSequence.instance_variable_get(:@__made) || RubyVM::InstructionSequence.instance_variable_set(:@__made, ObjectSpace::WeakMap.new)
+    made[code] = self
+    code
+  end
+
+  def eval = RubyVM::FrozenCore.__iseq_eval(__code)
   def path = -__info[0]
   def label = -__info[2]
   def first_lineno = __info[3]
@@ -187,10 +206,10 @@ class RubyVM::InstructionSequence
 
   def base_label = label.sub(/\A(?:(?:block(?: \(\d+ levels\))?|rescue|ensure) in )+/, "")
   def inspect = "<#{self.class}:#{label}@#{path}:#{first_lineno}>"
-  def script_lines = @__parent ? @__parent.script_lines : @__lines ||= RubyVM::FrozenCore.__iseq_text(@__code)&.lines&.freeze
+  def script_lines = @__parent ? @__parent.script_lines : @__lines ||= RubyVM::FrozenCore.__iseq_text(__code)&.lines&.freeze
 
   def each_child
-    RubyVM::FrozenCore.__iseq_children(@__code).each { |code| yield RubyVM::InstructionSequence.__at(code, self) }
+    RubyVM::FrozenCore.__iseq_children(__code).each { |code| yield RubyVM::InstructionSequence.__at(code, self) }
     self
   end
 
@@ -209,7 +228,9 @@ class RubyVM::InstructionSequence
     extra = String.__given(extra) if extra
     file = __info[1]
     keep = file.nil? || !File.file?(file)
-    RubyVM::FrozenCore.__iseq_dump(@__code, __source || "", keep, extra)
+    return RubyVM::FrozenCore.__borc_extra(@__borc, extra) if @__borc && @__keep == keep
+
+    RubyVM::FrozenCore.__iseq_dump(__code, __source || "", keep, extra)
   end
 
   def to_a
@@ -225,12 +246,21 @@ class RubyVM::InstructionSequence
 
   private
 
-  def __info = @__info ||= RubyVM::FrozenCore.__iseq_info(@__code)
+  def __info = @__info ||= RubyVM::FrozenCore.__iseq_info(__code)
   def __binary = @__binary
 
   # Its text, and the file's when the build or a binary did not keep one.
   def __source
-    home = RubyVM::FrozenCore.__iseq_home(@__code)
+    return @__src if @__src
+    if @__borc
+      embedded = RubyVM::FrozenCore.__iseq_part(@__borc, false)
+      return embedded if embedded
+      file = absolute_path
+      return File.binread(file).force_encoding(Encoding::UTF_8) if file && File.file?(file)
+      return nil
+    end
+
+    home = RubyVM::FrozenCore.__iseq_home(__code)
     return home[2] if home && home[2]
     from = home && RubyVM::InstructionSequence.__loaded[home[0]]
     if from && (bin = from.__send__(:__binary))
@@ -246,10 +276,14 @@ class RubyVM::InstructionSequence
   # What CRuby makes of the whole text this is from, and which piece of that this is.
   def __rows
     source = __source or raise NotImplementedError, "engine: the text of #{path} is no longer what this code was made from"
-    home = RubyVM::FrozenCore.__iseq_home(@__code)
+    if @__borc
+      rows = RubyVM::FrozenCore.__iseq_tell(nil, source, path, first_lineno, label, @__bits, @__frozen)
+      return [rows, 0]
+    end
+    home = RubyVM::FrozenCore.__iseq_home(__code)
     options = RubyVM::InstructionSequence.compile_option
     rows = RubyVM::FrozenCore.__iseq_tell(home&.first, source, path, 1, "", RubyVM::InstructionSequence.__bits(options), nil)
-    at = home ? @__code - home[1] : __place(source)
+    at = home ? __code - home[1] : __place(source)
     raise NotImplementedError, "engine: the text of #{path} is no longer what this code was made from" unless at && rows[at]
 
     [rows, at]
@@ -257,7 +291,7 @@ class RubyVM::InstructionSequence
 
   # Which piece of a file the build compiled this is: they are in another order there.
   def __place(source)
-    shape = RubyVM::FrozenCore.__iseq_shape(@__code)
+    shape = RubyVM::FrozenCore.__iseq_shape(__code)
     RubyVM::AbstractSyntaxTree::Node.__tree_and_code(source.dup, path, false)[1].index { |code| code[0, 5] == shape }
   end
 

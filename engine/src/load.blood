@@ -138,7 +138,7 @@ fn auto_new(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if n < vm.autos.len() { vm.autos[n] = entry } else { vm.autos.push(entry) }
     vm.classes[c].consts.insert(id, AUTO + n << 8)
     vm.classes[c].c_bloom = vm.classes[c].c_bloom | mid_bloom(id)
-    vm.fast.const_epoch = vm.fast.const_epoch + 1
+    vm.bump_const_epoch()
     let at = vm.here()
     if at != NIL { let ci = vm.ensure_cold(c); vm.fast.class_cold[ci].spots.insert(id, at) }
     TRUE
@@ -170,7 +170,7 @@ fn auto_by(mut vm: Vm, a: Args) -> u64 {
     vm.auto_files[f].by = now
     if was == 0 && now != 0 { vm.fast.auto_loading = vm.fast.auto_loading + 1 }
     else if was != 0 && now == 0 && vm.fast.auto_loading > 0 { vm.fast.auto_loading = vm.fast.auto_loading - 1 }
-    vm.fast.const_epoch = vm.fast.const_epoch + 1
+    vm.bump_const_epoch()
     NIL
 }
 /// What a file has set is for everybody now.
@@ -191,7 +191,7 @@ fn auto_apply(mut vm: Vm, a: Args) -> u64 {
         }
         vm.autos[i].value = UNDEF
     }
-    vm.fast.const_epoch = vm.fast.const_epoch + 1
+    vm.bump_const_epoch()
     NIL
 }
 /// After the file: whether the constant is there. If not, the promise is gone too.
@@ -202,7 +202,7 @@ fn auto_done(mut vm: Vm, a: Args) -> u64 {
     let v = vm.classes[c].consts.lookup(id) ?? UNDEF
     if v != UNDEF && !is_autoload(v) { return TRUE }
     let _ = vm.classes[c].consts.shift_remove(id)
-    vm.fast.const_epoch = vm.fast.const_epoch + 1
+    vm.bump_const_epoch()
     FALSE
 }
 

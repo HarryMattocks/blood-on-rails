@@ -593,7 +593,7 @@ fn Vm.next_thread(mut vm: Vm) -> u32 needs { Os } {
 /// Another thread's turn. What one side has looked up is not for the other.
 @inline fn Vm.side_changes(mut vm: Vm) {
     let out = vm.strands.threads[vm.strands.thread.to_u64()].apart
-    if out != vm.strands.outside { vm.strands.outside = out; vm.fast.const_epoch = vm.fast.const_epoch + 1 }
+    if out != vm.strands.outside { vm.strands.outside = out; vm.bump_const_epoch() }
 }
 /// rb: Thread.__apart/0
 fn thread_apart(mut vm: Vm, a: Args) -> u64 {
@@ -602,7 +602,7 @@ fn thread_apart(mut vm: Vm, a: Args) -> u64 {
         vm.strands.sides = true
         for i in 0..vm.iseqs.len() { let t = vm.iseqs[i].trivial; if t == TRIV_IVAR || t == TRIV_SET_IVAR { vm.iseqs[i].trivial = 0 } }
         for i in 0..vm.fast.mfast.len() { vm.fast.mfast[i] = MethodFast {} }
-        vm.epoch = vm.epoch + 1
+        vm.bump_epoch()
     }
     vm.strands.threads[vm.strands.thread.to_u64()].apart = true
     vm.side_changes()

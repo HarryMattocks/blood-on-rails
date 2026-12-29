@@ -1437,7 +1437,7 @@ fn sym_proc(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
 fn sym_all(mut vm: Vm, a: Args) -> u64 {
     // Those the program's code mentions count before it runs.
     for i in 0..vm.im.values.len() {
-        let at = vm.im.values[i].to_u64()
+        let at = vm.im.values[i]
         if vm.im.at(at) == 7 { let _ = vm.sym_text(vm.im.at(at + 4)) }
     }
     let out: Vec<u64> = []

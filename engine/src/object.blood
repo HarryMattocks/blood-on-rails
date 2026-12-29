@@ -556,7 +556,7 @@ fn Vm.copy_class(mut vm: Vm, id: u64) -> u64 {
         vm.fast.class_cold[di].cvars = move cvars
         vm.fast.class_cold[di].iv = move iv
     }
-    vm.fast.civ_epoch = vm.fast.civ_epoch + 1
+    vm.bump_civ_epoch()
     vm.classes[n.to_u64()].base = base
     vm.copy_methods(id.to_u32(), n)
     cls_val(n)
@@ -676,7 +676,7 @@ fn obj_iv_remove(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     if kind(v) == K_CLASS {
         let ci = vm.classes[slot(v)].cold
         if ci != 0 { let _ = vm.fast.class_cold[ci.to_u64() - 1].iv.remove(id) }
-        vm.fast.civ_epoch = vm.fast.civ_epoch + 1
+        vm.bump_civ_epoch()
     } else { vm.iv_set(v, id, UNDEF)? }
     old
 }
@@ -741,7 +741,7 @@ fn mod_name(mut vm: Vm, a: Args) -> u64 {
     let r = if vm.text.odd_names.contains(c.to_u32()) { vm.class_text(c.to_u32()) } else { vm.text(vm.classes[c].name.clone()) }
     vm.strs[slot(r)].frozen = true
     vm.class_iv_set(c, at_text, r)
-    vm.fast.civ_epoch = vm.fast.civ_epoch + 1
+    vm.bump_civ_epoch()
     r
 }
 /// rb: Module#to_s/0 Module#inspect/0
@@ -1215,7 +1215,7 @@ fn mod_constants(mut vm: Vm, a: Args) -> u64 needs { Os } {
 fn mod_const_remove(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let id = vm.want_name(vm.st[a.at + 1])?
     match vm.classes[slot(vm.st[a.at])].consts.shift_remove(id) {
-        .Some(v) => { vm.fast.const_epoch = vm.fast.const_epoch + 1; if is_autoload(v) { NIL } else { v } },
+        .Some(v) => { vm.bump_const_epoch(); if is_autoload(v) { NIL } else { v } },
         .None => vm.raise("NameError", "constant ${vm.class_name(slot(vm.st[a.at]).to_u32())}::${vm.syms[id.to_u64()]} not defined")?,
     }
 }
@@ -1572,7 +1572,7 @@ fn obj_to_s(mut vm: Vm, a: Args) -> u64 {
 /// rb: RubyVM::FrozenCore#core#set_method_alias/3
 fn core_alias(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.alias(slot(vm.st[a.at + 1]).to_u32(), slot(vm.st[a.at + 2]).to_u32(), slot(vm.st[a.at + 3]).to_u32())?; NIL }
 /// rb: RubyVM::FrozenCore#core#set_variable_alias/2
-fn core_gvar_alias(mut vm: Vm, a: Args) -> u64 { vm.galias.insert(slot(vm.st[a.at + 1]).to_u32(), slot(vm.st[a.at + 2]).to_u32()); vm.global_epoch = vm.global_epoch + 1; NIL }
+fn core_gvar_alias(mut vm: Vm, a: Args) -> u64 { vm.galias.insert(slot(vm.st[a.at + 1]).to_u32(), slot(vm.st[a.at + 2]).to_u32()); vm.bump_global_epoch(); NIL }
 /// rb: RubyVM::FrozenCore#core#undef_method/2
 fn core_undef(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } { vm.undef(slot(vm.st[a.at + 1]), slot(vm.st[a.at + 2]).to_u32())?; NIL }
 /// rb: RubyVM::FrozenCore#core#hash_merge_ptr/-2
@@ -1671,7 +1671,7 @@ pub fn Vm.global_get(mut vm: Vm, id: u32) -> u64 needs { Os } fails { Rb } {
 }
 pub fn Vm.global_set(mut vm: Vm, id: u32, v: u64) needs { Os } fails { Rb } {
     vm.pin_sym(id)
-    vm.global_epoch = vm.global_epoch + 1
+    vm.bump_global_epoch()
     if vm.strands.outside { vm.outside_global(id)? }
     let n = vm.galias.lookup(id) ?? id
     if vm.strands.outside {
