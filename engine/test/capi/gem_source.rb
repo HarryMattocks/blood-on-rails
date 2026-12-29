@@ -49,4 +49,14 @@ Dir.mktmpdir do |root|
 
   file, why = s.fetch("not_in_the_lock", "1.0", into)
   puts "a gem the lock does not name: #{file ? "TAKEN" : why}"
+
+  # What a fetched gem needs only for its build is asked of that gem's source alone.
+  quiet = { out: File::NULL, err: File::NULL }
+  system(RbConfig.ruby, "-S", "gem", "generate_index", "-d", "#{root}/private", **quiet)
+  system(RbConfig.ruby, "-S", "gem", "generate_index", "-d", "#{root}/empty", **quiet)
+  need = Gem::Dependency.new("bor_fake", "~> 1.0")
+  got, from = Extensions.install_tool(need, ["file://#{root}/private/"], "#{root}/tools")
+  puts "a build's own need, from the source that has it: #{got.inspect}, #{File.exist?("#{root}/tools/gems/bor_fake-1.0/marker.rb") && File.read("#{root}/tools/gems/bor_fake-1.0/marker.rb")}; asked #{from.sub(root, "ROOT")}"
+  got, from = Extensions.install_tool(need, ["file://#{root}/empty/"], "#{root}/tools2")
+  puts "from a source that lacks it: #{got.inspect}; asked #{from.sub(root, "ROOT")}; anything installed: #{Dir["#{root}/tools2/gems/*"].any?}"
 end

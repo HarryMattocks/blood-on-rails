@@ -76,6 +76,16 @@ class Extensions
   OWN = %w[continuation coverage etc fcntl io/console/size io/wait io/nonblock monitor objspace pathname pty ripper
            rubyvm socket stringio strscan win32 win32ole -test-].freeze
 
+  # Installs into `tools` a gem that only a build needs, asking the given gem sources and no other (with none given,
+  # the gem command's own). Returns its name and version, or nil, and where it was asked for.
+  def self.install_tool(need, remotes, tools)
+    only = remotes.empty? ? [] : ["--clear-sources", *remotes.flat_map { |remote| ["--source", remote] }]
+    from_where = remotes.empty? ? "the gem command's own sources" : remotes.join(", ")
+    ok = system({ "GEM_PATH" => tools }, RbConfig.ruby, "-S", "gem", "install", need.name, "-v", need.requirement.to_s, "--install-dir", tools,
+      "--no-document", *only, out: File::NULL, err: File::NULL)
+    [ok ? Dir["#{tools}/gems/#{need.name}-[0-9]*"].map { |dir| File.basename(dir) }.max : nil, from_where]
+  end
+
   def initialize(out)
     @out = File.expand_path(out)
     @library = "#{@out}/bor_capi.so"
@@ -180,17 +190,9 @@ class Extensions
     from.runtime_dependencies.each do |need|
       next if Gem::Specification.any? { |have| have.name == need.name && need.requirement.satisfied_by?(have.version) }
 
-      # A gem the build of this one needs and the program does not (mini_portile2): Gemfile.lock does not name it, so it
-      # comes from the source of the gem that needs it and from no other, and is said by name and version at the end.
-      from_here = @sources ? @sources.remotes(spec.name) : []
-      only = from_here.empty? ? [] : ["--clear-sources", *from_here.flat_map { |remote| ["--source", remote] }]
-      if system({ "GEM_PATH" => @tools }, RbConfig.ruby, "-S", "gem", "install", need.name, "-v", need.requirement.to_s, "--install-dir", @tools,
-        "--no-document", *only, out: File::NULL, err: File::NULL)
-        got = Dir["#{@tools}/gems/#{need.name}-[0-9]*"].map { |dir| File.basename(dir) }.max
-        @tools_from << "#{got || need.name} from #{from_here.empty? ? "the gem command's own sources" : from_here.join(", ")}"
-      else
-        puts "cannot install #{need}#{" from #{from_here.join(", ")}" unless from_here.empty?}"
-      end
+      # A gem the build of this one needs and the program does not (mini_portile2): Gemfile.lock does not name it.
+      got, from_where = self.class.install_tool(need, @sources ? @sources.remotes(spec.name) : [], @tools)
+      if got then @tools_from << "#{got} from #{from_where}" else puts "cannot install #{need} from #{from_where}" end
     end
     from.extensions.each do |file|
       next unless file.end_with?("extconf.rb")

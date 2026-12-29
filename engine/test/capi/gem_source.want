@@ -3,3 +3,5 @@ named source, no checksum in the lock: from the private source; unchecked ["bor_
 another gem under the same name: the checksum of bor_fake-1.0.gem is ..., and Gemfile.lock has ...
 the named source does not have it: file://ROOT/empty/ has no bor_fake-1.0.gem, and no other source is asked
 a gem the lock does not name: Gemfile.lock names no gem source for it
+a build's own need, from the source that has it: "bor_fake-1.0", from the private source; asked file://ROOT/private/
+from a source that lacks it: nil; asked file://ROOT/empty/; anything installed: false
