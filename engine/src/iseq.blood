@@ -799,7 +799,7 @@ fn iseq_load(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
         frozen: p.frozen, bits: p.bits,
     }
     let past_idx = vm.alloc_past(Past { job: move job, first: code, count: ncode, skip: p.skip, lost: true, cautions: [] })
-    if vm.fast.ready {
+    if vm.fast.ready && vm.code_gc.enabled {
         let _ = vm.code_gc_register_unit(CodeUnit {
             past_idx, pack_idx,
             str_from: strs, str_len: nstrs,

@@ -178,7 +178,7 @@ pub fn Vm.mark_code(mut vm: Vm, s: u64, i: u32) needs { Os } {
         if vm.iseqs[s].lines.len() == 0 { vm.iseqs[s].lines = raw.lines }
         if vm.iseqs[s].stops.len() == 0 { vm.iseqs[s].stops = raw.stops }
         let prev_cur = vm.code_gc.cur_iseq
-        if vm.fast.ready && i >= vm.code_gc.boot_img_iseqs { vm.code_gc.cur_iseq = su + 1 }
+        if vm.fast.ready && vm.code_gc.enabled && i >= vm.code_gc.boot_img_iseqs && i.to_u64() < vm.code_gc.iseq_unit.len() && vm.code_gc.iseq_unit[i.to_u64()] != 0 { vm.code_gc.cur_iseq = su + 1 }
         vm.resolve_code(mut raw.code)
         vm.code_gc.cur_iseq = prev_cur
         // A plain `leave` for `traced`, then the padding.

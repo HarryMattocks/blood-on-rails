@@ -33,7 +33,7 @@ const A_ZSUPER: u32 = 512
     let pin = vm.code_gc_pin_img(i)
     let s = vm.im.iseq(i)
     s.own = std.text.from_utf8_lossy(vm.im.text(s.path)) == "<engine>"
-    let manage = vm.fast.ready && i >= vm.code_gc.boot_img_iseqs
+    let manage = vm.fast.ready && vm.code_gc.enabled && i >= vm.code_gc.boot_img_iseqs && i.to_u64() < vm.code_gc.iseq_unit.len() && vm.code_gc.iseq_unit[i.to_u64()] != 0
     let s_idx = vm.alloc_iseq_slot(manage)
     let prev_cur = vm.code_gc.cur_iseq
     if manage { vm.code_gc.cur_iseq = s_idx + 1 }

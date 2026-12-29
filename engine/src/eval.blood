@@ -99,7 +99,7 @@ pub fn Vm.compile_job(mut vm: Vm, src: u64, path: u64, move job: Job) -> u32 nee
         }
     } }
     if !enc_ascii(job.enc) { vm.raise("ArgumentError", "ASCII incompatible encoding: ${enc_name(job.enc)}")? }
-    let manage = vm.fast.ready
+    let manage = vm.fast.ready && vm.code_gc.enabled
     let c = if manage { Comp.new_rel() } else { vm.evals.comp.take() ?? Comp.new(vm.im) }
     c.covering = covered
     c.branching = covered && vm.evals.cover.mode & 2 != 0
@@ -697,7 +697,7 @@ fn binding_set(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     let v = vm.st[a.at + 2]
     if vm.local_at(vm.envs[b].up, id) is .Some(x) { vm.env_set(x.0, x.1, v); return v }
     // A new one gets an Env to itself, with code that only names it.
-    let manage = vm.fast.ready
+    let manage = vm.fast.ready && vm.code_gc.enabled
     let c = if manage { Comp.new_rel() } else { vm.evals.comp.take() ?? Comp.new(vm.im) }
     let name = c.name(vm.sym_bytes(id), vm.sym_enc(id))
     let path = c.text([], 1)

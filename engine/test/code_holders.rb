@@ -1,4 +1,5 @@
 # Code made from text that only something unusual holds on to, across collections.
+ENV["BOR_CODE_GC"] = "1"
 def gc = (3.times { GC.start }; 200.times { |i| eval("q#{i} = #{i}; [q#{i}, \"#{i}\"].map { |z| z }") })
 r = []
 h = {}; eval('h[:dflt] = Hash.new { |a, k| a[k] = k * 2 }'); gc; r << h[:dflt][21]

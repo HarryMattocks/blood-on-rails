@@ -1,4 +1,5 @@
 # Dynamic code reclamation: eval, module_eval, InstructionSequence, Binding, TracePoint, and backtraces across GC.
+ENV["BOR_CODE_GC"] = "1"
 
 # 1. Unique eval definitions survive while reachable and are replaced cleanly.
 last = nil

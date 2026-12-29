@@ -84,6 +84,7 @@ pub struct CodeUnit {
 }
 
 pub struct CodeGc {
+    enabled: bool = false,
     boot_iseqs: u32 = 0,
     boot_img_iseqs: u32 = 0,
     c_iseq: u32 = 0,
@@ -123,8 +124,29 @@ pub struct CodeGc {
 
 pub fn CodeGc.new() -> CodeGc { CodeGc { } }
 
+/// Sync `code_gc.enabled` from `BOR_CODE_GC` (off by default; `BOR_CODE_GC=1` enables freeing).
+pub fn Vm.code_gc_sync_env(mut vm: Vm) needs { Os } {
+    let on = match std.sys.Env.var("BOR_CODE_GC") {
+        .Some(v) => v == "1",
+        .None => false,
+    }
+    let was = vm.code_gc.enabled
+    vm.code_gc.enabled = on
+    if on && !was {
+        if vm.code_gc.units.len() == 0 {
+            vm.code_gc.boot_iseqs = vm.iseqs.len().to_u32()
+            vm.code_gc.boot_img_iseqs = vm.im.iseqs.len().to_u32()
+        }
+        while vm.im.chunk_live.len() < vm.im.more_chunks.len() { vm.im.chunk_live.push(0) }
+        for cid in 0..vm.im.chunk_live.len() {
+            if vm.im.chunk_live[cid] == 0 { vm.im.chunk_live[cid] = 1000000000u32 }
+        }
+        vm.im.cur_chunk = 4294967295u32
+    }
+}
+
 /// Snapshot boot watermarks once core library finishes loading; pin boot chunks so runtime units use fresh chunks.
-pub fn Vm.code_gc_init_boot(mut vm: Vm) {
+pub fn Vm.code_gc_init_boot(mut vm: Vm) needs { Os } {
     vm.code_gc.boot_iseqs = vm.iseqs.len().to_u32()
     vm.code_gc.boot_img_iseqs = vm.im.iseqs.len().to_u32()
     vm.code_gc.c_iseq = vm.class_named("RubyVM::InstructionSequence")
@@ -138,6 +160,7 @@ pub fn Vm.code_gc_init_boot(mut vm: Vm) {
     while vm.im.chunk_live.len() < vm.im.more_chunks.len() { vm.im.chunk_live.push(0) }
     for cid in 0..vm.im.chunk_live.len() { vm.im.chunk_live[cid] = 1000000000u32 }
     vm.im.cur_chunk = 4294967295u32
+    vm.code_gc_sync_env()
 }
 
 /// Record the `more_chunks` chunk ID touched by a `MORE`-tagged offset.
@@ -627,7 +650,7 @@ fn Vm.reclaim_decoded_iseq(mut vm: Vm, s: u32) {
 
 /// Reclaim unreachable dynamic `CodeUnit`s immediately (no grace period) during `Vm.collect_major`.
 pub fn Vm.code_gc_sweep(mut vm: Vm, strands: [bool]) needs { Os } {
-    if !vm.fast.ready || vm.code_gc.units.len() == 0 { return }
+    if !vm.code_gc.enabled || !vm.fast.ready || vm.code_gc.units.len() == 0 { return }
     // Coverage and ObjectSpace allocation tracing intentionally retain code/path metadata for the session.
     if vm.evals.cover.on || vm.evals.births.on || vm.evals.births.known.len() > 0 { return }
 
