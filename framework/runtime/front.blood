@@ -481,7 +481,7 @@ fn join(parts: Vec<str>, by: str) -> str {
 fn json_text(mut o: std.bytes.Bytes, s: str) { std.json.push_str_with(mut o, s, std.json.PutStrOptions {}) }
 fn stamp(mut o: std.bytes.Bytes) needs { std.sys.Clock } {
     let ns = std.sys.Clock.wall().ns
-    let c = rt.civil(ns / 1000)
+    let c = civil(ns / 1000)
     o.push_i64(c.y)
     o.push_byte('-')
     two(mut o, c.m)

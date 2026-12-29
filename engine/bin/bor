@@ -3,9 +3,12 @@
 self=$(readlink -f "$0"); bin=${self%/bor}; export BOR_HOME="${BOR_HOME:-${bin%/bin}}"
 usage() {
   cat <<'T'
-bor build [--slim]   get the app in this folder ready: compile its C gems, after bundle install, and once per Gemfile.lock.
+bor build [--slim]   get the app in this folder ready: compile its C gems, after bundle install, and once per Gemfile.lock;
+                     and, where the app's code and the Blood compiler are there, compile the routes that can be compiled.
                      --slim keeps only what is needed to run, not CRuby's Bootsnap cache either
-bor server ...       rails server on the engine
+                     --routes compiles the routes only: for a second call, once the app's code and assets are there
+bor server [-p PORT] the app: the front server, the compiled routes, and rails server on the engine for all the rest
+bor check [--all]    which routes compile to Blood, and what keeps the others with the engine
 bor rails ...        any rails command: console, runner, test, db:migrate
 bor exec COMMAND     bundle exec on the engine: puma, rake, bin/jobs
 bor ruby FILE ...    a Ruby program
@@ -18,11 +21,36 @@ command=$1; shift
 app=$PWD; while [ -n "$app" ] && [ ! -e "$app/Gemfile.lock" ]; do app=${app%/*}; done
 # Every `ruby` that is started from here is the engine.
 run() { PATH="$bin:$PATH" exec "$@"; }
+# The front server: the one with this app's compiled routes, else the one that hands everything to the engine.
+front() { if [ -x "$app/.bor/front" ]; then echo "$app/.bor/front"; else echo "$BOR_HOME/front"; fi; }
+# Where the route compiler is: in the package, or in the repository this file is run from.
+framework=${BOR_FRAMEWORK:-$BOR_HOME/framework}; [ -d "$framework" ] || framework=$(cd "$bin/../../framework" 2>/dev/null && pwd)
+# Compiles the routes that compile into .bor/front. Nothing here stops a build: what is not compiled, the engine answers.
+routes() {
+  [ -f config/routes.rb ] || return 0
+  blood=${BOR_BLOOD:-$(command -v blood || echo "$BOR_HOME/blood/bin/blood")}
+  if [ ! -x "$blood" ] || [ ! -f "$framework/compiler/build.rb" ]; then
+    echo "bor: no Blood compiler here, so no route is compiled: the engine answers every request"; return 0
+  fi
+  # Rails must start to be asked about the app, and needs some secret for that: not the real one.
+  [ -n "$SECRET_KEY_BASE" ] || [ -n "$RAILS_MASTER_KEY" ] || export SECRET_KEY_BASE_DUMMY=1
+  rev=${BOR_REV:-$(cat "$framework/ENGINE" 2>/dev/null || cat "$framework/../ENGINE")}
+  export BOR_EXT="${BOR_EXT:-$PWD/.bor/ext}" BOOTSNAP_CACHE_DIR="${BOOTSNAP_CACHE_DIR:-$PWD/.bor/cache}"
+  rm -rf .bor/front-src .bor/front
+  if ! BOR_REV=$rev RAILS_ENV=${RAILS_ENV:-production} PATH="$bin:$PATH" "$bin/ruby" -W0 -rbundler/setup "$framework/compiler/build.rb" . .bor/front-src; then
+    echo "bor: the routes could not be compiled (above): the engine answers every request"; rm -rf .bor/front-src; return 0
+  fi
+  if ! (cd .bor/front-src && "$blood" pkg lock > lock.log 2>&1 && "$blood" build ${BOR_MODE:---release} -o ../front > build.log 2>&1); then
+    tail -n 20 .bor/front-src/lock.log .bor/front-src/build.log 2>/dev/null
+    echo "bor: the compiled routes could not be built (above): the engine answers every request"; rm -f .bor/front
+  fi
+}
 # CRuby, which installed the gems: the first `ruby` that is not ours.
 cruby() { (IFS=:; for dir in $PATH; do [ "$(readlink -f "$dir")" != "$(readlink -f "$bin")" ] && [ -x "$dir/ruby" ] && echo "$dir/ruby" && break; done); }
 case $command in
   build)
     [ -n "$app" ] || fail "no Gemfile.lock here or above: run bundle install first"
+    if [ "$1" = --routes ]; then cd "$app" && mkdir -p .bor && echo "*" > .bor/.gitignore && routes; [ "$2" != --slim ] || rm -rf .bor/front-src; exit 0; fi
     ruby=${BOR_CRUBY:-$(cruby)}; [ -n "$ruby" ] || fail "no Ruby found that installed the gems"
     cd "$app" && mkdir -p .bor/ext && ln -sf "$BOR_HOME/bor_capi.so" .bor/bor_capi.so || exit 1
     # Git, and tools that look through the app as Git would, such as Tailwind, leave the folder out.
@@ -32,8 +60,26 @@ case $command in
       export BOR_EXT="$PWD/.bor/ext" BOOTSNAP_CACHE_DIR="$PWD/.bor/cache"
       PATH="$bin:$PATH" "$bin/ruby" -S bundle exec bootsnap precompile --gemfile $(ls -d app lib config 2>/dev/null) || exit 1
     fi
-    [ "$1" != --slim ] || rm -rf .bor/build .bor/source tmp/cache/bootsnap ;;
-  server) cd "${app:-.}" && run "$bin/ruby" bin/rails server "$@" ;;
+    routes
+    [ "$1" != --slim ] || rm -rf .bor/build .bor/source .bor/front-src tmp/cache/bootsnap ;;
+  server)
+    cd "${app:-.}" || exit 1
+    # As with rails server, -p or PORT is where the app is reached. The engine listens on the next port, on this machine only.
+    port=${HTTP_PORT:-${PORT:-3000}}
+    case $1 in -p) port=$2; shift 2 ;; --port=*) port=${1#--port=}; shift ;; -p*) port=${1#-p}; shift ;; esac
+    f=$(front); [ -x "$f" ] || fail "no front server at $f: this package was made without framework/package.sh"
+    export HTTP_PORT=$port TARGET_PORT=${TARGET_PORT:-$((port + 1))}
+    PATH="$bin:$PATH" exec "$f" server "$bin/ruby" bin/rails server -b 127.0.0.1 -p "$TARGET_PORT" "$@" ;;
+  thrust)
+    # What bin/thrust starts: Thruster's settings and defaults (HTTP_PORT 80, TARGET_PORT 3000), our front, the command on the engine.
+    [ $# -gt 0 ] || fail "thrust: missing upstream command"
+    f=$(front); [ -x "$f" ] || fail "no front server at $f: this package was made without framework/package.sh"
+    PATH="$bin:$PATH" exec "$f" server "$@" ;;
+  check)
+    [ -n "$app" ] || fail "no Gemfile.lock here or above"
+    [ -f "$framework/compiler/check.rb" ] || fail "the route compiler is not in this package"
+    [ -n "$SECRET_KEY_BASE" ] || [ -n "$RAILS_MASTER_KEY" ] || export SECRET_KEY_BASE_DUMMY=1
+    cd "$app" && RAILS_ENV=${RAILS_ENV:-production} PATH="$bin:$PATH" exec "$bin/ruby" -W0 -rbundler/setup "$framework/compiler/check.rb" . "$@" ;;
   rails) cd "${app:-.}" && run "$bin/ruby" bin/rails "$@" ;;
   exec) run "$bin/ruby" -S bundle exec "$@" ;;
   ruby) run "$bin/ruby" "$@" ;;

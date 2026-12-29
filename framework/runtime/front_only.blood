@@ -1,0 +1,19 @@
+/// The front for an app none of whose routes is compiled: the engine answers every request.
+/// Built once, with the engine; `bor build` puts a program with the app's compiled routes in its place.
+namespace front_only
+
+layer Nothing: front.App {
+    fn answer(mut _req: http.Request) -> http.Response { http.Response { status: 0, content_type: "", headers: "", body: .Empty } }
+    fn any() -> bool { false }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, front.Sys } {
+        match front.role() {
+            front.SUPERVISE => front.supervise()
+            front.FRONT => provide { Nothing } { front.worker() }
+            _ => { std.sys.Stdio.eprintln("usage: front server COMMAND...   (HTTP_PORT, TARGET_PORT and Thruster's other settings apply)")
+                2 }
+        }
+    }
+}
