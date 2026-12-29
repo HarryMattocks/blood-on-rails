@@ -1194,3 +1194,35 @@ int64_t bor_job_end(int64_t job, int32_t give_up, uint64_t *out) {
   free(j);
   return r;
 }
+
+/* A trap in the engine's own code is our rb_bug: its state may be half changed, so nothing goes on after it. The Blood
+   runtime has printed what failed and where in the engine, and ends with _exit(101); this takes that call. It says what
+   the report is and asks for it, and ends as CRuby's rb_bug does, by SIGABRT, so that a supervisor sees a crash and a core
+   can be kept. Nothing registered with at_exit runs. Every other _exit (a child that could not exec, exit!) just exits. */
+#include <sys/syscall.h>
+extern int bor_quitting;
+void _exit(int code) {
+  static int once;
+  /* 101 is the runtime's status for a trap; the engine's own exits (exit!, a signal's default) go through bor_quit. */
+  if (code == 101 && !once && !bor_quitting) {
+    once = 1;
+    /* Out of memory is not a fault of the engine. Where a piece of some megabytes cannot be had either, that is what the
+       trap was, and the process ends as CRuby does when it cannot even raise NoMemoryError: the same line, status 1. */
+    void *probe = malloc(16u << 20);
+    if (!probe) {
+      static const char full[] = "[FATAL] failed to allocate memory\n";
+      ssize_t m = write(2, full, sizeof full - 1); (void)m;
+      for (;;) syscall(SYS_exit_group, 1);
+    }
+    free(probe);
+    static const char say[] =
+      "\n[BUG] the Blood engine stopped itself: the lines above say where, in the engine's own code.\n"
+      "ruby 3.3.14 on Blood on Rails, engine built " __DATE__ " " __TIME__ "\n"
+      "This is a fault of the engine, not of your program. Please report it with everything above:\n"
+      "https://github.com/HarryMattocks/blood-on-rails/issues\n\n";
+    ssize_t n = write(2, say, sizeof say - 1); (void)n;
+    signal(SIGABRT, SIG_DFL);
+    abort();
+  }
+  for (;;) syscall(SYS_exit_group, code);
+}

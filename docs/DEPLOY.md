@@ -34,6 +34,19 @@ Add `.bor` to `.dockerignore`, so that a local build is not copied in.
 
 To go back, undo the two changes.
 
+## What a server needs
+
+- **Workers or a supervisor, as with CRuby.** A fault in the engine's own code is its `rb_bug`: the process prints what
+  failed and where in the engine, a `[BUG]` block that asks for a report, and ends at once by `SIGABRT`, without running
+  `at_exit`. Nothing can go on after it, because the engine's state may be half changed. Puma in cluster mode
+  (`WEB_CONCURRENCY` of 1 or more) starts a new worker and the other requests are served; a single process is gone until
+  something restarts it (`engine/test/crash_report.sh` shows both).
+- **Memory.** One request for an amount that cannot be had (`"a" * (1 << 40)`, `Array.new(1 << 45)`) raises `NoMemoryError`,
+  as on CRuby. A program that grows piece by piece until nothing is left ends the process with a message on stderr; in a
+  container with a memory limit the kernel ends CRuby in the same place. Give the container a limit and run workers.
+- **The user.** The image runs as the official Ruby image does, and it is the app's own Dockerfile that sets the user,
+  as the one Rails generates does (`USER 1000:1000`). `bor build` belongs before that line, in the build stage.
+
 ## Making the base image
 
 `package.sh` builds the engine for the C library of the system it runs on, so it runs inside the official Ruby image, with `clang`, `lld`,

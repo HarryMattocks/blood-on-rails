@@ -226,7 +226,10 @@ int32_t bor_signal(int32_t sig, int32_t how) {
 }
 
 /* Ends the process now, with a status, or below 0 by that signal. */
+/* Set while the engine ends the process itself, so that `_exit` (c/os.c) can tell that from the Blood runtime ending it after a trap. */
+int bor_quitting;
 void bor_quit(int32_t status) {
+  bor_quitting = 1;
   if (status < 0) {
     sigset_t one;
     signal(-status, SIG_DFL);

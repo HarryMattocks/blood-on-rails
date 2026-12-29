@@ -340,6 +340,12 @@ fn k_iterator(mut vm: Vm, a: Args) -> u64 needs { Os } fails { Rb } {
     vm.deprecated("iterator? is deprecated; use block_given? instead")?
     given
 }
+/// Test builds only, and only with BOR_TRAP set: a fault in the engine itself, to see what a server does when one happens.
+/// rb: -Kernel#__trap!/0
+fn k_trap(mut vm: Vm, a: Args) -> u64 needs { Os } {
+    if TEST_BUILD && std.sys.Env.var("BOR_TRAP") is .Some(_) { assert vm.st.len() == std.u64.MAX }
+    NIL
+}
 /// rb: -Kernel#block_given?/0
 fn k_block_given(mut vm: Vm, a: Args) -> u64 { of_bool(vm.frame_block(vm.frames.len() - 1) != NIL) }
 

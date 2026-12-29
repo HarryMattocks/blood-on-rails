@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build the engine and run test files on it and on CRuby, showing any difference.
-# BOR_GC=1 collects garbage at every chance, and BOR_DEBUG=1 shows the engine's own Ruby in backtraces. Usage: dev.sh check | [build] [FILE...]
+# BOR_GC=1 collects garbage at every chance, BOR_DEBUG=1 shows the engine's own Ruby in backtraces, BOR_LIMIT=N gives a file N seconds (20). Usage: dev.sh check | [build] [FILE...]
 cd "$(dirname "$0")" || exit 1
 . ./snapshot.sh
 out=${BOR_OUT:-$HOME/.local/share/bor/out}
@@ -23,7 +23,7 @@ pass=0; fail=0
 for f; do
   "$ruby" -W0 pack.rb "$out/t.img" "$f" || exit 1
   "$ruby" -W0 "$f" > "$out/want" 2> "$out/want.err"; want=$?
-  timeout -k 1 20 "$out/rb" "$out/t.img" "$f" > "$out/got" 2> "$out/got.err"; got=$?
+  timeout -k 1 "${BOR_LIMIT:-20}" "$out/rb" "$out/t.img" "$f" > "$out/got" 2> "$out/got.err"; got=$?
   if cmp -s "$out/want" "$out/got" && [ $want = $got ]; then pass=$((pass + 1)); else
     fail=$((fail + 1)); echo "== $f (exit $want, engine $got)"; diff "$out/want" "$out/got" | head -${LINES_MAX:-12}; head -12 "$out/got.err"
   fi
