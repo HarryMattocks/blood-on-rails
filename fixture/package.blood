@@ -1,4 +1,0 @@
-Package {
-    name: "proto"
-    ffi: Ffi { symbols: ["bor_*"] }
-}
