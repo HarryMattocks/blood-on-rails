@@ -1,128 +1,184 @@
 require "prism"
-require "erubi"
-require "json"
 
 module Bor
-  # Code the compiler does not cover yet. Always names the place in the app.
+  # Code the compiler does not cover. Always names the place in the app.
   class Unsupported < StandardError
     attr_accessor :at
     def initialize(msg, at = nil) = (super(msg); @at = at)
   end
 
-  Route = Struct.new(:verb, :segs, :controller, :action, :name)
+  # One address. `segs` are words, ":id" or, for "(:locale)", "?locale"; `needs` are patterns a part must match.
+  Route = Struct.new(:verb, :segs, :controller, :action, :name, :needs, :defaults, :format, keyword_init: true) do
+    def to_s = "#{verb} /#{segs.join("/")}"
+  end
   Column = Struct.new(:name, :type, :null, :default)
-  Klass = Struct.new(:name, :parent, :defs, :macros, :privates, :file)
+  Def = Struct.new(:node, :file, :owner)
   View = Struct.new(:path, :format, :kind, :ast, :file)
 
-  # Ruby text in, Rails words out: post, posts, Post.
-  module Words
-    IRREGULAR = { "person" => "people", "child" => "children", "man" => "men", "woman" => "women", "mouse" => "mice" }
-    SAME = %w[news series species equipment information money fish sheep]
-    module_function
-    def plural(w)
-      return w if SAME.any? { w.end_with?(_1) }
-      IRREGULAR.each { |a, b| return w.sub(/#{a}\z/, b) if w.end_with?(a) }
-      case w
-      when /(ch|sh|s|x|z)\z/ then "#{w}es"
-      when /[^aeiou]y\z/ then "#{w[..-2]}ies"
-      else "#{w}s" end
-    end
-    def singular(w)
-      return w if SAME.any? { w.end_with?(_1) }
-      IRREGULAR.each { |a, b| return w.sub(/#{b}\z/, a) if w.end_with?(b) }
-      case w
-      when /ies\z/ then "#{w[..-4]}y"
-      when /(ch|sh|ss|x|z|us)es\z/ then w[..-3]
-      when /s\z/ then w[..-2]
-      else w end
-    end
-    def camel(w) = w.split("_").map { _1.sub(/\A[a-z]/) { |c| c.upcase } }.join
-    def under(w) = w.gsub(/([a-z\d])([A-Z])/, '\1_\2').downcase
-    def human(w) = w.delete_suffix("_id").tr("_", " ").sub(/\A[a-z]/) { |c| c.upcase }
-  end
+  # The app, started once at build time and asked what it is: by then concerns, macros and gems have all had their say.
+  # Nothing here runs again when the app serves.
+  class App
+    attr_reader :dir, :routes, :tables, :views
 
-  # config/routes.rb is run, not read: it is Ruby, and any Ruby may be in it.
-  class RouteSet
-    attr_reader :list
-    def initialize = (@list = []; @scope = []; @names = [])
-    def self.read(file) = new.tap { |r| r.instance_eval(File.read(file).sub(/\A.*?Rails\.application\.routes\.draw do/m, "").sub(/end\s*\z/, ""), file) }
+    def initialize(dir)
+      @dir = File.expand_path(dir)
+      Dir.chdir(@dir)
+      ENV["SECRET_KEY_BASE_DUMMY"] ||= "1" unless ENV["SECRET_KEY_BASE"]
+      ENV["RAILS_ENV"] ||= "production"
+      require File.join(@dir, "config/environment")
+      Rails.application.eager_load!
+      require "action_view"
+      @files, @defs = {}, {}
+      @tables = Schema.read(path("db/schema.rb")).tables
+      @routes = Rails.application.routes.routes.filter_map { route(_1) }
+      @views = {}
+      Dir[path("app/views/**/*.{erb,jbuilder}")].each { |f| m = f.delete_prefix(path("app/views/")).match(/\A(.+?)\.(\w+)\.(erb|jbuilder)\z/) and @views[[m[1], m[2]]] = f }
+    end
 
-    %w[get post put patch delete].each do |v|
-      define_method(v) do |path = nil, to: nil, as: nil, **o|
-        path, to = o.shift if path.nil?
-        path = path.to_s
-        segs = @scope + path.split("/").reject(&:empty?)
-        to ||= @resource ? "#{@resource}##{path[/\w+\z/]}" : segs.reject { _1.start_with?(":") }.last(2).join("#")
-        c, a = to.split("#")
-        add(v.upcase, segs, c, a, as&.to_s || (@names + [path.tr("/", "_").delete_prefix("_")]).join("_"))
+    def path(*p) = File.join(@dir, *p)
+    def rel(f) = f.to_s.delete_prefix(@dir + "/")
+    def config = Rails.application.config
+    def https? = !!(config.assume_ssl || config.force_ssl)
+    def hsts? = !!config.force_ssl
+    def session_name = Rails.application.config.session_options[:key].to_s
+    def cookie_sessions? = config.session_store.to_s.include?("CookieStore")
+    def default_headers = (config.action_dispatch.default_headers || {}).to_h
+
+    # ---------- classes ----------
+
+    def const(name, from = nil)
+      from = from.is_a?(String) ? Object.const_get(from) : from
+      scopes = from ? from.name.to_s.split("::").then { |p| p.size.downto(1).map { |n| Object.const_get(p.first(n).join("::")) } } : []
+      (scopes + [Object]).each { |s| return s.const_get(name) if s.const_defined?(name, s != Object ? true : true) }
+      nil
+    rescue NameError
+      nil
+    end
+    def model?(c) = c.is_a?(Class) && c < ActiveRecord::Base && !c.abstract_class?
+    def model(name) = Object.const_get(name)
+    def table(c) = model(c).table_name
+    def columns(c) = @tables[table(c)] || raise(Unsupported.new("#{c} has no table in db/schema.rb"))
+    def enum(c, col) = model(c).defined_enums[col.to_s]
+    def reflection(c, name) = model(c).reflect_on_association(name.to_sym)
+
+    # The source of a method, wherever it was written. Nil for one the framework brings, or one made without source.
+    def find_def(c, name, singleton: false)
+      c = Object.const_get(c) if c.is_a?(String)
+      @defs[[c, name, singleton]] ||= begin
+        m = singleton ? c.method(name).unbind : c.instance_method(name)
+        file, line = m.source_location
+        file && !framework?(file) && (node = nodes(file)[[name, line]]) ? Def.new(node, rel(file), m.owner) : :none
+      rescue NameError
+        :none
+      end
+      r = @defs[[c, name, singleton]]
+      r == :none ? nil : r
+    end
+    FRAMEWORK = %r{/gems/(action|active|rail)[a-z]*-\d}
+    def framework?(file) = FRAMEWORK.match?(file) || file.start_with?("<", "(eval")
+    # Every method and lambda of a file, by name and line.
+    def nodes(file)
+      @files[file] ||= begin
+        found = {}
+        walk = ->(n) {
+          found[[n.name, n.location.start_line]] = n if n.is_a?(Prism::DefNode)
+          (found[[:lambda, n.location.start_line]] ||= []) << n if n.is_a?(Prism::LambdaNode) || n.is_a?(Prism::BlockNode)
+          n.compact_child_nodes.each(&walk)
+        }
+        walk[Prism.parse_file(file).value]
+        found
       end
     end
-    def root(to: nil, **o) = add("GET", @scope, *(to || o.values.first).split("#"), "root")
-    def resources(*names, only: nil, except: nil, **, &block)
-      names.each { |n| resourceful(n.to_s, only, except, %w[index create new edit show update destroy], true, &block) }
+    # The plain calls in a class's own body, for the few macros that leave no trace to ask about.
+    def macros(c, name)
+      file, line = Object.const_source_location(c.to_s)
+      return [] unless file && File.exist?(file)
+      nodes(file)
+      (@bodies ||= {})[file] ||= (l = []; w = ->(n) { l << n if n.is_a?(Prism::ClassNode) || n.is_a?(Prism::ModuleNode); n.compact_child_nodes.each(&w) }; w[Prism.parse_file(file).value]; l)
+      k = @bodies[file].find { _1.location.start_line == line } or return []
+      (k.body&.body || []).select { _1.is_a?(Prism::CallNode) && _1.receiver.nil? && _1.name == name }
     end
-    def resource(*names, only: nil, except: nil, **, &block)
-      names.each { |n| resourceful(n.to_s, only, except, %w[new edit show update destroy create], false, &block) }
+    def lambda_node(proc)
+      file, line = proc.source_location
+      list = (nodes(file)[[:lambda, line]] if file && File.exist?(file)) || []
+      raise Unsupported.new("a block whose source is not to be found", "#{rel(file)}:#{line}") if list.empty?
+      raise Unsupported.new("two blocks on one line", "#{rel(file)}:#{line}") if list.size > 1 && list.map { _1.parameters&.slice }.uniq.size == list.size && proc.arity.zero? && list.none? { _1.parameters.nil? }
+      [list.size > 1 ? (list.find { (_1.parameters&.parameters&.requireds&.size || 0) == proc.arity.abs } || list.first) : list.first, rel(file)]
     end
-    def member(&) = within([":id"], &)
-    def collection(&) = within([], &)
+
+    # What runs around an action, in order: [:before, :set_article or a block].
+    def callbacks(controller, action)
+      probe = Struct.new(:action_name, :raise_on_missing_callback_actions).new(action.to_s, false)
+      controller._process_action_callbacks.filter_map do |c|
+        conds = c.instance_variable_get(:@if).map { [_1, true] } + c.instance_variable_get(:@unless).map { [_1, false] }
+        left = []
+        runs = conds.all? do |cond, want|
+          if cond.is_a?(AbstractController::Callbacks::ActionFilter) then cond.match?(probe) == want
+          else left << [cond, want]; true end
+        end
+        [c.kind, c.filter, left] if runs
+      end
+    end
+
+    def view(name, format)
+      f = @views[[name, format]] or return nil
+      f = @views[[name, format]] = read_view(name, format, f) if f.is_a?(String)
+      f
+    end
+    def view_names(name) = @views.keys.select { _1[0] == name }.map(&:last)
 
     private
 
-    def within(more)
-      old, @scope = @scope, @scope[0..-2] + more if more.any? && @scope.last&.start_with?(":")
-      yield
-    ensure
-      @scope = old if old
-    end
-
-    def resourceful(n, only, except, all, many, &block)
-      acts = all
-      acts &= Array(only).map(&:to_s) if only
-      acts -= Array(except).map(&:to_s) if except
-      one = many ? Words.singular(n) : n
-      ctl = many ? n : Words.plural(n)
-      pre = @names
-      base = @scope + [n]
-      item = many ? base + [":id"] : base
-      nm = ->(first, w) { ([first] + pre + [w]).compact.join("_") }
-      table = { "index" => ["GET", base, nm[nil, n]], "create" => ["POST", base, nm[nil, many ? n : one]], "new" => ["GET", base + ["new"], nm["new", one]],
-                "edit" => ["GET", item + ["edit"], nm["edit", one]], "show" => ["GET", item, nm[nil, one]], "destroy" => ["DELETE", item, nm[nil, one]] }
-      acts.each do |a|
-        if a == "update" then %w[PATCH PUT].each { |v| add(v, item, ctl, a, nm[nil, one]) } else add(*table[a].first(2), ctl, a, table[a][2]) end
+    def route(r)
+      return nil if r.internal
+      c, a = r.defaults[:controller], r.defaults[:action]
+      return nil unless c && a && r.app.respond_to?(:dispatcher?) && r.app.dispatcher?
+      spec = r.path.spec.to_s
+      format = spec.end_with?("(.:format)") ? true : nil
+      spec = spec.delete_suffix("(.:format)")
+      segs = spec.split("/").reject(&:empty?)
+      if (i = spec.index("(/:"))
+        name = spec[/\(\/:(\w+)\)/, 1]
+        segs = ["?#{name}"] + spec.sub("(/:#{name})", "").split("/").reject(&:empty?) if i.zero?
       end
-      return unless block
-      saved = [@scope, @names, @resource]
-      @scope, @names, @resource = many ? base + [":#{one}_id"] : base, pre + [one], ctl
-      instance_eval(&block)
-      @scope, @names, @resource = saved
+      Route.new(verb: r.verb, segs:, controller: c, action: a, name: r.name, needs: r.path.requirements.dup, defaults: r.defaults.except(:controller, :action), format:)
     end
 
-    def add(verb, segs, controller, action, name) = @list << Route.new(verb, segs, controller, action, name)
+    def read_view(path, format, file)
+      src = File.read(file)
+      src = Erb.new(src).src if file.end_with?(".erb")
+      r = Prism.parse(src)
+      wrong = r.errors.reject { _1.type == :invalid_yield } # a layout may yield
+      raise Unsupported.new(wrong.first.message, "#{rel(file)}:#{wrong.first.location.start_line}") if wrong.any?
+      View.new(path, format, file.end_with?(".erb") ? :erb : :jbuilder, r.value.statements, rel(file))
+    end
   end
 
-  # db/schema.rb is run too.
+  # db/schema.rb is Ruby, so it is run. A build has no database to ask.
   class Schema
     attr_reader :tables
     def initialize = @tables = {}
     def self.read(file) = new.tap { |s| s.instance_eval(File.read(file).sub(/\A.*?ActiveRecord::Schema.*? do\n/m, "").sub(/end\s*\z/, ""), file) }
-    def create_table(name, id: true, **)
+    def create_table(name, id: true, primary_key: "id", **)
       t = Table.new
-      t.columns << Column.new("id", :int, false, nil) unless id == false
+      t.columns << Column.new(primary_key, id == :uuid || id == :string ? :str : :int, false, nil) unless id == false
       yield t
       @tables[name.to_s] = t.columns
     end
-    def add_foreign_key(...) = nil
+    def method_missing(*, **) = nil
     class Table
       attr_reader :columns
       def initialize = @columns = []
-      TYPES = { string: :str, text: :str, integer: :int, bigint: :int, boolean: :bool, float: :float, datetime: :time, decimal: :decimal, date: :date, json: :json, binary: :binary, time: :clock }
-      TYPES.each { |k, t| define_method(k) { |*names, null: true, default: nil, **| names.each { |n| @columns << Column.new(n.to_s, t, null, default) } } }
-      def index(...) = nil
-      def check_constraint(...) = nil
+      TYPES = { string: :str, text: :str, integer: :int, bigint: :int, boolean: :bool, float: :float, datetime: :time, decimal: :decimal, date: :date, uuid: :str }
+      # A type that is not known only matters when its column is used.
+      def method_missing(type, *names, null: true, default: nil, **)
+        return if %i[index check_constraint].include?(type)
+        names.each { |n| @columns << Column.new(n.to_s, TYPES[type] || type, null, default) }
+      end
     end
   end
 
+  require "erubi"
   # The template language, as Action View compiles it: text, expressions and blocks become three plain calls.
   class Erb < Erubi::Engine
     BLOCK = /((\s|\))do|\{)(\s*\|[^|]*\|)?\s*\Z/
@@ -135,70 +191,5 @@ module Bor
     end
     def add_code(code) = (@src << code; @src << ";" unless code.end_with?("\n"))
     def add_postamble(_) = nil
-  end
-
-  class App
-    attr_reader :dir, :routes, :tables, :classes, :views, :name, :assets, :production
-
-    def initialize(dir)
-      @dir = File.expand_path(dir)
-      @routes = RouteSet.read(path("config/routes.rb")).list
-      @tables = Schema.read(path("db/schema.rb")).tables
-      @classes = {}
-      %w[app/models app/controllers app/helpers app/controllers/concerns app/models/concerns].each { |d| Dir[path(d, "*.rb")].sort.each { |f| read_class(f) } }
-      @views = Dir[path("app/views/**/*.{erb,jbuilder}")].to_h { |f| v = read_view(f); [[v.path, v.format], v] }
-      @name = File.read(path("config/application.rb"))[/^module (\w+)/, 1]
-      m = path("public/assets/.manifest.json")
-      @assets = File.exist?(m) ? JSON.parse(File.read(m)).transform_values { _1.is_a?(Hash) ? _1["digested_path"] : _1 } : {}
-      @production = File.read(path("config/environments/production.rb")).gsub(/^\s*#.*$/, "")
-    end
-
-    def path(*p) = File.join(@dir, *p)
-    def https? = @production.match?(/config\.(assume|force)_ssl = true/)
-    def session_name = "_#{Words.under(@name)}_session"
-    # Models are known by their table.
-    def model?(c) = @classes[c] && @tables.key?(table(c))
-    def table(c) = Words.plural(Words.under(c))
-    def columns(c) = @tables[table(c)]
-    def ancestors(c) = (out = []; while (k = @classes[c]); out << k; c = k.parent; end; out)
-    def find_def(c, m) = ancestors(c).each { |k| d = k.defs[m] and return [k, d] } && nil
-    def macros(c, *names) = ancestors(c).reverse.flat_map { |k| k.macros.select { names.include?(_1.name) } }
-
-    private
-
-    def parse(src, file, line = 1)
-      r = Prism.parse(src, line:)
-      wrong = r.errors.reject { _1.type == :invalid_yield } # a layout may yield
-      raise Unsupported.new(wrong.first.message, "#{rel(file)}:#{wrong.first.location.start_line}") if wrong.any?
-      r.value.statements
-    end
-    def rel(f) = f.delete_prefix(@dir + "/")
-
-    def read_class(file)
-      parse(File.read(file), file).body.each do |n|
-        case n
-        when Prism::ClassNode, Prism::ModuleNode
-          parent = n.is_a?(Prism::ClassNode) ? n.superclass&.slice : nil
-          k = Klass.new(n.constant_path.slice, parent, {}, [], [], rel(file))
-          hidden = false
-          (n.body&.body || []).each do |m|
-            case m
-            when Prism::DefNode then k.defs[m.name] = m; k.privates << m.name if hidden
-            when Prism::CallNode
-              if %i[private protected].include?(m.name) then m.arguments ? m.arguments.arguments.each { |a| k.defs[a.name] = a if a.is_a?(Prism::DefNode) } : hidden = true
-              else k.macros << m end
-            end
-          end
-          @classes[k.name] = k
-        end
-      end
-    end
-
-    def read_view(f)
-      p = f.delete_prefix(path("app/views/"))
-      base, format, kind = p.match(/\A(.+?)\.(\w+)\.(erb|jbuilder)\z/).captures
-      src = File.read(f)
-      View.new(base, format, kind.to_sym, parse(kind == "erb" ? Erb.new(src).src : src, f), rel(f))
-    end
   end
 end

@@ -1,57 +1,82 @@
 module Bor
   # Controllers, templates and the helpers they call. Helpers write to the page where they stand; nothing is built and copied.
   class Compiler
-    STATUS = { ok: 200, created: 201, accepted: 202, no_content: 204, moved_permanently: 301, found: 302, see_other: 303, not_modified: 304, bad_request: 400, unauthorized: 401, forbidden: 403, not_found: 404,
-               unprocessable_entity: 422, unprocessable_content: 422, internal_server_error: 500 }
-
     # ---------- calls without a receiver ----------
 
     def free_call(n, args, used)
-      return rel_call(@relation, n, args, used) if @relation && !@fn.vars.key?(n.name)
-      return @fn.vars[n.name] if args.empty? && @fn.vars.key?(n.name)
+      return @fn.vars[n.name] if args.empty? && n.receiver.nil? && @fn.vars.key?(n.name)
       name = n.name.to_s
-      if (r = route_call(name, args)) then return r end
-      if @fn.me && @fn.me.type.is_a?(Array) && @fn.me.type[0] == :obj && (r = obj_call(@fn.me, n, args, used)) then return r end
-      if respond_to?(:"do_#{name}", true) then return send(:"do_#{name}", n, args) end
-      if respond_to?(:"write_tag_#{name}", true) && view? then return capture { send(:"write_tag_#{name}", n, args, n.block) } end
-      if @fn.cls && (_, d = @app.find_def(@fn.cls, n.name)) then return call_def(@fn.cls, nil, d, args.map { expr(_1) }, n) end
-      @app.classes.each_value { |k| if k.name.end_with?("Helper") && (d = k.defs[n.name]) then return call_def(k.name, nil, d, args.map { expr(_1) }, n) end } if view?
-      nil
+      return rel_call(@fn.me, n, args, used) if @fn.kind == :relation
+      if @fn.me && @fn.kind == :model && (r = obj_call(@fn.me, n, args, used)) then return r end
+      if %i[controller view].include?(@fn.kind)
+        r = route_call(name, args) and return r
+        return send(:"do_#{name}", n, args) if respond_to?(:"do_#{name}", true)
+        return capture { send(:"write_tag_#{name}", n, args, n.block) } if @fn.kind == :view && respond_to?(:"write_tag_#{name}", true)
+      end
+      own(n, args)
     end
-    def view? = !!@fn.file&.end_with?(".erb") || @fn.cls.to_s.end_with?("Helper")
+    def view? = @fn.kind == :view
 
-    # post_path(post), edit_post_url(post, format: :json)
+    # A method of the class or module the code stands in; a page also sees its controller's helper methods.
+    def own(n, args)
+      if view?
+        c = Object.const_get(@fn.cls)
+        if c._helper_methods.include?(n.name) && (d = @app.find_def(c, n.name)) then kind, mod = :controller, c
+        elsif (d = @app.find_def(c._helpers, n.name)) then kind, mod = :view, d.owner end
+      elsif @fn.kind == :module && (d = @app.find_def(@fn.mod, n.name, singleton: true)) then kind, mod = :module, @fn.mod
+      elsif @fn.kind == :current
+        return current_get(@fn.mod, n.name, n) unless (d = @app.find_def(@fn.mod, n.name))
+        kind, mod = :current, @fn.mod
+      elsif @fn.kind == :controller && (d = @app.find_def(@fn.cls, n.name)) then kind, mod = :controller, d.owner end
+      return nil unless d
+      nope("a method with a block", n) if n.block
+      vals, named = arguments(args)
+      call_def(d, nil, vals, n, kind:, mod:, named:)
+    end
+
+    # post_path(post), edit_post_url(post, format: :json), articles_path(page: 2, anchor: "top")
     def route_call(name, args)
       m = name.match(/\A(\w+)_(path|url)\z/) or return nil
       r = @app.routes.find { _1.name == m[1] } or return nil
-      vals = args.map { expr(_1) }
-      opts = vals.last&.type == :options ? vals.pop.lit : {}
-      parts = m[2] == "url" ? [V.new("base", :base)] : []
-      parts = [] if m[2] == "path"
-      parts << V.new(hold("cx.rt.str(cx.rt.base)", :str).code, :str) if m[2] == "url"
-      parts.reject! { _1.is_a?(V) && _1.type == :base }
-      r.segs.each { |s| parts << "/"; parts << (s.start_with?(":") ? param_of(vals.shift || opts.delete(s[1..].to_sym) || nope("#{name} needs #{s[1..]}")) : s) }
+      vals, opts = arguments(args)
+      link_for(r, vals, opts.dup, full: m[2] == "url")
+    end
+    def link_for(r, vals, opts, full: false)
+      parts = full ? [V.new("cx.rt.str(cx.rt.base)", :str).then { hold(_1.code, :str) }] : []
+      nope("an address with an optional part") if r.segs.any? { _1.start_with?("?") }
+      wild = r.segs.count { _1.start_with?(":") }
+      vals = vals.dup
+      r.segs.each { |s| parts << "/"; parts << (s.start_with?(":") ? param_of(opts.delete(s[1..].to_sym) || vals.shift || nope("the address needs #{s[1..]}")) : s) }
       parts << "/" if r.segs.empty?
       if (f = opts.delete(:format)) then parts << "." << f.lit.to_s end
-      opts.each_with_index { |(k, v), i| parts << (i.zero? ? "?" : "&") << "#{k}=" << hold("url_part(mut cx, #{settle(v.type == :int ? V.new(nil, :str, nil, [v]) : v).code})", :str) }
+      anchor = opts.delete(:anchor)
+      opts.sort_by { _1[0].to_s }.each_with_index { |(k, v), i|
+        nope("a query of #{show(v.type)}") if opt?(v.type) || !%i[int str sym].include?(v.type)
+        parts << (i.zero? ? "?" : "&") << "#{k}=" << (v.type == :int ? v : hold("form_part(mut cx, #{settle(v).code})", :str)) }
+      if anchor then nope("a computed anchor") unless anchor.lit; parts << "##{anchor.lit}" end
+      _ = wild
       V.new(nil, :str, nil, squeeze(parts))
     end
     def squeeze(parts) = parts.chunk_while { |a, b| a.is_a?(String) && b.is_a?(String) }.flat_map { |c| c[0].is_a?(String) ? [c.join] : c }
     def param_of(v)
       v = need(v, :to_param)
-      return need(V.new("#{rec(v)}.c_id", [:opt, :int]), :to_param) if v.type.is_a?(Array) && v.type[0] == :obj
+      if v.type.is_a?(Array) && v.type[0] == :obj
+        nope("a record with a to_param of its own") if @app.find_def(v.type[1], :to_param)
+        return need(V.new("#{rec(v)}.c_id", [:opt, :int]), :to_param)
+      end
       return v if v.type == :int
       hold("url_part(mut cx, #{v.code})", :str)
     end
+    def route_named(name) = @app.routes.find { _1.name == name }
+    def key_of(c) = c.gsub("::", "_").underscore
     # What a link may point at: text, a record, or :back.
     def address(v, full: false)
       return v unless v.type.is_a?(Array) || v.type == :nil
       v = need(v, :to_model)
       return v if v.type == :str
-      nope("a link to #{show(v.type)}") unless v.type[0] == :obj
-      r = @app.routes.find { _1.name == Words.under(v.type[1]) } or nope("no route for a #{v.type[1]}")
-      base = full ? [hold("cx.rt.str(cx.rt.base)", :str)] : []
-      V.new(nil, :str, nil, squeeze(base + r.segs.flat_map { |s| ["/", s.start_with?(":") ? param_of(v) : s] }))
+      nope("a link to #{show(v.type)}") unless v.type.is_a?(Array) && v.type[0] == :obj
+      r = route_named(key_of(v.type[1])) or nope("no route for a #{v.type[1]}")
+      link_for(r, [v], {}, full:)
     end
 
     # ---------- controllers ----------
@@ -68,8 +93,7 @@ module Bor
         hold("cx.rt.expect_hash(#{me.code}, #{text(key)}, [#{list.map { text(_1) }.join(", ")}])?", [:attrs, list])
       when :require
         k = expr(args[0])
-        t = hold("cx.rt.param(#{me.code}, #{k.code})", :node)
-        emit "if #{t.code} == 0 { fail cx.rt.missing(#{k.code}) }"
+        t = hold("cx.rt.require_hash(#{me.code}, #{k.code})?", :node)
         V.new(t.code, :params)
       when :permit then V.new(me.code, [:attrs, args.map { expr(_1).lit.to_s }])
       end
@@ -84,7 +108,7 @@ module Bor
 
     def status_of(v)
       return v.code + ".to_u16()" if v.type == :int
-      (STATUS[v.lit] or nope("status: #{v.lit}")).to_s
+      (Rack::Utils.status_code(v.lit)).to_s
     end
     def do_redirect_to(_n, args)
       to = expr(args[0])
@@ -96,6 +120,7 @@ module Bor
     end
     def notices(o) = %i[notice alert].each { |k| emit "cx.rt.flash_set(\"#{k}\", #{settle(o[k]).code})" if o[k] }
     def do_head(_n, args)
+      nope("head with headers") if args.size > 1
       emit "cx.rt.status = #{status_of(expr(args[0]))}"
       emit "cx.rt.performed = true"
       NIL
@@ -120,23 +145,27 @@ module Bor
         emit "cx.rt.raw(#{settle(opts[:plain]).code})"
         emit "cx.rt.performed = true"
       else
-        a = plain ? expr(plain).lit : opts[:template]&.lit || opts[:action]&.lit || @action
+        a = plain ? expr(plain).lit : opts[:template]&.lit || opts[:action]&.lit || @fn.action
         show_template(a.to_s.include?("/") ? a.to_s : "#{folder}/#{a}", n)
       end
       NIL
     end
-    def folder = Words.under(@fn.cls.delete_suffix("Controller")).tr("::", "/")
+    def folder = Object.const_get(@fn.cls).controller_path
 
     # The template in the format asked for, inside its layout.
     def show_template(path, node = nil)
-      formats = @app.views.keys.select { _1[0] == path }.map(&:last)
+      cls = Object.const_get(@fn.cls)
+      # A template of the parent's stands in for one that is missing.
+      path = cls.ancestors.grep(Class).select { _1.respond_to?(:controller_path) && _1.controller_path }.map { "#{_1.controller_path}/#{path.delete_prefix("#{folder}/")}" }.find { @app.view_names(_1).any? } || path if path.start_with?("#{folder}/")
+      formats = @app.view_names(path)
       formats &= [@fn.format] if @fn.format
       nope("no template #{path}#{" for #{@fn.format}" if @fn.format}", node) if formats.empty?
       formats.each_with_index do |f, i|
         emit "#{"} else " if i.positive?}if cx.rt.wants(#{q(f)}) {" unless @fn.format
         emit "#{template(path, f)}(mut cx)?"
-        layout = @app.views.key?(["layouts/#{folder}", f]) ? "layouts/#{folder}" : "layouts/application"
-        if f == "html" && @app.views.key?([layout, f])
+        nope("a layout of its own", node) if f == "html" && (cls._layout_conditions.any? || !(cls._layout.nil? || cls._layout.is_a?(String) || (cls._layout.is_a?(Proc) && beside_the_answer?(cls._layout))))
+        layout = cls._layout.is_a?(String) ? "layouts/#{cls._layout}" : cls.ancestors.grep(Class).filter_map { "layouts/#{_1.controller_path}" if _1.respond_to?(:controller_path) && _1.controller_path }.find { @app.views.key?([_1, f]) }
+        if f == "html" && layout
           emit "let page_#{i} = std.mem.replace(mut cx.rt.out, std.mem.take(mut cx.inner))"
           emit "cx.inner = move page_#{i}"
           emit "#{template(layout, f)}(mut cx)?"
@@ -148,12 +177,12 @@ module Bor
       emit "cx.rt.performed = true"
     end
     def template(path, format, locals = {}, cls = @fn.cls)
-      v = @app.views[[path, format]] or nope("no template #{path}.#{format}")
+      v = @app.view(path, format) or nope("no template #{path}.#{format}")
       types = locals.transform_values(&:type)
-      key = [:view, path, format, cls, types]
+      key = [:view, path, format, cls, @fn.action, types]
       name = "v_#{path.gsub(/\W/, "_")}_#{format}_#{fn_id(key)}"
       unless @fns.key?(key)
-        function(key, name, args: types, file: v.file, cls:, format:) { v.kind == :jbuilder ? jbuilder(v.ast) : body(v.ast); NIL }
+        function(key, name, args: types, file: v.file, cls:, format:, kind: :view, mod: Object.const_get(cls), action: @fn.action) { v.kind == :jbuilder ? jbuilder(v.ast) : body(v.ast); NIL }
         @fns[key] = quiet(@fns[key])
       end
       name
@@ -170,7 +199,7 @@ module Bor
     def format_call(_me, n, _args, _used)
       f = n.name.to_s
       was, @fn.format = @fn.format, f
-      code, = lines { n.block ? body(n.block.body) : show_template("#{folder}/#{@action}", n) }
+      code, = lines { n.block ? body(n.block.body) : show_template("#{folder}/#{@fn.action}", n) }
       @fn.format = was
       emit "if !cx.rt.performed && cx.rt.wants(#{q(f)}) {"
       @fn.lines.concat(code)
@@ -179,6 +208,16 @@ module Bor
     end
     def do_flash(_n, _a) = V.new("0", :flash)
     def flash_call(_me, n, args, _used)
+      if n.name == :each
+        a, b = n.block.parameters.parameters.requireds.map(&:name)
+        i = tmp
+        emit "let n#{i} = cx.rt.flash_all()"
+        emit "for #{i} in 0..n#{i} {"
+        scope({ a => V.new("cx.rt.slots[cx.rt.slots.len() - n#{i} + #{i}].0", :str), b => V.new("cx.rt.slots[cx.rt.slots.len() - n#{i} + #{i}].1", :str) }) { @fn.depth += 1; body(n.block.body); @fn.depth -= 1 }
+        emit "}"
+        emit "cx.rt.slots.truncate(cx.rt.slots.len() - n#{i})"
+        return NIL
+      end
       k = expr(args[0]).lit
       case n.name
       when :[] then hold("cx.rt.flash_get(#{q(k.to_s)})", [:opt, :str])
@@ -188,46 +227,105 @@ module Bor
 
     # One route: what comes before the action, the action, and its template if it answered nothing itself.
     def action(r)
-      cls = Words.camel(r.controller.tr("/", "_")) + "Controller"
-      k = @app.classes[cls] or raise Unsupported.new("no #{cls}", "config/routes.rb")
-      @action = r.action
+      cls = "#{r.controller.camelize}Controller"
+      k = @app.const(cls) or raise Unsupported.new("no #{cls}", "config/routes.rb")
+      raise Unsupported.new("a controller of a gem", cls) if @app.framework?(Object.const_source_location(cls)[0]) || !Object.const_source_location(cls)[0].start_with?(@app.dir)
+      raise Unsupported.new("an address with patterns or fixed values", r.to_s) if r.needs.any? || r.defaults.any? || r.segs.any? { _1.start_with?("?", "*") || _1.include?("(") || _1.match?(/.:/) }
+      raise Unsupported.new("rescue_from", cls) if k.rescue_handlers.any?
       key = [:action, cls, r.action]
       name = "a_#{r.controller.gsub(/\W/, "_")}_#{r.action}"
-      function(key, name, file: k.file, cls:) do
-        api = @app.ancestors(cls).any? { _1.parent == "ActionController::API" }
-        emit "cx.rt.verify_csrf()?" unless api || r.verb == "GET"
-        @app.ancestors(cls).reverse.each do |c|
-          c.macros.each do |m|
-            @fn.file = c.file
-            case m.name
-            when :allow_browser then emit "if !cx.rt.modern() { return .Some(406) }"
-            when :before_action
-              as = m.arguments.arguments
-              next if (o = option(as, :only)) && !names_in(o).include?(r.action)
-              next if (o = option(as, :except)) && names_in(o).include?(r.action)
-              nope("before_action if:", m) if option(as, :if) || option(as, :unless)
-              as.grep(Prism::SymbolNode).each do |s|
-                _, d = @app.find_def(cls, s.unescaped.to_sym)
-                nope("no method #{s.unescaped}", m) unless d
-                call_def(cls, nil, d, [], m)
-                emit "if cx.rt.performed { return .None }"
-              end
-            when :stale_when_importmap_changes, :helper_method, :protect_from_forgery then nil
-            else nope("`#{m.name}`", m) end
+      function(key, name, file: @app.rel(Object.const_source_location(cls)[0]), cls:, mod: k, kind: :controller, action: r.action) do
+        d = @app.find_def(cls, r.action.to_sym)
+        raise Unsupported.new("no such action", "#{cls}##{r.action}") if !d && @app.view_names("#{k.controller_path}/#{r.action}").empty?
+        after = []
+        @app.callbacks(k, r.action).each do |kind, filter, conds|
+          next if beside_the_answer?(filter)
+          case filter
+          when Symbol
+            next emit("cx.rt.verify_csrf()?") if filter == :verify_authenticity_token && kind == :before
+            next if %i[verify_same_origin_request].include?(filter)
+            m = @app.find_def(k, filter) or raise Unsupported.new("the #{kind} callback #{filter}", cls)
+            run = -> { call_def(m, nil, [], m.node, kind: :controller, mod: m.owner) }
+          when Proc
+            file, line = filter.source_location
+            if file.end_with?("metal/allow_browser.rb")
+              run = nil
+              emit "if !cx.rt.modern() { return .Some(406) }"
+              next
+            end
+            next if file.include?("/importmap-rails-") || file.end_with?("request_forgery_protection.rb")
+            raise Unsupported.new("rate_limit", cls) if file.end_with?("metal/rate_limiting.rb")
+            node, at = @app.lambda_node(filter)
+            run = -> { was, @fn.file = @fn.file, at; body(node.body); @fn.file = was }
+          else raise Unsupported.new("the #{kind} callback #{filter.class}", cls) end
+          test = conds.map { |c, want| x = condition(c, k); want ? x : "!(#{x})" }
+          raise Unsupported.new("an #{kind} callback", "#{cls}, #{filter.inspect[0, 40]}") if kind == :around
+          if kind == :after then after.unshift([run, test]) else
+            code, = lines { @fn.depth += 1; run.call; @fn.depth -= 1 }
+            next if code.empty?
+            emit "if #{test.join(" && ")} {" if test.any?
+            @fn.lines.concat(code)
+            emit "}" if test.any?
+            emit "if cx.rt.performed { return .None }"
           end
         end
-        @fn.file = k.file
-        _, d = @app.find_def(cls, r.action.to_sym)
-        call_def(cls, nil, d, [], d) if d
-        emit "if !cx.rt.performed {" if d
-        show_template("#{folder}/#{r.action}") if !d || @app.views.keys.any? { _1[0] == "#{folder}/#{r.action}" }
-        emit "}" if d
+        call_def(d, nil, [], d.node, kind: :controller, mod: d.owner) if d
+        shown = @app.view_names("#{k.controller_path}/#{r.action}").any?
+        if shown || !d
+          emit "if !cx.rt.performed {" if d
+          show_template("#{k.controller_path}/#{r.action}")
+          emit "}" if d
+        else emit "if !cx.rt.performed { cx.rt.status = 204\ncx.rt.performed = true }" end
+        after.each { |run, test| emit "if #{test.join(" && ")} {" if test.any?; run.call; emit "}" if test.any? }
         learn([:ret, key], [:opt, :int])
         NIL
       end
       name
     end
-    def names_in(node) = (node.is_a?(Prism::ArrayNode) ? node.elements : [node]).map(&:unescaped)
+    # Callbacks of Rails' own gems that change nothing in the answer to a plain request. A Turbo Frame request, which one
+    # of them does change, is left to the engine from the start (Rt.open).
+    def beside_the_answer?(f)
+      return %i[turbo_tracking_request_id].include?(f) if f.is_a?(Symbol)
+      f.is_a?(Proc) && f.source_location[0].match?(%r{/gems/(actiontext|activestorage|turbo-rails)-})
+    end
+    def condition(c, k)
+      case c
+      when Symbol then m = @app.find_def(k, c) or raise Unsupported.new("the condition #{c}", k.name); truth(call_def(m, nil, [], m.node, kind: :controller, mod: m.owner))
+      when Proc then node, = @app.lambda_node(c); truth(body(node.body))
+      else raise Unsupported.new("a condition of a callback", k.name) end
+    end
+
+    def do_request(_n, _a) = V.new("0", :request)
+    def request_call(_me, n, args, _used)
+      case n.name
+      when :get? then V.new("(cx.rt.method == \"GET\")", :bool)
+      when :path then hold("cx.rt.str(cx.rt.path)", :str)
+      when :url, :original_url then hold("cx.rt.url()", :str)
+      when :fullpath, :original_fullpath then hold("cx.rt.fullpath()", :str)
+      when :user_agent then hold("cx.rt.str(cx.rt.agent)", :str)
+      end
+    end
+    # The session holds text here; anything else in it is kept as it is.
+    def do_session(_n, _a) = V.new("0", :session)
+    def session_call(_me, n, args, _used)
+      k = q(expr(args[0]).lit.to_s)
+      case n.name
+      when :[] then hold("cx.rt.session_get(#{k})", [:opt, :str])
+      when :[]=
+        v = settle(expr(args[1]))
+        nope("#{show(v.type)} in the session", n) unless bare(v.type) == :str
+        emit(opt?(v.type) ? "if #{v.code} is .Some(x) { cx.rt.session_set(#{k}, x) } else { cx.rt.session_drop(#{k}) }" : "cx.rt.session_set(#{k}, #{v.code})")
+        v
+      when :delete then v = hold("cx.rt.session_get(#{k})", [:opt, :str]); emit "cx.rt.session_drop(#{k})"; v
+      end
+    end
+    def do_cookies(_n, _a) = V.new("0", :cookies)
+    def cookies_call(me, n, args, _used)
+      case n.name
+      when :signed then V.new("1", :cookies)
+      when :[] then hold("cx.rt.#{me.code == "1" ? "cookie_signed" : "cookie"}(#{expr(args[0]).code})", [:opt, :str])
+      end
+    end
 
     # ---------- the page ----------
 
@@ -242,7 +340,25 @@ module Bor
       NIL
     end
     def write_node(x, block = nil, raw = false)
+      if (x.is_a?(Prism::IfNode) || x.is_a?(Prism::UnlessNode))
+        pick = ->(node) { node.nil? ? nil : node.is_a?(Prism::StatementsNode) && node.body.size == 1 ? node.body[0] : node.is_a?(Prism::ElseNode) ? pick.(node.statements) : node }
+        no = x.is_a?(Prism::IfNode) ? pick.(x.subsequent) : pick.(x.else_clause)
+        c = truth(expr(x.predicate))
+        c = "!(#{c})" if x.is_a?(Prism::UnlessNode)
+        @fn.depth += 1
+        a, = lines { write_node(pick.(x.statements), nil, raw) if x.statements }
+        b, = lines { write_node(no, nil, raw) if no }
+        @fn.depth -= 1
+        emit "if #{c} {"
+        @fn.lines.concat(a)
+        if b.any? then emit "} else {"; @fn.lines.concat(b) end
+        return emit("}")
+      end
       if x.is_a?(Prism::CallNode) && !(x.receiver.nil? && @fn.vars.key?(x.name))
+        if x.receiver.is_a?(Prism::CallNode) && x.receiver.name == :tag && x.receiver.receiver.nil? && x.receiver.arguments.nil?
+          return element(x.name.to_s.dasherize, x.arguments&.arguments || [], block || x.block)
+        end
+        if x.receiver.nil? && x.name == :tag && x.arguments.nil? then return end
         w = :"write_tag_#{x.name}"
         return send(w, x, x.arguments&.arguments || [], block || x.block) if x.receiver.nil? && respond_to?(w, true)
         if x.receiver.is_a?(Prism::LocalVariableReadNode) && @fn.vars[x.receiver.name]&.type.then { _1.is_a?(Array) && _1[0] == :form }
@@ -250,9 +366,11 @@ module Bor
         end
       end
       v = expr(x)
+      if v.type == [:arr, :safe] || (v.type.is_a?(Array) && v.type[0] == :arr) then nope("a list on a page", x) end
       write(raw ? V.new(v.code, v.type == :str ? :safe : v.type, v.lit, v.parts) : v)
     end
     def write(v)
+      v = to_text(v)
       return page(ERB::Util.html_escape(v.lit).to_s) if v.lit.is_a?(String) && v.type == :str
       return page(v.lit) if v.lit.is_a?(String) && v.type == :safe
       return v.parts.each { |p| p.is_a?(String) ? page(v.type == :safe ? p : ERB::Util.html_escape(p).to_s) : write(v.type == :safe && p.type == :str ? V.new(p.code, :safe) : p) } if v.parts
@@ -262,6 +380,7 @@ module Bor
       when :int then emit "cx.rt.int(#{v.code})"
       when :bool then emit "cx.rt.bool(#{v.code})"
       when :time then emit "cx.rt.time(#{v.code})"
+      when :date then write(date_call(v, Prism.parse("x.to_s").value.statements.body[0], [], true))
       when :float then emit "float_text(mut cx, #{v.code})"
       when :nil, :never then nil
       else opt?(v.type) ? some(v) { write(_1) } : nope("#{show(v.type)} on a page") end
@@ -322,8 +441,8 @@ module Bor
     def do_notice(_n, _a) = hold("cx.rt.flash_get(\"notice\")", [:opt, :str])
     def do_alert(_n, _a) = hold("cx.rt.flash_get(\"alert\")", [:opt, :str])
     def do_pluralize(_n, args)
-      c, w = settle(expr(args[0])), expr(args[1]).lit
-      many = args[2] ? expr(args[2]).lit : Words.plural(w)
+      c, w = need(expr(args[0]), :pluralize), expr(args[1]).lit
+      many = args[2] && !args[2].is_a?(Prism::KeywordHashNode) ? expr(args[2]).lit : w.pluralize
       word = hold("(if #{c.code} == 1 { #{text(w)} } else { #{text(many)} })", :str)
       V.new(nil, :str, nil, [c, " ", word])
     end
@@ -331,11 +450,62 @@ module Bor
       r = need(expr(args[0]), :to_key)
       pre = args[1] ? "#{expr(args[1]).lit}_" : ""
       id = V.new("#{rec(r)}.c_id", [:opt, :int])
-      n = Words.under(r.type[1])
+      n = key_of(r.type[1])
       return V.new(nil, :str, nil, ["#{pre}#{n}_", id]) if known_saved?
       V.new(nil, :str, nil, ["#{pre}#{n}_", id])
     end
     def known_saved? = false
+    def do_class_names(_n, args)
+      vals, named = arguments(args)
+      at = tmp
+      emit "let #{at} = cx.rt.begin()"
+      word = ->(v) { emit "if cx.rt.begin() > #{at} { cx.rt.text.push_str(\" \") }"; add_text(v) }
+      vals.each { |v| opt?(v.type) ? some(v) { word.(_1) } : word.(v) }
+      named.each { |k, v| c = truth(v); next if c == "false"; emit "if #{c} {"; word.(from_ruby(k.to_s)); emit "}" }
+      hold("cx.rt.done(#{at})", :str)
+    end
+    alias do_token_list do_class_names
+    def do_safe_join(_n, args)
+      list = settle(expr(args[0]))
+      sep = args[1] ? expr(args[1]) : from_ruby("")
+      nope("safe_join of #{show(list.type)}") unless list.type.is_a?(Array) && list.type[0] == :arr
+      capture do
+        i = tmp
+        emit "for #{i} in 0..#{slot(arrays(list.type[1]), list)}.len() {"
+        emit "if #{i} > 0 {"
+        write(sep)
+        emit "}"
+        emit "let x#{i} = #{slot(arrays(list.type[1]), list)}[#{i}]"
+        write(V.new("x#{i}", list.type[1]))
+        emit "}"
+      end
+    end
+    def write_tag_simple_format(_n, args, _b)
+      nope("simple_format with options") if args.size > 1
+      v = settle(expr(args[0]))
+      v = opt?(v.type) ? hold("(#{v.code} ?? #{zero(:str)})", :str) : v
+      emit "cx.rt.simple_format(#{v.code})?"
+    end
+    # tag.div("text", class: "x")
+    def do_tag(_n, args) = args.empty? ? V.new("0", :tag) : nope("tag(...) with a name")
+    VOID = %w[area base br col embed hr img input link meta source track wbr]
+    def tag_call(_me, n, args, _used) = capture { element(n.name.to_s.dasherize, args, n.block) }
+    def element(name, args, block)
+      o = options_of(args)
+      inner = args[0].is_a?(Prism::KeywordHashNode) ? nil : args[0]
+      page "<#{name}"
+      attrs(o)
+      return page(VOID.include?(name) ? ">" : "></#{name}>") if VOID.include?(name)
+      page ">"
+      if inner then write_node(inner) elsif block then body(block.body) end
+      page "</#{name}>"
+    end
+    def write_tag_content_tag(_n, args, block) = element(expr(args[0]).lit.to_s, args[1..], block)
+    def do_truncate(n, args)
+      o = options_of(args)
+      s = need(expr(args[0]), :truncate)
+      hold("cx.rt.truncate(#{settle(s).code}, #{o[:length]&.code || 30})", :str)
+    end
     def do_raw(_n, args) = expr(args[0]).then { V.new(_1.code, :safe, _1.lit, _1.parts) }
 
     def write_tag_link_to(n, args, block)
@@ -355,7 +525,8 @@ module Bor
       to = settle(address(expr(args[block ? 0 : 1])))
       form = o.delete(:form)&.lit || {}
       page "<form"
-      attrs({ class: o.delete(:form_class) || "button_to" }.merge(form))
+      css = o.delete(:form_class)
+      attrs({ **form, class: form[:class] || css || "button_to" })
       page " method=\"#{method == "get" ? "get" : "post"}\" action=\""
       write(to)
       page "\">"
@@ -374,16 +545,16 @@ module Bor
       page "\" />"
     end
     def write_tag_csrf_meta_tags(*) = (page("<meta name=\"csrf-param\" content=\"authenticity_token\" />\n<meta name=\"csrf-token\" content=\""); emit("cx.rt.csrf_page()?"); page("\" />"))
-    def write_tag_csp_meta_tag(*) = nil
+    def write_tag_csp_meta_tag(*) = (nope("a content security policy") if @app.config.content_security_policy)
     def asset(name, ext)
       name += ext unless File.extname(name) == ext || ext.empty?
-      "/assets/#{@app.assets[name] || nope("no asset #{name}")}"
+      ActionController::Base.helpers.asset_path(name)
     end
     def write_tag_stylesheet_link_tag(_n, args, _b)
       o = options_of(args)
       names = args.reject { _1.is_a?(Prism::KeywordHashNode) }.flat_map { |a|
         x = expr(a).lit
-        x == :app || x == :all ? Dir[@app.path("app/assets/stylesheets/**/*.css")].map { |f| f.delete_prefix(@app.path("app/assets/stylesheets/")) }.sort : [x.to_s]
+        x == :app || x == :all ? ActionController::Base.helpers.then { |h| x == :app ? h.app_stylesheets_paths : h.all_stylesheets_paths }.map(&:to_s) : [x.to_s]
       }
       names.each_with_index do |s, i|
         page "\n" if i.positive?
@@ -419,7 +590,7 @@ module Bor
         else partial(name, o[:locals] ? o[:locals].lit : o.except(:partial)) end
       else nope("this render", n) end
     end
-    def one_record(v) = partial("#{Words.plural(Words.under(v.type[1]))}/#{Words.under(v.type[1])}", { Words.under(v.type[1]).to_sym => v })
+    def one_record(v) = partial("#{@app.model(v.type[1]).model_name.collection}/#{key_of(v.type[1])}", { key_of(v.type[1]).to_sym => v })
     def many(v, name = nil, as = nil)
       v = need(v, :each)
       v = hold("#{model_fn(v.type[1], :rows)}(mut cx, #{v.code})?", [:arr, [:obj, v.type[1]]]) if v.type[0] == :rel
@@ -433,10 +604,16 @@ module Bor
       emit "}"
     end
     def partial(name, locals)
-      dir, base = name.include?("/") ? [File.dirname(name), File.basename(name)] : [File.dirname(@app.views.values.find { _1.file == @fn.file }.path), name]
+      dir, base = name.include?("/") ? [File.dirname(name), File.basename(name)] : [view_dir(name), name]
       vals = locals.transform_values { settle(_1) }
       f = template("#{dir}/_#{base}", @fn.format || "html", vals)
       emit "#{f}(#{["mut cx", *vals.values.map(&:code)].join(", ")})?"
+    end
+
+    # A bare name is looked for beside the controller's own templates, as Rails does.
+    def view_dir(name)
+      dirs = Object.const_get(@fn.cls).ancestors.grep(Class).filter_map { _1.controller_path if _1.respond_to?(:controller_path) && _1.controller_path }
+      dirs.find { @app.view_names("#{_1}/_#{name}").any? } || nope("no partial _#{name}")
     end
 
     # ---------- forms ----------
@@ -449,18 +626,27 @@ module Bor
       method = o.delete(:method)&.lit&.to_s
       cls = nil
       if m
+        if m.type.is_a?(Array) && m.type[0] == :arr && m.parts
+          *above, m = m.parts[1]
+          above = above.map { need(_1, :to_model) }
+        end
         obj = need(m, :to_model)
         cls = obj.type[1]
-        scope_name ||= Words.under(cls)
+        scope_name ||= @app.model(cls).model_name.param_key
         saved = "#{rec(obj)}.saved"
         unless url
-          many = @app.routes.find { _1.name == Words.plural(Words.under(cls)) } or nope("no route for new #{cls} records", n)
+          pre = (above || []).map { key_of(_1.type[1]) }
+          many = route_named([*pre, @app.model(cls).model_name.route_key].join("_")) or nope("no route for new #{cls} records", n)
+          one = route_named([*pre, key_of(cls)].join("_"))
           to = tmp
           emit "let #{to}: rt.S = #{zero(:str)}"
-          a, = lines { emit "#{to} = #{settle(address(obj)).code}" }
+          a, = lines { emit(one ? "#{to} = #{settle(link_for(one, [*above, obj], {})).code}" : "fail cx.rt.raise(.Error, #{q("no route for a saved #{cls}")})") }
+          b, = lines { emit "#{to} = #{settle(link_for(many, [*above], {})).code}" }
           emit "if #{saved} {"
           @fn.lines.concat(a)
-          emit "} else { #{to} = #{text("/" + many.segs.join("/"))} }"
+          emit "} else {"
+          @fn.lines.concat(b)
+          emit "}"
           url = V.new(to, :str)
         end
       end
@@ -484,6 +670,7 @@ module Bor
       page "</form>"
     end
 
+    def human_attr(cls, a) = cls ? @app.model(cls).human_attribute_name(a) : a.humanize
     INPUTS = { text_field: "text", email_field: "email", password_field: "password", number_field: "number", hidden_field: "hidden", url_field: "url", telephone_field: "tel", phone_field: "tel", search_field: "search", color_field: "color" }
     def form_field(form, n, args, block)
       _, cls, sc, = form.type
@@ -502,22 +689,23 @@ module Bor
           page "<label"
           attrs(o)
           page " for=\"#{id}\">"
-          if block then body(block.body) elsif args[1] && !args[1].is_a?(Prism::KeywordHashNode) then write_node(args[1]) else page(ERB::Util.html_escape(Words.human(attr_name))) end
+          if block then body(block.body) elsif args[1] && !args[1].is_a?(Prism::KeywordHashNode) then write_node(args[1]) else page(ERB::Util.html_escape(human_attr(cls, attr_name))) end
           page "</label>"
         when INPUTS.key?(name)
-          given = o.delete(:value)
+          given = o[:value]
           page "<input"
+          o[:size] ||= o[:maxlength] if o[:maxlength] && !o.key?(:size)
           attrs(o)
           page " type=\"#{INPUTS[name]}\""
-          v = given || (name == :password_field ? nil : val)
-          attr("value", v) if v
+          v = name == :password_field ? nil : val
+          as_typed(obj, attr_name, v) { attr("value", _1) } if v && !given
           page " name=\"#{nm}\" id=\"#{id}\" />"
           page "" if name == :hidden_field
         when %i[textarea text_area].include?(name)
           page "<textarea"
           attrs(o)
           page " name=\"#{nm}\" id=\"#{id}\">\n"
-          write(val) if val
+          as_typed(obj, attr_name, val) { write(_1) } if val
           page "</textarea>"
         when %i[checkbox check_box].include?(name)
           page "<input name=\"#{nm}\" type=\"hidden\" value=\"0\" /><input"
@@ -531,6 +719,11 @@ module Bor
           page " name=\"#{nm}\" id=\"#{id}\" />"
         else nope("form.#{name}", n) end
       end
+    end
+    # A form that comes back shows what was typed, not what it was understood as.
+    def as_typed(obj, name, v)
+      return yield(v) unless @types[[:put, obj.type[1], name]]
+      some(hold("cx.rt.typed_in(#{owner(obj)}, #{text(name)})", [:opt, :str]), -> { yield v }) { yield _1 }
     end
     # A field whose value was refused stands in a div of its own.
     def wrap(obj, attr_name, skip: false)
@@ -547,9 +740,9 @@ module Bor
     def submit(_form, args, _sc, obj)
       o = options_of(args)
       label = args[0] && !args[0].is_a?(Prism::KeywordHashNode) ? expr(args[0]) : nil
-      put = ->(s) { page "<input type=\"submit\" name=\"commit\" value=\""; s.call; page "\""; attrs(o); page " data-disable-with=\""; s.call; page "\" />" }
+      put = ->(s) { page "<input type=\"submit\""; attr("name", o.key?(:name) ? o[:name] : "commit"); page " value=\""; s.call; page "\""; attrs(o.except(:name)); page " data-disable-with=\""; s.call; page "\" />" }
       return put.(-> { write(label) }) if label || obj.nil?
-      n = Words.human(Words.under(obj.type[1]))
+      n = @app.model(obj.type[1]).model_name.human
       emit "if #{rec(obj)}.saved {"
       put.(-> { page "Update #{n}" })
       emit "} else {"
@@ -644,7 +837,7 @@ module Bor
     end
     # Written into the object that asks for it.
     def json_partial(name, locals)
-      v = @app.views[["#{File.dirname(name)}/_#{File.basename(name)}", "json"]] or nope("no template #{name}.json")
+      v = @app.view("#{File.dirname(name)}/_#{File.basename(name)}", "json") or nope("no template #{name}.json")
       locals = locals.transform_values { |x| opt?(x.type) ? need(x, name) : x }
       was, @fn.file = @fn.file, v.file
       scope(locals) { json_stmts(v.ast) }

@@ -33,3 +33,4 @@ void bor_db_col_copy(uint64_t s, int32_t i, char *to, size_t n) { if (n) memcpy(
 int64_t bor_db_last_id(uint64_t db) { return sqlite3_last_insert_rowid(DB(db)); }
 int64_t bor_db_changes(uint64_t db) { return sqlite3_changes64(DB(db)); }
 uint64_t bor_db_error(uint64_t db, char *to, size_t n) { const char *m = sqlite3_errmsg(DB(db)); size_t k = strlen(m); if (k > n) k = n; memcpy(to, m, k); return k; }
+void bor_db_finish(uint64_t s) { sqlite3_finalize(ST(s)); }

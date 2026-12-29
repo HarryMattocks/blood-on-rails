@@ -1,0 +1,24 @@
+get=lambda p,**h:(lambda c:c.ask("GET",p,h={k.replace("_","-"):v for k,v in h.items()}))
+for p in ["/posts","/posts/2","/posts/new","/posts/2/edit","/posts.json","/posts/2.json","/posts/2.xml","/nope","/posts/99999","/posts/abc","/posts/2abc","/posts/","/up","/icon.svg","/robots.txt","/posts?a=1&b[]=2","/posts/2?x=%ZZ","/posts/%32"]: go("GET "+p,get(p))
+go("json by accept",get("/posts",Accept="application/json")); go("any",get("/posts",Accept="*/*")); go("no accept xml",get("/posts",Accept="application/xml"))
+go("old browser",get("/posts",User_Agent="Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.0.0 Safari/537.36")); go("curl",get("/posts",User_Agent="curl/8"))
+go("HEAD",lambda c:c.ask("HEAD","/posts/2"))
+def post(form,tok=True,path="/posts",**h):
+    def f(c):
+        c.ask("GET","/posts/new"); d=dict(form)
+        if tok: d["authenticity_token"]=c.token("/posts")
+        return c.ask("POST",path,d,h={k.replace("_","-"):v for k,v in h.items()})
+    return f
+go("create",post({"post[title]":"A <b>\"new\"</b> & 'one'","post[body]":"ünï\nline 2","post[published]":"1","post[score]":"42"})); go("after create",get("/posts/3")); go("flash gone",get("/posts/3"))
+go("create json",post({"post[title]":"j","post[score]":" 12abc"},path="/posts.json")); go("list",get("/posts")); go("list json",get("/posts.json"))
+go("no token",post({"post[title]":"x"},tok=False)); go("no post",post({"title":"x"})); go("empty post",post({"post[nope]":"x"})); go("post not a hash",post({"post":"x"})); go("bad origin",post({"post[title]":"x"},Origin="https://evil.test")); go("good origin",post({"post[title]":"o"},Origin="https://blog.test"))
+def patch(i,form,via="_method"):
+    def f(c):
+        c.ask("GET",f"/posts/{i}/edit"); d=dict(form); d["_method"]="patch"; d["authenticity_token"]=c.token(f"/posts/{i}"); return c.ask("POST",f"/posts/{i}",d)
+    return f
+go("edit form",get("/posts/3/edit")); go("update",patch(3,{"post[title]":"changed","post[published]":"0","post[score]":""})); go("updated",get("/posts/3")); go("same again",patch(3,{"post[title]":"changed"})); go("edit after",get("/posts/3/edit"))
+def delete(i):
+    def f(c): c.ask("GET",f"/posts/{i}"); return c.ask("POST",f"/posts/{i}",{"_method":"delete","authenticity_token":c.token(f"/posts/{i}")})
+    return f
+go("delete",delete(3)); go("after delete",get("/posts")); go("gone",get("/posts/3"))
+go("json body",lambda c:(c.ask("GET","/posts/new"),c.ask("POST","/posts.json",json='{"post":{"title":"from json","published":true,"score":7}}',h={"X-CSRF-Token":re.search(r'csrf-token" content="([^"]+)',c.last)[1]}))[1]); go("end",get("/posts.json"))

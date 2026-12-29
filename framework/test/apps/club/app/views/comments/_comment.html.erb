@@ -1,0 +1,5 @@
+<div id="<%= dom_id(comment) %>" class="comment">
+  <strong><%= comment.author %></strong> <time datetime="<%= comment.created_at.iso8601 %>"><%= comment.created_at.to_fs(:short) %></time>
+  <%= simple_format comment.body %>
+  <%= button_to "Remove", article_comment_path(comment.article, comment), method: :delete if comment.article.written_by?(current_user) %>
+</div>

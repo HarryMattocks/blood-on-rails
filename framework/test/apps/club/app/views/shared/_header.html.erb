@@ -1,0 +1,9 @@
+<header>
+  <%= link_to "Club", root_path %>
+  <% if current_user %>
+    Signed in as <%= current_user.name %> <%= button_to "Sign out", session_path, method: :delete %>
+  <% else %>
+    <%= link_to "Sign in", new_session_path %>
+  <% end %>
+</header>
+<% flash.each do |kind, message| %><p class="<%= kind %>"><%= message %></p><% end %>

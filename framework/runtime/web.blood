@@ -8,6 +8,8 @@ fn bare(name: str, host: str, secure: bool) -> str {
 
 pub fn Rt.open(mut r: Rt, req: http.Request, conf: Config) fails { Raise } {
     r.method = match req.method() { .Get => "GET", .Head => "GET", .Post => "POST", .Put => "PUT", .Patch => "PATCH", .Delete => "DELETE", .Options => "OPTIONS", _ => "OTHER" }
+    // Turbo asks for a page without its layout: rare, and Rails' own code knows how.
+    if req.header("turbo-frame").is_some() { fail r.elsewhere("a Turbo Frame request") }
     let id = req.header("x-request-id")
     r.req_id = .None
     if id is .Some(v) {
@@ -73,7 +75,10 @@ pub fn Rt.open(mut r: Rt, req: http.Request, conf: Config) fails { Raise } {
             if want == "PATCH" || want == "PUT" || want == "DELETE" { r.method = want }
         }
     }
-    if req.header("cookie") is .Some(c) { r.load_session(c, conf) }
+    r.query = std.text.from_utf8_lossy(req.query())
+    r.cookie_header = req.header("cookie") ?? ""
+    if !r.cookie_header.is_empty() { let c = r.cookie_header.clone()
+        r.load_session(c, conf) }
 }
 
 fn segment(mut r: Rt, b: [u8]) -> S fails { Raise } {
@@ -412,4 +417,77 @@ fn http_date(t: i64) -> str {
     digits(mut o, c.s, 2)
     o.push_str(" GMT")
     o.into_str_lossy()
+}
+
+pub fn Rt.url(mut r: Rt) -> S { let u = if r.query.is_empty() { "${r.base}${r.path}" } else { "${r.base}${r.path}?${r.query}" }
+    r.str(u) }
+pub fn Rt.fullpath(mut r: Rt) -> S { let u = if r.query.is_empty() { r.path.clone() } else { "${r.path}?${r.query}" }
+    r.str(u) }
+
+/// `params.require(:post)`: whatever is there, if it is not empty.
+pub fn Rt.require_hash(mut r: Rt, of: u32, key: S) -> u32 fails { Raise } {
+    let n = r.param(of, key)
+    if n == 0 { fail r.missing(key) }
+    let p = r.params[n.to_u64()]
+    if p.kind == HASH && p.first != 0 { return n }
+    if p.kind == NULL || p.kind == HASH || p.kind == LIST || r.blank(p.val) { fail r.missing(key) }
+    fail r.raise(.NoMethod, "undefined method 'permit' for a String")
+}
+
+// ---------- session and cookies as the app reads them ----------
+
+pub fn Rt.session_get(mut r: Rt, key: str) -> Option<S> {
+    for i in 0..r.more.len() { if r.more[i].0 == key {
+        let v = r.more[i].1.clone()
+        let .Ok(j) = (try std.json.Value.parse(v)) else { return .None }
+        let t = j.as_str() ?? return .None
+        return .Some(r.str(t))
+    } }
+    .None
+}
+pub fn Rt.session_drop(mut r: Rt, key: str) { r.more.retain { p => p.0 != key }
+    r.live = true }
+pub fn Rt.session_set(mut r: Rt, key: str, v: S) {
+    let o = std.bytes.Bytes.new()
+    json_str(mut o, r.owned(v))
+    let text = o.into_str_lossy()
+    r.live = true
+    for i in 0..r.more.len() { if r.more[i].0 == key { r.more[i].1 = move text
+        return } }
+    r.more.push((key.clone(), move text))
+}
+pub fn Rt.cookie(mut r: Rt, name: S) -> Option<S> {
+    let raw = http.Cookie.get(r.cookie_header, r.owned(name))?
+    let un = ""
+    if (try std.enc.push_percent_decode_form(mut un, raw.replace("+", "%2B"))) is .Err(_) { return .None }
+    .Some(r.str(un))
+}
+/// `cookies.signed[:name]`: the value as text. A bad signature, or one past its time, reads as nil.
+pub fn Rt.cookie_signed(mut r: Rt, name: S) -> Option<S> {
+    let c = r.cookie(name)?
+    let parts = r.owned(c).split("--")
+    if parts.len() != 2 { return .None }
+    let .Ok(sum) = (try std.enc.hex_decode_vec(parts[1])) else { return .None }
+    if !std.crypto.ct_eq(sum, std.crypto.hmac_sha1(r.signed_key, parts[0])) { return .None }
+    let .Ok(text) = (try std.text.from_utf8(unb64(parts[0])?)) else { return .None }
+    let .Ok(env) = (try std.json.decode<Envelope>(text)) else { return .None }
+    if env._rails.pur != "cookie.${r.owned(name)}" { return .None }
+    if env._rails.exp is .Some(e) { let .Some(t) = read_time(e) else { return .None }
+        if t <= r.now { return .None } }
+    let .Ok(json) = (try std.text.from_utf8(unb64(env._rails.message)?)) else { return .None }
+    let .Ok(v) = (try std.json.Value.parse(json)) else { return .None }
+    let out = match v { .Str(s) => s.clone(), .Null => return .None, _ => std.json.encode(v) }
+    .Some(r.str(out))
+}
+/// Every flash message, copied to the end of `slots`; how many there are.
+pub fn Rt.flash_all(mut r: Rt) -> u64 {
+    if r.flash.len() > 0 { r.live = true }
+    r.flash_read = true
+    for i in 0..r.flash.len() {
+        let (k, v) = r.flash[i].clone()
+        let a = r.str(k)
+        let b = r.str(v)
+        r.slots.push((a, b))
+    }
+    r.flash.len()
 }

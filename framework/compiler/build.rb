@@ -9,12 +9,22 @@ module Bor
   # Writes the Blood package for an app.
   class Build
     ROOT = File.expand_path("..", __dir__)
+    attr_reader :skipped, :table
     def initialize(app) = @app = app
 
     def source
       c = Compiler.new(@app)
       table = nil
-      c.run { table = @app.routes.map { |r| r.controller == "rails/health" ? [r, nil] : [r, c.action(r)] } }
+      @skipped = {}
+      # A route that does not compile is left to the engine, with the reason kept for `bor check`.
+      begin
+        c.run { table = @app.routes.filter_map { |r| next if @skipped.key?(r); @trying = r; r.controller == "rails/health" ? [r, nil] : [r, c.action(r)] } }
+      rescue Unsupported => e
+        @skipped[@trying] = e
+        c = Compiler.new(@app)
+        retry
+      end
+      @table = table
       c.program(table)
     end
 
@@ -30,12 +40,13 @@ module Bor
     def program(table)
       models = (@models_used || {}).keys
       arrays([:obj, "x"])
+      arrays(:str)
       fields = ["rt: rt.Rt", "inner: std.bytes.Bytes"]
       fresh = ["rt: move r", "inner: std.bytes.Bytes.new()"]
       reset = ["cx.rt.reset()", "cx.inner.clear()"]
-      models.each { |m| fields << "r_#{Words.under(m)}: Vec<R_#{m}>"; fresh << "r_#{Words.under(m)}: []"; reset << "cx.r_#{Words.under(m)}.truncate(0)" }
+      models.each { |m| fields << "r_#{flat(m).underscore}: Vec<R_#{flat(m)}>"; fresh << "r_#{flat(m).underscore}: []"; reset << "cx.r_#{flat(m).underscore}.truncate(0)" }
       @arrays.each { |n, b| fields << "a_#{n}: Vec<Vec<#{b}>>"; fresh << "a_#{n}: []"; reset << "cx.a_#{n}.truncate(0)" }
-      @ivars.each { |(cls, n), t| next unless t; f = "iv_#{cls.gsub(/\W/, "")}_#{n.to_s.delete("@")}"; fields << "#{f}: #{blood(opt(t))}"; fresh << "#{f}: .None"; reset << "cx.#{f} = .None" }
+      @ivars.each { |(cls, n), t| next unless t; f = ivar_name(cls, n); fields << "#{f}: #{blood(opt(t))}"; fresh << "#{f}: .None"; reset << "cx.#{f} = .None" }
       out = ["/// Written by the compiler. Change the app, not this file.", "namespace app", "", "pub struct Cx { #{fields.join(", ")} }", ""]
       models.each { out.concat(struct(_1)) }
       @arrays.each { |n, b| out << "fn Vec_new_#{n}(mut a: Vec<Vec<#{b}>>, xs: [#{b}]) -> u32 { a.push(xs.to_vec())" << "(a.len() - 1).to_u32() }" }
@@ -76,6 +87,36 @@ module Bor
       std.enc.push_percent(mut o, t, .Component)
       cx.rt.str(o)
       }
+      fn form_part(mut cx: Cx, s: rt.S) -> rt.S {
+      let t = cx.rt.owned(s)
+      let o = ""
+      std.enc.push_percent(mut o, t, .Component)
+      cx.rt.str(o.replace("%20", "+"))
+      }
+      fn split_words(mut cx: Cx, s: rt.S, into: u32) {
+      let i = s.from()
+      let end = i + s.len()
+      while i < end {
+      while i < end && (cx.rt.text.byte(i) == ' ' || (cx.rt.text.byte(i) >= 9 && cx.rt.text.byte(i) <= 13) || cx.rt.text.byte(i) == 0) { i += 1 }
+      let from = i
+      while i < end && !(cx.rt.text.byte(i) == ' ' || (cx.rt.text.byte(i) >= 9 && cx.rt.text.byte(i) <= 13) || cx.rt.text.byte(i) == 0) { i += 1 }
+      if i > from { cx.a_rt_s[into.to_u64()].push(rt.S.at(from, i - from)) }
+      }
+      }
+      fn split_on(mut cx: Cx, s: rt.S, by: rt.S, into: u32) {
+      if by.len() == 1 && cx.rt.text.byte(by.from()) == ' ' { return split_words(mut cx, s, into) }
+      let i = s.from()
+      let end = i + s.len()
+      while i <= end && by.len() > 0 {
+      let k = cx.rt.find(s, by, i)
+      cx.a_rt_s[into.to_u64()].push(rt.S.at(i, k - i))
+      if k >= end { break }
+      i = k + by.len()
+      if i == end { break }
+      }
+      // Empty ones at the end are dropped, as in Ruby.
+      while cx.a_rt_s[into.to_u64()].len() > 0 && cx.a_rt_s[into.to_u64()][cx.a_rt_s[into.to_u64()].len() - 1].len() == 0 { let _ = try cx.a_rt_s[into.to_u64()].pop() }
+      }
       fn float_text(mut cx: Cx, f: f64) {
       let s = "$f"
       cx.rt.lit(s)
@@ -99,7 +140,10 @@ module Bor
       cx.rt.lit(page)
       }
       cx.rt.finish(conf)?
-      } catch { rt.Raise { .. } => cx.rt.failed_answer(conf) }
+      } catch { rt.Raise { .. } => {
+      cx.rt.undo_tx()
+      cx.rt.failed_answer(conf)
+      } }
       if conf.log { std.sys.Stdio.eprintln("${cx.rt.method} ${cx.rt.path} ${done.status} ${(std.sys.Clock.now() - cx.rt.started) / 1000}us") }
       done
       }
@@ -125,6 +169,7 @@ module Bor
       let db = rt.Sqlite.open(path)
       if db == 0 { return fatal("cannot open the database $path") }
       let r = rt.Rt.new(db)
+      if std.sys.Env.var("BOR_SIGNED_KEY") is .Some(k) { r.signed_key = std.enc.hex_decode_vec(k) ?? return fatal("BOR_SIGNED_KEY is not hex") }
       r.text.push_str(%BLOB%)
       r.keep = r.text.len()
       let conf = rt.Config { cookie_key: std.enc.hex_decode_vec(hex) ?? return fatal("BOR_COOKIE_KEY is not hex"), session_name: %SESSION%, https: %HTTPS%, defaults: %DEFAULTS%,
@@ -146,11 +191,10 @@ module Bor
   end
 end
 
+# build.rb APP OUT: run with the app's own bundle
 if $0 == __FILE__
-  begin
-    Bor::Build.new(Bor::App.new(ARGV[0])).write(ARGV[1])
-    puts "compiled"
-  rescue Bor::Unsupported => e
-    abort "#{e.at}: not supported yet: #{e.message}"
-  end
+  b = Bor::Build.new(Bor::App.new(ARGV[0]))
+  b.write(ARGV[1])
+  puts "compiled #{b.table.size} of #{b.table.size + b.skipped.size} routes"
+  b.skipped.group_by { |r, e| [e.message, e.at] }.sort_by { -_2.size }.first(Integer(ENV.fetch("TOP", 25))).each { |(m, at), rs| puts "#{rs.size.to_s.rjust(4)}  #{m}  (#{at}) e.g. #{rs[0][0]}" }
 end

@@ -1,0 +1,21 @@
+<% content_for :title, @article.title %>
+<article>
+  <h1><%= @article.title %></h1>
+  <p><%= status_badge(@article) %> <%= pluralize(@article.reading_minutes, "minute") %> to read<% if @article.published_at %>, published <%= @article.published_at.to_date.to_fs(:long) %><% end %></p>
+  <%= simple_format(@article.body) %>
+</article>
+
+<% if @article.written_by?(current_user) %>
+  <%= link_to "Edit", edit_article_path(@article) %>
+  <%= button_to "Publish", publish_article_path(@article) if @article.draft? %>
+  <%= button_to "Delete", @article, method: :delete, form: { data: { turbo_confirm: "Delete this article?" } } %>
+<% end %>
+
+<section id="comments">
+  <h2><%= pluralize(@comments.size, "comment") %></h2>
+  <%= render @comments %>
+  <% if @article.published? %>
+    <%= render "comments/form", article: @article, comment: @comment %>
+  <% end %>
+</section>
+<%= link_to "Back", articles_path %>

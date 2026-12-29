@@ -1,0 +1,6 @@
+<%= form_with(model: [ article, comment ]) do |form| %>
+  <% comment.errors.full_messages.each do |message| %><p class="error"><%= message %></p><% end %>
+  <p><%= form.label :author, "Name" %> <%= form.text_field :author, required: true %></p>
+  <p><%= form.label :body, "Comment" %> <%= form.textarea :body %></p>
+  <%= form.submit "Comment" %>
+<% end %>

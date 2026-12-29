@@ -1,0 +1,40 @@
+class Article < ApplicationRecord
+  PER_PAGE = 10
+
+  belongs_to :user
+  has_many :comments, dependent: :destroy
+
+  enum :status, %i[draft published archived], default: :draft
+
+  validates :title, presence: true, length: { maximum: 80 }
+  validates :body, presence: true, length: { minimum: 10 }
+
+  scope :recent, -> { order(created_at: :desc, id: :desc) }
+  scope :visible_to, ->(user) { user ? where("status = 1 OR user_id = ?", user.id) : published }
+
+  before_save :stamp_publication
+
+  def self.page(number)
+    offset((number - 1) * PER_PAGE).limit(PER_PAGE)
+  end
+
+  def reading_minutes
+    words = body.split.size
+    [ words / 200, 1 ].max
+  end
+
+  def summary = body.truncate(120)
+
+  def written_by?(someone)
+    someone.present? && user_id == someone.id
+  end
+
+  def publish!
+    update!(status: :published)
+  end
+
+  private
+    def stamp_publication
+      self.published_at ||= Time.current if published?
+    end
+end

@@ -18,12 +18,12 @@ module Bor
       return opt(b) if a == :nil
       return opt(a) if b == :nil
       return opt(join(bare(a), bare(b), at)) if opt?(a) || opt?(b)
-      return :str if [a, b].sort_by(&:to_s) == %i[safe str]
+      raise Unsupported.new("a text that is sometimes HTML and sometimes not", at) if [a, b].sort_by(&:to_s) == %i[safe str]
       raise Unsupported.new("a value that is sometimes #{show(a)} and sometimes #{show(b)}", at)
     end
     def show(t)
       case t
-      when Array then t[0] == :opt ? "#{show(t[1])} or nil" : t[0] == :arr ? "a list of #{show(t[1])}" : t[1].to_s
+      when Array then t[0] == :opt ? "#{show(t[1])} or nil" : t[0] == :arr ? "a list of #{show(t[1])}" : t[0] == :enum ? "#{t[1]}##{t[2]}" : t[1].to_s
       else { int: "Integer", str: "String", safe: "String", bool: "true/false", float: "Float", time: "Time", sym: "Symbol" }[t] || t.to_s end
     end
     def blood(t)
@@ -33,7 +33,8 @@ module Bor
       when :bool then "bool"
       when :str, :safe, :sym then "rt.S"
       when :nil then "Option<i64>"
-      when Array then t[0] == :opt ? "Option<#{blood(t[1])}>" : "u32"
+      when :date then "i64"
+      when Array then t[0] == :opt ? "Option<#{blood(t[1])}>" : t[0] == :enum ? "i64" : "u32"
       else "u32" end
     end
     def zero(t)
@@ -48,10 +49,11 @@ module Bor
 
   # One Blood function being written.
   class Fn
-    attr_accessor :key, :file, :cls, :me, :vars, :format, :lines, :json, :depth
+    # `cls` is the controller, whose instance variables a page shares; `mod` is where names are looked up; `kind` says what self is.
+    attr_accessor :key, :file, :cls, :me, :vars, :format, :lines, :json, :depth, :mod, :kind, :action, :block
     attr_reader :hoisted
-    def initialize(key, file:, cls: nil, me: nil, format: nil)
-      @key, @file, @cls, @me, @format = key, file, cls, me, format
+    def initialize(key, file:, cls: nil, me: nil, format: nil, mod: nil, kind: nil, action: nil)
+      @key, @file, @cls, @me, @format, @mod, @kind, @action = key, file, cls, me, format, mod, kind, action
       @lines, @vars, @hoisted, @depth = [], {}, {}, 0
     end
   end
@@ -139,7 +141,7 @@ module Bor
         return V.new(v.code, t) if blood(v.type) == blood(t)
       end
       return V.new(v.code, t) if [v.type, t].all? { %i[str safe].include?(_1) }
-      return V.new("#{v.code}.to_f64()", t) if v.type == :int && t == :float
+      return V.new("#{v.lit ? "#{v.lit}i64" : v.code}.to_f64()", t) if v.type == :int && t == :float
       nope("#{show(v.type)} where #{show(t)} is expected", node)
     end
 
@@ -151,6 +153,7 @@ module Bor
         emit "if true { fail cx.rt.nil_call(#{q(name.to_s)}) }"
         return V.new("0", :never)
       end
+      v = hold(v.code, v.type) if v.code.start_with?("(")
       t = tmp
       emit "let .Some(#{t}) = #{v.code} else { fail cx.rt.nil_call(#{q(name.to_s)}) }"
       V.new(t, v.type[1])
@@ -167,6 +170,12 @@ module Bor
     # Joins the pieces of a text into one.
     def settle(v)
       return v unless v.parts
+      if v.parts[0] == :list
+        t = v.type[1]
+        nope("a list of different kinds of thing") if t == :mixed
+        return hold("#{arrays(t)}_new([#{v.parts[1].map { coerce(settle(_1), t).code }.join(", ")}])", v.type).then { V.new(_1.code, _1.type, v.lit) }
+      end
+      return v if v.type == :range
       return V.new(text(v.parts.join), v.type, v.parts.join) if v.parts.all?(String)
       return v.parts[0] if v.parts.size == 1 && v.parts[0].type == v.type
       at = tmp
@@ -177,6 +186,8 @@ module Bor
     def add_text(p)
       return emit("cx.rt.add(#{text(p)})") if p.is_a?(String)
       return p.parts.each { add_text(_1) } if p.parts
+      p = to_text(p)
+      return add_text(p) if p.parts
       case p.type
       when :str, :safe, :sym then emit "cx.rt.add(#{p.code})"
       when :int then emit "cx.rt.add_int(#{p.code})"
@@ -237,11 +248,15 @@ module Bor
       })
     end
     def on_array_node(n)
+      nope("a splat in a list", n) if n.elements.any?(Prism::SplatNode)
       vs = n.elements.map { settle(expr(_1)) }
-      return V.new(nil, [:arr, :nil], []) if vs.empty?
-      t = vs.map(&:type).reduce { |a, b| join(a, b) }
-      pool = arrays(t)
-      V.new(hold("#{pool}_new([#{vs.map { coerce(_1, t).code }.join(", ")}])", [:arr, t]).code.sub(/\A/, ""), [:arr, t], vs.all?(&:lit) ? vs.map(&:lit) : nil)
+      list_of(vs, vs.all? { !_1.lit.nil? } ? vs.map(&:lit) : nil)
+    end
+    def on_range_node(n)
+      a, b = need(expr(n.left), :to_int), need(expr(n.right), :to_int)
+      nope("this range", n) unless a.type == :int && b.type == :int
+      b = binary(b, :-, from_ruby(1), n) if n.exclude_end?
+      V.new(nil, :range, nil, [a, b])
     end
     # Options: names the source spells out, values of any kind.
     def on_keyword_hash_node(n) = V.new(nil, :options, n.elements.to_h { |a| nope("** here", a) unless a.is_a?(Prism::AssocNode) && a.key.is_a?(Prism::SymbolNode) || a.key.is_a?(Prism::StringNode); [a.key.unescaped.to_sym, expr(a.value)] })
@@ -285,8 +300,9 @@ module Bor
     def ivar(name)
       c = @fn.cls
       @ivars[[c, name]] = @types[[:ivar, c, name]]
-      "cx.iv_#{c.gsub(/\W/, "")}_#{name.to_s.delete("@")}"
+      "cx.#{ivar_name(c, name)}"
     end
+    def ivar_name(c, name) = "iv_#{c.to_s.gsub("::", "_")}_#{name.to_s.delete("@")}"
     def on_instance_variable_read_node(n)
       t = @types[[:ivar, @fn.cls, n.name]] or return NIL
       V.new(ivar(n.name), opt(t))
@@ -328,6 +344,7 @@ module Bor
       b, y = lines { v = body(no); used ? settle(v) : v }
       @fn.depth -= 1
       if used
+        x, y = blend(x, y)
         t = join(x.type, y.type)
         if t == :nil || t == :never then used = false else
           r = tmp
@@ -343,6 +360,13 @@ module Bor
       used ? V.new(r, t) : x.type == :never && y.type == :never ? V.new("0", :never) : NIL
     end
 
+    # HTML on one side and a plain word of the source on the other: the word is made HTML too.
+    def blend(a, b)
+      return [blend(b, a)[1], blend(b, a)[0]] if bare(b.type) == :safe && a.type == :str && a.lit
+      return [a, b] unless bare(a.type) == :safe && b.type == :str && b.lit.is_a?(String)
+      h = ERB::Util.html_escape(b.lit).to_s
+      [a, V.new(text(h), :safe, h)]
+    end
     def on_and_node(n) = both(n, true)
     def on_or_node(n) = both(n, false)
     # `a || b` gives one of them, and looks at b only when it must.
@@ -351,6 +375,7 @@ module Bor
       @fn.depth += 1
       code, b = lines { settle(expr(n.right)) }
       @fn.depth -= 1
+      a, b = blend(a, b)
       ta = !stop_on_false && opt?(a.type) && a.type[1] != :bool ? a.type[1] : a.type
       return b if a.type == :nil && !stop_on_false && code.empty?
       t = join(a.type == :nil ? nil : ta, b.type)
@@ -404,42 +429,88 @@ module Bor
     NEEDS = "rt.Sqlite, std.sys.Random, std.sys.Clock"
     def ret(key) = (t = @types[[:ret, key]]; t.nil? || t == :never ? :nil : t)
 
-    # A method the app wrote.
-    def call_def(owner, me, d, args, node)
-      ps = d.parameters
-      nope("this kind of parameter", d) if ps && (ps.rest || ps.keywords.any? || ps.optionals.any? || ps.block || ps.posts.any?)
-      names = (ps&.requireds || []).map(&:name)
+    # A method the app wrote. Compiled once for each set of argument types; what is left out gets its default inside.
+    def call_def(d, me, args, node, kind:, mod:, cls: @fn.cls, named: {})
+      ps = d.node.parameters
+      nope("a method with these parameters (#{ps.slice})", node) if ps && (ps.rest || ps.keyword_rest || ps.block || ps.posts.any?)
+      req = (ps&.requireds || []).map(&:name)
+      opt = ps&.optionals || []
+      keys = ps&.keywords || []
       vals = args.map { settle(_1) }
-      raise Unsupported.new("wrong number of arguments (given #{vals.size}, expected #{names.size})") if vals.size != names.size
-      types = names.zip(vals.map(&:type)).to_h
+      nope("wrong number of arguments for #{d.node.name} (given #{vals.size}, expected #{req.size})", node) if vals.size < req.size || vals.size > req.size + opt.size
+      given = (req + opt.map(&:name)).zip(vals).to_h.compact
+      keys.each { |k| given[k.name] = settle(named.fetch(k.name)) if named.key?(k.name) }
+      (keys.grep(Prism::RequiredKeywordParameterNode).map(&:name) - given.keys).each { nope("missing keyword #{_1}", node) }
+      types = given.transform_values(&:type)
       types = { self: me.type }.merge(types) if me
-      key = [owner, d.name, types]
-      nm = "m_#{owner.gsub(/\W/, "_")}_#{d.name.to_s.gsub("?", "_q").gsub("!", "_x").gsub("=", "_set")}_#{fn_id(key)}"
-      klass, = app.find_def(owner, d.name)
-      function(key, nm, args: types, file: klass.file, cls: owner, me: me && V.new("me", me.type)) { body(d.body) }
-      code = "#{nm}(#{["mut cx", *(me ? [me.code] : []), *vals.map(&:code)].join(", ")})?"
+      where = @fn
+      key = [:def, d.file, d.node.location.start_line, kind == :model ? nil : cls, where.action, kind == :view ? where.format : nil, types]
+      nm = "m_#{File.basename(d.file, ".rb").gsub(/\W+/, "_")}_#{d.node.name.to_s.gsub("?", "_q").gsub("!", "_x").gsub("=", "_set")}_#{fn_id(key)}"
+      function(key, nm, args: types, file: d.file, cls:, mod:, kind:, action: where.action, format: kind == :view || kind == :controller ? where.format : nil, me: me && V.new("me", me.type)) do
+        (opt + keys.grep(Prism::OptionalKeywordParameterNode)).each { |o| next if types.key?(o.name); v = settle(expr(o.value)); x = var(o.name, v.type); emit "#{x.code} = #{coerce(v, x.type).code}" }
+        inner = d.node.body
+        inner.is_a?(Prism::BeginNode) ? nope("rescue in a method", inner) : body(inner)
+      end
+      code = "#{nm}(#{["mut cx", *(me ? [me.code] : []), *given.values.map(&:code)].join(", ")})?"
       t = ret(key)
       if t == :nil then emit "let _ = #{code}"; return NIL end
       hold(code, t)
+    end
+    # Positional arguments and the named ones, as values.
+    def arguments(args)
+      nope("a splat argument", args.grep(Prism::SplatNode)[0]) if args.any?(Prism::SplatNode)
+      return [args.map { expr(_1) }, {}] unless args.last.is_a?(Prism::KeywordHashNode)
+      [args[0..-2].map { expr(_1) }, expr(args.last).lit]
     end
     def fn_id(key) = (@ids ||= {})[key] ||= @ids.size
 
     def on_call_node(n, used: true)
       args = n.arguments&.arguments || []
       return safe_call(n, used) if n.safe_navigation?
-      if n.receiver.nil?
+      if n.receiver.nil? || n.receiver.is_a?(Prism::SelfNode)
         r = free_call(n, args, used) and return r
         nope "`#{n.name}`", n
-      end
-      if n.receiver.is_a?(Prism::ConstantReadNode)
-        r = const_call(n.receiver.name.to_s, n, args) and return r
-        nope "`#{n.receiver.name}.#{n.name}`", n
       end
       return V.new("!(#{truth(expr(n.receiver))})", :bool) if n.name == :!
       me = expr(n.receiver)
       return nil_query(me) if n.name == :nil?
       typed_call(me, n, args, used) or nope("`#{n.name}` on #{show(me.type)}", n)
     end
+
+    # ---------- constants: the app has run once, so their values are known ----------
+
+    def on_constant_read_node(n) = constant(@app.const(n.name.to_s, @fn.mod), n)
+    def on_constant_path_node(n) = constant(@app.const(n.slice.delete_prefix("::"), n.slice.start_with?("::") ? nil : @fn.mod), n)
+    def constant(x, n)
+      return V.new(nil, [:class, x]) if x.is_a?(Module)
+      nope("the constant #{n.slice}", n) if x.nil?
+      from_ruby(x) || nope("the constant #{n.slice} (#{x.class})", n)
+    end
+    # A Ruby object the build knows, as a value of the program.
+    def from_ruby(x)
+      case x
+      when nil then NIL
+      when true, false then V.new(x.to_s, :bool, x)
+      when Integer then V.new(x.negative? ? "(0 - #{-x})" : x.to_s, :int, x)
+      when Float then V.new(x.to_s, :float, x)
+      when ActiveSupport::SafeBuffer then V.new(text(x.to_str), :safe, x.to_str)
+      when String then V.new(text(x), :str, x)
+      when Symbol then V.new(text(x), :sym, x)
+      when ActiveSupport::Duration then V.new((x.to_f * 1_000_000).round.to_s, :span, x)
+      when Range then x.begin.is_a?(Integer) && x.end.is_a?(Integer) ? V.new(nil, :range, nil, [from_ruby(x.begin), from_ruby(x.exclude_end? ? x.end - 1 : x.end)]) : nil
+      when Hash then vs = x.transform_values { from_ruby(_1) }; vs.values.all? ? V.new(nil, :options, vs) : nil
+      when Array
+        vs = x.map { from_ruby(_1) }
+        vs.all? ? list_of(vs, x) : nil
+      end
+    end
+    def list_of(vs, lit = nil)
+      return V.new(nil, [:arr, :nil], []) if vs.empty?
+      t = begin; vs.map(&:type).reduce { |a, b| join(a, b) }; rescue Unsupported; :mixed; end
+      # Not written out unless somebody needs it as a value.
+      V.new(nil, [:arr, t], lit, [:list, vs])
+    end
+
     def nil_query(me) = V.new(opt?(me.type) ? "!(#{me.code}.is_some())" : (me.type == :nil).to_s, :bool)
     def safe_call(n, used)
       me = settle(expr(n.receiver))
@@ -464,11 +535,32 @@ module Bor
         b = blank(settle(me))
         return V.new(n.name == :blank? ? b : "!(#{b})", :bool)
       end
-      me = need(me, n.name) unless n.name == :to_s && opt?(me.type)
+      # What nil itself answers to.
+      if opt?(me.type) || me.type == :nil
+        case n.name
+        when :to_s then me = V.new(nil, :str, nil, [me]); return args.empty? ? me : nil
+        when :to_i then return from_ruby(0) if me.type == :nil; return V.new("(#{me.type[1] == :str ? "cx.rt.cast_int_opt(#{me.code})" : me.code} ?? 0)", :int) if %i[str int].include?(me.type[1])
+        when :presence then v = settle(me); return hold("(if #{blank(v)} { .None } else { #{v.code} })", v.type) unless v.type == :nil
+        end
+      end
+      return presence(me) if n.name == :presence
+      me = need(me, n.name)
       kind = me.type.is_a?(Array) ? me.type[0] : me.type
-      m = :"#{kind}_call"
+      m = kind == :safe ? :str_call : :"#{kind}_call"
       respond_to?(m, true) ? send(m, me, n, args, used) : nil
     end
+
+    def presence(me)
+      me = settle(me)
+      hold("(if #{blank(me)} { Option<#{blood(me.type)}>.None } else { .Some(#{me.code}) })", opt(me.type))
+    end
+    # Kinds of value that are kept as numbers but read as text.
+    def to_text(v)
+      return v unless v.type.is_a?(Array) && v.type[0] == :enum
+      e = @app.enum(v.type[1], v.type[2])
+      hold("(match #{v.code} { #{e.map { |k, i| "#{i} => #{text(k)}" }.join(", ")}, _ => #{text("")} })", :str)
+    end
+    def enum_call(me, n, args, used) = typed_call(to_text(me), n, args, used)
 
     def blank(v)
       case v.type
@@ -485,6 +577,7 @@ module Bor
     def binary(a, op, b, n)
       a, b = settle(a), settle(b)
       return equal(a, b, op == :!=) if %i[== !=].include?(op)
+      a, b = to_text(a), to_text(b)
       a, b = need(a, op), need(b, :coerce)
       case [a.type, b.type]
       when %i[int int]
@@ -492,17 +585,21 @@ module Bor
         when :+, :-, :* then hold("cx.rt.#{{ :+ => :iadd, :- => :isub, :* => :imul }[op]}(#{a.code}, #{b.code})?", :int)
         when :/, :%
           nope("division by a value that may be zero", n) unless b.lit && b.lit > 0
-          V.new(op == :/ ? "std.num.div_floor(#{a.code}, #{b.code})" : "std.num.rem_euclid(#{a.code}, #{b.code})", :int)
+          V.new(op == :/ ? "rt.floor_div(#{a.code}, #{b.code})" : "rt.modulo(#{a.code}, #{b.code})", :int)
         else V.new("(#{a.code} #{op} #{b.code})", :bool) end
       when %i[float float], %i[int float], %i[float int]
         x, y = coerce(a, :float).code, coerce(b, :float).code
         V.new("(#{x} #{op} #{y})", %i[+ - * / %].include?(op) ? :float : :bool)
+      when %i[time span] then V.new("(#{a.code} #{op} #{b.code})", :time)
       when %i[time time] then %i[< > <= >=].include?(op) ? V.new("(#{a.code} #{op} #{b.code})", :bool) : nil
       when %i[str str], %i[safe safe], %i[str safe]
         op == :+ ? V.new(nil, a.type == b.type ? a.type : :str, nil, [a, b]) : nil
       end || nope("`#{op}` between #{show(a.type)} and #{show(b.type)}", n)
     end
     def equal(a, b, no)
+      a = V.new("(match #{a.code} { .Some(x) => .Some(#{enum_value("x", a.type[1])}), .None => .None })", [:opt, :str]) if opt?(a.type) && a.type[1].is_a?(Array) && a.type[1][0] == :enum
+      a, b = to_text(a), to_text(b)
+      a, b = [a, b].map { |v| v.type == :sym ? V.new(v.code, :never_sym) : v } if [a.type, b.type].map { bare(_1) }.sort_by(&:to_s) == %i[str sym]
       c = if a.type == :nil || b.type == :nil then nil_query(a.type == :nil ? b : a).code
           elsif bare(a.type) != bare(b.type) && ![a.type, b.type].map { bare(_1) }.all? { %i[str safe].include?(_1) } then "false"
           elsif !opt?(a.type) && !opt?(b.type) then same(a.code, b.code, a.type)
@@ -512,44 +609,178 @@ module Bor
           end
       V.new(no ? "!(#{c})" : c, :bool)
     end
-    def same(a, b, t) = %i[str safe sym].include?(t) ? "cx.rt.same(#{a}, #{b})" : t.is_a?(Array) && t[0] == :obj ? "(#{a} == #{b} || same_#{t[1]}(cx, #{a}, #{b}))" : "(#{a} == #{b})"
+    def enum_value(x, t) = "(match #{x} { #{@app.enum(t[1], t[2]).map { |k, i| "#{i} => #{text(k)}" }.join(", ")}, _ => #{text("")} })"
+    def same(a, b, t) = %i[str safe sym].include?(t) ? "cx.rt.same(#{a}, #{b})" : t.is_a?(Array) && t[0] == :obj ? "(#{a} == #{b} || (#{pool(t[1])}[#{a}.to_u64()].c_id == #{pool(t[1])}[#{b}.to_u64()].c_id && #{pool(t[1])}[#{a}.to_u64()].c_id.is_some()))" : "(#{a} == #{b})"
 
     # ---------- built-in types ----------
 
     def str_call(me, n, args, _used)
+      arg = ->(i) { need(expr(args[i]), n.name) }
       case n.name
-      when :to_s, :html_safe then V.new(me.code, n.name == :to_s ? me.type : :safe, me.lit, me.parts)
-      when :to_sym then V.new(me.code, :sym)
-      when :length, :size then V.new("cx.rt.chars(#{settle(me).code})", :int)
-      when :empty? then V.new("(#{settle(me).code}.len() == 0)", :bool)
-      when :to_i then V.new("(cx.rt.cast_int(#{settle(me).code}) ?? 0)", :int)
+      when :to_s, :to_str then return V.new(me.code, me.type, me.lit, me.parts)
+      when :html_safe then return V.new(me.code, :safe, me.lit, me.parts)
+      when :to_sym then return V.new(settle(me).code, :sym, me.lit&.to_sym)
+      end
+      me = settle(me)
+      case n.name
+      when :length, :size then V.new("cx.rt.chars(#{me.code})", :int)
+      when :empty? then V.new("(#{me.code}.len() == 0)", :bool)
+      when :to_i then V.new("(cx.rt.cast_int(#{me.code}) ?? 0)", :int)
+      when :to_f then V.new("(cx.rt.cast_float(#{me.code}) ?? 0.0)", :float)
+      when :strip then hold("cx.rt.strip(#{me.code})", :str)
+      when :downcase, :upcase, :capitalize then hold("cx.rt.#{n.name}(#{me.code})?", :str)
+      when :humanize then hold("cx.rt.humanize(#{me.code})?", :str)
+      when :truncate
+        nope("truncate with options", n) if args.size > 1
+        hold("cx.rt.truncate(#{me.code}, #{arg[0].code})", :str)
+      when :start_with?, :end_with?, :include?
+        nope("more than one argument", n) if args.size > 1
+        V.new("cx.rt.#{n.name.to_s.chomp("?")}(#{me.code}, #{arg[0].code})", :bool)
+      when :split
+        list = hold("#{arrays(:str)}_new([])", [:arr, :str])
+        emit args.empty? ? "split_words(mut cx, #{me.code}, #{list.code})" : "split_on(mut cx, #{me.code}, #{arg[0].code}, #{list.code})"
+        list
       end
     end
-    def safe_call_type = nil
     alias sym_call str_call
-    def int_call(me, n, _args, _used)
+    def int_call(me, n, args, _used)
       case n.name
       when :to_s then V.new(nil, :str, nil, [me])
-      when :to_i then me
+      when :to_i, :to_int then me
+      when :to_f then V.new("#{me.lit ? "#{me.lit}i64" : me.code}.to_f64()", :float)
       when :zero? then V.new("(#{me.code} == 0)", :bool)
       when :positive? then V.new("(#{me.code} > 0)", :bool)
       when :negative? then V.new("(#{me.code} < 0)", :bool)
       when :even? then V.new("(#{me.code} % 2 == 0)", :bool)
       when :odd? then V.new("(#{me.code} % 2 != 0)", :bool)
+      when :clamp then a, b = args.map { need(expr(_1), :clamp) }; V.new("std.num.clamp(#{me.code}, #{a.code}, #{b.code})", :int)
+      when :day, :days, :hour, :hours, :minute, :minutes, :second, :seconds, :week, :weeks
+        k = { "day" => 86_400, "hour" => 3600, "minute" => 60, "second" => 1, "week" => 604_800 }[n.name.to_s.chomp("s")]
+        V.new("(#{me.code} * #{k * 1_000_000})", :span)
+      end
+    end
+    def span_call(me, n, _args, _used)
+      case n.name
+      when :ago then V.new("(cx.rt.now - #{me.code})", :time)
+      when :from_now then V.new("(cx.rt.now + #{me.code})", :time)
+      end
+    end
+    def float_call(me, n, args, _used)
+      case n.name
+      when :ceil, :floor, :round then args.empty? ? V.new("std.f64.#{n.name}(#{me.code}).to_i64()", :int) : nil
+      when :to_i then V.new("#{me.code}.to_i64()", :int)
+      when :to_f then me
+      end
+    end
+    def time_call(me, n, args, _used)
+      case n.name
+      when :strftime
+        f = expr(args[0]).lit or nope("strftime with a computed format", n)
+        clock(me, f, n)
+      when :iso8601 then args.empty? ? clock(me, "%Y-%m-%dT%H:%M:%SZ", n) : nil
+      when :to_fs then clock(me, { short: "%d %b %H:%M", long: "%B %d, %Y %H:%M", db: "%Y-%m-%d %H:%M:%S" }[expr(args[0]).lit&.to_sym] || nope("to_fs(#{args[0].slice})", n), n)
+      when :to_date then V.new("rt.floor_div(#{me.code}, 86_400_000_000)", :date)
+      when :year, :month, :day, :hour then V.new("rt.civil(#{me.code}).#{{ year: "y", month: "m", day: "d", hour: "h" }[n.name]}", :int)
+      when :past? then V.new("(#{me.code} < cx.rt.now)", :bool)
+      when :future? then V.new("(#{me.code} > cx.rt.now)", :bool)
+      when :utc, :in_time_zone then args.empty? ? me : nil
+      when :to_s then hold("cx.rt.time_str(#{me.code})", :str)
+      end
+    end
+    def date_call(me, n, args, _used)
+      at = V.new("(#{me.code} * 86_400_000_000)", :time)
+      case n.name
+      when :strftime then clock(at, expr(args[0]).lit || nope("strftime with a computed format", n), n)
+      when :to_fs then clock(at, { short: "%d %b", long: "%B %d, %Y", db: "%Y-%m-%d" }[expr(args[0]).lit&.to_sym] || nope("to_fs(#{args[0].slice})", n), n)
+      when :iso8601, :to_s then clock(at, "%Y-%m-%d", n)
+      when :year, :month, :day then time_call(at, n, args, true)
+      end
+    end
+    # Known formats are written out; there is nothing to read while serving.
+    def clock(t, f, n)
+      t = hold(t.code, :time)
+      c = tmp
+      emit "let #{c} = rt.civil(#{t.code})"
+      ps = []
+      f.scan(/%(-?)([a-zA-Z%])|([^%]+)/) do |flat, k, plain|
+        next ps << plain if plain
+        num = { "Y" => ["y", 4], "m" => ["m", 2], "d" => ["d", 2], "H" => ["h", 2], "M" => ["i", 2], "S" => ["s", 2], "L" => ["us / 1000", 3] }[k]
+        ps << if num then hold("cx.rt.digits_str(#{c}.#{num[0]}, #{flat == "-" ? 1 : num[1]})", :str)
+              elsif k == "e" then hold("cx.rt.digits_str(#{c}.d, 1)", :str)
+              elsif "BbAa".include?(k) then hold("cx.rt.name_of_#{"Bb".include?(k) ? "month" : "day"}(#{t.code}, #{k == k.upcase})", :str)
+              elsif k == "%" then "%"
+              elsif k == "Z" then "UTC"
+              else nope("strftime %#{k}", n) end
+      end
+      V.new(nil, :str, nil, ps.chunk_while { |a, b| a.is_a?(String) && b.is_a?(String) }.flat_map { |x| x[0].is_a?(String) ? [x.join] : x })
+    end
+    def range_call(me, n, args, used)
+      a, b = me.parts
+      case n.name
+      when :each, :map, :to_a
+        list = hold("#{arrays(:int)}_new([])", [:arr, :int])
+        emit "for i in #{a.code}..=#{b.code} { #{slot(arrays(:int), list)}.push(i) }"
+        n.name == :to_a ? list : arr_call(list, n, args, used)
+      when :include?, :cover? then x = need(expr(args[0]), n.name); V.new("(#{x.code} >= #{a.code} && #{x.code} <= #{b.code})", :bool)
+      end
+    end
+    # A hash of the source, asked by a key: the answers are known, so it is a list of comparisons.
+    def options_call(me, n, args, _used)
+      case n.name
+      when :[], :fetch
+        k = settle(expr(args[0]))
+        return me.lit[k.lit] || NIL if k.lit && me.lit.key?(k.lit)
+        k = to_text(need(k, :[])) # nil finds nothing, but asks for nothing either
+        t = me.lit.values.map(&:type).reduce { |a, b| join(a, b) } or return NIL
+        r = tmp
+        emit "let #{r}: #{blood(opt(t))} = .None"
+        me.lit.each { |key, v| emit "#{"else " if key != me.lit.keys.first}if #{k.type == :int ? "#{k.code} == #{key}" : "cx.rt.same(#{k.code}, #{text(key)})"} { #{r} = #{coerce(settle(v), opt(t)).code} }" }
+        emit "else { fail cx.rt.raise(.Error, \"key not found\") }" if n.name == :fetch && args.size == 1
+        V.new(r, opt(t))
       end
     end
     def bool_call(me, n, _args, _used) = n.name == :to_s ? V.new(nil, :str, nil, [me]) : nil
 
     def arr_call(me, n, args, used)
+      return me.lit&.include?(expr(args[0]).lit) ? from_ruby(true) : in_list(me, expr(args[0])) if n.name == :include? && me.parts
+      sure = me.parts && me.parts[1].any?
+      me = settle(me)
+      return NIL if me.type[1] == :nil
       t = me.type[1]
       pool = arrays(t)
       me = hold(me.code, me.type) unless me.code.match?(/\A\w+\z/)
       len = "#{slot(pool, me)}.len()"
+      return rows_block(pool, me, t, n, used) if n.block && %i[select filter reject any? all? none? find detect count sum].include?(n.name)
       case n.name
       when :length, :size, :count then args.empty? && !n.block ? V.new("#{len}.to_i64()", :int) : nil
       when :empty?, :none? then V.new("(#{len} == 0)", :bool)
       when :any? then n.block ? nil : V.new("(#{len} > 0)", :bool)
       when :first then V.new("(if #{len} > 0 { Option.Some(#{slot(pool, me)}[0]) } else { .None })", opt(t))
+      when :last then V.new("(if #{len} > 0 { Option.Some(#{slot(pool, me)}[#{len} - 1]) } else { .None })", opt(t))
+      when :max, :min
+        nope("#{n.name} of #{show(t)}", n) unless %i[int float time].include?(t)
+        i, r = tmp, tmp
+        emit "let #{r}: #{blood(opt(t))} = .None"
+        emit "for #{i} in 0..#{len} { let x = #{slot(pool, me)}[#{i}]"
+        emit "if #{r} is .Some(m) { if x #{n.name == :max ? ">" : "<"} m { #{r} = .Some(x) } } else { #{r} = .Some(x) } }"
+        sure ? V.new("(#{r} ?? #{zero(t)})", t) : V.new(r, opt(t))
+      when :join
+        sep = args[0] ? settle(expr(args[0])) : from_ruby("")
+        at, i = tmp, tmp
+        emit "let #{at} = cx.rt.begin()"
+        emit "for #{i} in 0..#{len} { if #{i} > 0 { cx.rt.add(#{sep.code}) }"
+        emit "let x = #{slot(pool, me)}[#{i}]"
+        add_text(V.new("x", t))
+        emit "}"
+        hold("cx.rt.done(#{at})", :str)
+      when :include?
+        x = settle(expr(args[0]))
+        i, r = tmp, tmp
+        emit "let #{r} = false"
+        emit "for #{i} in 0..#{len} { let x = #{slot(pool, me)}[#{i}]"
+        emit "if #{equal(V.new("x", t), x, false).code} { #{r} = true } }"
+        V.new(r, :bool)
+      when :to_a then me
       when :<<, :push then v = coerce(settle(expr(args[0])), t, n); emit "#{slot(pool, me)}.push(#{v.code})"; me
       when :each then each(pool, me, t, n.block); me
       when :map
@@ -561,18 +792,62 @@ module Bor
       end
     end
 
+    def in_list(list, x)
+      x = settle(x)
+      V.new("(#{list.parts[1].map { equal(settle(_1), x, false).code }.join(" || ")})", :bool)
+    end
+    # Methods that ask a block about each element.
+    def rows_block(pool, me, t, n, _used)
+      name = n.name
+      r = tmp
+      case name
+      when :any?, :none?, :all? then emit "let #{r} = #{name != :any?}"
+      when :count then emit "let #{r}: i64 = 0"
+      when :find, :detect then emit "let #{r}: #{blood(opt(t))} = .None"
+      when :select, :filter, :reject then emit "let #{r} = #{pool}_new([])"
+      when :sum
+        out = nil
+        code, = lines { each(pool, me, t, n.block) { |v| out = need(v, :+); emit "#{r} = #{out.type == :int ? "cx.rt.iadd(#{r}, #{out.code})?" : "#{r} + #{out.code}"}" } }
+        emit "let #{r}: #{blood(out.type)} = #{zero(out.type)}"
+        @fn.lines.concat(code)
+        return V.new(r, out.type)
+      end
+      each(pool, me, t, n.block) do |v, x|
+        c = truth(settle(v))
+        case name
+        when :any? then emit "if #{c} { #{r} = true\nbreak }"
+        when :none? then emit "if #{c} { #{r} = false\nbreak }"
+        when :all? then emit "if !(#{c}) { #{r} = false\nbreak }"
+        when :count then emit "if #{c} { #{r} += 1 }"
+        when :find, :detect then emit "if #{c} { #{r} = .Some(#{x})\nbreak }"
+        when :select, :filter then emit "if #{c} { #{pool}[#{r}.to_u64()].push(#{x}) }"
+        when :reject then emit "if !(#{c}) { #{pool}[#{r}.to_u64()].push(#{x}) }"
+        end
+      end
+      V.new(r, { any?: :bool, none?: :bool, all?: :bool, count: :int }[name] || (%i[find detect].include?(name) ? opt(t) : [:arr, t]))
+    end
+
     # Blocks are written out where they are called: no closure, no call.
     def each(pool, me, t, block)
-      name = block.parameters&.parameters&.requireds&.first&.name
+      name = block.is_a?(Prism::BlockArgumentNode) ? nil : block.parameters.is_a?(Prism::NumberedParametersNode) ? :_1 : block.parameters&.parameters&.requireds&.first&.name
+      always = block.is_a?(Prism::BlockArgumentNode)
       i, x = tmp, tmp
-      inner, = lines { scope(name ? { name => V.new(x, t) } : {}) { @fn.depth += 1; v = body(block.body); yield v if block_given?; @fn.depth -= 1 } }
+      inner, = lines { scope(name ? { name => V.new(x, t) } : {}) { @fn.depth += 1; v = block.is_a?(Prism::BlockArgumentNode) ? sent(block, V.new(x, t)) : body(block.body); yield v, x if block_given?; @fn.depth -= 1 } }
       emit "let #{i}: u64 = 0"
       emit "while #{i} < #{slot(pool, me)}.len() {"
-      emit "let #{x} = #{slot(pool, me)}[#{i}]" if name
+      emit "let #{x} = #{slot(pool, me)}[#{i}]" if name || always
       emit "#{i} += 1"
       @fn.lines.concat(inner)
       emit "}"
     end
+    # map(&:title)
+    def sent(block, x)
+      s = block.expression
+      nope("&#{s&.slice} as a block", block) unless s.is_a?(Prism::SymbolNode)
+      call = Prism.parse("x.#{s.unescaped}").value.statements.body[0]
+      typed_call(x, call, [], true) || nope("`#{s.unescaped}` on #{show(x.type)}", block)
+    end
+    def on_next_node(n) = nope("next in a block", n)
     # Names a block brings are its own.
     def scope(names)
       old = names.keys.to_h { [_1, @fn.vars[_1]] }

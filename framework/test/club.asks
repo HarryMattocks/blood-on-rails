@@ -1,0 +1,25 @@
+import os
+CK=open(os.path.expanduser("~/.local/share/bor/fw/club.cookie")).read().strip()
+get=lambda p,**h:(lambda c:c.ask("GET",p,h={k.replace("_","-"):v for k,v in h.items()}))
+def sweep(tag):
+    for p in ["/","/articles","/articles?page=2","/articles?page=3","/articles?page=99","/articles?page=x","/articles?q=1","/articles?q=%26+%3C","/articles?q=zzz","/articles?q=","/articles/1","/articles/2","/articles/3","/articles/4","/articles/7","/articles/8","/articles/8?x=1","/articles/9999","/articles/new","/articles/2/edit","/articles/1/edit","/session/new","/session/new?email_address=a%22b","/passwords/new","/articles/6"]: go(tag+" "+p,get(p))
+def form(c,page,action,extra): 
+    c.ask("GET",page); d=dict(extra); d["authenticity_token"]=c.token(action); return c.ask("POST",action,d)
+sweep("out")
+go("comment",lambda c:form(c,"/articles/2","/articles/2/comments",{"comment[author]":"  Zoë ","comment[body]":"Lovely <i>piece</i>\n\nreally"})); sweep("after comment")
+go("bad comment",lambda c:form(c,"/articles/2","/articles/2/comments",{"comment[author]":" ","comment[body]":""}))
+go("long comment",lambda c:form(c,"/articles/2","/articles/2/comments",{"comment[author]":"A","comment[body]":"x"*501}))
+go("comment, no hash",lambda c:form(c,"/articles/2","/articles/2/comments",{"nope":"1"})); go("comment on draft",lambda c:form(c,"/articles/2","/articles/3/comments",{"comment[author]":"A","comment[body]":"x"}))
+go("needs login",lambda c:form(c,"/articles/2","/articles",{"article[title]":"A"})); go("bounced",get("/session/new"))
+for c in(A,B): c.jar={"session_id":CK}
+sweep("in")
+new={"article[title]":"A \"fine\" title","article[body]":"Body text that is long enough.\n\nAnd more & more.","article[featured]":"1"}
+go("create",lambda c:form(c,"/articles/new","/articles",new)); go("made",get("/articles/48")); go("shown once",get("/articles/48"))
+go("invalid",lambda c:form(c,"/articles/new","/articles",{"article[title]":"","article[body]":"short"})); go("too long",lambda c:form(c,"/articles/new","/articles",{"article[title]":"y"*81,"article[body]":"long enough text"}))
+go("no article",lambda c:form(c,"/articles/new","/articles",{"x":"1"}))
+def m(meth,i,page,extra={}): return lambda c:form(c,page,f"/articles/{i}",dict(extra,_method=meth))
+go("update",m("patch",48,"/articles/48/edit",{"article[title]":"Changed"})); go("update bad",m("patch",48,"/articles/48/edit",{"article[title]":""})); go("not mine",m("patch",2,"/articles/48/edit",{"article[title]":"x"}))
+go("publish",lambda c:form(c,"/articles/48","/articles/48/publish",{})); go("published",get("/articles/48")); go("home",get("/"))
+go("remove comment",lambda c:form(c,"/articles/3","/articles/3/comments/1",{"_method":"delete"}))
+sweep("in again")
+go("delete",m("delete",3,"/articles/3")); go("deleted",get("/articles/3")); go("list",get("/articles")); go("delete theirs",m("delete",2,"/articles/48"))
