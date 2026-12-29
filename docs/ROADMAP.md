@@ -20,13 +20,13 @@ Two measures, kept apart:
 
 1. An app's own middleware: compile what is simple, prove the rest does nothing for a request. Until then no page of such an app is compiled, and most large apps are such an app
 2. `config.hosts`, content security and permissions policies
-3. `rescue` and `rescue_from`
+3. `rescue => error`, `ensure`, and `rescue_from` on actions that write
 4. Optional parts, patterns and fixed values in routes; engines
 5. `rate_limit`, `Rails.cache` and fragment caches
 6. Translations and time zones
 7. Polymorphic and `through` associations, joins, decimal, date and JSON columns
-8. Turbo Frames and Streams
-9. Sign-in, cookies that are written, mail and jobs
+8. Turbo Streams
+9. Password sign-in, encrypted cookies, starting mail and jobs
 10. Values of more than one type, so that code whose types cannot be found is slower, not refused
 
 ## Limits we do not expect to remove

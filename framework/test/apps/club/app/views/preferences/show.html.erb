@@ -1,0 +1,4 @@
+<p>Theme: <%= @theme %>, seen: <%= @seen %></p>
+<%= button_to "Dark", preferences_path(theme: "dark mode;"), method: :patch %>
+<%= button_to "Forget", preferences_path, method: :delete %>
+<%= turbo_frame_tag "side", src: articles_path, loading: "lazy", target: "_top" %>

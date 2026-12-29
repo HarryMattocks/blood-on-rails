@@ -69,7 +69,7 @@ module Bor
       end
       out << "fail cx.rt.raise(.NoRoute, \"no route\")" << "}"
       hdr = "x-frame-options: SAMEORIGIN\r\nx-xss-protection: 0\r\nx-content-type-options: nosniff\r\nx-permitted-cross-domain-policies: none\r\nreferrer-policy: strict-origin-when-cross-origin\r\n"
-      out << MAIN.sub("%PG%", pg?.to_s).sub("%ROUTES%", table.size.to_s).sub("%HEALTH%") { health(table) }.sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
+      out << MAIN.sub("%PG%", pg?.to_s).sub("%WANTED%") { "[#{(@headers || {}).keys.map { |h| q(h) }.join(", ")}]" }.sub("%ROUTES%", table.size.to_s).sub("%HEALTH%") { health(table) }.sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
       indent(out.join("\n"))
     end
     # Whether a request is for a health page, as a test in Blood.
@@ -154,7 +154,7 @@ module Bor
       } catch { rt.Raise { .. } => {
       cx.rt.undo_tx()
       // With the engine behind us, what is not ours is handed over: status 0 says so to the front.
-      if conf.engine && (cx.rt.err is .Elsewhere || cx.rt.err is .NoRoute) { http.Response { status: 0, content_type: "", headers: "", body: .Empty } } else { cx.rt.failed_answer(conf) }
+      if conf.engine && cx.rt.passes() { http.Response { status: 0, content_type: "", headers: "", body: .Empty } } else { cx.rt.failed_answer(conf) }
       } }
       if conf.log { std.sys.Stdio.eprintln("${cx.rt.method} ${cx.rt.path} ${done.status} ${(std.sys.Clock.now() - cx.rt.started) / 1000}us") }
       done
@@ -198,6 +198,7 @@ module Bor
       let usable = db != 0 && !hex.is_empty() && %ROUTES%u64 > 0 && (std.sys.Env.var("BOR_COMPILED") ?? "1") != "0"
       let r = rt.Rt.new(db)
       r.pg = %PG%
+      r.wanted = %WANTED%
       if std.sys.Env.var("BOR_SIGNED_KEY") is .Some(k) { r.signed_key = std.enc.hex_decode_vec(k) ?? return fatal("BOR_SIGNED_KEY is not hex") }
       r.text.push_str(%BLOB%)
       r.keep = r.text.len()

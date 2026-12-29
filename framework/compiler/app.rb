@@ -32,6 +32,7 @@ module Bor
       @tables = Schema.read(path("db/schema.rb")).tables
       @routes = Rails.application.routes.routes.filter_map { route(_1) }
       @views = {}
+      if defined?(Turbo::Engine) && File.exist?(f = Turbo::Engine.root.join("app/views/layouts/turbo_rails/frame.html.erb").to_s) then @views[["layouts/turbo_rails/frame", "html"]] = f end
       Dir[path("app/views/**/*.{erb,jbuilder}")].each { |f| m = f.delete_prefix(path("app/views/")).match(/\A(.+?)\.(\w+)\.(erb|jbuilder)\z/) and @views[[m[1], m[2]]] = f }
     end
 

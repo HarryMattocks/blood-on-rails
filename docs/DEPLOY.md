@@ -5,7 +5,7 @@
 This is the default. Ruby stays installed and serves what is not compiled.
 
 You need, where the app is built: clang, git, Blood 0.0.25 at `~/.blood/bin/blood`, the headers of the database the app uses
-(`libsqlite3-dev` or `libpq-dev`) and `zlib1g-dev`. Where it runs: the libraries themselves, which a Rails image has already.
+(`libsqlite3-dev` or `libpq-dev`), `zlib1g-dev` and `libssl-dev`. Where it runs: the libraries themselves, which a Rails image has already.
 
 ```sh
 git clone https://github.com/HarryMattocks/blood-on-rails

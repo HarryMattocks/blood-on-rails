@@ -31,7 +31,7 @@ bor server           # needs what the app needs in production: SECRET_KEY_BASE, 
 
 ## What compiles today
 
-- **Routes and controllers:** resources, nested resources, callbacks with `only`, `except`, `if` and `unless`, concerns, strong parameters, `redirect_to`, `render`, `respond_to`, flash, session text, signed cookies
+- **Routes and controllers:** resources, nested resources, callbacks with `only`, `except`, `if` and `unless`, concerns, strong parameters, `redirect_to`, `render`, `respond_to`, `rescue`, `rescue_from` on pages that only read, flash, session text, plain and signed cookies, Turbo Frames
 - **Models** on SQLite and PostgreSQL: `find`, `where`, `order`, `limit`, `count`, scopes, class methods, enums, `belongs_to`, `has_many`, `includes`, `normalizes`, `before_save` and `after_save`, `dependent: :destroy`, the presence, length, inclusion and uniqueness validations
 - **Views:** ERB, partials, collections, layouts, `content_for`, `form_with`, link, button, tag, asset and text helpers, your own helpers, Jbuilder
 - **Ruby:** methods with default and keyword arguments, blocks on lists, strings, whole numbers, floats, times and dates, ranges, constants
@@ -40,7 +40,7 @@ You write no types. The compiler finds them from `db/schema.rb` and from how met
 
 ## What Ruby serves
 
-- `rate_limit`, mailers, jobs, uploads, Turbo Streams, caching, `rescue` in a method, polymorphic and `through` associations, decimal and JSON columns, most of Ruby's less common methods
+- Signing in with a password, `rate_limit`, mailers, jobs, uploads, Turbo Streams, caching, translations, time zones other than UTC, polymorphic and `through` associations, decimal and JSON columns, most of Ruby's less common methods
 - **Every page of an app that puts its own middleware, `config.hosts` or a content security policy in front.** A compiled page would go round them, so none is made. Most large apps are in this group today: they work, at Ruby's speed.
 
 The [roadmap](docs/ROADMAP.md) has the order in which this changes.
@@ -73,7 +73,8 @@ Ryzen 5 5500U, `oha`, medians of five rounds taken in turns: 8 connections and o
 
 ## Before you use it for real
 
-- Blood is a pre-alpha language and its cryptography has not been audited. Keep backups, and do not start with data you cannot lose.
+- Blood is a pre-alpha language. Keep backups, and do not start with data you cannot lose. Sessions, tokens and signatures are made by OpenSSL, not by Blood's own code, which has not been audited.
+- An error in compiled code that has written nothing is not shown: Rails gets the request, answers it, and logs whatever is wrong.
 - If `bor check` compiles little of your app, you gain little. You lose nothing either.
 - Compiled pages do not appear in the Rails log and send no `ActiveSupport` notifications.
 - Whole numbers in compiled code are 64 bits wide. A result that does not fit is an error, never a wrong number.

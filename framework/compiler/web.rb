@@ -93,10 +93,17 @@ module Bor
         hold("cx.rt.expect_hash(#{me.code}, #{text(key)}, [#{list.map { text(_1) }.join(", ")}])?", [:attrs, list])
       when :require
         k = expr(args[0])
-        t = hold("cx.rt.require_hash(#{me.code}, #{k.code})?", :node)
-        V.new(t.code, :params)
+        V.new(hold("cx.rt.require_any(#{me.code}, #{k.code})?", :str).code, [:required, me.code, k.code])
       when :permit then V.new(me.code, [:attrs, args.map { expr(_1).lit.to_s }])
       end
+    end
+    # What params.require found: a hash when it is asked for its keys, else text.
+    def required_call(me, n, args, used)
+      if %i[permit [] expect].include?(n.name)
+        h = V.new(hold("cx.rt.require_hash(#{me.type[1]}, #{me.type[2]})?", :node).code, :params)
+        return params_call(h, n, args, used)
+      end
+      typed_call(V.new(me.code, :str), n, args, used)
     end
     # The names in `post: [:title, :body]` are read, not built.
     def expr_or_shape(n)
@@ -168,7 +175,11 @@ module Bor
         if f == "html" && layout
           emit "let page_#{i} = std.mem.replace(mut cx.rt.out, std.mem.take(mut cx.inner))"
           emit "cx.inner = move page_#{i}"
+          # Turbo asks for a frame's page in a layout of its own, unless the controller names one.
+          framed = cls._layout.is_a?(Proc) && @app.view_names("layouts/turbo_rails/frame").any?
+          emit "if cx.rt.frame { #{template("layouts/turbo_rails/frame", f)}(mut cx)? } else {" if framed
           emit "#{template(layout, f)}(mut cx)?"
+          emit "}" if framed
           emit "cx.inner.clear()"
         end
         emit "cx.rt.ctype = #{q({ "html" => "text/html; charset=utf-8", "json" => "application/json; charset=utf-8" }[f] || "text/plain; charset=utf-8")}"
@@ -305,8 +316,16 @@ module Bor
       when :path then hold("cx.rt.str(cx.rt.path)", :str)
       when :url, :original_url then hold("cx.rt.url()", :str)
       when :fullpath, :original_fullpath then hold("cx.rt.fullpath()", :str)
+      when :headers then V.new("0", :headers)
       when :user_agent then hold("cx.rt.str(cx.rt.agent)", :str)
       end
+    end
+    def headers_call(_me, n, args, _used)
+      return nil unless n.name == :[]
+      name = expr(args[0]).lit or nope("a computed header name", n)
+      nope("the CGI name of a header", n) if name.to_s.match?(/\A[A-Z_]+\z/)
+      (@headers ||= {})[name.to_s.downcase] = true
+      hold("cx.rt.header(#{q(name.to_s.downcase)})", [:opt, :str])
     end
     # The session holds text here; anything else in it is kept as it is.
     def do_session(_n, _a) = V.new("0", :session)
@@ -322,12 +341,41 @@ module Bor
       when :delete then v = hold("cx.rt.session_get(#{k})", [:opt, :str]); emit "cx.rt.session_drop(#{k})"; v
       end
     end
-    def do_cookies(_n, _a) = V.new("0", :cookies)
+    def do_cookies(_n, _a) = V.new("", :cookies)
+    # `code` says which jar: s for signed, p for permanent.
     def cookies_call(me, n, args, _used)
+      kind = me.code
       case n.name
-      when :signed then V.new("1", :cookies)
-      when :[] then hold("cx.rt.#{me.code == "1" ? "cookie_signed" : "cookie"}(#{expr(args[0]).code})", [:opt, :str])
+      when :signed then V.new("#{kind}s", :cookies)
+      when :permanent then V.new("#{kind}p", :cookies)
+      when :[] then hold("cx.rt.#{kind.include?("s") ? "cookie_signed" : "cookie"}(#{expr(args[0]).code})", [:opt, :str])
+      when :[]= then cookie_write(kind, expr(args[0]).code, expr(args[1]), n)
+      when :delete
+        o = args[1] ? expr(args[1]).lit : {}
+        nope("cookies.delete with #{(o.keys - %i[same_site httponly secure]).join(", ")}", n) if (o.keys - %i[same_site httponly secure]).any?
+        emit "cx.rt.cookie_delete(#{expr(args[0]).code}, #{q(cookie_rest(o, n))})"
+        NIL
       end
+    end
+    def cookie_rest(o, n)
+      fixed = ->(k) { v = o[k]; v.nil? || v.type == :nil ? nil : v.lit.nil? ? nope("a computed #{k} of a cookie", n) : v.lit }
+      site = o.key?(:same_site) ? fixed.(:same_site) : (s = @app.config.action_dispatch.cookies_same_site_protection; s.is_a?(Proc) ? :lax : s)
+      "#{"; secure" if fixed.(:secure)}#{"; httponly" if fixed.(:httponly)}#{"; samesite=#{site == true ? "strict" : site.to_s.downcase}" if site}"
+    end
+    def cookie_write(kind, name, v, n)
+      o = v.type == :options ? v.lit : { value: v }
+      nope("a cookie with #{(o.keys - %i[value expires httponly same_site secure path]).join(", ")}", n) if (o.keys - %i[value expires httponly same_site secure path]).any? || (o[:path] && o[:path].lit != "/")
+      x = need(settle(o[:value]), :value)
+      till = o[:expires] && settle(o[:expires])
+      at = if till then till.type == :span ? "Option.Some(cx.rt.now + #{till.code})" : till.type == :time ? "Option.Some(#{till.code})" : nope("this expires:", n)
+           elsif kind.include?("p") then "Option.Some(rt.years_on(cx.rt.now, 20))" else "Option<i64>.None" end
+      at = hold(at, [:opt, :time]).code
+      if kind.include?("s")
+        json = case x.type when :str then "cx.rt.json_of(#{x.code})" when :int, :bool then x.lit.nil? ? "\"${#{x.code}}\"" : q(x.lit.to_s) else nope("#{show(x.type)} in a signed cookie", n) end
+        x = hold("cx.rt.cookie_seal(#{name}, #{json}, #{at})", :str)
+      else x = settle(x.type == :int ? V.new(nil, :str, nil, [x]) : x) end
+      emit "cx.rt.cookie_set(#{name}, #{x.code}, #{at}, #{q(cookie_rest(o, n))})"
+      v
     end
 
     # ---------- the page ----------
@@ -449,15 +497,23 @@ module Bor
       word = hold("(if #{c.code} == 1 { #{text(w)} } else { #{text(many)} })", :str)
       V.new(nil, :str, nil, [c, " ", word])
     end
-    def do_dom_id(_n, args)
-      r = need(expr(args[0]), :to_key)
-      pre = args[1] ? "#{expr(args[1]).lit}_" : ""
+    def do_dom_id(_n, args) = dom_id_of(expr(args[0]), args[1] && expr(args[1]))
+    # article_3, edit_article_3, new_article
+    def dom_id_of(r, prefix)
+      r = need(r, :to_key)
+      nope("dom_id of #{show(r.type)}") unless r.type.is_a?(Array) && r.type[0] == :obj
+      pre = prefix ? (prefix.lit or nope("a computed prefix")).to_s : nil
+      n = @app.model(r.type[1]).model_name.param_key
       id = V.new("#{rec(r)}.c_id", [:opt, :int])
-      n = key_of(r.type[1])
-      return V.new(nil, :str, nil, ["#{pre}#{n}_", id]) if known_saved?
-      V.new(nil, :str, nil, ["#{pre}#{n}_", id])
+      saved = "#{id.code}.is_some()"
+      out = tmp
+      emit "let #{out}: rt.S = #{zero(:str)}"
+      a, = lines { emit "#{out} = #{settle(V.new(nil, :str, nil, ["#{pre}#{"_" if pre}#{n}_", id])).code}" }
+      emit "if #{saved} {"
+      @fn.lines.concat(a)
+      emit "} else { #{out} = #{text("#{pre || "new"}_#{n}")} }"
+      V.new(out, :str)
     end
-    def known_saved? = false
     def do_class_names(_n, args)
       vals, named = arguments(args)
       at = tmp
@@ -502,6 +558,22 @@ module Bor
       page ">"
       if inner then write_node(inner) elsif block then body(block.body) end
       page "</#{name}>"
+    end
+    def write_tag_turbo_frame_tag(n, args, block)
+      o = args.last.is_a?(Prism::KeywordHashNode) ? args.last : nil
+      ids = args.reject { _1.equal?(o) }.map { expr(_1) }
+      opts = o ? expr(o).lit.dup : {}
+      src, target = opts.delete(:src), opts.delete(:target)
+      id = if ids[0].type.is_a?(Array) || ids[0].type == :nil then dom_id_of(ids[0], ids[1])
+           else V.new(nil, :str, nil, squeeze(ids.flat_map { |v| ["_", v.lit ? v.lit.to_s : need(settle(v), :to_param)] }.drop(1))) end
+      page "<turbo-frame"
+      attrs(opts)
+      attr("id", id)
+      attr("src", settle(address(src))) if src
+      attr("target", target) if target
+      page ">"
+      body(block.body) if block
+      page "</turbo-frame>"
     end
     def write_tag_content_tag(_n, args, block) = element(expr(args[0]).lit.to_s, args[1..], block)
     def do_truncate(n, args)

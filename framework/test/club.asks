@@ -10,6 +10,13 @@ go("comment",lambda c:form(c,"/articles/2","/articles/2/comments",{"comment[auth
 go("bad comment",lambda c:form(c,"/articles/2","/articles/2/comments",{"comment[author]":" ","comment[body]":""}))
 go("long comment",lambda c:form(c,"/articles/2","/articles/2/comments",{"comment[author]":"A","comment[body]":"x"*501}))
 go("comment, no hash",lambda c:form(c,"/articles/2","/articles/2/comments",{"nope":"1"})); go("comment on draft",lambda c:form(c,"/articles/2","/articles/3/comments",{"comment[author]":"A","comment[body]":"x"}))
+fr={"Turbo-Frame":"preview_article_2"}
+for p in ["/articles/2/preview","/articles/2/preview?size=big","/articles/3/preview","/articles/999/preview?size=","/articles","/articles/2","/session/new","/nope"]:
+    go("framed "+p,lambda c,p=p:c.ask("GET",p,h=fr)); go("plain "+p,get(p))
+go("blank frame",lambda c:c.ask("GET","/articles/2/preview",h={"Turbo-Frame":" "})); go("odd frame",lambda c:c.ask("GET","/articles/2/preview",h={"Turbo-Frame":"a<b>&\"c"}))
+go("prefs",get("/preferences")); go("forget nothing",lambda c:form(c,"/preferences","/preferences",{"_method":"delete"}))
+go("set theme",lambda c:form(c,"/preferences","/preferences?theme=dark+mode%3B",{"_method":"patch"})); go("themed",get("/preferences")); go("theme é",lambda c:form(c,"/preferences","/preferences?theme=dark+mode%3B",{"_method":"patch","theme":"é+%"})); go("themed again",get("/preferences"))
+go("forget",lambda c:form(c,"/preferences","/preferences",{"_method":"delete"})); go("forgotten",get("/preferences"))
 go("needs login",lambda c:form(c,"/articles/2","/articles",{"article[title]":"A"})); go("bounced",get("/session/new"))
 for c in(A,B): c.jar={"session_id":CK}
 sweep("in")

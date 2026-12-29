@@ -27,7 +27,7 @@ Every Ruby value in compiled code is a small number. What it stands for, such as
 
 ## Handing over
 
-The front gives a request to Rails when no compiled route matches, or when compiled code meets something it does not do exactly as Rails does: unusual HTML in `simple_format`, a Turbo Frame, an error the app handles with `rescue_from`. This only happens before anything has been written. A request is never run twice after a write.
+The front gives a request to Rails when no compiled route matches, or when compiled code meets something it does not do exactly as Rails does: unusual HTML in `simple_format`, an error the app handles with `rescue_from`, or anything that would be an error 500. This only happens before anything has been written. A request is never run twice after a write.
 
 An app's own middleware, `config.hosts` and security policies may guard its pages. A compiled page would go round them, so for such an app no page is compiled.
 
@@ -39,4 +39,4 @@ We also compiled ordinary Ruby ahead of time inside the engine. Small loops beca
 
 ## Proof
 
-`framework/test/compare.py` sends the same requests to Rails and to the compiled app, each with its own copy of the database, and compares status, headers and body: pages, forms, wrong tokens, bad input, signed in and signed out. Times, tokens and ids are the only differences allowed. The club site gives 124 answers of 124, and 132 of 132 when `bor server` answers, with Rails behind it and people signing in and out.
+`framework/test/compare.py` sends the same requests to Rails and to the compiled app, each with its own copy of the database, and compares status, headers and body: pages, forms, wrong tokens, bad input, signed in and signed out. Times, tokens and ids are the only differences allowed. The club site gives 156 answers of 156 on SQLite and on PostgreSQL, and 132 of 132 when `bor server` answers, with Rails behind it and people signing in and out.

@@ -8,8 +8,9 @@ fn bare(name: str, host: str, secure: bool) -> str {
 
 pub fn Rt.open(mut r: Rt, req: http.Request, conf: Config) needs { crypt.Ssl } fails { Raise } {
     r.method = match req.method() { .Get => "GET", .Head => "GET", .Post => "POST", .Put => "PUT", .Patch => "PATCH", .Delete => "DELETE", .Options => "OPTIONS", _ => "OTHER" }
-    // Turbo asks for a page without its layout: rare, and Rails' own code knows how.
-    if req.header("turbo-frame").is_some() { fail r.elsewhere("a Turbo Frame request") }
+    if req.header("turbo-frame") is .Some(f) { r.frame = !std.text.trim_view(f).to_owned().is_empty() }
+    for i in 0..r.wanted.len() { let name = r.wanted[i].clone()
+        if req.header(name) is .Some(v) { r.headers.push((name, v)) } }
     let id = req.header("x-request-id")
     r.req_id = .None
     if id is .Some(v) {
@@ -59,7 +60,6 @@ pub fn Rt.open(mut r: Rt, req: http.Request, conf: Config) needs { crypt.Ssl } f
             else if !wild && kind != "text/html" && kind != "*/*" && kind != "application/xhtml+xml" && kind != "text/*" && !a.contains("text/html") && !a.contains("*/*") { r.format = r.str(kind) }
         }
     }
-    r.read_form(1, req.query())?
     let body = req.body_bytes()
     if body.len() > 0 && r.method != "GET" {
         let kind = std.text.ascii_lower_str(req.header("content-type") ?? "")
@@ -68,6 +68,12 @@ pub fn Rt.open(mut r: Rt, req: http.Request, conf: Config) needs { crypt.Ssl } f
             let v = std.json.Value.parse(std.bytes.to_str(body) ?? fail r.raise(.BadRequest, "invalid JSON")) ?? fail r.raise(.BadRequest, "invalid JSON")
             r.json_params(1, v)
         }
+    }
+    // What the address says wins over what the form says.
+    if req.query().len() > 0 {
+        let q = r.node(Param { kind: HASH, key: S { v: 0 }, val: S { v: 0 }, first: 0, last: 0, next: 0 })
+        r.read_form(q, req.query())?
+        r.overlay(1, q)
     }
     if r.method == "POST" {
         let key = r.str("_method")
@@ -159,6 +165,13 @@ pub fn Rt.csrf_page(mut r: Rt) needs { crypt.Ssl } fails { Raise } { r.mask("!re
 /// The token of one form: good for its address and method only.
 pub fn Rt.csrf_form(mut r: Rt, action: S, method: str) needs { crypt.Ssl } fails { Raise } {
     let a = r.owned(action)
+    // The token is for the path: a query, and what is before the path in a full address, do not count.
+    let q = std.text.find_byte_in(a, 0, a.len(), '?')
+    if q < a.len() { a = a[0..q].clone() }
+    if a.starts_with("http") { let s = a.split("/")
+        a = ""
+        for i in 3..s.len() { a.push("/")
+            a.push(s[i]) } }
     if a.ends_with("/") { a = a[0..a.len() - 1].clone() }
     r.mask("$a#$method")?
 }
@@ -206,7 +219,7 @@ fn Rt.load_session(mut r: Rt, header: str, conf: Config) needs { crypt.Ssl } {
 fn read_cookie(header: str, conf: Config) -> Option<std.json.Value> needs { crypt.Ssl } {
     let raw = http.Cookie.get(header, conf.session_name)?
     let un = ""
-    if (try std.enc.push_percent_decode_form(mut un, raw.replace("+", "%2B"))) is .Err(_) { return .None }
+    if (try std.enc.push_percent_decode_form(mut un, raw)) is .Err(_) { return .None }
     let parts = un.split("--")
     if parts.len() != 3 { return .None }
     let sealed = unb64(parts[0])?
@@ -323,9 +336,11 @@ pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { crypt.Ssl, st
         head.push_str("\r\ncache-control: max-age=0, private, must-revalidate\r\n")
         if r.none_match is .Some(m) { if m == tag && r.method == "GET" { status = 304 } }
     } else { head.push_str("cache-control: no-cache\r\n") }
+    for i in 0..r.jar.len() { if r.jar[i].1.is_some() { r.cookie_line(mut head, r.jar[i].2, conf) } }
     if r.live { head.push_str("set-cookie: ")
         head.push_str(r.session_cookie(conf)?)
         head.push_str("\r\n") }
+    for i in 0..r.gone.len() { r.cookie_line(mut head, r.gone[i], conf) }
     r.tail(mut head, conf)?
     let ct = if status == 304 || status == 204 { "" } else { r.ctype.clone() }
     let b: http.Body = if status == 304 || status == 204 { .Empty } else { .Bytes(r.out.view_of().to_vec()) }
@@ -423,6 +438,15 @@ pub fn Rt.url(mut r: Rt) -> S { let u = if r.query.is_empty() { "${r.base}${r.pa
 pub fn Rt.fullpath(mut r: Rt) -> S { let u = if r.query.is_empty() { r.path.clone() } else { "${r.path}?${r.query}" }
     r.str(u) }
 
+/// `params.require(:q)` where the app wants text.
+pub fn Rt.require_any(mut r: Rt, of: u32, key: S) -> S fails { Raise } {
+    let n = r.param(of, key)
+    if n == 0 { fail r.missing(key) }
+    let p = r.params[n.to_u64()]
+    if p.kind == TEXT && !r.blank(p.val) { return p.val }
+    if p.kind == TEXT || p.kind == NULL || p.first == 0 { fail r.missing(key) }
+    S { v: 0 }
+}
 /// `params.require(:post)`: whatever is there, if it is not empty.
 pub fn Rt.require_hash(mut r: Rt, of: u32, key: S) -> u32 fails { Raise } {
     let n = r.param(of, key)
@@ -456,9 +480,15 @@ pub fn Rt.session_set(mut r: Rt, key: str, v: S) {
     r.more.push((key.clone(), move text))
 }
 pub fn Rt.cookie(mut r: Rt, name: S) -> Option<S> {
+    // What this request has set already is what it reads.
+    let n = r.owned(name)
+    let own = r.jar.len()
+    while own > 0 { own -= 1
+        if r.jar[own].0 == n { let v = match r.jar[own].1 { .Some(x) => x.clone(), .None => return .None }
+            return .Some(r.str(v)) } }
     let raw = http.Cookie.get(r.cookie_header, r.owned(name))?
     let un = ""
-    if (try std.enc.push_percent_decode_form(mut un, raw.replace("+", "%2B"))) is .Err(_) { return .None }
+    if (try std.enc.push_percent_decode_form(mut un, raw)) is .Err(_) { return .None }
     .Some(r.str(un))
 }
 /// `cookies.signed[:name]`: the value as text. A bad signature, or one past its time, reads as nil.
@@ -489,4 +519,62 @@ pub fn Rt.flash_all(mut r: Rt) -> u64 {
         r.slots.push((a, b))
     }
     r.flash.len()
+}
+
+pub fn Rt.header(mut r: Rt, name: str) -> Option<S> {
+    for i in 0..r.headers.len() { if r.headers[i].0 == name { let v = r.headers[i].1.clone()
+        return .Some(r.str(v)) } }
+    .None
+}
+/// A cookie as Rack writes it; `rest` is what follows the value.
+fn Rt.cookie_line(r: Rt, mut head: std.bytes.Bytes, line: str, conf: Config) {
+    head.push_str("set-cookie: ")
+    head.push_str(line)
+    // ActionDispatch::SSL marks every cookie that is not marked yet.
+    if conf.hsts && !line.contains("; secure") { head.push_str("; secure") }
+    head.push_str("\r\n")
+}
+pub fn Rt.cookie_set(mut r: Rt, name: S, value: S, expires: Option<i64>, rest: str) {
+    let n = r.owned(name)
+    let v = r.owned(value)
+    let coded = ""
+    std.enc.push_percent(mut coded, v, .Component)
+    let line = "$n=${coded.replace("%20", "+")}; path=/"
+    if expires is .Some(t) { line.push("; expires=")
+        line.push(http_date(t)) }
+    line.push(rest)
+    r.jar.retain { c => c.0 != n }
+    r.gone.retain { c => !c.starts_with("$n=") }
+    r.jar.push((n, .Some(v), line))
+}
+/// `cookies.signed[...] = `: the value and, with it, until when it counts.
+pub fn Rt.cookie_seal(mut r: Rt, name: S, json: str, expires: Option<i64>) -> S needs { crypt.Ssl } {
+    let until = "null"
+    if expires is .Some(t) { let o = std.bytes.Bytes.new()
+        o.push_byte('"')
+        stamp(mut o, t, 'T', 3)
+        o.push_str("Z\"")
+        until = o.into_str_lossy() }
+    let env = "{\"_rails\":{\"message\":\"${std.enc.base64_str(json, .Standard)}\",\"exp\":$until,\"pur\":\"cookie.${r.owned(name)}\"}}"
+    let body = std.enc.base64_str(env, .Standard)
+    r.str("$body--${std.enc.hex_str(crypt.hmac_sha1(r.signed_key, body))}")
+}
+pub fn Rt.json_of(r: Rt, s: S) -> str { let o = std.bytes.Bytes.new()
+    json_str(mut o, r.owned(s))
+    o.into_str_lossy() }
+/// Only a cookie the browser sent, or this answer set, can be deleted.
+pub fn Rt.cookie_delete(mut r: Rt, name: S, rest: str) {
+    if r.cookie(name) is .None { return }
+    let n = r.owned(name)
+    r.jar.retain { c => c.0 != n }
+    r.jar.push((n.clone(), .None, ""))
+    r.gone.push("$n=; path=/; max-age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT$rest")
+}
+/// The same day and time `n` years on; the 29th of February becomes the 28th.
+pub fn years_on(t: i64, n: i64) -> i64 {
+    let c = civil(t)
+    let y = c.y + n
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+    let d = if c.m == 2 && c.d == 29 && !leap { 28 } else { c.d }
+    t + (days_of(y, c.m, d) - days_of(c.y, c.m, c.d)) * 86_400_000_000
 }

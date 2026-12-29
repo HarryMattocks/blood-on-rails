@@ -1,0 +1,7 @@
+<% content_for :head do %><meta name="preview" content="<%= @size %>"><% end %>
+<%= turbo_frame_tag @article, :preview, class: @size do %>
+  <h2><%= @article.title %></h2>
+  <p><%= @article.summary %></p>
+  <% if turbo_frame_request? %><em>framed as <%= @frame %></em><% end %>
+<% end %>
+<%= turbo_frame_tag Article.new do %>new<% end %>

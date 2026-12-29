@@ -55,13 +55,15 @@ pub struct Rt {
     status: u16, location: str, links: str, ctype: str, performed: bool, vary: bool,
     pool: Vec<u8>, pool_at: u64,
     signed_key: Vec<u8>, cookie_header: str, query: str,
+    // cookies this answer sets (name, value, whole line) and deletes, the headers compiled code reads, the Turbo Frame asked for
+    jar: Vec<(str, Option<str>, str)>, gone: Vec<str>, wanted: Vec<str>, headers: Vec<(str, str)>, frame: bool,
 }
 
 pub fn Rt.new(db: u64) -> Rt {
     let nil = S { v: 0 }
     Rt {
         text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "",
-        params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, pg: false, rescues: false, preload: [], typed: [], signed_key: [], cookie_header: "", query: "",
+        params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, pg: false, rescues: false, preload: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], started: 0, now: 0, sid: "", csrf: "", live: false, more: [], flash: [], flash_next: [], flash_read: false,
         status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0,
@@ -77,6 +79,10 @@ pub fn Rt.reset(mut r: Rt) {
     r.rescues = false
     r.preload.truncate(0)
     r.typed.truncate(0)
+    if r.jar.len() > 0 { r.jar = [] }
+    if r.gone.len() > 0 { r.gone = [] }
+    if r.headers.len() > 0 { r.headers = [] }
+    r.frame = false
     r.params.truncate(0)
     r.slots.truncate(0)
     r.binds.truncate(0)
@@ -143,8 +149,7 @@ pub fn Rt.blank(r: Rt, s: S) -> bool {
 // ---------- errors ----------
 
 pub fn Rt.raise(mut r: Rt, e: Err, msg: str) -> Raise {
-    // A controller with rescue_from answers its errors itself: the engine runs that.
-    r.err = if r.rescues && !r.wrote { .Elsewhere } else { e }
+    r.err = e
     r.err_msg = msg.clone()
     Raise {}
 }
@@ -661,6 +666,13 @@ pub fn Rt.path_param(mut r: Rt, key: S, i: u64) {
 
 /// Hands the request to the engine behind: the compiled code met something it does not do the way Rails does. Only
 /// before anything was written; after that it is an error like any other.
+/// Whether Rails should answer after all. As long as nothing was written it may start again: for what compiled code does
+/// not do, for errors the app handles itself (rescue_from), and for anything that would be an error 500, so that such an
+/// error is met, logged and reported by the app as it always was.
+pub fn Rt.passes(r: Rt) -> bool {
+    if r.err is .NoRoute { return true }
+    !r.wrote && (r.rescues || r.err is .Elsewhere | .Error | .NoMethod | .Database | .Range)
+}
 @cold pub fn Rt.elsewhere(mut r: Rt, why: str) -> Raise { r.raise(if r.wrote { .Error } else { .Elsewhere }, why) }
 
 // ---------- includes(...) ----------
@@ -889,4 +901,17 @@ pub fn Rt.typed_in(r: Rt, owner: u64, name: S) -> Option<S> {
     let last: Option<S> = .None
     for i in 0..r.typed.len() { if r.typed[i].0 == owner && r.same(r.typed[i].1, name) { last = .Some(r.typed[i].2) } }
     last
+}
+/// Puts the top keys of one hash of parameters over another's.
+pub fn Rt.overlay(mut r: Rt, onto: u32, from: u32) {
+    let at = r.params[from.to_u64()].first
+    while at != 0 {
+        let p = r.params[at.to_u64()]
+        let old = r.param(onto, p.key)
+        if old != 0 {
+            let next = r.params[old.to_u64()].next
+            r.params[old.to_u64()] = Param { next, ..p }
+        } else { let _ = r.child(onto, Param { next: 0, ..p }) }
+        at = p.next
+    }
 }

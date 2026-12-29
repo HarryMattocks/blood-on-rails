@@ -34,7 +34,7 @@ module Bor
       when :str, :safe, :sym then "rt.S"
       when :nil then "Option<i64>"
       when :date then "i64"
-      when Array then t[0] == :opt ? "Option<#{blood(t[1])}>" : t[0] == :enum ? "i64" : "u32"
+      when Array then t[0] == :opt ? "Option<#{blood(t[1])}>" : t[0] == :enum ? "i64" : t[0] == :required ? "rt.S" : "u32"
       else "u32" end
     end
     def zero(t)
@@ -169,6 +169,7 @@ module Bor
 
     # Joins the pieces of a text into one.
     def settle(v)
+      v = V.new(v.code, :str) if v.type.is_a?(Array) && v.type[0] == :required
       return v unless v.parts
       if v.parts[0] == :list
         t = v.type[1]
@@ -393,6 +394,49 @@ module Bor
       V.new(r, t)
     end
 
+    # Which of the errors compiled code raises a `rescue` takes. One that only other code raises is never met here.
+    RAISED = { NotFound: "ActiveRecord::RecordNotFound", RecordInvalid: "ActiveRecord::RecordInvalid", ParameterMissing: "ActionController::ParameterMissing", BadRequest: "ActionController::BadRequest",
+               NoMethod: "NoMethodError", InvalidToken: "ActionController::InvalidAuthenticityToken", UnknownFormat: "ActionController::UnknownFormat", Database: "ActiveRecord::StatementInvalid" }
+    def on_begin_node(n)
+      return body(n.statements) unless n.rescue_clause || n.ensure_clause || n.else_clause
+      nope("ensure", n) if n.ensure_clause
+      nope("else after rescue", n) if n.else_clause
+      @fn.depth += 1
+      a, x = lines { settle(body(n.statements)) }
+      arms = []
+      c = n.rescue_clause
+      while c
+        nope("rescue => #{c.reference.slice}", c) if c.reference
+        kinds = c.exceptions.empty? ? [StandardError] : c.exceptions.map { |e| v = expr(e); v.type.is_a?(Array) && v.type[0] == :class ? v.type[1] : nope("this rescue", c) }
+        code, y = lines { settle(body(c.statements)) }
+        arms << [RAISED.select { |_, k| kinds.any? { Object.const_get(k) <= _1 } }.keys, code, y]
+        c = c.subsequent
+      end
+      @fn.depth -= 1
+      vals = [x, *arms.map { _1[2] }]
+      t = vals.map(&:type).reduce { |p, q| join(p, q) }
+      r = nil
+      unless %i[nil never].include?(t)
+        r = tmp
+        emit "let #{r}: #{blood(t)} = #{zero(t)}"
+      end
+      emit "try {"
+      @fn.lines.concat(a)
+      emit "#{r} = #{coerce(x, t).code}" if r && x.type != :never
+      emit "} catch { rt.Raise { .. } => {"
+      first = true
+      arms.each do |errs, code, y|
+        next if errs.empty?
+        emit "#{"} else " unless first}if #{errs.map { "cx.rt.err is .#{_1}" }.join(" || ")} {"
+        emit "cx.rt.err = .None"
+        @fn.lines.concat(code)
+        emit "#{r} = #{coerce(y, t).code}" if r && y.type != :never
+        first = false
+      end
+      emit(first ? "fail rt.Raise {}" : "} else { fail rt.Raise {} }")
+      emit "} }"
+      r ? V.new(r, t) : t == :never ? V.new("0", :never) : NIL
+    end
     def on_return_node(n)
       v = n.arguments ? settle(expr(n.arguments.arguments[0])) : NIL
       give(v)
@@ -449,7 +493,7 @@ module Bor
       function(key, nm, args: types, file: d.file, cls:, mod:, kind:, action: where.action, format: kind == :view || kind == :controller ? where.format : nil, me: me && V.new("me", me.type)) do
         (opt + keys.grep(Prism::OptionalKeywordParameterNode)).each { |o| next if types.key?(o.name); v = settle(expr(o.value)); x = var(o.name, v.type); emit "#{x.code} = #{coerce(v, x.type).code}" }
         inner = d.node.body
-        inner.is_a?(Prism::BeginNode) ? nope("rescue in a method", inner) : body(inner)
+        body(inner)
       end
       code = "#{nm}(#{["mut cx", *(me ? [me.code] : []), *given.values.map(&:code)].join(", ")})?"
       t = ret(key)
@@ -533,6 +577,7 @@ module Bor
 
     BINARY = %i[+ - * / % < > <= >= == !=]
     def typed_call(me, n, args, used)
+      return required_call(me, n, args, used) if me.type.is_a?(Array) && me.type[0] == :required
       return binary(me, n.name, expr(args[0]), n) if BINARY.include?(n.name) && args.size == 1
       if %i[present? blank?].include?(n.name)
         b = blank(settle(me))

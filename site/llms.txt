@@ -22,10 +22,10 @@ Linux x86-64, Rails 8, Ruby 3.3, clang, Blood 0.0.25 (https://blood-lang.org). S
 5. The same requests are sent to Rails and to Blood, and every answer is compared.
 
 ## Compiled today
-Resource routes, callbacks, concerns, strong parameters, ERB, partials, form_with, Jbuilder, queries, scopes, enums, associations, create/update/destroy, common validations, signed-in pages, CSRF, flash, SQLite and PostgreSQL.
+Resource routes, callbacks, concerns, strong parameters, ERB, partials, form_with, Jbuilder, queries, scopes, enums, associations, create/update/destroy, common validations, signed-in pages, cookies, Turbo Frames, rescue, CSRF, flash, SQLite and PostgreSQL.
 
 ## Served by Ruby today
-Signing in and out, rate limits, jobs, mail, uploads, WebSockets, Turbo Frames and Streams, caching, translations, time zones, rescue and rescue_from, and every page of an app that has middleware of its own, config.hosts or a content security policy.
+Password sign-in, rate limits, jobs, mail, uploads, WebSockets, Turbo Streams, caching, translations, time zones, rescue_from when an action writes, and every page of an app that has middleware of its own, config.hosts or a content security policy.
 
 ## Benchmark
 Ryzen 5 5500U, one process each.
@@ -33,7 +33,7 @@ Ryzen 5 5500U, one process each.
 - Two large private apps with nothing compiled: 0.99 and 0.98 times the speed of Rails with YJIT with `bor server`, 0.56 and 0.66 with `--engine`.
 
 ## Limits
-Blood is pre-alpha and its cryptography is unaudited. Tested with Ruby 3.3 and Rails 8.1 only. Not tested on arm64 or macOS.
+Blood is pre-alpha. Sessions, tokens and signatures are made by OpenSSL. Tested with Ruby 3.3 and Rails 8.1 only. Not tested on arm64 or macOS.
 
 ## More
 - How it works: https://github.com/HarryMattocks/blood-on-rails/blob/master/docs/HOW_IT_WORKS.md
