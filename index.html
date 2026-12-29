@@ -139,7 +139,7 @@ cx.rt.lit(<span class="s">"&lt;/div&gt;\n\n&lt;a href=\"/posts/new\"&gt;New post
         <li><b>Hand over.</b> A route it can’t match exactly goes to your Rails app, with its gems and jobs.</li>
         <li><b>Prove.</b> The same requests go to Rails and to Blood, and every answer is compared.</li>
       </ol>
-      <figure class="out"><figcaption>compare.py club.asks: pages, forms, bad input, signed in and out</figcaption><pre><mark>124 the same, 0 different</mark></pre></figure>
+      <figure class="out"><figcaption>compare.py club.asks: pages, forms, bad input, signed in and out</figcaption><pre><mark>156 the same, 0 different</mark></pre></figure>
     </div>
   </section>
 
@@ -147,10 +147,10 @@ cx.rt.lit(<span class="s">"&lt;/div&gt;\n\n&lt;a href=\"/posts/new\"&gt;New post
     <div><h2 id="h-today">What compiles today</h2><p>Ordinary Rails code. bor check tells you before you commit.</p></div>
     <div>
       <div class="cols">
-        <div><h3>Compiled</h3><ul><li>Resource routes, callbacks, concerns</li><li>ERB, partials, form_with, Jbuilder</li><li>Queries, scopes, enums, associations</li><li>Create, update, destroy, validations</li><li>Signed-in pages (Rails 8 login)</li><li>SQLite and PostgreSQL</li></ul></div>
-        <div><h3>Served by Ruby</h3><ul><li>Signing in and out, rate limits</li><li>Jobs, mail, uploads, WebSockets</li><li>Turbo Frames and Streams</li><li>Caching, translations, time zones</li><li>rescue and rescue_from</li><li>Every page of an app with its own middleware</li></ul></div>
+        <div><h3>Compiled</h3><ul><li>Resource routes, callbacks, concerns</li><li>ERB, partials, form_with, Jbuilder</li><li>Queries, scopes, enums, associations</li><li>Create, update, destroy, validations</li><li>Signed-in pages, cookies, Turbo Frames</li><li>SQLite and PostgreSQL</li></ul></div>
+        <div><h3>Served by Ruby</h3><ul><li>Password sign-in, rate limits</li><li>Jobs, mail, uploads, WebSockets</li><li>Turbo Streams</li><li>Caching, translations, time zones</li><li>rescue_from, when an action writes</li><li>Every page of an app with its own middleware</li></ul></div>
       </div>
-      <p class="note">Most large apps have middleware of their own, so today Ruby serves all of their pages. Blood is pre-alpha and its cryptography is unaudited, so don’t trust it with data you can’t lose.</p>
+      <p class="note">Most large apps have middleware of their own, so today Ruby serves all of their pages. Sessions and tokens are made by OpenSSL. Blood itself is pre-alpha, so don’t trust it with data you can’t lose.</p>
     </div>
   </section>
 
