@@ -61,6 +61,11 @@ module Bor
       return "a content security policy" if config.content_security_policy
       return "a permissions policy" if config.permissions_policy
       return "sessions that are not in the cookie" unless cookie_sessions?
+      d = config.action_dispatch
+      # The front makes the cookie keys itself, the way Rails has since 7.0.
+      plain = d.signed_cookie_salt == "signed cookie" && d.authenticated_encrypted_cookie_salt == "authenticated encrypted cookie" && d.signed_cookie_digest.nil? && d.use_authenticated_cookie_encryption &&
+        d.cookies_serializer.to_s == "json" && ActiveSupport::KeyGenerator.hash_digest_class == OpenSSL::Digest::SHA256 && d.cookies_rotations.then { _1.signed.empty? && _1.encrypted.empty? }
+      return "its own way of signing cookies" unless plain
       return "a relative_url_root" if config.relative_url_root.present?
       "engines mounted in the routes" if false
     end

@@ -50,8 +50,8 @@ pub fn Rt.open(mut r: Rt, req: http.Request, conf: Config) fails { Raise } {
         at = stop + 1
     }
     if !r.format_given {
+        r.vary = true
         if req.header("accept") is .Some(a) {
-            r.vary = true
             let first = std.text.trim_view(a.split(",")[0]).to_owned()
             let kind = first.split(";")[0].clone()
             let wild = a.contains(",") && a.contains("*/*")
@@ -88,7 +88,7 @@ fn segment(mut r: Rt, b: [u8]) -> S fails { Raise } {
     while i < b.len() {
         let c = b[i]
         if c == '%' && i + 2 < b.len() + 0 {
-            let (.Some(h), .Some(l)) = (nibble(b[i + 1]), nibble(b[i + 2])) else { fail r.raise(.BadRequest, "invalid %-encoding") }
+            let (.Some(h), .Some(l)) = (nibble(b[i + 1]), nibble(b[i + 2])) else { fail r.elsewhere("an address that is not encoded properly") }
             c = h * 16 + l
             i += 2
         }

@@ -375,8 +375,8 @@ fn unform(mut r: Rt, b: [u8]) -> S fails { Raise } {
         let c = b[i]
         if c == '+' { c = ' ' }
         else if c == '%' {
-            if i + 2 >= b.len() { fail r.raise(.BadRequest, "invalid %-encoding") }
-            let (.Some(h), .Some(l)) = (nibble(b[i + 1]), nibble(b[i + 2])) else { fail r.raise(.BadRequest, "invalid %-encoding") }
+            if i + 2 >= b.len() { fail r.elsewhere("an address that is not encoded properly") }
+            let (.Some(h), .Some(l)) = (nibble(b[i + 1]), nibble(b[i + 2])) else { fail r.elsewhere("an address that is not encoded properly") }
             c = h * 16 + l
             i += 2
         }
