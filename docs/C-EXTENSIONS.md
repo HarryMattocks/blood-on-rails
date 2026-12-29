@@ -76,8 +76,13 @@ A collection may start at any API call, but never while a mark function runs. Ma
 
 | Command | What it compares with CRuby |
 |---|---|
-| `test/capi/run.sh [NAME]` | Our own extensions, also with a collection at every chance |
+| `test/capi/run.sh [NAME]` | Our own extensions, also with a collection at every chance. `lifetime` holds pointers and values over collections, locks strings, chains data objects, and sleeps in C while the process forks and takes signals |
 | `test/capi/spec.sh [-v] [NAME]` | ruby-spec's `optional/capi` |
 | `test/capi/gems.sh [NAME]` | Programs on real gems. `pg` starts a server of its own, on a socket |
 
 `BOR_CAPI_FLAGS=-DBOR_COUNT capi_build.sh OUT` makes a library that prints how often each operation was asked for.
+
+The C side can be run under the address sanitizer: build the library with `BOR_CAPI_FLAGS="-fsanitize=address
+-fno-omit-frame-pointer"`, the extension with the same flags, and start the engine with `LD_PRELOAD` of `libasan.so`
+and `ASAN_OPTIONS=detect_leaks=0`. It holds for one thread only: the sanitizer cannot follow the engine's switch
+between its own stacks and reports the first one as an overflow.

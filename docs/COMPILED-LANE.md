@@ -500,6 +500,23 @@ that needs more than the three registers the calling convention leaves free save
 instruction; the language has no function pointers that can be jumped through, so the dispatch stays a table in one
 shared function or a copy in each.
 
+## Where this ended (29 December 2026)
+
+- **One kind of frame was tried too.** With the interpreter's own frame as the loop's only record (no second record,
+  no making of frames, built-ins called on the frame as it is) /posts took 8.00 M instructions on the new loop against
+  8.32 M before and 7.25 M on the old loop, and `fib(30)` went from 56 to 60 ms. The estimate for the finished form was
+  about 7.6 M: level with the old loop at best. The work is kept as a patch outside the repository, not in it.
+- **The second loop stays in the source, off.** It exists in test builds only: `BOR_GO` is not read in a package
+  (`engine/package.sh` builds with `BOR_PACKAGE=1`), and its code is left out there. It is kept because the compiler
+  prototype builds on its form.
+- **The measure became cycles.** YJIT takes 1.3 M instructions off CRuby's page but 4.4 M cycles, by fewer data and
+  branch misses. From the profile of /posts in cycles: the loop itself 37%, built-ins 17%, the general call path
+  11%, the collector 6%. Calling a known built-in directly from an operator or a plain `super` took 1.2 to 1.7% of
+  cycles off the three pages; my estimate for everything in the calls' part was 6 to 8%, about 9.3 M cycles on /posts
+  from 10.0 M, with 7.5 M out of reach without compiled code. The chase after YJIT was ended on that.
+- **A release is built with a profile** of the repository's own benchmarks (`engine/package.sh`): 3.5% fewer cycles
+  on /posts and 6% on /posts.json against a plain build of the same source.
+
 ## What would make it fail
 
 - **The runtime share does not come down.** Then the best case is level with YJIT and the lane is not worth its build

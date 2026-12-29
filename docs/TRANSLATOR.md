@@ -1,4 +1,18 @@
-# The translator (design draft, not built)
+# The translator (design draft)
+
+**What became of it (29 December 2026).** The interpreter half was built and is `engine/`: Ruby bytecode run by a
+loop in Blood, with the values, heap, frames, strands and C extensions much as drafted below (see
+`engine/README.md`, `docs/C-EXTENSIONS.md` and `docs/DEPLOY.md`). Three things differ from this draft:
+
+- Nothing is recorded at build time. The engine compiles an app's files from their source when they are loaded, as
+  Ruby does, and keeps the result in Bootsnap's cache; only the core library and the `ruby` command are packed
+  into an image (`engine/pack.rb`).
+- The "compiled second" half does not exist in the product. It was measured (`docs/COMPILED-LANE.md`) and left:
+  on Rails pages most of a request is spent outside the loop.
+- The proof list at the end is not the test that was run. What is compared with CRuby is in `engine/test`,
+  ruby/spec and CRuby's own tests.
+
+The rest of this page is the draft as it was written, kept for the reasoning.
 
 Goal: take any Ruby app that boots on CRuby, and produce one Blood program that behaves the same.
 Rails, gems and app code are all just Ruby. Nothing here may special-case a gem or a Rails feature.
