@@ -139,6 +139,9 @@ def sealed(theme):
         return r[0],[],_B64.b64decode(env["message"]).decode()+" "+env["pur"]+" "+str(len(_UP.unquote(k.jar.get("_club_session",""))))
     return f
 go("a signed cookie, to the letter",sealed("plain")); go("a signed cookie with marks, to the letter",sealed("<b> & \u2028\u00e9 '\"/"))
+# Times and dates in what the cache holds: made, and found again.
+for _k in ["moment","state","zoned","far","day","days","moments"]:
+    for _n in ["made","found","found again"]: go("kept %s, %s"%(_k,_n),get("/library/kept?of=%s&key=times"%_k))
 # Signed global ids and signed messages. A token that ends at some time differs from side to side: each side reads
 # the other's.
 did("sgid","sgid",id="3",sgid="nonsense"); did("sgid, another","sgid",id="4"); did("sgid of a record that is gone","sgid_gone",id="1")
