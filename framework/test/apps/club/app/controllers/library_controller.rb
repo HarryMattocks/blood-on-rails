@@ -107,6 +107,13 @@ class LibraryController < ApplicationController
     end
   end
 
+  # Marks in the request: one this page leaves for the shelf on the way out, one the edge's lock left for the page.
+  def marks
+    request.env["club.known_reader"] = true if params[:known].present?
+    response.headers["X-Shelf-Offer"] = "yes"
+    render plain: "from the edge: #{request.env["club.from_edge"] == true}, marked: #{request.env.key?("club.from_edge")}, visitor: #{request.env["club.visitor"]}, nobody's: #{request.env["club.nobody"].nil?}"
+  end
+
   def ring = render(plain: "Ringing for #{LibraryController.network(request.remote_ip)} (#{IPAddr.new(request.remote_ip).mask(20)})")
 
   private

@@ -28,6 +28,7 @@ Rails.application.routes.draw do
   get "library/ring" => "library#ring"
   post "library/checked" => "library#checked"
   get "library/export" => "library#export"
+  get "library/marks" => "library#marks"
   post "library/streams" => "library#streams"
   get "library/streams" => "library#streams"
   get "library/stream" => "library#stream"

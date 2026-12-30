@@ -206,7 +206,8 @@ fn unb64(s: str) -> Option<Vec<u8>> {
     match (try std.enc.base64_decode_vec(t, .UrlNoPad)) { .Ok(v) => .Some(v), .Err(_) => .None }
 }
 fn Rt.secret(mut r: Rt) -> Vec<u8> needs { crypt.Ssl } fails { Raise } {
-    if r.csrf.is_empty() { r.csrf = std.enc.base64_str(r.rand(32)?, .UrlNoPad) }
+    if r.csrf.is_empty() { r.csrf = std.enc.base64_str(r.rand(32)?, .UrlNoPad)
+        r.changed = true }
     r.live = true
     unb64(r.csrf) ?? fail r.raise(.InvalidToken, "bad session token")
 }
@@ -268,7 +269,10 @@ fn Rt.load_session(mut r: Rt, header: str, conf: Config) needs { crypt.Ssl } {
         else if k == "_csrf_token" { r.csrf = values[i].as_str() ?? "" }
         else if k == "flash" {
             if (try values[i].get("flashes")) is .Ok(f) { if f is .Object { keys: names, values: texts } {
-                for j in 0..names.len() { if texts[j].as_str() is .Some(t) { r.flash.push((names[j].clone(), t)) } } } }
+                for j in 0..names.len() { if texts[j].as_str() is .Some(t) { r.flash.push((names[j].clone(), t)) } else { r.flash_odd = true } } } else { r.flash_odd = true } }
+            else { r.flash_odd = true }
+            // Anything but an empty list of what is to go is more than is kept here.
+            if std.json.encode(values[i]).contains("\"discard\":[\"") { r.flash_odd = true }
         } else { r.more.push((k, std.json.encode(values[i]))) }
     }
 }
@@ -415,7 +419,7 @@ pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { crypt.Ssl, st
         head.push_str(rules)
         head.push_str("\r\n") }
     for i in 0..r.jar.len() { if r.jar[i].1.is_some() { r.cookie_line(mut head, r.jar[i].2, conf) } }
-    if r.live && !r.no_session { head.push_str("set-cookie: ")
+    if r.live && !r.no_session && r.session_due()? { head.push_str("set-cookie: ")
         head.push_str(r.session_cookie(conf)?)
         head.push_str("\r\n") }
     for i in 0..r.gone.len() { r.cookie_line(mut head, r.gone[i], conf) }
@@ -547,16 +551,47 @@ pub fn Rt.session_get(mut r: Rt, key: str) -> Option<S> {
     } }
     .None
 }
-pub fn Rt.session_drop(mut r: Rt, key: str) { r.more.retain { p => p.0 != key }
+pub fn Rt.session_drop(mut r: Rt, key: str) {
+    // Nothing under a name and no name at all are the same session to Ruby.
+    for i in 0..r.more.len() { if r.more[i].0 == key && r.more[i].1 != "null" { r.changed = true } }
+    r.more.retain { p => p.0 != key }
     r.live = true }
 pub fn Rt.session_set(mut r: Rt, key: str, v: S) {
     let o = std.bytes.Bytes.new()
-    json_str(mut o, r.owned(v))
+    let new = r.owned(v)
+    json_str(mut o, new)
     let text = o.into_str_lossy()
     r.live = true
-    for i in 0..r.more.len() { if r.more[i].0 == key { r.more[i].1 = move text
+    for i in 0..r.more.len() { if r.more[i].0 == key {
+        // The same text again is no change, however the cookie had written it.
+        let same = r.more[i].1 == text || (match (try std.json.Value.parse(r.more[i].1)) { .Ok(old) => (match old.as_str() { .Some(t) => t == new, .None => false }), .Err(_) => false })
+        if !same { r.changed = true }
+        r.more[i].1 = move text
         return } }
+    r.changed = true
     r.more.push((key.clone(), move text))
+}
+/// Whether the session cookie is written. Rails' own store writes it whenever the session was read. A store that
+/// writes only what changed (quiet) compares the session with what the cookie held: the names and what is under them.
+fn Rt.session_due(mut r: Rt) -> bool fails { Raise } {
+    if !r.quiet { return true }
+    if r.flash_odd { fail r.elsewhere("a flash in the cookie that holds more than texts") }
+    if r.changed { return true }
+    // A flash nobody looked at stays as it was. One that was read goes, unless the same was said again.
+    if !r.flash_read && r.flash_next.len() == 0 { return false }
+    let names: Vec<str> = []
+    for i in 0..r.flash_next.len() { let k = r.flash_next[i].0.clone()
+        let seen = false
+        for j in 0..names.len() { if names[j] == k { seen = true } }
+        if !seen { names.push(move k) } }
+    if names.len() != r.flash.len() { return true }
+    for i in 0..names.len() {
+        let now = ""
+        for j in 0..r.flash_next.len() { if r.flash_next[j].0 == names[i] { now = r.flash_next[j].1.clone() } }
+        let found = false
+        for j in 0..r.flash.len() { if r.flash[j].0 == names[i] && r.flash[j].1 == now { found = true } }
+        if !found { return true } }
+    false
 }
 pub fn Rt.cookie(mut r: Rt, name: S) -> Option<S> {
     // What this request has set already is what it reads.

@@ -10,8 +10,10 @@ module Bor
     # later in this pass does write it, the next pass reads it as that middleware left it.
     def own_key?(k)
       k.is_a?(String) && !Around::FIXED.include?(k) && !%w[PATH_INFO QUERY_STRING REQUEST_METHOD SCRIPT_NAME CONTENT_TYPE CONTENT_LENGTH RAW_POST_DATA].include?(k) &&
-        !k.start_with?("rack.", "action_dispatch.", "action_controller.", "puma.", "HTTP_", "SERVER_", "REMOTE_", "REQUEST_", "CONTENT_", "GATEWAY_", "ORIGINAL_")
+        !k.start_with?("rack.", "action_", "puma.", "HTTP_", "SERVER_", "REMOTE_", "REQUEST_", "CONTENT_", "GATEWAY_", "ORIGINAL_", "omniauth.", "sentry.", "warden")
     end
+    # Such a key is kept in one place for the request, whoever writes it: a middleware here, or a page with
+    # request.env[key] = value (asked.rb). Each reads what the other left; before anyone wrote, it is nothing.
     def env_call(me, n, args, used)
       k = args[0] && %i[[] fetch key? has_key? include? []= delete].include?(n.name) ? expr(args[0]).lit : nil
       # A key named by a constant that is a plain text where it is written (HEADER = "HTTP_X_KEY") is that text
@@ -19,30 +21,23 @@ module Bor
       if k.nil? && args[0] && (c = plain_const(args[0]))
         return env_call(me, n, [Prism.parse(c.dump).value.statements.body[0], *args[1..]], used)
       end
-      return super unless own_key?(k)
-      flag = (@env_flags ||= {})[k]
+      return super unless own_key?(k) && !n.block
       case n.name
-      when :[], :key?, :has_key?, :include?
-        return super if args.size != 1 || n.block
-        unless (@written ||= {}).key?(k)
-          return n.name == :[] ? NIL : V.new("false", :bool, false)
-        end
-        return super unless flag && n.name == :[]
-        v = held(hold("cx.mw.env(mut cx.rt, #{env_at(k)})?", [:opt, :str]))
-        hold("(match #{v.code} { .Some(x) => Option.Some(cx.rt.same(x, #{text("1")})), .None => Option<bool>.None })", [:opt, :bool])
+      when :[] then args.size == 1 ? env_get(k, n) : super
+      when :fetch then args.size == 1 ? need(env_get(k, n), :fetch) : super
+      when :key?, :has_key?, :include?
+        v = env_get(k, n)
+        v.type == :nil ? V.new("false", :bool, false) : V.new("#{held(settle(v)).code}.is_some()", :bool)
       when :[]=
         return super unless args.size == 2
-        v = settle(expr(args[1]))
-        # true or false: kept as a mark, and read back as what it was.
-        return super unless v.type == :bool
-        nope("env[#{k.inspect}] is true or false here and a text elsewhere", n) if flag == false
-        @env_flags[k] = true
-        env_written(k)
-        emit "cx.mw.env_set(#{env_at(k)}, .Some(if #{v.code} { #{text("1")} } else { #{text("0")} }))"
-        v
-      else
-        (@env_flags ||= {})[k] = false if n.name == :[]= && flag.nil?
-        super
+        env_put(k, settle(expr(args[1])), n)
+      when :delete
+        was = env_get(k, n)
+        return was if was.type == :nil
+        was = held(hold(was.code, was.type))
+        emit "#{env_field(k)} = .None"
+        was
+      else super
       end
     end
 
@@ -176,6 +171,33 @@ module Bor
         end
       end
       V.new(r, :bool)
+    end
+
+    # After a guard that lets most requests through (`return answer unless page`), what `call` goes on to do may be
+    # more than can be compiled: a request that comes that far is handed to Rails, which does it all itself.
+    def mw_stmts(list, tail)
+      r = NIL
+      guard = ->(x) { (x.is_a?(Prism::IfNode) || x.is_a?(Prism::UnlessNode)) && (has = ->(y) { y.is_a?(Prism::ReturnNode) || y.compact_child_nodes.any?(&has) }).call(x) }
+      list.each_with_index do |s, i|
+        return mw_own(s) if tail && own_for_sure?(list[i..])
+        mark, depth, vars, went = @fn.lines.size, @fn.depth, @fn.vars.dup, @now.went
+        begin
+          r = tail && i == list.size - 1 ? mw_answer(s) : mw_stmt(s)
+        rescue Blocked, Refused
+          raise
+        rescue Unsupported => e
+          raise if e.is_a?(StaticReturn) || !in_call? || list[0...i].none?(&guard)
+          @fn.lines.slice!(mark..)
+          @fn.depth, @fn.vars, @now.went = depth, vars, went
+          why = "#{e.message.gsub(/\s+/, " ")[0, 120]} (#{e.at || @fn.file})"
+          (@left ||= {})[why] = true
+          emit "if true { fail cx.rt.elsewhere(#{q(why)}) }"
+          return V.new("0", :never)
+        end
+        return r if r.type == :never
+      end
+      nope("`call` ends without an answer", list.last) if tail && list.empty?
+      r
     end
 
     # Lists in a middleware, beyond going through them: those made of the request's texts, sifted and changed.

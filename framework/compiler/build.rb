@@ -36,6 +36,7 @@ require_relative "streams"
 require_relative "answers"
 require_relative "policies"
 require_relative "gates"
+require_relative "quiet"
 
 module Bor
   # Writes the Blood package for an app.

@@ -113,6 +113,8 @@ for p in ["/articles","/library/ring","/webhooks/x","/up"]: H(f"house edge, with
 for p in ["/up","/library/colours","/library/colours/x"]: H(f"house edge, open {p}","GET",p,Host="edge.club.test")
 for word in ["open-sesame","open-sesam","Open-Sesame",""]:
     for m,p in [("GET","/articles"),("GET","/webhooks/x"),("POST","/library/knock")]: H(f"house main, word {word} {m} {p}",m,p,**{"X-Edge-Word":word,"X-Edge-Visitor":"x"})
+for p in ["/library/marks","/library/marks?known=1"]:
+    for word in ["open-sesame","nope",""]: H(f"house marks {p} {word}","GET",p,**{"X-Edge-Word":word,"X-Visitor":" Ann "})
 for fwd in ["screen.club.test","blog.test , screen.club.test"]:
     for p in ["/articles","/library/colours/x","/library/ring"]: H(f"house forwarded {fwd} {p}","GET",p,**{"X-Forwarded-Host":fwd})
 # The writing side has its requests in a file of its own, beside this one or in the repository.
