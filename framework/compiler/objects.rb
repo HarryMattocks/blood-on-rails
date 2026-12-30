@@ -31,7 +31,7 @@ module Bor
     def opool(c) = (@insts[c] = true; "cx.o_#{flat(c).underscore}")
     def field(v, name) = "#{opool(v.type[1])}[#{v.code}.to_u64()].f_#{name.to_s.delete("@")}"
     def fields(c) = @types.keys.select { _1[0] == :ivar && _1[1] == c && @types[_1] }.map { _1[2] }.sort
-    def blood(t) = inst?(t) || (t.is_a?(Array) && %i[tup hash].include?(t[0])) ? "u32" : t == :rails_env || t == :caught ? "rt.S" : super
+    def blood(t) = inst?(t) || (t.is_a?(Array) && %i[tup hash].include?(t[0])) ? "u32" : t == :rails_env || t == :caught ? "rt.S" : t == :caught_class ? "u32" : super
     def show(t) = inst?(t) ? t[1] : super
 
     def fresh(c) = hold("o_new_#{flat(c)}(mut cx)", [:inst, c])
@@ -161,9 +161,16 @@ module Bor
         msg = vals[0] ? settle(vals[0]) : from_ruby(k.name)
         return V.new(nil, :exception, [k, msg])
       end
+      # The empty ones of Ruby's own classes.
+      if n.name == :new && args.empty? && !n.block
+        return V.new(nil, :options, {}) if k == Hash
+        return list_of([]) if k == Array
+        return from_ruby("") if k == String
+      end
+      return list_call(expr(args[0]), Hashes::Rewritten.new(n, [], nil, :uniq), [], used) if defined?(Set) && k == Set && n.name == :new && args.size == 1 && !n.block
       case n.name
       when :name, :to_s then return from_ruby(k.name) if args.empty? && k.name
-      when :=== then return is_a(expr(args[0]), k, n) if args.size == 1
+      when :=== then return kind_test(expr(args[0]), k, n) if args.size == 1
       when :==, :equal?, :eql? then (o = expr(args[0]); return from_ruby(o.type.is_a?(Array) && o.type[0] == :class && o.type[1].equal?(k))) if args.size == 1
       when :!= then (o = expr(args[0]); return from_ruby(!(o.type.is_a?(Array) && o.type[0] == :class && o.type[1].equal?(k)))) if args.size == 1
       when :<, :<= then (o = expr(args[0]); return from_ruby(!!k.send(n.name, o.type[1])) if o.type.is_a?(Array) && o.type[0] == :class) if args.size == 1

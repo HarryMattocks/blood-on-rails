@@ -12,6 +12,13 @@ module Bor
     def compact_child_nodes = []
   end
   Write = Struct.new(:name, :value, :location)
+  # begin ... rescue ... end put together by the compiler, for `x rescue y` and for a begin with an ensure.
+  Begun = Struct.new(:statements, :rescue_clause, :ensure_clause, :else_clause, :location) do
+    def compact_child_nodes = [statements, rescue_clause, ensure_clause, else_clause].compact
+  end
+  Arm = Struct.new(:exceptions, :reference, :statements, :subsequent, :location) do
+    def compact_child_nodes = [*exceptions, statements, subsequent].compact
+  end
 
   # The rest of plain Ruby: assignment in all its forms, case, errors, formats, and what every value answers to.
   module Ruby
@@ -35,6 +42,52 @@ module Bor
     end
 
     def on_given_node(n) = n.v
+    # `x rescue y`
+    def on_rescue_modifier_node(n)
+      on_begin_node(Begun.new(n.expression, Arm.new([], nil, n.rescue_expression, nil, n.location), nil, nil, n.location))
+    end
+    def int_call(me, n, args, used)
+      blk = n.block ? blk_of(n.block) : nil
+      case n.name
+      when :times, :upto, :downto
+        me = held(me)
+        to = n.name == :times ? nil : held(need(settle(expr(args[0])), n.name))
+        nope("#{n.name}(#{show(to.type)})", n) if to && to.type != :int
+        unless blk
+          list = hold("#{arrays(:int)}_new([])", [:arr, :int])
+          i = tmp
+          emit(n.name == :times ? "for #{i} in 0..std.num.max(#{me.code}, 0) { #{slot(arrays(:int), list)}.push(#{i}) }" :
+               n.name == :upto ? "let #{i} = #{me.code}\nwhile #{i} <= #{to.code} { #{slot(arrays(:int), list)}.push(#{i})\n#{i} += 1 }" : "let #{i} = #{me.code}\nwhile #{i} >= #{to.code} { #{slot(arrays(:int), list)}.push(#{i})\n#{i} -= 1 }")
+          return list
+        end
+        i = tmp
+        @fn.depth += 1
+        code, = lines { call_block(blk, [V.new("x#{i}", :int)]) }
+        @fn.depth -= 1
+        emit "let #{i}: i64 = #{n.name == :times ? "0" : me.code}"
+        emit "while #{n.name == :times ? "#{i} < #{me.code}" : n.name == :upto ? "#{i} <= #{to.code}" : "#{i} >= #{to.code}"} {"
+        emit "let x#{i} = #{i}"
+        emit "#{i} #{n.name == :downto ? "-" : "+"}= 1"
+        @fn.lines.concat(code)
+        emit "}"
+        return me
+      when :-@ then return hold("cx.rt.isub(0, #{me.code})?", :int) if args.empty?
+      when :+@ then return me if args.empty?
+      when :abs then return V.new("(if #{me.code} < 0 { 0 - #{me.code} } else { #{me.code} })", :int) if args.empty?
+      when :succ, :next then return binary(me, :+, from_ruby(1), n) if args.empty?
+      when :pred then return binary(me, :-, from_ruby(1), n) if args.empty?
+      when :between? then (a, b = args.map { need(settle(expr(_1)), :between?) }; return V.new("(#{me.code} >= #{a.code} && #{me.code} <= #{b.code})", :bool) if [a, b].all? { _1.type == :int }) if args.size == 2
+      when :<=> then (o = settle(expr(args[0])); return o.type == :int ? V.new("(if #{me.code} < #{o.code} { 0 - 1 } else if #{me.code} > #{o.code} { 1 } else { 0 })", :int) : nil) if args.size == 1
+      when :min, :max then nil
+      when :to_s then return nil if args.any?
+      when :chr, :ord, :digits, :pow, :divmod, :fdiv, :gcd, :lcm then return nil
+      end
+      super
+    end
+    def float_call(me, n, args, used)
+      return V.new("(0.0 - #{me.code})", :float) if n.name == :-@ && args.empty?
+      super
+    end
     def span_call(me, n, args, used)
       return V.new("(#{me.code} / 1000000)", :int) if %i[to_i in_seconds seconds].include?(n.name) && args.empty?
       super
@@ -58,6 +111,8 @@ module Bor
       names = FOLD[me.lit.class] or return nil
       return nil unless names.include?(n.name) && !n.block && (me.type != :safe)
       return nil if me.lit.nil? && me.type != :nil
+      # A pattern leaves the last match behind, which is not there when Ruby did the work while compiling.
+      return nil if n.name != :match? && args.any? { _1.is_a?(Prism::RegularExpressionNode) || (!_1.is_a?(Prism::KeywordHashNode) && expr(_1).type == :regex) }
       vals = args.map { |a| a.is_a?(Prism::KeywordHashNode) ? (o = expr(a); o.lit.all? { |_, v| !v.lit.nil? || v.type == :nil } ? o.lit.transform_values(&:lit) : (return nil)) : (v = expr(a); v.lit.nil? && v.type != :nil || v.type == :safe || v.parts && !v.lit.is_a?(String) ? (return nil) : v.lit) }
       return nil if vals.any? { |x| !plain_value?(x) }
       kw = vals.last.is_a?(Hash) && args.last.is_a?(Prism::KeywordHashNode) ? vals.pop : {}
@@ -272,7 +327,8 @@ module Bor
       rights.each { |r| assign_to(r, back.shift || NIL, at) }
     end
     def on_multi_write_node(n)
-      v = n.value.is_a?(Prism::ArrayNode) && n.value.elements.none?(Prism::SplatNode) ? list_of(n.value.elements.map { |e| x = expr(e); static?(x) ? x : held(real(x)) }) : expr(n.value)
+      # Every value on the right is taken before any name on the left is given one: `a, b = b, a`.
+      v = n.value.is_a?(Prism::ArrayNode) && n.value.elements.none?(Prism::SplatNode) ? list_of(n.value.elements.map { |e| x = expr(e); static?(x) ? x : (x = real(x); hold(x.code, x.type)) }) : expr(n.value)
       v = held(real(v)) unless v.parts
       vs = spread(v, n.lefts.size + n.rights.size, !n.rest.nil?)
       many_to(n.lefts, n.rest, n.rights, vs, n)
@@ -291,21 +347,23 @@ module Bor
       now = settle(now)
       return (both ? now : yield(expr(n.value))) if now.type == :nil
       nope("`#{n.slice[0, 40]}` on #{show(now.type)}", n) if static?(now)
+      now = held(now)
       c = truth(now)
       @fn.depth += 1
-      code, v = lines { r = yield(expr(n.value)); settle(r) }
+      code, v = lines { r = yield(expr(n.value)); real(r) }
       @fn.depth -= 1
       return now if c == (both ? "false" : "true")
-      emit "if #{both ? c : "!(#{c})"} {"
-      @fn.lines.concat(code)
-      emit "}"
       # What it holds afterwards: its own value, or the new one.
-      t = join(both ? now.type : bare(now.type), v.type)
+      t = join(both ? now.type : (opt?(now.type) && now.type[1] != :bool ? now.type[1] : now.type), v.type)
       r = tmp
       emit "let #{r}: #{blood(t)} = #{zero(t)}"
-      if both then emit "if #{c} { #{r} = #{coerce(v, t).code} } else { #{r} = #{coerce(now, t).code} }"
-      elsif opt?(now.type) && now.type[1] != :bool then emit "if #{now.code} is .Some(x) { #{r} = #{coerce(V.new("x", now.type[1]), t).code} } else { #{r} = #{coerce(v, t).code} }"
-      else emit "if #{c} { #{r} = #{coerce(now, t).code} } else { #{r} = #{coerce(v, t).code} }" end
+      emit "if #{both ? c : "!(#{c})"} {"
+      @fn.lines.concat(code)
+      emit "#{r} = #{coerce(v, t).code}" unless v.type == :never
+      emit "} else {"
+      if !both && opt?(now.type) && now.type[1] != :bool then emit "if #{now.code} is .Some(x) { #{r} = #{coerce(V.new("x", now.type[1]), t).code} }"
+      else emit "#{r} = #{coerce(now, t).code}" end
+      emit "}"
       V.new(r, t)
     end
     # `x[k] ||= v`, `x[k] += v`, `x.y ||= v`, `x.y += v`: the place is read, then written.
@@ -488,7 +546,7 @@ module Bor
         ks = (@errors || {}).select { |k, _| me.lit.any? { |want| k <= want } }
         own.()
         return V.new(nil, [:class, ks.keys[0]]) if ks.size == 1
-        nope("the class of an error that may be of #{ks.size} kinds", n)
+        V.new("a#{me.code}", :caught_class, ks)
       when :is_a?, :kind_of?
         k = expr(args[0]).type[1]
         ks = (@errors || {}).select { |c, _| me.lit.any? { |want| c <= want } }
@@ -497,6 +555,13 @@ module Bor
       end
     end
 
+    # The class of an error that was caught, when it may be one of several: known by its number.
+    def caught_class_call(me, n, args, _used)
+      case n.name
+      when :name, :to_s then hold("(match #{me.code} { #{me.lit.map { |k, i| "#{i} => #{text(k.name)}" }.join(", ")}, _ => #{text("")} })", :str)
+      when :==, :<= then (k = expr(args[0]).type[1]; V.new("(#{me.lit.select { |c, _| n.name == :== ? c == k : c <= k }.values.map { "#{me.code} == #{_1}" }.join(" || ").then { _1.empty? ? "false" : _1 }})", :bool))
+      end
+    end
     # begin ... ensure ... end: the last part runs whichever way the first is left.
     def ensured(n)
       to = landing
@@ -568,8 +633,7 @@ module Bor
     end
     BeginLike = Struct.new(:node)
     def rescued_only(n)
-      shell = Struct.new(:statements, :rescue_clause, :ensure_clause, :else_clause, :location).new(n.statements, n.rescue_clause, nil, n.else_clause, n.location)
-      on_begin_node(shell)
+      on_begin_node(Begun.new(n.statements, n.rescue_clause, nil, n.else_clause, n.location))
     end
     def go_on(kind, to, v)
       if to == :real then give_real(v)

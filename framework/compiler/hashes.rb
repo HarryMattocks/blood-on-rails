@@ -14,7 +14,8 @@ module Bor
     def hash?(t) = t.is_a?(Array) && t[0] == :hash
     def tup?(t) = t.is_a?(Array) && t[0] == :tup
     def arr?(t) = t.is_a?(Array) && t[0] == :arr
-    def simple?(v) = v.code.to_s.match?(/\A\w+\z/)
+    # A name of the program; a bare number is not one, since Blood must be told its kind.
+    def simple?(v) = v.code.to_s.match?(/\A[a-z_]\w*\z/)
     def held(v) = simple?(v) ? v : hold(v.code, v.type)
 
     # ---------- one of several types ----------
@@ -90,9 +91,17 @@ module Bor
       v = held(settle(v))
       outs = kinds_of(v.type).map do |m|
         name = tmp
-        code, r = lines { @fn.depth += 1; x = yield(m == :nil ? NIL : V.new(name, m)); @fn.depth -= 1; effect ? NIL : real(x) }
+        code, r = begin
+          lines { @fn.depth += 1; x = yield(m == :nil ? NIL : V.new(name, m)); @fn.depth -= 1; effect ? NIL : real(x) }
+        rescue Unsupported => e
+          # What cannot be done with one of its kinds is only wrong when a value of that kind comes: then Rails answers.
+          raise if e.is_a?(Blocked) || e.is_a?(Refused)
+          @fn.depth -= 1
+          [["if true { fail cx.rt.elsewhere(#{q("a value of a kind this was not compiled for: #{e.message.gsub(/\s+/, " ")[0, 80]}")}) }"], V.new("0", :never)]
+        end
         [m, code, r, name]
       end
+      raise Unsupported.new("nothing of what this value may be can be done here") if outs.all? { _3.type == :never && _2.size == 1 && _2[0].include?("a value of a kind this was not compiled for") }
       t = effect ? :nil : outs.map { _3.type }.reduce { |a, b| join(a, b) }
       r = nil
       unless t.nil? || %i[nil never].include?(t)
@@ -106,7 +115,7 @@ module Bor
         emit "#{r} = #{coerce(x, t).code}" if r && x.type != :never
         emit "}"
       end
-      r ? V.new(r, t) : NIL
+      r ? V.new(r, t) : t == :never && !effect ? V.new("0", :never) : NIL
     end
 
     WHOLE = %i[nil? is_a? kind_of? instance_of? == != ! then yield_self tap itself in? presence_in]
@@ -134,6 +143,8 @@ module Bor
     end
     def nil_query(me) = any?(me.type) ? V.new(kinds_of(me.type).include?(:nil) ? "(#{settle(me).code} is .N)" : "false", :bool) : super
     def need(v, name)
+      # A list the source spells out stays as it is: what is asked of it decides whether it must be written out.
+      return v if v.parts && v.parts[0] == :list
       return super unless any?(v.type)
       v
     end
@@ -286,6 +297,7 @@ module Bor
       list
     end
     def settle(v)
+      nope("a list of what only the compiler can hold (#{show(v.parts[1].find { static?(_1) && !_1.parts }.type)}), used as a value") if v.parts && v.parts[0] == :list && v.parts[1].any? { static?(_1) && !_1.parts && _1.type != :options }
       # A list of lists or tuples is settled from the inside out.
       if v.parts && v.parts[0] == :list && v.parts[1].any? { _1.parts && _1.parts[0] == :list } && arr?(v.type[1])
         vs = v.parts[1].map { real(_1) }
@@ -367,7 +379,9 @@ module Bor
       k = held(k)
       i, r = tmp, tmp
       emit "let #{r}: i64 = 0 - 1"
-      emit "for #{i} in 0..#{hkeys(h)}.len() { if #{equal(V.new("#{hkeys(h)}[#{i}]", h.type[1]), k, false).code} { #{r} = #{i}.to_i64()\nbreak } }"
+      emit "for #{i} in 0..#{hkeys(h)}.len() {"
+      emit "if #{equal(hold("#{hkeys(h)}[#{i}]", h.type[1]), k, false).code} { #{r} = #{i}.to_i64()\nbreak }"
+      emit "}"
       r
     end
     def hash_get(h, k)
@@ -387,7 +401,8 @@ module Bor
     end
 
     def on_hash_node(n) = hash_literal(n, true)
-    def on_keyword_hash_node(n) = n.elements.all? { _1.is_a?(Prism::AssocNode) && (_1.key.is_a?(Prism::SymbolNode) || _1.key.is_a?(Prism::StringNode)) } ? super : hash_literal(n, false)
+    # `"a" => 1` among arguments has a text for its key, as in any hash; `"a": 1` a symbol.
+    def on_keyword_hash_node(n) = hash_literal(n, true)
     def hash_literal(n, exact)
       fixed = {}
       parts = n.elements.map do |e|
@@ -534,6 +549,7 @@ module Bor
         return V.new(nil, :options, h.transform_values { |v| call_block(blk, [v]) }) if blk && h.size <= 24
       when :to_a then return list_of(h.map { |k, v| list_of([from_ruby(k), v]) }) if h.size <= 24
       when :each, :each_pair
+        return list_of(h.map { |k, v| list_of([from_ruby(k), v]) }) if n.block.nil? && args.empty?
         blk = blk_of(n.block)
         if blk && h.size <= 24
           h.each { |k, v| call_block(blk, [list_of([from_ruby(k), v])]) }
@@ -618,7 +634,7 @@ module Bor
           return V.new(r, t)
         end
         emit "if #{at} < 0 { fail cx.rt.raise(.Error, \"key not found\") }"
-        vt == :nil ? NIL : hold("#{hvals(me)}[#{at}.to_u64()]", vt)
+        void?(vt) ? NIL : hold("#{hvals(me)}[#{at}.to_u64()]", vt)
       when :key?, :has_key?, :include?, :member? then V.new("(#{hash_at(me, one.())} >= 0)", :bool)
       when :[]=, :store
         k, v = settle(expr(args[0])), real(expr(args[1]))
@@ -626,15 +642,15 @@ module Bor
         v
       when :delete
         at = hash_at(me, one.())
-        r = vt == :nil ? NIL : hold("(if #{at} >= 0 { #{opt?(vt) || any?(vt) ? "#{hvals(me)}[#{at}.to_u64()]" : "Option.Some(#{hvals(me)}[#{at}.to_u64()])"} } else { #{nothing(vt)} })", opt(vt))
-        emit "if #{at} >= 0 { let _ = try #{hkeys(me)}.remove(#{at}.to_u64())\nlet _ = try #{hvals(me)}.remove(#{at}.to_u64()) }" unless kt == :nil
+        r = void?(vt) ? NIL : hold("(if #{at} >= 0 { #{opt?(vt) || any?(vt) ? "#{hvals(me)}[#{at}.to_u64()]" : "Option.Some(#{hvals(me)}[#{at}.to_u64()])"} } else { #{nothing(vt)} })", opt(vt))
+        emit "if #{at} >= 0 { let _ = try #{hkeys(me)}.remove(#{at}.to_u64())\nlet _ = try #{hvals(me)}.remove(#{at}.to_u64()) }" unless void?(kt)
         r
-      when :size, :length then V.new(kt == :nil ? "0" : "#{hkeys(me)}.len().to_i64()", :int)
-      when :count then blk ? list_call(me, n, args, used) : V.new(kt == :nil ? "0" : "#{hkeys(me)}.len().to_i64()", :int)
-      when :empty? then V.new(kt == :nil ? "true" : "(#{hkeys(me)}.len() == 0)", :bool)
-      when :any? then blk ? list_call(me, n, args, used) : V.new(kt == :nil ? "false" : "(#{hkeys(me)}.len() > 0)", :bool)
-      when :keys then kt == :nil ? list_of([]) : copy_list(V.new("cx.h_all[#{me.code}.to_u64()].0", [:arr, kt]))
-      when :values then vt == :nil ? list_of([]) : copy_list(V.new("cx.h_all[#{me.code}.to_u64()].1", [:arr, vt]))
+      when :size, :length then V.new(void?(kt) ? "0" : "#{hkeys(me)}.len().to_i64()", :int)
+      when :count then blk ? list_call(me, n, args, used) : V.new(void?(kt) ? "0" : "#{hkeys(me)}.len().to_i64()", :int)
+      when :empty? then V.new(void?(kt) ? "true" : "(#{hkeys(me)}.len() == 0)", :bool)
+      when :any? then blk ? list_call(me, n, args, used) : V.new(void?(kt) ? "false" : "(#{hkeys(me)}.len() > 0)", :bool)
+      when :keys then void?(kt) ? list_of([]) : copy_list(V.new("cx.h_all[#{me.code}.to_u64()].0", [:arr, kt]))
+      when :values then void?(vt) ? list_of([]) : copy_list(V.new("cx.h_all[#{me.code}.to_u64()].1", [:arr, vt]))
       when :to_h, :itself then blk ? list_call(me, n, args, used) : me
       when :freeze then me
       when :dup, :clone then hash_copy(me)
@@ -646,10 +662,13 @@ module Bor
       when :slice, :except
         ks = args.map { held(settle(expr(_1))) }
         out = hash_new(kt, vt)
-        return out if kt == :nil
+        return out if void?(kt)
         i = tmp
-        hit = ks.empty? ? "false" : ks.map { |k| equal(V.new("#{hkeys(me)}[#{i}]", kt), k, false).code }.join(" || ")
-        emit "for #{i} in 0..#{hkeys(me)}.len() { if #{n.name == :slice ? "(#{hit})" : "!(#{hit})"} { let k = #{hkeys(me)}[#{i}]\nlet v = #{hvals(me)}[#{i}]\n#{hkeys(out)}.push(k)\n#{hvals(out)}.push(v) } }"
+        emit "for #{i} in 0..#{hkeys(me)}.len() {"
+        key = hold("#{hkeys(me)}[#{i}]", kt)
+        hit = ks.empty? ? "false" : ks.map { |k| equal(key, k, false).code }.join(" || ")
+        emit "if #{n.name == :slice ? "(#{hit})" : "!(#{hit})"} { let v = #{hvals(me)}[#{i}]\n#{hkeys(out)}.push(#{key.code})\n#{hvals(out)}.push(v) }"
+        emit "}"
         # slice gives the keys in the order they were asked for.
         return out if n.name == :except || ks.size < 2
         out2 = hash_new(kt, vt)
@@ -741,7 +760,7 @@ module Bor
     def grow(n, type)
       r = n.receiver
       key = case r
-            when Prism::LocalVariableReadNode then [:var, @fn.key, :"#{@fn.prefix}#{r.name}"] if @fn.vars[r.name]&.code.to_s.start_with?("v_")
+            when Prism::LocalVariableReadNode then [:var, @fn.key, @fn.vars[r.name].code.delete_prefix("v_").to_sym] if @fn.vars[r.name]&.code.to_s.start_with?("v_")
             when Prism::InstanceVariableReadNode then [:ivar, @fn.kind == :object ? @fn.me.type[1] : @fn.cls, r.name]
             end
       return false unless key
@@ -834,8 +853,8 @@ module Bor
               delete delete_at delete_if insert clear dup clone freeze itself each_slice each_cons to_h then tap take_while drop_while sum minmax reverse_each map! compact! uniq! flatten! select! reject! sort! sort_by! pluck
               values_at rotate sample shuffle cycle + - & | * <=> at dig fetch slice [] second third many? excluding without including in_groups_of exclude? compact_blank]
     def arr_call(me, n, args, used)
-      return list_call(me, n, args, used) if mine?(me, n)
-      super
+      return super if @fn.kind == :middleware || me.type[1] == :ipnet
+      list_call(me, n, args, used) || super
     end
     # What this file does for lists; the rest is as it was.
     def mine?(me, n)
@@ -860,20 +879,43 @@ module Bor
       arg = ->(i = 0) { settle(expr(args[i])) }
       int = ->(i = 0) { v = need(arg.(i), name); v.type == :int ? v : nope("#{name}(#{show(v.type)})", n) }
       case name
+      when :each_with_index, :each_slice, :each_cons, :each_entry, :with_index, :each_with_object, :map, :collect, :each, :select, :filter, :reject, :filter_map, :flat_map, :find, :detect, :reverse_each, :group_by, :partition, :min_by, :max_by, :sort_by, :find_index, :each_index, :times, :take_while, :drop_while
+        # Without a block these give something to go through later; what is asked of that decides.
+        if blk.nil?
+          case name
+          when :each_with_index, :with_index
+            off = name == :with_index && args[0] ? held(int.()) : nil
+            list, code = gather { |add| items(me) { |x, i| add.(list_of([x, off ? hold("(#{i.code} + #{off.code})", :int) : hold(i.code, :int)])) } }
+            splice(code)
+            return list
+          when :each_slice, :each_cons
+            return slices(as_list(me), held(int.()), name == :each_cons)
+          when :each_entry, :each then return as_list(me)
+          when :map, :collect, :select, :filter, :reject, :filter_map, :flat_map
+            return V.new(nil, :enumerator, [name, as_list(me)]) if args.empty?
+          end
+          nope("`#{name}` without a block", n) unless name == :find_index && args.size == 1 || name == :each_with_object
+        end
+      end
+      case name
+      when :each_slice, :each_cons
+        parts = slices(as_list(me), held(int.()), name == :each_cons)
+        walk(parts) { |x| call_block(blk, [x]) }
+        return me
       when :each, :reverse_each
         me = reversed(me) if name == :reverse_each
         items(me, unroll: true) { |x| call_block(blk, [x]) }
         return me
       when :each_with_index then items(me, unroll: true) { |x, i| call_block(blk, [x, i]) }; return me
       when :each_with_object
-        memo = real(expr(args[0]))
-        memo = held(memo)
+        # Under a name of its own, so that a list or hash that is filled can learn what it holds.
+        memo = set_local(:"memo_#{n.location.start_offset}", real(expr(args[0])), n)
         items(me) { |x| call_block(blk, [x, memo]) }
         return memo
       when :map, :collect, :flat_map, :collect_concat, :filter_map, :map!
         if blk.nil? && name == :map then return as_list(me) end
         list, code = gather do |add|
-          items(me) do |x, i|
+          items(me, unroll: true) do |x, i|
             v = call_block(blk, name == :each_with_index ? [x, i] : [x])
             case name
             when :filter_map
@@ -971,7 +1013,13 @@ module Bor
         acc = tmp
         code, = lines do
           items(me) do |x|
-            v = need(blk ? settle(call_block(blk, [x])) : settle(x), :+)
+            v = blk ? settle(call_block(blk, [x])) : settle(x)
+            # Of several kinds: the numbers are added, and any other kind is an error, as in Ruby.
+            if any?(v.type) && (kinds_of(v.type) & %i[int float]).any?
+              nums = kinds_of(v.type) & %i[int float]
+              v = fan(v) { |y| nums.include?(y.type) ? (nums.size > 1 ? coerce(y, :float) : y) : (emit "if true { fail cx.rt.raise(.Error, \"a sum of things that are not all numbers\") }"; V.new("0", :never)) }
+            end
+            v = need(v, :+)
             got = got ? join(got, v.type) : (init ? join(init.type, v.type) : v.type)
             emit "\u0006#{v.type.inspect}\u0006#{v.code}"
           end
@@ -988,6 +1036,13 @@ module Bor
         return V.new(acc, got)
       when :reduce, :inject
         nope("#{name} with a symbol", n) if args.any? { _1.is_a?(Prism::SymbolNode) } || (blk.nil?)
+        # A list of things only the compiler holds (lambdas, say) is gone through while compiling.
+        if me.parts && me.parts[0] == :list && me.parts[1].any? { static?(_1) }
+          vs = me.parts[1].dup
+          acc = args[0] ? real(expr(args[0])) : vs.shift
+          vs.each { |x| acc = real(call_block(blk, [acc, x])) }
+          return acc || NIL
+        end
         me = as_list(me)
         return args[0] ? arg.() : NIL if me.type[1] == :nil
         start = args[0] ? real(expr(args[0])) : nil
@@ -1030,7 +1085,7 @@ module Bor
         others = args.map { held(as_list(expr(_1))) }
         list, code = gather do |add|
           walk(me) do |x, i|
-            add.(list_of([x, *others.map { |o| o.type[1] == :nil ? NIL : (ii = hold("#{i.code}.to_u64()", :raw); hold("(if #{ii.code} < #{len(o)} { #{opt?(o.type[1]) ? at(o, ii.code) : "Option.Some(#{at(o, ii.code)})"} } else { .None })", opt(o.type[1]))) }]))
+            add.(list_of([x, *others.map { |o| o.type[1] == :nil ? NIL : (ii = tmp; emit("let #{ii}: u64 = (#{i.code}).to_u64()"); hold("(if #{ii} < #{len(o)} { #{opt?(o.type[1]) || any?(o.type[1]) ? at(o, ii) : "Option.Some(#{at(o, ii)})"} } else { #{nothing(o.type[1])} })", opt(o.type[1]))) }]))
           end
         end
         splice(code)
@@ -1055,6 +1110,7 @@ module Bor
         splice(code)
         return list
       when :first, :take, :last, :drop
+        return (name == :first ? me.parts[1].first : me.parts[1].last) || NIL if args.empty? && me.parts && me.parts[0] == :list && me.parts[1].any? { static?(_1) }
         me = as_list(me)
         t = me.type[1]
         if args.empty?
@@ -1134,6 +1190,11 @@ module Bor
         end
         items(me) { |x| joiner.(x) }
         return hold("cx.rt.done(#{at_})", :str)
+      when :push, :append, :<<, :concat, :unshift, :prepend, :insert, :pop, :shift, :delete, :clear, :delete_if, :select!, :reject!, :map!, :uniq!, :sort!, :compact!
+        # What a constant holds is there for every request: it may not be changed by one.
+        nope("`#{name}` on #{n.receiver.slice}: a constant's list is not changed while the app serves", n) if n.receiver.is_a?(Prism::ConstantReadNode) || n.receiver.is_a?(Prism::ConstantPathNode)
+      end
+      case name
       when :push, :append, :<<, :concat, :unshift, :prepend, :insert
         me = held(settle(me))
         vals = name == :concat ? [] : (name == :insert ? args[1..] : args).map { real(expr(_1)) }
@@ -1213,10 +1274,44 @@ module Bor
       end
       nil
     end
+    # The list cut into pieces of `k`, or every run of `k` neighbours.
+    def slices(me, k, cons)
+      emit "if #{k.code} <= 0 { fail cx.rt.raise(.Argument, \"invalid slice size\") }"
+      t = me.type[1]
+      return list_of([]) if t == :nil
+      out = hold("#{arrays(me.type)}_new([])", [:arr, me.type])
+      i, j = tmp, tmp
+      emit "let #{i}: u64 = 0"
+      emit "while #{i} #{cons ? "+ #{k.code}.to_u64() <=" : "<"} #{len(me)} {"
+      part = hold("#{arrays(t)}_new([])", me.type)
+      emit "for #{j} in #{i}..std.num.min(#{i} + #{k.code}.to_u64(), #{len(me)}) { let x = #{at(me, j)}\n#{slot(arrays(t), part)}.push(x) }"
+      emit "#{slot(arrays(me.type), out)}.push(#{part.code})"
+      emit "#{i} += #{cons ? "1" : "#{k.code}.to_u64()"}"
+      emit "}"
+      out
+    end
+    # `map.with_index(1) { |x, i| ... }`: the method named first, with each element and its place.
+    def enumerator_call(me, n, args, used)
+      op, list = me.lit
+      case n.name
+      when :with_index, :each_with_index
+        off = n.name == :with_index && args[0] ? held(need(settle(expr(args[0])), :with_index)) : nil
+        blk = blk_of(n.block) or nope("with_index without a block", n)
+        pairs, code = gather { |add| walk(list) { |x, i| add.(list_of([x, off ? hold("(#{i.code} + #{off.code})", :int) : hold(i.code, :int)])) } }
+        splice(code)
+        r = list_call(pairs, Rewritten.new(n, [], blk, op), [], used)
+        return r if %i[map collect filter_map flat_map].include?(op)
+        list_call(r, Rewritten.new(n, [], Blk.new(nil, nil, ->(p, *) { spread(p, 2)[0] }), :map), [], used)
+      when :to_a, :entries then list
+      when :size, :count then list_call(list, Rewritten.new(n, [], nil, :size), [], used)
+      when :with_object then nope("with_object", n)
+      end
+    end
     # A call the compiler makes of another: the same place in the source, another name or other arguments.
     Rewritten = Struct.new(:node, :args, :block, :as) do
       def name = as || node.name
-      def arguments = args.empty? ? nil : self
+      def arguments_nodes = args
+      def arguments = args.empty? ? nil : Struct.new(:arguments).new(args)
       def slice = node.slice
       def location = node.location
       def receiver = node.receiver
@@ -1235,12 +1330,13 @@ module Bor
       out
     end
     def flatten_into(l, add)
-      walk(l) do |x|
+      one = ->(x) do
         x = real(x)
-        if arr?(x.type) then flatten_into(x, add) elsif tup?(x.type) then spread(x, 0).each { |y| arr?(real(y).type) ? flatten_into(real(y), add) : add.(y) }
-        elsif any?(x.type) && kinds_of(x.type).any? { arr?(_1) } then fan(x, effect: true) { |y| arr?(y.type) ? flatten_into(y, add) : add.(y); NIL }
+        if arr?(x.type) then flatten_into(x, add) elsif tup?(x.type) then spread(x, 0).each { one.(_1) }
+        elsif any?(x.type) && kinds_of(x.type).any? { arr?(_1) || tup?(_1) } then fan(x, effect: true) { |y| one.(y); NIL }
         else add.(x) end
       end
+      walk(l) { |x| one.(x) }
     end
     def index_of(me, i)
       return NIL if me.type[1] == :nil
@@ -1342,7 +1438,9 @@ module Bor
         next hash_put(h, k, x) if name == :index_by
         k = held(coerce(k, kt))
         at_ = hash_at(h, k)
-        emit "if #{at_} < 0 { #{hkeys(h)}.push(#{k.code})\n#{hvals(h)}.push(#{arrays(et)}_new([]))\n#{at_} = #{hkeys(h)}.len().to_i64() - 1 }"
+        emit "if #{at_} < 0 {"
+        fresh = hold("#{arrays(et)}_new([])", [:arr, et])
+        emit "#{hkeys(h)}.push(#{k.code})\n#{hvals(h)}.push(#{fresh.code})\n#{at_} = #{hkeys(h)}.len().to_i64() - 1 }"
         emit "#{arrays(et)}[#{hvals(h)}[#{at_}.to_u64()].to_u64()].push(#{coerce(x, et).code})"
       end
       h

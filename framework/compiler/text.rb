@@ -58,7 +58,11 @@ module Bor
       emit "if #{c}.len() > 0 { cx.a_i64.push(#{c})\n#{m} = .Some((cx.a_i64.len() - 1).to_u32()) }"
       t = [:opt, names.empty? ? :match : [:match, names.to_a]]
       v = V.new(m, t)
-      set_local(:__match, V.new(m, [:opt, :match]), n) unless @quiet_match
+      unless @quiet_match
+        set_local(:__match, V.new(m, [:opt, :match]), n)
+        # The names of the groups of the pattern last matched in this method, for $~[:name].
+        (@last_names ||= {}.compare_by_identity)[@fn] = names
+      end
       v
     end
     def match_test(text, re_v, n) = V.new("#{find_match(text, re_v, n).code}.is_some()", :bool)
@@ -105,7 +109,7 @@ module Bor
     end
     def on_global_variable_read_node(n) = n.name == :$~ ? (@fn.vars[:__match] || NIL) : nope("the global #{n.name}", n)
     def match_call_on(me, n, args, _used)
-      names = me.type.is_a?(Array) ? me.type[1].to_h : {}
+      names = me.type.is_a?(Array) ? me.type[1].to_h : (@last_names && @last_names[@fn]) || {}
       whole = "cx.a_i64[#{me.code}.to_u64()]"
       subject = "rt.S { v: #{whole}[#{whole}.len() - 1].to_u64() }"
       case n.name

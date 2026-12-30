@@ -189,7 +189,7 @@ module Bor
       # A hash or list that is changed later on is one of the program from the start.
       v = real(v) if (v.type == :options || (v.parts && v.parts[0] == :list)) && changed_later?(n.name)
       if static?(v) && !(v.parts && v.parts[0] == :list)
-        v = V.new(v.code, v.type, v.lit, v.parts)
+        v = V.new(v.code, v.type, v.type == :options ? once(v.lit) : v.lit, v.parts)
         (@static_at ||= {}.compare_by_identity)[v] = (@scopes || []).dup
         @fn.vars[n.name] = v
         return v
@@ -212,6 +212,8 @@ module Bor
     ensure
       @scopes.pop
     end
+    # The lists inside a hash that gets a name are made once, so that every reading of them is the same list.
+    def once(h) = h.transform_values { |x| x.type == :options && !maybe(x) ? V.new(nil, :options, once(x.lit)) : x.parts && x.parts[0] == :list && x.parts[1].none? { static?(_1) } ? settle(x) : x }
     CHANGERS = %i[[]= << push append concat unshift prepend insert pop shift delete delete_if delete_at clear merge! update store map! select! filter! reject! compact! uniq! sort! sort_by! keep_if replace
                   transform_values! transform_keys! flatten! reverse! shuffle! fill slice! collect! deep_merge! reverse_merge! with_defaults! except! slice! extract! compare_by_identity default=]
     # Whether the method being compiled changes what this name holds, in place.
@@ -291,7 +293,7 @@ module Bor
     def on_while_node(n) = while_loop(n, false)
     def on_until_node(n) = while_loop(n, true)
     def while_loop(n, flip)
-      nope("a loop that tests after its body", n) if n.begin_modifier?
+      after = n.begin_modifier?
       to, each = landing, landing
       was = [@fn.nxt, @fn.brk]
       @fn.nxt, @fn.brk = each, to
@@ -303,7 +305,9 @@ module Bor
       held, @fn.lines = @fn.lines, []
       land(each, inner, NIL)
       inner, @fn.lines = @fn.lines, held
-      land(to, ["while true {", *test, "if #{flip ? c : "!(#{c})"} { break }", *inner, "}"], NIL)
+      # `begin ... end while x` runs its body before it asks.
+      stop = [*test, "if #{flip ? c : "!(#{c})"} { break }"]
+      land(to, ["while true {", *(after ? inner + stop : stop + inner), "}"], NIL)
     end
     def stmt_list(node) = (node.is_a?(Prism::StatementsNode) ? node.body : [node].compact).each { stmt(_1) }
 
@@ -384,6 +388,8 @@ module Bor
       code, last = lines do
         with_ctx(ctx) do
           @fn.depth = 0
+          # The block by its name: `&block`, `block.call`.
+          @fn.vars[ps.block.name] = blk.is_a?(Blk) ? V.new(nil, :proc, blk) : NIL if ps&.block.is_a?(Prism::BlockParameterNode) && ps.block.name
           given.each do |k, v|
             next @fn.vars[k] = v if static?(v) || v.type == :nil || v.parts
             x = var(k, v.type)

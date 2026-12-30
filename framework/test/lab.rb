@@ -62,6 +62,7 @@ module Bor
     # A value as the text lab_want.rb prints for it.
     def lab_text(v)
       return from_ruby("nil") if v.type == :nil
+      return from_ruby("") if v.type == :never
       return fan(v) { |x| settle(V.new(nil, :str, nil, [lab_text(x)])) } if any?(v.type)
       if opt?(v.type)
         v = held(v)
@@ -107,7 +108,7 @@ module Bor
     def lab_case(name)
       d = @app.find_def(::Lab, name, singleton: true) or raise Unsupported.new("no source for #{name}")
       key = [:lab, name]
-      function(key, "lab_#{name}", file: d.file, kind: :module, mod: ::Lab) { settle(V.new(nil, :str, nil, [lab_text(real(body(d.node.body)))])) }
+      function(key, "lab_#{name}", file: d.file, kind: :module, mod: ::Lab) { @fn.def_node = d.node; settle(V.new(nil, :str, nil, [lab_text(real(body(d.node.body)))])) }
       ["lab_#{name}", ret(key)]
     end
   end

@@ -559,7 +559,7 @@ module Bor
       end
     end
     def list_of(vs, lit = nil)
-      return V.new(nil, [:arr, :nil], []) if vs.empty?
+      return V.new("0", [:arr, :nil], []) if vs.empty?
       t = begin; vs.map(&:type).reduce { |a, b| join(a, b) }; rescue Unsupported; :mixed; end
       # Not written out unless somebody needs it as a value.
       V.new(nil, [:arr, t], lit, [:list, vs])
@@ -574,7 +574,7 @@ module Bor
       code, v = lines { settle(typed_call(V.new(t, me.type[1]), n, n.arguments&.arguments || [], used) || nope("`#{n.name}`", n)) }
       r = opt(v.type)
       out = tmp
-      emit "let #{out}: #{blood(r)} = .None" unless r == :nil
+      emit "let #{out}: #{blood(r)} = #{zero(r)}" unless r == :nil
       emit "if #{me.code} is .Some(#{t}) {"
       @fn.lines.concat(code)
       emit "#{out} = #{coerce(v, r).code}" unless r == :nil
@@ -632,8 +632,11 @@ module Bor
     def binary(a, op, b, n)
       a, b = settle(a), settle(b)
       return equal(a, b, op == :!=) if %i[== !=].include?(op)
+      # Not known yet (a method that calls itself, on the first pass): the next pass knows.
+      return V.new("0", :never) if a.type == :never || b.type == :never
       a, b = to_text(a), to_text(b)
       a, b = need(a, op), need(b, :coerce)
+      return V.new("0", :never) if a.type == :never || b.type == :never
       case [a.type, b.type]
       when %i[int int]
         case op
@@ -774,9 +777,16 @@ module Bor
       case n.name
       when :each, :map, :to_a
         list = hold("#{arrays(:int)}_new([])", [:arr, :int])
-        emit "for i in #{a.code}..=#{b.code} { #{slot(arrays(:int), list)}.push(i) }"
+        i = tmp
+        emit "let #{i}: i64 = #{a.code}"
+        emit "let n#{i}: i64 = #{b.code}"
+        emit "while #{i} <= n#{i} { #{slot(arrays(:int), list)}.push(#{i})\n#{i} += 1 }"
         n.name == :to_a ? list : arr_call(list, n, args, used)
-      when :include?, :cover? then x = need(expr(args[0]), n.name); V.new("(#{x.code} >= #{a.code} && #{x.code} <= #{b.code})", :bool)
+      when :include?, :cover?, :===, :member?
+        x = need(expr(args[0]), n.name)
+        return V.new("false", :bool) unless x.type == :int
+        x = hold(x.code, :int)
+        V.new("(#{x.code} >= #{a.code} && #{x.code} <= #{b.code})", :bool)
       end
     end
     # A hash of the source, asked by a key: the answers are known, so it is a list of comparisons.
