@@ -12,6 +12,7 @@ Rails.application.routes.draw do
   get "answers/:how" => "answers#show"
   get "rules" => "rules#show"
   get "library/colours" => "library#colours"
+  get "library/desk" => "library#desk"
   get "library/:what" => "library#show"
   scope "(:lang)", lang: /en|fr|zh\-hans/ do
     get "about" => "pages#show", as: :about, defaults: { page: "about" }

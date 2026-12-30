@@ -1,0 +1,6 @@
+<%# locals: (title:, books: [], foot: nil, class: nil) -%>
+<section class="panel <%= local_assigns[:class] %>">
+  <h2><%= title %></h2>
+  <% if books.any? %><p><%= books.size %> books, <%= books.count(&:long?) %> long</p><% end %>
+  <% if foot.present? %><footer><%= foot %></footer><% end %>
+</section>

@@ -30,6 +30,10 @@ class LibraryController < ApplicationController
   def colours
   end
 
+  # A page that asks Action View for more than tags (app/helpers/library_helper.rb).
+  def desk
+  end
+
   private
     def at_the_desk
       @desk = "open"

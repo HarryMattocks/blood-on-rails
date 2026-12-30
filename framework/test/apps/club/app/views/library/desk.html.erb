@@ -1,0 +1,17 @@
+<% content_for :title, "The desk" %>
+<%= render "library/panel", title: "Books", books: Shelf::ALL %>
+<%= render "library/panel", title: "None & nothing", class: "quiet", foot: dotted("a", tag.b("b"), nil, 3.to_s) %>
+<p><%= dotted("one <1>", tag.i("two"), [ "three", nil ]) %></p>
+<p><%= pill("plain <b>") %> <%= pill("strong", strong: true) %></p>
+<ul>
+  <% Shelf::ALL.each do |book| %>
+    <% next if book.slug == "emma" %>
+    <%= book_line(book) %>
+  <% end %>
+</ul>
+<%= boxed("Hours", tone: "quiet") { Shelf.hours } %>
+<%= boxed("Open") { tag.b("now") } %>
+<p><%= mail_to "desk@club.test", "Write to the desk", class: "mail" %> <%= mail_to "a+b@club.test" %></p>
+<script type="application/json"><%= raw json_escape('{"note":"<b> & </b>"}') %></script>
+<p><%= content_for?(:side) ? "side" : "no side" %>, <%= content_for?(:title) ? "titled" : "untitled" %></p>
+<%= tag.p(class: "last") do %>written <%= tag.b("inside") %><% end %>
