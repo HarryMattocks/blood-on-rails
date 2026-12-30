@@ -1,4 +1,6 @@
+<% crumb "Club", "/" %><% crumb "Ledger", "/ledger" %><% crumb "New" %>
 <h1>New entry</h1>
+<p class="crumbs"><% crumbs.each do |label, path| %><% if path %><a href="<%= path %>"><%= label %></a> › <% else %><%= label %><% end %><% end %></p>
 <% if @entry.errors.any? %>
   <ul class="errors">
     <% @entry.errors.each do |error| %><li><%= error.full_message %></li><% end %>

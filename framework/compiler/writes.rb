@@ -405,6 +405,20 @@ module Bor
       raise Unsupported.new("#{what} that is a block using names from outside it", here) if closed_over(f, node).any?
       call_def(Def.new(Compiler::LambdaDef.new(:"block_#{node.location.start_line}", node), file, @app.model(c)), me, names == 1 ? [me] : [], node, kind: :model, mod: @app.model(c), cls: nil, blk: nil)
     end
+    # A block that is a condition, looked at once without keeping what it compiles to: false whatever the record
+    # (`association(:x).loaded? && ...`, which compiled code never has) means the callback is not there.
+    def never_true?(c, cond, me)
+      return false unless cond.is_a?(Proc) && !@app.framework?(cond.source_location[0])
+      node, file = @app.lambda_node(cond)
+      return false if node.parameters
+      depth = @fn.depth
+      _, v = lines { with_ctx({ vars: {}, me:, cls: nil, mod: @app.model(c), kind: :model, file:, prefix: "#{@fn.prefix}q#{@fn.frames += 1}_", ret: nil, blk: :none, def_node: node }) { body(node.body) } }
+      v.type == :bool && v.lit == false
+    rescue Unsupported, NoMethodError, TypeError, ArgumentError, NameError, KeyError
+      false
+    ensure
+      @fn.depth = depth if depth
+    end
     def test_of_cond(c, cond, me)
       if cond.is_a?(Array)
         r = cond[1]
@@ -425,6 +439,7 @@ module Bor
       # asked for those of a commit to be ordered.
       list = list.reverse if kind == :after
       list.each do |h|
+        next if h.conds.any? { |cond, want| want && never_true?(c, cond, me) }
         tests = []
         code, = lines do
           @fn.depth += 1
@@ -457,6 +472,14 @@ module Bor
     end
     def before(c, chain, me, ctx = "0") = app_callbacks(c, chain).any? { _1.kind == :before } ? "#{w_before(c, chain)}(mut cx, #{me.code}, #{ctx})?" : "true"
     def free_call(n, args, used)
+      # In a validator of the app's own: what it answers to itself, and its other methods.
+      if @fn.kind == :validator && @fn.me && n.receiver.nil? && !(args.empty? && @fn.vars.key?(n.name))
+        r = validator_call(@fn.me, n, args, used) and return r
+        if (d = @app.find_def(@fn.mod, n.name))
+          vals, named = arguments(args)
+          return call_def(d, @fn.me, vals, n, kind: :validator, mod: @fn.mod, cls: nil, named:)
+        end
+      end
       if n.name == :throw && n.receiver.nil? && args.size == 1 && @fn.kind == :model && expr(args[0]).lit == :abort
         emit "cx.rt.jump = #{ABORT}"
         emit "if true { fail rt.Raise {} }"
@@ -858,7 +881,7 @@ module Bor
     RAILS_OWN = /\AActive(Model|Record)::Validations::/
     def each_validator(c, v, me)
       kind = v.class.name.to_s.demodulize
-      raise Unsupported.new("validates with #{v.class}", c) unless RAILS_OWN.match?(v.class.name.to_s)
+      return own_validator(c, v, me) unless RAILS_OWN.match?(v.class.name.to_s)
       o = v.options
       raise Unsupported.new("a validation that is strict", c) if o[:strict]
       v.attributes.each do |a|
@@ -878,6 +901,34 @@ module Bor
         emit "if !(#{skip.join(" || ")}) {" if skip.any?
         @fn.lines.concat(code)
         emit "}" if skip.any?
+      end
+    end
+    # A validator of the app's own: its validate_each, with the record, the name and the value. The validator itself
+    # answers to `class` and `options`.
+    def own_validator(c, v, me)
+      k = v.class
+      d = @app.find_def(k, :validate_each) or raise Unsupported.new("validates with #{k}", c)
+      raise Unsupported.new("validates with #{k}, a validator of a gem", c) if @app.framework?(Object.const_source_location(k.name)&.first.to_s)
+      o = v.options
+      unused = d.node.parameters&.requireds&.[](2)&.name.to_s.start_with?("_")
+      v.attributes.each do |a|
+        val = begin attr_value(c, a.to_s, me) rescue (unused ? NIL : raise) end
+        code, = lines { @fn.depth += 1; call_def(d, V.new("0", [:validator, k.name, o.to_h]), [me, from_ruby(a.to_sym), val], d.node, kind: :validator, mod: k, cls: nil, blk: nil); @fn.depth -= 1 }
+        skip = []
+        skip << nil_query(val).code if o[:allow_nil]
+        skip << blank_of(val, me) if o[:allow_blank]
+        skip -= ["false"]
+        next if skip.include?("true")
+        emit "if !(#{skip.join(" || ")}) {" if skip.any?
+        @fn.lines.concat(code)
+        emit "}" if skip.any?
+      end
+    end
+    def validator_call(me, n, args, _used)
+      k = Object.const_get(me.type[1])
+      case n.name
+      when :class then args.empty? ? V.new(nil, [:class, k]) : nil
+      when :options then args.empty? ? from_ruby(me.type[2]) : nil # each use of a validator has its own
       end
     end
     # What a validation looks at: the record's own answer to the name, which the app may have written itself.
@@ -1532,6 +1583,8 @@ module Bor
           return from_ruby(known.include?(k.lit.to_s)) if k.lit
           return V.new("(#{known.map { "cx.rt.reads(#{k.code}, #{q(_1)})" }.join(" || ")})", :bool) if %i[str sym].include?(k.type)
         end
+      # Files given to a record in this request: none, as compiled code gives none.
+      when "attachment_changes" then return V.new(nil, :options, {}) if args.empty? && !own && @app.model(c).respond_to?(:attachment_reflections)
       when "destroyed?" then return V.new("#{a}.gone", :bool)
       when "persisted?" then return V.new("(#{a}.saved && !#{a}.gone)", :bool)
       when "new_record?" then return V.new("!#{a}.saved", :bool)
@@ -1609,6 +1662,30 @@ module Bor
         emit "if cx.w.building(#{owner(me)}) { fail cx.rt.elsewhere(\"an association read after a record was built on it\") }"
       end
       r
+    end
+    # redirect_back_or_to(path), redirect_back(fallback_location: path): to the page the browser came from when that
+    # is a page of this site, else to the path. Another site's address, or one Rails would have to take apart, is
+    # Rails' to judge.
+    def do_redirect_back_or_to(n, args) = back_or(n, args[0], args[1..])
+    def do_redirect_back(n, args)
+      o = args.last.is_a?(Prism::KeywordHashNode) ? args.last.elements : []
+      to = o.find { _1.is_a?(Prism::AssocNode) && _1.key.is_a?(Prism::SymbolNode) && _1.key.unescaped == "fallback_location" } or nope("redirect_back without fallback_location:", n)
+      back_or(n, to.value, args, skip: "fallback_location")
+    end
+    def back_or(n, to, rest, skip: nil)
+      o = rest.last.is_a?(Prism::KeywordHashNode) ? rest.last.elements.reject { _1.is_a?(Prism::AssocNode) && _1.key.respond_to?(:unescaped) && _1.key.unescaped == skip }.to_h { |e| e.is_a?(Prism::AssocNode) && e.key.is_a?(Prism::SymbolNode) ? [e.key.unescaped.to_sym, expr(e.value)] : nope("redirect back with these options", n) } : {}
+      nope("redirect back with #{(o.keys - %i[notice alert status]).join(", ")}", n) if (o.keys - %i[notice alert status]).any? || rest.size > (rest.last.is_a?(Prism::KeywordHashNode) ? 1 : 0)
+      notices(o)
+      (@headers ||= {})["referer"] = true
+      from = hold("cx.rt.header(\"referer\")", [:opt, :str])
+      code, = lines { emit "cx.rt.redirect(#{need(settle(address(expr(to))), :to_s).code}, #{o[:status] ? status_of(o[:status]) : 302})" }
+      emit "if #{from.code} is .Some(back) {"
+      emit "if !rt.w_same_site(cx.rt, back) { fail cx.rt.elsewhere(\"a way back that is another site's, or no plain address\") }"
+      emit "cx.rt.redirect(back, #{o[:status] ? status_of(o[:status]) : 302})"
+      emit "} else {"
+      @fn.lines.concat(code)
+      emit "}"
+      V.new("true", :bool)
     end
     # What `destroy` gives: the record, or false. false is no nil: `&.` goes on to it, and what is asked of it is an
     # error, as in Ruby.

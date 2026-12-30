@@ -325,3 +325,14 @@ pub fn Rt.col_decimal(mut r: Rt, st: u64, i: i32) -> Option<S> needs { Sqlite } 
     let .Some(s) = r.col_str(st, i) else { return .None }
     match w_decimal(mut r, s, 0 - 1) { .Some(x) => .Some(x), .None => .Some(s) }
 }
+
+/// Whether an address the browser says it came from is one of this site: its scheme and host, then a path. Any
+/// other address is for Rails to take apart.
+pub fn w_same_site(r: Rt, back: S) -> bool {
+    let b = r.view(back)
+    let own = r.base
+    if b.len() < own.len() || !std.bytes.eq(b[0..own.len()], own) { return false }
+    if b.len() > own.len() && b[own.len()] != '/' && b[own.len()] != '?' { return false }
+    for c in b { if c <= 32 || c >= 127 { return false } }
+    true
+}

@@ -1,0 +1,8 @@
+# What the ledger is told where it is served.
+shared:
+  name: "The club's ledger"
+  page: 25
+  open: true
+  kinds:
+    - income
+    - expense

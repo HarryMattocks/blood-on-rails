@@ -28,6 +28,8 @@ class Entry < ApplicationRecord
   validate :day_is_not_ahead
   validate { errors.add(:base, "A transfer needs a user") if transfer? && user_id.nil? }
 
+  # Never so here: nothing loads the note before an entry is saved. What it would run is nothing compiled code could.
+  before_save :weigh, if: -> { association(:note).loaded? && note.nil? }
   before_save { self.trail = "#{trail}bs " }
   before_create { self.trail = "#{trail}bc " }
   before_update :trace_update
@@ -59,6 +61,10 @@ class Entry < ApplicationRecord
 
     def trace_saved
       update_column(:trail, "#{trail}as#{"!" if saved_change_to_title?}#{"+" if previously_new_record?} ")
+    end
+
+    def weigh
+      self.amount = ObjectSpace.count_objects[:TOTAL]
     end
 
     def trace_commit

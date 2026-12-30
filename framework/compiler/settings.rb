@@ -196,7 +196,16 @@ module Bor
       return V.new("0", :rails_cache) if k == Rails && n.name == :cache && args.empty?
       setting(k, n, args) || (args.empty? && n.block.nil? && k.name && config_object(k, n)) || super
     end
-    def rails_app_call(me, n, args, used) = n.name == :secret_key_base && args.empty? ? fact(["secret_base"], "the app's secret", n) : super
+    def rails_app_call(me, n, args, used)
+      return fact(["secret_base"], "the app's secret", n) if n.name == :secret_key_base && args.empty?
+      # config_for(:plans): a settings file of the app, read where it is served like any other setting.
+      if n.name == :config_for && args.size == 1 && (name = expr(args[0]).lit) && (name.is_a?(Symbol) || name.is_a?(String))
+        ask = ["call", "Bor::Facts::Asks", "config_file", [name.to_s]]
+        v = begin Facts::Asks.run(@app, ask) rescue nope("config_for(:#{name}): #{$!.message[0, 60]}", n) end
+        return settled(v, ask, [], "config_for(:#{name})")
+      end
+      super
+    end
     # self::LIMIT: the constant of whoever self is.
     def on_constant_path_node(n)
       return super unless n.parent.is_a?(Prism::SelfNode)
@@ -700,6 +709,7 @@ module Bor
     module_function
     def stream_key(_app) = Turbo.signed_stream_verifier_key
     def secret_base(_app) = Rails.application.secret_key_base
+    def config_file(name) = Rails.application.config_for(name.to_sym).to_h
     def pack(v) = v.is_a?(Symbol) ? { "sym" => v.to_s } : v.is_a?(Hash) ? { "named" => v.map { |k, x| [k.to_s, pack(x)] } } : v
     def unpack(v) = v.is_a?(Hash) ? (v["sym"] ? v["sym"].to_sym : v["named"].to_h { |k, x| [k.to_sym, unpack(x)] }) : v
     def run(_app, ask)

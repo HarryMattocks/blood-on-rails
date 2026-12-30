@@ -44,7 +44,7 @@ class LedgerController < ApplicationController
   def create
     @entry = Entry.new(entry_params)
     if @entry.save
-      redirect_to "/ledger", notice: "Entry #{@entry.slug} booked."
+      redirect_back_or_to "/ledger", notice: "Entry #{@entry.slug} booked."
     else
       render :new, status: :unprocessable_content
     end
@@ -187,6 +187,9 @@ class LedgerController < ApplicationController
       when "about"
         n = Note.new(body: "about", about_type: params[:kind], about_id: params[:about])
         out << n.save.to_s << n.errors.full_messages.join(", ")
+      when "told" # what the ledger is told in config/ledger.yml
+        told = Rails.application.config_for(:ledger)
+        out << told[:name].to_s << told[:page].to_s << told[:open].to_s << told[:kinds].join("+")
       when "nothing" # an answer of nothing is still a rendered one
       when "shapes"
         given = params.fetch(:entry, {}).permit(:title, :amount)

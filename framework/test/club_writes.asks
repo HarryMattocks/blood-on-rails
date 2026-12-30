@@ -37,6 +37,9 @@ did("pinned","pinned",key="visits",body="A note on visits"); did("pinned again",
 did("locked","locked",id="2",flag="0"); did("locked, flagged","locked",id="2",flag="yes"); did("locked, no flag","locked",id="2"); did("locked, priced","locked",id="2",price="0.5",three="1"); did("locked, priced the same","locked",id="2",price=".50")
 did("changes","changes",id="2",title="Renamed",kind="expense",amount="77"); did("changes, none","changes",id="2",title="Renamed"); did("changes, the title only","changes",id="2",title="Renamed again")
 did("about an entry","about",kind="Entry",about="2"); did("about no entry","about",kind="Entry",about="999"); did("about a tally","about",kind="Tally",about="1"); did("about nothing","about"); did("about with no key","about",kind="Tally")
+did("told","told"); did("a loud note","note!",id="4",body="Listen!!"); did("a calm note","note!",id="4",body="Listen!")
+go("ledger book, and back",lambda c:c.ask("POST","/ledger",E(title="Booked from the form",terms="1"),h={"Referer":"https://blog.test/ledger/new?x=1"})); go("ledger rows after book, and back",get("/ledger"))
+go("ledger book, and back to the root",lambda c:c.ask("POST","/ledger",E(title="Booked from the root",terms="1"),h={"Referer":"https://blog.test"}))
 did("both","both",title="Both written"); did("both, the second refused","both",title=""); did("back","back"); did("back, stopped","back",stop="1")
 go("ledger shapes",lambda c:c.ask("POST","/ledger/do/shapes",{"entry[title]":"T","entry[amount]":"3","entry[kind]":"expense","entry[marks][]":"a","entry[more][x]":"y"}))
 go("ledger shapes, bare",lambda c:c.ask("POST","/ledger/do/shapes",{"entry[title]":"T"})); go("ledger shapes, none",lambda c:c.ask("POST","/ledger/do/shapes",{}))
@@ -53,7 +56,8 @@ if _os.environ.get("FULL"):
     sent("a sum with a fraction",'{"entry":{"title":"Fraction","terms":"1","amount":1.5}}'); go("ledger json read as text",lambda c:c.ask("POST","/ledger/do/shapes",json='{"entry":{"title":"J","amount":3}}'))
     go("ledger json, a number for a title",lambda c:c.ask("POST","/ledger/do/create",json='{"title":5}'))
 if _os.environ.get("FULL"):
-    did("later","later",id="1"); did("a stamp that starts work for later","stamp",id="2",label="later"); did("about what is no model","about",kind="Shelf",about="1"); go("ledger a hash where text is read",lambda c:c.ask("POST","/ledger/do/create",{"title[a]":"b"}))
+    did("later","later",id="1"); go("ledger book, and back to another site",lambda c:c.ask("POST","/ledger",E(title="Booked from afar",terms="1"),h={"Referer":"https://elsewhere.example/x"}))
+    go("ledger book, and back to a path",lambda c:c.ask("POST","/ledger",E(title="Booked from a path",terms="1"),h={"Referer":"/ledger/new"})); did("a stamp that starts work for later","stamp",id="2",label="later"); did("about what is no model","about",kind="Shelf",about="1"); go("ledger a hash where text is read",lambda c:c.ask("POST","/ledger/do/create",{"title[a]":"b"}))
 # Lists, which only PostgreSQL keeps as lists.
 if "pg" in sys.argv[3]:
     def pin(name,f):

@@ -7,5 +7,6 @@ class Note < ApplicationRecord
 
   attribute :body, default: "nothing yet"
 
+  validates :body, calm: true
   validates :body, length: { maximum: 30 }, absence: { if: -> { entry_id.nil? && tally_id.nil? }, message: "is for an entry or a tally only" }
 end
