@@ -2,6 +2,7 @@
 class LibraryController < ApplicationController
   allow_unauthenticated_access
   around_action :at_the_desk
+  around_action :stamped, if: :stamp_asked?
   layout "library"
   # Counted in the cache, by the address the request came from; past the limit the answer is the controller's own.
   rate_limit to: 3, within: 1.minute, only: :knock, with: -> { render plain: "Too many knocks from #{request.remote_ip}", status: :too_many_requests }
@@ -117,6 +118,15 @@ class LibraryController < ApplicationController
   def ring = render(plain: "Ringing for #{LibraryController.network(request.remote_ip)} (#{IPAddr.new(request.remote_ip).mask(20)})")
 
   private
+    # Around the page only for who asks for a stamp: a header before it, and what became of it after.
+    def stamp_asked? = params[:stamp].present?
+
+    def stamped
+      response.headers["X-Stamp"] = "asked"
+      yield
+      response.headers["X-Stamp-After"] = "#{response.status} #{params[:stamp]}"
+    end
+
     def house(of) = "#{super}'s library#{" (#{of})" if of.present?}"
 
     def at_the_desk

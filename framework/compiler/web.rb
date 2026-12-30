@@ -389,7 +389,7 @@ module Bor
           test = conds.map { |c, want| x = condition(c, k); want ? x : "!(#{x})" }
           case kind
           when :around
-            raise Unsupported.new("an around callback that is a block or has a condition", "#{cls}, #{filter.inspect[0, 40]}") unless m && test.empty?
+            raise Unsupported.new("an around callback that is a block", "#{cls}, #{filter.inspect[0, 40]}") unless m
             rest = Blk.new(nil, nil, ->(*) do
               to = landing
               was, inside = inside, to
@@ -398,7 +398,20 @@ module Bor
               land(to, code, NIL)
               NIL
             end)
-            call_def(m, nil, [], m.node, kind: :controller, mod: m.owner, blk: rest)
+            if test.empty?
+              call_def(m, nil, [], m.node, kind: :controller, mod: m.owner, blk: rest)
+            else
+              # With a condition: around the rest where it holds, and the rest alone where it does not.
+              c = tmp
+              emit "let #{c} = #{test.join(" && ")}"
+              with, = lines { @fn.depth += 1; call_def(m, nil, [], m.node, kind: :controller, mod: m.owner, blk: rest); @fn.depth -= 1 }
+              without, = lines { @fn.depth += 1; chain.(i + 1); @fn.depth -= 1 }
+              emit "if #{c} {"
+              @fn.lines.concat(with)
+              emit "} else {"
+              @fn.lines.concat(without)
+              emit "}"
+            end
           when :after
             chain.(i + 1)
             code, = lines { @fn.depth += 1; run.call; @fn.depth -= 1 }
