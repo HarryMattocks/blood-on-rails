@@ -96,6 +96,21 @@ module Bor
             end
       nope("a new #{c}: #{why}", node) if why
     end
+    WHOLE = %w[as_json to_json attributes serializable_hash to_xml inspect attribute_names_for_serialization attributes_before_type_cast].freeze
+    def secrets_of(c) = (m = (@app.model(c) rescue nil)).respond_to?(:encrypted_attributes) ? m.encrypted_attributes.to_a.map(&:to_s) : []
+    # A condition, a pluck or an order that names an encrypted column: Rails encrypts what it asks the database for
+    # and decrypts what comes back.
+    def secret_named!(c, n, args)
+      names = secrets_of(c)
+      return if names.empty?
+      hit = nil
+      walk = ->(x) do
+        hit ||= names.find { |a| (x.is_a?(Prism::SymbolNode) && x.unescaped == a) || (x.is_a?(Prism::StringNode) && x.unescaped.match?(/\b#{Regexp.escape(a)}\b/)) }
+        x.compact_child_nodes.each(&walk)
+      end
+      args.each(&walk)
+      nope("#{hit}, which #{c} keeps encrypted, in `#{n.name}`", n) if hit
+    end
     def encrypted?(c, name) = (m = @app.model(c)).respond_to?(:encrypted_attributes) && m.encrypted_attributes.to_a.map(&:to_s).include?(name.to_s)
     # An association to a record of Rails' own: rich text, or a file. Compiled code never gives one a value, so there is
     # nothing of it to save with its owner.
@@ -1264,6 +1279,7 @@ module Bor
 
     def rel_call(me, n, args, used)
       c = me.type[1]
+      secret_named!(c, n, args)
       case n.name
       when :new, :build then return make_record(me, n, args, nil)
       when :create then return make_record(me, n, args, :save)
@@ -1329,6 +1345,7 @@ module Bor
       return V.new("0", :caster, k) if n.name == :new && args.empty? && [ActiveModel::Type::Boolean, ActiveModel::Type::Integer].include?(k)
       return later!("#{k.name}.#{n.name}, a broadcast", n) if k.is_a?(Module) && n.name.start_with?("broadcast_") && k.name.to_s.start_with?("Turbo::")
       if k.is_a?(Class) && k <= ActiveRecord::Base
+        secret_named!(k.name, n, args) if k.name && !k.abstract_class?
         return in_transaction(n) if n.name == :transaction
         return rel_call(hold("cx.rt.rel()", [:rel, k.name]), n, args, used) if @app.model?(k) && %i[new create create!].include?(n.name)
       end
@@ -1526,6 +1543,9 @@ module Bor
       a = row(me = held(me))
       own = @app.find_def(c, n.name)
       nope("#{name}, which #{c} keeps encrypted", n) if !own && encrypted?(c, name.chomp("=").chomp("?"))
+      # The whole record as Rails gives it has the readable values, which only Rails can make.
+      nope("#{name} of #{c}, which keeps a column encrypted", n) if !own && WHOLE.include?(name) && secrets_of(c).any?
+      secret_named!(c, n, args)
       case name
       when "save", "save!"
         o = args[0] ? expr(args[0]).lit : {}
