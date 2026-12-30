@@ -27,6 +27,7 @@ class LibraryController < ApplicationController
       from, to = params[:from].to_i, params[:to].to_i
       @lines << helpers.distance_of_time_in_words(from, to) << helpers.distance_of_time_in_words(from, to, include_seconds: true) << helpers.distance_of_time_in_words(Shelf::OPENED + from, Shelf::MOVED)
       @lines << "opened #{helpers.time_ago_in_words(Shelf::OPENED)} ago"
+    when "kept" then kept(params[:of].to_s, params[:key].to_s)
     when "seen" then seen(params[:tags].to_s.split(","))
     when "pill" then return render(html: helpers.dotted(helpers.pill(params[:text].to_s, strong: params[:strong].present?), helpers.number_with_delimiter(Shelf::ALL.sum(&:pages)), "<raw>"))
     when "bare" then return render(html: "<i>#{params[:text]}</i> & co", status: :accepted)
@@ -79,6 +80,37 @@ class LibraryController < ApplicationController
       @lines << "in words: #{asked.to_a.to_sentence}; #{tags.first(2).to_sentence(two_words_connector: " or ")}" << "share #{(asked.size / 16.0).round(4)} of #{format("%s and %s", *GuideHelper::KEPT)}"
       @lines << tags.map { |t| t.unicode_normalize(:nfkc).match?(/\p{L}{2}/) ? "word" : "not" }.join(",")
       @lines << "carried by #{carried.join(",")}" << "all known: #{asked.subset?(known)}" << "#{(asked | Shelf::QUIET).size} with the quiet ones" << "quiet: #{Shelf::QUIET.include?(tags.first.to_s)}"
+    end
+
+    # What the cache keeps, kind by kind: the first ask makes it, the next finds it.
+    def kept(of, key)
+      made = "found"
+      @lines << case of
+                when "text" then Rails.cache.fetch([ "desk", key ], expires_in: 5.minutes) { made = "made"; "text of #{key} \u00e9" }
+                when "number" then Rails.cache.fetch("desk/n/#{key}") { made = "made"; key.size * 1_000_003 }.to_s
+                when "big" then Rails.cache.fetch("desk/big/#{key}") { made = "made"; 1_099_511_627_776 * (key.size + 1) - 5 }.to_s
+                when "small" then Rails.cache.fetch("desk/small/#{key}") { made = "made"; -1_073_741_825 - key.size }.to_s
+                when "float" then Rails.cache.fetch("desk/f/#{key}", expires_in: 90) { made = "made"; key.size / 7.0 }.to_s
+                when "pages" then Rails.cache.fetch([ "desk", :pages, key.size ]) { made = "made"; Shelf::ALL.map(&:pages) }.join("+")
+                when "titles" then Rails.cache.fetch([ "desk", "titles" ], race_condition_ttl: 5.seconds) { made = "made"; Shelf::ALL.map(&:title) }.join("/")
+                when "shelf" then Rails.cache.fetch("desk/shelf") { made = "made"; Shelf::ALL.to_h { |b| [ b.slug, b.pages ] } }.map { |slug, pages| "#{slug}=#{pages}" }.join(",")
+                when "long" then Rails.cache.fetch("desk/long/#{key}") { made = "made"; "#{key} " * 400 }.size.to_s
+                when "flag" then Rails.cache.fetch("desk/flag/#{key}") { made = "made"; key.size.odd? }.to_s
+                when "none" then Rails.cache.fetch("desk/none/#{key}", skip_nil: key == "skip") { made = "made"; key.presence_in(%w[yes]) }.to_s
+                when "pair" then Rails.cache.fetch("desk/pair/#{key}") { made = "made"; [ key, key.size, key.size / 2.0, key.size / 2.0, :odd, nil, true ] }.map(&:to_s).join(" ")
+                when "write" then Rails.cache.write(key, params[:value].to_s, expires_in: 1.hour).to_s
+                when "note" then Rails.cache.write("desk/note/#{key}", params[:value].to_i, version: params[:v].to_s).to_s
+                when "noted" then (Rails.cache.read("desk/note/#{key}", version: params[:v].to_s) || "nothing").to_s
+                when "read" then (Rails.cache.read(key) || "nothing").to_s
+                when "there" then Rails.cache.exist?(key).to_s
+                when "gone" then Rails.cache.delete(key).to_s
+                when "once" then Rails.cache.write("desk/once/#{key}", true, unless_exist: true, expires_in: 10.minutes).to_s
+                when "count" then Rails.cache.increment("desk/count/#{key}", params[:by].presence&.to_i || 1, expires_in: 1.minute).to_i.to_s
+                when "less" then Rails.cache.decrement("desk/count/#{key}", 2).to_i.to_s
+                when "both" then Rails.cache.read_multi(key, "desk/n/#{key}", "desk/nowhere").map { |k, v| "#{k}=#{v}" }.join(" ")
+                else "?"
+                end
+      @lines << made
     end
 
     def words(text)

@@ -46,7 +46,7 @@ pub struct Rt {
     binds: Vec<Bind>,
     rels: Vec<Rel>,
     failed: Vec<Failed>,
-    db: u64, stmts: Map<str, u64>, in_tx: bool, wrote: bool, whole: bool, lost: bool, reports: u8, place: str, asked: u32, route: u64, odds: Vec<(u32, u32)>, zones: Zones, pg: bool, rescues: bool, preload: Vec<(u32, S)>, typed: Vec<(u64, S, S)>,
+    db: u64, stmts: Map<str, u64>, in_tx: bool, wrote: bool, whole: bool, lost: bool, reports: u8, cache: Cache, place: str, asked: u32, route: u64, odds: Vec<(u32, u32)>, zones: Zones, pg: bool, rescues: bool, preload: Vec<(u32, S)>, typed: Vec<(u64, S, S)>,
     // the request
     method: str, path: str, base: str, format: S, format_given: bool,
     agent: str, origin: Option<str>, token: Option<str>, none_match: Option<str>, req_id: Option<str>,
@@ -68,7 +68,7 @@ pub fn Rt.new(db: u64) -> Rt {
     let nil = S { v: 0 }
     Rt {
         text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", jump: 0, app_err: 0,
-        params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, place: "", asked: 0, route: 0, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
+        params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], started: 0, now: 0, sid: "", csrf: "", live: false, more: [], flash: [], flash_next: [], flash_read: false,
         status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0,
@@ -516,6 +516,7 @@ pub shareable extern service Sqlite {
     fn bind_real(s: u64, i: i32, v: f64) = "bor_db_real";
     fn bind_text(s: u64, i: i32, v: [u8]) = "bor_db_text";
     fn bind_null(s: u64, i: i32) = "bor_db_null";
+    fn bind_blob(s: u64, i: i32, v: [u8]) = "bor_db_blob";
     fn step(s: u64) -> i32 = "bor_db_step";
     fn reset(s: u64) = "bor_db_reset";
     fn finish(s: u64) = "bor_db_finish";

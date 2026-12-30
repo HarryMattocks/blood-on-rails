@@ -1,0 +1,812 @@
+/// Rails.cache, kept as Rails keeps it, so that compiled code and Rails read what the other wrote.
+///
+/// Solid Cache: one row for a key in its table, found by the first eight bytes of the key's SHA-256; the value is the
+/// entry as ActiveSupport::Cache::Coder packs it (cache format 7.1): two bytes that sign it, a byte for the kind of
+/// payload, the time it expires as a double, the length of its version, the version, the payload. The payload is the
+/// text itself for a text, and Marshal's bytes for anything else; from the threshold on it is deflated when that
+/// makes it shorter. MemoryStore: the same entries in a store of the program's own, which lives as long as the
+/// process. NullStore: nothing is kept past the request.
+///
+/// Within a request the store is asked once for a key (ActiveSupport's local cache). What a request writes is
+/// written when the request is kept (Rt.keep), so that a request handed to Rails leaves nothing behind for Rails to
+/// find twice. What has to be known at once (a count, a write only when nothing is there) is done at once and noted:
+/// when the request goes to Rails after all, it is undone, and Rails does it again.
+namespace rt
+
+/// A value as Marshal knows it. kind: 0 nil, 1 true, 2 false, 3 whole number, 4 float, 5 text, 6 symbol, 7 list,
+/// 8 hash (its things are key, value, key, value), 9 text that is bytes.
+@derive(Copy) pub struct Mv { kind: u8, n: i64, f: f64, s: S, at: u32 }
+/// What a request knows of a key: state 0 not there, 1 there; `due` 1 to be written, 2 to be deleted when kept.
+@derive(Copy) pub struct CacheSeen { key: S, value: S, state: u8, due: u8 }
+/// What was done at once: kind 1 a count raised by n, 2 a key written that was not there. `held` when it was done
+/// inside the request's own transaction, which undoes it itself.
+@derive(Copy) pub struct CacheDone { key: S, kind: u8, n: i64, held: bool }
+
+pub struct Cache {
+    kind: u8, own_db: bool, pg: bool, db: u64, place: str, table: str, stmts: Map<str, u64>,
+    prefix: str, max_key: u64, sha_keys: bool, threshold: i64, compress: bool, expires_in: f64,
+    seen: Vec<CacheSeen>, done: Vec<CacheDone>,
+    keys: Map<str, u64>, vals: Vec<Vec<u8>>,
+    nodes: Vec<Mv>, lists: Vec<Vec<u32>>, syms: Vec<S>, objs: Vec<u32>, floats: Vec<(u64, u32)>, count: u32, e: S,
+}
+pub fn Cache.new() -> Cache {
+    Cache { kind: 0, own_db: false, pg: false, db: 0, place: "", table: "solid_cache_entries", stmts: Map.new(),
+        prefix: "", max_key: 1024, sha_keys: true, threshold: 1024, compress: true, expires_in: 0.0 - 1.0,
+        seen: [], done: [], keys: Map.new(), vals: [], nodes: [], lists: [], syms: [], objs: [], floats: [], count: 0, e: S { v: 0 } }
+}
+
+// ---------- values ----------
+
+pub fn Rt.mv_nil(mut r: Rt) -> u32 { r.mv(Mv { kind: 0, n: 0, f: 0.0, s: S { v: 0 }, at: 0 }) }
+pub fn Rt.mv_bool(mut r: Rt, b: bool) -> u32 { r.mv(Mv { kind: if b { 1 } else { 2 }, n: 0, f: 0.0, s: S { v: 0 }, at: 0 }) }
+pub fn Rt.mv_int(mut r: Rt, n: i64) -> u32 { r.mv(Mv { kind: 3, n, f: 0.0, s: S { v: 0 }, at: 0 }) }
+pub fn Rt.mv_float(mut r: Rt, f: f64) -> u32 { r.mv(Mv { kind: 4, n: 0, f, s: S { v: 0 }, at: 0 }) }
+pub fn Rt.mv_str(mut r: Rt, s: S) -> u32 { r.mv(Mv { kind: 5, n: 0, f: 0.0, s, at: 0 }) }
+pub fn Rt.mv_sym(mut r: Rt, s: S) -> u32 { r.mv(Mv { kind: 6, n: 0, f: 0.0, s, at: 0 }) }
+pub fn Rt.mv_list(mut r: Rt) -> u32 { r.mv_many(7) }
+pub fn Rt.mv_hash(mut r: Rt) -> u32 { r.mv_many(8) }
+pub fn Rt.mv_push(mut r: Rt, to: u32, x: u32) { let at = r.cache.nodes[to.to_u64()].at.to_u64()
+    r.cache.lists[at].push(x) }
+fn Rt.mv(mut r: Rt, m: Mv) -> u32 { r.cache.nodes.push(m)
+    (r.cache.nodes.len() - 1).to_u32() }
+fn Rt.mv_many(mut r: Rt, kind: u8) -> u32 {
+    r.cache.lists.push([])
+    r.mv(Mv { kind, n: 0, f: 0.0, s: S { v: 0 }, at: (r.cache.lists.len() - 1).to_u32() })
+}
+pub fn Rt.mv_kind(r: Rt, x: u32) -> u8 { r.cache.nodes[x.to_u64()].kind }
+pub fn Rt.mv_n(r: Rt, x: u32) -> i64 { r.cache.nodes[x.to_u64()].n }
+pub fn Rt.mv_f(r: Rt, x: u32) -> f64 { r.cache.nodes[x.to_u64()].f }
+pub fn Rt.mv_s(r: Rt, x: u32) -> S { r.cache.nodes[x.to_u64()].s }
+pub fn Rt.mv_len(r: Rt, x: u32) -> u64 { r.cache.lists[r.cache.nodes[x.to_u64()].at.to_u64()].len() }
+pub fn Rt.mv_at(r: Rt, x: u32, i: u64) -> u32 { r.cache.lists[r.cache.nodes[x.to_u64()].at.to_u64()][i] }
+/// A cached value that is not of the kind the code at this place makes: Rails reads it.
+@cold pub fn Rt.mv_other(mut r: Rt) -> Raise { r.elsewhere("a cached value of another kind than this code keeps") }
+
+// ---------- Marshal ----------
+
+fn Rt.mar_long(mut r: Rt, n: i64) {
+    if n == 0 { r.text.push_byte(0) }
+    else if n > 0 && n < 123 { r.text.push_byte((n + 5).to_u8()) }
+    else if n < 0 && n > 0 - 124 { r.text.push_byte((256 + n - 5).to_u8()) }
+    else {
+        let x = n
+        let bytes: Vec<u8> = []
+        let head: u8 = 0
+        let i: i64 = 1
+        while i <= 8 && head == 0 {
+            bytes.push((((x % 256) + 256) % 256).to_u8())
+            x = floor_div(x, 256)
+            if x == 0 { head = i.to_u8() }
+            else if x == 0 - 1 { head = (256 - i).to_u8() }
+            i += 1
+        }
+        r.text.push_byte(head)
+        for b in bytes { r.text.push_byte(b) }
+    }
+}
+fn Rt.mar_bytes(mut r: Rt, s: S) { r.mar_long(s.len().to_i64())
+    r.add(s) }
+/// A symbol: written out the first time, by its number afterwards.
+fn Rt.mar_sym(mut r: Rt, s: S) {
+    for i in 0..r.cache.syms.len() { if r.same(r.cache.syms[i], s) { r.text.push_byte(';')
+            r.mar_long(i.to_i64())
+            return } }
+    r.cache.syms.push(s)
+    r.text.push_byte(':')
+    r.mar_bytes(s)
+}
+fn Rt.mar_value(mut r: Rt, x: u32) needs { crypt.Ssl } fails { Raise } {
+    let m = r.cache.nodes[x.to_u64()]
+    if m.kind == 0 { r.text.push_byte('0') }
+    else if m.kind == 1 { r.text.push_byte('T') }
+    else if m.kind == 2 { r.text.push_byte('F') }
+    else if m.kind == 3 {
+        if m.n >= 0 - 1073741824 && m.n < 1073741824 { r.text.push_byte('i')
+            r.mar_long(m.n) }
+        else {
+            // Past thirty bits Ruby writes the sign and the number's bytes in pairs, the low one first.
+            if m.n == 0 - 9223372036854775807 - 1 { fail r.elsewhere("a number too large for the cache") }
+            r.cache.count += 1
+            r.text.push_byte('l')
+            r.text.push_byte(if m.n < 0 { '-' } else { '+' })
+            let mag = if m.n < 0 { 0 - m.n } else { m.n }
+            let bytes: Vec<u8> = []
+            while mag > 0 { bytes.push((mag % 256).to_u8())
+                mag = mag / 256 }
+            if bytes.len() % 2 == 1 { bytes.push(0) }
+            r.mar_long((bytes.len() / 2).to_i64())
+            for b in bytes { r.text.push_byte(b) }
+        }
+    }
+    else if m.kind == 4 {
+        // The same float met again is named by its number, as Ruby names an object it has written: floats that fit
+        // in a word are one object to Ruby wherever they stand.
+        let eight = std.bytes.Bytes.zeroed(8).into_vec()
+        crypt.Ssl.f64_bytes(m.f, mut eight)
+        let bits: u64 = 0
+        for i in 0..8 { bits = bits | (eight[i].to_u64() << (8 * i)) }
+        let top = (bits >> 60) & 7
+        let word = bits == 0 || (bits != 0x3000000000000000 && (top == 3 || top == 4))
+        if word { for i in 0..r.cache.floats.len() { if r.cache.floats[i].0 == bits { r.text.push_byte('@')
+                    r.mar_long(r.cache.floats[i].1.to_i64())
+                    return } }
+            r.cache.floats.push((bits, r.cache.count)) }
+        r.cache.count += 1
+        let buf = std.bytes.Bytes.zeroed(64).into_vec()
+        let n = crypt.Ssl.marshal_float(m.f, mut buf)
+        if n < 0 { fail r.elsewhere("a float the cache cannot write") }
+        r.text.push_byte('f')
+        r.mar_long(n.to_i64())
+        r.text.push_bytes(buf[0..n.to_u64()])
+    }
+    else if m.kind == 5 {
+        r.cache.count += 1
+        r.text.push_byte('I')
+        r.text.push_byte('"')
+        r.mar_bytes(m.s)
+        r.text.push_byte(6)
+        r.mar_sym(r.cache.e)
+        r.text.push_byte('T')
+    }
+    else if m.kind == 9 { r.cache.count += 1
+        r.text.push_byte('"')
+        r.mar_bytes(m.s) }
+    else if m.kind == 6 {
+        for c in r.view(m.s) { if c >= 128 { fail r.elsewhere("a symbol that is not ASCII, for the cache") } }
+        r.mar_sym(m.s)
+    }
+    else {
+        r.cache.count += 1
+        let n = r.mv_len(x)
+        r.text.push_byte(if m.kind == 7 { '[' } else { '{' })
+        r.mar_long(if m.kind == 7 { n.to_i64() } else { (n / 2).to_i64() })
+        for i in 0..n { let kid = r.mv_at(x, i)
+            r.mar_value(kid)? }
+    }
+}
+/// Marshal.dump of a value.
+pub fn Rt.marshal(mut r: Rt, x: u32) -> S needs { crypt.Ssl } fails { Raise } {
+    r.cache.syms.truncate(0)
+    r.cache.floats.truncate(0)
+    r.cache.count = 0
+    // The name of a text's encoding, made before the bytes are begun: nothing else may be written among them.
+    r.cache.e = r.str("E")
+    let at = r.begin()
+    r.text.push_byte(4)
+    r.text.push_byte(8)
+    r.mar_value(x)?
+    r.done(at)
+}
+
+fn Rt.unmar_long(mut r: Rt, b: [u8], mut pos: u64) -> i64 fails { Raise } {
+    if pos >= b.len() { fail r.mv_other() }
+    let c = b[pos].to_i64()
+    pos += 1
+    if c == 0 { return 0 }
+    let s = if c > 127 { c - 256 } else { c }
+    if s > 4 { return s - 5 }
+    if s < 0 - 4 { return s + 5 }
+    let n = if s > 0 { s } else { 0 - s }
+    if pos + n.to_u64() > b.len() { fail r.mv_other() }
+    let x: i64 = 0
+    let mul: i64 = 1
+    for i in 0..n.to_u64() { x += b[pos + i].to_i64() * mul
+        mul = mul * 256 }
+    pos += n.to_u64()
+    // A negative one is short of its high bytes, which are all ones.
+    if s < 0 { x -= mul }
+    x
+}
+fn Rt.unmar_bytes(mut r: Rt, base: u64, b: [u8], mut pos: u64) -> S fails { Raise } {
+    let n = r.unmar_long(b, mut pos)?
+    if n < 0 || pos + n.to_u64() > b.len() { fail r.mv_other() }
+    let s = S.at(base + pos, n.to_u64())
+    pos += n.to_u64()
+    s
+}
+fn Rt.unmar_sym(mut r: Rt, base: u64, b: [u8], mut pos: u64) -> S fails { Raise } {
+    if pos >= b.len() { fail r.mv_other() }
+    let c = b[pos]
+    pos += 1
+    if c == ':' { let s = r.unmar_bytes(base, b, mut pos)?
+        r.cache.syms.push(s)
+        return s }
+    if c == ';' { let i = r.unmar_long(b, mut pos)?
+        if i < 0 || i.to_u64() >= r.cache.syms.len() { fail r.mv_other() }
+        return r.cache.syms[i.to_u64()] }
+    fail r.mv_other()
+}
+/// One value of Marshal's. `base` is where `b` stands in the request's text, so that texts need not be copied.
+fn Rt.unmar_value(mut r: Rt, base: u64, b: [u8], mut pos: u64, depth: u32) -> u32 needs { crypt.Ssl } fails { Raise } {
+    if pos >= b.len() || depth > 200 { fail r.mv_other() }
+    let c = b[pos]
+    pos += 1
+    if c == '0' { return r.mv_nil() }
+    if c == 'T' { return r.mv_bool(true) }
+    if c == 'F' { return r.mv_bool(false) }
+    if c == 'i' { let n = r.unmar_long(b, mut pos)?
+        return r.mv_int(n) }
+    if c == ':' || c == ';' { pos -= 1
+        let s = r.unmar_sym(base, b, mut pos)?
+        return r.mv_sym(s) }
+    if c == '@' { let i = r.unmar_long(b, mut pos)?
+        if i < 0 || i.to_u64() >= r.cache.objs.len() { fail r.mv_other() }
+        return r.cache.objs[i.to_u64()] }
+    if c == 'f' { let s = r.unmar_bytes(base, b, mut pos)?
+        let x = r.mv_float(crypt.Ssl.float_of(r.view(s)))
+        r.cache.objs.push(x)
+        return x }
+    if c == 'l' {
+        if pos >= b.len() { fail r.mv_other() }
+        let neg = b[pos] == '-'
+        pos += 1
+        let pairs = r.unmar_long(b, mut pos)?
+        if pairs < 0 || pairs > 4 || pos + pairs.to_u64() * 2 > b.len() { fail r.elsewhere("a cached number too large for compiled code") }
+        let mag: u64 = 0
+        for i in 0..pairs.to_u64() * 2 { mag = mag | (b[pos + i].to_u64() << (8 * i)) }
+        pos += pairs.to_u64() * 2
+        if mag > 9223372036854775807 { fail r.elsewhere("a cached number too large for compiled code") }
+        let x = r.mv_int(if neg { 0 - mag.to_i64() } else { mag.to_i64() })
+        r.cache.objs.push(x)
+        return x
+    }
+    if c == '"' { let s = r.unmar_bytes(base, b, mut pos)?
+        let x = r.mv(Mv { kind: 9, n: 0, f: 0.0, s, at: 0 })
+        r.cache.objs.push(x)
+        return x }
+    if c == 'I' {
+        // A text with what it is written in: E true for UTF-8, false for ASCII. Any other writing is Rails' to read.
+        if pos >= b.len() || b[pos] != '"' { fail r.elsewhere("a cached value of a kind compiled code does not read") }
+        let x = r.unmar_value(base, b, mut pos, depth + 1)?
+        let n = r.unmar_long(b, mut pos)?
+        for _i in 0..n.to_u64() {
+            let name = r.unmar_sym(base, b, mut pos)?
+            let v = r.unmar_value(base, b, mut pos, depth + 1)?
+            let k = r.mv_kind(v)
+            if r.reads(name, "E") && (k == 1 || k == 2) { r.cache.nodes[x.to_u64()].kind = 5 }
+            else { fail r.elsewhere("a cached text that is not UTF-8") }
+        }
+        return x
+    }
+    if c == '[' || c == '{' {
+        let x = if c == '[' { r.mv_list() } else { r.mv_hash() }
+        r.cache.objs.push(x)
+        let n = r.unmar_long(b, mut pos)?
+        if n < 0 { fail r.mv_other() }
+        let things = if c == '[' { n.to_u64() } else { n.to_u64() * 2 }
+        for _i in 0..things { let kid = r.unmar_value(base, b, mut pos, depth + 1)?
+            r.mv_push(x, kid) }
+        return x
+    }
+    fail r.elsewhere("a cached value of a kind compiled code does not read")
+}
+/// Marshal.load, for the kinds above.
+pub fn Rt.unmarshal(mut r: Rt, s: S) -> u32 needs { crypt.Ssl } fails { Raise } {
+    r.cache.syms.truncate(0)
+    r.cache.objs.truncate(0)
+    let b = r.view(s).to_vec()
+    if b.len() < 3 || b[0] != 4 || b[1] != 8 { fail r.mv_other() }
+    let pos: u64 = 2
+    r.unmar_value(s.from(), b, mut pos, 0)?
+}
+
+// ---------- entries ----------
+
+/// The time now as Ruby's Time.now.to_f.
+fn Rt.cache_now(r: Rt) -> f64 { r.now.to_f64() / 1000000.0 }
+/// An entry's bytes for a value. `expires_at` under 0 is never; `version` empty is none.
+pub fn Rt.cache_entry(mut r: Rt, x: u32, expires_at: f64, version: S, versioned: bool, compress: bool, threshold: i64) -> S needs { crypt.Ssl } fails { Raise } {
+    let kind = r.mv_kind(x)
+    let type: u8 = 1
+    let payload = S { v: 0 }
+    if kind == 5 { type = 2
+        payload = r.mv_s(x) }
+    else if kind == 9 { type = 3
+        payload = r.mv_s(x) }
+    else { payload = r.marshal(x)? }
+    if compress && threshold >= 0 && payload.len().to_i64() >= threshold {
+        let n = payload.len()
+        let buf = std.bytes.Bytes.zeroed(n + n / 500 + 64).into_vec()
+        let got = crypt.Ssl.deflate(r.view(payload), mut buf)
+        if got >= 0 && got.to_u64() < n { payload = r.str(buf[0..got.to_u64()])
+            type = type | 128 }
+    }
+    let at = r.begin()
+    r.text.push_byte(0)
+    r.text.push_byte(17)
+    r.text.push_byte(type)
+    let eight = std.bytes.Bytes.zeroed(8).into_vec()
+    crypt.Ssl.f64_bytes(if expires_at < 0.0 { 0.0 - 1.0 } else { expires_at }, mut eight)
+    r.text.push_bytes(eight)
+    // The version's length as four bytes, the low one first; -1 when there is none.
+    if !versioned { for _i in 0..4 { r.text.push_byte(255) } }
+    else { let n = version.len()
+        for i in 0..4 { r.text.push_byte(((n >> (8 * i)) & 255).to_u8()) }
+        r.add(version) }
+    r.add(payload)
+    r.done(at)
+}
+/// When an entry expires (under 0: never), for bytes that are an entry.
+fn Rt.cache_expiry(mut r: Rt, e: S) -> f64 needs { crypt.Ssl } fails { Raise } {
+    let b = r.view(e)
+    if b.len() < 15 || b[0] != 0 || b[1] != 17 { fail r.elsewhere("a cache entry that was not written by this Rails") }
+    crypt.Ssl.f64_of(b[3..11])
+}
+fn Rt.cache_expired(mut r: Rt, e: S) -> bool needs { crypt.Ssl } fails { Raise } {
+    let at = r.cache_expiry(e)?
+    at >= 0.0 && at <= r.cache_now()
+}
+/// Whether an entry has a version at all (its length is not -1).
+fn Rt.cache_versioned(r: Rt, e: S) -> bool {
+    let b = r.view(e)
+    !(b[11] == 255 && b[12] == 255 && b[13] == 255 && b[14] == 255)
+}
+/// An entry's version, as its bytes stand in the entry: the text itself, or what Marshal made of a text that is not
+/// UTF-8 (a key that is a list has the empty ASCII text for its version, written so).
+fn Rt.cache_version(mut r: Rt, e: S) -> S fails { Raise } {
+    if !r.cache_versioned(e) { return S { v: 0 } }
+    let b = r.view(e)
+    let n = b[11].to_u64() | (b[12].to_u64() << 8) | (b[13].to_u64() << 16) | (b[14].to_u64() << 24)
+    if 15 + n > b.len() { fail r.mv_other() }
+    S.at(e.from() + 15, n)
+}
+/// The version of a key that is a list of plain things: the empty text as Marshal writes it in ASCII.
+pub fn Rt.cache_list_version(mut r: Rt) -> S {
+    let at = r.begin()
+    for c in [4u8, 8, 73, 34, 0, 6, 58, 6, 69, 70] { r.text.push_byte(c) }
+    r.done(at)
+}
+/// The value an entry holds.
+fn Rt.cache_value(mut r: Rt, e: S) -> u32 needs { crypt.Ssl } fails { Raise } {
+    let v = r.cache_version(e)?
+    let type = r.text.byte(e.from() + 2)
+    let from = 15 + v.len()
+    let payload = S.at(e.from() + from, e.len() - from)
+    if type >= 128 {
+        let room = payload.len() * 8 + 4096
+        let got: i64 = 0 - 1
+        let buf: Vec<u8> = []
+        while got == 0 - 1 && room < 1073741824 {
+            buf = std.bytes.Bytes.zeroed(room).into_vec()
+            got = crypt.Ssl.inflate(r.view(payload), mut buf)
+            room = room * 4
+        }
+        if got < 0 { fail r.mv_other() }
+        payload = r.str(buf[0..got.to_u64()])
+    }
+    let plain = type & 127
+    if plain == 2 || plain == 4 { return r.mv_str(payload) }
+    if plain == 3 { return r.mv(Mv { kind: 9, n: 0, f: 0.0, s: payload, at: 0 }) }
+    if plain == 1 { return r.unmarshal(payload)? }
+    fail r.elsewhere("a cache entry of a kind compiled code does not read")
+}
+
+// ---------- keys ----------
+
+/// The key as the store has it: under its namespace, and cut with a digest when it is too long for Solid Cache.
+pub fn Rt.cache_key(mut r: Rt, name: S) -> S needs { crypt.Ssl } fails { Raise } {
+    if name.len() == 0 { fail r.raise(.Argument, "key cannot be blank") }
+    let at = r.begin()
+    if !r.cache.prefix.is_empty() { r.text.push_str(r.cache.prefix)
+        r.text.push_byte(':') }
+    r.add(name)
+    let key = r.done(at)
+    if r.cache.kind != 1 || key.len() <= r.cache.max_key { return key }
+    if !r.cache.sha_keys { fail r.elsewhere("a cache key too long, cut with a digest that is not SHA-256") }
+    let d = std.bytes.Bytes.zeroed(32).into_vec()
+    crypt.Ssl.sha256(r.view(key), mut d)
+    let hex = "0123456789abcdef"
+    let cut = r.begin()
+    r.add(S.at(key.from(), r.cache.max_key - 38))
+    r.text.push_str(":hash:")
+    for i in 0..16 { r.text.push_byte(hex.byte((d[i] / 16).to_u64()))
+        r.text.push_byte(hex.byte((d[i] % 16).to_u64())) }
+    r.done(cut)
+}
+/// The number Solid Cache finds a key by: the first eight bytes of its SHA-256, as a signed number.
+fn Rt.cache_hash(r: Rt, key: S) -> i64 needs { crypt.Ssl } {
+    let d = std.bytes.Bytes.zeroed(32).into_vec()
+    crypt.Ssl.sha256(r.view(key), mut d)
+    let n: i64 = if d[0] >= 128 { d[0].to_i64() - 256 } else { d[0].to_i64() }
+    for i in 1..8 { n = n * 256 + d[i].to_i64() }
+    n
+}
+
+// ---------- the store ----------
+
+@cold fn Rt.cache_failed(mut r: Rt, what: str) -> Raise { r.elsewhere("the cache: $what") }
+fn Rt.cache_conn(mut r: Rt) -> u64 needs { Sqlite } fails { Raise } {
+    if !r.cache.own_db { return r.db }
+    if r.cache.db == 0 { r.cache.db = Sqlite.open(r.cache.place) }
+    if r.cache.db == 0 { fail r.cache_failed("its database cannot be opened") }
+    r.cache.db
+}
+fn Rt.cache_stmt(mut r: Rt, sql: str) -> u64 needs { Sqlite } fails { Raise } {
+    let db = r.cache_conn()?
+    if !r.cache.own_db { let s = r.str(sql)
+        return r.sql(s)? }
+    if (try r.cache.stmts.get(sql)) is .Ok(s) { return s }
+    let s = Sqlite.prepare(db, sql)
+    if s == 0 { fail r.cache_failed("a statement its database does not take") }
+    r.cache.stmts.insert(sql.clone(), s)
+    s
+}
+fn Rt.cache_step(mut r: Rt, st: u64) -> bool needs { Sqlite } fails { Raise } {
+    let k = Sqlite.step(st)
+    if k < 0 { Sqlite.reset(st)
+        fail r.cache_failed("its database refused a statement") }
+    if k == 0 { Sqlite.reset(st) }
+    k == 1
+}
+/// A column of bytes. PostgreSQL sends them as \x and hexadecimal digits.
+fn Rt.cache_col(mut r: Rt, st: u64, i: i32) -> S needs { Sqlite } {
+    let s = r.col_str(st, i) ?? S { v: 0 }
+    if !r.cache.pg { return s }
+    let b = r.view(s).to_vec()
+    if b.len() < 2 || b[0] != 92 || b[1] != 'x' { return s }
+    let at = r.begin()
+    let k: u64 = 2
+    while k + 1 < b.len() { r.text.push_byte(hex_of(b[k]) * 16 + hex_of(b[k + 1]))
+        k += 2 }
+    r.done(at)
+}
+/// The row for a key, as the store has it now: its value, or nothing.
+fn Rt.cache_row(mut r: Rt, key: S, lock: bool) -> Option<S> needs { Sqlite, crypt.Ssl } fails { Raise } {
+    if r.cache.kind == 3 { return .None }
+    if r.cache.kind == 2 {
+        let name = r.owned(key)
+        if (try r.cache.keys.get(name)) is .Ok(i) { if r.cache.vals[i].len() > 0 { return .Some(r.str(r.cache.vals[i])) } }
+        return .None
+    }
+    let t = r.cache.table.clone()
+    let sql = "SELECT \"$t\".\"key\", \"$t\".\"value\" FROM \"$t\" WHERE \"$t\".\"key_hash\" = ?${if lock && r.cache.pg { " LIMIT 1 FOR UPDATE" } else { " LIMIT 1" }}"
+    let st = r.cache_stmt(sql)?
+    Sqlite.bind_int(st, 1, r.cache_hash(key))
+    if !r.cache_step(st)? { return .None }
+    let k = r.cache_col(st, 0)
+    let v = r.cache_col(st, 1)
+    Sqlite.reset(st)
+    // Another key with the same number: for this key there is nothing.
+    if !r.same(k, key) { return .None }
+    .Some(v)
+}
+fn Rt.cache_store(mut r: Rt, key: S, value: S) needs { Sqlite, crypt.Ssl } fails { Raise } {
+    if r.cache.kind == 3 { return }
+    if r.cache.kind == 2 {
+        let name = r.owned(key)
+        if (try r.cache.keys.get(name)) is .Ok(i) { r.cache.vals[i] = r.view(value).to_vec()
+            return }
+        // A store in memory has its limit: past it, everything goes, as anything may at any time.
+        if r.cache.vals.len() >= 50000 { r.cache.keys = Map.new()
+            r.cache.vals.truncate(0) }
+        r.cache.vals.push(r.view(value).to_vec())
+        r.cache.keys.insert(move name, r.cache.vals.len() - 1)
+        return
+    }
+    let t = r.cache.table.clone()
+    let now = if r.cache.pg { "CURRENT_TIMESTAMP" } else { "STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW')" }
+    let sql = "INSERT INTO \"$t\" (\"key\",\"value\",\"key_hash\",\"byte_size\",\"created_at\") VALUES (?, ?, ?, ?, $now) ON CONFLICT (\"key_hash\") DO UPDATE SET \"key\"=excluded.\"key\",\"value\"=excluded.\"value\",\"byte_size\"=excluded.\"byte_size\""
+    let st = r.cache_stmt(sql)?
+    Sqlite.bind_blob(st, 1, r.view(key))
+    Sqlite.bind_blob(st, 2, r.view(value))
+    Sqlite.bind_int(st, 3, r.cache_hash(key))
+    Sqlite.bind_int(st, 4, (key.len() + value.len() + 140).to_i64())
+    while r.cache_step(st)? {}
+}
+fn Rt.cache_drop(mut r: Rt, key: S) needs { Sqlite, crypt.Ssl } fails { Raise } {
+    if r.cache.kind == 3 { return }
+    if r.cache.kind == 2 {
+        let name = r.owned(key)
+        if (try r.cache.keys.get(name)) is .Ok(i) { r.cache.vals[i] = [] }
+        return
+    }
+    let t = r.cache.table.clone()
+    let st = r.cache_stmt("DELETE FROM \"$t\" WHERE \"$t\".\"key_hash\" IN (?)")?
+    Sqlite.bind_int(st, 1, r.cache_hash(key))
+    while r.cache_step(st)? {}
+}
+fn Rt.cache_run(mut r: Rt, sql: str) needs { Sqlite } fails { Raise } {
+    let st = r.cache_stmt(sql)?
+    while r.cache_step(st)? {}
+}
+
+// ---------- what a request knows ----------
+
+fn Rt.cache_seen(r: Rt, key: S) -> i64 {
+    for i in 0..r.cache.seen.len() { if r.same(r.cache.seen[i].key, key) { return i.to_i64() } }
+    0 - 1
+}
+fn Rt.cache_note(mut r: Rt, key: S, value: S, state: u8, due: u8) {
+    let i = r.cache_seen(key)
+    if i >= 0 { let was = r.cache.seen[i.to_u64()].due
+        r.cache.seen[i.to_u64()] = CacheSeen { key, value, state, due: if due == 0 { was } else { due } } }
+    else { r.cache.seen.push(CacheSeen { key, value, state, due }) }
+}
+/// The entry for a key as this request sees it: asked of the store once.
+fn Rt.cache_peek(mut r: Rt, key: S) -> Option<S> needs { Sqlite, crypt.Ssl } fails { Raise } {
+    let i = r.cache_seen(key)
+    if i >= 0 { let e = r.cache.seen[i.to_u64()]
+        return if e.state == 1 { .Some(e.value) } else { .None } }
+    let row = r.cache_row(key, false)?
+    if row is .Some(v) { r.cache_note(key, v, 1, 0) } else { r.cache_note(key, S { v: 0 }, 0, 0) }
+    row
+}
+/// `read`, `exist?` and the reading half of `fetch`: the value for a key, or -1. An entry that has expired is
+/// deleted, as Rails deletes it on reading (not by `exist?`). With `race` seconds, `fetch` keeps an entry that has
+/// just expired a little longer for the others, while this request makes the new one.
+pub fn Rt.cache_read(mut r: Rt, key: S, version: S, versioned: bool, race: i64, mode: u8) -> i64 needs { Sqlite, crypt.Ssl } fails { Raise } {
+    let e = r.cache_peek(key)? ?? return 0 - 1
+    if r.cache_expired(e)? {
+        if mode == 1 { return 0 - 1 }
+        let at = r.cache_expiry(e)?
+        if mode == 2 && race > 0 && r.cache_now() - at <= race.to_f64() {
+            // The same entry with a later time: bytes 3 to 10 are the time.
+            let eight = std.bytes.Bytes.zeroed(8).into_vec()
+            crypt.Ssl.f64_bytes(r.cache_now() + race.to_f64(), mut eight)
+            let from = r.begin()
+            r.add(S.at(e.from(), 3))
+            r.text.push_bytes(eight)
+            r.add(S.at(e.from() + 11, e.len() - 11))
+            let later = r.done(from)
+            r.cache_note(key, later, 1, 1)
+            // For this request it is not there: it makes the new value.
+            return 0 - 1
+        }
+        r.cache_note(key, S { v: 0 }, 0, 2)
+        return 0 - 1
+    }
+    let has = r.cache_version(e)?
+    if r.cache_versioned(e) && versioned && !r.same(has, version) { return 0 - 1 }
+    if mode == 1 { return 0 }
+    r.cache_value(e)?.to_i64()
+}
+fn Rt.cache_until(r: Rt, expires_in: f64) -> f64 {
+    let within = if expires_in < 0.0 { r.cache.expires_in } else { expires_in }
+    if within < 0.0 { 0.0 - 1.0 } else { r.cache_now() + within }
+}
+/// `write`: kept for the end of the request. `compress` 0 no, 1 yes, 2 as the store is set; `threshold` under 0 the
+/// same.
+pub fn Rt.cache_write(mut r: Rt, key: S, x: u32, expires_in: f64, version: S, versioned: bool, compress: u8, threshold: i64) -> bool needs { crypt.Ssl } fails { Raise } {
+    if expires_in >= 0.0 && expires_in <= 0.0 { fail r.elsewhere("a cache entry that expires at once") }
+    let e = r.cache_entry(x, r.cache_until(expires_in), version, versioned, if compress == 2 { r.cache.compress } else { compress == 1 }, if threshold < 0 { r.cache.threshold } else { threshold })?
+    r.cache_note(key, e, 1, 1)
+    true
+}
+/// `delete`: whether there was something, and the deleting kept for the end of the request.
+pub fn Rt.cache_delete(mut r: Rt, key: S) -> bool needs { Sqlite, crypt.Ssl } fails { Raise } {
+    let was = r.cache_peek(key)? is .Some(_)
+    r.cache_note(key, S { v: 0 }, 0, 2)
+    was
+}
+/// What is due for a key is done now, before something is asked of the store that depends on it.
+fn Rt.cache_settle(mut r: Rt, key: S) needs { Sqlite, crypt.Ssl } fails { Raise } {
+    let i = r.cache_seen(key)
+    if i < 0 { return }
+    let e = r.cache.seen[i.to_u64()]
+    if e.due == 1 { r.cache_store(key, e.value)? } else if e.due == 2 { r.cache_drop(key)? }
+    r.cache.seen[i.to_u64()].due = 0
+}
+/// Whether the store's own transaction has to be begun here: not inside the request's, on the app's connection.
+fn Rt.cache_begin(mut r: Rt) -> bool needs { Sqlite } fails { Raise } {
+    if r.cache.kind != 1 || (!r.cache.own_db && r.in_tx) { return false }
+    r.cache_run("BEGIN IMMEDIATE")?
+    true
+}
+fn Rt.cache_end(mut r: Rt, mine: bool, ok: bool) needs { Sqlite } fails { Raise } {
+    if mine { r.cache_run(if ok { "COMMIT" } else { "ROLLBACK" })? }
+}
+/// `write(..., unless_exist: true)`: written now, and only when nothing that still holds is there. NullStore says
+/// yes and keeps nothing.
+pub fn Rt.cache_write_new(mut r: Rt, key: S, x: u32, expires_in: f64, version: S, versioned: bool, compress: u8, threshold: i64) -> bool needs { Sqlite, crypt.Ssl } fails { Raise } {
+    let e = r.cache_entry(x, r.cache_until(expires_in), version, versioned, if compress == 2 { r.cache.compress } else { compress == 1 }, if threshold < 0 { r.cache.threshold } else { threshold })?
+    if r.cache.kind == 3 { r.cache_note(key, S { v: 0 }, 0, 0)
+        return true }
+    r.cache_settle(key)?
+    let mine = r.cache_begin()?
+    let wrote = try {
+        let row = r.cache_row(key, true)?
+        let free = match row { .Some(v) => r.cache_expired(v)?, .None => true }
+        if free { r.cache_store(key, e)? }
+        free
+    } catch { Raise { .. } => { r.cache_end(mine, false) ?? ()
+        fail Raise {} } }
+    r.cache_end(mine, true)?
+    if wrote { r.cache.done.push(CacheDone { key, kind: 2, n: 0, held: !mine && r.cache.kind == 1 })
+        r.cache_note(key, e, 1, 0) }
+    else { let i = r.cache_seen(key)
+        if i >= 0 { r.cache.seen[i.to_u64()].state = 1 } }
+    wrote
+}
+/// The whole number a cached value counts as (`to_i`).
+fn Rt.cache_number(mut r: Rt, x: u32) -> i64 fails { Raise } {
+    let k = r.mv_kind(x)
+    if k == 3 { return r.mv_n(x) }
+    if k == 0 { return 0 }
+    if k == 5 || k == 9 { return r.cast_int(r.mv_s(x)) ?? 0 }
+    fail r.elsewhere("a count kept as something that is not a number")
+}
+/// `increment` and `decrement`: done now, under the store's lock for the key. Nothing for NullStore.
+pub fn Rt.cache_add(mut r: Rt, key: S, amount: i64, expires_in: f64) -> Option<i64> needs { Sqlite, crypt.Ssl } fails { Raise } {
+    if r.cache.kind == 3 { return .None }
+    r.cache_settle(key)?
+    let mine = r.cache_begin()?
+    let e = S { v: 0 }
+    let total = try {
+        let row = r.cache_row(key, true)?
+        let sum = amount
+        let until = r.cache_until(expires_in)
+        if row is .Some(v) {
+            if !r.cache_expired(v)? {
+                // The count goes on, and expires when it was going to.
+                let x = r.cache_value(v)?
+                sum = amount + r.cache_number(x)?
+                until = r.cache_expiry(v)?
+            }
+        }
+        let n = r.mv_int(sum)
+        e = r.cache_entry(n, until, S { v: 0 }, false, r.cache.compress, r.cache.threshold)?
+        r.cache_store(key, e)?
+        sum
+    } catch { Raise { .. } => { r.cache_end(mine, false) ?? ()
+        fail Raise {} } }
+    r.cache_end(mine, true)?
+    r.cache.done.push(CacheDone { key, kind: 1, n: amount, held: !mine && r.cache.kind == 1 })
+    r.cache_note(key, e, 1, 0)
+    .Some(total)
+}
+
+// ---------- the ends of a request ----------
+
+/// A new request knows nothing yet.
+pub fn Rt.cache_fresh(mut r: Rt) {
+    r.cache.seen.truncate(0)
+    r.cache.done.truncate(0)
+    r.cache.nodes.truncate(0)
+    r.cache.lists.truncate(0)
+}
+/// The request is kept: what it wrote is written. A store that fails now fails as a cache may: the entry is not there.
+pub fn Rt.cache_keep(mut r: Rt) needs { Sqlite, crypt.Ssl } {
+    for i in 0..r.cache.seen.len() {
+        let e = r.cache.seen[i]
+        if e.due == 1 { r.cache_store(e.key, e.value) ?? () } else if e.due == 2 { r.cache_drop(e.key) ?? () }
+        r.cache.seen[i].due = 0
+    }
+    r.cache.done.truncate(0)
+}
+/// The request goes to Rails, which does everything again: what was done at once is undone first, last thing first.
+pub fn Rt.cache_undo(mut r: Rt) needs { Sqlite, crypt.Ssl } {
+    let n = r.cache.done.len()
+    for k in 0..n {
+        let d = r.cache.done[n - 1 - k]
+        if d.held { continue }
+        if d.kind == 2 { r.cache_drop(d.key) ?? () }
+        else {
+            // The count as it is now, less what this request added; what it expires by stays.
+            let ok = try {
+                let mine = r.cache_begin()?
+                let row = r.cache_row(d.key, true)?
+                if row is .Some(v) {
+                    let x = r.cache_value(v)?
+                    let left = r.cache_number(x)? - d.n
+                    let m = r.mv_int(left)
+                    let until = r.cache_expiry(v)?
+                    let e = r.cache_entry(m, until, S { v: 0 }, false, r.cache.compress, r.cache.threshold)?
+                    r.cache_store(d.key, e)?
+                }
+                r.cache_end(mine, true)?
+                true
+            } catch { Raise { .. } => false }
+            if !ok && r.cache.kind == 1 && (r.cache.own_db || !r.in_tx) { r.cache_run("ROLLBACK") ?? () }
+        }
+    }
+    r.cache.done.truncate(0)
+    r.cache.seen.truncate(0)
+}
+/// Rails answered a request that may have changed what the program keeps: a store in memory starts empty again.
+pub fn Rt.cache_forget(mut r: Rt) {
+    if r.cache.kind != 2 { return }
+    r.cache.keys = Map.new()
+    r.cache.vals.truncate(0)
+}
+
+// ---------- whose request it is ----------
+
+/// 4 for an address of four numbers, 6 for one of hexadecimal groups, 0 for anything else. `trusted` says whether
+/// it is one of the ranges Rails takes for proxies (ActionDispatch::RemoteIp::TRUSTED_PROXIES).
+fn ip_kind(b: [u8], mut trusted: bool) -> u8 {
+    trusted = false
+    let dots: u64 = 0
+    let colons: u64 = 0
+    for c in b { if c == '.' { dots += 1 } else if c == ':' { colons += 1 } }
+    if dots == 3 && colons == 0 {
+        let parts: Vec<u64> = []
+        let n: u64 = 0
+        let digits: u64 = 0
+        let zero = false
+        for i in 0..b.len() + 1 {
+            if i == b.len() || b[i] == '.' { if digits == 0 || digits > 3 || n > 255 || (zero && digits > 1) { return 0 }
+                parts.push(n)
+                n = 0
+                digits = 0
+                zero = false }
+            else if b[i] >= '0' && b[i] <= '9' { if digits == 0 { zero = b[i] == '0' }
+                n = n * 10 + (b[i] - '0').to_u64()
+                digits += 1 }
+            else { return 0 }
+        }
+        if parts.len() != 4 { return 0 }
+        trusted = parts[0] == 127 || parts[0] == 10 || (parts[0] == 172 && parts[1] >= 16 && parts[1] <= 31) || (parts[0] == 192 && parts[1] == 168) || (parts[0] == 169 && parts[1] == 254)
+        return 4
+    }
+    if dots != 0 || colons < 2 { return 0 }
+    // Groups of up to four hexadecimal digits; :: once, for one group or more of nothing.
+    let head: Vec<u64> = []
+    let tail: Vec<u64> = []
+    let gap = false
+    let n: u64 = 0
+    let digits: u64 = 0
+    let i: u64 = 0
+    while i <= b.len() {
+        if i == b.len() || b[i] == ':' {
+            if i + 1 < b.len() && b[i] == ':' && b[i + 1] == ':' {
+                if gap { return 0 }
+                if digits > 0 { head.push(n) } else if i != 0 { return 0 }
+                gap = true
+                n = 0
+                digits = 0
+                i += 2
+                if i == b.len() { break }
+                continue
+            }
+            if digits == 0 { return 0 }
+            if gap { tail.push(n) } else { head.push(n) }
+            n = 0
+            digits = 0
+        } else {
+            let c = b[i]
+            let v: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 } else if c >= 'A' && c <= 'F' { (c - 'A').to_u64() + 10 } else { 99 }
+            if v == 99 || digits == 4 { return 0 }
+            n = n * 16 + v
+            digits += 1
+        }
+        i += 1
+    }
+    let count = head.len() + tail.len()
+    if (gap && count > 7) || (!gap && count != 8) { return 0 }
+    let groups: Vec<u64> = []
+    for g in head { groups.push(g) }
+    for _k in 0..8 - count { groups.push(0) }
+    for g in tail { groups.push(g) }
+    let one = groups[7] == 1
+    for k in 0..7 { if groups[k] != 0 { one = false } }
+    trusted = one || (groups[0] & 0xfe00) == 0xfc00 || (groups[0] & 0xffc0) == 0xfe80
+    6
+}
+/// request.remote_ip: of the addresses in X-Forwarded-For, the nearest that is not a proxy's own; all of them proxies,
+/// the farthest. The front hands on that header as Rails gets it, with the peer at its end, and Rails itself is asked
+/// from this machine. Anything but plain addresses there (a port, a range, a Forwarded or Client-Ip header beside it)
+/// is Rails' to work out.
+pub fn Rt.remote_ip(mut r: Rt) -> S fails { Raise } {
+    if r.header("client-ip") is .Some(_) || r.header("forwarded") is .Some(_) { fail r.elsewhere("a client's address given by more than X-Forwarded-For") }
+    let own = r.str("127.0.0.1")
+    let given = r.header("x-forwarded-for") ?? return own
+    let b = r.view(given).to_vec()
+    let end = b.len()
+    let farthest = S { v: 0 }
+    let found = S { v: 0 }
+    while end > 0 {
+        while end > 0 && (b[end - 1] == ',' || b[end - 1] == ' ' || (b[end - 1] >= 9 && b[end - 1] <= 13)) { end -= 1 }
+        let from = end
+        while from > 0 && !(b[from - 1] == ',' || b[from - 1] == ' ' || (b[from - 1] >= 9 && b[from - 1] <= 13)) { from -= 1 }
+        if from == end { break }
+        let trusted = false
+        if ip_kind(b[from..end], mut trusted) == 0 { fail r.elsewhere("an address in X-Forwarded-For that is not a plain one") }
+        let one = S.at(given.from() + from, end - from)
+        farthest = one
+        if !trusted && found.len() == 0 { found = one }
+        end = from
+    }
+    if found.len() > 0 { return found }
+    if farthest.len() > 0 { return farthest }
+    own
+}

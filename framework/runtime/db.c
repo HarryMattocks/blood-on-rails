@@ -21,6 +21,7 @@ uint64_t bor_db_prepare(uint64_t db, const char *sql, size_t n) {
 void bor_db_int(uint64_t s, int32_t i, int64_t v) { sqlite3_bind_int64(ST(s), i, v); }
 void bor_db_real(uint64_t s, int32_t i, double v) { sqlite3_bind_double(ST(s), i, v); }
 void bor_db_text(uint64_t s, int32_t i, const char *p, size_t n) { sqlite3_bind_text64(ST(s), i, n ? p : "", n, SQLITE_TRANSIENT, SQLITE_UTF8); }
+void bor_db_blob(uint64_t s, int32_t i, const char *p, size_t n) { sqlite3_bind_blob64(ST(s), i, n ? p : "", n, SQLITE_TRANSIENT); }
 void bor_db_null(uint64_t s, int32_t i) { sqlite3_bind_null(ST(s), i); }
 /* 1 a row, 0 done, -1 an error */
 int32_t bor_db_step(uint64_t s) { int r = sqlite3_step(ST(s)); return r == SQLITE_ROW ? 1 : r == SQLITE_DONE ? 0 : -1; }

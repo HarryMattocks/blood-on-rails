@@ -20,6 +20,7 @@ require_relative "records"
 require_relative "kept"
 require_relative "merge"
 require_relative "share"
+require_relative "cache"
 
 module Bor
   # Writes the Blood package for an app.
@@ -158,7 +159,7 @@ module Bor
       out.concat(dispatch(table.map { |r, f| [r, f && renamed.fetch(f, f)] }))
       hdr = "x-frame-options: SAMEORIGIN\r\nx-xss-protection: 0\r\nx-content-type-options: nosniff\r\nx-permitted-cross-domain-policies: none\r\nreferrer-policy: strict-origin-when-cross-origin\r\n"
       out << learned
-      out << "fn forget(mut cx: Cx) { #{kept_fields.map { |f, _| "cx.#{f} = .None" }.join("\n")} }"
+      out << "fn forget(mut cx: Cx) { #{kept_fields.map { |f, _| "cx.#{f} = .None" }.join("\n")}\ncx.rt.cache_forget() }"
       out << main_for(MAIN).sub("%PG%", pg?.to_s).sub("%STAGED%", chained?.to_s).sub("%REPORTS%", (respond_to?(:reports, true) ? reports : 0).to_s).sub("%KINDS%") { "[#{Mime::EXTENSION_LOOKUP.keys.map { |k| q(k.to_s) }.join(", ")}]" }.sub("%WANTED%") { "[#{(@headers || {}).keys.map { |h| q(h) }.join(", ")}]" }.sub("%ROUTES%", table.size.to_s).sub("%HEALTH%") { health(table) }.sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
       indent(out.join("\n"))
     end
@@ -241,9 +242,13 @@ module Bor
       }
       let a = cx.rt.finish(conf)?
       cx.rt.keep()?
+      // The request is this program's to answer: what it wrote to the cache is written now.
+      cx.rt.cache_keep()
       a
       } catch { rt.Raise { .. } => {
       cx.rt.undo_tx()
+      // What the request did to the cache at once is taken back, for Rails to do again.
+      cx.rt.cache_undo()
       // With the engine behind us, what is not ours is handed over: status 0 says so to the front.
       cx.rt.passed()
       if conf.engine && cx.rt.passes() { http.Response { status: 0, content_type: "", headers: "", body: .Empty } } else { cx.rt.failed_answer(conf) }

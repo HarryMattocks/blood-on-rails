@@ -53,6 +53,8 @@ static char *room(St *s, int i, size_t n) {
 void bor_db_int(uint64_t h, int32_t i, int64_t v) { sprintf(room(ST(h), i - 1, 24), "%lld", (long long)v); }
 void bor_db_real(uint64_t h, int32_t i, double v) { sprintf(room(ST(h), i - 1, 40), "%.17g", v); }
 void bor_db_text(uint64_t h, int32_t i, const char *p, size_t n) { char *t = room(ST(h), i - 1, n + 1); if (n) memcpy(t, p, n); t[n] = 0; }
+/* Bytes for a bytea column: as \\x and two hexadecimal digits a byte. */
+void bor_db_blob(uint64_t h, int32_t i, const char *p, size_t n) { char *t = room(ST(h), i - 1, 2 * n + 3); t[0] = '\\'; t[1] = 'x'; for (size_t k = 0; k < n; k++) sprintf(t + 2 + 2 * k, "%02x", (unsigned char)p[k]); t[2 + 2 * n] = 0; }
 void bor_db_null(uint64_t h, int32_t i) { ST(h)->null[i - 1] = 1; }
 static int run(St *s) {
   Db *d = s->db; const char *v[64], **vs = s->n > 64 ? malloc(s->n * sizeof *vs) : v;

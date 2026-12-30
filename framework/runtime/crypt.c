@@ -61,3 +61,56 @@ int32_t bor_c_fixed(double f, int32_t decimals, char *to, size_t room) {
   int n = snprintf(to, room, "%.*f", (int)decimals, f);
   return n >= 0 && (size_t)n < room ? n : -1;
 }
+
+/* For the cache: what Ruby's Marshal and zlib make, made by the same C. */
+#include <stdlib.h>
+#include <string.h>
+#include <zlib.h>
+/* Zlib::Deflate.deflate(text): the length, or -1 when it does not fit. */
+int64_t bor_c_deflate(const unsigned char *p, size_t n, unsigned char *to, size_t room) {
+  uLongf len = room;
+  return compress2(to, &len, p, n, Z_DEFAULT_COMPRESSION) == Z_OK ? (int64_t)len : -1;
+}
+/* Zlib::Inflate.inflate(text): the length, -1 when it does not fit, -2 when it is not a zlib stream. */
+int64_t bor_c_inflate(const unsigned char *p, size_t n, unsigned char *to, size_t room) {
+  uLongf len = room;
+  int r = uncompress(to, &len, p, n);
+  return r == Z_OK ? (int64_t)len : r == Z_BUF_ERROR ? -1 : -2;
+}
+/* A double as its eight bytes, the low one first, and back. */
+void bor_c_f64_bytes(double d, unsigned char *to, size_t room) { if (room == 8) { uint64_t u; memcpy(&u, &d, 8); for (int i = 0; i < 8; i++) to[i] = (unsigned char)(u >> (8 * i)); } }
+double bor_c_f64_of(const unsigned char *p, size_t n) { uint64_t u = 0; double d; if (n != 8) return 0; for (int i = 0; i < 8; i++) u |= (uint64_t)p[i] << (8 * i); memcpy(&d, &u, 8); return d; }
+/* A float as Marshal writes it (marshal.c, w_float): the shortest digits that read back as the same number. */
+int32_t bor_c_marshal_float(double d, char *to, size_t room) {
+  char e[40], digits[32]; int len = 0, digs, decpt, k;
+  if (room < 48) return -1;
+  if (isinf(d)) { strcpy(to, d < 0 ? "-inf" : "inf"); return (int32_t)strlen(to); }
+  if (isnan(d)) { strcpy(to, "nan"); return 3; }
+  if (d == 0.0) { strcpy(to, signbit(d) ? "-0" : "0"); return (int32_t)strlen(to); }
+  for (k = 1; k <= 17; k++) { snprintf(e, sizeof e, "%.*e", k - 1, fabs(d)); if (strtod(e, 0) == fabs(d)) break; }
+  /* e is D.DDDDe[+-]XX */
+  digs = 0; for (char *c = e; *c && *c != 'e'; c++) if (*c != '.') digits[digs++] = *c;
+  while (digs > 1 && digits[digs - 1] == '0') digs--;
+  decpt = atoi(strchr(e, 'e') + 1) + 1;
+  if (d < 0) to[len++] = '-';
+  if (decpt < -3 || decpt > digs) {
+    to[len++] = digits[0];
+    if (--digs > 0) to[len++] = '.';
+    memcpy(to + len, digits + 1, digs); len += digs;
+    len += snprintf(to + len, room - len, "e%d", decpt - 1);
+  } else if (decpt > 0) {
+    memcpy(to + len, digits, decpt); len += decpt;
+    if ((digs -= decpt) > 0) { to[len++] = '.'; memcpy(to + len, digits + decpt, digs); len += digs; }
+  } else {
+    to[len++] = '0'; to[len++] = '.';
+    memset(to + len, '0', -decpt); len += -decpt;
+    memcpy(to + len, digits, digs); len += digs;
+  }
+  return len;
+}
+/* The number a float of Marshal stands for (strtod, as Ruby reads it). */
+double bor_c_float_of(const char *p, size_t n) {
+  char b[64]; if (n >= sizeof b) return 0; memcpy(b, p, n); b[n] = 0;
+  if (!strcmp(b, "inf")) return INFINITY; if (!strcmp(b, "-inf")) return -INFINITY; if (!strcmp(b, "nan")) return NAN;
+  return strtod(b, 0);
+}

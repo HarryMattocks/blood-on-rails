@@ -1,0 +1,502 @@
+module Bor
+  # Rails.cache as Rails keeps it (runtime/cache.blood): Solid Cache in its table, MemoryStore in a store of the
+  # program's own, NullStore nowhere. What kind of store it is and how it is set is asked of Rails at the build and
+  # must be the same at every start; where Solid Cache's database is, is asked at the start.
+  #
+  # A value goes into the cache as Marshal writes it and comes out as the kind the code at that place makes: the block
+  # of `fetch` says what kind that is. `read` alone cannot know, so it takes a text, a number, true, false, a symbol
+  # or nil; anything else there is Rails' to read. A value of a kind Marshal is not written for here (a record, HTML)
+  # does not compile.
+  module Cached
+    STORES = { "solid" => 1, "memory" => 2, "null" => 3 }
+    PLAIN = %i[nil bool int float str sym]
+
+    def cache_store
+      @cache_store ||= begin
+        how = facts.answer(["cache", "store"])
+        facts.same(["cache", "store"], "how Rails.cache is kept")
+        how
+      end
+    end
+    def cache_kept?(n = nil)
+      how = cache_store
+      nope("Rails.cache kept by #{how["class"]}#{": #{how["why"]}" if how["why"]}", n) unless STORES.key?(how["kind"])
+      true
+    end
+    # Sets the store up once, where a request first asks for it.
+    def cache_ready
+      cache_kept?
+      @cache_used = true
+      emit "cache_ready(mut cx)"
+    end
+    def cache_ready_fn
+      how = cache_store
+      place = how["own_db"] ? facts.value(["cache", "place"], "where the cache's database is", "O") : nil
+      nope("the place of the cache's database") if how["own_db"] && place.nil?
+      lines = ["fn cache_ready(mut cx: Cx) {", "if cx.rt.cache.kind != 0 { return }", "cx.rt.cache.kind = #{STORES.fetch(how["kind"])}"]
+      lines << "cx.rt.cache.prefix = #{q(how["namespace"].to_s)}"
+      lines << "cx.rt.cache.compress = #{how["compress"] ? "true" : "false"}" << "cx.rt.cache.threshold = #{how["threshold"].to_i}"
+      lines << "cx.rt.cache.expires_in = #{how["expires_in"] ? how["expires_in"].to_f : "0.0 - 1.0"}"
+      if how["kind"] == "solid"
+        lines << "cx.rt.cache.max_key = #{how["max_key"].to_i}" << "cx.rt.cache.sha_keys = #{how["sha_keys"] ? "true" : "false"}"
+        lines << "cx.rt.cache.table = #{q(how["table"])}" << "cx.rt.cache.pg = #{how["adapter"] == "pg" ? "true" : "false"}"
+        lines << "cx.rt.cache.own_db = true" << "cx.rt.cache.place = match cx.facts.opt(#{place}) { .Some(s) => cx.rt.owned(s), .None => \"\" }" if how["own_db"]
+      end
+      (lines << "}").join("\n")
+    end
+    def state
+      r = super
+      r[3] << cache_ready_fn if @cache_used
+      r
+    end
+    def keeping(fields, fresh, reset)
+      super
+      reset << "cx.rt.cache_fresh()"
+    end
+
+    # ---------- keys ----------
+
+    # The key as ActiveSupport expands it: a list's things with / between, anything else as to_param has it.
+    def cache_name(v, n)
+      v = real(v) unless v.parts && v.parts[0] == :list
+      if v.parts && v.parts[0] == :list
+        return cache_name(v.parts[1][0], n) if v.parts[1].size == 1
+        nope("an empty list as a cache key", n) if v.parts[1].empty?
+        return V.new(nil, :str, nil, squeeze(v.parts[1].flat_map.with_index { |x, i| [*("/" if i.positive?), cache_part(x, n, true)] }))
+      end
+      if tup?(v.type)
+        return V.new(nil, :str, nil, squeeze(spread(v, 0).flat_map.with_index { |x, i| [*("/" if i.positive?), cache_part(x, n, true)] }))
+      end
+      cache_part(v, n, false).then { _1.is_a?(String) ? from_ruby(_1) : _1 }
+    end
+    def cache_part(v, n, inside)
+      v = settle(v)
+      return v.lit.to_s if v.lit.is_a?(String) || v.lit.is_a?(Symbol) || v.lit.is_a?(Integer)
+      return (inside ? "" : nope("nil as a cache key", n)) if v.type == :nil
+      case v.type
+      when :str, :sym, :int then V.new(v.code, v.type == :sym ? :str : v.type)
+      when :bool then V.new(nil, :str, nil, [v])
+      else
+        # Nil inside a list is nothing between its strokes; alone it is no key.
+        return hold("(#{v.code} ?? #{text("")})", :str) if inside && v.type == [:opt, :str]
+        return hold("(match #{v.code} { .Some(x) => cx.rt.digits_str(x, 1), .None => #{text("")} })", :str) if inside && v.type == [:opt, :int]
+        nope("#{show(v.type)} as a cache key", n)
+      end
+    end
+    # The key for the store, its name before the namespace, and whether it is a list as Ruby has it: a list's
+    # version is the versions of its things, which for plain things is the empty text.
+    def cache_keyed(node, n)
+      v = expr(node)
+      listed = (v.parts && v.parts[0] == :list) || tup?(real_type(v)) || arr?(real_type(v))
+      name = held(settle(cache_name(v, n)))
+      [hold("cx.rt.cache_key(#{name.code})?", :str), name, listed]
+    end
+    def cache_key(node, n) = cache_keyed(node, n)[0]
+
+    # ---------- options ----------
+
+    def cache_options(args, n, allowed)
+      o = args.last.is_a?(Prism::KeywordHashNode) ? expr(args.last).lit : {}
+      extra = o.keys - allowed
+      nope("Rails.cache.#{n.name} with #{extra.join(", ")}", n) if extra.any?
+      nope("Rails.cache.#{n.name} with a namespace of its own", n) if o.key?(:namespace)
+      o
+    end
+    # A length of time as seconds; -1 when none is given, which leaves it to the store.
+    def cache_seconds(v, n)
+      return "0.0 - 1.0" if v.nil? || v.type == :nil
+      v = in_span(settle(v)) if respond_to?(:in_span, true)
+      v = need(v, :to_f)
+      case v.type
+      when :span then "(#{held(v).code}.to_f64() / 1000000.0)"
+      when :int then "#{held(v).code}.to_f64()"
+      when :float then held(v).code
+      else nope("expires_in: #{show(v.type)}", n) end
+    end
+    # The version an entry is written and asked for with, and whether there is one.
+    def cache_version(o, n, listed = false)
+      v = o[:version] && settle(o[:version])
+      if v.nil? || v.type == :nil
+        return listed ? "#{hold("cx.rt.cache_list_version()", :str).code}, true" : "rt.S { v: 0 }, false"
+      end
+      nope("version: #{show(v.type)}", n) unless %i[str sym int].include?(v.type)
+      "#{held(settle(V.new(nil, :str, nil, [v]))).code}, true"
+    end
+    def cache_packing(o, n)
+      c = o[:compress] && settle(o[:compress])
+      nope("compress: #{show(c.type)}", n) if c && c.type != :bool
+      t = o[:compress_threshold] && need(settle(o[:compress_threshold]), :to_i)
+      nope("compress_threshold: #{show(t.type)}", n) if t && t.type != :int
+      [c ? "(if #{c.code} { 1u8 } else { 0u8 })" : "2u8", t ? t.code : "0 - 1"]
+    end
+
+    # ---------- values ----------
+
+    def cacheable?(t)
+      return true if PLAIN.include?(t)
+      return t[1].all? { cacheable?(_1) } if any?(t) || tup?(t)
+      return t[1] == :never || cacheable?(t[1]) if opt?(t)
+      return t[1] == :nil || cacheable?(t[1]) if arr?(t)
+      return (void?(t[1]) || cacheable?(t[1])) && (void?(t[2]) || cacheable?(t[2])) if hash?(t)
+      false
+    end
+    # A value as the runtime's Marshal takes it: the number of its node.
+    def to_cached(v, n)
+      v = real(v)
+      nope("#{show(v.type)} in the cache", n) unless cacheable?(v.type)
+      t = v.type
+      return "cx.rt.mv_nil()" if t == :nil || t == [:opt, :never]
+      return "cx.rt.mv_#{t}(#{settle(v).code})" if PLAIN.include?(t)
+      out = tmp
+      emit "let #{out}: u32 = 0"
+      v = held(v)
+      if opt?(t)
+        some(v, -> { emit "#{out} = cx.rt.mv_nil()" }) { |x| emit "#{out} = #{to_cached(x, n)}" }
+      elsif any?(t)
+        fan(v, effect: true) { |x| emit "#{out} = #{to_cached(x, n)}"; Compiler::NIL }
+      elsif tup?(t)
+        emit "#{out} = cx.rt.mv_list()"
+        spread(v, 0).each { |x| emit "cx.rt.mv_push(#{out}, #{to_cached(x, n)})" }
+      elsif arr?(t)
+        emit "#{out} = cx.rt.mv_list()"
+        walk(v) { |x| emit "cx.rt.mv_push(#{out}, #{to_cached(x, n)})" } unless t[1] == :nil
+      else
+        emit "#{out} = cx.rt.mv_hash()"
+        walk(v) { |k, x| emit "cx.rt.mv_push(#{out}, #{to_cached(k, n)})"; emit "cx.rt.mv_push(#{out}, #{to_cached(x, n)})" } unless void?(t[1])
+      end
+      out
+    end
+    # Which of Marshal's kinds a kind here is read from.
+    def cached_kinds(t)
+      case t
+      when :nil then [0]
+      when :bool then [1, 2]
+      when :int then [3]
+      when :float then [4]
+      when :str then [5]
+      when :sym then [6]
+      else arr?(t) || tup?(t) ? [7] : hash?(t) ? [8] : opt?(t) ? [0, *cached_kinds(t[1])] : nope("#{show(t)} out of the cache")
+      end
+    end
+    # The value a node holds, as the kind `t`. A node of another kind is Rails' to read.
+    def from_cached(x, t, n)
+      k = tmp
+      emit "let #{k} = cx.rt.mv_kind(#{x})"
+      other = "fail cx.rt.mv_other()"
+      case
+      when t == :nil || t == [:opt, :never]
+        emit "if #{k} != 0 { #{other} }"
+        Compiler::NIL
+      when t == :bool
+        emit "if #{k} != 1 && #{k} != 2 { #{other} }"
+        V.new("(#{k} == 1)", :bool)
+      when t == :int
+        emit "if #{k} != 3 { #{other} }"
+        hold("cx.rt.mv_n(#{x})", :int)
+      when t == :float
+        emit "if #{k} != 4 { #{other} }"
+        hold("cx.rt.mv_f(#{x})", :float)
+      when t == :str || t == :sym
+        emit "if #{k} != #{t == :str ? 5 : 6} { #{other} }"
+        hold("cx.rt.mv_s(#{x})", t)
+      when opt?(t)
+        out = tmp
+        emit "let #{out}: #{blood(t)} = #{zero(t)}"
+        code, v = lines { @fn.depth += 1; r = held(from_cached(x, t[1], n)); @fn.depth -= 1; r }
+        emit "if #{k} != 0 {"
+        @fn.lines.concat(code)
+        emit "#{out} = #{coerce(v, t).code}"
+        emit "}"
+        V.new(out, t)
+      when any?(t)
+        out = tmp
+        emit "let #{out}: #{blood(t)} = #{zero(t)}"
+        first = true
+        kinds_of(t).each do |m|
+          ks = cached_kinds(m)
+          code, v = lines { @fn.depth += 1; r = held(from_cached(x, m, n)); @fn.depth -= 1; r }
+          emit "#{"} else " unless first}if #{ks.map { "#{k} == #{_1}" }.join(" || ")} {"
+          first = false
+          @fn.lines.concat(code)
+          emit "#{out} = #{coerce(v, t).code}" unless m == :nil
+        end
+        emit "} else { #{other} }"
+        V.new(out, t)
+      when tup?(t)
+        emit "if #{k} != 7 || cx.rt.mv_len(#{x}) != #{t[1].size} { #{other} }"
+        tuple(t[1].each_with_index.map { |m, i| kid = tmp; emit "let #{kid} = cx.rt.mv_at(#{x}, #{i})"; coerce(held(from_cached(kid, m, n)), m) })
+      when arr?(t)
+        emit "if #{k} != 7#{" || cx.rt.mv_len(#{x}) != 0" if t[1] == :nil} { #{other} }"
+        return list_of([]) if t[1] == :nil
+        out = hold("#{arrays(t[1])}_new([])", t)
+        i, kid = tmp, tmp
+        code, v = lines { @fn.depth += 1; r = held(from_cached(kid, t[1], n)); @fn.depth -= 1; r }
+        emit "let #{i}: u64 = 0"
+        emit "while #{i} < cx.rt.mv_len(#{x}) {"
+        emit "let #{kid} = cx.rt.mv_at(#{x}, #{i})"
+        emit "#{i} += 1"
+        @fn.lines.concat(code)
+        emit "#{slot(arrays(t[1]), out)}.push(#{coerce(v, t[1]).code})"
+        emit "}"
+        out
+      when hash?(t)
+        emit "if #{k} != 8#{" || cx.rt.mv_len(#{x}) != 0" if void?(t[1])} { #{other} }"
+        out = hash_new(t[1], t[2])
+        return out if void?(t[1])
+        i, a, b = tmp, tmp, tmp
+        code, = lines do
+          @fn.depth += 1
+          key = held(from_cached(a, t[1], n))
+          val = void?(t[2]) ? Compiler::NIL : held(from_cached(b, t[2], n))
+          hash_put(out, key, val)
+          @fn.depth -= 1
+        end
+        emit "let #{i}: u64 = 0"
+        emit "while #{i} + 1 < cx.rt.mv_len(#{x}) {"
+        emit "let #{a} = cx.rt.mv_at(#{x}, #{i})"
+        emit "let #{b} = cx.rt.mv_at(#{x}, #{i} + 1)"
+        emit "#{i} += 2"
+        @fn.lines.concat(code)
+        emit "}"
+        out
+      else nope("#{show(t)} out of the cache", n) end
+    end
+    # What `read` gives when nothing says what kind was kept: one of the plain kinds.
+    def cache_plain = PLAIN.reduce { |a, b| union(a, b) }
+
+    # ---------- Rails.cache.x ----------
+
+    def rails_cache_call(me, n, args, used)
+      return super unless %i[read exist? write delete fetch increment decrement read_multi].include?(n.name)
+      cache_kept?(n)
+      case n.name
+      when :fetch
+        return cache_read(n, args, cache_options(args, n, %i[expires_in version raw]), 0) unless n.block
+        cache_fetch(n, args)
+      when :read then cache_read(n, args, cache_options(args, n, %i[version raw expires_in]), 0)
+      when :exist? then cache_read(n, args, cache_options(args, n, %i[version]), 1)
+      when :write then cache_write(n, args)
+      when :delete
+        nope("Rails.cache.delete with options", n) unless args.size == 1
+        cache_ready
+        hold("cx.rt.cache_delete(#{cache_key(args[0], n).code})?", :bool)
+      when :increment, :decrement then cache_count(n, args)
+      when :read_multi then cache_read_multi(n, args)
+      end
+    end
+    def cache_args(args, n, count)
+      plain = args.reject { _1.is_a?(Prism::KeywordHashNode) || _1.is_a?(Prism::BlockArgumentNode) }
+      nope("Rails.cache.#{n.name} with #{plain.size} arguments", n) unless count.include?(plain.size)
+      plain
+    end
+    # mode 0: read; 1: exist?
+    def cache_read(n, args, o, mode)
+      name, = cache_args(args, n, [1])
+      cache_ready
+      key, _, listed = cache_keyed(name, n)
+      hit = hold("cx.rt.cache_read(#{key.code}, #{cache_version(o, n, listed)}, 0, #{mode})?", :int)
+      return V.new("(#{hit.code} >= 0)", :bool) if mode == 1
+      t = cache_plain
+      out = tmp
+      emit "let #{out}: #{blood(t)} = #{zero(t)}"
+      code, v = lines { @fn.depth += 1; r = from_cached("#{hit.code}.to_u32()", t, n); @fn.depth -= 1; r }
+      emit "if #{hit.code} >= 0 {"
+      @fn.lines.concat(code)
+      emit "#{out} = #{v.code}"
+      emit "}"
+      V.new(out, t)
+    end
+    def cache_fetch(n, args)
+      o = cache_options(args, n, %i[expires_in race_condition_ttl version force skip_nil compress compress_threshold raw])
+      name, = cache_args(args, n, [1])
+      cache_ready
+      key, key_name, listed = cache_keyed(name, n)
+      # The block says what kind of value is kept under this key.
+      @fn.depth += 1
+      made, v = lines { real(settle(call_block(blk_of(n.block), [key_name]))) }
+      @fn.depth -= 1
+      return (@fn.lines.concat(made); v) if v.type == :never
+      t = v.type
+      nope("#{show(t)} in the cache", n) unless cacheable?(t)
+      force = o[:force] ? truth(settle(o[:force])) : "false"
+      skip = o[:skip_nil] ? truth(settle(o[:skip_nil])) : "false"
+      race = o[:race_condition_ttl] ? "(#{cache_seconds(o[:race_condition_ttl], n)}).to_i64()" : "0"
+      version = cache_version(o, n, listed)
+      until_ = cache_seconds(o[:expires_in], n)
+      compress, threshold = cache_packing(o, n)
+      hit = hold("(if #{force} { 0 - 1 } else { cx.rt.cache_read(#{key.code}, #{version}, #{race}, 2)? })", :int)
+      out = tmp
+      emit "let #{out}: #{blood(t)} = #{zero(t)}" unless t == :nil
+      found, got = lines { @fn.depth += 1; r = from_cached("#{hit.code}.to_u32()", t, n); @fn.depth -= 1; r }
+      emit "if #{hit.code} >= 0 {"
+      @fn.lines.concat(found)
+      emit "#{out} = #{coerce(got, t).code}" unless t == :nil
+      emit "} else {"
+      @fn.lines.concat(made)
+      emit "#{out} = #{v.code}" unless t == :nil
+      now = t == :nil ? Compiler::NIL : V.new(out, t)
+      keeps, = lines { @fn.depth += 1; emit "let _ = cx.rt.cache_write(#{key.code}, #{to_cached(now, n)}, #{until_}, #{version}, #{compress}, #{threshold})?"; @fn.depth -= 1 }
+      if skip == "false" then @fn.lines.concat(keeps)
+      elsif t == :nil then (emit "if !(#{skip}) {"; @fn.lines.concat(keeps); emit "}")
+      elsif opt?(t) || (any?(t) && kinds_of(t).include?(:nil))
+        emit "if !((#{skip}) && #{blood(t) == "Any" ? "#{out} is .N" : "#{out} is .None"}) {"
+        @fn.lines.concat(keeps)
+        emit "}"
+      else @fn.lines.concat(keeps) end
+      emit "}"
+      now
+    end
+    def cache_write(n, args)
+      o = cache_options(args, n, %i[expires_in version unless_exist compress compress_threshold raw])
+      name, value = cache_args(args, n, [2])
+      cache_ready
+      key, _, listed = cache_keyed(name, n)
+      node = to_cached(expr(value), n)
+      version = cache_version(o, n, listed)
+      compress, threshold = cache_packing(o, n)
+      fresh = o[:unless_exist] ? settle(o[:unless_exist]) : from_ruby(false)
+      nope("unless_exist: that is worked out", n) unless [true, false].include?(fresh.lit)
+      hold("cx.rt.cache_write#{"_new" if fresh.lit}(#{key.code}, #{node}, #{cache_seconds(o[:expires_in], n)}, #{version}, #{compress}, #{threshold})?", :bool)
+    end
+    def cache_count(n, args)
+      o = cache_options(args, n, %i[expires_in raw])
+      name, amount = cache_args(args, n, [1, 2])
+      cache_ready
+      key = cache_key(name, n)
+      by = amount ? need(settle(expr(amount)), n.name) : from_ruby(1)
+      nope("Rails.cache.#{n.name} by #{show(by.type)}", n) unless by.type == :int
+      hold("cx.rt.cache_add(#{key.code}, #{"0 - " if n.name == :decrement}#{by.code}, #{cache_seconds(o[:expires_in], n)})?", [:opt, :int])
+    end
+    # read_multi("a", "b"): a hash of the names that were found to what is kept under them.
+    def cache_read_multi(n, args)
+      o = cache_options(args, n, %i[version raw])
+      names = cache_args(args, n, (1..32))
+      cache_ready
+      t = cache_plain
+      out = hash_new(:str, t)
+      names.each do |a|
+        key, name, listed = cache_keyed(a, n)
+        hit = hold("cx.rt.cache_read(#{key.code}, #{cache_version(o, n, listed)}, 0, 0)?", :int)
+        code, = lines { @fn.depth += 1; hash_put(out, name, from_cached("#{hit.code}.to_u32()", t, n)); @fn.depth -= 1 }
+        emit "if #{hit.code} >= 0 {"
+        @fn.lines.concat(code)
+        emit "}"
+      end
+      out
+    end
+
+    # ---------- rate_limit ----------
+
+    # `rate_limit to: 10, within: 1.minute` on a controller: the count is kept in the cache under Rails' own key, so
+    # that requests answered here and by Rails are counted together. `rule` is the callback Rails made of it, which
+    # holds what was given. Past the limit, `with:` answers; left to Rails' own (an error it turns into 429), the
+    # request goes to Rails, and the count this request added is taken back first so that Rails counts it once.
+    def rate_limited(rule, k)
+      b = rule.binding
+      to, within, by, with, store, name, under = %i[to within by with store name scope].map { b.local_variable_get(_1) }
+      nope("rate_limit with a store of its own") unless store.equal?(Rails.cache)
+      nope("rate_limit with to: #{to.class} and within: #{within.class}") unless to.is_a?(Integer) && (within.is_a?(Numeric) || within.is_a?(ActiveSupport::Duration))
+      cache_kept?
+      cache_ready
+      own = ->(what, word) do
+        next (d = @app.find_def(k, what) or nope("rate_limit #{word}: #{what}, which is not found"); call_def(d, nil, [], d.node, kind: :controller, mod: d.owner)) if what.is_a?(Symbol)
+        node, at = @app.lambda_node(what)
+        with_ctx({ file: at, mod: @app.module_at(what.source_location) || k }) { scope(closed_over(what, node)) { body(node.body) } }
+      end
+      who = settle(own.(by, "by"))
+      parts = ["rate-limit", under || Object.const_get(@fn.cls).controller_path, name].compact.map(&:to_s).join(":")
+      # A `by` that is nil is left out of the key.
+      key = case who.type
+            when :nil then from_ruby(parts)
+            when :str, :sym, :int then settle(V.new(nil, :str, nil, ["#{parts}:", who]))
+            else
+              nope("rate_limit by #{show(who.type)}") unless opt?(who.type) && %i[str sym int].include?(who.type[1])
+              who = held(who)
+              x = tmp
+              hold("(match #{who.code} { .Some(#{x}) => #{V.new(nil, :str, nil, ["#{parts}:", V.new(x, who.type[1])]).then { |v| settled_inline(v) }}, .None => #{text(parts)} })", :str)
+            end
+      count = hold("cx.rt.cache_add(cx.rt.cache_key(#{key.code})?, 1, #{within.to_f})?", [:opt, :int])
+      n = tmp
+      code, = lines do
+        @fn.depth += 1
+        if with.is_a?(Proc) && with.source_location[0].end_with?("metal/rate_limiting.rb")
+          emit "if true { fail cx.rt.elsewhere(\"over a rate limit that Rails answers itself\") }"
+        else own.(with, "with") end
+        @fn.depth -= 1
+      end
+      emit "if #{count.code} is .Some(#{n}) {"
+      emit "if #{n} > #{to} {"
+      @fn.lines.concat(code)
+      emit "}"
+      emit "}"
+      Compiler::NIL
+    end
+    # A text of pieces as one expression, for use inside a match arm.
+    def settled_inline(v)
+      at = tmp
+      pieces = v.parts.map { |p| p.is_a?(String) ? "cx.rt.add(#{text(p)})" : p.type == :int ? "cx.rt.add(cx.rt.digits_str(#{p.code}, 1))" : "cx.rt.add(#{p.code})" }
+      "{ let #{at} = cx.rt.begin()\n#{pieces.join("\n")}\ncx.rt.done(#{at}) }"
+    end
+
+    # request.remote_ip, as ActionDispatch::RemoteIp works it out from what the front hands on (runtime/cache.blood).
+    def request_call(me, n, args, used)
+      return super unless n.name == :remote_ip && args.empty?
+      how = facts.answer(["cache", "remote_ip"])
+      facts.same(["cache", "remote_ip"], "how Rails finds the client's address")
+      nope("request.remote_ip with trusted proxies of the app's own", n) unless how == "plain"
+      %w[x-forwarded-for client-ip forwarded].each { (@headers ||= {})[_1] = true }
+      hold("cx.rt.remote_ip()?", :str)
+    end
+  end
+  class Compiler
+    prepend Cached
+  end
+
+  module Facts::Asks
+    module_function
+    # Where a database is, as the program's own client opens it: a file, an address, or what stands in its place.
+    def place_of(cf)
+      h = cf.configuration_hash
+      return File.expand_path(cf.database.to_s, Rails.root) if cf.adapter.to_s.start_with?("sqlite")
+      return h[:url].to_s if h[:url]
+      { host: h[:host], port: h[:port], dbname: cf.database, user: h[:username], password: h[:password] }.compact.map { |k, v| "#{k}='#{v.to_s.gsub(/[\\']/) { "\\#{_1}" }}'" }.join(" ")
+    end
+    # How Rails.cache is kept, and where.
+    def cache(_app, what)
+      c = Rails.cache
+      case what
+      when "remote_ip"
+        d = Rails.application.config.action_dispatch
+        d.trusted_proxies.blank? && d.ip_spoofing_check != false ? "plain" : "own"
+      when "place"
+        place_of(SolidCache::Record.connection_db_config)
+      when "store"
+        o = c.options
+        coder = c.instance_variable_get(:@coder)
+        out = { "class" => c.class.name, "namespace" => o[:namespace], "compress" => o[:compress] != false, "threshold" => o[:compress_threshold] || 1024,
+                "expires_in" => o[:expires_in]&.to_f }
+        why = nil
+        why ||= "a namespace that is worked out" if o[:namespace].respond_to?(:call)
+        why ||= "a version for every key" if o[:version]
+        kind = case c.class.name
+               when "ActiveSupport::Cache::NullStore" then "null"
+               when "ActiveSupport::Cache::MemoryStore" then "memory"
+               when "SolidCache::Store"
+                 serial = coder.instance_variable_get(:@serializer)
+                 why ||= "entries that are not in the format of Rails 7.1 with Marshal" unless coder.instance_of?(ActiveSupport::Cache::Coder) && !coder.instance_variable_get(:@legacy_serializer) &&
+                                                                                             serial.equal?(ActiveSupport::Cache::SerializerWithFallback[:marshal_7_1]) && coder.instance_variable_get(:@compressor) == Zlib
+                 why ||= "encrypted entries" if SolidCache.configuration.encrypt?
+                 why ||= "more than one shard" if SolidCache.configuration.shard_keys.size > 1
+                 cf = SolidCache::Record.connection_db_config
+                 main = ActiveRecord::Base.connection_db_config
+                 adapter = cf.adapter.to_s.start_with?("sqlite") ? "sqlite" : cf.adapter.to_s.start_with?("postg") ? "pg" : cf.adapter.to_s
+                 why ||= "a database of another kind than the app's" unless cf.adapter == main.adapter && %w[sqlite pg].include?(adapter)
+                 out.merge!("max_key" => c.max_key_bytesize, "table" => SolidCache::Entry.table_name, "adapter" => adapter, "own_db" => !(cf.name == main.name || place_of(cf) == place_of(main)),
+                            "sha_keys" => ActiveSupport::Digest.hash_digest_class == OpenSSL::Digest::SHA256)
+                 "solid"
+               else "other" end
+        out.merge("kind" => why ? "other" : kind, "why" => why).compact
+      end
+    end
+  end
+end

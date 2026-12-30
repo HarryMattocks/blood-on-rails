@@ -369,9 +369,13 @@ module Bor
               next chain.(i + 1)
             end
             next chain.(i + 1) if file.include?("/importmap-rails-") || file.end_with?("request_forgery_protection.rb")
-            raise Unsupported.new("rate_limit", cls) if file.end_with?("metal/rate_limiting.rb")
-            node, at = @app.lambda_node(filter)
-            run = -> { with_ctx({ file: at, mod: @app.module_at(filter.source_location) || k }) { scope(closed_over(filter, node)) { body(node.body) } } }
+            if file.end_with?("metal/rate_limiting.rb")
+              # rate_limit: counted in the cache as Rails counts it (cache.rb).
+              run = -> { rate_limited(filter, k) }
+            else
+              node, at = @app.lambda_node(filter)
+              run = -> { with_ctx({ file: at, mod: @app.module_at(filter.source_location) || k }) { scope(closed_over(filter, node)) { body(node.body) } } }
+            end
           else raise Unsupported.new("the #{kind} callback #{filter.class}", cls) end
           test = conds.map { |c, want| x = condition(c, k); want ? x : "!(#{x})" }
           case kind
