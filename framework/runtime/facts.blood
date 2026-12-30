@@ -193,7 +193,8 @@ pub fn Mw.take(mut m: Mw, move a: http.Response) {
             let from = colon + 1
             while from < e && lines[from] == ' ' { from += 1 }
             let value = std.text.from_utf8_lossy(lines[from..e])
-            let stage: u8 = if name == "etag" || name == "cache-control" { ST_ETAG } else if name == "set-cookie" { ST_COOKIES } else if name == "x-request-id" { ST_REQUEST_ID }
+            // Cache rules the app wrote itself come with a capital (Rt.finish): every middleware sees those.
+            let stage: u8 = if name == "etag" || (name == "cache-control" && lines[at] == 'c') { ST_ETAG } else if name == "set-cookie" { ST_COOKIES } else if name == "x-request-id" { ST_REQUEST_ID }
                 else if name == "x-runtime" { ST_RUNTIME } else if name == "strict-transport-security" { ST_SSL } else { 0 }
             if stage == 0 { m.heads.push((move name, move value)) } else { m.hid.push((stage, move name, move value)) }
         }

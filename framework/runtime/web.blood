@@ -7,6 +7,7 @@ fn bare(name: str, host: str, secure: bool) -> str {
 }
 
 pub fn Rt.open(mut r: Rt, req: http.Request, conf: Config) needs { crypt.Ssl } fails { Raise } {
+    r.head_only = req.method() is .Head
     r.method = match req.method() { .Get => "GET", .Head => "GET", .Post => "POST", .Put => "PUT", .Patch => "PATCH", .Delete => "DELETE", .Options => "OPTIONS", _ => "OTHER" }
     if req.header("turbo-frame") is .Some(f) { r.frame = !std.text.trim_view(f).to_owned().is_empty() }
     for i in 0..r.wanted.len() { let name = r.wanted[i].clone()
@@ -343,7 +344,13 @@ fn Rt.tail(mut r: Rt, mut head: std.bytes.Bytes, conf: Config) needs { crypt.Ssl
 
 pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { crypt.Ssl, std.sys.Clock } fails { Raise } {
     let head = std.bytes.Bytes.with_capacity(1024)
-    head.push_str(conf.defaults)
+    if r.heads.len() == 0 && r.noheads.len() == 0 { head.push_str(conf.defaults) } else { r.defaults_left(mut head, conf.defaults) }
+    for i in 0..r.heads.len() { if r.heads[i].0 != "cache-control" {
+        head.push_str(r.heads[i].0)
+        head.push_str(": ")
+        head.push_str(r.heads[i].1)
+        head.push_str("\r\n") } }
+    let rules = r.cache_rules()
     if r.links.len() > 0 { head.push_str("link: ")
         head.push_str(r.links)
         head.push_str("\r\n") }
@@ -357,11 +364,16 @@ pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { crypt.Ssl, st
         let tag = "W/\"${sum[0..32].clone()}\""
         head.push_str("etag: ")
         head.push_str(tag)
-        head.push_str("\r\ncache-control: max-age=0, private, must-revalidate\r\n")
+        head.push_str("\r\n")
+        if rules.is_empty() { head.push_str("cache-control: max-age=0, private, must-revalidate\r\n") }
         if r.none_match is .Some(m) { if m == tag && r.method == "GET" { status = 304 } }
-    } else { head.push_str("cache-control: no-cache\r\n") }
+    } else if rules.is_empty() { head.push_str("cache-control: no-cache\r\n") }
+    // Rules of the app's own are there before Rack's, and middleware sees them: the capital says so to Mw.take.
+    if !rules.is_empty() { head.push_str(if r.staged { "Cache-Control: " } else { "cache-control: " })
+        head.push_str(rules)
+        head.push_str("\r\n") }
     for i in 0..r.jar.len() { if r.jar[i].1.is_some() { r.cookie_line(mut head, r.jar[i].2, conf) } }
-    if r.live { head.push_str("set-cookie: ")
+    if r.live && !r.no_session { head.push_str("set-cookie: ")
         head.push_str(r.session_cookie(conf)?)
         head.push_str("\r\n") }
     for i in 0..r.gone.len() { r.cookie_line(mut head, r.gone[i], conf) }
@@ -601,4 +613,115 @@ pub fn years_on(t: i64, n: i64) -> i64 {
     let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
     let d = if c.m == 2 && c.d == 29 && !leap { 28 } else { c.d }
     t + (days_of(y, c.m, d) - days_of(c.y, c.m, c.d)) * 86_400_000_000
+}
+
+// ---------- what the app says about its answer ----------
+
+pub fn Rt.head_get(mut r: Rt, name: str) -> Option<S> {
+    for i in 0..r.heads.len() { if r.heads[i].0 == name { let v = r.heads[i].1.clone()
+        return .Some(r.str(v)) } }
+    .None
+}
+pub fn Rt.head_drop(mut r: Rt, name: str) {
+    r.heads.retain { h => h.0 != name }
+    r.noheads.push(name.clone())
+}
+pub fn Rt.head_set(mut r: Rt, name: str, v: S) fails { Raise } {
+    let t = r.owned(v)
+    for c in std.bytes.of_str(t) { if c == '\r' || c == '\n' || c == 0 { fail r.elsewhere("a header with a line break") } }
+    r.heads.retain { h => h.0 != name }
+    r.heads.push((name.clone(), move t))
+}
+/// The headers every answer has, but for those this one sets or takes away.
+fn Rt.defaults_left(r: Rt, mut head: std.bytes.Bytes, all: str) {
+    for line in all.split("\r\n") {
+        if line.is_empty() { continue }
+        let name = std.text.ascii_lower_str(line.split(":")[0])
+        let gone = false
+        for i in 0..r.heads.len() { if r.heads[i].0 == name { gone = true } }
+        for i in 0..r.noheads.len() { if r.noheads[i] == name { gone = true } }
+        if !gone { head.push_str(line)
+            head.push_str("\r\n") }
+    }
+}
+pub fn Rt.ruled(r: Rt) -> bool { for i in 0..r.cc.len() { if r.cc[i] != 0 - 2 { return true } }
+    false }
+fn seconds(s: str) -> i64 { std.num.parse_i64(s) ?? 0 }
+/// Rails' merge_and_normalize_cache_control!: the header the app wrote, then its rules, put in Rails' order. Empty when
+/// it said nothing.
+fn Rt.cache_rules(r: Rt) -> str {
+    let c: Vec<i64> = [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2]
+    let extras: Vec<str> = []
+    let wrote = false
+    for i in 0..r.heads.len() { if r.heads[i].0 == "cache-control" {
+        for part in r.heads[i].1.replace(" ", "").split(",") {
+            if part.is_empty() { continue }
+            wrote = true
+            let kv = part.split("=")
+            let k: Option<u64> = match kv[0] { "max-age" => .Some(0u64), "public" => .Some(1), "private" => .Some(2), "no-store" => .Some(3), "no-cache" => .Some(4), "must-revalidate" => .Some(5), "must-understand" => .Some(6), _ => .None }
+            match k { .Some(n) => { c[n] = if n == 0 && kv.len() > 1 { seconds(kv[1]) } else { 1 } }
+                .None => { extras.push(part.clone()) } }
+        }
+    } }
+    let ruled = r.ruled()
+    if !wrote && !ruled { return "" }
+    if ruled {
+        c[4] = 0 - 2
+        c[3] = 0 - 2
+        for i in 0..c.len() { if r.cc[i] != 0 - 2 { c[i] = r.cc[i] } }
+    }
+    let o = ""
+    let put = std.bytes.Bytes.new()
+    if c[3] == 1 {
+        if c[2] == 1 { put.push_str("private, ") }
+        if c[6] == 1 { put.push_str("must-understand, ") }
+        put.push_str("no-store, ")
+    } else if c[4] == 1 {
+        if c[1] == 1 { put.push_str("public, ") }
+        put.push_str("no-cache, ")
+        for i in 0..extras.len() { put.push_str(extras[i])
+            put.push_str(", ") }
+    } else {
+        if c[0] >= 0 { put.push_str("max-age=")
+            put.push_i64(c[0])
+            put.push_str(", ") }
+        put.push_str(if c[1] == 1 { "public, " } else { "private, " })
+        if c[5] == 1 { put.push_str("must-revalidate, ") }
+        if c[7] >= 0 { put.push_str("stale-while-revalidate=")
+            put.push_i64(c[7])
+            put.push_str(", ") }
+        if c[8] >= 0 { put.push_str("stale-if-error=")
+            put.push_i64(c[8])
+            put.push_str(", ") }
+        if c[9] == 1 { put.push_str("immutable, ") }
+        for i in 0..extras.len() { put.push_str(extras[i])
+            put.push_str(", ") }
+    }
+    let _ = o
+    put.truncate(put.len() - 2)
+    put.into_str_lossy()
+}
+pub fn Rt.host(mut r: Rt) -> S { let b = r.base.clone()
+    let h = b.split("://")[1].clone()
+    let n = h.split(":")[0].clone()
+    r.str(n) }
+pub fn Rt.flash_empty(mut r: Rt) -> bool {
+    if r.flash.len() > 0 { r.live = true }
+    r.flash_read = true
+    r.flash.len() == 0 && r.flash_next.len() == 0
+}
+/// The same day `n` months on, or the month's last day where it is shorter.
+pub fn months_on(t: i64, n: i64) -> i64 {
+    let c = civil(t)
+    let k = c.y * 12 + c.m - 1 + n
+    let y = floor_div(k, 12)
+    let m = modulo(k, 12) + 1
+    let last = if m == 2 { if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) { 29 } else { 28 } } else if m == 4 || m == 6 || m == 9 || m == 11 { 30 } else { 31 }
+    t + (days_of(y, m, std.num.min(c.d, last)) - days_of(c.y, c.m, c.d)) * 86_400_000_000
+}
+pub fn Rt.bare_type(mut r: Rt) -> str fails { Raise } {
+    for (f, t) in [("html", "text/html"), ("json", "application/json"), ("text", "text/plain"), ("txt", "text/plain"), ("xml", "application/xml"), ("js", "text/javascript"), ("css", "text/css"), ("csv", "text/csv"), ("ics", "text/calendar")] {
+        if r.wants(f) { return t.clone() }
+    }
+    fail r.elsewhere("the type of an unusual format")
 }

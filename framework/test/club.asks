@@ -22,6 +22,8 @@ for p in ["/articles/newest","/articles/newest.html","/articles/old-1999","/arti
     if os.environ.get("FULL") or not any(x in p for x in ["newest","old-","/fr/","/zh-hans/","/files",".json","/xx/","%2F","%E9"]): go("route "+p,get(p))
 go("route by accept",get("/about",Accept="text/plain")); go("route HEAD",lambda c:c.ask("HEAD","/team/ann")); go("route POST",lambda c:c.ask("POST","/about",{}))
 if os.environ.get("FULL"): go("route OPTIONS",lambda c:c.ask("OPTIONS","/about"))
+for h in "public stale private zero forever none now both back written mixed replaced bare left status gone plain other".split():
+    go("answer "+h,get("/answers/"+h)); go("answer HEAD "+h,lambda c,h=h:c.ask("HEAD","/answers/"+h,h={"Referer":"https://blog.test/x?a=<b>"}))
 go("needs login",lambda c:form(c,"/articles/2","/articles",{"article[title]":"A"})); go("bounced",get("/session/new"))
 for c in(A,B): c.jar={"session_id":CK}
 sweep("in")

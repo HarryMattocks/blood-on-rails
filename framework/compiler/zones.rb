@@ -1,5 +1,29 @@
 module Bor
   class Compiler
+    # Years and months are a length in seconds where one is asked for, and steps of the calendar beside a time.
+    module Calendar
+      def int_call(me, n, args, used)
+        k = { year: 12, years: 12, month: 1, months: 1 }[n.name] or return super
+        V.new("(#{me.code} * #{(k == 12 ? 31_556_952 : 2_629_746) * 1_000_000})", :span, [:months, "(#{me.code} * #{k})"])
+      end
+      def months(v) = v.type == :span && v.lit.is_a?(Array) && v.lit[0] == :months ? v.lit[1] : nil
+      def span_call(me, n, args, used)
+        if (m = months(me))
+          return V.new("rt.months_on(cx.rt.now, #{n.name == :ago ? "0 - #{m}" : m})", :time) if %i[ago from_now].include?(n.name) && args.empty?
+        end
+        case n.name
+        when :to_i, :in_seconds then V.new("(#{me.code} / 1_000_000)", :int)
+        else super end
+      end
+      def binary(a, op, b, n)
+        if a.type == :time && (m = months(b)) && %i[+ -].include?(op)
+          return V.new("rt.months_on(#{a.code}, #{op == :- ? "0 - #{m}" : m})", :time)
+        end
+        super
+      end
+    end
+    prepend Calendar
+
     # strftime with a format known while building: written out piece by piece.
     LONG = { "F" => "%Y-%m-%d", "T" => "%H:%M:%S", "R" => "%H:%M", "D" => "%m/%d/%y", "x" => "%m/%d/%y", "X" => "%H:%M:%S", "r" => "%I:%M:%S %p", "c" => "%a %b %e %H:%M:%S %Y", "v" => "%e-%^b-%Y", "h" => "%b" }
     def clock(t, f, n)

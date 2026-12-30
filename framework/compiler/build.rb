@@ -7,6 +7,7 @@ require_relative "web"
 require_relative "routes"
 require_relative "i18n"
 require_relative "zones"
+require_relative "headers"
 require_relative "middleware"
 
 module Bor
@@ -77,12 +78,8 @@ module Bor
       models.each { |m| fields << "r_#{flat(m).underscore}: Vec<R_#{flat(m)}>"; fresh << "r_#{flat(m).underscore}: []"; reset << "cx.r_#{flat(m).underscore}.truncate(0)" }
       @arrays.each { |n, b| fields << "a_#{n}: Vec<Vec<#{b}>>"; fresh << "a_#{n}: []"; reset << "cx.a_#{n}.truncate(0)" }
       @ivars.each { |(cls, n), t| next unless t; f = ivar_name(cls, n); fields << "#{f}: #{blood(opt(t))}"; fresh << "#{f}: .None"; reset << "cx.#{f} = .None" }
-      # Pools of objects, tuples and hashes, and what the constants made of them, which stays (objects.rb).
-      more = state
-      fields.concat(more[0]); fresh.concat(more[1]); reset.concat(more[2]); keeping(fields, fresh, reset)
       out = ["/// Written by the compiler. Change the app, not this file.", "namespace app", "", "pub struct Cx { #{fields.join(", ")} }", ""]
       models.each { out.concat(struct(_1)) }
-      out.concat(more[3])
       @arrays.each { |n, b| out << "fn Vec_new_#{n}(mut a: Vec<Vec<#{b}>>, xs: [#{b}]) -> u32 { a.push(xs.to_vec())" << "(a.len() - 1).to_u32() }" }
       code = @fns.values.compact.flatten.join("\n")
       code = code.gsub(/cx\.a_(\w+?)_new\(\[/) { "Vec_new_#{$1}(mut cx.a_#{$1}, [" }
@@ -91,7 +88,7 @@ module Bor
       out.concat(dispatch(table))
       hdr = "x-frame-options: SAMEORIGIN\r\nx-xss-protection: 0\r\nx-content-type-options: nosniff\r\nx-permitted-cross-domain-policies: none\r\nreferrer-policy: strict-origin-when-cross-origin\r\n"
       out << learned
-      out << main_for(MAIN).sub("%PG%", pg?.to_s).sub("%KINDS%") { "[#{Mime::EXTENSION_LOOKUP.keys.map { |k| q(k.to_s) }.join(", ")}]" }.sub("%WANTED%") { "[#{(@headers || {}).keys.map { |h| q(h) }.join(", ")}]" }.sub("%ROUTES%", table.size.to_s).sub("%HEALTH%") { health(table) }.sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
+      out << main_for(MAIN).sub("%PG%", pg?.to_s).sub("%STAGED%", chained?.to_s).sub("%KINDS%") { "[#{Mime::EXTENSION_LOOKUP.keys.map { |k| q(k.to_s) }.join(", ")}]" }.sub("%WANTED%") { "[#{(@headers || {}).keys.map { |h| q(h) }.join(", ")}]" }.sub("%ROUTES%", table.size.to_s).sub("%HEALTH%") { health(table) }.sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
       indent(out.join("\n"))
     end
     # Whether a request is for a health page, as a test in Blood.
@@ -225,6 +222,7 @@ module Bor
       r.pg = %PG%
       r.wanted = %WANTED%
       r.kinds = %KINDS%
+      r.staged = %STAGED%
       if std.sys.Env.var("BOR_SIGNED_KEY") is .Some(k) { r.signed_key = std.enc.hex_decode_vec(k) ?? return fatal("BOR_SIGNED_KEY is not hex") }
       r.text.push_str(%BLOB%)
       r.keep = r.text.len()

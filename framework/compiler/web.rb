@@ -29,7 +29,6 @@ module Bor
         kind, mod = :current, @fn.mod
       elsif @fn.kind == :controller && (d = @app.find_def(@fn.cls, n.name)) then kind, mod = :controller, d.owner end
       return nil unless d
-      nope("a method with a block", n) if n.block
       vals, named = arguments(args)
       call_def(d, nil, vals, n, kind:, mod:, named:)
     end
@@ -116,7 +115,7 @@ module Bor
     end
 
     def status_of(v)
-      return v.code + ".to_u16()" if v.type == :int
+      return v.lit ? v.lit.to_s : v.code + ".to_u16()" if v.type == :int
       (Rack::Utils.status_code(v.lit)).to_s
     end
     def do_redirect_to(_n, args)
@@ -130,7 +129,10 @@ module Bor
     def notices(o) = %i[notice alert].each { |k| emit "cx.rt.flash_set(\"#{k}\", #{settle(o[k]).code})" if o[k] }
     def do_head(_n, args)
       nope("head with headers") if args.size > 1
-      emit "cx.rt.status = #{status_of(expr(args[0]))}"
+      code = status_of(expr(args[0]))
+      emit "cx.rt.status = #{code}"
+      # An answer without a body still says in which format it would have been.
+      emit "cx.rt.ctype = cx.rt.bare_type()?"
       emit "cx.rt.performed = true"
       NIL
     end
@@ -221,6 +223,8 @@ module Bor
     end
     def do_flash(_n, _a) = V.new("0", :flash)
     def flash_call(_me, n, args, _used)
+      return V.new("cx.rt.flash_empty()", :bool) if %i[empty? none?].include?(n.name)
+      return V.new("!cx.rt.flash_empty()", :bool) if %i[any? present?].include?(n.name)
       if n.name == :each
         a, b = n.block.parameters.parameters.requireds.map(&:name)
         i = tmp
@@ -318,13 +322,25 @@ module Bor
     def do_request(_n, _a) = V.new("0", :request)
     def request_call(_me, n, args, _used)
       case n.name
-      when :get? then V.new("(cx.rt.method == \"GET\")", :bool)
+      when :get? then V.new("(cx.rt.method == \"GET\" && !cx.rt.head_only)", :bool)
       when :path then hold("cx.rt.str(cx.rt.path)", :str)
       when :url, :original_url then hold("cx.rt.url()", :str)
       when :fullpath, :original_fullpath then hold("cx.rt.fullpath()", :str)
       when :headers then V.new("0", :headers)
+      when :session_options then V.new("0", :session_options)
+      when :head? then V.new("cx.rt.head_only", :bool)
+      when :post? then V.new("(cx.rt.method == \"POST\")", :bool)
+      when :request_method, :method then hold("cx.rt.str(#{n.name == :method ? "cx.rt.method" : "(if cx.rt.head_only { \"HEAD\" } else { cx.rt.method })"})", :str)
+      when :host then hold("cx.rt.host()", :str)
+      when :referer, :referrer then (@headers ||= {})["referer"] = true; hold("cx.rt.header(\"referer\")", [:opt, :str])
+      when :query_string then hold("cx.rt.str(cx.rt.query)", :str)
+      when :format then V.new("0", :request_format)
       when :user_agent then hold("cx.rt.str(cx.rt.agent)", :str)
       end
+    end
+    def request_format_call(_me, n, _args, _used)
+      m = n.name.to_s
+      return V.new("cx.rt.wants(#{q(m.chomp("?"))})", :bool) if m.end_with?("?") && Mime::EXTENSION_LOOKUP.key?(m.chomp("?"))
     end
     def headers_call(_me, n, args, _used)
       return nil unless n.name == :[]

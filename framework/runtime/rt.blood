@@ -59,13 +59,15 @@ pub struct Rt {
     signed_key: Vec<u8>, cookie_header: str, query: str,
     // cookies this answer sets (name, value, whole line) and deletes, the headers compiled code reads, the Turbo Frame asked for
     jar: Vec<(str, Option<str>, str)>, gone: Vec<str>, wanted: Vec<str>, headers: Vec<(str, str)>, frame: bool,
+    // headers the app sets and takes away, its cache rules (headers.rb), and whether the session is left alone
+    heads: Vec<(str, str)>, noheads: Vec<str>, cc: Vec<i64>, no_session: bool, head_only: bool, staged: bool,
 }
 
 pub fn Rt.new(db: u64) -> Rt {
     let nil = S { v: 0 }
     Rt {
         text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", jump: 0,
-        params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, pg: false, rescues: false, preload: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false,
+        params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, pg: false, rescues: false, preload: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], started: 0, now: 0, sid: "", csrf: "", live: false, more: [], flash: [], flash_next: [], flash_read: false,
         status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0,
@@ -86,6 +88,10 @@ pub fn Rt.reset(mut r: Rt) {
     if r.gone.len() > 0 { r.gone = [] }
     if r.headers.len() > 0 { r.headers = [] }
     r.frame = false
+    if r.heads.len() > 0 { r.heads = [] }
+    if r.noheads.len() > 0 { r.noheads = [] }
+    for i in 0..r.cc.len() { r.cc[i] = 0 - 2 }
+    r.no_session = false
     r.params.truncate(0)
     r.slots.truncate(0)
     r.binds.truncate(0)
