@@ -7,7 +7,7 @@ module Bor
     # ---------- columns ----------
 
     # Kinds a compiled record holds. Another kind is left out of the query, and code that asks for it is not compiled.
-    HELD = %i[int bool str float time date]
+    HELD = %i[int bool str float time date json]
     def cols(c) = (@cols ||= {})[c] ||= @app.columns(c).select { |k| k.type.is_a?(Array) ? pg? : HELD.include?(k.type) }
     def left_out(c, name) = @app.columns(c).find { _1.name == name && !cols(c).include?(_1) }
     def col_type(c, k) = super
@@ -16,7 +16,7 @@ module Bor
 
     def write_load(c, name)
       lists = cols(c).each_with_index.select { |k, _| k.type.is_a?(Array) }
-      get = cols(c).each_with_index.map { |k, i| "c_#{k.name}: #{k.type.is_a?(Array) ? "l#{i}" : "cx.rt.col_#{k.type}(st, #{i})"}" }
+      get = cols(c).each_with_index.map { |k, i| "c_#{k.name}: #{k.type.is_a?(Array) ? "l#{i}" : "cx.rt.col_#{k.type == :json ? :str : k.type}(st, #{i})"}" }
       [sig(name, ", st: u64", "u32"), *lists.map { |k, i| "let l#{i} = #{list_col(k.type[1])}(mut cx, st, #{i})" },
        "let r = R_#{flat(c)} { saved: true, #{get.join(", ")} }", "#{pool(c)}.push(r)", "(#{pool(c)}.len() - 1).to_u32()", "}"]
     end
@@ -42,6 +42,7 @@ module Bor
       k.type.is_a?(Array) ? nope("setting the list #{col}") : super
     end
     def write_save(c, name)
+      nope("saving a #{c}, which has a JSON column") if cols(c).any? { _1.type == :json }
       nope("saving a #{c}, which has a list column") if cols(c).any? { _1.type.is_a?(Array) }
       super
     end
@@ -74,7 +75,24 @@ module Bor
       nope("this range", n) if [a, b].any? { opt?(_1.type) || (_1.type != :nil && !%i[int float time date ztime].include?(_1.type)) }
       V.new(nil, :bounds, n.exclude_end? ? :without_end : nil, [a, b])
     end
-    def bounds_call(me, n, args, _used)
+    def bounds_call(me, n, args, used)
+      a, b = me.parts
+      case n.name
+      when :begin, :first, :min then return a if args.empty? && n.block.nil?
+      when :end then return b if args.empty?
+      when :last, :max then return b if args.empty? && n.block.nil? && me.lit.nil?
+      when :exclude_end? then return from_ruby(!me.lit.nil?)
+      when :to_a, :each, :map, :size, :count, :step, :select, :filter_map, :each_with_index, :flat_map, :each_slice, :reverse_each, :to_set, :group_by, :index_with, :to_h, :find, :any?, :all?
+        return nil if n.name == :step
+        nope("a range of #{show(a.type)} gone through", n) unless a.type == :date && b.type == :date
+        list = new_list(:date)
+        i, last = tmp, tmp
+        emit "let #{i}: i64 = #{a.code}"
+        emit "let #{last}: i64 = #{b.code}#{" - 1" if me.lit}"
+        emit "if #{last} - #{i} > 40_000 { fail cx.rt.elsewhere(\"a very long range of days\") }"
+        emit "while #{i} <= #{last} { #{slot(arrays(:date), list)}.push(#{i})\n#{i} += 1 }"
+        return n.name == :to_a ? list : typed_call(list, n, args, used)
+      end
       return nil unless %i[cover? include? === member?].include?(n.name) && args.size == 1
       x = need(expr(args[0]), n.name)
       a, b, x = [*me.parts, x].map { |v| v.type == :ztime ? moment(held(v)) : v }
@@ -210,7 +228,9 @@ module Bor
       kind = left ? "LEFT OUTER JOIN" : "INNER JOIN"
       one = lambda do |from, name|
         r = @app.reflection(from, name.to_s) or nope("joins(:#{name}) of #{from}", n)
-        nope("joins over #{name}, which has a scope or goes through another", n) if r.scope || r.polymorphic?
+        nope("joins over #{name}, which may be of several kinds", n) if r.polymorphic?
+        # Its own rule narrows the rows, which for this join is the same as a condition of the query.
+        if r.scope then left ? nope("left_joins over #{name}, which has a scope", n) : (@join_rules ||= []) << r end
         if r.through_reflection?
           t = r.through_reflection
           s = r.source_reflection
@@ -245,10 +265,17 @@ module Bor
       when :all, :load, :unscoped, :readonly, :strict_loading, :references, :extending then n.name == :unscoped ? rel_new(c) : me
       when :loaded? then V.new("(cx.rt.rels[#{me.code}.to_u64()].rows is .Some(_))", :bool)
       when :transaction then in_transaction(n)
+      when /\Awith_attached_\w+\z/ then return me # what is loaded beforehand changes nothing of the answer
+      when ->(name) { args.empty? && n.receiver.nil? && class_attr(n, args) } then return class_attr(n, args)
+      when :arel_table then return V.new(nil, :arel, Arel::Table.new(@app.table(c)))
+      when :sanitize_sql_array then return settle(sql_filled(args[0], n)) if args.size == 1
+      when :sanitize_sql_like then return hold("cx.rt.sql_like(#{need(settle(expr(args[0])), :gsub).code})", :str) if args.size == 1
       when :column_names then own_columns(c)
+      when :name, :table_name, :to_s then return from_ruby(n.name == :table_name ? @app.table(c) : c) if args.empty? && n.receiver.nil?
+        super
       when :where
         return V.new(me.code, [:where_chain, c]) if args.empty?
-        a = expr(args[0])
+        a = whole_text(expr(args[0]))
         return where(me, a.lit, n) if a.type == :options
         nope("where with SQL that is worked out", n) unless a.lit.is_a?(String)
         where_sql(me, a.lit, args[1..], n)
@@ -261,7 +288,13 @@ module Bor
         hold("cx.rt.rel_#{n.name == :or ? "or" : "and"}(#{me.code}, #{o.code})", me.type)
       when :joins, :left_joins, :left_outer_joins
         sql = args.flat_map { |a| v = expr(a); v.lit.is_a?(String) ? [v.lit] : join_sql(c, v.type == :options ? v : v.lit, n, n.name != :joins) }
-        hold("cx.rt.rel_joins(#{me.code}, #{text(" " + sql.join(" "))})", me.type)
+        me = hold("cx.rt.rel_joins(#{me.code}, #{text(" " + sql.join(" "))})", me.type)
+        rules, @join_rules = @join_rules, nil
+        (rules || []).each do |r|
+          rule = ruled(rel_new(r.klass.name), r, n)
+          me = hold("cx.rt.rel_rule(#{me.code}, #{rule.code})?", me.type)
+        end
+        me
       when :none then hold("cx.rt.rel_where(#{me.code}, #{text("1=0")}, [])", me.type)
       when :distinct then hold("cx.rt.rel_distinct(#{me.code})", me.type)
       when :includes, :preload, :eager_load
@@ -271,7 +304,9 @@ module Bor
         me = hold("cx.rt.rel_unordered(#{me.code})", me.type) if n.name == :reorder
         words = args.flat_map { order_words(c, expr(_1), n) }
         return me if words.empty?
-        hold("cx.rt.rel_order(#{me.code}, #{text(words.join(", "))})", me.type)
+        return hold("cx.rt.rel_order(#{me.code}, #{text(words.join(", "))})", me.type) if words.all?(String)
+        parts = words.flat_map { [", ", _1.is_a?(V) ? V.new(_1.code, :str) : _1] }.drop(1)
+        hold("cx.rt.rel_order(#{me.code}, #{settle(V.new(nil, :str, nil, squeeze(parts))).code})", me.type)
       when :unscope, :except
         nope("unscope(#{args.map(&:slice).join(", ")})", n) unless args.map { expr(_1).lit } == [:order]
         hold("cx.rt.rel_unordered(#{me.code})", me.type)
@@ -363,7 +398,7 @@ module Bor
       q = V.new(me.code, [:rel, me.type[1]])
       case n.name
       when :not
-        a = expr(args[0])
+        a = whole_text(expr(args[0]))
         a.type == :options ? where(q, a.lit, n, true) : where_sql(q, a.lit || nope("where.not with worked-out SQL", n), args[1..], n, true)
       when :missing, :associated
         args.reduce(q) do |r, x|
@@ -374,6 +409,60 @@ module Bor
         end
       end
     end
+    # Model.arel_table[:published_at].desc.nulls_last: Arel itself makes it while compiling, from names and values the
+    # code spells out, and writes it as SQL.
+    def arel_call(me, n, args, _used)
+      return nil if n.block
+      vals = args.map { |a| known_value(a) || expr(a).then { |v| v.type == :arel ? [v.lit] : nope("a value that is worked out in Arel", n) } }.map(&:first)
+      return nil unless me.lit.respond_to?(n.name)
+      from_ruby(me.lit.public_send(n.name, *vals))
+    end
+    # What Arel asks of a database connection to write a name or a value.
+    class Quoting
+      def quote_table_name(s) = s.to_s.split(".").map { "\"#{_1.gsub('"', '""')}\"" }.join(".")
+      def quote_column_name(s) = "\"#{s.to_s.gsub('"', '""')}\""
+      def quote(v)
+        case v
+        when String, Symbol then "'#{v.to_s.gsub("'", "''")}'"
+        when Integer, Float then v.to_s
+        when true then "TRUE"
+        when false then "FALSE"
+        when nil then "NULL"
+        else raise Unsupported.new("a #{v.class} in Arel") end
+      end
+      def cast_bound_value(v) = v
+      def visitor = nil
+    end
+    def arel_sql(node)
+      kind = pg? ? Arel::Visitors::PostgreSQL : Arel::Visitors::SQLite
+      kind.new(Quoting.new).accept(node, Arel::Collectors::SQLString.new).value
+    end
+    def from_ruby(x)
+      return V.new(text(x.to_s), :sql, x.to_s) if defined?(Arel::Nodes::SqlLiteral) && x.is_a?(Arel::Nodes::SqlLiteral)
+      return V.new(nil, :arel, x) if defined?(Arel) && (x.is_a?(Arel::Nodes::Node) || x.is_a?(Arel::Attributes::Attribute) || x.is_a?(Arel::Table))
+      super
+    end
+    # sanitize_sql_array(["x = ?", v]): the values written into the text, as the database's quoting has them.
+    def sql_filled(node, n)
+      nope("sanitize_sql_array of something worked out", n) unless node.is_a?(Prism::ArrayNode)
+      sql, *vals = node.elements
+      sql = whole_text(expr(sql)).lit or nope("sanitize_sql_array with worked-out SQL", n)
+      vals = vals.map { settle(expr(_1)) }
+      nope("sanitize_sql_array with names", n) if vals.any? { _1.type == :options } || sql.count("?") != vals.size
+      parts = sql.split("?", -1).zip(vals).flat_map do |s, v|
+        next [s] if v.nil?
+        v = need(v, :quote)
+        q = case v.type
+            when :int then settle(V.new(nil, :str, nil, [v]))
+            when :str, :sym, :safe then hold("cx.rt.sql_quote(#{v.code})", :str)
+            when :date then hold("cx.rt.sql_quote(#{to_text(v).code})", :str)
+            else nope("#{show(v.type)} in sanitize_sql_array", n) end
+        [s, q]
+      end
+      V.new(nil, :str, nil, squeeze(parts.reject { _1 == "" }))
+    end
+    # A text written over several lines is one text.
+    def whole_text(v) = v.lit.nil? && v.parts && v.parts.all?(String) ? from_ruby(v.parts.join) : v
     # where("a = ? AND b > ?", x, y), where("a = :a", a: x)
     def where_sql(me, sql, more, n, no = false)
       vals, named = more.last.is_a?(Prism::KeywordHashNode) ? [more[0..-2], expr(more.last).lit] : [more, {}]
@@ -400,6 +489,9 @@ module Bor
     def order_words(c, v, n)
       dir = ->(d) { d = d.lit.to_s.downcase; %w[asc desc].include?(d) ? d.upcase : nope("this direction of an order", n) }
       return v.lit.flat_map { |k, d| d.type == :options ? d.lit.map { |k2, d2| "#{cq(@app.reflection(c, k.to_s)&.klass&.name || @app.model_of_table(k.to_s) || nope("an order by #{k}", n), k2)} #{dir[d2]}" } : ["#{cq(c, k)} #{dir[d]}"] } if v.type == :options
+      return [arel_sql(v.lit)] if v.type == :arel
+      return [v] if v.type == :sql && v.lit.nil?
+      return v.parts[1].flat_map { order_words(c, _1, n) } if v.parts && v.parts[0] == :list
       return [v.lit.to_s] if v.type == :sql || v.lit.is_a?(String)
       nope("order by #{v.lit.inspect}", n) unless v.lit.is_a?(Symbol) && @app.columns(c).any? { _1.name == v.lit.to_s }
       ["#{cq(c, v.lit)} ASC"]
@@ -526,6 +618,8 @@ module Bor
       when :reload
         me = held(me)
         t = hold("#{model_fn(c, :find)}(mut cx, #{rec(me)}.c_id)?", [:obj, c])
+        # What the record remembers beside its columns stays.
+        remembered(c).each { |k, _| emit "#{rec(t)}.i_#{k} = #{rec(me)}.i_#{k}" }
         emit "#{rec(me)} = #{rec(t)}"
         return me
       when :transaction then return in_transaction(n)
@@ -541,6 +635,14 @@ module Bor
       super
     end
     # What another record, or records, of this one are.
+    # A query with an association's own rule put on it.
+    def ruled(q, r, n)
+      node, file = @app.lambda_node(own_scope(r))
+      nope("the association #{r.name}, whose rule asks its owner", n) if node.parameters
+      scope(closed_over(own_scope(r), node)) do
+        call_def(Def.new(Compiler::LambdaDef.new(r.name, node), file, @app.model(r.klass.name)), q, [], n, kind: :relation, mod: @app.model(r.klass.name))
+      end
+    end
     def association(me, r, n)
       c = me.type[1]
       if r.macro == :belongs_to
@@ -548,9 +650,7 @@ module Bor
         return owner_of_many(me, r, n) if r.polymorphic?
         q = hold("cx.rt.rel_where(#{rel_new(r.klass.name).code}, #{text("#{cq(r.klass.name, key_of_other(r))} = ?")}, [rt.int_bind(#{rec(me)}.c_#{r.foreign_key})])", [:rel, r.klass.name])
         if r.scope
-          node, file = @app.lambda_node(own_scope(r))
-          nope("the association #{r.name}, whose rule asks its owner", n) if node.parameters
-          q = call_def(Def.new(Compiler::LambdaDef.new(r.name, node), file, r.klass), q, [], n, kind: :relation, mod: r.klass)
+          q = ruled(q, r, n)
         end
         return hold("#{model_fn(r.klass.name, :first, "any")}(mut cx, #{q.code})?", [:opt, [:obj, r.klass.name]])
       end
@@ -574,9 +674,7 @@ module Bor
         (@fk ||= {})[q.code] = [r.foreign_key.to_s, own] unless r.type || r.scope
       end
       if r.scope
-        node, file = @app.lambda_node(own_scope(r))
-        nope("the association #{r.name}, whose rule asks its owner", n) if node.parameters
-        q = call_def(Def.new(Compiler::LambdaDef.new(r.name, node), file, @app.model(to)), q, [], n, kind: :relation, mod: @app.model(to))
+        q = ruled(q, r, n)
       end
       return q if r.macro == :has_many
       # has_one: asked once for each record.
@@ -627,8 +725,10 @@ module Bor
     def class_call(me, n, args, used)
       k = me.type[1]
       if defined?(Arel) && k == Arel && n.name == :sql
-        s = expr(args[0]).lit or nope("Arel.sql with worked-out SQL", n)
-        return V.new(text(s), :sql, s)
+        s = whole_text(expr(args[0]))
+        s = settle(s) if s.lit.nil?
+        nope("Arel.sql of #{show(s.type)}", n) unless s.type == :str
+        return V.new(s.code, :sql, s.lit)
       end
       if k == Date && %i[new civil].include?(n.name) && args.size == 3
         y, m, d = args.map { need(expr(_1), :to_i) }
@@ -664,7 +764,7 @@ module Bor
         b = need(b, :coerce)
         return V.new("(#{a.code} #{op} #{b.code})", :date) if %i[+ -].include?(op) && b.type == :int
         return V.new("(#{a.code} #{op} #{b.code})", :bool) if %i[< > <= >=].include?(op) && b.type == :date
-        if %i[+ -].include?(op) && b.type == :span
+        if %i[+ -].include?(op) && %i[span mspan].include?(b.type)
           m = months(b)
           return V.new("rt.floor_div(rt.months_on(#{a.code} * 86_400_000_000, #{op == :- ? "0 - #{m}" : m}), 86_400_000_000)", :date) if m
           nope("a date and a length of time that is not whole days", n) unless b.lit.is_a?(ActiveSupport::Duration) ? (b.lit.to_i % 86_400).zero? : b.code.include?("86400000000")

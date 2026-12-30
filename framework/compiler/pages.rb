@@ -180,12 +180,54 @@ module Bor
       parts.insert(m[2] == "url" ? 1 : 0, at) unless at.empty?
       V.new(nil, :str, nil, squeeze(parts))
     end
-    def main_app_call(_me, n, args, _used) = route_call(n.name.to_s, args)
+
+    # ---------- the address of the page itself ----------
+
+    # `url_for(only_path: false, host: ...)`: the page's own address. Rails makes it from the route that answers and
+    # from what the address gave for its parts; which route and which parts is asked of Rails while building.
+    def page_address(n, opts)
+      opts = opts.dup
+      only = opts.delete(:only_path)
+      nope("url_for with only_path worked out", n) unless only.nil? || [true, false].include?(only.lit)
+      base = %i[host protocol port].select { opts.key?(_1) }.to_h { [_1, opts.delete(_1)] }
+      nope("url_for with #{opts.keys.join(", ")}", n) unless opts.empty?
+      rs = routes_here.select { _1.verb.to_s.match?(/GET/i) }
+      nope("url_for on a page with #{rs.size} routes", n) unless rs.size == 1
+      r = rs[0]
+      mark = ->(k) { "bor0#{k}0bor" }
+      recall = { controller: r.controller, action: r.action }.merge(r.journey.required_parts.to_h { [_1, mark.(_1)] })
+      got = Rails.application.routes.formatter.generate(nil, recall.slice(:controller, :action, :id), recall)
+      nope("url_for: Rails finds no route for the page", n) unless got.is_a?(ActionDispatch::Journey::Formatter::RouteWithParams) && got.instance_variable_get(:@route).equal?(r.journey) &&
+                                                                  got.path(nil) == r.journey.format(recall.except(:controller, :action))
+      vals = r.journey.required_parts.to_h { |k| [k, need(expr(Prism.parse("params[:#{k}]").value.statements.body[0]), :to_param)] }
+      return link_for(r, [], vals, full: false) if only.nil? || only.lit
+      return link_for(r, [], vals, full: true) if base.empty?
+      settle(V.new(nil, :str, nil, [link_base(base), link_for(r, [], vals, full: false)]))
+    end
+    # `current_page?("/address")`.
+    def page_here(n, args)
+      nope("current_page? with options", n) unless args.size == 1 && !args[0].is_a?(Prism::KeywordHashNode)
+      a = settle(expr(args[0]))
+      nope("current_page?(#{show(a.type)})", n) unless %i[str safe].include?(a.type)
+      hold("cx.rt.current_page(#{a.code})", :bool)
+    end
+    # The route's own pattern, as `request.route_uri_pattern` has it.
+    def route_pattern(n)
+      specs = routes_here.map { _1.journey.path.spec.to_s }.uniq
+      nope("route_uri_pattern on a page with #{specs.size} routes", n) unless specs.size == 1
+      from_ruby(specs[0])
+    end
 
     def free_call(n, args, used)
       if n.receiver.nil? && args.empty? && !n.block && !@fn.vars.key?(n.name) && %i[controller view].include?(@fn.kind)
         return V.new(nil, [:engine, n.name.to_s]) if engines.key?(n.name.to_s)
-        return V.new(nil, :main_app) if n.name == :main_app
+      end
+      if n.receiver.nil? && !n.block && %i[controller view].include?(@fn.kind) && !@fn.vars.key?(n.name)
+        return page_here(n, args) if n.name == :current_page?
+        if n.name == :url_for && args.size == 1 && args[0].is_a?(Prism::KeywordHashNode)
+          o = arguments(args)[1]
+          return page_address(n, o) if (o.keys - %i[only_path host protocol port]).empty?
+        end
       end
       if n.receiver.nil? && view? && !(args.empty? && @fn.vars.key?(n.name))
         case n.name
@@ -214,7 +256,11 @@ module Bor
     end
     # `self` in a helper is the page with its helpers: something to hand on (resolver: self), not a value.
     def on_self_node(n) = @fn.kind == :view && @fn.me.nil? ? V.new("0", [:helpers, @fn.cls]) : super
-    def request_call(me, n, args, used) = n.name == :content_security_policy_nonce && args.empty? ? do_content_security_policy_nonce(n, args) : super
+    def request_call(me, n, args, used)
+      return do_content_security_policy_nonce(n, args) if n.name == :content_security_policy_nonce && args.empty?
+      return route_pattern(n) if n.name == :route_uri_pattern && args.empty?
+      super
+    end
     # The page inside the layout: what the template wrote, which the layout is put around.
     def rendered_page = hold("cx.rt.str(cx.inner)", :safe)
     def view_flow_call(_me, n, args, _used)

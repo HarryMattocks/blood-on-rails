@@ -28,7 +28,7 @@ module Bor
     def sig(name, args, ret) = "fn #{name}(mut cx: Cx#{args}) -> #{ret} needs { #{NEEDS} } fails { rt.Raise } {"
 
     def struct(c)
-      ["@derive(Copy) pub struct R_#{flat(c)} { saved: bool = false, mask: u64 = 0, #{belongs(c).map { |r| "a_#{r.name}: Option<u32> = .None, " }.join}#{cols(c).map { |k| "c_#{k.name}: Option<#{blood(k.type)}> = .None" }.join(", ")} }"]
+      ["@derive(Copy) pub struct R_#{flat(c)} { saved: bool = false, mask: u64 = 0, #{belongs(c).map { |r| "a_#{r.name}: Option<u32> = .None, " }.join}#{cols(c).map { |k| "c_#{k.name}: Option<#{blood(k.type)}> = .None" }.join(", ")}#{remembered(c).map { |k, t| ", i_#{k}: #{blood(opt(t))} = #{zero(opt(t))}" }.join} }"]
     end
     def select(c) = "SELECT #{cols(c).map { |k| "\"#{@app.table(c)}\".\"#{k.name}\"" }.join(", ")} FROM \"#{@app.table(c)}\""
 
@@ -58,7 +58,7 @@ module Bor
       defaults = cols(c).filter_map { |k|
         next "c_#{k.name}: .Some(#{given[k.name]})" if given[k.name]
         next if k.default.nil?
-        v = case k.type when :str then text(k.default) when :bool, :int, :float then k.default.to_s else next end
+        v = case k.type when :str then text(k.default) when :json then text(JSON.generate(k.default)) when :bool, :int, :float then k.default.to_s else next end
         "c_#{k.name}: .Some(#{v})"
       }
       ["fn #{name}(mut cx: Cx) -> u32 {", "#{pool(c)}.push(R_#{flat(c)} { #{defaults.join(", ")} })", "(#{pool(c)}.len() - 1).to_u32()", "}"]

@@ -73,7 +73,7 @@ module Bor
       code = if v.type == :nil then "0 - 1"
              elsif SECONDS.include?(CC[i])
                v = need(v, :to_i)
-               v.type == :span ? "(#{v.code} / 1_000_000)" : v.type == :int ? v.code : nope("#{CC[i]} from #{show(v.type)}", n)
+               v.type == :mspan ? "(#{v.code} * 2_629_746)" : v.type == :span ? "(#{v.code} / 1_000_000)" : v.type == :int ? v.code : nope("#{CC[i]} from #{show(v.type)}", n)
              else "(if #{truth(v)} { 1 } else { 0 })" end
       emit "cx.rt.cc[#{i}] = #{code}"
     end

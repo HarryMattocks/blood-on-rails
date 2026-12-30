@@ -55,6 +55,7 @@ class ReportsController < ApplicationController
     when "away" then redirect_to articles_path and return
     when "bare" then render plain: "bare" and return
     when "json" then render json: { bare: true } and return
+    when "boards" then boards
     when "zone" then zone(params[:z].to_s, Time.at(params[:at].to_i).utc)
     when "written"
       @lines.concat(Article.where("id > :low AND id < :high", low: 1, high: 5).order(Arel.sql("LOWER(title) DESC, id")).map(&:title))
@@ -64,6 +65,27 @@ class ReportsController < ApplicationController
       head :not_found and return
     end
     render plain: @lines.join("\n")
+  end
+
+  # What is in a column that holds JSON.
+  private def boards
+    Board.open_on(Date.new(2026, 12, 31)).order(:id).each do |board|
+      @lines << "#{board.name}: #{board.colour}, #{board.columns.size} columns"
+      board.columns.each_with_index do |column, i|
+        @lines << "#{i + 1}. #{column["title"]} #{column["cards"].to_i} #{column["wide"] ? "wide" : "narrow"} #{column["note"].presence || "no note"} #{column.key?("note")}"
+        @lines << Array(column["tags"]).join("|") if column["tags"]
+      end
+      layout = board.layout
+      next @lines << "nothing drawn" if layout.blank?
+      @lines << layout.keys.join(",") << (layout["pinned"] == true).to_s << (layout["size"] == 4).to_s << layout.fetch("shape", "square") << layout[:paint].inspect
+      @lines << layout["columns"].is_a?(Array).to_s << (layout["score"].is_a?(Integer) ? layout["score"] + 1 : "none").to_s
+      layout["paint"]&.each { |k, v| @lines << "#{k}=#{v}" }
+      @lines << board.opened_on.strftime("%-d %B %Y") << board.opened_on.year.to_s << board.opened_on.next_day.iso8601
+    end
+    boards = Board.order(:id).to_a
+    boards.each_with_index { |b, i| b.seen = "seen #{i}" if i.odd? }
+    2.times { boards.each { |b| @lines << "#{b.initial}#{b.initial} #{b.shade.inspect} #{b.seen.inspect} #{b.reload.seen.inspect}" } }
+    @lines << Board.where(opened_on: nil).count.to_s << Board.where(opened_on: Date.new(2026, 2, 3)).pick(:name).to_s << Board.maximum(:opened_on).to_s
   end
 
   # The same moment in a zone of the reader's own, and what its days and clocks make of it.

@@ -467,3 +467,35 @@ pub fn Rt.fixed(mut r: Rt, f: f64, decimals: i64) -> S needs { crypt.Ssl } fails
         fail r.elsewhere("a number with more decimals than fit") }
     r.str(buf[0..n.to_u64()])
 }
+
+/// `current_page?(address)` of Rails for an address that is a text: both sides without their %XX, the request with
+/// its query only when the address has one, and neither with the slash at its end.
+pub fn Rt.current_page(mut r: Rt, address: S) -> bool {
+    if r.method != "GET" { return false }
+    let a = r.unescape_path(address)
+    let asked = std.bytes.find_byte(r.view(a), 0, a.len(), '?') < a.len()
+    let mine = if asked { r.fullpath() } else { r.str(r.path) }
+    let m = r.unescape_path(mine)
+    // An address with its scheme and host is compared with the request's.
+    let i: u64 = 0
+    while i < a.len() && word_byte(r.text.byte(a.from() + i)) { i += 1 }
+    if i > 0 && i + 2 < a.len() && r.text.byte(a.from() + i) == ':' && r.text.byte(a.from() + i + 1) == '/' && r.text.byte(a.from() + i + 2) == '/' {
+        let at = r.begin()
+        r.text.push_str(r.base)
+        r.add(m)
+        m = r.done(at)
+    }
+    r.same(r.no_end_slash(a), r.no_end_slash(m))
+}
+fn word_byte(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+/// Without the slash before the query, or at the end when there is no query.
+pub fn Rt.no_end_slash(mut r: Rt, s: S) -> S {
+    if s.len() == 0 { return s }
+    let q = std.bytes.find_byte(r.view(s), 0, s.len(), '?')
+    let k = if q < s.len() && q > 0 { q - 1 } else { s.len() - 1 }
+    if r.text.byte(s.from() + k) != '/' { return s }
+    let at = r.begin()
+    r.add(S.at(s.from(), k))
+    r.add(S.at(s.from() + k + 1, s.len() - k - 1))
+    r.done(at)
+}

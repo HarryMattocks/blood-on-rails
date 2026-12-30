@@ -21,7 +21,7 @@ module Bor
     NIL = V.new(".None", :nil)
     CTX = %i[vars me cls mod kind file prefix ret blk def_node]
     # Kinds of value that exist only while compiling.
-    STATIC = %i[options proc regex range names tag format]
+    STATIC = %i[options proc regex range bounds names tag format arel]
 
     def ctx_now = CTX.to_h { [_1, @fn.send(_1)] }
     def with_ctx(c)

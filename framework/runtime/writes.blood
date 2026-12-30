@@ -1,0 +1,166 @@
+/// What the writing side of Active Record needs when the program runs: what a request has built and not saved, the
+/// records whose transaction is still open, changes of many rows at once, and the request's parameters as the app
+/// lets them through.
+namespace rt
+
+/// `built` holds (owner, record) for records made on an association and not saved yet; `tainted` the queries that are
+/// such an association, which the database cannot answer for; `commits` (record, what happened to it) for records
+/// with something to do when their transaction is kept, `ran` how many of them have had their turn.
+pub struct Wr { depth: i64, wrote: u64, ran: u64, built: Vec<(u64, u64)>, tainted: Vec<u32>, commits: Vec<(u64, i64)> }
+
+pub fn Wr.new() -> Wr { Wr { depth: 0, wrote: 0, ran: 0, built: [], tainted: [], commits: [] } }
+pub fn Wr.reset(mut w: Wr) {
+    w.depth = 0
+    w.wrote = 0
+    w.ran = 0
+    w.built.truncate(0)
+    w.tainted.truncate(0)
+    w.commits.truncate(0)
+}
+pub fn Wr.building(w: Wr, owner: u64) -> bool {
+    for i in 0..w.built.len() { if w.built[i].0 == owner { return true } }
+    false
+}
+/// A built record was saved: it is one of the database's now.
+pub fn Wr.built_now(mut w: Wr, record: u64) { if w.built.len() > 0 { w.built.retain { b => b.1 != record } } }
+pub fn Wr.enrolled(w: Wr, record: u64) -> bool {
+    for i in w.ran..w.commits.len() { if w.commits[i].0 == record { return true } }
+    false
+}
+
+/// DELETE or UPDATE of the rows a query finds, by its conditions. `values` are those of `head`; the query's follow.
+pub fn w_change(mut r: Rt, of: u32, head: S, values: [Bind]) -> i64 needs { Sqlite } fails { Raise } {
+    let q = r.rels[of.to_u64()]
+    if q.joins.len() > 0 || q.order.len() > 0 || q.limit >= 0 || q.offset > 0 || q.distinct { fail r.elsewhere("a change of the rows of a query with joins, an order or a limit") }
+    let at = r.begin()
+    r.add(head)
+    if q.cond.len() > 0 { r.text.push_str(" WHERE ")
+        r.add(q.cond) }
+    let st = r.sql(r.done(at))?
+    r.text.truncate(at)
+    let i: i32 = 1
+    for v in values { r.bind(st, i, v)
+        i += 1 }
+    for k in 0..q.count.to_u64() { r.bind(st, i, r.binds[q.from.to_u64() + k])
+        i += 1 }
+    r.run(st)?
+    Sqlite.changes(r.db)
+}
+/// Whether the database refused the last write because the row is there already.
+pub fn w_taken(r: Rt) -> bool { r.err_msg.contains("UNIQUE constraint") || r.err_msg.contains("duplicate key") }
+/// A place inside a transaction to come back to.
+pub fn w_mark(mut r: Rt, depth: i64) needs { Sqlite } fails { Raise } { let s = r.str("SAVEPOINT bor_${depth}")
+    r.exec(s)? }
+pub fn w_back(mut r: Rt, depth: i64) needs { Sqlite } fails { Raise } { let s = r.str("ROLLBACK TO SAVEPOINT bor_${depth}")
+    r.exec(s)? }
+pub fn w_int_text(mut r: Rt, n: i64) -> S { let at = r.begin()
+    r.add_int(n)
+    r.done(at) }
+
+fn w_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+fn w_digits(b: [u8], from: u64) -> u64 { let i = from
+    while i < b.len() && w_digit(b[i]) { i += 1 }
+    i }
+/// What Rails' numericality makes of a text: 0 not a number, 1 a whole number, 2 another number, 3 one the compiler
+/// leaves to Ruby (underscores, hexadecimal, a dot at an end).
+pub fn w_number(r: Rt, s: S) -> i64 {
+    let b = r.view(s)
+    let n = b.len()
+    let i: u64 = 0
+    if n > 0 && (b[0] == '+' || b[0] == '-') { i = 1 }
+    let e = w_digits(b, i)
+    if e > i && e == n { return 1 }
+    let from: u64 = 0
+    let to = n
+    while from < to && (b[from] == ' ' || (b[from] >= 9 && b[from] <= 13)) { from += 1 }
+    while to > from && (b[to - 1] == ' ' || (b[to - 1] >= 9 && b[to - 1] <= 13)) { to -= 1 }
+    if from == to { return 0 }
+    let any = false
+    let odd = false
+    for k in from..to { let c = b[k]
+        if w_digit(c) { any = true }
+        else if !(c == '+' || c == '-' || c == '.' || c == '_' || c == 'x' || c == 'X' || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { odd = true } }
+    if odd || !any { return 0 }
+    i = from
+    if b[i] == '+' || b[i] == '-' { i += 1 }
+    e = w_digits(b, i)
+    if e == i { return 3 }
+    i = e
+    if i < to && b[i] == '.' { e = w_digits(b, i + 1)
+        if e == i + 1 { return 3 }
+        i = e }
+    if i < to && (b[i] == 'e' || b[i] == 'E') { i += 1
+        if i < to && (b[i] == '+' || b[i] == '-') { i += 1 }
+        e = w_digits(b, i)
+        if e == i { return 3 }
+        i = e }
+    if i == to { 2 } else { 3 }
+}
+
+// ---------- parameters ----------
+
+fn w_parts(r: Rt, key: S) -> bool { std.bytes.find_byte(r.view(key), 0, key.len(), '(') < key.len() }
+fn w_let(r: Rt, p: Param, names: [S], kinds: [u8]) -> bool {
+    for i in 0..names.len() { if r.same(p.key, names[i]) {
+        if kinds[i] == 0 && (p.kind == TEXT || p.kind == NULL) { return true }
+        if kinds[i] == 1 && p.kind == LIST { return true }
+        if kinds[i] == 2 && p.kind == HASH { return true } } }
+    false
+}
+/// Whether anything under `of` is let through by these names: one value, a list, or a hash, as each name says.
+pub fn w_any(r: Rt, of: u32, names: [S], kinds: [u8]) -> bool {
+    let c = r.params[of.to_u64()].first
+    while c != 0 { let p = r.params[c.to_u64()]
+        if w_let(r, p, names, kinds) { return true }
+        c = p.next }
+    false
+}
+/// `params.expect(post: [...])`: the hash under the name, with at least one thing in it that is let through.
+pub fn w_expect(mut r: Rt, of: u32, key: S, names: [S], kinds: [u8]) -> u32 fails { Raise } {
+    let n = r.param(of, key)
+    if n == 0 || r.params[n.to_u64()].kind != HASH { fail r.missing(key) }
+    let c = r.params[n.to_u64()].first
+    while c != 0 { let p = r.params[c.to_u64()]
+        if w_parts(r, p.key) { fail r.elsewhere("a value sent in several parts") }
+        c = p.next }
+    if !w_any(r, n, names, kinds) { fail r.missing(key) }
+    n
+}
+/// `params[:name]`: text, or nothing. A hash or a list is neither, and Rails' to read.
+pub fn w_plain(mut r: Rt, of: u32, key: S) -> Option<S> fails { Raise } {
+    let n = r.param(of, key)
+    if n == 0 { return .None }
+    let p = r.params[n.to_u64()]
+    if p.kind == TEXT { return .Some(p.val) }
+    if p.kind == NULL { return .None }
+    fail r.elsewhere("a parameter that holds more than one value, read as one")
+}
+/// `params.fetch(:name, {})`: the hash under the name, or node 0, which holds nothing.
+pub fn w_fetch(mut r: Rt, of: u32, key: S) -> u32 fails { Raise } {
+    let n = r.param(of, key)
+    if n == 0 { return 0 }
+    if r.params[n.to_u64()].kind == HASH { return n }
+    fail r.elsewhere("a parameter that is no hash where one is expected")
+}
+/// `params.dig(:a, :b)`
+pub fn w_dig(mut r: Rt, of: u32, keys: [S]) -> Option<S> fails { Raise } {
+    let n = of
+    for k in keys {
+        if r.params[n.to_u64()].kind != HASH { fail r.elsewhere("params.dig through something that is no hash") }
+        n = r.param(n, k)
+        if n == 0 { return .None }
+    }
+    let p = r.params[n.to_u64()]
+    if p.kind == TEXT { return .Some(p.val) }
+    if p.kind == NULL { return .None }
+    fail r.elsewhere("a parameter that holds more than one value, read as one")
+}
+/// One value that was let through by its name: text, or nothing.
+pub fn w_scalar(r: Rt, of: u32, key: S) -> Option<S> {
+    let n = r.param(of, key)
+    if n != 0 && r.params[n.to_u64()].kind == TEXT { .Some(r.params[n.to_u64()].val) } else { .None }
+}
+pub fn w_sent(r: Rt, of: u32, key: S) -> bool {
+    let n = r.param(of, key)
+    n != 0 && (r.params[n.to_u64()].kind == TEXT || r.params[n.to_u64()].kind == NULL)
+}

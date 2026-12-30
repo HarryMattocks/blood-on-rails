@@ -4,13 +4,26 @@ module Bor
     module Calendar
       def int_call(me, n, args, used)
         k = { year: 12, years: 12, month: 1, months: 1 }[n.name] or return super
-        V.new("(#{me.code} * #{(k == 12 ? 31_556_952 : 2_629_746) * 1_000_000})", :span, [:months, "(#{me.code} * #{k})"])
+        V.new("(#{me.code} * #{k})", :mspan)
       end
-      def months(v) = v.type == :span && v.lit.is_a?(Array) && v.lit[0] == :months ? v.lit[1] : nil
-      def span_call(me, n, args, used)
-        if (m = months(me))
-          return V.new("rt.months_on(cx.rt.now, #{n.name == :ago ? "0 - #{m}" : m})", :time) if %i[ago from_now].include?(n.name) && args.empty?
+      def months(v) = v.type == :mspan ? v.code : nil
+      # A number of months, which is no fixed length: a month from now is the same day of the next one.
+      def mspan_call(me, n, args, used)
+        case n.name
+        when :ago, :from_now, :since, :until
+          at = args.empty? ? "cx.rt.now" : need(expr(args[0]), n.name).then { |v| v.type == :time ? v.code : nope("#{n.name} from #{show(v.type)}", n) }
+          V.new("rt.months_on(#{at}, #{%i[ago until].include?(n.name) ? "0 - #{me.code}" : me.code})", :time)
+        when :to_i, :in_seconds then V.new("(#{me.code} * 2_629_746)", :int)
         end
+      end
+      def from_ruby(x)
+        return super unless x.is_a?(ActiveSupport::Duration) && (x.parts.keys & %i[months years]).any?
+        return nil unless (x.parts.keys - %i[months years]).empty? && x.parts.values.all?(Integer)
+        V.new((x.parts.fetch(:months, 0) + x.parts.fetch(:years, 0) * 12).to_s, :mspan, x)
+      end
+      def blood(t) = t == :mspan ? "i64" : super
+      def show(t) = { mspan: "a number of months", span: "a length of time" }[t] || super
+      def span_call(me, n, args, used)
         case n.name
         when :to_i, :in_seconds then V.new("(#{me.code} / 1_000_000)", :int)
         else super end

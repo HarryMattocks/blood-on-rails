@@ -13,6 +13,8 @@ require_relative "middleware"
 require_relative "relations"
 require_relative "settings"
 require_relative "timezones"
+require_relative "json"
+require_relative "records"
 
 module Bor
   # Writes the Blood package for an app.

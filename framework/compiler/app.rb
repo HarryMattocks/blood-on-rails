@@ -97,13 +97,28 @@ module Bor
       return true if file.nil? || line.to_i.zero? || !File.exist?(file)
       nodes(file)
       @consts ||= {}
-      @consts[file] ||= (l = []; w = ->(n) { l << n if n.is_a?(Prism::ConstantWriteNode); n.compact_child_nodes.each(&w) }; w[Prism.parse_file(file).value]; l)
-      node = @consts[file].find { _1.location.start_line == line && _1.name.to_s == name.to_s } or return true
+      @consts[file] ||= (l = []; w = ->(n) { l << n if n.is_a?(Prism::ConstantWriteNode) || (n.is_a?(Prism::CallNode) && n.name == :const_set && n.arguments&.arguments&.size == 2); n.compact_child_nodes.each(&w) }; w[Prism.parse_file(file).value]; l)
+      node = @consts[file].find { |x| x.location.start_line == line && (x.is_a?(Prism::CallNode) ? x.arguments.arguments[0].then { _1.is_a?(Prism::SymbolNode) && _1.unescaped == name.to_s } : x.name.to_s == name.to_s) } or return true
+      node = Prism::CallNode === node ? Struct.new(:value).new(node.arguments.arguments[1]) : node
       return true if OUTSIDE.match?(node.value.slice)
       used = []
       w = ->(n) { used << n.name if n.is_a?(Prism::ConstantReadNode); n.compact_child_nodes.each(&w) }
       w[node.value]
       used.any? { |u| c = const(u.to_s, from); !c.is_a?(Module) && !c.nil? && varies?(u, from, seen) }
+    end
+    # The module or class whose names code at this place sees first.
+    def module_at((file, line))
+      return unless file && File.file?(file)
+      found = nil
+      walk = lambda do |n, outer|
+        if (n.is_a?(Prism::ClassNode) || n.is_a?(Prism::ModuleNode)) && n.location.start_line <= line && n.location.end_line >= line
+          m = const([outer, n.constant_path.slice].compact.join("::"), nil) || const(n.constant_path.slice, nil)
+          (found = m; outer = m.name) if m.is_a?(Module)
+        end
+        n.compact_child_nodes.each { walk[_1, outer] }
+      end
+      walk[tree(file), nil]
+      found
     end
     def model?(c) = c.is_a?(Class) && c < ActiveRecord::Base && !c.abstract_class?
     def model(name) = Object.const_get(name)
@@ -216,7 +231,7 @@ module Bor
     class Table
       attr_reader :columns
       def initialize = @columns = []
-      TYPES = { string: :str, text: :str, integer: :int, bigint: :int, boolean: :bool, float: :float, datetime: :time, decimal: :decimal, date: :date, uuid: :str }
+      TYPES = { string: :str, text: :str, integer: :int, bigint: :int, boolean: :bool, float: :float, datetime: :time, decimal: :decimal, date: :date, uuid: :str, json: :json, jsonb: :json }
       # A type that is not known only matters when its column is used.
       def method_missing(type, *names, null: true, default: nil, array: false, **)
         return if %i[index check_constraint virtual].include?(type)

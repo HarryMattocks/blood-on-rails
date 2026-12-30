@@ -21,7 +21,7 @@ module Bor
     # ---------- one of several types ----------
 
     UNITABLE = %i[int float bool str sym time date nil safe uri span mspan ztime zone json jsonx]
-    def unitable?(t) = UNITABLE.include?(t) || (t.is_a?(Array) && %i[arr inst obj hash tup enum].include?(t[0]))
+    def unitable?(t) = UNITABLE.include?(t) || (t.is_a?(Array) && %i[arr inst obj hash tup enum rel].include?(t[0]))
     def kinds_of(t) = any?(t) ? t[1] : opt?(t) ? [*kinds_of(t[1]), :nil] : [t]
     def union(a, b)
       ms = (kinds_of(a) + kinds_of(b)).uniq
@@ -697,6 +697,8 @@ module Bor
       when :fetch
         k = held(settle(expr(args[0])))
         at = hash_at(me, k)
+        # Nothing is known to be in it yet: only what is given instead counts.
+        return blk ? real(call_block(blk, [k])) : real(expr(args[1])) if void?(vt) && (blk || args.size == 2)
         if blk || args.size == 2
           code, d = lines { @fn.depth += 1; x = blk ? call_block(blk, [k]) : expr(args[1]); @fn.depth -= 1; real(x) }
           t = join(vt, d.type)
@@ -867,8 +869,14 @@ module Bor
     # ---------- going through lists and hashes ----------
 
     # Runs the block for each element inside a loop: an element of a list, or the key and value of a hash.
+    UNROLLED = %i[each each_with_index map collect flat_map filter_map]
+    def written_out(me)
+      vs = me.type == :options && me.lit.is_a?(Hash) ? me.lit.map { |k, v| maybe(v) ? (return nil) : list_of([from_ruby(k) || (return nil), v]) } : me.parts && me.parts[0] == :list ? me.parts[1] : nil
+      vs && vs.size.between?(1, 16) && vs.all? { known?(_1) } ? vs : nil
+    end
+    def known?(v) = v.parts && v.parts[0] == :list ? v.parts[1].all? { known?(_1) } : !v.lit.nil? || v.type == :nil
     def walk(me, unroll: false)
-      if unroll && me.parts && me.parts[0] == :list && me.parts[1].size <= 64 && me.parts[1].any? { unkept?(_1) }
+      if unroll && me.parts && me.parts[0] == :list && me.parts[1].size <= 64 && (me.parts[1].any? { unkept?(_1) } || @unrolled&.[](me) == :each)
         return me.parts[1].each_with_index { |x, i| yield x, from_ruby(i) }
       end
       me = real(me)
@@ -965,6 +973,27 @@ module Bor
     def list_call(me, n, args, used)
       blk = n.block ? blk_of(n.block) : nil
       name = n.name
+      # A short list or hash written in the source, gone through by a block that does not compile for a thing known
+      # only when the page runs: the block is compiled once for each thing, which is then known.
+      if blk && UNROLLED.include?(name) && !(@unrolled ||= {}.compare_by_identity)[me] && (vs = written_out(me))
+        size, depth, vars = @fn.lines.size, @fn.depth, @fn.vars.dup
+        begin
+          @unrolled[me] = :tried
+          return list_call(me, n, args, used)
+        rescue Blocked, Refused, StaticReturn
+          raise
+        rescue Unsupported
+          raise if @fn.lines.size < size
+          @fn.lines.slice!(size..)
+          @fn.depth, @fn.vars = depth, vars
+          one = V.new(nil, [:arr, :mixed], nil, [:list, vs])
+          @unrolled[one] = :each
+          got = list_call(one, n, args, used)
+          return %i[each each_with_index].include?(name) ? me : got
+        ensure
+          @unrolled.delete(me)
+        end
+      end
       me = real(me) if me.type == :options
       arg = ->(i = 0) { settle(expr(args[i])) }
       int = ->(i = 0) { v = need(arg.(i), name); v.type == :int ? v : nope("#{name}(#{show(v.type)})", n) }

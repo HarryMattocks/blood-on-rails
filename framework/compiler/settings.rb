@@ -3,15 +3,15 @@ module Bor
   # app's configuration, and works on plain values. Anything not known to be so counts as not so.
   class Steady
     # Asked for when the app has started: its own additions count.
-    def plain = @@plain ||= [String, Symbol, Integer, Float, Array, Hash, NilClass, TrueClass, FalseClass, Regexp, MatchData, Range, Enumerable, Comparable, Proc, URI::HTTP, URI::Generic, Set, Pathname, ActiveSupport::Duration, StandardError].flat_map(&:instance_methods).to_h { [_1, true] }
+    def plain = @@plain ||= [String, Symbol, Integer, Float, Array, Hash, NilClass, TrueClass, FalseClass, Regexp, MatchData, Range, Enumerable, Comparable, Proc, URI::HTTP, URI::Generic, Set, Pathname, ActiveSupport::Duration, StandardError, *(defined?(Arel) ? [Arel::Attributes::Attribute, Arel::Nodes::Case, Arel::Nodes::Ordering] : [])].flat_map(&:instance_methods).to_h { [_1, true] }
     # The clock, chance, and ways round a name.
     NEVER = %i[sample shuffle shuffle! object_id hash send public_send __send__ method instance_variable_get instance_variable_set instance_eval instance_exec define_singleton_method singleton_method extend
                ago from_now since until before after to_time to_date to_datetime in_time_zone find_each load read write open realpath exist? file? directory? glob children entries mtime delete unlink mkpath rmtree
                read_attribute binread readlines each_line_of_file size? stat].to_h { [_1, true] }
     CHANGE = %i[<< push append prepend unshift insert concat pop shift clear replace store []= update delete_if keep_if merge!].to_h { [_1, true] }
     KERNEL = %i[Integer Float String Array Hash URI Rational Complex format sprintf lambda proc raise block_given? loop then tap freeze catch throw binding_of_nothing]
-    TOOLS = { "URI" => %i[parse join split encode_www_form encode_www_form_component encode_uri_component decode_www_form_component], "JSON" => %i[parse generate dump], "Regexp" => %i[new escape union quote], "Set" => %i[new []],
-              "Date" => %i[new civil], "Hash" => %i[new []], "Array" => %i[new], "String" => %i[new], "Base64" => %i[encode64 strict_encode64 urlsafe_encode64 decode64 strict_decode64], 
+    TOOLS = { "URI" => %i[parse join split encode_www_form encode_www_form_component encode_uri_component decode_www_form_component], "JSON" => %i[parse generate dump], "YAML" => %i[load_file safe_load_file load safe_load], "Psych" => %i[load_file safe_load_file load safe_load], "Regexp" => %i[new escape union quote], "Set" => %i[new []],
+              "Date" => %i[new civil], "Arel::Nodes::Case" => %i[new], "Arel::Nodes::Grouping" => %i[new], "Arel" => %i[sql star], "Hash" => %i[new []], "Array" => %i[new], "String" => %i[new], "Base64" => %i[encode64 strict_encode64 urlsafe_encode64 decode64 strict_decode64], 
               "I18n" => %i[t translate exists? locale default_locale available_locales], "ActionDispatch::Response" => %i[rack_status_code], "Rack::Utils" => %i[status_code escape parse_query build_query escape_html],
               "Digest::SHA256" => %i[hexdigest], "Digest::MD5" => %i[hexdigest], "ERB::Util" => %i[html_escape url_encode], "IPAddr" => %i[new] }
     attr_reader :outside
@@ -64,6 +64,7 @@ module Bor
       if r.nil? || r.is_a?(Prism::SelfNode)
         return rest[] if KERNEL.include?(n.name) && (mod.method(n.name).owner == Kernel rescue false)
         if (o = @app.find_def(mod, n.name, singleton: true)) then return why(o, mod) || rest[] end
+        return rest[] if n.name == :new && mod.is_a?(Class) && (mod < Data || mod < Struct) && !@app.find_def(mod, :initialize)
         return "`#{n.name}`" unless KERNEL.include?(n.name)
         return rest[]
       end
@@ -76,6 +77,7 @@ module Bor
         end
         if k.is_a?(Module)
           if k == Rails then return rails(n) || rest[] end
+          @outside = true if %w[YAML Psych].include?(k.name)
           return rest[] if TOOLS[k.name]&.include?(n.name) || %i[=== name to_s == !=].include?(n.name)
           return rest[] if n.name == :new && k.is_a?(Class) && defined?(Data) && (k < Data || k < Struct)
           o = @app.find_def(k, n.name, singleton: true) or return "#{name}.#{n.name}"
@@ -177,6 +179,15 @@ module Bor
       setting(k, n, args) || (args.empty? && n.block.nil? && k.name && config_object(k, n)) || super
     end
     def rails_app_call(me, n, args, used) = n.name == :secret_key_base && args.empty? ? fact(["secret_base"], "the app's secret", n) : super
+    # self::LIMIT: the constant of whoever self is.
+    def on_constant_path_node(n)
+      return super unless n.parent.is_a?(Prism::SelfNode)
+      k = @fn.me && @fn.me.type.is_a?(Array) && %i[rel class].include?(@fn.me.type[0]) ? (@fn.me.type[0] == :rel ? @app.model(@fn.me.type[1]) : @fn.me.type[1]) : @fn.mod
+      nope("the constant #{n.slice}", n) unless k.is_a?(Module) && k.const_defined?(n.name)
+      # The same place, by its full name.
+      name = "#{k.name}::#{n.name}"
+      constant(k.const_get(n.name), Prism.parse(name).value.statements.body[0])
+    end
     # Rails.cache.fetch(key) { value }: a cache may be empty at any time, and then the block says what the value is.
     # What only the cache knows (read, exist?, increment) is asked of Rails.
     def rails_cache_call(_me, n, args, _used)
@@ -216,6 +227,7 @@ module Bor
       vals = written(args) or return
       ok, outside = @app.steady(mod, n.name)
       return unless ok
+      return from_ruby(mod.send(n.name, *vals)) if !outside && defined?(Arel) && vals.any? { _1.is_a?(Arel::Attributes::Attribute) || _1.is_a?(Arel::Nodes::Node) }
       ask = ["call", mod.name, n.name.to_s, vals.map { Facts::Asks.pack(_1) }]
       v = begin Facts::Asks.run(@app, ask) rescue return end
       return from_ruby(v) unless outside
@@ -252,6 +264,11 @@ module Bor
         v = @fn.vars[a.name] or return
         return [nil] if v.type == :nil
         [v.lit] if !opt?(v.type) && [Symbol, Integer, String, TrueClass, FalseClass].any? { v.lit.is_a?(_1) } && !v.parts
+      when Prism::CallNode
+        # arel_table[:gender]
+        return unless a.slice.match?(/\A[\w:.]*arel_table\[/)
+        v = expr(a)
+        [v.lit] if v.type == :arel
       end
     end
     # A value read at the start. One of no simple kind has to be as it was at the build.
@@ -317,8 +334,8 @@ module Bor
 
     # class_attribute: its reader on the class and on what is made of it.
     def class_attr(n, args)
-      return unless args.empty? && n.receiver.nil? && %i[controller view].include?(@fn.kind)
-      c = Object.const_get(@fn.cls)
+      return unless args.empty? && n.receiver.nil? && %i[controller view model relation].include?(@fn.kind)
+      c = %i[model relation].include?(@fn.kind) ? @fn.me && @fn.me.type.is_a?(Array) && @app.model(@fn.me.type[1]) : Object.const_get(@fn.cls)
       return unless c.is_a?(Class) && c.respond_to?(n.name) && c.method_defined?(n.name) | c.private_method_defined?(n.name)
       return if view? && !c._helper_methods.include?(n.name)
       return unless @app.class_attribute?(c.method(n.name).source_location, n.name)
@@ -328,9 +345,43 @@ module Bor
       r
     end
 
+    # Current.settings ||= {}: a hash that is kept for the request and filled as it goes. What is put into it, under this
+    # name or another, says what it holds.
+    def current_get(k, a, n) = rooted(super, k, a)
+    def rooted(v, k, a) = v.type == :nil ? v : V.new(v.code, v.type, v.lit, v.parts, [:ivar, k.name, a])
+    def current_set(k, a, v, n) = super(k, a, v.type == :options ? real(v) : v, n)
+    def on_call_or_write_node(n)
+      r = super
+      k = (n.receiver.is_a?(Prism::ConstantReadNode) || n.receiver.is_a?(Prism::ConstantPathNode)) && @app.const(n.receiver.slice.delete_prefix("::"), @fn.mod)
+      k.is_a?(Class) && k < ActiveSupport::CurrentAttributes ? rooted(r, k, n.read_name) : r
+    end
+    def typed_call(me, n, args, used)
+      if n.name == :intersect? && args.size == 1 && (arr?(bare(me.type)) || tup?(bare(me.type)))
+        me = need(me, :intersect?)
+        both = typed_call(me, Hashes::Rewritten.new(n, args, nil, :&), args, true) || nope("intersect? on #{show(me.type)}", n)
+        none = typed_call(both, Hashes::Rewritten.new(n, [], nil, :empty?), [], true)
+        return V.new("!(#{none.code})", :bool)
+      end
+      if me.root && hash?(me.type) && %i[[]= store].include?(n.name) && args.size == 2
+        _, (a, b) = lines { [settle(expr(args[0])), real(expr(args[1]))] }
+        was = @types[me.root]
+        learn(me.root, [:hash, a.type, b.type]) unless [a.type, bare(b.type)].include?(:never)
+        return b if @types[me.root] != was
+      end
+      super
+    end
+
     # A parameter that is given another value outright, not in a branch or a loop, is a new variable from there on: it may
     # be of another kind, and what the method was called with stays known up to there.
     def on_local_variable_write_node(n)
+      x = n.value
+      x = x.body.body[0] while x.is_a?(Prism::ParenthesesNode) && x.body.is_a?(Prism::StatementsNode) && x.body.body.size == 1
+      if x.is_a?(Prism::CallOrWriteNode) && @fn.kind != :middleware
+        x = expr(x)
+        r = super(Write.new(n.name, given(x, n), n.location))
+        @fn.vars[n.name].root = x.root if x.root
+        return r
+      end
       v = @fn.vars[n.name]
       return super if @fn.kind == :middleware || v.nil? || v.parts || v.code != "v_#{n.name}" || @fn.hoisted.key?(n.name) || !once_given?(n)
       own = :"#{n.name}_#{n.location.start_offset}__"
@@ -347,15 +398,11 @@ module Bor
       names.include?(n.name) && !given_deep(d).include?(n.name)
     end
 
-    # A month is no fixed length: one kept as a value would lose what it is.
-    def coerce(v, t, node = nil)
-      if v.type == :span && ((v.lit.is_a?(Array) && v.lit[0] == :months) || (v.lit.is_a?(ActiveSupport::Duration) && (v.lit.parts.keys & %i[months years]).any?)) then nope("a number of months kept as a value", node) end
-      super
-    end
-
     # "#{e.class}: #{e.message}"
     def to_text(p, *more)
       p = caught_class_call(p, Prism.parse("x.name").value.statements.body[0], [], true) if p.type == :caught_class
+      p = settle(date_call(p, Prism.parse("x.to_s").value.statements.body[0], [], true)) if p.type == :date
+      p = settle(ztime_call(p, Prism.parse("x.to_s").value.statements.body[0], [], true)) if p.type == :ztime
       p = caught_call(p, Prism.parse("x.message").value.statements.body[0], [], true) if p.type == :caught
       super
     end
@@ -428,6 +475,24 @@ module Bor
       else nope("this default_url_options", n) end
     end
 
+    # polymorphic_path(record): the address of the route named after its class.
+    def do_polymorphic_path(n, args) = polymorphic(n, args, false)
+    def do_polymorphic_url(n, args) = polymorphic(n, args, true)
+    def polymorphic(n, args, full)
+      vals, opts = arguments(args)
+      v = settle(vals[0])
+      nope("polymorphic_path of #{show(v.type)}", n) unless vals.size == 1
+      v = need(v, :to_model)
+      return fan(v) { |x| x.type == :nil ? nope("polymorphic_path of nil", n) : polymorphic_to(x, opts, full, n) } if any?(v.type)
+      polymorphic_to(v, opts, full, n)
+    end
+    def polymorphic_to(v, opts, full, n)
+      nope("polymorphic_path of #{show(v.type)}", n) unless v.type.is_a?(Array) && v.type[0] == :obj && (opts.keys & %i[action routing_type]).empty?
+      key = @app.model(v.type[1]).model_name.singular_route_key
+      r = route_named(key) or nope("no route for a #{v.type[1]}", n)
+      settle(link_for(r, [v], opts, full:))
+    end
+
     # The engine's or the app's own addresses by name: main_app.root_path.
     def do_main_app(_n, args) = args.empty? ? V.new("0", :main_app) : nil
     def main_app_call(_me, n, args, _used) = route_call(n.name.to_s, args)
@@ -463,7 +528,7 @@ module Bor
 
     # request.query_parameters: what is asked of it by names written in the code.
     def query_params_call(_me, n, args, _used)
-      names = args.map { |a| (expr(a).lit || nope("a query parameter whose name is worked out", n)).to_s }
+      names = arguments(args)[0].map { |a| (a.lit || nope("a query parameter whose name is worked out", n)).to_s }
       case n.name
       when :[] then hold("cx.rt.query_text(#{q(names[0])})?", [:opt, :str])
       when :key?, :has_key?, :include? then V.new("(cx.rt.query_text(#{q(names[0])})? is .Some(_))", :bool)

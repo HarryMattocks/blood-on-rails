@@ -38,6 +38,15 @@ module Bor
         nope("Time.zone, which is #{Rails.application.config.time_zone}", n) unless Rails.application.config.time_zone == "UTC"
         return V.new("cx.rt.zone_utc(#{zone_table})", :zone, :utc)
       end
+      if k == Date && %i[yesterday tomorrow].include?(n.name) && args.empty?
+        return V.new("(rt.floor_div(cx.rt.now, 86_400_000_000) #{n.name == :yesterday ? "-" : "+"} 1)", :date)
+      end
+      # A date read from a text. Written plainly, year, month and day; Rails knows the other ways.
+      if k == Date && %i[iso8601 parse].include?(n.name) && args.size == 1
+        s = need(settle(expr(args[0])), n.name)
+        nope("Date.#{n.name} of #{show(s.type)}", n) unless %i[str safe].include?(s.type)
+        return hold("cx.rt.read_date(#{s.code})?", :date)
+      end
       # Ruby's own clock runs in the machine's zone: it may only be asked for the moment.
       if k == Time && n.name == :at && args.size == 1
         s = need(expr(args[0]), :at)
@@ -167,6 +176,7 @@ module Bor
       # Rails' own zone, UTC: its times are plain ones.
       if me.lit == :utc
         r = zone_call(V.new(me.code, :zone), n, args, used)
+        return hold("(match #{r.code} { .Some(x) => Option<i64>.Some(x.t), .None => .None })", [:opt, :time]) if r&.type == [:opt, :ztime]
         return r&.type == :ztime ? moment(held(r)) : r
       end
       me = held(me)
@@ -183,6 +193,15 @@ module Bor
         emit "let #{c} = rt.civil(#{day.code} * 86_400_000_000)"
         emit "if #{c}.m != #{mo || "1i64"} || #{c}.d != #{d || "1i64"} || #{h || "0i64"} < 0 || #{h || "0i64"} > 23 || #{mi || "0i64"} < 0 || #{mi || "0i64"} > 59 || #{s || "0i64"} < 0 || #{s || "0i64"} > 59 { fail cx.rt.elsewhere(\"a time there is not\") }"
         from_wall("(#{day.code} * 86_400 + (#{h || "0i64"}) * 3600 + (#{mi || "0i64"}) * 60 + (#{s || "0i64"})) * 1_000_000", me.code)
+      when :parse
+        return nil unless args.size == 1
+        s = need(settle(expr(args[0])), :parse)
+        nope("parse of #{show(s.type)}", n) unless %i[str safe].include?(s.type)
+        w = held(hold("cx.rt.read_wall(#{s.code})?", [:opt, :time]))
+        r = tmp
+        emit "let #{r}: Option<rt.Zt> = .None"
+        emit "if #{w.code} is .Some(x) { #{r} = .Some(cx.rt.zone_local(x, #{me.code})?) }"
+        V.new(r, [:opt, :ztime])
       when :at then t = need(expr(args[0]), :at); in_zone(t.type == :ztime ? moment(t) : t.type == :time ? t : t.type == :int ? V.new("(#{t.code} * 1_000_000)", :time) : nope("at(#{show(t.type)})", n), me) if args.size == 1
       when :==, :eql? then o = settle(expr(args[0])); o.type == :zone ? V.new("cx.rt.same(cx.rt.zone_name(#{me.code}), cx.rt.zone_name(#{o.code}))", :bool) : nil
       end
@@ -193,7 +212,7 @@ module Bor
       return super unless [a, b].any? { |v| bare(v.type) == :ztime }
       a, b = settle(a), settle(b)
       return super if %i[== !=].include?(op) && (a.type == :nil || b.type == :nil)
-      if b.type == :span
+      if %i[span mspan].include?(b.type)
         a = held(need(a, op))
         if (m = months(b)) then return from_wall("rt.months_on(#{wall(a).code}, #{op == :- ? "0 - #{m}" : m})", "#{a.code}.z") end
         parts = b.lit.is_a?(ActiveSupport::Duration) ? b.lit.parts.keys : b.lit.is_a?(Array) && b.lit[0] == :unit ? [b.lit[1]] : nope("a time in a zone and a length of time that is worked out", n)
@@ -206,6 +225,7 @@ module Bor
       super(a, op, b, n)
     end
     def equal(a, b, no) = [a, b].any? { _1.type == :ztime } ? super(*[a, b].map { |v| v.type == :ztime ? moment(held(v)) : v }, no) : super
+    def compare(a, b, n) = a.type == :ztime ? compare(moment(held(a)), moment(held(b)), n) : super
     def bind(v) = v.type == :ztime ? super(moment(held(v))) : super
     def for_column(c, k, v, node)
       v = settle(v)

@@ -303,8 +303,12 @@ module Bor
         # after callback runs, and every around goes on behind its yield.
         halted = list.any? { _1[0] == :around } ? tmp : nil
         emit "let #{halted} = false" if halted
-        inside = nil
-        chain = ->(i) do
+        inside = links = nil
+        # A callback that stands around the rest runs it from inside a method of its own: names mean here what they mean in
+        # the controller, not there.
+        here = { vars: {}, me: @fn.me, cls:, mod: k, kind: :controller, file: @fn.file }
+        chain = ->(i) { with_ctx(here.merge(vars: {})) { links.(i) } }
+        links = ->(i) do
           if i == list.size
             call_def(d, nil, [], d.node, kind: :controller, mod: d.owner) if d
             shown = @app.view_names("#{k.controller_path}/#{r.action}").any?
@@ -337,7 +341,7 @@ module Bor
             next chain.(i + 1) if file.include?("/importmap-rails-") || file.end_with?("request_forgery_protection.rb")
             raise Unsupported.new("rate_limit", cls) if file.end_with?("metal/rate_limiting.rb")
             node, at = @app.lambda_node(filter)
-            run = -> { was, @fn.file = @fn.file, at; scope(closed_over(filter, node)) { body(node.body) }; @fn.file = was }
+            run = -> { with_ctx({ file: at, mod: @app.module_at(filter.source_location) || k }) { scope(closed_over(filter, node)) { body(node.body) } } }
           else raise Unsupported.new("the #{kind} callback #{filter.class}", cls) end
           test = conds.map { |c, want| x = condition(c, k); want ? x : "!(#{x})" }
           case kind
@@ -487,7 +491,7 @@ module Bor
       nope("a cookie with #{(o.keys - %i[value expires httponly same_site secure path]).join(", ")}", n) if (o.keys - %i[value expires httponly same_site secure path]).any? || !root_path?(o[:path])
       x = need(settle(o[:value]), :value)
       till = o[:expires] && settle(o[:expires])
-      at = if till then till.type == :span ? "Option.Some(cx.rt.now + #{till.code})" : till.type == :time ? "Option.Some(#{till.code})" : nope("this expires:", n)
+      at = if till then till.type == :span ? "Option.Some(cx.rt.now + #{till.code})" : till.type == :mspan ? "Option.Some(rt.months_on(cx.rt.now, #{till.code}))" : till.type == :time ? "Option.Some(#{till.code})" : nope("this expires:", n)
            elsif kind.include?("p") then "Option.Some(rt.years_on(cx.rt.now, 20))" else "Option<i64>.None" end
       at = hold(at, [:opt, :time]).code
       if kind.include?("s")

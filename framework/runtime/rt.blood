@@ -1329,3 +1329,241 @@ pub fn Rt.zone_local(mut r: Rt, wall: i64, z: u32) -> Zt fails { Raise } {
     }
     fail r.elsewhere("a local time that is not to be found")
 }
+
+// ---------- JSON columns ----------
+// A value is the piece of text that says it. `at` and `end` are places in the request's text.
+
+fn Rt.js_space(r: Rt, at: u64, end: u64) -> u64 { let i = at
+    while i < end && (r.text.byte(i) == ' ' || r.text.byte(i) == '\n' || r.text.byte(i) == '\t' || r.text.byte(i) == '\r') { i += 1 }
+    i }
+/// Where the value that begins here ends.
+fn Rt.js_end(r: Rt, at: u64, end: u64) -> u64 {
+    let i = at
+    if i >= end { return end }
+    let c = r.text.byte(i)
+    if c == '"' {
+        i += 1
+        while i < end && r.text.byte(i) != '"' { i += if r.text.byte(i) == '\\' { 2 } else { 1 } }
+        return i + 1
+    }
+    if c == '{' || c == '[' {
+        let depth: i64 = 0
+        while i < end {
+            let d = r.text.byte(i)
+            if d == '"' { i = r.js_end(i, end)
+                continue }
+            if d == '{' || d == '[' { depth += 1 }
+            if d == '}' || d == ']' { depth -= 1
+                if depth == 0 { return i + 1 } }
+            i += 1
+        }
+        return end
+    }
+    while i < end && r.text.byte(i) != ',' && r.text.byte(i) != '}' && r.text.byte(i) != ']' && r.text.byte(i) != ' ' && r.text.byte(i) != ':' && r.text.byte(i) != '\n' { i += 1 }
+    i
+}
+/// The text of a JSON string, without its marks.
+fn Rt.js_plain(mut r: Rt, s: S) -> S fails { Raise } {
+    let from = s.from() + 1
+    let to = s.from() + s.len() - 1
+    let odd = false
+    for i in from..to { if r.text.byte(i) == '\\' { odd = true } }
+    if !odd { return S.at(from, to - from) }
+    let at = r.begin()
+    let i = from
+    while i < to {
+        let c = r.text.byte(i)
+        if c != '\\' { r.text.push_byte(c)
+            i += 1
+            continue }
+        let d = r.text.byte(i + 1)
+        if d == 'u' { fail r.elsewhere("a letter written as a number in JSON") }
+        r.text.push_byte(match d { 'n' => 10, 't' => 9, 'r' => 13, 'b' => 8, 'f' => 12, _ => d })
+        i += 2
+    }
+    r.done(at)
+}
+fn Rt.js_null(r: Rt, s: S) -> bool { s.len() == 4 && r.text.byte(s.from()) == 'n' }
+/// The places of a hash's keys and values, or a list's values.
+fn Rt.js_parts(r: Rt, s: S) -> Vec<(S, S)> {
+    let out: Vec<(S, S)> = []
+    let end = s.from() + s.len() - 1
+    let hash = r.text.byte(s.from()) == '{'
+    let i = r.js_space(s.from() + 1, end)
+    while i < end {
+        let k = S { v: 0 }
+        if hash {
+            let e = r.js_end(i, end)
+            k = S.at(i, e - i)
+            i = r.js_space(r.js_space(e, end) + 1, end)
+        }
+        let e = r.js_end(i, end)
+        out.push((k, S.at(i, e - i)))
+        i = r.js_space(e, end)
+        if i < end && r.text.byte(i) == ',' { i = r.js_space(i + 1, end) }
+    }
+    out
+}
+pub fn Rt.json_starts(r: Rt, s: S, c: u8) -> bool { s.len() > 0 && r.text.byte(s.from()) == c }
+pub fn Rt.json_number(r: Rt, s: S, kind: i64) -> bool {
+    if s.len() == 0 { return false }
+    let c = r.text.byte(s.from())
+    if !(c == '-' || (c >= '0' && c <= '9')) { return false }
+    let whole = true
+    for i in 0..s.len() { let d = r.text.byte(s.from() + i)
+        if d == '.' || d == 'e' || d == 'E' { whole = false } }
+    kind == 0 || (kind == 1) == whole
+}
+pub fn Rt.json_only(mut r: Rt, s: S, c: u8) -> S fails { Raise } {
+    if !r.json_starts(s, c) { fail r.elsewhere("a JSON value of another kind than the code expects") }
+    s
+}
+pub fn Rt.json_get(mut r: Rt, s: S, key: S) -> Option<S> fails { Raise } {
+    let _ = r.json_only(s, '{')?
+    let found: Option<S> = .None
+    for (k, v) in r.js_parts(s) { let w = r.js_plain(k)?
+        if r.same(w, key) { found = if r.js_null(v) { .None } else { .Some(v) } } }
+    found
+}
+pub fn Rt.json_has(mut r: Rt, s: S, key: S) -> bool fails { Raise } {
+    if !r.json_starts(s, '{') { return false }
+    for (k, _) in r.js_parts(s) { let w = r.js_plain(k)?
+        if r.same(w, key) { return true } }
+    false
+}
+pub fn Rt.json_at(mut r: Rt, s: S, i: i64) -> Option<S> fails { Raise } {
+    let _ = r.json_only(s, '[')?
+    let l = r.js_parts(s)
+    let k = if i < 0 { i + l.len().to_i64() } else { i }
+    if k < 0 || k >= l.len().to_i64() { return .None }
+    if r.js_null(l[k.to_u64()].1) { .None } else { .Some(l[k.to_u64()].1) }
+}
+pub fn Rt.json_len(mut r: Rt, s: S) -> i64 fails { Raise } {
+    if r.json_starts(s, '"') { let t = r.js_plain(s)?
+        let n: i64 = 0
+        for c in r.view(t) { if c < 128 || c >= 192 { n += 1 } }
+        return n }
+    if !(r.json_starts(s, '{') || r.json_starts(s, '[')) { fail r.elsewhere("the size of a JSON value that has none") }
+    r.js_parts(s).len().to_i64()
+}
+pub fn Rt.json_keys(mut r: Rt, s: S) -> Vec<S> fails { Raise } {
+    let _ = r.json_only(s, '{')?
+    let out: Vec<S> = []
+    for (k, _) in r.js_parts(s) { out.push(r.js_plain(k)?) }
+    out
+}
+pub fn Rt.json_values(mut r: Rt, s: S) -> Vec<Option<S>> fails { Raise } {
+    if !(r.json_starts(s, '{') || r.json_starts(s, '[')) { fail r.elsewhere("a JSON value of another kind than the code expects") }
+    let out: Vec<Option<S>> = []
+    for (_, v) in r.js_parts(s) { out.push(if r.js_null(v) { .None } else { .Some(v) }) }
+    out
+}
+pub fn Rt.json_blank(r: Rt, s: S) -> bool {
+    if r.json_starts(s, 'f') { return true }
+    if r.json_starts(s, '"') { return r.blank(S.at(s.from() + 1, s.len() - 2)) }
+    if r.json_starts(s, '{') || r.json_starts(s, '[') { return r.js_parts(s).len() == 0 }
+    false
+}
+pub fn Rt.json_str(mut r: Rt, s: S) -> S fails { Raise } { let _ = r.json_only(s, '"')?
+    r.js_plain(s)? }
+pub fn Rt.json_int(mut r: Rt, s: S) -> i64 fails { Raise } {
+    if !r.json_number(s, 1) || s.len() > 18 { fail r.elsewhere("a JSON value that is no whole number") }
+    number_in(r.view(s), 0, s.len())
+}
+pub fn Rt.json_float(mut r: Rt, s: S) -> f64 fails { Raise } {
+    if !r.json_number(s, 0) { fail r.elsewhere("a JSON value that is no number") }
+    match r.cast_float(s) { .Some(x) => x, .None => fail r.elsewhere("a JSON number") }
+}
+pub fn Rt.json_bool(mut r: Rt, s: S) -> bool fails { Raise } {
+    if r.json_starts(s, 't') { return true }
+    if r.json_starts(s, 'f') { return false }
+    fail r.elsewhere("a JSON value that is not true or false")
+}
+/// `to_s`
+pub fn Rt.json_text(mut r: Rt, s: S) -> S fails { Raise } {
+    if r.json_starts(s, '"') { return r.js_plain(s)? }
+    if r.json_number(s, 1) || r.json_starts(s, 't') || r.json_starts(s, 'f') { return s }
+    // Ruby writes a number with a point its own way, and a hash or a list too.
+    fail r.elsewhere("a JSON value as a text")
+}
+pub fn Rt.json_to_i(mut r: Rt, s: S) -> i64 fails { Raise } {
+    if r.json_number(s, 1) && s.len() <= 18 { return number_in(r.view(s), 0, s.len()) }
+    if r.json_number(s, 2) { let f = r.json_float(s)?
+        if f > 0.0 - 9.0e15 && f < 9.0e15 { return f.to_i64() } }
+    if r.json_starts(s, '"') { let t = r.js_plain(s)?
+        let i = t.from()
+        let end = i + t.len()
+        while i < end && r.text.byte(i) == ' ' { i += 1 }
+        let from = i
+        if i < end && r.text.byte(i) == '-' { i += 1 }
+        while i < end && r.text.byte(i) >= '0' && r.text.byte(i) <= '9' { i += 1 }
+        if (i < end && r.text.byte(i) == '_') || i - from > 18 { fail r.elsewhere("to_i of an odd text") }
+        return if i == from || (i == from + 1 && r.text.byte(from) == '-') { 0 } else { number_in(r.view(S.at(from, i - from)), 0, i - from) } }
+    fail r.elsewhere("to_i of a JSON value that has none")
+}
+pub fn Rt.json_to_f(mut r: Rt, s: S) -> f64 fails { Raise } { r.json_float(s)? }
+pub fn Rt.json_is_int(r: Rt, s: S, n: i64) -> bool {
+    if r.json_number(s, 1) { return s.len() <= 18 && number_in(r.view(s), 0, s.len()) == n }
+    // 4.0 == 4
+    r.json_number(s, 2) && (match r.cast_float(s) { .Some(f) => f == n.to_f64(), .None => false })
+}
+pub fn Rt.json_is_str(mut r: Rt, s: S, t: S) -> bool fails { Raise } {
+    if !r.json_starts(s, '"') { return false }
+    let x = r.js_plain(s)?
+    r.same(x, t)
+}
+/// Date.iso8601 and Date.parse of a text written `2026-02-03`. Nothing is an error in Ruby; any other way of writing is
+/// for Rails to read.
+pub fn Rt.read_date(mut r: Rt, s: S) -> i64 fails { Raise } {
+    let b = r.view(s).to_vec()
+    if b.len() == 0 { fail r.raise(.Argument, "invalid date") }
+    if b.len() != 10 || b[4] != '-' || b[7] != '-' { fail r.elsewhere("a date written another way") }
+    for i in [0u64, 1, 2, 3, 5, 6, 8, 9] { if b[i] < '0' || b[i] > '9' { fail r.elsewhere("a date written another way") } }
+    let y = two(b, 0) * 100 + two(b, 2)
+    let d = days_of(y, two(b, 5), two(b, 8))
+    let c = civil(d * 86_400_000_000)
+    if c.m != two(b, 5) || c.d != two(b, 8) || two(b, 5) == 0 { fail r.raise(.Argument, "invalid date") }
+    d
+}
+/// Time.zone.parse of `2026-02-03`, `2026-02-03 10:20` or `2026-02-03T10:20:30`: what the clock says. "" is nil.
+pub fn Rt.read_wall(mut r: Rt, s: S) -> Option<i64> fails { Raise } {
+    let n = s.len()
+    if r.blank(s) { return .None }
+    if n != 10 && n != 16 && n != 19 { fail r.elsewhere("a time written another way") }
+    let day = r.read_date(S.at(s.from(), 10)) catch { Raise { .. } => fail r.elsewhere("a time written another way") }
+    if n == 10 { return .Some(day * 86_400_000_000) }
+    let b = r.view(s).to_vec()
+    if (b[10] != ' ' && b[10] != 'T') || b[13] != ':' || (n == 19 && b[16] != ':') { fail r.elsewhere("a time written another way") }
+    for i in [11u64, 12, 14, 15] { if b[i] < '0' || b[i] > '9' { fail r.elsewhere("a time written another way") } }
+    let sec: i64 = 0
+    if n == 19 { for i in [17u64, 18] { if b[i] < '0' || b[i] > '9' { fail r.elsewhere("a time written another way") } }
+        sec = two(b, 17) }
+    if two(b, 11) > 23 || two(b, 14) > 59 || sec > 59 { fail r.elsewhere("a time written another way") }
+    .Some(day * 86_400_000_000 + (two(b, 11) * 3600 + two(b, 14) * 60 + sec) * 1_000_000)
+}
+/// The conditions of an association's own rule, put on a query that joins it. A rule that does more is Rails'.
+pub fn Rt.rel_rule(mut r: Rt, of: u32, rule: u32) -> u32 fails { Raise } {
+    let q = r.rels[rule.to_u64()]
+    if q.joins.len() > 0 || q.limit >= 0 || q.offset > 0 || q.distinct { fail r.elsewhere("a join over an association with a rule of its own") }
+    if q.cond.len() == 0 { return of }
+    let vs = r.values_of(rule)
+    r.rel_where(of, q.cond, vs)
+}
+/// A text in SQL: its quotes doubled.
+pub fn Rt.sql_quote(mut r: Rt, s: S) -> S {
+    let at = r.begin()
+    r.text.push_byte('\'')
+    for i in 0..s.len() { let c = r.text.byte(s.from() + i)
+        if c == '\'' { r.text.push_byte('\'') }
+        r.text.push_byte(c) }
+    r.text.push_byte('\'')
+    r.done(at)
+}
+/// sanitize_sql_like
+pub fn Rt.sql_like(mut r: Rt, s: S) -> S {
+    let at = r.begin()
+    for i in 0..s.len() { let c = r.text.byte(s.from() + i)
+        if c == '%' || c == '_' || c == '\\' { r.text.push_byte('\\') }
+        r.text.push_byte(c) }
+    r.done(at)
+}

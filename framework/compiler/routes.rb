@@ -39,7 +39,8 @@ module Bor
       spec = r.path.spec.to_s.delete_suffix("(.:format)")
       segs = spec.split("/").reject(&:empty?)
       if spec.start_with?("(/:") && (name = spec[/\A\(\/:(\w+)\)/, 1]) then segs = ["?#{name}"] + spec.delete_prefix("(/:#{name})").split("/").reject(&:empty?) end
-      segs = [":#{$1}"] if false
+      # The front page of an app with a language in front: /(:locale)
+      segs = ["?#{$1}"] if spec =~ /\A\/\(:(\w+)\)\z/
       route = Route.new(verb: r.verb.to_s, segs:, controller: c, action: a, name: r.name, needs: r.path.requirements.dup, defaults: r.defaults.except(:controller, :action), format: r.path.spec.to_s.end_with?("(.:format)") || nil)
       route.shapes, route.journey = shapes(r), r
       (@order ||= []) << route

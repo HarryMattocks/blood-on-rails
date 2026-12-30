@@ -189,9 +189,16 @@ module Bor
       return V.new(text(v.parts.join), v.type, v.parts.join) if v.parts.all?(String)
       return v.parts[0] if v.parts.size == 1 && v.parts[0].type == v.type
       at = tmp
+      ps = v.parts.map { ready(_1) }
       emit "let #{at} = cx.rt.begin()"
-      v.parts.each { |p| add_text(p) }
+      ps.each { |p| add_text(p) }
       hold("cx.rt.done(#{at})", v.type)
+    end
+    # A piece that is itself built needs to be there before the text around it is begun.
+    def ready(p)
+      return p unless p.is_a?(V)
+      return V.new(p.code, p.type, p.lit, p.parts.map { ready(_1) }, p.root) if p.parts && p.parts[0] != :list
+      %i[date ztime caught caught_class json jsonx].include?(p.type) ? to_text(p) : p
     end
     def add_text(p)
       return emit("cx.rt.add(#{text(p)})") if p.is_a?(String)
