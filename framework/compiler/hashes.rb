@@ -542,8 +542,7 @@ module Bor
           t = join(p.type, q.type)
           r = tmp
           emit "let #{r}: #{blood(t)} = #{zero(t)}"
-          a << "#{r} = #{coerce(p, t).code}"
-          b << "#{r} = #{coerce(q, t).code}"
+          [[a, p], [b, q]].each { |side, v| more, fit = lines { coerce(v, t) }; side.concat(more); side << "#{r} = #{fit.code}" }
           next out[k] = V.new(r, t)
         end
         side, v, on = p ? [a, p, test] : [b, q, "!#{test}"]
@@ -554,7 +553,9 @@ module Bor
           v = real_in(side, v)
           r = tmp
           emit "let #{r}: #{blood(opt(v.type))} = #{zero(opt(v.type))}"
-          side << "#{r} = #{coerce(v, opt(v.type)).code}"
+          more, fit = lines { coerce(v, opt(v.type)) }
+          side.concat(more)
+          side << "#{r} = #{fit.code}"
           v = V.new(r, opt(v.type))
         end
         @maybe[v] = on
@@ -797,7 +798,7 @@ module Bor
         # slice gives the keys in the order they were asked for.
         return out if n.name == :except || ks.size < 2
         out2 = hash_new(kt, vt)
-        ks.each { |k| at = hash_at(out, k); emit "if #{at} >= 0 { let k = #{hkeys(out)}[#{at}.to_u64()]\nlet v = #{hvals(out)}[#{at}.to_u64()]\nif #{hash_at(out2, V.new("k", kt))} < 0 { #{hkeys(out2)}.push(k)\n#{hvals(out2)}.push(v) } }" }
+        ks.each { |k| k = held(settle(k)); at = hash_at(out, k); had = hash_at(out2, k); emit "if #{at} >= 0 { let k = #{hkeys(out)}[#{at}.to_u64()]\nlet v = #{hvals(out)}[#{at}.to_u64()]\nif #{had} < 0 { #{hkeys(out2)}.push(k)\n#{hvals(out2)}.push(v) } }" }
         out2
       when :compact
         return me unless opt?(vt) || any?(vt)

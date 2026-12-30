@@ -722,7 +722,7 @@ module Bor
       end
     end
     def list_of(vs, lit = nil)
-      return V.new("0", [:arr, :nil], []) if vs.empty?
+      return V.new("0u32", [:arr, :nil], []) if vs.empty?
       t = begin; vs.map(&:type).reduce { |a, b| join(a, b) }; rescue Unsupported; :mixed; end
       # Not written out unless somebody needs it as a value.
       V.new(nil, [:arr, t], lit, [:list, vs])

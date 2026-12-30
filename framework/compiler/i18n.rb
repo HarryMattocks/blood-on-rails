@@ -112,16 +112,6 @@ module Bor
       out = tmp
       arms = [[:zero, 0], [:one, 1]].select { forms.key?(_1[0]) }.map { |f, c| ["#{count.code} == #{c}", lines { settle(filled_text(n, forms[f], opts, html)) }] }
       last = lines { settle(filled_text(n, forms[:other], opts, html)) }
-      # A text to fall back on, worked out by the page: what is found takes its place.
-      if fallback && fallback.type != :nil && !html
-        d = settle(fallback)
-        nope("t with a default of #{show(d.type)}", n) unless %i[str sym].include?(bare(d.type))
-        d = coerce(V.new(d.code, opt?(d.type) ? [:opt, :str] : :str), [:opt, :str])
-        emit "let #{out}: Option<rt.S> = #{d.code}"
-        arms.each { |k, (code, v)| emit "if cx.rt.same(#{whole.code}, #{text(k)}) {"; @fn.lines.concat(code); emit "#{out} = .Some(#{v.code}) }" }
-        return V.new(out, [:opt, :str])
-      end
-      nope("a key that fits #{keys.size} texts", n) if keys.size > 120
       emit "let #{out}: rt.S = #{zero(:str)}"
       arms.each_with_index { |(test, (code, v)), i| emit "#{"} else " if i.positive?}if #{test} {"; @fn.lines.concat(code); emit "#{out} = #{v.code}" }
       emit arms.any? ? "} else {" : "if true {"

@@ -722,7 +722,13 @@ module Bor
         emit "let #{marks[kind][0]} = false"
         emit "let #{marks[kind][1]}: #{blood(lt)} = #{zero(lt)}" unless %i[nil never].include?(lt)
         mark = "\u0001#{l.id}."
-        code = code.map { |line| line.start_with?(mark) ? (x = l.vals[line[mark.size..].to_i]; "#{marks[kind][0]} = true#{"\n#{marks[kind][1]} = #{coerce(x, lt).code}" unless %i[nil never].include?(lt) || x.type == :never}") : line }
+        code = code.flat_map do |line|
+          next [line] unless line.start_with?(mark)
+          x = l.vals[line[mark.size..].to_i]
+          next ["#{marks[kind][0]} = true"] if %i[nil never].include?(lt) || x.type == :never
+          more, fit = lines { coerce(x, lt) }
+          [*more, "#{marks[kind][0]} = true", "#{marks[kind][1]} = #{fit.code}"]
+        end
       end
       if fails
         failed = tmp

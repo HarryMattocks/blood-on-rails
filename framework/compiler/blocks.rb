@@ -71,10 +71,13 @@ module Bor
         emit "let #{r}: #{blood(t)} = #{zero(t)}"
       end
       mark = "\u0001#{to.id}."
-      code = code.filter_map do |l|
-        next l unless l.start_with?(mark)
+      code = code.flat_map do |l|
+        next [l] unless l.start_with?(mark)
         v = to.vals[l[mark.size..].to_i]
-        "#{r} = #{coerce(v, t).code}" if r && !%i[never].include?(v.type)
+        next [] unless r && v.type != :never
+        # What makes the value fit is done where it leaves.
+        more, fit = lines { coerce(v, t) }
+        [*more, "#{r} = #{fit.code}"]
       end
       emit "try {" if to.vals.any?
       @fn.lines.concat(code)
