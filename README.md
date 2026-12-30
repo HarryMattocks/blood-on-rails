@@ -34,6 +34,7 @@ bor server           # needs what the app needs in production: SECRET_KEY_BASE, 
 - **Routes and controllers:** resources, nested resources, callbacks with `only`, `except`, `if` and `unless`, concerns, strong parameters, `redirect_to`, `render`, `respond_to`, `rescue`, `rescue_from` on pages that only read, flash, session text, plain and signed cookies, Turbo Frames
 - **Models** on SQLite and PostgreSQL: `find`, `where`, `order`, `limit`, `count`, scopes, class methods, enums, `belongs_to`, `has_many`, `includes`, `normalizes`, `before_save` and `after_save`, `dependent: :destroy`, the presence, length, inclusion and uniqueness validations
 - **Views:** ERB, partials, collections, layouts, `content_for`, `form_with`, link, button, tag, asset and text helpers, your own helpers, Jbuilder
+- **Around the pages:** the app's own middleware, `config.hosts`, the content security policy with its nonce, the permissions policy. Settings, secrets and constants made from `ENV` are asked for when the server starts, not fixed at the build
 - **Ruby:** methods with default and keyword arguments, blocks on lists, strings, whole numbers, floats, times and dates, ranges, constants
 
 You write no types. The compiler finds them from `db/schema.rb` and from how methods are called, and the source stays valid Rails.
@@ -41,7 +42,7 @@ You write no types. The compiler finds them from `db/schema.rb` and from how met
 ## What Ruby serves
 
 - Signing in with a password, `rate_limit`, mailers, jobs, uploads, Turbo Streams, caching, translations, time zones other than UTC, polymorphic and `through` associations, decimal and JSON columns, most of Ruby's less common methods
-- **Every page of an app that puts its own middleware, `config.hosts` or a content security policy in front.** A compiled page would go round them, so none is made. Most large apps are in this group today: they work, at Ruby's speed.
+- A request that one of the app's own middleware answers itself (a guard's 403, a redirect in the place of a 404), and any host `config.hosts` does not plainly allow. The middleware, the host rules and the security policies are compiled around the pages, so a compiled page never goes round them.
 
 The [roadmap](docs/ROADMAP.md) has the order in which this changes.
 

@@ -171,6 +171,13 @@ finds it where Rails does: `SECRET_KEY_BASE`, or the encrypted credentials (`con
 for the rest (SHA-256, the usual salts). If the secret cannot be found, it says so in one line and leaves every
 request to the engine. `BOR_COMPILED=0` does the same on purpose.
 
+**What the app is on this server.** A build fixes nothing that the server may set otherwise. When `bor server` starts, Rails
+answers every request; then a short-lived Ruby process starts the app once more with the server's environment, works out what
+the compiled routes need (settings, constants made from `ENV`, what the app's middleware hold) and hands it to them through a
+pipe. From then on they answer. This takes as long as the app takes to start, and for that time as much memory as a second
+copy of it. If something differs that a build cannot leave open, such as one more middleware, the log says
+`Compiled routes stay off` with the reason, and Rails goes on answering everything: build again with the server's environment.
+
 ## What a server needs
 
 - **Workers or a supervisor, as with CRuby.** A fault in the engine's own code is its `rb_bug`: the process prints what

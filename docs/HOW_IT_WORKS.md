@@ -17,6 +17,8 @@ The front and the compiled routes are one Blood program. It shares the database,
 | Ask | `app.rb` | Starts the app once and asks Rails for its finished routes, callbacks, validations, associations, enums and constants. Concerns, macros and gems have had their say by then. Columns come from `db/schema.rb`, so a build needs no database. |
 | Compile | `core.rb` | Reads the methods with Prism and works out every type, going over the program until nothing changes. A method is compiled once for each set of argument types. Blocks are written out where they are called. |
 | Rails | `models.rb`, `web.rb` | Queries, saving, controllers, helpers, forms and templates. The parts of a page that never change become plain text. |
+| Around | `middleware.rb`, `regex.rb` | The app's own middleware, `config.hosts` and its policies, compiled around every page. |
+| Facts | `facts.rb`, `start.rb` | What the compiled code took from the app that may be another value where the app is served, and how to ask for it again. |
 | Write | `build.rb` | One Blood program. A route that cannot be compiled is left out, with its reason. |
 
 The compiler never guesses. What it does not know stops that route, with the file and the line.
@@ -29,7 +31,23 @@ Every Ruby value in compiled code is a small number. What it stands for, such as
 
 The front gives a request to Rails when no compiled route matches, or when compiled code meets something it does not do exactly as Rails does: unusual HTML in `simple_format`, an error the app handles with `rescue_from`, or anything that would be an error 500. This only happens before anything has been written. A request is never run twice after a write.
 
-An app's own middleware, `config.hosts` and security policies may guard its pages. A compiled page would go round them, so for such an app no page is compiled.
+## Around the pages
+
+A compiled page must not go round what the app puts before its pages. So the app's middleware stack is compiled too, in its own order: each middleware is one function that calls the next, as in Rack.
+
+- **A middleware the app wrote** is compiled from its `call(env)`. `env` is the request (its path, method, query and headers, `Rack::Request` and `ActionDispatch::Request` on it), `@app.call(env)` is the call of the next function, and what the instance holds (`@secret`) is asked for at the start. What it changes in `env` is kept for the middleware and the page after it. On the way out it sees the status and exactly the headers that Rails' own middleware inside it have written by then, and may change them.
+- **Whatever a middleware answers itself is not compiled:** a 403 from a guard, a redirect in the place of a 404, a raised error. There Rails answers the request. That is right as long as nothing was written, so a route that may write is not compiled behind a middleware that may replace its answer afterwards.
+- **`config.hosts`:** a host the plain names of the list allow goes on; for any other, Rails decides.
+- **The content security policy** is written as Rails builds it, report-only or not, with the nonce of the request in the header and in `csp_meta_tag`. A source that is code is compiled. The permissions policy and the default headers are written too.
+- **Middleware of gems** that do nothing for an ordinary request are listed by hand in `middleware.rb`, each with what was read in its source, the digest of the file it was read in, and which requests still go to Rails: RequestStore, Sentry while it is not initialized, OmniAuth with OpenID Connect for every path but its own.
+
+A middleware that cannot be compiled keeps the whole app with Ruby, and `bor check` names it with file, line and reason. A pattern is matched on ASCII text only and an address is read in its plain forms; anything else in a request goes to Rails.
+
+## What the app is where it is served
+
+Much of what a compiler would fix at build time can be another value on the server: a policy made from `ENV`, a secret a middleware holds, a constant made from `ENV`, `config.hosts`, the name of the session cookie. None of it is fixed. The compiler writes down every such thing it used and how to ask for it again, in `.bor/facts.json`: questions only, never an answer.
+
+When `bor server` starts, Rails answers everything. Once Rails is up, a short-lived Ruby process with the server's own environment starts the app, asks the questions again, and hands the answers to the compiled program through a pipe. Nothing of them is written to a file or a log. Texts, lists of texts, numbers and booleans are used from there. What has to be as it was at the build (the middleware and their order, the shape of a policy, a constant that was nothing and is a text now) is checked, and when it differs the compiled routes stay off and one log line says why. Only after all that are the compiled routes switched on.
 
 ## The engine
 
@@ -39,4 +57,6 @@ We also compiled ordinary Ruby ahead of time inside the engine. Small loops beca
 
 ## Proof
 
-`framework/test/compare.py` sends the same requests to Rails and to the compiled app, each with its own copy of the database, and compares status, headers and body: pages, forms, wrong tokens, bad input, signed in and signed out. Times, tokens and ids are the only differences allowed. The club site gives 156 answers of 156 on SQLite and on PostgreSQL, and 132 of 132 when `bor server` answers, with Rails behind it and people signing in and out.
+`framework/test/compare.py` sends the same requests to Rails and to the compiled app, each with its own copy of the database, and compares status, headers and body: pages, forms, wrong tokens, bad input, signed in and signed out. Times, tokens and ids are the only differences allowed. The club site gives 190 answers of 190 on SQLite and on PostgreSQL, with ten middleware of its own in the stack, a policy with a nonce, `config.hosts` and constants made from `ENV`.
+
+`framework/test/guards.asks` runs the club behind `bor server` with a key at the door and settings the build did not know. It compares every answer with Rails' and reads the log of the compiled routes to see who gave it: 272 of 275 answers are the same (the three are in the front's relaying, not in a compiled answer), 253 come from compiled code, and none of the requests a guard stops is among them. The same holds before the facts have come, with one more middleware than at the build, with a constant of another kind, and when the helper fails: then compiled code answers nothing.

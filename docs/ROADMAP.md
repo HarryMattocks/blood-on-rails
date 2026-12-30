@@ -18,8 +18,8 @@ Two measures, kept apart:
 
 ## Compiled, in this order
 
-1. An app's own middleware: compile what is simple, prove the rest does nothing for a request. Until then no page of such an app is compiled, and most large apps are such an app
-2. `config.hosts`, content security and permissions policies
+1. Done: an app's own middleware, `config.hosts`, content security and permissions policies are compiled around the pages, and what may differ on the server is asked at the start ([how](HOW_IT_WORKS.md#around-the-pages)). Open there: patterns on text that is not ASCII, a nonce made from the session, nonces put into asset tags, Sentry while it is switched on
+2. Helper methods and constants that pages take from gems and from their helpers
 3. `rescue => error`, `ensure`, and `rescue_from` on actions that write
 4. Optional parts, patterns and fixed values in routes; engines
 5. `rate_limit`, `Rails.cache` and fragment caches

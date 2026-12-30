@@ -357,8 +357,9 @@ fn rx_place(kind: u8, b: [u8], pos: u64) -> bool {
     if kind == 1 { return pos == 0 }
     if kind == 2 { return pos == n }
     if kind == 3 { return pos == n || (pos + 1 == n && b[pos] == '\n') }
-    if kind == 4 { return pos == 0 || b[pos - 1] == '\n' }
-    if kind == 5 { return pos == n || b[pos] == '\n' }
+    // As Ruby has it, no line begins or ends after a line break that ends the text.
+    if kind == 4 { return pos == 0 || (pos < n && b[pos - 1] == '\n') }
+    if kind == 5 { return if pos == n { n == 0 || b[n - 1] != '\n' } else { b[pos] == '\n' } }
     let before = pos > 0 && rx_word(b[pos - 1])
     let after = pos < n && rx_word(b[pos])
     if kind == 6 { before != after } else { before == after }

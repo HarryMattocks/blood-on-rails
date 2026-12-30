@@ -108,7 +108,16 @@ module Bor
         end
       end
       # What ActionDispatch::SSL was given: only its plain form is compiled.
-      def ask_ssl = @app.config.ssl_options.to_h.transform_values { _1.respond_to?(:call) ? "code" : _1 }.to_a.map { |k, v| [k.to_s, v.to_s] }.sort
+      def ask_ssl = plain(@app.config.ssl_options.to_h)
+      # A setting as something that reads the same at every start: code in it is only "code".
+      def plain(x)
+        case x
+        when Hash then x.map { |k, v| [k.to_s, plain(v)] }.sort_by(&:first)
+        when Array then x.map { plain(_1) }
+        when String, Symbol, Integer, Float, true, false, nil then x.is_a?(Symbol) ? x.to_s : x
+        else x.respond_to?(:call) ? "code" : x.class.name
+        end
+      end
       # Any other fact: a middleware, a policy or a gem names its own in middleware.rb.
       def method_missing(name, *args)
         return super unless name.start_with?("ask_") && Asks.respond_to?(name.to_s.delete_prefix("ask_"))
