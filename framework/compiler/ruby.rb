@@ -134,6 +134,7 @@ module Bor
 
     def typed_call(me, n, args, used)
       name = n.name
+      return V.new("0", :never) if me.type == :never
       blk = -> { blk_of(n.block) }
       case name
       when :then, :yield_self then return call_block(blk.(), [me]) if n.block
@@ -402,7 +403,13 @@ module Bor
         w = n.conditions[i]
         next (n.else_clause ? body(n.else_clause.statements) : NIL) unless w
         nope("case ... in", w) unless w.is_a?(Prism::WhenNode)
-        test = -> { w.conditions.map { |c| subject ? "(#{truth(case_test(c, subject, n))})" : "(#{truth(settle(expr(c)))})" }.join(" || ") }
+        # What is known while compiling decides here, so that a branch for another kind of value is never compiled.
+        test = -> do
+          cs = w.conditions.map { |c| subject ? truth(case_test(c, subject, n)) : truth(settle(expr(c))) }
+          next "true" if cs.include?("true")
+          cs = cs.reject { _1 == "false" }
+          cs.empty? ? "false" : cs.map { "(#{_1})" }.join(" || ")
+        end
         branch(test, w.statements, Thunk.new(-> { chain.(i + 1) }, n.location), used)
       end
       chain.(0)
@@ -565,6 +572,13 @@ module Bor
     # begin ... ensure ... end: the last part runs whichever way the first is left.
     def ensured(n)
       to = landing
+      kept = [@fn.ret, @fn.nxt, @fn.brk, @fn.depth]
+      ensured_in(n, to)
+    rescue StandardError
+      @fn.ret, @fn.nxt, @fn.brk, @fn.depth = kept
+      raise
+    end
+    def ensured_in(n, to)
       inner = n.rescue_clause ? BeginLike.new(n) : n.statements
       was = [@fn.ret, @fn.nxt, @fn.brk]
       # Leaving by return, next or break is caught here first, the ensure runs, and then it goes on its way.

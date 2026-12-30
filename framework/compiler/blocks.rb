@@ -35,10 +35,10 @@ module Bor
       node, @def_next = @def_next, nil
       outer, held = @fn, @pending
       super(key, name, args:, **opts) { @fn.def_node = node; block.call }
-    rescue StaticReturn => e
-      raise unless e.key == key
+    rescue StandardError, SystemStackError
+      # Whoever catches this finds the compiler where it was: no half-made function, and the one before it current.
       @fn, @pending = outer, held
-      @fns.delete(key)
+      @fns.delete(key) if @fns.key?(key) && @fns[key].nil?
       raise
     end
     def landing = Landing.new(@jumps = (@jumps || 0) + 1, [])
@@ -117,7 +117,12 @@ module Bor
         @fn.nxt, @fn.brk = to, blk.brk
         @fn.ret = to if blk.lambda
         before = @fn.vars.keys
-        code, v = lines { scope(block_params(n, args, blk.lambda)) { settle(body(n.body)) } }
+        code, v = begin
+          lines { scope(block_params(n, args, blk.lambda)) { settle(body(n.body)) } }
+        rescue StandardError
+          @fn.nxt, @fn.brk = was
+          raise
+        end
         # A name first used inside the block is new each time the block runs.
         fresh = (@fn.vars.keys - before).filter_map { |k| x = @fn.vars.delete(k); "#{x.code} = #{zero(x.type)}" if x.code.start_with?("v_") && opt?(x.type) }
         @fn.nxt, @fn.brk = was
@@ -331,6 +336,8 @@ module Bor
       ps = params_of(d)
       blk = node.is_a?(Prism::CallNode) && !node.equal?(d.node) ? blk_of(node.block) : nil if blk == :from_call
       vals = args.map { |a| static?(a) ? a : settle(a) }
+      # After something that always raises, nothing is called.
+      return V.new("0", :never) if vals.any? { _1.type == :never } || named.values.any? { _1.type == :never }
       in_place = (@in_place ||= {}.compare_by_identity)[d.node] || uses_block?(d) || (ps && (ps.rest || ps.keyword_rest || ps.posts.any? || ps.requireds.any?(Prism::MultiTargetNode))) || vals.any? { static?(_1) } || named.values.any? { static?(_1) } ||
         (named.any? && (ps.nil? || ps.keywords.empty?))
       unless in_place

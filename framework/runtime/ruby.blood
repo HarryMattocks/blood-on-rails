@@ -225,6 +225,19 @@ pub fn Rt.squish(mut r: Rt, s: S) -> S fails { Raise } {
     }
     S.at(at, r.text.len() - at)
 }
+/// A text with its characters the other way round.
+pub fn Rt.reversed(mut r: Rt, s: S) -> S {
+    let at = r.text.len()
+    let end = s.len()
+    while end > 0 {
+        let from = end - 1
+        while from > 0 && r.text.byte(s.from() + from) >= 128 && r.text.byte(s.from() + from) < 192 { from -= 1 }
+        for i in from..end { let c = r.text.byte(s.from() + i)
+            r.text.push_byte(c) }
+        end = from
+    }
+    S.at(at, r.text.len() - at)
+}
 pub fn Rt.lstrip(r: Rt, s: S) -> S {
     let i: u64 = 0
     while i < s.len() && (r.text.byte(s.from() + i) == ' ' || (r.text.byte(s.from() + i) >= 9 && r.text.byte(s.from() + i) <= 13) || r.text.byte(s.from() + i) == 0) { i += 1 }

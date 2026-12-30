@@ -66,6 +66,7 @@ module Bor
     end
     def coerce(v, t, node = nil)
       return v if v.type == t
+      return V.new(zero(t), t) if v.type == [:opt, :never] && (opt?(t) || any?(t))
       return as_any(settle(v), t) if any?(t) && v.type != :never && (kinds_of(v.type) - kinds_of(t)).empty?
       if any?(v.type) && !any?(t) && t != :never
         # Narrower than what it holds: right only for the kinds it names; any other is an error of ours.
@@ -82,8 +83,14 @@ module Bor
       return to_hash(v, t) if hash?(t) && v.type == :options
       return hash_new(t[1], t[2]) if hash?(t) && v.type == [:hash, :never, :never]
       return V.new(v.code, t) if hash?(t) && hash?(v.type) && blood(t[1]) == blood(v.type[1]) && blood(t[2]) == blood(v.type[2])
-      return V.new(v.code, t) if arr?(t) && arr?(v.type) && blood(t[1]) == blood(v.type[1]) && !v.parts
+      return V.new(v.code, t) if arr?(t) && arr?(v.type) && blood(t[1]) == blood(v.type[1]) && !v.parts && !any?(t[1])
       return coerce(settle(v), t, node) if v.parts && arr?(t)
+      # A list of narrower things where one of wider things is wanted: a new list, each thing made to fit.
+      if arr?(t) && arr?(v.type) && t[1] != :nil && v.type[1] != :nil && v.type[1] != :mixed
+        out = hold("#{arrays(t[1])}_new([])", t)
+        walk(held(v)) { |x| emit "#{slot(arrays(t[1]), out)}.push(#{coerce(x, t[1], node).code})" }
+        return out
+      end
       super
     end
     # Compiles the block once for each type the value may be of; the results join into one value.
@@ -91,12 +98,13 @@ module Bor
       v = held(settle(v))
       outs = kinds_of(v.type).map do |m|
         name = tmp
+        depth = @fn.depth
         code, r = begin
           lines { @fn.depth += 1; x = yield(m == :nil ? NIL : V.new(name, m)); @fn.depth -= 1; effect ? NIL : real(x) }
         rescue Unsupported => e
           # What cannot be done with one of its kinds is only wrong when a value of that kind comes: then Rails answers.
           raise if e.is_a?(Blocked) || e.is_a?(Refused)
-          @fn.depth -= 1
+          @fn.depth = depth
           [["if true { fail cx.rt.elsewhere(#{q("a value of a kind this was not compiled for: #{e.message.gsub(/\s+/, " ")[0, 80]}")}) }"], V.new("0", :never)]
         end
         [m, code, r, name]
@@ -181,6 +189,10 @@ module Bor
       page "}"
     end
     def equal(a, b, no)
+      # Two values the source spells out are compared now.
+      if [a, b].all? { |v| !v.lit.nil? && %i[int float str sym bool].include?(v.type) && [Integer, Float, String, Symbol, TrueClass, FalseClass].include?(v.lit.class) }
+        return from_ruby((a.lit == b.lit) != no)
+      end
       a, b = real(a), real(b)
       # A word kept as a number (an enum) is compared as its word, on whichever side it stands.
       enum = ->(v) { bare(v.type).is_a?(Array) && bare(v.type)[0] == :enum }
@@ -320,13 +332,16 @@ module Bor
     def list_of(vs, lit = nil)
       return super if vs.empty?
       t = begin; vs.map { _1.type == :options ? real_type(_1) : _1.type }.reduce { |a, b| a == b ? a : (plain_join(a, b) or raise Unsupported.new("mixed")) }; rescue Unsupported; :mixed; end
+      # A list of nils is not an empty list: its things are nil, or whatever it is given later.
+      t = [:opt, :never] if t == :nil
       V.new(nil, [:arr, t], lit, [:list, vs])
     end
     # Joins without making a value of several types: a list of those is a tuple instead.
     def plain_join(a, b)
       r = join(a, b)
-      any?(r) && !any?(a) && !any?(b) ? nil : r
+      mixed?(r) && !mixed?(a) && !mixed?(b) ? nil : r
     end
+    def mixed?(t) = any?(t) || (t.is_a?(Array) && t.drop(1).flatten(1).any? { _1.is_a?(Array) && mixed?(_1) })
     def real_type(v) = v.type == :options ? [:hash, key_type(v.lit.keys), v.lit.values.map { _1.type == :options ? real_type(_1) : _1.parts && !_1.type.is_a?(Array) ? :str : _1.type }.reduce { |a, b| join(a, b) } || :never] : v.type
 
     def give(v)

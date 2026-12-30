@@ -239,6 +239,7 @@ module Bor
           return V.new(tests.empty? ? "false" : "(#{tests.join(" || ")})", :bool)
         end
       when :lstrip, :rstrip then return hold("cx.rt.#{name}(#{settle(me).code})", :str) if args.empty?
+      when :reverse then return hold("cx.rt.reversed(#{settle(me).code})", :str) if args.empty?
       when :squish then return hold("cx.rt.squish(#{settle(me).code})?", :str) if args.empty?
       when :chomp
         me = held(settle(me))
@@ -279,8 +280,27 @@ module Bor
         re = expr(args[0])
         return scanned(me, re, n) if re.type == :regex && !n.block
       when :split
-        return nil unless args.size == 1 && (re = expr(args[0])).type == :regex
-        nope("split by a pattern", n)
+        return nil unless args.size == 1
+        by = expr(args[0])
+        nope("split by a pattern", n) if by.type == :regex
+        # By nothing, a text falls into its characters.
+        return more_text(me, Hashes::Rewritten.new(n, [], nil, :chars), [], used) if by.lit == ""
+        if by.lit.nil? && TEXT.include?(by.type)
+          me, by = held(settle(me)), held(settle(by))
+          out = tmp
+          emit "let #{out}: u32 = 0"
+          a, x = lines { more_text(me, Hashes::Rewritten.new(n, [], nil, :chars), [], used) }
+          b, y = lines { l = hold("#{arrays(:str)}_new([])", [:arr, :str]); emit "split_on(mut cx, #{me.code}, #{by.code}, #{l.code})"; l }
+          emit "if #{by.code}.len() == 0 {"
+          @fn.lines.concat(a)
+          emit "#{out} = #{x.code}"
+          emit "} else {"
+          @fn.lines.concat(b)
+          emit "#{out} = #{y.code}"
+          emit "}"
+          return V.new(out, [:arr, :str])
+        end
+        return nil
       when :to_sym then return V.new(settle(me).code, :sym)
       when :<<, :concat, :prepend, :insert, :replace, :clear, :upcase!, :downcase!, :capitalize!, :strip!, :gsub!, :sub!, :squish!, :chomp!, :squeeze!, :tr!, :delete!, :force_encoding, :encode, :unpack, :unpack1
         nope("`#{name}` on a text: text is not changed in place here", n) unless @fn.kind == :middleware

@@ -31,7 +31,7 @@ module Bor
       blob = src[/r\.text\.push_str\((".*")\)\n/, 1]
       runs = names.map do |n|
         i = n.to_s[/\d+/]
-        next "    let _ = try std.sys.Stdio.write_out(\"#{i} refused\\n\")" if refused[n]
+        next "fn lab_run_#{i}(mut cx: Cx) needs { #{Compiler::NEEDS}, std.sys.Stdio } {\n    let _ = try std.sys.Stdio.write_out(\"#{i} refused\\n\")\n}" if refused[n]
         name, type = @fns[n]
         show = case c.blood(type)
                when "rt.S" then "cx.rt.owned(x)"
@@ -39,9 +39,14 @@ module Bor
                when "Option<i64>", "Option<bool>", "Option<f64>" then "(match x { .Some(s) => \"$s\", .None => \"nil\" })"
                else "\"$x\"" end
         call = type == :nil ? "let _ = #{name}(mut cx)?\n \"#{i} nil\"" : "let x = #{name}(mut cx)?\nlet v = #{show}\n \"#{i} $v\""
-        "    {\n#{reset}    let line = try { #{call} } catch { rt.Raise { .. } => \"#{i} raise\" }\n    let _ = try std.sys.Stdio.write_out(\"$line\\n\")\n    }"
+        "fn lab_run_#{i}(mut cx: Cx) needs { #{Compiler::NEEDS}, std.sys.Stdio } {\n    lab_reset(mut cx)\n    let line = try { #{call} } catch { rt.Raise { .. } => \"#{i} raise\" }\n    let _ = try std.sys.Stdio.write_out(\"$line\\n\")\n}"
       end
+      # Each case is a function of its own, so that none of them is large.
       head + <<~BLOOD
+        fn lab_reset(mut cx: Cx) needs { #{Compiler::NEEDS} } {
+        #{reset}
+        }
+        #{runs.join("\n")}
         pub fn main() -> u8 {
         provide { std.sys.Host, crypt.Ssl, std.tasks.PoolTasks, rt.Sqlite, front.Sys } {
             let r = rt.Rt.new(0)
@@ -49,7 +54,7 @@ module Bor
             r.keep = r.text.len()
             let conf = rt.Config { cookie_key: [], session_name: "", https: false, hsts: false, redirect_http: false, defaults: "", public_dir: "", log: false, engine: false }
             let cx = #{fresh}
-        #{runs.join("\n")}
+        #{names.map { "    lab_run_#{_1.to_s[/\d+/]}(mut cx)" }.join("\n")}
             0u8
         }
         }
@@ -80,26 +85,19 @@ module Bor
       when :sym then V.new(nil, :str, nil, [":", v])
       when :float then nope("a float as the result of a case")
       else
+        # The text of each part is made before the whole is begun: one text is never made inside another.
         if arr?(v.type) || tup?(v.type)
-          at = tmp
-          emit "let #{at} = cx.rt.begin()"
-          emit "cx.rt.add(#{text("[")})"
-          first = tmp
-          emit "let #{first} = true"
-          one = ->(x) { emit "if #{first} { #{first} = false } else { cx.rt.add(#{text(", ")}) }"; add_text(settle(V.new(nil, :str, nil, [lab_text(real(x))]))) }
-          if tup?(v.type) then spread(v, 0).each { one.(_1) } elsif v.type[1] != :nil then walk(held(v)) { |x| one.(x) } end
-          emit "cx.rt.add(#{text("]")})"
-          return hold("cx.rt.done(#{at})", :str)
+          parts, code = gather do |add|
+            if tup?(v.type) then spread(v, 0).each { add.(settle(V.new(nil, :str, nil, [lab_text(real(_1))]))) }
+            elsif v.type[1] != :nil then walk(held(v)) { |x| add.(settle(V.new(nil, :str, nil, [lab_text(real(x))]))) } end
+          end
+          splice(code)
+          return settle(V.new(nil, :str, nil, ["[", list_call(parts, Hashes::Rewritten.new(nil, [given(from_ruby(", "), Struct.new(:location).new(nil))], nil, :join), [given(from_ruby(", "), Struct.new(:location).new(nil))], true), "]"]))
         end
         if hash?(v.type)
-          at = tmp
-          emit "let #{at} = cx.rt.begin()"
-          emit "cx.rt.add(#{text("{")})"
-          first = tmp
-          emit "let #{first} = true"
-          walk(held(v)) { |k, x| emit "if #{first} { #{first} = false } else { cx.rt.add(#{text(", ")}) }"; add_text(settle(V.new(nil, :str, nil, [lab_text(k), "=>", lab_text(real(x))]))) }
-          emit "cx.rt.add(#{text("}")})"
-          return hold("cx.rt.done(#{at})", :str)
+          parts, code = gather { |add| walk(held(v)) { |k, x| add.(settle(V.new(nil, :str, nil, [settle(V.new(nil, :str, nil, [lab_text(k)])), "=>", settle(V.new(nil, :str, nil, [lab_text(real(x))]))]))) } }
+          splice(code)
+          return settle(V.new(nil, :str, nil, ["{", list_call(parts, Hashes::Rewritten.new(nil, [given(from_ruby(", "), Struct.new(:location).new(nil))], nil, :join), [given(from_ruby(", "), Struct.new(:location).new(nil))], true), "}"]))
         end
         nope("#{show(v.type)} as the result of a case")
       end
