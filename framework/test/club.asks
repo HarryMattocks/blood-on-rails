@@ -42,7 +42,7 @@ def broken(how):
         for k in list(c.jar): c.jar[k]=how(c.jar[k])
         r=c.ask("GET","/articles"); c.jar=keep; return r
     return f
-go("cookie with a changed end",broken(lambda v:v[:-3]+("AAA" if v[-3:]!="AAA" else "BBB"))); go("cookie with a changed start",broken(lambda v:"X"+v[1:])); go("half a cookie",broken(lambda v:v[:len(v)//2])); go("empty cookies",broken(lambda v:"")); go("rubbish cookies",broken(lambda v:"%00--%ff--==")); go("three empty parts",broken(lambda v:"----"))
+go("cookie with a changed end",broken(lambda v:v[:-3]+("AAA" if v[-3:]!="AAA" else "BBB"))); go("cookie with a changed start",broken(lambda v:("X" if v[:1]!="X" else "Y")+v[1:])); go("half a cookie",broken(lambda v:v[:len(v)//2])); go("empty cookies",broken(lambda v:"")); go("rubbish cookies",broken(lambda v:"%00--%ff--==")); go("three empty parts",broken(lambda v:"----"))
 go("delete",m("delete",3,"/articles/3")); go("deleted",get("/articles/3")); go("list",get("/articles")); go("delete theirs",m("delete",2,"/articles/48"))
 def twice(c):
     a=c.ask("GET","/rules"); return c.ask("GET","/rules",h={"If-None-Match":dict(a[1]).get("etag","none")})

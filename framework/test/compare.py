@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # compare.py RAILS BLOOD: the same requests to both; statuses, headers and bodies must agree, but for tokens, ids and times
-import http.client,re,sys,urllib.parse as U,html
+import http.client,re,sys,urllib.parse as U,html,email.utils as EU
 ports={"rails":int(sys.argv[1]),"blood":int(sys.argv[2])}
 UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
 class C:
@@ -24,6 +24,11 @@ def clean(t): return re.sub(r'\d{4}-\d\d-\d\d([T ])\d\d:\d\d:\d\d(\.\d+)?',r'TIM
 def nonces(r): return set(re.findall(r"'nonce-([^']+)'"," ".join(v for k,v in r[1] if k.startswith("content-security-policy")))+re.findall(r'name="csp-nonce" content="([^"]*)"',r[2])+[html.unescape(x) for x in re.findall(r' nonce="([^"]*)"',r[2])])
 SKIP={"date","server","x-request-id","x-runtime","etag","content-length","connection","keep-alive"}
 def heads(h): return sorted((k,re.sub(r"'nonce-[^']+'","'nonce-..'",re.sub(r"=[^;]{30,}","=..",v)).strip()) for k,v in h if k not in SKIP)
+# The end of a cookie is counted from the moment its side answers, each by its own clock: two ends agree when they are
+# seconds apart, and everything else on the line agrees to the letter.
+def ends(h): return [EU.parsedate_to_datetime(d).timestamp() for k,v in h if k=="set-cookie" for d in re.findall(r"expires=([^;]+)",v)]
+def unended(h): return [(k,re.sub(r"expires=[^;]+","expires=..",v) if k=="set-cookie" else v) for k,v in h]
+def agree(x,y): return x==y or (unended(x)==unended(y) and all(abs(p-q)<=5 for p,q in zip(ends(x),ends(y))))
 A,B=C(ports["rails"]),C(ports["blood"]); same=diff=0
 def go(name,f):
     global same,diff
@@ -33,7 +38,7 @@ def go(name,f):
         if len(nonces(r))>1: w.append(f"{who}: more than one nonce in an answer {nonces(r)}")
     if len(nonces(a))!=len(nonces(b)): w.append(f"nonces: rails {len(nonces(a))}, blood {len(nonces(b))}")
     ha,hb=heads(a[1]),heads(b[1])
-    if ha!=hb: w.append(f"rails {[x for x in ha if x not in hb]}\n   blood {[x for x in hb if x not in ha]}")
+    if not agree(ha,hb): w.append(f"rails {[x for x in ha if x not in hb]}\n   blood {[x for x in hb if x not in ha]}")
     x,y=clean(a[2]),clean(b[2])
     if x!=y: i=next((i for i,(p,q) in enumerate(zip(x,y)) if p!=q),min(len(x),len(y))); w.append(f"body at {i}\n     rails {x[max(0,i-70):i+90]!r}\n     blood {y[max(0,i-70):i+90]!r}")
     if w: diff+=1; print("DIFFERENT",name,*w,sep="\n   ")
