@@ -407,3 +407,58 @@ pub fn w_json_put(mut r: Rt, a: S, key: S, val: Option<S>) -> S fails { Raise } 
     let one = r.done(at)
     w_json_merge(mut r, a, one)?
 }
+
+/// record.signed_id: the id and what it is for, in the envelope ActiveSupport::MessageVerifier writes, in the URL's
+/// letters, and after "--" its HMAC with the app's key. A purpose JSON might write in more than one way is Rails'.
+pub fn w_signed_id(mut r: Rt, key: S, id: i64, purpose: S, until: Option<i64>) -> S needs { crypt.Ssl } fails { Raise } {
+    let .Ok(k) = (try std.enc.hex_decode_vec(r.owned(key))) else { fail r.elsewhere("a key for signed ids that cannot be read") }
+    for c in r.view(purpose) { if c < 0x20 || c > 0x7E || c == '"' || c == '\\' { fail r.elsewhere("a signed id for a purpose with unusual letters") } }
+    let o = std.bytes.Bytes.new()
+    o.push_str("{\"_rails\":{\"data\":")
+    o.push_i64(id)
+    if until is .Some(t) { o.push_str(",\"exp\":\"")
+        stamp(mut o, t, 'T', 3)
+        o.push_str("Z\"") }
+    o.push_str(",\"pur\":\"")
+    o.push_str(r.owned(purpose))
+    o.push_str("\"}}")
+    let body = std.enc.base64_str(o.into_str_lossy(), .UrlNoPad)
+    r.str("$body--${std.enc.hex_str(crypt.hmac_sha256(k, body))}")
+}
+fn w_unsigned(mut r: Rt, rails: bool) -> Option<i64> fails { Raise } {
+    if rails { fail r.elsewhere("a signed id that only Rails can judge") }
+    .None
+}
+/// The id a signed id carries, or nothing when it is not signed with this key, is for another purpose or is past its
+/// time. `mode` says when a refusal is Rails' instead: 0 never, 1 when the signature is not this key's (another
+/// verifier of the app may have made it), 2 and 3 always. What is signed and yet not as expected is Rails' too.
+pub fn w_signed_read(mut r: Rt, key: S, given: Option<S>, purpose: S, mode: i64) -> Option<i64> needs { crypt.Ssl } fails { Raise } {
+    let odd = "a signed id written in another way"
+    let .Some(s) = given else { return w_unsigned(mut r, mode >= 3)? }
+    let .Ok(k) = (try std.enc.hex_decode_vec(r.owned(key))) else { fail r.elsewhere("a key for signed ids that cannot be read") }
+    let n = s.len()
+    if n < 67 || r.text.byte(s.from() + n - 66) != '-' || r.text.byte(s.from() + n - 65) != '-' { return w_unsigned(mut r, mode >= 1)? }
+    let body = r.owned(S.at(s.from(), n - 66))
+    let sum = r.owned(S.at(s.from() + n - 64, 64))
+    if !crypt.equal(std.enc.hex_str(crypt.hmac_sha256(k, body)), sum) { return w_unsigned(mut r, mode >= 1)? }
+    let .Ok(raw) = (try std.enc.base64_decode_vec(body, .UrlNoPad)) else { fail r.elsewhere(odd) }
+    let .Ok(text) = (try std.text.from_utf8(raw)) else { fail r.elsewhere(odd) }
+    if (try std.json.Value.parse(text)) is .Err(_) { fail r.elsewhere(odd) }
+    let j = r.str(text)
+    if !r.json_starts(j, '{') { fail r.elsewhere(odd) }
+    let inner = r.json_get(j, r.str("_rails"))? ?? fail r.elsewhere(odd)
+    if !r.json_starts(inner, '{') || r.json_has(inner, r.str("message"))? { fail r.elsewhere(odd) }
+    let pur = r.json_get(inner, r.str("pur"))? ?? return w_unsigned(mut r, mode >= 2)?
+    if !r.json_starts(pur, '"') { fail r.elsewhere(odd) }
+    let p = r.json_str(pur)?
+    if !r.same(p, purpose) { return w_unsigned(mut r, mode >= 2)? }
+    if r.json_get(inner, r.str("exp"))? is .Some(e) {
+        if !r.json_starts(e, '"') { fail r.elsewhere(odd) }
+        let at = r.json_str(e)?
+        let t = read_time(r.view(at)) ?? fail r.elsewhere(odd)
+        if t <= r.now { return w_unsigned(mut r, mode >= 2)? }
+    }
+    let d = r.json_get(inner, r.str("data"))? ?? fail r.elsewhere(odd)
+    if !r.json_number(d, 1) { fail r.elsewhere(odd) }
+    .Some(r.json_int(d)?)
+}

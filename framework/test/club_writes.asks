@@ -72,6 +72,7 @@ hook("signed",'{"name":"N","n":1}'); hook("signed wrongly",'{"name":"N"}',sign="
 did("reported, found","reported",id="2"); did("reported, none","reported",id="999")
 did("summed","summed",id="2",kind="expense"); did("summed, another kind","summed",id="4",kind="x")
 did("merged","merged",json='{"name": "first", "a": {"b": 1}, "count": 1}',title="T<&>\u00e9"); did("merged, nothing given","merged",json='{}'); did("merged, a list","merged",json='[1]'); did("merged, a key twice","merged",json='{"a":1,"a":2}',title="x")
+did("signed","signed",id="1"); did("signed, another","signed",id="2")
 # Lists, which only PostgreSQL keeps as lists.
 if "pg" in sys.argv[3]:
     def pin(name,f):

@@ -235,6 +235,13 @@ class LedgerController < ApplicationController
         own["new"] = params[:title].presence
         out << more["added"].to_s << more["count"].to_s << more["name"].to_s << both["name"].to_s << own["name"].to_s << own["new"].to_s
         out << both.key?("new").to_s << own.keys.join(",") << own["z"].size.to_s << data.key?("added").to_s
+      when "signed" # a signed id, made and read back
+        t = Tally.find(params[:id])
+        sid = t.signed_id
+        out << sid << t.signed_id(purpose: :share) << t.signed_id(purpose: "share", expires_in: 1.hour).size.to_s
+        out << Tally.find_signed(sid)&.key.to_s << Tally.find_signed(sid, purpose: :share).nil?.to_s
+        out << Tally.find_signed(t.signed_id(purpose: :share, expires_in: 5.minutes), purpose: :share)&.key.to_s
+        out << Tally.find_signed(params[:sid]).nil?.to_s << Tally.find_signed!(sid).key << Entry.find_signed(sid).nil?.to_s
       when "coloured" # the SQL's own question mark: which pins have a colour
         out << Pin.where("extra ? 'colour'").count.to_s << Pin.where("extra ?| array['flat', 'none']").where(name: params[:pin].to_s).count.to_s
       when "parsed"
