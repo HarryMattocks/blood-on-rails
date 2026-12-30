@@ -144,7 +144,25 @@ module Bor
       list = (@mw_ensures || []).last or return
       was = @mw_ensures
       @mw_ensures = []
-      mw_stmts(list, false)
+      list.each do |s|
+        mark, depth, vars, went = @fn.lines.size, @fn.depth, @fn.vars.dup, @now.went
+        begin
+          mw_stmts([s], false)
+        rescue Blocked, Refused
+          raise
+        rescue Unsupported => e
+          # What the ensure does under a condition and cannot be done here (a lock let go that a page took): a
+          # request for which the condition holds is handed to Rails whole; for every other the ensure is done.
+          raise if e.is_a?(StaticReturn) || !((s.is_a?(Prism::IfNode) && s.subsequent.nil?) || (s.is_a?(Prism::UnlessNode) && s.else_clause.nil?))
+          @fn.lines.slice!(mark..)
+          @fn.depth, @fn.vars, @now.went = depth, vars, went
+          c = truth(expr(s.predicate))
+          c = "!(#{c})" if s.is_a?(Prism::UnlessNode)
+          why = "#{e.message.gsub(/\s+/, " ")[0, 120]} (#{e.at || @fn.file})"
+          (@left ||= {})[why] = true
+          emit "if #{c} { fail cx.rt.elsewhere(#{q(why)}) }"
+        end
+      end
     ensure
       @mw_ensures = was if was
     end

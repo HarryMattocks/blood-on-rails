@@ -144,6 +144,7 @@ class PageShelf
   OFFER = "X-Shelf-Offer"
   KNOWN = "club.known_reader"
   ASIDE = "club.page_shelf.aside"
+  HELD = "club.page_shelf.held"
 
   def initialize(app) = @app = app
 
@@ -167,7 +168,11 @@ class PageShelf
     if (aside = env.delete(ASIDE))
       env["HTTP_IF_NONE_MATCH"] = aside
     end
+    self.class.let_go(env[HELD]) if env[HELD]
   end
+
+  # A page that waits for another to fill the shelf holds a place there, and lets it go when it is done.
+  def self.let_go(place) = Rails.cache.delete(place)
 
   private
     def storable?(status, headers)

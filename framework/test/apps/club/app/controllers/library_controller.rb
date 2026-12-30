@@ -155,6 +155,13 @@ class LibraryController < ApplicationController
     render plain: "#{@section}: #{@loaded || "nothing loaded"}; #{plain}; #{count} articles; asked #{from[:section] || "nothing"}; a ledger page: #{ledger_page?(params[:to].to_s)}"
   end
 
+  # A page that asks the shelf to keep it: the shelf's keeping is Rails' to do for now.
+  def shelved
+    request.env["club.page_shelf"] = { key: "library/shelved/#{params[:n].to_i}", fresh: 60 } if params[:keep].present?
+    request.env["club.page_shelf.held"] = "library/held/#{params[:n].to_i}" if params[:hold].present?
+    render html: "<p>Shelved #{params[:n].to_i}</p>".html_safe
+  end
+
   def ring = render(plain: "Ringing for #{LibraryController.network(request.remote_ip)} (#{IPAddr.new(request.remote_ip).mask(20)})")
 
   private
