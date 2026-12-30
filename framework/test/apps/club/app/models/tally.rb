@@ -13,6 +13,9 @@ class Tally < ApplicationRecord
     row
   end
 
+  # Something told to the record from outside, for as long as it is held.
+  def hint = @hint || "none"
+
   private
     def mark_new
       self.note ||= "born"

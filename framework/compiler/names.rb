@@ -1,4 +1,5 @@
 # frozen_string_literal: true
+require "zlib"
 # Small things of Ruby and Active Record that pages lean on:
 #
 # - record[:name] and record[name] (read_attribute): the column, read past nothing of the app's own. A name that is
@@ -183,6 +184,69 @@ module Bor
       a, b = held(a), held(b)
       V.new("(if #{a.code} < #{b.code} { 0 - 1 } else if #{a.code} > #{b.code} { 1 } else { 0 })", :int)
     end
+    # record.instance_variable_set(:@name, value), _get and _defined? with the name written out: the record's own
+    # @name, as a method of its class would read and write it.
+    IVAR_ASKS = { instance_variable_set: ["->(v) { %s = v }", 2], instance_variable_get: ["-> { %s }", 1], instance_variable_defined?: ["-> { defined?(%s) ? true : false }", 1] }.freeze
+    def ivar_asked(me, n, args)
+      src, count = IVAR_ASKS[n.name]
+      return nil unless src && args.size == count && n.block.nil? && me.type.is_a?(Array) && %i[obj inst].include?(me.type[0])
+      name = expr(args[0]).lit
+      nope("#{n.name} by a name that is worked out", n) unless (name.is_a?(Symbol) || name.is_a?(String)) && name.to_s.match?(/\A@[a-z_]\w*\z/)
+      # Each such lambda stands at a place of its own, so that no two are taken for one.
+      pad = (Zlib.crc32("#{n.name} #{name} #{me.type[1]}") % 100_000) + 1
+      node = Prism.parse("#{" " * pad}#{format(src, name)}").value.statements.body[0]
+      k = me.type[0] == :obj ? @app.model(me.type[1]) : klass(me.type)
+      d = Def.new(Compiler::LambdaDef.new(:"#{n.name.to_s.delete("?")}_#{name.to_s.delete("@")}", node), "(#{n.name} #{name} of #{me.type[1]})", k)
+      vals = count == 2 ? [real(expr(args[1]))] : []
+      if me.type[0] == :obj then call_def(d, held(me), vals, n, kind: :model, mod: k)
+      else call_def(d, held(me), vals, n, kind: :object, mod: k, cls: me.type[1], blk: nil) end
+    end
+    # number_with_precision(x, precision:, delimiter:, separator:, strip_insignificant_zeros:): rounded half up as a
+    # decimal, its whole part in groups, and without zeros at its end where that is asked. What the language says
+    # stands for what is not given.
+    def rounded_number(n, args)
+      vals, o = arguments(args)
+      return super unless vals.size == 1 && (o.keys - %i[precision delimiter separator strip_insignificant_zeros]).empty? && (o.keys - [:precision]).any?
+      f = I18n.t(:"number.format", locale: t_lang, default: {}).merge(I18n.t(:"number.precision.format", locale: t_lang, default: {}))
+      nope("number_with_precision in a language that counts the digits that matter", n) if f[:significant]
+      said = ->(k) { o.key?(k) ? (o[k].lit.nil? && o[k].type != :nil ? nope("number_with_precision with #{k}: worked out", n) : o[k].lit) : f[k] }
+      delim, sep, strip = said.(:delimiter).to_s, said.(:separator).to_s, said.(:strip_insignificant_zeros) ? true : false
+      sep = "." if sep.empty?
+      nope("number_with_precision with one mark for both", n) if delim == sep
+      x = need(settle(vals[0]), :to_d)
+      nope("number_with_precision(#{show(x.type)})", n) unless %i[int float].include?(x.type)
+      digits = o[:precision] && o[:precision].type != :nil ? need(settle(o[:precision]), :to_i) : from_ruby(f.fetch(:precision, 3))
+      nope("precision: #{show(digits.type)}", n) unless digits.type == :int
+      plain = hold("cx.rt.rounded(#{coerce(x, :float).code}, #{digits.code}, #{text(".")})?", :str)
+      hold("rt.w_number_shape(mut cx.rt, #{plain.code}, #{text(sep)}, #{text(delim)}, #{strip})", :str)
+    end
+    # number_with_delimiter of a text (what number_with_precision gave, say): the digits before its point in groups.
+    # Nothing given is nothing back.
+    def do_number_with_delimiter(n, args)
+      vals, opts = arguments(args)
+      v = vals.size == 1 ? settle(vals[0]) : nil
+      unless v && (opts.keys - %i[delimiter separator]).empty? && (%i[str safe].include?(bare(v.type)) || v.type == :nil)
+        return super(n, args) unless v && vals.size == 1 && args.size == 1 + (opts.empty? ? 0 : 1) && !args[0].is_a?(Prism::SplatNode)
+        it = given(v, n)
+        return super(n, [it, *args.drop(1)])
+      end
+      return NIL if v.type == :nil
+      f = I18n.t(:"number.format", locale: t_lang, default: {})
+      mark = ->(k, d) { opts[k] ? (opts[k].lit.is_a?(String) ? opts[k].lit : nope("number_with_delimiter with #{k}: worked out", n)) : f.fetch(k, d).to_s }
+      delim, sep = mark.(:delimiter, ","), mark.(:separator, ".")
+      one = ->(x) { hold("rt.w_delimit_text(mut cx.rt, #{x.code}, #{text(delim)}, #{text(sep)})", :str) }
+      return one.(v) unless opt?(v.type)
+      v = held(v)
+      r = tmp
+      emit "let #{r}: Option<rt.S> = .None"
+      some(v) { |x| emit "#{r} = .Some(#{one.(x).code})" }
+      V.new(r, [:opt, :str])
+    end
+    # request.request_id (uuid): the one the request came with, or one made now, which the answer's header then names.
+    def request_call(me, n, args, used)
+      return super unless %i[request_id uuid].include?(n.name) && args.empty? && n.block.nil?
+      hold("cx.rt.request_id()?", :str)
+    end
     # includes(nil) asks for nothing.
     # What to load beforehand, chosen when the program runs (cards ? WITH_CARDS : { court: :club }): nothing is loaded
     # beforehand here, and each record is fetched when it is asked for, which gives the same answers.
@@ -245,6 +309,7 @@ module Bor
     # A hash made when the program runs is blank when nothing is in it; it, or a set, or nil where it is blank.
     def blank(v) = hash?(v.type) ? (void?(v.type[1]) ? "true" : "(#{hkeys(v)}.len() == 0)") : super
     def typed_call(me, n, args, used)
+      if IVAR_ASKS.key?(n.name) && (r = ivar_asked(me, n, args)) then return r end
       if (r = more_asked(me, n, args, used)) then return r end
       return presence(held(settle(me))) if n.name == :presence && args.empty? && n.block.nil? && (set?(me.type) || hash?(me.type) || dhash?(me.type))
       # nil.to_a is the empty list also where what is asked is a list or nothing.

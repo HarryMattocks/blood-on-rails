@@ -389,6 +389,12 @@ fn uuid(b: [u8]) -> str {
     let k = (b[8] >> 6).to_u64()
     "${h[0..8].clone()}-${h[8..12].clone()}-4${h[13..16].clone()}-${v[k..k + 1].clone()}${h[17..20].clone()}-${h[20..32].clone()}"
 }
+/// request.request_id: the one the request came with, or one made now and kept, so that the answer's header names it.
+pub fn Rt.request_id(mut r: Rt) -> S needs { crypt.Ssl } fails { Raise } {
+    if r.req_id is .None { r.req_id = .Some(uuid(r.rand(16)?)) }
+    let id = r.req_id ?? ""
+    r.str(id)
+}
 fn Rt.tail(mut r: Rt, mut head: std.bytes.Bytes, conf: Config) needs { crypt.Ssl, std.sys.Clock } fails { Raise } {
     let id = match r.req_id { .Some(v) => v.clone(), .None => uuid(r.rand(16)?) }
     head.push_str("x-request-id: ")

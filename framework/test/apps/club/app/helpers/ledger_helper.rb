@@ -16,4 +16,11 @@ module LedgerHelper
     picture = entry.picture
     picture.is_a?(String) || picture.nil? ? picture : url_for(picture)
   end
+
+  # A number in the shapes a page shows it in.
+  def shaped(n)
+    [ number_with_precision(n, precision: 1, strip_insignificant_zeros: true), number_with_precision(n, precision: 2, delimiter: ","),
+      number_with_precision(n * 1000, precision: 3, strip_insignificant_zeros: true, delimiter: " ", separator: ","), number_with_precision(n.to_i, precision: 2, strip_insignificant_zeros: true),
+      number_with_delimiter(number_with_precision(n * 100, precision: 1, strip_insignificant_zeros: true)) ].join(" ")
+  end
 end

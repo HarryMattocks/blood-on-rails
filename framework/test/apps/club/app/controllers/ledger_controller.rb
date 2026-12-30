@@ -300,6 +300,7 @@ class LedgerController < ApplicationController
       when "message" then out = message_told
       when "owners" then out = owners_told
       when "put" then out = put_told
+      when "inner" then out = inner_told
       when "mixed" then out = mixed_told
       when "files" then out = files_told
       when "empties" then out = empties_told
@@ -531,6 +532,18 @@ class LedgerController < ApplicationController
       out << "#{e.created_at}/#{e.day}/#{e.updated_at}" << "day #{e.day} at #{e.created_at}." << [ e.day, e.created_at, nil ].map { |x| "(#{x})" }.join << [ e.created_at, e.created_at ].map(&:to_s).join("=")
       more = [ e.id, e.title, :sym, nil, 1.5, true, Date.new(1999, 12, 31) ]
       out << more.map(&:to_s).join("|") << more.map { |x| "[#{x}]" }.join << more.compact.map { |x| x.class.name }.join(",")
+      out
+    end
+
+    # what is told to a record from outside, a number in its shapes, and the request's own name
+    def inner_told
+      out = []
+      t = Tally.find(params[:tally])
+      out << t.instance_variable_defined?(:@hint).to_s << t.hint
+      t.instance_variable_set(:@hint, "set #{t.key}")
+      out << t.hint << t.instance_variable_get(:@hint).to_s << t.instance_variable_defined?(:@hint).to_s
+      out << helpers.shaped(params[:n].to_f)
+      out << request.request_id.size.to_s << (request.request_id == request.uuid).to_s << (params[:show] ? request.request_id : "-")
       out
     end
 end
