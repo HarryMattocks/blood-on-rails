@@ -257,6 +257,12 @@ class LedgerController < ApplicationController
         User.find(params[:id]).update_columns(password_digest: params[:digest].to_s)
         out << "adopted"
       when "by_token" then out << User.find_by_password_reset_token(params[:token])&.email_address.to_s << "."
+      when "queued" # work for later: with CLUB_QUEUE=1 it is Solid Queue's, and test/club_jobs.rb reads and runs it
+        TidyJob.perform_later(params[:id].to_i)
+        TidyJob.set(wait: 5.minutes, queue: :slow, priority: 3).perform_later(7)
+        NoteJob.perform_later(Entry.find(params[:id]), params[:text].to_s, :sym, nil, true, [ 1, "two" ], { a: 1, "b" => "x" }, note: params[:note], at: 2)
+        NoteJob.set(wait: 0).perform_later(Entry.find(params[:id]), "at once")
+        out << "queued"
       when "wide" # more columns than one word has bits: what changed, on both sides of the 64th
         w = params[:id] ? Wide.find(params[:id]) : Wide.create!(name: "wide")
         w.a02 = params[:low] if params[:low]

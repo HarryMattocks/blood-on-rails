@@ -22,6 +22,7 @@ require_relative "json"
 require_relative "jsonwrites"
 require_relative "signed"
 require_relative "secure"
+require_relative "jobs"
 require_relative "records"
 require_relative "kept"
 require_relative "merge"
@@ -276,6 +277,7 @@ module Bor
       cx.rt.keep()?
       // The request is this program's to answer: what it wrote to the cache is written now.
       cx.rt.cache_keep()
+      rt.w_jobs_keep(mut cx.rt, mut cx.w)
       a
       } catch { rt.Raise { .. } => {
       cx.rt.undo_tx()

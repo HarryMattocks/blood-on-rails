@@ -1,0 +1,172 @@
+# frozen_string_literal: true
+# Work for later, started by compiled code: Job.perform_later and Job.set(wait:, queue:, priority:).perform_later, where the app's jobs are kept by Solid Queue. The rows are the ones
+# SolidQueue::Job.enqueue writes (the job, and its place among those ready or scheduled), with the arguments as
+# ActiveJob serializes them. Any other adapter, a job with callbacks of its own around enqueueing, a limit on how many
+# run at once, or an argument ActiveJob would write in a way not done here, is Rails'.
+module Bor
+  module Jobs
+    def show(t) = t.is_a?(Array) && t[0] == :job_set ? "a job to start" : super
+    def blood(t) = t.is_a?(Array) && t[0] == :job_set ? "i64" : super
+    # A piece of text worked out when the program runs; the other pieces are written here.
+    Worked = Struct.new(:code)
+    def joined(parts) = parts.chunk_while { |a, b| a.is_a?(String) && b.is_a?(String) }.map { |c| c[0].is_a?(String) ? c.join : c[0] }
+    def job_facts(k, n, mail: nil)
+      shape = Facts::Asks.job_shape(nil, k.name, mail&.name)
+      # Not a job compiled code starts: Rails starts it, when the request comes this way.
+      return nil unless shape.start_with?("solid/")
+      facts.same(["job_shape", k.name, mail&.name], "how #{mail ? "mail of #{mail.name}" : k.name} is queued")
+      _, where, pri = shape.split("/")
+      place = where == "own" ? (facts.value(["job_place"], "where the queue's database is", "O") or nope("the place of the queue's database", n)) : nil
+      queue = facts.value(["job_queue", k.name, mail&.name], "the queue of #{mail ? "mail of #{mail.name}" : k.name}") or nope("the queue of #{k.name}", n)
+      zone = facts.value(["job_zone"], "the time zone a job is given", "O") or nope("the time zone a job is given", n)
+      { place:, queue:, pri: pri == "nil" ? nil : pri.to_i, zone:, prefixed: shape.split("/")[3] == "prefix" }
+    end
+    def class_call(me, n, args, used)
+      k = me.type[1]
+      if k.is_a?(Class) && defined?(ActiveJob::Base) && k < ActiveJob::Base && n.block.nil? && !@app.find_def(k, n.name, singleton: true)
+        return enqueue_job(k, args, {}, n) if n.name == :perform_later
+        if n.name == :set && args.size <= 1
+          o = args[0] ? expr(args[0]).lit : {}
+          return V.new("0", [:job_set, k], o) if o.is_a?(Hash)
+        end
+      end
+      super
+    end
+    def job_set_call(me, n, args, _used) = n.name == :perform_later && n.block.nil? ? enqueue_job(me.type[1], args, me.lit, n) : nil
+    def enqueue_job(k, arg_nodes, opts, n, mail: nil, ready: nil)
+      f = job_facts(k, n, mail:) or return later!(mail ? "#{mail.name}: deliver_later, mail" : "#{k.name}.perform_later, a job", n)
+      nope("perform_later with #{(opts.keys - %i[wait queue priority]).join(", ")}", n) unless (opts.keys - %i[wait queue priority]).empty?
+      queue = "cx.facts.text(#{f[:queue]})"
+      if (q = opts[:queue]) && q.type != :nil
+        nope("a queue named when the job is started, where queues have a prefix or the name is worked out", n) unless (q.lit.is_a?(String) || q.lit.is_a?(Symbol)) && !f[:prefixed]
+        queue = text(q.lit.to_s)
+      end
+      pri = f[:pri] ? "Option.Some(#{f[:pri]}i64)" : "Option<i64>.None"
+      if (p = opts[:priority]) && p.type != :nil
+        nope("a priority that is worked out", n) unless p.lit.is_a?(Integer)
+        pri = "Option.Some(#{p.lit}i64)"
+      end
+      wait = "Option<i64>.None"
+      if (w = opts[:wait]) && w.type != :nil
+        w = settle(w)
+        nope("a job that waits #{show(w.type)}", n) unless %i[span int].include?(w.type)
+        wait = "Option.Some(#{w.type == :int ? "(#{w.code} * 1000000)" : w.code})"
+      end
+      # An argument ActiveJob would write in a way not done here: Rails starts this job.
+      parts = begin
+        ready || job_list(arg_nodes, n)
+      rescue Unsupported => e
+        return later!("#{k.name}.perform_later (#{e.message[0, 90]})", n)
+      end
+      # Every piece is worked out before the text is put together: working one out may itself write text.
+      at = tmp
+      emit "let #{at} = cx.rt.begin()"
+      joined(parts).each { |x| emit "cx.rt.add(#{x.is_a?(Worked) ? x.code : text(x)})" }
+      args = hold("cx.rt.done(#{at})", :str)
+      place = f[:place] ? "cx.facts.opt(#{f[:place]})" : "Option<rt.S>.None"
+      emit "rt.w_job(mut cx.rt, mut cx.w, #{place}, #{text(k.name)}, #{queue}, #{pri}, #{args.code}, #{wait}, #{text(I18n.default_locale.to_s)}, cx.facts.opt(#{f[:zone]}))?"
+      V.new("true", :bool, true)
+    end
+    # The pieces of a list of arguments as JSON: plain texts written here, and codes of texts worked out when run.
+    def job_list(nodes, n)
+      out = ["["]
+      nodes.each_with_index do |x, i|
+        out << "," if i > 0
+        nope("a job given arguments spread out of a list", n) if x.is_a?(Prism::SplatNode) || x.is_a?(Prism::BlockArgumentNode)
+        # Words after the plain arguments are keywords: ActiveJob notes which.
+        out.concat(x.is_a?(Prism::KeywordHashNode) ? job_hash(x, n, "_aj_ruby2_keywords") : job_piece(x, n))
+      end
+      out << "]"
+    end
+    def job_hash(x, n, mark)
+      nope("a job given a hash with keys that are worked out", n) unless x.elements.all? { _1.is_a?(Prism::AssocNode) && (_1.key.is_a?(Prism::SymbolNode) || _1.key.is_a?(Prism::StringNode)) }
+      keys = x.elements.map { _1.key.unescaped }
+      nope("a job given a hash with a key of ActiveJob's own, or one twice", n) if keys.any? { _1.start_with?("_aj_") } || keys.uniq.size != keys.size
+      syms = x.elements.select { _1.key.is_a?(Prism::SymbolNode) }.map { _1.key.unescaped }
+      nope("keywords that are not symbols", n) if mark == "_aj_ruby2_keywords" && syms.size != keys.size
+      out = ["{"]
+      x.elements.each { |e| out << "#{JSON.generate(e.key.unescaped)}:"; out.concat(job_piece(e.value, n)); out << "," }
+      out << "#{JSON.generate(mark)}:#{JSON.generate(syms)}}"
+    end
+    def job_piece(x, n)
+      return job_list(x.elements, n) if x.is_a?(Prism::ArrayNode)
+      return job_hash(x, n, "_aj_symbol_keys") if x.is_a?(Prism::HashNode)
+      job_value(settle(expr(x)), n)
+    end
+    def job_value(v, n)
+      t = v.type
+      return ["null"] if t == :nil
+      if opt?(t)
+        r, x = tmp, tmp
+        code, inner = lines do
+          parts = job_value(V.new(x, bare(t)), n)
+          at = tmp
+          emit "let #{at} = cx.rt.begin()"
+          joined(parts).each { |p| emit "cx.rt.add(#{p.is_a?(Worked) ? p.code : text(p)})" }
+          hold("cx.rt.done(#{at})", :str).code
+        end
+        emit "let #{r}: rt.S = #{text("null")}"
+        emit "if #{v.code} is .Some(#{x}) {"
+        @fn.lines.concat(code)
+        emit "#{r} = #{inner}"
+        emit "}"
+        return [Worked.new(r)]
+      end
+      case t
+      when :bool then [v.lit.nil? ? Worked.new(hold("(if #{v.code} { #{text("true")} } else { #{text("false")} })", :str).code) : v.lit.to_s]
+      when :int
+        return [v.lit.to_s] if v.lit.is_a?(Integer)
+        i = hold(v.code, :int)
+        [Worked.new(hold("cx.rt.str(\"${#{i.code}}\")", :str).code)]
+      when :str, :safe then [Worked.new(hold("rt.w_json_strict(mut cx.rt, #{v.code})?", :str).code)]
+      when :sym
+        nope("a job given a symbol that is worked out", n) unless v.lit.is_a?(Symbol)
+        [JSON.generate({ "_aj_serialized" => "ActiveJob::Serializers::SymbolSerializer", "value" => v.lit.to_s })]
+      else
+        if t.is_a?(Array) && t[0] == :obj && t[1].is_a?(String)
+          m = @app.model(t[1])
+          nope("a job given a #{t[1]}, which is one of several kinds or has a key of its own", n) unless m.descendants.empty? && m.base_class == m && signed_by_id?(m) && defined?(GlobalID) && GlobalID.app
+          v = held(v)
+          [Worked.new(hold("rt.w_job_record(mut cx.rt, #{text("gid://#{GlobalID.app}/#{m.name}/")}, #{row(v)}.c_id)?", :str).code)]
+        else
+          nope("a job given #{show(t)}", n)
+        end
+      end
+    end
+  end
+  class Compiler
+    prepend Jobs
+  end
+  module Facts::Asks
+    module_function
+    # "solid/same|own/PRIORITY/plain|prefix/..." when a job of this class goes to Solid Queue in the way compiled code
+    # writes it; otherwise "no: " and why. For mail the class is the delivery job and `mail` the mailer.
+    def job_shape(_app, name, mail = nil)
+      k = Object.const_get(name)
+      return "no: jobs are kept by #{k.queue_adapter.class.name.to_s.demodulize.delete_suffix("Adapter")}, not by Solid Queue" unless k.queue_adapter.class.name == "ActiveJob::QueueAdapters::SolidQueueAdapter"
+      # ActiveJob's own two (the log's tags, and the notice that the log writes down) leave nothing to see.
+      return "no: callbacks of the job's own around enqueueing" unless k._enqueue_callbacks.to_a.all? { |c| c.filter.is_a?(Proc) && c.filter.source_location[0].end_with?("/active_job/logging.rb", "/active_job/instrumentation.rb") }
+      heard = %w[enqueue.active_job enqueue_at.active_job].flat_map { |e| ActiveSupport::Notifications.notifier.listeners_for(e) }.map { |l| l.instance_variable_get(:@delegate) || l }
+      return "no: something of the app's listens to jobs being queued" unless heard.all? { |d| d.is_a?(ActiveSupport::LogSubscriber) || d.class.name.to_s.start_with?("ActiveSupport::", "ActiveJob::") }
+      return "no: a limit on how many run at once" if k.respond_to?(:concurrency_key) && k.concurrency_key
+      return "no: started only after the transaction" if k.enqueue_after_transaction_commit
+      own = { serialize: ActiveJob::Core, enqueue: ActiveJob::Enqueuing, initialize: ActiveJob::Core, queue_name: ActiveJob::QueueName, priority: ActiveJob::QueuePriority }
+      return "no: methods of ActiveJob's written anew" unless own.all? { |m, o| k.instance_method(m).owner == o || (m == :initialize && k.instance_method(m).owner == k && mail) || k.instance_method(m).owner.name.to_s.start_with?("ActiveJob::") }
+      # Without queue_as the name is a block of ActiveJob's own that gives the default.
+      own_block = k.queue_name.is_a?(Proc) && !k.queue_name.source_location[0].end_with?("/active_job/queue_name.rb")
+      return "no: a queue or a priority worked out for each job" if k.priority.is_a?(Proc) || (own_block && !mail)
+      job = mail ? k.new(Object.const_get(mail).name, "x", "deliver_now", args: []) : k.new
+      return "no: tables of the queue with names of their own" unless SolidQueue::Job.table_name == "solid_queue_jobs" && SolidQueue::ReadyExecution.table_name == "solid_queue_ready_executions" && SolidQueue::ScheduledExecution.table_name == "solid_queue_scheduled_executions"
+      q, main = SolidQueue::Record.connection_db_config, ActiveRecord::Base.connection_db_config
+      "solid/#{place_of(q) == place_of(main) ? "same" : "own"}/#{job.priority.inspect}/#{k.queue_name_prefix ? "prefix" : "plain"}/#{I18n.default_locale}/#{defined?(GlobalID) && GlobalID.app}/#{q.adapter}"
+    rescue StandardError => e
+      "no: #{e.class}"
+    end
+    def job_queue(_app, name, mail = nil)
+      k = Object.const_get(name)
+      (mail ? k.new(Object.const_get(mail).name, "x", "deliver_now", args: []) : k.new).queue_name
+    end
+    def job_zone(_app) = Time.zone&.name
+    def job_place(_app) = place_of(SolidQueue::Record.connection_db_config)
+  end
+end

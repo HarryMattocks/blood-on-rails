@@ -14,11 +14,12 @@ namespace rt
 @inline pub fn Bits.any(m: Bits) -> bool { m.a != 0 || m.b != 0 }
 @inline pub fn Bits.only(m: Bits, of: Bits) -> Bits { Bits { a: m.a & of.a, b: m.b & of.b } }
 
-pub struct Wr { depth: i64, wrote: u64, ran: u64, built: Vec<(u64, u64)>, tainted: Vec<u32>, commits: Vec<(u64, i64)> }
+pub struct Wr { depth: i64, wrote: u64, ran: u64, built: Vec<(u64, u64)>, tainted: Vec<u32>, commits: Vec<(u64, i64)>, jobs: Vec<QJob>, qdb: u64 }
 
-pub fn Wr.new() -> Wr { Wr { depth: 0, wrote: 0, ran: 0, built: [], tainted: [], commits: [] } }
+pub fn Wr.new() -> Wr { Wr { depth: 0, wrote: 0, ran: 0, built: [], tainted: [], commits: [], jobs: [], qdb: 0 } }
 pub fn Wr.reset(mut w: Wr) {
     w.depth = 0
+    w.jobs.truncate(0)
     w.wrote = 0
     w.ran = 0
     w.built.truncate(0)
@@ -581,4 +582,134 @@ pub fn w_token_read(mut r: Rt, key: S, sha1: bool, url: bool, given: Option<S>, 
         if t <= r.now { return w_untold(mut r, mode >= 2)? }
     }
     .Some(r.json_get(inner, r.str("data"))? ?? fail r.elsewhere(odd))
+}
+
+// ---------- work for later: a job as Solid Queue keeps it ----------
+
+/// A job to start: what ActiveJob would hand Solid Queue. `place` is where the queue's own database is, when it has one.
+pub struct QJob { class: str, queue: str, args: str, priority: Option<i64>, wait: Option<i64>, locale: str, zone: Option<str>, place: str }
+
+/// A text as JSON.generate of Ruby writes it. What Ruby would write with an escape of its own choosing, or refuse
+/// (bytes that are no UTF-8), is Rails'.
+pub fn w_json_strict(mut r: Rt, s: S) -> S fails { Raise } {
+    if (try std.bytes.to_str(r.view(s))) is .Err(_) { fail r.elsewhere("a job given a text that is no UTF-8") }
+    let o = std.bytes.Bytes.new()
+    o.push_byte('"')
+    for c in r.view(s) {
+        if c == '"' { o.push_str("\\\"") } else if c == '\\' { o.push_str("\\\\") } else if c == 10 { o.push_str("\\n") } else if c == 13 { o.push_str("\\r") }
+        else if c == 9 { o.push_str("\\t") } else if c < 0x20 || c == 0x7F { fail r.elsewhere("a job given a text with control letters") } else { o.push_byte(c) }
+    }
+    o.push_byte('"')
+    r.str(o.into_str_lossy())
+}
+/// {"_aj_globalid":"gid://app/Model/id"}: a record as a job is given it. One not yet saved has no such name.
+pub fn w_job_record(mut r: Rt, head: S, id: Option<i64>) -> S fails { Raise } {
+    let n = id ?? fail r.elsewhere("a job given a record not yet saved")
+    r.str("{\"_aj_globalid\":\"${r.owned(head)}$n\"}")
+}
+fn w_uuid(mut r: Rt) -> str needs { crypt.Ssl } fails { Raise } {
+    let b = crypt.random(16) ?? fail r.elsewhere("no randomness for the id of a job")
+    b[6] = (b[6] & 0x0F) | 0x40
+    b[8] = (b[8] & 0x3F) | 0x80
+    let h = std.enc.hex_str(b)
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}
+fn w_iso9(ns: i64) -> str {
+    let o = std.bytes.Bytes.new()
+    stamp(mut o, ns / 1000, 'T', 6)
+    digits(mut o, ns % 1000, 3)
+    o.push_byte('Z')
+    o.into_str_lossy()
+}
+fn w_db_time(us: i64) -> str {
+    let o = std.bytes.Bytes.new()
+    stamp(mut o, us, ' ', 6)
+    o.into_str_lossy()
+}
+fn w_q_run(db: u64, sql: str) -> bool needs { Sqlite } {
+    let st = Sqlite.prepare(db, sql)
+    if st == 0 { return false }
+    let k = Sqlite.step(st)
+    Sqlite.finish(st)
+    k >= 0
+}
+/// The rows of one job: the job, and its place among those ready or those scheduled. As SolidQueue::Job.enqueue does
+/// it: scheduled for now, or for the moment asked for after it has been a float (ActiveJob hands it over as one).
+fn w_job_write(mut r: Rt, db: u64, j: QJob) -> bool needs { Sqlite, crypt.Ssl, std.sys.Clock } fails { Raise } {
+    let now = std.sys.Clock.wall().ns
+    let sched = match j.wait { .Some(us) => crypt.float_time(now + us * 1000), .None => now }
+    let id = w_uuid(mut r)?
+    let o = std.bytes.Bytes.new()
+    o.push_str("{\"job_class\":")
+    std.json.push_str_with(mut o, j.class, std.json.PutStrOptions {})
+    o.push_str(",\"job_id\":\"$id\",\"provider_job_id\":null,\"queue_name\":")
+    std.json.push_str_with(mut o, j.queue, std.json.PutStrOptions {})
+    o.push_str(",\"priority\":")
+    if j.priority is .Some(p) { o.push_i64(p) } else { o.push_str("null") }
+    o.push_str(",\"arguments\":")
+    o.push_str(j.args)
+    o.push_str(",\"executions\":0,\"exception_executions\":{},\"locale\":")
+    std.json.push_str_with(mut o, j.locale, std.json.PutStrOptions {})
+    o.push_str(",\"timezone\":")
+    if j.zone is .Some(z) { std.json.push_str_with(mut o, z, std.json.PutStrOptions {}) } else { o.push_str("null") }
+    o.push_str(",\"enqueued_at\":\"${w_iso9(std.sys.Clock.wall().ns)}\",\"scheduled_at\":\"${w_iso9(sched)}\"}")
+    let body = o.into_str_lossy()
+    let at = w_db_time(std.sys.Clock.wall().ns / 1000)
+    let st = Sqlite.prepare(db, "INSERT INTO \"solid_queue_jobs\" (\"queue_name\", \"class_name\", \"arguments\", \"priority\", \"active_job_id\", \"scheduled_at\", \"created_at\", \"updated_at\") VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING \"id\"")
+    if st == 0 { return false }
+    Sqlite.bind_text(st, 1, j.queue)
+    Sqlite.bind_text(st, 2, j.class)
+    Sqlite.bind_text(st, 3, body)
+    Sqlite.bind_int(st, 4, j.priority ?? 0)
+    Sqlite.bind_text(st, 5, id)
+    Sqlite.bind_text(st, 6, w_db_time(sched / 1000))
+    Sqlite.bind_text(st, 7, at)
+    Sqlite.bind_text(st, 8, at)
+    if Sqlite.step(st) != 1 { Sqlite.finish(st)
+        return false }
+    let row = Sqlite.col_int(st, 0)
+    let _ = Sqlite.step(st)
+    Sqlite.finish(st)
+    let due = sched <= std.sys.Clock.wall().ns
+    let then = w_db_time(std.sys.Clock.wall().ns / 1000)
+    let ex = Sqlite.prepare(db, if due { "INSERT INTO \"solid_queue_ready_executions\" (\"job_id\", \"queue_name\", \"priority\", \"created_at\") VALUES (?, ?, ?, ?)" }
+        else { "INSERT INTO \"solid_queue_scheduled_executions\" (\"job_id\", \"queue_name\", \"priority\", \"created_at\", \"scheduled_at\") VALUES (?, ?, ?, ?, ?)" })
+    if ex == 0 { return false }
+    Sqlite.bind_int(ex, 1, row)
+    Sqlite.bind_text(ex, 2, j.queue)
+    Sqlite.bind_int(ex, 3, j.priority ?? 0)
+    Sqlite.bind_text(ex, 4, then)
+    if !due { Sqlite.bind_text(ex, 5, w_db_time(sched / 1000)) }
+    let k = Sqlite.step(ex)
+    Sqlite.finish(ex)
+    k >= 0
+}
+/// Job.perform_later. In the app's own database the rows are part of what the request writes. In a database of its
+/// own they are written when the answer is ready (w_jobs_keep), so that a request Rails answers after all starts the
+/// job once. Inside a transaction of the app's, when a job is started depends on how the transaction ends: Rails'.
+pub fn w_job(mut r: Rt, mut w: Wr, place: Option<S>, class: S, queue: S, priority: Option<i64>, args: S, wait: Option<i64>, locale: S, zone: Option<S>) needs { Sqlite, crypt.Ssl, std.sys.Clock } fails { Raise } {
+    if w.depth > 0 { fail r.elsewhere("a job started inside a transaction") }
+    let z: Option<str> = match zone { .Some(s) => .Some(r.owned(s)), .None => .None }
+    let j = QJob { class: r.owned(class), queue: r.owned(queue), args: r.owned(args), priority, wait, locale: r.owned(locale), zone: z, place: "" }
+    if place is .Some(p) { j.place = r.owned(p)
+        w.jobs.push(j)
+        return }
+    r.writes()?
+    let mine = r.begin_tx()?
+    if !w_job_write(mut r, r.db, j)? { fail r.elsewhere("a job the queue's tables did not take") }
+    r.end_tx(mine)?
+}
+/// The answer is ready: the jobs for a queue with a database of its own are written, each in a transaction.
+pub fn w_jobs_keep(mut r: Rt, mut w: Wr) needs { Sqlite, crypt.Ssl, std.sys.Clock, std.sys.Stdio } {
+    if w.jobs.len() == 0 { return }
+    let jobs = w.jobs.clone()
+    w.jobs.truncate(0)
+    for j in jobs {
+        if w.qdb == 0 { w.qdb = Sqlite.open(j.place) }
+        let ok = w.qdb != 0 && w_q_run(w.qdb, "BEGIN") && (try w_job_write(mut r, w.qdb, j)) is .Ok(true)
+        if ok { let _ = w_q_run(w.qdb, "COMMIT") } else {
+            if w.qdb != 0 { let _ = w_q_run(w.qdb, "ROLLBACK") }
+            std.sys.Stdio.eprintln("blood on rails: a job (${j.class}) could not be written to the queue's database")
+        }
+    }
 }

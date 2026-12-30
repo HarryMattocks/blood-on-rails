@@ -49,6 +49,12 @@ Rails.application.configure do
 
   # Replace the default in-process and non-durable queuing backend for Active Job.
   # config.active_job.queue_adapter = :resque
+  # With CLUB_QUEUE=1 the jobs are Solid Queue's, in the app's database or in the one CLUB_QUEUE_DB names; without
+  # it they are run in the process, as Rails does when nothing is set.
+  if ENV["CLUB_QUEUE"] == "1"
+    config.active_job.queue_adapter = :solid_queue
+    config.solid_queue.connects_to = { database: { writing: :queue } }
+  end
 
   # Ignore bad email addresses and do not raise email delivery errors.
   # Set this to true and configure the email server for immediate delivery to raise delivery errors.

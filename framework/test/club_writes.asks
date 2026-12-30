@@ -107,6 +107,10 @@ def swap_token(c):
 def swap_digest(c):
     told(other(c),"password",id="1",password="made over there",again="made over there"); d=told(other(c),"digest",id="1"); told(c,"adopt",id="1",digest=d); return c.ask("POST","/ledger/do/knows",{"id":"1","password":"made over there"})
 go("the other side's token",swap_token); go("the other side's digest",swap_digest); go("the other side's digest, a wrong password",lambda c:c.ask("POST","/ledger/do/knows",{"id":"1","password":"made over here"}))
+# Work for later, where the club's jobs are Solid Queue's (CLUB_QUEUE=1): what stands in the queue is read, and run,
+# by test/club_jobs.rb afterwards.
+if _os.environ.get("CLUB_QUEUE")=="1":
+    did("queued","queued",id="2",text='say "hi"\n\u00e9',note="n"); did("queued, no note","queued",id="4",text="plain")
 # A table of seventy columns and more: the changes of a record on both sides of the 64th column.
 def wide(name,what="wide",**f):
     go("ledger wide "+name,lambda c:c.ask("POST","/ledger/do/"+what,f)); go("ledger wides after "+name,lambda c:c.ask("POST","/ledger/do/wides",{}))
