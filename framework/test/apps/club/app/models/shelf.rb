@@ -24,6 +24,9 @@ module Shelf
   end
 
   RATE = 5
+  OPENED = Time.utc(2000, 3, 1)
+  MOVED = Date.new(2024, 1, 1)
+  QUIET = %w[love day].to_set.freeze
   ALL = [
     Book.new(slug: "dune", title: "Dune", pages: 412, tags: %w[sand worms]),
     Book.new(slug: "emma", title: "Emma", pages: 280, tags: %w[love]),

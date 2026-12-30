@@ -23,6 +23,13 @@ class LibraryController < ApplicationController
     when "site"
       uri = URI.parse(params[:url].to_s)
       @lines << (uri.is_a?(URI::HTTP) ? "the web" : "elsewhere") << "host #{uri.host}" << "path #{uri.path}" << "query #{uri.query}" << uri.to_s
+    when "ago"
+      from, to = params[:from].to_i, params[:to].to_i
+      @lines << helpers.distance_of_time_in_words(from, to) << helpers.distance_of_time_in_words(from, to, include_seconds: true) << helpers.distance_of_time_in_words(Shelf::OPENED + from, Shelf::MOVED)
+      @lines << "opened #{helpers.time_ago_in_words(Shelf::OPENED)} ago"
+    when "seen" then seen(params[:tags].to_s.split(","))
+    when "pill" then return render(html: helpers.dotted(helpers.pill(params[:text].to_s, strong: params[:strong].present?), helpers.number_with_delimiter(Shelf::ALL.sum(&:pages)), "<raw>"))
+    when "bare" then return render(html: "<i>#{params[:text]}</i> & co", status: :accepted)
     else raise Shelf::Missing, "no such desk"
     end
     render plain: @lines.join("\n")
@@ -40,6 +47,12 @@ class LibraryController < ApplicationController
   def desk
   end
 
+  # A page that knows its own address, with texts whose values depend on which text it is (GuideHelper).
+  def guide
+  end
+
+  def topic = render(:guide)
+
   private
     def at_the_desk
       @desk = "open"
@@ -54,6 +67,16 @@ class LibraryController < ApplicationController
       usual = loan == Shelf::Loan.new(Shelf.find("dune"))
       @lines << "fee #{loan.fee}" << (loan.note || "no note") << (usual ? "the usual" : "another")
       @desk = "busy" if loan.fee > 20
+    end
+
+    # Which tags are asked for the first time, and which books carry any of them: sets, in the order things went in.
+    def seen(tags)
+      asked = Set.new
+      twice = tags.reject { |t| asked.add?(t) }
+      known = Shelf::ALL.flat_map(&:tags).to_set
+      carried = Shelf::ALL.select { |b| b.tags.to_set.intersect?(asked) }.map(&:slug)
+      @lines << "asked #{asked.to_a.join(",")}" << "twice #{twice.join(",")}" << "known #{(asked & known).size} of #{asked.size}" << "unknown #{(asked - known).to_a.join(",")}"
+      @lines << "carried by #{carried.join(",")}" << "all known: #{asked.subset?(known)}" << "#{(asked | Shelf::QUIET).size} with the quiet ones" << "quiet: #{Shelf::QUIET.include?(tags.first.to_s)}"
     end
 
     def words(text)

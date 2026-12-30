@@ -23,6 +23,8 @@ Rails.application.routes.draw do
   post "reports/:id" => "reports#touch"
   get "library/colours" => "library#colours"
   get "library/desk" => "library#desk"
+  get "library/guide" => "library#guide", as: :library_guide
+  get "library/topics/:id" => "library#topic", as: :library_topic
   get "library/:what" => "library#show"
   scope "(:lang)", lang: /en|fr|zh\-hans/ do
     get "about" => "pages#show", as: :about, defaults: { page: "about" }

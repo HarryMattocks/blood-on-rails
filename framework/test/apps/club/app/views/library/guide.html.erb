@@ -1,0 +1,14 @@
+<% content_for :title, t("guide.title") %>
+<nav>
+  <% [ [ "Club", root_path ], [ "Guide", "/library/guide" ], [ "Guide/", "/library/guide/" ], [ "Asked", "/library/guide?q=1" ], [ "Library", "/library" ], [ "Topic", library_topic_path("a b") ], [ "Whole", library_guide_url ] ].each do |label, path| %>
+    <%= link_to label, path, aria: { current: guide_here(path) } %>
+  <% end %>
+</nav>
+<p class="panel"><%= guide_pattern %> · <%= guide_kept %> · <%= url_for(only_path: false) %> · <%= url_for(only_path: false, **GuideHelper::HOST) %> · <%= url_for(only_path: true) %></p>
+<p>here: <%= guide_here(params[:at]) || "elsewhere" %>, <%= current_page?(nil) %></p>
+<% guide_topics.each do |topic| %>
+  <section id="<%= topic[:key] %>">
+    <h2><%= topic[:title] %></h2>
+    <% topic[:questions].each do |q| %><h3 data-key="<%= q[:key] %>"><%= q[:question] %></h3><p><%= q[:answer] %></p><% if q[:note] %><small><%= q[:note] %></small><% end %><% end %>
+  </section>
+<% end %>

@@ -33,6 +33,8 @@ module Bor
         i = n.to_s[/\d+/]
         next "fn lab_run_#{i}(mut cx: Cx) needs { #{Compiler::NEEDS}, std.sys.Stdio } {\n    let _ = try std.sys.Stdio.write_out(\"#{i} refused\\n\")\n}" if refused[n]
         name, type = @fns[n]
+        # Two cases that read the same are one function in the program (merge.rb).
+        name = (c.instance_variable_get(:@merged) || {}).fetch(name, name)
         show = case c.blood(type)
                when "rt.S" then "cx.rt.owned(x)"
                when "Option<rt.S>" then "(match x { .Some(s) => cx.rt.owned(s), .None => \"nil\" })"

@@ -208,6 +208,14 @@ module Bor
     def page_here(n, args)
       nope("current_page? with options", n) unless args.size == 1 && !args[0].is_a?(Prism::KeywordHashNode)
       a = settle(expr(args[0]))
+      # Without an address Rails asks whether the page is the one url_for gives for itself.
+      if a.type == :nil || (opt?(a.type) && %i[str safe].include?(a.type[1]))
+        r = tmp
+        emit "let #{r} = false"
+        own = -> { emit "#{r} = cx.rt.current_page(#{settle(page_address(n, {})).code})" }
+        a.type == :nil ? own.call : some(held(a), own) { |x| emit "#{r} = cx.rt.current_page(#{x.code})" }
+        return V.new(r, :bool)
+      end
       nope("current_page?(#{show(a.type)})", n) unless %i[str safe].include?(a.type)
       hold("cx.rt.current_page(#{a.code})", :bool)
     end
@@ -216,6 +224,98 @@ module Bor
       specs = routes_here.map { _1.journey.path.spec.to_s }.uniq
       nope("route_uri_pattern on a page with #{specs.size} routes", n) unless specs.size == 1
       from_ruby(specs[0])
+    end
+
+    # ---------- how long ago ----------
+
+    DISTANCES = %w[less_than_x_seconds half_a_minute less_than_x_minutes x_minutes about_x_hours x_days about_x_months x_months about_x_years over_x_years almost_x_years]
+    # A moment for distance_of_time_in_words, and the clock of its own zone, both in microseconds. A plain Time and a
+    # date are on the clock of the server, which is UTC here as everywhere in a compiled program.
+    def moment_and_wall(v, n)
+      v = settle(need(v, :to_time))
+      case v.type
+      when :ztime then v = held(v); [moment(v), wall(v)]
+      when :time then v = held(v); [v, v]
+      when :date then v = hold("(#{v.code} * 86_400_000_000)", :time); [v, v]
+      when :int then v = hold("(#{v.code} * 1_000_000)", :time); [v, v]
+      else nope("how long ago #{show(v.type)} was", n) end
+    end
+    # distance_of_time_in_words(from, to, include_seconds: true), time_ago_in_words(from): Rails' own steps decide
+    # which text and which number (runtime/ruby.blood); the text is the app's, in the page's language.
+    def time_distance(n, from, to, opts)
+      nope("#{n.name} with #{(opts.keys - [:include_seconds]).join(", ")}", n) unless (opts.keys - [:include_seconds]).empty?
+      secs = opts[:include_seconds] ? settle(opts[:include_seconds]) : from_ruby(false)
+      nope("include_seconds: #{show(secs.type)}", n) unless secs.type == :bool
+      a, aw = moment_and_wall(from, n)
+      b, bw = moment_and_wall(to, n)
+      d = hold("rt.time_distance(#{a.code}, #{aw.code}, #{b.code}, #{bw.code}, #{secs.code})", :int)
+      out = tmp
+      emit "let #{out}: rt.S = #{zero(:str)}"
+      DISTANCES.each_with_index do |key, i|
+        code, v = lines { settle(one_text(n, "datetime.distance_in_words.#{key}", key == "half_a_minute" ? {} : { count: V.new("(#{d.code} % 1_000_000_000)", :int) }, nil, false)) }
+        emit "#{"} else " if i.positive?}if #{d.code} / 1_000_000_000 == #{i} {"
+        @fn.lines.concat(code)
+        emit "#{out} = #{v.code}"
+      end
+      emit "}"
+      V.new(out, :str)
+    end
+    def do_distance_of_time_in_words(n, args)
+      vals, opts = arguments(args)
+      opts = vals.pop.lit if vals.size == 3 && vals.last.type == :options
+      nope("distance_of_time_in_words with #{vals.size} times", n) unless [1, 2].include?(vals.size)
+      time_distance(n, vals[0], vals[1] || from_ruby(0), opts)
+    end
+    def do_time_ago_in_words(n, args)
+      vals, opts = arguments(args)
+      opts = vals.pop.lit if vals.size == 2 && vals.last.type == :options
+      nope("time_ago_in_words with #{vals.size} times", n) unless vals.size == 1
+      time_distance(n, vals[0], expr(Prism.parse("Time.now").value.statements.body[0]), opts)
+    end
+    alias do_distance_of_time_in_words_to_now do_time_ago_in_words
+
+    # number_with_delimiter(12345) => "12,345", with the mark of the page's language unless one is given.
+    def do_number_with_delimiter(n, args)
+      vals, opts = arguments(args)
+      nope("number_with_delimiter with #{(opts.keys - [:delimiter]).join(", ")}", n) unless vals.size == 1 && (opts.keys - [:delimiter]).empty?
+      v = settle(vals[0])
+      nope("number_with_delimiter(#{show(v.type)})", n) unless v.type == :int
+      mark = opts[:delimiter] ? settle(opts[:delimiter]) : from_ruby(I18n.t(:"number.format.delimiter", locale: t_lang, default: ","))
+      nope("delimiter: #{show(mark.type)}", n) unless mark.type == :str
+      hold("cx.rt.delimited(#{v.code}, #{mark.code})", :str)
+    end
+
+    # ---------- a controller that asks its pages' helpers ----------
+
+    # `helpers.x(...)` in a controller, `self.x(...)` in a page: the helper as a page calls it. One of the app's own is
+    # called as it stands; one of Rails' is asked as a page asks, with what it is given worked out here first.
+    def helpers_call(me, n, args, used)
+      c = Object.const_get(me.type[1])
+      bare = (@bare ||= {}.compare_by_identity)[n] ||= n.copy(receiver: nil, call_operator_loc: nil)
+      return free_call(bare, args, used) if view?
+      if !c._helper_methods.include?(n.name) && (d = @app.find_def(c._helpers, n.name))
+        vals, named = arguments(args)
+        return call_def(d, nil, vals, n, kind: :view, mod: d.owner, named:)
+      end
+      given = args.map { |a| a.is_a?(Prism::KeywordHashNode) || a.is_a?(Prism::BlockArgumentNode) ? a : given(settle(expr(a)), a) }
+      with_ctx(ctx_now.merge(kind: :view)) { free_call(bare, given, used) }
+    end
+
+    def do_helpers(_n, args) = args.empty? && @fn.kind == :controller ? V.new("0", [:helpers, @fn.cls]) : nil
+
+    # `render html: text`: the text as the whole answer, with no layout; a text that is not HTML is escaped.
+    def do_render(n, args)
+      o = args.last
+      return super unless !view? && args.size == 1 && o.is_a?(Prism::KeywordHashNode) && (h = o.elements.find { _1.is_a?(Prism::AssocNode) && _1.key.is_a?(Prism::SymbolNode) && _1.key.unescaped == "html" })
+      rest = (o.elements - [h]).to_h { |a| [a.key.is_a?(Prism::SymbolNode) ? a.key.unescaped.to_sym : nope("render html: with this", n), expr(a.value)] }
+      nope("render html: with #{(rest.keys - %i[status layout]).join(", ")}", n) unless (rest.keys - %i[status layout]).empty? && (!rest.key?(:layout) || rest[:layout].lit == false)
+      v = settle(expr(h.value))
+      nope("render html: #{show(v.type)}", n) unless %i[str safe].include?(v.type)
+      emit "cx.rt.status = #{status_of(rest[:status])}" if rest[:status]
+      emit "cx.rt.ctype = \"text/html; charset=utf-8\""
+      emit v.type == :safe ? "cx.rt.raw(#{v.code})" : "cx.rt.esc(#{v.code})"
+      emit "cx.rt.performed = true"
+      V.new("true", :bool)
     end
 
     def free_call(n, args, used)
@@ -389,7 +489,7 @@ module Bor
       to = held(need(settle(expr(plain[0])), :mail_to))
       nope("mail_to #{show(to.type)}", n) unless %i[str safe].include?(to.type)
       # The address in the link is percent-encoded, but for its @.
-      href = to.lit.is_a?(String) ? nil : hold("cx.rt.replace(url_part(mut cx, #{to.code}), #{text("%40")}, #{text("@")}, true)", :str)
+      href = to.lit.is_a?(String) ? nil : hold("cx.rt.replace(cx.rt.url_encode(#{to.code}), #{text("%40")}, #{text("@")}, true)", :str)
       name = plain[1] && !n.block ? settle(expr(plain[1])) : nil
       capture do
         page "<a"

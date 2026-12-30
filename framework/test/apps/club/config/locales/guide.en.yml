@@ -1,0 +1,22 @@
+en:
+  guide:
+    title: "The guide"
+    topics:
+      borrowing: "Borrowing"
+      returning: "Returning"
+    questions:
+      how_long:
+        question: "How long may I keep a book?"
+        answer: "%{days} days, again every %{months} months; we keep the slip for %{years} years."
+      how_many:
+        question: "How many at once?"
+        answer: "As many as you can carry."
+      late:
+        question: "What if I'm late?"
+        answer: "%{fee} a day after %{grace} days of grace."
+      lost:
+        question: "And if it's lost?"
+        answer: "Tell the desk & bring another."
+    notes:
+      late: "Fees buy new books."
+      lost: "It happens."

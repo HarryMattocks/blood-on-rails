@@ -499,3 +499,108 @@ pub fn Rt.no_end_slash(mut r: Rt, s: S) -> S {
     r.add(S.at(s.from() + k + 1, s.len() - k - 1))
     r.done(at)
 }
+/// A text without its first byte.
+pub fn Rt.after_first(r: Rt, s: S) -> S { if s.len() == 0 { s } else { S.at(s.from() + 1, s.len() - 1) } }
+
+/// distance_of_time_in_words of Rails: which of its texts, and the number in it, as text * 1,000,000,000 + number.
+/// The texts: 0 less_than_x_seconds, 1 half_a_minute, 2 less_than_x_minutes, 3 x_minutes, 4 about_x_hours, 5 x_days,
+/// 6 about_x_months, 7 x_months, 8 about_x_years, 9 over_x_years, 10 almost_x_years. Each moment comes with the clock
+/// of its own zone, which says what year and month it is there: more than a year apart, leap days are taken off.
+pub fn time_distance(a: i64, a_wall: i64, b: i64, b_wall: i64, seconds: bool) -> i64 {
+    let k: i64 = 1_000_000_000
+    let from = a
+    let from_wall = a_wall
+    let to = b
+    let to_wall = b_wall
+    if a > b {
+        from = b
+        from_wall = b_wall
+        to = a
+        to_wall = a_wall
+    }
+    let us = to - from
+    let mins = (us + 30_000_000) / 60_000_000
+    let secs = (us + 500_000) / 1_000_000
+    if mins <= 1 {
+        if !seconds { return if mins == 0 { 2 * k + 1 } else { 3 * k + mins } }
+        if secs <= 4 { return 5 }
+        if secs <= 9 { return 10 }
+        if secs <= 19 { return 20 }
+        if secs <= 39 { return k }
+        if secs <= 59 { return 2 * k + 1 }
+        return 3 * k + 1
+    }
+    if mins < 45 { return 3 * k + mins }
+    if mins < 90 { return 4 * k + 1 }
+    if mins < 1440 { return 4 * k + (mins + 30) / 60 }
+    if mins < 2520 { return 5 * k + 1 }
+    if mins < 43200 { return 5 * k + (mins + 720) / 1440 }
+    if mins < 86400 { return 6 * k + (mins + 21600) / 43200 }
+    if mins < 525600 { return 7 * k + (mins + 21600) / 43200 }
+    let f = civil(from_wall)
+    let t = civil(to_wall)
+    let from_year = if f.m >= 3 { f.y + 1 } else { f.y }
+    let to_year = if t.m < 3 { t.y - 1 } else { t.y }
+    let leap: i64 = 0
+    if from_year <= to_year {
+        let before = from_year - 1
+        leap = (to_year / 4 - to_year / 100 + to_year / 400) - (before / 4 - before / 100 + before / 400)
+    }
+    let rest = mins - leap * 1440
+    let part = rest % 525600
+    let years = rest / 525600
+    if part < 131400 { return 8 * k + years }
+    if part < 394200 { return 9 * k + years }
+    10 * k + years + 1
+}
+
+/// number_with_delimiter of a whole number: its digits in threes from the right, `mark` between them.
+pub fn Rt.delimited(mut r: Rt, n: i64, mark: S) -> S {
+    let digits: Vec<u8> = []
+    let left = if n < 0 { 0 - n } else { n }
+    if left == 0 { digits.push(48u8) }
+    while left > 0 {
+        digits.push((48 + left % 10).to_u8())
+        left = left / 10
+    }
+    let at = r.begin()
+    if n < 0 { r.text.push_byte('-') }
+    let i = digits.len()
+    while i > 0 {
+        r.text.push_byte(digits[i - 1])
+        i -= 1
+        if i > 0 && i % 3 == 0 { r.add(mark) }
+    }
+    r.done(at)
+}
+
+/// A part of an address as Rails writes it into a path (Journey's escape_segment): letters, digits and
+/// -._~!$&'()*+,;=:@ stand as they are, every other byte is %XX.
+pub fn Rt.path_part(mut r: Rt, s: S) -> S { r.percent(s, "-._~!$&'()*+,;=:@", false) }
+/// A name or value as CGI.escape writes it into a query: letters, digits and -._~ stand, a space is +, the rest %XX.
+pub fn Rt.query_part(mut r: Rt, s: S) -> S { r.percent(s, "-._~", true) }
+/// ERB::Util.url_encode: letters, digits and -._~ stand, every other byte is %XX.
+pub fn Rt.url_encode(mut r: Rt, s: S) -> S { r.percent(s, "-._~", false) }
+fn Rt.percent(mut r: Rt, s: S, keep: str, plus: bool) -> S {
+    let hex = "0123456789ABCDEF"
+    let at = r.begin()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = r.text.byte(s.from() + i)
+        i += 1
+        let kept = word_byte(c) && c != '_'
+        let k: u64 = 0
+        while !kept && k < keep.len() {
+            if keep.byte(k) == c { kept = true }
+            k += 1
+        }
+        if kept { r.text.push_byte(c) }
+        else if plus && c == ' ' { r.text.push_byte('+') }
+        else {
+            r.text.push_byte('%')
+            r.text.push_byte(hex.byte((c / 16).to_u64()))
+            r.text.push_byte(hex.byte((c % 16).to_u64()))
+        }
+    }
+    r.done(at)
+}
