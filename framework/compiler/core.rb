@@ -50,7 +50,7 @@ module Bor
   # One Blood function being written.
   class Fn
     # `cls` is the controller, whose instance variables a page shares; `mod` is where names are looked up; `kind` says what self is.
-    attr_accessor :key, :file, :cls, :me, :vars, :format, :lines, :json, :depth, :mod, :kind, :action, :block
+    attr_accessor :params, :key, :file, :cls, :me, :vars, :format, :lines, :json, :depth, :mod, :kind, :action, :block
     # A method written out inside another has names of its own (`prefix`), gives its value to `ret`, and yields to `blk`.
     attr_accessor :prefix, :ret, :blk, :frames
     attr_reader :hoisted
@@ -289,6 +289,8 @@ module Bor
       key = [:var, @fn.key, full]
       # A parameter that is given a new value keeps room for what it came with.
       if (old = @fn.vars[name]) && old.type && !@fn.hoisted.key?(full) && old.code == "v_#{full}" then learn(key, old.type) end
+      # A parameter is of the kind it came as, too.
+      if (own = @fn.params&.[](name)) && @fn.vars[name]&.code == "v_#{full}" then learn(key, own) end
       learn(key, @fn.depth.positive? && !@fn.vars.key?(name) ? opt(type) : type)
       @fn.vars[name] ||= V.new("v_#{full}", nil)
       @fn.hoisted[full] = @types[key]
@@ -424,6 +426,9 @@ module Bor
     # `a || b` gives one of them, and looks at b only when it must.
     def both(n, stop_on_false)
       a = settle(expr(n.left))
+      # Known here: the other side is taken, or never looked at.
+      if a.type == :bool && [true, false].include?(a.lit) then return a.lit == stop_on_false ? settle(expr(n.right)) : a end
+      return a if a.type == :nil && stop_on_false
       @fn.depth += 1
       code, b = lines { settle(expr(n.right)) }
       @fn.depth -= 1
@@ -507,7 +512,8 @@ module Bor
       unless @fns.key?(key)
         @fns[key] = nil
         outer, @fn, held, @pending = @fn, Fn.new(key, **opts), @pending, nil
-        args.each { |k, t| @fn.vars[k] = V.new("v_#{k}", t) unless k == :self }
+        @fn.params = args
+        args.each { |k, t| @fn.vars[k] = V.new("v_#{k}", @types[[:var, key, k]] || t) unless k == :self }
         last = block.call
         flush
         give(settle(last)) unless last.type == :never
@@ -516,7 +522,7 @@ module Bor
         head = "fn #{name}(#{["mut cx: Cx", *args.map { |k, ty| "#{k == :self ? "me" : "v_#{k}"}: #{blood(ty)}" }].join(", ")}) -> #{blood(t)} needs { #{NEEDS} } fails { rt.Raise } {"
         lets = @fn.hoisted.map { |k, ty| "let v_#{k}: #{blood(ty)} = #{zero(ty)}" }
         copies = [] # a parameter that is assigned to again needs a name of its own
-        (@fn.hoisted.keys & args.keys).each { |k| lets.reject! { _1.start_with?("let v_#{k}:") }; copies << "let v_#{k}: #{blood(args[k])} = v_#{k}" }
+        (@fn.hoisted.keys & args.keys).each { |k| lets.reject! { _1.start_with?("let v_#{k}:") }; copies << "let v_#{k}: #{blood(@types[[:var, key, k]] || args[k])} = #{(t = @types[[:var, key, k]]) && t != args[k] ? coerce(V.new("v_#{k}", args[k]), t).code : "v_#{k}"}" }
         @fns[key] = [head, *copies, *lets, *@fn.lines, (last.type == :never ? "fail rt.Raise {}" : nil), "}"].compact
         @fn, @pending = outer, held
       end
@@ -560,19 +566,26 @@ module Bor
       lits = given.filter_map { |k, v| [k, v.lit] if v.type != :nil && !opt?(v.type) && (v.lit.is_a?(Symbol) || v.lit.is_a?(Integer) || v.lit == true || v.lit == false) }.to_h
       return lits if lits.empty?
       # Given another value further down, it is known up to there (settings.rb); in a loop, a block or a branch, not at all.
-      changed = (@reassigned ||= {}.compare_by_identity)[d.node] ||= begin
+      lits = lits.except(*given_deep(d.node))
+      seen = (@literal_calls ||= {}.compare_by_identity)[d.node] ||= {}
+      seen.key?(lits) || seen.size < 8 ? (seen[lits] = true; lits) : {}
+    end
+    def given_deep(node)
+      (@reassigned ||= {}.compare_by_identity)[node] ||= begin
         l = []
         w = lambda do |n, deep|
           l << n.name if n.respond_to?(:name) && n.class.name.include?("LocalVariable") && !n.is_a?(Prism::LocalVariableReadNode) && (deep || !n.is_a?(Prism::LocalVariableWriteNode))
+          # What a condition asks is always looked at.
+          if !deep && (n.is_a?(Prism::IfNode) || n.is_a?(Prism::UnlessNode))
+            n.compact_child_nodes.each { w[_1, !_1.equal?(n.predicate)] }
+            next
+          end
           deep ||= [Prism::BlockNode, Prism::LambdaNode, Prism::WhileNode, Prism::UntilNode, Prism::ForNode, Prism::IfNode, Prism::UnlessNode, Prism::CaseNode, Prism::CaseMatchNode, Prism::BeginNode, Prism::AndNode, Prism::OrNode, Prism::RescueModifierNode, Prism::MultiWriteNode].any? { n.is_a?(_1) }
           n.compact_child_nodes.each { w[_1, deep] }
         end
-        w[d.node, false]
+        w[node, false]
         l
       end
-      lits = lits.except(*changed)
-      seen = (@literal_calls ||= {}.compare_by_identity)[d.node] ||= {}
-      seen.key?(lits) || seen.size < 8 ? (seen[lits] = true; lits) : {}
     end
     # Positional arguments and the named ones, as values.
     def arguments(args)
