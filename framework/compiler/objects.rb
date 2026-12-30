@@ -74,6 +74,21 @@ module Bor
       emit "#{ivar(:"#{n.name}_set")} = .Some(true)" if @types[[:ivar, asks_ivar(:"#{n.name}_set"), :"#{n.name}_set"]]
       r
     end
+    # Whether what a module keeps can be known again at the next start. A pool of threads (or what waits on
+    # one) is another thing in every process, with counts and clocks of its own inside: nothing could hold the app to it.
+    def same_at_start?(x, depth = 0, seen = {}.compare_by_identity)
+      return true if depth > 8 || seen[x]
+      seen[x] = true
+      case x
+      when String, Symbol, Numeric, true, false, nil, Module, Regexp, Proc then true
+      when Array then x.all? { same_at_start?(_1, depth + 1, seen) }
+      when Hash then x.all? { |k, v| same_at_start?(k, depth + 1, seen) && same_at_start?(v, depth + 1, seen) }
+      else
+        name = x.class.name.to_s
+        return false if name.start_with?("Concurrent::") && name.match?(/Executor|ThreadPool|TimerTask|Promise|Future|Semaphore|Latch|Event|Agent|Actor/)
+        x.instance_variables.all? { same_at_start?(x.instance_variable_get(_1), depth + 1, seen) }
+      end
+    end
     # `@x ||= ...`. In an object it is the object's. In a module or class it would outlive the request: that is only
     # the same as Ruby when the value cannot differ from one request to the next, and then it is simply worked out.
     def on_instance_variable_or_write_node(n)
@@ -89,7 +104,7 @@ module Bor
       if @fn.kind == :module
         m = @fn.mod
         # Set when the app started (a configuration, say): taken as it is, and it must be the same where the app is served.
-        if m.instance_variable_defined?(n.name) && !(now = m.instance_variable_get(n.name)).nil? && (v = (from_ruby(now) rescue nil))
+        if m.instance_variable_defined?(n.name) && !(now = m.instance_variable_get(n.name)).nil? && same_at_start?(now) && (v = (from_ruby(now) rescue nil))
           # It may also have been worked out just now, by something the compiler asked: the method that does is asked again.
           by = @fn.def_node.name.to_s if @fn.def_node.respond_to?(:name) && @fn.def_node.parameters.nil? && m.respond_to?(@fn.def_node.name, true)
           facts.same(["state", m.name, n.name.to_s, *by], "#{n.name} of #{m.name}")
@@ -99,7 +114,7 @@ module Bor
         nope("#{n.name} of #{m} is kept between requests, and #{why}", n) if why
         # It cannot differ between requests, so Ruby may work it out now, and again at the start.
         name = @fn.def_node.respond_to?(:name) && @fn.def_node.name
-        if name && (@fn.def_node.parameters.nil?) && m.respond_to?(name, true) && (now = (m.send(name) rescue nil)) && m.instance_variable_defined?(n.name) && (v = (from_ruby(m.instance_variable_get(n.name)) rescue nil))
+        if name && (@fn.def_node.parameters.nil?) && m.respond_to?(name, true) && (now = (m.send(name) rescue nil)) && m.instance_variable_defined?(n.name) && same_at_start?(m.instance_variable_get(n.name)) && (v = (from_ruby(m.instance_variable_get(n.name)) rescue nil))
           facts.same(["state", m.name, n.name.to_s, name.to_s], "#{n.name} of #{m.name}")
           return v
         end
