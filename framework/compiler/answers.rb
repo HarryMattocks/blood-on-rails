@@ -257,11 +257,13 @@ module Bor
       name = b.lit.is_a?(String) ? b.lit : nope("the controller of a recognized path compared with #{show(b.type)}")
       path = V.new(a.code, :str)
       starts = @app.routes.select { _1.controller == name }.map do |r|
-        fixed = r.segs.take_while { |s| s.is_a?(String) && !s.start_with?("?", ":", "*", "(") && !s.include?(":") && !s.include?("(") }
+        # After a part that may be left out (a language in front), the parts that are written stand somewhere in the path.
+        segs = r.segs.drop_while { |s| s.is_a?(String) && s.start_with?("?") }
+        fixed = segs.take_while { |s| s.is_a?(String) && !s.start_with?("?", ":", "*", "(") && !s.include?(":") && !s.include?("(") }
         nope("recognize_path for #{name}, a route of which begins with a part that is worked out") if fixed.empty?
         "/#{fixed.join("/")}"
       end.uniq
-      emit "if #{starts.map { "cx.rt.start_with(#{path.code}, #{text(_1)})" }.join(" || ")} { fail cx.rt.elsewhere(#{q("a path that may be one of #{name}'s")}) }" if starts.any?
+      emit "if #{starts.map { "cx.rt.include(#{path.code}, #{text(_1)})" }.join(" || ")} { fail cx.rt.elsewhere(#{q("a path that may be one of #{name}'s")}) }" if starts.any?
       V.new(no ? "true" : "false", :bool)
     end
   end
