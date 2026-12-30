@@ -770,6 +770,17 @@ module Bor
     # dependent: on a has_many or has_one.
     def dependent(c, r, me)
       how = r.options[:dependent]
+      # has_one_attached: a record with no file has nothing to take with it; one with a file is Rails' to destroy,
+      # which also clears the file away.
+      if defined?(ActiveStorage::Attachment) && r.options[:class_name].to_s == "ActiveStorage::Attachment" && r.type && @app.tables.key?("active_storage_attachments")
+        st, there = tmp, tmp
+        emit "let #{st}: u64 = cx.rt.sql(#{text("SELECT 1 FROM \"active_storage_attachments\" WHERE \"record_id\" = ? AND \"record_type\" = '#{r.active_record.polymorphic_name}' LIMIT 1")})?"
+        emit "cx.rt.bind(#{st}, 1, rt.int_bind(#{row(me)}.c_id))"
+        emit "let #{there}: bool = cx.rt.step(#{st})?"
+        emit "rt.Sqlite.reset(#{st})"
+        emit "if #{there} { fail cx.rt.elsewhere(\"a record with a file attached, destroyed\") }"
+        return
+      end
       raise Unsupported.new("dependent: :#{how} on #{r.name}, which goes through another or has rules of its own", c) if r.through_reflection? || r.scope || r.options[:primary_key] || !@app.tables.key?(r.klass.table_name)
       to = r.klass.name
       id = "#{row(me)}.c_id"

@@ -297,6 +297,7 @@ class LedgerController < ApplicationController
       when "message" then out = message_told
       when "owners" then out = owners_told
       when "put" then out = put_told
+      when "files" then out = files_told
       when "empties" then out = empties_told
       when "sifted" then out = sifted_told
       when "named" then out = named_told
@@ -477,6 +478,24 @@ class LedgerController < ApplicationController
       out << sizes.blank?.to_s << sizes.present?.to_s << (sizes.presence ? "some" : "none") << sizes.empty?.to_s
       out << seen.blank?.to_s << seen.present?.to_s << (seen.presence ? "some" : "none") << seen.empty?.to_s
       out << counts.blank?.to_s << counts.present?.to_s << words.blank?.to_s << words.presence.to_a.size.to_s << (sizes.presence || { "none" => 0 }).keys.join("+")
+      out
+    end
+
+    # a file attached to an entry: whether it is there, what it is, and the addresses of it and of a smaller picture
+    def files_told
+      out = []
+      e = Entry.find(params[:id])
+      out << e.receipt.attached?.to_s << e.receipt.variable?.inspect << e.receipt.content_type.to_s << e.receipt.byte_size.to_s
+      if e.receipt.attached?
+        out << url_for(e.receipt) << rails_blob_path(e.receipt) << rails_storage_proxy_path(e.receipt) << rails_storage_redirect_url(e.receipt) << polymorphic_path(e.receipt)
+      end
+      if e.receipt.attached? && e.receipt.variable?
+        small = e.receipt.variant(:thumb)
+        out << url_for(small) << rails_representation_path(small) << rails_storage_proxy_url(small) << polymorphic_url(small)
+        out << rails_representation_url(e.receipt.variant(resize_to_fill: [ 40, 40 ], format: :webp)) << rails_storage_redirect_path(e.receipt.variant(rotate: 90))
+      end
+      picture = e.receipt.attached? && e.receipt.variable? ? e.receipt.variant(:thumb) : nil
+      out << (picture.nil? ? "none" : rails_representation_path(picture)) << helpers.receipt_src(e).to_s << helpers.picture_src(e).to_s
       out
     end
 end

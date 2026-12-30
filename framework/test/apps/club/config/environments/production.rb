@@ -1,6 +1,8 @@
 require "active_support/core_ext/integer/time"
 
 Rails.application.configure do
+  # Where attached files are kept (config/storage.yml).
+  config.active_storage.service = :local if config.respond_to?(:active_storage)
   # Settings specified here will take precedence over those in config/application.rb.
 
   # Code is not reloaded between requests.

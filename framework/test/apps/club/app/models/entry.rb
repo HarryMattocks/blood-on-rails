@@ -16,6 +16,12 @@ class Entry < ApplicationRecord
   def self.shown_column(short) = short ? :slug : :title
   def shown(short) = self[self.class.shown_column(short)].presence
 
+  # What stands for the entry in a list: its receipt as a small picture, an address written into its slug, or nothing.
+  def picture
+    return receipt.variant(:thumb) if receipt.attached? && receipt.variable?
+    slug if slug.to_s.start_with?("c")
+  end
+
   before_validation :make_slug, if: -> { slug.blank? && title.present? }
   before_validation(on: :create) { self.code ||= "E#{title.to_s.size}" }
   after_validation { self.trail = "#{trail}v#{errors.count} " }
@@ -43,6 +49,13 @@ class Entry < ApplicationRecord
   after_save :trace_saved
   after_save { update_column(:trail, "#{trail}s2 ") }
   before_destroy { throw :abort if done? }
+  # A picture of the receipt, where the club keeps files (not in a lab that was set up before it did). It stands after the
+  # callback above: an entry that is done is not destroyed, and its file is not looked for.
+  if respond_to?(:has_one_attached)
+    has_one_attached :receipt do |file|
+      file.variant :thumb, resize_to_limit: [ 100, 100 ]
+    end
+  end
   after_destroy { Tally.where(key: "gone").update_all("count = count + 1") }
   after_create_commit { update_column(:trail, "#{trail}cc ") }
   after_commit(on: %i[create update]) { update_column(:trail, "#{trail}c2 ") }

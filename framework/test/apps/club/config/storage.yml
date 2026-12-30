@@ -1,0 +1,4 @@
+# Files the club keeps. Nothing is stored where the tests run: only the addresses of files are asked for.
+local:
+  service: Disk
+  root: <%= Rails.root.join("storage", "files") %>

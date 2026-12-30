@@ -394,10 +394,18 @@ module Bor
       o = options_of(args)
       many = o[:multiple] && (o[:multiple].lit == true || nope("form.file_field with multiple: that is worked out", n))
       nope("form.file_field with direct_upload: or include_hidden:", n) if (o.keys & %i[direct_upload include_hidden]).any?
+      full = "#{sc ? "#{sc}[#{name}]" : name}#{"[]" if many}"
+      # Where the app has Rails send an empty value with a field for several files (Active Storage turns that on), so
+      # that choosing none is still told.
+      if many
+        facts.same(["file_hidden"], "what goes before a field for several files")
+        hidden, quiet = Facts::Asks.file_hidden(nil)
+        wrap(record_of(form), name) { page "<input name=\"#{full}\" type=\"hidden\" value=\"\"#{" autocomplete=\"off\"" unless quiet} />" } if hidden
+      end
       wrap(record_of(form), name) do
         page "<input"
         attrs(o)
-        page " type=\"file\" name=\"#{sc ? "#{sc}[#{name}]" : name}#{"[]" if many}\" id=\"#{field_id(sc, name)}\" />"
+        page " type=\"file\" name=\"#{full}\" id=\"#{field_id(sc, name)}\" />"
       end
     end
     # form.fields_for(:more) { |f| ... }: fields under a name of their own inside the form's.
@@ -430,5 +438,9 @@ module Bor
   end
   class Compiler
     prepend Forms
+  end
+  module Facts::Asks
+    module_function
+    def file_hidden(_app) = [!!ActionView::Helpers::FormHelper.multiple_file_field_include_hidden, !!ActionView::Base.remove_hidden_field_autocomplete]
   end
 end

@@ -421,6 +421,97 @@ pub fn w_json_merge(mut r: Rt, a: S, b: S) -> S fails { Raise } {
     r.text.push_byte('}')
     r.done(at)
 }
+// ---------- attached files: what their addresses are made of ----------
+
+/// Whether a kind of file is one of those named in a list with commas between.
+pub fn w_among(r: Rt, kind: Option<S>, list: S) -> bool {
+    let .Some(k) = kind else { return false }
+    let l = r.view(list)
+    let w = r.view(k)
+    let from: u64 = 0
+    for i in 0..l.len() + 1 {
+        if i == l.len() || l[i] == ',' { if std.bytes.eq(l[from..i], w) && w.len() > 0 { return true }
+            from = i + 1 }
+    }
+    false
+}
+/// A file's name as an address carries it (ActiveStorage::Filename#sanitized): without space at its ends, and with
+/// a dash for every sign an address or a file system takes amiss.
+pub fn w_file_name(mut r: Rt, file: S) -> S fails { Raise } {
+    if (try std.bytes.to_str(r.view(file))) is .Err(_) { fail r.elsewhere("a file's name that is no UTF-8") }
+    let b = r.view(file).to_vec()
+    let from: u64 = 0
+    let to = b.len()
+    while from < to && (b[from] == 0 || b[from] == 32 || (b[from] >= 9 && b[from] <= 13)) { from += 1 }
+    while to > from && (b[to - 1] == 0 || b[to - 1] == 32 || (b[to - 1] >= 9 && b[to - 1] <= 13)) { to -= 1 }
+    let at = r.begin()
+    let i = from
+    while i < to { let c = b[i]
+        if c == 0xE2 && i + 2 < to && b[i + 1] == 0x80 && b[i + 2] == 0xAE { r.text.push_byte('-')
+            i += 3
+            continue }
+        if c == 0 || c == '%' || c == '$' || c == '|' || c == ':' || c == ';' || c == '/' || c == '<' || c == '>' || c == '?' || c == '*' || c == '"' || c == 9 || c == 13 || c == 10 || c == '\\' { r.text.push_byte('-') }
+        else { r.text.push_byte(c) }
+        i += 1 }
+    r.done(at)
+}
+/// The format a variant has when it names none (ActiveStorage::Blob#default_variant_format): for a kind a browser
+/// shows as it is, the file's own ending where that ending says the kind, or else the kind's usual ending; png for
+/// any other. `table` has a line for each such kind: the kind, its usual ending, the endings that say it.
+pub fn w_variant_format(mut r: Rt, kind: Option<S>, file: S, table: S) -> S fails { Raise } {
+    let png = r.str("png")
+    let .Some(k) = kind else { return png }
+    let name = r.view(file).to_vec()
+    // File.extname: what follows the last dot of the last part, unless the dot begins it or ends it.
+    let base: u64 = 0
+    for i in 0..name.len() { if name[i] == '/' { base = i + 1 } }
+    let first = base
+    while first < name.len() && name[first] == '.' { first += 1 }
+    let dot = name.len()
+    for i in first..name.len() { if name[i] == '.' { dot = i } }
+    let ext: Vec<u8> = []
+    if dot + 1 < name.len() { for i in dot + 1..name.len() { ext.push(name[i]) } }
+    let low: Vec<u8> = []
+    for c in ext { low.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
+    let t = r.view(table).to_vec()
+    let line: u64 = 0
+    while line < t.len() {
+        let end = line
+        while end < t.len() && t[end] != 10 { end += 1 }
+        let a = line
+        while a < end && t[a] != 9 { a += 1 }
+        let b = a + 1
+        while b < end && t[b] != 9 { b += 1 }
+        if std.bytes.eq(t[line..a], r.view(k)) {
+            // the endings that say this kind
+            let from = b + 1
+            if low.len() > 0 { for i in from..end + 1 {
+                if i == end || t[i] == ',' { if std.bytes.eq(t[from..i], low) { let at = r.begin()
+                        r.text.push_bytes(ext)
+                        return r.done(at) }
+                    from = i + 1 } } }
+            if b <= a + 1 { return png }
+            let at = r.begin()
+            r.text.push_bytes(t[a + 1..b])
+            return r.done(at)
+        }
+        line = end + 1
+    }
+    png
+}
+/// What a variant's key carries: its format, and after it what else was asked of it, already as JSON.
+pub fn w_variation(mut r: Rt, format: S, rest: S) -> S {
+    let f = r.owned(format)
+    let more = r.owned(rest)
+    let at = r.begin()
+    r.text.push_str("{\"format\":")
+    std.json.push_str_with(mut r.text, f, std.json.PutStrOptions {})
+    if more.len() > 0 { r.text.push_byte(',')
+        r.text.push_str(more) }
+    r.text.push_byte('}')
+    r.done(at)
+}
+
 /// A text as Ruby's JSON.generate writes it: only what JSON must escape is escaped.
 fn w_gen_text(mut r: Rt, t: S, mut o: std.bytes.Bytes) fails { Raise } {
     if (try std.bytes.to_str(r.view(t))) is .Err(_) { fail r.elsewhere("JSON of a text that is no UTF-8") }
