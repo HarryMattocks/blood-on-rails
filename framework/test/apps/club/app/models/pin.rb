@@ -6,5 +6,7 @@ class Pin < ApplicationRecord
   validates :words, length: { maximum: 4 }
 
   def colour = extra && extra["colour"]
+  def sides = extra.to_h["sides"]
+  def spare_words = words.deep_dup << "spare"
   def renamed_to = extra&.dig("changes", "name", 1)
 end

@@ -1531,6 +1531,10 @@ module Bor
         return hold("(if #{r} { #{coerce(x, opt(x.type)).code} } else { #{nothing(x.type)} })", opt(x.type))
       when :clear then me = held(settle(me)); emit("#{slot(arrays(me.type[1]), me)}.truncate(0)") unless me.type[1] == :nil; return me
       when :dup, :clone then me = as_list(me); return me.type[1] == :nil ? me : copy_list(me)
+      # A list of things that cannot be changed where they stand is copied through by copying the list.
+      when :deep_dup
+        me = as_list(me)
+        return me.type[1] == :nil ? me : copy_list(me) if args.empty? && (%i[str safe sym int float bool time date json jsonx].include?(bare(me.type[1])) || (bare(me.type[1]).is_a?(Array) && bare(me.type[1])[0] == :enum))
       when :freeze, :itself then return me
       when :+, :-, :&, :|, :excluding, :without, :including
         me = as_list(me)

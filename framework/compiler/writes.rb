@@ -1778,7 +1778,12 @@ module Bor
       end
       emit "cx.rt.lit(\"}\")"
     end
-    def json(v) = v.is_a?(V) && changes_kind?(v.type) ? write_changes(v) : super
+    def json(v)
+      return write_changes(v) if v.is_a?(V) && changes_kind?(v.type)
+      # A JSON value on its way into a jsonb column goes as the text it is: the database keeps the value, not the text.
+      return emit("cx.rt.raw(#{settle(v).code})") if @json_for_db && v.is_a?(V) && json?(v.type)
+      super
+    end
     # What writes JSON to the page, kept as a JSON value instead.
     def capture_json
       at = tmp

@@ -84,6 +84,8 @@ module Bor
       when :keys then return hold("#{list_from("json_keys", me, :str)}", [:arr, me.type == :jsonx ? :sym : :str])
       when :values then return hold(list_from("json_values", me, [:opt, me.type]), [:arr, [:opt, me.type]])
       when :deep_dup, :dup, :clone, :freeze, :itself, :as_json then return me if args.empty?
+      # The keys of a hash from a column are texts already.
+      when :stringify_keys, :deep_stringify_keys then return me if args.empty? && me.type == :json
       when :to_a then return json_items(me) if args.empty?
       when :to_h, :to_hash then return hold("cx.rt.json_only(#{me.code}, '{')?", me.type).then { |v| V.new(v.code, me.type) } if args.empty? && n.block.nil?
       when :with_indifferent_access then return V.new(hold("cx.rt.json_only(#{me.code}, '{')?", me.type).code, :jsonx, :both)
@@ -124,7 +126,8 @@ module Bor
       me = held(me)
       x = tmp
       code, v = lines { settle(json_call(V.new(x, me.type[1]), n, args, used)) }
-      none = n.name == :to_h ? nope("to_h of a JSON value that may be nil", n) : from_ruby(nil.public_send(n.name))
+      # nil.to_h is a hash with nothing in it: as a JSON value, the text of one.
+      none = n.name == :to_h ? (json?(v.type) ? V.new(text("{}"), v.type) : nope("to_h of a JSON value that may be nil", n)) : from_ruby(nil.public_send(n.name))
       r = tmp
       emit "let #{r}: #{blood(v.type)} = #{n.name == :to_a ? "#{arrays(v.type[1])}_new([])" : none.code}"
       emit "if #{me.code} is .Some(#{x}) {"

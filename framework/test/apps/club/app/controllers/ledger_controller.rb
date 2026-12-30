@@ -17,7 +17,7 @@ class LedgerController < ApplicationController
   end
 
   def pins
-    render plain: "pins\n" + Pin.order(:id).map { |p| "pin #{p.id} #{p.name} [#{p.words.join("|")}] [#{p.numbers.join("|")}] #{p.colour} #{p.renamed_to} #{p.updated_at == p.created_at}" }.join("\n")
+    render plain: "pins\n" + Pin.order(:id).map { |p| "pin #{p.id} #{p.name} [#{p.words.join("|")}] [#{p.numbers.join("|")}] #{p.colour} #{p.sides} #{p.spare_words.size - p.words.size} #{p.renamed_to} #{p.updated_at == p.created_at}" }.join("\n")
   end
 
   # Lists as the request sends them, as the code gives them, and changed where they stand.
@@ -28,6 +28,7 @@ class LedgerController < ApplicationController
     pin.numbers = [ 7, 8 ] if params[:sevens]
     pin.words = [] if params[:none]
     pin.extra = { colour: params[:colour].to_s, sides: 4, flat: true } if params[:colour].present?
+    pin.extra = nil if params[:bare]
     # What was changed is kept in a pin of its own, as JSON.
     if params[:audit]
       pin.save!
