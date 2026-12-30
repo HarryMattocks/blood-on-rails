@@ -1,0 +1,140 @@
+require "digest"
+module Bor
+  # Stores in memory of the app's own: `STORE = ActiveSupport::Cache::MemoryStore.new(...)` in a constant, or one a
+  # module holds in an attribute (`mattr_accessor :store, default: ...`). Each is a store of the program's own beside
+  # Rails.cache (runtime/cache.blood): Ruby's is in its process, this one in the program, and neither sees the other,
+  # as two processes of Rails do not. What such an attribute holds that is plain (true, a number, a text) is what it
+  # was when the app started, and must be the same at every start.
+  module Stores
+    NIL = V.new(".None", :nil).freeze
+    def mem?(t) = t.is_a?(Array) && t[0] == :mem_store
+    def show(t) = mem?(t) ? "a store in memory of the app's own" : super
+    def static?(v) = mem?(v.type) || super
+
+    def mem_store(x, where, n = nil)
+      return nil unless x.instance_of?(ActiveSupport::Cache::MemoryStore)
+      o = x.options.to_h
+      odd = o.select { |k, v| !v.nil? && !%i[size compress compress_threshold cache_version].include?(k) && !(k == :coder && v.nil?) }
+      nope("a store in memory with #{odd.keys.join(", ")} of its own", n) unless odd.empty? || odd.keys == [:coder]
+      id = (@mem_stores ||= {})[where] ||= @mem_stores.size + 1
+      facts.same(["held", where], "what #{where} holds")
+      V.new("0", [:mem_store, id])
+    end
+    def constant(x, n)
+      return super unless x.instance_of?(ActiveSupport::Cache::MemoryStore)
+      mem_store(x, "constant #{n.slice.delete_prefix("::")}", n) || super
+    end
+    # A reader made by mattr_accessor or cattr_accessor, asked of the module itself.
+    def held_by(mod, name)
+      return nil unless name.to_s.match?(/\A[a-z_]\w*\z/) && mod.is_a?(Module) && mod.name && mod.class_variable_defined?(:"@@#{name}") && mod.respond_to?(name)
+      # Rails says such a reader was written where the attribute is declared.
+      file, line = mod.method(name).source_location
+      made = file.to_s.end_with?("active_support/core_ext/module/attribute_accessors.rb") ||
+             (file && File.file?(file) && File.readlines(file)[line.to_i - 1].to_s.match?(/\b[mc]attr_(?:accessor|reader)\b.*:#{name}\b/))
+      return nil unless made
+      [mod.class_variable_get(:"@@#{name}")]
+    end
+    def held_value(mod, name, n)
+      got = held_by(mod, name) or return nil
+      x = got[0]
+      where = "#{mod.name}.#{name}"
+      return mem_store(x, where, n) if x.instance_of?(ActiveSupport::Cache::MemoryStore)
+      return nil unless [TrueClass, FalseClass, NilClass, Integer, String, Symbol].any? { x.is_a?(_1) }
+      facts.same(["held", where], "what #{where} holds")
+      from_ruby(x)
+    end
+    def class_call(me, n, args, used)
+      if args.empty? && !n.block && me.type[1].is_a?(Module) && (v = held_value(me.type[1], n.name, n)) then return v end
+      super
+    end
+    def free_call(n, args, used)
+      if n.receiver.nil? && args.empty? && !n.block && !@fn.vars.key?(n.name) && @fn.mod.is_a?(Module) && %i[module object].include?(@fn.kind) && (v = held_value(@fn.mod, n.name, n))
+        return v
+      end
+      super
+    end
+    def own(n, args)
+      if n.receiver.nil? && args.empty? && !n.block && !@fn.vars.key?(n.name) && @fn.mod.is_a?(Module) && (v = held_value(@fn.mod, n.name, n)) then return v end
+      super
+    end
+    def typed_call(me, n, args, used)
+      if mem?(me.type)
+        if n.name == :is_a? && args.size == 1
+          k = expr(args[0])
+          return V.new((k.type.is_a?(Array) && k.type[0] == :class && (ActiveSupport::Cache::MemoryStore <= k.type[1]) == true).to_s, :bool) if k.type.is_a?(Array) && k.type[0] == :class
+        end
+        nope("`#{n.name}` on #{show(me.type)}", n) unless %i[read exist? write delete fetch increment decrement].include?(n.name)
+        was, @cache_at = @cache_at, me.type[1]
+        begin
+          return rails_cache_call(me, n, args, used)
+        ensure
+          @cache_at = was
+        end
+      end
+      if me.type == :rails_cache && n.name == :is_a? && args.size == 1 && (k = expr(args[0])).type.is_a?(Array) && k.type[0] == :class
+        kinds = { "solid" => "SolidCache::Store", "memory" => "ActiveSupport::Cache::MemoryStore", "null" => "ActiveSupport::Cache::NullStore" }
+        mine = kinds[cache_store["kind"]] or nope("is_a? of Rails.cache, kept by #{cache_store["class"]}", n)
+        c = (Object.const_get(mine) rescue nil) or nope("is_a? of Rails.cache", n)
+        return V.new(((c <= k.type[1]) == true).to_s, :bool)
+      end
+      super
+    end
+    # A key that is a list made while the program runs: its things with strokes between, as Rails joins them.
+    def cache_part(v, n, inside)
+      v = settle(v)
+      return super unless arr?(v.type) && %i[str sym int].include?(v.type[1])
+      first, at = tmp, tmp
+      emit "let #{first} = true"
+      emit "let #{at} = cx.rt.begin()"
+      walk(held(v)) do |x, _|
+        x = settle(x)
+        emit "if !#{first} { cx.rt.add(#{text("/")}) }"
+        emit "#{first} = false"
+        emit(x.type == :int ? "cx.rt.add_int(#{x.code})" : "cx.rt.add(#{x.code})")
+      end
+      hold("cx.rt.done(#{at})", :str)
+    end
+    def cache_keyed(node, n)
+      return super unless @cache_at
+      at, @cache_at = @cache_at, nil
+      v = expr(node)
+      listed = (v.parts && v.parts[0] == :list) || tup?(real_type(v)) || arr?(real_type(v))
+      name = held(settle(cache_name(v, n)))
+      @cache_at = at
+      [hold("cx.rt.cache_named(#{at}, #{name.code})?", :str), name, listed]
+    end
+
+    # ---------- what is only for later ----------
+
+    # A method of the app whose whole effect is to note something for a thread of its own that refreshes values before
+    # they lapse (an entry in a Concurrent::Map, a timer started once): nothing a page says depends on it, since a
+    # value that is not refreshed is worked out at the next read and is never older than its own time. Each was read;
+    # it is known here by the start of the SHA-256 of its source, so another one, or this one changed, is not skipped.
+    #   2eaddd633fa80bef  the club's Recall.remember (app/models/recall.rb): notes the block under its key in a
+    #     Concurrent::Map and starts a Concurrent::TimerTask once; the map is read by that task only.
+    LATER = %w[2eaddd633fa80bef].freeze
+    def later?(d) = d && d != :none && d.respond_to?(:node) && d.node.is_a?(Prism::DefNode) && LATER.include?(Digest::SHA256.hexdigest(d.node.slice.gsub(/\s+/, " "))[0, 16])
+    def call_def(d, me, args, node, **o)
+      if later?(d)
+        args.each { |a| settle(a) unless static?(a) }
+        return NIL
+      end
+      super
+    end
+  end
+  class Facts
+    module Asks
+      # What a module's attribute or a constant holds: its class and, for a store, its options; a plain value as it is.
+      def self.held(_app, where)
+        x = if where.start_with?("constant ") then Object.const_get(where.delete_prefix("constant "))
+            else m, _, name = where.rpartition("."); Object.const_get(m).class_variable_get(:"@@#{name}") end
+        x.is_a?(ActiveSupport::Cache::Store) ? [x.class.name, x.options.to_h.transform_values { _1.is_a?(Numeric) || _1.is_a?(String) || _1 == true || _1 == false || _1.nil? ? _1 : _1.class.name }.sort_by { _1.to_s }.map { |k, v| [k.to_s, v] }] : x.inspect
+      rescue NameError
+        nil
+      end
+    end
+  end
+  class Compiler
+    prepend Stores
+  end
+end

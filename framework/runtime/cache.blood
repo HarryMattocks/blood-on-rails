@@ -26,13 +26,13 @@ pub struct Cache {
     kind: u8, own_db: bool, pg: bool, db: u64, place: str, table: str, stmts: Map<str, u64>,
     prefix: str, max_key: u64, sha_keys: bool, threshold: i64, compress: bool, expires_in: f64,
     seen: Vec<CacheSeen>, done: Vec<CacheDone>,
-    keys: Map<str, u64>, vals: Vec<Vec<u8>>,
+    keys: Map<str, u64>, vals: Vec<Vec<u8>>, own_keys: Map<str, u64>, own_vals: Vec<Vec<u8>>,
     nodes: Vec<Mv>, lists: Vec<Vec<u32>>, syms: Vec<S>, objs: Vec<u32>, floats: Vec<(u64, u32)>, count: u32, e: S,
 }
 pub fn Cache.new() -> Cache {
     Cache { kind: 0, own_db: false, pg: false, db: 0, place: "", table: "solid_cache_entries", stmts: Map.new(),
         prefix: "", max_key: 1024, sha_keys: true, threshold: 1024, compress: true, expires_in: 0.0 - 1.0,
-        seen: [], done: [], keys: Map.new(), vals: [], nodes: [], lists: [], syms: [], objs: [], floats: [], count: 0, e: S { v: 0 } }
+        seen: [], done: [], keys: Map.new(), vals: [], own_keys: Map.new(), own_vals: [], nodes: [], lists: [], syms: [], objs: [], floats: [], count: 0, e: S { v: 0 } }
 }
 
 // ---------- values ----------
@@ -451,7 +451,25 @@ fn Rt.cache_col(mut r: Rt, st: u64, i: i32) -> S needs { Sqlite } {
     r.done(at)
 }
 /// The row for a key, as the store has it now: its value, or nothing.
+/// A key of one of the app's own stores in memory (`STORE = ActiveSupport::Cache::MemoryStore.new`): it begins with
+/// a byte no key of Rails.cache begins with, then the store's number. Such a store lives in the program whatever
+/// Rails.cache is kept in, and is forgotten with everything else the process keeps.
+pub fn Rt.cache_named(mut r: Rt, store: i64, name: S) -> S fails { Raise } {
+    if name.len() == 0 { fail r.raise(.Argument, "key cannot be blank") }
+    let at = r.begin()
+    r.text.push_byte(1)
+    r.text.push_i64(store)
+    r.text.push_byte(0)
+    r.add(name)
+    r.done(at)
+}
+fn Rt.cache_own(r: Rt, key: S) -> bool { key.len() > 0 && r.text.byte(key.from()) == 1 }
 fn Rt.cache_row(mut r: Rt, key: S, lock: bool) -> Option<S> needs { Sqlite, crypt.Ssl } fails { Raise } {
+    if r.cache_own(key) {
+        let name = r.owned(key)
+        if (try r.cache.own_keys.get(name)) is .Ok(i) { if r.cache.own_vals[i].len() > 0 { return .Some(r.str(r.cache.own_vals[i])) } }
+        return .None
+    }
     if r.cache.kind == 3 { return .None }
     if r.cache.kind == 2 {
         let name = r.owned(key)
@@ -471,6 +489,16 @@ fn Rt.cache_row(mut r: Rt, key: S, lock: bool) -> Option<S> needs { Sqlite, cryp
     .Some(v)
 }
 fn Rt.cache_store(mut r: Rt, key: S, value: S) needs { Sqlite, crypt.Ssl } fails { Raise } {
+    if r.cache_own(key) {
+        let name = r.owned(key)
+        if (try r.cache.own_keys.get(name)) is .Ok(i) { r.cache.own_vals[i] = r.view(value).to_vec()
+            return }
+        if r.cache.own_vals.len() >= 50000 { r.cache.own_keys = Map.new()
+            r.cache.own_vals.truncate(0) }
+        r.cache.own_vals.push(r.view(value).to_vec())
+        r.cache.own_keys.insert(move name, r.cache.own_vals.len() - 1)
+        return
+    }
     if r.cache.kind == 3 { return }
     if r.cache.kind == 2 {
         let name = r.owned(key)
@@ -494,6 +522,11 @@ fn Rt.cache_store(mut r: Rt, key: S, value: S) needs { Sqlite, crypt.Ssl } fails
     while r.cache_step(st)? {}
 }
 fn Rt.cache_drop(mut r: Rt, key: S) needs { Sqlite, crypt.Ssl } fails { Raise } {
+    if r.cache_own(key) {
+        let name = r.owned(key)
+        if (try r.cache.own_keys.get(name)) is .Ok(i) { r.cache.own_vals[i] = [] }
+        return
+    }
     if r.cache.kind == 3 { return }
     if r.cache.kind == 2 {
         let name = r.owned(key)
@@ -560,15 +593,16 @@ pub fn Rt.cache_read(mut r: Rt, key: S, version: S, versioned: bool, race: i64, 
     if mode == 1 { return 0 }
     r.cache_value(e)?.to_i64()
 }
-fn Rt.cache_until(r: Rt, expires_in: f64) -> f64 {
-    let within = if expires_in < 0.0 { r.cache.expires_in } else { expires_in }
+fn Rt.cache_until(r: Rt, expires_in: f64) -> f64 { r.cache_until_for(S { v: 0 }, expires_in) }
+fn Rt.cache_until_for(r: Rt, key: S, expires_in: f64) -> f64 {
+    let within = if expires_in < 0.0 && !r.cache_own(key) { r.cache.expires_in } else { expires_in }
     if within < 0.0 { 0.0 - 1.0 } else { r.cache_now() + within }
 }
 /// `write`: kept for the end of the request. `compress` 0 no, 1 yes, 2 as the store is set; `threshold` under 0 the
 /// same.
 pub fn Rt.cache_write(mut r: Rt, key: S, x: u32, expires_in: f64, version: S, versioned: bool, compress: u8, threshold: i64) -> bool needs { crypt.Ssl } fails { Raise } {
     if expires_in >= 0.0 && expires_in <= 0.0 { fail r.elsewhere("a cache entry that expires at once") }
-    let e = r.cache_entry(x, r.cache_until(expires_in), version, versioned, if compress == 2 { r.cache.compress } else { compress == 1 }, if threshold < 0 { r.cache.threshold } else { threshold })?
+    let e = r.cache_entry(x, r.cache_until_for(key, expires_in), version, versioned, if compress == 2 { r.cache.compress } else { compress == 1 }, if threshold < 0 { r.cache.threshold } else { threshold })?
     r.cache_note(key, e, 1, 1)
     true
 }
@@ -598,11 +632,12 @@ fn Rt.cache_end(mut r: Rt, mine: bool, ok: bool) needs { Sqlite } fails { Raise 
 /// `write(..., unless_exist: true)`: written now, and only when nothing that still holds is there. NullStore says
 /// yes and keeps nothing.
 pub fn Rt.cache_write_new(mut r: Rt, key: S, x: u32, expires_in: f64, version: S, versioned: bool, compress: u8, threshold: i64) -> bool needs { Sqlite, crypt.Ssl } fails { Raise } {
-    let e = r.cache_entry(x, r.cache_until(expires_in), version, versioned, if compress == 2 { r.cache.compress } else { compress == 1 }, if threshold < 0 { r.cache.threshold } else { threshold })?
-    if r.cache.kind == 3 { r.cache_note(key, S { v: 0 }, 0, 0)
+    let own = r.cache_own(key)
+    let e = r.cache_entry(x, r.cache_until_for(key, expires_in), version, versioned, if compress == 2 { r.cache.compress } else { compress == 1 }, if threshold < 0 { r.cache.threshold } else { threshold })?
+    if r.cache.kind == 3 && !own { r.cache_note(key, S { v: 0 }, 0, 0)
         return true }
     r.cache_settle(key)?
-    let mine = r.cache_begin()?
+    let mine = if own { false } else { r.cache_begin()? }
     let wrote = try {
         let row = r.cache_row(key, true)?
         let free = match row { .Some(v) => r.cache_expired(v)?, .None => true }
@@ -611,7 +646,7 @@ pub fn Rt.cache_write_new(mut r: Rt, key: S, x: u32, expires_in: f64, version: S
     } catch { Raise { .. } => { r.cache_end(mine, false) ?? ()
         fail Raise {} } }
     r.cache_end(mine, true)?
-    if wrote { r.cache.done.push(CacheDone { key, kind: 2, n: 0, held: !mine && r.cache.kind == 1 })
+    if wrote { r.cache.done.push(CacheDone { key, kind: 2, n: 0, held: !mine && r.cache.kind == 1 && !own })
         r.cache_note(key, e, 1, 0) }
     else { let i = r.cache_seen(key)
         if i >= 0 { r.cache.seen[i.to_u64()].state = 1 } }
@@ -627,14 +662,15 @@ fn Rt.cache_number(mut r: Rt, x: u32) -> i64 fails { Raise } {
 }
 /// `increment` and `decrement`: done now, under the store's lock for the key. Nothing for NullStore.
 pub fn Rt.cache_add(mut r: Rt, key: S, amount: i64, expires_in: f64) -> Option<i64> needs { Sqlite, crypt.Ssl } fails { Raise } {
-    if r.cache.kind == 3 { return .None }
+    let own = r.cache_own(key)
+    if r.cache.kind == 3 && !own { return .None }
     r.cache_settle(key)?
-    let mine = r.cache_begin()?
+    let mine = if own { false } else { r.cache_begin()? }
     let e = S { v: 0 }
     let total = try {
         let row = r.cache_row(key, true)?
         let sum = amount
-        let until = r.cache_until(expires_in)
+        let until = r.cache_until_for(key, expires_in)
         if row is .Some(v) {
             if !r.cache_expired(v)? {
                 // The count goes on, and expires when it was going to.
@@ -650,7 +686,7 @@ pub fn Rt.cache_add(mut r: Rt, key: S, amount: i64, expires_in: f64) -> Option<i
     } catch { Raise { .. } => { r.cache_end(mine, false) ?? ()
         fail Raise {} } }
     r.cache_end(mine, true)?
-    r.cache.done.push(CacheDone { key, kind: 1, n: amount, held: !mine && r.cache.kind == 1 })
+    r.cache.done.push(CacheDone { key, kind: 1, n: amount, held: !mine && r.cache.kind == 1 && !own })
     r.cache_note(key, e, 1, 0)
     .Some(total)
 }
@@ -683,7 +719,7 @@ pub fn Rt.cache_undo(mut r: Rt) needs { Sqlite, crypt.Ssl } {
         else {
             // The count as it is now, less what this request added; what it expires by stays.
             let ok = try {
-                let mine = r.cache_begin()?
+                let mine = if r.cache_own(d.key) { false } else { r.cache_begin()? }
                 let row = r.cache_row(d.key, true)?
                 if row is .Some(v) {
                     let x = r.cache_value(v)?
@@ -704,6 +740,8 @@ pub fn Rt.cache_undo(mut r: Rt) needs { Sqlite, crypt.Ssl } {
 }
 /// Rails answered a request that may have changed what the program keeps: a store in memory starts empty again.
 pub fn Rt.cache_forget(mut r: Rt) {
+    r.cache.own_keys = Map.new()
+    r.cache.own_vals.truncate(0)
     if r.cache.kind != 2 { return }
     r.cache.keys = Map.new()
     r.cache.vals.truncate(0)

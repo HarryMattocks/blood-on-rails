@@ -109,6 +109,7 @@ for acc in ["text/vnd.turbo-stream.html, text/html, application/xhtml+xml","text
 for ua in ["Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)","Googlebot/2.1 (+http://www.google.com/bot.html)","Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)","GPTBot/1.1","facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)","Twitterbot/1.0","Mozilla/5.0 (compatible; UptimeRobot/2.0; http://www.uptimerobot.com/)","curl/8.4.0","python-requests/2.31.0"," ","Edge/12"]:
     go("agent "+ua,get("/articles",User_Agent=ua))
 for p in ["ring?stamp=1","ring","colours?stamp=x","guide?stamp=2&page=3","marks?stamp=1&known=1","export?as=csv&stamp=1","nowhere?stamp=1"]: go("library stamped "+p,get("/library/"+p))
+for p in ["recalled","recalled?n=1","recalled?n=1","recalled?forget=1","recalled"]: go("library "+p,get("/library/"+p))
 # Houses with a name of their own: gates by host, a lock only the edge opens, a shelf that keeps nothing yet. Here are
 # the requests the gates let through; what a gate answers itself is Rails' to give (a move, a 403, a 404).
 H=lambda name,m,p,**h:go(name,lambda c:c.ask(m,p,{} if m=="POST" else None,h=h))

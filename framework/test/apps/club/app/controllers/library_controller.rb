@@ -115,6 +115,14 @@ class LibraryController < ApplicationController
     render plain: "from the edge: #{request.env["club.from_edge"] == true}, marked: #{request.env.key?("club.from_edge")}, visitor: #{request.env["club.visitor"]}, nobody's: #{request.env["club.nobody"].nil?}"
   end
 
+  # What the process remembers between requests, in a store of its own beside Rails.cache.
+  def recalled
+    count = Recall.fetch("articles", warm: true) { Article.count }
+    first = Recall.fetch([ "first", params[:n].to_s ], ttl: 1.minute) { Article.order(:id).first&.title.to_s }
+    Recall.forget("articles") if params[:forget].present?
+    render plain: "#{count} articles, the first #{first}; a store of nothing: #{Recall.store.is_a?(ActiveSupport::Cache::NullStore)} #{Rails.cache.is_a?(ActiveSupport::Cache::NullStore)}; warm: #{Recall.keep_warm}"
+  end
+
   def ring = render(plain: "Ringing for #{LibraryController.network(request.remote_ip)} (#{IPAddr.new(request.remote_ip).mask(20)})")
 
   private
