@@ -54,6 +54,8 @@ class ReportsController < ApplicationController
       User.order(:id).each { |u| @lines << "#{u.name}: #{u.received.order(:id).map(&:author).join(", ")} (#{u.received.count})" }
     when "grouped" then grouped
     when "asked" then asked
+    when "same_thing" then same_thing
+    when "stripped" then @lines << helpers.strip_tags(params[:text].to_s) << (helpers.strip_tags(params[:text]) || "nothing").length.to_s << [ "%{a} of %{b}", "100%% %{b}" ].map { |shape| format(shape, a: 1, b: params[:what].size) }.join("|")
     when "away" then redirect_to articles_path and return
     when "bare" then render plain: "bare" and return
     when "json" then render json: { bare: true } and return
@@ -103,6 +105,17 @@ class ReportsController < ApplicationController
     options[:until] = 9 if params[:count].present?
     options[:at] = 2 if params[:page].present?
     @lines << options.map { |k, v| "#{k}=#{v}" }.join(",") << options.key?(:until).to_s << options[:at].to_s << Article.enum_words
+  end
+  def same_thing
+    first, again = Article.order(:id).first, Article.order(:id).first
+    other = params[:other].present? ? again : first
+    none = params[:other].present? ? nil : first
+    data = JSON.parse(%({"a": {"b": [1, 2]}, "c": {"b": [1, 2]}}))
+    @lines << first.equal?(first).to_s << first.equal?(again).to_s << (first == again).to_s << first.equal?(other).to_s
+    @lines << none.equal?(first).to_s << none.equal?(nil).to_s << nil.equal?(nil).to_s << first.equal?(nil).to_s
+    @lines << data["a"].equal?(data["a"]).to_s << data["a"].equal?(data["c"]).to_s << (data["a"] == data["c"]).to_s << data["z"].equal?(data["a"]).to_s
+    rows, twin = [ 1, params[:other].to_i ], [ 1, params[:other].to_i ]
+    @lines << rows.equal?(rows).to_s << rows.equal?(twin).to_s << (rows == twin).to_s
   end
   def marked(kind, size: "small", **options)
     if kind == :loud

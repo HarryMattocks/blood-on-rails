@@ -75,6 +75,37 @@ module Bor
       no ? V.new("!#{r.code}", :bool) : r
     end
 
+    # ---------- a text without its HTML ----------
+
+    def do_strip_tags(n, args)
+      nope("strip_tags with #{args.size} arguments", n) unless args.size == 1
+      vendor = ActionView::Helpers::SanitizeHelper.sanitizer_vendor
+      nope("strip_tags by #{vendor}", n) unless defined?(Rails::HTML5::Sanitizer) && vendor == Rails::HTML5::Sanitizer
+      facts.same(["sanitizer"], "which sanitizer the app's helpers use")
+      v = settle(expr(args[0]))
+      return NIL if v.type == :nil
+      nope("strip_tags of #{show(v.type)}", n) unless %i[str safe].include?(bare(v.type))
+      return hold("cx.rt.strip_tags(#{v.code})?", :safe) unless opt?(v.type)
+      r, x = tmp, tmp
+      emit "let #{r}: Option<rt.S> = .None"
+      emit "if #{held(v).code} is .Some(#{x}) { #{r} = .Some(cx.rt.strip_tags(#{x})?) }"
+      V.new(r, [:opt, :safe])
+    end
+
+    # a.equal?(b): the very same thing. Known for records, objects, lists and hashes, which are places here, and for a
+    # value out of JSON, which is the place in the text it was read from.
+    def typed_call(me, n, args, used)
+      return super unless n.name == :equal? && args.size == 1 && !(me.type.is_a?(Array) && me.type[0] == :class)
+      a, b = settle(me), settle(expr(args[0]))
+      return V.new("#{(a.type == :nil ? b : a).then { |v| v.type == :nil ? "true" : opt?(v.type) ? "!(#{held(v).code}.is_some())" : "false" }}", :bool) if a.type == :nil || b.type == :nil
+      ta, tb = bare(a.type), bare(b.type)
+      return from_ruby(false) if ta != tb && !opt?(a.type) && !opt?(b.type) && !any?(ta) && !any?(tb)
+      place = json?(ta) ? ->(x) { "#{x}.v" } : ta.is_a?(Array) && %i[obj inst arr hash].include?(ta[0]) ? ->(x) { x } : nope("equal? of #{show(ta)}", n)
+      nope("equal? of #{show(ta)} and #{show(tb)}", n) unless ta == tb
+      a, b = [a, b].map { |v| held(coerce(v, [:opt, ta])) }
+      V.new("(match (#{a.code}, #{b.code}) { (.Some(x), .Some(y)) => #{place.("x")} == #{place.("y")}, (.None, .None) => true, _ => false })", :bool)
+    end
+
     # ---------- the query as a hash ----------
 
     WHOLE_QUERY = %i[empty? any? present? blank? size length count reject select filter each map to_h dup except keys values to_query sort_by transform_values merge find all? none? each_with_object filter_map compact_blank symbolize_keys]
@@ -204,6 +235,10 @@ module Bor
     rescue Unsupported
       nil
     end
+  end
+  module Facts::Asks
+    module_function
+    def sanitizer(_app) = ActionView::Helpers::SanitizeHelper.sanitizer_vendor.name
   end
   class Compiler
     prepend Asked
