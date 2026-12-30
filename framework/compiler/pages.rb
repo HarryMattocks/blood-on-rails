@@ -285,6 +285,17 @@ module Bor
       hold("cx.rt.delimited(#{v.code}, #{mark.code})", :str)
     end
 
+    # `<%= helper(...) do %> ... <% end %>` with a helper of the app's own: the block is the helper's, as Ruby has it
+    # (`yield`, `capture(&block)`), not the output's.
+    def write_node(x, block = nil, raw = false)
+      if block && x.is_a?(Prism::CallNode) && x.block.nil? && x.receiver.nil? && !@fn.vars.key?(x.name) && !respond_to?(:"write_tag_#{x.name}", true) && view? &&
+         (c = Object.const_get(@fn.cls)) && ((c._helper_methods.include?(x.name) && @app.find_def(c, x.name)) || @app.find_def(c._helpers, x.name))
+        x = (@with_block ||= {}.compare_by_identity)[x] ||= x.copy(block: block)
+        block = nil
+      end
+      super
+    end
+
     # ---------- a controller that asks its pages' helpers ----------
 
     # `helpers.x(...)` in a controller, `self.x(...)` in a page: the helper as a page calls it. One of the app's own is

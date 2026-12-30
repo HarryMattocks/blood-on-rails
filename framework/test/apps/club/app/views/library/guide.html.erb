@@ -12,3 +12,8 @@
     <% topic[:questions].each do |q| %><h3 data-key="<%= q[:key] %>"><%= q[:question] %></h3><p><%= q[:answer] %></p><% if q[:note] %><small><%= q[:note] %></small><% end %><% end %>
   </section>
 <% end %>
+<%= guide_section("hours", "Hours & <days>") do %>
+  <p>Open <%= Shelf.hours %>, <%= guide_sections.size %> so far.</p>
+<% end %>
+<%= guide_section("rules", "Rules") do %><em>Quiet</em><% end %>
+<ol><% guide_sections.each do |id, title| %><li><%= link_to title, "##{id}" %></li><% end %></ol>

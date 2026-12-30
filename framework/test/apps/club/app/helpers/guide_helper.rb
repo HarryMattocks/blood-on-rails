@@ -14,6 +14,16 @@ module GuideHelper
   def guide_kept = [ request.path, request.query_parameters.slice(*KEPT).to_query.presence ].compact.join("?")
   def guide_pattern = request.route_uri_pattern.to_s
 
+  # A numbered part of the page: its heading, then what the page wrote inside the block.
+  def guide_sections = (@guide_sections ||= [])
+
+  def guide_section(id, title, &block)
+    guide_sections << [ id, title ]
+    tag.section(id:, class: "guide-section", aria: { labelledby: "#{id}-title" }) do
+      tag.h2(id: "#{id}-title") { safe_join([ tag.span("#{guide_sections.size}.", class: "num"), " ", title ]) } + capture(&block)
+    end
+  end
+
   private
     def guide_question(key)
       { key:, question: t("guide.questions.#{key}.question"), answer: t("guide.questions.#{key}.answer", **guide_values(key)), note: I18n.t("guide.notes.#{key}", locale: :en, default: nil) }
