@@ -910,6 +910,55 @@ fn plain_tag(b: [u8], i: u64) -> u64 {
     }
     0
 }
+/// text.truncate(most, omission:, separator:): cut where the separator last starts at or before the room there is.
+pub fn Rt.truncate_at(mut r: Rt, s: S, most: i64, omission: S, sep: S) -> S fails { Raise } {
+    if r.chars(s) <= most { return s }
+    let room = most - r.chars(omission)
+    if room < 0 { fail r.elsewhere("a text cut to less than what stands for the rest") }
+    let stop = s.from() + s.len()
+    let end = s.from()
+    let left = room
+    let cut: u64 = 0
+    let found = false
+    while end < stop {
+        if (r.text.byte(end) & 0xC0) != 0x80 {
+            if sep.len() > 0 && end + sep.len() <= stop && r.same(S.at(end, sep.len()), sep) { cut = end
+                found = true }
+            if left == 0 { break }
+            left -= 1
+        }
+        end += 1
+    }
+    if !found { cut = end }
+    let at = r.begin()
+    r.add(S.at(s.from(), cut - s.from()))
+    r.add(omission)
+    r.done(at)
+}
+/// format(shape, name: value): the shape is a text of the running program.
+pub fn Rt.shaped(mut r: Rt, shape: S, names: [str], values: [S]) -> S fails { Raise } {
+    let b = r.view(shape).to_vec()
+    let at = r.begin()
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] != '%' { r.text.push_byte(b[i])
+            i += 1
+            continue }
+        if i + 1 < b.len() && b[i + 1] == '%' { r.text.push_byte('%')
+            i += 2
+            continue }
+        if i + 1 >= b.len() || b[i + 1] != '{' { fail r.elsewhere("a format with another sign than %{name}") }
+        let e = i + 2
+        while e < b.len() && b[e] != '}' { e += 1 }
+        if e >= b.len() { fail r.elsewhere("a format that does not end") }
+        let known = false
+        for k in 0..names.len() { if !known && std.bytes.eq(b[i + 2..e], std.bytes.of_str(names[k])) { known = true
+            r.add(values[k]) } }
+        if !known { fail r.elsewhere("a format that asks for a name it is not given") }
+        i = e + 1
+    }
+    r.done(at)
+}
 /// request.xhr?
 pub fn Rt.by_script(mut r: Rt) -> bool { match r.header("x-requested-with") { .Some(h) => std.text.ascii_lower_str(r.owned(h)).contains("xmlhttprequest"), .None => false } }
 /// Whether the kind asked for is every kind: `Accept: */*` and nothing in the address that says otherwise.

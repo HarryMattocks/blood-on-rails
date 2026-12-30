@@ -1,0 +1,4 @@
+<h1><%= @title %></h1>
+<%= auto_discovery_link_tag(:rss, article_url(3), title: "News & more") %>
+<%= auto_discovery_link_tag(:atom, "/feed?a=1&b=2") %>
+<p><%== params[:title] %>|<%== params[:none] %>|<%= raw "#{params[:title]}<br>" %>|<%= "#{params[:title]}<hr>".html_safe %></p>

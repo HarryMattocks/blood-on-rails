@@ -38,6 +38,7 @@ require_relative "policies"
 require_relative "gates"
 require_relative "quiet"
 require_relative "stores"
+require_relative "plain"
 
 module Bor
   # Writes the Blood package for an app.

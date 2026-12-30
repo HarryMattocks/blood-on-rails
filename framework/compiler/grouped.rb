@@ -717,7 +717,7 @@ module Bor
     def names_methods?(blk)
       return false unless blk.is_a?(Prism::BlockNode)
       (@names_methods ||= {}.compare_by_identity).fetch(blk) do
-        w = ->(x) { (x.is_a?(Prism::CallNode) && %i[public_send send association read_attribute].include?(x.name) && x.arguments && !x.arguments.arguments[0].is_a?(Prism::SymbolNode) && !x.arguments.arguments[0].is_a?(Prism::StringNode)) || (x.is_a?(Prism::CallNode) && x.receiver.nil? && %i[format sprintf].include?(x.name) && x.arguments&.arguments&.first.is_a?(Prism::LocalVariableReadNode)) || x.compact_child_nodes.any?(&w) }
+        w = ->(x) { (x.is_a?(Prism::CallNode) && %i[public_send send association read_attribute].include?(x.name) && x.arguments && !x.arguments.arguments[0].is_a?(Prism::SymbolNode) && !x.arguments.arguments[0].is_a?(Prism::StringNode)) || (x.is_a?(Prism::CallNode) && x.receiver.nil? && %i[format sprintf].include?(x.name) && x.arguments&.arguments&.first.is_a?(Prism::LocalVariableReadNode)) || (x.is_a?(Prism::CallNode) && x.name == :[] && x.arguments&.arguments&.first.then { _1.is_a?(Prism::InterpolatedSymbolNode) || _1.is_a?(Prism::InterpolatedStringNode) } && x.receiver.is_a?(Prism::SelfNode)) || x.compact_child_nodes.any?(&w) }
         @names_methods[blk] = w.(blk)
       end
     end

@@ -223,6 +223,7 @@ module Bor
         s = settle(address(loc, full: true))
         emit "cx.rt.location = cx.rt.owned(#{s.code})"
       end
+      if (opts.key?(:json) || opts.key?(:plain)) && (more = opts.keys - %i[json plain status location layout]).any? then nope("render with #{more.join(", ")}", n) end
       if opts[:json]
         emit "cx.rt.ctype = \"application/json; charset=utf-8\""
         json(expr(opts[:json]))
@@ -232,16 +233,17 @@ module Bor
         emit "cx.rt.raw(#{settle(opts[:plain]).code})"
         emit "cx.rt.performed = true"
       else
-        a = plain ? expr(plain).lit : opts[:template]&.lit || opts[:action]&.lit || @fn.action
-        show_template(a.to_s.include?("/") ? a.to_s : "#{folder}/#{a}", n)
+        page_with(n, plain ? expr(plain).lit || nope("render of a template whose name is worked out", n) : nil, opts)
       end
       V.new("true", :bool)
     end
     def folder = Object.const_get(@fn.cls).controller_path
 
     # The template in the format asked for, inside its layout.
-    def show_template(path, node = nil)
+    # `own`: a layout named or refused by the render itself; `locals`: what it hands to the template.
+    def show_template(path, node = nil, own: nil, locals: {})
       cls = Object.const_get(@fn.cls)
+      call = ->(at, f, given = {}) { "#{template(at, f, given)}(#{["mut cx", *given.values.map(&:code)].join(", ")})?" }
       # A template of the parent's stands in for one that is missing.
       path = cls.ancestors.grep(Class).select { _1.respond_to?(:controller_path) && _1.controller_path }.map { "#{_1.controller_path}/#{path.delete_prefix("#{folder}/")}" }.find { @app.view_names(_1).any? } || path if path.start_with?("#{folder}/")
       formats = @app.view_names(path)
@@ -249,20 +251,20 @@ module Bor
       nope("no template #{path}#{" for #{@fn.format}" if @fn.format}", node) if formats.empty?
       formats.each_with_index do |f, i|
         emit "#{"} else " if i.positive?}if cx.rt.wants(#{q(f)}) {" unless @fn.format
-        emit "#{template(path, f)}(mut cx)?"
-        nope("a layout of its own", node) if f == "html" && (cls._layout_conditions.any? || !(cls._layout.nil? || cls._layout.is_a?(String) || (cls._layout.is_a?(Proc) && beside_the_answer?(cls._layout))))
-        layout = cls._layout.is_a?(String) ? "layouts/#{cls._layout}" : cls.ancestors.grep(Class).filter_map { "layouts/#{_1.controller_path}" if _1.respond_to?(:controller_path) && _1.controller_path }.find { @app.views.key?([_1, f]) }
+        emit call.(path, f, locals)
+        nope("a layout of its own", node) if own.nil? && f == "html" && (cls._layout_conditions.any? || !(cls._layout.nil? || cls._layout.is_a?(String) || (cls._layout.is_a?(Proc) && beside_the_answer?(cls._layout))))
+        layout = own.is_a?(String) ? own : own == false ? nil : cls._layout.is_a?(String) ? "layouts/#{cls._layout}" : cls.ancestors.grep(Class).filter_map { "layouts/#{_1.controller_path}" if _1.respond_to?(:controller_path) && _1.controller_path }.find { @app.views.key?([_1, f]) }
         if f == "html" && layout
           emit "let page_#{i} = std.mem.replace(mut cx.rt.out, std.mem.take(mut cx.inner))"
           emit "cx.inner = move page_#{i}"
           # Turbo asks for a frame's page in a layout of its own, unless the controller names one.
-          framed = cls._layout.is_a?(Proc) && @app.view_names("layouts/turbo_rails/frame").any?
+          framed = own.nil? && cls._layout.is_a?(Proc) && @app.view_names("layouts/turbo_rails/frame").any?
           emit "if cx.rt.frame { #{template("layouts/turbo_rails/frame", f)}(mut cx)? } else {" if framed
           emit "#{template(layout, f)}(mut cx)?"
           emit "}" if framed
           emit "cx.inner.clear()"
         end
-        emit "cx.rt.ctype = #{q({ "html" => "text/html; charset=utf-8", "json" => "application/json; charset=utf-8", "turbo_stream" => "text/vnd.turbo-stream.html; charset=utf-8" }[f] || "text/plain; charset=utf-8")}"
+        emit "cx.rt.ctype = #{q({ "html" => "text/html; charset=utf-8", "json" => "application/json; charset=utf-8", "turbo_stream" => "text/vnd.turbo-stream.html; charset=utf-8" }[f] || "#{Mime[f] || nope("a template for #{f}", node)}; charset=utf-8")}"
       end
       emit "} else { fail cx.rt.raise(.UnknownFormat, \"no template for this format\") }" unless @fn.format
       emit "cx.rt.performed = true"
@@ -607,13 +609,20 @@ module Bor
       end
       v = expr(x)
       if v.type == [:arr, :safe] || (v.type.is_a?(Array) && v.type[0] == :arr) then nope("a list on a page", x) end
-      write(raw ? V.new(v.code, v.type == :str ? :safe : v.type, v.lit, v.parts) : v)
+      write(raw ? as_html(v, x) : v)
+    end
+    # What is written as it stands, whatever is in it: also a text that may be nil, or a word.
+    def as_html(v, at = nil)
+      t = bare(v.type)
+      return V.new(v.code, opt?(v.type) ? [:opt, :safe] : :safe, v.lit.is_a?(Symbol) ? v.lit.to_s : v.lit, v.parts) if %i[str sym].include?(t)
+      nope("#{show(v.type)} written without escaping", at) unless %i[safe int bool float time date nil never span].include?(t) || (t.is_a?(Array) && t[0] == :enum)
+      v
     end
     def write(v)
       v = to_text(v)
       return page(ERB::Util.html_escape(v.lit).to_s) if v.lit.is_a?(String) && v.type == :str
       return page(v.lit) if v.lit.is_a?(String) && v.type == :safe
-      return v.parts.each { |p| p.is_a?(String) ? page(v.type == :safe ? p : ERB::Util.html_escape(p).to_s) : write(v.type == :safe && p.type == :str ? V.new(p.code, :safe) : p) } if v.parts
+      return v.parts.each { |p| p.is_a?(String) ? page(v.type == :safe ? p : ERB::Util.html_escape(p).to_s) : write(v.type == :safe ? as_html(p) : p) } if v.parts
       case v.type
       when :str, :sym then emit "cx.rt.esc(#{v.code})"
       when :safe then emit "cx.rt.raw(#{v.code})"

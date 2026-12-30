@@ -128,7 +128,7 @@ module Bor
       emit "}"
       NIL
     end
-    def show_template(path, node = nil)
+    def show_template(path, node = nil, **)
       unless @fn.format
         cls = Object.const_get(@fn.cls)
         at = path

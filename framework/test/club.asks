@@ -99,6 +99,11 @@ _r=_R.Random(11); _bits=["plain","caf\u00e9"," ","  ","\n","a & b","&amp;","&lt;
 for k in range(120): go("stripped %d"%k,get("/reports/stripped?text="+_U.quote("".join(_r.choice(_bits) for _ in range(_r.randint(0,9))))))
 go("the same thing",get("/reports/same_thing"))
 go("the same thing, another",get("/reports/same_thing?other=4"))
+for h in ["with?who=Ann+%26+Bo","with?who=","bare","part?who=%3Ci%3E","partial_status","text?title=a%26b","other","other?title=%3Cb%3E"]: go("drawn "+h,get("/drawn/"+h))
+for k in range(40):
+    t=_U.quote("".join(_r.choice(["an ","plan ","caf\u00e9 ","  ","one","\u2014"," two","banana "]) for _ in range(_r.randint(0,7))))
+    go("words %d"%k,get("/drawn/words?text=%s&most=%d%s"%(t,_r.randint(3,20),"".join("&is_%s=1"%x for x in ["short","tall","wide"] if _r.random()<.5))))
+go("words, own shape",get("/drawn/words?text=x&shape=%25%7Bcount%7D%25%25-%25%7Bwho%7D"))
 go("stripped nothing",get("/reports/stripped"))
 ZONES=["Europe/London","America/New_York","Australia/Lord_Howe","Asia/Kolkata","Africa/Cairo","America/St_Johns","Pacific/Apia","London","Eastern Time (US & Canada)","UTC","Nowhere/Here","","Etc/GMT+5","Asia/Kathmandu","Africa/Casablanca"]
 import urllib.parse as UP

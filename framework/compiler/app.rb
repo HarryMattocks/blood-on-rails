@@ -245,7 +245,7 @@ module Bor
 
     def read_view(path, format, file)
       src = File.read(file)
-      src = Erb.new(src).src if file.end_with?(".erb")
+      src = Erb.new(src, plain: ActionView::Template::Handlers::ERB.escape_ignore_list.include?(Mime[format].to_s)).src if file.end_with?(".erb")
       r = Prism.parse(src)
       wrong = r.errors.reject { _1.type == :invalid_yield } # a layout may yield
       raise Unsupported.new(wrong.first.message, "#{rel(file)}:#{wrong.first.location.start_line}") if wrong.any?
@@ -284,11 +284,15 @@ module Bor
   # The template language, as Action View compiles it: text, expressions and blocks become three plain calls.
   class Erb < Erubi::Engine
     BLOCK = /((\s|\))do|\{)(\s*\|[^|]*\|)?\s*\Z/
-    def initialize(src) = super(src, trim: true, preamble: "", postamble: "", bufvar: "__b", freeze: false)
+    # A template of plain text escapes nothing.
+    def initialize(src, plain: false)
+      @plain = plain
+      super(src, trim: true, preamble: "", postamble: "", bufvar: "__b", freeze: false)
+    end
     private
     def add_text(text) = (@src << "__t(#{text.inspect});#{"\n" * text.count("\n")}" unless text.empty?)
     def add_expression(ind, code)
-      word = ind == "==" ? "__r" : "__e"
+      word = @plain || ind == "==" ? "__r" : "__e"
       @src << (BLOCK.match?(code) ? "#{word} #{code}\n" : "#{word}((#{code}\n));")
     end
     def add_code(code) = (@src << code; @src << ";" unless code.end_with?("\n"))

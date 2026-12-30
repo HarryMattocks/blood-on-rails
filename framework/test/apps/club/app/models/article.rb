@@ -29,6 +29,9 @@ class Article < ApplicationRecord
     [ words / 200, 1 ].max
   end
 
+  STAMPS = %w[created updated].freeze
+  def stamps = STAMPS.select { self[:"#{_1}_at"] }
+
   def summary = body.truncate(120)
 
   def written_by?(someone)
