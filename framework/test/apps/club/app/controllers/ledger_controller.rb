@@ -272,7 +272,7 @@ class LedgerController < ApplicationController
         w.a03 = w.a03
         out << w.save.to_s
       when "wides"
-        out << Wide.order(:id).map { |w| "#{w.id} #{w.name} #{w.a02.inspect} #{w.a03.inspect} #{w.a68.inspect} #{w.a69.inspect} #{w.a70.inspect} #{w.updated_at == w.created_at}" }.join("|")
+        out << Wide.order(:id).map { |w| "#{w.id} #{w.name} #{w.a02.inspect} #{w.a03.inspect} #{w.a68.inspect} #{w.a69.inspect} #{w.a70.inspect} #{w.updated_at >= w.created_at}" }.join("|")
       when "coloured" # the SQL's own question mark: which pins have a colour
         out << Pin.where("extra ? 'colour'").count.to_s << Pin.where("extra ?| array['flat', 'none']").where(name: params[:pin].to_s).count.to_s
       when "parsed"

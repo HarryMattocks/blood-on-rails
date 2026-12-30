@@ -67,7 +67,7 @@ module Bor
         m = @app.model(c)
         all = @app.columns(c)
         @unwritable[c] =
-          if cols(c).size > 64 then "more than 64 columns"
+          if cols(c).size > 128 then "more than 128 columns"
           elsif (own_key = m.instance_variable_get(:@primary_key)) && (String === own_key || Symbol === own_key || Array === own_key) && own_key.to_s != "id" then "a key of its own (#{own_key.inspect})"
           elsif all.none? { _1.name == "id" && _1.type == :int } then "no id that is a whole number"
           elsif all.any? { _1.name == m.inheritance_column } then "classes that share one table"
