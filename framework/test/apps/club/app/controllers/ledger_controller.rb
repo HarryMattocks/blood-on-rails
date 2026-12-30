@@ -297,6 +297,7 @@ class LedgerController < ApplicationController
       when "message" then out = message_told
       when "owners" then out = owners_told
       when "put" then out = put_told
+      when "empties" then out = empties_told
       when "sifted" then out = sifted_told
       when "named" then out = named_told
       when "parsed"
@@ -460,6 +461,22 @@ class LedgerController < ApplicationController
       end
       out << JSON.generate(whole.merge("parts" => kept)) << kept.size.to_s
       out << JSON.generate(whole) << JSON.generate(whole["none"])
+      out
+    end
+
+    # whether a hash, a set and a list filled as the request goes hold anything
+    def empties_told
+      out = []
+      words = params[:text].to_s.split
+      sizes = {}
+      words.each { |w| sizes[w] = w.size }
+      seen = Set.new
+      words.each { |w| seen << w.downcase }
+      counts = Hash.new(0)
+      words.each { |w| counts[w] += 1 }
+      out << sizes.blank?.to_s << sizes.present?.to_s << (sizes.presence ? "some" : "none") << sizes.empty?.to_s
+      out << seen.blank?.to_s << seen.present?.to_s << (seen.presence ? "some" : "none") << seen.empty?.to_s
+      out << counts.blank?.to_s << counts.present?.to_s << words.blank?.to_s << words.presence.to_a.size.to_s << (sizes.presence || { "none" => 0 }).keys.join("+")
       out
     end
 end

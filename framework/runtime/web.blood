@@ -308,17 +308,31 @@ pub fn Rt.flash_set(mut r: Rt, key: str, v: S) { let t = r.owned(v)
     r.flash_next.push((key.clone(), t))
     r.live = true }
 
-fn json_str(mut o: std.bytes.Bytes, s: str) { std.json.push_str_with(mut o, s, std.json.PutStrOptions {}) }
+/// A text as the cookie's JSON has it: Rails writes cookies and the session with the app's own JSON, which escapes
+/// <, > and & and the two line separators where the app says so.
+fn json_str(mut o: std.bytes.Bytes, s: str, html: bool, seps: bool) {
+    let t = std.bytes.Bytes.new()
+    std.json.push_str_with(mut t, s, std.json.PutStrOptions {})
+    let b = t.view_of()
+    let i: u64 = 0
+    while i < b.len() { let c = b[i]
+        if html && c == '<' { o.push_str("\\u003c") } else if html && c == '>' { o.push_str("\\u003e") } else if html && c == '&' { o.push_str("\\u0026") }
+        else if seps && c == 0xE2 && i + 2 < b.len() && b[i + 1] == 0x80 && (b[i + 2] == 0xA8 || b[i + 2] == 0xA9) {
+            o.push_str(if b[i + 2] == 0xA8 { "\\u2028" } else { "\\u2029" })
+            i += 2 }
+        else { o.push_byte(c) }
+        i += 1 }
+}
 
 fn Rt.session_cookie(mut r: Rt, conf: Config) -> str needs { crypt.Ssl } fails { Raise } {
     if r.sid.is_empty() { r.sid = std.enc.hex_str(r.rand(16)?) }
     let j = std.bytes.Bytes.new()
     j.push_str("{\"session_id\":")
-    json_str(mut j, r.sid)
+    json_str(mut j, r.sid, r.json_html, r.json_seps)
     if !r.csrf.is_empty() { j.push_str(",\"_csrf_token\":")
-        json_str(mut j, r.csrf) }
+        json_str(mut j, r.csrf, r.json_html, r.json_seps) }
     for (k, v) in r.more { j.push_str(",")
-        json_str(mut j, k)
+        json_str(mut j, k, r.json_html, r.json_seps)
         j.push_str(":")
         j.push_str(v) }
     // A flash nobody looked at waits for the next page.
@@ -327,9 +341,9 @@ fn Rt.session_cookie(mut r: Rt, conf: Config) -> str needs { crypt.Ssl } fails {
         j.push_str(",\"flash\":{\"discard\":[],\"flashes\":{")
         for i in 0..r.flash_next.len() {
             if i > 0 { j.push_str(",") }
-            json_str(mut j, r.flash_next[i].0)
+            json_str(mut j, r.flash_next[i].0, r.json_html, r.json_seps)
             j.push_str(":")
-            json_str(mut j, r.flash_next[i].1)
+            json_str(mut j, r.flash_next[i].1, r.json_html, r.json_seps)
         }
         j.push_str("}}")
     }
@@ -559,7 +573,7 @@ pub fn Rt.session_drop(mut r: Rt, key: str) {
 pub fn Rt.session_set(mut r: Rt, key: str, v: S) {
     let o = std.bytes.Bytes.new()
     let new = r.owned(v)
-    json_str(mut o, new)
+    json_str(mut o, new, r.json_html, r.json_seps)
     let text = o.into_str_lossy()
     r.live = true
     for i in 0..r.more.len() { if r.more[i].0 == key {
@@ -674,7 +688,7 @@ pub fn Rt.cookie_seal(mut r: Rt, name: S, json: str, expires: Option<i64>) -> S 
     r.str("$body--${std.enc.hex_str(crypt.hmac_sha1(r.signed_key, body))}")
 }
 pub fn Rt.json_of(r: Rt, s: S) -> str { let o = std.bytes.Bytes.new()
-    json_str(mut o, r.owned(s))
+    json_str(mut o, r.owned(s), r.json_html, r.json_seps)
     o.into_str_lossy() }
 /// Only a cookie the browser sent, or this answer set, can be deleted.
 pub fn Rt.cookie_delete(mut r: Rt, name: S, rest: str) {

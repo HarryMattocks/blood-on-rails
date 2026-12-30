@@ -81,7 +81,16 @@ module Bor
       super
     end
 
+    # A hash made when the program runs is blank when nothing is in it; it, or a set, or nil where it is blank.
+    def blank(v) = hash?(v.type) ? (void?(v.type[1]) ? "true" : "(#{hkeys(v)}.len() == 0)") : super
     def typed_call(me, n, args, used)
+      return presence(held(settle(me))) if n.name == :presence && args.empty? && n.block.nil? && (set?(me.type) || hash?(me.type) || dhash?(me.type))
+      # nil.to_a is the empty list also where what is asked is a list or nothing.
+      if n.name == :to_a && args.empty? && n.block.nil? && opt?(me.type) && arr?(me.type[1]) && me.type[1][1] != :nil
+        me = held(settle(me))
+        fresh = hold("#{arrays(me.type[1][1])}_new([])", me.type[1])
+        return hold("(match #{me.code} { .Some(x) => x, .None => #{fresh.code} })", me.type[1])
+      end
       if me.type == :nil && args.empty? && n.block.nil?
         return V.new(nil, :options, {}) if n.name == :to_h
         return list_of([]) if n.name == :to_a
