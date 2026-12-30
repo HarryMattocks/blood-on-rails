@@ -617,6 +617,50 @@ module Bor
       end
     end
 
+    # ---------- what Turbo writes ----------
+
+    # turbo_stream_from: the names of what is listened to, signed with the app's key.
+    def write_tag_turbo_stream_from(n, args, _block)
+      vals, named = arguments(args)
+      nope("turbo_stream_from without a name", n) if vals.empty?
+      names = vals.flat_map { |v| v.parts && v.parts[0] == :list ? v.parts[1] : [v] }.map { |v| stream_word(settle(v), n) }
+      word = settle(V.new(nil, :str, nil, names.flat_map { [":", _1] }.drop(1)))
+      channel = named.delete(:channel)
+      nope("turbo_stream_from with a channel that is worked out", n) if channel && channel.lit.nil? && !(channel.type.is_a?(Array) && channel.type[0] == :class)
+      signed = hold("cx.rt.signed_word(#{word.code}, #{fact(["stream_key"], "the key Turbo signs with", n).code})?", :str)
+      o = named.merge(channel: from_ruby(channel ? (channel.lit || channel.type[1].name).to_s : "Turbo::StreamsChannel"), "signed-stream-name": signed)
+      page "<turbo-cable-stream-source"
+      attrs(o)
+      page "></turbo-cable-stream-source>"
+    end
+    def stream_word(v, n)
+      v = need(v, :to_param)
+      return v if %i[str sym].include?(v.type)
+      return settle(V.new(nil, :str, nil, [v])) if v.type == :int
+      nope("a stream named by #{show(v.type)}", n) unless v.type.is_a?(Array) && v.type[0] == :obj && defined?(GlobalID)
+      v = held(v)
+      at = "gid://#{GlobalID.app}/#{@app.model(v.type[1]).name}/"
+      id = need(V.new("#{rec(v)}.c_id", [:opt, :int]), :to_gid_param)
+      hold("cx.rt.gid_word(#{settle(V.new(nil, :str, nil, [at, id])).code})", :str)
+    end
+    # render(joined ? "a" : "b", ...): one of two, each known.
+    def write_tag_render(n, args, block)
+      x = args[0]
+      x = x.body.body[0] while x.is_a?(Prism::ParenthesesNode) && x.body.is_a?(Prism::StatementsNode) && x.body.body.size == 1
+      if x.is_a?(Prism::IfNode) && x.subsequent.is_a?(Prism::ElseNode) && x.statements&.body&.size == 1 && x.subsequent.statements&.body&.size == 1
+        c = truth(settle(expr(x.predicate)))
+        a, = lines { write_tag_render(n, [x.statements.body[0], *args.drop(1)], block) }
+        b, = lines { write_tag_render(n, [x.subsequent.statements.body[0], *args.drop(1)], block) }
+        emit "if #{c} {"
+        @fn.lines.concat(a)
+        emit "} else {"
+        @fn.lines.concat(b)
+        emit "}"
+        return NIL
+      end
+      super
+    end
+
     # ---------- the kind of body that was sent ----------
 
     def body_mime_call(_me, n, args, _used)
@@ -646,6 +690,7 @@ module Bor
   # How a setting is asked for again at the start.
   module Facts::Asks
     module_function
+    def stream_key(_app) = Turbo.signed_stream_verifier_key
     def secret_base(_app) = Rails.application.secret_key_base
     def pack(v) = v.is_a?(Symbol) ? { "sym" => v.to_s } : v.is_a?(Hash) ? { "named" => v.map { |k, x| [k.to_s, pack(x)] } } : v
     def unpack(v) = v.is_a?(Hash) ? (v["sym"] ? v["sym"].to_sym : v["named"].to_h { |k, x| [k.to_sym, unpack(x)] }) : v

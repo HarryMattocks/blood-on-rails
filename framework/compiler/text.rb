@@ -617,6 +617,8 @@ module Bor
         when Hash then x.map { |k, v| [dump(k, depth + 1), dump(v, depth + 1)] }
         when Proc then "code at #{x.source_location&.join(":")}"
         when Module then x.name
+        when Regexp then x.inspect
+        when Data, Struct then [x.class.name, dump(x.to_h, depth + 1)]
         else [x.class.name, x.instance_variables.sort.map { |i| [i.to_s, dump(x.instance_variable_get(i), depth + 1)] }]
         end
       end

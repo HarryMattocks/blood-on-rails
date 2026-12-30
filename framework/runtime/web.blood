@@ -760,3 +760,13 @@ pub fn Rt.hmac_hex(mut r: Rt, key: S, data: S, sha1: bool) -> S needs { crypt.Ss
     let d = r.view(data).to_vec()
     r.str(std.enc.hex_str(if sha1 { crypt.hmac_sha1(k, d) } else { crypt.hmac_sha256(k, d) }))
 }
+/// What ActiveSupport::MessageVerifier makes of a text with JSON as its serializer and SHA256: the text, and its sum.
+pub fn Rt.signed_word(mut r: Rt, word: S, key: S) -> S needs { crypt.Ssl } fails { Raise } {
+    let w = r.owned(word)
+    for b in std.bytes.of_str(w) { if b < 32 || b == '"' || b == '\\' || b >= 127 { fail r.elsewhere("a signed name with letters JSON writes another way") } }
+    let body = std.enc.base64_str("\"$w\"", .Standard)
+    let sum = std.enc.hex_str(crypt.hmac_sha256(r.view(key).to_vec(), body))
+    r.str("$body--$sum")
+}
+/// GlobalID#to_param
+pub fn Rt.gid_word(mut r: Rt, s: S) -> S { r.str(std.enc.base64_str(r.owned(s), .UrlNoPad)) }

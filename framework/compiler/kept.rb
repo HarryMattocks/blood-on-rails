@@ -86,13 +86,26 @@ module Bor
       end
       v
     end
+    # What cannot outlive a request here (an object, a record) is kept for the request: each finds the module as a process
+    # that has just started has it.
+    def keepable_kind?(t)
+      keep_blood(opt(t))
+      true
+    rescue Unsupported
+      false
+    end
+    def for_now(name, t)
+      k = keeper.name
+      @ivars[[k, name]] = t
+      "cx.#{ivar_name(k, name)}"
+    end
     def keep_place(name) = "k_#{flat(keeper.name)}_#{name.to_s.delete("@")}"
 
     def on_instance_variable_read_node(n)
       return super unless keeper && keeps?(n.name)
       t = @types[[:kept, keeper.name, n.name]] or return NIL
       f = keep_place(n.name)
-      keep_blood(opt(t))
+      return V.new(for_now(n.name, t), opt(t)) unless keepable_kind?(t)
       (@kept_state ||= {})[f] = t
       x = tmp
       emit "let #{x} = cx.#{f}.clone()"
@@ -105,7 +118,10 @@ module Bor
       learn(key, bare(v.type)) unless v.type == :nil
       t = @types[key] or return v
       f = keep_place(n.name)
-      keep_blood(opt(t))
+      unless keepable_kind?(t)
+        emit "#{for_now(n.name, t)} = #{coerce(v, opt(t), n).code}"
+        return v
+      end
       (@kept_state ||= {})[f] = t
       emit "cx.#{f} = #{v.type == :nil ? ".None" : to_keep(held(coerce(v, opt(t), n)))}"
       v

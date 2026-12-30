@@ -40,7 +40,7 @@ module Bor
       # `I18n.t(key, default: nil)`: a text that is missing is nil.
       missing_is_nil = fallback && fallback.type == :nil && !html_helper
       return NIL if missing_is_nil && keys.empty?
-      nope("a key that fits #{keys.size} texts", n) unless keys.size.between?(1, 120)
+      nope("a key that fits #{keys.size} texts", n) unless keys.size.between?(1, 600)
       html = html_helper && keys.any? { _1.match?(/(\b|_|\.)html\z/) }
       nope("a key that names HTML and plain texts", n) if html && !keys.all? { _1.match?(/(\b|_|\.)html\z/) }
       whole = settle(V.new(nil, :str, nil, squeeze(ps)))
@@ -52,6 +52,16 @@ module Bor
         emit "}"
         return V.new(out, [:opt, :str])
       end
+      # A text to fall back on, worked out by the page: what is found takes its place.
+      if fallback && fallback.type != :nil && !html
+        d = settle(fallback)
+        nope("t with a default of #{show(d.type)}", n) unless %i[str sym].include?(bare(d.type))
+        d = coerce(V.new(d.code, opt?(d.type) ? [:opt, :str] : :str), [:opt, :str])
+        emit "let #{out}: Option<rt.S> = #{d.code}"
+        arms.each { |k, (code, v)| emit "if cx.rt.same(#{whole.code}, #{text(k)}) {"; @fn.lines.concat(code); emit "#{out} = .Some(#{v.code}) }" }
+        return V.new(out, [:opt, :str])
+      end
+      nope("a key that fits #{keys.size} texts", n) if keys.size > 120
       emit "let #{out}: rt.S = #{zero(:str)}"
       arms.each_with_index { |(k, (code, v)), i| emit "#{"} else " if i.positive?}if cx.rt.same(#{whole.code}, #{text(k)}) {"; @fn.lines.concat(code); emit "#{out} = #{v.code}" }
       emit "} else { fail cx.rt.elsewhere(\"a text that is missing\") }"
@@ -102,6 +112,16 @@ module Bor
       out = tmp
       arms = [[:zero, 0], [:one, 1]].select { forms.key?(_1[0]) }.map { |f, c| ["#{count.code} == #{c}", lines { settle(filled_text(n, forms[f], opts, html)) }] }
       last = lines { settle(filled_text(n, forms[:other], opts, html)) }
+      # A text to fall back on, worked out by the page: what is found takes its place.
+      if fallback && fallback.type != :nil && !html
+        d = settle(fallback)
+        nope("t with a default of #{show(d.type)}", n) unless %i[str sym].include?(bare(d.type))
+        d = coerce(V.new(d.code, opt?(d.type) ? [:opt, :str] : :str), [:opt, :str])
+        emit "let #{out}: Option<rt.S> = #{d.code}"
+        arms.each { |k, (code, v)| emit "if cx.rt.same(#{whole.code}, #{text(k)}) {"; @fn.lines.concat(code); emit "#{out} = .Some(#{v.code}) }" }
+        return V.new(out, [:opt, :str])
+      end
+      nope("a key that fits #{keys.size} texts", n) if keys.size > 120
       emit "let #{out}: rt.S = #{zero(:str)}"
       arms.each_with_index { |(test, (code, v)), i| emit "#{"} else " if i.positive?}if #{test} {"; @fn.lines.concat(code); emit "#{out} = #{v.code}" }
       emit arms.any? ? "} else {" : "if true {"

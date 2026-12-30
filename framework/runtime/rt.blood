@@ -1590,3 +1590,23 @@ pub fn Rt.sql_like(mut r: Rt, s: S) -> S {
     r.done(at)
 }
 pub fn Rt.begins_with(r: Rt, s: S, word: str) -> bool { s.len() >= word.len() && std.bytes.eq(r.text.view_range(s.from(), s.from() + word.len()), word) }
+/// class_names: the words of a text, each once, with one space between.
+pub fn Rt.tokens(mut r: Rt, s: S) -> S fails { Raise } {
+    let words: Vec<S> = []
+    let i: u64 = 0
+    while i < s.len() {
+        while i < s.len() && space(r.text.byte(s.from() + i)) { i += 1 }
+        let from = i
+        while i < s.len() && !space(r.text.byte(s.from() + i)) { if r.text.byte(s.from() + i) == '&' { fail r.elsewhere("a class with & in it") }
+            i += 1 }
+        if i == from { continue }
+        let w = S.at(s.from() + from, i - from)
+        let there = false
+        for x in words { if r.same(x, w) { there = true } }
+        if !there { words.push(w) }
+    }
+    let at = r.begin()
+    for k in 0..words.len() { if k > 0 { r.text.push_byte(' ') }
+        r.add(words[k]) }
+    r.done(at)
+}

@@ -492,6 +492,10 @@ module Bor
             v = settle(v)
             x = var(o.name, v.type)
             emit "#{x.code} = #{coerce(v, x.type).code}"
+            # A default the source spells out is known in the method, as one that was given is.
+            if kind != :middleware && x.type == v.type && [Symbol, Integer, String, TrueClass, FalseClass].any? { v.lit.is_a?(_1) } && !v.parts && !given_deep(d.node).include?(o.name)
+              @fn.vars[o.name] = V.new(x.code, x.type, v.lit)
+            end
           end
           b = d.node.body
           # A `return` that ends the method is its value.

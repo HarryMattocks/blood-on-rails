@@ -90,7 +90,9 @@ module Bor
         m = @fn.mod
         # Set when the app started (a configuration, say): taken as it is, and it must be the same where the app is served.
         if m.instance_variable_defined?(n.name) && !(now = m.instance_variable_get(n.name)).nil? && (v = (from_ruby(now) rescue nil))
-          facts.same(["state", m.name, n.name.to_s], "#{n.name} of #{m.name}")
+          # It may also have been worked out just now, by something the compiler asked: the method that does is asked again.
+          by = @fn.def_node.name.to_s if @fn.def_node.respond_to?(:name) && @fn.def_node.parameters.nil? && m.respond_to?(@fn.def_node.name, true)
+          facts.same(["state", m.name, n.name.to_s, *by], "#{n.name} of #{m.name}")
           return v
         end
         why = unsteady(n.value, m)

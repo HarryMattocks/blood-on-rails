@@ -68,8 +68,51 @@ module Bor
           return v
         end
       end
-      super
+      return super if @app.find_def(c, n.name) || cols(c).any? { _1.name == name.chomp("?") }
+      by_delegate(me, c, n, args, used) || super
     end
+    # delegate :title, :live?, to: :match, prefix: ..., allow_nil: true
+    def delegated(c, name)
+      m = @app.macros(c, :delegate).find do |x|
+        as = x.arguments&.arguments || []
+        o = as.grep(Prism::KeywordHashNode)[0] or next
+        pre = o.elements.find { _1.key.slice == "prefix:" }&.value
+        to = o.elements.find { _1.key.slice == "to:" }&.value
+        next unless to.is_a?(Prism::SymbolNode)
+        front = pre.nil? || pre.is_a?(Prism::FalseNode) ? "" : pre.is_a?(Prism::TrueNode) ? "#{to.unescaped}_" : "#{pre.unescaped}_"
+        as.grep(Prism::SymbolNode).any? { "#{front}#{_1.unescaped}" == name.to_s }
+      end or return
+      o = m.arguments.arguments.grep(Prism::KeywordHashNode)[0].elements
+      to = o.find { _1.key.slice == "to:" }.value.unescaped
+      pre = o.find { _1.key.slice == "prefix:" }&.value
+      plain = pre.nil? || pre.is_a?(Prism::FalseNode) ? name.to_s : name.to_s.delete_prefix(pre.is_a?(Prism::TrueNode) ? "#{to}_" : "#{pre.unescaped}_")
+      [to, plain, o.any? { _1.key.slice == "allow_nil:" && _1.value.is_a?(Prism::TrueNode) }]
+    end
+    def by_delegate(me, c, n, args, used)
+      to, name, maybe = delegated(c, n.name)
+      return unless to && to != "class"
+      it = typed_call(me, Hashes::Rewritten.new(n, [], nil, to.to_sym), [], true) or return
+      it = settle(it)
+      call = Hashes::Rewritten.new(n, args, n.block, name.to_sym)
+      return typed_call(need(it, name), call, args, used) unless maybe && (opt?(it.type) || it.type == :nil)
+      return NIL if it.type == :nil
+      it = held(it)
+      x, r = tmp, tmp
+      code, v = lines { settle(typed_call(V.new(x, it.type[1]), call, args, used) || nope("`#{name}` on #{show(it.type)}", n)) }
+      return NIL if v.type == :nil
+      emit "let #{r}: #{blood(opt(v.type))} = #{zero(opt(v.type))}"
+      emit "if #{it.code} is .Some(#{x}) {"
+      @fn.lines.concat(code)
+      emit "#{r} = #{coerce(v, opt(v.type)).code}" unless v.type == :never
+      emit "}"
+      V.new(r, opt(v.type))
+    end
+    def inst_call(me, n, args, used)
+      c = me.type[1]
+      return super if @app.find_def(Object.const_get(c), n.name)
+      by_delegate(me, c, n, args, used) || super
+    end
+
     # record.association(:tournament).target = other
     def association_of_call(me, n, args, used)
       _, owner, name = me.type

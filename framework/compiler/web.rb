@@ -681,7 +681,8 @@ module Bor
       word = ->(v) { emit "if cx.rt.begin() > #{at} { cx.rt.text.push_str(\" \") }"; add_text(v) }
       vals.each { |v| opt?(v.type) ? some(v) { word.(_1) } : word.(v) }
       named.each { |k, v| c = truth(v); next if c == "false"; emit "if #{c} {"; word.(from_ruby(k.to_s)); emit "}" }
-      hold("cx.rt.done(#{at})", :str)
+      # Each word once, however it came.
+      hold("cx.rt.tokens(cx.rt.done(#{at}))?", :str)
     end
     alias do_token_list do_class_names
     def do_safe_join(_n, args)
@@ -735,7 +736,7 @@ module Bor
       block_content(block) if block
       page "</turbo-frame>"
     end
-    def write_tag_content_tag(_n, args, block) = element(expr(args[0]).lit.to_s, args[1..], block)
+    def write_tag_content_tag(n, args, block) = element((expr(args[0]).lit || nope("content_tag with a name that is worked out", n)).to_s, args[1..], block)
     def do_truncate(n, args)
       o = options_of(args)
       s = need(expr(args[0]), :truncate)
