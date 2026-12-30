@@ -9,13 +9,14 @@ module Bor
     def setting(mod, n, args)
       super || in_the_language(mod, n, args)
     end
-    LANGUAGE = %i[locale lang language code locale_code].freeze
+    LANGUAGE = %i[locale lang language locale_code].freeze
     def in_the_language(mod, n, args)
       return unless mod.is_a?(Module) && mod.name && n.block.nil? && args.size == 1 && !(n.respond_to?(:safe_navigation?) && n.safe_navigation?)
       return if [Prism::SplatNode, Prism::KeywordHashNode, Prism::BlockArgumentNode].any? { args[0].is_a?(_1) }
       d = @app.find_def(mod, n.name, singleton: true) or return
       ps = d.node.parameters
       return unless ps && ps.requireds.size == 1 && ps.optionals.empty? && ps.rest.nil? && ps.keywords.empty? && ps.block.nil? && LANGUAGE.include?(ps.requireds[0].respond_to?(:name) && ps.requireds[0].name)
+      return unless d.node.slice.match?(/\bI18n\b/)
       ok, = @app.steady(mod, n.name)
       return unless ok
       v = held(settle(expr(args[0])))

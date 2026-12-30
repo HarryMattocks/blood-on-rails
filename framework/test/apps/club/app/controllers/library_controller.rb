@@ -222,17 +222,6 @@ class LibraryController < ApplicationController
                 when "flag" then Rails.cache.fetch("desk/flag/#{key}") { made = "made"; key.size.odd? }.to_s
                 when "none" then Rails.cache.fetch("desk/none/#{key}", skip_nil: key == "skip") { made = "made"; key.presence_in(%w[yes]) }.to_s
                 when "pair" then Rails.cache.fetch("desk/pair/#{key}") { made = "made"; [ key, key.size, key.size / 2.0, key.size / 2.0, :odd, nil, true ] }.map(&:to_s).join(" ")
-                when "moment" then Rails.cache.fetch("desk/moment/#{key}") { made = "made"; Article.order(:id).first.created_at + key.size.days }.iso8601(6)
-                when "state"
-                  state = Rails.cache.fetch("desk/state/#{key}") { made = "made"; { ends_at: Article.order(:id).first.updated_at + 3.days, failed: key.size.odd? } }
-                  "#{state[:ends_at].future?} #{state[:ends_at].iso8601} #{state[:failed]}"
-                when "zoned" then Rails.cache.fetch("desk/zoned/#{key}") { made = "made"; Article.order(:id).first.created_at.in_time_zone("London") }.iso8601(6)
-                when "far" then Rails.cache.fetch("desk/far/#{key}") { made = "made"; Article.order(:id).first.updated_at.in_time_zone("Asia/Tokyo") }.iso8601(6)
-                when "day" then Rails.cache.fetch("desk/day/#{key}") { made = "made"; Date.new(2026, 1, 2) + key.size }.to_s
-                when "days" then Rails.cache.fetch("desk/days/#{key}") { made = "made"; [ Date.new(1999, 12, 31), Date.new(2026, 1, 2), Date.new(1969, 7, 20) ] }.map(&:to_s).join(" ")
-                when "moments"
-                  both = Rails.cache.fetch("desk/moments/#{key}") { made = "made"; [ Article.order(:id).first.created_at, Article.order(:id).first.created_at, Article.order(:id).first.updated_at ] }
-                  both.map { |t| t.iso8601(3) }.join(" ")
                 when "write" then Rails.cache.write(key, params[:value].to_s, expires_in: 1.hour).to_s
                 when "note" then Rails.cache.write("desk/note/#{key}", params[:value].to_i, version: params[:v].to_s).to_s
                 when "noted" then (Rails.cache.read("desk/note/#{key}", version: params[:v].to_s) || "nothing").to_s

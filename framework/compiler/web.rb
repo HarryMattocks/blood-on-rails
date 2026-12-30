@@ -647,11 +647,20 @@ module Bor
     def on_yield_node(n) = (write_tag_yield(n); NIL)
 
     def attrs(opts)
+      # One that is there on a condition only is written on that condition only.
+      when_there = lambda do |v, &write|
+        on = v.is_a?(V) && maybe(v) or next write.call
+        emit "if #{on} {"
+        write.call
+        emit "}"
+      end
       opts.each do |k, v|
-        if v.is_a?(V) && v.type == :options
-          nope("#{k}: {...} on a tag") unless %i[data aria].include?(k)
-          v.lit.each { |a, b| attr("#{k}-#{a.to_s.tr("_", "-")}", b, data: true) }
-        else attr(k.to_s, v) end
+        when_there.call(v) do
+          if v.is_a?(V) && v.type == :options
+            nope("#{k}: {...} on a tag") unless %i[data aria].include?(k)
+            v.lit.each { |a, b| when_there.call(b) { attr("#{k}-#{a.to_s.tr("_", "-")}", b, data: true) } }
+          else attr(k.to_s, v) end
+        end
       end
     end
     ONLY = %w[autofocus required disabled checked readonly multiple selected hidden autoplay controls async defer novalidate formnovalidate open]

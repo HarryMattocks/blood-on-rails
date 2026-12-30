@@ -534,16 +534,18 @@ module Bor
 
     # A large hash or list that was there when the app started is written out once, with the constants, and not again
     # each time it is asked.
-    def kept(v, x)
+    # Wanted as a hash of wider things than it holds, it is made once more, as that.
+    def kept(v, x, t = nil)
+      own = real_type(v)
+      x = (@kept_as ||= {})[[x.object_id, t]] ||= [x, t] if t && t != own
       return @kept[x][0] if @kept.key?(x)
-      t = real_type(v)
       name = "k_#{@kept.size}"
-      @kept[x] = [V.new("cx.#{name}", t), v, name]
+      @kept[x] = [V.new("cx.#{name}", t || own), v, name]
       @kept[x][0]
     end
     def to_hash(v, t = nil)
       x = v.type == :options && @of_const[v]
-      return kept(v, x) if x && t.nil? && x.size > 12 && !unkept?(v)
+      return kept(v, x, t) if x && x.size > 12 && !unkept?(v)
       super
     end
     def from_ruby(x)
@@ -628,12 +630,12 @@ module Bor
         # The large hashes and lists, each once. Making one may ask for another, so the list is gone through until it ends.
         made = 0
         while made < @kept.size
-          _, v, name = @kept.values[made]
+          as, v, name = @kept.values[made]
           made += 1
           was = @kept
           r = begin
             @of_const = {}.compare_by_identity.merge(@of_const.reject { |k, _| k.equal?(v) })
-            v.type == :options ? to_hash(V.new(v.code, v.type, v.lit, v.parts)) : settle(V.new(v.code, v.type, v.lit, v.parts))
+            v.type == :options ? to_hash(V.new(v.code, v.type, v.lit, v.parts), as.type) : settle(V.new(v.code, v.type, v.lit, v.parts))
           end
           emit "cx.#{name} = #{r.code}"
         end

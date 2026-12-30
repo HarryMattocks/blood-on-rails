@@ -54,6 +54,7 @@ module Bor
       return "a hash of #{show(t[1])} to #{show(t[2])}" if hash?(t)
       t == :nil ? "nil" : super
     end
+    def placed?(t) = arr?(t) || hash?(t) || tup?(t)
     def as_any(v, t)
       return V.new("Any.N", t) if v.type == :nil
       return V.new(v.code, t) if any?(v.type)
@@ -65,6 +66,21 @@ module Bor
     end
     def coerce(v, t, node = nil)
       return v if v.type == t
+      # A list, hash or tuple of narrower things that may be nil, where one of wider things that may be nil is wanted: each
+      # kind has a place of its own, so what is there is made to fit, and nil stays nil.
+      if opt?(t) && placed?(t[1]) && v.type != :nil && placed?(bare(v.type)) && bare(v.type) != t[1] && !v.parts
+        return V.new("Option.Some(#{coerce(v, t[1], node).code})", t) unless opt?(v.type)
+        v = held(v)
+        r, x = tmp, tmp
+        code, y = lines { @fn.depth += 1; z = coerce(V.new(x, v.type[1]), t[1], node); @fn.depth -= 1; z }
+        return V.new(v.code, t) if code.empty? && y.code == x
+        emit "let #{r}: #{blood(t)} = .None"
+        emit "if #{v.code} is .Some(#{x}) {"
+        @fn.lines.concat(code)
+        emit "#{r} = Option.Some(#{y.code})"
+        emit "}"
+        return V.new(r, t)
+      end
       return V.new(zero(t), t) if v.type == [:opt, :never] && (opt?(t) || any?(t))
       return as_any(settle(v), t) if any?(t) && v.type != :never && (kinds_of(v.type) - kinds_of(t)).empty?
       # The same kinds but for nil: nil goes to Rails, whose error it is.
@@ -185,6 +201,7 @@ module Bor
       fan(v, effect: true) { |x| write(x); NIL }
     end
     def json(v)
+      v = to_hash(v) if v.type == :options && v.lit.is_a?(Hash) && v.lit.values.any? { maybe(_1) }
       v = real(v) if v.parts && v.parts[0] == :list && (v.type[1] == :mixed || v.parts[1].any? { _1.type == :options })
       return super unless !v.parts && (any?(v.type) || hash?(v.type) || tup?(v.type))
       return fan(v, effect: true) { |x| x.type == :nil ? page("null") : json(x); NIL } if any?(v.type)
@@ -547,7 +564,7 @@ module Bor
         end
         side, v, on = p ? [a, p, test] : [b, q, "!#{test}"]
         nope("a hash with a key that is there on two conditions") if maybe(v)
-        if static?(v) || (!v.lit.nil? && !v.type.is_a?(Array))
+        if static?(v)
           v = V.new(v.code, v.type, v.lit, v.parts)
         else
           v = real_in(side, v)
@@ -606,9 +623,31 @@ module Bor
     def one_record(v) = v.type.is_a?(Array) && v.type[0] == :obj ? super : nope("render of #{show(v.type)}")
 
     # A hash the compiler holds, asked by fixed keys.
+    GONE_THROUGH = %i[keys values size length count empty? any? none? all? compact transform_values to_a each each_pair each_with_index each_with_object map flat_map filter_map sum select filter reject find detect
+               min_by max_by sort_by group_by partition first inspect to_s to_json key values_at invert sort reduce inject zip each_slice].to_h { [_1, true] }.freeze
     def options_call(me, n, args, used)
       h = me.lit or nope("a hash the compiler lost hold of", n)
       key = ->(a) { v = expr(a); v.lit.nil? || ![Symbol, String, Integer].include?(v.lit.class) ? nil : v.lit }
+      # With a key that is there only sometimes, whatever counts the keys or goes through them asks the hash itself.
+      if h.values.any? { maybe(_1) }
+        return hash_call(to_hash(me), n, args, used) if GONE_THROUGH[n.name]
+        if %i[[] fetch dig].include?(n.name) && args.size == 1 && !(k = key.(args[0])).nil? && h[k] && (on = maybe(h[k]))
+          nope("a part of a hash that is there only sometimes, and is itself a hash", n) if static?(h[k])
+          v = h[k]
+          if n.name == :fetch
+            if n.block
+              return hash_call(to_hash(me), n, args, used)
+            end
+            emit "if !(#{on}) { fail cx.rt.raise(.Error, #{q("key not found: #{k.inspect}")}) }"
+            return v.lit.nil? && opt?(v.type) ? v : V.new(v.code, v.type, nil, v.parts)
+          end
+          return v if v.lit.nil? && opt?(v.type)
+          x = settle(v)
+          return hold("(if #{on} { Option.Some(#{x.code}) } else { Option<#{blood(x.type)}>.None })", opt(x.type)) unless opt?(x.type) || any?(x.type)
+          return V.new("(if #{on} { #{x.code} } else { #{zero(x.type)} })", x.type)
+        end
+        return hash_call(to_hash(me), n, args, used) if n.name == :fetch && args.size == 2
+      end
       case n.name
       when :[]=, :store
         # h[:k] = v on a hash the compiler holds under a name: from here on the name holds the hash with that key. Only

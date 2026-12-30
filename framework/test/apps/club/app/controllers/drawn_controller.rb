@@ -14,6 +14,8 @@ class DrawnController < ApplicationController
     when "text" then render "drawn/plain", formats: :text, layout: false
     when "words" then words
     when "walked" then walked
+    when "sometimes" then sometimes
+    when "places" then render plain: [ params[:code], *Places.of(params[:code].to_s).map(&:inspect), Places.all(params[:more]) ].join(" ")
     when "quiet" then render :quiet
     when "phrases" then phrases
     when "modules" then render :modules
@@ -57,6 +59,21 @@ class DrawnController < ApplicationController
     pair = Phrases::Pair.new(*params[:pair].to_s.split("-"))
     tags = [ Phrases::Tag.new("a"), Phrases::Tag.new("b", params[:pair]) ]
     render plain: [ digest, text, pair.first, pair.last, *tags.map { "#{_1.key}:#{_1.name}" }, CGI.unescape(params[:raw].to_s), helpers.stylesheet_path(params[:sheet] || "application") ].join("\n")
+  end
+  # A hash with keys that are there on one condition only.
+  def sometimes
+    extra = params[:extra].present?
+    hash = extra ? { a: 1, b: 2, loud: true, tone: "x" } : { a: 1 }
+    hash = { z: 0 }.merge(hash)
+    more = { first: "f" }
+    more[:second] = params[:extra] if extra
+    lines = [ hash.size, hash.keys.join(","), hash.map { |k, v| "#{k}=#{v}" }.join(","), hash[:loud].inspect, hash[:b].inspect, hash.key?(:b), hash.any?, hash.empty?, hash.to_a.length ]
+    lines += [ more.values.join(","), more.count, more[:second].inspect, more.fetch(:second, "none"), more.transform_values(&:upcase).to_a.flatten.join("-") ]
+    found = []
+    hash.each { |k, v| found << "#{k}:#{v}" }
+    lines << found.join(" ") << hash.to_json << hash.fetch(:b) { 9 }
+    lines << helpers.tag.div("t", **(extra ? { hidden: true, id: "i", data: { a: 1 } } : { id: "o" })) << helpers.tag.i(class: [ "a", ("b" if extra) ], **hash)
+    render plain: lines.join("\n")
   end
   def sided(side)
     case side

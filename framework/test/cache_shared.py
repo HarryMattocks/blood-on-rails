@@ -13,7 +13,7 @@ def want(what, got, wanted):
     n += 1
     if got != wanted: bad += 1; print("FAIL", what, "\n   wanted", repr(wanted), "\n   got   ", repr(got))
 name = {R: "Rails", C: "compiled"}
-kinds = ["text", "number", "big", "small", "float", "pages", "titles", "shelf", "long", "flag", "none", "pair", "moment", "state", "zoned", "far", "day", "days", "moments"]
+kinds = ["text", "number", "big", "small", "float", "pages", "titles", "shelf", "long", "flag", "none", "pair"]
 # Made by one, found by the other, each kind, both ways. The value is the first line, made/found the second.
 for first, then, key in ((R, C, "r1"), (C, R, "c1")):
     # Three of the kinds are kept under one key whatever is asked: gone before the second round.

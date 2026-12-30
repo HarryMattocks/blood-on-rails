@@ -1340,6 +1340,7 @@ module Bor
     def later!(what, n)
       why = "#{what}: work for later is Rails' to start, so Rails answers this branch (#{@fn.file}:#{n.location.start_line})"
       (@left ||= {})[why] = true
+      note(:left, why)
       emit "if true { fail cx.rt.elsewhere(#{q(why)}) }"
       V.new("0", :never)
     end

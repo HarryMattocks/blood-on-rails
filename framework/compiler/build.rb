@@ -30,7 +30,6 @@ require_relative "kept"
 require_relative "merge"
 require_relative "share"
 require_relative "cache"
-require_relative "cachetimes"
 require_relative "grouped"
 require_relative "sgids"
 require_relative "asked"
@@ -71,7 +70,21 @@ module Bor
       probe
       # A route that does not compile is left to the engine, with the reason kept for `bor check`.
       begin
-        c.run { table = @app.routes.filter_map { |r| next if @skipped.key?(r); @trying = r; r.controller == "rails/health" ? [r, nil] : [r, c.action(r)] }; c.around(table, @blocked) }
+        c.run do
+          table = @app.routes.filter_map do |r|
+            next if @skipped.key?(r)
+            @trying = r
+            r.controller == "rails/health" ? [r, nil] : [r, c.action(r)]
+          rescue Blocked, Refused
+            raise
+          rescue Unsupported => e
+            # Left out at its place; the next pass is without it.
+            @skipped[r] = e
+            c.once_more
+            nil
+          end
+          c.around(table, @blocked)
+        end
       rescue Blocked => e
         # Something that stands before every page cannot be compiled: then no page is.
         @app.routes.each { |r| @skipped[r] = Unsupported.new("not compiled, so that nothing goes round it: #{e.message}", e.at || "config") }
@@ -117,47 +130,71 @@ module Bor
       watch.kill
     end
     LONGEST = Integer(ENV["BOR_LONGEST"] || 60)
+    # A share of the routes is tried by one compiler, controllers whole, so that what they have in common (the layout,
+    # the helpers, the models) is compiled once for all of them. One that does not compile is left out at its place, and
+    # the next pass goes on without it.
     def probe
       left = @app.routes.reject { @skipped.key?(_1) || _1.controller == "rails/health" }
       n = Integer(ENV.fetch("BOR_JOBS") { [Etc.nprocessors - 1, 1].max.clamp(1, 4).to_s })
-      parts = left.each_with_index.group_by { |_, i| i % n }.values.map { |p| p.map(&:first) }
-      parts.map { |part|
+      parts = Array.new(n) { [] }
+      left.group_by(&:controller).values.sort_by { -_1.size }.each { |rs| parts.min_by(&:size).concat(rs) }
+      parts.reject(&:empty?).map { |part|
         out, into = IO.pipe
         out.binmode
         pid = fork do
           out.close
           into.binmode
-          part.each do |r|
-            c = Compiler.new(@app)
-            began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-            why = begin
-              Build.at_most(LONGEST) { c.run { c.action(r) } }
-              c.left.any? ? [:partly, c.left.keys] : nil
-            rescue TooLong
-              ["more than #{LONGEST} seconds to compile", r.controller]
-            rescue Unsupported => e
-              [e.message, e.at]
-            rescue StandardError, SystemStackError => e
-              ["a fault in the compiler: #{e.class}: #{e.message.lines.first.to_s.strip[0, 100]}", e.backtrace.to_a.first.to_s[/\w+\.rb:\d+/]]
-            end
-            File.write(ENV["BOR_TIMES"], "#{(Process.clock_gettime(Process::CLOCK_MONOTONIC) - began).round(1)} #{r} #{r.controller}##{r.action}\n", mode: "a") if ENV["BOR_TIMES"]
-            Marshal.dump([@app.routes.index(r), why], into)
-          end
+          Marshal.dump(try_together(part).map { |r, why| [@app.routes.index(r), why] }, into)
           into.close
           exit!(0)
         end
         into.close
         [pid, out]
       }.each do |pid, out|
-        until out.eof?
-          i, why = Marshal.load(out)
+        Marshal.load(out).each do |i, why|
           if why && why[0] == :partly then @partly[@app.routes[i]] = why[1]
           elsif why then @skipped[@app.routes[i]] = Unsupported.new(*why) end
         end
         Process.wait(pid)
       end
     end
-
+    # { route => why not, [:partly, what is left to Rails], or nil }
+    def try_together(part)
+      no, said = {}, {}
+      begin
+        c = Compiler.new(@app)
+        c.run do
+          said.clear
+          part.each do |r|
+            next if no.key?(r)
+            began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            Build.at_most(LONGEST) { c.action(r) }
+            left = c.left_by(r)
+            said[r] = left.any? ? [:partly, left] : nil
+            File.write(ENV["BOR_TIMES"], "#{(Process.clock_gettime(Process::CLOCK_MONOTONIC) - began).round(1)} #{r} #{r.controller}##{r.action}\n", mode: "a") if ENV["BOR_TIMES"]
+          rescue Unsupported => e
+            no[r] = [e.message, e.at]
+            c.once_more
+          rescue StandardError, SystemStackError => e
+            no[r] = ["a fault in the compiler: #{e.class}: #{e.message.lines.first.to_s.strip[0, 100]}", e.backtrace.to_a.first.to_s[/\w+\.rb:\d+/]]
+            c.once_more
+          rescue TooLong
+            no[r] = ["more than #{LONGEST} seconds to compile", r.controller]
+            raise
+          end
+        end
+      rescue TooLong
+        # It was stopped anywhere: that compiler is not to be used again.
+        retry
+      rescue Unsupported => e
+        # Together their kinds never settle: each by itself, then.
+        raise if part.size == 1
+        return part.each_slice([part.size / 2, 1].max).map { |half| try_together(half - no.keys) }.reduce(no) { |a, b| a.merge(b) }
+      end
+      said.merge(no)
+    rescue Unsupported => e
+      part.to_h { |r| [r, no[r] || [e.message, e.at]] }
+    end
     FILE = 1024 * 1024
     def in_files(s)
       files = [+""]

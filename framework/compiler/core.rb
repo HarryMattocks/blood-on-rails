@@ -83,6 +83,11 @@ module Bor
       raise Unsupported.new("types that never settle")
     end
 
+    # Something was left out of this pass: what was compiled for it alone must not stay.
+    def once_more = @changed = true
+    # What of a route's page is left to Rails.
+    def left_by(r) = (@fn_deps[[:action, "#{r.controller.camelize}Controller", r.action]] || {}).keys.filter_map { |k| k[1] if k.is_a?(Array) && k[0] == :left }
+
     def learn(key, type, at = nil)
       type = type[1] while type.is_a?(Array) && type[0] == :opt && opt?(type[1])
       new = join(@types[key], type, at)
@@ -520,6 +525,7 @@ module Bor
         @fn.depth, @fn.vars = depth, vars
         why = e.is_a?(Unsupported) ? "#{e.message.gsub(/\s+/, " ")[0, 120]} (#{e.at || @fn.file})" : "a fault in the compiler: #{e.class} #{e.message.lines.first.to_s.strip[0, 80]} #{e.backtrace.grep(/compiler/)[0].to_s[/\w+\.rb:\d+/]}"
         (@left ||= {})[why] = true
+        note(:left, why)
         emit "if true { fail cx.rt.elsewhere(#{q(why)}) }"
         V.new("0", :never, e.is_a?(StandardError) ? e : Unsupported.new(why))
       end

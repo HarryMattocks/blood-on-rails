@@ -251,6 +251,7 @@ module Bor
           @fn.depth, @fn.vars, @now.went = depth, vars, went
           why = "#{e.message.gsub(/\s+/, " ")[0, 120]} (#{e.at || @fn.file})"
           (@left ||= {})[why] = true
+          note(:left, why)
           emit "if true { fail cx.rt.elsewhere(#{q(why)}) }"
           return V.new("0", :never)
         end
