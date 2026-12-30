@@ -350,3 +350,60 @@ pub fn w_json_parse(mut r: Rt, s: S, kind: u32) -> Option<S> fails { Raise } {
     r.app_err = kind
     fail r.raise(.Error, "unexpected token in JSON")
 }
+
+/// A text as JSON writes it.
+pub fn w_json_quote(mut r: Rt, s: S) -> S {
+    let t = r.owned(s)
+    let at = r.begin()
+    std.json.push_str_with(mut r.text, t, std.json.PutStrOptions {})
+    r.done(at)
+}
+fn w_json_once(mut r: Rt, keys: Vec<S>) fails { Raise } {
+    for i in 0..keys.len() { for j in 0..i { if r.same(keys[i], keys[j]) { fail r.elsewhere("a JSON hash with a key written twice") } } }
+}
+/// Hash#merge of two hashes read from JSON: the first one's keys in their order, with the other's values where it
+/// has the key too, then the other's own keys. A key written twice in either is Rails' to sort out.
+pub fn w_json_merge(mut r: Rt, a: S, b: S) -> S fails { Raise } {
+    let ka = r.json_keys(a)?
+    let va = r.json_values(a)?
+    let kb = r.json_keys(b)?
+    let vb = r.json_values(b)?
+    w_json_once(mut r, ka)?
+    w_json_once(mut r, kb)?
+    let names: Vec<str> = []
+    let vals: Vec<Option<S>> = []
+    for i in 0..ka.len() {
+        let v = va[i]
+        for j in 0..kb.len() { if r.same(ka[i], kb[j]) { v = vb[j] } }
+        names.push(r.owned(ka[i]))
+        vals.push(v)
+    }
+    for j in 0..kb.len() {
+        let has = false
+        for i in 0..ka.len() { if r.same(ka[i], kb[j]) { has = true } }
+        if !has { names.push(r.owned(kb[j]))
+            vals.push(vb[j]) }
+    }
+    let at = r.begin()
+    r.text.push_byte('{')
+    for i in 0..names.len() {
+        if i > 0 { r.text.push_byte(',') }
+        std.json.push_str_with(mut r.text, names[i], std.json.PutStrOptions {})
+        r.text.push_byte(':')
+        if vals[i] is .Some(x) { r.add(x) } else { r.text.push_str("null") }
+    }
+    r.text.push_byte('}')
+    r.done(at)
+}
+/// h[key] = value on a hash read from JSON: the hash with that key set, as a new text.
+pub fn w_json_put(mut r: Rt, a: S, key: S, val: Option<S>) -> S fails { Raise } {
+    let name = r.owned(key)
+    let at = r.begin()
+    r.text.push_byte('{')
+    std.json.push_str_with(mut r.text, name, std.json.PutStrOptions {})
+    r.text.push_byte(':')
+    if val is .Some(x) { r.add(x) } else { r.text.push_str("null") }
+    r.text.push_byte('}')
+    let one = r.done(at)
+    w_json_merge(mut r, a, one)?
+}

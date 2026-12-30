@@ -69,6 +69,9 @@ def hook(name,body,kind="application/json",sign=None):
         k.request("POST","/ledger/do/hook",body=body.encode(),headers=hs); r=k.getresponse(); return r.status,[(a.lower(),b) for a,b in r.getheaders()],r.read().decode("utf8","replace")
     go("ledger hook "+name,f)
 hook("signed",'{"name":"N","n":1}'); hook("signed wrongly",'{"name":"N"}',sign="0"*64); hook("of text","hello, world","text/plain"); hook("of a form","a=1&b=2","application/x-www-form-urlencoded"); hook("empty","","text/plain")
+did("reported, found","reported",id="2"); did("reported, none","reported",id="999")
+did("summed","summed",id="2",kind="expense"); did("summed, another kind","summed",id="4",kind="x")
+did("merged","merged",json='{"name": "first", "a": {"b": 1}, "count": 1}',title="T<&>\u00e9"); did("merged, nothing given","merged",json='{}'); did("merged, a list","merged",json='[1]'); did("merged, a key twice","merged",json='{"a":1,"a":2}',title="x")
 # Lists, which only PostgreSQL keeps as lists.
 if "pg" in sys.argv[3]:
     def pin(name,f):

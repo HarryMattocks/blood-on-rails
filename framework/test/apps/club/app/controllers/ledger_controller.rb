@@ -23,6 +23,8 @@ class LedgerController < ApplicationController
     @words = %w[one two three]
   end
 
+  def self.twice(n) = n * 2
+
   def pins
     render plain: "pins\n" + Pin.order(:id).map { |p| "pin #{p.id} #{p.name} [#{p.words.join("|")}] [#{p.numbers.join("|")}] #{p.colour} #{p.sides} #{p.spare_words.size - p.words.size} #{p.renamed_to} #{p.updated_at == p.created_at}" }.join("\n")
   end
@@ -213,6 +215,26 @@ class LedgerController < ApplicationController
         out << request.content_length.to_s << sent.size.to_s << sign[0, 8]
         out << ActiveSupport::SecurityUtils.secure_compare(sign, request.headers["X-Sign"].to_s).to_s
         out << JSON.parse(sent)["name"].to_s if request.content_type.to_s.start_with?("application/json")
+      when "reported" # an error caught and reported: nobody listens here, so nothing more happens
+        begin
+          out << Entry.find(params[:id]).title
+        rescue ActiveRecord::RecordNotFound => e
+          out << Rails.error.report(e, handled: true, context: { entry: params[:id].to_s }).to_s << "none"
+        end
+        out << Rails.error.handle(ActiveRecord::RecordNotFound, fallback: -> { "fell back" }) { Entry.find(params[:id]).title }.to_s
+        out << Rails.error.handle(context: { entry: 1 }) { Entry.find(params[:id]).title }.to_s << "."
+      when "summed" # self.class in an object, in a record and in the controller
+        out << LedgerSum.new(params[:kind].to_s).label << self.class.name << self.class.twice(4).to_s
+        out << Entry.find(params[:id]).twins.to_s
+      when "merged" # hashes read from JSON: merged, and one of its own changed
+        data = JSON.parse(params[:json].to_s)
+        more = data.merge("added" => params[:title].to_s, "count" => 3, "flat" => true, "none" => nil)
+        both = more.merge(JSON.parse('{"name":"second","z":[1,2]}'))
+        own = both.dup
+        own["name"] = own["name"].to_s.upcase if own.key?("name")
+        own["new"] = params[:title].presence
+        out << more["added"].to_s << more["count"].to_s << more["name"].to_s << both["name"].to_s << own["name"].to_s << own["new"].to_s
+        out << both.key?("new").to_s << own.keys.join(",") << own["z"].size.to_s << data.key?("added").to_s
       when "coloured" # the SQL's own question mark: which pins have a colour
         out << Pin.where("extra ? 'colour'").count.to_s << Pin.where("extra ?| array['flat', 'none']").where(name: params[:pin].to_s).count.to_s
       when "parsed"

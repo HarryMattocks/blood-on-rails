@@ -45,6 +45,8 @@ class Entry < ApplicationRecord
   after_destroy_commit { Tally.where(key: "gone").update_all(note: title) }
 
   def label = "#{title} (#{kind})"
+  # How many entries carry this title, asked of the class the record is of.
+  def twins = self.class.where(title: title).count
 
   private
     def make_slug
