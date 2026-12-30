@@ -6,6 +6,14 @@ namespace rt
 /// `built` holds (owner, record) for records made on an association and not saved yet; `tainted` the queries that are
 /// such an association, which the database cannot answer for; `commits` (record, what happened to it) for records
 /// with something to do when their transaction is kept, `ran` how many of them have had their turn.
+/// Which columns of a record changed: a bit for each, in two words, so for up to 128 columns.
+@derive(Copy) pub struct Bits { a: u64 = 0, b: u64 = 0 }
+@inline pub fn Bits.has(m: Bits, i: u64) -> bool { if i < 64 { m.a & (1u64 << i) != 0 } else { m.b & (1u64 << (i - 64)) != 0 } }
+@inline pub fn Bits.with(m: Bits, i: u64) -> Bits { if i < 64 { Bits { a: m.a | (1u64 << i), b: m.b } } else { Bits { a: m.a, b: m.b | (1u64 << (i - 64)) } } }
+@inline pub fn Bits.without(m: Bits, i: u64) -> Bits { if !m.has(i) { m } else if i < 64 { Bits { a: m.a - (1u64 << i), b: m.b } } else { Bits { a: m.a, b: m.b - (1u64 << (i - 64)) } } }
+@inline pub fn Bits.any(m: Bits) -> bool { m.a != 0 || m.b != 0 }
+@inline pub fn Bits.only(m: Bits, of: Bits) -> Bits { Bits { a: m.a & of.a, b: m.b & of.b } }
+
 pub struct Wr { depth: i64, wrote: u64, ran: u64, built: Vec<(u64, u64)>, tainted: Vec<u32>, commits: Vec<(u64, i64)> }
 
 pub fn Wr.new() -> Wr { Wr { depth: 0, wrote: 0, ran: 0, built: [], tainted: [], commits: [] } }

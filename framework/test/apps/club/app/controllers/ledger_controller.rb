@@ -257,6 +257,22 @@ class LedgerController < ApplicationController
         User.find(params[:id]).update_columns(password_digest: params[:digest].to_s)
         out << "adopted"
       when "by_token" then out << User.find_by_password_reset_token(params[:token])&.email_address.to_s << "."
+      when "wide" # more columns than one word has bits: what changed, on both sides of the 64th
+        w = params[:id] ? Wide.find(params[:id]) : Wide.create!(name: "wide")
+        w.a02 = params[:low] if params[:low]
+        w.a68 = params[:high] if params[:high]
+        out << w.changed?.to_s << w.a02_changed?.to_s << w.a68_changed?.to_s << w.a70_changed?.to_s << w.changes.size.to_s
+        w.save!
+        out << w.saved_changes?.to_s << w.saved_change_to_a02?.to_s << w.saved_change_to_a68?.to_s << w.saved_changes.key?("a02").to_s << w.saved_changes.key?("a68").to_s << w.changed?.to_s
+      when "wide_only" # the UPDATE names only what changed: what was changed behind the record's back stays
+        w = Wide.find(params[:id])
+        Wide.where(id: w.id).update_all(a03: "behind", a69: "behind")
+        w.a02 = params[:low] if params[:low]
+        w.a68 = params[:high] if params[:high]
+        w.a03 = w.a03
+        out << w.save.to_s
+      when "wides"
+        out << Wide.order(:id).map { |w| "#{w.id} #{w.name} #{w.a02.inspect} #{w.a03.inspect} #{w.a68.inspect} #{w.a69.inspect} #{w.a70.inspect} #{w.updated_at == w.created_at}" }.join("|")
       when "coloured" # the SQL's own question mark: which pins have a colour
         out << Pin.where("extra ? 'colour'").count.to_s << Pin.where("extra ?| array['flat', 'none']").where(name: params[:pin].to_s).count.to_s
       when "parsed"

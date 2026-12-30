@@ -208,6 +208,14 @@ module Bor
       file, line = proc.source_location
       list = (nodes(file)[[:lambda, line]] if file && File.exist?(file)) || []
       raise Unsupported.new("a block whose source is not to be found", "#{rel(file)}:#{line}") if list.empty?
+      # Two blocks on one line (a callback and its `if:`): Ruby knows where each one's body stands.
+      if list.size > 1 && defined?(RubyVM::InstructionSequence) && (at = (RubyVM::InstructionSequence.of(proc)&.to_a&.dig(4, :code_location) rescue nil))
+        around = list.select do |x|
+          l = x.location
+          (l.start_line < at[0] || (l.start_line == at[0] && l.start_column <= at[1])) && (l.end_line > at[2] || (l.end_line == at[2] && l.end_column >= at[3]))
+        end
+        return [around.min_by { _1.location.length }, rel(file)] if around.any?
+      end
       raise Unsupported.new("two blocks on one line", "#{rel(file)}:#{line}") if list.size > 1 && list.map { _1.parameters&.slice }.uniq.size == list.size && proc.arity.zero? && list.none? { _1.parameters.nil? }
       [list.size > 1 ? (list.find { (_1.parameters&.parameters&.requireds&.size || 0) == proc.arity.abs } || list.first) : list.first, rel(file)]
     end

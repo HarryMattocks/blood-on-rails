@@ -630,7 +630,7 @@ module Bor
       types = { self: me.type }.merge(types) if me
       where = @fn
       lits = literals_for(d, given)
-      key = shared_key([:def, d.file, d.node.location.start_line, kind, kind == :view ? where.format : nil, types, lits], cls, where.raw_action)
+      key = shared_key([:def, d.file, d.node.location.start_line, d.node.location.start_column, kind, kind == :view ? where.format : nil, types, lits], cls, where.raw_action)
       nm = "m_#{File.basename(d.file, ".rb").gsub(/\W+/, "_")}_#{d.node.name.to_s.gsub("?", "_q").gsub("!", "_x").gsub("=", "_set").gsub(/\W+/, "_at")}_#{fn_id(key)}"
       function(key, nm, args: types, file: d.file, cls:, mod:, kind:, action: where.raw_action, format: kind == :view || kind == :controller ? where.format : nil, me: me && V.new("me", me.type)) do
         lits.each { |k, l| @fn.vars[k] = V.new(@fn.vars[k].code, @fn.vars[k].type, l) }

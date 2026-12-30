@@ -28,7 +28,7 @@ module Bor
     def sig(name, args, ret) = "fn #{name}(mut cx: Cx#{args}) -> #{ret} needs { #{NEEDS} } fails { rt.Raise } {"
 
     def struct(c)
-      ["@derive(Copy) pub struct R_#{flat(c)} { saved: bool = false, mask: u64 = 0, #{belongs(c).map { |r| "a_#{r.name}: Option<u32> = .None, " }.join}#{cols(c).map { |k| "c_#{k.name}: Option<#{blood(k.type)}> = .None" }.join(", ")}#{remembered(c).map { |k, t| ", i_#{k}: #{blood(opt(t))} = #{zero(opt(t))}" }.join} }"]
+      ["@derive(Copy) pub struct R_#{flat(c)} { saved: bool = false, mask: rt.Bits = rt.Bits {}, #{belongs(c).map { |r| "a_#{r.name}: Option<u32> = .None, " }.join}#{cols(c).map { |k| "c_#{k.name}: Option<#{blood(k.type)}> = .None" }.join(", ")}#{remembered(c).map { |k, t| ", i_#{k}: #{blood(opt(t))} = #{zero(opt(t))}" }.join} }"]
     end
     def select(c) = "SELECT #{cols(c).map { |k| "\"#{@app.table(c)}\".\"#{k.name}\"" }.join(", ")} FROM \"#{@app.table(c)}\""
 
@@ -84,7 +84,7 @@ module Bor
       tidy = @app.macros(c, :normalizes).find { |m| m.arguments.arguments.grep(Prism::SymbolNode).any? { _1.unescaped == col } }
       change = tidy ? normalized(c, name, tidy, k) : nil
       ["fn #{name}(mut cx: Cx, me: u32, #{change ? "v0" : "v"}: Option<#{blood(k.type)}>) #{"needs { #{NEEDS} } fails { rt.Raise } " if change}{", *change, "let old = #{at}.c_#{col}", "let same = match (old, v) { (.Some(a), .Some(b)) => #{eq}, (.None, .None) => true, _ => false }",
-       "if same { return }", "#{at}.c_#{col} = v", "#{at}.mask = #{at}.mask | #{1 << i}", "}"]
+       "if same { return }", "#{at}.c_#{col} = v", "#{at}.mask = #{at}.mask.with(#{i})", "}"]
     end
     def belongs(c) = @app.model(c).reflect_on_all_associations(:belongs_to).reject(&:polymorphic?)
     # `normalizes :email, with: ->(e) { ... }`: its own small function.
@@ -204,17 +204,17 @@ module Bor
       out.concat(inside(c, name) { |x| model_callbacks(c, :save, :before, x) })
       %i[create update].each { |k| raise Unsupported.new("a before_#{k} callback", c) if @app.model(c).send(:"_#{k}_callbacks").any? { |x| !(x.filter.is_a?(Symbol) && OWN.match?(x.filter.to_s)) } }
       raise Unsupported.new("an after_commit callback", c) if @app.model(c)._commit_callbacks.any? { !_1.filter.is_a?(Symbol) || !OWN.match?(_1.filter.to_s) }
-      out << "if #{at}.saved {" << "if #{at}.mask != 0 {"
+      out << "if #{at}.saved {" << "if #{at}.mask.any() {"
       out << "#{model_fn(c, :set, "updated_at")}(mut cx, me, .Some(cx.rt.now))" if stamp["updated_at"]
       out << "let mask = #{at}.mask" << "let at = cx.rt.begin()" << "cx.rt.add(#{text("UPDATE \"#{t}\" SET ")})" << "let sep = false"
-      own.each { |k| out << "if mask & #{1 << idx[k.name]} != 0 { if sep { cx.rt.text.push_str(\", \") }" << "sep = true" << "cx.rt.text.push_str(#{q("\"#{k.name}\" = ?")}) }" }
+      own.each { |k| out << "if mask.has(#{idx[k.name]}) { if sep { cx.rt.text.push_str(\", \") }" << "sep = true" << "cx.rt.text.push_str(#{q("\"#{k.name}\" = ?")}) }" }
       out << "cx.rt.add(#{text(" WHERE \"#{t}\".\"id\" = ?")})" << "let st = cx.rt.sql(cx.rt.done(at))?" << "let i: i32 = 1"
-      own.each { |k| out << "if mask & #{1 << idx[k.name]} != 0 { let b = #{BINDS[k.type] % "#{at}.c_#{k.name}"}" << "cx.rt.bind(st, i, b)" << "i += 1 }" }
+      own.each { |k| out << "if mask.has(#{idx[k.name]}) { let b = #{BINDS[k.type] % "#{at}.c_#{k.name}"}" << "cx.rt.bind(st, i, b)" << "i += 1 }" }
       out << "cx.rt.bind(st, i, rt.int_bind(#{at}.c_id))" << "cx.rt.run(st)? }" << "} else {"
       %w[created_at updated_at].select(&stamp).each { |n| out << "if #{at}.c_#{n} is .None { #{at}.c_#{n} = .Some(cx.rt.now) }" }
       out << "let st = cx.rt.sql(#{text("INSERT INTO \"#{t}\" (#{own.map { "\"#{_1.name}\"" }.join(", ")}) VALUES (#{own.map { "?" }.join(", ")}) RETURNING \"id\"")})?"
       own.each_with_index { |k, i| out << "{ let b = #{BINDS[k.type] % "#{at}.c_#{k.name}"}" << "cx.rt.bind(st, #{i + 1}, b) }" }
-      out << "let _ = cx.rt.step(st)?" << "#{at}.c_id = .Some(rt.Sqlite.col_int(st, 0))" << "rt.Sqlite.reset(st)" << "#{at}.saved = true" << "}" << "#{at}.mask = 0"
+      out << "let _ = cx.rt.step(st)?" << "#{at}.c_id = .Some(rt.Sqlite.col_int(st, 0))" << "rt.Sqlite.reset(st)" << "#{at}.saved = true" << "}" << "#{at}.mask = rt.Bits {}"
       out.concat(inside(c, name) { |x| model_callbacks(c, :save, :after, x) })
       out << "true" << "}"
     end
