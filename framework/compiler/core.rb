@@ -399,6 +399,33 @@ module Bor
     end
     def on_else_node(n) = body(n.statements)
 
+    # What one side of a branch gives, when the other never ends, is used after the branch: whatever of it has a name
+    # inside that side gets one outside.
+    def outward(side, v)
+      if v.parts && v.parts[0] == :list then return list_of(v.parts[1].map { outward(side, _1) }) end
+      if v.type == :options && v.lit.is_a?(Hash)
+        lit = v.lit.transform_values do |x|
+          y = outward(side, x)
+          if (on = maybe(x))
+            r = tmp
+            emit "let #{r}: bool = false"
+            side << "#{r} = #{on}"
+            y = V.new(y.code, y.type, y.lit, y.parts)
+            (@maybe ||= {}.compare_by_identity)[y] = r
+          end
+          y
+        end
+        return V.new(nil, :options, lit)
+      end
+      return v if !v.lit.nil? || v.type == :nil || v.type == :never || (static?(v) && v.code.to_s.empty?)
+      nope("#{show(v.type)} out of one side of a branch") if static?(v)
+      more, v = lines { settle(v) }
+      side.concat(more)
+      r = tmp
+      emit "let #{r}: #{blood(v.type)} = #{zero(v.type)}"
+      side << "#{r} = #{v.code}"
+      V.new(r, v.type)
+    end
     def branch(cond, yes, no, used)
       c = cond.call
       return body(yes) if c == "true"
@@ -444,6 +471,8 @@ module Bor
       # as a value of the program when the other side gives one.
       if used && [x, y].any? { |v| static?(v) && !(v.parts && v.parts[0] == :list) }
         if x.type == :never || y.type == :never
+          x = x.type == :never ? x : outward(a, x)
+          y = y.type == :never ? y : outward(b, y)
           emit "if #{c} {"
           @fn.lines.concat(a)
           if b.any? then emit "} else {"; @fn.lines.concat(b) end

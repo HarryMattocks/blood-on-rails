@@ -14,6 +14,9 @@ class DrawnController < ApplicationController
     when "text" then render "drawn/plain", formats: :text, layout: false
     when "words" then words
     when "walked" then walked
+    when "sided"
+      word, tone, count = sided(params[:side].to_s)
+      render plain: "#{word}/#{tone}/#{count}"
     when "choice" then render plain: Choice.from(cookies, strict: params[:strict].present?).allows?(:figures).to_s
     when "filled" then render plain: filled((params[:n] || 2).to_i).map(&:inspect).join("|")
     when "card" then @article = Article.order(:id).offset(params[:at].to_i).first
@@ -42,6 +45,13 @@ class DrawnController < ApplicationController
     ids = articles.first(2).flat_map(&walk).map(&:id)
     ids += articles.last(1).map(&:id) if params[:last]
     render plain: "#{ids.join(",")} #{down.(ids.size)}"
+  end
+  def sided(side)
+    case side
+    when "a" then [ "first", :plain, 1 ]
+    when "b" then [ "second #{side}", nil, side.size ]
+    when "c" then raise ActiveRecord::RecordNotFound, "no #{side}"
+    else [ "#{side}#{side}", :loud, side.size * 2 ] end
   end
   # Lists and hashes made empty in one place and filled in another.
   def filled(count)
