@@ -8,7 +8,7 @@ module Bor
   end
 
   # One address. `segs` are words, ":id" or, for "(:locale)", "?locale"; `needs` are patterns a part must match.
-  Route = Struct.new(:verb, :segs, :controller, :action, :name, :needs, :defaults, :format, keyword_init: true) do
+  Route = Struct.new(:verb, :segs, :controller, :action, :name, :needs, :defaults, :format, :shapes, :journey, keyword_init: true) do
     def to_s = "#{verb} /#{segs.join("/")}"
   end
   Column = Struct.new(:name, :type, :null, :default)
@@ -179,21 +179,6 @@ module Bor
     def view_names(name) = @views.keys.select { _1[0] == name }.map(&:last)
 
     private
-
-    def route(r)
-      return nil if r.internal
-      c, a = r.defaults[:controller], r.defaults[:action]
-      return nil unless c && a && r.app.respond_to?(:dispatcher?) && r.app.dispatcher?
-      spec = r.path.spec.to_s
-      format = spec.end_with?("(.:format)") ? true : nil
-      spec = spec.delete_suffix("(.:format)")
-      segs = spec.split("/").reject(&:empty?)
-      if (i = spec.index("(/:"))
-        name = spec[/\(\/:(\w+)\)/, 1]
-        segs = ["?#{name}"] + spec.sub("(/:#{name})", "").split("/").reject(&:empty?) if i.zero?
-      end
-      Route.new(verb: r.verb, segs:, controller: c, action: a, name: r.name, needs: r.path.requirements.dup, defaults: r.defaults.except(:controller, :action), format:)
-    end
 
     def read_view(path, format, file)
       src = File.read(file)

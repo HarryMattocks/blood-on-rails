@@ -4,6 +4,7 @@ require "openssl"
 require_relative "core"
 require_relative "models"
 require_relative "web"
+require_relative "routes"
 require_relative "middleware"
 
 module Bor
@@ -33,7 +34,12 @@ module Bor
         e.routes.each { |r| @skipped[r] = e }
         c = Compiler.new(@app)
         retry
-      rescue Unsupported => e
+      rescue Unsupported, StandardError, SystemStackError => e
+        # A fault in the compiler costs the route it was at, not the build.
+        unless e.is_a?(Unsupported)
+          raise if @trying.nil? || @skipped.key?(@trying) || ENV["BOR_FAULTS"]
+          e = Unsupported.new("a fault in the compiler: #{e.class}: #{e.message.lines.first.to_s.strip[0, 100]}", e.backtrace.to_a.first.to_s[/\w+\.rb:\d+/])
+        end
         @skipped[@trying] = e
         c = Compiler.new(@app)
         retry
@@ -76,17 +82,10 @@ module Bor
       code = code.gsub(/cx\.a_(\w+?)_new\(\[/) { "Vec_new_#{$1}(mut cx.a_#{$1}, [" }
       out << code
       out << HELPERS
-      out << "fn dispatch(mut cx: Cx) -> Option<i64> needs { #{NEEDS} } fails { rt.Raise } {" << "let n = cx.rt.segs.len()"
-      table.each do |r, f|
-        tests = r.segs.each_with_index.filter_map { |s, i| "cx.rt.is(#{i}, #{q(s)})" unless s.start_with?(":") }
-        out << "if n == #{r.segs.size} && cx.rt.method == #{q(r.verb)}#{tests.map { " && #{_1}" }.join} {"
-        r.segs.each_with_index { |s, i| out << "cx.rt.path_param(#{text(s[1..])}, #{i})" if s.start_with?(":") }
-        out << (f ? "return #{f}(mut cx)?" : "cx.rt.lit(#{q(%(<!DOCTYPE html><html><body style="background-color: green"></body></html>))})\ncx.rt.ctype = \"text/html; charset=utf-8\"\nreturn .None") << "}"
-      end
-      out << "fail cx.rt.raise(.NoRoute, \"no route\")" << "}"
+      out.concat(dispatch(table))
       hdr = "x-frame-options: SAMEORIGIN\r\nx-xss-protection: 0\r\nx-content-type-options: nosniff\r\nx-permitted-cross-domain-policies: none\r\nreferrer-policy: strict-origin-when-cross-origin\r\n"
       out << learned
-      out << main_for(MAIN).sub("%PG%", pg?.to_s).sub("%WANTED%") { "[#{(@headers || {}).keys.map { |h| q(h) }.join(", ")}]" }.sub("%ROUTES%", table.size.to_s).sub("%HEALTH%") { health(table) }.sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
+      out << main_for(MAIN).sub("%PG%", pg?.to_s).sub("%KINDS%") { "[#{Mime::EXTENSION_LOOKUP.keys.map { |k| q(k.to_s) }.join(", ")}]" }.sub("%WANTED%") { "[#{(@headers || {}).keys.map { |h| q(h) }.join(", ")}]" }.sub("%ROUTES%", table.size.to_s).sub("%HEALTH%") { health(table) }.sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
       indent(out.join("\n"))
     end
     # Whether a request is for a health page, as a test in Blood.
@@ -219,6 +218,7 @@ module Bor
       let r = rt.Rt.new(db)
       r.pg = %PG%
       r.wanted = %WANTED%
+      r.kinds = %KINDS%
       if std.sys.Env.var("BOR_SIGNED_KEY") is .Some(k) { r.signed_key = std.enc.hex_decode_vec(k) ?? return fatal("BOR_SIGNED_KEY is not hex") }
       r.text.push_str(%BLOB%)
       r.keep = r.text.len()

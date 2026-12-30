@@ -31,35 +31,22 @@ pub fn Rt.open(mut r: Rt, req: http.Request, conf: Config) needs { crypt.Ssl } f
     let _ = r.node(Param { kind: HASH, key: S { v: 0 }, val: S { v: 0 }, first: 0, last: 0, next: 0 })
     let raw = req.path()
     r.path = std.text.from_utf8_lossy(raw)
-    // Segments, decoded; the last one gives the format.
+    // The parts of the address, as they were sent.
     let end = raw.len()
     while end > 1 && raw[end - 1] == '/' { end -= 1 }
-    r.format = r.str("html")
-    r.format_given = false
-    let last: u64 = 0
-    for i in 0..end { if raw[i] == '/' { last = i } }
-    let dot = end
-    for i in last..end { if raw[i] == '.' && i > last + 1 { dot = i } }
-    if dot < end && dot + 1 < end { r.format = r.str(raw[dot + 1..end])
-        r.format_given = true
-        end = dot }
     let at: u64 = 1
     while at < end {
         let stop = std.bytes.find_byte(raw, at, end, '/')
-        if stop > at { let s = segment(mut r, raw[at..stop])?
+        if stop > at { let s = r.str(raw[at..stop])
             r.segs.push(s) }
         at = stop + 1
     }
-    if !r.format_given {
-        r.vary = true
-        if req.header("accept") is .Some(a) {
-            let first = std.text.trim_view(a.split(",")[0]).to_owned()
-            let kind = first.split(";")[0].clone()
-            let wild = a.contains(",") && a.contains("*/*")
-            if !wild && kind == "application/json" { r.format = r.str("json") }
-            else if !wild && kind != "text/html" && kind != "*/*" && kind != "application/xhtml+xml" && kind != "text/*" && !a.contains("text/html") && !a.contains("*/*") { r.format = r.str(kind) }
-        }
-    }
+    r.accept = req.header("accept") ?? ""
+    // Until a route is found: what an error page goes by.
+    let f: Option<S> = .None
+    if r.segs.len() > 0 { let s = r.segs[r.segs.len() - 1]
+        if r.dot(s) is .Some(n) { f = .Some(S.at(s.from() + n + 1, s.len() - n - 1)) } }
+    r.negotiate(f)
     let body = req.body_bytes()
     if body.len() > 0 && r.method != "GET" {
         let kind = std.text.ascii_lower_str(req.header("content-type") ?? "")
@@ -88,6 +75,43 @@ pub fn Rt.open(mut r: Rt, req: http.Request, conf: Config) needs { crypt.Ssl } f
         r.load_session(c, conf) }
 }
 
+/// The format an address names, or the one the Accept header asks for.
+pub fn Rt.negotiate(mut r: Rt, given: Option<S>) {
+    r.vary = false
+    r.format_given = given.is_some()
+    if given is .Some(f) {
+        // An ending Rails has no name for counts as none given.
+        let known = false
+        for i in 0..r.kinds.len() { if std.bytes.eq(r.view(f), r.kinds[i]) { known = true } }
+        r.format = if known { f } else { r.str("html") }
+        return
+    }
+    r.vary = true
+    r.format = r.str("html")
+    // An address that ends like a file asks for that kind of file, even where the route takes no format.
+    let p: [u8] = r.path
+    let dot = p.len()
+    while dot > 0 && ((p[dot - 1] >= 'a' && p[dot - 1] <= 'z') || (p[dot - 1] >= 'A' && p[dot - 1] <= 'Z') || (p[dot - 1] >= '0' && p[dot - 1] <= '9') || p[dot - 1] == '_') { dot -= 1 }
+    if dot > 0 && dot < p.len() && p[dot - 1] == '.' {
+        let ext = r.path[dot..p.len()].clone()
+        for i in 0..r.kinds.len() { if r.kinds[i] == ext { r.format = r.str(ext)
+            return } }
+    }
+    let a = r.accept.clone()
+    if a.is_empty() { return }
+    let first = std.text.trim_view(a.split(",")[0]).to_owned()
+    let kind = first.split(";")[0].clone()
+    let wild = a.contains(",") && a.contains("*/*")
+    if !wild && kind == "application/json" { r.format = r.str("json") }
+    else if !wild && kind != "text/html" && kind != "*/*" && kind != "application/xhtml+xml" && kind != "text/*" && !a.contains("text/html") && !a.contains("*/*") { r.format = r.str(kind) }
+}
+
+pub fn Rt.unescaped(mut r: Rt, s: S) -> S fails { Raise } {
+    let b = r.view(s).to_vec()
+    if std.bytes.find_byte(b, 0, b.len(), '%') >= b.len() { if !valid(b) { fail r.raise(.BadRequest, "invalid UTF-8 in the path") }
+        return s }
+    segment(mut r, b)?
+}
 fn segment(mut r: Rt, b: [u8]) -> S fails { Raise } {
     let at = r.text.len()
     let i: u64 = 0

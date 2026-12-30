@@ -42,19 +42,21 @@ module Bor
       link_for(r, vals, opts.dup, full: m[2] == "url")
     end
     def link_for(r, vals, opts, full: false)
+      opts = opts.dup
+      @app.filled(r, vals.size, opts.keys).each { |name, i| opts[name] = vals[i] }
       parts = full ? [V.new("cx.rt.str(cx.rt.base)", :str).then { hold(_1.code, :str) }] : []
-      nope("an address with an optional part") if r.segs.any? { _1.start_with?("?") }
-      wild = r.segs.count { _1.start_with?(":") }
-      vals = vals.dup
-      r.segs.each { |s| parts << "/"; parts << (s.start_with?(":") ? param_of(opts.delete(s[1..].to_sym) || vals.shift || nope("the address needs #{s[1..]}")) : s) }
-      parts << "/" if r.segs.empty?
+      segs = r.segs
+      # The optional part in front is a language, left out unless it is given: a compiled page is in the first one.
+      if segs[0].to_s.start_with?("?") then segs = opts.key?(segs[0][1..].to_sym) ? [":#{segs[0][1..]}", *segs.drop(1)] : segs.drop(1) end
+      nope("an address with an optional part") if segs.any? { _1.include?("(") || _1.start_with?("*") || _1.match?(/.:/) }
+      segs.each { |s| parts << "/"; parts << (s.start_with?(":") ? param_of(opts.delete(s[1..].to_sym) || nope("the address needs #{s[1..]}")) : s) }
+      parts << "/" if segs.empty?
       if (f = opts.delete(:format)) then parts << "." << f.lit.to_s end
       anchor = opts.delete(:anchor)
       opts.sort_by { _1[0].to_s }.each_with_index { |(k, v), i|
         nope("a query of #{show(v.type)}") if opt?(v.type) || !%i[int str sym].include?(v.type)
         parts << (i.zero? ? "?" : "&") << "#{k}=" << (v.type == :int ? v : hold("form_part(mut cx, #{settle(v).code})", :str)) }
       if anchor then nope("a computed anchor") unless anchor.lit; parts << "##{anchor.lit}" end
-      _ = wild
       V.new(nil, :str, nil, squeeze(parts))
     end
     def squeeze(parts) = parts.chunk_while { |a, b| a.is_a?(String) && b.is_a?(String) }.flat_map { |c| c[0].is_a?(String) ? [c.join] : c }
@@ -241,7 +243,8 @@ module Bor
       cls = "#{r.controller.camelize}Controller"
       k = @app.const(cls) or raise Unsupported.new("no #{cls}", "config/routes.rb")
       raise Unsupported.new("a controller of a gem", cls) if @app.framework?(Object.const_source_location(cls)[0]) || !Object.const_source_location(cls)[0].start_with?(@app.dir)
-      raise Unsupported.new("an address with patterns or fixed values", r.to_s) if r.needs.any? || r.defaults.any? || r.segs.any? { _1.start_with?("?", "*") || _1.include?("(") || _1.match?(/.:/) }
+      raise Unsupported.new("an address the compiled router cannot tell apart", r.to_s) unless told_apart?(r)
+      r.needs.each { |n, re| fits("x", re) if r.shapes.any? { |s| s.parts.include?([n]) } }
       # An error goes to the engine, which runs the app's own handler, as long as nothing was written.
       raise Unsupported.new("rescue_from, on an action that may write", cls) if k.rescue_handlers.any? && r.verb != "GET"
       @rescues = k.rescue_handlers.any?
@@ -309,6 +312,9 @@ module Bor
       else raise Unsupported.new("a condition of a callback", k.name) end
     end
 
+    def do_controller_name(_n, _a) = from_ruby(Object.const_get(@fn.cls).controller_name)
+    def do_controller_path(_n, _a) = from_ruby(Object.const_get(@fn.cls).controller_path)
+    def do_action_name(_n, _a) = from_ruby(@fn.action)
     def do_request(_n, _a) = V.new("0", :request)
     def request_call(_me, n, args, _used)
       case n.name

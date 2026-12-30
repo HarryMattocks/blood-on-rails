@@ -1,0 +1,3 @@
+<h1><%= @page %></h1>
+<p>kind <%= @kind %>, name <%= params[:name] %>, by <%= controller_name %>#<%= action_name %> at <%= controller_path %></p>
+<%= link_to "About", about_path %> <%= link_to "Team", team_path(name: "ann.b", page_no: 2) %> <%= link_to "Us", about_url %>
