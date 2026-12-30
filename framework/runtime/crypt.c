@@ -114,3 +114,28 @@ double bor_c_float_of(const char *p, size_t n) {
   if (!strcmp(b, "inf")) return INFINITY; if (!strcmp(b, "-inf")) return -INFINITY; if (!strcmp(b, "nan")) return NAN;
   return strtod(b, 0);
 }
+
+/* number_to_rounded: the number as Ruby writes it (its shortest digits), rounded half up as a decimal to so many
+   places, as BigDecimal rounds it. The length, or -1 when it is no finite number or does not fit. */
+int32_t bor_c_rounded(double d, int32_t places, char *to, size_t room) {
+  char e[40], digits[400]; int digs = 0, decpt, k, len = 0;
+  if (!isfinite(d) || places < 0 || places > 100 || room < 360) return -1;
+  if (d == 0.0) { digits[0] = '0'; digs = 1; decpt = 1; }
+  else {
+    for (k = 1; k <= 17; k++) { snprintf(e, sizeof e, "%.*e", k - 1, fabs(d)); if (strtod(e, 0) == fabs(d)) break; }
+    for (char *c = e; *c && *c != 'e'; c++) if (*c != '.') digits[digs++] = *c;
+    decpt = atoi(strchr(e, 'e') + 1) + 1;
+    if (decpt > 310 || decpt < -330) return -1;
+  }
+  /* all digits before the point, then the places after it and one more to round by */
+  char num[800]; int n = 0, whole = decpt > 0 ? decpt : 1;
+  for (k = 0; k < whole; k++) { int at = decpt > 0 ? k : -1; num[n++] = at >= 0 && at < digs ? digits[at] : '0'; }
+  for (k = 0; k <= places; k++) { int at = decpt + k; num[n++] = at >= 0 && at < digs ? digits[at] : '0'; }
+  if (num[n - 1] >= '5') { int i = n - 2; while (i >= 0 && num[i] == '9') num[i--] = '0'; if (i >= 0) num[i]++; else { memmove(num + 1, num, n); num[0] = '1'; n++; whole++; } }
+  n--;
+  int some = 0; for (k = 0; k < n; k++) if (num[k] != '0') some = 1;   /* a rounded nought has no sign */
+  if (signbit(d) && some) to[len++] = '-';
+  memcpy(to + len, num, whole); len += whole;
+  if (places > 0) { to[len++] = '.'; memcpy(to + len, num + whole, places); len += places; }
+  return len;
+}

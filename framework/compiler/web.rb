@@ -784,8 +784,10 @@ module Bor
       block ? block_content(block) : write_node(args[0])
       page "</button>"
       token(to, method) unless method == "get"
+      button_extras
       page "</form>"
     end
+    def button_extras = nil
     def token(to, method)
       page "<input type=\"hidden\" name=\"authenticity_token\" value=\""
       emit "cx.rt.csrf_form(#{to.code}, #{method.is_a?(String) ? q(method) : method.code})?"

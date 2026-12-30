@@ -27,7 +27,7 @@ module Bor
       src = c.program([])
       head = src[0, src.index("pub fn main() -> u8 {")]
       fresh = src[/let state = std\.sync\.Shared\.new_mutex\((Cx \{ .*? \})\)\n/m, 1] or raise "no state in the program"
-      reset = src[/\{\n((?:    .*\n)*?)\s*\/\/ The settings as the app has them/, 1] or raise "no reset in the program"
+      reset = src[/^fn answer\(mut cx: Cx[^\n]*\{\n(.*?\n)\s*\/\/ The settings as the app has them/m, 1] or raise "no reset in the program"
       blob = src[/r\.text\.push_str\((".*")\)\n/, 1]
       runs = names.map do |n|
         i = n.to_s[/\d+/]

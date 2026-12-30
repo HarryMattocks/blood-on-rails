@@ -108,6 +108,7 @@ module Bor
               if n == :format then out << "if !cx.rt.format_given { cx.rt.format = #{text(v.to_s)}\ncx.rt.format_given = true\ncx.rt.vary = false }"
               else out << "cx.rt.fixed_param(#{text(n.to_s)}, #{text(v.to_s)})" end
             end
+            out << "cx.rt.own = #{@app.routes.index { _1.equal?(r) } || 4_294_967_295}"
             out << "cx.rt.worth(#{@route_no = (@route_no || -1) + 1})?" if f[0]
             out << (f[0] ? "return #{f[0]}(mut cx)?" : "cx.rt.lit(#{q(%(<!DOCTYPE html><html><body style="background-color: green"></body></html>))})\ncx.rt.ctype = \"text/html; charset=utf-8\"\nreturn .None")
           else out << "fail cx.rt.raise(.NoRoute, \"a route that is not compiled\")" end

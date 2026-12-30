@@ -23,6 +23,7 @@ require_relative "merge"
 require_relative "share"
 require_relative "cache"
 require_relative "grouped"
+require_relative "links"
 
 module Bor
   # Writes the Blood package for an app.

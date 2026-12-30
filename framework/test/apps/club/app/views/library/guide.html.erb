@@ -6,6 +6,7 @@
 </nav>
 <p class="panel"><%= guide_pattern %> · <%= guide_kept %> · <%= url_for(only_path: false) %> · <%= url_for(only_path: false, **GuideHelper::HOST) %> · <%= url_for(only_path: true) %></p>
 <p>here: <%= guide_here(params[:at]) || "elsewhere" %>, <%= current_page?(nil) %></p>
+<p><%= dom_id(params[:as] == "em" ? Article.order(:id).first : User.order(:id).first, :card) %> <%= ActionView::RecordIdentifier.dom_id(Article.order(:id).first, :report) %></p>
 <% guide_topics.each do |topic| %>
   <section id="<%= topic[:key] %>">
     <h2><%= topic[:title] %></h2>
@@ -24,3 +25,13 @@
 <%= link_to "again", library_topic_path("x", **guide_marks) %>
 <% cache_if params[:q].blank?, [ "guide", params[:page].to_s, guide_sections.size ], expires_in: 1.minute do %><p class="kept">Kept for <%= params[:page].presence || "everyone" %>, <%= guide_sections.size %> parts.</p><% end %>
 <% cache "guide-foot" do %><footer>The guide ends here.</footer><% end %>
+<% pic = params[:pic].presence || "shelf.svg" %>
+<%= image_tag pic, alt: "", srcset: guide_srcset(pic, "book.svg"), width: 16 %>
+<%= image_tag "/icon.png", alt: "", srcset: { "/icon.png" => "1x", "book.svg" => "2x" }, data: guide_data(params[:page]) %>
+<%= tag.div("marks", data: guide_data(params[:page])) %>
+<%= content_tag(params[:as].presence_in(%w[h3 h4 strong]) || :h2, "A heading & more", class: "sub") %>
+<%= button_to "Ask", "/library/guide", method: :get, params: { q: "asked", page: params[:page].to_i + 1 }, class: "ask" %>
+<%= button_to "/session", params: { from: "guide" }, form: { class: "join" } do %>Join<% end %>
+<%= form_with url: "/library/guide", method: :get do |f| %><%= f.button "Find", class: "find" %><%= f.button(type: "submit", data: { kind: "go" }) { "Go" } %><% end %>
+<p><%= params[:w].to_s.titleize %> | <%= params[:w].to_s.humanize %> | <%= number_with_precision(params[:page].to_i / 7.0, precision: 2) %> | <%= ActiveSupport::NumberHelper.number_to_rounded(params[:page].to_i * 1.005, precision: 2) %> | <%= number_with_precision(params[:page].to_i, precision: 1) %> | <%= number_with_precision(params[:page].to_i / -8.0) %></p>
+<p><%= polymorphic_path([ Article.order(:id).first, :preview ]) %></p>

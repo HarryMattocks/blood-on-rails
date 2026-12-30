@@ -23,6 +23,9 @@ module Bor
     # A tag's option that is a list or a hash, as Rails writes it: `class:` takes what is there and true, any other a
     # list joined by spaces; inside data: such a value is JSON.
     def attrs(opts)
+      return super unless opts.is_a?(Hash)
+      # A picture's srcset given as a hash is a text of addresses and sizes.
+      opts = opts.to_h { |k, v| [k, @picture && k.to_s == "srcset" && v.is_a?(V) && !%i[str safe nil].include?(v.type) ? srcset_text(v) : v] } if @picture && opts.keys.any? { _1.to_s == "srcset" }
       plain = opts.reject { |k, v| k.to_s == "class" && v.is_a?(V) && v.type == :options }
       return super if plain.size == opts.size
       # In the order they were given.
@@ -38,11 +41,14 @@ module Bor
         k = held(settle(V.new(nil, :str, nil, [any?(k.type) ? fan(k) { |x| V.new(x.code, :str) } : V.new(k.code, :str)])))
         one = ->(x) do
           next if x.type == :nil
-          nope("#{prefix}: a hash that holds #{show(x.type)}") unless %i[str sym safe int bool].include?(x.type)
+          nested = hash?(x.type) || arr?(x.type) || tup?(x.type)
+          nope("#{prefix}: a hash that holds #{show(x.type)}") unless nested || %i[str sym safe int bool].include?(x.type)
+          # A hash or list inside is what JSON makes of it.
+          inner = nested ? capture { json(x) } : nil
           page " #{prefix}-"
           write(V.new("cx.rt.tr(#{k.code}, #{text("_")}, #{text("-")})", :str))
           page "=\""
-          write(x.type == :bool ? V.new(nil, :str, nil, [x]) : x.type == :safe ? V.new(x.code, :str) : x)
+          write(inner ? V.new(inner.code, :str) : x.type == :bool ? V.new(nil, :str, nil, [x]) : x.type == :safe ? V.new(x.code, :str) : x)
           page "\""
         end
         v = real(v)
@@ -51,7 +57,179 @@ module Bor
         else one.(v) end
       end
     end
+    # ---------- more tags ----------
+
+    # content_tag(name, ...) with a name known only when the page is asked for: a plain name is written as it is.
+    def write_tag_content_tag(n, args, block)
+      name = expr(args[0])
+      return super if name.lit
+      name = settle(need(name, :to_s))
+      name = settle(fan(name) { |x| %i[str sym].include?(x.type) ? V.new(x.code, :str) : nope("content_tag named by #{show(x.type)}", n) }) if any?(name.type)
+      nope("content_tag named by #{show(name.type)}", n) unless %i[str sym].include?(name.type)
+      name = held(V.new(name.code, :str))
+      emit "cx.rt.tag_name(#{name.code})?"
+      o = options_of(args[1..])
+      inner = args[1] && !args[1].is_a?(Prism::KeywordHashNode) ? args[1] : nil
+      page "<"
+      emit "cx.rt.raw(#{name.code})"
+      attrs(o)
+      page ">"
+      if inner then write_node(inner) elsif block then block_content(block) end
+      page "</"
+      emit "cx.rt.raw(#{name.code})"
+      page ">"
+    end
+    # button_to(..., params: { a: 1 }): each as a hidden field after the token, as Rails puts them.
+    def write_tag_button_to(n, args, block)
+      o = args.last.is_a?(Prism::KeywordHashNode) ? expr(args.last).lit : {}
+      params = o[:params] or return super
+      nope("button_to with params that are #{show(params.type)}", n) unless params.type == :options && params.lit.values.none? { _1.type == :options || maybe(_1) }
+      rest = Given.new(V.new(nil, :options, o.except(:params)), args.last.location)
+      @button_params = params.lit
+      super(n, [*args[0..-2], rest], block)
+    ensure
+      @button_params = nil
+    end
+    def options_of(args) = args.last.is_a?(Given) && args.last.v.type == :options ? args.last.v.lit.dup : super
+    def button_extras
+      bare = ActionView::Base.remove_hidden_field_autocomplete
+      facts.same(["hidden"], "whether hidden fields say autocomplete")
+      (@button_params || {}).sort_by { |k, _| k.to_s }.each do |k, v|
+        page "<input type=\"hidden\" name=\"#{ERB::Util.html_escape(k.to_s)}\""
+        attr("value", settle(v).then { |x| %i[int bool].include?(x.type) ? V.new(nil, :str, nil, [x]) : x })
+        page(bare ? " />" : " autocomplete=\"off\" />")
+      end
+    end
+    # form.button "Send", class: "x" and form.button(type: "submit") { ... }: a button named `button` that sends the form.
+    def form_field(form, n, args, block)
+      return super unless n.name == :button
+      o = options_of(args)
+      label = args[0] && !args[0].is_a?(Prism::KeywordHashNode) && !args[0].is_a?(Given) ? args[0] : nil
+      nope("form.button with neither a text nor a block", n) unless label || block
+      nope("form.button named by a symbol", n) if label.is_a?(Prism::SymbolNode)
+      nope("form.button with formaction", n) if o.key?(:formaction)
+      page "<button"
+      attrs({ name: o[:name] || from_ruby("button"), type: o[:type] || from_ruby("submit"), **o.except(:name, :type) })
+      page ">"
+      block ? block_content(block, label ? [expr(label)] : []) : write_node(label)
+      page "</button>"
+    end
+
+    # dom_id of a record that is one of several models: each kind has its own name. Of nothing, Rails raises.
+    def dom_id_of(r, prefix)
+      r = real(r)
+      return super unless any?(bare(r.type)) || (opt?(r.type) && any?(r.type[1]))
+      up = method(:dom_id_of).super_method
+      fan(r) { |x| x.type == :nil ? need(x, :to_key) : up.call(x, prefix) }
+    end
+
+    # ---------- words ----------
+
+    # What Active Support makes of a word, for a text known only when the page is asked for: its own steps, written
+    # as Ruby and compiled like the app's. Only where the app has taught the inflector nothing of its own.
+    WORDED = {
+      humanize: 'w.tr("_", " ").lstrip.delete_suffix(" id").gsub(/([a-z\\d]+)/i) { |m| m.downcase }.sub(/\\A\\w/) { |m| m.upcase }',
+      titleize: 'w.underscore.tr("_", " ").lstrip.delete_suffix(" id").gsub(/([a-z\\d]+)/i) { |m| m.downcase }.sub(/\\A\\w/) { |m| m.upcase }.gsub(/\\b(?<!\\w[\'\u2019`()])[a-z]/) { |m| m.capitalize }',
+    }
+    def more_text(me, n, args, used)
+      return super unless WORDED.key?(n.name) && args.empty? && me.lit.nil? && @fn.kind != :middleware
+      i = ActiveSupport::Inflector.inflections
+      nope("#{n.name} where the app has words of its own for it", n) unless i.humans.empty? && i.acronyms.empty?
+      node = (@worded ||= {})[n.name] ||= Prism.parse(WORDED[n.name]).value.statements.body[0]
+      scope({ w: held(V.new(settle(me).code, :str)) }) { expr(node) }
+    end
+
+    # number_to_rounded(1.795, precision: 2): the number as Ruby writes it, rounded half up as a decimal.
+    def rounded_number(n, args)
+      vals, o = arguments(args)
+      nope("number_to_rounded with #{(o.keys - [:precision]).join(", ")}", n) unless vals.size == 1 && (o.keys - [:precision]).empty?
+      f = I18n.t(:"number.format", locale: t_lang, default: {}).merge(I18n.t(:"number.precision.format", locale: t_lang, default: {}))
+      nope("number_to_rounded in a language that groups digits or leaves out zeros", n) unless f[:delimiter].to_s.empty? && !f[:significant] && !f[:strip_insignificant_zeros]
+      x = need(settle(vals[0]), :to_d)
+      nope("number_to_rounded(#{show(x.type)})", n) unless %i[int float].include?(x.type)
+      digits = o[:precision] ? need(settle(o[:precision]), :to_i) : from_ruby(f.fetch(:precision, 3))
+      nope("precision: #{show(digits.type)}", n) unless digits.type == :int
+      hold("cx.rt.rounded(#{coerce(x, :float).code}, #{digits.code}, #{text(f.fetch(:separator, ".").to_s)})?", :str)
+    end
+    def do_number_with_precision(n, args) = rounded_number(n, args)
+
+    # ---------- pictures ----------
+
+    # The address of a picture named when the page is asked for: a whole address stands as it is; any other name is
+    # looked up among the app's own files, which are all known now. A name that is none of them is Rails' to refuse.
+    def picture_table
+      h = ActionController::Base.helpers
+      facts.same(["pictures"], "the app's own files and their addresses")
+      @picture_table ||= Rails.application.assets.load_path.assets.to_h { |a| [a.logical_path.to_s, h.path_to_image(a.logical_path.to_s)] }
+      to_hash(from_ruby(@picture_table))
+    end
+    def picture_address(v)
+      v = held(need(settle(v), :to_str))
+      nope("a picture named by #{show(v.type)}") unless %i[str safe].include?(v.type)
+      v = V.new(v.code, :str)
+      out = tmp
+      emit "let #{out}: rt.S = #{v.code}"
+      code, found = lines { @fn.depth += 1; r = hash_get(picture_table, v); @fn.depth -= 1; r }
+      emit "if !(cx.rt.begins_with(#{v.code}, \"/\") || cx.rt.begins_with(#{v.code}, \"http://\") || cx.rt.begins_with(#{v.code}, \"https://\")) {"
+      @fn.lines.concat(code)
+      emit "#{out} = #{found.code} ?? fail cx.rt.elsewhere(\"a picture that is none of the app's files\")"
+      emit "}"
+      V.new(out, :str)
+    end
+    # image_tag(srcset: { "a.png" => "1x", "b.png" => "2x" }): each address and its size, with commas between.
+    def srcset_text(v)
+      v = real(v)
+      t = v.type
+      return v if %i[str safe nil].include?(t)
+      if hash?(t)
+        return from_ruby("") if void?(t[1])
+        list = new_list(:str)
+        walk(held(v)) do |k, size|
+          k = need(k, :to_str)
+          push(list, settle(V.new(nil, :str, nil, [picture_address(k), " ", settle(size)])))
+        end
+        return asked(list, Prism.parse("x").value.statements.body[0], :join, from_ruby(", "))
+      end
+      nope("srcset: #{show(t)}") unless opt?(t) || any?(t)
+      out = tmp
+      emit "let #{out}: Option<rt.S> = .None"
+      each = ->(x) { r = srcset_text(x); emit "#{out} = #{coerce(settle(r), [:opt, :str]).code}" unless r.type == :nil }
+      opt?(t) ? some(held(v)) { |x| each.(x) } : fan(held(v), effect: true) { |x| each.(x); NIL }
+      V.new(out, [:opt, :str])
+    end
+    def image_from(v, o)
+      v = need(settle(v), :to_str)
+      return super unless %i[str safe].include?(v.type)
+      src = picture_address(v)
+      @picture = true
+      page "<img"
+      attrs(o)
+      attr("src", src)
+      page " />"
+    ensure
+      @picture = false
+    end
+    def write_tag_image_tag(n, args, b)
+      @picture = true
+      super
+    ensure
+      @picture = false
+    end
+
     def attr(name, v, data: false)
+      return super(name, srcset_text(v)) if @picture && name == "srcset" && v.is_a?(V) && !%i[str safe nil].include?(v.type)
+      # A value that is one of several kinds, a hash among them: each kind as it is written.
+      if v.is_a?(V) && !v.parts && any?(v.type) && kinds_of(v.type).any? { hash?(_1) }
+        return fan(held(settle(v)), effect: true) { |x| attr(name, x, data:) unless x.type == :nil; NIL }
+      end
+      # Under data: a hash or list is what JSON makes of it.
+      if data && v.is_a?(V) && !v.parts && (hash?(v.type) || (opt?(v.type) && hash?(v.type[1])))
+        return some(held(settle(v))) { |h| attr(name, h, data:) } if opt?(v.type)
+        s = capture { json(v) }
+        page " #{name}=\""
+        write(V.new(s.code, :str))
+        return page "\""
+      end
       if %w[data aria].include?(name) && v.is_a?(V) && !v.parts && (hash?(v.type) || (opt?(v.type) && hash?(v.type[1])))
         return opt?(v.type) ? some(held(settle(v))) { |h| hash_attrs(name, h) } : hash_attrs(name, v)
       end
@@ -144,7 +322,7 @@ module Bor
     # that is no partial is an error in Rails, which then answers.
     # render layout: "x" do ... end: the partial is written out here, and its yield is the block.
     def write_tag_render(n, args, block)
-      o = args.last.is_a?(Prism::KeywordHashNode) ? expr(args.last).lit : {}
+      o = (args.last.is_a?(Prism::KeywordHashNode) && expr(args.last).lit) || {}
       if o[:layout] && block && args.size == 1
         name = o[:layout].lit or nope("render layout: with a name that is worked out", n)
         return partial_here(name.to_s, o[:locals] ? o[:locals].lit : {}, blk_of(block))
@@ -228,18 +406,44 @@ module Bor
       nope("url_for with only_path worked out", n) unless only.nil? || [true, false].include?(only.lit)
       base = %i[host protocol port].select { opts.key?(_1) }.to_h { [_1, opts.delete(_1)] }
       nope("url_for with #{opts.keys.join(", ")}", n) unless opts.empty?
-      rs = routes_here.select { _1.verb.to_s.match?(/GET/i) }
-      nope("url_for on a page with #{rs.size} routes", n) unless rs.size == 1
-      r = rs[0]
+      rs = routes_here
+      nope("url_for on a page with no route", n) if rs.empty?
+      made = lambda do |r|
+        vals = r.journey.required_parts.to_h { |k| [k, need(expr(Prism.parse("params[:#{k}]").value.statements.body[0]), :to_param)] }
+        next link_for(r, [], vals, full: false) if only.nil? || only.lit
+        next link_for(r, [], vals, full: true) if base.empty?
+        V.new(nil, :str, nil, [link_base(base), link_for(r, [], vals, full: false)])
+      end
+      # Which route Rails writes the address with, for each route that may have brought the request here.
+      picks = rs.map { |r| [r, page_route(r)] }
+      nope("url_for: Rails finds no route for the page", n) if picks.none? { _2 }
+      return made.(picks[0][1]) if picks.map { _2 }.uniq.size == 1 && rs.size == @app.routes.count { _1.controller == rs[0].controller && _1.action == rs[0].action }
+      out = tmp
+      emit "let #{out}: rt.S = #{zero(:str)}"
+      picks.each_with_index do |(r, to), i|
+        emit "#{"} else " if i > 0}if cx.rt.own == #{@app.routes.index { _1.equal?(r) }} {"
+        if to
+          code, v = lines { @fn.depth += 1; x = settle(made.(to)); @fn.depth -= 1; x }
+          @fn.lines.concat(code)
+          emit "#{out} = #{v.code}"
+        else emit "fail cx.rt.elsewhere(\"url_for where Rails finds no route for the page\")" end
+      end
+      emit "} else { fail cx.rt.elsewhere(\"url_for on a page whose route is not known\") }"
+      V.new(out, :str)
+    end
+    # The route Rails picks for a page's own address when `r` answered: the first that fits the action and the parts
+    # the address gave. It is asked of Rails with marks for the parts, and must give them all back.
+    def page_route(r)
       mark = ->(k) { "bor0#{k}0bor" }
       recall = { controller: r.controller, action: r.action }.merge(r.journey.required_parts.to_h { [_1, mark.(_1)] })
       got = Rails.application.routes.formatter.generate(nil, recall.slice(:controller, :action, :id), recall)
-      nope("url_for: Rails finds no route for the page", n) unless got.is_a?(ActionDispatch::Journey::Formatter::RouteWithParams) && got.instance_variable_get(:@route).equal?(r.journey) &&
-                                                                  got.path(nil) == r.journey.format(recall.except(:controller, :action))
-      vals = r.journey.required_parts.to_h { |k| [k, need(expr(Prism.parse("params[:#{k}]").value.statements.body[0]), :to_param)] }
-      return link_for(r, [], vals, full: false) if only.nil? || only.lit
-      return link_for(r, [], vals, full: true) if base.empty?
-      settle(V.new(nil, :str, nil, [link_base(base), link_for(r, [], vals, full: false)]))
+      return nil unless got.is_a?(ActionDispatch::Journey::Formatter::RouteWithParams)
+      j = got.instance_variable_get(:@route)
+      to = @app.routes.find { _1.journey.equal?(j) } or return nil
+      return nil unless (j.required_parts - r.journey.required_parts).empty? && got.path(nil) == j.format(recall.slice(*j.required_parts))
+      to
+    rescue ActionController::UrlGenerationError
+      nil
     end
     # `current_page?("/address")`.
     def page_here(n, args)
@@ -250,6 +454,8 @@ module Bor
         r = tmp
         emit "let #{r} = false"
         own = -> { emit "#{r} = cx.rt.current_page(#{settle(page_address(n, {})).code})" }
+        # Only a GET or HEAD is on any page at all: Rails says no before it looks for the address.
+        if routes_here.none? { _1.verb.to_s.match?(/GET|HEAD/i) || _1.verb.to_s.empty? } then own = -> {} end
         a.type == :nil ? own.call : some(held(a), own) { |x| emit "#{r} = cx.rt.current_page(#{x.code})" }
         return V.new(r, :bool)
       end
@@ -258,9 +464,15 @@ module Bor
     end
     # The route's own pattern, as `request.route_uri_pattern` has it.
     def route_pattern(n)
-      specs = routes_here.map { _1.journey.path.spec.to_s }.uniq
-      nope("route_uri_pattern on a page with #{specs.size} routes", n) unless specs.size == 1
-      from_ruby(specs[0])
+      rs = routes_here
+      specs = rs.map { _1.journey.path.spec.to_s }
+      return from_ruby(specs[0]) if specs.uniq.size == 1
+      nope("route_uri_pattern on a page with no route", n) if rs.empty?
+      out = tmp
+      emit "let #{out}: rt.S = #{zero(:str)}"
+      rs.each_with_index { |r, i| emit "#{"} else " if i > 0}if cx.rt.own == #{@app.routes.index { _1.equal?(r) }} { #{out} = #{text(specs[i])}" }
+      emit "} else { fail cx.rt.elsewhere(\"route_uri_pattern on a page whose route is not known\") }"
+      V.new(out, :str)
     end
 
     # ---------- how long ago ----------
@@ -339,7 +551,7 @@ module Bor
     # called as it stands; one of Rails' is asked as a page asks, with what it is given worked out here first.
     def helpers_call(me, n, args, used)
       c = Object.const_get(me.type[1])
-      bare = (@bare ||= {}.compare_by_identity)[n] ||= n.copy(receiver: nil, call_operator_loc: nil)
+      bare = (@bare ||= {}.compare_by_identity)[n] ||= n.instance_of?(Hashes::Rewritten) ? Hashes::Rewritten.new(n.node.copy(receiver: nil, call_operator_loc: nil), n.args, n.block, n.as) : n.copy(receiver: nil, call_operator_loc: nil)
       return free_call(bare, args, used) if view?
       if !c._helper_methods.include?(n.name) && (d = @app.find_def(c._helpers, n.name))
         vals, named = arguments(args)
@@ -489,6 +701,8 @@ module Bor
         nope("CGI.#{n.name}(#{show(s.type)})", n) unless %i[str safe].include?(s.type)
         return hold(n.name.to_s.start_with?("unescape") ? "cx.rt.unescape_html(#{s.code})?" : "cx.rt.url_encode(#{s.code})", :str)
       end
+      return dom_id_of(expr(args[0]), args[1] && expr(args[1])) if me.type[1] == ActionView::RecordIdentifier && n.name == :dom_id && [1, 2].include?(args.size)
+      return rounded_number(n, args) if defined?(ActiveSupport::NumberHelper) && me.type[1] == ActiveSupport::NumberHelper && n.name == :number_to_rounded
       if me.type[1] == ::Math && n.name == :sqrt && args.size == 1
         x = need(settle(expr(args[0])), :sqrt)
         nope("Math.sqrt(#{show(x.type)})", n) unless %i[int float].include?(x.type)

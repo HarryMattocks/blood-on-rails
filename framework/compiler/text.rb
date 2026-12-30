@@ -635,6 +635,11 @@ module Bor
         h = ActionController::Base.helpers
         Rails.application.assets.load_path.assets.select { _1.logical_path.to_s.end_with?(".css") }.map { |a| h.path_to_stylesheet(a.logical_path.to_s.delete_suffix(".css")) }.sort
       end
+      def self.pictures(_app)
+        h = ActionController::Base.helpers
+        Rails.application.assets.load_path.assets.map { |a| [a.logical_path.to_s, h.path_to_image(a.logical_path.to_s)] }.sort
+      end
+      def self.hidden(_app) = ActionView::Base.remove_hidden_field_autocomplete
       def self.file(_app, what, path)
         f = Rails.root.join(path)
         what == "there" ? f.exist? : (f.file? ? f.read : nil)

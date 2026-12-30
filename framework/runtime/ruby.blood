@@ -1113,3 +1113,24 @@ pub fn Rt.add_float(mut r: Rt, f: f64) fails { Raise } {
     r.text.push_str(s)
     if !s.contains(".") { r.text.push_str(".0") }
 }
+
+/// number_to_rounded: a number to so many places, rounded half up as a decimal, with the language's mark for the point.
+pub fn Rt.rounded(mut r: Rt, f: f64, places: i64, mark: S) -> S needs { crypt.Ssl } fails { Raise } {
+    if places < 0 || places > 100 { fail r.elsewhere("a number rounded to so many places") }
+    let buf = std.bytes.Bytes.zeroed(400).into_vec()
+    let n = crypt.Ssl.rounded(f, places.to_i32(), mut buf)
+    if n < 0 { fail r.elsewhere("a number that is none, rounded") }
+    let at = r.begin()
+    for i in 0..n.to_u64() { if buf[i] == '.' { r.add(mark) } else { r.text.push_byte(buf[i]) } }
+    r.done(at)
+}
+/// The name of a tag given when the page is asked for: letters, digits and - only, and none of the tags that are
+/// written in a way of their own (a textarea, one that has no end).
+pub fn Rt.tag_name(mut r: Rt, s: S) fails { Raise } {
+    let b = r.view(s)
+    let ok = b.len() > 0 && b.len() < 40
+    for i in 0..b.len() { let c = b[i]
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (i > 0 && ((c >= '0' && c <= '9') || c == '-'))) { ok = false } }
+    for odd in ["textarea", "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr", "pre", "listing"] { if std.bytes.eq(b, odd) { ok = false } }
+    if !ok { fail r.elsewhere("a tag by a name that is written in a way of its own") }
+}

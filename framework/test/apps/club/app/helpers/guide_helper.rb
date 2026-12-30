@@ -26,6 +26,10 @@ module GuideHelper
     end
   end
 
+  # A picture at two sizes, or one; and marks for a tag that are sometimes there and of several kinds.
+  def guide_srcset(one, two) = one == two ? nil : { one => "1x", two => "2x" }
+  def guide_data(page) = page.blank? ? nil : { page_no: page.to_i, odd: page.to_i.odd?, label: "p #{page}", inner: { deep: true, n: page.to_i }, none: nil }
+
   private
     def guide_question(key)
       { key:, question: t("guide.questions.#{key}.question"), answer: t("guide.questions.#{key}.answer", **guide_values(key)), note: I18n.t("guide.notes.#{key}", locale: :en, default: nil) }
