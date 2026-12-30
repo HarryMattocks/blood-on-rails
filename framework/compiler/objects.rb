@@ -8,6 +8,7 @@ module Bor
     def run
       super do
         @rows, @known, @insts, @pools, @tups, @unions, @made_consts = {}, {}.compare_by_identity, {}, {}, {}, {}, {}
+        @kept, @of_const = {}.compare_by_identity, {}.compare_by_identity
         yield
         consts_fn
       end
@@ -102,15 +103,72 @@ module Bor
         end
         return settle(expr(n.value))
       end
+      # In a helper: what it works out once for a page, when that cannot differ from one request to the next, is
+      # worked out by Ruby now and must be the same where the app is served.
+      if @fn.kind == :view && @fn.def_node.respond_to?(:name) && @fn.def_node.parameters.nil? && @fn.mod.is_a?(Module) && !unsteady(n.value, @fn.mod, [], true)
+        v = helper_state(@fn.def_node.name, n.name) and return v
+      end
+      super
+    end
+    def helper_view = (@helper_view ||= {})[@fn.cls] ||= Object.const_get(@fn.cls).helpers
+    def helper_state(meth, ivar)
+      h = helper_view
+      (h.send(meth) rescue return nil)
+      return nil unless h.instance_variable_defined?(ivar)
+      v = (from_ruby(h.instance_variable_get(ivar)) rescue nil) or return nil
+      facts.same(["helper", @fn.cls, meth.to_s, ivar.to_s], "#{ivar} of the helper #{meth}")
+      v
+    end
+    # A steady helper of one argument that only asks a steady hash of its own by that argument (`table[name]`,
+    # `table.dig(name, 1)`): Ruby works it out now for every key of that hash. For anything else the method would fail
+    # in Ruby or go another way, so then Rails answers.
+    def tabled(d, arg, node)
+      ps = d.node.parameters
+      return nil unless @fn.kind == :view || %i[view].include?(@fn.kind)
+      return nil unless ps && ps.requireds.size == 1 && ps.optionals.empty? && ps.keywords.empty? && !ps.rest && !ps.keyword_rest && !ps.block && d.node.body
+      return nil unless %i[str sym].include?(arg.type) && arg.lit.nil? && d.owner.is_a?(Module)
+      p = ps.requireds[0].name
+      src = nil
+      find = ->(x) do
+        if x.is_a?(Prism::CallNode) && %i[[] dig fetch key?].include?(x.name) && x.receiver.is_a?(Prism::CallNode) && x.receiver.receiver.nil? && x.receiver.arguments.nil? &&
+           (a = x.arguments&.arguments&.first).is_a?(Prism::LocalVariableReadNode) && a.name == p
+          src ||= x.receiver.name
+        end
+        x.compact_child_nodes.each(&find)
+      end
+      find[d.node.body]
+      return nil unless src && !unsteady(d.node.body, d.owner, [], true)
+      key = [d.node, @fn.cls]
+      table = (@tables ||= {})[key] ||= begin
+        h = Object.const_get(@fn.cls).helpers
+        dom = (h.send(src) rescue nil)
+        next_table = dom.is_a?(Hash) && dom.size <= 2000 && dom.keys.all? { _1.is_a?(String) || _1.is_a?(Symbol) } ? (dom.keys.to_h { |k| [k, h.send(d.node.name, k)] } rescue nil) : nil
+        next_table || :none
+      end
+      return nil if table == :none
+      t = (from_ruby(table) rescue nil) or return nil
+      facts.same(["helper_table", @fn.cls, d.node.name.to_s, src.to_s], "what the helper #{d.node.name} gives")
+      h = to_hash(t)
+      at = hash_at(h, arg)
+      emit "if #{at} < 0 { fail cx.rt.elsewhere(#{q("#{d.node.name} of something it was not worked out for")}) }"
+      void?(h.type[2]) ? NIL : hold("#{hvals(h)}[#{at}.to_u64()]", h.type[2])
+    end
+    def call_def(d, me, args, node, kind:, mod:, cls: @fn.cls, named: {}, blk: :from_call)
+      if kind == :view && me.nil? && args.size == 1 && named.empty? && d.node.respond_to?(:name)
+        r = tabled(d, settle(args[0]), node) and return r
+      end
       super
     end
     # Why the value of this code may differ from one request to the next, or nil. It may read constants, the
     # environment and methods of its own module that are as steady themselves, and nothing of the request.
     UNSTEADY = %w[Time Date DateTime Random SecureRandom Current Thread Process File Dir IO Kernel]
     REQUEST = %i[request params session cookies flash response rand srand sleep binding gets system exec fork]
-    def unsteady(node, mod, seen = [])
+    def unsteady(node, mod, seen = [], inst = false)
       case node
-      when Prism::InstanceVariableReadNode, Prism::InstanceVariableWriteNode, Prism::InstanceVariableOrWriteNode, Prism::ClassVariableReadNode, Prism::GlobalVariableReadNode, Prism::XStringNode
+      when Prism::InstanceVariableOrWriteNode
+        # @x ||= v, of a helper: as steady as v is.
+        return inst ? unsteady(node.value, mod, seen, inst) : "`#{node.slice[0, 30]}` is state of its own"
+      when Prism::InstanceVariableReadNode, Prism::InstanceVariableWriteNode, Prism::ClassVariableReadNode, Prism::GlobalVariableReadNode, Prism::XStringNode
         return "`#{node.slice[0, 30]}` is state of its own"
       when Prism::ConstantReadNode, Prism::ConstantPathNode
         return "it uses #{node.slice}" if UNSTEADY.include?(node.slice.delete_prefix("::").split("::").first)
@@ -118,16 +176,17 @@ module Bor
         if node.receiver.nil? && !node.variable_call? || (node.receiver.nil? && !local?(node))
           return "it calls `#{node.name}`" if REQUEST.include?(node.name)
           unless %i[lambda proc raise format sprintf Integer Float String Array block_given? require].include?(node.name)
-            d = @app.find_def(mod, node.name, singleton: true) or return "it calls `#{node.name}`, which is not the module's own"
+            d = @app.find_def(mod, node.name, singleton: !inst) or return "it calls `#{node.name}`, which is not the module's own"
+            return "it calls `#{node.name}`, which is another module's" if inst && !d.owner.equal?(mod)
             unless seen.include?(d.node)
               seen << d.node
-              why = d.node.body && unsteady(d.node.body, mod, seen)
+              why = d.node.body && unsteady(d.node.body, mod, seen, inst)
               return why if why
             end
           end
         end
       end
-      node.compact_child_nodes.each { |c| why = unsteady(c, mod, seen) and return why }
+      node.compact_child_nodes.each { |c| why = unsteady(c, mod, seen, inst) and return why }
       nil
     end
     def local?(node) = node.is_a?(Prism::CallNode) && node.variable_call? && false
@@ -229,7 +288,7 @@ module Bor
       return @fn.vars[n.name] if args.empty? && n.receiver.nil? && @fn.vars.key?(n.name)
       # What `class_attribute` gave the controller: set while the class was read, so known.
       if %i[controller view].include?(@fn.kind) && args.empty? && n.receiver.nil? && (k = Object.const_get(@fn.cls)).respond_to?(n.name) && k.method_defined?(n.name) &&
-         k.instance_method(n.name).source_location&.first.to_s.match?(%r{active_support/(core_ext/class/attribute|class_attribute)\.rb\z}) && (v = from_ruby(k.public_send(n.name)))
+         class_attribute?(k, n.name) && (v = from_ruby(k.public_send(n.name)))
         return v
       end
       if @fn.kind == :object && @fn.me && inst?(@fn.me.type)
@@ -286,6 +345,8 @@ module Bor
       fan(p) { |x| x.type == :nil ? from_ruby("") : settle(V.new(nil, :str, nil, [worded(x)])) }
     end
     def settle(v)
+      x = v.parts && v.parts[0] == :list && @of_const[v]
+      return kept(v, x) if x && x.size > 24 && !unkept?(v) && v.type[1] != :nil
       if v.parts && v.parts[0] != :list && v.type != :range && v.parts.any? { _1.is_a?(V) && !_1.parts && wordy?(_1.type) }
         v = V.new(v.code, v.type, v.lit, v.parts.map { worded(_1) })
       end
@@ -296,6 +357,15 @@ module Bor
       write(worded(v))
     end
 
+    # Whether a method of the class is the reader `class_attribute` made: Ruby names the line that says class_attribute.
+    def class_attribute?(k, name)
+      file, line = k.instance_method(name).source_location
+      return false unless file
+      return true if file.match?(%r{active_support/(core_ext/class/attribute|class_attribute)\.rb\z})
+      return false unless File.exist?(file) && !@app.framework?(file)
+      text = ((@src_lines ||= {})[file] ||= File.readlines(file))[line - 1].to_s
+      text.match?(/\bclass_attribute\b/) && text.match?(/:#{Regexp.escape(name.to_s)}\b/)
+    end
     def attr_of(k, name)
       m = k.instance_method(name) rescue (return nil)
       file, line = m.source_location
@@ -442,7 +512,26 @@ module Bor
       end
     end
 
+    # A large hash or list that was there when the app started is written out once, with the constants, and not again
+    # each time it is asked.
+    def kept(v, x)
+      return @kept[x][0] if @kept.key?(x)
+      t = real_type(v)
+      name = "k_#{@kept.size}"
+      @kept[x] = [V.new("cx.#{name}", t), v, name]
+      @kept[x][0]
+    end
+    def to_hash(v, t = nil)
+      x = v.type == :options && @of_const[v]
+      return kept(v, x) if x && t.nil? && x.size > 12 && !unkept?(v)
+      super
+    end
     def from_ruby(x)
+      if x.is_a?(Hash) || x.is_a?(Array)
+        v = super
+        @of_const[v] = x if v && @of_const
+        return v
+      end
       return V.new(nil, :proc, Blk.new(*proc_node(x).then { |node, file| [node, { vars: {}, me: nil, cls: nil, mod: x.binding.receiver.is_a?(Module) ? x.binding.receiver : Object, kind: :module, file:, prefix: "k_", ret: nil, blk: nil }] }, nil, x.lambda?, nil)) if x.is_a?(Proc) && plain_proc?(x)
       return list_of(x.map { from_ruby(_1) || (return nil) }, x.to_a) if defined?(Set) && x.is_a?(Set)
       return V.new((x - Date.new(1970, 1, 1)).to_i.to_s, :date) if x.instance_of?(Date)
@@ -480,15 +569,21 @@ module Bor
       vals.each do |name, val|
         # What cannot be held (a logger, a class with state of its own) is left out: asking for it is refused then.
         f = (from_ruby(val) rescue nil) or next
-        next if static?(f) && !(f.parts && f.parts[0] == :list && f.parts[1].none? { static?(_1) })
+        next if unkept?(f)
         learn([:ivar, c, name], bare(real_type(f))) unless f.type == :nil
         row[name] = f
       end
       v
     end
+    # What only the compiler can hold has no place in a row: a lambda, a pattern, or a list or hash with one in it.
+    def unkept?(f)
+      return f.parts[1].any? { unkept?(_1) } if f.parts && f.parts[0] == :list
+      return f.lit.values.any? { unkept?(_1) } if f.type == :options && f.lit.is_a?(Hash)
+      static?(f)
+    end
     # The function that makes the constants' objects, and counts what has to stay.
     def consts_fn
-      return if @rows.empty? && @fns.none? { |k, _| k == [:consts] }
+      return if @rows.empty? && @kept.empty? && @fns.none? { |k, _| k == [:consts] }
       function([:consts], "consts", file: "constants", kind: :module, mod: Object) do
         @rows.each do |c, rows|
           emit "#{opool(c)}.truncate(0)"
@@ -510,6 +605,18 @@ module Bor
           nope("constants that make each other without end") if done > 100_000
           _ = todo
         end
+        # The large hashes and lists, each once. Making one may ask for another, so the list is gone through until it ends.
+        made = 0
+        while made < @kept.size
+          _, v, name = @kept.values[made]
+          made += 1
+          was = @kept
+          r = begin
+            @of_const = {}.compare_by_identity.merge(@of_const.reject { |k, _| k.equal?(v) })
+            v.type == :options ? to_hash(V.new(v.code, v.type, v.lit, v.parts)) : settle(V.new(v.code, v.type, v.lit, v.parts))
+          end
+          emit "cx.#{name} = #{r.code}"
+        end
         learn([:ret, [:consts]], [:opt, :int])
         NIL
       end
@@ -527,6 +634,7 @@ module Bor
         fresh << "o_#{flat(c).underscore}: []"
       end
       @pools.each { |name, t| fields << "#{name}: Vec<#{t}>"; fresh << "#{name}: []" }
+      @kept.each_value { |_, _, name| fields << "#{name}: u32"; fresh << "#{name}: 0" }
       defs << "@derive(Copy) pub enum Any { N#{@kinds.map { |t, i| ", K#{i}(#{blood(t)})" }.join} }" if @kinds&.any?
       defs << TEXT_CMP
       defs << RX_GROUP if @uses_rx

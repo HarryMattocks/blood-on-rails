@@ -844,7 +844,7 @@ module Bor
 
     # Runs the block for each element inside a loop: an element of a list, or the key and value of a hash.
     def walk(me, unroll: false)
-      if unroll && me.parts && me.parts[0] == :list && me.parts[1].size <= 12 && me.parts[1].any? { static?(_1) }
+      if unroll && me.parts && me.parts[0] == :list && me.parts[1].size <= 64 && me.parts[1].any? { unkept?(_1) }
         return me.parts[1].each_with_index { |x, i| yield x, from_ruby(i) }
       end
       me = real(me)
@@ -964,7 +964,7 @@ module Bor
         end
       end
       # A list of things only the compiler can hold (patterns, lambdas) is asked thing by thing, while compiling.
-      if blk && me.parts && me.parts[0] == :list && me.parts[1].any? { static?(_1) && !_1.parts } && me.parts[1].size <= 64 && %i[any? all? none? find detect count select filter reject find_index].include?(name)
+      if blk && me.parts && me.parts[0] == :list && me.parts[1].any? { static?(_1) && !_1.parts && _1.type != :options } && me.parts[1].size <= 64 && %i[any? all? none? find detect count select filter reject find_index].include?(name)
         vs = me.parts[1]
         case name
         when :any?, :all?, :none?

@@ -570,6 +570,15 @@ module Bor
         else [x.class.name, x.instance_variables.sort.map { |i| [i.to_s, dump(x.instance_variable_get(i), depth + 1)] }]
         end
       end
+      def self.helper(_app, cls, meth, ivar)
+        h = Object.const_get(cls).helpers
+        h.send(meth)
+        dump(h.instance_variable_get(ivar), 0)
+      end
+      def self.helper_table(_app, cls, meth, src)
+        h = Object.const_get(cls).helpers
+        dump(h.send(src).keys.to_h { |k| [k, h.send(meth, k)] }, 0)
+      end
       def self.file(_app, what, path)
         f = Rails.root.join(path)
         what == "there" ? f.exist? : (f.file? ? f.read : nil)
