@@ -562,10 +562,11 @@ module Bor
       return free_call(bare, args, used) if view?
       if !c._helper_methods.include?(n.name) && (d = @app.find_def(c._helpers, n.name))
         vals, named = arguments(args)
-        return call_def(d, nil, vals, n, kind: :view, mod: d.owner, named:)
+        return call_def(d, nil, vals, n, kind: :view, mod: d.owner, cls: me.type[1].to_s, named:)
       end
       given = args.map { |a| a.is_a?(Prism::KeywordHashNode) || a.is_a?(Prism::BlockArgumentNode) ? a : given(settle(expr(a)), a) }
-      with_ctx(ctx_now.merge(kind: :view)) { free_call(bare, given, used) }
+      # As a page of that controller sees it, wherever the call stands (ApplicationController.helpers in a model).
+      with_ctx(ctx_now.merge(kind: :view, cls: me.type[1].to_s, me: nil)) { free_call(bare, given, used) }
     end
 
     def do_helpers(_n, args) = args.empty? && @fn.kind == :controller ? V.new("0", [:helpers, @fn.cls]) : nil
