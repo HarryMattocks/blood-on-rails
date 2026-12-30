@@ -117,6 +117,9 @@ module Bor
       if any?(v.type)
         v = fan(v) { |x| x.type == :nil ? V.new("0", :never).tap { emit "if true { fail cx.rt.elsewhere(\"an address that needs what is nil\") }" } : settle(V.new(nil, :str, nil, [typed_call(x, Prism.parse("x.to_param").value.statements.body[0], [], true) || typed_call(x, Prism.parse("x.to_s").value.statements.body[0], [], true)])) }
       end
+      v = V.new(v.code, :str) if v.type == :sym
+      v = from_ruby(v.lit.to_s) if v.type == :bool && !v.lit.nil?
+      nope("#{show(v.type)} in an address") unless %i[str safe].include?(v.type)
       hold("url_part(mut cx, #{v.code})", :str)
     end
     def route_named(name) = @app.routes.find { _1.name == name }
@@ -176,7 +179,9 @@ module Bor
       o = args[1] ? expr(args[1]).lit : {}
       notices(o)
       to = settle(address(to))
-      emit "cx.rt.redirect(#{need(to, :to_s).code}, #{o[:status] ? status_of(o[:status]) : 302})"
+      to = need(to, :to_s)
+      # An address that is never there: what raises stands before this line.
+      emit "cx.rt.redirect(#{to.type == :never ? "rt.S { v: 0 }" : to.code}, #{o[:status] ? status_of(o[:status]) : 302})"
       V.new("true", :bool)
     end
     def notices(o) = %i[notice alert].each { |k| flash_put(k, o[k], false) if o[k] }

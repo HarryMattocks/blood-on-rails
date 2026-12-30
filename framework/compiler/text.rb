@@ -442,7 +442,8 @@ module Bor
         new = settle(new)
         # What is written is put together elsewhere first, so that it does not land in the middle of the answer.
         new = held(new)
-        emit "\u0009#{new.code}"
+        # A block that never comes to its end has no text to give: only its kind is wanted here.
+        emit "\u0009#{new.type == :never ? "rt.S { v: 0 }" : new.code}"
         @fn.depth -= 1
       end
       # The parts between the matches and the new texts are gathered as a list of pieces, and joined at the end.

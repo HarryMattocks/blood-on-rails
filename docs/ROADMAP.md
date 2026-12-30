@@ -12,7 +12,7 @@ Two measures, kept apart:
 | | State |
 |---|---|
 | Rails 8 apps, SQLite and PostgreSQL, C gems, jobs, WebSockets | Works |
-| Two large private apps (94,000 and 161,000 lines of Ruby) | Work: every page we compared, signed out, as a member and as an admin, and the forms on them, give the same as Rails |
+| Two large private apps (94,000 and 161,000 lines of Ruby) | Work, the first with its compiled routes in front: every page we compared, signed out, as a member and as an admin, and the forms on them, give the same as Rails |
 | Ruby 3.4 and 4.0 | Not tested with the compiler. The Blood engine is Ruby 3.3 |
 | arm64, macOS | Not tested |
 

@@ -171,6 +171,10 @@ finds it where Rails does: `SECRET_KEY_BASE`, or the encrypted credentials (`con
 for the rest (SHA-256, the usual salts). If the secret cannot be found, it says so in one line and leaves every
 request to the engine. `BOR_COMPILED=0` does the same on purpose.
 
+**What a build takes.** An app of 94,000 lines (352 of its 745 routes compiled) took 1 minute 41 seconds and 3.1 GB on a
+Ryzen 5 5500U; the small test site takes about half a minute and 2.9 GB. Set `BLOOD_JOBS=3` on a machine with little
+memory (Blood uses every thread otherwise), and `ulimit -s 1048576` if Blood runs out of stack on a large app.
+
 **Passwords.** Compiled routes hash and check passwords (`has_secure_password`) with the C that the app's own `bcrypt`
 gem is made of (Openwall's crypt_blowfish, in the gem's `ext/mri`), compiled into the front where `bor build` runs. A
 server needs nothing more for it, and nothing is installed: the gem must only be there with its C source when the

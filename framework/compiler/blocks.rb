@@ -202,6 +202,7 @@ module Bor
       nope("a list of unknown length taken apart with a rest") if all
       t = v.type[1]
       v = hold(v.code, v.type) unless v.code.match?(/\A\w+\z/)
+      return Array.new(n) { NIL } if t == :nil
       a = slot(arrays(t), v)
       # A thing that is one of several kinds is nil in its own way.
       return (0...n).map { |i| hold("(if #{a}.len() > #{i} { #{a}[#{i}] } else { Any.N })", opt(t)) } if any?(t)

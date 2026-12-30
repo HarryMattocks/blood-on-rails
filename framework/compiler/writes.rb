@@ -1737,7 +1737,7 @@ module Bor
       notices(o)
       (@headers ||= {})["referer"] = true
       from = hold("cx.rt.header(\"referer\")", [:opt, :str])
-      code, = lines { emit "cx.rt.redirect(#{need(settle(address(expr(to))), :to_s).code}, #{o[:status] ? status_of(o[:status]) : 302})" }
+      code, = lines { go = need(settle(address(expr(to))), :to_s); emit "cx.rt.redirect(#{go.type == :never ? "rt.S { v: 0 }" : go.code}, #{o[:status] ? status_of(o[:status]) : 302})" }
       emit "if #{from.code} is .Some(back) {"
       emit "if !rt.w_same_site(cx.rt, back) { fail cx.rt.elsewhere(\"a way back that is another site's, or no plain address\") }"
       emit "cx.rt.redirect(back, #{o[:status] ? status_of(o[:status]) : 302})"
