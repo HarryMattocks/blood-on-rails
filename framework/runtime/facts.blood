@@ -230,6 +230,19 @@ pub fn Mw.get(m: Mw, mut r: Rt, name: str) -> Option<S> {
         return .Some(r.str(v)) } }
     .None
 }
+/// `response.media_type` of the controller that answered: the kind the answer says it is, without its charset. None
+/// where no controller answered (a middleware did) or the answer names no kind.
+pub fn Mw.answer_kind(m: Mw, mut r: Rt) -> Option<S> fails { Raise } {
+    if r.own == 4_294_967_295 || m.ctype.is_empty() { return .None }
+    let c = m.ctype.clone()
+    let b: [u8] = c
+    let n = std.bytes.find_byte(b, 0, b.len(), ';')
+    if n < b.len() { let rest = std.text.trim_view(c[n + 1..b.len()].clone()).to_owned()
+        if !rest.starts_with("charset=") { fail r.elsewhere("an answer whose kind says more than its charset") } }
+    let kind = std.text.trim_view(c[0..n].clone()).to_owned()
+    if kind.is_empty() || kind.contains(" ") { fail r.elsewhere("an answer of an unusual kind") }
+    .Some(r.str(kind))
+}
 pub fn Mw.put(mut m: Mw, name: str, value: str) {
     if name == "content-type" { m.ctype = value.clone()
         return }
@@ -608,14 +621,22 @@ pub fn Mw.form_pairs(mut m: Mw, mut r: Rt, ct: u64, verb: u64, body: u64, spaces
 /// for anything that begins with one of `under`.
 pub fn Mw.on_path(m: Mw, mut r: Rt, paths: [S], under: [S], path: u64) -> bool fails { Raise } {
     let .Some(p) = m.env(mut r, path)? else { return false }
+    // In small letters, and a run of "/" as one, as the newer OmniAuth reads a path.
     let low = std.bytes.Bytes.with_capacity(p.len())
-    for c in r.view(p) { low.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
+    let slash = false
+    for c in r.view(p) {
+        if !(slash && c == '/') { low.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
+        slash = c == '/' }
     let b = low.view_of()
     for w in under { let x = r.view(w)
         if b.len() >= x.len() && std.bytes.eq(b[0..x.len()], x) { return true } }
     let n = b.len()
     if n > 0 && b[n - 1] == '/' { n -= 1 }
     for w in paths { if std.bytes.eq(b[0..n], r.view(w)) { return true } }
+    // The same without an ending like ".json", which the path a provider sends back to may have.
+    let e = n
+    while e > 0 && ((b[e - 1] >= 'a' && b[e - 1] <= 'z') || (b[e - 1] >= '0' && b[e - 1] <= '9') || b[e - 1] == '_') { e -= 1 }
+    if e > 0 && e < n && b[e - 1] == '.' { for w in paths { if std.bytes.eq(b[0..e - 1], r.view(w)) { return true } } }
     false
 }
 

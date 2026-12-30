@@ -810,9 +810,11 @@ module Bor
       procs = @app.config.content_security_policy.directives.values.grep(Array).flatten.grep(Proc)
       blocked("a content security policy with more than 60 sources that are code", "config") if procs.size > 60
       made = procs.each_with_index.map { |p, k| policy_source(p, k) }
-      walk = ["let t = cx.rt.owned(cx.facts.text(#{text}))", "let tb: [u8] = t", "let o = std.bytes.Bytes.with_capacity(tb.len() + 128)", "let i: u64 = 0", "while i < tb.len() {", "let c = tb[i]", "if c == 2 { o.push_str(n) }",
+      walk = ["let t = cx.rt.owned(cx.facts.text(#{text}))", "let tb: [u8] = t", "let o = std.bytes.Bytes.with_capacity(tb.len() + 128)", "let i: u64 = 0", "let any = false", "let sep = false", "while i < tb.len() {", "let c = tb[i]", "if c == 2 { o.push_str(n) }",
+              # Rails joins the sources there are with one space: a source that is code and gives nothing leaves none.
+              "else if c == 3 { sep = true }", "else if c == 4 { sep = false }", "else if c == ';' { o.push_byte(c)\nany = false\nsep = false }",
               "else if c == 1 && i + 1 < tb.len() { i += 1", "let k = tb[i]", *made.each_with_index.map { |code, k| "#{"else " if k.positive?}if k == #{48 + k} {\n#{code.join("\n")}\n}" }, "}",
-              "else { o.push_byte(c) }", "i += 1", "}", "cx.mw.put(cx.rt.owned(cx.facts.text(#{name})), o.into_str_lossy())"]
+              "else { if sep { if any { o.push_byte(' ') }\nsep = false\nany = true }\no.push_byte(c) }", "i += 1", "}", "cx.mw.put(cx.rt.owned(cx.facts.text(#{name})), o.into_str_lossy())"]
       put "mw_csp", ["if cx.mw.status == 304 || cx.mw.has(\"content-security-policy\") || cx.mw.has(\"content-security-policy-report-only\") { return .None }",
                      *(nonce ? ["let nonce = #{nonce}(mut cx)?", "let n = cx.rt.owned(nonce)"] : ["let n = \"\""]),
                      *(procs.empty? ? ["cx.mw.put(cx.rt.owned(cx.facts.text(#{name})), rt.csp_fill(cx.rt.view(cx.facts.text(#{text})), n))"] : walk)]
@@ -826,7 +828,7 @@ module Bor
       function(key, "mw_csp_#{k}", file:, kind: :policy, mod: Object) { v = settle(body(node.body)) }
       t = v.type
       got = tmp
-      one = ->(x, sep = "false") { "cx.rt.csp_source(mut o, #{x}, #{sep})?" }
+      one = ->(x, _sep = nil) { "cx.rt.csp_source(mut o, #{x}, any)?\nany = true\nsep = false" }
       call = "let #{got} = mw_csp_#{k}(mut cx)?"
       case t
       when :nil then [call.sub("let #{got} = ", "let _ = ")]
@@ -980,7 +982,8 @@ module Bor
     HANDS = { "RequestStore::Middleware" => :hand_request_store, "Sentry::Rails::CaptureExceptions" => :hand_sentry, "Sentry::Rails::RescuedExceptionInterceptor" => :hand_sentry,
               "OmniAuth::Builder" => :hand_omniauth }
     READ = { "request_store/middleware.rb" => %w[993ea071c7001d5f], "sentry/rails/capture_exceptions.rb" => %w[64b32a4273498378], "sentry/rack/capture_exceptions.rb" => %w[52227a73a5fa7579],
-             "sentry/rails/rescued_exception_interceptor.rb" => %w[02a53b5836f95333], "omniauth/strategy.rb" => %w[b78e5728661baba1], "omniauth/builder.rb" => %w[5ab27b44adfadecb],
+             "sentry/rails/rescued_exception_interceptor.rb" => %w[02a53b5836f95333], "omniauth/strategy.rb" => %w[b78e5728661baba1 4e328c14ff160e8a d9491beaa667c1ae ba5dde7131095c8b],
+             "omniauth/builder.rb" => %w[5ab27b44adfadecb 91d6b32596edcf93], "omniauth/strategy/paths.rb" => %w[4a58fc6bdeb4a216],
              "omniauth/strategies/openid_connect.rb" => %w[b68ef4fcab1af5a1] }
     def read!(klass, method = :call)
       file = klass.instance_method(method).source_location&.first.to_s
@@ -1027,9 +1030,17 @@ module Bor
     # omniauth_openid_connect 0.8.0, lib/omniauth/strategies/openid_connect.rb: its `other_phase` answers a path that begins
     # with the request path followed by `logout_path` (a sign-out at the provider) and calls the app for every other. So
     # every path that begins with such a strategy's request path goes to Rails too.
+    #
+    # omniauth 2.2.0, 2.3.1 and 2.4.1 (strategy.rb, strategy/paths.rb, builder.rb): the same, with these differences. The
+    # builder keeps the stack it builds. `call` hands a request that is on neither path straight to the app; `call!` does
+    # so after `phase_call`, which answers on the two paths only (and in `other_phase`, as before). The path is compared
+    # with its runs of "/" made one (`squeeze`), and the path a provider sends the visitor back to also counts with an
+    # ending like ".json" (`on_callback_path?`). What changed from 2.2.0 to 2.4.1 is inside the two phases. The rule here
+    # is the wider one for every version: more goes to Rails than an older OmniAuth would take, never less.
     def hand_omniauth(e)
       read!(e.klass)
       read!(OmniAuth::Strategy, :call!)
+      read!(OmniAuth::Strategy::Paths, :on_callback_path?) if defined?(OmniAuth::Strategy::Paths)
       shape = facts.answer(["omniauth", e.at, "shape"])
       blocked("OmniAuth in test mode", e.name) if shape["test"]
       odd = shape["strategies"].find { |s| s[1] == "its own" || s[2] }
@@ -1071,6 +1082,8 @@ module Bor
           # A source that is code is a mark (1 and its number) that the compiled program fills in for each answer.
           list = sources.map { |s| s.is_a?(Proc) ? "\u0001#{(48 + marks.index { |m| m.equal?(s) }).chr}" : s.to_s }
           bad = list.find { _1.include?(";") || _1 != _1.gsub(/[[:space:]]/, "") } and raise "Invalid Content Security Policy #{d}"
+          # With sources that are code, each source begins at a mark (3) and the list ends at one (4): the program puts the spaces between those there are.
+          next "#{d} #{list.map { "\u0003#{_1}" }.join}\u0004#{" 'nonce-\u0002'" if with.include?(d)}" if marks.any?
           "#{d} #{list.join(" ")}#{" 'nonce-\u0002'" if with.include?(d)}"
         end.join("; ")
       end

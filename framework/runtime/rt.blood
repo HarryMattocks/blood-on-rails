@@ -77,6 +77,7 @@ pub fn Rt.new(db: u64) -> Rt {
 
 /// Forgets the last request. Text of the program itself, put there at the start, stays.
 pub fn Rt.reset(mut r: Rt) {
+    r.own = 4_294_967_295
     r.text.truncate(r.keep)
     r.out.clear()
     r.err = .None
