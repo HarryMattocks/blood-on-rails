@@ -251,6 +251,7 @@ module Bor
         nope("tr with sets that are worked out, or with ranges", n) unless [a, b].all? { _1.lit.is_a?(String) && !_1.lit.empty? && !_1.lit.match?(/\\|\A\^.|.-./m) }
         return hold("cx.rt.tr(#{settle(me).code}, #{a.code}, #{b.code})", :str)
       when :reverse then return hold("cx.rt.reversed(#{settle(me).code})", :str) if args.empty?
+      when :dasherize then return hold("cx.rt.tr(#{settle(me).code}, #{text("_")}, #{text("-")})", :str) if args.empty?
       when :squish then return hold("cx.rt.squish(#{settle(me).code})?", :str) if args.empty?
       when :underscore
         nope("underscore with the app's own acronyms", n) unless ActiveSupport::Inflector.inflections.acronyms.empty?

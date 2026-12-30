@@ -31,7 +31,8 @@ The compiler never guesses. What it does not know stops that route, with the fil
 - **A hash with fixed keys costs nothing**: `opts[:size]` is the value itself. Any other hash is two lists side by side, searched from the front. `[name, 3]` is a tuple. A value that may be of several types carries a mark that says which, and what is asked of it is compiled once for each.
 - **What a module keeps for itself** (`@config ||= ...`) is taken as it is when the app has started, or worked out by Ruby when it cannot differ between requests; the server checks at its start that it is the same there. Anything else kept between requests is refused.
 - **`ENV` and `Rails.env`** are asked for when the server starts, never fixed at the build.
-- **Patterns** are small programs for a matcher that knows groups, `$1` and look-ahead. It reads ASCII; any other text is matched by Rails.
+- **Patterns** are small programs for a matcher that knows groups, `$1`, look-ahead, possessive repeats and `\\g<name>`. A pattern written in ASCII reads UTF-8 as Ruby does; one that asks about the letters of every script (`[[:alpha:]]`) is matched by Rails when the text is not ASCII. `URI.parse` is Ruby's own two patterns, compiled like any other.
+- **Pages.** A block given to a helper gives its content by writing or by its value, as `capture` takes it. A partial's `locals:` line is its signature. A layout may read the page it wraps (`content_for(:layout)`), and a helper may read what was written so far. What a helper works out once and cannot differ between requests (the modules an entry point reaches, say) is worked out by Ruby at the build and checked at the start. `render "dir/#{name}"` picks among the partials that are there.
 
 ## Memory
 
