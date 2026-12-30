@@ -398,6 +398,11 @@ module Bor
           # The block by its name: `&block`, `block.call`.
           @fn.vars[ps.block.name] = blk.is_a?(Blk) ? V.new(nil, :proc, blk) : NIL if ps&.block.is_a?(Prism::BlockParameterNode) && ps.block.name
           given.each do |k, v|
+            if static?(v) && !(v.parts && v.parts[0] == :list)
+              # Under its own name here, so that `options[:class] = ...` in this method changes this one only.
+              v = V.new(v.code, v.type, v.lit, v.parts)
+              (@static_at ||= {}.compare_by_identity)[v] = (@scopes || []).dup
+            end
             next @fn.vars[k] = v if static?(v) || v.type == :nil || v.parts
             x = var(k, v.type)
             emit "#{x.code} = #{coerce(v, x.type).code}"

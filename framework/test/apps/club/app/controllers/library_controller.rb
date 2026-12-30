@@ -19,11 +19,16 @@ class LibraryController < ApplicationController
     when "long" then Shelf.each_long { |b| @lines << b.slug }
     when "hours" then @lines << Shelf.hours << "#{Shelf::COUNT.call(Shelf::ALL)} books"
     when "words" then words(params[:text].to_s)
+    when "site"
+      uri = URI.parse(params[:url].to_s)
+      @lines << (uri.is_a?(URI::HTTP) ? "the web" : "elsewhere") << "host #{uri.host}" << "path #{uri.path}" << "query #{uri.query}" << uri.to_s
     else raise Shelf::Missing, "no such desk"
     end
     render plain: @lines.join("\n")
   rescue Shelf::Missing => e
     render plain: "missing: #{e.message}", status: :not_found
+  rescue URI::InvalidURIError
+    render plain: "not an address", status: :unprocessable_entity
   end
 
   # A page that reads a helper's constant and the library's objects.

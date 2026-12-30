@@ -97,11 +97,15 @@ module Bor
                    end
         no("a repeat of something that takes no character") if a[0] == :assert || a[0] == :look || a[0] == :ahead
         no("a repeat of a text that is given later") if a[0] == :slot
-        no("a possessive repeat") if peek == "+"
+        # X*+ keeps what it took: nothing inside it is tried another way afterwards.
+        own = peek == "+"
+        no("a possessive repeat") if own && !@groups
+        take if own
         lazy = peek == "?" # lazy or greedy finds the same texts, but not the same groups
         take if lazy
         no("a repeat of more than 64") if (max || min) > 64
         a = [:rep, a, min, max, lazy]
+        a = [:atomic, a] if own
       end
       a
     end
@@ -130,7 +134,8 @@ module Bor
         when @s[@i, 2] == "<!" then @i += 2; look = 1
         when @s[@i, 1] == "=" then take; look = 2
         when @s[@i, 1] == "!" then take; look = 3
-        when (m = @s[@i..].match(/\A(<\w+>|'\w+')/)) then @i += m[0].size; capture = @groups; name = m[0][1..-2]
+        when @s[@i, 1] == ">" && @groups then take; atomic = true
+        when (m = @s[@i..].match(/\A(<[\w-]+>|'[\w-]+')/)) then @i += m[0].size; capture = @groups; name = m[0][1..-2]
         when @s[@i, 1] == "#" then @i = (@s.index(")", @i) || no("an unmatched (")) + 1; return [:cat, []]
         else no("a group that starts with (?#{@s[@i, 2]}")
         end
@@ -141,6 +146,8 @@ module Bor
       end
       inner = alt
       no("an unmatched (") unless take == ")"
+      (@defs ||= {})[name] = inner if name
+      return [:atomic, inner] if atomic
       return [:group, at, inner] if capture
       return inner unless look
       # A look ahead may be of any length when the matcher can go back.
@@ -162,7 +169,12 @@ module Bor
         no("a byte that is not ASCII") if m[0].hex > 127
         [:set, fold(1 << m[0].hex)]
       when *ESCAPES.keys then [:set, 1 << ESCAPES[c]]
-      when /[1-9kgpPGRXKuNcCM]/ then no("\\#{c}")
+      when "g"
+        # \g<name>: what the group of that name is made of, once more.
+        m = @groups && @s[@i..].match(/\A<([\w-]+)>/) or no("\\g")
+        @i += m[0].size
+        [:call, m[1]]
+      when /[1-9kpPGRXKuNcCM]/ then no("\\#{c}")
       when /[a-zA-Z]/ then no("\\#{c}")
       else [:set, fold(1 << c.ord)]
       end
@@ -244,6 +256,16 @@ module Bor
         emit(n[2])
         @out.push(6, 2 * n[1] + 1)
       when :slot then @out.push(7, n[1], @fold ? 1 : 0)
+      when :atomic
+        @out << 10
+        emit(n[1])
+        @out << 11
+      when :call
+        d = (@defs || {})[n[1]] or no("\\g<#{n[1]}>, a group that is not there")
+        no("a group that calls itself") if (@calling ||= []).include?(n[1])
+        @calling << n[1]
+        emit(d)
+        @calling.pop
       when :ahead
         @out.push(8, n[1])
         after = jump

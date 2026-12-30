@@ -20,7 +20,7 @@ module Bor
 
     # ---------- one of several types ----------
 
-    UNITABLE = %i[int float bool str sym time date nil safe]
+    UNITABLE = %i[int float bool str sym time date nil safe uri]
     def unitable?(t) = UNITABLE.include?(t) || (t.is_a?(Array) && %i[arr inst obj hash tup enum].include?(t[0]))
     def kinds_of(t) = any?(t) ? t[1] : opt?(t) ? [*kinds_of(t[1]), :nil] : [t]
     def union(a, b)
@@ -560,6 +560,19 @@ module Bor
       h = me.lit or nope("a hash the compiler lost hold of", n)
       key = ->(a) { v = expr(a); v.lit.nil? || ![Symbol, String, Integer].include?(v.lit.class) ? nil : v.lit }
       case n.name
+      when :[]=, :store
+        # h[:k] = v on a hash the compiler holds under a name: from here on the name holds the hash with that key. Only
+        # on the path where the name was given its hash; anywhere else the hash has to be one of the program.
+        r = n.receiver
+        if args.size == 2 && !(k = key.(args[0])).nil? && r.is_a?(Prism::LocalVariableReadNode) && @fn.vars[r.name].equal?(me) && @static_at && (at = @static_at[me]) && at == (@scopes || [])
+          v = expr(args[1])
+          v = settle(v) if v.parts && v.parts[0] == :list && v.parts[1].none? { static?(_1) }
+          now = V.new(nil, :options, h.merge(k => v))
+          @static_at[now] = at
+          @fn.vars[r.name] = now
+          return v
+        end
+        nope("a hash the compiler holds that is changed on only one path, or by a key that is worked out: #{r&.slice}", n)
       when :[], :fetch, :dig, :key?, :has_key?, :include?, :member?
         if args.size >= 1 && !(k = key.(args[0])).nil?
           case n.name

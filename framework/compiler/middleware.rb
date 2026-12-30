@@ -174,7 +174,7 @@ module Bor
       page = Compiler::MAIN[/^cx\.rt\.open\(req, conf\)\?\n(.*?)^cx\.rt\.finish\(conf\)\?\n/m, 1] or raise "build.rb: the lines between open and finish in MAIN are not found"
       moved = @env.filter_map { |k, i| MOVED[k].call(i) if MOVED[k] && @written&.key?(k) }
       wanted = (@headers || {}).keys.filter_map { |h| k = "HTTP_#{h.upcase.tr("-", "_")}"; "cx.rt.header_put(#{q(h)}, cx.mw.env_text(cx.rt, #{@env[k]}))" if @written&.key?(k) && @env[k] }
-      put "mw_inner", ["if !cx.mw.opened { fail rt.Raise {} }", "let conf = cx.facts.conf.clone()", *moved, *wanted, *page.lines.map(&:chomp), "let a = cx.rt.finish(conf)?", "cx.mw.take(move a)"]
+      put "mw_inner", ["if !cx.mw.opened { fail rt.Raise {} }", "let conf = cx.facts.conf.clone()", *moved, *wanted, *page.lines.map(&:chomp), "let a = cx.rt.finish(conf)?", "cx.rt.keep()?", "cx.mw.take(move a)"]
     end
 
     def env_at(key) = @env[key] ||= @env.size
@@ -306,7 +306,7 @@ module Bor
     def refuse_writers(table)
       return if @replaced.values.all?(&:empty?)
       fns = @fns.values.compact.map(&:flatten).to_h { |ls| [ls[0].to_s[/\Afn (\w+)/, 1], ls] }
-      writes = fns.select { |_, ls| ls.any? { _1.include?("cx.rt.wrote = true") } }.keys
+      writes = fns.select { |_, ls| ls.any? { _1.include?("cx.rt.writes()") } }.keys
       calls = fns.transform_values { |ls| ls.join("\n").scan(/\b([a-z]\w*)\(mut cx/).flatten.uniq & fns.keys }
       reach = ->(f, seen = {}) { next false if seen[f]; seen[f] = true; writes.include?(f) || (calls[f] || []).any? { reach.(_1, seen) } }
       bad = table.select { |r, f| f && @replaced[r.verb == "GET"].any? && (r.verb != "GET" || reach.(f)) }.map(&:first)
@@ -413,7 +413,7 @@ module Bor
         nope("#{@now.entry.name} changes env[#{k.inspect}], which the page was read from before", n) if FIXED.include?(k) || k.start_with?("rack.", "action_dispatch.", "action_controller.", "puma.")
         v = settle(expr(args[1]))
         nope("env[#{k.inspect}] = #{show(v.type)}", n) unless %i[str nil].include?(bare(v.type))
-        written(k)
+        env_written(k)
         # The page reads this one as text.
         emit "let _ = cx.rt.sound(#{v.code})?" if MOVED[k] && v.type == :str
         nope("env[#{k.inspect}] may become nothing, and the page reads it", n) if MOVED[k] && v.type != :str
@@ -422,7 +422,7 @@ module Bor
       when :delete
         k = env_key(args[0])
         nope("#{@now.entry.name} deletes env[#{k.inspect}], which the page was read from before", n) if FIXED.include?(k) || k.start_with?("rack.", "action_dispatch.", "action_controller.", "puma.")
-        written(k)
+        env_written(k)
         was = hold("cx.mw.env(mut cx.rt, #{env_at(k)})?", [:opt, :str])
         emit "cx.mw.env_set(#{env_at(k)}, .None)"
         was
@@ -433,7 +433,7 @@ module Bor
       end
     end
     # A key one middleware writes is one a later pass lets the others read.
-    def written(k)
+    def env_written(k)
       return if (@written ||= {}).key?(k)
       @written[k] = true
       @changed = true
@@ -1118,3 +1118,4 @@ require_relative "objects"
 require_relative "hashes"
 require_relative "ruby"
 require_relative "pages"
+require_relative "uri"

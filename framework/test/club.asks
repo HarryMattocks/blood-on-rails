@@ -72,6 +72,7 @@ for p in ["book?slug=dune","book?slug=emma","book?slug=nope","book","book?slug=D
           "loan?slug=emma","loan?slug=dune","loan?slug=dune&days=14","loan?slug=dune&days=20&note=late","loan?slug=ulysses&days=99&note=+","loan?slug=dune&days=x","loan?slug=dune&days=-3","loan?days=20","loan?slug=zzz&days=2",
           "shelves","long","hours","nothing","words?text=the+cat+and+the+hat+and+the+bat","words?text=room+12+costs+7","words?text=write+to+ann@club+today","words?text=","words","words?text=a%40b+c%40d+3+33"]:
     go("library "+p,get("/library/"+p))
+for u in ["https%3A%2F%2FClub.example%2Fa%2Fb%3Fx%3D1%23top","http%3A%2F%2Fclub.example%3A80","%2Fonly%2Fa%2Fpath%3Fq%3Da+b","not+an+address","http%3A%2F%2Fa.b%2F%3F%25zz","x-club%3Aopaque","","%2F%2Fhost.only%3A8080%2Fp"]: go("library site "+u,get("/library/site?url="+u))
 go("library colours",get("/library/colours")); go("library desk",get("/library/desk")); go("library, signed in",lambda c:c.ask("GET","/library/loan?slug=ulysses&days=30")); go("library HEAD",lambda c:c.ask("HEAD","/library/list"))
 for w in ["joined","not","among","among?ids=1,3,99","among?ids=x","between","between?since=1","within","or","sums","there","there?id=2","there?id=zz","plucked","ends","through","written","written?q=a","written?q=%25","away","bare","json","nothing"]: go("report "+w,get("/reports/"+w))
 go("touch",lambda c:c.ask("POST","/reports/2",{})); go("touched",get("/reports/sums"))
