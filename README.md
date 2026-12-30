@@ -7,7 +7,7 @@ It is early and experimental.
 | | Compiled | The rest |
 |---|---|---|
 | **What** | A route, its callbacks, queries and templates, turned into machine code at build time | Your Rails app as it is, with its gems |
-| **Speed** | 19 to 31 times Rails with YJIT on our test site | The same as Rails with YJIT |
+| **Speed** | 15 to 21 times Rails with YJIT on our test site | The same as Rails with YJIT |
 | **Runs on** | Blood | Ruby, or our own [Ruby engine](#no-ruby-at-all) written in Blood |
 
 One server holds both. `bor check` says which routes are compiled, and why the others are not. Nothing has to be rewritten to start, and each route that compiles is a step away from Ruby.
@@ -31,20 +31,27 @@ bor server           # needs what the app needs in production: SECRET_KEY_BASE, 
 
 ## What compiles today
 
-- **Routes and controllers:** resources, nested resources, callbacks with `only`, `except`, `if` and `unless`, concerns, strong parameters, `redirect_to`, `render`, `respond_to`, `rescue`, `rescue_from` on pages that only read, flash, session text, plain and signed cookies, Turbo Frames
-- **Models** on SQLite and PostgreSQL: `find`, `where`, `order`, `limit`, `count`, scopes, class methods, enums, `belongs_to`, `has_many`, `includes`, `normalizes`, `before_save` and `after_save`, `dependent: :destroy`, the presence, length, inclusion and uniqueness validations
-- **Views:** ERB, partials, collections, layouts, `content_for`, `form_with`, link, button, tag, asset and text helpers, your own helpers, Jbuilder
-- **Around the pages:** the app's own middleware, `config.hosts`, the content security policy with its nonce, the permissions policy. Settings, secrets and constants made from `ENV` are asked for when the server starts, not fixed at the build
-- **Ruby:** methods with default and keyword arguments, blocks on lists, strings, whole numbers, floats, times and dates, ranges, constants
+- **Routes and controllers:** resources, callbacks, concerns, strong parameters, `redirect_to`, `render`, `respond_to`, `rescue_from`, flash, sessions, signed cookies, `rate_limit`, `allow_browser`, password sign-in and reset, webhooks that check a signature
+- **Models** on SQLite and PostgreSQL: conditions, joins, `through`, `group` and `having`, `pluck`, scopes, enums, JSON columns and lists; saving with validations, callbacks, transactions and `dependent:`
+- **Views:** ERB, partials, layouts, forms and their fields, tag, link and asset helpers, your own helpers, Jbuilder, Turbo Frames and Streams
+- **Caching:** `Rails.cache` on Solid Cache or in memory, shared with Rails entry by entry
+- **Times and texts:** every time zone, translations in the app's default language
+- **Around the pages:** the app's own middleware, `config.hosts`, the content security and permissions policies. Settings and secrets are asked for when the server starts, not fixed at the build
+- **Ruby:** your own classes, `Data` and `Struct`, blocks, hashes, sets, patterns, errors
 
 You write no types. The compiler finds them from `db/schema.rb` and from how methods are called, and the source stays valid Rails.
 
+When one branch of a page cannot be compiled, the page still is: only the requests that come to that branch go to Ruby.
+
 ## What Ruby serves
 
-- Signing in with a password, `rate_limit`, mailers, jobs, uploads, Turbo Streams, caching, translations, time zones other than UTC, polymorphic and `through` associations, decimal and JSON columns, most of Ruby's less common methods
-- A request that one of the app's own middleware answers itself (a guard's 403, a redirect in the place of a 404), and any host `config.hosts` does not plainly allow. The middleware, the host rules and the security policies are compiled around the pages, so a compiled page never goes round them.
+- Starting jobs, mail, uploads, WebSockets, broadcasts
+- Pages in a language other than the app's default
+- Encrypted attributes, counter caches, `insert_all`, tables shared by several classes
+- Every page of an app with a middleware the compiler cannot follow. `bor check` names it
+- Any request a compiled page is not sure about
 
-The [roadmap](docs/ROADMAP.md) has the order in which this changes.
+The [roadmap](docs/ROADMAP.md) has what comes next.
 
 ## Speed
 
@@ -52,30 +59,30 @@ The [roadmap](docs/ROADMAP.md) has the order in which this changes.
 
 | Page | Blood | Rails | |
 |---|---|---|---|
-| List of 10 articles | 6,021 | 305 | 20× |
-| Second page | 5,863 | 302 | 19× |
-| Article with comments | 9,092 | 295 | 31× |
-| Sign-in form | 13,383 | 531 | 25× |
+| List of 10 articles | 4,425 | 291 | 15× |
+| Second page | 4,289 | 282 | 15× |
+| Article with comments | 5,982 | 285 | 21× |
+| Sign-in form | 8,314 | 484 | 17× |
 
-With PostgreSQL, the compiled program on its own is 14 times faster on the list and 18 times on the article: more of the time is the database's.
+Until 30 December this table said 19 to 31 times. The site now has a dozen middleware of its own and a policy with a nonce, as real apps do, and each page does more.
 
-**Nothing compiled.** Two large private Rails apps, six pages each, none of them compiled yet. Speed compared with Rails with YJIT:
+**Nothing compiled.** Two large private Rails apps, six pages each, none of them compiled yet. The middle page, next to Rails with YJIT:
 
-| App | `bor server` | `bor server --engine` |
-|---|---|---|
-| 55,000 lines | 0.99× | 0.56× |
-| 158,000 lines | 0.98× | 0.66× |
+| App | `bor server` |
+|---|---|
+| 94,000 lines | 0.98× |
+| 161,000 lines | 1.00× |
 
-Ryzen 5 5500U, `oha`, medians of five rounds taken in turns: 8 connections and one-second rounds for the first table, 4 connections and two-second rounds for the second. The club site is `framework/test/apps/club`.
+Ryzen 5 5500U, one process each, medians of five rounds taken in turns: `oha` as a current Chrome, 8 connections and one-second rounds for the first table, 4 connections and two-second rounds for the second. Other work ran on the machine during the second. The club site is `framework/test/apps/club`.
 
 ## No Ruby at all
 
-`engine/` is a Ruby 3.3 engine of our own, written in Blood. It runs whole Rails apps, C extensions included, and passes all 31,443 examples of [ruby/spec](https://github.com/ruby/spec). `bor server --engine` puts it in Ruby's place. It is as fast as Ruby without YJIT, or a little slower, and Ruby with YJIT is 1.5 to 1.8 times faster, so it is a choice and not the default.
+`engine/` is a Ruby 3.3 engine of our own, written in Blood. It runs whole Rails apps, C extensions included, and passes all 31,443 examples of [ruby/spec](https://github.com/ruby/spec). `bor server --engine` puts it in Ruby's place. On two large apps it ran at 0.56 and 0.66 times the speed of Ruby with YJIT, so it is a choice and not the default.
 
 ## Before you use it for real
 
 - Blood is a pre-alpha language. Keep backups, and do not start with data you cannot lose. Sessions, tokens and signatures are made by OpenSSL, not by Blood's own code, which has not been audited.
-- An error in compiled code that has written nothing is not shown: Rails gets the request, answers it, and logs whatever is wrong.
+- An error in compiled code is not shown: what it wrote is taken back, and Rails gets the request, answers it, and logs whatever is wrong.
 - If `bor check` compiles little of your app, you gain little. You lose nothing either.
 - Compiled pages do not appear in the Rails log and send no `ActiveSupport` notifications.
 - Whole numbers in compiled code are 64 bits wide. A result that does not fit is an error, never a wrong number.

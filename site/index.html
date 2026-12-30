@@ -96,23 +96,23 @@ cx.rt.lit(<span class="s">"&lt;/div&gt;\n\n&lt;a href=\"/posts/new\"&gt;New post
   </section>
 
   <section class="wrap" id="fast" aria-labelledby="h-fast">
-    <div><h2 id="h-fast">19 to 31 times faster, compiled</h2><p>Requests per second for a small site with logins, one process each. Rails has YJIT on.</p></div>
+    <div><h2 id="h-fast">15 to 21 times faster, compiled</h2><p>Requests per second for a small site with logins, one process each. Rails has YJIT on.</p></div>
     <div>
       <table class="bench">
         <thead><tr><th scope="col">page</th><th class="bar"></th><th scope="col"></th><th scope="col">Blood</th><th scope="col">Rails</th></tr></thead>
         <tbody>
-          <tr><th scope="row">article list</th><td class="bar"><span style="width:45%"></span><span class="r" style="width:2.3%"></span></td><td class="x">20× faster</td><td>6,021</td><td>305</td></tr>
-          <tr><th scope="row">article</th><td class="bar"><span style="width:67.9%"></span><span class="r" style="width:2.2%"></span></td><td class="x">31× faster</td><td>9,092</td><td>295</td></tr>
-          <tr><th scope="row">sign-in form</th><td class="bar"><span style="width:100%"></span><span class="r" style="width:4%"></span></td><td class="x">25× faster</td><td>13,383</td><td>531</td></tr>
+          <tr><th scope="row">article list</th><td class="bar"><span style="width:53.2%"></span><span class="r" style="width:3.5%"></span></td><td class="x">15× faster</td><td>4,425</td><td>291</td></tr>
+          <tr><th scope="row">article</th><td class="bar"><span style="width:72.0%"></span><span class="r" style="width:3.4%"></span></td><td class="x">21× faster</td><td>5,982</td><td>285</td></tr>
+          <tr><th scope="row">sign-in form</th><td class="bar"><span style="width:100.0%"></span><span class="r" style="width:5.8%"></span></td><td class="x">17× faster</td><td>8,314</td><td>484</td></tr>
         </tbody>
       </table>
       <h3 class="sub">Nothing lost when nothing compiles</h3>
       <p class="after">Two large private apps, with no page compiled yet. Speed next to Rails with YJIT:</p>
       <table class="bench two">
-        <thead><tr><th scope="col">app</th><th scope="col">bor server</th><th scope="col">with no Ruby</th></tr></thead>
+        <thead><tr><th scope="col">app</th><th scope="col">bor server</th></tr></thead>
         <tbody>
-          <tr><th scope="row">55,000 lines</th><td>0.99×</td><td>0.56×</td></tr>
-          <tr><th scope="row">158,000 lines</th><td>0.98×</td><td>0.66×</td></tr>
+          <tr><th scope="row">94,000 lines</th><td>0.98×</td></tr>
+          <tr><th scope="row">161,000 lines</th><td>1.00×</td></tr>
         </tbody>
       </table>
       <p class="note">Ryzen 5 5500U, medians of five rounds. The site uses SQLite and 8 connections; the apps use PostgreSQL and 4, six pages each. Time spent waiting on a database doesn’t shrink.</p>
@@ -136,10 +136,10 @@ cx.rt.lit(<span class="s">"&lt;/div&gt;\n\n&lt;a href=\"/posts/new\"&gt;New post
         <li><b>Ask.</b> The build starts your app once and asks Rails for its finished routes, callbacks and validations.</li>
         <li><b>Infer.</b> The database schema and your method calls give every type.</li>
         <li><b>Compile.</b> Each route becomes machine code. Its memory lasts one request.</li>
-        <li><b>Hand over.</b> A route it can’t match exactly goes to your Rails app, with its gems and jobs.</li>
+        <li><b>Hand over.</b> A route it can’t match exactly goes to your Rails app, with its gems and jobs. What it wrote is taken back first.</li>
         <li><b>Prove.</b> The same requests go to Rails and to Blood, and every answer is compared.</li>
       </ol>
-      <figure class="out"><figcaption>compare.py club.asks: pages, forms, bad input, signed in and out</figcaption><pre><mark>156 the same, 0 different</mark></pre></figure>
+      <figure class="out"><figcaption>compare.py club.asks: pages, forms, bad input, signed in and out</figcaption><pre><mark>1334 the same, 0 different</mark></pre></figure>
     </div>
   </section>
 
@@ -147,16 +147,16 @@ cx.rt.lit(<span class="s">"&lt;/div&gt;\n\n&lt;a href=\"/posts/new\"&gt;New post
     <div><h2 id="h-today">What compiles today</h2><p>Ordinary Rails code. bor check tells you before you commit.</p></div>
     <div>
       <div class="cols">
-        <div><h3>Compiled</h3><ul><li>Resource routes, callbacks, concerns</li><li>ERB, partials, form_with, Jbuilder</li><li>Queries, scopes, enums, associations</li><li>Create, update, destroy, validations</li><li>Signed-in pages, cookies, Turbo Frames</li><li>SQLite and PostgreSQL</li></ul></div>
-        <div><h3>Served by Ruby</h3><ul><li>Password sign-in, rate limits</li><li>Jobs, mail, uploads, WebSockets</li><li>Turbo Streams</li><li>Caching, translations, time zones</li><li>rescue_from, when an action writes</li><li>Every page of an app with its own middleware</li></ul></div>
+        <div><h3>Compiled</h3><ul><li>Routes, callbacks, concerns, rate limits</li><li>Views, forms, Turbo Frames and Streams</li><li>Queries, validations, saving</li><li>Password sign-in, sessions</li><li>Caching, time zones</li><li>Your own middleware</li></ul></div>
+        <div><h3>Served by Ruby</h3><ul><li>Starting jobs, mail</li><li>Uploads, WebSockets</li><li>Languages other than the default</li><li>Encrypted attributes</li></ul></div>
       </div>
-      <p class="note">Most large apps have middleware of their own, so today Ruby serves all of their pages. Sessions and tokens are made by OpenSSL. Blood itself is pre-alpha, so don’t trust it with data you can’t lose.</p>
+      <p class="note">One branch that can’t compile sends only its own requests to Ruby. In large apps, most pages still have one. Sessions and tokens are made by OpenSSL. Blood itself is pre-alpha, so don’t trust it with data you can’t lose.</p>
     </div>
   </section>
 
   <section class="wrap" id="engine" aria-labelledby="h-engine">
     <div><h2 id="h-engine">Or no Ruby at all</h2></div>
-    <p style="max-width:46rem">bor server --engine swaps Ruby for our own engine, written in Blood. It runs whole Rails apps with their C extensions and passes all 31,443 examples of ruby/spec for Ruby 3.3. It’s slower than YJIT, so it’s a choice, not the default.</p>
+    <p style="max-width:46rem">bor server --engine swaps Ruby for our own engine, written in Blood. It runs whole Rails apps with their C extensions and passes all 31,443 examples of ruby/spec for Ruby 3.3. It runs at about 0.6× the speed of YJIT, so it’s a choice, not the default.</p>
   </section>
 
   <section class="wrap" id="agents" aria-labelledby="h-agents">

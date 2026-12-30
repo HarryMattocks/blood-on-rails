@@ -12,22 +12,21 @@ Two measures, kept apart:
 | | State |
 |---|---|
 | Rails 8 apps, SQLite and PostgreSQL, C gems, jobs, WebSockets | Works |
-| Two large private apps (55,000 and 158,000 lines of Ruby) | Work: 9,377 tests of their own and every page we compared give the same results as on CRuby |
+| Two large private apps (94,000 and 161,000 lines of Ruby) | Work: every page we compared, signed out, as a member and as an admin, and the forms on them, give the same as Rails |
 | Ruby 3.4 and 4.0 | Not tested with the compiler. The Blood engine is Ruby 3.3 |
 | arm64, macOS | Not tested |
 
-## Compiled, in this order
+## Compiled
 
-1. Done: an app's own middleware, `config.hosts`, content security and permissions policies are compiled around the pages, and what may differ on the server is asked at the start ([how](HOW_IT_WORKS.md#around-the-pages)). Open there: patterns on text that is not ASCII, a nonce made from the session, nonces put into asset tags, Sentry while it is switched on
-2. Helper methods and constants that pages take from gems and from their helpers
-3. `rescue => error`, `ensure`, and `rescue_from` on actions that write
-4. Optional parts, patterns and fixed values in routes; engines
-5. `rate_limit`, `Rails.cache` and fragment caches
-6. Translations and time zones
-7. Polymorphic and `through` associations, joins, decimal, date and JSON columns
-8. Turbo Streams
-9. Password sign-in, encrypted cookies, starting mail and jobs
-10. Values of more than one type, so that code whose types cannot be found is slower, not refused
+Done: an app's own middleware and policies, helpers and constants, branches handed over one by one, `rescue_from`, optional route parts, `rate_limit`, `Rails.cache`, translations in the default language, time zones, joins and `through`, JSON and date columns, Turbo Streams, password sign-in.
+
+Next:
+
+1. The main pages of large apps, whole. Most of their pages still have a branch that goes to Ruby
+2. Starting jobs and mail
+3. Hashes with a default, polymorphic readers, encrypted attributes
+4. Pages in the app's other languages
+5. Uploads, WebSockets and broadcasts
 
 ## Limits we do not expect to remove
 

@@ -120,9 +120,9 @@ We also compiled ordinary Ruby ahead of time inside the engine. Small loops beca
 
 ## Proof
 
-`framework/test/compare.py` sends the same requests to Rails and to the compiled app, each with its own copy of the database, and compares status, headers and body: pages, forms, wrong tokens, bad input, signed in and signed out. Times, tokens and ids are the only differences allowed. The club site gives 1,229 answers of 1,229 on SQLite, with middleware of its own in the stack, a policy with a nonce, `config.hosts` and constants made from `ENV`; every row its forms wrote is compared too.
+`framework/test/compare.py` sends the same requests to Rails and to the compiled app, each with its own copy of the database, and compares status, headers and body: pages, forms, wrong tokens, bad input, signed in and signed out. Times, tokens and ids are the only differences allowed. The club site gives 1,334 answers of 1,334 on SQLite and 1,369 of 1,369 on PostgreSQL, with middleware of its own in the stack, a policy with a nonce, `config.hosts` and constants made from `ENV`.
 
-Large apps are checked in sealed copies, with no network, on two databases made alike: every page a crawler finds from the first one, signed out, as a member and as an admin, and the forms on them.
+Large apps are checked in sealed copies, with no network, on two databases made alike: every page a crawler finds from the first one, signed out, as a member and as an admin, and the forms on them. The last such run: 3,600 pages in all and 287 forms sent. One list whose order the app leaves open came in another order; nothing else differed but clocks and random tokens, in the pages or in the 161 tables afterwards. Such a run first proves that it is signed in: once it was not, and a member and an admin got the same pages.
 
 `framework/test/lab.sh` runs plain Ruby methods compiled and on CRuby and compares what they give: four written files (311 cases) and cases made by chance by `lab_gen.rb`, 400 to a seed. The generated cases found some fifteen faults, four of them wrong answers and three a bad index that stopped the program; five seeds after the last fix give 2,000 of 2,000.
 
