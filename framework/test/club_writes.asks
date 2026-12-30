@@ -117,6 +117,7 @@ def wide(name,what="wide",**f):
     go("ledger wide "+name,lambda c:c.ask("POST","/ledger/do/"+what,f)); go("ledger wides after "+name,lambda c:c.ask("POST","/ledger/do/wides",{}))
 wide("made"); wide("made with both",low="l",high="h"); wide("a low column",id="1",low="L1"); wide("a high column",id="1",high="H1"); wide("both",id="2",low="L2",high="H2"); wide("neither",id="2"); wide("the same again",id="2",low="L2",high="H2")
 wide("only the low one written","wide_only",id="1",low="L3"); wide("only the high one written","wide_only",id="2",high="H3"); wide("nothing written","wide_only",id="1")
+did("gid","gid",id="2"); did("gid, another","gid",id="4")
 # Lists, which only PostgreSQL keeps as lists.
 if "pg" in sys.argv[3]:
     def pin(name,f):

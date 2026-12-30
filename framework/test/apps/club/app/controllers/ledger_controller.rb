@@ -280,6 +280,10 @@ class LedgerController < ApplicationController
         out << w.save.to_s
       when "wides"
         out << Wide.order(:id).map { |w| "#{w.id} #{w.name} #{w.a02.inspect} #{w.a03.inspect} #{w.a68.inspect} #{w.a69.inspect} #{w.a70.inspect} #{w.updated_at >= w.created_at}" }.join("|")
+      when "gid" # the global id of a record, and its parts
+        e = Entry.find(params[:id])
+        g = e.to_gid
+        out << g.to_s << e.to_global_id.to_param << "#{g}" << g.model_id << g.model_name << g.app
       when "coloured" # the SQL's own question mark: which pins have a colour
         out << Pin.where("extra ? 'colour'").count.to_s << Pin.where("extra ?| array['flat', 'none']").where(name: params[:pin].to_s).count.to_s
       when "parsed"
