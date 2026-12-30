@@ -22,15 +22,17 @@ Linux x86-64, Rails 8, Ruby 3.3, clang, Blood 0.0.25 (https://blood-lang.org). S
 5. The same requests are sent to Rails and to Blood, and every answer is compared.
 
 ## Compiled today
-Resource routes, callbacks, concerns, strong parameters, ERB, partials, form_with, Jbuilder, queries, scopes, enums, associations, create/update/destroy, common validations, signed-in pages, cookies, Turbo Frames, rescue, CSRF, flash, SQLite and PostgreSQL.
+Routes, callbacks, concerns, strong parameters, rate_limit, allow_browser, password sign-in and reset, sessions, signed cookies, CSRF, flash, rescue_from, ERB, partials, forms and their fields, Jbuilder, Turbo Frames and Streams, queries with joins, group and JSON columns, validations, callbacks and transactions, Rails.cache on Solid Cache or in memory, every time zone, translations in the default language, the app's own middleware, config.hosts and content security policies. SQLite and PostgreSQL.
+
+A branch that cannot be compiled sends only its own requests to Rails; what the request wrote is taken back first.
 
 ## Served by Ruby today
-Password sign-in, rate limits, jobs, mail, uploads, WebSockets, Turbo Streams, caching, translations, time zones, rescue_from when an action writes, and every page of an app that has middleware of its own, config.hosts or a content security policy.
+Starting jobs, mail, uploads, WebSockets, broadcasts, pages in a language other than the default, encrypted attributes, and every page of an app with a middleware the compiler cannot follow (bor check names it). In large apps most pages still have a branch that goes to Ruby.
 
 ## Benchmark
 Ryzen 5 5500U, one process each.
-- Compiled, small site with logins, SQLite, Rails with YJIT behind Thruster: article list 6,021 against 305 requests a second, article 9,092 against 295, sign-in form 13,383 against 531.
-- Two large private apps with nothing compiled: 0.99 and 0.98 times the speed of Rails with YJIT with `bor server`, 0.56 and 0.66 with `--engine`.
+- Compiled, small site with logins and a dozen middleware, SQLite, Rails with YJIT behind Thruster: article list 4,425 against 291 requests a second, article 5,982 against 285, sign-in form 8,314 against 484.
+- Two large private apps (94,000 and 161,000 lines) with nothing compiled: 0.98 and 1.00 times the speed of Rails with YJIT with `bor server`. The Ruby engine (`--engine`) ran at 0.56 and 0.66 on earlier versions of them.
 
 ## Limits
 Blood is pre-alpha. Sessions, tokens and signatures are made by OpenSSL. Tested with Ruby 3.3 and Rails 8.1 only. Not tested on arm64 or macOS.
