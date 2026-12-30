@@ -103,7 +103,7 @@ for h in ["with?who=Ann+%26+Bo","with?who=","bare","part?who=%3Ci%3E","partial_s
 go("choice, none",get("/drawn/choice"))
 for c in ["figures=1&media=0","media=1","figures%3D1","media=1&figures=1&&","figures","=1&figures=%31"]: go("choice "+c,lambda x,c=c:(x.jar.__setitem__("club_choice",_U.quote(c)),x.ask("GET","/drawn/choice"),x.jar.pop("club_choice"))[1])
 go("choice, strict",lambda x:(x.jar.__setitem__("club_choice","figures%3D1"),x.ask("GET","/drawn/choice?strict=1"),x.jar.pop("club_choice"))[1])
-for w in ["sided?side="+x for x in ["a","b","c","dd",""]]+["filled","filled?n=0","filled?n=5","walked","walked?by=1","walked?by=3&last=1","walked?by=7&last=1"]: go(w,get("/drawn/"+w))
+for w in ["sided?side="+x for x in ["a","b","c","dd",""]]+["remarks","filled","filled?n=0","filled?n=5","walked","walked?by=1","walked?by=3&last=1","walked?by=7&last=1"]: go(w,get("/drawn/"+w))
 for f in ["text","lambda","none","both","own","else"]:
     for at in [0,1,2,99]: go("card %s %d"%(f,at),get("/drawn/card?from=%s&at=%d"%(f,at)))
 for k in range(40):

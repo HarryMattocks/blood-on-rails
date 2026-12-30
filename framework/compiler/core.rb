@@ -632,6 +632,8 @@ module Bor
         t = @types[[:ret, key]]
         t = :nil if t.nil? || t == :never
         head = "fn #{name}(#{["mut cx: Cx", *args.map { |k, ty| "#{k == :self ? "me" : "v_#{k}"}: #{blood(ty)}" }].join(", ")}) -> #{blood(t)} needs { #{NEEDS} } fails { rt.Raise } {"
+        # One learned to be of a wider kind, also where the line that taught it was given up again.
+        args.each { |k, ty| t = @types[[:var, key, k]]; @fn.hoisted[k] ||= t if k != :self && t && t != ty }
         lets = @fn.hoisted.map { |k, ty| "let v_#{k}: #{blood(ty)} = #{zero(ty)}" }
         copies = [] # a parameter that is assigned to again needs a name of its own
         (@fn.hoisted.keys & args.keys).each { |k| lets.reject! { _1.start_with?("let v_#{k}:") }; copies << "let v_#{k}: #{blood(@types[[:var, key, k]] || args[k])} = #{(t = @types[[:var, key, k]]) && t != args[k] ? coerce(V.new("v_#{k}", args[k]), t).code : "v_#{k}"}" }

@@ -153,6 +153,15 @@ module Bor
       end
     end
 
+    FILE = 1024 * 1024
+    def in_files(s)
+      files = [+""]
+      s.split(/^(?=(?:pub )?fn )/).each do |f|
+        files << +"/// Written by the compiler. Change the app, not this file.\nnamespace app\n\n" if files.last.bytesize + f.bytesize > FILE && files.last.bytesize > 200
+        files.last << f
+      end
+      files
+    end
     def write(dir)
       FileUtils.mkdir_p(dir)
       FileUtils.cp(Dir["#{ROOT}/runtime/*.{blood,c}"], dir)
@@ -162,7 +171,9 @@ module Bor
       File.write("#{dir}/package.blood", format(File.read("#{ROOT}/runtime/package.blood.in"), db: @app.adapter == :pg ? "pq" : "sqlite3", url: "https://github.com/HarryMattocks/blood-engine", rev: ENV.fetch("BOR_REV") { File.read("#{ROOT}/../ENGINE").strip }))
       Secure.sources(dir) if defined?(Secure)
       @app.asks_at = File.expand_path("#{dir}/facts.json")
-      File.write("#{dir}/app.blood", source)
+      # The program is one namespace in as many files as it takes: Blood reads none longer than 16 MiB.
+      FileUtils.rm_f(Dir["#{dir}/app*.blood"])
+      in_files(source).each_with_index { |s, i| File.write("#{dir}/app#{"_#{i + 1}" if i.positive?}.blood", s) }
       # What the program asks the app when it starts: questions only, never an answer.
       File.write("#{dir}/facts.json", @app.facts.to_json)
     end

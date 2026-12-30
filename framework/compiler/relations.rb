@@ -712,12 +712,18 @@ module Bor
         call_def(Def.new(Compiler::LambdaDef.new(r.name, node), file, @app.model(r.klass.name)), q, [], n, kind: :relation, mod: @app.model(r.klass.name))
       end
     end
+    # A key is mostly a number; one may be a text (primary_key: :code).
+    def key_bind(me, name)
+      k = cols(me.type[1]).find { _1.name == name.to_s } or nope("the key #{name} of #{me.type[1]}")
+      kind = %i[int str].include?(k.type) ? k.type : nope("a key of the kind #{k.type}")
+      "rt.#{kind}_bind(#{rec(me)}.c_#{name})"
+    end
     def association(me, r, n)
       c = me.type[1]
       if r.macro == :belongs_to
         return nil if !r.polymorphic? && r.scope.nil? && key_of_other(r) == "id"
         return owner_of_many(me, r, n) if r.polymorphic?
-        q = hold("cx.rt.rel_where(#{rel_new(r.klass.name).code}, #{text("#{cq(r.klass.name, key_of_other(r))} = ?")}, [rt.int_bind(#{rec(me)}.c_#{r.foreign_key})])", [:rel, r.klass.name])
+        q = hold("cx.rt.rel_where(#{rel_new(r.klass.name).code}, #{text("#{cq(r.klass.name, key_of_other(r))} = ?")}, [#{key_bind(me, r.foreign_key)}])", [:rel, r.klass.name])
         if r.scope
           q = ruled(q, r, n)
         end
@@ -735,10 +741,10 @@ module Bor
         on = s.macro == :belongs_to ? "#{cq(mid, s.foreign_key)} = #{cq(to, key_of_other(s))}" : "#{cq(mid, key_of_own(s))} = #{cq(to, s.foreign_key)}"
         q = hold("cx.rt.rel_joins(#{q.code}, #{text(" INNER JOIN #{tq(mid)} ON #{on}")})", q.type)
         key = t.macro == :belongs_to ? [cq(mid, "id"), t.foreign_key] : [cq(mid, t.foreign_key), key_of_own(t)]
-        q = hold("cx.rt.rel_where(#{q.code}, #{text("#{key[0]} = ?")}, [rt.int_bind(#{rec(me)}.c_#{key[1]})])", q.type)
+        q = hold("cx.rt.rel_where(#{q.code}, #{text("#{key[0]} = ?")}, [#{key_bind(me, key[1])}])", q.type)
       else
         own = "#{rec(me)}.c_#{key_of_own(r)}"
-        q = hold("cx.rt.rel_where(#{q.code}, #{text("#{cq(to, r.foreign_key)} = ?")}, [rt.int_bind(#{own})])", q.type)
+        q = hold("cx.rt.rel_where(#{q.code}, #{text("#{cq(to, r.foreign_key)} = ?")}, [#{key_bind(me, key_of_own(r))}])", q.type)
         q = hold("cx.rt.rel_where(#{q.code}, #{text("#{cq(to, r.type)} = ?")}, [rt.Bind.Text(#{text(r.active_record.polymorphic_name)})])", q.type) if r.type
         (@fk ||= {})[q.code] = [r.foreign_key.to_s, own] unless r.type || r.scope
       end
