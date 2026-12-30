@@ -125,6 +125,7 @@ did("owners","owners",id="3",tally="1",other="4"); did("owners, others","owners"
 def put(name,f):
     go("ledger put "+name,lambda c:c.ask("POST","/ledger/do/put",f)); go("ledger rows after put "+name,get("/ledger"))
 put("a number",{"n":"7","entry[title]":"Among"}); put("a kind by its number",{"n":"8","kind":"1","entry[title]":"Kinds","entry[ratio]":"0.5"}); put("nothing sent",{"n":"0"}); put("a title that is too short",{"n":"9","entry[title]":""})
+did("named","named",id="3"); did("named, the short one","named",id="4",short="1",text="one"); did("named, two words","named",id="4",text="one two",kept="a b c"); did("named, five words","named",id="3",text="one two three four five",kept="x")
 # Signed global ids and signed messages. A token that ends at some time differs from side to side: each side reads
 # the other's.
 did("sgid","sgid",id="3",sgid="nonsense"); did("sgid, another","sgid",id="4"); did("sgid of a record that is gone","sgid_gone",id="1")

@@ -413,14 +413,26 @@ module Bor
       v = held(real(v)) unless v.parts
       # first, *rest = a list made when the program runs: the first ones by their places, the rest as a new list.
       if n.rest && !v.parts && arr?(v.type) && v.type[1] != :nil
-        nope("names after a rest, for a list of unknown length", n) if n.rights.any?
         firsts = n.lefts.each_index.map { |i| index_of(v, from_ruby(i)) }
         t = v.type[1]
         tail = hold("#{arrays(t)}_new([])", v.type)
         i = tmp
-        emit "for #{i} in #{n.lefts.size}u64..std.num.max(#{len(v)}, #{n.lefts.size}u64) { let x = #{at(v, i)}\n#{slot(arrays(t), tail)}.push(x) }"
+        np, nq = n.lefts.size, n.rights.size
+        # The names after the rest take the last things; where there are too few for them all, they are given what
+        # is there in its order and the rest is empty.
+        to = len(v)
+        lasts = []
+        if nq.positive?
+          size, from = tmp, tmp
+          emit "let #{size}: u64 = #{len(v)}"
+          emit "let #{from}: u64 = if #{size} >= #{np + nq}u64 { #{size} - #{nq}u64 } else { #{np}u64 }"
+          lasts = n.rights.each_index.map { |j| index_of(v, V.new("(#{from} + #{j}u64).to_i64()", :int)) }
+          to = from
+        end
+        emit "for #{i} in #{np}u64..std.num.max(#{to}, #{np}u64) { let x = #{at(v, i)}\n#{slot(arrays(t), tail)}.push(x) }"
         n.lefts.each_with_index { |l, k| assign_to(l, firsts[k], n) }
         assign_to(n.rest.expression, tail, n) if n.rest.is_a?(Prism::SplatNode) && n.rest.expression
+        n.rights.each_with_index { |r, k| assign_to(r, lasts[k], n) }
         return v
       end
       vs = spread(v, n.lefts.size + n.rights.size, !n.rest.nil?)

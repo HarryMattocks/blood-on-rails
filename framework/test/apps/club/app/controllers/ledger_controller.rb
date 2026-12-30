@@ -297,6 +297,7 @@ class LedgerController < ApplicationController
       when "message" then out = message_told
       when "owners" then out = owners_told
       when "put" then out = put_told
+      when "named" then out = named_told
       when "parsed"
         begin
           data = JSON.parse(params[:json].to_s)
@@ -426,4 +427,23 @@ class LedgerController < ApplicationController
       out << Entry.new(given).amount.inspect << given.key?(:amount).to_s << given[:title].inspect << given.merge(amount: 4)[:amount].to_s << (given.merge(amount: 4)[:amount] == 4).to_s
       out
     end
+
+    # a column read by its name, and what nil answers when it is asked for a hash or a list
+    def named_told
+      out = []
+      e = Entry.find(params[:id])
+      out << e[:title].to_s << e["slug"].to_s << e.read_attribute(:code).to_s << e[:amount].inspect << e.shown(params[:short] == "1").to_s << e.shown(false).to_s
+      *early, last = e.title.to_s.split
+      first, *middle, before, final = params[:text].to_s.split
+      out << early.join("+") << last.to_s << first.to_s << middle.join("+") << before.to_s << final.to_s
+      out << Current.length_of("abc").to_s << Current.length_of(e.title.to_s).to_s << Current.length_of("abc").to_s << Current.lengths.size.to_s
+      out << kept_words.size.to_s
+      out << marks(class: "x").keys.join("+") << marks(data: { a: "b" }, class: "y").map { |k, v| "#{k}=#{v}" }.join("+") << nil.to_a.size.to_s << nil.to_h.size.to_s
+      out
+    end
+    def kept_words
+      return [] unless params[:kept]
+      Rails.cache.fetch("kept-words-#{params[:id]}") { params[:kept].to_s.split }
+    end
+    def marks(**options) = { **options[:data].to_h, club: "1" }
 end

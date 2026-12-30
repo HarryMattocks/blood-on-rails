@@ -16,7 +16,7 @@ The front and the compiled routes are one Blood program. It shares the database,
 |---|---|---|
 | Ask | `app.rb` | Starts the app once and asks Rails for its finished routes, callbacks, validations, associations, enums and constants. Concerns, macros and gems have had their say by then. Columns come from `db/schema.rb`, so a build needs no database. |
 | Compile | `core.rb` | Reads the methods with Prism and works out every type, going over the program until nothing changes. A method is compiled once for each set of argument types. Blocks are written out where they are called. |
-| Ruby | `blocks.rb`, `objects.rb`, `hashes.rb`, `defaults.rb`, `sets.rb`, `ruby.rb`, `text.rb` | The Ruby an app is written in besides Rails: its own classes, blocks, hashes, lists and sets, errors, text and patterns. |
+| Ruby | `blocks.rb`, `objects.rb`, `hashes.rb`, `defaults.rb`, `names.rb`, `sets.rb`, `ruby.rb`, `text.rb` | The Ruby an app is written in besides Rails: its own classes, blocks, hashes, lists and sets, errors, text and patterns. |
 | Cache | `cache.rb` | `Rails.cache` and `rate_limit`, kept where and as Rails keeps them. |
 | Rails | `models.rb`, `web.rb` | Queries, saving, controllers, helpers, forms and templates. The parts of a page that never change become plain text. |
 | Around | `middleware.rb`, `regex.rb` | The app's own middleware, `config.hosts` and its policies, compiled around every page. |

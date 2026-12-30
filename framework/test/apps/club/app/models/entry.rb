@@ -12,6 +12,10 @@ class Entry < ApplicationRecord
 
   enum :kind, %i[income expense transfer], default: :income
 
+  # A column by a name that is chosen when it is asked for.
+  def self.shown_column(short) = short ? :slug : :title
+  def shown(short) = self[self.class.shown_column(short)].presence
+
   before_validation :make_slug, if: -> { slug.blank? && title.present? }
   before_validation(on: :create) { self.code ||= "E#{title.to_s.size}" }
   after_validation { self.trail = "#{trail}v#{errors.count} " }
