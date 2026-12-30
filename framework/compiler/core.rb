@@ -130,7 +130,10 @@ module Bor
       @fn.lines << "cx.rt.lit(#{q(s)})"
     end
 
-    def nope(what, node = nil) = raise(Unsupported.new(what, node && "#{@fn.file}:#{node.location.start_line}"))
+    def nope(what, node = nil)
+      STDERR.puts caller.first(12) if ENV["NOPE"] && what.include?(ENV["NOPE"])
+      raise(Unsupported.new(what, node && "#{@fn.file}:#{node.location.start_line}"))
+    end
 
     # ---------- types ----------
 
@@ -180,7 +183,7 @@ module Bor
         nope("a list of different kinds of thing") if t == :mixed
         return hold("#{arrays(t)}_new([#{v.parts[1].map { coerce(settle(_1), t).code }.join(", ")}])", v.type).then { V.new(_1.code, _1.type, v.lit) }
       end
-      return v if v.type == :range
+      return v if v.type == :range || v.type == :bounds
       return V.new(text(v.parts.join), v.type, v.parts.join) if v.parts.all?(String)
       return v.parts[0] if v.parts.size == 1 && v.parts[0].type == v.type
       at = tmp

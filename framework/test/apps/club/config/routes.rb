@@ -11,6 +11,8 @@ Rails.application.routes.draw do
   resource :preferences, only: %i[show update destroy]
   get "answers/:how" => "answers#show"
   get "rules" => "rules#show"
+  get "reports/:what" => "reports#show"
+  post "reports/:id" => "reports#touch"
   get "library/colours" => "library#colours"
   get "library/desk" => "library#desk"
   get "library/:what" => "library#show"

@@ -207,9 +207,12 @@ module Bor
       def initialize = @columns = []
       TYPES = { string: :str, text: :str, integer: :int, bigint: :int, boolean: :bool, float: :float, datetime: :time, decimal: :decimal, date: :date, uuid: :str }
       # A type that is not known only matters when its column is used.
-      def method_missing(type, *names, null: true, default: nil, **)
-        return if %i[index check_constraint].include?(type)
-        names.each { |n| @columns << Column.new(n.to_s, TYPES[type] || type, null, default) }
+      def method_missing(type, *names, null: true, default: nil, array: false, **)
+        return if %i[index check_constraint virtual].include?(type)
+        t = TYPES[type] || type
+        # A list column holds texts or whole numbers here; one of anything else is only counted.
+        t = %i[str int].include?(t) ? [:arr, t] : :"list of #{t}" if array
+        names.each { |n| @columns << Column.new(n.to_s, t, null, default) }
       end
     end
   end

@@ -9,6 +9,7 @@ require_relative "i18n"
 require_relative "zones"
 require_relative "headers"
 require_relative "middleware"
+require_relative "relations"
 
 module Bor
   # Writes the Blood package for an app.

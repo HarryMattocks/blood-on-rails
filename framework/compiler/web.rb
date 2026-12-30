@@ -124,7 +124,7 @@ module Bor
       notices(o)
       to = settle(address(to))
       emit "cx.rt.redirect(#{need(to, :to_s).code}, #{o[:status] ? status_of(o[:status]) : 302})"
-      NIL
+      V.new("true", :bool)
     end
     def notices(o) = %i[notice alert].each { |k| emit "cx.rt.flash_set(\"#{k}\", #{settle(o[k]).code})" if o[k] }
     def do_head(_n, args)
@@ -134,7 +134,7 @@ module Bor
       # An answer without a body still says in which format it would have been.
       emit "cx.rt.ctype = cx.rt.bare_type()?"
       emit "cx.rt.performed = true"
-      NIL
+      V.new("true", :bool) # `head :x and return` goes on past the `and`
     end
     def do_render(n, args)
       return capture { write_tag_render(n, args, n.block) } if view?
@@ -159,7 +159,7 @@ module Bor
         a = plain ? expr(plain).lit : opts[:template]&.lit || opts[:action]&.lit || @fn.action
         show_template(a.to_s.include?("/") ? a.to_s : "#{folder}/#{a}", n)
       end
-      NIL
+      V.new("true", :bool)
     end
     def folder = Object.const_get(@fn.cls).controller_path
 

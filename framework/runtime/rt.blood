@@ -26,7 +26,7 @@ pub const NULL: u8 = 4
 @derive(Copy) pub enum Bind { Null, Int(i64), Real(f64), Text(S) }
 
 /// `Post.where(...).order(...)`, not run yet.
-@derive(Copy) pub struct Rel { cond: S, order: S, limit: i64, offset: i64, from: u32, count: u32, rows: Option<u32> }
+@derive(Copy) pub struct Rel { joins: S, distinct: bool, cond: S, order: S, limit: i64, offset: i64, from: u32, count: u32, rows: Option<u32> }
 
 /// One failed validation of the record `owner`.
 @derive(Copy) pub struct Failed { owner: u64, attr: S, msg: S }
@@ -589,7 +589,7 @@ pub fn float_bind(v: Option<f64>) -> Bind { match v { .Some(f) => .Real(f), .Non
 
 pub fn Rt.rel(mut r: Rt) -> u32 {
     let none = S { v: 0 }
-    r.rels.push(Rel { cond: none, order: none, limit: 0 - 1, offset: 0, from: 0, count: 0, rows: .None })
+    r.rels.push(Rel { joins: none, distinct: false, cond: none, order: none, limit: 0 - 1, offset: 0, from: 0, count: 0, rows: .None })
     (r.rels.len() - 1).to_u32()
 }
 /// A relation like `of`, with one more condition and its values.
@@ -623,7 +623,9 @@ pub fn Rt.rel_limit(mut r: Rt, of: u32, n: i64, skip: Option<i64>) -> u32 {
 pub fn Rt.rel_open(mut r: Rt, of: u32, head: S) -> u64 needs { Sqlite } fails { Raise } {
     let q = r.rels[of.to_u64()]
     let at = r.begin()
-    r.add(head)
+    if q.distinct { r.text.push_str("SELECT DISTINCT")
+        r.add(S.at(head.from() + 6, head.len() - 6)) } else { r.add(head) }
+    r.add(q.joins)
     if q.cond.len() > 0 { r.text.push_str(" WHERE ")
         r.add(q.cond) }
     if q.order.len() > 0 { r.text.push_str(" ORDER BY ")
@@ -993,5 +995,194 @@ pub fn Rt.fraction(mut r: Rt, us: i64, width: u64) -> S {
     digits(mut r.text, us, 6)
     r.text.push_str("000")
     r.text.truncate(at + width)
+    r.done(at)
+}
+
+// ---------- queries of more than one part (relations.rb) ----------
+
+fn Rt.rel_put(mut r: Rt, of: u32, q: Rel) -> u32 {
+    r.rels.push(Rel { rows: .None, ..q })
+    r.same_preloads(of)
+}
+pub fn Rt.rel_copy(mut r: Rt, of: u32) -> u32 { let q = r.rels[of.to_u64()]
+    r.rel_put(of, q) }
+pub fn Rt.rel_distinct(mut r: Rt, of: u32) -> u32 { let q = r.rels[of.to_u64()]
+    r.rel_put(of, Rel { distinct: true, ..q }) }
+pub fn Rt.rel_unordered(mut r: Rt, of: u32) -> u32 { let q = r.rels[of.to_u64()]
+    r.rel_put(of, Rel { order: S { v: 0 }, ..q }) }
+/// In the order given, unless the query has one.
+pub fn Rt.rel_ordered(mut r: Rt, of: u32, order: S) -> u32 { if r.rels[of.to_u64()].order.len() > 0 { of } else { r.rel_order(of, order) } }
+pub fn Rt.rel_joins(mut r: Rt, of: u32, sql: S) -> u32 {
+    let q = r.rels[of.to_u64()]
+    let at = r.begin()
+    r.add(q.joins)
+    // The same join twice is one, as in Rails.
+    if q.joins.len() == 0 || !r.include(q.joins, sql) { r.add(sql) }
+    let j = r.done(at)
+    r.rel_put(of, Rel { joins: j, ..q })
+}
+fn Rt.values_of(r: Rt, of: u32) -> Vec<Bind> { let q = r.rels[of.to_u64()]
+    r.binds[q.from.to_u64()..q.from.to_u64() + q.count.to_u64()].to_vec() }
+fn Rt.with_values(mut r: Rt, of: u32, cond: S, values: [Bind]) -> u32 {
+    let q = r.rels[of.to_u64()]
+    let from = r.binds.len()
+    for v in values { r.binds.push(v) }
+    r.rel_put(of, Rel { cond, from: from.to_u32(), count: values.len().to_u32(), ..q })
+}
+pub fn Rt.rel_and(mut r: Rt, of: u32, other: u32) -> u32 {
+    let o = r.rels[other.to_u64()]
+    let n = of
+    if o.joins.len() > 0 { n = r.rel_joins(n, o.joins) }
+    if o.cond.len() > 0 { let vs = r.values_of(other)
+        n = r.rel_where(n, o.cond, vs) }
+    if o.order.len() > 0 { n = r.rel_order(n, o.order) }
+    if o.distinct { n = r.rel_distinct(n) }
+    if o.limit >= 0 { n = r.rel_limit(n, o.limit, .None) }
+    n
+}
+pub fn Rt.rel_or(mut r: Rt, of: u32, other: u32) -> u32 {
+    let a = r.rels[of.to_u64()]
+    let b = r.rels[other.to_u64()]
+    if a.cond.len() == 0 || b.cond.len() == 0 { return r.with_values(of, S { v: 0 }, []) }
+    let at = r.begin()
+    r.text.push_str("((")
+    r.add(a.cond)
+    r.text.push_str(") OR (")
+    r.add(b.cond)
+    r.text.push_str("))")
+    let cond = r.done(at)
+    let vs = r.values_of(of)
+    vs.append_copy(r.values_of(other))
+    r.with_values(of, cond, vs)
+}
+/// `column IN (inner query)`
+pub fn Rt.rel_in(mut r: Rt, of: u32, column: S, head: S, inner: u32, no: bool) -> u32 {
+    let q = r.rels[inner.to_u64()]
+    let at = r.begin()
+    r.add(column)
+    r.text.push_str(if no { " NOT IN (" } else { " IN (" })
+    r.add(head)
+    r.add(q.joins)
+    if q.cond.len() > 0 { r.text.push_str(" WHERE ")
+        r.add(q.cond) }
+    if q.limit >= 0 || q.offset > 0 {
+        if q.order.len() > 0 { r.text.push_str(" ORDER BY ")
+            r.add(q.order) }
+        if q.limit >= 0 { r.text.push_str(" LIMIT ")
+            r.text.push_i64(q.limit) }
+        if q.offset > 0 { r.text.push_str(" OFFSET ")
+            r.text.push_i64(q.offset) }
+    }
+    r.text.push_str(")")
+    let cond = r.done(at)
+    let vs = r.values_of(inner)
+    r.rel_where(of, cond, vs)
+}
+/// `column IN (?, ?, ...)` for a list known only now.
+pub fn Rt.rel_among(mut r: Rt, of: u32, column: S, values: [Bind], nil: bool, no: bool) -> u32 {
+    let at = r.begin()
+    r.text.push_str(if no { "NOT (" } else { "(" })
+    if values.len() == 0 { r.text.push_str("1=0") } else {
+        r.add(column)
+        r.text.push_str(" IN (")
+        for i in 0..values.len() { r.text.push_str(if i > 0 { ", ?" } else { "?" }) }
+        r.text.push_str(")")
+    }
+    if nil { r.text.push_str(" OR ")
+        r.add(column)
+        r.text.push_str(" IS NULL") }
+    r.text.push_str(")")
+    let cond = r.done(at)
+    r.rel_where(of, cond, values)
+}
+pub fn Rt.rel_count(mut r: Rt, of: u32, column: S, given: bool, table: S) -> u64 needs { Sqlite } fails { Raise } {
+    let q = r.rels[of.to_u64()]
+    let at = r.begin()
+    if q.limit >= 0 || q.offset > 0 {
+        // Only so many are counted.
+        r.text.push_str("SELECT COUNT(*) FROM (SELECT ")
+        r.text.push_str(if q.distinct { "DISTINCT " } else { "" })
+        if q.distinct || given { r.add(column) } else { r.text.push_str("1 AS one") }
+        r.text.push_str(" FROM ")
+        r.add(table)
+        r.add(q.joins)
+        if q.cond.len() > 0 { r.text.push_str(" WHERE ")
+            r.add(q.cond) }
+        r.text.push_str(" LIMIT ? OFFSET ?) subquery_for_count")
+        let st = r.sql(r.done(at))?
+        for i in 0..q.count.to_u64() { r.bind(st, (i + 1).to_i32(), r.binds[q.from.to_u64() + i]) }
+        r.bind(st, (q.count + 1).to_i32(), if q.limit < 0 && r.pg { .Null } else { .Int(q.limit) })
+        r.bind(st, (q.count + 2).to_i32(), .Int(q.offset))
+        return st
+    }
+    r.text.push_str("SELECT COUNT(")
+    if q.distinct { r.text.push_str("DISTINCT ") }
+    if q.distinct || given { r.add(column) } else { r.text.push_str("*") }
+    r.text.push_str(") FROM ")
+    r.add(table)
+    let head = r.done(at)
+    let bare = r.rel_put(of, Rel { distinct: false, order: S { v: 0 }, ..q })
+    r.rel_open(bare, head)?
+}
+
+pub fn Rt.col_date(mut r: Rt, st: u64, i: i32) -> Option<i64> needs { Sqlite } {
+    let t = r.col_time(st, i)
+    match t { .Some(x) => .Some(floor_div(x, 86_400_000_000)), .None => .None }
+}
+pub fn Rt.cast_date(r: Rt, s: S) -> Option<i64> { match r.cast_time(s) { .Some(x) => .Some(floor_div(x, 86_400_000_000)), .None => .None } }
+pub fn Rt.date_bind(mut r: Rt, d: Option<i64>) -> Bind {
+    let .Some(v) = d else { return .Null }
+    let c = civil(v * 86_400_000_000)
+    let at = r.begin()
+    digits(mut r.text, c.y, 4)
+    r.text.push_byte('-')
+    digits(mut r.text, c.m, 2)
+    r.text.push_byte('-')
+    digits(mut r.text, c.d, 2)
+    .Text(r.done(at))
+}
+/// PostgreSQL's way of writing a list: {a,"b c",NULL}.
+pub fn Rt.pg_list(mut r: Rt, s: S, mut out: Vec<S>) {
+    let i = s.from() + 1
+    let end = s.from() + s.len() - 1
+    while i < end {
+        if r.text.byte(i) == ',' { i += 1
+            continue }
+        if r.text.byte(i) == '"' {
+            i += 1
+            let at = r.begin()
+            while i < end && r.text.byte(i) != '"' {
+                if r.text.byte(i) == '\\' { i += 1 }
+                let c = r.text.byte(i)
+                r.text.push_byte(c)
+                i += 1
+            }
+            i += 1
+            out.push(r.done(at))
+        } else {
+            let from = i
+            while i < end && r.text.byte(i) != ',' { i += 1 }
+            out.push(S.at(from, i - from))
+        }
+    }
+}
+/// A text as `inspect` writes it. Which letters past ASCII can be shown is Unicode's business: Rails is asked.
+pub fn Rt.inspect(mut r: Rt, s: S) -> S fails { Raise } {
+    for i in 0..s.len() { if r.text.byte(s.from() + i) >= 128 { fail r.elsewhere("inspect of a text past ASCII") } }
+    let at = r.begin()
+    r.text.push_byte('"')
+    for i in 0..s.len() {
+        let c = r.text.byte(s.from() + i)
+        let next = if i + 1 < s.len() { r.text.byte(s.from() + i + 1) } else { 0 }
+        let short: u8 = match c { 7 => 'a', 8 => 'b', 9 => 't', 10 => 'n', 11 => 'v', 12 => 'f', 13 => 'r', 27 => 'e', '"' => '"', '\\' => '\\', _ => 0 }
+        if short != 0 { r.text.push_byte('\\')
+            r.text.push_byte(short) }
+        else if c == '#' && (next == '{' || next == '$' || next == '@') { r.text.push_str("\\#") }
+        else if c < 32 { r.text.push_str(if c < 16 { "\\u000" } else { "\\u001" })
+            r.text.push_byte("0123456789ABCDEF".byte((c % 16).to_u64())) }
+        else if c == 127 { r.text.push_str("\\u007F") }
+        else { r.text.push_byte(c) }
+    }
+    r.text.push_byte('"')
     r.done(at)
 }

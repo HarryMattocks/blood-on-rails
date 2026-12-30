@@ -1,0 +1,610 @@
+module Bor
+  # Active Record as large apps use it. Stands in front of models.rb. The SQL need not be Rails' to the letter; what it
+  # finds, and in which order, must be.
+  module Relations
+    NIL = V.new(".None", :nil)
+
+    # ---------- columns ----------
+
+    # Kinds a compiled record holds. Another kind is left out of the query, and code that asks for it is not compiled.
+    HELD = %i[int bool str float time date]
+    def cols(c) = (@cols ||= {})[c] ||= @app.columns(c).select { |k| k.type.is_a?(Array) ? pg? : HELD.include?(k.type) }
+    def left_out(c, name) = @app.columns(c).find { _1.name == name && !cols(c).include?(_1) }
+    def col_type(c, k) = super
+    BIND_MORE = { date: "cx.rt.date_bind(%s)" }
+    def bind_as(type, code) = (Compiler::BINDS[type] || BIND_MORE[type] || nope("a #{show(type)} in a query")) % code
+
+    def write_load(c, name)
+      lists = cols(c).each_with_index.select { |k, _| k.type.is_a?(Array) }
+      get = cols(c).each_with_index.map { |k, i| "c_#{k.name}: #{k.type.is_a?(Array) ? "l#{i}" : "cx.rt.col_#{k.type}(st, #{i})"}" }
+      [sig(name, ", st: u64", "u32"), *lists.map { |k, i| "let l#{i} = #{list_col(k.type[1])}(mut cx, st, #{i})" },
+       "let r = R_#{flat(c)} { saved: true, #{get.join(", ")} }", "#{pool(c)}.push(r)", "(#{pool(c)}.len() - 1).to_u32()", "}"]
+    end
+    # A PostgreSQL array column.
+    def list_col(t)
+      f = "list_col_#{t}"
+      @fns[[:model, f]] ||= begin
+        pl = arrays(t)
+        ["fn #{f}(mut cx: Cx, st: u64, i: i32) -> Option<u32> needs { rt.Sqlite } {", "let .Some(s) = cx.rt.col_str(st, i) else { return .None }", "let parts: Vec<rt.S> = []", "cx.rt.pg_list(s, mut parts)",
+         "let a = #{pl}_new([])", "for k in 0..parts.len() { #{t == :str ? "#{pl}[a.to_u64()].push(parts[k])" : "#{pl}[a.to_u64()].push(cx.rt.cast_int(parts[k]) ?? 0)"} }", ".Some(a)", "}"]
+      end
+      f
+    end
+    def write_blank(c, name)
+      out = super
+      return out if cols(c).none? { _1.type.is_a?(Array) }
+      # A new record's empty lists.
+      sets = cols(c).select { _1.type.is_a?(Array) && _1.default == [] }.map { |k| "{ let l = #{arrays(k.type[1])}_new([])\n#{pool(c)}[me.to_u64()].c_#{k.name} = .Some(l) }" }
+      [*out[0..-3], "let me = (#{pool(c)}.len() - 1).to_u32()", *sets, "me", "}"]
+    end
+    def write_set(c, name, col)
+      k = cols(c).find { _1.name == col }
+      k.type.is_a?(Array) ? nope("setting the list #{col}") : super
+    end
+    def write_save(c, name)
+      nope("saving a #{c}, which has a list column") if cols(c).any? { _1.type.is_a?(Array) }
+      super
+    end
+
+    # Which columns two tables meet by. Active Record would ask the database, and there is none where an app is built.
+    def key_of_other(r) = (r.options[:primary_key] || "id").to_s
+    def key_of_own(r) = (r.options[:primary_key] || "id").to_s
+
+    # ---------- the words of a query ----------
+
+    def tq(c) = "\"#{@app.table(c)}\""
+    def cq(c, k) = "#{tq(c)}.\"#{k}\""
+    def rel_new(c) = hold("cx.rt.rel()", [:rel, c])
+
+    # A range with an open end, or of times and dates: for conditions, and to ask what it covers.
+    def on_range_node(n)
+      a, b = [n.left, n.right].map do |x|
+        next NIL unless x
+        v = settle(expr(x))
+        next v unless opt?(v.type)
+        # nil here would leave the range open.
+        t = tmp
+        emit "let .Some(#{t}) = #{v.code} else { fail cx.rt.elsewhere(\"a range with an end that is nil\") }"
+        V.new(t, v.type[1])
+      end
+      if a.type == :int && b.type == :int
+        b = binary(b, :-, from_ruby(1), n) if n.exclude_end?
+        return V.new(nil, :range, nil, [a, b])
+      end
+      nope("this range", n) if [a, b].any? { opt?(_1.type) || (_1.type != :nil && !%i[int float time date].include?(_1.type)) }
+      V.new(nil, :bounds, n.exclude_end? ? :without_end : nil, [a, b])
+    end
+    def bounds_call(me, n, args, _used)
+      return nil unless %i[cover? include? === member?].include?(n.name) && args.size == 1
+      x = need(expr(args[0]), n.name)
+      a, b = me.parts
+      nope("a range of #{show(a.type)} asked about #{show(x.type)}", n) if [a, b].any? { _1.type != :nil && _1.type != x.type }
+      tests = [("#{x.code} >= #{a.code}" if a.type != :nil), ("#{x.code} #{me.lit ? "<" : "<="} #{b.code}" if b.type != :nil)].compact
+      V.new(tests.empty? ? "true" : "(#{tests.join(" && ")})", :bool)
+    end
+
+    # [sql with ?, binds] for column `k` being `v`, or among a list, or in a range.
+    def test_of(c, k, v, n)
+      v = settle(v) unless %i[range bounds].include?(v.type) || v.type == :options || (v.type.is_a?(Array) && v.type[0] == :arr && v.parts)
+      if opt?(v.type) && v.type[1].is_a?(Array) && %i[arr rel].include?(v.type[1][0])
+        x = tmp
+        emit "let .Some(#{x}) = #{v.code} else { fail cx.rt.elsewhere(\"a condition on a list that is nil\") }"
+        v = V.new(x, v.type[1])
+      end
+      if v.type == :options
+        r = @app.reflection(c, k.to_s)
+        to = r ? r.klass.name : @app.model_of_table(k.to_s) || nope("a condition on #{k}", n)
+        all = v.lit.map { |k2, v2| test_of(to, k2, v2, n) }
+        return [all.map(&:first).join(" AND "), all.flat_map(&:last)]
+      end
+      if (r = @app.reflection(c, k.to_s)) && !cols(c).any? { _1.name == k.to_s }
+        nope("a condition on the association #{k}", n) unless r.macro == :belongs_to
+        v = settle(v)
+        if r.polymorphic?
+          nope("a condition on #{k} by #{show(v.type)}", n) unless v.type.is_a?(Array) && v.type[0] == :obj
+          return ["#{cq(c, r.foreign_type)} = ? AND #{cq(c, r.foreign_key)} = ?", ["rt.Bind.Text(#{text(@app.model(v.type[1]).polymorphic_name)})", "rt.int_bind(#{rec(v)}.c_id)"]]
+        end
+        if v.type.is_a?(Array) && v.type[0] == :obj then v = V.new("#{rec(v)}.c_id", [:opt, :int])
+        elsif opt?(v.type) && v.type[1].is_a?(Array) && v.type[1][0] == :obj then v = safe_on(v, Prism.parse("x.id").value.statements.body[0]) end
+        k = r.foreign_key
+      end
+      col = cols(c).find { _1.name == k.to_s } or nope("#{c} has no column #{k} the compiler can ask for", n)
+      name = cq(c, col.name)
+      if %i[range bounds].include?(v.type)
+        a, b = v.parts
+        out, binds = [], []
+        ex = v.lit == :without_end
+        [[a, ">="], [b, ex ? "<" : "<="]].each { |x, op| next if x.nil? || x.type == :nil; x = for_column(c, col, settle(x), n); out << "#{name} #{op} ?"; binds << bind(x) }
+        return [out.empty? ? "1=1" : out.join(" AND "), binds]
+      end
+      if v.type.is_a?(Array) && v.type[0] == :arr
+        if v.parts && v.parts[0] == :list
+          vs = v.parts[1].map { settle(_1) }
+          none, some = vs.partition { _1.type == :nil }
+          binds = some.map { |x| nope("a list with something that may be nil in a condition", n) if opt?(x.type); bind(for_column(c, col, x, n)) }
+          sql = binds.any? ? "#{name} IN (#{binds.map { "?" }.join(", ")})" : "1=0"
+          sql = "(#{sql} OR #{name} IS NULL)" if none.any?
+          return [sql, binds]
+        end
+        return [:list, name, v, col]
+      end
+      return [:sub, name, v] if v.type.is_a?(Array) && v.type[0] == :rel
+      v = for_column(c, col, v, n)
+      if v.type == :str && set_fails(c, col) == "?" then v = hold("tidy_#{model_fn(c, :set, col.name)}(mut cx, #{v.code})?", :str) end
+      return ["#{name} IS NULL", []] if v.type == :nil
+      opt?(v.type) ? ["#{name} #{is} ?", [bind(v)]] : ["#{name} = ?", [bind(v)]]
+    end
+
+    def where(me, opts, n, wrap = nil)
+      nope("where with #{opts.class}", n) unless opts.is_a?(Hash)
+      tests = opts.map { |k, v| test_of(me.type[1], k, v, n) }
+      plain, rest = tests.partition { _1[0].is_a?(String) }
+      q = me
+      nope("where.not with several things at once, one of them a query", n) if wrap && rest.any? && tests.size > 1
+      if plain.any?
+        sql = plain.map(&:first).join(" AND ")
+        q = hold("cx.rt.rel_where(#{q.code}, #{text(wrap ? "NOT (#{sql})" : plain.size > 1 ? "(#{sql})" : sql)}, [#{plain.flat_map(&:last).join(", ")}])", me.type)
+      end
+      rest.each do |kind, name, v, col|
+        q = if kind == :sub
+              hold("cx.rt.rel_in(#{q.code}, #{text(name)}, #{sub_select(v, n)}, #{v.code}, #{!!wrap})", me.type)
+            else
+              list_in(q, name, v, col, !!wrap, n)
+            end
+      end
+      q
+    end
+    # `where(id: Other.where(...).select(:x))`: what the inner query gives.
+    def sub_select(v, n)
+      c = v.type[1]
+      pick = (@picked ||= {})[v.code] || cq(c, "id")
+      text("SELECT #{pick} FROM #{tq(c)}")
+    end
+    def list_in(q, name, v, col, no, n)
+      t = v.type[1]
+      return hold("cx.rt.rel_where(#{q.code}, #{text(no ? "1=1" : "1=0")}, [])", q.type) if t == :nil
+      nope("a list of #{show(t)} in a condition", n) unless %i[int str sym date].include?(bare(t))
+      v = settle(v)
+      bs, i, x = tmp, tmp, tmp
+      emit "let #{bs}: Vec<rt.Bind> = []"
+      emit "let nil_#{bs} = false"
+      emit "for #{i} in 0..#{slot(arrays(t), v)}.len() { let #{x} = #{slot(arrays(t), v)}[#{i}]"
+      code, = lines { emit "#{bs}.push(#{bind(for_column(q.type[1], col, V.new(opt?(t) ? "y" : x, bare(t)), n))})" }
+      if opt?(t) then emit "if #{x} is .Some(y) {"; @fn.lines.concat(code); emit "} else { nil_#{bs} = true }" else @fn.lines.concat(code) end
+      emit "}"
+      hold("cx.rt.rel_among(#{q.code}, #{text(name)}, #{bs}, nil_#{bs}, #{no})", q.type)
+    end
+    def bind(v)
+      b = bare(v.type)
+      b = :int if b.is_a?(Array) && b[0] == :enum
+      b = :str if %i[safe sym].include?(b)
+      nope "a #{show(b)} in a query" unless b.is_a?(Symbol)
+      bind_as(b, opt?(v.type) ? v.code : "Option.Some(#{v.code})")
+    end
+    def for_column(c, k, v, node)
+      v = settle(v)
+      b = bare(v.type)
+      if k.type == :date && b == :time then return V.new("(#{need(v, :to_date).code}, 0).0", :date).then { V.new("rt.floor_div(#{need(v, :to_date).code}, 86_400_000_000)", :date) } end
+      if k.type == :time && b == :date then return V.new("(#{need(v, :to_time).code} * 86_400_000_000)", :time) end
+      if k.type == :date && b == :str then return V.new("cx.rt.cast_date(#{need(v, :to_date).code})", [:opt, :date]) end
+      # Rails asks for the number itself when an enum is given one.
+      return v if b == :int && (e = col_type(c, k)).is_a?(Array) && e[0] == :enum
+      if k.type == :str && b == :int then return settle(V.new(nil, :str, nil, [need(v, :to_s)])) end
+      if k.type == :str && b == :sym then return V.new(v.code, opt?(v.type) ? [:opt, :str] : :str, v.lit) end
+      super
+    end
+
+    def join_sql(c, node, n, left = false)
+      kind = left ? "LEFT OUTER JOIN" : "INNER JOIN"
+      one = lambda do |from, name|
+        r = @app.reflection(from, name.to_s) or nope("joins(:#{name}) of #{from}", n)
+        nope("joins over #{name}, which has a scope or goes through another", n) if r.scope || r.polymorphic?
+        if r.through_reflection?
+          t = r.through_reflection
+          s = r.source_reflection
+          mid = t.klass.name
+          a = one.(from, t.name)
+          return [a[0] + " " + one.(mid, s.name)[0], r.klass.name]
+        end
+        to = r.klass.name
+        on = r.macro == :belongs_to ? "#{cq(to, key_of_other(r))} = #{cq(from, r.foreign_key)}" : "#{cq(to, r.foreign_key)} = #{cq(from, key_of_own(r))}"
+        on += " AND #{cq(to, r.type)} = '#{r.active_record.polymorphic_name}'" if r.type
+        nope("a join of a table to itself", n) if to == from
+        ["#{kind} #{tq(to)} ON #{on}", to]
+      end
+      walk = lambda do |from, x|
+        case x
+        when Symbol, String then [one.(from, x)[0]]
+        when Array then x.flat_map { walk[from, _1] }
+        when Hash then x.flat_map { |k, v| sql, to = one.(from, k); [sql, *walk[to, v]] }
+        when V then walk[from, x.lit.is_a?(Hash) ? x.lit.transform_values { |v| v } : x.lit]
+        else nope("these joins", n) end
+      end
+      walk[c, node]
+    end
+
+    # ---------- queries ----------
+
+    KNOWN = %i[id created_at updated_at]
+    def rel_call(me, n, args, used)
+      c = me.type[1]
+      ask = ->(q = me) { q }
+      case n.name
+      when :all, :load, :unscoped, :readonly, :strict_loading, :references, :extending then n.name == :unscoped ? rel_new(c) : me
+      when :where
+        return V.new(me.code, [:where_chain, c]) if args.empty?
+        a = expr(args[0])
+        return where(me, a.lit, n) if a.type == :options
+        nope("where with SQL that is worked out", n) unless a.lit.is_a?(String)
+        where_sql(me, a.lit, args[1..], n)
+      when :rewhere then nope("rewhere", n)
+      when :not then nil
+      when :or, :and, :merge
+        o = expr(args[0])
+        nope("#{n.name} with #{show(o.type)}", n) unless o.type.is_a?(Array) && o.type[0] == :rel
+        nope("or with a query on another table", n) if n.name == :or && o.type[1] != c
+        hold("cx.rt.rel_#{n.name == :or ? "or" : "and"}(#{me.code}, #{o.code})", me.type)
+      when :joins, :left_joins, :left_outer_joins
+        sql = args.flat_map { |a| v = expr(a); v.lit.is_a?(String) ? [v.lit] : join_sql(c, v.type == :options ? v : v.lit, n, n.name != :joins) }
+        hold("cx.rt.rel_joins(#{me.code}, #{text(" " + sql.join(" "))})", me.type)
+      when :none then hold("cx.rt.rel_where(#{me.code}, #{text("1=0")}, [])", me.type)
+      when :distinct then hold("cx.rt.rel_distinct(#{me.code})", me.type)
+      when :includes, :preload, :eager_load
+        args.each { |a| wanted(c, expr(a), n) { |name| me = hold("cx.rt.rel_preload(#{me.code}, #{text(name)})", me.type) } }
+        me
+      when :order, :reorder
+        me = hold("cx.rt.rel_unordered(#{me.code})", me.type) if n.name == :reorder
+        words = args.flat_map { order_words(c, expr(_1), n) }
+        return me if words.empty?
+        hold("cx.rt.rel_order(#{me.code}, #{text(words.join(", "))})", me.type)
+      when :unscope, :except
+        nope("unscope(#{args.map(&:slice).join(", ")})", n) unless args.map { expr(_1).lit } == [:order]
+        hold("cx.rt.rel_unordered(#{me.code})", me.type)
+      when :select
+        return list_of_rows(me, n, args, used) if n.block
+        names = args.map { expr(_1).lit }
+        nope("select of #{args.map(&:slice).join(", ")}", n) unless names.all? { |x| x.is_a?(Symbol) && cols(c).any? { _1.name == x.to_s } }
+        # A narrower query of whole records gives the same answers; in a condition, its one column is what counts.
+        q = hold("cx.rt.rel_copy(#{me.code})", me.type)
+        (@picked ||= {})[q.code] = cq(c, names[0]) if names.size == 1
+        q
+      when :exists?
+        q = args.empty? ? me : (a = expr(args[0]); a.type == :options ? where(me, a.lit, n) : where(me, { id: a }, n))
+        hold("#{model_fn(c, :there)}(mut cx, #{q.code})?", :bool)
+      when :any?, :empty?, :none?, :many?, :one?
+        return list_of_rows(me, n, args, used) if n.block || %i[many? one?].include?(n.name)
+        there = hold("#{model_fn(c, :there)}(mut cx, #{me.code})?", :bool)
+        n.name == :any? ? there : V.new("!#{there.code}", :bool)
+      when :present? then there = hold("#{model_fn(c, :there)}(mut cx, #{me.code})?", :bool)
+      when :blank? then V.new("!#{hold("#{model_fn(c, :there)}(mut cx, #{me.code})?", :bool).code}", :bool)
+      when :find_by, :find_by!
+        return nil if args.empty?
+        a = expr(args[0])
+        q = a.type == :options ? where(me, a.lit, n) : where_sql(me, a.lit || nope("find_by with worked-out SQL", n), args[1..], n)
+        r = hold("#{model_fn(c, :first, "any")}(mut cx, #{q.code})?", [:opt, [:obj, c]])
+        n.name == :find_by ? r : must_find(r, c)
+      when :take, :first, :last
+        return list_of_rows(n.name == :first && !me.type.nil? ? ordered_first(me, args) : me, n, args, used) if args.any?
+        hold("#{model_fn(c, :first, { take: "any", first: "asc", last: "desc" }[n.name])}(mut cx, #{me.code})?", [:opt, [:obj, c]])
+      when :pluck, :pick, :ids
+        names = n.name == :ids ? [:id] : args.map { expr(_1).lit }
+        v = plucked(me, names, n)
+        n.name == :pick ? arr_call(v, Prism.parse("x.first").value.statements.body[0], [], true) : v
+      when :maximum, :minimum, :sum, :average
+        return list_of_rows(me, n, args, used) if n.block
+        k = cols(c).find { _1.name == expr(args[0]).lit.to_s } or nope("#{n.name}(#{args[0]&.slice})", n)
+        fn = { maximum: "MAX", minimum: "MIN", sum: "SUM", average: "AVG" }[n.name]
+        nope("#{n.name} of a #{k.type} column", n) if n.name == :average || (n.name == :sum && k.type != :int) || k.type.is_a?(Array)
+        st = open_rel(me, n.name == :sum ? "COALESCE(SUM(#{cq(c, k.name)}), 0)" : "#{fn}(#{cq(c, k.name)})")
+        r = hold("cx.rt.col_#{k.type}(#{st}, 0)", [:opt, col_type(c, k)])
+        emit "rt.Sqlite.reset(#{st})"
+        n.name == :sum ? V.new("(#{r.code} ?? 0)", :int) : r
+      when :count
+        return list_of_rows(me, n, args, used) if n.block
+        a = args[0] && expr(args[0]).lit
+        nope("count(#{args[0].slice})", n) unless a.nil? || a == :all || cols(c).any? { _1.name == a.to_s }
+        f = model_fn(c, :count, *(a && a != :all ? [a] : []))
+        hold("#{f}(mut cx, #{me.code})?", :int)
+      when :find
+        ids = expr(args[0])
+        nope("find of several", n) if args.size > 1 || (ids.type.is_a?(Array) && ids.type[0] == :arr)
+        q = hold("cx.rt.rel_where(#{me.code}, #{text("#{cq(c, "id")} = ?")}, [rt.int_bind(#{as_id(settle(ids))})])", me.type)
+        must_find(hold("#{model_fn(c, :first, "any")}(mut cx, #{q.code})?", [:opt, [:obj, c]]), c)
+      when :to_a, :records, :load_async then rows_of(me)
+      when :each, :map, :size, :length, :to_set, :index_by, :group_by, :sort_by, :filter_map, :flat_map, :each_with_index, :find_each, :reject, :partition, :min_by, :max_by, :to_h, :inject, :reduce, :each_with_object, :zip, :sum, :detect, :[], :+, :-, :uniq, :compact, :tally, :each_slice, :include?, :filter, :all?, :presence
+        return super(me, n, args, used) if n.name == :size || n.name == :length
+        nn = n.name == :find_each ? Prism.parse("x.each").value.statements.body[0].then { |x| CallLike.new(n, :each) } : n
+        list_of_rows(me, nn, n.name == :find_each ? [] : args, used)
+      when :new, :build, :create, :create! then super
+      else super end
+    end
+    CallLike = Struct.new(:node, :as) do
+      def name = as
+      %i[block arguments receiver location slice safe_navigation? type opening_loc].each { |m| define_method(m) { node.send(m) } }
+      def is_a?(k) = k == Prism::CallNode || super
+    end
+    def rows_of(me) = hold("#{model_fn(me.type[1], :rows)}(mut cx, #{me.code})?", [:arr, [:obj, me.type[1]]])
+    def list_of_rows(me, n, args, used) = typed_call(rows_of(me), n, args, used)
+    def ordered_first(me, args)
+      q = hold("cx.rt.rel_ordered(#{me.code}, #{text("#{cq(me.type[1], "id")} ASC")})", me.type)
+      k = need(expr(args[0]), :first)
+      hold("cx.rt.rel_limit(#{q.code}, #{k.code}, .None)", me.type)
+    end
+    def must_find(r, c)
+      t = tmp
+      emit "let .Some(#{t}) = #{r.code} else { fail cx.rt.raise(.NotFound, #{q("Couldn't find #{c}")}) }"
+      V.new(t, [:obj, c])
+    end
+    def where_chain_call(me, n, args, _used)
+      q = V.new(me.code, [:rel, me.type[1]])
+      case n.name
+      when :not
+        a = expr(args[0])
+        a.type == :options ? where(q, a.lit, n, true) : where_sql(q, a.lit || nope("where.not with worked-out SQL", n), args[1..], n, true)
+      when :missing, :associated
+        args.reduce(q) do |r, x|
+          name = expr(x).lit
+          ref = @app.reflection(me.type[1], name.to_s) or nope("where.#{n.name}(:#{name})", n)
+          j = hold("cx.rt.rel_joins(#{r.code}, #{text(" " + join_sql(me.type[1], name, n, n.name == :missing).join(" "))})", q.type)
+          hold("cx.rt.rel_where(#{j.code}, #{text("#{cq(ref.klass.name, "id")} IS #{"NOT " if n.name == :associated}NULL")}, [])", q.type)
+        end
+      end
+    end
+    # where("a = ? AND b > ?", x, y), where("a = :a", a: x)
+    def where_sql(me, sql, more, n, no = false)
+      vals, named = more.last.is_a?(Prism::KeywordHashNode) ? [more[0..-2], expr(more.last).lit] : [more, {}]
+      binds = []
+      if named.any?
+        nope("two kinds of values in one condition", n) if vals.any?
+        sql = sql.gsub(/(?<!:):([a-z_]\w*)/) { v = named[$1.to_sym] or next $&; sql_value(settle(v), binds, n) }
+      else
+        vs = vals.map { settle(expr(_1)) }
+        nope("a condition with #{sql.count("?")} places and #{vs.size} values", n) if sql.count("?") != vs.size
+        i = -1
+        sql = sql.gsub("?") { sql_value(vs[i += 1], binds, n) }
+      end
+      hold("cx.rt.rel_where(#{me.code}, #{text(no ? "NOT (#{sql})" : "(#{sql})")}, [#{binds.join(", ")}])", me.type)
+    end
+    def sql_value(v, binds, n)
+      nope("a list in written SQL", n) if v.type.is_a?(Array) && !opt?(v.type) && v.type[0] != :enum
+      return "NULL" if v.type == :nil
+      binds << bind(v)
+      # The server cannot always tell a bare value's type from written SQL.
+      pg? ? { date: "?::date", time: "?::timestamp", int: "?::bigint", bool: "?::boolean", float: "?::float8" }[bare(v.type)] || "?" : "?"
+    end
+
+    def order_words(c, v, n)
+      dir = ->(d) { d = d.lit.to_s.downcase; %w[asc desc].include?(d) ? d.upcase : nope("this direction of an order", n) }
+      return v.lit.flat_map { |k, d| d.type == :options ? d.lit.map { |k2, d2| "#{cq(@app.reflection(c, k.to_s)&.klass&.name || @app.model_of_table(k.to_s) || nope("an order by #{k}", n), k2)} #{dir[d2]}" } : ["#{cq(c, k)} #{dir[d]}"] } if v.type == :options
+      return [v.lit.to_s] if v.type == :sql || v.lit.is_a?(String)
+      nope("order by #{v.lit.inspect}", n) unless v.lit.is_a?(Symbol) && @app.columns(c).any? { _1.name == v.lit.to_s }
+      ["#{cq(c, v.lit)} ASC"]
+    end
+    # The associations named by includes: those that can be loaded in one go are, the others when they are asked for.
+    def wanted(c, v, n, &found)
+      list = v.type == :options ? v.lit.map { |k, _| k } : v.type.is_a?(Array) && v.type[0] == :arr ? v.parts[1].flat_map { _1.type == :options ? _1.lit.keys : _1.lit } : [v.lit]
+      list.each do |s|
+        r = @app.reflection(c, s.to_s) or nope("includes(#{s.inspect})", n)
+        next unless r.macro == :belongs_to && !r.polymorphic? && r.scope.nil?
+        learn([:preload, c, s.to_sym], :bool)
+        found.(s.to_s)
+      end
+    end
+    def open_rel(me, what)
+      st = hold("cx.rt.rel_open(#{me.code}, #{text("SELECT #{what} FROM #{tq(me.type[1])}")})?", :node)
+      emit "let _ = cx.rt.step(#{st.code})?"
+      st.code
+    end
+    def hold(code, type) = type == :node && code.start_with?("cx.rt.rel_open") ? (t = tmp; emit("let #{t}: u64 = #{code}"); V.new(t, :node)) : super
+
+    def plucked(me, names, n)
+      c = me.type[1]
+      ks = names.map { |x| cols(c).find { _1.name == x.to_s } || (x.is_a?(String) && (m = x.match(/\A(\w+)\.(\w+)\z/)) && (o = @app.model_of_table(m[1])) && cols(o).find { _1.name == m[2] }&.then { |k| [o, k] }) || nope("pluck of #{x.inspect}", n) }
+      ks = ks.map { _1.is_a?(Array) ? _1 : [c, _1] }
+      nope("pluck of a list column", n) if ks.any? { |_, k| k.type.is_a?(Array) }
+      types = ks.map { |o, k| t = col_type(o, k); t = :str if t.is_a?(Array); k.null == false || k.name == "id" ? t : [:opt, t] }
+      t = types.size == 1 ? types[0] : [:tup, types]
+      list = new_list(t)
+      st = tmp
+      emit "let #{st}: u64 = cx.rt.rel_open(#{me.code}, #{text("SELECT #{ks.map { |o, k| cq(o, k.name) }.join(", ")} FROM #{tq(c)}")})?"
+      emit "while cx.rt.step(#{st})? {"
+      vals = ks.each_with_index.map do |(o, k), i|
+        v = hold("cx.rt.col_#{k.type}(#{st}, #{i})", [:opt, col_type(o, k)])
+        v = V.new("(match #{v.code} { .Some(x) => .Some(#{enum_value("x", v.type[1])}), .None => .None })", [:opt, :str]) if v.type[1].is_a?(Array)
+        opt?(types[i]) ? hold(v.code, types[i]) : V.new("(#{v.code} ?? #{zero(types[i])})", types[i])
+      end
+      emit "#{slot(arrays(t), list)}.push(#{coerce(types.size == 1 ? vals[0] : tuple(vals), t).code})"
+      emit "}"
+      list
+    end
+
+    # ---------- functions of a model ----------
+
+    def write_there(c, name) = [sig(name, ", q: u32", "bool"), "if cx.rt.rels[q.to_u64()].rows is .Some(a) { return #{arrays([:obj, c])}[a.to_u64()].len() > 0 }", "let one = cx.rt.rel_limit(q, 1, .None)", "let st = cx.rt.rel_open(one, #{text("SELECT 1 AS one FROM #{tq(c)}")})?", "let there = cx.rt.step(st)?", "rt.Sqlite.reset(st)", "there", "}"]
+    def write_count(c, name, col = nil)
+      what = col ? cq(c, col) : nil
+      [sig(name, ", q: u32", "i64"), "if cx.rt.rels[q.to_u64()].rows is .Some(a) { #{"return #{arrays([:obj, c])}[a.to_u64()].len().to_i64()" unless col} }",
+       "let st = cx.rt.rel_count(q, #{text(what || cq(c, "id"))}, #{!!col}, #{text(tq(c))})?", "let _ = cx.rt.step(st)?", "let n = rt.Sqlite.col_int(st, 0)", "rt.Sqlite.reset(st)", "n", "}"]
+    end
+    def write_first(c, name, order)
+      return super if order == "any"
+      [sig(name, ", q0: u32", "Option<u32>"),
+       order == "asc" ? "let q = cx.rt.rel_ordered(q0, #{text("#{cq(c, "id")} ASC")})" : "if cx.rt.rels[q0.to_u64()].order.len() > 0 { fail cx.rt.elsewhere(\"the last of an ordered query\") }\nlet q = cx.rt.rel_order(q0, #{text("#{cq(c, "id")} DESC")})",
+       "let one = cx.rt.rel_limit(q, 1, .None)", "let a = #{model_fn(c, :rows)}(mut cx, one)?", "if #{arrays([:obj, c])}[a.to_u64()].len() == 0 { return .None }", ".Some(#{arrays([:obj, c])}[a.to_u64()][0])", "}"]
+    end
+
+    # ---------- records ----------
+
+    def obj_call(me, n, args, used)
+      c = me.type[1]
+      name = n.name.to_s
+      if (k = left_out(c, name.chomp("=").chomp("?"))) then nope("a #{k.type} column (#{c}##{k.name})", n) unless @app.find_def(c, n.name) end
+      case n.name
+      when :update_column, :update_columns
+        me = held(me)
+        h = n.name == :update_column ? { expr(args[0]).lit => expr(args[1]) } : expr(args[0]).lit
+        nope("#{n.name} with values that are worked out", n) unless h.is_a?(Hash)
+        ks = h.keys.map { |k| cols(c).find { _1.name == k.to_s && !_1.type.is_a?(Array) } || nope("the column #{k} of #{c}", n) }
+        vs = h.values.each_with_index.map { |v, i| coerce(for_column(c, ks[i], v, n), [:opt, col_type(c, ks[i])], n).then { hold(_1.code, _1.type) } }
+        st = tmp
+        emit "cx.rt.wrote = true"
+        emit "let #{st}: u64 = cx.rt.sql(#{text("UPDATE #{tq(c)} SET #{ks.map { "\"#{_1.name}\" = ?" }.join(", ")} WHERE #{cq(c, "id")} = ?")})?"
+        vs.each_with_index { |v, i| b = tmp; emit "let #{b} = #{bind(v)}"; emit "cx.rt.bind(#{st}, #{i + 1}, #{b})" }
+        emit "cx.rt.bind(#{st}, #{vs.size + 1}, rt.int_bind(#{rec(me)}.c_id))"
+        emit "cx.rt.run(#{st})?"
+        ks.each_with_index { |k, i| emit "#{rec(me)}.c_#{k.name} = #{vs[i].code}" }
+        return V.new("true", :bool)
+      when :id then return V.new("#{rec(me)}.c_id", [:opt, :int]) if args.empty?
+      when :[] then return obj_call(me, CallLike.new(n, expr(args[0]).lit.to_sym), [], used) if args.size == 1 && expr(args[0]).lit
+      when :read_attribute then return obj_call(me, CallLike.new(n, expr(args[0]).lit.to_sym), [], used) if expr(args[0]).lit
+      when :class then return V.new(nil, [:class, @app.model(c)])
+      when :reload
+        me = held(me)
+        t = hold("#{model_fn(c, :find)}(mut cx, #{rec(me)}.c_id)?", [:obj, c])
+        emit "#{rec(me)} = #{rec(t)}"
+        return me
+      when :destroyed? then return V.new("false", :bool)
+      when :==, :eql? then return equal(me, expr(args[0]), false)
+      when :hash then return nil
+      end
+      if args.empty? && (r = @app.reflection(c, name)) && !@app.find_def(c, n.name)
+        v = association(held(me), r, n) and return v
+      end
+      super
+    end
+    # What another record, or records, of this one are.
+    def association(me, r, n)
+      c = me.type[1]
+      if r.macro == :belongs_to
+        return nil if !r.polymorphic? && r.scope.nil? && key_of_other(r) == "id"
+        return owner_of_many(me, r, n) if r.polymorphic?
+        nope("the association #{r.name}, which has rules of its own", n)
+      end
+      nope("the association #{r.name}: #{r.macro}", n) unless %i[has_many has_one].include?(r.macro)
+      nope("an association to #{r.name}, which is not a table here", n) unless @app.tables.key?(r.klass.table_name)
+      to = r.klass.name
+      q = rel_new(to)
+      if r.through_reflection?
+        t = r.through_reflection
+        s = r.source_reflection
+        nope("the association #{r.name}, through one with rules of its own", n) if t.scope || s.scope || s.polymorphic? || t.through_reflection? || s.through_reflection? || t.type || s.type
+        mid = t.klass.name
+        on = s.macro == :belongs_to ? "#{cq(mid, s.foreign_key)} = #{cq(to, key_of_other(s))}" : "#{cq(mid, key_of_own(s))} = #{cq(to, s.foreign_key)}"
+        q = hold("cx.rt.rel_joins(#{q.code}, #{text(" INNER JOIN #{tq(mid)} ON #{on}")})", q.type)
+        key = t.macro == :belongs_to ? [cq(mid, "id"), t.foreign_key] : [cq(mid, t.foreign_key), key_of_own(t)]
+        q = hold("cx.rt.rel_where(#{q.code}, #{text("#{key[0]} = ?")}, [rt.int_bind(#{rec(me)}.c_#{key[1]})])", q.type)
+      else
+        own = "#{rec(me)}.c_#{key_of_own(r)}"
+        q = hold("cx.rt.rel_where(#{q.code}, #{text("#{cq(to, r.foreign_key)} = ?")}, [rt.int_bind(#{own})])", q.type)
+        q = hold("cx.rt.rel_where(#{q.code}, #{text("#{cq(to, r.type)} = ?")}, [rt.Bind.Text(#{text(r.active_record.polymorphic_name)})])", q.type) if r.type
+        (@fk ||= {})[q.code] = [r.foreign_key.to_s, own] unless r.type || r.scope
+      end
+      if r.scope
+        node, file = @app.lambda_node(r.scope)
+        nope("the association #{r.name}, whose rule asks its owner", n) if node.parameters
+        q = call_def(Def.new(Compiler::LambdaDef.new(r.name, node), file, @app.model(to)), q, [], n, kind: :relation, mod: @app.model(to))
+      end
+      return q if r.macro == :has_many
+      # has_one: asked once for each record.
+      f = "one_#{flat(c)}_#{r.name}"
+      @ones = (@ones || {}).merge([c, r.name.to_s] => to)
+      _ = f
+      hold("#{model_fn(to, :first, "any")}(mut cx, #{q.code})?", [:opt, [:obj, to]])
+    end
+    def owner_of_many(_me, r, n) = nope("the association #{r.name}, which may be of several kinds", n)
+
+    # What `inspect` writes of a value of a plain kind.
+    def inspected(v, n)
+      v = settle(v)
+      return from_ruby(v.lit.inspect) if v.lit && !v.parts && !v.lit.is_a?(V)
+      case v.type
+      when :nil then from_ruby("nil")
+      when :int, :float, :bool then settle(V.new(nil, :str, nil, [v]))
+      when :str, :safe then hold("cx.rt.inspect(#{v.code})?", :str)
+      else
+        nope("`inspect` on #{show(v.type)}", n) unless v.type.is_a?(Array)
+        case v.type[0]
+        when :enum then inspected(V.new(enum_value(v.code, v.type), :str), n)
+        when :opt
+          r, x = tmp, tmp
+          emit "let #{r} = #{text("nil")}"
+          code, = lines { emit "#{r} = #{settle(inspected(V.new(x, v.type[1]), n)).code}" }
+          emit "if #{v.code} is .Some(#{x}) {"
+          @fn.lines.concat(code)
+          emit "}"
+          V.new(r, :str)
+        when :arr
+          out, i, x = new_list(:str), tmp, tmp
+          from = slot(arrays(v.type[1]), v)
+          emit "for #{i} in 0..#{from}.len() { let #{x} = #{from}[#{i}]"
+          code, = lines { emit "#{slot(arrays(:str), out)}.push(#{settle(inspected(V.new(x, v.type[1]), n)).code})" }
+          @fn.lines.concat(code)
+          emit "}"
+          all = typed_call(out, Prism.parse("x.join(', ')").value.statements.body[0], Prism.parse("x.join(', ')").value.statements.body[0].arguments.arguments, true)
+          settle(V.new(nil, :str, nil, [from_ruby("["), all, from_ruby("]")]))
+        else nope("`inspect` on #{show(v.type)}", n) end
+      end
+    end
+    def typed_call(me, n, args, used)
+      return inspected(me, n) if n.name == :inspect && args.empty? && (%i[nil int float bool str safe].include?(me.type) || (me.type.is_a?(Array) && %i[opt arr enum].include?(me.type[0])))
+      super
+    end
+
+    def class_call(me, n, args, used)
+      k = me.type[1]
+      if defined?(Arel) && k == Arel && n.name == :sql
+        s = expr(args[0]).lit or nope("Arel.sql with worked-out SQL", n)
+        return V.new(text(s), :sql, s)
+      end
+      if k == Date && %i[new civil].include?(n.name) && args.size == 3
+        y, m, d = args.map { need(expr(_1), :to_i) }
+        if [y, m, d].all? { _1.lit.is_a?(Integer) }
+          return V.new((Date.new(y.lit, m.lit, d.lit) - Date.new(1970, 1, 1)).to_i.to_s, :date)
+        end
+        t = hold("rt.days_of(#{y.code}, #{m.code}, #{d.code})", :date)
+        c = tmp
+        emit "let #{c} = rt.civil(#{t.code} * 86_400_000_000)"
+        emit "if #{c}.m != #{m.code} || #{c}.d != #{d.code} { fail cx.rt.elsewhere(\"a date there is not\") }"
+        return t
+      end
+      super
+    end
+    # More about a date.
+    def date_call(me, n, args, used)
+      case n.name
+      when :past? then V.new("(#{me.code} < rt.floor_div(cx.rt.now, 86_400_000_000))", :bool)
+      when :future? then V.new("(#{me.code} > rt.floor_div(cx.rt.now, 86_400_000_000))", :bool)
+      when :today? then V.new("(#{me.code} == rt.floor_div(cx.rt.now, 86_400_000_000))", :bool)
+      when :to_date then me
+      when :between? then a, b = args.map { need(expr(_1), :between?) }; V.new("(#{me.code} >= #{a.code} && #{me.code} <= #{b.code})", :bool)
+      when :clamp then a, b = args.map { need(expr(_1), :clamp) }; args.size == 2 ? V.new("std.num.clamp(#{me.code}, #{a.code}, #{b.code})", :date) : nil
+      when :wday then V.new("rt.modulo(#{me.code} + 4, 7)", :int)
+      when :yesterday, :prev_day then args.empty? ? V.new("(#{me.code} - 1)", :date) : nil
+      when :tomorrow, :next_day, :succ then args.empty? ? V.new("(#{me.code} + 1)", :date) : nil
+      else super end
+    end
+    def binary(a, op, b, n)
+      a, b = settle(a), settle(b)
+      if bare(a.type) == :date && b.type != :nil && !%i[== !=].include?(op)
+        a = need(a, op)
+        b = need(b, :coerce)
+        return V.new("(#{a.code} #{op} #{b.code})", :date) if %i[+ -].include?(op) && b.type == :int
+        return V.new("(#{a.code} #{op} #{b.code})", :bool) if %i[< > <= >=].include?(op) && b.type == :date
+        if %i[+ -].include?(op) && b.type == :span
+          m = months(b)
+          return V.new("rt.floor_div(rt.months_on(#{a.code} * 86_400_000_000, #{op == :- ? "0 - #{m}" : m}), 86_400_000_000)", :date) if m
+          nope("a date and a length of time that is not whole days", n) unless b.lit.is_a?(ActiveSupport::Duration) ? (b.lit.to_i % 86_400).zero? : b.code.include?("86400000000")
+          return V.new("(#{a.code} #{op} (#{b.code} / 86_400_000_000))", :date)
+        end
+      end
+      super(a, op, b, n)
+    end
+    def for_facts = nil
+  end
+  class Compiler
+    prepend Relations
+  end
+  class App
+    def model_of_table(t) = (@by_table ||= ActiveRecord::Base.descendants.reject(&:abstract_class?).group_by(&:table_name))[t]&.min_by { _1.name.length }&.name
+  end
+end
