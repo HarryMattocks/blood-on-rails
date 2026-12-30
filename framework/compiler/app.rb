@@ -173,6 +173,23 @@ module Bor
       k = (Object.const_get(c.to_s) rescue nil) or return []
       ((@macros ||= {})[k] ||= k.ancestors.take_while { !_1.equal?(Object) }.flat_map { |m| m.name ? own_calls(m) : [] }).select { _1.name == name }
     end
+    # Which word of which enum a method is named for: published? of `enum :status`, review_published? where it has a prefix.
+    def enum_word(c, name)
+      ((@enum_words ||= {})[c.to_s] ||= begin
+        said = macros(c, :enum).to_h do |x|
+          o = x.arguments.arguments.last
+          named = o.is_a?(Prism::KeywordHashNode) ? o.elements.select { _1.is_a?(Prism::AssocNode) && _1.key.is_a?(Prism::SymbolNode) }.to_h { [_1.key.unescaped.delete_prefix("_").to_sym, _1.value] } : {}
+          e = x.arguments.arguments[0].respond_to?(:unescaped) ? x.arguments.arguments[0].unescaped : named.keys[0].to_s
+          part = ->(v) { v.nil? || v.is_a?(Prism::FalseNode) || v.is_a?(Prism::NilNode) ? nil : v.is_a?(Prism::TrueNode) ? e : v.respond_to?(:unescaped) ? v.unescaped : :unknown }
+          [e, [part[named[:prefix]], part[named[:suffix]]]]
+        end
+        model(c).defined_enums.flat_map do |e, words|
+          pre, post = said[e] || [nil, nil]
+          next [] if [pre, post].include?(:unknown)
+          words.map { |w, i| [[pre, w, post].compact.join("_"), [e, i]] }
+        end.to_h
+      end)[name.to_s]
+    end
     # The file a macro stands in.
     def macro_file(node) = @macro_files[node]
     def own_calls(m)

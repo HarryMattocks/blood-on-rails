@@ -703,12 +703,30 @@ module Bor
 
     # A partial given a hash the source spells out (`loading: {}`) is written out where it is rendered.
     def partial(name, locals)
+      dir, base = name.include?("/") ? [File.dirname(name), File.basename(name)] : [view_dir(name), name]
+      v = @app.view("#{dir}/_#{base}", @fn.format || "html")
+      ps = v && strict_locals(v)
+      # `**`: whatever else it is given is not looked at.
+      locals = locals.slice(*ps.keywords.map(&:name)) if ps && ps != :none && ps.keyword_rest.is_a?(Prism::KeywordRestParameterNode) && ps.keyword_rest.name.nil?
       return super unless locals.any? { |_, v| v.type == :options } && @fn.kind != :middleware
       partial_here(name, locals, nil)
     end
 
     # A list the source spells out, of classes or made into them, stays with the compiler.
+    # A block that makes a method's name of what it is given is compiled for each thing of a short list.
+    def names_methods?(blk)
+      return false unless blk.is_a?(Prism::BlockNode)
+      (@names_methods ||= {}.compare_by_identity).fetch(blk) do
+        w = ->(x) { (x.is_a?(Prism::CallNode) && %i[public_send send association read_attribute].include?(x.name) && x.arguments && !x.arguments.arguments[0].is_a?(Prism::SymbolNode) && !x.arguments.arguments[0].is_a?(Prism::StringNode)) || x.compact_child_nodes.any?(&w) }
+        @names_methods[blk] = w.(blk)
+      end
+    end
     def static_map(me, n)
+      if %i[map each].include?(n.name) && names_methods?(n.block) && (vs = me.parts && me.parts[0] == :list && me.parts[1]) && vs.size.between?(1, 12) && vs.all? { _1.lit.is_a?(Symbol) || _1.lit.is_a?(String) }
+        blk = blk_of(n.block)
+        got = vs.map { |v| r = call_block(blk, [v]); n.name == :map && !r.parts ? settle(r) : r }
+        return n.name == :map ? list_of(got) : me
+      end
       return unless n.name == :map && n.block && (vs = me.parts && me.parts[0] == :list && me.parts[1]) && vs.any? && vs.size <= 32
       return unless vs.any? { static?(_1) && !_1.parts && _1.type != :options } || (vs.size <= 8 && vs.all? { _1.type == :options }) || (n.block.is_a?(Prism::BlockArgumentNode) && n.block.expression.is_a?(Prism::SymbolNode) && n.block.expression.unescaped == "constantize" && vs.all? { _1.lit.is_a?(String) })
       blk = blk_of(n.block)
@@ -909,6 +927,10 @@ module Bor
       end
       if n.name == :values_at && me.type == :params && n.block.nil? && args.any? && args.none?(Prism::SplatNode)
         return list_of(args.map { |a| settle(params_call(me, Hashes::Rewritten.new(n, [a], nil, :[]), [a], true)) })
+      end
+      if n.name == :values_at && json?(me.type) && args.any? && args.none?(Prism::SplatNode)
+        me = held(me)
+        return list_of(args.map { |a| json_at(me, json_key(a, me, n)) })
       end
       if n.name == :constantize && args.empty? && me.type == :str && me.lit.is_a?(String) && (k = me.lit.safe_constantize).is_a?(Module) && k.name == me.lit
         return V.new(nil, [:class, k])

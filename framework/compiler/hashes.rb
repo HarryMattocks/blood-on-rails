@@ -1003,7 +1003,7 @@ module Bor
       mark = "\u0004#{tmp} "
       code, = lines { yield ->(v) { v = real(v); got << v; emit "#{mark}#{got.size - 1}" } }
       t = got.map(&:type).reduce { |a, b| join(a, b) }
-      return [list_of([]), code] if t.nil? || t == :never
+      return [list_of([]), code.reject { _1.start_with?(mark) }] if t.nil? || t == :never
       list = hold("#{arrays(t)}_new([])", [:arr, t])
       # What it takes to make a thing the kind the list holds is written where the thing is put in.
       [list, code.flat_map { |l| next [l] unless l.start_with?(mark); made, v = lines { coerce(got[l[mark.size..].to_i], t) }; [*made, "#{slot(arrays(t), list)}.push(#{v.code})"] }]

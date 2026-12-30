@@ -390,7 +390,7 @@ module Bor
         rows = hold("#{model_fn(c, :rows)}(mut cx, #{me.code})?", [:arr, [:obj, c]])
         n.name == :to_a ? rows : arr_call(rows, n, args, used)
       else
-        if (vals = @app.model(c).defined_enums.find { |_, m| m.key?(n.name.to_s) })
+        if (vals = @app.enum_word(c, n.name)&.then { |e, i| [e, { n.name.to_s => i }] })
           return hold("cx.rt.rel_where(#{me.code}, #{text("\"#{@app.table(c)}\".\"#{vals[0]}\" = #{vals[1][n.name.to_s]}")}, [])", me.type)
         end
         scope_call(me, n, args)
@@ -449,7 +449,7 @@ module Bor
       end
       if name.end_with?("?") && args.empty?
         q = name.chomp("?")
-        if (e = @app.model(c).defined_enums.find { |_, m| m.key?(q) }) then return V.new("(#{rec(me)}.c_#{e[0]} == .Some(#{e[1][q]}))", :bool) end
+        if (e = @app.enum_word(c, q)) then return V.new("(#{rec(me)}.c_#{e[0]} == .Some(#{e[1]}))", :bool) end
         if (k = cols(c).find { _1.name == q })
           at = V.new("#{rec(me)}.c_#{q}", [:opt, k.type])
           return V.new({ bool: truth(at), int: "((#{at.code} ?? 0) != 0)" }[k.type] || "!(#{blank(at)})", :bool)
