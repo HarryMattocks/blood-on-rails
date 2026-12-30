@@ -191,6 +191,10 @@ class LedgerController < ApplicationController
       when "told" # what the ledger is told in config/ledger.yml
         told = Rails.application.config_for(:ledger)
         out << told[:name].to_s << told[:page].to_s << told[:open].to_s << told[:kinds].join("+")
+      when "groups" # counts and sums by what the rows share
+        out << Entry.group(:kind).count.map { |kind, n| "#{kind}=#{n}" }.sort.join(",") << Entry.where(done: true).group(:kind).count.fetch("income", 0).to_s
+        out << Stamp.group(:entry_id).sum(:weight).map { |id, sum| "#{id}:#{sum}" }.sort.join(",") << Entry.group(:kind, :done).count.size.to_s << Entry.group(:done).maximum(:id).size.to_s
+        out << Entry.group(:user_id).count.size.to_s if params[:none]
       when "nothing" # an answer of nothing is still a rendered one
       when "shapes"
         given = params.fetch(:entry, {}).permit(:title, :amount)
