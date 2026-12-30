@@ -21,8 +21,8 @@ module Bor
     end
     # A lambda sees a name change after it was written; what is kept here does not. So each name must be given its
     # value once, before the lambda.
-    def steady_names(node, names)
-      root = @fn.def_node || @app.views.values.find { !_1.is_a?(String) && _1.file == @fn.file }&.ast
+    def steady_names(node, names, from, file)
+      root = from || @app.views.values.find { !_1.is_a?(String) && _1.file == file }&.ast
       nope("a lambda that is kept, from here", node) unless root || names.empty?
       return if names.empty?
       writes = Hash.new { |h, k| h[k] = [] }
@@ -43,7 +43,7 @@ module Bor
       nope("a block of another kind, kept as a value") unless blk.is_a?(Blk) && blk.node && !blk.brk
       node, ctx = blk.node, blk.ctx
       names = taken_along(node).select { ctx[:vars].key?(_1) }
-      steady_names(node, names)
+      steady_names(node, names, ctx[:def_node], ctx[:file])
       vs = names.map { |k| ctx[:vars][k] }
       me = ctx[:me]
       vs << me if me && !static?(me)
@@ -105,6 +105,47 @@ module Bor
       # It is called for the same request it was made in, so for the same controller.
       blk = Blk.new(node, ctx.merge(vars:, me: self_, cls: @fn.raw_cls, prefix: "#{@fn.prefix}l#{@fn.frames}_", ret: nil, blk: nil), nil, l.blk.lambda, nil)
       proc_call(V.new(nil, :proc, blk), n, args, used)
+    end
+
+    # ---------- a lambda that calls itself ----------
+
+    # `walk = ->(id) { [id, *children[id].flat_map(&walk)] }`: a function of its own, given what the lambda reads from
+    # around it beside what it is called with.
+    def call_block(blk, args)
+      own = blk.is_a?(Blk) && blk.lambda && blk.node.is_a?(Prism::LambdaNode) && @fn.kind != :middleware && own_name(blk) or return super
+      node, ctx = blk.node, blk.ctx
+      ps = node.parameters.is_a?(Prism::BlockParametersNode) ? node.parameters.parameters : nil
+      plain = ps && ps.requireds.all?(Prism::RequiredParameterNode) && ps.optionals.empty? && ps.rest.nil? && ps.posts.empty? && ps.keywords.empty? && ps.keyword_rest.nil? && ps.block.nil? && node.parameters.locals.empty?
+      nope("a lambda that calls itself, with these parameters", node) unless plain && ps.requireds.size == args.size
+      names = taken_along(node).select { ctx[:vars].key?(_1) } - [own]
+      steady_names(node, names, ctx[:def_node], ctx[:file])
+      nope("a lambda that calls itself and gives its parameters other values", node) if (given_deep(node) & ps.requireds.map(&:name)).any?
+      me = ctx[:me]
+      nope("a lambda that calls itself, inside #{show(me.type)}", node) if me && static?(me)
+      given = ps.requireds.map(&:name).zip(args).to_h.merge(names.to_h { [_1, ctx[:vars][_1]] })
+      given = given.transform_values { |v| static?(v) && !(v.parts && v.parts[0] == :list) ? nope("a lambda that calls itself and takes #{show(v.type)} with it", node) : real(v) }
+      return V.new("0", :never) if given.values.any? { _1.type == :never }
+      types = given.transform_values(&:type)
+      types = { self: me.type }.merge(types) if me
+      cls, where = @fn.raw_cls, @fn
+      key = shared_key([:lambda, node.object_id, ctx[:kind], where.format, types], cls, where.raw_action)
+      name = "l_#{own}_#{fn_id(key)}"
+      function(key, name, args: types, file: ctx[:file], cls:, mod: ctx[:mod], kind: ctx[:kind], action: where.raw_action, format: where.format, me: me && V.new("me", me.type)) do
+        @fn.vars[own] = V.new(nil, :proc, Blk.new(node, ctx_now.merge(def_node: ctx[:def_node]), nil, true, nil))
+        body(node.body)
+      end
+      filled_by(key, node, given, node)
+      t = @types[[:ret, key]]
+      # What it gives is not known while it is compiled for the first time: the next pass knows.
+      return V.new("0", :never) if t.nil? && @fns.key?(key) && @fns[key].nil?
+      code = "#{name}(#{["mut cx", *(me ? [me.code] : []), *given.values.map(&:code)].join(", ")})?"
+      if t.nil? || %i[nil never].include?(t) then emit "let _ = #{code}"; return NIL end
+      hold(code, t)
+    end
+    # The name a lambda has where it was written, when it reads that name itself.
+    def own_name(blk)
+      reads = taken_along(blk.node)
+      blk.ctx[:vars].find { |k, v| v&.type == :proc && v.lit.is_a?(Blk) && v.lit.node.equal?(blk.node) && reads.include?(k) }&.first
     end
   end
   class Compiler

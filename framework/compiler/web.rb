@@ -230,7 +230,8 @@ module Bor
         emit "cx.rt.performed = true"
       elsif opts[:plain]
         emit "cx.rt.ctype = \"text/plain; charset=utf-8\""
-        emit "cx.rt.raw(#{settle(opts[:plain]).code})"
+        body = settle(opts[:plain])
+        emit "cx.rt.raw(#{body.type == :never ? zero(:str) : body.code})"
         emit "cx.rt.performed = true"
       else
         page_with(n, plain ? expr(plain).lit || nope("render of a template whose name is worked out", n) : nil, opts)

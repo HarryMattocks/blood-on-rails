@@ -42,6 +42,7 @@ require_relative "quiet"
 require_relative "stores"
 require_relative "plain"
 require_relative "carried"
+require_relative "filled"
 
 module Bor
   # Writes the Blood package for an app.
@@ -379,6 +380,8 @@ end
 
 # build.rb APP OUT: run with the app's own bundle
 if $0 == __FILE__
+  # Minutes of the same work over and over: what Ruby's own compiler is for.
+  RubyVM::YJIT.enable if defined?(RubyVM::YJIT) && RubyVM::YJIT.respond_to?(:enable)
   b = Bor::Build.new(Bor::App.new(ARGV[0]))
   b.write(ARGV[1])
   puts "compiled #{b.table.size} of #{b.table.size + b.skipped.size} routes#{", #{b.partly.size} of them with branches that are Rails'" if b.partly&.any?}"

@@ -825,6 +825,7 @@ module Bor
         return from_ruby(x.public_send(op, y))
       end
       # Ruby has no number and nil together: the error is Rails' to answer.
+      a = need(a, :+) if op == :+ && opt?(a.type) && (arr?(a.type[1]) || tup?(a.type[1]))
       if op == :+ && arr?(real_type(a)) && [b, V.new("0", bare(b.type))].any? { arr?(real_type(_1)) || tup?(real_type(_1)) } then return plus_lists(a, b, n) end
       if op == :+ && a.type == :safe && b.type == :str && @fn.kind != :middleware then return settle(V.new(nil, :safe, nil, [a, hold("cx.rt.escaped(#{settle(b).code})", :safe)])) end
       b = V.new("0", :nil) if kinds_of(b.type) - %i[nil never] == []

@@ -84,6 +84,23 @@ module Bor
       hold("cx.rt.shaped(#{f.code}, [#{names.map { |k, _| q(k) }.join(", ")}], [#{names.map { |_, v| v.code }.join(", ")}])?", :str)
     end
 
+    # ---------- the text in HTML ----------
+
+    # Nokogiri::HTML5.fragment(title).text. What else is asked of the fragment is Rails'.
+    def static?(v) = v.type == :html_part || super
+    def show(t) = t == :html_part ? "a fragment of HTML" : super
+    def class_call(me, n, args, used)
+      return super unless defined?(Nokogiri::HTML5) && me.type[1] == Nokogiri::HTML5 && n.name == :fragment && args.size == 1 && !n.block
+      v = held(need(settle(expr(args[0])), :fragment))
+      return v if v.type == :never
+      nope("a fragment of #{show(v.type)}", n) unless TEXT.include?(v.type)
+      V.new(v.code, :html_part)
+    end
+    def html_part_call(me, n, args, _used)
+      return nil unless %i[text content inner_text].include?(n.name) && args.empty?
+      hold("cx.rt.html_text(#{me.code}, false)?", :str)
+    end
+
     # ---------- a column named by a word ----------
 
     # self[:"hide_#{part}"], where the part is known.

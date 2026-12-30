@@ -838,10 +838,35 @@ pub fn Rt.query_all(mut r: Rt, mut names: Vec<S>, mut values: Vec<Option<S>>) fa
         values.push(if p.kind == TEXT { .Some(p.val) } else { .None })
         n = p.next }
 }
+/// Rack::Utils.parse_query: `a=1&b=2`, each name once. A name that comes twice makes a list there: that is Rails'.
+pub fn Rt.parse_query(mut r: Rt, s: S, mut names: Vec<S>, mut values: Vec<Option<S>>) fails { Raise } {
+    if s.len() > 100_000 { fail r.elsewhere("a long query as a text") }
+    let i = s.from()
+    let end = i + s.len()
+    // What ends in separators has nothing after them.
+    while end > i && r.text.byte(end - 1) == '&' { end -= 1 }
+    while i < end {
+        let to = i
+        let eq: Option<u64> = .None
+        while to < end && r.text.byte(to) != '&' { if r.text.byte(to) == '=' && eq is .None { eq = .Some(to) }
+            to += 1 }
+        if to == i || r.text.byte(i) == ' ' { fail r.elsewhere("a query as a text, with an empty place in it") }
+        let k = r.unescape_form(S.at(i, (eq ?? to) - i))?
+        for n in names.view_of() { if r.same(n, k) { fail r.elsewhere("a query as a text, with a name in it twice") } }
+        let v: Option<S> = .None
+        if eq is .Some(e) { v = .Some(r.unescape_form(S.at(e + 1, to - e - 1))?) }
+        names.push(k)
+        values.push(v)
+        if names.len() > 1000 { fail r.elsewhere("a query as a text, of a thousand names") }
+        i = to + 1
+    }
+}
 /// strip_tags: what is left of a text without its HTML, written as Rails writes it (its sanitizer reads HTML5, writes
 /// the text as HTML again, and escapes that once). Read here are the tags that only mark text, with plain attributes, and
 /// the few entities every page has. Anything else a browser would have to read, so Rails does.
-pub fn Rt.strip_tags(mut r: Rt, s: S) -> S fails { Raise } {
+pub fn Rt.strip_tags(mut r: Rt, s: S) -> S fails { Raise } { r.html_text(s, true)? }
+/// The text in HTML, by the same rule: as a text, or (`again`) written as HTML once more.
+pub fn Rt.html_text(mut r: Rt, s: S, again: bool) -> S fails { Raise } {
     let b = r.view(s).to_vec()
     let at = r.begin()
     let i: u64 = 0
@@ -855,19 +880,19 @@ pub fn Rt.strip_tags(mut r: Rt, s: S) -> S fails { Raise } {
         }
         if c == '&' {
             let n: u64 = 0
-            for e in ["&amp;", "&lt;", "&gt;", "&quot;", "&#39;", "&nbsp;"] { let w = std.bytes.of_str(e)
+            for (e, sign) in [("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&nbsp;", "\u{a0}")] { let w = std.bytes.of_str(e)
                 if n == 0 && i + w.len() <= b.len() && std.bytes.eq(b[i..i + w.len()], w) { n = w.len()
-                    r.text.push_str(e) } }
+                    r.text.push_str(if again { e } else { sign }) } }
             if n > 0 { i += n
                 continue }
             if i + 1 < b.len() { let d = b[i + 1]
                 if d == '#' || (d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z') { fail r.elsewhere("strip_tags of a text with an entity of another kind") } }
-            r.text.push_str("&amp;")
-        } else if c == '>' { r.text.push_str("&gt;") }
-        else if c == '"' { r.text.push_str("&quot;") }
-        else if c == '\'' { r.text.push_str("&#39;") }
+            r.text.push_str(if again { "&amp;" } else { "&" })
+        } else if again && c == '>' { r.text.push_str("&gt;") }
+        else if again && c == '"' { r.text.push_str("&quot;") }
+        else if again && c == '\'' { r.text.push_str("&#39;") }
         else if c < 32 && c != 9 && c != 10 { fail r.elsewhere("strip_tags of a text with control signs") }
-        else if c == 0xc2 && i + 1 < b.len() && b[i + 1] == 0xa0 { r.text.push_str("&nbsp;")
+        else if again && c == 0xc2 && i + 1 < b.len() && b[i + 1] == 0xa0 { r.text.push_str("&nbsp;")
             i += 1 }
         else if c == 0xc2 && i + 1 < b.len() && b[i + 1] < 0xa0 { fail r.elsewhere("strip_tags of a text with control signs") }
         else { r.text.push_byte(c) }

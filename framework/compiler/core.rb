@@ -638,6 +638,8 @@ module Bor
         inner = d.node.body
         body(inner)
       end
+      filled_by(key, d.node, given, node)
+      given = handed(key, d.node, given)
       code = "#{nm}(#{["mut cx", *(me ? [me.code] : []), *given.values.map(&:code)].join(", ")})?"
       t = ret(key)
       if t == :nil then emit "let _ = #{code}"; return NIL end

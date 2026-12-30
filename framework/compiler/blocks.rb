@@ -472,6 +472,7 @@ module Bor
       me = hold(me.code, me.type) if me && !static?(me) && !me.code.to_s.match?(/\A\w+\z/)
       ctx = { vars: {}, me:, cls:, mod:, kind:, file: d.file, prefix: "#{@fn.prefix}f#{@fn.frames}_", ret: to, blk: blk || :none, def_node: d.node }
       depth = @fn.depth
+      lent = kind == :middleware || @fn.kind == :middleware ? {} : lent_hashes(d.node, given, node)
       code, last = lines do
         with_ctx(ctx) do
           @fn.depth = 0
@@ -485,6 +486,7 @@ module Bor
             end
             next @fn.vars[k] = v if static?(v) || v.type == :nil || v.parts
             x = var(k, v.type)
+            filled(d.node, k, v, x.type, node) if kind != :middleware
             emit "#{x.code} = #{coerce(v, x.type).code}"
             # A word or number the source spells out stays known in a method written out in place, as it is in one
             # compiled for that value (literals_for); not for a parameter the method gives another value.
@@ -510,9 +512,10 @@ module Bor
             b.body[0..-2].each { stmt(_1) }
             r = b.body.last.arguments
             r ? settle(expr(r.arguments[0])) : NIL
-          else settle(body(b)) end
+          else settle(body(b)) end.tap { lent.each { |k, l| l.now = @fn.vars[k] } }
         end
       end
+      returned_hashes(lent, to, node)
       @fn.depth = depth
       @inlining.pop
       land(to, code, last)

@@ -13,6 +13,9 @@ class DrawnController < ApplicationController
     when "partial_status" then render partial: "part", locals: { word: "gone" }, status: :gone
     when "text" then render "drawn/plain", formats: :text, layout: false
     when "words" then words
+    when "walked" then walked
+    when "choice" then render plain: Choice.from(cookies, strict: params[:strict].present?).allows?(:figures).to_s
+    when "filled" then render plain: filled((params[:n] || 2).to_i).map(&:inspect).join("|")
     when "card" then @article = Article.order(:id).offset(params[:at].to_i).first
       render :card
     else render :show, status: :accepted
@@ -28,6 +31,42 @@ class DrawnController < ApplicationController
     lines << PARTS.select { |part| fits?(part) }.join("+")
     lines << PARTS.reject { |part| fits?(part) }.join("+")
     render plain: lines.join("\n")
+  end
+  # What stands under what, gone through from the top; a ring in it ends.
+  def walked
+    articles = Article.order(:id).limit(6).to_a
+    under = articles.group_by { |article| article.id / (params[:by] || 2).to_i }
+    seen = Set.new
+    walk = ->(article) { seen.add?(article.id) ? [ article, *under.fetch(article.id, []).flat_map(&walk) ] : [] }
+    down = ->(n) { n <= 0 ? "." : "#{n}#{down.call(n - 1)}" }
+    ids = articles.first(2).flat_map(&walk).map(&:id)
+    ids += articles.last(1).map(&:id) if params[:last]
+    render plain: "#{ids.join(",")} #{down.(ids.size)}"
+  end
+  # Lists and hashes made empty in one place and filled in another.
+  def filled(count)
+    a, b, c, d, e, f = [], [], {}, Set.new, [ 1 ], []
+    fill(a, count)
+    fill(b, count) { |n| n * 2 }
+    note(c, count)
+    see(d, count)
+    fill_words(e, count)
+    @kept = []
+    keep(count)
+    g = [ count ]
+    [ [ 1, 2 ], [ 3 ] ].each { |pair| pair << count
+      f << pair }
+    [ a, b, c, d.to_a, e, @kept, g, f, fill([], count), given_again([ 1 ], count) ]
+  end
+  def fill(list, count) = count.times.each { |n| list << (block_given? ? yield(n) : n) }.then { list }
+  def note(hash, n) = hash["n"] = n
+  def see(set, count) = count.times { |n| set.add("s#{n % 2}") }
+  def fill_words(list, count) = count.times { |n| list.push("w#{n}") }
+  def keep(count) = count.times { |n| @kept << n }
+  def given_again(list, count)
+    list = list.map(&:to_s)
+    list << "x" if count > 1
+    list
   end
   def fits?(part) = params[:"is_#{part}"].present?
 end

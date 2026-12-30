@@ -55,7 +55,7 @@ class ReportsController < ApplicationController
     when "grouped" then grouped
     when "asked" then asked
     when "same_thing" then same_thing
-    when "stripped" then @lines << helpers.strip_tags(params[:text].to_s) << (helpers.strip_tags(params[:text]) || "nothing").length.to_s << [ "%{a} of %{b}", "100%% %{b}" ].map { |shape| format(shape, a: 1, b: params[:what].size) }.join("|")
+    when "stripped" then @lines << helpers.strip_tags(params[:text].to_s) << (helpers.strip_tags(params[:text]) || "nothing").length.to_s << Nokogiri::HTML5.fragment(params[:text].to_s).text << [ "%{a} of %{b}", "100%% %{b}" ].map { |shape| format(shape, a: 1, b: params[:what].size) }.join("|")
     when "away" then redirect_to articles_path and return
     when "bare" then render plain: "bare" and return
     when "json" then render json: { bare: true } and return
