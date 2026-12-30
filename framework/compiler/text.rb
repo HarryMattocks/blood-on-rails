@@ -441,7 +441,8 @@ module Bor
               else V.new(nil, :str, nil, pieces.map { |p| p.is_a?(Integer) ? group(mm, p) : p }) end
         new = settle(new)
         # What is written is put together elsewhere first, so that it does not land in the middle of the answer.
-        new = held(new)
+        never = new.type == :never
+        new = never ? V.new("rt.S { v: 0 }", :never) : held(new)
         # A block that never comes to its end has no text to give: only its kind is wanted here.
         emit "\u0009#{new.type == :never ? "rt.S { v: 0 }" : new.code}"
         @fn.depth -= 1
