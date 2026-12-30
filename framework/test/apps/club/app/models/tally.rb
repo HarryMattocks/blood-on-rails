@@ -1,6 +1,7 @@
 # Counts by name: one row a name, whoever comes first.
 class Tally < ApplicationRecord
   has_many :notes
+  has_many :remarks, class_name: "Note", as: :about
 
   after_initialize :mark_new, if: :new_record?
 

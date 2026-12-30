@@ -286,47 +286,16 @@ class LedgerController < ApplicationController
         out << g.to_s << e.to_global_id.to_param << "#{g}" << g.model_id << g.model_name << g.app
       when "coloured" # the SQL's own question mark: which pins have a colour
         out << Pin.where("extra ? 'colour'").count.to_s << Pin.where("extra ?| array['flat', 'none']").where(name: params[:pin].to_s).count.to_s
-      when "tallied" # hashes with a default: counted, summed and gathered under keys that may be new
-        words = params[:text].to_s.split
-        counts = Hash.new(0)
-        words.each { |w| counts[w.downcase] += 1 }
-        out << counts.map { |w, n| "#{w}=#{n}" }.join(",") << counts["never"].to_s << counts.size.to_s << counts.key?("never").to_s << counts.fetch("never", 7).to_s
-        sums = Entry.order(:id).each_with_object(Hash.new(0)) { |e, all| all[e.kind] += e.amount.to_i }
-        out << sums.sort_by { |kind, sum| [ -sum, kind ] }.map { |kind, sum| "#{kind}:#{sum}" }.join(",") << sums.values.sum.to_s << sums["nothing"].to_s
-        lengths = Hash.new { |h, k| h[k] = [] }
-        words.each { |w| lengths[w.size] << w }
-        out << lengths.keys.sort.map { |n| "#{n}:#{lengths[n].join("+")}" }.join(",") << lengths[99].size.to_s << lengths.size.to_s << lengths.key?(99).to_s
-        firsts = Hash.new { |h, k| h[k] = 100 }
-        words.each { |w| firsts[w[0].to_s] += w.size }
-        out << firsts.to_a.map { |k, v| "#{k}#{v}" }.join(",") << firsts.to_json
-        nested = Hash.new { |h, k| h[k] = Hash.new(0) }
-        words.each { |w| nested[w.size][w[0].to_s] += 1 }
-        out << nested.map { |n, by| "#{n}(#{by.map { |c, m| "#{c}#{m}" }.join})" }.join(",") << nested.dig(1, "zz").to_s << nested.size.to_s
-        doubled = Hash.new { |_, k| k * 2 }
-        out << doubled[4].to_s << doubled.size.to_s << counts.merge("extra" => 5)["other"].to_s << counts.dup["x"].to_s << counts.select { |_, n| n > 1 }.keys.join("+")
-        out << counts.empty?.to_s << Hash.new(0).blank?.to_s << counts.default.to_s << (counts == { "a" => 1 }).to_s
-      when "sgid" # signed global ids: made, read back, and found only as what they are for
-        e = Entry.find(params[:id])
-        plain = e.to_sgid(expires_in: nil).to_s
-        shared = e.to_sgid(for: "share", expires_in: nil)
-        out << plain << shared.to_param << "#{shared}" << e.to_signed_global_id(for: :share, expires_in: nil).to_s << e.to_sgid_param(expires_in: nil) << e.to_gid_param
-        out << e.to_sgid.to_s.size.to_s << e.to_sgid(for: "share", expires_in: 1.hour).to_s.size.to_s << e.to_sgid(expires_at: nil).to_s
-        out << GlobalID::Locator.locate_signed(plain, only: Entry)&.title.to_s << GlobalID::Locator.locate_signed(plain, for: "share", only: Entry).nil?.to_s
-        out << GlobalID::Locator.locate_signed(shared.to_s, for: "share", only: Entry)&.title.to_s << GlobalID::Locator.locate_signed(e.to_sgid(for: "share").to_s, for: :share, only: [ Entry, Tally ]).nil?.to_s
-        out << GlobalID::Locator.locate_signed(e.to_sgid(expires_in: -1.minute).to_s, only: Entry).nil?.to_s << GlobalID::Locator.locate_signed(e.to_sgid(expires_in: 1.minute).to_s, only: Entry)&.id.to_s
-        out << GlobalID::Locator.locate_signed(plain, only: Tally).nil?.to_s << GlobalID::Locator.locate_signed(params[:sgid].to_s, only: Entry)&.title.to_s << GlobalID::Locator.locate_signed(params[:sgid]).nil?.to_s
+      when "tallied" then out = tallied_told
+      when "sgid" then out = sgid_told
       when "sgid_of" then out << Entry.find(params[:id]).to_sgid(expires_in: 1.hour).to_s
       when "sgid_gone" # the record a signed global id names is no longer there: Rails' own error
         t = Tally.create!(key: "gone-#{params[:id]}")
         token = t.to_sgid(expires_in: nil).to_s
         t.destroy
         out << GlobalID::Locator.locate_signed(token, only: Tally).nil?.to_s
-      when "message" # a message signed by a verifier of the app's own
-        v = Rails.application.message_verifier(:ledger)
-        e = Entry.find(params[:id])
-        out << v.generate({ "id" => e.id, "title" => e.title, "done" => e.done }, purpose: :peek) << v.generate([ e.id, e.title, nil ]) << v.generate(e.title, purpose: "word")
-        out << v.generate({ "id" => e.id }, expires_in: 5.minutes).size.to_s << v.generate(e.id, expires_in: 1.hour, purpose: :peek).size.to_s << v.generate("<b> & \u00e9 #{params[:text]}", purpose: :peek)
-        out << { "t" => "<b> & \u2029 #{params[:text]}" }.to_json
+      when "message" then out = message_told
+      when "owners" then out = owners_told
       when "parsed"
         begin
           data = JSON.parse(params[:json].to_s)
@@ -351,6 +320,89 @@ class LedgerController < ApplicationController
         out << "queued"
       else out << "?"
       end
+      out
+    end
+
+    # hashes with a default: counted, summed and gathered under keys that may be new
+    def tallied_told
+      out = []
+      words = params[:text].to_s.split
+      counts = Hash.new(0)
+      words.each { |w| counts[w.downcase] += 1 }
+      out << counts.map { |w, n| "#{w}=#{n}" }.join(",") << counts["never"].to_s << counts.size.to_s << counts.key?("never").to_s << counts.fetch("never", 7).to_s
+      sums = Entry.order(:id).each_with_object(Hash.new(0)) { |e, all| all[e.kind] += e.amount.to_i }
+      out << sums.sort_by { |kind, sum| [ -sum, kind ] }.map { |kind, sum| "#{kind}:#{sum}" }.join(",") << sums.values.sum.to_s << sums["nothing"].to_s
+      lengths = Hash.new { |h, k| h[k] = [] }
+      words.each { |w| lengths[w.size] << w }
+      out << lengths.keys.sort.map { |n| "#{n}:#{lengths[n].join("+")}" }.join(",") << lengths[99].size.to_s << lengths.size.to_s << lengths.key?(99).to_s
+      firsts = Hash.new { |h, k| h[k] = 100 }
+      words.each { |w| firsts[w[0].to_s] += w.size }
+      out << firsts.to_a.map { |k, v| "#{k}#{v}" }.join(",") << firsts.to_json
+      nested = Hash.new { |h, k| h[k] = Hash.new(0) }
+      words.each { |w| nested[w.size][w[0].to_s] += 1 }
+      out << nested.map { |n, by| "#{n}(#{by.map { |c, m| "#{c}#{m}" }.join})" }.join(",") << nested.dig(1, "zz").to_s << nested.size.to_s
+      doubled = Hash.new { |_, k| k * 2 }
+      out << doubled[4].to_s << doubled.size.to_s << counts.merge("extra" => 5)["other"].to_s << counts.dup["x"].to_s << counts.select { |_, n| n > 1 }.keys.join("+")
+      out << counts.empty?.to_s << Hash.new(0).blank?.to_s << counts.default.to_s << (counts == { "a" => 1 }).to_s
+      out
+    end
+
+    # signed global ids: made, read back, and found only as what they are for
+    def sgid_told
+      out = []
+      e = Entry.find(params[:id])
+      plain = e.to_sgid(expires_in: nil).to_s
+      shared = e.to_sgid(for: "share", expires_in: nil)
+      out << plain << shared.to_param << "#{shared}" << e.to_signed_global_id(for: :share, expires_in: nil).to_s << e.to_sgid_param(expires_in: nil) << e.to_gid_param
+      out << e.to_sgid.to_s.size.to_s << e.to_sgid(for: "share", expires_in: 1.hour).to_s.size.to_s << e.to_sgid(expires_at: nil).to_s
+      out << GlobalID::Locator.locate_signed(plain, only: Entry)&.title.to_s << GlobalID::Locator.locate_signed(plain, for: "share", only: Entry).nil?.to_s
+      out << GlobalID::Locator.locate_signed(shared.to_s, for: "share", only: Entry)&.title.to_s << GlobalID::Locator.locate_signed(e.to_sgid(for: "share").to_s, for: :share, only: [ Entry, Tally ]).nil?.to_s
+      out << GlobalID::Locator.locate_signed(e.to_sgid(expires_in: -1.minute).to_s, only: Entry).nil?.to_s << GlobalID::Locator.locate_signed(e.to_sgid(expires_in: 1.minute).to_s, only: Entry)&.id.to_s
+      out << GlobalID::Locator.locate_signed(plain, only: Tally).nil?.to_s << GlobalID::Locator.locate_signed(params[:sgid].to_s, only: Entry)&.title.to_s << GlobalID::Locator.locate_signed(params[:sgid]).nil?.to_s
+      out
+    end
+
+    # a message signed by a verifier of the app's own
+    def message_told
+      out = []
+      v = Rails.application.message_verifier(:ledger)
+      e = Entry.find(params[:id])
+      out << v.generate({ "id" => e.id, "title" => e.title, "done" => e.done }, purpose: :peek) << v.generate([ e.id, e.title, nil ]) << v.generate(e.title, purpose: "word")
+      out << v.generate({ "id" => e.id }, expires_in: 5.minutes).size.to_s << v.generate(e.id, expires_in: 1.hour, purpose: :peek).size.to_s << v.generate("<b> & \u00e9 #{params[:text]}", purpose: :peek)
+      out << { "t" => "<b> & \u2029 #{params[:text]}" }.to_json
+      out
+    end
+
+    # notes about an entry or a tally: what each is about, read one by one and all at once
+    def owners_told
+      out = []
+      e = Entry.find(params[:id])
+      t = Tally.find(params[:tally])
+      a = Note.create!(body: "on an entry", entry: e, about: e)
+      b = Note.create!(body: "on a tally", entry: e, about: t)
+      c = Note.create!(body: "on nothing", entry: e)
+      out << a.about.class.name << b.about.class.name << c.about.nil?.to_s << a.about.equal?(e).to_s
+      fresh = Note.find(a.id)
+      first = fresh.about
+      out << first.class.name << first&.id.to_s << fresh.about.equal?(first).to_s << first.equal?(e).to_s
+      fresh.about_id = params[:other].to_i
+      out << fresh.about&.id.to_s << fresh.about.equal?(first).to_s
+      fresh.about_type = "Tally"
+      fresh.about_id = t.id
+      out << fresh.about.class.name << fresh.about&.id.to_s
+      fresh.about_type = ""
+      out << fresh.about.nil?.to_s
+      fresh.about = nil
+      out << fresh.about.nil?.to_s << fresh.about_type.inspect
+      all = Note.where(entry: e).where("id >= ?", a.id).order(:id).includes(:about)
+      out << all.map { |x| x.about ? "#{x.about_type}:#{x.about.id}:#{x.about.class.name}" : "-" }.join(",")
+      Note.create!(body: "also", entry: e, about: e)
+      twice = Note.where(entry: e, about_type: "Entry").where("id >= ?", a.id).order(:id).preload(:about).to_a
+      out << twice.size.to_s << twice.map { |x| x.about&.id.to_s }.join("+") << twice.first.about.equal?(twice.last.about).to_s
+      apart = Note.where(entry: e, about_type: "Entry").where("id >= ?", a.id).order(:id).to_a
+      out << apart.first.about.equal?(apart.last.about).to_s << apart.first.about.equal?(apart.first.about).to_s
+      out << e.remarks.count.to_s << t.remarks.order(:id).map(&:body).join("|") << Note.where(about: e).count.to_s
+      Note.where(entry: e).where("id >= ?", a.id).destroy_all
       out
     end
 end

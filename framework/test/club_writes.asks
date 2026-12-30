@@ -119,6 +119,8 @@ wide("made"); wide("made with both",low="l",high="h"); wide("a low column",id="1
 wide("only the low one written","wide_only",id="1",low="L3"); wide("only the high one written","wide_only",id="2",high="H3"); wide("nothing written","wide_only",id="1")
 did("gid","gid",id="3"); did("gid, another","gid",id="4")
 # Hashes with a default.
+# A note about an entry or a tally: belongs_to with several kinds, read one by one and all at once.
+did("owners","owners",id="3",tally="1",other="4"); did("owners, others","owners",id="4",tally="2",other="9999")
 # Signed global ids and signed messages. A token that ends at some time differs from side to side: each side reads
 # the other's.
 did("sgid","sgid",id="3",sgid="nonsense"); did("sgid, another","sgid",id="4"); did("sgid of a record that is gone","sgid_gone",id="1")

@@ -8,6 +8,7 @@ class Entry < ApplicationRecord
   belongs_to :user, optional: true
   has_many :stamps, dependent: :destroy
   has_one :note, dependent: :nullify
+  has_many :remarks, class_name: "Note", as: :about
 
   enum :kind, %i[income expense transfer], default: :income
 
