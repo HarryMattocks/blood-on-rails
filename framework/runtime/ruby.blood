@@ -25,6 +25,14 @@ fn rx_try(p: [u8], pc0: u64, b: [u8], mut pos: u64, mut caps: Vec<i64>, text: [u
         if op == 0 { return 1 }
         else if op == 1 { if pos < b.len() && b[pos] < 128 && rx_in(p, pc + 1, b[pos]) { pos += 1
                 pc += 17 } else { ok = false } }
+        else if op == 12 {
+            // A set that also takes any character that is not ASCII, whole.
+            if pos < b.len() && b[pos] < 128 { if rx_in(p, pc + 1, b[pos]) { pos += 1
+                    pc += 17 } else { ok = false } }
+            else if pos < b.len() && b[pos] >= 192 { pos = next_char(b, pos)
+                pc += 17 }
+            else { ok = false }
+        }
         else if op == 2 { stack.push((rx_at(p, pc + 3), pos, 0, 0))
             pc = rx_at(p, pc + 1) }
         else if op == 9 { stack.push((rx_at(p, pc + 1), pos, 0, 0))
@@ -32,8 +40,9 @@ fn rx_try(p: [u8], pc0: u64, b: [u8], mut pos: u64, mut caps: Vec<i64>, text: [u
         else if op == 3 { pc = rx_at(p, pc + 1) }
         else if op == 4 { if rx_place(p[pc + 1], b, pos) { pc += 2 } else { ok = false } }
         else if op == 5 {
-            let side = p[pc + 1]
-            let there = if side < 2 { pos > 0 && b[pos - 1] < 128 && rx_in(p, pc + 2, b[pos - 1]) } else { pos < b.len() && b[pos] < 128 && rx_in(p, pc + 2, b[pos]) }
+            let other = p[pc + 1] >= 4
+            let side = p[pc + 1] & 3
+            let there = if side < 2 { pos > 0 && (if b[pos - 1] < 128 { rx_in(p, pc + 2, b[pos - 1]) } else { other }) } else { pos < b.len() && (if b[pos] < 128 { rx_in(p, pc + 2, b[pos]) } else { other }) }
             if there == (side == 0 || side == 2) { pc += 18 } else { ok = false }
         }
         else if op == 6 {
@@ -98,16 +107,18 @@ fn rx_lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
 /// Where a pattern is first found in a text at or after `from`: the start and end of the whole and of each group, as
 /// places in the text (-1 for a group that took no part), and last the text itself. Empty when it is not found.
 pub fn Rt.rx_caps(mut r: Rt, prog: S, s: S, from: u64, slots: [S]) -> Vec<i64> fails { Raise } {
-    let plain = true
-    for c in r.view(s) { if c >= 128 { plain = false } }
-    for w in slots { for c in r.view(w) { if c >= 128 { plain = false } } }
-    if !plain { fail r.elsewhere("a pattern on a text that is not ASCII") }
     let hex = r.view(prog)
     let p: Vec<u8> = []
     let i: u64 = 0
     while i + 1 < hex.len() { p.push(hex_of(hex[i]) * 16 + hex_of(hex[i + 1]))
         i += 2 }
-    let groups = p[0].to_u64()
+    let plain = true
+    for c in r.view(s) { if c >= 128 { plain = false } }
+    for w in slots { for c in r.view(w) { if c >= 128 { fail r.elsewhere("a pattern with a text put into it that is not ASCII") } } }
+    // A pattern that asks about letters of every script reads ASCII only; any other reads UTF-8, which must be sound.
+    if !plain && p[0] >= 128 { fail r.elsewhere("a pattern on a text that is not ASCII") }
+    if !plain && !r.utf8(s) { fail r.elsewhere("a pattern on a text that is not UTF-8") }
+    let groups = (p[0] & 127).to_u64()
     let caps: Vec<i64> = []
     let b = r.view(s)
     let steps: u64 = 0
@@ -115,6 +126,9 @@ pub fn Rt.rx_caps(mut r: Rt, prog: S, s: S, from: u64, slots: [S]) -> Vec<i64> f
     let found = false
     let long = false
     while st <= b.len() && !found && !long {
+        // Never from the middle of a character.
+        if st < b.len() && b[st] >= 128 && b[st] < 192 { st += 1
+            continue }
         caps.truncate(0)
         for _k in 0..(groups + 1) * 2 { caps.push(0 - 1) }
         let pos = st

@@ -19,9 +19,9 @@ class C:
         return r.status,H,t
     def token(s,action):
         i=s.last.find(f'action="{action}"'); m=re.search(r'name="authenticity_token" value="([^"]+)"',s.last[i:]); return html.unescape(m[1]) if i>=0 and m else "none"
-def clean(t): return re.sub(r'\d{4}-\d\d-\d\d([T ])\d\d:\d\d:\d\d(\.\d+)?',r'TIME\1',re.sub(r'(name="authenticity_token" value|name="csrf-token" content|name="csp-nonce" content)="[^"]*"',r'\1=""',t))
+def clean(t): return re.sub(r'\d{4}-\d\d-\d\d([T ])\d\d:\d\d:\d\d(\.\d+)?',r'TIME\1',re.sub(r'(name="authenticity_token" value|name="csrf-token" content|name="csp-nonce" content| nonce)="[^"]*"',r'\1=""',t))
 # The nonce of a content security policy is new for every answer, but the header and the page must name the same one.
-def nonces(r): return set(re.findall(r"'nonce-([^']+)'"," ".join(v for k,v in r[1] if k.startswith("content-security-policy")))+re.findall(r'name="csp-nonce" content="([^"]*)"',r[2]))
+def nonces(r): return set(re.findall(r"'nonce-([^']+)'"," ".join(v for k,v in r[1] if k.startswith("content-security-policy")))+re.findall(r'name="csp-nonce" content="([^"]*)"',r[2])+[html.unescape(x) for x in re.findall(r' nonce="([^"]*)"',r[2])])
 SKIP={"date","server","x-request-id","x-runtime","etag","content-length","connection","keep-alive"}
 def heads(h): return sorted((k,re.sub(r"'nonce-[^']+'","'nonce-..'",re.sub(r"=[^;]{30,}","=..",v)).strip()) for k,v in h if k not in SKIP)
 A,B=C(ports["rails"]),C(ports["blood"]); same=diff=0

@@ -11,6 +11,7 @@ module Bor
     ALL = (1 << 128) - 1
     POSIX = { "alpha" => (("a".."z").to_a + ("A".."Z").to_a).sum { 1 << _1.ord }, "digit" => DIGIT, "alnum" => WORD & ~(1 << 95), "upper" => ("A".."Z").sum { 1 << _1.ord },
               "lower" => ("a".."z").sum { 1 << _1.ord }, "space" => SPACE, "xdigit" => HEX, "word" => WORD, "blank" => (1 << 9) | (1 << 32),
+              "cntrl" => (0..31).sum { 1 << _1 } | (1 << 127), "graph" => (33..126).sum { 1 << _1 }, "print" => (32..126).sum { 1 << _1 },
               "punct" => (33..126).reject { (WORD >> _1) & 1 == 1 }.sum { 1 << _1 } }
     ESCAPES = { "n" => 10, "t" => 9, "r" => 13, "f" => 12, "v" => 11, "a" => 7, "e" => 27, "0" => 0 }
     ASSERTS = { "A" => 1, "z" => 2, "Z" => 3, "b" => 6, "B" => 7 }
@@ -32,7 +33,7 @@ module Bor
       no("the x option") if @ext && !groups
       no("characters that are not ASCII") unless @s.ascii_only?
       @fold = re.options & Regexp::IGNORECASE != 0
-      @dot = re.options & Regexp::MULTILINE != 0 ? ALL : ALL & ~(1 << 10)
+      @dot = re.options & Regexp::MULTILINE != 0 ? all : all & ~(1 << 10)
     end
     def no(what) = raise(Unsupported.new("the pattern #{@re.inspect}: #{what}"))
 
@@ -40,7 +41,7 @@ module Bor
     def program
       tree = alt
       no("an unmatched )") if @i < @s.size
-      @out = @groups ? [@count] : []
+      @out = @groups ? [@count | (@plain_only ? 128 : 0)] : []
       no("more than 100 groups") if @count > 100
       emit(tree)
       @out << 0
@@ -49,6 +50,10 @@ module Bor
     end
 
     private
+
+    # Every character. With groups the 129th place stands for any character that is not ASCII: such a pattern reads
+    # UTF-8, where `.` and [^x] take a whole character of another script and \w, \d, \s take none, as in Ruby.
+    def all = @groups ? (1 << 129) - 1 : ALL
 
     def peek = @s[@i]
     def take = @s[@i].tap { @i += 1 }
@@ -182,13 +187,13 @@ module Bor
     def shorthand(c)
       case c
       when "d" then DIGIT
-      when "D" then ALL & ~DIGIT
+      when "D" then all & ~DIGIT
       when "w" then WORD
-      when "W" then ALL & ~WORD
+      when "W" then all & ~WORD
       when "s" then SPACE
-      when "S" then ALL & ~SPACE
+      when "S" then all & ~SPACE
       when "h" then HEX
-      when "H" then ALL & ~HEX
+      when "H" then all & ~HEX
       end
     end
     def klass
@@ -205,6 +210,8 @@ module Bor
           m = @s[@i..].match(/\A:(\^?)(\w+):\]/) or no("this class")
           @i += m[0].size
           p = POSIX[m[2]] or no("[:#{m[2]}:]")
+          # What [[:alpha:]] takes of other scripts is Ruby's to know: such a pattern reads ASCII text only.
+          @plain_only = true
           set |= m[1] == "^" ? ALL & ~p : p
           next
         end
@@ -220,7 +227,7 @@ module Bor
         else set |= 1 << lo end
       end
       set = fold(set)
-      neg ? ALL & ~set : set
+      neg ? all & ~set : set
     end
     def class_escape
       c = take or no("a \\ at the end")
@@ -248,9 +255,9 @@ module Bor
       no("it is too long") if @out.size > (@groups ? LONG : LIMIT)
       case n[0]
       when :cat then n[1].each { emit(_1) }
-      when :set then @out.push(1, *mask(n[1]))
+      when :set then @out.push(n[1] >> 128 == 1 ? 12 : 1, *mask(n[1]))
       when :assert then @out.push(4, n[1])
-      when :look then @out.push(5, n[1], *mask(n[2]))
+      when :look then @out.push(5, n[1] + (n[2] >> 128 == 1 ? 4 : 0), *mask(n[2]))
       when :group
         @out.push(6, 2 * n[1])
         emit(n[2])

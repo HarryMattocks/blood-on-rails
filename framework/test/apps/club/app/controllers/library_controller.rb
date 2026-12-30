@@ -2,6 +2,7 @@
 class LibraryController < ApplicationController
   allow_unauthenticated_access
   around_action :at_the_desk
+  layout "library"
 
   def show
     @lines = []

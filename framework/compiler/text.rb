@@ -92,7 +92,7 @@ module Bor
       case n.name
       when :match then m
       when :!~ then V.new("!#{m.code}.is_some()", :bool)
-      else hold("(match #{m.code} { .Some(m) => Option.Some(cx.a_i64[m.to_u64()][0]), .None => .None })", [:opt, :int])
+      else hold("(match #{m.code} { .Some(m) => Option.Some(rx_chars(mut cx, m, 0)), .None => .None })", [:opt, :int])
       end
     end
     def on_match_write_node(n) = nope("a pattern that sets names by itself (`=~` with named groups)", n)
@@ -129,7 +129,7 @@ module Bor
       when :begin, :end
         i = expr(args[0]).lit
         nope("#{n.name}(#{args[0].slice})", n) unless i == 0
-        V.new("#{whole}[#{n.name == :begin ? 0 : 1}]", :int)
+        hold("rx_chars(mut cx, #{me.code}, #{n.name == :begin ? 0 : 1})", :int)
       when :captures, :to_a
         list = hold("#{arrays([:opt, :str])}_new([])", [:arr, [:opt, :str]])
         i = tmp

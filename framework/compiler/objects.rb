@@ -640,7 +640,7 @@ module Bor
       @kept.each_value { |_, _, name| fields << "#{name}: u32"; fresh << "#{name}: 0" }
       defs << "@derive(Copy) pub enum Any { N#{@kinds.map { |t, i| ", K#{i}(#{blood(t)})" }.join} }" if @kinds&.any?
       defs << TEXT_CMP
-      defs << RX_GROUP if @uses_rx
+      defs << RX_GROUP << RX_CHARS if @uses_rx
       [fields, fresh, reset, defs]
     end
     RX_GROUP = <<~BLOOD
@@ -652,6 +652,13 @@ module Bor
       if from < 0 { return .None }
       let s = rt.S { v: cx.a_i64[m.to_u64()][n - 1].to_u64() }
       .Some(rt.S.at(s.from() + from.to_u64(), (to - from).to_u64()))
+      }
+    BLOOD
+    RX_CHARS = <<~BLOOD
+      fn rx_chars(mut cx: Cx, m: u32, i: u64) -> i64 {
+      let n = cx.a_i64[m.to_u64()].len()
+      let s = rt.S { v: cx.a_i64[m.to_u64()][n - 1].to_u64() }
+      cx.rt.chars(rt.S.at(s.from(), cx.a_i64[m.to_u64()][i].to_u64()))
       }
     BLOOD
     TEXT_CMP = <<~BLOOD

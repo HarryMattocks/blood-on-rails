@@ -13,6 +13,41 @@ module LibraryHelper
     end
   end
 
+  # Which sheets a page needs, read from the page itself; and which modules its entry reaches, read from their sources.
+  MARKS = { "application" => /(?<![\w-])(?:panel|book)(?![\w-])/, "print" => /(?<![\w-])never-there/ }.freeze
+  IMPORT = /^\s*import\s*["']([^"']+)["']/
+
+  def page_sheets(html = content_for(:layout))
+    classes = html.to_s.scan(/class="([^"]*)"/).join(" ")
+    MARKS.filter_map { |sheet, mark| sheet if classes.match?(mark) }
+  end
+
+  def page_sheet_tags
+    sheets = page_sheets
+    stylesheet_link_tag(*sheets, "data-turbo-track": "dynamic") if sheets.any?
+  end
+
+  def module_links = safe_join(reached([ "application" ]).map { |name| tag.link(rel: "modulepreload", href: packages[name]) }, "\n")
+
+  def packages = @packages ||= Rails.application.importmap.preloaded_module_packages(resolver: self).to_h { |url, package| [ package.name, url ] }
+
+  def imports_of(name)
+    return [] unless packages.key?(name)
+    asset = Rails.application.assets.load_path.find("#{name}.js")
+    asset ? asset.content.to_s.scan(IMPORT).flatten.uniq : []
+  end
+
+  def reached(names)
+    seen = []
+    queue = names.dup
+    while (name = queue.shift)
+      next if seen.include?(name) || !packages.key?(name)
+      seen << name
+      queue.concat(imports_of(name))
+    end
+    seen
+  end
+
   def boxed(title, tone: nil)
     content_tag(:section, class: [ "box", tone ].compact.join(" ")) do
       tag.h2(title) + tag.p(yield)
