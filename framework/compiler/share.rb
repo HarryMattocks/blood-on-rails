@@ -41,12 +41,20 @@ module Bor
         [found]
       end)[0]
     end
+    # Plain things are alike when they read the same; an object only when it is the very one.
+    def alike(v)
+      case v
+      when nil, true, false, String, Symbol, Numeric, Module, Regexp, ActiveSupport::Duration then Facts::Asks.tell(v)
+      when Array, Set then [v.class.name, *v.map { alike(_1) }]
+      when Hash then v.instance_of?(Hash) ? v.map { |k, x| [alike(k), alike(x)] } : [v.class.name, v.object_id]
+      else [v.class.name, v.object_id] end
+    end
     # What a class_attribute of this name holds for a controller, as something that can be compared.
     def class_value(cls, name)
       ((@class_values ||= {})[[cls, name]] ||= begin
         c = Object.const_get(cls)
         ok = c.respond_to?(name) && (c.method_defined?(name) || c.private_method_defined?(name)) && @app.class_attribute?((c.method(name).source_location rescue nil), name)
-        [ok ? Facts::Asks.tell(c.public_send(name)) : nil]
+        [ok ? alike(c.public_send(name)) : nil]
       end)[0]
     end
     def responds_here(cls, name, all, view)

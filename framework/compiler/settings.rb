@@ -726,19 +726,25 @@ module Bor
     def constant(_app, name) = tell(Object.const_get(name))
     def helper_says(_app, c, name) = tell(Object.const_get(c).helpers.send(name))
     def class_attr(_app, c, name) = tell(Object.const_get(c).public_send(name))
-    # A value as something that reads the same at every start.
-    def tell(v)
+    # A value as something that reads the same at every start. A thing met again inside itself says only what it is.
+    def tell(v, inside = {}.compare_by_identity)
+      case v
+      when nil, true, false, Module, Symbol, Numeric, String then nil
+      else
+        return ["again", v.class.name] if inside[v]
+        inside = inside.merge(v => true)
+      end
       case v
       when String, Integer, Float, true, false, nil then v
       when Symbol then { "sym" => v.to_s }
-      when Array then v.map { tell(_1) }
-      when Set then [ "set", *v.map { tell(_1) } ]
-      when Hash then v.map { |k, x| [tell(k), tell(x)] }
+      when Array then v.map { tell(_1, inside) }
+      when Set then [ "set", *v.map { tell(_1, inside) } ]
+      when Hash then v.map { |k, x| [tell(k, inside), tell(x, inside)] }
       when ActiveSupport::Duration then ["seconds", v.to_f]
       when Module then v.name
       when Regexp then v.inspect
-      when Data, Struct then [v.class.name, tell(v.to_h)]
-      else v.instance_variables.empty? ? v.class.name : [v.class.name, v.instance_variables.map { [_1.to_s, tell(v.instance_variable_get(_1))] }] end
+      when Data, Struct then [v.class.name, tell(v.to_h, inside)]
+      else v.instance_variables.empty? ? v.class.name : [v.class.name, v.instance_variables.map { [_1.to_s, tell(v.instance_variable_get(_1), inside)] }] end
     end
   end
   class Compiler
