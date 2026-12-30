@@ -133,6 +133,18 @@ module Bor
     end
     # reselect(:column): what is asked of the rows anew; here, as with select, the one column a condition looks at.
     def rel_call(me, n, args, used)
+      # select(*columns) that leaves some columns out: the records are read whole here. They answer the same for
+      # every column that was asked for; one that was left out is there too, where Rails would raise.
+      if n.name == :select && n.block.nil? && args.any?(Prism::SplatNode)
+        names = begin
+          column_list(me.type[1], args, n)
+        rescue Blocked, Refused
+          raise
+        rescue Unsupported
+          nil
+        end
+        return me if names.is_a?(Array) && names.any? && names.all? { |x| (x.is_a?(String) || x.is_a?(Symbol)) && cols(me.type[1]).any? { _1.name == x.to_s } }
+      end
       return super unless n.name == :reselect && n.block.nil? && args.any? && args.none? { _1.is_a?(Prism::SplatNode) || _1.is_a?(Prism::KeywordHashNode) }
       super(me, Hashes::Rewritten.new(n, args, nil, :select), args, used)
     end

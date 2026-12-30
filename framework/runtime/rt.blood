@@ -46,7 +46,7 @@ pub struct Rt {
     binds: Vec<Bind>,
     rels: Vec<Rel>,
     failed: Vec<Failed>,
-    db: u64, stmts: Map<str, u64>, in_tx: bool, wrote: bool, whole: bool, lost: bool, reports: u8, cache: Cache, place: str, asked: u32, route: u64, own: u32, odds: Vec<(u32, u32)>, zones: Zones, pg: bool, rescues: bool, preload: Vec<(u32, S)>, typed: Vec<(u64, S, S)>,
+    db: u64, stmts: Map<str, u64>, in_tx: bool, wrote: bool, whole: bool, lost: bool, reports: u8, cache: Cache, place: str, asked: u32, route: u64, own: u32, odds: Vec<(u32, u32)>, zones: Zones, pg: bool, rescues: bool, preload: Vec<(u32, S)>, froms: Vec<(u32, S)>, typed: Vec<(u64, S, S)>,
     // the request
     method: str, path: str, base: str, format: S, format_given: bool,
     agent: str, origin: Option<str>, token: Option<str>, none_match: Option<str>, req_id: Option<str>,
@@ -70,7 +70,7 @@ pub fn Rt.new(db: u64) -> Rt {
     let nil = S { v: 0 }
     Rt {
         text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", jump: 0, app_err: 0,
-        params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
+        params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_read: false,
         status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true,
@@ -91,6 +91,7 @@ pub fn Rt.reset(mut r: Rt) {
     r.asked = 0
     r.rescues = false
     r.preload.truncate(0)
+    r.froms.truncate(0)
     r.typed.truncate(0)
     if r.jar.len() > 0 { r.jar = [] }
     if r.gone.len() > 0 { r.gone = [] }
@@ -641,8 +642,9 @@ pub fn Rt.rel_limit(mut r: Rt, of: u32, n: i64, skip: Option<i64>) -> u32 {
     r.same_preloads(of)
 }
 /// The statement for `head` (SELECT ... FROM ...) and this relation, with its values bound.
-pub fn Rt.rel_open(mut r: Rt, of: u32, head: S) -> u64 needs { Sqlite } fails { Raise } {
+pub fn Rt.rel_open(mut r: Rt, of: u32, head0: S) -> u64 needs { Sqlite } fails { Raise } {
     let q = r.rels[of.to_u64()]
+    let head = r.rel_head(of, head0)
     let at = r.begin()
     if q.distinct { r.text.push_str("SELECT DISTINCT")
         r.add(S.at(head.from() + 6, head.len() - 6)) } else { r.add(head) }
@@ -664,6 +666,7 @@ pub fn Rt.rel_open(mut r: Rt, of: u32, head: S) -> u64 needs { Sqlite } fails { 
 pub fn Rt.rel_grouped(mut r: Rt, of: u32, head: S, group: S, having: S, more: [Bind]) -> u64 needs { Sqlite } fails { Raise } {
     let q = r.rels[of.to_u64()]
     if q.distinct { fail r.elsewhere("group of a distinct query") }
+    for i in 0..r.froms.len() { if r.froms[i].0 == of { fail r.elsewhere("group of a query that reads from a place of its own") } }
     let at = r.begin()
     r.add(head)
     r.add(q.joins)
@@ -834,7 +837,34 @@ pub fn Rt.passed(mut r: Rt) { if r.route < r.odds.len() && r.err is .Elsewhere {
 fn Rt.same_preloads(mut r: Rt, of: u32) -> u32 {
     let n = (r.rels.len() - 1).to_u32()
     for i in 0..r.preload.len() { if r.preload[i].0 == of { r.preload.push((n, r.preload[i].1)) } }
+    for i in 0..r.froms.len() { if r.froms[i].0 == of { r.froms.push((n, r.froms[i].1)) } }
     n
+}
+/// from("(...) AS posts"): the query reads its rows from there, under the name of its own table.
+pub fn Rt.rel_from(mut r: Rt, of: u32, text: S) -> u32 {
+    let q = r.rels[of.to_u64()]
+    r.rels.push(Rel { rows: .None, ..q })
+    let n = r.same_preloads(of)
+    r.froms.retain { f => f.0 != n }
+    r.froms.push((n, text))
+    n
+}
+/// "SELECT what FROM table" as the query asks it: from its own place where it was given one.
+pub fn Rt.rel_head(mut r: Rt, of: u32, head: S) -> S {
+    let place = S { v: 0 }
+    let found = false
+    for i in 0..r.froms.len() { if r.froms[i].0 == of { place = r.froms[i].1
+            found = true } }
+    if !found { return head }
+    let h = r.view(head).to_vec()
+    let cut = h.len()
+    let i: u64 = 0
+    while i + 6 <= h.len() && cut == h.len() { if std.bytes.eq(h[i..i + 6], " FROM ") { cut = i + 6 }
+        i += 1 }
+    let at = r.begin()
+    r.text.push_bytes(h[0..cut])
+    r.add(place)
+    r.done(at)
 }
 pub fn Rt.rel_preload(mut r: Rt, of: u32, name: S) -> u32 {
     let q = r.rels[of.to_u64()]

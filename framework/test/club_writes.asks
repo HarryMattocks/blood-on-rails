@@ -149,6 +149,8 @@ if _os.path.exists(sys.argv[3][:-5]+"/config/storage.yml"):
 go("ledger form, one sheet",get("/ledger/new")); go("ledger form, the sheet twice",get("/ledger/new?print=1"))
 for _n in ["1532.50","26855","0.004","-1234567.891","12.0","999.96","0"]: did("inner "+_n,"inner",tally="1",n=_n)
 go("ledger inner, the request named",lambda c:c.ask("POST","/ledger/do/inner",{"tally":"2","n":"1","show":"1"},h={"X-Request-Id":"abc-123 !_x"}))
+# The SQL of one query inside another.
+did("sql","sql",id="3",label="Paid"); did("sql, a mark in the label","sql",id="4",label="Pa'id"); did("sql, no label","sql",id="9")
 # A list of several kinds of thing.
 did("mixed","mixed",id="3"); did("mixed, another","mixed",id="4")
 # Signed global ids and signed messages. A token that ends at some time differs from side to side: each side reads

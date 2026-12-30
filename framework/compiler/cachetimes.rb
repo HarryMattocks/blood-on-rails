@@ -32,6 +32,22 @@ module Bor
       v = settle(v)
       return v.lit.to_s if v.lit.is_a?(Float) && !v.parts
       return V.new(nil, :str, nil, [v]) if v.type == :float
+      # A list that may be nil: nil alone is no key (Rails' to refuse); inside a list it is nothing between its strokes.
+      if opt?(v.type) && arr?(v.type[1]) && !v.parts
+        v = held(v)
+        x = tmp
+        unless inside
+          emit "let .Some(#{x}) = #{v.code} else { fail cx.rt.elsewhere(\"nil as a cache key\") }"
+          return cache_part(V.new(x, v.type[1]), n, inside)
+        end
+        r = hold(text(""), :str)
+        code, y = lines { z = cache_part(V.new(x, v.type[1]), n, true); z.is_a?(String) ? from_ruby(z) : settle(V.new(nil, :str, nil, [z])) }
+        emit "if #{v.code} is .Some(#{x}) {"
+        @fn.lines.concat(code)
+        emit "#{r.code} = #{y.code}"
+        emit "}"
+        return r
+      end
       return super unless arr?(v.type) && !v.parts
       return (inside ? "" : nope("an empty list as a cache key", n)) if v.type[1] == :nil
       v = held(v)

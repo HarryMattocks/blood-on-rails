@@ -300,6 +300,7 @@ class LedgerController < ApplicationController
       when "message" then out = message_told
       when "owners" then out = owners_told
       when "put" then out = put_told
+      when "sql" then out = sql_told
       when "inner" then out = inner_told
       when "mixed" then out = mixed_told
       when "files" then out = files_told
@@ -490,6 +491,8 @@ class LedgerController < ApplicationController
       out << JSON.generate(dated) << dated["on"].to_s
       keys = [ kept.size, params[:keep], :parts, kept.size > 1, 1.5 ]
       out << Rails.cache.fetch(keys) { "kept for #{keys.size}" } << Rails.cache.fetch([ "sifted", whole.keys ]) { whole.keys.join("+") } << Rails.cache.fetch(2.25) { "a number" }
+      maybe = (whole.keys if params[:keep])
+      out << Rails.cache.fetch([ "sifted keys", maybe, kept.size ]) { "with #{maybe.to_a.size}" }
       out
     end
 
@@ -550,6 +553,26 @@ class LedgerController < ApplicationController
       price = Entry.new(price: params[:n].to_s).price
       out << (price ? helpers.priced(price) : "no price")
       out << request.request_id.size.to_s << (request.request_id == request.uuid).to_s << (params[:show] ? request.request_id : "-")
+      out
+    end
+
+    # the SQL of one query put into another: entries that have a stamp so labelled, or a note
+    def sql_told
+      out = []
+      made = Stamp.create!(entry: Entry.find(params[:id]), label: params[:label].presence || "none", weight: 3)
+      stamped = Stamp.where("stamps.entry_id = entries.id").where(label: params[:label].to_s).select(1).to_sql
+      noted = Note.where("notes.entry_id = entries.id").where(entry_id: [ params[:id].to_i, 4 ]).where(tally_id: nil).select(1).to_sql
+      either = [ stamped, noted ].map { "EXISTS (#{_1})" }.join(" OR ")
+      out << Entry.where(either).order(:id).pluck(:id).join(",") << Entry.where("EXISTS (#{stamped})").count.to_s << Entry.where("NOT EXISTS (#{noted})").where(done: true).count.to_s
+      done = Entry.where(done: true, kind: :transfer).where("id > ?", 0).order(:id).limit(2).select(:id).to_sql
+      heavy = Stamp.where(weight: 3, entry_id: params[:id].to_i).distinct.select(:entry_id).to_sql
+      out << Entry.where("id IN (#{heavy})").pluck(:id).join("+")
+      first = Entry.where(done: true).where("id < ?", 5)
+      more = Entry.where(id: Stamp.where(weight: 3).reselect(:entry_id))
+      both = Entry.from("(#{first.to_sql} UNION #{more.to_sql}) AS entries").order(:kind, :id)
+      out << both.to_a.map { |x| "#{x.id}#{x.kind[0]}" }.join(",") << both.where(done: false).count.to_s << both.limit(1).pluck(:title).join
+      made.destroy
+      out << Entry.where("id IN (#{done})").count.to_s << Stamp.where("entry_id IN (#{Entry.where(done: false).select(:id).to_sql})").count.to_s
       out
     end
 end

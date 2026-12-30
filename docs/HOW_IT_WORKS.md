@@ -60,6 +60,7 @@ With no Rails behind (the compiled program alone), such a request is an error 50
 `models.rb`, `relations.rb` and `grouped.rb` make the queries. A relation is not run before something asks for its rows.
 
 - **Conditions:** hashes, lists, ranges, other queries, associations, written SQL with `?` or names, `not`, `or`, `merge`, `where.missing`; scopes and class methods are the app's own code. Joins by association or by written SQL, `has_many :through`, `has_one`, associations with a rule of their own.
+- **The SQL of a query** (`to_sql`) is the query as this program asks it, with its values written in. It says what Rails' SQL says but is not the same text, so it is a kind of its own that may only go into other SQL: `where("EXISTS (#{links.select(1).to_sql})")`, `from("(#{a.to_sql} UNION #{b.to_sql}) AS posts")`. It is never shown, compared or kept.
 - **Figures:** `count`, `sum`, `maximum`, `minimum`, `pluck` and `pick`; `group` by one or more columns with `having` and `order`. Of written SQL (`pick(Arel.sql("MAX(updated_at)"))`) the kind has to be plain from the text: a count, the most or least of a column, a text out of JSON.
 - **More than the columns:** `select("shows.*, halls.name AS hall_name")` gives whole records that remember what else was asked of their rows.
 - **Arel** that the source spells out is written as SQL by Arel itself while building.

@@ -41,6 +41,7 @@ pub fn Wr.enrolled(w: Wr, record: u64) -> bool {
 pub fn w_change(mut r: Rt, of: u32, head: S, values: [Bind]) -> i64 needs { Sqlite } fails { Raise } {
     let q = r.rels[of.to_u64()]
     if q.joins.len() > 0 || q.order.len() > 0 || q.limit >= 0 || q.offset > 0 || q.distinct { fail r.elsewhere("a change of the rows of a query with joins, an order or a limit") }
+    for i in 0..r.froms.len() { if r.froms[i].0 == of { fail r.elsewhere("a change of the rows of a query that reads from a place of its own") } }
     let at = r.begin()
     r.add(head)
     if q.cond.len() > 0 { r.text.push_str(" WHERE ")
@@ -500,6 +501,59 @@ pub fn w_delimit_text(mut r: Rt, s: S, delim: S, sep: S) -> S {
     for j in first..n { if b[j] == '.' { r.add(sep) } else { r.text.push_byte(b[j]) } }
     r.done(at)
 }
+// ---------- the SQL of a query, with its values written in ----------
+
+/// A piece of a query's SQL, each place (?) outside of quotes filled with the value that stands for it.
+fn w_sql_filled(mut r: Rt, s: S, q: Rel, mut next: u64, mut o: std.bytes.Bytes) fails { Raise } {
+    let b = r.view(s).to_vec()
+    let quote: u8 = 0
+    for c in b {
+        if quote != 0 { if c == quote { quote = 0 }
+            o.push_byte(c)
+            continue }
+        if c == 39 || c == '"' { quote = c
+            o.push_byte(c)
+            continue }
+        if c != '?' { o.push_byte(c)
+            continue }
+        if next >= q.count.to_u64() { fail r.elsewhere("the SQL of a query with more places than values") }
+        let v = r.binds[q.from.to_u64() + next]
+        next += 1
+        match v {
+            .Null => o.push_str("NULL")
+            // PostgreSQL takes a quoted number for a number and for true or false alike, as it takes a value sent beside the query.
+            .Int(n) => { if r.pg { o.push_str("'$n'") } else { o.push_str("$n") } }
+            .Real(_) => { fail r.elsewhere("the SQL of a query with a number that has a point") }
+            .Text(t) => { o.push_byte(39)
+                for x in r.view(t) { if x == 0 || x == '?' { fail r.elsewhere("the SQL of a query with a value that has a question mark") }
+                    if x == 39 { o.push_byte(39) }
+                    o.push_byte(x) }
+                o.push_byte(39) }
+        }
+    }
+}
+/// relation.to_sql, for SQL that goes into other SQL: the query as it would be asked, with its values written in.
+pub fn w_rel_sql(mut r: Rt, of: u32, head: S) -> S fails { Raise } {
+    let q = r.rels[of.to_u64()]
+    let o = std.bytes.Bytes.new()
+    let own = r.rel_head(of, head)
+    let h = r.view(own).to_vec()
+    if q.distinct { o.push_str("SELECT DISTINCT")
+        o.push_bytes(h[6..h.len()]) } else { o.push_bytes(h) }
+    let next: u64 = 0
+    w_sql_filled(mut r, q.joins, q, mut next, mut o)?
+    if q.cond.len() > 0 { o.push_str(" WHERE ")
+        w_sql_filled(mut r, q.cond, q, mut next, mut o)? }
+    if q.order.len() > 0 { o.push_str(" ORDER BY ")
+        w_sql_filled(mut r, q.order, q, mut next, mut o)? }
+    if q.limit >= 0 { o.push_str(" LIMIT ${q.limit}") }
+    if q.offset > 0 { o.push_str(" OFFSET ${q.offset}") }
+    if next != q.count.to_u64() { fail r.elsewhere("the SQL of a query with more values than places") }
+    let at = r.begin()
+    r.text.push_bytes(o.view_of())
+    r.done(at)
+}
+
 // ---------- attached files: what their addresses are made of ----------
 
 /// Whether a kind of file is one of those named in a list with commas between.
