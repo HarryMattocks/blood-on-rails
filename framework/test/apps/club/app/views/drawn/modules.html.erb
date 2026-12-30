@@ -1,0 +1,3 @@
+<%= safe_join(drawn_modules(params[:names].to_s.split(",")), "\n") %>
+<p><%= known_modules.keys.join(",") %></p>
+<p><%= Rails.application.assets.load_path.find(params[:file].to_s)&.digest || "no such file" %></p>

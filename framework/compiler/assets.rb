@@ -1,0 +1,102 @@
+module Bor
+  # What a page reads of the app's own files: the assets by their name (their digest and what is in them), the
+  # packages of the import map, and the setting of where assets are served from. Which there are is asked when the server starts;
+  # what is in a file is read when a page wants it, as Propshaft does.
+  module Assets
+    NIL = V.new(".None", :nil).freeze
+    PACKAGE = %w[name path integrity].freeze
+
+    def static?(v) = %i[assembly load_path page_config].include?(v.type) || super
+    def unitable?(t) = %i[asset map_package].include?(t) || super
+    def show(t) = { asset: "an asset", map_package: "a package of the import map", page_config: "the page's settings", assembly: "the assets", load_path: "the assets" }[t] || super
+
+    def rails_app_call(me, n, args, used)
+      return V.new(nil, :assembly) if n.name == :assets && args.empty? && defined?(Propshaft::Assembly) && Rails.application.assets.instance_of?(Propshaft::Assembly)
+      super
+    end
+    def assembly_call(_me, n, args, _used) = n.name == :load_path && args.empty? ? V.new(nil, :load_path) : nil
+    def fact_list(what, name) = facts.value(["assets_#{what}"], name) || nope("#{name}: not a list of texts")
+    def load_path_call(_me, n, args, _used)
+      return nil unless n.name == :find && args.size == 1 && !n.block
+      s = settle(expr(args[0]))
+      return s if s.type == :never
+      nope("an asset found by #{show(s.type)}", n) unless %i[str safe].include?(s.type)
+      hold("cx.facts.place(cx.rt, #{fact_list("names", "the names of the assets")}, #{s.code})", [:opt, :asset])
+    end
+    def asset_call(me, n, args, _used)
+      return nil unless args.empty?
+      case n.name
+      when :digest then hold("cx.facts.nth(#{fact_list("digests", "the digests of the assets")}, #{me.code})", :str)
+      when :content then hold("cx.rt.file_text(cx.facts.nth(#{fact_list("files", "the files of the assets")}, #{me.code}))?", :str)
+      end
+    end
+
+    # Rails.application.importmap.preloaded_module_packages(resolver: self): { address => package }. The import map
+    # works it out once and keeps it.
+    def importmap_call(me, n, args, used)
+      return super unless n.name == :preloaded_module_packages
+      o = args.size == 1 && args[0].is_a?(Prism::KeywordHashNode) ? args[0].elements : []
+      r = o.size == 1 && o[0].is_a?(Prism::AssocNode) && o[0].key.unescaped == "resolver" ? o[0].value : nil
+      # The page itself, or its helpers: an address of an asset is the same for all of them while the host is a setting.
+      nope("preloaded_module_packages without the page or its helpers as its resolver", n) unless r.is_a?(Prism::SelfNode) && view? || (r && expr(r).type.then { _1.is_a?(Array) && _1[0] == :helpers })
+      asset_host(n)
+      i = packages("addresses")
+      h = hash_new(:str, :map_package)
+      k = tmp
+      emit "for #{k} in 0..cx.facts.size(#{i}) { #{hkeys(h)}.push(cx.facts.nth(#{i}, #{k}.to_u32()))"
+      emit "#{hvals(h)}.push(#{k}.to_u32()) }"
+      h
+    end
+    def packages(what) = facts.value(["packages", what], "the packages of the import map") || nope("the import map")
+    def map_package_call(me, n, args, _used)
+      return nil unless args.empty?
+      if PACKAGE.include?(n.name.to_s)
+        v = hold("cx.facts.nth(#{packages(n.name.to_s)}, #{me.code})", :str)
+        return v unless n.name == :integrity
+        return hold("(if #{v.code}.len() == 0 { Option<rt.S>.None } else { Option.Some(#{v.code}) })", [:opt, :str])
+      end
+      V.new("(cx.facts.nth(#{packages("preload")}, #{me.code}).len() > 0)", :bool) if n.name == :preload
+    end
+
+    # `config` in a page is its controller's.
+    def free_call(n, args, used)
+      return V.new(nil, :page_config) if n.name == :config && n.receiver.nil? && args.empty? && n.block.nil? && view? && !@fn.vars.key?(:config) && !@app.find_def(Object.const_get(@fn.raw_cls)._helpers, :config)
+      super
+    end
+    def page_config_call(_me, n, args, _used) = n.name == :asset_host && args.empty? ? asset_host(n) : nil
+    def asset_host(n)
+      c = Object.const_get(@fn.cls)
+      nope("asset_host of #{c}", n) unless c.respond_to?(:config)
+      h = c.config.asset_host
+      nope("an asset_host that is worked out for each asset", n) unless h.nil? || h.is_a?(String)
+      fact(["asset_host", c.name], "where assets are served from", n)
+    end
+
+    # ---------- kept by the process ----------
+
+    def cacheable?(t) = t == :map_package || super
+    def to_cached(v, n) = v.type == :map_package ? "cx.rt.mv_int(#{settle(v).code}.to_i64())" : super
+    def cached_kinds(t) = t == :map_package ? [3] : super
+    def from_cached(x, t, n)
+      return super unless t == :map_package
+      v = super(x, :int, n)
+      V.new("#{v.code}.to_u32()", :map_package)
+    end
+  end
+  module Facts::Asks
+    module_function
+    def assets_all = Rails.application.assets.load_path.assets.sort_by { _1.logical_path.to_s.b }
+    def assets_names(_app) = assets_all.map { _1.logical_path.to_s }
+    def assets_files(_app) = assets_all.map { _1.path.to_s }
+    def assets_digests(_app) = assets_all.map(&:digest)
+    def packages(_app, what)
+      all = Rails.application.importmap.preloaded_module_packages(resolver: ApplicationController.helpers)
+      return all.keys.map(&:to_s) if what == "addresses"
+      all.values.map { |p| what == "preload" ? (p.preload ? "yes" : "") : p.public_send(what).to_s }
+    end
+    def asset_host(_app, c) = Object.const_get(c).config.asset_host
+  end
+  class Compiler
+    prepend Assets
+  end
+end

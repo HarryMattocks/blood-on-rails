@@ -8,6 +8,7 @@
 #include <openssl/params.h>
 #include <dirent.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -205,6 +206,14 @@ int64_t bor_c_float_time(int64_t ns) {
 }
 /* Whether public/ may hold a file for this path: 0 when nothing in the folder begins as the path does. The folder is
    looked at once a second at most, so that a page costs no look at the disk. */
+/* How long a file is, or -1; what fits of it is written to `to`. */
+int64_t bor_c_file_read(const char *path, size_t n, uint8_t *to, size_t room) {
+  char *name = strndup(path, n); if (!name) return -1;
+  FILE *f = fopen(name, "rb"); free(name); if (!f) return -1;
+  int64_t size = fseek(f, 0, SEEK_END) ? -1 : (int64_t)ftell(f);
+  if (size > 0 && room > (size_t)size) { rewind(f); if (fread(to, 1, (size_t)size, f) != (size_t)size) size = -1; }
+  fclose(f); return size;
+}
 int32_t bor_c_public_may(const char *dir, size_t dn, const char *path, size_t n) {
   static __thread char **names; static __thread size_t count; static __thread time_t at; static __thread char *of;
   struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);

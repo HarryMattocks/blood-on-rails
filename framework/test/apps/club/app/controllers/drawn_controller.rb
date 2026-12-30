@@ -14,6 +14,7 @@ class DrawnController < ApplicationController
     when "text" then render "drawn/plain", formats: :text, layout: false
     when "words" then words
     when "walked" then walked
+    when "modules" then render :modules
     when "remarks" then render plain: Remark.order(:id).limit(8).map { |r| "#{r.id}:#{r.sample&.author}:#{r.others.count}:#{r.others.order(:id).map(&:id).join("+")}" }.join("\n")
     when "sided"
       word, tone, count = sided(params[:side].to_s)

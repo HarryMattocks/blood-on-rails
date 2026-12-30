@@ -39,6 +39,24 @@ fn fact_text(mut r: Rt, b: [u8], mut at: u64) -> Option<S> {
 
 /// Reads what the helper sent: `bor-facts ID N` and the values, or `bor-facts ID off WHY`. The texts are kept with the
 /// program's own, for as long as it runs. False, with `why` set, when the compiled routes have to stay off.
+pub fn Facts.size(f: Facts, i: u64) -> u64 { match f.vals[i] { .List(l) => l.len(), _ => 0 } }
+@inline pub fn Facts.nth(f: Facts, i: u64, n: u32) -> S { match f.vals[i] { .List(l) => l[n.to_u64()], _ => S { v: 0 } } }
+/// Where a text stands in a list that is in order.
+pub fn Facts.place(f: Facts, r: Rt, i: u64, s: S) -> Option<u32> {
+    match f.vals[i] {
+        .List(l) => {
+            let lo: u64 = 0
+            let hi = l.len()
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if r.same(l[mid], s) { return .Some(mid.to_u32()) }
+                if r.before(l[mid], s) { lo = mid + 1 } else { hi = mid }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
 pub fn Facts.load(mut f: Facts, mut r: Rt, b: [u8], id: str, kinds: str) -> bool {
     let nl = std.bytes.find_byte(b, 0, b.len(), '\n')
     if nl >= b.len() { f.why = "the helper gave no answer"

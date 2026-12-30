@@ -838,6 +838,28 @@ pub fn Rt.query_all(mut r: Rt, mut names: Vec<S>, mut values: Vec<Option<S>>) fa
         values.push(if p.kind == TEXT { .Some(p.val) } else { .None })
         n = p.next }
 }
+/// Whether one text comes before another, by its bytes.
+pub fn Rt.before(r: Rt, a: S, b: S) -> bool {
+    let x = r.view(a)
+    let y = r.view(b)
+    let n = std.num.min(x.len(), y.len())
+    for i in 0..n { if x[i] != y[i] { return x[i] < y[i] } }
+    x.len() < y.len()
+}
+/// What is in a file, as a text. One that is not there, or is no text, is Rails'.
+pub fn Rt.file_text(mut r: Rt, path: S) -> S needs { crypt.Ssl } fails { Raise } {
+    let none = std.bytes.Bytes.zeroed(1).into_vec()
+    let p = r.view(path).to_vec()
+    let n = crypt.Ssl.file_read(p, mut none)
+    if n < 0 || n > 8_000_000 { fail r.elsewhere("a file that is not there, or a very long one") }
+    let to = std.bytes.Bytes.zeroed(n.to_u64() + 1).into_vec()
+    let got = crypt.Ssl.file_read(p, mut to)
+    if got != n { fail r.elsewhere("a file that changes while it is read") }
+    let at = r.begin()
+    for i in 0..n.to_u64() { if to[i] >= 0x80 { fail r.elsewhere("a file with letters past ASCII, read as bytes") }
+        r.text.push_byte(to[i]) }
+    r.done(at)
+}
 /// Rack::Utils.parse_query: `a=1&b=2`, each name once. A name that comes twice makes a list there: that is Rails'.
 pub fn Rt.parse_query(mut r: Rt, s: S, mut names: Vec<S>, mut values: Vec<Option<S>>) fails { Raise } {
     if s.len() > 100_000 { fail r.elsewhere("a long query as a text") }
