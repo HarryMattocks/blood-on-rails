@@ -370,6 +370,13 @@ module Bor
       if n.receiver.nil? && args.empty? && !n.block && !@fn.vars.key?(n.name) && %i[controller view].include?(@fn.kind)
         return V.new(nil, [:engine, n.name.to_s]) if engines.key?(n.name.to_s)
       end
+      # `cache key do ... end` in a page, and cache_if and cache_unless: what the block writes is what the cache would
+      # hold, so the block is the page. The key is worked out all the same, as Rails works it out before it looks.
+      if n.receiver.nil? && n.block.is_a?(Prism::BlockNode) && view? && %i[cache cache_if cache_unless].include?(n.name) && !@fn.vars.key?(n.name)
+        args.each { |a| a.is_a?(Prism::KeywordHashNode) ? expr(a).lit.each_value { settle(_1) } : real(expr(a)) }
+        call_block(blk_of(n.block), [])
+        return NIL
+      end
       if n.receiver.nil? && !n.block && %i[controller view].include?(@fn.kind) && !@fn.vars.key?(n.name)
         return page_here(n, args) if n.name == :current_page?
         if n.name == :url_for && args.size == 1 && args[0].is_a?(Prism::KeywordHashNode)

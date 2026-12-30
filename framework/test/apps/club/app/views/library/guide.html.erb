@@ -22,3 +22,5 @@
 <%= tag.span("marks", class: "marks", data: guide_marks) %>
 <%= tag.span("more", data: { **guide_marks, page_kind: "guide" }, aria: { label: "more" }) %>
 <%= link_to "again", library_topic_path("x", **guide_marks) %>
+<% cache_if params[:q].blank?, [ "guide", params[:page].to_s, guide_sections.size ], expires_in: 1.minute do %><p class="kept">Kept for <%= params[:page].presence || "everyone" %>, <%= guide_sections.size %> parts.</p><% end %>
+<% cache "guide-foot" do %><footer>The guide ends here.</footer><% end %>
