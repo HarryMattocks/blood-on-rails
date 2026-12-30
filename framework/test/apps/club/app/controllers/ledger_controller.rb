@@ -543,6 +543,8 @@ class LedgerController < ApplicationController
       t.instance_variable_set(:@hint, "set #{t.key}")
       out << t.hint << t.instance_variable_get(:@hint).to_s << t.instance_variable_defined?(:@hint).to_s
       out << helpers.shaped(params[:n].to_f)
+      price = Entry.new(price: params[:n].to_s).price
+      out << (price ? helpers.priced(price) : "no price")
       out << request.request_id.size.to_s << (request.request_id == request.uuid).to_s << (params[:show] ? request.request_id : "-")
       out
     end

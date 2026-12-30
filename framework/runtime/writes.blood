@@ -440,6 +440,42 @@ pub fn w_number_shape(mut r: Rt, s: S, sep: S, delim: S, strip: bool) -> S {
     r.done(at)
 }
 
+/// An exact number ("-1532.449") rounded half away from nothing to so many places, with exactly that many written.
+/// One not written as plain digits is Ruby's to round.
+pub fn w_decimal_rounded(mut r: Rt, s: S, places: i64) -> S fails { Raise } {
+    let odd = "an exact number written in a way of its own, rounded"
+    if places < 0 || places > 100 { fail r.elsewhere("a number rounded to so many places") }
+    let b = r.view(s).to_vec()
+    let neg = b.len() > 0 && b[0] == '-'
+    let from: u64 = if neg { 1 } else { 0 }
+    let digits: Vec<u8> = []
+    let whole: u64 = 0
+    let seen = false
+    for i in from..b.len() { let c = b[i]
+        if c == '.' && !seen { seen = true } else if c >= '0' && c <= '9' { digits.push(c - '0')
+            if !seen { whole += 1 } } else { fail r.elsewhere(odd) } }
+    if whole == 0 { fail r.elsewhere(odd) }
+    let keep = whole + places.to_u64()
+    let up = digits.len() > keep && digits[keep] >= 5
+    while digits.len() < keep { digits.push(0) }
+    digits.truncate(keep)
+    if up { let i = keep
+        let carry = true
+        while carry && i > 0 { i -= 1
+            if digits[i] == 9 { digits[i] = 0 } else { digits[i] += 1
+                carry = false } }
+        if carry { let more: Vec<u8> = [1]
+            for d in digits { more.push(d) }
+            digits = more
+            whole += 1 } }
+    let zero = true
+    for d in digits { if d != 0 { zero = false } }
+    let at = r.begin()
+    if neg && !zero { r.text.push_byte('-') }
+    for i in 0..digits.len() { if i == whole { r.text.push_byte('.') }
+        r.text.push_byte('0' + digits[i]) }
+    r.done(at)
+}
 /// number_with_delimiter of a text: it is cut at its points; in the first piece every run of digits is put in groups
 /// of three from its end, and the pieces are joined again with `sep`.
 pub fn w_delimit_text(mut r: Rt, s: S, delim: S, sep: S) -> S {

@@ -206,7 +206,8 @@ module Bor
     # stands for what is not given.
     def rounded_number(n, args)
       vals, o = arguments(args)
-      return super unless vals.size == 1 && (o.keys - %i[precision delimiter separator strip_insignificant_zeros]).empty? && (o.keys - [:precision]).any?
+      exact = vals.size == 1 && bare(settle(vals[0]).type) == :decimal
+      return super unless vals.size == 1 && (o.keys - %i[precision delimiter separator strip_insignificant_zeros]).empty? && ((o.keys - [:precision]).any? || exact)
       f = I18n.t(:"number.format", locale: t_lang, default: {}).merge(I18n.t(:"number.precision.format", locale: t_lang, default: {}))
       nope("number_with_precision in a language that counts the digits that matter", n) if f[:significant]
       said = ->(k) { o.key?(k) ? (o[k].lit.nil? && o[k].type != :nil ? nope("number_with_precision with #{k}: worked out", n) : o[k].lit) : f[k] }
@@ -214,10 +215,11 @@ module Bor
       sep = "." if sep.empty?
       nope("number_with_precision with one mark for both", n) if delim == sep
       x = need(settle(vals[0]), :to_d)
-      nope("number_with_precision(#{show(x.type)})", n) unless %i[int float].include?(x.type)
+      nope("number_with_precision(#{show(x.type)})", n) unless %i[int float decimal].include?(x.type)
       digits = o[:precision] && o[:precision].type != :nil ? need(settle(o[:precision]), :to_i) : from_ruby(f.fetch(:precision, 3))
       nope("precision: #{show(digits.type)}", n) unless digits.type == :int
-      plain = hold("cx.rt.rounded(#{coerce(x, :float).code}, #{digits.code}, #{text(".")})?", :str)
+      # An exact number is rounded as the digits it is written in.
+      plain = x.type == :decimal ? hold("rt.w_decimal_rounded(mut cx.rt, #{x.code}, #{digits.code})?", :str) : hold("cx.rt.rounded(#{coerce(x, :float).code}, #{digits.code}, #{text(".")})?", :str)
       hold("rt.w_number_shape(mut cx.rt, #{plain.code}, #{text(sep)}, #{text(delim)}, #{strip})", :str)
     end
     # number_with_delimiter of a text (what number_with_precision gave, say): the digits before its point in groups.
