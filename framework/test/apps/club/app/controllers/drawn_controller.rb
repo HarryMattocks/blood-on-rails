@@ -13,6 +13,8 @@ class DrawnController < ApplicationController
     when "partial_status" then render partial: "part", locals: { word: "gone" }, status: :gone
     when "text" then render "drawn/plain", formats: :text, layout: false
     when "words" then words
+    when "card" then @article = Article.order(:id).offset(params[:at].to_i).first
+      render :card
     else render :show, status: :accepted
     end
   end

@@ -1,0 +1,17 @@
+# What a page says of itself is put away by the page and read by what is written after it.
+module CardsHelper
+  def card(picture: nil, name: nil, small: nil)
+    @card = (@card || {}).merge({ picture:, name:, small: }.compact)
+    nil
+  end
+  def article_card(article, size)
+    word = "#{size}:#{article.id}"
+    card(picture: -> { "#{word}/#{article.comments.size}/#{article.title}" if article.id.odd? }, name: article.title)
+  end
+  def image_word(word, article) = "#{word} #{article&.title || "nothing"}"
+  def card_lines
+    card = @card || {}
+    picture = (card[:picture].respond_to?(:call) ? card[:picture].call : card[:picture]).presence
+    safe_join([ tag.b(picture || "no picture"), tag.i(card[:name] || "no name"), tag.u(card[:small] ? "small" : "large"), tag.s(card.key?(:picture).to_s) ], "\n")
+  end
+end

@@ -1,0 +1,10 @@
+<% case params[:from] %>
+<% when "text" then card(picture: "plain-#{params[:at]}.png", small: true) %>
+<% when "lambda" then article_card(@article, "large") if @article %>
+<% when "none" then card(name: "Only a name") %>
+<% when "both" %>
+<% card(picture: "first.png", name: "First") %>
+<% article_card(@article, "small") if @article %>
+<% when "own" then card(picture: -> { image_word("own", @article) }, small: params[:at] == "1") %>
+<% end %>
+<%= card_lines %>

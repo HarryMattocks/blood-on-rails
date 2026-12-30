@@ -100,6 +100,8 @@ for k in range(120): go("stripped %d"%k,get("/reports/stripped?text="+_U.quote("
 go("the same thing",get("/reports/same_thing"))
 go("the same thing, another",get("/reports/same_thing?other=4"))
 for h in ["with?who=Ann+%26+Bo","with?who=","bare","part?who=%3Ci%3E","partial_status","text?title=a%26b","other","other?title=%3Cb%3E"]: go("drawn "+h,get("/drawn/"+h))
+for f in ["text","lambda","none","both","own","else"]:
+    for at in [0,1,2,99]: go("card %s %d"%(f,at),get("/drawn/card?from=%s&at=%d"%(f,at)))
 for k in range(40):
     t=_U.quote("".join(_r.choice(["an ","plan ","caf\u00e9 ","  ","one","\u2014"," two","banana "]) for _ in range(_r.randint(0,7))))
     go("words %d"%k,get("/drawn/words?text=%s&most=%d%s"%(t,_r.randint(3,20),"".join("&is_%s=1"%x for x in ["short","tall","wide"] if _r.random()<.5))))
