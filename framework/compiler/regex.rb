@@ -15,7 +15,7 @@ module Bor
               "punct" => (33..126).reject { (WORD >> _1) & 1 == 1 }.sum { 1 << _1 } }
     ESCAPES = { "n" => 10, "t" => 9, "r" => 13, "f" => 12, "v" => 11, "a" => 7, "e" => 27, "0" => 0 }
     ASSERTS = { "A" => 1, "z" => 2, "Z" => 3, "b" => 6, "B" => 7 }
-    LIMIT = 4000
+    LIMIT = 12_000
     # With groups the program may be longer: its jumps are two bytes wide.
     LONG = 60_000
 
@@ -25,7 +25,39 @@ module Bor
     def self.groups(re) = new(re, true).then { |x| [x.program, x.count, x.names] }
     attr_reader :count, :names
 
+    # A part written with /x and put into another pattern stands there as (?x-mi:...): the same part without the
+    # spaces and notes that /x lets it have, as a plain group. Checked on a handful of texts before it is believed.
+    def self.plain_parts(re)
+      src = re.source
+      whole = re.options & Regexp::EXTENDED != 0
+      return re unless src.include?("(?x-mi:") || whole
+      out = +""
+      i = 0
+      ext = [whole]
+      cls = 0
+      while i < src.size
+        c = src[i]
+        if c == "\\" then out << src[i, 2]; i += 2; next end
+        if cls.positive?
+          cls += 1 if c == "["
+          cls -= 1 if c == "]"
+          out << c; i += 1; next
+        end
+        if c == "[" then cls = 1; out << c; i += 1; next end
+        if src[i, 7] == "(?x-mi:" then ext << true; out << "(?:"; i += 7; next end
+        if c == "(" then ext << ext.last; out << c; i += 1; next end
+        if c == ")" then ext.pop; out << c; i += 1; next end
+        if ext.last && c.match?(/\s/) then i += 1; next end
+        if ext.last && c == "#" then i += 1 while i < src.size && src[i] != "\n"; next end
+        out << c; i += 1
+      end
+      made = Regexp.new(out, re.options & ~Regexp::EXTENDED)
+      probes = ["", "0", "1.2.3.4", "255.255.255.255", "256.1.1.1", "01.2.3.4", "1.2.3", "::", "::1", "fe80::1", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:1.2.3.4", "::ffff:1.2.3.4", "g::1", "1::2::3", " 1.2.3.4", "1.2.3.4 ", "a b", "#", "x#y", "12345::", "1:2:3:4:5:6:7", "fe80::1%eth0"]
+      raise Unsupported.new("the pattern #{re.inspect}: a part written with /x that is not plain") unless probes.all? { |t| re.match(t)&.to_a == made.match(t)&.to_a }
+      made
+    end
     def initialize(re, groups = false)
+      re = self.class.plain_parts(re)
       @re, @s, @i = re, re.source, 0
       @groups, @count, @names = groups, 0, {}
       @named = groups && re.names.any?

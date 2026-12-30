@@ -1,3 +1,4 @@
+require "resolv"
 # Patterns on text that is not ASCII: a pattern written in ASCII reads UTF-8 as Ruby does.
 module Lab
   S = "caf\u00e9 \u00b7 na\u00efve <li class=\"b\u00fccher x\">z"
@@ -47,4 +48,10 @@ module Lab
   def self.case_33 = [ "a1b22c", "1a", "ab", "", "a--b-c" ].map { |w| [ w.split(/(\d+)/), w.split(/(-)|(\d)/), w.split(/(?<sep>-+)/), w.split(/(x)?(\d)/, 2) ] }
   def self.case_34 = [ "Tom &amp; Jerry &lt;3 &quot;x&quot; &#39;y&#39; &#233; &#x1F600; &apos;", "&amp;amp; &bogus; &# &#xZZ; & &amp", "&#65;&#x41;&#0065;&lt&gt;" ].map { |w| CGI.unescapeHTML(w) }
   def self.case_35 = [ 0, 1, 2, 16, 10.5 ].map { |x| Math.sqrt(x).round(6) }.join(" ") + " " + [ "word", "Word", "1st", "", " x" ].map { |w| w.upcase_first }.join("|")
+  ADDRESSES = [ "", "0", "1.2.3.4", "255.255.255.255", "256.1.1.1", "01.2.3.4", "1.2.3", "1.2.3.4.5", "::", "::1", "fe80::1", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:1.2.3.4", "::ffff:1.2.3.4", "::ffff:999.2.3.4", "g::1", "1::2::3", " 1.2.3.4", "1.2.3.4 ", "12345::", "1:2:3:4:5:6:7", "fe80::1%eth0", "fe80:1:2:3:4:5:6:7%en0", "FE80::a%1", "2001:db8::8a2e:370:7334", "2001:DB8:0:0:8:800:200C:417A", "::1.2.3.4", "1::", "a:b:c:d:e:f:0:1.2.3.4" ].freeze
+  # Long patterns, and written with /x in parts: the two Ruby's own library has for addresses.
+  V4 = Resolv::IPv4::Regex
+  V6 = Resolv::IPv6::Regex
+  def self.case_36 = ADDRESSES.map { |a| (a.match?(V4) ? "4" : "-") + (a.match?(V6) ? "6" : "-") }.join(" ")
+
 end
