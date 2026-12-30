@@ -571,6 +571,9 @@ class LedgerController < ApplicationController
       more = Entry.where(id: Stamp.where(weight: 3).reselect(:entry_id))
       both = Entry.from("(#{first.to_sql} UNION #{more.to_sql}) AS entries").order(:kind, :id)
       out << both.to_a.map { |x| "#{x.id}#{x.kind[0]}" }.join(",") << both.where(done: false).count.to_s << both.limit(1).pluck(:title).join
+      out << Stamp.group(:entry_id).pluck(:entry_id, Arel.sql("SUM(CASE WHEN weight > 2 THEN weight ELSE 0 END)")).map { |id, sum| "#{id}:#{sum.to_i}:#{sum.to_f > 2}" }.sort.join(",")
+      out << Entry.where(id: params[:id]).pluck(Arel.sql("SUM(amount * 3)")).map { |x| x.nil? ? "none" : x.to_i.to_s }.join << Entry.where(id: 0).pluck(Arel.sql("SUM(amount)")).compact.size.to_s
+      out << Entry.where(id: params[:id]).pluck(Arel.sql("EXTRACT(EPOCH FROM updated_at - created_at)")).compact.map(&:to_f).map { |x| x >= 0 }.join if params[:clock]
       made.destroy
       out << Entry.where("id IN (#{done})").count.to_s << Stamp.where("entry_id IN (#{Entry.where(done: false).select(:id).to_sql})").count.to_s
       out

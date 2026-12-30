@@ -554,6 +554,26 @@ pub fn w_rel_sql(mut r: Rt, of: u32, head: S) -> S fails { Raise } {
     r.done(at)
 }
 
+/// A number as the database wrote it ("12", "-3.250", "1.5"), as to_f and to_i of Ruby's number would give it. One
+/// written with an exponent or as anything else is Rails' to read.
+fn w_sqlnum_plain(mut r: Rt, s: S) -> u64 fails { Raise } {
+    let b = r.view(s)
+    let dot = b.len()
+    let from: u64 = if b.len() > 0 && b[0] == '-' { 1 } else { 0 }
+    if b.len() == from { fail r.elsewhere("a number the database wrote in a way of its own") }
+    for i in from..b.len() { if b[i] == '.' && dot == b.len() { dot = i } else if b[i] < '0' || b[i] > '9' { fail r.elsewhere("a number the database wrote in a way of its own") } }
+    dot
+}
+pub fn w_sqlnum_f(mut r: Rt, s: S) -> f64 fails { Raise } {
+    let _ = w_sqlnum_plain(mut r, s)?
+    r.cast_float(s) ?? fail r.elsewhere("a number the database wrote in a way of its own")
+}
+pub fn w_sqlnum_i(mut r: Rt, s: S) -> i64 fails { Raise } {
+    let dot = w_sqlnum_plain(mut r, s)?
+    if dot > 18 { fail r.elsewhere("a number of the database too large for compiled code") }
+    r.cast_int(S.at(s.from(), dot)) ?? fail r.elsewhere("a number the database wrote in a way of its own")
+}
+
 // ---------- attached files: what their addresses are made of ----------
 
 /// Whether a kind of file is one of those named in a list with commas between.

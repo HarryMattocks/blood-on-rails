@@ -8,8 +8,8 @@
 module Bor
   module SqlText
     def sqlq?(t) = t == :sqlq
-    def show(t) = t == :sqlq ? "SQL made of a query" : t.is_a?(Array) && t[0] == :sel1 ? "a query that asks for 1" : super
-    def blood(t) = t == :sqlq ? "rt.S" : super
+    def show(t) = t == :sqlq ? "SQL made of a query" : t == :sqlnum ? "a number the database worked out" : t.is_a?(Array) && t[0] == :sel1 ? "a query that asks for 1" : super
+    def blood(t) = t == :sqlq || t == :sqlnum ? "rt.S" : super
     def join(a, b, at = nil) = a != b && [a, b].include?(:sqlq) && ([a, b] - %i[sqlq str safe]).empty? ? :sqlq : super
     def coerce(v, t, node = nil) = t == :sqlq && %i[str safe].include?(v.type) ? V.new(settle(v).code, :sqlq) : super
     # As a piece of a text it is its letters; the text around it is then SQL made of a query too (see below).
@@ -21,6 +21,28 @@ module Bor
     def on_interpolated_string_node(n)
       r = super
       r.parts && r.parts[0] != :list && r.parts.any? { _1.is_a?(V) && _1.type == :sqlq } ? V.new(r.code, :sqlq, nil, r.parts) : r
+    end
+
+    # ---------- numbers worked out by the database ----------
+
+    # pluck of EXTRACT(EPOCH FROM ...) or SUM(...): a number whose kind in Ruby hangs on the database (a whole number,
+    # a Float, or an exact number, by its version and by what was summed). So it is a kind of its own, the number as
+    # the database wrote it, of which only what all three answer alike is asked: to_f, to_i, whether it is nil.
+    def raw_field(c, sql, n)
+      s = sql.strip
+      whole = ->(x) { d = 0; x.each_char.with_index.all? { |ch, i| d += 1 if ch == "("; d -= 1 if ch == ")"; d.positive? || i == x.size - 1 } && d.zero? }
+      if (s.match?(/\AEXTRACT\s*\(\s*EPOCH\s+FROM\s.+\)\z/im) || s.match?(/\ASUM\s*\(.+\)\z/im)) && whole.(s[s.index("(")..]) && !s.include?(";")
+        return Grouped::Field.new([:opt, :sqlnum], s, :sqlnum, :sqlnum)
+      end
+      super
+    end
+    def read_field(f, st, i) = f.how == :sqlnum ? hold("cx.rt.col_str(#{st}, #{i})", [:opt, :sqlnum]) : super
+    def sqlnum_call(me, n, args, _used)
+      return nil unless args.empty? && n.block.nil?
+      case n.name
+      when :to_f then hold("rt.w_sqlnum_f(mut cx.rt, #{me.code})?", :float)
+      when :to_i then hold("rt.w_sqlnum_i(mut cx.rt, #{me.code})?", :int)
+      end
     end
 
     def rel_call(me, n, args, used)
