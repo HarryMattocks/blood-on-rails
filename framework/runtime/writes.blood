@@ -105,10 +105,25 @@ pub fn w_number(r: Rt, s: S) -> i64 {
 
 // ---------- parameters ----------
 
+/// Kinds of parameter beside those of rt.blood: a number, and true or false, as only a JSON body sends them. `val` is
+/// the text JSON wrote.
+pub const NUM: u8 = 5
+pub const BOOL: u8 = 6
+@cold fn w_json_kind(mut r: Rt) -> Raise { r.elsewhere("a number or true/false sent as JSON, read as text") }
+/// `params.expect(:id)`: one value that is there and not blank.
+pub fn w_expect_one(mut r: Rt, of: u32, key: S) -> S fails { Raise } {
+    let n = r.param(of, key)
+    if n == 0 { fail r.missing(key) }
+    let p = r.params[n.to_u64()]
+    if p.kind == TEXT && !r.blank(p.val) { return p.val }
+    if p.kind == NUM || p.kind == BOOL { fail w_json_kind(mut r) }
+    fail r.missing(key)
+}
+
 fn w_parts(r: Rt, key: S) -> bool { std.bytes.find_byte(r.view(key), 0, key.len(), '(') < key.len() }
 fn w_let(r: Rt, p: Param, names: [S], kinds: [u8]) -> bool {
     for i in 0..names.len() { if r.same(p.key, names[i]) {
-        if kinds[i] == 0 && (p.kind == TEXT || p.kind == NULL) { return true }
+        if kinds[i] == 0 && (p.kind == TEXT || p.kind == NULL || p.kind == NUM || p.kind == BOOL) { return true }
         if kinds[i] == 1 && p.kind == LIST { return true }
         if kinds[i] == 2 && p.kind == HASH { return true } } }
     false
@@ -152,13 +167,14 @@ pub fn w_only(mut r: Rt, of: u32, names: [S], keep: bool) -> u32 {
     n
 }
 /// delete: the value, taken out of the hash.
-pub fn w_take(mut r: Rt, of: u32, key: S) -> Option<S> {
+pub fn w_take(mut r: Rt, of: u32, key: S) -> Option<S> fails { Raise } {
     let before: u32 = 0
     let c = r.params[of.to_u64()].first
     while c != 0 { let p = r.params[c.to_u64()]
         if r.same(p.key, key) {
             if before == 0 { r.params[of.to_u64()].first = p.next } else { r.params[before.to_u64()].next = p.next }
             if r.params[of.to_u64()].last == c { r.params[of.to_u64()].last = before }
+            if p.kind == NUM || p.kind == BOOL { fail w_json_kind(mut r) }
             return if p.kind == TEXT { .Some(p.val) } else { .None }
         }
         before = c
@@ -182,6 +198,7 @@ pub fn w_plain(mut r: Rt, of: u32, key: S) -> Option<S> fails { Raise } {
     let p = r.params[n.to_u64()]
     if p.kind == TEXT { return .Some(p.val) }
     if p.kind == NULL { return .None }
+    if p.kind == NUM || p.kind == BOOL { fail w_json_kind(mut r) }
     fail r.elsewhere("a parameter that holds more than one value, read as one")
 }
 /// `params.fetch(:name, {})`: the hash under the name, or node 0, which holds nothing.
@@ -202,16 +219,18 @@ pub fn w_dig(mut r: Rt, of: u32, keys: [S]) -> Option<S> fails { Raise } {
     let p = r.params[n.to_u64()]
     if p.kind == TEXT { return .Some(p.val) }
     if p.kind == NULL { return .None }
+    if p.kind == NUM || p.kind == BOOL { fail w_json_kind(mut r) }
     fail r.elsewhere("a parameter that holds more than one value, read as one")
 }
 /// One value that was let through by its name: text, or nothing.
-pub fn w_scalar(r: Rt, of: u32, key: S) -> Option<S> {
+pub fn w_scalar(mut r: Rt, of: u32, key: S) -> Option<S> fails { Raise } {
     let n = r.param(of, key)
+    if n != 0 && (r.params[n.to_u64()].kind == NUM || r.params[n.to_u64()].kind == BOOL) { fail w_json_kind(mut r) }
     if n != 0 && r.params[n.to_u64()].kind == TEXT { .Some(r.params[n.to_u64()].val) } else { .None }
 }
 pub fn w_sent(r: Rt, of: u32, key: S) -> bool {
     let n = r.param(of, key)
-    n != 0 && (r.params[n.to_u64()].kind == TEXT || r.params[n.to_u64()].kind == NULL)
+    n != 0 && r.params[n.to_u64()].kind != HASH && r.params[n.to_u64()].kind != LIST
 }
 
 // ---------- decimals ----------

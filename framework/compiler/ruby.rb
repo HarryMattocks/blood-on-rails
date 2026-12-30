@@ -680,7 +680,7 @@ module Bor
     # The class of an error that was caught, when it may be one of several: known by its number.
     def caught_class_call(me, n, args, _used)
       case n.name
-      when :name, :to_s then hold("(match #{me.code} { #{me.lit.map { |k, i| "#{i} => #{text(k.name)}" }.join(", ")}, _ => #{text("")} })", :str)
+      when :name, :to_s then me.lit.empty? ? from_ruby("") : hold("(match #{me.code} { #{me.lit.map { |k, i| "#{i} => #{text(k.name)}" }.join(", ")}, _ => #{text("")} })", :str)
       when :==, :<= then (k = expr(args[0]).type[1]; V.new("(#{me.lit.select { |c, _| n.name == :== ? c == k : c <= k }.values.map { "#{me.code} == #{_1}" }.join(" || ").then { _1.empty? ? "false" : _1 }})", :bool))
       end
     end

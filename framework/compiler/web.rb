@@ -203,6 +203,7 @@ module Bor
       # An answer without a body still says in which format it would have been.
       emit "cx.rt.ctype = cx.rt.bare_type()?"
       emit "cx.rt.performed = true"
+      emit "cx.rt.vary = false" # only a render says what the answer varies by, even one of nothing
       V.new("true", :bool) # `head :x and return` goes on past the `and`
     end
     def do_render(n, args)
@@ -346,7 +347,7 @@ module Bor
               emit "if !cx.rt.performed {" if d
               show_template("#{k.controller_path}/#{r.action}")
               emit "}" if d
-            else emit "if !cx.rt.performed { cx.rt.status = 204\ncx.rt.performed = true }" end
+            else emit "if !cx.rt.performed { cx.rt.status = 204\ncx.rt.performed = true\ncx.rt.vary = false }" end
             next
           end
           kind, filter, conds = list[i]

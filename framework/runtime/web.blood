@@ -151,8 +151,11 @@ fn Rt.json_param(mut r: Rt, into: u32, key: S, v: std.json.Value) {
         .Null => { let _ = r.child(into, Param { kind: NULL, ..blank }) }
         .Str(s) => { let t = r.str(s)
             let _ = r.child(into, Param { val: t, ..blank }) }
-        _ => { let t = r.str(std.json.encode(v))
-            let _ = r.child(into, Param { val: t, ..blank }) }
+        // A number, true or false: kept as what it is, with its text. Rails reads it as itself, not as a text.
+        _ => { let j = std.json.encode(v)
+            let kind = if j == "true" || j == "false" { BOOL } else { NUM }
+            let t = r.str(j)
+            let _ = r.child(into, Param { kind, val: t, ..blank }) }
     }
 }
 
@@ -318,6 +321,8 @@ pub fn Rt.redirect(mut r: Rt, to: S, status: u16) {
     r.status = status
     r.ctype = "text/html; charset=utf-8"
     r.performed = true
+    // Rails names what an answer varies by where it renders: a redirect renders nothing.
+    r.vary = false
 }
 pub fn Rt.link(mut r: Rt, l: str) { if r.links.len() > 0 { r.links.push(",") }
     r.links.push(l) }
@@ -357,7 +362,7 @@ pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { crypt.Ssl, st
     if r.location.len() > 0 { head.push_str("location: ")
         head.push_str(r.location)
         head.push_str("\r\n") }
-    if r.vary && r.out.len() > 0 { head.push_str("vary: Accept, X-Requested-With\r\n") }
+    if r.vary { head.push_str("vary: Accept, X-Requested-With\r\n") }
     let status = r.status
     if (status == 200 || status == 201) && r.out.len() > 0 {
         let sum = std.enc.hex_str(crypt.sha256(r.out))
@@ -480,6 +485,7 @@ pub fn Rt.require_any(mut r: Rt, of: u32, key: S) -> S fails { Raise } {
     if n == 0 { fail r.missing(key) }
     let p = r.params[n.to_u64()]
     if p.kind == TEXT && !r.blank(p.val) { return p.val }
+    if p.kind == NUM || p.kind == BOOL { fail r.elsewhere("a number or true/false sent as JSON, read as text") }
     if p.kind == TEXT || p.kind == NULL || p.first == 0 { fail r.missing(key) }
     S { v: 0 }
 }

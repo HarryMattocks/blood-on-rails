@@ -38,7 +38,18 @@ did("locked","locked",id="2",flag="0"); did("locked, flagged","locked",id="2",fl
 did("both","both",title="Both written"); did("both, the second refused","both",title=""); did("back","back"); did("back, stopped","back",stop="1")
 go("ledger shapes",lambda c:c.ask("POST","/ledger/do/shapes",{"entry[title]":"T","entry[amount]":"3","entry[kind]":"expense","entry[marks][]":"a","entry[more][x]":"y"}))
 go("ledger shapes, bare",lambda c:c.ask("POST","/ledger/do/shapes",{"entry[title]":"T"})); go("ledger shapes, none",lambda c:c.ask("POST","/ledger/do/shapes",{}))
-go("ledger shapes, json",lambda c:c.ask("POST","/ledger/do/shapes",json='{"entry":{"title":"J","amount":3,"marks":["a"],"more":{"x":1}}}'))
+go("ledger shapes, json",lambda c:c.ask("POST","/ledger/do/shapes",json='{"entry":{"title":"J","amount":"3","marks":["a"],"more":{"x":1}}}'))
+go("ledger nothing",lambda c:c.ask("POST","/ledger/do/nothing",{})); go("ledger nothing, by HEAD",lambda c:c.ask("HEAD","/ledger"))
+# A JSON body sends numbers, true, false and null as themselves: each column makes of them what Rails makes.
+def sent(name,body,path="/ledger",m="POST"):
+    go("ledger json "+name,lambda c:c.ask(m,path,json=body)); go("ledger rows after json "+name,get("/ledger"))
+sent("of every kind",'{"entry":{"title":"Sent as JSON","amount":5,"done":true,"terms":"1","kind":1,"ratio":0.5,"price":3,"slug":7,"user_id":null}}')
+sent("true for a title",'{"entry":{"title":true,"terms":"1"}}'); sent("a kind there is not",'{"entry":{"title":"No such kind","terms":"1","kind":9}}'); sent("a kind as text",'{"entry":{"title":"Kind in digits","terms":"1","kind":"1"}}')
+sent("nothing done",'{"entry":{"done":0,"amount":null,"price":1.005,"title":12345}}',"/ledger/8","PATCH"); sent("done by a number",'{"entry":{"done":2,"amount":true,"ratio":1}}',"/ledger/8","PATCH")
+sent("no terms",'{"entry":{"title":"Terms as true","terms":true}}') if _os.environ.get("FULL") else None
+if _os.environ.get("FULL"):
+    sent("a sum with a fraction",'{"entry":{"title":"Fraction","terms":"1","amount":1.5}}'); go("ledger json read as text",lambda c:c.ask("POST","/ledger/do/shapes",json='{"entry":{"title":"J","amount":3}}'))
+    go("ledger json, a number for a title",lambda c:c.ask("POST","/ledger/do/create",json='{"title":5}'))
 if _os.environ.get("FULL"):
     did("later","later",id="1"); go("ledger a hash where text is read",lambda c:c.ask("POST","/ledger/do/create",{"title[a]":"b"}))
 # Lists, which only PostgreSQL keeps as lists.

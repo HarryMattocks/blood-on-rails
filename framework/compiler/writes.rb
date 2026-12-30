@@ -171,7 +171,7 @@ module Bor
       out
     end
     # An enum from what a form sent: its word, or nothing for a blank. Any other text is an error in Rails, unless the
-    # enum is validated; a number may have been one in JSON, which only Rails can tell.
+    # enum is validated.
     def write_put(c, name, col)
       k = cols(c).find { _1.name == col }
       if k.type == :decimal
@@ -187,7 +187,6 @@ module Bor
       ["fn #{name}(mut cx: Cx, me: u32, p: u32) needs { #{Compiler::NEEDS} } fails { rt.Raise } {", "let kind = cx.rt.params[p.to_u64()].kind", "if kind != rt.TEXT && kind != rt.NULL { return }",
        "let v: Option<i64> = .None", "if kind == rt.TEXT { let raw = cx.rt.params[p.to_u64()].val", "cx.rt.typed.push((#{owner(me_of(c))}, #{text(col)}, raw))",
        "if !cx.rt.blank(raw) {", tests.join("\nelse "),
-       "else if cx.rt.cast_int(raw) is .Some(_) && rt.w_number(cx.rt, raw) != 0 { fail cx.rt.elsewhere(#{q("a number given as the #{col} of a #{c}")}) }",
        "else { #{validated_enum?(c, col) ? "fail cx.rt.elsewhere(#{q("a #{col} that is none of #{c}'s, kept for its validation")})" : "let word = cx.rt.owned(raw)\nfail cx.rt.raise(.Argument, \"'${word}' is not a valid #{col}\")"} }",
        "} }", "#{model_fn(c, :set, col)}(mut cx, me, v)#{set_fails(c, k)}", "}"]
     end
@@ -1834,6 +1833,32 @@ module Bor
       nope("attributes that are #{show(v.type)}", node) unless v.type.is_a?(Array) && v.type[0] == :attrs
       assign_sent(me, v, node)
     end
+    # A number, true or false from a JSON body, as a column of each kind reads it. What Rails makes of the rarer pairs
+    # (a number for a time, true for a decimal) is left to Rails.
+    def json_scalar(me, k, p)
+      c = me.type[1]
+      val = "cx.rt.params[#{p}.to_u64()].val"
+      whole = "rt.w_number(cx.rt, #{val}) == 1"
+      set = ->(code) { "#{model_fn(c, :set, k.name)}(mut cx, #{me.code}, #{code})#{set_fails(c, k)}" }
+      no = "fail cx.rt.elsewhere(#{q("#{k.name}, a #{show(k.type)}, given a number or true/false sent as JSON")})"
+      e = @app.enum(c, k.name)
+      truth, number =
+        if e
+          words = e.values.all?(Integer) && k.type == :int && !validated_enum?(c, k.name)
+          [no, words ? "if #{whole} && (#{e.values.map { "(cx.rt.cast_int(#{val}) ?? (0 - 1)) == #{_1}" }.join(" || ")}) { #{set.("cx.rt.cast_int(#{val})")} } else { let word = cx.rt.owned(#{val})\nfail cx.rt.raise(.Argument, \"'${word}' is not a valid #{k.name}\") }" : no]
+        else
+          case k.type
+          when :bool then [set.(".Some(cx.rt.reads(#{val}, \"true\"))"), set.(".Some(!(#{whole} && (cx.rt.cast_int(#{val}) ?? 1) == 0))")]
+          when :str then [set.(".Some(if cx.rt.reads(#{val}, \"true\") { #{text("t")} } else { #{text("f")} })"), "if #{whole} { #{set.(".Some(#{val})")} } else { #{no} }"]
+          when :int then [set.(".Some(if cx.rt.reads(#{val}, \"true\") { 1 } else { 0 })"), "if #{whole} { #{set.("cx.rt.cast_int(#{val})")} } else { #{no} }"]
+          when :float then [no, "if rt.w_number(cx.rt, #{val}) == 1 || rt.w_number(cx.rt, #{val}) == 2 { #{set.("cx.rt.cast_float(#{val})")} } else { #{no} }"]
+          when :decimal then [no, set.("rt.w_decimal_cast(mut cx.rt, #{val}, #{decimal_scale(c, k.name)})?")]
+          else [no, no] end
+        end
+      learn([:put, c, k.name], :bool)
+      emit "cx.rt.typed.push((#{owner(me)}, #{text(k.name)}, #{val}))" # a form that comes back shows what was sent
+      emit "if kind#{p} == rt.BOOL { #{truth} } else { #{number} }"
+    end
     # In the order the request sent them, as Rails assigns them.
     def assign_sent(me, v, node)
       c = me.type[1]
@@ -1848,13 +1873,14 @@ module Bor
         code, = lines do
           @fn.depth += 1
           plain = "(kind#{p} == rt.TEXT || kind#{p} == rt.NULL)"
+          json = "(kind#{p} == rt.NUM || kind#{p} == rt.BOOL)"
           if shape == :list && (lk = cols(c).find { _1.name == name && _1.type.is_a?(Array) }) && !@app.find_def(c, :"#{name}=")
             l = new_list(lk.type[1])
             e = tmp
             emit "if kind#{p} == rt.LIST {"
             emit "let #{e} = cx.rt.params[#{p}.to_u64()].first"
             emit "while #{e} != 0 {"
-            emit "if cx.rt.params[#{e}.to_u64()].kind != rt.TEXT { fail cx.rt.elsewhere(#{q("a list for #{name} with something in it that is no text")}) }"
+            emit "if cx.rt.params[#{e}.to_u64()].kind != rt.TEXT && !(cx.rt.params[#{e}.to_u64()].kind == rt.NUM && rt.w_number(cx.rt, cx.rt.params[#{e}.to_u64()].val) == 1) { fail cx.rt.elsewhere(#{q("a list for #{name} with something in it that is no text")}) }"
             if lk.type[1] == :str then emit "#{slot(arrays(:str), l)}.push(cx.rt.params[#{e}.to_u64()].val)"
             else
               emit "if rt.w_number(cx.rt, cx.rt.params[#{e}.to_u64()].val) != 1 { fail cx.rt.elsewhere(#{q("a list for #{name} with something in it that is no whole number")}) }"
@@ -1867,17 +1893,23 @@ module Bor
           elsif shape
             emit "if #{shape == :list ? "kind#{p} == rt.LIST" : "kind#{p} == rt.HASH"} { fail cx.rt.elsewhere(#{q("#{name}, which holds more than one value, given to a #{c}")}) }"
           elsif (d = @app.find_def(c, :"#{name}="))
+            emit "if #{json} { fail cx.rt.elsewhere(#{q("#{name}= given a number or true/false sent as JSON")}) }"
             val = hold("(if kind#{p} == rt.TEXT { Option<rt.S>.Some(cx.rt.params[#{p}.to_u64()].val) } else { .None })", [:opt, :str])
             inner, = lines { call_def(d, me, [val], d.node, kind: :model, mod: @app.model(c), blk: nil) }
             emit "if #{plain} {"
             @fn.lines.concat(inner)
             emit "}"
-          elsif cols(c).any? { _1.name == name && !_1.type.is_a?(Array) }
-            emit "#{model_fn(c, :put, name)}(mut cx, #{me.code}, #{p})#{put_fails(c, cols(c).find { _1.name == name })}"
+          elsif (k = cols(c).find { _1.name == name && !_1.type.is_a?(Array) })
+            emit "if #{json} {"
+            json_scalar(me, k, p)
+            emit "} else {"
+            emit "#{model_fn(c, :put, name)}(mut cx, #{me.code}, #{p})#{put_fails(c, k)}"
+            emit "}"
           elsif virtuals(c).include?(name)
+            emit "if #{json} { fail cx.rt.elsewhere(#{q("#{name} given a number or true/false sent as JSON")}) }"
             emit "if #{plain} { #{row(me)}.x_#{name} = if kind#{p} == rt.TEXT { .Some(cx.rt.params[#{p}.to_u64()].val) } else { .None } }"
           else
-            emit "if #{plain} { fail cx.rt.elsewhere(#{q("the attribute '#{name}' of #{c}, given by the request")}) }"
+            emit "if #{plain} || #{json} { fail cx.rt.elsewhere(#{q("the attribute '#{name}' of #{c}, given by the request")}) }"
           end
           @fn.depth -= 1
         end
@@ -1950,7 +1982,10 @@ module Bor
       case n.name
       when :expect
         a = args[0]
-        return super if args.size == 1 && !a.is_a?(Prism::KeywordHashNode) && !a.is_a?(Prism::HashNode)
+        if args.size == 1 && !a.is_a?(Prism::KeywordHashNode) && !a.is_a?(Prism::HashNode)
+          k = expr(a)
+          return k.type == :sym || k.type == :str ? hold("rt.w_expect_one(mut cx.rt, #{me.code}, #{settle(k).code})?", :str) : super
+        end
         nope("this shape of params.expect", n) unless args.size == 1 && a.elements.size == 1 && a.elements[0].is_a?(Prism::AssocNode) && a.elements[0].key.respond_to?(:unescaped)
         v = a.elements[0].value
         nope("params.expect of a list of records", n) if v.is_a?(Prism::ArrayNode) && v.elements.size == 1 && v.elements[0].is_a?(Prism::ArrayNode)
@@ -1986,7 +2021,7 @@ module Bor
         k = args.size == 1 && expr(args[0]).lit or return nil
         return NIL unless names.include?(k.to_s)
         nope("`[]` of #{k}, which holds more than one value", n) unless plain.include?(k.to_s)
-        hold("rt.w_scalar(cx.rt, #{me.code}, #{text(k.to_s)})", [:opt, :str])
+        hold("rt.w_scalar(mut cx.rt, #{me.code}, #{text(k.to_s)})?", [:opt, :str])
       when :key?, :has_key?, :include?, :member?
         k = args.size == 1 && expr(args[0]).lit or return nil
         return V.new("false", :bool, false) unless names.include?(k.to_s)
@@ -2005,7 +2040,7 @@ module Bor
         k = args.size == 1 && expr(args[0]).lit or return nil
         return NIL unless names.include?(k.to_s)
         nope("`delete` of #{k}, which holds more than one value", n) unless plain.include?(k.to_s)
-        hold("rt.w_take(mut cx.rt, #{me.code}, #{text(k.to_s)})", [:opt, :str])
+        hold("rt.w_take(mut cx.rt, #{me.code}, #{text(k.to_s)})?", [:opt, :str])
       when :merge
         o = args.size == 1 && expr(args[0])
         nope("`merge` of #{args[0]&.slice}", n) unless o && o.type == :options && o.lit.values.none? { maybe(_1) }
@@ -2021,6 +2056,7 @@ module Bor
         emit "while #{p} != 0 {"
         emit "let kind#{p} = cx.rt.params[#{p}.to_u64()].kind"
         emit "if cx.rt.include(cx.rt.params[#{p}.to_u64()].key, #{text("(")}) { fail cx.rt.elsewhere(\"a value sent in several parts\") }"
+        emit "if kind#{p} == rt.NUM || kind#{p} == rt.BOOL { fail cx.rt.elsewhere(\"a number or true/false sent as JSON, read as text\") }"
         emit "if (kind#{p} == rt.TEXT || kind#{p} == rt.NULL) && (#{plain.empty? ? "false" : plain.map { "cx.rt.reads(cx.rt.params[#{p}.to_u64()].key, #{q(_1)})" }.join(" || ")}) {"
         hash_put(h, V.new("cx.rt.params[#{p}.to_u64()].key", :str), V.new("(if kind#{p} == rt.TEXT { Option<rt.S>.Some(cx.rt.params[#{p}.to_u64()].val) } else { .None })", [:opt, :str]))
         emit "}"

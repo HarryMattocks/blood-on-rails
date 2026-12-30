@@ -172,6 +172,7 @@ class LedgerController < ApplicationController
         e.update!(price: params[:price]) if params[:price]
         e.price = 3 if params[:three]
         out << e.amount.to_s << ActiveModel::Type::Boolean.new.cast(params[:flag]).inspect << e.price.to_s << e.price_changed?.to_s
+      when "nothing" # an answer of nothing is still a rendered one
       when "shapes"
         given = params.fetch(:entry, {}).permit(:title, :amount)
         out << params.dig(:entry, :title).to_s << params.key?(:entry).to_s << given[:title].to_s << given[:kind].inspect << given.key?(:amount).to_s
