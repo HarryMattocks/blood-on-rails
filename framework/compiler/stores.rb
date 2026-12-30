@@ -40,7 +40,7 @@ module Bor
       # Rails says such a reader was written where the attribute is declared.
       file, line = mod.method(name).source_location
       made = file.to_s.end_with?("active_support/core_ext/module/attribute_accessors.rb") ||
-             (file && File.file?(file) && File.readlines(file)[line.to_i - 1].to_s.match?(/\b[mc]attr_(?:accessor|reader)\b.*:#{name}\b/))
+             (file && Bor.there?(file) && Bor.lines_of(file)[line.to_i - 1].to_s.match?(/\b[mc]attr_(?:accessor|reader)\b.*:#{name}\b/))
       return nil unless made
       [mod.class_variable_get(:"@@#{name}")]
     end

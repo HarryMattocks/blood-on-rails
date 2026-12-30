@@ -149,7 +149,7 @@ module Bor
     end
     # A reader that class_attribute made: Ruby says it stands where class_attribute was called.
     def class_attribute?(at, name)
-      return false unless at && File.file?(at[0])
+      return false unless at && Bor.there?(at[0])
       return true if at[0].end_with?("active_support/core_ext/class/attribute.rb", "active_support/class_attribute.rb")
       found = false
       walk = lambda do |n|

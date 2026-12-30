@@ -1,10 +1,20 @@
 require "prism"
 
 module Bor
+  # The app's files do not change while it is compiled: each is asked for once.
+  THERE, LINES = {}, {}
+  def self.there?(file) = THERE.fetch(file.to_s) { |f| THERE[f] = File.file?(f) }
+  def self.lines_of(file) = LINES[file.to_s] ||= File.readlines(file)
+
   # Code the compiler does not cover. Always names the place in the app.
   class Unsupported < StandardError
     attr_accessor :at
-    def initialize(msg, at = nil) = (super(msg); @at = at)
+    # It says itself what and where: the way there, thousands of calls deep, is not written down each time.
+    def initialize(msg, at = nil)
+      super(msg)
+      @at = at
+      set_backtrace([]) unless ENV["BOR_FAULTS"]
+    end
   end
 
   # One address. `segs` are words, ":id" or, for "(:locale)", "?locale"; `needs` are patterns a part must match.
@@ -33,7 +43,7 @@ module Bor
       @tables = Schema.read(path("db/schema.rb")).tables
       @routes = Rails.application.routes.routes.filter_map { route(_1) }
       @views = {}
-      if defined?(Turbo::Engine) && File.exist?(f = Turbo::Engine.root.join("app/views/layouts/turbo_rails/frame.html.erb").to_s) then @views[["layouts/turbo_rails/frame", "html"]] = f end
+      if defined?(Turbo::Engine) && Bor.there?(f = Turbo::Engine.root.join("app/views/layouts/turbo_rails/frame.html.erb").to_s) then @views[["layouts/turbo_rails/frame", "html"]] = f end
       Dir[path("app/views/**/*.{erb,jbuilder}")].each { |f| m = f.delete_prefix(path("app/views/")).match(/\A(.+?)\.(\w+)\.(erb|jbuilder)\z/) and @views[[m[1], m[2]]] = f }
     end
 
@@ -101,12 +111,15 @@ module Bor
     # Whether a constant's value may differ between the machine that builds and the one that serves: then it is not fixed
     # in the compiled code. Follows the constants it is made from.
     OUTSIDE = /\bENV\b|credentials|Rails\.(application|configuration|root|env|cache)|\bconfig\b|Time\.(?!utc\(|at\(|gm\()|Date\.(?!new\(|civil\()|Random|SecureRandom|rand\b|Socket|File\.|IO\.|Dir\b|Process|`/
-    def varies?(name, from, seen = [])
+    def varies?(name, from, seen = nil)
+      if seen.nil?
+        return (@varies ||= {}).fetch([from, name]) { |k| @varies[k] = varies?(name, from, []) }
+      end
       owner = from.is_a?(Module) ? from : Object
       return false if seen.include?([owner, name])
       seen << [owner, name]
       file, line = (owner.const_source_location(name) rescue nil)
-      return true if file.nil? || line.to_i.zero? || !File.exist?(file)
+      return true if file.nil? || line.to_i.zero? || !Bor.there?(file)
       nodes(file)
       @consts ||= {}
       @consts[file] ||= (l = []; w = ->(n) { l << n if n.is_a?(Prism::ConstantWriteNode) || (n.is_a?(Prism::CallNode) && n.name == :const_set && n.arguments&.arguments&.size == 2); n.compact_child_nodes.each(&w) }; w[Prism.parse_file(file).value]; l)
@@ -120,7 +133,7 @@ module Bor
     end
     # The module or class whose names code at this place sees first.
     def module_at((file, line))
-      return unless file && File.file?(file)
+      return unless file && Bor.there?(file)
       found = nil
       walk = lambda do |n, outer|
         if (n.is_a?(Prism::ClassNode) || n.is_a?(Prism::ModuleNode)) && n.location.start_line <= line && n.location.end_line >= line
@@ -194,7 +207,7 @@ module Bor
     def macro_file(node) = @macro_files[node]
     def own_calls(m)
       file, line = Object.const_source_location(m.name)
-      return [] unless file && File.exist?(file) && !framework?(file)
+      return [] unless file && Bor.there?(file) && !framework?(file)
       @macro_files ||= {}.compare_by_identity
       (@bodies ||= {})[file] ||= (l = []; w = ->(n) { l << n if n.is_a?(Prism::ClassNode) || n.is_a?(Prism::ModuleNode); n.compact_child_nodes.each(&w) }; w[Prism.parse_file(file).value]; l)
       # A class opened in more than one place.
@@ -206,7 +219,7 @@ module Bor
     end
     def lambda_node(proc)
       file, line = proc.source_location
-      list = (nodes(file)[[:lambda, line]] if file && File.exist?(file)) || []
+      list = (nodes(file)[[:lambda, line]] if file && Bor.there?(file)) || []
       raise Unsupported.new("a block whose source is not to be found", "#{rel(file)}:#{line}") if list.empty?
       # Two blocks on one line (a callback and its `if:`): Ruby knows where each one's body stands.
       if list.size > 1 && defined?(RubyVM::InstructionSequence) && (at = (RubyVM::InstructionSequence.of(proc)&.to_a&.dig(4, :code_location) rescue nil))

@@ -34,7 +34,7 @@ module Bor
       v = super
       return v unless v.nil? && x.is_a?(Proc)
       f, = x.source_location
-      return unless f && !@app.framework?(f) && File.exist?(f)
+      return unless f && !@app.framework?(f) && Bor.there?(f)
       node, file = proc_node(x)
       return unless node && taken_along(node).none? { x.binding.local_variables.include?(_1) }
       mod = x.binding.receiver.is_a?(Module) ? x.binding.receiver : Object

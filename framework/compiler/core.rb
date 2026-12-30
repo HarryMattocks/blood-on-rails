@@ -73,7 +73,8 @@ module Bor
 
     # Whole program, again and again until no type changes. Methods are compiled once for each set of argument types.
     def run
-      12.times do
+      12.times do |pass|
+        warn "pass #{pass + 1} #{Process.clock_gettime(Process::CLOCK_MONOTONIC).round} s, #{@fns&.size.to_i} functions" if ENV["BOR_PASSES"]
         @changed = false
         @left = {}
         @fns, @todo, @literals, @blob, @arrays, @tmp = {}, {}, {}, +"", {}, 0

@@ -270,7 +270,9 @@ module Bor
 
     # `<%# locals: (title:, back: nil) -%>`: the partial takes these and no others, as a method takes its keywords.
     def strict_locals(v)
-      (@strict ||= {})[v.file] ||= begin
+      @strict ||= {}
+      return @strict[v.file] if @strict.key?(v.file)
+      @strict[v.file] = begin
         src = File.read(@app.path(v.file)) rescue ""
         m = src.match(/<%#\s*locals:\s*\((.*?)\)\s*-?%>/m)
         m ? (Prism.parse("def x(#{m[1]}); end").value.statements.body[0].parameters || :none) : false

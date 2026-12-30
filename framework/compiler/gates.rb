@@ -99,8 +99,8 @@ module Bor
       return nil unless holder.is_a?(Module) && holder.const_defined?(short, false)
       v = holder.const_get(short)
       file, line = holder.const_source_location(short)
-      return nil unless v.is_a?(String) && file && File.file?(file)
-      written = File.readlines(file)[line - 1].to_s[/\A\s*#{Regexp.escape(short)}\s*=\s*(["'])([^"'#\\]*)\1(?:\.freeze)?\s*(?:#.*)?\z/, 2]
+      return nil unless v.is_a?(String) && file && Bor.there?(file)
+      written = Bor.lines_of(file)[line - 1].to_s[/\A\s*#{Regexp.escape(short)}\s*=\s*(["'])([^"'#\\]*)\1(?:\.freeze)?\s*(?:#.*)?\z/, 2]
       written == v ? v : nil
     end
 

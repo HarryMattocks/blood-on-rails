@@ -691,7 +691,8 @@ module Bor
     end
     # How wide each whole number of a table is: db/schema.rb says, and the compiler's own reading of it does not keep it.
     def limits(c)
-      (@limits ||= {})[@app.table(c)] ||= begin
+      # The file is read once, for every table in it.
+      ((@app.instance_variable_get(:@limits) || @app.instance_variable_set(:@limits, begin
         found = Hash.new { |h, k| h[k] = {} }
         table = nil
         File.foreach(@app.path("db/schema.rb")) do |l|
@@ -701,8 +702,8 @@ module Bor
           elsif table && (m = l.match(/^\s*t\.decimal\s+"([^"]+)"(.*)$/)) then found[table][m[1]] = [:decimal, m[2][/precision: (\d+)/, 1]&.to_i, m[2][/scale: (\d+)/, 1]&.to_i]
           end
         end
-        found[@app.table(c)]
-      end
+        found
+      end)))[@app.table(c)]
     end
     def jsonb?(c, name) = limits(c)[name.to_s] == :jsonb
     def cast_of(_k) = "?"

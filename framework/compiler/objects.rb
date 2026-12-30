@@ -20,7 +20,7 @@ module Bor
       return false unless k.is_a?(Class) && k.name && !@app.model?(k)
       ((@app_class ||= {})[gems] ||= {}).fetch(k) do
         f = Object.const_source_location(k.name)&.first
-        @app_class[gems][k] = !!(f && File.exist?(f) && (gems || !f.include?("/gems/")) && !f.start_with?(RbConfig::CONFIG["rubylibdir"]) && !@app.framework?(f) && !(k < Exception) && !(k < ActiveRecord::Base) && !(defined?(ActiveSupport::CurrentAttributes) && k < ActiveSupport::CurrentAttributes) &&
+        @app_class[gems][k] = !!(f && Bor.there?(f) && (gems || !f.include?("/gems/")) && !f.start_with?(RbConfig::CONFIG["rubylibdir"]) && !@app.framework?(f) && !(k < Exception) && !(k < ActiveRecord::Base) && !(defined?(ActiveSupport::CurrentAttributes) && k < ActiveSupport::CurrentAttributes) &&
           !(defined?(ActionController::Metal) && k < ActionController::Metal) && !(defined?(ActiveJob::Base) && k < ActiveJob::Base) && !(defined?(ActionMailer::Base) && k < ActionMailer::Base))
       end
     end
@@ -382,15 +382,15 @@ module Bor
       file, line = k.instance_method(name).source_location
       return false unless file
       return true if file.match?(%r{active_support/(core_ext/class/attribute|class_attribute)\.rb\z})
-      return false unless File.exist?(file) && !@app.framework?(file)
-      text = ((@src_lines ||= {})[file] ||= File.readlines(file))[line - 1].to_s
+      return false unless Bor.there?(file) && !@app.framework?(file)
+      text = ((@src_lines ||= {})[file] ||= Bor.lines_of(file))[line - 1].to_s
       text.match?(/\bclass_attribute\b/) && text.match?(/:#{Regexp.escape(name.to_s)}\b/)
     end
     def attr_of(k, name)
       m = k.instance_method(name) rescue (return nil)
       file, line = m.source_location
-      return nil unless file && !@app.framework?(file) && File.exist?(file)
-      src = (@src_lines ||= {})[file] ||= File.readlines(file)
+      return nil unless file && !@app.framework?(file) && Bor.there?(file)
+      src = (@src_lines ||= {})[file] ||= Bor.lines_of(file)
       text = src[line - 1].to_s
       base = name.to_s.chomp("=")
       return nil unless text.match?(/\battr(_reader|_writer|_accessor)?\b/) && text.match?(/[:"']#{Regexp.escape(base)}\b/)
@@ -575,7 +575,7 @@ module Bor
     end
     def plain_proc?(p)
       f, = p.source_location
-      f && !@app.framework?(f) && File.exist?(f) && p.binding.local_variables.empty?
+      f && !@app.framework?(f) && Bor.there?(f) && p.binding.local_variables.empty?
     rescue ArgumentError
       false
     end
