@@ -11,6 +11,7 @@ Rails.application.routes.draw do
   resource :preferences, only: %i[show update destroy]
   get "answers/:how" => "answers#show"
   get "rules" => "rules#show"
+  get "library/:what" => "library#show"
   scope "(:lang)", lang: /en|fr|zh\-hans/ do
     get "about" => "pages#show", as: :about, defaults: { page: "about" }
     get "team/:name" => "pages#show", as: :team, constraints: { name: /[a-z.]+/ }, defaults: { page: "team" }

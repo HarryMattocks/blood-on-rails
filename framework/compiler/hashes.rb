@@ -82,7 +82,9 @@ module Bor
       return V.new(v.code, t) if tup?(t) && tup?(v.type) && t[1].map { blood(_1) } == v.type[1].map { blood(_1) }
       return to_hash(v, t) if hash?(t) && v.type == :options
       return hash_new(t[1], t[2]) if hash?(t) && v.type == [:hash, :never, :never]
-      return V.new(v.code, t) if hash?(t) && hash?(v.type) && blood(t[1]) == blood(v.type[1]) && blood(t[2]) == blood(v.type[2])
+      return V.new(v.code, t) if hash?(t) && hash?(v.type) && blood(t[1]) == blood(v.type[1]) && blood(t[2]) == blood(v.type[2]) && !any?(t[1]) && !any?(t[2])
+      # A hash of narrower things where one of wider things is wanted: a new hash, each thing made to fit.
+      return hash_copy(held(v), t[1], t[2]) if hash?(t) && hash?(v.type) && !void?(v.type[1])
       return V.new(v.code, t) if arr?(t) && arr?(v.type) && blood(t[1]) == blood(v.type[1]) && !v.parts && !any?(t[1])
       return coerce(settle(v), t, node) if v.parts && arr?(t)
       # A list of narrower things where one of wider things is wanted: a new list, each thing made to fit.
@@ -254,6 +256,18 @@ module Bor
       end
       name
     end
+
+    # Each list lives with the lists of its own kind. Two lists joined are gone through each in its own place.
+    def plus_lists(a, b, n)
+      a, b = real(a), real(b)
+      nope("`+` between #{show(a.type)} and #{show(b.type)}", n) unless arr?(b.type) || tup?(b.type)
+      list, code = gather { |add| walk(a) { |x| add.(x) } unless a.type[1] == :nil; walk(b) { |x| add.(x) } unless b.type[1] == :nil }
+      splice(code)
+      list
+    end
+    # A list of nothing known has no place to live in: asking for one is a fault of the compiler, said here and not
+    # found by the program when it runs.
+    def arrays(t) = t == :never ? nope("a list whose kind was never found") : super
 
     # ---------- tuples ----------
 
@@ -452,9 +466,10 @@ module Bor
     def hash_copy(h, kt = h.type[1], vt = h.type[2])
       out = hash_new(kt, vt)
       return out if void?(h.type[1])
-      i = tmp
-      emit "for #{i} in 0..#{hkeys(h)}.len() { let k = #{coerce(V.new("#{hkeys(h)}[#{i}]", h.type[1]), kt).code}\n#{hkeys(out)}.push(k) }"
-      emit "for #{i} in 0..#{hkeys(h)}.len() { let v = #{coerce(V.new("#{hvals(h)}[#{i}]", h.type[2]), vt).code}\n#{hvals(out)}.push(v) }" unless void?(vt) || void?(h.type[2])
+      walk(h) do |k, v|
+        emit "#{hkeys(out)}.push(#{coerce(k, kt).code})"
+        emit "#{hvals(out)}.push(#{coerce(v, vt).code})" unless void?(vt) || void?(h.type[2])
+      end
       out
     end
 
@@ -518,6 +533,17 @@ module Bor
       end
       out
     end
+
+    # `a || b` and `a && b` where one side is something only the compiler holds: such a thing is always true, and
+    # where it may be the outcome beside a value of the program it becomes one too.
+    def both(n, stop_on_false)
+      a = expr(n.left)
+      return (stop_on_false ? expr(n.right) : a) if static?(a) && !(a.parts && a.parts[0] == :list)
+      at = Struct.new(:location).new(n.location)
+      right = Thunk.new(-> { r = expr(n.right); static?(r) && !(r.parts && r.parts[0] == :list) ? real(r) : r }, n.location)
+      super(Struct.new(:left, :right, :location).new(given(a, at), right, n.location), stop_on_false)
+    end
+    def one_record(v) = v.type.is_a?(Array) && v.type[0] == :obj ? super : nope("render of #{show(v.type)}")
 
     # A hash the compiler holds, asked by fixed keys.
     def options_call(me, n, args, used)
@@ -774,6 +800,8 @@ module Bor
     # The name a list or hash is held by learns that it holds more kinds of thing than was thought.
     def grow(n, type)
       r = n.receiver
+      # list << a << b: the list is what the first << was asked of.
+      r = r.receiver while r.is_a?(Prism::CallNode) && %i[<< push append concat].include?(r.name) && r.receiver
       key = case r
             when Prism::LocalVariableReadNode then [:var, @fn.key, @fn.vars[r.name].code.delete_prefix("v_").to_sym] if @fn.vars[r.name]&.code.to_s.start_with?("v_")
             when Prism::InstanceVariableReadNode then [:ivar, @fn.kind == :object ? @fn.me.type[1] : @fn.cls, r.name]
@@ -808,13 +836,13 @@ module Bor
       i = tmp
       @fn.depth += 1
       if hash?(me.type)
-        return @fn.depth -= 1 if me.type[1] == :nil
+        return @fn.depth -= 1 if void?(me.type[1])
         k, v = tmp, tmp
-        inner, = lines { yield V.new(k, me.type[1]), (me.type[2] == :nil ? NIL : V.new(v, me.type[2])), V.new("#{i}.to_i64() - 1", :int) }
+        inner, = lines { yield V.new(k, me.type[1]), (void?(me.type[2]) ? NIL : V.new(v, me.type[2])), V.new("#{i}.to_i64() - 1", :int) }
         emit "let #{i}: u64 = 0"
         emit "while #{i} < #{hkeys(me)}.len() {"
         emit "let #{k} = #{hkeys(me)}[#{i}]"
-        emit "let #{v} = #{hvals(me)}[#{i}]" unless me.type[2] == :nil
+        emit "let #{v} = #{hvals(me)}[#{i}]" unless void?(me.type[2])
       else
         return @fn.depth -= 1 if me.type[1] == :nil
         x = tmp

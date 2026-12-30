@@ -1,0 +1,53 @@
+# The library desk: one address for each thing plain Ruby is asked to do.
+class LibraryController < ApplicationController
+  allow_unauthenticated_access
+  around_action :at_the_desk
+
+  def show
+    @lines = []
+    case params[:what].to_s
+    when "book"
+      book = Shelf.find(params[:slug])
+      @lines << book.to_s << "long: #{book.long?}" << book.tags.join("/")
+    when "list" then Shelf.sorted(params[:by].to_s).each_with_index { |b, i| @lines << "#{i + 1}. #{b}" }
+    when "tag"
+      found = Shelf.tagged(params[:tag].to_s)
+      @lines << "#{found.size} found"
+      @lines.concat(found.map(&:title))
+    when "loan" then loan
+    when "shelves" then Shelf.shelves.each { |k, slugs| @lines << "#{k}: #{slugs.join(", ")}" }
+    when "long" then Shelf.each_long { |b| @lines << b.slug }
+    when "hours" then @lines << Shelf.hours << "#{Shelf::COUNT.call(Shelf::ALL)} books"
+    when "words" then words(params[:text].to_s)
+    else raise Shelf::Missing, "no such desk"
+    end
+    render plain: @lines.join("\n")
+  rescue Shelf::Missing => e
+    render plain: "missing: #{e.message}", status: :not_found
+  end
+
+  private
+    def at_the_desk
+      @desk = "open"
+      yield
+      response.headers["X-Desk"] = "#{@desk}, #{@lines&.size || 0} lines"
+    end
+
+    def loan
+      days = params[:days].to_s[/\A\d+\z/]&.to_i || 14
+      loan = Shelf::Loan.new(Shelf.find(params[:slug]), days:)
+      loan.note = params[:note].presence
+      usual = loan == Shelf::Loan.new(Shelf.find("dune"))
+      @lines << "fee #{loan.fee}" << (loan.note || "no note") << (usual ? "the usual" : "another")
+      @desk = "busy" if loan.fee > 20
+    end
+
+    def words(text)
+      counts = text.scan(/[a-z]+/).tally.sort_by { |word, n| [ -n, word ] }
+      @lines << counts.first(3).map { |word, n| "#{word}=#{n}" }.join(" ")
+      @lines << text.gsub(/\d+/) { |d| (d.to_i * 2).to_s }
+      @lines << (text =~ /(\w+)@(\w+)/ ? "#{$2} at #{$1}" : "no address")
+      first, *rest = text.split(" ")
+      @lines << "#{first || "nothing"} and #{rest.size} more"
+    end
+end

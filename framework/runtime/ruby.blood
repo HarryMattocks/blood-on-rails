@@ -238,6 +238,32 @@ pub fn Rt.reversed(mut r: Rt, s: S) -> S {
     }
     S.at(at, r.text.len() - at)
 }
+/// `underscore`, for ASCII and without acronyms: "::" is "/", a capital after a small letter or digit, or before a
+/// small letter when capitals stand before it, gets "_" before it, "-" is "_", and all is made small.
+pub fn Rt.underscore(mut r: Rt, s: S) -> S fails { Raise } {
+    for c in r.view(s) { if c >= 128 { fail r.elsewhere("underscore of a text that is not ASCII") } }
+    let at = r.text.len()
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let c = r.text.byte(s.from() + i)
+        if c == ':' && i + 1 < n && r.text.byte(s.from() + i + 1) == ':' { r.text.push_byte('/')
+            i += 2 }
+        else {
+            let up = c >= 'A' && c <= 'Z'
+            if up && i > 0 {
+                let p = r.text.byte(s.from() + i - 1)
+                let after_small = (p >= 'a' && p <= 'z') || (p >= '0' && p <= '9')
+                let after_big = p >= 'A' && p <= 'Z'
+                let before_small = i + 1 < n && r.text.byte(s.from() + i + 1) >= 'a' && r.text.byte(s.from() + i + 1) <= 'z'
+                if after_small || (after_big && before_small) { r.text.push_byte('_') }
+            }
+            r.text.push_byte(if c == '-' { '_' } else if up { c + 32 } else { c })
+            i += 1
+        }
+    }
+    S.at(at, r.text.len() - at)
+}
 pub fn Rt.lstrip(r: Rt, s: S) -> S {
     let i: u64 = 0
     while i < s.len() && (r.text.byte(s.from() + i) == ' ' || (r.text.byte(s.from() + i) >= 9 && r.text.byte(s.from() + i) <= 13) || r.text.byte(s.from() + i) == 0) { i += 1 }

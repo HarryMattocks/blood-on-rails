@@ -139,7 +139,9 @@ module Bor
       return V.new(zero(t), t) if v.type == :never
       if opt?(t)
         return V.new(".None", t) if v.type == :nil
-        return V.new("Option.Some(#{coerce(v, t[1], node).code.then { |c| t[1] == :int && c.match?(/\A\d+\z/) ? "#{c}i64" : c }})", t) unless opt?(v.type)
+        # A number the source spells out is told its kind: Blood cannot always tell.
+        return V.new("Option.Some(#{v.lit.negative? ? "(0i64 - #{-v.lit})" : "#{v.lit}i64"})", t) if t[1] == :int && v.type == :int && v.lit.is_a?(Integer)
+        return V.new("Option.Some(#{coerce(v, t[1], node).code})", t) unless opt?(v.type)
         return V.new(v.code, t) if blood(v.type) == blood(t)
       end
       return V.new(v.code, t) if [v.type, t].all? { %i[str safe].include?(_1) }
@@ -230,7 +232,7 @@ module Bor
       nope("`#{node.slice.lines.first.strip[0, 60]}` (#{node.type.to_s.delete_suffix("_node").tr("_", " ")})", node) unless respond_to?(m, true)
       %i[on_if_node on_unless_node on_case_node on_call_node].include?(m) ? send(m, node, used:) : send(m, node)
     rescue Unsupported => e
-      e.at ||= "#{@fn.file}:#{node.location.start_line}"
+      e.at ||= node ? "#{@fn.file}:#{node.location.start_line}" : @fn.file
       raise
     end
 

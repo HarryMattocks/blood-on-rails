@@ -221,7 +221,7 @@ module Bor
       return @fn.vars[n.name] if args.empty? && n.receiver.nil? && @fn.vars.key?(n.name)
       # What `class_attribute` gave the controller: set while the class was read, so known.
       if %i[controller view].include?(@fn.kind) && args.empty? && n.receiver.nil? && (k = Object.const_get(@fn.cls)).respond_to?(n.name) && k.method_defined?(n.name) &&
-         k.instance_method(n.name).source_location&.first.to_s.end_with?("core_ext/class/attribute.rb") && (v = from_ruby(k.public_send(n.name)))
+         k.instance_method(n.name).source_location&.first.to_s.match?(%r{active_support/(core_ext/class/attribute|class_attribute)\.rb\z}) && (v = from_ruby(k.public_send(n.name)))
         return v
       end
       if @fn.kind == :object && @fn.me && inst?(@fn.me.type)

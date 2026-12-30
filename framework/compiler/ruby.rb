@@ -278,8 +278,20 @@ module Bor
             k = %i[controller view].include?(@fn.kind) ? Object.const_get(@fn.cls) : @fn.mod
             all = args[1] && expr(args[1]).lit
             return from_ruby(@fn.kind == :module ? k.respond_to?(s, !!all) : (k.method_defined?(s) || (!!all && k.private_method_defined?(s)))) if k.is_a?(Module) && @fn.kind != :view
+            # A page answers to its helpers and to what its controller hands it as helpers.
+            if @fn.kind == :view && k.respond_to?(:_helpers)
+              return from_ruby(k._helpers.method_defined?(s) || ActionView::Base.method_defined?(s) || (!!all && (k._helpers.private_method_defined?(s) || ActionView::Base.private_method_defined?(s))))
+            end
           end
-        when :freeze, :dup, :itself, :then, :tap, :is_a?, :kind_of?, :public_send, :send, :instance_of?, :class, :frozen?, :presence, :present?, :blank?, :in?, :try, :nil?
+        when :try
+          # try(:name) of the page or controller itself: the method if it is there, nothing if not.
+          if @fn.me.nil? && args.size >= 1 && (s = expr(args[0]).lit).is_a?(Symbol) && !own_method?(:try)
+            k = %i[controller view].include?(@fn.kind) ? Object.const_get(@fn.cls) : nil
+            there = k && (@fn.kind == :view ? (k._helpers.public_method_defined?(s) || ActionView::Base.public_method_defined?(s)) : k.public_method_defined?(s))
+            return NIL if k && !there
+            return free_call(Hashes::Rewritten.new(n, args[1..], n.block, s), args[1..], used) || nope("`#{s}`", n) if k
+          end
+        when :freeze, :dup, :itself, :then, :tap, :is_a?, :kind_of?, :public_send, :send, :instance_of?, :class, :frozen?, :presence, :present?, :blank?, :in?, :nil?
           me = @fn.me || (@fn.kind == :module ? V.new(nil, [:class, @fn.mod]) : nil)
           if me && !(args.empty? && @fn.vars.key?(n.name)) && !own_method?(n.name)
             return nil_query(me) if n.name == :nil?
@@ -331,6 +343,18 @@ module Bor
       # Every value on the right is taken before any name on the left is given one: `a, b = b, a`.
       v = n.value.is_a?(Prism::ArrayNode) && n.value.elements.none?(Prism::SplatNode) ? list_of(n.value.elements.map { |e| x = expr(e); static?(x) ? x : (x = real(x); hold(x.code, x.type)) }) : expr(n.value)
       v = held(real(v)) unless v.parts
+      # first, *rest = a list made when the program runs: the first ones by their places, the rest as a new list.
+      if n.rest && !v.parts && arr?(v.type) && v.type[1] != :nil
+        nope("names after a rest, for a list of unknown length", n) if n.rights.any?
+        firsts = n.lefts.each_index.map { |i| index_of(v, from_ruby(i)) }
+        t = v.type[1]
+        tail = hold("#{arrays(t)}_new([])", v.type)
+        i = tmp
+        emit "for #{i} in #{n.lefts.size}u64..std.num.max(#{len(v)}, #{n.lefts.size}u64) { let x = #{at(v, i)}\n#{slot(arrays(t), tail)}.push(x) }"
+        n.lefts.each_with_index { |l, k| assign_to(l, firsts[k], n) }
+        assign_to(n.rest.expression, tail, n) if n.rest.is_a?(Prism::SplatNode) && n.rest.expression
+        return v
+      end
       vs = spread(v, n.lefts.size + n.rights.size, !n.rest.nil?)
       many_to(n.lefts, n.rest, n.rights, vs, n)
       v

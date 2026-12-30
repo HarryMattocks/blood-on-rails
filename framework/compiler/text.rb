@@ -241,6 +241,9 @@ module Bor
       when :lstrip, :rstrip then return hold("cx.rt.#{name}(#{settle(me).code})", :str) if args.empty?
       when :reverse then return hold("cx.rt.reversed(#{settle(me).code})", :str) if args.empty?
       when :squish then return hold("cx.rt.squish(#{settle(me).code})?", :str) if args.empty?
+      when :underscore
+        nope("underscore with the app's own acronyms", n) unless ActiveSupport::Inflector.inflections.acronyms.empty?
+        return hold("cx.rt.underscore(#{settle(me).code})?", :str) if args.empty?
       when :chomp
         me = held(settle(me))
         if args.empty?

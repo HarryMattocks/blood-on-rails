@@ -67,3 +67,9 @@ go("a browser with bytes that are no text",get("/articles",User_Agent="Mozilla/5
 go("json, no token",lambda c:c.ask("POST","/articles/2/comments",json='{"comment":{"author":"A","body":"plain"}}'))
 go("json with a written backslash, no token",lambda c:c.ask("POST","/articles/2/comments",json='{"comment":{"author":"A","body":"\\\\u0000 is written here, not meant"}}'))
 go("a form in another script",lambda c:form(c,"/articles/2","/articles/2/comments",{"comment[author]":"Жанна","comment[body]":"Привет, клуб! 100% + 1 = ?"}))
+# The library: plain Ruby objects, constants, blocks, hashes, patterns and errors of the app's own (app/models/shelf.rb).
+for p in ["book?slug=dune","book?slug=emma","book?slug=nope","book","book?slug=DUNE","list","list?by=pages","list?by=long","list?by=zzz","tag?tag=love","tag?tag=sea","tag?tag=zzz","tag",
+          "loan?slug=emma","loan?slug=dune","loan?slug=dune&days=14","loan?slug=dune&days=20&note=late","loan?slug=ulysses&days=99&note=+","loan?slug=dune&days=x","loan?slug=dune&days=-3","loan?days=20","loan?slug=zzz&days=2",
+          "shelves","long","hours","nothing","words?text=the+cat+and+the+hat+and+the+bat","words?text=room+12+costs+7","words?text=write+to+ann@club+today","words?text=","words","words?text=a%40b+c%40d+3+33"]:
+    go("library "+p,get("/library/"+p))
+go("library, signed in",lambda c:c.ask("GET","/library/loan?slug=ulysses&days=30")); go("library HEAD",lambda c:c.ask("HEAD","/library/list"))
