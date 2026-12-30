@@ -1,0 +1,49 @@
+# The ledger: every way of writing a record. After each write the rows are read back, so that what stands in the
+# database is compared, not only what was answered.
+import os as _os
+def did(name,what,**f):
+    go("ledger "+name,lambda c:c.ask("POST","/ledger/do/"+what,f)); go("ledger rows after "+name,get("/ledger"))
+def post(name,path,f,m="POST"):
+    go("ledger "+name,lambda c:c.ask("POST",path,dict(f,_method=m.lower()) if m!="POST" else f)); go("ledger rows after "+name,get("/ledger"))
+go("ledger empty",get("/ledger")); go("ledger form",get("/ledger/new"))
+E=lambda **k:{f"entry[{a}]":v for a,v in k.items()}
+post("book","/ledger",E(title="First entry",amount="12",terms="1",day="2026-12-30")); go("ledger booked, told once",get("/ledger/new")); go("ledger told no more",get("/ledger/new"))
+post("book nothing","/ledger",E(title="")); post("book without the terms","/ledger",E(title="No terms",terms="0"))
+post("book short","/ledger",E(title="ab",terms="1")); post("book a banned word","/ledger",E(title="void",terms="1")); post("book twice","/ledger",E(title="First entry",terms="1"))
+post("book a bad slug","/ledger",E(title="Slugged",slug="Not Good!",terms="1")); post("book not a number","/ledger",E(title="Numbers",amount="twelve",ratio="x",terms="1"))
+post("book a fraction","/ledger",E(title="Numbers",amount="1.5",terms="1")); post("book out of range","/ledger",E(title="Numbers",amount="-1",ratio="1.5",terms="1"))
+post("book a ratio","/ledger",E(title="Ratio",ratio="0.25",amount="0",terms="1")); post("book an expense with no sum","/ledger",E(title="Expense",kind="expense",terms="1"))
+post("book a transfer","/ledger",E(title="Transfer",kind="transfer",terms="1")); post("book a transfer, done","/ledger",E(title="Transfer done",kind="transfer",done="1",user_id="1",terms="1"))
+post("book ahead","/ledger",E(title="Ahead",day="2031-02-03",terms="1")); post("book unconfirmed","/ledger",E(title="Confirm me",title_confirmation="Confirm you",terms="1"))
+post("book confirmed","/ledger",E(title="Confirm me",title_confirmation="Confirm me",terms="1")); post("book with what is not let through","/ledger",dict(E(title="Let through",terms="1"),**{"entry[trail]":"forged","entry[code]":"ZZ"}))
+post("book no hash","/ledger",{"entry":"text"}); post("book nothing at all","/ledger",{}); post("book a date in parts","/ledger",dict(E(title="In parts",terms="1"),**{"entry[day(1i)]":"2026","entry[day(2i)]":"3","entry[day(3i)]":"4"})) if _os.environ.get("FULL") else None
+post("change","/ledger/1",E(title="First entry, changed",amount="13"),"PATCH"); post("change nothing","/ledger/1",E(title="First entry, changed"),"PATCH"); post("change to nothing","/ledger/1",E(title=""),"PATCH")
+post("change the sum only","/ledger/1",E(amount="14"),"PATCH"); post("change the kind","/ledger/1",E(kind="expense",day="2026-01-02",done="1"),"PATCH"); post("change to a kind there is not","/ledger/1",E(kind="gift"),"PATCH"); post("change back","/ledger/1",E(kind="income",done="0",title="First entry"),"PATCH")
+post("a long title","/ledger/1",E(title="x"*41),"PATCH"); post("a title of forty","/ledger/2",E(title="y"*40),"PATCH"); post("change what is missing","/ledger/999",E(title="x"),"PATCH")
+did("create","create",title="Made by create"); did("create, refused","create",title=""); did("create!","create!",title="Made by create!",amount="7"); did("create!, refused","create!",title="x")
+did("a block","block"); did("from a query","where"); did("a stamp","stamp",id="1",label="Paid",weight="2"); did("the same stamp","stamp",id="1",label="PAID"); did("a heavy stamp","stamp",id="1",label="Heavy",weight="12")
+did("a note","note",id="1",body="short"); did("a note again","note",id="1",body="another"); did("a long note","note!",id="2",body="x"*31); did("a note!","note!",id="2",body="kept")
+did("bump","bump"); did("bump again","bump"); did("bump another","bump",key="other"); did("first","first",key="fresh"); did("first again","first",key="fresh")
+did("race","race",key="raced"); did("race again","race",key="raced"); did("found","found",key="raced"); did("found new","found",key="newly"); did("found none","found",key="")
+did("change","change",id="2",title="Changed in code",amount="8"); did("change nothing","change",id="2",amount="8"); did("change badly","change",id="2",title="",amount="x")
+did("update!","update!",id="2",title="Updated!"); did("update!, refused","update!",id="2",title="no")
+did("count","count",id="2"); did("touch","touch",id="2"); did("quiet","quiet",id="5")
+did("bump what counts the gone","bump",key="gone"); did("delete","delete",id="2"); did("delete what is gone","delete",id="2")
+did("destroy","destroy",id="1"); did("destroy what is done","destroy",id="2"); did("destroy!","destroy!",id="3"); did("destroy! what is done","destroy!",id="2"); did("destroy what is gone","destroy",id="1"); did("destroy! what may go","destroy!",id="6")
+did("a stamp to sweep","stamp",id="4",label="Swept"); did("sweep","sweep",id="4")
+did("pinned","pinned",key="visits",body="A note on visits"); did("pinned again","pinned",key="other",body="Twice",again="1"); did("pinned and dropped","pinned",key="fresh",body="Gone",drop="1"); did("pinned to nothing","pinned",key="none")
+did("locked","locked",id="2",flag="0"); did("locked, flagged","locked",id="2",flag="yes"); did("locked, no flag","locked",id="2")
+did("both","both",title="Both written"); did("both, the second refused","both",title=""); did("back","back"); did("back, stopped","back",stop="1")
+go("ledger shapes",lambda c:c.ask("POST","/ledger/do/shapes",{"entry[title]":"T","entry[amount]":"3","entry[kind]":"expense","entry[marks][]":"a","entry[more][x]":"y"}))
+go("ledger shapes, bare",lambda c:c.ask("POST","/ledger/do/shapes",{"entry[title]":"T"})); go("ledger shapes, none",lambda c:c.ask("POST","/ledger/do/shapes",{}))
+go("ledger shapes, json",lambda c:c.ask("POST","/ledger/do/shapes",json='{"entry":{"title":"J","amount":3,"marks":["a"],"more":{"x":1}}}'))
+if _os.environ.get("FULL"):
+    did("later","later",id="1"); go("ledger a hash where text is read",lambda c:c.ask("POST","/ledger/do/create",{"title[a]":"b"}))
+# Lists, which only PostgreSQL keeps as lists.
+if "pg" in sys.argv[3]:
+    def pin(name,f):
+        go("ledger pin "+name,lambda c:c.ask("POST","/ledger/pins",f)); go("ledger pins after "+name,get("/ledger/pins"))
+    P=lambda name,words=(),numbers=(),**k:[("pin[name]",name)]+[("pin[words][]",w) for w in words]+[("pin[numbers][]",n) for n in numbers]+list(k.items())
+    go("ledger no pins",get("/ledger/pins")); pin("first",P("First",["a","b c",'q"uo\\te, {x}',""],["1","22"])); pin("no lists",P("Bare")); pin("one more word",P("First",id="1",more="added"))
+    pin("the same again",P("First",id="1")); pin("sevens",P("First",id="1",sevens="1")); pin("none",P("First",id="1",none="1")); pin("too many",P("Many",["1","2","3","4","5"])); pin("no name",P("",["x"]))
+    pin("a number that is none",P("Odd",[],["x"])) if _os.environ.get("FULL") else None

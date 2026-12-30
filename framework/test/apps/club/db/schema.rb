@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_30_040000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_30_050000) do
   create_table "articles", force: :cascade do |t|
     t.string "title"
     t.text "body"
@@ -56,6 +56,56 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_30_040000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["email_address"], name: "index_users_on_email_address", unique: true
+  end
+
+  create_table "entries", force: :cascade do |t|
+    t.string "title"
+    t.string "slug"
+    t.string "code"
+    t.integer "amount"
+    t.float "ratio"
+    t.integer "kind", default: 0, null: false
+    t.boolean "done", default: false, null: false
+    t.date "day"
+    t.decimal "price", precision: 8, scale: 2
+    t.text "trail"
+    t.integer "user_id"
+    t.datetime "seen_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["kind", "slug"], name: "index_entries_on_kind_and_slug", unique: true
+  end
+
+  create_table "notes", force: :cascade do |t|
+    t.integer "entry_id"
+    t.integer "tally_id"
+    t.text "body"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+  end
+
+  create_table "pins", force: :cascade do |t|
+    t.string "name"
+    t.string "words", default: [], array: true
+    t.bigint "numbers", default: [], array: true
+    t.jsonb "extra", default: {}
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+  end
+
+  create_table "stamps", force: :cascade do |t|
+    t.integer "entry_id", null: false
+    t.string "label"
+    t.integer "weight", default: 1, null: false
+  end
+
+  create_table "tallies", force: :cascade do |t|
+    t.string "key", null: false
+    t.integer "count", default: 0, null: false
+    t.string "note"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["key"], name: "index_tallies_on_key", unique: true
   end
 
   add_foreign_key "articles", "users"

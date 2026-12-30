@@ -81,3 +81,5 @@ import urllib.parse as UP
 for z in ZONES:
     # Plain days, and the hours around the changes of 2026 in March, October and November.
     for t in [100000000,951782400,1782864000,1767225599,1774745999,1774746000,1774749600,1792890000,1792893600,1792890000+1800,1772953200,1772956800,1793509200,1793512800,1793516400,2000000000]: go(f"zone {z} {t}",get(f"/reports/zone?z={UP.quote(z)}&at={t}"))
+# The writing side has its requests in a file of its own, beside this one or in the repository.
+_w=os.path.join(os.path.dirname(os.path.abspath(sys.argv[3])),"club_writes.asks"); exec(open(_w if os.path.exists(_w) else os.path.expanduser("~/blood-on-rails/framework/test/club_writes.asks")).read())

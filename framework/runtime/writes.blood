@@ -53,6 +53,12 @@ pub fn w_mark(mut r: Rt, depth: i64) needs { Sqlite } fails { Raise } { let s = 
     r.exec(s)? }
 pub fn w_back(mut r: Rt, depth: i64) needs { Sqlite } fails { Raise } { let s = r.str("ROLLBACK TO SAVEPOINT bor_${depth}")
     r.exec(s)? }
+/// A column was given a value that is no text: what was typed for it before counts no more.
+pub fn w_untyped(mut r: Rt, owner: u64, name: S) {
+    let i: u64 = 0
+    while i < r.typed.len() { if r.typed[i].0 == owner && r.same(r.typed[i].1, name) { r.typed[i] = (0, name, name) }
+        i += 1 }
+}
 pub fn w_int_text(mut r: Rt, n: i64) -> S { let at = r.begin()
     r.add_int(n)
     r.done(at) }

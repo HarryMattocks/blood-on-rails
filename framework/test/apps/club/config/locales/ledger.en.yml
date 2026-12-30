@@ -1,0 +1,14 @@
+en:
+  activerecord:
+    attributes:
+      entry:
+        amount: "Sum"
+    errors:
+      models:
+        entry:
+          attributes:
+            title:
+              blank: "needs writing"
+              too_short: "is brief: %{count} letters at least, and \"%{value}\" has fewer"
+            day:
+              late: "lies ahead"

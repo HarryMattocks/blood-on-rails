@@ -1,4 +1,12 @@
 Rails.application.routes.draw do
+  # The club's ledger: every way of writing a record, and a page that reads the rows back.
+  get "ledger" => "ledger#index"
+  get "ledger/new" => "ledger#new"
+  get "ledger/pins" => "ledger#pins"
+  post "ledger/pins" => "ledger#pin"
+  post "ledger" => "ledger#create"
+  patch "ledger/:id" => "ledger#update"
+  post "ledger/do/:what" => "ledger#act"
   resource :session
   resources :passwords, param: :token
   get "articles/newest" => redirect("/articles?q=4")

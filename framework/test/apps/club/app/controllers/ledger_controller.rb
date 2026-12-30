@@ -1,0 +1,184 @@
+# Every way of writing a ledger entry. Each answer says what the call gave back; GET /ledger reads the rows.
+class LedgerController < ApplicationController
+  allow_unauthenticated_access
+  skip_forgery_protection
+
+  def index
+    lines = [ "ledger" ]
+    Entry.order(:id).each { |e| lines << "entry #{e.id} #{e.title.inspect} #{e.slug.inspect} #{e.code.inspect} #{e.amount.inspect} #{e.ratio.nil? ? "-" : (e.ratio * 100).round.to_s} #{e.kind} #{e.done} #{e.day} #{e.user_id.inspect} #{e.seen_at.nil?} #{e.updated_at == e.created_at} [#{e.trail}]" }
+    Stamp.order(:id).each { |s| lines << "stamp #{s.id} #{s.entry_id} #{s.label.inspect} #{s.weight}" }
+    Note.order(:id).each { |n| lines << "note #{n.id} #{n.entry_id.inspect} #{n.tally_id.inspect} #{n.body.inspect}" }
+    Tally.order(:id).each { |t| lines << "tally #{t.id} #{t.key} #{t.count} #{t.note.inspect} #{t.updated_at == t.created_at}" }
+    render plain: lines.join("\n")
+  end
+
+  def new
+    @entry = Entry.new
+  end
+
+  def pins
+    render plain: "pins\n" + Pin.order(:id).map { |p| "pin #{p.id} #{p.name} [#{p.words.join("|")}] [#{p.numbers.join("|")}] #{p.updated_at == p.created_at}" }.join("\n")
+  end
+
+  # Lists as the request sends them, as the code gives them, and changed where they stand.
+  def pin
+    pin = params[:id] ? Pin.find(params[:id]) : Pin.new
+    pin.assign_attributes(params.expect(pin: [ :name, { words: [] }, { numbers: [] } ]))
+    pin.words << params[:more].to_s if params[:more].present?
+    pin.numbers = [ 7, 8 ] if params[:sevens]
+    pin.words = [] if params[:none]
+    changed = "#{pin.words_changed?} #{pin.numbers_changed?} #{pin.changed?}"
+    if pin.save
+      render plain: "#{changed} #{pin.saved_change_to_words?} #{pin.words.size}"
+    else
+      render plain: pin.errors.full_messages.to_sentence, status: :unprocessable_content
+    end
+  end
+
+  def create
+    @entry = Entry.new(entry_params)
+    if @entry.save
+      redirect_to "/ledger", notice: "Entry #{@entry.slug} booked."
+    else
+      render :new, status: :unprocessable_content
+    end
+  end
+
+  def update
+    entry = Entry.find(params[:id])
+    if entry.update(entry_params)
+      render plain: "updated #{entry.saved_change_to_title?} #{entry.saved_change_to_amount?} #{entry.title_previously_changed?} #{entry.previously_new_record?}"
+    else
+      render plain: entry.errors.full_messages.join("\n"), status: :unprocessable_content
+    end
+  end
+
+  def act
+    render plain: work(params[:what].to_s).join(" ")
+  rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotDestroyed => e
+    render plain: "#{e.class}: #{e.message}", status: :unprocessable_content
+  end
+
+  private
+    def entry_params = params.expect(entry: [ :title, :title_confirmation, :slug, :amount, :ratio, :kind, :done, :day, :terms, :user_id ])
+
+    def work(what)
+      out = []
+      case what
+      when "create" # the record comes back, saved or not
+        e = Entry.create(title: params[:title], amount: 5)
+        out << e.persisted?.to_s << e.errors.count.to_s
+      when "create!"
+        e = Entry.create!(title: params[:title], kind: :expense, amount: params[:amount])
+        out << e.id.to_s << e.label
+      when "block"
+        e = Entry.new(title: "With a block") { |x| x.amount = 3; x.day = Date.new(2026, 5, 17) }
+        out << e.new_record?.to_s << e.save.to_s << e.amount.to_s
+      when "where"
+        e = Entry.where(kind: :expense, done: true).create!(title: "From a query", amount: 1)
+        f = Entry.where(done: true).new
+        out << e.kind << e.done.to_s << f.done.to_s << f.kind
+      when "stamp"
+        entry = Entry.find(params[:id])
+        s = entry.stamps.create(label: params[:label], weight: params[:weight] || 1)
+        built = entry.stamps.build(label: "built")
+        out << s.persisted?.to_s << s.errors.full_messages.join(", ") << built.entry_id.to_s << built.save.to_s << entry.stamps.count.to_s
+      when "note"
+        entry = Entry.find(params[:id])
+        n = entry.note || entry.build_note(body: params[:body])
+        out << n.new_record?.to_s << n.save.to_s << n.errors.full_messages.join(", ")
+      when "note!"
+        out << Entry.find(params[:id]).create_note!(body: params[:body]).body.to_s
+      when "bump"
+        t = Tally.bump(params[:key] || "visits")
+        out << t.count.to_s << t.note.to_s << t.previously_new_record?.to_s
+      when "first"
+        t = Tally.find_or_initialize_by(key: params[:key])
+        out << t.new_record?.to_s
+        t.note = "seen"
+        out << t.save.to_s
+      when "race"
+        t = Tally.create_or_find_by!(key: params[:key]) { |x| x.note = "won" }
+        out << t.note.to_s << t.previously_new_record?.to_s
+      when "found"
+        t = Tally.find_or_create_by(key: params[:key])
+        out << t.persisted?.to_s << t.errors.full_messages.to_sentence
+      when "change"
+        e = Entry.find(params[:id])
+        e.title = params[:title] if params.key?(:title)
+        e.assign_attributes(amount: params[:amount], ratio: 0.5)
+        out << e.title_changed?.to_s << e.amount_changed?.to_s << e.changed?.to_s << e.title_was.to_s
+        out << e.save.to_s << e.saved_change_to_title?.to_s << e.changed?.to_s << e.errors.full_messages.join(", ")
+      when "update!"
+        e = Entry.find(params[:id])
+        e.update!(title: params[:title])
+        out << e.title.to_s
+      when "count"
+        e = Entry.find(params[:id])
+        e.increment!(:amount)
+        e.increment!(:amount, 10)
+        e.decrement!(:amount, 3)
+        e.toggle!(:done)
+        out << e.amount.to_s << e.done.to_s << e.changed?.to_s
+      when "touch"
+        e = Entry.find(params[:id])
+        out << e.touch.to_s << e.touch(:seen_at).to_s << e.seen_at.nil?.to_s
+      when "quiet"
+        e = Entry.find(params[:id])
+        e.title = ""
+        out << e.save(validate: false).to_s << e.valid?.to_s << e.errors[:title].join("/")
+      when "destroy"
+        e = Entry.find(params[:id])
+        out << (e.destroy ? "gone" : "kept") << e.destroyed?.to_s
+      when "destroy!"
+        Entry.find(params[:id]).destroy!
+        out << "gone"
+      when "delete"
+        Stamp.find(params[:id]).delete
+        out << Stamp.count.to_s
+      when "sweep"
+        out << Stamp.where(entry_id: params[:id]).delete_all.to_s
+        out << Note.where(entry_id: nil).destroy_all.size.to_s
+        out << Entry.where(done: false).update_all(done: true, seen_at: nil).to_s
+        out << Tally.where(key: "visits").update_all("count = count * 2").to_s
+      when "both" # two writes that are one: when the second fails, the first is taken back
+        Entry.transaction do
+          Tally.bump("both")
+          Entry.create!(title: params[:title])
+        end
+        out << "both"
+      when "back"
+        Entry.transaction do
+          Tally.bump("back")
+          raise ActiveRecord::Rollback if params[:stop]
+        end
+        out << Tally.where(key: "back").count.to_s
+      when "pinned" # a note of a tally: writing it is a change of the tally too
+        tally = Tally.find_by!(key: params[:key])
+        n = tally.notes.create!(body: params[:body])
+        n.update!(body: "#{n.body}, again") if params[:again]
+        n.destroy! if params[:drop]
+        out << n.body.to_s << Note.new.body.to_s << Tally.new.note.to_s
+      when "locked"
+        e = Entry.find(params[:id])
+        e.with_lock { e.increment!(:amount) }
+        Entry.transaction do
+          e.lock!
+          e.update!(seen_at: nil)
+        end
+        out << e.amount.to_s << ActiveModel::Type::Boolean.new.cast(params[:flag]).inspect
+      when "shapes"
+        given = params.fetch(:entry, {}).permit(:title, :amount)
+        out << params.dig(:entry, :title).to_s << params.key?(:entry).to_s << given[:title].to_s << given[:kind].inspect << given.key?(:amount).to_s
+        wide = params.expect(entry: [ :title, { marks: [] }, { more: {} } ])
+        out << wide[:title].to_s << wide.permitted?.to_s
+      when "later" # work for later is Rails' to start: the write before it is Rails' too, and done once
+        e = Entry.find(params[:id])
+        e.update!(title: "Queued")
+        TidyJob.perform_later(e.id)
+        out << "queued"
+      else out << "?"
+      end
+      out
+    end
+end

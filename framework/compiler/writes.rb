@@ -11,6 +11,9 @@ module Bor
     OWN = /\A(around_save_collection_association|before_save_collection_association|after_save_collection_association|autosave_associated_records_for_|validate_associated_records_for_|_ensure_no_duplicate_errors|normalize_changed_in_place_attributes|cant_modify_encrypted_attributes)/
     QUIET = %r{/(active_storage/attached/model|action_text/attribute)\.rb\z}
 
+    # What is known of a query is known by the name it has in one pass over the program.
+    def run(&pass) = super { @w_rels = {}; pass.call }
+
     # ---------- what the program keeps for writing ----------
 
     def state
@@ -30,7 +33,7 @@ module Bor
 
     # A record keeps what it was when it was read (`was`), and what the last save changed (`prev`, `smask`).
     def struct(c)
-      extra = virtuals(c).map { |a| "x_#{a}: Option<rt.S> = .None, " }.join
+      extra = virtuals(c).map { |a| "x_#{a}: Option<rt.S> = .None, " }.join + list_cols(c).map { |k| "o_#{k.name}: Option<rt.S> = .None, " }.join
       super.map { |l| l.include?("mask: u64 = 0, ") ? l.sub("mask: u64 = 0, ", "mask: u64 = 0, was: u32 = 0, prev: u32 = 0, smask: u64 = 0, born: bool = false, gone: bool = false, #{extra}") : raise(Unsupported.new("the record of #{c} is not laid out as writes.rb expects")) }
     end
     def row(me) = rec(me)
@@ -59,18 +62,19 @@ module Bor
         all = @app.columns(c)
         @unwritable[c] =
           if cols(c).size > 64 then "more than 64 columns"
-          elsif m.primary_key != "id" || all.none? { _1.name == "id" && _1.type == :int } then "a key of its own (#{m.primary_key.inspect})"
+          elsif (own_key = m.instance_variable_get(:@primary_key)) && (String === own_key || Symbol === own_key || Array === own_key) && own_key.to_s != "id" then "a key of its own (#{own_key.inspect})"
+          elsif all.none? { _1.name == "id" && _1.type == :int } then "no id that is a whole number"
           elsif all.any? { _1.name == m.inheritance_column } then "classes that share one table"
           elsif all.any? { _1.name == m.locking_column.to_s } then "a lock by version"
           elsif m.respond_to?(:encrypted_attributes) && m.encrypted_attributes.to_a.any? then "encrypted attributes"
           elsif m.readonly_attributes.any? then "attributes that may not change"
           elsif m.default_scopes.any? then "a default scope"
-          elsif (r = m.reflect_on_all_associations.find { _1.options[:autosave] }) then "the association #{r.name}, which is saved with it"
+          elsif (r = m.reflect_on_all_associations.find { _1.options[:autosave] && !rails_own?(_1) }) then "the association #{r.name}, which is saved with it"
           elsif (r = m.reflect_on_all_associations(:belongs_to).find { _1.options[:counter_cache] }) then "a counter kept on #{r.name}"
-          elsif (r = m.reflect_on_all_associations(:belongs_to).find { _1.options[:touch] }) then "belongs_to #{r.name}, touch: true"
-          elsif (k = all.find { |x| !x.default.nil? && ![String, Integer, Float, TrueClass, FalseClass, Array].any? { |t| x.default.is_a?(t) } }) then "the column #{k.name}, whose default the database works out"
-          elsif (k = cols(c).find { !_1.default.nil? && !_1.type.is_a?(Array) && !%i[str bool int float].include?(_1.type) }) then "the column #{k.name}, a #{k.type} with a default"
-          elsif (a = own_attributes(c)[0]) then "the attribute #{a}, declared with a kind or a default of its own"
+          elsif (r = m.reflect_on_all_associations(:belongs_to).find { _1.options[:touch] && untouchable(_1) }) then "belongs_to #{r.name}, touch: true: #{untouchable(r)}"
+          elsif (k = all.find { |x| !x.default.nil? && ![String, Integer, Float, TrueClass, FalseClass, Array, Hash].any? { |t| x.default.is_a?(t) } }) then "the column #{k.name}, whose default the database works out"
+          elsif (k = cols(c).find { !_1.default.nil? && !_1.type.is_a?(Array) && !%i[str bool int float json].include?(_1.type) }) then "the column #{k.name}, a #{k.type} with a default"
+          elsif (a = own_attributes(c).find { |_, d| d.nil? }) then "the attribute #{a[0]}, declared with a kind or a default the compiler does not hold"
           elsif all.any? { _1.type == :virtual } then "a column the database works out"
           elsif (k = %w[created_on updated_on].find { |n| all.any? { _1.name == n } }) then "the column #{k}"
           elsif m.record_timestamps != true then "timestamps switched off"
@@ -78,10 +82,52 @@ module Bor
       end
     end
     def writable!(c, node = nil) = (why = unwritable(c)) && nope("writing a #{c}: #{why}", node)
-    # `attribute :x, ...` on the model or its concerns for something the table holds.
+    # An association to a record of Rails' own: rich text, or a file. Compiled code never gives one a value, so there is
+    # nothing of it to save with its owner.
+    def rails_own?(r) = (r.klass.name.to_s.start_with?("ActionText::", "ActiveStorage::") rescue false)
+    # `attribute :x, default: ...` on the model or its concerns, for something the table holds: {name => what a new
+    # record starts with, as Blood}, nil where the compiler does not hold it.
     def own_attributes(c)
-      names = @app.columns(c).map(&:name)
-      @app.macros(c, :attribute).filter_map { |m| a = m.arguments&.arguments&.first; a.respond_to?(:unescaped) && names.include?(a.unescaped) ? a.unescaped : nil }
+      (@own_attributes ||= {})[c] ||= begin
+        m = @app.model(c)
+        @app.macros(c, :attribute).filter_map do |call|
+          args = call.arguments&.arguments || []
+          a = args.first
+          k = a.respond_to?(:unescaped) && cols(c).find { _1.name == a.unescaped }
+          next [a.unescaped, nil] if a.respond_to?(:unescaped) && !k && @app.columns(c).any? { _1.name == a.unescaped }
+          next unless k
+          d = option(args, :default)
+          plain = args.size == 2 && args[1].is_a?(Prism::KeywordHashNode) && args[1].elements.size == 1 && d
+          v = case d
+              when Prism::ConstantReadNode, Prism::ConstantPathNode then @app.const(d.slice.delete_prefix("::"), m)
+              when Prism::StringNode then d.unescaped
+              when Prism::IntegerNode, Prism::FloatNode then d.value
+              when Prism::TrueNode then true
+              when Prism::FalseNode then false
+              end
+          # Kept as a thing of the build: a text of the program has its place anew in every pass.
+          code = case [k.type, v]
+                 in [:str, String] then [:text, v]
+                 in [:int, Integer] then @app.enum(c, k.name) ? nil : [:code, "#{v}i64"]
+                 in [:float, Float] then [:code, v.to_s]
+                 in [:bool, true | false] then [:code, v.to_s]
+                 in [:date, Date] then [:code, "#{(v - Date.new(1970, 1, 1)).to_i}i64"]
+                 else nil end
+          [k.name, plain && code ? code : nil]
+        end.to_h
+      end
+    end
+    # Why the parent of a belongs_to with touch: true cannot be touched here, or nil.
+    def untouchable(r)
+      return "it may be of several kinds" if r.polymorphic?
+      to = r.klass.name
+      return "its table is not known" unless @app.tables.key?(r.klass.table_name)
+      return "it has callbacks of its own for that" if app_callbacks(to, :touch).any? || app_callbacks(to, :commit).any?
+      return "it is touched on in turn" if r.klass.reflect_on_all_associations(:belongs_to).any? { _1.options[:touch] }
+      return "a key of its own" if r.options[:primary_key]
+      nil
+    rescue Unsupported => e
+      e.message
     end
     # What a model keeps beside its columns for a validation: `terms` of acceptance, `password_confirmation`.
     def virtuals(c)
@@ -97,25 +143,81 @@ module Bor
 
     # Keeps the record as it was before its first change.
     def write_set(c, name, col)
+      k = cols(c).find { _1.name == col }
+      if k.type.is_a?(Array)
+        at = "#{pool(c)}[me.to_u64()]"
+        return ["fn #{name}(mut cx: Cx, me: u32, v: Option<u32>) {", "let old = #{at}.c_#{col}", "let same = match (old, v) { (.Some(a), .Some(b)) => #{list_same(k.type[1])}(mut cx, a, b), (.None, .None) => true, _ => false }",
+                "if same { return }", "if #{at}.was == 0 { let copy = #{at}\n#{pool(c)}.push(copy)\n#{at}.was = #{pool(c)}.len().to_u32() }", "#{at}.c_#{col} = v", "#{at}.mask = #{at}.mask | #{bit(c, col)}", "}"]
+      end
       out = super
       i = out.index("if same { return }") or raise Unsupported.new("the setter of #{c}##{col} is not laid out as writes.rb expects")
       at = "#{pool(c)}[me.to_u64()]"
       out.insert(i + 1, "if #{at}.was == 0 { let copy = #{at}\n#{pool(c)}.push(copy)\n#{at}.was = #{pool(c)}.len().to_u32() }")
       out
     end
+    # An enum from what a form sent: its word, or nothing for a blank. Any other text is an error in Rails, unless the
+    # enum is validated; a number may have been one in JSON, which only Rails can tell.
+    def write_put(c, name, col)
+      e = @app.enum(c, col) or return super
+      k = cols(c).find { _1.name == col }
+      learn([:put, c, col], :bool)
+      raise Unsupported.new("an enum kept as #{show(k.type)} (#{c}##{col})", c) unless k.type == :int && e.values.all?(Integer)
+      tests = e.map { |word, i| "if cx.rt.reads(raw, #{q(word)}) { v = .Some(#{i}) }" }
+      ["fn #{name}(mut cx: Cx, me: u32, p: u32) needs { #{Compiler::NEEDS} } fails { rt.Raise } {", "let kind = cx.rt.params[p.to_u64()].kind", "if kind != rt.TEXT && kind != rt.NULL { return }",
+       "let v: Option<i64> = .None", "if kind == rt.TEXT { let raw = cx.rt.params[p.to_u64()].val", "cx.rt.typed.push((#{owner(me_of(c))}, #{text(col)}, raw))",
+       "if !cx.rt.blank(raw) {", tests.join("\nelse "),
+       "else if cx.rt.cast_int(raw) is .Some(_) && rt.w_number(cx.rt, raw) != 0 { fail cx.rt.elsewhere(#{q("a number given as the #{col} of a #{c}")}) }",
+       "else { #{validated_enum?(c, col) ? "fail cx.rt.elsewhere(#{q("a #{col} that is none of #{c}'s, kept for its validation")})" : "let word = cx.rt.owned(raw)\nfail cx.rt.raise(.Argument, \"'${word}' is not a valid #{col}\")"} }",
+       "} }", "#{model_fn(c, :set, col)}(mut cx, me, v)#{set_fails(c, k)}", "}"]
+    end
+    def validated_enum?(c, col) = @app.model(c).validators.any? { |v| v.class.name.to_s.end_with?("InclusionValidator") && v.attributes.map(&:to_s) == [col.to_s] && v.options[:in].respond_to?(:sort) && v.options[:in].map(&:to_s).sort == @app.enum(c, col).keys.sort && !v.options.key?(:if) && !v.options.key?(:unless) && !v.options.key?(:on) && false }
+    def put_fails(c, k) = @app.enum(c, k.name) ? "?" : set_fails(c, k)
     # The columns that are not what they were: a bit for each.
     def w_dirty(c)
       wfn(c, :dirty, {}, :mask) do |me|
         a = row(me)
         emit "let m = #{a}.mask"
-        emit "if m == 0 || #{a}.was == 0 { return 0 }"
+        emit "if m != 0 && #{a}.was != 0 {"
         emit "let o = #{pool(c)}[(#{a}.was - 1).to_u64()]"
         cols(c).each_with_index do |k, i|
           eq = same_col(c, k, "x", "y")
           emit "if m & #{1 << i} != 0 { let same = match (#{a}.c_#{k.name}, o.c_#{k.name}) { (.Some(x), .Some(y)) => #{eq}, (.None, .None) => true, _ => false }\nif same { m = m - #{1 << i} } }"
         end
+        emit "}"
+        # A list may have been changed where it stands: what the database gave says whether it was.
+        list_cols(c).each do |k|
+          b = bit(c, k.name)
+          emit "if #{a}.saved { if #{list_was(k.type[1])}(mut cx, #{a}.o_#{k.name}, #{a}.c_#{k.name}) { if m & #{b} != 0 { m = m - #{b} } } else { m = m | #{b} } }"
+        end
         V.new("m", :mask)
       end
+    end
+    # ---------- lists: PostgreSQL's varchar[] and bigint[] ----------
+
+    def list_cols(c) = cols(c).select { _1.type.is_a?(Array) }
+    def list_same(t)
+      f = "w_list_same_#{t}"
+      pl = arrays(t)
+      @fns[[:w, f]] ||= ["fn #{f}(mut cx: Cx, a: u32, b: u32) -> bool {", "if a == b { return true }", "let n = #{pl}[a.to_u64()].len()", "if n != #{pl}[b.to_u64()].len() { return false }",
+                         "for i in 0..n { let x = #{pl}[a.to_u64()][i]\nlet y = #{pl}[b.to_u64()][i]\nif !(#{t == :str ? "cx.rt.same(x, y)" : "x == y"}) { return false } }", "true", "}"]
+      f
+    end
+    # The list as PostgreSQL reads one: {"a","b c"} and {1,2}.
+    def list_text(t)
+      f = "w_list_text_#{t}"
+      pl = arrays(t)
+      one = t == :str ? "cx.rt.text.push_byte('\"')\nfor k in x.from()..(x.from() + x.len()) { let ch = cx.rt.text.byte(k)\nif ch == '\"' || ch == '\\\\' { cx.rt.text.push_byte('\\\\') }\ncx.rt.text.push_byte(ch) }\ncx.rt.text.push_byte('\"')" : "cx.rt.text.push_i64(x)"
+      @fns[[:w, f]] ||= ["fn #{f}(mut cx: Cx, l: u32) -> rt.S {", "let at = cx.rt.begin()", "cx.rt.text.push_byte('{')", "for i in 0..#{pl}[l.to_u64()].len() { if i > 0 { cx.rt.text.push_byte(',') }", "let x = #{pl}[l.to_u64()][i]", one, "}",
+                         "cx.rt.text.push_byte('}')", "cx.rt.done(at)", "}"]
+      f
+    end
+    # Whether a list is still what the database gave.
+    def list_was(t)
+      f = "w_list_was_#{t}"
+      pl = arrays(t)
+      @fns[[:w, f]] ||= ["fn #{f}(mut cx: Cx, was: Option<rt.S>, now: Option<u32>) -> bool {", "let .Some(l) = now else { return !was.is_some() }", "let .Some(s) = was else { return false }", "let parts: Vec<rt.S> = []", "cx.rt.pg_list(s, mut parts)",
+                         "if parts.len() != #{pl}[l.to_u64()].len() { return false }", "for i in 0..parts.len() { let x = #{pl}[l.to_u64()][i]\nif !(#{t == :str ? "cx.rt.same(parts[i], x)" : "(cx.rt.cast_int(parts[i]) ?? 0) == x"}) { return false } }", "true", "}"]
+      f
     end
     def same_col(c, k, x, y) = k.type == :str ? "cx.rt.same(#{x}, #{y})" : k.type.is_a?(Array) ? "#{list_same(k.type[1])}(mut cx, #{x}, #{y})" : "#{x} == #{y}"
     def blood(t) = t == :mask ? "u64" : super
@@ -125,12 +227,31 @@ module Bor
     # A new record, as Rails makes it: what the table and the model give it to start with.
     def write_blank(c, name)
       writable!(c)
-      raise Unsupported.new("an after_initialize callback", c) if app_callbacks(c, :initialize).any?
-      super
+      out = super
+      sets = own_attributes(c).filter_map { |k, (how, x)| "#{pool(c)}[b.to_u64()].c_#{k} = .Some(#{how == :text ? text(x) : x})" if how }
+      return out if sets.empty?
+      raise Unsupported.new("the new record of #{c} is not made as writes.rb expects", c) unless out[-1] == "}"
+      [*out[0..-3], "let b = #{out[-2]}", *sets, "b", "}"]
     end
+    # after_find and after_initialize follow every record that is read.
     def write_load(c, name)
-      raise Unsupported.new("an after_find or after_initialize callback", c) if app_callbacks(c, :initialize).any? || app_callbacks(c, :find).any?
-      super
+      out = super
+      if list_cols(c).any?
+        i = out.index { _1.include?("{ saved: true, ") } or raise Unsupported.new("the reading of a #{c} is not laid out as writes.rb expects", c)
+        keep = list_cols(c).map { |k| [k.name, cols(c).index(k)] }
+        out[i] = out[i].sub("{ saved: true, ", "{ saved: true, #{keep.map { |nm, at| "o_#{nm}: o#{at}, " }.join}")
+        out.insert(i, *keep.map { |_, at| "let o#{at} = cx.rt.col_str(st, #{at})" })
+      end
+      return out if app_callbacks(c, :initialize).empty? && app_callbacks(c, :find).empty?
+      raise Unsupported.new("the reading of a #{c} is not laid out as writes.rb expects", c) unless out[-1] == "}" && out[0].include?("fails { rt.Raise }")
+      f = wfn(c, :found) { |me| run_hooks(c, :find, :after, me); run_hooks(c, :initialize, :after, me); NIL }
+      [*out[0..-3], "let me = #{out[-2]}", "let _ = #{f}(mut cx, me)?", "me", "}"]
+    end
+    # after_initialize at the end of `new`.
+    def initialized(c, r)
+      return if app_callbacks(c, :initialize).empty?
+      f = wfn(c, :made) { |me| run_hooks(c, :initialize, :after, me); NIL }
+      emit "let _ = #{f}(mut cx, #{r.code})?"
     end
 
     # ---------- callbacks ----------
@@ -145,7 +266,8 @@ module Bor
         next if f.is_a?(ActiveModel::Validator)
         if f.is_a?(Proc) && @app.framework?(f.source_location[0])
           file = f.source_location[0]
-          next if QUIET.match?(file) || file.end_with?("associations/builder/association.rb")
+          # dependent: is done where a record is destroyed, touch: where it is saved; a counter is refused before this.
+          next if QUIET.match?(file) || file.end_with?("associations/builder/association.rb", "associations/builder/belongs_to.rb")
           raise Unsupported.new("a callback of Rails' own that is not done here (#{file[%r{[^/]+/[^/]+\z}]})", c)
         end
         raise Unsupported.new("a #{k.kind}_#{chain} callback that is #{f.class}", c) unless f.is_a?(Symbol) || f.is_a?(Proc)
@@ -187,8 +309,10 @@ module Bor
     # Runs one thing the app hung on a model: a method by name, or a block.
     def run_filter(c, f, me, what)
       if f.is_a?(Symbol)
-        d = @app.find_def(c, f) or raise Unsupported.new("#{what} :#{f}, whose source is not to be found", c)
-        return call_def(d, me, [], d.node, kind: :model, mod: @app.model(c), cls: nil, blk: nil)
+        d = @app.find_def(c, f)
+        return call_def(d, me, [], d.node, kind: :model, mod: @app.model(c), cls: nil, blk: nil) if d
+        # A method Rails made: published?, saved_change_to_title?
+        return obj_call(me, call_named(f), [], true) || raise(Unsupported.new("#{what} :#{f}, whose source is not to be found", c))
       end
       node, file = @app.lambda_node(f)
       here = "#{file}:#{node.location.start_line}"
@@ -286,13 +410,16 @@ module Bor
       emit "let ok = try { #{yield} } catch { rt.Raise { .. } => {"
       emit "cx.w.depth -= 1"
       emit "if mine { cx.rt.undo_tx() }"
+      # Rails takes back what this change wrote and hands the error on. With Rails behind, one transaction holds the
+      # whole request, so only Rails can do that: no rescue of the app may go on from here.
+      emit "if !mine && outer && cx.rt.whole && cx.w.wrote != n0 && cx.rt.jump == 0 && !(cx.rt.err is .Elsewhere) { cx.rt.app_err = 0\nfail cx.rt.elsewhere(\"an error inside a change, after something was written\") }"
       emit "fail rt.Raise {}"
       emit "} }"
       emit "cx.w.depth -= 1"
       emit "if !ok {"
       emit "if outer && cx.w.wrote != n0 { if mine { cx.rt.undo_tx() } else { fail cx.rt.elsewhere(\"a change that a callback stopped after something was written\") } }"
       emit "cx.w.commits.truncate(c0)" # nothing of it is kept
-      emit "cx.rt.end_tx(mine)?"
+      emit "if cx.rt.in_tx { cx.rt.end_tx(mine)? }"
       emit "return false"
       emit "}"
       emit "cx.rt.end_tx(mine)?"
@@ -356,6 +483,7 @@ module Bor
         run_hooks(c, :create, :after, me)
         emit "}"
         run_hooks(c, :save, :after, me)
+        touch_parents(c, me, :saved)
         enroll(c, me, "(if #{a}.born { 1 } else { 2 })")
         V.new("true", :bool)
       end
@@ -363,6 +491,7 @@ module Bor
     # The changes are the record now: Rails forgets them before the callbacks that follow a write.
     def applied(c, me, mask, born)
       a = row(me)
+      list_cols(c).each { |k| emit "#{a}.o_#{k.name} = match #{a}.c_#{k.name} { .Some(l) => .Some(#{list_text(k.type[1])}(mut cx, l)), .None => .None }" }
       emit "#{a}.smask = #{mask}"
       emit "#{a}.prev = #{a}.was"
       emit "#{a}.was = 0"
@@ -388,6 +517,41 @@ module Bor
         NIL
       end
     end
+    # belongs_to ..., touch: true: the time of change of the record this one belongs to, and of the one it belonged to
+    # before where the key changed. Rails does it when the transaction is about to be kept; nothing here reads it sooner.
+    def touch_parents(c, me, how)
+      a = row(me)
+      @app.model(c).reflect_on_all_associations(:belongs_to).select { _1.options[:touch] }.each do |r|
+        to = r.klass.name
+        names = [*(r.options[:touch].to_s unless r.options[:touch] == true), *("updated_at" if stamps(to).include?("updated_at"))].uniq
+        names.each { |nm| cols(to).any? { _1.name == nm && _1.type == :time } or raise Unsupported.new("touch: #{nm} of #{to}", c) }
+        next if names.empty?
+        fk = r.foreign_key.to_s
+        one = lambda do |id|
+          st = tmp
+          emit "let #{st}: u64 = cx.rt.sql(#{text("UPDATE #{tq(to)} SET #{names.map { "\"#{_1}\" = ?" }.join(", ")} WHERE #{cq(to, "id")} = ?")})?"
+          names.each_with_index { |_, i| emit "{ let now = cx.rt.time_bind(.Some(cx.rt.now))\ncx.rt.bind(#{st}, #{i + 1}, now) }" }
+          emit "cx.rt.bind(#{st}, #{names.size + 1}, rt.int_bind(#{id}))"
+          emit "cx.rt.run(#{st})?"
+          emit "cx.w.wrote += 1"
+        end
+        emit "if #{a}.smask != 0 {" if how == :saved
+        if how == :saved
+          emit "if #{a}.smask & #{bit(c, fk)} != 0 && #{a}.prev != 0 && #{pool(c)}[(#{a}.prev - 1).to_u64()].c_#{fk} is .Some(_) {"
+          one.("#{pool(c)}[(#{a}.prev - 1).to_u64()].c_#{fk}")
+          emit "}"
+        end
+        emit "if #{a}.c_#{fk} is .Some(_) {"
+        one.("#{a}.c_#{fk}")
+        if belongs(c).any? { _1.name == r.name }
+          emit "if #{a}.a_#{r.name} is .Some(p) {"
+          names.each { |nm| emit "#{pool(to)}[p.to_u64()].c_#{nm} = .Some(cx.rt.now)" }
+          emit "}"
+        end
+        emit "}"
+        emit "}" if how == :saved
+      end
+    end
     # A whole number too large for its column is an error in Rails before the database sees it.
     def ranges(c, mask)
       cols(c).each do |k|
@@ -409,7 +573,11 @@ module Bor
       end
     end
     def cast_of(_k) = "?"
-    def bind_col(c, k, code) = bind_as(k.type, code)
+    def bind_col(c, k, code)
+      return "(match #{code} { .Some(l) => rt.Bind.Text(#{list_text(k.type[1])}(mut cx, l)), .None => rt.Bind.Null })" if k.type.is_a?(Array)
+      return "rt.str_bind(#{code})" if k.type == :json
+      bind_as(k.type, code)
+    end
 
     # ---------- removing ----------
 
@@ -449,16 +617,19 @@ module Bor
         end
         raise Unsupported.new("what hangs on a #{c}, which the compiler cannot tell apart", c) if left.any?
         raise Unsupported.new("belongs_to with dependent:", c) if m.reflect_on_all_associations(:belongs_to).any? { _1.options[:dependent] }
-        emit "let go = try {"
-        @fn.lines.concat(code)
-        emit "true } catch { rt.Raise { .. } => { if cx.rt.jump == #{ABORT} { cx.rt.jump = 0\nfalse } else { fail rt.Raise {} } } }"
-        emit "if !go { return false }"
+        if code.any? { _1.match?(/\)\?(?!\?)|\bfail /) }
+          emit "let go = try {"
+          @fn.lines.concat(code)
+          emit "true } catch { rt.Raise { .. } => { if cx.rt.jump == #{ABORT} { cx.rt.jump = 0\nfalse } else { fail rt.Raise {} } } }"
+          emit "if !go { return false }"
+        else @fn.lines.concat(code) end
         emit "let st = cx.rt.sql(#{text("DELETE FROM #{tq(c)} WHERE #{cq(c, "id")} = ?")})?"
         emit "cx.rt.bind(st, 1, rt.int_bind(#{a}.c_id))"
         emit "cx.rt.run(st)?"
         emit "cx.w.wrote += 1"
         emit "#{a}.gone = true"
         run_hooks(c, :destroy, :after, me)
+        touch_parents(c, me, :gone)
         enroll(c, me, "3")
         V.new("true", :bool)
       end
@@ -534,14 +705,19 @@ module Bor
     rescue I18n::MissingInterpolationArgument, I18n::ArgumentError => e
       raise Unsupported.new("the message for #{attr} #{type}: #{e.message[0, 60]}", c)
     end
+    # A value as the text a message, a pattern or a list is asked about: the word of an enum, not its number.
+    def worded_value(v)
+      v = settle(v)
+      return V.new("(match #{v.code} { .Some(x) => Option<rt.S>.Some(#{enum_value("x", v.type[1])}), .None => Option<rt.S>.None })", [:opt, :str]) if opt?(v.type) && v.type[1].is_a?(Array) && v.type[1][0] == :enum
+      to_text(v)
+    end
     # Puts a failure on the record. `value` is what `%{value}` in a message stands for.
     def fail_with(me, attr, type, options = {}, value = nil)
       c = me.type[1]
       s = message_for(c, attr, type, options)
       human_names(c, attr)
       msg = if s.include?(SENT)
-              v = value ? settle(value) : NIL
-              v = to_text(v)
+              v = value ? worded_value(value) : NIL
               nope("a message that shows a value that is #{show(v.type)}") unless %i[str safe sym int nil].include?(bare(v.type))
               settle(V.new(nil, :str, nil, s.split(SENT, -1).flat_map { [_1, v] }[0..-2].reject { _1 == "" }))
             else V.new(text(s), :str) end
@@ -664,7 +840,7 @@ module Bor
       o = v.options
       re = o[:with] || o[:without]
       raise Unsupported.new("format with a pattern that is worked out", c) unless re.is_a?(Regexp)
-      s = to_text(val)
+      s = worded_value(val)
       nope("the format of #{a}, which is #{show(s.type)}") unless %i[str safe sym int nil].include?(bare(s.type))
       t = match_test(settle(V.new(nil, :str, nil, [s])), V.new(nil, :regex, re), call_named("match?"))
       emit "if #{o[:with] ? "!(#{t.code})" : t.code} {"
@@ -676,11 +852,12 @@ module Bor
     def among_list(c, a, val, v, me, want)
       o = v.options
       list = o[:in] || o[:within]
+      val = held(worded_value(val))
       inside = case list
                when Array then list.empty? ? "false" : "(#{list.map { |x| equal(val, from_ruby(x) || raise(Unsupported.new("a list with #{x.class} in a validation of #{a}", c)), false).code }.join(" || ")})"
                when Range
                  raise Unsupported.new("a range of #{list.begin.class} in a validation of #{a}", c) unless [list.begin, list.end].compact.all? { _1.is_a?(Numeric) }
-                 x = to_text(val)
+                 x = worded_value(val)
                  if %i[int float].include?(bare(x.type))
                    y = opt?(x.type) ? tmp : x.code
                    tests = [("#{y} >= #{list.begin}" if list.begin), ("#{y} #{list.exclude_end? ? "<" : "<="} #{list.end}" if list.end)].compact
@@ -695,7 +872,7 @@ module Bor
                              call_def(Def.new(Compiler::LambdaDef.new(:"list_#{node.location.start_line}", node), file, @app.model(c)), nil, list.arity.zero? ? [] : [me], node, kind: :module, mod: @app.model(c), cls: nil, blk: nil)
                            end
                  at = call_named("include?")
-                 truth(settle(typed_call(members, at, [given(to_text(val), at)], true) || raise(Unsupported.new("a list that is #{show(members.type)} in a validation of #{a}", c))))
+                 truth(settle(typed_call(members, at, [given(worded_value(val), at)], true) || raise(Unsupported.new("a list that is #{show(members.type)} in a validation of #{a}", c))))
                else raise Unsupported.new("inclusion in #{list.class}", c) end
       emit "if #{want ? "!(#{inside})" : inside} {"
       fail_with(me, a, want ? :inclusion : :exclusion, o.except(:in, :within), val)
@@ -755,7 +932,6 @@ module Bor
       kind = tmp
       emit "let #{kind}: i64 = match #{raw.code} { .Some(s) => rt.w_number(cx.rt, s), .None => if #{col.code} is .Some(_) { #{k.type == :int ? 1 : 2} } else { 0 } }"
       emit "if #{kind} == 3 { fail cx.rt.elsewhere(\"a number written in a way the compiler does not read\") }"
-      emit "if #{kind} == 2 && #{k.type == :int} { fail cx.rt.elsewhere(\"a number with a fraction given to a column of whole numbers\") }"
       shown = hold("(match #{raw.code} { .Some(s) => .Some(s), .None => #{k.type == :int ? "(match #{col.code} { .Some(x) => .Some(rt.w_int_text(mut cx.rt, x)), .None => .None })" : "Option<rt.S>.None"} })", [:opt, :str])
       emit "if #{kind} == 0 {"
       fail_with(me, a, :not_a_number, msg, shown)
@@ -764,6 +940,8 @@ module Bor
         fail_with(me, a, :not_an_integer, msg, shown)
       end
       emit "} else {"
+      # Rails compares the number that was given, not what a column of whole numbers kept of it.
+      emit "if #{kind} == 2 { fail cx.rt.elsewhere(\"a number with a fraction given to a column of whole numbers\") }" if k.type == :int && (o.keys & (COMPARE.keys + %i[odd even in])).any?
       x = tmp
       emit "let #{x} = #{col.code} ?? #{zero(k.type)}"
       num = V.new(x, k.type)
@@ -797,7 +975,7 @@ module Bor
       o = v.options
       name = "#{a}_confirmation"
       raise Unsupported.new("confirmation of #{a}", c) unless virtuals(c).include?(name) && o[:case_sensitive] != false
-      x = to_text(val)
+      x = worded_value(val)
       raise Unsupported.new("confirmation of #{a}, which is #{show(x.type)}", c) unless bare(x.type) == :str || x.type == :nil
       again = V.new("#{row(me)}.x_#{name}", [:opt, :str])
       emit "if #{again.code} is .Some(_) && !(#{equal(x, again, false).code}) {"
@@ -831,7 +1009,7 @@ module Bor
         human_names(c, attr)
         if type.type == :sym && type.lit
           lits = opts.to_h { |k, x| [k, x.lit.nil? && x.type != :nil ? nope("errors.add with #{k}: that is worked out", n) : x.lit] }
-          fail_with(rec, attr, type.lit, lits, attr.to_s == "base" || !@app.model(c).method_defined?(attr) ? nil : (obj_call(rec, call_named(attr), [], true) rescue nil))
+          fail_with(rec, attr, type.lit, lits, cols(c).any? { _1.name == attr.to_s } || @app.find_def(c, attr.to_sym) ? (obj_call(rec, call_named(attr), [], true) rescue nil) : nil)
         else
           nope("errors.add with options and a text", n) if opts.any?
           msg = settle(to_text(need(type, :add)))
@@ -899,16 +1077,16 @@ module Bor
     Known = Struct.new(:attrs, :assoc, :owner)
     PURE = %i[order reorder limit offset includes preload eager_load joins left_joins left_outer_joins distinct select all load readonly strict_loading references unscope except]
     def hold(code, type)
-      r = super
-      (@known ||= {})[r.code] = Known.new({}, nil, nil) if code == "cx.rt.rel()"
+      r = type == :node && code.start_with?("rt.w_fetch") ? (t = tmp; emit("let #{t}: u32 = #{code}"); V.new(t, :node)) : super
+      (@w_rels ||= {})[r.code] = Known.new({}, nil, nil) if code == "cx.rt.rel()"
       r
     end
-    def known_rel(q) = (@known ||= {})[q.code]
+    def known_rel(q) = (@w_rels ||= {})[q.code]
     def where(me, opts, n, wrap = nil)
       q = super
       if (k = known_rel(me)) && q.code != me.code
         plain = wrap ? {} : opts.select { |_, v| v.is_a?(V) && v.type != :options && v.type != :range && v.type != :bounds && !(v.type.is_a?(Array) && %i[arr rel].include?(v.type[0])) && !(v.parts && v.parts[0] == :list) }
-        @known[q.code] = Known.new(k.attrs.merge(plain), k.assoc, k.owner)
+        @w_rels[q.code] = Known.new(k.attrs.merge(plain), k.assoc, k.owner)
       end
       q
     end
@@ -926,7 +1104,7 @@ module Bor
         o = args[0] && expr(args[0])
         nope("create_with #{args[0]&.slice}", n) unless o && o.type == :options && known_rel(me)
         q = hold("cx.rt.rel_copy(#{me.code})", me.type)
-        @known[q.code] = Known.new(known_rel(me).attrs.merge(o.lit.transform_values { held(settle(_1)) }), known_rel(me).assoc, known_rel(me).owner)
+        @w_rels[q.code] = Known.new(known_rel(me).attrs.merge(o.lit.transform_values { held(settle(_1)) }), known_rel(me).assoc, known_rel(me).owner)
         return q
       when :delete_all
         nope("delete_all with conditions", n) if args.any?
@@ -961,12 +1139,21 @@ module Bor
       end
       r = super
       if r && r.type == me.type && r.code != me.code && !known_rel(r) && (k = known_rel(me)) && (PURE.include?(n.name) || n.name == :where)
-        @known[r.code] = Known.new(k.attrs, k.assoc, k.owner)
+        @w_rels[r.code] = Known.new(k.attrs, k.assoc, k.owner)
       end
       r
     end
+    # Work for later, mail and broadcasts are not done by compiled code: the branch they stand in is Rails' to run,
+    # with whatever it wrote before taken back first.
+    def later!(what, n) = nope("#{what}: work for later is Rails' to start, so Rails answers this branch", n)
     def class_call(me, n, args, used)
       k = me.type[1]
+      if k.is_a?(Class)
+        later!("#{k.name}.#{n.name}, a job", n) if defined?(ActiveJob::Base) && k <= ActiveJob::Base
+        later!("#{k.name}.#{n.name}, mail", n) if defined?(ActionMailer::Base) && k <= ActionMailer::Base
+      end
+      return V.new("0", :caster, k) if n.name == :new && args.empty? && [ActiveModel::Type::Boolean, ActiveModel::Type::Integer].include?(k)
+      later!("#{k.name}.#{n.name}, a broadcast", n) if k.is_a?(Module) && n.name.start_with?("broadcast_") && k.name.to_s.start_with?("Turbo::")
       if k.is_a?(Class) && k <= ActiveRecord::Base
         return in_transaction(n) if n.name == :transaction
         return rel_call(hold("cx.rt.rel()", [:rel, k.name]), n, args, used) if @app.model?(k) && %i[new create create!].include?(n.name)
@@ -974,6 +1161,31 @@ module Bor
       super
     end
 
+    # errors.full_messages.to_sentence: the words between are the app's own, known at the build.
+    def arr_call(me, n, args, used)
+      return super unless n.name == :to_sentence && args.empty? && n.block.nil? && me.type == [:arr, :str]
+      me = held(settle(me))
+      two, words, last = %w[two_words_connector words_connector last_word_connector].map { |k| I18n.with_locale(t_lang) { I18n.t("support.array.#{k}") } }
+      at, i = tmp, tmp
+      from = slot(arrays(:str), me)
+      emit "let #{at} = cx.rt.begin()"
+      emit "for #{i} in 0..#{from}.len() {"
+      emit "if #{i} > 0 { cx.rt.text.push_str(if #{from}.len() == 2 { #{q(two)} } else if #{i} + 1 == #{from}.len() { #{q(last)} } else { #{q(words)} }) }"
+      emit "let x#{i} = #{from}[#{i}]"
+      emit "cx.rt.add(x#{i})"
+      emit "}"
+      hold("cx.rt.done(#{at})", :str)
+    end
+    # ActiveModel::Type::Boolean.new.cast(params[:on]): as a column of that kind would read it.
+    def caster_call(me, n, args, _used)
+      return nil unless %i[cast deserialize].include?(n.name) && args.size == 1
+      v = settle(expr(args[0]))
+      what = me.lit == ActiveModel::Type::Boolean ? :bool : :int
+      return v if bare(v.type) == what
+      return NIL if v.type == :nil
+      nope("#{me.lit}.cast of #{show(v.type)}", n) unless %i[str safe].include?(bare(v.type))
+      hold(opt?(v.type) ? "cx.rt.cast_#{what}_opt(#{v.code})" : "cx.rt.cast_#{what}(#{v.code})", [:opt, what])
+    end
     # delete_all on an association is not DELETE unless the association says so.
     def unhook(me, n)
       k = known_rel(me) or return
@@ -1004,6 +1216,7 @@ module Bor
       elsif args[0] then assign(r, args[0]) end
       k.attrs.each { |name, v| set_attr(r, name, v, n) } if k&.assoc
       call_block(blk_of(n.block), [r]) if n.block
+      initialized(c, r)
       if k&.assoc && how.nil?
         @taints or (@taints = true; @changed = true)
         emit "cx.w.built.push((#{owner(k.owner)}, #{owner(r)}))"
@@ -1017,17 +1230,17 @@ module Bor
     end
     # RecordInvalid, with the message Rails gives it.
     def invalid!(me, ok)
+      code, = lines do
+        list = errors_call(V.new(me.code, [:errors, me.type[1]]), call_named("full_messages"), [], true)
+        sep = Prism.parse("x.join(', ')").value.statements.body[0]
+        all = settle(typed_call(list, sep, sep.arguments.arguments, true))
+        words = I18n.with_locale(t_lang) { I18n.t("activerecord.errors.messages.record_invalid", errors: SENT) }
+        msg = settle(V.new(nil, :str, nil, words.split(SENT, -1).flat_map { [_1, all] }[0..-2].reject { _1 == "" }))
+        emit "cx.rt.app_err = #{error_id(ActiveRecord::RecordInvalid)}"
+        emit "fail cx.rt.raise(.RecordInvalid, cx.rt.owned(#{msg.code}))"
+      end
       emit "if !#{ok.code} {"
-      i, at = tmp, tmp
-      emit "let #{at} = cx.rt.begin()"
-      emit "cx.rt.text.push_str(#{q(I18n.with_locale(t_lang) { I18n.t("activerecord.errors.messages.record_invalid", errors: "") })})"
-      emit "let n#{i} = 0"
-      emit "for #{i} in 0..cx.rt.failed.len() { if cx.rt.failed[#{i}].owner != #{owner(me)} { continue }"
-      emit "if n#{i} > 0 { cx.rt.text.push_str(\", \") }"
-      emit "n#{i} += 1"
-      m = error_call(V.new("cx.rt.failed[#{i}]", :error), call_named("full_message"), [], true)
-      emit "cx.rt.add(#{m.code}) }"
-      emit "fail cx.rt.raise(.RecordInvalid, cx.rt.owned(cx.rt.done(#{at})))"
+      @fn.lines.concat(code)
       emit "}"
       me
     end
@@ -1107,7 +1320,7 @@ module Bor
       emit "let n#{x} = cx.w.wrote"
       emit "cx.w.depth = d#{x} + 1"
       emit "if !mine#{x} { rt.w_mark(mut cx.rt, d#{x})? }" if fresh
-      code, v = lines { settle(call_block(blk_of(n.block), [])) }
+      code, v = lines { yield if block_given?; settle(call_block(blk_of(n.block), [])) }
       r = nil
       unless %i[nil never].include?(v.type)
         r = tmp
@@ -1132,12 +1345,14 @@ module Bor
       emit "cx.rt.app_err = 0"
       emit "} else {"
       emit "if !mine#{x} && !cx.rt.whole { rt.w_back(mut cx.rt, d#{x})? }" if fresh
+      # With Rails behind the error becomes Rails' to meet: no rescue of the app may take it for its own.
+      emit "if cx.rt.whole { cx.rt.app_err = 0 }"
       emit "cx.rt.broke(mine#{x})?"
       emit "fail rt.Raise {}"
       emit "}"
       emit "} }"
       emit "cx.w.depth = d#{x}"
-      emit "cx.rt.end_tx(mine#{x})?"
+      emit "if cx.rt.in_tx { cx.rt.end_tx(mine#{x})? }"
       emit "if d#{x} == 0 { w_commits(mut cx)? }"
       r ? V.new(r, v.type) : v.type == :never ? v : NIL
     end
@@ -1190,7 +1405,7 @@ module Bor
         nope("#{name} with arguments", n) if args.any?
         ok = hold("#{w_destroy(c)}(mut cx, #{me.code})?", :bool)
         return ok if name == "destroy"
-        emit "if !#{ok.code} { fail cx.rt.raise(.Error, #{q("Failed to destroy #{c}")}) }"
+        emit "if !#{ok.code} { cx.rt.app_err = #{error_id(ActiveRecord::RecordNotDestroyed)}\nfail cx.rt.raise(.Error, \"Failed to destroy #{c} with id=${#{a}.c_id ?? 0}\") }"
         return me
       when "delete"
         writable!(c, n)
@@ -1207,7 +1422,11 @@ module Bor
       when "previously_new_record?" then return V.new("#{a}.born", :bool)
       when "changed?", "has_changes_to_save?" then return V.new("(#{dirty(me).code} != 0)", :bool) if args.empty? && !own
       when "saved_changes?" then return V.new("(#{a}.smask != 0)", :bool) if args.empty? && !own
-      when "with_lock", "lock!" then nope("`#{name}`: a row held for the length of a transaction", n)
+      when /\Abroadcast_/ then later!("#{c}##{name}, a broadcast", n) if !own && defined?(Turbo::Broadcastable) && Turbo::Broadcastable.method_defined?(n.name) && !cols(c).any? { _1.name == name }
+      when "lock!" then return lock_row(me, n) if args.empty?
+      when "with_lock"
+        nope("with_lock with arguments", n) if args.any?
+        return in_transaction(n) { lock_row(me, n) }
       when "[]", "read_attribute", "_read_attribute"
         k = args.size == 1 && cols(c).find { _1.name == expr(args[0]).lit.to_s }
         return V.new("#{a}.c_#{k.name}", [:opt, col_type(c, k)]) if k
@@ -1246,13 +1465,33 @@ module Bor
       # A query that is an association of a record: what is built on it belongs to the record.
       if r && args.empty? && r.type.is_a?(Array) && r.type[0] == :rel && (ref = @app.reflection(c, name)) && !own
         plain = ref.macro == :has_many && !ref.through_reflection? && ref.scope.nil? && !ref.options[:primary_key]
-        @known[r.code] = Known.new(plain ? { ref.foreign_key.to_sym => V.new("#{a}.c_id", [:opt, :int]), **(ref.type ? { ref.type.to_sym => from_ruby(ref.active_record.polymorphic_name) } : {}) } : nil, ref, me) if plain
-        @known.delete(r.code) unless plain
+        @w_rels[r.code] = Known.new(plain ? { ref.foreign_key.to_sym => V.new("#{a}.c_id", [:opt, :int]), **(ref.type ? { ref.type.to_sym => from_ruby(ref.active_record.polymorphic_name) } : {}) } : nil, ref, me) if plain
+        @w_rels.delete(r.code) unless plain
         emit "if cx.w.building(#{owner(me)}) { cx.w.tainted.push(#{r.code}) }" if @taints
       elsif r && args.empty? && @taints && (ref = @app.reflection(c, name)) && ref.macro == :has_one && !own
         emit "if cx.w.building(#{owner(me)}) { fail cx.rt.elsewhere(\"an association read after a record was built on it\") }"
       end
       r
+    end
+    # lock!: the row is the caller's until its transaction ends, and the record is read anew. PostgreSQL holds the row;
+    # SQLite has no such hold, and Rails asks it for none.
+    def lock_row(me, n)
+      c = me.type[1]
+      a = row(me)
+      code, = lines do
+        emit "if #{dirty(me).code} != 0 { fail cx.rt.raise(.Error, \"Locking a record with unpersisted changes is not supported\") }"
+        if pg?
+          st = tmp
+          emit "let #{st}: u64 = cx.rt.sql(#{text("SELECT 1 FROM #{tq(c)} WHERE #{cq(c, "id")} = ? FOR UPDATE")})?"
+          emit "cx.rt.bind(#{st}, 1, rt.int_bind(#{a}.c_id))"
+          emit "cx.rt.run(#{st})?"
+        end
+        obj_call(me, call_named("reload"), [], true) or nope("lock! of a #{c}", n)
+      end
+      emit "if #{a}.saved && !#{a}.gone {"
+      @fn.lines.concat(code)
+      emit "}"
+      me
     end
     # build_profile, create_profile!: the one record of a has_one. Where there is one already Rails removes it first.
     def build_one(me, r, n, args, how)
@@ -1268,6 +1507,7 @@ module Bor
       set_attr(x, r.foreign_key, V.new("#{row(me)}.c_id", [:opt, :int]), n)
       set_attr(x, r.type, from_ruby(r.active_record.polymorphic_name), n) if r.type
       call_block(blk_of(n.block), [x]) if n.block
+      initialized(to, x)
       @taints or (@taints = true; @changed = true)
       emit "cx.w.built.push((#{owner(me)}, #{owner(x)}))"
       case how
@@ -1357,6 +1597,7 @@ module Bor
             names.each { |nm| emit "#{b}.c_#{nm} = .Some(cx.rt.now)"; emit "if #{b}.was != 0 { #{pool(c)}[(#{b}.was - 1).to_u64()].c_#{nm} = .Some(cx.rt.now) }" }
           end
           run_hooks(c, :touch, :after, x)
+          touch_parents(c, x, :touched)
           enroll(c, x, "2")
           V.new("true", :bool)
         end
@@ -1371,6 +1612,8 @@ module Bor
     def set_attr(me, name, v, node)
       c = me.type[1]
       name = name.to_s
+      # A value that may be of several kinds is given as the kind it is.
+      return fan(v, effect: true) { |x| set_attr(me, name, x, node) } if v.is_a?(V) && any?(v.type)
       if (d = @app.find_def(c, :"#{name}=")) && !@fn.def_node.equal?(d.node)
         return call_def(d, me, [static?(v) ? v : settle(v)], d.node, kind: :model, mod: @app.model(c), blk: nil)
       end
@@ -1387,10 +1630,41 @@ module Bor
     end
     def column_set(me, k, v, node)
       c = me.type[1]
-      nope("the list #{k.name} given a value", node) if k.type.is_a?(Array)
+      return list_given(me, k, v, node) if k.type.is_a?(Array)
       v = settle(v)
+      nope("the JSON of #{k.name} given a value", node) if k.type == :json
+      v = held(v) unless v.type == :nil
       x = coerce(for_column(c, k, v, node), [:opt, col_type(c, k)], node)
       emit "#{model_fn(c, :set, k.name)}(mut cx, #{me.code}, #{x.code})#{set_fails(c, k)}"
+      # Rails keeps what was given beside what the column made of it: a validation of numbers reads that, and so does
+      # a form that comes back.
+      unless k.type == :str
+        if %i[str safe].include?(bare(v.type)) && !@app.enum(c, k.name)
+          learn([:put, c, k.name], :bool)
+          emit(opt?(v.type) ? "if #{v.code} is .Some(raw) { cx.rt.typed.push((#{owner(me)}, #{text(k.name)}, raw)) } else { rt.w_untyped(mut cx.rt, #{owner(me)}, #{text(k.name)}) }" : "cx.rt.typed.push((#{owner(me)}, #{text(k.name)}, #{v.code}))")
+        else emit "if cx.rt.typed.len() > 0 { rt.w_untyped(mut cx.rt, #{owner(me)}, #{text(k.name)}) }" end
+      end
+      v
+    end
+    # A list column takes a list of its own: Rails makes a new one of what it is given.
+    def list_given(me, k, v, node)
+      c = me.type[1]
+      t = k.type[1]
+      v = settle(v) unless v.type == [:arr, :nil]
+      f = model_fn(c, :set, k.name)
+      if v.type == :nil || v.type == [:arr, :nil]
+        emit(v.type == :nil ? "#{f}(mut cx, #{me.code}, .None)" : "#{f}(mut cx, #{me.code}, .Some(#{new_list(t).code}))")
+        return v
+      end
+      nope("the list #{k.name} given #{show(v.type)}", node) unless bare(v.type) == [:arr, t]
+      if opt?(v.type)
+        v = held(v)
+        x = tmp
+        code, = lines { emit "#{f}(mut cx, #{me.code}, .Some(#{copy_list(V.new(x, [:arr, t])).code}))" }
+        emit "if #{v.code} is .Some(#{x}) {"
+        @fn.lines.concat(code)
+        emit "} else { #{f}(mut cx, #{me.code}, .None) }"
+      else emit "#{f}(mut cx, #{me.code}, .Some(#{copy_list(held(v)).code}))" end
       v
     end
     # record.owner = other: the key of the other, and its kind where the association takes several.
@@ -1461,7 +1735,23 @@ module Bor
         code, = lines do
           @fn.depth += 1
           plain = "(kind#{p} == rt.TEXT || kind#{p} == rt.NULL)"
-          if shape
+          if shape == :list && (lk = cols(c).find { _1.name == name && _1.type.is_a?(Array) }) && !@app.find_def(c, :"#{name}=")
+            l = new_list(lk.type[1])
+            e = tmp
+            emit "if kind#{p} == rt.LIST {"
+            emit "let #{e} = cx.rt.params[#{p}.to_u64()].first"
+            emit "while #{e} != 0 {"
+            emit "if cx.rt.params[#{e}.to_u64()].kind != rt.TEXT { fail cx.rt.elsewhere(#{q("a list for #{name} with something in it that is no text")}) }"
+            if lk.type[1] == :str then emit "#{slot(arrays(:str), l)}.push(cx.rt.params[#{e}.to_u64()].val)"
+            else
+              emit "if rt.w_number(cx.rt, cx.rt.params[#{e}.to_u64()].val) != 1 { fail cx.rt.elsewhere(#{q("a list for #{name} with something in it that is no whole number")}) }"
+              emit "#{slot(arrays(:int), l)}.push(cx.rt.cast_int(cx.rt.params[#{e}.to_u64()].val) ?? 0)"
+            end
+            emit "#{e} = cx.rt.params[#{e}.to_u64()].next"
+            emit "}"
+            emit "#{model_fn(c, :set, name)}(mut cx, #{me.code}, .Some(#{l.code}))"
+            emit "}"
+          elsif shape
             emit "if #{shape == :list ? "kind#{p} == rt.LIST" : "kind#{p} == rt.HASH"} { fail cx.rt.elsewhere(#{q("#{name}, which holds more than one value, given to a #{c}")}) }"
           elsif (d = @app.find_def(c, :"#{name}="))
             val = hold("(if kind#{p} == rt.TEXT { Option<rt.S>.Some(cx.rt.params[#{p}.to_u64()].val) } else { .None })", [:opt, :str])
@@ -1470,7 +1760,7 @@ module Bor
             @fn.lines.concat(inner)
             emit "}"
           elsif cols(c).any? { _1.name == name && !_1.type.is_a?(Array) }
-            emit "#{model_fn(c, :put, name)}(mut cx, #{me.code}, #{p})#{set_fails(c, cols(c).find { _1.name == name })}"
+            emit "#{model_fn(c, :put, name)}(mut cx, #{me.code}, #{p})#{put_fails(c, cols(c).find { _1.name == name })}"
           elsif virtuals(c).include?(name)
             emit "if #{plain} { #{row(me)}.x_#{name} = if kind#{p} == rt.TEXT { .Some(cx.rt.params[#{p}.to_u64()].val) } else { .None } }"
           else
@@ -1502,12 +1792,24 @@ module Bor
       when Prism::SymbolNode, Prism::StringNode then [node.unescaped]
       when Prism::ArrayNode then node.elements.flat_map { spec_of(_1, n) }
       when Prism::SplatNode then spec_of(node.expression, n)
+      when Prism::LocalVariableReadNode
+        w = written_once(node.name) or return spec_from(plain_ruby(expr(node), n), n)
+        spec_of(w, n)
       when Prism::HashNode, Prism::KeywordHashNode
         node.elements.map do |e|
           nope("this shape of permitted parameters (#{e.slice[0, 40]})", n) unless e.is_a?(Prism::AssocNode) && (e.key.is_a?(Prism::SymbolNode) || e.key.is_a?(Prism::StringNode))
           [e.key.unescaped, e.value.is_a?(Prism::ArrayNode) && e.value.elements.empty? ? :list : e.value.is_a?(Prism::HashNode) || e.value.is_a?(Prism::ArrayNode) ? :hash : shape_from(plain_ruby(expr(e.value), n))]
         end
       else spec_from(plain_ruby(expr(node), n), n) end
+    end
+    # The list a local was given, when the method gives it one once and never changes it.
+    def written_once(name)
+      root = @fn.def_node or return
+      return if changed_later?(name)
+      found = []
+      walk = ->(x) { found << x if x.respond_to?(:name) && x.name == name && x.class.name.include?("LocalVariable") && !x.is_a?(Prism::LocalVariableReadNode); x.compact_child_nodes.each(&walk) }
+      walk[root]
+      found.size == 1 && found[0].is_a?(Prism::LocalVariableWriteNode) && found[0].value.is_a?(Prism::ArrayNode) ? found[0].value : nil
     end
     def shape_from(x) = x == [] ? :list : :hash
     def spec_from(x, n)
@@ -1557,7 +1859,6 @@ module Bor
       when :permitted? then V.new("false", :bool, false)
       else super end
     end
-    def hold(code, type) = type == :node && code.start_with?("rt.w_fetch") ? (t = tmp; emit("let #{t}: u32 = #{code}"); V.new(t, :node)) : super
 
     # What a permit let through: asked by name, or handed on as a hash of texts.
     def attrs_call(me, n, args, used)
