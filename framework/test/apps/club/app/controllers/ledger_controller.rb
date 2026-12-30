@@ -16,6 +16,13 @@ class LedgerController < ApplicationController
     @entry = Entry.new
   end
 
+  # Every field a form may have, and the tags that stand without one.
+  def fields
+    @entry = Entry.find_by(id: params[:id]) || Entry.new(kind: :expense, day: Date.new(2026, 5, 17), title: "A <new> one")
+    @users = User.order(:id).map { |u| [ u.name, u.id ] }
+    @words = %w[one two three]
+  end
+
   def pins
     render plain: "pins\n" + Pin.order(:id).map { |p| "pin #{p.id} #{p.name} [#{p.words.join("|")}] [#{p.numbers.join("|")}] #{p.colour} #{p.sides} #{p.spare_words.size - p.words.size} #{p.renamed_to} #{p.updated_at == p.created_at}" }.join("\n")
   end

@@ -2,6 +2,7 @@ Rails.application.routes.draw do
   # The club's ledger: every way of writing a record, and a page that reads the rows back.
   get "ledger" => "ledger#index"
   get "ledger/new" => "ledger#new"
+  get "ledger/fields" => "ledger#fields"
   get "ledger/pins" => "ledger#pins"
   post "ledger/pins" => "ledger#pin"
   post "ledger" => "ledger#create"

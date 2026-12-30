@@ -37,6 +37,7 @@ did("pinned","pinned",key="visits",body="A note on visits"); did("pinned again",
 did("locked","locked",id="2",flag="0"); did("locked, flagged","locked",id="2",flag="yes"); did("locked, no flag","locked",id="2"); did("locked, priced","locked",id="2",price="0.5",three="1"); did("locked, priced the same","locked",id="2",price=".50")
 did("changes","changes",id="2",title="Renamed",kind="expense",amount="77"); did("changes, none","changes",id="2",title="Renamed"); did("changes, the title only","changes",id="2",title="Renamed again")
 did("about an entry","about",kind="Entry",about="2"); did("about no entry","about",kind="Entry",about="999"); did("about a tally","about",kind="Tally",about="1"); did("about nothing","about"); did("about with no key","about",kind="Tally")
+for p in ["/ledger/fields","/ledger/fields?id=2","/ledger/fields?q=a%22b%3C&kind=expense&who=2","/ledger/fields?id=1&who=x"]: go("ledger "+p,get(p))
 did("told","told"); did("groups","groups"); did("a loud note","note!",id="4",body="Listen!!"); did("a calm note","note!",id="4",body="Listen!")
 go("ledger book, and back",lambda c:c.ask("POST","/ledger",E(title="Booked from the form",terms="1"),h={"Referer":"https://blog.test/ledger/new?x=1"})); go("ledger rows after book, and back",get("/ledger"))
 go("ledger book, and back to the root",lambda c:c.ask("POST","/ledger",E(title="Booked from the root",terms="1"),h={"Referer":"https://blog.test"}))

@@ -1,0 +1,22 @@
+<h1>Fields</h1>
+<%= form_with model: @entry, url: "/ledger", class: "wide" do |form| %>
+  <p><%= form.label :kind %> <%= form.select :kind, [ [ "Income", "income" ], [ "Expense & more", "expense" ], [ "Transfer", "transfer" ] ], { include_blank: "None" }, class: "pick" %></p>
+  <p><%= form.select :kind, %w[income expense transfer] %> <%= form.select :code, @words, prompt: true %> <%= form.select :slug, @words, { prompt: "Which?", include_blank: true }, data: { ledger_target: "slug" } %></p>
+  <p><%= form.select :user_id, @users, include_blank: true %> <%= form.select :amount, { "Three" => 3, "Twelve" => 12 }, selected: 12 %></p>
+  <p><%= form.label :day %> <%= form.date_field :day, class: "day", min: "2026-01-01" %> <%= form.date_field :seen_at %> <%= form.datetime_field :seen_at, step: 60 %> <%= form.datetime_local_field :created_at %></p>
+  <p><%= form.radio_button :kind, "income" %> <%= form.radio_button :kind, "expense", class: "r" %> <%= form.radio_button :kind, "in come" %> <%= form.radio_button :done, true %></p>
+  <p><%= form.file_field :title, accept: "image/*" %> <%= form.file_field :slug, multiple: true %></p>
+  <%= form.fields_for :more do |more| %>
+    <p><%= more.label :note %> <%= more.text_field :note, value: "kept" %> <%= more.hidden_field :mark %> <%= more.checkbox :sure %> <%= more.select :size, %w[s m l] %></p>
+  <% end %>
+<% end %>
+<%= hidden_field_tag "q", params[:q], class: "x" %><%= hidden_field_tag "page[size]" %><%= hidden_field_tag :ref, 5, id: "own", data: { a_b: 1 } %>
+<%= text_field_tag "name", params[:q], placeholder: "Name <here>", maxlength: 4 %> <%= text_field_tag :bare %>
+<%= search_field_tag "q", params[:q], placeholder: "Find", class: "s", autofocus: params[:q].blank? %> <%= email_field_tag "email", "a@b.example", required: true %>
+<%= number_field_tag "n", 3, min: 1, max: 9, step: 2 %> <%= url_field_tag "site" %> <%= telephone_field_tag "tel", "0123" %> <%= password_field_tag "pw" %> <%= file_field_tag "paper", accept: ".pdf" %>
+<%= text_area_tag "body", "x\ny<z", rows: 3 %> <%= check_box_tag "ok", "1", params[:q].present?, class: "c" %> <%= check_box_tag "plain" %> <%= radio_button_tag "way", "a b", true %> <%= radio_button_tag "way", "c" %>
+<%= label_tag "q", "Find it", class: "l" %> <%= label_tag "the_name" %> <%= label_tag("q") { "In a block" } %>
+<%= select_tag "kind", options_for_select([ [ "Income", "income" ], [ "Expense <", "expense" ] ], params[:kind]), include_blank: true, class: "s" %>
+<%= select_tag "word", options_for_select(@words, "two"), prompt: "Pick" %> <%= select_tag "who", options_for_select(@users, params[:who]) %> <%= select_tag "many", options_for_select({ "A" => 1, "B" => 2 }, 2), multiple: true %>
+<%= submit_tag "Go", class: "b" %> <%= submit_tag %> <%= submit_tag "Quiet", name: nil, data: { turbo: false } %> <%= button_tag "Press", class: "b" %> <%= button_tag(type: "button") { "X" } %>
+<%= fields_for :opts do |opts| %><%= opts.text_field :a, value: params[:q] %><%= opts.label :a %><% end %>
