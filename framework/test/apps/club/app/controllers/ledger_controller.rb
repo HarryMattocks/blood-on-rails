@@ -455,6 +455,12 @@ class LedgerController < ApplicationController
       few = (Set.new([ e.title.to_s ]) if params[:short])
       all = Set.new([ e.title.to_s, "x" ])
       out << (few ? all.intersect?(few).to_s + all.superset?(few).to_s : "no few") << Entry.where(id: Entry.where(id: e.id).reselect(:id)).count.to_s
+      by_size = params[:text].to_s.split.each_with_object({}) { |w, by| by[w.size] ||= w }
+      out << by_size.except(*Set.new([ 1, 3 ])).map { |k, w| "#{k}#{w}" }.join(",") << by_size.except(*rows.map(&:size).select(&:even?)).keys.join("+") << by_size.except(*[].to_set).size.to_s
+      found = by_size.select { |k, _| k > 1 }
+      found.reverse_merge!(rows.to_h { |r| [ r.size, r.first.to_s ] })
+      out << found.map { |k, w| "#{k}#{w}" }.join(",") << by_size.reverse_merge(0 => "none", 1 => "one").map { |k, w| "#{k}#{w}" }.join(",") << by_size.size.to_s
+      out << [ 90.minutes, 2.hours ].min.to_i.to_s << [ LedgerController::SPANS.fetch("day"), 3.days ].max.to_i.to_s
       out << (1..3).flat_map { |i| [ i, i * 10 ] }.join("+") << 90.minutes.positive?.to_s << 0.seconds.zero?.to_s << 90.minutes.to_f.to_s << ((e.updated_at - e.created_at).to_f >= 0).to_s << Entry.includes(nil).where(id: e.id).count.to_s
       out << Current.length_of("abc").to_s << Current.length_of(e.title.to_s).to_s << Current.length_of("abc").to_s << Current.lengths.size.to_s
       out << kept_words.size.to_s

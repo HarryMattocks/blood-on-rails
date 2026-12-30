@@ -559,7 +559,7 @@ module Bor
       o = args.size == 1 && args[0].is_a?(Prism::KeywordHashNode) ? expr(args[0]).lit : {}
       r = o[:resolver]
       nope("importmap.to_json without the helpers of a controller as its resolver", n) unless o.keys == [:resolver] && r.type.is_a?(Array) && r.type[0] == :helpers
-      asset_host(n)
+      asset_host(n, r.type[1] == :self ? nil : r.type[1])
       fact(["importmap", r.type[1] == :self ? "ActionController::Base" : r.type[1]], "the import map", n)
     end
 

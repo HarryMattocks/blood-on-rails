@@ -14,3 +14,5 @@
   <p><%= form.checkbox :done %> <%= form.label :done %></p>
   <%= form.submit %>
 <% end %>
+<%# A sheet named only sometimes: a text splatted is itself, and nil is nothing. %>
+<%= stylesheet_link_tag "application", *("application" if params[:print]), "data-turbo-track": "reload" %>

@@ -142,6 +142,47 @@ module Bor
       super(v, n)
     end
     def unitable?(t) = set?(t) || super
+    # hash.except(*keys) for keys known only when the program runs (a list or a set): the hash without them.
+    def hash_call(me, n, args, used)
+      # reverse_merge(other), with_defaults(other): other first, and what this hash has over it. With `!` this hash
+      # becomes that.
+      if %i[reverse_merge reverse_merge! with_defaults with_defaults!].include?(n.name) && args.size == 1 && n.block.nil? && !args[0].is_a?(Prism::SplatNode)
+        o = real(expr(args[0]))
+        nope("#{n.name} of #{show(o.type)}", n) unless hash?(o.type)
+        me, o = held(me), held(o)
+        bang = n.name.end_with?("!")
+        return me if bang && !widen(me, o.type[1], o.type[2], n)
+        kt, vt = bang ? [me.type[1], me.type[2]] : [join(me.type[1], o.type[1]), join(me.type[2], o.type[2])]
+        out = hash_copy(o, kt, vt)
+        hash_merge(out, me)
+        return out unless bang
+        emit "cx.h_all[#{me.code}.to_u64()] = cx.h_all[#{out.code}.to_u64()]"
+        return me
+      end
+      return super unless n.name == :except && args.size == 1 && args[0].is_a?(Prism::SplatNode) && n.block.nil? && args[0].expression
+      l = real(expr(args[0].expression))
+      return super if l.parts && l.parts[0] == :list
+      without_keys(held(me), l, n)
+    end
+    def without_keys(me, l, n)
+      return fan(held(l)) { |x| without_keys(me, x, n) } if any?(l.type)
+      l = listed(l) if set?(l.type)
+      nope("except(*#{show(l.type)})", n) unless arr?(l.type)
+      return hash_copy(me) if l.type[1] == :nil || void?(me.type[1])
+      l = held(l)
+      out = hash_new(me.type[1], me.type[2])
+      walk(me) do |k, v|
+        there = asked(l, n, :include?, k)
+        emit "if !(#{there.code}) { #{hkeys(out)}.push(#{k.code})#{"\n#{hvals(out)}.push(#{v.code})" unless void?(me.type[2])} }"
+      end
+      out
+    end
+    # Two lengths of time are ordered as the seconds they are ([ttl, limit].min).
+    def compare(a, b, n)
+      return super unless %i[span dspan].include?(a.type) && %i[span dspan].include?(b.type)
+      a, b = held(a), held(b)
+      V.new("(if #{a.code} < #{b.code} { 0 - 1 } else if #{a.code} > #{b.code} { 1 } else { 0 })", :int)
+    end
     # includes(nil) asks for nothing.
     # What to load beforehand, chosen when the program runs (cards ? WITH_CARDS : { court: :club }): nothing is loaded
     # beforehand here, and each record is fetched when it is asked for, which gives the same answers.

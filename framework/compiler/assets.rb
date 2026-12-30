@@ -64,14 +64,16 @@ module Bor
       super
     end
     def page_config_call(_me, n, args, _used) = n.name == :asset_host && args.empty? ? asset_host(n) : nil
-    def asset_host(n)
-      note(:asset_host) if @fn.raw_cls
+    # `of` names the controller whose helpers resolve the addresses, where it is not the page's own (a method of a
+    # module that is given ApplicationController.helpers has no page of its own).
+    def asset_host(n, of = nil)
+      note(:asset_host) if @fn.raw_cls && !of
       # Middleware stands before any controller: there it is what every controller starts from.
-      c = @fn.raw_cls ? Object.const_get(@fn.raw_cls) : ActionController::Base
+      c = of ? Object.const_get(of) : @fn.raw_cls ? Object.const_get(@fn.raw_cls) : ActionController::Base
       nope("asset_host of #{c}", n) unless c.respond_to?(:config)
       h = c.config.asset_host
       nope("an asset_host that is worked out for each asset", n) unless h.nil? || h.is_a?(String)
-      c = Object.const_get(@fn.cls) if h != ActionController::Base.config.asset_host
+      c = Object.const_get(@fn.cls) if h != ActionController::Base.config.asset_host && of.nil? && @fn.cls
       c = ActionController::Base if h == ActionController::Base.config.asset_host
       fact(["asset_host", c.name], "where assets are served from", n)
     end

@@ -146,6 +146,7 @@ for _k in ["moment","state","zoned","far","day","days","moments","set","noset"]:
 # none, a picture whose name has marks, and an entry with no file.
 if _os.path.exists(sys.argv[3][:-5]+"/config/storage.yml"):
     did("files, a picture","files",id="3"); did("files, no picture","files",id="4"); did("files, a name with marks","files",id="9"); did("files, none","files",id="8")
+go("ledger form, one sheet",get("/ledger/new")); go("ledger form, the sheet twice",get("/ledger/new?print=1"))
 # A list of several kinds of thing.
 did("mixed","mixed",id="3"); did("mixed, another","mixed",id="4")
 # Signed global ids and signed messages. A token that ends at some time differs from side to side: each side reads
