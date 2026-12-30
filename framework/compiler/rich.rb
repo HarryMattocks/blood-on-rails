@@ -41,6 +41,21 @@ module Bor
       fan(text) { |x| x.type == :nil ? NIL : super(x, re_v, n, from) }
     end
 
+    # `self.class` in a middleware: its own class, whose methods it may call.
+    def free_call(n, args, used)
+      if n.name == :class && n.receiver.is_a?(Prism::SelfNode) && args.empty? && n.block.nil? && @fn.kind == :middleware && @fn.mod.is_a?(Class) then return V.new(nil, [:class, @fn.mod]) end
+      super
+    end
+
+    # A key that may be nil, alone: there is no such key, and what Rails makes of it is Rails'.
+    def cache_part(v, n, inside)
+      v = settle(v)
+      return super if inside || !opt?(v.type)
+      x = tmp
+      emit "let .Some(#{x}) = #{held(v).code} else { fail cx.rt.elsewhere(\"nil as a cache key\") }"
+      cache_part(V.new(x, v.type[1]), n, false)
+    end
+
     # ---------- `controller`, in a page ----------
 
     def do_controller(n, args)

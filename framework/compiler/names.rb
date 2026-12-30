@@ -251,7 +251,7 @@ module Bor
     end
     # yield where no block was given is Ruby's LocalJumpError: Rails raises it.
     def call_block(blk, args)
-      return super if blk.is_a?(Blk)
+      return super if blk.is_a?(Blk) || @fn.kind == :middleware
       emit "if true { fail cx.rt.elsewhere(\"yield where no block was given\") }"
       V.new("0", :never)
     end
