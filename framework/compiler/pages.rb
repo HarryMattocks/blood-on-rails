@@ -285,7 +285,7 @@ module Bor
         keys = ps == :none ? [] : ps.keywords
         nope("a partial whose locals are not all named ones (#{v.file})") if ps != :none && (ps.requireds.any? || ps.optionals.any? || ps.rest || (ps.keyword_rest && !(ps.keyword_rest.is_a?(Prism::KeywordRestParameterNode) && ps.keyword_rest.name.nil?)))
         # `**`: whatever else it is given is not looked at.
-        if ps != :none && ps.keyword_rest then locals = locals.slice(*keys.map(&:name)) end
+        if ps != :none && ps.keyword_rest then locals = locals.slice(*(locals.keys & keys.map(&:name))) end
         (locals.keys - keys.map(&:name)).each { nope("unknown local: :#{_1} for #{v.file}") }
         keys.grep(Prism::RequiredKeywordParameterNode).each { nope("missing local: :#{_1.name} for #{v.file}") unless locals.key?(_1.name) }
       end

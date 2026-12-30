@@ -894,7 +894,7 @@ module Bor
 
     def str_call(me, n, args, _used)
       # What comes after something that always raises is never reached, but it still has to be a text.
-      arg = ->(i) { v = need(expr(args[i]), n.name); v.type == :never ? V.new(zero(:str), :str) : v }
+      arg = ->(i) { v = need(expr(args[i]), n.name); next V.new(zero(:str), :str) if v.type == :never; nope("#{n.name}(#{show(v.type)}) on a text", n) if %i[start_with? end_with? include?].include?(n.name) && !%i[str safe sym].include?(v.type); v }
       case n.name
       when :to_s, :to_str then return V.new(me.code, me.type, me.lit, me.parts)
       when :html_safe then return V.new(me.code, :safe, me.lit, me.parts)

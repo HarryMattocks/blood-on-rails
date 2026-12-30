@@ -2,3 +2,5 @@
 <%= render "drawn/pair", right: "two", left: params[:r].to_s, loud: false %>
 <%= render "drawn/pair", loud: true, right: params[:r].to_s, left: "three" %>
 <%= stylesheet_link_tag(*%w[application], *("application" if params[:twice])) %>
+<%= render "drawn/open", count: 1, word: "w", more: "m" %>
+<%= render "drawn/open", word: params[:r].to_s, count: 2 %>
