@@ -41,6 +41,75 @@ module Bor
       @fn.kind, @fn.format = was if was
     end
 
+    # I18n.transliterate(text): a text of plain letters is itself; any other is Rails' to write (its table of letters
+    # is the language's). The gem's own code for it is not compiled: it reads settings kept for each fiber.
+    def i18n_call(n, args)
+      return super unless n.name == :transliterate && args.size == 1 && !args[0].is_a?(Prism::KeywordHashNode)
+      v = held(need(settle(expr(args[0])), :transliterate))
+      nope("I18n.transliterate(#{show(v.type)})", n) unless %i[str safe sym].include?(v.type)
+      emit "cx.rt.plain(#{v.code})?"
+      V.new(v.code, :str)
+    end
+    # Model.uncached { ... }: the block. Nothing here remembers a query within a request, so there is nothing to go round.
+    def class_call(me, n, args, used)
+      if n.name == :uncached && n.block && args.empty? && me.type[1].is_a?(Class) && defined?(ActiveRecord::Base) && me.type[1] <= ActiveRecord::Base
+        return call_block(blk_of(n.block), [])
+      end
+      super
+    end
+
+    # send(:"load_#{name}") and respond_to?(:"load_#{name}", true) in a controller: the name is worked out, but the
+    # methods it can be are those of the controller that begin and end as written. respond_to? says whether it is
+    # one of them; send calls the one it is. A name that is no method raises in Ruby: Rails says so.
+    def named_methods(k, parts, all)
+      shape = Regexp.new("\\A" + parts.map { _1.is_a?(String) ? Regexp.escape(_1) : ".+" }.join + "\\z")
+      (k.public_instance_methods + (all ? k.private_instance_methods + k.protected_instance_methods : [])).uniq.select { _1.to_s.match?(shape) }.sort
+    end
+    def free_call(n, args, used)
+      named = n.receiver.nil? && @fn.kind == :controller && !n.block && %i[send public_send __send__ respond_to?].include?(n.name) && args.any? && !args[0].is_a?(Prism::SplatNode)
+      return super unless named
+      name = expr(args[0])
+      # The written parts of the name, as the source has them: :"load_#{x}" begins with load_.
+      written = args[0].is_a?(Prism::InterpolatedSymbolNode) || args[0].is_a?(Prism::InterpolatedStringNode) ? args[0].parts.map { _1.is_a?(Prism::StringNode) ? _1.unescaped : :worked_out } : nil
+      return super unless name.lit.nil? && written && written.any?(String) && %i[sym str].include?(bare(name.type))
+      # What is already known for such a call (one of a few names from a list) comes first.
+      depth, vars = @fn.depth, @fn.vars.dup
+      begin
+        code, r = lines { super }
+        return (@fn.lines.concat(code); r) unless r.nil?
+      rescue Blocked, Refused, StaticReturn
+        raise
+      rescue Unsupported
+        @pending = nil
+        @fn.depth, @fn.vars = depth, vars
+      end
+      k = Object.const_get(@fn.cls)
+      asked = held(settle(name))
+      if n.name == :respond_to?
+        all = args[1] ? expr(args[1]).lit == true : false
+        nope("respond_to? with more than a name and true", n) if args.size > 2 || (args[1] && ![true, false, nil].include?(expr(args[1]).lit))
+        list = named_methods(k, written, all)
+        return V.new("false", :bool, false) if list.empty?
+        return hold("(#{list.map { "cx.rt.same(#{asked.code}, #{text(_1.to_s)})" }.join(" || ")})", :bool)
+      end
+      nope("#{n.name} of a worked-out name with arguments", n) unless args.size == 1
+      list = named_methods(k, written, n.name != :public_send)
+      nope("#{n.name} of a name that fits no method", n) if list.empty?
+      nope("#{n.name} of a name that fits #{list.size} methods", n) if list.size > 40
+      list.each_with_index do |m, i|
+        emit "#{"} else " if i.positive?}if cx.rt.same(#{asked.code}, #{text(m.to_s)}) {"
+        d = @app.find_def(k, m)
+        code, = lines do
+          @fn.depth += 1
+          or_rails(n) { d && d != :none ? call_def(d, nil, [], n, kind: :controller, mod: d.owner, blk: nil) : nope("#{m}, which is not the app's"); NIL }
+          @fn.depth -= 1
+        end
+        @fn.lines.concat(code)
+      end
+      emit "} else { fail cx.rt.elsewhere(\"a method by a name that is none here\") }"
+      NIL
+    end
+
     # What a controller asks of its own answer after the page is written (an after_action): the kind it is of, and
     # whether its text has something in it.
     def show(t) = t == :answer_text ? "the text of the answer" : super
@@ -52,6 +121,8 @@ module Bor
     end
     def typed_call(me, n, args, used)
       # params.respond_to?(:to_unsafe_h): the parameters of a request do; a hash made of them does not.
+      # params.to_unsafe_h, read by its names: the parameters themselves.
+      return me if %i[to_unsafe_h to_unsafe_hash].include?(n.name) && args.empty? && me.type == :params
       if n.name == :respond_to? && args.size.between?(1, 2) && expr(args[0]).lit == :to_unsafe_h
         return V.new("true", :bool, true) if %i[params query_params].include?(me.type)
         return V.new("false", :bool, false) if hash?(real_type(me)) || me.type == :options
@@ -154,5 +225,47 @@ module Bor
   end
   class Compiler
     prepend Answers
+  end
+  # Which controller a path would go to.
+  module Recognized
+    # Rails.application.routes.recognize_path(path)[:controller] == "name": which controller a path would go to. It
+    # can only be that controller's if it begins as one of that controller's routes begins; for any other path the
+    # answer is no. A path that does begin so is Rails' to recognize.
+    def rails_app_call(me, n, args, used)
+      return V.new(nil, :route_set) if n.name == :routes && args.empty? && !n.block
+      super
+    end
+    def typed_call(me, n, args, used)
+      if me.type == :route_set
+        nope("`#{n.name}` on the app's routes", n) unless n.name == :recognize_path && args.size == 1
+        path = held(need(settle(expr(args[0])), :recognize_path))
+        nope("recognize_path(#{show(path.type)})", n) unless %i[str safe].include?(path.type)
+        return V.new(path.code, :recognized)
+      end
+      if me.type == :recognized
+        k = args.size == 1 && n.name == :[] ? expr(args[0]).lit : nil
+        nope("`#{n.name}` on a recognized path: only its controller can be asked here", n) unless k == :controller
+        return V.new(me.code, :recognized_controller)
+      end
+      super
+    end
+    def static?(v) = %i[route_set recognized recognized_controller].include?(v.type) || super
+    def show(t) = { route_set: "the app's routes", recognized: "a recognized path", recognized_controller: "the controller of a recognized path" }[t] || super
+    def equal(a, b, no)
+      a, b = b, a if b.type == :recognized_controller
+      return super unless a.type == :recognized_controller
+      name = b.lit.is_a?(String) ? b.lit : nope("the controller of a recognized path compared with #{show(b.type)}")
+      path = V.new(a.code, :str)
+      starts = @app.routes.select { _1.controller == name }.map do |r|
+        fixed = r.segs.take_while { |s| s.is_a?(String) && !s.start_with?("?", ":", "*", "(") && !s.include?(":") && !s.include?("(") }
+        nope("recognize_path for #{name}, a route of which begins with a part that is worked out") if fixed.empty?
+        "/#{fixed.join("/")}"
+      end.uniq
+      emit "if #{starts.map { "cx.rt.start_with(#{path.code}, #{text(_1)})" }.join(" || ")} { fail cx.rt.elsewhere(#{q("a path that may be one of #{name}'s")}) }" if starts.any?
+      V.new(no ? "true" : "false", :bool)
+    end
+  end
+  class Compiler
+    prepend Recognized
   end
 end

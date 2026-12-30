@@ -144,9 +144,29 @@ class LibraryController < ApplicationController
 
   def self.crumb_in(jar, fallback: "none") = jar[:crumb].presence || fallback
 
+  # A section of the library named in the address: its own loader, when there is one, by a name that is worked out.
+  SECTIONS = %w[new old lent-out reading-room].freeze
+  def section
+    @section = params[:section].presence_in(SECTIONS) || "new"
+    send(:"load_#{@section.underscore}") if respond_to?(:"load_#{@section.underscore}", true)
+    plain = I18n.transliterate(params[:word].presence || "plain words")
+    count = Article.uncached { Article.count }
+    from = params.respond_to?(:to_unsafe_h) ? params.to_unsafe_h : params.to_h
+    render plain: "#{@section}: #{@loaded || "nothing loaded"}; #{plain}; #{count} articles; asked #{from[:section] || "nothing"}; a ledger page: #{ledger_page?(params[:to].to_s)}"
+  end
+
   def ring = render(plain: "Ringing for #{LibraryController.network(request.remote_ip)} (#{IPAddr.new(request.remote_ip).mask(20)})")
 
   private
+    def ledger_page?(path)
+      Rails.application.routes.recognize_path(URI.parse(path).path)[:controller] == "ledger"
+    rescue URI::InvalidURIError, ActionController::RoutingError
+      false
+    end
+
+    def load_new = @loaded = "the new books"
+    def load_lent_out = @loaded = "what is lent out, #{Article.count} titles"
+
     # Around the page only for who asks for a stamp: a header before it, and what became of it after.
     def stamp_asked? = params[:stamp].present?
 

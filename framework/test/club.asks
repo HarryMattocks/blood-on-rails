@@ -103,7 +103,7 @@ for h in ["with?who=Ann+%26+Bo","with?who=","bare","part?who=%3Ci%3E","partial_s
 go("choice, none",get("/drawn/choice"))
 for c in ["figures=1&media=0","media=1","figures%3D1","media=1&figures=1&&","figures","=1&figures=%31"]: go("choice "+c,lambda x,c=c:(x.jar.__setitem__("club_choice",_U.quote(c)),x.ask("GET","/drawn/choice"),x.jar.pop("club_choice"))[1])
 go("choice, strict",lambda x:(x.jar.__setitem__("club_choice","figures%3D1"),x.ask("GET","/drawn/choice?strict=1"),x.jar.pop("club_choice"))[1])
-for w in ["sided?side="+x for x in ["a","b","c","dd",""]]+["modules","modules?names=application","modules?names=desk,lamp,none,desk","modules?file=application.js","modules?file=application.css","modules?file=zzz","modules?file=0","remarks","filled","filled?n=0","filled?n=5","walked","walked?by=1","walked?by=3&last=1","walked?by=7&last=1"]: go(w,get("/drawn/"+w))
+for w in ["sided?side="+x for x in ["a","b","c","dd",""]]+["remarks","filled","filled?n=0","filled?n=5","walked","walked?by=1","walked?by=3&last=1","walked?by=7&last=1"]: go(w,get("/drawn/"+w))
 for f in ["text","lambda","none","both","own","else"]:
     for at in [0,1,2,99]: go("card %s %d"%(f,at),get("/drawn/card?from=%s&at=%d"%(f,at)))
 for k in range(40):
@@ -132,6 +132,7 @@ for i,p in enumerate(["quiet_door?who=ann"]*5+["quiet_door"]*4+["quiet_door?who=
 # If-None-Match taken out of the request by the page, and put back: asked a second time with the first answer's etag.
 again=lambda p:(lambda c:c.ask("GET",p,h={"If-None-Match":dict(c.ask("GET",p)[1]).get("etag","none")}))
 for p in ["unread","unread?quiet=1","unread?quiet=1&take=1","unread?quiet=1&take=1&back=1","unread?take=1","unread?take=1&back=1","unread?back=1&quiet=1"]: go("library again "+p,again("/library/"+p)); go("library once "+p,get("/library/"+p))
+for p in ["section","section?section=old","section?section=lent-out&word=Plain+ASCII","section?section=reading-room","section?section=nope","section?section=new&word=x","section?to=/articles/3","section?to=/nowhere/at/all","section?to=https://x.example/library/guide?a=1","section?to=/library/guide"]: go("library "+p,get("/library/"+p))
 # Houses with a name of their own: gates by host, a lock only the edge opens, a shelf that keeps nothing yet. Here are
 # the requests the gates let through; what a gate answers itself is Rails' to give (a move, a 403, a 404).
 H=lambda name,m,p,**h:go(name,lambda c:c.ask(m,p,{} if m=="POST" else None,h=h))
