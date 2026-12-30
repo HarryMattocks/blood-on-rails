@@ -91,7 +91,7 @@ module Bor
       v = Object.const_get(name).signed_id_verifier
       return "other" unless v.instance_of?(ActiveSupport::MessageVerifier)
       secret = v.instance_variable_get(:@secret)
-      return "other" unless secret.is_a?(String)
+      return "other" unless secret.is_a?(String) && v.instance_variable_get(:@url_safe) && v.instance_variable_get(:@digest).to_s.upcase == "SHA256"
       sign = ->(env) { b = Base64.urlsafe_encode64(env, padding: false); "#{b}--#{OpenSSL::HMAC.hexdigest("SHA256", secret, b)}" }
       same = v.generate(12_345, purpose: "probe/x") == sign.('{"_rails":{"data":12345,"pur":"probe/x"}}') &&
              v.generate(-7, purpose: "probe", expires_at: Time.utc(2030, 1, 2, 3, 4, 5, 678_999)) == sign.('{"_rails":{"data":-7,"exp":"2030-01-02T03:04:05.678Z","pur":"probe"}}')

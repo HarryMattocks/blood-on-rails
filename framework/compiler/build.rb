@@ -22,6 +22,7 @@ require_relative "selves"
 require_relative "json"
 require_relative "jsonwrites"
 require_relative "signed"
+require_relative "secure"
 require_relative "records"
 require_relative "kept"
 require_relative "merge"
@@ -137,6 +138,7 @@ module Bor
       FileUtils.mv("#{dir}/db_pg.c", "#{dir}/db.c") if @app.adapter == :pg
       FileUtils.rm_f("#{dir}/db_pg.c")
       File.write("#{dir}/package.blood", format(File.read("#{ROOT}/runtime/package.blood.in"), db: @app.adapter == :pg ? "pq" : "sqlite3", url: "https://github.com/HarryMattocks/blood-engine", rev: ENV.fetch("BOR_REV") { File.read("#{ROOT}/../ENGINE").strip }))
+      Secure.sources(dir) if defined?(Secure)
       @app.asks_at = File.expand_path("#{dir}/facts.json")
       File.write("#{dir}/app.blood", source)
       # What the program asks the app when it starts: questions only, never an answer.

@@ -160,6 +160,8 @@ module Bor
       e.message
     end
     # What a model keeps beside its columns for a validation: `terms` of acceptance, `password_confirmation`.
+    # What a record remembers beside its columns, given a value (a text or nothing).
+    def virtual_set(me, name, code) = emit("#{row(me)}.x_#{name} = #{code}")
     def virtuals(c)
       (@virtuals ||= {})[c] ||= @app.model(c).validators.flat_map do |v|
         case v.class.name.demodulize
@@ -2001,7 +2003,7 @@ module Bor
       if virtuals(c).include?(name)
         v = settle(to_text(v))
         nope("#{name} given #{show(v.type)}", node) unless bare(v.type) == :str || v.type == :nil
-        emit "#{row(me)}.x_#{name} = #{coerce(v, [:opt, :str], node).code}"
+        virtual_set(me, name, coerce(v, [:opt, :str], node).code)
         return v
       end
       # attr_accessor, attr_writer: what the record remembers beside its columns.
@@ -2203,7 +2205,9 @@ module Bor
             emit "}"
           elsif virtuals(c).include?(name)
             emit "if #{json} { fail cx.rt.elsewhere(#{q("#{name} given a number or true/false sent as JSON")}) }"
-            emit "if #{plain} { #{row(me)}.x_#{name} = if kind#{p} == rt.TEXT { .Some(cx.rt.params[#{p}.to_u64()].val) } else { .None } }"
+            emit "if #{plain} {"
+            virtual_set(me, name, "(if kind#{p} == rt.TEXT { Option.Some(cx.rt.params[#{p}.to_u64()].val) } else { .None })")
+            emit "}"
           else
             emit "if #{plain} || #{json} { fail cx.rt.elsewhere(#{q("the attribute '#{name}' of #{c}, given by the request")}) }"
           end

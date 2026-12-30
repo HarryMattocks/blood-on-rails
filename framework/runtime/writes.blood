@@ -462,3 +462,115 @@ pub fn w_signed_read(mut r: Rt, key: S, given: Option<S>, purpose: S, mode: i64)
     if !r.json_number(d, 1) { fail r.elsewhere(odd) }
     .Some(r.json_int(d)?)
 }
+
+/// The first 72 bytes of a password, which is all bcrypt takes. One with a zero byte in it Ruby refuses.
+fn w_bcrypt_key(mut r: Rt, secret: S) -> S fails { Raise } {
+    let k = S.at(secret.from(), if secret.len() > 72 { 72 } else { secret.len() })
+    for c in r.view(k) { if c == 0 { fail r.elsewhere("a password with a zero byte") } }
+    k
+}
+/// Whether a digest is a hash as BCrypt::Password.new takes it: anything else raises there, and is Rails'.
+fn w_bcrypt_shape(mut r: Rt, digest: S) fails { Raise } {
+    let d = r.view(digest)
+    let ok = d.len() == 60 && d[0] == '$' && d[3] == '$' && d[6] == '$' && d[4] >= '0' && d[4] <= '9' && d[5] >= '0' && d[5] <= '9'
+    if ok { for i in [1u64, 2] { if !((d[i] >= '0' && d[i] <= '9') || (d[i] >= 'a' && d[i] <= 'z')) { ok = false } }
+        for i in 7..60 { let c = d[i]
+            if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' || c == '/') { ok = false } } }
+    if !ok { fail r.elsewhere("a password digest that is no bcrypt hash") }
+}
+/// BCrypt::Password.create(secret, cost: cost): a salt from the system's randomness and the hash.
+pub fn w_bcrypt_new(mut r: Rt, secret: S, cost: i64) -> S needs { crypt.Ssl } fails { Raise } {
+    let odd = "a password hash only Ruby can make here"
+    let k = w_bcrypt_key(mut r, secret)?
+    if cost < 1 || cost > 31 { fail r.elsewhere(odd) }
+    let rnd = crypt.random(16) ?? fail r.elsewhere(odd)
+    let salt = crypt.bcrypt_salt((if cost < 4 { 4 } else { cost }).to_i32(), rnd) ?? fail r.elsewhere(odd)
+    let hash = crypt.bcrypt(r.view(k), salt) ?? fail r.elsewhere(odd)
+    r.str(hash)
+}
+/// BCrypt::Password.new(digest).is_password?(secret): the password hashed with the digest's own salt and cost, and
+/// the two compared in a time that does not depend on where they differ.
+pub fn w_bcrypt_is(mut r: Rt, digest: S, secret: S) -> bool needs { crypt.Ssl } fails { Raise } {
+    w_bcrypt_shape(mut r, digest)?
+    let k = w_bcrypt_key(mut r, secret)?
+    let hash = crypt.bcrypt(r.view(k), r.view(S.at(digest.from(), 29))) ?? fail r.elsewhere("a password digest only Ruby's bcrypt can check")
+    crypt.equal(hash, r.view(digest))
+}
+/// What a password reset token carries: the record's id and the last ten letters of its digest's salt.
+pub fn w_reset_data(mut r: Rt, id: i64, digest: Option<S>) -> S fails { Raise } {
+    let d = digest ?? S { v: 0 }
+    if r.strip(d).len() == 0 { return r.str("[$id,null]") }
+    w_bcrypt_shape(mut r, d)?
+    let tail = r.owned(S.at(d.from() + 19, 10))
+    r.str("[$id,\"$tail\"]")
+}
+/// Whether a token carries what this record would now be given: [id, the end of its salt], as Ruby compares lists.
+pub fn w_reset_same(mut r: Rt, data: S, id: i64, digest: Option<S>) -> bool fails { Raise } {
+    if !r.json_starts(data, '[') || r.json_len(data)? != 2 { return false }
+    let a = r.json_at(data, 0)? ?? return false
+    if !r.json_number(a, 1) || r.json_int(a)? != id { return false }
+    let d = digest ?? S { v: 0 }
+    let b = r.json_at(data, 1)?
+    if r.strip(d).len() == 0 { return b is .None }
+    w_bcrypt_shape(mut r, d)?
+    let x = b ?? return false
+    if !r.json_starts(x, '"') { return false }
+    let got = r.json_str(x)?
+    r.same(got, S.at(d.from() + 19, 10))
+}
+/// A message as ActiveSupport::MessageVerifier writes it with a JSON serializer: the data, until when it counts and
+/// what it is for, in base64 (the URL's letters or the usual ones), and after "--" its HMAC (SHA-1 or SHA-256).
+pub fn w_token(mut r: Rt, key: S, sha1: bool, url: bool, data: S, purpose: S, until: Option<i64>) -> S needs { crypt.Ssl } fails { Raise } {
+    let .Ok(k) = (try std.enc.hex_decode_vec(r.owned(key))) else { fail r.elsewhere("a key for tokens that cannot be read") }
+    for c in r.view(purpose) { if (c < 0x20 && c != 10) || c > 0x7E || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' { fail r.elsewhere("a token for a purpose with unusual letters") } }
+    let o = std.bytes.Bytes.new()
+    o.push_str("{\"_rails\":{\"data\":")
+    o.push_str(r.owned(data))
+    if until is .Some(t) { o.push_str(",\"exp\":\"")
+        stamp(mut o, t, 'T', 3)
+        o.push_str("Z\"") }
+    o.push_str(",\"pur\":\"")
+    for c in r.view(purpose) { if c == 10 { o.push_str("\\n") } else { o.push_byte(c) } }
+    o.push_str("\"}}")
+    let body = std.enc.base64_str(o.into_str_lossy(), if url { .UrlNoPad } else { .Standard })
+    // Ruby's strict base64 fills the last group with "=".
+    if !url { while body.len() % 4 != 0 { body = "$body=" } }
+    let sum = if sha1 { crypt.hmac_sha1(k, body) } else { crypt.hmac_sha256(k, body) }
+    r.str("$body--${std.enc.hex_str(sum)}")
+}
+fn w_untold(mut r: Rt, rails: bool) -> Option<S> fails { Raise } {
+    if rails { fail r.elsewhere("a token that only Rails can judge") }
+    .None
+}
+/// What such a message carries, as JSON, or nothing when it is not signed with this key, is for another purpose or is
+/// past its time. `mode` as in w_signed_read.
+pub fn w_token_read(mut r: Rt, key: S, sha1: bool, url: bool, given: Option<S>, purpose: S, mode: i64) -> Option<S> needs { crypt.Ssl } fails { Raise } {
+    let odd = "a token written in another way"
+    let .Some(s) = given else { return w_untold(mut r, mode >= 3)? }
+    let .Ok(k) = (try std.enc.hex_decode_vec(r.owned(key))) else { fail r.elsewhere("a key for tokens that cannot be read") }
+    let n = s.len()
+    let h: u64 = if sha1 { 40 } else { 64 }
+    if n < h + 3 || r.text.byte(s.from() + n - h - 2) != '-' || r.text.byte(s.from() + n - h - 1) != '-' { return w_untold(mut r, mode >= 1)? }
+    let body = r.owned(S.at(s.from(), n - h - 2))
+    let sum = r.owned(S.at(s.from() + n - h, h))
+    let mine = if sha1 { crypt.hmac_sha1(k, body) } else { crypt.hmac_sha256(k, body) }
+    if !crypt.equal(std.enc.hex_str(mine), sum) { return w_untold(mut r, mode >= 1)? }
+    let raw = unb64(body) ?? fail r.elsewhere(odd)
+    let .Ok(text) = (try std.text.from_utf8(raw)) else { fail r.elsewhere(odd) }
+    if (try std.json.Value.parse(text)) is .Err(_) { fail r.elsewhere(odd) }
+    let j = r.str(text)
+    if !r.json_starts(j, '{') { fail r.elsewhere(odd) }
+    let inner = r.json_get(j, r.str("_rails"))? ?? fail r.elsewhere(odd)
+    if !r.json_starts(inner, '{') || r.json_has(inner, r.str("message"))? { fail r.elsewhere(odd) }
+    let pur = r.json_get(inner, r.str("pur"))? ?? return w_untold(mut r, mode >= 2)?
+    if !r.json_starts(pur, '"') { fail r.elsewhere(odd) }
+    let p = r.json_str(pur)?
+    if !r.same(p, purpose) { return w_untold(mut r, mode >= 2)? }
+    if r.json_get(inner, r.str("exp"))? is .Some(e) {
+        if !r.json_starts(e, '"') { fail r.elsewhere(odd) }
+        let at = r.json_str(e)?
+        let t = read_time(r.view(at)) ?? fail r.elsewhere(odd)
+        if t <= r.now { return w_untold(mut r, mode >= 2)? }
+    }
+    .Some(r.json_get(inner, r.str("data"))? ?? fail r.elsewhere(odd))
+}

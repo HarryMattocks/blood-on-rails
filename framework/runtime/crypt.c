@@ -139,3 +139,34 @@ int32_t bor_c_rounded(double d, int32_t places, char *to, size_t room) {
   if (places > 0) { to[len++] = '.'; memcpy(to + len, num + whole, places); len += places; }
   return len;
 }
+/* bcrypt: Openwall's crypt_blowfish, the C the app's own bcrypt gem is made of, copied beside this file where the app is
+   built (BOR_HAS_BCRYPT is set there). Nothing of it is ours: the hash is the one Ruby makes. 0 is success. */
+#include <string.h>
+#ifdef BOR_HAS_BCRYPT
+#include "crypt_blowfish.h"
+int32_t bor_c_bcrypt(const unsigned char *key, size_t kn, const unsigned char *setting, size_t sn, unsigned char *to, size_t room) {
+  char k[73], s[64], out[64];
+  if (kn > 72 || sn > 63 || room != 60 || memchr(key, 0, kn) || memchr(setting, 0, sn)) return 1;
+  memcpy(k, key, kn); k[kn] = 0; memcpy(s, setting, sn); s[sn] = 0;
+  char *r = _crypt_blowfish_rn(k, s, out, sizeof out);
+  OPENSSL_cleanse(k, sizeof k);
+  if (!r || strlen(r) != 60) return 1;
+  memcpy(to, r, 60); return 0;
+}
+int32_t bor_c_bcrypt_salt(int32_t cost, const unsigned char *rnd, size_t rn, unsigned char *to, size_t room) {
+  char out[64];
+  if (rn != 16 || room != 29) return 1;
+  char *r = _crypt_gensalt_blowfish_rn("$2a$", (unsigned long)cost, (const char *)rnd, 16, out, sizeof out);
+  if (!r || strlen(r) != 29) return 1;
+  memcpy(to, r, 29); return 0;
+}
+#else
+int32_t bor_c_bcrypt(const unsigned char *key, size_t kn, const unsigned char *setting, size_t sn, unsigned char *to, size_t room) { return 1; }
+int32_t bor_c_bcrypt_salt(int32_t cost, const unsigned char *rnd, size_t rn, unsigned char *to, size_t room) { return 1; }
+#endif
+/* Time.at(t.to_f) of Ruby, in nanoseconds: what a moment becomes when it has been through a float, as a job's
+   scheduled time has (ActiveJob hands the adapter scheduled_at.to_f). */
+int64_t bor_c_float_time(int64_t ns) {
+  double f = (double)ns / 1e9, s = floor(f);
+  return (int64_t)s * 1000000000LL + (int64_t)floor((f - s) * 1e9);
+}

@@ -242,6 +242,21 @@ class LedgerController < ApplicationController
         out << Tally.find_signed(sid)&.key.to_s << Tally.find_signed(sid, purpose: :share).nil?.to_s
         out << Tally.find_signed(t.signed_id(purpose: :share, expires_in: 5.minutes), purpose: :share)&.key.to_s
         out << Tally.find_signed(params[:sid]).nil?.to_s << Tally.find_signed!(sid).key << Entry.find_signed(sid).nil?.to_s
+      when "password" # a password set by code, with what Rails checks of it
+        u = User.find(params[:id])
+        u.password_challenge = params[:old] if params[:old]
+        out << u.update(password: params[:password], password_confirmation: params[:again]).to_s << u.errors.full_messages.join(",") << u.password.to_s.size.to_s
+      when "knows"
+        u = User.find(params[:id])
+        out << (u.authenticate(params[:password].to_s) ? "yes" : "no") << (u.authenticate_password(params[:password]) ? "yes" : "no")
+      when "people" # who may come in, read back
+        out << User.order(:id).map { |u| "#{u.id} #{u.email_address} #{u.sessions.count} #{u.password_digest.to_s.size}" }.join("|")
+      when "token" then out << User.find(params[:id]).password_reset_token
+      when "digest" then out << User.find(params[:id]).password_digest.to_s
+      when "adopt"
+        User.find(params[:id]).update_columns(password_digest: params[:digest].to_s)
+        out << "adopted"
+      when "by_token" then out << User.find_by_password_reset_token(params[:token])&.email_address.to_s << "."
       when "coloured" # the SQL's own question mark: which pins have a colour
         out << Pin.where("extra ? 'colour'").count.to_s << Pin.where("extra ?| array['flat', 'none']").where(name: params[:pin].to_s).count.to_s
       when "parsed"

@@ -171,6 +171,12 @@ finds it where Rails does: `SECRET_KEY_BASE`, or the encrypted credentials (`con
 for the rest (SHA-256, the usual salts). If the secret cannot be found, it says so in one line and leaves every
 request to the engine. `BOR_COMPILED=0` does the same on purpose.
 
+**Passwords.** Compiled routes hash and check passwords (`has_secure_password`) with the C that the app's own `bcrypt`
+gem is made of (Openwall's crypt_blowfish, in the gem's `ext/mri`), compiled into the front where `bor build` runs. A
+server needs nothing more for it, and nothing is installed: the gem must only be there with its C source when the
+app is built, which it is in any bundle that compiled it. The cost is the one the app has when it starts. An app that
+bundles no `bcrypt`, or a gem without that source (JRuby's), keeps these routes with the engine.
+
 **What the app is on this server.** A build fixes nothing that the server may set otherwise. When `bor server` starts, Rails
 answers every request; then a short-lived Ruby process starts the app once more with the server's environment, works out what
 the compiled routes need (settings, constants made from `ENV`, what the app's middleware hold) and hands it to them through a

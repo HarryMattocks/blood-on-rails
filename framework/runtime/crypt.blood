@@ -9,6 +9,10 @@ pub shareable extern service Ssl {
     fn pbkdf2(pass: [u8], salt: [u8], rounds: i32, mut to: [u8]) -> i32 = "bor_c_pbkdf2";
     fn seal(key: [u8], iv: [u8], p: [u8], mut to: [u8]) -> i32 = "bor_c_seal";
     fn open(key: [u8], iv: [u8], p: [u8], mut to: [u8]) -> i32 = "bor_c_open";
+    // bcrypt, by the C of the app's own bcrypt gem (crypt.c).
+    fn bcrypt(key: [u8], setting: [u8], mut to: [u8]) -> i32 = "bor_c_bcrypt";
+    fn bcrypt_salt(cost: i32, rnd: [u8], mut to: [u8]) -> i32 = "bor_c_bcrypt_salt";
+    fn float_time(ns: i64) -> i64 = "bor_c_float_time";
     // Not cryptography, but C's as well: a number with so many decimals, as printf rounds it.
     fn fixed(f: f64, decimals: i32, mut to: [u8]) -> i32 = "bor_c_fixed";
     // Float#round(digits) as Ruby rounds.
@@ -60,3 +64,18 @@ pub fn open(key: [u8], iv: [u8], p: [u8]) -> Option<Vec<u8>> needs { Ssl } {
     if Ssl.open(key, iv, p, mut o) != 0 { return .None }
     .Some(o)
 }
+/// bcrypt of a password of at most 72 bytes with a salt as bcrypt writes it ("$2a$12$" and 22 letters, or a whole hash):
+/// the 60 letters of the hash. None when the C refuses, or when the app has no bcrypt gem.
+pub fn bcrypt(key: [u8], setting: [u8]) -> Option<Vec<u8>> needs { Ssl } {
+    let o = room(60)
+    if Ssl.bcrypt(key, setting, mut o) != 0 { return .None }
+    .Some(o)
+}
+/// A new salt for this cost from 16 random bytes.
+pub fn bcrypt_salt(cost: i32, rnd: [u8]) -> Option<Vec<u8>> needs { Ssl } {
+    let o = room(29)
+    if Ssl.bcrypt_salt(cost, rnd, mut o) != 0 { return .None }
+    .Some(o)
+}
+/// A moment in nanoseconds after it has been a float of seconds, as Ruby's Time.at(t.to_f) gives it.
+pub fn float_time(ns: i64) -> i64 needs { Ssl } { Ssl.float_time(ns) }

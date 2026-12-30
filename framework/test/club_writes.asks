@@ -73,6 +73,40 @@ did("reported, found","reported",id="2"); did("reported, none","reported",id="99
 did("summed","summed",id="2",kind="expense"); did("summed, another kind","summed",id="4",kind="x")
 did("merged","merged",json='{"name": "first", "a": {"b": 1}, "count": 1}',title="T<&>\u00e9"); did("merged, nothing given","merged",json='{}'); did("merged, a list","merged",json='[1]'); did("merged, a key twice","merged",json='{"a":1,"a":2}',title="x")
 did("signed","signed",id="1"); did("signed, another","signed",id="2")
+# Passwords: set, checked, signed in with, and reset. Each side makes its own salts, so digests and tokens differ and
+# are never shown: what is compared is whether they are accepted. Then each side takes what the other made.
+_fresh={}
+def me(c): return _fresh.setdefault(c.p,C(c.p))
+def other(c): return B if c.p==A.p else A
+def told(c,what,**f): return c.ask("POST","/ledger/do/"+what,f)[2]
+def people(name): go("ledger people after "+name,lambda c:c.ask("POST","/ledger/do/people",{}))
+def enter(name,**f):
+    go("sign-in page before "+name,lambda c:me(c).ask("GET","/session/new")); go("sign in "+name,lambda c:me(c).ask("POST","/session",dict(f,authenticity_token=me(c).token("/session")))); people(name)
+did("password set","password",id="1",password="first secret",again="first secret"); did("password not confirmed","password",id="1",password="other",again="another")
+did("password too long","password",id="2",password="x"*73,again="x"*73); did("password of 72 bytes","password",id="2",password="y"*72,again="y"*72); did("password left as it is","password",id="1",password="",again="")
+did("password with the old one","password",id="1",password="second secret",again="second secret",old="first secret"); did("password with a wrong old one","password",id="1",password="third",again="third",old="nope")
+did("knows","knows",id="1",password="second secret"); did("knows not","knows",id="1",password="first secret"); did("knows the first 72 bytes","knows",id="2",password="y"*80); did("knows nothing","knows",id="1")
+enter("wrongly",email_address="ada@example.com",password="first secret"); enter("as nobody",email_address="nobody@example.com",password="second secret"); enter("with no password",email_address="ada@example.com",password="")
+enter("rightly",email_address="  ADA@example.com ",password="second secret"); go("signed in, the front page",lambda c:me(c).ask("GET","/")); go("signed in, the ledger",lambda c:me(c).ask("GET","/ledger"))
+# A reset: the token each side makes for itself, read back, used once, and worthless after the password changed.
+def reset(name,use):
+    def f(c):
+        t=told(c,"token",id="2"); return use(c,t)
+    go("reset "+name,f); people("reset "+name)
+import urllib.parse as _UP
+def change(c,t,pw,again=None):
+    me(c).ask("GET","/passwords/"+_UP.quote(t,safe="")+"/edit"); m=re.search(r'action="(/passwords/[^"]*)".*?name="authenticity_token" value="([^"]+)"',me(c).last,re.S); return me(c).ask("POST",html.unescape(m[1]) if m else "/passwords/x",{"_method":"put","authenticity_token":html.unescape(m[2]) if m else "none","password":pw,"password_confirmation":again if again is not None else pw})
+reset("token read back",lambda c,t:c.ask("POST","/ledger/do/by_token",{"token":t})); reset("token changed",lambda c,t:c.ask("POST","/ledger/do/by_token",{"token":t[:-1]+("0" if t[-1]!="0" else "1")}))
+reset("page",lambda c,t:(lambda r:(r[0],r[1],r[2].replace(t,"TOKEN").replace(_UP.quote(t,safe=""),"TOKEN")))(me(c).ask("GET","/passwords/"+_UP.quote(t,safe="")+"/edit")))
+reset("not confirmed",lambda c,t:(lambda r:(r[0],[(k,v.replace(_UP.quote(t,safe=""),"TOKEN").replace(t,"TOKEN")) for k,v in r[1]],r[2].replace(t,"TOKEN").replace(_UP.quote(t,safe=""),"TOKEN")))(change(c,t,"one","two")))
+reset("done",lambda c,t:change(c,t,"reset secret")); did("knows after the reset","knows",id="2",password="reset secret")
+reset("used twice",lambda c,t:(change(c,t,"again secret"),c.ask("POST","/ledger/do/by_token",{"token":t}))[1])
+# Each side with what the other side made: a token, and a digest.
+def swap_token(c):
+    told(c,"adopt",id="1",digest=told(other(c),"digest",id="1")); t=told(other(c),"token",id="1"); return c.ask("POST","/ledger/do/by_token",{"token":t})
+def swap_digest(c):
+    told(other(c),"password",id="1",password="made over there",again="made over there"); d=told(other(c),"digest",id="1"); told(c,"adopt",id="1",digest=d); return c.ask("POST","/ledger/do/knows",{"id":"1","password":"made over there"})
+go("the other side's token",swap_token); go("the other side's digest",swap_digest); go("the other side's digest, a wrong password",lambda c:c.ask("POST","/ledger/do/knows",{"id":"1","password":"made over here"}))
 # Lists, which only PostgreSQL keeps as lists.
 if "pg" in sys.argv[3]:
     def pin(name,f):
