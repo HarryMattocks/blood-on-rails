@@ -15,3 +15,10 @@
 <script type="application/json"><%= raw json_escape('{"note":"<b> & </b>"}') %></script>
 <p><%= content_for?(:side) ? "side" : "no side" %>, <%= content_for?(:title) ? "titled" : "untitled" %></p>
 <%= tag.p(class: "last") do %>written <%= tag.b("inside") %><% end %>
+<%= tag.div("x", class: [ "a", ("b" if Shelf::ALL.size > 3), nil, "c d" ], data: { list: [ 1, "two" ], n: 3 }, aria: { label: "L & M" }) %>
+<%= tag.span("y", class: { on: true, off: false, big: Shelf::ALL.size > 1 }) %>
+<%= tag.span("z", class: Shelf::ALL.map(&:slug), title: [ "one", "two" ]) %>
+<%= tag.span("none", class: [ nil ]) %>
+<%= preload_link_tag "application.css" %>
+<%= mail_to "#{Shelf.hours}+desk@club.test" %>
+<%= tag.p(Shelf.shelves.to_json) %> <%= tag.p("a b".tr(" ", "_") + Shelf.hours.tr("-", "/")) %>

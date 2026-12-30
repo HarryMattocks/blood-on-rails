@@ -88,7 +88,14 @@ module Bor
       return V.new("(0.0 - #{me.code})", :float) if n.name == :-@ && args.empty?
       super
     end
+    # A length of time in days, months or years, as Rails counts them (a month is a twelfth of a year of 365.2425 days).
+    IN = { in_seconds: 1, in_minutes: 60, in_hours: 3600, in_days: 86_400, in_weeks: 604_800, in_months: 2_629_746, in_years: 31_556_952 }
     def span_call(me, n, args, used)
+      if IN.key?(n.name) && args.empty? && n.name != :in_seconds
+        t = tmp
+        emit "let #{t}: i64 = #{me.code}"
+        return V.new("(#{t}.to_f64() / #{IN[n.name] * 1_000_000}.0)", :float)
+      end
       return V.new("(#{me.code} / 1000000)", :int) if %i[to_i in_seconds seconds].include?(n.name) && args.empty?
       super
     end
@@ -172,6 +179,12 @@ module Bor
         if args.empty?
           ks = ruby_kind(me.type)
           return V.new(nil, [:class, ks[0]]) if ks && ks.size == 1 && !any?(me.type)
+        end
+      when :to_json
+        # As JSON: what `render json:` would write, as a text.
+        if args.empty? && !(me.type.is_a?(Array) && %i[obj rel class].include?(me.type[0]))
+          s = capture { json(me.type == :options ? me : real(me)) }
+          return V.new(s.code, :str)
         end
       when :frozen? then return from_ruby(true) if %i[int float sym bool nil time date].include?(me.type)
       when :freeze, :dup, :clone, :+@ then return me if args.empty? && (%i[int float sym bool nil time date str safe range regex proc].include?(me.type) || me.type == :options && name == :freeze)

@@ -246,6 +246,10 @@ module Bor
           return V.new(tests.empty? ? "false" : "(#{tests.join(" || ")})", :bool)
         end
       when :lstrip, :rstrip then return hold("cx.rt.#{name}(#{settle(me).code})", :str) if args.empty?
+      when :tr
+        a, b = text.(0), text.(1)
+        nope("tr with sets that are worked out, or with ranges", n) unless [a, b].all? { _1.lit.is_a?(String) && !_1.lit.empty? && !_1.lit.match?(/\\|\A\^.|.-./m) }
+        return hold("cx.rt.tr(#{settle(me).code}, #{a.code}, #{b.code})", :str)
       when :reverse then return hold("cx.rt.reversed(#{settle(me).code})", :str) if args.empty?
       when :squish then return hold("cx.rt.squish(#{settle(me).code})?", :str) if args.empty?
       when :underscore
@@ -472,7 +476,7 @@ module Bor
       if k.equal?(Rails) && args.empty?
         case n.name
         when :env then return V.new(fact_text(["rails", "env"], "Rails.env").code, :rails_env)
-        when :root then nope("Rails.root", n)
+        when :root then return V.new(nil, :rails_root, [])
         when :logger then return V.new(nil, :logger)
         when :configuration then return V.new(nil, :rails_conf, [])
         end
@@ -517,6 +521,20 @@ module Bor
       args.each { |a| settle(expr(a)) }
       NIL
     end
+    # A file of the app, by its place under Rails.root: whether it is there, and what is in it, are asked at the start.
+    def rails_root_call(me, n, args, _used)
+      case n.name
+      when :join, :+, :/
+        parts = args.map { v = expr(_1); v.lit.is_a?(String) ? v.lit : nope("a file whose name is worked out", n) }
+        nope("a file outside the app", n) if parts.any? { _1.start_with?("/") || _1.split("/").include?("..") }
+        V.new(nil, :rails_root, [*me.lit, *parts])
+      when :exist?, :file? then me.lit.any? ? fact(["file", "there", me.lit.join("/")], "whether #{me.lit.join("/")} is there", n) : from_ruby(true)
+      when :read
+        nope("the file #{me.lit.join("/")}, which is large", n) if (File.size(Rails.root.join(*me.lit)) rescue 0) > 65_536
+        fact(["file", "text", me.lit.join("/")], "what is in #{me.lit.join("/")}", n)
+      when :to_s then nope("Rails.root as a text: it is another place where the app is served", n)
+      end
+    end
     def rails_app_call(me, n, args, used) = %i[config configuration].include?(n.name) && args.empty? ? V.new(nil, :rails_conf, []) : super
     # A setting of the app, asked for at the start: `config.x.anything`, and the plain settings of Rails.
     SETTINGS = %i[x force_ssl assume_ssl time_zone relative_url_root eager_load consider_all_requests_local]
@@ -551,6 +569,10 @@ module Bor
         when Module then x.name
         else [x.class.name, x.instance_variables.sort.map { |i| [i.to_s, dump(x.instance_variable_get(i), depth + 1)] }]
         end
+      end
+      def self.file(_app, what, path)
+        f = Rails.root.join(path)
+        what == "there" ? f.exist? : (f.file? ? f.read : nil)
       end
       def self.setting(_app, path) = path.split(".").reduce(Rails.configuration) { |o, m| o.public_send(m) }
     end

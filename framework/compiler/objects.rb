@@ -36,6 +36,14 @@ module Bor
 
     def fresh(c) = hold("o_new_#{flat(c)}(mut cx)", [:inst, c])
     def get_field(me, name)
+      # Of an object that was there when the app started and may not change: what it holds is known.
+      if me.lit && !me.lit.is_a?(Module) && me.lit.class.name == me.type[1] && @known.key?(me.lit)
+        x = me.lit
+        val = members(x.class).any? ? (x.to_h[name.to_s.delete("@").to_sym]) : x.instance_variable_get(name)
+        v = from_ruby(val)
+        return v if v && (static?(v) || !v.lit.nil? || v.type == :nil || v.parts)
+        nope("#{name} of #{me.type[1]}, which is a #{val.class}") if v.nil?
+      end
       t = @types[[:ivar, me.type[1], name]] or return NIL
       V.new(field(me, name), opt(t))
     end
@@ -470,8 +478,10 @@ module Bor
       opool(c)
       vals = members(x.class).any? ? x.to_h.transform_keys { :"@#{_1}" } : x.instance_variables.to_h { [_1, x.instance_variable_get(_1)] }
       vals.each do |name, val|
-        f = from_ruby(val) or nope("the constant object of #{c}, whose #{name} is a #{val.class}")
-        learn([:ivar, c, name], bare(f.type)) unless f.type == :nil
+        # What cannot be held (a logger, a class with state of its own) is left out: asking for it is refused then.
+        f = (from_ruby(val) rescue nil) or next
+        next if static?(f) && !(f.parts && f.parts[0] == :list && f.parts[1].none? { static?(_1) })
+        learn([:ivar, c, name], bare(real_type(f))) unless f.type == :nil
         row[name] = f
       end
       v

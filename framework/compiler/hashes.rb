@@ -172,6 +172,7 @@ module Bor
       fan(v, effect: true) { |x| write(x); NIL }
     end
     def json(v)
+      v = real(v) if v.parts && v.parts[0] == :list && (v.type[1] == :mixed || v.parts[1].any? { _1.type == :options })
       return super unless !v.parts && (any?(v.type) || hash?(v.type) || tup?(v.type))
       return fan(v, effect: true) { |x| x.type == :nil ? page("null") : json(x); NIL } if any?(v.type)
       if tup?(v.type)
@@ -948,6 +949,28 @@ module Bor
           end
           nope("`#{name}` without a block", n) unless name == :find_index && args.size == 1 || name == :each_with_object
         end
+      end
+      # A list of things only the compiler can hold (patterns, lambdas) is asked thing by thing, while compiling.
+      if blk && me.parts && me.parts[0] == :list && me.parts[1].any? { static?(_1) && !_1.parts } && me.parts[1].size <= 64 && %i[any? all? none? find detect count select filter reject find_index].include?(name)
+        vs = me.parts[1]
+        case name
+        when :any?, :all?, :none?
+          r = tmp
+          emit "let #{r} = #{name != :any?}"
+          vs.each do |x|
+            code, c = lines { @fn.depth += 1; t = truth(settle(call_block(blk, [x]))); @fn.depth -= 1; t }
+            emit "if #{r} == #{name != :any?} {"
+            splice(code)
+            emit "if #{name == :all? ? "!(#{c})" : c} { #{r} = #{name == :any?} }"
+            emit "}"
+          end
+          return V.new(r, :bool)
+        when :count
+          r = tmp
+          emit "let #{r}: i64 = 0"
+          vs.each { |x| c = truth(settle(call_block(blk, [x]))); emit "if #{c} { #{r} += 1 }" }
+          return V.new(r, :int)
+        else nope("`#{name}` on a list of #{show(vs.find { static?(_1) }.type)}", n) end
       end
       case name
       when :each_slice, :each_cons

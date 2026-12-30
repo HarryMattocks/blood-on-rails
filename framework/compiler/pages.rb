@@ -17,6 +17,48 @@ module Bor
       emit "}"
     end
 
+    # A tag's option that is a list or a hash, as Rails writes it: `class:` takes what is there and true, any other a
+    # list joined by spaces; inside data: such a value is JSON.
+    def attrs(opts)
+      plain = opts.reject { |k, v| k.to_s == "class" && v.is_a?(V) && v.type == :options }
+      return super if plain.size == opts.size
+      # In the order they were given.
+      opts.each { |k, v| plain.key?(k) ? super({ k => v }) : attr("class", v) }
+    end
+    def attr(name, v, data: false)
+      return super unless v.is_a?(V) && (v.type == :options || (v.parts && v.parts[0] == :list) || arr?(v.type) || tup?(v.type) || (any?(v.type) && kinds_of(v.type).any? { arr?(_1) || tup?(_1) }))
+      if data
+        s = capture { json(real(v)) }
+        page " #{name}=\""
+        write(V.new(s.code, :str))
+        return page "\""
+      end
+      nope("#{name}: {...} on a tag") if v.type == :options && name != "class"
+      v = real(v) unless v.type == :options || (v.parts && v.parts[1].none? { static?(_1) && !_1.parts && _1.type != :options })
+      v = held(v) unless v.parts || v.type == :options
+      page " #{name}=\""
+      first = tmp
+      emit "let #{first} = true"
+      word = ->(x, always) do
+        x = real(x)
+        next walk(x) { |y| word.(y, always) } if arr?(x.type) && x.type[1] != :nil
+        next spread(x, 0).each { word.(_1, always) } if tup?(x.type)
+        next if arr?(x.type)
+        next fan(x, effect: true) { |y| word.(y, always); NIL } if any?(x.type)
+        next if x.type == :nil && !always
+        c = always || %i[int float].include?(x.type) ? nil : "!(#{blank(x)})"
+        emit "if #{c} {" if c
+        emit "if #{first} { #{first} = false } else { cx.rt.lit(\" \") }"
+        write(x.type == :safe ? V.new(x.code, :str) : x.type == :bool ? V.new(nil, :str, nil, [x]) : x) unless x.type == :nil
+        emit "}" if c
+      end
+      if v.type == :options
+        v.lit.each { |k, x| c = truth(settle(x)); next if c == "false" || k.to_s.empty?; emit "if #{c} {"; word.(from_ruby(k.to_s), true); emit "}" }
+      elsif v.parts then v.parts[1].each { |x| x.type == :options ? x.lit.each { |k, y| c = truth(settle(y)); next if c == "false"; emit "if #{c} {"; word.(from_ruby(k.to_s), true); emit "}" } : word.(x, name != "class") }
+      else word.(v, name != "class") end
+      page "\""
+    end
+
     # ---------- a partial's own locals ----------
 
     # `<%# locals: (title:, back: nil) -%>`: the partial takes these and no others, as a method takes its keywords.
@@ -76,6 +118,7 @@ module Bor
         when :json_escape then return json_escaped(args, n)
         when :action_cable_meta_tag then return cable_tag(n) if args.empty?
         when :mail_to then return mail_link(n, args)
+        when :preload_link_tag then return preload_tag(n, args)
         when :binding then return V.new(nil, :binding) if args.empty?
         end
       end
@@ -136,6 +179,31 @@ module Bor
       super
     end
 
+    # preload_link_tag: the link, and the same in the Link header of the answer. What Rails works out from the name of
+    # the file is worked out here, while compiling.
+    def preload_tag(n, args)
+      o = options_of(args).dup
+      src = expr(args[0]).lit or nope("preload_link_tag with a name that is worked out", n)
+      fixed = o.transform_values { |x| x.type == :nil ? nil : x.lit.nil? ? nope("preload_link_tag with an option that is worked out", n) : x.lit }
+      nope("preload_link_tag with skip_pipeline: or integrity:", n) if fixed.key?(:skip_pipeline) || fixed.key?(:integrity)
+      nope("preload_link_tag where the policy gives the link a nonce", n) if (Rails.application.config.content_security_policy_nonce_directives || %w[script-src style-src]).then { |d| @app.config.content_security_policy_nonce_generator && d.include?("#{fixed[:as] || "x"}-src") }
+      href = ActionController::Base.helpers.path_to_asset(src.to_s)
+      ext = File.extname(src.to_s).downcase.delete(".")
+      mime = fixed.delete(:type) || ActionView::Template::Types[ext]&.to_s
+      as = fixed.delete(:as) || ActionController::Base.helpers.send(:resolve_link_as, ext, mime)
+      cross = fixed.delete(:crossorigin)
+      cross = "anonymous" if cross == true || (cross.blank? && as == "font")
+      prio = fixed.delete(:fetchpriority)
+      nopush = fixed.delete(:nopush) || false
+      rel = mime.to_s == "module" ? "modulepreload" : "preload"
+      link = "<#{href}>; rel=#{rel}; as=#{as}"
+      link += "; type=#{mime}" if mime
+      link += "; crossorigin=#{cross}" if cross
+      link += "; fetchpriority=#{prio}" if prio
+      link += "; nopush" if nopush
+      emit "cx.rt.link(#{q(link)})"
+      from_ruby(ActionController::Base.helpers.tag.link(rel:, href:, as:, type: mime, crossorigin: cross, fetchpriority: prio, **fixed))
+    end
     # <meta name="action-cable-url">, when the app says where its cable is: known when the app has started.
     def cable_tag(n)
       url = (ActionCable.server.config.url || ActionCable.server.config.mount_path) if defined?(ActionCable)
@@ -149,14 +217,18 @@ module Bor
       o = options_of(args)
       plain = args.reject { _1.is_a?(Prism::KeywordHashNode) }
       nope("mail_to with subject:, body:, cc:, bcc: or reply_to:", n) if (o.keys & %i[subject body cc bcc reply_to]).any?
-      to = settle(expr(plain[0]))
-      nope("mail_to with an address that is worked out", n) unless to.lit.is_a?(String)
-      href = "mailto:#{ERB::Util.url_encode(to.lit).gsub("%40", "@")}"
+      to = held(need(settle(expr(plain[0])), :mail_to))
+      nope("mail_to #{show(to.type)}", n) unless %i[str safe].include?(to.type)
+      # The address in the link is percent-encoded, but for its @.
+      href = to.lit.is_a?(String) ? nil : hold("cx.rt.replace(url_part(mut cx, #{to.code}), #{text("%40")}, #{text("@")}, true)", :str)
+      name = plain[1] && !n.block ? settle(expr(plain[1])) : nil
       capture do
         page "<a"
         attrs(o)
-        page " href=\"#{ERB::Util.html_escape(href)}\">"
-        if n.block then block_content(n.block) elsif plain[1] then write_node(plain[1]) else page(ERB::Util.html_escape(to.lit).to_s) end
+        page " href=\"#{to.lit.is_a?(String) ? ERB::Util.html_escape("mailto:#{ERB::Util.url_encode(to.lit).gsub("%40", "@")}") : "mailto:"}"
+        write(href) if href
+        page "\">"
+        if n.block then block_content(n.block) elsif name then write(name) else write(to) end
         page "</a>"
       end
     end

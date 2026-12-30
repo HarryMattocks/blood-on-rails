@@ -306,3 +306,34 @@ pub fn Rt.json_escape(mut r: Rt, s: S) -> S {
     }
     S.at(at, r.text.len() - at)
 }
+/// `tr` with two plain sets: each character of `from` becomes the one at the same place in `to`, or `to`'s last.
+pub fn Rt.tr(mut r: Rt, s: S, from: S, to: S) -> S {
+    let at = r.text.len()
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let end = next_char(r.view(s), i)
+        // Which character of `from` this is, if any.
+        let k: u64 = 0
+        let j: u64 = 0
+        let hit = false
+        while j < from.len() && !hit {
+            let je = next_char(r.view(from), j)
+            if je - j == end - i && std.bytes.eq(r.text.view_range(from.from() + j, from.from() + je), r.text.view_range(s.from() + i, s.from() + end)) { hit = true } else { k += 1
+                j = je }
+        }
+        if hit {
+            let t: u64 = 0
+            let te = next_char(r.view(to), 0)
+            let c: u64 = 0
+            while c < k && te < to.len() { t = te
+                te = next_char(r.view(to), t)
+                c += 1 }
+            for x in t..te { let b = r.text.byte(to.from() + x)
+                r.text.push_byte(b) }
+        } else { for x in i..end { let b = r.text.byte(s.from() + x)
+                r.text.push_byte(b) } }
+        i = end
+    }
+    S.at(at, r.text.len() - at)
+}
