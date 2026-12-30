@@ -34,9 +34,11 @@ module Bor
     def self.digest(v) = Digest::SHA256.hexdigest(JSON.generate(v))[0, 24]
 
     # The place of a value the compiled code reads, or nil when it is of no kind the program can take.
-    def value(ask, name)
+    # With `kind` "O" it is a text or nothing, whichever it is where the app is served.
+    def value(ask, name, kind = nil)
       return @at[ask] if @at.key?(ask)
       k = self.class.kind(Ask.new(@app).answer(ask)) or return nil
+      if kind == "O" then %w[T N].include?(k) ? k = "O" : (return nil) end
       @list << Fact.new(ask, k, nil, name)
       @at[ask] = values.size - 1
     end
@@ -64,13 +66,14 @@ module Bor
           return off(id, "#{f["name"]} is not as it was when the app was built") unless digest(v) == f["must"]
           next
         end
-        return off(id, "#{f["name"]} was #{WORDS[f["kind"]]} when the app was built and is #{WORDS[kind(v)] || "something else"} now") unless kind(v) == f["kind"]
+        fits = kind(v) == f["kind"] || (f["kind"] == "O" && %w[T N].include?(kind(v)))
+        return off(id, "#{f["name"]} was #{WORDS[f["kind"]]} when the app was built and is #{WORDS[kind(v)] || "something else"} now") unless fits
         n += 1
         out << wire(v)
       end
       "bor-facts #{id} #{n}\n".b << out
     end
-    WORDS = { "T" => "a text", "N" => "nothing", "B" => "true or false", "I" => "a whole number", "F" => "a number", "L" => "a list of texts" }
+    WORDS = { "O" => "a text or nothing", "T" => "a text", "N" => "nothing", "B" => "true or false", "I" => "a whole number", "F" => "a number", "L" => "a list of texts" }
     def self.off(id, why) = "bor-facts #{id} off #{why.gsub(/\s+/, " ")}\n".b
     def self.wire(v)
       case v

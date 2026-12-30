@@ -17,10 +17,17 @@ module Bor
     LIMIT = 4000
 
     def self.compile(re) = new(re).program
+    # With groups: a program for the matcher in runtime/ruby.blood, which tells where the pattern and each of its groups
+    # were found. \u0001 and a digit in the source stand for a text that is given when the program runs.
+    def self.groups(re) = new(re, true).then { |x| [x.program, x.count, x.names] }
+    attr_reader :count, :names
 
-    def initialize(re)
+    def initialize(re, groups = false)
       @re, @s, @i = re, re.source, 0
-      no("the x option") if re.options & Regexp::EXTENDED != 0
+      @groups, @count, @names = groups, 0, {}
+      @named = groups && re.names.any?
+      @ext = re.options & Regexp::EXTENDED != 0
+      no("the x option") if @ext && !groups
       no("characters that are not ASCII") unless @s.ascii_only?
       @fold = re.options & Regexp::IGNORECASE != 0
       @dot = re.options & Regexp::MULTILINE != 0 ? ALL : ALL & ~(1 << 10)
@@ -31,7 +38,8 @@ module Bor
     def program
       tree = alt
       no("an unmatched )") if @i < @s.size
-      @out = []
+      @out = @groups ? [@count] : []
+      no("more than 100 groups") if @count > 100
       emit(tree)
       @out << 0
       no("it is too long") if @out.size > LIMIT
@@ -55,8 +63,21 @@ module Bor
     end
     def cat
       list = []
-      list << piece while @i < @s.size && peek != "|" && peek != ")"
+      loop do
+        blanks
+        break unless @i < @s.size && peek != "|" && peek != ")"
+        list << piece
+      end
       [:cat, list]
+    end
+    # With the x option, spaces and comments in the pattern mean nothing.
+    def blanks
+      return unless @ext
+      loop do
+        if peek&.match?(/\s/) then take
+        elsif peek == "#" then take while @i < @s.size && peek != "\n"
+        else break end
+      end
     end
     def piece
       a = atom
@@ -72,11 +93,13 @@ module Bor
                      [m[1].to_i, m[2] ? (m[3] == "" ? nil : m[3].to_i) : m[1].to_i]
                    else break
                    end
-        no("a repeat of something that takes no character") if a[0] == :assert || a[0] == :look
+        no("a repeat of something that takes no character") if a[0] == :assert || a[0] == :look || a[0] == :ahead
+        no("a repeat of a text that is given later") if a[0] == :slot
         no("a possessive repeat") if peek == "+"
-        take if peek == "?" # lazy or greedy finds the same texts
+        lazy = peek == "?" # lazy or greedy finds the same texts, but not the same groups
+        take if lazy
         no("a repeat of more than 64") if (max || min) > 64
-        a = [:rep, a, min, max]
+        a = [:rep, a, min, max, lazy]
       end
       a
     end
@@ -89,27 +112,37 @@ module Bor
       when "^" then [:assert, 4]
       when "$" then [:assert, 5]
       when "\\" then escape
+      when "\u0001" then @groups ? [:slot, take.to_i] : no("a text that is given later")
       else [:set, fold(1 << c.ord)]
       end
     end
     def group
       look = nil
+      capture = @groups && !@named
       if peek == "?"
         take
+        capture = false
         case
         when @s[@i, 1] == ":" then take
         when @s[@i, 2] == "<=" then @i += 2; look = 0
         when @s[@i, 2] == "<!" then @i += 2; look = 1
         when @s[@i, 1] == "=" then take; look = 2
         when @s[@i, 1] == "!" then take; look = 3
-        when (m = @s[@i..].match(/\A(<\w+>|'\w+')/)) then @i += m[0].size
+        when (m = @s[@i..].match(/\A(<\w+>|'\w+')/)) then @i += m[0].size; capture = @groups; name = m[0][1..-2]
         when @s[@i, 1] == "#" then @i = (@s.index(")", @i) || no("an unmatched (")) + 1; return [:cat, []]
         else no("a group that starts with (?#{@s[@i, 2]}")
         end
       end
+      if capture
+        at = @count += 1
+        @names[name] = at if name
+      end
       inner = alt
       no("an unmatched (") unless take == ")"
+      return [:group, at, inner] if capture
       return inner unless look
+      # A look ahead may be of any length when the matcher can go back.
+      return [:ahead, look == 3 ? 1 : 0, inner] if @groups && look >= 2 && !(inner[0] == :cat && inner[1].size == 1 && inner[1][0][0] == :set)
       # Before or after the place: one character only, so that nothing has to be searched for.
       one = inner[0] == :cat && inner[1].size == 1 ? inner[1][0] : inner
       no("a look-around of more than one character") unless one[0] == :set
@@ -204,6 +237,17 @@ module Bor
       when :set then @out.push(1, *mask(n[1]))
       when :assert then @out.push(4, n[1])
       when :look then @out.push(5, n[1], *mask(n[2]))
+      when :group
+        @out.push(6, 2 * n[1])
+        emit(n[2])
+        @out.push(6, 2 * n[1] + 1)
+      when :slot then @out.push(7, n[1], @fold ? 1 : 0)
+      when :ahead
+        @out.push(8, n[1])
+        after = jump
+        emit(n[2])
+        @out << 0
+        patch(after, here)
       when :alt
         ends = []
         n[1].each_with_index do |a, i|
@@ -220,10 +264,11 @@ module Bor
         end
         ends.each { patch(_1, here) }
       when :rep
-        _, a, min, max = n
+        _, a, min, max, lazy = n
+        either = lazy && @groups ? 9 : 2
         min.times { emit(a) }
         if max.nil?
-          @out << 2
+          @out << either
           x = jump
           y = jump
           start = here - 5
@@ -235,7 +280,7 @@ module Bor
         else
           outs = []
           (max - min).times do
-            @out << 2
+            @out << either
             x = jump
             outs << jump
             patch(x, here)

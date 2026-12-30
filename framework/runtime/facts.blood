@@ -11,6 +11,7 @@ pub struct Facts { on: bool, why: str, vals: Vec<Fact>, conf: Config }
 
 pub fn Facts.new(move conf: Config) -> Facts { Facts { on: false, why: "", vals: [], conf } }
 @inline pub fn Facts.text(f: Facts, i: u64) -> S { match f.vals[i] { .Text(s) => s, _ => S { v: 0 } } }
+@inline pub fn Facts.opt(f: Facts, i: u64) -> Option<S> { match f.vals[i] { .Text(s) => .Some(s), _ => .None } }
 @inline pub fn Facts.flag(f: Facts, i: u64) -> bool { match f.vals[i] { .Flag(b) => b, _ => false } }
 @inline pub fn Facts.int(f: Facts, i: u64) -> i64 { match f.vals[i] { .Int(n) => n, _ => 0 } }
 @inline pub fn Facts.float(f: Facts, i: u64) -> f64 { match f.vals[i] { .Float(n) => n, _ => 0.0 } }
@@ -53,7 +54,9 @@ pub fn Facts.load(mut f: Facts, mut r: Rt, b: [u8], id: str, kinds: str) -> bool
     r.text.truncate(r.keep)
     let at = nl + 1
     let vals: Vec<Fact> = []
-    for k in std.bytes.of_str(kinds) {
+    for k0 in std.bytes.of_str(kinds) {
+        // 'O' is a text or nothing: whichever was sent.
+        let k = if k0 == 'O' && at < b.len() && (b[at] == 'T' || b[at] == 'N') { b[at] } else { k0 }
         if at >= b.len() || b[at] != k { f.why = "the facts do not fit this build"
             return false }
         if k == 'T' { let .Some(s) = fact_text(mut r, b, mut at) else { f.why = "the facts are cut short"

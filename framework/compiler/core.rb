@@ -51,10 +51,12 @@ module Bor
   class Fn
     # `cls` is the controller, whose instance variables a page shares; `mod` is where names are looked up; `kind` says what self is.
     attr_accessor :key, :file, :cls, :me, :vars, :format, :lines, :json, :depth, :mod, :kind, :action, :block
+    # A method written out inside another has names of its own (`prefix`), gives its value to `ret`, and yields to `blk`.
+    attr_accessor :prefix, :ret, :blk, :frames
     attr_reader :hoisted
     def initialize(key, file:, cls: nil, me: nil, format: nil, mod: nil, kind: nil, action: nil)
       @key, @file, @cls, @me, @format, @mod, @kind, @action = key, file, cls, me, format, mod, kind, action
-      @lines, @vars, @hoisted, @depth = [], {}, {}, 0
+      @lines, @vars, @hoisted, @depth, @prefix, @frames = [], {}, {}, 0, "", 0
     end
   end
 
@@ -276,10 +278,11 @@ module Bor
     # ---------- variables ----------
 
     def var(name, type)
-      key = [:var, @fn.key, name]
+      full = :"#{@fn.prefix}#{name}"
+      key = [:var, @fn.key, full]
       learn(key, @fn.depth.positive? && !@fn.vars.key?(name) ? opt(type) : type)
-      @fn.vars[name] ||= V.new("v_#{name}", nil)
-      @fn.hoisted[name] = @types[key]
+      @fn.vars[name] ||= V.new("v_#{full}", nil)
+      @fn.hoisted[full] = @types[key]
       @fn.vars[name].type = @types[key]
       @fn.vars[name]
     end
@@ -443,6 +446,7 @@ module Bor
       V.new("0", :never)
     end
     def give(v)
+      return leave(@fn.ret, v) if @fn.ret
       learn([:ret, @fn.key], v.type)
       t = @types[[:ret, @fn.key]]
       emit(t.nil? || t == :nil || t == :never ? "return .None" : "return #{coerce(v, t).code}")
@@ -875,27 +879,18 @@ module Bor
       V.new(r, { any?: :bool, none?: :bool, all?: :bool, count: :int }[name] || (%i[find detect].include?(name) ? opt(t) : [:arr, t]))
     end
 
-    # Blocks are written out where they are called: no closure, no call.
+    # Blocks are written out where they are called: no closure, no call (blocks.rb).
     def each(pool, me, t, block)
-      name = block.is_a?(Prism::BlockArgumentNode) ? nil : block.parameters.is_a?(Prism::NumberedParametersNode) ? :_1 : block.parameters&.parameters&.requireds&.first&.name
-      always = block.is_a?(Prism::BlockArgumentNode)
+      blk = blk_of(block)
       i, x = tmp, tmp
-      inner, = lines { scope(name ? { name => V.new(x, t) } : {}) { @fn.depth += 1; v = block.is_a?(Prism::BlockArgumentNode) ? sent(block, V.new(x, t)) : body(block.body); yield v, x if block_given?; @fn.depth -= 1 } }
+      inner, = lines { @fn.depth += 1; v = call_block(blk, [V.new(x, t)]); yield v, x if block_given?; @fn.depth -= 1 }
       emit "let #{i}: u64 = 0"
       emit "while #{i} < #{slot(pool, me)}.len() {"
-      emit "let #{x} = #{slot(pool, me)}[#{i}]" if name || always
+      emit "let #{x} = #{slot(pool, me)}[#{i}]"
       emit "#{i} += 1"
       @fn.lines.concat(inner)
       emit "}"
     end
-    # map(&:title)
-    def sent(block, x)
-      s = block.expression
-      nope("&#{s&.slice} as a block", block) unless s.is_a?(Prism::SymbolNode)
-      call = Prism.parse("x.#{s.unescaped}").value.statements.body[0]
-      typed_call(x, call, [], true) || nope("`#{s.unescaped}` on #{show(x.type)}", block)
-    end
-    def on_next_node(n) = nope("next in a block", n)
     # Names a block brings are its own.
     def scope(names)
       old = names.keys.to_h { [_1, @fn.vars[_1]] }

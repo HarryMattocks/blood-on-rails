@@ -1,0 +1,244 @@
+/// What plain Ruby needs when the program runs: patterns with their groups, and a few more ways with text.
+namespace rt
+
+// ---------- patterns with groups ----------
+//
+// A program of regex.rb (`groups: true`), in hexadecimal. Its first byte is the number of groups. Then: 0 found,
+// 1 one of a set, 2 either way (the first first), 3 go to, 4 a place, 5 a look at one character to one side, 6 note
+// the place for a group, 7 a text the program is given, 8 a look ahead, 9 either way (the second first).
+// It is tried from each place in turn and goes back when a way ends, which is how Ruby finds what it finds. A pattern
+// that goes back too often is left to Rails.
+
+const RX_STEPS: u64 = 200_000
+
+/// 1 found, 0 not found, 2 too long. `pos` is left at the end of what was found.
+fn rx_try(p: [u8], pc0: u64, b: [u8], mut pos: u64, mut caps: Vec<i64>, text: [u8], slots: [S], mut steps: u64) -> u8 {
+    let stack: Vec<(u64, u64, u64, i64)> = []
+    let pc = pc0
+    while true {
+        steps += 1
+        if steps > RX_STEPS { return 2 }
+        let op = p[pc]
+        let ok = true
+        if op == 0 { return 1 }
+        else if op == 1 { if pos < b.len() && b[pos] < 128 && rx_in(p, pc + 1, b[pos]) { pos += 1
+                pc += 17 } else { ok = false } }
+        else if op == 2 { stack.push((rx_at(p, pc + 3), pos, 0, 0))
+            pc = rx_at(p, pc + 1) }
+        else if op == 9 { stack.push((rx_at(p, pc + 1), pos, 0, 0))
+            pc = rx_at(p, pc + 3) }
+        else if op == 3 { pc = rx_at(p, pc + 1) }
+        else if op == 4 { if rx_place(p[pc + 1], b, pos) { pc += 2 } else { ok = false } }
+        else if op == 5 {
+            let side = p[pc + 1]
+            let there = if side < 2 { pos > 0 && b[pos - 1] < 128 && rx_in(p, pc + 2, b[pos - 1]) } else { pos < b.len() && b[pos] < 128 && rx_in(p, pc + 2, b[pos]) }
+            if there == (side == 0 || side == 2) { pc += 18 } else { ok = false }
+        }
+        else if op == 6 {
+            let k = p[pc + 1].to_u64()
+            stack.push((0, 0, k + 1, caps[k]))
+            caps[k] = pos.to_i64()
+            pc += 2
+        }
+        else if op == 7 {
+            let w = slots[p[pc + 1].to_u64()]
+            let fold = p[pc + 2] == 1
+            let from = w.from()
+            let n = w.len()
+            if pos + n > b.len() { ok = false } else {
+                for i in 0..n {
+                    let x = text[from + i]
+                    let y = b[pos + i]
+                    let same = x == y || (fold && rx_lower(x) == rx_lower(y))
+                    if !same { ok = false }
+                }
+                if ok { pos += n
+                    pc += 3 }
+            }
+        }
+        else {
+            // A look ahead: its own search from here, which moves nothing.
+            let at = pos
+            let got = rx_try(p, pc + 4, b, mut at, mut caps, text, slots, mut steps)
+            if got == 2 { return 2 }
+            if (got == 1) == (p[pc + 1] == 0) { pc = rx_at(p, pc + 2) } else { ok = false }
+        }
+        if !ok {
+            let back = false
+            while stack.len() > 0 && !back {
+                let top = stack[stack.len() - 1]
+                stack.truncate(stack.len() - 1)
+                if top.2 > 0 { caps[top.2 - 1] = top.3 } else { pc = top.0
+                    pos = top.1
+                    back = true }
+            }
+            if !back { return 0 }
+        }
+    }
+    0
+}
+fn rx_lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+/// Where a pattern is first found in a text at or after `from`: the start and end of the whole and of each group, as
+/// places in the text (-1 for a group that took no part), and last the text itself. Empty when it is not found.
+pub fn Rt.rx_caps(mut r: Rt, prog: S, s: S, from: u64, slots: [S]) -> Vec<i64> fails { Raise } {
+    let plain = true
+    for c in r.view(s) { if c >= 128 { plain = false } }
+    for w in slots { for c in r.view(w) { if c >= 128 { plain = false } } }
+    if !plain { fail r.elsewhere("a pattern on a text that is not ASCII") }
+    let hex = r.view(prog)
+    let p: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < hex.len() { p.push(hex_of(hex[i]) * 16 + hex_of(hex[i + 1]))
+        i += 2 }
+    let groups = p[0].to_u64()
+    let caps: Vec<i64> = []
+    let b = r.view(s)
+    let steps: u64 = 0
+    let st = from
+    let found = false
+    let long = false
+    while st <= b.len() && !found && !long {
+        caps.truncate(0)
+        for _k in 0..(groups + 1) * 2 { caps.push(0 - 1) }
+        let pos = st
+        let got = rx_try(p, 1, b, mut pos, mut caps, r.text.view_of(), slots, mut steps)
+        if got == 1 { caps[0] = st.to_i64()
+            caps[1] = pos.to_i64()
+            found = true }
+        else if got == 2 { long = true }
+        else { st += 1 }
+    }
+    if long { fail r.elsewhere("a pattern that takes too long") }
+    if !found { return [] }
+    caps.push(s.v.to_i64())
+    caps
+}
+
+// ---------- text ----------
+
+/// `Integer("12")`: the whole text must be a number.
+pub fn Rt.cast_whole(r: Rt, s: S) -> Option<i64> {
+    let b = r.view(s)
+    let i: u64 = 0
+    let end = b.len()
+    while i < end && (b[i] == ' ' || (b[i] >= 9 && b[i] <= 13)) { i += 1 }
+    while end > i && (b[end - 1] == ' ' || (b[end - 1] >= 9 && b[end - 1] <= 13)) { end -= 1 }
+    if i == end { return .None }
+    let neg = b[i] == '-'
+    if b[i] == '-' || b[i] == '+' { i += 1 }
+    if i == end || b[i] == '_' || b[end - 1] == '_' { return .None }
+    let n: i64 = 0
+    let last: u8 = 0
+    while i < end {
+        let c = b[i]
+        if c == '_' { if last == '_' { return .None } }
+        else if c >= '0' && c <= '9' { if n > 900_000_000_000_000_000 { return .None }
+            n = n * 10 + (c - '0').to_i64() }
+        else { return .None }
+        last = c
+        i += 1
+    }
+    .Some(if neg { 0 - n } else { n })
+}
+/// A number as text of at least `width` characters, filled with zeros or spaces at the front.
+pub fn Rt.padded(mut r: Rt, n: i64, width: u64, zeros: bool) -> S {
+    let d = "$n"
+    let at = r.text.len()
+    let digits: [u8] = d
+    let fill = if digits.len() < width { width - digits.len() } else { 0 }
+    if zeros && n < 0 { r.text.push_byte('-')
+        for _i in 0..fill { r.text.push_byte('0') }
+        r.text.push_bytes(digits[1..digits.len()]) }
+    else { for _i in 0..fill { r.text.push_byte(if zeros { '0' } else { ' ' }) }
+        r.text.push_bytes(digits) }
+    S.at(at, r.text.len() - at)
+}
+/// Where the character after the one at `i` starts.
+fn next_char(b: [u8], i: u64) -> u64 {
+    let k = i + 1
+    while k < b.len() && b[k] >= 128 && b[k] < 192 { k += 1 }
+    k
+}
+/// The part of a text from character `from` on, `count` characters long; nothing when it starts past the end.
+pub fn Rt.chars_at(r: Rt, s: S, from0: i64, count: i64) -> Option<S> {
+    let b = r.view(s)
+    let total = r.chars(s)
+    let from = if from0 < 0 { total + from0 } else { from0 }
+    if from < 0 || from > total || count < 0 { return .None }
+    let i: u64 = 0
+    for _k in 0..from.to_u64() { i = next_char(b, i) }
+    let j = i
+    let n: i64 = 0
+    while n < count && j < b.len() { j = next_char(b, j)
+        n += 1 }
+    .Some(S.at(s.from() + i, j - i))
+}
+/// Every `what` in a text replaced by `with`, or only the first.
+pub fn Rt.replace(mut r: Rt, s: S, what: S, with: S, all: bool) -> S {
+    if what.len() == 0 && !all {
+        let at = r.text.len()
+        r.add(with)
+        r.add(s)
+        return S.at(at, r.text.len() - at)
+    }
+    let end = s.from() + s.len()
+    let at = r.text.len()
+    let i = s.from()
+    let done = false
+    while i <= end && !done {
+        let k = if what.len() == 0 { i } else { r.find(s, what, i) }
+        if k >= end && what.len() > 0 { r.add(S.at(i, end - i))
+            done = true }
+        else {
+            r.add(S.at(i, k - i))
+            r.add(with)
+            if what.len() == 0 {
+                if i < end { let nx = s.from() + next_char(r.view(s), i - s.from())
+                    r.add(S.at(i, nx - i))
+                    i = nx } else { done = true }
+            } else { i = k + what.len() }
+            if !all { r.add(S.at(i, end - i))
+                done = true }
+        }
+    }
+    S.at(at, r.text.len() - at)
+}
+/// Where `what` first stands in a text, counted in characters.
+pub fn Rt.index_of(r: Rt, s: S, what: S) -> Option<i64> {
+    if what.len() == 0 { return .Some(0) }
+    let k = r.find(s, what, s.from())
+    if k >= s.from() + s.len() { return .None }
+    .Some(r.chars(S.at(s.from(), k - s.from())))
+}
+/// Runs of spaces become one space, and none stand at either end (`squish`). Only for ASCII text.
+pub fn Rt.squish(mut r: Rt, s: S) -> S fails { Raise } {
+    for c in r.view(s) { if c >= 128 { fail r.elsewhere("squish of a text that is not ASCII") } }
+    let at = r.text.len()
+    let gap = false
+    for i in 0..s.len() {
+        let c = r.text.byte(s.from() + i)
+        if c == ' ' || (c >= 9 && c <= 13) { gap = r.text.len() > at }
+        else { if gap { r.text.push_byte(' ') }
+            gap = false
+            r.text.push_byte(c) }
+    }
+    S.at(at, r.text.len() - at)
+}
+pub fn Rt.lstrip(r: Rt, s: S) -> S {
+    let i: u64 = 0
+    while i < s.len() && (r.text.byte(s.from() + i) == ' ' || (r.text.byte(s.from() + i) >= 9 && r.text.byte(s.from() + i) <= 13) || r.text.byte(s.from() + i) == 0) { i += 1 }
+    S.at(s.from() + i, s.len() - i)
+}
+pub fn Rt.rstrip(r: Rt, s: S) -> S {
+    let n = s.len()
+    while n > 0 && (r.text.byte(s.from() + n - 1) == ' ' || (r.text.byte(s.from() + n - 1) >= 9 && r.text.byte(s.from() + n - 1) <= 13) || r.text.byte(s.from() + n - 1) == 0) { n -= 1 }
+    S.at(s.from(), n)
+}
+/// A text `n` times over.
+pub fn Rt.times(mut r: Rt, s: S, n: i64) -> S fails { Raise } {
+    if n < 0 { fail r.raise(.Argument, "negative argument") }
+    let at = r.text.len()
+    for _i in 0..n.to_u64() { r.add(s) }
+    S.at(at, r.text.len() - at)
+}

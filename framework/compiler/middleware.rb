@@ -1112,3 +1112,8 @@ module Bor
     end
   end
 end
+
+require_relative "blocks"
+require_relative "objects"
+require_relative "hashes"
+require_relative "ruby"

@@ -1,0 +1,1313 @@
+module Bor
+  # Hashes, short lists of different things, and values that may be of more than one type.
+  #
+  # - A hash the source spells out with fixed keys stays with the compiler (`:options`) for as long as it can: asking it
+  #   by a fixed key costs nothing. Any other hash is `[:hash, K, V]`: two lists side by side, in the order of
+  #   insertion, searched from the front. That is slow for a large one, and right.
+  # - `[a, b]` of different types is a tuple, `[:tup, [T1, T2]]`: a row in a pool of its own.
+  # - `[:any, [T1, T2, ...]]` is one of several types, with a mark that says which. Whatever is asked of it is
+  #   compiled once for each type and the mark picks one when the program runs.
+  module Hashes
+    NIL = V.new(".None", :nil)
+
+    def any?(t) = t.is_a?(Array) && t[0] == :any
+    def hash?(t) = t.is_a?(Array) && t[0] == :hash
+    def tup?(t) = t.is_a?(Array) && t[0] == :tup
+    def arr?(t) = t.is_a?(Array) && t[0] == :arr
+    def simple?(v) = v.code.to_s.match?(/\A\w+\z/)
+    def held(v) = simple?(v) ? v : hold(v.code, v.type)
+
+    # ---------- one of several types ----------
+
+    UNITABLE = %i[int float bool str sym time date nil safe]
+    def unitable?(t) = UNITABLE.include?(t) || (t.is_a?(Array) && %i[arr inst obj hash tup enum].include?(t[0]))
+    def kinds_of(t) = any?(t) ? t[1] : opt?(t) ? [*kinds_of(t[1]), :nil] : [t]
+    def union(a, b)
+      ms = (kinds_of(a) + kinds_of(b)).uniq
+      return nil unless ms.all? { unitable?(_1) } && !(ms.include?(:str) && ms.include?(:safe))
+      # Lists of nothing yet are lists of whatever the other is.
+      ms -= [[:arr, :nil]] if ms.count { arr?(_1) } > 1
+      return ms[0] if ms.size == 1
+      return [:opt, (ms - [:nil])[0]] if ms.size == 2 && ms.include?(:nil)
+      [:any, ms.sort_by(&:inspect)]
+    end
+    def join(a, b, at = nil)
+      return super unless a && b && a != b && a != :never && b != :never
+      return union(a, b) || super if any?(a) || any?(b)
+      if tup?(a) && tup?(b) && a[1].size == b[1].size
+        return [:tup, a[1].zip(b[1]).map { |x, y| join(x, y, at) }]
+      end
+      if hash?(a) && hash?(b) then return [:hash, join(a[1], b[1], at), join(a[2], b[2], at)] end
+      if arr?(a) && arr?(b) && a[1] != :nil && b[1] != :nil && a[1] != :mixed && b[1] != :mixed then return [:arr, join(a[1], b[1], at)] end
+      super
+    rescue Unsupported => e
+      raise if e.message.include?("HTML")
+      union(a, b) or raise
+    end
+    def opt(t) = any?(t) ? union(t, :nil) : super
+    def kind_id(t) = (@kinds ||= {})[t] ||= @kinds.size + 1
+    def blood(t) = any?(t) ? "Any" : super
+    def zero(t) = any?(t) ? "Any.N" : super
+    def show(t)
+      return kinds_of(t).map { show(_1) }.join(" or ") if any?(t)
+      return "[#{t[1].map { show(_1) }.join(", ")}]" if tup?(t)
+      return "a hash of #{show(t[1])} to #{show(t[2])}" if hash?(t)
+      t == :nil ? "nil" : super
+    end
+    def as_any(v, t)
+      return V.new("Any.N", t) if v.type == :nil
+      return V.new(v.code, t) if any?(v.type)
+      if opt?(v.type)
+        v = held(v)
+        return V.new("(match #{v.code} { .Some(x) => Any.K#{kind_id(v.type[1])}(x), .None => Any.N })", t)
+      end
+      V.new("Any.K#{kind_id(v.type)}(#{v.code})", t)
+    end
+    def coerce(v, t, node = nil)
+      return v if v.type == t
+      return as_any(settle(v), t) if any?(t) && v.type != :never && (kinds_of(v.type) - kinds_of(t)).empty?
+      if any?(v.type) && !any?(t) && t != :never
+        # Narrower than what it holds: right only for the kinds it names; any other is an error of ours.
+        want = kinds_of(t)
+        v = held(v)
+        r = tmp
+        emit "let #{r}: #{blood(t)} = #{zero(t)}"
+        (kinds_of(v.type) & want).each_with_index do |m, i|
+          emit "#{"else " if i.positive?}if #{v.code} is #{m == :nil ? ".N" : ".K#{kind_id(m)}(x)"} { #{r} = #{m == :nil ? zero(t) : coerce(V.new("x", m), t, node).code} }"
+        end
+        return V.new(r, t)
+      end
+      return V.new(v.code, t) if tup?(t) && tup?(v.type) && t[1].map { blood(_1) } == v.type[1].map { blood(_1) }
+      return to_hash(v, t) if hash?(t) && v.type == :options
+      return V.new(v.code, t) if hash?(t) && hash?(v.type) && blood(t[1]) == blood(v.type[1]) && blood(t[2]) == blood(v.type[2])
+      return V.new(v.code, t) if arr?(t) && arr?(v.type) && blood(t[1]) == blood(v.type[1]) && !v.parts
+      return coerce(settle(v), t, node) if v.parts && arr?(t)
+      super
+    end
+    # Compiles the block once for each type the value may be of; the results join into one value.
+    def fan(v, effect: false)
+      v = held(settle(v))
+      outs = kinds_of(v.type).map do |m|
+        name = tmp
+        code, r = lines { @fn.depth += 1; x = yield(m == :nil ? NIL : V.new(name, m)); @fn.depth -= 1; effect ? NIL : real(x) }
+        [m, code, r, name]
+      end
+      t = effect ? :nil : outs.map { _3.type }.reduce { |a, b| join(a, b) }
+      r = nil
+      unless t.nil? || %i[nil never].include?(t)
+        r = tmp
+        emit "let #{r}: #{blood(t)} = #{zero(t)}"
+      end
+      outs.each_with_index do |(m, code, x, name), i|
+        # The name the branch was compiled with is the one bound here.
+        emit "#{"else " if i.positive?}if #{v.code} is #{m == :nil ? ".N" : ".K#{kind_id(m)}(#{name})"} {"
+        @fn.lines.concat(code)
+        emit "#{r} = #{coerce(x, t).code}" if r && x.type != :never
+        emit "}"
+      end
+      r ? V.new(r, t) : NIL
+    end
+
+    WHOLE = %i[nil? is_a? kind_of? instance_of? == != ! then yield_self tap itself in? presence_in]
+    def typed_call(me, n, args, used)
+      if any?(me.type) && !WHOLE.include?(n.name)
+        return fan(me) { |x| typed_call(x, n, args, used) || nope("`#{n.name}` on #{show(x.type)}", n) }
+      end
+      super
+    end
+    def binary(a, op, b, n)
+      b = settle(b)
+      return fan(b) { |y| binary(a, op, y, n) } if any?(b.type) && !%i[== !=].include?(op)
+      super
+    end
+    def safe_call(n, used)
+      me = settle(expr(n.receiver))
+      return super unless any?(me.type)
+      me = held(me)
+      fan(me) { |x| x.type == :nil ? NIL : (typed_call(x, n, n.arguments&.arguments || [], used) || nope("`#{n.name}` on #{show(x.type)}", n)) }
+    end
+    def truth(v)
+      return super unless any?(v.type)
+      b = kinds_of(v.type).include?(:bool) ? ", .K#{kind_id(:bool)}(x) => x" : ""
+      "(match #{v.code} { .N => false#{b}, _ => true })"
+    end
+    def nil_query(me) = any?(me.type) ? V.new(kinds_of(me.type).include?(:nil) ? "(#{settle(me).code} is .N)" : "false", :bool) : super
+    def need(v, name)
+      return super unless any?(v.type)
+      v
+    end
+    def blank(v)
+      return super unless any?(v.type)
+      fan(v) { |x| V.new(blank(x), :bool) }.code
+    end
+    def add_text(p)
+      return super unless p.is_a?(V) && !p.parts && any?(p.type)
+      fan(p, effect: true) { |x| add_text(x); NIL }
+    end
+    def write(v)
+      return super unless !v.parts && any?(v.type)
+      fan(v, effect: true) { |x| write(x); NIL }
+    end
+    def json(v)
+      return super unless !v.parts && (any?(v.type) || hash?(v.type) || tup?(v.type))
+      return fan(v, effect: true) { |x| x.type == :nil ? page("null") : json(x); NIL } if any?(v.type)
+      if tup?(v.type)
+        page "["
+        spread(v, 0).each_with_index { |x, i| page "," if i.positive?; json(x) }
+        return page "]"
+      end
+      nope("a hash with keys that are #{show(v.type[1])} as JSON") unless %i[str sym].include?(v.type[1])
+      v = held(v)
+      i = tmp
+      page "{"
+      emit "for #{i} in 0..#{hkeys(v)}.len() {"
+      emit "if #{i} > 0 { cx.rt.lit(\",\") }"
+      emit "cx.rt.json(#{hkeys(v)}[#{i}])"
+      page ":"
+      json(hold("#{hvals(v)}[#{i}]", v.type[2]))
+      emit "}"
+      page "}"
+    end
+    def equal(a, b, no)
+      a, b = real(a), real(b)
+      return fan(a) { |x| equal(x, b, no) } if any?(a.type)
+      return fan(b) { |y| equal(a, y, no) } if any?(b.type)
+      ta, tb = bare(a.type), bare(b.type)
+      if (arr?(ta) || tup?(ta) || hash?(ta)) && a.type != :nil && b.type != :nil
+        return from_ruby(no) unless (arr?(ta) || tup?(ta)) == (arr?(tb) || tup?(tb)) && hash?(ta) == hash?(tb)
+        return some2(a, b, no) if opt?(a.type) || opt?(b.type)
+        r = hold("#{deep_eq(ta, tb)}(mut cx, #{a.code}, #{b.code})?", :bool)
+        return V.new(no ? "!#{r.code}" : r.code, :bool)
+      end
+      super
+    end
+    def some2(a, b, no)
+      a, b = held(coerce(a, opt(a.type))), held(coerce(b, opt(b.type)))
+      r = tmp
+      emit "let #{r} = false"
+      emit "if #{a.code} is .Some(p) { if #{b.code} is .Some(q) {"
+      emit "#{r} = #{equal(V.new("p", bare(a.type)), V.new("q", bare(b.type)), false).code}"
+      emit "} } else { #{r} = !#{b.code}.is_some() }"
+      V.new(no ? "!#{r}" : r, :bool)
+    end
+    # Lists, tuples and hashes are the same when what they hold is.
+    def deep_eq(ta, tb)
+      name = "eq_#{fn_id([:eq, ta, tb])}"
+      key = [:eq, ta, tb]
+      return name if @fns.key?(key)
+      function(key, name, args: { a: ta, b: tb }, file: @fn.file, mod: Object, kind: :module) do
+        a, b = V.new("v_a", ta), V.new("v_b", tb)
+        if hash?(ta)
+          emit "if #{hkeys(a)}.len() != #{hkeys(b)}.len() { return false }"
+          emit "for i in 0..#{hkeys(a)}.len() {"
+          at = hash_at(b, V.new("#{hkeys(a)}[i]", ta[1]))
+          emit "if #{at} < 0 { return false }"
+          emit "if !(#{equal(hold("#{hvals(a)}[i]", ta[2]), hold("#{hvals(b)}[#{at}.to_u64()]", tb[2]), false).code}) { return false }"
+          emit "}"
+        else
+          xs, ys = [a, b].map { |v| tup?(v.type) ? spread(v, 0) : nil }
+          if xs && ys
+            emit "if true { return false }" if xs.size != ys.size
+            xs.zip(ys).each { |x, y| emit "if !(#{equal(x, y, false).code}) { return false }" } if xs.size == ys.size
+          elsif xs || ys
+            l, t = xs ? [b, xs] : [a, ys]
+            emit "if #{slot(arrays(l.type[1]), l)}.len() != #{t.size} { return false }"
+            t.each_with_index { |x, i| emit "if !(#{equal(hold("#{slot(arrays(l.type[1]), l)}[#{i}]", l.type[1]), x, false).code}) { return false }" }
+          elsif ta[1] == :nil || tb[1] == :nil
+            emit "if #{[a, b].map { |v| v.type[1] == :nil ? "0" : "#{slot(arrays(v.type[1]), v)}.len()" }.join(" != ")} { return false }"
+          else
+            emit "if #{slot(arrays(ta[1]), a)}.len() != #{slot(arrays(tb[1]), b)}.len() { return false }"
+            emit "for i in 0..#{slot(arrays(ta[1]), a)}.len() {"
+            emit "if !(#{equal(hold("#{slot(arrays(ta[1]), a)}[i]", ta[1]), hold("#{slot(arrays(tb[1]), b)}[i]", tb[1]), false).code}) { return false }"
+            emit "}"
+          end
+        end
+        learn([:ret, key], :bool)
+        V.new("true", :bool)
+      end
+      name
+    end
+
+    # ---------- tuples ----------
+
+    def tuples(ts)
+      name = "t_#{ts.map { blood(_1).gsub(/\W+/, "_").downcase }.join("__")}"
+      @pools[name] = "(#{ts.map { blood(_1) }.join(", ")})"
+      "cx.#{name}"
+    end
+    def tuple(vs)
+      vs = vs.map { real(_1) }
+      ts = vs.map(&:type)
+      emit "#{tuples(ts)}.push((#{vs.map(&:code).join(", ")}))"
+      hold("(#{tuples(ts)}.len() - 1).to_u32()", [:tup, ts])
+    end
+    def tup_call(me, n, args, used)
+      vs = spread(me, 0)
+      case n.name
+      when :[]
+        i = args.size == 1 && expr(args[0]).lit
+        return vs[i] || NIL if i.is_a?(Integer)
+      when :first then return vs.first if args.empty?
+      when :last then return vs.last if args.empty?
+      when :size, :length, :count then return from_ruby(vs.size) if args.empty? && !n.block
+      when :to_a, :dup, :freeze, :itself then return me
+      end
+      list_call(list_of(vs), n, args, used)
+    end
+
+    # A value the program can keep: a hash or a list the compiler still held is written out.
+    def real(v)
+      v = settle(v)
+      return to_hash(v) if v.type == :options
+      v
+    end
+    def settle(v)
+      if v.parts && v.parts[0] == :list && v.type[1] == :mixed
+        vs = v.parts[1].map { real(_1) }
+        return tuple(vs) if vs.size <= 6
+        t = vs.map(&:type).reduce { |a, b| union(a, b) or nope("a list of different kinds of thing") }
+        return hold("#{arrays(t)}_new([#{vs.map { coerce(_1, t).code }.join(", ")}])", [:arr, t])
+      end
+      if v.parts && v.parts[0] == :list && v.parts[1].any? { _1.type == :options }
+        vs = v.parts[1].map { real(_1) }
+        t = vs.map(&:type).reduce { |a, b| join(a, b) }
+        return hold("#{arrays(t)}_new([#{vs.map { coerce(_1, t).code }.join(", ")}])", [:arr, t])
+      end
+      super
+    end
+    def list_of(vs, lit = nil)
+      return super if vs.empty?
+      t = begin; vs.map { _1.type == :options ? real_type(_1) : _1.type }.reduce { |a, b| a == b ? a : (plain_join(a, b) or raise Unsupported.new("mixed")) }; rescue Unsupported; :mixed; end
+      V.new(nil, [:arr, t], lit, [:list, vs])
+    end
+    # Joins without making a value of several types: a list of those is a tuple instead.
+    def plain_join(a, b)
+      r = join(a, b)
+      any?(r) && !any?(a) && !any?(b) ? nil : r
+    end
+    def real_type(v) = v.type == :options ? [:hash, key_type(v.lit.keys), v.lit.values.map { _1.type == :options ? real_type(_1) : _1.parts && !_1.type.is_a?(Array) ? :str : _1.type }.reduce { |a, b| join(a, b) } || :nil] : v.type
+
+    def give(v)
+      v = real(v) if v.type == :options || (v.parts && v.parts[0] == :list)
+      super
+    end
+    def leave(to, v) = super(to, real(v))
+
+    # ---------- hashes ----------
+
+    def hkeys(h) = "#{arrays(h.type[1])}[cx.h_all[#{h.code}.to_u64()].0.to_u64()]"
+    def hvals(h) = "#{arrays(h.type[2])}[cx.h_all[#{h.code}.to_u64()].1.to_u64()]"
+    def key_type(keys)
+      ts = keys.map { |k| { Symbol => :sym, String => :str, Integer => :int }[k.class] || nope("a hash key that is a #{k.class}") }.uniq
+      ts.empty? ? :nil : ts.reduce { |a, b| union(a, b) }
+    end
+    def hash_new(kt, vt)
+      @pools["h_all"] = "(u32, u32)"
+      ks = kt == :nil ? "0" : hold("#{arrays(kt)}_new([])", [:arr, kt]).code
+      vs = vt == :nil ? "0" : hold("#{arrays(vt)}_new([])", [:arr, vt]).code
+      emit "cx.h_all.push((#{ks}, #{vs}))"
+      hold("(cx.h_all.len() - 1).to_u32()", [:hash, kt, vt])
+    end
+    # A hash the compiler held, as one of the program.
+    def to_hash(v, t = nil)
+      return v unless v.type == :options
+      t ||= real_type(v)
+      h = hash_new(t[1], t[2])
+      v.lit.each { |k, x| hash_put(h, from_ruby(k), real(x)) }
+      h
+    end
+    # Where a key stands, or -1.
+    def hash_at(h, k)
+      return "(0 - 1)" if h.type[1] == :nil || k.type == :nil
+      k = held(settle(k))
+      i, r = tmp, tmp
+      emit "let #{r}: i64 = 0 - 1"
+      emit "for #{i} in 0..#{hkeys(h)}.len() { if #{equal(V.new("#{hkeys(h)}[#{i}]", h.type[1]), k, false).code} { #{r} = #{i}.to_i64()\nbreak } }"
+      r
+    end
+    def hash_get(h, k)
+      return NIL if h.type[2] == :nil
+      at = hash_at(h, k)
+      t = h.type[2]
+      return hold("(if #{at} >= 0 { #{hvals(h)}[#{at}.to_u64()] } else { #{zero(opt(t))} })", opt(t)) if opt?(t) || any?(t)
+      hold("(if #{at} >= 0 { Option.Some(#{hvals(h)}[#{at}.to_u64()]) } else { .None })", opt(t))
+    end
+    def hash_put(h, k, v)
+      k, v = coerce(settle(k), h.type[1]), coerce(real(v), h.type[2])
+      return if h.type[1] == :nil
+      k, v = held(k), held(v)
+      at = hash_at(h, k)
+      emit "if #{at} >= 0 { #{hvals(h)}[#{at}.to_u64()] = #{v.code} } else { #{hkeys(h)}.push(#{k.code})\n#{hvals(h)}.push(#{v.code}) }"
+    end
+
+    def on_hash_node(n) = hash_literal(n, true)
+    def on_keyword_hash_node(n) = n.elements.all? { _1.is_a?(Prism::AssocNode) && (_1.key.is_a?(Prism::SymbolNode) || _1.key.is_a?(Prism::StringNode)) } ? super : hash_literal(n, false)
+    def hash_literal(n, exact)
+      fixed = {}
+      parts = n.elements.map do |e|
+        if e.is_a?(Prism::AssocSplatNode)
+          v = expr(e.value)
+          next nil if v.type == :nil
+          next [:all, v] if v.type == :options || hash?(v.type)
+          nope("** of #{show(v.type)}", e)
+        else
+          k = e.key.is_a?(Prism::SymbolNode) ? from_ruby(e.key.unescaped.to_sym) : e.key.is_a?(Prism::StringNode) && !exact ? from_ruby(e.key.unescaped.to_sym) : expr(e.key)
+          [k, expr(e.value)]
+        end
+      end.compact
+      if parts.all? { |k, v| k == :all ? v.type == :options : !k.lit.nil? && [Symbol, String, Integer].include?(k.lit.class) }
+        parts.each { |k, v| k == :all ? fixed.merge!(v.lit) : (fixed.delete(k.lit); fixed[k.lit] = v) }
+        return V.new(nil, :options, fixed)
+      end
+      rows = parts.map { |k, v| k == :all ? [:all, real(v)] : [settle(k), real(v)] }
+      kt = rows.map { |k, v| k == :all ? v.type[1] : k.type }.reduce { |a, b| join(a, b) }
+      vt = rows.map { |k, v| k == :all ? v.type[2] : v.type }.reduce { |a, b| join(a, b) }
+      h = hash_new(kt, vt)
+      rows.each { |k, v| k == :all ? hash_merge(h, v) : hash_put(h, k, v) }
+      h
+    end
+    def hash_merge(into, from)
+      return if from.type[1] == :nil
+      i = tmp
+      emit "for #{i} in 0..#{hkeys(from)}.len() {"
+      hash_put(into, hold("#{hkeys(from)}[#{i}]", from.type[1]), hold("#{hvals(from)}[#{i}]", from.type[2]))
+      emit "}"
+    end
+    def hash_copy(h, kt = h.type[1], vt = h.type[2])
+      out = hash_new(kt, vt)
+      return out if h.type[1] == :nil
+      i = tmp
+      emit "for #{i} in 0..#{hkeys(h)}.len() { let k = #{coerce(V.new("#{hkeys(h)}[#{i}]", h.type[1]), kt).code}\nlet v = #{coerce(V.new("#{hvals(h)}[#{i}]", h.type[2]), vt).code}\n#{hkeys(out)}.push(k)\n#{hvals(out)}.push(v) }"
+      out
+    end
+
+    # A hash the compiler holds, asked by fixed keys.
+    def options_call(me, n, args, used)
+      h = me.lit
+      key = ->(a) { v = expr(a); v.lit.nil? || ![Symbol, String, Integer].include?(v.lit.class) ? nil : v.lit }
+      case n.name
+      when :[], :fetch, :dig, :key?, :has_key?, :include?, :member?
+        if args.size >= 1 && !(k = key.(args[0])).nil?
+          case n.name
+          when :[] then return h[k] || NIL if args.size == 1
+          when :key?, :has_key?, :include?, :member? then return from_ruby(h.key?(k))
+          when :fetch
+            return h[k] if h.key?(k)
+            return call_block(blk_of(n.block), [from_ruby(k)]) if n.block
+            return expr(args[1]) if args.size == 2
+            emit "if true { fail cx.rt.raise(.Error, #{q("key not found: #{k.inspect}")}) }"
+            return V.new("0", :never)
+          when :dig
+            v = h[k] || NIL
+            return v if args.size == 1
+            return NIL if v.type == :nil
+            return safe_on(v, Rewritten.new(n, args[1..], nil, :dig))
+          end
+        end
+      when :merge
+        if args.size == 1 && !n.block && (o = expr(args[0])).type == :options then return V.new(nil, :options, h.merge(o.lit)) end
+        return me if args.empty?
+      when :slice then (ks = args.map { key.(_1) }; return V.new(nil, :options, h.slice(*ks)) if ks.none?(&:nil?))
+      when :except then (ks = args.map { key.(_1) }; return V.new(nil, :options, h.except(*ks)) if ks.none?(&:nil?))
+      when :keys then return list_of(h.keys.map { from_ruby(_1) }, h.keys) if args.empty?
+      when :values then return list_of(h.values) if args.empty?
+      when :size, :length, :count then return from_ruby(h.size) if args.empty? && !n.block
+      when :empty? then return from_ruby(h.empty?)
+      when :any? then return from_ruby(!h.empty?) unless n.block
+      when :to_h, :dup, :freeze, :itself, :symbolize_keys, :stringify_keys, :with_indifferent_access, :deep_symbolize_keys
+        return me if args.empty? && !n.block && %i[to_h dup freeze itself].include?(n.name)
+        return V.new(nil, :options, h.transform_keys { _1.is_a?(String) ? _1.to_sym : _1 }) if %i[symbolize_keys deep_symbolize_keys].include?(n.name) && h.values.none? { _1.type == :options }
+        return V.new(nil, :options, h.transform_keys { _1.is_a?(Symbol) ? _1.to_s : _1 }) if n.name == :stringify_keys
+      when :compact then return V.new(nil, :options, h.reject { |_, v| v.type == :nil }) if h.values.none? { opt?(_1.type) || any?(_1.type) }
+      when :transform_values
+        blk = blk_of(n.block)
+        return V.new(nil, :options, h.transform_values { |v| call_block(blk, [v]) }) if blk && h.size <= 24
+      when :to_a then return list_of(h.map { |k, v| list_of([from_ruby(k), v]) }) if h.size <= 24
+      when :each, :each_pair
+        blk = blk_of(n.block)
+        if blk && h.size <= 24
+          h.each { |k, v| call_block(blk, [list_of([from_ruby(k), v])]) }
+          return me
+        end
+      when :map, :flat_map, :filter_map, :sum, :select, :filter, :reject, :find, :detect, :count, :all?, :none?, :min_by, :max_by, :sort_by, :group_by, :partition, :each_with_object, :each_with_index, :to_set, :first, :sort, :index_by, :reduce, :inject, :zip, :uniq
+        return list_call(list_of(h.map { |k, v| list_of([from_ruby(k), v]) }), n, args, used) if h.size <= 24 && !%i[select filter reject].include?(n.name)
+      when :present?, :presence, :blank? then nil
+      end
+      hash_call(to_hash(me), n, args, used)
+    end
+
+    def hash_call(me, n, args, used)
+      me = held(me)
+      kt, vt = me.type[1], me.type[2]
+      blk = n.block ? blk_of(n.block) : nil
+      one = -> { args.size == 1 or nope("#{n.name} with #{args.size} arguments", n); settle(expr(args[0])) }
+      case n.name
+      when :[] then hash_get(me, one.())
+      when :dig
+        v = hash_get(me, settle(expr(args[0])))
+        return v if args.size == 1
+        safe_on(v, Rewritten.new(n, args[1..], nil, :dig))
+      when :fetch
+        k = held(settle(expr(args[0])))
+        at = hash_at(me, k)
+        if blk || args.size == 2
+          code, d = lines { @fn.depth += 1; x = blk ? call_block(blk, [k]) : expr(args[1]); @fn.depth -= 1; real(x) }
+          t = join(vt, d.type)
+          r = tmp
+          emit "let #{r}: #{blood(t)} = #{zero(t)}"
+          emit "if #{at} >= 0 { #{r} = #{coerce(V.new("#{hvals(me)}[#{at}.to_u64()]", vt), t).code} } else {"
+          @fn.lines.concat(code)
+          emit "#{r} = #{coerce(d, t).code}" unless d.type == :never
+          emit "}"
+          return V.new(r, t)
+        end
+        emit "if #{at} < 0 { fail cx.rt.raise(.Error, \"key not found\") }"
+        vt == :nil ? NIL : hold("#{hvals(me)}[#{at}.to_u64()]", vt)
+      when :key?, :has_key?, :include?, :member? then V.new("(#{hash_at(me, one.())} >= 0)", :bool)
+      when :[]=, :store
+        k, v = settle(expr(args[0])), real(expr(args[1]))
+        widen(me, k.type, v.type, n)
+        hash_put(me, k, v)
+        v
+      when :delete
+        at = hash_at(me, one.())
+        r = vt == :nil ? NIL : hold("(if #{at} >= 0 { #{opt?(vt) || any?(vt) ? "#{hvals(me)}[#{at}.to_u64()]" : "Option.Some(#{hvals(me)}[#{at}.to_u64()])"} } else { #{zero(opt(vt))} })", opt(vt))
+        emit "if #{at} >= 0 { let _ = try #{hkeys(me)}.remove(#{at}.to_u64())\nlet _ = try #{hvals(me)}.remove(#{at}.to_u64()) }" unless kt == :nil
+        r
+      when :size, :length then V.new(kt == :nil ? "0" : "#{hkeys(me)}.len().to_i64()", :int)
+      when :count then blk ? list_call(me, n, args, used) : V.new(kt == :nil ? "0" : "#{hkeys(me)}.len().to_i64()", :int)
+      when :empty? then V.new(kt == :nil ? "true" : "(#{hkeys(me)}.len() == 0)", :bool)
+      when :any? then blk ? list_call(me, n, args, used) : V.new(kt == :nil ? "false" : "(#{hkeys(me)}.len() > 0)", :bool)
+      when :keys then kt == :nil ? list_of([]) : copy_list(V.new("cx.h_all[#{me.code}.to_u64()].0", [:arr, kt]))
+      when :values then vt == :nil ? list_of([]) : copy_list(V.new("cx.h_all[#{me.code}.to_u64()].1", [:arr, vt]))
+      when :to_h, :itself then blk ? list_call(me, n, args, used) : me
+      when :freeze then me
+      when :dup, :clone then hash_copy(me)
+      when :merge, :update, :merge!
+        nope("merge with a block", n) if blk
+        out = n.name == :merge ? hash_copy(me, *merged_types(me, args)) : me
+        args.each { |a| o = real(expr(a)); next if o.type == :nil; hash?(o.type) or nope("merge of #{show(o.type)}", n); widen(out, o.type[1], o.type[2], n); hash_merge(out, o) }
+        out
+      when :slice, :except
+        ks = args.map { held(settle(expr(_1))) }
+        out = hash_new(kt, vt)
+        return out if kt == :nil
+        i = tmp
+        hit = ks.empty? ? "false" : ks.map { |k| equal(V.new("#{hkeys(me)}[#{i}]", kt), k, false).code }.join(" || ")
+        emit "for #{i} in 0..#{hkeys(me)}.len() { if #{n.name == :slice ? "(#{hit})" : "!(#{hit})"} { let k = #{hkeys(me)}[#{i}]\nlet v = #{hvals(me)}[#{i}]\n#{hkeys(out)}.push(k)\n#{hvals(out)}.push(v) } }"
+        # slice gives the keys in the order they were asked for.
+        return out if n.name == :except || ks.size < 2
+        out2 = hash_new(kt, vt)
+        ks.each { |k| at = hash_at(out, k); emit "if #{at} >= 0 { let k = #{hkeys(out)}[#{at}.to_u64()]\nlet v = #{hvals(out)}[#{at}.to_u64()]\nif #{hash_at(out2, V.new("k", kt))} < 0 { #{hkeys(out2)}.push(k)\n#{hvals(out2)}.push(v) } }" }
+        out2
+      when :compact
+        return me unless opt?(vt) || any?(vt)
+        t = any?(vt) ? (union(*[(kinds_of(vt) - [:nil])].flatten(1).then { |ms| [ms[0], ms[1..].reduce(ms[0]) { |a, b| union(a, b) }] }) || vt) : vt[1]
+        out = hash_new(kt, t)
+        i = tmp
+        emit "for #{i} in 0..#{hkeys(me)}.len() { let k = #{hkeys(me)}[#{i}]"
+        if any?(vt) then emit "if !(#{hvals(me)}[#{i}] is .N) { let v = #{hvals(me)}[#{i}]\n#{hkeys(out)}.push(k)\n#{hvals(out)}.push(#{coerce(V.new("v", vt), t).code}) } }"
+        else emit "if #{hvals(me)}[#{i}] is .Some(v) { #{hkeys(out)}.push(k)\n#{hvals(out)}.push(v) } }" end
+        out
+      when :transform_values
+        out = nil
+        code, = lines { walk(me) { |k, v| r = real(call_block(blk, [v])); (out ||= []) << r.type; emit "\u0003k #{k.code}"; emit "\u0003v #{r.type.inspect}\u0003#{r.code}" } }
+        t = (out || [:nil]).reduce { |a, b| join(a, b) }
+        h = hash_new(kt, t)
+        @fn.lines.concat(code.map { |l| l.start_with?("\u0003k ") ? "#{hkeys(h)}.push(#{l[3..]})" : l.start_with?("\u0003v ") ? (ty, c = l[3..].split("\u0003", 2); "#{hvals(h)}.push(#{coerce(V.new(c, eval(ty)), t).code})") : l })
+        h
+      when :transform_keys
+        out = nil
+        code, = lines { walk(me) { |k, v| r = settle(call_block(blk, [k])); (out ||= []) << r.type; emit "\u0003p #{r.type.inspect}\u0003#{r.code}\u0003#{v.code}" } }
+        t = (out || [:nil]).reduce { |a, b| join(a, b) }
+        h = hash_new(t, vt)
+        code.each do |l|
+          next @fn.lines << l unless l.start_with?("\u0003p ")
+          ty, c, v = l[3..].split("\u0003", 3)
+          hash_put(h, coerce(V.new(c, eval(ty)), t), V.new(v, vt))
+        end
+        h
+      when :each, :each_pair then walk(me) { |k, v| call_block(blk, [list_of([k, v])]) }; me
+      when :each_key then walk(me) { |k, _| call_block(blk, [k]) }; me
+      when :each_value then walk(me) { |_, v| call_block(blk, [v]) }; me
+      when :select, :filter, :reject, :filter!, :select!, :reject!, :delete_if, :keep_if
+        keep = %i[select filter filter! select! keep_if].include?(n.name)
+        out = hash_new(kt, vt)
+        walk(me) { |k, v| c = truth(settle(call_block(blk, [k, v]))); emit "if #{keep ? c : "!(#{c})"} { #{hkeys(out)}.push(#{k.code})\n#{hvals(out)}.push(#{v.code}) }" }
+        return out unless n.name.end_with?("!") || %i[delete_if keep_if].include?(n.name)
+        emit "cx.h_all[#{me.code}.to_u64()] = cx.h_all[#{out.code}.to_u64()]"
+        me
+      when :key
+        x = held(one.())
+        r = tmp
+        emit "let #{r}: #{blood(opt(kt))} = #{zero(opt(kt))}"
+        walk(me) { |k, v| emit "if #{equal(v, x, false).code} { #{r} = #{coerce(k, opt(kt)).code}\nbreak }" }
+        V.new(r, opt(kt))
+      when :values_at then list_of(args.map { hash_get(me, settle(expr(_1))) })
+      when :invert
+        out = hash_new(vt, kt)
+        walk(me) { |k, v| hash_put(out, v, k) }
+        out
+      when :to_a, :entries then list_call(me, n, args, used)
+      when :symbolize_keys, :stringify_keys, :deep_symbolize_keys
+        want = n.name == :stringify_keys ? :str : :sym
+        return me if kt == want
+        nope("#{n.name} of #{show(me.type)}", n) unless %i[str sym].include?(kt)
+        V.new(hash_copy(me).code, [:hash, want, vt])
+      else list_call(me, n, args, used) end
+    end
+    def safe_on(me, call)
+      return super unless call.instance_of?(Rewritten)
+      return NIL if me.type == :nil
+      inner = ->(x) { typed_call(x, call, call.args, true) || nope("`#{call.name}` on #{show(x.type)}") }
+      return inner.(me) unless opt?(me.type)
+      t = tmp
+      code, v = lines { real(inner.(V.new(t, me.type[1]))) }
+      r = opt(v.type)
+      out = tmp
+      emit "let #{out}: #{blood(r)} = #{zero(r)}"
+      emit "if #{me.code} is .Some(#{t}) {"
+      @fn.lines.concat(code)
+      emit "#{out} = #{coerce(v, r).code}" unless v.type == :nil
+      emit "}"
+      V.new(out, r)
+    end
+    def merged_types(me, args) = args.map { real_type(expr(_1)) }.select { hash?(_1) }.reduce([me.type[1], me.type[2]]) { |(k, v), t| [join(k, t[1]), join(v, t[2])] }
+    # A hash takes what its type allows: a key or value of another kind is not turned away quietly.
+    def widen(h, kt, vt, n)
+      k, v = join(h.type[1], kt), join(h.type[2], vt)
+      return if blood(k) == blood(h.type[1]) && blood(v) == blood(h.type[2])
+      nope("a hash of #{show(h.type[1])} to #{show(h.type[2])} that is given #{show(kt)} and #{show(vt)}", n)
+    end
+    def copy_list(l)
+      out = hold("#{arrays(l.type[1])}_new([])", l.type)
+      i = tmp
+      emit "for #{i} in 0..#{slot(arrays(l.type[1]), l)}.len() { let x = #{slot(arrays(l.type[1]), l)}[#{i}]\n#{slot(arrays(l.type[1]), out)}.push(x) }"
+      out
+    end
+
+    # ---------- going through lists and hashes ----------
+
+    # Runs the block for each element inside a loop: an element of a list, or the key and value of a hash.
+    def walk(me, unroll: false)
+      if unroll && me.parts && me.parts[0] == :list && me.parts[1].size <= 12 && me.parts[1].any? { static?(_1) }
+        return me.parts[1].each_with_index { |x, i| yield x, from_ruby(i) }
+      end
+      me = held(real(me))
+      i = tmp
+      @fn.depth += 1
+      if hash?(me.type)
+        return @fn.depth -= 1 if me.type[1] == :nil
+        k, v = tmp, tmp
+        inner, = lines { yield V.new(k, me.type[1]), (me.type[2] == :nil ? NIL : V.new(v, me.type[2])), V.new("#{i}.to_i64() - 1", :int) }
+        emit "let #{i}: u64 = 0"
+        emit "while #{i} < #{hkeys(me)}.len() {"
+        emit "let #{k} = #{hkeys(me)}[#{i}]"
+        emit "let #{v} = #{hvals(me)}[#{i}]" unless me.type[2] == :nil
+      else
+        return @fn.depth -= 1 if me.type[1] == :nil
+        x = tmp
+        inner, = lines { yield V.new(x, me.type[1]), V.new("(#{i}.to_i64() - 1)", :int) }
+        emit "let #{i}: u64 = 0"
+        emit "while #{i} < #{slot(arrays(me.type[1]), me)}.len() {"
+        emit "let #{x} = #{slot(arrays(me.type[1]), me)}[#{i}]"
+      end
+      emit "#{i} += 1"
+      @fn.lines.concat(inner)
+      emit "}"
+      @fn.depth -= 1
+    end
+    # The same, with each element as the one argument a block is given: a pair for a hash.
+    def items(me, unroll: false)
+      if hash?(real_type(me)) || me.type == :options
+        me = real(me)
+        walk(me) { |k, v, i| yield list_of([k, v]), i }
+      else walk(me, unroll:) { |x, i| yield x, i } end
+    end
+    # A list whose kind is known only when what goes into it has been compiled.
+    def gather
+      got = []
+      mark = "\u0004#{tmp} "
+      code, = lines { yield ->(v) { v = real(v); got << v; emit "#{mark}#{got.size - 1}" } }
+      t = got.map(&:type).reduce { |a, b| join(a, b) }
+      return [list_of([]), code] if t.nil? || t == :never
+      list = hold("#{arrays(t)}_new([])", [:arr, t])
+      [list, code.map { |l| l.start_with?(mark) ? "#{slot(arrays(t), list)}.push(#{coerce(got[l[mark.size..].to_i], t).code})" : l }]
+    end
+    def splice(code) = @fn.lines.concat(code)
+    def push(list, v) = emit("#{slot(arrays(list.type[1]), list)}.push(#{coerce(real(v), list.type[1]).code})")
+    def elem(me) = hash?(me.type) ? [:tup, [me.type[1], me.type[2]]] : me.type[1]
+    def as_list(me)
+      me = real(me)
+      return me unless hash?(me.type)
+      list, code = gather { |add| items(me) { |x| add.(x) } }
+      splice(code)
+      list
+    end
+    def len(me) = "#{slot(arrays(me.type[1]), me)}.len()"
+    def at(me, i) = "#{slot(arrays(me.type[1]), me)}[#{i}]"
+
+    ENUM = %i[each map collect flat_map collect_concat filter_map each_with_index each_with_object group_by index_by index_with sort_by sort min_by max_by uniq sum partition zip flatten compact first last take drop
+              find detect find_index index select filter reject any? all? none? one? count reduce inject tally to_set to_a entries reverse include? member? min max join empty? size length push append << concat pop shift unshift prepend
+              delete delete_at delete_if insert clear dup clone freeze itself each_slice each_cons to_h then tap take_while drop_while sum minmax reverse_each map! compact! uniq! flatten! select! reject! sort! sort_by! pluck
+              values_at rotate sample shuffle cycle + - & | * <=> at dig fetch slice [] second third many? excluding without including in_groups_of exclude? compact_blank]
+    def arr_call(me, n, args, used)
+      return list_call(me, n, args, used) if mine?(me, n)
+      super
+    end
+    # What this file does for lists; the rest is as it was.
+    def mine?(me, n)
+      return false if @fn.kind == :middleware || me.type[1] == :ipnet
+      return true if n.block.is_a?(Prism::BlockArgumentNode) || (n.block && !n.block.parameters.nil? && !n.block.parameters.is_a?(Prism::NumberedParametersNode) && (n.block.parameters.is_a?(Prism::ItParametersNode) || block_shape(n.block) != 1))
+      return true if n.block && (breaks?(n.block) || nexts?(n.block.body))
+      !%i[length size count empty? none? any? first last max min join include? to_a << push each map select filter reject all? find detect sum grep compact reverse take_while []].include?(n.name) ||
+        (%i[first last sum max min count any? none? compact].include?(n.name) && (n.arguments || (n.block && %i[max min].include?(n.name)))) || (me.parts && me.type[1] == :mixed) || any?(me.type[1]) || tup?(me.type[1]) || hash?(me.type[1])
+    end
+    def nexts?(node) = node && (node.is_a?(Prism::NextNode) || (!node.is_a?(Prism::BlockNode) && !node.is_a?(Prism::LambdaNode) && node.compact_child_nodes.any? { nexts?(_1) }))
+    def block_shape(b)
+      p = b.parameters.parameters
+      return 0 unless p
+      return 2 if p.requireds.any?(Prism::MultiTargetNode) || p.optionals.any? || p.rest || p.posts.any?
+      p.requireds.size
+    end
+
+    def list_call(me, n, args, used)
+      blk = n.block ? blk_of(n.block) : nil
+      name = n.name
+      arg = ->(i = 0) { settle(expr(args[i])) }
+      int = ->(i = 0) { v = need(arg.(i), name); v.type == :int ? v : nope("#{name}(#{show(v.type)})", n) }
+      case name
+      when :each, :reverse_each
+        me = reversed(me) if name == :reverse_each
+        items(me, unroll: true) { |x| call_block(blk, [x]) }
+        return me
+      when :each_with_index then items(me, unroll: true) { |x, i| call_block(blk, [x, i]) }; return me
+      when :each_with_object
+        memo = real(expr(args[0]))
+        memo = held(memo)
+        items(me) { |x| call_block(blk, [x, memo]) }
+        return memo
+      when :map, :collect, :flat_map, :collect_concat, :filter_map, :map!
+        if blk.nil? && name == :map then return as_list(me) end
+        list, code = gather do |add|
+          items(me) do |x, i|
+            v = call_block(blk, name == :each_with_index ? [x, i] : [x])
+            case name
+            when :filter_map
+              v = settle(v)
+              if v.type == :nil || v.type == :never then nil
+              elsif opt?(v.type) then some(v) { |y| add.(y) }
+              elsif v.type == :bool then emit "if #{v.code} {"; add.(V.new("true", :bool)); emit "}"
+              elsif any?(v.type) then fan(v, effect: true) { |y| add.(y) unless y.type == :nil; NIL }
+              else add.(v) end
+            when :flat_map, :collect_concat
+              v = real(v)
+              if arr?(v.type) then walk(v) { |y| add.(y) } elsif tup?(v.type) then spread(v, 0).each { add.(_1) } else add.(v) end
+            else add.(v) end
+          end
+        end
+        splice(code)
+        return list
+      when :select, :filter, :reject, :partition, :take_while, :drop_while, :delete_if, :select!, :reject!
+        me = as_list(me)
+        return name == :partition ? list_of([me, me]) : me if me.type[1] == :nil
+        yes, no = [1, 2].map { hold("#{arrays(me.type[1])}_new([])", me.type) }
+        gone = tmp
+        emit "let #{gone} = false" if %i[take_while drop_while].include?(name)
+        walk(me) do |x|
+          if %i[take_while drop_while].include?(name)
+            code, c = lines { truth(settle(call_block(blk, [x]))) }
+            emit "if !#{gone} {"
+            splice(code)
+            emit "if !(#{c}) { #{gone} = true } }"
+            emit "if #{name == :take_while ? "#{gone} { break }" : "!#{gone} { continue }"}"
+            emit "#{slot(arrays(me.type[1]), yes)}.push(#{x.code})"
+          else
+            c = truth(settle(call_block(blk, [x])))
+            emit "if #{c} { #{slot(arrays(me.type[1]), yes)}.push(#{x.code}) } else { #{slot(arrays(me.type[1]), no)}.push(#{x.code}) }"
+          end
+        end
+        return list_of([yes, no]) if name == :partition
+        out = %i[reject delete_if reject!].include?(name) ? no : yes
+        emit "#{slot(arrays(me.type[1]), me)} = #{slot(arrays(me.type[1]), out)}.clone()" if %i[delete_if select! reject!].include?(name)
+        return %i[delete_if select! reject!].include?(name) ? me : out
+      when :find, :detect, :find_index, :any?, :all?, :none?, :one?, :count
+        if blk.nil?
+          me = as_list(me)
+          case name
+          when :count
+            return V.new(me.type[1] == :nil ? "0" : "#{len(me)}.to_i64()", :int) if args.empty?
+            x = held(arg.())
+            r = tmp
+            emit "let #{r}: i64 = 0"
+            walk(me) { |y| emit "if #{equal(y, x, false).code} { #{r} += 1 }" }
+            return V.new(r, :int)
+          when :any?, :none?, :all?, :one?
+            nope("#{name} with a pattern", n) if args.any?
+            r = tmp
+            emit "let #{r}: i64 = 0"
+            emit "let n#{r}: i64 = 0"
+            walk(me) { |y| emit "n#{r} += 1"; emit "if #{truth(y)} { #{r} += 1 }" }
+            return V.new({ any?: "(#{r} > 0)", none?: "(#{r} == 0)", all?: "(#{r} == n#{r})", one?: "(#{r} == 1)" }[name], :bool)
+          when :find_index
+            x = held(arg.())
+            r = tmp
+            emit "let #{r}: Option<i64> = .None"
+            walk(me) { |y, i| emit "if #{equal(y, x, false).code} { #{r} = .Some(#{i.code})\nbreak }" }
+            return V.new(r, [:opt, :int])
+          else nope("#{name} without a block", n) end
+        end
+        t = elem(real(me).then { |m| me = m })
+        r = tmp
+        case name
+        when :find, :detect
+          got = nil
+          code, = lines { items(me) { |x| c = truth(settle(call_block(blk, [x]))); got = real(x); emit "if #{c} { \u0005\nbreak }" } }
+          return NIL unless got
+          rt = opt(got.type)
+          emit "let #{r}: #{blood(rt)} = #{zero(rt)}"
+          splice(code.map { |l| l.sub("\u0005", "#{r} = #{coerce(got, rt).code}") })
+          return V.new(r, rt)
+        when :find_index
+          emit "let #{r}: Option<i64> = .None"
+          items(me) { |x, i| c = truth(settle(call_block(blk, [x]))); emit "if #{c} { #{r} = .Some(#{i.code})\nbreak }" }
+          return V.new(r, [:opt, :int])
+        when :count, :one?
+          emit "let #{r}: i64 = 0"
+          items(me) { |x| c = truth(settle(call_block(blk, [x]))); emit "if #{c} { #{r} += 1 }" }
+          return name == :count ? V.new(r, :int) : V.new("(#{r} == 1)", :bool)
+        else
+          emit "let #{r} = #{name != :any?}"
+          items(me) { |x| c = truth(settle(call_block(blk, [x]))); emit "if #{name == :all? ? "!(#{c})" : c} { #{r} = #{name == :any?}\nbreak }" }
+          _ = t
+          return V.new(r, :bool)
+        end
+      when :sum
+        init = args[0] ? arg.() : nil
+        got = nil
+        acc = tmp
+        code, = lines do
+          items(me) do |x|
+            v = need(blk ? settle(call_block(blk, [x])) : settle(x), :+)
+            got = got ? join(got, v.type) : (init ? join(init.type, v.type) : v.type)
+            emit "\u0006#{v.type.inspect}\u0006#{v.code}"
+          end
+        end
+        return init || from_ruby(0) unless got
+        nope("the sum of #{show(got)}", n) unless %i[int float str].include?(got) || arr?(got)
+        if got == :str || arr?(got)
+          init or nope("a sum of #{show(got)} without a start", n)
+          return list_call(me, Prism.parse("x.reduce(y) { |a, b| a + b }").value.statements.body[0].then { |c| Rewritten.new(c, [args[0]], c.block) }, [args[0]], used) unless blk
+          nope("a sum of #{show(got)} with a block", n)
+        end
+        emit "let #{acc}: #{blood(got)} = #{init ? coerce(init, got).code : zero(got)}"
+        splice(code.map { |l| next l unless l.start_with?("\u0006"); ty, c = l[1..].split("\u0006", 2); v = coerce(V.new(c, eval(ty)), got); got == :int ? "#{acc} = cx.rt.iadd(#{acc}, #{v.code})?" : "#{acc} = #{acc} + #{v.code}" })
+        return V.new(acc, got)
+      when :reduce, :inject
+        nope("#{name} with a symbol", n) if args.any? { _1.is_a?(Prism::SymbolNode) } || (blk.nil?)
+        me = as_list(me)
+        return args[0] ? arg.() : NIL if me.type[1] == :nil
+        start = args[0] ? real(expr(args[0])) : nil
+        # The kind of what is carried along is found by going round until it settles.
+        t = start ? start.type : me.type[1]
+        acc = tmp
+        4.times do
+          held_lines, @fn.lines = @fn.lines, []
+          r = nil
+          walk(me) { |x| r = real(call_block(blk, [V.new(acc, t), x])) }
+          @fn.lines = held_lines
+          nt = join(t, r.type)
+          break if nt == t
+          t = nt
+        end
+        if start
+          emit "let #{acc}: #{blood(t)} = #{coerce(start, t).code}"
+          walk(me) { |x| r = real(call_block(blk, [V.new(acc, t), x])); emit "#{acc} = #{coerce(r, t).code}" unless r.type == :never }
+          return V.new(acc, t)
+        end
+        emit "let #{acc}: #{blood(t)} = #{zero(t)}"
+        first = tmp
+        emit "let #{first} = true"
+        walk(me) do |x|
+          code, r = lines { real(call_block(blk, [V.new(acc, t), x])) }
+          emit "if #{first} { #{first} = false\n#{acc} = #{coerce(x, t).code} } else {"
+          splice(code)
+          emit "#{acc} = #{coerce(r, t).code}" unless r.type == :never
+          emit "}"
+        end
+        return hold("(if #{first} { #{zero(opt(t))} } else { #{coerce(V.new(acc, t), opt(t)).code} })", opt(t))
+      when :group_by, :index_by, :index_with, :tally, :to_h, :each_slice, :each_cons
+        return keyed(me, n, args, blk)
+      when :sort_by, :min_by, :max_by, :sort, :min, :max, :minmax, :uniq, :sort!, :uniq!, :sort_by!
+        return ordered(me, n, args, blk)
+      when :to_set then return list_call(me, Rewritten.new(n, [], nil, :uniq), [], used)
+      when :to_a, :entries then return as_list(me)
+      when :zip
+        me = as_list(me)
+        others = args.map { held(as_list(expr(_1))) }
+        list, code = gather do |add|
+          walk(me) do |x, i|
+            add.(list_of([x, *others.map { |o| o.type[1] == :nil ? NIL : (ii = hold("#{i.code}.to_u64()", :raw); hold("(if #{ii.code} < #{len(o)} { #{opt?(o.type[1]) ? at(o, ii.code) : "Option.Some(#{at(o, ii.code)})"} } else { .None })", opt(o.type[1]))) }]))
+          end
+        end
+        splice(code)
+        return list
+      when :flatten
+        nope("flatten with a depth", n) if args.any?
+        list, code = gather { |add| flatten_into(as_list(me), add) }
+        splice(code)
+        return list
+      when :compact, :compact_blank, :compact!
+        me = as_list(me)
+        t = me.type[1]
+        return me unless opt?(t) || any?(t) || name == :compact_blank
+        list, code = gather do |add|
+          walk(me) do |x|
+            if name == :compact_blank && opt?(t) then some(x) { |y| emit "if !(#{blank(y)}) {"; add.(y); emit "}" }
+            elsif name == :compact_blank then emit "if !(#{blank(x)}) {"; add.(x); emit "}"
+            elsif opt?(t) then some(x) { |y| add.(y) }
+            else fan(x, effect: true) { |y| add.(y) unless y.type == :nil; NIL } end
+          end
+        end
+        splice(code)
+        return list
+      when :first, :take, :last, :drop
+        me = as_list(me)
+        t = me.type[1]
+        if args.empty?
+          return NIL if t == :nil
+          at_i = name == :first ? "0" : "#{len(me)} - 1"
+          return hold("(if #{len(me)} > 0 { #{opt?(t) || any?(t) ? at(me, at_i) : "Option.Some(#{at(me, at_i)})"} } else { #{zero(opt(t))} })", opt(t))
+        end
+        k = held(int.())
+        emit "if #{k.code} < 0 { fail cx.rt.raise(.Argument, \"negative array size\") }"
+        return me if t == :nil
+        out = hold("#{arrays(t)}_new([])", me.type)
+        i, from, to = tmp, tmp, tmp
+        emit "let n#{i}: i64 = #{len(me)}.to_i64()"
+        emit "let #{from}: i64 = #{{ first: "0", take: "0", last: "std.num.max(n#{i} - #{k.code}, 0)", drop: "std.num.min(#{k.code}, n#{i})" }[name]}"
+        emit "let #{to}: i64 = #{{ first: "std.num.min(#{k.code}, n#{i})", take: "std.num.min(#{k.code}, n#{i})", last: "n#{i}", drop: "n#{i}" }[name]}"
+        emit "for #{i} in #{from}.to_u64()..#{to}.to_u64() { let x = #{at(me, i)}\n#{slot(arrays(t), out)}.push(x) }"
+        return out
+      when :second, :third then return index_of(as_list(me), from_ruby(name == :second ? 1 : 2))
+      when :[], :at, :dig, :slice, :fetch
+        me2 = me
+        if args.size == 1 && !args[0].is_a?(Prism::RangeNode)
+          i = arg.()
+          return (me.parts[1][i.lit] || NIL) if me.parts && me.parts[0] == :list && i.lit.is_a?(Integer) && name != :fetch
+          if i.type == :int
+            r = index_of(as_list(me2), i)
+            if name == :fetch
+              r = held(r)
+              emit "if !#{r.code}.is_some() { fail cx.rt.raise(.Error, \"index outside of array bounds\") }" if opt?(r.type)
+              return opt?(r.type) ? need(r, :fetch) : r
+            end
+            return r
+          end
+        end
+        return part_of(as_list(me), n, args) if (args.size == 2 || (args.size == 1 && args[0].is_a?(Prism::RangeNode))) && %i[[] slice].include?(name)
+        if name == :dig && args.size >= 1
+          v = index_of(as_list(me), need(arg.(), :dig))
+          return v if args.size == 1
+          return safe_on(v, Rewritten.new(n, args[1..], nil, :dig))
+        end
+      when :values_at then return list_of(args.map { index_of(as_list(me), need(settle(expr(_1)), :values_at)) })
+      when :reverse then return reversed(me)
+      when :include?, :member?, :exclude?
+        x = arg.()
+        r = if me.parts && me.parts[0] == :list && me.parts[1].size <= 16 then in_list(me, x)
+            else
+              x = held(x)
+              l = as_list(me)
+              rr = tmp
+              emit "let #{rr} = false"
+              walk(l) { |y| emit "if #{equal(y, x, false).code} { #{rr} = true\nbreak }" }
+              V.new(rr, :bool)
+            end
+        return name == :exclude? ? V.new("!(#{r.code})", :bool) : r
+      when :index
+        return list_call(me, Rewritten.new(n, args, n.block, :find_index), args, used)
+      when :empty?, :size, :length, :many?
+        return from_ruby(name == :empty? ? me.parts[1].empty? : name == :many? ? me.parts[1].size > 1 : me.parts[1].size) if me.parts && me.parts[0] == :list
+        me = as_list(me)
+        l = me.type[1] == :nil ? "0u64" : len(me)
+        return V.new(name == :empty? ? "(#{l} == 0)" : name == :many? ? "(#{l} > 1)" : "#{l}.to_i64()", name == :size || name == :length ? :int : :bool)
+      when :join
+        sep = args[0] ? arg.() : from_ruby("")
+        sep = sep.type == :nil ? from_ruby("") : sep
+        at_ = tmp
+        first = tmp
+        emit "let #{at_} = cx.rt.begin()"
+        emit "let #{first} = true"
+        joiner = ->(x) do
+          x = real(x)
+          if arr?(x.type) then walk(x) { |y| joiner.(y) }
+          elsif tup?(x.type) then spread(x, 0).each { joiner.(_1) }
+          else
+            emit "if #{first} { #{first} = false } else { cx.rt.add(#{sep.code}) }"
+            add_text(as_text(x))
+          end
+        end
+        items(me) { |x| joiner.(x) }
+        return hold("cx.rt.done(#{at_})", :str)
+      when :push, :append, :<<, :concat, :unshift, :prepend, :insert
+        me = held(settle(me))
+        vals = name == :concat ? [] : (name == :insert ? args[1..] : args).map { real(expr(_1)) }
+        if me.type[1] == :nil
+          nope("#{name} to a list whose kind is not known yet: say what it holds where it is made", n)
+        end
+        t = me.type[1]
+        vals.each { |v| blood(join(t, v.type)) == blood(t) && (join(t, v.type) == t || !any?(join(t, v.type))) or nope("a list of #{show(t)} that is given #{show(v.type)}", n) }
+        case name
+        when :concat then args.each { |a| o = as_list(expr(a)); walk(o) { |y| emit "#{slot(arrays(t), me)}.push(#{coerce(y, t).code})" } }
+        when :unshift, :prepend then vals.reverse_each { |v| emit "let _ = try #{slot(arrays(t), me)}.insert(0, #{coerce(v, t).code})" }
+        when :insert
+          at_i = held(int.())
+          emit "if #{at_i.code} < 0 || #{at_i.code}.to_u64() > #{len(me)} { fail cx.rt.elsewhere(\"insert outside a list\") }"
+          vals.reverse_each { |v| emit "let _ = try #{slot(arrays(t), me)}.insert(#{at_i.code}.to_u64(), #{coerce(v, t).code})" }
+        else vals.each { |v| emit "#{slot(arrays(t), me)}.push(#{coerce(v, t).code})" } end
+        return me
+      when :pop, :shift
+        nope("#{name} with a count", n) if args.any?
+        me = held(settle(me))
+        t = me.type[1]
+        return NIL if t == :nil
+        r = tmp
+        emit "let #{r}: #{blood(opt(t))} = #{zero(opt(t))}"
+        emit "if #{len(me)} > 0 { let x = #{at(me, name == :pop ? "#{len(me)} - 1" : "0")}\nlet _ = try #{slot(arrays(t), me)}.remove(#{name == :pop ? "#{len(me)} - 1" : "0"})\n#{r} = #{coerce(V.new("x", t), opt(t)).code} }"
+        return V.new(r, opt(t))
+      when :delete
+        me = held(settle(me))
+        t = me.type[1]
+        x = held(arg.())
+        return NIL if t == :nil
+        keep = hold("#{arrays(t)}_new([])", me.type)
+        r = tmp
+        emit "let #{r} = false"
+        walk(me) { |y| emit "if #{equal(y, x, false).code} { #{r} = true } else { #{slot(arrays(t), keep)}.push(#{y.code}) }" }
+        emit "if #{r} { #{slot(arrays(t), me)} = #{slot(arrays(t), keep)}.clone() }"
+        return hold("(if #{r} { #{coerce(x, opt(x.type)).code} } else { #{zero(opt(x.type))} })", opt(x.type))
+      when :clear then me = held(settle(me)); emit("#{slot(arrays(me.type[1]), me)}.truncate(0)") unless me.type[1] == :nil; return me
+      when :dup, :clone then me = as_list(me); return me.type[1] == :nil ? me : copy_list(me)
+      when :freeze, :itself then return me
+      when :+, :-, :&, :|, :excluding, :without, :including
+        me = as_list(me)
+        o = name == :including || name == :excluding || name == :without ? (args.size == 1 && arr?(real_type(expr(args[0]))) ? as_list(expr(args[0])) : real(list_of(args.map { real(expr(_1)) }))) : as_list(expr(args[0]))
+        o = held(o)
+        list, code = gather do |add|
+          case name
+          when :+, :including then walk(me) { |x| add.(x) }; walk(o) { |x| add.(x) }
+          when :-, :excluding, :without, :&
+            walk(me) do |x|
+              hit = tmp
+              emit "let #{hit} = false"
+              walk(o) { |y| emit "if #{equal(x, y, false).code} { #{hit} = true\nbreak }" }
+              emit "if #{name == :& ? hit : "!#{hit}"} {"
+              add.(x)
+              emit "}"
+            end
+          when :| then walk(me) { |x| add.(x) }; walk(o) { |x| add.(x) }
+          end
+        end
+        splice(code)
+        return %i[& |].include?(name) ? ordered(list, Rewritten.new(n, [], nil, :uniq), [], nil) : list
+      when :*
+        s = arg.()
+        return list_call(me, Rewritten.new(n, args, nil, :join), args, used) if %i[str safe].include?(s.type)
+      when :then, :yield_self then return call_block(blk, [me])
+      when :tap then call_block(blk, [me]); return me
+      when :in_groups_of, :cycle, :sample, :shuffle, :rotate then nope("`#{name}` on a list", n)
+      when :pluck
+        keys = args.map { expr(_1).lit or nope("pluck with a name that is worked out", n) }
+        list, code = gather { |add| items(me) { |x| vs = keys.map { |k| typed_call(x, Prism.parse("x[:#{k}]").value.statements.body[0].then { |c| Rewritten.new(c, c.arguments.arguments, nil) }, Prism.parse("x[#{k.inspect}]").value.statements.body[0].arguments.arguments, true) }; add.(vs.size == 1 ? vs[0] : list_of(vs)) } }
+        splice(code)
+        return list
+      end
+      nil
+    end
+    # A call the compiler makes of another: the same place in the source, another name or other arguments.
+    Rewritten = Struct.new(:node, :args, :block, :as) do
+      def name = as || node.name
+      def arguments = args.empty? ? nil : self
+      def slice = node.slice
+      def location = node.location
+      def receiver = node.receiver
+      def safe_navigation? = false
+      def is_a?(k) = k == Prism::CallNode || super
+    end
+    def some_of(x) = (t = tmp; emit("let .Some(#{t}) = #{x.code} else { continue }"); V.new(t, x.type[1]))
+    def as_text(x) = x
+    def reversed(me)
+      me = as_list(me)
+      return me if me.type[1] == :nil
+      out = hold("#{arrays(me.type[1])}_new([])", me.type)
+      i = tmp
+      emit "let #{i} = #{len(me)}"
+      emit "while #{i} > 0 { #{i} -= 1\nlet x = #{at(me, i)}\n#{slot(arrays(me.type[1]), out)}.push(x) }"
+      out
+    end
+    def flatten_into(l, add)
+      walk(l) do |x|
+        x = real(x)
+        if arr?(x.type) then flatten_into(x, add) elsif tup?(x.type) then spread(x, 0).each { |y| arr?(real(y).type) ? flatten_into(real(y), add) : add.(y) }
+        elsif any?(x.type) && kinds_of(x.type).any? { arr?(_1) } then fan(x, effect: true) { |y| arr?(y.type) ? flatten_into(y, add) : add.(y); NIL }
+        else add.(x) end
+      end
+    end
+    def index_of(me, i)
+      return NIL if me.type[1] == :nil
+      me = held(me)
+      t = me.type[1]
+      i = held(i)
+      at_ = tmp
+      emit "let #{at_}: i64 = if #{i.code} < 0 { #{len(me)}.to_i64() + #{i.code} } else { #{i.code} }"
+      hold("(if #{at_} >= 0 && #{at_} < #{len(me)}.to_i64() { #{opt?(t) || any?(t) ? at(me, "#{at_}.to_u64()") : "Option.Some(#{at(me, "#{at_}.to_u64()")})"} } else { #{zero(opt(t))} })", opt(t))
+    end
+    # list[from, count] and list[a..b], as Ruby cuts them: nil when the start is past the end.
+    def part_of(me, n, args)
+      return NIL if me.type[1] == :nil
+      me = held(me)
+      t = me.type[1]
+      ln = tmp
+      emit "let #{ln}: i64 = #{len(me)}.to_i64()"
+      from, count = tmp, tmp
+      if args.size == 2
+        a, c = args.map { held(need(settle(expr(_1)), :[])) }
+        emit "let #{from}: i64 = if #{a.code} < 0 { #{ln} + #{a.code} } else { #{a.code} }"
+        emit "let #{count}: i64 = #{c.code}"
+      else
+        r = args[0]
+        a = r.left ? held(need(settle(expr(r.left)), :[])) : from_ruby(0)
+        emit "let #{from}: i64 = if #{a.code} < 0 { #{ln} + #{a.code} } else { #{a.code} }"
+        if r.right
+          b = held(need(settle(expr(r.right)), :[]))
+          emit "let #{count}: i64 = (if #{b.code} < 0 { #{ln} + #{b.code} } else { #{b.code} }) - #{from} + #{r.exclude_end? ? 0 : 1}"
+        else emit "let #{count}: i64 = #{ln} - #{from}" end
+      end
+      out = tmp
+      emit "let #{out}: Option<u32> = .None"
+      emit "if #{from} >= 0 && #{from} <= #{ln} && #{count} >= 0 {"
+      l = hold("#{arrays(t)}_new([])", me.type)
+      i = tmp
+      emit "for #{i} in #{from}.to_u64()..std.num.min(#{from} + #{count}, #{ln}).to_u64() { let x = #{at(me, i)}\n#{slot(arrays(t), l)}.push(x) }"
+      emit "#{out} = .Some(#{l.code})"
+      emit "}"
+      emit "if #{from} >= 0 && #{from} <= #{ln} && #{count} < 0 && #{args.size == 1} { #{out} = .Some(#{arrays(t)}_new([])) }"
+      V.new(out, [:opt, me.type])
+    end
+
+    # group_by, index_by, tally, to_h: a hash made from a list.
+    def keyed(me, n, args, blk)
+      name = n.name
+      case name
+      when :each_slice, :each_cons then nope("`#{name}`", n)
+      when :to_h
+        rows = []
+        code, = lines do
+          items(me) do |x|
+            pair = blk ? call_block(blk, [x]) : x
+            k, v = spread(pair, 2)
+            k, v = settle(k), real(v)
+            rows << [k, v]
+            emit "\u0007#{rows.size - 1}"
+          end
+        end
+        return V.new(nil, :options, {}) if rows.empty? && false
+        kt = rows.map { bare_some(_1[0].type) }.reduce { |a, b| join(a, b) } || :nil
+        vt = rows.map { _1[1].type }.reduce { |a, b| join(a, b) } || :nil
+        h = hash_new(kt, vt)
+        code.each do |l|
+          next @fn.lines << l unless l.start_with?("\u0007")
+          k, v = rows[l[1..].to_i]
+          k = need(k, :to_h) if opt?(k.type)
+          hash_put(h, k, v)
+        end
+        return h
+      when :tally
+        me = as_list(me)
+        h = hash_new(me.type[1], :int)
+        walk(me) { |x| at_ = hash_at(h, x); emit "if #{at_} >= 0 { #{hvals(h)}[#{at_}.to_u64()] += 1 } else { #{hkeys(h)}.push(#{x.code})\n#{hvals(h)}.push(1) }" } unless me.type[1] == :nil
+        return h
+      end
+      rows = []
+      code, = lines do
+        items(me) do |x|
+          k = settle(call_block(blk, [x]))
+          rows << [k, real(x)]
+          emit "\u0007#{rows.size - 1}"
+        end
+      end
+      return hash_new(:nil, :nil) if rows.empty?
+      if name == :index_with
+        kt = rows.map { _1[1].type }.reduce { |a, b| join(a, b) }
+        vt = rows.map { _1[0].type }.reduce { |a, b| join(a, b) }
+        h = hash_new(kt, vt)
+        code.each { |l| next @fn.lines << l unless l.start_with?("\u0007"); k, x = rows[l[1..].to_i]; hash_put(h, x, k) }
+        return h
+      end
+      kt = rows.map { _1[0].type }.reduce { |a, b| join(a, b) }
+      et = rows.map { _1[1].type }.reduce { |a, b| join(a, b) }
+      h = hash_new(kt, name == :group_by ? [:arr, et] : et)
+      code.each do |l|
+        next @fn.lines << l unless l.start_with?("\u0007")
+        k, x = rows[l[1..].to_i]
+        next hash_put(h, k, x) if name == :index_by
+        k = held(coerce(k, kt))
+        at_ = hash_at(h, k)
+        emit "if #{at_} < 0 { #{hkeys(h)}.push(#{k.code})\n#{hvals(h)}.push(#{arrays(et)}_new([]))\n#{at_} = #{hkeys(h)}.len().to_i64() - 1 }"
+        emit "#{arrays(et)}[#{hvals(h)}[#{at_}.to_u64()].to_u64()].push(#{coerce(x, et).code})"
+      end
+      h
+    end
+    def bare_some(t) = t
+
+    # sort, sort_by, min_by, max_by, uniq: the order of things. Sorting keeps equal things in the order they came.
+    def ordered(me, n, args, blk)
+      name = n.name.to_s.chomp("!").to_sym
+      me0 = me
+      me = held(as_list(me))
+      t = me.type[1]
+      return (%i[min max min_by max_by].include?(name) ? NIL : name == :minmax ? list_of([NIL, NIL]) : me) if t == :nil
+      nope("`#{name}` with arguments", n) if args.any?
+      keys = nil
+      if blk && name != :sort
+        ks = []
+        code, = lines { walk(me) { |x| k = real(call_block(blk, [x])); ks << k; emit "\u0008#{ks.size - 1}" } }
+        kt = ks.map(&:type).reduce { |a, b| join(a, b) }
+        keys = hold("#{arrays(kt)}_new([])", [:arr, kt])
+        splice(code.map { |l| l.start_with?("\u0008") ? "#{slot(arrays(kt), keys)}.push(#{coerce(ks[l[1..].to_i], kt).code})" : l })
+      else
+        nope("sort with a block", n) if blk
+        keys = me
+      end
+      kt = keys.type[1]
+      if name == :uniq
+        out = hold("#{arrays(t)}_new([])", me.type)
+        seen = hold("#{arrays(kt)}_new([])", keys.type)
+        walk(me) do |x, i|
+          k = hold("#{at(keys, "#{i.code}.to_u64()")}", kt)
+          hit = tmp
+          emit "let #{hit} = false"
+          walk(seen) { |y| emit "if #{equal(y, k, false).code} { #{hit} = true\nbreak }" }
+          emit "if !#{hit} { #{slot(arrays(kt), seen)}.push(#{k.code})\n#{slot(arrays(t), out)}.push(#{x.code}) }"
+        end
+        emit "#{slot(arrays(t), me)} = #{slot(arrays(t), out)}.clone()" if n.name == :uniq!
+        return n.name == :uniq! ? me : out
+      end
+      less = order_fn(kt, n)
+      case name
+      when :min, :max, :min_by, :max_by, :minmax
+        pick = ->(want_max) do
+          best = tmp
+          emit "let #{best}: i64 = 0 - 1"
+          i = tmp
+          emit "for #{i} in 0..#{len(keys)} {"
+          emit "if #{best} < 0 { #{best} = #{i}.to_i64() } else {"
+          a, b = at(keys, "#{best}.to_u64()"), at(keys, i)
+          emit "let c = #{less}(mut cx, #{want_max ? "#{a}, #{b}" : "#{b}, #{a}"})?"
+          emit "if c < 0 { #{best} = #{i}.to_i64() } }"
+          emit "}"
+          hold("(if #{best} >= 0 { #{opt?(t) || any?(t) ? at(me, "#{best}.to_u64()") : "Option.Some(#{at(me, "#{best}.to_u64()")})"} } else { #{zero(opt(t))} })", opt(t))
+        end
+        return list_of([pick.(false), pick.(true)]) if name == :minmax
+        r = pick.(%i[max max_by].include?(name))
+        sure = me0.parts && me0.parts[0] == :list && me0.parts[1].any? && !opt?(t) && !any?(t)
+        return sure ? hold("(#{r.code} ?? #{zero(t)})", t) : r
+      else
+        # A merge sort over places, so that equal keys stay in their order.
+        idx, buf, w = tmp, tmp, tmp
+        emit "let #{idx}: Vec<u64> = []"
+        emit "let #{buf}: Vec<u64> = []"
+        emit "for i in 0..#{len(keys)} { #{idx}.push(i)\n#{buf}.push(i) }"
+        emit "let #{w}: u64 = 1"
+        emit "while #{w} < #{idx}.len() {"
+        emit "let lo: u64 = 0"
+        emit "while lo < #{idx}.len() {"
+        emit "let mid = std.num.min(lo + #{w}, #{idx}.len())"
+        emit "let hi = std.num.min(lo + 2 * #{w}, #{idx}.len())"
+        emit "let i = lo"
+        emit "let j = mid"
+        emit "let k = lo"
+        emit "while i < mid && j < hi {"
+        emit "let c = #{less}(mut cx, #{at(keys, "#{idx}[j]")}, #{at(keys, "#{idx}[i]")})?"
+        emit "if c < 0 { #{buf}[k] = #{idx}[j]\nj += 1 } else { #{buf}[k] = #{idx}[i]\ni += 1 }"
+        emit "k += 1 }"
+        emit "while i < mid { #{buf}[k] = #{idx}[i]\ni += 1\nk += 1 }"
+        emit "while j < hi { #{buf}[k] = #{idx}[j]\nj += 1\nk += 1 }"
+        emit "lo += 2 * #{w} }"
+        emit "for i in 0..#{idx}.len() { #{idx}[i] = #{buf}[i] }"
+        emit "#{w} = #{w} * 2 }"
+        out = hold("#{arrays(t)}_new([])", me.type)
+        emit "for i in 0..#{idx}.len() { let x = #{at(me, "#{idx}[i]")}\n#{slot(arrays(t), out)}.push(x) }"
+        emit "#{slot(arrays(t), me)} = #{slot(arrays(t), out)}.clone()" if n.name.end_with?("!")
+        n.name.end_with?("!") ? me : out
+      end
+    end
+    # A function that compares two values of a kind as `<=>` does: below zero, zero or above. What cannot be compared
+    # is an error, as in Ruby.
+    def order_fn(t, n)
+      name = "cmp_#{fn_id([:cmp, t])}"
+      key = [:cmp, t]
+      return name if @fns.key?(key)
+      function(key, name, args: { a: t, b: t }, file: @fn.file, mod: Object, kind: :module) do
+        a, b = V.new("v_a", t), V.new("v_b", t)
+        learn([:ret, key], :int)
+        compare(a, b, n)
+      end
+      name
+    end
+    def compare(a, b, n)
+      t = a.type
+      fail_ = -> { emit "if true { fail cx.rt.raise(.Argument, \"comparison failed\") }"; V.new("0", :never) }
+      case t
+      when :int, :time, :date then V.new("(if #{a.code} < #{b.code} { 0 - 1 } else if #{a.code} > #{b.code} { 1 } else { 0 })", :int)
+      when :float then emit "if #{a.code} != #{a.code} || #{b.code} != #{b.code} { fail cx.rt.raise(.Argument, \"comparison of Float with Float failed\") }"; V.new("(if #{a.code} < #{b.code} { 0 - 1 } else if #{a.code} > #{b.code} { 1 } else { 0 })", :int)
+      when :str, :sym, :safe then hold("text_cmp(mut cx, #{a.code}, #{b.code})", :int)
+      when :bool then emit "if #{a.code} != #{b.code} { fail cx.rt.raise(.Argument, \"comparison of true with false failed\") }"; V.new("0", :int)
+      else
+        if opt?(t)
+          a, b = held(a), held(b)
+          r = tmp
+          emit "let #{r}: i64 = 0"
+          emit "if #{a.code} is .Some(p) { if #{b.code} is .Some(q) {"
+          c = compare(V.new("p", t[1]), V.new("q", t[1]), n)
+          emit "#{r} = #{c.code}"
+          emit "} else { fail cx.rt.raise(.Argument, \"comparison with nil failed\") } } else if #{b.code}.is_some() { fail cx.rt.raise(.Argument, \"comparison of NilClass failed\") }"
+          return V.new(r, :int)
+        end
+        if tup?(t) || arr?(t)
+          r = tmp
+          emit "let #{r}: i64 = 0"
+          if tup?(t)
+            xs, ys = spread(a, 0), spread(b, 0)
+            xs.zip(ys).each { |x, y| emit "if #{r} == 0 {"; c = compare(x, y, n); emit "#{r} = #{c.code}"; emit "}" }
+          else
+            return V.new("0", :int) if t[1] == :nil
+            i = tmp
+            emit "let #{i}: u64 = 0"
+            emit "while #{r} == 0 && #{i} < #{len(a)} && #{i} < #{len(b)} {"
+            c = compare(hold(at(a, i), t[1]), hold(at(b, i), t[1]), n)
+            emit "#{r} = #{c.code}"
+            emit "#{i} += 1 }"
+            emit "if #{r} == 0 { #{r} = if #{len(a)} < #{len(b)} { 0 - 1 } else if #{len(a)} > #{len(b)} { 1 } else { 0 } }"
+          end
+          return V.new(r, :int)
+        end
+        if any?(t)
+          same_kind = kinds_of(t).map { |m| "(#{a.code} is #{m == :nil ? ".N" : ".K#{kind_id(m)}(_)"} && #{b.code} is #{m == :nil ? ".N" : ".K#{kind_id(m)}(_)"})" }
+          nums = kinds_of(t) & %i[int float]
+          return fan(a) { |x| fan(b) { |y| x.type == y.type && x.type != :nil ? compare(x, y, n) : (nums.include?(x.type) && nums.include?(y.type) ? compare(coerce(x, :float), coerce(y, :float), n) : fail_.()) } }.then { |r| _ = same_kind; r }
+        end
+        if inst?(t) && (d = @app.find_def(klass(t), :<=>))
+          r = call_def(d, a, [b], d.node, kind: :object, mod: d.owner, cls: t[1], blk: nil)
+          r = need(r, :<=>)
+          return r
+        end
+        nope("comparing #{show(t)}", n)
+      end
+    end
+  end
+  class Compiler
+    prepend Hashes
+  end
+end

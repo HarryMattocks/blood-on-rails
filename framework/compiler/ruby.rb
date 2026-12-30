@@ -1,0 +1,606 @@
+module Bor
+  # A value the compiler already has, standing where the source would have an expression.
+  Given = Struct.new(:v, :location) do
+    def type = :given_node
+    def slice = "..."
+    def compact_child_nodes = []
+  end
+  # Code to be compiled later, standing where the source would have statements.
+  Thunk = Struct.new(:fn, :location) do
+    def type = :thunk_node
+    def slice = "..."
+    def compact_child_nodes = []
+  end
+  Write = Struct.new(:name, :value, :location)
+
+  # The rest of plain Ruby: assignment in all its forms, case, errors, formats, and what every value answers to.
+  module Ruby
+    NIL = V.new(".None", :nil)
+
+    def on_given_node(n) = n.v
+    def on_thunk_node(n) = n.fn.call
+    def given(v, at) = Given.new(v, at.location)
+
+    # What Ruby works out the same way every time, for values the source spells out: done while compiling, by Ruby.
+    FOLD = { String => %i[upcase downcase capitalize swapcase strip lstrip rstrip chomp chop chars size length bytesize reverse squish titleize camelize underscore dasherize humanize pluralize singularize parameterize
+                          tableize classify demodulize deconstantize foreign_key to_i to_f to_sym to_s to_str + * % == != < > <= >= <=> eql? start_with? end_with? include? empty? blank? present? presence center ljust rjust
+                          delete delete_prefix delete_suffix tr squeeze sub gsub index rindex count first last [] slice split lines succ next ord hex oct casecmp casecmp? between? truncate truncate_words match? =~
+                          upcase_first downcase_first indent strip_heredoc inquiry at from to remove],
+             Symbol => %i[to_s to_sym to_proc size length upcase downcase capitalize == != <=> empty? start_with? end_with? inspect name blank? present? presence],
+             Integer => %i[+ - * / % ** abs succ pred to_s to_i to_f to_r zero? positive? negative? even? odd? == != < > <= >= <=> between? clamp divmod fdiv gcd lcm digits bit_length ordinalize ordinal chr
+                           floor ceil round truncate times_ blank? present? presence minutes_ multiple_of? pow],
+             Float => %i[+ - * / % ** abs to_s to_i to_f zero? positive? negative? == != < > <= >= <=> between? clamp floor ceil round truncate nan? infinite? finite? divmod blank? present? presence],
+             NilClass => %i[to_s to_a to_i to_f inspect blank? present? presence == !=],
+             TrueClass => %i[to_s & | ^ ! == != blank? present? presence], FalseClass => %i[to_s & | ^ ! == != blank? present? presence] }
+    def fold(me, n, args)
+      return nil if me.parts && !me.lit.is_a?(String)
+      names = FOLD[me.lit.class] or return nil
+      return nil unless names.include?(n.name) && !n.block && (me.type != :safe)
+      return nil if me.lit.nil? && me.type != :nil
+      vals = args.map { |a| a.is_a?(Prism::KeywordHashNode) ? (o = expr(a); o.lit.all? { |_, v| !v.lit.nil? || v.type == :nil } ? o.lit.transform_values(&:lit) : (return nil)) : (v = expr(a); v.lit.nil? && v.type != :nil || v.type == :safe || v.parts && !v.lit.is_a?(String) ? (return nil) : v.lit) }
+      return nil if vals.any? { |x| !plain_value?(x) }
+      kw = vals.last.is_a?(Hash) && args.last.is_a?(Prism::KeywordHashNode) ? vals.pop : {}
+      r = begin; me.lit.public_send(n.name, *vals, **kw); rescue StandardError; return nil; end
+      r = r.to_a if r.is_a?(MatchData)
+      plain_value?(r) ? from_ruby(r) : nil
+    end
+    def plain_value?(x)
+      case x
+      when String, Symbol, Float, true, false, nil then !x.is_a?(ActiveSupport::SafeBuffer)
+      when Integer then x.bit_length < 63
+      when Regexp then true
+      when Array then x.all? { plain_value?(_1) }
+      when Hash then x.all? { |k, v| plain_value?(k) && plain_value?(v) }
+      else false end
+    end
+
+    # ---------- what every value answers to ----------
+
+    def typed_call(me, n, args, used)
+      name = n.name
+      blk = -> { blk_of(n.block) }
+      case name
+      when :then, :yield_self then return call_block(blk.(), [me]) if n.block
+      when :tap then (call_block(blk.(), [me = held(real(me))]); return me) if n.block
+      when :itself then return me if args.empty?
+      when :is_a?, :kind_of?, :instance_of?
+        if args.size == 1 && !(me.type.is_a?(Array) && %i[class required].include?(me.type[0]))
+          k = expr(args[0])
+          nope("#{name}(#{args[0].slice})", n) unless k.type.is_a?(Array) && k.type[0] == :class
+          return kind_test(me, k.type[1], n)
+        end
+      when :respond_to?
+        if args.size >= 1 && (s = expr(args[0]).lit).is_a?(Symbol) || s.is_a?(String)
+          return responds(me, s.to_sym, n)
+        end
+      when :public_send, :send, :__send__
+        if args.size >= 1 && ((s = expr(args[0]).lit).is_a?(Symbol) || s.is_a?(String))
+          return typed_call(me, Hashes::Rewritten.new(n, args[1..], n.block, s.to_sym), args[1..], used) || nope("`#{s}` on #{show(me.type)}", n)
+        end
+        nope("#{name} with a name that is worked out", n)
+      when :try, :try!
+        return try_call(me, n, args, used)
+      when :in?
+        if args.size == 1 && !(@fn.kind == :middleware)
+          me = held(real(me))
+          return typed_call(expr(args[0]), Hashes::Rewritten.new(n, [given(me, n)], nil, :include?), [given(me, n)], used)
+        end
+      when :presence_in
+        if args.size == 1
+          me = held(real(me))
+          hit = typed_call(expr(args[0]), Hashes::Rewritten.new(n, [given(me, n)], nil, :include?), [given(me, n)], used)
+          return hold("(if #{truth(hit)} { #{coerce(me, opt(me.type)).code} } else { #{zero(opt(me.type))} })", opt(me.type))
+        end
+      when :class
+        if args.empty?
+          ks = ruby_kind(me.type)
+          return V.new(nil, [:class, ks[0]]) if ks && ks.size == 1 && !any?(me.type)
+        end
+      when :frozen? then return from_ruby(true) if %i[int float sym bool nil time date].include?(me.type)
+      when :freeze, :dup, :clone, :+@ then return me if args.empty? && (%i[int float sym bool nil time date str safe range regex proc].include?(me.type) || me.type == :options && name == :freeze)
+      when :instance_variable_get, :instance_variable_set, :instance_eval, :instance_exec, :method, :define_singleton_method, :extend, :singleton_class
+        nope("`#{name}`", n) unless inst?(me.type) && name == :instance_variable_get
+      end
+      if !me.lit.nil? || me.type == :nil
+        r = fold(me, n, args) and return r
+      end
+      return match_call(me, n, args, used) if %i[=~ !~ match].include?(name) && args.size == 1 && (%i[str safe sym regex nil].include?(bare(me.type)))
+      super
+    end
+
+    def kind_test(me, k, n)
+      me = settle(me)
+      return fan(me) { |x| kind_test(x, k, n) } if any?(me.type)
+      if opt?(me.type)
+        inner = kind_test(V.new("x", me.type[1]), k, n)
+        on_nil = k == NilClass || k == Object || k == BasicObject || k == Kernel || k == Comparable && false
+        return from_ruby(on_nil) if inner.lit == on_nil
+        return V.new(inner.lit ? "#{held(me).code}.is_some()" : "!#{held(me).code}.is_some()", :bool)
+      end
+      return from_ruby(NilClass <= k) if me.type == :nil
+      return from_ruby(k == TrueClass || k == FalseClass ? nil : (TrueClass <= k)) .then { |r| r.type == :nil ? V.new(k == TrueClass ? me.code : "!#{me.code}", :bool) : r } if me.type == :bool
+      ks = ruby_kind(me.type) or nope("is_a?(#{k}) of #{show(me.type)}", n)
+      from_ruby(ks.all? { _1 <= k })
+    end
+    def responds(me, name, n)
+      me = settle(me)
+      return fan(me) { |x| responds(x, name, n) } if any?(me.type)
+      if opt?(me.type)
+        inner = responds(V.new("x", me.type[1]), name, n)
+        on_nil = nil.respond_to?(name)
+        return from_ruby(on_nil) if inner.lit == on_nil
+        return V.new(inner.lit ? "#{held(me).code}.is_some()" : "!#{held(me).code}.is_some()", :bool)
+      end
+      return from_ruby(nil.respond_to?(name)) if me.type == :nil
+      return from_ruby(true.respond_to?(name)) if me.type == :bool
+      ks = ruby_kind(me.type) or nope("respond_to?(:#{name}) of #{show(me.type)}", n)
+      # What a record answers to depends on its columns; the app has run, so Ruby knows.
+      from_ruby(ks.all? { |k| k.public_method_defined?(name) || (k.respond_to?(:column_names) && (k.column_names.include?(name.to_s) rescue false)) })
+    end
+    # `x.try(:name)`: nothing for nil, and nothing when the value does not answer to the name.
+    def try_call(me, n, args, used)
+      me = settle(me)
+      return NIL if me.type == :nil
+      if args.empty? && n.block
+        return safe_block(me) { |x| call_block(blk_of(n.block), [x]) }
+      end
+      s = args[0] && expr(args[0]).lit
+      nope("try with a name that is worked out", n) unless s.is_a?(Symbol) || s.is_a?(String)
+      call = Hashes::Rewritten.new(n, args[1..], n.block, s.to_sym)
+      safe_block(me) do |x|
+        r = responds(x, s.to_sym, n)
+        nope("try(:#{s}) on #{show(x.type)}, which may or may not answer to it", n) if r.lit.nil?
+        next NIL unless r.lit || n.name == :try!
+        typed_call(x, call, args[1..], used) || nope("`#{s}` on #{show(x.type)}", n)
+      end
+    end
+    def safe_block(me)
+      return fan(me) { |x| x.type == :nil ? NIL : yield(x) } if any?(me.type)
+      return yield(me) unless opt?(me.type)
+      me = held(me)
+      t = tmp
+      code, v = lines { @fn.depth += 1; r = real(yield(V.new(t, me.type[1]))); @fn.depth -= 1; r }
+      r = opt(v.type)
+      return NIL if v.type == :nil && code.empty?
+      out = tmp
+      emit "let #{out}: #{blood(r)} = #{zero(r)}" unless r == :nil
+      emit "if #{me.code} is .Some(#{t}) {"
+      @fn.lines.concat(code)
+      emit "#{out} = #{coerce(v, r).code}" unless r == :nil || v.type == :never
+      emit "}"
+      r == :nil ? NIL : V.new(out, r)
+    end
+
+    def free_call(n, args, used)
+      if n.receiver.nil?
+        case n.name
+        when :raise then return raise_now(n, args)
+        when :format, :sprintf then return formatted(expr(args[0]), args[1..], n) if args.any?
+        when :Integer, :Float, :String, :Array
+          v = settle(expr(args[0])) if args.size == 1
+          case v && [n.name, bare(v.type)]
+          when [:String, :str], [:Integer, :int], [:Float, :float] then return v unless opt?(v.type)
+          when [:String, :int], [:String, :sym], [:String, :float] then return V.new(nil, :str, nil, [v]) unless opt?(v.type)
+          when [:Integer, :str]
+            unless opt?(v.type)
+              r = held(hold("cx.rt.cast_whole(#{v.code})", [:opt, :int]))
+              emit "if !#{r.code}.is_some() { fail cx.rt.raise(.Argument, \"invalid value for Integer()\") }"
+              return need(r, :Integer)
+            end
+          end
+          return typed_call(v, Hashes::Rewritten.new(n, [], nil, :to_a), [], used) if n.name == :Array && v && arr?(v.type)
+        when :freeze, :dup, :itself, :then, :tap, :is_a?, :kind_of?, :respond_to?, :public_send, :send, :instance_of?, :class, :frozen?, :presence, :present?, :blank?, :in?, :try, :nil?
+          me = @fn.me || (@fn.kind == :module ? V.new(nil, [:class, @fn.mod]) : nil)
+          if me && !(args.empty? && @fn.vars.key?(n.name)) && !own_method?(n.name)
+            return nil_query(me) if n.name == :nil?
+            return typed_call(me, n, args, used)
+          end
+        when :puts, :print, :p, :pp, :warn then nope("`#{n.name}`: nothing is printed by compiled code", n)
+        when :catch, :throw, :binding, :eval, :instance_eval, :class_eval, :define_method, :method_missing, :require, :load, :sleep, :fork, :system, :exit, :abort, :at_exit, :callcc
+          nope("`#{n.name}`", n) unless own_method?(n.name)
+        when :__method__ then return from_ruby(@fn.key[2].is_a?(Integer) ? nil : nil) if false
+        end
+      end
+      super
+    end
+    def own_method?(name)
+      k = @fn.kind == :controller ? @fn.cls : @fn.mod
+      k && !!@app.find_def(k, name, singleton: @fn.kind == :module)
+    rescue StandardError
+      false
+    end
+
+    # ---------- assignment ----------
+
+    def set_local(name, v, at) = on_local_variable_write_node(Write.new(name, given(v, at), at.location))
+    # Any place a value can be put: a name, an instance variable, `x.y`, `x[k]`, or names in brackets.
+    def assign_to(target, v, at)
+      case target
+      when Prism::LocalVariableTargetNode then set_local(target.name, v, at)
+      when Prism::InstanceVariableTargetNode then on_instance_variable_write_node(Write.new(target.name, given(v, at), at.location))
+      when Prism::CallTargetNode
+        me = expr(target.receiver)
+        typed_call(me, Hashes::Rewritten.new(target, [given(v, at)], nil, target.name), [given(v, at)], false) || nope("`#{target.name}` on #{show(me.type)}", target)
+      when Prism::IndexTargetNode
+        me = expr(target.receiver)
+        as = [*(target.arguments&.arguments || []), given(v, at)]
+        typed_call(me, Hashes::Rewritten.new(target, as, nil, :[]=), as, false) || nope("`[]=` on #{show(me.type)}", target)
+      when Prism::MultiTargetNode
+        vs = spread(v, target.lefts.size + target.rights.size, !target.rest.nil?)
+        many_to(target.lefts, target.rest, target.rights, vs, at)
+      else nope("an assignment to #{target.slice}", target) end
+    end
+    def many_to(lefts, rest, rights, vs, at)
+      vs = vs.map { |x| static?(x) ? x : held(real(x)) }
+      lefts.each { |l| assign_to(l, vs.shift || NIL, at) }
+      back = rights.any? ? vs.pop([rights.size, vs.size].min) : []
+      assign_to(rest.expression, list_of(vs), at) if rest.is_a?(Prism::SplatNode) && rest.expression
+      rights.each { |r| assign_to(r, back.shift || NIL, at) }
+    end
+    def on_multi_write_node(n)
+      v = n.value.is_a?(Prism::ArrayNode) && n.value.elements.none?(Prism::SplatNode) ? list_of(n.value.elements.map { |e| x = expr(e); static?(x) ? x : held(real(x)) }) : expr(n.value)
+      v = held(real(v)) unless v.parts
+      vs = spread(v, n.lefts.size + n.rights.size, !n.rest.nil?)
+      many_to(n.lefts, n.rest, n.rights, vs, n)
+      v
+    end
+
+    # `a ||= b`, `a &&= b` and `a += b` for names.
+    def on_local_variable_or_write_node(n) = or_and(n, @fn.vars[n.name] || NIL, false) { |v| set_local(n.name, v, n) }
+    def on_local_variable_and_write_node(n) = or_and(n, @fn.vars[n.name] || NIL, true) { |v| set_local(n.name, v, n) }
+    def on_instance_variable_and_write_node(n) = or_and(n, on_instance_variable_read_node(n), true) { |v| on_instance_variable_write_node(Write.new(n.name, given(v, n), n.location)) }
+    def on_instance_variable_operator_write_node(n)
+      v = binary(on_instance_variable_read_node(n), n.binary_operator, expr(n.value), n)
+      on_instance_variable_write_node(Write.new(n.name, given(v, n), n.location))
+    end
+    def or_and(n, now, both)
+      now = settle(now)
+      return (both ? now : yield(expr(n.value))) if now.type == :nil
+      nope("`#{n.slice[0, 40]}` on #{show(now.type)}", n) if static?(now)
+      c = truth(now)
+      @fn.depth += 1
+      code, v = lines { r = yield(expr(n.value)); settle(r) }
+      @fn.depth -= 1
+      return now if c == (both ? "false" : "true")
+      emit "if #{both ? c : "!(#{c})"} {"
+      @fn.lines.concat(code)
+      emit "}"
+      # What it holds afterwards: its own value, or the new one.
+      t = join(both ? now.type : bare(now.type), v.type)
+      r = tmp
+      emit "let #{r}: #{blood(t)} = #{zero(t)}"
+      if both then emit "if #{c} { #{r} = #{coerce(v, t).code} } else { #{r} = #{coerce(now, t).code} }"
+      elsif opt?(now.type) && now.type[1] != :bool then emit "if #{now.code} is .Some(x) { #{r} = #{coerce(V.new("x", now.type[1]), t).code} } else { #{r} = #{coerce(v, t).code} }"
+      else emit "if #{c} { #{r} = #{coerce(now, t).code} } else { #{r} = #{coerce(v, t).code} }" end
+      V.new(r, t)
+    end
+    # `x[k] ||= v`, `x[k] += v`, `x.y ||= v`, `x.y += v`: the place is read, then written.
+    def on_index_or_write_node(n) = index_write(n) { |now, set| or_and(n, now, false) { |v| set.(v) } }
+    def on_index_and_write_node(n) = index_write(n) { |now, set| or_and(n, now, true) { |v| set.(v) } }
+    def on_index_operator_write_node(n) = index_write(n) { |now, set| set.(binary(now, n.binary_operator, expr(n.value), n)) }
+    def index_write(n)
+      me = held(real(expr(n.receiver)))
+      keys = (n.arguments&.arguments || []).map { |a| given(held(real(expr(a))), n) }
+      now = typed_call(me, Hashes::Rewritten.new(n, keys, nil, :[]), keys, true) || nope("`[]` on #{show(me.type)}", n)
+      yield settle(now), ->(v) { v = held(real(v)); as = [*keys, given(v, n)]; typed_call(me, Hashes::Rewritten.new(n, as, nil, :[]=), as, false) || nope("`[]=` on #{show(me.type)}", n); v }
+    end
+    def on_call_or_write_node(n)
+      me = expr(n.receiver)
+      return super if me.type.is_a?(Array) && %i[class obj].include?(me.type[0])
+      call_write(n, me) { |now, set| or_and(n, now, false) { |v| set.(v) } }
+    end
+    def on_call_and_write_node(n) = call_write(n, expr(n.receiver)) { |now, set| or_and(n, now, true) { |v| set.(v) } }
+    def on_call_operator_write_node(n) = call_write(n, expr(n.receiver)) { |now, set| set.(binary(now, n.binary_operator, expr(n.value), n)) }
+    def call_write(n, me)
+      me = held(real(me))
+      now = typed_call(me, Hashes::Rewritten.new(n, [], nil, n.read_name), [], true) || nope("`#{n.read_name}` on #{show(me.type)}", n)
+      yield settle(now), ->(v) { v = held(real(v)); as = [given(v, n)]; typed_call(me, Hashes::Rewritten.new(n, as, nil, n.write_name), as, false) || nope("`#{n.write_name}` on #{show(me.type)}", n); v }
+    end
+    def on_local_variable_operator_write_node(n)
+      now = @fn.vars[n.name] || NIL
+      v = binary(now, n.binary_operator, expr(n.value), n)
+      set_local(n.name, v, n)
+    end
+
+    # ---------- case ----------
+
+    def on_case_node(n, used: true)
+      subject = n.predicate && held(real(expr(n.predicate)))
+      chain = ->(i) do
+        w = n.conditions[i]
+        next (n.else_clause ? body(n.else_clause.statements) : NIL) unless w
+        nope("case ... in", w) unless w.is_a?(Prism::WhenNode)
+        test = -> { w.conditions.map { |c| subject ? "(#{truth(case_test(c, subject, n))})" : "(#{truth(settle(expr(c)))})" }.join(" || ") }
+        branch(test, w.statements, Thunk.new(-> { chain.(i + 1) }, n.location), used)
+      end
+      chain.(0)
+    end
+    # `pattern === subject`, as `when` asks.
+    def case_test(c, subject, n)
+      if c.is_a?(Prism::SplatNode)
+        list = expr(c.expression)
+        return typed_call(list, Hashes::Rewritten.new(n, [given(subject, n)], nil, :include?), [given(subject, n)], true) || nope("when *#{c.expression.slice}", c)
+      end
+      p = expr(c)
+      case p.type
+      when :range then typed_call(p, Hashes::Rewritten.new(n, [given(subject, n)], nil, :cover?), [given(subject, n)], true)
+      when :regex then %i[str safe sym].include?(bare(subject.type)) || any?(subject.type) ? match_test(subject, p, n) : from_ruby(false)
+      when :proc then call_block(p.lit, [subject])
+      else
+        return kind_test(subject, p.type[1], n) if p.type.is_a?(Array) && p.type[0] == :class
+        equal(p, subject, false)
+      end
+    end
+    def on_if_node(n, used: true)
+      # x ? a : b with a value of each kind is one value of both kinds: `branch` joins them.
+      super
+    end
+
+    # ---------- errors ----------
+
+    # Every class of error the compiled code may raise by its own `raise`, with a number.
+    def error_id(k)
+      @errors ||= {}
+      return @errors[k] if @errors.key?(k)
+      @changed = true
+      @errors[k] = @errors.size + 1
+    end
+    BUILT_IN = Compiler::RAISED.invert
+    def raise_now(n, args)
+      if args.empty?
+        e = @fn.rescued or nope("raise with nothing to raise again", n)
+        emit "cx.rt.err = #{e[:err]}"
+        emit "cx.rt.app_err = #{e[:app]}"
+        emit "cx.rt.err_msg = cx.rt.owned(#{e[:msg]})"
+        emit "if true { fail rt.Raise {} }"
+        return V.new("0", :never)
+      end
+      vals, = arguments(args)
+      first = vals[0]
+      k, msg = if first.type == :exception then first.lit
+               elsif first.type.is_a?(Array) && first.type[0] == :class && first.type[1].is_a?(Class) && first.type[1] <= Exception then [first.type[1], vals[1] ? settle(vals[1]) : from_ruby(first.type[1].name)]
+               elsif %i[str safe].include?(first.type) then [RuntimeError, settle(first)]
+               elsif first.type == :caught then return raise_now(n, [])
+               else nope("raise of #{show(first.type)}", n) end
+      nope("raise of #{k} with a message that is #{show(msg.type)}", n) unless %i[str safe sym].include?(msg.type)
+      nope("raise of #{k}, which is not an ordinary error", n) unless k <= StandardError
+      nope("raise of #{k}, which has an initialize or message of its own", n) if %i[initialize message to_s full_message].any? { |m| (f = k.instance_method(m).source_location&.first) && !f.start_with?("<") && !@app.framework?(f) && !f.include?("/lib/ruby/") }
+      err = BUILT_IN[k.name]
+      emit "cx.rt.app_err = #{error_id(k)}"
+      emit "if true { fail cx.rt.raise(.#{err || "Error"}, cx.rt.owned(#{msg.code})) }"
+      V.new("0", :never)
+    end
+
+    def on_begin_node(n)
+      return super unless n.rescue_clause || n.ensure_clause || n.else_clause
+      return ensured(n) if n.ensure_clause
+      return super unless rescue_mine?(n)
+      nope("else after rescue", n) if n.else_clause
+      @fn.depth += 1
+      a, x = lines { real(body(n.statements)) }
+      # Nothing in it can fail: there is nothing to catch, and Blood refuses a catch that nothing reaches.
+      unless a.any? { _1.match?(/\)\?(?!\?)|\bfail /) }
+        @fn.depth -= 1
+        @fn.lines.concat(a)
+        return x
+      end
+      arms = []
+      c = n.rescue_clause
+      msg = tmp
+      while c
+        kinds = c.exceptions.empty? ? [StandardError] : c.exceptions.flat_map { |e| v = expr(e); v.type.is_a?(Array) && v.type[0] == :class ? [v.type[1]] : v.lit.is_a?(Array) && v.lit.all?(Class) ? v.lit : nope("this rescue", c) }
+        test = -> do
+          errs = Compiler::RAISED.select { |_, k| kinds.any? { Object.const_get(k) <= _1 } }.keys.map { "cx.rt.err is .#{_1}" }
+          apps = (@errors || {}).select { |k, _| kinds.any? { |want| k <= want } }.values.map { "cx.rt.app_err == #{_1}" }
+          apps.any? ? [*errs.map { "(#{_1} && cx.rt.app_err == 0)" }, *apps] : errs
+        end
+        was = @fn.rescued
+        @fn.rescued = { err: "e#{msg}", app: "a#{msg}", msg: }
+        code, y = lines do
+          scope(c.reference ? { target_name(c.reference) => V.new(msg, :caught, kinds) } : {}) { real(body(c.statements)) }
+        end
+        @fn.rescued = was
+        arms << [test.(), code, y]
+        c = c.subsequent
+      end
+      @fn.depth -= 1
+      t = [x, *arms.map { _1[2] }].map(&:type).reduce { |p, q| join(p, q) }
+      r = nil
+      unless t.nil? || %i[nil never].include?(t)
+        r = tmp
+        emit "let #{r}: #{blood(t)} = #{zero(t)}"
+      end
+      emit "try {"
+      @fn.lines.concat(a)
+      emit "#{r} = #{coerce(x, t).code}" if r && x.type != :never
+      emit "} catch { rt.Raise { .. } => {"
+      emit "let e#{msg} = cx.rt.err"
+      emit "let a#{msg} = cx.rt.app_err"
+      emit "let #{msg} = cx.rt.str(cx.rt.err_msg.clone())"
+      first = true
+      arms.each do |tests, code, y|
+        next if tests.empty?
+        emit "#{"} else " unless first}if cx.rt.jump == 0 && (#{tests.join(" || ")}) {"
+        emit "cx.rt.err = .None"
+        emit "cx.rt.app_err = 0"
+        @fn.lines.concat(code)
+        emit "#{r} = #{coerce(y, t).code}" if r && y.type != :never
+        first = false
+      end
+      emit(first ? "if true { fail rt.Raise {} }" : "} else { fail rt.Raise {} }")
+      emit "} }"
+      r ? V.new(r, t) : t == :never ? V.new("0", :never) : NIL
+    end
+    def target_name(ref) = ref.is_a?(Prism::LocalVariableTargetNode) ? ref.name : nope("rescue => #{ref.slice}", ref)
+    # Whether a rescue needs what this file adds: the error by name, or errors the app raises itself.
+    def rescue_mine?(n)
+      return false if @fn.kind == :middleware
+      c = n.rescue_clause
+      while c
+        return true if c.reference || (@errors || {}).any? || c.exceptions.any? { |e| !e.is_a?(Prism::ConstantReadNode) && !e.is_a?(Prism::ConstantPathNode) }
+        c = c.subsequent
+      end
+      uses_raise?(n)
+    end
+    def uses_raise?(n) = (n.is_a?(Prism::CallNode) && n.receiver.nil? && n.name == :raise) || n.compact_child_nodes.any? { uses_raise?(_1) }
+    # An error that was caught. Its message is known for errors the app raised itself; for one that came from
+    # compiled code the wording may not be Ruby's, so then Rails answers.
+    def caught_call(me, n, args, _used)
+      own = -> { emit "if a#{me.code} == 0 { fail cx.rt.elsewhere(\"the message of an error that compiled code raised\") }" }
+      case n.name
+      when :message, :to_s then own.(); V.new(me.code, :str)
+      when :full_message, :backtrace, :backtrace_locations, :cause, :detailed_message then nope("`#{n.name}` of an error", n)
+      when :class
+        ks = (@errors || {}).select { |k, _| me.lit.any? { |want| k <= want } }
+        own.()
+        return V.new(nil, [:class, ks.keys[0]]) if ks.size == 1
+        nope("the class of an error that may be of #{ks.size} kinds", n)
+      when :is_a?, :kind_of?
+        k = expr(args[0]).type[1]
+        ks = (@errors || {}).select { |c, _| me.lit.any? { |want| c <= want } }
+        own.()
+        V.new(ks.select { |c, _| c <= k }.then { |hit| hit.empty? ? "false" : "(#{hit.values.map { "a#{me.code} == #{_1}" }.join(" || ")})" }, :bool)
+      end
+    end
+
+    # begin ... ensure ... end: the last part runs whichever way the first is left.
+    def ensured(n)
+      to = landing
+      inner = n.rescue_clause ? BeginLike.new(n) : n.statements
+      was = [@fn.ret, @fn.nxt, @fn.brk]
+      # Leaving by return, next or break is caught here first, the ensure runs, and then it goes on its way.
+      outs = { ret: (@fn.ret || :real), nxt: @fn.nxt, brk: @fn.brk }
+      left = {}
+      catch_ = ->(kind) { outs[kind] && (left[kind] ||= landing) }
+      @fn.ret = catch_.(:ret)
+      @fn.nxt = catch_.(:nxt) if outs[:nxt]
+      @fn.brk = catch_.(:brk) if outs[:brk]
+      @fn.depth += 1
+      code, v = lines { real(inner.is_a?(BeginLike) ? rescued_only(n) : body(inner)) }
+      @fn.ret, @fn.nxt, @fn.brk = was
+      fin, = lines { stmt_list(n.ensure_clause.statements) }
+      @fn.depth -= 1
+      used = left.select { |_, l| l.vals.any? }
+      fails = code.any? { _1.match?(/\)\?(?!\?)|\bfail /) }
+      t = v.type
+      r = nil
+      unless %i[nil never].include?(t)
+        r = tmp
+        emit "let #{r}: #{blood(t)} = #{zero(t)}"
+      end
+      marks = used.to_h { |kind, l| [kind, [tmp, tmp]] }
+      used.each do |kind, l|
+        lt = l.vals.map(&:type).reduce { |a, b| join(a, b) }
+        emit "let #{marks[kind][0]} = false"
+        emit "let #{marks[kind][1]}: #{blood(lt)} = #{zero(lt)}" unless %i[nil never].include?(lt)
+        mark = "\u0001#{l.id}."
+        code = code.map { |line| line.start_with?(mark) ? (x = l.vals[line[mark.size..].to_i]; "#{marks[kind][0]} = true#{"\n#{marks[kind][1]} = #{coerce(x, lt).code}" unless %i[nil never].include?(lt) || x.type == :never}") : line }
+      end
+      if fails
+        failed = tmp
+        emit "let #{failed} = false"
+        emit "try {"
+        @fn.lines.concat(code)
+        emit "#{r} = #{coerce(v, t).code}" if r
+        emit "} catch { rt.Raise { .. } => { #{failed} = true } }"
+        # What was on its way is put aside while the ensure runs, and goes on afterwards.
+        emit "let j#{failed} = cx.rt.jump"
+        emit "let e#{failed} = cx.rt.err"
+        emit "let a#{failed} = cx.rt.app_err"
+        emit "let m#{failed} = cx.rt.err_msg.clone()"
+        emit "cx.rt.jump = 0"
+        emit "cx.rt.err = .None"
+        @fn.lines.concat(fin)
+        emit "if #{failed} {"
+        used.each do |kind, l|
+          lt = l.vals.map(&:type).reduce { |a, b| join(a, b) }
+          emit "if j#{failed} == #{l.id} {"
+          go_on(kind, outs[kind], %i[nil never].include?(lt) ? NIL : V.new(marks[kind][1], lt))
+          emit "}"
+        end
+        emit "cx.rt.jump = j#{failed}"
+        emit "cx.rt.err = e#{failed}"
+        emit "cx.rt.app_err = a#{failed}"
+        emit "cx.rt.err_msg = m#{failed}"
+        emit "fail rt.Raise {}"
+        emit "}"
+      else
+        @fn.lines.concat(code)
+        emit "#{r} = #{coerce(v, t).code}" if r
+        @fn.lines.concat(fin)
+      end
+      _ = to
+      r ? V.new(r, t) : t == :never ? V.new("0", :never) : NIL
+    end
+    BeginLike = Struct.new(:node)
+    def rescued_only(n)
+      shell = Struct.new(:statements, :rescue_clause, :ensure_clause, :else_clause, :location).new(n.statements, n.rescue_clause, nil, n.else_clause, n.location)
+      on_begin_node(shell)
+    end
+    def go_on(kind, to, v)
+      if to == :real then give_real(v)
+      elsif kind == :ret || to.is_a?(Landing) then leave(to, v) end
+    end
+    def give_real(v)
+      was, @fn.ret = @fn.ret, nil
+      give(v)
+    ensure
+      @fn.ret = was
+    end
+
+    # ---------- formats ----------
+
+    # format("%05d %s", a, b) and "..." % [a, b], for a format the source spells out.
+    def formatted(f, args, n)
+      text = f.lit.is_a?(String) ? f.lit : nope("a format that is worked out", n)
+      vals = args.flat_map { |a| a.is_a?(Given) ? (a.v.parts && a.v.parts[0] == :list ? a.v.parts[1] : [a.v]) : [expr(a)] }
+      named = vals.size == 1 && vals[0].type == :options ? vals[0].lit : nil
+      parts = []
+      i = 0
+      text.scan(/%(?:([-+0 ]*)(\d+)?(?:\.(\d+))?([sdifxX%])|\{(\w+)\}|<(\w+)>([-+0 ]*)(\d+)?(?:\.(\d+))?([sdifxX]))|([^%]+)|(%)/) do |flags, width, prec, kind, plain_name, name, nflags, nwidth, nprec, nkind, lit, bad|
+        next parts << lit if lit
+        nope("the format #{text.inspect}", n) if bad
+        next parts << "%" if kind == "%"
+        if plain_name
+          v = named&.[](plain_name.to_sym) or nope("the format needs #{plain_name}", n)
+          next parts << settle(v)
+        end
+        flags, width, prec, kind = nflags, nwidth, nprec, nkind if name
+        v = name ? (named&.[](name.to_sym) or nope("the format needs #{name}", n)) : (vals[i] or nope("too few arguments for the format", n))
+        i += 1 unless name
+        v = need(settle(v), :format) unless kind == "s"
+        v = settle(v)
+        case kind
+        when "s"
+          nope("%#{flags}#{width}s", n) if width || !flags.to_s.empty?
+          parts << v
+        when "d", "i"
+          nope("%d of #{show(v.type)}", n) unless v.type == :int
+          nope("%#{flags}#{width}d", n) unless flags.to_s.delete("0").empty? && prec.nil?
+          parts << (width ? hold("cx.rt.padded(#{v.code}, #{width.to_i}, #{flags.to_s.include?("0")})", :str) : v)
+        when "f"
+          nope("%f of #{show(v.type)}", n) unless %i[float int].include?(v.type)
+          nope("%#{flags}#{width}f", n) unless flags.to_s.empty? && width.nil?
+          parts << hold("cx.rt.fixed(#{coerce(v, :float).code}, #{(prec || 6).to_i})", :str)
+        else nope("%#{kind} in a format", n) end
+      end
+      V.new(nil, :str, nil, parts)
+    end
+    def str_call(me, n, args, used)
+      return formatted(me, [given(expr(args[0]), n)], n) if n.name == :% && args.size == 1 && me.lit.is_a?(String)
+      r = more_text(me, n, args, used) and return r
+      super
+    end
+    alias sym_call str_call
+  end
+
+  class Fn
+    # The error being handled, for a bare `raise`.
+    attr_accessor :rescued
+  end
+  class Compiler
+    prepend Ruby
+  end
+end
+
+require_relative "text"

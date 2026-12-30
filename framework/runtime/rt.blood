@@ -38,8 +38,9 @@ pub struct Rt {
     keep: u64,
     out: std.bytes.Bytes,
     err: Err, err_msg: str,
-    // Where a `return`, `next` or `break` written out in place is going (0: nowhere).
-    jump: u32,
+    // Where a `return`, `next` or `break` written out in place is going (0: nowhere), and which class of error the
+    // app's own `raise` raised (0: none).
+    jump: u32, app_err: u32,
     params: Vec<Param>,
     slots: Vec<(S, S)>,
     binds: Vec<Bind>,
@@ -66,7 +67,7 @@ pub struct Rt {
 pub fn Rt.new(db: u64) -> Rt {
     let nil = S { v: 0 }
     Rt {
-        text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", jump: 0,
+        text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", jump: 0, app_err: 0,
         params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, pg: false, rescues: false, preload: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], started: 0, now: 0, sid: "", csrf: "", live: false, more: [], flash: [], flash_next: [], flash_read: false,
@@ -80,6 +81,7 @@ pub fn Rt.reset(mut r: Rt) {
     r.out.clear()
     r.err = .None
     r.jump = 0
+    r.app_err = 0
     r.wrote = false
     r.rescues = false
     r.preload.truncate(0)

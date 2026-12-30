@@ -1,0 +1,394 @@
+module Bor
+  # A block as the compiler holds it: its source and the place it was written in (`ctx`), or a piece of the compiler
+  # itself (`native`). A lambda keeps `return` to itself.
+  Blk = Struct.new(:node, :ctx, :native, :lambda, :brk)
+  # Where `return`, `next` or `break` lands when what it leaves was written out in place. Each leaving is a jump:
+  # the place writes its value down and fails with the landing's number, and the landing catches only its own.
+  Landing = Struct.new(:id, :vals)
+
+  class Fn
+    attr_accessor :nxt, :brk
+  end
+
+  # Blocks, and methods that are written out where they are called: those that take a block, and those given something
+  # only the compiler can hold (options, a lambda, a class). Nothing here is a closure or a call when the program runs.
+  module Blocks
+    NIL = V.new(".None", :nil)
+    CTX = %i[vars me cls mod kind file prefix ret blk]
+    # Kinds of value that exist only while compiling.
+    STATIC = %i[options proc regex range names tag format]
+
+    def ctx_now = CTX.to_h { [_1, @fn.send(_1)] }
+    def with_ctx(c)
+      old = ctx_now
+      c.each { |k, v| @fn.send(:"#{k}=", v) }
+      yield
+    ensure
+      old.each { |k, v| @fn.send(:"#{k}=", v) }
+    end
+    def landing = Landing.new(@jumps = (@jumps || 0) + 1, [])
+    def static?(v) = STATIC.include?(v.type) || (v.type.is_a?(Array) && (v.type[0] == :class || (v.type[0] == :arr && v.parts && v.type[1] == :mixed)))
+
+    # Leaves for a landing with a value.
+    def leave(to, v)
+      v = settle(v)
+      emit "\u0001#{to.id}.#{to.vals.size}\u0001"
+      to.vals << v
+      emit "cx.rt.jump = #{to.id}"
+      emit "if true { fail rt.Raise {} }"
+      V.new("0", :never)
+    end
+    # Writes what was compiled for a landing, and gives the value that comes out of it one way or the other.
+    def land(to, code, last)
+      t = [last, *to.vals].map(&:type).reduce { |a, b| join(a, b) }
+      r = nil
+      unless t.nil? || %i[nil never].include?(t)
+        r = tmp
+        emit "let #{r}: #{blood(t)} = #{zero(t)}"
+      end
+      mark = "\u0001#{to.id}."
+      code = code.filter_map do |l|
+        next l unless l.start_with?(mark)
+        v = to.vals[l[mark.size..].to_i]
+        "#{r} = #{coerce(v, t).code}" if r && !%i[never].include?(v.type)
+      end
+      emit "try {" if to.vals.any?
+      @fn.lines.concat(code)
+      emit "#{r} = #{coerce(last, t).code}" if r && last.type != :never
+      emit "} catch { rt.Raise { .. } => { if cx.rt.jump == #{to.id} { cx.rt.jump = 0 } else { fail rt.Raise {} } } }" if to.vals.any?
+      return V.new(r, t) if r
+      t == :never && to.vals.empty? ? V.new("0", :never) : NIL
+    end
+
+    # ---------- blocks ----------
+
+    def blk_of(b)
+      case b
+      when nil, Blk then b
+      when Prism::BlockNode, Prism::LambdaNode then Blk.new(b, ctx_now, nil, b.is_a?(Prism::LambdaNode), @fn.brk_next)
+      when Prism::BlockArgumentNode
+        x = b.expression
+        return (@fn.blk.is_a?(Blk) ? @fn.blk : nil) if x.nil?
+        if x.is_a?(Prism::SymbolNode)
+          call = Prism.parse("x.#{x.unescaped}").value.statements.body[0]
+          return Blk.new(nil, nil, ->(*a) { typed_call(a[0] || NIL, call, [], true) || nope("`#{x.unescaped}` on #{show(a[0].type)}", b) })
+        end
+        if x.is_a?(Prism::CallNode) && x.name == :method && x.receiver.nil? && x.arguments&.arguments&.size == 1 && (name = expr(x.arguments.arguments[0]).lit)
+          return Blk.new(nil, nil, ->(*a) { send_named(nil, name, a, b) })
+        end
+        v = expr(x)
+        return nil if v.type == :nil
+        nope("&#{x.slice} as a block", b) unless v.type == :proc
+        v.lit
+      else nope("this block", b) end
+    end
+
+    def call_block(blk, args)
+      nope("yield where no block was given") unless blk.is_a?(Blk)
+      return blk.native.call(*args) if blk.native
+      n = blk.node
+      to = landing
+      with_ctx(blk.ctx) do
+        was = [@fn.nxt, @fn.brk]
+        @fn.nxt, @fn.brk = to, blk.brk
+        @fn.ret = to if blk.lambda
+        before = @fn.vars.keys
+        code, v = lines { scope(block_params(n, args, blk.lambda)) { settle(body(n.body)) } }
+        # A name first used inside the block is new each time the block runs.
+        fresh = (@fn.vars.keys - before).filter_map { |k| x = @fn.vars.delete(k); "#{x.code} = #{zero(x.type)}" if x.code.start_with?("v_") && opt?(x.type) }
+        @fn.nxt, @fn.brk = was
+        land(to, fresh + code, v)
+      end
+    end
+
+    # The names a block gives its arguments. One list given to a block of several names is taken apart, as in Ruby.
+    def block_params(n, args, lambda = false)
+      ps = n.parameters
+      case ps
+      when nil then {}
+      when Prism::NumberedParametersNode
+        args = spread(args[0], ps.maximum) if ps.maximum > 1 && args.size == 1
+        (1..ps.maximum).to_h { [:"_#{_1}", args[_1 - 1] || NIL] }
+      when Prism::ItParametersNode then { it: args[0] || NIL }
+      else
+        p = ps.parameters
+        out = {}
+        (ps.locals || []).each { out[_1.name] = NIL }
+        return out unless p
+        nope("a block with these parameters (#{ps.slice})", n) if p.keywords.any? || p.keyword_rest || p.block
+        want = p.requireds.size + p.optionals.size + p.posts.size
+        named_rest = p.rest.is_a?(Prism::RestParameterNode)
+        args = spread(args[0], want, named_rest) if !lambda && args.size == 1 && (want > 1 || (named_rest && want.positive?) || p.rest.is_a?(Prism::ImplicitRestNode))
+        args = args.dup
+        tail = p.posts.any? ? args.pop(p.posts.size) : []
+        p.requireds.each { |r| take(out, r, args.shift || NIL) }
+        p.optionals.each { |o| out[o.name] = args.shift || settle(expr(o.value)) }
+        out[p.rest.name] = list_of(args.map { settle(_1) }) if named_rest && p.rest.name
+        p.posts.each { |r| take(out, r, tail.shift || NIL) }
+        out
+      end
+    end
+    # One parameter or target: a name, or names in brackets that take a list apart.
+    def take(out, target, v)
+      case target
+      when Prism::RequiredParameterNode, Prism::LocalVariableTargetNode then out[target.name] = v
+      when Prism::MultiTargetNode
+        n = target.lefts.size + target.rights.size
+        vs = spread(v, n, !target.rest.nil?)
+        target.lefts.each { |l| take(out, l, vs.shift || NIL) }
+        back = target.rights.any? ? vs.pop(target.rights.size) : []
+        out[target.rest.expression.name] = list_of(vs.map { settle(_1) }) if target.rest.is_a?(Prism::SplatNode) && target.rest.expression
+        target.rights.each { |r| take(out, r, back.shift || NIL) }
+      else nope("this parameter (#{target.slice})", target) end
+    end
+    # The first `n` elements of a list, each on its own; with `all`, every one of a list the source spells out.
+    def spread(v, n, all = false)
+      return [v] if v.type == :nil
+      return v.parts[1].dup if v.parts && v.parts[0] == :list
+      return v.lit.map { from_ruby(_1) } if v.lit.is_a?(Array) && v.lit.all? { from_ruby(_1) }
+      v = settle(v)
+      if v.type.is_a?(Array) && v.type[0] == :tup
+        return v.type[1].each_with_index.map { |t, i| V.new("#{tuples(v.type[1])}[#{v.code}.to_u64()].#{i}", t) }
+      end
+      return [v] unless v.type.is_a?(Array) && v.type[0] == :arr
+      nope("a list of unknown length taken apart with a rest") if all
+      t = v.type[1]
+      v = hold(v.code, v.type) unless v.code.match?(/\A\w+\z/)
+      a = slot(arrays(t), v)
+      (0...n).map { |i| opt?(t) ? hold("(if #{a}.len() > #{i} { #{a}[#{i}] } else { .None })", t) : hold("(if #{a}.len() > #{i} { Option.Some(#{a}[#{i}]) } else { .None })", opt(t)) }
+    end
+
+    # What only the compiler can hold has no place in the program: its name stands for it while compiling.
+    def on_local_variable_write_node(n)
+      return super if @fn.kind == :middleware
+      v = expr(n.value)
+      if static?(v) && !(v.parts && v.parts[0] == :list)
+        nope("#{n.name}, which is #{show(v.type)} only on one path", n) if @fn.depth.positive? && !(v.type == :options && false)
+        @fn.vars[n.name] = v
+        return v
+      end
+      v = settle(v)
+      t = var(n.name, v.type)
+      emit "#{t.code} = #{coerce(v, t.type, n).code}"
+      V.new(t.code, t.type)
+    end
+    def on_lambda_node(n) = V.new(nil, :proc, Blk.new(n, ctx_now, nil, true, nil))
+    def proc_call(me, n, args, _used)
+      case n.name
+      when :call, :[], :yield, :===
+        vals, named = arguments(args)
+        vals << V.new(nil, :options, named) if named.any?
+        call_block(me.lit, vals)
+      when :to_proc, :itself, :freeze then me
+      when :lambda? then from_ruby(!!me.lit.lambda)
+      when :arity then me.lit.node ? from_ruby((me.lit.node.parameters&.parameters&.requireds || []).size) : nil
+      end
+    end
+    def on_next_node(n) = (@fn.nxt or nope("next here", n); leave(@fn.nxt, n.arguments ? settle(expr(n.arguments.arguments[0])) : NIL))
+    def on_break_node(n) = (@fn.brk or nope("break here", n); leave(@fn.brk, n.arguments ? settle(expr(n.arguments.arguments[0])) : NIL))
+
+    def on_yield_node(n)
+      return super unless @fn.blk
+      vals, named = arguments(n.arguments&.arguments || [])
+      vals << V.new(nil, :options, named) if named.any?
+      call_block(@fn.blk, vals)
+    end
+
+    # ---------- calls ----------
+
+    def breaks?(node)
+      return true if node.is_a?(Prism::BreakNode)
+      return false if node.is_a?(Prism::BlockNode) || node.is_a?(Prism::LambdaNode) || node.is_a?(Prism::DefNode) || node.is_a?(Prism::WhileNode) || node.is_a?(Prism::UntilNode)
+      node.compact_child_nodes.any? { breaks?(_1) }
+    end
+    # `break` in a block ends the call the block was given to, with its value.
+    def on_call_node(n, used: true)
+      return super unless n.block.is_a?(Prism::BlockNode) && n.block.body && breaks?(n.block.body)
+      to = landing
+      was, @fn.brk_next = @fn.brk_next, to
+      code, v = lines { r = super; @fn.brk_next = was; used ? settle(r) : r }
+      land(to, code, used ? v : NIL)
+    ensure
+      @fn.brk_next = was if to
+    end
+
+    def free_call(n, args, used)
+      if n.receiver.nil?
+        case n.name
+        when :block_given? then return from_ruby(@fn.blk.is_a?(Blk)) if @fn.blk
+        when :lambda, :proc then return V.new(nil, :proc, Blk.new(n.block, ctx_now, nil, n.name == :lambda, nil)) if n.block.is_a?(Prism::BlockNode) && args.empty?
+        when :loop then return forever(n) if n.block.is_a?(Prism::BlockNode) && args.empty?
+        end
+      end
+      super
+    end
+    def forever(n)
+      to = landing
+      blk = Blk.new(n.block, ctx_now, nil, false, to)
+      code, = lines { @fn.depth += 1; call_block(blk, []); @fn.depth -= 1 }
+      nope("a loop that never ends", n) if to.vals.empty?
+      land(to, ["while true {", *code, "}"], V.new("0", :never))
+    end
+    def on_while_node(n) = while_loop(n, false)
+    def on_until_node(n) = while_loop(n, true)
+    def while_loop(n, flip)
+      nope("a loop that tests after its body", n) if n.begin_modifier?
+      to, each = landing, landing
+      was = [@fn.nxt, @fn.brk]
+      @fn.nxt, @fn.brk = each, to
+      @fn.depth += 1
+      test, c = lines { truth(settle(expr(n.predicate))) }
+      inner, = lines { stmt_list(n.statements) }
+      @fn.depth -= 1
+      @fn.nxt, @fn.brk = was
+      held, @fn.lines = @fn.lines, []
+      land(each, inner, NIL)
+      inner, @fn.lines = @fn.lines, held
+      land(to, ["while true {", *test, "if #{flip ? c : "!(#{c})"} { break }", *inner, "}"], NIL)
+    end
+    def stmt_list(node) = (node.is_a?(Prism::StatementsNode) ? node.body : [node].compact).each { stmt(_1) }
+
+    def uses_block?(d)
+      (@uses_block ||= {}).fetch(d.node) do
+        ps = d.node.respond_to?(:parameters) ? d.node.parameters : nil
+        ps = ps.parameters if ps.is_a?(Prism::BlockParametersNode)
+        yields = ->(x) { x.is_a?(Prism::YieldNode) || (x.is_a?(Prism::CallNode) && x.receiver.nil? && x.name == :block_given?) || (x.is_a?(Prism::BlockArgumentNode) && x.expression.nil?) ||
+          (!x.is_a?(Prism::DefNode) && x.compact_child_nodes.any?(&yields)) }
+        @uses_block[d.node] = !!(ps&.block || (d.node.body && yields.(d.node.body)))
+      end
+    end
+    def params_of(d)
+      ps = d.node.parameters
+      ps.is_a?(Prism::BlockParametersNode) ? ps.parameters : ps
+    end
+
+    # A method the app wrote. One that takes a block, or more or fewer arguments than it names, or is given something
+    # only the compiler can hold, is written out in place; any other is a function of its own.
+    def call_def(d, me, args, node, kind:, mod:, cls: @fn.cls, named: {}, blk: :from_call)
+      ps = params_of(d)
+      blk = node.is_a?(Prism::CallNode) && !node.equal?(d.node) ? blk_of(node.block) : nil if blk == :from_call
+      vals = args.map { |a| static?(a) ? a : settle(a) }
+      in_place = uses_block?(d) || (ps && (ps.rest || ps.keyword_rest || ps.posts.any? || ps.requireds.any?(Prism::MultiTargetNode))) || vals.any? { static?(_1) } || named.values.any? { static?(_1) } ||
+        (named.any? && (ps.nil? || ps.keywords.empty?))
+      return super(d, me, vals, node, kind:, mod:, cls:, named:) unless in_place
+      inline(d, me, bind_args(ps, vals, named, node, d), blk, node, kind:, mod:, cls:)
+    end
+
+    def bind_args(ps, vals, named, node, d)
+      name = d.node.respond_to?(:name) ? d.node.name : "the lambda"
+      req, opts, posts, keys = ps&.requireds || [], ps&.optionals || [], ps&.posts || [], ps&.keywords || []
+      rest, krest = ps&.rest, ps&.keyword_rest
+      vals, named = vals.dup, named.dup
+      # Without names for them, what was given by name is one hash, the last argument.
+      if keys.empty? && !krest.is_a?(Prism::KeywordRestParameterNode) && named.any?
+        vals << V.new(nil, :options, named)
+        named = {}
+      end
+      least = req.size + posts.size
+      nope("wrong number of arguments for #{name} (given #{vals.size}, expected #{least}#{"+" if rest || opts.any?})", node) if vals.size < least || (!rest && vals.size > least + opts.size)
+      given = {}
+      tail = posts.any? ? vals.pop(posts.size) : []
+      req.each { |r| take(given, r, vals.shift) }
+      opts.each { |o| given[o.name] = vals.shift if vals.any? }
+      given[rest.name] = list_of(vals.map { settle(_1) }) if rest.is_a?(Prism::RestParameterNode) && rest.name
+      @fn_rest = vals if rest.is_a?(Prism::RestParameterNode) && rest.name.nil?
+      posts.each { |r| take(given, r, tail.shift) }
+      keys.each do |k|
+        if named.key?(k.name) then given[k.name] = named.delete(k.name)
+        elsif k.is_a?(Prism::RequiredKeywordParameterNode) then nope("missing keyword: :#{k.name}", node) end
+      end
+      if krest.is_a?(Prism::KeywordRestParameterNode) then (given[krest.name] = V.new(nil, :options, named) if krest.name)
+      elsif named.any? then nope("unknown keyword: :#{named.keys.first}", node) end
+      given
+    end
+
+    def inline(d, me, given, blk, node, kind:, mod:, cls:)
+      (@inlining ||= []).count { _1.equal?(d.node) } > 3 and nope("a method that calls itself and is written out in place (#{d.node.respond_to?(:name) ? d.node.name : "lambda"})", node)
+      @inlining << d.node
+      ps = params_of(d)
+      to = landing
+      @fn.frames += 1
+      me = hold(me.code, me.type) if me && !static?(me) && !me.code.to_s.match?(/\A\w+\z/)
+      ctx = { vars: {}, me:, cls:, mod:, kind:, file: d.file, prefix: "#{@fn.prefix}f#{@fn.frames}_", ret: to, blk: blk || :none }
+      depth = @fn.depth
+      code, last = lines do
+        with_ctx(ctx) do
+          @fn.depth = 0
+          given.each do |k, v|
+            next @fn.vars[k] = v if static?(v) || v.type == :nil || v.parts
+            x = var(k, v.type)
+            emit "#{x.code} = #{coerce(v, x.type).code}"
+          end
+          ((ps&.optionals || []) + (ps&.keywords || []).grep(Prism::OptionalKeywordParameterNode)).each do |o|
+            next if given.key?(o.name)
+            v = expr(o.value)
+            next @fn.vars[o.name] = v if static?(v) || v.type == :nil
+            v = settle(v)
+            x = var(o.name, v.type)
+            emit "#{x.code} = #{coerce(v, x.type).code}"
+          end
+          b = d.node.body
+          # A `return` that ends the method is its value.
+          if b.is_a?(Prism::StatementsNode) && b.body.last.is_a?(Prism::ReturnNode)
+            b.body[0..-2].each { stmt(_1) }
+            r = b.body.last.arguments
+            r ? settle(expr(r.arguments[0])) : NIL
+          else settle(body(b)) end
+        end
+      end
+      @fn.depth = depth
+      @inlining.pop
+      land(to, code, last)
+    rescue Unsupported
+      @fn.depth = depth if depth
+      @inlining.pop if @inlining.last.equal?(d.node)
+      raise
+    end
+
+    # A method of this class or module by its name, with values already made.
+    def send_named(me, name, vals, node)
+      d = if me then @app.find_def(me.type[1], name)
+          elsif @fn.kind == :module then @app.find_def(@fn.mod, name, singleton: true)
+          else @app.find_def(@fn.kind == :controller ? @fn.cls : @fn.mod, name) end
+      d or nope("`#{name}`", node)
+      call_def(d, me || (@fn.kind == :model || @fn.kind == :object ? @fn.me : nil), vals, d.node, kind: @fn.kind, mod: d.owner, blk: nil)
+    end
+
+    # Positional arguments and the named ones, as values. `*list` and `**hash` of what the source spells out are taken apart.
+    def arguments(args)
+      vals, named = [], {}
+      args.each do |a|
+        case a
+        when Prism::SplatNode
+          if a.expression.nil? then vals.concat(@fn_rest || nope("* here", a))
+          else
+            v = expr(a.expression)
+            next if v.type == :nil || v.type == [:arr, :nil]
+            nope("a splat of #{show(v.type)}", a) unless (v.parts && v.parts[0] == :list) || v.lit.is_a?(Array)
+            vals.concat(spread(v, 0, true))
+          end
+        when Prism::KeywordHashNode
+          a.elements.each do |e|
+            if e.is_a?(Prism::AssocSplatNode)
+              v = e.value ? expr(e.value) : nope("** here", e)
+              next if v.type == :nil
+              nope("** of #{show(v.type)}", e) unless v.type == :options
+              named.merge!(v.lit.transform_keys { _1.is_a?(String) ? _1.to_sym : _1 })
+            elsif e.key.is_a?(Prism::SymbolNode) || e.key.is_a?(Prism::StringNode) then named[e.key.unescaped.to_sym] = expr(e.value)
+            else nope("a named argument whose name is worked out", e) end
+          end
+        when Prism::BlockArgumentNode then nil
+        else vals << expr(a) end
+      end
+      [vals, named]
+    end
+  end
+
+  class Fn
+    # The landing of a `break` in the block of the call being compiled.
+    attr_accessor :brk_next
+  end
+  class Compiler
+    prepend Blocks
+  end
+end
