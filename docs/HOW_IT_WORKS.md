@@ -16,7 +16,7 @@ The front and the compiled routes are one Blood program. It shares the database,
 |---|---|---|
 | Ask | `app.rb` | Starts the app once and asks Rails for its finished routes, callbacks, validations, associations, enums and constants. Concerns, macros and gems have had their say by then. Columns come from `db/schema.rb`, so a build needs no database. |
 | Compile | `core.rb` | Reads the methods with Prism and works out every type, going over the program until nothing changes. A method is compiled once for each set of argument types. Blocks are written out where they are called. |
-| Ruby | `blocks.rb`, `objects.rb`, `hashes.rb`, `sets.rb`, `ruby.rb`, `text.rb` | The Ruby an app is written in besides Rails: its own classes, blocks, hashes, lists and sets, errors, text and patterns. |
+| Ruby | `blocks.rb`, `objects.rb`, `hashes.rb`, `defaults.rb`, `sets.rb`, `ruby.rb`, `text.rb` | The Ruby an app is written in besides Rails: its own classes, blocks, hashes, lists and sets, errors, text and patterns. |
 | Cache | `cache.rb` | `Rails.cache` and `rate_limit`, kept where and as Rails keeps them. |
 | Rails | `models.rb`, `web.rb` | Queries, saving, controllers, helpers, forms and templates. The parts of a page that never change become plain text. |
 | Around | `middleware.rb`, `regex.rb` | The app's own middleware, `config.hosts` and its policies, compiled around every page. |
@@ -33,6 +33,7 @@ The compiler never guesses. What it does not know stops that route, with the fil
 - **A word known in the source is known in the method.** A method or partial called with a symbol, a small number or `true` is compiled for that value, up to eight of them, so what hangs on it is decided at the build.
 - **What a record answers to** (`respond_to?`, `try`) counts the readers of its columns, which Active Record itself only makes once it has a database.
 - **A hash with fixed keys costs nothing**: `opts[:size]` is the value itself. Any other hash is two lists side by side, searched from the front. `[name, 3]` is a tuple. A value that may be of several types carries a mark that says which, and what is asked of it is compiled once for each.
+- **A hash with a default** (`Hash.new(0)`, `Hash.new { |h, k| h[k] = [] }`) has the default in its type, so every `h[k]` knows what a missing key gives. The block is compiled where a key is asked for, so it may use only its hash, its key and what it makes itself.
 - **What a module keeps for itself** (`@config ||= ...`) is taken as it is when the app has started, or worked out by Ruby when it cannot differ between requests; the server checks at its start that it is the same there. Anything else a class or module keeps is kept in the compiled server as in any Ruby process, and forgotten before and after every request Rails answers that may have changed it.
 - **`ENV` and `Rails.env`** are asked for when the server starts, never fixed at the build.
 - **A `Set`** is a list in which nothing stands twice, in the order things were put in, as Ruby keeps it. `<<`, `add?`, `|`, `&`, `-`, `==`, `subset?` and `intersect?` mean what they mean for a set; `select` gives a set, `map` a list.

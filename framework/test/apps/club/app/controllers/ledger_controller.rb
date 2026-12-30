@@ -286,6 +286,25 @@ class LedgerController < ApplicationController
         out << g.to_s << e.to_global_id.to_param << "#{g}" << g.model_id << g.model_name << g.app
       when "coloured" # the SQL's own question mark: which pins have a colour
         out << Pin.where("extra ? 'colour'").count.to_s << Pin.where("extra ?| array['flat', 'none']").where(name: params[:pin].to_s).count.to_s
+      when "tallied" # hashes with a default: counted, summed and gathered under keys that may be new
+        words = params[:text].to_s.split
+        counts = Hash.new(0)
+        words.each { |w| counts[w.downcase] += 1 }
+        out << counts.map { |w, n| "#{w}=#{n}" }.join(",") << counts["never"].to_s << counts.size.to_s << counts.key?("never").to_s << counts.fetch("never", 7).to_s
+        sums = Entry.order(:id).each_with_object(Hash.new(0)) { |e, all| all[e.kind] += e.amount.to_i }
+        out << sums.sort_by { |kind, sum| [ -sum, kind ] }.map { |kind, sum| "#{kind}:#{sum}" }.join(",") << sums.values.sum.to_s << sums["nothing"].to_s
+        lengths = Hash.new { |h, k| h[k] = [] }
+        words.each { |w| lengths[w.size] << w }
+        out << lengths.keys.sort.map { |n| "#{n}:#{lengths[n].join("+")}" }.join(",") << lengths[99].size.to_s << lengths.size.to_s << lengths.key?(99).to_s
+        firsts = Hash.new { |h, k| h[k] = 100 }
+        words.each { |w| firsts[w[0].to_s] += w.size }
+        out << firsts.to_a.map { |k, v| "#{k}#{v}" }.join(",") << firsts.to_json
+        nested = Hash.new { |h, k| h[k] = Hash.new(0) }
+        words.each { |w| nested[w.size][w[0].to_s] += 1 }
+        out << nested.map { |n, by| "#{n}(#{by.map { |c, m| "#{c}#{m}" }.join})" }.join(",") << nested.dig(1, "zz").to_s << nested.size.to_s
+        doubled = Hash.new { |_, k| k * 2 }
+        out << doubled[4].to_s << doubled.size.to_s << counts.merge("extra" => 5)["other"].to_s << counts.dup["x"].to_s << counts.select { |_, n| n > 1 }.keys.join("+")
+        out << counts.empty?.to_s << Hash.new(0).blank?.to_s << counts.default.to_s << (counts == { "a" => 1 }).to_s
       when "parsed"
         begin
           data = JSON.parse(params[:json].to_s)
