@@ -94,11 +94,11 @@ pub const ST_SSL: u8 = 6
 /// The answer's headers become visible to a middleware when the one that writes them has been passed on the way out.
 pub struct Mw {
     env: Vec<(u8, S)>, reads: bool, known: bool, opened: bool, nonce: str,
-    status: u16, ctype: str, body: http.Body, heads: Vec<(str, str)>, hid: Vec<(u8, str, str)>, fresh: bool,
+    status: u16, ctype: str, body: http.Body, heads: Vec<(str, str)>, hid: Vec<(u8, str, str)>, fresh: bool, names: Vec<str>,
     /// The fields of the form that came with the request, when a middleware has asked for them.
     pairs: Vec<(S, Option<S>)>,
 }
-pub fn Mw.new() -> Mw { Mw { env: [], reads: true, known: true, opened: false, nonce: "", status: 200, ctype: "", body: .Empty, heads: [], hid: [], fresh: false, pairs: [] } }
+pub fn Mw.new() -> Mw { Mw { env: [], reads: true, known: true, opened: false, nonce: "", status: 200, ctype: "", body: .Empty, heads: [], hid: [], fresh: false, names: [], pairs: [] } }
 
 fn lower_dash(b: [u8]) -> (str, bool) {
     let o = std.bytes.Bytes.with_capacity(b.len())
@@ -135,8 +135,15 @@ fn wire_header(raw: [u8], name: str) -> (u8, u64, u64) {
 }
 
 /// Starts a request: the keys of `env` the middleware will ask for, as the app server would give them.
+/// A key of the request's env as compiled middleware keeps it, set from a page that takes a header out of the request
+/// or puts it back (request.env.delete("HTTP_IF_NONE_MATCH")): the middleware around the page sees the same.
+pub fn Mw.env_named(mut m: Mw, name: str, v: Option<S>) {
+    for i in 0..m.names.len() { if m.names[i] == name && i < m.env.len() { m.env[i] = match v { .Some(s) => (1, s), .None => (0, S { v: 0 }) } } }
+}
 pub fn Mw.begin(mut m: Mw, mut r: Rt, req: http.Request, keys: [str]) {
     m.env.truncate(0)
+    if m.names.len() != keys.len() { m.names = []
+        for k in keys { m.names.push(k.clone()) } }
     m.nonce = ""
     m.status = 200
     m.ctype = ""

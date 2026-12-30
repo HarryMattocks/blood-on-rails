@@ -1214,3 +1214,20 @@ pub fn Rt.out_has(r: Rt, p: S) -> bool {
     let o = r.out.view_of()
     p.len() == 0 || std.bytes.find(o, 0, o.len(), r.view(p)) < o.len()
 }
+
+/// request.env.delete("HTTP_IF_NONE_MATCH") in a page: what the header said, and from here on the request has none:
+/// the page reads nothing for it, and the answer is not judged fresh by it.
+pub fn Rt.inm_take(mut r: Rt) -> Option<S> {
+    let was = r.none_match.clone()
+    r.none_match = .None
+    r.headers.retain { h => h.0 != "if-none-match" }
+    match was { .Some(v) => .Some(r.str(v)), .None => .None }
+}
+/// request.env["HTTP_IF_NONE_MATCH"] = value: the request has the header again, as if it had come with it.
+pub fn Rt.inm_put(mut r: Rt, v: Option<S>) {
+    r.headers.retain { h => h.0 != "if-none-match" }
+    if v is .Some(x) { let t = r.owned(x)
+        r.none_match = .Some(t.clone())
+        r.headers.push(("if-none-match", move t)) }
+    else { r.none_match = .None }
+}

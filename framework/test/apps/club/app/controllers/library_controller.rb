@@ -6,6 +6,7 @@ class LibraryController < ApplicationController
   # What the process keeps for itself: words shouted once, and how often each reader has knocked on the quiet door.
   SHOUTED = Concurrent::Map.new
   KNOCKS = ActiveSupport::Cache::MemoryStore.new(size: 1.megabyte)
+  GUARD = Mutex.new
   rate_limit to: 3, within: 1.minute, by: -> { params[:who].presence || 7 }, store: KNOCKS, only: :quiet_door, with: -> { render plain: "Too many knocks", status: :too_many_requests }
   layout "library"
   # Counted in the cache, by the address the request came from; past the limit the answer is the controller's own.
@@ -131,6 +132,17 @@ class LibraryController < ApplicationController
   end
 
   def quiet_door = render(plain: "in, #{SHOUTED.compute_if_absent([ "shout", params[:who].to_s ]) { params[:who].to_s.upcase }} #{SHOUTED.key?("nobody")}")
+
+  # A page that takes If-None-Match out of its request is never "not modified"; one that puts it back may be.
+  def unread
+    was = request.env.delete("HTTP_IF_NONE_MATCH") if params[:take].present?
+    request.env["HTTP_IF_NONE_MATCH"] = was if params[:back].present?
+    said = GUARD.synchronize { SHOUTED.compute_if_absent("said") { "once" } }
+    return render(plain: "quiet") if params[:quiet].present?
+    render plain: "taken #{was || "nothing"}, now #{request.headers["If-None-Match"] || "nothing"}, said #{said}, crumb #{LibraryController.crumb_in(cookies)}"
+  end
+
+  def self.crumb_in(jar, fallback: "none") = jar[:crumb].presence || fallback
 
   def ring = render(plain: "Ringing for #{LibraryController.network(request.remote_ip)} (#{IPAddr.new(request.remote_ip).mask(20)})")
 

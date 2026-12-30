@@ -8,8 +8,9 @@ module Bor
   module Stores
     NIL = V.new(".None", :nil).freeze
     def mem?(t) = t.is_a?(Array) && t[0] == :mem_store
-    def show(t) = mem?(t) ? "a store in memory of the app's own" : super
-    def static?(v) = mem?(v.type) || super
+    def show(t) = mem?(t) ? "a store in memory of the app's own" : t == :held_lock ? "a lock" : super
+    # (The cookie jar handed to a method of the app is the jar there too: nothing of the program stands for it.)
+    def static?(v) = mem?(v.type) || v.type == :held_lock || v.type == :cookies || super
 
     # A Concurrent::Map a constant or a module holds is the same thing to a page: what the process has worked out
     # and keeps under a key. It lets nothing go by itself; a process that starts again has it empty, and so may this.
@@ -29,6 +30,7 @@ module Bor
       V.new("0", [:mem_store, id])
     end
     def constant(x, n)
+      return V.new(nil, :held_lock) if lock?(x)
       return super unless x.instance_of?(ActiveSupport::Cache::MemoryStore) || held_map?(x)
       mem_store(x, "constant #{n.slice.delete_prefix("::")}", n) || super
     end
@@ -47,11 +49,13 @@ module Bor
       x = got[0]
       where = "#{mod.name}.#{name}"
       return mem_store(x, where, n) if x.instance_of?(ActiveSupport::Cache::MemoryStore) || held_map?(x)
+      return V.new(nil, :held_lock) if lock?(x)
       return nil unless [TrueClass, FalseClass, NilClass, Integer, String, Symbol].any? { x.is_a?(_1) }
       facts.same(["held", where], "what #{where} holds")
       from_ruby(x)
     end
     def class_call(me, n, args, used)
+      return V.new(nil, :held_lock) if n.name == :new && args.empty? && !n.block && [Thread::Mutex, (Monitor if defined?(Monitor))].compact.include?(me.type[1])
       if args.empty? && !n.block && me.type[1].is_a?(Module) && (v = held_value(me.type[1], n.name, n)) then return v end
       super
     end
@@ -92,6 +96,7 @@ module Bor
       V.new(me.code, [:arr, [:obj, me.type[1]]])
     end
     def typed_call(me, n, args, used)
+      return lock_call(me, n, args) if me.type == :held_lock
       if (n.name == :map && (r = as_rows(me, n, args))) then return r end
       if mem?(me.type)
         if n.name == :is_a? && args.size == 1
@@ -144,6 +149,17 @@ module Bor
       name = held(settle(cache_name(v, n)))
       @cache_at = at
       [hold("cx.rt.cache_named(#{at}, #{name.code})?", :str), name, listed]
+    end
+
+    # ---------- locks ----------
+
+    # A Mutex or a Monitor guards what the process keeps against two requests at once. Here one request runs at a
+    # time (the program's own lock is around every answer), so `synchronize` is its block. Whether a lock is taken
+    # just now (try_lock, locked?) is Rails' to say.
+    def lock?(x) = x.instance_of?(Thread::Mutex) || (defined?(Monitor) && x.instance_of?(Monitor))
+    def lock_call(me, n, args)
+      nope("`#{n.name}` on a lock", n) unless n.name == :synchronize && args.empty? && n.block
+      call_block(blk_of(n.block), [])
     end
 
     # ---------- what is only for later ----------

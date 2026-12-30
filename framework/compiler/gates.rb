@@ -28,6 +28,13 @@ module Bor
         emit "if true { fail cx.rt.elsewhere(#{q("#{@now.entry.name} changes env[#{k.inspect}], which the page was read from before")}) }"
         return V.new("0", :never)
       end
+      # After the page, putting If-None-Match back changes nothing in an answer that is already judged.
+      if k == "HTTP_IF_NONE_MATCH" && n.name == :[]= && args.size == 2 && @now && @now.went
+        v = settle(expr(args[1]))
+        nope("env[#{k.inspect}] = #{show(v.type)}", n) unless %i[str nil].include?(bare(v.type))
+        emit "cx.mw.env_set(#{env_at(k)}, #{coerce(v, [:opt, :str]).code})"
+        return v
+      end
       return super unless own_key?(k) && !n.block
       case n.name
       when :[] then args.size == 1 ? env_get(k, n) : super
@@ -51,6 +58,23 @@ module Bor
     # request.env.delete(key) in a page: what was there, and nothing after. A header of the request cannot be taken
     # out from under the page that was read from it.
     def req_env_call(me, n, args, used)
+      # The one header a page may take out of its request and put back: If-None-Match, which only says whether the
+      # answer may be "not modified". The page, the freshness of the answer and the middleware around see the same.
+      if %i[delete []= store].include?(n.name) && !n.block && args[0] && expr(args[0]).lit == "HTTP_IF_NONE_MATCH"
+        (@headers ||= {})["if-none-match"] = true
+        if n.name == :delete && args.size == 1
+          was = held(hold("cx.rt.inm_take()", [:opt, :str]))
+          emit "cx.mw.env_named(\"HTTP_IF_NONE_MATCH\", .None)"
+          return was
+        elsif args.size == 2
+          v = settle(expr(args[1]))
+          nope("request.env[\"HTTP_IF_NONE_MATCH\"] = #{show(v.type)}", n) unless %i[str nil].include?(bare(v.type))
+          o = held(coerce(v, [:opt, :str]))
+          emit "cx.rt.inm_put(#{o.code})"
+          emit "cx.mw.env_named(\"HTTP_IF_NONE_MATCH\", #{o.code})"
+          return v
+        end
+      end
       return super unless n.name == :delete && args.size == 1 && !n.block
       k = mark_key(args[0], n)
       nope("request.env.delete(#{k.inspect}): the page was read from it", n) unless own_key?(k)
