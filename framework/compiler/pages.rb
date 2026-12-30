@@ -109,11 +109,17 @@ module Bor
       end
       # What only the compiler can hold cannot be handed to a function: such a partial is written out in place.
       types = locals.transform_values { |x| static?(x) && !(x.parts && x.parts[0] == :list) ? nope("a local that is #{show(x.type)}, for #{v.file}") : x.type }
-      key = shared_key([:view, path, format, types], cls, @fn.raw_action)
+      # A partial given a symbol or true is compiled for it, up to eight of them, as a method is.
+      lits = locals.filter_map { |k, x| [k, x.lit] if !x.parts && !opt?(x.type) && (x.lit.is_a?(Symbol) || x.lit == true || x.lit == false) }.to_h
+      given = ((@literal_views ||= {})[path] ||= {})
+      lits = {} unless given.key?(lits) || given.size < 8
+      given[lits] = true
+      key = shared_key([:view, path, format, types, lits], cls, @fn.raw_action)
       name = "v_#{path.gsub(/\W/, "_")}_#{format}_#{fn_id(key)}"
       unless @fns.key?(key)
         function(key, name, args: types, file: v.file, cls:, format:, kind: :view, mod: Object.const_get(cls), action: @fn.raw_action) do
           @fn.given = types.keys
+          lits.each { |k, l| x = @fn.vars[k]; @fn.vars[k] = V.new(x.code, x.type, l) if x }
           if ps && ps != :none
             ps.keywords.grep(Prism::OptionalKeywordParameterNode).each do |o|
               next if types.key?(o.name)
@@ -156,7 +162,9 @@ module Bor
       locals = o[:locals] ? o[:locals].lit : o.except(:partial)
       names.each_with_index do |nm, i|
         emit "#{"} else " if i.positive?}if cx.rt.same(#{s.code}, #{text(nm)}) {"
-        partial(nm, locals)
+        # One that takes other locals, or cannot be compiled, is Rails' when it is the one asked for.
+        code, = lines { or_rails(n) { partial(nm, locals); NIL } }
+        @fn.lines.concat(code)
       end
       emit "} else { fail cx.rt.elsewhere(\"a partial that is not there\") }"
     end
@@ -541,6 +549,8 @@ module Bor
       return NIL unless url
       from_ruby(ActiveSupport::SafeBuffer.new(%(<meta name="action-cable-url" content="#{ERB::Util.html_escape(url)}" />)))
     end
+    # <%= mail_to address do %> ... <% end %>: the page's block is the link's content.
+    def write_tag_mail_to(n, args, block) = write(mail_link(block ? Hashes::Rewritten.new(n, args, block, nil) : n, args))
     # mail_to "a@b.c", "Write", class: "x": a link, the address escaped for a link as Rails does it.
     def mail_link(n, args)
       o = options_of(args)

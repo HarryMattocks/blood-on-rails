@@ -97,6 +97,7 @@ module Bor
     def squeeze(parts) = parts.chunk_while { |a, b| a.is_a?(String) && b.is_a?(String) }.flat_map { |c| c[0].is_a?(String) ? [c.join] : c }
     def param_of(v)
       v = need(v, :to_param)
+      return "" if v.type == :never
       if v.type.is_a?(Array) && v.type[0] == :obj
         if (d = @app.find_def(v.type[1], :to_param))
           v = held(v)

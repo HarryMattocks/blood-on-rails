@@ -21,7 +21,8 @@ module Bor
         k = lazy(n) + k if k.start_with?(".")
         return one_text(n, pre + k, opts, fallback, html_helper)
       end
-      nope("t with a key that is worked out", n) unless key.parts && key.parts.any?(String)
+      key = V.new(nil, :str, nil, [settle(key)]) if key.parts.nil? && pre != ""
+      nope("t with a key that is worked out", n) unless key.parts && (pre != "" || key.parts.any?(String))
       # A part that is known here (a method compiled for the one word it was called with) is written into the key.
       ps = squeeze([pre, *key.parts].map { |p| p.is_a?(V) && !p.parts && (p.lit.is_a?(Symbol) || p.lit.is_a?(String)) ? p.lit.to_s : p }).reject { _1 == "" }
       return one_text(n, ps[0].start_with?(".") ? lazy(n) + ps[0] : ps[0], opts, fallback, html_helper) if ps.size == 1 && ps[0].is_a?(String)

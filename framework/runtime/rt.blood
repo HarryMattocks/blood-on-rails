@@ -1610,3 +1610,13 @@ pub fn Rt.tokens(mut r: Rt, s: S) -> S fails { Raise } {
         r.add(words[k]) }
     r.done(at)
 }
+/// Two JSON values. Written the same they are the same; else 1 and 1.0, or keys in another order, may still be equal,
+/// which Rails can tell.
+pub fn Rt.json_same(mut r: Rt, a: S, b: S) -> bool fails { Raise } {
+    if r.same(a, b) { return true }
+    if a.len() == 0 || b.len() == 0 { return false }
+    if r.text.byte(a.from()) != r.text.byte(b.from()) && !(r.json_number(a, 0) && r.json_number(b, 0)) { return false }
+    if r.json_number(a, 1) && r.json_number(b, 1) { return false }
+    if (r.json_starts(a, '{') || r.json_starts(a, '[')) && r.js_parts(a).len() != r.js_parts(b).len() { return false }
+    fail r.elsewhere("two JSON values that are written differently")
+}

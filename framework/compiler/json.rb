@@ -232,7 +232,15 @@ module Bor
     def equal(a, b, no)
       a, b = b, a if json?(bare(b.type)) && !json?(bare(a.type))
       return super unless json?(bare(a.type)) && b.type != :nil
-      nope("two JSON values compared") if json?(bare(b.type))
+      if json?(bare(b.type))
+        nope("two JSON values compared, which may be nil") if opt?(a.type) || opt?(b.type)
+        r = hold("cx.rt.json_same(#{a.code}, #{b.code})?", :bool)
+        return no ? V.new("!#{r.code}", :bool) : r
+      end
+      if hash?(bare(b.type)) && bare(b.type)[1] == :never && !opt?(a.type) && !opt?(b.type)
+        r = V.new("(cx.rt.json_starts(#{a.code}, '{') && cx.rt.json_blank(#{a.code}))", :bool)
+        return no ? V.new("!#{r.code}", :bool) : r
+      end
       b = settle(b)
       nope("a JSON value and #{show(b.type)} compared") unless %i[int str bool sym].include?(bare(b.type))
       return from_ruby(no) if bare(b.type) == :sym

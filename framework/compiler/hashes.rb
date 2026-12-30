@@ -843,7 +843,23 @@ module Bor
         emit "let #{r}: #{blood(opt(kt))} = #{zero(opt(kt))}"
         walk(me) { |k, v| emit "if #{equal(v, x, false).code} { #{r} = #{coerce(k, opt(kt)).code}\nbreak }" }
         V.new(r, opt(kt))
-      when :values_at then list_of(args.map { hash_get(me, settle(expr(_1))) })
+      when :values_at
+        # values_at(*ids), for a list known only when the program runs.
+        if args.size == 1 && args[0].is_a?(Prism::SplatNode) && (l = expr(args[0].expression)) && !(l.parts && l.parts[0] == :list)
+          out = new_list(opt(vt))
+          walk(as_list(l)) { |k| emit "#{slot(arrays(opt(vt)), out)}.push(#{coerce(hash_get(me, settle(k)), opt(vt)).code})" }
+          return out
+        end
+        list_of(args.map { hash_get(me, settle(expr(_1))) })
+      when :compact_blank
+        out = hash_new(kt, vt)
+        return out if void?(kt) || void?(vt)
+        walk(me) do |k, v|
+          emit "if !(#{blank(v)}) {"
+          hash_put(out, k, v)
+          emit "}"
+        end
+        out
       when :invert
         out = hash_new(vt, kt)
         walk(me) { |k, v| hash_put(out, v, k) }
@@ -1254,7 +1270,14 @@ module Bor
         splice(code.map { |l| next l unless l.start_with?("\u0006"); ty, c = l[1..].split("\u0006", 2); v = coerce(V.new(c, eval(ty)), got); got == :int ? "#{acc} = cx.rt.iadd(#{acc}, #{v.code})?" : "#{acc} = #{acc} + #{v.code}" })
         return V.new(acc, got)
       when :reduce, :inject
-        nope("#{name} with a symbol", n) if args.any? { _1.is_a?(Prism::SymbolNode) } || (blk.nil?)
+        # reduce({}, :merge), inject(:+)
+        if blk.nil? && args.last.is_a?(Prism::SymbolNode)
+          op = args.last.unescaped.to_sym
+          blk = Blk.new(nil, nil, ->(a, b, *) { typed_call(a, Rewritten.new(n, [given(b, n)], nil, op), [given(b, n)], true) || nope("`#{op}` on #{show(a.type)}", n) })
+          args = args[0..-2]
+          arg = -> { expr(args[0]) }
+        end
+        nope("#{name} without a block", n) if blk.nil?
         # A list of things only the compiler holds (lambdas, say) is gone through while compiling.
         if me.parts && me.parts[0] == :list && me.parts[1].any? { static?(_1) }
           vs = me.parts[1].dup

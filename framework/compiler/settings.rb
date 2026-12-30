@@ -623,7 +623,7 @@ module Bor
     def write_tag_turbo_stream_from(n, args, _block)
       vals, named = arguments(args)
       nope("turbo_stream_from without a name", n) if vals.empty?
-      names = vals.flat_map { |v| v.parts && v.parts[0] == :list ? v.parts[1] : [v] }.map { |v| stream_word(settle(v), n) }
+      names = vals.map { |v| stream_word(v, n) }
       word = settle(V.new(nil, :str, nil, names.flat_map { [":", _1] }.drop(1)))
       channel = named.delete(:channel)
       nope("turbo_stream_from with a channel that is worked out", n) if channel && channel.lit.nil? && !(channel.type.is_a?(Array) && channel.type[0] == :class)
@@ -634,6 +634,14 @@ module Bor
       page "></turbo-cable-stream-source>"
     end
     def stream_word(v, n)
+      # A list is its names with colons between.
+      return settle(V.new(nil, :str, nil, v.parts[1].flat_map { [":", stream_word(_1, n)] }.drop(1))) if v.parts && v.parts[0] == :list && v.parts[1].any?
+      v = settle(v)
+      if v.type.is_a?(Array) && v.type[0] == :arr && v.type[1] != :nil
+        words = new_list(:str)
+        walk(v) { |x| w = stream_word(x, n); emit "#{slot(arrays(:str), words)}.push(#{w.code})" }
+        return settle(typed_call(words, Prism.parse("x.join(':')").value.statements.body[0], Prism.parse("x.join(':')").value.statements.body[0].arguments.arguments, true))
+      end
       v = need(v, :to_param)
       return v if %i[str sym].include?(v.type)
       return settle(V.new(nil, :str, nil, [v])) if v.type == :int
