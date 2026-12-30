@@ -1,6 +1,5 @@
 require "erb"
 require "etc"
-require "timeout"
 require "fileutils"
 require "openssl"
 require_relative "core"
@@ -90,6 +89,20 @@ module Bor
     # known before the ones that do are compiled together.
     # Nothing in the compiler rescues this one.
     class TooLong < Exception; end # rubocop:disable Lint/InheritException
+    # Runs the block for so many seconds of this process's own work: a machine that is busy with something else must not
+    # decide which routes are compiled.
+    def self.at_most(seconds)
+      clock = -> { Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) }
+      from, here, over, lock = clock.call, Thread.current, false, Mutex.new
+      watch = Thread.new do
+        sleep 0.2 until over || clock.call - from > seconds
+        lock.synchronize { here.raise(TooLong) unless over }
+      end
+      yield
+    ensure
+      lock.synchronize { over = true }
+      watch.kill
+    end
     LONGEST = Integer(ENV["BOR_LONGEST"] || 60)
     def probe
       left = @app.routes.reject { @skipped.key?(_1) || _1.controller == "rails/health" }
@@ -105,7 +118,7 @@ module Bor
             c = Compiler.new(@app)
             began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
             why = begin
-              Timeout.timeout(LONGEST, TooLong) { c.run { c.action(r) } }
+              Build.at_most(LONGEST) { c.run { c.action(r) } }
               c.left.any? ? [:partly, c.left.keys] : nil
             rescue TooLong
               ["more than #{LONGEST} seconds to compile", r.controller]

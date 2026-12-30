@@ -24,6 +24,8 @@ pub shareable extern service Ssl {
     fn f64_of(p: [u8]) -> f64 = "bor_c_f64_of";
     fn marshal_float(d: f64, mut to: [u8]) -> i32 = "bor_c_marshal_float";
     fn float_of(p: [u8]) -> f64 = "bor_c_float_of";
+    // Whether public/ may hold a file for a path.
+    fn public_may(dir: [u8], path: [u8]) -> i32 = "bor_c_public_may";
     // number_to_rounded.
     fn rounded(d: f64, places: i32, mut to: [u8]) -> i32 = "bor_c_rounded";
 }

@@ -4,33 +4,66 @@
 #include <openssl/hmac.h>
 #include <openssl/rand.h>
 #include <openssl/sha.h>
+#include <openssl/core_names.h>
+#include <openssl/params.h>
+#include <dirent.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+/* OpenSSL 3 looks an algorithm up by its name whenever one is used through EVP_sha256() and its kin, which costs more
+   than the work itself on a cookie. So each is looked up once, and each thread keeps the contexts it works with. */
+static const EVP_MD *md256(void) { static const EVP_MD *m; if (!m) { const EVP_MD *f = EVP_MD_fetch(0, "SHA256", 0); m = f ? f : EVP_sha256(); } return m; }
 int32_t bor_c_random(unsigned char *to, size_t n) { return RAND_bytes(to, (int)n) == 1 ? 0 : 1; }
 int32_t bor_c_equal(const unsigned char *a, size_t n, const unsigned char *b, size_t m) { return n == m && CRYPTO_memcmp(a, b, n) == 0; }
-void bor_c_sha256(const unsigned char *p, size_t n, unsigned char *to, size_t room) { if (room == 32) SHA256(p, n, to); }
+void bor_c_sha256(const unsigned char *p, size_t n, unsigned char *to, size_t room) {
+  static __thread EVP_MD_CTX *c; unsigned len = 32;
+  if (room != 32) return;
+  if (!c) c = EVP_MD_CTX_new();
+  if (!c || EVP_DigestInit_ex2(c, md256(), 0) != 1 || EVP_DigestUpdate(c, p, n) != 1 || EVP_DigestFinal_ex(c, to, &len) != 1) SHA256(p, n, to);
+}
 /* `to` of 20 bytes asks for SHA-1, of 32 for SHA-256 */
 int32_t bor_c_hmac(const unsigned char *k, size_t kn, const unsigned char *p, size_t n, unsigned char *to, size_t room) {
-  unsigned len = 0;
-  return HMAC(room == 20 ? EVP_sha1() : EVP_sha256(), k, (int)kn, p, n, to, &len) && len == room ? 0 : 1;
+  static __thread EVP_MAC_CTX *kept[2];
+  int one = room == 20; size_t len = 0;
+  if (room != 20 && room != 32) return 1;
+  if (!kept[one]) {
+    EVP_MAC *m = EVP_MAC_fetch(0, "HMAC", 0);
+    OSSL_PARAM how[] = { OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST, one ? "SHA1" : "SHA256", 0), OSSL_PARAM_construct_end() };
+    kept[one] = m ? EVP_MAC_CTX_new(m) : 0;
+    EVP_MAC_free(m);
+    if (kept[one] && EVP_MAC_CTX_set_params(kept[one], how) != 1) { EVP_MAC_CTX_free(kept[one]); kept[one] = 0; }
+    if (!kept[one]) return 1;
+  }
+  /* A key is always given: without one the context would go on with the last. */
+  return EVP_MAC_init(kept[one], kn ? k : (const unsigned char *)"", kn, 0) == 1 && EVP_MAC_update(kept[one], p, n) == 1 && EVP_MAC_final(kept[one], to, &len, room) == 1 && len == room ? 0 : 1;
 }
 int32_t bor_c_pbkdf2(const char *pass, size_t pn, const unsigned char *salt, size_t sn, int32_t rounds, unsigned char *to, size_t n) {
   return PKCS5_PBKDF2_HMAC(pass, (int)pn, salt, (int)sn, rounds, EVP_sha256(), (int)n, to) == 1 ? 0 : 1;
 }
-static const EVP_CIPHER *gcm(size_t key) { return key == 32 ? EVP_aes_256_gcm() : key == 16 ? EVP_aes_128_gcm() : 0; }
+static const EVP_CIPHER *gcm(size_t key) {
+  static const EVP_CIPHER *kept[2]; int small = key == 16;
+  if (key != 32 && key != 16) return 0;
+  if (!kept[small]) { const EVP_CIPHER *f = EVP_CIPHER_fetch(0, small ? "AES-128-GCM" : "AES-256-GCM", 0); kept[small] = f ? f : small ? EVP_aes_128_gcm() : EVP_aes_256_gcm(); }
+  return kept[small];
+}
+static EVP_CIPHER_CTX *clean(void) { static __thread EVP_CIPHER_CTX *c; if (!c) c = EVP_CIPHER_CTX_new(); else EVP_CIPHER_CTX_reset(c); return c; }
 /* `to` holds the text and then the 16 bytes that prove it. */
 int32_t bor_c_seal(const unsigned char *k, size_t kn, const unsigned char *iv, size_t in, const unsigned char *p, size_t n, unsigned char *to, size_t room) {
-  EVP_CIPHER_CTX *c = EVP_CIPHER_CTX_new(); int l = 0, m = 0;
+  EVP_CIPHER_CTX *c = clean(); int l = 0, m = 0;
   int ok = c && gcm(kn) && in == 12 && room == n + 16 && EVP_EncryptInit_ex(c, gcm(kn), 0, k, iv) == 1 && EVP_EncryptUpdate(c, to, &l, p, (int)n) == 1
     && EVP_EncryptFinal_ex(c, to + l, &m) == 1 && EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_GCM_GET_TAG, 16, to + n) == 1;
-  EVP_CIPHER_CTX_free(c); return ok ? 0 : 1;
+  if (c) EVP_CIPHER_CTX_reset(c);
+  return ok ? 0 : 1;
 }
 int32_t bor_c_open(const unsigned char *k, size_t kn, const unsigned char *iv, size_t in, const unsigned char *p, size_t n, unsigned char *to, size_t room) {
   if (n < 16 || room != n - 16) return 1;
-  EVP_CIPHER_CTX *c = EVP_CIPHER_CTX_new(); int l = 0, m = 0; size_t t = n - 16;
+  EVP_CIPHER_CTX *c = clean(); int l = 0, m = 0; size_t t = n - 16;
   int ok = c && gcm(kn) && in == 12 && EVP_DecryptInit_ex(c, gcm(kn), 0, k, iv) == 1 && EVP_DecryptUpdate(c, to, &l, p, (int)t) == 1
     && EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_GCM_SET_TAG, 16, (void *)(p + t)) == 1 && EVP_DecryptFinal_ex(c, to + l, &m) == 1;
   if (!ok) OPENSSL_cleanse(to, room);
-  EVP_CIPHER_CTX_free(c); return ok ? 0 : 1;
+  if (c) EVP_CIPHER_CTX_reset(c);
+  return ok ? 0 : 1;
 }
 /* "%.*f" of C: the digits Ruby's format gives too. Returns the length, or -1 when it does not fit. */
 #include <stdio.h>
@@ -169,4 +202,21 @@ int32_t bor_c_bcrypt_salt(int32_t cost, const unsigned char *rnd, size_t rn, uns
 int64_t bor_c_float_time(int64_t ns) {
   double f = (double)ns / 1e9, s = floor(f);
   return (int64_t)s * 1000000000LL + (int64_t)floor((f - s) * 1e9);
+}
+/* Whether public/ may hold a file for this path: 0 when nothing in the folder begins as the path does. The folder is
+   looked at once a second at most, so that a page costs no look at the disk. */
+int32_t bor_c_public_may(const char *dir, size_t dn, const char *path, size_t n) {
+  static __thread char **names; static __thread size_t count; static __thread time_t at; static __thread char *of;
+  struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+  if (!of || strlen(of) != dn || memcmp(of, dir, dn) || t.tv_sec != at) {
+    char *d = strndup(dir, dn); struct dirent **l = 0; int k = d ? scandir(d, &l, 0, 0) : -1;
+    for (size_t i = 0; i < count; i++) free(names[i]);
+    free(names); names = 0; count = 0; free(of); of = d; at = t.tv_sec;
+    if (k > 0) { names = calloc((size_t)k, sizeof *names); for (int i = 0; i < k; i++) { if (names) names[count++] = strdup(l[i]->d_name); free(l[i]); } free(l); }
+  }
+  while (n && *path == '/') path++, n--;
+  size_t s = 0; while (s < n && path[s] != '/') { if (path[s] == '%') return 1; s++; }
+  if (!s) { path = "index"; s = 5; }
+  for (size_t i = 0; i < count; i++) if (names[i] && !strncmp(names[i], path, s) && (!names[i][s] || !strncmp(names[i] + s, ".html", 5))) return 1;
+  return 0;
 }

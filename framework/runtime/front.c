@@ -76,14 +76,27 @@ void bor_nodelay(int32_t fd) { int one = 1; setsockopt(fd, IPPROTO_TCP, TCP_NODE
 
 // ---------- gzip ----------
 
-typedef struct { z_stream z; gz_header head; char comment[80]; uint8_t *out; size_t len, cap; } Gz;
+typedef struct { z_stream z; gz_header head; char comment[80]; uint8_t *out; size_t len, cap; int32_t level; } Gz;
+// Making a compressor costs as much as compressing a small page, so each thread keeps the few it has done with.
+static __thread Gz *gz_kept[8];
+static __thread int gz_count;
 
 void *bor_gz_new(int32_t level, const uint8_t *comment, size_t n) {
-  Gz *g = calloc(1, sizeof *g);
-  if (!g) return 0;
-  if (deflateInit2(&g->z, level, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) { free(g); return 0; }
+  Gz *g = 0;
+  for (int i = gz_count - 1; i >= 0 && !g; i--) if (gz_kept[i]->level == level) { g = gz_kept[i]; gz_kept[i] = gz_kept[--gz_count]; }
+  if (g) {
+    g->len = 0;
+    if (deflateReset(&g->z) != Z_OK || deflateSetHeader(&g->z, Z_NULL) != Z_OK) { deflateEnd(&g->z); free(g->out); free(g); g = 0; }
+  }
+  if (!g) {
+    g = calloc(1, sizeof *g);
+    if (!g) return 0;
+    g->level = level;
+    if (deflateInit2(&g->z, level, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) { free(g); return 0; }
+  }
   if (n > 0) {
     if (n > sizeof g->comment - 1) n = sizeof g->comment - 1;
+    memset(&g->head, 0, sizeof g->head); memset(g->comment, 0, sizeof g->comment);
     memcpy(g->comment, comment, n);
     g->head.comment = (Bytef *)g->comment; g->head.os = 255;
     deflateSetHeader(&g->z, &g->head);
@@ -115,7 +128,11 @@ uint64_t bor_gz_take(void *p, uint8_t *to, size_t cap) {
   memcpy(to, g->out, n); memmove(g->out, g->out + n, g->len - n); g->len -= n;
   return n;
 }
-void bor_gz_free(void *p) { Gz *g = p; if (!g) return; deflateEnd(&g->z); free(g->out); free(g); }
+void bor_gz_free(void *p) {
+  Gz *g = p; if (!g) return;
+  if (g->cap <= 262144 && gz_count < 8) { gz_kept[gz_count++] = g; return; }
+  deflateEnd(&g->z); free(g->out); free(g);
+}
 
 // ---------- files ----------
 

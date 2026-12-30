@@ -1026,7 +1026,8 @@ fn mime_name(b: [u8], from: u64, to: u64) -> bool {
 /// Whether a file in public/ stands where a GET or HEAD asks: Rails' ActionDispatch::Static comes before the router,
 /// so the file is the answer, not the route. It looks for the path itself, the path with .html, and index.html in
 /// it, the path having lost its escapes and the slash at its end. An address with .. in it is left to Rails too.
-pub fn public_shadows(path: [u8], conf: Config) -> bool needs { std.sys.Fs } {
+pub fn public_shadows(path: [u8], conf: Config) -> bool needs { std.sys.Fs, crypt.Ssl } {
+    if crypt.Ssl.public_may(std.bytes.of_str(conf.public_dir), path) == 0 { return false }
     let o = std.bytes.Bytes.new()
     let i: u64 = 0
     while i < path.len() {
