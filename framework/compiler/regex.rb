@@ -147,7 +147,7 @@ module Bor
     # parts of Korean syllables): as ranges, six hexadecimal digits for each end.
     def self.changed_by(form)
       (@changed_by ||= {})[form] ||= begin
-        marks = /\p{M}/
+        marks = Regexp.new("\\p{M}", timeout: 120)
         hit = ->(u) { c = [u].pack("U"); c.unicode_normalize(form) != c || c.match?(marks) || (0x1100..0x11FF).cover?(u) || (0xA960..0xA97F).cover?(u) || (0xD7B0..0xD7FF).cover?(u) }
         us = ((0x80..0xD7FF).to_a + (0xE000..0x10FFFF).to_a).select(&hit)
         us.slice_when { |a, b| b != a + 1 }.map { format("%06x%06x", _1.first, _1.last) }.join
@@ -160,7 +160,7 @@ module Bor
     def variants(c)
       return [c] unless @fold
       no("#{c}, which without regard to case is more than one letter") if c.match?(SEVERAL)
-      (@@variants ||= {})[c] ||= Rx.every_char.scan(Regexp.new(Regexp.escape(c), Regexp::IGNORECASE)).uniq.each { no("#{c} without regard to case") unless _1.size == 1 }
+      (@@variants ||= {})[c] ||= Rx.every_char.scan(Regexp.new(Regexp.escape(c), Regexp::IGNORECASE, timeout: 120)).uniq.each { no("#{c} without regard to case") unless _1.size == 1 }
     end
     # One of these characters: each as its bytes, the ASCII ones among them as a set.
     def wide(chars, set = 0)
@@ -252,7 +252,7 @@ module Bor
         # \p{L}: every character Ruby takes for it, as a table of ranges the matcher looks a character up in.
         m = @groups && @s[@i..].match(/\A\{\^?\w+\}/) or no("\\#{c}")
         @i += m[0].size
-        own = begin; Regexp.new("\\#{c}#{m[0]}", @fold ? Regexp::IGNORECASE : 0); rescue RegexpError; no("\\#{c}#{m[0]}"); end
+        own = begin; Regexp.new("\\#{c}#{m[0]}", @fold ? Regexp::IGNORECASE : 0, timeout: 120); rescue RegexpError; no("\\#{c}#{m[0]}"); end
         [:table, own]
       when /[1-9kGRXKuNcCM]/ then no("\\#{c}")
       when /[a-zA-Z]/ then no("\\#{c}")
@@ -313,7 +313,7 @@ module Bor
       # is: without regard to case Ruby does not treat a class as it treats a letter alone (/[\u00e0\u00e2]/i does not
       # take \u00c0, /\u00e0/i does).
       far.each { no("#{_1}, which without regard to case is more than one letter") if @fold && _1.match?(SEVERAL) }
-      re = Regexp.new(@s[from...@i], @fold ? Regexp::IGNORECASE : 0)
+      re = Regexp.new(@s[from...@i], @fold ? Regexp::IGNORECASE : 0, timeout: 120)
       if neg
         out = Rx.every_char.gsub(re, "").chars
         no("a class that leaves out more than 600 characters") if out.size > 600

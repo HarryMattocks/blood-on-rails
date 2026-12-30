@@ -13,6 +13,8 @@ module GuideHelper
   def guide_here(path) = current_page?(path) ? "page" : (request.path.start_with?(path) ? "true" : nil)
   def guide_kept = [ request.path, request.query_parameters.slice(*KEPT).to_query.presence ].compact.join("?")
   def guide_pattern = request.route_uri_pattern.to_s
+  # What the address asked for, as a hash of the program: for data attributes and for links.
+  def guide_marks = request.query_parameters.slice(*KEPT)
 
   # A numbered part of the page: its heading, then what the page wrote inside the block.
   def guide_sections = (@guide_sections ||= [])

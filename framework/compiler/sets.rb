@@ -60,7 +60,16 @@ module Bor
       return super unless me.type.is_a?(Array) && me.type[0] == :opt && me.type[1] != :never && !nil.respond_to?(n.name) && @fn.kind != :middleware
       # A method nil does not have, asked of what may be nil: as in Ruby, the thing itself answers, and nil is an
       # error (need). What was written while trying it the other way is dropped.
-      code, r = lines { super }
+      depth, vars = @fn.depth, @fn.vars.dup
+      code, r = begin
+        lines { super }
+      rescue Blocked, Refused, StaticReturn
+        raise
+      rescue Unsupported
+        @pending = nil
+        @fn.depth, @fn.vars = depth, vars
+        [nil, nil]
+      end
       return (splice(code); r) unless r.nil?
       typed_call(need(me, n.name), n, args, used)
     end
