@@ -132,7 +132,8 @@ module Bor
         # Rails wraps each one when somebody listens to "process_middleware.action_dispatch".
         here = here.instance_variable_get(:@middleware) if defined?(ActionDispatch::MiddlewareStack::InstrumentationProxy) && here.is_a?(ActionDispatch::MiddlewareStack::InstrumentationProxy)
         # Some leave no object of their own in the chain (ActionDispatch::Flash): then the next one stands here.
-        found = here.instance_of?(klass) ? here : nil
+        # Not always a class: the local cache hands Rails an object that stands in the chain itself.
+        found = (klass.is_a?(Module) ? here.instance_of?(klass) : here.equal?(klass)) ? here : nil
         at = (here.instance_variable_get(:@app) if here.instance_variable_defined?(:@app)) if found
         Entry.new(i, m.name.to_s, klass, m.args, m.block, found)
       end

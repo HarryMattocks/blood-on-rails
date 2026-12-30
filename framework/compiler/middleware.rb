@@ -70,17 +70,24 @@ module Bor
     # ---------- the chain ----------
 
     # Called once in every pass, after the routes. Writes the functions that stand around the pages.
-    def around(table)
+    def around(table, blocked = nil)
       @conf_at = %w[session https hsts redirect defaults].to_h { [_1, facts.value(["conf", _1], "config: #{_1}")] }
+      # No route is compiled when something around them could not be: then there is nothing to put them in.
+      return @chained = false if blocked
       facts.same(["guarded"], "what keeps an app with Ruby")
       facts.same(["stack"], "the app's middleware and their order")
       facts.same(["ssl"], "config.ssl_options")
-      @env, @replaced = {}, { true => [], false => [] }
+      @env, @replaced, @blockers = {}, { true => [], false => [] }, []
       @chained = @app.own.any? || @app.config.hosts.any? || !!@app.config.content_security_policy || !!@app.config.permissions_policy
       return unless @chained
       @asked = {}
       env_at("REQUEST_METHOD")
       first = [true, false].map { link(0, _1) }
+      # Everything that stands in the way is said at once, so that `bor check` need not be asked once for each.
+      if @blockers.any?
+        all = @blockers.uniq { [_1.message, _1.at] }
+        blocked(all.size == 1 ? all[0].message : all.each_with_index.map { |b, i| "#{i + 1}. #{b.message}#{" (#{b.at})" if i.positive? && b.at}" }.join("  "), all[0].at)
+      end
       inner
       keys = @env.keys.map { q(_1) }.join(", ")
       put "serve", <<~BLOOD.lines.map(&:chomp), ret: "http.Response"
@@ -134,6 +141,12 @@ module Bor
       name = "mw_#{i}_#{reads ? "r" : "w"}"
       nn = link(i + 1, reads)
       go = "let _ = #{nn}(mut cx)?"
+      around_one(e, name, nn, reads, go)
+    rescue Blocked => b
+      @blockers << b
+      nn
+    end
+    def around_one(e, name, nn, reads, go)
       if !App::PLAIN.include?(e.name)
         hand = HANDS[e.name]
         return put(name, [*send(hand, e), go]) if hand
@@ -334,6 +347,30 @@ module Bor
       call_def(d, nil, vals, n, kind: :middleware, mod: @fn.mod, named:)
     end
 
+    # A method of the middleware that is given a block: the block is written out where the method yields. It may only
+    # use what it is given, because it is compiled inside the method.
+    def call_with_block(d, vals, n)
+      b = n.block
+      nope("a block handed on with &", n) unless b.is_a?(Prism::BlockNode)
+      outside = ->(x) { (x.is_a?(Prism::LocalVariableReadNode) && x.depth.positive?) || x.is_a?(Prism::InstanceVariableReadNode) || x.compact_child_nodes.any?(&outside) }
+      nope("a block that uses names from outside it, given to a method of the middleware", b) if b.body && outside.(b.body)
+      cls = "#{@fn.cls}&#{b.location.start_line}:#{b.location.start_column}"
+      (@yields ||= {})[cls] = b
+      call_def(d, nil, vals, n, kind: :middleware, mod: @fn.mod, cls:)
+    end
+    def on_yield_node(n)
+      return super unless @fn.kind == :middleware
+      b = (@yields ||= {})[@fn.cls] or nope("yield in a method that was given no block", n)
+      vals = (n.arguments&.arguments || []).map { settle(expr(_1)) }
+      names = case b.parameters
+              when nil then []
+              when Prism::NumberedParametersNode then (1..b.parameters.maximum).map { :"_#{_1}" }
+              when Prism::ItParametersNode then [:it]
+              else b.parameters.parameters&.requireds&.map { _1.respond_to?(:name) ? _1.name : nope("a block that takes its argument apart", b) } || []
+              end
+      scope(names.zip(vals).to_h { |k, v| [k, v || NIL] }) { body(b.body) }
+    end
+
     def next_app_call(_me, n, _args, _used) = nope("`@app.#{n.name}` here", n)
     def response_call(_me, n, args, _used)
       return nil unless n.name == :[] && (i = expr(args[0]).lit).is_a?(Integer) && i.between?(0, 2)
@@ -440,6 +477,247 @@ module Bor
       end
     end
 
+    # ---------- the request as Rack and Rails read it ----------
+
+    def rack_request_call(_me, n, args, _used)
+      head = ->(k) { hold("cx.mw.env(mut cx.rt, #{env_at(k)})?", [:opt, :str]) }
+      case n.name
+      when :env then V.new("0", :env)
+      when :media_type then hold("cx.mw.media_type(mut cx.rt, #{env_at("CONTENT_TYPE")})?", [:opt, :str])
+      when :path_info, :path then hold("(cx.mw.env(mut cx.rt, #{env_at("PATH_INFO")})? ?? #{zero(:str)})", :str)
+      when :query_string then hold("(cx.mw.env(mut cx.rt, #{env_at("QUERY_STRING")})? ?? #{zero(:str)})", :str)
+      when :request_method then verb((at_of("Rack::MethodOverride") || 1 << 30) < @now.entry.at)
+      when :get?, :post?, :put?, :patch?, :delete?, :head?, :options? then equal(verb((at_of("Rack::MethodOverride") || 1 << 30) < @now.entry.at), from_ruby(n.name.to_s.chomp("?").upcase), false)
+      when :user_agent then head.("HTTP_USER_AGENT")
+      when :referer, :referrer then head.("HTTP_REFERER")
+      when :get_header, :fetch_header then args.size == 1 && !n.block ? env_call(V.new("0", :env), Struct.new(:name, :block, :location).new(:[], nil, n.location), args, true) : nil
+      when :form_pairs
+        # As Rack reads a form: parts between "&", each cut at its first "=" and unescaped. A form in several parts is Rails'.
+        sep = Rack::QueryParser::DEFAULT_SEP
+        nope("this version of Rack's form reading", n) unless sep == "&" || sep == /& */n
+        emit "cx.mw.form_pairs(mut cx.rt, #{env_at("CONTENT_TYPE")}, #{env_at("REQUEST_METHOD")}, #{env_at("RAW_POST_DATA")}, #{sep != "&"})?"
+        V.new("0", :form_pairs)
+      end
+    end
+    def ad_request_call(me, n, args, used)
+      case n.name
+      when :media_type then hold("cx.mw.media_type_known(mut cx.rt, #{mimes}, #{env_at("CONTENT_TYPE")})?", [:opt, :str])
+      when :raw_post then hold("(cx.mw.env(mut cx.rt, #{env_at("RAW_POST_DATA")})? ?? #{zero(:str)})", :str)
+      when :env, :get_header, :fetch_header, :user_agent, :referer, :referrer, :query_string then rack_request_call(me, n, args, used)
+      end
+    end
+    # Every media type Rails knows where the app runs, as "name<tab>its own name<tab>symbol".
+    def mimes
+      ok = "[a-zA-Z0-9][a-zA-Z0-9#{Regexp.escape('!#$&-^_.+')}]{0,126}"
+      nope("this version of Rails' media types") unless Mime::Type::MIME_NAME == ok && Mime::Type::MIME_REGEXP.source.gsub("\\/", "/").start_with?("\\A(?:\\*/\\*|#{ok}/(?:\\*|#{ok})(?>")
+      i = facts.value(["mimes"], "the media types Rails knows")
+      "cx.facts.list(#{i})"
+    end
+    def mime_call(me, n, _args, _used)
+      case n.name
+      when :symbol then hold("cx.rt.mime(#{mimes}, #{me.code}, 2)?", [:opt, :sym])
+      when :to_s, :to_str then need(hold("cx.rt.mime(#{mimes}, #{me.code}, 1)?", [:opt, :str]), :to_s)
+      end
+    end
+    # The fields of a form, each a name and what was given for it, which is nothing where there was no "=".
+    def form_pairs_call(_me, n, _args, _used)
+      b = n.block
+      names = b.is_a?(Prism::BlockNode) && b.parameters.is_a?(Prism::BlockParametersNode) ? b.parameters.parameters.requireds.map { _1.respond_to?(:name) ? _1.name : nil } : []
+      nope("form_pairs.#{n.name} without a block of |name, value|", n) unless names.size == 2 && names.all?
+      each_pair = lambda do |&per|
+        i = tmp
+        emit "let #{i}: u64 = 0"
+        emit "while #{i} < cx.mw.pairs.len() {"
+        emit "let k#{i} = cx.mw.pairs[#{i}].0"
+        emit "let v#{i} = cx.mw.pairs[#{i}].1"
+        emit "#{i} += 1"
+        scope({ names[0] => V.new("k#{i}", :str), names[1] => V.new("v#{i}", [:opt, :str]) }) { @fn.depth += 1; per.(body(b.body)); @fn.depth -= 1 }
+        emit "}"
+      end
+      case n.name
+      when :flat_map, :map
+        t = nil
+        code, = lines do
+          each_pair.call do |v|
+            many = n.name == :flat_map && v.type.is_a?(Array) && v.type[0] == :arr
+            vs = many ? (v.parts ? v.parts[1].map { settle(_1) } : nope("flat_map of a list that is worked out", n)) : [settle(v)]
+            t = vs.map(&:type).reduce(t) { |a, x| join(a, x) }
+            vs.each { |x| emit "@@.push(@#{x.code}@#{x.type.inspect}@)" }
+          end
+        end
+        return V.new(nil, [:arr, :nil], []) if t.nil?
+        list = hold("#{arrays(t)}_new([])", [:arr, t])
+        # Each value is fitted to what the list holds once that is known.
+        @fn.lines.concat(code.map { |l| l.sub(/@@\.push\(@(.*)@(.*?)@\)/) { "#{slot(arrays(t), list)}.push(#{coerce(V.new($1, eval($2)), t).code})" } })
+        list
+      when :any?
+        r = tmp
+        emit "let #{r} = false"
+        each_pair.call { |v| emit "if #{truth(settle(v))} { #{r} = true }" }
+        V.new(r, :bool)
+      end
+    end
+    def rails_app_call(_me, n, args, _used) = n.name == :importmap && args.empty? && defined?(Importmap) ? V.new("0", :importmap) : nil
+    # The import map as JSON: made once, when the app has started (Importmap::Map keeps it), so it is asked for at the start.
+    def importmap_call(_me, n, args, _used)
+      return nil unless n.name == :to_json
+      o = args.size == 1 && args[0].is_a?(Prism::KeywordHashNode) ? expr(args[0]).lit : {}
+      r = o[:resolver]
+      nope("importmap.to_json without the helpers of a controller as its resolver", n) unless o.keys == [:resolver] && r.type.is_a?(Array) && r.type[0] == :helpers
+      fact(["importmap", r.type[1]], "the import map", n)
+    end
+
+    # A `rescue` around code in which nothing can raise is left out: Blood refuses a catch that no failure reaches.
+    def on_begin_node(n)
+      return super unless n.rescue_clause && !n.ensure_clause && !n.else_clause
+      code, v = lines { @fn.depth += 1; r = settle(body(n.statements)); @fn.depth -= 1; r }
+      return super if code.any? { _1.match?(/\)\?(?!\?)|\bfail /) }
+      @fn.lines.concat(code)
+      v
+    end
+
+    # ---------- lists ----------
+
+    def join(a, b, at = nil)
+      empty = ->(t) { t == [:arr, :nil] }
+      list = ->(t) { t.is_a?(Array) && t[0] == :arr }
+      return b if empty.(a) && list.(b)
+      return a if empty.(b) && list.(a)
+      super
+    end
+    def coerce(v, t, node = nil)
+      return hold("#{arrays(t[1])}_new([])", t) if v.type == [:arr, :nil] && t.is_a?(Array) && t[0] == :arr && t[1] != :nil
+      super
+    end
+    def blood(t) = %i[ip mime].include?(t) ? "rt.S" : super
+    def same(a, b, t) = t == :ip ? "cx.rt.same(#{a}, #{b})" : super
+    def ruby_class(t)
+      t = bare(t)
+      return Array if t.is_a?(Array) && t[0] == :arr
+      { str: String, safe: String, sym: Symbol, int: Integer, float: Float, nil: NilClass }[t]
+    end
+    def new_list(t) = hold("#{arrays(t)}_new([])", [:arr, t])
+    # A list the source spells out, taken one by one: for what has no form the program could keep in a list.
+    def spelt?(me) = me.parts && me.parts[0] == :list && me.parts[1].all? { !_1.lit.nil? }
+    def arr_call(me, n, args, used)
+      b = n.block
+      one = ->(blk) { blk.is_a?(Prism::BlockNode) ? (blk.parameters.is_a?(Prism::NumberedParametersNode) ? :_1 : blk.parameters.is_a?(Prism::ItParametersNode) ? :it : blk.parameters&.parameters&.requireds&.first&.name) : nil }
+      if spelt?(me) && b.is_a?(Prism::BlockNode) && (me.type[1] == :ipnet || (@fn.kind == :middleware && n.name == :each)) && me.parts[1].size <= 32
+        name = one.(b)
+        case n.name
+        when :each
+          me.parts[1].each { |x| scope(name ? { name => x } : {}) { body(b.body) } }
+          return me
+        when :any?, :all?, :none?
+          r = tmp
+          emit "let #{r} = #{n.name != :any?}"
+          me.parts[1].each do |x|
+            code, c = lines { @fn.depth += 1; v = scope(name ? { name => x } : {}) { truth(settle(body(b.body))) }; @fn.depth -= 1; v }
+            emit "if #{r} == #{n.name != :any?} {"
+            @fn.lines.concat(code)
+            emit "#{r} = #{n.name == :all? ? c : n.name == :any? ? c : "!(#{c})"}"
+            emit "}"
+          end
+          return V.new(r, :bool)
+        end
+      end
+      nope("a list of #{show(me.type[1])} used like this", n) if me.type[1] == :ipnet
+      case n.name
+      when :grep, :compact
+        if n.name == :grep
+          k = args.size == 1 && expr(args[0])
+          nope("grep of anything but a class", n) unless k && k.type.is_a?(Array) && k.type[0] == :class && !b
+        end
+        me = settle(me)
+        t = me.type[1]
+        return me if t == :nil
+        cls = ruby_class(t) or nope("#{n.name} of a list of #{show(t)}", n)
+        return new_list(bare(t)) if n.name == :grep && !(cls <= k.type[1])
+        return me unless opt?(t)
+        out = new_list(bare(t))
+        i = tmp
+        emit "for #{i} in 0..#{slot(arrays(t), me)}.len() { if #{slot(arrays(t), me)}[#{i}] is .Some(x) { #{slot(arrays(bare(t)), out)}.push(x) } }"
+        return out
+      when :reverse
+        me = settle(me)
+        return me if me.type[1] == :nil
+        t = me.type[1]
+        out = new_list(t)
+        i = tmp
+        emit "let #{i} = #{slot(arrays(t), me)}.len()"
+        emit "while #{i} > 0 { #{i} -= 1"
+        emit "let x = #{slot(arrays(t), me)}[#{i}]"
+        emit "#{slot(arrays(t), out)}.push(x) }"
+        return out
+      when :take_while
+        nope("take_while without a block", n) unless b.is_a?(Prism::BlockNode)
+        me = settle(me)
+        return me if me.type[1] == :nil
+        t = me.type[1]
+        out = new_list(t)
+        each(arrays(t), me, t, b) { |v, x| emit "if !(#{truth(settle(v))}) { break }"; emit "#{slot(arrays(t), out)}.push(#{x})" }
+        return out
+      when :[]
+        if args.size == 1 && !args[0].is_a?(Prism::RangeNode) && !(me.parts && me.lit)
+          i = need(expr(args[0]), :[])
+          i = hold(i.code, :int) if i.type == :int
+          if i.type == :int
+            me = settle(me)
+            return NIL if me.type[1] == :nil
+            t = me.type[1]
+            at = tmp
+            emit "let #{at}: i64 = if #{i.code} < 0 { #{slot(arrays(t), me)}.len().to_i64() + #{i.code} } else { #{i.code} }"
+            return V.new("(if #{at} >= 0 && #{at} < #{slot(arrays(t), me)}.len().to_i64() { Option<#{blood(t)}>.Some(#{slot(arrays(t), me)}[#{at}.to_u64()]) } else { Option<#{blood(t)}>.None })", opt(t)).then { opt?(t) ? nope("an element of a list of #{show(t)}", n) : hold(_1.code, _1.type) }
+          end
+        end
+        if args.size == 1 && args[0].is_a?(Prism::RangeNode)
+          r = expr(args[0])
+          # From the start on, which is never past the end: any other start may give nil in Ruby.
+          nope("a part of a list that does not start at 0", n) unless r.parts[0].lit == 0
+          me = settle(me)
+          return me if me.type[1] == :nil
+          t = me.type[1]
+          out = new_list(t)
+          len, e, i = tmp, tmp, tmp
+          last = hold(r.parts[1].code, :int)
+          emit "let #{len}: i64 = #{slot(arrays(t), me)}.len().to_i64()"
+          emit "let #{e}: i64 = std.num.clamp((if #{last.code} < 0 { #{len} + #{last.code} } else { #{last.code} }) + 1, 0, #{len})"
+          emit "for #{i} in 0..#{e}.to_u64() { let x = #{slot(arrays(t), me)}[#{i}]"
+          emit "#{slot(arrays(t), out)}.push(x) }"
+          return out
+        end
+      end
+      super
+    end
+    def plus_lists(a, b, n)
+      a, b = settle(a), settle(b)
+      nope("`+` between #{show(a.type)} and #{show(b.type)}", n) unless b.type.is_a?(Array) && b.type[0] == :arr
+      t = join(a.type, b.type, nil)[1]
+      return a if t == :nil
+      out = new_list(t)
+      [a, b].each do |l|
+        next if l.type[1] == :nil
+        i = tmp
+        emit "for #{i} in 0..#{slot(arrays(t), l)}.len() { let x = #{slot(arrays(t), l)}[#{i}]"
+        emit "#{slot(arrays(t), out)}.push(x) }"
+      end
+      out
+    end
+
+    # ---------- addresses ----------
+
+    def ip_call(_me, _n, _args, _used) = nil
+    # A range of addresses the source names (IPAddr.new("10.0.0.0/8")): its family, and where it begins and ends.
+    def ipnet_call(me, n, args, _used)
+      return nil unless %i[include? ===].include?(n.name) && args.size == 1
+      a = need(settle(expr(args[0])), :include?)
+      nope("#{n.name} of #{show(a.type)} in a range of addresses", n) unless a.type == :ip
+      x = me.lit
+      r = x.to_range
+      hex = format("%02x%032x%032x", x.ipv4? ? 4 : 6, r.first.to_i, r.last.to_i)
+      hold("cx.rt.ip_within(#{a.code}, #{text(hex)})", :bool)
+    end
+
     # ---------- deciding at build time what is known there ----------
 
     def expr(node, used: true)
@@ -465,10 +743,21 @@ module Bor
       d = decided(a)
       if d == !stop_on_false then @pre.delete(n.left); return bool(d) end
       # The right side by itself, to see whether it decides the whole: `x && false` is false whatever x is.
-      _, b = lines { @fn.depth += 1; r = expr(n.right); @fn.depth -= 1; r }
+      right, b = lines { @fn.depth += 1; r = settle(expr(n.right)); @fn.depth -= 1; r }
       db = decided(b)
       if !d.nil? && !db.nil? then @pre.delete(n.left); return bool(db) end
       if db == !stop_on_false && a.type == :bool then @pre.delete(n.left); return bool(db) end
+      # `thing && yes_or_no`: nil when there is no thing, as in Ruby.
+      if stop_on_false && opt?(a.type) && bare(a.type) != :bool && b.type == :bool
+        @pre.delete(n.left)
+        r = tmp
+        emit "let #{r}: Option<bool> = .None"
+        emit "if #{truth(a)} {"
+        @fn.lines.concat(right)
+        emit "#{r} = .Some(#{b.code})"
+        emit "}"
+        return V.new(r, [:opt, :bool])
+      end
       super
     end
     def on_unless_node(n, used: true)
@@ -479,6 +768,9 @@ module Bor
       d ? body(n.else_clause&.statements) : body(n.statements)
     end
     def typed_call(me, n, args, used)
+      return plus_lists(me, expr(args[0]), n) if n.name == :+ && args.size == 1 && me.type.is_a?(Array) && me.type[0] == :arr
+      # A list the source spells out is taken one by one here, before it is made a list of the program.
+      return arr_call(me, n, args, used) if spelt?(me) && n.block.is_a?(Prism::BlockNode) && (me.type[1] == :ipnet || (@fn.kind == :middleware && n.name == :each))
       if n.name == :in? && args.size == 1
         list = expr(args[0])
         nope("in? of #{show(list.type)}", n) unless list.type.is_a?(Array) && list.type[0] == :arr
@@ -513,16 +805,46 @@ module Bor
       ["if (cx.facts.list(#{l}).len() > 0 || cx.facts.flag(#{more})) && !cx.mw.host_ok(mut cx.rt, cx.facts.list(#{l}), #{env_at("HTTP_HOST")}, #{env_at("HTTP_X_FORWARDED_HOST")})? { fail cx.rt.elsewhere(\"a host that config.hosts may not allow\") }"]
     end
 
-    # The content security policy header, as ActionDispatch::ContentSecurityPolicy::Middleware writes it.
+    # The content security policy header, as ActionDispatch::ContentSecurityPolicy::Middleware writes it. The helper sends
+    # the policy with a mark where the nonce goes and one for each source that is code; such a source is compiled.
     def csp
       return "mw_csp" if @fns.key?([:mw, "mw_csp"])
+      @fns[[:mw, "mw_csp"]] = nil
       facts.same(["csp", "shape"], "the shape of the content security policy")
       shape = facts.answer(["csp", "shape"])
-      blocked("a content security policy source that is worked out for each request", shape["procs"][0]) if shape["procs"].any?
+      blocked("a content security policy with nonces put into every script and style tag by itself", "config") if shape["auto"].any?
       name, text = facts.value(["csp", "name"], "the content security policy header"), facts.value(["csp", "template"], "the content security policy")
+      procs = @app.config.content_security_policy.directives.values.grep(Array).flatten.grep(Proc)
+      blocked("a content security policy with more than 60 sources that are code", "config") if procs.size > 60
+      made = procs.each_with_index.map { |p, k| policy_source(p, k) }
+      walk = ["let t = cx.rt.owned(cx.facts.text(#{text}))", "let tb: [u8] = t", "let o = std.bytes.Bytes.with_capacity(tb.len() + 128)", "let i: u64 = 0", "while i < tb.len() {", "let c = tb[i]", "if c == 2 { o.push_str(n) }",
+              "else if c == 1 && i + 1 < tb.len() { i += 1", "let k = tb[i]", *made.each_with_index.map { |code, k| "#{"else " if k.positive?}if k == #{48 + k} {\n#{code.join("\n")}\n}" }, "}",
+              "else { o.push_byte(c) }", "i += 1", "}", "cx.mw.put(cx.rt.owned(cx.facts.text(#{name})), o.into_str_lossy())"]
       put "mw_csp", ["if cx.mw.status == 304 || cx.mw.has(\"content-security-policy\") || cx.mw.has(\"content-security-policy-report-only\") { return .None }",
                      *(nonce ? ["let nonce = #{nonce}(mut cx)?", "let n = cx.rt.owned(nonce)"] : ["let n = \"\""]),
-                     "cx.mw.put(cx.rt.owned(cx.facts.text(#{name})), rt.csp_fill(cx.rt.view(cx.facts.text(#{text})), n))"]
+                     *(procs.empty? ? ["cx.mw.put(cx.rt.owned(cx.facts.text(#{name})), rt.csp_fill(cx.rt.view(cx.facts.text(#{text})), n))"] : walk)]
+    end
+    # A source of the policy that is code (`-> { ... }`). Rails runs it for every answer, on the controller or the request;
+    # here it may ask neither, only what the app itself knows. Gives the lines that write its sources into `o`.
+    def policy_source(proc, k)
+      node, file = @app.lambda_node(proc)
+      key = [:mw, :policy_source, k]
+      v = nil
+      function(key, "mw_csp_#{k}", file:, kind: :policy, mod: Object) { v = settle(body(node.body)) }
+      t = v.type
+      got = tmp
+      one = ->(x, sep = "false") { "cx.rt.csp_source(mut o, #{x}, #{sep})?" }
+      call = "let #{got} = mw_csp_#{k}(mut cx)?"
+      case t
+      when :nil then [call.sub("let #{got} = ", "let _ = ")]
+      when :str then [call, one.(got)]
+      when [:opt, :str] then [call, "if #{got} is .Some(x) { #{one.("x")} }"]
+      when [:arr, :str] then arrays(:str); [call, "for j in 0..cx.a_rt_s[#{got}.to_u64()].len() { let x = cx.a_rt_s[#{got}.to_u64()][j]", one.("x", "j > 0"), "}"]
+      when [:arr, :nil] then [call.sub("let #{got} = ", "let _ = ")]
+      else nope("a content security policy source that gives #{show(t)}", node)
+      end
+    rescue Unsupported => e
+      blocked("a content security policy source that is worked out for each request: #{e.message}", e.at || file)
     end
     # The nonce of this request: made when it is first asked for, by the app's own generator.
     def nonce
@@ -555,6 +877,21 @@ module Bor
         end
         nope("SecureRandom.#{n.name}", n)
       end
+      one = ->(what) { nope("#{k.name}.#{n.name} with these arguments", n) unless args.size == 1; need(settle(expr(args[0])), n.name).tap { |v| nope("#{k.name}.#{n.name} of #{show(v.type)}", n) unless %i[str safe].include?(v.type) } }
+      case [k.name, n.name]
+      when ["Rack::Utils", :unescape_path] then return hold("cx.rt.unescape_path(#{one.(:s).code})", :str)
+      when ["Rack::Utils", :unescape] then return hold("cx.rt.unescape_form(#{one.(:s).code})?", :str)
+      when ["Rack::Request", :new], ["ActionDispatch::Request", :new]
+        nope("#{k.name}.new of something that is not the request", n) unless args.size == 1 && expr(args[0]).type == :env
+        return V.new("0", k == Rack::Request ? :rack_request : :ad_request)
+      when ["Mime::Type", :lookup] then return V.new(one.(:s).code, :mime)
+      when ["IPAddr", :new] then return hold("cx.rt.ip(#{one.(:s).code})?", :ip)
+      when ["Digest::SHA256", :digest] then return hold("cx.rt.sha256(#{one.(:s).code}, false)", :str)
+      when ["Digest::SHA256", :hexdigest] then return hold("cx.rt.sha256(#{one.(:s).code}, true)", :str)
+      when ["Base64", :strict_encode64] then return hold("cx.rt.base64(#{one.(:s).code})", :str)
+      when ["Rails", :application] then return V.new("0", :rails_app) if args.empty?
+      end
+      return V.new("0", [:helpers, k.name]) if n.name == :helpers && args.empty? && k.is_a?(Class) && k <= ActionController::Base
       if k == ActiveSupport::SecurityUtils && n.name == :secure_compare && args.size == 2
         a, b = args.map { |x| need(settle(expr(x)), :secure_compare) }
         nope("secure_compare of #{show(a.type)} and #{show(b.type)}", n) unless [a, b].all? { %i[str safe].include?(_1.type) }
@@ -566,7 +903,7 @@ module Bor
       o = (n.ignore_case? ? Regexp::IGNORECASE : 0) | (n.multi_line? ? Regexp::MULTILINE : 0) | (n.extended? ? Regexp::EXTENDED : 0)
       V.new(nil, :regex, Regexp.new(n.unescaped, o))
     end
-    def from_ruby(x) = x.is_a?(Regexp) ? V.new(nil, :regex, x) : super
+    def from_ruby(x) = x.is_a?(Regexp) ? V.new(nil, :regex, x) : defined?(IPAddr) && x.is_a?(IPAddr) ? V.new(nil, :ipnet, x) : super
     # `text.match?(pattern)`: the pattern becomes a program at build time.
     def matched(text, pattern, n)
       re = pattern.lit
@@ -588,7 +925,30 @@ module Bor
         me = settle(me)
         emit "cx.rt.plain(#{me.code})?"
       end
+      case n.name
+      when :dup, :+@, :freeze, :itself then return me if args.empty?
+      when :force_encoding
+        return V.new(me.code, me.type, me.lit, me.parts) if utf8_named?(args[0]) || args[0]&.slice.to_s.match?(/\A(::)?Encoding::(BINARY|ASCII_8BIT)\z/)
+        nope("force_encoding(#{args[0]&.slice})", n)
+      when :valid_encoding?
+        # Bytes are always valid as bytes: the question only means something for a text that was just called UTF-8.
+        nope("valid_encoding? of a text whose encoding is not known here", n) unless forced_utf8?(n.receiver)
+        return V.new("cx.rt.utf8(#{settle(me).code})", :bool)
+      when :scrub
+        nope("scrub of a text whose encoding is not known here", n) unless forced_utf8?(n.receiver)
+        nope("scrub with anything but \"\"", n) unless args.size == 1 && expr(args[0]).lit == ""
+        return hold("cx.rt.scrub(#{settle(me).code})", :str)
+      when :delete
+        c = args.size == 1 && expr(args[0]).lit
+        nope("delete of more than one plain character", n) unless c.is_a?(String) && c.bytesize == 1 && c.ascii_only? && !"^-\\".include?(c)
+        return hold("cx.rt.without(#{settle(me).code}, #{c.ord})", :str)
+      end
       super
+    end
+    def utf8_named?(node) = node && (node.slice.match?(/\A(::)?Encoding::UTF_8\z/) || (node.is_a?(Prism::StringNode) && node.unescaped.casecmp?("utf-8")))
+    def forced_utf8?(node)
+      node = node.receiver while node.is_a?(Prism::CallNode) && %i[dup itself].include?(node.name)
+      node.is_a?(Prism::CallNode) && node.name == :force_encoding && utf8_named?(node.arguments&.arguments&.first)
     end
     def on_string_node(n) = @fn.kind == :middleware && !n.unescaped.ascii_only? ? nope("a text that is not ASCII, in a middleware", n) : super
     def on_interpolated_string_node(n)
@@ -621,7 +981,64 @@ module Bor
 
     # ---------- gems whose middleware does nothing for an ordinary request ----------
 
-    HANDS = {}
+    # Their `call` is not compiled: it was read, and what is written here is what it does for a request that is none of
+    # its own. READ names the files that were read, by the start of their SHA-256: another version of a gem keeps the app
+    # with Ruby until somebody has read that one too.
+    HANDS = { "RequestStore::Middleware" => :hand_request_store, "Sentry::Rails::CaptureExceptions" => :hand_sentry, "Sentry::Rails::RescuedExceptionInterceptor" => :hand_sentry,
+              "OmniAuth::Builder" => :hand_omniauth }
+    READ = { "request_store/middleware.rb" => %w[993ea071c7001d5f], "sentry/rails/capture_exceptions.rb" => %w[64b32a4273498378], "sentry/rack/capture_exceptions.rb" => %w[52227a73a5fa7579],
+             "sentry/rails/rescued_exception_interceptor.rb" => %w[02a53b5836f95333], "omniauth/strategy.rb" => %w[b78e5728661baba1], "omniauth/builder.rb" => %w[5ab27b44adfadecb],
+             "omniauth/strategies/openid_connect.rb" => %w[b68ef4fcab1af5a1] }
+    def read!(klass, method = :call)
+      file = klass.instance_method(method).source_location&.first.to_s
+      known = READ.find { |end_of, _| file.end_with?("/lib/#{end_of}") }
+      blocked("#{klass.name}: a version of this gem whose middleware has not been read (#{file[%r{/gems/([^/]+)/}, 1]})", klass.name) unless known && known[1].include?(Digest::SHA256.file(file).hexdigest[0, 16])
+    end
+
+    # request_store 1.7.0, lib/request_store/middleware.rb. `call` starts a store for the thread (RequestStore.begin!),
+    # calls the app, and ends and clears the store when the body has been sent. It reads nothing of the request and
+    # changes nothing in the answer. No request has to go to Rails for it: compiled code has no way to read the store
+    # (a route that calls RequestStore is not compiled).
+    def hand_request_store(e)
+      read!(e.klass)
+      []
+    end
+
+    # sentry-rails 7.1.0 and 7.2.0 (lib/sentry/rails/capture_exceptions.rb, rescued_exception_interceptor.rb) on sentry-ruby
+    # 6.5 to 7.2 (lib/sentry/rack/capture_exceptions.rb). Both begin with `return @app.call(env) unless Sentry.initialized?`.
+    # Initialized, the first one follows every request (a scope, a transaction, the count of sessions) and reports errors,
+    # which a compiled page would escape. So this holds only while Sentry is not initialized: that is checked at the build
+    # and again at every start, and with Sentry on (a DSN, usually) the compiled routes stay off.
+    def hand_sentry(e)
+      read!(e.klass)
+      read!(e.klass.superclass) if e.klass.superclass.name == "Sentry::Rack::CaptureExceptions"
+      blocked("Sentry is on where the app is built: its middleware follows every request, and a compiled page would not be seen by it", e.name) unless facts.answer(["quiet", "sentry"])
+      facts.same(["quiet", "sentry"], "whether Sentry is on")
+      []
+    end
+
+    # omniauth 2.1.4, lib/omniauth/strategy.rb (`call!`) and builder.rb. Each provider is a strategy that answers itself
+    # only on its two paths: where sign-in starts and where the provider sends the visitor back (`on_request_path?`,
+    # `on_callback_path?`: the path in small letters without a last "/", compared without regard to case). On every other
+    # path it calls the app and touches neither the request nor the answer. That is not so in test mode (mock_call!), with
+    # a strategy that has an `other_phase` of its own, or with a path that is code: with any of these the app stays with Ruby.
+    # A request for one of the two paths of any provider goes to Rails; the paths are asked for at the start.
+    #
+    # omniauth_openid_connect 0.8.0, lib/omniauth/strategies/openid_connect.rb: its `other_phase` answers a path that begins
+    # with the request path followed by `logout_path` (a sign-out at the provider) and calls the app for every other. So
+    # every path that begins with such a strategy's request path goes to Rails too.
+    def hand_omniauth(e)
+      read!(e.klass)
+      read!(OmniAuth::Strategy, :call!)
+      shape = facts.answer(["omniauth", e.at, "shape"])
+      blocked("OmniAuth in test mode", e.name) if shape["test"]
+      odd = shape["strategies"].find { |s| s[1] == "its own" || s[2] }
+      blocked("the OmniAuth strategy #{odd[0]}: #{odd[1] ? "it has an other_phase that has not been read" : "one of its paths is code"}", e.name) if odd
+      read!(OmniAuth::Strategies::OpenIDConnect, :other_phase) if shape["strategies"].any? { _1[1] == "openid_connect" }
+      facts.same(["omniauth", e.at, "shape"], "the providers of OmniAuth")
+      paths, under = facts.value(["omniauth", e.at, "paths"], "the paths of OmniAuth"), facts.value(["omniauth", e.at, "under"], "the paths of OmniAuth")
+      ["if cx.mw.on_path(mut cx.rt, cx.facts.list(#{paths}), cx.facts.list(#{under}), #{env_at("PATH_INFO")})? { fail cx.rt.elsewhere(\"a path of OmniAuth's own\") }"]
+    end
   end
 
   class Compiler
@@ -638,6 +1055,7 @@ module Bor
     def csp(app, what)
       c = app.config
       policy = c.content_security_policy
+      marks = policy ? policy.directives.values.grep(Array).flatten.grep(Proc) : []
       case what
       when "name" then c.content_security_policy_report_only ? "content-security-policy-report-only" : "content-security-policy"
       when "shape"
@@ -649,12 +1067,35 @@ module Bor
         with = c.content_security_policy_nonce_generator ? (c.content_security_policy_nonce_directives || %w[script-src style-src]) : []
         policy.directives.filter_map do |d, sources|
           next (d if sources) unless sources.is_a?(Array)
-          list = sources.map { |s| s.is_a?(Proc) ? raise("a source that is code") : s.to_s }
+          # A source that is code is a mark (1 and its number) that the compiled program fills in for each answer.
+          list = sources.map { |s| s.is_a?(Proc) ? "\u0001#{(48 + marks.index { |m| m.equal?(s) }).chr}" : s.to_s }
           bad = list.find { _1.include?(";") || _1 != _1.gsub(/[[:space:]]/, "") } and raise "Invalid Content Security Policy #{d}"
           "#{d} #{list.join(" ")}#{" 'nonce-\u0002'" if with.include?(d)}"
         end.join("; ")
       end
     end
+
+    def quiet(_app, what) = what == "sentry" ? !(defined?(Sentry) && Sentry.initialized?) : nil
+    # The strategies of an OmniAuth::Builder at this place of the stack, as it makes them for a request.
+    def omniauth(app, at, what)
+      b = Stack.of(app)[at]&.instance
+      raise "no OmniAuth::Builder at #{at}" unless b.is_a?(OmniAuth::Builder)
+      list = []
+      x = b.to_app
+      while x.is_a?(OmniAuth::Strategy)
+        list << x
+        x = x.instance_variable_get(:@app)
+      end
+      # Whose `other_phase` a strategy has, if any: OmniAuth itself has none.
+      phase = ->(s) { s.respond_to?(:other_phase) ? (s.method(:other_phase).owner.name == "OmniAuth::Strategies::OpenIDConnect" ? "openid_connect" : "its own") : nil }
+      case what
+      when "shape" then { "test" => !!OmniAuth.config.test_mode, "strategies" => list.map { |s| [s.class.name, phase.(s), s.options[:request_path].respond_to?(:call) || s.options[:callback_path].respond_to?(:call)] } }
+      when "paths" then list.flat_map { |s| [s.request_path, s.callback_path] }.compact.map(&:downcase).uniq
+      when "under" then list.select { phase.(_1) == "openid_connect" }.map { _1.request_path.downcase }.uniq
+      end
+    end
+    def mimes(_app) = Mime::LOOKUP.map { |k, t| "#{k}\t#{t}\t#{t.symbol}" }
+    def importmap(_app, controller) = Rails.application.importmap.to_json(resolver: Object.const_get(controller).helpers)
 
     def permissions(app, what)
       policy = app.config.permissions_policy

@@ -22,10 +22,11 @@ module Bor
       end
       # A route that does not compile is left to the engine, with the reason kept for `bor check`.
       begin
-        c.run { table = @app.routes.filter_map { |r| next if @skipped.key?(r); @trying = r; r.controller == "rails/health" ? [r, nil] : [r, c.action(r)] }; c.around(table) }
+        c.run { table = @app.routes.filter_map { |r| next if @skipped.key?(r); @trying = r; r.controller == "rails/health" ? [r, nil] : [r, c.action(r)] }; c.around(table, @blocked) }
       rescue Blocked => e
         # Something that stands before every page cannot be compiled: then no page is.
         @app.routes.each { |r| @skipped[r] = Unsupported.new("not compiled, so that nothing goes round it: #{e.message}", e.at || "config") }
+        @blocked = e
         c = Compiler.new(@app)
         retry
       rescue Refused => e

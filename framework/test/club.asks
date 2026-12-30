@@ -41,3 +41,22 @@ def twice(c):
     a=c.ask("GET","/rules"); return c.ask("GET","/rules",h={"If-None-Match":dict(a[1]).get("etag","none")})
 go("rules",get("/rules")); r=go("rules, not changed",twice); go("rules, changed",get("/rules",If_None_Match='W/"0"'))
 if r[1][0]!=304: diff+=1; print("rules, not changed: not a 304 but",r[1][0])
+# What the club's own proxy says of the visitor: the answer shows what is left of X-Forwarded-For (x-hops).
+def hops(name,xff,real=None):
+    h={"X-Forwarded-For":xff}
+    if real is not None: h["X-Real-Visitor"]=real
+    go("hops "+name,lambda c:c.ask("GET","/rules",h=h))
+hops("the proxy's own taken off","1.2.3.4, 9.9.9.9","1.2.3.4"); hops("with near ones after it","1.2.3.4, 9.9.9.9, 10.0.0.1, 127.0.0.1","1.2.3.4"); hops("another visitor","1.2.3.4, 9.9.9.9","1.2.3.5")
+hops("no visitor named","1.2.3.4, 9.9.9.9"); hops("one hop","1.2.3.4","1.2.3.4"); hops("three","8.8.8.8, 1.2.3.4, 9.9.9.9","1.2.3.4"); hops("only near ones","10.1.2.3, 192.168.0.9, 172.16.5.5","10.1.2.3")
+hops("no addresses","the, proxy","1.2.3.4"); hops("a visitor that is no address","1.2.3.4, 9.9.9.9","visitor"); hops("zeros in front","01.2.3.4, 9.9.9.9","01.2.3.4"); hops("too large","1.2.3.400, 9.9.9.9","1.2.3.400")
+hops("spaces","  1.2.3.4 ,9.9.9.9 ,  127.0.0.1"," 1.2.3.4 "); hops("empty parts","1.2.3.4,, 9.9.9.9,","1.2.3.4"); hops("empty","","1.2.3.4"); hops("five numbers","1.2.3.4.5, 9.9.9.9","1.2.3.4.5")
+hops("the new kind","2001:db8::1, 2001:db8::2, ::1, fc00::5","2001:db8::1"); hops("the new kind, written out","2001:0db8:0:0:0:0:0:1, 2001:db8::2","2001:db8::1"); hops("the new kind in capitals","2001:DB8::1, 2001:db8::2, FD00::1","2001:db8::1")
+hops("the new kind, near","2001:db8::1, 2001:db8::2, fe80::1","2001:db8::1"); hops("a loop address","1.2.3.4, 9.9.9.9, 127.0.0.1, 127.255.255.254, 128.0.0.1","1.2.3.4")
+hops("at the edges","1.2.3.4, 9.9.9.9, 172.15.255.255, 172.16.0.0, 172.31.255.255, 172.32.0.0, 192.168.255.255","1.2.3.4"); hops("client-ip","1.2.3.4, 9.9.9.9","1.2.3.4")
+go("client-ip is not believed",lambda c:c.ask("GET","/rules",h={"Client-IP":"6.6.6.6","X-Forwarded-For":"1.2.3.4"}))
+# What Tidy lets through: text in any language, escapes that are text, and a browser that says something odd of itself.
+go("an address in another script",get("/articles/caf%C3%A9")); go("a query in another script",get("/articles?q=caf%C3%A9+%E2%82%AC")); go("a plus and a percent",get("/articles?q=100%25+sure"))
+go("a browser with bytes that are no text",get("/articles",User_Agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.0.0 Safari/537.36 \xff\xfe")); go("a referer that is no text",get("/rules",Referer="https://blog.test/\xe9t\xe9"))
+go("json, no token",lambda c:c.ask("POST","/articles/2/comments",json='{"comment":{"author":"A","body":"plain"}}'))
+go("json with a written backslash, no token",lambda c:c.ask("POST","/articles/2/comments",json='{"comment":{"author":"A","body":"\\\\u0000 is written here, not meant"}}'))
+go("a form in another script",lambda c:form(c,"/articles/2","/articles/2/comments",{"comment[author]":"Жанна","comment[body]":"Привет, клуб! 100% + 1 = ?"}))

@@ -2,7 +2,7 @@
 # know. Run by compare.py: every answer is compared with Rails', and for every request the log of the compiled routes
 # (BOR_LOG_FILE, written with BOR_LOG=1) is read to see who answered. What a guard stops must never be answered by
 # compiled code: `watch(..., "rails")` fails when it was.
-import os,time,socket
+import os,time,socket,http.client
 KEY=os.environ.get("CLUB_KEY",""); LOG=os.environ.get("BOR_LOG_FILE"); EXPECT=os.environ.get("EXPECT","on"); wrong=0
 plain=C.ask
 def keyed(s,m,path,form=None,h={},json=None): return plain(s,m,path,form,dict({"X-Club-Key":KEY},**h),json)
@@ -93,6 +93,38 @@ watch("a visitor",get("/articles/1",X_Visitor="  Ann "),"compiled")
 watch("a visitor Rails has to spell",get("/articles/1",X_Visitor="Zoë"),"rails")
 watch("an old browser",get("/articles",User_Agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.0.0 Safari/537.36"),"compiled")
 watch("the club's reader on that browser",get("/articles",User_Agent="ClubReader/2 AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.0.0 Safari/537.36"),"compiled")
+
+# ---------- what is no text is turned away before any page ----------
+def sent(body,kind="application/x-www-form-urlencoded",path="/articles/2/comments"):
+    def f(c):
+        k=http.client.HTTPConnection("127.0.0.1",c.p,timeout=20)
+        k.request("POST",path,body=body,headers={"Host":"blog.test","X-Forwarded-Proto":"https","User-Agent":UA,"Accept":"text/html","Content-Type":kind,"X-Club-Key":KEY})
+        r=k.getresponse(); t=r.read().decode("utf8","replace"); return r.status,[(a.lower(),b) for a,b in r.getheaders()],t
+    return f
+for name,p in [("a null byte in the address","/articles/%00"),("after a number","/articles/1%00"),("no text in the address","/articles/%FF%FE"),("half a letter","/articles/caf%C3"),("a null byte in the query","/articles?q=%00"),
+               ("no text in the query","/articles?q=%FF"),("in the name of a query","/articles?%00=1"),("an escape that is none, in the address","/articles/%zz")]: watch(name,get(p),"rails")
+watch("a null byte in a form",sent(b"comment%5Bauthor%5D=A&comment%5Bbody%5D=null%00byte"),"rails")
+watch("no text in a form",sent(b"comment%5Bauthor%5D=%FF&comment%5Bbody%5D=plain+text"),"rails")
+watch("no text in a form, not escaped",sent(b"comment%5Bauthor%5D=\xff&comment%5Bbody%5D=plain+text"),"rails")
+watch("in the name of a field",sent(b"comment%5Bauthor%00%5D=A"),"rails")
+watch("a form with an escape that is none",sent(b"comment%5Bauthor%5D=%zz&comment%5Bbody%5D=x%00"),"rails")
+watch("a clean form, no token",sent(b"comment%5Bauthor%5D=A&comment%5Bbody%5D=plain+text+%C3%A9"),"compiled")
+watch("a field without a value",sent(b"comment&x=1& y=2&&=3"),"compiled")
+watch("json with a null byte",sent(b'{"comment":{"author":"A\x00"}}',"application/json"),"rails")
+watch("json with a written null byte",sent(b'{"comment":{"author":"A\\u0000"}}',"application/json"),"rails")
+watch("json with one in capitals",sent(b'{"comment":{"author":"A\\U0000"}}',"application/json; charset=utf-8"),"rails")
+watch("json under another name",sent(b'{"comment":{"author":"A\\u0000"}}',"text/x-json"),"rails")
+watch("json with a written backslash before it",sent(b'{"comment":{"author":"A\\\\u0000"}}',"application/json"),"compiled")
+watch("clean json",sent(b'{"comment":{"author":"A","body":"plain"}}',"application/json"),"compiled")
+watch("text that only looks like json",sent(b'{"comment":"\\u0000"}',"text/plain"),"compiled")
+# A pattern is matched here on ASCII text only, and addresses are read in their plain forms: the rest is Rails'.
+watch("json in another script",sent('{"comment":{"author":"Zoë","body":"plain"}}'.encode(),"application/json"),"rails")
+watch("an old address inside a new one",lambda c:c.ask("GET","/rules",h={"X-Forwarded-For":"::ffff:1.2.3.4, 9.9.9.9","X-Real-Visitor":"1.2.3.4"}),"rails")
+watch("an address with a mask",lambda c:c.ask("GET","/rules",h={"X-Forwarded-For":"1.2.3.4, 9.9.9.9","X-Real-Visitor":"1.2.3.4/32"}),"rails")
+watch("the proxy's own taken off",lambda c:c.ask("GET","/rules",h={"X-Forwarded-For":"1.2.3.4, 9.9.9.9","X-Real-Visitor":"1.2.3.4"}),"compiled")
+# ---------- a question asked before a post ----------
+watch("asked first",lambda c:c.ask("OPTIONS","/preferences"),"rails")
+watch("asked first, elsewhere",lambda c:c.ask("OPTIONS","/rules"),"rails")
 
 # ---------- an answer put in the place of the page's ----------
 watch("from the old site, not there",get("/articles/9999",X_Old_Site="1"),"rails")
