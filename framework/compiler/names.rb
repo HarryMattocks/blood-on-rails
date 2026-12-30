@@ -73,6 +73,33 @@ module Bor
       r = super
       n.receiver.is_a?(Prism::SelfNode) && current_self? ? rooted(r, @fn.mod, n.read_name) : r
     end
+    # |first, *middle, last| given one list whose length is known only when the program runs: the first ones by their
+    # places, the last ones from the end, and where there are too few for them all, what is there in its order.
+    def block_params(n, args, lambda = false)
+      ps = n.parameters
+      p = ps.is_a?(Prism::BlockParametersNode) ? ps.parameters : nil
+      plain = p && p.rest.is_a?(Prism::RestParameterNode) && p.optionals.empty? && p.keywords.empty? && !p.keyword_rest && !p.block && (p.requireds.size + p.posts.size).positive?
+      return super unless plain && !lambda && args.size == 1 && !args[0].parts && !args[0].lit.is_a?(Array) && args[0].type != :nil
+      v = settle(args[0])
+      return super(n, [v], lambda) unless arr?(v.type) && v.type[1] != :nil
+      v = held(v)
+      out = {}
+      (ps.locals || []).each { out[_1.name] = NIL }
+      np, nq = p.requireds.size, p.posts.size
+      t = v.type[1]
+      size, from = tmp, tmp
+      emit "let #{size}: u64 = #{len(v)}"
+      emit "let #{from}: u64 = if #{size} >= #{np + nq}u64 { #{size} - #{nq}u64 } else { #{np}u64 }"
+      p.requireds.each_with_index { |r, i| take(out, r, index_of(v, from_ruby(i))) }
+      if p.rest.name
+        tail = hold("#{arrays(t)}_new([])", v.type)
+        i = tmp
+        emit "for #{i} in #{np}u64..std.num.max(#{from}, #{np}u64) { let x = #{at(v, i)}\n#{slot(arrays(t), tail)}.push(x) }"
+        out[p.rest.name] = tail
+      end
+      p.posts.each_with_index { |r, j| take(out, r, index_of(v, V.new("(#{from} + #{j}u64).to_i64()", :int))) }
+      out
+    end
     # [] where one of several kinds is expected, one of them a list: the empty list of that kind.
     def coerce(v, t, node = nil)
       if any?(t) && arr?(v.type) && v.type[1] == :nil && (ls = kinds_of(t).select { arr?(_1) }).size == 1
@@ -81,9 +108,56 @@ module Bor
       super
     end
 
+    # includes(nil) asks for nothing.
+    def wanted(c, v, n, &found) = v.type == :nil ? nil : super
+    # Date.new(2026) and Date.new(2026, 7): the first of the year, of the month.
+    def class_call(me, n, args, used)
+      return super unless me.type[1] == Date && %i[new civil].include?(n.name) && [1, 2].include?(args.size) && n.block.nil? && args.none? { _1.is_a?(Prism::KeywordHashNode) || _1.is_a?(Prism::SplatNode) }
+      one = Prism.parse("1").value.statements.body[0]
+      full = [*args, *[one] * (3 - args.size)]
+      super(me, Hashes::Rewritten.new(n, full, nil, n.name), full, used)
+    end
+    # A date and hours, minutes or seconds: the time that long after the day began, in the app's zone (UTC here).
+    def binary(a, op, b, n)
+      return super unless %i[+ -].include?(op)
+      x, y = settle(a), settle(b)
+      d = y.lit
+      clock = d.is_a?(ActiveSupport::Duration) && (d.parts.keys - %i[seconds minutes hours]).empty? && d.parts.values.all?(Integer) && (d.to_i % 86_400).nonzero?
+      return super(x, op, y, n) unless x.type == :date && y.type == :span && clock
+      nope("a date and hours, where the app's zone is not UTC", n) unless Facts::Asks.app_zone(nil) == "UTC"
+      facts.same(["app_zone"], "the app's time zone")
+      V.new("(#{x.code} * 86_400_000_000 #{op} #{d.to_i}i64 * 1_000_000)", :time)
+    end
+    # A length of time above or below nothing; a range gone through as the list it is; nil.to_f.
+    ASKED_AS_LIST = %i[flat_map filter_map each_with_object group_by partition sort_by min_by max_by to_h].freeze
+    def more_asked(me, n, args, used)
+      if %i[span dspan].include?(me.type) && args.empty? && n.block.nil? && (cmp = { positive?: ">", negative?: "<", zero?: "==" }[n.name])
+        return V.new("(#{held(settle(me)).code} #{cmp} 0)", :bool)
+      end
+      # A length of time as seconds (what one time less another is in Ruby).
+      return V.new("(#{held(settle(me)).code}.to_f64() / 1000000.0)", :float) if %i[span dspan].include?(me.type) && n.name == :to_f && args.empty? && n.block.nil?
+      if me.type == :range && ASKED_AS_LIST.include?(n.name) && n.block
+        list = typed_call(me, Hashes::Rewritten.new(n, [], nil, :to_a), [], true) or return nil
+        return typed_call(list, n, args, used)
+      end
+      if n.name == :to_f && args.empty? && n.block.nil? && opt?(me.type) && %i[time ztime moment span dspan int float].include?(me.type[1])
+        me = held(settle(me))
+        x, r = tmp, tmp
+        code, v = lines { settle(typed_call(V.new(x, me.type[1]), n, [], true) || nope("`to_f` on #{show(me.type[1])}", n)) }
+        nope("`to_f` on #{show(me.type)}", n) unless v.type == :float
+        emit "let #{r}: f64 = 0.0"
+        emit "if #{me.code} is .Some(#{x}) {"
+        @fn.lines.concat(code)
+        emit "#{r} = #{v.code}"
+        emit "}"
+        return V.new(r, :float)
+      end
+      nil
+    end
     # A hash made when the program runs is blank when nothing is in it; it, or a set, or nil where it is blank.
     def blank(v) = hash?(v.type) ? (void?(v.type[1]) ? "true" : "(#{hkeys(v)}.len() == 0)") : super
     def typed_call(me, n, args, used)
+      if (r = more_asked(me, n, args, used)) then return r end
       return presence(held(settle(me))) if n.name == :presence && args.empty? && n.block.nil? && (set?(me.type) || hash?(me.type) || dhash?(me.type))
       # nil.to_a is the empty list also where what is asked is a list or nothing.
       if n.name == :to_a && args.empty? && n.block.nil? && opt?(me.type) && arr?(me.type[1]) && me.type[1][1] != :nil

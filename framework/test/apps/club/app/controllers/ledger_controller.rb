@@ -439,6 +439,12 @@ class LedgerController < ApplicationController
       *early, last = e.title.to_s.split
       first, *middle, before, final = params[:text].to_s.split
       out << early.join("+") << last.to_s << first.to_s << middle.join("+") << before.to_s << final.to_s
+      rows = params[:text].to_s.split.map { |w| w.chars }
+      out << rows.map { |first, *, last| "#{first}#{last}" }.join(",") << rows.select { |_, second, *rest, last| rest.size > 0 && second != last }.size.to_s << rows.map { |*most, last| "#{most.size}#{last}" }.join(",")
+      day = Date.new(2026, 3, 1)
+      stamp = (e.created_at if params[:short])
+      out << (day + 36.hours).iso8601 << (day - 90.minutes).iso8601 << Date.new(2026).to_s << Date.new(2026, 7).to_s << (stamp.to_f > 0).to_s << stamp.to_f.to_i.zero?.to_s
+      out << (1..3).flat_map { |i| [ i, i * 10 ] }.join("+") << 90.minutes.positive?.to_s << 0.seconds.zero?.to_s << 90.minutes.to_f.to_s << ((e.updated_at - e.created_at).to_f >= 0).to_s << Entry.includes(nil).where(id: e.id).count.to_s
       out << Current.length_of("abc").to_s << Current.length_of(e.title.to_s).to_s << Current.length_of("abc").to_s << Current.lengths.size.to_s
       out << kept_words.size.to_s
       out << marks(class: "x").keys.join("+") << marks(data: { a: "b" }, class: "y").map { |k, v| "#{k}=#{v}" }.join("+") << nil.to_a.size.to_s << nil.to_h.size.to_s
