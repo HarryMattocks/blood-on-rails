@@ -38,6 +38,8 @@ uint64_t bor_db_prepare(uint64_t h, const char *sql, size_t n) {
   char *o = s->sql, q = 0;
   for (size_t i = 0; i < n; i++) {
     if (q) { if (sql[i] == q) q = 0; } else if (sql[i] == '\'' || sql[i] == '"') q = sql[i];
+    /* \? is a question mark of the SQL's own (the jsonb operator), not the place of a value. */
+    if (!q && sql[i] == '\\' && i + 1 < n && sql[i + 1] == '?') { *o++ = '?'; i++; continue; }
     if (sql[i] == '?' && !q) o += sprintf(o, "$%d", ++s->n); else *o++ = sql[i];
   }
   *o = 0;

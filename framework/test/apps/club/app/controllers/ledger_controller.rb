@@ -207,6 +207,14 @@ class LedgerController < ApplicationController
         @seen[:title] = params[:title].to_s
         @seen[:kind] = "entry" if params[:kind]
         out << @seen.size.to_s << @seen[:title].to_s << @seen.key?(:kind).to_s
+      when "hook" # a webhook: the body as it was sent, its length, and the signature that came with it
+        sent = request.raw_post
+        sign = OpenSSL::HMAC.hexdigest("SHA256", "ledger", sent)
+        out << request.content_length.to_s << sent.size.to_s << sign[0, 8]
+        out << ActiveSupport::SecurityUtils.secure_compare(sign, request.headers["X-Sign"].to_s).to_s
+        out << JSON.parse(sent)["name"].to_s if request.content_type.to_s.start_with?("application/json")
+      when "coloured" # the SQL's own question mark: which pins have a colour
+        out << Pin.where("extra ? 'colour'").count.to_s << Pin.where("extra ?| array['flat', 'none']").where(name: params[:pin].to_s).count.to_s
       when "parsed"
         begin
           data = JSON.parse(params[:json].to_s)

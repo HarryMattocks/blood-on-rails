@@ -12,7 +12,7 @@ module Bor
     # JSON.parse(text): the text itself, once it is known to be JSON. What is not is JSON::ParserError, as in Ruby.
     def class_call(me, n, args, used)
       return super unless me.type[1] == JSON && n.name == :parse && args.size == 1 && n.block.nil?
-      v = settle(expr(args[0]))
+      v = need(settle(expr(args[0])), :parse)
       nope("JSON.parse of #{show(v.type)}", n) unless %i[str safe].include?(v.type)
       hold("rt.w_json_parse(mut cx.rt, #{v.code}, #{error_id(JSON::ParserError)})?", [:opt, :json])
     end

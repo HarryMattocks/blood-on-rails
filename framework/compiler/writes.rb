@@ -1663,6 +1663,37 @@ module Bor
       end
       r
     end
+    # request.raw_post and request.content_length: the body as it was sent, for a webhook that checks its signature.
+    def request_call(me, n, args, used)
+      return super unless args.empty? && %i[raw_post content_length content_type].include?(n.name)
+      if n.name == :content_type # the header as it came, or nil when there is none or it is empty
+        (@headers ||= {})["content-type"] = true
+        h = hold("cx.rt.header(\"content-type\")", [:opt, :str])
+        return hold("(if #{h.code} is .Some(t) && t.len() > 0 { #{h.code} } else { .None })", [:opt, :str])
+      end
+      if n.name == :content_length
+        (@headers ||= {})["(length)"] = true
+        return hold("(cx.rt.cast_int_opt(cx.rt.header(\"(length)\")) ?? 0)", :int)
+      end
+      (@headers ||= {})["(body)"] = true
+      # In Ruby the body is a text of bytes: one with a letter beyond ASCII counts and joins otherwise, and is Rails'.
+      hold("(cx.rt.header(\"(body)\") ?? fail cx.rt.elsewhere(\"a body with bytes beyond ASCII\"))", :str)
+    end
+    # where("data ? 'key'"): a question mark in written SQL with no values is the SQL's own (the jsonb operator), and
+    # goes to PostgreSQL marked as such, so that it is not taken for the place of a value.
+    def where_sql(me, sql, more, n, no = false)
+      return super unless pg? && more.empty? && sql.include?("?")
+      quote = nil
+      kept = sql.each_char.map do |ch|
+        if quote then quote = nil if ch == quote
+        elsif ch == "'" || ch == '"' then quote = ch
+        elsif ch == "?" then next "\u0002" end
+        ch
+      end.join
+      r = super(me, kept, more, n, no)
+      r
+    end
+    def text(s) = s.to_s.include?("\u0002") ? super(s.to_s.gsub("\u0002", "\\?")) : super
     # redirect_back_or_to(path), redirect_back(fallback_location: path): to the page the browser came from when that
     # is a page of this site, else to the path. Another site's address, or one Rails would have to take apart, is
     # Rails' to judge.

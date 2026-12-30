@@ -60,6 +60,15 @@ if _os.environ.get("FULL"):
 if _os.environ.get("FULL"):
     did("later","later",id="1"); did("groups, some with no user","groups",none="1"); go("ledger book, and back to another site",lambda c:c.ask("POST","/ledger",E(title="Booked from afar",terms="1"),h={"Referer":"https://elsewhere.example/x"}))
     go("ledger book, and back to a path",lambda c:c.ask("POST","/ledger",E(title="Booked from a path",terms="1"),h={"Referer":"/ledger/new"})); did("a stamp that starts work for later","stamp",id="2",label="later"); did("about what is no model","about",kind="Shelf",about="1"); go("ledger a hash where text is read",lambda c:c.ask("POST","/ledger/do/create",{"title[a]":"b"}))
+# A webhook: the body as it was sent.
+import hmac as _hmac
+def hook(name,body,kind="application/json",sign=None):
+    h={"Content-Type":kind,"X-Sign":sign if sign is not None else _hmac.new(b"ledger",body.encode(),"sha256").hexdigest()}
+    def f(c):
+        k=http.client.HTTPConnection("127.0.0.1",c.p,timeout=20); hs={"Host":"blog.test","X-Forwarded-Proto":"https"}; hs.update(h)
+        k.request("POST","/ledger/do/hook",body=body.encode(),headers=hs); r=k.getresponse(); return r.status,[(a.lower(),b) for a,b in r.getheaders()],r.read().decode("utf8","replace")
+    go("ledger hook "+name,f)
+hook("signed",'{"name":"N","n":1}'); hook("signed wrongly",'{"name":"N"}',sign="0"*64); hook("of text","hello, world","text/plain"); hook("of a form","a=1&b=2","application/x-www-form-urlencoded"); hook("empty","","text/plain")
 # Lists, which only PostgreSQL keeps as lists.
 if "pg" in sys.argv[3]:
     def pin(name,f):
@@ -69,3 +78,4 @@ if "pg" in sys.argv[3]:
     pin("the same again",P("First",id="1")); pin("sevens",P("First",id="1",sevens="1")); pin("none",P("First",id="1",none="1")); pin("a colour",P("First",id="1",colour="red")); pin("the same colour",P("First",id="1",colour="red")); pin("another colour",P("First",id="1",colour='b"lue')); pin("nothing beside",P("Bare of extra",bare="1")); pin("words given twice",P("Twice",["a","b","a","b","c"])); pin("renamed, and logged",P("First again",["z"],["5"],id="1",audit="1")); pin("logged with no change",P("First again",["z"],["5"],id="1",audit="1"))
     pin("too many",P("Many",["1","2","3","4","5"])); pin("no name",P("",["x"]))
     pin("a number that is none",P("Odd",[],["x"])) if _os.environ.get("FULL") else None
+    did("coloured","coloured",pin="First"); did("coloured, no such name","coloured",pin="None")

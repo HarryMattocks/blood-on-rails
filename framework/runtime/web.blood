@@ -11,7 +11,12 @@ pub fn Rt.open(mut r: Rt, req: http.Request, conf: Config) needs { crypt.Ssl } f
     r.method = match req.method() { .Get => "GET", .Head => "GET", .Post => "POST", .Put => "PUT", .Patch => "PATCH", .Delete => "DELETE", .Options => "OPTIONS", _ => "OTHER" }
     if req.header("turbo-frame") is .Some(f) { r.frame = !std.text.trim_view(f).to_owned().is_empty() }
     for i in 0..r.wanted.len() { let name = r.wanted[i].clone()
-        if req.header(name) is .Some(v) { r.headers.push((name, v)) } }
+        // What compiled code reads of the body as it was sent: its text, when it is plain ASCII, and its length.
+        if name == "(body)" { let plain = true
+            for c in req.body_bytes() { if c >= 0x80 { plain = false } }
+            if plain { if (try std.bytes.to_str(req.body_bytes())) is .Ok(t) { r.headers.push((name, t)) } } }
+        else if name == "(length)" { r.headers.push((name, "${req.body_bytes().len()}")) }
+        else if req.header(name) is .Some(v) { r.headers.push((name, v)) } }
     let id = req.header("x-request-id")
     r.req_id = .None
     if id is .Some(v) {
@@ -53,7 +58,8 @@ pub fn Rt.open(mut r: Rt, req: http.Request, conf: Config) needs { crypt.Ssl } f
         let kind = std.text.ascii_lower_str(req.header("content-type") ?? "")
         if kind.starts_with("application/x-www-form-urlencoded") { r.read_form(1, body)? }
         else if kind.starts_with("application/json") {
-            let v = std.json.Value.parse(std.bytes.to_str(body) ?? fail r.raise(.BadRequest, "invalid JSON")) ?? fail r.raise(.BadRequest, "invalid JSON")
+            // Rails reads the body as JSON only when the parameters are asked for: a body that is none is Rails' to answer.
+            let v = std.json.Value.parse(std.bytes.to_str(body) ?? fail r.elsewhere("a body that is no JSON")) ?? fail r.elsewhere("a body that is no JSON")
             r.json_params(1, v)
         }
     }
