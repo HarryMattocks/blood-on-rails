@@ -35,7 +35,7 @@ module Bor
     def blood(t) = inst?(t) || (t.is_a?(Array) && %i[tup hash].include?(t[0])) ? "u32" : t == :rails_env || t == :caught ? "rt.S" : t == :caught_class ? "u32" : super
     def show(t) = inst?(t) ? t[1] : super
 
-    def fresh(c) = hold("o_new_#{flat(c)}(mut cx)", [:inst, c])
+    def fresh(c) = (opool(c); hold("o_new_#{flat(c)}(mut cx)", [:inst, c]))
     def get_field(me, name)
       # Of an object that was there when the app started and may not change: what it holds is known.
       if me.lit && !me.lit.is_a?(Module) && me.lit.class.name == me.type[1] && @known.key?(me.lit)
@@ -605,7 +605,7 @@ module Bor
       function([:consts], "consts", file: "constants", kind: :module, mod: Object) do
         @rows.each do |c, rows|
           emit "#{opool(c)}.truncate(0)"
-          rows.each { emit "let _ = o_new_#{flat(c)}(mut cx)" }
+          emit "for _ in 0..#{rows.size} { let _ = o_new_#{flat(c)}(mut cx) }"
         end
         done = 0
         # Filling one may name another, which then is a row too.
@@ -646,7 +646,7 @@ module Bor
       fields, fresh, reset, defs = [], [], [], []
       @insts.each_key do |c|
         fs = fields(c)
-        defs << "@derive(Copy) pub struct O_#{flat(c)} { fz: bool = false#{fs.map { |f| ", f_#{f.to_s.delete("@")}: #{blood(opt(@types[[:ivar, c, f]]))} = .None" }.join} }"
+        defs << "@derive(Copy) pub struct O_#{flat(c)} { fz: bool = false#{fs.map { |f| ", f_#{f.to_s.delete("@")}: #{blood(opt(@types[[:ivar, c, f]]))} = #{zero(opt(@types[[:ivar, c, f]]))}" }.join} }"
         defs << "fn o_new_#{flat(c)}(mut cx: Cx) -> u32 { cx.o_#{flat(c).underscore}.push(O_#{flat(c)} {})\n(cx.o_#{flat(c).underscore}.len() - 1).to_u32() }"
         fields << "o_#{flat(c).underscore}: Vec<O_#{flat(c)}>"
         fresh << "o_#{flat(c).underscore}: []"

@@ -406,7 +406,7 @@ module Bor
     # No key or value yet (:never), or values that are all nil: then there is no list of them.
     def void?(t) = t == :nil || t == :never
     # Nothing, said with its type: Blood cannot always tell which nothing is meant.
-    def nothing(t) = any?(opt(t)) ? "Any.N" : "Option<#{blood(bare(t))}>.None"
+    def nothing(t) = bare(t) == :nil ? "Option<i64>.None" : any?(opt(t)) ? "Any.N" : "Option<#{blood(bare(t))}>.None"
     def hash_new(kt, vt)
       @pools["h_all"] = "(u32, u32)"
       ks = void?(kt) ? "0" : hold("#{arrays(kt)}_new([])", [:arr, kt]).code

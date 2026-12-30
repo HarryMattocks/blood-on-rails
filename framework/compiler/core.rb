@@ -12,7 +12,7 @@ module Bor
     module_function
     def opt(t) = t == :nil || (t.is_a?(Array) && t[0] == :opt) ? t : [:opt, t]
     def opt?(t) = t.is_a?(Array) && t[0] == :opt
-    def bare(t) = opt?(t) ? t[1] : t
+    def bare(t) = opt?(t) ? bare(t[1]) : t
     def join(a, b, at = nil)
       return b if a.nil? || a == :never
       return a if b.nil? || b == :never || a == b
@@ -84,6 +84,7 @@ module Bor
     end
 
     def learn(key, type, at = nil)
+      type = type[1] while type.is_a?(Array) && type[0] == :opt && opt?(type[1])
       new = join(@types[key], type, at)
       @changed = true if new != @types[key]
       @types[key] = new
@@ -457,8 +458,13 @@ module Bor
         if t == :nil || t == :never then used = false else
           r = tmp
           emit "let #{r}: #{blood(t)} = #{zero(t)}"
-          a << "#{r} = #{coerce(x, t).code}" unless x.type == :never
-          b << "#{r} = #{coerce(y, t).code}" unless y.type == :never
+          # What it takes to make one of them fit belongs to its own side.
+          [[a, x], [b, y]].each do |side, v|
+            next if v.type == :never
+            more, fit = lines { coerce(v, t) }
+            side.concat(more)
+            side << "#{r} = #{fit.code}"
+          end
         end
       end
       emit "if #{c} {"
@@ -770,7 +776,8 @@ module Bor
 
     def presence(me)
       me = settle(me)
-      hold("(if #{blank(me)} { Option<#{blood(me.type)}>.None } else { .Some(#{me.code}) })", opt(me.type))
+      me = held(me) if opt?(me.type)
+      hold("(if #{blank(me)} { Option<#{blood(bare(me.type))}>.None } else { #{opt?(me.type) ? me.code : ".Some(#{me.code})"} })", opt(me.type))
     end
     # Kinds of value that are kept as numbers but read as text.
     def to_text(v)
@@ -825,7 +832,7 @@ module Bor
       end || nope("`#{op}` between #{show(a.type)} and #{show(b.type)}", n)
     end
     def equal(a, b, no)
-      a = V.new("(match #{a.code} { .Some(x) => .Some(#{enum_value("x", a.type[1])}), .None => .None })", [:opt, :str]) if opt?(a.type) && a.type[1].is_a?(Array) && a.type[1][0] == :enum
+      a = V.new("(match #{a.code} { .Some(x) => Option<rt.S>.Some(#{enum_value("x", a.type[1])}), .None => Option<rt.S>.None })", [:opt, :str]) if opt?(a.type) && a.type[1].is_a?(Array) && a.type[1][0] == :enum
       a, b = to_text(a), to_text(b)
       a, b = [a, b].map { |v| v.type == :sym ? V.new(v.code, :never_sym) : v } if [a.type, b.type].map { bare(_1) }.sort_by(&:to_s) == %i[str sym]
       c = if a.type == :nil || b.type == :nil then nil_query(a.type == :nil ? b : a).code

@@ -178,7 +178,24 @@ module Bor
       emit "cx.rt.redirect(#{need(to, :to_s).code}, #{o[:status] ? status_of(o[:status]) : 302})"
       V.new("true", :bool)
     end
-    def notices(o) = %i[notice alert].each { |k| emit "cx.rt.flash_set(\"#{k}\", #{settle(o[k]).code})" if o[k] }
+    def notices(o) = %i[notice alert].each { |k| flash_put(k, o[k], false) if o[k] }
+    # A message that may be nil: given with a redirect it is then no message; stored by the app itself, Rails keeps the nil.
+    def flash_put(k, v, kept)
+      v = settle(v)
+      return (emit("if true { fail cx.rt.elsewhere(\"a flash message that is nil\") }") if kept) if v.type == :nil
+      v = fan(v) { |x| x.type == :nil ? NIL : settle(V.new(nil, :str, nil, [x])) } if any?(v.type)
+      if opt?(v.type)
+        v = held(v)
+        x = tmp
+        code, = lines { flash_put(k, V.new(x, v.type[1]), kept) }
+        emit "if #{v.code} is .Some(#{x}) {"
+        @fn.lines.concat(code)
+        emit kept ? "} else { fail cx.rt.elsewhere(\"a flash message that is nil\") }" : "}"
+        return
+      end
+      nope("#{show(v.type)} as a flash message") unless %i[str safe sym].include?(v.type)
+      emit "cx.rt.flash_set(#{q(k.to_s)}, #{v.code})"
+    end
     def do_head(_n, args)
       nope("head with headers") if args.size > 1
       code = status_of(expr(args[0]))
@@ -291,7 +308,7 @@ module Bor
       k = expr(args[0]).lit
       case n.name
       when :[] then hold("cx.rt.flash_get(#{q(k.to_s)})", [:opt, :str])
-      when :[]= then emit "cx.rt.flash_set(#{q(k.to_s)}, #{settle(expr(args[1])).code})"; NIL
+      when :[]= then flash_put(k, expr(args[1]), true); NIL
       end
     end
 

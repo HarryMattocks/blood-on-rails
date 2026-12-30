@@ -505,9 +505,10 @@ module Bor
       @fn.depth = depth
       @inlining.pop
       land(to, code, last)
-    rescue Unsupported
+    rescue Exception # rubocop:disable Lint/RescueException
+      # Whoever goes on after this finds the compiler as it was.
       @fn.depth = depth if depth
-      @inlining.pop if @inlining.last.equal?(d.node)
+      @inlining.pop if @inlining&.last.equal?(d.node)
       raise
     end
 

@@ -121,6 +121,7 @@ module Bor
         r = @app.reflection(c, k.to_s)
         to = r ? r.klass.name : @app.model_of_table(k.to_s) || nope("a condition on #{k}", n)
         all = v.lit.map { |k2, v2| test_of(to, k2, v2, n) }
+        return [:all, all] unless all.all? { _1[0].is_a?(String) }
         return [all.map(&:first).join(" AND "), all.flat_map(&:last)]
       end
       if (r = @app.reflection(c, k.to_s)) && !cols(c).any? { _1.name == k.to_s }
@@ -175,7 +176,8 @@ module Bor
 
     def where(me, opts, n, wrap = nil)
       nope("where with #{opts.class}", n) unless opts.is_a?(Hash)
-      tests = opts.map { |k, v| test_of(me.type[1], k, v, n) }
+      flat = ->(x) { x[0] == :all ? x[1].flat_map(&flat) : [x] }
+      tests = opts.flat_map { |k, v| flat[test_of(me.type[1], k, v, n)] }
       plain, rest = tests.partition { _1[0].is_a?(String) }
       q = me
       nope("where.not with several things at once, one of them a query", n) if wrap && rest.any? && tests.size > 1
@@ -588,7 +590,7 @@ module Bor
       emit "while cx.rt.step(#{st})? {"
       vals = ks.each_with_index.map do |(o, k), i|
         v = hold("cx.rt.col_#{k.type == :json ? :str : k.type}(#{st}, #{i})", [:opt, col_type(o, k)])
-        v = V.new("(match #{v.code} { .Some(x) => .Some(#{enum_value("x", v.type[1])}), .None => .None })", [:opt, :str]) if v.type[1].is_a?(Array)
+        v = V.new("(match #{v.code} { .Some(x) => Option<rt.S>.Some(#{enum_value("x", v.type[1])}), .None => Option<rt.S>.None })", [:opt, :str]) if v.type[1].is_a?(Array)
         opt?(types[i]) ? hold(v.code, types[i]) : V.new("(#{v.code} ?? #{zero(types[i])})", types[i])
       end
       emit "#{slot(arrays(t), list)}.push(#{coerce(types.size == 1 ? vals[0] : tuple(vals), t).code})"

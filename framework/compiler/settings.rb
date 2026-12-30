@@ -480,7 +480,7 @@ module Bor
       return super unless %i[controller view].include?(@fn.kind) && (c = link_rules)
       d = @app.find_def(c, :default_url_options)
       key = shared_key([:links, d.file, d.node.location.start_line], c.name, @fn.raw_action)
-      f = "links_of_#{c.name.gsub("::", "_").underscore}_#{fn_id(key)}"
+      f = "links_of_#{fn_id(key)}"
       function(key, f, args: {}, file: d.file, cls: c.name, mod: c, kind: :controller, action: @fn.raw_action) do
         (@bases ||= {})[key] = url_options(d.node.body, d, c)
         NIL

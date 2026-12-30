@@ -42,7 +42,7 @@ module Bor
       out << now if now.any?
       out.map do |ls|
         first = ls[0].lstrip
-        names = first.match?(/\Alet\b/) ? first[/\Alet\s+(.*?)(?::|\s=)/, 1].to_s.scan(/[a-z_]\w*/) : []
+        names = first.match?(/\Alet\b/) ? first[/\Alet\s+(.*?)(?::|\s=)/, 1].to_s.scan(/[a-z_]\w*/) - ["_"] : []
         Statement.new(ls, names, ls.join("\n").gsub(PLAIN) { |s| s.include?("$") ? s : "" }.scan(/[a-z_]\w*/).uniq)
       end
     end
