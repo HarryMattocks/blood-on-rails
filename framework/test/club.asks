@@ -105,6 +105,9 @@ for p in ["export","export?as=csv","export?as=csv&name=my-shelf_2","export?as=ca
 # Turbo's streams, and which format an Accept with several kinds asks for.
 for acc in ["text/vnd.turbo-stream.html, text/html, application/xhtml+xml","text/html","text/html, text/vnd.turbo-stream.html","text/vnd.turbo-stream.html","application/json, text/vnd.turbo-stream.html","text/csv, text/html","text/vnd.turbo-stream.html, */*","text/vnd.turbo-stream.html;q=0.5, text/html","text/vnd.turbo-stream.html , text/html","application/xhtml+xml,text/vnd.turbo-stream.html","application/json","text/csv","text/plain","application/xml","text/csv, application/json"]:
     for p in ["streams?n=3","streams?n=0&how=morph","streams","stream?n=a%26b","streamed?n=2","streamed?n=5","guide"]: go(f"streams {p} {acc}",get("/library/"+p,Accept=acc))
+# Agents that are no browser the rule names: search bots, tools and monitors come in as the gem lets them.
+for ua in ["Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)","Googlebot/2.1 (+http://www.google.com/bot.html)","Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)","GPTBot/1.1","facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)","Twitterbot/1.0","Mozilla/5.0 (compatible; UptimeRobot/2.0; http://www.uptimerobot.com/)","curl/8.4.0","python-requests/2.31.0"," ","Edge/12"]:
+    go("agent "+ua,get("/articles",User_Agent=ua))
 # Houses with a name of their own: gates by host, a lock only the edge opens, a shelf that keeps nothing yet. Here are
 # the requests the gates let through; what a gate answers itself is Rails' to give (a move, a 403, a 404).
 H=lambda name,m,p,**h:go(name,lambda c:c.ask(m,p,{} if m=="POST" else None,h=h))

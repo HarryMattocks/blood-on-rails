@@ -899,6 +899,19 @@ fn ua_is(b: [u8], names: [(u64, u64)], k: u64, word: str) -> bool { k < names.le
 pub fn Rt.browser_allowed(r: Rt) -> u8 {
     let b = std.bytes.of_str(r.agent)
     if b.len() == 0 { return 0 }
+    // An agent that is no browser the rule names (a search bot, curl, a monitor): the gem takes the first word for
+    // its name, or one of a few kinds of player, and none of those has a least version. It can only be one of the
+    // named browsers with one of these words in it, in capitals or not, or with "ie" for its first word.
+    let plain = true
+    let low = std.bytes.Bytes.with_capacity(b.len())
+    for c in b { if c < 32 || c > 126 { plain = false }
+        low.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
+    if plain {
+        let l = low.view_of()
+        let named = l.len() >= 2 && l[0] == 'i' && l[1] == 'e' && (l.len() == 2 || l[2] == '/' || l[2] == ' ')
+        for word in ["chrome", "crios", "safari", "firefox", "opera", "opr", "msie", "trident", "applewebkit"] { if ua_has(l, word) { named = true } }
+        if !named { return 0 }
+    }
     let head = "Mozilla/5.0 ("
     if b.len() < head.len() + 2 { return 2 }
     for i in 0..head.len() { if b[i] != head.byte(i) { return 2 } }
