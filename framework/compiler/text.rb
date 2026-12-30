@@ -316,6 +316,15 @@ module Bor
         b = hold("(if #{at} >= 0 { #{sep.code} } else { #{text("")} })", :str)
         c = hold("(if #{at} >= 0 { rt.S.at(#{me.code}.from() + #{at}.to_u64() + #{sep.code}.len(), #{me.code}.len() - #{at}.to_u64() - #{sep.code}.len()) } else { #{name == :rpartition ? me.code : text("")} })", :str)
         return list_of([a, b, c])
+      when :unicode_normalize, :unicode_normalized?
+        # A text that is already as the form would leave it stays as it is; any other is Rails' to change.
+        form = args.empty? ? :nfc : expr(args[0]).lit
+        nope("unicode_normalize(#{args[0]&.slice})", n) unless args.size <= 1 && %i[nfc nfd nfkc nfkd].include?(form)
+        me = held(settle(me))
+        ok = "cx.rt.normal(#{me.code}, #{text(Rx.changed_by(form))})"
+        return V.new(ok, :bool) if n.name == :unicode_normalized?
+        emit "if !#{ok} { fail cx.rt.elsewhere(\"unicode_normalize of a text it changes\") }"
+        return me
       when :split
         nope("split with a limit", n) if args.size > 1
         return nil unless args.size == 1

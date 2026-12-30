@@ -35,6 +35,27 @@ int32_t bor_c_open(const unsigned char *k, size_t kn, const unsigned char *iv, s
 /* "%.*f" of C: the digits Ruby's format gives too. Returns the length, or -1 when it does not fit. */
 #include <stdio.h>
 #include <math.h>
+/* Float#round(ndigits) of Ruby for 1 to 14 digits (numeric.c: flo_round, round_half_up). NaN for anything else. */
+#include <float.h>
+static double bor_round_half_up(double x, double s) {
+  double f, xs = x * s;
+  f = round(xs);
+  if (s == 1.0) return f;
+  if (x > 0) { if ((double)((f + 0.5) / s) <= x) f += 1; x = f; }
+  else { if ((double)((f - 0.5) / s) >= x) f -= 1; x = f; }
+  return x;
+}
+double bor_c_round(double number, int32_t ndigits) {
+  enum { float_dig = DBL_DIG + 2 };
+  int binexp;
+  if (!isfinite(number) || ndigits < 1 || ndigits > 14) return NAN;
+  if (number == 0.0) return number;
+  frexp(number, &binexp);
+  if (ndigits >= float_dig - (binexp > 0 ? binexp / 4 : binexp / 3 - 1)) return number;
+  if (number > 0.0 && ndigits < -(binexp > 0 ? binexp / 3 + 1 : binexp / 4)) return 0.0;
+  double f = pow(10, ndigits);
+  return bor_round_half_up(number, f) / f;
+}
 int32_t bor_c_fixed(double f, int32_t decimals, char *to, size_t room) {
   if (!isfinite(f) || decimals < 0 || decimals > 100) return -1;
   int n = snprintf(to, room, "%.*f", (int)decimals, f);

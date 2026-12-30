@@ -48,6 +48,14 @@ module Bor
       @out << 14 if @groups && @fold
       emit(tree)
       @out << 0
+      # The tables of ranges stand after the program: how many, then three bytes for each first and last character.
+      (@tables || {}).each_value do |re, asked|
+        asked.each { patch(_1, here) }
+        ranges = Rx.ranges_of(re)
+        no("a class of more than 5000 ranges") if ranges.size > 5000
+        @out.push(ranges.size & 255, ranges.size >> 8)
+        ranges.each { |a, z| @out.push(a >> 16, (a >> 8) & 255, a & 255, z >> 16, (z >> 8) & 255, z & 255) }
+      end
       no("it is too long") if @out.size > (@groups ? LONG : LIMIT)
       @out.pack("C*").unpack1("H*")
     end
@@ -135,6 +143,18 @@ module Bor
 
     # Letters that, without regard to case, are the same as several letters or as an ASCII one.
     SEVERAL = /[\u00df\u0130\u0149\u017f\u01f0\u0390\u03b0\u0587\u1e96-\u1e9e\u1f50-\u1ffc\u212a\u212b\ufb00-\ufb17]/
+    # The characters a form of unicode_normalize changes, or that may join to the one before them (marks, and the
+    # parts of Korean syllables): as ranges, six hexadecimal digits for each end.
+    def self.changed_by(form)
+      (@changed_by ||= {})[form] ||= begin
+        marks = /\p{M}/
+        hit = ->(u) { c = [u].pack("U"); c.unicode_normalize(form) != c || c.match?(marks) || (0x1100..0x11FF).cover?(u) || (0xA960..0xA97F).cover?(u) || (0xD7B0..0xD7FF).cover?(u) }
+        us = ((0x80..0xD7FF).to_a + (0xE000..0x10FFFF).to_a).select(&hit)
+        us.slice_when { |a, b| b != a + 1 }.map { format("%06x%06x", _1.first, _1.last) }.join
+      end
+    end
+    # Every character a pattern of one character takes, as ranges.
+    def self.ranges_of(re) = (@ranges_of ||= {})[re] ||= every_char.scan(re).map(&:ord).slice_when { |a, b| b != a + 1 }.map { [_1.first, _1.last] }
     def self.every_char = @every_char ||= ((0..0xD7FF).to_a + (0xE000..0x10FFFF).to_a).pack("U*")
     # The characters a letter stands for without regard to case, as Ruby itself finds them among all there are.
     def variants(c)
@@ -153,7 +173,7 @@ module Bor
     # How many characters a piece takes, when that is always the same.
     def width(n)
       case n[0]
-      when :set, :bytes then 1
+      when :set, :bytes, :table then 1
       when :assert, :look, :ahead, :behind then 0
       when :cat then n[1].sum { width(_1) || (return nil) }
       when :alt then ws = n[1].map { width(_1) }; ws.uniq.size == 1 ? ws[0] : nil
@@ -228,7 +248,13 @@ module Bor
         m = @groups && @s[@i..].match(/\A<([\w-]+)>/) or no("\\g")
         @i += m[0].size
         [:call, m[1]]
-      when /[1-9kpPGRXKuNcCM]/ then no("\\#{c}")
+      when "p", "P"
+        # \p{L}: every character Ruby takes for it, as a table of ranges the matcher looks a character up in.
+        m = @groups && @s[@i..].match(/\A\{\^?\w+\}/) or no("\\#{c}")
+        @i += m[0].size
+        own = begin; Regexp.new("\\#{c}#{m[0]}", @fold ? Regexp::IGNORECASE : 0); rescue RegexpError; no("\\#{c}#{m[0]}"); end
+        [:table, own]
+      when /[1-9kGRXKuNcCM]/ then no("\\#{c}")
       when /[a-zA-Z]/ then no("\\#{c}")
       else [:set, fold(1 << c.ord)]
       end
@@ -332,6 +358,9 @@ module Bor
       when :assert then @out.push(4, n[1])
       when :look then @out.push(5, n[1] + (n[2] >> 128 == 1 ? 4 : 0), *mask(n[2]))
       when :bytes then @out.push(13, n[1].size, *n[1])
+      when :table
+        @out << 16
+        ((@tables ||= {})[n[1]] ||= [n[1], []])[1] << jump
       when :behind
         @out.push(15, n[1], n[2])
         after = jump

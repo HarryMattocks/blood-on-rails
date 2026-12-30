@@ -17,3 +17,5 @@
 <% end %>
 <%= guide_section("rules", "Rules") do %><em>Quiet</em><% end %>
 <ol><% guide_sections.each do |id, title| %><li><%= link_to title, "##{id}" %></li><% end %></ol>
+<%= turbo_frame_tag "later", src: library_guide_path, loading: "lazy" %>
+<%= turbo_frame_tag "now" do %><b>here</b><% end %>

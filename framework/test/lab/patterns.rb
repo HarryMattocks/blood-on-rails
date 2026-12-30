@@ -32,4 +32,12 @@ module Lab
   def self.case_24 = "ab12 cd34 e5".scan(/(?<=[a-z]{2})\d+/)
   def self.case_26 = [ "À à Â â É é a A", "- – —" ].map { |w| [ w.scan(/[àâ]/i), w.scan(/[à]/i), w.scan(/[^é ]/i), w.scan(/[Éa]/i), w.scan(/[^-– ]/) ] }
   def self.case_25 = [ "café x", "cafe x", " x" ].map { |w| w =~ /(?<=é )x/ }
+  # \p{...}: on ASCII text.
+  def self.case_27 = [ "ab", "a1", "Open 2024", "x", "", "A-b cd", "\u00c9t\u00e9 2024", "\u4e2d\u6587 x", "1\u00e9", "Z\u00fcrich\u2013Open \u00df" ].map { |w| [ w.match?(/\p{L}{2}/), w[/\p{Lu}\p{Ll}*/], w.scan(/\P{L}/).size, w[/\p{Alnum}+\z/] ] }
+  # unicode_normalize: a text the form leaves as it is.
+  def self.case_28 = [ "plain", "caf\u00e9 \u2013 na\u00efve", "Z\u00fcrich \u00b7 \u4e2d\u6587", "" ].map { |w| w.unicode_normalize(:nfkc) + "|" + w.unicode_normalize + "|" + w.unicode_normalized?.to_s }
+  WORDS = %w[beta alpha].freeze
+  NUMS = [ 3, 1, 2 ].freeze
+  def self.pick(*names, last) = "#{names.join("+")}/#{last}"
+  def self.case_29 = [ pick(*WORDS, "z"), pick(*NUMS, 9), [ 0, *NUMS ].max, format("%s-%s", *WORDS) ]
 end

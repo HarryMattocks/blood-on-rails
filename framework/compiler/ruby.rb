@@ -86,6 +86,11 @@ module Bor
     end
     def float_call(me, n, args, used)
       return V.new("(0.0 - #{me.code})", :float) if n.name == :-@ && args.empty?
+      if n.name == :round && args.size == 1
+        d = settle(expr(args[0]))
+        nope("round(#{show(d.type)})", n) unless d.type == :int
+        return hold("cx.rt.round_to(#{me.code}, #{d.code})?", :float)
+      end
       if args.empty?
         case n.name
         when :to_s, :inspect then return hold("float_str(mut cx, #{me.code})?", :str)
@@ -107,6 +112,13 @@ module Bor
         return V.new("(#{t}.to_f64() / #{IN[n.name] * 1_000_000}.0)", :float)
       end
       return V.new("(#{me.code} / 1000000)", :int) if %i[to_i in_seconds seconds].include?(n.name) && args.empty?
+      super
+    end
+    # "#{error.class}": a class inside a text is its name, a number with a point is written as Ruby writes it.
+    def ready(p)
+      return super unless p.is_a?(V) && !p.parts
+      return from_ruby(p.type[1].name) if p.type.is_a?(Array) && p.type[0] == :class && p.type[1].is_a?(Module) && p.type[1].name
+      return hold("float_str(mut cx, #{p.code})?", :str) if p.type == :float
       super
     end
     # A moment and a whole number of seconds.
@@ -640,6 +652,11 @@ module Bor
       when :class
         ks = (@errors || {}).select { |k, _| me.lit.any? { |want| k <= want } }
         own.()
+        # Only compiled code can have raised it, and that went to Rails just above.
+        if ks.empty?
+          emit "if true { fail cx.rt.elsewhere(\"the class of an error that compiled code raised\") }"
+          return V.new("0", :never)
+        end
         return V.new(nil, [:class, ks.keys[0]]) if ks.size == 1
         V.new("a#{me.code}", :caught_class, ks)
       when :is_a?, :kind_of?

@@ -11,6 +11,8 @@ pub shareable extern service Ssl {
     fn open(key: [u8], iv: [u8], p: [u8], mut to: [u8]) -> i32 = "bor_c_open";
     // Not cryptography, but C's as well: a number with so many decimals, as printf rounds it.
     fn fixed(f: f64, decimals: i32, mut to: [u8]) -> i32 = "bor_c_fixed";
+    // Float#round(digits) as Ruby rounds.
+    fn round_to(f: f64, digits: i32) -> f64 = "bor_c_round";
 }
 
 fn room(n: u64) -> Vec<u8> { std.bytes.Bytes.zeroed(n).into_vec() }

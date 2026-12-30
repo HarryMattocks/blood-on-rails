@@ -76,6 +76,8 @@ class LibraryController < ApplicationController
       known = Shelf::ALL.flat_map(&:tags).to_set
       carried = Shelf::ALL.select { |b| b.tags.to_set.intersect?(asked) }.map(&:slug)
       @lines << "asked #{asked.to_a.join(",")}" << "twice #{twice.join(",")}" << "known #{(asked & known).size} of #{asked.size}" << "unknown #{(asked - known).to_a.join(",")}"
+      @lines << "in words: #{asked.to_a.to_sentence}; #{tags.first(2).to_sentence(two_words_connector: " or ")}" << "share #{(asked.size / 16.0).round(4)} of #{format("%s and %s", *GuideHelper::KEPT)}"
+      @lines << tags.map { |t| t.unicode_normalize(:nfkc).match?(/\p{L}{2}/) ? "word" : "not" }.join(",")
       @lines << "carried by #{carried.join(",")}" << "all known: #{asked.subset?(known)}" << "#{(asked | Shelf::QUIET).size} with the quiet ones" << "quiet: #{Shelf::QUIET.include?(tags.first.to_s)}"
     end
 
