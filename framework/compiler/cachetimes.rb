@@ -1,14 +1,21 @@
 # frozen_string_literal: true
-# Times and dates in what the cache holds: a time in a zone as Marshal writes ActiveSupport::TimeWithZone, a date as
-# it writes Date, so that Rails reads what compiled code wrote and the other way round. A time here is one in the
+# Times, dates and sets in what the cache holds: a time in a zone as Marshal writes ActiveSupport::TimeWithZone, a date as
+# it writes Date, a set as it writes Set (Ruby 3.3: an object with a hash of its things), so that Rails reads what compiled code wrote and the other way round. A time here is one in the
 # app's zone, which has to be UTC for it to be written; one in another zone carries its zone. A Time of Ruby's own
 # (Time.now, Time.at), and a time finer than a microsecond, are Rails' to read.
 module Bor
   module CacheTimes
-    def cacheable?(t) = %i[time ztime date].include?(t) || super
-    def cached_kinds(t) = %i[time ztime].include?(t) ? [10] : t == :date ? [12] : super
+    def cacheable?(t) = %i[time ztime date].include?(t) || (set?(t) && (t[1] == :nil || cacheable?(t[1]))) || super
+    def cached_kinds(t) = %i[time ztime].include?(t) ? [10] : t == :date ? [12] : set?(t) ? [13] : super
     def to_cached(v, n)
       v = real(v)
+      if set?(v.type)
+        nope("#{show(v.type)} in the cache", n) unless cacheable?(v.type)
+        out = tmp
+        emit "let #{out}: u32 = cx.rt.mv_set()"
+        walk(listed(held(v))) { |x| emit "cx.rt.mv_push(#{out}, #{to_cached(x, n)})" } unless v.type[1] == :nil
+        return out
+      end
       case v.type
       when :time
         nope("a time in the cache, where the app's zone is not UTC", n) unless Facts::Asks.app_zone(nil) == "UTC"
@@ -21,6 +28,21 @@ module Bor
       else super end
     end
     def from_cached(x, t, n)
+      if set?(t)
+        emit "if cx.rt.mv_kind(#{x}) != 13#{" || cx.rt.mv_len(#{x}) != 0" if t[1] == :nil} { fail cx.rt.mv_other() }"
+        return V.new("0", t) if t[1] == :nil
+        out = hold("#{arrays(t[1])}_new([])", [:arr, t[1]])
+        i, kid = tmp, tmp
+        code, v = lines { @fn.depth += 1; r = held(from_cached(kid, t[1], n)); @fn.depth -= 1; r }
+        emit "let #{i}: u64 = 0"
+        emit "while #{i} < cx.rt.mv_len(#{x}) {"
+        emit "let #{kid} = cx.rt.mv_at(#{x}, #{i})"
+        emit "#{i} += 1"
+        @fn.lines.concat(code)
+        emit "#{slot(arrays(t[1]), out)}.push(#{coerce(v, t[1]).code})"
+        emit "}"
+        return V.new(out.code, t)
+      end
       return super unless %i[time ztime date].include?(t)
       other = "fail cx.rt.mv_other()"
       case t

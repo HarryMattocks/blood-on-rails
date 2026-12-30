@@ -452,6 +452,9 @@ class LedgerController < ApplicationController
       out << (span ? (Date.new(2026, 3, 10) - span).to_s : "none") << (Date.new(2026, 3, 10) >= Date.new(2026, 3, 12) - LedgerController::SPANS.fetch("week")).to_s
       with = params[:short] ? LedgerController::WITH : { note: :tally }
       out << Entry.where(id: e.id).includes(with).map { |x| "#{x.user&.name}#{x.note&.body}" }.join("/")
+      few = (Set.new([ e.title.to_s ]) if params[:short])
+      all = Set.new([ e.title.to_s, "x" ])
+      out << (few ? all.intersect?(few).to_s + all.superset?(few).to_s : "no few") << Entry.where(id: Entry.where(id: e.id).reselect(:id)).count.to_s
       out << (1..3).flat_map { |i| [ i, i * 10 ] }.join("+") << 90.minutes.positive?.to_s << 0.seconds.zero?.to_s << 90.minutes.to_f.to_s << ((e.updated_at - e.created_at).to_f >= 0).to_s << Entry.includes(nil).where(id: e.id).count.to_s
       out << Current.length_of("abc").to_s << Current.length_of(e.title.to_s).to_s << Current.length_of("abc").to_s << Current.lengths.size.to_s
       out << kept_words.size.to_s

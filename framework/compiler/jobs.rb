@@ -36,6 +36,12 @@ module Bor
       end
       super
     end
+    # perform_later in a method of the job's own class (def self.request(x) = perform_later(x.id)).
+    def free_call(n, args, used)
+      k = @fn.kind == :module ? @fn.mod : nil
+      return super unless n.name == :perform_later && n.receiver.nil? && n.block.nil? && k.is_a?(Class) && defined?(ActiveJob::Base) && k < ActiveJob::Base && !@app.find_def(k, :perform_later, singleton: true)
+      enqueue_job(k, args, {}, n)
+    end
     def job_set_call(me, n, args, _used) = n.name == :perform_later && n.block.nil? ? enqueue_job(me.type[1], args, me.lit, n) : nil
     # Mailer.action(args).deliver_later: ActionMailer::MailDeliveryJob with the mailer, the action, how to deliver,
     # and the arguments under `args:`. The mail itself is made when the job runs.

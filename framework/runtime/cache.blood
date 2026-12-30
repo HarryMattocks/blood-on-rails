@@ -17,7 +17,7 @@ namespace rt
 /// 8 hash (its things are key, value, key, value), 9 text that is bytes.
 /// 10 a time in a zone (ActiveSupport::TimeWithZone): n its moment in microseconds, s the zone's name, f the seconds
 /// its clock stands ahead of UTC then. 11 a Time on the UTC clock, as one stands inside a time in a zone. 12 a date:
-/// n its days since 1970.
+/// n its days since 1970. 13 a set: its things, in the order they were put in.
 @derive(Copy) pub struct Mv { kind: u8, n: i64, f: f64, s: S, at: u32 }
 /// What a request knows of a key: state 0 not there, 1 there; `due` 1 to be written, 2 to be deleted when kept.
 @derive(Copy) pub struct CacheSeen { key: S, value: S, state: u8, due: u8 }
@@ -53,6 +53,7 @@ pub fn Rt.mv_date(mut r: Rt, days: i64) -> u32 { r.mv(Mv { kind: 12, n: days, f:
 pub fn Rt.mv_utc(r: Rt, x: u32) -> bool { r.reads(r.cache.nodes[x.to_u64()].s, "UTC") }
 pub fn Rt.mv_list(mut r: Rt) -> u32 { r.mv_many(7) }
 pub fn Rt.mv_hash(mut r: Rt) -> u32 { r.mv_many(8) }
+pub fn Rt.mv_set(mut r: Rt) -> u32 { r.mv_many(13) }
 pub fn Rt.mv_push(mut r: Rt, to: u32, x: u32) { let at = r.cache.nodes[to.to_u64()].at.to_u64()
     r.cache.lists[at].push(x) }
 fn Rt.mv(mut r: Rt, m: Mv) -> u32 { r.cache.nodes.push(m)
@@ -185,6 +186,22 @@ fn Rt.mar_value(mut r: Rt, x: u32) needs { crypt.Ssl } fails { Raise } {
             r.mar_long(utc.to_i64()) }
         else { let _ = r.mar_time(m.n + ahead * 1_000_000)? }
     }
+    else if m.kind == 13 {
+        // Set: an object with one thing of its own, a hash of each of its things to true, which gives false for
+        // any other.
+        r.cache.count += 2
+        let n = r.mv_len(x)
+        r.text.push_byte('o')
+        r.mar_sym(r.cache.words[5])
+        r.mar_long(1)
+        r.mar_sym(r.cache.words[6])
+        r.text.push_byte('}')
+        r.mar_long(n.to_i64())
+        for i in 0..n { let kid = r.mv_at(x, i)
+            r.mar_value(kid)?
+            r.text.push_byte('T') }
+        r.text.push_byte('F')
+    }
     else if m.kind == 12 {
         // Date: [0, its Julian day, 0, 0, 0, the day the calendar changed]
         r.cache.count += 2
@@ -244,7 +261,7 @@ fn Rt.mar_time(mut r: Rt, t: i64) -> u32 fails { Raise } {
 pub fn Rt.marshal(mut r: Rt, x: u32) -> S needs { crypt.Ssl } fails { Raise } {
     r.cache.utc_at = 0 - 1
     r.cache.zone_at.truncate(0)
-    r.cache.words = [r.str("ActiveSupport::TimeWithZone"), r.str("Time"), r.str("zone"), r.str("UTC"), r.str("Date")]
+    r.cache.words = [r.str("ActiveSupport::TimeWithZone"), r.str("Time"), r.str("zone"), r.str("UTC"), r.str("Date"), r.str("Set"), r.str("@hash")]
     r.cache.syms.truncate(0)
     r.cache.floats.truncate(0)
     r.cache.count = 0
@@ -376,6 +393,27 @@ fn Rt.unmar_value(mut r: Rt, base: u64, b: [u8], mut pos: u64, depth: u32) -> u3
             if r.reads(name, "E") && (k == 1 || k == 2) { r.cache.nodes[x.to_u64()].kind = 5 }
             else { fail r.elsewhere("a cached text that is not UTF-8") }
         }
+        return x
+    }
+    if c == 'o' {
+        let odd = "a cached value of a kind compiled code does not read"
+        let class = r.unmar_sym(base, b, mut pos)?
+        if !r.reads(class, "Set") { fail r.elsewhere(odd) }
+        let x = r.mv_set()
+        r.cache.objs.push(x)
+        if r.unmar_long(b, mut pos)? != 1 { fail r.elsewhere(odd) }
+        let name = r.unmar_sym(base, b, mut pos)?
+        if !r.reads(name, "@hash") || pos >= b.len() || b[pos] != '}' { fail r.elsewhere(odd) }
+        pos += 1
+        r.cache.objs.push(x)
+        let n = r.unmar_long(b, mut pos)?
+        if n < 0 { fail r.mv_other() }
+        for _i in 0..n.to_u64() { let kid = r.unmar_value(base, b, mut pos, depth + 1)?
+            let yes = r.unmar_value(base, b, mut pos, depth + 1)?
+            if r.mv_kind(yes) != 1 { fail r.elsewhere(odd) }
+            r.mv_push(x, kid) }
+        let other = r.unmar_value(base, b, mut pos, depth + 1)?
+        if r.mv_kind(other) != 2 { fail r.elsewhere(odd) }
         return x
     }
     if c == 'U' {

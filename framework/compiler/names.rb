@@ -130,6 +130,18 @@ module Bor
       end
       super
     end
+    # reselect(:column): what is asked of the rows anew; here, as with select, the one column a condition looks at.
+    def rel_call(me, n, args, used)
+      return super unless n.name == :reselect && n.block.nil? && args.any? && args.none? { _1.is_a?(Prism::SplatNode) || _1.is_a?(Prism::KeywordHashNode) }
+      super(me, Hashes::Rewritten.new(n, args, nil, :select), args, used)
+    end
+    # A set beside a set that may be nil: nil there is Ruby's own error. A set is one of the kinds a value may be of.
+    def other_list(v, n)
+      v = real(v)
+      v = need(v, :to_set) if opt?(v.type) && (set?(v.type[1]) || arr?(v.type[1]))
+      super(v, n)
+    end
+    def unitable?(t) = set?(t) || super
     # includes(nil) asks for nothing.
     # What to load beforehand, chosen when the program runs (cards ? WITH_CARDS : { court: :club }): nothing is loaded
     # beforehand here, and each record is fetched when it is asked for, which gives the same answers.

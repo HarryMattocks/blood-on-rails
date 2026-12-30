@@ -230,6 +230,8 @@ class LibraryController < ApplicationController
                 when "far" then Rails.cache.fetch("desk/far/#{key}") { made = "made"; Article.order(:id).first.updated_at.in_time_zone("Asia/Tokyo") }.iso8601(6)
                 when "day" then Rails.cache.fetch("desk/day/#{key}") { made = "made"; Date.new(2026, 1, 2) + key.size }.to_s
                 when "days" then Rails.cache.fetch("desk/days/#{key}") { made = "made"; [ Date.new(1999, 12, 31), Date.new(2026, 1, 2), Date.new(1969, 7, 20) ] }.map(&:to_s).join(" ")
+                when "set" then Rails.cache.fetch("desk/set/#{key}") { made = "made"; Shelf::ALL.map { |b| "#{b.slug}:#{key.size}" }.to_set }.then { |s| "#{s.size} #{s.include?("#{Shelf::ALL.first.slug}:#{key.size}")} #{s.to_a.join(",")}" }
+                when "noset" then Rails.cache.fetch("desk/noset/#{key}") { made = "made"; Shelf::ALL.map(&:pages).select { |p| p < 0 }.to_set }.size.to_s
                 when "moments"
                   both = Rails.cache.fetch("desk/moments/#{key}") { made = "made"; [ Article.order(:id).first.created_at, Article.order(:id).first.created_at, Article.order(:id).first.updated_at ] }
                   both.map { |t| t.iso8601(3) }.join(" ")
