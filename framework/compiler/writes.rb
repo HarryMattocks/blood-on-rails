@@ -251,6 +251,7 @@ module Bor
       when :to_s, :to_fs then V.new(me.code, :str)
       when :to_d then me
       when :to_f then V.new("(cx.rt.cast_float(#{me.code}) ?? 0.0)", :float)
+      when :to_i, :truncate then V.new("(cx.rt.cast_int(#{me.code}) ?? 0)", :int)
       when :zero? then V.new("cx.rt.reads(#{me.code}, \"0.0\")", :bool)
       end
     end

@@ -280,7 +280,13 @@ module Bor
       return from_ruby(true.respond_to?(name)) if me.type == :bool
       ks = ruby_kind(me.type) or nope("respond_to?(:#{name}) of #{show(me.type)}", n)
       # What a record answers to depends on its columns; the app has run, so Ruby knows.
-      from_ruby(ks.all? { |k| k.public_method_defined?(name) || (k.respond_to?(:column_names) && (k.column_names.include?(name.to_s) rescue false)) })
+      from_ruby(ks.all? { |k| k.public_method_defined?(name) || column_method?(k, name) })
+    end
+    # The readers and questions Active Record makes of a table's columns once it has a database, which it has not at the build.
+    def column_method?(k, name)
+      return false unless k.is_a?(Class) && k < ActiveRecord::Base && !k.abstract_class?
+      known = @app.columns(k.name).map(&:name) - k.ignored_columns
+      known.include?(name.to_s) || known.include?(name.to_s.sub(/(?:=|\?|_was|_changed\?|_change|_will_change!|_before_type_cast|_came_from_user\?|_for_database|_in_database|_previously_changed\?|_previously_was|_previous_change|_before_last_save)\z/, "")) || known.include?(name.to_s[/\A(?:saved_change_to|will_save_change_to|restore|clear)_(\w+?)[?!]?\z/, 1])
     end
     # `x.try(:name)`: nothing for nil, and nothing when the value does not answer to the name.
     def try_call(me, n, args, used)
@@ -339,7 +345,7 @@ module Bor
           if @fn.me.nil? && args.size.between?(1, 2) && (s = expr(args[0]).lit).is_a?(Symbol) && !own_method?(:respond_to?)
             k = %i[controller view].include?(@fn.kind) ? Object.const_get(@fn.cls) : @fn.mod
             all = args[1] && expr(args[1]).lit
-            return from_ruby(@fn.kind == :module ? k.respond_to?(s, !!all) : (k.method_defined?(s) || (!!all && k.private_method_defined?(s)))) if k.is_a?(Module) && @fn.kind != :view
+            return from_ruby(@fn.kind == :module ? k.respond_to?(s, !!all) : (k.method_defined?(s) || column_method?(k, s) || (!!all && k.private_method_defined?(s)))) if k.is_a?(Module) && @fn.kind != :view
             # A page answers to its helpers and to what its controller hands it as helpers.
             if @fn.kind == :view && k.respond_to?(:_helpers)
               return from_ruby(k._helpers.method_defined?(s) || ActionView::Base.method_defined?(s) || (!!all && (k._helpers.private_method_defined?(s) || ActionView::Base.private_method_defined?(s))))

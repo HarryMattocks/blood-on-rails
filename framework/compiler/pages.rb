@@ -281,7 +281,9 @@ module Bor
       ps = strict_locals(v)
       if ps
         keys = ps == :none ? [] : ps.keywords
-        nope("a partial whose locals are not all named ones (#{v.file})") if ps != :none && (ps.requireds.any? || ps.optionals.any? || ps.rest || ps.keyword_rest)
+        nope("a partial whose locals are not all named ones (#{v.file})") if ps != :none && (ps.requireds.any? || ps.optionals.any? || ps.rest || (ps.keyword_rest && !(ps.keyword_rest.is_a?(Prism::KeywordRestParameterNode) && ps.keyword_rest.name.nil?)))
+        # `**`: whatever else it is given is not looked at.
+        if ps != :none && ps.keyword_rest then locals = locals.slice(*keys.map(&:name)) end
         (locals.keys - keys.map(&:name)).each { nope("unknown local: :#{_1} for #{v.file}") }
         keys.grep(Prism::RequiredKeywordParameterNode).each { nope("missing local: :#{_1.name} for #{v.file}") unless locals.key?(_1.name) }
       end
@@ -321,6 +323,17 @@ module Bor
     # render "dir/#{name}": the partials it may name are all known, so the name picks one when the program runs. A name
     # that is no partial is an error in Rails, which then answers.
     # render layout: "x" do ... end: the partial is written out here, and its yield is the block.
+    # The partials a name that is put together while the program runs may mean.
+    def partials_like(first, n)
+      shape = first.parts ? Regexp.new("\\A" + first.parts.map { _1.is_a?(String) ? Regexp.escape(_1) : "[^/]+" }.join + "\\z") : nope("render of a name that is wholly worked out", n)
+      nope("render of a name with no fixed folder", n) unless first.parts.any? { _1.is_a?(String) && _1.match?(/\w/) && _1.include?("/") }
+      format = @fn.format || "html"
+      # Not the same partial in another language (_terms.fr.html.erb): which of those is used is Rails' to say, by the page's language.
+      names = @app.views.keys.filter_map { |path, f| next unless f == format && File.basename(path).start_with?("_") && !File.basename(path).include?("."); nm = "#{File.dirname(path)}/#{File.basename(path)[1..]}"; nm if nm.match?(shape) }.uniq.sort
+      nope("render of #{first.parts.map { _1.is_a?(String) ? _1 : "..." }.join}: no such partial", n) if names.empty?
+      nope("render of one of #{names.size} partials", n) if names.size > 200
+      names
+    end
     def write_tag_render(n, args, block)
       o = (args.last.is_a?(Prism::KeywordHashNode) && expr(args.last).lit) || {}
       if o[:layout] && block && args.size == 1
@@ -329,13 +342,7 @@ module Bor
       end
       first = args[0].is_a?(Prism::KeywordHashNode) ? nil : expr(args[0])
       return super unless first && first.type == :str && first.lit.nil?
-      shape = first.parts ? Regexp.new("\\A" + first.parts.map { _1.is_a?(String) ? Regexp.escape(_1) : "[^/]+" }.join + "\\z") : nope("render of a name that is wholly worked out", n)
-      nope("render of a name with no fixed folder", n) unless first.parts[0].is_a?(String) && first.parts[0].include?("/")
-      format = @fn.format || "html"
-      # Not the same partial in another language (_terms.fr.html.erb): which of those is used is Rails' to say, by the page's language.
-      names = @app.views.keys.filter_map { |path, f| next unless f == format && File.basename(path).start_with?("_") && !File.basename(path).include?("."); nm = "#{File.dirname(path)}/#{File.basename(path)[1..]}"; nm if nm.match?(shape) }.uniq.sort
-      nope("render of #{first.parts.map { _1.is_a?(String) ? _1 : "..." }.join}: no such partial", n) if names.empty?
-      nope("render of one of #{names.size} partials", n) if names.size > 200
+      names = partials_like(first, n)
       s = held(settle(first))
       locals = o[:locals] ? o[:locals].lit : o.except(:partial)
       names.each_with_index do |nm, i|
@@ -583,9 +590,8 @@ module Bor
         return V.new(nil, [:engine, n.name.to_s]) if engines.key?(n.name.to_s)
       end
       # `cache key do ... end` in a page, and cache_if and cache_unless: what the block writes is what the cache would
-      # hold, so the block is the page. The key is worked out all the same, as Rails works it out before it looks.
+      # hold, so the block is the page. The key only says where to look, and there is nowhere to look.
       if n.receiver.nil? && n.block.is_a?(Prism::BlockNode) && view? && %i[cache cache_if cache_unless].include?(n.name) && !@fn.vars.key?(n.name)
-        args.each { |a| a.is_a?(Prism::KeywordHashNode) ? expr(a).lit.each_value { settle(_1) } : real(expr(a)) }
         call_block(blk_of(n.block), [])
         return NIL
       end

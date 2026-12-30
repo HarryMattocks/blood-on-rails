@@ -111,8 +111,31 @@ class ReportsController < ApplicationController
     found = Comment.order(:id).group_by(&:article_id).tap { |h| h.default = [] }
     @lines << found[1].size.to_s << found[987].size.to_s << found[987].map(&:author).inspect
     @lines << [ "short", "long", params[:to].to_s ].map { |to| place(to) }.inspect << place(params[:to].to_s, q: "1 2") << place("long", **extra(params[:to].to_s))
+    told = Comment.joins(:article).order(:id).select("comments.*, articles.title AS article_title, articles.status AS article_status")
+    @lines.concat(told.first(3).map { |c| "#{c.author} on #{c.article_title} #{c[:article_status].inspect}" })
+    @lines << Digest(3, by: ", ", to: params[:to].to_s) << params.values_at(:to, :what).map { |x| x.to_s.presence }.inspect << (Article::KEPT * 2).to_i.to_s
+    @lines << Article.order(:id).ids.first(4).sort_by.with_index { |id, i| [ id.odd? ? 0 : 1, -i ] }.inspect << %w[Article Comment].map(&:constantize).map(&:name).inspect
+    first = Article.find_by(id: 1)
+    @lines << first.model_name.element << send("#{first.model_name.singular}_path", first)
+    @lines << Article.statuses[:published].to_s << Article.statuses["draft"].to_s << Article.where("status = ?", Article.statuses[:archived]).count.to_s
+    paints = { "a" => 1, "b" => 2, "c" => 3 }.merge(params[:to].to_s => 4)
+    @kept_paints = params[:to].present? ? paints.reject { |_, n| n == 2 } : {}
+    @lines << paints.slice(*%w[c a zz].reject { |x| x == params[:to] }).map { |k, v| "#{k}#{v}" }.join << @kept_paints.stringify_keys.size.to_s
+    loud = Article.joins(:comments).group("articles.id").order(Arel.sql("talk DESC, articles.id")).select("articles.*, COUNT(*) * 2 AS talk").where.not(status: :archived).having("COUNT(*) * 2 >= ?", 2).limit(4).to_a
+    @lines << loud.map { |a| "#{a.id}#{a.status}" }.join(" ") << titled(loud.first) << titled("plain") << titled(nil).inspect
+    row = [ 1, "two", nil ]
+    @lines << [ row ].map { |*most, last| most << last.nil? }.inspect << [ 5, 9, 7, 1 ].max_by(2) { |x| x }.inspect << "a  bb   c".then { |x| x + params[:to].to_s }.squeeze(" ")
+    @lines << (loud.any? && loud.first.comments.size.nonzero? && "talk").to_s << { "a" => 1, b: nil }.merge(params[:to].to_s => 2.5).size.to_s << { 1 => "x", 2 => nil }.merge(params[:to].to_s.size => "y").inspect
+    many = params[:to].present? ? [ "x", nil ] : nil
+    @lines << listed(*many, "end").inspect << listed("one", *Article.order(:id).ids.first(2)).inspect
+    @lines << (Rails.application.message_verifier(:reports).verified(params[:to].to_s, purpose: :note) || "nobody signed this").to_s
+    layout = Board.order(:id).first.layout.to_h
+    @lines << layout.fetch("none", {}).to_h.transform_keys(&:to_sym).slice(:a, :b).size.to_s << layout.slice("size", "shape").size.to_s << Rails.cache.fetch("odd one") { { [ "a", nil ] => layout["size"] } }.size.to_s
     @lines << [ 3, 4 ].dup.insert(1, nil).inspect << (Article.order(:id).ids.first(2) + [ nil ]).inspect
   end
+  def titled(thing) = thing.respond_to?(:title) ? thing.title : thing
+  def listed(*things) = things.compact
+  def Digest(...) = Shelf::Digest.call(...)
   def clocked(hours, minutes) = "#{hours}h#{minutes}"
   def place(to, **more) = public_send(:"#{PLACES.fetch(to, :articles)}_path", **more)
   def extra(to) = to.present? ? { to: to } : {}

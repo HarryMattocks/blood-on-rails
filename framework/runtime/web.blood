@@ -805,5 +805,15 @@ pub fn Rt.signed_word(mut r: Rt, word: S, key: S) -> S needs { crypt.Ssl } fails
     let sum = std.enc.hex_str(crypt.hmac_sha256(r.view(key).to_vec(), body))
     r.str("$body--$sum")
 }
+/// Whether ActiveSupport::MessageVerifier would take this message as its own: what stands before the last "--" was
+/// signed with `key`.
+pub fn Rt.signed_by(mut r: Rt, message: S, key: S, sha1: bool) -> bool needs { crypt.Ssl } {
+    let size: u64 = if sha1 { 40 } else { 64 }
+    if message.len() <= size + 2 { return false }
+    let end = message.len() - size - 2
+    if r.text.byte(message.from() + end) != '-' || r.text.byte(message.from() + end + 1) != '-' { return false }
+    let sum = r.hmac_hex(key, S.at(message.from(), end), sha1)
+    r.same(sum, S.at(message.from() + end + 2, size))
+}
 /// GlobalID#to_param
 pub fn Rt.gid_word(mut r: Rt, s: S) -> S { r.str(std.enc.base64_str(r.owned(s), .UrlNoPad)) }

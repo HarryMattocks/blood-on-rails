@@ -3,6 +3,8 @@ class Article < ApplicationRecord
   PER_PAGE = Integer(ENV.fetch("CLUB_PER_PAGE", "10"))
   TOPICS = ENV.fetch("CLUB_TOPICS", "news,notes").split(",")
 
+  KEPT = 3.minutes
+
   belongs_to :user
   has_many :comments, dependent: :destroy
 

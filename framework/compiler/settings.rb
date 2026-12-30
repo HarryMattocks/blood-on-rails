@@ -191,7 +191,7 @@ module Bor
         key, data = args[1..].map { |a| v = need(settle(expr(a)), :to_str); %i[str safe].include?(v.type) ? v : nope("HMAC of #{show(v.type)}", n) }
         return hold("cx.rt.hmac_hex(#{key.code}, #{data.code}, #{kind == "SHA1"})", :str)
       end
-      return from_ruby(k.public_send(n.name).to_h) if enum_map?(k, n, args)
+      return enum_words(from_ruby(k.public_send(n.name).to_h)) if enum_map?(k, n, args)
       return V.new("0", :rails_app) if k == Rails && n.name == :application && args.empty?
       return V.new("0", :rails_cache) if k == Rails && n.name == :cache && args.empty?
       setting(k, n, args) || (args.empty? && n.block.nil? && k.name && config_object(k, n)) || super
@@ -228,7 +228,7 @@ module Bor
     def rel_call(me, n, args, used)
       c = me.type[1]
       k = @app.model(c)
-      return from_ruby(k.public_send(n.name).to_h) if enum_map?(k, n, args)
+      return enum_words(from_ruby(k.public_send(n.name).to_h)) if enum_map?(k, n, args)
       if n.name == :in_order_of && args.size == 2
         col = expr(args[0]).lit
         vals = expr(args[1])
@@ -582,7 +582,7 @@ module Bor
           emit "}"
           next
         end
-        nope("a query of #{show(v.type)}") unless %i[int str sym nil bool].include?(bare(v.type))
+        nope("a query of #{show(v.type)}") unless %i[int str sym nil bool date].include?(bare(v.type))
         s = settle(typed_call(v, Prism.parse("x.to_s").value.statements.body[0], [], true))
         emit "#{slot(arrays(:str), list)}.push(#{settle(V.new(nil, :str, nil, [k, "=", hold("form_part(mut cx, #{s.code})", :str)])).code})"
       end
@@ -647,6 +647,7 @@ module Bor
       return settle(V.new(nil, :str, nil, v.parts[1].flat_map { [":", stream_word(_1, n)] }.drop(1))) if v.parts && v.parts[0] == :list && v.parts[1].any?
       v = v.type.is_a?(Array) && v.type[0] == :splat_of ? V.new(v.code, v.type[1]) : settle(v)
       v = need(v, :to_param) if opt?(v.type) && arr?(v.type[1])
+      return fan(v) { |x| x.type == :nil ? nope("a stream named by nil", n) : stream_word(x, n) } if any?(v.type)
       if v.type.is_a?(Array) && v.type[0] == :arr && v.type[1] != :nil
         words = new_list(:str)
         walk(v) { |x| w = stream_word(x, n); emit "#{slot(arrays(:str), words)}.push(#{w.code})" }

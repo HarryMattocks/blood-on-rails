@@ -124,7 +124,7 @@ module Bor
         end
         [m, code, r, name]
       end
-      raise Unsupported.new("nothing of what this value may be can be done here") if outs.all? { _3.type == :never && _2.size == 1 && _2[0].include?("a value of a kind this was not compiled for") }
+      raise Unsupported.new("nothing of what this value may be can be done here: #{outs[0][1][0][/compiled for: (.*?)"\)/, 1]}") if outs.all? { _3.type == :never && _2.size == 1 && _2[0].include?("a value of a kind this was not compiled for") }
       t = effect ? :nil : outs.map { _3.type }.reduce { |a, b| join(a, b) }
       r = nil
       unless t.nil? || %i[nil never].include?(t)
@@ -1465,7 +1465,7 @@ module Bor
         return hold("cx.rt.done(#{at_})", :str)
       when :join
         sep = args[0] ? arg.() : from_ruby("")
-        sep = sep.type == :nil ? from_ruby("") : sep
+        sep = sep.type == :nil ? from_ruby("") : opt?(sep.type) ? hold("(#{sep.code} ?? #{text("")})", :str) : sep
         at_ = tmp
         first = tmp
         emit "let #{at_} = cx.rt.begin()"
@@ -1689,7 +1689,7 @@ module Bor
           items(me) do |x|
             pair = blk ? call_block(blk, [x]) : x
             k, v = spread(pair, 2)
-            k, v = settle(k), real(v)
+            k, v = settle(k || NIL), real(v || NIL)
             rows << [k, v]
             emit "\u0007#{rows.size - 1}"
           end

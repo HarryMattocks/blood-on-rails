@@ -49,7 +49,9 @@ module Bor
         # One that is there and null is nil, which these two cannot tell apart: Rails can.
         there = "cx.rt.json_has(#{me.code}, #{k.code})?"
         emit "if #{v.code} is .None && #{there} { fail cx.rt.elsewhere(\"fetch of a JSON null\") }" if k.type != :int
-        other = args[1] ? settle(expr(args[1])) : nil
+        other = args[1] ? expr(args[1]) : nil
+        # What stands in for a missing part is a part itself when it is empty.
+        other = other.type == :options && other.lit == {} ? V.new(text("{}"), me.type) : other.type == [:arr, :nil] ? V.new(text("[]"), me.type) : settle(other) if other
         if other.nil? && n.block.nil?
           t = tmp
           emit "let .Some(#{t}) = #{v.code} else { fail cx.rt.elsewhere(\"a key a JSON value does not have\") }"
@@ -94,7 +96,11 @@ module Bor
       when :to_i then return hold("cx.rt.json_to_i(#{me.code})?", :int) if args.empty?
       when :to_f then return hold("cx.rt.json_to_f(#{me.code})?", :float) if args.empty?
       when :slice
-        nope("slice of a JSON value", n)
+        return typed_call(json_pairs(me), n, args, used)
+      when :except, :merge, :select, :filter, :reject, :transform_values, :any?, :each_pair, :sort_by, :sum, :map
+        # As a hash of the program, whose values are still JSON.
+        two = n.block.is_a?(Prism::BlockNode) && n.block.parameters.is_a?(Prism::BlockParametersNode) && n.block.parameters.parameters&.requireds.to_a.size == 2
+        return typed_call(json_pairs(me), n, args, used) if %i[except merge transform_values each_pair].include?(n.name) || (two && %i[select filter reject].include?(n.name))
       end
       # With two names for the block it is a hash that is gone through; else a list.
       if JSON_LIST.include?(n.name)

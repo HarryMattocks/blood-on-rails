@@ -80,6 +80,20 @@ module Bor
         # Nil inside a list is nothing between its strokes; alone it is no key.
         return hold("(#{v.code} ?? #{text("")})", :str) if inside && v.type == [:opt, :str]
         return hold("(match #{v.code} { .Some(x) => cx.rt.digits_str(x, 1), .None => #{text("")} })", :str) if inside && v.type == [:opt, :int]
+        # A moment as it is written, and a list within the list with the same strokes between.
+        return v.type == :time ? time_words(v) : settle(to_text(v)) if %i[time ztime date].include?(v.type)
+        return settle(V.new(nil, :str, nil, squeeze(spread(v, 0).flat_map.with_index { |x, i| [*("/" if i.positive?), cache_part(x, n, true)] }))) if inside && tup?(v.type)
+        return fan(v) { |x| z = cache_part(x, n, inside); z.is_a?(String) ? from_ruby(z) : settle(V.new(nil, :str, nil, [z])) } if any?(v.type)
+        if inside && opt?(v.type)
+          v = held(v)
+          r, x = hold(text(""), :str), tmp
+          code, y = lines { z = cache_part(V.new(x, v.type[1]), n, true); z.is_a?(String) ? from_ruby(z) : settle(V.new(nil, :str, nil, [z])) }
+          emit "if #{v.code} is .Some(#{x}) {"
+          @fn.lines.concat(code)
+          emit "#{r.code} = #{y.code}"
+          emit "}"
+          return r
+        end
         nope("#{show(v.type)} as a cache key", n)
       end
     end
@@ -317,7 +331,8 @@ module Bor
       @fn.depth -= 1
       return (@fn.lines.concat(made); v) if v.type == :never
       t = v.type
-      nope("#{show(t)} in the cache", n) unless cacheable?(t)
+      # What the cache's own format has no compiled form for is worked out each time: a cache may be empty at any time.
+      return (@fn.lines.concat(made); v) unless cacheable?(t)
       force = o[:force] ? truth(settle(o[:force])) : "false"
       skip = o[:skip_nil] ? truth(settle(o[:skip_nil])) : "false"
       race = o[:race_condition_ttl] ? "(#{cache_seconds(o[:race_condition_ttl], n)}).to_i64()" : "0"

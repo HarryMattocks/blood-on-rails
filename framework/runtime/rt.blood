@@ -1607,6 +1607,15 @@ pub fn Rt.rel_rule(mut r: Rt, of: u32, rule: u32) -> u32 fails { Raise } {
     let vs = r.values_of(rule)
     r.rel_where(of, q.cond, vs)
 }
+/// "a  b" as "a b": a run of the letter `c` is one of it.
+pub fn Rt.squeeze(mut r: Rt, s: S, c: u8) -> S {
+    let at = r.begin()
+    let before: u8 = 0
+    for i in 0..s.len() { let b = r.text.byte(s.from() + i)
+        if i == 0 || b != c || before != c { r.text.push_byte(b) }
+        before = b }
+    r.done(at)
+}
 /// A text in SQL: its quotes doubled.
 pub fn Rt.sql_quote(mut r: Rt, s: S) -> S {
     let at = r.begin()

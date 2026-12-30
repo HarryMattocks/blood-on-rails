@@ -38,11 +38,12 @@ module Bor
       end
       f
     end
+    def k_class(t) = t == :int ? Integer : String
     def write_blank(c, name)
       out = super
       return out if cols(c).none? { _1.type.is_a?(Array) }
       # A new record's empty lists.
-      sets = cols(c).select { _1.type.is_a?(Array) && _1.default == [] }.map { |k| "{ let l = #{arrays(k.type[1])}_new([])\n#{pool(c)}[me.to_u64()].c_#{k.name} = .Some(l) }" }
+      sets = cols(c).select { _1.type.is_a?(Array) && _1.default.is_a?(Array) && _1.default.all?(k_class(_1.type[1])) }.map { |k| "{ let l = #{arrays(k.type[1])}_new([#{k.default.map { |x| k.type[1] == :str ? text(x) : "#{x}i64" }.join(", ")}])\n#{pool(c)}[me.to_u64()].c_#{k.name} = .Some(l) }" }
       [*out[0..-3], "let me = (#{pool(c)}.len() - 1).to_u32()", *sets, "me", "}"]
     end
     def write_set(c, name, col)
@@ -759,6 +760,19 @@ module Bor
       else
         nope("`inspect` on #{show(v.type)}", n) unless v.type.is_a?(Array)
         case v.type[0]
+        when :any then settle(fan(v) { |x| settle(inspected(x, n)) })
+        when :hash
+          # As this app's own Ruby writes a hash: 3.4 and later put spaces around the arrow and symbols before a colon.
+          new = RUBY_VERSION >= "3.4"
+          nope("`inspect` on #{show(v.type)}", n) unless void?(v.type[1]) || %i[str int].include?(v.type[1]) || (v.type[1] == :sym && !new)
+          return from_ruby("{}") if void?(v.type[1])
+          pairs = new_list(:str)
+          walk(held(v)) do |k, x|
+            key = k.type == :sym ? V.new(nil, :str, nil, [":", V.new(k.code, :str)]) : inspected(k, n)
+            emit "#{slot(arrays(:str), pairs)}.push(#{settle(V.new(nil, :str, nil, [settle(key), new ? " => " : "=>", settle(inspected(x, n))])).code})"
+          end
+          join = Prism.parse("x.join(', ')").value.statements.body[0]
+          settle(V.new(nil, :str, nil, ["{", typed_call(pairs, join, join.arguments.arguments, true), "}"]))
         when :tup
           vs = spread(v, 0).map { |x| settle(inspected(x, n)) }
           settle(V.new(nil, :str, nil, ["[", *vs.flat_map { [", ", _1] }.drop(1), "]"]))
@@ -784,7 +798,7 @@ module Bor
       end
     end
     def typed_call(me, n, args, used)
-      return inspected(me, n) if n.name == :inspect && args.empty? && (%i[nil int float bool str safe].include?(me.type) || (me.type.is_a?(Array) && %i[opt arr enum tup].include?(me.type[0])))
+      return inspected(me, n) if n.name == :inspect && args.empty? && (%i[nil int float bool str safe].include?(me.type) || (me.type.is_a?(Array) && %i[opt arr enum tup any hash].include?(me.type[0])))
       super
     end
 

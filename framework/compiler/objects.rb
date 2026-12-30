@@ -50,7 +50,7 @@ module Bor
     end
     # Only while an object is being made (`init`) may a Data or a constant's object take a value.
     def set_field(me, name, v, node = nil, init: false)
-      v = settle(v)
+      v = real(v)
       c = me.type[1]
       learn([:ivar, c, name], bare(v.type)) unless v.type == :nil
       t = @types[[:ivar, c, name]] or return v

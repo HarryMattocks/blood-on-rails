@@ -127,7 +127,7 @@ module Bor
           raise
         end
         # A name first used inside the block is new each time the block runs.
-        fresh = (@fn.vars.keys - before).filter_map { |k| x = @fn.vars.delete(k); "#{x.code} = #{zero(x.type)}" if x.code.start_with?("v_") && opt?(x.type) }
+        fresh = (@fn.vars.keys - before).filter_map { |k| x = @fn.vars.delete(k); "#{x.code} = #{zero(x.type)}" if x.code&.start_with?("v_") && opt?(x.type) }
         @fn.nxt, @fn.brk = was
         land(to, fresh + code, v)
       end
@@ -486,7 +486,7 @@ module Bor
             emit "#{x.code} = #{coerce(v, x.type).code}"
             # A word or number the source spells out stays known in a method written out in place, as it is in one
             # compiled for that value (literals_for); not for a parameter the method gives another value.
-            if kind != :middleware && @fn.kind != :middleware && x.type == v.type && (v.lit.is_a?(Symbol) || v.lit.is_a?(Integer) || v.lit == true || v.lit == false) && !given_deep(d.node).include?(k)
+            if kind != :middleware && @fn.kind != :middleware && x.type == v.type && (v.lit.is_a?(Symbol) || v.lit.is_a?(Integer) || (v.lit.is_a?(String) && v.type == :str) || v.lit == true || v.lit == false) && !given_deep(d.node).include?(k)
               @fn.vars[k] = V.new(x.code, x.type, v.lit)
             end
           end

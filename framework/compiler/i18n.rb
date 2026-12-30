@@ -32,7 +32,7 @@ module Bor
 
     # t("status.#{status}"): the texts such a key can name are known, so the page picks among them.
     def choice(n, ps, opts, html_helper, fallback = nil)
-      ps = ps.map { |p| p.is_a?(String) ? p : settle(need(to_text(p), :to_s)) }
+      ps = ps.map { |p| p.is_a?(String) ? p : settle(to_text(need(p, :to_s))) }
       ps = ps.map { |p| p.is_a?(V) && p.type == :int ? hold("cx.rt.digits_str(#{p.code}, 1)", :str) : p }
       nope("a key with #{ps.grep(V).map { show(_1.type) }.join(", ")} in it", n) unless ps.grep(V).all? { %i[str sym].include?(_1.type) }
       re = /\A#{ps.map { _1.is_a?(String) ? Regexp.escape(_1) : "(.+)" }.join}\z/

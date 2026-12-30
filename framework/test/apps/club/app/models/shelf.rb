@@ -57,3 +57,15 @@ module Shelf
     ALL.each { |b| yield b if b.long? }
   end
 end
+
+# The first books by name, in one line.
+class Shelf::Digest
+  def self.call(...) = new(...).call
+
+  def initialize(count, by: "; ", to: "")
+    @count, @by, @to = count, by, to
+    @marks = { open: "[", close: "]" }.merge(to: to)
+  end
+
+  def call = @marks[:open] + Shelf.sorted("title").first(@count).map(&:slug).join(@by) + @marks[:close] + @marks[:to]
+end

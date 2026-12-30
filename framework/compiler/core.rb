@@ -631,10 +631,10 @@ module Bor
       where = @fn
       lits = literals_for(d, given)
       key = shared_key([:def, d.file, d.node.location.start_line, kind, kind == :view ? where.format : nil, types, lits], cls, where.raw_action)
-      nm = "m_#{File.basename(d.file, ".rb").gsub(/\W+/, "_")}_#{d.node.name.to_s.gsub("?", "_q").gsub("!", "_x").gsub("=", "_set")}_#{fn_id(key)}"
+      nm = "m_#{File.basename(d.file, ".rb").gsub(/\W+/, "_")}_#{d.node.name.to_s.gsub("?", "_q").gsub("!", "_x").gsub("=", "_set").gsub(/\W+/, "_at")}_#{fn_id(key)}"
       function(key, nm, args: types, file: d.file, cls:, mod:, kind:, action: where.raw_action, format: kind == :view || kind == :controller ? where.format : nil, me: me && V.new("me", me.type)) do
         lits.each { |k, l| @fn.vars[k] = V.new(@fn.vars[k].code, @fn.vars[k].type, l) }
-        (opt + keys.grep(Prism::OptionalKeywordParameterNode)).each { |o| next if types.key?(o.name); v = settle(expr(o.value)); x = var(o.name, v.type); emit "#{x.code} = #{coerce(v, x.type).code}"; (@fn.vars[o.name] = V.new(x.code, x.type, v.lit)) if x.type == v.type && [Symbol, Integer, TrueClass, FalseClass].any? { v.lit.is_a?(_1) } && !v.parts && !given_deep(d.node).include?(o.name) }
+        (opt + keys.grep(Prism::OptionalKeywordParameterNode)).each { |o| next if types.key?(o.name); v = expr(o.value); v = v.type == :options ? real(v) : settle(v); x = var(o.name, v.type); emit "#{x.code} = #{coerce(v, x.type).code}"; (@fn.vars[o.name] = V.new(x.code, x.type, v.lit)) if x.type == v.type && [Symbol, Integer, TrueClass, FalseClass].any? { v.lit.is_a?(_1) } && !v.parts && !given_deep(d.node).include?(o.name) }
         inner = d.node.body
         body(inner)
       end
