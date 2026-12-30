@@ -39,7 +39,9 @@ module Bor
       super.map { |l| l.include?("mask: u64 = 0, ") ? l.sub("mask: u64 = 0, ", "mask: u64 = 0, was: u32 = 0, prev: u32 = 0, smask: u64 = 0, jset: u64 = 0, born: bool = false, gone: bool = false, #{extra}") : raise(Unsupported.new("the record of #{c} is not laid out as writes.rb expects")) }
     end
     def row(me) = rec(me)
-    def bit(c, name) = 1 << (cols(c).index { _1.name == name.to_s } || nope("#{c} has no column #{name} the compiler holds"))
+    # Which columns changed is kept in 64 bits: a model with more of them is Rails' to write.
+    def wide!(c) = cols(c).size > 64 ? nope("#{c} has #{cols(c).size} columns, more than changes are kept for here") : nil
+    def bit(c, name) = wide!(c) || 1 << (cols(c).index { _1.name == name.to_s } || nope("#{c} has no column #{name} the compiler holds"))
     def model_file(c) = @app.rel(Object.const_source_location(c)[0])
     def me_of(c) = V.new("me", [:obj, c])
     def call_named(name, block = nil) = Relations::CallLike.new(Prism.parse("x.#{name}").value.statements.body[0], name.to_sym)
@@ -227,6 +229,7 @@ module Bor
     # The columns that are not what they were: a bit for each.
     def w_dirty(c)
       wfn(c, :dirty, {}, :mask) do |me|
+        wide!(c)
         a = row(me)
         emit "let m = #{a}.mask"
         emit "if m != 0 && #{a}.was != 0 {"

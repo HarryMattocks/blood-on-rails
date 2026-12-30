@@ -170,7 +170,82 @@ class PageShelf
     end
 end
 
+# The reading room is for the club's own reader app, which shows a key in a header or a cookie. The key is taken out
+# of the request, so no page sees it; with the right one the request is marked and its answer is kept out of shared
+# caches. Without it a page asked for is sent to the main house, and anything else is refused.
+module ReadingRoom
+  HEADER = "HTTP_X_CLUB_READER"
+  COOKIE = "club_reader"
+  OPEN = %r{\A/(up\z|assets/|library/colours(/|\z))}
+  SHARED = "x-shared-cache-control"
+  MARK = "club.reader_key"
+
+  def self.hosts(env = ENV) = [ env.fetch("CLUB_READING_HOST", "reading.club.test").strip.downcase ]
+
+  class Door
+    def initialize(app, key: ENV.fetch("CLUB_READER_KEYS", "quiet-please, shh").to_s, hosts: ReadingRoom.hosts, target: nil)
+      @app = app
+      @keys = key.split(",").map(&:strip).reject(&:empty?)
+      @hosts = hosts
+      @target = target
+    end
+
+    def call(env)
+      given = take_keys(env)
+      return @app.call(env) if @keys.empty? || !gated?(env) || open?(env)
+      if given.product(@keys).any? { ActiveSupport::SecurityUtils.secure_compare(*_1) }
+        env[MARK] = true
+        return unshared(*@app.call(env))
+      end
+      page?(env) ? redirect(env) : forbidden
+    end
+
+    private
+      def target = @target ||= MainHouse.url.to_s
+
+      # Removes the header and every reader cookie, and returns their values.
+      def take_keys(env)
+        given = [ env.delete(HEADER) ]
+        cookies = env["HTTP_COOKIE"].to_s.split(/;\s*/)
+        return given.compact if cookies.none? { _1.start_with?("#{COOKIE}=") }
+        mine, rest = cookies.partition { _1.start_with?("#{COOKIE}=") }
+        rest.empty? ? env.delete("HTTP_COOKIE") : env["HTTP_COOKIE"] = rest.join("; ")
+        given.compact + mine.map { _1.delete_prefix("#{COOKIE}=") }
+      end
+
+      def gated?(env)
+        [ env["HTTP_HOST"], *env["HTTP_X_FORWARDED_HOST"].to_s.split(",") ].any? do
+          @hosts.include?(_1.to_s.strip.downcase.sub(/:\d+\z/, ""))
+        end
+      end
+
+      def open?(env) = env["REQUEST_METHOD"] == "OPTIONS" || env["PATH_INFO"].to_s.match?(OPEN)
+
+      def page?(env)
+        env["REQUEST_METHOD"].in?(%w[GET HEAD]) && env["HTTP_ACCEPT"].to_s.include?("text/html") &&
+          target.present? && !@hosts.include?(URI(target).host)
+      end
+
+      def redirect(env)
+        query = env["QUERY_STRING"].to_s.empty? ? "" : "?#{env['QUERY_STRING']}"
+        [ 302, { "location" => target + env["PATH_INFO"].to_s + query, "cache-control" => "no-store", "content-type" => "text/html" }, [] ]
+      end
+
+      def forbidden = [ 403, { "content-type" => "text/plain", "cache-control" => "no-store" }, [ "Forbidden" ] ]
+
+      def unshared(status, headers, body)
+        headers.delete(SHARED)
+        control = headers["cache-control"].to_s
+        if control.match?(/\bpublic\b|s-maxage/)
+          headers["cache-control"] = control.split(/,\s*/).reject { _1.start_with?("s-maxage") }.map { _1 == "public" ? "private" : _1 }.join(", ")
+        end
+        [ status, headers, body ]
+      end
+  end
+end
+
 Rails.application.config.middleware.insert_before 0, EdgeLock
+Rails.application.config.middleware.insert_before ActionDispatch::Static, ReadingRoom::Door
 Rails.application.config.middleware.insert_before ActionDispatch::Cookies, PageShelf
 Rails.application.config.middleware.insert_before ActionDispatch::Static, SideHouse::Gate
 Rails.application.config.middleware.insert_before ActionDispatch::Static, ScreenHouse::Move

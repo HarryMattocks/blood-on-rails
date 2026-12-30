@@ -64,7 +64,7 @@ module Bor
       end
       nope("a key that fits #{keys.size} texts", n) if keys.size > 120
       emit "let #{out}: rt.S = #{zero(:str)}"
-      arms.each_with_index { |(k, (code, v)), i| emit "#{"} else " if i.positive?}if cx.rt.same(#{whole.code}, #{text(k)}) {"; @fn.lines.concat(code); emit "#{out} = #{v.code}" }
+      arms.each_with_index { |(k, (code, v)), i| emit "#{"} else " if i.positive?}if cx.rt.same(#{whole.code}, #{text(k)}) {"; @fn.lines.concat(code); emit(%i[str safe].include?(v.type) && !v.code.to_s.empty? ? "#{out} = #{v.code}" : v.type == :str && v.lit == "" ? "#{out} = #{zero(:str)}" : "fail cx.rt.elsewhere(\"a text that is no text\")") }
       emit "} else { fail cx.rt.elsewhere(\"a text that is missing\") }"
       V.new(out, html ? :safe : :str)
     end

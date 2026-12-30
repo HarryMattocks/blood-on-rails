@@ -21,6 +21,13 @@ module Bor
       if k.nil? && args[0] && (c = plain_const(args[0]))
         return env_call(me, n, [Prism.parse(c.dump).value.statements.body[0], *args[1..]], used)
       end
+      # What the page was read from before the middleware ran (the cookies, the host) cannot be changed under it:
+      # a request for which a middleware does that is handed to Rails at that point, whole.
+      if k.is_a?(String) && %i[[]= delete].include?(n.name) && (Around::FIXED.include?(k) || k.start_with?("rack.", "action_dispatch.", "action_controller.", "puma.")) && !(@now && @now.went)
+        args[1..].each { settle(expr(_1)) }
+        emit "if true { fail cx.rt.elsewhere(#{q("#{@now.entry.name} changes env[#{k.inspect}], which the page was read from before")}) }"
+        return V.new("0", :never)
+      end
       return super unless own_key?(k) && !n.block
       case n.name
       when :[] then args.size == 1 ? env_get(k, n) : super
@@ -58,27 +65,6 @@ module Bor
       return nil unless v.is_a?(String) && file && File.file?(file)
       written = File.readlines(file)[line - 1].to_s[/\A\s*#{Regexp.escape(short)}\s*=\s*(["'])([^"'#\\]*)\1(?:\.freeze)?\s*(?:#.*)?\z/, 2]
       written == v ? v : nil
-    end
-
-    # A branch of a middleware's method that cannot be compiled does not keep the whole app with Ruby: a request that
-    # comes to it is handed to Rails whole, as one that comes to such a branch of a page is. Nothing goes round the
-    # middleware that way: Rails runs it, and everything else, itself.
-    def or_rails(node)
-      return super unless @fn.kind == :middleware && node && @now
-      depth, vars, went = @fn.depth, @fn.vars.dup, @now.went
-      begin
-        yield
-      rescue Blocked, Refused
-        raise
-      rescue Unsupported => e
-        raise if e.is_a?(StaticReturn)
-        @fn.lines.clear
-        @fn.depth, @fn.vars, @now.went = depth, vars, went
-        why = "#{e.message.gsub(/\s+/, " ")[0, 120]} (#{e.at || @fn.file})"
-        (@left ||= {})[why] = true
-        emit "if true { fail cx.rt.elsewhere(#{q(why)}) }"
-        V.new("0", :never, Unsupported.new(why))
-      end
     end
 
     # `@target ||= Main.url`: nothing when the app starts, worked out by the first request that needs it and kept by
@@ -215,6 +201,17 @@ module Bor
     # sub and gsub in a middleware: what it reads of the request is bytes to Ruby and text here, which is the same
     # thing while every letter is ASCII. Any other text is Rails' to cut.
     def more_text(me, n, args, used)
+      # split by a pattern: the same way, as a page splits, once the text is known to be plain.
+      if @fn.kind == :middleware && n.name == :split && args.size == 1 && !n.block && expr(args[0]).type == :regex
+        me = held(settle(me))
+        emit "cx.rt.plain(#{me.code})?"
+        was, @fn.kind = @fn.kind, :module
+        begin
+          return super(me, n, args, used) || nope("split by this pattern, in a middleware", n)
+        ensure
+          @fn.kind = was
+        end
+      end
       return super unless @fn.kind == :middleware && %i[sub gsub].include?(n.name) && args.size == 2 && !n.block
       me = held(settle(me))
       emit "cx.rt.plain(#{me.code})?"
