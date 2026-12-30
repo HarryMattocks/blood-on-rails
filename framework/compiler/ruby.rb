@@ -30,6 +30,7 @@ module Bor
     QUIET_CALLBACKS = {
       "e89cfbf9e6b1ecc0dd55292a" => "anycable-rails-core 1.6: keeps the X-Socket-ID header for broadcasts made while the action runs; compiled code makes none",
       "da7d4f6e834fadc514b76a88" => "tells Rails.error who is signed in, for reports of errors; an error is Rails' to answer",
+      "ff07948f9dc59fe28229ba9f" => "sentry-rails 7.1 and 7.2: names the request for Sentry and notes the action on its span; what it reads it only reads, and nothing of it is sent unless Sentry follows requests, when the compiled routes are off",
     }
     def action(r)
       @acting = @app.const("#{r.controller.camelize}Controller")
