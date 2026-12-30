@@ -3,6 +3,10 @@ class LibraryController < ApplicationController
   allow_unauthenticated_access
   around_action :at_the_desk
   around_action :stamped, if: :stamp_asked?
+  # What the process keeps for itself: words shouted once, and how often each reader has knocked on the quiet door.
+  SHOUTED = Concurrent::Map.new
+  KNOCKS = ActiveSupport::Cache::MemoryStore.new(size: 1.megabyte)
+  rate_limit to: 3, within: 1.minute, by: -> { params[:who].presence || 7 }, store: KNOCKS, only: :quiet_door, with: -> { render plain: "Too many knocks", status: :too_many_requests }
   layout "library"
   # Counted in the cache, by the address the request came from; past the limit the answer is the controller's own.
   rate_limit to: 3, within: 1.minute, only: :knock, with: -> { render plain: "Too many knocks from #{request.remote_ip}", status: :too_many_requests }
@@ -125,6 +129,8 @@ class LibraryController < ApplicationController
     Recall.forget("articles") if params[:forget].present?
     render plain: "#{count} articles, the first #{first}; a store of nothing: #{Recall.store.is_a?(ActiveSupport::Cache::NullStore)} #{Rails.cache.is_a?(ActiveSupport::Cache::NullStore)}; warm: #{Recall.keep_warm}; latest #{latest.map(&:title).join(" + ")}, #{latest.first&.persisted?} #{latest.first&.changed?}; one #{one&.title}"
   end
+
+  def quiet_door = render(plain: "in, #{SHOUTED.compute_if_absent([ "shout", params[:who].to_s ]) { params[:who].to_s.upcase }} #{SHOUTED.key?("nobody")}")
 
   def ring = render(plain: "Ringing for #{LibraryController.network(request.remote_ip)} (#{IPAddr.new(request.remote_ip).mask(20)})")
 

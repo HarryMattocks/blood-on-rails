@@ -117,6 +117,7 @@ for ua in ["Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.h
     go("agent "+ua,get("/articles",User_Agent=ua))
 for p in ["ring?stamp=1","ring","colours?stamp=x","guide?stamp=2&page=3","marks?stamp=1&known=1","export?as=csv&stamp=1","nowhere?stamp=1"]: go("library stamped "+p,get("/library/"+p))
 for p in ["recalled","recalled?n=1","recalled?n=1","recalled?forget=1","recalled"]: go("library "+p,get("/library/"+p))
+for i,p in enumerate(["quiet_door?who=ann"]*5+["quiet_door"]*4+["quiet_door?who=bo"]): go(f"library {p} {i}",get("/library/"+p))
 # Houses with a name of their own: gates by host, a lock only the edge opens, a shelf that keeps nothing yet. Here are
 # the requests the gates let through; what a gate answers itself is Rails' to give (a move, a 403, a 404).
 H=lambda name,m,p,**h:go(name,lambda c:c.ask(m,p,{} if m=="POST" else None,h=h))

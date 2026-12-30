@@ -422,7 +422,13 @@ module Bor
         own.(by, "by")
         return Compiler::NIL
       end
-      nope("rate_limit with a store of its own") unless store.equal?(Rails.cache)
+      # A store in memory that a constant of the controller holds (stores.rb): the count is kept there.
+      at = nil
+      unless store.equal?(Rails.cache)
+        held = respond_to?(:mem_store, true) && store.instance_of?(ActiveSupport::Cache::MemoryStore) ? k.ancestors.lazy.select { _1.name }.flat_map { |m| m.constants(false).lazy.map { |c| [m, c] } }.find { |m, c| !m.autoload?(c) && m.const_get(c).equal?(store) } : nil
+        nope("rate_limit with a store of its own") unless held
+        at = mem_store(store, "constant #{held[0].name}::#{held[1]}").type[1]
+      end
       nope("rate_limit with to: #{to.class} and within: #{within.class}") unless to.is_a?(Integer) && (within.is_a?(Numeric) || within.is_a?(ActiveSupport::Duration))
       cache_kept?
       cache_ready
@@ -432,13 +438,15 @@ module Bor
       key = case who.type
             when :nil then from_ruby(parts)
             when :str, :sym, :int then settle(V.new(nil, :str, nil, ["#{parts}:", who]))
+            when ->(t) { any?(t) && (kinds_of(t) - %i[str sym int nil]).empty? }
+              fan(who) { |x| x.type == :nil ? from_ruby(parts) : settle(V.new(nil, :str, nil, ["#{parts}:", x])) }
             else
               nope("rate_limit by #{show(who.type)}") unless opt?(who.type) && %i[str sym int].include?(who.type[1])
               who = held(who)
               x = tmp
               hold("(match #{who.code} { .Some(#{x}) => #{V.new(nil, :str, nil, ["#{parts}:", V.new(x, who.type[1])]).then { |v| settled_inline(v) }}, .None => #{text(parts)} })", :str)
             end
-      count = hold("cx.rt.cache_add(cx.rt.cache_key(#{key.code})?, 1, #{within.to_f})?", [:opt, :int])
+      count = hold("cx.rt.cache_add(#{at ? "cx.rt.cache_named(#{at}, #{key.code})?" : "cx.rt.cache_key(#{key.code})?"}, 1, #{within.to_f})?", [:opt, :int])
       n = tmp
       code, = lines do
         @fn.depth += 1

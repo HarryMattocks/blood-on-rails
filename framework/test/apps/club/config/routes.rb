@@ -30,6 +30,7 @@ Rails.application.routes.draw do
   get "library/export" => "library#export"
   get "library/marks" => "library#marks"
   get "library/recalled" => "library#recalled"
+  get "library/quiet_door" => "library#quiet_door"
   post "library/streams" => "library#streams"
   get "library/streams" => "library#streams"
   get "library/stream" => "library#stream"

@@ -11,7 +11,15 @@ module Bor
     def show(t) = mem?(t) ? "a store in memory of the app's own" : super
     def static?(v) = mem?(v.type) || super
 
+    # A Concurrent::Map a constant or a module holds is the same thing to a page: what the process has worked out
+    # and keeps under a key. It lets nothing go by itself; a process that starts again has it empty, and so may this.
+    def held_map?(x) = defined?(Concurrent::Map) && x.instance_of?(Concurrent::Map)
     def mem_store(x, where, n = nil)
+      if held_map?(x)
+        id = (@mem_stores ||= {})[where] ||= @mem_stores.size + 1
+        facts.same(["held", where], "what #{where} holds")
+        return V.new("0", [:mem_store, id, :map])
+      end
       return nil unless x.instance_of?(ActiveSupport::Cache::MemoryStore)
       o = x.options.to_h
       odd = o.select { |k, v| !v.nil? && !%i[size compress compress_threshold cache_version].include?(k) && !(k == :coder && v.nil?) }
@@ -21,7 +29,7 @@ module Bor
       V.new("0", [:mem_store, id])
     end
     def constant(x, n)
-      return super unless x.instance_of?(ActiveSupport::Cache::MemoryStore)
+      return super unless x.instance_of?(ActiveSupport::Cache::MemoryStore) || held_map?(x)
       mem_store(x, "constant #{n.slice.delete_prefix("::")}", n) || super
     end
     # A reader made by mattr_accessor or cattr_accessor, asked of the module itself.
@@ -38,7 +46,7 @@ module Bor
       got = held_by(mod, name) or return nil
       x = got[0]
       where = "#{mod.name}.#{name}"
-      return mem_store(x, where, n) if x.instance_of?(ActiveSupport::Cache::MemoryStore)
+      return mem_store(x, where, n) if x.instance_of?(ActiveSupport::Cache::MemoryStore) || held_map?(x)
       return nil unless [TrueClass, FalseClass, NilClass, Integer, String, Symbol].any? { x.is_a?(_1) }
       facts.same(["held", where], "what #{where} holds")
       from_ruby(x)
@@ -79,7 +87,8 @@ module Bor
       mine = one && (one.is_a?(Prism::ItLocalVariableReadNode) ? name == :it : one.is_a?(Prism::LocalVariableReadNode) && one.name == name)
       nope("`#{n.name}` on the columns of #{me.type[1]} records", n) unless n.name == :map && args.empty? && mine
       k = expr(c.receiver)
-      nope("instantiate on #{show(k.type)} for the columns of #{me.type[1]}", n) unless k.type.is_a?(Array) && k.type[0] == :class && k.type[1].is_a?(Class) && k.type[1].name == me.type[1].to_s
+      named = k.type.is_a?(Array) ? (k.type[1].respond_to?(:name) ? k.type[1].name : k.type[1].to_s) : nil
+      nope("instantiate on #{show(k.type)} (#{k.type.inspect[0, 60]}) for the columns of #{me.type[1]}", n) unless named == me.type[1].to_s
       V.new(me.code, [:arr, [:obj, me.type[1]]])
     end
     def typed_call(me, n, args, used)
@@ -88,6 +97,13 @@ module Bor
         if n.name == :is_a? && args.size == 1
           k = expr(args[0])
           return V.new((k.type.is_a?(Array) && k.type[0] == :class && (ActiveSupport::Cache::MemoryStore <= k.type[1]) == true).to_s, :bool) if k.type.is_a?(Array) && k.type[0] == :class
+        end
+        if me.type[2] == :map
+          # compute_if_absent(key) { ... }, map[key], map[key] = value, key?, delete: as fetch, read, write, exist?, delete.
+          as = { compute_if_absent: :fetch, fetch_or_store: :fetch, :[] => :read, get: :read, :[]= => :write, put: :write, key?: :exist?, delete: :delete }[n.name]
+          as = nil if (as == :fetch && !(n.block && args.size == 1)) || (as == :read && args.size != 1) || (as == :write && args.size != 2) || (%i[exist? delete].include?(as) && args.size != 1)
+          nope("`#{n.name}` on a Concurrent::Map the process keeps", n) unless as
+          n = Hashes::Rewritten.new(n, args, n.block, as)
         end
         nope("`#{n.name}` on #{show(me.type)}", n) unless %i[read exist? write delete fetch increment decrement].include?(n.name)
         was, @cache_at = @cache_at, me.type[1]
@@ -156,6 +172,8 @@ module Bor
       def self.held(_app, where)
         x = if where.start_with?("constant ") then Object.const_get(where.delete_prefix("constant "))
             else m, _, name = where.rpartition("."); Object.const_get(m).class_variable_get(:"@@#{name}") end
+        next_is_map = defined?(Concurrent::Map) && x.instance_of?(Concurrent::Map)
+        return "Concurrent::Map" if next_is_map
         x.is_a?(ActiveSupport::Cache::Store) ? [x.class.name, x.options.to_h.transform_values { _1.is_a?(Numeric) || _1.is_a?(String) || _1 == true || _1 == false || _1.nil? ? _1 : _1.class.name }.sort_by { _1.to_s }.map { |k, v| [k.to_s, v] }] : x.inspect
       rescue NameError
         nil

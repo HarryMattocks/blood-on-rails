@@ -51,6 +51,11 @@ module Bor
       super
     end
     def typed_call(me, n, args, used)
+      # params.respond_to?(:to_unsafe_h): the parameters of a request do; a hash made of them does not.
+      if n.name == :respond_to? && args.size.between?(1, 2) && expr(args[0]).lit == :to_unsafe_h
+        return V.new("true", :bool, true) if %i[params query_params].include?(me.type)
+        return V.new("false", :bool, false) if hash?(real_type(me)) || me.type == :options
+      end
       return super unless me.type == :answer_text
       nope("`#{n.name}` on #{show(me.type)}", n) unless n.name == :include? && args.size == 1
       x = need(settle(expr(args[0])), :include?)
