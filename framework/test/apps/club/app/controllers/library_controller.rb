@@ -95,6 +95,18 @@ class LibraryController < ApplicationController
     render plain: "checked by #{house(params[:n].to_s)}: #{html.size} #{html}"
   end
 
+  # The shelf as a file to keep: by its kind, by its name, shown in the page or handed over.
+  def export
+    rows = Shelf::ALL.map { |b| "#{b.slug},#{b.pages}" }.join("\n")
+    case params[:as]
+    when "csv" then send_data rows, type: :csv, filename: "#{params[:name].presence || "shelf"}.csv"
+    when "cal" then send_data "BEGIN:VCALENDAR\r\n#{rows}\r\nEND:VCALENDAR", type: "text/calendar; charset=utf-8", disposition: "inline", filename: "shelf.ics"
+    when "json" then send_data({ books: Shelf::ALL.size }.to_json, type: :json, disposition: :attachment, status: 203)
+    when "xml" then send_data("<shelf/>", type: "application/xml", disposition: :inline)
+    else send_data rows
+    end
+  end
+
   def ring = render(plain: "Ringing for #{LibraryController.network(request.remote_ip)} (#{IPAddr.new(request.remote_ip).mask(20)})")
 
   private

@@ -1174,3 +1174,11 @@ pub fn Rt.built_iso(mut r: Rt, secs: i64) -> S {
         r.text.push_str("S") }
     r.done(at)
 }
+
+/// A file's name that is written the same in both ways a Content-Disposition names it: letters, digits, dots,
+/// - and _ only. Any other is escaped by rules of Rails' own, so Rails writes it.
+pub fn Rt.file_name(mut r: Rt, s: S) fails { Raise } {
+    let b = r.view(s)
+    for i in 0..b.len() { let c = b[i]
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_') { fail r.elsewhere("a file's name with letters that are escaped") } }
+}

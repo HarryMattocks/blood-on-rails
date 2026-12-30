@@ -99,6 +99,7 @@ for z in ZONES:
     for f,k in [("%-d %B %Y","long"),("%A %e %b, %l:%M %p","short"),("%Y-%j %^a","long"),("%a %-d %b %Y %H:%M:%S %Z %z %:z %s","short")]: go(f"zone {z} written {f}",get(f"/reports/zone?z={UP.quote(z)}&at=1774746000&f={UP.quote(f)}&k={k}"))
 for p in ["guide?note=note_emma","guide?note=note_dune&dir=library","guide?note=frame","guide?dir=nowhere"]: go("library "+p,get("/library/"+p))
 for p in ["checked","checked?n=a%3Cb","checked?strict=1","checked?strict=1&n=2"]: go("library post "+p,lambda c,p=p:c.ask("POST","/library/"+p,{}))
+for p in ["export","export?as=csv","export?as=csv&name=my-shelf_2","export?as=cal","export?as=json","export?as=xml"]: go("library "+p,get("/library/"+p))
 # Turbo's streams, and which format an Accept with several kinds asks for.
 for acc in ["text/vnd.turbo-stream.html, text/html, application/xhtml+xml","text/html","text/html, text/vnd.turbo-stream.html","text/vnd.turbo-stream.html","application/json, text/vnd.turbo-stream.html","text/csv, text/html","text/vnd.turbo-stream.html, */*","text/vnd.turbo-stream.html;q=0.5, text/html","text/vnd.turbo-stream.html , text/html","application/xhtml+xml,text/vnd.turbo-stream.html","application/json","text/csv","text/plain","application/xml","text/csv, application/json"]:
     for p in ["streams?n=3","streams?n=0&how=morph","streams","stream?n=a%26b","streamed?n=2","streamed?n=5","guide"]: go(f"streams {p} {acc}",get("/library/"+p,Accept=acc))

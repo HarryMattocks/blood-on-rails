@@ -41,6 +41,43 @@ module Bor
       @fn.kind, @fn.format = was if was
     end
 
+    # send_data(text, type: ..., disposition: ..., filename: ...): the text as a file, with the headers Rails gives one.
+    def do_send_data(n, args)
+      kw = args.last.is_a?(Prism::KeywordHashNode) ? args.last : nil
+      nope("this send_data", n) unless @fn.kind == :controller && args.size == (kw ? 2 : 1) && !args[0].is_a?(Prism::KeywordHashNode)
+      o = kw ? expr(kw).lit : {}
+      nope("send_data with options that are worked out", n) unless o
+      nope("send_data with #{(o.keys - %i[type disposition filename status]).join(", ")}", n) unless (o.keys - %i[type disposition filename status]).empty?
+      type = o.key?(:type) ? o[:type].lit : "application/octet-stream"
+      nope("send_data with a type that is worked out", n) unless type.is_a?(String) || (type.is_a?(Symbol) && Mime[type])
+      nope("send_data that learns its type from the file's name", n) if !o.key?(:type) && o[:filename]
+      # The type as Rails' own answer comes to write it: with no charset but one the type itself names.
+      r = ActionDispatch::Response.new
+      r.content_type = type
+      r.sending_file = true
+      r.content_type = type.is_a?(Symbol) ? Mime[type] : type
+      kind = r.get_header("Content-Type") or nope("send_data of a type Rails cannot write", n)
+      how = o.key?(:disposition) ? o[:disposition].lit : "attachment"
+      nope("send_data with a disposition that is worked out", n) unless o[:disposition].nil? || !o[:disposition].lit.nil? || o[:disposition].type == :nil
+      nope("send_data with the disposition #{how.inspect}", n) unless how.nil? || how == false || how.to_s.match?(/\A[a-z]+\z/)
+      data = settle(need(expr(args[0]), :to_s))
+      nope("send_data of #{show(data.type)}", n) unless %i[str safe].include?(data.type)
+      if how
+        if o[:filename] && o[:filename].type != :nil
+          name = held(need(settle(o[:filename]), :to_s))
+          nope("send_data named by #{show(name.type)}", n) unless %i[str safe].include?(name.type)
+          emit "cx.rt.file_name(#{name.code})?"
+          header_out("content-disposition", V.new(nil, :str, nil, ["#{how}; filename=\"", name, "\"; filename*=UTF-8''", name]), n)
+        else header_out("content-disposition", from_ruby(how.to_s), n) end
+      end
+      header_out("content-transfer-encoding", from_ruby("binary"), n)
+      emit "cx.rt.status = #{status_of(o[:status])}" if o[:status]
+      emit "cx.rt.ctype = #{q(kind)}"
+      emit "cx.rt.raw(#{data.code})"
+      emit "cx.rt.performed = true"
+      V.new("true", :bool)
+    end
+
     def write_tag_render(n, args, block)
       o = (args.last.is_a?(Prism::KeywordHashNode) && expr(args.last).lit) || {}
       # render template: "dir/name" inside a page: that template, written here without a layout.
