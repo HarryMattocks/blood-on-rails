@@ -421,6 +421,87 @@ pub fn w_json_merge(mut r: Rt, a: S, b: S) -> S fails { Raise } {
     r.text.push_byte('}')
     r.done(at)
 }
+/// A text as Ruby's JSON.generate writes it: only what JSON must escape is escaped.
+fn w_gen_text(mut r: Rt, t: S, mut o: std.bytes.Bytes) fails { Raise } {
+    if (try std.bytes.to_str(r.view(t))) is .Err(_) { fail r.elsewhere("JSON of a text that is no UTF-8") }
+    let hex: [u8] = "0123456789abcdef"
+    o.push_byte('"')
+    for c in r.view(t) {
+        if c == '"' { o.push_str("\\\"") } else if c == '\\' { o.push_str("\\\\") } else if c == 10 { o.push_str("\\n") } else if c == 13 { o.push_str("\\r") }
+        else if c == 9 { o.push_str("\\t") } else if c == 8 { o.push_str("\\b") } else if c == 12 { o.push_str("\\f") }
+        else if c < 0x20 { o.push_str("\\u00")
+            o.push_byte(hex[(c >> 4).to_u64()])
+            o.push_byte(hex[(c & 15).to_u64()]) }
+        else { o.push_byte(c) }
+    }
+    o.push_byte('"')
+}
+/// A number as Ruby writes it after reading it: a whole number as its digits; a number with a point as the same
+/// digits without zeros at its end, where that is what Ruby's shortest writing of it is (up to 15 digits that count,
+/// no exponent, neither tiny nor huge). Any other is Ruby's to write.
+fn w_gen_number(mut r: Rt, s: S, mut o: std.bytes.Bytes) fails { Raise } {
+    let odd = "a number in JSON that only Ruby writes its way"
+    let b = r.view(s)
+    let n = b.len()
+    let dot = n
+    for i in 0..n { if b[i] == 'e' || b[i] == 'E' { fail r.elsewhere(odd) }
+        if b[i] == '.' { dot = i } }
+    if dot == n {
+        if n == 2 && b[0] == '-' && b[1] == '0' { o.push_byte('0') } else { o.push_bytes(b) }
+        return
+    }
+    let from: u64 = if b[0] == '-' { 1 } else { 0 }
+    let end = n
+    while end > dot + 2 && b[end - 1] == '0' { end -= 1 }
+    // the digits that count: from the first that is not zero
+    let count: u64 = 0
+    let started = false
+    let zero = true
+    for i in from..end { if b[i] == '.' { continue }
+        if b[i] != '0' { started = true
+            zero = false }
+        if started { count += 1 } }
+    let whole = dot - from
+    // 0.0001 and above, below 10^16
+    let tiny = !zero && whole == 1 && b[from] == '0' && end > dot + 4 && b[dot + 1] == '0' && b[dot + 2] == '0' && b[dot + 3] == '0' && b[dot + 4] == '0'
+    if count > 15 || whole > 16 || tiny { fail r.elsewhere(odd) }
+    o.push_bytes(b[0..end])
+}
+fn w_gen(mut r: Rt, s: S, mut o: std.bytes.Bytes, depth: u64) fails { Raise } {
+    if depth > 100 || s.len() == 0 { fail r.elsewhere("JSON nested deeper than is written here") }
+    let c = r.text.byte(s.from())
+    if c == '{' {
+        let keys = r.json_keys(s)?
+        let vals = r.json_values(s)?
+        o.push_byte('{')
+        for i in 0..keys.len() {
+            for j in 0..i { if r.same(keys[j], keys[i]) { fail r.elsewhere("a JSON hash with a key written twice") } }
+            if i > 0 { o.push_byte(',') }
+            w_gen_text(mut r, keys[i], mut o)?
+            o.push_byte(':')
+            if vals[i] is .Some(v) { w_gen(mut r, v, mut o, depth + 1)? } else { o.push_str("null") }
+        }
+        o.push_byte('}')
+    } else if c == '[' {
+        let vals = r.json_values(s)?
+        o.push_byte('[')
+        for i in 0..vals.len() { if i > 0 { o.push_byte(',') }
+            if vals[i] is .Some(v) { w_gen(mut r, v, mut o, depth + 1)? } else { o.push_str("null") } }
+        o.push_byte(']')
+    } else if c == '"' { let t = r.json_str(s)?
+        w_gen_text(mut r, t, mut o)?
+    } else if c == 't' || c == 'f' || c == 'n' { o.push_bytes(r.view(s))
+    } else { w_gen_number(mut r, s, mut o)? }
+}
+/// JSON.generate of a value read from JSON: written anew, as Ruby writes what it read.
+pub fn w_json_generate(mut r: Rt, s: Option<S>) -> S fails { Raise } {
+    let .Some(j) = s else { return r.str("null") }
+    let o = std.bytes.Bytes.new()
+    w_gen(mut r, j, mut o, 0)?
+    let at = r.begin()
+    r.text.push_bytes(o.view_of())
+    r.done(at)
+}
 /// h[key] = value on a hash read from JSON: the hash with that key set, as a new text.
 pub fn w_json_put(mut r: Rt, a: S, key: S, val: Option<S>) -> S fails { Raise } {
     let name = r.owned(key)

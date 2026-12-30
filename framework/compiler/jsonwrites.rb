@@ -31,6 +31,14 @@ module Bor
       super
     end
     # nil has no merge: NoMethodError, as in Ruby.
+    # JSON.generate(value) of what was read from JSON.
+    def class_call(me, n, args, used)
+      return super unless me.type[1] == JSON && n.name == :generate && args.size == 1 && n.block.nil? && !args[0].is_a?(Prism::KeywordHashNode)
+      v = settle(expr(args[0]))
+      return hold("rt.w_json_generate(mut cx.rt, Option.Some(#{v.code}))?", :str) if v.type == :json
+      return hold("rt.w_json_generate(mut cx.rt, #{v.code})?", :str) if v.type == [:opt, :json]
+      super
+    end
     def typed_call(me, n, args, used)
       return super unless n.name == :merge && me.type == [:opt, :json] && args.size == 1 && n.block.nil?
       json_call(need(me, n.name), n, args, used)
@@ -65,6 +73,20 @@ module Bor
         emit "#{r} = #{inner}"
         emit "}"
         return r
+      end
+      # One of several kinds: each as JSON says it.
+      return fan(held(v)) { |x| V.new(json_piece(x, n), [:opt, :str]) }.code if any?(t)
+      # A hash with texts or symbols for keys: its pairs, in their order.
+      if hash?(t)
+        return "Option.Some(#{text("{}")})" if void?(t[1])
+        nope("a JSON value given #{show(t)}", n) unless %i[str sym].include?(t[1])
+        acc = tmp
+        emit "let #{acc}: rt.S = #{text("{}")}"
+        walk(held(v)) do |k, x|
+          piece = x.type == :nil || void?(t[2]) ? "Option<rt.S>.None" : json_piece(x, n)
+          emit "#{acc} = rt.w_json_put(mut cx.rt, #{acc}, #{k.code}, #{piece})?"
+        end
+        return "Option.Some(#{acc})"
       end
       case t
       when :json then "Option.Some(#{v.code})"

@@ -297,6 +297,7 @@ class LedgerController < ApplicationController
       when "message" then out = message_told
       when "owners" then out = owners_told
       when "put" then out = put_told
+      when "sifted" then out = sifted_told
       when "named" then out = named_told
       when "parsed"
         begin
@@ -446,4 +447,19 @@ class LedgerController < ApplicationController
       Rails.cache.fetch("kept-words-#{params[:id]}") { params[:kept].to_s.split }
     end
     def marks(**options) = { **options[:data].to_h, club: "1" }
+
+    # a hash out of JSON, sifted, and put back into what it came from
+    def sifted_told
+      out = []
+      whole = JSON.parse(params[:json].to_s)
+      parts = whole["parts"] || {}
+      kept = case params[:keep]
+      when "short" then parts.reject { |k, _| k.size > 2 }
+      when "none" then parts.reject { |_, _| true }
+      else parts
+      end
+      out << JSON.generate(whole.merge("parts" => kept)) << kept.size.to_s
+      out << JSON.generate(whole) << JSON.generate(whole["none"])
+      out
+    end
 end
