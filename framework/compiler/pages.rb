@@ -156,7 +156,37 @@ module Bor
       NIL
     end
 
+    # ---------- the routes of a mounted engine ----------
+
+    # `mount Engine => "/at", as: "name"`: `name.x_path` is the engine's own route x under /at.
+    def engines
+      @engines ||= Rails.application.routes.routes.filter_map { |r|
+        e = r.app.respond_to?(:app) ? r.app.app : nil
+        [r.name.to_s, [e, r.path.spec.to_s.delete_suffix("(.:format)")]] if r.name && e.is_a?(Class) && e < Rails::Engine
+      }.to_h
+    end
+    def engine_call(me, n, args, _used)
+      m = n.name.to_s.match(/\A(\w+)_(path|url)\z/) or return nil
+      engine, at = engines.fetch(me.type[1])
+      jr = engine.routes.routes.find { _1.name == m[1] } or nope("#{me.type[1]} has no route #{m[1]}", n)
+      @app.send(:route, jr)
+      r = @app.instance_variable_get(:@order).pop
+      vals, opts = arguments(args)
+      late = vals.pop if vals.any? && hash?(vals.last.type)
+      v = link_for(r, vals, late ? opts.merge("\0late": late) : opts.dup, full: m[2] == "url")
+      parts = v.parts.dup
+      at = at.chomp("/")
+      # The engine's own address for its root is "/": under a mount point that is the mount point itself.
+      parts.insert(m[2] == "url" ? 1 : 0, at) unless at.empty?
+      V.new(nil, :str, nil, squeeze(parts))
+    end
+    def main_app_call(_me, n, args, _used) = route_call(n.name.to_s, args)
+
     def free_call(n, args, used)
+      if n.receiver.nil? && args.empty? && !n.block && !@fn.vars.key?(n.name) && %i[controller view].include?(@fn.kind)
+        return V.new(nil, [:engine, n.name.to_s]) if engines.key?(n.name.to_s)
+        return V.new(nil, :main_app) if n.name == :main_app
+      end
       if n.receiver.nil? && view? && !(args.empty? && @fn.vars.key?(n.name))
         case n.name
         when :local_assigns then return V.new(nil, :options, (@fn.given || []).to_h { [_1, @fn.vars[_1] || NIL] }) if args.empty?
