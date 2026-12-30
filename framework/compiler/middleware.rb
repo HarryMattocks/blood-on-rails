@@ -77,6 +77,11 @@ module Bor
       facts.same(["guarded"], "what keeps an app with Ruby")
       facts.same(["stack"], "the app's middleware and their order")
       facts.same(["ssl"], "config.ssl_options")
+      # Rails' own middleware for these stand in every stack, with nothing to do until the app is given a policy or a list
+      # of hosts. An app that has none where it is built must have none where it is served.
+      facts.same(["csp", "shape"], "the shape of the content security policy")
+      facts.same(["permissions", "shape"], "the shape of the permissions policy")
+      facts.same(["hosts_set"], "whether there is a config.hosts")
       @env, @replaced, @blockers = {}, { true => [], false => [] }, []
       @chained = @app.own.any? || @app.config.hosts.any? || !!@app.config.content_security_policy || !!@app.config.permissions_policy
       return unless @chained
@@ -1051,6 +1056,7 @@ module Bor
 
     def hosts(app) = app.config.hosts.grep(String).map(&:downcase)
     def hosts_more(app) = app.config.hosts.any? { !_1.is_a?(String) }
+    def hosts_set(app) = app.config.hosts.any?
 
     def csp(app, what)
       c = app.config

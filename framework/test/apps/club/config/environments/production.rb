@@ -78,4 +78,6 @@ Rails.application.configure do
   # The names the club answers to. Each house adds its own (CLUB_HOSTS); the health check is open to all.
   config.hosts = [ "blog.test", ".club.test", "club.test:8443", *ENV.fetch("CLUB_HOSTS", "").split(",") ]
   config.host_authorization = { exclude: ->(request) { request.path == "/up" } }
+  # A house that answers to any name (CLUB_ANY_HOST=1) has no list at all.
+  config.hosts.clear if ENV["CLUB_ANY_HOST"] == "1"
 end
