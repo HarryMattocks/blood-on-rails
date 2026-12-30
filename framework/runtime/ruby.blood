@@ -613,7 +613,7 @@ pub fn Rt.current_page(mut r: Rt, address: S) -> bool {
     if r.method != "GET" { return false }
     let a = r.unescape_path(address)
     let asked = std.bytes.find_byte(r.view(a), 0, a.len(), '?') < a.len()
-    let mine = if asked { r.fullpath() } else { r.str(r.path) }
+    let mine = if asked { r.route_fullpath() } else { r.route_path() }
     let m = r.unescape_path(mine)
     // An address with its scheme and host is compared with the request's.
     let i: u64 = 0
@@ -782,6 +782,207 @@ pub fn Rt.normal(r: Rt, s: S, table: S) -> bool {
             i += 2 }
         else { return false }
         if in_ranges(t, u) { return false }
+    }
+    true
+}
+
+/// The path as a controller and its pages have it. Rails' router tidies the address before it looks for a route
+/// (Journey's normalize_path) and leaves it so: slashes that follow each other are one, the slash at the end is gone
+/// unless it is all there is, and the two digits after a % are capitals. Middleware before the router sees the path
+/// as it was sent, and so does `original_fullpath`.
+pub fn Rt.route_path(mut r: Rt) -> S {
+    let b = std.bytes.of_str(r.path)
+    let at = r.begin()
+    r.text.push_byte('/')
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == '/' { if r.text.byte(r.text.len() - 1) != '/' { r.text.push_byte('/') } }
+        else if c == '%' && i + 2 < b.len() && small_hex(b[i + 1]) && small_hex(b[i + 2]) {
+            // Only an escape written in small letters and digits is changed, as Rails' pattern has it.
+            r.text.push_byte('%')
+            r.text.push_byte(if b[i + 1] >= 'a' { b[i + 1] - 32 } else { b[i + 1] })
+            r.text.push_byte(if b[i + 2] >= 'a' { b[i + 2] - 32 } else { b[i + 2] })
+            i += 2
+        }
+        else { r.text.push_byte(c) }
+        i += 1
+    }
+    if r.text.len() - at > 1 && r.text.byte(r.text.len() - 1) == '/' { r.text.truncate(r.text.len() - 1) }
+    r.done(at)
+}
+fn small_hex(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') }
+/// request.fullpath and request.url in a controller: the tidied path, and the query as it was sent.
+pub fn Rt.route_fullpath(mut r: Rt) -> S {
+    let p = r.route_path()
+    if r.query.is_empty() { return p }
+    let at = r.begin()
+    r.add(p)
+    r.text.push_byte('?')
+    r.text.push_str(r.query)
+    r.done(at)
+}
+pub fn Rt.route_url(mut r: Rt) -> S {
+    let p = r.route_fullpath()
+    let at = r.begin()
+    r.text.push_str(r.base)
+    r.add(p)
+    r.done(at)
+}
+
+// ---------- allow_browser versions: :modern ----------
+//
+// Rails asks the useragent gem what browser a request comes from, and that gem reads a great many shapes of
+// User-Agent in ways of its own. So only the shapes that today's browsers send are judged here, each read exactly
+// as the gem reads it; every other is Rails' to judge. Chrome and what is built on it (Edge, Opera), Firefox,
+// Safari: `Mozilla/5.0 (system) ...` with single spaces, plain numbers for versions, and nothing in the comments
+// that makes the gem take another road (a bot, Internet Explorer, a PlayStation, Android's own browser).
+
+fn ua_has(b: [u8], word: str) -> bool {
+    // Without regard to case, as the gem's patterns for bots are.
+    let n = word.len()
+    if n == 0 || b.len() < n { return false }
+    for i in 0..b.len() - n + 1 {
+        let same = true
+        for k in 0..n { if rx_lower(b[i + k]) != rx_lower(word.byte(k)) { same = false } }
+        if same { return true }
+    }
+    false
+}
+/// A version of digits and dots at b[at..end]: its first number, and the second as `minor`; -1 when it is not one.
+fn ua_version(b: [u8], at: u64, end: u64, mut minor: i64) -> i64 {
+    minor = 0
+    let major: i64 = 0
+    let part: u64 = 0
+    let digits: u64 = 0
+    let n: i64 = 0
+    let i = at
+    while i <= end {
+        if i == end || b[i] == '.' {
+            if digits == 0 || digits > 12 || part > 5 { return 0 - 1 }
+            if part == 0 { major = n } else if part == 1 { minor = n }
+            part += 1
+            n = 0
+            digits = 0
+        } else if b[i] >= '0' && b[i] <= '9' { n = n * 10 + (b[i] - '0').to_i64()
+            digits += 1 }
+        else { return 0 - 1 }
+        i += 1
+    }
+    major
+}
+fn ua_is(b: [u8], names: [(u64, u64)], k: u64, word: str) -> bool { k < names.len() && std.bytes.eq(b[names[k].0..names[k].1], word) }
+/// 0: the browser may come in; 1: it is too old; 2: Rails says.
+pub fn Rt.browser_allowed(r: Rt) -> u8 {
+    let b = std.bytes.of_str(r.agent)
+    if b.len() == 0 { return 0 }
+    let head = "Mozilla/5.0 ("
+    if b.len() < head.len() + 2 { return 2 }
+    for i in 0..head.len() { if b[i] != head.byte(i) { return 2 } }
+    let close = std.bytes.find_byte(b, 0, b.len(), ')')
+    if close >= b.len() { return 2 }
+    // Bytes that are no ASCII may stand in the system's comment, where the gem only looks for the words below;
+    // anywhere else they would be names of their own.
+    for i in 0..b.len() { let c = b[i]
+        if c < 32 || c == 127 || c == 34 || c == 39 || (c > 127 && i > close) { return 2 } }
+    let comment = b[head.len()..close]
+    for c in comment { if c == '(' { return 2 } }
+    for word in ["bot", "MSIE", "Trident", "PlayStation", "AppleWebKit", "Android", "BB10", "BlackBerry", "Opera", "compatible"] { if ua_has(comment, word) { return 2 } }
+    // What follows: words with one space between, each a name, a stroke and a version; one comment, the engine's.
+    let names: Vec<(u64, u64)> = []
+    let versions: Vec<(u64, u64)> = []
+    let i = close + 1
+    while i < b.len() {
+        if b[i] != ' ' { return 2 }
+        i += 1
+        let from = i
+        while i < b.len() && ((b[i] >= 'a' && b[i] <= 'z') || (b[i] >= 'A' && b[i] <= 'Z')) { i += 1 }
+        if i == from { return 2 }
+        names.push((from, i))
+        if i < b.len() && b[i] == '/' {
+            i += 1
+            let v = i
+            while i < b.len() && b[i] != ' ' { i += 1 }
+            versions.push((v, i))
+        } else { versions.push((i, i)) }
+        // The engine says what it is like, and nothing else may stand in brackets.
+        let like = " (KHTML, like Gecko)"
+        if names.len() == 1 && i + like.len() <= b.len() && b[i] == ' ' && b[i + 1] == '(' {
+            for k in 0..like.len() { if b[i + k] != like.byte(k) { return 2 } }
+            i += like.len()
+        }
+    }
+    let n = names.len()
+    let minor: i64 = 0
+    // Firefox: Gecko/20100101 Firefox/121.0
+    if n == 2 && ua_is(b, names, 0, "Gecko") && ua_is(b, names, 1, "Firefox") {
+        if ua_version(b, versions[0].0, versions[0].1, mut minor) < 0 { return 2 }
+        let v = ua_version(b, versions[1].0, versions[1].1, mut minor)
+        if v < 0 { return 2 }
+        return if v < 121 { 1 } else { 0 }
+    }
+    if n < 3 || !ua_is(b, names, 0, "AppleWebKit") || ua_version(b, versions[0].0, versions[0].1, mut minor) < 0 { return 2 }
+    // Chrome: AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 [Mobile] Safari/537.36 [Edg/120.0.0.0 | OPR/106.0.0.0]
+    if ua_is(b, names, 1, "Chrome") {
+        let v = ua_version(b, versions[1].0, versions[1].1, mut minor)
+        if v < 0 { return 2 }
+        let k: u64 = 2
+        if ua_is(b, names, k, "Mobile") { if versions[k].0 != versions[k].1 { return 2 }
+            k += 1 }
+        if k >= n || !ua_is(b, names, k, "Safari") || ua_version(b, versions[k].0, versions[k].1, mut minor) < 0 { return 2 }
+        k += 1
+        if k == n { return if v < 120 { 1 } else { 0 } }
+        if k + 1 != n { return 2 }
+        let last = ua_version(b, versions[k].0, versions[k].1, mut minor)
+        if last < 0 { return 2 }
+        if ua_is(b, names, k, "Edg") { return if v < 120 { 1 } else { 0 } }
+        if ua_is(b, names, k, "OPR") { return if last < 106 { 1 } else { 0 } }
+        return 2
+    }
+    // Safari on a Mac, an iPhone or an iPad: AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 [Mobile/15E148] Safari/605.1.15
+    if ua_is(b, names, 1, "Version") {
+        let apple = ua_has(comment[0..(if comment.len() < 11 { comment.len() } else { 11 })], "Macintosh; ") || ua_has(comment[0..(if comment.len() < 8 { comment.len() } else { 8 })], "iPhone; ") || ua_has(comment[0..(if comment.len() < 6 { comment.len() } else { 6 })], "iPad; ")
+        if !apple { return 2 }
+        for c in comment { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == ';' || c == '_' || c == '.') { return 2 } }
+        let v = ua_version(b, versions[1].0, versions[1].1, mut minor)
+        if v < 0 { return 2 }
+        let small = minor
+        let k: u64 = 2
+        if ua_is(b, names, k, "Mobile") { let from = versions[k].0
+            let to = versions[k].1
+            if from == to { return 2 }
+            for x in from..to { if !((b[x] >= '0' && b[x] <= '9') || (b[x] >= 'A' && b[x] <= 'Z')) { return 2 } }
+            k += 1 }
+        if k + 1 != n || !ua_is(b, names, k, "Safari") || ua_version(b, versions[k].0, versions[k].1, mut minor) < 0 { return 2 }
+        return if v < 17 || (v == 17 && small < 2) { 1 } else { 0 }
+    }
+    2
+}
+
+/// A Content-Type Rails cannot read is an error to it before the action begins (Mime::Type::InvalidMimeType, which it
+/// answers with 406): what stands before the first comma or semicolon, without its spaces, must be */* or
+/// name/name or name/*, a name being a letter or digit and then up to 126 of letters, digits and !#$&-^_.+
+pub fn Rt.content_type_fits(mut r: Rt) fails { Raise } {
+    let given = r.header("content-type") ?? return
+    let b = r.view(given)
+    let end: u64 = 0
+    while end < b.len() && b[end] != ',' && b[end] != ';' { end += 1 }
+    let from: u64 = 0
+    while from < end && (b[from] == ' ' || (b[from] >= 9 && b[from] <= 13) || b[from] == 0) { from += 1 }
+    while end > from && (b[end - 1] == ' ' || (b[end - 1] >= 9 && b[end - 1] <= 13) || b[end - 1] == 0) { end -= 1 }
+    let ok = end - from == 3 && b[from] == '*' && b[from + 1] == '/' && b[from + 2] == '*'
+    if !ok {
+        let slash = std.bytes.find_byte(b, from, end, '/')
+        ok = slash < end && mime_name(b, from, slash) && ((end - slash == 2 && b[slash + 1] == '*') || mime_name(b, slash + 1, end))
+    }
+    if !ok { fail r.raise(.UnknownFormat, "a Content-Type that is no media type") }
+}
+fn mime_name(b: [u8], from: u64, to: u64) -> bool {
+    if to <= from || to - from > 127 { return false }
+    for i in from..to {
+        let c = b[i]
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if !plain && (i == from || !(c == '!' || c == '#' || c == '$' || c == '&' || c == '-' || c == '^' || c == '_' || c == '.' || c == '+')) { return false }
     }
     true
 }

@@ -326,6 +326,9 @@ module Bor
       name = "a_#{r.controller.gsub(/\W/, "_")}_#{r.action}"
       function(key, name, file: @app.rel(Object.const_source_location(cls)[0]), cls:, mod: k, kind: :controller, action: r.action) do
         emit "cx.rt.rescues = true" if @rescues
+        # A Content-Type that is no media type is an error to Rails before anything of the action runs.
+        (@headers ||= {})["content-type"] = true
+        emit "cx.rt.content_type_fits()?"
         d = @app.find_def(cls, r.action.to_sym)
         raise Unsupported.new("no such action", "#{cls}##{r.action}") if !d && @app.view_names("#{k.controller_path}/#{r.action}").empty?
         list = @app.callbacks(k, r.action).reject { |_, filter, _| beside_the_answer?(filter) }
@@ -366,7 +369,11 @@ module Bor
           when Proc
             file, line = filter.source_location
             if file.end_with?("metal/allow_browser.rb")
-              emit "if !cx.rt.modern() { return .Some(406) }"
+              # The shapes of User-Agent that browsers send are judged here as Rails judges them; any other is Rails'.
+              how = tmp
+              emit "let #{how} = cx.rt.browser_allowed()"
+              emit "if #{how} == 2 { fail cx.rt.elsewhere(\"a browser that Rails must judge\") }"
+              emit "if #{how} == 1 { return .Some(406) }"
               next chain.(i + 1)
             end
             next chain.(i + 1) if file.include?("/importmap-rails-") || file.end_with?("request_forgery_protection.rb")
@@ -441,9 +448,12 @@ module Bor
     def request_call(_me, n, args, _used)
       case n.name
       when :get? then V.new("(cx.rt.method == \"GET\" && !cx.rt.head_only)", :bool)
-      when :path then hold("cx.rt.str(cx.rt.path)", :str)
-      when :url, :original_url then hold("cx.rt.url()", :str)
-      when :fullpath, :original_fullpath then hold("cx.rt.fullpath()", :str)
+      # A controller and its pages have the path as the router tidied it; middleware before it, as it was sent.
+      when :path then hold(@fn.kind == :middleware ? "cx.rt.str(cx.rt.path)" : "cx.rt.route_path()", :str)
+      when :url then hold(@fn.kind == :middleware ? "cx.rt.url()" : "cx.rt.route_url()", :str)
+      when :fullpath then hold(@fn.kind == :middleware ? "cx.rt.fullpath()" : "cx.rt.route_fullpath()", :str)
+      when :original_url then hold("cx.rt.url()", :str)
+      when :original_fullpath then hold("cx.rt.fullpath()", :str)
       when :headers then V.new("0", :headers)
       when :path_parameters then V.new("0", :path_params)
       when :content_mime_type
