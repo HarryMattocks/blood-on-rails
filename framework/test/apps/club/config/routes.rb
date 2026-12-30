@@ -23,6 +23,7 @@ Rails.application.routes.draw do
   post "reports/:id" => "reports#touch"
   get "library/colours" => "library#colours"
   get "library/desk" => "library#desk"
+  get "library/knock" => "library#knock"
   get "library/guide" => "library#guide", as: :library_guide
   get "library/topics/:id" => "library#topic", as: :library_topic
   get "library/:what" => "library#show"

@@ -3,6 +3,8 @@ class LibraryController < ApplicationController
   allow_unauthenticated_access
   around_action :at_the_desk
   layout "library"
+  # Counted in the cache, by the address the request came from; past the limit the answer is the controller's own.
+  rate_limit to: 3, within: 1.minute, only: :knock, with: -> { render plain: "Too many knocks from #{request.remote_ip}", status: :too_many_requests }
 
   def show
     @lines = []
@@ -54,6 +56,8 @@ class LibraryController < ApplicationController
 
   def topic = render(:guide)
 
+  def knock = render(plain: "Come in, #{request.remote_ip}")
+
   private
     def at_the_desk
       @desk = "open"
@@ -94,6 +98,7 @@ class LibraryController < ApplicationController
                 when "pages" then Rails.cache.fetch([ "desk", :pages, key.size ]) { made = "made"; Shelf::ALL.map(&:pages) }.join("+")
                 when "titles" then Rails.cache.fetch([ "desk", "titles" ], race_condition_ttl: 5.seconds) { made = "made"; Shelf::ALL.map(&:title) }.join("/")
                 when "shelf" then Rails.cache.fetch("desk/shelf") { made = "made"; Shelf::ALL.to_h { |b| [ b.slug, b.pages ] } }.map { |slug, pages| "#{slug}=#{pages}" }.join(",")
+                when "brief" then Rails.cache.fetch("desk/brief/#{key}", expires_in: 2.seconds) { made = "made"; "#{key} for a moment" }
                 when "long" then Rails.cache.fetch("desk/long/#{key}") { made = "made"; "#{key} " * 400 }.size.to_s
                 when "flag" then Rails.cache.fetch("desk/flag/#{key}") { made = "made"; key.size.odd? }.to_s
                 when "none" then Rails.cache.fetch("desk/none/#{key}", skip_nil: key == "skip") { made = "made"; key.presence_in(%w[yes]) }.to_s
@@ -107,6 +112,13 @@ class LibraryController < ApplicationController
                 when "once" then Rails.cache.write("desk/once/#{key}", true, unless_exist: true, expires_in: 10.minutes).to_s
                 when "count" then Rails.cache.increment("desk/count/#{key}", params[:by].presence&.to_i || 1, expires_in: 1.minute).to_i.to_s
                 when "less" then Rails.cache.decrement("desk/count/#{key}", 2).to_i.to_s
+                when "slip"
+                  # Counted and written, and then something only Rails can do: Rails does all of it, once.
+                  Rails.cache.increment("desk/count/#{key}", 1, expires_in: 1.minute)
+                  Rails.cache.write("desk/once/#{key}", true, unless_exist: true, expires_in: 10.minutes)
+                  Rails.cache.write(key, "slipped", expires_in: 1.hour)
+                  ObjectSpace.garbage_collect
+                  "slipped"
                 when "both" then Rails.cache.read_multi(key, "desk/n/#{key}", "desk/nowhere").map { |k, v| "#{k}=#{v}" }.join(" ")
                 else "?"
                 end

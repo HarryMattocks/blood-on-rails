@@ -30,9 +30,10 @@ production:
   primary:
     <<: *default
     database: storage/production.sqlite3
+  # In the app's own database, unless CLUB_CACHE_DB names a file of its own for a test run.
   cache:
     <<: *default
-    database: storage/production.sqlite3
+    database: <%= ENV["CLUB_CACHE_DB"].presence || "storage/production.sqlite3" %>
     migrations_paths: db/cache_migrate
   queue:
     <<: *default
