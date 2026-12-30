@@ -84,8 +84,20 @@ module Bor
       when :GROUP
         names = s.left.to_enum(:each).select { _1.type == :SYMBOL || _1.type == :STAR }.map { |x| x.type == :STAR ? k.(x.left) : k.(x) }
         return [] if names.include?(:format) || !names.all? { opts.key?(_1) && opts[_1].type != :nil }
-        nope("an address with an optional part that may be nil") if names.any? { opt?(opts[_1].type) }
-        spec_parts(r, s.left, opts)
+        maybe_nil = names.select { opt?(opts[_1].type) }
+        return spec_parts(r, s.left, opts) if maybe_nil.empty?
+        # Written when all it names is there while the program runs.
+        there = maybe_nil.to_h { |n| [n, held(opts[n])] }
+        inner = opts.merge(there.transform_values { |v| V.new("#{v.code}_x", v.type[1]) })
+        out = tmp
+        code, v = lines { @fn.depth += 1; x = settle(V.new(nil, :str, nil, squeeze(spec_parts(r, s.left, inner) || nope("an address with this optional part")))); @fn.depth -= 1; x }
+        emit "let #{out}: rt.S = #{zero(:str)}"
+        there.each_value { |v| emit "if #{v.code} is .Some(#{v.code}_x) {" }
+        @fn.lines.concat(code)
+        emit "#{out} = #{v.code}"
+        there.each_value { emit "}" }
+        names.each { opts.delete(_1) }
+        [V.new(out, :str)]
       when :SYMBOL
         v = opts.delete(k.(s)) or return
         [param_of(v)]

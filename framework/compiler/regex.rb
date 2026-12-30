@@ -330,8 +330,7 @@ module Bor
         c = take or no("an unmatched [")
         break if c == "]" && !first
         first = false
-        no("a class inside a class") if c == "[" && peek != ":"
-        no("&& in a class") if c == "&" && peek == "&"
+        return whole_class(from) if (c == "[" && peek != ":") || (c == "&" && peek == "&")
         if c == "[" && peek == ":"
           m = @s[@i..].match(/\A:(\^?)(\w+):\]/) or no("this class")
           @i += m[0].size
@@ -366,6 +365,21 @@ module Bor
       no("a class with letters past ASCII") unless @groups
       far.each { no("#{_1}, which without regard to case is more than one letter") if @fold && _1.match?(SEVERAL) }
       [:table, Regexp.new(@s[from...@i], @fold ? Regexp::IGNORECASE : 0, timeout: 120)]
+    end
+    # A class made of classes, or what two of them share (`[\\p{P}&&[^(]]`): what it takes is asked of Ruby itself.
+    def whole_class(from)
+      no("a class made of classes") unless @groups
+      @i, open = from, 0
+      loop do
+        c = take or no("an unmatched [")
+        if c == "\\" then take
+        elsif c == "[" then open += 1
+        elsif c == "]" then break if (open -= 1).zero? end
+      end
+      @class_prop = false
+      [:table, Regexp.new(@s[from...@i], @fold ? Regexp::IGNORECASE : 0, timeout: 120)]
+    rescue RegexpError => e
+      no(e.message)
     end
     def class_escape
       c = take or no("a \\ at the end")

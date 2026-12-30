@@ -14,6 +14,7 @@ class DrawnController < ApplicationController
     when "text" then render "drawn/plain", formats: :text, layout: false
     when "words" then words
     when "walked" then walked
+    when "nothings" then nothings
     when "swapped" then render :swapped
     when "sometimes" then sometimes
     when "places" then render plain: [ params[:code], *Places.of(params[:code].to_s).map(&:inspect), Places.all(params[:more]) ].join(" ")
@@ -76,6 +77,21 @@ class DrawnController < ApplicationController
     lines << helpers.tag.div("t", **(extra ? { hidden: true, id: "i", data: { a: 1 } } : { id: "o" })) << helpers.tag.i(class: [ "a", ("b" if extra) ], **hash)
     render plain: lines.join("\n")
   end
+  LENGTHS = { "short" => [ "Short", 0...300 ], "long" => [ "Long", 300.. ] }.freeze
+  # What is asked only of things that are there.
+  def nothings
+    seen = Entry.limit(params[:n].to_i).pluck(:id, :title).to_h if params[:n]
+    none = Array(params[:of].presence&.split(",")).filter_map { LENGTHS[_1]&.last }
+    more = { "a" => 1, "b" => 2, "c" => 3 }.except(*params[:drop].to_s.split(","))
+    kind = case chip
+    when nil then "none"
+    when "event" then "the event"
+    when /\Aplayer-(\d+)\z/ then "player #{$1.to_i + 1}"
+    else "other" end
+    clean = params[:text].to_s.gsub(/\A[\s\p{P}&&[^(\[]]+|[\s\p{P}&&[^)\].]]+\z/, "")
+    render plain: [ seen.to_h.size, none.size, more.to_a.join("-"), kind, "<#{clean}>" ].join("|")
+  end
+  def chip = params[:chip].presence
   def sided(side)
     case side
     when "a" then [ "first", :plain, 1 ]

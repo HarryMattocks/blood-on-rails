@@ -571,6 +571,7 @@ module Bor
     # called as it stands; one of Rails' is asked as a page asks, with what it is given worked out here first.
     def helpers_call(me, n, args, used)
       me = V.new(me.code, [:helpers, @fn.raw_cls]) if me.type[1] == :self
+      nope("a page's helper outside a page", n) if me.type[1].nil?
       c = Object.const_get(me.type[1])
       bare = (@bare ||= {}.compare_by_identity)[n] ||= n.instance_of?(Hashes::Rewritten) ? Hashes::Rewritten.new(n.node.copy(receiver: nil, call_operator_loc: nil), n.args, n.block, n.as) : n.copy(receiver: nil, call_operator_loc: nil)
       return free_call(bare, args, used) if view?

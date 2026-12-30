@@ -50,6 +50,7 @@ require_relative "carried"
 require_relative "filled"
 require_relative "assets"
 require_relative "steady"
+require_relative "rich"
 
 module Bor
   # Writes the Blood package for an app.

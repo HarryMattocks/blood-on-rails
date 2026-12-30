@@ -1011,7 +1011,7 @@ module Bor
       if hash?(me.type)
         return @fn.depth -= 1 if void?(me.type[1])
         k, v = tmp, tmp
-        inner, = lines { yield V.new(k, me.type[1]), (void?(me.type[2]) ? NIL : V.new(v, me.type[2])), V.new("#{i}.to_i64() - 1", :int) }
+        inner, = lines { each_time { yield V.new(k, me.type[1]), (void?(me.type[2]) ? NIL : V.new(v, me.type[2])), V.new("#{i}.to_i64() - 1", :int) } }
         emit "let #{i}: u64 = 0"
         emit "while #{i} < #{hkeys(me)}.len() {"
         emit "let #{k} = #{hkeys(me)}[#{i}]"
@@ -1019,7 +1019,7 @@ module Bor
       else
         return @fn.depth -= 1 if me.type[1] == :nil
         x = tmp
-        inner, = lines { yield V.new(x, me.type[1]), V.new("(#{i}.to_i64() - 1)", :int) }
+        inner, = lines { each_time { yield V.new(x, me.type[1]), V.new("(#{i}.to_i64() - 1)", :int) } }
         emit "let #{i}: u64 = 0"
         emit "while #{i} < #{slot(arrays(me.type[1]), me)}.len() {"
         emit "let #{x} = #{slot(arrays(me.type[1]), me)}[#{i}]"
@@ -1028,6 +1028,12 @@ module Bor
       @fn.lines.concat(inner)
       emit "}"
       @fn.depth -= 1
+    end
+    # What is done with each thing of a list: a list with nothing in it asks for none of it, so what cannot be compiled
+    # is Rails' only when there is a first thing.
+    def each_time
+      return yield if @other_way # there is another way to be tried
+      or_rails(self) { yield; NIL }
     end
     # The same, with each element as the one argument a block is given: a pair for a hash.
     def items(me, unroll: false)
@@ -1103,19 +1109,34 @@ module Bor
         size, depth, vars = @fn.lines.size, @fn.depth, @fn.vars.dup
         begin
           @unrolled[me] = :tried
+          strict, @other_way = @other_way, true
           return list_call(me, n, args, used)
         rescue Blocked, Refused, StaticReturn
           raise
         rescue Unsupported
           raise if @fn.lines.size < size
+          @other_way = strict
           @fn.lines.slice!(size..)
           @fn.depth, @fn.vars = depth, vars
           @pending = nil
           one = V.new(nil, [:arr, :mixed], nil, [:list, vs])
           @unrolled[one] = :each
-          got = list_call(one, n, args, used)
+          got = begin
+            list_call(one, n, args, used)
+          rescue Blocked, Refused, StaticReturn
+            raise
+          rescue Unsupported
+            raise if @other_way || @fn.lines.size < size
+            # Neither way: then as a loop whose inside is Rails', which a list with nothing in it never enters.
+            @fn.lines.slice!(size..)
+            @fn.depth, @fn.vars = depth, vars
+            @pending = nil
+            @unrolled[me] = :tried
+            return list_call(me, n, args, used)
+          end
           return %i[each each_with_index].include?(name) ? me : got
         ensure
+          @other_way = strict
           @unrolled.delete(me)
         end
       end
