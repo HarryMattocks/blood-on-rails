@@ -325,16 +325,24 @@ module Bor
         return V.new(ok, :bool) if n.name == :unicode_normalized?
         emit "if !#{ok} { fail cx.rt.elsewhere(\"unicode_normalize of a text it changes\") }"
         return me
+      when :parameterize then return hold("cx.rt.parameterize(#{me.code})?", :str) if args.empty?
       when :split
-        nope("split with a limit", n) if args.size > 1
-        return nil unless args.size == 1
+        return nil unless args.size == 1 || args.size == 2
         by = expr(args[0])
+        lim = args[1] ? need(settle(expr(args[1])), :split) : from_ruby(0)
+        nope("split with a limit that is #{show(lim.type)}", n) unless lim.type == :int
+        if args.size == 2 && by.type != :regex
+          nope("split by this, with a limit", n) unless TEXT.include?(by.type) && by.lit != "" && by.lit != " "
+          me, by = held(settle(me)), settle(by)
+          arrays(:str)
+          return hold("Vec_new_rt_s(mut cx.a_rt_s, cx.rt.split_limit(#{me.code}, #{by.code}, #{lim.code})?)", [:arr, :str])
+        end
         if by.type == :regex
           prog, count, = rx(by, n)
           nope("split by a pattern with groups", n) unless count.zero?
           me = held(settle(me))
           arrays(:str)
-          return hold("Vec_new_rt_s(mut cx.a_rt_s, cx.rt.rx_split(#{text(prog)}, #{me.code}, [#{(by.parts || []).map(&:code).join(", ")}])?)", [:arr, :str])
+          return hold("Vec_new_rt_s(mut cx.a_rt_s, cx.rt.rx_split(#{text(prog)}, #{me.code}, [#{(by.parts || []).map(&:code).join(", ")}], #{lim.code})?)", [:arr, :str])
         end
         # By nothing, a text falls into its characters.
         return more_text(me, Hashes::Rewritten.new(n, [], nil, :chars), [], used) if by.lit == ""

@@ -134,4 +134,16 @@ module Lab
   def self.case_72 = (i = 0; begin; i += 1; end while i < 3; i)
   def self.case_73 = [1, 2, 3].each_cons(2).map { |a, b| b - a }.sum
   def self.case_74 = "a-b_c".tr("-_", "  ")
+  # Bits, places in a list, the last of a kind, words for an address, and what may be nil.
+  def self.bracket(n) = n.to_i.positive? ? 1 << (n - 1).bit_length : 0
+  def self.case_75 = [ 0, 1, 2, 3, 4, 5, 8, 9, 16, 17, 32, 33, 64, 100, 128 ].map { |n| bracket(n) }
+  def self.case_76 = [ 0, 1, 2, 255, 256, 1023, -1, -2, -256, -257, 4611686018427387903 ].map { |n| [ n.bit_length, n.abs >> 3, 5 << (n.abs % 7) ] }
+  def self.tally(points) = (games = [ 0, 0 ]; score = [ 0, 0 ]; points.each { |w| score[w - 1] += 1; if score[w - 1] == 3 then games[w - 1] += 1; score = [ 0, 0 ] end }; [ games, score ])
+  def self.case_77 = [ [ 1, 1, 2, 1, 2, 2, 2, 1 ], [], [ 2 ], [ 1, 1, 1, 1, 1, 1, 2 ] ].map { |p| tally(p) }
+  def self.case_78 = (l = %w[a b c]; l[1] = "B"; l[-1] = "z"; m = [ 1, 2, 3 ]; m[0] += 10; m[-2] *= 5; [ l, m ])
+  def self.case_79 = [ %w[the of a], %w[x the y], %w[the], [] ].map { |w| [ w.rindex { |x| x.size > 1 }, w.rindex("the"), w.index { |x| x.size == 1 } ] }
+  def self.case_80 = [ "Hello World", "  PSA -- Open  2024! ", "a_b-c", "x", "", "---", "Men's Final (Day 2)", "tab\there", "UPPER_lower-MiXed" ].map { |t| t.parameterize }
+  def self.part(text) = (m = text.match(/(\w+)@(\w+)/); m[1].upcase_first + " at " + m[2].upcase)
+  def self.case_81 = [ "ann@home", "bob@work x" ].map { |t| part(t) }
+  def self.case_82 = (h = { "a" => "one" }; [ h["a"].upcase, h["a"].length, h.fetch("a").capitalize ])
 end

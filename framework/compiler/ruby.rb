@@ -49,6 +49,15 @@ module Bor
     def int_call(me, n, args, used)
       blk = n.block ? blk_of(n.block) : nil
       case n.name
+      when :<<, :>>
+        # Bits moved: within what a number here can hold, or the page is Rails'.
+        return nil unless args.size == 1
+        by = settle(expr(args[0]))
+        return nil unless by.type == :int
+        a, by = held(me), held(by)
+        emit "if #{a.code} < 0 || #{by.code} < 0 || #{by.code} > 62#{" || #{a.code} > (4611686018427387903i64 >> #{by.code})" if n.name == :<<} { fail cx.rt.elsewhere(\"bits moved past what a number holds here\") }"
+        return V.new("(#{a.code} #{n.name} #{by.code})", :int)
+      when :bit_length then return hold("rt.bit_length(#{me.code})", :int) if args.empty?
       when :times, :upto, :downto
         me = held(me)
         to = n.name == :times ? nil : held(need(settle(expr(args[0])), n.name))
@@ -123,9 +132,9 @@ module Bor
     end
     # A moment and a whole number of seconds.
     def binary(a, op, b, n)
-      return super unless a.type == :time && %i[+ -].include?(op) && bare(b.type) == :int
+      return super unless %i[time moment].include?(a.type) && %i[+ -].include?(op) && bare(b.type) == :int
       b = need(settle(b), op)
-      V.new("(#{a.code} #{op} #{b.code} * 1_000_000)", :time)
+      V.new("(#{a.code} #{op} #{b.code} * 1_000_000)", a.type)
     end
     # A number of months in another measure: Rails counts its seconds first, 2,629,746 to the month.
     def mspan_call(me, n, args, used)
@@ -655,7 +664,7 @@ module Bor
         # Only compiled code can have raised it, and that went to Rails just above.
         if ks.empty?
           emit "if true { fail cx.rt.elsewhere(\"the class of an error that compiled code raised\") }"
-          return V.new("0", :never)
+          return V.new(nil, [:class, me.lit.first])
         end
         return V.new(nil, [:class, ks.keys[0]]) if ks.size == 1
         V.new("a#{me.code}", :caught_class, ks)

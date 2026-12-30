@@ -57,7 +57,12 @@ module Bor
       if n.name == :to_set && args.empty? && (arr?(real_type(me)) || tup?(real_type(me)))
         return unique(n.block ? list_call(me, Hashes::Rewritten.new(n, [], n.block, :map), [], true) : as_list(me), n)
       end
-      super
+      return super unless me.type.is_a?(Array) && me.type[0] == :opt && me.type[1] != :never && !nil.respond_to?(n.name) && @fn.kind != :middleware
+      # A method nil does not have, asked of what may be nil: as in Ruby, the thing itself answers, and nil is an
+      # error (need). What was written while trying it the other way is dropped.
+      code, r = lines { super }
+      return (splice(code); r) unless r.nil?
+      typed_call(need(me, n.name), n, args, used)
     end
     def binary(a, op, b, n)
       return super unless set?(a.type) && %i[== !=].include?(op)
