@@ -105,11 +105,13 @@ module Bor
       end
       # In a helper: what it works out once for a page, when that cannot differ from one request to the next, is
       # worked out by Ruby now and must be the same where the app is served.
-      if @fn.kind == :view && @fn.def_node.respond_to?(:name) && @fn.def_node.parameters.nil? && @fn.mod.is_a?(Module) && !unsteady(n.value, @fn.mod, [], true)
+      if @fn.kind == :view && @fn.def_node.respond_to?(:name) && @fn.def_node.parameters.nil? && @fn.mod.is_a?(Module) && !gathers?(n) && !unsteady(n.value, @fn.mod, [], true)
         v = helper_state(@fn.def_node.name, n.name) and return v
       end
       super
     end
+    # `@items ||= []`: something to be filled while the page is made, not something worked out once.
+    def gathers?(n) = (n.value.is_a?(Prism::ArrayNode) && n.value.elements.empty?) || (n.value.is_a?(Prism::HashNode) && n.value.elements.empty?) || (n.value.is_a?(Prism::CallNode) && n.value.name == :new)
     def helper_view = (@helper_view ||= {})[@fn.cls] ||= Object.const_get(@fn.cls).helpers
     def helper_state(meth, ivar)
       h = helper_view

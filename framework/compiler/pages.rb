@@ -10,7 +10,7 @@ module Bor
     def block_content(block, args = [])
       at = tmp
       emit "let #{at} = cx.rt.out.len()"
-      v = settle(call_block(blk_of(block), args))
+      v = settle(call_block(block.is_a?(Blk) ? block : blk_of(block), args))
       return if %i[nil never].include?(v.type) || !(kinds_of(v.type) & %i[str safe]).any?
       emit "if cx.rt.out.len() == #{at} {"
       any?(v.type) ? fan(v, effect: true) { |x| write(x) if %i[str safe].include?(x.type); NIL } : write(v)
@@ -119,7 +119,8 @@ module Bor
       shape = first.parts ? Regexp.new("\\A" + first.parts.map { _1.is_a?(String) ? Regexp.escape(_1) : "[^/]+" }.join + "\\z") : nope("render of a name that is wholly worked out", n)
       nope("render of a name with no fixed folder", n) unless first.parts[0].is_a?(String) && first.parts[0].include?("/")
       format = @fn.format || "html"
-      names = @app.views.keys.filter_map { |path, f| next unless f == format && File.basename(path).start_with?("_"); nm = "#{File.dirname(path)}/#{File.basename(path)[1..]}"; nm if nm.match?(shape) }.uniq.sort
+      # Not the same partial in another language (_terms.fr.html.erb): which of those is used is Rails' to say, by the page's language.
+      names = @app.views.keys.filter_map { |path, f| next unless f == format && File.basename(path).start_with?("_") && !File.basename(path).include?("."); nm = "#{File.dirname(path)}/#{File.basename(path)[1..]}"; nm if nm.match?(shape) }.uniq.sort
       nope("render of #{first.parts.map { _1.is_a?(String) ? _1 : "..." }.join}: no such partial", n) if names.empty?
       nope("render of one of #{names.size} partials", n) if names.size > 200
       s = held(settle(first))
@@ -172,6 +173,11 @@ module Bor
         when :mail_to then return mail_link(n, args)
         when :preload_link_tag then return preload_tag(n, args)
         when :binding then return V.new(nil, :binding) if args.empty?
+        when :capture
+          # capture { ... } and capture(&block): what the block writes or gives, as a value.
+          b = n.block.is_a?(Prism::BlockNode) ? blk_of(n.block) : n.block ? blk_of(n.block) : nil
+          vals = args.reject { _1.is_a?(Prism::BlockArgumentNode) }.map { expr(_1) }
+          return b ? capture { block_content(b, vals) } : NIL
         end
       end
       super

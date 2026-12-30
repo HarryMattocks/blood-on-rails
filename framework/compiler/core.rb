@@ -3,7 +3,8 @@ require_relative "app"
 module Bor
   # A compiled value. `code` is a Blood expression without effects, `type` what it holds, `lit` its value when the source
   # already says it (a symbol, a string, a hash of options), `parts` the pieces of a text that need not be joined yet.
-  V = Struct.new(:code, :type, :lit, :parts)
+  # `root` is where a hash that grows is kept, so that what is put into it is known there too.
+  V = Struct.new(:code, :type, :lit, :parts, :root)
 
   # Types: :int :float :bool :str :sym :time :nil, :safe (HTML that is escaped already), [:opt, T], [:arr, T], [:obj, "Post"],
   # [:rel, "Post"], and what Rails hands out (:params, [:attrs, names], [:errors, "Post"], :error, [:form, ...], :format, :json).
@@ -292,6 +293,8 @@ module Bor
       # A parameter is of the kind it came as, too.
       if (own = @fn.params&.[](name)) && @fn.vars[name]&.code == "v_#{full}" then learn(key, own) end
       learn(key, @fn.depth.positive? && !@fn.vars.key?(name) ? opt(type) : type)
+      # A name that stood for something only the compiler held is a variable of the program from here on.
+      @fn.vars.delete(name) if @fn.vars[name] && @fn.vars[name].code.nil?
       @fn.vars[name] ||= V.new("v_#{full}", nil)
       @fn.hoisted[full] = @types[key]
       @fn.vars[name].type = @types[key]
@@ -355,14 +358,41 @@ module Bor
       return body(no) if c == "false"
       @fn.depth += 1
       seen = @fn.vars.keys
-      a, x = lines { or_rails(yes) { v = body(yes); used ? settle(v) : v } }
-      b, y = lines { or_rails(no) { v = body(no); used ? settle(v) : v } }
+      pair = ->(v) { v.parts && v.parts[0] == :list && v.parts[1].size.between?(1, 6) }
+      a, x = lines { or_rails(yes) { v = body(yes); used && !pair.(v) ? settle(v) : v } }
+      b, y = lines { or_rails(no) { v = body(no); used && !pair.(v) ? settle(v) : v } }
       # What compiles on neither side does not compile.
       raise x.lit if x.lit.is_a?(StandardError) && y.lit.is_a?(StandardError)
       x, y = [x, y].map { |v| v.lit.is_a?(StandardError) ? V.new("0", :never) : v }
       @fn.depth -= 1
       # Two hashes the compiler holds become one whose values are chosen when the program runs (hashes.rb).
       return either_options(c, a, x, b, y) if used && x.type == :options && y.type == :options && x.lit && y.lit
+      # [idle, life] on each side, not all of one kind: each place in the list is chosen by itself.
+      lists = [x, y].map { |v| v.parts[1] if v.parts && v.parts[0] == :list }
+      if used && lists.all? && lists[0].size == lists[1].size && lists[0].any? && x.type != y.type
+        made = lists[0].zip(lists[1]).map do |p, q|
+          more, p = lines { settle(p) }
+          a.concat(more)
+          more, q = lines { settle(q) }
+          b.concat(more)
+          t = join(p.type, q.type)
+          next NIL if t == :nil
+          r = tmp
+          emit "let #{r}: #{blood(t)} = #{zero(t)}"
+          [[a, p], [b, q]].each { |side, v| more, v = lines { coerce(v, t) }; side.concat(more); side << "#{r} = #{v.code}" }
+          V.new(r, t)
+        end
+        emit "if #{c} {"
+        @fn.lines.concat(a)
+        emit "} else {"
+        @fn.lines.concat(b)
+        emit "}"
+        return list_of(made)
+      end
+      if used
+        if pair.(x) then more, x = lines { settle(x) }; a.concat(more) end
+        if pair.(y) then more, y = lines { settle(y) }; b.concat(more) end
+      end
       # One side is something only the compiler holds: it comes out as it is when the other side never ends, and
       # as a value of the program when the other side gives one.
       if used && [x, y].any? { |v| static?(v) && !(v.parts && v.parts[0] == :list) }

@@ -20,7 +20,7 @@ module Bor
 
     # ---------- one of several types ----------
 
-    UNITABLE = %i[int float bool str sym time date nil safe uri]
+    UNITABLE = %i[int float bool str sym time date nil safe uri span mspan ztime zone json jsonx]
     def unitable?(t) = UNITABLE.include?(t) || (t.is_a?(Array) && %i[arr inst obj hash tup enum].include?(t[0]))
     def kinds_of(t) = any?(t) ? t[1] : opt?(t) ? [*kinds_of(t[1]), :nil] : [t]
     def union(a, b)
@@ -547,6 +547,11 @@ module Bor
     # `a || b` and `a && b` where one side is something only the compiler holds: such a thing is always true, and
     # where it may be the outcome beside a value of the program it becomes one too.
     def both(n, stop_on_false)
+      # x && y where y is a name that holds nothing: nothing, once x has been worked out.
+      if stop_on_false && (n.right.is_a?(Prism::LocalVariableReadNode) || (n.right.is_a?(Prism::CallNode) && n.right.receiver.nil? && n.right.arguments.nil? && n.right.block.nil?)) && @fn.vars[n.right.name]&.type == :nil
+        settle(expr(n.left))
+        return NIL
+      end
       a = expr(n.left)
       return (stop_on_false ? expr(n.right) : a) if static?(a) && !(a.parts && a.parts[0] == :list)
       at = Struct.new(:location).new(n.location)
@@ -820,11 +825,24 @@ module Bor
       grow(n, [:hash, k, v]) or nope("a hash of #{show(h.type[1])} to #{show(h.type[2])} that is given #{show(kt)} and #{show(vt)}", n)
       false
     end
+    # The instance variable a method of this class or helper hands out and nothing else, or nil.
+    def accessor_of(name)
+      d = @fn.kind == :view ? (@app.find_def(Object.const_get(@fn.cls)._helpers, name) rescue nil) : @fn.kind == :object ? @app.find_def(klass(@fn.me.type), name) : @fn.kind == :controller ? @app.find_def(@fn.cls, name) : nil
+      b = d && d.node.parameters.nil? && d.node.body
+      b = b.body[0] if b.is_a?(Prism::StatementsNode) && b.body.size == 1
+      b = b.body.body[0] if b.is_a?(Prism::ParenthesesNode) && b.body&.body&.size == 1
+      b.is_a?(Prism::InstanceVariableOrWriteNode) || b.is_a?(Prism::InstanceVariableReadNode) ? b.name : nil
+    end
     # The name a list or hash is held by learns that it holds more kinds of thing than was thought.
     def grow(n, type)
       r = n.receiver
       # list << a << b: the list is what the first << was asked of.
       r = r.receiver while r.is_a?(Prism::CallNode) && %i[<< push append concat].include?(r.name) && r.receiver
+      # A list reached through a method that only hands out an instance variable (`def items = (@items ||= [])`).
+      if r.is_a?(Prism::CallNode) && r.receiver.nil? && r.arguments.nil? && (acc = accessor_of(r.name))
+        learn([:ivar, @fn.kind == :object ? @fn.me.type[1] : @fn.cls, acc], type)
+        return true
+      end
       key = case r
             when Prism::LocalVariableReadNode then [:var, @fn.key, @fn.vars[r.name].code.delete_prefix("v_").to_sym] if @fn.vars[r.name]&.code.to_s.start_with?("v_")
             when Prism::InstanceVariableReadNode then [:ivar, @fn.kind == :object ? @fn.me.type[1] : @fn.cls, r.name]
@@ -1295,7 +1313,7 @@ module Bor
         me = held(settle(me))
         vals = name == :concat ? [] : (name == :insert ? args[1..] : args).map { real(expr(_1)) }
         t = me.type[1]
-        vals += args.map { o = as_list(expr(_1)); o.type[1] == :nil ? nil : V.new("0", o.type[1]) }.compact if name == :concat
+        vals += args.map { o = as_list(expr(_1)); !o.type.is_a?(Array) || o.type[1] == :nil ? nil : V.new("0", o.type[1]) }.compact if name == :concat
         want = vals.map(&:type).reduce(t == :nil ? nil : t) { |a, b| a.nil? ? b : join(a, b) }
         vals = [] if name == :concat
         if want && want != t

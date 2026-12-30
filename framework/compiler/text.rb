@@ -293,10 +293,26 @@ module Bor
       when :scan
         re = expr(args[0])
         return scanned(me, re, n) if re.type == :regex && !n.block
+      when :rpartition, :partition
+        sep = text.()
+        me = held(settle(me))
+        sep = held(sep)
+        at = tmp
+        emit "let #{at} = cx.rt.#{name == :rpartition ? "rfind_at" : "find_at"}(#{me.code}, #{sep.code})"
+        a = hold("(if #{at} >= 0 { rt.S.at(#{me.code}.from(), #{at}.to_u64()) } else { #{name == :rpartition ? text("") : me.code} })", :str)
+        b = hold("(if #{at} >= 0 { #{sep.code} } else { #{text("")} })", :str)
+        c = hold("(if #{at} >= 0 { rt.S.at(#{me.code}.from() + #{at}.to_u64() + #{sep.code}.len(), #{me.code}.len() - #{at}.to_u64() - #{sep.code}.len()) } else { #{name == :rpartition ? me.code : text("")} })", :str)
+        return list_of([a, b, c])
       when :split
         return nil unless args.size == 1
         by = expr(args[0])
-        nope("split by a pattern", n) if by.type == :regex
+        if by.type == :regex
+          prog, count, = rx(by, n)
+          nope("split by a pattern with groups", n) unless count.zero?
+          me = held(settle(me))
+          arrays(:str)
+          return hold("Vec_new_rt_s(mut cx.a_rt_s, cx.rt.rx_split(#{text(prog)}, #{me.code}, [#{(by.parts || []).map(&:code).join(", ")}])?)", [:arr, :str])
+        end
         # By nothing, a text falls into its characters.
         return more_text(me, Hashes::Rewritten.new(n, [], nil, :chars), [], used) if by.lit == ""
         if by.lit.nil? && TEXT.include?(by.type)

@@ -398,3 +398,62 @@ pub fn Rt.uri_query(mut r: Rt, s: S) -> Option<S> {
     }
     .Some(S.at(out, r.text.len() - out))
 }
+/// Where `what` first or last stands in a text, in bytes from its start, or -1.
+pub fn Rt.find_at(r: Rt, s: S, what: S) -> i64 {
+    let k = r.find(s, what, s.from())
+    if what.len() > 0 && k >= s.from() + s.len() { 0 - 1 } else { (k - s.from()).to_i64() }
+}
+pub fn Rt.rfind_at(r: Rt, s: S, what: S) -> i64 {
+    if what.len() > s.len() { return 0 - 1 }
+    let i = s.len() - what.len()
+    let found: i64 = 0 - 1
+    let go = true
+    while go {
+        if r.same(S.at(s.from() + i, what.len()), what) || what.len() == 0 { found = i.to_i64()
+            go = false }
+        else if i == 0 { go = false }
+        else { i -= 1 }
+    }
+    found
+}
+/// A text split where a pattern is found, as Ruby's split does it: a pattern found with nothing in it splits
+/// between characters, and empty pieces at the end are dropped.
+pub fn Rt.rx_split(mut r: Rt, prog: S, s: S, slots: [S]) -> Vec<S> fails { Raise } {
+    let out: Vec<S> = []
+    let len = s.len()
+    let beg: u64 = 0
+    let start: u64 = 0
+    let last_null = false
+    let go = true
+    while go {
+        let c = r.rx_caps(prog, s, start, slots)?
+        if c.len() == 0 { go = false }
+        else {
+            let from = c[0].to_u64()
+            let to = c[1].to_u64()
+            if start == from && from == to {
+                if len == 0 { out.push(S { v: 0 })
+                    go = false }
+                else if last_null {
+                    let n = next_char(r.view(s), beg) - beg
+                    out.push(S.at(s.from() + beg, n))
+                    beg = start
+                    last_null = false
+                }
+                else {
+                    if start == len { start += 1 } else { start = next_char(r.view(s), start) }
+                    last_null = true
+                }
+            } else {
+                out.push(S.at(s.from() + beg, from - beg))
+                beg = to
+                start = to
+                last_null = false
+            }
+            if start > len { go = false }
+        }
+    }
+    if len > 0 && len > beg { out.push(S.at(s.from() + beg, len - beg)) }
+    while out.len() > 0 && out[out.len() - 1].len() == 0 { out.truncate(out.len() - 1) }
+    out
+}

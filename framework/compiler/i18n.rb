@@ -74,6 +74,8 @@ module Bor
       end
       html = html_helper && key.match?(/(\b|_|\.)html\z/)
       if v.is_a?(Hash) && opts.key?(:count) then return plural(n, v, key, opts, html) end
+      # A whole branch of the texts (a hash or a list of them), as I18n gives it: what the compiler holds like a constant.
+      if (v.is_a?(Hash) || v.is_a?(Array)) && opts.except(:default).empty? && (r = (from_ruby(v) rescue nil)) then return r end
       nope("the text #{key}, which is a #{v.class.name.downcase}", n) unless v.is_a?(String)
       filled_text(n, v, opts, html)
     end
