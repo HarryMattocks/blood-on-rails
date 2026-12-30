@@ -57,7 +57,33 @@ module Bor
       if n.receiver.nil? && args.empty? && !n.block && !@fn.vars.key?(n.name) && @fn.mod.is_a?(Module) && (v = held_value(@fn.mod, n.name, n)) then return v end
       super
     end
+    # records.map(&:attributes_before_type_cast), kept in such a store and made records again with
+    # Model.instantiate: what a store holds of a record is its columns as the database gave them. Here the records are
+    # read each time and stand for themselves: a store may be empty at any read, and a record made again from its own
+    # columns is the record.
+    def rows?(t) = t.is_a?(Array) && t[0] == :attr_rows
+    def blood(t) = rows?(t) ? blood([:arr, [:obj, t[1]]]) : super
+    def zero(t) = rows?(t) ? zero([:arr, [:obj, t[1]]]) : super
+    def as_rows(me, n, args)
+      t = real_type(me)
+      if arr?(t) && t[1].is_a?(Array) && t[1][0] == :obj && n.name == :map && args.empty? && n.block.is_a?(Prism::BlockArgumentNode) &&
+         n.block.expression.is_a?(Prism::SymbolNode) && n.block.expression.unescaped == "attributes_before_type_cast"
+        me = held(settle(real(me)))
+        return V.new(me.code, [:attr_rows, t[1][1]])
+      end
+      return nil unless rows?(me.type)
+      b = n.block
+      c = b.is_a?(Prism::BlockNode) && b.body.is_a?(Prism::StatementsNode) && b.body.body.size == 1 ? b.body.body[0] : nil
+      name = b.is_a?(Prism::BlockNode) ? (b.parameters.is_a?(Prism::NumberedParametersNode) ? :_1 : b.parameters.is_a?(Prism::ItParametersNode) ? :it : b.parameters&.parameters&.requireds&.first&.then { _1.respond_to?(:name) ? _1.name : nil }) : nil
+      one = c.is_a?(Prism::CallNode) && c.name == :instantiate && c.receiver && c.arguments&.arguments&.size == 1 ? c.arguments.arguments[0] : nil
+      mine = one && (one.is_a?(Prism::ItLocalVariableReadNode) ? name == :it : one.is_a?(Prism::LocalVariableReadNode) && one.name == name)
+      nope("`#{n.name}` on the columns of #{me.type[1]} records", n) unless n.name == :map && args.empty? && mine
+      k = expr(c.receiver)
+      nope("instantiate on #{show(k.type)} for the columns of #{me.type[1]}", n) unless k.type.is_a?(Array) && k.type[0] == :class && k.type[1].is_a?(Class) && k.type[1].name == me.type[1].to_s
+      V.new(me.code, [:arr, [:obj, me.type[1]]])
+    end
     def typed_call(me, n, args, used)
+      if (n.name == :map && (r = as_rows(me, n, args))) then return r end
       if mem?(me.type)
         if n.name == :is_a? && args.size == 1
           k = expr(args[0])
@@ -112,7 +138,9 @@ module Bor
     # it is known here by the start of the SHA-256 of its source, so another one, or this one changed, is not skipped.
     #   2eaddd633fa80bef  the club's Recall.remember (app/models/recall.rb): notes the block under its key in a
     #     Concurrent::Map and starts a Concurrent::TimerTask once; the map is read by that task only.
-    LATER = %w[2eaddd633fa80bef].freeze
+    #   2a00e1e89ded6bc6  an app's memo module, `remember`: the same two things (an entry in a Concurrent::Map that
+    #     only its refresher reads, and the refresher started once, not in tests).
+    LATER = %w[2eaddd633fa80bef 2a00e1e89ded6bc6].freeze
     def later?(d) = d && d != :none && d.respond_to?(:node) && d.node.is_a?(Prism::DefNode) && LATER.include?(Digest::SHA256.hexdigest(d.node.slice.gsub(/\s+/, " "))[0, 16])
     def call_def(d, me, args, node, **o)
       if later?(d)

@@ -112,15 +112,18 @@ class LibraryController < ApplicationController
   def marks
     request.env["club.known_reader"] = true if params[:known].present?
     response.headers["X-Shelf-Offer"] = "yes"
-    render plain: "from the edge: #{request.env["club.from_edge"] == true}, marked: #{request.env.key?("club.from_edge")}, visitor: #{request.env["club.visitor"]}, nobody's: #{request.env["club.nobody"].nil?}"
+    taken = request.env.delete("club.from_edge")
+    render plain: "from the edge: #{request.env["club.from_edge"] == true}, marked: #{request.env.key?("club.from_edge")}, visitor: #{request.env["club.visitor"]}, nobody's: #{request.env["club.nobody"].nil?}, taken: #{taken == true} #{request.env.key?("club.from_edge")}"
   end
 
   # What the process remembers between requests, in a store of its own beside Rails.cache.
   def recalled
     count = Recall.fetch("articles", warm: true) { Article.count }
     first = Recall.fetch([ "first", params[:n].to_s ], ttl: 1.minute) { Article.order(:id).first&.title.to_s }
+    latest = Recall.records("latest", Article) { Article.order(id: :desc).limit(2).to_a }
+    one = Recall.record("one", Article, warm: true) { Article.order(:id).first }
     Recall.forget("articles") if params[:forget].present?
-    render plain: "#{count} articles, the first #{first}; a store of nothing: #{Recall.store.is_a?(ActiveSupport::Cache::NullStore)} #{Rails.cache.is_a?(ActiveSupport::Cache::NullStore)}; warm: #{Recall.keep_warm}"
+    render plain: "#{count} articles, the first #{first}; a store of nothing: #{Recall.store.is_a?(ActiveSupport::Cache::NullStore)} #{Rails.cache.is_a?(ActiveSupport::Cache::NullStore)}; warm: #{Recall.keep_warm}; latest #{latest.map(&:title).join(" + ")}, #{latest.first&.persisted?} #{latest.first&.changed?}; one #{one&.title}"
   end
 
   def ring = render(plain: "Ringing for #{LibraryController.network(request.remote_ip)} (#{IPAddr.new(request.remote_ip).mask(20)})")
@@ -132,7 +135,7 @@ class LibraryController < ApplicationController
     def stamped
       response.headers["X-Stamp"] = "asked"
       yield
-      response.headers["X-Stamp-After"] = "#{response.status} #{params[:stamp]}"
+      response.headers["X-Stamp-After"] = "#{response.status} #{params[:stamp]} #{response.media_type} #{response.body.include?("Ringing")} #{response.body.include?(params[:stamp])} #{Time.now.to_f > 1.5}"
     end
 
     def house(of) = "#{super}'s library#{" (#{of})" if of.present?}"

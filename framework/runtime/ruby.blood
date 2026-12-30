@@ -1196,3 +1196,21 @@ pub fn Rt.file_name(mut r: Rt, s: S) fails { Raise } {
     for i in 0..b.len() { let c = b[i]
         if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_') { fail r.elsewhere("a file's name with letters that are escaped") } }
 }
+
+/// `response.media_type` in a page, after it is written: the kind the answer says it is, without its charset.
+pub fn Rt.own_kind(mut r: Rt) -> Option<S> fails { Raise } {
+    if r.ctype.is_empty() { return .None }
+    let c = r.ctype.clone()
+    let b: [u8] = c
+    let n = std.bytes.find_byte(b, 0, b.len(), ';')
+    if n < b.len() { let rest = std.text.trim_view(c[n + 1..b.len()].clone()).to_owned()
+        if !rest.starts_with("charset=") { fail r.elsewhere("an answer whose kind says more than its charset") } }
+    let kind = std.text.trim_view(c[0..n].clone()).to_owned()
+    if kind.is_empty() || kind.contains(" ") { fail r.elsewhere("an answer of an unusual kind") }
+    .Some(r.str(kind))
+}
+/// `response.body.include?(text)`: whether what the page wrote has the text in it.
+pub fn Rt.out_has(r: Rt, p: S) -> bool {
+    let o = r.out.view_of()
+    p.len() == 0 || std.bytes.find(o, 0, o.len(), r.view(p)) < o.len()
+}

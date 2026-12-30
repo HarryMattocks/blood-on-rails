@@ -19,6 +19,13 @@ module Recall
     store.fetch(key, expires_in: ttl, &block)
   end
 
+  # Records are kept as their columns, and made records again when they are read.
+  def record(key, model, ttl: TTL, warm: false, &block) = records(key, model, ttl:, warm:) { Array(block.call) }.first
+
+  def records(key, model, ttl: TTL, warm: false, &block)
+    fetch(key, ttl:, warm:) { block.call.map(&:attributes_before_type_cast) }.map { model.instantiate(_1) }
+  end
+
   def forget(*keys) = keys.each { store.delete(_1) }
 
   def refresh_warm(now = Process.clock_gettime(Process::CLOCK_MONOTONIC))

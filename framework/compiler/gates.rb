@@ -48,6 +48,19 @@ module Bor
       end
     end
 
+    # request.env.delete(key) in a page: what was there, and nothing after. A header of the request cannot be taken
+    # out from under the page that was read from it.
+    def req_env_call(me, n, args, used)
+      return super unless n.name == :delete && args.size == 1 && !n.block
+      k = mark_key(args[0], n)
+      nope("request.env.delete(#{k.inspect}): the page was read from it", n) unless own_key?(k)
+      was = env_get(k, n)
+      return was if was.type == :nil
+      was = held(hold(was.code, was.type))
+      emit "#{env_field(k)} = .None"
+      was
+    end
+
     def plain_const(node)
       return nil unless node.is_a?(Prism::ConstantReadNode) || node.is_a?(Prism::ConstantPathNode)
       path = node.slice.delete_prefix("::").split("::")

@@ -89,6 +89,8 @@ module Bor
         return V.new(me.code, :int) if %i[to_i in_seconds seconds].include?(n.name) && args.empty?
         nope("`#{n.name}` on #{show(me.type)}", n)
       end
+      # Time.now.to_f: the seconds, with what the clock has past them.
+      return hold("(#{me.code}.to_f64() / 1000000.0)", :float) if me.type == :time && n.name == :to_f && args.empty?
       if n.name == :strftime && args.size == 1 && %i[time ztime date].include?(me.type) && !n.is_a?(Hashes::Rewritten) && (f = expr(args[0])).lit.nil?
         me = held(me)
         return kinds(f) do |x|

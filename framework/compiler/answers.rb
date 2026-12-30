@@ -41,6 +41,23 @@ module Bor
       @fn.kind, @fn.format = was if was
     end
 
+    # What a controller asks of its own answer after the page is written (an after_action): the kind it is of, and
+    # whether its text has something in it.
+    def show(t) = t == :answer_text ? "the text of the answer" : super
+    def static?(v) = v.type == :answer_text || super
+    def response_out_call(me, n, args, used)
+      return hold("cx.rt.own_kind()?", [:opt, :str]) if n.name == :media_type && args.empty?
+      return V.new(nil, :answer_text) if n.name == :body && args.empty?
+      super
+    end
+    def typed_call(me, n, args, used)
+      return super unless me.type == :answer_text
+      nope("`#{n.name}` on #{show(me.type)}", n) unless n.name == :include? && args.size == 1
+      x = need(settle(expr(args[0])), :include?)
+      nope("include?(#{show(x.type)}) of #{show(me.type)}", n) unless %i[str safe].include?(x.type)
+      hold("cx.rt.out_has(#{x.code})", :bool)
+    end
+
     # send_data(text, type: ..., disposition: ..., filename: ...): the text as a file, with the headers Rails gives one.
     def do_send_data(n, args)
       kw = args.last.is_a?(Prism::KeywordHashNode) ? args.last : nil
