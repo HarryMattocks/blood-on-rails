@@ -7,6 +7,7 @@ module Bor
 
     def typed_call(me, n, args, used)
       return own_controller_call(me, n, args, used) if me.type == :own_controller
+      if me.type == [:opt, :rich_text] && args.empty? && !n.block && (r = rich_text_maybe(held(me), n)) then return r end
       # nil.to_h is {}, nil.to_a is [].
       if opt?(me.type) && args.empty? && !n.block && ((n.name == :to_h && hash?(me.type[1])) || (n.name == :to_a && arr?(me.type[1]) && me.type[1][1] != :nil))
         t = me.type[1]
@@ -67,12 +68,14 @@ module Bor
 
     # record.about: the text a record has beside its table. Compiled is that it has none, or an empty one; one with
     # something in it is written by Action Text.
-    def static?(v) = %i[rich_text own_controller].include?(v.type) || super
+    def static?(v) = v.type == :own_controller || super
+    # Kept as the row it stands in, or none: a record always has its rich text, be it an empty one.
+    def blood(t) = t == :rich_text ? "Option<u32>" : super
     def show(t) = { rich_text: "rich text", own_controller: "the controller" }[t] || super
     def obj_call(me, n, args, used)
       if args.empty? && !n.block && (r = rich_text_of(me.type[1], n.name)) && ((d = @app.find_def(me.type[1], n.name)).nil? || d.file.to_s.include?("action_text") || d.file.to_s.include?("actiontext"))
         row = association(held(me), r, n) || super(me, Hashes::Rewritten.new(n, [], nil, r.name), [], true) or nope("the rich text #{n.name}", n)
-        return V.new(held(row).code, :rich_text, r.klass.name)
+        return V.new(held(row).code, :rich_text)
       end
       super
     end
@@ -86,15 +89,18 @@ module Bor
       return nil unless args.empty? && n.block.nil?
       case n.name
       when :nil? then return from_ruby(false)
-      when :present?, :blank?
+      when :present?, :blank?, :presence
         x = tmp
-        emit "if #{me.code} is .Some(#{x}) { if #{pool(me.lit)}[#{x}.to_u64()].c_body is .Some(b#{x}) { if b#{x}.len() > 0 { fail cx.rt.elsewhere(\"a rich text with something in it\") } } }"
-        return from_ruby(n.name == :blank?)
-      when :presence
-        rich_text_call(me, Hashes::Rewritten.new(n, [], nil, :present?), [], true)
-        return NIL
+        emit "if #{held(me).code} is .Some(#{x}) { if #{pool("ActionText::RichText")}[#{x}.to_u64()].c_body is .Some(b#{x}) { if b#{x}.len() > 0 { fail cx.rt.elsewhere(\"a rich text with something in it\") } } }"
+        return n.name == :presence ? NIL : from_ruby(n.name == :blank?)
       end
       nil
+    end
+    # record&.about: nothing where there is no record.
+    def rich_text_maybe(me, n)
+      return V.new("!(#{me.code}.is_some())", :bool) if n.name == :nil?
+      return unless %i[present? blank? presence].include?(n.name)
+      rich_text_call(hold("(match #{me.code} { .Some(x) => x, .None => Option<u32>.None })", :rich_text), n, [], true)
     end
     def truth(v) = v.type == :rich_text ? "true" : super
   end

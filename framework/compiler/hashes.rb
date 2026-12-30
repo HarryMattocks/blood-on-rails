@@ -280,6 +280,7 @@ module Bor
             l, t = xs ? [b, xs] : [a, ys]
             emit "if #{slot(arrays(l.type[1]), l)}.len() != #{t.size} { return false }"
             t.each_with_index { |x, i| emit "if !(#{equal(hold("#{slot(arrays(l.type[1]), l)}[#{i}]", l.type[1]), x, false).code}) { return false }" }
+          elsif ta[1] == :nil && tb[1] == :nil then nil # nothing in either
           elsif ta[1] == :nil || tb[1] == :nil
             emit "if #{[a, b].map { |v| v.type[1] == :nil ? "0" : "#{slot(arrays(v.type[1]), v)}.len()" }.join(" != ")} { return false }"
           else
@@ -1005,6 +1006,7 @@ module Bor
         t = vs.map(&:type).reduce { |a, b| join(a, b) }
         me = hold("#{arrays(t)}_new([#{vs.map { coerce(_1, t).code }.join(", ")}])", [:arr, t])
       end
+      nope("#{show(me.type)}, gone through as a list") if any?(me.type)
       me = held(me)
       i = tmp
       @fn.depth += 1
@@ -1064,6 +1066,7 @@ module Bor
         t = vs.map(&:type).reduce { |a, b| join(a, b) }
         return hold("#{arrays(t)}_new([#{vs.map { coerce(_1, t).code }.join(", ")}])", [:arr, t])
       end
+      nope("#{show(me.type)}, where a list is wanted") if any?(me.type)
       return me unless hash?(me.type)
       list, code = gather { |add| items(me) { |x| add.(x) } }
       splice(code)
