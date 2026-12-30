@@ -215,6 +215,7 @@ module Bor
           next spread(x, 0).each { one.(_1) } if tup?(x.type)
           next if arr?(x.type)
           next fan(x, effect: true) { |y| one.(y); NIL } if any?(x.type) && kinds_of(x.type).any? { arr?(_1) || tup?(_1) }
+          next some(held(x)) { |y| one.(y) } if opt?(x.type) && (arr?(x.type[1]) || tup?(x.type[1]))
           if sep
             emit "if #{first} { #{first} = false } else {"
             write(sep)

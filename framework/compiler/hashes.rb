@@ -180,13 +180,19 @@ module Bor
         spread(v, 0).each_with_index { |x, i| page "," if i.positive?; json(x) }
         return page "]"
       end
-      nope("a hash with keys that are #{show(v.type[1])} as JSON") unless %i[str sym].include?(v.type[1])
+      # A hash with nothing in it has no kind of key yet.
+      return page("{}") if void?(v.type[1])
       v = held(v)
       i = tmp
       page "{"
       emit "for #{i} in 0..#{hkeys(v)}.len() {"
       emit "if #{i} > 0 { cx.rt.lit(\",\") }"
-      emit "cx.rt.json(#{hkeys(v)}[#{i}])"
+      # A key is written as its text: a number as its digits, nothing as "".
+      if %i[str sym].include?(v.type[1]) then emit "cx.rt.json(#{hkeys(v)}[#{i}])"
+      else
+        k = settle(V.new(nil, :str, nil, [hold("#{hkeys(v)}[#{i}]", v.type[1])]))
+        emit "cx.rt.json(#{k.code})"
+      end
       page ":"
       json(hold("#{hvals(v)}[#{i}]", v.type[2]))
       emit "}"
@@ -1322,7 +1328,7 @@ module Bor
         end
         return me if t == :nil
         case name
-        when :concat then args.each { |a| o = as_list(expr(a)); walk(o) { |y| emit "#{slot(arrays(t), me)}.push(#{coerce(y, t).code})" } }
+        when :concat then args.each { |a| o = as_list(expr(a)); next unless o.type.is_a?(Array); walk(o) { |y| emit "#{slot(arrays(t), me)}.push(#{coerce(y, t).code})" } }
         when :unshift, :prepend then vals.reverse_each { |v| emit "let _ = try #{slot(arrays(t), me)}.insert(0, #{coerce(v, t).code})" }
         when :insert
           at_i = held(int.())

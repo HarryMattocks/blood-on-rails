@@ -457,3 +457,13 @@ pub fn Rt.rx_split(mut r: Rt, prog: S, s: S, slots: [S]) -> Vec<S> fails { Raise
     while out.len() > 0 && out[out.len() - 1].len() == 0 { out.truncate(out.len() - 1) }
     out
 }
+/// A number with a fixed count of decimals, rounded as Ruby's format("%.2f") rounds.
+pub fn Rt.fixed(mut r: Rt, f: f64, decimals: i64) -> S needs { crypt.Ssl } fails { Raise } {
+    if f != f { return r.str("NaN") }
+    let buf = std.bytes.Bytes.zeroed(400).into_vec()
+    let n = crypt.Ssl.fixed(f, decimals.to_i32(), mut buf)
+    if n < 0 { if f > 0.0 { return r.str("Inf") }
+        if f < 0.0 && f * 0.5 == f { return r.str("-Inf") }
+        fail r.elsewhere("a number with more decimals than fit") }
+    r.str(buf[0..n.to_u64()])
+}

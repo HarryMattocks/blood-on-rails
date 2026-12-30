@@ -284,7 +284,7 @@ module Bor
               return need(r, :Integer)
             end
           end
-          return typed_call(v, Hashes::Rewritten.new(n, [], nil, :to_a), [], used) if n.name == :Array && v && arr?(v.type)
+          return array_of(v, n) if n.name == :Array && v
         when :respond_to?
           # Of the controller or module itself: Ruby knows, since the app has run.
           if @fn.me.nil? && args.size.between?(1, 2) && (s = expr(args[0]).lit).is_a?(Symbol) && !own_method?(:respond_to?)
@@ -409,7 +409,9 @@ module Bor
     def on_index_and_write_node(n) = index_write(n) { |now, set| or_and(n, now, true) { |v| set.(v) } }
     def on_index_operator_write_node(n) = index_write(n) { |now, set| set.(binary(now, n.binary_operator, expr(n.value), n)) }
     def index_write(n)
-      me = held(real(expr(n.receiver)))
+      was = expr(n.receiver)
+      me = held(real(was))
+      me.root ||= was.root
       keys = (n.arguments&.arguments || []).map { |a| x = expr(a); given([String, Symbol, Integer].any? { x.lit.is_a?(_1) } && !x.parts ? x : held(real(x)), n) }
       now = typed_call(me, Hashes::Rewritten.new(n, keys, nil, :[]), keys, true) || nope("`[]` on #{show(me.type)}", n)
       yield settle(now), ->(v) { v = held(real(v)); as = [*keys, given(v, n)]; typed_call(me, Hashes::Rewritten.new(n, as, nil, :[]=), as, false) || nope("`[]=` on #{show(me.type)}", n); v }
@@ -447,9 +449,33 @@ module Bor
           cs = cs.reject { _1 == "false" }
           cs.empty? ? "false" : cs.map { "(#{_1})" }.join(" || ")
         end
-        branch(test, w.statements, Thunk.new(-> { chain.(i + 1) }, n.location), used)
+        only = subject && n.predicate.is_a?(Prism::LocalVariableReadNode) ? w.conditions.map { |c| x = (@app.const(c.slice.delete_prefix("::"), @fn.mod) if c.is_a?(Prism::ConstantReadNode) || c.is_a?(Prism::ConstantPathNode)); x if x.is_a?(Module) } : [nil]
+        yes = only.all? ? Thunk.new(-> { narrowed(n.predicate.name, only, n) { body(w.statements) } }, n.location) : w.statements
+        branch(test, yes, Thunk.new(-> { chain.(i + 1) }, n.location), used)
       end
       chain.(0)
+    end
+    # Where a variable is known to be of these classes, it is of a narrower kind.
+    def narrowed(name, classes, n)
+      v = @fn.vars[name]
+      ks = v && any?(v.type) ? kinds_of(v.type) : v && opt?(v.type) ? [v.type[1], :nil] : []
+      fit = ks.select { |t| classes.any? { |c| kind_test(V.new("x", t), c, n).lit == true } }
+      return yield if fit.empty? || fit.size == ks.size || fit == [:nil]
+      t = fit.size == 1 ? fit[0] : fit.reduce { |a, b| join(a, b) }
+      x = if opt?(v.type)
+            y = tmp
+            emit "let .Some(#{y}) = #{v.code} else { fail cx.rt.elsewhere(\"a value that is nil after all\") }"
+            V.new(y, t)
+          else hold(coerce(v, t, n).code, t) end
+      scope({ name => x }) { yield }
+    end
+    def on_if_node(n, used: true)
+      c = n.predicate
+      return super unless c.is_a?(Prism::CallNode) && %i[is_a? kind_of? instance_of?].include?(c.name) && c.receiver.is_a?(Prism::LocalVariableReadNode) && c.arguments&.arguments&.size == 1 && n.statements
+      k = @app.const(c.arguments.arguments[0].slice.delete_prefix("::"), @fn.mod)
+      return super unless k.is_a?(Module)
+      yes = Thunk.new(-> { narrowed(c.receiver.name, [k], n) { body(n.statements) } }, n.location)
+      branch(-> { truth(expr(c)) }, yes, n.subsequent.is_a?(Prism::ElseNode) ? n.subsequent.statements : n.subsequent, used)
     end
     # `pattern === subject`, as `when` asks.
     def case_test(c, subject, n)
@@ -466,10 +492,6 @@ module Bor
         return kind_test(subject, p.type[1], n) if p.type.is_a?(Array) && p.type[0] == :class
         equal(p, subject, false)
       end
-    end
-    def on_if_node(n, used: true)
-      # x ? a : b with a value of each kind is one value of both kinds: `branch` joins them.
-      super
     end
 
     # ---------- errors ----------
@@ -730,7 +752,7 @@ module Bor
         when "f"
           nope("%f of #{show(v.type)}", n) unless %i[float int].include?(v.type)
           nope("%#{flags}#{width}f", n) unless flags.to_s.empty? && width.nil?
-          parts << hold("cx.rt.fixed(#{coerce(v, :float).code}, #{(prec || 6).to_i})", :str)
+          parts << hold("cx.rt.fixed(#{coerce(v, :float).code}, #{(prec || 6).to_i})?", :str)
         else nope("%#{kind} in a format", n) end
       end
       V.new(nil, :str, nil, parts)

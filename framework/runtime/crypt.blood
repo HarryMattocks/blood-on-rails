@@ -9,6 +9,8 @@ pub shareable extern service Ssl {
     fn pbkdf2(pass: [u8], salt: [u8], rounds: i32, mut to: [u8]) -> i32 = "bor_c_pbkdf2";
     fn seal(key: [u8], iv: [u8], p: [u8], mut to: [u8]) -> i32 = "bor_c_seal";
     fn open(key: [u8], iv: [u8], p: [u8], mut to: [u8]) -> i32 = "bor_c_open";
+    // Not cryptography, but C's as well: a number with so many decimals, as printf rounds it.
+    fn fixed(f: f64, decimals: i32, mut to: [u8]) -> i32 = "bor_c_fixed";
 }
 
 fn room(n: u64) -> Vec<u8> { std.bytes.Bytes.zeroed(n).into_vec() }

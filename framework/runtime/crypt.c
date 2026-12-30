@@ -32,3 +32,11 @@ int32_t bor_c_open(const unsigned char *k, size_t kn, const unsigned char *iv, s
   if (!ok) OPENSSL_cleanse(to, room);
   EVP_CIPHER_CTX_free(c); return ok ? 0 : 1;
 }
+/* "%.*f" of C: the digits Ruby's format gives too. Returns the length, or -1 when it does not fit. */
+#include <stdio.h>
+#include <math.h>
+int32_t bor_c_fixed(double f, int32_t decimals, char *to, size_t room) {
+  if (!isfinite(f) || decimals < 0 || decimals > 100) return -1;
+  int n = snprintf(to, room, "%.*f", (int)decimals, f);
+  return n >= 0 && (size_t)n < room ? n : -1;
+}
