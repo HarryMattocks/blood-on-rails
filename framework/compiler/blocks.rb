@@ -190,12 +190,13 @@ module Bor
       if opt?(v.type) && v.type[1].is_a?(Array) && v.type[1][0] == :tup
         v = hold(v.code, v.type) unless v.code.match?(/\A[a-z_]\w*\z/)
         return v.type[1][1].each_with_index.map do |t, i|
+          next NIL if t == :nil
           at = "#{tuples(v.type[1][1])}[x.to_u64()].#{i}"
           hold("(match #{v.code} { .Some(x) => #{opt?(t) || any?(t) ? at : "Option.Some(#{at})"}, .None => #{nothing(t)} })", opt(t))
         end
       end
       if v.type.is_a?(Array) && v.type[0] == :tup
-        return v.type[1].each_with_index.map { |t, i| V.new("#{tuples(v.type[1])}[#{v.code}.to_u64()].#{i}", t) }
+        return v.type[1].each_with_index.map { |t, i| t == :nil ? NIL : V.new("#{tuples(v.type[1])}[#{v.code}.to_u64()].#{i}", t) }
       end
       return [v] unless v.type.is_a?(Array) && v.type[0] == :arr
       nope("a list of unknown length taken apart with a rest") if all

@@ -819,6 +819,11 @@ module Bor
     # 5.minutes * 2
     def binary(a, op, b, n)
       if %i[- & |].include?(op) && (arr?(real_type(a)) || tup?(real_type(a))) then return list_call(real(a), Hashes::Rewritten.new(n, [given(b, n)], nil, op), [given(b, n)], true) end
+      # Two numbers the source spells out: Blood would not know their kind, and the answer is known.
+      if %i[< > <= >=].include?(op) && a.type == :int && b.type == :int && [a, b].all? { _1.code.to_s.match?(/\A(?:\d+|\(0 - \d+\))\z/) }
+        x, y = [a, b].map { |v| v.code.start_with?("(") ? -v.code[/\d+/].to_i : v.code.to_i }
+        return from_ruby(x.public_send(op, y))
+      end
       # Ruby has no number and nil together: the error is Rails' to answer.
       if op == :+ && arr?(real_type(a)) && [b, V.new("0", bare(b.type))].any? { arr?(real_type(_1)) || tup?(real_type(_1)) } then return plus_lists(a, b, n) end
       if op == :+ && a.type == :safe && b.type == :str && @fn.kind != :middleware then return settle(V.new(nil, :safe, nil, [a, hold("cx.rt.escaped(#{settle(b).code})", :safe)])) end
