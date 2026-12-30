@@ -263,7 +263,7 @@ module Bor
       # Which columns are held may change from one pass to the next: the list is kept for as long as that one stands.
       (@w_cols ||= {}.compare_by_identity)[held] ||= @app.columns(c).any? { _1.type == :decimal } ? @app.columns(c).select { |k| held.include?(k) || (k.type == :decimal && decimal_scale(c, k.name)) } : held
     end
-    def zero(t) = t == :decimal ? "rt.S { v: 0 }" : t.is_a?(Array) && t[0] == :changes ? "(0, 0)" : super
+    def zero(t) = t == :decimal ? "rt.S { v: 0 }" : t == :mask ? "rt.Bits {}" : t.is_a?(Array) && t[0] == :changes ? "(rt.Bits {}, 0)" : super
     def show(t) = t == :decimal ? "BigDecimal" : super
     def to_text(v, *more) = v.type == :decimal ? V.new(v.code, :str) : super
     def same(a, b, t) = t == :decimal ? "cx.rt.same(#{a}, #{b})" : super
