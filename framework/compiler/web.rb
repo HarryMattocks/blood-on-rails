@@ -226,11 +226,12 @@ module Bor
       return V.new("cx.rt.flash_empty()", :bool) if %i[empty? none?].include?(n.name)
       return V.new("!cx.rt.flash_empty()", :bool) if %i[any? present?].include?(n.name)
       if n.name == :each
-        a, b = n.block.parameters.parameters.requireds.map(&:name)
         i = tmp
         emit "let n#{i} = cx.rt.flash_all()"
         emit "for #{i} in 0..n#{i} {"
-        scope({ a => V.new("cx.rt.slots[cx.rt.slots.len() - n#{i} + #{i}].0", :str), b => V.new("cx.rt.slots[cx.rt.slots.len() - n#{i} + #{i}].1", :str) }) { @fn.depth += 1; body(n.block.body); @fn.depth -= 1 }
+        @fn.depth += 1
+        call_block(blk_of(n.block), [hold("cx.rt.slots[cx.rt.slots.len() - n#{i} + #{i}].0", :str), hold("cx.rt.slots[cx.rt.slots.len() - n#{i} + #{i}].1", :str)])
+        @fn.depth -= 1
         emit "}"
         emit "cx.rt.slots.truncate(cx.rt.slots.len() - n#{i})"
         return NIL
@@ -546,7 +547,7 @@ module Bor
     def options_of(args) = args.last.is_a?(Prism::KeywordHashNode) ? expr(args.last).lit : {}
     def inner(node, block)
       return write_node(node) if node
-      body(block.body)
+      block_content(block)
     end
 
     def write_tag_yield(_n, args = nil, _b = nil)
@@ -558,7 +559,7 @@ module Bor
     def do_content_for(n, args)
       name = expr(args[0]).code
       return hold("cx.rt.slot(#{name})", [:opt, :safe]) if args.size == 1 && !n.block
-      v = n.block ? capture { body(n.block.body) } : (x = expr(args[1]); x.type == :safe ? x : capture { write(x) })
+      v = n.block ? capture { block_content(n.block) } : (x = expr(args[1]); x.type == :safe ? x : capture { write(x) })
       emit "cx.rt.slot_add(#{name}, #{v.code})"
       NIL
     end
@@ -629,7 +630,7 @@ module Bor
       attrs(o)
       return page(VOID.include?(name) ? ">" : "></#{name}>") if VOID.include?(name)
       page ">"
-      if inner then write_node(inner) elsif block then body(block.body) end
+      if inner then write_node(inner) elsif block then block_content(block) end
       page "</#{name}>"
     end
     def write_tag_turbo_frame_tag(n, args, block)
@@ -645,7 +646,7 @@ module Bor
       attr("src", settle(address(src))) if src
       attr("target", target) if target
       page ">"
-      body(block.body) if block
+      block_content(block) if block
       page "</turbo-frame>"
     end
     def write_tag_content_tag(_n, args, block) = element(expr(args[0]).lit.to_s, args[1..], block)
@@ -664,7 +665,7 @@ module Bor
       attrs(o)
       attr("href", to.type == :str || to.type == :safe ? to : settle(to))
       page ">"
-      block ? body(block.body) : write_node(label)
+      block ? block_content(block) : write_node(label)
       page "</a>"
     end
     def write_tag_button_to(_n, args, block)
@@ -682,7 +683,7 @@ module Bor
       page "<button"
       attrs(o)
       page " type=\"submit\">"
-      block ? body(block.body) : write_node(args[0])
+      block ? block_content(block) : write_node(args[0])
       page "</button>"
       token(to, method) unless method == "get"
       page "</form>"
@@ -814,7 +815,7 @@ module Bor
         token(url, method || "post")
       end
       f = V.new(obj&.code, [:form, cls, scope_name, obj&.type])
-      scope({ block.parameters.parameters.requireds[0].name => f }) { body(block.body) }
+      block_content(block, [f])
       page "</form>"
     end
 
@@ -837,7 +838,7 @@ module Bor
           page "<label"
           attrs(o)
           page " for=\"#{id}\">"
-          if block then body(block.body) elsif args[1] && !args[1].is_a?(Prism::KeywordHashNode) then write_node(args[1]) else page(ERB::Util.html_escape(human_attr(cls, attr_name))) end
+          if block then block_content(block) elsif args[1] && !args[1].is_a?(Prism::KeywordHashNode) then write_node(args[1]) else page(ERB::Util.html_escape(human_attr(cls, attr_name))) end
           page "</label>"
         when INPUTS.key?(name)
           given = o[:value]

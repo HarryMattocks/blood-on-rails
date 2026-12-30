@@ -281,3 +281,28 @@ pub fn Rt.times(mut r: Rt, s: S, n: i64) -> S fails { Raise } {
     for _i in 0..n.to_u64() { r.add(s) }
     S.at(at, r.text.len() - at)
 }
+/// What the page has written so far, as a text.
+pub fn Rt.so_far(mut r: Rt) -> S {
+    let from = r.text.len()
+    r.text.push_bytes(r.out.view_of())
+    S.at(from, r.text.len() - from)
+}
+/// `json_escape`: &, < and > and the two line separators written as JSON writes them, so that JSON may stand in a page.
+pub fn Rt.json_escape(mut r: Rt, s: S) -> S {
+    let at = r.text.len()
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let c = r.text.byte(s.from() + i)
+        if c == '&' { r.text.push_str("\\u0026") }
+        else if c == '<' { r.text.push_str("\\u003c") }
+        else if c == '>' { r.text.push_str("\\u003e") }
+        else if c == 0xE2 && i + 2 < n && r.text.byte(s.from() + i + 1) == 0x80 && (r.text.byte(s.from() + i + 2) == 0xA8 || r.text.byte(s.from() + i + 2) == 0xA9) {
+            r.text.push_str(if r.text.byte(s.from() + i + 2) == 0xA8 { "\\u2028" } else { "\\u2029" })
+            i += 2
+        }
+        else { r.text.push_byte(c) }
+        i += 1
+    }
+    S.at(at, r.text.len() - at)
+}

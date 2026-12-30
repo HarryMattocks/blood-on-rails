@@ -25,7 +25,7 @@ module Bor
     def kinds_of(t) = any?(t) ? t[1] : opt?(t) ? [*kinds_of(t[1]), :nil] : [t]
     def union(a, b)
       ms = (kinds_of(a) + kinds_of(b)).uniq
-      return nil unless ms.all? { unitable?(_1) } && !(ms.include?(:str) && ms.include?(:safe))
+      return nil unless ms.all? { unitable?(_1) }
       # Lists of nothing yet are lists of whatever the other is.
       ms -= [[:arr, :nil]] if ms.count { arr?(_1) } > 1
       return ms[0] if ms.size == 1
@@ -42,7 +42,6 @@ module Bor
       if arr?(a) && arr?(b) && a[1] != :nil && b[1] != :nil && a[1] != :mixed && b[1] != :mixed then return [:arr, join(a[1], b[1], at)] end
       super
     rescue Unsupported => e
-      raise if e.message.include?("HTML")
       union(a, b) or raise
     end
     def opt(t) = any?(t) ? union(t, :nil) : super
