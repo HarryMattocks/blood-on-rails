@@ -143,6 +143,7 @@ class PageShelf
   SHELF = "club.page_shelf"
   OFFER = "X-Shelf-Offer"
   KNOWN = "club.known_reader"
+  ASIDE = "club.page_shelf.aside"
 
   def initialize(app) = @app = app
 
@@ -161,6 +162,11 @@ class PageShelf
     headers["etag"] ||= %(W/"#{Digest::SHA256.hexdigest(html).first(32)}")
     Rails.cache.write(page[:key], { body: html, etag: headers["etag"] }, expires_in: page[:fresh])
     [ status, headers, [ html ] ]
+  ensure
+    # What a controller put aside of the request for the time of the page comes back, whatever became of it.
+    if (aside = env.delete(ASIDE))
+      env["HTTP_IF_NONE_MATCH"] = aside
+    end
   end
 
   private

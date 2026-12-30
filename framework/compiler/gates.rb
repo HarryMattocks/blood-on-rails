@@ -99,9 +99,46 @@ module Bor
       V.new(out, t)
     end
 
+    # `call` with an `ensure` and no `rescue`: its statements, and what the ensure says on every way out that is an
+    # answer. A request that is handed to Rails leaves here without it: Rails runs the whole of `call` itself, and
+    # nothing the ensure does may happen twice.
+    def ensured?(n) = n.is_a?(Prism::BeginNode) && n.ensure_clause && n.rescue_clause.nil? && n.else_clause.nil?
+    def mw_ensure
+      list = (@mw_ensures || []).last or return
+      was = @mw_ensures
+      @mw_ensures = []
+      mw_stmts(list, false)
+    ensure
+      @mw_ensures = was if was
+    end
+    def mw_stmt(n)
+      return super unless n.is_a?(Prism::ReturnNode) && (@mw_ensures || []).any? && in_call?
+      r = mw_answer(n.arguments&.arguments&.first || nope("`call` gives back nothing here", n))
+      return r if r.type == :never
+      mw_ensure
+      emit "if true { return .None }"
+      V.new("0", :never)
+    end
+
     # `plain(*@app.call(env))` at the end of `call`, where `plain(status, headers, body)` is a method of the middleware
     # that changes the headers and gives the three back as they came: the app is called, and its lines run on the answer.
     def mw_answer(n)
+      if ensured?(n)
+        (@mw_ensures ||= []) << list_of_stmts(n.ensure_clause.statements)
+        begin
+          r = mw_stmts(list_of_stmts(n.statements), true)
+        ensure
+          last = @mw_ensures.pop
+        end
+        return r if r.type == :never
+        @mw_ensures << last
+        begin
+          mw_ensure
+        ensure
+          @mw_ensures.pop
+        end
+        return r
+      end
       x = n
       x = x.body.body[0] while x.is_a?(Prism::ParenthesesNode) && x.body&.body&.size == 1
       as = x.is_a?(Prism::CallNode) && x.receiver.nil? && !x.block ? x.arguments&.arguments : nil
