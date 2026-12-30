@@ -21,6 +21,7 @@ Rails.application.routes.draw do
   get "answers/:how" => "answers#show"
   get "rules" => "rules#show"
   get "reports/:what" => "reports#show"
+  get "drawn/feed/:id.rss" => "drawn#feed", as: :drawn_feed, format: false, defaults: { format: :rss }
   get "drawn/:how" => "drawn#show", as: :drawn
   post "reports/:id" => "reports#touch"
   get "library/colours" => "library#colours"

@@ -103,13 +103,15 @@ for h in ["with?who=Ann+%26+Bo","with?who=","bare","part?who=%3Ci%3E","partial_s
 go("choice, none",get("/drawn/choice"))
 for c in ["figures=1&media=0","media=1","figures%3D1","media=1&figures=1&&","figures","=1&figures=%31"]: go("choice "+c,lambda x,c=c:(x.jar.__setitem__("club_choice",_U.quote(c)),x.ask("GET","/drawn/choice"),x.jar.pop("club_choice"))[1])
 go("choice, strict",lambda x:(x.jar.__setitem__("club_choice","figures%3D1"),x.ask("GET","/drawn/choice?strict=1"),x.jar.pop("club_choice"))[1])
-for w in ["sided?side="+x for x in ["a","b","c","dd",""]]+["remarks","filled","filled?n=0","filled?n=5","walked","walked?by=1","walked?by=3&last=1","walked?by=7&last=1"]: go(w,get("/drawn/"+w))
+for w in ["sided?side="+x for x in ["a","b","c","dd",""]]+["phrases?pair=x-y","phrases?pair=a-b&raw=%2541%2B1+2%2520x&sheet=application","phrases?pair=%C3%A9-%3C&raw=caf%25C3%25A9","modules","modules?names=application","modules?names=desk,lamp,none,desk","modules?file=application.js","modules?file=application.css","modules?file=zzz","modules?file=0","remarks","filled","filled?n=0","filled?n=5","walked","walked?by=1","walked?by=3&last=1","walked?by=7&last=1"]: go(w,get("/drawn/"+w))
 for f in ["text","lambda","none","both","own","else"]:
     for at in [0,1,2,99]: go("card %s %d"%(f,at),get("/drawn/card?from=%s&at=%d"%(f,at)))
 for k in range(40):
     t=_U.quote("".join(_r.choice(["an ","plan ","caf\u00e9 ","  ","one","\u2014"," two","banana "]) for _ in range(_r.randint(0,7))))
     go("words %d"%k,get("/drawn/words?text=%s&most=%d%s"%(t,_r.randint(3,20),"".join("&is_%s=1"%x for x in ["short","tall","wide"] if _r.random()<.5))))
 go("words, own shape",get("/drawn/words?text=x&shape=%25%7Bcount%7D%25%25-%25%7Bwho%7D"))
+_q=["one ","two","<span class=\"quiet\">hush</span>","<b class='veil big'>veil <i>inner</i></b>","<i class=\"loud\">LOUD<br></i>","<span class=\"x\">kept</span>","<em>e</em>"," ","&amp;","<br>","<span title=\" class=quiet\">t</span>","<span class=\"quieter\">q</span>"]
+for k in range(40): go("quiet %d"%k,get("/drawn/quiet?title=%d&text=%s%s"%(k,_U.quote("".join(_r.choice(_q) for _ in range(_r.randint(0,6)))),_r.choice(["","&other=%3Cz%3E"]))))
 go("stripped nothing",get("/reports/stripped"))
 ZONES=["Europe/London","America/New_York","Australia/Lord_Howe","Asia/Kolkata","Africa/Cairo","America/St_Johns","Pacific/Apia","London","Eastern Time (US & Canada)","UTC","Nowhere/Here","","Etc/GMT+5","Asia/Kathmandu","Africa/Casablanca"]
 import urllib.parse as UP

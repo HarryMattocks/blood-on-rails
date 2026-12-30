@@ -53,7 +53,7 @@ module Bor
       segs = r.segs
       # The optional part in front is a language, left out unless it is given: a compiled page is in the first one.
       if segs[0].to_s.start_with?("?") then segs = opts.key?(segs[0][1..].to_sym) ? [":#{segs[0][1..]}", *segs.drop(1)] : segs.drop(1) end
-      if segs.any? { _1.include?("(") || _1.start_with?("*") || _1.match?(/.:/) }
+      if segs.any? { _1.include?("(") || _1.start_with?("*") || _1.match?(/.:|\A:\w+\W/) }
         parts.concat(spec_parts(r, r.journey.path.spec, opts) || nope("the address needs more"))
         parts << "/" if parts.empty? || (full && parts.size == 1)
         segs = nil
@@ -615,6 +615,7 @@ module Bor
     end
     # What is written as it stands, whatever is in it: also a text that may be nil, or a word.
     def as_html(v, at = nil)
+      return fan(v) { |x| as_html(x, at) } if any?(v.type) && !v.parts
       t = bare(v.type)
       return V.new(v.code, opt?(v.type) ? [:opt, :safe] : :safe, v.lit.is_a?(Symbol) ? v.lit.to_s : v.lit, v.parts) if %i[str sym].include?(t)
       nope("#{show(v.type)} written without escaping", at) unless %i[safe int bool float time date nil never span].include?(t) || (t.is_a?(Array) && t[0] == :enum)
@@ -671,10 +672,6 @@ module Bor
     end
 
     def options_of(args) = args.last.is_a?(Prism::KeywordHashNode) ? expr(args.last).lit : {}
-    def inner(node, block)
-      return write_node(node) if node
-      block_content(block)
-    end
 
     def write_tag_yield(_n, args = nil, _b = nil)
       name = (args || _n.arguments&.arguments || [])[0]
@@ -1117,7 +1114,7 @@ module Bor
       page "}"
       @json_n, @json_at = was, held
     end
-    def json_key(k)
+    def json_name(k)
       nope("a JSON key inside a condition") if @fn.depth != @json_at
       page "#{"," if @json_n.positive?}#{JSON.generate(k)}:"
       @json_n += 1
@@ -1128,7 +1125,7 @@ module Bor
       case s.name
       when :extract!
         o = need(expr(args[0]), :extract!)
-        args[1..].each { |a| k = a.unescaped; json_key(k); json(obj_call(o, Prism.parse("x.#{k}").value.statements.body[0], [], true)) }
+        args[1..].each { |a| k = a.unescaped; json_name(k); json(obj_call(o, Prism.parse("x.#{k}").value.statements.body[0], [], true)) }
       when :array!
         o = args.last.is_a?(Prism::KeywordHashNode) ? expr(args.last).lit : {}
         json_list(settle(expr(args[0]))) do |x|
@@ -1139,7 +1136,7 @@ module Bor
         o = args[1] ? expr(args[1]).lit : {}
         json_partial(expr(args[0]).lit, o.transform_values { settle(_1) })
       else
-        json_key(s.name.to_s)
+        json_name(s.name.to_s)
         if s.block && args[0]
           json_list(settle(expr(args[0]))) { |x| json_object { scope({ s.block.parameters.parameters.requireds[0].name => x }) { json_stmts(s.block.body) } } }
         elsif s.block then json_object { json_stmts(s.block.body) }

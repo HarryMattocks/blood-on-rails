@@ -1,0 +1,4 @@
+<p><%= revealed(params[:text]) %></p>
+<p><%= revealed_or(params[:text].to_s, params[:other]) %></p>
+<p><%== params[:other].present? ? tag.b(params[:other]) : params[:text] %></p>
+<%= link_to "Feed", drawn_feed_path(@title) %> <%= drawn_feed_url(7) %>

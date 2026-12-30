@@ -13,7 +13,7 @@ module Bor
     TOOLS = { "URI" => %i[parse join split encode_www_form encode_www_form_component encode_uri_component decode_www_form_component], "JSON" => %i[parse generate dump], "YAML" => %i[load_file safe_load_file load safe_load], "Psych" => %i[load_file safe_load_file load safe_load], "Regexp" => %i[new escape union quote], "Set" => %i[new []],
               "Date" => %i[new civil], "Arel::Nodes::Case" => %i[new], "Arel::Nodes::Grouping" => %i[new], "Arel" => %i[sql star], "Hash" => %i[new []], "Array" => %i[new], "String" => %i[new], "Base64" => %i[encode64 strict_encode64 urlsafe_encode64 decode64 strict_decode64], 
               "I18n" => %i[t translate exists? locale default_locale available_locales], "ActionDispatch::Response" => %i[rack_status_code], "Rack::Utils" => %i[status_code escape parse_query build_query escape_html],
-              "Digest::SHA256" => %i[hexdigest], "Digest::MD5" => %i[hexdigest], "ERB::Util" => %i[html_escape url_encode], "IPAddr" => %i[new] }
+              "Digest::SHA256" => %i[hexdigest], "Digest::MD5" => %i[hexdigest], "ERB::Util" => %i[html_escape url_encode json_escape], "IPAddr" => %i[new] }
     attr_reader :outside
 
     # With `helpers` the methods are those of a view's helper modules, called on the view.
@@ -83,6 +83,15 @@ module Bor
           @outside = true
           return %i[[] fetch key? has_key? include?].include?(n.name) ? rest[] : "ENV.#{n.name}"
         end
+        # What the process keeps under a key once it is worked out: as steady as the working out, when the key says all
+        # that it hangs on.
+        if defined?(Concurrent::Map) && k.instance_of?(Concurrent::Map) && %i[compute_if_absent fetch_or_store].include?(n.name) && n.block.is_a?(Prism::BlockNode)
+          reads = ->(x) { x.nil? ? [] : (x.is_a?(Prism::LocalVariableReadNode) ? [x.name] : []) + x.compact_child_nodes.flat_map(&reads) }
+          more = reads[n.block.body] - n.block.locals - reads[n.arguments]
+          return "#{name} keeps what hangs on #{more[0]}, which its key does not say" if more.any?
+          return rest[]
+        end
+        return rest[] if defined?(I18n) && k == I18n && n.name == :with_locale && n.block.is_a?(Prism::BlockNode)
         if k.is_a?(Module)
           if k == Rails then return rails(n) || rest[] end
           @outside = true if %w[YAML Psych].include?(k.name)

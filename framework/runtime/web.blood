@@ -860,6 +860,14 @@ pub fn Rt.file_text(mut r: Rt, path: S) -> S needs { crypt.Ssl } fails { Raise }
         r.text.push_byte(to[i]) }
     r.done(at)
 }
+/// CGI.unescape: as in a form. A sign that is not written properly CGI leaves as it is; that is Rails'.
+pub fn Rt.cgi_unescape(mut r: Rt, s: S) -> S fails { Raise } {
+    let end = s.from() + s.len()
+    for i in s.from()..end { if r.text.byte(i) == '%' && !(i + 2 < end && nibble(r.text.byte(i + 1)) is .Some(_) && nibble(r.text.byte(i + 2)) is .Some(_)) { fail r.elsewhere("CGI.unescape of a text that is not encoded properly") } }
+    let to = r.unescape_form(s)?
+    if !valid(r.view(to)) { fail r.elsewhere("CGI.unescape to what is no text") }
+    to
+}
 /// Rack::Utils.parse_query: `a=1&b=2`, each name once. A name that comes twice makes a list there: that is Rails'.
 pub fn Rt.parse_query(mut r: Rt, s: S, mut names: Vec<S>, mut values: Vec<Option<S>>) fails { Raise } {
     if s.len() > 100_000 { fail r.elsewhere("a long query as a text") }
@@ -921,6 +929,75 @@ pub fn Rt.html_text(mut r: Rt, s: S, again: bool) -> S fails { Raise } {
         i += 1
     }
     r.done(at)
+}
+/// The text in HTML without the elements of these classes (`.quiet, .veil`): their places are cut out first. Only marks
+/// that nest as they are written are read here.
+pub fn Rt.html_text_without(mut r: Rt, s: S, classes: [S]) -> S fails { Raise } {
+    let b = r.view(s).to_vec()
+    let out: Vec<u8> = []
+    // The elements open inside one that is cut out, as where their names stand.
+    let open: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] != '<' { if open.is_empty() { out.push(b[i]) }
+            i += 1
+            continue }
+        let end = plain_tag(b, i)
+        if end == 0 { fail r.elsewhere("a fragment of HTML that is more than marks around text") }
+        let closes = b[i + 1] == '/'
+        let from = if closes { i + 2 } else { i + 1 }
+        let to = from
+        while to < end && ((b[to] >= 'a' && b[to] <= 'z') || (b[to] >= '1' && b[to] <= '6')) { to += 1 }
+        let void = std.bytes.eq(b[from..to], std.bytes.of_str("br"))
+        if !open.is_empty() {
+            for t in ["div", "p", "h1", "h2", "h3", "h4", "h5", "h6"] { if std.bytes.eq(b[from..to], std.bytes.of_str(t)) { fail r.elsewhere("a fragment of HTML with a block to cut out") } }
+            if closes {
+                let (x, y) = open[open.len() - 1]
+                if !std.bytes.eq(b[x..y], b[from..to]) { fail r.elsewhere("a fragment of HTML that does not nest") }
+                let _ = try open.pop()
+            } else if !void { open.push((from, to)) }
+        } else if !closes && has_class(r, b, to, end, classes) {
+            for t in ["div", "p", "h1", "h2", "h3", "h4", "h5", "h6"] { if std.bytes.eq(b[from..to], std.bytes.of_str(t)) { fail r.elsewhere("a fragment of HTML with a block to cut out") } }
+            if !void { open.push((from, to)) }
+        } else { for k in i..end { out.push(b[k]) } }
+        i = end
+    }
+    let at = r.begin()
+    for c in out { r.text.push_byte(c) }
+    let left = r.done(at)
+    r.html_text(left, false)?
+}
+/// Whether the tag whose name ends at `from` has one of the classes.
+fn has_class(r: Rt, b: [u8], from: u64, end: u64, classes: [S]) -> bool {
+    let k = from
+    while k + 7 < end {
+        if b[k] == ' ' && std.bytes.eq(b[k + 1..k + 7], std.bytes.of_str("class=")) {
+            let q = b[k + 7]
+            let i = k + 8
+            while i < end && b[i] != q {
+                let e = i
+                while e < end && b[e] != q && b[e] != ' ' && b[e] != 9 && b[e] != 10 { e += 1 }
+                if e > i { for c in classes { let v = r.view(c)
+                    let j: u64 = 0
+                    while j < v.len() {
+                        while j < v.len() && (v[j] == ' ' || v[j] == ',' || v[j] == '.') { j += 1 }
+                        let w = j
+                        while w < v.len() && v[w] != ' ' && v[w] != ',' { w += 1 }
+                        if w > j && std.bytes.eq(v[j..w], b[i..e]) { return true }
+                        j = w
+                    } } }
+                i = e
+                while i < end && (b[i] == ' ' || b[i] == 9 || b[i] == 10) { i += 1 }
+            }
+            return false
+        }
+        // Not inside another value.
+        if b[k] == '"' || b[k] == '\'' { let q = b[k]
+            k += 1
+            while k < end && b[k] != q { k += 1 } }
+        k += 1
+    }
+    false
 }
 /// Where the tag at `i` ends, when it is one that only marks text and is written plainly; else 0.
 fn plain_tag(b: [u8], i: u64) -> u64 {

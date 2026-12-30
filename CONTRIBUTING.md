@@ -9,7 +9,7 @@ You need Ruby 3.3.14, Rails 8 and [Blood](https://blood-lang.org) 0.0.25 on Linu
 1. Run `bor check` on a real app and pick a reason.
 2. Read what Rails does in its source, the edge cases too.
 3. Add it to `framework/compiler`. Raise `Unsupported` for every case you leave out.
-4. Use it in `framework/test/apps/club`, and add requests to `framework/test/club.asks` that would show a difference.
+4. Use it in `framework/test/apps/club`, and add requests to `framework/test/club.asks` that would show a difference. The compiler is many modules laid over one class: `ruby framework/test/names.rb` finds a method that hides another of the same name.
 5. Compare with Rails. The count of different answers must be 0.
 
 ## Pull requests

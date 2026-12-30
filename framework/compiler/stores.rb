@@ -146,7 +146,9 @@ module Bor
       at, @cache_at = @cache_at, nil
       v = expr(node)
       listed = (v.parts && v.parts[0] == :list) || tup?(real_type(v)) || arr?(real_type(v))
+      @mem_key = true
       name = held(settle(cache_name(v, n)))
+      @mem_key = false
       @cache_at = at
       [hold("cx.rt.cache_named(#{at}, #{name.code})?", :str), name, listed]
     end

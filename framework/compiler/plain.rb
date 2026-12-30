@@ -86,19 +86,43 @@ module Bor
 
     # ---------- the text in HTML ----------
 
-    # Nokogiri::HTML5.fragment(title).text. What else is asked of the fragment is Rails'.
-    def static?(v) = v.type == :html_part || super
-    def show(t) = t == :html_part ? "a fragment of HTML" : super
+    # Nokogiri::HTML5.fragment(title).text, also after `fragment.css(".quiet").each(&:remove)`. What else is asked of
+    # the fragment is Rails'.
+    def static?(v) = %i[html_part html_found].include?(v.type) || super
+    def show(t) = { html_part: "a fragment of HTML", html_found: "elements of a fragment" }[t] || super
+    # A value of several kinds that are all texts, as a text.
+    def text_of_kinds(v)
+      return v unless any?(v.type) && kinds_of(v.type).all? { %i[str safe sym].include?(_1) }
+      fan(v) { |x| V.new(x.code, :str) }
+    end
     def class_call(me, n, args, used)
       return super unless defined?(Nokogiri::HTML5) && me.type[1] == Nokogiri::HTML5 && n.name == :fragment && args.size == 1 && !n.block
-      v = held(need(settle(expr(args[0])), :fragment))
+      v = held(text_of_kinds(need(settle(expr(args[0])), :fragment)))
       return v if v.type == :never
       nope("a fragment of #{show(v.type)}", n) unless TEXT.include?(v.type)
-      V.new(v.code, :html_part)
+      part = V.new(v.code, :html_part, [])
+      (@static_at ||= {}.compare_by_identity)[part] = (@scopes || []).dup
+      part
     end
+    CLASSES = /\A\s*\.[\w-]+(?:\s*,\s*\.[\w-]+)*\s*\z/
     def html_part_call(me, n, args, _used)
+      if n.name == :css && args.size == 1 && !n.block
+        # The classes are spelled out, or one of two that are.
+        a = args[0]
+        said = a.is_a?(Prism::IfNode) ? [a.statements, a.subsequent.is_a?(Prism::ElseNode) ? a.subsequent.statements : nil].map { _1&.body&.size == 1 ? _1.body[0] : nil } : [a]
+        nope("elements found by more than their classes", n) unless said.all? { _1.is_a?(Prism::StringNode) && CLASSES.match?(_1.unescaped) }
+        return V.new(nil, :html_found, [me, held(settle(expr(a)))])
+      end
       return nil unless %i[text content inner_text].include?(n.name) && args.empty?
-      hold("cx.rt.html_text(#{me.code}, false)?", :str)
+      return hold("cx.rt.html_text(#{me.code}, false)?", :str) if me.lit.empty?
+      hold("cx.rt.html_text_without(#{me.code}, [#{me.lit.map(&:code).join(", ")}])?", :str)
+    end
+    def html_found_call(me, n, args, _used)
+      return nil unless n.name == :each && args.empty? && n.block.is_a?(Prism::BlockArgumentNode) && n.block.expression.is_a?(Prism::SymbolNode) && %w[remove unlink].include?(n.block.expression.unescaped)
+      part, classes = me.lit
+      nope("a fragment changed on one path only", n) unless on_the_path?(part) && @static_at[part] == (@scopes || [])
+      part.lit << classes
+      NIL
     end
 
     # ---------- a column named by a word ----------

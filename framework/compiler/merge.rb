@@ -92,7 +92,7 @@ module Bor
           size += list[j].lines.size
           j += 1
         end
-        got = size >= PART && part_of(list[i...j].flat_map(&:lines), list[i...j].flat_map(&:names).uniq, list[j..], own[j..])
+        got = size >= PART && cut_out_of(list[i...j].flat_map(&:lines), list[i...j].flat_map(&:names).uniq, list[j..], own[j..])
         if got
           out.concat(got)
           i = j
@@ -104,7 +104,7 @@ module Bor
       out.concat(list[i..])
     end
     # The statements that stand for these lines, the call of a new function last; nil when they have to stay.
-    def part_of(lines, born, later, later_own)
+    def cut_out_of(lines, born, later, later_own)
       name, needs, kinds = @part_of
       text = bare_of(lines)
       return if text.match?(/\breturn\b/) || !loops_inside?(lines)

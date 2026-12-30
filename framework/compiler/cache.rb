@@ -78,7 +78,7 @@ module Bor
       when :bool then V.new(nil, :str, nil, [v])
       else
         # Nil inside a list is nothing between its strokes; alone it is no key.
-        return hold("(#{v.code} ?? #{text("")})", :str) if inside && v.type == [:opt, :str]
+        return hold("(#{v.code} ?? #{text("")})", :str) if inside && [[:opt, :str], [:opt, :sym]].include?(v.type)
         return hold("(match #{v.code} { .Some(x) => cx.rt.digits_str(x, 1), .None => #{text("")} })", :str) if inside && v.type == [:opt, :int]
         # A moment as it is written, and a list within the list with the same strokes between.
         return v.type == :time ? time_words(v) : settle(to_text(v)) if %i[time ztime date].include?(v.type)
@@ -93,6 +93,12 @@ module Bor
           emit "#{r.code} = #{y.code}"
           emit "}"
           return r
+        end
+        # A text or a word that may be nil, alone, as the key of a map the process keeps.
+        if @mem_key && [[:opt, :str], [:opt, :sym]].include?(v.type)
+          x = tmp
+          emit "let .Some(#{x}) = #{held(v).code} else { fail cx.rt.elsewhere(\"nil as the key of what the process keeps\") }"
+          return V.new(x, :str)
         end
         nope("#{show(v.type)} as a cache key", n)
       end

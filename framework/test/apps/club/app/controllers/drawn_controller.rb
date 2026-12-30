@@ -14,6 +14,8 @@ class DrawnController < ApplicationController
     when "text" then render "drawn/plain", formats: :text, layout: false
     when "words" then words
     when "walked" then walked
+    when "quiet" then render :quiet
+    when "phrases" then phrases
     when "modules" then render :modules
     when "remarks" then render plain: Remark.order(:id).limit(8).map { |r| "#{r.id}:#{r.sample&.author}:#{r.others.count}:#{r.others.order(:id).map(&:id).join("+")}" }.join("\n")
     when "sided"
@@ -26,6 +28,8 @@ class DrawnController < ApplicationController
     else render :show, status: :accepted
     end
   end
+
+  def feed = render(plain: "feed #{params[:id]}")
 
   private def words
     text, most = params[:text].to_s, (params[:most] || 12).to_i
@@ -47,6 +51,12 @@ class DrawnController < ApplicationController
     ids = articles.first(2).flat_map(&walk).map(&:id)
     ids += articles.last(1).map(&:id) if params[:last]
     render plain: "#{ids.join(",")} #{down.(ids.size)}"
+  end
+  def phrases
+    digest, text = Phrases.bundle(I18n.locale)
+    pair = Phrases::Pair.new(*params[:pair].to_s.split("-"))
+    tags = [ Phrases::Tag.new("a"), Phrases::Tag.new("b", params[:pair]) ]
+    render plain: [ digest, text, pair.first, pair.last, *tags.map { "#{_1.key}:#{_1.name}" }, CGI.unescape(params[:raw].to_s), helpers.stylesheet_path(params[:sheet] || "application") ].join("\n")
   end
   def sided(side)
     case side

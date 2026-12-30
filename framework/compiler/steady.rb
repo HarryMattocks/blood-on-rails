@@ -1,0 +1,106 @@
+module Bor
+  # More of what a page reads that is the same for as long as the server runs: what a method makes of the page's
+  # language, the address of a stylesheet named while the page runs, where the app stands, code kept as a setting.
+  module Steadily
+    NIL = V.new(".None", :nil).freeze
+
+    # `Strings.bundle(Locales.current.code)`: compiled pages have one language, the app's own. What the method makes of
+    # it, when it reads nothing of the request, is asked when the server starts; another language is Rails'.
+    def setting(mod, n, args)
+      super || in_the_language(mod, n, args)
+    end
+    LANGUAGE = %i[locale lang language code locale_code].freeze
+    def in_the_language(mod, n, args)
+      return unless mod.is_a?(Module) && mod.name && n.block.nil? && args.size == 1 && !(n.respond_to?(:safe_navigation?) && n.safe_navigation?)
+      return if [Prism::SplatNode, Prism::KeywordHashNode, Prism::BlockArgumentNode].any? { args[0].is_a?(_1) }
+      d = @app.find_def(mod, n.name, singleton: true) or return
+      ps = d.node.parameters
+      return unless ps && ps.requireds.size == 1 && ps.optionals.empty? && ps.rest.nil? && ps.keywords.empty? && ps.block.nil? && LANGUAGE.include?(ps.requireds[0].respond_to?(:name) && ps.requireds[0].name)
+      ok, = @app.steady(mod, n.name)
+      return unless ok
+      v = held(settle(expr(args[0])))
+      return v if v.type == :never
+      nope("#{mod.name}.#{n.name} of #{show(v.type)}", n) unless %i[sym str].include?(bare(v.type))
+      own = v.type == :str ? I18n.default_locale.to_s : I18n.default_locale
+      v = held(need(v, n.name))
+      emit "if !cx.rt.same(#{v.code}, #{text(own.to_s)}) { fail cx.rt.elsewhere(\"a language other than the app's own\") }"
+      ask = ["call", mod.name, n.name.to_s, [Facts::Asks.pack(own)]]
+      settled(Facts::Asks.run(@app, ask), ask, [], "#{mod.name}.#{n.name}")
+    end
+
+    # A lambda kept as a setting, which reads nothing of the place it was written in.
+    def from_ruby(x)
+      v = super
+      return v unless v.nil? && x.is_a?(Proc)
+      f, = x.source_location
+      return unless f && !@app.framework?(f) && File.exist?(f)
+      node, file = proc_node(x)
+      return unless node && taken_along(node).none? { x.binding.local_variables.include?(_1) }
+      mod = x.binding.receiver.is_a?(Module) ? x.binding.receiver : Object
+      V.new(nil, :proc, Blk.new(node, { vars: {}, me: nil, cls: nil, mod:, kind: :module, file:, prefix: "k_", ret: nil, blk: nil }, nil, x.lambda?, nil))
+    rescue ArgumentError
+      nil
+    end
+
+    # stylesheet_path(name), of a sheet named while the page runs: every sheet the app has is known.
+    def do_stylesheet_path(n, args)
+      nope("stylesheet_path with options", n) unless args.size == 1
+      facts.same(["sheets"], "the app's stylesheets")
+      h = ActionController::Base.helpers
+      name = held(need(settle(expr(args[0])), :stylesheet_path))
+      return name if name.type == :never
+      return from_ruby(h.stylesheet_path(name.lit.to_s)) if name.lit.is_a?(String) || name.lit.is_a?(Symbol)
+      sheets = Rails.application.assets.load_path.assets.select { _1.logical_path.to_s.end_with?(".css") }.to_h { |a| k = a.logical_path.to_s.delete_suffix(".css"); [k, h.stylesheet_path(k)] }
+      table = kept(from_ruby(sheets), sheets)
+      at = hash_get(table, name)
+      r = tmp
+      emit "let .Some(#{r}) = #{held(at).code} else { fail cx.rt.elsewhere(\"a stylesheet the app has no file for\") }"
+      V.new(r, :str)
+    end
+
+    def class_call(me, n, args, used)
+      if me.type[1] == CGI && n.name == :unescape && args.size == 1
+        s = held(need(settle(expr(args[0])), :unescape))
+        return s if s.type == :never
+        nope("CGI.unescape of #{show(s.type)}", n) unless %i[str safe].include?(s.type)
+        return hold("cx.rt.cgi_unescape(#{s.code})?", :str)
+      end
+      super
+    end
+    # Rails.root.to_s, asked where the app is served.
+    def rails_root_call(me, n, args, used)
+      return fact(["root"], "where the app stands", n) if n.name == :to_s && args.empty? && me.lit.is_a?(Array) && me.lit.empty?
+      super
+    end
+    # A value object that has an initialize of its own is given its things by name, however they were written.
+    def make(k, n, args)
+      if data?(k) && @app.find_def(k, :initialize) && args.none? { _1.is_a?(Prism::KeywordHashNode) || _1.is_a?(Prism::BlockArgumentNode) } && args.any?
+        vals, = arguments(args)
+        nope("wrong number of arguments for #{k.name}.new", n) if vals.size > k.members.size || vals.any? { _1.type.is_a?(Array) && _1.type[0] == :splat_of }
+        named = V.new(nil, :options, k.members.zip(vals).first(vals.size).to_h)
+        return super(k, n, [given_names(named, n)])
+      end
+      # Tags.new(*pair): as many as it takes, or Ruby's error.
+      if (data?(k) || struct?(k)) && !@app.find_def(k, :initialize) && args.size == 1 && args[0].is_a?(Prism::SplatNode) && args[0].expression
+        l = held(real(expr(args[0].expression)))
+        if arr?(l.type) && !tup?(l.type) && l.type[1] != :nil
+          emit "if #{slot(arrays(l.type[1]), l)}.len() != #{k.members.size} { fail cx.rt.elsewhere(\"another number of things than #{k.name} takes\") }"
+          vals = k.members.each_index.map { |i| given(hold("#{slot(arrays(l.type[1]), l)}[#{i}]", l.type[1]), n) }
+          return super(k, n, vals)
+        end
+        return super(k, n, spread(l, 0).map { given(_1, n) }) if tup?(l.type)
+      end
+      super
+    end
+    NamedGiven = Struct.new(:v, :location)
+    def given_names(options, n) = NamedGiven.new(options, n.location)
+    def arguments(args) = args.size == 1 && args[0].is_a?(NamedGiven) ? [[], args[0].v.lit] : super
+  end
+  class Compiler
+    prepend Steadily
+  end
+  module Facts::Asks
+    module_function
+    def root(_app) = Rails.root.to_s
+  end
+end
