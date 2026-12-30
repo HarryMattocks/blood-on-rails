@@ -477,6 +477,18 @@ module Bor
     end
     def class_call(me, n, args, used)
       if defined?(::Sentry) && me.type[1] == ::Sentry && (r = sentry_call(n, args)) then return r end
+      if defined?(::CGI) && me.type[1] == ::CGI && args.size == 1 && %i[unescapeHTML unescape_html escapeURIComponent escape_uri_component].include?(n.name)
+        s = settle(expr(args[0]))
+        nope("CGI.#{n.name}(#{show(s.type)})", n) unless %i[str safe].include?(s.type)
+        return hold(n.name.to_s.start_with?("unescape") ? "cx.rt.unescape_html(#{s.code})?" : "cx.rt.url_encode(#{s.code})", :str)
+      end
+      if me.type[1] == ::Math && n.name == :sqrt && args.size == 1
+        x = need(settle(expr(args[0])), :sqrt)
+        nope("Math.sqrt(#{show(x.type)})", n) unless %i[int float].include?(x.type)
+        x = held(coerce(x, :float))
+        emit "if #{x.code} < 0.0 { fail cx.rt.elsewhere(\"the root of a number under nothing\") }"
+        return hold("std.f64.sqrt(#{x.code})", :float)
+      end
       k = me.type[1]
       return json_escaped(args, n) if k == ERB::Util && n.name == :json_escape && args.size == 1
       if k == ERB::Util && %i[html_escape h].include?(n.name) && args.size == 1

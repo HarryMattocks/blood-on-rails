@@ -79,6 +79,25 @@ fn rx_try(p: [u8], pc0: u64, b: [u8], mut pos: u64, mut caps: Vec<i64>, text: [u
             }
         }
         else if op == 14 { pc += 1 }
+        else if op == 17 {
+            // The text a group took, once more. A group that took no part matches nothing.
+            let k = p[pc + 1].to_u64()
+            let fold = p[pc + 2] == 1
+            if caps[2 * k] < 0 || caps[2 * k + 1] < caps[2 * k] { ok = false } else {
+                let from = caps[2 * k].to_u64()
+                let n = caps[2 * k + 1].to_u64() - from
+                if pos + n > b.len() { ok = false } else {
+                    for i in 0..n {
+                        let x = b[from + i]
+                        // Without regard to case, letters past ASCII are Ruby's to compare.
+                        if fold && x >= 128 { return 2 }
+                        if !(x == b[pos + i] || (fold && rx_lower(x) == rx_lower(b[pos + i]))) { ok = false }
+                    }
+                    if ok { pos += n
+                        pc += 3 }
+                }
+            }
+        }
         else if op == 16 {
             // One character that a table of ranges holds.
             if pos >= b.len() { ok = false } else {
@@ -538,6 +557,10 @@ pub fn Rt.rx_split(mut r: Rt, prog: S, s: S, slots: [S], limit: i64) -> Vec<S> f
                 last_null = false
                 pushed = true
             }
+            // What the pattern's groups took stands between the pieces; a group that took no part is left out.
+            if pushed { let g: u64 = 1
+                while 2 * g + 1 < c.len() - 1 { if c[2 * g] >= 0 { out.push(S.at(s.from() + c[2 * g].to_u64(), (c[2 * g + 1] - c[2 * g]).to_u64())) }
+                    g += 1 } }
             // With a limit, the last piece is all that is left.
             if pushed && limit > 0 { made += 1
                 if limit <= made { go = false } }
@@ -1010,4 +1033,83 @@ pub fn public_shadows(path: [u8], conf: Config) -> bool needs { std.sys.Fs } {
         if (try std.sys.Fs.read_into("${conf.public_dir}$p$more", mut data)) is .Ok(_) { return true }
     }
     false
+}
+
+/// upcase_first of a text that begins with an ASCII letter or with none; a first letter past ASCII is Rails' to raise.
+pub fn Rt.upcase_first(mut r: Rt, s: S) -> S fails { Raise } {
+    if s.len() == 0 { return s }
+    let c = r.text.byte(s.from())
+    if c >= 128 { fail r.elsewhere("upcase_first of a letter that is not ASCII") }
+    if c < 'a' || c > 'z' { return s }
+    let at = r.begin()
+    r.text.push_byte(c - 32)
+    r.add(S.at(s.from() + 1, s.len() - 1))
+    r.done(at)
+}
+/// CGI.unescapeHTML: &amp; &lt; &gt; &quot; &#39; and their like become the characters they name; a number names
+/// a character by decimal or by x and hexadecimal. What names nothing stays as it is.
+pub fn Rt.unescape_html(mut r: Rt, s: S) -> S fails { Raise } {
+    let b = r.view(s).to_vec()
+    let at = r.begin()
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] != '&' { r.text.push_byte(b[i])
+            i += 1
+            continue }
+        let end = i + 1
+        while end < b.len() && end - i <= 10 && b[end] != ';' && b[end] != '&' { end += 1 }
+        let taken = false
+        if end < b.len() && b[end] == ';' {
+            let name = b[i + 1..end]
+            if std.bytes.eq(name, "amp") { r.text.push_byte('&')
+                taken = true }
+            else if std.bytes.eq(name, "lt") { r.text.push_byte('<')
+                taken = true }
+            else if std.bytes.eq(name, "gt") { r.text.push_byte('>')
+                taken = true }
+            else if std.bytes.eq(name, "quot") { r.text.push_byte(34)
+                taken = true }
+            else if std.bytes.eq(name, "apos") { r.text.push_byte(39)
+                taken = true }
+            else if name.len() >= 2 && name[0] == '#' {
+                let hexed = name[1] == 'x' || name[1] == 'X'
+                let from: u64 = if hexed { 2 } else { 1 }
+                let n: u64 = 0
+                let fine = name.len() > from && name.len() - from <= 7
+                for k in from..name.len() {
+                    let d = name[k]
+                    if hexed && hex_digit(d) { n = n * 16 + hex_value(d).to_u64() }
+                    else if !hexed && d >= '0' && d <= '9' { n = n * 10 + (d - '0').to_u64() }
+                    else { fine = false }
+                }
+                if fine {
+                    // What is no character at all (past the last one, or half of a pair) Ruby treats in ways of its own.
+                    if n >= 0x110000 || (n >= 0xD800 && n <= 0xDFFF) { fail r.elsewhere("a character by a number that names none") }
+                    if n < 128 { r.text.push_byte(n.to_u8()) }
+                    else if n < 0x800 { r.text.push_byte((192 + n / 64).to_u8())
+                        r.text.push_byte((128 + n % 64).to_u8()) }
+                    else if n < 0x10000 { r.text.push_byte((224 + n / 4096).to_u8())
+                        r.text.push_byte((128 + (n / 64) % 64).to_u8())
+                        r.text.push_byte((128 + n % 64).to_u8()) }
+                    else { r.text.push_byte((240 + n / 262144).to_u8())
+                        r.text.push_byte((128 + (n / 4096) % 64).to_u8())
+                        r.text.push_byte((128 + (n / 64) % 64).to_u8())
+                        r.text.push_byte((128 + n % 64).to_u8()) }
+                    taken = true
+                }
+            }
+        }
+        if taken { i = end + 1 } else { r.text.push_byte('&')
+            i += 1 }
+    }
+    r.done(at)
+}
+
+/// A float as Ruby writes it, put at the end of the text being built. One Ruby writes with an exponent is Rails'.
+pub fn Rt.add_float(mut r: Rt, f: f64) fails { Raise } {
+    let a = std.f64.abs(f)
+    if !(a < 1.0e15) || (a < 0.0001 && a != 0.0) { fail r.elsewhere("a number written with an exponent") }
+    let s = "$f"
+    r.text.push_str(s)
+    if !s.contains(".") { r.text.push_str(".0") }
 }

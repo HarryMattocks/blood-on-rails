@@ -1477,7 +1477,8 @@ module Bor
           elsif tup?(x.type) then spread(x, 0).each { joiner.(_1) }
           else
             emit "if #{first} { #{first} = false } else { cx.rt.add(#{sep.code}) }"
-            add_text(as_text(x))
+            # A number with a point is written straight into the text that is being built.
+            x.type == :float ? emit("cx.rt.add_float(#{x.code})?") : add_text(as_text(x))
           end
         end
         items(me) { |x| joiner.(x) }

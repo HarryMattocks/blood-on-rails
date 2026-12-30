@@ -154,7 +154,7 @@ module Bor
       end
     end
     # Every character a pattern of one character takes, as ranges.
-    def self.ranges_of(re) = (@ranges_of ||= {})[re] ||= every_char.scan(re).map(&:ord).slice_when { |a, b| b != a + 1 }.map { [_1.first, _1.last] }
+    def self.ranges_of(re) = (@ranges_of ||= {})[re] ||= every_char.scan(re).each { raise Unsupported.new("the pattern #{re.inspect}: more than one character at a time") unless _1.size == 1 }.map(&:ord).slice_when { |a, b| b != a + 1 }.map { [_1.first, _1.last] }
     def self.every_char = @every_char ||= ((0..0xD7FF).to_a + (0xE000..0x10FFFF).to_a).pack("U*")
     # The characters a letter stands for without regard to case, as Ruby itself finds them among all there are.
     def variants(c)
@@ -254,7 +254,24 @@ module Bor
         @i += m[0].size
         own = begin; Regexp.new("\\#{c}#{m[0]}", @fold ? Regexp::IGNORECASE : 0, timeout: 120); rescue RegexpError; no("\\#{c}#{m[0]}"); end
         [:table, own]
-      when /[1-9kGRXKuNcCM]/ then no("\\#{c}")
+      when "u"
+        cp = unicode_escape
+        cp > 127 ? (@groups ? wide([[cp].pack("U")]) : no("characters that are not ASCII")) : [:set, fold(1 << cp)]
+      when /[1-9]/, "k"
+        # \1, \k<name>: the text a group took, once more.
+        no("\\#{c}") unless @groups
+        if c == "k"
+          m = @s[@i..].match(/\A<([\w-]+)>/) or no("\\k")
+          @i += m[0].size
+          at = @names[m[1]] or no("\\k<#{m[1]}> before its group")
+        else
+          m = @s[@i..].match(/\A\d*/)
+          @i += m[0].size
+          at = (c + m[0]).to_i
+          no("\\#{at} with named groups, or before its group") if @named || at > @count
+        end
+        [:back, at]
+      when /[GRXKNcCM]/ then no("\\#{c}")
       when /[a-zA-Z]/ then no("\\#{c}")
       else [:set, fold(1 << c.ord)]
       end
@@ -293,6 +310,7 @@ module Bor
           next
         end
         lo = c == "\\" ? class_escape : c.ord
+        next if lo == :prop
         if lo.is_a?(Array) then set |= lo[0]; next end
         if peek == "-" && @s[@i + 1] && @s[@i + 1] != "]"
           take
@@ -308,25 +326,14 @@ module Bor
         else set |= 1 << lo end
       end
       set = fold(set)
-      return [:set, neg ? all & ~set : set] if far.empty?
-      # Letters past ASCII among them. What such a class takes is asked of Ruby itself, over every character there
-      # is: without regard to case Ruby does not treat a class as it treats a letter alone (/[\u00e0\u00e2]/i does not
-      # take \u00c0, /\u00e0/i does).
+      return [:set, neg ? all & ~set : set] if far.empty? && !@class_prop
+      @class_prop = false
+      # Letters past ASCII among them, or \p{...}. What such a class takes is asked of Ruby itself, over every
+      # character there is, and kept as a table of ranges: without regard to case Ruby does not treat a class as it
+      # treats a letter alone (/[\u00e0\u00e2]/i does not take \u00c0, /\u00e0/i does).
+      no("a class with letters past ASCII") unless @groups
       far.each { no("#{_1}, which without regard to case is more than one letter") if @fold && _1.match?(SEVERAL) }
-      re = Regexp.new(@s[from...@i], @fold ? Regexp::IGNORECASE : 0, timeout: 120)
-      if neg
-        out = Rx.every_char.gsub(re, "").chars
-        no("a class that leaves out more than 600 characters") if out.size > 600
-        past = out.reject(&:ascii_only?).map { [:bytes, _1.bytes] }
-        own = [:set, all & ~out.select(&:ascii_only?).sum { 1 << _1.ord }]
-        return past.empty? ? own : [:cat, [[:ahead, 1, past.size == 1 ? past[0] : [:alt, past]], own]]
-      end
-      got = Rx.every_char.scan(re).uniq
-      no("a class of more than 600 characters") if got.size > 600 || got.any? { _1.size != 1 }
-      list = got.reject(&:ascii_only?).map { [:bytes, _1.bytes] }
-      own = got.select(&:ascii_only?).sum { 1 << _1.ord }
-      list.unshift([:set, own]) if own != 0
-      list.size == 1 ? list[0] : [:alt, list]
+      [:table, Regexp.new(@s[from...@i], @fold ? Regexp::IGNORECASE : 0, timeout: 120)]
     end
     def class_escape
       c = take or no("a \\ at the end")
@@ -340,8 +347,22 @@ module Bor
         no("a byte that is not ASCII") if m[0].hex > 127
         return m[0].hex
       end
+      return unicode_escape if c == "u"
+      if c == "p" || c == "P"
+        # A property among the members: the whole class is asked of Ruby.
+        m = @groups && @s[@i..].match(/\A\{\^?\w+\}/) or no("\\#{c} in a class")
+        @i += m[0].size
+        @class_prop = true
+        return :prop
+      end
       no("\\#{c} in a class") if c.match?(/[a-zA-Z0-9]/)
       c.ord
+    end
+    # \u00e9 and \u{1F600}: the number of one character.
+    def unicode_escape
+      m = @s[@i..].match(/\A(?:(\h{4})|\{(\h{1,6})\})/) or no("\\u that is not one character")
+      @i += m[0].size
+      (m[1] || m[2]).hex
     end
 
     # ---------- the program: 0 found, 1 one of a set, 2 either way, 3 go to, 4 a place, 5 a look to one side ----------
@@ -358,6 +379,7 @@ module Bor
       when :assert then @out.push(4, n[1])
       when :look then @out.push(5, n[1] + (n[2] >> 128 == 1 ? 4 : 0), *mask(n[2]))
       when :bytes then @out.push(13, n[1].size, *n[1])
+      when :back then @out.push(17, n[1], @fold ? 1 : 0)
       when :table
         @out << 16
         ((@tables ||= {})[n[1]] ||= [n[1], []])[1] << jump

@@ -326,6 +326,7 @@ module Bor
         emit "if !#{ok} { fail cx.rt.elsewhere(\"unicode_normalize of a text it changes\") }"
         return me
       when :parameterize then return hold("cx.rt.parameterize(#{me.code})?", :str) if args.empty?
+      when :upcase_first then return hold("cx.rt.upcase_first(#{settle(me).code})?", me.type == :safe ? :str : :str) if args.empty?
       when :split
         return nil unless args.size == 1 || args.size == 2
         by = expr(args[0])
@@ -339,7 +340,6 @@ module Bor
         end
         if by.type == :regex
           prog, count, = rx(by, n)
-          nope("split by a pattern with groups", n) unless count.zero?
           me = held(settle(me))
           arrays(:str)
           return hold("Vec_new_rt_s(mut cx.a_rt_s, cx.rt.rx_split(#{text(prog)}, #{me.code}, [#{(by.parts || []).map(&:code).join(", ")}], #{lim.code})?)", [:arr, :str])

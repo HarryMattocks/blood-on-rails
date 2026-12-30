@@ -40,4 +40,11 @@ module Lab
   NUMS = [ 3, 1, 2 ].freeze
   def self.pick(*names, last) = "#{names.join("+")}/#{last}"
   def self.case_29 = [ pick(*WORDS, "z"), pick(*NUMS, 9), [ 0, *NUMS ].max, format("%s-%s", *WORDS) ]
+  # Back references, \\u and \\p inside a class, emoji by their property, split with groups.
+  def self.case_30 = [ "aa bb cd", "abab", "xyzzy", "\u00e9\u00e9 ee" ].map { |w| [ w.scan(/(\w)\1/).flatten, w[/(?<two>\w\w)\k<two>/], w.match?(/\A(.)(.)\2\1?/) ] }
+  def self.case_31 = [ "a \u00b7 b", "a\u00a0\u00b7\u00a0b", "a\u00b7b", "x \u00b7 y \u00b7 z" ].map { |w| w.split(/[ \u00a0]\u00b7[ \u00a0]/) }
+  def self.case_32 = [ "Final \u{1F3C6} today", "ok\u2764\uFE0F", "plain", "A\u00e9\u{1F600}b" ].map { |w| [ w.gsub(/[\p{So}\u{FE0F}\u{200D}]/, "*"), w.scan(/[\p{Lu}\d]/), w[/(?<=\p{Ll})\s*[\p{So}\u{FE0F}]/].to_s, w.gsub(/[^\p{L} ]/, "") ] }
+  def self.case_33 = [ "a1b22c", "1a", "ab", "", "a--b-c" ].map { |w| [ w.split(/(\d+)/), w.split(/(-)|(\d)/), w.split(/(?<sep>-+)/), w.split(/(x)?(\d)/, 2) ] }
+  def self.case_34 = [ "Tom &amp; Jerry &lt;3 &quot;x&quot; &#39;y&#39; &#233; &#x1F600; &apos;", "&amp;amp; &bogus; &# &#xZZ; & &amp", "&#65;&#x41;&#0065;&lt&gt;" ].map { |w| CGI.unescapeHTML(w) }
+  def self.case_35 = [ 0, 1, 2, 16, 10.5 ].map { |x| Math.sqrt(x).round(6) }.join(" ") + " " + [ "word", "Word", "1st", "", " x" ].map { |w| w.upcase_first }.join("|")
 end
