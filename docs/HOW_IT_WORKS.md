@@ -16,7 +16,8 @@ The front and the compiled routes are one Blood program. It shares the database,
 |---|---|---|
 | Ask | `app.rb` | Starts the app once and asks Rails for its finished routes, callbacks, validations, associations, enums and constants. Concerns, macros and gems have had their say by then. Columns come from `db/schema.rb`, so a build needs no database. |
 | Compile | `core.rb` | Reads the methods with Prism and works out every type, going over the program until nothing changes. A method is compiled once for each set of argument types. Blocks are written out where they are called. |
-| Ruby | `blocks.rb`, `objects.rb`, `hashes.rb`, `ruby.rb`, `text.rb` | The Ruby an app is written in besides Rails: its own classes, blocks, hashes and lists, errors, text and patterns. |
+| Ruby | `blocks.rb`, `objects.rb`, `hashes.rb`, `sets.rb`, `ruby.rb`, `text.rb` | The Ruby an app is written in besides Rails: its own classes, blocks, hashes, lists and sets, errors, text and patterns. |
+| Cache | `cache.rb` | `Rails.cache` and `rate_limit`, kept where and as Rails keeps them. |
 | Rails | `models.rb`, `web.rb` | Queries, saving, controllers, helpers, forms and templates. The parts of a page that never change become plain text. |
 | Around | `middleware.rb`, `regex.rb` | The app's own middleware, `config.hosts` and its policies, compiled around every page. |
 | Facts | `facts.rb`, `start.rb` | What the compiled code took from the app that may be another value where the app is served, and how to ask for it again. |
@@ -31,7 +32,8 @@ The compiler never guesses. What it does not know stops that route, with the fil
 - **A hash with fixed keys costs nothing**: `opts[:size]` is the value itself. Any other hash is two lists side by side, searched from the front. `[name, 3]` is a tuple. A value that may be of several types carries a mark that says which, and what is asked of it is compiled once for each.
 - **What a module keeps for itself** (`@config ||= ...`) is taken as it is when the app has started, or worked out by Ruby when it cannot differ between requests; the server checks at its start that it is the same there. Anything else kept between requests is refused.
 - **`ENV` and `Rails.env`** are asked for when the server starts, never fixed at the build.
-- **Patterns** are small programs for a matcher that knows groups, `$1`, look-ahead, possessive repeats and `\\g<name>`. A pattern written in ASCII reads UTF-8 as Ruby does; one that asks about the letters of every script (`[[:alpha:]]`) is matched by Rails when the text is not ASCII. `URI.parse` is Ruby's own two patterns, compiled like any other.
+- **A `Set`** is a list in which nothing stands twice, in the order things were put in, as Ruby keeps it. `<<`, `add?`, `|`, `&`, `-`, `==`, `subset?` and `intersect?` mean what they mean for a set; `select` gives a set, `map` a list.
+- **Patterns** are small programs for a matcher that knows groups, `$1`, look-ahead, look-behind of any fixed length, possessive repeats and `\\g<name>`. The text is read as UTF-8. A letter past ASCII in the pattern is matched by its bytes. What such a letter stands for without regard to case, and what a class with such letters takes, is asked of Ruby itself while building, over every character there is: Ruby is not regular there (`/[àâ]/i` does not take `À`, `/à/i` does). `\\p{L}` and its kin are tables of ranges of characters, made the same way and kept after the program. Without regard to case, a text holding one of the few letters that are the same as two letters or as an ASCII one (ß, the Kelvin sign) goes to Rails; so does a text that is not ASCII for `[[:alpha:]]`. `URI.parse` is Ruby's own two patterns, compiled like any other.
 - **Pages.** A block given to a helper gives its content by writing or by its value, as `capture` takes it. A partial's `locals:` line is its signature. A layout may read the page it wraps (`content_for(:layout)`), and a helper may read what was written so far. What a helper works out once and cannot differ between requests (the modules an entry point reaches, say) is worked out by Ruby at the build and checked at the start. `render "dir/#{name}"` picks among the partials that are there.
 
 ## Memory
@@ -55,6 +57,18 @@ The front gives a request to Rails when no compiled route matches, or when compi
 
 With Rails behind, everything a request writes is one transaction that is kept when the answer is ready. So a branch that cannot be compiled may come after a write: what was written is taken back and Rails runs the request from its start. For the same reason an error that leaves a save or a transaction after a write is never given to a `rescue` of the app: the save cannot be taken back alone, so Rails meets the error.
 
+## The cache
+
+`Rails.cache` is one cache for compiled code and Rails: each reads what the other wrote. `runtime/cache.blood` keeps it as the app's store keeps it.
+
+- **Solid Cache:** a row for a key, found by the first eight bytes of the key's SHA-256. The key has its namespace, a list is its things with `/` between, and a key too long is cut and ends in a digest. The value is the entry as Active Support packs it: two bytes that sign it, the kind of payload, the time it expires, its version, the payload. A text is its own bytes; anything else is what `Marshal` writes; from the threshold on the payload is deflated when that makes it shorter, by the same zlib. Rows written here and by Rails are the same byte for byte, but for the time. The cache may be in the app's database or in one of its own, whose place is asked at the start.
+- **MemoryStore** is a store of the program's own, forgotten when Rails answers a request that may have changed what the program keeps. **NullStore** keeps nothing past the request. Any other store does not compile.
+- **Values:** texts, whole numbers of any size a number here holds, floats, true, false, nil, symbols, and lists and hashes of these. The block of `fetch` says what kind is kept under a key; `read` alone takes one of the plain kinds. A value of another kind in the cache is Rails' to read.
+- **Within a request** the store is asked once for a key, as Active Support's local cache does. What a request writes is written when the request is kept, so a request handed to Rails leaves nothing for Rails to find twice. What must be known at once, a count or a write only when nothing is there, is done at once and noted; if the request goes to Rails after all, it is undone first, and Rails does it once.
+- **`rate_limit`** counts in the cache under Rails' own key, by `request.remote_ip` or what `by:` gives, so the limit holds over compiled code and Rails together. `with:` answers past the limit; left to Rails' own, the request goes to Rails. `remote_ip` is worked out from `X-Forwarded-For` and the app's list of trusted proxies; anything but plain addresses there goes to Rails. Solid Cache's trimming of old entries is left to Rails.
+
+`test/cache_shared.py` serves the test app twice on one database and proves it both ways, entry by entry; `test/cache_rows.py` compares the rows.
+
 ## Around the pages
 
 A compiled page must not go round what the app puts before its pages. So the app's middleware stack is compiled too, in its own order: each middleware is one function that calls the next, as in Rack.
@@ -63,7 +77,8 @@ A compiled page must not go round what the app puts before its pages. So the app
 - **Whatever a middleware answers itself is not compiled:** a 403 from a guard, a redirect in the place of a 404, a raised error. There Rails answers the request. That is right as long as nothing was written, so a route that may write is not compiled behind a middleware that may replace its answer afterwards.
 - **`config.hosts`:** a host the plain names of the list allow goes on; for any other, Rails decides.
 - **The content security policy** is written as Rails builds it, report-only or not, with the nonce of the request in the header and in `csp_meta_tag`. A source that is code is compiled. The permissions policy and the default headers are written too.
-- **Middleware of gems** that do nothing for an ordinary request are listed by hand in `middleware.rb`, each with what was read in its source, the digest of the file it was read in, and which requests still go to Rails: RequestStore, Sentry while it is not initialized, OmniAuth with OpenID Connect for every path but its own.
+- **Middleware of gems** that do nothing for an ordinary request are listed by hand in `middleware.rb`, each with what was read in its source, the digest of the file it was read in, and which requests still go to Rails: RequestStore, Sentry, OmniAuth with OpenID Connect for every path but its own.
+- **Sentry** does nothing while it is not initialized. Initialized without tracing or profiling, all it would send for a request that ends well is the count of sessions, so a compiled page is answered here; a request that ends in an error Sentry would report is handed to Rails whole, which raises the error again where Sentry sees it. What the app notes for a report (`Sentry.set_user`) is skipped, and a report it makes itself (`Sentry.capture_exception`) sends the request to Rails. With tracing or profiling on, Sentry follows every request, and the compiled routes stay off. Which of these holds is asked at the build and at every start.
 
 A middleware that cannot be compiled keeps the whole app with Ruby, and `bor check` names it with file, line and reason. A pattern is matched on ASCII text only and an address is read in its plain forms; anything else in a request goes to Rails.
 
