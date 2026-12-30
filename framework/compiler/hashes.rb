@@ -168,7 +168,8 @@ module Bor
       fan(p, effect: true) { |x| add_text(x); NIL }
     end
     def write(v)
-      return super unless !v.parts && any?(v.type)
+      nope("a list on a page") if v.is_a?(V) && v.parts && v.parts[0] == :list
+      return super unless v.is_a?(V) && !v.parts && any?(v.type)
       fan(v, effect: true) { |x| write(x); NIL }
     end
     def json(v)
@@ -357,7 +358,15 @@ module Bor
       mixed?(r) && !mixed?(a) && !mixed?(b) ? nil : r
     end
     def mixed?(t) = any?(t) || (t.is_a?(Array) && t.drop(1).flatten(1).any? { _1.is_a?(Array) && mixed?(_1) })
-    def real_type(v) = v.type == :options ? [:hash, key_type(v.lit.keys), v.lit.values.map { _1.type == :options ? real_type(_1) : _1.parts && !_1.type.is_a?(Array) ? :str : _1.type }.reduce { |a, b| join(a, b) } || :never] : v.type
+    def real_type(v)
+      # A list of different kinds of thing will be a tuple, or a list of things of several kinds.
+      if v.parts && v.parts[0] == :list && v.type[1] == :mixed
+        ts = v.parts[1].map { real_type(_1) }
+        return ts.size <= 6 ? [:tup, ts] : [:arr, ts.reduce { |a, b| union(a, b) || :mixed }]
+      end
+      plain_real_type(v)
+    end
+    def plain_real_type(v) = v.type == :options ? [:hash, key_type(v.lit.keys), v.lit.values.map { _1.type == :options ? real_type(_1) : _1.parts && !_1.type.is_a?(Array) ? :str : _1.type }.reduce { |a, b| join(a, b) } || :never] : v.type
 
     def give(v)
       # What only the compiler can hold cannot come out of a function: then the method is written out where it is called.
@@ -548,7 +557,7 @@ module Bor
 
     # A hash the compiler holds, asked by fixed keys.
     def options_call(me, n, args, used)
-      h = me.lit
+      h = me.lit or nope("a hash the compiler lost hold of", n)
       key = ->(a) { v = expr(a); v.lit.nil? || ![Symbol, String, Integer].include?(v.lit.class) ? nil : v.lit }
       case n.name
       when :[], :fetch, :dig, :key?, :has_key?, :include?, :member?

@@ -185,6 +185,13 @@ module Bor
         p = expr(args[0])
         return match_test_quiet(me, p, n) if p.type == :regex
       when :[], :slice
+        # text[2..]: from there to the end.
+        if args.size == 1 && args[0].is_a?(Prism::RangeNode) && args[0].right.nil? && args[0].left
+          from = held(need(settle(expr(args[0].left)), name))
+          me = held(settle(me))
+          nope("a part of a text from #{show(from.type)}", n) unless from.type == :int
+          return hold("cx.rt.chars_at(#{me.code}, #{from.code}, 4611686018427387904)", [:opt, :str])
+        end
         a = args[0] && expr(args[0])
         return nil unless a
         if a.type == :regex
@@ -466,6 +473,7 @@ module Bor
         case n.name
         when :env then return V.new(fact_text(["rails", "env"], "Rails.env").code, :rails_env)
         when :root then nope("Rails.root", n)
+        when :logger then return V.new(nil, :logger)
         when :configuration then return V.new(nil, :rails_conf, [])
         end
       end
@@ -502,6 +510,12 @@ module Bor
       return V.new("cx.rt.same(#{me.code}, #{text(n.name.to_s.chomp("?"))})", :bool) if n.name.end_with?("?") && args.empty? && n.name != :local?
       return V.new("(cx.rt.same(#{me.code}, #{text("development")}) || cx.rt.same(#{me.code}, #{text("test")}))", :bool) if n.name == :local?
       typed_call(s, n, args, used)
+    end
+    # What is logged is not part of the answer. The words are still worked out, since working them out may do something.
+    def logger_call(_me, n, args, _used)
+      return nil unless %i[debug info warn error fatal unknown].include?(n.name)
+      args.each { |a| settle(expr(a)) }
+      NIL
     end
     def rails_app_call(me, n, args, used) = %i[config configuration].include?(n.name) && args.empty? ? V.new(nil, :rails_conf, []) : super
     # A setting of the app, asked for at the start: `config.x.anything`, and the plain settings of Rails.

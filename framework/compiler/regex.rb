@@ -15,6 +15,8 @@ module Bor
     ESCAPES = { "n" => 10, "t" => 9, "r" => 13, "f" => 12, "v" => 11, "a" => 7, "e" => 27, "0" => 0 }
     ASSERTS = { "A" => 1, "z" => 2, "Z" => 3, "b" => 6, "B" => 7 }
     LIMIT = 4000
+    # With groups the program may be longer: its jumps are two bytes wide.
+    LONG = 60_000
 
     def self.compile(re) = new(re).program
     # With groups: a program for the matcher in runtime/ruby.blood, which tells where the pattern and each of its groups
@@ -42,7 +44,7 @@ module Bor
       no("more than 100 groups") if @count > 100
       emit(tree)
       @out << 0
-      no("it is too long") if @out.size > LIMIT
+      no("it is too long") if @out.size > (@groups ? LONG : LIMIT)
       @out.pack("C*").unpack1("H*")
     end
 
@@ -231,7 +233,7 @@ module Bor
     def jump(to = 0) = (@out.push(to & 255, to >> 8); here - 2)
     def patch(at, to) = (@out[at] = to & 255; @out[at + 1] = to >> 8)
     def emit(n)
-      no("it is too long") if @out.size > LIMIT
+      no("it is too long") if @out.size > (@groups ? LONG : LIMIT)
       case n[0]
       when :cat then n[1].each { emit(_1) }
       when :set then @out.push(1, *mask(n[1]))

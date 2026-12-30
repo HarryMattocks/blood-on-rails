@@ -351,7 +351,19 @@ module Bor
       b, y = lines { v = body(no); used ? settle(v) : v }
       @fn.depth -= 1
       # Two hashes the compiler holds become one whose values are chosen when the program runs (hashes.rb).
-      return either_options(c, a, x, b, y) if used && x.type == :options && y.type == :options
+      return either_options(c, a, x, b, y) if used && x.type == :options && y.type == :options && x.lit && y.lit
+      # One side is something only the compiler holds: it comes out as it is when the other side never ends, and
+      # as a value of the program when the other side gives one.
+      if used && [x, y].any? { |v| static?(v) && !(v.parts && v.parts[0] == :list) }
+        if x.type == :never || y.type == :never
+          emit "if #{c} {"
+          @fn.lines.concat(a)
+          if b.any? then emit "} else {"; @fn.lines.concat(b) end
+          emit "}"
+          return x.type == :never ? y : x
+        end
+        x, y = real_in(a, x), real_in(b, y)
+      end
       if used
         x, y = blend(x, y)
         t = join(x.type, y.type)

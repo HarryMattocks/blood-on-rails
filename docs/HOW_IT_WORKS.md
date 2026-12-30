@@ -16,12 +16,22 @@ The front and the compiled routes are one Blood program. It shares the database,
 |---|---|---|
 | Ask | `app.rb` | Starts the app once and asks Rails for its finished routes, callbacks, validations, associations, enums and constants. Concerns, macros and gems have had their say by then. Columns come from `db/schema.rb`, so a build needs no database. |
 | Compile | `core.rb` | Reads the methods with Prism and works out every type, going over the program until nothing changes. A method is compiled once for each set of argument types. Blocks are written out where they are called. |
+| Ruby | `blocks.rb`, `objects.rb`, `hashes.rb`, `ruby.rb`, `text.rb` | The Ruby an app is written in besides Rails: its own classes, blocks, hashes and lists, errors, text and patterns. |
 | Rails | `models.rb`, `web.rb` | Queries, saving, controllers, helpers, forms and templates. The parts of a page that never change become plain text. |
 | Around | `middleware.rb`, `regex.rb` | The app's own middleware, `config.hosts` and its policies, compiled around every page. |
 | Facts | `facts.rb`, `start.rb` | What the compiled code took from the app that may be another value where the app is served, and how to ask for it again. |
 | Write | `build.rb` | One Blood program. A route that cannot be compiled is left out, with its reason. |
 
 The compiler never guesses. What it does not know stops that route, with the file and the line.
+
+## Plain Ruby
+
+- **Objects of the app's own classes** are numbers too: a place in the pool of their class, where the instance variables stand with the types the compiler found. `Data` and `Struct` classes, inheritance, modules, `super`, `==` as the class defines it. An object a constant holds is made once when the program starts, below the memory a request may use, and may not be changed afterwards.
+- **A method that takes a block is written out where it is called**, with the block in it. So is a method given something only the compiler can hold: a lambda, or a hash whose keys the source spells out. `return`, `next` and `break` out of such code are jumps that the place they leave for catches.
+- **A hash with fixed keys costs nothing**: `opts[:size]` is the value itself. Any other hash is two lists side by side, searched from the front. `[name, 3]` is a tuple. A value that may be of several types carries a mark that says which, and what is asked of it is compiled once for each.
+- **What a module keeps for itself** (`@config ||= ...`) is taken as it is when the app has started, or worked out by Ruby when it cannot differ between requests; the server checks at its start that it is the same there. Anything else kept between requests is refused.
+- **`ENV` and `Rails.env`** are asked for when the server starts, never fixed at the build.
+- **Patterns** are small programs for a matcher that knows groups, `$1` and look-ahead. It reads ASCII; any other text is matched by Rails.
 
 ## Memory
 
@@ -58,5 +68,7 @@ We also compiled ordinary Ruby ahead of time inside the engine. Small loops beca
 ## Proof
 
 `framework/test/compare.py` sends the same requests to Rails and to the compiled app, each with its own copy of the database, and compares status, headers and body: pages, forms, wrong tokens, bad input, signed in and signed out. Times, tokens and ids are the only differences allowed. The club site gives 190 answers of 190 on SQLite and on PostgreSQL, with ten middleware of its own in the stack, a policy with a nonce, `config.hosts` and constants made from `ENV`.
+
+`framework/test/lab.sh` runs plain Ruby methods compiled and on CRuby and compares what they give: four written files (311 cases) and cases made by chance by `lab_gen.rb`, 400 to a seed. The generated cases found some fifteen faults, four of them wrong answers and three a bad index that stopped the program; five seeds after the last fix give 2,000 of 2,000.
 
 `framework/test/guards.asks` runs the club behind `bor server` with a key at the door and settings the build did not know. It compares every answer with Rails' and reads the log of the compiled routes to see who gave it: 272 of 275 answers are the same (the three are in the front's relaying, not in a compiled answer), 253 come from compiled code, and none of the requests a guard stops is among them. The same holds before the facts have come, with one more middleware than at the build, with a constant of another kind, and when the helper fails: then compiled code answers nothing.

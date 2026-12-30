@@ -284,7 +284,7 @@ module Bor
       super
     end
     def write(v)
-      return super unless !v.parts && wordy?(v.type)
+      return super unless v.is_a?(V) && !v.parts && wordy?(v.type)
       write(worded(v))
     end
 
