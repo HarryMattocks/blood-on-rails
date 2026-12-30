@@ -403,6 +403,16 @@ module Bor
       V.new(nil, :str, nil, squeeze(parts))
     end
 
+    # The function behind `here`: for each route its controller, the controller's short name, the action, the pattern.
+    def here_function
+      return [] unless @asks_here
+      rows = @app.routes.each_with_index.filter_map do |r, i|
+        k = Object.const_get("#{r.controller.camelize}Controller") rescue next
+        "#{i} => { if what == 0 { #{text(r.controller)} } else if what == 1 { #{text(k.controller_name)} } else if what == 2 { #{text(r.action.to_s)} } else { #{text(r.journey.path.spec.to_s)} } }"
+      end
+      ["fn page_here(mut cx: Cx, what: i64) -> rt.S fails { rt.Raise } {", "match cx.rt.own {", *rows.map { "#{_1}," }, "_ => { fail cx.rt.elsewhere(\"a page whose route is not known\") }", "}", "}"]
+    end
+
     # ---------- the address of the page itself ----------
 
     # `url_for(only_path: false, host: ...)`: the page's own address. Rails makes it from the route that answers and
@@ -471,6 +481,7 @@ module Bor
     end
     # The route's own pattern, as `request.route_uri_pattern` has it.
     def route_pattern(n)
+      return here(:pattern) if view?
       rs = routes_here
       specs = rs.map { _1.journey.path.spec.to_s }
       return from_ruby(specs[0]) if specs.uniq.size == 1
@@ -557,6 +568,7 @@ module Bor
     # `helpers.x(...)` in a controller, `self.x(...)` in a page: the helper as a page calls it. One of the app's own is
     # called as it stands; one of Rails' is asked as a page asks, with what it is given worked out here first.
     def helpers_call(me, n, args, used)
+      me = V.new(me.code, [:helpers, @fn.raw_cls]) if me.type[1] == :self
       c = Object.const_get(me.type[1])
       bare = (@bare ||= {}.compare_by_identity)[n] ||= n.instance_of?(Hashes::Rewritten) ? Hashes::Rewritten.new(n.node.copy(receiver: nil, call_operator_loc: nil), n.args, n.block, n.as) : n.copy(receiver: nil, call_operator_loc: nil)
       return free_call(bare, args, used) if view?
@@ -629,7 +641,17 @@ module Bor
       super
     end
     # `self` in a helper is the page with its helpers: something to hand on (resolver: self), not a value.
-    def on_self_node(n) = @fn.kind == :view && @fn.me.nil? ? V.new("0", [:helpers, @fn.cls]) : super
+    def on_self_node(n) = @fn.kind == :view && @fn.me.nil? ? V.new("0", [:helpers, :self]) : super
+    # Which page this is, inside a template or a helper: asked while the program runs, so that a layout is written once
+    # for all the pages that have it.
+    HERE = { controller_path: 0, controller_name: 1, action_name: 2 }.freeze
+    HERE.each_key { |k| define_method(:"do_#{k}") { |n, args| (view? || shared_code?) && args.empty? ? here(k) : super(n, args) } }
+    # Code of a concern, or of a controller others are made from, means every page that has it.
+    def shared_code? = @fn.kind == :controller && @fn.mod.is_a?(Module) && @fn.mod.name != @fn.raw_cls.to_s
+    def here(what)
+      @asks_here = true
+      hold("page_here(mut cx, #{HERE[what] || 3})?", :str)
+    end
     def request_call(me, n, args, used)
       return do_content_security_policy_nonce(n, args) if n.name == :content_security_policy_nonce && args.empty?
       return route_pattern(n) if n.name == :route_uri_pattern && args.empty?

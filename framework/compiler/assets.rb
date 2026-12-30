@@ -65,10 +65,13 @@ module Bor
     end
     def page_config_call(_me, n, args, _used) = n.name == :asset_host && args.empty? ? asset_host(n) : nil
     def asset_host(n)
-      c = Object.const_get(@fn.cls)
+      note(:asset_host)
+      c = Object.const_get(@fn.raw_cls)
       nope("asset_host of #{c}", n) unless c.respond_to?(:config)
       h = c.config.asset_host
       nope("an asset_host that is worked out for each asset", n) unless h.nil? || h.is_a?(String)
+      c = Object.const_get(@fn.cls) if h != ActionController::Base.config.asset_host
+      c = ActionController::Base if h == ActionController::Base.config.asset_host
       fact(["asset_host", c.name], "where assets are served from", n)
     end
 

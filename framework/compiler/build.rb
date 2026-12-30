@@ -209,6 +209,8 @@ module Bor
       code, renamed = merged(@fns.values.compact.map(&:flatten).reject(&:empty?))
       code = code.gsub(/cx\.a_(\w+?)_new\(\[/) { "Vec_new_#{$1}(mut cx.a_#{$1}, [" }
       out << code
+      out.concat(here_function)
+      out.concat(page_parts(renamed))
       out << HELPERS
       out.concat(dispatch(table.map { |r, f| [r, f && renamed.fetch(f, f)] }))
       hdr = "x-frame-options: SAMEORIGIN\r\nx-xss-protection: 0\r\nx-content-type-options: nosniff\r\nx-permitted-cross-domain-policies: none\r\nreferrer-policy: strict-origin-when-cross-origin\r\n"

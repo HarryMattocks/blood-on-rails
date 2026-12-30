@@ -5,6 +5,7 @@ module ModulesHelper
   READ = Concurrent::Map.new
 
   def drawn_modules(names)
+    @every_module = true if names.size > 1
     module_closure(names).filter_map do |name|
       url, package = known_modules[name]
       next unless url
@@ -12,9 +13,11 @@ module ModulesHelper
     end
   end
 
+  def native_drawn? = request.user_agent.to_s.include?("Club/")
+
   private
     def known_modules
-      @known_modules ||= KNOWN.compute_if_absent([ "v1", config.asset_host ]) do
+      @known_modules ||= KNOWN.compute_if_absent([ "v1", config.asset_host, @every_module, native_drawn? ]) do
         Rails.application.importmap.preloaded_module_packages(resolver: self).to_h { |url, package| [ package.name, [ url, package ].freeze ] }.freeze
       end
     end

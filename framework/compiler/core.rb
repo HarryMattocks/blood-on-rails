@@ -188,7 +188,7 @@ module Bor
       end
       return v if v.type == :range || v.type == :bounds
       return V.new(text(v.parts.join), v.type, v.parts.join) if v.parts.all?(String)
-      return v.parts[0] if v.parts.size == 1 && v.parts[0].type == v.type
+      return settle(v.parts[0]) if v.parts.size == 1 && v.parts[0].type == v.type
       at = tmp
       ps = v.parts.map { ready(_1) }
       emit "let #{at} = cx.rt.begin()"

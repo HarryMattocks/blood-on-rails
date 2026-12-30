@@ -343,7 +343,7 @@ module Bor
         when :respond_to?
           # Of the controller or module itself: Ruby knows, since the app has run.
           if @fn.me.nil? && args.size.between?(1, 2) && (s = expr(args[0]).lit).is_a?(Symbol) && !own_method?(:respond_to?)
-            k = %i[controller view].include?(@fn.kind) ? Object.const_get(@fn.cls) : @fn.mod
+            k = %i[controller view].include?(@fn.kind) ? (note(:answers, s); Object.const_get(@fn.raw_cls)) : @fn.mod
             all = args[1] && expr(args[1]).lit
             return from_ruby(@fn.kind == :module ? k.respond_to?(s, !!all) : (k.method_defined?(s) || column_method?(k, s) || (!!all && k.private_method_defined?(s)))) if k.is_a?(Module) && @fn.kind != :view
             # A page answers to its helpers and to what its controller hands it as helpers.
@@ -354,7 +354,7 @@ module Bor
         when :try
           # try(:name) of the page or controller itself: the method if it is there, nothing if not.
           if @fn.me.nil? && args.size >= 1 && (s = expr(args[0]).lit).is_a?(Symbol) && !own_method?(:try)
-            k = %i[controller view].include?(@fn.kind) ? Object.const_get(@fn.cls) : nil
+            k = %i[controller view].include?(@fn.kind) ? (note(:answers, s); Object.const_get(@fn.raw_cls)) : nil
             there = k && (@fn.kind == :view ? (k._helpers.public_method_defined?(s) || ActionView::Base.public_method_defined?(s)) : k.public_method_defined?(s))
             return NIL if k && !there
             return free_call(Hashes::Rewritten.new(n, args[1..], n.block, s), args[1..], used) || nope("`#{s}`", n) if k

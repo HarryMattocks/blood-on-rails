@@ -29,6 +29,9 @@ module Bor
         when :links then @app.find_def(cls, :default_url_options)&.node.object_id
         when :dir then partial_dir(cls, what[1])
         when :is_action then what[1] == action.to_s
+        when :per_page then page_version(what[1], cls, action)
+        when :answers then answers_to(cls, what[1])
+        when :asset_host then Object.const_get(cls).config.asset_host.then { _1.nil? || _1.is_a?(String) ? _1 : cls }
         end
       end
     end
@@ -61,8 +64,63 @@ module Bor
       c = Object.const_get(cls)
       view ? c._helper_methods.include?(name) || c._helpers.method_defined?(name) || ActionView::Base.method_defined?(name) : c.method_defined?(name) || (all && c.private_method_defined?(name))
     end
+    # Everything respond_to? and try can come to for this name, on the controller and on its pages.
+    def answers_to(cls, name)
+      k = Object.const_get(cls)
+      h = k.respond_to?(:_helpers) ? k._helpers : nil
+      [k.public_method_defined?(name), k.method_defined?(name), k.private_method_defined?(name), h&.public_method_defined?(name), h&.method_defined?(name), h&.private_method_defined?(name)]
+    end
     def partial_dir(cls, name)
       Object.const_get(cls).ancestors.grep(Class).filter_map { _1.controller_path if _1.respond_to?(:controller_path) && _1.controller_path }.find { @app.view_names("#{_1}/_#{name}").any? }
+    end
+
+    # ---------- a partial that is different on every page ----------
+
+    # A layout is one function for all the pages that have it. A partial in it that hangs on which page it is (it writes
+    # the page's own address) is written once for each page, and called by way of a function that asks which page this is.
+    PerPage = Struct.new(:id, :path, :format, :locals, :made)
+    def template(path, format, locals = {}, cls = @fn.raw_cls)
+      outer = @fn
+      return super unless outer && outer.kind == :view && @making && locals.values.all? { |v| v.parts.nil? && !static?(v) }
+      before = outer.deps.dup
+      name = super
+      deps = @fn_deps[@key_of[name]]
+      return name unless deps && (deps.key?(:cls) || deps.key?(:action))
+      kinds = locals.transform_values { |v| V.new("0", v.type, v.lit) }
+      at = [path, format, kinds.transform_values { [_1.type, _1.lit] }]
+      p = @per_page[at] ||= PerPage.new(@per_page.size + 1, path, format, kinds, {})
+      p.made[[cls.to_s, outer.raw_action.to_s]] = name
+      outer.deps.replace(before)
+      outer.deps[[:per_page, at]] = true
+      "page_part_#{p.id}"
+    end
+    # Asked when a function that has such a partial is looked at for another page: the partial is written for that page.
+    def page_version(at, cls, action)
+      p = @per_page[at]
+      k = [cls.to_s, action.to_s]
+      return true if p.made.key?(k)
+      p.made[k] = nil
+      was = @fn.deps.dup
+      p.made[k] = begin
+        with_ctx(ctx_now.merge(kind: :middleware)) { template(p.path, p.format, p.locals, cls) }
+      rescue Unsupported => e
+        raise if e.is_a?(Blocked) || e.is_a?(Refused)
+        :rails
+      end
+      true
+    ensure
+      @fn.deps.replace(was) if was
+    end
+    def page_parts(renamed)
+      (@per_page || {}).values.flat_map do |p|
+        args = p.locals.map { |k, v| "p_#{k}: #{blood(v.type)}" }
+        by = p.made.group_by { |_, f| f }.map do |f, ks|
+          own = ks.flat_map { |(c, a), _| @app.routes.each_index.select { |i| r = @app.routes[i]; "#{r.controller.camelize}Controller" == c && r.action.to_s == a } }
+          next if own.empty? || !f.is_a?(String)
+          "if #{own.map { "cx.rt.own == #{_1}" }.join(" || ")} { return #{renamed.fetch(f, f)}(#{["mut cx", *p.locals.keys.map { |k| "p_#{k}" }].join(", ")})? }"
+        end
+        ["fn page_part_#{p.id}(#{["mut cx: Cx", *args].join(", ")}) needs { #{Compiler::NEEDS} } fails { rt.Raise } {", *by.compact, "if true { fail cx.rt.elsewhere(\"a part of the page that is Rails' here\") }", "}"]
+      end
     end
 
     # The key of a function that will do for this page: one there is already, or a new one.
@@ -95,6 +153,7 @@ module Bor
           deps = inner.deps
           hand_on(outer, deps)
           if @fns[key]
+            @key_of[name] = key
             @fn_deps[key] = deps
             if (base, cls, action = @bases_of[key])
               (@shared[base] ||= []) << [key, deps.keys.to_h { |k| [k, answer_for(k, cls, action)] }, cls, action]
@@ -110,7 +169,7 @@ module Bor
     end
     def run(&b)
       super do
-        @shared, @bases_of, @fn_deps, @making = {}, {}, {}, []
+        @shared, @bases_of, @fn_deps, @making, @per_page, @key_of = {}, {}, {}, [], {}, {}
         b.call
       end
     end
