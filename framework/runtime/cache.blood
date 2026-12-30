@@ -15,6 +15,9 @@ namespace rt
 
 /// A value as Marshal knows it. kind: 0 nil, 1 true, 2 false, 3 whole number, 4 float, 5 text, 6 symbol, 7 list,
 /// 8 hash (its things are key, value, key, value), 9 text that is bytes.
+/// 10 a time in a zone (ActiveSupport::TimeWithZone): n its moment in microseconds, s the zone's name, f the seconds
+/// its clock stands ahead of UTC then. 11 a Time on the UTC clock, as one stands inside a time in a zone. 12 a date:
+/// n its days since 1970.
 @derive(Copy) pub struct Mv { kind: u8, n: i64, f: f64, s: S, at: u32 }
 /// What a request knows of a key: state 0 not there, 1 there; `due` 1 to be written, 2 to be deleted when kept.
 @derive(Copy) pub struct CacheSeen { key: S, value: S, state: u8, due: u8 }
@@ -28,11 +31,13 @@ pub struct Cache {
     seen: Vec<CacheSeen>, done: Vec<CacheDone>,
     keys: Map<str, u64>, vals: Vec<Vec<u8>>, own_keys: Map<str, u64>, own_vals: Vec<Vec<u8>>,
     nodes: Vec<Mv>, lists: Vec<Vec<u32>>, syms: Vec<S>, objs: Vec<u32>, floats: Vec<(u64, u32)>, count: u32, e: S,
+    // for times: the names Marshal writes with them, where "UTC" stands among what was written, and each zone's name
+    words: Vec<S>, utc_at: i64, zone_at: Vec<(S, u32)>,
 }
 pub fn Cache.new() -> Cache {
     Cache { kind: 0, own_db: false, pg: false, db: 0, place: "", table: "solid_cache_entries", stmts: Map.new(),
         prefix: "", max_key: 1024, sha_keys: true, threshold: 1024, compress: true, expires_in: 0.0 - 1.0,
-        seen: [], done: [], keys: Map.new(), vals: [], own_keys: Map.new(), own_vals: [], nodes: [], lists: [], syms: [], objs: [], floats: [], count: 0, e: S { v: 0 } }
+        seen: [], done: [], keys: Map.new(), vals: [], own_keys: Map.new(), own_vals: [], nodes: [], lists: [], syms: [], objs: [], floats: [], count: 0, e: S { v: 0 }, words: [], utc_at: 0 - 1, zone_at: [] }
 }
 
 // ---------- values ----------
@@ -43,6 +48,9 @@ pub fn Rt.mv_int(mut r: Rt, n: i64) -> u32 { r.mv(Mv { kind: 3, n, f: 0.0, s: S 
 pub fn Rt.mv_float(mut r: Rt, f: f64) -> u32 { r.mv(Mv { kind: 4, n: 0, f, s: S { v: 0 }, at: 0 }) }
 pub fn Rt.mv_str(mut r: Rt, s: S) -> u32 { r.mv(Mv { kind: 5, n: 0, f: 0.0, s, at: 0 }) }
 pub fn Rt.mv_sym(mut r: Rt, s: S) -> u32 { r.mv(Mv { kind: 6, n: 0, f: 0.0, s, at: 0 }) }
+pub fn Rt.mv_time(mut r: Rt, t: i64, zone: S, ahead: i64) -> u32 { r.mv(Mv { kind: 10, n: t, f: ahead.to_f64(), s: zone, at: 0 }) }
+pub fn Rt.mv_date(mut r: Rt, days: i64) -> u32 { r.mv(Mv { kind: 12, n: days, f: 0.0, s: S { v: 0 }, at: 0 }) }
+pub fn Rt.mv_utc(r: Rt, x: u32) -> bool { r.reads(r.cache.nodes[x.to_u64()].s, "UTC") }
 pub fn Rt.mv_list(mut r: Rt) -> u32 { r.mv_many(7) }
 pub fn Rt.mv_hash(mut r: Rt) -> u32 { r.mv_many(8) }
 pub fn Rt.mv_push(mut r: Rt, to: u32, x: u32) { let at = r.cache.nodes[to.to_u64()].at.to_u64()
@@ -151,6 +159,45 @@ fn Rt.mar_value(mut r: Rt, x: u32) needs { crypt.Ssl } fails { Raise } {
     else if m.kind == 9 { r.cache.count += 1
         r.text.push_byte('"')
         r.mar_bytes(m.s) }
+    else if m.kind == 10 {
+        // [the moment on the UTC clock, the zone's name, the same moment on the zone's clock]. Where the two clocks
+        // agree Rails has one Time for both, and Marshal names it a second time by its number.
+        r.cache.count += 2
+        r.text.push_byte('U')
+        r.mar_sym(r.cache.words[0])
+        r.text.push_byte('[')
+        r.mar_long(3)
+        let utc = r.mar_time(m.n)?
+        let known: i64 = 0 - 1
+        for i in 0..r.cache.zone_at.len() { if r.same(r.cache.zone_at[i].0, m.s) { known = r.cache.zone_at[i].1.to_i64() } }
+        if known >= 0 { r.text.push_byte('@')
+            r.mar_long(known) }
+        else { r.cache.zone_at.push((m.s, r.cache.count))
+            r.cache.count += 1
+            r.text.push_byte('I')
+            r.text.push_byte('"')
+            r.mar_bytes(m.s)
+            r.text.push_byte(6)
+            r.mar_sym(r.cache.e)
+            r.text.push_byte('T') }
+        let ahead = m.f.to_i64()
+        if ahead == 0 { r.text.push_byte('@')
+            r.mar_long(utc.to_i64()) }
+        else { let _ = r.mar_time(m.n + ahead * 1_000_000)? }
+    }
+    else if m.kind == 12 {
+        // Date: [0, its Julian day, 0, 0, 0, the day the calendar changed]
+        r.cache.count += 2
+        r.text.push_byte('U')
+        r.mar_sym(r.cache.words[4])
+        r.text.push_byte('[')
+        r.mar_long(6)
+        let parts = [0i64, m.n + 2440588, 0, 0, 0]
+        for p in parts { let i = r.mv_int(p)
+            r.mar_value(i)? }
+        let g = r.mv_float(2299161.0)
+        r.mar_value(g)?
+    }
     else if m.kind == 6 {
         for c in r.view(m.s) { if c >= 128 { fail r.elsewhere("a symbol that is not ASCII, for the cache") } }
         r.mar_sym(m.s)
@@ -164,8 +211,40 @@ fn Rt.mar_value(mut r: Rt, x: u32) needs { crypt.Ssl } fails { Raise } {
             r.mar_value(kid)? }
     }
 }
+/// A Time on the UTC clock as Marshal writes it: eight bytes that say its year, month, day, hour, minute, second
+/// and microseconds, and the name of its zone, which is one text for every such Time. Gives its number among what
+/// was written.
+fn Rt.mar_time(mut r: Rt, t: i64) -> u32 fails { Raise } {
+    let c = civil(t)
+    if c.y < 1900 || c.y > 60000 { fail r.elsewhere("a time in a year the cache is not written for here") }
+    let p: u64 = 0x80000000 | 0x40000000 | ((c.y - 1900).to_u64() << 14) | ((c.m - 1).to_u64() << 10) | (c.d.to_u64() << 5) | c.h.to_u64()
+    let q: u64 = (c.i.to_u64() << 26) | (c.s.to_u64() << 20) | c.us.to_u64()
+    r.text.push_byte('I')
+    r.text.push_byte('u')
+    r.mar_sym(r.cache.words[1])
+    r.mar_long(8)
+    for i in 0..4u64 { r.text.push_byte(((p >> (8 * i)) & 255).to_u8()) }
+    for i in 0..4u64 { r.text.push_byte(((q >> (8 * i)) & 255).to_u8()) }
+    r.mar_long(1)
+    r.mar_sym(r.cache.words[2])
+    if r.cache.utc_at >= 0 { r.text.push_byte('@')
+        r.mar_long(r.cache.utc_at) }
+    else { r.cache.utc_at = r.cache.count.to_i64()
+        r.cache.count += 1
+        r.text.push_byte('I')
+        r.text.push_byte('"')
+        r.mar_bytes(r.cache.words[3])
+        r.text.push_byte(6)
+        r.mar_sym(r.cache.e)
+        r.text.push_byte('F') }
+    r.cache.count += 1
+    r.cache.count - 1
+}
 /// Marshal.dump of a value.
 pub fn Rt.marshal(mut r: Rt, x: u32) -> S needs { crypt.Ssl } fails { Raise } {
+    r.cache.utc_at = 0 - 1
+    r.cache.zone_at.truncate(0)
+    r.cache.words = [r.str("ActiveSupport::TimeWithZone"), r.str("Time"), r.str("zone"), r.str("UTC"), r.str("Date")]
     r.cache.syms.truncate(0)
     r.cache.floats.truncate(0)
     r.cache.count = 0
@@ -216,6 +295,37 @@ fn Rt.unmar_sym(mut r: Rt, base: u64, b: [u8], mut pos: u64) -> S fails { Raise 
         return r.cache.syms[i.to_u64()] }
     fail r.mv_other()
 }
+/// A Time inside a time in a zone: written out, or named by its number. One finer than a microsecond, or not on the
+/// UTC clock, is Rails' to read.
+fn Rt.unmar_time(mut r: Rt, base: u64, b: [u8], mut pos: u64, depth: u32) -> u32 needs { crypt.Ssl } fails { Raise } {
+    let odd = "a cached time of a kind compiled code does not read"
+    if pos + 1 >= b.len() { fail r.mv_other() }
+    if b[pos] == '@' { let x = r.unmar_value(base, b, mut pos, depth + 1)?
+        if r.mv_kind(x) != 11 { fail r.elsewhere(odd) }
+        return x }
+    if b[pos] != 'I' || b[pos + 1] != 'u' { fail r.elsewhere(odd) }
+    pos += 2
+    let class = r.unmar_sym(base, b, mut pos)?
+    if !r.reads(class, "Time") { fail r.elsewhere(odd) }
+    let eight = r.unmar_bytes(base, b, mut pos)?
+    if eight.len() != 8 { fail r.elsewhere(odd) }
+    let v = r.view(eight)
+    let p: u64 = v[0].to_u64() | (v[1].to_u64() << 8) | (v[2].to_u64() << 16) | (v[3].to_u64() << 24)
+    let q: u64 = v[4].to_u64() | (v[5].to_u64() << 8) | (v[6].to_u64() << 16) | (v[7].to_u64() << 24)
+    if (p >> 30) != 3 { fail r.elsewhere(odd) }
+    let days = days_of(((p >> 14) & 0xFFFF).to_i64() + 1900, ((p >> 10) & 15).to_i64() + 1, ((p >> 5) & 31).to_i64())
+    let secs = (p & 31).to_i64() * 3600 + ((q >> 26) & 63).to_i64() * 60 + ((q >> 20) & 63).to_i64()
+    let t = (days * 86400 + secs) * 1_000_000 + (q & 0xFFFFF).to_i64()
+    let n = r.unmar_long(b, mut pos)?
+    for _i in 0..n.to_u64() {
+        let name = r.unmar_sym(base, b, mut pos)?
+        let _ = r.unmar_value(base, b, mut pos, depth + 1)?
+        if !r.reads(name, "zone") { fail r.elsewhere(odd) }
+    }
+    let x = r.mv(Mv { kind: 11, n: t, f: 0.0, s: S { v: 0 }, at: 0 })
+    r.cache.objs.push(x)
+    x
+}
 /// One value of Marshal's. `base` is where `b` stands in the request's text, so that texts need not be copied.
 fn Rt.unmar_value(mut r: Rt, base: u64, b: [u8], mut pos: u64, depth: u32) -> u32 needs { crypt.Ssl } fails { Raise } {
     if pos >= b.len() || depth > 200 { fail r.mv_other() }
@@ -265,6 +375,41 @@ fn Rt.unmar_value(mut r: Rt, base: u64, b: [u8], mut pos: u64, depth: u32) -> u3
             let k = r.mv_kind(v)
             if r.reads(name, "E") && (k == 1 || k == 2) { r.cache.nodes[x.to_u64()].kind = 5 }
             else { fail r.elsewhere("a cached text that is not UTF-8") }
+        }
+        return x
+    }
+    if c == 'U' {
+        let odd = "a cached value of a kind compiled code does not read"
+        let class = r.unmar_sym(base, b, mut pos)?
+        let zoned = r.reads(class, "ActiveSupport::TimeWithZone")
+        if !zoned && !r.reads(class, "Date") { fail r.elsewhere(odd) }
+        let x = r.mv(Mv { kind: if zoned { 10 } else { 12 }, n: 0, f: 0.0, s: S { v: 0 }, at: 0 })
+        r.cache.objs.push(x)
+        if pos >= b.len() || b[pos] != '[' { fail r.elsewhere(odd) }
+        pos += 1
+        // The list Marshal was handed is a thing of its own, with a number of its own.
+        r.cache.objs.push(x)
+        let n = r.unmar_long(b, mut pos)?
+        if zoned {
+            if n != 3 { fail r.elsewhere(odd) }
+            let utc = r.unmar_time(base, b, mut pos, depth)?
+            let zone = r.unmar_value(base, b, mut pos, depth + 1)?
+            if r.mv_kind(zone) != 5 { fail r.elsewhere(odd) }
+            let wall = r.unmar_time(base, b, mut pos, depth)?
+            let ahead = r.cache.nodes[wall.to_u64()].n - r.cache.nodes[utc.to_u64()].n
+            if ahead % 1_000_000 != 0 { fail r.elsewhere(odd) }
+            r.cache.nodes[x.to_u64()].n = r.cache.nodes[utc.to_u64()].n
+            r.cache.nodes[x.to_u64()].s = r.cache.nodes[zone.to_u64()].s
+            r.cache.nodes[x.to_u64()].f = (ahead / 1_000_000).to_f64()
+        } else {
+            if n != 6 { fail r.elsewhere(odd) }
+            let jd: i64 = 0
+            for i in 0..6u64 { let part = r.unmar_value(base, b, mut pos, depth + 1)?
+                let k = r.mv_kind(part)
+                if i < 5 { if k != 3 || (i != 1 && r.mv_n(part) != 0) { fail r.elsewhere(odd) }
+                    if i == 1 { jd = r.mv_n(part) } }
+                else if k != 4 || r.mv_f(part) != 2299161.0 { fail r.elsewhere(odd) } }
+            r.cache.nodes[x.to_u64()].n = jd - 2440588
         }
         return x
     }
