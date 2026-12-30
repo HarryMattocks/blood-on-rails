@@ -13,6 +13,7 @@ class CreateLedger < ActiveRecord::Migration[8.1]
       t.text :trail
       t.integer :user_id
       t.datetime :seen_at
+      t.string :legacy, default: "kept"
       t.timestamps
       t.index %i[kind slug], unique: true
     end
@@ -24,6 +25,8 @@ class CreateLedger < ActiveRecord::Migration[8.1]
     create_table :notes do |t|
       t.integer :entry_id
       t.integer :tally_id
+      t.string :about_type
+      t.integer :about_id
       t.text :body
       t.timestamps
     end

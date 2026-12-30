@@ -1,6 +1,9 @@
 class Note < ApplicationRecord
   belongs_to :entry, optional: true
   belongs_to :tally, optional: true, touch: true
+  belongs_to :about, polymorphic: true, optional: true
+
+  validates :about, presence: { message: "is not in the club" }, if: -> { about_type.present? }
 
   attribute :body, default: "nothing yet"
 

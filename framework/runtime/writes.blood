@@ -90,7 +90,8 @@ pub fn w_number(r: Rt, s: S) -> i64 {
     i = from
     if b[i] == '+' || b[i] == '-' { i += 1 }
     e = w_digits(b, i)
-    if e == i { return 3 }
+    // Ruby reads ".5" as a number, and "5." as none it knows.
+    if e == i && !(i + 1 < to && b[i] == '.' && w_digit(b[i + 1])) { return 3 }
     i = e
     if i < to && b[i] == '.' { e = w_digits(b, i + 1)
         if e == i + 1 { return 3 }

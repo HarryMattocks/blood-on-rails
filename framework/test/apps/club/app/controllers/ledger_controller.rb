@@ -17,7 +17,7 @@ class LedgerController < ApplicationController
   end
 
   def pins
-    render plain: "pins\n" + Pin.order(:id).map { |p| "pin #{p.id} #{p.name} [#{p.words.join("|")}] [#{p.numbers.join("|")}] #{p.colour} #{p.updated_at == p.created_at}" }.join("\n")
+    render plain: "pins\n" + Pin.order(:id).map { |p| "pin #{p.id} #{p.name} [#{p.words.join("|")}] [#{p.numbers.join("|")}] #{p.colour} #{p.renamed_to} #{p.updated_at == p.created_at}" }.join("\n")
   end
 
   # Lists as the request sends them, as the code gives them, and changed where they stand.
@@ -28,6 +28,11 @@ class LedgerController < ApplicationController
     pin.numbers = [ 7, 8 ] if params[:sevens]
     pin.words = [] if params[:none]
     pin.extra = { colour: params[:colour].to_s, sides: 4, flat: true } if params[:colour].present?
+    # What was changed is kept in a pin of its own, as JSON.
+    if params[:audit]
+      pin.save!
+      Pin.create!(name: "log of #{pin.id}", extra: { changes: pin.saved_changes.slice("name", "words", "numbers"), by: "the club" })
+    end
     changed = "#{pin.words_changed?} #{pin.numbers_changed?} #{pin.changed?}"
     if pin.save
       render plain: "#{changed} #{pin.saved_change_to_words?} #{pin.words.size}"
@@ -172,12 +177,22 @@ class LedgerController < ApplicationController
         e.update!(price: params[:price]) if params[:price]
         e.price = 3 if params[:three]
         out << e.amount.to_s << ActiveModel::Type::Boolean.new.cast(params[:flag]).inspect << e.price.to_s << e.price_changed?.to_s
+      when "changes"
+        e = Entry.find(params[:id])
+        e.update!(title: params[:title], kind: params[:kind] || e.kind, amount: params[:amount] || e.amount)
+        changes = e.saved_changes.except("updated_at", "trail")
+        out << changes.any?.to_s << changes.size.to_s << changes.key?("title").to_s << e.saved_changes.slice("title").to_json << e.saved_changes.slice("kind").keys.join(",")
+        out << e.saved_change_to_title?(to: "Renamed").to_s << e.saved_change_to_kind?(from: "income", to: "expense").to_s << e.saved_changes.slice("amount").transform_values(&:last).to_json
+        out << Entry.where("legacy = 'kept'").count.to_s << e.has_attribute?(:title).to_s << e.has_attribute?("legacy").to_s
+      when "about"
+        n = Note.new(body: "about", about_type: params[:kind], about_id: params[:about])
+        out << n.save.to_s << n.errors.full_messages.join(", ")
       when "nothing" # an answer of nothing is still a rendered one
       when "shapes"
         given = params.fetch(:entry, {}).permit(:title, :amount)
         out << params.dig(:entry, :title).to_s << params.key?(:entry).to_s << given[:title].to_s << given[:kind].inspect << given.key?(:amount).to_s
         wide = params.expect(entry: [ :title, { marks: [] }, { more: {} } ])
-        out << wide[:title].to_s << wide.permitted?.to_s
+        out << wide[:title].to_s << wide.permitted?.to_s << wide.key?(:marks).to_s << wide.key?(:more).to_s << given.merge(amount: 9)[:amount].to_s
         few = given.slice(:amount)
         rest = given.except(:amount)
         out << few.key?(:amount).to_s << few.key?(:title).to_s << rest.key?(:amount).to_s << rest[:title].to_s

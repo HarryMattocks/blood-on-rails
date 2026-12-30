@@ -71,6 +71,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_30_050000) do
     t.text "trail"
     t.integer "user_id"
     t.datetime "seen_at"
+    t.string "legacy", default: "kept"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["kind", "slug"], name: "index_entries_on_kind_and_slug", unique: true
@@ -79,6 +80,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_30_050000) do
   create_table "notes", force: :cascade do |t|
     t.integer "entry_id"
     t.integer "tally_id"
+    t.string "about_type"
+    t.integer "about_id"
     t.text "body"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false

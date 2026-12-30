@@ -2,6 +2,9 @@
 class Entry < ApplicationRecord
   BANNED = %w[void none].freeze
 
+  # A column of an older ledger: the model does not know it, and the database fills it.
+  self.ignored_columns += %w[legacy]
+
   belongs_to :user, optional: true
   has_many :stamps, dependent: :destroy
   has_one :note, dependent: :nullify
@@ -17,6 +20,7 @@ class Entry < ApplicationRecord
   validates :slug, format: { with: /\A[a-z0-9-]+\z/, message: "may only hold small letters, digits and dashes" }, uniqueness: { scope: :kind }, allow_blank: true
   validates :code, length: { in: 2..3, too_long: "must be three signs at most" }, on: :update
   validates :amount, numericality: { only_integer: true, greater_than_or_equal_to: 0, less_than: 1_000_000 }, allow_nil: true
+  validates :price, numericality: { greater_than_or_equal_to: 0, less_than: 1000 }, allow_nil: true
   validates :ratio, numericality: { greater_than: 0, less_than_or_equal_to: 1 }, allow_nil: true
   validates :amount, presence: true, if: :expense?
   validates :kind, inclusion: { in: %w[income expense], message: "%{value} is not booked here" }, unless: :done?

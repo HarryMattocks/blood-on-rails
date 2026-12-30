@@ -35,6 +35,8 @@ did("destroy","destroy",id="1"); did("destroy what is done","destroy",id="2"); d
 did("a stamp to sweep","stamp",id="4",label="Swept"); did("sweep","sweep",id="4")
 did("pinned","pinned",key="visits",body="A note on visits"); did("pinned again","pinned",key="other",body="Twice",again="1"); did("pinned and dropped","pinned",key="fresh",body="Gone",drop="1"); did("pinned to nothing","pinned",key="none")
 did("locked","locked",id="2",flag="0"); did("locked, flagged","locked",id="2",flag="yes"); did("locked, no flag","locked",id="2"); did("locked, priced","locked",id="2",price="0.5",three="1"); did("locked, priced the same","locked",id="2",price=".50")
+did("changes","changes",id="2",title="Renamed",kind="expense",amount="77"); did("changes, none","changes",id="2",title="Renamed"); did("changes, the title only","changes",id="2",title="Renamed again")
+did("about an entry","about",kind="Entry",about="2"); did("about no entry","about",kind="Entry",about="999"); did("about a tally","about",kind="Tally",about="1"); did("about nothing","about"); did("about with no key","about",kind="Tally")
 did("both","both",title="Both written"); did("both, the second refused","both",title=""); did("back","back"); did("back, stopped","back",stop="1")
 go("ledger shapes",lambda c:c.ask("POST","/ledger/do/shapes",{"entry[title]":"T","entry[amount]":"3","entry[kind]":"expense","entry[marks][]":"a","entry[more][x]":"y"}))
 go("ledger shapes, bare",lambda c:c.ask("POST","/ledger/do/shapes",{"entry[title]":"T"})); go("ledger shapes, none",lambda c:c.ask("POST","/ledger/do/shapes",{}))
@@ -51,12 +53,13 @@ if _os.environ.get("FULL"):
     sent("a sum with a fraction",'{"entry":{"title":"Fraction","terms":"1","amount":1.5}}'); go("ledger json read as text",lambda c:c.ask("POST","/ledger/do/shapes",json='{"entry":{"title":"J","amount":3}}'))
     go("ledger json, a number for a title",lambda c:c.ask("POST","/ledger/do/create",json='{"title":5}'))
 if _os.environ.get("FULL"):
-    did("later","later",id="1"); go("ledger a hash where text is read",lambda c:c.ask("POST","/ledger/do/create",{"title[a]":"b"}))
+    did("later","later",id="1"); did("a stamp that starts work for later","stamp",id="2",label="later"); did("about what is no model","about",kind="Shelf",about="1"); go("ledger a hash where text is read",lambda c:c.ask("POST","/ledger/do/create",{"title[a]":"b"}))
 # Lists, which only PostgreSQL keeps as lists.
 if "pg" in sys.argv[3]:
     def pin(name,f):
         go("ledger pin "+name,lambda c:c.ask("POST","/ledger/pins",f)); go("ledger pins after "+name,get("/ledger/pins"))
     P=lambda name,words=(),numbers=(),**k:[("pin[name]",name)]+[("pin[words][]",w) for w in words]+[("pin[numbers][]",n) for n in numbers]+list(k.items())
     go("ledger no pins",get("/ledger/pins")); pin("first",P("First",["a","b c",'q"uo\\te, {x}',""],["1","22"])); pin("no lists",P("Bare")); pin("one more word",P("First",id="1",more="added"))
-    pin("the same again",P("First",id="1")); pin("sevens",P("First",id="1",sevens="1")); pin("none",P("First",id="1",none="1")); pin("a colour",P("First",id="1",colour="red")); pin("the same colour",P("First",id="1",colour="red")); pin("another colour",P("First",id="1",colour='b"lue')); pin("too many",P("Many",["1","2","3","4","5"])); pin("no name",P("",["x"]))
+    pin("the same again",P("First",id="1")); pin("sevens",P("First",id="1",sevens="1")); pin("none",P("First",id="1",none="1")); pin("a colour",P("First",id="1",colour="red")); pin("the same colour",P("First",id="1",colour="red")); pin("another colour",P("First",id="1",colour='b"lue')); pin("words given twice",P("Twice",["a","b","a","b","c"])); pin("renamed, and logged",P("First again",["z"],["5"],id="1",audit="1")); pin("logged with no change",P("First again",["z"],["5"],id="1",audit="1"))
+    pin("too many",P("Many",["1","2","3","4","5"])); pin("no name",P("",["x"]))
     pin("a number that is none",P("Odd",[],["x"])) if _os.environ.get("FULL") else None
