@@ -153,7 +153,7 @@ module Bor
       return nil unless args.empty? && n.block.nil?
       v = V.new(me.code, me.type[1])
       case n.name
-      when :name, :to_s then fan(v) { |x| V.new(text(class_now(x, n).name), :str) }
+      when :name, :to_s then fan(v) { |x| x.type == :bool ? hold("(if #{x.code} { #{text("TrueClass")} } else { #{text("FalseClass")} })", :str) : V.new(text(class_now(x, n).name), :str) }
       when :itself then me
       end
     end

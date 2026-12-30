@@ -75,6 +75,9 @@ class LedgerController < ApplicationController
     render plain: "#{e.class}: #{e.message}", status: :unprocessable_content
   end
 
+  SPANS = { "week" => 7.days, "day" => 1.day }.freeze
+  WITH = [ :user, { note: :entry }, :stamps ].freeze
+
   private
     def entry_params = params.expect(entry: [ :title, :title_confirmation, :slug, :amount, :ratio, :kind, :done, :day, :terms, :user_id, :price ])
 
@@ -297,6 +300,7 @@ class LedgerController < ApplicationController
       when "message" then out = message_told
       when "owners" then out = owners_told
       when "put" then out = put_told
+      when "mixed" then out = mixed_told
       when "files" then out = files_told
       when "empties" then out = empties_told
       when "sifted" then out = sifted_told
@@ -444,6 +448,10 @@ class LedgerController < ApplicationController
       day = Date.new(2026, 3, 1)
       stamp = (e.created_at if params[:short])
       out << (day + 36.hours).iso8601 << (day - 90.minutes).iso8601 << Date.new(2026).to_s << Date.new(2026, 7).to_s << (stamp.to_f > 0).to_s << stamp.to_f.to_i.zero?.to_s
+      span = LedgerController::SPANS[params[:short] == "1" ? "day" : "week"]
+      out << (span ? (Date.new(2026, 3, 10) - span).to_s : "none") << (Date.new(2026, 3, 10) >= Date.new(2026, 3, 12) - LedgerController::SPANS.fetch("week")).to_s
+      with = params[:short] ? LedgerController::WITH : { note: :tally }
+      out << Entry.where(id: e.id).includes(with).map { |x| "#{x.user&.name}#{x.note&.body}" }.join("/")
       out << (1..3).flat_map { |i| [ i, i * 10 ] }.join("+") << 90.minutes.positive?.to_s << 0.seconds.zero?.to_s << 90.minutes.to_f.to_s << ((e.updated_at - e.created_at).to_f >= 0).to_s << Entry.includes(nil).where(id: e.id).count.to_s
       out << Current.length_of("abc").to_s << Current.length_of(e.title.to_s).to_s << Current.length_of("abc").to_s << Current.lengths.size.to_s
       out << kept_words.size.to_s
@@ -502,6 +510,18 @@ class LedgerController < ApplicationController
       end
       picture = e.receipt.attached? && e.receipt.variable? ? e.receipt.variant(:thumb) : nil
       out << (picture.nil? ? "none" : rails_representation_path(picture)) << helpers.receipt_src(e).to_s << helpers.picture_src(e).to_s
+      out
+    end
+
+    # a list of several kinds of thing, each asked the same
+    def mixed_told
+      out = []
+      e = Entry.find(params[:id])
+      both = [ Date.new(2026, 1, 2), e.created_at ]
+      out << both.map(&:to_s).join(" | ") << both.map { |x| x.to_s }.join(" | ") << both.map { |x| "<#{x}>" }.join << "#{both.first} #{both.last}"
+      out << "#{e.created_at}/#{e.day}/#{e.updated_at}" << "day #{e.day} at #{e.created_at}." << [ e.day, e.created_at, nil ].map { |x| "(#{x})" }.join << [ e.created_at, e.created_at ].map(&:to_s).join("=")
+      more = [ e.id, e.title, :sym, nil, 1.5, true, Date.new(1999, 12, 31) ]
+      out << more.map(&:to_s).join("|") << more.map { |x| "[#{x}]" }.join << more.compact.map { |x| x.class.name }.join(",")
       out
     end
 end

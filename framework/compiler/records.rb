@@ -114,6 +114,8 @@ module Bor
     end
 
     # record.association(:tournament).target = other
+    # In a refusal such a value is named by what it is, not written out whole.
+    def show(t) = t.is_a?(Array) && t[0] == :association_of ? "the association #{t[2]} of #{show(t[1].type)}" : super
     def association_of_call(me, n, args, used)
       _, owner, name = me.type
       r = @app.reflection(owner.type[1], name.to_s) or return super

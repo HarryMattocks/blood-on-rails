@@ -108,8 +108,37 @@ module Bor
       super
     end
 
+    # A time, a date, or one of them that may be nil or one of several kinds, as a piece of a text: its words are made
+    # before the text around it is begun. Made in the middle, they were written into that text as well.
+    CLOCKED = %i[time date ztime].freeze
+    def ready(p)
+      return super unless p.is_a?(V) && !p.parts
+      return time_words(p) if p.type == :time
+      if opt?(p.type) && CLOCKED.include?(p.type[1])
+        p = held(p)
+        x, r = tmp, tmp
+        code, w = lines { settle(V.new(nil, :str, nil, [V.new(x, p.type[1])])) }
+        emit "let #{r}: Option<rt.S> = .None"
+        emit "if #{p.code} is .Some(#{x}) {"
+        @fn.lines.concat(code)
+        emit "#{r} = .Some(#{w.code})"
+        emit "}"
+        return V.new(r, [:opt, :str])
+      end
+      if any?(p.type) && kinds_of(p.type).any? { CLOCKED.include?(_1) }
+        return fan(held(p)) { |x| x.type == :nil ? V.new(text(""), :str) : settle(V.new(nil, :str, nil, [x])) }
+      end
+      super
+    end
     # includes(nil) asks for nothing.
-    def wanted(c, v, n, &found) = v.type == :nil ? nil : super
+    # What to load beforehand, chosen when the program runs (cards ? WITH_CARDS : { court: :club }): nothing is loaded
+    # beforehand here, and each record is fetched when it is asked for, which gives the same answers.
+    def wanted(c, v, n, &found)
+      return nil if v.type == :nil
+      names = ->(t) { t == :sym || t == :nil || t == :never || (arr?(t) && (t[1] == :nil || names.(t[1]))) || (hash?(t) && names.(t[1]) && (void?(t[2]) || names.(t[2]))) || (tup?(t) && t[1].all? { names.(_1) }) || ((any?(t) || opt?(t)) && kinds_of(t).all? { names.(_1) }) }
+      return nil if v.lit.nil? && !v.parts && v.type != :options && names.(v.type)
+      super
+    end
     # Date.new(2026) and Date.new(2026, 7): the first of the year, of the month.
     def class_call(me, n, args, used)
       return super unless me.type[1] == Date && %i[new civil].include?(n.name) && [1, 2].include?(args.size) && n.block.nil? && args.none? { _1.is_a?(Prism::KeywordHashNode) || _1.is_a?(Prism::SplatNode) }
@@ -121,9 +150,15 @@ module Bor
     def binary(a, op, b, n)
       return super unless %i[+ -].include?(op)
       x, y = settle(a), settle(b)
+      # A number of days that may be nil, taken from a date: nil is Ruby's own error; days stay days.
+      y = need(y, op) if x.type == :date && y.type == [:opt, :dspan]
       d = y.lit
       clock = d.is_a?(ActiveSupport::Duration) && (d.parts.keys - %i[seconds minutes hours]).empty? && d.parts.values.all?(Integer) && (d.to_i % 86_400).nonzero?
-      return super(x, op, y, n) unless x.type == :date && y.type == :span && clock
+      unless x.type == :date && y.type == :span && clock
+        r = super(x, op, y, n)
+        # Worked out of numbers alone, a date is given its kind here: two bare numbers cannot be compared in Blood.
+        return r.type == :date && r.code.to_s.match?(/\A[\d\s()+\-*\/_]+\z/) ? hold(r.code, :date) : r
+      end
       nope("a date and hours, where the app's zone is not UTC", n) unless Facts::Asks.app_zone(nil) == "UTC"
       facts.same(["app_zone"], "the app's time zone")
       V.new("(#{x.code} * 86_400_000_000 #{op} #{d.to_i}i64 * 1_000_000)", :time)

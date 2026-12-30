@@ -146,6 +146,8 @@ for _k in ["moment","state","zoned","far","day","days","moments"]:
 # none, a picture whose name has marks, and an entry with no file.
 if _os.path.exists(sys.argv[3][:-5]+"/config/storage.yml"):
     did("files, a picture","files",id="3"); did("files, no picture","files",id="4"); did("files, a name with marks","files",id="9"); did("files, none","files",id="8")
+# A list of several kinds of thing.
+did("mixed","mixed",id="3"); did("mixed, another","mixed",id="4")
 # Signed global ids and signed messages. A token that ends at some time differs from side to side: each side reads
 # the other's.
 did("sgid","sgid",id="3",sgid="nonsense"); did("sgid, another","sgid",id="4"); did("sgid of a record that is gone","sgid_gone",id="1")
