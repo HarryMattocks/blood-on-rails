@@ -79,12 +79,16 @@ module Bor
             r.controller == "rails/health" ? [r, nil] : [r, c.action(r)]
           rescue Blocked, Refused
             raise
-          rescue Unsupported => e
-            # Left out at its place; the next pass is without it.
-            @skipped[r] = e
+          rescue Unsupported, StandardError, SystemStackError => e
+            raise if !e.is_a?(Unsupported) && ENV["BOR_FAULTS"]
+            # Left out at its place; the next pass is without it. A fault in the compiler costs the route it was at.
+            @skipped[r] = e.is_a?(Unsupported) ? e : Unsupported.new("a fault in the compiler: #{e.class}: #{e.message.lines.first.to_s.strip[0, 100]}", e.backtrace.to_a.first.to_s[/\w+\.rb:\d+/])
+            File.write(ENV["BOR_PASSES"], "  left out: #{r} #{@skipped[r].message[0, 150]} #{@skipped[r].at}\n", mode: "a") if ENV["BOR_PASSES"]
             c.once_more
             nil
           end
+          # What comes now belongs to no route: a fault in it is not laid at the door of the last one.
+          @trying = nil
           c.around(table, @blocked)
         end
       rescue Blocked => e
@@ -94,15 +98,18 @@ module Bor
         c = Compiler.new(@app)
         retry
       rescue Refused => e
+        File.write(ENV["BOR_PASSES"], "  refused: #{e.message[0, 200]} #{e.at}, #{e.routes.size} routes\n", mode: "a") if ENV["BOR_PASSES"]
         e.routes.each { |r| @skipped[r] = e }
         c = Compiler.new(@app)
         retry
       rescue Unsupported, StandardError, SystemStackError => e
+        File.write(ENV["BOR_PASSES"], "  started over: #{e.class} #{e.message[0, 200]} #{e.at if e.respond_to?(:at)} #{(e.backtrace || [])[0, 4].join(" ")}\n", mode: "a") if ENV["BOR_PASSES"]
         # A fault in the compiler costs the route it was at, not the build.
         unless e.is_a?(Unsupported)
           raise if @trying.nil? || @skipped.key?(@trying) || ENV["BOR_FAULTS"]
           e = Unsupported.new("a fault in the compiler: #{e.class}: #{e.message.lines.first.to_s.strip[0, 100]}", e.backtrace.to_a.first.to_s[/\w+\.rb:\d+/])
         end
+        raise e if @trying.nil?
         @skipped[@trying] = e
         c = Compiler.new(@app)
         retry

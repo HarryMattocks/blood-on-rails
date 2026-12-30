@@ -22,7 +22,7 @@ module Bor
       locals = opts[:locals] ? opts[:locals].lit : {}
       nope("render with locals that are worked out", n) unless locals.is_a?(Hash)
       # Under names of their own, so that what one of them does is done once and in its order.
-      locals = locals.transform_values { |v| static?(v) && !(v.parts && v.parts[0] == :list) ? v : settle(v) }
+      locals = locals.transform_values { |v| static?(v) && !(v.parts && v.parts[0] == :list) ? v : settle(v) }.sort_by { _1[0].to_s }.to_h
       was = @fn.format
       if opts[:formats]
         f = opts[:formats].lit

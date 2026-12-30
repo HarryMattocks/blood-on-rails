@@ -74,7 +74,7 @@ module Bor
     # Whole program, again and again until no type changes. Methods are compiled once for each set of argument types.
     def run
       12.times do |pass|
-        warn "pass #{pass + 1} #{Process.clock_gettime(Process::CLOCK_MONOTONIC).round} s, #{@fns&.size.to_i} functions" if ENV["BOR_PASSES"]
+        File.write(ENV["BOR_PASSES"], "#{Process.pid} pass #{pass + 1} at #{Process.clock_gettime(Process::CLOCK_MONOTONIC).round} s, #{@fns&.size.to_i} functions, #{@types.size} kinds learned\n", mode: "a") if ENV["BOR_PASSES"]
         @changed = false
         @left = {}
         @fns, @todo, @literals, @blob, @arrays, @tmp = {}, {}, {}, +"", {}, 0
@@ -92,7 +92,10 @@ module Bor
     def learn(key, type, at = nil)
       type = type[1] while type.is_a?(Array) && type[0] == :opt && opt?(type[1])
       new = join(@types[key], type, at)
-      @changed = true if new != @types[key]
+      if new != @types[key]
+        @changed = true
+        File.write(ENV["BOR_PASSES"], "  #{key.inspect[0, 200]}: #{show(@types[key]) rescue "?"} -> #{show(new) rescue "?"}\n"[0, 600], mode: "a") if ENV["BOR_LEARNED"]
+      end
       @types[key] = new
     end
 

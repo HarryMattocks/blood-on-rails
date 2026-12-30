@@ -14,6 +14,7 @@ class DrawnController < ApplicationController
     when "text" then render "drawn/plain", formats: :text, layout: false
     when "words" then words
     when "walked" then walked
+    when "swapped" then render :swapped
     when "sometimes" then sometimes
     when "places" then render plain: [ params[:code], *Places.of(params[:code].to_s).map(&:inspect), Places.all(params[:more]) ].join(" ")
     when "quiet" then render :quiet

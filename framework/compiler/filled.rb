@@ -12,6 +12,12 @@ module Bor
       super || v.type == :cookies || (v.code.nil? && v.parts.nil? && (v.type.is_a?(Symbol) ? !VALUES.include?(v.type) : v.type.is_a?(Array) && %i[engine form association_of].include?(v.type[0])))
     end
 
+    # A range is held here with its two ends: on one path only, or with nil on the other, it has nowhere to be.
+    def coerce(v, t, node = nil)
+      nope("a range that is there only sometimes") if %i[range bounds].include?(bare(v.type)) && t != v.type
+      super
+    end
+
     def kept_together?(t) = t.is_a?(Array) && (%i[arr set hash].include?(t[0]))
     # Whether a method changes what this name stands for in place: it calls something on it that does, or hands it on.
     def puts_into?(node, name)

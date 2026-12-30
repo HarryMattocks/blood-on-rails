@@ -776,18 +776,25 @@ module Bor
     end
     # stylesheet_link_tag(*names): the names are known only when the program runs, but every sheet the app has is known
     # now, so each name is looked up among them. A name that is no sheet fails in Rails; here Rails is asked.
+    # Every sheet the app has with its address, made once when the program starts.
+    def sheet_table
+      sheets = @app.instance_variable_get(:@sheets) || begin
+        h = ActionController::Base.helpers
+        names = Rails.application.assets.load_path.assets.map { _1.logical_path.to_s }.select { _1.end_with?(".css") }.map { _1.delete_suffix(".css") }
+        @app.instance_variable_set(:@sheets, names.to_h { [_1, h.path_to_stylesheet(_1)] })
+      end
+      facts.same(["sheets"], "the app's stylesheets")
+      kept(from_ruby(sheets), sheets)
+    end
     def write_tag_stylesheet_link_tag(n, args, b)
       return super unless args.any?(Prism::SplatNode)
       o = options_of(args)
-      h = ActionController::Base.helpers
-      sheets = Rails.application.assets.load_path.assets.select { _1.logical_path.to_s.end_with?(".css") }.to_h { |a| [a.logical_path.to_s.delete_suffix(".css"), h.path_to_stylesheet(a.logical_path.to_s.delete_suffix(".css"))] }
-      facts.same(["sheets"], "the app's stylesheets")
-      table = from_ruby(sheets)
+      table = sheet_table
       first = tmp
       emit "let #{first} = true"
       one = ->(name) do
         name = held(need(settle(name), :stylesheet_link_tag))
-        href = held(need(hash_get(to_hash(table), name), :stylesheet_link_tag_of_a_sheet_that_is_not_there))
+        href = held(need(hash_get(table, name), :stylesheet_link_tag_of_a_sheet_that_is_not_there))
         emit "if #{first} { #{first} = false } else { cx.rt.lit(\"\\n\") }"
         emit "let l#{first} = cx.rt.owned(#{href.code})"
         emit "cx.rt.link(\"<${l#{first}}>; rel=preload; as=style; nopush\")"
@@ -802,6 +809,8 @@ module Bor
         next one.(expr(a)) unless a.is_a?(Prism::SplatNode)
         l = expr(a.expression)
         next if l.type == :nil
+        # `*("app" if app?)`: one name, or none.
+        if %i[str sym].include?(bare(l.type)) then next opt?(l.type) ? some(held(l)) { |x| one.(x) } : one.(l) end
         if l.parts && l.parts[0] == :list then l.parts[1].each { one.(_1) } else walk(as_list(l)) { |x| one.(x) } end
       end
     end

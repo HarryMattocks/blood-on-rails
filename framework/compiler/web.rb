@@ -921,7 +921,8 @@ module Bor
     end
     def partial(name, locals)
       dir, base = name.include?("/") ? [File.dirname(name), File.basename(name)] : [view_dir(name), name]
-      vals = locals.transform_values { settle(_1) }
+      # In one order, whatever order they are written in: two calls with the same names have one function.
+      vals = locals.transform_values { settle(_1) }.sort_by { _1[0].to_s }.to_h
       f = template("#{dir}/_#{base}", @fn.format || "html", vals)
       emit "#{f}(#{["mut cx", *vals.values.map(&:code)].join(", ")})?"
     end

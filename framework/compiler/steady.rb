@@ -51,8 +51,7 @@ module Bor
       name = held(need(settle(expr(args[0])), :stylesheet_path))
       return name if name.type == :never
       return from_ruby(h.stylesheet_path(name.lit.to_s)) if name.lit.is_a?(String) || name.lit.is_a?(Symbol)
-      sheets = Rails.application.assets.load_path.assets.select { _1.logical_path.to_s.end_with?(".css") }.to_h { |a| k = a.logical_path.to_s.delete_suffix(".css"); [k, h.stylesheet_path(k)] }
-      table = kept(from_ruby(sheets), sheets)
+      table = sheet_table
       at = hash_get(table, name)
       r = tmp
       emit "let .Some(#{r}) = #{held(at).code} else { fail cx.rt.elsewhere(\"a stylesheet the app has no file for\") }"

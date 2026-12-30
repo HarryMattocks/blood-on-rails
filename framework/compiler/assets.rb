@@ -65,8 +65,9 @@ module Bor
     end
     def page_config_call(_me, n, args, _used) = n.name == :asset_host && args.empty? ? asset_host(n) : nil
     def asset_host(n)
-      note(:asset_host)
-      c = Object.const_get(@fn.raw_cls)
+      note(:asset_host) if @fn.raw_cls
+      # Middleware stands before any controller: there it is what every controller starts from.
+      c = @fn.raw_cls ? Object.const_get(@fn.raw_cls) : ActionController::Base
       nope("asset_host of #{c}", n) unless c.respond_to?(:config)
       h = c.config.asset_host
       nope("an asset_host that is worked out for each asset", n) unless h.nil? || h.is_a?(String)
