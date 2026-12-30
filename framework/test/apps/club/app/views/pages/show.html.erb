@@ -1,3 +1,9 @@
 <h1><%= @page %></h1>
 <p>kind <%= @kind %>, name <%= params[:name] %>, by <%= controller_name %>#<%= action_name %> at <%= controller_path %></p>
 <%= link_to "About", about_path %> <%= link_to "Team", team_path(name: "ann.b", page_no: 2) %> <%= link_to "Us", about_url %>
+<h2><%= t(".title") %> / <%= t "pages.show.title" %> / <%= t("title", scope: "pages.show") %> / <%= t(:title, scope: %i[pages show]) %></h2>
+<p><%= t(".hello", name: params[:name], kind: @kind) %> <%= t(".hello_html", name: "<#{@kind}>", kind: tag.em(@kind)) %> <%= t(".hello") %></p>
+<% [0, 1, 2].each do |many| %><%= t(".seen", count: many, name: "A&B") %>; <%= t(".seen_html", count: many + 1, name: "A&B") %>; <% end %>
+<p><%= t("kinds.#{@kind}") if %w[none word k].include?(@kind) %> <%= t("sizes.#{params[:page].to_s.length.clamp(1, 2)}") %> <%= I18n.t("kinds.word") %> <%= t("nothing.here", default: "a default") %></p>
+<p><%= l(Article.first.created_at) %> <%= l(Article.first.created_at, format: :short) %> <%= l(Article.first.created_at.to_date, format: :long) %> <%= l(Article.first.created_at.to_date) %> <%= I18n.locale %></p>
+<% Article.recent.limit(9).each do |a| %><%= render "clock", at: a.created_at %><% end %>

@@ -1,0 +1,20 @@
+en:
+  pages:
+    show:
+      title: "A page of its own"
+      hello: "Hello %{name}, it's %{kind}"
+      hello_html: "Hello <b>%{name}</b> & %{kind}"
+      seen:
+        zero: "nobody's here"
+        one: "%{count} reader"
+        other: "%{count} readers, %{name}"
+      seen_html:
+        one: "<i>%{count}</i> reader"
+        other: "<i>%{count}</i> readers of %{name}"
+  kinds:
+    none: "no kind"
+    word: "a <word>"
+    k: "K & co"
+  sizes:
+    "1": "one"
+    "2": "two"

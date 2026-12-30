@@ -258,6 +258,7 @@ module Bor
         return current_set(k, a, expr(args[0]), n) if n.name.end_with?("=")
         return current_get(k, a, n)
       end
+      if k == I18n then return i18n_call(n, args) end
       case [k.name, n.name]
       when ["Time", :current], ["Time", :now] then return V.new("cx.rt.now", :time)
       when ["Date", :current], ["Date", :today] then return V.new("rt.floor_div(cx.rt.now, 86_400_000_000)", :date)

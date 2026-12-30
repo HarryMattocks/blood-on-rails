@@ -1,0 +1,142 @@
+module Bor
+  # Translations. A compiled page is in the app's first language; any other goes to Rails. So a text is looked up while
+  # building and stands in the page as if it had been written there.
+  class Compiler
+    def t_lang = I18n.default_locale
+    def do_t(n, args) = translate(n, args, view?)
+    alias do_translate do_t
+
+    def translate(n, args, html_helper)
+      opts = args.last.is_a?(Prism::KeywordHashNode) ? expr(args.last).lit.dup : {}
+      key = expr(args[0])
+      scope = opts.delete(:scope)
+      fallback = opts.delete(:default)
+      nope("t with raise: or locale:", n) if opts.key?(:raise) || opts.key?(:locale)
+      pre = scope ? (scope.lit or nope("a computed scope:", n)).then { Array(_1).join(".") + "." } : ""
+      if key.lit
+        k = key.lit.to_s
+        k = lazy(n) + k if k.start_with?(".")
+        return one_text(n, pre + k, opts, fallback, html_helper)
+      end
+      nope("t with a key that is worked out", n) unless key.parts && key.parts.any?(String)
+      ps = [pre, *key.parts].reject { _1 == "" }
+      ps[0] = lazy(n) + ps[0] if ps[0].is_a?(String) && ps[0].start_with?(".")
+      choice(n, ps, opts, html_helper)
+    end
+
+    # t("status.#{status}"): the texts such a key can name are known, so the page picks among them.
+    def choice(n, ps, opts, html_helper)
+      ps = ps.map { |p| p.is_a?(String) ? p : settle(need(to_text(p), :to_s)) }
+      ps = ps.map { |p| p.is_a?(V) && p.type == :int ? hold("cx.rt.digits_str(#{p.code}, 1)", :str) : p }
+      nope("a key with #{ps.grep(V).map { show(_1.type) }.join(", ")} in it", n) unless ps.grep(V).all? { %i[str sym].include?(_1.type) }
+      re = /\A#{ps.map { _1.is_a?(String) ? Regexp.escape(_1) : "(.+)" }.join}\z/
+      keys = known_texts.select { re.match?(_1) }
+      keys = keys.reject { |k| ps.grep(V).size == 1 && k[re, 1].include?(".") }
+      nope("a key that fits #{keys.size} texts", n) unless keys.size.between?(1, 120)
+      html = html_helper && keys.any? { _1.match?(/(\b|_|\.)html\z/) }
+      nope("a key that names HTML and plain texts", n) if html && !keys.all? { _1.match?(/(\b|_|\.)html\z/) }
+      whole = settle(V.new(nil, :str, nil, squeeze(ps)))
+      out = tmp
+      arms = keys.map { |k| [k, lines { settle(one_text(n, k, opts, nil, html_helper)) }] }
+      emit "let #{out}: rt.S = #{zero(:str)}"
+      arms.each_with_index { |(k, (code, v)), i| emit "#{"} else " if i.positive?}if cx.rt.same(#{whole.code}, #{text(k)}) {"; @fn.lines.concat(code); emit "#{out} = #{v.code}" }
+      emit "} else { fail cx.rt.elsewhere(\"a text that is missing\") }"
+      V.new(out, html ? :safe : :str)
+    end
+    # Every key of the first language that holds a text, or the forms of one for one and many.
+    def known_texts
+      @@known_texts ||= begin
+        I18n.backend.send(:init_translations) if I18n.backend.respond_to?(:init_translations, true)
+        out = []
+        walk = ->(h, at) { h.each { |k, v| v.is_a?(Hash) ? (v.key?(:other) ? out << "#{at}#{k}" : walk[v, "#{at}#{k}."]) : out << "#{at}#{k}" } }
+        walk[I18n.backend.send(:translations)[t_lang] || {}, ""]
+        out
+      end
+    end
+
+    # `.title` in posts/_form is posts.form.title.
+    def lazy(n)
+      return @app_view_path.gsub(%r{/_?}, ".") if view? && (@app_view_path = @fn.file[%r{app/views/(.+?)\.\w+\.\w+\z}, 1])
+      return "#{Object.const_get(@fn.cls).controller_path.tr("/", ".")}.#{@fn.action}" if @fn.kind == :controller
+      nope("a key that starts with a dot here", n)
+    end
+
+    def raw_text(key) = I18n.t(key, locale: t_lang, default: nil)
+
+    def one_text(n, key, opts, fallback, html_helper)
+      v = raw_text(key)
+      if v.nil?
+        return fallback if fallback && !fallback.type.is_a?(Array) && fallback.type != :sym
+        nope("the text #{key}, which is missing", n)
+      end
+      html = html_helper && key.match?(/(\b|_|\.)html\z/)
+      if v.is_a?(Hash) && opts.key?(:count) then return plural(n, v, key, opts, html) end
+      nope("the text #{key}, which is a #{v.class.name.downcase}", n) unless v.is_a?(String)
+      filled_text(n, v, opts, html)
+    end
+
+    def plural(n, forms, key, opts, html)
+      count = need(opts[:count], :count)
+      nope("a count that is #{show(count.type)}", n) unless count.type == :int
+      nope("the forms #{forms.keys.join(", ")} of #{key}", n) unless (forms.keys - %i[zero one other]).empty? && forms.values.all?(String) && forms.key?(:other)
+      opts = opts.merge(count:)
+      pick = ->(c) { c.zero? && forms.key?(:zero) ? :zero : c == 1 && forms.key?(:one) ? :one : :other }
+      return filled_text(n, forms[pick.(count.lit)], opts, html) if count.lit
+      type = html ? :safe : :str
+      out = tmp
+      arms = [[:zero, 0], [:one, 1]].select { forms.key?(_1[0]) }.map { |f, c| ["#{count.code} == #{c}", lines { settle(filled_text(n, forms[f], opts, html)) }] }
+      last = lines { settle(filled_text(n, forms[:other], opts, html)) }
+      emit "let #{out}: rt.S = #{zero(:str)}"
+      arms.each_with_index { |(test, (code, v)), i| emit "#{"} else " if i.positive?}if #{test} {"; @fn.lines.concat(code); emit "#{out} = #{v.code}" }
+      emit arms.any? ? "} else {" : "if true {"
+      @fn.lines.concat(last[0])
+      emit "#{out} = #{last[1].code}"
+      emit "}"
+      V.new(out, type)
+    end
+
+    # Puts the values where the text names them. In an _html text a value is escaped, unless it is HTML already.
+    def filled_text(n, s, opts, html)
+      type = html ? :safe : :str
+      # Without a value to put in, a text is left as it is.
+      return V.new(text(s), type, s) if opts.empty?
+      nope("%% or %<...> in a text", n) if s.match?(/%%|%</)
+      parts = s.split(/(%\{\w+\})/).reject(&:empty?).map do |p|
+        name = p[/\A%\{(\w+)\}\z/, 1] or next p
+        v = opts[name.to_sym] or nope("the text needs %{#{name}}", n)
+        v = settle(v)
+        next v.lit.to_s if !html && v.lit && %i[str sym int].include?(v.type)
+        next v unless html && %i[str sym].include?(bare(v.type))
+        v = V.new("(#{v.code} ?? #{zero(:str)})", :str) if opt?(v.type)
+        hold("cx.rt.escaped(#{v.code})", :safe)
+      end
+      parts = squeeze(parts)
+      parts.all?(String) ? V.new(text(parts.join), type, parts.join) : V.new(nil, type, nil, parts)
+    end
+
+    # l(date, format: "%b"), l(time, format: :short)
+    def do_l(n, args)
+      v = need(expr(args[0]), :l)
+      o = args[1] ? expr(args[1]).lit : {}
+      nope("l with #{(o.keys - [:format]).join(", ")}", n) if (o.keys - [:format]).any?
+      kind = { time: "time", date: "date" }[v.type] or nope("l(#{show(v.type)})", n)
+      f = o[:format] ? (o[:format].lit or nope("l with a format that is worked out", n)) : :default
+      f = raw_text("#{kind}.formats.#{f}") if f.is_a?(Symbol)
+      nope("the format #{o[:format]&.lit.inspect}", n) unless f.is_a?(String)
+      names = { "B" => "date.month_names", "b" => "date.abbr_month_names", "A" => "date.day_names", "a" => "date.abbr_day_names" }
+      own = names.any? { |c, k| f.match?(/%-?#{c}/) && raw_text(k)&.compact != { "B" => Date::MONTHNAMES, "b" => Date::ABBR_MONTHNAMES, "A" => Date::DAYNAMES, "a" => Date::ABBR_DAYNAMES }[c].compact }
+      nope("month or day names of the app's own", n) if own
+      v.type == :time ? clock(v, f, n) : date_call(v, Prism.parse("x.strftime(#{f.dump})").value.statements.body[0], [Prism.parse(f.dump).value.statements.body[0]], true)
+    end
+    alias do_localize do_l
+
+    # I18n itself.
+    def i18n_call(n, args)
+      case n.name
+      when :t, :translate then translate(n, args, false)
+      when :l, :localize then do_l(n, args)
+      when :locale, :default_locale then from_ruby(t_lang)
+      end
+    end
+  end
+end

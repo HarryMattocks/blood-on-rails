@@ -194,6 +194,10 @@ pub fn Rt.esc(mut r: Rt, s: S) {
     }
     r.out.push_bytes(b[from..b.len()])
 }
+/// A text with what HTML reads as its own written out.
+pub fn Rt.escaped(mut r: Rt, s: S) -> S { let at = r.out.len()
+    r.esc(s)
+    r.cut(at) }
 /// Takes back what was written to the page since `at`, as text.
 pub fn Rt.cut(mut r: Rt, at: u64) -> S {
     let from = r.text.len()
@@ -967,4 +971,19 @@ pub fn Rt.overlay(mut r: Rt, onto: u32, from: u32) {
         } else { let _ = r.child(onto, Param { next: 0, ..p }) }
         at = p.next
     }
+}
+/// %e and its like: a space, a zero or nothing before one digit.
+pub fn Rt.digits_blank(mut r: Rt, n: i64, width: u64, zero: bool) -> S {
+    let at = r.begin()
+    if width == 2 && n < 10 { r.text.push_str(if zero { "0" } else { " " }) }
+    r.text.push_i64(n)
+    r.done(at)
+}
+/// The first `width` digits of the second's fraction; what is finer than a millionth is 0.
+pub fn Rt.fraction(mut r: Rt, us: i64, width: u64) -> S {
+    let at = r.begin()
+    digits(mut r.text, us, 6)
+    r.text.push_str("000")
+    r.text.truncate(at + width)
+    r.done(at)
 }

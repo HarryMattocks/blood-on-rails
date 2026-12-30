@@ -5,6 +5,8 @@ require_relative "core"
 require_relative "models"
 require_relative "web"
 require_relative "routes"
+require_relative "i18n"
+require_relative "zones"
 require_relative "middleware"
 
 module Bor
@@ -75,8 +77,12 @@ module Bor
       models.each { |m| fields << "r_#{flat(m).underscore}: Vec<R_#{flat(m)}>"; fresh << "r_#{flat(m).underscore}: []"; reset << "cx.r_#{flat(m).underscore}.truncate(0)" }
       @arrays.each { |n, b| fields << "a_#{n}: Vec<Vec<#{b}>>"; fresh << "a_#{n}: []"; reset << "cx.a_#{n}.truncate(0)" }
       @ivars.each { |(cls, n), t| next unless t; f = ivar_name(cls, n); fields << "#{f}: #{blood(opt(t))}"; fresh << "#{f}: .None"; reset << "cx.#{f} = .None" }
+      # Pools of objects, tuples and hashes, and what the constants made of them, which stays (objects.rb).
+      more = state
+      fields.concat(more[0]); fresh.concat(more[1]); reset.concat(more[2]); keeping(fields, fresh, reset)
       out = ["/// Written by the compiler. Change the app, not this file.", "namespace app", "", "pub struct Cx { #{fields.join(", ")} }", ""]
       models.each { out.concat(struct(_1)) }
+      out.concat(more[3])
       @arrays.each { |n, b| out << "fn Vec_new_#{n}(mut a: Vec<Vec<#{b}>>, xs: [#{b}]) -> u32 { a.push(xs.to_vec())" << "(a.len() - 1).to_u32() }" }
       code = @fns.values.compact.flatten.join("\n")
       code = code.gsub(/cx\.a_(\w+?)_new\(\[/) { "Vec_new_#{$1}(mut cx.a_#{$1}, [" }
