@@ -2171,6 +2171,7 @@ module Bor
       first = true
       v.type[1].each do |spec|
         name, shape = spec.is_a?(Array) ? spec : [spec, nil]
+        shape = nil if shape == :num
         code, = lines do
           @fn.depth += 1
           plain = "(kind#{p} == rt.TEXT || kind#{p} == rt.NULL)"
@@ -2282,7 +2283,36 @@ module Bor
       nope("permitted parameters that are worked out", n)
     end
     def lists_of(spec) = "[#{spec.map { text(name_of(_1)) }.join(", ")}], [#{spec.map { "#{kind_code(_1)}u8" }.join(", ")}]"
-    def kind_code(spec) = { nil => 0, list: 1, hash: 2 }[spec.is_a?(Array) ? spec[1] : nil]
+    def kind_code(spec) = { nil => 0, num: 0, list: 1, hash: 2 }[spec.is_a?(Array) ? spec[1] : nil]
+    # What two permits let through, together: a name is there under either. [name, :num] is a name the app itself may
+    # have put a number under (`given[:n] = 1`): what stands there is known when the program runs.
+    def join(a, b, at = nil)
+      return super unless a.is_a?(Array) && b.is_a?(Array) && a[0] == :attrs && b[0] == :attrs && a != b
+      both = a[1] + b[1]
+      [:attrs, both.map { name_of(_1) }.uniq.map do |nm|
+        xs = both.select { name_of(_1) == nm }.uniq
+        next xs[0] if xs.size == 1
+        xs.all? { !_1.is_a?(Array) || _1[1] == :num } ? [nm, :num] : raise(Unsupported.new("what a request sent under #{nm}, let through in two ways", at))
+      end]
+    end
+    def coerce(v, t, node = nil)
+      return V.new(v.code, t) if t.is_a?(Array) && t[0] == :attrs && v.type.is_a?(Array) && v.type[0] == :attrs && v.type != t && !v.code.nil?
+      super
+    end
+    # The value put under a name, and how the name is let through from then on.
+    def put_among(me, key, x, n)
+      x = settle(x)
+      case bare(x.type)
+      when :str, :safe, :nil
+        emit "rt.w_put(mut cx.rt, #{me.code}, #{text(key)}, #{coerce(x, [:opt, :str], n).code})"
+      when :int
+        if opt?(x.type)
+          x = held(x)
+          emit "if #{x.code} is .Some(i) { rt.w_put_num(mut cx.rt, #{me.code}, #{text(key)}, i) } else { rt.w_put(mut cx.rt, #{me.code}, #{text(key)}, .None) }"
+        else emit "rt.w_put_num(mut cx.rt, #{me.code}, #{text(key)}, #{x.code})" end
+      else nope("#{show(x.type)} put among what a request sent", n) end
+    end
+    def put_form(key, x) = bare(settle(x).type) == :int ? [key, :num] : key
     def name_of(spec) = spec.is_a?(Array) ? spec[0] : spec
 
     def params_call(me, n, args, used)
@@ -2327,8 +2357,27 @@ module Bor
       when :[]
         k = args.size == 1 && expr(args[0]).lit or return nil
         return NIL unless names.include?(k.to_s)
+        return hold("rt.w_num(mut cx.rt, #{me.code}, #{text(k.to_s)})?", [:opt, :int]) if spec.include?([k.to_s, :num])
         nope("`[]` of #{k}, which holds more than one value", n) unless plain.include?(k.to_s)
         hold("rt.w_scalar(mut cx.rt, #{me.code}, #{text(k.to_s)})?", [:opt, :str])
+      when :[]=, :store
+        # given[:name] = value: the value stands where the request's own would, for whoever is given `given` next. The
+        # name that holds it learns that the name is let through.
+        return nil unless args.size == 2 && ((k = expr(args[0]).lit).is_a?(String) || k.is_a?(Symbol))
+        k = k.to_s
+        x = settle(expr(args[1]))
+        x = held(x) unless x.type == :nil || !x.lit.nil?
+        form = put_form(k, x)
+        nope("#{show(x.type)} put among what a request sent", n) unless %i[str safe nil int].include?(bare(x.type))
+        now = spec.find { name_of(_1) == k }
+        nope("`[]=` of #{k}, which holds more than one value", n) if now.is_a?(Array) && now[1] != :num
+        want = now.nil? ? spec + [form] : now == form || now.is_a?(Array) ? spec : form.is_a?(Array) ? spec.map { _1 == now ? form : _1 } : spec
+        if want != spec
+          grow(n, [:attrs, want]) or nope("`[]=` on what a request sent, which no name holds", n)
+          return x
+        end
+        put_among(held(me), k, x, n)
+        x
       when :key?, :has_key?, :include?, :member?
         k = args.size == 1 && expr(args[0]).lit or return nil
         return V.new("false", :bool, false) unless names.include?(k.to_s)
@@ -2350,10 +2399,10 @@ module Bor
       when :merge
         o = args.size == 1 && expr(args[0])
         nope("`merge` of #{args[0]&.slice}", n) unless o && o.type == :options && o.lit.values.none? { maybe(_1) }
-        more = o.lit.transform_values { |x| x = settle(to_text(settle(x))); x = hold("rt.w_int_text(mut cx.rt, #{x.code})", :str) if x.type == :int; %i[str safe].include?(bare(x.type)) || x.type == :nil ? x : nope("`merge` of #{show(x.type)} into what a request sent", n) }
+        more = o.lit.transform_values { |x| x = settle(x); x = settle(to_text(x)) unless bare(x.type) == :int; %i[str safe int].include?(bare(x.type)) || x.type == :nil ? x : nope("`merge` of #{show(x.type)} into what a request sent", n) }
         q2 = hold("rt.w_only(mut cx.rt, #{me.code}, [], false)", me.type)
-        more.each { |key, x| emit "rt.w_put(mut cx.rt, #{q2.code}, #{text(key.to_s)}, #{coerce(x, [:opt, :str], n).code})" }
-        V.new(q2.code, [:attrs, spec.reject { more.key?(name_of(_1).to_sym) } + more.keys.map(&:to_s)])
+        more.each { |key, x| put_among(q2, key.to_s, x, n) }
+        V.new(q2.code, [:attrs, spec.reject { more.key?(name_of(_1).to_sym) } + more.map { |key, x| put_form(key.to_s, x) }])
       when :to_h, :to_hash
         nope("`#{n.name}` of parameters, some of which hold more than one value", n) unless spec == plain
         h = hash_new(:str, [:opt, :str])

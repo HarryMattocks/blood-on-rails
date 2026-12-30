@@ -296,6 +296,7 @@ class LedgerController < ApplicationController
         out << GlobalID::Locator.locate_signed(token, only: Tally).nil?.to_s
       when "message" then out = message_told
       when "owners" then out = owners_told
+      when "put" then out = put_told
       when "parsed"
         begin
           data = JSON.parse(params[:json].to_s)
@@ -403,6 +404,26 @@ class LedgerController < ApplicationController
       out << apart.first.about.equal?(apart.last.about).to_s << apart.first.about.equal?(apart.first.about).to_s
       out << e.remarks.count.to_s << t.remarks.order(:id).map(&:body).join("|") << Note.where(about: e).count.to_s
       Note.where(entry: e).where("id >= ?", a.id).destroy_all
+      out
+    end
+
+    # values the app itself puts among what the request sent and let through
+    def put_told
+      out = []
+      given = params.fetch(:entry, {}).permit(:title, :ratio)
+      given[:title] = "Put #{given[:title]}"
+      given[:code] = "PT"
+      given[:amount] = params[:n].to_i if params[:n]
+      given["terms"] = "1"
+      out << given[:title].to_s << given.key?(:code).to_s << given[:code].to_s << given.key?(:amount).to_s << given[:amount].to_s << given.permitted?.to_s << given.key?(:ratio).to_s
+      e = Entry.new(given)
+      out << e.title.to_s << e.code.to_s << e.amount.inspect << e.terms.to_s << e.save.to_s << e.errors.full_messages.join(",")
+      given[:kind] = params[:kind].to_i if params[:kind]
+      f = Entry.new(given.merge(slug: "put-#{params[:n]}", amount: 3))
+      out << f.kind.to_s << f.amount.inspect << f.save.to_s << given[:amount].to_s
+      given[:amount] = nil
+      given[:title] = nil
+      out << Entry.new(given).amount.inspect << given.key?(:amount).to_s << given[:title].inspect << given.merge(amount: 4)[:amount].to_s << (given.merge(amount: 4)[:amount] == 4).to_s
       out
     end
 end
