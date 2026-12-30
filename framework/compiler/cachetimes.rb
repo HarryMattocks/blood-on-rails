@@ -27,6 +27,24 @@ module Bor
       when :date then "cx.rt.mv_date(#{settle(v).code})"
       else super end
     end
+    # A cache key that is a number with a point, or a list made when the program runs: its things with / between.
+    def cache_part(v, n, inside)
+      v = settle(v)
+      return v.lit.to_s if v.lit.is_a?(Float) && !v.parts
+      return V.new(nil, :str, nil, [v]) if v.type == :float
+      return super unless arr?(v.type) && !v.parts
+      return (inside ? "" : nope("an empty list as a cache key", n)) if v.type[1] == :nil
+      v = held(v)
+      emit "if #{len(v)} == 0 { fail cx.rt.elsewhere(\"an empty list as a cache key\") }" unless inside
+      pieces = new_list(:str)
+      walk(v) do |x|
+        z = cache_part(x, n, true)
+        z = z.is_a?(String) ? from_ruby(z) : settle(V.new(nil, :str, nil, [z]))
+        emit "#{slot(arrays(:str), pieces)}.push(#{z.code})"
+      end
+      join = Prism.parse("x.join('/')").value.statements.body[0]
+      settle(typed_call(pieces, join, join.arguments.arguments, true))
+    end
     def from_cached(x, t, n)
       if set?(t)
         emit "if cx.rt.mv_kind(#{x}) != 13#{" || cx.rt.mv_len(#{x}) != 0" if t[1] == :nil} { fail cx.rt.mv_other() }"

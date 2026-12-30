@@ -486,6 +486,10 @@ class LedgerController < ApplicationController
       end
       out << JSON.generate(whole.merge("parts" => kept)) << kept.size.to_s
       out << JSON.generate(whole) << JSON.generate(whole["none"])
+      dated = whole.merge("on" => Date.new(2026, 1, 2), "open" => kept.size > 1)
+      out << JSON.generate(dated) << dated["on"].to_s
+      keys = [ kept.size, params[:keep], :parts, kept.size > 1, 1.5 ]
+      out << Rails.cache.fetch(keys) { "kept for #{keys.size}" } << Rails.cache.fetch([ "sifted", whole.keys ]) { whole.keys.join("+") } << Rails.cache.fetch(2.25) { "a number" }
       out
     end
 

@@ -249,6 +249,12 @@ module Bor
       return super unless %i[request_id uuid].include?(n.name) && args.empty? && n.block.nil?
       hold("cx.rt.request_id()?", :str)
     end
+    # yield where no block was given is Ruby's LocalJumpError: Rails raises it.
+    def call_block(blk, args)
+      return super if blk.is_a?(Blk)
+      emit "if true { fail cx.rt.elsewhere(\"yield where no block was given\") }"
+      V.new("0", :never)
+    end
     # includes(nil) asks for nothing.
     # What to load beforehand, chosen when the program runs (cards ? WITH_CARDS : { court: :club }): nothing is loaded
     # beforehand here, and each record is fetched when it is asked for, which gives the same answers.

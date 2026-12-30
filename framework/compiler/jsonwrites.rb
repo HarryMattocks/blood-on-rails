@@ -88,6 +88,9 @@ module Bor
         end
         return "Option.Some(#{acc})"
       end
+      # A date is its day, whoever writes the JSON afterwards. A time is not given a text here: to_json writes it one
+      # way (the moment to the millisecond) and JSON.generate another (to_s), and which is to come is not known yet.
+      if t == :date then return hold("Option.Some(rt.w_json_quote(mut cx.rt, #{settle(V.new(nil, :str, nil, [v])).code}))", [:opt, :str]).code end
       case t
       when :json then "Option.Some(#{v.code})"
       when :str, :safe then hold("Option.Some(rt.w_json_quote(mut cx.rt, #{v.code}))", [:opt, :str]).code
