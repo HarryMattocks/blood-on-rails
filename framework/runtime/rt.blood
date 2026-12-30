@@ -806,6 +806,10 @@ pub fn Rt.end_tx(mut r: Rt, mine: bool) needs { Sqlite } fails { Raise } {
     r.exec(s)?
     r.in_tx = false
 }
+/// An error left a transaction of the app's.
+pub fn Rt.broke(mut r: Rt, mine: bool) needs { Sqlite } fails { Raise } {
+    if r.whole { if !(r.err is .Elsewhere) { fail r.elsewhere("an error inside a transaction") } } else if mine { r.undo_tx() }
+}
 /// Whatever a request left open is undone.
 pub fn Rt.undo_tx(mut r: Rt) needs { Sqlite } {
     if !r.in_tx { return }

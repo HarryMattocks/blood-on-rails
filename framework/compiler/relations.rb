@@ -118,6 +118,7 @@ module Bor
         return [out.empty? ? "1=1" : out.join(" AND "), binds]
       end
       if v.type.is_a?(Array) && v.type[0] == :arr
+        v = V.new(nil, v.type, v.lit, [:list, v.lit.map { from_ruby(_1) }]) if v.lit.is_a?(Array) && !(v.parts && v.parts[0] == :list)
         if v.parts && v.parts[0] == :list
           vs = v.parts[1].map { settle(_1) }
           none, some = vs.partition { _1.type == :nil }
@@ -187,6 +188,17 @@ module Bor
       if k.type == :date && b == :time then return V.new("(#{need(v, :to_date).code}, 0).0", :date).then { V.new("rt.floor_div(#{need(v, :to_date).code}, 86_400_000_000)", :date) } end
       if k.type == :time && b == :date then return V.new("(#{need(v, :to_time).code} * 86_400_000_000)", :time) end
       if k.type == :date && b == :str then return V.new("cx.rt.cast_date(#{need(v, :to_date).code})", [:opt, :date]) end
+      if %i[str sym].include?(b) && v.lit.nil? && (e = col_type(c, k)).is_a?(Array) && e[0] == :enum
+        v = held(v)
+        r = tmp
+        emit "let #{r}: Option<i64> = .None"
+        x = opt?(v.type) ? tmp : v.code
+        emit "if #{v.code} is .Some(#{x}) {" if opt?(v.type)
+        @app.enum(c, k.name).each_with_index { |(word, i), at| emit "#{"else " if at.positive?}if cx.rt.reads(#{x}, #{q(word)}) { #{r} = .Some(#{i}) }" }
+        emit "else { fail cx.rt.elsewhere(\"a word that is none of #{c}'s #{k.name}\") }"
+        emit "}" if opt?(v.type)
+        return V.new(r, [:opt, :int])
+      end
       # Rails asks for the number itself when an enum is given one.
       return v if b == :int && (e = col_type(c, k)).is_a?(Array) && e[0] == :enum
       if k.type == :str && b == :int then return settle(V.new(nil, :str, nil, [need(v, :to_s)])) end
@@ -231,6 +243,8 @@ module Bor
       ask = ->(q = me) { q }
       case n.name
       when :all, :load, :unscoped, :readonly, :strict_loading, :references, :extending then n.name == :unscoped ? rel_new(c) : me
+      when :loaded? then V.new("(cx.rt.rels[#{me.code}.to_u64()].rows is .Some(_))", :bool)
+      when :transaction then in_transaction(n)
       when :column_names then own_columns(c)
       when :where
         return V.new(me.code, [:where_chain, c]) if args.empty?
@@ -342,6 +356,9 @@ module Bor
       emit "let .Some(#{t}) = #{r.code} else { fail cx.rt.raise(.NotFound, #{q("Couldn't find #{c}")}) }"
       V.new(t, [:obj, c])
     end
+    # record.association(:video).loaded? asks whether a query was saved, never what the answer is: here it says no, and
+    # the page takes its other way to the same thing.
+    def association_of_call(_me, n, args, _used) = n.name == :loaded? && args.empty? ? V.new("false", :bool, false) : nil
     def where_chain_call(me, n, args, _used)
       q = V.new(me.code, [:rel, me.type[1]])
       case n.name
@@ -403,6 +420,30 @@ module Bor
       return s unless s.source_location[0].end_with?("associations/builder/association.rb")
       v = s.binding.local_variables.map { s.binding.local_variable_get(_1) }.find { |x| x.is_a?(Proc) && !x.equal?(s) && !x.source_location[0].end_with?("builder/association.rb") }
       v || nope("the association #{r.name}, whose rule cannot be found")
+    end
+    # transaction do ... end. An error that leaves it takes back what it wrote: with Rails behind, the whole request starts
+    # again there.
+    def in_transaction(n)
+      nope("transaction without a block, or with options", n) if n.block.nil? || n.arguments
+      mine = tmp
+      emit "cx.rt.writes()?"
+      emit "let #{mine} = cx.rt.begin_tx()?"
+      code, v = lines { settle(call_block(blk_of(n.block), [])) }
+      r = nil
+      unless %i[nil never].include?(v.type)
+        r = tmp
+        emit "let #{r}: #{blood(v.type)} = #{zero(v.type)}"
+      end
+      emit "try {"
+      @fn.lines.concat(code)
+      emit "#{r} = #{v.code}" if r
+      emit "} catch { rt.Raise { .. } => {"
+      # Left by return, next or break, it is kept; by an error, not.
+      emit "if cx.rt.jump != 0 { cx.rt.end_tx(#{mine})? } else { cx.rt.broke(#{mine})? }"
+      emit "fail rt.Raise {}"
+      emit "} }"
+      emit "cx.rt.end_tx(#{mine})?"
+      r ? V.new(r, v.type) : v.type == :never ? v : NIL
     end
     def own_columns(c) = V.new(nil, [:arr, :str], @app.columns(c).map(&:name), [:list, @app.columns(c).map { from_ruby(_1.name) }])
     def wanted(c, v, n, &found)
@@ -487,6 +528,9 @@ module Bor
         t = hold("#{model_fn(c, :find)}(mut cx, #{rec(me)}.c_id)?", [:obj, c])
         emit "#{rec(me)} = #{rec(t)}"
         return me
+      when :transaction then return in_transaction(n)
+      when :association
+        return V.new(nil, [:association_of, me, expr(args[0]).lit]) if args.size == 1 && expr(args[0]).lit
       when :destroyed? then return V.new("false", :bool)
       when :==, :eql? then return equal(me, expr(args[0]), false)
       when :hash then return nil

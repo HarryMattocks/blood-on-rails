@@ -99,13 +99,15 @@ module Bor
       return if root.equal?(n) || root.name != :application
       first = n
       first = first.receiver until first.receiver.equal?(root)
-      "Rails.application.#{first.name}" unless %i[config credentials secret_key_base name].include?(first.name)
+      "Rails.application.#{first.name}" unless %i[config config_for credentials secret_key_base name].include?(first.name)
     end
     def member?(name) = (@@members ||= ObjectSpace.each_object(Class).select { |c| c < Data || c < Struct }.flat_map { _1.members rescue [] }.to_h { [_1, true] })[name]
     def writes(file, name)
       count = 0
+      # Forgetting it (`@x = nil`) only makes it be worked out again, to the same.
+      forgets = ->(n) { n = n.value while n.is_a?(Prism::InstanceVariableWriteNode); n.is_a?(Prism::NilNode) }
       walk = lambda do |n|
-        count += 1 if (n.is_a?(Prism::InstanceVariableWriteNode) || n.is_a?(Prism::InstanceVariableOrWriteNode) || n.is_a?(Prism::InstanceVariableTargetNode) || n.is_a?(Prism::InstanceVariableAndWriteNode) || n.is_a?(Prism::InstanceVariableOperatorWriteNode)) && n.name == name
+        count += 1 if !(n.is_a?(Prism::InstanceVariableWriteNode) && forgets.(n)) && (n.is_a?(Prism::InstanceVariableWriteNode) || n.is_a?(Prism::InstanceVariableOrWriteNode) || n.is_a?(Prism::InstanceVariableTargetNode) || n.is_a?(Prism::InstanceVariableAndWriteNode) || n.is_a?(Prism::InstanceVariableOperatorWriteNode)) && n.name == name
         count += 2 if n.is_a?(Prism::CallNode) && %i[instance_variable_set remove_instance_variable].include?(n.name)
         n.compact_child_nodes.each(&walk)
       end
@@ -163,10 +165,18 @@ module Bor
     def class_call(me, n, args, used)
       k = me.type[1]
       return setting(k, n, args) || super unless k.is_a?(Module)
+      if defined?(OpenSSL::HMAC) && k == OpenSSL::HMAC && n.name == :hexdigest && args.size == 3
+        kind = expr(args[0]).lit.to_s.upcase.delete("-")
+        nope("HMAC with #{kind}", n) unless %w[SHA256 SHA1].include?(kind)
+        key, data = args[1..].map { |a| v = need(settle(expr(a)), :to_str); %i[str safe].include?(v.type) ? v : nope("HMAC of #{show(v.type)}", n) }
+        return hold("cx.rt.hmac_hex(#{key.code}, #{data.code}, #{kind == "SHA1"})", :str)
+      end
       return from_ruby(k.public_send(n.name).to_h) if enum_map?(k, n, args)
+      return V.new("0", :rails_app) if k == Rails && n.name == :application && args.empty?
       return V.new("0", :rails_cache) if k == Rails && n.name == :cache && args.empty?
       setting(k, n, args) || (args.empty? && n.block.nil? && k.name && config_object(k, n)) || super
     end
+    def rails_app_call(me, n, args, used) = n.name == :secret_key_base && args.empty? ? fact(["secret_base"], "the app's secret", n) : super
     # Rails.cache.fetch(key) { value }: a cache may be empty at any time, and then the block says what the value is.
     # What only the cache knows (read, exist?, increment) is asked of Rails.
     def rails_cache_call(_me, n, args, _used)
@@ -192,6 +202,10 @@ module Bor
         r = hold("cx.rt.rel_where(#{me.code}, #{text("#{cq(c, col)} IN (#{sql.join(", ")})")}, [])", me.type)
         return hold("cx.rt.rel_order(#{r.code}, #{text("CASE #{sql.each_with_index.map { |x, i| "WHEN #{cq(c, col)} = #{x} THEN #{i + 1}" }.join(" ")} END ASC")})", me.type)
       end
+      super
+    end
+    def free_call(n, args, used)
+      if n.name == :respond_to? && %i[controller view].include?(@fn.kind) && (r = respond_known(n, args)) then return r end
       super
     end
     def own(n, args) = (@fn.kind == :module && setting(@fn.mod, n, args)) || class_attr(n, args) || super
@@ -261,6 +275,26 @@ module Bor
       end
     end
 
+    # The variables a block took with it from the place it was written in: before_action(-> { roles.include?(...) }).
+    def closed_over(proc, node)
+      used = []
+      w = ->(n) { used << n.name if n.is_a?(Prism::LocalVariableReadNode); n.compact_child_nodes.each(&w) }
+      w[node]
+      b = proc.binding
+      (used.uniq & b.local_variables).to_h do |k|
+        v = b.local_variable_get(k)
+        [k, from_ruby(v) || nope("#{k}, which is a #{v.class} from outside the block", node)]
+      end
+    end
+    # What a page or a controller answers to is known here.
+    def respond_known(n, args)
+      name = args[0] && expr(args[0]).lit
+      return unless name.is_a?(Symbol) || name.is_a?(String)
+      c = Object.const_get(@fn.cls)
+      all = args[1] && expr(args[1]).lit == true
+      there = view? ? c._helper_methods.include?(name.to_sym) || c._helpers.method_defined?(name) || ActionView::Base.method_defined?(name) : c.method_defined?(name) || (all && c.private_method_defined?(name))
+      from_ruby(there)
+    end
     # The app's own configuration object: `def self.config = @config ||= Configuration.new`, filled at the start by an
     # initializer. What is read of it is asked again where the app is served.
     def config_object(mod, n)
@@ -294,17 +328,25 @@ module Bor
       r
     end
 
-    # From here on a parameter holds what it is given, not what the method was called with.
+    # A parameter that is given another value outright, not in a branch or a loop, is a new variable from there on: it may
+    # be of another kind, and what the method was called with stays known up to there.
     def on_local_variable_write_node(n)
       v = @fn.vars[n.name]
-      return super unless v&.lit && v.code&.match?(/\Av_/) && !v.parts && @fn.kind != :middleware && !n.name.end_with?("__")
-      # A name of its own, so that it may be of another kind.
+      return super if @fn.kind == :middleware || v.nil? || v.parts || v.code != "v_#{n.name}" || @fn.hoisted.key?(n.name) || !once_given?(n)
       own = :"#{n.name}_#{n.location.start_offset}__"
       x = expr(n.value)
-      r = on_local_variable_write_node(Ruby::Write.new(own, given(x, n), n.location))
+      r = super(Write.new(own, given(x, n), n.location))
       @fn.vars[n.name] = @fn.vars.delete(own)
       r
     end
+    def once_given?(n)
+      d = @fn.def_node or return false
+      ps = d.respond_to?(:parameters) && d.parameters
+      return false unless ps.is_a?(Prism::ParametersNode)
+      names = [*ps.requireds, *ps.optionals, *ps.keywords].filter_map { _1.name if _1.respond_to?(:name) }
+      names.include?(n.name) && !given_deep(d).include?(n.name)
+    end
+
     # A month is no fixed length: one kept as a value would lose what it is.
     def coerce(v, t, node = nil)
       if v.type == :span && ((v.lit.is_a?(Array) && v.lit[0] == :months) || (v.lit.is_a?(ActiveSupport::Duration) && (v.lit.parts.keys & %i[months years]).any?)) then nope("a number of months kept as a value", node) end
@@ -401,13 +443,21 @@ module Bor
         s = settle(typed_call(v, Prism.parse("x.to_s").value.statements.body[0], [], true))
         emit "#{slot(arrays(:str), list)}.push(#{settle(V.new(nil, :str, nil, [k, "=", hold("form_part(mut cx, #{s.code})", :str)])).code})"
       end
-      walk(late) do |k, v|
+      late && walk(late) do |k, v|
         k = settle(k)
         nope("a query named by #{show(k.type)}") unless %i[str sym].include?(k.type)
         emit "if #{own.uniq.map { "cx.rt.reads(#{k.code}, #{q(_1)})" }.join(" || ")} { fail cx.rt.elsewhere(\"a link with an option of its own\") }"
         put.(hold("form_part(mut cx, #{k.code})", :str), v)
       end
-      opts.each { |k, v| put.(from_ruby(ERB::Util.url_encode(k.to_s)), v) }
+      opts.each do |k, v|
+        next put.(from_ruby(ERB::Util.url_encode(k.to_s)), v) unless opt?(v.type)
+        v = held(settle(v))
+        x = tmp
+        code, = lines { put.(from_ruby(ERB::Util.url_encode(k.to_s)), V.new(x, v.type[1])) }
+        emit "if #{v.code} is .Some(#{x}) {"
+        @fn.lines.concat(code)
+        emit "}"
+      end
       hold("cx.rt.query_of(#{slot(arrays(:str), list)}.clone())", :str)
     end
 
@@ -459,6 +509,7 @@ module Bor
   # How a setting is asked for again at the start.
   module Facts::Asks
     module_function
+    def secret_base(_app) = Rails.application.secret_key_base
     def pack(v) = v.is_a?(Symbol) ? { "sym" => v.to_s } : v.is_a?(Hash) ? { "named" => v.map { |k, x| [k.to_s, pack(x)] } } : v
     def unpack(v) = v.is_a?(Hash) ? (v["sym"] ? v["sym"].to_sym : v["named"].to_h { |k, x| [k.to_sym, unpack(x)] }) : v
     def run(_app, ask)

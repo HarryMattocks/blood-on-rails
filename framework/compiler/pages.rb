@@ -103,6 +103,58 @@ module Bor
       name
     end
 
+    # ---------- render ----------
+
+    # render "dir/#{name}": the partials it may name are all known, so the name picks one when the program runs. A name
+    # that is no partial is an error in Rails, which then answers.
+    # render layout: "x" do ... end: the partial is written out here, and its yield is the block.
+    def write_tag_render(n, args, block)
+      o = args.last.is_a?(Prism::KeywordHashNode) ? expr(args.last).lit : {}
+      if o[:layout] && block && args.size == 1
+        name = o[:layout].lit or nope("render layout: with a name that is worked out", n)
+        return partial_here(name.to_s, o[:locals] ? o[:locals].lit : {}, blk_of(block))
+      end
+      first = args[0].is_a?(Prism::KeywordHashNode) ? nil : expr(args[0])
+      return super unless first && first.type == :str && first.lit.nil?
+      shape = first.parts ? Regexp.new("\\A" + first.parts.map { _1.is_a?(String) ? Regexp.escape(_1) : "[^/]+" }.join + "\\z") : nope("render of a name that is wholly worked out", n)
+      nope("render of a name with no fixed folder", n) unless first.parts[0].is_a?(String) && first.parts[0].include?("/")
+      format = @fn.format || "html"
+      names = @app.views.keys.filter_map { |path, f| next unless f == format && File.basename(path).start_with?("_"); nm = "#{File.dirname(path)}/#{File.basename(path)[1..]}"; nm if nm.match?(shape) }.uniq.sort
+      nope("render of #{first.parts.map { _1.is_a?(String) ? _1 : "..." }.join}: no such partial", n) if names.empty?
+      nope("render of one of #{names.size} partials", n) if names.size > 200
+      s = held(settle(first))
+      locals = o[:locals] ? o[:locals].lit : o.except(:partial)
+      names.each_with_index do |nm, i|
+        emit "#{"} else " if i.positive?}if cx.rt.same(#{s.code}, #{text(nm)}) {"
+        partial(nm, locals)
+      end
+      emit "} else { fail cx.rt.elsewhere(\"a partial that is not there\") }"
+    end
+    # A partial written out where it is rendered, so that it can yield to a block.
+    def partial_here(name, locals, blk)
+      dir, base = name.include?("/") ? [File.dirname(name), File.basename(name)] : [view_dir(name), name]
+      format = @fn.format || "html"
+      v = @app.view("#{dir}/_#{base}", format) or nope("no template #{dir}/_#{base}.#{format}")
+      ps = strict_locals(v)
+      if ps
+        keys = ps == :none ? [] : ps.keywords
+        (locals.keys - keys.map(&:name)).each { nope("unknown local: :#{_1} for #{v.file}") }
+        keys.grep(Prism::RequiredKeywordParameterNode).each { nope("missing local: :#{_1.name} for #{v.file}") unless locals.key?(_1.name) }
+      end
+      @fn.frames += 1
+      vars = locals.to_h { |k, x| [k, static?(x) || x.parts ? x : held(settle(x))] }
+      ctx = { vars:, file: v.file, prefix: "#{@fn.prefix}p#{@fn.frames}_", ret: nil, blk: blk || :none, def_node: nil }
+      with_ctx(ctx) do
+        was, @fn.given = @fn.given, locals.keys
+        if ps && ps != :none
+          ps.keywords.grep(Prism::OptionalKeywordParameterNode).each { |o| @fn.vars[o.name] = expr(o.value).then { |x| static?(x) || x.type == :nil || !x.lit.nil? ? x : held(settle(x)) } unless locals.key?(o.name) }
+        end
+        body(v.ast)
+        @fn.given = was
+      end
+      NIL
+    end
+
     def free_call(n, args, used)
       if n.receiver.nil? && view? && !(args.empty? && @fn.vars.key?(n.name))
         case n.name

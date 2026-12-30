@@ -749,3 +749,8 @@ pub fn Rt.query_text(mut r: Rt, name: str) -> Option<S> fails { Raise } {
     if r.params[n.to_u64()].kind != TEXT { fail r.elsewhere("a query parameter that is not a text") }
     .Some(r.params[n.to_u64()].val)
 }
+pub fn Rt.hmac_hex(mut r: Rt, key: S, data: S, sha1: bool) -> S needs { crypt.Ssl } {
+    let k = r.view(key).to_vec()
+    let d = r.view(data).to_vec()
+    r.str(std.enc.hex_str(if sha1 { crypt.hmac_sha1(k, d) } else { crypt.hmac_sha256(k, d) }))
+}

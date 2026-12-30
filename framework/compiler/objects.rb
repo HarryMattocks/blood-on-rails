@@ -231,6 +231,13 @@ module Bor
         msg = vals[0] ? settle(vals[0]) : from_ruby(k.name)
         return V.new(nil, :exception, [k, msg])
       end
+      if k == Array && n.name == :wrap && args.size == 1
+        v = settle(expr(args[0]))
+        return list_of([]) if v.type == :nil
+        return v if v.type.is_a?(Array) && v.type[0] == :arr
+        nope("Array.wrap of #{show(v.type)}", n) if opt?(v.type) || any?(v.type)
+        return list_of([v])
+      end
       # The empty ones of Ruby's own classes.
       if n.name == :new && args.empty? && !n.block
         return V.new(nil, :options, {}) if k == Hash

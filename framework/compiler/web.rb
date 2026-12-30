@@ -59,7 +59,9 @@ module Bor
       parts << "/" if segs&.empty?
       if (f = opts.delete(:format)) then parts << "." << f.lit.to_s end
       anchor = opts.delete(:anchor)
-      if late
+      # One that is nil is left out.
+      opts = opts.reject { |_, v| v.type == :nil }
+      if late || opts.any? { |_, v| opt?(v.type) }
         nope("an anchor and options known only when the page is asked for") if anchor
         return V.new(nil, :str, nil, squeeze([*parts, late_query(r, late, opts)]))
       end
@@ -335,7 +337,7 @@ module Bor
             next chain.(i + 1) if file.include?("/importmap-rails-") || file.end_with?("request_forgery_protection.rb")
             raise Unsupported.new("rate_limit", cls) if file.end_with?("metal/rate_limiting.rb")
             node, at = @app.lambda_node(filter)
-            run = -> { was, @fn.file = @fn.file, at; body(node.body); @fn.file = was }
+            run = -> { was, @fn.file = @fn.file, at; scope(closed_over(filter, node)) { body(node.body) }; @fn.file = was }
           else raise Unsupported.new("the #{kind} callback #{filter.class}", cls) end
           test = conds.map { |c, want| x = condition(c, k); want ? x : "!(#{x})" }
           case kind
@@ -389,7 +391,7 @@ module Bor
     def condition(c, k)
       case c
       when Symbol then m = @app.find_def(k, c) or raise Unsupported.new("the condition #{c}", k.name); truth(call_def(m, nil, [], m.node, kind: :controller, mod: m.owner))
-      when Proc then node, = @app.lambda_node(c); truth(body(node.body))
+      when Proc then node, = @app.lambda_node(c); scope(closed_over(c, node)) { truth(settle(body(node.body))) }
       else raise Unsupported.new("a condition of a callback", k.name) end
     end
 
@@ -454,7 +456,7 @@ module Bor
       when :signed then V.new("#{kind}s", :cookies)
       when :permanent then V.new("#{kind}p", :cookies)
       when :[] then hold("cx.rt.#{kind.include?("s") ? "cookie_signed" : "cookie"}(#{expr(args[0]).code})", [:opt, :str])
-      when :[]= then cookie_write(kind, expr(args[0]).code, expr(args[1]), n)
+      when :[]= then cookie_write(kind, expr(args[0]).code, expr(args[1]), n); NIL
       when :delete
         o = args[1] ? (expr(args[1]).then { |x| x.type == :options ? x.lit : nope("cookies.delete with options that are #{show(x.type)}", n) }) : {}
         nope("cookies.delete with #{(o.keys - %i[same_site httponly secure path]).join(", ")}", n) if (o.keys - %i[same_site httponly secure path]).any? || !root_path?(o[:path])

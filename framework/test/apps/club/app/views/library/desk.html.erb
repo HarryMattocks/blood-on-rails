@@ -22,3 +22,8 @@
 <%= preload_link_tag "application.css" %>
 <%= mail_to "#{Shelf.hours}+desk@club.test" %>
 <%= tag.p(Shelf.shelves.to_json) %> <%= tag.p("a b".tr(" ", "_") + Shelf.hours.tr("-", "/")) %>
+<%= render layout: "library/frame", locals: { title: "Framed & titled" } do %>
+  <em>inside</em> the frame, <%= Shelf::ALL.size %> books
+<% end %>
+<% Shelf::ALL.first(2).each do |book| %><%= render "library/note_#{book.slug}", book: book %><% end %>
+<p data-mark="<%= OpenSSL::HMAC.hexdigest("SHA256", "club-key", "desk/#{Shelf::ALL.size}").first(12) %>">marked</p>
