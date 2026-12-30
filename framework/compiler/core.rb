@@ -287,6 +287,8 @@ module Bor
     def var(name, type)
       full = :"#{@fn.prefix}#{name}"
       key = [:var, @fn.key, full]
+      # A parameter that is given a new value keeps room for what it came with.
+      if (old = @fn.vars[name]) && old.type && !@fn.hoisted.key?(full) && old.code == "v_#{full}" then learn(key, old.type) end
       learn(key, @fn.depth.positive? && !@fn.vars.key?(name) ? opt(type) : type)
       @fn.vars[name] ||= V.new("v_#{full}", nil)
       @fn.hoisted[full] = @types[key]

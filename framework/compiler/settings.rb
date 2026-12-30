@@ -307,7 +307,14 @@ module Bor
     end
     # A month is no fixed length: one kept as a value would lose what it is.
     def coerce(v, t, node = nil)
-      if v.type == :span && (v.lit.is_a?(Array) || (v.lit.is_a?(ActiveSupport::Duration) && (v.lit.parts.keys & %i[months years]).any?)) then nope("a number of months kept as a value", node) end
+      if v.type == :span && ((v.lit.is_a?(Array) && v.lit[0] == :months) || (v.lit.is_a?(ActiveSupport::Duration) && (v.lit.parts.keys & %i[months years]).any?)) then nope("a number of months kept as a value", node) end
+      super
+    end
+
+    # "#{e.class}: #{e.message}"
+    def to_text(p, *more)
+      p = caught_class_call(p, Prism.parse("x.name").value.statements.body[0], [], true) if p.type == :caught_class
+      p = caught_call(p, Prism.parse("x.message").value.statements.body[0], [], true) if p.type == :caught
       super
     end
 

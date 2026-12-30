@@ -46,7 +46,7 @@ pub struct Rt {
     binds: Vec<Bind>,
     rels: Vec<Rel>,
     failed: Vec<Failed>,
-    db: u64, stmts: Map<str, u64>, in_tx: bool, wrote: bool, whole: bool, lost: bool, asked: u32, pg: bool, rescues: bool, preload: Vec<(u32, S)>, typed: Vec<(u64, S, S)>,
+    db: u64, stmts: Map<str, u64>, in_tx: bool, wrote: bool, whole: bool, lost: bool, asked: u32, zones: Zones, pg: bool, rescues: bool, preload: Vec<(u32, S)>, typed: Vec<(u64, S, S)>,
     // the request
     method: str, path: str, base: str, format: S, format_given: bool,
     agent: str, origin: Option<str>, token: Option<str>, none_match: Option<str>, req_id: Option<str>,
@@ -68,7 +68,7 @@ pub fn Rt.new(db: u64) -> Rt {
     let nil = S { v: 0 }
     Rt {
         text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", jump: 0, app_err: 0,
-        params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, asked: 0, pg: false, rescues: false, preload: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
+        params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, asked: 0, zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], started: 0, now: 0, sid: "", csrf: "", live: false, more: [], flash: [], flash_next: [], flash_read: false,
         status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0,
@@ -1220,4 +1220,108 @@ pub fn Rt.query_of(mut r: Rt, move parts: Vec<S>) -> S {
     for i in 0..words.len() { r.text.push_str(if i == 0 { "?" } else { "&" })
         r.text.push_str(words[i]) }
     r.done(at)
+}
+
+// ---------- time zones ----------
+
+/// A moment, and the zone it is looked at from.
+@derive(Copy) pub struct Zt { t: i64, z: u32 }
+@derive(Copy) struct Turn { at: i64, off: i64, dst: bool, short: S }
+@derive(Copy) struct Zone { name: S, id: S, data: u32 }
+pub struct Zones { at: Map<str, u32>, list: Vec<Zone>, data: Vec<Vec<Turn>> }
+
+fn number_in(b: [u8], from: u64, to: u64) -> i64 {
+    let n: i64 = 0
+    let i = from
+    let minus = i < to && b[i] == '-'
+    if minus { i += 1 }
+    while i < to { n = n * 10 + (b[i] - '0').to_i64()
+        i += 1 }
+    if minus { 0 - n } else { n }
+}
+/// Reads the table the helper sent, once.
+fn Rt.zones_from(mut r: Rt, table: S) {
+    if r.zones.list.len() > 0 { return }
+    let base = table.from()
+    let b = r.view(table).to_vec()
+    let i: u64 = 0
+    while i < b.len() && b[i] != '\n' {
+        let end = std.bytes.find_byte(b, i, b.len(), '\n')
+        let c1 = std.bytes.find_byte(b, i, end, ',')
+        let c2 = std.bytes.find_byte(b, c1 + 1, end, ',')
+        r.zones.at.insert(std.text.from_utf8_lossy(b[i..c1]), r.zones.list.len().to_u32())
+        r.zones.list.push(Zone { name: S.at(base + i, c1 - i), id: S.at(base + c1 + 1, c2 - c1 - 1), data: number_in(b, c2 + 1, end).to_u32() })
+        i = end + 1
+    }
+    i += 1
+    while i < b.len() {
+        let end = std.bytes.find_byte(b, i, b.len(), '\n')
+        let turns: Vec<Turn> = []
+        while i < end {
+            let stop = std.bytes.find_byte(b, i, end, ';')
+            let c1 = std.bytes.find_byte(b, i, stop, ',')
+            let c2 = std.bytes.find_byte(b, c1 + 1, stop, ',')
+            turns.push(Turn { at: number_in(b, i, c1), off: number_in(b, c1 + 1, c2), dst: b[c2 + 1] == '1', short: S.at(base + c2 + 3, stop - c2 - 3) })
+            i = stop + 1
+        }
+        r.zones.data.push(turns)
+        i = end + 1
+    }
+}
+pub fn Rt.zone(mut r: Rt, name: S, table: S) -> Option<u32> {
+    r.zones_from(table)
+    let k = r.owned(name)
+    match (try r.zones.at.get(k)) { .Ok(i) => .Some(i), .Err(_) => .None }
+}
+pub fn Rt.zone_utc(mut r: Rt, table: S) -> u32 { r.zones_from(table)
+    r.zones.at.get("UTC") ?? 0 }
+pub fn Rt.zone_name(r: Rt, z: u32) -> S { r.zones.list[z.to_u64()].name }
+pub fn Rt.zone_id(r: Rt, z: u32) -> S { r.zones.list[z.to_u64()].id }
+/// What the clocks of a zone say at a moment, in seconds since 1970.
+fn Rt.turn(mut r: Rt, z: u32, s: i64) -> Turn fails { Raise } {
+    // The table begins with 1970 and ends with 2036.
+    if s < 0 || s >= 2_114_380_800 { fail r.elsewhere("a time in a zone before 1970 or after 2036") }
+    let d = r.zones.list[z.to_u64()].data.to_u64()
+    let lo: u64 = 0
+    let hi = r.zones.data[d].len()
+    while hi - lo > 1 { let mid = (lo + hi) / 2
+        if r.zones.data[d][mid].at <= s { lo = mid } else { hi = mid } }
+    r.zones.data[d][lo]
+}
+pub fn Rt.zone_offset(mut r: Rt, x: Zt) -> i64 fails { Raise } { r.turn(x.z, floor_div(x.t, 1_000_000))?.off }
+/// The local clock, as if it were UTC.
+pub fn Rt.zone_wall(mut r: Rt, x: Zt) -> i64 fails { Raise } { x.t + r.zone_offset(x)? * 1_000_000 }
+pub fn Rt.zone_short(mut r: Rt, x: Zt) -> S fails { Raise } { r.turn(x.z, floor_div(x.t, 1_000_000))?.short }
+pub fn Rt.zone_is_utc(r: Rt, x: Zt) -> bool { let d = r.zones.list[x.z.to_u64()].data.to_u64()
+    r.zones.data[d].len() == 1 && r.reads(r.zones.data[d][0].short, "UTC") }
+/// `+0530`, or `+05:30`
+pub fn Rt.zone_sign(mut r: Rt, x: Zt, colon: bool) -> S fails { Raise } {
+    let o = r.zone_offset(x)?
+    let at = r.begin()
+    r.text.push_byte(if o < 0 { '-' } else { '+' })
+    let m = (if o < 0 { 0 - o } else { o }) / 60
+    digits(mut r.text, m / 60, 2)
+    if colon { r.text.push_byte(':') }
+    digits(mut r.text, m % 60, 2)
+    r.done(at)
+}
+/// The moment the clocks of a zone say this. When they say it twice, the first time, in summer time, is meant; when they
+/// never do, because they went forward, it is an hour later.
+pub fn Rt.zone_local(mut r: Rt, wall: i64, z: u32) -> Zt fails { Raise } {
+    let w = wall
+    for _ in 0..3 {
+        let s = floor_div(w, 1_000_000)
+        let a = r.turn(z, s - 86_400)?
+        let b = r.turn(z, s + 86_400)?
+        let first = r.turn(z, s - a.off)?.off == a.off
+        let second = r.turn(z, s - b.off)?.off == b.off
+        if first && second && a.off != b.off {
+            let one = if a.dst && !b.dst { a.off } else { b.off }
+            return Zt { t: w - one * 1_000_000, z }
+        }
+        if first { return Zt { t: w - a.off * 1_000_000, z } }
+        if second { return Zt { t: w - b.off * 1_000_000, z } }
+        w += 3_600_000_000
+    }
+    fail r.elsewhere("a local time that is not to be found")
 }

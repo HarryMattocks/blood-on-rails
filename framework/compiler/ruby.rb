@@ -533,7 +533,7 @@ module Bor
         was = @fn.rescued
         @fn.rescued = { err: "e#{msg}", app: "a#{msg}", msg: }
         code, y = lines do
-          scope(c.reference ? { target_name(c.reference) => V.new(msg, :caught, kinds) } : {}) { real(body(c.statements)) }
+          scope(c.reference ? { target_name(c.reference) => V.new(msg, :caught, kinds) } : {}) { or_rails(c.statements) { real(body(c.statements)) } }
         end
         @fn.rescued = was
         arms << [test.(), code, y]

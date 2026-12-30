@@ -55,6 +55,7 @@ class ReportsController < ApplicationController
     when "away" then redirect_to articles_path and return
     when "bare" then render plain: "bare" and return
     when "json" then render json: { bare: true } and return
+    when "zone" then zone(params[:z].to_s, Time.at(params[:at].to_i).utc)
     when "written"
       @lines.concat(Article.where("id > :low AND id < :high", low: 1, high: 5).order(Arel.sql("LOWER(title) DESC, id")).map(&:title))
       @lines.concat(Article.where("title LIKE ? OR views > ?", "%#{params[:q]}%", 10).order("id DESC").limit(5).map(&:title))
@@ -63,6 +64,19 @@ class ReportsController < ApplicationController
       head :not_found and return
     end
     render plain: @lines.join("\n")
+  end
+
+  # The same moment in a zone of the reader's own, and what its days and clocks make of it.
+  private def zone(name, at)
+    zone = ActiveSupport::TimeZone[name] || ActiveSupport::TimeZone["UTC"]
+    here = at.in_time_zone(zone)
+    @lines << zone.name << zone.tzinfo.identifier << here.strftime("%a %-d %b %Y %H:%M:%S %Z %z %:z %s") << here.iso8601 << here.to_s << here.iso8601(3)
+    @lines << here.to_date.iso8601 << here.beginning_of_day.iso8601 << here.end_of_day.iso8601(6) << here.utc_offset.to_s << here.zone
+    @lines << (here + 1.day).iso8601 << (here - 2.weeks).iso8601 << (here + 1.month).iso8601 << (here + 90.minutes).iso8601 << here.change(hour: 2, min: 30).iso8601
+    @lines << zone.local(here.year, here.month, here.day, 1, 30).iso8601 << zone.local(here.year, here.month, here.day, 2, 30).iso8601 << here.to_date.in_time_zone(zone).iso8601
+    @lines << (here == at).to_s << (here > at - 1.second).to_s << here.all_day.cover?(at).to_s << here.utc.iso8601 << at.in_time_zone("Asia/Tokyo").hour.to_s
+    @lines << Article.where(created_at: ..here).count.to_s
+    @lines = @lines.map { |line| line.tr(":", ".") }
   end
 
   # A count of its own, past the checks and the time of change.

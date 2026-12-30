@@ -322,8 +322,10 @@ module Bor
               next chain.(i + 1)
             end
             next chain.(i + 1) if %i[verify_same_origin_request].include?(filter)
-            m = @app.find_def(k, filter) or raise Unsupported.new("the #{kind} callback #{filter}", cls)
-            run = -> { call_def(m, nil, [], m.node, kind: :controller, mod: m.owner) }
+            m = @app.find_def(k, filter)
+            # One of Rails' own, such as no_store.
+            raise Unsupported.new("the #{kind} callback #{filter}", cls) unless m || (kind != :around && %i[no_store expires_now reset_session].include?(filter) && respond_to?(:"do_#{filter}", true))
+            run = -> { m ? call_def(m, nil, [], m.node, kind: :controller, mod: m.owner) : send(:"do_#{filter}", nil, []) }
           when Proc
             file, line = filter.source_location
             if file.end_with?("metal/allow_browser.rb")

@@ -71,13 +71,13 @@ module Bor
         b = binary(b, :-, from_ruby(1), n) if n.exclude_end?
         return V.new(nil, :range, nil, [a, b])
       end
-      nope("this range", n) if [a, b].any? { opt?(_1.type) || (_1.type != :nil && !%i[int float time date].include?(_1.type)) }
+      nope("this range", n) if [a, b].any? { opt?(_1.type) || (_1.type != :nil && !%i[int float time date ztime].include?(_1.type)) }
       V.new(nil, :bounds, n.exclude_end? ? :without_end : nil, [a, b])
     end
     def bounds_call(me, n, args, _used)
       return nil unless %i[cover? include? === member?].include?(n.name) && args.size == 1
       x = need(expr(args[0]), n.name)
-      a, b = me.parts
+      a, b, x = [*me.parts, x].map { |v| v.type == :ztime ? moment(held(v)) : v }
       nope("a range of #{show(a.type)} asked about #{show(x.type)}", n) if [a, b].any? { _1.type != :nil && _1.type != x.type }
       tests = [("#{x.code} >= #{a.code}" if a.type != :nil), ("#{x.code} #{me.lit ? "<" : "<="} #{b.code}" if b.type != :nil)].compact
       V.new(tests.empty? ? "true" : "(#{tests.join(" && ")})", :bool)
