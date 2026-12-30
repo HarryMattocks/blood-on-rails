@@ -434,6 +434,95 @@ fn read_request(b: [u8], end: u64, remote: str, now: u64) -> Asked {
 
 /// The request as Go's reverse proxy sends it to the app, after Thruster's handlers have had their say: the line, Host,
 /// the length, then every other field by name.
+/// Go's ReverseProxy, which Thruster is built on, takes out of a query what it cannot read before it hands the
+/// request on (httputil's cleanQueryParams). A query with a `;` or with a `%` that is no escape is read pair by pair
+/// as net/url reads it: a pair with a `;`, or whose name or value has a bad escape, is left out, and what is left is
+/// written again, the names in order and each name and value escaped anew. Any other query goes on as it came. So
+/// Rails gets the query Thruster would have given it. `q` has its `?`, or is empty.
+fn clean_query(q: str) -> str {
+    if q.len() <= 1 { return q.clone() }
+    let b = std.bytes.of_str(q)
+    let odd = false
+    let pairs: u64 = 1
+    let i: u64 = 1
+    while i < b.len() {
+        if b[i] == ';' { odd = true }
+        if b[i] == '&' { pairs += 1 }
+        if b[i] == '%' { if i + 2 >= b.len() || !hex(b[i + 1]) || !hex(b[i + 2]) { odd = true } else { i += 2 } }
+        i += 1
+    }
+    // More than ten thousand pairs are an error to net/url, and nothing of the query is left.
+    if pairs > 10000 { return "" }
+    if !odd { return q.clone() }
+    let names: Vec<Vec<u8>> = []
+    let values: Vec<Vec<u8>> = []
+    let at: u64 = 1
+    while at < b.len() {
+        let end = std.bytes.find_byte(b, at, b.len(), '&')
+        let eq = std.bytes.find_byte(b, at, end, '=')
+        let bad = end == at || std.bytes.find_byte(b, at, end, ';') < end
+        let name: Vec<u8> = []
+        let value: Vec<u8> = []
+        if !bad { bad = !query_part(b, at, eq, mut name) }
+        if !bad && eq < end { bad = !query_part(b, eq + 1, end, mut value) }
+        if !bad {
+            // Among the names in order; one that is there already goes after its like.
+            let k = names.len()
+            names.push(name)
+            values.push(value)
+            while k > 0 && bytes_before(names[k], names[k - 1]) {
+                let n = names[k - 1].clone()
+                names[k - 1] = names[k].clone()
+                names[k] = n
+                let v = values[k - 1].clone()
+                values[k - 1] = values[k].clone()
+                values[k] = v
+                k -= 1
+            }
+        }
+        at = end + 1
+    }
+    if names.len() == 0 { return "" }
+    let o = std.bytes.Bytes.new()
+    for k in 0..names.len() {
+        o.push_byte(if k == 0 { '?' } else { '&' })
+        query_escape(mut o, names[k])
+        o.push_byte('=')
+        query_escape(mut o, values[k])
+    }
+    o.into_str_lossy()
+}
+fn hex(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') }
+fn hex_n(c: u8) -> u8 { if c <= '9' { c - '0' } else if c >= 'a' { c - 'a' + 10 } else { c - 'A' + 10 } }
+/// net/url's QueryUnescape of b[from..to]: + is a space, %XX a byte; false for a % that is no escape.
+fn query_part(b: [u8], from: u64, to: u64, mut out: Vec<u8>) -> bool {
+    let i = from
+    while i < to {
+        if b[i] == '%' { if i + 2 >= to { return false }
+            if !hex(b[i + 1]) || !hex(b[i + 2]) { return false }
+            out.push(hex_n(b[i + 1]) * 16 + hex_n(b[i + 2]))
+            i += 3 }
+        else { out.push(if b[i] == '+' { ' ' } else { b[i] })
+            i += 1 }
+    }
+    true
+}
+fn bytes_before(a: Vec<u8>, b: Vec<u8>) -> bool {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..n { if a[i] != b[i] { return a[i] < b[i] } }
+    a.len() < b.len()
+}
+/// net/url's QueryEscape: letters, digits and -_.~ stand, a space is +, every other byte %XX.
+fn query_escape(mut o: std.bytes.Bytes, s: Vec<u8>) {
+    let digits = "0123456789ABCDEF"
+    for c in s {
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' { o.push_byte(c) }
+        else if c == ' ' { o.push_byte('+') }
+        else { o.push_byte('%')
+            o.push_byte(digits.byte((c / 16).to_u64()))
+            o.push_byte(digits.byte((c % 16).to_u64())) }
+    }
+}
 fn forwarded(r: Req, conf: Config) -> std.bytes.Bytes {
     let h = r.h.duplicate()
     for line in r.h.values("Connection") { for part in line.split(",") {
@@ -459,7 +548,7 @@ fn forwarded(r: Req, conf: Config) -> std.bytes.Bytes {
     o.push_str(r.method)
     o.push_byte(' ')
     if r.opaque || r.path == "*" { o.push_str(r.target) } else { o.push_str(r.path)
-        o.push_str(r.query) }
+        o.push_str(clean_query(r.query)) }
     o.push_str(" HTTP/1.1\r\nHost: ")
     // Without a host Go's client names the one it is connected to.
     if r.host.is_empty() { o.push_str("localhost:${conf.target}") } else { o.push_str(r.host) }

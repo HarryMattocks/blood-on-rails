@@ -160,7 +160,7 @@ module Bor
       hdr = "x-frame-options: SAMEORIGIN\r\nx-xss-protection: 0\r\nx-content-type-options: nosniff\r\nx-permitted-cross-domain-policies: none\r\nreferrer-policy: strict-origin-when-cross-origin\r\n"
       out << learned
       out << "fn forget(mut cx: Cx) { #{kept_fields.map { |f, _| "cx.#{f} = .None" }.join("\n")}\ncx.rt.cache_forget() }"
-      out << main_for(MAIN).sub("%PG%", pg?.to_s).sub("%STAGED%", chained?.to_s).sub("%REPORTS%", (respond_to?(:reports, true) ? reports : 0).to_s).sub("%KINDS%") { "[#{Mime::EXTENSION_LOOKUP.keys.map { |k| q(k.to_s) }.join(", ")}]" }.sub("%WANTED%") { "[#{(@headers || {}).keys.map { |h| q(h) }.join(", ")}]" }.sub("%ROUTES%", table.size.to_s).sub("%HEALTH%") { health(table) }.sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
+      out << main_for(MAIN).sub("%PG%", pg?.to_s).sub("%STAGED%", chained?.to_s).sub("%STATIC%", Rails.application.middleware.any? { _1.name == "ActionDispatch::Static" }.to_s).sub("%REPORTS%", (respond_to?(:reports, true) ? reports : 0).to_s).sub("%KINDS%") { "[#{Mime::EXTENSION_LOOKUP.keys.map { |k| q(k.to_s) }.join(", ")}]" }.sub("%WANTED%") { "[#{(@headers || {}).keys.map { |h| q(h) }.join(", ")}]" }.sub("%ROUTES%", table.size.to_s).sub("%HEALTH%") { health(table) }.sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
       indent(out.join("\n"))
     end
     # Whether a request is for a health page, as a test in Blood.
@@ -274,6 +274,8 @@ module Bor
       fn answer(mut req: http.Request) -> http.Response {
       // The health page says that the whole app is up, so the engine gives it.
       if %HEALTH% { return http.Response { status: 0, content_type: "", headers: "", body: .Empty } }
+      // A file in public/ comes before any route, as Rails has it: the engine gives it.
+      if %STATIC% && (req.method() is .Get || req.method() is .Head) && rt.public_shadows(req.path(), conf) { return http.Response { status: 0, content_type: "", headers: "", body: .Empty } }
       state.with_mutex { mut cx => answer(mut cx, req, conf) }
       }
       fn any() -> bool { usable && state.with_mutex { mut cx => cx.facts.on } }

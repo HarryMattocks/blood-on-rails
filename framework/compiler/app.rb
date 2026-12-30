@@ -58,6 +58,16 @@ module Bor
     # policies are compiled around the pages (middleware.rb); what is asked here is asked again when the server starts.
     def guarded
       return "sessions that are not in the cookie" unless cookie_sessions?
+      # The session cookie is written as Rails writes it with no options of the app's own: for the whole site, not
+      # for scripts, SameSite=Lax, and Secure where the site is HTTPS only. What says the same in other words may stay.
+      own = config.session_options.to_h.except(:key)
+      own.delete(:cookie_only) if own[:cookie_only] == true
+      own.delete(:secure) if own[:secure] == true && config.force_ssl
+      own.delete(:path) if own[:path] == "/"
+      own.delete(:httponly) if own[:httponly] == true
+      own.delete(:same_site) if own[:same_site].to_s == "lax"
+      return "a session cookie with options of its own (#{own.keys.join(", ")})" if own.any?
+      return "cookies whose SameSite is not Lax" unless config.action_dispatch.cookies_same_site_protection.to_s == "lax"
       # The compiled server writes the Strict-Transport-Security header of new Rails apps, and marks cookies secure.
       return "its own ssl_options" if config.force_ssl && (config.ssl_options.to_h[:secure_cookies] == false ||
         ActionDispatch::SSL.new(nil, **config.ssl_options.to_h.slice(:hsts)).instance_variable_get(:@hsts_header) != "max-age=63072000; includeSubDomains")
