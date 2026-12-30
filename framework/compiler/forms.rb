@@ -142,7 +142,8 @@ module Bor
       nope("the choices of a select as #{show(v.type)}", n) unless v.type.is_a?(Array) && v.type[0] == :arr
       t = v.type[1]
       ok = ->(x) { x = bare(x); %i[str safe sym int].include?(x) || (x.is_a?(Array) && x[0] == :enum) }
-      nope("the choices of a select as #{show(v.type)}", n) unless ok.(t) || (t.is_a?(Array) && t[0] == :tup && t[1].size == 2 && t[1].all?(&ok))
+      pairs = t.is_a?(Array) && t[0] == :arr && ok.(t[1]) # [[text, value], ...] made while the page is: a list of lists
+      nope("the choices of a select as #{show(v.type)}", n) unless ok.(t) || pairs || (t.is_a?(Array) && t[0] == :tup && t[1].size == 2 && t[1].all?(&ok))
       [:list, held(v)]
     end
     def as_word(v)
@@ -175,7 +176,13 @@ module Bor
         code, = lines do
           @fn.depth += 1
           emit "if #{i} > 0 { cx.rt.lit(\"\\n\") }"
-          t.is_a?(Array) && t[0] == :tup ? one.(V.new("#{tuples(t[1])}[#{x}.to_u64()].0", t[1][0]), V.new("#{tuples(t[1])}[#{x}.to_u64()].1", t[1][1])) : one.(V.new(x, t), V.new(x, t))
+          if t.is_a?(Array) && t[0] == :tup then one.(V.new("#{tuples(t[1])}[#{x}.to_u64()].0", t[1][0]), V.new("#{tuples(t[1])}[#{x}.to_u64()].1", t[1][1]))
+          elsif t.is_a?(Array) && t[0] == :arr
+            # Its first is the text and its last the value, as Rails takes a pair.
+            inner = "#{arrays(t[1])}[#{x}.to_u64()]"
+            emit "if #{inner}.len() != 2 { fail cx.rt.elsewhere(\"a choice that is no pair of a text and a value\") }"
+            one.(hold("#{inner}[0]", t[1]), hold("#{inner}[1]", t[1]))
+          else one.(V.new(x, t), V.new(x, t)) end
           @fn.depth -= 1
         end
         emit "for #{i} in 0..#{slot(arrays(t), list)}.len() {"
@@ -321,7 +328,11 @@ module Bor
       type, format = MOMENTS[n.name]
       name = field_name(n, args)
       o = options_of(args)
-      nope("form.#{n.name} with include_seconds:", n) if o.key?(:include_seconds)
+      if o.key?(:include_seconds)
+        secs = o.delete(:include_seconds)
+        nope("form.#{n.name} with include_seconds: that is worked out", n) unless [true, false].include?(secs.lit)
+        format = format.delete_suffix(":%S") unless secs.lit || type == "date"
+      end
       %i[min max].each do |k|
         next unless o[k]
         o[k].lit.is_a?(String) or nope("form.#{n.name} with #{k}: that is worked out", n)

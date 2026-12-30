@@ -336,3 +336,17 @@ pub fn w_same_site(r: Rt, back: S) -> bool {
     for c in b { if c <= 32 || c >= 127 { return false } }
     true
 }
+
+/// JSON.parse: the text as a JSON value, nothing for null. A text that is no JSON raises the app's JSON::ParserError
+/// (`kind` is its number). What Ruby's parser takes and this check does not (comments, NaN) is Rails' to read.
+pub fn w_json_parse(mut r: Rt, s: S, kind: u32) -> Option<S> fails { Raise } {
+    let t = r.strip(s)
+    let text = r.owned(t)
+    if (try std.json.Value.parse(text)) is .Ok(_) {
+        if text == "null" { return .None }
+        return .Some(t)
+    }
+    if text.contains("/*") || text.contains("//") || text.contains("NaN") || text.contains("Infinity") { fail r.elsewhere("JSON written in a way only Ruby's parser takes") }
+    r.app_err = kind
+    fail r.raise(.Error, "unexpected token in JSON")
+}

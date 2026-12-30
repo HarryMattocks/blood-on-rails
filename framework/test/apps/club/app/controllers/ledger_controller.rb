@@ -202,6 +202,18 @@ class LedgerController < ApplicationController
         out << Entry.group(:kind).count.map { |kind, n| "#{kind}=#{n}" }.sort.join(",") << Entry.where(done: true).group(:kind).count.fetch("income", 0).to_s
         out << Stamp.group(:entry_id).sum(:weight).map { |id, sum| "#{id}:#{sum}" }.sort.join(",") << Entry.group(:kind, :done).count.size.to_s << Entry.group(:done).maximum(:id).size.to_s
         out << Entry.group(:user_id).count.size.to_s if params[:none]
+      when "seen" # a hash kept for the request and filled as it goes
+        @seen = {}
+        @seen[:title] = params[:title].to_s
+        @seen[:kind] = "entry" if params[:kind]
+        out << @seen.size.to_s << @seen[:title].to_s << @seen.key?(:kind).to_s
+      when "parsed"
+        begin
+          data = JSON.parse(params[:json].to_s)
+          out << data.to_h["name"].to_s << data.nil?.to_s
+        rescue JSON::ParserError
+          out << "no JSON"
+        end
       when "nothing" # an answer of nothing is still a rendered one
       when "shapes"
         given = params.fetch(:entry, {}).permit(:title, :amount)

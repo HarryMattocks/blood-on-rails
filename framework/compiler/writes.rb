@@ -2180,6 +2180,8 @@ module Bor
       case node
       when Prism::SymbolNode, Prism::StringNode then [node.unescaped]
       when Prism::ArrayNode then node.elements.flat_map { spec_of(_1, n) }
+      when Array then node.flat_map { spec_of(_1, n) }
+      when Given then spec_from(plain_ruby(node.v, n), n)
       when Prism::SplatNode then spec_of(node.expression, n)
       when Prism::LocalVariableReadNode
         w = written_once(node.name) or return spec_from(plain_ruby(expr(node), n), n)
