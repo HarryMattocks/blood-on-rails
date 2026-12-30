@@ -366,7 +366,7 @@ module Bor
       end
       plain_real_type(v)
     end
-    def plain_real_type(v) = v.type == :options ? [:hash, key_type(v.lit.keys), v.lit.values.map { _1.type == :options ? real_type(_1) : _1.parts && !_1.type.is_a?(Array) ? :str : _1.type }.reduce { |a, b| join(a, b) } || :never] : v.type
+    def plain_real_type(v) = v.type == :options ? [:hash, key_type(v.lit.keys), v.lit.values.map { _1.type == :options || (_1.parts && _1.parts[0] == :list) ? real_type(_1) : _1.parts && !_1.type.is_a?(Array) ? :str : _1.type }.reduce { |a, b| join(a, b) } || :never] : v.type
 
     def give(v)
       # What only the compiler can hold cannot come out of a function: then the method is written out where it is called.
@@ -984,6 +984,14 @@ module Bor
           vs.each { |x| c = truth(settle(call_block(blk, [x]))); emit "if #{c} { #{r} += 1 }" }
           return V.new(r, :int)
         else nope("`#{name}` on a list of #{show(vs.find { static?(_1) }.type)}", n) end
+      end
+      # grep and grep_v with a pattern: the texts it is found in, or not.
+      if %i[grep grep_v].include?(name) && args.size == 1 && !blk && (pat = expr(args[0])).type == :regex
+        me = as_list(me)
+        return me if me.type[1] == :nil
+        out = hold("#{arrays(me.type[1])}_new([])", me.type)
+        walk(me) { |x| c = match_test_quiet(x, pat, n); emit "if #{name == :grep ? c.code : "!#{c.code}"} { #{slot(arrays(me.type[1]), out)}.push(#{x.code}) }" }
+        return out
       end
       case name
       when :each_slice, :each_cons

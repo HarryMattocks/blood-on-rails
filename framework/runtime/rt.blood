@@ -46,7 +46,7 @@ pub struct Rt {
     binds: Vec<Bind>,
     rels: Vec<Rel>,
     failed: Vec<Failed>,
-    db: u64, stmts: Map<str, u64>, in_tx: bool, wrote: bool, pg: bool, rescues: bool, preload: Vec<(u32, S)>, typed: Vec<(u64, S, S)>,
+    db: u64, stmts: Map<str, u64>, in_tx: bool, wrote: bool, whole: bool, lost: bool, asked: u32, pg: bool, rescues: bool, preload: Vec<(u32, S)>, typed: Vec<(u64, S, S)>,
     // the request
     method: str, path: str, base: str, format: S, format_given: bool,
     agent: str, origin: Option<str>, token: Option<str>, none_match: Option<str>, req_id: Option<str>,
@@ -68,7 +68,7 @@ pub fn Rt.new(db: u64) -> Rt {
     let nil = S { v: 0 }
     Rt {
         text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", jump: 0, app_err: 0,
-        params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, pg: false, rescues: false, preload: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
+        params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, asked: 0, pg: false, rescues: false, preload: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], started: 0, now: 0, sid: "", csrf: "", live: false, more: [], flash: [], flash_next: [], flash_read: false,
         status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0,
@@ -83,6 +83,8 @@ pub fn Rt.reset(mut r: Rt) {
     r.jump = 0
     r.app_err = 0
     r.wrote = false
+    r.lost = false
+    r.asked = 0
     r.rescues = false
     r.preload.truncate(0)
     r.typed.truncate(0)
@@ -527,7 +529,8 @@ pub fn Rt.db_error(mut r: Rt) -> Raise needs { Sqlite } {
     let m = std.bytes.Bytes.zeroed(500)
     let n = Sqlite.error(r.db, mut m.slice_mut(0, 500))
     m.truncate(n)
-    r.raise(.Database, m.into_str_lossy())
+    // Inside a request's one transaction an error may have ended it: Rails starts again.
+    r.raise(if r.whole && r.wrote { .Elsewhere } else { .Database }, m.into_str_lossy())
 }
 /// A statement for this SQL, prepared once per connection.
 pub fn Rt.sql(mut r: Rt, sql: S) -> u64 needs { Sqlite } fails { Raise } {
@@ -731,16 +734,36 @@ pub fn Rt.path_param(mut r: Rt, key: S, i: u64) fails { Raise } {
     else { let _ = r.child(1, Param { kind: TEXT, key, val: v, first: 0, last: 0, next: 0 }) }
 }
 
-/// Hands the request to the engine behind: the compiled code met something it does not do the way Rails does. Only
-/// before anything was written; after that it is an error like any other.
+/// Before the first thing a request writes. With Rails behind, all it writes is one transaction, kept when the answer
+/// is ready: so whatever is met on the way, nothing has happened yet and Rails can answer the request from its start.
+pub fn Rt.writes(mut r: Rt) needs { Sqlite } fails { Raise } {
+    if r.whole && !r.in_tx { let _ = r.begin_tx()? }
+    r.wrote = true
+}
+/// The answer is ready: what was written stays. Should that fail, nobody knows what the database did, so the request
+/// must not be answered twice.
+pub fn Rt.keep(mut r: Rt) needs { Sqlite } fails { Raise } {
+    if !(r.whole && r.in_tx) { return }
+    let ok = try { r.end_tx(true)?
+        true } catch { Raise { .. } => false }
+    if !ok { r.whole = false
+        r.undo_tx()
+        r.whole = true
+        r.lost = true
+        fail Raise {} }
+}
+/// Hands the request to the engine behind: the compiled code met something it does not do the way Rails does. Not after
+/// something was written for good; then it is an error like any other.
 /// Whether Rails should answer after all. As long as nothing was written it may start again: for what compiled code does
 /// not do, for errors the app handles itself (rescue_from), and for anything that would be an error 500, so that such an
 /// error is met, logged and reported by the app as it always was.
 pub fn Rt.passes(r: Rt) -> bool {
+    if r.lost { return false }
     if r.err is .NoRoute { return true }
+    if r.whole && r.wrote { return true }
     !r.wrote && (r.rescues || r.err is .Elsewhere | .Error | .NoMethod | .Database | .Range | .Argument | .BadAddress | .BadMime)
 }
-@cold pub fn Rt.elsewhere(mut r: Rt, why: str) -> Raise { r.raise(if r.wrote { .Error } else { .Elsewhere }, why) }
+@cold pub fn Rt.elsewhere(mut r: Rt, why: str) -> Raise { r.raise(if r.wrote && !r.whole { .Error } else { .Elsewhere }, why) }
 
 // ---------- includes(...) ----------
 
@@ -1184,5 +1207,17 @@ pub fn Rt.inspect(mut r: Rt, s: S) -> S fails { Raise } {
         else { r.text.push_byte(c) }
     }
     r.text.push_byte('"')
+    r.done(at)
+}
+pub fn Rt.reads(r: Rt, s: S, word: str) -> bool { std.bytes.eq(r.view(s), word) }
+/// The parts of a query, `a=1`, in Rails' order.
+pub fn Rt.query_of(mut r: Rt, move parts: Vec<S>) -> S {
+    if parts.len() == 0 { return S { v: 0 } }
+    let words: Vec<str> = []
+    for p in parts { words.push(r.owned(p)) }
+    words.sort()
+    let at = r.begin()
+    for i in 0..words.len() { r.text.push_str(if i == 0 { "?" } else { "&" })
+        r.text.push_str(words[i]) }
     r.done(at)
 }

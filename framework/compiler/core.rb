@@ -28,7 +28,7 @@ module Bor
     end
     def blood(t)
       case t
-      when :int, :time then "i64"
+      when :int, :time, :span then "i64"
       when :float then "f64"
       when :bool then "bool"
       when :str, :safe, :sym then "rt.S"
@@ -74,6 +74,7 @@ module Bor
     def run
       12.times do
         @changed = false
+        @left = {}
         @fns, @todo, @literals, @blob, @arrays, @tmp = {}, {}, {}, +"", {}, 0
         yield
         return self unless @changed
@@ -131,7 +132,7 @@ module Bor
     end
 
     def nope(what, node = nil)
-      STDERR.puts caller.first(12) if ENV["NOPE"] && what.include?(ENV["NOPE"])
+      STDERR.puts caller.grep(/on_\|call_def\|action/).first(30) if ENV["NOPE"] && what.include?(ENV["NOPE"])
       raise(Unsupported.new(what, node && "#{@fn.file}:#{node.location.start_line}"))
     end
 
@@ -350,8 +351,11 @@ module Bor
       return body(no) if c == "false"
       @fn.depth += 1
       seen = @fn.vars.keys
-      a, x = lines { v = body(yes); used ? settle(v) : v }
-      b, y = lines { v = body(no); used ? settle(v) : v }
+      a, x = lines { or_rails(yes) { v = body(yes); used ? settle(v) : v } }
+      b, y = lines { or_rails(no) { v = body(no); used ? settle(v) : v } }
+      # What compiles on neither side does not compile.
+      raise x.lit if x.lit.is_a?(StandardError) && y.lit.is_a?(StandardError)
+      x, y = [x, y].map { |v| v.lit.is_a?(StandardError) ? V.new("0", :never) : v }
       @fn.depth -= 1
       # Two hashes the compiler holds become one whose values are chosen when the program runs (hashes.rb).
       return either_options(c, a, x, b, y) if used && x.type == :options && y.type == :options && x.lit && y.lit
@@ -382,6 +386,28 @@ module Bor
       if b.any? then emit "} else {"; @fn.lines.concat(b) end
       emit "}"
       used ? V.new(r, t) : x.type == :never && y.type == :never ? V.new("0", :never) : NIL
+    end
+
+    # A branch that cannot be compiled does not stop the page: a request that comes to it is answered by Rails, from the
+    # start. `left` keeps the reasons for `bor check`.
+    attr_reader :left
+    def or_rails(node)
+      return yield if @fn.kind == :middleware || node.nil?
+      depth, vars = @fn.depth, @fn.vars.dup
+      begin
+        yield
+      rescue Blocked, Refused
+        raise
+      rescue Unsupported, NoMethodError, TypeError, ArgumentError, NameError, KeyError, SystemStackError => e
+        raise if e.is_a?(StaticReturn)
+        @pending = nil
+        @fn.lines.clear
+        @fn.depth, @fn.vars = depth, vars
+        why = e.is_a?(Unsupported) ? "#{e.message.gsub(/\s+/, " ")[0, 120]} (#{e.at || @fn.file})" : "a fault in the compiler: #{e.class} #{e.message.lines.first.to_s.strip[0, 80]} #{e.backtrace.grep(/compiler/)[0].to_s[/\w+\.rb:\d+/]}"
+        (@left ||= {})[why] = true
+        emit "if true { fail cx.rt.elsewhere(#{q(why)}) }"
+        V.new("0", :never, e.is_a?(StandardError) ? e : Unsupported.new(why))
+      end
     end
 
     # HTML on one side and a plain word of the source on the other: the word is made HTML too.
@@ -512,9 +538,11 @@ module Bor
       types = given.transform_values(&:type)
       types = { self: me.type }.merge(types) if me
       where = @fn
-      key = [:def, d.file, d.node.location.start_line, kind == :model ? nil : cls, where.action, kind == :view ? where.format : nil, types]
+      lits = literals_for(d, given)
+      key = [:def, d.file, d.node.location.start_line, kind == :model ? nil : cls, where.action, kind == :view ? where.format : nil, types, *lits]
       nm = "m_#{File.basename(d.file, ".rb").gsub(/\W+/, "_")}_#{d.node.name.to_s.gsub("?", "_q").gsub("!", "_x").gsub("=", "_set")}_#{fn_id(key)}"
       function(key, nm, args: types, file: d.file, cls:, mod:, kind:, action: where.action, format: kind == :view || kind == :controller ? where.format : nil, me: me && V.new("me", me.type)) do
+        lits.each { |k, l| @fn.vars[k] = V.new(@fn.vars[k].code, @fn.vars[k].type, l) }
         (opt + keys.grep(Prism::OptionalKeywordParameterNode)).each { |o| next if types.key?(o.name); v = settle(expr(o.value)); x = var(o.name, v.type); emit "#{x.code} = #{coerce(v, x.type).code}" }
         inner = d.node.body
         body(inner)
@@ -523,6 +551,26 @@ module Bor
       t = ret(key)
       if t == :nil then emit "let _ = #{code}"; return NIL end
       hold(code, t)
+    end
+    # A method called with a symbol, a number or true written in the code is compiled for that value, up to eight of them:
+    # what hangs on it can then be worked out here. Not for a parameter the method gives another value.
+    def literals_for(d, given)
+      lits = given.filter_map { |k, v| [k, v.lit] if v.type != :nil && !opt?(v.type) && (v.lit.is_a?(Symbol) || v.lit.is_a?(Integer) || v.lit == true || v.lit == false) }.to_h
+      return lits if lits.empty?
+      # Given another value further down, it is known up to there (settings.rb); in a loop, a block or a branch, not at all.
+      changed = (@reassigned ||= {}.compare_by_identity)[d.node] ||= begin
+        l = []
+        w = lambda do |n, deep|
+          l << n.name if n.respond_to?(:name) && n.class.name.include?("LocalVariable") && !n.is_a?(Prism::LocalVariableReadNode) && (deep || !n.is_a?(Prism::LocalVariableWriteNode))
+          deep ||= [Prism::BlockNode, Prism::LambdaNode, Prism::WhileNode, Prism::UntilNode, Prism::ForNode, Prism::IfNode, Prism::UnlessNode, Prism::CaseNode, Prism::CaseMatchNode, Prism::BeginNode, Prism::AndNode, Prism::OrNode, Prism::RescueModifierNode, Prism::MultiWriteNode].any? { n.is_a?(_1) }
+          n.compact_child_nodes.each { w[_1, deep] }
+        end
+        w[d.node, false]
+        l
+      end
+      lits = lits.except(*changed)
+      seen = (@literal_calls ||= {}.compare_by_identity)[d.node] ||= {}
+      seen.key?(lits) || seen.size < 8 ? (seen[lits] = true; lits) : {}
     end
     # Positional arguments and the named ones, as values.
     def arguments(args)

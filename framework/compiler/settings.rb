@@ -1,0 +1,485 @@
+module Bor
+  # Whether a method's answer can only change when the app is started anew: it reads constants, the environment and the
+  # app's configuration, and works on plain values. Anything not known to be so counts as not so.
+  class Steady
+    # Asked for when the app has started: its own additions count.
+    def plain = @@plain ||= [String, Symbol, Integer, Float, Array, Hash, NilClass, TrueClass, FalseClass, Regexp, MatchData, Range, Enumerable, Comparable, Proc, URI::HTTP, URI::Generic, Set, Pathname, ActiveSupport::Duration, StandardError].flat_map(&:instance_methods).to_h { [_1, true] }
+    # The clock, chance, and ways round a name.
+    NEVER = %i[sample shuffle shuffle! object_id hash send public_send __send__ method instance_variable_get instance_variable_set instance_eval instance_exec define_singleton_method singleton_method extend
+               ago from_now since until before after to_time to_date to_datetime in_time_zone find_each load read write open realpath exist? file? directory? glob children entries mtime delete unlink mkpath rmtree
+               read_attribute binread readlines each_line_of_file size? stat].to_h { [_1, true] }
+    CHANGE = %i[<< push append prepend unshift insert concat pop shift clear replace store []= update delete_if keep_if merge!].to_h { [_1, true] }
+    KERNEL = %i[Integer Float String Array Hash URI Rational Complex format sprintf lambda proc raise block_given? loop then tap freeze catch throw binding_of_nothing]
+    TOOLS = { "URI" => %i[parse join split encode_www_form encode_www_form_component encode_uri_component decode_www_form_component], "JSON" => %i[parse generate dump], "Regexp" => %i[new escape union quote], "Set" => %i[new []],
+              "Date" => %i[new civil], "Hash" => %i[new []], "Array" => %i[new], "String" => %i[new], "Base64" => %i[encode64 strict_encode64 urlsafe_encode64 decode64 strict_decode64], 
+              "I18n" => %i[t translate exists? locale default_locale available_locales], "ActionDispatch::Response" => %i[rack_status_code], "Rack::Utils" => %i[status_code escape parse_query build_query escape_html],
+              "Digest::SHA256" => %i[hexdigest], "Digest::MD5" => %i[hexdigest], "ERB::Util" => %i[html_escape url_encode], "IPAddr" => %i[new] }
+    attr_reader :outside
+
+    def initialize(app) = (@app, @seen, @outside = app, [], false)
+
+    # nil when it is steady, else why not.
+    def why(d, mod)
+      return if @seen.include?(d.node)
+      @seen << d.node
+      return "it takes a block" if d.node.parameters&.block
+      look(d.node.body, mod, d) || (d.node.parameters && look(d.node.parameters, mod, d))
+    end
+
+    def look(n, mod, d)
+      case n
+      when nil then return
+      when Prism::ClassVariableReadNode, Prism::ClassVariableWriteNode, Prism::GlobalVariableReadNode, Prism::GlobalVariableWriteNode, Prism::XStringNode, Prism::InterpolatedXStringNode, Prism::SuperNode, Prism::ForwardingSuperNode, Prism::YieldNode,
+           Prism::DefNode, Prism::ClassNode, Prism::ModuleNode, Prism::SingletonClassNode, Prism::ConstantWriteNode, Prism::InstanceVariableAndWriteNode, Prism::InstanceVariableOperatorWriteNode, Prism::InstanceVariableTargetNode
+        return "`#{n.slice[0, 30]}`"
+      when Prism::InstanceVariableReadNode, Prism::InstanceVariableWriteNode then return "`#{n.slice[0, 30]}` is state"
+      when Prism::InstanceVariableOrWriteNode
+        # Kept once worked out. Set or cleared anywhere else, it is state.
+        return "#{n.name} is state" if writes(d.file, n.name) != 1
+      when Prism::ConstantReadNode, Prism::ConstantPathNode
+        return constant(n, mod)
+      when Prism::CallNode
+        return call(n, mod, d)
+      when Prism::CallOrWriteNode, Prism::CallAndWriteNode, Prism::CallOperatorWriteNode, Prism::IndexOrWriteNode, Prism::IndexOperatorWriteNode, Prism::IndexAndWriteNode
+        return "`#{n.slice[0, 30]}`"
+      end
+      n.compact_child_nodes.each { |c| r = look(c, mod, d) and return r }
+      nil
+    end
+
+    def constant(n, mod)
+      name = n.slice.delete_prefix("::")
+      v = @app.const(name, mod)
+      return "#{name}, which is not there" if v.nil?
+      return if v.is_a?(Module)
+      return "ENV as a value" if v.equal?(ENV)
+      if @app.varies?(name.rpartition("::")[2], name.include?("::") ? @app.const(name.rpartition("::")[0], mod) : mod) then @outside = true end
+      nil
+    end
+
+    def call(n, mod, d)
+      rest = -> { [n.arguments, n.block].compact.each { |c| r = look(c, mod, d) and return r }; nil }
+      return "`#{n.name}`" if NEVER[n.name] || n.name.end_with?("=") && !%i[== != === <= >=].include?(n.name)
+      r = n.receiver
+      if r.nil? || r.is_a?(Prism::SelfNode)
+        return rest[] if KERNEL.include?(n.name) && (mod.method(n.name).owner == Kernel rescue false)
+        if (o = @app.find_def(mod, n.name, singleton: true)) then return why(o, mod) || rest[] end
+        return "`#{n.name}`" unless KERNEL.include?(n.name)
+        return rest[]
+      end
+      if r.is_a?(Prism::ConstantReadNode) || r.is_a?(Prism::ConstantPathNode)
+        name = r.slice.delete_prefix("::")
+        k = @app.const(name, mod)
+        if k.equal?(ENV)
+          @outside = true
+          return %i[[] fetch key? has_key? include?].include?(n.name) ? rest[] : "ENV.#{n.name}"
+        end
+        if k.is_a?(Module)
+          if k == Rails then return rails(n) || rest[] end
+          return rest[] if TOOLS[k.name]&.include?(n.name) || %i[=== name to_s == !=].include?(n.name)
+          return rest[] if n.name == :new && k.is_a?(Class) && defined?(Data) && (k < Data || k < Struct)
+          o = @app.find_def(k, n.name, singleton: true) or return "#{name}.#{n.name}"
+          return why(o, k) || rest[]
+        end
+        return "a change to #{name}" if CHANGE[n.name] || n.name.end_with?("!")
+      elsif (root = rails_root(r))
+        return rails(n, root) || rest[]
+      end
+      return "`#{n.name}` of what may be anything" unless plain[n.name] || member?(n.name)
+      look(r, mod, d) || rest[]
+    end
+    # Rails.env.production?, Rails.configuration.x.shop.name, Rails.application.credentials.dig(:a, :b)
+    def rails_root(n)
+      n = n.receiver while n.is_a?(Prism::CallNode) && n.receiver.is_a?(Prism::CallNode)
+      n if n.is_a?(Prism::CallNode) && %w[Rails ::Rails].include?(n.receiver&.slice)
+    end
+    def rails(n, root = n)
+      @outside = true
+      return "Rails.#{root.name}" unless %i[env root configuration application].include?(root.name)
+      return if root.equal?(n) || root.name != :application
+      first = n
+      first = first.receiver until first.receiver.equal?(root)
+      "Rails.application.#{first.name}" unless %i[config credentials secret_key_base name].include?(first.name)
+    end
+    def member?(name) = (@@members ||= ObjectSpace.each_object(Class).select { |c| c < Data || c < Struct }.flat_map { _1.members rescue [] }.to_h { [_1, true] })[name]
+    def writes(file, name)
+      count = 0
+      walk = lambda do |n|
+        count += 1 if (n.is_a?(Prism::InstanceVariableWriteNode) || n.is_a?(Prism::InstanceVariableOrWriteNode) || n.is_a?(Prism::InstanceVariableTargetNode) || n.is_a?(Prism::InstanceVariableAndWriteNode) || n.is_a?(Prism::InstanceVariableOperatorWriteNode)) && n.name == name
+        count += 2 if n.is_a?(Prism::CallNode) && %i[instance_variable_set remove_instance_variable].include?(n.name)
+        n.compact_child_nodes.each(&walk)
+      end
+      walk[@app.tree(file)]
+      count
+    end
+  end
+
+  class App
+    def tree(file) = (@trees ||= {})[file] ||= Prism.parse_file(File.expand_path(file, @dir)).value
+    # A reader that class_attribute made: Ruby says it stands where class_attribute was called.
+    def class_attribute?(at, name)
+      return false unless at && File.file?(at[0])
+      return true if at[0].end_with?("active_support/core_ext/class/attribute.rb", "active_support/class_attribute.rb")
+      found = false
+      walk = lambda do |n|
+        found ||= n.is_a?(Prism::CallNode) && n.name == :class_attribute && n.location.start_line <= at[1] && n.location.end_line >= at[1] && n.arguments&.arguments&.any? { _1.is_a?(Prism::SymbolNode) && _1.unescaped == name.to_s }
+        n.compact_child_nodes.each(&walk)
+      end
+      walk[tree(at[0])]
+      found
+    end
+    # Whether code of the app that runs while it serves gives this setting another value.
+    def sets?(name)
+      @setters ||= begin
+        found = {}
+        walk = lambda do |n|
+          case n
+          when Prism::CallNode
+            found[n.name.to_s.chomp("=").to_sym] = true if n.name.end_with?("=") && n.name.match?(/\A\w+=\z/)
+            found[n.receiver.name] = true if n.receiver.is_a?(Prism::CallNode) && (Steady::CHANGE[n.name] || n.name.end_with?("!"))
+          when Prism::CallOrWriteNode, Prism::CallAndWriteNode, Prism::CallOperatorWriteNode then found[n.read_name] = true
+          end
+          n.compact_child_nodes.each(&walk)
+        end
+        Dir[File.join(@dir, "{app,lib}/**/*.rb")].each { walk[Prism.parse_file(_1).value] }
+        found
+      end
+      @setters.key?(name)
+    end
+    # Whether this method of a module is steady, and whether it reads anything outside the code.
+    def steady(mod, name)
+      (@steady ||= {})[[mod, name]] ||= begin
+        d = find_def(mod, name, singleton: true)
+        s = Steady.new(self)
+        why = d ? s.why(d, mod) : "no source"
+        why ? [false, why] : [true, s.outside]
+      end
+    end
+  end
+
+  # Plain settings: methods that only read them, class attributes, and what links carry by default.
+  module Settings
+    NIL = V.new(".None", :nil)
+    def class_call(me, n, args, used)
+      k = me.type[1]
+      return setting(k, n, args) || super unless k.is_a?(Module)
+      return from_ruby(k.public_send(n.name).to_h) if enum_map?(k, n, args)
+      return V.new("0", :rails_cache) if k == Rails && n.name == :cache && args.empty?
+      setting(k, n, args) || (args.empty? && n.block.nil? && k.name && config_object(k, n)) || super
+    end
+    # Rails.cache.fetch(key) { value }: a cache may be empty at any time, and then the block says what the value is.
+    # What only the cache knows (read, exist?, increment) is asked of Rails.
+    def rails_cache_call(_me, n, args, _used)
+      return nil unless n.name == :fetch && n.block && args.any?
+      o = args.last.is_a?(Prism::KeywordHashNode) ? args.last.elements.map { _1.is_a?(Prism::AssocNode) && _1.key.is_a?(Prism::SymbolNode) ? _1.key.unescaped : "**" } : []
+      nope("Rails.cache.fetch with #{o.join(", ")}", n) if (o - %w[expires_in race_condition_ttl version force skip_nil namespace compress]).any?
+      call_block(blk_of(n.block), [settle(expr(args[0]))])
+    end
+    # Incident.statuses
+    def enum_map?(k, n, args) = args.empty? && k.is_a?(Class) && k < ActiveRecord::Base && !k.abstract_class? && k.defined_enums.any? { |name, _| name.pluralize == n.name.to_s } && !@app.find_def(k, n.name, singleton: true)
+    def rel_call(me, n, args, used)
+      c = me.type[1]
+      k = @app.model(c)
+      return from_ruby(k.public_send(n.name).to_h) if enum_map?(k, n, args)
+      if n.name == :in_order_of && args.size == 2
+        col = expr(args[0]).lit
+        vals = expr(args[1])
+        list = vals.lit.is_a?(Array) ? vals.lit : nope("in_order_of with a list that is worked out", n)
+        nope("in_order_of(#{args[0].slice})", n) unless col.is_a?(Symbol) && cols(c).any? { _1.name == col.to_s } && !list.include?(nil)
+        return hold("cx.rt.rel_where(#{me.code}, #{text("1=0")}, [])", me.type) if list.empty?
+        en = k.defined_enums[col.to_s]
+        sql = list.map { |x| x = en[x.to_s] || x if en; x.is_a?(Integer) ? x.to_s : "'#{x.to_s.gsub("'", "''")}'" }
+        r = hold("cx.rt.rel_where(#{me.code}, #{text("#{cq(c, col)} IN (#{sql.join(", ")})")}, [])", me.type)
+        return hold("cx.rt.rel_order(#{r.code}, #{text("CASE #{sql.each_with_index.map { |x, i| "WHEN #{cq(c, col)} = #{x} THEN #{i + 1}" }.join(" ")} END ASC")})", me.type)
+      end
+      super
+    end
+    def own(n, args) = (@fn.kind == :module && setting(@fn.mod, n, args)) || class_attr(n, args) || super
+
+    def setting(mod, n, args)
+      return unless mod.is_a?(Module) && n.block.nil? && mod.name && !(n.respond_to?(:safe_navigation?) && n.safe_navigation?)
+      return unless @app.find_def(mod, n.name, singleton: true)
+      vals = written(args) or return
+      ok, outside = @app.steady(mod, n.name)
+      return unless ok
+      ask = ["call", mod.name, n.name.to_s, vals.map { Facts::Asks.pack(_1) }]
+      v = begin Facts::Asks.run(@app, ask) rescue return end
+      return from_ruby(v) unless outside
+      settled(v, ask, [], "#{mod.name}.#{n.name}")
+    rescue Unsupported
+      nil
+    end
+    # Arguments whose values are known here.
+    def written(args)
+      named = {}
+      list = args.flat_map do |a|
+        if a.is_a?(Prism::KeywordHashNode)
+          a.elements.each do |e|
+            return nil unless e.is_a?(Prism::AssocNode) && e.key.is_a?(Prism::SymbolNode)
+            v = known_value(e.value.is_a?(Prism::ImplicitNode) ? e.value.value : e.value) or return nil
+            named[e.key.unescaped.to_sym] = v[0]
+          end
+          next []
+        end
+        known_value(a) || (return nil)
+      end
+      named.empty? ? list : [*list, named]
+    end
+    # [value], or nil when it is not known.
+    def known_value(a)
+      case a
+      when Prism::StringNode then [a.unescaped]
+      when Prism::SymbolNode then [a.unescaped.to_sym]
+      when Prism::IntegerNode then [a.value]
+      when Prism::TrueNode then [true]
+      when Prism::FalseNode then [false]
+      when Prism::NilNode then [nil]
+      when Prism::LocalVariableReadNode
+        v = @fn.vars[a.name] or return
+        return [nil] if v.type == :nil
+        [v.lit] if !opt?(v.type) && [Symbol, Integer, String, TrueClass, FalseClass].any? { v.lit.is_a?(_1) } && !v.parts
+      end
+    end
+    # A value read at the start. One of no simple kind has to be as it was at the build.
+    def settled(v, ask, path, name)
+      at = ["part", ask, path]
+      case v
+      when nil, String
+        i = facts.value(at, name, "O") or nope(name)
+        return V.new("cx.facts.opt(#{i})", [:opt, :str]) if v.nil? || !v.html_safe?
+        nope("#{name}: a safe text")
+      when true, false, Integer, Float then fact(at, name)
+      when Hash
+        nope("#{name}: a hash of this kind") unless v.keys.all?(Symbol)
+        facts.same(["shape", ask, path], "the keys of #{name}")
+        V.new(nil, :options, v.to_h { |k, x| [k, settled(x, ask, [*path, k.to_s], "#{name}[#{k}]")] })
+      else
+        if v.is_a?(Array) && v.any? && v.all?(String) then return fact(at, name) end
+        r = from_ruby(v) or nope("#{name}, which is #{v.class}")
+        facts.same(["plain", ask, path], name)
+        r
+      end
+    end
+
+    # The app's own configuration object: `def self.config = @config ||= Configuration.new`, filled at the start by an
+    # initializer. What is read of it is asked again where the app is served.
+    def config_object(mod, n)
+      d = @app.find_def(mod, n.name, singleton: true) or return
+      b = d.node.body
+      b = b.body[0] if b.is_a?(Prism::StatementsNode) && b.body.size == 1
+      return unless d.node.parameters.nil? && b.is_a?(Prism::InstanceVariableOrWriteNode) && b.value.is_a?(Prism::CallNode) && b.value.name == :new && b.value.arguments.nil?
+      o = mod.send(n.name)
+      return unless o.class.is_a?(Class) && !@app.framework?(Object.const_source_location(o.class.name)&.first.to_s)
+      V.new(nil, :config_object, [mod, n.name, o])
+    end
+    def config_object_call(me, n, args, _used)
+      mod, how, o = me.lit
+      return nil unless args.empty? && n.block.nil? && o.respond_to?(n.name)
+      # A plain reader, which no code of the app writes to once it serves.
+      return nil if @app.find_def(o.class, n.name) || o.method(n.name).arity != 0 || !o.instance_variable_defined?(:"@#{n.name}") || @app.sets?(n.name)
+      v = o.public_send(n.name)
+      settled(v, ["config", mod.name, how.to_s, n.name.to_s], [], "#{mod.name}.#{how}.#{n.name}")
+    end
+
+    # class_attribute: its reader on the class and on what is made of it.
+    def class_attr(n, args)
+      return unless args.empty? && n.receiver.nil? && %i[controller view].include?(@fn.kind)
+      c = Object.const_get(@fn.cls)
+      return unless c.is_a?(Class) && c.respond_to?(n.name) && c.method_defined?(n.name) | c.private_method_defined?(n.name)
+      return if view? && !c._helper_methods.include?(n.name)
+      return unless @app.class_attribute?(c.method(n.name).source_location, n.name)
+      v = c.public_send(n.name)
+      r = (from_ruby(v) rescue nil) or return
+      facts.same(["class_attr", c.name, n.name.to_s], "#{c.name}.#{n.name}")
+      r
+    end
+
+    # From here on a parameter holds what it is given, not what the method was called with.
+    def on_local_variable_write_node(n)
+      v = @fn.vars[n.name]
+      return super unless v&.lit && v.code&.match?(/\Av_/) && !v.parts && @fn.kind != :middleware && !n.name.end_with?("__")
+      # A name of its own, so that it may be of another kind.
+      own = :"#{n.name}_#{n.location.start_offset}__"
+      x = expr(n.value)
+      r = on_local_variable_write_node(Ruby::Write.new(own, given(x, n), n.location))
+      @fn.vars[n.name] = @fn.vars.delete(own)
+      r
+    end
+    # A month is no fixed length: one kept as a value would lose what it is.
+    def coerce(v, t, node = nil)
+      if v.type == :span && (v.lit.is_a?(Array) || (v.lit.is_a?(ActiveSupport::Duration) && (v.lit.parts.keys & %i[months years]).any?)) then nope("a number of months kept as a value", node) end
+      super
+    end
+
+    # ---------- links ----------
+
+    # What the app's own default_url_options gives every link here: [host, protocol, port], or nil when it gives nothing.
+    # Links that would carry more (a language, say) are made by Rails.
+    def link_rules
+      return @rules[@fn.cls] if (@rules ||= {}).key?(@fn.cls)
+      c = Object.const_get(@fn.cls)
+      d = @app.find_def(c, :default_url_options)
+      @rules[@fn.cls] = d && c
+    end
+    def link_for(r, vals, opts, full: false)
+      return super unless %i[controller view].include?(@fn.kind) && (c = link_rules)
+      d = @app.find_def(c, :default_url_options)
+      key = [:links, c.name, @fn.action]
+      f = "links_of_#{c.name.gsub("::", "_").underscore}_#{fn_id(key)}"
+      function(key, f, args: {}, file: d.file, cls: c.name, mod: c, kind: :controller, action: @fn.action) do
+        (@bases ||= {})[c.name] = url_options(d.node.body, d, c)
+        NIL
+      end
+      emit "let _ = #{f}(mut cx)?"
+      return super unless full
+      o = @bases&.[](c.name) || {}
+      v = super(r, vals, opts, full: false)
+      settle(V.new(nil, :str, nil, [link_base(o), v]))
+    end
+    def link_base(o)
+      return hold("cx.rt.str(cx.rt.base)", :str) if o.empty?
+      nope("default_url_options without all of host, protocol and port") unless %i[host protocol port].all? { o.key?(_1) }
+      port = o[:port].type == :nil ? "Option<rt.S>.None" : opt?(o[:port].type) ? o[:port].code : ".Some(#{settle(V.new(nil, :str, nil, [o[:port]])).code})"
+      hold("cx.rt.link_base(#{need(o[:protocol], :to_s).code}, #{need(o[:host], :to_s).code}, #{port})?", :str)
+    end
+    # The hash an expression gives, when only its plainest outcome need be known: a choice between nothing and something
+    # is nothing, or the page is Rails' to make.
+    def url_options(n, d, c)
+      n = n.body[0] while (n.is_a?(Prism::StatementsNode) && n.body.size == 1) || (n.is_a?(Prism::ParenthesesNode) && n.body.is_a?(Prism::StatementsNode) && (n = n.body))
+      within = ->(x) { url_options(x, d, c) }
+      case n
+      when Prism::HashNode
+        h = expr(n).lit
+        more = h.keys - %i[host protocol port path_params]
+        nope("default_url_options with #{more.join(", ")}", n) if more.any?
+        nope("default_url_options with path_params", n) if h[:path_params]
+        h
+      when Prism::IfNode, Prism::UnlessNode
+        cond = truth(expr(n.predicate))
+        cond = "!(#{cond})" if n.is_a?(Prism::UnlessNode)
+        yes, no = n.statements, (n.is_a?(Prism::IfNode) ? n.subsequent : n.else_clause)&.statements
+        bare = ->(x) { x.nil? || (x.body.size == 1 && x.body[0].is_a?(Prism::HashNode) && x.body[0].elements.empty?) }
+        if cond == "true" then yes ? within[yes] : {}
+        elsif %w[false !(true)].include?(cond) then no ? within[no] : {}
+        elsif bare[yes] && no then emit "if !(#{cond}) { fail cx.rt.elsewhere(\"links with options of their own\") }"; {}
+        elsif bare[no] && yes then emit "if #{cond} { fail cx.rt.elsewhere(\"links with options of their own\") }"; {}
+        else nope("default_url_options of two kinds", n) end
+      when Prism::CallNode
+        return within[n.receiver].merge(within[n.arguments.arguments[0]]) if n.name == :merge && n.receiver && n.arguments&.arguments&.size == 1
+        if (n.receiver.nil? || n.receiver.is_a?(Prism::SelfNode)) && n.arguments.nil? && (o = @app.find_def(c, n.name)) && o.node.parameters.nil?
+          return url_options(o.node.body, o, c)
+        end
+        return {} if n.receiver.nil? && n.name == :super
+        v = expr(n)
+        nope("default_url_options from #{n.slice[0, 40]}", n) unless v.type == :options
+        more = v.lit.keys - %i[host protocol port]
+        nope("default_url_options with #{more.join(", ")}", n) if more.any?
+        v.lit
+      when Prism::ForwardingSuperNode, Prism::SuperNode then {}
+      else nope("this default_url_options", n) end
+    end
+
+    # The engine's or the app's own addresses by name: main_app.root_path.
+    def do_main_app(_n, args) = args.empty? ? V.new("0", :main_app) : nil
+    def main_app_call(_me, n, args, _used) = route_call(n.name.to_s, args)
+
+    # The query of a link from a hash of the program, beside the options written out.
+    def late_query(r, late, opts)
+      own = %w[host protocol port subdomain domain tld_length trailing_slash anchor only_path params path_params script_name original_script_name relative_url_root format controller action use_route routing_type user password _recall] +
+            r.segs.flat_map { _1.scan(/[:*](\w+)/).flatten } + r.segs.filter_map { _1[1..] if _1.start_with?("?") }
+      list = new_list(:str)
+      put = ->(k, v) do
+        v = settle(v)
+        nope("a query of #{show(v.type)}") unless %i[int str sym nil bool].include?(bare(v.type))
+        s = settle(typed_call(v, Prism.parse("x.to_s").value.statements.body[0], [], true))
+        emit "#{slot(arrays(:str), list)}.push(#{settle(V.new(nil, :str, nil, [k, "=", hold("form_part(mut cx, #{s.code})", :str)])).code})"
+      end
+      walk(late) do |k, v|
+        k = settle(k)
+        nope("a query named by #{show(k.type)}") unless %i[str sym].include?(k.type)
+        emit "if #{own.uniq.map { "cx.rt.reads(#{k.code}, #{q(_1)})" }.join(" || ")} { fail cx.rt.elsewhere(\"a link with an option of its own\") }"
+        put.(hold("form_part(mut cx, #{k.code})", :str), v)
+      end
+      opts.each { |k, v| put.(from_ruby(ERB::Util.url_encode(k.to_s)), v) }
+      hold("cx.rt.query_of(#{slot(arrays(:str), list)}.clone())", :str)
+    end
+
+    # request.query_parameters: what is asked of it by names written in the code.
+    def query_params_call(_me, n, args, _used)
+      names = args.map { |a| (expr(a).lit || nope("a query parameter whose name is worked out", n)).to_s }
+      case n.name
+      when :[] then hold("cx.rt.query_text(#{q(names[0])})?", [:opt, :str])
+      when :key?, :has_key?, :include? then V.new("(cx.rt.query_text(#{q(names[0])})? is .Some(_))", :bool)
+      when :slice
+        h = hash_new(:str, [:opt, :str])
+        names.each do |k|
+          v = tmp
+          emit "let #{v} = cx.rt.query_text(#{q(k)})?"
+          emit "if #{v} is .Some(_) {"
+          hash_put(h, from_ruby(k), V.new(v, [:opt, :str]))
+          emit "}"
+        end
+        h
+      end
+    end
+
+    # ---------- the kind of body that was sent ----------
+
+    def body_mime_call(_me, n, args, _used)
+      return nil unless %i[symbol to_sym ref].include?(n.name) && args.empty?
+      f = "body_symbol"
+      @fns[[:plain, f]] ||= ["fn body_symbol(mut cx: Cx) -> Option<rt.S> needs { #{Compiler::NEEDS} } {", "let .Some(h) = cx.rt.header(\"content-type\") else { return .None }", "let all = cx.rt.owned(h)",
+        "let n = std.num.min(std.text.find_byte_in(all, 0, all.len(), ';'), std.text.find_byte_in(all, 0, all.len(), ','))", "let t = std.text.ascii_lower_str(std.text.trim_view(all[0..n]).to_owned())",
+        *Mime::LOOKUP.filter_map { |s, m| "if t == #{q(s)} { return .Some(#{text(m.symbol)}) }" if m.symbol }, ".None", "}"]
+      (@headers ||= {})["content-type"] = true
+      hold("body_symbol(mut cx)", [:opt, :sym])
+    end
+
+    # ---------- the address the page was found by ----------
+
+    def routes_here = @app.routes.select { _1.controller == Object.const_get(@fn.cls).controller_path && _1.action == @fn.action }
+    def path_params_call(_me, n, args, _used)
+      return nil unless %i[[] fetch key?].include?(n.name) && args.size == 1
+      k = expr(args[0]).lit or nope("a path parameter whose name is worked out", n)
+      k = k.to_s
+      rs = routes_here
+      nope("the path parameter #{k}", n) if rs.empty? || %w[controller action].include?(k) || rs.any? { |r| r.defaults.to_h.transform_keys(&:to_s).key?(k) || r.segs.any? { |s| !s.start_with?("?") && s.match?(/[:*]#{k}\b/) } || r.format.to_s == k }
+      # An optional part in front, which a compiled page never has.
+      n.name == :key? ? V.new("false", :bool, false) : NIL
+    end
+  end
+
+  # How a setting is asked for again at the start.
+  module Facts::Asks
+    module_function
+    def pack(v) = v.is_a?(Symbol) ? { "sym" => v.to_s } : v.is_a?(Hash) ? { "named" => v.map { |k, x| [k.to_s, pack(x)] } } : v
+    def unpack(v) = v.is_a?(Hash) ? (v["sym"] ? v["sym"].to_sym : v["named"].to_h { |k, x| [k.to_sym, unpack(x)] }) : v
+    def run(_app, ask)
+      list = ask[3].map { unpack(_1) }
+      named = list.last.is_a?(Hash) ? list.pop : {}
+      Object.const_get(ask[1]).send(ask[2], *list, **named)
+    end
+    def config(_app, mod, how, name) = Object.const_get(mod).send(how).public_send(name)
+    def part(app, ask, path) = path.reduce(ask[0] == "config" ? config(app, *ask[1..]) : run(app, ask)) { |v, k| v.fetch(k.to_sym) }
+    def shape(app, ask, path) = (v = part(app, ask, path)).is_a?(Hash) ? v.keys.map(&:to_s) : v.class.name
+    def plain(app, ask, path) = tell(part(app, ask, path))
+    def class_attr(_app, c, name) = tell(Object.const_get(c).public_send(name))
+    # A value as something that reads the same at every start.
+    def tell(v)
+      case v
+      when String, Integer, Float, true, false, nil then v
+      when Symbol then { "sym" => v.to_s }
+      when Array then v.map { tell(_1) }
+      when Set then [ "set", *v.map { tell(_1) } ]
+      when Hash then v.map { |k, x| [tell(k), tell(x)] }
+      when ActiveSupport::Duration then ["seconds", v.to_f]
+      when Module then v.name
+      when Regexp then v.inspect
+      when Data, Struct then [v.class.name, tell(v.to_h)]
+      else v.instance_variables.empty? ? v.class.name : [v.class.name, v.instance_variables.map { [_1.to_s, tell(v.instance_variable_get(_1))] }] end
+    end
+  end
+  class Compiler
+    prepend Settings
+  end
+end

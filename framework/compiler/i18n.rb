@@ -11,6 +11,9 @@ module Bor
       key = expr(args[0])
       scope = opts.delete(:scope)
       fallback = opts.delete(:default)
+      # `raise: true` only matters for a text that is missing, and one that is missing does not compile.
+      opts.delete(:raise) if opts.key?(:raise) && (opts[:raise].lit == true || opts[:raise].lit == false)
+      opts.delete(:locale) if opts[:locale]&.lit.to_s == t_lang.to_s
       nope("t with raise: or locale:", n) if opts.key?(:raise) || opts.key?(:locale)
       pre = scope ? (scope.lit or nope("a computed scope:", n)).then { Array(_1).join(".") + "." } : ""
       if key.lit
@@ -136,6 +139,14 @@ module Bor
       when :t, :translate then translate(n, args, false)
       when :l, :localize then do_l(n, args)
       when :locale, :default_locale then from_ruby(t_lang)
+      when :with_locale
+        # A compiled page is in the app's first language. A part in another is Rails'.
+        v = args[0] ? settle(expr(args[0])) : NIL
+        nope("with_locale without a block", n) unless n.block
+        same = v.type == :nil ? "true" : if v.lit then (v.lit.to_s == t_lang.to_s).to_s else "cx.rt.same(#{opt?(v.type) ? "#{v.code} ?? #{text(t_lang)}" : v.code}, #{text(t_lang)})" end
+        nope("a page in another language", n) if same == "false"
+        emit "if !#{same} { fail cx.rt.elsewhere(\"another language\") }" unless same == "true"
+        call_block(blk_of(n.block), [])
       end
     end
   end

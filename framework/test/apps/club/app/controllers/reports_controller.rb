@@ -1,6 +1,7 @@
 # The club's figures: each asks the database in a way of its own.
 class ReportsController < ApplicationController
   allow_unauthenticated_access
+  skip_forgery_protection only: :touch # counted from other sites
 
   def show
     @lines = []
@@ -70,6 +71,9 @@ class ReportsController < ApplicationController
     before = article.updated_at
     article.update_column(:views, (article.views || 0) + 1)
     article.update_columns(featured: true)
+    # Reached after a write, and nothing the compiler takes: Rails has to start again, with the write undone.
+    @odd = ObjectSpace.garbage_collect if params[:how] == "odd"
+    raise ActiveRecord::RecordNotFound, "gone" if params[:how] == "gone"
     render plain: "#{article.views} #{article.featured} #{article.reload.updated_at == before}"
   end
 end

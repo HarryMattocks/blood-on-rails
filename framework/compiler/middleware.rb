@@ -107,7 +107,6 @@ module Bor
       BLOOD
       missing = @asked.keys - (@written || {}).keys
       blocked("env[#{missing[0].inspect}], which no compiled middleware writes: only what the request itself says can be read", @asked[missing[0]]) if missing.any?
-      refuse_writers(table)
     rescue Blocked
       raise
     rescue Unsupported => e
@@ -125,7 +124,7 @@ module Bor
     # Build's MAIN, with the middleware around the page where the app has any.
     def main_for(main)
       if chained?
-        main = main.sub(/^cx\.rt\.open\(req, conf\)\?\n.*?^cx\.rt\.finish\(conf\)\?\n/m) { "serve(mut cx, req)?\n" }
+        main = main.sub(/^cx\.rt\.open\(req, conf\)\?\n.*?^let a = cx\.rt\.finish\(conf\)\?\n/m) { "let a = serve(mut cx, req)?\n" }
         raise "build.rb: the lines between open and finish in MAIN are not found" unless main.include?("serve(mut cx, req)?")
       end
       main.sub("%ASK%") { q(@app.ask_command.to_s) }
@@ -171,10 +170,10 @@ module Bor
 
     # The page itself: what Build's MAIN does for an app with nothing around it.
     def inner
-      page = Compiler::MAIN[/^cx\.rt\.open\(req, conf\)\?\n(.*?)^cx\.rt\.finish\(conf\)\?\n/m, 1] or raise "build.rb: the lines between open and finish in MAIN are not found"
+      page = Compiler::MAIN[/^cx\.rt\.open\(req, conf\)\?\n(.*?)^let a = cx\.rt\.finish\(conf\)\?\n/m, 1] or raise "build.rb: the lines between open and finish in MAIN are not found"
       moved = @env.filter_map { |k, i| MOVED[k].call(i) if MOVED[k] && @written&.key?(k) }
       wanted = (@headers || {}).keys.filter_map { |h| k = "HTTP_#{h.upcase.tr("-", "_")}"; "cx.rt.header_put(#{q(h)}, cx.mw.env_text(cx.rt, #{@env[k]}))" if @written&.key?(k) && @env[k] }
-      put "mw_inner", ["if !cx.mw.opened { fail rt.Raise {} }", "let conf = cx.facts.conf.clone()", *moved, *wanted, *page.lines.map(&:chomp), "let a = cx.rt.finish(conf)?", "cx.rt.keep()?", "cx.mw.take(move a)"]
+      put "mw_inner", ["if !cx.mw.opened { fail rt.Raise {} }", "let conf = cx.facts.conf.clone()", *moved, *wanted, *page.lines.map(&:chomp), "let a = cx.rt.finish(conf)?", "cx.mw.take(move a)"]
     end
 
     def env_at(key) = @env[key] ||= @env.size
@@ -299,22 +298,6 @@ module Bor
       return false unless list.all?(&plain)
       return false if last.is_a?(Prism::LocalVariableReadNode) || last.is_a?(Prism::IfNode) || last.is_a?(Prism::UnlessNode) || last.is_a?(Prism::BeginNode) || last.is_a?(Prism::ParenthesesNode)
       !(last.is_a?(Prism::ArrayNode) && last.elements.size == 3 && last.elements.all?(Prism::LocalVariableReadNode))
-    end
-
-    # A route that may write, behind a middleware that may put its own answer in the place of the route's: the request
-    # could not be given to Rails any more.
-    def refuse_writers(table)
-      return if @replaced.values.all?(&:empty?)
-      fns = @fns.values.compact.map(&:flatten).to_h { |ls| [ls[0].to_s[/\Afn (\w+)/, 1], ls] }
-      writes = fns.select { |_, ls| ls.any? { _1.include?("cx.rt.writes()") } }.keys
-      calls = fns.transform_values { |ls| ls.join("\n").scan(/\b([a-z]\w*)\(mut cx/).flatten.uniq & fns.keys }
-      reach = ->(f, seen = {}) { next false if seen[f]; seen[f] = true; writes.include?(f) || (calls[f] || []).any? { reach.(_1, seen) } }
-      bad = table.select { |r, f| f && @replaced[r.verb == "GET"].any? && (r.verb != "GET" || reach.(f)) }.map(&:first)
-      return if bad.empty?
-      who, at = @replaced[bad[0].verb == "GET"][0]
-      e = Refused.new("#{who} may answer in its place after the route has written", at)
-      e.routes = bad
-      raise e
     end
 
     # ---------- what compiled middleware may say ----------

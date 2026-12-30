@@ -38,31 +38,68 @@ module Bor
       m = name.match(/\A(\w+)_(path|url)\z/) or return nil
       r = @app.routes.find { _1.name == m[1] } or return nil
       vals, opts = arguments(args)
-      link_for(r, vals, opts.dup, full: m[2] == "url")
+      # Options that are only known when the page is asked for go into the query.
+      late = vals.pop if vals.any? && hash?(vals.last.type)
+      link_for(r, vals, late ? opts.merge("\0late": late) : opts.dup, full: m[2] == "url")
     end
     def link_for(r, vals, opts, full: false)
       opts = opts.dup
+      late = opts.delete(:"\0late")
       @app.filled(r, vals.size, opts.keys).each { |name, i| opts[name] = vals[i] }
       parts = full ? [V.new("cx.rt.str(cx.rt.base)", :str).then { hold(_1.code, :str) }] : []
       segs = r.segs
       # The optional part in front is a language, left out unless it is given: a compiled page is in the first one.
       if segs[0].to_s.start_with?("?") then segs = opts.key?(segs[0][1..].to_sym) ? [":#{segs[0][1..]}", *segs.drop(1)] : segs.drop(1) end
-      nope("an address with an optional part") if segs.any? { _1.include?("(") || _1.start_with?("*") || _1.match?(/.:/) }
-      segs.each { |s| parts << "/"; parts << (s.start_with?(":") ? param_of(opts.delete(s[1..].to_sym) || nope("the address needs #{s[1..]}")) : s) }
-      parts << "/" if segs.empty?
+      if segs.any? { _1.include?("(") || _1.start_with?("*") || _1.match?(/.:/) }
+        parts.concat(spec_parts(r, r.journey.path.spec, opts) || nope("the address needs more"))
+        parts << "/" if parts.empty? || (full && parts.size == 1)
+        segs = nil
+      end
+      segs&.each { |s| parts << "/"; parts << (s.start_with?(":") ? param_of(opts.delete(s[1..].to_sym) || nope("the address needs #{s[1..]}")) : s) }
+      parts << "/" if segs&.empty?
       if (f = opts.delete(:format)) then parts << "." << f.lit.to_s end
       anchor = opts.delete(:anchor)
+      if late
+        nope("an anchor and options known only when the page is asked for") if anchor
+        return V.new(nil, :str, nil, squeeze([*parts, late_query(r, late, opts)]))
+      end
       opts.sort_by { _1[0].to_s }.each_with_index { |(k, v), i|
         nope("a query of #{show(v.type)}") if opt?(v.type) || !%i[int str sym].include?(v.type)
         parts << (i.zero? ? "?" : "&") << "#{k}=" << (v.type == :int ? v : hold("form_part(mut cx, #{settle(v).code})", :str)) }
       if anchor then nope("a computed anchor") unless anchor.lit; parts << "##{anchor.lit}" end
       V.new(nil, :str, nil, squeeze(parts))
     end
+    # The address of a route with parts that may be left out: each is written when all it names is given.
+    def spec_parts(r, s, opts)
+      k = ->(x) { x.name.to_s.delete_prefix(":").delete_prefix("*").to_sym }
+      case s.type
+      when :CAT then a = spec_parts(r, s.left, opts) and b = spec_parts(r, s.right, opts) and a + b
+      when :GROUP
+        names = s.left.to_enum(:each).select { _1.type == :SYMBOL || _1.type == :STAR }.map { |x| x.type == :STAR ? k.(x.left) : k.(x) }
+        return [] if names.include?(:format) || !names.all? { opts.key?(_1) && opts[_1].type != :nil }
+        nope("an address with an optional part that may be nil") if names.any? { opt?(opts[_1].type) }
+        spec_parts(r, s.left, opts)
+      when :SYMBOL
+        v = opts.delete(k.(s)) or return
+        [param_of(v)]
+      when :STAR then nope("an address with a part of any length")
+      when :SLASH then ["/"]
+      when :DOT then ["."]
+      when :LITERAL then [s.left.to_s]
+      else nope("this address") end
+    end
     def squeeze(parts) = parts.chunk_while { |a, b| a.is_a?(String) && b.is_a?(String) }.flat_map { |c| c[0].is_a?(String) ? [c.join] : c }
     def param_of(v)
       v = need(v, :to_param)
       if v.type.is_a?(Array) && v.type[0] == :obj
-        nope("a record with a to_param of its own") if @app.find_def(v.type[1], :to_param)
+        if (d = @app.find_def(v.type[1], :to_param))
+          v = held(v)
+          s = settle(call_def(d, v, [], d.node, kind: :model, mod: d.owner))
+          s = need(s, :to_param)
+          return s if s.type == :int
+          nope("a to_param that is #{show(s.type)}") unless %i[str sym].include?(s.type)
+          return hold("url_part(mut cx, #{s.code})", :str)
+        end
         return need(V.new("#{rec(v)}.c_id", [:opt, :int]), :to_param)
       end
       return v if v.type == :int
@@ -250,8 +287,7 @@ module Bor
       raise Unsupported.new("a controller of a gem", cls) if @app.framework?(Object.const_source_location(cls)[0]) || !Object.const_source_location(cls)[0].start_with?(@app.dir)
       raise Unsupported.new("an address the compiled router cannot tell apart", r.to_s) unless told_apart?(r)
       r.needs.each { |n, re| fits("x", re) if r.shapes.any? { |s| s.parts.include?([n]) } }
-      # An error goes to the engine, which runs the app's own handler, as long as nothing was written.
-      raise Unsupported.new("rescue_from, on an action that may write", cls) if k.rescue_handlers.any? && r.verb != "GET"
+      # An error goes to Rails, which runs the app's own handler: what was written is taken back first (Rt.writes).
       @rescues = k.rescue_handlers.any?
       key = [:action, cls, r.action]
       name = "a_#{r.controller.gsub(/\W/, "_")}_#{r.action}"
@@ -366,6 +402,12 @@ module Bor
       when :url, :original_url then hold("cx.rt.url()", :str)
       when :fullpath, :original_fullpath then hold("cx.rt.fullpath()", :str)
       when :headers then V.new("0", :headers)
+      when :path_parameters then V.new("0", :path_params)
+      when :content_mime_type
+        (@headers ||= {})["content-type"] = true
+        hold("(if cx.rt.header(\"content-type\") is .Some(_) { Option<u32>.Some(0) } else { .None })", [:opt, :body_mime])
+      when :query_parameters, :GET then V.new("0", :query_params)
+      when :base_url then hold("cx.rt.str(cx.rt.base)", :str)
       when :session_options then V.new("0", :session_options)
       when :head? then V.new("cx.rt.head_only", :bool)
       when :post? then V.new("(cx.rt.method == \"POST\")", :bool)

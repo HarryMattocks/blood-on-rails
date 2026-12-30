@@ -140,14 +140,25 @@ module Bor
         found
       end
     end
-    # The plain calls in a class's own body, for the few macros that leave no trace to ask about.
+    # The plain calls in a class's own body, and in the `included do` of the concerns it takes in, for the few macros
+    # that leave no trace to ask about. The class itself comes first, then its concerns, then its parents.
     def macros(c, name)
-      file, line = Object.const_source_location(c.to_s)
-      return [] unless file && File.exist?(file)
-      nodes(file)
+      k = (Object.const_get(c.to_s) rescue nil) or return []
+      ((@macros ||= {})[k] ||= k.ancestors.take_while { !_1.equal?(Object) }.flat_map { |m| m.name ? own_calls(m) : [] }).select { _1.name == name }
+    end
+    # The file a macro stands in.
+    def macro_file(node) = @macro_files[node]
+    def own_calls(m)
+      file, line = Object.const_source_location(m.name)
+      return [] unless file && File.exist?(file) && !framework?(file)
+      @macro_files ||= {}.compare_by_identity
       (@bodies ||= {})[file] ||= (l = []; w = ->(n) { l << n if n.is_a?(Prism::ClassNode) || n.is_a?(Prism::ModuleNode); n.compact_child_nodes.each(&w) }; w[Prism.parse_file(file).value]; l)
+      # A class opened in more than one place.
       k = @bodies[file].find { _1.location.start_line == line } or return []
-      (k.body&.body || []).select { _1.is_a?(Prism::CallNode) && _1.receiver.nil? && _1.name == name }
+      body = k.body.is_a?(Prism::StatementsNode) ? k.body.body : k.body.respond_to?(:statements) ? k.body.statements&.body || [] : []
+      calls = body.grep(Prism::CallNode).select { _1.receiver.nil? }
+      calls = calls.select { _1.name == :included && _1.block.is_a?(Prism::BlockNode) }.flat_map { _1.block.body&.body || [] }.grep(Prism::CallNode).select { _1.receiver.nil? } unless m.is_a?(Class)
+      calls.each { @macro_files[_1] = rel(file) }
     end
     def lambda_node(proc)
       file, line = proc.source_location

@@ -725,3 +725,27 @@ pub fn Rt.bare_type(mut r: Rt) -> str fails { Raise } {
     }
     fail r.elsewhere("the type of an unusual format")
 }
+/// Where links with a host begin, when the app says which host itself.
+pub fn Rt.link_base(mut r: Rt, protocol: S, host: S, port: Option<S>) -> S fails { Raise } {
+    let h = r.owned(host)
+    if h.contains(":") || h.contains("/") || h.contains("@") { fail r.elsewhere("a host for links with more in it") }
+    let p = r.owned(protocol)
+    let p = if p.ends_with("://") { p } else if p.ends_with(":") { "$p//" } else { "$p://" }
+    let u = match port { .Some(x) => "$p$h:${r.owned(x)}", .None => "$p$h" }
+    r.str(u)
+}
+/// A parameter of the query alone, apart from the form and the address.
+pub fn Rt.query_text(mut r: Rt, name: str) -> Option<S> fails { Raise } {
+    if r.query.is_empty() { return .None }
+    if r.asked == 0 {
+        let q = r.node(Param { kind: HASH, key: S { v: 0 }, val: S { v: 0 }, first: 0, last: 0, next: 0 })
+        let text = r.query.clone()
+        r.read_form(q, text)?
+        r.asked = q
+    }
+    let key = r.str(name)
+    let n = r.param(r.asked, key)
+    if n == 0 { return .None }
+    if r.params[n.to_u64()].kind != TEXT { fail r.elsewhere("a query parameter that is not a text") }
+    .Some(r.params[n.to_u64()].val)
+}

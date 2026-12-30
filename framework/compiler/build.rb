@@ -1,4 +1,5 @@
 require "erb"
+require "etc"
 require "fileutils"
 require "openssl"
 require_relative "core"
@@ -10,12 +11,13 @@ require_relative "zones"
 require_relative "headers"
 require_relative "middleware"
 require_relative "relations"
+require_relative "settings"
 
 module Bor
   # Writes the Blood package for an app.
   class Build
     ROOT = File.expand_path("..", __dir__)
-    attr_reader :skipped, :table
+    attr_reader :skipped, :table, :left
     def initialize(app) = @app = app
 
     def source
@@ -25,6 +27,10 @@ module Bor
       if (why = @app.guarded)
         @app.routes.each { |r| @skipped[r] = Unsupported.new("not compiled, so that nothing goes round it: #{why}", "config") }
       end
+      if (only = ENV["BOR_ONLY"]) # for work on the compiler
+        @app.routes.each { |r| @skipped[r] ||= Unsupported.new("left out by BOR_ONLY") unless "#{r} #{r.controller}##{r.action}".match?(Regexp.new(only)) }
+      end
+      probe if @app.routes.size - @skipped.size > 40
       # A route that does not compile is left to the engine, with the reason kept for `bor check`.
       begin
         c.run { table = @app.routes.filter_map { |r| next if @skipped.key?(r); @trying = r; r.controller == "rails/health" ? [r, nil] : [r, c.action(r)] }; c.around(table, @blocked) }
@@ -49,7 +55,46 @@ module Bor
         retry
       end
       @table = table
+      @left = c.left
       c.program(table)
+    end
+
+    # A large app: each route is tried on its own first, several at a time, so that the ones that do not compile are
+    # known before the ones that do are compiled together.
+    def probe
+      left = @app.routes.reject { @skipped.key?(_1) || _1.controller == "rails/health" }
+      n = Integer(ENV.fetch("BOR_JOBS") { [Etc.nprocessors - 1, 1].max.clamp(1, 4).to_s })
+      parts = left.each_with_index.group_by { |_, i| i % n }.values.map { |p| p.map(&:first) }
+      parts.map { |part|
+        out, into = IO.pipe
+        out.binmode
+        pid = fork do
+          out.close
+          into.binmode
+          part.each do |r|
+            c = Compiler.new(@app)
+            why = begin
+              c.run { c.action(r) }
+              nil
+            rescue Unsupported => e
+              [e.message, e.at]
+            rescue StandardError, SystemStackError => e
+              ["a fault in the compiler: #{e.class}: #{e.message.lines.first.to_s.strip[0, 100]}", e.backtrace.to_a.first.to_s[/\w+\.rb:\d+/]]
+            end
+            Marshal.dump([@app.routes.index(r), why], into)
+          end
+          into.close
+          exit!(0)
+        end
+        into.close
+        [pid, out]
+      }.each do |pid, out|
+        until out.eof?
+          i, why = Marshal.load(out)
+          @skipped[@app.routes[i]] = Unsupported.new(*why) if why
+        end
+        Process.wait(pid)
+      end
     end
 
     def write(dir)
@@ -176,13 +221,15 @@ module Bor
       cx.rt.out.clear()
       cx.rt.lit(page)
       }
-      cx.rt.finish(conf)?
+      let a = cx.rt.finish(conf)?
+      cx.rt.keep()?
+      a
       } catch { rt.Raise { .. } => {
       cx.rt.undo_tx()
       // With the engine behind us, what is not ours is handed over: status 0 says so to the front.
       if conf.engine && cx.rt.passes() { http.Response { status: 0, content_type: "", headers: "", body: .Empty } } else { cx.rt.failed_answer(conf) }
       } }
-      if conf.log { std.sys.Stdio.eprintln("${cx.rt.method} ${cx.rt.path} ${done.status} ${(std.sys.Clock.now() - cx.rt.started) / 1000}us") }
+      if conf.log { std.sys.Stdio.eprintln("${cx.rt.method} ${cx.rt.path} ${done.status} ${(std.sys.Clock.now() - cx.rt.started) / 1000}us${if done.status == 0 { " to Rails: ${cx.rt.err_msg}" } else { "" }}") }
       done
       }
 
@@ -225,6 +272,7 @@ module Bor
       let usable = db != 0 && !hex.is_empty() && %ROUTES%u64 > 0 && (std.sys.Env.var("BOR_COMPILED") ?? "1") != "0"
       let r = rt.Rt.new(db)
       r.pg = %PG%
+      r.whole = engine
       r.wanted = %WANTED%
       r.kinds = %KINDS%
       r.staged = %STAGED%
@@ -268,5 +316,6 @@ if $0 == __FILE__
   b = Bor::Build.new(Bor::App.new(ARGV[0]))
   b.write(ARGV[1])
   puts "compiled #{b.table.size} of #{b.table.size + b.skipped.size} routes"
+  b.left.each_key { puts "  in part: #{_1}" } if ENV["BOR_LEFT"]
   b.skipped.group_by { |r, e| [e.message, e.at] }.sort_by { -_2.size }.first(Integer(ENV.fetch("TOP", 25))).each { |(m, at), rs| puts "#{rs.size.to_s.rjust(4)}  #{m}  (#{at}) e.g. #{rs[0][0]}" }
 end

@@ -93,7 +93,7 @@ module Bor
       nope("normalizes without a plain block", macro) unless l.is_a?(Prism::LambdaNode)
       x = l.parameters.parameters.requireds[0].name
       f = "tidy_#{name}"
-      function([:tidy, name], f, args: { x => k.type }, file: @app.rel(Object.const_source_location(c)[0]), mod: @app.model(c), kind: :model) { body(l.body) }
+      function([:tidy, name], f, args: { x => k.type }, file: @app.macro_file(macro), mod: @app.model(c), kind: :model) { body(l.body) }
       r = ret([:tidy, name])
       ["let v: Option<#{blood(k.type)}> = .None", "if v0 is .Some(x) { let y = #{f}(mut cx, x)?", (opt?(r) ? "v = y }" : "v = .Some(y) }")]
     end
@@ -200,7 +200,7 @@ module Bor
       t = @app.table(c)
       idx = ->(n) { cols(c).index { |k| k.name == n } }
       stamp = ->(n) { cols(c).any? { _1.name == n } }
-      out = [sig(name, ", me: u32", "bool"), "if !#{model_fn(c, :valid)}(mut cx, me)? { return false }", "cx.rt.wrote = true"]
+      out = [sig(name, ", me: u32", "bool"), "if !#{model_fn(c, :valid)}(mut cx, me)? { return false }", "cx.rt.writes()?"]
       out.concat(inside(c, name) { |x| model_callbacks(c, :save, :before, x) })
       %i[create update].each { |k| raise Unsupported.new("a before_#{k} callback", c) if @app.model(c).send(:"_#{k}_callbacks").any? { |x| !(x.filter.is_a?(Symbol) && OWN.match?(x.filter.to_s)) } }
       raise Unsupported.new("an after_commit callback", c) if @app.model(c)._commit_callbacks.any? { !_1.filter.is_a?(Symbol) || !OWN.match?(_1.filter.to_s) }
@@ -219,7 +219,7 @@ module Bor
       out << "true" << "}"
     end
     def write_destroy(c, name)
-      out = [sig(name, ", me: u32", "bool"), "cx.rt.wrote = true"]
+      out = [sig(name, ", me: u32", "bool"), "cx.rt.writes()?"]
       deps = @app.model(c).reflect_on_all_associations.select { _1.options[:dependent] && _1.macro != :belongs_to }
       out << "let outer = cx.rt.begin_tx()?" if deps.any?
       deps.each do |r|
@@ -421,7 +421,7 @@ module Bor
       if (m = @app.macros(c, :scope).find { _1.arguments.arguments[0].unescaped == n.name.to_s })
         l = m.arguments.arguments[1]
         nope("this scope", n) unless l.is_a?(Prism::LambdaNode)
-        file = @app.rel(Object.const_source_location(c)[0])
+        file = @app.macro_file(m)
         return call_def(Def.new(LambdaDef.new(n.name, l), file, c), me, vals, n, kind: :relation, mod: @app.model(c), named:)
       end
       d = @app.find_def(c, n.name, singleton: true) or return nil

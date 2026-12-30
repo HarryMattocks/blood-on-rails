@@ -410,7 +410,7 @@ module Bor
     def on_index_operator_write_node(n) = index_write(n) { |now, set| set.(binary(now, n.binary_operator, expr(n.value), n)) }
     def index_write(n)
       me = held(real(expr(n.receiver)))
-      keys = (n.arguments&.arguments || []).map { |a| given(held(real(expr(a))), n) }
+      keys = (n.arguments&.arguments || []).map { |a| x = expr(a); given([String, Symbol, Integer].any? { x.lit.is_a?(_1) } && !x.parts ? x : held(real(x)), n) }
       now = typed_call(me, Hashes::Rewritten.new(n, keys, nil, :[]), keys, true) || nope("`[]` on #{show(me.type)}", n)
       yield settle(now), ->(v) { v = held(real(v)); as = [*keys, given(v, n)]; typed_call(me, Hashes::Rewritten.new(n, as, nil, :[]=), as, false) || nope("`[]=` on #{show(me.type)}", n); v }
     end

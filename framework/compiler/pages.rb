@@ -124,6 +124,9 @@ module Bor
       end
       super
     end
+    # `self` in a helper is the page with its helpers: something to hand on (resolver: self), not a value.
+    def on_self_node(n) = @fn.kind == :view && @fn.me.nil? ? V.new("0", [:helpers, @fn.cls]) : super
+    def request_call(me, n, args, used) = n.name == :content_security_policy_nonce && args.empty? ? do_content_security_policy_nonce(n, args) : super
     # The page inside the layout: what the template wrote, which the layout is put around.
     def rendered_page = hold("cx.rt.str(cx.inner)", :safe)
     def view_flow_call(_me, n, args, _used)
@@ -203,6 +206,37 @@ module Bor
       link += "; nopush" if nopush
       emit "cx.rt.link(#{q(link)})"
       from_ruby(ActionController::Base.helpers.tag.link(rel:, href:, as:, type: mime, crossorigin: cross, fetchpriority: prio, **fixed))
+    end
+    # stylesheet_link_tag(*names): the names are known only when the program runs, but every sheet the app has is known
+    # now, so each name is looked up among them. A name that is no sheet fails in Rails; here Rails is asked.
+    def write_tag_stylesheet_link_tag(n, args, b)
+      return super unless args.any?(Prism::SplatNode)
+      o = options_of(args)
+      h = ActionController::Base.helpers
+      sheets = Rails.application.assets.load_path.assets.select { _1.logical_path.to_s.end_with?(".css") }.to_h { |a| [a.logical_path.to_s.delete_suffix(".css"), h.path_to_stylesheet(a.logical_path.to_s.delete_suffix(".css"))] }
+      facts.same(["sheets"], "the app's stylesheets")
+      table = from_ruby(sheets)
+      first = tmp
+      emit "let #{first} = true"
+      one = ->(name) do
+        name = held(need(settle(name), :stylesheet_link_tag))
+        href = held(need(hash_get(to_hash(table), name), :stylesheet_link_tag_of_a_sheet_that_is_not_there))
+        emit "if #{first} { #{first} = false } else { cx.rt.lit(\"\\n\") }"
+        emit "let l#{first} = cx.rt.owned(#{href.code})"
+        emit "cx.rt.link(\"<${l#{first}}>; rel=preload; as=style; nopush\")"
+        page "<link rel=\"stylesheet\" href=\""
+        write(href)
+        page "\""
+        attrs(o)
+        page " />"
+      end
+      args.each do |a|
+        next if a.is_a?(Prism::KeywordHashNode)
+        next one.(expr(a)) unless a.is_a?(Prism::SplatNode)
+        l = expr(a.expression)
+        next if l.type == :nil
+        if l.parts && l.parts[0] == :list then l.parts[1].each { one.(_1) } else walk(as_list(l)) { |x| one.(x) } end
+      end
     end
     # <meta name="action-cable-url">, when the app says where its cable is: known when the app has started.
     def cable_tag(n)

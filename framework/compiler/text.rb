@@ -579,6 +579,10 @@ module Bor
         h = Object.const_get(cls).helpers
         dump(h.send(src).keys.to_h { |k| [k, h.send(meth, k)] }, 0)
       end
+      def self.sheets(_app)
+        h = ActionController::Base.helpers
+        Rails.application.assets.load_path.assets.select { _1.logical_path.to_s.end_with?(".css") }.map { |a| h.path_to_stylesheet(a.logical_path.to_s.delete_suffix(".css")) }.sort
+      end
       def self.file(_app, what, path)
         f = Rails.root.join(path)
         what == "there" ? f.exist? : (f.file? ? f.read : nil)

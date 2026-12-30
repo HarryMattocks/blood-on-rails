@@ -126,7 +126,7 @@ module Bor
       ps = d.node.parameters
       return nil unless @fn.kind == :view || %i[view].include?(@fn.kind)
       return nil unless ps && ps.requireds.size == 1 && ps.optionals.empty? && ps.keywords.empty? && !ps.rest && !ps.keyword_rest && !ps.block && d.node.body
-      return nil unless %i[str sym].include?(arg.type) && arg.lit.nil? && d.owner.is_a?(Module)
+      return nil unless %i[str sym].include?(bare(arg.type)) && arg.lit.nil? && d.owner.is_a?(Module)
       p = ps.requireds[0].name
       src = nil
       find = ->(x) do
@@ -149,6 +149,7 @@ module Bor
       t = (from_ruby(table) rescue nil) or return nil
       facts.same(["helper_table", @fn.cls, d.node.name.to_s, src.to_s], "what the helper #{d.node.name} gives")
       h = to_hash(t)
+      arg = need(arg, d.node.name)
       at = hash_at(h, arg)
       emit "if #{at} < 0 { fail cx.rt.elsewhere(#{q("#{d.node.name} of something it was not worked out for")}) }"
       void?(h.type[2]) ? NIL : hold("#{hvals(h)}[#{at}.to_u64()]", h.type[2])
@@ -215,7 +216,9 @@ module Bor
 
     def class_call(me, n, args, used)
       k = me.type[1]
-      if k.is_a?(Class) && app_class?(k)
+      # A class of a gem, made by that gem's own code (a helper of the gem that builds an object of the gem).
+      mine = k.is_a?(Class) && (app_class?(k) || (app_class?(k, true) && (g = Object.const_source_location(k.name)&.first.to_s[%r{\A.*/gems/[^/]+/}]) && (@fn.file.to_s.start_with?("/") ? @fn.file.to_s : @app.path(@fn.file.to_s)).start_with?(g)))
+      if mine
         case n.name
         when :new, :[] then return make(k, n, args) if n.name == :new || data?(k) || struct?(k)
         when :members then return from_ruby(k.members) if data?(k) || struct?(k)

@@ -231,6 +231,7 @@ module Bor
       ask = ->(q = me) { q }
       case n.name
       when :all, :load, :unscoped, :readonly, :strict_loading, :references, :extending then n.name == :unscoped ? rel_new(c) : me
+      when :column_names then own_columns(c)
       when :where
         return V.new(me.code, [:where_chain, c]) if args.empty?
         a = expr(args[0])
@@ -262,7 +263,13 @@ module Bor
         hold("cx.rt.rel_unordered(#{me.code})", me.type)
       when :select
         return list_of_rows(me, n, args, used) if n.block
-        names = args.map { expr(_1).lit }
+        names = args.any?(Prism::SplatNode) ? [column_list(c, args, n)] : args.map { expr(_1).lit }
+        if names.size == 1 && names[0].is_a?(Array) && names[0].all? { |x| x.is_a?(String) || x.is_a?(Symbol) }
+          # All but what a compiled record never holds.
+          less = cols(c).map(&:name) - names[0].map(&:to_s)
+          nope("select without #{less.join(", ")}", n) if less.any?
+          return me
+        end
         nope("select of #{args.map(&:slice).join(", ")}", n) unless names.all? { |x| x.is_a?(Symbol) && cols(c).any? { _1.name == x.to_s } }
         # A narrower query of whole records gives the same answers; in a condition, its one column is what counts.
         q = hold("cx.rt.rel_copy(#{me.code})", me.type)
@@ -381,6 +388,23 @@ module Bor
       ["#{cq(c, v.lit)} ASC"]
     end
     # The associations named by includes: those that can be loaded in one go are, the others when they are asked for.
+    # select(*(column_names - %w[payload]).map { arel_table[_1] }): worked out here from the columns in db/schema.rb.
+    Columns = Struct.new(:column_names, :arel_table)
+    def column_list(c, args, n)
+      plain = ->(x) { !x.is_a?(Prism::ConstantReadNode) && !x.is_a?(Prism::ConstantPathNode) && !(x.is_a?(Prism::CallNode) && x.receiver.nil? && !Columns.members.include?(x.name)) && !x.is_a?(Prism::XStringNode) && !x.is_a?(Prism::InstanceVariableReadNode) && x.compact_child_nodes.all?(&plain) }
+      nope("this select", n) unless args.size == 1 && plain.(args[0].expression)
+      names = @app.columns(c).map(&:name)
+      l = Columns.new(names, ->(x) { x.to_s }).instance_eval(args[0].expression.slice)
+      l.is_a?(Array) && l.all? { names.include?(_1.to_s) } ? l.map(&:to_s) : nope("this select", n)
+    end
+    # Active Record puts a proc of its own around a rule that takes no owner.
+    def own_scope(r)
+      s = r.scope
+      return s unless s.source_location[0].end_with?("associations/builder/association.rb")
+      v = s.binding.local_variables.map { s.binding.local_variable_get(_1) }.find { |x| x.is_a?(Proc) && !x.equal?(s) && !x.source_location[0].end_with?("builder/association.rb") }
+      v || nope("the association #{r.name}, whose rule cannot be found")
+    end
+    def own_columns(c) = V.new(nil, [:arr, :str], @app.columns(c).map(&:name), [:list, @app.columns(c).map { from_ruby(_1.name) }])
     def wanted(c, v, n, &found)
       list = v.type == :options ? v.lit.map { |k, _| k } : v.type.is_a?(Array) && v.type[0] == :arr ? v.parts[1].flat_map { _1.type == :options ? _1.lit.keys : _1.lit } : [v.lit]
       list.each do |s|
@@ -447,7 +471,7 @@ module Bor
         ks = h.keys.map { |k| cols(c).find { _1.name == k.to_s && !_1.type.is_a?(Array) } || nope("the column #{k} of #{c}", n) }
         vs = h.values.each_with_index.map { |v, i| coerce(for_column(c, ks[i], v, n), [:opt, col_type(c, ks[i])], n).then { hold(_1.code, _1.type) } }
         st = tmp
-        emit "cx.rt.wrote = true"
+        emit "cx.rt.writes()?"
         emit "let #{st}: u64 = cx.rt.sql(#{text("UPDATE #{tq(c)} SET #{ks.map { "\"#{_1.name}\" = ?" }.join(", ")} WHERE #{cq(c, "id")} = ?")})?"
         vs.each_with_index { |v, i| b = tmp; emit "let #{b} = #{bind(v)}"; emit "cx.rt.bind(#{st}, #{i + 1}, #{b})" }
         emit "cx.rt.bind(#{st}, #{vs.size + 1}, rt.int_bind(#{rec(me)}.c_id))"
@@ -478,7 +502,13 @@ module Bor
       if r.macro == :belongs_to
         return nil if !r.polymorphic? && r.scope.nil? && key_of_other(r) == "id"
         return owner_of_many(me, r, n) if r.polymorphic?
-        nope("the association #{r.name}, which has rules of its own", n)
+        q = hold("cx.rt.rel_where(#{rel_new(r.klass.name).code}, #{text("#{cq(r.klass.name, key_of_other(r))} = ?")}, [rt.int_bind(#{rec(me)}.c_#{r.foreign_key})])", [:rel, r.klass.name])
+        if r.scope
+          node, file = @app.lambda_node(own_scope(r))
+          nope("the association #{r.name}, whose rule asks its owner", n) if node.parameters
+          q = call_def(Def.new(Compiler::LambdaDef.new(r.name, node), file, r.klass), q, [], n, kind: :relation, mod: r.klass)
+        end
+        return hold("#{model_fn(r.klass.name, :first, "any")}(mut cx, #{q.code})?", [:opt, [:obj, r.klass.name]])
       end
       nope("the association #{r.name}: #{r.macro}", n) unless %i[has_many has_one].include?(r.macro)
       nope("an association to #{r.name}, which is not a table here", n) unless @app.tables.key?(r.klass.table_name)
@@ -500,7 +530,7 @@ module Bor
         (@fk ||= {})[q.code] = [r.foreign_key.to_s, own] unless r.type || r.scope
       end
       if r.scope
-        node, file = @app.lambda_node(r.scope)
+        node, file = @app.lambda_node(own_scope(r))
         nope("the association #{r.name}, whose rule asks its owner", n) if node.parameters
         q = call_def(Def.new(Compiler::LambdaDef.new(r.name, node), file, @app.model(to)), q, [], n, kind: :relation, mod: @app.model(to))
       end
