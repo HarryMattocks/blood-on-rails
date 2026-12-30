@@ -139,7 +139,7 @@ module Bor
       return V.new(zero(t), t) if v.type == :never
       if opt?(t)
         return V.new(".None", t) if v.type == :nil
-        return V.new("Option.Some(#{coerce(v, t[1], node).code})", t) unless opt?(v.type)
+        return V.new("Option.Some(#{coerce(v, t[1], node).code.then { |c| t[1] == :int && c.match?(/\A\d+\z/) ? "#{c}i64" : c }})", t) unless opt?(v.type)
         return V.new(v.code, t) if blood(v.type) == blood(t)
       end
       return V.new(v.code, t) if [v.type, t].all? { %i[str safe].include?(_1) }
@@ -225,6 +225,7 @@ module Bor
     def stmt(node) = expr(node, used: false)
 
     def expr(node, used: true)
+      nope("nothing where a value is expected") if node.nil?
       m = :"on_#{node.type}"
       nope("`#{node.slice.lines.first.strip[0, 60]}` (#{node.type.to_s.delete_suffix("_node").tr("_", " ")})", node) unless respond_to?(m, true)
       %i[on_if_node on_unless_node on_case_node on_call_node].include?(m) ? send(m, node, used:) : send(m, node)
@@ -251,7 +252,7 @@ module Bor
       })
     end
     def on_array_node(n)
-      nope("a splat in a list", n) if n.elements.any?(Prism::SplatNode)
+      return spliced(n) if n.elements.any?(Prism::SplatNode)
       vs = n.elements.map { settle(expr(_1)) }
       list_of(vs, vs.all? { !_1.lit.nil? } ? vs.map(&:lit) : nil)
     end
@@ -347,6 +348,8 @@ module Bor
       a, x = lines { v = body(yes); used ? settle(v) : v }
       b, y = lines { v = body(no); used ? settle(v) : v }
       @fn.depth -= 1
+      # Two hashes the compiler holds become one whose values are chosen when the program runs (hashes.rb).
+      return either_options(c, a, x, b, y) if used && x.type == :options && y.type == :options
       if used
         x, y = blend(x, y)
         t = join(x.type, y.type)
@@ -807,8 +810,8 @@ module Bor
       when :length, :size, :count then args.empty? && !n.block ? V.new("#{len}.to_i64()", :int) : nil
       when :empty?, :none? then V.new("(#{len} == 0)", :bool)
       when :any? then n.block ? nil : V.new("(#{len} > 0)", :bool)
-      when :first then V.new("(if #{len} > 0 { Option.Some(#{slot(pool, me)}[0]) } else { .None })", opt(t))
-      when :last then V.new("(if #{len} > 0 { Option.Some(#{slot(pool, me)}[#{len} - 1]) } else { .None })", opt(t))
+      when :first then V.new("(if #{len} > 0 { Option<#{blood(t)}>.Some(#{slot(pool, me)}[0]) } else { Option<#{blood(t)}>.None })", opt(t))
+      when :last then V.new("(if #{len} > 0 { Option<#{blood(t)}>.Some(#{slot(pool, me)}[#{len} - 1]) } else { Option<#{blood(t)}>.None })", opt(t))
       when :max, :min
         nope("#{n.name} of #{show(t)}", n) unless %i[int float time].include?(t)
         i, r = tmp, tmp

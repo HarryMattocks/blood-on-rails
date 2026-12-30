@@ -293,9 +293,9 @@ module Bor
       end
       nil
     end
-    def find_match_quiet(text, re, n)
+    def find_match_quiet(text, re, n, from = nil)
       was, @quiet_match = @quiet_match, true
-      find_match(text, re, n)
+      find_match(text, re, n, from)
     ensure
       @quiet_match = was
     end
@@ -439,6 +439,7 @@ module Bor
         case n.name
         when :env then return V.new(fact_text(["rails", "env"], "Rails.env").code, :rails_env)
         when :root then nope("Rails.root", n)
+        when :configuration then return V.new(nil, :rails_conf, [])
         end
       end
       if k.equal?(Regexp)
@@ -475,6 +476,16 @@ module Bor
       return V.new("(cx.rt.same(#{me.code}, #{text("development")}) || cx.rt.same(#{me.code}, #{text("test")}))", :bool) if n.name == :local?
       typed_call(s, n, args, used)
     end
+    def rails_app_call(me, n, args, used) = %i[config configuration].include?(n.name) && args.empty? ? V.new(nil, :rails_conf, []) : super
+    # A setting of the app, asked for at the start: `config.x.anything`, and the plain settings of Rails.
+    SETTINGS = %i[x force_ssl assume_ssl time_zone relative_url_root eager_load consider_all_requests_local]
+    def rails_conf_call(me, n, args, _used)
+      path = [*me.lit, n.name]
+      nope("Rails.configuration.#{path.join(".")}", n) unless args.empty? && SETTINGS.include?(path[0]) && path.all? { _1.match?(/\A\w+\z/) }
+      now = Facts::Asks.setting(@app, path.join("."))
+      return V.new(nil, :rails_conf, path) if now.is_a?(ActiveSupport::OrderedOptions) || path == [:x]
+      fact(["setting", path.join(".")], "config.#{path.join(".")}", n)
+    end
     def ruby_kind(t) = t == :rails_env ? [String] : t == :match || (t.is_a?(Array) && t[0] == :match) ? [MatchData] : super
   end
 
@@ -482,6 +493,25 @@ module Bor
     module Asks
       def self.env(_app, name) = ENV[name]
       def self.rails(_app, what) = what == "env" ? Rails.env.to_s : nil
+      # What a module keeps: an instance variable set at the start, or by its own method when that is called.
+      def self.state(_app, mod, ivar, by = nil)
+        m = Object.const_get(mod)
+        m.send(by) if by
+        dump(m.instance_variable_get(ivar), 0)
+      end
+      def self.dump(x, depth)
+        raise "too deep" if depth > 12
+        case x
+        when String, Integer, Float, true, false, nil then x
+        when Symbol then ":#{x}"
+        when Array then x.map { dump(_1, depth + 1) }
+        when Hash then x.map { |k, v| [dump(k, depth + 1), dump(v, depth + 1)] }
+        when Proc then "code at #{x.source_location&.join(":")}"
+        when Module then x.name
+        else [x.class.name, x.instance_variables.sort.map { |i| [i.to_s, dump(x.instance_variable_get(i), depth + 1)] }]
+        end
+      end
+      def self.setting(_app, path) = path.split(".").reduce(Rails.configuration) { |o, m| o.public_send(m) }
     end
   end
   class Compiler

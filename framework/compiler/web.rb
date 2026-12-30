@@ -258,46 +258,84 @@ module Bor
         emit "cx.rt.rescues = true" if @rescues
         d = @app.find_def(cls, r.action.to_sym)
         raise Unsupported.new("no such action", "#{cls}##{r.action}") if !d && @app.view_names("#{k.controller_path}/#{r.action}").empty?
-        after = []
-        @app.callbacks(k, r.action).each do |kind, filter, conds|
-          next if beside_the_answer?(filter)
+        list = @app.callbacks(k, r.action).reject { |_, filter, _| beside_the_answer?(filter) }
+        # Each callback stands around those after it: a before runs and may answer, an after runs when what it stands
+        # around is done, an around runs with the rest as its block. `halted` says that a before answered: then no
+        # after callback runs, and every around goes on behind its yield.
+        halted = list.any? { _1[0] == :around } ? tmp : nil
+        emit "let #{halted} = false" if halted
+        inside = nil
+        chain = ->(i) do
+          if i == list.size
+            call_def(d, nil, [], d.node, kind: :controller, mod: d.owner) if d
+            shown = @app.view_names("#{k.controller_path}/#{r.action}").any?
+            if shown || !d
+              emit "if !cx.rt.performed {" if d
+              show_template("#{k.controller_path}/#{r.action}")
+              emit "}" if d
+            else emit "if !cx.rt.performed { cx.rt.status = 204\ncx.rt.performed = true }" end
+            next
+          end
+          kind, filter, conds = list[i]
+          m = nil
           case filter
           when Symbol
-            next emit("cx.rt.verify_csrf()?") if filter == :verify_authenticity_token && kind == :before
-            next if %i[verify_same_origin_request].include?(filter)
+            if filter == :verify_authenticity_token && kind == :before
+              emit("cx.rt.verify_csrf()?")
+              next chain.(i + 1)
+            end
+            next chain.(i + 1) if %i[verify_same_origin_request].include?(filter)
             m = @app.find_def(k, filter) or raise Unsupported.new("the #{kind} callback #{filter}", cls)
             run = -> { call_def(m, nil, [], m.node, kind: :controller, mod: m.owner) }
           when Proc
             file, line = filter.source_location
             if file.end_with?("metal/allow_browser.rb")
-              run = nil
               emit "if !cx.rt.modern() { return .Some(406) }"
-              next
+              next chain.(i + 1)
             end
-            next if file.include?("/importmap-rails-") || file.end_with?("request_forgery_protection.rb")
+            next chain.(i + 1) if file.include?("/importmap-rails-") || file.end_with?("request_forgery_protection.rb")
             raise Unsupported.new("rate_limit", cls) if file.end_with?("metal/rate_limiting.rb")
             node, at = @app.lambda_node(filter)
             run = -> { was, @fn.file = @fn.file, at; body(node.body); @fn.file = was }
           else raise Unsupported.new("the #{kind} callback #{filter.class}", cls) end
           test = conds.map { |c, want| x = condition(c, k); want ? x : "!(#{x})" }
-          raise Unsupported.new("an #{kind} callback", "#{cls}, #{filter.inspect[0, 40]}") if kind == :around
-          if kind == :after then after.unshift([run, test]) else
+          case kind
+          when :around
+            raise Unsupported.new("an around callback that is a block or has a condition", "#{cls}, #{filter.inspect[0, 40]}") unless m && test.empty?
+            rest = Blk.new(nil, nil, ->(*) do
+              to = landing
+              was, inside = inside, to
+              code, = lines { chain.(i + 1) }
+              inside = was
+              land(to, code, NIL)
+              NIL
+            end)
+            call_def(m, nil, [], m.node, kind: :controller, mod: m.owner, blk: rest)
+          when :after
+            chain.(i + 1)
             code, = lines { @fn.depth += 1; run.call; @fn.depth -= 1 }
             next if code.empty?
-            emit "if #{test.join(" && ")} {" if test.any?
+            both = [*test, *("!#{halted}" if halted)]
+            emit "if #{both.join(" && ")} {" if both.any?
             @fn.lines.concat(code)
-            emit "}" if test.any?
-            emit "if cx.rt.performed { return .None }"
+            emit "}" if both.any?
+          else
+            code, = lines { @fn.depth += 1; run.call; @fn.depth -= 1 }
+            if code.any?
+              emit "if #{test.join(" && ")} {" if test.any?
+              @fn.lines.concat(code)
+              emit "}" if test.any?
+              if inside
+                emit "if cx.rt.performed {"
+                emit "#{halted} = true"
+                leave(inside, NIL)
+                emit "}"
+              else emit "if cx.rt.performed { return .None }" end
+            end
+            chain.(i + 1)
           end
         end
-        call_def(d, nil, [], d.node, kind: :controller, mod: d.owner) if d
-        shown = @app.view_names("#{k.controller_path}/#{r.action}").any?
-        if shown || !d
-          emit "if !cx.rt.performed {" if d
-          show_template("#{k.controller_path}/#{r.action}")
-          emit "}" if d
-        else emit "if !cx.rt.performed { cx.rt.status = 204\ncx.rt.performed = true }" end
-        after.each { |run, test| emit "if #{test.join(" && ")} {" if test.any?; run.call; emit "}" if test.any? }
+        chain.(0)
         learn([:ret, key], [:opt, :int])
         NIL
       end
@@ -373,20 +411,33 @@ module Bor
       when :[] then hold("cx.rt.#{kind.include?("s") ? "cookie_signed" : "cookie"}(#{expr(args[0]).code})", [:opt, :str])
       when :[]= then cookie_write(kind, expr(args[0]).code, expr(args[1]), n)
       when :delete
-        o = args[1] ? expr(args[1]).lit : {}
-        nope("cookies.delete with #{(o.keys - %i[same_site httponly secure]).join(", ")}", n) if (o.keys - %i[same_site httponly secure]).any?
-        emit "cx.rt.cookie_delete(#{expr(args[0]).code}, #{q(cookie_rest(o, n))})"
+        o = args[1] ? (expr(args[1]).then { |x| x.type == :options ? x.lit : nope("cookies.delete with options that are #{show(x.type)}", n) }) : {}
+        nope("cookies.delete with #{(o.keys - %i[same_site httponly secure path]).join(", ")}", n) if (o.keys - %i[same_site httponly secure path]).any? || !root_path?(o[:path])
+        emit "cx.rt.cookie_delete(#{expr(args[0]).code}, #{cookie_rest(o, n)})"
         NIL
       end
     end
+    # The end of a Set-Cookie line, as a text of the program. `secure` and `httponly` may be known only when it runs.
     def cookie_rest(o, n)
       fixed = ->(k) { v = o[k]; v.nil? || v.type == :nil ? nil : v.lit.nil? ? nope("a computed #{k} of a cookie", n) : v.lit }
+      flag = ->(k, word) do
+        v = o[k]
+        next "" if v.nil? || v.type == :nil
+        next (v.lit ? word : "") unless v.lit.nil? || maybe(v)
+        c = maybe(v) ? "(#{maybe(v)} && #{v.lit.nil? ? truth(settle(v)) : v.lit.to_s})" : truth(settle(v))
+        t = tmp
+        emit "let #{t} = if #{c} { #{q(word)} } else { \"\" }"
+        "${#{t}}"
+      end
+      nope("a same_site that is there only sometimes", n) if o[:same_site] && maybe(o[:same_site])
       site = o.key?(:same_site) ? fixed.(:same_site) : (s = @app.config.action_dispatch.cookies_same_site_protection; s.is_a?(Proc) ? :lax : s)
-      "#{"; secure" if fixed.(:secure)}#{"; httponly" if fixed.(:httponly)}#{"; samesite=#{site == true ? "strict" : site.to_s.downcase}" if site}"
+      "\"#{flag.(:secure, "; secure")}#{flag.(:httponly, "; httponly")}#{"; samesite=#{site == true ? "strict" : site.to_s.downcase}" if site}\""
     end
+    # A cookie's path is / unless it is given another.
+    def root_path?(v) = v.nil? || v.type == :nil || v.lit == "/"
     def cookie_write(kind, name, v, n)
       o = v.type == :options ? v.lit : { value: v }
-      nope("a cookie with #{(o.keys - %i[value expires httponly same_site secure path]).join(", ")}", n) if (o.keys - %i[value expires httponly same_site secure path]).any? || (o[:path] && o[:path].lit != "/")
+      nope("a cookie with #{(o.keys - %i[value expires httponly same_site secure path]).join(", ")}", n) if (o.keys - %i[value expires httponly same_site secure path]).any? || !root_path?(o[:path])
       x = need(settle(o[:value]), :value)
       till = o[:expires] && settle(o[:expires])
       at = if till then till.type == :span ? "Option.Some(cx.rt.now + #{till.code})" : till.type == :time ? "Option.Some(#{till.code})" : nope("this expires:", n)
@@ -396,7 +447,7 @@ module Bor
         json = case x.type when :str then "cx.rt.json_of(#{x.code})" when :int, :bool then x.lit.nil? ? "\"${#{x.code}}\"" : q(x.lit.to_s) else nope("#{show(x.type)} in a signed cookie", n) end
         x = hold("cx.rt.cookie_seal(#{name}, #{json}, #{at})", :str)
       else x = settle(x.type == :int ? V.new(nil, :str, nil, [x]) : x) end
-      emit "cx.rt.cookie_set(#{name}, #{x.code}, #{at}, #{q(cookie_rest(o, n))})"
+      emit "cx.rt.cookie_set(#{name}, #{x.code}, #{at}, #{cookie_rest(o, n)})"
       v
     end
 

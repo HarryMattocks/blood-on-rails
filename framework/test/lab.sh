@@ -3,12 +3,13 @@
 # (test/apps/club). Needs `blood` on the PATH or in BLOOD. Prints the lines that differ and a count.
 set -e
 here=$(cd "$(dirname "$0")" && pwd); file=$(realpath "$2"); out=${3:-${TMPDIR:-/tmp}/bor-lab}; blood=${BLOOD:-blood}
-mkdir -p "$out"
+mkdir -p "$out"; rm -f "$out/lab" "$out/got.txt" "$out/app.blood"
 (cd "$1" && ruby -W0 -rbundler/setup "$here/lab.rb" "$file" "$out/app.blood" 2> "$out/refused.txt" | grep -v '^{' || true)
 cd "$out"; grep -q front\. app.blood || rm -f front*.blood
 [ -f package.lock ] && cmp -s package.blood .pb || "$blood" pkg lock | tail -1; cp package.blood .pb
 "$blood" check --all-errors 2>&1 | grep -v '^ *hint' | head -${L:-40}
 "$blood" build ${MODE:---release} -o lab 2>&1 | grep -v '^ok' | tail -20 || true
+[ -x ./lab ] || { echo "the program was not built"; exit 1; }
 ./lab > got.txt
 ruby -W0 "$here/lab_want.rb" "$file" > want.txt
 n=$(wc -l < want.txt); r=$(grep -c ' refused$' got.txt || true)

@@ -13,16 +13,18 @@ module Bor
       end
     end
 
-    def app_class?(k)
+    # A class of the app's own, whose objects compiled code may make. An object that was there when the app started (in
+    # a constant, or kept by a module) may also be of a gem's class: `gems` allows those.
+    def app_class?(k, gems = false)
       return false unless k.is_a?(Class) && k.name && !@app.model?(k)
-      (@app_class ||= {}).fetch(k) do
+      ((@app_class ||= {})[gems] ||= {}).fetch(k) do
         f = Object.const_source_location(k.name)&.first
-        @app_class[k] = !!(f && File.exist?(f) && !f.include?("/gems/") && !f.start_with?(RbConfig::CONFIG["rubylibdir"]) && !@app.framework?(f) && !(k < Exception) && !(k < ActiveRecord::Base) && !(defined?(ActiveSupport::CurrentAttributes) && k < ActiveSupport::CurrentAttributes) &&
+        @app_class[gems][k] = !!(f && File.exist?(f) && (gems || !f.include?("/gems/")) && !f.start_with?(RbConfig::CONFIG["rubylibdir"]) && !@app.framework?(f) && !(k < Exception) && !(k < ActiveRecord::Base) && !(defined?(ActiveSupport::CurrentAttributes) && k < ActiveSupport::CurrentAttributes) &&
           !(defined?(ActionController::Metal) && k < ActionController::Metal) && !(defined?(ActiveJob::Base) && k < ActiveJob::Base) && !(defined?(ActionMailer::Base) && k < ActionMailer::Base))
       end
     end
-    def data?(k) = defined?(Data) && k < Data
-    def struct?(k) = k < Struct
+    def data?(k) = !!(defined?(Data) && k < Data)
+    def struct?(k) = !!(k < Struct)
     def members(k) = data?(k) || struct?(k) ? k.members : []
     def klass(t) = Object.const_get(t[1])
     def inst?(t) = t.is_a?(Array) && t[0] == :inst
@@ -76,8 +78,20 @@ module Bor
         return get_field(@fn.me, n.name)
       end
       if @fn.kind == :module
-        why = unsteady(n.value, @fn.mod)
-        nope("#{n.name} of #{@fn.mod} is kept between requests, and #{why}", n) if why
+        m = @fn.mod
+        # Set when the app started (a configuration, say): taken as it is, and it must be the same where the app is served.
+        if m.instance_variable_defined?(n.name) && !(now = m.instance_variable_get(n.name)).nil? && (v = (from_ruby(now) rescue nil))
+          facts.same(["state", m.name, n.name.to_s], "#{n.name} of #{m.name}")
+          return v
+        end
+        why = unsteady(n.value, m)
+        nope("#{n.name} of #{m} is kept between requests, and #{why}", n) if why
+        # It cannot differ between requests, so Ruby may work it out now, and again at the start.
+        name = @fn.def_node.respond_to?(:name) && @fn.def_node.name
+        if name && (@fn.def_node.parameters.nil?) && m.respond_to?(name, true) && (now = (m.send(name) rescue nil)) && m.instance_variable_defined?(n.name) && (v = (from_ruby(m.instance_variable_get(n.name)) rescue nil))
+          facts.same(["state", m.name, n.name.to_s, name.to_s], "#{n.name} of #{m.name}")
+          return v
+        end
         return settle(expr(n.value))
       end
       super
@@ -168,8 +182,13 @@ module Bor
       c = k.name
       vals, named = arguments(args)
       r = fresh(c)
+      if (data?(k) || struct?(k)) && (d = @app.find_def(k, :initialize))
+        # Its own initialize, which hands on to Data's or Struct's with `super`.
+        call_def(d, r, vals, n, kind: :object, mod: d.owner, cls: c, named:)
+        emit "#{opool(c)}[#{r.code}.to_u64()].fz = true" if data?(k)
+        return r
+      end
       if data?(k) || struct?(k)
-        nope("#{c}.new, which has an initialize of its own", n) if @app.find_def(k, :initialize)
         ms = k.members
         if named.any? && vals.empty? && (data?(k) || k.keyword_init? != false)
           (named.keys - ms).each { nope("unknown keyword: :#{_1} for #{c}", n) }
@@ -193,12 +212,73 @@ module Bor
     # Inside an object a bare name may be one of its own methods.
     def free_call(n, args, used)
       return @fn.vars[n.name] if args.empty? && n.receiver.nil? && @fn.vars.key?(n.name)
+      # What `class_attribute` gave the controller: set while the class was read, so known.
+      if %i[controller view].include?(@fn.kind) && args.empty? && n.receiver.nil? && (k = Object.const_get(@fn.cls)).respond_to?(n.name) && k.method_defined?(n.name) &&
+         k.instance_method(n.name).source_location&.first.to_s.end_with?("core_ext/class/attribute.rb") && (v = from_ruby(k.public_send(n.name)))
+        return v
+      end
       if @fn.kind == :object && @fn.me && inst?(@fn.me.type)
         r = inst_call(@fn.me, n, args, used) and return r
-        k = klass(@fn.me.type)
-        if (d = @app.find_def(k, n.name, singleton: true)).nil? && k.singleton_class.method_defined?(n.name) == false then nil end
+      end
+      return make(@fn.mod, n, args) if @fn.kind == :module && n.name == :new && n.receiver.nil? && @fn.mod.is_a?(Class) && app_class?(@fn.mod)
+      super
+    end
+
+    # `super`: the same method of the next class or module up. With no arguments of its own it hands on those it was given.
+    def on_super_node(n) = up(n, n.arguments&.arguments || [], n.block)
+    def on_forwarding_super_node(n)
+      ps = @fn.def_node.respond_to?(:parameters) ? @fn.def_node.parameters : nil
+      nope("super in a method with these parameters", n) if ps && (ps.rest || ps.keyword_rest || ps.posts.any?)
+      pos = ((ps&.requireds || []) + (ps&.optionals || [])).map { |p| given(@fn.vars[p.name] || NIL, n) }
+      keys = (ps&.keywords || []).to_h { |p| [p.name, @fn.vars[p.name] || NIL] }
+      up(n, pos, n.block, keys)
+    end
+    def up(n, args, block, keys = nil)
+      name = @fn.def_node&.respond_to?(:name) ? @fn.def_node.name : nope("super here", n)
+      nope("super here", n) unless @fn.kind == :object && @fn.me
+      k = klass(@fn.me.type)
+      above = k.ancestors.drop_while { !_1.equal?(@fn.mod) }.drop(1)
+      owner = above.find { |a| a.instance_methods(false).include?(name) || a.private_instance_methods(false).include?(name) }
+      vals, named = arguments(args)
+      named = keys.merge(named) if keys
+      if owner && (d = @app.find_def(owner, name)) && d.owner.equal?(owner)
+        blk = block ? blk_of(block) : (@fn.blk.is_a?(Blk) ? @fn.blk : nil)
+        return call_def(d, @fn.me, vals, n, kind: :object, mod: owner, cls: @fn.me.type[1], named:, blk:)
+      end
+      # What Data and Struct do themselves when an object is made.
+      if name == :initialize && (data?(k) || struct?(k)) && (owner.nil? || owner == Data || owner == Struct || owner == k.superclass)
+        ms = k.members
+        named = ms.zip(vals).to_h.compact.merge(named) if vals.any?
+        (named.keys - ms).each { nope("unknown keyword: :#{_1} for #{k}", n) }
+        ms.each { |m| set_field(@fn.me, :"@#{m}", named[m] || NIL, n, init: true) }
+        return NIL
+      end
+      return NIL if name == :initialize && (owner.nil? || owner == BasicObject || owner == Object) && vals.empty? && named.empty?
+      nope("super, which is #{owner || "nothing"}##{name} here", n)
+    end
+    # An object in a text is what its own to_s gives. That is worked out before the text is begun: a text in the
+    # making must not have another made in the middle of it.
+    def own_text(p)
+      d = @app.find_def(klass(p.type), :to_s) or nope("#{p.type[1]} inside a text: it has no to_s of its own")
+      r = settle(call_def(d, p, [], d.node, kind: :object, mod: d.owner, cls: p.type[1], blk: nil))
+      %i[str safe sym].include?(r.type) ? r : nope("a to_s that gives #{show(r.type)}")
+    end
+    def wordy?(t) = inst?(t) || (opt?(t) && wordy?(t[1])) || (any?(t) && kinds_of(t).any? { wordy?(_1) })
+    def worded(p)
+      return p unless p.is_a?(V) && !p.parts && wordy?(p.type)
+      return own_text(p) if inst?(p.type)
+      return safe_block(settle(p)) { |x| worded(x) } if opt?(p.type)
+      fan(p) { |x| x.type == :nil ? from_ruby("") : settle(V.new(nil, :str, nil, [worded(x)])) }
+    end
+    def settle(v)
+      if v.parts && v.parts[0] != :list && v.type != :range && v.parts.any? { _1.is_a?(V) && !_1.parts && wordy?(_1.type) }
+        v = V.new(v.code, v.type, v.lit, v.parts.map { worded(_1) })
       end
       super
+    end
+    def write(v)
+      return super unless !v.parts && wordy?(v.type)
+      write(worded(v))
     end
 
     def attr_of(k, name)
@@ -251,7 +331,7 @@ module Bor
       when :frozen? then return V.new("#{opool(c)}[#{me.code}.to_u64()].fz", :bool)
       when :equal? then (o = settle(expr(args[0])); return o.type == me.type ? V.new("(#{me.code} == #{o.code})", :bool) : opt?(o.type) && o.type[1] == me.type ? V.new("(#{o.code} == .Some(#{me.code}))", :bool) : from_ruby(false)) if args.size == 1
       when :eql? then return equal(me, settle(expr(args[0])), false) if args.size == 1
-      when :instance_variable_get then (s = expr(args[0]).lit; return get_field(me, s.to_sym) if s) if args.size == 1
+      when :instance_variable_get then (s = expr(args[0]).lit; return ms.any? ? NIL : get_field(me, s.to_sym) if s) if args.size == 1
       when :hash then nope("the hash of an object", n)
       end
       nil
@@ -279,6 +359,9 @@ module Bor
       name
     end
     def equal(a, b, no)
+      if [a, b].any? { _1.type.is_a?(Array) && _1.type[0] == :class }
+        return from_ruby(([a, b].all? { _1.type.is_a?(Array) && _1.type[0] == :class } && a.type[1].equal?(b.type[1])) != no)
+      end
       t = [a, b].map { bare(_1.type) }.find { inst?(_1) }
       if t && (d = @app.find_def(klass(t), :==)) && inst?(bare(a.type)) && !opt?(a.type)
         r = call_def(d, a, [b], d.node, kind: :object, mod: d.owner, cls: a.type[1], blk: nil)
@@ -331,10 +414,24 @@ module Bor
     # ---------- constants ----------
 
     def from_ruby(x)
-      return V.new(nil, :proc, Blk.new(*@app.lambda_node(x).then { |node, file| [node, { vars: {}, me: nil, cls: nil, mod: x.binding.receiver.is_a?(Module) ? x.binding.receiver : Object, kind: :module, file:, prefix: "k_", ret: nil, blk: nil }] }, nil, x.lambda?, nil)) if x.is_a?(Proc) && plain_proc?(x)
+      return V.new(nil, :proc, Blk.new(*proc_node(x).then { |node, file| [node, { vars: {}, me: nil, cls: nil, mod: x.binding.receiver.is_a?(Module) ? x.binding.receiver : Object, kind: :module, file:, prefix: "k_", ret: nil, blk: nil }] }, nil, x.lambda?, nil)) if x.is_a?(Proc) && plain_proc?(x)
       return list_of(x.map { from_ruby(_1) || (return nil) }, x.to_a) if defined?(Set) && x.is_a?(Set)
-      return super unless x.class.is_a?(Class) && !x.is_a?(Module) && app_class?(x.class)
+      return V.new((x - Date.new(1970, 1, 1)).to_i.to_s, :date) if x.instance_of?(Date)
+      return V.new(((x.to_r * 1_000_000).to_i).to_s, :time) if x.instance_of?(Time) && x.utc?
+      return super unless x.class.is_a?(Class) && !x.is_a?(Module) && app_class?(x.class, true)
       const_obj(x)
+    end
+    # The source of a lambda. Two on one line are told apart by where Ruby says each begins.
+    def proc_node(x)
+      file, line = x.source_location
+      list = @app.nodes(file)[[:lambda, line]] || []
+      if list.size > 1 && defined?(RubyVM::InstructionSequence) && (at = (RubyVM::InstructionSequence.of(x).to_a[4][:code_location] rescue nil))
+        hit = list.select { |nd| l = nd.location; (l.start_line < at[0] || (l.start_line == at[0] && l.start_column <= at[1])) && (l.end_line > at[2] || (l.end_line == at[2] && l.end_column >= at[3])) }
+        hit = hit.min_by { |nd| nd.location.length }
+        return [hit, @app.rel(file)] if hit
+        nope("two blocks on one line that cannot be told apart (#{@app.rel(file)}:#{line})")
+      end
+      @app.lambda_node(x)
     end
     def plain_proc?(p)
       f, = p.source_location

@@ -88,7 +88,7 @@ module Bor
     end
     # Whether a constant's value may differ between the machine that builds and the one that serves: then it is not fixed
     # in the compiled code. Follows the constants it is made from.
-    OUTSIDE = /\bENV\b|credentials|Rails\.(application|configuration|root|env|cache)|\bconfig\b|Time\.|Date\.|Random|SecureRandom|rand\b|Socket|File\.|IO\.|Dir\b|Process|`/
+    OUTSIDE = /\bENV\b|credentials|Rails\.(application|configuration|root|env|cache)|\bconfig\b|Time\.(?!utc\(|at\(|gm\()|Date\.(?!new\(|civil\()|Random|SecureRandom|rand\b|Socket|File\.|IO\.|Dir\b|Process|`/
     def varies?(name, from, seen = [])
       owner = from.is_a?(Module) ? from : Object
       return false if seen.include?([owner, name])

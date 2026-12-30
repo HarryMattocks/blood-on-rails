@@ -16,8 +16,29 @@ module Bor
   # The rest of plain Ruby: assignment in all its forms, case, errors, formats, and what every value answers to.
   module Ruby
     NIL = V.new(".None", :nil)
+    TEXTS = %i[str safe sym]
+
+    # Callbacks of gems that do nothing for the answer, each read by hand and known by the digest of its source, so that
+    # another version is not taken for it.
+    QUIET_CALLBACKS = {
+      "e89cfbf9e6b1ecc0dd55292a" => "anycable-rails-core 1.6: keeps the X-Socket-ID header for broadcasts made while the action runs; compiled code makes none",
+      "da7d4f6e834fadc514b76a88" => "tells Rails.error who is signed in, for reports of errors; an error is Rails' to answer",
+    }
+    def action(r)
+      @acting = @app.const("#{r.controller.camelize}Controller")
+      super
+    end
+    def beside_the_answer?(f)
+      return true if super
+      return false unless f.is_a?(Symbol) && @acting && (d = @app.find_def(@acting, f))
+      QUIET_CALLBACKS.key?(Digest::SHA256.hexdigest(d.node.slice.gsub(/\s+/, " "))[0, 24])
+    end
 
     def on_given_node(n) = n.v
+    def span_call(me, n, args, used)
+      return V.new("(#{me.code} / 1000000)", :int) if %i[to_i in_seconds seconds].include?(n.name) && args.empty?
+      super
+    end
     def on_thunk_node(n) = n.fn.call
     def given(v, at) = Given.new(v, at.location)
 
@@ -89,7 +110,7 @@ module Bor
         if args.size == 1
           me = held(real(me))
           hit = typed_call(expr(args[0]), Hashes::Rewritten.new(n, [given(me, n)], nil, :include?), [given(me, n)], used)
-          return hold("(if #{truth(hit)} { #{coerce(me, opt(me.type)).code} } else { #{zero(opt(me.type))} })", opt(me.type))
+          return hold("(if #{truth(hit)} { #{coerce(me, opt(me.type)).code} } else { #{nothing(me.type)} })", opt(me.type))
         end
       when :class
         if args.empty?
@@ -98,11 +119,17 @@ module Bor
         end
       when :frozen? then return from_ruby(true) if %i[int float sym bool nil time date].include?(me.type)
       when :freeze, :dup, :clone, :+@ then return me if args.empty? && (%i[int float sym bool nil time date str safe range regex proc].include?(me.type) || me.type == :options && name == :freeze)
-      when :instance_variable_get, :instance_variable_set, :instance_eval, :instance_exec, :method, :define_singleton_method, :extend, :singleton_class
-        nope("`#{name}`", n) unless inst?(me.type) && name == :instance_variable_get
+      when :instance_variable_set, :instance_eval, :instance_exec, :method, :define_singleton_method, :extend, :singleton_class
+        nope("`#{name}` on an object", n) if inst?(me.type)
       end
       if !me.lit.nil? || me.type == :nil
         r = fold(me, n, args) and return r
+      end
+      # What core.rb takes for arithmetic but is asked of a text or a list.
+      if args.size == 1 && Compiler::BINARY.include?(name) && !%i[== !=].include?(name)
+        t = bare(me.type)
+        if TEXTS.include?(t) && !(name == :+ ) then (r = str_call(need(me, name), n, args, used)) and return r end
+        if (arr?(t) || tup?(t)) && name != :+ then (r = (tup?(t) ? tup_call(need(me, name), n, args, used) : list_call(need(me, name), n, args, used))) and return r end
       end
       return match_call(me, n, args, used) if %i[=~ !~ match].include?(name) && args.size == 1 && (%i[str safe sym regex nil].include?(bare(me.type)))
       super
@@ -189,7 +216,14 @@ module Bor
             end
           end
           return typed_call(v, Hashes::Rewritten.new(n, [], nil, :to_a), [], used) if n.name == :Array && v && arr?(v.type)
-        when :freeze, :dup, :itself, :then, :tap, :is_a?, :kind_of?, :respond_to?, :public_send, :send, :instance_of?, :class, :frozen?, :presence, :present?, :blank?, :in?, :try, :nil?
+        when :respond_to?
+          # Of the controller or module itself: Ruby knows, since the app has run.
+          if @fn.me.nil? && args.size.between?(1, 2) && (s = expr(args[0]).lit).is_a?(Symbol) && !own_method?(:respond_to?)
+            k = %i[controller view].include?(@fn.kind) ? Object.const_get(@fn.cls) : @fn.mod
+            all = args[1] && expr(args[1]).lit
+            return from_ruby(@fn.kind == :module ? k.respond_to?(s, !!all) : (k.method_defined?(s) || (!!all && k.private_method_defined?(s)))) if k.is_a?(Module) && @fn.kind != :view
+          end
+        when :freeze, :dup, :itself, :then, :tap, :is_a?, :kind_of?, :public_send, :send, :instance_of?, :class, :frozen?, :presence, :present?, :blank?, :in?, :try, :nil?
           me = @fn.me || (@fn.kind == :module ? V.new(nil, [:class, @fn.mod]) : nil)
           if me && !(args.empty? && @fn.vars.key?(n.name)) && !own_method?(n.name)
             return nil_query(me) if n.name == :nil?

@@ -5,16 +5,21 @@ module Bor
   # Where `return`, `next` or `break` lands when what it leaves was written out in place. Each leaving is a jump:
   # the place writes its value down and fails with the landing's number, and the landing catches only its own.
   Landing = Struct.new(:id, :vals)
+  # A method gives back something only the compiler can hold.
+  class StaticReturn < StandardError
+    attr_reader :key
+    def initialize(key) = (super("a method that gives back what only the compiler can hold"); @key = key)
+  end
 
   class Fn
-    attr_accessor :nxt, :brk
+    attr_accessor :nxt, :brk, :def_node
   end
 
   # Blocks, and methods that are written out where they are called: those that take a block, and those given something
   # only the compiler can hold (options, a lambda, a class). Nothing here is a closure or a call when the program runs.
   module Blocks
     NIL = V.new(".None", :nil)
-    CTX = %i[vars me cls mod kind file prefix ret blk]
+    CTX = %i[vars me cls mod kind file prefix ret blk def_node]
     # Kinds of value that exist only while compiling.
     STATIC = %i[options proc regex range names tag format]
 
@@ -25,6 +30,16 @@ module Bor
       yield
     ensure
       old.each { |k, v| @fn.send(:"#{k}=", v) }
+    end
+    def function(key, name, args: {}, **opts, &block)
+      node, @def_next = @def_next, nil
+      outer, held = @fn, @pending
+      super(key, name, args:, **opts) { @fn.def_node = node; block.call }
+    rescue StaticReturn => e
+      raise unless e.key == key
+      @fn, @pending = outer, held
+      @fns.delete(key)
+      raise
     end
     def landing = Landing.new(@jumps = (@jumps || 0) + 1, [])
     def static?(v) = STATIC.include?(v.type) || (v.type.is_a?(Array) && (v.type[0] == :class || (v.type[0] == :arr && v.parts && v.type[1] == :mixed)))
@@ -40,6 +55,15 @@ module Bor
     end
     # Writes what was compiled for a landing, and gives the value that comes out of it one way or the other.
     def land(to, code, last)
+      # What only the compiler can hold comes out as it is when there is one way out; with more, it becomes a value.
+      if static?(last) && !(last.parts && last.parts[0] == :list)
+        if to.vals.empty?
+          @fn.lines.concat(code)
+          return last
+        end
+        more, last = lines { real(last) }
+        code += more
+      end
       t = [last, *to.vals].map(&:type).reduce { |a, b| join(a, b) }
       r = nil
       unless t.nil? || %i[nil never].include?(t)
@@ -162,8 +186,11 @@ module Bor
     def on_local_variable_write_node(n)
       return super if @fn.kind == :middleware
       v = expr(n.value)
+      # A hash or list that is changed later on is one of the program from the start.
+      v = real(v) if (v.type == :options || (v.parts && v.parts[0] == :list)) && changed_later?(n.name)
       if static?(v) && !(v.parts && v.parts[0] == :list)
-        nope("#{n.name}, which is #{show(v.type)} only on one path", n) if @fn.depth.positive? && !(v.type == :options && false)
+        v = V.new(v.code, v.type, v.lit, v.parts)
+        (@static_at ||= {}.compare_by_identity)[v] = (@scopes || []).dup
         @fn.vars[n.name] = v
         return v
       end
@@ -171,6 +198,38 @@ module Bor
       t = var(n.name, v.type)
       emit "#{t.code} = #{coerce(v, t.type, n).code}"
       V.new(t.code, t.type)
+    end
+    # What the compiler holds under a name is only there on the path that gave it.
+    def on_local_variable_read_node(n)
+      v = @fn.vars[n.name]
+      at = v && @static_at && @static_at[v]
+      nope("#{n.name}, which is #{show(v.type)} only on one path", n) if at && (@scopes || [])[0, at.size] != at
+      super
+    end
+    def lines(&b)
+      (@scopes ||= []) << (@scope_n = (@scope_n || 0) + 1)
+      super(&b)
+    ensure
+      @scopes.pop
+    end
+    CHANGERS = %i[[]= << push append concat unshift prepend insert pop shift delete delete_if delete_at clear merge! update store map! select! filter! reject! compact! uniq! sort! sort_by! keep_if replace
+                  transform_values! transform_keys! flatten! reverse! shuffle! fill slice! collect! deep_merge! reverse_merge! with_defaults! except! slice! extract! compare_by_identity default=]
+    # Whether the method being compiled changes what this name holds, in place.
+    def changed_later?(name)
+      root = @fn.def_node or return true
+      ((@changers ||= {}.compare_by_identity)[root] ||= begin
+        found = {}
+        walk = ->(x) do
+          r = case x
+              when Prism::CallNode then x.receiver if CHANGERS.include?(x.name)
+              when Prism::IndexOrWriteNode, Prism::IndexAndWriteNode, Prism::IndexOperatorWriteNode, Prism::IndexTargetNode then x.receiver
+              end
+          found[r.name] = true if r.is_a?(Prism::LocalVariableReadNode)
+          x.compact_child_nodes.each(&walk)
+        end
+        walk[root]
+        found
+      end)[name]
     end
     def on_lambda_node(n) = V.new(nil, :proc, Blk.new(n, ctx_now, nil, true, nil))
     def proc_call(me, n, args, _used)
@@ -268,9 +327,20 @@ module Bor
       ps = params_of(d)
       blk = node.is_a?(Prism::CallNode) && !node.equal?(d.node) ? blk_of(node.block) : nil if blk == :from_call
       vals = args.map { |a| static?(a) ? a : settle(a) }
-      in_place = uses_block?(d) || (ps && (ps.rest || ps.keyword_rest || ps.posts.any? || ps.requireds.any?(Prism::MultiTargetNode))) || vals.any? { static?(_1) } || named.values.any? { static?(_1) } ||
+      in_place = (@in_place ||= {}.compare_by_identity)[d.node] || uses_block?(d) || (ps && (ps.rest || ps.keyword_rest || ps.posts.any? || ps.requireds.any?(Prism::MultiTargetNode))) || vals.any? { static?(_1) } || named.values.any? { static?(_1) } ||
         (named.any? && (ps.nil? || ps.keywords.empty?))
-      return super(d, me, vals, node, kind:, mod:, cls:, named:) unless in_place
+      unless in_place
+        was, @def_next = @def_next, d.node
+        begin
+          return super(d, me, vals, node, kind:, mod:, cls:, named:)
+        rescue StaticReturn
+          # Known from here on, in every pass.
+          @in_place[d.node] = true
+          @changed = true
+        ensure
+          @def_next = was
+        end
+      end
       inline(d, me, bind_args(ps, vals, named, node, d), blk, node, kind:, mod:, cls:)
     end
 
@@ -309,7 +379,7 @@ module Bor
       to = landing
       @fn.frames += 1
       me = hold(me.code, me.type) if me && !static?(me) && !me.code.to_s.match?(/\A\w+\z/)
-      ctx = { vars: {}, me:, cls:, mod:, kind:, file: d.file, prefix: "#{@fn.prefix}f#{@fn.frames}_", ret: to, blk: blk || :none }
+      ctx = { vars: {}, me:, cls:, mod:, kind:, file: d.file, prefix: "#{@fn.prefix}f#{@fn.frames}_", ret: to, blk: blk || :none, def_node: d.node }
       depth = @fn.depth
       code, last = lines do
         with_ctx(ctx) do
