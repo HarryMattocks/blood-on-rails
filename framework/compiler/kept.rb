@@ -4,7 +4,7 @@ module Bor
   # lists and pairs of them. A request that may change something, and is answered by Rails, may change such a thing there:
   # so all of them are forgotten before it and after it (front.blood calls `forget`), and worked out again.
   module Kept
-    NIL = V.new(".None", :nil)
+    NIL = V.new(".None", :nil).freeze
     PLAIN = { int: "i64", time: "i64", date: "i64", span: "i64", dspan: "i64", mspan: "i64", bool: "bool", float: "f64", str: "str", sym: "str", safe: "str" }
     def keep_blood(t)
       return PLAIN[t] if PLAIN[t]
@@ -92,6 +92,7 @@ module Bor
       return super unless keeper && keeps?(n.name)
       t = @types[[:kept, keeper.name, n.name]] or return NIL
       f = keep_place(n.name)
+      keep_blood(opt(t))
       (@kept_state ||= {})[f] = t
       x = tmp
       emit "let #{x} = cx.#{f}.clone()"
@@ -104,6 +105,7 @@ module Bor
       learn(key, bare(v.type)) unless v.type == :nil
       t = @types[key] or return v
       f = keep_place(n.name)
+      keep_blood(opt(t))
       (@kept_state ||= {})[f] = t
       emit "cx.#{f} = #{v.type == :nil ? ".None" : to_keep(held(coerce(v, opt(t), n)))}"
       v

@@ -2,7 +2,7 @@ module Bor
   # Active Record as large apps use it. Stands in front of models.rb. The SQL need not be Rails' to the letter; what it
   # finds, and in which order, must be.
   module Relations
-    NIL = V.new(".None", :nil)
+    NIL = V.new(".None", :nil).freeze
 
     # ---------- columns ----------
 

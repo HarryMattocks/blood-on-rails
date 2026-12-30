@@ -22,7 +22,7 @@ module Bor
 
   # The rest of plain Ruby: assignment in all its forms, case, errors, formats, and what every value answers to.
   module Ruby
-    NIL = V.new(".None", :nil)
+    NIL = V.new(".None", :nil).freeze
     TEXTS = %i[str safe sym]
 
     # Callbacks of gems that do nothing for the answer, each read by hand and known by the digest of its source, so that

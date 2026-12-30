@@ -5,7 +5,7 @@ module Bor
   # relative reference of RFC 3986, compiled like any pattern of the app), and the parts are kept as Ruby's URI keeps
   # them. http and https addresses and those of no known scheme are done here; any other scheme is Rails' to read.
   module Uris
-    NIL = V.new(".None", :nil)
+    NIL = V.new(".None", :nil).freeze
     PARTS = %i[kind scheme userinfo host port path opaque query fragment]
     PORTS = { 1 => 80, 2 => 443 }
 

@@ -20,14 +20,15 @@ module Bor
     # A method of the class or module the code stands in; a page also sees its controller's helper methods.
     def own(n, args)
       if view?
-        c = Object.const_get(@fn.cls)
+        note(:own, n.name, :view)
+        c = Object.const_get(@fn.raw_cls)
         if c._helper_methods.include?(n.name) && (d = @app.find_def(c, n.name)) then kind, mod = :controller, c
         elsif (d = @app.find_def(c._helpers, n.name)) then kind, mod = :view, d.owner end
       elsif @fn.kind == :module && (d = @app.find_def(@fn.mod, n.name, singleton: true)) then kind, mod = :module, @fn.mod
       elsif @fn.kind == :current
         return current_get(@fn.mod, n.name, n) unless (d = @app.find_def(@fn.mod, n.name))
         kind, mod = :current, @fn.mod
-      elsif @fn.kind == :controller && (d = @app.find_def(@fn.cls, n.name)) then kind, mod = :controller, d.owner end
+      elsif @fn.kind == :controller && (note(:own, n.name, :controller); d = @app.find_def(@fn.raw_cls, n.name)) then kind, mod = :controller, d.owner end
       return nil unless d
       vals, named = arguments(args)
       call_def(d, nil, vals, n, kind:, mod:, named:)
@@ -242,7 +243,7 @@ module Bor
       emit "} else { fail cx.rt.raise(.UnknownFormat, \"no template for this format\") }" unless @fn.format
       emit "cx.rt.performed = true"
     end
-    def template(path, format, locals = {}, cls = @fn.cls)
+    def template(path, format, locals = {}, cls = @fn.raw_cls)
       v = @app.view(path, format) or nope("no template #{path}.#{format}")
       types = locals.transform_values(&:type)
       key = [:view, path, format, cls, @fn.action, types]
@@ -856,7 +857,8 @@ module Bor
 
     # A bare name is looked for beside the controller's own templates, as Rails does.
     def view_dir(name)
-      dirs = Object.const_get(@fn.cls).ancestors.grep(Class).filter_map { _1.controller_path if _1.respond_to?(:controller_path) && _1.controller_path }
+      note(:dir, name)
+      dirs = Object.const_get(@fn.raw_cls).ancestors.grep(Class).filter_map { _1.controller_path if _1.respond_to?(:controller_path) && _1.controller_path }
       dirs.find { @app.view_names("#{_1}/_#{name}").any? } || nope("no partial _#{name}")
     end
 

@@ -5,7 +5,7 @@ module Bor
   # validations in Rails' own order. Stands in front of models.rb and relations.rb. What is not done here exactly as
   # Rails does it is refused, and the request is Rails' to answer.
   module Writes
-    NIL = V.new(".None", :nil)
+    NIL = V.new(".None", :nil).freeze
     # `throw :abort` in a callback: a jump no landing takes, caught by the save it stops.
     ABORT = 4_000_000_000
     # Callbacks Rails adds for itself, which the code here does the work of, or which do nothing for a record compiled

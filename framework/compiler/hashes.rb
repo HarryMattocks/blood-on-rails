@@ -8,7 +8,7 @@ module Bor
   # - `[:any, [T1, T2, ...]]` is one of several types, with a mark that says which. Whatever is asked of it is
   #   compiled once for each type and the mark picks one when the program runs.
   module Hashes
-    NIL = V.new(".None", :nil)
+    NIL = V.new(".None", :nil).freeze
 
     def any?(t) = t.is_a?(Array) && t[0] == :any
     def hash?(t) = t.is_a?(Array) && t[0] == :hash
@@ -87,6 +87,11 @@ module Bor
         return V.new(r, t)
       end
       return V.new(v.code, t) if tup?(t) && tup?(v.type) && t[1].map { blood(_1) } == v.type[1].map { blood(_1) }
+      # A pair of narrower things where a pair of wider things is wanted: a new pair, each thing made to fit.
+      if tup?(t) && tup?(v.type) && t[1].size == v.type[1].size
+        v = held(settle(v))
+        return tuple(spread(v, 0).each_with_index.map { |x, i| coerce(x, t[1][i], node) })
+      end
       return to_hash(v, t) if hash?(t) && v.type == :options
       return hash_new(t[1], t[2]) if hash?(t) && v.type == [:hash, :never, :never]
       return V.new(v.code, t) if hash?(t) && hash?(v.type) && blood(t[1]) == blood(v.type[1]) && blood(t[2]) == blood(v.type[2]) && !any?(t[1]) && !any?(t[2])
@@ -486,6 +491,7 @@ module Bor
         if e.is_a?(Prism::AssocSplatNode)
           v = expr(e.value)
           next nil if v.type == :nil
+          v = need(v, :to_hash) if opt?(v.type) && hash?(v.type[1])
           next [:all, v] if v.type == :options || hash?(v.type)
           nope("** of #{show(v.type)}", e)
         else
@@ -877,7 +883,7 @@ module Bor
     end
     # The instance variable a method of this class or helper hands out and nothing else, or nil.
     def accessor_of(name)
-      d = @fn.kind == :view ? (@app.find_def(Object.const_get(@fn.cls)._helpers, name) rescue nil) : @fn.kind == :object ? @app.find_def(klass(@fn.me.type), name) : @fn.kind == :controller ? @app.find_def(@fn.cls, name) : nil
+      d = @fn.kind == :view ? (note(:own, name, :view); @app.find_def(Object.const_get(@fn.raw_cls)._helpers, name) rescue nil) : @fn.kind == :object ? @app.find_def(klass(@fn.me.type), name) : @fn.kind == :controller ? (note(:own, name, :controller); @app.find_def(@fn.raw_cls, name)) : nil
       b = d && d.node.parameters.nil? && d.node.body
       b = b.body[0] if b.is_a?(Prism::StatementsNode) && b.body.size == 1
       b = b.body.body[0] if b.is_a?(Prism::ParenthesesNode) && b.body&.body&.size == 1
@@ -890,12 +896,12 @@ module Bor
       r = r.receiver while r.is_a?(Prism::CallNode) && %i[<< push append concat add merge].include?(r.name) && r.receiver
       # A list reached through a method that only hands out an instance variable (`def items = (@items ||= [])`).
       if r.is_a?(Prism::CallNode) && r.receiver.nil? && r.arguments.nil? && (acc = accessor_of(r.name))
-        learn([:ivar, @fn.kind == :object ? @fn.me.type[1] : @fn.cls, acc], type)
+        learn([:ivar, @fn.kind == :object ? @fn.me.type[1] : asks_ivar(acc), acc], type)
         return true
       end
       key = case r
             when Prism::LocalVariableReadNode then [:var, @fn.key, @fn.vars[r.name].code.delete_prefix("v_").to_sym] if @fn.vars[r.name]&.code.to_s.start_with?("v_")
-            when Prism::InstanceVariableReadNode then [:ivar, @fn.kind == :object ? @fn.me.type[1] : @fn.cls, r.name]
+            when Prism::InstanceVariableReadNode then [:ivar, @fn.kind == :object ? @fn.me.type[1] : asks_ivar(r.name), r.name]
             end
       return false unless key
       learn(key, type)
@@ -1026,6 +1032,8 @@ module Bor
       p.requireds.size
     end
 
+    WORDS_BETWEEN = { words_connector: ", ", two_words_connector: " and ", last_word_connector: ", and " }
+    TEXT_KINDS = %i[str safe sym]
     def list_call(me, n, args, used)
       blk = n.block ? blk_of(n.block) : nil
       name = n.name
@@ -1381,6 +1389,54 @@ module Bor
         me = as_list(me)
         l = me.type[1] == :nil ? "0u64" : len(me)
         return V.new(name == :empty? ? "(#{l} == 0)" : name == :many? ? "(#{l} > 1)" : "#{l}.to_i64()", name == :size || name == :length ? :int : :bool)
+      when :rindex
+        # The last place a thing stands, or the last the block says yes to.
+        return nil unless (blk && args.empty?) || (!blk && args.size == 1)
+        x = blk ? nil : held(arg.())
+        r = tmp
+        emit "let #{r}: Option<i64> = .None"
+        items(me) { |y, i| c = blk ? truth(settle(call_block(blk, [y]))) : equal(y, x, false).code; emit "if #{c} { #{r} = .Some(#{i.code}) }" }
+        return V.new(r, [:opt, :int])
+      when :[]=
+        # list[i] = x, for a place the list has.
+        return nil unless args.size == 2
+        nope("`[]=` on #{n.receiver.slice}: a constant's list is not changed while the app serves", n) if n.receiver.is_a?(Prism::ConstantReadNode) || n.receiver.is_a?(Prism::ConstantPathNode)
+        me = held(settle(me))
+        return nil unless arr?(me.type)
+        i = settle(expr(args[0]))
+        return nil unless i.type == :int
+        i = held(i)
+        v = real(expr(args[1]))
+        t = me.type[1]
+        want = t == :nil ? v.type : join(t, v.type)
+        if want != t
+          grow(n, [:arr, want]) or nope("a list of #{show(t)} that is given #{show(v.type)}", n)
+          return v
+        end
+        v = held(v)
+        at_ = tmp
+        emit "let #{at_}: i64 = if #{i.code} < 0 { #{len(me)}.to_i64() + #{i.code} } else { #{i.code} }"
+        emit "if #{at_} < 0 || #{at_} >= #{len(me)}.to_i64() { fail cx.rt.elsewhere(\"a list given something past its end\") }"
+        emit "#{slot(arrays(t), me)}[#{at_}.to_u64()] = #{coerce(v, t).code}"
+        return v
+      when :to_sentence
+        # "a, b and c", with the words of the page's language between unless others are given.
+        o = args.last.is_a?(Prism::KeywordHashNode) ? expr(args.last).lit : {}
+        nope("to_sentence with #{(o.keys - WORDS_BETWEEN.keys - [:locale]).join(", ")}", n) unless args.size <= 1 && (args.empty? || args.last.is_a?(Prism::KeywordHashNode)) && (o.keys - WORDS_BETWEEN.keys - [:locale]).empty?
+        nope("to_sentence in another language", n) if o[:locale] && o[:locale].lit.to_s != t_lang.to_s
+        own = WORDS_BETWEEN.merge(I18n.t(:"support.array", locale: t_lang, default: {}).slice(*WORDS_BETWEEN.keys))
+        words, two, last = WORDS_BETWEEN.keys.map { |k| w = o[k] ? held(settle(o[k])) : from_ruby(own[k].to_s); TEXT_KINDS.include?(w.type) ? w : nope("#{k}: #{show(w.type)}", n) }
+        l = as_list(me)
+        return from_ruby("") if l.type[1] == :nil
+        texts = held(list_call(l, Rewritten.new(n, [], Blk.new(nil, nil, ->(x, *) { settle(V.new(nil, :str, nil, [x])) }), :map), [], true))
+        at_, i_ = tmp, tmp
+        count = "#{slot(arrays(:str), texts)}.len()"
+        emit "let #{at_} = cx.rt.begin()"
+        emit "for #{i_} in 0..#{count} {"
+        emit "if #{i_} > 0 { cx.rt.add(if #{i_} + 1 < #{count} { #{words.code} } else if #{count} == 2 { #{two.code} } else { #{last.code} }) }"
+        emit "cx.rt.add(#{slot(arrays(:str), texts)}[#{i_}])"
+        emit "}"
+        return hold("cx.rt.done(#{at_})", :str)
       when :join
         sep = args[0] ? arg.() : from_ruby("")
         sep = sep.type == :nil ? from_ruby("") : sep

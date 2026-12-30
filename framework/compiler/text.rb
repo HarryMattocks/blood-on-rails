@@ -2,7 +2,7 @@ module Bor
   # Text and patterns: `=~`, `match`, `$1`, `text[/pattern/]`, sub and gsub, and the smaller ways with text. Also what
   # code reads of the place it runs in: ENV and Rails.env, asked for at the start like every other fact.
   module Text
-    NIL = V.new(".None", :nil)
+    NIL = V.new(".None", :nil).freeze
     TEXT = %i[str safe sym]
 
     # ---------- patterns ----------

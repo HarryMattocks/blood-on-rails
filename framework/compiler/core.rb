@@ -228,7 +228,7 @@ module Bor
 
     # ---------- statements and expressions ----------
 
-    NIL = V.new(".None", :nil)
+    NIL = V.new(".None", :nil).freeze
 
     def body(node)
       return NIL unless node
@@ -261,7 +261,9 @@ module Bor
     # Whether the code is the action's own, not a method it calls or a callback.
     def at_the_action?
       d = @fn.def_node
-      @fn.kind == :controller && d.respond_to?(:name) && d.name.to_s == @fn.action.to_s
+      return false unless @fn.kind == :controller && d.respond_to?(:name)
+      note(:is_action, d.name.to_s)
+      d.name.to_s == @fn.raw_action.to_s
     end
     # File and line of what is being compiled, for what the log says.
     def where_now = "#{@fn.file}:#{@line}"
@@ -333,7 +335,8 @@ module Bor
       learn(key, @fn.depth.positive? && !@fn.vars.key?(name) ? opt(type) : type)
       # A name that stood for something only the compiler held is a variable of the program from here on.
       @fn.vars.delete(name) if @fn.vars[name] && @fn.vars[name].code.nil?
-      @fn.vars[name] ||= V.new("v_#{full}", nil)
+      # A value that stood for the name so far (nil, or one only the compiler holds) may stand for others too.
+      @fn.vars[name] = V.new("v_#{full}", nil) unless @fn.vars[name]&.code == "v_#{full}" && !@fn.vars[name].frozen?
       @fn.hoisted[full] = @types[key]
       @fn.vars[name].type = @types[key]
       @fn.vars[name]
@@ -352,26 +355,31 @@ module Bor
       t
     end
 
+    # Whose instance variable it is; that this function asks for its kind is written down (share.rb).
+    def asks_ivar(name)
+      note(:ivar, name) unless @fn.kind == :model
+      @fn.raw_cls
+    end
     # Instance variables: a controller's live for the request; a model's are its record's.
     def ivar(name)
-      c = @fn.cls
+      c = asks_ivar(name)
       @ivars[[c, name]] = @types[[:ivar, c, name]]
       "cx.#{ivar_name(c, name)}"
     end
     def ivar_name(c, name) = "iv_#{c.to_s.gsub("::", "_")}_#{name.to_s.delete("@")}"
     def on_instance_variable_read_node(n)
-      t = @types[[:ivar, @fn.cls, n.name]] or return NIL
+      t = @types[[:ivar, asks_ivar(n.name), n.name]] or return NIL
       V.new(ivar(n.name), opt(t))
     end
     def on_instance_variable_write_node(n)
       v = settle(expr(n.value))
-      learn([:ivar, @fn.cls, n.name], bare(v.type)) unless v.type == :nil
-      t = @types[[:ivar, @fn.cls, n.name]] or return NIL
+      learn([:ivar, asks_ivar(n.name), n.name], bare(v.type)) unless v.type == :nil
+      t = @types[[:ivar, asks_ivar(n.name), n.name]] or return NIL
       emit "#{ivar(n.name)} = #{coerce(v, opt(t), n).code}"
       v
     end
     def on_instance_variable_or_write_node(n)
-      learn([:ivar, @fn.cls, n.name], nil)
+      learn([:ivar, asks_ivar(n.name), n.name], nil)
       now = on_instance_variable_read_node(n)
       code, = lines { @fn.depth += 1; on_instance_variable_write_node(n); @fn.depth -= 1 }
       emit "if !(#{truth(now)}) {"
@@ -601,7 +609,7 @@ module Bor
     def ret(key) = (t = @types[[:ret, key]]; t.nil? || t == :never ? :nil : t)
 
     # A method the app wrote. Compiled once for each set of argument types; what is left out gets its default inside.
-    def call_def(d, me, args, node, kind:, mod:, cls: @fn.cls, named: {})
+    def call_def(d, me, args, node, kind:, mod:, cls: @fn.raw_cls, named: {})
       ps = d.node.parameters
       nope("a method with these parameters (#{ps.slice})", node) if ps && (ps.rest || ps.keyword_rest || ps.block || ps.posts.any?)
       req = (ps&.requireds || []).map(&:name)
@@ -616,9 +624,9 @@ module Bor
       types = { self: me.type }.merge(types) if me
       where = @fn
       lits = literals_for(d, given)
-      key = [:def, d.file, d.node.location.start_line, kind == :model ? nil : cls, where.action, kind == :view ? where.format : nil, types, *lits]
+      key = shared_key([:def, d.file, d.node.location.start_line, kind, kind == :view ? where.format : nil, types, lits], cls, where.raw_action)
       nm = "m_#{File.basename(d.file, ".rb").gsub(/\W+/, "_")}_#{d.node.name.to_s.gsub("?", "_q").gsub("!", "_x").gsub("=", "_set")}_#{fn_id(key)}"
-      function(key, nm, args: types, file: d.file, cls:, mod:, kind:, action: where.action, format: kind == :view || kind == :controller ? where.format : nil, me: me && V.new("me", me.type)) do
+      function(key, nm, args: types, file: d.file, cls:, mod:, kind:, action: where.raw_action, format: kind == :view || kind == :controller ? where.format : nil, me: me && V.new("me", me.type)) do
         lits.each { |k, l| @fn.vars[k] = V.new(@fn.vars[k].code, @fn.vars[k].type, l) }
         (opt + keys.grep(Prism::OptionalKeywordParameterNode)).each { |o| next if types.key?(o.name); v = settle(expr(o.value)); x = var(o.name, v.type); emit "#{x.code} = #{coerce(v, x.type).code}" }
         inner = d.node.body

@@ -2,7 +2,7 @@ module Bor
   # Times in a zone other than UTC. The zones are those Rails itself knows where the app is served: the helper sends
   # their tables with the other facts. A time in a zone is the moment and the zone, and its hours are worked out when asked.
   module TimeZones
-    NIL = V.new(".None", :nil)
+    NIL = V.new(".None", :nil).freeze
     def blood(t) = t == :ztime ? "rt.Zt" : %i[moment dspan day_count].include?(t) ? "i64" : super
     def zero(t) = t == :ztime ? "rt.Zt { t: 0, z: 0 }" : super
     def show(t) = { ztime: "Time in a zone", zone: "TimeZone", dspan: "a number of days" }[t] || super

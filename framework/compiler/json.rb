@@ -3,7 +3,7 @@ module Bor
   # it is (a hash, a list, a text, a number) is only known while the program runs: each use says what it needs, and a value
   # that is something else sends the request to Rails. null is nil.
   module Json
-    NIL = V.new(".None", :nil)
+    NIL = V.new(".None", :nil).freeze
     def blood(t) = t == :json || t == :jsonx ? "rt.S" : super
     def show(t) = { json: "a JSON value", jsonx: "a JSON value" }[t] || super
     def json?(t) = t == :json || t == :jsonx

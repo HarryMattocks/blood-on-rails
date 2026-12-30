@@ -181,7 +181,7 @@ module Bor
 
   # Plain settings: methods that only read them, class attributes, and what links carry by default.
   module Settings
-    NIL = V.new(".None", :nil)
+    NIL = V.new(".None", :nil).freeze
     def class_call(me, n, args, used)
       k = me.type[1]
       return setting(k, n, args) || super unless k.is_a?(Module)
@@ -241,7 +241,8 @@ module Bor
     # A helper whose answer cannot differ between requests: Ruby works it out now, and it must be the same at the start.
     def helper_setting(n, args)
       return unless n.block.nil? && args.empty? && n.receiver.nil?
-      helpers = Object.const_get(@fn.cls)._helpers
+      note(:own, n.name, :view)
+      helpers = Object.const_get(@fn.raw_cls)._helpers
       d = @app.find_def(helpers, n.name) or return
       return unless d.node.parameters.nil? && @app.steady_helper(helpers, n.name)
       v = begin
@@ -250,7 +251,7 @@ module Bor
         return
       end
       r = from_ruby(v) or return
-      facts.same(["helper_says", @fn.cls, n.name.to_s], "the helper #{n.name}")
+      facts.same(["helper_says", @fn.raw_cls, n.name.to_s], "the helper #{n.name}")
       r
     rescue Unsupported
       nil
@@ -342,10 +343,9 @@ module Bor
     def respond_known(n, args)
       name = args[0] && expr(args[0]).lit
       return unless name.is_a?(Symbol) || name.is_a?(String)
-      c = Object.const_get(@fn.cls)
       all = args[1] && expr(args[1]).lit == true
-      there = view? ? c._helper_methods.include?(name.to_sym) || c._helpers.method_defined?(name) || ActionView::Base.method_defined?(name) : c.method_defined?(name) || (all && c.private_method_defined?(name))
-      from_ruby(there)
+      note(:responds, name.to_sym, all, view?)
+      from_ruby(!!responds_here(@fn.raw_cls, name.to_sym, all, view?))
     end
     # A block is written out where it is called. One that calls itself has no end that way.
     def call_block(blk, args)
@@ -384,7 +384,7 @@ module Bor
     # class_attribute: its reader on the class and on what is made of it.
     def class_attr(n, args)
       return unless args.empty? && n.receiver.nil? && %i[controller view model relation].include?(@fn.kind)
-      c = %i[model relation].include?(@fn.kind) ? @fn.me && @fn.me.type.is_a?(Array) && @app.model(@fn.me.type[1]) : Object.const_get(@fn.cls)
+      c = %i[model relation].include?(@fn.kind) ? @fn.me && @fn.me.type.is_a?(Array) && @app.model(@fn.me.type[1]) : (note(:cattr, n.name); Object.const_get(@fn.raw_cls))
       return unless c.is_a?(Class) && c.respond_to?(n.name) && c.method_defined?(n.name) | c.private_method_defined?(n.name)
       return if view? && !c._helper_methods.include?(n.name)
       return unless @app.class_attribute?(c.method(n.name).source_location, n.name)
@@ -469,23 +469,25 @@ module Bor
     # What the app's own default_url_options gives every link here: [host, protocol, port], or nil when it gives nothing.
     # Links that would carry more (a language, say) are made by Rails.
     def link_rules
-      return @rules[@fn.cls] if (@rules ||= {}).key?(@fn.cls)
-      c = Object.const_get(@fn.cls)
+      note(:links)
+      cls = @fn.raw_cls
+      return @rules[cls] if (@rules ||= {}).key?(cls)
+      c = Object.const_get(cls)
       d = @app.find_def(c, :default_url_options)
-      @rules[@fn.cls] = d && c
+      @rules[cls] = d && c
     end
     def link_for(r, vals, opts, full: false)
       return super unless %i[controller view].include?(@fn.kind) && (c = link_rules)
       d = @app.find_def(c, :default_url_options)
-      key = [:links, c.name, @fn.action]
+      key = shared_key([:links, d.file, d.node.location.start_line], c.name, @fn.raw_action)
       f = "links_of_#{c.name.gsub("::", "_").underscore}_#{fn_id(key)}"
-      function(key, f, args: {}, file: d.file, cls: c.name, mod: c, kind: :controller, action: @fn.action) do
-        (@bases ||= {})[c.name] = url_options(d.node.body, d, c)
+      function(key, f, args: {}, file: d.file, cls: c.name, mod: c, kind: :controller, action: @fn.raw_action) do
+        (@bases ||= {})[key] = url_options(d.node.body, d, c)
         NIL
       end
       emit "let _ = #{f}(mut cx)?"
       return super unless full
-      o = @bases&.[](c.name) || {}
+      o = @bases&.[](key) || {}
       v = super(r, vals, opts, full: false)
       settle(V.new(nil, :str, nil, [link_base(o), v]))
     end

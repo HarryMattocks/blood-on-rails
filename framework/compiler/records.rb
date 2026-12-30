@@ -2,7 +2,7 @@ module Bor
   # What a record remembers beside its columns: `@replay ||= ...` in a model, attr_accessor, an association given by hand.
   # Each record has its own.
   module Records
-    NIL = V.new(".None", :nil)
+    NIL = V.new(".None", :nil).freeze
     def record_here = @fn.kind == :model && @fn.me && @fn.me.type.is_a?(Array) && @fn.me.type[0] == :obj ? @fn.me : nil
     def ivar(name)
       me = record_here or return super
@@ -18,7 +18,7 @@ module Bor
     # The kinds of what records remember are kept by model, not by the controller that happens to ask.
     def as_record
       me = record_here or return yield
-      was, @fn.cls = @fn.cls, me.type[1]
+      was, @fn.cls = @fn.raw_cls, me.type[1]
       yield
     ensure
       @fn.cls = was if me
@@ -41,8 +41,8 @@ module Bor
     end
     def on_instance_variable_or_write_node(n)
       return super unless record_here
-      cls = @fn.cls
-      late = Thunk.new(-> { was, @fn.cls = @fn.cls, cls; begin; v = expr(n.value); v.type == :options ? real(v) : v; ensure; @fn.cls = was; end }, n.location)
+      cls = @fn.raw_cls
+      late = Thunk.new(-> { was, @fn.cls = @fn.raw_cls, cls; begin; v = expr(n.value); v.type == :options ? real(v) : v; ensure; @fn.cls = was; end }, n.location)
       as_record { super(Write.new(n.name, late, n.location)) }
     end
 

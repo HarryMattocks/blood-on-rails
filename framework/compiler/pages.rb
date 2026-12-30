@@ -3,14 +3,17 @@ module Bor
   # writing or by their value, the locals a partial names, what was rendered so far, and joining what is HTML with
   # what is not.
   module Pages
-    NIL = V.new(".None", :nil)
+    NIL = V.new(".None", :nil).freeze
 
     # The content of a block given to a helper, as `capture` takes it: what the block wrote, or, when it wrote
     # nothing, the text it gave back.
     def block_content(block, args = [])
       at = tmp
       emit "let #{at} = cx.rt.out.len()"
-      v = settle(call_block(block.is_a?(Blk) ? block : blk_of(block), args))
+      block = blk_of(block) unless block.is_a?(Blk)
+      # `&block` of a helper that was given none (a frame that is filled later): nothing is inside.
+      return if block.nil?
+      v = settle(call_block(block, args))
       return if %i[nil never].include?(v.type) || !(kinds_of(v.type) & %i[str safe]).any?
       emit "if cx.rt.out.len() == #{at} {"
       any?(v.type) ? fan(v, effect: true) { |x| write(x) if %i[str safe].include?(x.type); NIL } : write(v)
@@ -25,7 +28,33 @@ module Bor
       # In the order they were given.
       opts.each { |k, v| plain.key?(k) ? super({ k => v }) : attr("class", v) }
     end
+    # data: and aria: given a hash of the program: one attribute for each pair, as Rails writes them. A value that is
+    # nil is left out; one that is not a text is written as JSON writes it.
+    def hash_attrs(prefix, h)
+      h = held(settle(h))
+      nope("#{prefix}: a hash with keys that are #{show(h.type[1])}") unless (kinds_of(h.type[1]) - %i[sym str]).empty?
+      return if void?(h.type[2])
+      walk(h) do |k, v|
+        k = held(settle(V.new(nil, :str, nil, [any?(k.type) ? fan(k) { |x| V.new(x.code, :str) } : V.new(k.code, :str)])))
+        one = ->(x) do
+          next if x.type == :nil
+          nope("#{prefix}: a hash that holds #{show(x.type)}") unless %i[str sym safe int bool].include?(x.type)
+          page " #{prefix}-"
+          write(V.new("cx.rt.tr(#{k.code}, #{text("_")}, #{text("-")})", :str))
+          page "=\""
+          write(x.type == :bool ? V.new(nil, :str, nil, [x]) : x.type == :safe ? V.new(x.code, :str) : x)
+          page "\""
+        end
+        v = real(v)
+        if any?(v.type) then fan(v, effect: true) { |y| one.(y); NIL }
+        elsif opt?(v.type) then some(held(v)) { |y| one.(y) }
+        else one.(v) end
+      end
+    end
     def attr(name, v, data: false)
+      if %w[data aria].include?(name) && v.is_a?(V) && !v.parts && (hash?(v.type) || (opt?(v.type) && hash?(v.type[1])))
+        return opt?(v.type) ? some(held(settle(v))) { |h| hash_attrs(name, h) } : hash_attrs(name, v)
+      end
       return super unless v.is_a?(V) && (v.type == :options || (v.parts && v.parts[0] == :list) || arr?(v.type) || tup?(v.type) || (any?(v.type) && kinds_of(v.type).any? { arr?(_1) || tup?(_1) }))
       if data
         s = capture { json(real(v)) }
@@ -69,7 +98,7 @@ module Bor
         m ? (Prism.parse("def x(#{m[1]}); end").value.statements.body[0].parameters || :none) : false
       end
     end
-    def template(path, format, locals = {}, cls = @fn.cls)
+    def template(path, format, locals = {}, cls = @fn.raw_cls)
       v = @app.view(path, format) or nope("no template #{path}.#{format}")
       ps = strict_locals(v)
       if ps
@@ -80,10 +109,10 @@ module Bor
       end
       # What only the compiler can hold cannot be handed to a function: such a partial is written out in place.
       types = locals.transform_values { |x| static?(x) && !(x.parts && x.parts[0] == :list) ? nope("a local that is #{show(x.type)}, for #{v.file}") : x.type }
-      key = [:view, path, format, cls, @fn.action, types]
+      key = shared_key([:view, path, format, types], cls, @fn.raw_action)
       name = "v_#{path.gsub(/\W/, "_")}_#{format}_#{fn_id(key)}"
       unless @fns.key?(key)
-        function(key, name, args: types, file: v.file, cls:, format:, kind: :view, mod: Object.const_get(cls), action: @fn.action) do
+        function(key, name, args: types, file: v.file, cls:, format:, kind: :view, mod: Object.const_get(cls), action: @fn.raw_action) do
           @fn.given = types.keys
           if ps && ps != :none
             ps.keywords.grep(Prism::OptionalKeywordParameterNode).each do |o|
@@ -289,7 +318,7 @@ module Bor
     # (`yield`, `capture(&block)`), not the output's.
     def write_node(x, block = nil, raw = false)
       if block && x.is_a?(Prism::CallNode) && x.block.nil? && x.receiver.nil? && !@fn.vars.key?(x.name) && !respond_to?(:"write_tag_#{x.name}", true) && view? &&
-         (c = Object.const_get(@fn.cls)) && ((c._helper_methods.include?(x.name) && @app.find_def(c, x.name)) || @app.find_def(c._helpers, x.name))
+         (note(:own, x.name, :view); c = Object.const_get(@fn.raw_cls)) && ((c._helper_methods.include?(x.name) && @app.find_def(c, x.name)) || @app.find_def(c._helpers, x.name))
         x = (@with_block ||= {}.compare_by_identity)[x] ||= x.copy(block: block)
         block = nil
       end
@@ -419,7 +448,27 @@ module Bor
       nope("json_escape of #{show(v.type)}", n) unless %i[str safe].include?(v.type)
       hold("cx.rt.json_escape(#{v.code})", v.type)
     end
+    # Sentry asked by the app itself. Whether it is on is a fact of the start. What is noted for a report (the user,
+    # tags) matters only when there is a report, and a request that ends in one is Rails' (middleware.rb, hand_sentry);
+    # a report the app makes itself sends the request there too.
+    def sentry_call(n, args)
+      how = facts.answer(["reports", "sentry"])
+      facts.same(["reports", "sentry"], "how Sentry reports")
+      case n.name
+      when :initialized? then args.empty? ? from_ruby(how != "off") : nil
+      when :set_user, :set_tags, :set_extras, :set_context, :add_breadcrumb, :configure_scope
+        nope("Sentry.#{n.name} where Sentry follows every request", n) if how == "follows"
+        args.each { settle(expr(_1)) unless _1.is_a?(Prism::BlockArgumentNode) }
+        NIL
+      when :capture_exception, :capture_message
+        args.each { settle(expr(_1)) unless _1.is_a?(Prism::BlockArgumentNode) }
+        return NIL if how == "off"
+        emit "if true { fail cx.rt.elsewhere(\"a report to Sentry\") }"
+        V.new("0", :never)
+      end
+    end
     def class_call(me, n, args, used)
+      if defined?(::Sentry) && me.type[1] == ::Sentry && (r = sentry_call(n, args)) then return r end
       k = me.type[1]
       return json_escaped(args, n) if k == ERB::Util && n.name == :json_escape && args.size == 1
       if k == ERB::Util && %i[html_escape h].include?(n.name) && args.size == 1

@@ -4,7 +4,7 @@ module Bor
   # sent, like the records'. Objects that constants hold are put at the bottom of the pools once, when the program
   # starts, and stay there; nothing may change them afterwards.
   module Objects
-    NIL = V.new(".None", :nil)
+    NIL = V.new(".None", :nil).freeze
     def run
       super do
         @rows, @known, @insts, @pools, @tups, @unions, @made_consts = {}, {}.compare_by_identity, {}, {}, {}, {}, {}
@@ -71,7 +71,7 @@ module Bor
       end
       nope("#{n.name} of #{@fn.mod}: what a class or module keeps between requests", n) if @fn.kind == :module
       r = super
-      emit "#{ivar(:"#{n.name}_set")} = .Some(true)" if @types[[:ivar, @fn.cls, :"#{n.name}_set"]]
+      emit "#{ivar(:"#{n.name}_set")} = .Some(true)" if @types[[:ivar, asks_ivar(:"#{n.name}_set"), :"#{n.name}_set"]]
       r
     end
     # `@x ||= ...`. In an object it is the object's. In a module or class it would outlive the request: that is only
@@ -112,13 +112,13 @@ module Bor
     end
     # `@items ||= []`: something to be filled while the page is made, not something worked out once.
     def gathers?(n) = (n.value.is_a?(Prism::ArrayNode) && n.value.elements.empty?) || (n.value.is_a?(Prism::HashNode) && n.value.elements.empty?) || (n.value.is_a?(Prism::CallNode) && n.value.name == :new)
-    def helper_view = (@helper_view ||= {})[@fn.cls] ||= Object.const_get(@fn.cls).helpers
+    def helper_view = (@helper_view ||= {})[@fn.raw_cls] ||= Object.const_get(@fn.raw_cls).helpers
     def helper_state(meth, ivar)
       h = helper_view
       (h.send(meth) rescue return nil)
       return nil unless h.instance_variable_defined?(ivar)
       v = (from_ruby(h.instance_variable_get(ivar)) rescue nil) or return nil
-      facts.same(["helper", @fn.cls, meth.to_s, ivar.to_s], "#{ivar} of the helper #{meth}")
+      facts.same(["helper", @fn.raw_cls, meth.to_s, ivar.to_s], "#{ivar} of the helper #{meth}")
       v
     end
     # A steady helper of one argument that only asks a steady hash of its own by that argument (`table[name]`,
@@ -140,23 +140,23 @@ module Bor
       end
       find[d.node.body]
       return nil unless src && !unsteady(d.node.body, d.owner, [], true)
-      key = [d.node, @fn.cls]
+      key = [d.node, @fn.raw_cls]
       table = (@tables ||= {})[key] ||= begin
-        h = Object.const_get(@fn.cls).helpers
+        h = Object.const_get(@fn.raw_cls).helpers
         dom = (h.send(src) rescue nil)
         next_table = dom.is_a?(Hash) && dom.size <= 2000 && dom.keys.all? { _1.is_a?(String) || _1.is_a?(Symbol) } ? (dom.keys.to_h { |k| [k, h.send(d.node.name, k)] } rescue nil) : nil
         next_table || :none
       end
       return nil if table == :none
       t = (from_ruby(table) rescue nil) or return nil
-      facts.same(["helper_table", @fn.cls, d.node.name.to_s, src.to_s], "what the helper #{d.node.name} gives")
+      facts.same(["helper_table", @fn.raw_cls, d.node.name.to_s, src.to_s], "what the helper #{d.node.name} gives")
       h = to_hash(t)
       arg = need(arg, d.node.name)
       at = hash_at(h, arg)
       emit "if #{at} < 0 { fail cx.rt.elsewhere(#{q("#{d.node.name} of something it was not worked out for")}) }"
       void?(h.type[2]) ? NIL : hold("#{hvals(h)}[#{at}.to_u64()]", h.type[2])
     end
-    def call_def(d, me, args, node, kind:, mod:, cls: @fn.cls, named: {}, blk: :from_call)
+    def call_def(d, me, args, node, kind:, mod:, cls: @fn.raw_cls, named: {}, blk: :from_call)
       if kind == :view && me.nil? && args.size == 1 && named.empty? && d.node.respond_to?(:name)
         r = tabled(d, settle(args[0]), node) and return r
       end
@@ -202,7 +202,7 @@ module Bor
         if @fn.kind == :object
           nope("defined?(#{x.name}) of an object", n)
         elsif @fn.kind != :module
-          learn([:ivar, @fn.cls, :"#{x.name}_set"], :bool)
+          learn([:ivar, asks_ivar(:"#{x.name}_set"), :"#{x.name}_set"], :bool)
           return V.new("(#{ivar(:"#{x.name}_set")} ?? false)", :bool)
         end
       end
@@ -299,7 +299,7 @@ module Bor
     def free_call(n, args, used)
       return @fn.vars[n.name] if args.empty? && n.receiver.nil? && @fn.vars.key?(n.name)
       # What `class_attribute` gave the controller: set while the class was read, so known.
-      if %i[controller view].include?(@fn.kind) && args.empty? && n.receiver.nil? && (k = Object.const_get(@fn.cls)).respond_to?(n.name) && k.method_defined?(n.name) &&
+      if %i[controller view].include?(@fn.kind) && args.empty? && n.receiver.nil? && (note(:cattr, n.name); k = Object.const_get(@fn.raw_cls)).respond_to?(n.name) && k.method_defined?(n.name) &&
          class_attribute?(k, n.name) && (v = from_ruby(k.public_send(n.name)))
         return v
       end

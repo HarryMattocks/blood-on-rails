@@ -1,5 +1,6 @@
 require "erb"
 require "etc"
+require "timeout"
 require "fileutils"
 require "openssl"
 require_relative "core"
@@ -18,6 +19,7 @@ require_relative "json"
 require_relative "records"
 require_relative "kept"
 require_relative "merge"
+require_relative "share"
 
 module Bor
   # Writes the Blood package for an app.
@@ -69,6 +71,9 @@ module Bor
 
     # A large app: each route is tried on its own first, several at a time, so that the ones that do not compile are
     # known before the ones that do are compiled together.
+    # Nothing in the compiler rescues this one.
+    class TooLong < Exception; end # rubocop:disable Lint/InheritException
+    LONGEST = Integer(ENV["BOR_LONGEST"] || 60)
     def probe
       left = @app.routes.reject { @skipped.key?(_1) || _1.controller == "rails/health" }
       n = Integer(ENV.fetch("BOR_JOBS") { [Etc.nprocessors - 1, 1].max.clamp(1, 4).to_s })
@@ -81,14 +86,18 @@ module Bor
           into.binmode
           part.each do |r|
             c = Compiler.new(@app)
+            began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
             why = begin
-              c.run { c.action(r) }
+              Timeout.timeout(LONGEST, TooLong) { c.run { c.action(r) } }
               c.left.any? ? [:partly, c.left.keys] : nil
+            rescue TooLong
+              ["more than #{LONGEST} seconds to compile", r.controller]
             rescue Unsupported => e
               [e.message, e.at]
             rescue StandardError, SystemStackError => e
               ["a fault in the compiler: #{e.class}: #{e.message.lines.first.to_s.strip[0, 100]}", e.backtrace.to_a.first.to_s[/\w+\.rb:\d+/]]
             end
+            File.write(ENV["BOR_TIMES"], "#{(Process.clock_gettime(Process::CLOCK_MONOTONIC) - began).round(1)} #{r} #{r.controller}##{r.action}\n", mode: "a") if ENV["BOR_TIMES"]
             Marshal.dump([@app.routes.index(r), why], into)
           end
           into.close
@@ -150,7 +159,7 @@ module Bor
       hdr = "x-frame-options: SAMEORIGIN\r\nx-xss-protection: 0\r\nx-content-type-options: nosniff\r\nx-permitted-cross-domain-policies: none\r\nreferrer-policy: strict-origin-when-cross-origin\r\n"
       out << learned
       out << "fn forget(mut cx: Cx) { #{kept_fields.map { |f, _| "cx.#{f} = .None" }.join("\n")} }"
-      out << main_for(MAIN).sub("%PG%", pg?.to_s).sub("%STAGED%", chained?.to_s).sub("%KINDS%") { "[#{Mime::EXTENSION_LOOKUP.keys.map { |k| q(k.to_s) }.join(", ")}]" }.sub("%WANTED%") { "[#{(@headers || {}).keys.map { |h| q(h) }.join(", ")}]" }.sub("%ROUTES%", table.size.to_s).sub("%HEALTH%") { health(table) }.sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
+      out << main_for(MAIN).sub("%PG%", pg?.to_s).sub("%STAGED%", chained?.to_s).sub("%REPORTS%", (respond_to?(:reports, true) ? reports : 0).to_s).sub("%KINDS%") { "[#{Mime::EXTENSION_LOOKUP.keys.map { |k| q(k.to_s) }.join(", ")}]" }.sub("%WANTED%") { "[#{(@headers || {}).keys.map { |h| q(h) }.join(", ")}]" }.sub("%ROUTES%", table.size.to_s).sub("%HEALTH%") { health(table) }.sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
       indent(out.join("\n"))
     end
     # Whether a request is for a health page, as a test in Blood.
@@ -287,6 +296,7 @@ module Bor
       r.wanted = %WANTED%
       r.kinds = %KINDS%
       r.staged = %STAGED%
+      r.reports = %REPORTS%
       if std.sys.Env.var("BOR_SIGNED_KEY") is .Some(k) { r.signed_key = std.enc.hex_decode_vec(k) ?? return fatal("BOR_SIGNED_KEY is not hex") }
       r.text.push_str(%BLOB%)
       r.keep = r.text.len()

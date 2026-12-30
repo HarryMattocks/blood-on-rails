@@ -38,7 +38,7 @@ module Bor
     VERBS = { true => %w[GET HEAD], false => %w[POST PUT PATCH DELETE] }
 
     Now = Struct.new(:entry, :nn, :reads, :went, :fn, :parts)
-    NIL = V.new(".None", :nil)
+    NIL = V.new(".None", :nil).freeze
 
     def facts = @app.facts
     def fact(ask, name, node = nil)
@@ -1000,15 +1000,22 @@ module Bor
     # sentry-rails 7.1.0 and 7.2.0 (lib/sentry/rails/capture_exceptions.rb, rescued_exception_interceptor.rb) on sentry-ruby
     # 6.5 to 7.2 (lib/sentry/rack/capture_exceptions.rb). Both begin with `return @app.call(env) unless Sentry.initialized?`.
     # Initialized, the first one follows every request (a scope, a transaction, the count of sessions) and reports errors,
-    # which a compiled page would escape. So this holds only while Sentry is not initialized: that is checked at the build
-    # and again at every start, and with Sentry on (a DSN, usually) the compiled routes stay off.
+    # which a compiled page would escape. Not initialized, it does nothing. Initialized without tracing or profiling
+    # (a DSN and no sample rate), what it sends for a request that ends well is the count of sessions only: then a
+    # compiled page is answered here, and one that ends in an error Sentry would report is handed to Rails whole, which
+    # raises it again under Sentry's eyes (Rt.passes). With tracing or profiling on, every request is Sentry's to follow
+    # and the compiled routes stay off. Which of these holds is asked at the build and again at every start.
     def hand_sentry(e)
       read!(e.klass)
       read!(e.klass.superclass) if e.klass.superclass.name == "Sentry::Rack::CaptureExceptions"
-      blocked("Sentry is on where the app is built: its middleware follows every request, and a compiled page would not be seen by it", e.name) unless facts.answer(["quiet", "sentry"])
-      facts.same(["quiet", "sentry"], "whether Sentry is on")
+      how = facts.answer(["reports", "sentry"])
+      blocked("Sentry follows every request where the app is built (tracing or profiling is on), and a compiled page would not be seen by it", e.name) if how == "follows"
+      facts.same(["reports", "sentry"], "how Sentry reports")
+      @reports = { "off" => 0, "errors" => 1, "all" => 2 }.fetch(how)
       []
     end
+    # 0: nobody is told of errors; 1: errors are Rails' to answer, but for those Sentry leaves out; 2: every error is.
+    def reports = @reports || 0
 
     # omniauth 2.1.4, lib/omniauth/strategy.rb (`call!`) and builder.rb. Each provider is a strategy that answers itself
     # only on its two paths: where sign-in starts and where the provider sends the visitor back (`on_request_path?`,
@@ -1070,6 +1077,19 @@ module Bor
     end
 
     def quiet(_app, what) = what == "sentry" ? !(defined?(Sentry) && Sentry.initialized?) : nil
+    # How Sentry stands: off, following every request, or told of errors only; and then whether it leaves out the
+    # errors a compiled page answers itself (a record that is not there, a bad request, a format nobody has).
+    QUIET_ERRORS = %w[ActiveRecord::RecordNotFound ActionController::RoutingError ActionController::ParameterMissing ActionController::BadRequest ActionController::InvalidAuthenticityToken ActionController::UnknownFormat]
+    def reports(_app, what)
+      raise "reports of #{what}" unless what == "sentry"
+      return "off" unless defined?(Sentry) && Sentry.initialized?
+      c = Sentry.configuration
+      # A rate of nothing follows no request: what is begun for it is never sent.
+      follows = c.traces_sample_rate.to_f.positive? || !c.traces_sampler.nil?
+      follows ||= c.respond_to?(:profiles_sample_rate) && c.profiles_sample_rate.to_f.positive?
+      return "follows" if follows
+      QUIET_ERRORS.all? { c.excluded_exceptions.include?(_1) } ? "errors" : "all"
+    end
     # The strategies of an OmniAuth::Builder at this place of the stack, as it makes them for a request.
     def omniauth(app, at, what)
       b = Stack.of(app)[at]&.instance

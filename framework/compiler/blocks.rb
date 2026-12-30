@@ -18,12 +18,12 @@ module Bor
   # Blocks, and methods that are written out where they are called: those that take a block, and those given something
   # only the compiler can hold (options, a lambda, a class). Nothing here is a closure or a call when the program runs.
   module Blocks
-    NIL = V.new(".None", :nil)
+    NIL = V.new(".None", :nil).freeze
     CTX = %i[vars me cls mod kind file prefix ret blk def_node]
     # Kinds of value that exist only while compiling.
     STATIC = %i[options proc regex range bounds names tag format arel attached]
 
-    def ctx_now = CTX.to_h { [_1, @fn.send(_1)] }
+    def ctx_now = CTX.to_h { [_1, _1 == :cls ? @fn.raw_cls : @fn.send(_1)] }
     def with_ctx(c)
       old = ctx_now
       c.each { |k, v| @fn.send(:"#{k}=", v) }
@@ -199,6 +199,8 @@ module Bor
       t = v.type[1]
       v = hold(v.code, v.type) unless v.code.match?(/\A\w+\z/)
       a = slot(arrays(t), v)
+      # A thing that is one of several kinds is nil in its own way.
+      return (0...n).map { |i| hold("(if #{a}.len() > #{i} { #{a}[#{i}] } else { Any.N })", opt(t)) } if any?(t)
       (0...n).map { |i| opt?(t) ? hold("(if #{a}.len() > #{i} { #{a}[#{i}] } else { .None })", t) : hold("(if #{a}.len() > #{i} { Option.Some(#{a}[#{i}]) } else { .None })", opt(t)) }
     end
 
@@ -255,9 +257,9 @@ module Bor
               when Prism::IndexOrWriteNode, Prism::IndexAndWriteNode, Prism::IndexOperatorWriteNode, Prism::IndexTargetNode then x.receiver
               end
           found[r.name] = true if r.is_a?(Prism::LocalVariableReadNode)
-          x.compact_child_nodes.each(&walk)
+          x.compact_child_nodes.each(&walk) if x.respond_to?(:compact_child_nodes)
         end
-        walk[root]
+        walk[root.respond_to?(:lambda) ? root.lambda : root]
         found
       end)[name]
     end
@@ -307,7 +309,25 @@ module Bor
       node.compact_child_nodes.any? { breaks?(_1) }
     end
     # `break` in a block ends the call the block was given to, with its value.
+    # `includes(*NAMES)`: a constant list of words, numbers or texts is written out where it is given, so that what
+    # is called sees the words themselves.
+    PLAIN_THINGS = [Symbol, String, Integer, Float, NilClass, TrueClass, FalseClass]
+    def plain_thing?(x) = PLAIN_THINGS.include?(x.class) || (x.is_a?(Array) && x.all? { plain_thing?(_1) }) || (x.is_a?(Hash) && x.all? { |k, v| plain_thing?(k) && plain_thing?(v) })
+    def unsplatted(n)
+      (@unsplatted ||= {}.compare_by_identity)[n] ||= begin
+        changed = false
+        list = n.arguments.arguments.flat_map do |a|
+          next [a] unless a.is_a?(Prism::SplatNode) && (a.expression.is_a?(Prism::ConstantReadNode) || a.expression.is_a?(Prism::ConstantPathNode))
+          lit = begin; expr(a.expression).lit; rescue Unsupported; nil; end
+          next [a] unless lit.is_a?(Array) && lit.frozen? && lit.all? { plain_thing?(_1) }
+          changed = true
+          lit.map { |x| Prism.parse(x.inspect).value.statements.body[0] }
+        end
+        changed ? n.copy(arguments: n.arguments.copy(arguments: list)) : n
+      end
+    end
     def on_call_node(n, used: true)
+      n = unsplatted(n) if @fn.kind != :middleware && n.arguments&.arguments&.any?(Prism::SplatNode)
       return super unless n.block.is_a?(Prism::BlockNode) && n.block.body && breaks?(n.block.body)
       to = landing
       was, @fn.brk_next = @fn.brk_next, to
@@ -371,7 +391,7 @@ module Bor
 
     # A method the app wrote. One that takes a block, or more or fewer arguments than it names, or is given something
     # only the compiler can hold, is written out in place; any other is a function of its own.
-    def call_def(d, me, args, node, kind:, mod:, cls: @fn.cls, named: {}, blk: :from_call)
+    def call_def(d, me, args, node, kind:, mod:, cls: @fn.raw_cls, named: {}, blk: :from_call)
       ps = params_of(d)
       blk = node.is_a?(Prism::CallNode) && !node.equal?(d.node) ? blk_of(node.block) : nil if blk == :from_call
       vals = args.map { |a| static?(a) ? a : settle(a) }
@@ -399,6 +419,8 @@ module Bor
       req, opts, posts, keys = ps&.requireds || [], ps&.optionals || [], ps&.posts || [], ps&.keywords || []
       rest, krest = ps&.rest, ps&.keyword_rest
       vals, named = vals.dup, named.dup
+      # `**hash` of the program can only be the last thing a method takes as it is: its names are not known here.
+      nope("** of a hash into #{name}, which names what it takes", node) if @kwsplat&.[](vals.last) && (keys.any? || krest || named.any? || opts.any?)
       # Without names for them, what was given by name is one hash, the last argument.
       if keys.empty? && !krest.is_a?(Prism::KeywordRestParameterNode) && named.any?
         vals << V.new(nil, :options, named)
@@ -493,7 +515,8 @@ module Bor
     def send_named(me, name, vals, node)
       d = if me then @app.find_def(me.type[1], name)
           elsif @fn.kind == :module then @app.find_def(@fn.mod, name, singleton: true)
-          else @app.find_def(@fn.kind == :controller ? @fn.cls : @fn.mod, name) end
+          elsif @fn.kind == :controller then note(:own, name, :controller); @app.find_def(@fn.raw_cls, name)
+          else @app.find_def(@fn.mod, name) end
       d or nope("`#{name}`", node)
       call_def(d, me || (@fn.kind == :model || @fn.kind == :object ? @fn.me : nil), vals, d.node, kind: @fn.kind, mod: d.owner, blk: nil)
     end
@@ -501,6 +524,7 @@ module Bor
     # Positional arguments and the named ones, as values. `*list` and `**hash` of what the source spells out are taken apart.
     def arguments(args)
       vals, named = [], {}
+      later = nil
       args.each do |a|
         case a
         when Prism::SplatNode
@@ -521,6 +545,9 @@ module Bor
             if e.is_a?(Prism::AssocSplatNode)
               v = e.value ? expr(e.value) : nope("** here", e)
               next if v.type == :nil
+              # A hash of the program: it goes along whole, as the last thing given (a link takes it for its query).
+              v = need(v, :to_hash) if opt?(v.type) && hash?(v.type[1])
+              next (later ||= []) << v if hash?(v.type)
               nope("** of #{show(v.type)}", e) unless v.type == :options
               named.merge!(v.lit.transform_keys { _1.is_a?(String) ? _1.to_sym : _1 })
             elsif e.key.is_a?(Prism::SymbolNode) || e.key.is_a?(Prism::StringNode) then named[e.key.unescaped.to_sym] = expr(e.value)
@@ -528,6 +555,15 @@ module Bor
           end
         when Prism::BlockArgumentNode then nil
         else vals << expr(a) end
+      end
+      if later
+        whole = later[0]
+        if later.size > 1
+          whole = hash_new(later.map { _1.type[1] }.reduce { |a, b| join(a, b) }, later.map { _1.type[2] }.reduce { |a, b| join(a, b) })
+          later.each { hash_merge(whole, _1) }
+        end
+        (@kwsplat ||= {}.compare_by_identity)[whole] = true
+        vals << whole
       end
       [vals, named]
     end
