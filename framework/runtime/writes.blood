@@ -336,20 +336,3 @@ pub fn w_same_site(r: Rt, back: S) -> bool {
     for c in b { if c <= 32 || c >= 127 { return false } }
     true
 }
-
-/// The statement for a grouped query: `head` (SELECT ... FROM ...), the query's joins and conditions, then `tail`
-/// (GROUP BY ...), with the query's values bound. An order or a limit on such a query is Rails' to write.
-pub fn w_group_open(mut r: Rt, of: u32, head: S, tail: S) -> u64 needs { Sqlite } fails { Raise } {
-    let q = r.rels[of.to_u64()]
-    if q.order.len() > 0 || q.limit >= 0 || q.offset > 0 || q.distinct { fail r.elsewhere("a grouped query with an order, a limit or DISTINCT") }
-    let at = r.begin()
-    r.add(head)
-    r.add(q.joins)
-    if q.cond.len() > 0 { r.text.push_str(" WHERE ")
-        r.add(q.cond) }
-    r.add(tail)
-    let st = r.sql(r.done(at))?
-    r.text.truncate(at)
-    for i in 0..q.count.to_u64() { r.bind(st, (i + 1).to_i32(), r.binds[q.from.to_u64() + i]) }
-    st
-}

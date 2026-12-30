@@ -308,7 +308,7 @@ module Bor
         nope("or with a query on another table", n) if n.name == :or && o.type[1] != c
         hold("cx.rt.rel_#{n.name == :or ? "or" : "and"}(#{me.code}, #{o.code})", me.type)
       when :joins, :left_joins, :left_outer_joins
-        sql = args.flat_map { |a| v = expr(a); v.lit.is_a?(String) ? [v.lit] : join_sql(c, v.type == :options ? v : v.lit, n, n.name != :joins) }
+        sql = args.flat_map { |a| v = whole_text(expr(a)); v.lit.is_a?(String) ? [aliased(v.lit)] : join_sql(c, v.type == :options ? v : v.lit, n, n.name != :joins) }
         me = hold("cx.rt.rel_joins(#{me.code}, #{text(" " + sql.join(" "))})", me.type)
         rules, @join_rules = @join_rules, nil
         (rules || []).each do |r|
@@ -364,7 +364,8 @@ module Bor
         return list_of_rows(n.name == :first && !me.type.nil? ? ordered_first(me, args) : me, n, args, used) if args.any?
         hold("#{model_fn(c, :first, { take: "any", first: "asc", last: "desc" }[n.name])}(mut cx, #{me.code})?", [:opt, [:obj, c]])
       when :pluck, :pick, :ids
-        names = n.name == :ids ? [:id] : args.map { expr(_1).lit }
+        names = n.name == :ids ? [:id] : args.map { |a| v = expr(a); v.type == :sql ? raw_field(c, v.lit || nope("pluck of SQL that is worked out", n), n) : v.lit }
+        me = hold("cx.rt.rel_limit(#{me.code}, 1, .None)", me.type) if n.name == :pick
         v = plucked(me, names, n)
         n.name == :pick ? arr_call(v, Prism.parse("x.first").value.statements.body[0], [], true) : v
       when :maximum, :minimum, :sum, :average
@@ -466,10 +467,11 @@ module Bor
     end
     # sanitize_sql_array(["x = ?", v]): the values written into the text, as the database's quoting has them.
     def sql_filled(node, n)
-      nope("sanitize_sql_array of something worked out", n) unless node.is_a?(Prism::ArrayNode)
-      sql, *vals = node.elements
-      sql = whole_text(expr(sql)).lit or nope("sanitize_sql_array with worked-out SQL", n)
-      vals = vals.map { settle(expr(_1)) }
+      l = node.is_a?(Prism::ArrayNode) ? list_of(node.elements.map { expr(_1) }) : expr(node)
+      nope("sanitize_sql_array of something worked out", n) unless l.parts && l.parts[0] == :list && l.parts[1].any?
+      sql, *vals = l.parts[1]
+      sql = whole_text(sql).lit or nope("sanitize_sql_array with worked-out SQL", n)
+      vals = vals.map { settle(_1) }
       nope("sanitize_sql_array with names", n) if vals.any? { _1.type == :options } || sql.count("?") != vals.size
       parts = sql.split("?", -1).zip(vals).flat_map do |s, v|
         next [s] if v.nil?
@@ -578,21 +580,15 @@ module Bor
 
     def plucked(me, names, n)
       c = me.type[1]
-      return V.new("0", :never) if names.map { |x| fetched_late?(c, x.to_s) && looks_into(c, x.to_s) }.any?
-      ks = names.map { |x| cols(c).find { _1.name == x.to_s } || (x.is_a?(String) && (m = x.match(/\A(\w+)\.(\w+)\z/)) && (o = @app.model_of_table(m[1])) && cols(o).find { _1.name == m[2] }&.then { |k| [o, k] }) || nope("pluck of #{x.inspect}", n) }
-      ks = ks.map { _1.is_a?(Array) ? _1 : [c, _1] }
-      nope("pluck of a list column", n) if ks.any? { |_, k| k.type.is_a?(Array) }
-      types = ks.map { |o, k| t = col_type(o, k); t = :str if t.is_a?(Array); k.null == false || k.name == "id" ? t : [:opt, t] }
+      return V.new("0", :never) if names.map { |x| !x.is_a?(Grouped::Field) && fetched_late?(c, x.to_s) && looks_into(c, x.to_s) }.any?
+      fs = names.map { |x| field_of(c, x, n) }
+      types = fs.map(&:type)
       t = types.size == 1 ? types[0] : [:tup, types]
       list = new_list(t)
       st = tmp
-      emit "let #{st}: u64 = cx.rt.rel_open(#{me.code}, #{text("SELECT #{ks.map { |o, k| cq(o, k.name) }.join(", ")} FROM #{tq(c)}")})?"
+      emit "let #{st}: u64 = cx.rt.rel_open(#{me.code}, #{text("SELECT #{fs.map(&:sql).join(", ")} FROM #{tq(c)}")})?"
       emit "while cx.rt.step(#{st})? {"
-      vals = ks.each_with_index.map do |(o, k), i|
-        v = hold("cx.rt.col_#{k.type == :json ? :str : k.type}(#{st}, #{i})", [:opt, col_type(o, k)])
-        v = V.new("(match #{v.code} { .Some(x) => Option<rt.S>.Some(#{enum_value("x", v.type[1])}), .None => Option<rt.S>.None })", [:opt, :str]) if v.type[1].is_a?(Array)
-        opt?(types[i]) ? hold(v.code, types[i]) : V.new("(#{v.code} ?? #{zero(types[i])})", types[i])
-      end
+      vals = fs.each_with_index.map { |f, i| read_field(f, st, i) }
       emit "#{slot(arrays(t), list)}.push(#{coerce(types.size == 1 ? vals[0] : tuple(vals), t).code})"
       emit "}"
       list
@@ -763,6 +759,9 @@ module Bor
       else
         nope("`inspect` on #{show(v.type)}", n) unless v.type.is_a?(Array)
         case v.type[0]
+        when :tup
+          vs = spread(v, 0).map { |x| settle(inspected(x, n)) }
+          settle(V.new(nil, :str, nil, ["[", *vs.flat_map { [", ", _1] }.drop(1), "]"]))
         when :enum then inspected(V.new(enum_value(v.code, v.type), :str), n)
         when :opt
           r, x = tmp, tmp
@@ -785,7 +784,7 @@ module Bor
       end
     end
     def typed_call(me, n, args, used)
-      return inspected(me, n) if n.name == :inspect && args.empty? && (%i[nil int float bool str safe].include?(me.type) || (me.type.is_a?(Array) && %i[opt arr enum].include?(me.type[0])))
+      return inspected(me, n) if n.name == :inspect && args.empty? && (%i[nil int float bool str safe].include?(me.type) || (me.type.is_a?(Array) && %i[opt arr enum tup].include?(me.type[0])))
       super
     end
 

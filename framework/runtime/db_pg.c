@@ -86,6 +86,8 @@ void bor_db_finish(uint64_t h) {
   free(s->v); free(s->room); free(s->null); free(s->sql); free(s);
 }
 int32_t bor_db_is_null(uint64_t h, int32_t i) { return PQgetisnull(ST(h)->r, ST(h)->row, i); }
+/* text, varchar, bpchar, name */
+int32_t bor_db_is_text(uint64_t h, int32_t i) { Oid t = PQftype(ST(h)->r, i); return t == 25 || t == 1043 || t == 1042 || t == 19; }
 int64_t bor_db_col_int(uint64_t h, int32_t i) { const char *t = PQgetvalue(ST(h)->r, ST(h)->row, i); return *t == 't' ? 1 : *t == 'f' ? 0 : atoll(t); }
 double bor_db_col_real(uint64_t h, int32_t i) { return strtod(PQgetvalue(ST(h)->r, ST(h)->row, i), 0); }
 uint64_t bor_db_col_len(uint64_t h, int32_t i) { return PQgetlength(ST(h)->r, ST(h)->row, i); }

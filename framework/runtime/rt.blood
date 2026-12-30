@@ -521,6 +521,7 @@ pub shareable extern service Sqlite {
     fn reset(s: u64) = "bor_db_reset";
     fn finish(s: u64) = "bor_db_finish";
     fn is_null(s: u64, i: i32) -> i32 = "bor_db_is_null";
+    fn is_text(s: u64, i: i32) -> i32 = "bor_db_is_text";
     fn col_int(s: u64, i: i32) -> i64 = "bor_db_col_int";
     fn col_real(s: u64, i: i32) -> f64 = "bor_db_col_real";
     fn col_len(s: u64, i: i32) -> u64 = "bor_db_col_len";
@@ -576,6 +577,12 @@ pub fn Rt.col_str(mut r: Rt, st: u64, i: i32) -> Option<S> needs { Sqlite } {
     r.text.resize(at + n, 0)
     Sqlite.col_copy(st, i, mut r.text.slice_mut(at, at + n))
     .Some(S.at(at, n))
+}
+/// What written SQL gives, where a text was expected of it: anything else is for Rails to read.
+pub fn Rt.col_text_only(mut r: Rt, st: u64, i: i32) -> Option<S> needs { Sqlite } fails { Raise } {
+    if Sqlite.is_null(st, i) != 0 { return .None }
+    if Sqlite.is_text(st, i) == 0 { fail r.elsewhere("written SQL that gives something other than a text") }
+    r.col_str(st, i)
 }
 pub fn Rt.col_time(mut r: Rt, st: u64, i: i32) -> Option<i64> needs { Sqlite } {
     let at = r.text.len()
@@ -644,6 +651,35 @@ pub fn Rt.rel_open(mut r: Rt, of: u32, head: S) -> u64 needs { Sqlite } fails { 
     for i in 0..q.count.to_u64() { r.bind(st, (i + 1).to_i32(), r.binds[q.from.to_u64() + i]) }
     if q.limit >= 0 || q.offset > 0 { r.bind(st, (q.count + 1).to_i32(), if q.limit < 0 && r.pg { .Null } else { .Int(q.limit) })
         r.bind(st, (q.count + 2).to_i32(), .Int(q.offset)) }
+    st
+}
+
+/// The same, with rows put together by `group` and only those kept that `having` lets through, whose values are `more`.
+pub fn Rt.rel_grouped(mut r: Rt, of: u32, head: S, group: S, having: S, more: [Bind]) -> u64 needs { Sqlite } fails { Raise } {
+    let q = r.rels[of.to_u64()]
+    if q.distinct { fail r.elsewhere("group of a distinct query") }
+    let at = r.begin()
+    r.add(head)
+    r.add(q.joins)
+    if q.cond.len() > 0 { r.text.push_str(" WHERE ")
+        r.add(q.cond) }
+    r.text.push_str(" GROUP BY ")
+    r.add(group)
+    if having.len() > 0 { r.text.push_str(" HAVING ")
+        r.add(having) }
+    if q.order.len() > 0 { r.text.push_str(" ORDER BY ")
+        r.add(q.order) }
+    let cut = q.limit >= 0 || q.offset > 0
+    if cut { r.text.push_str(" LIMIT ? OFFSET ?") }
+    let st = r.sql(r.done(at))?
+    r.text.truncate(at)
+    let i: i32 = 0
+    for k in 0..q.count.to_u64() { i += 1
+        r.bind(st, i, r.binds[q.from.to_u64() + k]) }
+    for b in more { i += 1
+        r.bind(st, i, b) }
+    if cut { r.bind(st, i + 1, if q.limit < 0 && r.pg { .Null } else { .Int(q.limit) })
+        r.bind(st, i + 2, .Int(q.offset)) }
     st
 }
 

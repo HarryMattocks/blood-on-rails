@@ -52,6 +52,7 @@ class ReportsController < ApplicationController
       @lines << Article.reorder(id: :desc).order(:title).first.id.to_s << Article.order(:title).unscope(:order).order(:id).first.id.to_s
     when "through"
       User.order(:id).each { |u| @lines << "#{u.name}: #{u.received.order(:id).map(&:author).join(", ")} (#{u.received.count})" }
+    when "grouped" then grouped
     when "away" then redirect_to articles_path and return
     when "bare" then render plain: "bare" and return
     when "json" then render json: { bare: true } and return
@@ -87,6 +88,34 @@ class ReportsController < ApplicationController
     2.times { boards.each { |b| @lines << "#{b.initial}#{b.initial} #{b.shade.inspect} #{b.seen.inspect} #{b.reload.seen.inspect}" } }
     @lines << Board.where(opened_on: nil).count.to_s << Board.where(opened_on: Date.new(2026, 2, 3)).pick(:name).to_s << Board.maximum(:opened_on).to_s
   end
+
+  # Rows put together, and what written SQL gives.
+  NEWEST = Arel.sql("MAX(updated_at)")
+  PLACES = { "short" => :about, "long" => :root }.freeze
+  private def grouped
+    by_user = Article.where(status: [ 0, 1, 2 ]).group(:user_id).count
+    @lines << by_user.sort_by { |id, n| [ -n, id ] }.first(2).inspect << by_user[1].to_i.to_s << by_user[99].to_i.to_s
+    @lines << Article.group(:status).order(status: :desc).count.map { |k, n| "#{k}=#{n}" }.join(",")
+    @lines << Article.group(:user_id, :status).order(:user_id, :status).count.to_a.map(&:inspect).join(" ") << Article.group(:user_id, :status).count.fetch([ 1, "published" ], 0).to_s
+    @lines << Article.where("views > ?", 0).group(:user_id).having("COUNT(*) >= ?", 1).order(Arel.sql("COUNT(*) DESC, articles.user_id")).pluck("articles.user_id", Arel.sql("COUNT(*)")).inspect
+    @lines << Article.joins("JOIN articles other ON other.user_id = articles.user_id AND other.id > articles.id").group("articles.id", "other.id").order(Arel.sql("articles.id, other.id")).pluck("articles.id", "other.id", Arel.sql("COUNT(*)")).size.to_s
+    @lines << Comment.group(:article_id).maximum(:id).sort.inspect << Article.group(:user_id).sum(:views).sort.inspect
+    count, longest, at = Article.pick(Arel.sql("COUNT(*)"), Arel.sql("MAX(views)"), NEWEST)
+    @lines << "#{count} #{longest} #{at.present?}" << Article.where(id: 0).pick(Arel.sql("COUNT(*)"), Arel.sql("MAX(views)")).inspect
+    @lines << format("%d:%02d", *(count * 61).divmod(60)) << clocked(*[ 1, 2 ]) << "#{Article.first.cache_key_with_version.sub(/\d{8,}\z/, "at")} #{Article.first.cache_version.size} #{Article.first.cache_key}"
+    last = [ "articles.status = ?", 1 ], [ "articles.user_id = ?", 1 ]
+    @lines << Article.order(*last.map { |x| Arel.sql(Article.sanitize_sql_array(x)) }, id: :desc).ids.first(6).inspect
+    ActiveRecord::Associations::Preloader.new(records: Article.limit(2).to_a, associations: :user).call
+    runs = Article.order(:id).pluck(:status).chunk_while { |a, b| a == b }.map { |run| "#{run.first}x#{run.size}" }
+    @lines << runs.join(" ") << [ "a", "b" ].each_index.map { |i| i * 2 }.inspect << 2.75.clamp(0.0, 1.5).to_s << 0.25.clamp(0.5..).to_s << Date.new(2026, 12, 30).jd.to_s
+    found = Comment.order(:id).group_by(&:article_id).tap { |h| h.default = [] }
+    @lines << found[1].size.to_s << found[987].size.to_s << found[987].map(&:author).inspect
+    @lines << [ "short", "long", params[:to].to_s ].map { |to| place(to) }.inspect << place(params[:to].to_s, q: "1 2") << place("long", **extra(params[:to].to_s))
+    @lines << [ 3, 4 ].dup.insert(1, nil).inspect << (Article.order(:id).ids.first(2) + [ nil ]).inspect
+  end
+  def clocked(hours, minutes) = "#{hours}h#{minutes}"
+  def place(to, **more) = public_send(:"#{PLACES.fetch(to, :articles)}_path", **more)
+  def extra(to) = to.present? ? { to: to } : {}
 
   # The same moment in a zone of the reader's own, and what its days and clocks make of it.
   private def zone(name, at)

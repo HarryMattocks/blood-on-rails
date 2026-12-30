@@ -645,7 +645,8 @@ module Bor
     def stream_word(v, n)
       # A list is its names with colons between.
       return settle(V.new(nil, :str, nil, v.parts[1].flat_map { [":", stream_word(_1, n)] }.drop(1))) if v.parts && v.parts[0] == :list && v.parts[1].any?
-      v = settle(v)
+      v = v.type.is_a?(Array) && v.type[0] == :splat_of ? V.new(v.code, v.type[1]) : settle(v)
+      v = need(v, :to_param) if opt?(v.type) && arr?(v.type[1])
       if v.type.is_a?(Array) && v.type[0] == :arr && v.type[1] != :nil
         words = new_list(:str)
         walk(v) { |x| w = stream_word(x, n); emit "#{slot(arrays(:str), words)}.push(#{w.code})" }
@@ -718,7 +719,7 @@ module Bor
       Object.const_get(ask[1]).send(ask[2], *list, **named)
     end
     def config(_app, mod, how, name) = Object.const_get(mod).send(how).public_send(name)
-    def part(app, ask, path) = path.reduce(ask[0] == "config" ? config(app, *ask[1..]) : run(app, ask)) { |v, k| v.fetch(k.to_sym) }
+    def part(app, ask, path) = path.reduce(ask[0] == "config" ? config(app, *ask[1..]) : ask[0] == "config_for" ? config_for(app, ask[1]) : run(app, ask)) { |v, k| v.fetch(k.to_sym) }
     def shape(app, ask, path) = (v = part(app, ask, path)).is_a?(Hash) ? v.keys.map(&:to_s) : v.class.name
     def plain(app, ask, path) = tell(part(app, ask, path))
     def constant(_app, name) = tell(Object.const_get(name))

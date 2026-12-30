@@ -423,6 +423,7 @@ module Bor
       rest, krest = ps&.rest, ps&.keyword_rest
       vals, named = vals.dup, named.dup
       # `**hash` of the program can only be the last thing a method takes as it is: its names are not known here.
+      late = vals.pop if @kwsplat&.[](vals.last) && krest.is_a?(Prism::KeywordRestParameterNode) && krest.name && keys.empty? && named.empty?
       nope("** of a hash into #{name}, which names what it takes", node) if @kwsplat&.[](vals.last) && (keys.any? || krest || named.any? || opts.any?)
       # Without names for them, what was given by name is one hash, the last argument.
       if keys.empty? && !krest.is_a?(Prism::KeywordRestParameterNode) && named.any?
@@ -454,7 +455,8 @@ module Bor
         if named.key?(k.name) then given[k.name] = named.delete(k.name)
         elsif k.is_a?(Prism::RequiredKeywordParameterNode) then nope("missing keyword: :#{k.name}", node) end
       end
-      if krest.is_a?(Prism::KeywordRestParameterNode) then (given[krest.name] = V.new(nil, :options, named) if krest.name)
+      if late then given[krest.name] = late
+      elsif krest.is_a?(Prism::KeywordRestParameterNode) then (given[krest.name] = V.new(nil, :options, named) if krest.name)
       elsif named.any? then nope("unknown keyword: :#{named.keys.first}", node) end
       given
     end

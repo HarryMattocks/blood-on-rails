@@ -15,13 +15,13 @@ require_relative "relations"
 require_relative "settings"
 require_relative "timezones"
 require_relative "writes"
-require_relative "groups"
 require_relative "json"
 require_relative "records"
 require_relative "kept"
 require_relative "merge"
 require_relative "share"
 require_relative "cache"
+require_relative "grouped"
 
 module Bor
   # Writes the Blood package for an app.
@@ -172,7 +172,7 @@ module Bor
     # Easier to read when something has to be looked up.
     def indent(s)
       d = 0
-      s.lines.map { |l| t = l.strip; o = t.gsub(/"(\\.|[^"\\])*"/, ""); d -= 1 if o.start_with?("}"); r = "    " * [d, 0].max + t; d += o.count("{") - o.count("}") + (o.start_with?("}") ? 1 : 0); r }.join("\n") + "\n"
+      s.lines.map { |l| t = l.strip; o = t.gsub(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])+'/, ""); d -= 1 if o.start_with?("}"); r = "  " * d.clamp(0, 12) + t; d += o.count("{") - o.count("}") + (o.start_with?("}") ? 1 : 0); r }.join("\n") + "\n"
     end
 
     HELPERS = <<~BLOOD

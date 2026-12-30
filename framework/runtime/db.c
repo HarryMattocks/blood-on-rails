@@ -27,6 +27,7 @@ void bor_db_null(uint64_t s, int32_t i) { sqlite3_bind_null(ST(s), i); }
 int32_t bor_db_step(uint64_t s) { int r = sqlite3_step(ST(s)); return r == SQLITE_ROW ? 1 : r == SQLITE_DONE ? 0 : -1; }
 void bor_db_reset(uint64_t s) { sqlite3_reset(ST(s)); }
 int32_t bor_db_is_null(uint64_t s, int32_t i) { return sqlite3_column_type(ST(s), i) == SQLITE_NULL; }
+int32_t bor_db_is_text(uint64_t s, int32_t i) { return sqlite3_column_type(ST(s), i) == SQLITE_TEXT; }
 int64_t bor_db_col_int(uint64_t s, int32_t i) { return sqlite3_column_int64(ST(s), i); }
 double bor_db_col_real(uint64_t s, int32_t i) { return sqlite3_column_double(ST(s), i); }
 uint64_t bor_db_col_len(uint64_t s, int32_t i) { sqlite3_column_text(ST(s), i); return (uint64_t)sqlite3_column_bytes(ST(s), i); }
