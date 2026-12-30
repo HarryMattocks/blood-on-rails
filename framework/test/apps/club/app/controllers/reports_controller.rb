@@ -127,6 +127,11 @@ class ReportsController < ApplicationController
     @lines << zone.local(here.year, here.month, here.day, 1, 30).iso8601 << zone.local(here.year, here.month, here.day, 2, 30).iso8601 << here.to_date.in_time_zone(zone).iso8601
     @lines << (here == at).to_s << (here > at - 1.second).to_s << here.all_day.cover?(at).to_s << here.utc.iso8601 << at.in_time_zone("Asia/Tokyo").hour.to_s
     @lines << Article.where(created_at: ..here).count.to_s
+    # A format the reader asks for: one of those the club writes somewhere ("%-d %B %Y", "%A %e %b, %l:%M %p", '%Y-%j %^a').
+    asked = params[:f].presence || "%H:%M"
+    named = params[:k] == "long" ? :long : :short
+    @lines << here.strftime(asked) << at.strftime(asked) << here.to_date.strftime(asked) << I18n.l(here, format: asked) << I18n.l(at, format: named) << I18n.l(here, format: named) << I18n.l(here) << I18n.l(here.to_date, format: named)
+    @lines << ActiveSupport::Duration.build(params[:at].to_i).iso8601 << ActiveSupport::Duration.build(params[:at].to_i % 700_000 - 90_000).iso8601 << ActiveSupport::Duration.build(params[:at].to_i % 7).iso8601
     day = here.to_date
     @lines << day.beginning_of_month.to_s << day.end_of_month.to_s << day.beginning_of_week.to_s << day.end_of_week.to_s << day.beginning_of_year.to_s << day.next_month.to_s << day.prev_year.to_s << day.yday.to_s << day.cwday.to_s
     @lines << here.beginning_of_month.iso8601 << here.end_of_week.iso8601(6) << at.end_of_month.iso8601(6) << at.beginning_of_week.iso8601 << at.next_month.iso8601 << at.beginning_of_minute.iso8601 << here.end_of_year.iso8601

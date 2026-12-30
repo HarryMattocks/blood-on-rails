@@ -67,6 +67,26 @@ class LibraryController < ApplicationController
   rescue IPAddr::Error
     address.to_s
   end
+  # Turbo's streams, for a request that asks for them: a text, a partial, a record, several at once.
+  def streams
+    first = Article.order(:id).first
+    respond_to do |format|
+      format.html { render plain: "a page: #{request.format.html?} #{request.format.turbo_stream?}" }
+      format.json { redirect_to "/library/guide" }
+      format.csv { head :accepted }
+      format.text { render json: { n: params[:n] } }
+      format.xml { render turbo_stream: turbo_stream.remove("x") }
+      format.turbo_stream do
+        list = [ turbo_stream.update("count", params[:n].to_s), turbo_stream.remove(first), turbo_stream.remove_all(".gone li") ]
+        list << turbo_stream.append_all(".shelf li", "<b>#{ERB::Util.html_escape(params[:n])}</b>") if params[:n].present?
+        render turbo_stream: [ turbo_stream.replace("panel", partial: "library/panel", locals: { title: "Streamed <#{params[:n]}>", foot: params[:n] }), *list,
+          turbo_stream.prepend(first, "kept & <i>raw</i>", method: params[:how]), turbo_stream.before("a\"b", html: "x < #{params[:n]}"), turbo_stream.after(:list) ], status: params[:n] == "0" ? 422 : 200
+      end
+    end
+  end
+  def stream = render(turbo_stream: turbo_stream.replace_all(Article.order(:id).first, partial: "library/panel", locals: { title: params[:n].to_s }))
+  def streamed = (@n = params[:n].to_i)
+
   def ring = render(plain: "Ringing for #{LibraryController.network(request.remote_ip)} (#{IPAddr.new(request.remote_ip).mask(20)})")
 
   private

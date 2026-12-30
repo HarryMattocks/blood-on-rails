@@ -26,6 +26,10 @@ Rails.application.routes.draw do
   get "library/desk" => "library#desk"
   get "library/knock" => "library#knock"
   get "library/ring" => "library#ring"
+  post "library/streams" => "library#streams"
+  get "library/streams" => "library#streams"
+  get "library/stream" => "library#stream"
+  get "library/streamed" => "library#streamed"
   get "library/guide" => "library#guide", as: :library_guide
   get "library/topics/:id" => "library#topic", as: :library_topic
   get "library/manual/:part" => "library#guide"

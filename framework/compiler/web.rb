@@ -257,7 +257,7 @@ module Bor
           emit "}" if framed
           emit "cx.inner.clear()"
         end
-        emit "cx.rt.ctype = #{q({ "html" => "text/html; charset=utf-8", "json" => "application/json; charset=utf-8" }[f] || "text/plain; charset=utf-8")}"
+        emit "cx.rt.ctype = #{q({ "html" => "text/html; charset=utf-8", "json" => "application/json; charset=utf-8", "turbo_stream" => "text/vnd.turbo-stream.html; charset=utf-8" }[f] || "text/plain; charset=utf-8")}"
       end
       emit "} else { fail cx.rt.raise(.UnknownFormat, \"no template for this format\") }" unless @fn.format
       emit "cx.rt.performed = true"

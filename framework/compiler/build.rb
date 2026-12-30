@@ -25,6 +25,8 @@ require_relative "share"
 require_relative "cache"
 require_relative "grouped"
 require_relative "links"
+require_relative "clocks"
+require_relative "streams"
 
 module Bor
   # Writes the Blood package for an app.

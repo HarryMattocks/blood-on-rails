@@ -85,6 +85,8 @@ pub fn Rt.open(mut r: Rt, req: http.Request, conf: Config) needs { crypt.Ssl } f
 /// The format an address names, or the one the Accept header asks for.
 pub fn Rt.negotiate(mut r: Rt, given: Option<S>) {
     r.vary = false
+    r.also = []
+    r.shown = .None
     r.format_given = given.is_some()
     if given is .Some(f) {
         // An ending Rails has no name for counts as none given.
@@ -106,11 +108,31 @@ pub fn Rt.negotiate(mut r: Rt, given: Option<S>) {
     }
     let a = r.accept.clone()
     if a.is_empty() { return }
+    // Several kinds in order, none of them open and none weighed: each that Rails has a name for, in that order.
+    if a.contains(",") && !a.contains("*") && !a.contains(";") && !a.contains("/xml") && !a.contains("\"") {
+        let names: Vec<S> = []
+        let parts = a.split(",")
+        for i in 0..parts.len() { let m = std.text.trim_view(parts[i]).to_owned()
+            let at: u64 = r.mimes.len()
+            for j in 0..r.mimes.len() { if at == r.mimes.len() && r.mimes[j].0 == m { at = j } }
+            if at < r.mimes.len() { let name = r.mimes[at].1.clone()
+                let n = r.str(name)
+                let seen = false
+                for k in 0..names.len() { if r.same(names[k], n) { seen = true } }
+                if !seen { names.push(n) } } }
+        if names.len() > 0 { r.format = names[0]
+            for i in 1..names.len() { r.also.push(names[i]) }
+            return }
+    }
     let first = std.text.trim_view(a.split(",")[0]).to_owned()
     let kind = first.split(";")[0].clone()
     let wild = a.contains(",") && a.contains("*/*")
     if !wild && kind == "application/json" { r.format = r.str("json") }
-    else if !wild && kind != "text/html" && kind != "*/*" && kind != "application/xhtml+xml" && kind != "text/*" && !a.contains("text/html") && !a.contains("*/*") { r.format = r.str(kind) }
+    else if !wild && kind != "text/html" && kind != "*/*" && kind != "application/xhtml+xml" && kind != "text/*" && !a.contains("text/html") && !a.contains("*/*") {
+        // By the name Rails has for the kind, where it has one.
+        let name = kind.clone()
+        for j in 0..r.mimes.len() { if r.mimes[j].0 == kind { name = r.mimes[j].1.clone() } }
+        r.format = r.str(name) }
 }
 
 pub fn Rt.unescaped(mut r: Rt, s: S) -> S fails { Raise } {
@@ -332,7 +354,16 @@ pub fn Rt.redirect(mut r: Rt, to: S, status: u16) {
 }
 pub fn Rt.link(mut r: Rt, l: str) { if r.links.len() > 0 { r.links.push(",") }
     r.links.push(l) }
-pub fn Rt.wants(r: Rt, format: str) -> bool { std.bytes.eq(r.view(r.format), format) }
+pub fn Rt.wants(r: Rt, format: str) -> bool { std.bytes.eq(r.view(r.shown ?? r.format), format) }
+/// The first format the request asks for, whichever the answer is then written in (request.format).
+pub fn Rt.asks(r: Rt, format: str) -> bool { std.bytes.eq(r.view(r.format), format) }
+/// Of the formats the request asks for in order, the first that is among those the action answers.
+pub fn Rt.pick(mut r: Rt, names: [str]) {
+    if r.also.len() == 0 || r.shown.is_some() { return }
+    for i in 0..(r.also.len() + 1) { let f = if i == 0 { r.format } else { r.also[i - 1] }
+        for j in 0..names.len() { if std.bytes.eq(r.view(f), names[j]) { r.shown = .Some(f)
+            return } } }
+}
 
 fn uuid(b: [u8]) -> str {
     let h = std.enc.hex_str(b)

@@ -1134,3 +1134,43 @@ pub fn Rt.tag_name(mut r: Rt, s: S) fails { Raise } {
     for odd in ["textarea", "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr", "pre", "listing"] { if std.bytes.eq(b, odd) { ok = false } }
     if !ok { fail r.elsewhere("a tag by a name that is written in a way of its own") }
 }
+
+/// `ActiveSupport::Duration.build(seconds).iso8601`: the seconds as years, months, weeks, days, hours, minutes and
+/// seconds of Rails' own lengths, each written if it is not nought; weeks are days beside a year, month or day.
+pub fn Rt.built_iso(mut r: Rt, secs: i64) -> S {
+    if secs == 0 { return r.str("PT0S") }
+    let sign: i64 = if secs < 0 { 0 - 1 } else { 1 }
+    let rest: i64 = secs * sign
+    let y = rest / 31_556_952
+    rest = rest % 31_556_952
+    let mo = rest / 2_629_746
+    rest = rest % 2_629_746
+    let w = rest / 604_800
+    rest = rest % 604_800
+    let d = rest / 86_400
+    rest = rest % 86_400
+    let h = rest / 3_600
+    rest = rest % 3_600
+    let mi = rest / 60
+    let s = rest % 60
+    if w != 0 && (y != 0 || mo != 0 || d != 0) { d += w * 7
+        w = 0 }
+    let at = r.begin()
+    r.text.push_str("P")
+    if y != 0 { r.text.push_i64(y * sign)
+        r.text.push_str("Y") }
+    if mo != 0 { r.text.push_i64(mo * sign)
+        r.text.push_str("M") }
+    if d != 0 { r.text.push_i64(d * sign)
+        r.text.push_str("D") }
+    if w != 0 { r.text.push_i64(w * sign)
+        r.text.push_str("W") }
+    if h != 0 || mi != 0 || s != 0 { r.text.push_str("T") }
+    if h != 0 { r.text.push_i64(h * sign)
+        r.text.push_str("H") }
+    if mi != 0 { r.text.push_i64(mi * sign)
+        r.text.push_str("M") }
+    if s != 0 { r.text.push_i64(s * sign)
+        r.text.push_str("S") }
+    r.done(at)
+}
