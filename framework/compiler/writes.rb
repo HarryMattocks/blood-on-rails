@@ -282,7 +282,7 @@ module Bor
       f
     end
     def same_col(c, k, x, y) = %i[str json decimal].include?(k.type) ? "cx.rt.same(#{x}, #{y})" : k.type.is_a?(Array) ? "#{list_same(k.type[1])}(mut cx, #{x}, #{y})" : "#{x} == #{y}"
-    def blood(t) = t == :mask ? "u64" : t == :decimal ? "rt.S" : super
+    def blood(t) = t == :mask ? "u64" : t == :decimal ? "rt.S" : t.is_a?(Array) && t[0] == :destroyed ? "Option<u32>" : super
     def dirty(me) = hold("#{w_dirty(me.type[1])}(mut cx, #{me.code})?", :mask)
     def changed?(me, name) = V.new("(#{dirty(me).code} & #{bit(me.type[1], name)} != 0)", :bool)
 
@@ -407,8 +407,9 @@ module Bor
       hooks = app_callbacks(c, chain)
       raise Unsupported.new("an around_#{chain} callback", c) if hooks.any? { _1.kind == :around }
       list = hooks.select { _1.kind == kind }
-      # Rails runs after callbacks last-in first, unless told to keep the order they were written in.
-      list = list.reverse if kind == :after && !(chain == :commit && ActiveRecord.run_after_transaction_callbacks_in_order_defined)
+      # Rails keeps the callbacks that follow in the reverse of the order it runs them in, whichever way the app has
+      # asked for those of a commit to be ordered.
+      list = list.reverse if kind == :after
       list.each do |h|
         tests = []
         code, = lines do
@@ -754,6 +755,8 @@ module Bor
   end
   class Compiler
     prepend Writes
+    # A block that stands where a method would: the compiler walks it like one.
+    LambdaDef.class_eval { def compact_child_nodes = [lambda] } unless LambdaDef.method_defined?(:compact_child_nodes)
   end
 end
 
@@ -1220,7 +1223,7 @@ module Bor
     def class_call(me, n, args, used)
       k = me.type[1]
       if k.is_a?(Class)
-        later!("#{k.name}.#{n.name}, a job", n) if defined?(ActiveJob::Base) && k <= ActiveJob::Base
+        later!("#{k.name}.#{n.name}, a job", n) if defined?(ActiveJob::Base) && k <= ActiveJob::Base && !@app.find_def(k, n.name, singleton: true)
         later!("#{k.name}.#{n.name}, mail", n) if defined?(ActionMailer::Base) && k <= ActionMailer::Base
       end
       return V.new("0", :caster, k) if n.name == :new && args.empty? && [ActiveModel::Type::Boolean, ActiveModel::Type::Integer].include?(k)
@@ -1232,21 +1235,6 @@ module Bor
       super
     end
 
-    # errors.full_messages.to_sentence: the words between are the app's own, known at the build.
-    def arr_call(me, n, args, used)
-      return super unless n.name == :to_sentence && args.empty? && n.block.nil? && me.type == [:arr, :str]
-      me = held(settle(me))
-      two, words, last = %w[two_words_connector words_connector last_word_connector].map { |k| I18n.with_locale(t_lang) { I18n.t("support.array.#{k}") } }
-      at, i = tmp, tmp
-      from = slot(arrays(:str), me)
-      emit "let #{at} = cx.rt.begin()"
-      emit "for #{i} in 0..#{from}.len() {"
-      emit "if #{i} > 0 { cx.rt.text.push_str(if #{from}.len() == 2 { #{q(two)} } else if #{i} + 1 == #{from}.len() { #{q(last)} } else { #{q(words)} }) }"
-      emit "let x#{i} = #{from}[#{i}]"
-      emit "cx.rt.add(x#{i})"
-      emit "}"
-      hold("cx.rt.done(#{at})", :str)
-    end
     # ActiveModel::Type::Boolean.new.cast(params[:on]): as a column of that kind would read it.
     def caster_call(me, n, args, _used)
       return nil unless %i[cast deserialize].include?(n.name) && args.size == 1
@@ -1475,7 +1463,8 @@ module Bor
       when "destroy", "destroy!"
         nope("#{name} with arguments", n) if args.any?
         ok = hold("#{w_destroy(c)}(mut cx, #{me.code})?", :bool)
-        return ok if name == "destroy"
+        # The record when it went, and false when a callback kept it.
+        return hold("(if #{ok.code} { Option<u32>.Some(#{me.code}) } else { .None })", [:destroyed, c]) if name == "destroy"
         emit "if !#{ok.code} { cx.rt.app_err = #{error_id(ActiveRecord::RecordNotDestroyed)}\nfail cx.rt.raise(.Error, \"Failed to destroy #{c} with id=${#{a}.c_id ?? 0}\") }"
         return me
       when "delete"
@@ -1488,8 +1477,11 @@ module Bor
         emit "#{a}.gone = true"
         return me
       when "has_attribute?"
-        k = args.size == 1 && expr(args[0]).lit
-        return from_ruby(@app.columns(c).any? { _1.name == k.to_s }) if k && !own
+        if args.size == 1 && !own
+          k = settle(expr(args[0]))
+          return from_ruby(@app.columns(c).any? { _1.name == k.lit.to_s }) if k.lit
+          return V.new("(#{@app.columns(c).map { "cx.rt.reads(#{k.code}, #{q(_1.name)})" }.join(" || ")})", :bool) if %i[str sym].include?(k.type)
+        end
       when "destroyed?" then return V.new("#{a}.gone", :bool)
       when "persisted?" then return V.new("(#{a}.saved && !#{a}.gone)", :bool)
       when "new_record?" then return V.new("!#{a}.saved", :bool)
@@ -1549,6 +1541,19 @@ module Bor
         emit "if cx.w.building(#{owner(me)}) { fail cx.rt.elsewhere(\"an association read after a record was built on it\") }"
       end
       r
+    end
+    # What `destroy` gives: the record, or false. false is no nil: `&.` goes on to it, and what is asked of it is an
+    # error, as in Ruby.
+    def destroyed_call(me, n, args, used)
+      t = tmp
+      emit "let .Some(#{t}) = #{me.code} else { fail cx.rt.raise(.NoMethod, #{q("undefined method '#{n.name}' for false")}) }"
+      obj_call(V.new(t, [:obj, me.type[1]]), n, args, used)
+    end
+    def gone_kind?(t) = t.is_a?(Array) && t[0] == :destroyed
+    def truth(v)
+      return "#{v.code}.is_some()" if gone_kind?(v.type)
+      return "(match #{v.code} { .Some(x) => x.is_some(), .None => false })" if opt?(v.type) && gone_kind?(v.type[1])
+      super
     end
     # lock!: the row is the caller's until its transaction ends, and the record is read anew. PostgreSQL holds the row;
     # SQLite has no such hold, and Rails asks it for none.

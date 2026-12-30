@@ -42,6 +42,19 @@ Every Ruby value in compiled code is a small number. What it stands for, such as
 
 The front gives a request to Rails when no compiled route matches, or when compiled code meets something it does not do exactly as Rails does: unusual HTML in `simple_format`, an error the app handles with `rescue_from`, or anything that would be an error 500. This only happens before anything has been written. A request is never run twice after a write.
 
+## Writing
+
+`writes.rb` makes, changes and removes records the way Active Record does, in Active Record's order.
+
+- **A record knows what it was.** Before its first change it is copied, so `title_changed?`, `title_was`, `saved_change_to_title?` and `previously_new_record?` answer as Rails does, an UPDATE names only the columns that are really other than they were, and `updated_at` moves only when something did.
+- **A save is one transaction.** Validations in the order they were written, each with its `if:`, `unless:`, `on:`, `allow_nil` and `allow_blank`; then `before_save`, `before_create` or `before_update`, the row, and the callbacks after, as methods or blocks. `throw :abort` stops it. `after_commit` runs when the app's own outermost transaction ends. `dependent:` and `touch: true` are done where a record is destroyed or saved.
+- **The words of a failed validation** are found at the build, where the app's translations are known: its own message for a model and attribute first, then Rails'. Only `%{value}` is filled in while serving.
+- **What the request sent** is a tree; `params.expect`, `permit`, `require`, `fetch`, `dig`, `slice`, `except` and `merge` work on it, and what a permit lets through is assigned in the order it was sent. A value sent in parts (`day(1i)`), or a hash where text is read, is Rails' to read.
+- **Kinds of column:** whole numbers with the width of their column, texts, booleans, floats, times, dates, decimals as exact text rounded to their scale, PostgreSQL lists (a list changed where it stands is seen by comparing it with what the database gave), enums by their words. A `jsonb` column may be given a value on PostgreSQL, where the database says whether it is another; it is not read again before the record is.
+- **Not done here, so Rails does it:** jobs, mail and broadcasts; a lock by version, a counter cache, encrypted attributes, classes that share a table, a default scope; `insert_all` and `upsert`; an association saved with its owner. A record built on an association and not saved keeps that association from being read here.
+
+With Rails behind, everything a request writes is one transaction that is kept when the answer is ready. So a branch that cannot be compiled may come after a write: what was written is taken back and Rails runs the request from its start. For the same reason an error that leaves a save or a transaction after a write is never given to a `rescue` of the app: the save cannot be taken back alone, so Rails meets the error.
+
 ## Around the pages
 
 A compiled page must not go round what the app puts before its pages. So the app's middleware stack is compiled too, in its own order: each middleware is one function that calls the next, as in Rack.

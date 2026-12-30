@@ -30,9 +30,11 @@ class Entry < ApplicationRecord
   after_create { update_column(:trail, "#{trail}ac ") }
   after_update { update_column(:trail, "#{trail}au ") }
   after_save :trace_saved
+  after_save { update_column(:trail, "#{trail}s2 ") }
   before_destroy { throw :abort if done? }
   after_destroy { Tally.where(key: "gone").update_all("count = count + 1") }
   after_create_commit { update_column(:trail, "#{trail}cc ") }
+  after_commit(on: %i[create update]) { update_column(:trail, "#{trail}c2 ") }
   after_update_commit :trace_commit, if: :saved_change_to_amount?
   after_destroy_commit { Tally.where(key: "gone").update_all(note: title) }
 

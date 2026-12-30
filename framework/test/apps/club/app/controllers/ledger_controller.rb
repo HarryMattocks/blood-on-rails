@@ -32,7 +32,7 @@ class LedgerController < ApplicationController
     if pin.save
       render plain: "#{changed} #{pin.saved_change_to_words?} #{pin.words.size}"
     else
-      render plain: pin.errors.full_messages.to_sentence, status: :unprocessable_content
+      render plain: pin.errors.full_messages.join(", "), status: :unprocessable_content
     end
   end
 
@@ -103,7 +103,7 @@ class LedgerController < ApplicationController
         out << t.note.to_s << t.previously_new_record?.to_s
       when "found"
         t = Tally.find_or_create_by(key: params[:key])
-        out << t.persisted?.to_s << t.errors.full_messages.to_sentence
+        out << t.persisted?.to_s << t.errors.full_messages.join(", ")
       when "change"
         e = Entry.find(params[:id])
         e.title = params[:title] if params.key?(:title)
@@ -130,7 +130,9 @@ class LedgerController < ApplicationController
         out << e.save(validate: false).to_s << e.valid?.to_s << e.errors[:title].join("/")
       when "destroy"
         e = Entry.find(params[:id])
-        out << (e.destroy ? "gone" : "kept") << e.destroyed?.to_s
+        gone = e.destroy
+        out << (gone ? "gone" : "kept") << e.destroyed?.to_s
+        out << gone.destroyed?.to_s if params[:ask]
       when "destroy!"
         Entry.find(params[:id]).destroy!
         out << "gone"
