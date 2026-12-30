@@ -792,6 +792,21 @@ pub fn Rt.query_text(mut r: Rt, name: str) -> Option<S> fails { Raise } {
     if r.params[n.to_u64()].kind != TEXT { fail r.elsewhere("a query parameter that is not a text") }
     .Some(r.params[n.to_u64()].val)
 }
+/// Every name of the query with its value, in order: a name given twice keeps its place and takes the last value.
+pub fn Rt.query_all(mut r: Rt, mut names: Vec<S>, mut values: Vec<Option<S>>) fails { Raise } {
+    let _ = r.query_text("")?
+    if r.asked == 0 { return }
+    let n = r.params[r.asked.to_u64()].first
+    while n != 0 { let p = r.params[n.to_u64()]
+        if p.kind != TEXT && p.kind != NULL { fail r.elsewhere("a query with something in it that is not a text") }
+        names.push(p.key)
+        values.push(if p.kind == TEXT { .Some(p.val) } else { .None })
+        n = p.next }
+}
+/// request.xhr?
+pub fn Rt.by_script(mut r: Rt) -> bool { match r.header("x-requested-with") { .Some(h) => std.text.ascii_lower_str(r.owned(h)).contains("xmlhttprequest"), .None => false } }
+/// Whether the kind asked for is every kind: `Accept: */*` and nothing in the address that says otherwise.
+pub fn Rt.asks_all(r: Rt) -> bool { r.vary && std.text.trim_view(r.accept) == "*/*" }
 pub fn Rt.hmac_hex(mut r: Rt, key: S, data: S, sha1: bool) -> S needs { crypt.Ssl } {
     let k = r.view(key).to_vec()
     let d = r.view(data).to_vec()

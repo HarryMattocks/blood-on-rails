@@ -13,6 +13,8 @@ class Article < ApplicationRecord
   validates :title, presence: true, length: { maximum: 80 }
   validates :body, presence: true, length: { minimum: 10 }
 
+  def self.enum_words = "#{published.count} #{first&.published?}"
+
   scope :recent, -> { order(created_at: :desc, id: :desc) }
   scope :visible_to, ->(user) { user ? where("status = 1 OR user_id = ?", user.id) : published }
 

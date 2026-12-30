@@ -53,6 +53,7 @@ class ReportsController < ApplicationController
     when "through"
       User.order(:id).each { |u| @lines << "#{u.name}: #{u.received.order(:id).map(&:author).join(", ")} (#{u.received.count})" }
     when "grouped" then grouped
+    when "asked" then asked
     when "away" then redirect_to articles_path and return
     when "bare" then render plain: "bare" and return
     when "json" then render json: { bare: true } and return
@@ -87,6 +88,30 @@ class ReportsController < ApplicationController
     boards.each_with_index { |b, i| b.seen = "seen #{i}" if i.odd? }
     2.times { boards.each { |b| @lines << "#{b.initial}#{b.initial} #{b.shade.inspect} #{b.seen.inspect} #{b.reload.seen.inspect}" } }
     @lines << Board.where(opened_on: nil).count.to_s << Board.where(opened_on: Date.new(2026, 2, 3)).pick(:name).to_s << Board.maximum(:opened_on).to_s
+  end
+
+  # What is asked of the request itself, and hashes that change on one path.
+  private def asked
+    request.env["club.counted"] = true if params[:count].present?
+    request.env["club.note"] = "n#{params[:count]}"
+    @lines << (request.env["club.counted"] == true).to_s << request.env["club.note"] << request.env["club.none"].inspect << request.get_header("HTTP_X_CLUB_TOKEN").inspect
+    @lines << request.xhr?.to_s << (request.format == Mime::ALL).to_s << (request.format == :html).to_s << request.query_parameters.empty?.to_s << request.query_parameters.size.to_s
+    kept = request.query_parameters.reject { |key, value| value.to_s.strip.empty? || (key == "page" && value == "1") }
+    @lines << kept.map { |k, v| "#{k}:#{v}" }.join("|") << (kept.empty? ? request.path : "#{request.path}?#{kept.to_query}")
+    @lines << marked(:plain).inspect << marked(:loud, size: "big", class: "own").inspect << marked(params[:count].present? ? :loud : :plain, class: "x").inspect
+    options = { at: 1 }
+    options[:until] = 9 if params[:count].present?
+    options[:at] = 2 if params[:page].present?
+    @lines << options.map { |k, v| "#{k}=#{v}" }.join(",") << options.key?(:until).to_s << options[:at].to_s << Article.enum_words
+  end
+  def marked(kind, size: "small", **options)
+    if kind == :loud
+      options[:class] = [ "loud", size, options[:class] ].compact.join(" ")
+      options.map { |k, v| "#{k}=#{v}" }
+    else
+      options[:class] = [ size, options[:class] ].compact.join(" ")
+      options.to_a.flatten.map(&:to_s)
+    end
   end
 
   # Rows put together, and what written SQL gives.

@@ -29,8 +29,11 @@ The compiler never guesses. What it does not know stops that route, with the fil
 
 - **Objects of the app's own classes** are numbers too: a place in the pool of their class, where the instance variables stand with the types the compiler found. `Data` and `Struct` classes, inheritance, modules, `super`, `==` as the class defines it. An object a constant holds is made once when the program starts, below the memory a request may use, and may not be changed afterwards.
 - **A method that takes a block is written out where it is called**, with the block in it. So is a method given something only the compiler can hold: a lambda, or a hash whose keys the source spells out. `return`, `next` and `break` out of such code are jumps that the place they leave for catches.
+- **One function for all pages that mean the same by it.** While a function is compiled, what it asked of its surroundings is written down: the controller's name, a class attribute, an instance variable's kind. Another page whose answers are the same shares it. Functions that come out alike are merged, and those too long for Blood are cut into blocks.
+- **A word known in the source is known in the method.** A method or partial called with a symbol, a small number or `true` is compiled for that value, up to eight of them, so what hangs on it is decided at the build.
+- **What a record answers to** (`respond_to?`, `try`) counts the readers of its columns, which Active Record itself only makes once it has a database.
 - **A hash with fixed keys costs nothing**: `opts[:size]` is the value itself. Any other hash is two lists side by side, searched from the front. `[name, 3]` is a tuple. A value that may be of several types carries a mark that says which, and what is asked of it is compiled once for each.
-- **What a module keeps for itself** (`@config ||= ...`) is taken as it is when the app has started, or worked out by Ruby when it cannot differ between requests; the server checks at its start that it is the same there. Anything else kept between requests is refused.
+- **What a module keeps for itself** (`@config ||= ...`) is taken as it is when the app has started, or worked out by Ruby when it cannot differ between requests; the server checks at its start that it is the same there. Anything else a class or module keeps is kept in the compiled server as in any Ruby process, and forgotten before and after every request Rails answers that may have changed it.
 - **`ENV` and `Rails.env`** are asked for when the server starts, never fixed at the build.
 - **A `Set`** is a list in which nothing stands twice, in the order things were put in, as Ruby keeps it. `<<`, `add?`, `|`, `&`, `-`, `==`, `subset?` and `intersect?` mean what they mean for a set; `select` gives a set, `map` a list.
 - **Patterns** are small programs for a matcher that knows groups, `$1`, look-ahead, look-behind of any fixed length, possessive repeats and `\\g<name>`. The text is read as UTF-8. A letter past ASCII in the pattern is matched by its bytes. What such a letter stands for without regard to case, and what a class with such letters takes, is asked of Ruby itself while building, over every character there is: Ruby is not regular there (`/[àâ]/i` does not take `À`, `/à/i` does). `\\p{L}` and its kin are tables of ranges of characters, made the same way and kept after the program. Without regard to case, a text holding one of the few letters that are the same as two letters or as an ASCII one (ß, the Kelvin sign) goes to Rails; so does a text that is not ASCII for `[[:alpha:]]`. `URI.parse` is Ruby's own two patterns, compiled like any other.
@@ -42,7 +45,28 @@ Every Ruby value in compiled code is a small number. What it stands for, such as
 
 ## Handing over
 
-The front gives a request to Rails when no compiled route matches, or when compiled code meets something it does not do exactly as Rails does: unusual HTML in `simple_format`, an error the app handles with `rescue_from`, or anything that would be an error 500. This only happens before anything has been written. A request is never run twice after a write.
+The front gives a request to Rails when no compiled route matches, or when compiled code comes to something it does not do exactly as Rails does.
+
+- **A branch is enough.** Where one arm of an `if`, one kind of a value or the rest of a method after a guard cannot be compiled, the route compiles all the same, and only the requests that come to that place go to Rails. `bor build` counts such routes apart ("53 of 71 routes, 8 of them with branches that are Rails'"), and `BOR_LEFT=1` lists every such place with its reason.
+- **It is right at any point.** With Rails behind, everything a request writes to the database is one transaction, kept only when the answer is ready. Handed over, the writes are taken back, notes for the cache are dropped, and Rails runs the request from its start. Nothing runs twice.
+- **An error is Rails' too.** Compiled code that would answer 500 hands the request over; Rails raises the error again and logs it.
+- **A route that nearly always ends at Rails** is tried once in 16 requests, so it costs next to nothing.
+
+With no Rails behind (the compiled program alone), such a request is an error 500.
+
+## Reading
+
+`models.rb`, `relations.rb` and `grouped.rb` make the queries. A relation is not run before something asks for its rows.
+
+- **Conditions:** hashes, lists, ranges, other queries, associations, written SQL with `?` or names, `not`, `or`, `merge`, `where.missing`; scopes and class methods are the app's own code. Joins by association or by written SQL, `has_many :through`, `has_one`, associations with a rule of their own.
+- **Figures:** `count`, `sum`, `maximum`, `minimum`, `pluck` and `pick`; `group` by one or more columns with `having` and `order`. Of written SQL (`pick(Arel.sql("MAX(updated_at)"))`) the kind has to be plain from the text: a count, the most or least of a column, a text out of JSON.
+- **More than the columns:** `select("shows.*, halls.name AS hall_name")` gives whole records that remember what else was asked of their rows.
+- **Arel** that the source spells out is written as SQL by Arel itself while building.
+- **JSON columns** are fetched only when some code looks into them. A value is the piece of the stored text that says it, looked into where it stands; what a use needs it to be is checked there, and anything else goes to Rails.
+
+## Times and languages
+
+Every zone Rails can be asked for is in the program, with the moments its clock changed; a time in a zone is the moment and the zone. Calendar steps (`+ 1.month`, `beginning_of_week`, `all_day`) are Rails'. Translations are taken from the app's own files at the build in its default language, with plurals, `_html` keys and defaults. A page asked for in another language is Rails'.
 
 ## Writing
 
@@ -96,7 +120,9 @@ We also compiled ordinary Ruby ahead of time inside the engine. Small loops beca
 
 ## Proof
 
-`framework/test/compare.py` sends the same requests to Rails and to the compiled app, each with its own copy of the database, and compares status, headers and body: pages, forms, wrong tokens, bad input, signed in and signed out. Times, tokens and ids are the only differences allowed. The club site gives 190 answers of 190 on SQLite and on PostgreSQL, with ten middleware of its own in the stack, a policy with a nonce, `config.hosts` and constants made from `ENV`.
+`framework/test/compare.py` sends the same requests to Rails and to the compiled app, each with its own copy of the database, and compares status, headers and body: pages, forms, wrong tokens, bad input, signed in and signed out. Times, tokens and ids are the only differences allowed. The club site gives 1,229 answers of 1,229 on SQLite, with middleware of its own in the stack, a policy with a nonce, `config.hosts` and constants made from `ENV`; every row its forms wrote is compared too.
+
+Large apps are checked in sealed copies, with no network, on two databases made alike: every page a crawler finds from the first one, signed out, as a member and as an admin, and the forms on them.
 
 `framework/test/lab.sh` runs plain Ruby methods compiled and on CRuby and compares what they give: four written files (311 cases) and cases made by chance by `lab_gen.rb`, 400 to a seed. The generated cases found some fifteen faults, four of them wrong answers and three a bad index that stopped the program; five seeds after the last fix give 2,000 of 2,000.
 
