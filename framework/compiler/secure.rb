@@ -118,7 +118,7 @@ module Bor
         id = hold("(#{row(me)}.c_id ?? fail cx.rt.elsewhere(\"a token for a record not yet saved\"))", :int)
         data = hold("rt.w_reset_data(mut cx.rt, #{id.code}, #{row(me)}.c_#{attr}_digest)?", :str)
         till = d[:lasts] ? "Option.Some(cx.rt.now + #{d[:lasts] * 1_000_000})" : "Option<i64>.None"
-        return hold("rt.w_token(mut cx.rt, cx.facts.text(#{d[:key]}), #{d[:sha1]}, #{d[:url]}, #{data.code}, #{text(d[:purpose])}, #{till})?", :str)
+        return hold("rt.w_token(mut cx.rt, cx.facts.text(#{d[:key]}), #{d[:sha1]}, #{d[:url] ? 1 : 0}, #{data.code}, Option.Some(#{text(d[:purpose])}), #{till})?", :str)
       end
       super
     end
@@ -161,7 +161,7 @@ module Bor
     def by_reset_token(k, attr, bang, arg, n)
       c = k.name
       d = reset_token(c, attr, n)
-      data = hold("rt.w_token_read(mut cx.rt, cx.facts.text(#{d[:key]}), #{d[:sha1]}, #{d[:url]}, #{given_text(expr(arg), n, "a token")}, #{text(d[:purpose])}, #{d[:mode]})?", [:opt, :str])
+      data = hold("rt.w_token_read(mut cx.rt, cx.facts.text(#{d[:key]}), #{d[:sha1]}, false, #{given_text(expr(arg), n, "a token")}, #{text(d[:purpose])}, #{d[:mode]})?", [:opt, :str])
       x, id = tmp, tmp
       code, v = lines do
         emit "let #{id}: i64 = cx.rt.json_int((cx.rt.json_at(#{x}, 0)? ?? fail cx.rt.elsewhere(\"a token with no id\")))?"

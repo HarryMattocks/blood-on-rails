@@ -528,22 +528,28 @@ pub fn w_reset_same(mut r: Rt, data: S, id: i64, digest: Option<S>) -> bool fail
     r.same(got, S.at(d.from() + 19, 10))
 }
 /// A message as ActiveSupport::MessageVerifier writes it with a JSON serializer: the data, until when it counts and
-/// what it is for, in base64 (the URL's letters or the usual ones), and after "--" its HMAC (SHA-1 or SHA-256).
-pub fn w_token(mut r: Rt, key: S, sha1: bool, url: bool, data: S, purpose: S, until: Option<i64>) -> S needs { crypt.Ssl } fails { Raise } {
+/// what it is for, in base64, and after "--" its HMAC (SHA-1 or SHA-256). `enc` is the base64: 0 the usual letters,
+/// filled with "="; 1 the URL's letters, not filled; 2 the URL's letters, filled (GlobalID's verifier).
+pub fn w_token(mut r: Rt, key: S, sha1: bool, enc: i64, data: S, purpose: Option<S>, until: Option<i64>) -> S needs { crypt.Ssl } fails { Raise } {
     let .Ok(k) = (try std.enc.hex_decode_vec(r.owned(key))) else { fail r.elsewhere("a key for tokens that cannot be read") }
-    for c in r.view(purpose) { if (c < 0x20 && c != 10) || c > 0x7E || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' { fail r.elsewhere("a token for a purpose with unusual letters") } }
     let o = std.bytes.Bytes.new()
-    o.push_str("{\"_rails\":{\"data\":")
-    o.push_str(r.owned(data))
-    if until is .Some(t) { o.push_str(",\"exp\":\"")
-        stamp(mut o, t, 'T', 3)
-        o.push_str("Z\"") }
-    o.push_str(",\"pur\":\"")
-    for c in r.view(purpose) { if c == 10 { o.push_str("\\n") } else { o.push_byte(c) } }
-    o.push_str("\"}}")
-    let body = std.enc.base64_str(o.into_str_lossy(), if url { .UrlNoPad } else { .Standard })
+    // With nothing said about it the value stands alone; else it is wrapped with what it is for and until when.
+    if purpose is .None && until is .None { o.push_str(r.owned(data)) } else {
+        o.push_str("{\"_rails\":{\"data\":")
+        o.push_str(r.owned(data))
+        if until is .Some(t) { o.push_str(",\"exp\":\"")
+            stamp(mut o, t, 'T', 3)
+            o.push_str("Z\"") }
+        if purpose is .Some(p) {
+            for c in r.view(p) { if (c < 0x20 && c != 10) || c > 0x7E || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' { fail r.elsewhere("a token for a purpose with unusual letters") } }
+            o.push_str(",\"pur\":\"")
+            for c in r.view(p) { if c == 10 { o.push_str("\\n") } else { o.push_byte(c) } }
+            o.push_str("\"") }
+        o.push_str("}}")
+    }
+    let body = std.enc.base64_str(o.into_str_lossy(), if enc == 0 { .Standard } else { .UrlNoPad })
     // Ruby's strict base64 fills the last group with "=".
-    if !url { while body.len() % 4 != 0 { body = "$body=" } }
+    if enc != 1 { while body.len() % 4 != 0 { body = "$body=" } }
     let sum = if sha1 { crypt.hmac_sha1(k, body) } else { crypt.hmac_sha256(k, body) }
     r.str("$body--${std.enc.hex_str(sum)}")
 }
@@ -552,8 +558,9 @@ fn w_untold(mut r: Rt, rails: bool) -> Option<S> fails { Raise } {
     .None
 }
 /// What such a message carries, as JSON, or nothing when it is not signed with this key, is for another purpose or is
-/// past its time. `mode` as in w_signed_read.
-pub fn w_token_read(mut r: Rt, key: S, sha1: bool, url: bool, given: Option<S>, purpose: S, mode: i64) -> Option<S> needs { crypt.Ssl } fails { Raise } {
+/// past its time. `mode` as in w_signed_read. With `bare`, a message of this key that names no purpose is Rails' to
+/// judge (signed global ids were once written so).
+pub fn w_token_read(mut r: Rt, key: S, sha1: bool, bare: bool, given: Option<S>, purpose: S, mode: i64) -> Option<S> needs { crypt.Ssl } fails { Raise } {
     let odd = "a token written in another way"
     let .Some(s) = given else { return w_untold(mut r, mode >= 3)? }
     let .Ok(k) = (try std.enc.hex_decode_vec(r.owned(key))) else { fail r.elsewhere("a key for tokens that cannot be read") }
@@ -571,7 +578,7 @@ pub fn w_token_read(mut r: Rt, key: S, sha1: bool, url: bool, given: Option<S>, 
     if !r.json_starts(j, '{') { fail r.elsewhere(odd) }
     let inner = r.json_get(j, r.str("_rails"))? ?? fail r.elsewhere(odd)
     if !r.json_starts(inner, '{') || r.json_has(inner, r.str("message"))? { fail r.elsewhere(odd) }
-    let pur = r.json_get(inner, r.str("pur"))? ?? return w_untold(mut r, mode >= 2)?
+    let pur = r.json_get(inner, r.str("pur"))? ?? return w_untold(mut r, mode >= 2 || bare)?
     if !r.json_starts(pur, '"') { fail r.elsewhere(odd) }
     let p = r.json_str(pur)?
     if !r.same(p, purpose) { return w_untold(mut r, mode >= 2)? }
@@ -582,6 +589,36 @@ pub fn w_token_read(mut r: Rt, key: S, sha1: bool, url: bool, given: Option<S>, 
         if t <= r.now { return w_untold(mut r, mode >= 2)? }
     }
     .Some(r.json_get(inner, r.str("data"))? ?? fail r.elsewhere(odd))
+}
+/// The model and the id of a global id as a signed one carries it: "gid://app/Model/123", and after it the
+/// parameters GlobalID writes there, which say nothing about where the record is. One written in any other way (a
+/// key that is no whole number, parameters with unusual letters) is Rails' to read.
+pub fn w_gid_read(mut r: Rt, data: S) -> (S, i64) fails { Raise } {
+    let odd = "a global id written in another way"
+    if !r.json_starts(data, '"') { fail r.elsewhere(odd) }
+    let g = r.json_str(data)?
+    let v = r.view(g)
+    let n = v.len()
+    if n < 10 || !(v[0] == 'g' && v[1] == 'i' && v[2] == 'd' && v[3] == ':' && v[4] == '/' && v[5] == '/') { fail r.elsewhere(odd) }
+    let i: u64 = 6
+    while i < n && ((v[i] >= 'a' && v[i] <= 'z') || (v[i] >= 'A' && v[i] <= 'Z') || (v[i] >= '0' && v[i] <= '9') || v[i] == '-') { i += 1 }
+    if i == 6 || i >= n || v[i] != '/' { fail r.elsewhere(odd) }
+    let from = i + 1
+    i = from
+    while i < n && ((v[i] >= 'a' && v[i] <= 'z') || (v[i] >= 'A' && v[i] <= 'Z') || (v[i] >= '0' && v[i] <= '9') || v[i] == '_' || v[i] == ':') { i += 1 }
+    if i == from || i >= n || v[i] != '/' { fail r.elsewhere(odd) }
+    let name = S.at(g.from() + from, i - from)
+    let d = i + 1
+    let e = d
+    while e < n && v[e] != '?' { e += 1 }
+    for j in e..n { let c = v[j]
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '?' && j == e || c == '_' || c == '=' || c == '&' || c == '%' || c == '+' || c == '.' || c == '-') { fail r.elsewhere(odd) } }
+    // A key of up to 18 digits with no zero in front: what a whole number is written as.
+    if d >= e || e - d > 18 || (v[d] == '0' && e - d > 1) { fail r.elsewhere(odd) }
+    let id: i64 = 0
+    for j in d..e { if v[j] < '0' || v[j] > '9' { fail r.elsewhere(odd) }
+        id = id * 10 + (v[j] - '0').to_i64() }
+    (name, id)
 }
 
 // ---------- work for later: a job as Solid Queue keeps it ----------

@@ -305,6 +305,28 @@ class LedgerController < ApplicationController
         doubled = Hash.new { |_, k| k * 2 }
         out << doubled[4].to_s << doubled.size.to_s << counts.merge("extra" => 5)["other"].to_s << counts.dup["x"].to_s << counts.select { |_, n| n > 1 }.keys.join("+")
         out << counts.empty?.to_s << Hash.new(0).blank?.to_s << counts.default.to_s << (counts == { "a" => 1 }).to_s
+      when "sgid" # signed global ids: made, read back, and found only as what they are for
+        e = Entry.find(params[:id])
+        plain = e.to_sgid(expires_in: nil).to_s
+        shared = e.to_sgid(for: "share", expires_in: nil)
+        out << plain << shared.to_param << "#{shared}" << e.to_signed_global_id(for: :share, expires_in: nil).to_s << e.to_sgid_param(expires_in: nil) << e.to_gid_param
+        out << e.to_sgid.to_s.size.to_s << e.to_sgid(for: "share", expires_in: 1.hour).to_s.size.to_s << e.to_sgid(expires_at: nil).to_s
+        out << GlobalID::Locator.locate_signed(plain, only: Entry)&.title.to_s << GlobalID::Locator.locate_signed(plain, for: "share", only: Entry).nil?.to_s
+        out << GlobalID::Locator.locate_signed(shared.to_s, for: "share", only: Entry)&.title.to_s << GlobalID::Locator.locate_signed(e.to_sgid(for: "share").to_s, for: :share, only: [ Entry, Tally ]).nil?.to_s
+        out << GlobalID::Locator.locate_signed(e.to_sgid(expires_in: -1.minute).to_s, only: Entry).nil?.to_s << GlobalID::Locator.locate_signed(e.to_sgid(expires_in: 1.minute).to_s, only: Entry)&.id.to_s
+        out << GlobalID::Locator.locate_signed(plain, only: Tally).nil?.to_s << GlobalID::Locator.locate_signed(params[:sgid].to_s, only: Entry)&.title.to_s << GlobalID::Locator.locate_signed(params[:sgid]).nil?.to_s
+      when "sgid_of" then out << Entry.find(params[:id]).to_sgid(expires_in: 1.hour).to_s
+      when "sgid_gone" # the record a signed global id names is no longer there: Rails' own error
+        t = Tally.create!(key: "gone-#{params[:id]}")
+        token = t.to_sgid(expires_in: nil).to_s
+        t.destroy
+        out << GlobalID::Locator.locate_signed(token, only: Tally).nil?.to_s
+      when "message" # a message signed by a verifier of the app's own
+        v = Rails.application.message_verifier(:ledger)
+        e = Entry.find(params[:id])
+        out << v.generate({ "id" => e.id, "title" => e.title, "done" => e.done }, purpose: :peek) << v.generate([ e.id, e.title, nil ]) << v.generate(e.title, purpose: "word")
+        out << v.generate({ "id" => e.id }, expires_in: 5.minutes).size.to_s << v.generate(e.id, expires_in: 1.hour, purpose: :peek).size.to_s << v.generate("<b> & \u00e9 #{params[:text]}", purpose: :peek)
+        out << { "t" => "<b> & \u2029 #{params[:text]}" }.to_json
       when "parsed"
         begin
           data = JSON.parse(params[:json].to_s)
