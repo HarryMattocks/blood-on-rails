@@ -262,6 +262,7 @@ class LedgerController < ApplicationController
         TidyJob.set(wait: 5.minutes, queue: :slow, priority: 3).perform_later(7)
         NoteJob.perform_later(Entry.find(params[:id]), params[:text].to_s, :sym, nil, true, [ 1, "two" ], { a: 1, "b" => "x" }, note: params[:note], at: 2)
         NoteJob.set(wait: 0).perform_later(Entry.find(params[:id]), "at once")
+        PasswordsMailer.reset(User.find(1)).deliver_later
         out << "queued"
       when "wide" # more columns than one word has bits: what changed, on both sides of the 64th
         w = params[:id] ? Wide.find(params[:id]) : Wide.create!(name: "wide")

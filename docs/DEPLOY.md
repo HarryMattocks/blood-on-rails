@@ -181,8 +181,8 @@ server needs nothing more for it, and nothing is installed: the gem must only be
 app is built, which it is in any bundle that compiled it. The cost is the one the app has when it starts. An app that
 bundles no `bcrypt`, or a gem without that source (JRuby's), keeps these routes with the engine.
 
-**Jobs.** Where the app's jobs are kept by Solid Queue, a compiled route starts them itself
-(`perform_later`, `set(wait:, queue:, priority:)`): it writes the rows Solid Queue's own
+**Jobs and mail.** Where the app's jobs are kept by Solid Queue, a compiled route starts them itself
+(`perform_later`, `set(wait:, queue:, priority:)`, a mailer's `deliver_later`): it writes the rows Solid Queue's own
 `enqueue` writes, and the workers run them as ever. When the queue has a database of its own, the front opens that
 database where the app's `database.yml` puts it on this server, and writes the job when the answer is ready. Any
 other adapter, and a job with a limit on how many run at once or with callbacks of its own around enqueueing, is

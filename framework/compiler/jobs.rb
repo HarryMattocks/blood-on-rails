@@ -1,12 +1,13 @@
 # frozen_string_literal: true
-# Work for later, started by compiled code: Job.perform_later and Job.set(wait:, queue:, priority:).perform_later, where the app's jobs are kept by Solid Queue. The rows are the ones
+# Work for later, started by compiled code: Job.perform_later, Job.set(wait:, queue:, priority:).perform_later and
+# Mailer.action(...).deliver_later, where the app's jobs are kept by Solid Queue. The rows are the ones
 # SolidQueue::Job.enqueue writes (the job, and its place among those ready or scheduled), with the arguments as
 # ActiveJob serializes them. Any other adapter, a job with callbacks of its own around enqueueing, a limit on how many
 # run at once, or an argument ActiveJob would write in a way not done here, is Rails'.
 module Bor
   module Jobs
-    def show(t) = t.is_a?(Array) && t[0] == :job_set ? "a job to start" : super
-    def blood(t) = t.is_a?(Array) && t[0] == :job_set ? "i64" : super
+    def show(t) = t.is_a?(Array) && t[0] == :job_set ? "a job to start" : t.is_a?(Array) && t[0] == :mail ? "a mail" : super
+    def blood(t) = t.is_a?(Array) && %i[job_set mail].include?(t[0]) ? "i64" : super
     # A piece of text worked out when the program runs; the other pieces are written here.
     Worked = Struct.new(:code)
     def joined(parts) = parts.chunk_while { |a, b| a.is_a?(String) && b.is_a?(String) }.map { |c| c[0].is_a?(String) ? c.join : c[0] }
@@ -30,9 +31,31 @@ module Bor
           return V.new("0", [:job_set, k], o) if o.is_a?(Hash)
         end
       end
+      if k.is_a?(Class) && defined?(ActionMailer::Base) && k < ActionMailer::Base && n.block.nil? && k.action_methods.include?(n.name.to_s) && !@app.find_def(k, n.name, singleton: true)
+        return V.new("0", [:mail, k], [n.name.to_s, args])
+      end
       super
     end
     def job_set_call(me, n, args, _used) = n.name == :perform_later && n.block.nil? ? enqueue_job(me.type[1], args, me.lit, n) : nil
+    # Mailer.action(args).deliver_later: ActionMailer::MailDeliveryJob with the mailer, the action, how to deliver,
+    # and the arguments under `args:`. The mail itself is made when the job runs.
+    def mail_call(me, n, args, _used)
+      return nil unless %i[deliver_later deliver_later!].include?(n.name) && n.block.nil? && args.size <= 1
+      k = me.type[1]
+      action, given = me.lit
+      o = args[0] ? expr(args[0]).lit : {}
+      nope("#{n.name} with these arguments", n) unless o.is_a?(Hash)
+      job = k.delivery_job
+      nope("#{k.name}, whose mail is delivered by #{job.name}", n) unless job.name == "ActionMailer::MailDeliveryJob"
+      parts = ["[#{JSON.generate(k.name)},#{JSON.generate(action)},#{JSON.generate(n.name == :deliver_later ? "deliver_now" : "deliver_now!")},{\"args\":"]
+      begin
+        parts.concat(job_list(given, n))
+      rescue Unsupported => e
+        return later!("#{k.name}: #{n.name}, mail (#{e.message[0, 90]})", n)
+      end
+      parts << ",\"_aj_ruby2_keywords\":[\"args\"]}]"
+      enqueue_job(job, nil, o, n, mail: k, ready: parts)
+    end
     def enqueue_job(k, arg_nodes, opts, n, mail: nil, ready: nil)
       f = job_facts(k, n, mail:) or return later!(mail ? "#{mail.name}: deliver_later, mail" : "#{k.name}.perform_later, a job", n)
       nope("perform_later with #{(opts.keys - %i[wait queue priority]).join(", ")}", n) unless (opts.keys - %i[wait queue priority]).empty?

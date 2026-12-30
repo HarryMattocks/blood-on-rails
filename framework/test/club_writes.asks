@@ -111,6 +111,7 @@ go("the other side's token",swap_token); go("the other side's digest",swap_diges
 # by test/club_jobs.rb afterwards.
 if _os.environ.get("CLUB_QUEUE")=="1":
     did("queued","queued",id="2",text='say "hi"\n\u00e9',note="n"); did("queued, no note","queued",id="4",text="plain")
+    go("a password asked for, by mail",lambda c:me(c).ask("POST","/passwords",{"authenticity_token":(me(c).ask("GET","/passwords/new"),me(c).token("/passwords"))[1],"email_address":"bob@example.com"}))
 # A table of seventy columns and more: the changes of a record on both sides of the 64th column.
 def wide(name,what="wide",**f):
     go("ledger wide "+name,lambda c:c.ask("POST","/ledger/do/"+what,f)); go("ledger wides after "+name,lambda c:c.ask("POST","/ledger/do/wides",{}))
