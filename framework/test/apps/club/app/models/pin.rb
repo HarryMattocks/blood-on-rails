@@ -2,4 +2,6 @@
 class Pin < ApplicationRecord
   validates :name, presence: true
   validates :words, length: { maximum: 4 }
+
+  def colour = extra && extra["colour"]
 end

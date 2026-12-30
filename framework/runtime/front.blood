@@ -14,6 +14,9 @@ pub service App {
     /// The facts of the place the app is served in, as the helper sent them. The answer is why the compiled routes stay
     /// off, or nothing when they are on from now.
     fn learn(facts: [u8]) -> str;
+    /// Rails is about to answer a request that may change something, or has: what the compiled part keeps between
+    /// requests may not hold any more.
+    fn forget();
 }
 
 const HOLD: u64 = 262_144
@@ -668,6 +671,7 @@ fn Front.route(mut f: Front, mut c: Conn, now: u64) needs { Needs } {
         }
     }
     c.state = ST_UP
+    if c.r.method != "GET" && c.r.method != "HEAD" { App.forget() }
     f.dial(mut c, now)
     f.pump(mut c, now)
 }
@@ -785,8 +789,9 @@ fn Front.connect(f: Front, mut up: Up, now: u64) needs { std.sys.Net, Sys } {
 }
 
 /// Lets go of the engine's connection: back among the idle ones when it can serve another request, else closed.
-fn Front.drop_up(mut f: Front, mut c: Conn, keep: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+fn Front.drop_up(mut f: Front, mut c: Conn, keep: bool) needs { Needs } {
     let .Some(up) = std.mem.take(mut c.up) else { return }
+    if c.r.method != "GET" && c.r.method != "HEAD" { App.forget() }
     if up.fd < 0 { return }
     if up.watched != 0 { std.sys.Poll.deregister(mut f.poll, up.fd) ?? () }
     if keep && f.idle.len() < 64 && !f.stopping { f.idle.push(Idle { fd: up.fd, since: std.sys.Clock.now() }) } else { hang_up(up.fd) }
@@ -1131,7 +1136,7 @@ fn Front.watch(mut f: Front, mut c: Conn, id: u64) needs { std.sys.Poll } {
     c.up = .Some(up)
 }
 
-fn Front.close(mut f: Front, mut c: Conn) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, Sys } {
+fn Front.close(mut f: Front, mut c: Conn) needs { Needs } {
     f.drop_up(mut c, false)
     if c.watched != 0 { std.sys.Poll.deregister(mut f.poll, c.fd) ?? () }
     hang_up(c.fd)

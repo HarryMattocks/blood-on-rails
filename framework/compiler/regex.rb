@@ -31,7 +31,7 @@ module Bor
       @named = groups && re.names.any?
       @ext = re.options & Regexp::EXTENDED != 0
       no("the x option") if @ext && !groups
-      no("characters that are not ASCII") unless @s.ascii_only?
+      no("characters that are not ASCII") unless @s.ascii_only? || groups
       @fold = re.options & Regexp::IGNORECASE != 0
       @dot = re.options & Regexp::MULTILINE != 0 ? all : all & ~(1 << 10)
     end
@@ -43,6 +43,9 @@ module Bor
       no("an unmatched )") if @i < @s.size
       @out = @groups ? [@count | (@plain_only ? 128 : 0)] : []
       no("more than 100 groups") if @count > 100
+      # Without regard to case, a few letters past ASCII are the same as ASCII ones (the Kelvin sign and k) or as two
+      # of them (ß and ss): a text with one of those is Rails' to read.
+      @out << 14 if @groups && @fold
       emit(tree)
       @out << 0
       no("it is too long") if @out.size > (@groups ? LONG : LIMIT)
@@ -100,7 +103,7 @@ module Bor
                      [m[1].to_i, m[2] ? (m[3] == "" ? nil : m[3].to_i) : m[1].to_i]
                    else break
                    end
-        no("a repeat of something that takes no character") if a[0] == :assert || a[0] == :look || a[0] == :ahead
+        no("a repeat of something that takes no character") if a[0] == :assert || a[0] == :look || a[0] == :ahead || a[0] == :behind
         no("a repeat of a text that is given later") if a[0] == :slot
         # X*+ keeps what it took: nothing inside it is tried another way afterwards.
         own = peek == "+"
@@ -118,15 +121,58 @@ module Bor
       c = take
       case c
       when "(" then group
-      when "[" then [:set, fold(klass)]
+      when "[" then klass
       when "." then [:set, @dot]
       when "^" then [:assert, 4]
       when "$" then [:assert, 5]
       when "\\" then escape
       when "\u0001" then @groups ? [:slot, take.to_i] : no("a text that is given later")
-      else [:set, fold(1 << c.ord)]
+      else c.ord > 127 ? wide([c]) : [:set, fold(1 << c.ord)]
       end
     end
+
+    # ---------- letters past ASCII ----------
+
+    # Letters that, without regard to case, are the same as several letters or as an ASCII one.
+    SEVERAL = /[\u00df\u0130\u0149\u017f\u01f0\u0390\u03b0\u0587\u1e96-\u1e9e\u1f50-\u1ffc\u212a\u212b\ufb00-\ufb17]/
+    def self.every_char = @every_char ||= ((0..0xD7FF).to_a + (0xE000..0x10FFFF).to_a).pack("U*")
+    # The characters a letter stands for without regard to case, as Ruby itself finds them among all there are.
+    def variants(c)
+      return [c] unless @fold
+      no("#{c}, which without regard to case is more than one letter") if c.match?(SEVERAL)
+      (@@variants ||= {})[c] ||= Rx.every_char.scan(Regexp.new(Regexp.escape(c), Regexp::IGNORECASE)).uniq.each { no("#{c} without regard to case") unless _1.size == 1 }
+    end
+    # One of these characters: each as its bytes, the ASCII ones among them as a set.
+    def wide(chars, set = 0)
+      all = chars.flat_map { variants(_1) }.uniq
+      set |= all.select(&:ascii_only?).sum { 1 << _1.ord }
+      list = all.reject(&:ascii_only?).map { [:bytes, _1.bytes] }
+      list.unshift([:set, set]) if set != 0
+      list.size == 1 ? list[0] : [:alt, list]
+    end
+    # How many characters a piece takes, when that is always the same.
+    def width(n)
+      case n[0]
+      when :set, :bytes then 1
+      when :assert, :look, :ahead, :behind then 0
+      when :cat then n[1].sum { width(_1) || (return nil) }
+      when :alt then ws = n[1].map { width(_1) }; ws.uniq.size == 1 ? ws[0] : nil
+      when :rep then n[2] == n[3] && (w = width(n[1])) ? w * n[2] : nil
+      when :atomic then width(n[1])
+      end
+    end
+    # A look behind: each way it may read must be of one length, as Ruby asks too. Several ways of different lengths
+    # are several looks.
+    def behind(neg, inner)
+      ways = inner[0] == :alt ? inner[1] : [inner]
+      looks = ways.map do |w|
+        k = width(w) or no("a look behind of no fixed length")
+        no("a look behind of more than 60 characters") if k > 60
+        k.zero? ? (neg ? [:ahead, 1, w] : w) : [:behind, neg ? 1 : 0, k, w]
+      end
+      looks.size == 1 ? looks[0] : neg ? [:cat, looks] : [:alt, looks]
+    end
+
     def group
       look = nil
       capture = @groups && !@named
@@ -149,6 +195,7 @@ module Bor
         at = @count += 1
         @names[name] = at if name
       end
+      before = @count
       inner = alt
       no("an unmatched (") unless take == ")"
       (@defs ||= {})[name] = inner if name
@@ -159,8 +206,10 @@ module Bor
       return [:ahead, look == 3 ? 1 : 0, inner] if @groups && look >= 2 && !(inner[0] == :cat && inner[1].size == 1 && inner[1][0][0] == :set)
       # Before or after the place: one character only, so that nothing has to be searched for.
       one = inner[0] == :cat && inner[1].size == 1 ? inner[1][0] : inner
-      no("a look-around of more than one character") unless one[0] == :set
-      [:look, look, one[1]]
+      return [:look, look, one[1]] if one[0] == :set
+      no("a look-around of more than one character") unless @groups && look < 2
+      no("a group inside a look behind") if @count != before
+      behind(look == 1, inner)
     end
     def escape
       c = take or no("a \\ at the end")
@@ -197,8 +246,10 @@ module Bor
       end
     end
     def klass
+      from = @i - 1
       neg = peek == "^" ? (take; true) : false
       set = 0
+      far = []
       first = true
       loop do
         c = take or no("an unmatched [")
@@ -223,11 +274,33 @@ module Bor
           hi = d == "\\" ? class_escape : d.ord
           no("a range that ends in a class") if hi.is_a?(Array)
           no("an empty range") if hi < lo
-          (lo..hi).each { set |= 1 << _1 }
+          if hi > 127
+            no("a range from ASCII to past it, or of more than 512 letters") if lo < 128 || hi - lo > 512 || !@groups
+            (lo..hi).each { far << [_1].pack("U") }
+          else (lo..hi).each { set |= 1 << _1 } end
+        elsif lo > 127 then @groups ? far << [lo].pack("U") : no("characters that are not ASCII")
         else set |= 1 << lo end
       end
       set = fold(set)
-      neg ? all & ~set : set
+      return [:set, neg ? all & ~set : set] if far.empty?
+      # Letters past ASCII among them. What such a class takes is asked of Ruby itself, over every character there
+      # is: without regard to case Ruby does not treat a class as it treats a letter alone (/[\u00e0\u00e2]/i does not
+      # take \u00c0, /\u00e0/i does).
+      far.each { no("#{_1}, which without regard to case is more than one letter") if @fold && _1.match?(SEVERAL) }
+      re = Regexp.new(@s[from...@i], @fold ? Regexp::IGNORECASE : 0)
+      if neg
+        out = Rx.every_char.gsub(re, "").chars
+        no("a class that leaves out more than 600 characters") if out.size > 600
+        past = out.reject(&:ascii_only?).map { [:bytes, _1.bytes] }
+        own = [:set, all & ~out.select(&:ascii_only?).sum { 1 << _1.ord }]
+        return past.empty? ? own : [:cat, [[:ahead, 1, past.size == 1 ? past[0] : [:alt, past]], own]]
+      end
+      got = Rx.every_char.scan(re).uniq
+      no("a class of more than 600 characters") if got.size > 600 || got.any? { _1.size != 1 }
+      list = got.reject(&:ascii_only?).map { [:bytes, _1.bytes] }
+      own = got.select(&:ascii_only?).sum { 1 << _1.ord }
+      list.unshift([:set, own]) if own != 0
+      list.size == 1 ? list[0] : [:alt, list]
     end
     def class_escape
       c = take or no("a \\ at the end")
@@ -258,6 +331,13 @@ module Bor
       when :set then @out.push(n[1] >> 128 == 1 ? 12 : 1, *mask(n[1]))
       when :assert then @out.push(4, n[1])
       when :look then @out.push(5, n[1] + (n[2] >> 128 == 1 ? 4 : 0), *mask(n[2]))
+      when :bytes then @out.push(13, n[1].size, *n[1])
+      when :behind
+        @out.push(15, n[1], n[2])
+        after = jump
+        emit(n[3])
+        @out << 0
+        patch(after, here)
       when :group
         @out.push(6, 2 * n[1])
         emit(n[2])

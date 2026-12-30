@@ -86,6 +86,16 @@ module Bor
     end
     def float_call(me, n, args, used)
       return V.new("(0.0 - #{me.code})", :float) if n.name == :-@ && args.empty?
+      if args.empty?
+        case n.name
+        when :to_s, :inspect then return hold("float_str(mut cx, #{me.code})?", :str)
+        when :abs, :magnitude then return V.new("std.f64.abs(#{me.code})", :float)
+        when :zero? then return V.new("(#{me.code} == 0.0)", :bool)
+        when :positive? then return V.new("(#{me.code} > 0.0)", :bool)
+        when :negative? then return V.new("(#{me.code} < 0.0)", :bool)
+        when :nonzero? then x = held(me); return hold("(if #{x.code} == 0.0 { Option<f64>.None } else { .Some(#{x.code}) })", [:opt, :float])
+        end
+      end
       super
     end
     # A length of time in days, months or years, as Rails counts them (a month is a twelfth of a year of 365.2425 days).
@@ -98,6 +108,23 @@ module Bor
       end
       return V.new("(#{me.code} / 1000000)", :int) if %i[to_i in_seconds seconds].include?(n.name) && args.empty?
       super
+    end
+    # A moment and a whole number of seconds.
+    def binary(a, op, b, n)
+      return super unless a.type == :time && %i[+ -].include?(op) && bare(b.type) == :int
+      b = need(settle(b), op)
+      V.new("(#{a.code} #{op} #{b.code} * 1_000_000)", :time)
+    end
+    # A number of months in another measure: Rails counts its seconds first, 2,629,746 to the month.
+    def mspan_call(me, n, args, used)
+      if IN.key?(n.name) && args.empty?
+        t = tmp
+        emit "let #{t}: i64 = #{me.code} * #{IN[:in_months]}"
+        return V.new(t, :int) if n.name == :in_seconds
+        return V.new("(#{t}.to_f64() / #{IN[n.name]}.0)", :float)
+      end
+      return V.new("(#{me.code} * #{IN[:in_months]})", :int) if %i[to_i seconds].include?(n.name) && args.empty?
+      defined?(super) ? super : nil
     end
     def on_thunk_node(n) = n.fn.call
     def given(v, at) = Given.new(v, at.location)
@@ -409,7 +436,9 @@ module Bor
     def on_index_and_write_node(n) = index_write(n) { |now, set| or_and(n, now, true) { |v| set.(v) } }
     def on_index_operator_write_node(n) = index_write(n) { |now, set| set.(binary(now, n.binary_operator, expr(n.value), n)) }
     def index_write(n)
-      was = expr(n.receiver)
+      inside = n.receiver
+      inside = inside.body.body[0] while inside.is_a?(Prism::ParenthesesNode) && inside.body.is_a?(Prism::StatementsNode) && inside.body.body.size == 1
+      was = expr(inside)
       me = held(real(was))
       me.root ||= was.root
       keys = (n.arguments&.arguments || []).map { |a| x = expr(a); given([String, Symbol, Integer].any? { x.lit.is_a?(_1) } && !x.parts ? x : held(real(x)), n) }

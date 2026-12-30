@@ -21,7 +21,7 @@ module Bor
     NIL = V.new(".None", :nil)
     CTX = %i[vars me cls mod kind file prefix ret blk def_node]
     # Kinds of value that exist only while compiling.
-    STATIC = %i[options proc regex range bounds names tag format arel]
+    STATIC = %i[options proc regex range bounds names tag format arel attached]
 
     def ctx_now = CTX.to_h { [_1, @fn.send(_1)] }
     def with_ctx(c)
@@ -176,6 +176,13 @@ module Bor
       return v.parts[1].dup if v.parts && v.parts[0] == :list
       return v.lit.map { from_ruby(_1) } if v.lit.is_a?(Array) && v.lit.all? { from_ruby(_1) }
       v = settle(v)
+      if opt?(v.type) && v.type[1].is_a?(Array) && v.type[1][0] == :arr && !all
+        return Array.new(n) { NIL } if v.type[1][1] == :nil
+        v = hold(v.code, v.type) unless v.code.match?(/\A[a-z_]\w*\z/)
+        t = v.type[1][1]
+        a = "#{arrays(t)}[x.to_u64()]"
+        return (0...n).map { |i| hold("(match #{v.code} { .Some(x) => (if #{a}.len() > #{i} { #{opt?(t) || any?(t) ? "#{a}[#{i}]" : "Option.Some(#{a}[#{i}])"} } else { #{nothing(t)} }), .None => #{nothing(t)} })", opt(t)) }
+      end
       # A tuple or nothing: each name gets its part, or nothing.
       if opt?(v.type) && v.type[1].is_a?(Array) && v.type[1][0] == :tup
         v = hold(v.code, v.type) unless v.code.match?(/\A[a-z_]\w*\z/)
@@ -201,6 +208,14 @@ module Bor
       v = expr(n.value)
       # A hash or list that is changed later on is one of the program from the start.
       v = real(v) if (v.type == :options || (v.parts && v.parts[0] == :list)) && changed_later?(n.name)
+      # Given on one path and read on every one: a hash of the program, too, where its values allow it.
+      if v.type == :options && @fn.depth.positive? && read_outside?(n)
+        begin
+          v = real(v)
+        rescue Unsupported
+          # It stays with the compiler: reading it outside sends the request to Rails.
+        end
+      end
       if static?(v) && !(v.parts && v.parts[0] == :list)
         v = V.new(v.code, v.type, v.type == :options ? once(v.lit) : v.lit, v.parts)
         (@static_at ||= {}.compare_by_identity)[v] = (@scopes || []).dup
@@ -245,6 +260,22 @@ module Bor
         walk[root]
         found
       end)[name]
+    end
+    PATHS = [Prism::IfNode, Prism::UnlessNode, Prism::CaseNode, Prism::WhileNode, Prism::BlockNode, Prism::AndNode, Prism::OrNode, Prism::RescueNode, Prism::ElseNode, Prism::WhenNode]
+    # Whether a name given inside a branch is read outside it.
+    def read_outside?(n)
+      root = @fn.def_node or return false
+      at = n.location.start_offset
+      inner = nil
+      reads = []
+      walk = ->(x) do
+        return if x.nil?
+        inner = x if PATHS.any? { x.is_a?(_1) } && x.location.start_offset <= at && x.location.end_offset > at
+        reads << x.location.start_offset if x.is_a?(Prism::LocalVariableReadNode) && x.name == n.name || (x.class.name.include?("LocalVariableOrWrite") && x.name == n.name && x.location.start_offset != at)
+        x.compact_child_nodes.each(&walk)
+      end
+      (root.respond_to?(:body) ? root.body : root)&.then(&walk)
+      inner && reads.any? { _1 < inner.location.start_offset || _1 >= inner.location.end_offset }
     end
     def on_lambda_node(n) = V.new(nil, :proc, Blk.new(n, ctx_now, nil, true, nil))
     def proc_call(me, n, args, _used)
@@ -374,12 +405,24 @@ module Bor
         named = {}
       end
       least = req.size + posts.size
+      more = vals.pop if vals.last && vals.last.type.is_a?(Array) && vals.last.type[0] == :splat_of
+      nope("a splat of a list of unknown length into #{name}", node) if more && (!rest.is_a?(Prism::RestParameterNode) || rest.name.nil? || posts.any? || vals.size < req.size + opts.size)
       nope("wrong number of arguments for #{name} (given #{vals.size}, expected #{least}#{"+" if rest || opts.any?})", node) if vals.size < least || (!rest && vals.size > least + opts.size)
       given = {}
       tail = posts.any? ? vals.pop(posts.size) : []
       req.each { |r| take(given, r, vals.shift) }
       opts.each { |o| given[o.name] = vals.shift if vals.any? }
-      given[rest.name] = list_of(vals.map { settle(_1) }) if rest.is_a?(Prism::RestParameterNode) && rest.name
+      if more
+        l = V.new(more.code, more.type[1])
+        if vals.any?
+          t = join(l.type[1], vals.map(&:type).reduce { |a, b| join(a, b) })
+          all = new_list(t)
+          vals.each { |v| emit "#{slot(arrays(t), all)}.push(#{coerce(settle(v), t).code})" }
+          walk(l) { |x| emit "#{slot(arrays(t), all)}.push(#{coerce(x, t).code})" }
+          l = all
+        end
+        given[rest.name] = l
+      elsif rest.is_a?(Prism::RestParameterNode) && rest.name then given[rest.name] = list_of(vals.map { settle(_1) }) end
       @fn_rest = vals if rest.is_a?(Prism::RestParameterNode) && rest.name.nil?
       posts.each { |r| take(given, r, tail.shift) }
       keys.each do |k|
@@ -414,6 +457,11 @@ module Bor
             next @fn.vars[k] = v if static?(v) || v.type == :nil || v.parts
             x = var(k, v.type)
             emit "#{x.code} = #{coerce(v, x.type).code}"
+            # A word or number the source spells out stays known in a method written out in place, as it is in one
+            # compiled for that value (literals_for); not for a parameter the method gives another value.
+            if kind != :middleware && @fn.kind != :middleware && x.type == v.type && (v.lit.is_a?(Symbol) || v.lit.is_a?(Integer) || v.lit == true || v.lit == false) && !given_deep(d.node).include?(k)
+              @fn.vars[k] = V.new(x.code, x.type, v.lit)
+            end
           end
           ((ps&.optionals || []) + (ps&.keywords || []).grep(Prism::OptionalKeywordParameterNode)).each do |o|
             next if given.key?(o.name)
@@ -460,6 +508,11 @@ module Bor
           else
             v = expr(a.expression)
             next if v.type == :nil || v.type == [:arr, :nil]
+            # A list of unknown length can only go to a method that takes the rest as a list (bind_args).
+            if v.parts.nil? && !v.lit.is_a?(Array) && arr?(v.type) && a.equal?(args.reject { _1.is_a?(Prism::KeywordHashNode) || _1.is_a?(Prism::BlockArgumentNode) }.last)
+              vals << V.new(settle(v).code, [:splat_of, v.type])
+              next
+            end
             nope("a splat of #{show(v.type)}", a) unless (v.parts && v.parts[0] == :list) || v.lit.is_a?(Array)
             vals.concat(spread(v, 0, true))
           end

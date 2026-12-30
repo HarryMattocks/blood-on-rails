@@ -46,7 +46,7 @@ pub struct Rt {
     binds: Vec<Bind>,
     rels: Vec<Rel>,
     failed: Vec<Failed>,
-    db: u64, stmts: Map<str, u64>, in_tx: bool, wrote: bool, whole: bool, lost: bool, asked: u32, zones: Zones, pg: bool, rescues: bool, preload: Vec<(u32, S)>, typed: Vec<(u64, S, S)>,
+    db: u64, stmts: Map<str, u64>, in_tx: bool, wrote: bool, whole: bool, lost: bool, place: str, asked: u32, route: u64, odds: Vec<(u32, u32)>, zones: Zones, pg: bool, rescues: bool, preload: Vec<(u32, S)>, typed: Vec<(u64, S, S)>,
     // the request
     method: str, path: str, base: str, format: S, format_given: bool,
     agent: str, origin: Option<str>, token: Option<str>, none_match: Option<str>, req_id: Option<str>,
@@ -68,7 +68,7 @@ pub fn Rt.new(db: u64) -> Rt {
     let nil = S { v: 0 }
     Rt {
         text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", jump: 0, app_err: 0,
-        params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, asked: 0, zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
+        params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, place: "", asked: 0, route: 0, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], started: 0, now: 0, sid: "", csrf: "", live: false, more: [], flash: [], flash_next: [], flash_read: false,
         status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0,
@@ -84,6 +84,7 @@ pub fn Rt.reset(mut r: Rt) {
     r.app_err = 0
     r.wrote = false
     r.lost = false
+    if !r.place.is_empty() { r.place = "" }
     r.asked = 0
     r.rescues = false
     r.preload.truncate(0)
@@ -167,6 +168,9 @@ pub fn Rt.raise(mut r: Rt, e: Err, msg: str) -> Raise {
     r.err_msg = msg.clone()
     Raise {}
 }
+/// As nil_call; `place` is only for the log of what goes to Rails.
+@cold pub fn Rt.nil_at(mut r: Rt, name: str, place: str) -> Raise { if r.whole { r.place = place.clone() }
+    r.nil_call(name) }
 @cold pub fn Rt.nil_call(mut r: Rt, name: str) -> Raise { r.raise(.NoMethod, "undefined method '$name' for nil") }
 
 // Integers are 64 bits wide. A result that does not fit is an error, never a wrong number.
@@ -764,6 +768,21 @@ pub fn Rt.passes(r: Rt) -> bool {
     !r.wrote && (r.rescues || r.err is .Elsewhere | .Error | .NoMethod | .Database | .Range | .Argument | .BadAddress | .BadMime)
 }
 @cold pub fn Rt.elsewhere(mut r: Rt, why: str) -> Raise { r.raise(if r.wrote && !r.whole { .Error } else { .Elsewhere }, why) }
+
+/// Whether a route is worth trying: one that nearly always ends with Rails is left to it, but for a try now and then.
+pub fn Rt.worth(mut r: Rt, route: u64) fails { Raise } {
+    r.route = route
+    while r.odds.len() <= route { r.odds.push((0, 0)) }
+    let (tries, passed) = r.odds[route]
+    r.odds[route].0 = tries + 1
+    if tries >= 200 { r.odds[route] = (tries / 2, passed / 2) }
+    if r.whole && tries >= 20 && passed.to_u64() * 10 > tries.to_u64() * 8 && tries % 16 != 0 {
+        r.odds[route].1 = passed + 1
+        r.route = 4_294_967_295
+        fail r.raise(.NoRoute, "a route that nearly always ends with Rails") }
+}
+/// The request went to Rails after all.
+pub fn Rt.passed(mut r: Rt) { if r.route < r.odds.len() && r.err is .Elsewhere { r.odds[r.route].1 += 1 } }
 
 // ---------- includes(...) ----------
 
@@ -1567,3 +1586,4 @@ pub fn Rt.sql_like(mut r: Rt, s: S) -> S {
         r.text.push_byte(c) }
     r.done(at)
 }
+pub fn Rt.begins_with(r: Rt, s: S, word: str) -> bool { s.len() >= word.len() && std.bytes.eq(r.text.view_range(s.from(), s.from() + word.len()), word) }

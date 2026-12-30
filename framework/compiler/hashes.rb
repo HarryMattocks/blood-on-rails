@@ -20,7 +20,7 @@ module Bor
 
     # ---------- one of several types ----------
 
-    UNITABLE = %i[int float bool str sym time date nil safe uri span mspan ztime zone json jsonx]
+    UNITABLE = %i[int float bool str sym time date nil safe uri span dspan mspan ztime zone json jsonx]
     def unitable?(t) = UNITABLE.include?(t) || (t.is_a?(Array) && %i[arr inst obj hash tup enum rel].include?(t[0]))
     def kinds_of(t) = any?(t) ? t[1] : opt?(t) ? [*kinds_of(t[1]), :nil] : [t]
     def union(a, b)
@@ -67,6 +67,14 @@ module Bor
       return v if v.type == t
       return V.new(zero(t), t) if v.type == [:opt, :never] && (opt?(t) || any?(t))
       return as_any(settle(v), t) if any?(t) && v.type != :never && (kinds_of(v.type) - kinds_of(t)).empty?
+      # The same kinds but for nil: nil goes to Rails, whose error it is.
+      if any?(t) && any?(v.type) && kinds_of(v.type) - kinds_of(t) == [:nil]
+        # `v` is the name of an entry already seen not to be nil (compact).
+        return V.new(v.code, t) if v.code == "v"
+        v = held(v)
+        emit "if #{v.code} is .N { fail cx.rt.elsewhere(\"nil where a value is expected\") }"
+        return V.new(v.code, t)
+      end
       if any?(v.type) && !any?(t) && t != :never
         # Narrower than what it holds: right only for the kinds it names; any other is an error of ours.
         want = kinds_of(t)
@@ -416,12 +424,26 @@ module Bor
       end
       h
     end
+    # The function that finds a text or a number among a hash's keys.
+    def place_fn(kt)
+      t, pool = blood(kt), arrays(kt)
+      f = "place_#{t.gsub(/\W/, "_")}"
+      @fns[[:plain, f]] ||= ["fn #{f}(mut cx: Cx, h: u32, k: #{t}) -> i64 {", "let l = cx.h_all[h.to_u64()].0.to_u64()",
+        "for i in 0..#{pool}[l].len() { if #{t == "i64" ? "#{pool}[l][i] == k" : "cx.rt.same(#{pool}[l][i], k)"} { return i.to_i64() } }", "0 - 1", "}"]
+      f
+    end
     # Where a key stands, or -1.
     def hash_at(h, k)
-      return "(0 - 1)" if void?(h.type[1]) || k.type == :nil
+      return "(0i64 - 1)" if void?(h.type[1]) || k.type == :nil
       k = settle(k)
       k = to_text(k) if k.type.is_a?(Array) && k.type[0] == :enum
       k = held(k)
+      # Texts and numbers for keys: one function looks for them all.
+      if %i[str sym safe int].include?(h.type[1]) && %i[str sym safe int].include?(k.type) && (h.type[1] == :int) == (k.type == :int)
+        r = tmp
+        emit "let #{r}: i64 = #{place_fn(h.type[1])}(mut cx, #{h.code}, #{k.code})"
+        return r
+      end
       i, r = tmp, tmp
       emit "let #{r}: i64 = 0 - 1"
       emit "for #{i} in 0..#{hkeys(h)}.len() {"
@@ -440,6 +462,16 @@ module Bor
       return if void?(h.type[1])
       k, v = coerce(settle(k), h.type[1]), coerce(real(v), h.type[2])
       k, v = held(k), held(v)
+      if %i[str sym safe int].include?(h.type[1]) && !void?(h.type[2])
+        ks, vs = arrays(h.type[1]), arrays(h.type[2])
+        f = "put_#{ks[/a_(\w+)/, 1]}_#{vs[/a_(\w+)/, 1]}"
+        @fns[[:plain, f]] ||= begin
+          at = "#{place_fn(h.type[1])}(mut cx, h, k)"
+          ["fn #{f}(mut cx: Cx, h: u32, k: #{blood(h.type[1])}, v: #{blood(h.type[2])}) {", "let at = #{at}", "let ks = cx.h_all[h.to_u64()].0.to_u64()", "let vs = cx.h_all[h.to_u64()].1.to_u64()",
+           "if at >= 0 { #{vs}[vs][at.to_u64()] = v } else { #{ks}[ks].push(k)", "#{vs}[vs].push(v) }", "}"]
+        end
+        return emit("#{f}(mut cx, #{h.code}, #{k.code}, #{v.code})")
+      end
       at = hash_at(h, k)
       return emit("if #{at} < 0 { #{hkeys(h)}.push(#{k.code}) }") if void?(h.type[2])
       emit "if #{at} >= 0 { #{hvals(h)}[#{at}.to_u64()] = #{v.code} } else { #{hkeys(h)}.push(#{k.code})\n#{hvals(h)}.push(#{v.code}) }"
@@ -690,6 +722,16 @@ module Bor
       one = -> { args.size == 1 or nope("#{n.name} with #{args.size} arguments", n); settle(expr(args[0])) }
       case n.name
       when :[] then hash_get(me, one.())
+      when :to_query, :to_param
+        # Each pair as `name=value`, both written as a form writes them, in the order of the texts.
+        return nil unless args.empty? && %i[str sym].include?(kt) && (void?(vt) || %i[int str sym nil bool].include?(bare(vt)))
+        list = new_list(:str)
+        to_s = Prism.parse("x.to_s").value.statements.body[0]
+        walk(me) do |k, v|
+          s = settle(typed_call(v, to_s, [], true))
+          emit "#{slot(arrays(:str), list)}.push(#{settle(V.new(nil, :str, nil, [hold("form_part(mut cx, #{k.code})", :str), "=", hold("form_part(mut cx, #{s.code})", :str)])).code})"
+        end
+        hold("cx.rt.after_first(cx.rt.query_of(#{slot(arrays(:str), list)}.clone()))", :str)
       when :dig
         v = hash_get(me, settle(expr(args[0])))
         return v if args.size == 1
@@ -845,7 +887,7 @@ module Bor
     def grow(n, type)
       r = n.receiver
       # list << a << b: the list is what the first << was asked of.
-      r = r.receiver while r.is_a?(Prism::CallNode) && %i[<< push append concat].include?(r.name) && r.receiver
+      r = r.receiver while r.is_a?(Prism::CallNode) && %i[<< push append concat add merge].include?(r.name) && r.receiver
       # A list reached through a method that only hands out an instance variable (`def items = (@items ||= [])`).
       if r.is_a?(Prism::CallNode) && r.receiver.nil? && r.arguments.nil? && (acc = accessor_of(r.name))
         learn([:ivar, @fn.kind == :object ? @fn.me.type[1] : @fn.cls, acc], type)
@@ -869,12 +911,24 @@ module Bor
     # ---------- going through lists and hashes ----------
 
     # Runs the block for each element inside a loop: an element of a list, or the key and value of a hash.
+    # A list written inside a list is remembered thing by thing, so that a block compiled once for each of them
+    # (`[[a, b], [c, d]].each { |x, y| }`, gone through one by one) is given each thing as it is.
+    def on_array_node(n)
+      return super if n.elements.any?(Prism::SplatNode) || n.elements.none?(Prism::ArrayNode)
+      vs = n.elements.map do |e|
+        v = expr(e)
+        s = settle(v)
+        (@shapes ||= {}.compare_by_identity)[s] = v.parts[1] if e.is_a?(Prism::ArrayNode) && v.parts && v.parts[0] == :list && !s.equal?(v)
+        s
+      end
+      list_of(vs, vs.all? { !_1.lit.nil? } ? vs.map(&:lit) : nil)
+    end
+    def spread(v, n, all = false) = @shapes&.key?(v) ? @shapes[v].dup : super
     UNROLLED = %i[each each_with_index map collect flat_map filter_map]
     def written_out(me)
       vs = me.type == :options && me.lit.is_a?(Hash) ? me.lit.map { |k, v| maybe(v) ? (return nil) : list_of([from_ruby(k) || (return nil), v]) } : me.parts && me.parts[0] == :list ? me.parts[1] : nil
-      vs && vs.size.between?(1, 16) && vs.all? { known?(_1) } ? vs : nil
+      vs && vs.size.between?(1, 16) ? vs : nil
     end
-    def known?(v) = v.parts && v.parts[0] == :list ? v.parts[1].all? { known?(_1) } : !v.lit.nil? || v.type == :nil
     def walk(me, unroll: false)
       if unroll && me.parts && me.parts[0] == :list && me.parts[1].size <= 64 && (me.parts[1].any? { unkept?(_1) } || @unrolled&.[](me) == :each)
         return me.parts[1].each_with_index { |x, i| yield x, from_ruby(i) }
@@ -926,13 +980,15 @@ module Bor
       t = got.map(&:type).reduce { |a, b| join(a, b) }
       return [list_of([]), code] if t.nil? || t == :never
       list = hold("#{arrays(t)}_new([])", [:arr, t])
-      [list, code.map { |l| l.start_with?(mark) ? "#{slot(arrays(t), list)}.push(#{coerce(got[l[mark.size..].to_i], t).code})" : l }]
+      # What it takes to make a thing the kind the list holds is written where the thing is put in.
+      [list, code.flat_map { |l| next [l] unless l.start_with?(mark); made, v = lines { coerce(got[l[mark.size..].to_i], t) }; [*made, "#{slot(arrays(t), list)}.push(#{v.code})"] }]
     end
     def splice(code) = @fn.lines.concat(code)
     def push(list, v) = emit("#{slot(arrays(list.type[1]), list)}.push(#{coerce(real(v), list.type[1]).code})")
     def elem(me) = hash?(me.type) ? [:tup, [me.type[1], me.type[2]]] : me.type[1]
     def as_list(me)
       me = real(me)
+      me = need(me, :to_ary) if opt?(me.type)
       if tup?(me.type)
         vs = spread(me, 0)
         t = vs.map(&:type).reduce { |a, b| join(a, b) }
@@ -976,6 +1032,8 @@ module Bor
       # A short list or hash written in the source, gone through by a block that does not compile for a thing known
       # only when the page runs: the block is compiled once for each thing, which is then known.
       if blk && UNROLLED.include?(name) && !(@unrolled ||= {}.compare_by_identity)[me] && (vs = written_out(me))
+        # What the page has written so far is put down first: it is not written again when the block is tried again.
+        flush if view?
         size, depth, vars = @fn.lines.size, @fn.depth, @fn.vars.dup
         begin
           @unrolled[me] = :tried
@@ -986,6 +1044,7 @@ module Bor
           raise if @fn.lines.size < size
           @fn.lines.slice!(size..)
           @fn.depth, @fn.vars = depth, vars
+          @pending = nil
           one = V.new(nil, [:arr, :mixed], nil, [:list, vs])
           @unrolled[one] = :each
           got = list_call(one, n, args, used)
@@ -1076,7 +1135,9 @@ module Bor
               else add.(v) end
             when :flat_map, :collect_concat
               v = real(v)
-              if arr?(v.type) then walk(v) { |y| add.(y) } elsif tup?(v.type) then spread(v, 0).each { add.(_1) } else add.(v) end
+              if arr?(v.type) then walk(v) { |y| add.(y) } elsif tup?(v.type) then spread(v, 0).each { add.(_1) }
+              elsif opt?(v.type) && arr?(v.type[1]) then some(held(v), -> { emit "fail cx.rt.elsewhere(\"nil among the lists of flat_map\")" }) { |l| walk(l) { |y| add.(y) } }
+              else add.(v) end
             else add.(v) end
           end
         end
@@ -1482,6 +1543,7 @@ module Bor
       one = ->(x) do
         x = real(x)
         if arr?(x.type) then flatten_into(x, add) elsif tup?(x.type) then spread(x, 0).each { one.(_1) }
+        elsif opt?(x.type) && (arr?(x.type[1]) || tup?(x.type[1])) then some(held(x), -> { emit "fail cx.rt.elsewhere(\"nil among the lists of flatten\")" }) { |l| one.(l) }
         elsif any?(x.type) && kinds_of(x.type).any? { arr?(_1) || tup?(_1) } then fan(x, effect: true) { |y| one.(y); NIL }
         else add.(x) end
       end

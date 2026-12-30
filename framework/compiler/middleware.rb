@@ -59,11 +59,16 @@ module Bor
       name = n.slice.delete_prefix("::")
       owner = name.include?("::") ? @app.const(name.rpartition("::")[0], @fn.mod) : @fn.mod
       short = name.rpartition("::")[2]
-      scopes = owner.is_a?(Module) ? owner.name.to_s.split("::").then { |p| p.size.downto(1).map { |k| Object.const_get(p.first(k).join("::")) } } : []
+      scopes = owner.is_a?(Module) ? App.name_of(owner).to_s.split("::").then { |p| p.size.downto(1).map { |k| Object.const_get(p.first(k).join("::")) } } : []
       holder = [*scopes, Object].find { _1.const_defined?(short, false) } || [*scopes, Object].find { _1.const_defined?(short) }
       # Not found is not the same as nothing: a constant may be nil where the app is built and a text where it is served.
       return super unless holder && @app.varies?(short, owner)
       full = holder == Object ? short : "#{holder.name}::#{short}"
+      # One that is no single text or number is taken as it is here, and must be the same where the app is served.
+      if x && !Facts.kind(x) && (v = from_ruby(x))
+        facts.same(["constant", full], "the constant #{full}")
+        return v
+      end
       fact(["const", full], "the constant #{full}", n)
     end
 
@@ -1102,3 +1107,4 @@ require_relative "hashes"
 require_relative "ruby"
 require_relative "pages"
 require_relative "uri"
+require_relative "sets"

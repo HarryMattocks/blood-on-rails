@@ -22,25 +22,36 @@ module Bor
         return one_text(n, pre + k, opts, fallback, html_helper)
       end
       nope("t with a key that is worked out", n) unless key.parts && key.parts.any?(String)
-      ps = [pre, *key.parts].reject { _1 == "" }
+      # A part that is known here (a method compiled for the one word it was called with) is written into the key.
+      ps = squeeze([pre, *key.parts].map { |p| p.is_a?(V) && !p.parts && (p.lit.is_a?(Symbol) || p.lit.is_a?(String)) ? p.lit.to_s : p }).reject { _1 == "" }
+      return one_text(n, ps[0].start_with?(".") ? lazy(n) + ps[0] : ps[0], opts, fallback, html_helper) if ps.size == 1 && ps[0].is_a?(String)
       ps[0] = lazy(n) + ps[0] if ps[0].is_a?(String) && ps[0].start_with?(".")
-      choice(n, ps, opts, html_helper)
+      choice(n, ps, opts, html_helper, fallback)
     end
 
     # t("status.#{status}"): the texts such a key can name are known, so the page picks among them.
-    def choice(n, ps, opts, html_helper)
+    def choice(n, ps, opts, html_helper, fallback = nil)
       ps = ps.map { |p| p.is_a?(String) ? p : settle(need(to_text(p), :to_s)) }
       ps = ps.map { |p| p.is_a?(V) && p.type == :int ? hold("cx.rt.digits_str(#{p.code}, 1)", :str) : p }
       nope("a key with #{ps.grep(V).map { show(_1.type) }.join(", ")} in it", n) unless ps.grep(V).all? { %i[str sym].include?(_1.type) }
       re = /\A#{ps.map { _1.is_a?(String) ? Regexp.escape(_1) : "(.+)" }.join}\z/
       keys = known_texts.select { re.match?(_1) }
       keys = keys.reject { |k| ps.grep(V).size == 1 && k[re, 1].include?(".") }
+      # `I18n.t(key, default: nil)`: a text that is missing is nil.
+      missing_is_nil = fallback && fallback.type == :nil && !html_helper
+      return NIL if missing_is_nil && keys.empty?
       nope("a key that fits #{keys.size} texts", n) unless keys.size.between?(1, 120)
       html = html_helper && keys.any? { _1.match?(/(\b|_|\.)html\z/) }
       nope("a key that names HTML and plain texts", n) if html && !keys.all? { _1.match?(/(\b|_|\.)html\z/) }
       whole = settle(V.new(nil, :str, nil, squeeze(ps)))
       out = tmp
       arms = keys.map { |k| [k, lines { settle(one_text(n, k, opts, nil, html_helper)) }] }
+      if missing_is_nil
+        emit "let #{out}: Option<rt.S> = .None"
+        arms.each_with_index { |(k, (code, v)), i| emit "#{"} else " if i.positive?}if cx.rt.same(#{whole.code}, #{text(k)}) {"; @fn.lines.concat(code); emit "#{out} = .Some(#{v.code})" }
+        emit "}"
+        return V.new(out, [:opt, :str])
+      end
       emit "let #{out}: rt.S = #{zero(:str)}"
       arms.each_with_index { |(k, (code, v)), i| emit "#{"} else " if i.positive?}if cx.rt.same(#{whole.code}, #{text(k)}) {"; @fn.lines.concat(code); emit "#{out} = #{v.code}" }
       emit "} else { fail cx.rt.elsewhere(\"a text that is missing\") }"

@@ -16,12 +16,14 @@ require_relative "timezones"
 require_relative "writes"
 require_relative "json"
 require_relative "records"
+require_relative "kept"
+require_relative "merge"
 
 module Bor
   # Writes the Blood package for an app.
   class Build
     ROOT = File.expand_path("..", __dir__)
-    attr_reader :skipped, :table, :left
+    attr_reader :skipped, :table, :left, :partly
     def initialize(app) = @app = app
 
     def source
@@ -34,7 +36,8 @@ module Bor
       if (only = ENV["BOR_ONLY"]) # for work on the compiler
         @app.routes.each { |r| @skipped[r] ||= Unsupported.new("left out by BOR_ONLY") unless "#{r} #{r.controller}##{r.action}".match?(Regexp.new(only)) }
       end
-      probe if @app.routes.size - @skipped.size > 40
+      @partly = {}
+      probe
       # A route that does not compile is left to the engine, with the reason kept for `bor check`.
       begin
         c.run { table = @app.routes.filter_map { |r| next if @skipped.key?(r); @trying = r; r.controller == "rails/health" ? [r, nil] : [r, c.action(r)] }; c.around(table, @blocked) }
@@ -59,6 +62,7 @@ module Bor
         retry
       end
       @table = table
+      @partly.select! { |r, _| table.any? { |x, _| x.equal?(r) } }
       @left = c.left
       c.program(table)
     end
@@ -79,7 +83,7 @@ module Bor
             c = Compiler.new(@app)
             why = begin
               c.run { c.action(r) }
-              nil
+              c.left.any? ? [:partly, c.left.keys] : nil
             rescue Unsupported => e
               [e.message, e.at]
             rescue StandardError, SystemStackError => e
@@ -95,7 +99,8 @@ module Bor
       }.each do |pid, out|
         until out.eof?
           i, why = Marshal.load(out)
-          @skipped[@app.routes[i]] = Unsupported.new(*why) if why
+          if why && why[0] == :partly then @partly[@app.routes[i]] = why[1]
+          elsif why then @skipped[@app.routes[i]] = Unsupported.new(*why) end
         end
         Process.wait(pid)
       end
@@ -127,7 +132,9 @@ module Bor
       fresh.push("facts: rt.Facts.new(conf.clone())", "mw: rt.Mw.new()")
       models.each { |m| fields << "r_#{flat(m).underscore}: Vec<R_#{flat(m)}>"; fresh << "r_#{flat(m).underscore}: []"; reset << "cx.r_#{flat(m).underscore}.truncate(0)" }
       @arrays.each { |n, b| fields << "a_#{n}: Vec<Vec<#{b}>>"; fresh << "a_#{n}: []"; reset << "cx.a_#{n}.truncate(0)" }
-      @ivars.each { |(cls, n), t| next unless t; f = ivar_name(cls, n); fields << "#{f}: #{blood(opt(t))}"; fresh << "#{f}: .None"; reset << "cx.#{f} = .None" }
+      places = {}
+      @ivars.each { |(cls, n), t| next unless t; f = ivar_name(cls, n); next if places[f]; places[f] = true; fields << "#{f}: #{blood(opt(t))}"; fresh << "#{f}: #{zero(opt(t))}"; reset << "cx.#{f} = #{zero(opt(t))}" }
+      kept_fields.each { |f, t| fields << "#{f}: #{t}"; fresh << "#{f}: .None" }
       # Pools of objects, tuples and hashes, and what the constants made of them, which stays (objects.rb).
       more = state
       fields.concat(more[0]); fresh.concat(more[1]); reset.concat(more[2]); keeping(fields, fresh, reset)
@@ -135,13 +142,14 @@ module Bor
       models.each { out.concat(struct(_1)) }
       out.concat(more[3])
       @arrays.each { |n, b| out << "fn Vec_new_#{n}(mut a: Vec<Vec<#{b}>>, xs: [#{b}]) -> u32 { a.push(xs.to_vec())" << "(a.len() - 1).to_u32() }" }
-      code = @fns.values.compact.flatten.join("\n")
+      code, renamed = merged(@fns.values.compact.map(&:flatten).reject(&:empty?))
       code = code.gsub(/cx\.a_(\w+?)_new\(\[/) { "Vec_new_#{$1}(mut cx.a_#{$1}, [" }
       out << code
       out << HELPERS
-      out.concat(dispatch(table))
+      out.concat(dispatch(table.map { |r, f| [r, f && renamed.fetch(f, f)] }))
       hdr = "x-frame-options: SAMEORIGIN\r\nx-xss-protection: 0\r\nx-content-type-options: nosniff\r\nx-permitted-cross-domain-policies: none\r\nreferrer-policy: strict-origin-when-cross-origin\r\n"
       out << learned
+      out << "fn forget(mut cx: Cx) { #{kept_fields.map { |f, _| "cx.#{f} = .None" }.join("\n")} }"
       out << main_for(MAIN).sub("%PG%", pg?.to_s).sub("%STAGED%", chained?.to_s).sub("%KINDS%") { "[#{Mime::EXTENSION_LOOKUP.keys.map { |k| q(k.to_s) }.join(", ")}]" }.sub("%WANTED%") { "[#{(@headers || {}).keys.map { |h| q(h) }.join(", ")}]" }.sub("%ROUTES%", table.size.to_s).sub("%HEALTH%") { health(table) }.sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
       indent(out.join("\n"))
     end
@@ -165,18 +173,8 @@ module Bor
       if end > at { let c = cx.rt.text.byte(at)
       if c >= 'a' && c <= 'z' { cx.rt.text.set(at, c - 32) } }
       }
-      fn url_part(mut cx: Cx, s: rt.S) -> rt.S {
-      let t = cx.rt.owned(s)
-      let o = ""
-      std.enc.push_percent(mut o, t, .Component)
-      cx.rt.str(o)
-      }
-      fn form_part(mut cx: Cx, s: rt.S) -> rt.S {
-      let t = cx.rt.owned(s)
-      let o = ""
-      std.enc.push_percent(mut o, t, .Component)
-      cx.rt.str(o.replace("%20", "+"))
-      }
+      fn url_part(mut cx: Cx, s: rt.S) -> rt.S { cx.rt.path_part(s) }
+      fn form_part(mut cx: Cx, s: rt.S) -> rt.S { cx.rt.query_part(s) }
       fn split_words(mut cx: Cx, s: rt.S, into: u32) {
       let i = s.from()
       let end = i + s.len()
@@ -200,6 +198,13 @@ module Bor
       }
       // Empty ones at the end are dropped, as in Ruby.
       while cx.a_rt_s[into.to_u64()].len() > 0 && cx.a_rt_s[into.to_u64()][cx.a_rt_s[into.to_u64()].len() - 1].len() == 0 { let _ = try cx.a_rt_s[into.to_u64()].pop() }
+      }
+      // Float#to_s. Very large and very small ones Ruby writes with an exponent of its own: those are Rails'.
+      fn float_str(mut cx: Cx, f: f64) -> rt.S fails { rt.Raise } {
+      let a = std.f64.abs(f)
+      if !(a < 1.0e15) || (a < 0.0001 && a != 0.0) { fail cx.rt.elsewhere("a number written with an exponent") }
+      let s = "$f"
+      cx.rt.str(if s.contains(".") { s } else { "$s.0" })
       }
       fn float_text(mut cx: Cx, f: f64) {
       let s = "$f"
@@ -231,9 +236,10 @@ module Bor
       } catch { rt.Raise { .. } => {
       cx.rt.undo_tx()
       // With the engine behind us, what is not ours is handed over: status 0 says so to the front.
+      cx.rt.passed()
       if conf.engine && cx.rt.passes() { http.Response { status: 0, content_type: "", headers: "", body: .Empty } } else { cx.rt.failed_answer(conf) }
       } }
-      if conf.log { std.sys.Stdio.eprintln("${cx.rt.method} ${cx.rt.path} ${done.status} ${(std.sys.Clock.now() - cx.rt.started) / 1000}us${if done.status == 0 { " to Rails: ${cx.rt.err_msg}" } else { "" }}") }
+      if conf.log { std.sys.Stdio.eprintln("${cx.rt.method} ${cx.rt.path} ${done.status} ${(std.sys.Clock.now() - cx.rt.started) / 1000}us${if done.status == 0 { " to Rails: ${cx.rt.err_msg} ${cx.rt.place}" } else { "" }}") }
       done
       }
 
@@ -257,6 +263,7 @@ module Bor
       state.with_mutex { mut cx => answer(mut cx, req, conf) }
       }
       fn any() -> bool { usable && state.with_mutex { mut cx => cx.facts.on } }
+      fn forget() { if usable { state.with_mutex { mut cx => forget(mut cx) } } }
       fn learn(facts: [u8]) -> str { if usable { state.with_mutex { mut cx => learn(mut cx, facts) } } else { "-" } }
       }
 
@@ -319,7 +326,7 @@ end
 if $0 == __FILE__
   b = Bor::Build.new(Bor::App.new(ARGV[0]))
   b.write(ARGV[1])
-  puts "compiled #{b.table.size} of #{b.table.size + b.skipped.size} routes"
+  puts "compiled #{b.table.size} of #{b.table.size + b.skipped.size} routes#{", #{b.partly.size} of them with branches that are Rails'" if b.partly&.any?}"
   b.left.each_key { puts "  in part: #{_1}" } if ENV["BOR_LEFT"]
   b.skipped.group_by { |r, e| [e.message, e.at] }.sort_by { -_2.size }.first(Integer(ENV.fetch("TOP", 25))).each { |(m, at), rs| puts "#{rs.size.to_s.rjust(4)}  #{m}  (#{at}) e.g. #{rs[0][0]}" }
 end

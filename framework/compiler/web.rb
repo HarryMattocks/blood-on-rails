@@ -40,6 +40,7 @@ module Bor
       vals, opts = arguments(args)
       # Options that are only known when the page is asked for go into the query.
       late = vals.pop if vals.any? && hash?(vals.last.type)
+      opts = vals.pop.lit.merge(opts) if vals.any? && vals.last.type == :options && vals.last.lit
       link_for(r, vals, late ? opts.merge("\0late": late) : opts.dup, full: m[2] == "url")
     end
     def link_for(r, vals, opts, full: false)
@@ -55,7 +56,9 @@ module Bor
         parts << "/" if parts.empty? || (full && parts.size == 1)
         segs = nil
       end
-      segs&.each { |s| parts << "/"; parts << (s.start_with?(":") ? param_of(opts.delete(s[1..].to_sym) || nope("the address needs #{s[1..]}")) : s) }
+      # What a hash known only when the page is asked for has under a name of the address goes there.
+      from_late = ->(k) { late && hash_get(late, from_ruby(late.type[1] == :str ? k : k.to_sym)) }
+      segs&.each { |s| parts << "/"; parts << (s.start_with?(":") ? param_of(opts.delete(s[1..].to_sym) || from_late.(s[1..]) || nope("the address needs #{s[1..]}")) : s) }
       parts << "/" if segs&.empty?
       if (f = opts.delete(:format)) then parts << "." << f.lit.to_s end
       anchor = opts.delete(:anchor)
@@ -104,7 +107,14 @@ module Bor
         end
         return need(V.new("#{rec(v)}.c_id", [:opt, :int]), :to_param)
       end
+      if v.type.is_a?(Array) && v.type[0] == :inst
+        v = settle(typed_call(v, Prism.parse("x.to_param").value.statements.body[0], [], true) || nope("#{show(v.type)} in an address"))
+        v = need(v, :to_param)
+      end
       return v if v.type == :int
+      if any?(v.type)
+        v = fan(v) { |x| x.type == :nil ? V.new("0", :never).tap { emit "if true { fail cx.rt.elsewhere(\"an address that needs what is nil\") }" } : settle(V.new(nil, :str, nil, [typed_call(x, Prism.parse("x.to_param").value.statements.body[0], [], true) || typed_call(x, Prism.parse("x.to_s").value.statements.body[0], [], true)])) }
+      end
       hold("url_part(mut cx, #{v.code})", :str)
     end
     def route_named(name) = @app.routes.find { _1.name == name }
@@ -113,6 +123,8 @@ module Bor
     def address(v, full: false)
       return v unless v.type.is_a?(Array) || v.type == :nil
       v = need(v, :to_model)
+      # Never reached: what came before it always raises.
+      return from_ruby("") if v.type == :never
       return v if v.type == :str
       nope("a link to #{show(v.type)}") unless v.type.is_a?(Array) && v.type[0] == :obj
       r = route_named(key_of(v.type[1])) or nope("no route for a #{v.type[1]}")
@@ -491,7 +503,7 @@ module Bor
       nope("a cookie with #{(o.keys - %i[value expires httponly same_site secure path]).join(", ")}", n) if (o.keys - %i[value expires httponly same_site secure path]).any? || !root_path?(o[:path])
       x = need(settle(o[:value]), :value)
       till = o[:expires] && settle(o[:expires])
-      at = if till then till.type == :span ? "Option.Some(cx.rt.now + #{till.code})" : till.type == :mspan ? "Option.Some(rt.months_on(cx.rt.now, #{till.code}))" : till.type == :time ? "Option.Some(#{till.code})" : nope("this expires:", n)
+      at = if till then %i[span dspan].include?(till.type) ? "Option.Some(cx.rt.now + #{till.code})" : till.type == :mspan ? "Option.Some(rt.months_on(cx.rt.now, #{till.code}))" : till.type == :time ? "Option.Some(#{till.code})" : nope("this expires:", n)
            elsif kind.include?("p") then "Option.Some(rt.years_on(cx.rt.now, 20))" else "Option<i64>.None" end
       at = hold(at, [:opt, :time]).code
       if kind.include?("s")
@@ -521,8 +533,9 @@ module Bor
         c = truth(expr(x.predicate))
         c = "!(#{c})" if x.is_a?(Prism::UnlessNode)
         @fn.depth += 1
-        a, = lines { write_node(pick.(x.statements), nil, raw) if x.statements }
-        b, = lines { write_node(no, nil, raw) if no }
+        a, p = lines { or_rails(x.statements) { write_node(pick.(x.statements), nil, raw) if x.statements; NIL } }
+        b, r = lines { or_rails(no) { write_node(no, nil, raw) if no; NIL } }
+        raise p.lit if p.lit.is_a?(StandardError) && r.lit.is_a?(StandardError)
         @fn.depth -= 1
         emit "if #{c} {"
         @fn.lines.concat(a)
@@ -764,9 +777,41 @@ module Bor
         page " />"
       end
     end
+    # image_path("court/lines-#{camera}.svg"): the app's files whose names fit are known, so the page picks among them.
+    def do_image_path(n, args)
+      nope("image_path with options", n) if args.size > 1
+      v = expr(args[0])
+      return from_ruby(ActionController::Base.helpers.image_path(v.lit)) if v.lit.is_a?(String)
+      nope("image_path of a name that is worked out", n) unless v.parts && v.parts.any?(String) && defined?(Propshaft)
+      ps = v.parts.map { |p| p.is_a?(String) ? p : settle(to_text(p)) }
+      re = /\A#{ps.map { _1.is_a?(String) ? Regexp.escape(_1) : "(.+)" }.join}\z/
+      fit = Rails.application.assets.load_path.assets.map { _1.logical_path.to_s }.select { re.match?(_1) }
+      nope("image_path that fits #{fit.size} files", n) unless fit.size.between?(1, 100)
+      name = settle(V.new(nil, :str, nil, ps))
+      r = tmp
+      emit "let #{r}: rt.S = rt.S { v: 0 }"
+      fit.each_with_index { |f, i| emit "#{"} else " if i.positive?}if cx.rt.reads(#{name.code}, #{q(f)}) { #{r} = #{text(ActionController::Base.helpers.image_path(f))}" }
+      emit "} else { fail cx.rt.elsewhere(\"an image there is not\") }"
+      V.new(r, :str)
+    end
+    # A picture whose address is known only when the page is asked for: a whole address stands as it is; the name of one
+    # of the app's own files would need its digest.
+    def image_from(v, o)
+      v = need(v, :to_str)
+      v = fan(v) { |x| %i[str safe].include?(x.type) ? V.new(x.code, :str) : nope("image_tag of #{show(x.type)}") } if any?(v.type)
+      nope("image_tag of #{show(v.type)}") unless %i[str safe].include?(v.type)
+      v = hold(v.code, v.type)
+      emit "if !(cx.rt.begins_with(#{v.code}, \"/\") || cx.rt.begins_with(#{v.code}, \"http://\") || cx.rt.begins_with(#{v.code}, \"https://\")) { fail cx.rt.elsewhere(\"image_tag of a file named by the page\") }"
+      page "<img"
+      attrs(o)
+      attr("src", v)
+      page " />"
+    end
     def write_tag_image_tag(_n, args, _b)
       o = options_of(args)
-      s = expr(args[0]).lit or nope("image_tag with a computed name")
+      s = expr(args[0])
+      return image_from(settle(s), o) if s.lit.nil?
+      s = s.lit
       page "<img"
       attrs(o)
       page " src=\"#{s.match?(%r{\A(/|https?:)}) ? s : asset(s, "")}\" />"

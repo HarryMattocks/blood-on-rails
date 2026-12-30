@@ -159,12 +159,12 @@ module Bor
       v = settle(v)
       return v unless opt?(v.type) || v.type == :nil
       if v.type == :nil
-        emit "if true { fail cx.rt.nil_call(#{q(name.to_s)}) }"
+        emit "if true { fail cx.rt.nil_at(#{q(name.to_s)}, #{q(where_now)}) }"
         return V.new("0", :never)
       end
       v = hold(v.code, v.type) if v.code.start_with?("(")
       t = tmp
-      emit "let .Some(#{t}) = #{v.code} else { fail cx.rt.nil_call(#{q(name.to_s)}) }"
+      emit "let .Some(#{t}) = #{v.code} else { fail cx.rt.nil_at(#{q(name.to_s)}, #{q(where_now)}) }"
       V.new(t, v.type[1])
     end
 
@@ -233,14 +233,44 @@ module Bor
     def body(node)
       return NIL unless node
       list = node.is_a?(Prism::StatementsNode) ? node.body : [node]
-      list[0..-2].each { stmt(_1) }
+      # What stands after something that never comes back (a return, a raise) is not part of the program.
+      list[0..-2].each_with_index do |x, i|
+        return V.new("0", :never) if stmt(x).then { |v| v.is_a?(V) && v.type == :never }
+        # After `return unless allowed?` the rest is a branch like any other: when it cannot be compiled, only the requests
+        # that come to it are Rails'. Not for an action itself, which would then be compiled for nothing.
+        if guard?(x) && !at_the_action?
+          return or_rails(node) { body_of(list[(i + 1)..]) }.then { |v| v.lit.is_a?(StandardError) ? V.new("0", :never) : v }
+        end
+      end
       list.any? ? expr(list.last) : NIL
     end
+    def body_of(list) = body(Prism::StatementsNode === list ? list : Rest.new(list))
+    # The statements left of a body.
+    Rest = Struct.new(:body) do
+      def is_a?(k) = k == Prism::StatementsNode || super
+      def compact_child_nodes = body
+      def type = :statements_node
+      def location = body[0].location
+      def slice = body.map(&:slice).join("\n")
+    end
+    def guard?(n)
+      return false unless n.is_a?(Prism::IfNode) || n.is_a?(Prism::UnlessNode)
+      leaves = ->(x) { x.is_a?(Prism::ReturnNode) || (!x.is_a?(Prism::BlockNode) && !x.is_a?(Prism::LambdaNode) && x.compact_child_nodes.any?(&leaves)) }
+      leaves[n]
+    end
+    # Whether the code is the action's own, not a method it calls or a callback.
+    def at_the_action?
+      d = @fn.def_node
+      @fn.kind == :controller && d.respond_to?(:name) && d.name.to_s == @fn.action.to_s
+    end
+    # File and line of what is being compiled, for what the log says.
+    def where_now = "#{@fn.file}:#{@line}"
     def stmt(node) = expr(node, used: false)
 
     def expr(node, used: true)
       nope("nothing where a value is expected") if node.nil?
       m = :"on_#{node.type}"
+      @line = node.location.start_line if node.location
       nope("`#{node.slice.lines.first.strip[0, 60]}` (#{node.type.to_s.delete_suffix("_node").tr("_", " ")})", node) unless respond_to?(m, true)
       %i[on_if_node on_unless_node on_case_node on_call_node].include?(m) ? send(m, node, used:) : send(m, node)
     rescue Unsupported => e
@@ -267,6 +297,7 @@ module Bor
     end
     def on_array_node(n)
       return spliced(n) if n.elements.any?(Prism::SplatNode)
+      # A list written inside a list keeps its things apart, so that a block that names them gets each as it is.
       vs = n.elements.map { settle(expr(_1)) }
       list_of(vs, vs.all? { !_1.lit.nil? } ? vs.map(&:lit) : nil)
     end
@@ -467,7 +498,8 @@ module Bor
       if a.type == :bool && [true, false].include?(a.lit) then return a.lit == stop_on_false ? settle(expr(n.right)) : a end
       return a if a.type == :nil && stop_on_false
       @fn.depth += 1
-      code, b = lines { settle(expr(n.right)) }
+      code, b = lines { or_rails(n.right) { settle(expr(n.right)) } }
+      b = V.new("0", :never) if b.lit.is_a?(StandardError)
       @fn.depth -= 1
       a, b = blend(a, b)
       ta = !stop_on_false && opt?(a.type) && a.type[1] != :bool ? a.type[1] : a.type
@@ -600,7 +632,7 @@ module Bor
     # A method called with a symbol, a number or true written in the code is compiled for that value, up to eight of them:
     # what hangs on it can then be worked out here. Not for a parameter the method gives another value.
     def literals_for(d, given)
-      lits = given.filter_map { |k, v| [k, v.lit] if v.type != :nil && !opt?(v.type) && (v.lit.is_a?(Symbol) || v.lit.is_a?(Integer) || v.lit == true || v.lit == false) }.to_h
+      lits = given.filter_map { |k, v| [k, v.lit] if v.type != :nil && !opt?(v.type) && (v.lit.is_a?(Symbol) || v.lit.is_a?(Integer) || v.lit == true || v.lit == false || (v.type.is_a?(Array) && v.type[0] == :inst && !v.lit.nil? && @known&.key?(v.lit))) }.to_h
       return lits if lits.empty?
       # Given another value further down, it is known up to there (settings.rb); in a loop, a block or a branch, not at all.
       lits = lits.except(*given_deep(d.node))
@@ -642,7 +674,7 @@ module Bor
       return V.new("!(#{truth(expr(n.receiver))})", :bool) if n.name == :!
       me = expr(n.receiver)
       return nil_query(me) if n.name == :nil?
-      typed_call(me, n, args, used) or nope("`#{n.name}` on #{show(me.type)}", n)
+      typed_call(me, n, args, used) or (me.type == :nil && !nil.respond_to?(n.name) ? need(me, n.name) : nope("`#{n.name}` on #{show(me.type)}", n))
     end
 
     # ---------- constants: the app has run once, so their values are known ----------
@@ -688,7 +720,13 @@ module Bor
       return NIL if me.type == :nil
       return typed_call(me, n, n.arguments&.arguments || [], used) || nope("`#{n.name}`", n) unless opt?(me.type)
       t = tmp
-      code, v = lines { settle(typed_call(V.new(t, me.type[1]), n, n.arguments&.arguments || [], used) || nope("`#{n.name}`", n)) }
+      code, v = lines { or_rails(n) { settle(typed_call(V.new(t, me.type[1]), n, n.arguments&.arguments || [], used) || nope("`#{n.name}`", n)) } }
+      if v.type == :never
+        emit "if #{me.code} is .Some(#{t}) {"
+        @fn.lines.concat(code)
+        emit "}"
+        return NIL
+      end
       r = opt(v.type)
       out = tmp
       emit "let #{out}: #{blood(r)} = #{zero(r)}" unless r == :nil
@@ -759,14 +797,21 @@ module Bor
         case op
         when :+, :-, :* then hold("cx.rt.#{{ :+ => :iadd, :- => :isub, :* => :imul }[op]}(#{a.code}, #{b.code})?", :int)
         when :/, :%
-          nope("division by a value that may be zero", n) unless b.lit && b.lit > 0
+          unless b.lit && b.lit != 0
+            b = hold(b.code, :int)
+            emit "if #{b.code} == 0 { fail cx.rt.elsewhere(\"a division by zero\") }"
+          end
           V.new(op == :/ ? "rt.floor_div(#{a.code}, #{b.code})" : "rt.modulo(#{a.code}, #{b.code})", :int)
         else V.new("(#{a.code} #{op} #{b.code})", :bool) end
       when %i[float float], %i[int float], %i[float int]
         x, y = coerce(a, :float).code, coerce(b, :float).code
         V.new("(#{x} #{op} #{y})", %i[+ - * / %].include?(op) ? :float : :bool)
       when %i[time span] then V.new("(#{a.code} #{op} #{b.code})", :time)
-      when %i[time time] then %i[< > <= >=].include?(op) ? V.new("(#{a.code} #{op} #{b.code})", :bool) : nil
+      when %i[float span], %i[span float], %i[int span], %i[span int]
+        # A length of time beside a number counts in seconds.
+        x, y = [a, b].map { |v| v.type == :span ? "(#{hold(v.code, :span).code}.to_f64() / 1000000.0)" : coerce(v, :float).code }
+        %i[< > <= >=].include?(op) ? V.new("(#{x} #{op} #{y})", :bool) : nil
+      when %i[time time] then op == :- ? V.new("((#{a.code} - #{b.code}).to_f64() / 1000000.0)", :float) : %i[< > <= >=].include?(op) ? V.new("(#{a.code} #{op} #{b.code})", :bool) : nil
       when %i[str str], %i[safe safe], %i[str safe]
         op == :+ ? V.new(nil, a.type == b.type ? a.type : :str, nil, [a, b]) : nil
       end || nope("`#{op}` between #{show(a.type)} and #{show(b.type)}", n)
@@ -790,7 +835,8 @@ module Bor
     # ---------- built-in types ----------
 
     def str_call(me, n, args, _used)
-      arg = ->(i) { need(expr(args[i]), n.name) }
+      # What comes after something that always raises is never reached, but it still has to be a text.
+      arg = ->(i) { v = need(expr(args[i]), n.name); v.type == :never ? V.new(zero(:str), :str) : v }
       case n.name
       when :to_s, :to_str then return V.new(me.code, me.type, me.lit, me.parts)
       when :html_safe then return V.new(me.code, :safe, me.lit, me.parts)
@@ -828,7 +874,13 @@ module Bor
       when :negative? then V.new("(#{me.code} < 0)", :bool)
       when :even? then V.new("(#{me.code} % 2 == 0)", :bool)
       when :odd? then V.new("(#{me.code} % 2 != 0)", :bool)
-      when :clamp then a, b = args.map { need(expr(_1), :clamp) }; V.new("std.num.clamp(#{me.code}, #{a.code}, #{b.code})", :int)
+      when :clamp
+        a, b = args.size == 1 ? expr(args[0]).then { |r| r.type == :range || (r.type == :bounds && r.lit.nil?) ? r.parts : nope("clamp to #{show(r.type)}", n) } : args.map { |x| v = settle(expr(x)); v.type == :nil ? v : need(v, :clamp) }
+        nope("clamp between #{show(a.type)} and #{show(b.type)}", n) unless [a, b].all? { |v| %i[int nil].include?(v.type) }
+        v = hold(me.code, :int)
+        v = hold("std.num.max(#{v.code}, #{a.code})", :int) unless a.type == :nil
+        v = hold("std.num.min(#{v.code}, #{b.code})", :int) unless b.type == :nil
+        v
       when :day, :days, :hour, :hours, :minute, :minutes, :second, :seconds, :week, :weeks
         k = { "day" => 86_400, "hour" => 3600, "minute" => 60, "second" => 1, "week" => 604_800 }[n.name.to_s.chomp("s")]
         V.new("(#{me.code} * #{k * 1_000_000})", :span)

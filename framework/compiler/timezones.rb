@@ -3,9 +3,9 @@ module Bor
   # their tables with the other facts. A time in a zone is the moment and the zone, and its hours are worked out when asked.
   module TimeZones
     NIL = V.new(".None", :nil)
-    def blood(t) = t == :ztime ? "rt.Zt" : t == :moment ? "i64" : super
+    def blood(t) = t == :ztime ? "rt.Zt" : %i[moment dspan day_count].include?(t) ? "i64" : super
     def zero(t) = t == :ztime ? "rt.Zt { t: 0, z: 0 }" : super
-    def show(t) = { ztime: "Time in a zone", zone: "TimeZone" }[t] || super
+    def show(t) = { ztime: "Time in a zone", zone: "TimeZone", dspan: "a number of days" }[t] || super
 
     def zones = @zones_at = facts.value(["zones"], "the time zones Rails knows") || nope("the time zones Rails knows")
     def zone_table = "cx.facts.text(#{zones})"
@@ -41,6 +41,10 @@ module Bor
       if k == Date && %i[yesterday tomorrow].include?(n.name) && args.empty?
         return V.new("(rt.floor_div(cx.rt.now, 86_400_000_000) #{n.name == :yesterday ? "-" : "+"} 1)", :date)
       end
+      if k == Process && n.name == :clock_gettime && args.size == 1
+        nope("a clock other than the monotonic one", n) unless args[0].slice.delete_prefix("::") == "Process::CLOCK_MONOTONIC"
+        return hold("(std.sys.Clock.now().to_f64() / 1.0e9)", :float)
+      end
       # A date read from a text. Written plainly, year, month and day; Rails knows the other ways.
       if k == Date && %i[iso8601 parse].include?(n.name) && args.size == 1
         s = need(settle(expr(args[0])), n.name)
@@ -63,7 +67,17 @@ module Bor
     end
 
     def time_call(me, n, args, used)
+      if args.empty? && EDGES.include?(n.name)
+        me = held(me)
+        d = turning("rt.floor_div(#{me.code}, 86_400_000_000)", n.name)
+        return hold(n.name.to_s.match?(/end|sunday/) ? "(#{d} + 1) * 86_400_000_000 - 1" : "#{d} * 86_400_000_000", :time)
+      end
+      if args.empty? && STEPS.include?(n.name)
+        k = { next_month: "1", prev_month: "0 - 1", last_month: "0 - 1", next_year: "12", prev_year: "0 - 12", last_year: "0 - 12" }[n.name]
+        return hold("rt.months_on(#{me.code}, #{k})", :time)
+      end
       case n.name
+      when :beginning_of_minute, :at_beginning_of_minute then return V.new("(rt.floor_div(#{me.code}, 60_000_000) * 60_000_000)", :time)
       when :in_time_zone then return args.empty? ? me : in_zone(me, zone_of(args[0], n))
       when :iso8601, :xmlschema
         return clock(me, "%Y-%m-%dT%H:%M:%S#{digits_of(args, n)}Z", n)
@@ -82,6 +96,27 @@ module Bor
       end
       super
     end
+    # The first and last day of the week, month, quarter or year a day is in. The week begins on Monday, as Rails has it
+    # unless the app says otherwise.
+    def turning(day, name)
+      d = "(#{day})"
+      c = "rt.civil(#{d} * 86_400_000_000)"
+      case name
+      when :beginning_of_month, :at_beginning_of_month then "rt.days_of(#{c}.y, #{c}.m, 1)"
+      when :end_of_month, :at_end_of_month then "(rt.floor_div(rt.months_on(rt.days_of(#{c}.y, #{c}.m, 1) * 86_400_000_000, 1), 86_400_000_000) - 1)"
+      when :beginning_of_year, :at_beginning_of_year then "rt.days_of(#{c}.y, 1, 1)"
+      when :end_of_year, :at_end_of_year then "rt.days_of(#{c}.y, 12, 31)"
+      when :beginning_of_week, :at_beginning_of_week, :monday, :end_of_week, :at_end_of_week, :sunday
+        nope("weeks that begin on #{Date.beginning_of_week}") unless Date.beginning_of_week == :monday
+        "(#{d} - rt.modulo(#{d} + 3, 7)#{" + 6" if %i[end_of_week at_end_of_week sunday].include?(name)})"
+      when :next_month then "rt.floor_div(rt.months_on(#{d} * 86_400_000_000, 1), 86_400_000_000)"
+      when :prev_month, :last_month then "rt.floor_div(rt.months_on(#{d} * 86_400_000_000, 0 - 1), 86_400_000_000)"
+      when :next_year then "rt.floor_div(rt.months_on(#{d} * 86_400_000_000, 12), 86_400_000_000)"
+      when :prev_year, :last_year then "rt.floor_div(rt.months_on(#{d} * 86_400_000_000, 0 - 12), 86_400_000_000)"
+      end
+    end
+    EDGES = %i[beginning_of_month at_beginning_of_month end_of_month at_end_of_month beginning_of_year at_beginning_of_year end_of_year at_end_of_year beginning_of_week at_beginning_of_week monday end_of_week at_end_of_week sunday]
+    STEPS = %i[next_month prev_month last_month next_year prev_year last_year]
     def and_of(a, b) = V.new("(#{a.code} && #{b.code})", :bool)
     def digits_of(args, n)
       return "" if args.empty?
@@ -90,7 +125,12 @@ module Bor
       k.zero? ? "" : ".%#{k}N"
     end
     def date_call(me, n, args, used)
+      if args.empty? && (EDGES + STEPS).include?(n.name) then return hold(turning(held(me).code, n.name), :date) end
       case n.name
+      when :yday then return V.new("(#{me.code} - rt.days_of(rt.civil(#{me.code} * 86_400_000_000).y, 1, 1) + 1)", :int)
+      when :cwday then return V.new("(rt.modulo(#{me.code} + 3, 7) + 1)", :int)
+      when :mday then return V.new("rt.civil(#{me.code} * 86_400_000_000).d", :int)
+      when :before?, :after? then return binary(me, n.name == :before? ? :< : :>, expr(args[0]), n)
       when :in_time_zone, :at_beginning_of_day, :beginning_of_day, :midnight
         return from_wall("#{me.code} * 86_400_000_000", zone_of(args[0], n).code) if args.any?
         return V.new("(#{me.code} * 86_400_000_000)", :time)
@@ -106,12 +146,23 @@ module Bor
       r = super
       unit = UNITS[n.name.to_s.chomp("s").to_sym] or return r
       return r unless r&.type == :span && r.lit.nil? && args.empty?
-      V.new(r.code, :span, me.lit.is_a?(Integer) ? me.lit.public_send(n.name) : [:unit, unit])
+      V.new(r.code, %i[days weeks].include?(unit) ? :dspan : :span, me.lit.is_a?(Integer) ? me.lit.public_send(n.name) : [:unit, unit])
+    end
+    # Whole days, `:dspan`, are a length of time of which it stays known that they are days, wherever they are kept.
+    def in_span(v) = v.type == :dspan ? V.new(v.code, :span, v.lit || [:unit, :days]) : v.type == [:opt, :dspan] ? V.new(v.code, [:opt, :span]) : v
+    def dspan_call(me, n, args, used) = span_call(in_span(me), n, args, used)
+    def from_ruby(x)
+      return super unless x.is_a?(ActiveSupport::Duration) && x.parts.any? && (x.parts.keys - %i[days weeks]).empty? && x.parts.values.all?(Integer)
+      V.new((x.to_i * 1_000_000).to_s, :dspan, x)
     end
 
     # ActiveSupport::TimeWithZone
     def ztime_call(me, n, args, used)
       me = held(me)
+      if args.empty? && EDGES.include?(n.name)
+        d = turning("rt.floor_div(#{wall(me).code}, 86_400_000_000)", n.name)
+        return from_wall(n.name.to_s.match?(/end|sunday/) ? "(#{d} + 1) * 86_400_000_000 - 1" : "#{d} * 86_400_000_000", "#{me.code}.z")
+      end
       at = ->(t) { time_call(t, n, args, used) }
       case n.name
       when :in_time_zone then args.empty? ? moment(me) : in_zone(moment(me), zone_of(args[0], n))
@@ -208,7 +259,27 @@ module Bor
     end
     def tzinfo_call(me, n, args, _used) = %i[name identifier to_s].include?(n.name) && args.empty? ? hold("cx.rt.zone_id(#{me.code})", :str) : nil
 
+    # One day less another: Ruby gives a fraction, always of whole days.
+    def day_count_call(me, n, args, used)
+      i = V.new(me.code, :int)
+      case n.name
+      when :to_i, :to_int, :floor, :ceil, :round, :truncate, :numerator then i if args.empty?
+      when :to_f then V.new("#{hold(me.code, :int).code}.to_f64()", :float)
+      when :to_s then settle(V.new(nil, :str, nil, [i, "/1"]))
+      when :abs, :-@ then V.new(int_call(i, n, args, used).code, :day_count)
+      when :zero?, :positive?, :negative?, :clamp, :nonzero? then int_call(i, n, args, used) unless n.name == :clamp || n.name == :nonzero?
+      end
+    end
     def binary(a, op, b, n)
+      if bare(a.type) == :date && bare(b.type) == :date && op == :-
+        a, b = need(settle(a), op), need(settle(b), :coerce)
+        return V.new("(#{a.code} - #{b.code})", :day_count)
+      end
+      if [a, b].any? { _1.type == :day_count }
+        r = super(*[a, b].map { |v| v.type == :day_count ? V.new(v.code, :int) : v }.then { |x, y| [x, op, y] }, n)
+        return r.type == :int ? V.new(r.code, :day_count) : r
+      end
+      return binary(in_span(a), op, in_span(b), n) if bare(a.type) == :dspan || bare(b.type) == :dspan
       return super unless [a, b].any? { |v| bare(v.type) == :ztime }
       a, b = settle(a), settle(b)
       return super if %i[== !=].include?(op) && (a.type == :nil || b.type == :nil)
@@ -225,6 +296,8 @@ module Bor
       super(a, op, b, n)
     end
     def equal(a, b, no) = [a, b].any? { _1.type == :ztime } ? super(*[a, b].map { |v| v.type == :ztime ? moment(held(v)) : v }, no) : super
+    def coerce(v, t, node = nil) = bare(t) == :span && bare(v.type) == :dspan ? super(in_span(v), t, node) : super
+    def join(a, b, at = nil) = [a, b].map { bare(_1) }.sort_by(&:to_s) == %i[dspan span] ? super(*[a, b].map { |x| bare(x) == :dspan ? (opt?(x) ? [:opt, :span] : :span) : x }, at) : super
     def compare(a, b, n) = a.type == :ztime ? compare(moment(held(a)), moment(held(b)), n) : super
     def bind(v) = v.type == :ztime ? super(moment(held(v))) : super
     def for_column(c, k, v, node)

@@ -13,4 +13,23 @@ module Lab
   def self.case_9 = "\u00e9t\u00e9".gsub(/t/) { |x| x.upcase }
   def self.case_10 = S.split(" ").map { _1[/\A[^a-z]/] }.compact.size
   def self.case_11 = S.scan(/<li/).size
+  # Letters past ASCII in the pattern itself: alone, in a class, and without regard to case.
+  NAMES = [ "Open de France – presented by Café Noir", "Cup, Powered By Été", "Classic | PRESENTED BY x", "Plain Open", "El Gouna — powered  by y", "Zürich: presented by", "presented by nobody" ].freeze
+  SPONSOR = /\s*(?:[-–—,:|]\s*)?\b((?:presented|powered)\s+by\s+\S.*)\z/i
+  def self.case_12 = NAMES.map { |n| n.sub(SPONSOR, "") }
+  def self.case_13 = NAMES.map { |n| n[SPONSOR, 1] }
+  def self.case_14 = S.scan(/[à-ÿ]/)
+  def self.case_15 = S.gsub(/[^éü a-z]/, "_")
+  def self.case_16 = [ "ÉTÉ", "été", "Ete", "ÉtÉ!" ].map { |w| w.match?(/\Aété\z/i) }
+  def self.case_17 = [ "STRASSE é", "strasse", "plain k ü", "Über Kiosk" ].map { |w| w[/k|ss|ü/i] }
+  def self.case_18 = "naïve café".scan(/ï|é/).size + ("·a·" =~ /a·/)
+  def self.case_19 = [ "a · b", "a·b", "·" ].map { |w| w.split(/\s*·\s*/) }
+  def self.case_20 = [ "À la carte", "à la carte", "a la carte" ].map { |w| w.sub(/\A[àâ]/i, "A") }
+  # A look behind of more than one character, each way of one length.
+  def self.case_21 = [ "@ann hi @bob", "x@cy", "say @dédé now" ].map { |w| w.scan(/(?<=\A|\s)@(\w+)/).flatten }
+  def self.case_22 = "price: $10, cost: $200, was $3".scan(/(?<=cost: \$|was \$)\d+/)
+  def self.case_23 = "foobar barbar éébar".gsub(/(?<!foo|éé)bar/, "BAR")
+  def self.case_24 = "ab12 cd34 e5".scan(/(?<=[a-z]{2})\d+/)
+  def self.case_26 = [ "À à Â â É é a A", "- – —" ].map { |w| [ w.scan(/[àâ]/i), w.scan(/[à]/i), w.scan(/[^é ]/i), w.scan(/[Éa]/i), w.scan(/[^-– ]/) ] }
+  def self.case_25 = [ "café x", "cafe x", " x" ].map { |w| w =~ /(?<=é )x/ }
 end

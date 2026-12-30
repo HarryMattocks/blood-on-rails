@@ -5,7 +5,7 @@ class LedgerController < ApplicationController
 
   def index
     lines = [ "ledger" ]
-    Entry.order(:id).each { |e| lines << "entry #{e.id} #{e.title.inspect} #{e.slug.inspect} #{e.code.inspect} #{e.amount.inspect} #{e.ratio.nil? ? "-" : (e.ratio * 100).round.to_s} #{e.kind} #{e.done} #{e.day} #{e.user_id.inspect} #{e.seen_at.nil?} #{e.updated_at == e.created_at} [#{e.trail}]" }
+    Entry.order(:id).each { |e| lines << "entry #{e.id} #{e.title.inspect} #{e.slug.inspect} #{e.code.inspect} #{e.amount.inspect} #{e.ratio.nil? ? "-" : (e.ratio * 100).round.to_s} #{e.kind} #{e.done} #{e.day} #{e.price} #{e.user_id.inspect} #{e.seen_at.nil?} #{e.updated_at == e.created_at} [#{e.trail}]" }
     Stamp.order(:id).each { |s| lines << "stamp #{s.id} #{s.entry_id} #{s.label.inspect} #{s.weight}" }
     Note.order(:id).each { |n| lines << "note #{n.id} #{n.entry_id.inspect} #{n.tally_id.inspect} #{n.body.inspect}" }
     Tally.order(:id).each { |t| lines << "tally #{t.id} #{t.key} #{t.count} #{t.note.inspect} #{t.updated_at == t.created_at}" }
@@ -17,7 +17,7 @@ class LedgerController < ApplicationController
   end
 
   def pins
-    render plain: "pins\n" + Pin.order(:id).map { |p| "pin #{p.id} #{p.name} [#{p.words.join("|")}] [#{p.numbers.join("|")}] #{p.updated_at == p.created_at}" }.join("\n")
+    render plain: "pins\n" + Pin.order(:id).map { |p| "pin #{p.id} #{p.name} [#{p.words.join("|")}] [#{p.numbers.join("|")}] #{p.colour} #{p.updated_at == p.created_at}" }.join("\n")
   end
 
   # Lists as the request sends them, as the code gives them, and changed where they stand.
@@ -27,6 +27,7 @@ class LedgerController < ApplicationController
     pin.words << params[:more].to_s if params[:more].present?
     pin.numbers = [ 7, 8 ] if params[:sevens]
     pin.words = [] if params[:none]
+    pin.extra = { colour: params[:colour].to_s, sides: 4, flat: true } if params[:colour].present?
     changed = "#{pin.words_changed?} #{pin.numbers_changed?} #{pin.changed?}"
     if pin.save
       render plain: "#{changed} #{pin.saved_change_to_words?} #{pin.words.size}"
@@ -47,7 +48,7 @@ class LedgerController < ApplicationController
   def update
     entry = Entry.find(params[:id])
     if entry.update(entry_params)
-      render plain: "updated #{entry.saved_change_to_title?} #{entry.saved_change_to_amount?} #{entry.title_previously_changed?} #{entry.previously_new_record?}"
+      render plain: "updated #{entry.saved_change_to_title?} #{entry.saved_change_to_amount?} #{entry.title_previously_changed?} #{entry.previously_new_record?} #{entry.saved_change_to_price?} #{entry.price}"
     else
       render plain: entry.errors.full_messages.join("\n"), status: :unprocessable_content
     end
@@ -60,7 +61,7 @@ class LedgerController < ApplicationController
   end
 
   private
-    def entry_params = params.expect(entry: [ :title, :title_confirmation, :slug, :amount, :ratio, :kind, :done, :day, :terms, :user_id ])
+    def entry_params = params.expect(entry: [ :title, :title_confirmation, :slug, :amount, :ratio, :kind, :done, :day, :terms, :user_id, :price ])
 
     def work(what)
       out = []
@@ -166,12 +167,18 @@ class LedgerController < ApplicationController
           e.lock!
           e.update!(seen_at: nil)
         end
-        out << e.amount.to_s << ActiveModel::Type::Boolean.new.cast(params[:flag]).inspect
+        e.update!(price: params[:price]) if params[:price]
+        e.price = 3 if params[:three]
+        out << e.amount.to_s << ActiveModel::Type::Boolean.new.cast(params[:flag]).inspect << e.price.to_s << e.price_changed?.to_s
       when "shapes"
         given = params.fetch(:entry, {}).permit(:title, :amount)
         out << params.dig(:entry, :title).to_s << params.key?(:entry).to_s << given[:title].to_s << given[:kind].inspect << given.key?(:amount).to_s
         wide = params.expect(entry: [ :title, { marks: [] }, { more: {} } ])
         out << wide[:title].to_s << wide.permitted?.to_s
+        few = given.slice(:amount)
+        rest = given.except(:amount)
+        out << few.key?(:amount).to_s << few.key?(:title).to_s << rest.key?(:amount).to_s << rest[:title].to_s
+        out << given.delete(:title).to_s << given.key?(:title).to_s << params.dig(:entry, :title).to_s << given.merge(amount: "9")[:amount].to_s << given[:amount].to_s
       when "later" # work for later is Rails' to start: the write before it is Rails' too, and done once
         e = Entry.find(params[:id])
         e.update!(title: "Queued")

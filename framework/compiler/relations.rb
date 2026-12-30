@@ -8,7 +8,15 @@ module Bor
 
     # Kinds a compiled record holds. Another kind is left out of the query, and code that asks for it is not compiled.
     HELD = %i[int bool str float time date json]
-    def cols(c) = (@cols ||= {})[c] ||= @app.columns(c).select { |k| k.type.is_a?(Array) ? pg? : HELD.include?(k.type) }
+    # A JSON column, which may be large, is only fetched when some code of the program looks into it.
+    def cols(c) = (@cols ||= {})[c] ||= @app.columns(c).select { |k| k.type.is_a?(Array) ? pg? : HELD.include?(k.type) && (k.type != :json || @types[[:col, c, k.name]]) }
+    def looks_into(c, name)
+      return if @types[[:col, c, name]]
+      @cols.delete(c)
+      learn([:col, c, name], :bool)
+      true
+    end
+    def fetched_late?(c, name) = @app.columns(c).any? { _1.name == name && _1.type == :json } && !@types[[:col, c, name]]
     def left_out(c, name) = @app.columns(c).find { _1.name == name && !cols(c).include?(_1) }
     def col_type(c, k) = super
     BIND_MORE = { date: "cx.rt.date_bind(%s)" }
@@ -117,6 +125,17 @@ module Bor
       end
       if (r = @app.reflection(c, k.to_s)) && !cols(c).any? { _1.name == k.to_s }
         nope("a condition on the association #{k}", n) unless r.macro == :belongs_to
+        if v.type.is_a?(Array) && v.type[0] == :arr && !r.polymorphic?
+          # Records in a list stand for their ids; nil among them stays nil.
+          ids = new_list([:opt, :int])
+          walk(real(v)) do |x|
+            x = settle(x)
+            nope("a list of #{show(x.type)} in a condition", n) unless bare(x.type).is_a?(Array) && bare(x.type)[0] == :obj
+            id = opt?(x.type) ? "(match #{x.code} { .Some(r) => #{rec(V.new("r", x.type[1]))}.c_id, .None => .None })" : "#{rec(x)}.c_id"
+            emit "#{slot(arrays([:opt, :int]), ids)}.push(#{id})"
+          end
+          return test_of(c, r.foreign_key, ids, n)
+        end
         v = settle(v)
         if r.polymorphic?
           nope("a condition on #{k} by #{show(v.type)}", n) unless v.type.is_a?(Array) && v.type[0] == :obj
@@ -362,6 +381,7 @@ module Bor
         f = model_fn(c, :count, *(a && a != :all ? [a] : []))
         hold("#{f}(mut cx, #{me.code})?", :int)
       when :find
+        return list_of_rows(me, n, args, used) if n.block
         ids = expr(args[0])
         nope("find of several", n) if args.size > 1 || (ids.type.is_a?(Array) && ids.type[0] == :arr)
         q = hold("cx.rt.rel_where(#{me.code}, #{text("#{cq(c, "id")} = ?")}, [rt.int_bind(#{as_id(settle(ids))})])", me.type)
@@ -556,6 +576,7 @@ module Bor
 
     def plucked(me, names, n)
       c = me.type[1]
+      return V.new("0", :never) if names.map { |x| fetched_late?(c, x.to_s) && looks_into(c, x.to_s) }.any?
       ks = names.map { |x| cols(c).find { _1.name == x.to_s } || (x.is_a?(String) && (m = x.match(/\A(\w+)\.(\w+)\z/)) && (o = @app.model_of_table(m[1])) && cols(o).find { _1.name == m[2] }&.then { |k| [o, k] }) || nope("pluck of #{x.inspect}", n) }
       ks = ks.map { _1.is_a?(Array) ? _1 : [c, _1] }
       nope("pluck of a list column", n) if ks.any? { |_, k| k.type.is_a?(Array) }
@@ -566,7 +587,7 @@ module Bor
       emit "let #{st}: u64 = cx.rt.rel_open(#{me.code}, #{text("SELECT #{ks.map { |o, k| cq(o, k.name) }.join(", ")} FROM #{tq(c)}")})?"
       emit "while cx.rt.step(#{st})? {"
       vals = ks.each_with_index.map do |(o, k), i|
-        v = hold("cx.rt.col_#{k.type}(#{st}, #{i})", [:opt, col_type(o, k)])
+        v = hold("cx.rt.col_#{k.type == :json ? :str : k.type}(#{st}, #{i})", [:opt, col_type(o, k)])
         v = V.new("(match #{v.code} { .Some(x) => .Some(#{enum_value("x", v.type[1])}), .None => .None })", [:opt, :str]) if v.type[1].is_a?(Array)
         opt?(types[i]) ? hold(v.code, types[i]) : V.new("(#{v.code} ?? #{zero(types[i])})", types[i])
       end
@@ -595,6 +616,8 @@ module Bor
     def obj_call(me, n, args, used)
       c = me.type[1]
       name = n.name.to_s
+      # Known from the next pass on.
+      if fetched_late?(c, name.chomp("?")) && !@app.find_def(c, n.name) && args.empty? then looks_into(c, name.chomp("?")); return V.new("0", :never) end
       if (k = left_out(c, name.chomp("=").chomp("?"))) then nope("a #{k.type} column (#{c}##{k.name})", n) unless @app.find_def(c, n.name) end
       case n.name
       when :update_column, :update_columns
@@ -629,10 +652,52 @@ module Bor
       when :==, :eql? then return equal(me, expr(args[0]), false)
       when :hash then return nil
       end
+      # has_one_attached :photo. Whether there is a file is known here; what is done with it is Active Storage's.
+      if args.empty? && (at = @app.model(c).respond_to?(:reflect_on_attachment) && @app.model(c).reflect_on_attachment(name.to_sym)) && !@app.find_def(c, n.name)
+        nope("#{name}, which is many files", n) unless at.macro == :has_one_attached
+        return V.new(nil, :attached, [held(me), name])
+      end
       if args.empty? && (r = @app.reflection(c, name)) && !@app.find_def(c, n.name)
         v = association(held(me), r, n) and return v
       end
       super
+    end
+    # profile&.photo&.attached?
+    def safe_call(n, used)
+      return super if n.arguments || !n.receiver
+      me = settle(expr(n.receiver))
+      if opt?(me.type) && me.type[1].is_a?(Array) && me.type[1][0] == :obj && (c = @app.model(me.type[1][1])).respond_to?(:reflect_on_attachment) && c.reflect_on_attachment(n.name)&.macro == :has_one_attached && !@app.find_def(c, n.name)
+        return V.new(nil, :attached, [held(me), n.name.to_s])
+      end
+      # Worked out already: not a second time.
+      it = given(me, n)
+      same = Hashes::Rewritten.new(n, [], n.block, n.name)
+      same.define_singleton_method(:receiver) { it }
+      super(same, used)
+    end
+    def attached_call(me, n, args, used)
+      owner, name = me.lit
+      if opt?(owner.type)
+        x, r = tmp, tmp
+        code, v = lines { settle(attached_call(V.new(nil, :attached, [V.new(x, owner.type[1]), name]), n, args, used) || (return nil)) }
+        emit "let #{r}: Option<bool> = .None"
+        emit "if #{owner.code} is .Some(#{x}) {"
+        @fn.lines.concat(code)
+        emit "#{r} = .Some(#{v.code})"
+        emit "}"
+        return V.new(r, [:opt, :bool])
+      end
+      return nil unless %i[attached? present? blank? nil?].include?(n.name) && args.empty?
+      return from_ruby(false) if n.name == :nil?
+      c = owner.type[1]
+      sql = "\"active_storage_attachments\".\"record_id\" = ? AND \"active_storage_attachments\".\"record_type\" = '#{@app.model(c).polymorphic_name}' AND \"active_storage_attachments\".\"name\" = '#{name}'"
+      # Asked for all the records at once when Rails would have fetched them so; here each is asked for by itself.
+      st = tmp
+      emit "let #{st}: u64 = cx.rt.sql(#{text("SELECT 1 FROM \"active_storage_attachments\" WHERE #{sql} LIMIT 1")})?"
+      emit "cx.rt.bind(#{st}, 1, rt.int_bind(#{rec(owner)}.c_id))"
+      there = hold("cx.rt.step(#{st})?", :bool)
+      emit "rt.Sqlite.reset(#{st})"
+      n.name == :blank? ? V.new("!#{there.code}", :bool) : there
     end
     # What another record, or records, of this one are.
     # A query with an association's own rule put on it.
@@ -767,7 +832,7 @@ module Bor
         if %i[+ -].include?(op) && %i[span mspan].include?(b.type)
           m = months(b)
           return V.new("rt.floor_div(rt.months_on(#{a.code} * 86_400_000_000, #{op == :- ? "0 - #{m}" : m}), 86_400_000_000)", :date) if m
-          nope("a date and a length of time that is not whole days", n) unless b.lit.is_a?(ActiveSupport::Duration) ? (b.lit.to_i % 86_400).zero? : b.code.include?("86400000000")
+          nope("a date and a length of time that is not whole days", n) unless b.lit.is_a?(ActiveSupport::Duration) ? (b.lit.to_i % 86_400).zero? : (b.lit.is_a?(Array) && %i[days weeks].include?(b.lit[1])) || b.code.include?("86400000000")
           return V.new("(#{a.code} #{op} (#{b.code} / 86_400_000_000))", :date)
         end
       end

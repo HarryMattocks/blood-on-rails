@@ -48,6 +48,18 @@ module Bor
       prog, _count, names = rx(re_v, n)
       text = settle(text)
       return NIL if text.type == :nil
+      if opt?(text.type) && TEXT.include?(text.type[1])
+        # nil is found by no pattern.
+        text = held(text)
+        x, m = tmp, tmp
+        code, v = lines { find_match(V.new(x, text.type[1]), re_v, n, from) }
+        emit "let #{m}: Option<u32> = .None"
+        emit "if #{text.code} is .Some(#{x}) {"
+        @fn.lines.concat(code)
+        emit "#{m} = #{v.code}"
+        emit "}"
+        return V.new(m, v.type)
+      end
       nope("a pattern on #{show(text.type)}", n) unless TEXT.include?(text.type)
       arrays(:int)
       @uses_rx = true
@@ -305,6 +317,7 @@ module Bor
         c = hold("(if #{at} >= 0 { rt.S.at(#{me.code}.from() + #{at}.to_u64() + #{sep.code}.len(), #{me.code}.len() - #{at}.to_u64() - #{sep.code}.len()) } else { #{name == :rpartition ? me.code : text("")} })", :str)
         return list_of([a, b, c])
       when :split
+        nope("split with a limit", n) if args.size > 1
         return nil unless args.size == 1
         by = expr(args[0])
         if by.type == :regex

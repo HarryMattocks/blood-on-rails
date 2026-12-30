@@ -16,7 +16,8 @@ module Bor
               "Digest::SHA256" => %i[hexdigest], "Digest::MD5" => %i[hexdigest], "ERB::Util" => %i[html_escape url_encode], "IPAddr" => %i[new] }
     attr_reader :outside
 
-    def initialize(app) = (@app, @seen, @outside = app, [], false)
+    # With `helpers` the methods are those of a view's helper modules, called on the view.
+    def initialize(app, helpers: false) = (@app, @seen, @outside, @helpers = app, [], false, helpers)
 
     # nil when it is steady, else why not.
     def why(d, mod)
@@ -34,6 +35,8 @@ module Bor
         return "`#{n.slice[0, 30]}`"
       when Prism::InstanceVariableReadNode, Prism::InstanceVariableWriteNode then return "`#{n.slice[0, 30]}` is state"
       when Prism::InstanceVariableOrWriteNode
+        # A list or hash that starts empty is there to be filled while the page is made (`@sections ||= []`).
+        return "#{n.name} is filled while the page is made" if ((n.value.is_a?(Prism::ArrayNode) || n.value.is_a?(Prism::HashNode)) && n.value.elements.empty?) || (n.value.is_a?(Prism::CallNode) && n.value.name == :new)
         # Kept once worked out. Set or cleared anywhere else, it is state.
         return "#{n.name} is state" if writes(d.file, n.name) != 1
       when Prism::ConstantReadNode, Prism::ConstantPathNode
@@ -59,11 +62,16 @@ module Bor
 
     def call(n, mod, d)
       rest = -> { [n.arguments, n.block].compact.each { |c| r = look(c, mod, d) and return r }; nil }
-      return "`#{n.name}`" if NEVER[n.name] || n.name.end_with?("=") && !%i[== != === <= >=].include?(n.name)
+      # What a method puts into a hash of its own is its own affair.
+      mine = n.name == :[]= && n.receiver.is_a?(Prism::LocalVariableReadNode)
+      return "`#{n.name}`" if NEVER[n.name] || n.name.end_with?("=") && !mine && !%i[== != === <= >=].include?(n.name)
       r = n.receiver
       if r.nil? || r.is_a?(Prism::SelfNode)
-        return rest[] if KERNEL.include?(n.name) && (mod.method(n.name).owner == Kernel rescue false)
-        if (o = @app.find_def(mod, n.name, singleton: true)) then return why(o, mod) || rest[] end
+        return "@#{n.name}" if @helpers && n.name == :output_buffer
+        # A translation by its full name, in the one language compiled pages have.
+        if @helpers && %i[t translate].include?(n.name) && (k = n.arguments&.arguments&.first).is_a?(Prism::StringNode) && !k.unescaped.start_with?(".") then return rest[] end
+        return rest[] if KERNEL.include?(n.name) && (@helpers || (mod.method(n.name).owner == Kernel rescue false))
+        if (o = @app.find_def(mod, n.name, singleton: !@helpers)) then return why(o, mod) || rest[] end
         return rest[] if n.name == :new && mod.is_a?(Class) && (mod < Data || mod < Struct) && !@app.find_def(mod, :initialize)
         return "`#{n.name}`" unless KERNEL.include?(n.name)
         return rest[]
@@ -81,7 +89,10 @@ module Bor
           return rest[] if TOOLS[k.name]&.include?(n.name) || %i[=== name to_s == !=].include?(n.name)
           return rest[] if n.name == :new && k.is_a?(Class) && defined?(Data) && (k < Data || k < Struct)
           o = @app.find_def(k, n.name, singleton: true) or return "#{name}.#{n.name}"
-          return why(o, k) || rest[]
+          was, @helpers = @helpers, false
+          said = why(o, k)
+          @helpers = was
+          return said || rest[]
         end
         return "a change to #{name}" if CHANGE[n.name] || n.name.end_with?("!")
       elsif (root = rails_root(r))
@@ -120,6 +131,13 @@ module Bor
 
   class App
     def tree(file) = (@trees ||= {})[file] ||= Prism.parse_file(File.expand_path(file, @dir)).value
+    def steady_helper(helpers, name)
+      (@steady_helpers ||= {})[[helpers, name]] ||= begin
+        d = find_def(helpers, name)
+        [d ? Steady.new(self, helpers: true).why(d, helpers) : "no source"]
+      end
+      @steady_helpers[[helpers, name]][0].nil?
+    end
     # A reader that class_attribute made: Ruby says it stands where class_attribute was called.
     def class_attribute?(at, name)
       return false unless at && File.file?(at[0])
@@ -219,7 +237,24 @@ module Bor
       if n.name == :respond_to? && %i[controller view].include?(@fn.kind) && (r = respond_known(n, args)) then return r end
       super
     end
-    def own(n, args) = (@fn.kind == :module && setting(@fn.mod, n, args)) || class_attr(n, args) || super
+    def own(n, args) = (@fn.kind == :module && setting(@fn.mod, n, args)) || (@fn.kind == :view && helper_setting(n, args)) || class_attr(n, args) || super
+    # A helper whose answer cannot differ between requests: Ruby works it out now, and it must be the same at the start.
+    def helper_setting(n, args)
+      return unless n.block.nil? && args.empty? && n.receiver.nil?
+      helpers = Object.const_get(@fn.cls)._helpers
+      d = @app.find_def(helpers, n.name) or return
+      return unless d.node.parameters.nil? && @app.steady_helper(helpers, n.name)
+      v = begin
+        helper_view.send(n.name)
+      rescue StandardError
+        return
+      end
+      r = from_ruby(v) or return
+      facts.same(["helper_says", @fn.cls, n.name.to_s], "the helper #{n.name}")
+      r
+    rescue Unsupported
+      nil
+    end
 
     def setting(mod, n, args)
       return unless mod.is_a?(Module) && n.block.nil? && mod.name && !(n.respond_to?(:safe_navigation?) && n.safe_navigation?)
@@ -312,6 +347,20 @@ module Bor
       there = view? ? c._helper_methods.include?(name.to_sym) || c._helpers.method_defined?(name) || ActionView::Base.method_defined?(name) : c.method_defined?(name) || (all && c.private_method_defined?(name))
       from_ruby(there)
     end
+    # A block is written out where it is called. One that calls itself has no end that way.
+    def call_block(blk, args)
+      return super unless blk.is_a?(Blk) && blk.node
+      # |label, path| given one thing that may be a pair or a triple: taken apart as each kind it may be.
+      if args.size == 1 && any?(args[0].type) && kinds_of(args[0].type).any? { arr?(_1) || tup?(_1) }
+        ps = blk.node.parameters
+        ps = ps.parameters if ps.is_a?(Prism::BlockParametersNode)
+        return fan(args[0]) { |x| call_block(blk, [x]) } if ps.is_a?(Prism::ParametersNode) && ps.requireds.size + ps.optionals.size + (ps.rest ? 1 : 0) > 1
+      end
+      open = (@open_blocks ||= Hash.new(0).compare_by_identity)
+      nope("a block that calls itself", blk.node) if open[blk.node] >= 2
+      open[blk.node] += 1
+      begin super ensure open[blk.node] -= 1 end
+    end
     # The app's own configuration object: `def self.config = @config ||= Configuration.new`, filled at the start by an
     # initializer. What is read of it is asked again where the app is served.
     def config_object(mod, n)
@@ -362,11 +411,19 @@ module Bor
         none = typed_call(both, Hashes::Rewritten.new(n, [], nil, :empty?), [], true)
         return V.new("!(#{none.code})", :bool)
       end
-      if me.root && hash?(me.type) && %i[[]= store].include?(n.name) && args.size == 2
+      if me.root && hash?(bare(me.type)) && %i[[]= store].include?(n.name) && args.size == 2
         _, (a, b) = lines { [settle(expr(args[0])), real(expr(args[1]))] }
         was = @types[me.root]
         learn(me.root, [:hash, a.type, b.type]) unless [a.type, bare(b.type)].include?(:never)
         return b if @types[me.root] != was
+      end
+      super
+    end
+
+    # Two objects that were there when the app started: whether they are equal is known.
+    def equal(a, b, no)
+      if a.type.is_a?(Array) && a.type[0] == :inst && b.type.is_a?(Array) && b.type[0] == :inst && !a.lit.nil? && !b.lit.nil? && @known&.key?(a.lit) && @known.key?(b.lit) && !@app.find_def(a.lit.class, :==)
+        return from_ruby((a.lit == b.lit) != no)
       end
       super
     end
@@ -499,11 +556,21 @@ module Bor
 
     # The query of a link from a hash of the program, beside the options written out.
     def late_query(r, late, opts)
-      own = %w[host protocol port subdomain domain tld_length trailing_slash anchor only_path params path_params script_name original_script_name relative_url_root format controller action use_route routing_type user password _recall] +
-            r.segs.flat_map { _1.scan(/[:*](\w+)/).flatten } + r.segs.filter_map { _1[1..] if _1.start_with?("?") }
+      mine = r.segs.flat_map { _1.scan(/[:*](\w+)/).flatten }
+      own = %w[host protocol port subdomain domain tld_length trailing_slash anchor only_path params path_params script_name original_script_name relative_url_root format controller action use_route routing_type user password _recall] + r.segs.filter_map { _1[1..] if _1.start_with?("?") }
       list = new_list(:str)
       put = ->(k, v) do
         v = settle(v)
+        next fan(v, effect: true) { |x| x.type == :nil ? NIL : (put.(k, x); NIL) } if any?(v.type)
+        if opt?(v.type)
+          v = held(v)
+          x = tmp
+          code, = lines { put.(k, V.new(x, v.type[1])) }
+          emit "if #{v.code} is .Some(#{x}) {"
+          @fn.lines.concat(code)
+          emit "}"
+          next
+        end
         nope("a query of #{show(v.type)}") unless %i[int str sym nil bool].include?(bare(v.type))
         s = settle(typed_call(v, Prism.parse("x.to_s").value.statements.body[0], [], true))
         emit "#{slot(arrays(:str), list)}.push(#{settle(V.new(nil, :str, nil, [k, "=", hold("form_part(mut cx, #{s.code})", :str)])).code})"
@@ -512,7 +579,10 @@ module Bor
         k = settle(k)
         nope("a query named by #{show(k.type)}") unless %i[str sym].include?(k.type)
         emit "if #{own.uniq.map { "cx.rt.reads(#{k.code}, #{q(_1)})" }.join(" || ")} { fail cx.rt.elsewhere(\"a link with an option of its own\") }"
-        put.(hold("form_part(mut cx, #{k.code})", :str), v)
+        code, = lines { put.(hold("form_part(mut cx, #{k.code})", :str), v) }
+        emit "if !(#{(mine.map { "cx.rt.reads(#{k.code}, #{q(_1)})" } + ["false"]).join(" || ")}) {"
+        @fn.lines.concat(code)
+        emit "}"
       end
       opts.each do |k, v|
         next put.(from_ruby(ERB::Util.url_encode(k.to_s)), v) unless opt?(v.type)
@@ -586,6 +656,8 @@ module Bor
     def part(app, ask, path) = path.reduce(ask[0] == "config" ? config(app, *ask[1..]) : run(app, ask)) { |v, k| v.fetch(k.to_sym) }
     def shape(app, ask, path) = (v = part(app, ask, path)).is_a?(Hash) ? v.keys.map(&:to_s) : v.class.name
     def plain(app, ask, path) = tell(part(app, ask, path))
+    def constant(_app, name) = tell(Object.const_get(name))
+    def helper_says(_app, c, name) = tell(Object.const_get(c).helpers.send(name))
     def class_attr(_app, c, name) = tell(Object.const_get(c).public_send(name))
     # A value as something that reads the same at every start.
     def tell(v)

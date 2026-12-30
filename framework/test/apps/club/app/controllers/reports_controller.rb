@@ -98,6 +98,10 @@ class ReportsController < ApplicationController
     @lines << zone.local(here.year, here.month, here.day, 1, 30).iso8601 << zone.local(here.year, here.month, here.day, 2, 30).iso8601 << here.to_date.in_time_zone(zone).iso8601
     @lines << (here == at).to_s << (here > at - 1.second).to_s << here.all_day.cover?(at).to_s << here.utc.iso8601 << at.in_time_zone("Asia/Tokyo").hour.to_s
     @lines << Article.where(created_at: ..here).count.to_s
+    day = here.to_date
+    @lines << day.beginning_of_month.to_s << day.end_of_month.to_s << day.beginning_of_week.to_s << day.end_of_week.to_s << day.beginning_of_year.to_s << day.next_month.to_s << day.prev_year.to_s << day.yday.to_s << day.cwday.to_s
+    @lines << here.beginning_of_month.iso8601 << here.end_of_week.iso8601(6) << at.end_of_month.iso8601(6) << at.beginning_of_week.iso8601 << at.next_month.iso8601 << at.beginning_of_minute.iso8601 << here.end_of_year.iso8601
+    @lines << (here - at).abs.to_s << (at - 90.seconds < at).to_s << ((at + 3.hours) - at).round.to_s
     @lines = @lines.map { |line| line.tr(":", ".") }
   end
 

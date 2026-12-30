@@ -78,9 +78,11 @@ module Bor
 
     # ---------- classes ----------
 
+    # The name of a module, also of one with a `name` of its own.
+    def self.name_of(m) = Module.instance_method(:name).bind_call(m)
     def const(name, from = nil)
       from = from.is_a?(String) ? Object.const_get(from) : from
-      scopes = from ? from.name.to_s.split("::").then { |p| p.size.downto(1).map { |n| Object.const_get(p.first(n).join("::")) } } : []
+      scopes = from ? App.name_of(from).to_s.split("::").then { |p| p.size.downto(1).map { |n| Object.const_get(p.first(n).join("::")) } } : []
       (scopes + [Object]).each { |s| return s.const_get(name) if s.const_defined?(name, s != Object ? true : true) }
       nil
     rescue NameError

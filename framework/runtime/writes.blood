@@ -121,16 +121,59 @@ pub fn w_any(r: Rt, of: u32, names: [S], kinds: [u8]) -> bool {
         c = p.next }
     false
 }
+/// What a permit lets through, as a hash of its own: the app may take from it and add to it without changing what
+/// was sent. A date sent in parts ("day(1i)") is let through by Rails under the name of its attribute, and is Rails'.
+pub fn w_permit(mut r: Rt, of: u32, names: [S], kinds: [u8]) -> u32 fails { Raise } {
+    let n = r.node(Param { kind: HASH, key: S { v: 0 }, val: S { v: 0 }, first: 0, last: 0, next: 0 })
+    let c = r.params[of.to_u64()].first
+    while c != 0 { let p = r.params[c.to_u64()]
+        if w_parts(r, p.key) { fail r.elsewhere("a value sent in several parts") }
+        if w_let(r, p, names, kinds) { let _ = r.child(n, Param { next: 0, ..p }) }
+        c = p.next }
+    n
+}
 /// `params.expect(post: [...])`: the hash under the name, with at least one thing in it that is let through.
 pub fn w_expect(mut r: Rt, of: u32, key: S, names: [S], kinds: [u8]) -> u32 fails { Raise } {
     let n = r.param(of, key)
     if n == 0 || r.params[n.to_u64()].kind != HASH { fail r.missing(key) }
-    let c = r.params[n.to_u64()].first
+    let made = w_permit(mut r, n, names, kinds)?
+    if r.params[made.to_u64()].first == 0 { fail r.missing(key) }
+    made
+}
+/// slice and except: a hash of its own with the named ones kept, or left out.
+pub fn w_only(mut r: Rt, of: u32, names: [S], keep: bool) -> u32 {
+    let n = r.node(Param { kind: HASH, key: S { v: 0 }, val: S { v: 0 }, first: 0, last: 0, next: 0 })
+    let c = r.params[of.to_u64()].first
     while c != 0 { let p = r.params[c.to_u64()]
-        if w_parts(r, p.key) { fail r.elsewhere("a value sent in several parts") }
+        let named = false
+        for i in 0..names.len() { if r.same(p.key, names[i]) { named = true } }
+        if named == keep { let _ = r.child(n, Param { next: 0, ..p }) }
         c = p.next }
-    if !w_any(r, n, names, kinds) { fail r.missing(key) }
     n
+}
+/// delete: the value, taken out of the hash.
+pub fn w_take(mut r: Rt, of: u32, key: S) -> Option<S> {
+    let before: u32 = 0
+    let c = r.params[of.to_u64()].first
+    while c != 0 { let p = r.params[c.to_u64()]
+        if r.same(p.key, key) {
+            if before == 0 { r.params[of.to_u64()].first = p.next } else { r.params[before.to_u64()].next = p.next }
+            if r.params[of.to_u64()].last == c { r.params[of.to_u64()].last = before }
+            return if p.kind == TEXT { .Some(p.val) } else { .None }
+        }
+        before = c
+        c = p.next }
+    .None
+}
+/// merge: one more value under a name, in the place of what was there.
+pub fn w_put(mut r: Rt, of: u32, key: S, val: Option<S>) {
+    let n = r.param(of, key)
+    let kind = if val is .Some(_) { TEXT } else { NULL }
+    let text = val ?? S { v: 0 }
+    if n != 0 { r.params[n.to_u64()].kind = kind
+        r.params[n.to_u64()].val = text
+        r.params[n.to_u64()].first = 0 }
+    else { let _ = r.child(of, Param { kind, key, val: text, first: 0, last: 0, next: 0 }) }
 }
 /// `params[:name]`: text, or nothing. A hash or a list is neither, and Rails' to read.
 pub fn w_plain(mut r: Rt, of: u32, key: S) -> Option<S> fails { Raise } {
@@ -169,4 +212,96 @@ pub fn w_scalar(r: Rt, of: u32, key: S) -> Option<S> {
 pub fn w_sent(r: Rt, of: u32, key: S) -> bool {
     let n = r.param(of, key)
     n != 0 && (r.params[n.to_u64()].kind == TEXT || r.params[n.to_u64()].kind == NULL)
+}
+
+// ---------- decimals ----------
+
+/// A number in text as BigDecimal#to_s writes it ("12.5", "-0.25", "3.0"), rounded half up to `scale` places when
+/// scale is not negative. Nothing when the text is no plain number.
+pub fn w_decimal(mut r: Rt, s: S, scale: i64) -> Option<S> {
+    let b = r.view(s).to_vec()
+    let from: u64 = 0
+    let to = b.len()
+    while from < to && (b[from] == ' ' || (b[from] >= 9 && b[from] <= 13)) { from += 1 }
+    while to > from && (b[to - 1] == ' ' || (b[to - 1] >= 9 && b[to - 1] <= 13)) { to -= 1 }
+    if from == to { return .None }
+    let neg = b[from] == '-'
+    if b[from] == '-' || b[from] == '+' { from += 1 }
+    let d: Vec<u8> = []
+    let i = from
+    while i < to && w_digit(b[i]) { d.push(b[i] - '0')
+        i += 1 }
+    let point = d.len().to_i64()
+    if i < to && b[i] == '.' { i += 1
+        let f0 = i
+        while i < to && w_digit(b[i]) { d.push(b[i] - '0')
+            i += 1 }
+        if i == f0 { return .None } }
+    if d.len() == 0 { return .None }
+    if i < to && (b[i] == 'e' || b[i] == 'E') { i += 1
+        let down = i < to && b[i] == '-'
+        if i < to && (b[i] == '-' || b[i] == '+') { i += 1 }
+        let e0 = i
+        let e: i64 = 0
+        while i < to && w_digit(b[i]) { if e < 10000 { e = e * 10 + (b[i] - '0').to_i64() }
+            i += 1 }
+        if i == e0 || e > 400 { return .None }
+        point = if down { point - e } else { point + e } }
+    if i != to { return .None }
+    // The digits before the point and after it.
+    let whole: Vec<u8> = []
+    let frac: Vec<u8> = []
+    let n = d.len().to_i64()
+    let k: i64 = 0
+    while k < point { whole.push(if k < n { d[k.to_u64()] } else { 0 })
+        k += 1 }
+    k = point
+    while k < n { frac.push(if k < 0 { 0 } else { d[k.to_u64()] })
+        k += 1 }
+    if scale >= 0 && frac.len().to_i64() > scale {
+        let up = frac[scale.to_u64()] >= 5
+        frac.truncate(scale.to_u64())
+        let carry = up
+        let j = frac.len()
+        while carry && j > 0 { j -= 1
+            if frac[j] == 9 { frac[j] = 0 } else { frac[j] = frac[j] + 1
+                carry = false } }
+        j = whole.len()
+        while carry && j > 0 { j -= 1
+            if whole[j] == 9 { whole[j] = 0 } else { whole[j] = whole[j] + 1
+                carry = false } }
+        if carry { let more: Vec<u8> = [1]
+            for x in whole { more.push(x) }
+            whole = more }
+    }
+    let nothing = true
+    for x in whole { if x != 0 { nothing = false } }
+    for x in frac { if x != 0 { nothing = false } }
+    let at = r.begin()
+    if neg && !nothing { r.text.push_byte('-') }
+    let lead = true
+    let any = false
+    for x in whole { if lead && x == 0 { continue }
+        lead = false
+        any = true
+        r.text.push_byte('0' + x) }
+    if !any { r.text.push_byte('0') }
+    r.text.push_byte('.')
+    let last: u64 = 0
+    for j in 0..frac.len() { if frac[j] != 0 { last = j + 1 } }
+    if last == 0 { r.text.push_byte('0') } else { for j in 0..last { r.text.push_byte('0' + frac[j]) } }
+    .Some(r.done(at))
+}
+/// What a decimal column makes of a text it is given: nothing of a blank one. Rails reads the start of a text that
+/// is no number as far as it is one; such a text is Rails' to read.
+pub fn w_decimal_cast(mut r: Rt, s: S, scale: i64) -> Option<S> fails { Raise } {
+    if r.blank(s) { return .None }
+    let d = w_decimal(mut r, s, scale)
+    if d is .None { fail r.elsewhere("a decimal given a text that is no plain number") }
+    d
+}
+/// A decimal column as the database gives it.
+pub fn Rt.col_decimal(mut r: Rt, st: u64, i: i32) -> Option<S> needs { Sqlite } {
+    let .Some(s) = r.col_str(st, i) else { return .None }
+    match w_decimal(mut r, s, 0 - 1) { .Some(x) => .Some(x), .None => .Some(s) }
 }
