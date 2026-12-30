@@ -6,6 +6,7 @@ module Bor
     NIL = V.new(".None", :nil).freeze
 
     def typed_call(me, n, args, used)
+      return own_controller_call(me, n, args, used) if me.type == :own_controller
       # nil.to_h is {}, nil.to_a is [].
       if opt?(me.type) && args.empty? && !n.block && ((n.name == :to_h && hash?(me.type[1])) || (n.name == :to_a && arr?(me.type[1]) && me.type[1][1] != :nil))
         t = me.type[1]
@@ -39,14 +40,37 @@ module Bor
       fan(text) { |x| x.type == :nil ? NIL : super(x, re_v, n, from) }
     end
 
+    # ---------- `controller`, in a page ----------
+
+    def do_controller(n, args)
+      return V.new(nil, :own_controller) if view? && args.empty? && @fn.raw_cls
+      nope("`controller` here", n)
+    end
+    def own_controller_call(_me, n, args, used)
+      k = Object.const_get(@fn.raw_cls)
+      name = n.name
+      if %i[send public_send __send__ respond_to?].include?(name)
+        said = args[0] && known_text(expr(args[0])) or nope("`#{name}` on the controller, of a name that is worked out", n)
+        all = name == :respond_to? && args[1] && expr(args[1]).lit == true
+        note(:answers, said.to_sym)
+        return from_ruby(k.public_method_defined?(said) || !!(all && (k.private_method_defined?(said) || k.method_defined?(said)))) if name == :respond_to?
+        name, args = said.to_sym, args[1..]
+      end
+      return here(name) if Pages::HERE.key?(name) && args.empty?
+      note(:own, name, :controller)
+      d = @app.find_def(@fn.raw_cls, name) or nope("`#{name}` on the controller", n)
+      vals, named = arguments(args)
+      call_def(d, nil, vals, n, kind: :controller, mod: d.owner, named:)
+    end
+
     # ---------- has_rich_text ----------
 
     # record.about: the text a record has beside its table. Compiled is that it has none, or an empty one; one with
     # something in it is written by Action Text.
-    def static?(v) = v.type == :rich_text || super
-    def show(t) = t == :rich_text ? "rich text" : super
+    def static?(v) = %i[rich_text own_controller].include?(v.type) || super
+    def show(t) = { rich_text: "rich text", own_controller: "the controller" }[t] || super
     def obj_call(me, n, args, used)
-      if args.empty? && !n.block && (r = rich_text_of(me.type[1], n.name)) && !@app.find_def(me.type[1], n.name)
+      if args.empty? && !n.block && (r = rich_text_of(me.type[1], n.name)) && ((d = @app.find_def(me.type[1], n.name)).nil? || d.file.to_s.include?("action_text") || d.file.to_s.include?("actiontext"))
         row = association(held(me), r, n) || super(me, Hashes::Rewritten.new(n, [], nil, r.name), [], true) or nope("the rich text #{n.name}", n)
         return V.new(held(row).code, :rich_text, r.klass.name)
       end

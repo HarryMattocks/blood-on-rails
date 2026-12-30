@@ -4,3 +4,4 @@
 <%= stylesheet_link_tag(*%w[application], *("application" if params[:twice])) %>
 <%= render "drawn/open", count: 1, word: "w", more: "m" %>
 <%= render "drawn/open", word: params[:r].to_s, count: 2 %>
+<%= controller.controller_name %> <%= controller.respond_to?(:current_user, true) %> <%= controller.send(:current_user).present? if controller.respond_to?(:current_user, true) && params[:twice].nil? %> <%= controller.respond_to?(:nobody) %>

@@ -39,6 +39,7 @@ module Bor
         return "#{n.name} is filled while the page is made" if ((n.value.is_a?(Prism::ArrayNode) || n.value.is_a?(Prism::HashNode)) && n.value.elements.empty?) || (n.value.is_a?(Prism::CallNode) && n.value.name == :new)
         # Kept once worked out. Set or cleared anywhere else, it is state.
         return "#{n.name} is state" if writes(d.file, n.name) != 1
+        return for_good { look(n.value, mod, d) }
       when Prism::ConstantReadNode, Prism::ConstantPathNode
         return constant(n, mod)
       when Prism::CallNode
@@ -49,6 +50,17 @@ module Bor
       n.compact_child_nodes.each { |c| r = look(c, mod, d) and return r }
       nil
     end
+
+    # What a process keeps for good once it is worked out may read the app's own files: they are those of the deploy,
+    # and working it out when the server starts is working it out a little earlier.
+    def for_good
+      was, @tree = @tree, true
+      yield
+    ensure
+      @tree = was
+    end
+    TREE = %i[file glob read binread file? exist? directory? children hexdigest base64digest digest].to_h { [_1, true] }
+    TREE_TOOLS = { "Dir" => %i[glob [] children], "File" => %i[join read binread file? exist? directory? basename dirname extname], "Digest::SHA256" => %i[new hexdigest file], "Digest::SHA1" => %i[new hexdigest file], "Digest::MD5" => %i[new hexdigest file] }
 
     def constant(n, mod)
       name = n.slice.delete_prefix("::")
@@ -64,7 +76,8 @@ module Bor
       rest = -> { [n.arguments, n.block].compact.each { |c| r = look(c, mod, d) and return r }; nil }
       # What a method puts into a hash of its own is its own affair.
       mine = n.name == :[]= && n.receiver.is_a?(Prism::LocalVariableReadNode)
-      return "`#{n.name}`" if NEVER[n.name] || n.name.end_with?("=") && !mine && !%i[== != === <= >=].include?(n.name)
+      if @tree && TREE[n.name] then @outside = true end
+      return "`#{n.name}`" if (NEVER[n.name] && !(@tree && TREE[n.name])) || n.name.end_with?("=") && !mine && !%i[== != === <= >=].include?(n.name)
       r = n.receiver
       if r.nil? || r.is_a?(Prism::SelfNode)
         return "@#{n.name}" if @helpers && n.name == :output_buffer
@@ -89,12 +102,13 @@ module Bor
           reads = ->(x) { x.nil? ? [] : (x.is_a?(Prism::LocalVariableReadNode) ? [x.name] : []) + x.compact_child_nodes.flat_map(&reads) }
           more = reads[n.block.body] - n.block.locals - reads[n.arguments]
           return "#{name} keeps what hangs on #{more[0]}, which its key does not say" if more.any?
-          return rest[]
+          return for_good { rest[] }
         end
         return rest[] if defined?(I18n) && k == I18n && n.name == :with_locale && n.block.is_a?(Prism::BlockNode)
         if k.is_a?(Module)
           if k == Rails then return rails(n) || rest[] end
           @outside = true if %w[YAML Psych].include?(k.name)
+          if @tree && TREE_TOOLS[k.name]&.include?(n.name) then @outside = true; return rest[] end
           return rest[] if TOOLS[k.name]&.include?(n.name) || %i[=== name to_s == !=].include?(n.name)
           return rest[] if n.name == :new && k.is_a?(Class) && defined?(Data) && (k < Data || k < Struct)
           o = @app.find_def(k, n.name, singleton: true) or return "#{name}.#{n.name}"
@@ -107,7 +121,7 @@ module Bor
       elsif (root = rails_root(r))
         return rails(n, root) || rest[]
       end
-      return "`#{n.name}` of what may be anything" unless plain[n.name] || member?(n.name)
+      return "`#{n.name}` of what may be anything" unless plain[n.name] || member?(n.name) || (@tree && TREE[n.name])
       look(r, mod, d) || rest[]
     end
     # Rails.env.production?, Rails.configuration.x.shop.name, Rails.application.credentials.dig(:a, :b)

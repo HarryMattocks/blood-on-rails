@@ -1,5 +1,6 @@
 # The same few words, drawn in each way a controller can ask for.
 class DrawnController < ApplicationController
+  include Editioned
   allow_unauthenticated_access
   PARTS = %w[short tall wide].freeze
   SHAPES = [ "%{who} has %{count}", "100%% of %{who}", "nothing asked" ].freeze
@@ -14,6 +15,7 @@ class DrawnController < ApplicationController
     when "text" then render "drawn/plain", formats: :text, layout: false
     when "words" then words
     when "walked" then walked
+    when "edition" then render plain: "#{edition} #{Edition.for(controller_path)} #{Edition.shared}"
     when "nothings" then nothings
     when "swapped" then render :swapped
     when "sometimes" then sometimes

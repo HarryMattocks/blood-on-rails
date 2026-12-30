@@ -7,7 +7,28 @@ module Bor
     # `Strings.bundle(Locales.current.code)`: compiled pages have one language, the app's own. What the method makes of
     # it, when it reads nothing of the request, is asked when the server starts; another language is Rails'.
     def setting(mod, n, args)
-      super || in_the_language(mod, n, args)
+      super || in_the_language(mod, n, args) || for_the_controller(mod, n, args)
+    end
+    # `PageVersion.for(controller_path)` where the path is known only when the page runs: worked out when the server
+    # starts, for every controller the app has a route to.
+    def for_the_controller(mod, n, args)
+      return unless mod.is_a?(Module) && mod.name && n.block.nil? && args.size == 1 && args[0].is_a?(Prism::CallNode) && args[0].name == :controller_path && !(n.respond_to?(:safe_navigation?) && n.safe_navigation?)
+      d = @app.find_def(mod, n.name, singleton: true) or return
+      ps = d.node.parameters
+      return unless ps && ps.requireds.size == 1 && ps.optionals.empty? && ps.rest.nil? && ps.keywords.empty? && ps.block.nil?
+      ok, = @app.steady(mod, n.name)
+      return unless ok
+      v = held(settle(expr(args[0])))
+      return unless v.type == :str && v.lit.nil?
+      paths = @app.routes.map(&:controller).uniq.sort_by(&:b)
+      said = Facts::Asks.for_controllers(@app, mod.name, n.name.to_s, paths)
+      return unless said.all?(String)
+      names = facts.value(["listed", paths], "the controllers") or return
+      made = facts.value(["for_controllers", mod.name, n.name.to_s, paths], "#{mod.name}.#{n.name}") or return
+      at, x = tmp, tmp
+      emit "let #{at} = cx.facts.place(cx.rt, #{names}, #{v.code})"
+      emit "let .Some(#{x}) = #{at} else { fail cx.rt.elsewhere(\"a controller that had no route when the server started\") }"
+      hold("cx.facts.nth(#{made}, #{x})", :str)
     end
     LANGUAGE = %i[locale lang language locale_code].freeze
     def in_the_language(mod, n, args)
@@ -102,5 +123,7 @@ module Bor
   module Facts::Asks
     module_function
     def root(_app) = Rails.root.to_s
+    def listed(_app, words) = words
+    def for_controllers(_app, mod, name, paths) = paths.map { |x| Object.const_get(mod).public_send(name, x) }
   end
 end
