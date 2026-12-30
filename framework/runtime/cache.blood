@@ -711,10 +711,10 @@ pub fn Rt.cache_forget(mut r: Rt) {
 
 // ---------- whose request it is ----------
 
-/// 4 for an address of four numbers, 6 for one of hexadecimal groups, 0 for anything else. `trusted` says whether
-/// it is one of the ranges Rails takes for proxies (ActionDispatch::RemoteIp::TRUSTED_PROXIES).
-fn ip_kind(b: [u8], mut trusted: bool) -> u8 {
-    trusted = false
+/// 4 for an address of four numbers, 6 for one of hexadecimal groups, 0 for anything else. `groups` gets its
+/// sixteen-bit groups: two for four numbers, eight otherwise.
+fn ip_kind(b: [u8], mut groups: Vec<u64>) -> u8 {
+    groups.truncate(0)
     let dots: u64 = 0
     let colons: u64 = 0
     for c in b { if c == '.' { dots += 1 } else if c == ':' { colons += 1 } }
@@ -735,7 +735,8 @@ fn ip_kind(b: [u8], mut trusted: bool) -> u8 {
             else { return 0 }
         }
         if parts.len() != 4 { return 0 }
-        trusted = parts[0] == 127 || parts[0] == 10 || (parts[0] == 172 && parts[1] >= 16 && parts[1] <= 31) || (parts[0] == 192 && parts[1] == 168) || (parts[0] == 169 && parts[1] == 254)
+        groups.push(parts[0] * 256 + parts[1])
+        groups.push(parts[2] * 256 + parts[3])
         return 4
     }
     if dots != 0 || colons < 2 { return 0 }
@@ -773,24 +774,47 @@ fn ip_kind(b: [u8], mut trusted: bool) -> u8 {
     }
     let count = head.len() + tail.len()
     if (gap && count > 7) || (!gap && count != 8) { return 0 }
-    let groups: Vec<u64> = []
     for g in head { groups.push(g) }
     for _k in 0..8 - count { groups.push(0) }
     for g in tail { groups.push(g) }
-    let one = groups[7] == 1
-    for k in 0..7 { if groups[k] != 0 { one = false } }
-    trusted = one || (groups[0] & 0xfe00) == 0xfc00 || (groups[0] & 0xffc0) == 0xfe80
     6
+}
+/// Whether an address is in one of the ranges Rails takes for proxies. A range is 35 characters of the table: 4 or
+/// 6, the length of its prefix as two hexadecimal digits, and its address as thirty-two.
+fn ip_trusted(table: [u8], kind: u8, groups: [u64]) -> bool {
+    let at: u64 = 0
+    while at + 35 <= table.len() {
+        let family: u8 = if table[at] == '4' { 4 } else { 6 }
+        let bits = (hex_of(table[at + 1]) * 16 + hex_of(table[at + 2])).to_u64()
+        if family == kind {
+            let same = true
+            let left = bits
+            let g: u64 = 0
+            while left > 0 && same {
+                let net: u64 = 0
+                for k in 0..4 { net = net * 16 + hex_of(table[at + 3 + g * 4 + k]).to_u64() }
+                let take = if left >= 16 { 16 } else { left }
+                if (net >> (16 - take)) != (groups[g] >> (16 - take)) { same = false }
+                left -= take
+                g += 1
+            }
+            if same { return true }
+        }
+        at += 35
+    }
+    false
 }
 /// request.remote_ip: of the addresses in X-Forwarded-For, the nearest that is not a proxy's own; all of them proxies,
 /// the farthest. The front hands on that header as Rails gets it, with the peer at its end, and Rails itself is asked
 /// from this machine. Anything but plain addresses there (a port, a range, a Forwarded or Client-Ip header beside it)
-/// is Rails' to work out.
-pub fn Rt.remote_ip(mut r: Rt) -> S fails { Raise } {
+/// is Rails' to work out. `proxies` is the table of ranges the app trusts (ip_trusted).
+pub fn Rt.remote_ip(mut r: Rt, proxies: S) -> S fails { Raise } {
     if r.header("client-ip") is .Some(_) || r.header("forwarded") is .Some(_) { fail r.elsewhere("a client's address given by more than X-Forwarded-For") }
     let own = r.str("127.0.0.1")
     let given = r.header("x-forwarded-for") ?? return own
     let b = r.view(given).to_vec()
+    let table = r.view(proxies).to_vec()
+    let groups: Vec<u64> = []
     let end = b.len()
     let farthest = S { v: 0 }
     let found = S { v: 0 }
@@ -799,14 +823,103 @@ pub fn Rt.remote_ip(mut r: Rt) -> S fails { Raise } {
         let from = end
         while from > 0 && !(b[from - 1] == ',' || b[from - 1] == ' ' || (b[from - 1] >= 9 && b[from - 1] <= 13)) { from -= 1 }
         if from == end { break }
-        let trusted = false
-        if ip_kind(b[from..end], mut trusted) == 0 { fail r.elsewhere("an address in X-Forwarded-For that is not a plain one") }
+        let kind = ip_kind(b[from..end], mut groups)
+        if kind == 0 { fail r.elsewhere("an address in X-Forwarded-For that is not a plain one") }
         let one = S.at(given.from() + from, end - from)
         farthest = one
-        if !trusted && found.len() == 0 { found = one }
+        if found.len() == 0 && !ip_trusted(table, kind, groups) { found = one }
         end = from
     }
     if found.len() > 0 { return found }
     if farthest.len() > 0 { return farthest }
+    // Rails is asked from this machine: when that is not a proxy to it, it is the client.
     own
+}
+
+// ---------- addresses as IPAddr has them (Rt.ip: the family, then sixteen bytes, four numbers in the last four) ----------
+
+pub fn Rt.ip_family(r: Rt, ip: S) -> u8 { r.text.byte(ip.from()) }
+/// ipv4_mapped?: ::ffff:a.b.c.d
+pub fn Rt.ip_mapped(r: Rt, ip: S) -> bool {
+    let b = r.view(ip)
+    if b[0] != 6 { return false }
+    for i in 1..11 { if b[i] != 0 { return false } }
+    b[11] == 255 && b[12] == 255
+}
+/// native: the four numbers of a mapped address; any other is itself.
+pub fn Rt.ip_native(mut r: Rt, ip: S) -> S {
+    if !r.ip_mapped(ip) { return ip }
+    let b = r.view(ip).to_vec()
+    let at = r.begin()
+    r.text.push_byte(4)
+    for _i in 0..12 { r.text.push_byte(0) }
+    for i in 13..17 { r.text.push_byte(b[i]) }
+    r.done(at)
+}
+/// mask(bits): the address with everything past so many bits put out.
+pub fn Rt.ip_mask(mut r: Rt, ip: S, bits: i64) -> S fails { Raise } {
+    let b = r.view(ip).to_vec()
+    let four = b[0] == 4
+    if bits < 0 || bits > (if four { 32 } else { 128 }) { fail r.elsewhere("a mask longer than the address") }
+    let keep = if four { bits.to_u64() + 96 } else { bits.to_u64() }
+    let at = r.begin()
+    r.text.push_byte(b[0])
+    for i in 0..16 {
+        let from = i * 8
+        let c = b[i + 1]
+        if keep >= from + 8 { r.text.push_byte(c) }
+        else if keep <= from { r.text.push_byte(0) }
+        else { let left = keep - from
+            r.text.push_byte(((c.to_u64() >> (8 - left)) << (8 - left)).to_u8()) }
+    }
+    r.done(at)
+}
+fn Rt.ip_hex(mut r: Rt, n: u64) {
+    let hex = "0123456789abcdef"
+    let started = false
+    for k in 0..4 { let d = (n >> (12 - 4 * k)) & 15
+        if d != 0 || started || k == 3 { r.text.push_byte(hex.byte(d))
+            started = true } }
+}
+/// to_s: four numbers with dots; or the groups in hexadecimal, the first longest run of two or more empty groups
+/// left out, and an address that is four numbers underneath (::a.b.c.d, ::ffff:a.b.c.d) written with them.
+pub fn Rt.ip_text(mut r: Rt, ip: S) -> S {
+    let b = r.view(ip).to_vec()
+    let at = r.begin()
+    if b[0] == 4 {
+        for i in 13..17 { if i > 13 { r.text.push_byte('.') }
+            r.text.push_i64(b[i].to_i64()) }
+        return r.done(at)
+    }
+    let g: Vec<u64> = []
+    for i in 0..8 { g.push(b[1 + 2 * i].to_u64() * 256 + b[2 + 2 * i].to_u64()) }
+    let head = g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0
+    if head && (g[5] == 0 || g[5] == 65535) && !(g[5] == 0 && g[6] == 0) {
+        let from = r.begin()
+        r.text.push_str(if g[5] == 0 { "::" } else { "::ffff:" })
+        for i in 13..17 { if i > 13 { r.text.push_byte('.') }
+            r.text.push_i64(b[i].to_i64()) }
+        return r.done(from)
+    }
+    // The longest run of empty groups, the first of that length.
+    let best: u64 = 0
+    let best_at: u64 = 0
+    let i: u64 = 0
+    while i < 8 {
+        let k = i
+        while k < 8 && g[k] == 0 { k += 1 }
+        if k - i > best { best = k - i
+            best_at = i }
+        i = if k == i { i + 1 } else { k }
+    }
+    let from = r.begin()
+    if best < 2 { for k in 0..8 { if k > 0 { r.text.push_byte(':') }
+            r.ip_hex(g[k]) }
+        return r.done(from) }
+    for k in 0..best_at { if k > 0 { r.text.push_byte(':') }
+        r.ip_hex(g[k]) }
+    r.text.push_str("::")
+    for k in best_at + best..8 { if k > best_at + best { r.text.push_byte(':') }
+        r.ip_hex(g[k]) }
+    r.done(from)
 }

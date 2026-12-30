@@ -394,15 +394,23 @@ module Bor
     def rate_limited(rule, k)
       b = rule.binding
       to, within, by, with, store, name, under = %i[to within by with store name scope].map { b.local_variable_get(_1) }
-      nope("rate_limit with a store of its own") unless store.equal?(Rails.cache)
-      nope("rate_limit with to: #{to.class} and within: #{within.class}") unless to.is_a?(Integer) && (within.is_a?(Numeric) || within.is_a?(ActiveSupport::Duration))
-      cache_kept?
-      cache_ready
+      # Which store each limit of this controller counts in is settled when the app starts: the same at every start.
+      facts.same(["cache", "limits", k.name], "the stores #{k.name} counts its rate limits in")
       own = ->(what, word) do
         next (d = @app.find_def(k, what) or nope("rate_limit #{word}: #{what}, which is not found"); call_def(d, nil, [], d.node, kind: :controller, mod: d.owner)) if what.is_a?(Symbol)
         node, at = @app.lambda_node(what)
         with_ctx({ file: at, mod: @app.module_at(what.source_location) || k }) { scope(closed_over(what, node)) { body(node.body) } }
       end
+      if store.instance_of?(ActiveSupport::OrderedOptions)
+        # Not a store at all: the controller was loaded before Rails gave controllers their cache, and what stands in
+        # its place answers nil to `increment`. Rails then counts nothing and lets every request through; so does this.
+        own.(by, "by")
+        return Compiler::NIL
+      end
+      nope("rate_limit with a store of its own") unless store.equal?(Rails.cache)
+      nope("rate_limit with to: #{to.class} and within: #{within.class}") unless to.is_a?(Integer) && (within.is_a?(Numeric) || within.is_a?(ActiveSupport::Duration))
+      cache_kept?
+      cache_ready
       who = settle(own.(by, "by"))
       parts = ["rate-limit", under || Object.const_get(@fn.cls).controller_path, name].compact.map(&:to_s).join(":")
       # A `by` that is nil is left out of the key.
@@ -434,18 +442,37 @@ module Bor
     # A text of pieces as one expression, for use inside a match arm.
     def settled_inline(v)
       at = tmp
-      pieces = v.parts.map { |p| p.is_a?(String) ? "cx.rt.add(#{text(p)})" : p.type == :int ? "cx.rt.add(cx.rt.digits_str(#{p.code}, 1))" : "cx.rt.add(#{p.code})" }
+      pieces = v.parts.map { |p| p.is_a?(String) ? "cx.rt.add(#{text(p)})" : p.type == :int ? "cx.rt.text.push_i64(#{p.code})" : "cx.rt.add(#{p.code})" }
       "{ let #{at} = cx.rt.begin()\n#{pieces.join("\n")}\ncx.rt.done(#{at}) }"
     end
+
+    # What IPAddr answers about an address (IPAddr.new(text) is middleware.rb's): which family, the range it lies in,
+    # and how it is written.
+    def ip_call(me, n, args, used)
+      me = held(settle(me))
+      case n.name
+      when :ipv4?, :ipv6? then args.empty? ? V.new("(cx.rt.ip_family(#{me.code}) == #{n.name == :ipv4? ? 4 : 6})", :bool) : nil
+      when :ipv4_mapped? then args.empty? ? V.new("cx.rt.ip_mapped(#{me.code})", :bool) : nil
+      when :native then args.empty? ? hold("cx.rt.ip_native(#{me.code})", :ip) : nil
+      when :mask
+        return nil unless args.size == 1
+        bits = need(settle(expr(args[0])), :mask)
+        nope("mask(#{show(bits.type)})", n) unless bits.type == :int
+        hold("cx.rt.ip_mask(#{me.code}, #{bits.code})?", :ip)
+      when :to_s then args.empty? ? hold("cx.rt.ip_text(#{me.code})", :str) : nil
+      else super end
+    end
+    def to_text(p, *more) = p.is_a?(V) && p.type == :ip ? hold("cx.rt.ip_text(#{p.code})", :str) : super
+    def ready(p) = p.is_a?(V) && !p.parts && p.type == :ip ? to_text(p) : super
 
     # request.remote_ip, as ActionDispatch::RemoteIp works it out from what the front hands on (runtime/cache.blood).
     def request_call(me, n, args, used)
       return super unless n.name == :remote_ip && args.empty?
       how = facts.answer(["cache", "remote_ip"])
       facts.same(["cache", "remote_ip"], "how Rails finds the client's address")
-      nope("request.remote_ip with trusted proxies of the app's own", n) unless how == "plain"
+      nope("request.remote_ip: #{how}", n) unless how.match?(/\A(?:[46]\h{34})*\z/)
       %w[x-forwarded-for client-ip forwarded].each { (@headers ||= {})[_1] = true }
-      hold("cx.rt.remote_ip()?", :str)
+      hold("cx.rt.remote_ip(#{text(how)})?", :str)
     end
   end
   class Compiler
@@ -462,12 +489,25 @@ module Bor
       { host: h[:host], port: h[:port], dbname: cf.database, user: h[:username], password: h[:password] }.compact.map { |k, v| "#{k}='#{v.to_s.gsub(/[\\']/) { "\\#{_1}" }}'" }.join(" ")
     end
     # How Rails.cache is kept, and where.
-    def cache(_app, what)
+    def cache(_app, what, _app_arg = nil)
       c = Rails.cache
       case what
+      when "limits"
+        # For each rate limit of a controller, in order: what it counts in.
+        k = Object.const_get(_app_arg)
+        k._process_action_callbacks.select { |cb| cb.filter.is_a?(Proc) && cb.filter.source_location[0].end_with?("metal/rate_limiting.rb") }.map do |cb|
+          st = cb.filter.binding.local_variable_get(:store)
+          st.equal?(c) ? "Rails.cache" : st.class.name
+        end
       when "remote_ip"
+        # The ranges Rails takes for proxies, as the program's table of them; or why it cannot be one.
         d = Rails.application.config.action_dispatch
-        d.trusted_proxies.blank? && d.ip_spoofing_check != false ? "plain" : "own"
+        list = d.trusted_proxies.blank? ? ActionDispatch::RemoteIp::TRUSTED_PROXIES : d.trusted_proxies
+        if d.ip_spoofing_check == false then "the check for spoofed addresses is off"
+        elsif !list.respond_to?(:all?) || !list.all? { _1.instance_of?(IPAddr) } then "trusted proxies that are not all ranges of addresses"
+        # Rails is asked from this machine: a compiled page takes that for a proxy, as every list does that holds it.
+        elsif list.none? { _1.include?(IPAddr.new("127.0.0.1")) } then "trusted proxies without this machine"
+        else list.map { |a| format("%s%02x%s", a.ipv4? ? "4" : "6", a.prefix, a.ipv4? ? format("%08x", a.to_i).ljust(32, "0") : format("%032x", a.to_i)) }.join end
       when "place"
         place_of(SolidCache::Record.connection_db_config)
       when "store"

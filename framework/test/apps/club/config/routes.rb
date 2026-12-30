@@ -24,6 +24,7 @@ Rails.application.routes.draw do
   get "library/colours" => "library#colours"
   get "library/desk" => "library#desk"
   get "library/knock" => "library#knock"
+  get "library/ring" => "library#ring"
   get "library/guide" => "library#guide", as: :library_guide
   get "library/topics/:id" => "library#topic", as: :library_topic
   get "library/:what" => "library#show"

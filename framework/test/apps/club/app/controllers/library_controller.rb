@@ -58,6 +58,17 @@ class LibraryController < ApplicationController
 
   def knock = render(plain: "Come in, #{request.remote_ip}")
 
+  # A second limit, by the client's network rather than its address: an IPv6 line counts as its /64.
+  rate_limit to: 2, within: 1.minute, only: :ring, by: -> { LibraryController.network(request.remote_ip) }, name: "ring",
+             with: -> { render plain: "Too many rings from #{LibraryController.network(request.remote_ip)}", status: :too_many_requests }
+  def self.network(address)
+    ip = IPAddr.new(address.to_s)
+    ip.ipv6? && !ip.ipv4_mapped? ? "#{ip.mask(64)}/64" : ip.native.to_s
+  rescue IPAddr::Error
+    address.to_s
+  end
+  def ring = render(plain: "Ringing for #{LibraryController.network(request.remote_ip)} (#{IPAddr.new(request.remote_ip).mask(20)})")
+
   private
     def at_the_desk
       @desk = "open"
