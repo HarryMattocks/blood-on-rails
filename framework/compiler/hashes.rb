@@ -85,7 +85,8 @@ module Bor
       return V.new(v.code, t) if hash?(t) && hash?(v.type) && blood(t[1]) == blood(v.type[1]) && blood(t[2]) == blood(v.type[2]) && !any?(t[1]) && !any?(t[2])
       # A hash of narrower things where one of wider things is wanted: a new hash, each thing made to fit.
       return hash_copy(held(v), t[1], t[2]) if hash?(t) && hash?(v.type) && !void?(v.type[1])
-      return V.new(v.code, t) if arr?(t) && arr?(v.type) && blood(t[1]) == blood(v.type[1]) && !v.parts && !any?(t[1])
+      # An empty list of nothing known is not a list of this kind under another name: it has no place of its own yet.
+      return V.new(v.code, t) if arr?(t) && arr?(v.type) && v.type[1] != :nil && blood(t[1]) == blood(v.type[1]) && !v.parts && !any?(t[1])
       return coerce(settle(v), t, node) if v.parts && arr?(t)
       # A list of narrower things where one of wider things is wanted: a new list, each thing made to fit.
       if arr?(t) && arr?(v.type) && t[1] != :nil && v.type[1] != :nil && v.type[1] != :mixed

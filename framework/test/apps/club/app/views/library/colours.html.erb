@@ -1,0 +1,7 @@
+<h1>Colours</h1>
+<p><%= ArticlesHelper::STATUS_COLOURS.keys.join(", ") %>: a draft is <%= ArticlesHelper::STATUS_COLOURS.fetch("draft") %>.</p>
+<ul>
+  <% Shelf::ALL.each do |book| %>
+    <li><%= book.title %><% if book.long? %> <em>long</em><% end %></li>
+  <% end %>
+</ul>

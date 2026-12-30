@@ -72,4 +72,4 @@ for p in ["book?slug=dune","book?slug=emma","book?slug=nope","book","book?slug=D
           "loan?slug=emma","loan?slug=dune","loan?slug=dune&days=14","loan?slug=dune&days=20&note=late","loan?slug=ulysses&days=99&note=+","loan?slug=dune&days=x","loan?slug=dune&days=-3","loan?days=20","loan?slug=zzz&days=2",
           "shelves","long","hours","nothing","words?text=the+cat+and+the+hat+and+the+bat","words?text=room+12+costs+7","words?text=write+to+ann@club+today","words?text=","words","words?text=a%40b+c%40d+3+33"]:
     go("library "+p,get("/library/"+p))
-go("library, signed in",lambda c:c.ask("GET","/library/loan?slug=ulysses&days=30")); go("library HEAD",lambda c:c.ask("HEAD","/library/list"))
+go("library colours",get("/library/colours")); go("library, signed in",lambda c:c.ask("GET","/library/loan?slug=ulysses&days=30")); go("library HEAD",lambda c:c.ask("HEAD","/library/list"))

@@ -420,6 +420,20 @@ module Bor
 
     # ---------- constants ----------
 
+    # A template is not written inside the controller or its helpers: a bare constant in it is one of the top level, or
+    # Ruby finds none (NameError). So it is not looked for in the controller here either; Rails answers such a page.
+    def on_constant_read_node(n)
+      return super unless @fn.kind == :view && @fn.file.to_s.match?(/\.(erb|jbuilder|builder)\z/) && @fn.prefix == ""
+      x = @app.const(n.name.to_s, nil)
+      nope("the constant #{n.name}, which a page does not see by its bare name", n) if x.nil? && !Object.const_defined?(n.name)
+      was, @fn.mod = @fn.mod, Object
+      begin
+        super
+      ensure
+        @fn.mod = was
+      end
+    end
+
     def from_ruby(x)
       return V.new(nil, :proc, Blk.new(*proc_node(x).then { |node, file| [node, { vars: {}, me: nil, cls: nil, mod: x.binding.receiver.is_a?(Module) ? x.binding.receiver : Object, kind: :module, file:, prefix: "k_", ret: nil, blk: nil }] }, nil, x.lambda?, nil)) if x.is_a?(Proc) && plain_proc?(x)
       return list_of(x.map { from_ruby(_1) || (return nil) }, x.to_a) if defined?(Set) && x.is_a?(Set)

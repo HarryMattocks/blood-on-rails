@@ -26,6 +26,10 @@ class LibraryController < ApplicationController
     render plain: "missing: #{e.message}", status: :not_found
   end
 
+  # A page that reads a helper's constant and the library's objects.
+  def colours
+  end
+
   private
     def at_the_desk
       @desk = "open"
