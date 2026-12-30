@@ -35,3 +35,6 @@
 <%= form_with url: "/library/guide", method: :get do |f| %><%= f.button "Find", class: "find" %><%= f.button(type: "submit", data: { kind: "go" }) { "Go" } %><% end %>
 <p><%= params[:w].to_s.titleize %> | <%= params[:w].to_s.humanize %> | <%= number_with_precision(params[:page].to_i / 7.0, precision: 2) %> | <%= ActiveSupport::NumberHelper.number_to_rounded(params[:page].to_i * 1.005, precision: 2) %> | <%= number_with_precision(params[:page].to_i, precision: 1) %> | <%= number_with_precision(params[:page].to_i / -8.0) %></p>
 <p><%= polymorphic_path([ Article.order(:id).first, :preview ]) %></p>
+<%= render template: "library/streamed" %>
+<%= render params[:note].presence || "note_dune", book: Shelf::ALL.first %>
+<%= render "#{params[:dir].presence || "library"}/note_#{Shelf::ALL.first(2).last.slug}", book: Shelf::ALL.first(2).last %>

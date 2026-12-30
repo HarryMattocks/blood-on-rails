@@ -10,4 +10,5 @@ class ApplicationController < ActionController::Base
 
   private
     def current_user = Current.user
+    def house(_of) = "the club"
 end

@@ -97,6 +97,8 @@ for z in ZONES:
     # Plain days, and the hours around the changes of 2026 in March, October and November.
     for t in [100000000,951782400,1782864000,1767225599,1774745999,1774746000,1774749600,1792890000,1792893600,1792890000+1800,1772953200,1772956800,1793509200,1793512800,1793516400,2000000000]: go(f"zone {z} {t}",get(f"/reports/zone?z={UP.quote(z)}&at={t}"))
     for f,k in [("%-d %B %Y","long"),("%A %e %b, %l:%M %p","short"),("%Y-%j %^a","long"),("%a %-d %b %Y %H:%M:%S %Z %z %:z %s","short")]: go(f"zone {z} written {f}",get(f"/reports/zone?z={UP.quote(z)}&at=1774746000&f={UP.quote(f)}&k={k}"))
+for p in ["guide?note=note_emma","guide?note=note_dune&dir=library","guide?note=frame","guide?dir=nowhere"]: go("library "+p,get("/library/"+p))
+for p in ["checked","checked?n=a%3Cb","checked?strict=1","checked?strict=1&n=2"]: go("library post "+p,lambda c,p=p:c.ask("POST","/library/"+p,{}))
 # Turbo's streams, and which format an Accept with several kinds asks for.
 for acc in ["text/vnd.turbo-stream.html, text/html, application/xhtml+xml","text/html","text/html, text/vnd.turbo-stream.html","text/vnd.turbo-stream.html","application/json, text/vnd.turbo-stream.html","text/csv, text/html","text/vnd.turbo-stream.html, */*","text/vnd.turbo-stream.html;q=0.5, text/html","text/vnd.turbo-stream.html , text/html","application/xhtml+xml,text/vnd.turbo-stream.html","application/json","text/csv","text/plain","application/xml","text/csv, application/json"]:
     for p in ["streams?n=3","streams?n=0&how=morph","streams","stream?n=a%26b","streamed?n=2","streamed?n=5","guide"]: go(f"streams {p} {acc}",get("/library/"+p,Accept=acc))

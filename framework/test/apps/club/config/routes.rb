@@ -26,6 +26,7 @@ Rails.application.routes.draw do
   get "library/desk" => "library#desk"
   get "library/knock" => "library#knock"
   get "library/ring" => "library#ring"
+  post "library/checked" => "library#checked"
   post "library/streams" => "library#streams"
   get "library/streams" => "library#streams"
   get "library/stream" => "library#stream"

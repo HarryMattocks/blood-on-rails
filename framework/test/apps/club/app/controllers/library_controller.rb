@@ -87,9 +87,19 @@ class LibraryController < ApplicationController
   def stream = render(turbo_stream: turbo_stream.replace_all(Article.order(:id).first, partial: "library/panel", locals: { title: params[:n].to_s }))
   def streamed = (@n = params[:n].to_i)
 
+  # A check asked for by name, a method that goes on to the one above it, and a partial as a text.
+  skip_forgery_protection only: :checked
+  def checked
+    verify_authenticity_token if params[:strict].present?
+    html = render_to_string(partial: "library/panel", locals: { title: "Checked <#{params[:n]}>" }, formats: :html)
+    render plain: "checked by #{house(params[:n].to_s)}: #{html.size} #{html}"
+  end
+
   def ring = render(plain: "Ringing for #{LibraryController.network(request.remote_ip)} (#{IPAddr.new(request.remote_ip).mask(20)})")
 
   private
+    def house(of) = "#{super}'s library#{" (#{of})" if of.present?}"
+
     def at_the_desk
       @desk = "open"
       yield
