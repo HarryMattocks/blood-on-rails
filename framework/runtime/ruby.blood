@@ -398,14 +398,3 @@ pub fn Rt.uri_query(mut r: Rt, s: S) -> Option<S> {
     }
     .Some(S.at(out, r.text.len() - out))
 }
-/// HMAC-SHA256 of a text under a key, in hexadecimal.
-pub fn Rt.hmac_hex(mut r: Rt, key: S, data: S) -> S needs { crypt.Ssl } {
-    let k = r.owned(key)
-    let d = r.owned(data)
-    let mac = crypt.hmac_sha256(k, d)
-    let hex: [u8] = "0123456789abcdef"
-    let at = r.text.len()
-    for b in mac { r.text.push_byte(hex[(b >> 4).to_u64()])
-        r.text.push_byte(hex[(b & 15).to_u64()]) }
-    S.at(at, r.text.len() - at)
-}

@@ -481,12 +481,6 @@ module Bor
         when :configuration then return V.new(nil, :rails_conf, [])
         end
       end
-      if defined?(OpenSSL::HMAC) && k.equal?(OpenSSL::HMAC) && %i[hexdigest].include?(n.name) && args.size == 3
-        algo = expr(args[0]).lit.to_s.upcase
-        nope("OpenSSL::HMAC with #{args[0].slice}", n) unless algo == "SHA256"
-        key, data = args[1..].map { v = need(settle(expr(_1)), :hexdigest); TEXT.include?(v.type) ? v : nope("OpenSSL::HMAC of #{show(v.type)}", n) }
-        return hold("cx.rt.hmac_hex(#{key.code}, #{data.code})", :str)
-      end
       if k.equal?(Regexp)
         case n.name
         when :escape, :quote
@@ -543,8 +537,6 @@ module Bor
     end
     def rails_app_call(me, n, args, used)
       return V.new(nil, :rails_conf, []) if %i[config configuration].include?(n.name) && args.empty?
-      # The app's secret is asked for at the start like any other fact, and is never written down.
-      return fact_text(["secret_key_base"], "the app's secret") if n.name == :secret_key_base && args.empty?
       super
     end
     # A setting of the app, asked for at the start: `config.x.anything`, and the plain settings of Rails.
@@ -594,7 +586,6 @@ module Bor
         h = ActionController::Base.helpers
         Rails.application.assets.load_path.assets.select { _1.logical_path.to_s.end_with?(".css") }.map { |a| h.path_to_stylesheet(a.logical_path.to_s.delete_suffix(".css")) }.sort
       end
-      def self.secret_key_base(_app) = Rails.application.secret_key_base
       def self.file(_app, what, path)
         f = Rails.root.join(path)
         what == "there" ? f.exist? : (f.file? ? f.read : nil)
