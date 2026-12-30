@@ -27,8 +27,14 @@ module Bor
       return hash_call(to_hash(me), n, args, used) if n.name == :except && args.size == 1 && args[0].is_a?(Prism::SplatNode) && me.lit && !(args[0].expression && expr(args[0].expression).lit.is_a?(Array))
       super
     end
+    # Threads and what runs in them, queues, open files: things that go on, not values that stay as they are.
+    def live?(x)
+      return true if [Thread, IO, Thread::Queue, Thread::ConditionVariable].any? { _1 === x }
+      defined?(Concurrent::Synchronization::Object) && x.class.name.to_s.start_with?("Concurrent::") && !x.instance_of?(Concurrent::Map)
+    end
     # A constant like 300.. or a range of times: held with its ends, as one the source writes.
     def from_ruby(x)
+      return nil if live?(x)
       v = super
       return v unless v.nil? && x.is_a?(Range)
       ends = [x.begin, x.end].map { |e| e.nil? ? NIL : from_ruby(e) || (return nil) }
