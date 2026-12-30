@@ -105,5 +105,15 @@ for p in ["export","export?as=csv","export?as=csv&name=my-shelf_2","export?as=ca
 # Turbo's streams, and which format an Accept with several kinds asks for.
 for acc in ["text/vnd.turbo-stream.html, text/html, application/xhtml+xml","text/html","text/html, text/vnd.turbo-stream.html","text/vnd.turbo-stream.html","application/json, text/vnd.turbo-stream.html","text/csv, text/html","text/vnd.turbo-stream.html, */*","text/vnd.turbo-stream.html;q=0.5, text/html","text/vnd.turbo-stream.html , text/html","application/xhtml+xml,text/vnd.turbo-stream.html","application/json","text/csv","text/plain","application/xml","text/csv, application/json"]:
     for p in ["streams?n=3","streams?n=0&how=morph","streams","stream?n=a%26b","streamed?n=2","streamed?n=5","guide"]: go(f"streams {p} {acc}",get("/library/"+p,Accept=acc))
+# Houses with a name of their own: gates by host, a lock only the edge opens, a shelf that keeps nothing yet. Here are
+# the requests the gates let through; what a gate answers itself is Rails' to give (a move, a 403, a 404).
+H=lambda name,m,p,**h:go(name,lambda c:c.ask(m,p,{} if m=="POST" else None,h=h))
+for m,p in [("GET","/up"),("GET","/library/colours"),("GET","/library/ring"),("POST","/articles"),("DELETE","/articles/1"),("POST","/library/knock")]: H(f"house screen {m} {p}",m,p,Host="screen.club.test")
+for p in ["/articles","/library/ring","/webhooks/x","/up"]: H(f"house edge, with the word {p}","GET",p,Host="edge.club.test",**{"X-Edge-Word":"open-sesame","X-Edge-Country":"GB"})
+for p in ["/up","/library/colours","/library/colours/x"]: H(f"house edge, open {p}","GET",p,Host="edge.club.test")
+for word in ["open-sesame","open-sesam","Open-Sesame",""]:
+    for m,p in [("GET","/articles"),("GET","/webhooks/x"),("POST","/library/knock")]: H(f"house main, word {word} {m} {p}",m,p,**{"X-Edge-Word":word,"X-Edge-Visitor":"x"})
+for fwd in ["screen.club.test","blog.test , screen.club.test"]:
+    for p in ["/articles","/library/colours/x","/library/ring"]: H(f"house forwarded {fwd} {p}","GET",p,**{"X-Forwarded-Host":fwd})
 # The writing side has its requests in a file of its own, beside this one or in the repository.
 _w=os.path.join(os.path.dirname(os.path.abspath(sys.argv[3])),"club_writes.asks"); exec(open(_w).read())

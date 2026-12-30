@@ -429,7 +429,8 @@ module Bor
     # REQUEST_METHOD. Which methods it can be is known for each of the two chains, so a test for another one is decided here.
     def verb(overridden)
       v = hold(overridden ? "cx.mw.verb_in(mut cx.rt, #{env_at("REQUEST_METHOD")})?" : "(cx.mw.env(mut cx.rt, #{env_at("REQUEST_METHOD")})? ?? #{zero(:str)})", :str)
-      (@among ||= {})[v.code] = VERBS[@now.reads]
+      # Only in `call` itself, which is written once for each chain: a method it calls is written once for both.
+      (@among ||= {})[v.code] = VERBS[@now.reads] if in_call?
       v
     end
     def among(v) = v.type == :str && (@among ||= {})[v.code]

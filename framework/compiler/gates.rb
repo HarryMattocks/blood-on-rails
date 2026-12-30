@@ -1,0 +1,205 @@
+module Bor
+  # What gates and stores among an app's middleware need beyond the plain ones: a note in the request that no compiled
+  # code writes, a note that is true or false, a value the middleware works out once and keeps, and a text cut by a pattern.
+  module Gates
+    NIL = V.new(".None", :nil).freeze
+
+    # A key of the app's own (env["shop.page"]) holds what the app's own code puts there: a middleware of it, or a
+    # controller. A client cannot set one. Compiled pages never write the request's env (a page that does is not
+    # compiled), so a key no compiled middleware writes holds nothing in a compiled request. If a middleware compiled
+    # later in this pass does write it, the next pass reads it as that middleware left it.
+    def own_key?(k)
+      k.is_a?(String) && !Around::FIXED.include?(k) && !%w[PATH_INFO QUERY_STRING REQUEST_METHOD SCRIPT_NAME CONTENT_TYPE CONTENT_LENGTH RAW_POST_DATA].include?(k) &&
+        !k.start_with?("rack.", "action_dispatch.", "action_controller.", "puma.", "HTTP_", "SERVER_", "REMOTE_", "REQUEST_", "CONTENT_", "GATEWAY_", "ORIGINAL_")
+    end
+    def env_call(me, n, args, used)
+      k = args[0] && %i[[] fetch key? has_key? include? []= delete].include?(n.name) ? expr(args[0]).lit : nil
+      # A key named by a constant that is a plain text where it is written (HEADER = "HTTP_X_KEY") is that text
+      # wherever the app is served, though other constants of the file may be worked out from where it runs.
+      if k.nil? && args[0] && (c = plain_const(args[0]))
+        return env_call(me, n, [Prism.parse(c.dump).value.statements.body[0], *args[1..]], used)
+      end
+      return super unless own_key?(k)
+      flag = (@env_flags ||= {})[k]
+      case n.name
+      when :[], :key?, :has_key?, :include?
+        return super if args.size != 1 || n.block
+        unless (@written ||= {}).key?(k)
+          return n.name == :[] ? NIL : V.new("false", :bool, false)
+        end
+        return super unless flag && n.name == :[]
+        v = held(hold("cx.mw.env(mut cx.rt, #{env_at(k)})?", [:opt, :str]))
+        hold("(match #{v.code} { .Some(x) => Option.Some(cx.rt.same(x, #{text("1")})), .None => Option<bool>.None })", [:opt, :bool])
+      when :[]=
+        return super unless args.size == 2
+        v = settle(expr(args[1]))
+        # true or false: kept as a mark, and read back as what it was.
+        return super unless v.type == :bool
+        nope("env[#{k.inspect}] is true or false here and a text elsewhere", n) if flag == false
+        @env_flags[k] = true
+        env_written(k)
+        emit "cx.mw.env_set(#{env_at(k)}, .Some(if #{v.code} { #{text("1")} } else { #{text("0")} }))"
+        v
+      else
+        (@env_flags ||= {})[k] = false if n.name == :[]= && flag.nil?
+        super
+      end
+    end
+
+    def plain_const(node)
+      return nil unless node.is_a?(Prism::ConstantReadNode) || node.is_a?(Prism::ConstantPathNode)
+      path = node.slice.delete_prefix("::").split("::")
+      short = path.pop
+      base = @fn.mod.is_a?(Module) && @fn.mod.name ? @fn.mod : Object
+      holder = if path.empty?
+        names = base.name.to_s.split("::")
+        [*names.size.downto(1).map { Object.const_get(names.first(_1).join("::")) }, Object].find { _1.const_defined?(short, false) }
+      else
+        (base.const_get(path.join("::")) rescue nil)
+      end
+      return nil unless holder.is_a?(Module) && holder.const_defined?(short, false)
+      v = holder.const_get(short)
+      file, line = holder.const_source_location(short)
+      return nil unless v.is_a?(String) && file && File.file?(file)
+      written = File.readlines(file)[line - 1].to_s[/\A\s*#{Regexp.escape(short)}\s*=\s*(["'])([^"'#\\]*)\1(?:\.freeze)?\s*(?:#.*)?\z/, 2]
+      written == v ? v : nil
+    end
+
+    # A branch of a middleware's method that cannot be compiled does not keep the whole app with Ruby: a request that
+    # comes to it is handed to Rails whole, as one that comes to such a branch of a page is. Nothing goes round the
+    # middleware that way: Rails runs it, and everything else, itself.
+    def or_rails(node)
+      return super unless @fn.kind == :middleware && node && @now
+      depth, vars, went = @fn.depth, @fn.vars.dup, @now.went
+      begin
+        yield
+      rescue Blocked, Refused
+        raise
+      rescue Unsupported => e
+        raise if e.is_a?(StaticReturn)
+        @fn.lines.clear
+        @fn.depth, @fn.vars, @now.went = depth, vars, went
+        why = "#{e.message.gsub(/\s+/, " ")[0, 120]} (#{e.at || @fn.file})"
+        (@left ||= {})[why] = true
+        emit "if true { fail cx.rt.elsewhere(#{q(why)}) }"
+        V.new("0", :never, Unsupported.new(why))
+      end
+    end
+
+    # `@target ||= Main.url`: nothing when the app starts, worked out by the first request that needs it and kept by
+    # the object from then on. The program keeps it the same way, for itself. One that is already there when the app
+    # starts is what it is (a fact, like any other value of the middleware).
+    def on_instance_variable_or_write_node(n)
+      return super unless @fn.kind == :middleware && n.name != :@app
+      e = @now.entry
+      nope("#{n.name} of #{e.name}: the object Rails made of it was not found", n) unless e.instance
+      now = e.instance.instance_variable_get(n.name)
+      return on_instance_variable_read_node(n) if now
+      facts.same(["ivar", e.at, e.name, n.name.to_s], "#{n.name} of #{e.name}")
+      depth = @fn.depth
+      code, v = lines { @fn.depth += 1; r = settle(expr(n.value)); @fn.depth -= 1; r }
+      @fn.depth = depth
+      t = v.type
+      nope("#{n.name} of #{e.name} kept as #{show(t)}", n) unless %i[str int bool].include?(t)
+      f = "k_mw#{e.at}_#{n.name.to_s.delete("@")}"
+      (@kept_state ||= {})[f] = t
+      out, x = tmp, tmp
+      emit "let #{out}: #{blood(t)} = #{zero(t)}"
+      emit "let #{x} = cx.#{f}.clone()"
+      emit "if #{x} is .Some(k#{x}) {"
+      back, got = lines { @fn.depth += 1; r = from_keep("k#{x}", t); @fn.depth -= 1; r }
+      @fn.lines.concat(back)
+      emit "#{out} = #{got.code}"
+      emit "} else {"
+      @fn.lines.concat(code)
+      emit "#{out} = #{v.code}"
+      emit "cx.#{f} = .Some(#{to_keep(V.new(out, t))})"
+      emit "}"
+      V.new(out, t)
+    end
+
+    # `plain(*@app.call(env))` at the end of `call`, where `plain(status, headers, body)` is a method of the middleware
+    # that changes the headers and gives the three back as they came: the app is called, and its lines run on the answer.
+    def mw_answer(n)
+      x = n
+      x = x.body.body[0] while x.is_a?(Prism::ParenthesesNode) && x.body&.body&.size == 1
+      as = x.is_a?(Prism::CallNode) && x.receiver.nil? && !x.block ? x.arguments&.arguments : nil
+      return super unless as && as.size == 1 && as[0].is_a?(Prism::SplatNode) && as[0].expression && app_call?(as[0].expression)
+      d = @app.find_def(@now.entry.klass, x.name)
+      ps = d && d != :none ? d.node.parameters : nil
+      names = ps && ps.requireds.size == 3 && ps.requireds.all?(Prism::RequiredParameterNode) && ps.optionals.empty? && ps.rest.nil? && ps.keywords.empty? && ps.keyword_rest.nil? && ps.block.nil? && ps.posts.empty? ? ps.requireds.map(&:name) : nil
+      stmts = names && d.node.body.is_a?(Prism::StatementsNode) ? d.node.body.body : nil
+      last = stmts&.last
+      whole = last.is_a?(Prism::ArrayNode) && last.elements.size == 3 && last.elements.each_with_index.all? { |e, i| e.is_a?(Prism::LocalVariableReadNode) && e.name == names[i] }
+      odd = ->(y) { y.is_a?(Prism::ReturnNode) || (y.class.name.include?("LocalVariable") && !y.is_a?(Prism::LocalVariableReadNode) && names.include?(y.name)) || y.compact_child_nodes.any?(&odd) }
+      return super unless whole && stmts[0..-2].none?(&odd)
+      was = names.to_h { [_1, [@now.parts[_1], @fn.vars[_1]]] }
+      went, depth, vars = @now.went, @fn.depth, @fn.vars.dup
+      back = -> { was.each { |nm, (p, v)| p ? @now.parts[nm] = p : @now.parts.delete(nm); v ? @fn.vars[nm] = v : @fn.vars.delete(nm) } }
+      code, r = begin
+        lines do
+          go
+          names.zip(%i[status headers body]).each { |nm, what| @now.parts[nm] = what; @fn.vars[nm] = part(what) }
+          mw_stmts(stmts[0..-2], false)
+        end
+      rescue Blocked, Refused
+        raise
+      rescue Unsupported
+        # What it does to the answer cannot be done here (a cookie taken off): then this answer is Rails' to give.
+        back.call
+        @now.went, @fn.depth, @fn.vars = went, depth, vars
+        return super
+      end
+      back.call
+      @fn.lines.concat(code)
+      r.type == :never ? r : NIL
+    end
+
+    # keys.product(known).any? { secure_compare(*_1) }: every one with every other, without making the pairs.
+    def show(t) = t == :pair_list ? "every pair of two lists" : super
+    def typed_call(me, n, args, used)
+      return super unless me.type == :pair_list
+      b = n.block
+      c = b.is_a?(Prism::BlockNode) && b.body.is_a?(Prism::StatementsNode) && b.body.body.size == 1 ? b.body.body[0] : nil
+      name = b.is_a?(Prism::BlockNode) ? (b.parameters.is_a?(Prism::NumberedParametersNode) ? :_1 : b.parameters.is_a?(Prism::ItParametersNode) ? :it : b.parameters&.parameters&.requireds&.first&.then { _1.respond_to?(:name) ? _1.name : nil }) : nil
+      star = c.is_a?(Prism::CallNode) && c.receiver && !c.block && c.arguments&.arguments&.size == 1 ? c.arguments.arguments[0] : nil
+      whole = star.is_a?(Prism::SplatNode) && (star.expression.is_a?(Prism::LocalVariableReadNode) || star.expression.is_a?(Prism::ItLocalVariableReadNode)) && (star.expression.is_a?(Prism::ItLocalVariableReadNode) ? name == :it : star.expression.name == name)
+      nope("`#{n.name}` on #{show(me.type)}", n) unless n.name == :any? && args.empty? && whole
+      one, other = me.parts
+      r = tmp
+      emit "let #{r} = false"
+      walk(held(one)) do |x, _|
+        walk(held(other)) do |y, _|
+          pair = [given(x, c), given(y, c)]
+          v = typed_call(expr(c.receiver), Hashes::Rewritten.new(c, pair, nil), pair, true) or nope("`#{c.name}` of a pair", c)
+          emit "if #{truth(v)} { #{r} = true }"
+        end
+      end
+      V.new(r, :bool)
+    end
+
+    # Lists in a middleware, beyond going through them: those made of the request's texts, sifted and changed.
+    SIFTED = %i[filter_map map select filter reject partition compact uniq]
+    def arr_call(me, n, args, used)
+      if n.name == :product && args.size == 1 && !n.block && @fn.kind == :middleware
+        other = settle(expr(args[0]))
+        nope("product of #{show(me.type)} and #{show(other.type)}", n) unless arr?(other.type) && bare(me.type[1]) == :str && bare(other.type[1]) == :str
+        return V.new(nil, :pair_list, nil, [held(settle(me)), held(other)])
+      end
+      if @fn.kind == :middleware && SIFTED.include?(n.name) && bare(me.type[1]) == :str && (r = list_call(me, n, args, used)) then return r end
+      super
+    end
+
+    # sub and gsub in a middleware: what it reads of the request is bytes to Ruby and text here, which is the same
+    # thing while every letter is ASCII. Any other text is Rails' to cut.
+    def more_text(me, n, args, used)
+      return super unless @fn.kind == :middleware && %i[sub gsub].include?(n.name) && args.size == 2 && !n.block
+      me = held(settle(me))
+      emit "cx.rt.plain(#{me.code})?"
+      replaced(me, n, args)
+    end
+  end
+  class Compiler
+    prepend Gates
+  end
+end
