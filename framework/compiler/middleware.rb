@@ -77,6 +77,7 @@ module Bor
     # Called once in every pass, after the routes. Writes the functions that stand around the pages.
     def around(table, blocked = nil)
       @conf_at = %w[session https hsts redirect defaults].to_h { [_1, facts.value(["conf", _1], "config: #{_1}")] }
+      @json_at = %w[html seps].to_h { [_1, facts.value(["json_escapes", _1], "what JSON escapes: #{_1}")] }
       # No route is compiled when something around them could not be: then there is nothing to put them in.
       return @chained = false if blocked
       facts.same(["guarded"], "what keeps an app with Ruby")
@@ -124,7 +125,7 @@ module Bor
       set = { "session" => "session_name = cx.rt.owned(cx.facts.text(%d))", "https" => "https = cx.facts.flag(%d)", "hsts" => "hsts = cx.facts.flag(%d)", "redirect" => "redirect_http = cx.facts.flag(%d)",
               "defaults" => "defaults = cx.rt.owned(cx.facts.text(%d))" }
       ["fn learn(mut cx: Cx, sent: [u8]) -> str {", "if !cx.facts.load(mut cx.rt, sent, #{q(facts.id)}, #{q(facts.kinds)}) { return cx.facts.why.clone() }",
-       *@conf_at.map { |k, i| "cx.facts.conf.#{format(set[k], i)}" }, "cx.facts.on = true", "\"\"", "}"].join("\n")
+       *@conf_at.map { |k, i| "cx.facts.conf.#{format(set[k], i)}" }, *@json_at.map { |k, i| "cx.rt.json_#{k} = cx.facts.flag(#{i})" }, "cx.facts.on = true", "\"\"", "}"].join("\n")
     end
     # Build's MAIN, with the middleware around the page where the app has any.
     def main_for(main)
@@ -1061,6 +1062,12 @@ module Bor
   module Facts::Asks
     module_function
 
+    # Whether the app's JSON escapes <, > and & ("html") and the two line separators ("seps"): Rails 8.1 stopped
+    # escaping the separators.
+    def json_escapes(_app, which)
+      e = ActiveSupport::JSON::Encoding
+      which == "html" ? !!e.escape_html_entities_in_json : (e.respond_to?(:escape_js_separators_in_json) ? !!e.escape_js_separators_in_json : true)
+    end
     def hosts(app) = app.config.hosts.grep(String).map(&:downcase)
     def hosts_more(app) = app.config.hosts.any? { !_1.is_a?(String) }
     def hosts_set(app) = app.config.hosts.any?
