@@ -207,13 +207,18 @@ module Bor
       nope("a list of #{show(t)} in a condition", n) unless %i[int str sym date].include?(bare(t))
       v = settle(v)
       bs, i, x = tmp, tmp, tmp
+      among = tmp
+      emit "let #{among}: u32 = 0"
+      emit "{"
       emit "let #{bs}: Vec<rt.Bind> = []"
       emit "let nil_#{bs} = false"
       emit "for #{i} in 0..#{slot(arrays(t), v)}.len() { let #{x} = #{slot(arrays(t), v)}[#{i}]"
       code, = lines { emit "#{bs}.push(#{bind(for_column(q.type[1], col, V.new(opt?(t) ? "y" : x, bare(t)), n))})" }
       if opt?(t) then emit "if #{x} is .Some(y) {"; @fn.lines.concat(code); emit "} else { nil_#{bs} = true }" else @fn.lines.concat(code) end
       emit "}"
-      hold("cx.rt.rel_among(#{q.code}, #{text(name)}, #{bs}, nil_#{bs}, #{no})", q.type)
+      emit "#{among} = cx.rt.rel_among(#{q.code}, #{text(name)}, #{bs}, nil_#{bs}, #{no})"
+      emit "}"
+      V.new(among, q.type)
     end
     def bind(v)
       b = bare(v.type)

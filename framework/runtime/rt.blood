@@ -276,7 +276,7 @@ pub fn Rt.json(mut r: Rt, s: S) {
 
 // ---------- time: microseconds since 1970, in UTC ----------
 
-pub struct Civil { y: i64, m: i64, d: i64, h: i64, i: i64, s: i64, us: i64 }
+@derive(Copy) pub struct Civil { y: i64, m: i64, d: i64, h: i64, i: i64, s: i64, us: i64 }
 pub fn civil(t: i64) -> Civil {
     let day: i64 = 86_400_000_000
     let days = if t >= 0 { t / day } else { 0 - ((0 - t + day - 1) / day) }

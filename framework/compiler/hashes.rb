@@ -1800,6 +1800,10 @@ module Bor
       else
         # A merge sort over places, so that equal keys stay in their order.
         idx, buf, w = tmp, tmp, tmp
+        out = hold("#{arrays(t)}_new([])", me.type)
+        # In a scope of their own: a list that is still there has to be cleared away at every error that follows, and a
+        # long method with a dozen of them took Blood more memory than a machine has.
+        emit "{"
         emit "let #{idx}: Vec<u64> = []"
         emit "let #{buf}: Vec<u64> = []"
         emit "for i in 0..#{len(keys)} { #{idx}.push(i)\n#{buf}.push(i) }"
@@ -1821,8 +1825,8 @@ module Bor
         emit "lo += 2 * #{w} }"
         emit "for i in 0..#{idx}.len() { #{idx}[i] = #{buf}[i] }"
         emit "#{w} = #{w} * 2 }"
-        out = hold("#{arrays(t)}_new([])", me.type)
         emit "for i in 0..#{idx}.len() { let x = #{at(me, "#{idx}[i]")}\n#{slot(arrays(t), out)}.push(x) }"
+        emit "}"
         emit "#{slot(arrays(t), me)} = #{slot(arrays(t), out)}.clone()" if n.name.end_with?("!")
         n.name.end_with?("!") ? me : out
       end

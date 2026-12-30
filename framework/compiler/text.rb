@@ -65,9 +65,11 @@ module Bor
       @uses_rx = true
       text = held(text)
       c, m = tmp, tmp
-      emit "let #{c} = cx.rt.rx_caps(#{text(prog)}, #{text.code}, #{from || "0"}, [#{(re_v.parts || []).map(&:code).join(", ")}])?"
       emit "let #{m}: Option<u32> = .None"
+      emit "{"
+      emit "let #{c} = cx.rt.rx_caps(#{text(prog)}, #{text.code}, #{from || "0"}, [#{(re_v.parts || []).map(&:code).join(", ")}])?"
       emit "if #{c}.len() > 0 { cx.a_i64.push(#{c})\n#{m} = .Some((cx.a_i64.len() - 1).to_u32()) }"
+      emit "}"
       t = [:opt, names.empty? ? :match : [:match, names.to_a]]
       v = V.new(m, t)
       unless @quiet_match

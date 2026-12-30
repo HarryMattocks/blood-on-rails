@@ -183,6 +183,7 @@ module Bor
       models.each { out.concat(struct(_1)) }
       out.concat(more[3])
       @arrays.each { |n, b| out << "fn Vec_new_#{n}(mut a: Vec<Vec<#{b}>>, xs: [#{b}]) -> u32 { a.push(xs.to_vec())" << "(a.len() - 1).to_u32() }" }
+      @field_kinds = fields.to_h { _1.split(": ", 2) }
       code, renamed = merged(@fns.values.compact.map(&:flatten).reject(&:empty?))
       code = code.gsub(/cx\.a_(\w+?)_new\(\[/) { "Vec_new_#{$1}(mut cx.a_#{$1}, [" }
       out << code

@@ -24,7 +24,128 @@ module Bor
       return text if text.scan(/^\s*let /).size < 120
       head, *rest = text.lines(chomp: true)
       tail = rest.pop
-      tail == "}" ? [head, *cut_up(rest), tail].join("\n") : text
+      return text unless tail == "}"
+      @part_of = part_head(head, rest)
+      @parts = []
+      whole = [head, *cut_up(rest), tail].join("\n")
+      [*@parts, whole].join("\n")
+    ensure
+      @part_of = nil
+    end
+
+    # ---------- parts of a long function as functions of their own ----------
+    #
+    # What Blood needs to compile a function grows much faster than the function: one of three thousand lines took
+    # gigabytes. A run of statements none of whose names are asked for later is a function too, given what it reads and
+    # what it changes. Only where every such name has a kind that is written down; any other run stays a block.
+    PART = 40
+    def part_head(head, lines)
+      m = head.match(/\A(?:pub )?fn (\w+)\((mut cx: Cx.*)\) (?:-> .+? )?(needs \{[^}]*\} fails \{[^}]*\}) \{\z/) or return
+      kinds = {}
+      m[2].scan(/(?:\A|, )(?:mut )?(\w+): ((?:[^,(<]|\([^)]*\)|<(?:[^<>]|<[^<>]*>)*>)+)/) { |n, t| kinds[n] = t.strip }
+      lines.each do |l|
+        next unless (d = l.lstrip.match(/\Alet (\w+)(?:: ([^=]+?))? = (.*)/m))
+        t = d[2] || kind_said(d[3])
+        kinds[d[1]] = kinds.key?(d[1]) && kinds[d[1]] != t ? :several : t || :unknown
+      end
+      kinds.delete("cx")
+      # `let .Some(t2) = t1 else`, `if t1 is .Some(t2) {`: what is in it.
+      3.times do
+        lines.each do |l|
+          l.scan(/let \.Some\((\w+)\) = (?:cx\.)?(\w+) else|(\w+) is \.Some\((\w+)\)/) do |a, b, c, d|
+            inner, outer = a ? [a, b] : [d, c]
+            outer = kinds[outer] || @field_kinds&.[](outer)
+            t = outer.is_a?(String) && outer[/\AOption<(.*)>\z/, 1]
+            next unless t && inner.match?(/\At\d+\z/)
+            kinds[inner] = kinds.key?(inner) && kinds[inner] != t ? :several : t
+          end
+        end
+      end
+      [m[1], m[3], kinds]
+    end
+    # The kind of what a line without one makes, where the line says it.
+    def kind_said(code)
+      case code
+      when /\Acx\.rt\.begin\(\)\z/ then "u64"
+      when /\A(?:true|false)\z/ then "bool"
+      when /\Art\.S \{ v: \d+ \}\z/ then "rt.S"
+      when /\Art\.civil\([^()]*\)\z/ then "rt.Civil"
+      when /\Acx\.rt\.i(?:add|sub|mul)\([^()]*\)\?\z/ then "i64"
+      when /\Acx\.a_(\w+)\[(?:[^\[\]]|\[[^\[\]]*\])*\]\[[^\[\]]*\]\z/ then @arrays&.[]($1)
+      end
+    end
+    ZEROS = { "rt.Civil" => "rt.civil(0)", "i64" => "0", "u64" => "0", "u32" => "0", "i32" => "0", "f64" => "0.0", "bool" => "false", "rt.S" => "rt.S { v: 0 }", "Any" => "Any.N", "rt.Zt" => "rt.Zt { t: 0, z: 0 }" }
+    # What gives a name: let, for, a pattern (`.Some(t1) =>`, `is .Some(t1) {`; `Option.Some(t1)` makes a value), a block's word.
+    OWN = /\blet (?:mut )?(\w+)|(?:\bis |\blet )\.[A-Z]\w*\((\w+)\)|(?<![\w])\.[A-Z]\w*\((\w+)\)(?=[^{}\n]*=>)|\bfor (\w+) in|\{ (?:mut )?(\w+) =>/
+    def bare_of(lines) = lines.join("\n").gsub(PLAIN) { |s| s.include?("$") ? s : "" }
+    # Statements in a row put into functions, some hundred lines each. What a later statement asks for is declared here
+    # and given to the function to fill.
+    def in_parts(list)
+      return list unless @part_of && list.sum { _1.lines.size } > PART * 2
+      own = list.map { bare_of(_1.lines).scan(OWN).flatten.compact.uniq }
+      out, i = [], 0
+      while i < list.size - 1
+        # What the function keeps for its whole length stays where it is.
+        if list[i].names.any? { _1.start_with?("v_") } then out << list[i]; i += 1; next end
+        j, size = i, 0
+        while j < list.size - 1 && size < PART * 2
+          size += list[j].lines.size
+          j += 1
+        end
+        got = size >= PART && part_of(list[i...j].flat_map(&:lines), list[i...j].flat_map(&:names).uniq, list[j..], own[j..])
+        if got
+          out.concat(got)
+          i = j
+        else
+          out << list[i]
+          i += 1
+        end
+      end
+      out.concat(list[i..])
+    end
+    # The statements that stand for these lines, the call of a new function last; nil when they have to stay.
+    def part_of(lines, born, later, later_own)
+      name, needs, kinds = @part_of
+      text = bare_of(lines)
+      return if text.match?(/\breturn\b/) || !loops_inside?(lines)
+      own = text.scan(OWN).flatten.compact.uniq
+      # A later statement that makes the name anew does not ask for this one.
+      wanted = born.select { |n| k = later.index { |s| s.uses.include?(n) } and !later_own[k].include?(n) }
+      return if wanted.any? { |n| !kinds[n].is_a?(String) || !(ZEROS.key?(kinds[n]) || kinds[n].start_with?("Option<")) }
+      used = text.scan(/(?<![.\w])([a-z_]\w*)(?!\w*(?:\(|: ))/).flatten.uniq
+      given = used.select { |n| n != "_" && kinds.key?(n) && !own.include?(n) }
+      return if own.any? { |n| kinds.key?(n) && n.start_with?("v_") }
+      return if given.any? { |n| !kinds[n].is_a?(String) || kinds[n].include?("Vec<") } || given.size + wanted.size > 24
+      return if (used - own - given - PART_WORDS - %w[_ cx rt std crypt http front app]).any? { |w| word_is_name?(w, text) }
+      changed = given.select { |n| text.match?(/\(.*\bmut #{n}\b/) || text.match?(/(?<![.\w])#{n}(?:\.\d+)? (?:[-+*\/|&]|<<|>>)?= /) }
+      # A name wanted later is filled, not made.
+      inside = lines.flat_map do |l|
+        if (m = l.match(/\A(\s*)let (\w+)(?:: [^=]+?)? = (.*)\z/m)) && wanted.include?(m[2]) then ["#{m[1]}#{m[2]} = #{m[3]}"]
+        elsif (m = l.match(/\A\s*let \.Some\((\w+)\) = (.*)\z/m)) && wanted.include?(m[1])
+          return nil unless l.rstrip.end_with?("}")
+          ["let .Some(#{m[1]}_) = #{m[2]}", "#{m[1]} = #{m[1]}_"]
+        else [l] end
+      end
+      return if wanted.any? { |n| inside.none? { |l| l.match?(/\A\s*#{n} = /) } }
+      f = "#{name}_part#{@parts.size + 1}"
+      all = given + wanted
+      @parts << ["fn #{f}(mut cx: Cx#{all.map { |n| ", #{"mut " if changed.include?(n) || wanted.include?(n)}#{n}: #{kinds[n]}" }.join}) #{needs} {", *inside, "let _ = 0i64", "}"].join("\n")
+      made = wanted.map { |n| Statement.new(["let #{n}: #{kinds[n]} = #{ZEROS[kinds[n]] || ".None"}"], [n], []) }
+      made << Statement.new(["#{f}(mut cx#{all.map { |n| ", #{"mut " if changed.include?(n) || wanted.include?(n)}#{n}" }.join})?"], [], all)
+    end
+    PART_WORDS = %w[let if else while for in match is true false fail try catch mut loop break continue as i64 u64 u32 i32 u8 u16 f64 bool str needs fails none]
+    # A small word stands for a value where it is not a field, a kind or a function.
+    def word_is_name?(w, bare) = bare.match?(/(?<![.\w:])#{w}(?!\w|\s*[:(]|\.[A-Z])/)
+    # Every break and continue has its loop within these lines.
+    def loops_inside?(lines)
+      open = []
+      lines.each do |l|
+        b = l.gsub(PLAIN, "")
+        return false if b.match?(/\b(?:break|continue)\b/) && open.none? && !b.match?(/\b(?:while|for)\b.*\b(?:break|continue)\b/)
+        b.scan(/[{}]/) { |c| c == "{" ? open << (b.match?(/\b(?:while|for)\b/) ? :loop : :other) : open.pop }
+        return false if b.match?(/\b(?:break|continue)\b/) && open.none?(:loop) && !b.match?(/\b(?:while|for)\b/)
+      end
+      true
     end
     Statement = Struct.new(:lines, :names, :uses)
     # The statements of a block: each a line, or all lines up to where its braces are closed.
@@ -35,14 +156,15 @@ module Bor
         now << l
         depth += bare.count("{") + bare.count("(") + bare.count("[") - bare.count("}") - bare.count(")") - bare.count("]")
         next if depth.positive?
-        out << now
+        # `else` on a line of its own goes on with the `if` before it.
+        now[0].lstrip.start_with?("else") && out.any? ? out.last.concat(now) : out << now
         now = []
         depth = 0
       end
       out << now if now.any?
       out.map do |ls|
         first = ls[0].lstrip
-        names = first.match?(/\Alet\b/) ? first[/\Alet\s+(.*?)(?::|\s=)/, 1].to_s.scan(/[a-z_]\w*/) - ["_"] : []
+        names = first.match?(/\Alet\b/) ? first[/\Alet\s+(.*?)(?::|\s=)/, 1].to_s.scan(/(?<![A-Za-z.])[a-z_]\w*/) - ["_"] : []
         Statement.new(ls, names, ls.join("\n").gsub(PLAIN) { |s| s.include?("$") ? s : "" }.scan(/[a-z_]\w*/).uniq)
       end
     end
@@ -50,6 +172,7 @@ module Bor
       list = statements(lines)
       # Inside each statement first.
       list.each { |s| s.lines = inner_cut(s.lines) if s.lines.size > LONG }
+      list = in_parts(list)
       return list.flat_map(&:lines) if list.count { _1.names.any? } <= LONG
       born, last = {}, {}
       list.each_with_index do |s, i|
