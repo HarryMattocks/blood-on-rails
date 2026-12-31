@@ -83,6 +83,24 @@ module Bor
       end
       super
     end
+    # 3.ordinalize => "3rd", 3.ordinal => "rd": Active Support asks the language (number.nth.ordinals), and English's
+    # answer is its own rule. Written out where the language's answer is that rule (asked of it for 0 to 299 and
+    # checked to be Active Support's own); a language with a rule of its own is Rails'.
+    def int_call(me, n, args, used)
+      return super unless %i[ordinalize ordinal].include?(n.name) && args.empty? && n.block.nil? && me.type == :int
+      me = held(me)
+      english = ->(i) { a = i.abs; (11..13).cover?(a % 100) ? "th" : { 1 => "st", 2 => "nd", 3 => "rd" }.fetch(a % 10, "th") }
+      suffix = by_lang do
+        rule = I18n.t(:"number.nth.ordinals", locale: t_lang, resolve: false, default: nil)
+        own = rule.respond_to?(:source_location) && rule.source_location && rule.source_location[0].to_s.include?("active_support/locale/en")
+        same = own && I18n.with_locale(t_lang) { (-120..299).all? { |i| ActiveSupport::Inflector.ordinal(i) == english.(i) && ActiveSupport::Inflector.ordinalize(i) == "#{i}#{english.(i)}" } }
+        nope("ordinals in #{t_lang}, which has a rule of its own", n) unless same
+        a = tmp
+        emit "let #{a}: i64 = if #{me.code} < 0 { 0 - #{me.code} } else { #{me.code} }"
+        hold("(if #{a} % 100 >= 11 && #{a} % 100 <= 13 { #{text("th")} } else if #{a} % 10 == 1 { #{text("st")} } else if #{a} % 10 == 2 { #{text("nd")} } else if #{a} % 10 == 3 { #{text("rd")} } else { #{text("th")} })", :str)
+      end
+      n.name == :ordinal ? suffix : V.new(nil, :str, nil, [me, suffix])
+    end
     # Whether objects of this class hold something no row can.
     def holds_more?(c) = (@unheld || {}).any? { |(k, _), _| k == c }
 

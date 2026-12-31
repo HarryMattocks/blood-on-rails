@@ -78,6 +78,7 @@ class LibraryController < ApplicationController
       "first: #{found == Circles::ALL.first}, among this year's: #{found ? Circles.in_year(year).include?(found) : "-"}",
       "days: #{found ? [ found.days.none?(:mon), found.days.any?(params[:day].to_s.to_sym), found.days.all?(:fri), found.days.one?(:sat), found.name.chars.first(3).none?(params[:q].to_s.first.to_s) ].join(" ") : "-"}"
     ]
+    lines << "nth: #{[ year, year - 2010, params[:q].to_s.size, -year, 111, 112, 23 ].map { "#{_1.ordinalize} #{_1.ordinal}" }.join(", ")}"
     rules = Circles::Rules
     lines << "by a name: #{rules::ALL.size} rules, #{rules::Bright.call(Circles::ALL.first).join}, #{rules::MOST}"
     render plain: lines.join("\n")
