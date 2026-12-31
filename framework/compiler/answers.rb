@@ -477,6 +477,33 @@ module Bor
       settle(fan(held(v)) { |x| %i[nil sym].include?(x.type) ? nope("a link to #{show(x.type)}") : address(x, full:) })
     end
 
+    # form.check_box(:name, { checked: ..., class: ... }, "0", "1"): its options as a hash of their own and the two
+    # values it stands for. They were passed over (the box came out plain, with 1 and 0), which was a wrong page.
+    def form_field(form, n, args, block)
+      return super unless %i[checkbox check_box].include?(n.name) && args.size >= 2 && (args[1].is_a?(Prism::HashNode) || args.size > 2)
+      _, cls, sc, = form.type
+      obj = cls && V.new(form.code, [:obj, cls])
+      attr_name = expr(args[0]).lit.to_s
+      opts = expr(args[1])
+      nope("form.check_box with options that are #{show(opts.type)}", n) unless opts.type == :options && args.size <= 4
+      o = opts.lit.dup
+      yes, no = [args[2], args[3]].map { |a| a.nil? ? nil : (expr(a).lit.is_a?(String) ? expr(a).lit : nope("form.check_box with a value that is worked out", n)) }
+      checked = o.delete(:checked) or nope("form.check_box with options of its own and no checked:", n)
+      nm = sc ? "#{sc}[#{attr_name}]" : attr_name
+      id = sc ? "#{sc}_#{attr_name}" : attr_name
+      wrap(obj, attr_name) do
+        page "<input name=\"#{nm}\" type=\"hidden\" value=\"#{ERB::Util.html_escape(no || "0")}\" /><input"
+        attrs(o)
+        page " type=\"checkbox\" value=\"#{ERB::Util.html_escape(yes || "1")}\""
+        on = settle(checked)
+        nope("form.check_box checked: #{show(on.type)}", n) unless bare(on.type) == :bool || on.type == :nil
+        emit "if #{truth(on)} {"
+        page " checked=\"checked\""
+        emit "}"
+        page " name=\"#{nm}\" id=\"#{id}\" />"
+      end
+    end
+
     # Pair.new(*list), for a Data or Struct with no initialize of its own and a list whose length is only known when
     # it runs: with one thing for each member it is made of them; with any other number, or with what is no list, it
     # is Rails' to say.

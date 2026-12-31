@@ -50,3 +50,5 @@
 <p><%= titles_of Article.order(:id).first, *Article.where(id: [ 2, params[:n].to_i ]).order(:id), *@nothing_here %></p>
 <p data-poster="<%= asset_path("book.svg") %>"><% LibraryHelper::WAYS.each do |way| %><%= link_to way[:path], class: "way" do %>to the <%= way[:word] %><% end %> <% end %></p>
 <p><%= Current.weight_of("abc") %> / <%= Current.weight_of(params[:kind].to_s, by: 10) %></p>
+<%# A checkbox that stands for 0 when ticked and 1 when not, with its options in a hash of their own. %>
+<%= form_with url: "/library/desk", method: :get do |f| %><%= f.check_box :quiet, { checked: params[:shut].present?, class: "switch", role: "switch", aria: { label: "Quiet & calm" }, data: { action: "change->desk#hush" } }, "0", "1" %><% end %>
