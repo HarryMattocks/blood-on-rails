@@ -38,6 +38,8 @@ Rails.application.routes.draw do
   get "library/shelved" => "library#shelved"
   get "library/pinned" => "library#pinned"
   get "library/held" => "library#held"
+  get "library/spread" => "library#spread"
+  get "library/turnstile" => "library#turnstile"
   post "library/streams" => "library#streams"
   get "library/streams" => "library#streams"
   get "library/stream" => "library#stream"

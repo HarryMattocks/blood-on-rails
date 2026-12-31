@@ -187,6 +187,26 @@ class LibraryController < ApplicationController
                   "any: #{article.comments.any?}, loaded: #{before}/#{article.comments.loaded?}"
   end
 
+  # A pair made of a list that is only as long as the address says; and where a minute and an hour end.
+  def spread
+    pair = Phrases::Pair.new(*params[:of].to_s.split(","))
+    at = Article.order(:id).first.created_at
+    render plain: "#{pair.first} and #{pair.last}; the minute ends #{at.end_of_minute.iso8601(6)}, the hour #{at.end_of_hour.iso8601(6)}, " \
+                  "in UTC #{at.utc.end_of_minute.iso8601(6)} and #{at.utc.end_of_hour.iso8601(6)}; now #{Time.now.utc.end_of_minute.usec}"
+  end
+
+  # Through the turnstile. Who waits (which only Rails does) leaves again; who does not stays in.
+  def turnstile
+    door = params[:n].to_i
+    got = Turnstile.claim(door)
+    begin
+      sleep 0.001 if params[:wait].present?
+      render plain: "door #{door}: #{got ? "through" : "taken"}"
+    ensure
+      Turnstile.release(door) if params[:wait].present?
+    end
+  end
+
   def ring = render(plain: "Ringing for #{LibraryController.network(request.remote_ip)} (#{IPAddr.new(request.remote_ip).mask(20)})")
 
   private

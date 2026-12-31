@@ -89,6 +89,14 @@ module Bor
         return V.new(me.code, :int) if %i[to_i in_seconds seconds].include?(n.name) && args.empty?
         nope("`#{n.name}` on #{show(me.type)}", n)
       end
+      # The last moment of its minute or hour, to the millionth of a second as the end of a day is here.
+      if %i[end_of_minute end_of_hour].include?(n.name) && args.empty? && %i[time ztime].include?(me.type)
+        per = n.name == :end_of_minute ? "60_000_000" : "3_600_000_000"
+        return V.new("((rt.floor_div(#{me.code}, #{per}) + 1) * #{per} - 1)", :time) if me.type == :time
+        me = held(me)
+        return from_wall("(rt.floor_div(#{wall(me).code}, #{per}) + 1) * #{per} - 1", "#{me.code}.z")
+      end
+      return V.new("rt.modulo(#{me.code}, 1_000_000)", :int) if me.type == :time && n.name == :usec && args.empty?
       # Time.now.to_f: the seconds, with what the clock has past them.
       return hold("(#{me.code}.to_f64() / 1000000.0)", :float) if me.type == :time && n.name == :to_f && args.empty?
       if n.name == :strftime && args.size == 1 && %i[time ztime date].include?(me.type) && !n.is_a?(Hashes::Rewritten) && (f = expr(args[0])).lit.nil?

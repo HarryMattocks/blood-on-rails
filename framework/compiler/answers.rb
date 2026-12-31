@@ -229,6 +229,28 @@ module Bor
       super
     end
     def dom_id_of(r, prefix) = r.type == :never ? r : super
+
+    # Pair.new(*list), for a Data or Struct with no initialize of its own and a list whose length is only known when
+    # it runs: with one thing for each member it is made of them; with any other number, or with what is no list, it
+    # is Rails' to say.
+    def make(k, n, args)
+      one = args.size == 1 && args[0].is_a?(Prism::SplatNode) && args[0].expression
+      return super unless one && (data?(k) || struct?(k)) && !@app.find_def(k, :initialize) && !known_length(one)
+      list = settle(expr(one))
+      return made_of(k, list, n) if arr?(list.type)
+      return super unless list.type.is_a?(Array) && list.type[0] == :any && kinds_of(list.type).any? { arr?(_1) }
+      settle(fan(list) { |x| arr?(x.type) ? made_of(k, x, n) : nope("#{k.name}.new(*#{show(x.type)})", n) })
+    end
+    def made_of(k, list, n)
+      list = held(list)
+      ms = k.members
+      whole = "#{arrays(list.type[1])}[#{list.code}.to_u64()]"
+      emit "if #{whole}.len() != #{ms.size} { fail cx.rt.elsewhere(\"#{k.name.split("::").last}.new with a list of another length\") }"
+      r = fresh(k.name)
+      ms.each_with_index { |m, i| set_field(r, :"@#{m}", hold("#{whole}[#{i}]", list.type[1]), n, init: true) }
+      emit "#{opool(k.name)}[#{r.code}.to_u64()].fz = true" if data?(k)
+      r
+    end
   end
   class Compiler
     prepend Answers

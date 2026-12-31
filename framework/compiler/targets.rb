@@ -52,6 +52,20 @@ module Bor
       c = owner.type[1].to_s
       to = r.klass.name
       v = hold("#{model_fn(to, :rows)}(mut cx, #{v.code})?", [:arr, [:obj, to]]) if v.type == [:rel, to]
+      if opt?(v.type) && arr?(v.type[1])
+        # no list at all is Rails' to say
+        t = tmp
+        emit "let .Some(#{t}) = #{held(v).code} else { fail cx.rt.elsewhere(\"an association given nothing to hold\") }"
+        v = V.new(t, v.type[1])
+      end
+      if v.type == [:arr, [:opt, [:obj, to]]]
+        # a list that might have nothing in a place: with a record in every place it is the list of them
+        v = held(v)
+        all = hold("#{arrays([:obj, to])}_new([])", [:arr, [:obj, to]])
+        from = arrays([:opt, [:obj, to]])
+        emit "for i in 0..#{from}[#{v.code}.to_u64()].len() { if #{from}[#{v.code}.to_u64()][i] is .Some(x) { #{arrays([:obj, to])}[#{all.code}.to_u64()].push(x) } else { fail cx.rt.elsewhere(\"nothing among the records an association is given\") } }"
+        v = all
+      end
       nope("the records of #{r.name} as #{show(v.type)}", n) unless v.type == [:arr, [:obj, to]]
       unless given_many?(c, r)
         ((@given_many ||= {})[c] ||= []) << r.name.to_s
