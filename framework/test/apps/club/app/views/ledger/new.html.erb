@@ -20,3 +20,4 @@
 <% Entry.order(:id).limit(6).each do |entry| %><%= render "ledger/card/wide", entry: entry, gone: true %><%= render "ledger/card/wide", entry: entry, note: params[:print] %><% end %>
 <%# The whole address of a file of the app: named outright, by a name put together, and one that is an address already. %>
 <p data-whole="<%= asset_url("book.svg") %>"><%= asset_url("#{params[:pic].presence || "shelf"}.svg") %> <%= asset_url(params[:far].present? ? "https://x.test/a.png" : "/b.png") %></p>
+<p><%= javascript_path("https://x.test/a") %> <%= javascript_path("/plain") %> <%= javascript_path("application") %></p>

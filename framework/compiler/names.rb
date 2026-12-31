@@ -543,6 +543,14 @@ module Bor
       V.new(out, :str)
     end
 
+    # javascript_path("editor/editor"): asset_path of the name with its ending, known where the app is built as
+    # asset_path of a name spelled out is.
+    def do_javascript_path(n, args)
+      v = args.size == 1 && !args[0].is_a?(Prism::KeywordHashNode) ? expr(args[0]) : nil
+      nope("javascript_path of a name that is worked out", n) unless v && v.lit.is_a?(String)
+      from_ruby(ActionController::Base.helpers.javascript_path(v.lit))
+    end
+
     # ---------- a constant that holds what the program cannot hold ----------
 
     # REDIS = Redis.new(url: ...) where there is one and nil where there is none: an object of a gem, which is another
