@@ -66,6 +66,10 @@ module LibraryHelper
     [ (n.to_i if n.to_i > 1), "after #{n}" ]
   end
 
+  # Whether every part of a score is there, and whether any word of a line shouts.
+  def score_line(a, b) = [ a.presence&.to_i, b.presence&.to_i ].then { |games| games.all?(Integer) ? games.join("-") : "no score" }
+  def shouted?(line) = line.to_s.split.any?(/\A[A-Z]{2,}\z/) && line.to_s.split.none?(Integer)
+
   # The two sides of "A v B", each by the name its group has.
   SIDES = /\A(?<first_name>[^v]+?)\s*(?:\((?<first_seed>\d+)\))?\s+v\s+(?<second_name>[^(]+?)\s*(?:\((?<second_seed>\d+)\))?\z/
   def sides_of(line)

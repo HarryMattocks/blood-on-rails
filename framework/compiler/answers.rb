@@ -341,6 +341,17 @@ module Bor
       V.new(out, [:opt, :str])
     end
 
+    # list.all?(Integer), any?(/x/), none?(String): each thing is asked as `pattern === thing` asks it: whether it is
+    # of the class, or a text the pattern is found in.
+    def list_call(me, n, args, used)
+      a = args[0]
+      return super unless %i[all? any? none?].include?(n.name) && args.size == 1 && !n.block && !n.is_a?(Hashes::Rewritten) &&
+                          (a.is_a?(Prism::ConstantReadNode) || a.is_a?(Prism::ConstantPathNode) || a.is_a?(Prism::RegularExpressionNode))
+      ask = a.is_a?(Prism::RegularExpressionNode) ? "(pat__.is_a?(String) || pat__.is_a?(Symbol)) && pat__.match?(#{a.slice})" : "pat__.is_a?(#{a.slice})"
+      blk = Prism.parse("x.#{n.name} { |pat__| #{ask} }").value.statements.body[0].block
+      super(me, Hashes::Rewritten.new(n, [], blk, n.name), [], used)
+    end
+
     # Pair.new(*list), for a Data or Struct with no initialize of its own and a list whose length is only known when
     # it runs: with one thing for each member it is made of them; with any other number, or with what is no list, it
     # is Rails' to say.
