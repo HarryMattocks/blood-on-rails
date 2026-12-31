@@ -947,6 +947,10 @@ module Bor
       when :values then void?(vt) ? list_of([]) : copy_list(V.new("cx.h_all[#{me.code}.to_u64()].1", [:arr, vt]))
       when :to_h, :itself then blk ? list_call(me, n, args, used) : me
       when :freeze then me
+      when :clear
+        emit "#{hkeys(me)}.truncate(0)" unless void?(kt)
+        emit "#{hvals(me)}.truncate(0)" unless void?(vt)
+        me
       when :dup, :clone then hash_copy(me)
       when :merge, :update, :merge!
         nope("merge with a block", n) if blk

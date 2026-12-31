@@ -36,6 +36,7 @@ Rails.application.routes.draw do
   get "prints/sheet-:id" => "prints#show", as: :print_sheet
   get "framed/:how" => "framed#show", as: :framed
   get "scripts" => "scripts#show"
+  get "board" => "boards#show"
   get "orders/text" => "orders#text"
   get "orders/made" => "orders#made"
   get "orders/:how" => "orders#show"

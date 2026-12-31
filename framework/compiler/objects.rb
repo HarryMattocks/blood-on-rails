@@ -39,7 +39,14 @@ module Bor
 
     def fresh(c) = (opool(c); hold("o_new_#{flat(c)}(mut cx)", [:inst, c]))
     def get_field(me, name)
-      # Of an object that was there when the app started and may not change: what it holds is known.
+      # Of an object that was there when the app started and is not changed while serving: what it holds is known.
+      # One that is changed has its value for the request (kept.rb).
+      lasting!(me.type[1], name) if @thawed&.key?([me.type[1], name])
+      if lasting?(me.type[1], name)
+        lasting_in(held(me), name)
+        t = @types[[:ivar, me.type[1], name]] or return NIL
+        return V.new(field(held(me), name), opt(t))
+      end
       if me.lit && !me.lit.is_a?(Module) && me.lit.class.name == me.type[1] && @known.key?(me.lit)
         x = me.lit
         val = members(x.class).any? ? (x.to_h[name.to_s.delete("@").to_sym]) : x.instance_variable_get(name)
@@ -57,7 +64,10 @@ module Bor
       learn([:ivar, c, name], bare(v.type)) unless v.type == :nil
       t = @types[[:ivar, c, name]] or return v
       emit "if #{opool(c)}[#{me.code}.to_u64()].fz { fail cx.rt.raise(.Error, #{q("can't modify frozen #{c}")}) }" unless init
+      lasting = !init && lasting!(c, name)
+      me = held(me) if lasting
       emit "#{field(me, name)} = #{coerce(v, opt(t), node).code}"
+      lasting_set(me, name) if lasting && lasting?(c, name)
       v
     end
 
@@ -619,18 +629,21 @@ module Bor
       c = x.class.name
       rows = @rows[c] ||= []
       v = @known[x] = V.new("#{rows.size}u32", [:inst, c], x)
-      rows << (row = {})
+      rows << (row = { fz: x.frozen? })
       opool(c)
       vals = members(x.class).any? ? x.to_h.transform_keys { :"@#{_1}" } : x.instance_variables.to_h { [_1, x.instance_variable_get(_1)] }
       vals.each do |name, val|
         # What cannot be held (a logger, a class with state of its own) is left out: asking for it is refused then.
-        f = (packed(val) || from_ruby(val) rescue nil)
+        f = lock?(val) ? V.new("0", :held_lock) : (packed(val) || from_ruby(val) rescue nil)
         if f.nil? || unkept?(f) then (@unheld ||= {})[[c, name]] = true; next end
         learn([:ivar, c, name], bare(real_type(f))) unless f.type == :nil
+        # A list, hash, set or object not frozen may be changed in place while serving: it lasts from its first use.
+        (@thawed ||= {})[[c, name]] = true if thawed?(val)
         row[name] = f
       end
       v
     end
+    def thawed?(x) = !x.frozen? && !lock?(x) && (x.is_a?(Hash) || x.is_a?(Array) || (defined?(Set) && x.is_a?(Set)) || (x.class.is_a?(Class) && app_class?(x.class, true)))
     # What only the compiler can hold has no place in a row: a lambda, a pattern, or a list or hash with one in it.
     def unkept?(f)
       return f.parts[1].any? { unkept?(_1) } if f.parts && f.parts[0] == :list
@@ -654,13 +667,15 @@ module Bor
               row[:done] = true
               done += 1
               me = V.new("#{i}u32", [:inst, c])
-              row.each { |name, v| next if name == :done; t = @types[[:ivar, c, name]] or next; emit "#{field(me, name)} = #{coerce(settle(v), opt(t)).code}" }
-              emit "#{opool(c)}[#{i}].fz = true"
+              row.each { |name, v| next if %i[done fz].include?(name); t = @types[[:ivar, c, name]] or next; emit "#{field(me, name)} = #{coerce(settle(v), opt(t)).code}" }
+              # Frozen where the object is; one that is not may be changed while serving, which kept.rb keeps.
+              emit "#{opool(c)}[#{i}].fz = #{row[:fz] ? "true" : "false"}"
             end
           end
           nope("constants that make each other without end") if done > 100_000
           _ = todo
         end
+        lasting_image
         # The large hashes and lists, each once. Making one may ask for another, so the list is gone through until it ends.
         made = 0
         while made < @kept.size
