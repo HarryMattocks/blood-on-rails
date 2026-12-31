@@ -254,7 +254,11 @@ module Bor
       end
       if k < ActiveSupport::CurrentAttributes
         a = n.name.to_s.chomp("=").to_sym
-        if k.method_defined?(a) && (d = @app.find_def(k, n.name)) then return call_def(d, nil, args.map { expr(_1) }, n, kind: :current, mod: k, cls: k.name) end
+        if k.method_defined?(a) && (d = @app.find_def(k, n.name))
+          # Current.entitlements_for(user, at: now): what is given by name is given by name.
+          vals, named = arguments(args)
+          return call_def(d, nil, vals, n, kind: :current, mod: k, cls: k.name, named:)
+        end
         return current_set(k, a, expr(args[0]), n) if n.name.end_with?("=")
         return current_get(k, a, n)
       end

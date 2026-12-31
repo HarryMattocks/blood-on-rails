@@ -49,3 +49,4 @@
 <p><%= t(params[:shut].present? ? "guide.kinds.draft" : "guide.kinds.published") %> / <%= l(Date.new(2026, 3, 9), format: t(params[:kind].present? ? "date.formats.short" : "date.formats.long")) %></p>
 <p><%= titles_of Article.order(:id).first, *Article.where(id: [ 2, params[:n].to_i ]).order(:id), *@nothing_here %></p>
 <p data-poster="<%= asset_path("book.svg") %>"><% LibraryHelper::WAYS.each do |way| %><%= link_to way[:path], class: "way" do %>to the <%= way[:word] %><% end %> <% end %></p>
+<p><%= Current.weight_of("abc") %> / <%= Current.weight_of(params[:kind].to_s, by: 10) %></p>
