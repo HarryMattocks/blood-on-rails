@@ -149,7 +149,7 @@ class LibraryController < ApplicationController
   def section
     @section = params[:section].presence_in(SECTIONS) || "new"
     send(:"load_#{@section.underscore}") if respond_to?(:"load_#{@section.underscore}", true)
-    plain = I18n.transliterate(params[:word].presence || "plain words")
+    plain = I18n.transliterate(params[:word].presence || "plain words") + " / " + I18n.transliterate(params[:word].to_s, locale: :en)
     count = Article.uncached { Article.count }
     from = params.respond_to?(:to_unsafe_h) ? params.to_unsafe_h : params.to_h
     render plain: "#{@section}: #{@loaded || "nothing loaded"}; #{plain}; #{count} articles; asked #{from[:section] || "nothing"}; a ledger page: #{ledger_page?(params[:to].to_s)}"
@@ -160,6 +160,15 @@ class LibraryController < ApplicationController
     request.env["club.page_shelf"] = { key: "library/shelved/#{params[:n].to_i}", fresh: 60 } if params[:keep].present?
     request.env["club.page_shelf.held"] = "library/held/#{params[:n].to_i}" if params[:hold].present?
     render html: "<p>Shelved #{params[:n].to_i}</p>".html_safe
+  end
+
+  # A comment's piece as the database has it, or as the page gave it.
+  def pinned
+    comment = Comment.order(:id).offset(params[:n].to_i).first
+    other = Article.order(id: :desc).first
+    loaded = comment&.association(:piece)&.loaded?
+    comment.association(:piece).target = other if comment && params[:swap].present?
+    render plain: "pinned to #{comment&.piece&.title || "nothing"}; loaded before: #{loaded.nil? ? "nobody to ask" : loaded}"
   end
 
   def ring = render(plain: "Ringing for #{LibraryController.network(request.remote_ip)} (#{IPAddr.new(request.remote_ip).mask(20)})")

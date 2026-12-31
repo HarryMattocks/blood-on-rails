@@ -41,14 +41,21 @@ module Bor
       @fn.kind, @fn.format = was if was
     end
 
-    # I18n.transliterate(text): a text of plain letters is itself; any other is Rails' to write (its table of letters
-    # is the language's). The gem's own code for it is not compiled: it reads settings kept for each fiber.
+    # I18n.transliterate(text): every letter past ASCII as the language's table has it (I18n's own table and the
+    # rule of the language's file), and "?" for one that is in neither. The gem's code for it is not compiled: it
+    # reads settings kept for each fiber. A rule that is code, or another replacement, is Rails'.
     def i18n_call(n, args)
-      return super unless n.name == :transliterate && args.size == 1 && !args[0].is_a?(Prism::KeywordHashNode)
+      return super unless n.name == :transliterate && args.size.between?(1, 2) && !args[0].is_a?(Prism::KeywordHashNode)
+      o = args[1] ? (args[1].is_a?(Prism::KeywordHashNode) && expr(args[1]).lit) : {}
+      nope("I18n.transliterate with these options", n) unless o && (o.keys - [:locale]).empty? && (o[:locale].nil? || o[:locale].lit)
+      lang = o[:locale] ? o[:locale].lit.to_sym : t_lang.to_sym
+      rule = I18n.t(:"i18n.transliterate.rule", locale: lang, resolve: false, default: {})
+      nope("I18n.transliterate by a rule that is code", n) unless rule.is_a?(Hash)
+      table = I18n::Backend::Transliterator::HashTransliterator::DEFAULT_APPROXIMATIONS.merge(rule.to_h { |k, v| [k.to_s, v.to_s] })
+      nope("I18n.transliterate by a table with more than letters in it", n) unless table.all? { |k, v| k.is_a?(String) && k.size == 1 && !k.ascii_only? && v.is_a?(String) && !v.include?("\0") }
       v = held(need(settle(expr(args[0])), :transliterate))
       nope("I18n.transliterate(#{show(v.type)})", n) unless %i[str safe sym].include?(v.type)
-      emit "cx.rt.plain(#{v.code})?"
-      V.new(v.code, :str)
+      hold("cx.rt.translit(#{v.code}, #{text(table.sort.map { |k, x| "#{k}\0#{x}\0" }.join)})?", :str)
     end
     # Model.uncached { ... }: the block. Nothing here remembers a query within a request, so there is nothing to go round.
     def class_call(me, n, args, used)

@@ -10,7 +10,9 @@ module Bor
     def mem?(t) = t.is_a?(Array) && t[0] == :mem_store
     def show(t) = mem?(t) ? "a store in memory of the app's own" : t == :held_lock ? "a lock" : super
     # (The cookie jar handed to a method of the app is the jar there too: nothing of the program stands for it.)
-    def static?(v) = mem?(v.type) || v.type == :held_lock || v.type == :cookies || super
+    def static?(v) = mem?(v.type) || v.type == :cookies || super
+    # A lock is a thing with nothing in it: an object may keep one under a name (@lock = Mutex.new).
+    # (blood and zero for it are with those of the rows, below.)
 
     # A Concurrent::Map a constant or a module holds is the same thing to a page: what the process has worked out
     # and keeps under a key. It lets nothing go by itself; a process that starts again has it empty, and so may this.
@@ -30,7 +32,7 @@ module Bor
       V.new("0", [:mem_store, id])
     end
     def constant(x, n)
-      return V.new(nil, :held_lock) if lock?(x)
+      return V.new("0", :held_lock) if lock?(x)
       return super unless x.instance_of?(ActiveSupport::Cache::MemoryStore) || held_map?(x)
       mem_store(x, "constant #{n.slice.delete_prefix("::")}", n) || super
     end
@@ -49,13 +51,13 @@ module Bor
       x = got[0]
       where = "#{mod.name}.#{name}"
       return mem_store(x, where, n) if x.instance_of?(ActiveSupport::Cache::MemoryStore) || held_map?(x)
-      return V.new(nil, :held_lock) if lock?(x)
+      return V.new("0", :held_lock) if lock?(x)
       return nil unless [TrueClass, FalseClass, NilClass, Integer, String, Symbol].any? { x.is_a?(_1) }
       facts.same(["held", where], "what #{where} holds")
       from_ruby(x)
     end
     def class_call(me, n, args, used)
-      return V.new(nil, :held_lock) if n.name == :new && args.empty? && !n.block && [Thread::Mutex, (Monitor if defined?(Monitor))].compact.include?(me.type[1])
+      return V.new("0", :held_lock) if n.name == :new && args.empty? && !n.block && [Thread::Mutex, (Monitor if defined?(Monitor))].compact.include?(me.type[1])
       if args.empty? && !n.block && me.type[1].is_a?(Module) && (v = held_value(me.type[1], n.name, n)) then return v end
       super
     end
@@ -74,8 +76,8 @@ module Bor
     # read each time and stand for themselves: a store may be empty at any read, and a record made again from its own
     # columns is the record.
     def rows?(t) = t.is_a?(Array) && t[0] == :attr_rows
-    def blood(t) = rows?(t) ? blood([:arr, [:obj, t[1]]]) : super
-    def zero(t) = rows?(t) ? zero([:arr, [:obj, t[1]]]) : super
+    def blood(t) = rows?(t) ? blood([:arr, [:obj, t[1]]]) : t == :held_lock ? "i64" : super
+    def zero(t) = rows?(t) ? zero([:arr, [:obj, t[1]]]) : t == :held_lock ? zero(:int) : super
     def as_rows(me, n, args)
       t = real_type(me)
       if arr?(t) && t[1].is_a?(Array) && t[1][0] == :obj && n.name == :map && args.empty? && n.block.is_a?(Prism::BlockArgumentNode) &&
