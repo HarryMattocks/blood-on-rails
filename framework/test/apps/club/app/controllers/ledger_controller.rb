@@ -653,6 +653,14 @@ class LedgerController < ApplicationController
         LIMIT #{3}
       SQL
       out << counted.map { |id, n| "#{id}x#{n}" }.join("&")
+      # groups of rows, each with a name or none: made in one place with a name, added to in another without
+      slugs_by_id = Entry.where(id: [ 3, 4 ]).pluck(:id, :slug).to_h
+      sorted = Entry.order(:id).limit(6).pluck(:id, :title, :kind).group_by(&:last).map { |_kind, members| [ members, slugs_by_id[members.first.first] ] }
+      sorted << [ Entry.where(id: 9).pluck(:id, :title, :kind), nil ]
+      out << sorted.map do |members, name|
+        name ||= members.map { |r| r[1] }.min_by(&:length)
+        "#{name.to_s.parameterize}:#{members.map(&:first).join("+")}"
+      end.join(" ")
       # a time zone is no text
       out << Time.zone.is_a?(String).to_s << Time.zone.is_a?(ActiveSupport::TimeZone).to_s
       # pairs whose key may be nil, made a hash without them

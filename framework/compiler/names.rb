@@ -222,7 +222,17 @@ module Bor
     # name ||= :itself.to_proc, in a method given a block under that name: the block is there, and stays.
     def on_local_variable_or_write_node(n)
       v = @fn.vars[n.name]
-      v && v.type == :proc && v.code.nil? && v.lit ? v : super
+      v && v.type == :proc && v.code.nil? && v.lit ? v : kept_too(n, v) { super }
+    end
+    def on_local_variable_and_write_node(n) = kept_too(n, @fn.vars[n.name]) { super }
+    # name ||= x, where the name is a block's own (or a method's): giving it a value makes a place for it that is not
+    # where it came in. On the path that keeps what it had, that place must be given what it had, or the name would
+    # still say what it said the last time round.
+    def kept_too(n, before)
+      r = yield
+      after = @fn.vars[n.name]
+      set_local(n.name, r, n) if before && after && r.is_a?(V) && r.code && before.code && before.code != after.code && r.code != after.code
+      r
     end
     # A time zone is of its own class: neither a text nor a time.
     def ruby_kind(t) = t == :zone ? [ActiveSupport::TimeZone] : super
