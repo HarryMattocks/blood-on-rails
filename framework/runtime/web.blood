@@ -1676,3 +1676,91 @@ pub fn Rt.signed_by(mut r: Rt, message: S, key: S, sha1: bool) -> bool needs { c
 }
 /// GlobalID#to_param
 pub fn Rt.gid_word(mut r: Rt, s: S) -> S { r.str(std.enc.base64_str(r.owned(s), .UrlNoPad)) }
+
+// ---------- Rack::Utils.select_best_encoding(available, Rack::Utils.q_values(header)), as Rack 3.2 has it ----------
+
+/// String#to_f of what /\A[\d.]+/ found: digits, a point, digits, and no more.
+fn q_float(b: [u8]) -> f64 {
+    let whole: f64 = 0.0
+    let i: u64 = 0
+    while i < b.len() && b[i] >= '0' && b[i] <= '9' { whole = whole * 10.0 + (b[i] - '0').to_f64()
+        i += 1 }
+    if i < b.len() && b[i] == '.' { i += 1
+        let scale: f64 = 0.1
+        while i < b.len() && b[i] >= '0' && b[i] <= '9' { whole = whole + (b[i] - '0').to_f64() * scale
+            scale = scale / 10.0
+            i += 1 } }
+    whole
+}
+fn ws(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) || c == 0 }
+fn strip(b: [u8]) -> [u8] {
+    let from: u64 = 0
+    let to = b.len()
+    while from < to && ws(b[from]) { from += 1 }
+    while to > from && ws(b[to - 1]) { to -= 1 }
+    b[from..to]
+}
+fn named(o: Option<str>, s: str) -> bool { if o is .Some(x) { x == s } else { false } }
+/// The encoding to answer in, or none; Rails' to say where Ruby's sort, which keeps no order among equals, decides.
+pub fn Rt.best_encoding(mut r: Rt, available: Vec<str>, header: Option<S>) -> Option<S> fails { Raise } {
+    let h: Vec<u8> = []
+    if header is .Some(x) { h = r.view(x).to_vec() }
+    for c in h { if c >= 128 || (c < 32 && c != 9) || c == 127 { fail r.elsewhere("an Accept-Encoding Rack must read") } }
+    // split(","): what is empty at the end is dropped.
+    let parts: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for i in 0..h.len() { if h[i] == ',' { parts.push((from, i))
+        from = i + 1 } }
+    parts.push((from, h.len()))
+    while parts.len() > 0 && parts[parts.len() - 1].0 == parts[parts.len() - 1].1 { parts.truncate(parts.len() - 1) }
+    let names: Vec<Option<str>> = []
+    let qs: Vec<f64> = []
+    for p in parts {
+        let part = h[p.0..p.1]
+        let semi = std.bytes.find_byte(part, 0, part.len(), ';')
+        let value = strip(part[0..(if semi < part.len() { semi } else { part.len() })])
+        let q: f64 = 1.0
+        if semi < part.len() { let params = strip(part[semi + 1..part.len()])
+            if params.len() >= 3 && params[0] == 'q' && params[1] == '=' && ((params[2] >= '0' && params[2] <= '9') || params[2] == '.') { q = q_float(params[2..params.len()]) } }
+        // "".split(";", 2) is []: an empty part has no value (nil).
+        names.push(if part.len() == 0 { .None } else { .Some(std.text.from_utf8_lossy(value)) })
+        qs.push(q)
+        if names.len() == 16 { break }
+    }
+    // Expanded: name, quality, place among the available.
+    let ex: Vec<(Option<str>, f64, u64)> = []
+    let star = false
+    for i in 0..names.len() {
+        let place = available.len()
+        if names[i] is .Some(n) { for k in 0..available.len() { if available[k] == n { place = k
+            break } } }
+        if named(names[i], "*") {
+            if !star { for a in available { let given = false
+                    for x in names { if named(x, a) { given = true } }
+                    if !given { ex.push((.Some(a.clone()), qs[i], place)) } }
+                star = true }
+        } else { ex.push((names[i].clone(), qs[i], place)) }
+    }
+    // Sorted by quality, highest first, then by place: by insertion, keeping order among equals, which Ruby does not
+    // promise; two of the available alike in both are Rails' to order.
+    let order: Vec<u64> = []
+    for i in 0..ex.len() {
+        let at = order.len()
+        for j in 0..order.len() { let o = ex[order[j]]
+            if ex[i].1 > o.1 || (ex[i].1 == o.1 && ex[i].2 < o.2) { at = j
+                break } }
+        let _ = try order.insert(at, i)
+    }
+    for i in 0..ex.len() { for j in 0..ex.len() { if i < j && ex[i].1 == ex[j].1 && ex[i].2 == ex[j].2 && ex[i].0 != ex[j].0 {
+        let both: i64 = 0
+        for a in available { if named(ex[i].0, a) || named(ex[j].0, a) { both += 1 } }
+        if both == 2 { fail r.elsewhere("encodings Ruby's sort orders as it will") } } } }
+    let cands: Vec<Option<str>> = []
+    for k in order { cands.push(ex[k].0.clone()) }
+    let has_id = false
+    for c in cands { if named(c, "identity") { has_id = true } }
+    if !has_id { cands.push(.Some("identity")) }
+    for e in ex { if e.1 == 0.0 { cands.retain { c => c != e.0 } } }
+    for c in cands { if c is .Some(n) { for a in available { if a == n { return .Some(r.str(n)) } } } }
+    .None
+}

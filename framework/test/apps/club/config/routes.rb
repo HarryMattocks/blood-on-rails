@@ -41,6 +41,7 @@ Rails.application.routes.draw do
   get "jottings" => "jottings#show"
   get "ways" => "ways#show"
   get "ways/plain" => "ways#plain"
+  get "ways/encoding" => "ways#encoding"
   direct :club_way do |options|
     route_for :ways, word: options[:word]
   end

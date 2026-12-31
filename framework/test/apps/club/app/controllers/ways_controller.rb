@@ -8,6 +8,11 @@ class WaysController < ApplicationController
     @size = params[:mb].to_i.clamp(0, 9).megabytes
   end
 
+  # The encoding Rack would answer in, of those this page knows.
+  def encoding
+    render plain: Rack::Utils.select_best_encoding(%w[ gzip identity ], Rack::Utils.q_values(request.headers["Accept-Encoding"])).inspect
+  end
+
   def plain
     @size = params[:mb].to_i.megabytes
     render :show
