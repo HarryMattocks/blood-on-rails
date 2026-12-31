@@ -49,7 +49,8 @@ module Bor
         k = s.is_a?(Prism::CallNode) && s.name == :new && s.arguments.nil? && s.block.nil? && s.receiver && expr(s.receiver)
         nope("sanitize with a scrubber that is not a new one", n) unless k && k.type.is_a?(Array) && k.type[0] == :class && k.type[1].is_a?(Class) && k.type[1] <= Loofah::Scrubber
         made_of_its_input!(k.type[1], n)
-        ["scrub", [from_ruby(k.type[1].name), from_ruby(t_lang.to_s)]]
+        # The scrubber works in the page's language.
+        ["scrub", [from_ruby(k.type[1].name), settle(by_lang { from_ruby(t_lang.to_s) })]]
       else
         nope("sanitize with #{(o.keys - %i[tags attributes]).join(", ")}", n) if (o.keys - %i[tags attributes]).any?
         lists = %i[tags attributes].map do |w|
