@@ -1235,6 +1235,29 @@ pub fn Rt.out_has(r: Rt, p: S) -> bool {
     p.len() == 0 || std.bytes.find(o, 0, o.len(), r.view(p)) < o.len()
 }
 
+/// Whether everything written to the answer since `at` is blank; if so it is taken off again.
+pub fn Rt.out_blank(mut r: Rt, at: u64) -> bool {
+    let n = r.out.len()
+    if n == at { return true }
+    // 0: all of it is blank; 1: something is written; 2: a space that is not ASCII may be among it
+    let found: u8 = 0
+    let i = at
+    while i < n && found == 0 {
+        let c = r.out.view_of()[i]
+        if c == ' ' || (c >= 9 && c <= 13) { i += 1 } else if c < 0x80 { found = 1 } else { found = 2 }
+    }
+    if found == 1 { return false }
+    if found == 2 {
+        // asked as a text is asked
+        let s = r.cut(at)
+        if r.blank(s) { return true }
+        r.raw(s)
+        return false
+    }
+    r.out.truncate(at)
+    true
+}
+
 /// request.env.delete("HTTP_IF_NONE_MATCH") in a page: what the header said, and from here on the request has none:
 /// the page reads nothing for it, and the answer is not judged fresh by it.
 pub fn Rt.inm_take(mut r: Rt) -> Option<S> {

@@ -14,9 +14,19 @@ module Bor
       # `&block` of a helper that was given none (a frame that is filled later): nothing is inside.
       return if block.nil?
       v = settle(call_block(block, args))
-      return if %i[nil never].include?(v.type) || !(kinds_of(v.type) & %i[str safe]).any?
-      emit "if cx.rt.out.len() == #{at} {"
-      any?(v.type) ? fan(v, effect: true) { |x| write(x) if %i[str safe].include?(x.type); NIL } : write(v)
+      # A block that wrote only blank space counts as having written nothing (capture asks `presence`): what it
+      # wrote is taken back, and what it is worth stands in its place. A block of a page that ends in a piece of
+      # the page's own text is worth that piece.
+      last = block.node.respond_to?(:body) && block.node.body.is_a?(Prism::StatementsNode) ? block.node.body.body.last : nil
+      if last.is_a?(Prism::CallNode) && last.name == :__t && last.receiver.nil?
+        emit "if cx.rt.out_blank(#{at}) {"
+        page(last.arguments.arguments[0].unescaped)
+        emit "}"
+        return
+      end
+      strs = !%i[nil never].include?(v.type) && (kinds_of(v.type) & %i[str safe]).any?
+      emit "if cx.rt.out_blank(#{at}) {"
+      (any?(v.type) ? fan(v, effect: true) { |x| write(x) if %i[str safe].include?(x.type); NIL } : write(v)) if strs
       emit "}"
     end
 

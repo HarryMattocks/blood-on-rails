@@ -230,6 +230,19 @@ module Bor
     end
     def dom_id_of(r, prefix) = r.type == :never ? r : super
 
+    # <%= yield %> in a partial that was rendered around a block (render layout: "frame" do ... end): the block writes
+    # onto the page where the yield stands, and what its last line happens to be worth is not written after it. Only
+    # a block that wrote nothing and is worth a text has that text written, as Rails' capture has it.
+    def partial_here(name, locals, blk)
+      (@around_blocks ||= {}.compare_by_identity)[blk] = true if blk
+      super
+    end
+    def on_yield_node(n)
+      return super unless view? && @fn.blk && @around_blocks&.key?(@fn.blk) && n.arguments.nil?
+      block_content(@fn.blk)
+      NIL
+    end
+
     # Pair.new(*list), for a Data or Struct with no initialize of its own and a list whose length is only known when
     # it runs: with one thing for each member it is made of them; with any other number, or with what is no list, it
     # is Rails' to say.

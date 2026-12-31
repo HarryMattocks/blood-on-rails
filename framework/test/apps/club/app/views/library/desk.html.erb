@@ -27,3 +27,12 @@
 <% end %>
 <% Shelf::ALL.first(2).each do |book| %><%= render "library/note_#{book.slug}", book: book %><% end %>
 <p data-mark="<%= OpenSSL::HMAC.hexdigest("SHA256", "club-key", "desk/#{Shelf::ALL.size}").first(12) %>">marked</p>
+<%# A partial kept as a value under the name one of its own locals has, and handed on into a frame. %>
+<% wait = render("library/waiting", wait: { soon: { open: params[:shut].blank?, word: "tea" } }) unless params[:skip].present? %>
+<% if wait.present? %><p>there is something to wait for</p><% end %>
+<%= render layout: "library/side_frame", locals: { title: "Waiting", wait: } do %>the <b>room</b><% end %>
+<%# What a block around which a partial is rendered is worth at its end is not written after what it wrote. %>
+<%= render layout: "library/side_frame", locals: { title: "Ends with a tag" } do %>
+  <% if params[:skip].blank? %><%= tag.span "last", hidden: params[:shut].present?, data: { desk: "open", seats: 4 } %><% end %>
+<% end %>
+<%= render layout: "library/side_frame", locals: { title: "Only worth a text" } do %><% "said & <done>" %><% end %>
