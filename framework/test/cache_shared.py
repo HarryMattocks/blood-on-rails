@@ -76,5 +76,16 @@ for i, port in enumerate([R, C, R, C, R, C]):
 for i, port in enumerate([C, R, C, C, R]):
     s, b = ask(port, "/library/knock", {"X-Forwarded-For": "203.0.113.8, 10.0.0.1"})
     want("second address, knock %d at %s" % (i + 1, name[port]), s, 200 if i < 3 else 429)
+# Fragments of pages: what one side keeps, the other shows as it was kept. Every fragment on these pages carries the
+# stamp of the request that made it, so the second answer must be the first one's, stamp and all (only the hand page
+# writes its own stamp once more outside its fragments). A collection, and a page under the club's own `cache`, too.
+import re
+def same_page(t): return re.sub(r'(name="authenticity_token" value|name="csrf-token" content|name="csp-nonce" content| nonce)="[^"]*"', r'\1=""', t)
+for first, then, shelf in ((R, C, "r"), (C, R, "c")):
+    for p in ["/fragments", "/fragments?n=3", "/fragments/cards", "/fragments/house?house=1", "/fragments/house", "/fragments/hand"]:
+        q = p + ("&" if "?" in p else "?") + "shelf=" + shelf
+        s1, b1 = ask(first, q + "&stamp=one"); s2, b2 = ask(then, q + "&stamp=two")
+        want("fragments of %s made by %s" % (p, name[first]), (s1, "one" in b1), (200, True))
+        want("fragments of %s found by %s" % (p, name[then]), (s2, same_page(b2).replace(" two</p>", " one</p>") if p.startswith("/fragments/hand") else same_page(b2)), (200, same_page(b1)))
 print(n, "checks,", bad, "failed")
 sys.exit(1 if bad else 0)

@@ -1,0 +1,500 @@
+module Bor
+  class Fn
+    # The template being written, as Rails' @current_template has it: the innermost one that is rendering. A helper
+    # compiled as a function of its own has none; one that asks for it is written in place, in its template.
+    attr_accessor :template_now
+  end
+
+  # Fragments of a page kept in Rails.cache as Rails keeps them (Action View's CacheHelper, Action Pack's
+  # Caching::Fragments, the collection renderer's `cached:`): under the key Rails makes, with the version it gives, the
+  # text as Rails writes it. What one side keeps, the other finds.
+  #
+  # The key is [:views, ENV["RAILS_CACHE_ID"] || ENV["RAILS_APP_VERSION"], *fragment_cache_keys, *name], laid out by
+  # ActiveSupport::Cache: a record is its cache_key, a list its things with / between. The name a page gives is
+  # ["virtual/path:digest", key], the digest being ActionView::Digestor's for the template in hand, asked at the build.
+  # The version is the versions of the records in the key; with none it is a text of nothing but strokes, in US-ASCII.
+  module Fragments
+    NIL = V.new(".None", :nil).freeze
+    def static?(v) = v.type == :frag_name || super
+    def blood(t) = t == :frag_key ? "(rt.S, rt.S)" : super
+    def zero(t) = t == :frag_key ? "(rt.S { v: 0 }, rt.S { v: 0 })" : super
+    def show(t) = t == :frag_key ? "the key of a fragment" : t == :frag_name ? "the name of a fragment" : super
+
+    # ---------- the template in hand ----------
+
+    def function(key, name, args: {}, **opts, &block)
+      return super unless key.is_a?(Array) && key[0] == :view && opts[:kind] == :view && key[1].is_a?(String) && key[2].is_a?(String)
+      at = [key[1], key[2]]
+      super(key, name, args:, **opts) { @fn.template_now = at; block.call }
+    end
+    def partial_here(name, locals, blk)
+      dir, base = name.include?("/") ? [File.dirname(name), File.basename(name)] : [view_dir(name), name]
+      was = @fn.template_now
+      @fn.template_now = ["#{dir}/_#{base}", @fn.format || "html"]
+      super
+    ensure
+      @fn.template_now = was
+    end
+    # The template a fragment's name is made in. A helper compiled once for many pages cannot say: it is written in
+    # place, in the template that calls it.
+    def template_in_hand(n)
+      return @fn.template_now if @fn.template_now
+      raise StaticReturn.new(@fn.key) if @fn.def_node && !@fn.ret && @fn.prefix == "" && @fn.kind == :view
+      nope("the name of a fragment outside a template", n)
+    end
+
+    # "virtual/path:digest" of a template, as Rails' digest_path_from_template makes it.
+    def digest_path(at, n)
+      path, format = at
+      k = Object.const_get(@fn.raw_cls)
+      note(:cattr, :_view_cache_dependencies)
+      nope("a fragment in a page whose controller has a view_cache_dependency", n) if k._view_cache_dependencies.any?
+      nope("a fragment in a page whose controller looks for templates elsewhere", n) unless k.view_paths.map(&:to_s) == ActionController::Base.view_paths.map(&:to_s)
+      (@digest_paths ||= {})[at] ||= begin
+        nope("a fragment where the app has templates for one language or variant", n) if views_by_language?
+        finder = ActionView::LookupContext.new(k.view_paths, formats: [format.to_sym])
+        # A render whose name is worked out has no template to digest: Rails logs so, and so does nothing here.
+        log = ActionView::Base.logger
+        work = -> { ActionView::Digestor.digest(name: path, format: format.to_sym, finder:, dependencies: []) }
+        digest = log.respond_to?(:silence) ? log.silence { work.() } : work.()
+        digest.present? ? "#{path}:#{digest}" : path
+      end
+    end
+    # The digest is the same in every language only when no template is one language's or one variant's.
+    def views_by_language?
+      @views_by_language = Rails.application.config.paths["app/views"].existent.any? { |d| Dir.glob("#{d}/**/*").any? { |f| File.file?(f) && (File.basename(f).count(".") > 2 || File.basename(f).include?("+")) } } if @views_by_language.nil?
+      @views_by_language
+    end
+
+    # ---------- names and keys ----------
+
+    # cache_fragment_name(name, skip_digest:, digest_path:): the name with the template's digest in front.
+    def fragment_name(name, n, skip: nil, digest: nil)
+      return name if skip && truth(settle(skip)) == "true"
+      nope("skip_digest: that is worked out", n) if skip && truth(settle(skip)) != "false"
+      nope("a fragment named by a hash (an address)", n) if name.type == :options || hash?(name.type)
+      path = digest ? digest : from_ruby(digest_path(template_in_hand(n), n))
+      V.new(nil, :frag_name, [path, name])
+    end
+    def do_cache_fragment_name(n, args)
+      return super unless view? || @fn.kind == :view
+      vals, named = arguments(args)
+      nope("cache_fragment_name with #{vals.size} names", n) if vals.size > 1 || (named.keys - %i[skip_digest digest_path]).any?
+      d = named[:digest_path]
+      d = settle(d) if d
+      nope("digest_path: #{show(d.type)}", n) if d && d.type != :str
+      fragment_name(vals[0] || V.new(nil, :options, {}), n, skip: named[:skip_digest], digest: d)
+    end
+
+    # What a name stands for in a key, and in the version: [text or V, version parts or nil, a record in it].
+    def frag_part(v, n)
+      # nil within a list: nothing between its strokes, and an empty version (nil.to_a is []).
+      return ["", [""], false] if v.type == :nil
+      v = real(v) unless v.parts && v.parts[0] == :list
+      if (v.parts && v.parts[0] == :list) || tup?(v.type)
+        items = v.parts && v.parts[0] == :list ? v.parts[1] : spread(held(settle(v)), 0)
+        got = items.map { frag_part(_1, n) }
+        name = items.size == 1 ? got[0][0] : V.new(nil, :str, nil, squeeze(got.flat_map.with_index { |g, i| [*("/" if i.positive?), g[0]] }))
+        vers = got.map { _1[1] }.compact
+        return [name, vers.flat_map.with_index { |x, i| [*("/" if i.positive?), *x] }, got.any? { _1[2] }]
+      end
+      v = settle(v)
+      # A list of plain things worked out while the program runs (one handed to the app's own `cache`): its things with
+      # strokes between, and the empty version.
+      if arr?(v.type) && %i[str sym int].include?(v.type[1])
+        v = held(v)
+        at, i, out = tmp, tmp, tmp
+        add = v.type[1] == :int ? "cx.rt.text.push_i64(#{slot(arrays(v.type[1]), v)}[#{i}])" : "cx.rt.add(#{slot(arrays(v.type[1]), v)}[#{i}])"
+        emit "let #{out} = { let #{at} = cx.rt.begin()\nfor #{i} in 0..#{slot(arrays(v.type[1]), v)}.len() { if #{i} > 0 { cx.rt.add(#{text("/")}) }\n#{add} }\ncx.rt.done(#{at}) }"
+        return [V.new(out, :str), [""], false]
+      end
+      if v.type.is_a?(Array) && v.type[0] == :obj
+        key = obj_call(v, Hashes::Rewritten.new(n, [], nil, :cache_key), [], true)
+        ver = obj_call(v, Hashes::Rewritten.new(n, [], nil, :cache_version), [], true)
+        return [held(settle(key)), [held(settle(ver))], true]
+      end
+      nope("#{show(v.type)} in the name of a fragment", n) if (opt?(v.type) && v.type[1].is_a?(Array) && v.type[1][0] == :obj) || arr?(v.type) || hash?(v.type) || v.type == :options
+      [cache_part(v, n, true), nil, false]
+    end
+    # A list whose things are known (a tuple, as a list given on is held) as a list of them, all the way down.
+    def frag_listed(x)
+      return x unless x.is_a?(V)
+      return V.new(nil, :frag_name, x.lit.map { frag_listed(_1) }) if x.type == :frag_name
+      return V.new(x.code, x.type, x.lit, [:list, x.parts[1].map { frag_listed(_1) }], x.root) if x.parts && x.parts[0] == :list
+      return V.new(nil, x.type, nil, [:list, spread(held(settle(x)), 0).map { frag_listed(_1) }]) if !x.parts && tup?(real_type(x))
+      x
+    end
+    # A record in the name that may be nil: the key is made for each, and the one that holds is taken.
+    def optional_record(x)
+      return nil unless x.is_a?(V)
+      return x.lit.lazy.filter_map { optional_record(_1) }.first if x.type == :frag_name
+      return x.parts[1].lazy.filter_map { optional_record(_1) }.first if x.parts && x.parts[0] == :list
+      t = real_type(x)
+      x if opt?(t) && t[1].is_a?(Array) && t[1][0] == :obj
+    end
+    def frag_replaced(x, from, to)
+      return to if x.equal?(from)
+      return V.new(nil, :frag_name, x.lit.map { frag_replaced(_1, from, to) }) if x.is_a?(V) && x.type == :frag_name
+      return V.new(x.code, x.type, x.lit, [:list, x.parts[1].map { frag_replaced(_1, from, to) }], x.root) if x.is_a?(V) && x.parts && x.parts[0] == :list
+      x
+    end
+    # The fragment's key, as combined_fragment_cache_key makes it: a list, so its version is that of its things.
+    def fragment_key(name, n, depth = 0)
+      name = frag_listed(name) if depth.zero?
+      if (o = optional_record(name))
+        nope("a fragment's name with more than three records that may be nil", n) if depth > 2
+        h = held(settle(o))
+        name = frag_replaced(name, o, h)
+        out, r = tmp, tmp
+        emit "let #{out}: (rt.S, rt.S) = (rt.S { v: 0 }, rt.S { v: 0 })"
+        yes, a = lines { fragment_key(frag_replaced(name, h, V.new(r, h.type[1])), n, depth + 1) }
+        no, b = lines { fragment_key(frag_replaced(name, h, NIL), n, depth + 1) }
+        emit "if #{h.code} is .Some(#{r}) {"
+        @fn.lines.concat(yes)
+        emit "#{out} = #{a.code}"
+        emit "} else {"
+        @fn.lines.concat(no)
+        emit "#{out} = #{b.code}"
+        emit "}"
+        return V.new(out, :frag_key)
+      end
+      k = Object.const_get(@fn.raw_cls)
+      nope("combined_fragment_cache_key of the app's own", n) if hook(k, :combined_fragment_cache_key)
+      note(:cattr, :fragment_cache_keys)
+      heads = k.fragment_cache_keys.map do |l|
+        file = l.source_location&.first.to_s
+        next from_ruby(l.binding.local_variable_get(:value)) if file.end_with?("abstract_controller/caching/fragments.rb") && l.binding.local_variable_defined?(:value)
+        # A block of the app's: run on the controller, as instance_exec runs it.
+        node, at = @app.lambda_node(l)
+        nope("fragment_cache_key with a block that takes something", n) if node.parameters
+        v = with_ctx({ file: at, mod: @app.module_at(l.source_location) || k, kind: :controller, me: nil }) { scope(closed_over(l, node)) { settle(body(node.body)) } }
+        v.type == :nil || static?(v) || (v.parts && v.parts[0] == :list) ? v : held(v)
+      end
+      tail = name.type == :frag_name ? name.lit : (name.parts && name.parts[0] == :list) ? name.parts[1] : [name]
+      # A list worked out while the program runs, as the whole name (skip_digest:): its things stand at the top, so they
+      # add nothing to the version. With nothing in it, Rails' key has one part less: Rails' to make.
+      spread_out = nil
+      if name.type != :frag_name && !name.parts && arr?(real_type(name))
+        nope("a list of #{show(real_type(name)[1])} worked out while the program runs, as the name of a fragment", n) unless %i[str sym int].include?(real_type(name)[1])
+        spread_out = held(settle(name))
+        emit "if #{slot(arrays(spread_out.type[1]), spread_out)}.len() == 0 { fail cx.rt.elsewhere(\"a fragment named by an empty list\") }"
+        tail = [spread_out]
+      end
+      # flatten!(1) and compact!: what stands at the top that is nil is left out.
+      top = [*heads.flat_map { |h| h.parts && h.parts[0] == :list ? h.parts[1] : [h] }, *tail].reject { _1.type == :nil }
+      nope("a fragment's name that may be nil", n) if top.any? { |x| !(x.parts && x.parts[0] == :list) && opt?(real_type(x)) }
+      got = top.map { |x| g = frag_part(x, n); x.equal?(spread_out) ? [g[0], nil, false] : g }
+      words = got.flat_map.with_index { |g, i| [*("/" if i.positive?), g[0]] }
+      name_v = held(settle(V.new(nil, :str, nil, squeeze([views_prefix, *words]))))
+      vers = got.map { _1[1] }.compact
+      parts = vers.flat_map.with_index { |x, i| [*("/" if i.positive?), *x] }
+      version = if got.any? { _1[2] }
+                  held(settle(V.new(nil, :str, nil, squeeze(parts)))).code
+                else
+                  # With no record it is nothing but strokes, in US-ASCII: written as Marshal writes such a text.
+                  text(Marshal.dump(parts.join.dup.force_encoding(Encoding::US_ASCII)))
+                end
+      hold("(#{name_v.code}, #{version})", :frag_key)
+    end
+    # "views/", with RAILS_CACHE_ID or RAILS_APP_VERSION and a stroke after it where the server has one.
+    def views_prefix
+      a, b = env("RAILS_CACHE_ID", nil), env("RAILS_APP_VERSION", nil)
+      id, t, at = tmp, tmp, tmp
+      emit "let #{id}: Option<rt.S> = match #{a.code} { .Some(x) => .Some(x), .None => #{b.code} }"
+      emit "let #{t} = { let #{at} = cx.rt.begin()\ncx.rt.add(#{text("views/")})\nif #{id} is .Some(x) { cx.rt.add(x)\ncx.rt.add(#{text("/")}) }\ncx.rt.done(#{at}) }"
+      V.new(t, :str)
+    end
+
+    # ---------- reading and writing ----------
+
+    def fragments_kept?(n)
+      cache_kept?(n)
+      k = Object.const_get(@fn.raw_cls)
+      nope("fragments kept elsewhere than in Rails.cache", n) unless keeps_in_rails_cache?(k)
+    end
+    # Whether the controller keeps fragments at all (perform_caching), as a condition.
+    def caching_on
+      k = Object.const_get(@fn.raw_cls)
+      note(:cattr, :perform_caching)
+      base = k.perform_caching == ActionController::Base.perform_caching ? ActionController::Base : Object.const_get(@fn.cls)
+      truth(settle(settled(k.perform_caching, ["call", base.name, "perform_caching", []], [], "perform_caching")))
+    end
+    FRAG_OPTIONS = %i[expires_in skip_digest compress compress_threshold].freeze
+    def frag_options(o, n)
+      extra = o.keys - FRAG_OPTIONS
+      nope("a fragment kept with #{extra.join(", ")}", n) if extra.any?
+      o
+    end
+    # What is kept under the key, as read_fragment gives it: a text (html_safe), or -1 for none; nil and false are none.
+    def fragment_read(fk)
+      cache_ready
+      hit = hold("cx.rt.cache_read(cx.rt.cache_key(#{fk.code}.0)?, #{fk.code}.1, true, 0, 0)?", :int)
+      kind = hold("(if #{hit.code} >= 0 { cx.rt.mv_kind(#{hit.code}.to_u32()).to_i64() } else { 0 })", :int)
+      emit "if #{kind.code} != 0 && #{kind.code} != 2 && #{kind.code} != 5 && #{kind.code} != 14 { fail cx.rt.mv_other() }"
+      [hit, V.new("(#{kind.code} == 5 || #{kind.code} == 14)", :bool)]
+    end
+    # write_fragment: the text as a String (to_str of what was captured), with the options of the page.
+    def fragment_write(fk, content, o, n)
+      cache_ready
+      compress, threshold = cache_packing(o, n)
+      emit "let _ = cx.rt.cache_write(cx.rt.cache_key(#{fk.code}.0)?, cx.rt.mv_str(#{content.code}), #{cache_seconds(o[:expires_in], n)}, #{fk.code}.1, true, #{compress}, #{threshold})?"
+    end
+    def read_fragment_here(name, o, n)
+      fk = fragment_key(name, n)
+      hit, found = fragment_read(fk)
+      out = tmp
+      emit "let #{out}: Option<rt.S> = .None"
+      emit "if #{found.code} { #{out} = .Some(cx.rt.mv_s(#{hit.code}.to_u32())) }"
+      V.new(out, [:opt, :safe])
+    end
+
+    # `cache name, options do ... end` in a page: what is kept is written; else the block, which is kept.
+    def fragment(name_node, opts_node, blk, n)
+      fragments_kept?(n)
+      on = caching_on
+      return (call_block(blk, []); NIL) if on == "false"
+      name = name_node ? (name_node.is_a?(V) ? name_node : expr(name_node)) : V.new(nil, :options, {})
+      o = opts_node ? (opts_node.is_a?(V) ? opts_node : expr(opts_node)) : V.new(nil, :options, {})
+      nope("the options of a fragment that are worked out", n) unless o.type == :options
+      o = frag_options(o.lit, n)
+      kept, = lines do
+        @fn.depth += 1
+        fname = fragment_name(name, n, skip: o[:skip_digest])
+        given = V.new(nil, :options, o)
+        got = settle(through_own(:read_fragment, [fname, given], n) { |vals| rails_read_fragment(vals, n) })
+        nope("read_fragment that gives #{show(got.type)}", n) unless [[:opt, :safe], [:opt, :str], :nil, :safe, :str].include?(got.type)
+        got = held(got)
+        found = opt?(got.type) ? "#{got.code} is .Some(_)" : got.type == :nil ? "false" : "true"
+        emit "if #{found} { cx.rt.raw(#{opt?(got.type) ? "#{got.code} ?? rt.S { v: 0 }" : got.type == :nil ? "rt.S { v: 0 }" : got.code}) } else {"
+        made, c = lines { held(capture { call_block(blk, []) }) }
+        @fn.lines.concat(made)
+        # What write_fragment gives is what the page has.
+        w = settle(through_own(:write_fragment, [fname, c, given], n) { |vals| rails_write_fragment(vals, n) })
+        if opt?(w.type) && %i[str safe].include?(w.type[1])
+          x = tmp
+          emit "let .Some(#{x}) = #{held(w).code} else { fail cx.rt.elsewhere(\"a fragment that write_fragment gives as nil\") }"
+          w = V.new(x, w.type[1])
+        end
+        nope("write_fragment that gives #{show(w.type)}", n) unless %i[str safe].include?(w.type)
+        emit "cx.rt.raw(#{w.code})"
+        emit "}"
+        @fn.depth -= 1
+      end
+      return (@fn.lines.concat(kept); NIL) if on == "true"
+      plain, = lines { @fn.depth += 1; call_block(blk, []); @fn.depth -= 1 }
+      emit "if #{on} {"
+      @fn.lines.concat(kept)
+      emit "} else {"
+      @fn.lines.concat(plain)
+      emit "}"
+      NIL
+    end
+    # controller.read_fragment(name, options) and write_fragment(name, content, options) as the page calls them: the
+    # app's own version where it has one, written in place, whose `super` is Rails' own with what super is given.
+    def through_own(name, vals, n, &rails)
+      k = Object.const_get(@fn.raw_cls)
+      note(:own, name, :controller)
+      d = hook(k, name) or return rails.(vals)
+      (@in_place ||= {}.compare_by_identity)[d.node] = true
+      was = (@frag_supers ||= {}.compare_by_identity)[d.node]
+      @frag_supers[d.node] = rails
+      begin
+        call_def(d, nil, vals, n, kind: :controller, mod: d.owner)
+      ensure
+        @frag_supers[d.node] = was
+      end
+    end
+    def options_of_fragment(v, n)
+      v = settle(v) unless v.type == :options
+      return {} if v.type == :nil
+      nope("the options of a fragment that are worked out", n) unless v.type == :options
+      frag_options(v.lit, n)
+    end
+    # What Rails' own read_fragment gives: nil while caching is off.
+    def rails_read_fragment(vals, n)
+      nope("read_fragment with #{vals.size} arguments", n) unless vals.size.between?(1, 2)
+      o = options_of_fragment(vals[1] || NIL, n)
+      on = caching_on
+      return NIL if on == "false"
+      got = read_fragment_here(vals[0], o, n)
+      return got if on == "true"
+      out = tmp
+      emit "let #{out}: Option<rt.S> = .None"
+      emit "if #{on} { #{out} = #{got.code} }"
+      V.new(out, got.type)
+    end
+    # Rails' own write_fragment: the content as a String, which it gives back.
+    def rails_write_fragment(vals, n)
+      nope("write_fragment with #{vals.size} arguments", n) unless vals.size.between?(2, 3)
+      o = options_of_fragment(vals[2] || NIL, n)
+      content = settle(vals[1])
+      # nil has no to_str: Rails raises.
+      if opt?(content.type) && %i[str safe].include?(content.type[1])
+        x = tmp
+        emit "let .Some(#{x}) = #{held(content).code} else { fail cx.rt.elsewhere(\"write_fragment of nil\") }"
+        content = V.new(x, content.type[1])
+      end
+      nope("write_fragment of #{show(content.type)}", n) unless %i[str safe].include?(content.type)
+      content = held(content)
+      on = caching_on
+      return content if on == "false"
+      w, = lines { fragment_write(fragment_key(vals[0], n), content, o, n) }
+      emit "if #{on} {" unless on == "true"
+      @fn.lines.concat(w)
+      emit "}" unless on == "true"
+      V.new(content.code, :str)
+    end
+
+    def free_call(n, args, used)
+      if n.receiver.nil? && n.block.is_a?(Prism::BlockNode) && view? && %i[cache cache_if cache_unless].include?(n.name) && !@fn.vars.key?(n.name)
+        note(:own, n.name, :view)
+        # The app's own version, as Rails finds it before its own: its `super` is the fragment (`up`).
+        return own(n, args) if own_def(@fn.raw_cls, n.name, :view)
+        nope("cache_fragment_name of the app's own", n) if own_def(@fn.raw_cls, :cache_fragment_name, :view)
+        list = args.reject { _1.is_a?(Prism::BlockArgumentNode) }
+        if n.name == :cache
+          nope("cache with #{list.size} arguments", n) if list.size > 2
+          return fragment(list[0], list[1], blk_of(n.block), n)
+        end
+        nope("#{n.name} with #{list.size} arguments", n) unless list.size.between?(1, 3)
+        c = truth(settle(expr(list[0])))
+        c = "!(#{c})" if n.name == :cache_unless
+        # The name and the options are worked out whatever the condition says, as Ruby hands them over.
+        name = list[1] ? expr(list[1]) : nil
+        name = held(settle(name)) if name && !static?(name) && !(name.parts && name.parts[0] == :list)
+        o = list[2] ? expr(list[2]) : nil
+        yes, = lines { fragment(name, o, blk_of(n.block), n) }
+        no, = lines { call_block(blk_of(n.block), []) }
+        emit "if #{c} {"
+        @fn.lines.concat(yes)
+        emit "} else {"
+        @fn.lines.concat(no)
+        emit "}"
+        return NIL
+      end
+      super
+    end
+
+    # ---------- a collection, cached: ----------
+
+    # render partial: "x", collection: list, cached: true (or { expires_in: }). Each thing is kept under
+    # combined_fragment_cache_key(cache_fragment_name(thing, digest_path: the partial's)) in the collection cache, which
+    # is Rails.cache; what is not there is rendered and written, as Rails writes it. (`render list, cached: true` hands
+    # `cached` to the partial as a local: Rails keeps nothing there.)
+    def write_tag_render(n, args, block)
+      return super unless args.size == 1 && args[0].is_a?(Prism::KeywordHashNode) && !block && view?
+      o = expr(args[0]).lit
+      return super unless o.is_a?(Hash) && o.key?(:cached) && o.key?(:partial) && o.key?(:collection)
+      on_list = o[:cached]
+      return super if on_list.type == :nil || on_list.lit == false
+      list, as = o[:collection], o[:as]&.lit
+      name = o[:partial].lit or nope("a cached collection whose partial is worked out", n)
+      extra = o.keys - %i[cached partial collection as]
+      nope("a cached collection with #{extra.join(", ")}", n) if extra.any?
+      nope("cached: with a block of its own", n) if on_list.type == :proc
+      ttl = nil
+      wanted = "true"
+      if on_list.type == :options
+        nope("cached: with #{(on_list.lit.keys - %i[expires_in]).join(", ")}", n) if (on_list.lit.keys - %i[expires_in]).any?
+        ttl = on_list.lit[:expires_in]
+      elsif on_list.lit != true
+        # Whatever Ruby counts as true: true, a text, a number; nil and false are not.
+        nope("cached: #{show(on_list.type)}", n) if static?(on_list)
+        wanted = truth(settle(on_list))
+      end
+      nope("a collection cache other than Rails.cache", n) unless ActionView::PartialRenderer.collection_cache.equal?(Rails.cache)
+      note(:own, :cache_fragment_name, :view)
+      nope("cache_fragment_name of the app's own", n) if own_def(@fn.raw_cls, :cache_fragment_name, :view)
+      fragments_kept?(n)
+      v = need(list, :each)
+      v = hold("#{model_fn(v.type[1], :rows)}(mut cx, #{v.code})?", [:arr, [:obj, v.type[1]]]) if v.type[0] == :rel
+      t = v.type[1]
+      nope("a cached collection of #{show(t)}", n) unless t.is_a?(Array) && t[0] == :obj
+      dir, base = name.include?("/") ? [File.dirname(name), File.basename(name)] : [view_dir(name), name]
+      local = (as || base).to_sym
+      path = digest_path(["#{dir}/_#{base}", @fn.format || "html"], n)
+      on = caching_on
+      v = hold(v.code, v.type) unless v.code.match?(/\A\w+\z/)
+      i, x = tmp, tmp
+      each = lambda do |kept|
+        code, = lines do
+          r = V.new(x, t)
+          unless kept
+            partial("#{dir}/#{base}", { local => r })
+            next
+          end
+          fk = fragment_key(V.new(nil, :frag_name, [from_ruby(path), r]), n)
+          got = read_fragment_here(V.new(nil, :frag_name, [from_ruby(path), r]), {}, n)
+          emit "if #{got.code} is .Some(_) { cx.rt.raw(#{got.code} ?? rt.S { v: 0 }) } else {"
+          made, c = lines { held(capture { partial("#{dir}/#{base}", { local => r }) }) }
+          @fn.lines.concat(made)
+          fragment_write(fk, c, { expires_in: ttl }.compact, n)
+          emit "cx.rt.raw(#{c.code})"
+          emit "}"
+        end
+        emit "for #{i} in 0..#{slot(arrays(t), v)}.len() {"
+        emit "let #{x} = #{slot(arrays(t), v)}[#{i}]"
+        @fn.lines.concat(code)
+        emit "}"
+      end
+      c = wanted == "true" ? on : on == "true" ? wanted : on == "false" ? "false" : "(#{on}) && (#{wanted})"
+      return each.(true) if c == "true"
+      return each.(false) if c == "false"
+      emit "if #{c} {"
+      each.(true)
+      emit "} else {"
+      each.(false)
+      emit "}"
+      NIL
+    end
+
+    # ---------- by hand ----------
+
+    def own_controller_call(me, n, args, used)
+      name = n.name
+      if view? || @fn.kind == :controller
+        return fragment_key(expr(args[0]), n) if name == :combined_fragment_cache_key && args.size == 1
+        if %i[read_fragment write_fragment].include?(name)
+          fragments_kept?(n)
+          vals, named = arguments(args)
+          vals << V.new(nil, :options, named) if named.any?
+          return through_own(name, vals, n) { |given| name == :read_fragment ? rails_read_fragment(given, n) : rails_write_fragment(given, n) }
+        end
+      end
+      super
+    end
+    # `super` in the app's own read_fragment or write_fragment: Rails' own, with what super hands on. In the app's own
+    # `cache` helper: Rails' cache, with the page's block.
+    def up(n, args, block, keys = nil)
+      rails = @frag_supers&.[](@fn.def_node)
+      cache = @fn.kind == :view && @fn.def_node.respond_to?(:name) && @fn.def_node.name == :cache && @fn.blk && !n.block.is_a?(Prism::BlockNode)
+      return super unless rails || cache
+      nope("super with a block in #{@fn.def_node.name}", n) if rails && block
+      vals, named = arguments(args)
+      named = keys.merge(named) if keys
+      if cache
+        nope("super of cache with #{vals.size} arguments", n) if vals.size > 2 || (vals.size == 2 && named.any?)
+        return fragment(vals[0], vals[1] || (named.any? ? V.new(nil, :options, named) : nil), @fn.blk, n)
+      end
+      vals << V.new(nil, :options, named) if named.any?
+      rails.(vals)
+    end
+
+    # A fragment's key where Rails.cache is asked: read_multi(*keys), and what it found asked by one of them.
+    def cache_keyed(node, n)
+      v = node.is_a?(V) ? node : expr(node)
+      return super unless v.type == :frag_key
+      v = held(v)
+      [hold("cx.rt.cache_key(#{v.code}.0)?", :str), V.new("#{v.code}.0", :str), FragVersion.new("#{v.code}.1")]
+    end
+    FragVersion = Struct.new(:code)
+    def cache_version(o, n, listed = false)
+      return "#{listed.code}, true" if listed.is_a?(FragVersion) && (o[:version].nil? || o[:version].type == :nil)
+      super
+    end
+    def cache_name(v, n) = v.type == :frag_key ? V.new("#{held(v).code}.0", :str) : super
+  end
+  class Compiler
+    prepend Fragments
+  end
+end

@@ -374,14 +374,8 @@ module Bor
         base = k.perform_caching == ActionController::Base.perform_caching ? ActionController::Base : Object.const_get(@fn.cls)
         return settled(k.perform_caching, ["call", base.name, "perform_caching", []], [], "perform_caching")
       end
-      # A page that keeps its fragments by hand (cache_fragment_name, read_multi, write_fragment): as with `cache`,
-      # they are written anew here and never kept, so none is found under the key and none is put there.
+      # The cache a page keeps its fragments in by hand (read_multi): Rails.cache (fragments.rb).
       return V.new("0", :rails_cache) if name == :cache_store && args.empty? && keeps_in_rails_cache?(k)
-      return from_ruby(NEVER_KEPT) if name == :combined_fragment_cache_key && args.size == 1
-      if name == :write_fragment && args.size.between?(2, 3)
-        args.each { |a| expr(a) }
-        return NIL
-      end
       note(:own, name, :controller)
       d = @app.find_def(@fn.raw_cls, name) or nope("`#{name}` on the controller", n)
       vals, named = arguments(args)
@@ -552,12 +546,6 @@ module Bor
     end
     AS_ONE.except(:image_tag).each { |tag, at| define_method(:"write_tag_#{tag}") { |n, args, block| super(n, by_name(args, block && tag == :link_to ? at - 1 : at), block) } }
 
-    NEVER_KEPT = "a fragment that compiled pages do not keep"
-    def do_cache_fragment_name(n, args)
-      return super if defined?(super) && !view?
-      args.each { |a| expr(a) }
-      from_ruby(NEVER_KEPT)
-    end
     def keeps_in_rails_cache?(k)
       k.cache_store.equal?(Rails.cache) && facts.same(["fragments_in", k.name], "where the app keeps fragments")
       k.cache_store.equal?(Rails.cache)

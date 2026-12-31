@@ -13,8 +13,8 @@ module Bor
     end
     # Met by name where the app calls them (the app's version comes first there), or followed below and in settings.rb.
     KNOWN = %i[default_url_options _render_template protect_against_forgery? allow_browser no_store notice alert cache token_tag]
-    # Fragments are written anew for each page and never kept by compiled code, so what an app has around the keeping
-    # of them (a first store in the process, a count) changes nothing that is sent.
+    # Fragments: the app's own read_fragment and write_fragment are followed where a page keeps one (fragments.rb), its
+    # own combined_fragment_cache_key is refused there; the other two are never called by what is compiled.
     KNOWN_ABOVE = %i[read_fragment write_fragment fragment_exist? expire_fragment combined_fragment_cache_key]
     # Gems whose own versions are followed where they matter (assets.rb, streams.rb).
     FOLLOWED = %r{/gems/(propshaft|importmap-rails|turbo-rails|stimulus-rails|jbuilder)-\d}

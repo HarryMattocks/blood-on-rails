@@ -1,0 +1,10 @@
+<h1>Kept</h1>
+<% cache [ @first, "card" ] do %><h2><%= @first.title %></h2><p>made with <%= @stamp %></p><% end %>
+<% cache @first, expires_in: 1.minute do %><p><%= @first.title.upcase %> · <%= @stamp %></p><% end %>
+<% cache_unless params[:fresh].present?, [ "list", @articles.size ] do %><ul><% @articles.each do |a| %><li><%= a.title %></li><% end %></ul><%= @stamp %><% end %>
+<% cache "plain", skip_digest: true do %><p>plain <%= @stamp %></p><% end %>
+<% cache [ "outer", params[:n].to_i ] do %><div>outer <%= @stamp %> <% cache "inner" do %><b>inner <%= @stamp %></b><% end %></div><% end %>
+<% cache [ @first, @articles.last, [ :pair, 2 ] ] do %><p>two records <%= @stamp %></p><% end %>
+<% cache [ [ "a" ], [ "b", nil, true ] ] do %><p>lists in a list <%= @stamp %></p><% end %>
+<% cache_if params[:keep] != "no", "maybe" do %><p>maybe <%= @stamp %></p><% end %>
+<%= render "fragments/box" %>

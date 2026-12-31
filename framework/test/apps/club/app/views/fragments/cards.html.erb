@@ -1,0 +1,4 @@
+<section><%= render partial: "fragments/card", collection: @articles, cached: true %></section>
+<section><%= render partial: "fragments/line", collection: @articles, as: :article, cached: { expires_in: 2.minutes } %></section>
+<section><%= render @comments, cached: true %></section>
+<section><%= render partial: "fragments/card", collection: @articles, cached: params[:plain].blank? %></section>

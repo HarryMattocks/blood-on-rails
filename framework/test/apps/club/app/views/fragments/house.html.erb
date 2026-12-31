@@ -1,0 +1,2 @@
+<% cache "welcome" do %><p>welcome <%= @stamp %></p><% end %>
+<% cache [ "rooms", 3 ], expires_in: 1.minute do %><p>rooms <%= @stamp %></p><% end %>

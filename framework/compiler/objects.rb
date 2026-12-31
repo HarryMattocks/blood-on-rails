@@ -361,12 +361,6 @@ module Bor
     end
     def up(n, args, block, keys = nil)
       name = @fn.def_node&.respond_to?(:name) ? @fn.def_node.name : nope("super here", n)
-      # A helper of the app around Action View's own `cache`: the block is the page's, and what a cache would hold is
-      # what it writes.
-      if @fn.kind == :view && name == :cache && @fn.blk && !n.block.is_a?(Prism::BlockNode)
-        call_block(@fn.blk, [])
-        return NIL
-      end
       return route_above(n, args) if route_named_like?
       nope("super here", n) unless @fn.kind == :object && @fn.me
       k = klass(@fn.me.type)
