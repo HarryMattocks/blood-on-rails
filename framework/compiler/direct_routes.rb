@@ -3,10 +3,11 @@ module Bor
   # with the options given and the route's defaults), and give what it makes as a whole address, or as its path. Here
   # the block's `route_for(other, ...)` is other's own helper of the same kind: other_path where a path is asked
   # for (the address's path is what other_path gives), other_url where an address is. Anything else it gives is Rails'.
+  # Those of Rails' own (rails_blob, rails_storage_proxy) are storage.rb's.
   module DirectRoutes
     def direct_helper(name)
       return nil unless defined?(ActionDispatch::Routing::RouteSet::CustomUrlHelper)
-      (@direct_helpers ||= ObjectSpace.each_object(ActionDispatch::Routing::RouteSet::CustomUrlHelper).select { |h| Rails.application.routes.named_routes.path_helpers_module.method_defined?(:"#{h.name}_path") }.to_h { [_1.name.to_sym, _1] })[name]
+      (@direct_helpers ||= ObjectSpace.each_object(ActionDispatch::Routing::RouteSet::CustomUrlHelper).reject { |h| @app.framework?(h.block.source_location&.first.to_s) }.select { |h| Rails.application.routes.named_routes.path_helpers_module.method_defined?(:"#{h.name}_path") }.to_h { [_1.name.to_sym, _1] })[name]
     end
     def free_call(n, args, used)
       if n.receiver.nil? && (m = n.name.to_s.match(/\A(\w+)_(path|url)\z/)) && !@fn.vars.key?(n.name) && (h = direct_helper(m[1].to_sym))
