@@ -30,7 +30,14 @@ class LedgerController < ApplicationController
   end
 
   # Lists as the request sends them, as the code gives them, and changed where they stand.
+  SHAPE = { "colour" => "none", "sides" => 3, "nest" => { "flat" => true, "rim" => nil } }.freeze
+
   def pin
+    # Never saved: what it was given is read again.
+    if params[:drawn]
+      drawn = Pin.new(name: "drawn", extra: SHAPE.deep_dup.merge("colour" => params[:drawn].to_s))
+      return render plain: "#{drawn.colour} #{drawn.sides} #{drawn.extra.to_h.dig("nest", "flat")} #{drawn.extra.to_h["nest"].to_h["rim"].nil?}"
+    end
     pin = params[:id] ? Pin.find(params[:id]) : Pin.new
     pin.assign_attributes(params.expect(pin: [ :name, { words: [] }, { numbers: [] } ]))
     pin.words << params[:more].to_s if params[:more].present?
@@ -301,6 +308,7 @@ class LedgerController < ApplicationController
       when "owners" then out = owners_told
       when "put" then out = put_told
       when "sql" then out = sql_told
+      when "asked" then out = asked_told
       when "inner" then out = inner_told
       when "mixed" then out = mixed_told
       when "files" then out = files_told
@@ -405,6 +413,11 @@ class LedgerController < ApplicationController
       out << fresh.about.nil?.to_s
       fresh.about = nil
       out << fresh.about.nil?.to_s << fresh.about_type.inspect
+      # asked by what a note is about: an entry or a tally, known only now; nothing; and a record not yet saved
+      one = params[:other].to_i > 9 ? t : e
+      maybe = params[:other].to_i > 9 ? nil : Note.find(b.id).about
+      out << Note.where(about: one).count.to_s << Note.where(about: nil).where(entry: e).count.to_s << Note.where(about: maybe).where("id >= ?", a.id).pluck(:body).sort.join("|")
+      out << Note.where(about: Entry.where(id: [ e.id, params[:other].to_i ]).order(:id).to_a).count.to_s
       all = Note.where(entry: e).where("id >= ?", a.id).order(:id).includes(:about)
       out << all.map { |x| x.about ? "#{x.about_type}:#{x.about.id}:#{x.about.class.name}" : "-" }.join(",")
       Note.create!(body: "also", entry: e, about: e)
@@ -557,6 +570,26 @@ class LedgerController < ApplicationController
     end
 
     # the SQL of one query put into another: entries that have a stamp so labelled, or a note
+    # SQL made of queries and squished, a column under another's name in a UNION, and a condition on no records at all
+    def asked_told
+      out = []
+      labelled = Stamp.where(label: params[:label].to_s).select(:entry_id).to_sql
+      out << Entry.where(<<~SQL.squish).order(:id).pluck(:id).join("+")
+        entries.id   <  3
+        OR   entries.id IN (
+          #{labelled}
+        )
+      SQL
+      named = [ Stamp.where(weight: 1).select("stamps.entry_id AS id").to_sql, Entry.where(done: true).where("id < ?", 4).select(:id).to_sql ]
+      narrow = Entry.from("(#{named.join(' UNION ')}) AS entries")
+      out << narrow.select(:id).order(:id).pluck(:id).join("/")
+      # nil, one title or several, known only when asked
+      titles = params[:label] == "PT" ? nil : params[:id].to_i > 3 ? Entry.where(id: [ 3, params[:id].to_i ]).pluck(:title) : Entry.find(3).title
+      out << Entry.where(title: titles).order(:id).pluck(:id).join("=")
+      out << Note.where(about: Entry.where(id: 0).to_a).count.to_s << Note.where(about: Entry.where(id: params[:id].to_i).to_a).count.to_s
+      out
+    end
+
     def sql_told
       out = []
       made = Stamp.create!(entry: Entry.find(params[:id]), label: params[:label].presence || "none", weight: 3)
@@ -574,6 +607,21 @@ class LedgerController < ApplicationController
       out << Stamp.group(:entry_id).pluck(:entry_id, Arel.sql("SUM(CASE WHEN weight > 2 THEN weight ELSE 0 END)")).map { |id, sum| "#{id}:#{sum.to_i}:#{sum.to_f > 2}" }.sort.join(",")
       out << Entry.where(id: params[:id]).pluck(Arel.sql("SUM(amount * 3)")).map { |x| x.nil? ? "none" : x.to_i.to_s }.join << Entry.where(id: 0).pluck(Arel.sql("SUM(amount)")).compact.size.to_s
       out << Entry.where(id: params[:id]).pluck(Arel.sql("EXTRACT(EPOCH FROM updated_at - created_at)")).compact.map(&:to_f).map { |x| x >= 0 }.join if params[:clock]
+      labelled = Stamp.where(label: params[:label].to_s).select(:entry_id).to_sql
+      wide = Entry.where(<<~SQL.squish)
+        entries.id   <  3
+        OR   entries.id IN (
+          #{labelled}
+        )
+      SQL
+      out << wide.order(:id).pluck(:id).join("+")
+      named = [ Stamp.where(weight: 3).select("stamps.entry_id AS id").to_sql, Entry.where(done: true).where("id < ?", 4).select(:id).to_sql ]
+      narrow = Entry.from("(#{named.join(' UNION ')}) AS entries")
+      out << narrow.select(:id).order(:id).pluck(:id).join("/")
+      if params[:lists]
+        rows = Entry.left_joins(:stamps).where(id: [ params[:id].to_i, 4, 9 ]).group(:id).order(:id).pluck(:id, Arel.sql("array_agg(DISTINCT stamps.label)"))
+        out << rows.map { |id, labels| "#{id}:#{Array(labels).map { _1.nil? ? "nil" : _1 }.join("~")}:#{Array(labels).compact.size}" }.join(",")
+      end
       made.destroy
       out << Entry.where("id IN (#{done})").count.to_s << Stamp.where("entry_id IN (#{Entry.where(done: false).select(:id).to_sql})").count.to_s
       out

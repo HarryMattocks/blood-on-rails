@@ -140,8 +140,31 @@ module Bor
         end
         v = settle(v)
         if r.polymorphic?
-          nope("a condition on #{k} by #{show(v.type)}", n) unless v.type.is_a?(Array) && v.type[0] == :obj
-          return ["#{cq(c, r.foreign_type)} = ? AND #{cq(c, r.foreign_key)} = ?", ["rt.Bind.Text(#{text(@app.model(v.type[1]).polymorphic_name)})", "rt.int_bind(#{rec(v)}.c_id)"]]
+          # nil asks for no id, of whatever kind. A record asks for its kind and its id; which kind may be known
+          # only at run time. One that is not saved has no id to ask for: Rails' to answer.
+          return ["#{cq(c, r.foreign_key)} IS NULL", []] if v.type == :nil
+          if v.type.is_a?(Array) && v.type[0] == :arr && v.type[1].is_a?(Array) && v.type[1][0] == :obj
+            # Records of one kind in a list: their kind, and their ids. An empty list finds nothing.
+            ids = new_list([:opt, :int])
+            walk(real(v)) do |x|
+              x = settle(x)
+              emit "if #{rec(x)}.c_id.is_none() { fail cx.rt.elsewhere(\"a condition on a record that is not saved\") }"
+              emit "#{slot(arrays([:opt, :int]), ids)}.push(#{rec(x)}.c_id)"
+            end
+            return [:all, [["#{cq(c, r.foreign_type)} = ?", ["rt.Bind.Text(#{text(@app.model(v.type[1][1]).polymorphic_name)})"]], test_of(c, r.foreign_key, ids, n)]]
+          end
+          kinds = kinds_of(v.type)
+          nope("a condition on #{k} by #{show(v.type)}", n) unless kinds.all? { _1 == :nil || (_1.is_a?(Array) && _1[0] == :obj) }
+          v = held(v)
+          one = kinds.size == 1
+          kind = one ? V.new(text(@app.model(v.type[1]).polymorphic_name), :str) : fan(v) { |x| V.new(text(x.type == :nil ? "" : @app.model(x.type[1]).polymorphic_name), :str) }
+          id = one ? hold("(#{rec(v)}.c_id ?? -1)", :int) : fan(v) { |x| x.type == :nil ? V.new("0", :int) : hold("(#{rec(x)}.c_id ?? -1)", :int) }
+          none = kinds.include?(:nil) ? fan(v) { |x| V.new((x.type == :nil).to_s, :bool) } : nil
+          emit "if #{id.code} < 0 { fail cx.rt.elsewhere(\"a condition on a record that is not saved\") }"
+          both = "#{cq(c, r.foreign_type)} = ? AND #{cq(c, r.foreign_key)} = ?"
+          binds = ["rt.Bind.Text(#{kind.code})", "rt.Bind.Int(#{id.code})"]
+          return [both, binds] unless none
+          return ["((? = 1 AND #{cq(c, r.foreign_key)} IS NULL) OR (#{both}))", ["rt.Bind.Int(if #{none.code} { 1 } else { 0 })", *binds]]
         end
         if v.type.is_a?(Array) && v.type[0] == :obj then v = V.new("#{rec(v)}.c_id", [:opt, :int])
         elsif opt?(v.type) && v.type[1].is_a?(Array) && v.type[1][0] == :obj then v = safe_on(v, Prism.parse("x.id").value.statements.body[0]) end
@@ -149,6 +172,14 @@ module Bor
       end
       col = cols(c).find { _1.name == k.to_s } or nope("#{c} has no column #{k} the compiler can ask for", n)
       name = cq(c, col.name)
+      # nil, one value or a list of them, known only at run time: asked as a list, which finds the same rows.
+      if any?(v.type) && (ks = kinds_of(v.type)).any? { arr?(_1) } && (one = (ks.map { arr?(_1) ? bare(_1[1]) : _1 } - [:nil]).uniq).size == 1 && %i[int str].include?(one[0])
+        t = [:opt, one[0]]
+        all = new_list(t)
+        put = ->(x) { emit "#{slot(arrays(t), all)}.push(#{coerce(x, t, n).code})" }
+        fan(v, effect: true) { |x| arr?(x.type) ? (walk(x) { |y| put.(y) } unless x.type[1] == :nil) : put.(x); NIL }
+        return [:list, name, all, col]
+      end
       if %i[range bounds].include?(v.type)
         a, b = v.parts
         out, binds = [], []

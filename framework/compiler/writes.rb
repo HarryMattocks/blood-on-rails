@@ -2068,7 +2068,24 @@ module Bor
             end
           end
       emit "#{model_fn(c, :set, k.name)}(mut cx, #{me.code}, #{coerce(x, [:opt, :str], node).code})?"
+      # Where the app's own value is what its JSON reads back as, reading it again is reading the column.
+      emit "#{pool(c)}[#{me.code}.to_u64()].jset = #{pool(c)}[#{me.code}.to_u64()].jset.without(#{bit(c, k.name)})" if json_itself?(v)
       v
+    end
+    # Texts for keys; texts, whole numbers, true, false, nil, and lists and hashes of these: JSON gives them back as
+    # they were. A symbol comes back a text, a time a text, a fraction may not come back at all.
+    def json_itself?(v)
+      return v.lit.all? { |k, x| k.is_a?(String) && x.is_a?(V) && json_itself?(x) } if v.type == :options && v.lit.is_a?(Hash)
+      json_kind?(v.type)
+    end
+    def json_kind?(t)
+      return %i[str int bool nil json].include?(t) unless t.is_a?(Array)
+      case t[0]
+      when :opt, :arr then json_kind?(t[1])
+      when :hash then t[1] == :str && json_kind?(t[2])
+      when :any then t[1].all? { json_kind?(_1) }
+      else false
+      end
     end
     # A list column takes a list of its own: Rails makes a new one of what it is given.
     def list_given(me, k, v, node)

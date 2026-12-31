@@ -542,8 +542,9 @@ pub fn Rt.db_error(mut r: Rt) -> Raise needs { Sqlite } {
     let m = std.bytes.Bytes.zeroed(500)
     let n = Sqlite.error(r.db, mut m.slice_mut(0, 500))
     m.truncate(n)
-    // Inside a request's one transaction an error may have ended it: Rails starts again.
-    r.raise(if r.whole && r.wrote { .Elsewhere } else { .Database }, m.into_str_lossy())
+    // Inside a request's one transaction an error may have ended it: Rails starts again. So it does where a query
+    // read from a place of its own: every column is named here, which Rails does not do, so only this may fail.
+    r.raise(if (r.whole && r.wrote) || (r.froms.len() > 0 && !r.wrote) { .Elsewhere } else { .Database }, m.into_str_lossy())
 }
 /// A statement for this SQL, prepared once per connection.
 pub fn Rt.sql(mut r: Rt, sql: S) -> u64 needs { Sqlite } fails { Raise } {

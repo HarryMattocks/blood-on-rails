@@ -532,6 +532,62 @@ fn w_sql_filled(mut r: Rt, s: S, q: Rel, mut next: u64, mut o: std.bytes.Bytes) 
         }
     }
 }
+/// PostgreSQL's way of writing a list, {a,"b c",NULL}, read with its NULLs: only a bare NULL is one.
+pub fn w_pg_list(mut r: Rt, s: S, mut out: Vec<Option<S>>) {
+    if s.len() < 2 { return }
+    let i = s.from() + 1
+    let end = s.from() + s.len() - 1
+    while i < end {
+        if r.text.byte(i) == ',' { i += 1
+            continue }
+        if r.text.byte(i) == '"' {
+            i += 1
+            let at = r.begin()
+            while i < end && r.text.byte(i) != '"' {
+                if r.text.byte(i) == '\\' { i += 1 }
+                let c = r.text.byte(i)
+                r.text.push_byte(c)
+                i += 1
+            }
+            i += 1
+            out.push(.Some(r.done(at)))
+        } else {
+            let from = i
+            while i < end && r.text.byte(i) != ',' { i += 1 }
+            if i - from == 4 && r.text.byte(from) == 'N' && r.text.byte(from + 1) == 'U' && r.text.byte(from + 2) == 'L' && r.text.byte(from + 3) == 'L' { out.push(.None) }
+            else { out.push(.Some(S.at(from, i - from))) }
+        }
+    }
+}
+/// squish of SQL: runs of white space outside quotes become one space, and none stands at the ends. Inside quotes
+/// nothing may be there that squish would change (two spaces in a row, a tab, a line's end, a wide space).
+pub fn w_sql_squish(mut r: Rt, s: S) -> S fails { Raise } {
+    let odd = "SQL with a value that squish would change"
+    let b = r.view(s).to_vec()
+    let o = std.bytes.Bytes.new()
+    let quote: u8 = 0
+    let gap = false
+    let i: u64 = 0
+    while i < b.len() { let c = b[i]
+        let space = c == 32 || (c >= 9 && c <= 13)
+        // the wide spaces Ruby counts as white space
+        let wide = (c == 0xC2 && i + 1 < b.len() && (b[i + 1] == 0x85 || b[i + 1] == 0xA0)) || (c == 0xE1 && i + 2 < b.len() && b[i + 1] == 0x9A && b[i + 2] == 0x80) || (c == 0xE2 && i + 2 < b.len() && ((b[i + 1] == 0x80 && (b[i + 2] <= 0x8A || b[i + 2] == 0xA8 || b[i + 2] == 0xA9 || b[i + 2] == 0xAF)) || (b[i + 1] == 0x81 && b[i + 2] == 0x9F))) || (c == 0xE3 && i + 2 < b.len() && b[i + 1] == 0x80 && b[i + 2] == 0x80)
+        if c == 0 || wide { fail r.elsewhere(odd) }
+        if quote != 0 {
+            if space && (c != 32 || (i + 1 < b.len() && b[i + 1] == 32) || (i > 0 && b[i - 1] == 32)) { fail r.elsewhere(odd) }
+            if c == quote { quote = 0 }
+            o.push_byte(c)
+        } else if space { gap = true }
+        else { if gap && o.len() > 0 { o.push_byte(32) }
+            gap = false
+            if c == 39 || c == '"' { quote = c }
+            o.push_byte(c) }
+        i += 1 }
+    if quote != 0 { fail r.elsewhere(odd) }
+    let at = r.begin()
+    r.text.push_bytes(o.view_of())
+    r.done(at)
+}
 /// relation.to_sql, for SQL that goes into other SQL: the query as it would be asked, with its values written in.
 pub fn w_rel_sql(mut r: Rt, of: u32, head: S) -> S fails { Raise } {
     let q = r.rels[of.to_u64()]

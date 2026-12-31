@@ -184,6 +184,8 @@ module Bor
         return json_rows(l, [:opt, t])
       end
       return typed_call(v, Hashes::Rewritten.new(n, [], nil, :to_a), [], true) if arr?(t) || hash?(t) || tup?(t) || (t.is_a?(Array) && t[0] == :rel)
+      # One of several kinds: each as it would be alone, where all come to lists of one kind.
+      return fan(v) { |x| real(array_of(x, n)) } if any?(t) && !static?(v)
       nope("Array of #{show(t)}", n) if any?(t) || static?(v)
       list_of([v])
     end

@@ -173,14 +173,18 @@ module Bor
     def job_shape(_app, name, mail = nil)
       k = Object.const_get(name)
       return "no: jobs are kept by #{k.queue_adapter.class.name.to_s.demodulize.delete_suffix("Adapter")}, not by Solid Queue" unless k.queue_adapter.class.name == "ActiveJob::QueueAdapters::SolidQueueAdapter"
-      # ActiveJob's own two (the log's tags, and the notice that the log writes down) leave nothing to see.
-      return "no: callbacks of the job's own around enqueueing" unless k._enqueue_callbacks.to_a.all? { |c| c.filter.is_a?(Proc) && c.filter.source_location[0].end_with?("/active_job/logging.rb", "/active_job/instrumentation.rb") }
+      # ActiveJob's own two (the log's tags, and the notice that the log writes down) leave nothing to see. Nor does
+      # the error reporter's while it is not switched on: its callback then only runs the block, and its `serialize`
+      # only gives what it was given. Switched on, it adds to the job: this answer is then another, and Rails queues.
+      quiet = defined?(::Sentry::Rails::ActiveJobExtensions) && !::Sentry.initialized?
+      mine = ["/active_job/logging.rb", "/active_job/instrumentation.rb", *("/sentry/rails/railtie.rb" if quiet)]
+      return "no: callbacks of the job's own around enqueueing" unless k._enqueue_callbacks.to_a.all? { |c| c.filter.is_a?(Proc) && c.filter.source_location[0].end_with?(*mine) }
       heard = %w[enqueue.active_job enqueue_at.active_job].flat_map { |e| ActiveSupport::Notifications.notifier.listeners_for(e) }.map { |l| l.instance_variable_get(:@delegate) || l }
       return "no: something of the app's listens to jobs being queued" unless heard.all? { |d| d.is_a?(ActiveSupport::LogSubscriber) || d.class.name.to_s.start_with?("ActiveSupport::", "ActiveJob::") }
       return "no: a limit on how many run at once" if k.respond_to?(:concurrency_key) && k.concurrency_key
       return "no: started only after the transaction" if k.enqueue_after_transaction_commit
       own = { serialize: ActiveJob::Core, enqueue: ActiveJob::Enqueuing, initialize: ActiveJob::Core, queue_name: ActiveJob::QueueName, priority: ActiveJob::QueuePriority }
-      return "no: methods of ActiveJob's written anew" unless own.all? { |m, o| k.instance_method(m).owner == o || (m == :initialize && k.instance_method(m).owner == k && mail) || k.instance_method(m).owner.name.to_s.start_with?("ActiveJob::") }
+      return "no: methods of ActiveJob's written anew" unless own.all? { |m, o| k.instance_method(m).owner == o || (m == :initialize && k.instance_method(m).owner == k && mail) || k.instance_method(m).owner.name.to_s.start_with?("ActiveJob::") || (quiet && m == :serialize && k.instance_method(m).owner == ::Sentry::Rails::ActiveJobExtensions) }
       # Without queue_as the name is a block of ActiveJob's own that gives the default.
       own_block = k.queue_name.is_a?(Proc) && !k.queue_name.source_location[0].end_with?("/active_job/queue_name.rb")
       return "no: a queue or a priority worked out for each job" if k.priority.is_a?(Proc) || (own_block && !mail)
