@@ -253,6 +253,7 @@ module Bor
 
     # After a guard that lets most requests through (`return answer unless page`), what `call` goes on to do may be
     # more than can be compiled: a request that comes that far is handed to Rails, which does it all itself.
+    # In place of middleware.rb's, which it does all of besides.
     def mw_stmts(list, tail)
       r = NIL
       guard = ->(x) { (x.is_a?(Prism::IfNode) || x.is_a?(Prism::UnlessNode)) && (has = ->(y) { y.is_a?(Prism::ReturnNode) || y.compact_child_nodes.any?(&has) }).call(x) }

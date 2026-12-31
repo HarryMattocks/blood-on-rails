@@ -321,6 +321,7 @@ module Bor
     end
 
     # Each list lives with the lists of its own kind. Two lists joined are gone through each in its own place.
+    # In place of middleware.rb's: a pair too.
     def plus_lists(a, b, n)
       a, b = real(a), real(b)
       nope("`+` between #{show(a.type)} and #{show(b.type)}", n) unless arr?(b.type) || tup?(b.type)

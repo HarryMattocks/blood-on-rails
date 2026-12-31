@@ -137,6 +137,7 @@ module Bor
         KEPT_SETS.include?(name) && arr?(real_type(r)) ? as_set(r) : r
       end
     end
+    # In place of hashes.rb's: an empty list of nothing too.
     def len(l) = l.type[1] == :nil ? "0u64" : "#{slot(arrays(l.type[1]), l)}.len()"
   end
   Compiler.prepend(Sets)

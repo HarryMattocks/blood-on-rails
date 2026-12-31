@@ -514,6 +514,7 @@ module Bor
 
     # ---------- saving ----------
 
+    # In place of relations.rb's, which refused records with JSON or list columns: those are saved here.
     def write_save(c, name) = [sig(name, ", me: u32", "bool"), "#{w_save(c)}(mut cx, me, true, 0)?", "}"]
     def write_valid(c, name) = [sig(name, ", me: u32", "bool"), "#{w_valid(c)}(mut cx, me, 0)?", "}"]
     def write_destroy(c, name) = [sig(name, ", me: u32", "bool"), "#{w_destroy(c)}(mut cx, me)?", "}"]
@@ -1509,6 +1510,7 @@ module Bor
 
     # transaction do ... end. What it wrote is kept when the block ends or is left by return, next or break; an error
     # takes it back. With Rails behind, an error there is Rails' to meet, from the start of the request.
+    # In place of relations.rb's: requires_new too.
     def in_transaction(n)
       opts = n.arguments ? (n.arguments.arguments.size == 1 && n.arguments.arguments[0].is_a?(Prism::KeywordHashNode) ? expr(n.arguments.arguments[0]).lit : nope("transaction with these arguments", n)) : {}
       nope("transaction without a block", n) if n.block.nil?
