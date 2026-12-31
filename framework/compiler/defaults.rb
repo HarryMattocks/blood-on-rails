@@ -223,6 +223,8 @@ module Bor
             nil
           end
           return grow(Hashes::Rewritten.new(r, [], nil, :[]), [:dhash, t[1], join(t[2], type), t[3]]) if dhash?(t)
+          # counts[name][value] = n: the hash under a name learns, so the hash of them does.
+          return grow(Hashes::Rewritten.new(r, [], nil, :[]), [:hash, t[1], join(t[2], type)]) if hash?(t) && (hash?(type) || arr?(type)) && !void?(t[1])
         end
       end
       super

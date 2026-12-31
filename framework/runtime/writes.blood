@@ -559,6 +559,27 @@ pub fn w_pg_list(mut r: Rt, s: S, mut out: Vec<Option<S>>) {
         }
     }
 }
+/// A text that is a whole number written out (digits, a minus before them), as that number.
+pub fn w_whole(mut r: Rt, s: S) -> i64 fails { Raise } {
+    let b = r.view(s)
+    let neg = b.len() > 0 && b[0] == '-'
+    let from: u64 = if neg { 1 } else { 0 }
+    if b.len() == from || b.len() - from > 18 { fail r.elsewhere("a text that is no plain whole number, asked of a column of whole numbers") }
+    let n: i64 = 0
+    for i in from..b.len() { if b[i] < '0' || b[i] > '9' { fail r.elsewhere("a text that is no plain whole number, asked of a column of whole numbers") }
+        n = n * 10 + (b[i] - '0').to_i64() }
+    if neg { 0 - n } else { n }
+}
+/// Math.log2(n).round for a whole number from 1 to a million: k where n lies between 2^(k-1/2) and 2^(k+1/2).
+pub fn w_log2_round(mut r: Rt, n: i64) -> i64 fails { Raise } {
+    if n < 1 || n > 1_000_000 { fail r.elsewhere("Math.log2 of a number that is not between one and a million") }
+    let k: i64 = 0
+    let p: i64 = 1
+    while p * 2 <= n { p = p * 2
+        k += 1 }
+    // n >= 2^(k+1/2) is n*n >= 2 * p*p, and no whole number lies on the line.
+    if n * n >= 2 * p * p { k + 1 } else { k }
+}
 /// Whether a whole number lies in a range with these ends.
 pub fn w_in_range(r: (Option<i64>, Option<i64>, bool), x: i64) -> bool {
     if r.0 is .Some(a) { if x < a { return false } }

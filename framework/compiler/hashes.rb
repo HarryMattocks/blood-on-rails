@@ -344,8 +344,26 @@ module Bor
       vs = spread(me, 0)
       case n.name
       when :[]
-        i = args.size == 1 && expr(args[0]).lit
+        at = args.size == 1 && !args[0].is_a?(Prism::RangeNode) ? expr(args[0]) : nil
+        i = at && at.lit
         return vs[i] || NIL if i.is_a?(Integer)
+        # A place known only when the program runs: whichever of its things stands there, or nil past the ends.
+        if at && settle(at).type == :int && vs.any?
+          at = held(settle(at))
+          vs = vs.map { real(_1) }
+          t = vs.map(&:type).reduce(:nil) { |a, b| union(a, b) or nope("an element of #{show(me.type)}, at a place that is worked out", n) }
+          r, k = tmp, tmp
+          emit "let #{r}: #{blood(t)} = #{coerce(NIL, t).code}"
+          emit "let #{k}: i64 = if #{at.code} < 0 { #{vs.size} + #{at.code} } else { #{at.code} }"
+          vs.each_with_index do |v, j|
+            code, fit = lines { coerce(v, t) }
+            emit "#{"else " if j.positive?}if #{k} == #{j} {"
+            @fn.lines.concat(code)
+            emit "#{r} = #{fit.code}"
+            emit "}"
+          end
+          return V.new(r, t)
+        end
       when :first then return vs.first if args.empty?
       when :last then return vs.last if args.empty?
       when :size, :length, :count then return from_ruby(vs.size) if args.empty? && !n.block
@@ -1857,7 +1875,8 @@ module Bor
       return hash_new(:nil, :nil) if rows.empty?
       if name == :index_with
         kt = rows.map { _1[1].type }.reduce { |a, b| join(a, b) }
-        vt = rows.map { _1[0].type }.reduce { |a, b| join(a, b) }
+        # index_with { {} }: each its own hash of the program, to be filled later.
+        vt = rows.map { _1[0].type == :options ? real_type(_1[0]) : _1[0].type }.reduce { |a, b| join(a, b) }
         h = hash_new(kt, vt)
         code.each { |l| next @fn.lines << l unless l.start_with?("\u0007"); k, x = rows[l[1..].to_i]; hash_put(h, x, k) }
         return h

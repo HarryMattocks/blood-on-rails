@@ -30,6 +30,11 @@ class LedgerController < ApplicationController
   end
 
   # Lists as the request sends them, as the code gives them, and changed where they stand.
+  SIZES = { "big" => 20.., "small" => 0...20 }.freeze
+  SIZE_SQL = "(CASE #{SIZES.map { |key, r| "WHEN entries.amount >= #{r.begin}#{" AND entries.amount < #{r.end}" if r.end} THEN '#{key}'" }.join(' ')} END)".freeze
+  SET_COLUMNS = { "kind" => "entries.kind", "done" => "entries.done", "size" => SIZE_SQL }.freeze
+  SETS_SQL = "GROUPING SETS (#{SET_COLUMNS.values.map { |c| "(#{c})" }.join(', ')}, ())".freeze
+  SETS_MASK_SQL = "GROUPING(#{SET_COLUMNS.values.join(', ')})".freeze
   SHAPE = { "colour" => "none", "sides" => 3, "nest" => { "flat" => true, "rim" => nil } }.freeze
 
   def pin
@@ -604,6 +609,19 @@ class LedgerController < ApplicationController
       ages = { "low" => ..3, "high" => 8..9 }
       span = ages[params[:label].to_s.split(" ").first.to_s]
       out << (span ? Entry.where(id: span).count.to_s : "no span") << Entry.where.not(amount: spans).count.to_s
+      # an element of a list whose elements may be nil: one that is there, one that is nil, one past the end
+      slugs = Entry.where(id: [ 3, 4, 8, 9 ]).order(:id).pluck(:slug)
+      out << [ 0, 1, 2, 3, 7, -1 ].map { |i| slugs[params[:id].to_i % 2 + i] || "none" }.join("e")
+      # rows of several kinds counted into a hash of hashes that starts empty: under a name, by a value of any kind
+      names = %w[kind title amount]
+      seen = Entry.order(:id).limit(6).pluck(:kind, :title, :amount, :id, :id)
+      tallies = seen.each_with_object(names.index_with { {} }) do |(*values, mask, n), tally|
+        next if mask == 9
+        index = names.size - 1 - Math.log2(1 + mask % 4).round
+        tally[names[index]][values[index]] = n unless values[index].nil?
+      end
+      out << names.map { |name| "#{name}=#{tallies[name].map { |value, n| "#{value}>#{n}" }.join(",")}" }.join(";")
+      out << Entry.where(id: tallies["amount"].keys).count.to_s << Entry.where.not(id: tallies["amount"].keys).count.to_s
       # a time zone is no text
       out << Time.zone.is_a?(String).to_s << Time.zone.is_a?(ActiveSupport::TimeZone).to_s
       # pairs whose key may be nil, made a hash without them
@@ -644,6 +662,10 @@ class LedgerController < ApplicationController
       narrow = Entry.from("(#{named.join(' UNION ')}) AS entries")
       out << narrow.select(:id).order(:id).pluck(:id).join("/")
       if params[:lists]
+        columns, names = SET_COLUMNS.values, SET_COLUMNS.keys
+        sets = Entry.where("id < ?", 20).order(:id).unscope(:order).group(Arel.sql(SETS_SQL)).pluck(*columns.map { |c| Arel.sql(c) }, Arel.sql(SETS_MASK_SQL), Arel.sql("COUNT(*)"))
+        out << names.join("+")
+        out << sets.map { |kind, done, big, mask, count| "#{kind.nil? ? "-" : kind}#{done.nil? ? "-" : done}#{big || "-"}:#{mask}:#{count}" }.sort.join(" ")
         told = Stamp.where(entry_id: [ params[:id].to_i, 3 ]).pick(Arel.sql("COUNT(*), md5(string_agg(concat_ws(':', id, weight, label), ',' ORDER BY id))"))
         none = Stamp.where(entry_id: 0).pick(Arel.sql("COUNT(*), md5(string_agg(label, ','))"))
         out << "#{told[0]}/#{told[1]}/#{none[0]}/#{none[1].nil?}"

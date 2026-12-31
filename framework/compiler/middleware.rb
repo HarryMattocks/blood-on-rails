@@ -659,10 +659,14 @@ module Bor
           i = hold(i.code, :int) if i.type == :int
           if i.type == :int
             me = settle(me)
+            # Things of several kinds written out one by one are a pair or more, not a list of one kind.
+            if tup?(me.type) then it = given(i, n); return tup_call(me, Hashes::Rewritten.new(n, [it], nil, :[]), [it], used) end
             return NIL if me.type[1] == :nil
             t = me.type[1]
             at = tmp
             emit "let #{at}: i64 = if #{i.code} < 0 { #{slot(arrays(t), me)}.len().to_i64() + #{i.code} } else { #{i.code} }"
+            # Where an element may itself be nil, nil is also what stands past the ends.
+            return hold("(if #{at} >= 0 && #{at} < #{slot(arrays(t), me)}.len().to_i64() { #{slot(arrays(t), me)}[#{at}.to_u64()] } else { #{zero(t)} })", t) if opt?(t) && !any?(t[1])
             return V.new("(if #{at} >= 0 && #{at} < #{slot(arrays(t), me)}.len().to_i64() { Option<#{blood(t)}>.Some(#{slot(arrays(t), me)}[#{at}.to_u64()]) } else { Option<#{blood(t)}>.None })", opt(t)).then { opt?(t) ? nope("an element of a list of #{show(t)}", n) : hold(_1.code, _1.type) }
           end
         end

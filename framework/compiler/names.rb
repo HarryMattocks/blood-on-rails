@@ -182,6 +182,14 @@ module Bor
     # pairs.to_h { ... }.except(nil): Ruby keeps a pair under nil for a moment and drops it; a hash here has no nil
     # for a key, so the pair is never put in.
     def expr(node, used: true)
+      # Math.log2(n).round of a whole number: worked out in whole numbers, which says what the fraction would for
+      # every n up to a million; past that, and for nothing or less, Rails answers.
+      if node.is_a?(Prism::CallNode) && node.name == :round && node.arguments.nil? && node.block.nil? && !node.safe_navigation? && (l = node.receiver).is_a?(Prism::CallNode) &&
+         l.name == :log2 && l.receiver&.slice == "Math" && l.block.nil? && l.arguments&.arguments&.size == 1 && @app.const("Math", @fn.mod) == ::Math
+        x = settle(expr(l.arguments.arguments[0]))
+        return hold("rt.w_log2_round(mut cx.rt, #{x.code})?", :int) if x.type == :int
+        nope("Math.log2(#{show(x.type)}).round", node)
+      end
       r = node.is_a?(Prism::CallNode) && node.name == :except && node.block.nil? && node.arguments&.arguments&.size == 1 && node.arguments.arguments[0].is_a?(Prism::NilNode) ? node.receiver : nil
       return super unless r.is_a?(Prism::CallNode) && r.name == :to_h && !r.safe_navigation?
       was, @nil_keys_out = @nil_keys_out, r.location.end_offset

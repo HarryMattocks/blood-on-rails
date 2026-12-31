@@ -235,6 +235,29 @@ module Bor
     def list_in(q, name, v, col, no, n)
       t = v.type[1]
       return hold("cx.rt.rel_where(#{q.code}, #{text(no ? "1=1" : "1=0")}, [])", q.type) if t == :nil
+      # Whole numbers, texts and nil mixed, asked of a column of whole numbers: a number as it is, nil as no value,
+      # and a text that is a number written out as that number (any other text Rails reads in its own way).
+      if any?(t) && (kinds_of(t) - %i[int str nil]).empty? && col.type == :int && !col_type(q.type[1], col).is_a?(Array)
+        v = held(settle(v))
+        bs, i, x, among = tmp, tmp, tmp, tmp
+        emit "let #{among}: u32 = 0"
+        emit "{"
+        emit "let #{bs}: Vec<rt.Bind> = []"
+        emit "let nil_#{bs} = false"
+        emit "for #{i} in 0..#{slot(arrays(t), v)}.len() { let #{x} = #{slot(arrays(t), v)}[#{i}]"
+        fan(V.new(x, t), effect: true) do |y|
+          case y.type
+          when :nil then emit "nil_#{bs} = true"
+          when :int then emit "#{bs}.push(rt.Bind.Int(#{y.code}))"
+          else emit "#{bs}.push(rt.Bind.Int(rt.w_whole(mut cx.rt, #{y.code})?))"
+          end
+          NIL
+        end
+        emit "}"
+        emit "#{among} = cx.rt.rel_among(#{q.code}, #{text(name)}, #{bs}, nil_#{bs}, #{no})"
+        emit "}"
+        return V.new(among, q.type)
+      end
       nope("a list of #{show(t)} in a condition", n) unless %i[int str sym date].include?(bare(t))
       v = settle(v)
       bs, i, x = tmp, tmp, tmp
@@ -894,7 +917,7 @@ module Bor
         s = whole_text(expr(args[0]))
         s = settle(s) if s.lit.nil?
         nope("Arel.sql of #{show(s.type)}", n) unless s.type == :str
-        return V.new(s.code, :sql, s.lit)
+        return V.new(s.code, :sql, s.lit || (respond_to?(:pinned_text, true) ? pinned_text(s) : nil))
       end
       if k == Date && %i[new civil].include?(n.name) && args.size == 3
         y, m, d = args.map { whole_number(need(settle(expr(_1)), :to_i), n) }
