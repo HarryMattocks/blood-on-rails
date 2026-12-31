@@ -129,6 +129,14 @@ module Bor
     # record&.association(:name)&.loaded?: nothing for no record, and for a record what loaded? says here (no).
     def on_call_node(n, used: true)
       r = n.receiver
+      # query.arel.exists, given to `where`: "EXISTS (the query)", SQL made of a query like any `to_sql` (sqltext.rb).
+      if n.name == :exists && n.arguments.nil? && !n.block && r.is_a?(Prism::CallNode) && r.name == :arel && r.arguments.nil? && !r.block && r.receiver
+        q = settle(expr(r.receiver))
+        nope("`arel` on #{show(q.type)}", n) unless q.type.is_a?(Array) && q.type[0] == :rel && q.code
+        c = q.type[1]
+        sub = hold("rt.w_rel_sql(mut cx.rt, #{q.code}, #{text("SELECT #{(@picked ||= {})[q.code] || "#{tq(c)}.*"} FROM #{tq(c)}")})?", :sqlq)
+        return settle(V.new(nil, :sqlq, nil, ["EXISTS (", sub, ")"]))
+      end
       asked = n.name == :loaded? && n.arguments.nil? && !n.block && r.is_a?(Prism::CallNode) && r.name == :association && !r.block &&
               r.arguments&.arguments&.size == 1 && r.arguments.arguments[0].is_a?(Prism::SymbolNode) && r.receiver && r.safe_navigation?
       return super unless asked
