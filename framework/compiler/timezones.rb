@@ -26,6 +26,19 @@ module Bor
       nope("a time zone from #{show(v.type)}", n) unless v.type == :zone
       hold(v.code, :zone)
     end
+    # A plain time and a time in the app's zone lie the same way here where that zone is UTC: which of the two it is
+    # cannot be said, so what only one of them answers to, or is, stays Rails'.
+    def responds(me, name, n)
+      if bare(me.type) == :time && Time.method_defined?(name) != ActiveSupport::TimeWithZone.method_defined?(name)
+        nope("respond_to?(:#{name}) of a time, which may be in a zone or not", n)
+      end
+      super
+    end
+    def kind_test(me, k, n)
+      nope("whether a time is a TimeWithZone", n) if k.is_a?(Class) && k <= ActiveSupport::TimeWithZone && bare(me.type) == :time
+      super
+    end
+    def ruby_kind(t) = t == :ztime ? [ActiveSupport::TimeWithZone] : super
     def in_zone(t, z) = hold("rt.Zt { t: #{t.code}, z: #{z.code} }", :ztime)
     def moment(v) = V.new("#{v.code}.t", :time)
     def wall(v) = hold("cx.rt.zone_wall(#{v.code})?", :time)

@@ -783,6 +783,11 @@ module Bor
       end
       return dom_id_of(expr(args[0]), args[1] && expr(args[1])) if me.type[1] == ActionView::RecordIdentifier && n.name == :dom_id && [1, 2].include?(args.size)
       return rounded_number(n, args) if defined?(ActiveSupport::NumberHelper) && me.type[1] == ActiveSupport::NumberHelper && n.name == :number_to_rounded
+      if me.type[1] == ::Zlib && n.name == :crc32 && args.size == 1
+        x = need(settle(expr(args[0])), :crc32)
+        nope("Zlib.crc32(#{show(x.type)})", n) unless %i[str safe].include?(x.type)
+        return hold("rt.Sqlite.crc32(cx.rt.view(#{x.code}))", :int)
+      end
       if me.type[1] == ::Math && LOGS.include?(n.name) && args.size == 1
         x = need(settle(expr(args[0])), n.name)
         nope("Math.#{n.name}(#{show(x.type)})", n) unless %i[int float].include?(x.type)

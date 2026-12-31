@@ -61,6 +61,19 @@ module FramedHelper
       link_to(said, "/a", title: said), safe_join(list, said), tag.p { said }, (plain ? nil : said), t("framed.many_html", count: plain ? 1 : 2, who: said) ], "|")
   end
 
+  def zone_of(time) = time.respond_to?(:time_zone) ? "zoned" : "plain"
+  def picked(video, eager)
+    options = eager ? { loading: "eager", fetchpriority: ("high" if @join) }.compact : { loading: "lazy" }
+    image_tag "/icon.png", { alt: "", width: 3 }.merge(options)
+  end
+  def sorted_out(article, comment, mode)
+    things = [ article, comment, nil, article ]
+    one = mode ? article : comment
+    [ things.grep(Article).map(&:id), things.grep(Comment) { |c| c.id + 1 }, [ article ].compact.grep(Article).size, one&.then { |o| "#{one.model_name.param_key}_#{one.id}" },
+      Zlib.crc32("#{article&.id}:2026") % 1000 / 1000.0, zone_of(nil), article&.spaced,
+      t(mode ? "framed.kinds.#{mode}" : "framed.kinds.soft", default: "") ].inspect
+  end
+
   def shown(name, **options)
     options = options.merge(loading: "lazy").except(:title) if @for_everyone
     image_tag "/icon.png", { alt: name, width: 3, srcset: nil }.merge(options)

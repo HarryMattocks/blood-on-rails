@@ -17,3 +17,6 @@
 <%= Recall.both(%w[none nowhere]) %><%= Recall.both(%w[cold warm]) %>
 <%= form_with url: articles_path, role: "search", title: "lost", id: ("f" if @join), html: { role: "form", class: "h", "aria-label": "x" }, class: [ "a", ("b" if @join) ], data: { q: 1 } do |f| %>x<% end %><%= form_with url: articles_path, method: :get, role: "search" do |f| %>y<% end %><%= form_with url: articles_path, method: :patch, authenticity_token: false, multipart: true, html: { id: "z" } do |f| %>z<% end %>
 <% [ "O'Lab & <b>", "plain" ].each do |x| %><%= saying(x, true) %><%= saying(x, @join) %><%= saying(x, false) %><% end %>
+<%= turbo_stream_from "club", :news %><%= turbo_stream_from articles.first, "talk" %><%= turbo_stream_from "news" %>
+<%= sorted_out(articles.first, Comment.order(:id).first, (kind if kind == "loud")) %><%= picked(nil, true) %><%= picked(nil, @join) %>
+<%= turbo_frame_tag "away", src: (articles_path if @join), loading: :lazy do %>x<% end %><%= turbo_frame_tag dom_id(articles.first, :box), src: nil, class: "b" do %>y<% end %>

@@ -141,7 +141,7 @@ module Bor
           gap.call
           emit "cx.rt.esc(#{k.code})"
           page "=\""
-          write(x.type == :safe ? V.new(x.code, :str) : x)
+          x.type == :safe ? emit("cx.rt.quoted(#{x.code})") : write(x)
           page "\""
           flush
           emit "}"
@@ -167,6 +167,7 @@ module Bor
 
     # `self.class` in a middleware: its own class, whose methods it may call.
     def free_call(n, args, used)
+      return try_call(@fn.me, n, args, used) if %i[try try!].include?(n.name) && n.receiver.nil? && @fn.me && args.any? && @app.find_def(klass_of_me, n.name).nil?
       return exec_here(n, args) if n.name == :instance_exec && %i[controller view].include?(@fn.kind) && (n.receiver.nil? || n.receiver.is_a?(Prism::SelfNode))
       if @fn.kind == :object && @fn.me&.type == :config_object && (n.receiver.nil? || n.receiver.is_a?(Prism::SelfNode)) && !(n.receiver.nil? && args.empty? && @fn.vars.key?(n.name)) && @fn.me.lit[2].respond_to?(n.name, true) && @fn.me.lit[2].method(n.name).owner != Kernel
         return config_object_call(@fn.me, n, args, used)
@@ -380,6 +381,77 @@ module Bor
       call_def(d, nil, vals, n, kind: :controller, mod: d.owner, named:)
     end
 
+    # list.grep(Post): those of the list that are one, with what a block makes of each.
+    def list_call(me, n, args, used)
+      return super unless n.name == :grep && args.size == 1 && @fn.kind != :middleware
+      k = expr(args[0])
+      return super unless k.type.is_a?(Array) && k.type[0] == :class && k.type[1].is_a?(Class)
+      me = as_list(real(me))
+      return me if me.type[1] == :nil
+      blk = n.block && blk_of(n.block)
+      list, code = gather do |add|
+        walk(me) do |x|
+          is = kind_test(x, k.type[1], n)
+          next if is.lit == false
+          emit "if #{truth(is)} {" unless is.lit == true
+          y = any?(x.type) ? as_one_of(x, k.type[1]) : opt?(x.type) ? need(x, :grep) : x
+          add.(blk ? call_block(blk, [y]) : y)
+          emit "}" unless is.lit == true
+        end
+      end
+      splice(code)
+      list
+    end
+    def klass_of_me = @fn.me.type.is_a?(Array) && %i[obj inst].include?(@fn.me.type[0]) ? klass(@fn.me.type) : Object
+    # A value of several kinds that is known to be one of a class: as that kind, where only one of them is.
+    def as_one_of(x, k)
+      fit = kinds_of(x.type).select { |t| (c = ruby_kind(t)) && c.any? { _1 <= k } }
+      return x unless fit.size == 1
+      coerce(x, fit[0])
+    end
+
+    # A picture whose attributes are a hash of the running program: as Rails writes them, its address last.
+    def write_tag_image_tag(n, args, block)
+      args = by_name(args, 1)
+      h = args.size == 2 && args[1].is_a?(Prism::KeywordHashNode) && late_options(args) or return super(n, args, block)
+      src = need(settle(expr(args[0])), :to_str)
+      nope("image_tag of #{show(src.type)}", n) unless %i[str safe].include?(src.type)
+      src = src.lit.is_a?(String) ? (src.lit.match?(%r{\A(/|https?:)}) ? from_ruby(src.lit) : from_ruby(asset(src.lit, ""))) : picture_address(src)
+      walk(h) { |k, _| emit "if cx.rt.one_of(#{k.code}, [\"size\", \"src\", \"skip_pipeline\", \"srcset\"]) && #{settled_srcset?(h) ? "!cx.rt.reads(#{k.code}, \"srcset\")" : "true"} { fail cx.rt.elsewhere(\"a picture's options that are known when the page runs\") }" }
+      page "<img"
+      late_attrs(h)
+      attr("src", src)
+      page " />"
+      NIL
+    end
+    # Whether no value of the hash is a list or a hash, which Rails would write another way under srcset.
+    def settled_srcset?(h) = kinds_of(h.type[2]).all? { |t| %i[str safe sym int bool nil].include?(bare(t)) }
+
+    # `@record.model_name.param_key` of a record that is one of several models: each its own.
+    def on_call_node(n, used: true)
+      r = n.receiver
+      if r.is_a?(Prism::CallNode) && r.name == :model_name && r.receiver && r.arguments.nil? && n.arguments.nil? && n.block.nil? && !r.safe_navigation? && !n.safe_navigation? && @fn.kind != :middleware
+        me = settle(expr(r.receiver))
+        if any?(bare(me.type)) || (opt?(me.type) && any?(me.type[1]))
+          return fan(me) { |x| x.type == :nil ? need(x, :model_name) : typed_call(typed_call(x, Hashes::Rewritten.new(r, [], nil, :model_name), [], true), Hashes::Rewritten.new(n, [], nil, n.name), [], true) || nope("model_name of #{show(x.type)}", n) }
+        end
+      end
+      super
+    end
+
+    # t(cond ? "a" : "b.#{c}", ...): each of the two as it stands.
+    def do_t(n, args)
+      i = args[0]
+      i = i.body.body[0] if i.is_a?(Prism::ParenthesesNode) && i.body.is_a?(Prism::StatementsNode) && i.body.body.size == 1
+      return super unless i.is_a?(Prism::IfNode) && n.is_a?(Prism::CallNode) && (arms = [i.statements, i.subsequent.is_a?(Prism::ElseNode) ? i.subsequent.statements : nil]).all? { |a| a&.body&.size == 1 } && arms.any? { |a| a.body[0].is_a?(Prism::InterpolatedStringNode) }
+      split = (@split_texts ||= {}.compare_by_identity)[n] ||= begin
+        calls = arms.map { |a| a.copy(body: [n.copy(arguments: n.arguments.copy(arguments: [a.body[0], *n.arguments.arguments[1..]]))]) }
+        i.copy(statements: calls[0], subsequent: i.subsequent.copy(statements: calls[1]))
+      end
+      expr(split)
+    end
+    alias do_translate do_t
+
     # image_tag(src, { alt: "" }.merge(more)): the options as one hash and not by name. For Rails that is the same.
     AS_ONE = { image_tag: 1, link_to: 2, content_tag: 2, button_to: 2, mail_to: 2 }.freeze
     BY_NAME = Prism.parse("x(**y)").value.statements.body[0].arguments.arguments[0]
@@ -389,7 +461,7 @@ module Bor
       return args[0...-1] if last.is_a?(Prism::NilNode)
       [*args[0...-1], (@by_name ||= {}.compare_by_identity)[last] ||= BY_NAME.copy(elements: [BY_NAME.elements[0].copy(value: last)])]
     end
-    AS_ONE.each { |tag, at| define_method(:"write_tag_#{tag}") { |n, args, block| super(n, by_name(args, block && tag == :link_to ? at - 1 : at), block) } }
+    AS_ONE.except(:image_tag).each { |tag, at| define_method(:"write_tag_#{tag}") { |n, args, block| super(n, by_name(args, block && tag == :link_to ? at - 1 : at), block) } }
 
     NEVER_KEPT = "a fragment that compiled pages do not keep"
     def do_cache_fragment_name(n, args)

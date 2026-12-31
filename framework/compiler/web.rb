@@ -832,7 +832,11 @@ module Bor
       page "<turbo-frame"
       attrs(opts)
       attr("id", id)
-      attr("src", settle(address(src))) if src
+      # An address that is not there on some path (`src: (path if x)`) is not written then; neither is an empty one.
+      if src && src.type != :nil
+        if opt?(src.type) then some(held(settle(src))) { |x| attr("src", settle(address(x))) }
+        else attr("src", settle(address(src))) end
+      end
       attr("target", target) if target
       page ">"
       block_content(block) if block

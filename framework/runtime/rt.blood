@@ -548,6 +548,7 @@ pub shareable extern service Sqlite {
     fn asked(mut to: [u8]) = "bor_asked";
     fn enter(route: u64, path: [u8]) -> i32 = "bor_enter";
     fn leave() = "bor_leave";
+    fn crc32(of: [u8]) -> i64 = "bor_crc32";
     fn log10(x: f64) -> f64 = "bor_log10";
     fn log2(x: f64) -> f64 = "bor_log2";
     fn log(x: f64) -> f64 = "bor_log";

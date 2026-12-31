@@ -661,6 +661,7 @@ module Bor
       nope("turbo_stream_from without a name", n) if vals.empty?
       names = vals.map { |v| stream_word(v, n) }
       word = settle(V.new(nil, :str, nil, names.flat_map { [":", _1] }.drop(1)))
+      word = named_stream(word, n)
       channel = named.delete(:channel)
       nope("turbo_stream_from with a channel that is worked out", n) if channel && channel.lit.nil? && !(channel.type.is_a?(Array) && channel.type[0] == :class)
       signed = hold("cx.rt.signed_word(#{word.code}, #{fact(["stream_key"], "the key Turbo signs with", n).code})?", :str)
@@ -668,6 +669,17 @@ module Bor
       page "<turbo-cable-stream-source"
       attrs(o)
       page "></turbo-cable-stream-source>"
+    end
+    # An app may put a mark of its own before every name (it shares a cable server with others): a version of its own of
+    # Turbo's stream_name_from. What it does is seen from samples, here and again where the app is served.
+    def named_stream(word, n)
+      rule = Facts::Asks.stream_rule(@app) or nope("turbo_stream_from, whose names the app makes another way", n)
+      facts.same(["stream_rule"], "how the app names its streams")
+      mark, once = rule
+      return word if mark.empty?
+      word = held(word)
+      whole = "cx.rt.of([#{text(mark)}, #{word.code}])"
+      hold(once ? "(if cx.rt.begins_with(#{word.code}, #{q(mark)}) { #{word.code} } else { #{whole} })" : whole, :str)
     end
     def stream_word(v, n)
       # A list is its names with colons between.
@@ -737,6 +749,21 @@ module Bor
   module Facts::Asks
     module_function
     def stream_key(_app) = Turbo.signed_stream_verifier_key
+    STREAMS = [["a"], ["a", "b"], ["Z2lkOi8vYS9CLzE", "news"], ["b:c", "d"], [%w[a b], "c"], ["\u00e9\u{1f600}"], ["A" * 200], ["1"]].freeze
+    # The mark the app puts before the names of its streams, and whether a name that has it is left alone; nil for
+    # anything else it does with them.
+    def stream_rule(_app)
+      k = Turbo::StreamsChannel
+      return nil unless k.method(:signed_stream_name).source_location[0].match?(%r{/gems/turbo-rails-})
+      name = ->(list) { k.send(:stream_name_from, list).to_s }
+      mark = name.(["a"]).delete_suffix("a")
+      return nil unless STREAMS.all? { |l| name.(l) == mark + l.flatten.join(":") }
+      return ["", false] if mark.empty?
+      again = name.([mark + "x"])
+      again == mark + "x" ? [mark, true] : again == mark + mark + "x" ? [mark, false] : nil
+    rescue StandardError
+      nil
+    end
     def secret_base(_app) = Rails.application.secret_key_base
     def config_file(name) = Rails.application.config_for(name.to_sym).to_h
     def pack(v) = v.is_a?(Symbol) ? { "sym" => v.to_s } : v.is_a?(Hash) ? { "named" => v.map { |k, x| [k.to_s, pack(x)] } } : v
