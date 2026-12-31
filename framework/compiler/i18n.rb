@@ -135,7 +135,12 @@ module Bor
         v = opts[name.to_sym] or nope("the text needs %{#{name}}", n)
         v = settle(v)
         next v.lit.to_s if !html && v.lit && %i[str sym int].include?(v.type)
-        next v unless html && %i[str sym].include?(bare(v.type))
+        # Into HTML, everything but HTML and a number is escaped: of a value of several kinds, each as what it is.
+        if html && any?(v.type)
+          next fan(v) { |x| x.type == :nil ? V.new(text(""), :safe) : x.type == :safe ? x : hold("cx.rt.escaped(#{settle(V.new(nil, :str, nil, [x])).code})", :safe) }
+        end
+        next v unless html && !%i[safe int float bool nil].include?(bare(v.type))
+        nope("%{#{name}} of #{show(v.type)} in a text that is HTML", n) unless %i[str sym].include?(bare(v.type))
         v = V.new("(#{v.code} ?? #{zero(:str)})", :str) if opt?(v.type)
         hold("cx.rt.escaped(#{v.code})", :safe)
       end

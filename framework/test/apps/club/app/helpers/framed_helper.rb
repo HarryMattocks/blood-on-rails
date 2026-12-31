@@ -50,6 +50,17 @@ module FramedHelper
   def few = @few ||= Set.new([ 1, 2 ])
   def talked_of(article, comment) = (article || comment).then { |x| x ? x.to_sgid(for: "talk", expires_in: nil).to_s.size : 0 }
 
+  # What a reader wrote, as a word or as a piece of the page: a word is escaped wherever it is put.
+  def said(text, plain) = plain ? text : tag.u(text)
+  def saying(text, plain)
+    said = said(text, plain)
+    list = [ said, text, tag.i(text) ]
+    buffer = tag.b("b") + said
+    both = "<i>".html_safe + said + text
+    safe_join([ t("framed.said_html", who: said), t("framed.said", who: said), t("framed.said_html", who: plain ? nil : 3), buffer, both, content_tag(:p, said, title: said),
+      link_to(said, "/a", title: said), safe_join(list, said), tag.p { said }, (plain ? nil : said), t("framed.many_html", count: plain ? 1 : 2, who: said) ], "|")
+  end
+
   def shown(name, **options)
     options = options.merge(loading: "lazy").except(:title) if @for_everyone
     image_tag "/icon.png", { alt: name, width: 3, srcset: nil }.merge(options)

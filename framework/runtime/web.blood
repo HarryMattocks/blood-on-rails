@@ -1008,6 +1008,16 @@ pub fn Rt.ask(mut r: Rt, kind: str, given: [S]) -> S needs { Sqlite, crypt.Ssl }
     s
 }
 fn put_u32(mut b: std.bytes.Bytes, n: u64) { for i in 0..4 { b.push_byte(((n >> (i * 8)) & 255).to_u8()) } }
+/// HTML as the value of an attribute: as it is, but for its quotes.
+pub fn Rt.quoted(mut r: Rt, s: S) {
+    let from = s.from()
+    let end = from + s.len()
+    for i in s.from()..end { if r.text.byte(i) == '"' {
+        r.out.push_bytes(r.text.view_range(from, i))
+        r.out.push_str("&quot;")
+        from = i + 1 } }
+    r.out.push_bytes(r.text.view_range(from, end))
+}
 /// strip_tags: what is left of a text without its HTML, written as Rails writes it (its sanitizer reads HTML5, writes
 /// the text as HTML again, and escapes that once). Read here are the tags that only mark text, with plain attributes, and
 /// the few entities every page has. Anything else a browser would have to read, so the app's Ruby is asked.

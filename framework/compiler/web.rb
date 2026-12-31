@@ -698,8 +698,16 @@ module Bor
         fan(v, effect: true) { |x| attr(name, x, data:); NIL }
         return
       end
+      # What is HTML already stays as it is, but for its quotes.
+      if v.type == :safe
+        return page(" #{name}=\"#{v.lit.gsub('"', "&quot;")}\"") if v.lit.is_a?(String)
+        v = settle(v)
+        page " #{name}=\""
+        emit "cx.rt.quoted(#{v.code})"
+        return page("\"")
+      end
       page " #{name}=\""
-      write(v.type == :safe ? V.new(v.code, :str, v.lit, v.parts) : v)
+      write(v)
       page "\""
     end
 
@@ -1017,6 +1025,16 @@ module Bor
         end
       end
       url = settle(address(url || nope("form_with without model: or url:", n)))
+      # What Rails puts on the form: these few options and what is under html:, in that order; any other is not written.
+      html = o[:html]
+      nope("form_with with html: that is worked out", n) if html && !(html.type == :options && html.lit.is_a?(Hash))
+      html = html ? html.lit.transform_keys(&:to_sym) : {}
+      odd = (o.keys & %i[local namespace builder skip_default_ids enforce_utf8 skip_enforcing_utf8 fields_model allow_method_names_outside_object]) + (html.keys & %i[method action remote authenticity_token enforce_utf8 multipart enctype])
+      nope("form_with with #{odd.join(", ")}", n) if odd.any?
+      unless (tok = o[:authenticity_token]).nil? || tok.lit == false || tok.lit == true || tok.type == :nil then nope("form_with with an authenticity_token of its own", n) end
+      sends = o[:multipart]&.then { |x| [true, false].include?(x.lit) || x.type == :nil ? x.lit : nope("form_with with multipart: worked out", n) } || o[:enctype]
+      o = o.slice(:id, :class, :data).merge(html)
+      o[:enctype] = from_ruby("multipart/form-data") if sends
       page "<form"
       attrs(o)
       page " action=\""
@@ -1026,10 +1044,10 @@ module Bor
         emit "if #{saved} {"
         page "<input type=\"hidden\" name=\"_method\" value=\"patch\" />"
         emit "}"
-        token(url, V.new("(if #{saved} { \"patch\" } else { \"post\" })", :raw))
+        token(url, V.new("(if #{saved} { \"patch\" } else { \"post\" })", :raw)) unless tok&.lit == false
       elsif method != "get"
         page "<input type=\"hidden\" name=\"_method\" value=\"#{method}\" />" unless [nil, "post"].include?(method)
-        token(url, method || "post")
+        token(url, method || "post") unless tok&.lit == false
       end
       f = V.new(obj&.code, [:form, cls, scope_name, obj&.type])
       block_content(block, [f])

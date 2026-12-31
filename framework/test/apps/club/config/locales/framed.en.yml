@@ -3,3 +3,8 @@ en:
     kinds:
       loud: "Loud"
       soft: "Soft"
+    said_html: "<em>%{who}</em> said"
+    said: "%{who} said"
+    many_html:
+      one: "<b>%{who}</b>"
+      other: "<s>%{who}</s> %{count}"

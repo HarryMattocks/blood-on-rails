@@ -667,7 +667,9 @@ module Bor
             emit "let #{at}: i64 = if #{i.code} < 0 { #{slot(arrays(t), me)}.len().to_i64() + #{i.code} } else { #{i.code} }"
             # Where an element may itself be nil, nil is also what stands past the ends.
             return hold("(if #{at} >= 0 && #{at} < #{slot(arrays(t), me)}.len().to_i64() { #{slot(arrays(t), me)}[#{at}.to_u64()] } else { #{zero(t)} })", t) if opt?(t) && !any?(t[1])
-            return V.new("(if #{at} >= 0 && #{at} < #{slot(arrays(t), me)}.len().to_i64() { Option<#{blood(t)}>.Some(#{slot(arrays(t), me)}[#{at}.to_u64()]) } else { Option<#{blood(t)}>.None })", opt(t)).then { opt?(t) ? nope("an element of a list of #{show(t)}", n) : hold(_1.code, _1.type) }
+            whole = opt?(t) || any?(t)
+            it = "#{slot(arrays(t), me)}[#{at}.to_u64()]"
+            return hold("(if #{at} >= 0 && #{at} < #{slot(arrays(t), me)}.len().to_i64() { #{whole ? it : "Option<#{blood(t)}>.Some(#{it})"} } else { #{whole ? nothing(t) : "Option<#{blood(t)}>.None"} })", opt(t))
           end
         end
         if args.size == 1 && args[0].is_a?(Prism::RangeNode)
