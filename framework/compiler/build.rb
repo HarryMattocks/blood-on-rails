@@ -55,6 +55,7 @@ require_relative "steady"
 require_relative "rich"
 require_relative "overrides"
 require_relative "values"
+require_relative "ranges"
 
 module Bor
   # Writes the Blood package for an app.

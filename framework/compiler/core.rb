@@ -130,8 +130,11 @@ module Bor
       old, @fn.lines = @fn.lines, []
       r = yield
       flush
+      done = true
       [@fn.lines, r]
     ensure
+      # What was gathered for a page in lines that came to nothing goes with them.
+      @pending = nil unless done
       @fn.lines = old
     end
     # Page text is gathered, so that pieces that follow each other become one write.

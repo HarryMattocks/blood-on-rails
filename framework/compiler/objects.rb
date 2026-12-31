@@ -604,7 +604,7 @@ module Bor
       vals = members(x.class).any? ? x.to_h.transform_keys { :"@#{_1}" } : x.instance_variables.to_h { [_1, x.instance_variable_get(_1)] }
       vals.each do |name, val|
         # What cannot be held (a logger, a class with state of its own) is left out: asking for it is refused then.
-        f = (from_ruby(val) rescue nil)
+        f = (packed(val) || from_ruby(val) rescue nil)
         if f.nil? || unkept?(f) then (@unheld ||= {})[[c, name]] = true; next end
         learn([:ivar, c, name], bare(real_type(f))) unless f.type == :nil
         row[name] = f
