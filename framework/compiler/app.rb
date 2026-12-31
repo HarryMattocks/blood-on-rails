@@ -66,11 +66,13 @@ module Bor
       Rack::Head Rack::ConditionalGet Rack::ETag Rack::TempfileReaper ActionDispatch::Reloader ActiveRecord::Migration::CheckPending Propshaft::Server Propshaft::QuietAssets]
     # Why no page of this app may be answered by compiled code, or nil. The app's own middleware, its host rules and its
     # policies are compiled around the pages (middleware.rb); what is asked here is asked again when the server starts.
+    # The options of the session cookie beside its name. A store of another kind has its own (dbsessions.rb).
+    def own_session_options = config.session_options.to_h.except(:key)
     def guarded
       return "sessions that are not in the cookie" unless cookie_sessions?
       # The session cookie is written as Rails writes it with no options of the app's own: for the whole site, not
       # for scripts, SameSite=Lax, and Secure where the site is HTTPS only. What says the same in other words may stay.
-      own = config.session_options.to_h.except(:key)
+      own = own_session_options
       own.delete(:cookie_only) if own[:cookie_only] == true
       own.delete(:secure) if own[:secure] == true && config.force_ssl
       own.delete(:path) if own[:path] == "/"

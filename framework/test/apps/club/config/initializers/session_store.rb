@@ -13,4 +13,13 @@ class CalmCookieStore < ActionDispatch::Session::CookieStore
     end
 end
 
-Rails.application.config.session_store CalmCookieStore, key: "_club_session" unless ENV["CLUB_PLAIN_SESSIONS"] == "1"
+# CLUB_SESSIONS=db keeps them in the database instead, as activerecord-session_store does: the cookie holds the
+# session's id and lasts thirty days from each answer that looked at the session. The club's own `sessions` are its
+# sign-ins, so these have a table of their own.
+if ENV["CLUB_SESSIONS"] == "db"
+  require "active_record/session_store"
+  ActiveSupport.on_load(:active_record) { ActiveRecord::SessionStore::Session.table_name = "kept_sessions" }
+  Rails.application.config.session_store :active_record_store, key: "_club_session", httponly: true, expire_after: 30.days
+elsif ENV["CLUB_PLAIN_SESSIONS"] != "1"
+  Rails.application.config.session_store CalmCookieStore, key: "_club_session"
+end

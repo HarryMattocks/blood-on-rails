@@ -1,0 +1,15 @@
+# The club with its sessions kept in the database (CLUB_SESSIONS=db): what a page may read of a session that is
+# there, and what it must leave alone. A session that would be made or written is Rails' own, so it is not asked here.
+# The session is the one the database has from the start: the visitor's jar is given its cookie.
+def kept(p,more=None):
+    def f(c):
+        c.jar.clear(); c.jar["_club_session"]="a"*32
+        if more: c.jar.update(more)
+        return c.ask("GET",p)
+    return f
+go("kept, a session, a page that does not ask for it",kept("/ledger/kept?plain=1"))
+go("kept, a session read",kept("/ledger/kept"))
+go("kept, read again",kept("/ledger/kept"))
+go("kept, beside other cookies",kept("/ledger/kept",{"other":"1","zz":"2"}))
+go("kept, the ledger",kept("/ledger"))
+go("kept, a form with its token",kept("/ledger/new"))

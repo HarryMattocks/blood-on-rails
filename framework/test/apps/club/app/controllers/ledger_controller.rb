@@ -16,6 +16,13 @@ class LedgerController < ApplicationController
     @entry = Entry.new
   end
 
+  # What the session holds, only read: with sessions kept in the database (CLUB_SESSIONS=db) the cookie is set again
+  # with its new end and nothing is written. `plain` looks at nothing, so no cookie is set.
+  def kept
+    return render(plain: "not looked at") if params[:plain]
+    render plain: "#{session[:seen]} #{session[:none].inspect} #{session[:seen].to_s.size}"
+  end
+
   # Every field a form may have, and the tags that stand without one.
   def fields
     @entry = Entry.find_by(id: params[:id]) || Entry.new(kind: :expense, day: Date.new(2026, 5, 17), title: "A <new> one")

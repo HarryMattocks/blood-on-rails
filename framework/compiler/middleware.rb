@@ -40,6 +40,8 @@ module Bor
     Now = Struct.new(:entry, :nn, :reads, :went, :fn, :parts)
     NIL = V.new(".None", :nil).freeze
 
+    # What follows the opening of a request, for a session that is not in the cookie (dbsessions.rb).
+    def after_open = ""
     def facts = @app.facts
     def fact(ask, name, node = nil)
       i = facts.value(ask, name) or nope("#{name}, which is #{facts.answer(ask).class} where the app is built: not a text, a number, true or false, or a list of texts", node)
@@ -111,7 +113,7 @@ module Bor
         cx.mw.begin(mut cx.rt, req, [#{keys}])
         if !cx.mw.known { fail cx.rt.elsewhere("a method the compiled routes do not take") }
         cx.mw.opened = try { cx.rt.open(req, cx.facts.conf)?
-        true } catch { rt.Raise { .. } => false }
+        #{after_open}true } catch { rt.Raise { .. } => false }
         // What is not for compiled code at all goes to Rails at once, which runs its middleware itself.
         if !cx.mw.opened && cx.rt.err is .Elsewhere { fail rt.Raise {} }
         if cx.mw.reads { let _ = #{first[0]}(mut cx)? } else { let _ = #{first[1]}(mut cx)? }

@@ -528,13 +528,13 @@ module Bor
     def session_call(_me, n, args, _used)
       k = q(expr(args[0]).lit.to_s)
       case n.name
-      when :[] then hold("cx.rt.session_get(#{k})", [:opt, :str])
+      when :[] then hold("cx.rt.session_get(#{k})?", [:opt, :str])
       when :[]=
         v = settle(expr(args[1]))
         nope("#{show(v.type)} in the session", n) unless bare(v.type) == :str
         emit(opt?(v.type) ? "if #{v.code} is .Some(x) { cx.rt.session_set(#{k}, x) } else { cx.rt.session_drop(#{k}) }" : "cx.rt.session_set(#{k}, #{v.code})")
         v
-      when :delete then v = hold("cx.rt.session_get(#{k})", [:opt, :str]); emit "cx.rt.session_drop(#{k})"; v
+      when :delete then v = hold("cx.rt.session_get(#{k})?", [:opt, :str]); emit "cx.rt.session_drop(#{k})"; v
       end
     end
     def do_cookies(_n, _a) = V.new("", :cookies)

@@ -70,6 +70,9 @@ pub struct Rt {
     rx_at: Map<u64, u64>, rxs: Vec<Pattern>, rx_text: u64, rx_plain: bool, rx_sound: bool,
     // statements made past what is kept (SQL with its values written in differs each time): finished when the next request first asks
     once: Vec<u64>, fresh: bool,
+    // a session kept in the database: the cookie's name (empty where sessions are in the cookie), how long it lasts, how its
+    // cookie ends; what was found for this request (0 no cookie, 1 a row read whole, 2 Rails' to read and why, 3 no row) and whether the page looked
+    kept_name: str, kept_for: i64, kept_table: str, kept_rest: str, kept_row: u8, kept_csrf: str, kept_why: str, kept_some: bool, touched: bool,
 }
 
 pub fn Rt.new(db: u64) -> Rt {
@@ -79,7 +82,7 @@ pub fn Rt.new(db: u64) -> Rt {
         params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_read: false,
-        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false,
+        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, touched: false,
     }
 }
 
@@ -100,6 +103,9 @@ pub fn Rt.reset(mut r: Rt) {
     r.preload.truncate(0)
     r.froms.truncate(0)
     r.fresh = true
+    r.kept_row = 0
+    r.touched = false
+    if !r.kept_csrf.is_empty() { r.kept_csrf = "" }
     r.typed.truncate(0)
     if r.jar.len() > 0 { r.jar = [] }
     if r.gone.len() > 0 { r.gone = [] }

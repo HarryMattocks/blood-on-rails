@@ -168,7 +168,7 @@ fn Rt.mar_value(mut r: Rt, x: u32) needs { crypt.Ssl } fails { Raise } {
         r.mar_bytes(m.s)
         r.text.push_byte(6)
         r.mar_sym(r.cache.e)
-        r.text.push_byte('T')
+        r.text.push_byte(if m.n == 1 { 'F' } else { 'T' })
     }
     else if m.kind == 14 {
         // As Ruby writes a SafeBuffer: a text of that class, in UTF-8.
@@ -421,7 +421,9 @@ fn Rt.unmar_value(mut r: Rt, base: u64, b: [u8], mut pos: u64, depth: u32) -> u3
             let name = r.unmar_sym(base, b, mut pos)?
             let v = r.unmar_value(base, b, mut pos, depth + 1)?
             let k = r.mv_kind(v)
-            if r.reads(name, "E") && (k == 1 || k == 2) { r.cache.nodes[x.to_u64()].kind = if safe { 14 } else { 5 } }
+            // Which of the two it was written in is remembered (n: 1 for ASCII), so that it is written back the same.
+            if r.reads(name, "E") && (k == 1 || k == 2) { r.cache.nodes[x.to_u64()].kind = if safe { 14 } else { 5 }
+                r.cache.nodes[x.to_u64()].n = if k == 2 { 1 } else { 0 } }
             else { fail r.elsewhere("a cached text that is not UTF-8") }
         }
         return x

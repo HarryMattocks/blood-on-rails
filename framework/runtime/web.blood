@@ -78,7 +78,8 @@ pub fn Rt.open(mut r: Rt, req: http.Request, conf: Config) needs { crypt.Ssl } f
     }
     r.query = std.text.from_utf8_lossy(req.query())
     r.cookie_header = req.header("cookie") ?? ""
-    if !r.cookie_header.is_empty() { let c = r.cookie_header.clone()
+    // A session kept in the database is read after this (kept_session): its cookie holds only the session's id.
+    if !r.cookie_header.is_empty() && r.kept_name.is_empty() { let c = r.cookie_header.clone()
         r.load_session(c, conf)? }
 }
 
@@ -209,6 +210,7 @@ fn Rt.secret(mut r: Rt) -> Vec<u8> needs { crypt.Ssl } fails { Raise } {
     if r.csrf.is_empty() { r.csrf = std.enc.base64_str(r.rand(32)?, .UrlNoPad)
         r.changed = true }
     r.live = true
+    r.touched = true
     unb64(r.csrf) ?? fail r.raise(.InvalidToken, "bad session token")
 }
 fn Rt.mask(mut r: Rt, what: str) needs { crypt.Ssl } fails { Raise } {
@@ -234,6 +236,7 @@ pub fn Rt.csrf_form(mut r: Rt, action: S, method: str) needs { crypt.Ssl } fails
 }
 pub fn Rt.verify_csrf(mut r: Rt) needs { crypt.Ssl } fails { Raise } {
     if r.method == "GET" { return }
+    r.touched = true
     if r.origin is .Some(o) { if o != r.base { fail r.raise(.InvalidToken, "HTTP Origin header didn't match request.base_url") } }
     if !r.csrf.is_empty() {
         let real = r.secret()?
@@ -303,8 +306,137 @@ fn read_sealed(un: str, conf: Config) -> Option<std.json.Value> needs { crypt.Ss
     match (try std.json.Value.parse(json)) { .Ok(v) => .Some(v), .Err(_) => .None }
 }
 
+// ---------- a session kept in the database (activerecord-session_store) ----------
+
+/// The row of the session the cookie names, read as the gem reads it: by the id's digest, its data Base64 of Marshal.
+/// It is read whole or not at all: a row that is not there, one found only by the plain id, data that is no hash of
+/// plain things under texts, a flash in it, or data that would not be written back letter for letter is Rails' to read,
+/// and Rails answers as soon as the page looks at the session.
+pub fn Rt.kept_session(mut r: Rt) needs { Sqlite, crypt.Ssl } fails { Raise } {
+    if r.kept_name.is_empty() || r.cookie_header.is_empty() { return }
+    let header = r.cookie_header.clone()
+    let .Some(id) = http.Cookie.get(header, r.kept_name) else { return }
+    if id.is_empty() { return }
+    r.kept_row = 2
+    r.kept_why = "an id that is none of Rack's"
+    for i in 0..id.len() { let c = id.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return } }
+    let hidden = "2::${std.enc.hex_str(crypt.sha256(id))}"
+    let t = r.kept_table.clone()
+    let st = r.sql(r.str("SELECT \"$t\".\"data\" FROM \"$t\" WHERE \"$t\".\"session_id\" = ? ORDER BY \"$t\".\"id\" ASC LIMIT 1"))?
+    r.bind(st, 1, .Text(r.str(hidden)))
+    if !r.step(st)? {
+        // Not under the id's digest. One kept under the plain id (from before the gem hid them) is Rails' to find and
+        // to hide; with no row at all there is no session, and nothing happens unless the page looks for one.
+        let old = r.sql(r.str("SELECT 1 FROM \"$t\" WHERE \"$t\".\"session_id\" = ? LIMIT 1"))?
+        r.bind(old, 1, .Text(r.str(id)))
+        let there = r.step(old)?
+        if there { Sqlite.reset(old) }
+        r.kept_why = "a session kept under its plain id"
+        if !there { r.kept_row = 3 }
+        return }
+    let got = r.col_str(st, 0)
+    Sqlite.reset(st)
+    r.kept_why = "a session with no data"
+    let .Some(data) = got else { return }
+    let text = r.owned(data)
+    r.kept_why = "a session whose data is not Base64"
+    let .Some(bytes) = unb64(text.replace("\n", "")) else { return }
+    r.kept_why = "a session whose data is more than plain things"
+    let at = r.begin()
+    r.text.push_bytes(bytes)
+    let packed = r.done(at)
+    let tree = match (try r.unmarshal(packed)) { .Ok(t) => t, .Err(_) => { r.err = .None
+            return } }
+    if r.mv_kind(tree) != 8 { return }
+    // What Rails would write after a request that changed nothing must be what stands there, or Rails writes.
+    let again = match (try r.marshal(tree)) { .Ok(t) => t, .Err(_) => { r.err = .None
+            return } }
+    r.kept_why = "a session that would not be written back as it stands"
+    if !std.bytes.eq(r.view(again), bytes) || base64_lines(bytes) != text { return }
+    r.kept_why = "a session with a flash, or more than plain things under texts"
+    let csrf = ""
+    let more: Vec<(str, str)> = []
+    let n = r.mv_len(tree)
+    let i: u64 = 0
+    while i + 1 < n {
+        let k = r.mv_at(tree, i)
+        let v = r.mv_at(tree, i + 1)
+        if r.mv_kind(k) != 5 { return }
+        let name = r.owned(r.mv_s(k))
+        if name == "flash" || name == "session_id" { return }
+        if name == "_csrf_token" { if r.mv_kind(v) != 5 { return }
+            csrf = r.owned(r.mv_s(v)) }
+        else { let o = std.bytes.Bytes.new()
+            if !r.kept_json(v, mut o, 0) { return }
+            more.push((move name, o.into_str_lossy())) }
+        i += 2
+    }
+    r.sid = move id
+    r.kept_csrf = csrf.clone()
+    r.csrf = move csrf
+    r.more = move more
+    r.kept_some = n > 0
+    r.kept_row = 1
+}
+/// Base64 as Ruby's encode64 writes it: sixty letters to a line, each line ended.
+fn base64_lines(b: [u8]) -> str {
+    let all = std.enc.base64_str(b, .Standard)
+    let o = ""
+    let i: u64 = 0
+    while i < all.len() { let end = if i + 60 < all.len() { i + 60 } else { all.len() }
+        o.push(all[i..end].clone())
+        o.push("\n")
+        i = end }
+    o
+}
+/// A value of the session as the JSON the page reads: texts, whole numbers, true, false, nil, lists and hashes under
+/// texts. Anything else is no plain value.
+fn Rt.kept_json(r: Rt, x: u32, mut o: std.bytes.Bytes, depth: u32) -> bool {
+    if depth > 32 { return false }
+    let k = r.mv_kind(x)
+    if k == 0 { o.push_str("null") } else if k == 1 { o.push_str("true") } else if k == 2 { o.push_str("false") }
+    else if k == 3 { o.push_str("${r.mv_n(x)}") }
+    else if k == 5 { let t = r.owned(r.mv_s(x))
+        json_str(mut o, t, r.json_html, r.json_seps) }
+    else if k == 7 { o.push_byte('[')
+        for i in 0..r.mv_len(x) { if i > 0 { o.push_byte(',') }
+            if !r.kept_json(r.mv_at(x, i), mut o, depth + 1) { return false } }
+        o.push_byte(']') }
+    else if k == 8 { o.push_byte('{')
+        let i: u64 = 0
+        while i + 1 < r.mv_len(x) { if i > 0 { o.push_byte(',') }
+            let key = r.mv_at(x, i)
+            if r.mv_kind(key) != 5 { return false }
+            let t = r.owned(r.mv_s(key))
+            json_str(mut o, t, r.json_html, r.json_seps)
+            o.push_byte(':')
+            if !r.kept_json(r.mv_at(x, i + 1), mut o, depth + 1) { return false }
+            i += 2 }
+        o.push_byte('}') }
+    else { return false }
+    true
+}
+/// What Rack does with the session when the answer is ready. A session the page looked at is written: nothing, where
+/// nothing changed, and the cookie again. Where sessions have an end (expire_after) Rack looks at every session that
+/// came with a cookie, and one that holds anything is written in the same way, looked at or not. A session that is not
+/// there yet, could not be read whole, or was changed is Rails' to write.
+fn Rt.kept_cookie(mut r: Rt, mut head: std.bytes.Bytes, conf: Config) fails { Raise } {
+    let ends = r.kept_for > 0
+    if ends && r.kept_row == 2 { fail r.elsewhere(r.kept_why.clone()) }
+    if !(r.touched || (ends && r.kept_row == 1 && r.kept_some)) { return }
+    if r.kept_row != 1 { fail r.elsewhere(if r.kept_row == 2 { r.kept_why.clone() } else { "a session that is to be made" }) }
+    if r.changed || r.csrf != r.kept_csrf || r.flash_next.len() > 0 || r.flash.len() > 0 { fail r.elsewhere("a session kept in the database that is to be written") }
+    // Without an end the cookie the visitor sent says the same: Rails sets none. One for HTTPS only is not sent over HTTP.
+    if !ends { return }
+    if r.kept_rest.contains("; secure") && !r.base.starts_with("https://") { return }
+    let line = "${r.kept_name}=${r.sid}; path=/; expires=${http_date(r.now + r.kept_for * 1_000_000)}${r.kept_rest}"
+    r.cookie_line(mut head, line, conf)
+}
+
 /// The session was looked at. Rails loads it for that when the visitor has one, and a loaded session is written again.
-fn Rt.looked(mut r: Rt) { if r.sid != "" { r.live = true } }
+fn Rt.looked(mut r: Rt) { r.touched = true
+    if r.sid != "" { r.live = true } }
 pub fn Rt.flash_get(mut r: Rt, key: str) -> Option<S> {
     // What was shown is swept from the session, which is then written again.
     r.looked()
@@ -315,7 +447,8 @@ pub fn Rt.flash_get(mut r: Rt, key: str) -> Option<S> {
 }
 pub fn Rt.flash_set(mut r: Rt, key: str, v: S) { let t = r.owned(v)
     r.flash_next.push((key.clone(), t))
-    r.live = true }
+    r.live = true
+    r.touched = true }
 
 /// A text as the cookie's JSON has it: Rails writes cookies and the session with the app's own JSON, which escapes
 /// <, > and & and the two line separators where the app says so.
@@ -461,7 +594,8 @@ pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { crypt.Ssl, st
         head.push_str(rules)
         head.push_str("\r\n") }
     for i in 0..r.jar.len() { if r.jar[i].1.is_some() { r.cookie_line(mut head, r.jar[i].2, conf) } }
-    if r.live && !r.no_session && r.session_due()? { head.push_str("set-cookie: ")
+    if !r.kept_name.is_empty() { if !r.no_session { r.kept_cookie(mut head, conf)? } }
+    else if r.live && !r.no_session && r.session_due()? { head.push_str("set-cookie: ")
         head.push_str(r.session_cookie(conf)?)
         head.push_str("\r\n") }
     for i in 0..r.gone.len() { r.cookie_line(mut head, r.gone[i], conf) }
@@ -585,12 +719,15 @@ pub fn Rt.require_hash(mut r: Rt, of: u32, key: S) -> u32 fails { Raise } {
 
 // ---------- session and cookies as the app reads them ----------
 
-pub fn Rt.session_get(mut r: Rt, key: str) -> Option<S> {
+/// A text under a name of the session, or nothing. What stands there and is no text (a number, a list, a hash) is
+/// more than is read here: Rails answers, rather than the page being told there is nothing.
+pub fn Rt.session_get(mut r: Rt, key: str) -> Option<S> fails { Raise } {
     r.looked()
     for i in 0..r.more.len() { if r.more[i].0 == key {
         let v = r.more[i].1.clone()
-        let .Ok(j) = (try std.json.Value.parse(v)) else { return .None }
-        let t = j.as_str() ?? return .None
+        if v == "null" { return .None }
+        let .Ok(j) = (try std.json.Value.parse(v)) else { fail r.elsewhere("something in the session that is no text") }
+        let t = j.as_str() ?? fail r.elsewhere("something in the session that is no text")
         return .Some(r.str(t))
     } }
     .None
@@ -599,13 +736,15 @@ pub fn Rt.session_drop(mut r: Rt, key: str) {
     // Nothing under a name and no name at all are the same session to Ruby.
     for i in 0..r.more.len() { if r.more[i].0 == key && r.more[i].1 != "null" { r.changed = true } }
     r.more.retain { p => p.0 != key }
-    r.live = true }
+    r.live = true
+    r.touched = true }
 pub fn Rt.session_set(mut r: Rt, key: str, v: S) {
     let o = std.bytes.Bytes.new()
     let new = r.owned(v)
     json_str(mut o, new, r.json_html, r.json_seps)
     let text = o.into_str_lossy()
     r.live = true
+    r.touched = true
     for i in 0..r.more.len() { if r.more[i].0 == key {
         // The same text again is no change, however the cookie had written it.
         let same = r.more[i].1 == text || (match (try std.json.Value.parse(r.more[i].1)) { .Ok(old) => (match old.as_str() { .Some(t) => t == new, .None => false }), .Err(_) => false })
