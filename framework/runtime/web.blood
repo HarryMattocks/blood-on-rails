@@ -413,7 +413,7 @@ fn Rt.tail(mut r: Rt, mut head: std.bytes.Bytes, conf: Config) needs { crypt.Ssl
 pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { crypt.Ssl, std.sys.Clock } fails { Raise } {
     let head = std.bytes.Bytes.with_capacity(1024)
     if r.heads.len() == 0 && r.noheads.len() == 0 { head.push_str(conf.defaults) } else { r.defaults_left(mut head, conf.defaults) }
-    for i in 0..r.heads.len() { if r.heads[i].0 != "cache-control" {
+    for i in 0..r.heads.len() { if r.heads[i].0 != "cache-control" && r.heads[i].0 != "etag" {
         head.push_str(r.heads[i].0)
         head.push_str(": ")
         head.push_str(r.heads[i].1)
@@ -427,7 +427,20 @@ pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { crypt.Ssl, st
         head.push_str("\r\n") }
     if r.vary { head.push_str("vary: Accept, X-Requested-With\r\n") }
     let status = r.status
-    if (status == 200 || status == 201) && r.out.len() > 0 {
+    // An ETag the app gave the answer itself (response.headers["ETag"] = ...) stands as it is: none is worked out.
+    let given = r.given_etag()
+    // "Not modified" said by the app itself is what every middleware sees; one judged from the request's mark is not.
+    let own = status == 304
+    if given.len() > 0 {
+        // The app's own mark and the rule Rails gives an answer that has one are there for every middleware: the
+        // capitals say so to Mw.take.
+        head.push_str(if r.staged { "ETag: " } else { "etag: " })
+        head.push_str(given)
+        head.push_str("\r\n")
+        if rules.is_empty() { head.push_str(if r.staged { "Cache-Control: " } else { "cache-control: " })
+            head.push_str("max-age=0, private, must-revalidate\r\n") }
+        if r.none_match is .Some(m) { if m == given && r.method == "GET" && status == 200 { status = 304 } }
+    } else if (status == 200 || status == 201) && r.out.len() > 0 {
         let sum = std.enc.hex_str(crypt.sha256(r.out))
         let tag = "W/\"${sum[0..32].clone()}\""
         head.push_str("etag: ")
@@ -446,6 +459,7 @@ pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { crypt.Ssl, st
         head.push_str("\r\n") }
     for i in 0..r.gone.len() { r.cookie_line(mut head, r.gone[i], conf) }
     r.tail(mut head, conf)?
+    if own && r.staged { head.push_str("bor-own-304: 1\r\n") }
     let ct = if status == 304 || status == 204 { "" } else { r.ctype.clone() }
     let b: http.Body = if status == 304 || status == 204 { .Empty } else { .Bytes(r.out.view_of().to_vec()) }
     http.Response { status, content_type: ct, headers: head.into_str_lossy(), body: b }
@@ -732,6 +746,39 @@ pub fn Rt.head_set(mut r: Rt, name: str, v: S) fails { Raise } {
     for c in std.bytes.of_str(t) { if c == '\r' || c == '\n' || c == 0 { fail r.elsewhere("a header with a line break") } }
     r.heads.retain { h => h.0 != name }
     r.heads.push((name.clone(), move t))
+}
+fn Rt.given_etag(r: Rt) -> str {
+    for i in 0..r.heads.len() { if r.heads[i].0 == "etag" { return r.heads[i].1.clone() } }
+    ""
+}
+/// response.headers[name] = value for a name known only when the page runs. The answer's kind and its links have
+/// their own places here; what the answer writes itself later is Rails' to be told.
+pub fn Rt.head_named(mut r: Rt, name: S, v: Option<S>) fails { Raise } {
+    let n = std.text.ascii_lower_str(r.owned(name))
+    if n == "content-length" || n == "location" || n == "transfer-encoding" || n == "date" || n == "set-cookie" { fail r.elsewhere("a header the answer writes itself, set by a name worked out") }
+    if v is .Some(x) {
+        if n == "content-type" { r.ctype = r.owned(x)
+            return }
+        if n == "link" { r.links = r.owned(x)
+            return }
+        r.head_set(n, x)?
+    } else {
+        if n == "content-type" || n == "link" { fail r.elsewhere("the answer's kind or links taken away by a name worked out") }
+        r.head_drop(n)
+    }
+}
+/// request.fresh?(response), by the ETag the app gave the answer: whether one of the marks the request names is it.
+/// A request that names a date as well is only fresh by a date the answer does not have here.
+pub fn Rt.fresh_by_mark(mut r: Rt) -> bool fails { Raise } {
+    if r.head_get("last-modified") is .Some(_) { fail r.elsewhere("an answer with a date of its own, asked whether it is fresh") }
+    if r.header("if-modified-since") is .Some(_) { return false }
+    let tag = r.given_etag()
+    if tag.len() == 0 { return false }
+    if r.none_match is .Some(m) {
+        for part in m.split(",") { let one = std.text.trim_view(part).to_owned()
+            if one == tag || one == "*" { return true } }
+    }
+    false
 }
 /// The headers every answer has, but for those this one sets or takes away.
 fn Rt.defaults_left(r: Rt, mut head: std.bytes.Bytes, all: str) {

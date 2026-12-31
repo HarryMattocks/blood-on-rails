@@ -628,7 +628,18 @@ module Bor
       o = args.last
       return super unless !view? && args.size == 1 && o.is_a?(Prism::KeywordHashNode) && (h = o.elements.find { _1.is_a?(Prism::AssocNode) && _1.key.is_a?(Prism::SymbolNode) && _1.key.unescaped == "html" })
       rest = (o.elements - [h]).to_h { |a| [a.key.is_a?(Prism::SymbolNode) ? a.key.unescaped.to_sym : nope("render html: with this", n), expr(a.value)] }
-      nope("render html: with #{(rest.keys - %i[status layout]).join(", ")}", n) unless (rest.keys - %i[status layout]).empty? && (!rest.key?(:layout) || rest[:layout].lit == false)
+      nope("render html: with #{(rest.keys - %i[status layout content_type]).join(", ")}", n) unless (rest.keys - %i[status layout content_type]).empty? && (!rest.key?(:layout) || rest[:layout].lit == false)
+      # content_type: the one such an answer has anyway, or none; any other is Rails' to write.
+      if (ct = rest[:content_type])
+        one = lambda do |x|
+          next NIL if x.type == :nil
+          nope("render html: with a content type that is #{show(x.type)}", n) unless %i[str safe sym].include?(x.type)
+          emit "if !cx.rt.reads(#{x.code}, \"text/html; charset=utf-8\") { fail cx.rt.elsewhere(\"render html: with a content type of its own\") }"
+          NIL
+        end
+        ct = held(settle(ct))
+        any?(ct.type) ? fan(ct, effect: true, &one) : opt?(ct.type) ? some(ct) { |x| one.(x) } : one.(ct)
+      end
       v = settle(expr(h.value))
       nope("render html: #{show(v.type)}", n) unless %i[str safe].include?(v.type)
       emit "cx.rt.status = #{status_of(rest[:status])}" if rest[:status]

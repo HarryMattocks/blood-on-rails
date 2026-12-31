@@ -212,6 +212,7 @@ pub fn Mw.take(mut m: Mw, move a: http.Response) {
     m.hid.truncate(0)
     let lines: [u8] = headers
     let at: u64 = 0
+    let own = false
     while at < lines.len() {
         let nl = std.bytes.find_byte(lines, at, lines.len(), '\n')
         let e = if nl > at && lines[nl - 1] == '\r' { nl - 1 } else { nl }
@@ -222,12 +223,19 @@ pub fn Mw.take(mut m: Mw, move a: http.Response) {
             while from < e && lines[from] == ' ' { from += 1 }
             let value = std.text.from_utf8_lossy(lines[from..e])
             // Cache rules the app wrote itself come with a capital (Rt.finish): every middleware sees those.
-            let stage: u8 = if name == "etag" || (name == "cache-control" && lines[at] == 'c') { ST_ETAG } else if name == "set-cookie" { ST_COOKIES } else if name == "x-request-id" { ST_REQUEST_ID }
+            // "Not modified" said by the app itself (Rt.finish marks it) is the status every middleware sees.
+            if name == "bor-own-304" { own = true
+                at = nl + 1
+                continue }
+            // The app's own ETag comes with capitals too; one Rack worked out is not there until Rack::ETag is passed.
+            let stage: u8 = if ((name == "etag" && lines[at] == 'e') || (name == "cache-control" && lines[at] == 'c')) { ST_ETAG } else if name == "set-cookie" { ST_COOKIES } else if name == "x-request-id" { ST_REQUEST_ID }
                 else if name == "x-runtime" { ST_RUNTIME } else if name == "strict-transport-security" { ST_SSL } else { 0 }
             if stage == 0 { m.heads.push((move name, move value)) } else { m.hid.push((stage, move name, move value)) }
         }
         at = nl + 1
     }
+    if own { m.status = 304
+        m.fresh = false }
 }
 /// One of Rails' own middleware has been passed: what it writes is in the answer from here on.
 pub fn Mw.pass(mut m: Mw, stage: u8) {

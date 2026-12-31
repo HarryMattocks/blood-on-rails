@@ -393,6 +393,44 @@ module Bor
       V.new(out, t)
     end
 
+    # response.headers[name] = value with a name known only when the page runs (headers kept with a page and put
+    # back), and the ETag an answer is given by the app itself; request.fresh?(response) by that mark.
+    def headers_out_call(me, n, args, used)
+      return super unless %i[[] []=].include?(n.name) && args.size == (n.name == :[] ? 1 : 2)
+      name = expr(args[0])
+      word = name.lit.is_a?(String) || name.lit.is_a?(Symbol) ? name.lit.to_s.downcase : nil
+      if word == "etag"
+        return hold("cx.rt.head_get(\"etag\")", [:opt, :str]) if n.name == :[]
+        put = lambda do |x|
+          next (emit "cx.rt.head_drop(\"etag\")"; NIL) if x.type == :nil
+          nope("an ETag that is #{show(x.type)}", n) unless %i[str safe].include?(x.type)
+          emit "cx.rt.head_set(\"etag\", #{x.code})?"
+          NIL
+        end
+        v = held(settle(expr(args[1])))
+        any?(v.type) ? fan(v, effect: true, &put) : opt?(v.type) ? some(v, -> { emit "cx.rt.head_drop(\"etag\")" }) { |x| put.(x) } : put.(v)
+        return v
+      end
+      return super(me, n, [given(name, args[0]), *args[1..]], used) if word || n.name == :[]
+      put = lambda do |k, x|
+        nope("a header named by #{show(k.type)}", n) unless %i[str sym].include?(k.type)
+        next (emit "cx.rt.head_named(#{k.code}, .None)?"; NIL) if x.type == :nil
+        nope("a header that is #{show(x.type)}", n) unless %i[str safe sym int].include?(x.type)
+        x = settle(V.new(nil, :str, nil, [x])) if x.type == :int
+        emit "cx.rt.head_named(#{k.code}, .Some(#{x.code}))?"
+        NIL
+      end
+      k = held(settle(name))
+      v = held(settle(expr(args[1])))
+      each = ->(kk) { any?(v.type) ? fan(v, effect: true) { |x| put.(kk, x) } : opt?(v.type) ? some(v, -> { put.(kk, NIL) }) { |x| put.(kk, x) } : put.(kk, v); NIL }
+      any?(k.type) ? fan(k, effect: true, &each) : each.(k)
+      v
+    end
+    def request_call(me, n, args, used)
+      return super unless n.name == :fresh? && args.size == 1 && !n.block && expr(args[0]).type == :response_out
+      hold("cx.rt.fresh_by_mark()?", :bool)
+    end
+
     # Pair.new(*list), for a Data or Struct with no initialize of its own and a list whose length is only known when
     # it runs: with one thing for each member it is made of them; with any other number, or with what is no list, it
     # is Rails' to say.
