@@ -23,6 +23,10 @@ for first, then, key in ((R, C, "r1"), (C, R, "c1")):
         s1, b1 = ask(first, p); s2, b2 = ask(then, p)
         want("%s made by %s" % (k, name[first]), (s1, b1.split("\n")[-1]), (200, "made"))
         want("%s found by %s" % (k, name[then]), (s2, b2), (200, b1.rsplit("\n", 1)[0] + "\nfound"))
+# A page the compiled shelf keeps on its way out is found by Rails, whole and with its mark.
+import hashlib
+s, page = ask(C, "/library/shelved?n=77&keep=1")
+want("a page shelved by compiled", ask(R, "/library/shelf?n=77"), (200, "%d bytes, W/\"%s\"" % (len(page.encode()), hashlib.sha256(page.encode()).hexdigest()[:32])))
 # write, read, exist?, delete across the two.
 for a, b, key in ((R, C, "wr"), (C, R, "wc")):
     q = "&key=" + key

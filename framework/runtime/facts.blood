@@ -280,6 +280,12 @@ pub fn Mw.del(mut m: Mw, name: str) {
         return }
     m.heads.retain { h => h.0 != name }
 }
+/// The body of the answer as one text, for a middleware that looks at it or keeps it.
+pub fn Mw.body_text(m: Mw, mut r: Rt) -> S {
+    let at = r.begin()
+    if m.body is .Bytes(v) { r.text.push_bytes(v) }
+    r.done(at)
+}
 /// The answer as it leaves the outermost middleware.
 pub fn Mw.give(mut m: Mw) -> http.Response {
     let o = std.bytes.Bytes.with_capacity(1024)

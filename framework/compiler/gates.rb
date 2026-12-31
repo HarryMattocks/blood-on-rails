@@ -305,6 +305,17 @@ module Bor
           @fn.kind = was
         end
       end
+      # The first or last letters of a text that is plain: the same as its first or last bytes.
+      if @fn.kind == :middleware && %i[first last].include?(n.name) && args.size <= 1 && !n.block
+        me = held(settle(me))
+        emit "cx.rt.plain(#{me.code})?"
+        was, @fn.kind = @fn.kind, :module
+        begin
+          return super(me, n, args, used) || nope("`#{n.name}` of a text, in a middleware", n)
+        ensure
+          @fn.kind = was
+        end
+      end
       return super unless @fn.kind == :middleware && %i[sub gsub].include?(n.name) && args.size == 2 && !n.block
       me = held(settle(me))
       emit "cx.rt.plain(#{me.code})?"
@@ -313,5 +324,84 @@ module Bor
   end
   class Compiler
     prepend Gates
+  end
+
+  # A middleware that keeps whole pages (a page store): after the app it gathers the body into one text, looks at it,
+  # keeps it, and gives the answer back with that text for its body, or says "not modified" itself.
+  #
+  #   parts = []
+  #   body.each { parts << _1 }
+  #   body.close if body.respond_to?(:close)
+  #   html = parts.join
+  #   ...
+  #   [ status, headers, [ html ] ]        the answer as it is
+  #   [ 304, headers.except("content-length", "content-type"), [] ]
+  module Shelves
+    NIL = V.new(".None", :nil).freeze
+    def shelf = ((@shelves ||= {}.compare_by_identity)[@now] ||= { lists: {}, texts: {} })
+    def body_var?(x) = x.is_a?(Prism::LocalVariableReadNode) && @now.parts[x.name] == :body
+    def mw_stmt(n)
+      return super unless in_call?
+      # body.each { parts << _1 }
+      if n.is_a?(Prism::CallNode) && n.name == :each && body_var?(n.receiver) && n.arguments.nil? && n.block.is_a?(Prism::BlockNode) && (to = gathers(n.block))
+        shelf[:lists][to] = true
+        return NIL
+      end
+      # body.close if body.respond_to?(:close): there is nothing to close here.
+      if n.is_a?(Prism::IfNode) && n.subsequent.nil? && (c = n.predicate).is_a?(Prism::CallNode) && c.name == :respond_to? && body_var?(c.receiver) &&
+         (b = n.statements&.body) && b.size == 1 && b[0].is_a?(Prism::CallNode) && b[0].name == :close && body_var?(b[0].receiver)
+        return NIL
+      end
+      # html = parts.join
+      if n.is_a?(Prism::LocalVariableWriteNode) && (v = n.value).is_a?(Prism::CallNode) && v.name == :join && v.arguments.nil? && !v.block &&
+         v.receiver.is_a?(Prism::LocalVariableReadNode) && shelf[:lists][v.receiver.name]
+        nope("the body before the app was called", n) unless @now.went
+        # A page that was judged "not modified" has no body here; the whole of it is then Rails' to give.
+        emit "if cx.mw.fresh { fail cx.rt.elsewhere(\"the whole body of an answer that was not sent whole\") }"
+        @fn.vars[n.name] = hold("cx.mw.body_text(mut cx.rt)", :str)
+        shelf[:texts][n.name] = true
+        return NIL
+      end
+      super
+    end
+    # The name a block puts each piece of the body onto: { parts << _1 }, { |piece| parts << piece }.
+    def gathers(blk)
+      b = blk.body.is_a?(Prism::StatementsNode) && blk.body.body.size == 1 ? blk.body.body[0] : nil
+      return unless b.is_a?(Prism::CallNode) && b.name == :<< && b.receiver.is_a?(Prism::LocalVariableReadNode) && b.arguments&.arguments&.size == 1
+      v = @fn.vars[b.receiver.name]
+      v && (v.type == [:arr, :nil] || (v.parts && v.parts[0] == :list && v.parts[1].empty?) || v.lit == []) ? b.receiver.name : nil
+    end
+    # Such an answer at the end of `call` is not "an answer of its own that Rails must give".
+    def own_for_sure?(list)
+      x = list.last
+      x = x.body.body[0] while x.is_a?(Prism::ParenthesesNode) && x.body&.body&.size == 1
+      return false if @now && x.is_a?(Prism::ArrayNode) && x.elements.size == 3 && (bd = x.elements[2]).is_a?(Prism::ArrayNode) &&
+                      (bd.elements.empty? ? x.elements[0].is_a?(Prism::IntegerNode) && x.elements[0].value == 304 : bd.elements.size == 1 && bd.elements[0].is_a?(Prism::LocalVariableReadNode) && shelf[:texts][bd.elements[0].name])
+      super
+    end
+    def mw_answer(n)
+      x = n
+      x = x.body.body[0] while x.is_a?(Prism::ParenthesesNode) && x.body&.body&.size == 1
+      return super unless in_call? && @now.went && x.is_a?(Prism::ArrayNode) && x.elements.size == 3
+      st, hs, bd = x.elements
+      whole = bd.is_a?(Prism::ArrayNode) && bd.elements.size == 1 && bd.elements[0].is_a?(Prism::LocalVariableReadNode) && shelf[:texts][bd.elements[0].name]
+      heads = hs.is_a?(Prism::LocalVariableReadNode) && @now.parts[hs.name] == :headers
+      # [ status, headers, [ html ] ]: the answer as the app gave it.
+      return NIL if whole && heads && st.is_a?(Prism::LocalVariableReadNode) && @now.parts[st.name] == :status
+      # [ 304, headers.except("content-length", "content-type"), [] ]: "not modified", said here.
+      if st.is_a?(Prism::IntegerNode) && st.value == 304 && bd.is_a?(Prism::ArrayNode) && bd.elements.empty?
+        drop = heads ? [] : hs.is_a?(Prism::CallNode) && hs.name == :except && !hs.block && hs.receiver.is_a?(Prism::LocalVariableReadNode) && @now.parts[hs.receiver.name] == :headers &&
+                             (hs.arguments&.arguments || []).all?(Prism::StringNode) ? hs.arguments.arguments.map { _1.unescaped.downcase } : nil
+        if drop
+          (drop - ["content-length"]).each { emit "cx.mw.del(#{q(_1)})" }
+          emit "cx.mw.status = 304"
+          return NIL
+        end
+      end
+      super
+    end
+  end
+  class Compiler
+    prepend Shelves
   end
 end

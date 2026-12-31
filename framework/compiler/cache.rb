@@ -126,6 +126,15 @@ module Bor
     def cache_seconds(v, n)
       return "0.0 - 1.0" if v.nil? || v.type == :nil
       v = in_span(settle(v)) if respond_to?(:in_span, true)
+      # A time that may not be given, or is one of several kinds: none for nil, and what each kind says.
+      if opt?(v.type) || any?(v.type)
+        v = held(v)
+        out = tmp
+        emit "let #{out}: f64 = 0.0 - 1.0"
+        one = ->(x) { emit "#{out} = #{cache_seconds(x, n)}" unless x.type == :nil; Compiler::NIL }
+        any?(v.type) ? fan(v, effect: true, &one) : some(v) { |x| one.(x) }
+        return out
+      end
       v = need(v, :to_f)
       case v.type
       when :span then "(#{held(v).code}.to_f64() / 1000000.0)"

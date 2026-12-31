@@ -162,6 +162,9 @@ class PageShelf
 
     headers["etag"] ||= %(W/"#{Digest::SHA256.hexdigest(html).first(32)}")
     Rails.cache.write(page[:key], { body: html, etag: headers["etag"] }, expires_in: page[:fresh])
+    # Whoever has this very page already is told so here: the controller put the request's mark aside for that.
+    asked = env[ASIDE] || env["HTTP_IF_NONE_MATCH"]
+    return [ 304, headers.except("content-length", "content-type"), [] ] if asked.present? && asked == headers["etag"]
     [ status, headers, [ html ] ]
   ensure
     # What a controller put aside of the request for the time of the page comes back, whatever became of it.

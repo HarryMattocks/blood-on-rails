@@ -158,8 +158,18 @@ class LibraryController < ApplicationController
   # A page that asks the shelf to keep it: the shelf's keeping is Rails' to do for now.
   def shelved
     request.env["club.page_shelf"] = { key: "library/shelved/#{params[:n].to_i}", fresh: 60 } if params[:keep].present?
+    # The shelf says whether the reader has the page already, so the mark is put aside for it.
+    if params[:keep].present? && (mark = request.env.delete("HTTP_IF_NONE_MATCH"))
+      request.env["club.page_shelf.aside"] = mark
+    end
     request.env["club.page_shelf.held"] = "library/held/#{params[:n].to_i}" if params[:hold].present?
     render html: "<p>Shelved #{params[:n].to_i}</p>".html_safe
+  end
+
+  # What the shelf keeps for a number.
+  def shelf
+    page = Rails.cache.read("library/shelved/#{params[:n].to_i}")
+    render plain: page ? "#{page[:body].bytesize} bytes, #{page[:etag]}" : "nothing on the shelf"
   end
 
   # A comment's piece as the database has it, or as the page gave it.
