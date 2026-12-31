@@ -106,15 +106,15 @@ cx.rt.lit(<span class="s">"&lt;/div&gt;\n\n&lt;a href=\"/posts/new\"&gt;New post
           <tr><th scope="row">sign-in form</th><td class="bar"><span style="width:100.0%"></span><span class="r" style="width:6.6%"></span></td><td class="x">15× faster</td><td>6,840</td><td>454</td></tr>
         </tbody>
       </table>
-      <h3 class="sub">A large real app: 2.4 to 5.0 times faster</h3>
+      <h3 class="sub">A large real app: 2.4 to 4.5 times faster</h3>
       <p class="after">Four of ten pages measured in a private app with 94,000 lines, on PostgreSQL. The mean of the ten is 3.6×.</p>
       <table class="bench">
         <thead><tr><th scope="col">page</th><th class="bar"></th><th scope="col"></th><th scope="col">Blood</th><th scope="col">Rails</th></tr></thead>
         <tbody>
-          <tr><th scope="row">sign-in form</th><td class="bar"><span style="width:100.0%"></span><span class="r" style="width:20.7%"></span></td><td class="x">4.8× faster</td><td>407</td><td>84</td></tr>
-          <tr><th scope="row">schedule</th><td class="bar"><span style="width:59.7%"></span><span class="r" style="width:14.1%"></span></td><td class="x">4.2× faster</td><td>243</td><td>57</td></tr>
-          <tr><th scope="row">event draw</th><td class="bar"><span style="width:41.4%"></span><span class="r" style="width:10.1%"></span></td><td class="x">4.1× faster</td><td>168</td><td>41</td></tr>
-          <tr><th scope="row">match page</th><td class="bar"><span style="width:9.8%"></span><span class="r" style="width:4.2%"></span></td><td class="x">2.4× faster</td><td>40</td><td>17</td></tr>
+          <tr><th scope="row">sign-in form</th><td class="bar"><span style="width:100.0%"></span><span class="r" style="width:22.0%"></span></td><td class="x">4.5× faster</td><td>440</td><td>97</td></tr>
+          <tr><th scope="row">schedule</th><td class="bar"><span style="width:52.2%"></span><span class="r" style="width:13.7%"></span></td><td class="x">3.8× faster</td><td>230</td><td>60</td></tr>
+          <tr><th scope="row">event draw</th><td class="bar"><span style="width:43.8%"></span><span class="r" style="width:9.8%"></span></td><td class="x">4.5× faster</td><td>193</td><td>43</td></tr>
+          <tr><th scope="row">match page</th><td class="bar"><span style="width:10.6%"></span><span class="r" style="width:4.4%"></span></td><td class="x">2.4× faster</td><td>47</td><td>20</td></tr>
         </tbody>
       </table>
       <p class="note">Ryzen 5 5500U, one process each, medians of five rounds, page caches off for the large app. An app with nothing compiled runs at Ruby’s speed: 1.00× for one of 161,000 lines.</p>

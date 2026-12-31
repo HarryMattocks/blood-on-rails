@@ -7,7 +7,7 @@ It is early and experimental.
 | | Compiled | The rest |
 |---|---|---|
 | **What** | A route, its callbacks, queries and templates, turned into machine code at build time | Your Rails app as it is, with its gems |
-| **Speed** | 14 to 20 times Rails with YJIT on our test site, 2.4 to 5 times on a large app | The same as Rails with YJIT |
+| **Speed** | 14 to 20 times Rails with YJIT on our test site, 2.4 to 4.5 times on a large app | The same as Rails with YJIT |
 | **Runs on** | Blood | Ruby, or our own [Ruby engine](#no-ruby-at-all) written in Blood |
 
 One server holds both. `bor check` says which routes are compiled, and why the others are not. Nothing has to be rewritten to start, and each route that compiles is a step away from Ruby.
@@ -72,13 +72,13 @@ This table has said 19 to 31 times. The site now has a dozen middleware of its o
 
 | Page | Blood | Rails | |
 |---|---|---|---|
-| Sign-in form | 407 | 84 | 4.8× |
-| Schedule | 243 | 57 | 4.2× |
-| Event, draw | 168 | 41 | 4.1× |
-| Event, results | 89 | 37 | 2.4× |
-| Match page | 40 | 17 | 2.4× |
+| Sign-in form | 441 | 97 | 4.5× |
+| Schedule | 230 | 61 | 3.8× |
+| Event, draw | 193 | 43 | 4.5× |
+| Event, results | 118 | 39 | 3.0× |
+| Match page | 47 | 20 | 2.4× |
 
-The ten range from 2.4 to 5.0 times, with a mean of 3.6. Of 400 pages crawled signed out, all 400 were the same as Rails byte for byte. Compiled code answered 167 of them and Ruby the rest. Thirteen pages asked as a member and as an admin were all the same.
+The ten range from 2.4 to 4.5 times, with a mean of 3.6. Of 400 pages crawled signed out, all 400 were the same as Rails byte for byte. Compiled code answered 167 of them and Ruby the rest. Thirteen pages asked as a member and as an admin were all the same.
 
 **Nothing compiled.** An app of 161,000 lines ran at 1.00× with `bor server`, measured before any of its routes compiled.
 
