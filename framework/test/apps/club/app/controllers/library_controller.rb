@@ -204,7 +204,7 @@ class LibraryController < ApplicationController
     got = Turnstile.claim(door)
     begin
       sleep 0.001 if params[:wait].present?
-      render plain: "door #{door}: #{got ? "through" : "taken"}"
+      render plain: "door #{door}: #{got ? "through" : "taken"}, #{Turnstile.tried} tried#{", none" if Turnstile::TRIED.empty?}"
     ensure
       Turnstile.release(door) if params[:wait].present?
     end

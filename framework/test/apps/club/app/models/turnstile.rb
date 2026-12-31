@@ -10,9 +10,12 @@ module Turnstile
       lock = lock_key(door)
       now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       return false if (at = TRIED[lock]) && now - at < RETRY
+      TRIED.each_pair { |k, t| TRIED.delete(k) if now - t > LOCK_TTL } if TRIED.size > 500
       TRIED[lock] = now
       Rails.cache.write(lock, true, unless_exist: true, expires_in: LOCK_TTL)
     end
+
+    def tried = TRIED.size
 
     def release(door)
       Rails.cache.delete(lock_key(door))

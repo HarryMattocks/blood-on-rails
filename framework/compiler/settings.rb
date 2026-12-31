@@ -104,6 +104,10 @@ module Bor
           return "#{name} keeps what hangs on #{more[0]}, which its key does not say" if more.any?
           return for_good { rest[] }
         end
+        # Anything else asked of a map or a store the process fills as it runs (its size, a key) is as it is just now.
+        if (defined?(Concurrent::Map) && k.instance_of?(Concurrent::Map)) || (defined?(ActiveSupport::Cache::Store) && k.is_a?(ActiveSupport::Cache::Store))
+          return "#{name}, which the process fills as it runs"
+        end
         return rest[] if defined?(I18n) && k == I18n && n.name == :with_locale && n.block.is_a?(Prism::BlockNode)
         if k.is_a?(Module)
           if k == Rails then return rails(n) || rest[] end

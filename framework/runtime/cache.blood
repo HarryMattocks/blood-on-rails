@@ -29,7 +29,7 @@ pub struct Cache {
     kind: u8, own_db: bool, pg: bool, db: u64, place: str, table: str, stmts: Map<str, u64>,
     prefix: str, max_key: u64, sha_keys: bool, threshold: i64, compress: bool, expires_in: f64,
     seen: Vec<CacheSeen>, done: Vec<CacheDone>,
-    keys: Map<str, u64>, vals: Vec<Vec<u8>>, own_keys: Map<str, u64>, own_vals: Vec<Vec<u8>>,
+    keys: Map<str, u64>, vals: Vec<Vec<u8>>, own_keys: Map<str, u64>, own_vals: Vec<Vec<u8>>, own_count: Vec<(i64, i64)>,
     nodes: Vec<Mv>, lists: Vec<Vec<u32>>, syms: Vec<S>, objs: Vec<u32>, floats: Vec<(u64, u32)>, count: u32, e: S,
     // for times: the names Marshal writes with them, where "UTC" stands among what was written, and each zone's name
     words: Vec<S>, utc_at: i64, zone_at: Vec<(S, u32)>,
@@ -37,7 +37,7 @@ pub struct Cache {
 pub fn Cache.new() -> Cache {
     Cache { kind: 0, own_db: false, pg: false, db: 0, place: "", table: "solid_cache_entries", stmts: Map.new(),
         prefix: "", max_key: 1024, sha_keys: true, threshold: 1024, compress: true, expires_in: 0.0 - 1.0,
-        seen: [], done: [], keys: Map.new(), vals: [], own_keys: Map.new(), own_vals: [], nodes: [], lists: [], syms: [], objs: [], floats: [], count: 0, e: S { v: 0 }, words: [], utc_at: 0 - 1, zone_at: [] }
+        seen: [], done: [], keys: Map.new(), vals: [], own_keys: Map.new(), own_vals: [], own_count: [], nodes: [], lists: [], syms: [], objs: [], floats: [], count: 0, e: S { v: 0 }, words: [], utc_at: 0 - 1, zone_at: [] }
 }
 
 // ---------- values ----------
@@ -647,6 +647,39 @@ pub fn Rt.cache_named(mut r: Rt, store: i64, name: S) -> S fails { Raise } {
     r.done(at)
 }
 fn Rt.cache_own(r: Rt, key: S) -> bool { key.len() > 0 && r.text.byte(key.from()) == 1 }
+/// Which of the process's own stores a key is of: the number that stands after its first byte.
+fn Rt.own_store(r: Rt, key: S) -> i64 {
+    let b = r.view(key)
+    let n: i64 = 0
+    let i: u64 = 1
+    while i < b.len() && b[i] >= 48 && b[i] <= 57 { n = n * 10 + (b[i] - 48).to_i64()
+        i += 1 }
+    n
+}
+/// How many things each of those stores holds is counted as they come and go (a map is asked its size).
+fn Rt.own_bump(mut r: Rt, store: i64, by: i64) {
+    for i in 0..r.cache.own_count.len() { if r.cache.own_count[i].0 == store { r.cache.own_count[i] = (store, r.cache.own_count[i].1 + by)
+        return } }
+    r.cache.own_count.push((store, by))
+}
+fn Rt.own_there(r: Rt, key: S) -> bool {
+    let name = r.owned(key)
+    if (try r.cache.own_keys.get(name)) is .Ok(i) { return r.cache.own_vals[i].len() > 0 }
+    false
+}
+/// The size of a map the process keeps, as this request sees it: what is in it, with what the request has put in or
+/// taken out and not yet kept.
+pub fn Rt.cache_count(r: Rt, store: i64) -> i64 {
+    let n: i64 = 0
+    for i in 0..r.cache.own_count.len() { if r.cache.own_count[i].0 == store { n = r.cache.own_count[i].1 } }
+    for i in 0..r.cache.seen.len() {
+        let e = r.cache.seen[i]
+        if e.due == 0 || !r.cache_own(e.key) || r.own_store(e.key) != store { continue }
+        let there = r.own_there(e.key)
+        if e.due == 1 && !there { n += 1 } else if e.due == 2 && there { n -= 1 }
+    }
+    n
+}
 fn Rt.cache_row(mut r: Rt, key: S, lock: bool) -> Option<S> needs { Sqlite, crypt.Ssl } fails { Raise } {
     if r.cache_own(key) {
         let name = r.owned(key)
@@ -674,10 +707,13 @@ fn Rt.cache_row(mut r: Rt, key: S, lock: bool) -> Option<S> needs { Sqlite, cryp
 fn Rt.cache_store(mut r: Rt, key: S, value: S) needs { Sqlite, crypt.Ssl } fails { Raise } {
     if r.cache_own(key) {
         let name = r.owned(key)
-        if (try r.cache.own_keys.get(name)) is .Ok(i) { r.cache.own_vals[i] = r.view(value).to_vec()
+        if (try r.cache.own_keys.get(name)) is .Ok(i) { if r.cache.own_vals[i].len() == 0 { r.own_bump(r.own_store(key), 1) }
+            r.cache.own_vals[i] = r.view(value).to_vec()
             return }
         if r.cache.own_vals.len() >= 50000 { r.cache.own_keys = Map.new()
-            r.cache.own_vals.truncate(0) }
+            r.cache.own_vals.truncate(0)
+            r.cache.own_count.truncate(0) }
+        r.own_bump(r.own_store(key), 1)
         r.cache.own_vals.push(r.view(value).to_vec())
         r.cache.own_keys.insert(move name, r.cache.own_vals.len() - 1)
         return
@@ -707,7 +743,8 @@ fn Rt.cache_store(mut r: Rt, key: S, value: S) needs { Sqlite, crypt.Ssl } fails
 fn Rt.cache_drop(mut r: Rt, key: S) needs { Sqlite, crypt.Ssl } fails { Raise } {
     if r.cache_own(key) {
         let name = r.owned(key)
-        if (try r.cache.own_keys.get(name)) is .Ok(i) { r.cache.own_vals[i] = [] }
+        if (try r.cache.own_keys.get(name)) is .Ok(i) { if r.cache.own_vals[i].len() > 0 { r.own_bump(r.own_store(key), 0 - 1) }
+            r.cache.own_vals[i] = [] }
         return
     }
     if r.cache.kind == 3 { return }
@@ -925,6 +962,7 @@ pub fn Rt.cache_undo(mut r: Rt) needs { Sqlite, crypt.Ssl } {
 pub fn Rt.cache_forget(mut r: Rt) {
     r.cache.own_keys = Map.new()
     r.cache.own_vals.truncate(0)
+    r.cache.own_count.truncate(0)
     if r.cache.kind != 2 { return }
     r.cache.keys = Map.new()
     r.cache.vals.truncate(0)

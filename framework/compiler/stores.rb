@@ -17,9 +17,12 @@ module Bor
     # A Concurrent::Map a constant or a module holds is the same thing to a page: what the process has worked out
     # and keeps under a key. It lets nothing go by itself; a process that starts again has it empty, and so may this.
     def held_map?(x) = defined?(Concurrent::Map) && x.instance_of?(Concurrent::Map)
+    # One store is one thing however it is named where it is used (TRIED in its module, Turnstile::TRIED outside):
+    # it has one number, and is told of by the name it was first met under.
+    def mem_id(x, where) = (@mem_stores ||= {}.compare_by_identity)[x] ||= [@mem_stores.size + 1, where]
     def mem_store(x, where, n = nil)
       if held_map?(x)
-        id = (@mem_stores ||= {})[where] ||= @mem_stores.size + 1
+        id, where = mem_id(x, where)
         facts.same(["held", where], "what #{where} holds")
         return V.new("0", [:mem_store, id, :map])
       end
@@ -27,7 +30,7 @@ module Bor
       o = x.options.to_h
       odd = o.select { |k, v| !v.nil? && !%i[size compress compress_threshold cache_version].include?(k) && !(k == :coder && v.nil?) }
       nope("a store in memory with #{odd.keys.join(", ")} of its own", n) unless odd.empty? || odd.keys == [:coder]
-      id = (@mem_stores ||= {})[where] ||= @mem_stores.size + 1
+      id, where = mem_id(x, where)
       facts.same(["held", where], "what #{where} holds")
       V.new("0", [:mem_store, id])
     end
@@ -108,6 +111,11 @@ module Bor
         if me.type[2] == :map
           # compute_if_absent(key) { ... }, map[key], map[key] = value, key?, delete: as fetch, read, write, exist?, delete.
           as = { compute_if_absent: :fetch, fetch_or_store: :fetch, :[] => :read, get: :read, :[]= => :write, put: :write, key?: :exist?, delete: :delete }[n.name]
+          # How many it holds, as the request sees it.
+          if %i[size length empty? any?].include?(n.name) && args.empty? && !n.block
+            count = hold("cx.rt.cache_count(#{me.type[1]})", :int)
+            return n.name == :empty? ? V.new("(#{count.code} == 0)", :bool) : n.name == :any? ? V.new("(#{count.code} > 0)", :bool) : count
+          end
           as = nil if (as == :fetch && !(n.block && args.size == 1)) || (as == :read && args.size != 1) || (as == :write && args.size != 2) || (%i[exist? delete].include?(as) && args.size != 1)
           nope("`#{n.name}` on a Concurrent::Map the process keeps", n) unless as
           n = Hashes::Rewritten.new(n, args, n.block, as)
