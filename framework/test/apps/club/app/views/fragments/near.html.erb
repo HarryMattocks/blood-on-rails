@@ -1,0 +1,5 @@
+<h1>Near</h1>
+<% cache [ @first, "near" ], expires_in: 1.minute, near: 30.seconds do %><p><%= @first.title %> <%= @stamp %></p><% end %>
+<% cache_if params[:keep] != "no", "near by", near: 20.seconds do %><p>near by <%= @stamp %></p><% end %>
+<% cache params[:of], near: 9.seconds do %><p>of <%= @stamp %></p><% end %>
+<% cache "far", hint: "of no use to a store" do %><p>far <%= @stamp %></p><% end %>

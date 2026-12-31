@@ -16,6 +16,13 @@ en:
       novel: "Novel"
       poem: "Poem"
       play: "Play"
+    moods:
+      calm:
+        word: "Calm"
+        after: "after the rain"
+      loud:
+        word: "Loud"
+        after: "before the storm"
     shelf:
       top: "Top shelf"
       low: "Low shelf"

@@ -12,21 +12,22 @@ Two measures, kept apart:
 | | State |
 |---|---|
 | Rails 8 apps, SQLite and PostgreSQL, C gems, jobs, WebSockets | Works |
-| Two large private apps (94,000 and 161,000 lines of Ruby) | Work, the first with its compiled routes in front: every page we compared, signed out, as a member and as an admin, and the forms on them, give the same as Rails |
+| A new app: `rails new`, two scaffolds, `rails g authentication` | Every route the app writes is compiled. 103 requests, signed in and out, gave the same as Rails |
+| Two large private apps (94,000 and 161,000 lines of Ruby) | Work, the first with its compiled routes in front. The last crawl of 400 pages had all of them the same as Rails |
 | Ruby 3.4 and 4.0 | Not tested with the compiler. The Blood engine is Ruby 3.3 |
-| arm64, macOS | Not tested |
+| macOS on Apple silicon | The test site and a new app give the same as Rails; no large app tried |
+| Linux arm64, Intel Macs | Not tested |
 
 ## Compiled
 
-Done: an app's own middleware and policies, helpers and constants, branches handed over one by one, `rescue_from`, optional route parts, `rate_limit`, `Rails.cache`, translations in the default language, time zones, joins and `through`, JSON and date columns, Turbo Streams, password sign-in, jobs and mail through Solid Queue, hashes with a default, polymorphic readers, attached files and rich text as they are read.
+Done: an app's own middleware and policies, helpers and constants, branches handed over one by one, `rescue_from`, optional route parts, `rate_limit`, `Rails.cache`, `cache` in pages, translations in every language an app has, time zones, joins and `through`, JSON and date columns, Turbo Streams, password sign-in, jobs and mail through Solid Queue, hashes with a default, polymorphic readers, attached files and rich text as they are read.
 
 Next:
 
 1. The main pages of large apps, whole. Most of their pages still have a branch that goes to Ruby
-2. Middleware of gems: sessions kept in the database, compression
-3. Pages in the app's other languages
-4. Encrypted attributes, uploads, WebSockets and broadcasts
-5. Builds that need less memory
+2. The second large app: 85 of its routes compile, none compared with Rails yet
+3. Encrypted attributes, uploads, WebSockets and broadcasts
+4. Builds that need less memory
 
 ## Limits we do not expect to remove
 

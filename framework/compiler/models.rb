@@ -257,13 +257,13 @@ module Bor
         if k.method_defined?(a) && (d = @app.find_def(k, n.name))
           # Current.entitlements_for(user, at: now): what is given by name is given by name.
           vals, named = arguments(args)
-          return call_def(d, nil, vals, n, kind: :current, mod: k, cls: k.name, named:)
+          return call_def(d, nil, vals, n, kind: :current, mod: k, cls: App.name_of(k), named:)
         end
         return current_set(k, a, expr(args[0]), n) if n.name.end_with?("=")
         return current_get(k, a, n)
       end
       if k == I18n then return i18n_call(n, args) end
-      case [k.name, n.name]
+      case [App.name_of(k), n.name]
       when ["Time", :current], ["Time", :now] then return V.new("cx.rt.now", :time)
       when ["Date", :current], ["Date", :today] then return V.new("rt.floor_div(cx.rt.now, 86_400_000_000)", :date)
       end
@@ -274,7 +274,7 @@ module Bor
     end
     # Current.session lives for the request, as an instance variable of its class would.
     def current_get(k, a, n)
-      if (m = @app.macros(k.name, :delegate).find { |x| x.arguments.arguments.grep(Prism::SymbolNode).any? { _1.unescaped == a.to_s } })
+      if (m = @app.macros(App.name_of(k), :delegate).find { |x| x.arguments.arguments.grep(Prism::SymbolNode).any? { _1.unescaped == a.to_s } })
         to = option(m.arguments.arguments, :to).unescaped
         inner = current_get(k, to.to_sym, n)
         return NIL if inner.type == :nil

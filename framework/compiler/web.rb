@@ -325,7 +325,7 @@ module Bor
       nope("no template #{path}#{" for #{@fn.format}" if @fn.format}", node) if formats.empty?
       formats.each_with_index do |f, i|
         emit "#{"} else " if i.positive?}if cx.rt.wants(#{q(f)}) {" unless @fn.format
-        emit call.(path, f, locals)
+        in_each_tongue(path, f) { |at| emit call.(at, f, locals) }
         nope("a layout of its own", node) if own.nil? && f == "html" && (cls._layout_conditions.any? || !(cls._layout.nil? || cls._layout == false || cls._layout.is_a?(String) || (cls._layout.is_a?(Proc) && beside_the_answer?(cls._layout))))
         layout = own.is_a?(String) ? own : own == false ? nil : layout_for(cls, f)[0]
         if f == "html" && layout
@@ -334,7 +334,7 @@ module Bor
           # Turbo asks for a frame's page in a layout of its own, unless the controller names one.
           framed = own.nil? && cls._layout.is_a?(Proc) && @app.view_names("layouts/turbo_rails/frame").any?
           emit "if cx.rt.frame { #{template("layouts/turbo_rails/frame", f)}(mut cx)? } else {" if framed
-          emit "#{template(layout, f)}(mut cx)?"
+          in_each_tongue(layout, f) { |at| emit "#{template(at, f)}(mut cx)?" }
           emit "}" if framed
           emit "cx.inner.clear()"
         end

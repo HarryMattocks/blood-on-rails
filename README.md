@@ -7,14 +7,14 @@ It is early and experimental.
 | | Compiled | The rest |
 |---|---|---|
 | **What** | A route, its callbacks, queries and templates, turned into machine code at build time | Your Rails app as it is, with its gems |
-| **Speed** | 15 to 21 times Rails with YJIT on our test site | The same as Rails with YJIT |
+| **Speed** | 15 to 21 times Rails with YJIT on our test site, 2.4 to 5 times on a large app | The same as Rails with YJIT |
 | **Runs on** | Blood | Ruby, or our own [Ruby engine](#no-ruby-at-all) written in Blood |
 
 One server holds both. `bor check` says which routes are compiled, and why the others are not. Nothing has to be rewritten to start, and each route that compiles is a step away from Ruby.
 
 ## Start
 
-You need Linux x86-64, a Rails 8 app that already runs, clang, and [Blood](https://blood-lang.org) 0.0.25.
+You need Linux x86-64 or a Mac with Apple silicon, a Rails 8 app that already runs, clang, and [Blood](https://blood-lang.org) 0.0.25.
 
 ```sh
 git clone https://github.com/HarryMattocks/blood-on-rails
@@ -36,7 +36,7 @@ bor server           # needs what the app needs in production: SECRET_KEY_BASE, 
 - **Views:** ERB, partials, layouts, forms and their fields, tag, link and asset helpers, your own helpers, Jbuilder, Turbo Frames and Streams
 - **Caching:** `Rails.cache` on Solid Cache or in memory, shared with Rails entry by entry
 - **Jobs and mail** put in Solid Queue. Ruby runs them
-- **Times and texts:** every time zone, translations in the app's default language
+- **Times and texts:** every time zone, translations and numbers in every language of the app
 - **Around the pages:** the app's own middleware, `config.hosts`, the content security and permissions policies. Settings and secrets are asked for when the server starts, not fixed at the build
 - **Ruby:** your own classes, `Data` and `Struct`, blocks, hashes, sets, patterns, errors
 
@@ -47,7 +47,6 @@ When one branch of a page cannot be compiled, the page still is: only the reques
 ## What Ruby serves
 
 - Running jobs, sending mail, uploads, WebSockets, broadcasts
-- Pages in a language other than the app's default
 - Encrypted attributes, counter caches, `insert_all`, tables shared by several classes
 - Every page of an app with a middleware the compiler cannot follow. `bor check` names it
 - Any request a compiled page is not sure about
@@ -67,14 +66,21 @@ The [roadmap](docs/ROADMAP.md) has what comes next.
 
 Until 30 December this table said 19 to 31 times. The site now has a dozen middleware of its own and a policy with a nonce, as real apps do, and each page does more.
 
-**Nothing compiled.** Two large private Rails apps, six pages each, none of them compiled yet. The middle page, next to Rails with YJIT:
+**A large app.** A private Rails app of 94,000 lines on PostgreSQL, ten pages answered by compiled code, with the app's page caches off:
 
-| App | `bor server` |
-|---|---|
-| 94,000 lines | 0.98× |
-| 161,000 lines | 1.00× |
+| Page | Blood | Rails | |
+|---|---|---|---|
+| Sign-in form | 407 | 84 | 4.8× |
+| Schedule | 243 | 57 | 4.2× |
+| Event, draw | 168 | 41 | 4.1× |
+| Event, results | 89 | 37 | 2.4× |
+| Match page | 40 | 17 | 2.4× |
 
-Ryzen 5 5500U, one process each, medians of five rounds taken in turns: `oha` as a current Chrome, 8 connections and one-second rounds for the first table, 4 connections and two-second rounds for the second. Other work ran on the machine during the second. The club site is `framework/test/apps/club`.
+The ten range from 2.4 to 5.0 times, with a mean of 3.6. Of 400 pages crawled signed out, all 400 were the same as Rails byte for byte; Ruby still answers most of them. Thirteen pages asked as a member and as an admin were all the same.
+
+**Nothing compiled.** An app of 161,000 lines ran at 1.00× with `bor server`, measured before any of its routes compiled.
+
+Ryzen 5 5500U, one process each, medians of five rounds taken in turns: `oha` as a current Chrome, 8 connections and one-second rounds for the first table, 4 connections and two-second rounds for the others. Other work ran on the machine during those. The club site is `framework/test/apps/club`.
 
 ## No Ruby at all
 
@@ -87,7 +93,7 @@ Ryzen 5 5500U, one process each, medians of five rounds taken in turns: `oha` as
 - If `bor check` compiles little of your app, you gain little. You lose nothing either.
 - Compiled pages do not appear in the Rails log and send no `ActiveSupport` notifications.
 - Whole numbers in compiled code are 64 bits wide. A result that does not fit is an error, never a wrong number.
-- The Blood engine is Ruby 3.3 only. The compiler is tested with Ruby 3.3 and Rails 8.1.
+- The Blood engine is Ruby 3.3 only. The compiler is tested with Ruby 3.3 and Rails 8.1. On a Mac it is new.
 
 ## More
 

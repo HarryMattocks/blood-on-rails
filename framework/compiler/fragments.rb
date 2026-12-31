@@ -24,13 +24,13 @@ module Bor
 
     def function(key, name, args: {}, **opts, &block)
       return super unless key.is_a?(Array) && key[0] == :view && opts[:kind] == :view && key[1].is_a?(String) && key[2].is_a?(String)
-      at = [key[1], key[2]]
+      at = [for_all_tongues(key[1]), key[2]]
       super(key, name, args:, **opts) { @fn.template_now = at; block.call }
     end
     def partial_here(name, locals, blk)
       dir, base = name.include?("/") ? [File.dirname(name), File.basename(name)] : [view_dir(name), name]
       was = @fn.template_now
-      @fn.template_now = ["#{dir}/_#{base}", @fn.format || "html"]
+      @fn.template_now = [for_all_tongues("#{dir}/_#{base}"), @fn.format || "html"]
       super
     ensure
       @fn.template_now = was
@@ -50,17 +50,25 @@ module Bor
       note(:cattr, :_view_cache_dependencies)
       nope("a fragment in a page whose controller has a view_cache_dependency", n) if k._view_cache_dependencies.any?
       nope("a fragment in a page whose controller looks for templates elsewhere", n) unless k.view_paths.map(&:to_s) == ActionController::Base.view_paths.map(&:to_s)
-      (@digest_paths ||= {})[at] ||= begin
-        nope("a fragment where the app has templates for one language or variant", n) if views_by_language?
-        finder = ActionView::LookupContext.new(k.view_paths, formats: [format.to_sym])
+      by = (@digest_paths ||= {})[at] ||= begin
         # A render whose name is worked out has no template to digest: Rails logs so, and so does nothing here.
         log = ActionView::Base.logger
-        work = -> { ActionView::Digestor.digest(name: path, format: format.to_sym, finder:, dependencies: []) }
-        digest = log.respond_to?(:silence) ? log.silence { work.() } : work.()
-        digest.present? ? "#{path}:#{digest}" : path
+        work = lambda do |lang, variants|
+          finder = ActionView::LookupContext.new(k.view_paths, formats: [format.to_sym], locale: [lang, *(I18n.fallbacks[lang] if I18n.respond_to?(:fallbacks)), I18n.default_locale].uniq, variants:)
+          ActionView::Digestor.digest(name: path, format: format.to_sym, finder:, dependencies: [])
+        end
+        # With templates that are one language's or one variant's, it is asked for each of them.
+        ways = views_by_language? ? [[], *view_variants.map { [_1] }] : [[]]
+        found = -> { (views_by_language? ? langs : langs.first(1)).to_h { |l| [l, ways.map { |v| work.(l, v) }.uniq] } }
+        digests = log.respond_to?(:silence) ? log.silence { found.() } : found.()
+        nope("a fragment whose digest is another in a variant", n) if digests.values.any? { _1.size > 1 }
+        digests.transform_values { |(d)| d.present? ? "#{path}:#{d}" : path }
       end
+      by.values.uniq.size == 1 ? from_ruby(by.values[0]) : held(settle(by_lang { from_ruby(by[t_lang]) }))
     end
-    # The digest is the same in every language only when no template is one language's or one variant's.
+    # The variants the app has a template for (show.html+phone.erb).
+    def view_variants = @view_variants ||= Rails.application.config.paths["app/views"].existent.flat_map { |d| Dir.glob("#{d}/**/*+*").select { File.file?(_1) }.map { |f| File.basename(f)[/\+([\w-]+)/, 1] } }.compact.uniq.map(&:to_sym)
+    # Whether a template is one language's or one variant's: its digest is then asked for each of them.
     def views_by_language?
       @views_by_language = Rails.application.config.paths["app/views"].existent.any? { |d| Dir.glob("#{d}/**/*").any? { |f| File.file?(f) && (File.basename(f).count(".") > 2 || File.basename(f).include?("+")) } } if @views_by_language.nil?
       @views_by_language
@@ -73,7 +81,7 @@ module Bor
       return name if skip && truth(settle(skip)) == "true"
       nope("skip_digest: that is worked out", n) if skip && truth(settle(skip)) != "false"
       nope("a fragment named by a hash (an address)", n) if name.type == :options || hash?(name.type)
-      path = digest ? digest : from_ruby(digest_path(template_in_hand(n), n))
+      path = digest || digest_path(template_in_hand(n), n)
       V.new(nil, :frag_name, [path, name])
     end
     def do_cache_fragment_name(n, args)
@@ -132,6 +140,12 @@ module Bor
       t = real_type(x)
       x if opt?(t) && t[1].is_a?(Array) && t[1][0] == :obj
     end
+    # A name that may be nil itself: Rails leaves it out of the key (compact!).
+    def optional_top(x)
+      return nil unless x.is_a?(V) && !(x.parts && x.parts[0] == :list)
+      return x.lit.lazy.filter_map { optional_top(_1) }.first if x.type == :frag_name
+      x if opt?(real_type(x)) && !static?(x)
+    end
     def frag_replaced(x, from, to)
       return to if x.equal?(from)
       return V.new(nil, :frag_name, x.lit.map { frag_replaced(_1, from, to) }) if x.is_a?(V) && x.type == :frag_name
@@ -141,7 +155,7 @@ module Bor
     # The fragment's key, as combined_fragment_cache_key makes it: a list, so its version is that of its things.
     def fragment_key(name, n, depth = 0)
       name = frag_listed(name) if depth.zero?
-      if (o = optional_record(name))
+      if (o = optional_record(name) || optional_top(name))
         nope("a fragment's name with more than three records that may be nil", n) if depth > 2
         h = held(settle(o))
         name = frag_replaced(name, o, h)
@@ -219,9 +233,11 @@ module Bor
       base = k.perform_caching == ActionController::Base.perform_caching ? ActionController::Base : Object.const_get(@fn.cls)
       truth(settle(settled(k.perform_caching, ["call", base.name, "perform_caching", []], [], "perform_caching")))
     end
-    FRAG_OPTIONS = %i[expires_in skip_digest compress compress_threshold].freeze
+    # What Rails.cache would act on and this code does not. Any other option (`l1: 30.seconds`) is for the app's own
+    # read_fragment and write_fragment: a store of Rails passes over an option it does not know.
+    FRAG_OTHER = %i[namespace raw force coder serializer compressor unless_exist version expires_at expired_at expire_in expired_in skip_nil].freeze
     def frag_options(o, n)
-      extra = o.keys - FRAG_OPTIONS
+      extra = o.keys & FRAG_OTHER
       nope("a fragment kept with #{extra.join(", ")}", n) if extra.any?
       o
     end
@@ -345,6 +361,18 @@ module Bor
       V.new(content.code, :str)
     end
 
+    # In a controller's own method: its fragments by their names, and whether it keeps any.
+    def own(n, args)
+      if @fn.kind == :controller && n.receiver.nil? && !n.block && !own_def(@fn.raw_cls, n.name, :controller)
+        return fragment_key(expr(args[0]), n) if n.name == :combined_fragment_cache_key && args.size == 1
+        # cache_configured?: it keeps fragments, and has a store to keep them in.
+        if n.name == :cache_configured? && args.empty?
+          return V.new("false", :bool, false) unless Object.const_get(@fn.raw_cls).cache_store
+          return V.new(caching_on, :bool)
+        end
+      end
+      super
+    end
     def free_call(n, args, used)
       if n.receiver.nil? && n.block.is_a?(Prism::BlockNode) && view? && %i[cache cache_if cache_unless].include?(n.name) && !@fn.vars.key?(n.name)
         note(:own, n.name, :view)
@@ -423,8 +451,8 @@ module Bor
             partial("#{dir}/#{base}", { local => r })
             next
           end
-          fk = fragment_key(V.new(nil, :frag_name, [from_ruby(path), r]), n)
-          got = read_fragment_here(V.new(nil, :frag_name, [from_ruby(path), r]), {}, n)
+          fk = fragment_key(V.new(nil, :frag_name, [path, r]), n)
+          got = read_fragment_here(V.new(nil, :frag_name, [path, r]), {}, n)
           emit "if #{got.code} is .Some(_) { cx.rt.raw(#{got.code} ?? rt.S { v: 0 }) } else {"
           made, c = lines { held(capture { partial("#{dir}/#{base}", { local => r }) }) }
           @fn.lines.concat(made)
@@ -485,6 +513,8 @@ module Bor
       v = node.is_a?(V) ? node : expr(node)
       return super unless v.type == :frag_key
       v = held(v)
+      # One of the app's own stores in memory (stores.rb): the same name there, and never in Rails.cache.
+      return [hold("cx.rt.cache_named(#{@cache_at}, #{v.code}.0)?", :str), V.new("#{v.code}.0", :str), FragVersion.new("#{v.code}.1")] if @cache_at
       [hold("cx.rt.cache_key(#{v.code}.0)?", :str), V.new("#{v.code}.0", :str), FragVersion.new("#{v.code}.1")]
     end
     FragVersion = Struct.new(:code)

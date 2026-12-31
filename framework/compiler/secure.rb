@@ -145,7 +145,7 @@ module Bor
     end
     def class_call(me, n, args, used)
       k = me.type[1]
-      return super unless k.is_a?(Class) && k < ActiveRecord::Base && k.name && !k.abstract_class? && n.block.nil? && secure_attrs(k.name).any? && !@app.find_def(k, n.name, singleton: true)
+      return super unless k.is_a?(Class) && k < ActiveRecord::Base && App.name_of(k) && !k.abstract_class? && n.block.nil? && secure_attrs(App.name_of(k)).any? && !@app.find_def(k, n.name, singleton: true)
       return authenticate_by(k, n, args) if n.name == :authenticate_by && args.size == 1
       name = n.name.to_s
       if args.size == 1 && (m = name.match(/\Afind_by_(\w+)_reset_token(!?)\z/)) && secure_attrs(k.name).include?(m[1])

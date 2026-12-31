@@ -22,4 +22,9 @@
   <p><%= Tongue.dir %> | <%= Tongue.pair %> | <%= Tongue.greeting %> | <%= Tongue.named(:fr) %> | <%= Tongue.named(I18n.locale) %> | <%= Tongue.english %> | <%= tongue_mark %> | <%= tongue_title %></p>
   <p><%= url_for %> | <%= url_for(n: 4) %></p>
   <p><%= I18n.transliterate("Zoë naïf Straße #{params[:name]}") %> | <%= I18n.transliterate("Straße naïf", locale: :fr) %> | <%= I18n.transliterate("Straße", locale: :en) %></p>
+  <% mood = Tongue.mood(params[:mood]) %>
+  <p><%= mood[:word] %> <%= mood[:after] %> | <%= Tongue::Plate.motto %> | <%= Tongue::Plate.name("club") %></p>
+  <%= render "tongues/motto" %>
+  <% cache [ "motto", I18n.locale ] do %><%= render "tongues/motto" %><p><%= @count %></p><% end %>
+  <% cache "one for all" do %><p>For all, <%= @count %></p><% end %>
 </main>

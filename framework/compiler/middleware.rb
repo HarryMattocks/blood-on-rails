@@ -920,12 +920,12 @@ module Bor
         end
         nope("SecureRandom.#{n.name}", n)
       end
-      one = ->(what) { nope("#{k.name}.#{n.name} with these arguments", n) unless args.size == 1; need(settle(expr(args[0])), n.name).tap { |v| nope("#{k.name}.#{n.name} of #{show(v.type)}", n) unless %i[str safe].include?(v.type) } }
-      case [k.name, n.name]
+      one = ->(what) { nope("#{App.name_of(k)}.#{n.name} with these arguments", n) unless args.size == 1; need(settle(expr(args[0])), n.name).tap { |v| nope("#{App.name_of(k)}.#{n.name} of #{show(v.type)}", n) unless %i[str safe].include?(v.type) } }
+      case [App.name_of(k), n.name]
       when ["Rack::Utils", :unescape_path] then return hold("cx.rt.unescape_path(#{one.(:s).code})", :str)
       when ["Rack::Utils", :unescape] then return hold("cx.rt.unescape_form(#{one.(:s).code})?", :str)
       when ["Rack::Request", :new], ["ActionDispatch::Request", :new]
-        nope("#{k.name}.new of something that is not the request", n) unless args.size == 1 && expr(args[0]).type == :env
+        nope("#{App.name_of(k)}.new of something that is not the request", n) unless args.size == 1 && expr(args[0]).type == :env
         return V.new("0", k == Rack::Request ? :rack_request : :ad_request)
       when ["Mime::Type", :lookup] then return V.new(one.(:s).code, :mime)
       when ["IPAddr", :new] then return hold("cx.rt.ip(#{one.(:s).code})?", :ip)

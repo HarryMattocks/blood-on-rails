@@ -12,7 +12,7 @@ Source: https://github.com/HarryMattocks/blood-on-rails
 - `bor server --engine` uses our own Ruby engine, written in Blood, in place of Ruby. It is slower than YJIT.
 
 ## Requirements
-Linux x86-64, Rails 8, Ruby 3.3, clang, Blood 0.0.25 (https://blood-lang.org). Set-up: https://github.com/HarryMattocks/blood-on-rails/blob/master/docs/DEPLOY.md
+Linux x86-64 or macOS on Apple silicon, Rails 8, Ruby 3.3, clang, Blood 0.0.25 (https://blood-lang.org). Set-up: https://github.com/HarryMattocks/blood-on-rails/blob/master/docs/DEPLOY.md
 
 ## How it works
 1. The build starts the app once and asks Rails for its finished routes, callbacks, validations and associations.
@@ -22,20 +22,21 @@ Linux x86-64, Rails 8, Ruby 3.3, clang, Blood 0.0.25 (https://blood-lang.org). S
 5. The same requests are sent to Rails and to Blood, and every answer is compared.
 
 ## Compiled today
-Routes, callbacks, concerns, strong parameters, rate_limit, allow_browser, password sign-in and reset, sessions, signed cookies, CSRF, flash, rescue_from, ERB, partials, forms and their fields, Jbuilder, Turbo Frames and Streams, queries with joins, group and JSON columns, validations, callbacks and transactions, Rails.cache on Solid Cache or in memory, every time zone, translations in the default language, the app's own middleware, config.hosts and content security policies. SQLite and PostgreSQL.
+Routes, callbacks, concerns, strong parameters, rate_limit, allow_browser, password sign-in and reset, sessions, signed cookies, CSRF, flash, rescue_from, ERB, partials, forms and their fields, Jbuilder, Turbo Frames and Streams, queries with joins, group and JSON columns, validations, callbacks and transactions, Rails.cache on Solid Cache or in memory, every time zone, translations in every language of the app, jobs and mail put into Solid Queue, sessions in the cookie or the database, Rack::Deflater and Rack::Brotli, the app's own middleware, config.hosts and content security policies. SQLite and PostgreSQL.
 
 A branch that cannot be compiled sends only its own requests to Rails; what the request wrote is taken back first.
 
 ## Served by Ruby today
-Starting jobs, mail, uploads, WebSockets, broadcasts, pages in a language other than the default, encrypted attributes, and every page of an app with a middleware the compiler cannot follow (bor check names it). In large apps most pages still have a branch that goes to Ruby.
+Running jobs, sending mail, uploads, WebSockets, broadcasts, encrypted attributes, and every page of an app with a middleware the compiler cannot follow (bor check names it). In large apps many pages still have a branch that goes to Ruby.
 
 ## Benchmark
 Ryzen 5 5500U, one process each.
 - Compiled, small site with logins and a dozen middleware, SQLite, Rails with YJIT behind Thruster: article list 4,425 against 291 requests a second, article 5,982 against 285, sign-in form 8,314 against 484.
-- Two large private apps (94,000 and 161,000 lines) with nothing compiled: 0.98 and 1.00 times the speed of Rails with YJIT with `bor server`. The Ruby engine (`--engine`) ran at 0.56 and 0.66 on earlier versions of them.
+- A private app of 94,000 lines, PostgreSQL, page caches off: ten pages answered by compiled code, 2.4 to 5.0 times Rails with YJIT, mean 3.6. Of 400 of its pages crawled signed out, compiled code answered 111; 387 were the same as Rails byte for byte; 11 differ in which pictures load first (fragments that compiled code does not keep yet) and 2 in the order of two names.
+- A private app of 161,000 lines, nothing compiled when measured: 1.00 times the speed of Rails with YJIT with `bor server`. The Ruby engine (`--engine`) ran at 0.56 and 0.66 on earlier versions of both.
 
 ## Limits
-Blood is pre-alpha. Sessions, tokens and signatures are made by OpenSSL. Tested with Ruby 3.3 and Rails 8.1 only. Not tested on arm64 or macOS.
+Blood is pre-alpha. Sessions, tokens and signatures are made by OpenSSL. Tested with Ruby 3.3 and Rails 8.1 only. Not tested on Linux arm64 or Intel Macs.
 
 ## More
 - How it works: https://github.com/HarryMattocks/blood-on-rails/blob/master/docs/HOW_IT_WORKS.md

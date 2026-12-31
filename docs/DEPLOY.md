@@ -23,6 +23,7 @@ bor build                       # writes .bor/front; again after every change to
 bor server -p 3000              # Rails listens on 3001, on this machine only
 ```
 
+- **Memory for the build.** A small app needs 1 to 4 GB. For a large one count on 5 GB for a dozen big pages; all routes of a 94,000-line app did not fit in 12 GB as a release build.
 - **Settings.** `bor server` reads what the app reads. The compiled routes need the app's secret, from `SECRET_KEY_BASE` or
   from the credentials with `RAILS_MASTER_KEY` or `config/master.key`, and the database, from `DATABASE_URL`, or for SQLite
   `DATABASE_PATH` (`storage/production.sqlite3` if neither is set). Without them, Rails answers every request.
