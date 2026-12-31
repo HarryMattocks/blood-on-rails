@@ -188,7 +188,8 @@ module Bor
       r = @defs[[c, name, singleton]]
       r == :none ? nil : r
     end
-    FRAMEWORK = %r{/gems/(action|active|rail)[a-z]*-\d}
+    # Rails as gems (actionpack-8.1.2/), or taken from git, each of its gems a directory of rails-<commit>/.
+    FRAMEWORK = %r{/gems/(?:(action|active|rail)[a-z]*-\d|rails-\h+/(action|active|rail)[a-z]*/)}
     def framework?(file) = FRAMEWORK.match?(file) || file.start_with?("<", "(eval")
     # Every method and lambda of a file, by name and line.
     def nodes(file)

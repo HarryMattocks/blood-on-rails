@@ -462,21 +462,15 @@ module Bor
             next chain.(i + 1)
           when Proc
             file, line = filter.source_location
-            if file.end_with?("metal/allow_browser.rb")
-              # A version of the app's own that lets every browser in.
-              if (ours = hook(k, :allow_browser))
-                next chain.(i + 1) if ours.node.body.nil? || ours.node.body.body.all?(Prism::NilNode)
-                raise Unsupported.new("allow_browser of the app's own", cls)
-              end
-              # The shapes of User-Agent that browsers send are judged here as Rails judges them; any other is Rails'.
-              how = tmp
-              emit "let #{how} = cx.rt.browser_allowed()"
-              emit "if #{how} == 2 { fail cx.rt.elsewhere(\"a browser that Rails must judge\") }"
-              emit "if #{how} == 1 { return .Some(406) }"
-              next chain.(i + 1)
+            # A version of the app's own that lets every browser in.
+            if file.end_with?("metal/allow_browser.rb") && (ours = hook(k, :allow_browser))
+              next chain.(i + 1) if ours.node.body.nil? || ours.node.body.body.all?(Prism::NilNode)
+              raise Unsupported.new("allow_browser of the app's own", cls)
             end
             next chain.(i + 1) if file.include?("/importmap-rails-") || file.end_with?("request_forgery_protection.rb")
-            if file.end_with?("metal/content_security_policy.rb")
+            if file.end_with?("metal/allow_browser.rb")
+              run = browser_gate(filter, k)
+            elsif file.end_with?("metal/content_security_policy.rb")
               run = csp_callback(filter, k)
             elsif file.end_with?("metal/rate_limiting.rb")
               # rate_limit: counted in the cache as Rails counts it (cache.rb).

@@ -962,8 +962,16 @@ fn ua_version(b: [u8], at: u64, end: u64, mut minor: i64) -> i64 {
     major
 }
 fn ua_is(b: [u8], names: [(u64, u64)], k: u64, word: str) -> bool { k < names.len() && std.bytes.eq(b[names[k].0..names[k].1], word) }
-/// 0: the browser may come in; 1: it is too old; 2: Rails says.
-pub fn Rt.browser_allowed(r: Rt) -> u8 {
+/// Below the least version the app allows for this browser (-1: any version, -2: none): the version and its minor.
+fn ua_low(v: i64, minor: i64, need: i64, need_minor: i64) -> u8 {
+    if need == 0 - 1 { return 0 }
+    if need == 0 - 2 { return 1 }
+    if v < need || (v == need && minor < need_minor) { 1 } else { 0 }
+}
+/// 0: the browser may come in; 1: it is too old; 2: Rails says. With versions: :modern.
+pub fn Rt.browser_allowed(r: Rt) -> u8 { r.browser_allowed_with(17, 2, 120, 121, 106) }
+/// The same with the least versions the app gives: Safari's with its minor, Chrome's (Edge's with it), Firefox's, Opera's.
+pub fn Rt.browser_allowed_with(r: Rt, safari: i64, safari_minor: i64, chrome: i64, firefox: i64, opera: i64) -> u8 {
     let b = std.bytes.of_str(r.agent)
     if b.len() == 0 { return 0 }
     // An agent that is no browser the rule names (a search bot, curl, a monitor): the gem takes the first word for
@@ -1022,7 +1030,7 @@ pub fn Rt.browser_allowed(r: Rt) -> u8 {
         if ua_version(b, versions[0].0, versions[0].1, mut minor) < 0 { return 2 }
         let v = ua_version(b, versions[1].0, versions[1].1, mut minor)
         if v < 0 { return 2 }
-        return if v < 121 { 1 } else { 0 }
+        return ua_low(v, 0, firefox, 0)
     }
     if n < 3 || !ua_is(b, names, 0, "AppleWebKit") || ua_version(b, versions[0].0, versions[0].1, mut minor) < 0 { return 2 }
     // Chrome: AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 [Mobile] Safari/537.36 [Edg/120.0.0.0 | OPR/106.0.0.0]
@@ -1034,12 +1042,12 @@ pub fn Rt.browser_allowed(r: Rt) -> u8 {
             k += 1 }
         if k >= n || !ua_is(b, names, k, "Safari") || ua_version(b, versions[k].0, versions[k].1, mut minor) < 0 { return 2 }
         k += 1
-        if k == n { return if v < 120 { 1 } else { 0 } }
+        if k == n { return ua_low(v, 0, chrome, 0) }
         if k + 1 != n { return 2 }
         let last = ua_version(b, versions[k].0, versions[k].1, mut minor)
         if last < 0 { return 2 }
-        if ua_is(b, names, k, "Edg") { return if v < 120 { 1 } else { 0 } }
-        if ua_is(b, names, k, "OPR") { return if last < 106 { 1 } else { 0 } }
+        if ua_is(b, names, k, "Edg") { return ua_low(v, 0, chrome, 0) }
+        if ua_is(b, names, k, "OPR") { return ua_low(last, 0, opera, 0) }
         return 2
     }
     // Safari on a Mac, an iPhone or an iPad: AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 [Mobile/15E148] Safari/605.1.15
@@ -1057,7 +1065,7 @@ pub fn Rt.browser_allowed(r: Rt) -> u8 {
             for x in from..to { if !((b[x] >= '0' && b[x] <= '9') || (b[x] >= 'A' && b[x] <= 'Z')) { return 2 } }
             k += 1 }
         if k + 1 != n || !ua_is(b, names, k, "Safari") || ua_version(b, versions[k].0, versions[k].1, mut minor) < 0 { return 2 }
-        return if v < 17 || (v == 17 && small < 2) { 1 } else { 0 }
+        return ua_low(v, small, safari, safari_minor)
     }
     2
 }
