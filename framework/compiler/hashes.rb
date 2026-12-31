@@ -1826,7 +1826,9 @@ module Bor
           end
         end
         return V.new(nil, :options, {}) if rows.empty? && false
-        kt = rows.map { bare_some(_1[0].type) }.reduce { |a, b| join(a, b) } || :nil
+        # Pairs that are there already keep a key that is nil; one that a block makes is taken to be there, or it is Rails'.
+        nils = blk.nil?
+        kt = rows.map { nils ? _1[0].type : bare_some(_1[0].type) }.reduce { |a, b| join(a, b) } || :nil
         vt = rows.map { _1[1].type }.reduce { |a, b| join(a, b) } || :nil
         h = hash_new(kt, vt)
         code.each do |l|
@@ -1834,7 +1836,7 @@ module Bor
           k, v = rows[l[1..].to_i]
           # to_h { ... }.except(nil): a pair whose key is nil is left out, as it is in the end.
           if opt?(k.type) && @nil_keys_out && n.name == :to_h && n.location.end_offset == @nil_keys_out then some(k) { |y| hash_put(h, y, v) }; next end
-          k = need(k, :to_h) if opt?(k.type)
+          k = need(k, :to_h) if opt?(k.type) && !nils
           hash_put(h, k, v)
         end
         return h

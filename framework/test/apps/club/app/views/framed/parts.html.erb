@@ -10,3 +10,5 @@
 <% %w[main small attic].each do |h| %><%= Hall.named(h).seats(params[:n]&.to_i) %>,<%= Hall.named(h).sizes&.min.inspect %> <% end %>
 <%= trail(articles.first, kind) %> <%= trail(nil, kind) %>
 <%= shown("one", title: "x") %><% for_everyone do %><%= shown("two", title: "x", id: "y") %><% end %><%= ways(articles_path) %>
+<% [ "/vi/x0/middle.jpg", "/vi/x1/whole.jpg?a=1", "/vi/x2/odd.jpg", "/none.jpg", nil ].each do |u| %><%= [ 240, 400, 5000 ].map { |w| Poster.new(u).for(w).to_s }.join(" ") %>;<% end %>
+<%= apart("abc") %><%= apart("ab") %><%= apart(kind) %>

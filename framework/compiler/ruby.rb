@@ -411,8 +411,15 @@ module Bor
       # Every value on the right is taken before any name on the left is given one: `a, b = b, a`.
       v = n.value.is_a?(Prism::ArrayNode) && n.value.elements.none?(Prism::SplatNode) ? list_of(n.value.elements.map { |e| x = expr(e); static?(x) ? x : (x = real(x); hold(x.code, x.type)) }) : expr(n.value)
       v = held(real(v)) unless v.parts
+      # `a, b, = list`: the comma at the end only says that the list is taken apart.
+      more = n.rest unless n.rest.is_a?(Prism::ImplicitRestNode)
+      # Of a list that may be nil, nil gives nothing to any name.
+      if more && !v.parts && opt?(v.type) && arr?(v.type[1]) && v.type[1][1] != :nil
+        t = v.type[1]
+        v = hold("(match #{v.code} { .Some(x) => x, .None => #{arrays(t[1])}_new([]) })", t)
+      end
       # first, *rest = a list made when the program runs: the first ones by their places, the rest as a new list.
-      if n.rest && !v.parts && arr?(v.type) && v.type[1] != :nil
+      if more && !v.parts && arr?(v.type) && v.type[1] != :nil
         firsts = n.lefts.each_index.map { |i| index_of(v, from_ruby(i)) }
         t = v.type[1]
         tail = hold("#{arrays(t)}_new([])", v.type)
@@ -435,8 +442,8 @@ module Bor
         n.rights.each_with_index { |r, k| assign_to(r, lasts[k], n) }
         return v
       end
-      vs = spread(v, n.lefts.size + n.rights.size, !n.rest.nil?)
-      many_to(n.lefts, n.rest, n.rights, vs, n)
+      vs = spread(v, n.lefts.size + n.rights.size, !more.nil?)
+      many_to(n.lefts, more, n.rights, vs, n)
       v
     end
 

@@ -32,6 +32,16 @@ module FramedHelper
     end)
   end
 
+  def apart(text)
+    caps = text.to_s.match(/(\w)(\w)(\w)?/)&.captures
+    a, b, = caps
+    c, *d = caps
+    e, = caps
+    *f, g = caps
+    h, (i, j), = [ 1, [ 2, 3 ], 4 ]
+    [ a, b, c, d, e, f, g, h, i, j ].inspect
+  end
+
   def shown(name, **options)
     options = options.merge(loading: "lazy").except(:title) if @for_everyone
     image_tag "/icon.png", { alt: name, width: 3, srcset: nil }.merge(options)

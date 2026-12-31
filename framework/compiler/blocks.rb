@@ -186,6 +186,7 @@ module Bor
         a = "#{arrays(t)}[x.to_u64()]"
         return (0...n).map { |i| hold("(match #{v.code} { .Some(x) => (if #{a}.len() > #{i} { #{opt?(t) || any?(t) ? "#{a}[#{i}]" : "Option.Some(#{a}[#{i}])"} } else { #{nothing(t)} }), .None => #{nothing(t)} })", opt(t)) }
       end
+      nope("a list that may be nil taken apart with a rest") if all && opt?(v.type) && v.type[1].is_a?(Array) && v.type[1][0] == :arr
       # A tuple or nothing: each name gets its part, or nothing.
       if opt?(v.type) && v.type[1].is_a?(Array) && v.type[1][0] == :tup
         v = hold(v.code, v.type) unless v.code.match?(/\A[a-z_]\w*\z/)
