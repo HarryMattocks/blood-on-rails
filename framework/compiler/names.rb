@@ -449,6 +449,7 @@ module Bor
     end
     # Date.new(2026) and Date.new(2026, 7): the first of the year, of the month.
     def class_call(me, n, args, used)
+      said = engine_says(me.type[1], n, args) and return said
       return super unless me.type[1] == Date && %i[new civil].include?(n.name) && [1, 2].include?(args.size) && n.block.nil? && args.none? { _1.is_a?(Prism::KeywordHashNode) || _1.is_a?(Prism::SplatNode) }
       one = Prism.parse("1").value.statements.body[0]
       full = [*args, *[one] * (3 - args.size)]
@@ -551,6 +552,21 @@ module Bor
       from_ruby(ActionController::Base.helpers.javascript_path(v.lit))
     end
 
+    # TinyMCE::Rails::Engine.base, Turbo::Engine.engine_name: what an engine of a gem says of itself when nothing is
+    # given to it, a setting of the gem's that stands for as long as the server runs. Asked when the server starts: a
+    # text, a number, true, false or nothing. Asked of a method of the gem's own, or of Rails' plain readers of a name.
+    ENGINE_READERS = %i[engine_name railtie_name isolated?].freeze
+    def engine_says(k, n, args)
+      return nil unless k.is_a?(Class) && defined?(Rails::Railtie) && k < Rails::Railtie && args.empty? && n.block.nil? && k.respond_to?(n.name)
+      home = Object.const_source_location(k.name)&.first.to_s
+      return nil if home.empty? || home.start_with?("#{Rails.root}/") || @app.framework?(home)
+      m = k.method(n.name)
+      at = m.source_location&.first.to_s
+      own = !at.empty? && !at.start_with?("#{Rails.root}/") && !@app.framework?(at)
+      return nil unless m.parameters.none? { _1[0] == :req || _1[0] == :keyreq } && (own || ENGINE_READERS.include?(n.name))
+      fact(["engine_says", k.name, n.name.to_s], "what #{k.name} says of #{n.name}", n)
+    end
+
     # ---------- a constant that holds what the program cannot hold ----------
 
     # REDIS = Redis.new(url: ...) where there is one and nil where there is none: an object of a gem, which is another
@@ -583,6 +599,7 @@ module Bor
   class Facts
     module Asks
       def self.const_there(_app, name) = !Object.const_get(name).nil?
+      def self.engine_says(_app, klass, name) = Object.const_get(klass).public_send(name)
       def self.const_present(_app, name) = Object.const_get(name).present?
     end
   end

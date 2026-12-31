@@ -343,6 +343,12 @@ class LedgerController < ApplicationController
         RoomJob.perform_later(room, 1)
         RoomJob.perform_later(room, 1)
         RoomJob.perform_later("attic", 2)
+        # the key worked out of what a record says, and a list made on the way among the arguments
+        first = Entry.find(params[:id])
+        words = params[:text].to_s.split.uniq.reject { _1.size > 20 }
+        RoomJob.perform_later(first.title, first.id, words)
+        mixed = words.map { |w| w.size > 3 ? w : w.size }
+        RoomJob.perform_later(first.kind, 0, mixed)
         out << "queued"
       when "wide" # more columns than one word has bits: what changed, on both sides of the 64th
         w = params[:id] ? Wide.find(params[:id]) : Wide.create!(name: "wide")
@@ -667,6 +673,8 @@ class LedgerController < ApplicationController
       out << "#{SIDE_LOG.nil?} #{SIDE_LOG.present?} #{SIDE_LOG.blank?}"
       out << (SIDE_LOG.nil? ? "no side log" : "a side log")
       out << "#{request.present?} #{request.blank?}"
+      # what an engine of a gem says of itself
+      out << "#{Turbo::Engine.engine_name} #{Propshaft::Railtie.railtie_name} #{Turbo::Engine.isolated?}"
       # a member whose name asks a question
       out << [ 1, 3 ].map { |n| o = outcome_of(n); "#{o.done?} #{o.note.inspect}" }.join(" ")
       labelled = Stamp.where(label: params[:label].to_s).select(:entry_id).to_sql

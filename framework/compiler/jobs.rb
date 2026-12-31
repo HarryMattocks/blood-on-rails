@@ -87,13 +87,18 @@ module Bor
         wait = "Option.Some(#{w.type == :int ? "(#{w.code} * 1000000)" : w.code})"
       end
       # An argument ActiveJob would write in a way not done here: Rails starts this job.
+      key = nil
       parts = begin
-        ready || job_list(arg_nodes, n)
-      rescue Unsupported => e
-        return later!("#{k.name}.perform_later (#{e.message[0, 90]})", n)
-      end
-      key = begin
-        f[:limit] && !mail ? limit_key(k, arg_nodes, n) : nil
+        if f[:limit] && !mail && k.concurrency_key.is_a?(Proc)
+          # the key is worked out of the arguments: each is worked out once, for the key and for the job
+          nope("a limit's key worked out of arguments that are written out as lists or hashes", n) if arg_nodes.any? { |x| [Prism::ArrayNode, Prism::HashNode, Prism::KeywordHashNode, Prism::SplatNode, Prism::BlockArgumentNode].any? { x.is_a?(_1) } }
+          vals = arg_nodes.map { held(settle(expr(_1))) }
+          key = limit_key(k, vals, n)
+          ["[", *vals.each_with_index.flat_map { |v, i| (i.positive? ? [","] : []) + job_value(v, n) }, "]"]
+        else
+          key = limit_key(k, [], n) if f[:limit] && !mail
+          ready || job_list(arg_nodes, n)
+        end
       rescue Unsupported => e
         return later!("#{k.name}.perform_later (#{e.message[0, 90]})", n)
       end
@@ -110,15 +115,22 @@ module Bor
     end
     # The key a job's limit is kept under: the job's class, and what limits_concurrency names: a word, or a lambda
     # given the job's arguments (which are then asked for a second time, so they must be names or plain values).
-    def limit_key(k, arg_nodes, n)
+    def limit_key(k, vals, n)
       key = k.concurrency_key
       return V.new(text("#{k.name}/#{key}"), :str) unless key.is_a?(Proc)
-      plain = [Prism::LocalVariableReadNode, Prism::InstanceVariableReadNode, Prism::StringNode, Prism::SymbolNode, Prism::IntegerNode, Prism::NilNode, Prism::TrueNode, Prism::FalseNode]
-      nope("a limit's key worked out of arguments that are more than names", n) unless arg_nodes.all? { |x| plain.any? { x.is_a?(_1) } }
       node, file = @app.lambda_node(key)
-      v = settle(call_def(Def.new(Compiler::LambdaDef.new(:concurrency_key, node), file, k), nil, arg_nodes.map { settle(expr(_1)) }, n, kind: :module, mod: k))
+      v = settle(call_def(Def.new(Compiler::LambdaDef.new(:concurrency_key, node), file, k), nil, vals, n, kind: :module, mod: k))
       nope("a limit's key that is #{show(v.type)}", n) unless %i[str safe].include?(v.type)
       settle(V.new(nil, :str, nil, [from_ruby("#{k.name}/"), v]))
+    end
+    # One value as the text of its JSON.
+    def job_text(v, n)
+      parts = job_value(v, n)
+      return V.new(text(parts.join), :str) if parts.all?(String)
+      at = tmp
+      emit "let #{at} = cx.rt.begin()"
+      joined(parts).each { |p| emit "cx.rt.add(#{p.is_a?(Worked) ? p.code : text(p)})" }
+      hold("cx.rt.done(#{at})", :str)
     end
     # The pieces of a list of arguments as JSON: plain texts written here, and codes of texts worked out when run.
     def job_list(nodes, n)
@@ -164,6 +176,25 @@ module Bor
         emit "#{r} = #{inner}"
         emit "}"
         return [Worked.new(r)]
+      end
+      # What a column with words for its values says is the word.
+      return job_value(V.new(enum_value(held(v).code, t), :str), n) if t.is_a?(Array) && t[0] == :enum
+      # One of several kinds: written as the kind it is; a kind that is not written here is Rails' when it comes.
+      if any?(t)
+        r = fan(held(v)) do |x|
+          job_text(x, n)
+        rescue Unsupported
+          emit "if true { fail cx.rt.elsewhere(#{q("a job given #{show(x.type)}")}) }"
+          V.new("0", :never)
+        end
+        return [Worked.new(settle(r).code)]
+      end
+      # A list made while the program runs: each of its things, with commas between.
+      if arr?(t)
+        all = new_list(:str)
+        walk(held(v)) { |x| emit "#{slot(arrays(:str), all)}.push(#{job_text(settle(x), n).code})" }
+        call = Prism.parse('x.join(",")').value.statements.body[0]
+        return ["[", Worked.new(settle(typed_call(all, call, call.arguments.arguments, true)).code), "]"]
       end
       case t
       when :bool then [v.lit.nil? ? Worked.new(hold("(if #{v.code} { #{text("true")} } else { #{text("false")} })", :str).code) : v.lit.to_s]
