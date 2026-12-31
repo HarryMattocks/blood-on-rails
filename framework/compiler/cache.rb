@@ -173,18 +173,25 @@ module Bor
 
     def cacheable?(t)
       return true if PLAIN.include?(t) || kept_whole?(t)
-      # One of several kinds: what is of a kind that cannot be kept is Rails' to keep when it comes (to_cached).
-      return t[1].any? { cacheable?(_1) } if any?(t)
-      return t[1].all? { cacheable?(_1) } if tup?(t)
+      return t[1].all? { cacheable?(_1) } if any?(t) || tup?(t)
       return t[1] == :never || cacheable?(t[1]) if opt?(t)
       return t[1] == :nil || cacheable?(t[1]) if arr?(t)
       return (void?(t[1]) || cacheable?(t[1])) && (void?(t[2]) || cacheable?(t[2])) if hash?(t)
       false
     end
     # A value as the runtime's Marshal takes it: the number of its node.
+    # For a `write` (not a `fetch`, which works a value out again when it cannot keep it): a value of several kinds
+    # of which some can be kept is kept kind by kind, and one of another kind is Rails' to keep when it comes.
+    def kept_in_part?(t)
+      return true if cacheable?(t)
+      return t[1].any? { kept_in_part?(_1) } if any?(t)
+      return kept_in_part?(t[1]) if opt?(t) || arr?(t)
+      return (void?(t[1]) || cacheable?(t[1])) && (void?(t[2]) || kept_in_part?(t[2])) if hash?(t)
+      false
+    end
     def to_cached(v, n)
       v = real(v)
-      nope("#{show(v.type)} in the cache", n) unless cacheable?(v.type)
+      nope("#{show(v.type)} in the cache", n) unless cacheable?(v.type) || (@written_whole && kept_in_part?(v.type))
       t = v.type
       return "cx.rt.mv_nil()" if t == :nil || t == [:opt, :never]
       return "cx.rt.mv_#{t}(#{settle(v).code})" if PLAIN.include?(t)
@@ -426,7 +433,12 @@ module Bor
       name, value = cache_args(args, n, [2])
       cache_ready
       key, _, listed = cache_keyed(name, n)
-      node = to_cached(expr(value), n)
+      was, @written_whole = @written_whole, true
+      node = begin
+        to_cached(expr(value), n)
+      ensure
+        @written_whole = was
+      end
       version = cache_version(o, n, listed)
       compress, threshold = cache_packing(o, n)
       fresh = o[:unless_exist] ? settle(o[:unless_exist]) : from_ruby(false)
