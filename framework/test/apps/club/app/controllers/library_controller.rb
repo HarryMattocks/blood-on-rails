@@ -197,8 +197,10 @@ class LibraryController < ApplicationController
     piece = drop ? Article.order(:id).first : "7"
     longer = Article.where("id > #{params[:of].to_s.size} AND id < #{1000 + sizes.size}").where(params[:below].present? ? "id < #{params[:below].to_i}" : "").count
     talked = Article.where(Comment.where("comments.article_id = articles.id").where("comments.id > #{params[:below].to_i}").arel.exists).count
+    among = Article.where("id IN (?) AND id NOT IN (?)", [ 1, params[:below].to_i, sizes.size + 2 ], []).count
+    out = Article.where("title IS NOT NULL AND status IN (?)", Article.statuses.values_at(:published, :archived)).count
     read = Loofah.html5_fragment(params[:of].to_s.gsub(/<br\s*\/?>/i, "\n")).scrub!(:prune).text(encode_special_chars: false)
-    render plain: "#{pair.first} and #{pair.last}; kept #{sizes.except(*drop).map { |k, v| "#{k}=#{v}" }.join(" ")}; all of #{all.join("+")} (#{all.size}); to #{article_path(piece)}; read as [#{read}]; #{longer} with longer numbers; #{talked} talked about; the minute ends #{at.end_of_minute.iso8601(6)}, the hour #{at.end_of_hour.iso8601(6)}, " \
+    render plain: "#{pair.first} and #{pair.last}; kept #{sizes.except(*drop).map { |k, v| "#{k}=#{v}" }.join(" ")}; all of #{all.join("+")} (#{all.size}); to #{article_path(piece)}; read as [#{read}]; #{longer} with longer numbers; #{talked} talked about; #{among} among those named, #{out} out; the minute ends #{at.end_of_minute.iso8601(6)}, the hour #{at.end_of_hour.iso8601(6)}, " \
                   "in UTC #{at.utc.end_of_minute.iso8601(6)} and #{at.utc.end_of_hour.iso8601(6)}; now #{Time.now.utc.end_of_minute.usec}"
   end
 

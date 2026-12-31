@@ -99,6 +99,26 @@ module Bor
       emit "}"
       V.new(out, me.type)
     end
+    # where("status IN (?)", [a, b, c]): a list that is written out stands in its place thing by thing, as Rails
+    # writes it; an empty one is NULL there.
+    def where_sql(me, sql, more, n, no = false)
+      return super if more.empty? || more.last.is_a?(Prism::KeywordHashNode) || sql.count("?") != more.size
+      vs = more.map { expr(_1) }
+      each = vs.zip(more).map { |v, a| given(v, a) }
+      # the things of a list that is written out, or that the source spells whole
+      things = ->(v) { v.parts && v.parts[0] == :list ? v.parts[1] : v.lit.is_a?(Array) && v.lit.all? { |x| [Integer, String, Symbol, V].any? { x.is_a?(_1) } } ? v.lit.map { _1.is_a?(V) ? _1 : from_ruby(_1) } : nil }
+      return super(me, sql, each, n, no) unless vs.any? { things.(_1) }
+      i = -1
+      out = []
+      sql = sql.gsub("?") do
+        v = vs[i += 1]
+        all = things.(v) or next (out << each[i]; "?")
+        next "NULL" if all.empty?
+        all.each { |x| out << given(x, more[i]) }
+        (["?"] * all.size).join(",")
+      end
+      super(me, sql, out, n, no)
+    end
     def put_together?(node)
       return false if node.is_a?(Prism::KeywordHashNode) || node.is_a?(Prism::HashNode) || node.is_a?(Prism::StringNode) || node.is_a?(Prism::SymbolNode)
       _, v = lines { whole_text(expr(node)) }
