@@ -61,14 +61,19 @@ module Bor
       return super unless n.name == :transliterate && args.size.between?(1, 2) && !args[0].is_a?(Prism::KeywordHashNode)
       o = args[1] ? (args[1].is_a?(Prism::KeywordHashNode) && expr(args[1]).lit) : {}
       nope("I18n.transliterate with these options", n) unless o && (o.keys - [:locale]).empty? && (o[:locale].nil? || o[:locale].lit)
-      lang = o[:locale] ? o[:locale].lit.to_sym : t_lang.to_sym
-      rule = I18n.t(:"i18n.transliterate.rule", locale: lang, resolve: false, default: {})
-      nope("I18n.transliterate by a rule that is code", n) unless rule.is_a?(Hash)
-      table = I18n::Backend::Transliterator::HashTransliterator::DEFAULT_APPROXIMATIONS.merge(rule.to_h { |k, v| [k.to_s, v.to_s] })
-      nope("I18n.transliterate by a table with more than letters in it", n) unless table.all? { |k, v| k.is_a?(String) && k.size == 1 && !k.ascii_only? && v.is_a?(String) && !v.include?("\0") }
       v = held(need(settle(expr(args[0])), :transliterate))
       nope("I18n.transliterate(#{show(v.type)})", n) unless %i[str safe sym].include?(v.type)
-      hold("cx.rt.translit(#{v.code}, #{text(table.sort.map { |k, x| "#{k}\0#{x}\0" }.join)})?", :str)
+      # The table is the one of the language named, or of the page's: each language's is written out.
+      one = lambda do
+        rule = I18n.t(:"i18n.transliterate.rule", locale: t_lang.to_sym, resolve: false, default: {})
+        nope("I18n.transliterate by a rule that is code", n) unless rule.is_a?(Hash)
+        table = I18n::Backend::Transliterator::HashTransliterator::DEFAULT_APPROXIMATIONS.merge(rule.to_h { |k, x| [k.to_s, x.to_s] })
+        nope("I18n.transliterate by a table with more than letters in it", n) unless table.all? { |k, x| k.is_a?(String) && k.size == 1 && !k.ascii_only? && x.is_a?(String) && !x.include?("\0") }
+        t = table.sort.map { |k, x| "#{k}\0#{x}\0" }.join
+        V.new(text(t), :str, t)
+      end
+      table = o[:locale] ? in_lang(o[:locale].lit.to_sym, &one) : by_lang(&one)
+      hold("cx.rt.translit(#{v.code}, #{table.code})?", :str)
     end
     # Model.uncached { ... }: the block. Nothing here remembers a query within a request, so there is nothing to go round.
     def class_call(me, n, args, used)

@@ -235,7 +235,7 @@ module Bor
       return enum_words(from_ruby(k.public_send(n.name).to_h)) if enum_map?(k, n, args)
       return V.new("0", :rails_app) if k == Rails && n.name == :application && args.empty?
       return V.new("0", :rails_cache) if k == Rails && n.name == :cache && args.empty?
-      setting(k, n, args) || (args.empty? && n.block.nil? && k.name && config_object(k, n)) || super
+      setting(k, n, args) || (args.empty? && n.block.nil? && Module.instance_method(:name).bind_call(k) && config_object(k, n)) || super
     end
     def rails_app_call(me, n, args, used)
       return fact(["secret_base"], "the app's secret", n) if n.name == :secret_key_base && args.empty?

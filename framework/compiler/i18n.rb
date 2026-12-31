@@ -51,11 +51,10 @@ module Bor
       end
       is = ->(ls) { ls.map { "cx.rt.lang == #{langs.index(_1)}" }.join(" || ") }
       groups = arms.group_by { |_, code, v| code ? [code, v] : v.message }.values
-      # Texts that are written out, nothing to work out: one expression.
-      if good.size == arms.size && arms.all? { |_, code, v| code.empty? && v.lit.is_a?(String) && %i[str safe].include?(v.type) } && arms.map { _3.type }.uniq.size == 1
-        rest = groups.find { |g| g.any? { _1[0] == langs[0] } }
-        picks = (groups - [rest]).map { |g| "if #{is.(g.map(&:first))} { #{text(g[0][2].lit)} } else " }
-        return V.new("(#{picks.join}{ #{text(rest[0][2].lit)} })", arms[0][2].type)
+      # Texts that are written out, nothing to work out: one look into the table of the program's words, which has
+      # a row for each such text and a place in it for each language.
+      if good.size == arms.size && arms.all? { |_, code, v| code.empty? && ((v.lit.is_a?(String) && %i[str safe].include?(v.type)) || (v.lit.is_a?(Symbol) && v.type == :sym)) } && arms.map { _3.type }.uniq.size == 1
+        return V.new("cx.rt.word(#{word_row(arms.map { _3.lit.to_s })})", arms[0][2].type)
       end
       settled = groups.map { |g| g[0][1] ? [g, *lines { @fn.lines.concat(g[0][1]); real(g[0][2]) }] : [g, nil, g[0][2]] }
       t = settled.select { _2 }.map { _3.type }.reject { _1 == :never }.reduce { |a, b| join(a, b) } || :nil
@@ -73,6 +72,15 @@ module Bor
       end
       emit "}"
       t == :nil ? NIL : V.new(out, t)
+    end
+    # The row of a text that differs between languages, in the table the program fills when it starts.
+    def word_row(texts) = (@word_rows ||= {})[texts] ||= @word_rows.size
+    # The table itself, as the start of the program reads it: for each row and language where the text lies among
+    # the program's texts, sixteen letters each.
+    def words_start
+      return "" if (@word_rows || {}).empty?
+      table = @word_rows.keys.flat_map { |row| row.map { |t| format("%016x", text(t)[/v: (\d+)/, 1].to_i) } }.join
+      "r.words_load(#{text(table)}, #{langs.size})"
     end
     # The page's language becomes the one named: a language the app has, or the request is Rails' (which raises).
     def lang_set(v, n)

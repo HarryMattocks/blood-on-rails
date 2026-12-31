@@ -42,3 +42,8 @@ fr:
       delimiter: " "
       separator: ","
       precision: 2
+  i18n:
+    transliterate:
+      rule:
+        "ß": "sz"
+        "ï": "y"

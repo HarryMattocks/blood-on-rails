@@ -84,6 +84,8 @@ pub struct Rt {
     kept_name: str, kept_for: i64, kept_table: str, kept_rest: str, kept_row: u8, kept_csrf: str, kept_why: str, kept_some: bool, touched: bool,
     // the language of the page: its place among the app's languages, the first being I18n.default_locale
     lang: u64,
+    // the program's texts that differ between languages: for each a row, with a place for each language (filled at the start)
+    words: Vec<S>, tongues: u64,
     // the optional part in front of the page's address (/fr/...), when it was given, and its name
     front: S, front_key: S,
     // what the app's default_url_options says stands there in every link (path_params), and its name
@@ -97,7 +99,7 @@ pub fn Rt.new(db: u64) -> Rt {
         params: [], slots: [], binds: [], rels: [], given: [], unsure: false, failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_read: false,
-        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, json_keep: (true, true), json_kept: false, ords: [], told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, squeeze: 0, packs: 0, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, touched: false, lang: 0, front: nil, front_key: nil, said: nil, said_key: nil,
+        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, json_keep: (true, true), json_kept: false, ords: [], told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, squeeze: 0, packs: 0, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, touched: false, lang: 0, words: [], tongues: 1, front: nil, front_key: nil, said: nil, said_key: nil,
     }
 }
 
@@ -232,6 +234,26 @@ pub fn Rt.line_of(r: Rt, lines: S, i: i64) -> S {
     }
     S { v: 0 }
 }
+/// Fills the table of texts by language from its sixteen letters a place (where the text lies in `Rt.text`).
+pub fn Rt.words_load(mut r: Rt, table: S, tongues: u64) {
+    let from = table.from()
+    let n = table.len()
+    r.tongues = tongues
+    r.words = []
+    let i: u64 = 0
+    while i + 16 <= n {
+        let v: u64 = 0
+        for k in 0..16 {
+            let c = r.text.byte(from + i + k)
+            let d: u64 = if c >= 'a' { (c - 'a').to_u64() + 10 } else { (c - '0').to_u64() }
+            v = v * 16 + d
+        }
+        r.words.push(S { v })
+        i += 16
+    }
+}
+/// A text in the page's language, by its row.
+@inline(always) pub fn Rt.word(r: Rt, row: u64) -> S { r.words[row * r.tongues + r.lang] }
 /// The form a language gives a number (one, few, many...): its place in the language's forms, read from a table that
 /// has a letter for each number from 0 on; -1 for a number the table does not reach.
 pub fn Rt.plural_form(r: Rt, table: S, n: i64) -> i64 {
