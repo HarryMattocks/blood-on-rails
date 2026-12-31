@@ -497,9 +497,10 @@ fn Rt.seen_ascii(mut r: Rt, s: S) -> bool {
     r.rx_plain
 }
 
-/// A pattern as the matchers read it: its program, and which signs it can begin with. `any` is one that may match nothing
+/// A pattern as the matchers read it: its program, and how a match can begin: with which sign (`first`), with which two
+/// (`pair`, one bit for each), and whether one sign can be all of it (`one`). `any` is a pattern that may match nothing
 /// or whose beginning cannot be told, so every place is tried.
-pub struct Pattern { p: Vec<u8>, any: bool, first: Vec<bool>, second: Vec<bool>, two: bool }
+pub struct Pattern { p: Vec<u8>, any: bool, first: Vec<bool>, one: Vec<bool>, pair: Vec<u64> }
 
 /// The pattern of a program in hexadecimal, which begins at `start`. One of the program's own texts is read once.
 fn Rt.pattern(mut r: Rt, prog: S, start: u64) -> u64 {
@@ -524,49 +525,80 @@ fn Rt.pattern(mut r: Rt, prog: S, start: u64) -> u64 {
     if own { r.rx_at.insert(prog.v, k) }
     k
 }
-fn rx_begins(move p: Vec<u8>, start: u64) -> Pattern {
-    let first: Vec<bool> = []
-    let second: Vec<bool> = []
-    for _k in 0..256 { first.push(false)
-        second.push(false) }
-    let any = false
-    let two = false
+/// What stands next where a match goes on from `from`: the places that take a sign. True when it may end there, or when
+/// that cannot be told. What takes nothing (a place, a group, a look to either side) is gone past: it can only refuse.
+fn rx_ahead(p: [u8], from: u64, mut out: Vec<u64>) -> bool {
     let seen: Vec<u64> = []
-    let todo: Vec<u64> = [start]
-    while todo.len() > 0 && !any {
+    let todo: Vec<u64> = [from]
+    while todo.len() > 0 {
         let pc = todo[todo.len() - 1]
         todo.truncate(todo.len() - 1)
         let again = false
         for k in 0..seen.len() { if seen[k] == pc { again = true } }
         if again { continue }
         seen.push(pc)
+        if seen.len() > 400 { return true }
         let op = p[pc]
-        if seen.len() > 300 { any = true }
-        else if op == 1 { for c in 0..128 { if rx_in(p, pc + 1, c.to_u8()) { first[c] = true } } }
-        else if op == 12 { for c in 0..128 { if rx_in(p, pc + 1, c.to_u8()) { first[c] = true } }
-            for c in 128..256 { first[c] = true } }
-        else if op == 13 && p[pc + 1] > 0 { first[p[pc + 2].to_u64()] = true }
+        if op == 1 || op == 12 || op == 16 || (op == 13 && p[pc + 1] > 0) { out.push(pc) }
         else if op == 2 || op == 9 { todo.push(rx_at(p, pc + 1))
             todo.push(rx_at(p, pc + 3)) }
         else if op == 3 { todo.push(rx_at(p, pc + 1)) }
         else if op == 4 || op == 6 { todo.push(pc + 2) }
         else if op == 5 { todo.push(pc + 18) }
+        else if op == 8 { todo.push(rx_at(p, pc + 2)) }
+        else if op == 15 { todo.push(rx_at(p, pc + 3)) }
         else if op == 14 { todo.push(pc + 1) }
-        else { any = true }
+        else { return true }
     }
-    // Two signs in a row at the very beginning, as in a word that is spelled out: both are looked at.
-    let pc = start
-    while p[pc] == 14 || p[pc] == 6 { pc += if p[pc] == 14 { 1 } else { 2 } }
-    if !any && p[pc] == 1 {
-        let on = pc + 17
-        while p[on] == 6 { on += 2 }
-        if p[on] == 1 { two = true
-            for c in 0..128 { if rx_in(p, on + 1, c.to_u8()) { second[c] = true } } }
+    false
+}
+/// Whether the sign `c` can be the first that the step at `pc` takes.
+fn rx_takes(p: [u8], pc: u64, c: u64) -> bool {
+    let op = p[pc]
+    if op == 13 { return p[pc + 2].to_u64() == c }
+    if c >= 128 { return op != 1 }
+    if op == 16 { return rx_table(p, rx_at(p, pc + 1), c.to_u32()) }
+    rx_in(p, pc + 1, c.to_u8())
+}
+fn rx_begins(move p: Vec<u8>, start: u64) -> Pattern {
+    let first: Vec<bool> = []
+    let one: Vec<bool> = []
+    for _k in 0..256 { first.push(false)
+        one.push(false) }
+    let pair: Vec<u64> = []
+    for _k in 0..1024 { pair.push(0) }
+    let begin: Vec<u64> = []
+    let any = rx_ahead(p, start, mut begin)
+    if any { return Pattern { p, any, first, one, pair } }
+    for at in begin {
+        let mine: Vec<u64> = []
+        for c in 0..256 { if rx_takes(p, at, c) { mine.push(c)
+                first[c] = true } }
+        // What comes second, where the first is one sign or a few; else any sign may.
+        let next: Vec<u64> = []
+        let open = true
+        if mine.len() <= 12 && p[at] == 1 { open = rx_ahead(p, at + 17, mut next) }
+        let two: Vec<u64> = []
+        if !open { for c in 0..256 {
+                let some = false
+                for k in next { if !some && rx_takes(p, k, c) { some = true } }
+                if some { two.push(c) } } }
+        for c in mine {
+            if open { one[c] = true
+                for k in 0..4 { pair[c * 4 + k] = 18_446_744_073_709_551_615 } }
+            else { for d in two { pair[c * 4 + (d >> 6)] = pair[c * 4 + (d >> 6)] | (1u64 << (d & 63)) } }
+        }
     }
-    Pattern { p, any, first, second, two }
+    Pattern { p, any, first, one, pair }
 }
 @inline(always) fn Pattern.may_start(q: Pattern, b: [u8], pos: u64) -> bool {
-    q.any || (pos < b.len() && q.first[b[pos].to_u64()] && (!q.two || (pos + 1 < b.len() && q.second[b[pos + 1].to_u64()])))
+    if q.any { return true }
+    if pos >= b.len() { return false }
+    let c = b[pos].to_u64()
+    if !q.first[c] { return false }
+    if pos + 1 >= b.len() { return q.one[c] }
+    let d = b[pos + 1].to_u64()
+    (q.pair[c * 4 + (d >> 6)] >> (d & 63)) & 1 == 1
 }
 /// The next place at or after `pos` where the pattern may start; the end of the text when there is none.
 fn Pattern.next_start(q: Pattern, b: [u8], pos: u64) -> u64 {

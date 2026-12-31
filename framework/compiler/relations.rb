@@ -407,7 +407,7 @@ module Bor
           # All but what a compiled record never holds.
           # Whole records are read whatever was left out: they answer everything the narrower ones would. (Asking
           # one of them for what was left out is an error in Rails; here it would be answered.)
-          nope("select of #{args.map(&:slice).join(", ")}", n) unless names[0].all? { |x| cols(c).any? { _1.name == x.to_s } }
+          nope("select of #{args.map(&:slice).join(", ")}", n) unless names[0].all? { |x| @app.columns(c).any? { _1.name == x.to_s } }
           return (cols(c).map(&:name) - names[0].map(&:to_s)).empty? ? me : hold("cx.rt.rel_copy(#{me.code})", me.type)
         end
         nope("select of #{args.map(&:slice).join(", ")}", n) unless names.all? { |x| x.is_a?(Symbol) && cols(c).any? { _1.name == x.to_s } }
