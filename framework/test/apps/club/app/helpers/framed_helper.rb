@@ -99,6 +99,12 @@ module FramedHelper
   def host_of(value) = URI.parse(value).host
   def plain_of(text, html) = strip_tags(html ? tag.b(text) : text)
 
+  def sized(label:, size: 3, mark: "none", more: nil) = "#{label.inspect} #{size.inspect} #{mark.inspect} #{more.inspect}"
+  def sizes(big)
+    one = big ? { label: "a", size: 9 } : { label: "b", mark: "m", more: 1 }
+    [ sized(**one), sized(label: "c", **(big ? { size: 1 } : {})), sized(**(big ? { label: "d", size: nil } : { label: "e" })) ].join(";")
+  end
+
   def shown(name, **options)
     options = options.merge(loading: "lazy").except(:title) if @for_everyone
     image_tag "/icon.png", { alt: name, width: 3, srcset: nil }.merge(options)

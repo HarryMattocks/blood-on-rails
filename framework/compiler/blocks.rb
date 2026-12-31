@@ -412,6 +412,10 @@ module Bor
       vals = args.map { |a| static?(a) ? a : settle(a) }
       # After something that always raises, nothing is called.
       return V.new("0", :never) if vals.any? { _1.type == :never } || named.values.any? { _1.type == :never }
+      # What is given on one path only is what the method says it is without, on the other.
+      if ps && named.any? { |_, v| v.is_a?(V) && maybe(v) }
+        named = named.to_h { |k, v| (p = ps.keywords.find { _1.name == k }) ? [k, given_or_default(v, p, d.node.respond_to?(:name) ? d.node.name.to_s : "a lambda", node)] : [k, v] }
+      end
       in_place = (@in_place ||= {}.compare_by_identity)[d.node] || uses_block?(d) || (ps && (ps.rest || ps.keyword_rest || ps.posts.any? || ps.requireds.any?(Prism::MultiTargetNode))) || vals.any? { static?(_1) } || named.values.any? { static?(_1) } ||
         (named.any? && (ps.nil? || ps.keywords.empty?))
       unless in_place
@@ -464,7 +468,7 @@ module Bor
       @fn_rest = vals if rest.is_a?(Prism::RestParameterNode) && rest.name.nil?
       posts.each { |r| take(given, r, tail.shift) }
       keys.each do |k|
-        if named.key?(k.name) then given[k.name] = named.delete(k.name)
+        if named.key?(k.name) then given[k.name] = given_or_default(named.delete(k.name), k, name, node)
         elsif k.is_a?(Prism::RequiredKeywordParameterNode) then nope("missing keyword: :#{k.name}", node) end
       end
       if late then given[krest.name] = late
@@ -473,6 +477,31 @@ module Bor
       given
     end
 
+    PLAIN_DEFAULTS = [Prism::NilNode, Prism::TrueNode, Prism::FalseNode, Prism::IntegerNode, Prism::FloatNode, Prism::SymbolNode, Prism::StringNode].freeze
+    # A value given by a name that is there on one path only (`**(big ? { size: 3 } : {})`): where it is not given, the
+    # name has what it is without one, and not nil.
+    def given_or_default(v, param, whose, node)
+      on = v.is_a?(V) && maybe(v) or return v
+      if param.is_a?(Prism::RequiredKeywordParameterNode)
+        emit "if !(#{on}) { fail cx.rt.elsewhere(#{q("#{param.name}: is not given to #{whose}")}) }"
+        return static?(v) ? V.new(v.code, v.type, v.lit, v.parts) : opt?(v.type) ? need(V.new(v.code, v.type), param.name) : V.new(v.code, v.type)
+      end
+      return V.new(v.code, v.type) if param.value.is_a?(Prism::NilNode) && opt?(v.type) && !static?(v)
+      nope("#{param.name}: of #{whose}, given on one path only and with a default that is worked out", node) unless PLAIN_DEFAULTS.any? { param.value.is_a?(_1) }
+      v = V.new(v.code, v.type, v.lit, v.parts)
+      code, x = lines { settle(real(v)) }
+      other, d = lines { settle(expr(param.value)) }
+      t = join(x.type, d.type)
+      out = tmp
+      emit "let #{out}: #{blood(t)} = #{zero(t)}"
+      [[on, code, x], ["!(#{on})", other, d]].each do |c, side, y|
+        emit "if #{c} {"
+        @fn.lines.concat(side)
+        emit "#{out} = #{coerce(y, t, node).code}"
+        emit "}"
+      end
+      V.new(out, t)
+    end
     def inline(d, me, given, blk, node, kind:, mod:, cls:)
       (@inlining ||= []).count { _1.equal?(d.node) } > 3 and nope("a method that calls itself and is written out in place (#{d.node.respond_to?(:name) ? d.node.name : "lambda"})", node)
       @inlining << d.node

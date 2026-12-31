@@ -3,7 +3,9 @@ module Bor
   # the controller and the action. Mostly it does not: then the functions are the same but for their numbers, and one of
   # them does for all. An app's layout would otherwise be there as often as it has pages.
   module Merge
-    TEMP = /\b((?:nil_|[a-z])?)t(\d+)\b/
+    TEMP = /\b((?:nil_|[a-z])?)t(\d+)(?=\b|_[a-z]\b)/
+    # A local of the app whose kind changed on the way has a second place (v_date_17__).
+    AGAIN = /\b(v_\w*?_)(\d+)__\b(?!\()/
     # A local of an inlined block or helper says in its name which one (v_f12_p3_photo); a leap out of a block has a
     # number (blocks.rb).
     FRAME = /\bv_((?:[a-z]?\d+_)+)(?=\w)(?!\w*\()/
@@ -273,9 +275,10 @@ module Bor
       texts = texts.map do |t|
         seen = {}
         frames = {}
+        places = {}
         own = mine.shift
         t = t.gsub(LEAP) { "cx.rt.jump #{$1} #{own[$2]&.then { |x| LEAPS + x } || $2}" } unless own.empty?
-        in_code(t) { |c| c.gsub(TEMP) { "#{$1}t#{seen[$2] ||= seen.size + 1}" }.gsub(FRAME) { "v_#{frames[$1] ||= frames.size + 1}_" } }
+        in_code(t) { |c| c.gsub(TEMP) { "#{$1}t#{seen[$2] ||= seen.size + 1}" }.gsub(FRAME) { "v_#{frames[$1] ||= frames.size + 1}_" }.gsub(AGAIN) { "#{$1}#{places[$2] ||= places.size + 1}__" } }
       end
       parts = texts.map { |t| t.split(/\b([a-zA-Z_]\w*)(?=\()/) }
       # Two functions are the same when they read the same and what they call is the same. First all callees count as

@@ -388,6 +388,22 @@ module Bor
       call_def(d, nil, vals, n, kind: :controller, mod: d.owner, named:)
     end
 
+    # Locals that are given on one path only take the partial's own default on the other.
+    def partial(name, locals)
+      if locals.is_a?(Hash) && locals.values.any? { |v| v.is_a?(V) && maybe(v) }
+        dir, base = name.include?("/") ? [File.dirname(name), File.basename(name)] : [view_dir(name), name]
+        v = @app.view("#{dir}/_#{base}", @fn.format || "html")
+        ps = v && strict_locals(v)
+        locals = locals.to_h do |k, x|
+          next [k, x] unless x.is_a?(V) && maybe(x)
+          p = ps && ps != :none && ps.keywords.find { _1.name == k }
+          nope("the local #{k} of #{name}, given on one path only", nil) unless p
+          [k, given_or_default(x, p, name, nil)]
+        end
+      end
+      super
+    end
+
     # Of a value of several kinds, the text it is when it is one; nil stays nil, and any other kind is Rails' to judge.
     def only_text(v, what, n)
       return v unless any?(v.type)

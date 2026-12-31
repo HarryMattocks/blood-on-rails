@@ -27,3 +27,4 @@
 <% given = { word: "a", size: 7 } %><% given[:shade] = "red" if @join %><% [ 1 ].each do %><%= render "framed/shaded", **given %><% end %><% less = { word: "b" } %><% less[:size] = nil if @join %><%= render "framed/shaded", **less %>
 <%= drawn(kind) %><%= drawn(nil) %><%= stacked("a & b", kind) %><%= host_of(@join ? "https://club.test/x" : [ "http://a.test/", nil ].first) %><%= plain_of("a < b", @join) %>
 <%= simple_format("one\n\ntwo", {}, wrapper_tag: "p") %><%= Rails.application.routes.url_helpers.articles_path %><%= Rails.application.routes.url_helpers.article_path(articles.first) %>
+<%= sizes(@join) %><%= render "framed/shaded", **(@join ? { word: "p" } : kind ? { word: "q", size: 1 } : { word: "r", shade: "blue" }) %>
