@@ -73,6 +73,8 @@ pub struct Rt {
     // a session kept in the database: the cookie's name (empty where sessions are in the cookie), how long it lasts, how its
     // cookie ends; what was found for this request (0 no cookie, 1 a row read whole, 2 Rails' to read and why, 3 no row) and whether the page looked
     kept_name: str, kept_for: i64, kept_table: str, kept_rest: str, kept_row: u8, kept_csrf: str, kept_why: str, kept_some: bool, touched: bool,
+    // the language of the page: its place among the app's languages, the first being I18n.default_locale
+    lang: u64,
 }
 
 pub fn Rt.new(db: u64) -> Rt {
@@ -82,7 +84,7 @@ pub fn Rt.new(db: u64) -> Rt {
         params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_read: false,
-        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, touched: false,
+        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, touched: false, lang: 0,
     }
 }
 
@@ -137,6 +139,7 @@ pub fn Rt.reset(mut r: Rt) {
     r.ctype = ""
     r.performed = false
     r.vary = false
+    r.lang = 0
 }
 
 // ---------- text ----------
@@ -149,6 +152,32 @@ pub fn Rt.str(mut r: Rt, b: [u8]) -> S {
 @inline(always) pub fn Rt.view(r: Rt, s: S) -> [u8] { r.text.view_range(s.from(), s.from() + s.len()) }
 pub fn Rt.owned(r: Rt, s: S) -> str { std.text.from_utf8_lossy(r.view(s)) }
 pub fn Rt.same(r: Rt, a: S, b: S) -> bool { a.v == b.v || (a.len() == b.len() && std.bytes.eq(r.view(a), r.view(b))) }
+/// Whether a key of a text has an empty part ("a..b", "a.", ".a", ""): I18n drops such parts, so it names another text.
+pub fn Rt.key_gap(r: Rt, key: S) -> bool {
+    let b = r.view(key)
+    if b.len() == 0 || b[0] == '.' || b[b.len() - 1] == '.' { return true }
+    for i in 1..b.len() { if b[i] == '.' && b[i - 1] == '.' { return true } }
+    false
+}
+/// Line `i` of a text, counted from 0: one of the names a language has for the months or the days. Past the last: "".
+pub fn Rt.line_of(r: Rt, lines: S, i: i64) -> S {
+    let b = r.view(lines)
+    let at: u64 = 0
+    let n: i64 = 0
+    while at <= b.len() {
+        let end = std.bytes.find_byte(b, at, b.len(), '\n')
+        if n == i { return S.at(lines.from() + at, end - at) }
+        n += 1
+        at = end + 1
+    }
+    S { v: 0 }
+}
+/// The form a language gives a number (one, few, many...): its place in the language's forms, read from a table that
+/// has a letter for each number from 0 on; -1 for a number the table does not reach.
+pub fn Rt.plural_form(r: Rt, table: S, n: i64) -> i64 {
+    if n < 0 || n.to_u64() >= table.len() { return 0 - 1 }
+    (r.view(table)[n.to_u64()] - 'a').to_i64()
+}
 /// The start of a text built piece by piece at the end of `Rt.text`; `done` ends it.
 @inline(always) pub fn Rt.begin(r: Rt) -> u64 { r.text.len() }
 @inline(always) pub fn Rt.done(r: Rt, at: u64) -> S { S.at(at, r.text.len() - at) }

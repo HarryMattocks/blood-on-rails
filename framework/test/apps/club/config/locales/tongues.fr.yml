@@ -1,0 +1,39 @@
+fr:
+  tongues:
+    title: "Les langues du club"
+    dir: ltr
+    hello: "Bonjour, %{name} !"
+    order: "%{second} vient après %{first}"
+    bold_html: "Un mot <b>gras</b> pour %{name} &amp; ses amis"
+    same: "Club"
+    here: "Cette page"
+    books:
+      one: "%{count} livre"
+      other: "%{count} livres"
+    kinds:
+      novel: "Roman"
+      poem: "Poème"
+    shelf:
+      top: "Étagère du haut"
+      low: "Étagère du bas"
+  date:
+    formats:
+      default: "%d/%m/%Y"
+      long: "%-d %B %Y"
+      short: "%-d %b"
+    day_names: [dimanche, lundi, mardi, mercredi, jeudi, vendredi, samedi]
+    abbr_day_names: [dim, lun, mar, mer, jeu, ven, sam]
+    month_names: [~, janvier, février, mars, avril, mai, juin, juillet, août, septembre, octobre, novembre, décembre]
+    abbr_month_names: [~, jan., fév., mar., avr., mai, juin, juil., août, sept., oct., nov., déc.]
+  time:
+    formats:
+      default: "%d %B %Y %Hh %Mmin %Ss"
+      short: "%d %b %Hh%M"
+      long: "%A %d %B %Y %Hh%M"
+    am: "du matin"
+    pm: "de l'après-midi"
+  support:
+    array:
+      words_connector: ", "
+      two_words_connector: " et "
+      last_word_connector: " et "

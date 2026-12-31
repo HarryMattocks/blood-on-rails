@@ -294,16 +294,18 @@ module Bor
     end
 
     def setting(mod, n, args)
-      return unless mod.is_a?(Module) && n.block.nil? && mod.name && !(n.respond_to?(:safe_navigation?) && n.safe_navigation?)
+      # A module may have a `name` of its own that takes something: its name as a module is asked of Module.
+      called = Module.instance_method(:name).bind_call(mod) if mod.is_a?(Module)
+      return unless called && n.block.nil? && !(n.respond_to?(:safe_navigation?) && n.safe_navigation?)
       return unless @app.find_def(mod, n.name, singleton: true)
       vals = written(args) or return
       ok, outside = @app.steady(mod, n.name)
       return unless ok
       return from_ruby(mod.send(n.name, *vals)) if !outside && defined?(Arel) && vals.any? { _1.is_a?(Arel::Attributes::Attribute) || _1.is_a?(Arel::Nodes::Node) }
-      ask = ["call", mod.name, n.name.to_s, vals.map { Facts::Asks.pack(_1) }]
+      ask = ["call", called, n.name.to_s, vals.map { Facts::Asks.pack(_1) }]
       v = begin Facts::Asks.run(@app, ask) rescue return end
       return from_ruby(v) unless outside
-      settled(v, ask, [], "#{mod.name}.#{n.name}")
+      settled(v, ask, [], "#{called}.#{n.name}")
     rescue Unsupported
       nil
     end

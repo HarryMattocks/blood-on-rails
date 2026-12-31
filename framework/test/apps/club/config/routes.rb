@@ -51,6 +51,9 @@ Rails.application.routes.draw do
   get "library/lines" => "library#lines"
   get "library/stamps" => "library#stamps"
   get "library/margin" => "library#margin"
+  scope "(:locale)", locale: /fr|ar/ do
+    get "tongues" => "tongues#show", as: :tongues
+  end
   get "library/pinned" => "library#pinned"
   get "library/held" => "library#held"
   get "library/spread" => "library#spread"

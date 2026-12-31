@@ -36,6 +36,10 @@ module Club
     # config.time_zone = "Central Time (US & Canada)"
     # config.eager_load_paths << Rails.root.join("extras")
 
+    # The club's languages: English, and French and Arabic beside it.
+    config.i18n.available_locales = %i[en fr ar]
+    config.i18n.default_locale = :en
+
     # Don't generate system test files.
     config.generators.system_tests = nil
   end

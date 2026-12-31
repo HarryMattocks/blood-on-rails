@@ -1640,9 +1640,11 @@ module Bor
         # "a, b and c", with the words of the page's language between unless others are given.
         o = args.last.is_a?(Prism::KeywordHashNode) ? expr(args.last).lit : {}
         nope("to_sentence with #{(o.keys - WORDS_BETWEEN.keys - [:locale]).join(", ")}", n) unless args.size <= 1 && (args.empty? || args.last.is_a?(Prism::KeywordHashNode)) && (o.keys - WORDS_BETWEEN.keys - [:locale]).empty?
-        nope("to_sentence in another language", n) if o[:locale] && o[:locale].lit.to_s != t_lang.to_s
-        own = WORDS_BETWEEN.merge(I18n.t(:"support.array", locale: t_lang, default: {}).slice(*WORDS_BETWEEN.keys))
-        words, two, last = WORDS_BETWEEN.keys.map { |k| w = o[k] ? held(settle(o[k])) : from_ruby(own[k].to_s); TEXT_KINDS.include?(w.type) ? w : nope("#{k}: #{show(w.type)}", n) }
+        named = o[:locale] && (o[:locale].lit.is_a?(Symbol) || o[:locale].lit.is_a?(String)) ? o[:locale].lit.to_sym : nil
+        nope("to_sentence in a language that is worked out", n) if o[:locale] && !(named && langs.include?(named))
+        # The words between are the language's own: the page's, or the one that is named.
+        own = ->(k) { said = -> { from_ruby(WORDS_BETWEEN.merge(I18n.t(:"support.array", locale: t_lang, default: {}).slice(*WORDS_BETWEEN.keys))[k].to_s) }; held(named ? in_lang(named, &said) : by_lang(&said)) }
+        words, two, last = WORDS_BETWEEN.keys.map { |k| w = o[k] ? held(settle(o[k])) : own.(k); TEXT_KINDS.include?(w.type) ? w : nope("#{k}: #{show(w.type)}", n) }
         l = as_list(me)
         return from_ruby("") if l.type[1] == :nil
         texts = held(list_call(l, Rewritten.new(n, [], Blk.new(nil, nil, ->(x, *) { settle(V.new(nil, :str, nil, [x])) }), :map), [], true))

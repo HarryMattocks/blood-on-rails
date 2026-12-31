@@ -1,0 +1,21 @@
+en:
+  tongues:
+    title: "The club's languages"
+    dir: ltr
+    hello: "Hello, %{name}!"
+    order: "%{first} comes before %{second}"
+    bold_html: "A <b>bold</b> word for %{name} &amp; friends"
+    same: "Club"
+    only_english: "Only in English"
+    here: "This page"
+    books:
+      zero: "No books"
+      one: "One book"
+      other: "%{count} books"
+    kinds:
+      novel: "Novel"
+      poem: "Poem"
+      play: "Play"
+    shelf:
+      top: "Top shelf"
+      low: "Low shelf"

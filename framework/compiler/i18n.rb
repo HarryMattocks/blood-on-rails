@@ -1,8 +1,86 @@
 module Bor
-  # Translations. A compiled page is in the app's first language; any other goes to Rails. So a text is looked up while
-  # building and stands in the page as if it had been written there.
+  # Translations. A text is looked up while building and stands in the page as if it had been written there. An app
+  # with one language has one of each. With more, the page's language is a number the request carries (cx.rt.lang, the
+  # place of the language in `langs`), and whatever differs between languages is worked out once for each and picked
+  # by that number when the page is made: a text, the form for a number, a format.
   class Compiler
-    def t_lang = I18n.default_locale
+    # The app's languages, its first one first.
+    def langs = @@langs ||= [I18n.default_locale, *(I18n.available_locales - [I18n.default_locale])]
+    # The language being worked out for: one of them inside `by_lang`, the app's first otherwise.
+    def t_lang = @lang_now || I18n.default_locale
+    def in_lang(l)
+      was, @lang_now = @lang_now, l
+      yield
+    ensure
+      @lang_now = was
+    end
+    # What the block gives in each language. Where all agree it is what it would be for one language. Otherwise the
+    # request's language picks; a language in which it cannot be compiled is Rails' there, and only there.
+    def by_lang
+      return yield if @lang_now || langs.size == 1
+      flush
+      at = @tmp
+      top = at
+      arms = langs.map do |l|
+        @tmp = at
+        begin
+          code, v = in_lang(l) { lines { yield } }
+          [l, code, v]
+        rescue Unsupported => e
+          raise if e.is_a?(Blocked) || e.is_a?(Refused)
+          [l, nil, e]
+        ensure
+          top = [top, @tmp].max
+        end
+      end
+      @tmp = top
+      good = arms.select { _2 }
+      raise arms[0][2] if good.empty?
+      if good.size == arms.size && arms.map { [_2, _3] }.uniq.size == 1
+        @fn.lines.concat(arms[0][1])
+        return arms[0][2]
+      end
+      is = ->(ls) { ls.map { "cx.rt.lang == #{langs.index(_1)}" }.join(" || ") }
+      groups = arms.group_by { |_, code, v| code ? [code, v] : v.message }.values
+      # Texts that are written out, nothing to work out: one expression.
+      if good.size == arms.size && arms.all? { |_, code, v| code.empty? && v.lit.is_a?(String) && %i[str safe].include?(v.type) } && arms.map { _3.type }.uniq.size == 1
+        rest = groups.find { |g| g.any? { _1[0] == langs[0] } }
+        picks = (groups - [rest]).map { |g| "if #{is.(g.map(&:first))} { #{text(g[0][2].lit)} } else " }
+        return V.new("(#{picks.join}{ #{text(rest[0][2].lit)} })", arms[0][2].type)
+      end
+      settled = groups.map { |g| g[0][1] ? [g, *lines { @fn.lines.concat(g[0][1]); real(g[0][2]) }] : [g, nil, g[0][2]] }
+      t = settled.select { _2 }.map { _3.type }.reject { _1 == :never }.reduce { |a, b| join(a, b) } || :nil
+      out = tmp
+      emit "let #{out}: #{blood(t)} = #{zero(t)}" unless t == :nil
+      settled.each_with_index do |(g, code, v), i|
+        emit "#{"} else " if i.positive?}if #{is.(g.map(&:first))} {"
+        if code
+          @fn.lines.concat(code)
+          fit = v.type == :never || t == :nil ? nil : coerce(v, t)
+          emit "#{out} = #{fit.code}" if fit
+        else
+          emit "fail cx.rt.elsewhere(#{q("in this language: #{v.message}"[0, 160])})"
+        end
+      end
+      emit "}"
+      t == :nil ? NIL : V.new(out, t)
+    end
+    # The page's language becomes the one named: a language the app has, or the request is Rails' (which raises).
+    def lang_set(v, n)
+      return if v.type == :nil
+      return fan(v) { |x| lang_set(x, n); NIL } if any?(v.type)
+      if v.lit.is_a?(Symbol) || v.lit.is_a?(String)
+        i = langs.index(v.lit.to_sym) or nope("the language #{v.lit}, which the app does not have", n)
+        return emit("cx.rt.lang = #{i}")
+      end
+      nope("a language that is #{show(v.type)}", n) unless %i[str sym].include?(bare(v.type))
+      v = held(v)
+      x = opt?(v.type) ? "x" : v.code
+      emit "if #{v.code} is .Some(x) {" if opt?(v.type)
+      langs.each_with_index { |l, i| emit "#{"} else " if i.positive?}if cx.rt.same(#{x}, #{text(l.to_s)}) { cx.rt.lang = #{i}" }
+      emit "} else { fail cx.rt.elsewhere(\"a language the app does not have\") }"
+      emit "}" if opt?(v.type)
+    end
     def do_t(n, args) = translate(n, args, view?)
     alias do_translate do_t
 
@@ -13,19 +91,26 @@ module Bor
       fallback = opts.delete(:default)
       # `raise: true` only matters for a text that is missing, and one that is missing does not compile.
       opts.delete(:raise) if opts.key?(:raise) && (opts[:raise].lit == true || opts[:raise].lit == false)
-      opts.delete(:locale) if opts[:locale]&.lit.to_s == t_lang.to_s
+      # `locale: :fr`: the text of that language, whatever the page's is.
+      if (named = opts[:locale]) && (named.lit.is_a?(Symbol) || named.lit.is_a?(String)) && langs.include?(named.lit.to_sym) && args.last.is_a?(Prism::KeywordHashNode)
+        rest = args.last.elements.reject { _1.is_a?(Prism::AssocNode) && _1.key.is_a?(Prism::SymbolNode) && _1.key.unescaped == "locale" }
+        if rest.size == args.last.elements.size - 1
+          less = rest.empty? ? args[0..-2] : [*args[0..-2], args.last.copy(elements: rest)]
+          return in_lang(named.lit.to_sym) { translate(n, less, html_helper) }
+        end
+      end
       nope("t with raise: or locale:", n) if opts.key?(:raise) || opts.key?(:locale)
       pre = scope ? (scope.lit or nope("a computed scope:", n)).then { Array(_1).join(".") + "." } : ""
       if key.lit
         k = key.lit.to_s
         k = lazy(n) + k if k.start_with?(".")
-        return one_text(n, pre + k, opts, fallback, html_helper)
+        return by_lang { one_text(n, pre + k, opts, fallback, html_helper) }
       end
       key = V.new(nil, :str, nil, [settle(key)]) if key.parts.nil? && pre != ""
       nope("t with a key that is worked out", n) unless key.parts && (pre != "" || key.parts.any?(String))
       # A part that is known here (a method compiled for the one word it was called with) is written into the key.
       ps = squeeze([pre, *key.parts].map { |p| p.is_a?(V) && !p.parts && (p.lit.is_a?(Symbol) || p.lit.is_a?(String)) ? p.lit.to_s : p }).reject { _1 == "" }
-      return one_text(n, ps[0].start_with?(".") ? lazy(n) + ps[0] : ps[0], opts, fallback, html_helper) if ps.size == 1 && ps[0].is_a?(String)
+      return by_lang { one_text(n, ps[0].start_with?(".") ? lazy(n) + ps[0] : ps[0], opts, fallback, html_helper) } if ps.size == 1 && ps[0].is_a?(String)
       ps[0] = lazy(n) + ps[0] if ps[0].is_a?(String) && ps[0].start_with?(".")
       choice(n, ps, opts, html_helper, fallback)
     end
@@ -47,8 +132,10 @@ module Bor
       html = html_helper && keys.any? { _1.match?(/(\b|_|\.)html\z/) }
       nope("a key that names HTML and plain texts", n) if html && !keys.all? { _1.match?(/(\b|_|\.)html\z/) }
       whole = settle(V.new(nil, :str, nil, squeeze(ps)))
+      # I18n drops the empty parts of a key: "kinds." is the whole branch `kinds`. Rails says what that is.
+      emit "if cx.rt.key_gap(#{whole.code}) { fail cx.rt.elsewhere(\"a key of a text with an empty part\") }"
       out = tmp
-      arms = keys.map { |k| [k, lines { settle(one_text(n, k, opts, nil, html_helper)) }] }
+      arms = keys.map { |k| [k, lines { settle(by_lang { one_text(n, k, opts, nil, html_helper) }) }] }
       if missing_is_nil
         emit "let #{out}: Option<rt.S> = .None"
         arms.each_with_index { |(k, (code, v)), i| emit "#{"} else " if i.positive?}if cx.rt.same(#{whole.code}, #{text(k)}) {"; @fn.lines.concat(code); emit "#{out} = .Some(#{v.code})" }
@@ -70,14 +157,14 @@ module Bor
       emit "} else { fail cx.rt.elsewhere(\"a text that is missing\") }"
       V.new(out, html ? :safe : :str)
     end
-    # Every key of the first language that holds a text, or the forms of one for one and many.
+    # Every key that holds a text in one of the app's languages, or the forms of one for one and many.
     def known_texts
       @@known_texts ||= begin
         I18n.backend.send(:init_translations) if I18n.backend.respond_to?(:init_translations, true)
         out = []
         walk = ->(h, at) { h.each { |k, v| v.is_a?(Hash) ? (v.key?(:other) ? out << "#{at}#{k}" : walk[v, "#{at}#{k}."]) : out << "#{at}#{k}" } }
-        walk[I18n.backend.send(:translations)[t_lang] || {}, ""]
-        out
+        langs.each { |l| walk[I18n.backend.send(:translations)[l] || {}, ""] }
+        out.uniq
       end
     end
 
@@ -107,6 +194,7 @@ module Bor
     def plural(n, forms, key, opts, html)
       count = need(opts[:count], :count)
       nope("a count that is #{show(count.type)}", n) unless count.type == :int
+      return by_rule(n, forms, key, opts.merge(count:), html, count) if plural_rule
       nope("the forms #{forms.keys.join(", ")} of #{key}", n) unless (forms.keys - %i[zero one other]).empty? && forms.values.all?(String) && forms.key?(:other)
       opts = opts.merge(count:)
       pick = ->(c) { c.zero? && forms.key?(:zero) ? :zero : c == 1 && forms.key?(:one) ? :one : :other }
@@ -120,6 +208,54 @@ module Bor
       emit arms.any? ? "} else {" : "if true {"
       @fn.lines.concat(last[0])
       emit "#{out} = #{last[1].code}"
+      emit "}"
+      V.new(out, type)
+    end
+
+    # The language's own rule for the form a number takes (i18n's pluralization backend), when the app has one for it.
+    PLURAL_MOST = 2000
+    def plural_rule
+      return nil unless I18n.backend.class.include?(I18n::Backend::Pluralization)
+      r = I18n.t(:"i18n.plural.rule", locale: t_lang, resolve: false, default: nil)
+      r.respond_to?(:call) ? r : nil
+    end
+    # The form for each number from 0 to PLURAL_MOST, as the rule itself says it: a letter each. A larger number, and
+    # one below nothing, is asked of Rails.
+    def plural_table(rule)
+      names = []
+      table = (0..PLURAL_MOST).map { |c| k = rule.call(c); k.is_a?(Symbol) or return nil; (names.index(k) || (names << k).size - 1) }
+      names.size <= 26 ? [names, table.map { (97 + _1).chr }.join] : nil
+    end
+    def by_rule(n, forms, key, opts, html, count)
+      rule = plural_rule
+      nope("the forms of #{key}", n) unless forms.keys.all?(Symbol) && forms.values.all?(String)
+      # As the backend picks: nothing has its own form when the text gives one; then the rule's; then `other`.
+      form = ->(k) { forms.key?(k) ? k : forms.key?(:other) ? :other : nil }
+      if count.lit
+        k = count.lit.zero? && forms.key?(:zero) ? :zero : form.(rule.call(count.lit))
+        nope("no form of #{key} for #{count.lit}", n) unless k
+        return filled_text(n, forms[k], opts, html)
+      end
+      names, table = plural_table(rule) || nope("the rule for one and many of #{t_lang}", n)
+      c = held(count)
+      at = tmp
+      emit "let #{at}: i64 = cx.rt.plural_form(#{text(table)}, #{c.code})"
+      emit "if #{at} < 0 { fail cx.rt.elsewhere(\"a number past the forms that are kept here\") }"
+      opts = opts.merge(count: c)
+      type = html ? :safe : :str
+      out = tmp
+      emit "let #{out}: rt.S = #{zero(:str)}"
+      arms = names.each_with_index.group_by { |k, _| form.(k) }.map { |k, ks| [ks.map { "#{at} == #{_2}" }.join(" || "), k] }
+      arms.unshift(["#{c.code} == 0", :zero]) if forms.key?(:zero)
+      arms.each_with_index do |(test, k), i|
+        emit "#{"} else " if i.positive?}if #{test} {"
+        if k
+          v = settle(filled_text(n, forms[k], opts, html))
+          emit "#{out} = #{v.code}"
+        else
+          emit "fail cx.rt.elsewhere(\"a number the text has no form for\")"
+        end
+      end
       emit "}"
       V.new(out, type)
     end
@@ -169,11 +305,22 @@ module Bor
       case n.name
       when :t, :translate then translate(n, args, false)
       when :l, :localize then do_l(n, args)
-      when :locale, :default_locale then from_ruby(t_lang)
+      when :default_locale then from_ruby(I18n.default_locale)
+      when :locale then by_lang { from_ruby(t_lang) }
+      when :available_locales then from_ruby(I18n.available_locales)
       when :with_locale
-        # A compiled page is in the app's first language. A part in another is Rails'.
         v = args[0] ? settle(expr(args[0])) : NIL
         nope("with_locale without a block", n) unless n.block
+        if langs.size > 1
+          # The language is the page's until the block is left, whichever way it is left.
+          was = tmp
+          emit "let #{was} = cx.rt.lang"
+          lang_set(v, n)
+          run = Thunk.new(-> { call_block(blk_of(n.block), []) }, n.location)
+          back = Thunk.new(-> { emit "cx.rt.lang = #{was}"; NIL }, n.location)
+          return ensured(Begun.new(run, nil, Struct.new(:statements, :location).new(back, n.location), nil, n.location))
+        end
+        # An app with one language: a part in another is Rails'.
         same = v.type == :nil ? "true" : if v.lit then (v.lit.to_s == t_lang.to_s).to_s else "cx.rt.same(#{opt?(v.type) ? "#{v.code} ?? #{text(t_lang)}" : v.code}, #{text(t_lang)})" end
         nope("a page in another language", n) if same == "false"
         emit "if !#{same} { fail cx.rt.elsewhere(\"another language\") }" unless same == "true"

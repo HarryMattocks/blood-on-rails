@@ -65,12 +65,17 @@ module Bor
       v = held(v)
       names = { "B" => "date.month_names", "b" => "date.abbr_month_names", "A" => "date.day_names", "a" => "date.abbr_day_names" }
       plain = { "B" => Date::MONTHNAMES, "b" => Date::ABBR_MONTHNAMES, "A" => Date::DAYNAMES, "a" => Date::ABBR_DAYNAMES }
-      one = lambda do |f|
-        f = raw_text("#{kind}.formats.#{f}") if f.is_a?(Symbol)
-        nope("a format for l that is not a text", n) unless f.is_a?(String)
-        nope("month or day names of the app's own", n) if names.any? { |c, k| f.match?(/%[-^]?#{c}/) && raw_text(k)&.compact != plain[c].compact }
-        next clock(v, f, n) unless kind == "date"
-        date_call(v, Prism.parse("x.strftime(#{f.dump})").value.statements.body[0], [Prism.parse(f.dump).value.statements.body[0]], true)
+      written = ->(f) { kind == "date" ? date_call(v, Prism.parse("x.strftime(#{f.dump})").value.statements.body[0], [Prism.parse(f.dump).value.statements.body[0]], true) : clock(v, f, n) }
+      # Each language has its own formats and its own names for the months and the days.
+      one = lambda do |asked|
+        by_lang do |f = asked|
+          f = raw_text("#{kind}.formats.#{f}") if f.is_a?(Symbol)
+          nope("a format for l that is not a text", n) unless f.is_a?(String)
+          own = names.any? { |c, k| f.match?(/%[-^]?#{c}/) && raw_text(k)&.compact != plain[c].compact }
+          # Morning and afternoon are texts of the language too (time.am, time.pm), for a time: English's are the clock's.
+          own ||= kind == "time" && f.match?(/%\^?[pP]/) && [raw_text("time.am").to_s.upcase, raw_text("time.pm").to_s.upcase] != %w[AM PM]
+          own ? l_named(v, kind, f, n, names, &written) : written.(f)
+        end
       end
       f = o[:format]
       return one.(f ? f.lit : :default) if f.nil? || !f.lit.nil?
@@ -80,6 +85,31 @@ module Bor
         when :str, :safe then one_of_few(x, time_formats, "l with a format", &one)
         else nope("l with a format that is #{show(x.type)}", n) end
       end
+    end
+    # As I18n writes a date: the names it has for %a %A %b %B (and %p for a time) are put into the format first, each
+    # written large when asked (%^a); what is left of the format is the clock's own.
+    def l_named(v, kind, f, n, names, &written)
+      nope("%% in a format with names of the language's own", n) if f.include?("%%")
+      nope("a name with a flag in a format (#{f})", n) if f.match?(/%[-_0#:]+[aAbBpP]/)
+      number = ->(of) { x = settle(of == :hour ? clock(v, "%-H", n) : written.(of == :month ? "%-m" : "%w")); hold("(cx.rt.cast_int(#{x.code}) ?? 0)", :int) }
+      parts = f.split(/(%\^?[aAbBpP])/).reject(&:empty?).map do |piece|
+        c = piece[/\A%\^?([aAbBpP])\z/, 1] or next(piece.include?("%") ? settle(written.(piece)) : piece)
+        up = piece.include?("^")
+        if c == "p" || c == "P"
+          next settle(written.(piece)) unless kind == "time"
+          # I18n writes %p large and %P small, and knows no %^p.
+          nope("%^p in a format", n) if up
+          am, pm = %w[am pm].map { |k| t = raw_text("time.#{k}"); t.is_a?(String) or nope("the text time.#{k}", n); c == "P" ? t.downcase : t.upcase }
+          h = number.(:hour)
+          next hold("(if #{h.code} < 12 { #{text(am)} } else { #{text(pm)} })", :str)
+        end
+        list = raw_text(names[c])
+        nope("the names #{names[c]}", n) unless list.is_a?(Array) && list.all? { _1.nil? || (_1.is_a?(String) && !_1.include?("\n")) }
+        list = list.map { |x| up ? x.to_s.upcase : x.to_s }
+        hold("cx.rt.line_of(#{text(list.join("\n"))}, #{number.(%w[b B].include?(c) ? :month : :wday).code})", :str)
+      end
+      parts = squeeze(parts)
+      parts.all?(String) ? from_ruby(parts.join) : V.new(nil, :str, nil, parts)
     end
     alias do_localize do_l
 

@@ -1,0 +1,36 @@
+ar:
+  tongues:
+    title: "لغات النادي"
+    dir: rtl
+    hello: "مرحبا، %{name}!"
+    order: "%{second} بعد %{first}"
+    bold_html: "كلمة <b>عريضة</b> لـ %{name} &amp; الأصدقاء"
+    same: "Club"
+    here: "هذه الصفحة"
+    books:
+      zero: "لا كتب"
+      one: "كتاب واحد"
+      two: "كتابان"
+      few: "%{count} كتب"
+      many: "%{count} كتابا"
+      other: "%{count} كتاب"
+    kinds:
+      novel: "رواية"
+      poem: "قصيدة"
+      play: "مسرحية"
+    shelf:
+      top: "الرف العلوي"
+      low: "الرف السفلي"
+  date:
+    formats:
+      long: "%-d %B، %Y"
+    day_names: [الأحد, الإثنين, الثلاثاء, الأربعاء, الخميس, الجمعة, السبت]
+    month_names: [~, يناير, فبراير, مارس, أبريل, مايو, يونيو, يوليو, أغسطس, سبتمبر, أكتوبر, نوفمبر, ديسمبر]
+  time:
+    am: "ص"
+    pm: "م"
+  support:
+    array:
+      words_connector: "، "
+      two_words_connector: " و"
+      last_word_connector: "، و"

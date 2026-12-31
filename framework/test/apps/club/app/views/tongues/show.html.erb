@@ -1,0 +1,16 @@
+<% content_for :title, t("tongues.title") %>
+<main lang="<%= I18n.locale %>" dir="<%= t("tongues.dir") %>">
+  <h1><%= t("tongues.title") %></h1>
+  <p><%= t("tongues.hello", name: params[:name] || "you <all>") %></p>
+  <p><%= t("tongues.order", first: "A", second: params[:name].to_s) %></p>
+  <p><%= t("tongues.bold_html", name: params[:name] || "<you>") %></p>
+  <p><%= t("tongues.books", count: @count) %> / <%= t("tongues.books", count: 2) %> / <%= t("tongues.books", count: @count + 11) %></p>
+  <p><%= t("tongues.same") %>, <%= t("tongues.only_english") %>, <%= t(".local", default: "no local text") %></p>
+  <p><%= t("tongues.kinds.#{params[:kind] || "none"}", default: "?") %> <%= t("tongues.shelf.#{@count > 2 ? "top" : "low"}") %></p>
+  <p><%= I18n.with_locale(:en) { t("tongues.title") } %> | <%= t("tongues.title") %> | <%= I18n.t("tongues.here", locale: :fr) %></p>
+  <p><%= I18n.locale == :fr ? "oui" : "non" %> <%= I18n.locale.to_s.length %> <%= I18n.default_locale %> <%= I18n.locale.to_s.upcase %></p>
+  <% day = Date.new(2026, 3, 1) + @count; at = Article.order(:id).first.created_at + (@count * 7).hours %>
+  <p><%= l(day) %> | <%= l(day, format: :long) %> | <%= l(day, format: :short) %> | <%= l(day, format: "%A %-d %B (%a %b) %^a %^B %j") %></p>
+  <p><%= l(at) %> | <%= l(at, format: :short) %> | <%= l(at, format: :long) %> | <%= l(at, format: "%a %H:%M %p %P %^b") %> | <%= l(at, format: params[:long] ? :long : :short) %></p>
+  <p><%= %w[a b c].first(@count.abs).to_sentence %> | <%= [ t("tongues.kinds.novel"), t("tongues.kinds.poem"), params[:name].to_s ].to_sentence %> | <%= %w[x y z].to_sentence(locale: :fr) %> | <%= %w[x y].to_sentence(two_words_connector: " + ") %></p>
+</main>
