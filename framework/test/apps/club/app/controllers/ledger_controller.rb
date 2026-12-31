@@ -634,6 +634,25 @@ class LedgerController < ApplicationController
       out << made.map { |name, list| "#{name}:#{list.map { |f| "#{f[:value]}=#{f[:label]}=#{f[:count]}" }.join("|")}" }.join(";")
       # columns chosen by what the schema has
       out << LedgerFacts.rows.join(",") << LedgerFacts.slugged?.to_s << LedgerFacts.shelved?.to_s
+      # a range gone through for the first place that fits, with its end in or out, and none where nothing fits
+      marks = params[:label].to_s.split(" ")
+      from = params[:id].to_i % 2
+      out << (from...marks.size).find { |j| marks[j].size > 3 }.inspect << (from..marks.size).select { |j| j.even? }.join << (0...marks.size).count { |j| marks[j] == "low" }.to_s << (3...from).find { |j| j > 0 }.inspect
+      # a written piece for each word asked, and a value for each; none asked is no condition
+      parts = params[:label].to_s.split(" ").grep(/\A[a-z]+\z/)
+      out << Entry.where(parts.map { "LOWER(entries.title) LIKE ?" }.join(" OR "), *parts.map { |w| "%#{Entry.sanitize_sql_like(w)}%" }).count.to_s
+      # the rows of written SQL that only reads, with a query's own SQL in it
+      stamped = Entry.where("id < ?", 20).select(:id).to_sql
+      counted = Stamp.connection.select_rows(<<~SQL.squish).map { |id, n| [ id.to_i, n.to_i ] }
+        WITH picked AS (#{stamped})
+        SELECT stamps.entry_id, COUNT(*)
+        FROM picked
+        JOIN stamps ON stamps.entry_id = picked.id
+        GROUP BY stamps.entry_id
+        ORDER BY COUNT(*) DESC, stamps.entry_id ASC
+        LIMIT #{3}
+      SQL
+      out << counted.map { |id, n| "#{id}x#{n}" }.join("&")
       # a time zone is no text
       out << Time.zone.is_a?(String).to_s << Time.zone.is_a?(ActiveSupport::TimeZone).to_s
       # pairs whose key may be nil, made a hash without them

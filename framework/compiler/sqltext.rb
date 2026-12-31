@@ -9,7 +9,7 @@ module Bor
   module SqlText
     def sqlq?(t) = t == :sqlq
     def unitable?(t) = t == :sqld || super
-    def show(t) = t == :sqld ? "the digest of SQL made of a query" : t == :sqlq ? "SQL made of a query" : t == :sqlnum ? "a number the database worked out" : t.is_a?(Array) && t[0] == :sel1 ? "a query that asks for #{t[2] || 1}" : super
+    def show(t) = t == :raw_rows ? "the rows of written SQL" : t == :sqld ? "the digest of SQL made of a query" : t == :sqlq ? "SQL made of a query" : t == :sqlnum ? "a number the database worked out" : t.is_a?(Array) && t[0] == :sel1 ? "a query that asks for #{t[2] || 1}" : super
     def blood(t) = t == :sqlq || t == :sqlnum || t == :sqld ? "rt.S" : super
     # Digest::SHA256.hexdigest(query.to_sql): the digest of this program's SQL, not of Rails'. It tells two queries
     # apart as Rails' does, so it may be a part of a cache key (the entry is then this program's own, never one Rails
@@ -141,6 +141,37 @@ module Bor
       const = ->(c) { c.is_a?(Prism::ConstantReadNode) || c.is_a?(Prism::ConstantPathNode) }
       v if v && (const.(v) || (v.is_a?(Prism::CallNode) && %i[values keys].include?(v.name) && v.arguments.nil? && v.block.nil? && !v.safe_navigation? && const.(v.receiver)))
     end
+    # connection.select_rows(sql).map { |id, n| ... }: the rows of written SQL that only reads (looked at when the
+    # program runs: it must begin SELECT or WITH and change nothing), each value as the database wrote it. How many
+    # columns there are is said by the names the block takes.
+    def connection_call(me, n, args, used)
+      return super unless n.name == :select_rows && args.size == 1 && n.block.nil?
+      x = settle(expr(args[0]))
+      nope("select_rows of #{show(x.type)}", n) unless x.type == :sqlq || x.type == :sql || (x.type == :str && x.lit.is_a?(String))
+      V.new(x.code, :raw_rows)
+    end
+    def raw_rows_call(me, n, args, used)
+      ps = n.block.is_a?(Prism::BlockNode) && n.block.parameters.is_a?(Prism::BlockParametersNode) ? n.block.parameters.parameters : nil
+      plain = ps && ps.optionals.empty? && ps.rest.nil? && ps.posts.empty? && ps.keywords.empty? && ps.keyword_rest.nil? && ps.block.nil? && ps.requireds.size >= 2 && ps.requireds.all?(Prism::RequiredParameterNode)
+      nope("`#{n.name}` on the rows of written SQL: only map and each, with a name for each column", n) unless %i[map each].include?(n.name) && args.empty? && plain
+      st = tmp
+      blk = blk_of(n.block)
+      row = -> { ps.requireds.each_index.map { |i| hold("cx.rt.col_str(#{st}, #{i})", [:opt, :sqlnum]) } }
+      emit "let #{st}: u64 = cx.rt.sql(rt.w_reads_only(mut cx.rt, #{me.code})?)?"
+      if n.name == :each
+        emit "while cx.rt.step(#{st})? {"
+        call_block(blk, row.())
+        emit "}"
+        return NIL
+      end
+      list, code = gather do |add|
+        emit "while cx.rt.step(#{st})? {"
+        add.(call_block(blk, row.()))
+        emit "}"
+      end
+      splice(code)
+      list
+    end
     # SQL kept in a constant that is asked for at the start (it may differ where the app is served): what it says
     # decides what is compiled, so it is read where the app is built and the start must say the same.
     def pinned_text(v)
@@ -203,6 +234,34 @@ module Bor
           return hold("cx.rt.rel_from(#{me.code}, #{settle(x).code})", me.type)
         end
       when :where
+        # where(words.map { "label ILIKE ?" }.join(" AND "), *words.map { |w| "%#{w}%" }): the same written piece once
+        # for each thing of a list, and a value for each. The SQL is made of the written piece alone.
+        if args.size == 2 && n.block.nil? && (j = args[0]).is_a?(Prism::CallNode) && j.name == :join && j.block.nil? && j.arguments&.arguments&.size == 1 && j.arguments.arguments[0].is_a?(Prism::StringNode) &&
+           (m = j.receiver).is_a?(Prism::CallNode) && m.name == :map && m.arguments.nil? && m.block.is_a?(Prism::BlockNode) && m.block.parameters.nil? && m.receiver.is_a?(Prism::LocalVariableReadNode) &&
+           m.block.body.is_a?(Prism::StatementsNode) && m.block.body.body.size == 1 && (piece = m.block.body.body[0]).is_a?(Prism::StringNode) && piece.unescaped.count("?") == 1 &&
+           args[1].is_a?(Prism::SplatNode) && (vm = args[1].expression).is_a?(Prism::CallNode) && vm.name == :map && vm.arguments.nil? && vm.block.is_a?(Prism::BlockNode) &&
+           vm.receiver.is_a?(Prism::LocalVariableReadNode) && vm.receiver.name == m.receiver.name
+          list = settle(expr(m.receiver))
+          nope("where with a piece for each of #{show(list.type)}", n) unless arr?(list.type)
+          bs, at, k, cond = tmp, tmp, tmp, tmp
+          emit "let #{bs}: Vec<rt.Bind> = []"
+          blk = blk_of(vm.block)
+          mark = nil
+          walk(held(list)) do |x|
+            v = settle(call_block(blk, [x]))
+            nope("where with a piece for each, given #{show(v.type)}", n) unless %i[str safe].include?(v.type)
+            one = []
+            mark = sql_value(v, one, n)
+            one.each { emit "#{bs}.push(#{_1})" }
+          end
+          return me if mark.nil?
+          emit "let #{at} = cx.rt.begin()"
+          emit "for #{k} in 0..#{bs}.len() { if #{k} > 0 { cx.rt.add(#{text(j.arguments.arguments[0].unescaped)}) }\ncx.rt.add(#{text(piece.unescaped.sub("?", mark))}) }"
+          emit "let #{cond}: rt.S = cx.rt.done(#{at})"
+          whole = settle(V.new(nil, :str, nil, ["(", V.new(cond, :str), ")"]))
+          # No piece at all is no condition, as Rails takes an empty text.
+          return hold("(if #{bs}.len() == 0 { #{me.code} } else { cx.rt.rel_where(#{me.code}, #{whole.code}, #{bs}) })", me.type)
+        end
         if args.size == 1 && n.block.nil? && !args[0].is_a?(Prism::KeywordHashNode) && !args[0].is_a?(Prism::HashNode) && !args[0].is_a?(Prism::StringNode)
           x = expr(args[0])
           if x.type == :sqlq

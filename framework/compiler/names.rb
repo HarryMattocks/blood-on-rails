@@ -405,14 +405,14 @@ module Bor
       V.new("(#{x.code} * 86_400_000_000 #{op} #{d.to_i}i64 * 1_000_000)", :time)
     end
     # A length of time above or below nothing; a range gone through as the list it is; nil.to_f.
-    ASKED_AS_LIST = %i[flat_map filter_map each_with_object group_by partition sort_by min_by max_by to_h].freeze
+    ASKED_AS_LIST = %i[flat_map filter_map each_with_object group_by partition sort_by min_by max_by to_h find detect select filter reject any? all? none? count sum find_index each_with_index].freeze
     def more_asked(me, n, args, used)
       if %i[span dspan].include?(me.type) && args.empty? && n.block.nil? && (cmp = { positive?: ">", negative?: "<", zero?: "==" }[n.name])
         return V.new("(#{held(settle(me)).code} #{cmp} 0)", :bool)
       end
       # A length of time as seconds (what one time less another is in Ruby).
       return V.new("(#{held(settle(me)).code}.to_f64() / 1000000.0)", :float) if %i[span dspan].include?(me.type) && n.name == :to_f && args.empty? && n.block.nil?
-      if me.type == :range && ASKED_AS_LIST.include?(n.name) && n.block
+      if %i[range bounds].include?(me.type) && ASKED_AS_LIST.include?(n.name) && n.block
         list = typed_call(me, Hashes::Rewritten.new(n, [], nil, :to_a), [], true) or return nil
         return typed_call(list, n, args, used)
       end

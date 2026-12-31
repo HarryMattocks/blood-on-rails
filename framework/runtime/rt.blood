@@ -66,6 +66,8 @@ pub struct Rt {
     json_html: bool, json_seps: bool,
     // what the app's own Ruby said, for each question once (values.c)
     told: Map<str, str>, told_size: u64,
+    // statements made past what is kept (SQL with its values written in differs each time): finished when the next request first asks
+    once: Vec<u64>, fresh: bool,
 }
 
 pub fn Rt.new(db: u64) -> Rt {
@@ -75,7 +77,7 @@ pub fn Rt.new(db: u64) -> Rt {
         params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_read: false,
-        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, told: Map.new(), told_size: 0,
+        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, told: Map.new(), told_size: 0, once: [], fresh: false,
     }
 }
 
@@ -94,6 +96,7 @@ pub fn Rt.reset(mut r: Rt) {
     r.rescues = false
     r.preload.truncate(0)
     r.froms.truncate(0)
+    r.fresh = true
     r.typed.truncate(0)
     if r.jar.len() > 0 { r.jar = [] }
     if r.gone.len() > 0 { r.gone = [] }
@@ -562,12 +565,19 @@ pub fn Rt.db_error(mut r: Rt) -> Raise needs { Sqlite } {
     // read from a place of its own: every column is named here, which Rails does not do, so only this may fail.
     r.raise(if (r.whole && r.wrote) || (r.froms.len() > 0 && !r.wrote) { .Elsewhere } else { .Database }, m.into_str_lossy())
 }
-/// A statement for this SQL, prepared once per connection.
+/// A statement for this SQL, prepared once per connection. So many are kept and no more: SQL that has its values
+/// written into it (a query's own SQL put into another) is another text each time, and would be kept for ever.
+const KEPT_STATEMENTS: u64 = 4096
 pub fn Rt.sql(mut r: Rt, sql: S) -> u64 needs { Sqlite } fails { Raise } {
+    if r.fresh { r.fresh = false
+        for i in 0..r.once.len() { Sqlite.finish(r.once[i]) }
+        r.once.truncate(0) }
     let key = r.owned(sql)
     if (try r.stmts.get(key)) is .Ok(s) { return s }
     let s = Sqlite.prepare(r.db, key)
     if s == 0 { fail r.db_error() }
+    if r.stmts.len() >= KEPT_STATEMENTS { r.once.push(s)
+        return s }
     r.stmts.insert(move key, s)
     s
 }

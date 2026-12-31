@@ -415,6 +415,8 @@ module Bor
       args = by_name(args, 1)
       h = args.size == 2 && args[1].is_a?(Prism::KeywordHashNode) && late_options(args) or return super(n, args, block)
       src = need(settle(expr(args[0])), :to_str)
+      # One of several kinds: the text it is when it is one (as in web.rb's image_from); anything else is Rails' to say.
+      src = fan(src) { |x| %i[str safe].include?(x.type) ? V.new(x.code, :str) : nope("image_tag of #{show(x.type)}", n) } if any?(src.type)
       nope("image_tag of #{show(src.type)}", n) unless %i[str safe].include?(src.type)
       src = src.lit.is_a?(String) ? (src.lit.match?(%r{\A(/|https?:)}) ? from_ruby(src.lit) : from_ruby(asset(src.lit, ""))) : picture_address(src)
       walk(h) { |k, _| emit "if cx.rt.one_of(#{k.code}, [\"size\", \"src\", \"skip_pipeline\", \"srcset\"]) && #{settled_srcset?(h) ? "!cx.rt.reads(#{k.code}, \"srcset\")" : "true"} { fail cx.rt.elsewhere(\"a picture's options that are known when the page runs\") }" }

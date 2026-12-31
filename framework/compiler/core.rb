@@ -146,7 +146,7 @@ module Bor
     end
 
     def nope(what, node = nil)
-      STDERR.puts caller.grep(/on_\|call_def\|action/).first(30) if ENV["NOPE"] && what.include?(ENV["NOPE"])
+      STDERR.puts caller.grep(/on_|call_def|action/).first(30) if ENV["NOPE"] && what.include?(ENV["NOPE"])
       raise(Unsupported.new(what, node && "#{@fn.file}:#{node.location.start_line}"))
     end
 

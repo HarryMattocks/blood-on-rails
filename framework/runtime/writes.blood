@@ -559,6 +559,40 @@ pub fn w_pg_list(mut r: Rt, s: S, mut out: Vec<Option<S>>) {
         }
     }
 }
+/// Written SQL that is run as it stands may only read: it begins SELECT or WITH, is one statement, and names nothing that
+/// changes the database outside its quoted values. Anything else is Rails' to run.
+pub fn w_reads_only(mut r: Rt, s: S) -> S fails { Raise } {
+    let b = r.view(s)
+    let odd = "written SQL that may do more than read"
+    let i: u64 = 0
+    while i < b.len() && (b[i] == 32 || (b[i] >= 9 && b[i] <= 13)) { i += 1 }
+    let word = std.bytes.Bytes.new()
+    let quote: u8 = 0
+    let first = true
+    while i <= b.len() {
+        let c: u8 = if i < b.len() { b[i] } else { 32 }
+        if quote != 0 { if c == quote { quote = 0 }
+            i += 1
+            continue }
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+        if letter { word.push_byte(if c >= 'a' && c <= 'z' { c - 32 } else { c }) }
+        else {
+            if word.len() > 0 {
+                let w = word.view_of()
+                if first { first = false
+                    if !(std.bytes.eq(w, "SELECT") || std.bytes.eq(w, "WITH")) { fail r.elsewhere(odd) } }
+                for bad in ["INSERT", "UPDATE", "DELETE", "TRUNCATE", "DROP", "ALTER", "CREATE", "GRANT", "REVOKE", "COPY", "CALL", "DO", "MERGE", "LOCK", "SET", "VACUUM", "REINDEX", "REFRESH", "INTO", "NEXTVAL", "SETVAL", "PRAGMA", "ATTACH", "REPLACE", "EXECUTE", "PREPARE", "LISTEN", "NOTIFY"] {
+                    if std.bytes.eq(w, bad) { fail r.elsewhere(odd) } }
+                word.clear()
+            }
+            if c == ';' || c == 0 { fail r.elsewhere(odd) }
+            if c == 39 || c == '"' { quote = c }
+        }
+        i += 1
+    }
+    if quote != 0 || first { fail r.elsewhere(odd) }
+    s
+}
 /// A text that is a whole number written out (digits, a minus before them), as that number.
 pub fn w_whole(mut r: Rt, s: S) -> i64 fails { Raise } {
     let b = r.view(s)
