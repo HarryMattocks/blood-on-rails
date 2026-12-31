@@ -1,0 +1,3 @@
+<%# locals: (entry:, gone: false, note: nil) -%>
+<p class="card wide<%= " gone" if gone %>"><%= entry.title %><% if note %> <i><%= note %></i><% end %></p>
+<%= tag.span entry.id, class: "says", data: { turbo_frame: "_top", **(entry.amount.to_i.even? ? done_data(entry) : kind_data(entry)) } %>

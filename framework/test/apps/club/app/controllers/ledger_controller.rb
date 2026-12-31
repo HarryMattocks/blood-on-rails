@@ -583,6 +583,10 @@ class LedgerController < ApplicationController
       named = [ Stamp.where(weight: 1).select("stamps.entry_id AS id").to_sql, Entry.where(done: true).where("id < ?", 4).select(:id).to_sql ]
       narrow = Entry.from("(#{named.join(' UNION ')}) AS entries")
       out << narrow.select(:id).order(:id).pluck(:id).join("/")
+      # a time zone is no text
+      out << Time.zone.is_a?(String).to_s << Time.zone.is_a?(ActiveSupport::TimeZone).to_s
+      # pairs whose key may be nil, made a hash without them
+      out << Entry.where(id: [ 3, 4, 9 ]).order(:id).to_h { |e| [ e.slug, e.id ] }.except(nil).map { |slug, id| "#{slug}:#{id}" }.join(";")
       # nil, one title or several, known only when asked
       titles = params[:label] == "PT" ? nil : params[:id].to_i > 3 ? Entry.where(id: [ 3, params[:id].to_i ]).pluck(:title) : Entry.find(3).title
       out << Entry.where(title: titles).order(:id).pluck(:id).join("=")

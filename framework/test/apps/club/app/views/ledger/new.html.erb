@@ -16,3 +16,5 @@
 <% end %>
 <%# A sheet named only sometimes: a text splatted is itself, and nil is nothing. %>
 <%= stylesheet_link_tag "application", *("application" if params[:print]), "data-turbo-track": "reload" %>
+<%# Cards that say to the page's scripts what they have to say: keys that are there on two conditions. %>
+<% Entry.order(:id).limit(6).each do |entry| %><%= render "ledger/card/wide", entry: entry, gone: true %><%= render "ledger/card/wide", entry: entry, note: params[:print] %><% end %>

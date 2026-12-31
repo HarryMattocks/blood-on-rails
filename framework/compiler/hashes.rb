@@ -575,8 +575,44 @@ module Bor
           [[a, p], [b, q]].each { |side, v| more, fit = lines { coerce(v, t) }; side.concat(more); side << "#{r} = #{fit.code}" }
           next out[k] = V.new(r, t)
         end
+        # Both sides have it, one of them or each only sometimes: it is there when the side taken has it, with that
+        # side's value. Both are said inside the sides and carried out of them.
+        if p && q
+          nope("a hash with a hash in it that is there only sometimes") if p.type == :options || q.type == :options
+          there, r = tmp, tmp
+          p, q = real_in(a, p), real_in(b, q)
+          t = opt(join(p.type, q.type))
+          emit "let #{there} = false"
+          emit "let #{r}: #{blood(t)} = #{zero(t)}"
+          [[a, p, x.lit[k]], [b, q, y.lit[k]]].each do |side, v, was|
+            more, fit = lines { coerce(v, t) }
+            side.concat(more)
+            side << "#{r} = #{fit.code}"
+            side << "#{there} = #{maybe(was) || "true"}"
+          end
+          v = V.new(r, t)
+          @maybe[v] = there
+          next out[k] = v
+        end
         side, v, on = p ? [a, p, test] : [b, q, "!#{test}"]
-        nope("a hash with a key that is there on two conditions") if maybe(v)
+        # A key that its own side has only sometimes is there when both conditions hold. What says so, and the value,
+        # were made inside that side: they are carried out of it.
+        if (inner = maybe(v))
+          nope("a hash with a hash in it that is there on two conditions") if v.type == :options
+          both = tmp
+          emit "let #{both} = false"
+          side << "#{both} = #{inner}"
+          if static?(v)
+            v = V.new(v.code, v.type, v.lit, v.parts)
+          else
+            r = tmp
+            emit "let #{r}: #{blood(v.type)} = #{zero(v.type)}"
+            side << "#{r} = #{v.code}"
+            v = V.new(r, v.type)
+          end
+          @maybe[v] = both
+          next out[k] = v
+        end
         if static?(v)
           v = v.type == :options ? outward(side, v) : V.new(v.code, v.type, v.lit, v.parts)
         else
@@ -1781,6 +1817,8 @@ module Bor
         code.each do |l|
           next @fn.lines << l unless l.start_with?("\u0007")
           k, v = rows[l[1..].to_i]
+          # to_h { ... }.except(nil): a pair whose key is nil is left out, as it is in the end.
+          if opt?(k.type) && @nil_keys_out && n.name == :to_h && n.location.end_offset == @nil_keys_out then some(k) { |y| hash_put(h, y, v) }; next end
           k = need(k, :to_h) if opt?(k.type)
           hash_put(h, k, v)
         end

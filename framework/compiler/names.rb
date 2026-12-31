@@ -177,6 +177,20 @@ module Bor
       return super if l.parts && l.parts[0] == :list
       without_keys(held(me), l, n)
     end
+    # A time zone is of its own class: neither a text nor a time.
+    def ruby_kind(t) = t == :zone ? [ActiveSupport::TimeZone] : super
+    # pairs.to_h { ... }.except(nil): Ruby keeps a pair under nil for a moment and drops it; a hash here has no nil
+    # for a key, so the pair is never put in.
+    def expr(node, used: true)
+      r = node.is_a?(Prism::CallNode) && node.name == :except && node.block.nil? && node.arguments&.arguments&.size == 1 && node.arguments.arguments[0].is_a?(Prism::NilNode) ? node.receiver : nil
+      return super unless r.is_a?(Prism::CallNode) && r.name == :to_h && !r.safe_navigation?
+      was, @nil_keys_out = @nil_keys_out, r.location.end_offset
+      begin
+        super
+      ensure
+        @nil_keys_out = was
+      end
+    end
     def without_keys(me, l, n)
       return fan(held(l)) { |x| without_keys(me, x, n) } if any?(l.type)
       l = listed(l) if set?(l.type)

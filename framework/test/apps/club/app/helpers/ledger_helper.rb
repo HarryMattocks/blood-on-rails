@@ -17,6 +17,15 @@ module LedgerHelper
     picture.is_a?(String) || picture.nil? ? picture : url_for(picture)
   end
 
+  # What a card says of an entry to the page's scripts: each only where it has something to say.
+  def done_data(entry) = (entry.done? ? { card_note: entry.title } : {})
+  def kind_data(entry)
+    if entry.income? then { card_note: entry.kind, card_kind: "in" }
+    elsif entry.amount.to_i > 20 then { card_note: entry.slug.to_s, card_kind: "big" }
+    else {}
+    end
+  end
+
   # A number in the shapes a page shows it in.
   def shaped(n)
     [ number_with_precision(n, precision: 1, strip_insignificant_zeros: true), number_with_precision(n, precision: 2, delimiter: ","),
