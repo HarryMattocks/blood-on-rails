@@ -612,7 +612,7 @@ module Bor
       end
       if n.name == :model_name && args.empty? then return V.new(nil, :model_name, @app.model(me.type[1]).model_name) end
       asked = n.name == :[] && args.size == 1 ? expr(args[0]).lit.to_s : args.empty? ? n.name.to_s : ""
-      if asked != "" && (t = @types[[:ivar, me.type[1], :"@#{asked}"]]) && !@app.model(me.type[1]).method_defined?(asked) && cols(me.type[1]).none? { _1.name == asked }
+      if asked != "" && (t = @types[[:ivar, me.type[1], :"@#{asked}"]]) && !@app.model(me.type[1]).method_defined?(asked) && !@app.model(me.type[1]).private_method_defined?(asked) && cols(me.type[1]).none? { _1.name == asked }
         return V.new("#{rec(held(me))}.i_#{asked}", opt(t))
       end
       # The app's own reader stands before the column's. What it asks by self[:name] or super is the column.

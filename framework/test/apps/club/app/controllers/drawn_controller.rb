@@ -24,7 +24,7 @@ class DrawnController < ApplicationController
     when "quiet" then render :quiet
     when "phrases" then phrases
     when "modules" then render :modules
-    when "remarks" then render plain: Remark.order(:id).limit(8).map { |r| "#{r.id}:#{r.sample&.author}:#{r.others.count}:#{r.others.order(:id).map(&:id).join("+")}" }.join("\n")
+    when "remarks" then render plain: Remark.order(:id).limit(8).map { |r| "#{r.latest&.id} #{r.id}:#{r.sample&.author}:#{r.others.count}:#{r.others.order(:id).map(&:id).join("+")}" }.join("\n")
     when "sided"
       word, tone, count = sided(params[:side].to_s)
       render plain: "#{word}/#{tone}/#{count}"
