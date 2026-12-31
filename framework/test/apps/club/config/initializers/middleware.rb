@@ -46,8 +46,24 @@ class Seen
     status, headers, body = @app.call(env)
     there = HEADERS.select { headers.key?(_1) }
     headers["x-seen-#{@place}"] = "#{status} #{env["club.visitor"]} #{there.join(",")}"
+    # What Rack itself makes of the request: the host without its port, and whether the body is a form.
+    headers["x-asked-#{@place}"] = asked(env)
     [ status, headers, body ]
   end
+end
+
+class Seen
+  NO_ADDRESS = [ URI::InvalidURIError, ArgumentError ].freeze
+
+  private
+    def asked(env)
+      request = Rack::Request.new(env)
+      "#{request.host} #{request.form_data?} #{request.parseable_data?}"
+    rescue *NO_ADDRESS
+      "no address"
+    rescue StandardError
+      "unasked"
+    end
 end
 
 # An answer that sets a cookie is for one visitor: it must not be kept by a shared cache.

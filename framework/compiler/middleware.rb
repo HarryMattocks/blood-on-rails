@@ -501,6 +501,23 @@ module Bor
       when :query_string then hold("(cx.mw.env(mut cx.rt, #{env_at("QUERY_STRING")})? ?? #{zero(:str)})", :str)
       when :request_method then verb((at_of("Rack::MethodOverride") || 1 << 30) < @now.entry.at)
       when :get?, :post?, :put?, :patch?, :delete?, :head?, :options? then equal(verb((at_of("Rack::MethodOverride") || 1 << 30) < @now.entry.at), from_ruby(n.name.to_s.chomp("?").upcase), false)
+      when :POST
+        # The whole form as Rack reads it, with every error it may raise on the way: Rails reads it, and answers.
+        return nil unless args.empty? && n.block.nil?
+        emit "if true { fail cx.rt.elsewhere(\"a form that Rack reads whole\") }"
+        NIL
+      when :host
+        # Rack's own reading of the host: what a proxy said it was, else the Host header, without the port.
+        hold("cx.mw.rack_host(mut cx.rt, #{env_at("HTTP_FORWARDED")}, #{env_at("HTTP_X_FORWARDED_HOST")}, #{env_at("HTTP_HOST")})?", :str)
+      when :form_data?, :parseable_data?
+        return nil unless args.empty? && n.block.nil?
+        t = held(hold("cx.mw.media_type(mut cx.rt, #{env_at("CONTENT_TYPE")})?", [:opt, :str]))
+        kinds = n.name == :form_data? ? Rack::Request::Helpers::FORM_DATA_MEDIA_TYPES : Rack::Request::Helpers::PARSEABLE_DATA_MEDIA_TYPES
+        among = "(match #{t.code} { .Some(x) => #{kinds.map { "cx.rt.same(x, #{text(_1)})" }.join(" || ")}, .None => false })"
+        return V.new(among, :bool) if n.name == :parseable_data?
+        # A POST that names no kind is a form to Rack; the method is the one the request came with.
+        post = equal(verb(false), from_ruby("POST"), false)
+        hold("((#{post.code} && !#{t.code}.is_some()) || #{among})", :bool)
       when :user_agent then head.("HTTP_USER_AGENT")
       when :referer, :referrer then head.("HTTP_REFERER")
       when :get_header, :fetch_header then args.size == 1 && !n.block ? env_call(V.new("0", :env), Struct.new(:name, :block, :location).new(:[], nil, n.location), args, true) : nil
@@ -1008,7 +1025,10 @@ module Bor
     # with Ruby until somebody has read that one too.
     HANDS = { "RequestStore::Middleware" => :hand_request_store, "Sentry::Rails::CaptureExceptions" => :hand_sentry, "Sentry::Rails::RescuedExceptionInterceptor" => :hand_sentry,
               "OmniAuth::Builder" => :hand_omniauth }
-    READ = { "request_store/middleware.rb" => %w[993ea071c7001d5f], "sentry/rails/capture_exceptions.rb" => %w[64b32a4273498378], "sentry/rack/capture_exceptions.rb" => %w[52227a73a5fa7579],
+    # sentry-rails and sentry-ruby 6.2.0 (the second digest of each) differ from 7.1.0 only in what is done with an error
+    # (no context of the execution is sent, and a transaction that ends in one is closed as 500 whatever the error) and
+    # in a transaction's start (no time in the queue): errors and traced requests are Rails' in every version.
+    READ = { "request_store/middleware.rb" => %w[993ea071c7001d5f], "sentry/rails/capture_exceptions.rb" => %w[64b32a4273498378 2bcd6084d21a6df0], "sentry/rack/capture_exceptions.rb" => %w[52227a73a5fa7579 f52b5483d1c53646],
              "sentry/rails/rescued_exception_interceptor.rb" => %w[02a53b5836f95333], "omniauth/strategy.rb" => %w[b78e5728661baba1 4e328c14ff160e8a d9491beaa667c1ae ba5dde7131095c8b],
              "omniauth/builder.rb" => %w[5ab27b44adfadecb 91d6b32596edcf93], "omniauth/strategy/paths.rb" => %w[4a58fc6bdeb4a216],
              "omniauth/strategies/openid_connect.rb" => %w[b68ef4fcab1af5a1] }
@@ -1071,7 +1091,7 @@ module Bor
       shape = facts.answer(["omniauth", e.at, "shape"])
       blocked("OmniAuth in test mode", e.name) if shape["test"]
       odd = shape["strategies"].find { |s| s[1] == "its own" || s[2] }
-      blocked("the OmniAuth strategy #{odd[0]}: #{odd[1] ? "it has an other_phase that has not been read" : "one of its paths is code"}", e.name) if odd
+      blocked("the OmniAuth strategy #{odd[0]}: #{odd[1] == "its own" ? "it has an other_phase that has not been read" : "one of its paths is code that is more than a list of paths"}", e.name) if odd
       read!(OmniAuth::Strategies::OpenIDConnect, :other_phase) if shape["strategies"].any? { _1[1] == "openid_connect" }
       facts.same(["omniauth", e.at, "shape"], "the providers of OmniAuth")
       paths, under = facts.value(["omniauth", e.at, "paths"], "the paths of OmniAuth"), facts.value(["omniauth", e.at, "under"], "the paths of OmniAuth")
@@ -1137,6 +1157,28 @@ module Bor
       QUIET_ERRORS.all? { c.excluded_exceptions.include?(_1) } ? "errors" : "all"
     end
     # The strategies of an OmniAuth::Builder at this place of the stack, as it makes them for a request.
+    # request_path: ->(env) { %w[/auth/a /auth/b].include?(env["PATH_INFO"]) }: a request path given as code that only
+    # asks whether the path is one of a list written out. The list, or nil for any other code. (The paths go to Rails
+    # by the wider rule of all OmniAuth paths: without regard to case or a last "/", so never fewer than the code takes.)
+    def listed_paths(code)
+      return nil unless code.is_a?(Proc) && code.lambda? && code.arity == 1
+      file, line = code.source_location
+      found = []
+      look = ->(x) { found << x if x.is_a?(Prism::LambdaNode) && x.location.start_line == line; x.compact_child_nodes.each(&look) }
+      look.(Prism.parse_file(file).value)
+      return nil unless found.size == 1
+      l = found[0]
+      name = l.parameters.is_a?(Prism::BlockParametersNode) && (ps = l.parameters.parameters) && ps.requireds.size == 1 && ps.optionals.empty? && ps.rest.nil? && ps.keywords.empty? && ps.requireds[0].is_a?(Prism::RequiredParameterNode) ? ps.requireds[0].name : nil
+      body = l.body.is_a?(Prism::StatementsNode) && l.body.body.size == 1 ? l.body.body[0] : nil
+      return nil unless name && body.is_a?(Prism::CallNode) && body.name == :include? && body.block.nil? && !body.safe_navigation? && body.arguments&.arguments&.size == 1
+      list, asked = body.receiver, body.arguments.arguments[0]
+      return nil unless list.is_a?(Prism::ArrayNode) && list.elements.any? && list.elements.all? { _1.is_a?(Prism::StringNode) }
+      return nil unless asked.is_a?(Prism::CallNode) && asked.name == :[] && asked.receiver.is_a?(Prism::LocalVariableReadNode) && asked.receiver.name == name && asked.arguments&.arguments&.size == 1 &&
+                        asked.arguments.arguments[0].is_a?(Prism::StringNode) && asked.arguments.arguments[0].unescaped == "PATH_INFO"
+      list.elements.map(&:unescaped)
+    rescue StandardError
+      nil
+    end
     def omniauth(app, at, what)
       b = Stack.of(app)[at]&.instance
       raise "no OmniAuth::Builder at #{at}" unless b.is_a?(OmniAuth::Builder)
@@ -1149,8 +1191,8 @@ module Bor
       # Whose `other_phase` a strategy has, if any: OmniAuth itself has none.
       phase = ->(s) { s.respond_to?(:other_phase) ? (s.method(:other_phase).owner.name == "OmniAuth::Strategies::OpenIDConnect" ? "openid_connect" : "its own") : nil }
       case what
-      when "shape" then { "test" => !!OmniAuth.config.test_mode, "strategies" => list.map { |s| [s.class.name, phase.(s), s.options[:request_path].respond_to?(:call) || s.options[:callback_path].respond_to?(:call)] } }
-      when "paths" then list.flat_map { |s| [s.request_path, s.callback_path] }.compact.map(&:downcase).uniq
+      when "shape" then { "test" => !!OmniAuth.config.test_mode, "strategies" => list.map { |s| [s.class.name, phase.(s), (s.options[:request_path].respond_to?(:call) && listed_paths(s.options[:request_path]).nil?) || s.options[:callback_path].respond_to?(:call)] } }
+      when "paths" then list.flat_map { |s| [s.request_path, s.callback_path, *(listed_paths(s.options[:request_path]) if s.options[:request_path].respond_to?(:call))] }.compact.map(&:downcase).uniq
       when "under" then list.select { phase.(_1) == "openid_connect" }.map { _1.request_path.downcase }.uniq
       end
     end

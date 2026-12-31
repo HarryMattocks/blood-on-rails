@@ -642,7 +642,7 @@ module Bor
       c = n.rescue_clause
       msg = tmp
       while c
-        kinds = c.exceptions.empty? ? [StandardError] : c.exceptions.flat_map { |e| v = expr(e); v.type.is_a?(Array) && v.type[0] == :class ? [v.type[1]] : v.lit.is_a?(Array) && v.lit.all?(Class) ? v.lit : nope("this rescue", c) }
+        kinds = c.exceptions.empty? ? [StandardError] : c.exceptions.flat_map { |e| rescued(e, c) }
         test = -> do
           errs = Compiler::RAISED.select { |_, k| kinds.any? { Object.const_get(k) <= _1 } }.keys.map { "cx.rt.err is .#{_1}" }
           apps = (@errors || {}).select { |k, _| kinds.any? { |want| k <= want } }.values.map { "cx.rt.app_err == #{_1}" }
@@ -691,7 +691,7 @@ module Bor
       return false if @fn.kind == :middleware
       c = n.rescue_clause
       while c
-        return true if c.reference || (@errors || {}).any? || c.exceptions.any? { |e| !e.is_a?(Prism::ConstantReadNode) && !e.is_a?(Prism::ConstantPathNode) }
+        return true if c.reference || (@errors || {}).any? || c.exceptions.any? { |e| e = e.expression if e.is_a?(Prism::SplatNode) && e.expression; !e.is_a?(Prism::ConstantReadNode) && !e.is_a?(Prism::ConstantPathNode) }
         c = c.subsequent
       end
       uses_raise?(n)

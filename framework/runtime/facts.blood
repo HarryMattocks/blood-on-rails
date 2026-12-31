@@ -787,6 +787,33 @@ pub fn Mw.form_pairs(mut m: Mw, mut r: Rt, ct: u64, verb: u64, body: u64, spaces
 
 /// Whether the request is for one of these paths, as OmniAuth compares (without a last "/", and whatever the case), or
 /// for anything that begins with one of `under`.
+/// Rack::Request#host: the last host a proxy named (X-Forwarded-Host, its names parted by commas or spaces), else the
+/// Host header, with its port taken off. Only a plain name is read here (letters, digits, dots and hyphens, then maybe a
+/// port): a Forwarded header, an address in brackets, or anything else Rack takes apart in its own way is Rails' to read.
+pub fn Mw.rack_host(m: Mw, mut r: Rt, forwarded: u64, proxied: u64, host: u64) -> S fails { Raise } {
+    let odd = "a host that is more than a plain name"
+    if m.env(mut r, forwarded)? is .Some(_) { fail r.elsewhere(odd) }
+    let named = m.env(mut r, proxied)?
+    let from = match named { .Some(x) => x, .None => (m.env(mut r, host)? ?? fail r.elsewhere(odd)) }
+    let b = r.view(from).to_vec()
+    let start: u64 = 0
+    let end = b.len()
+    if named.is_some() {
+        // The last of the names: what stands after the last comma or space that has a name after it.
+        while end > 0 && (b[end - 1] == ',' || b[end - 1] == 32 || (b[end - 1] >= 9 && b[end - 1] <= 13)) { end -= 1 }
+        start = end
+        while start > 0 && !(b[start - 1] == ',' || b[start - 1] == 32 || (b[start - 1] >= 9 && b[start - 1] <= 13)) { start -= 1 }
+    }
+    if end == start { fail r.elsewhere(odd) }
+    let colon = end
+    for i in start..end { let c = b[i]
+        if c == ':' { if colon != end { fail r.elsewhere(odd) }
+            colon = i }
+        else if colon != end { if c < '0' || c > '9' { fail r.elsewhere(odd) } }
+        else if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-') { fail r.elsewhere(odd) } }
+    if colon == start || colon + 1 == end { fail r.elsewhere(odd) }
+    S.at(from.from() + start, colon - start)
+}
 pub fn Mw.on_path(m: Mw, mut r: Rt, paths: [S], under: [S], path: u64) -> bool fails { Raise } {
     let .Some(p) = m.env(mut r, path)? else { return false }
     // In small letters, and a run of "/" as one, as the newer OmniAuth reads a path.

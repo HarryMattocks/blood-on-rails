@@ -324,6 +324,17 @@ module Bor
       vs = n.elements.map { settle(expr(_1)) }
       list_of(vs, vs.all? { !_1.lit.nil? } ? vs.map(&:lit) : nil)
     end
+    # The classes a rescue names: one, or with a star the list a constant holds (`rescue *HANDLED`).
+    def rescued(e, clause)
+      e = e.expression if e.is_a?(Prism::SplatNode) && e.expression
+      if e.is_a?(Prism::ConstantReadNode) || e.is_a?(Prism::ConstantPathNode)
+        k = @app.const(e.slice.delete_prefix("::"), e.slice.start_with?("::") ? nil : @fn.mod)
+        return [k] if k.is_a?(Module)
+        return k if k.is_a?(Array) && k.any? && k.all?(Module)
+      end
+      v = expr(e)
+      v.type.is_a?(Array) && v.type[0] == :class ? [v.type[1]] : v.lit.is_a?(Array) && v.lit.all?(Class) ? v.lit : nope("this rescue", clause)
+    end
     def on_range_node(n)
       a, b = need(expr(n.left), :to_int), need(expr(n.right), :to_int)
       nope("this range", n) unless a.type == :int && b.type == :int
@@ -604,7 +615,7 @@ module Bor
       c = n.rescue_clause
       while c
         nope("rescue => #{c.reference.slice}", c) if c.reference
-        kinds = c.exceptions.empty? ? [StandardError] : c.exceptions.map { |e| v = expr(e); v.type.is_a?(Array) && v.type[0] == :class ? v.type[1] : nope("this rescue", c) }
+        kinds = c.exceptions.empty? ? [StandardError] : c.exceptions.flat_map { |e| rescued(e, c) }
         code, y = lines { settle(body(c.statements)) }
         arms << [RAISED.select { |_, k| kinds.any? { Object.const_get(k) <= _1 } }.keys, code, y]
         c = c.subsequent
