@@ -15,6 +15,7 @@ class DrawnController < ApplicationController
     when "text" then render "drawn/plain", formats: :text, layout: false
     when "words" then words
     when "walked" then walked
+    when "parsed" then parsed
     when "edition" then render plain: "#{edition} #{Edition.for(controller_path)} #{Edition.shared}"
     when "nothings" then nothings
     when "swapped" then render :swapped
@@ -78,6 +79,19 @@ class DrawnController < ApplicationController
     lines << found.join(" ") << hash.to_json << hash.fetch(:b) { 9 }
     lines << helpers.tag.div("t", **(extra ? { hidden: true, id: "i", data: { a: 1 } } : { id: "o" })) << helpers.tag.i(class: [ "a", ("b" if extra) ], **hash)
     render plain: lines.join("\n")
+  end
+  # Words sorted into lists that stand in one hash.
+  def parsed
+    found = { words: [], numbers: [], ids: [] }
+    params[:text].to_s.squish.split(" ").each { |word| sort_word(word, found) }
+    found[:ids].concat(Article.where(id: found[:numbers].to_set).order(:id).pluck(:id))
+    first = Article.find_by(id: params[:none])
+    near = Article.where(id: [ first&.id, 2 ]).order(:id).pluck(:id)
+    render plain: [ found[:words].join("+"), found[:numbers].sum, found[:ids].uniq.inspect, near.inspect, "[#{params[:text].to_s.squish}]", first&.comments&.to_a.to_a.size ].join(" ")
+  end
+  def sort_word(word, found)
+    if word.match?(/\A\d+\z/) then found[:numbers] << word.to_i
+    elsif word.length > 1 then found[:words].concat([ word, word.reverse ]) end
   end
   LENGTHS = { "short" => [ "Short", 0...300 ], "long" => [ "Long", 300.. ] }.freeze
   # What is asked only of things that are there.

@@ -7,6 +7,11 @@ module Bor
 
     def typed_call(me, n, args, used)
       return own_controller_call(me, n, args, used) if me.type == :own_controller
+      # nil.to_i is 0; a hash or a list has no number in it, and is an error of its own when it comes.
+      if opt?(me.type) && placed?(me.type[1]) && %i[to_i to_f].include?(n.name) && args.empty?
+        emit "if #{held(me).code}.is_some() { fail cx.rt.elsewhere(\"#{n.name} of #{show(me.type[1]).delete("\"")}\") }"
+        return from_ruby(n.name == :to_i ? 0 : 0.0)
+      end
       if me.type == [:opt, :rich_text] && args.empty? && !n.block && (r = rich_text_maybe(held(me), n)) then return r end
       # nil.to_h is {}, nil.to_a is [].
       if opt?(me.type) && args.empty? && !n.block && ((n.name == :to_h && hash?(me.type[1])) || (n.name == :to_a && arr?(me.type[1]) && me.type[1][1] != :nil))
@@ -47,9 +52,126 @@ module Bor
       fan(text) { |x| x.type == :nil ? NIL : super(x, re_v, n, from) }
     end
 
+    # ---------- a tag that takes its attributes from a hash of the running program ----------
+
+    def attribute_flags = @attribute_flags ||= ActionView::Helpers::TagHelper::BOOLEAN_ATTRIBUTES.map(&:to_s).uniq.sort
+    # `tag.div(class: "x", **panel.to_h)`: which attributes there are is known when the page runs.
+    def late_options(args)
+      kw = args.last
+      return unless kw.is_a?(Prism::KeywordHashNode) && kw.elements.any?(Prism::AssocSplatNode)
+      _, v = lines { expr(kw) }
+      hash?(v.type) ? real(expr(kw)) : nil
+    end
+    def element(name, args, block)
+      h = late_options(args) or return super
+      inner = args.size > 1 ? args[0] : nil
+      page "<#{name}"
+      late_attrs(h)
+      page ">"
+      return if self.class::VOID.include?(name)
+      if inner then write_node(inner) elsif block then block_content(block) end
+      page "</#{name}>"
+    end
+    def tag_call(me, n, args, used)
+      if n.name == :attributes && args.size == 1 && (h = late_options(args)) then return capture { late_attrs(h, first: true) } end
+      super
+    end
+    # Each in its turn, as Rails writes them: a flag by its name, data and aria with what is in them, nil not at all.
+    def late_attrs(h, first: false)
+      return if void?(h.type[1])
+      sep = first ? tmp : nil
+      emit "let #{sep} = true" if first
+      gap = -> { first ? emit("if #{sep} { #{sep} = false } else { cx.rt.lit(\" \") }") : page(" ") }
+      walk(h) do |k, v|
+        k = held(k)
+        emit "cx.rt.attribute(#{k.code})?"
+        flag = tmp
+        emit "let #{flag} = cx.rt.one_of(#{k.code}, [#{attribute_flags.map { q(_1) }.join(", ")}])"
+        fan(v, effect: true) do |x|
+          next NIL if x.type == :nil
+          if hash?(x.type)
+            nope("a hash in the attributes of a tag, where they are gathered") if first
+            emit "if cx.rt.reads(#{k.code}, \"data\") {"
+            hash_attrs("data", x)
+            emit "} else if cx.rt.reads(#{k.code}, \"aria\") {"
+            hash_attrs("aria", x)
+            emit "} else { fail cx.rt.elsewhere(\"a hash as an attribute of a tag\") }"
+            next NIL
+          end
+          nope("#{show(x.type)} as an attribute of a tag") unless %i[str safe sym int bool].include?(x.type)
+          emit "if #{flag} { #{"if #{x.code} {" if x.type == :bool}"
+          gap.call
+          emit "cx.rt.esc(#{k.code})"
+          page "=\""
+          emit "cx.rt.esc(#{k.code})"
+          page "\""
+          flush
+          emit "#{"}" if x.type == :bool} } else {"
+          gap.call
+          emit "cx.rt.esc(#{k.code})"
+          page "=\""
+          write(x.type == :safe ? V.new(x.code, :str) : x)
+          page "\""
+          flush
+          emit "}"
+          NIL
+        end
+      end
+    end
+
     # `self.class` in a middleware: its own class, whose methods it may call.
     def free_call(n, args, used)
       if n.name == :class && n.receiver.is_a?(Prism::SelfNode) && args.empty? && n.block.nil? && @fn.kind == :middleware && @fn.mod.is_a?(Class) then return V.new(nil, [:class, @fn.mod]) end
+      super
+    end
+
+    # ---------- conditions ----------
+
+    # where(event_id: set), where(player_id: [ a&.id, b ]): a set is asked as the list it is, and a list with something
+    # that may be nil as one made when the page runs.
+    def test_of(c, k, v, n)
+      v = listed(real(v)) if set?(v.type)
+      if v.parts && v.parts[0] == :list && v.parts[1].none? { static?(_1) }
+        vs = v.parts[1].map { settle(_1) }
+        if vs.any? { opt?(_1.type) } && (col = cols(c).find { _1.name == k.to_s }) && (t = vs.map(&:type).reduce { |a, b| join(a, b) }) && %i[int str sym date].include?(bare(t))
+          return [:list, cq(c, col.name), real(V.new(nil, [:arr, t], nil, [:list, vs])), col]
+        end
+      end
+      super
+    end
+
+    # ---------- lists inside a hash that a name holds ----------
+
+    # `found = { kinds: [], tags: [] }`, filled by methods it is given to: each empty list is a variable of its own, so
+    # that what is put into it says what it is a list of.
+    def on_local_variable_write_node(n)
+      made = super
+      return made if @fn.kind == :middleware || !n.is_a?(Prism::LocalVariableWriteNode) || !n.value.is_a?(Prism::HashNode)
+      now = @fn.vars[n.name]
+      return made unless now&.type == :options && now.lit.is_a?(Hash)
+      empty = n.value.elements.filter_map { |e| e.key.unescaped.to_sym if e.is_a?(Prism::AssocNode) && e.key.is_a?(Prism::SymbolNode) && e.value.is_a?(Prism::ArrayNode) && e.value.elements.empty? }
+      return made if empty.empty?
+      depth, @fn.depth = @fn.depth, 0
+      lit = now.lit.dup
+      empty.each do |k|
+        x = var(:"#{n.name}__#{k}", [:arr, :nil])
+        emit "#{x.code} = #{x.type == [:arr, :nil] ? "0u32" : new_list(x.type[1]).code}"
+        lit[k] = V.new(x.code, x.type)
+      end
+      @fn.depth = depth
+      v = V.new(nil, :options, lit)
+      @static_at[v] = @static_at[now] if @static_at&.key?(now)
+      @fn.vars[n.name] = v
+      v
+    end
+    def grow(n, type)
+      r = n.receiver
+      r = r.receiver while r.is_a?(Prism::CallNode) && %i[<< push append concat].include?(r.name) && r.receiver
+      if r.is_a?(Prism::CallNode) && r.name == :[] && r.receiver.is_a?(Prism::LocalVariableReadNode) && r.arguments&.arguments&.size == 1 && (k = r.arguments.arguments[0]).is_a?(Prism::SymbolNode) &&
+         (h = @fn.vars[r.receiver.name])&.type == :options && (v = h.lit && h.lit[k.unescaped.to_sym]) && (full = v.code.to_s[/\Av_(\w+)\z/, 1]) && @types.key?(key = [:var, @fn.key, full.to_sym])
+        learn(key, type)
+        return true
+      end
       super
     end
 

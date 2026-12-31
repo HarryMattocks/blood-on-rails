@@ -342,17 +342,37 @@ pub fn Rt.index_of(r: Rt, s: S, what: S) -> Option<i64> {
     if k >= s.from() + s.len() { return .None }
     .Some(r.chars(S.at(s.from(), k - s.from())))
 }
-/// Runs of spaces become one space, and none stand at either end (`squish`). Only for ASCII text.
+/// How long the space at `i` is, 0 where there is none: [[:space:]] of any script.
+fn space_at(b: [u8], i: u64) -> u64 {
+    let c = b[i]
+    if c == ' ' || (c >= 9 && c <= 13) { return 1 }
+    if c == 0xC2 && i + 1 < b.len() && (b[i + 1] == 0x85 || b[i + 1] == 0xA0) { return 2 }
+    if i + 2 >= b.len() { return 0 }
+    let d = b[i + 1]
+    let e = b[i + 2]
+    if c == 0xE1 && d == 0x9A && e == 0x80 { return 3 }
+    if c == 0xE2 && d == 0x80 && ((e >= 0x80 && e <= 0x8A) || e == 0xA8 || e == 0xA9 || e == 0xAF) { return 3 }
+    if c == 0xE2 && d == 0x81 && e == 0x9F { return 3 }
+    if c == 0xE3 && d == 0x80 && e == 0x80 { return 3 }
+    0
+}
+/// Runs of spaces become one space, and none stand at either end (`squish`).
 pub fn Rt.squish(mut r: Rt, s: S) -> S fails { Raise } {
-    for c in r.view(s) { if c >= 128 { fail r.elsewhere("squish of a text that is not ASCII") } }
+    let b = r.view(s).to_vec()
     let at = r.text.len()
     let gap = false
-    for i in 0..s.len() {
-        let c = r.text.byte(s.from() + i)
-        if c == ' ' || (c >= 9 && c <= 13) { gap = r.text.len() > at }
-        else { if gap { r.text.push_byte(' ') }
-            gap = false
-            r.text.push_byte(c) }
+    let i: u64 = 0
+    while i < b.len() {
+        let n = space_at(b, i)
+        if n > 0 { gap = r.text.len() > at
+            i += n
+            continue }
+        // strip takes a \0 at the ends as well, which a text of a page never has.
+        if b[i] == 0 { fail r.elsewhere("squish of a text with a zero in it") }
+        if gap { r.text.push_byte(' ') }
+        gap = false
+        r.text.push_byte(b[i])
+        i += 1
     }
     S.at(at, r.text.len() - at)
 }

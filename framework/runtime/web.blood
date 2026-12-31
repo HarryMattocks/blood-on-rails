@@ -880,6 +880,18 @@ pub fn Rt.file_text(mut r: Rt, path: S) -> S needs { crypt.Ssl } fails { Raise }
         r.text.push_byte(to[i]) }
     r.done(at)
 }
+/// Whether a text is one of these words.
+pub fn Rt.one_of(r: Rt, k: S, words: [str]) -> bool {
+    for w in words { if std.bytes.eq(r.view(k), std.bytes.of_str(w)) { return true } }
+    false
+}
+/// A name for an attribute, as they are written. One with other signs in it Rails changes by rules of its own.
+pub fn Rt.attribute(mut r: Rt, k: S) fails { Raise } {
+    let b = r.view(k)
+    let fine = b.len() > 0
+    for c in b { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == ':') { fine = false } }
+    if !fine { fail r.elsewhere("an attribute with an unusual name") }
+}
 /// CGI.unescape: as in a form. A sign that is not written properly CGI leaves as it is; that is Rails'.
 pub fn Rt.cgi_unescape(mut r: Rt, s: S) -> S fails { Raise } {
     let end = s.from() + s.len()

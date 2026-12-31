@@ -566,7 +566,7 @@ module Bor
         side, v, on = p ? [a, p, test] : [b, q, "!#{test}"]
         nope("a hash with a key that is there on two conditions") if maybe(v)
         if static?(v)
-          v = V.new(v.code, v.type, v.lit, v.parts)
+          v = v.type == :options ? outward(side, v) : V.new(v.code, v.type, v.lit, v.parts)
         else
           v = real_in(side, v)
           r = tmp
@@ -687,7 +687,11 @@ module Bor
         if args.size == 1 && !n.block && (o = expr(args[0])).type == :options then return V.new(nil, :options, over(h, o.lit)) end
         return me if args.empty?
       when :slice then (ks = args.map { key.(_1) }; return V.new(nil, :options, h.slice(*ks)) if ks.none?(&:nil?))
-      when :except then (ks = args.map { key.(_1) }; return V.new(nil, :options, h.except(*ks)) if ks.none?(&:nil?))
+      when :except
+        # except(nil) leaves nothing out.
+        args = args.reject { |a| !a.is_a?(Prism::SplatNode) && expr(a).type == :nil }
+        ks = args.map { key.(_1) }
+        return V.new(nil, :options, h.except(*ks)) if ks.none?(&:nil?)
       when :keys then return list_of(h.keys.map { from_ruby(_1) }, h.keys) if args.empty?
       when :values then return list_of(h.values) if args.empty?
       when :size, :length, :count then return from_ruby(h.size) if args.empty? && !n.block

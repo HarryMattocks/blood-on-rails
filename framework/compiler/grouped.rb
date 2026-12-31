@@ -477,7 +477,7 @@ module Bor
                 if x.type == :nil then NIL
                 elsif arr?(x.type) then x.type[1] == :nil ? NIL : walk(x) { |y| add.(y) }
                 elsif tup?(x.type) then spread(x, 0).each { add.(_1) }
-                elsif opt?(x.type) && (arr?(x.type[1]) || tup?(x.type[1])) then t = tmp; emit "if #{held(x).code} is .Some(#{t}) {"; put.(V.new(t, x.type[1])); emit "}"
+                elsif opt?(x.type) && (arr?(x.type[1]) || tup?(x.type[1]) || (x.type[1].is_a?(Array) && x.type[1][0] == :rel)) then t = tmp; emit "if #{held(x).code} is .Some(#{t}) {"; put.(real(V.new(t, x.type[1]))); emit "}"
                 elsif any?(x.type) then fan(x, effect: true) { |y| put.(y); NIL }
                 else nope("a splat of #{show(x.type)}", a) end
               end

@@ -720,16 +720,20 @@ module Bor
     def dom_id_of(r, prefix)
       r = need(r, :to_key)
       nope("dom_id of #{show(r.type)}") unless r.type.is_a?(Array) && r.type[0] == :obj
-      pre = prefix ? (prefix.lit or nope("a computed prefix")).to_s : nil
+      pre = prefix ? prefix.lit&.to_s || known_text(prefix) : nil
+      made = prefix && pre.nil? ? held(need(settle(prefix), :to_s)) : nil # known when the page runs
       n = @app.model(r.type[1]).model_name.param_key
       id = V.new("#{rec(r)}.c_id", [:opt, :int])
       saved = "#{id.code}.is_some()"
       out = tmp
       emit "let #{out}: rt.S = #{zero(:str)}"
-      a, = lines { emit "#{out} = #{settle(V.new(nil, :str, nil, ["#{pre}#{"_" if pre}#{n}_", id])).code}" }
+      a, = lines { emit "#{out} = #{settle(V.new(nil, :str, nil, made ? [made, "_#{n}_", id] : ["#{pre}#{"_" if pre}#{n}_", id])).code}" }
+      b, = lines { emit "#{out} = #{made ? settle(V.new(nil, :str, nil, [made, "_#{n}"])).code : text("#{pre || "new"}_#{n}")}" }
       emit "if #{saved} {"
       @fn.lines.concat(a)
-      emit "} else { #{out} = #{text("#{pre || "new"}_#{n}")} }"
+      emit "} else {"
+      @fn.lines.concat(b)
+      emit "}"
       V.new(out, :str)
     end
     def do_class_names(_n, args)
