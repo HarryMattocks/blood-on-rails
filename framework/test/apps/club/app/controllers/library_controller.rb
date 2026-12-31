@@ -194,7 +194,8 @@ class LibraryController < ApplicationController
     sizes = params[:of].to_s.split(",").index_with { _1.size }
     drop = params[:drop]&.split(",")
     all = [ ("first" if sizes.size > 1), *drop, *@nothing_here ].compact
-    render plain: "#{pair.first} and #{pair.last}; kept #{sizes.except(*drop).map { |k, v| "#{k}=#{v}" }.join(" ")}; all of #{all.join("+")} (#{all.size}); the minute ends #{at.end_of_minute.iso8601(6)}, the hour #{at.end_of_hour.iso8601(6)}, " \
+    piece = drop ? Article.order(:id).first : "7"
+    render plain: "#{pair.first} and #{pair.last}; kept #{sizes.except(*drop).map { |k, v| "#{k}=#{v}" }.join(" ")}; all of #{all.join("+")} (#{all.size}); to #{article_path(piece)}; the minute ends #{at.end_of_minute.iso8601(6)}, the hour #{at.end_of_hour.iso8601(6)}, " \
                   "in UTC #{at.utc.end_of_minute.iso8601(6)} and #{at.utc.end_of_hour.iso8601(6)}; now #{Time.now.utc.end_of_minute.usec}"
   end
 

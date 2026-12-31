@@ -128,7 +128,7 @@ module Bor
       end
       return v if v.type == :int
       if any?(v.type)
-        v = fan(v) { |x| x.type == :nil ? V.new("0", :never).tap { emit "if true { fail cx.rt.elsewhere(\"an address that needs what is nil\") }" } : settle(V.new(nil, :str, nil, [typed_call(x, Prism.parse("x.to_param").value.statements.body[0], [], true) || typed_call(x, Prism.parse("x.to_s").value.statements.body[0], [], true)])) }
+        v = fan(v) { |x| x.type == :nil ? V.new("0", :never).tap { emit "if true { fail cx.rt.elsewhere(\"an address that needs what is nil\") }" } : settle(V.new(nil, :str, nil, [(x.type.is_a?(Array) && %i[obj inst].include?(x.type[0]) ? param_of(x) : nil) || typed_call(x, Prism.parse("x.to_param").value.statements.body[0], [], true) || typed_call(x, Prism.parse("x.to_s").value.statements.body[0], [], true) || nope("#{show(x.type)} in an address")])) }
       end
       v = V.new(v.code, :str) if v.type == :sym
       v = from_ruby(v.lit.to_s) if v.type == :bool && !v.lit.nil?

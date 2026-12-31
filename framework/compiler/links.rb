@@ -18,7 +18,7 @@ module Bor
         x = rest[0]
         next go.(done + [x.lit], rest.drop(1)) if x.lit.is_a?(Symbol) || x.lit.is_a?(String)
         x = need(settle(x), :to_model)
-        next fan(x) { |y| y.type == :nil ? nope("polymorphic_path of nil", n) : go.(done + [held(y)], rest.drop(1)) } if any?(x.type)
+        next fan(x) { |y| y.type.is_a?(Array) && y.type[0] == :obj ? go.(done + [held(y)], rest.drop(1)) : nope("polymorphic_path of #{show(y.type)}", n) } if any?(x.type)
         nope("polymorphic_path of #{show(x.type)}", n) unless x.type.is_a?(Array) && x.type[0] == :obj
         go.(done + [held(x)], rest.drop(1))
       end
