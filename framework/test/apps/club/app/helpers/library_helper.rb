@@ -70,6 +70,9 @@ module LibraryHelper
   def score_line(a, b) = [ a.presence&.to_i, b.presence&.to_i ].then { |games| games.all?(Integer) ? games.join("-") : "no score" }
   def shouted?(line) = line.to_s.split.any?(/\A[A-Z]{2,}\z/) && line.to_s.split.none?(Integer)
 
+  # The word for a kind of piece, be it given as a word, as a piece's own status, or not at all.
+  def kind_word(kind) = %w[draft published archived].include?(kind.to_s) ? t("guide.kinds.#{kind.to_s == "archived" ? "lent" : kind}") : kind.to_s.humanize
+
   # The two sides of "A v B", each by the name its group has.
   SIDES = /\A(?<first_name>[^v]+?)\s*(?:\((?<first_seed>\d+)\))?\s+v\s+(?<second_name>[^(]+?)\s*(?:\((?<second_seed>\d+)\))?\z/
   def sides_of(line)

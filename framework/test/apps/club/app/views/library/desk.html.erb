@@ -45,3 +45,4 @@
 <% at, note = waiting_note(params[:n]) %><p><%= at || "no time" %> / <%= note || "no note" %> / <%= (params[:skip].presence || at) ? "counting" : "still" %></p>
 <p><%= sides_of(params[:sides].presence || "Ann (2) v Bo") %></p>
 <p><%= score_line(params[:n], params[:pic]) %> / <%= score_line(params[:n], "3") %> / <%= shouted?(params[:sides]) ? "shouted" : "said" %></p>
+<p><%= kind_word(Article.order(:id).first.status) %> / <%= kind_word(params[:kind]) %> / <%= kind_word(nil) %> / <%= kind_word(Article.order(id: :desc).first.status) %></p>

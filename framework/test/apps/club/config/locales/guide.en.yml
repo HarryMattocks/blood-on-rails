@@ -1,6 +1,10 @@
 en:
   guide:
     title: "The guide"
+    kinds:
+      draft: "a draft"
+      published: "out & about"
+      lent: "lent out"
     topics:
       borrowing: "Borrowing"
       returning: "Returning"

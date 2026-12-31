@@ -34,6 +34,8 @@ module Bor
     def choice(n, ps, opts, html_helper, fallback = nil)
       ps = ps.map { |p| p.is_a?(String) ? p : settle(to_text(need(p, :to_s))) }
       ps = ps.map { |p| p.is_a?(V) && p.type == :int ? hold("cx.rt.digits_str(#{p.code}, 1)", :str) : p }
+      # A part that is one of several kinds (a word, a kind of a record, nothing) is the text it makes in a text.
+      ps = ps.map { |p| p.is_a?(V) && any?(p.type) ? settle(V.new(nil, :str, nil, [p])) : p }
       nope("a key with #{ps.grep(V).map { show(_1.type) }.join(", ")} in it", n) unless ps.grep(V).all? { %i[str sym].include?(_1.type) }
       re = /\A#{ps.map { _1.is_a?(String) ? Regexp.escape(_1) : "(.+)" }.join}\z/
       keys = known_texts.select { re.match?(_1) }
