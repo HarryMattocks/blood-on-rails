@@ -743,7 +743,8 @@ module Bor
       Object.const_get(ask[1]).send(ask[2], *list, **named)
     end
     def config(_app, mod, how, name) = Object.const_get(mod).send(how).public_send(name)
-    def part(app, ask, path) = path.reduce(ask[0] == "config" ? config(app, *ask[1..]) : ask[0] == "config_for" ? config_for(app, ask[1]) : run(app, ask)) { |v, k| v.fetch(k.to_sym) }
+    def config_ivar(_app, mod, how, name) = Object.const_get(mod).send(how).instance_variable_get(name)
+    def part(app, ask, path) = path.reduce(ask[0] == "config" ? config(app, *ask[1..]) : ask[0] == "config_ivar" ? config_ivar(app, *ask[1..]) : ask[0] == "config_for" ? config_for(app, ask[1]) : run(app, ask)) { |v, k| v.fetch(k.to_sym) }
     def shape(app, ask, path) = (v = part(app, ask, path)).is_a?(Hash) ? v.keys.map(&:to_s) : v.class.name
     def plain(app, ask, path) = tell(part(app, ask, path))
     def constant(_app, name) = tell(Object.const_get(name))

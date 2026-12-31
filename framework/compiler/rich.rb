@@ -136,8 +136,40 @@ module Bor
 
     # `self.class` in a middleware: its own class, whose methods it may call.
     def free_call(n, args, used)
+      if @fn.kind == :object && @fn.me&.type == :config_object && (n.receiver.nil? || n.receiver.is_a?(Prism::SelfNode)) && !(n.receiver.nil? && args.empty? && @fn.vars.key?(n.name)) && @fn.me.lit[2].respond_to?(n.name, true) && @fn.me.lit[2].method(n.name).owner != Kernel
+        return config_object_call(@fn.me, n, args, used)
+      end
       if n.name == :class && n.receiver.is_a?(Prism::SelfNode) && args.empty? && n.block.nil? && @fn.kind == :middleware && @fn.mod.is_a?(Class) then return V.new(nil, [:class, @fn.mod]) end
       super
+    end
+
+    # ---------- configuration objects with code in them ----------
+
+    # What a constant's object holds and the program cannot (a lambda, a logger) is not nil: reading it is refused.
+    # Of the app's own configuration it is read as it stands: a value asked at the start, or the code itself.
+    def get_field(me, name, *more)
+      if me.type == :config_object
+        mod, how, o = me.lit
+        nope("#{name} of #{mod}.#{how}, which the app sets while it serves") if @app.sets?(name.to_s.delete_prefix("@"))
+        v = o.instance_variable_get(name)
+        return NIL if v.nil? && !o.instance_variable_defined?(name)
+        return from_ruby(v) || nope("#{name} of #{mod}.#{how}: a lambda that uses what is around it") if v.is_a?(Proc)
+        return settled(v, ["config_ivar", mod.name, how.to_s, name.to_s], [], "#{name} of #{mod}.#{how}")
+      end
+      nope("#{name} of #{me.type[1]}, which the program cannot hold") if me.lit.nil? && me.type.is_a?(Array) && me.type[0] == :inst && @unheld&.key?([me.type[1], name])
+      super
+    end
+    # `config` inside the module it is the configuration of, and its own methods.
+    def own(n, args)
+      if @fn.kind == :module && args.empty? && n.block.nil? && @fn.mod.is_a?(Module) && !@fn.vars.key?(n.name) && (v = config_object(@fn.mod, n)) then return v end
+      super
+    end
+    def config_object_call(me, n, args, used)
+      v = super and return v
+      mod, _, o = me.lit
+      d = @app.find_def(o.class, n.name) or return nil
+      vals, named = arguments(args)
+      inline(d, me, bind_args(params_of(d), vals, named, n, d), n.block && blk_of(n.block), n, kind: :object, mod: d.owner, cls: @fn.raw_cls)
     end
 
     # ---------- conditions ----------

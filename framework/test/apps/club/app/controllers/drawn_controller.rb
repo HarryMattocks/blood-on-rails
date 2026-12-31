@@ -15,6 +15,7 @@ class DrawnController < ApplicationController
     when "text" then render "drawn/plain", formats: :text, layout: false
     when "words" then words
     when "walked" then walked
+    when "ruled" then ruled
     when "parsed" then parsed
     when "edition" then render plain: "#{edition} #{Edition.for(controller_path)} #{Edition.shared}"
     when "nothings" then nothings
@@ -79,6 +80,10 @@ class DrawnController < ApplicationController
     lines << found.join(" ") << hash.to_json << hash.fetch(:b) { 9 }
     lines << helpers.tag.div("t", **(extra ? { hidden: true, id: "i", data: { a: 1 } } : { id: "o" })) << helpers.tag.i(class: [ "a", ("b" if extra) ], **hash)
     render plain: lines.join("\n")
+  end
+  def ruled
+    return render(plain: "open") if HouseRules.open?
+    render plain: [ "closed", HouseRules.greet(params[:who].to_s), HouseRules.config.limit, HouseRules.config.named("hall"), HouseRules.config.named(params[:who].to_s).inspect ].join("|")
   end
   # Words sorted into lists that stand in one hash.
   def parsed
