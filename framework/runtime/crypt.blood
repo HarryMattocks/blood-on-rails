@@ -21,6 +21,9 @@ pub shareable extern service Ssl {
     // For the cache (cache.blood): zlib and Marshal's floats, by the C that Ruby uses.
     fn deflate(p: [u8], mut to: [u8]) -> i64 = "bor_c_deflate";
     fn inflate(p: [u8], mut to: [u8]) -> i64 = "bor_c_inflate";
+    // An answer packed as Rack::Deflater and Rack::Brotli pack it (web.blood, squeezed).
+    fn gzip(p: [u8], mtime: u32, mut to: [u8]) -> i64 = "bor_c_gzip";
+    fn brotli(p: [u8], quality: i32, mut to: [u8]) -> i64 = "bor_c_brotli";
     fn f64_bytes(d: f64, mut to: [u8]) = "bor_c_f64_bytes";
     fn f64_of(p: [u8]) -> f64 = "bor_c_f64_of";
     fn marshal_float(d: f64, mut to: [u8]) -> i32 = "bor_c_marshal_float";

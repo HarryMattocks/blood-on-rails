@@ -31,6 +31,9 @@ gem "solid_cable"
 # Sessions kept in the database, where CLUB_SESSIONS=db says so (config/initializers/session_store.rb).
 gem "activerecord-session_store", require: false
 
+# Answers packed for who asks for it, where CLUB_SQUEEZE=1 says so (config/initializers/squeeze.rb).
+gem "rack-brotli", require: false
+
 # Reduces boot times through caching; required in config/boot.rb
 gem "bootsnap", require: false
 

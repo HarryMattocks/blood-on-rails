@@ -113,6 +113,35 @@ int64_t bor_c_deflate(const unsigned char *p, size_t n, unsigned char *to, size_
   uLongf len = room;
   return compress2(to, &len, p, n, Z_DEFAULT_COMPRESSION) == Z_OK ? (int64_t)len : -1;
 }
+/* Zlib::GzipWriter as Rack::Deflater drives it: the header Ruby writes (no name, the time given, made on Unix), the body
+   written once where it is not empty and flushed, then finished; the sum and the length after it. The length, or -1
+   when it does not fit. */
+int64_t bor_c_gzip(const unsigned char *p, size_t n, uint32_t mtime, unsigned char *to, size_t room) {
+  z_stream z; size_t at = 0; uLong sum = crc32(0, Z_NULL, 0);
+  if (room < 64) return -1;
+  memset(&z, 0, sizeof z);
+  if (deflateInit2(&z, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) return -1;
+  to[at++] = 0x1f; to[at++] = 0x8b; to[at++] = 8; to[at++] = 0;
+  to[at++] = mtime & 255; to[at++] = (mtime >> 8) & 255; to[at++] = (mtime >> 16) & 255; to[at++] = (mtime >> 24) & 255;
+  to[at++] = 0; to[at++] = 3;
+  z.next_out = to + at; z.avail_out = (uInt)(room - at - 8);
+  if (n > 0) {
+    sum = crc32_z(sum, p, n);
+    z.next_in = (Bytef *)p; z.avail_in = (uInt)n;
+    if (deflate(&z, Z_NO_FLUSH) != Z_OK || z.avail_in != 0 || z.avail_out == 0) { deflateEnd(&z); return -1; }
+    if (deflate(&z, Z_SYNC_FLUSH) != Z_OK || z.avail_out == 0) { deflateEnd(&z); return -1; }
+  }
+  if (deflate(&z, Z_FINISH) != Z_STREAM_END) { deflateEnd(&z); return -1; }
+  at = (size_t)(z.next_out - to);
+  deflateEnd(&z);
+  to[at++] = sum & 255; to[at++] = (sum >> 8) & 255; to[at++] = (sum >> 16) & 255; to[at++] = (sum >> 24) & 255;
+  to[at++] = n & 255; to[at++] = (n >> 8) & 255; to[at++] = (n >> 16) & 255; to[at++] = (n >> 24) & 255;
+  return (int64_t)at;
+}
+/* Brotli is linked only into an app that has Rack::Brotli (brotli.c): for every other this stands in its place. */
+__attribute__((weak)) int64_t bor_c_brotli(const unsigned char *p, size_t n, int32_t quality, unsigned char *to, size_t room) {
+  (void)p; (void)n; (void)quality; (void)to; (void)room; return -1;
+}
 /* Zlib::Inflate.inflate(text): the length, -1 when it does not fit, -2 when it is not a zlib stream. */
 int64_t bor_c_inflate(const unsigned char *p, size_t n, unsigned char *to, size_t room) {
   uLongf len = room;

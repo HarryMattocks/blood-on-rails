@@ -177,7 +177,11 @@ module Bor
     def around_one(e, name, nn, reads, go)
       if !App::PLAIN.include?(e.name)
         hand = HANDS[e.name]
-        return put(name, [*send(hand, e), go]) if hand
+        # A hand's lines run on the way in; what it does on the way out stands after :go.
+        if hand
+          lines = send(hand, e)
+          return put(name, lines.include?(:go) ? lines.map { _1 == :go ? go : _1 } : [*lines, go])
+        end
         return compiled(e, name, nn, reads)
       end
       case e.name
@@ -1024,14 +1028,14 @@ module Bor
     # its own. READ names the files that were read, by the start of their SHA-256: another version of a gem keeps the app
     # with Ruby until somebody has read that one too.
     HANDS = { "RequestStore::Middleware" => :hand_request_store, "Sentry::Rails::CaptureExceptions" => :hand_sentry, "Sentry::Rails::RescuedExceptionInterceptor" => :hand_sentry,
-              "OmniAuth::Builder" => :hand_omniauth }
+              "OmniAuth::Builder" => :hand_omniauth, "Rack::Deflater" => :hand_squeeze, "Rack::Brotli" => :hand_squeeze }
     # sentry-rails and sentry-ruby 6.2.0 (the second digest of each) differ from 7.1.0 only in what is done with an error
     # (no context of the execution is sent, and a transaction that ends in one is closed as 500 whatever the error) and
     # in a transaction's start (no time in the queue): errors and traced requests are Rails' in every version.
     READ = { "request_store/middleware.rb" => %w[993ea071c7001d5f], "sentry/rails/capture_exceptions.rb" => %w[64b32a4273498378 2bcd6084d21a6df0], "sentry/rack/capture_exceptions.rb" => %w[52227a73a5fa7579 f52b5483d1c53646],
              "sentry/rails/rescued_exception_interceptor.rb" => %w[02a53b5836f95333], "omniauth/strategy.rb" => %w[b78e5728661baba1 4e328c14ff160e8a d9491beaa667c1ae ba5dde7131095c8b],
              "omniauth/builder.rb" => %w[5ab27b44adfadecb 91d6b32596edcf93], "omniauth/strategy/paths.rb" => %w[4a58fc6bdeb4a216],
-             "omniauth/strategies/openid_connect.rb" => %w[b68ef4fcab1af5a1] }
+             "omniauth/strategies/openid_connect.rb" => %w[b68ef4fcab1af5a1], "rack/deflater.rb" => %w[092b95e69b49f978], "rack/brotli/deflater.rb" => %w[89533035793de532] }
     def read!(klass, method = :call)
       file = klass.instance_method(method).source_location&.first.to_s
       known = READ.find { |end_of, _| file.end_with?("/lib/#{end_of}") }

@@ -121,7 +121,7 @@ if $0 == __FILE__
   FileUtils.mkdir_p(dir)
   FileUtils.cp(Dir["#{Bor::Build::ROOT}/runtime/*.{blood,c}"], dir)
   FileUtils.rm_f("#{dir}/db_pg.c")
-  File.write("#{dir}/package.blood", format(File.read("#{Bor::Build::ROOT}/runtime/package.blood.in"), db: "sqlite3", url: "https://github.com/HarryMattocks/blood-engine", rev: ENV.fetch("BOR_REV") { File.read("#{Bor::Build::ROOT}/../ENGINE").strip }))
+  File.write("#{dir}/package.blood", format(File.read("#{Bor::Build::ROOT}/runtime/package.blood.in"), more_c: "", more_libs: "", db: "sqlite3", url: "https://github.com/HarryMattocks/blood-engine", rev: ENV.fetch("BOR_REV") { File.read("#{Bor::Build::ROOT}/../ENGINE").strip }))
   File.write(ARGV[1], src)
   lab.refused.each { |n, why| $stderr.puts "#{n}: #{why}" }
 end

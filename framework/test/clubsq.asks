@@ -1,0 +1,12 @@
+# The club with its answers packed (CLUB_SQUEEZE=1): Rack::Deflater with Rack::Brotli inside it. What each request takes
+# is said by its Accept-Encoding; a packed body is compared unpacked and by its bytes (compare.py, unpacked).
+import os
+def packed(name,p,how,m="GET"):
+    go("packed "+name,lambda c:c.ask(m,p,h=({"Accept-Encoding":how} if how is not None else {})))
+PAGES=["/articles","/ledger","/ledger/new","/library/colours","/articles/1","/up","/ledger/kept?plain=1"]
+for p in PAGES:
+    for how in [None,"","identity","gzip","br","gzip, br","br, gzip","gzip, deflate, br, zstd","br;q=0.5, gzip","gzip;q=0.5, br;q=0.5","*","deflate","gzip;q=0","br;q=0, gzip","identity;q=0.5, gzip;q=0.5","gzip;q=0.3, identity;q=0.9","GZIP","gzip ; q=0.8","br;q=1.0, gzip;q=.9","x, , gzip","gzip;q=0.0001"]:
+        packed(f"{p} {how!r}",p,how)
+packed("a head","/articles","gzip",m="HEAD")
+packed("no such page","/nowhere","br")
+packed("a redirect","/session","gzip")

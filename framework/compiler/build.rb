@@ -46,6 +46,7 @@ require_relative "policies"
 require_relative "gates"
 require_relative "quiet"
 require_relative "dbsessions"
+require_relative "squeeze"
 require_relative "stores"
 require_relative "targets"
 require_relative "plain"
@@ -229,13 +230,15 @@ module Bor
       end
       files
     end
+    # Brotli's own library is linked only where the app's stack packs answers with it (squeeze.rb).
+    def brotli_linked? = Rails.application.middleware.any? { _1.name == "Rack::Brotli" }
     def write(dir)
       FileUtils.mkdir_p(dir)
       FileUtils.cp(Dir["#{ROOT}/runtime/*.{blood,c}"], dir)
       # One of the two database layers; both have the same calls.
       FileUtils.mv("#{dir}/db_pg.c", "#{dir}/db.c") if @app.adapter == :pg
       FileUtils.rm_f("#{dir}/db_pg.c")
-      File.write("#{dir}/package.blood", format(File.read("#{ROOT}/runtime/package.blood.in"), db: @app.adapter == :pg ? "pq" : "sqlite3", url: "https://github.com/HarryMattocks/blood-engine", rev: ENV.fetch("BOR_REV") { File.read("#{ROOT}/../ENGINE").strip }))
+      File.write("#{dir}/package.blood", format(File.read("#{ROOT}/runtime/package.blood.in"), more_c: brotli_linked? ? ', "brotli.c"' : "", more_libs: brotli_linked? ? ', "brotlienc"' : "", db: @app.adapter == :pg ? "pq" : "sqlite3", url: "https://github.com/HarryMattocks/blood-engine", rev: ENV.fetch("BOR_REV") { File.read("#{ROOT}/../ENGINE").strip }))
       Secure.sources(dir) if defined?(Secure)
       @app.asks_at = File.expand_path("#{dir}/facts.json")
       # The program is one namespace in as many files as it takes: Blood reads none longer than 16 MiB.

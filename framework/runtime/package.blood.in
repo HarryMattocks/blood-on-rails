@@ -3,7 +3,7 @@ Package {
     entry: "app.main"
     ffi: Ffi {
         symbols: ["bor_*"]
-        common: Link { c_sources: ["db.c", "front.c", "crypt.c", "values.c"], c_flags: ["-O2"], libs: ["%{db}", "z", "crypto", "m"] }
+        common: Link { c_sources: ["db.c", "front.c", "crypt.c", "values.c"%{more_c}], c_flags: ["-O2"], libs: ["%{db}", "z", "crypto", "m"%{more_libs}] }
     }
     deps: [
         Dep { name: "http", source: .Git { url: "%{url}", rev: "%{rev}", path: "pkg/http" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

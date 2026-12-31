@@ -504,6 +504,112 @@ fn Rt.session_cookie(mut r: Rt, conf: Config) -> str needs { crypt.Ssl } fails {
     o
 }
 
+// ---------- answers packed (Rack::Deflater, Rack::Brotli) ----------
+
+/// The Accept-Encoding header as Rack reads it: its parts at the commas, each a name and how much it is wanted (q).
+/// A q that is more than a plain short number is Rails' to read.
+fn Rt.accepted(mut r: Rt, header: str) -> Vec<(str, f64)> fails { Raise } {
+    let out: Vec<(str, f64)> = []
+    for part0 in header.split(",") {
+        let part = std.text.trim_view(part0).to_owned()
+        if part.is_empty() { continue }
+        let name = part.clone()
+        let q: f64 = 1.0
+        let at = part.len()
+        for i in 0..part.len() { if at == part.len() && part.byte(i) == ';' { at = i } }
+        if at < part.len() {
+            name = std.text.trim_view(part[0..at].clone()).to_owned()
+            let rest = std.text.trim_view(part[at + 1..part.len()].clone()).to_owned()
+            if rest.starts_with("q=") {
+                // As Ruby's to_f reads the digits and dots that follow: up to the second dot.
+                let whole: u64 = 0
+                let frac: u64 = 0
+                let scale: f64 = 1.0
+                let dots: u64 = 0
+                let digits: u64 = 0
+                let i: u64 = 2
+                while i < rest.len() { let c = rest.byte(i)
+                    if c == '.' { dots += 1
+                        if dots > 1 { break } }
+                    else if c >= '0' && c <= '9' { digits += 1
+                        if digits > 15 { fail r.elsewhere("an Accept-Encoding with a q of many digits") }
+                        if dots == 0 { whole = whole * 10 + (c - '0').to_u64() } else { frac = frac * 10 + (c - '0').to_u64()
+                            scale = scale * 10.0 } }
+                    else { break }
+                    i += 1 }
+                // "q=" with neither a digit nor a dot after it says nothing, and the part counts in full.
+                if i > 2 { q = whole.to_f64() + frac.to_f64() / scale }
+            }
+        }
+        out.push((move name, q))
+    }
+    out
+}
+/// Rack::Utils.select_best_encoding for [name, "identity"]: 0 for the name, 1 for the answer as it is, 2 where neither
+/// is acceptable. Where the choice would hang on how Ruby's sort leaves equals standing, Rails chooses.
+fn Rt.best_of(mut r: Rt, name: str, list0: [(str, f64)]) -> u8 fails { Raise } {
+    let n = if list0.len() > 16 { 16 } else { list0.len() }
+    // (the name's best: how much it is wanted and its place; whether it was named with q=0), the same for identity
+    let a: Option<(f64, u8)> = .None
+    let b: Option<(f64, u8)> = .None
+    let a_out = false
+    let b_out = false
+    let a_named = false
+    let b_named = false
+    let entries: u64 = 0
+    let star = false
+    for i in 0..n { if list0[i].0 == name { a_named = true } else if list0[i].0 == "identity" { b_named = true } }
+    for i in 0..n {
+        let (m, q) = (list0[i].0.clone(), list0[i].1)
+        if m == "*" {
+            if star { continue }
+            star = true
+            if !a_named { entries += 1
+                if q == 0.0 { a_out = true }
+                if better(a, q, 2) { a = .Some((q, 2)) } }
+            if !b_named { entries += 1
+                if q == 0.0 { b_out = true }
+                if better(b, q, 2) { b = .Some((q, 2)) } }
+        } else {
+            entries += 1
+            if m == name { if q == 0.0 { a_out = true }
+                if better(a, q, 0) { a = .Some((q, 0)) } }
+            else if m == "identity" { if q == 0.0 { b_out = true }
+                if better(b, q, 1) { b = .Some((q, 1)) } }
+        }
+    }
+    let a_in = a.is_some() && !a_out
+    // identity is always a candidate, last where it was not named, unless it was named with q=0.
+    if !a_in { return if b_out { 2 } else { 1 } }
+    if b_out || b.is_none() { return 0 }
+    let (aq, ap) = a ?? (0.0, 0)
+    let (bq, bp) = b ?? (0.0, 0)
+    if aq > bq || (aq == bq && ap < bp) { return 0 }
+    if aq < bq || ap > bp { return 1 }
+    // Equal in both: Ruby's sort decides. Of two alone it leaves them as they stood, the name first.
+    if entries == 2 { return 0 }
+    fail r.elsewhere("an Accept-Encoding that leaves the choice to the order of equals")
+}
+fn better(now: Option<(f64, u8)>, q: f64, place: u8) -> bool {
+    match now { .None => true, .Some((nq, np)) => q > nq || (q == nq && place < np) }
+}
+/// What this request takes of the packers in the stack, decided as it comes in. Brotli stands inside Deflater: where
+/// it packs, Deflater finds the answer packed and leaves it; where it leaves the answer as it is, Deflater takes its
+/// turn. A request neither can answer acceptably is Rails' (it answers 406, and the packer outside may pack that).
+pub fn Rt.squeeze_asked(mut r: Rt, header: Option<S>) fails { Raise } {
+    r.packs = 0
+    if r.squeeze == 0 { return }
+    let text = match header { .Some(h) => r.owned(h), .None => "" }
+    let list = r.accepted(text)?
+    if r.squeeze & 2 != 0 { let c = r.best_of("br", list)?
+        if c == 2 { fail r.elsewhere("an Accept-Encoding no packer can answer") }
+        if c == 0 { r.packs = 2
+            return } }
+    if r.squeeze & 1 != 0 { let c = r.best_of("gzip", list)?
+        if c == 2 { fail r.elsewhere("an Accept-Encoding no packer can answer") }
+        if c == 0 { r.packs = 1 } }
+}
+
 // ---------- the answer ----------
 
 pub fn Rt.redirect(mut r: Rt, to: S, status: u16) {

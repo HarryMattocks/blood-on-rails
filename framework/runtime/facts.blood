@@ -288,6 +288,73 @@ pub fn Mw.del(mut m: Mw, name: str) {
         return }
     m.heads.retain { h => h.0 != name }
 }
+fn wordy(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+/// Whether a word stands in a text between things that are no letters, digits or underscores (Ruby's \b on each side).
+fn has_word(text: str, word: str) -> bool {
+    let t: [u8] = text
+    let w: [u8] = word
+    if w.len() == 0 || t.len() < w.len() { return false }
+    let i: u64 = 0
+    while i + w.len() <= t.len() {
+        if std.bytes.eq(t[i..i + w.len()], w) && (i == 0 || !wordy(t[i - 1])) && (i + w.len() == t.len() || !wordy(t[i + w.len()])) { return true }
+        i += 1 }
+    false
+}
+/// The Vary header after a packer: the names it had, parted anew by commas alone, and Accept-Encoding after them,
+/// unless it said so already or says "*" (then it stays as it was, and nothing is returned).
+fn vary_packed(was: str) -> Option<str> {
+    let names: Vec<str> = []
+    for p in was.split(",") { names.push(std.text.trim_view(p).to_owned()) }
+    // Ruby's split leaves out what is empty at the end.
+    let n = names.len()
+    while n > 0 && names[n - 1].is_empty() { n -= 1 }
+    let o = ""
+    for i in 0..n { if names[i] == "*" || std.text.ascii_lower_str(names[i].clone()) == "accept-encoding" { return .None }
+        o.push(names[i])
+        o.push(",") }
+    o.push("Accept-Encoding")
+    .Some(o)
+}
+/// A packer has been passed on the way out (Rack::Deflater: 1, Rack::Brotli: 2), with no options of its own. An answer
+/// with no body, one that may not be changed, one packed already and one said to be empty are left alone. Any other
+/// is given Vary: Accept-Encoding, and packed where this packer's encoding is what the request takes (Rt.squeeze_asked):
+/// by the library Ruby uses, the body written once and flushed, Content-Length taken off. A packed answer is a stream
+/// to the Rack::ETag outside, which gives it no ETag: one that was worked out for it is dropped with what was judged
+/// by it.
+pub fn Mw.squeeze(mut m: Mw, mut r: Rt, mine: u8) needs { crypt.Ssl } fails { Raise } {
+    let status = m.status
+    if (status >= 100 && status < 200) || status == 204 || status == 304 { return }
+    for i in 0..m.heads.len() {
+        if m.heads[i].0 == "cache-control" && has_word(m.heads[i].1.clone(), "no-transform") { return }
+        if m.heads[i].0 == "content-encoding" && !has_word(m.heads[i].1.clone(), "identity") { return }
+        if m.heads[i].0 == "content-length" && m.heads[i].1 == "0" { return }
+    }
+    let was = ""
+    for i in 0..m.heads.len() { if m.heads[i].0 == "vary" { was = m.heads[i].1.clone() } }
+    if vary_packed(was) is .Some(v) { m.put("vary", v) }
+    if r.packs != mine { return }
+    let plain: Vec<u8> = match m.body { .Bytes(v) => v.clone(), .Text(t) => { let b: [u8] = t
+            b.to_vec() }, _ => [] }
+    let room = plain.len() + plain.len() / 8 + 1024
+    let to = std.bytes.Bytes.zeroed(room).into_vec()
+    let n: i64 = 0
+    if mine == 2 { n = crypt.Ssl.brotli(plain, 5, mut to) }
+    else {
+        // Its time is the answer's own date where it has one, read as Ruby reads it: Rails packs that.
+        if m.has("last-modified") { fail r.elsewhere("an answer with a date of its own, packed") }
+        n = crypt.Ssl.gzip(plain, (r.now / 1_000_000).to_u32(), mut to) }
+    if n < 0 { fail r.raise(.Error, "the answer could not be packed") }
+    to.truncate(n.to_u64())
+    m.body = .Bytes(move to)
+    m.put("content-encoding", if mine == 2 { "br" } else { "gzip" })
+    m.del("content-length")
+    let marked = false
+    for i in 0..m.hid.len() { if m.hid[i].0 == ST_ETAG && m.hid[i].1 == "etag" { marked = true } }
+    m.hid.retain { h => h.0 != ST_ETAG }
+    m.hid.push((ST_ETAG, "cache-control", "no-cache"))
+    if marked { m.fresh = false }
+}
+
 /// The body of the answer as one text, for a middleware that looks at it or keeps it.
 pub fn Mw.body_text(m: Mw, mut r: Rt) -> S {
     let at = r.begin()

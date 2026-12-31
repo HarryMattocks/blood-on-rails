@@ -1,6 +1,16 @@
 #!/usr/bin/env python3
 # compare.py RAILS BLOOD: the same requests to both; statuses, headers and bodies must agree, but for tokens, ids and times
-import http.client,re,sys,urllib.parse as U,html,email.utils as EU
+import http.client,re,sys,urllib.parse as U,html,email.utils as EU,gzip,hashlib,subprocess
+# A packed body (Content-Encoding gzip or br) is compared unpacked, and its bytes too: Brotli's must be the same on both
+# sides, gzip's the same but for the four bytes of the time in its header, which each side takes from its own clock.
+# A page that carries something new in every answer (a nonce, a token, a time) cannot be the same bytes twice: of such
+# a page only what is unpacked is compared.
+NEW=re.compile(r'name="authenticity_token" value|name="csrf-token" content|name="csp-nonce" content| nonce="|\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d')
+def unpacked(raw,how):
+    if how not in ("gzip","br"): return raw.decode("utf8","replace")
+    t=(gzip.decompress(raw) if how=="gzip" else subprocess.run(["brotli","-dc"],input=raw,capture_output=True,check=True).stdout).decode("utf8","replace")
+    if NEW.search(t): return t+"\n#bytes of a page that is new each time"
+    return t+"\n#bytes "+hashlib.sha256(raw[:4]+b"\0\0\0\0"+raw[8:] if how=="gzip" else raw).hexdigest()
 ports={"rails":int(sys.argv[1]),"blood":int(sys.argv[2])}
 UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
 class C:
@@ -12,7 +22,7 @@ class C:
         b=None
         if form is not None: b=U.urlencode(form); hs["Content-Type"]="application/x-www-form-urlencoded"
         if json is not None: b=json; hs["Content-Type"]="application/json"
-        c.request(m,path,body=b,headers=hs); r=c.getresponse(); t=r.read().decode("utf8","replace"); H=[(k.lower(),v) for k,v in r.getheaders()]
+        c.request(m,path,body=b,headers=hs); r=c.getresponse(); t=unpacked(r.read(),r.getheader("content-encoding")); H=[(k.lower(),v) for k,v in r.getheaders()]
         for k,v in H:
             if k=="set-cookie": n,x=v.split(";")[0].split("=",1); s.jar[n]=x
         if "<form" in t: s.last=t
@@ -22,7 +32,7 @@ class C:
 def clean(t): return re.sub(r'\d{4}-\d\d-\d\d([T ])\d\d:\d\d:\d\d(\.\d+)?',r'TIME\1',re.sub(r'(name="authenticity_token" value|name="csrf-token" content|name="csp-nonce" content| nonce)="[^"]*"',r'\1=""',t))
 # The nonce of a content security policy is new for every answer, but the header and the page must name the same one.
 def nonces(r): return set(re.findall(r"'nonce-([^']+)'"," ".join(v for k,v in r[1] if k.startswith("content-security-policy")))+re.findall(r'name="csp-nonce" content="([^"]*)"',r[2])+[html.unescape(x) for x in re.findall(r' nonce="([^"]*)"',r[2])])
-SKIP={"date","server","x-request-id","x-runtime","etag","content-length","connection","keep-alive"}
+SKIP={"date","server","x-request-id","x-runtime","etag","content-length","connection","keep-alive","transfer-encoding"}
 def heads(h): return sorted((k,re.sub(r"'nonce-[^']+'","'nonce-..'",re.sub(r"=[^;]{30,}","=..",v)).strip()) for k,v in h if k not in SKIP)
 # The end of a cookie is counted from the moment its side answers, each by its own clock: two ends agree when they are
 # seconds apart, and everything else on the line agrees to the letter.
