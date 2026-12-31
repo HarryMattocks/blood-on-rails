@@ -355,14 +355,18 @@ module Bor
         return list_of(vs)
       end
       list, code = gather do |add|
-        parts.each do |k, v|
-          next add.(v) if k == :one
+        # `*x`: the things of a list, the pairs of a hash, nothing for nil, and anything else as itself. What may be
+        # nil or of several kinds is taken as what it is when the program runs.
+        all = lambda do |v|
           v = real(v)
           next if v.type == :nil
           if arr?(v.type) then walk(v) { |x| add.(x) } elsif tup?(v.type) then spread(v, 0).each { add.(_1) }
           elsif hash?(v.type) then items(v) { |x| add.(x) }
+          elsif opt?(v.type) then some(held(v)) { |x| all.(x) }
+          elsif any?(v.type) then fan(held(v), effect: true) { |x| all.(x); NIL }
           else add.(v) end
         end
+        parts.each { |k, v| k == :one ? add.(v) : all.(v) }
       end
       splice(code)
       list
