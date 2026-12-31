@@ -39,7 +39,7 @@ bor build     # compile the routes
 bor check     # what compiles, and why the rest doesn’t
 bor server</pre>
       </div>
-      <p class="needs">Early and experimental. <a href="https://github.com/HarryMattocks/blood-on-rails/blob/master/docs/DEPLOY.md">Set it up</a> on Linux x86-64 with Rails 8.</p>
+      <p class="needs">Early and experimental. <a href="https://github.com/HarryMattocks/blood-on-rails/blob/master/docs/DEPLOY.md">Set it up</a> on Linux x86-64 or an Apple silicon Mac, with Rails 8.</p>
     </header>
 
     <section class="write wrap" aria-labelledby="write">
@@ -96,26 +96,28 @@ cx.rt.lit(<span class="s">"&lt;/div&gt;\n\n&lt;a href=\"/posts/new\"&gt;New post
   </section>
 
   <section class="wrap" id="fast" aria-labelledby="h-fast">
-    <div><h2 id="h-fast">15 to 21 times faster, compiled</h2><p>Requests per second for a small site with logins, one process each. Rails has YJIT on.</p></div>
+    <div><h2 id="h-fast">14 to 20 times faster, compiled</h2><p>Requests per second for a small site with logins, one process each. Rails has YJIT on.</p></div>
     <div>
       <table class="bench">
         <thead><tr><th scope="col">page</th><th class="bar"></th><th scope="col"></th><th scope="col">Blood</th><th scope="col">Rails</th></tr></thead>
         <tbody>
-          <tr><th scope="row">article list</th><td class="bar"><span style="width:53.2%"></span><span class="r" style="width:3.5%"></span></td><td class="x">15× faster</td><td>4,425</td><td>291</td></tr>
-          <tr><th scope="row">article</th><td class="bar"><span style="width:72.0%"></span><span class="r" style="width:3.4%"></span></td><td class="x">21× faster</td><td>5,982</td><td>285</td></tr>
-          <tr><th scope="row">sign-in form</th><td class="bar"><span style="width:100.0%"></span><span class="r" style="width:5.8%"></span></td><td class="x">17× faster</td><td>8,314</td><td>484</td></tr>
+          <tr><th scope="row">article list</th><td class="bar"><span style="width:57.2%"></span><span class="r" style="width:4.1%"></span></td><td class="x">14× faster</td><td>3,911</td><td>279</td></tr>
+          <tr><th scope="row">article</th><td class="bar"><span style="width:76.8%"></span><span class="r" style="width:3.9%"></span></td><td class="x">20× faster</td><td>5,255</td><td>269</td></tr>
+          <tr><th scope="row">sign-in form</th><td class="bar"><span style="width:100.0%"></span><span class="r" style="width:6.6%"></span></td><td class="x">15× faster</td><td>6,840</td><td>454</td></tr>
         </tbody>
       </table>
-      <h3 class="sub">Nothing lost when nothing compiles</h3>
-      <p class="after">Two large private apps, with no page compiled yet. Speed next to Rails with YJIT:</p>
-      <table class="bench two">
-        <thead><tr><th scope="col">app</th><th scope="col">bor server</th></tr></thead>
+      <h3 class="sub">A large real app: 2.4 to 5.0 times faster</h3>
+      <p class="after">Four of ten pages measured in a private app with 94,000 lines, on PostgreSQL. The mean of the ten is 3.6×.</p>
+      <table class="bench">
+        <thead><tr><th scope="col">page</th><th class="bar"></th><th scope="col"></th><th scope="col">Blood</th><th scope="col">Rails</th></tr></thead>
         <tbody>
-          <tr><th scope="row">94,000 lines</th><td>0.98×</td></tr>
-          <tr><th scope="row">161,000 lines</th><td>1.00×</td></tr>
+          <tr><th scope="row">sign-in form</th><td class="bar"><span style="width:100.0%"></span><span class="r" style="width:20.7%"></span></td><td class="x">4.8× faster</td><td>407</td><td>84</td></tr>
+          <tr><th scope="row">schedule</th><td class="bar"><span style="width:59.7%"></span><span class="r" style="width:14.1%"></span></td><td class="x">4.2× faster</td><td>243</td><td>57</td></tr>
+          <tr><th scope="row">event draw</th><td class="bar"><span style="width:41.4%"></span><span class="r" style="width:10.1%"></span></td><td class="x">4.1× faster</td><td>168</td><td>41</td></tr>
+          <tr><th scope="row">match page</th><td class="bar"><span style="width:9.8%"></span><span class="r" style="width:4.2%"></span></td><td class="x">2.4× faster</td><td>40</td><td>17</td></tr>
         </tbody>
       </table>
-      <p class="note">Ryzen 5 5500U, medians of five rounds. The site uses SQLite and 8 connections; the apps use PostgreSQL and 4, six pages each. Time spent waiting on a database doesn’t shrink.</p>
+      <p class="note">Ryzen 5 5500U, one process each, medians of five rounds, page caches off for the large app. An app with nothing compiled runs at Ruby’s speed: 1.00× for one of 161,000 lines.</p>
     </div>
   </section>
 
@@ -139,7 +141,7 @@ cx.rt.lit(<span class="s">"&lt;/div&gt;\n\n&lt;a href=\"/posts/new\"&gt;New post
         <li><b>Hand over.</b> A route it can’t match exactly goes to your Rails app, with its gems and jobs. What it wrote is taken back first.</li>
         <li><b>Prove.</b> The same requests go to Rails and to Blood, and every answer is compared.</li>
       </ol>
-      <figure class="out"><figcaption>compare.py club.asks: pages, forms, bad input, signed in and out</figcaption><pre><mark>1334 the same, 0 different</mark></pre></figure>
+      <figure class="out"><figcaption>compare.py club.asks: pages, forms, bad input, signed in and out</figcaption><pre><mark>2,273 the same, 0 different</mark></pre></figure>
     </div>
   </section>
 
@@ -147,10 +149,10 @@ cx.rt.lit(<span class="s">"&lt;/div&gt;\n\n&lt;a href=\"/posts/new\"&gt;New post
     <div><h2 id="h-today">What compiles today</h2><p>Ordinary Rails code. bor check tells you before you commit.</p></div>
     <div>
       <div class="cols">
-        <div><h3>Compiled</h3><ul><li>Routes, callbacks, concerns, rate limits</li><li>Views, forms, Turbo Frames and Streams</li><li>Queries, validations, saving</li><li>Password sign-in, sessions</li><li>Caching, time zones</li><li>Your own middleware</li></ul></div>
-        <div><h3>Served by Ruby</h3><ul><li>Starting jobs, mail</li><li>Uploads, WebSockets</li><li>Languages other than the default</li><li>Encrypted attributes</li></ul></div>
+        <div><h3>Compiled</h3><ul><li>Routes, callbacks, concerns, rate limits</li><li>Views, forms, Turbo Frames and Streams</li><li>Queries, validations, saving</li><li>Password sign-in, sessions</li><li>Caching, time zones, languages</li><li>Jobs and mail into Solid Queue</li><li>Your own middleware</li></ul></div>
+        <div><h3>Served by Ruby</h3><ul><li>Running jobs, sending mail</li><li>Uploads, WebSockets</li><li>Encrypted attributes</li></ul></div>
       </div>
-      <p class="note">One branch that can’t compile sends only its own requests to Ruby. In large apps, most pages still have one. Sessions and tokens are made by OpenSSL. Blood itself is pre-alpha, so don’t trust it with data you can’t lose.</p>
+      <p class="note">One branch that can’t compile sends only its own requests to Ruby. A new Rails app compiles whole. In a large one, 167 of 400 pages came from compiled code, and all 400 matched Rails. Sessions and tokens are made by OpenSSL. Blood itself is pre-alpha, so don’t trust it with data you can’t lose.</p>
     </div>
   </section>
 
