@@ -346,6 +346,19 @@ module Bor
     # list.all?(Integer), any?(/x/), none?(String): each thing is asked as `pattern === thing` asks it: whether it is
     # of the class, or a text the pattern is found in.
     def list_call(me, n, args, used)
+      # [ seconds_left, 15.seconds ].min: a number and a length of time side by side are compared by their seconds,
+      # and the one that wins is given as what it is.
+      if %i[min max].include?(n.name) && args.empty? && !n.block && me.parts && me.parts[0] == :list && me.parts[1].size == 2
+        x, y = me.parts[1].map { settle(_1) }
+        secs = ->(v) { v.type == :span ? "(#{v.code}.to_f64() / 1000000.0)" : v.type == :int ? "#{v.code}.to_f64()" : v.type == :float ? v.code : nil }
+        if [x, y].map(&:type).include?(:span) && x.type != y.type && secs.(x) && secs.(y) && (t = union(x.type, y.type))
+          x, y = held(x), held(y)
+          out = tmp
+          emit "let #{out}: #{blood(t)} = #{zero(t)}"
+          emit "if #{secs.(x)} #{n.name == :min ? "<=" : ">="} #{secs.(y)} { #{out} = #{coerce(x, t, n).code} } else { #{out} = #{coerce(y, t, n).code} }"
+          return V.new(out, t)
+        end
+      end
       a = args[0]
       return super unless %i[all? any? none?].include?(n.name) && args.size == 1 && !n.block && !n.is_a?(Hashes::Rewritten) &&
                           (a.is_a?(Prism::ConstantReadNode) || a.is_a?(Prism::ConstantPathNode) || a.is_a?(Prism::RegularExpressionNode))

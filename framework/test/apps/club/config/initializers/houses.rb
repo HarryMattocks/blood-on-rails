@@ -145,6 +145,9 @@ class PageShelf
   KNOWN = "club.known_reader"
   ASIDE = "club.page_shelf.aside"
   HELD = "club.page_shelf.held"
+  NEAR_FOR = 15.seconds
+  # The pages kept last are also at hand in the process itself, for a short while.
+  mattr_accessor :near, default: ActiveSupport::Cache::MemoryStore.new(size: 1.megabyte)
 
   def initialize(app) = @app = app
 
@@ -166,6 +169,7 @@ class PageShelf
     fresh_until = Time.now.to_f + page[:fresh].to_f
     entry = { body: html, headers: kept, etag: headers["etag"], fresh_until:, stale_until: fresh_until + page[:stale].to_f, made_at: page[:made_at] }.compact
     Rails.cache.write(page[:key], entry, expires_in: [ page[:fresh].to_f + page[:stale].to_f, 1.0 ].max)
+    self.class.keep_near(page[:key], entry)
     # Whoever has this very page already is told so here: the controller put the request's mark aside for that.
     asked = env[ASIDE] || env["HTTP_IF_NONE_MATCH"]
     return [ 304, headers.except("content-length", "content-type"), [] ] if asked.present? && asked == headers["etag"]
@@ -176,6 +180,18 @@ class PageShelf
       env["HTTP_IF_NONE_MATCH"] = aside
     end
     self.class.let_go(env[HELD]) if env[HELD]
+  end
+
+  def self.keep_near(key, entry)
+    left = entry[:fresh_until].to_f - Time.now.to_f
+    return unless left.positive?
+    near.write(key, entry, expires_in: [ left, NEAR_FOR ].min)
+  end
+
+  # The page at hand, if it is still fresh.
+  def self.at_hand(key)
+    entry = near.read(key)
+    entry if entry && entry[:fresh_until].to_f > Time.now.to_f
   end
 
   # A page that waits for another to fill the shelf holds a place there, and lets it go when it is done.

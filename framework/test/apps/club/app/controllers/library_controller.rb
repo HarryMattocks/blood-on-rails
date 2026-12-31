@@ -159,9 +159,10 @@ class LibraryController < ApplicationController
   # A page that asks the shelf to keep it: the shelf's keeping is Rails' to do for now.
   def shelved
     # A page the shelf has, and that is still fresh, is given as it was kept, with the headers kept with it.
-    if params[:keep].present? && (page = Rails.cache.read([ "library/shelved", params[:n].to_i ])) && page[:fresh_until].to_f > Time.now.to_f
+    at_hand = PageShelf.at_hand([ "library/shelved", params[:n].to_i ]) if params[:keep].present?
+    if params[:keep].present? && (page = at_hand || Rails.cache.read([ "library/shelved", params[:n].to_i ])) && page[:fresh_until].to_f > Time.now.to_f
       page[:headers].each { |name, value| response.headers[name] = value }
-      response.headers["X-Shelf"] = "hit"
+      response.headers["X-Shelf"] = at_hand ? "at hand" : "hit"
       response.headers["ETag"] = page[:etag] if page[:etag]
       return head(:not_modified) if page[:etag] && request.fresh?(response)
       return render(html: page[:body].html_safe, content_type: page[:headers]["content-type"])
