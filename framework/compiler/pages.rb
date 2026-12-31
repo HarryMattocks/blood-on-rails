@@ -582,7 +582,7 @@ module Bor
       out = tmp
       emit "let #{out}: rt.S = #{zero(:str)}"
       DISTANCES.each_with_index do |key, i|
-        code, v = lines { settle(one_text(n, "datetime.distance_in_words.#{key}", key == "half_a_minute" ? {} : { count: V.new("(#{d.code} % 1_000_000_000)", :int) }, nil, false)) }
+        code, v = lines { settle(by_lang { one_text(n, "datetime.distance_in_words.#{key}", key == "half_a_minute" ? {} : { count: V.new("(#{d.code} % 1_000_000_000)", :int) }, nil, false) }) }
         emit "#{"} else " if i.positive?}if #{d.code} / 1_000_000_000 == #{i} {"
         @fn.lines.concat(code)
         emit "#{out} = #{v.code}"
