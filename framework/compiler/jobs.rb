@@ -2,8 +2,12 @@
 # Work for later, started by compiled code: Job.perform_later, Job.set(wait:, queue:, priority:).perform_later and
 # Mailer.action(...).deliver_later, where the app's jobs are kept by Solid Queue. The rows are the ones
 # SolidQueue::Job.enqueue writes (the job, and its place among those ready or scheduled), with the arguments as
-# ActiveJob serializes them. Any other adapter, a job with callbacks of its own around enqueueing, a limit on how many
-# run at once, or an argument ActiveJob would write in a way not done here, is Rails'.
+# ActiveJob serializes them. A job with a limit on how many run at once (limits_concurrency to:, key:, duration:) is
+# given its place as Solid Queue 1.7 gives it when the job is queued: the semaphore of its key is made or counted
+# down, the place is noted in the job and the job is ready; with no place left it waits among the blocked. Any other
+# adapter, a job with callbacks of its own around enqueueing, a limit that drops jobs (on_conflict: :discard), is
+# kept for a group, or under a key that is a record or is worked out of more than names, a limit under another Solid
+# Queue than 1.7, or an argument ActiveJob would write in a way not done here, is Rails'.
 module Bor
   module Jobs
     def show(t) = t.is_a?(Array) && t[0] == :job_set ? "a job to start" : t.is_a?(Array) && t[0] == :mail ? "a mail" : super
@@ -20,7 +24,8 @@ module Bor
       place = where == "own" ? (facts.value(["job_place"], "where the queue's database is", "O") or nope("the place of the queue's database", n)) : nil
       queue = facts.value(["job_queue", k.name, mail&.name], "the queue of #{mail ? "mail of #{mail.name}" : k.name}") or nope("the queue of #{k.name}", n)
       zone = facts.value(["job_zone"], "the time zone a job is given", "O") or nope("the time zone a job is given", n)
-      { place:, queue:, pri: pri == "nil" ? nil : pri.to_i, zone:, prefixed: shape.split("/")[3] == "prefix" }
+      limit = shape.split("/")[7].to_s.start_with?("limit:") ? shape.split("/")[7].split(":")[1..].map(&:to_i) : nil
+      { place:, queue:, pri: pri == "nil" ? nil : pri.to_i, zone:, prefixed: shape.split("/")[3] == "prefix", limit:, pg: shape.split("/")[6] == "postgresql" }
     end
     def class_call(me, n, args, used)
       k = me.type[1]
@@ -87,6 +92,11 @@ module Bor
       rescue Unsupported => e
         return later!("#{k.name}.perform_later (#{e.message[0, 90]})", n)
       end
+      key = begin
+        f[:limit] && !mail ? limit_key(k, arg_nodes, n) : nil
+      rescue Unsupported => e
+        return later!("#{k.name}.perform_later (#{e.message[0, 90]})", n)
+      end
       # Every piece is worked out before the text is put together: working one out may itself write text.
       at = tmp
       emit "let #{at} = cx.rt.begin()"
@@ -95,8 +105,20 @@ module Bor
       place = f[:place] ? "cx.facts.opt(#{f[:place]})" : "Option<rt.S>.None"
       # A job goes with the language it was started in.
       tongue = settle(by_lang { from_ruby(t_lang.to_s) })
-      emit "rt.w_job(mut cx.rt, mut cx.w, #{place}, #{text(k.name)}, #{queue}, #{pri}, #{args.code}, #{wait}, #{tongue.code}, cx.facts.opt(#{f[:zone]}))?"
+      emit "rt.w_job(mut cx.rt, mut cx.w, #{place}, #{text(k.name)}, #{queue}, #{pri}, #{args.code}, #{wait}, #{tongue.code}, cx.facts.opt(#{f[:zone]}), #{key ? key.code : "rt.S { v: 0 }"}, #{f[:limit] ? f[:limit][0] : 0}, #{f[:limit] ? f[:limit][1] * 1_000_000 : 0}, #{f[:pg]})?"
       V.new("true", :bool, true)
+    end
+    # The key a job's limit is kept under: the job's class, and what limits_concurrency names: a word, or a lambda
+    # given the job's arguments (which are then asked for a second time, so they must be names or plain values).
+    def limit_key(k, arg_nodes, n)
+      key = k.concurrency_key
+      return V.new(text("#{k.name}/#{key}"), :str) unless key.is_a?(Proc)
+      plain = [Prism::LocalVariableReadNode, Prism::InstanceVariableReadNode, Prism::StringNode, Prism::SymbolNode, Prism::IntegerNode, Prism::NilNode, Prism::TrueNode, Prism::FalseNode]
+      nope("a limit's key worked out of arguments that are more than names", n) unless arg_nodes.all? { |x| plain.any? { x.is_a?(_1) } }
+      node, file = @app.lambda_node(key)
+      v = settle(call_def(Def.new(Compiler::LambdaDef.new(:concurrency_key, node), file, k), nil, arg_nodes.map { settle(expr(_1)) }, n, kind: :module, mod: k))
+      nope("a limit's key that is #{show(v.type)}", n) unless %i[str safe].include?(v.type)
+      settle(V.new(nil, :str, nil, [from_ruby("#{k.name}/"), v]))
     end
     # The pieces of a list of arguments as JSON: plain texts written here, and codes of texts worked out when run.
     def job_list(nodes, n)
@@ -183,7 +205,8 @@ module Bor
       return "no: callbacks of the job's own around enqueueing" unless k._enqueue_callbacks.to_a.all? { |c| c.filter.is_a?(Proc) && c.filter.source_location[0].end_with?(*mine) }
       heard = %w[enqueue.active_job enqueue_at.active_job].flat_map { |e| ActiveSupport::Notifications.notifier.listeners_for(e) }.map { |l| l.instance_variable_get(:@delegate) || l }
       return "no: something of the app's listens to jobs being queued" unless heard.all? { |d| d.is_a?(ActiveSupport::LogSubscriber) || d.class.name.to_s.start_with?("ActiveSupport::", "ActiveJob::") }
-      return "no: a limit on how many run at once" if k.respond_to?(:concurrency_key) && k.concurrency_key
+      limit = k.respond_to?(:concurrency_key) && k.concurrency_key ? job_limit(k) : "free"
+      return limit if limit.start_with?("no: ")
       return "no: started only after the transaction" if k.enqueue_after_transaction_commit
       own = { serialize: ActiveJob::Core, enqueue: ActiveJob::Enqueuing, initialize: ActiveJob::Core, queue_name: ActiveJob::QueueName, priority: ActiveJob::QueuePriority }
       return "no: methods of ActiveJob's written anew" unless own.all? { |m, o| k.instance_method(m).owner == o || (m == :initialize && k.instance_method(m).owner == k && mail) || k.instance_method(m).owner.name.to_s.start_with?("ActiveJob::") || (quiet && m == :serialize && k.instance_method(m).owner == ::Sentry::Rails::ActiveJobExtensions) }
@@ -193,9 +216,23 @@ module Bor
       job = mail ? k.new(Object.const_get(mail).name, "x", "deliver_now", args: []) : k.new
       return "no: tables of the queue with names of their own" unless SolidQueue::Job.table_name == "solid_queue_jobs" && SolidQueue::ReadyExecution.table_name == "solid_queue_ready_executions" && SolidQueue::ScheduledExecution.table_name == "solid_queue_scheduled_executions"
       q, main = SolidQueue::Record.connection_db_config, ActiveRecord::Base.connection_db_config
-      "solid/#{place_of(q) == place_of(main) ? "same" : "own"}/#{job.priority.inspect}/#{k.queue_name_prefix ? "prefix" : "plain"}/#{I18n.default_locale}/#{defined?(GlobalID) && GlobalID.app}/#{q.adapter}"
+      "solid/#{place_of(q) == place_of(main) ? "same" : "own"}/#{job.priority.inspect}/#{k.queue_name_prefix ? "prefix" : "plain"}/#{I18n.default_locale}/#{defined?(GlobalID) && GlobalID.app}/#{q.adapter}/#{limit}"
     rescue StandardError => e
       "no: #{e.class}"
+    end
+    # A job with limits_concurrency, where it is Solid Queue 1.7's way of keeping the limit that compiled code keeps:
+    # "limit:HOW MANY:SECONDS"; otherwise "no: " and why.
+    LIMITS_AS = Gem::Requirement.new("~> 1.7.0")
+    def job_limit(k)
+      v = Gem.loaded_specs["solid_queue"]&.version
+      return "no: a limit on how many run at once, as Solid Queue #{v} keeps it" unless v && LIMITS_AS.satisfied_by?(v)
+      return "no: a limit whose jobs are dropped when there is no place" unless k.concurrency_on_conflict.to_s == "block"
+      return "no: a limit kept for a group of the job's own naming" unless k.concurrency_group.equal?(ActiveJob::ConcurrencyControls::DEFAULT_CONCURRENCY_GROUP)
+      key, to, long = k.concurrency_key, k.concurrency_limit, k.concurrency_duration
+      return "no: a limit of #{to.inspect}" unless to.is_a?(Integer) && to.between?(1, 1_000_000)
+      return "no: a limit kept for #{long.inspect}" unless (long.is_a?(ActiveSupport::Duration) || long.is_a?(Integer)) && long.to_i.positive? && long.to_i == long
+      return "no: a limit under a key that is #{key.class}" unless key.is_a?(String) || key.is_a?(Symbol) || (key.is_a?(Proc) && key.lambda?)
+      "limit:#{to}:#{long.to_i}"
     end
     def job_queue(_app, name, mail = nil)
       k = Object.const_get(name)

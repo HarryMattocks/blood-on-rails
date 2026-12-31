@@ -333,6 +333,16 @@ class LedgerController < ApplicationController
         NoteJob.perform_later(Entry.find(params[:id]), params[:text].to_s, :sym, nil, true, [ 1, "two" ], { a: 1, "b" => "x" }, note: params[:note], at: 2)
         NoteJob.set(wait: 0).perform_later(Entry.find(params[:id]), "at once")
         PasswordsMailer.reset(User.find(1)).deliver_later
+        # a limit on how many run at once: the first has the place, the second waits for it, one that is for later
+        # asks for no place yet; two of a room have places, the third waits, another room has its own
+        room = params[:text].to_s
+        SweepJob.perform_later(1)
+        SweepJob.perform_later(2)
+        SweepJob.set(wait: 2.minutes).perform_later(3)
+        RoomJob.perform_later(room, 1)
+        RoomJob.perform_later(room, 1)
+        RoomJob.perform_later(room, 1)
+        RoomJob.perform_later("attic", 2)
         out << "queued"
       when "wide" # more columns than one word has bits: what changed, on both sides of the 64th
         w = params[:id] ? Wide.find(params[:id]) : Wide.create!(name: "wide")
@@ -369,6 +379,7 @@ class LedgerController < ApplicationController
       when "put" then out = put_told
       when "sql" then out = sql_told
       when "asked" then out = asked_told
+      when "counted" then out = counted_told
       when "inner" then out = inner_told
       when "mixed" then out = mixed_told
       when "files" then out = files_told
@@ -637,6 +648,17 @@ class LedgerController < ApplicationController
 
     # the SQL of one query put into another: entries that have a stamp so labelled, or a note
     # SQL made of queries and squished, a column under another's name in a UNION, and a condition on no records at all
+    # Rows written past the model, several in one statement: counted up where the key is there already (the index by
+    # its name says which row that is), skipped, or written; the times are the database's own.
+    ADD_UP = "count = tallies.count + EXCLUDED.count, updated_at = EXCLUDED.updated_at"
+    def counted_told
+      key = params[:key].presence || "seen"
+      Tally.upsert_all([ { key: key, count: 2 } ], unique_by: :index_tallies_on_key, on_duplicate: Arel.sql(ADD_UP))
+      Tally.upsert({ key: "#{key}-b", count: 5, note: "b" }, unique_by: :key, on_duplicate: :skip)
+      Tally.insert_all([ { key: "#{key}-c", count: 1 }, { count: 7, key: "#{key}-d" } ])
+      Tally.insert({ key: key, count: 100 }, unique_by: :index_tallies_on_key)
+      Tally.where("key LIKE ?", "#{key}%").order(:key).map { |t| "#{t.key}=#{t.count} #{t.note.inspect} #{t.created_at.present?} #{t.updated_at >= t.created_at}" }
+    end
     Outcome = Struct.new(:done?, :note, keyword_init: true)
     def outcome_of(n) = n > 2 ? Outcome.new(done?: true, note: "past two") : Outcome.new(done?: false)
     def asked_told

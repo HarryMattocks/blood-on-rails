@@ -1166,7 +1166,9 @@ pub fn w_gid_read(mut r: Rt, data: S) -> (S, i64) fails { Raise } {
 // ---------- work for later: a job as Solid Queue keeps it ----------
 
 /// A job to start: what ActiveJob would hand Solid Queue. `place` is where the queue's own database is, when it has one.
-pub struct QJob { class: str, queue: str, args: str, priority: Option<i64>, wait: Option<i64>, locale: str, zone: Option<str>, place: str }
+pub struct QJob { class: str, queue: str, args: str, priority: Option<i64>, wait: Option<i64>, locale: str, zone: Option<str>, place: str,
+    // a limit on how many run at once (limits_concurrency): its key ("" for none), how many, for how long, and whether the queue is PostgreSQL's
+    ckey: str, climit: i64, cfor: i64, qpg: bool }
 
 /// A text as JSON.generate of Ruby writes it. What Ruby would write with an escape of its own choosing, or refuse
 /// (bytes that are no UTF-8), is Rails'.
@@ -1231,11 +1233,13 @@ fn w_job_write(mut r: Rt, db: u64, j: QJob) -> bool needs { Sqlite, crypt.Ssl, s
     std.json.push_str_with(mut o, j.locale, std.json.PutStrOptions {})
     o.push_str(",\"timezone\":")
     if j.zone is .Some(z) { std.json.push_str_with(mut o, z, std.json.PutStrOptions {}) } else { o.push_str("null") }
-    o.push_str(",\"enqueued_at\":\"${w_iso9(std.sys.Clock.wall().ns)}\",\"scheduled_at\":\"${w_iso9(sched)}\"}")
-    let body = o.into_str_lossy()
+    o.push_str(",\"enqueued_at\":\"${w_iso9(std.sys.Clock.wall().ns)}\",\"scheduled_at\":\"${w_iso9(sched)}\"")
+    let open = o.into_str_lossy()
+    let body = "$open}"
     let at = w_db_time(std.sys.Clock.wall().ns / 1000)
-    let st = Sqlite.prepare(db, "INSERT INTO \"solid_queue_jobs\" (\"queue_name\", \"class_name\", \"arguments\", \"priority\", \"active_job_id\", \"scheduled_at\", \"created_at\", \"updated_at\") VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING \"id\"")
+    let st = Sqlite.prepare(db, "INSERT INTO \"solid_queue_jobs\" (\"queue_name\", \"class_name\", \"arguments\", \"priority\", \"active_job_id\", \"scheduled_at\", \"created_at\", \"updated_at\", \"concurrency_key\") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING \"id\"")
     if st == 0 { return false }
+    if j.ckey.is_empty() { Sqlite.bind_null(st, 9) } else { Sqlite.bind_text(st, 9, j.ckey) }
     Sqlite.bind_text(st, 1, j.queue)
     Sqlite.bind_text(st, 2, j.class)
     Sqlite.bind_text(st, 3, body)
@@ -1250,6 +1254,33 @@ fn w_job_write(mut r: Rt, db: u64, j: QJob) -> bool needs { Sqlite, crypt.Ssl, s
     let _ = Sqlite.step(st)
     Sqlite.finish(st)
     let due = sched <= std.sys.Clock.wall().ns
+    if due && !j.ckey.is_empty() {
+        // Solid Queue 1.7 (Job#dispatch): a place at the semaphore of the key, noted in the job, and the job is ready;
+        // no place, and the job waits among the blocked.
+        let got = w_job_place(db, j)
+        if got == 0 - 1 { return false }
+        if got == 0 {
+            let b = Sqlite.prepare(db, "INSERT INTO \"solid_queue_blocked_executions\" (\"job_id\", \"queue_name\", \"priority\", \"concurrency_key\", \"expires_at\", \"created_at\") VALUES (?, ?, ?, ?, ?, ?)")
+            if b == 0 { return false }
+            let at = std.sys.Clock.wall().ns / 1000
+            Sqlite.bind_int(b, 1, row)
+            Sqlite.bind_text(b, 2, j.queue)
+            Sqlite.bind_int(b, 3, j.priority ?? 0)
+            Sqlite.bind_text(b, 4, j.ckey)
+            Sqlite.bind_text(b, 5, w_db_time(at + j.cfor))
+            Sqlite.bind_text(b, 6, w_db_time(at))
+            let k = Sqlite.step(b)
+            Sqlite.finish(b)
+            return k >= 0
+        }
+        let u = Sqlite.prepare(db, "UPDATE \"solid_queue_jobs\" SET \"arguments\" = ? WHERE \"solid_queue_jobs\".\"id\" = ?")
+        if u == 0 { return false }
+        Sqlite.bind_text(u, 1, "$open,\"solid_queue_concurrency_lock\":{\"semaphore_id\":$got,\"limit\":${j.climit}}}")
+        Sqlite.bind_int(u, 2, row)
+        let k = Sqlite.step(u)
+        Sqlite.finish(u)
+        if k < 0 { return false }
+    }
     let then = w_db_time(std.sys.Clock.wall().ns / 1000)
     let ex = Sqlite.prepare(db, if due { "INSERT INTO \"solid_queue_ready_executions\" (\"job_id\", \"queue_name\", \"priority\", \"created_at\") VALUES (?, ?, ?, ?)" }
         else { "INSERT INTO \"solid_queue_scheduled_executions\" (\"job_id\", \"queue_name\", \"priority\", \"created_at\", \"scheduled_at\") VALUES (?, ?, ?, ?, ?)" })
@@ -1263,13 +1294,64 @@ fn w_job_write(mut r: Rt, db: u64, j: QJob) -> bool needs { Sqlite, crypt.Ssl, s
     Sqlite.finish(ex)
     k >= 0
 }
+/// A place at the semaphore of the job's key, as SolidQueue::Semaphore.wait takes one: the semaphore's id, 0 when
+/// none is free, -1 when the database refused. One that is there is counted down while it has places; one that is
+/// not is made, with one place taken; made by another meanwhile, it is counted down where the limit is above one.
+fn w_job_place(db: u64, j: QJob) -> i64 needs { Sqlite, std.sys.Clock } {
+    let lock = if j.qpg { " FOR UPDATE" } else { "" }
+    let until = w_db_time(std.sys.Clock.wall().ns / 1000 + j.cfor)
+    let down = "UPDATE \"solid_queue_semaphores\" SET value = value - 1, expires_at = ? WHERE (value > 0) AND \"solid_queue_semaphores\".\"key\" = ? RETURNING \"id\""
+    let st = Sqlite.prepare(db, "SELECT \"solid_queue_semaphores\".\"id\", \"solid_queue_semaphores\".\"value\" FROM \"solid_queue_semaphores\" WHERE \"solid_queue_semaphores\".\"key\" = ? LIMIT 1$lock")
+    if st == 0 { return 0 - 1 }
+    Sqlite.bind_text(st, 1, j.ckey)
+    let k = Sqlite.step(st)
+    if k < 0 { Sqlite.finish(st)
+        return 0 - 1 }
+    if k == 1 {
+        let left = Sqlite.col_int(st, 1)
+        Sqlite.finish(st)
+        if left <= 0 { return 0 }
+        return w_job_one(db, down, until, j.ckey)
+    }
+    Sqlite.finish(st)
+    let now = if j.qpg { "CURRENT_TIMESTAMP" } else { "STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW')" }
+    let mk = Sqlite.prepare(db, "INSERT INTO \"solid_queue_semaphores\" (\"key\",\"value\",\"expires_at\",\"created_at\",\"updated_at\") VALUES (?, ?, ?, $now, $now) ON CONFLICT (\"key\") DO NOTHING RETURNING \"id\"")
+    if mk == 0 { return 0 - 1 }
+    Sqlite.bind_text(mk, 1, j.ckey)
+    Sqlite.bind_int(mk, 2, j.climit - 1)
+    Sqlite.bind_text(mk, 3, until)
+    let m = Sqlite.step(mk)
+    if m < 0 { Sqlite.finish(mk)
+        return 0 - 1 }
+    if m == 1 { let id = Sqlite.col_int(mk, 0)
+        let _ = Sqlite.step(mk)
+        Sqlite.finish(mk)
+        return id }
+    Sqlite.finish(mk)
+    if j.climit > 1 { return w_job_one(db, down, until, j.ckey) }
+    0
+}
+/// The semaphore counted down by one: its id, 0 when it had no place left.
+fn w_job_one(db: u64, sql: str, until: str, key: str) -> i64 needs { Sqlite } {
+    let st = Sqlite.prepare(db, sql)
+    if st == 0 { return 0 - 1 }
+    Sqlite.bind_text(st, 1, until)
+    Sqlite.bind_text(st, 2, key)
+    let k = Sqlite.step(st)
+    if k < 0 { Sqlite.finish(st)
+        return 0 - 1 }
+    let id = if k == 1 { Sqlite.col_int(st, 0) } else { 0 }
+    if k == 1 { let _ = Sqlite.step(st) }
+    Sqlite.finish(st)
+    id
+}
 /// Job.perform_later. In the app's own database the rows are part of what the request writes. In a database of its
 /// own they are written when the answer is ready (w_jobs_keep), so that a request Rails answers after all starts the
 /// job once. Inside a transaction of the app's, when a job is started depends on how the transaction ends: Rails'.
-pub fn w_job(mut r: Rt, mut w: Wr, place: Option<S>, class: S, queue: S, priority: Option<i64>, args: S, wait: Option<i64>, locale: S, zone: Option<S>) needs { Sqlite, crypt.Ssl, std.sys.Clock } fails { Raise } {
+pub fn w_job(mut r: Rt, mut w: Wr, place: Option<S>, class: S, queue: S, priority: Option<i64>, args: S, wait: Option<i64>, locale: S, zone: Option<S>, ckey: S, climit: i64, cfor: i64, qpg: bool) needs { Sqlite, crypt.Ssl, std.sys.Clock } fails { Raise } {
     if w.depth > 0 { fail r.elsewhere("a job started inside a transaction") }
     let z: Option<str> = match zone { .Some(s) => .Some(r.owned(s)), .None => .None }
-    let j = QJob { class: r.owned(class), queue: r.owned(queue), args: r.owned(args), priority, wait, locale: r.owned(locale), zone: z, place: "" }
+    let j = QJob { class: r.owned(class), queue: r.owned(queue), args: r.owned(args), priority, wait, locale: r.owned(locale), zone: z, place: "", ckey: r.owned(ckey), climit, cfor, qpg }
     if place is .Some(p) { j.place = r.owned(p)
         w.jobs.push(j)
         return }

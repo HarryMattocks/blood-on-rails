@@ -13,9 +13,11 @@ SolidQueue::Job.order(:id).each do |j|
   ok &&= Time.iso8601(a["scheduled_at"]).floor(6) == j.scheduled_at
   where = %w[ready scheduled claimed blocked failed].select { |x| j.public_send("#{x}_execution") }
   puts [ j.class_name, j.queue_name, j.priority, "waits #{wait}", where.join("+"), ok ? "sound" : "UNSOUND", a.except("job_id", "enqueued_at", "scheduled_at").to_json, j.concurrency_key.inspect, j.finished_at.inspect ].join(" ")
-  e = j.ready_execution || j.scheduled_execution
+  e = j.ready_execution || j.scheduled_execution || j.blocked_execution
   puts "  #{e.class.name.demodulize} #{e.queue_name} #{e.priority} #{e.respond_to?(:scheduled_at) ? (e.scheduled_at == j.scheduled_at) : "-"}"
 end
+SolidQueue::Semaphore.order(:key).each { |m| puts "semaphore #{m.key} #{m.value} #{(m.expires_at - m.created_at).round(-1)}" }
+SolidQueue::BlockedExecution.order(:job_id).each { |b| puts "blocked #{b.job.class_name} #{b.concurrency_key} #{b.queue_name} #{b.priority} #{(b.expires_at - b.created_at).round(-1)}" }
 # Those scheduled are made due, as if their time had come, and everything is run by a worker of Solid Queue.
 SolidQueue::ScheduledExecution.update_all(scheduled_at: 1.minute.ago)
 SolidQueue::ScheduledExecution.dispatch_next_batch(100)

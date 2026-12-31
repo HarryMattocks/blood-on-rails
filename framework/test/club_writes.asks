@@ -173,4 +173,5 @@ if "pg" in sys.argv[3]:
     pin("drawn, not saved",P("",drawn='gr"een'))
     pin("too many",P("Many",["1","2","3","4","5"])); pin("no name",P("",["x"]))
     pin("a number that is none",P("Odd",[],["x"])) if _os.environ.get("FULL") else None
+    did("counted","counted",key="k1"); did("counted again","counted",key="k1"); did("counted, another","counted")
     did("coloured","coloured",pin="First"); did("coloured, no such name","coloured",pin="None")
