@@ -525,6 +525,24 @@ module Bor
       super
     end
 
+    # asset_url("book.svg"), asset_url("brand/#{name}-icon.png"): the address asset_path gives, with where the request
+    # came to in front of it (no asset host is set; one that is set makes it Rails'). A name that is an address
+    # already stays as it is; one that begins with two slashes is Rails' to write out.
+    def do_asset_url(n, args)
+      nope("asset_url with #{args.map(&:slice).join(", ")}", n) unless args.size == 1 && !args[0].is_a?(Prism::KeywordHashNode)
+      nope("asset_url where the app does not stand at the root", n) if Rails.application.config.relative_url_root.present?
+      nope("asset_url where assets are served from another host", n) unless asset_host(n).type == :nil
+      path = settle(do_asset_path(n, args))
+      nope("asset_url of #{show(path.type)}", n) unless %i[str safe].include?(path.type)
+      path = held(V.new(path.code, :str))
+      whole = settle(V.new(nil, :str, nil, [hold("cx.rt.str(cx.rt.base)", :str), path]))
+      out = tmp
+      emit "let #{out}: rt.S = #{path.code}"
+      emit "if cx.rt.begins_with(#{path.code}, \"//\") { fail cx.rt.elsewhere(\"asset_url of an address without its scheme\") }"
+      emit "if cx.rt.begins_with(#{path.code}, \"/\") { #{out} = #{whole.code} }"
+      V.new(out, :str)
+    end
+
     # ---------- a constant that holds what the program cannot hold ----------
 
     # REDIS = Redis.new(url: ...) where there is one and nil where there is none: an object of a gem, which is another
