@@ -89,6 +89,8 @@ module Bor
 
     # Where the layout comes from when the render does not say: [path, whether the controller names it].
     def layout_for(cls, f)
+      # `layout false`: none.
+      return [nil, true] if cls._layout == false
       return ["layouts/#{cls._layout}", true] if cls._layout.is_a?(String)
       [cls.ancestors.grep(Class).filter_map { "layouts/#{_1.controller_path}" if _1.respond_to?(:controller_path) && _1.controller_path }.find { @app.views.key?([_1, f]) }, false]
     end

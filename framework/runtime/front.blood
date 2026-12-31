@@ -760,7 +760,9 @@ fn Front.route(mut f: Front, mut c: Conn, now: u64) needs { Needs } {
         }
     }
     c.state = ST_UP
-    if c.r.method != "GET" && c.r.method != "HEAD" { App.forget() }
+    // Whatever the method, the app's own code may change what a class or the process keeps (a GET too): what the
+    // compiled part keeps of it is forgotten before Rails answers, and again after.
+    App.forget()
     f.dial(mut c, now)
     f.pump(mut c, now)
 }
@@ -880,7 +882,7 @@ fn Front.connect(f: Front, mut up: Up, now: u64) needs { std.sys.Net, Sys } {
 /// Lets go of the engine's connection: back among the idle ones when it can serve another request, else closed.
 fn Front.drop_up(mut f: Front, mut c: Conn, keep: bool) needs { Needs } {
     let .Some(up) = std.mem.take(mut c.up) else { return }
-    if c.r.method != "GET" && c.r.method != "HEAD" { App.forget() }
+    App.forget()
     if up.fd < 0 { return }
     if up.watched != 0 { std.sys.Poll.deregister(mut f.poll, up.fd) ?? () }
     if keep && f.idle.len() < 64 && !f.stopping { f.idle.push(Idle { fd: up.fd, since: std.sys.Clock.now() }) } else { hang_up(up.fd) }

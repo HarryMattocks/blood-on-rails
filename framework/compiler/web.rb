@@ -326,7 +326,7 @@ module Bor
       formats.each_with_index do |f, i|
         emit "#{"} else " if i.positive?}if cx.rt.wants(#{q(f)}) {" unless @fn.format
         emit call.(path, f, locals)
-        nope("a layout of its own", node) if own.nil? && f == "html" && (cls._layout_conditions.any? || !(cls._layout.nil? || cls._layout.is_a?(String) || (cls._layout.is_a?(Proc) && beside_the_answer?(cls._layout))))
+        nope("a layout of its own", node) if own.nil? && f == "html" && (cls._layout_conditions.any? || !(cls._layout.nil? || cls._layout == false || cls._layout.is_a?(String) || (cls._layout.is_a?(Proc) && beside_the_answer?(cls._layout))))
         layout = own.is_a?(String) ? own : own == false ? nil : layout_for(cls, f)[0]
         if f == "html" && layout
           emit "let page_#{i} = std.mem.replace(mut cx.rt.out, std.mem.take(mut cx.inner))"
