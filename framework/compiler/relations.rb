@@ -220,7 +220,9 @@ module Bor
       nope("where.not with several things at once, one of them a query", n) if wrap && rest.any? && tests.size > 1
       if plain.any?
         sql = plain.map(&:first).join(" AND ")
-        q = hold("cx.rt.rel_where(#{q.code}, #{text(wrap ? "NOT (#{sql})" : plain.size > 1 ? "(#{sql})" : sql)}, [#{plain.flat_map(&:last).join(", ")}])", me.type)
+        # One condition the other way round is written as Rails writes it.
+        turned = wrap && plain.size == 1 ? (sql.match?(/\A[\w."]+ IS NULL\z/) ? sql.sub(/IS NULL\z/, "IS NOT NULL") : sql.match?(/\A[\w."]+ = \?\z/) ? sql.sub(/= \?\z/, "!= ?") : nil) : nil
+        q = hold("cx.rt.rel_where(#{q.code}, #{text(turned || (wrap ? "NOT (#{sql})" : plain.size > 1 ? "(#{sql})" : sql))}, [#{plain.flat_map(&:last).join(", ")}])", me.type)
       end
       rest.each do |kind, name, v, col|
         q = if kind == :sub
@@ -234,8 +236,7 @@ module Bor
     # `where(id: Other.where(...).select(:x))`: what the inner query gives.
     def sub_select(v, n)
       c = v.type[1]
-      pick = (@picked ||= {})[v.code] || cq(c, "id")
-      text("SELECT #{pick} FROM #{tq(c)}")
+      text("SELECT #{cq(c, "id")} FROM #{tq(c)}")
     end
     def list_in(q, name, v, col, no, n)
       t = v.type[1]
@@ -408,13 +409,11 @@ module Bor
           # Whole records are read whatever was left out: they answer everything the narrower ones would. (Asking
           # one of them for what was left out is an error in Rails; here it would be answered.)
           nope("select of #{args.map(&:slice).join(", ")}", n) unless names[0].all? { |x| @app.columns(c).any? { _1.name == x.to_s } }
-          return (cols(c).map(&:name) - names[0].map(&:to_s)).empty? ? me : hold("cx.rt.rel_copy(#{me.code})", me.type)
+          return hold("cx.rt.rel_picked(#{me.code}, #{text(names[0].map { |x| cq(c, x.to_s) }.join(", "))})", me.type)
         end
         nope("select of #{args.map(&:slice).join(", ")}", n) unless names.all? { |x| x.is_a?(Symbol) && cols(c).any? { _1.name == x.to_s } }
         # A narrower query of whole records gives the same answers; in a condition, its one column is what counts.
-        q = hold("cx.rt.rel_copy(#{me.code})", me.type)
-        (@picked ||= {})[q.code] = cq(c, names[0]) if names.size == 1
-        q
+        hold("cx.rt.rel_picked(#{me.code}, #{text(names.map { |x| cq(c, x) }.join(", "))})", me.type)
       when :exists?
         q = args.empty? ? me : (a = expr(args[0]); a.type == :options ? where(me, a.lit, n) : where(me, { id: a }, n))
         hold("#{model_fn(c, :there)}(mut cx, #{q.code})?", :bool)

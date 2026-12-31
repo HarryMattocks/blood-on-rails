@@ -23,10 +23,10 @@ pub const LIST: u8 = 2
 pub const TEXT: u8 = 3
 pub const NULL: u8 = 4
 
-@derive(Copy) pub enum Bind { Null, Int(i64), Real(f64), Text(S) }
+@derive(Copy) pub enum Bind { Null, Int(i64), Bool(bool), Real(f64), Text(S) }
 
 /// `Post.where(...).order(...)`, not run yet.
-@derive(Copy) pub struct Rel { joins: S, distinct: bool, cond: S, order: S, limit: i64, offset: i64, from: u32, count: u32, rows: Option<u32> }
+@derive(Copy) pub struct Rel { joins: S, distinct: bool, cond: S, order: S, limit: i64, offset: i64, from: u32, count: u32, rows: Option<u32>, pick: S }
 
 /// One failed validation of the record `owner`.
 @derive(Copy) pub struct Failed { owner: u64, attr: S, msg: S }
@@ -695,6 +695,7 @@ pub fn Rt.bind(r: Rt, st: u64, i: i32, b: Bind) needs { Sqlite } {
     match b {
         .Null => Sqlite.bind_null(st, i)
         .Int(n) => Sqlite.bind_int(st, i, n)
+        .Bool(b) => Sqlite.bind_int(st, i, if b { 1 } else { 0 })
         .Real(f) => Sqlite.bind_real(st, i, f)
         .Text(s) => Sqlite.bind_text(st, i, r.view(s))
     }
@@ -742,13 +743,13 @@ pub fn Rt.time_bind(mut r: Rt, t: Option<i64>) -> Bind {
     .Text(r.done(at))
 }
 pub fn int_bind(v: Option<i64>) -> Bind { match v { .Some(n) => .Int(n), .None => .Null } }
-pub fn bool_bind(v: Option<bool>) -> Bind { match v { .Some(b) => .Int(if b { 1 } else { 0 }), .None => .Null } }
+pub fn bool_bind(v: Option<bool>) -> Bind { match v { .Some(b) => .Bool(b), .None => .Null } }
 pub fn str_bind(v: Option<S>) -> Bind { match v { .Some(s) => .Text(s), .None => .Null } }
 pub fn float_bind(v: Option<f64>) -> Bind { match v { .Some(f) => .Real(f), .None => .Null } }
 
 pub fn Rt.rel(mut r: Rt) -> u32 {
     let none = S { v: 0 }
-    r.rels.push(Rel { joins: none, distinct: false, cond: none, order: none, limit: 0 - 1, offset: 0, from: 0, count: 0, rows: .None })
+    r.rels.push(Rel { joins: none, distinct: false, cond: none, order: none, limit: 0 - 1, offset: 0, from: 0, count: 0, rows: .None, pick: none })
     (r.rels.len() - 1).to_u32()
 }
 /// A relation like `of`, with one more condition and its values.
@@ -1279,6 +1280,23 @@ fn Rt.rel_put(mut r: Rt, of: u32, q: Rel) -> u32 {
 }
 pub fn Rt.rel_copy(mut r: Rt, of: u32) -> u32 { let q = r.rels[of.to_u64()]
     r.rel_put(of, q) }
+/// select(:column): what a query gives where it stands in another, or as SQL. It goes with the query, whatever name
+/// it is given and whatever is added to it.
+pub fn Rt.rel_picked(mut r: Rt, of: u32, pick: S) -> u32 { let q = r.rels[of.to_u64()]
+    r.rel_put(of, Rel { pick, ..q }) }
+/// `SELECT "t"."id" FROM "t"`, with what was picked in the place of the column.
+pub fn Rt.picked_head(mut r: Rt, of: u32, head: S) -> S {
+    let pick = r.rels[of.to_u64()].pick
+    if pick.len() == 0 { return head }
+    let h = r.view(head).to_vec()
+    let i: u64 = 0
+    while i + 6 <= h.len() && !std.bytes.eq(h[i..i + 6], " FROM ") { i += 1 }
+    let at = r.begin()
+    r.text.push_str("SELECT ")
+    r.add(pick)
+    r.text.push_bytes(h[i..h.len()])
+    r.done(at)
+}
 pub fn Rt.rel_distinct(mut r: Rt, of: u32) -> u32 { let q = r.rels[of.to_u64()]
     r.rel_put(of, Rel { distinct: true, ..q }) }
 pub fn Rt.rel_unordered(mut r: Rt, of: u32) -> u32 { let q = r.rels[of.to_u64()]
@@ -1331,10 +1349,11 @@ pub fn Rt.rel_or(mut r: Rt, of: u32, other: u32) -> u32 {
 /// `column IN (inner query)`
 pub fn Rt.rel_in(mut r: Rt, of: u32, column: S, head: S, inner: u32, no: bool) -> u32 {
     let q = r.rels[inner.to_u64()]
+    let picked = r.picked_head(inner, head)
     let at = r.begin()
     r.add(column)
     r.text.push_str(if no { " NOT IN (" } else { " IN (" })
-    r.add(head)
+    r.add(picked)
     r.add(q.joins)
     if q.cond.len() > 0 { r.text.push_str(" WHERE ")
         r.add(q.cond) }

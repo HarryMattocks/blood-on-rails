@@ -96,7 +96,10 @@ module Bor
     # nothing but the parts it must have, of a route with no rules for its parts, recalls nothing (Rails writes such
     # an address without asking the formatter). Gives "/fr" or "".
     def front_part(r, name, opts, vals, bare, late)
-      nope("the address may need #{name}") if late
+      # A hash of the program that names the part itself sends the request to Rails (late_query): here it does not.
+      # With options it is no bare call; and whether it gives a part that stands further on must be known.
+      bare &&= !late
+      nope("the address may need #{name}") if late && r.journey.required_parts.any? { |p| !opts.key?(p) && !opts.key?(p.to_s) } && r.journey.required_parts.size > vals.size
       if opts.key?(name)
         v = settle(opts[name])
         return from_ruby("") if v.type == :nil

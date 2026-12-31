@@ -55,3 +55,5 @@
 <%= answers_url("how" => "x") %> <% %w[a b].each do |k| %><%= answers_url(k => nil) %><% end %>
 <%= pairs_kept(@join) %><%= pairs_kept(!@join) %>
 <%= links_over %> <%= empty_choices([ "a", "c" ]) %>
+<%= taken_from(@join) %>
+<%= within(@join) %>

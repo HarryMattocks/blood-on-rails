@@ -78,6 +78,13 @@ module Bor
       prog, = rx(by, n)
       hold("cx.rt.rx_last(#{text(prog)}, #{held(settle(me)).code}, [#{(by.parts || []).map(&:code).join(", ")}])?", [:opt, :int])
     end
+    # @list -= other, a & b: as the method of that name.
+    def binary(a, op, b, n)
+      return super unless %i[- & |].include?(op) && arr?(bare(a.type)) && arr?(bare(b.type))
+      a, b = need(settle(a), op), need(settle(b), :to_ary)
+      list_call(a, Hashes::Rewritten.new(n, [given(b, n)], nil, op), [given(b, n)], true) || nope("`#{op}` between #{show(a.type)} and #{show(b.type)}", n)
+    end
+    def ruby_kind(t) = tup?(t) ? [Array] : super
     # a, b = value, where it is a list out of the cache or out of JSON: taken apart as the list it is.
     def spread(v, n, all = false)
       return super(from_cached(held(settle(v)).code, [:arr, cache_plain], nil), n, all) if v.type == :mvl

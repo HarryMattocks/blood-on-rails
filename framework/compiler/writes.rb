@@ -14,7 +14,7 @@ module Bor
     QUIET = %r{/(active_storage/attached/model|action_text/attribute)\.rb\z}
 
     # What is known of a query is known by the name it has in one pass over the program.
-    def run(&pass) = super { @w_rels = {}; pass.call }
+    def run(&pass) = super { @w_rels, @fk, @among = {}, {}, {}; pass.call }
 
     # ---------- what the program keeps for writing ----------
 

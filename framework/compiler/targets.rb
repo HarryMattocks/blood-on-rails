@@ -289,7 +289,7 @@ module Bor
         q = settle(expr(r.receiver))
         nope("`arel` on #{show(q.type)}", n) unless q.type.is_a?(Array) && q.type[0] == :rel && q.code
         c = q.type[1]
-        sub = hold("rt.w_rel_sql(mut cx.rt, #{q.code}, #{text("SELECT #{(@picked ||= {})[q.code] || "#{tq(c)}.*"} FROM #{tq(c)}")})?", :sqlq)
+        sub = hold("rt.w_rel_sql(mut cx.rt, #{q.code}, #{text("SELECT #{tq(c)}.* FROM #{tq(c)}")})?", :sqlq)
         return settle(V.new(nil, :sqlq, nil, ["EXISTS (", sub, ")"]))
       end
       asked = n.name == :loaded? && n.arguments.nil? && !n.block && r.is_a?(Prism::CallNode) && r.name == :association && !r.block &&

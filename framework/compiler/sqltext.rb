@@ -211,18 +211,17 @@ module Bor
         end
       when :to_sql
         return super unless args.empty? && n.block.nil?
-        pick = (@picked ||= {})[me.code]
-        return hold("rt.w_rel_sql(mut cx.rt, #{me.code}, #{text("SELECT #{pick || "#{tq(c)}.*"} FROM #{tq(c)}")})?", :sqlq)
+        return hold("rt.w_rel_sql(mut cx.rt, #{me.code}, #{text("SELECT #{tq(c)}.* FROM #{tq(c)}")})?", :sqlq)
       when :select
         # select(1): a query that only says whether there is a row. Its SQL is all that can be asked of it.
         if args.size == 1 && n.block.nil? && args[0].is_a?(Prism::IntegerNode) && args[0].value == 1
-          return V.new(hold("cx.rt.rel_copy(#{me.code})", me.type).code, [:sel1, c])
+          return V.new(hold("cx.rt.rel_picked(#{me.code}, rt.S { v: 0 })", me.type).code, [:sel1, c])
         end
         # select("stamps.entry_id AS id"): one column under the name of another. Records read from it would not be
         # the table's rows, so here too its SQL is all that can be asked.
         if args.size == 1 && n.block.nil? && args[0].is_a?(Prism::StringNode) && (m = args[0].unescaped.match(/\A\s*([\w."]+)\s+AS\s+"?(\w+)"?\s*\z/i)) && cols(c).any? { _1.name == m[2] }
           field_of(c, m[1].delete('"'), n)
-          return V.new(hold("cx.rt.rel_copy(#{me.code})", me.type).code, [:sel1, c, args[0].unescaped.strip])
+          return V.new(hold("cx.rt.rel_picked(#{me.code}, rt.S { v: 0 })", me.type).code, [:sel1, c, args[0].unescaped.strip])
         end
       when :from
         # from("(#{a.to_sql} UNION #{b.to_sql}) AS posts"): rows from there, under the name of the model's own table,

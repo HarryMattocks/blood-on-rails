@@ -284,6 +284,23 @@ module FramedHelper
   # Of a route's own name, and not what the route's helper gives.
   def answers_url(over = {}) = "own:#{over.map { |k, v| "#{k}=#{v}" }.join(",")}"
 
+  def taken_from(some)
+    @left_over = Article.order(:id).first(4).to_a
+    @left_over -= Article.order(:id).first(some ? 2 : 1)
+    [ @left_over.size, [ "a", :b ].is_a?(Array), [ "a", 1 ].then { |x| case x when Article then 1 when Array then 2 end } ].join(",")
+  end
+
+  # What a query in a query gives goes with it: under a name, after more conditions, out of a method.
+  def said_ids = Comment.where("comments.id > ?", 0).select(:article_id)
+  def within(some)
+    named = Comment.select(:article_id)
+    later = Comment.select(:article_id).where.not(body: nil).order(:id)
+    either = some ? Comment.where(id: 1..3).select(:article_id) : Comment.none.select(:article_id)
+    whole = Comment.where(id: 1..3)
+    [ Article.where(id: named).order(:id).ids, Article.where(id: later).order(:id).ids, Article.where(id: said_ids).order(:id).ids, Article.where(id: either).order(:id).ids, Article.where.not(id: named).order(:id).ids,
+      Article.where(id: whole).order(:id).ids ].inspect + " #{later.to_sql} #{Comment.select(:id, :article_id).where(id: 1).to_sql}"
+  end
+
   # A pair that comes out of the cache with nothing to say what it is, and one out of JSON.
   def pairs_kept(some)
     Rails.cache.write("club/pair", [ { "a" => [ { value: 1 } ] }, 2 ], expires_in: 1.hour)

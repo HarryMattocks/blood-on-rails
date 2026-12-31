@@ -557,8 +557,8 @@ fn w_sql_filled(mut r: Rt, s: S, q: Rel, mut next: u64, mut o: std.bytes.Bytes) 
         next += 1
         match v {
             .Null => o.push_str("NULL")
-            // PostgreSQL takes a quoted number for a number and for true or false alike, as it takes a value sent beside the query.
-            .Int(n) => { if r.pg { o.push_str("'$n'") } else { o.push_str("$n") } }
+            .Int(n) => o.push_str("$n")
+            .Bool(b) => o.push_str(if r.pg { if b { "TRUE" } else { "FALSE" } } else { if b { "1" } else { "0" } })
             .Real(_) => { fail r.elsewhere("the SQL of a query with a number that has a point") }
             .Text(t) => { o.push_byte(39)
                 for x in r.view(t) { if x == 0 || x == '?' { fail r.elsewhere("the SQL of a query with a value that has a question mark") }
@@ -717,7 +717,8 @@ pub fn w_sql_squish(mut r: Rt, s: S) -> S fails { Raise } {
 pub fn w_rel_sql(mut r: Rt, of: u32, head: S) -> S fails { Raise } {
     let q = r.rels[of.to_u64()]
     let o = std.bytes.Bytes.new()
-    let own = r.rel_head(of, head)
+    let picked = r.picked_head(of, head)
+    let own = r.rel_head(of, picked)
     let h = r.view(own).to_vec()
     if q.distinct { o.push_str("SELECT DISTINCT")
         o.push_bytes(h[6..h.len()]) } else { o.push_bytes(h) }
