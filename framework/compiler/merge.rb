@@ -124,6 +124,8 @@ module Bor
       given = used.select { |n| n != "_" && kinds.key?(n) && !own.include?(n) }
       return if own.any? { |n| kinds.key?(n) && n.start_with?("v_") }
       return if given.any? { |n| !kinds[n].is_a?(String) || kinds[n].include?("Vec<") } || given.size + wanted.size > 24
+      # A text given on (pushed into a list, say) would have to be moved, and what the part is given it only sees.
+      return if given.any? { |n| kinds[n].match?(/\bstr\b/) && text.match?(/[(,] ?#{n}\)/) }
       return if (used - own - given - PART_WORDS - %w[_ cx rt std crypt http front app]).any? { |w| word_is_name?(w, text) }
       changed = given.select { |n| text.match?(/\(.*\bmut #{n}\b/) || text.match?(/(?<![.\w])#{n}(?:\.\d+)? (?:[-+*\/|&]|<<|>>)?= /) }
       # A name wanted later is filled, not made.
