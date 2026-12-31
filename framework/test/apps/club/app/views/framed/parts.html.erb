@@ -28,3 +28,6 @@
 <%= drawn(kind) %><%= drawn(nil) %><%= stacked("a & b", kind) %><%= host_of(@join ? "https://club.test/x" : [ "http://a.test/", nil ].first) %><%= plain_of("a < b", @join) %>
 <%= simple_format("one\n\ntwo", {}, wrapper_tag: "p") %><%= Rails.application.routes.url_helpers.articles_path %><%= Rails.application.routes.url_helpers.article_path(articles.first) %>
 <%= sizes(@join) %><%= render "framed/shaded", **(@join ? { word: "p" } : kind ? { word: "q", size: 1 } : { word: "r", shade: "blue" }) %>
+<% by_day(articles, Comment.order(:id).first&.created_at&.to_date).each do |x| %><%= x %>,<% end %><% by_day(Article.includes(:comments).order(:id).to_a, nil).each do |x| %><%= x %>,<% end %>
+<% if (c = Comment.order(:id).first) %><%= same_days(c, c.created_at&.to_date) %><%= same_days(c, (c.created_at.to_date if @join)) %><% end %>
+<%= there(articles.first) %><%= there(nil) %><% early = (Comment.none if @join) %><% if early.present? %>early<% end %><% unless early.blank? %>late<% end %>

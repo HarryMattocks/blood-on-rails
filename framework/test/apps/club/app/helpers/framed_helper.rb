@@ -105,6 +105,31 @@ module FramedHelper
     [ sized(**one), sized(label: "c", **(big ? { size: 1 } : {})), sized(**(big ? { label: "d", size: nil } : { label: "e" })) ].join(";")
   end
 
+  def same_days(comment, day)
+    at = comment.created_at
+    [ at.to_date == day, day == at.to_date, at.to_date != day, at == at, at == comment.reload.created_at, day == nil, at.to_date == nil, [ day, nil ].include?(at.to_date), at.to_date == "x",
+      at.to_date == at, comment.updated_at == at, { at.to_date => 1 }[day], [ at.to_date, day ].uniq.size ].inspect
+  end
+
+  def some_of(article, none) = none ? Comment.none : article&.comments&.where&.not(id: nil)
+  def there(article)
+    lists = [ some_of(article, true), (Comment.none if @join), (article.comments.order(:id) if article) ]
+    found = Found.new(names: article ? [ "a" ] : [], why: nil)
+    maybe = article ? found : nil
+    [ lists.map(&:present?), lists.map(&:blank?), found.blank?, found.present?, maybe.present?, maybe.blank?, (Comment.none.presence || "none"), Found.new(names: [], why: 1).presence.nil?,
+      ({} if @join).blank?, ([] unless @join).blank?, ({ a: 1 } if @join).present?, 0.blank?, article&.created_at.blank?, Set.new.blank? ].inspect
+  end
+
+  def dots_of(*parts, as: :span, class: nil)
+    parts = parts.flatten.compact_blank
+    return if parts.empty?
+    content_tag(as, class: [ "dots", binding.local_variable_get(:class) ].compact) { tag.span(safe_join(parts.map { tag.span(_1) }), class: "in") }
+  end
+  def by_day(articles, day)
+    rounds = articles.flat_map(&:comments).select { _1.created_at.to_date == day }.sort_by { _1.article_id.to_i }.map(&:body).compact_blank.uniq
+    [ dots_of((day ? l(day, format: "%b %-d") : "tbc"), *rounds.map { |r| r.first(3) }), articles.flat_map(&:comments).size, dots_of("a", nil, [ "b", nil ], class: "c"), rounds.size ]
+  end
+
   def shown(name, **options)
     options = options.merge(loading: "lazy").except(:title) if @for_everyone
     image_tag "/icon.png", { alt: name, width: 3, srcset: nil }.merge(options)

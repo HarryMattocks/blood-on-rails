@@ -893,7 +893,8 @@ module Bor
     end
     def equal(a, b, no)
       a = V.new("(match #{a.code} { .Some(x) => Option<rt.S>.Some(#{enum_value("x", a.type[1])}), .None => Option<rt.S>.None })", [:opt, :str]) if opt?(a.type) && a.type[1].is_a?(Array) && a.type[1][0] == :enum
-      a, b = to_text(a), to_text(b)
+      # Not a day or a moment, which is the same by its number: as a text it would never be one that may be nil.
+      a, b = [a, b].map { |v| %i[date time moment].include?(bare(v.type)) ? settle(v) : to_text(v) }
       a, b = [a, b].map { |v| v.type == :sym ? V.new(v.code, :never_sym) : v } if [a.type, b.type].map { bare(_1) }.sort_by(&:to_s) == %i[str sym]
       c = if a.type == :nil || b.type == :nil then nil_query(a.type == :nil ? b : a).code
           elsif bare(a.type) != bare(b.type) && ![a.type, b.type].map { bare(_1) }.all? { %i[str safe].include?(_1) } then "false"

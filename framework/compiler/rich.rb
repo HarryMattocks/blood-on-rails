@@ -620,7 +620,30 @@ module Bor
       return unless %i[present? blank? presence].include?(n.name)
       rich_text_call(hold("(match #{me.code} { .Some(x) => x, .None => Option<u32>.None })", :rich_text), n, [], true)
     end
-    def blank(v) = v.type == :rich_text ? "cx.rt.blank(#{rich_words(held(v)).code})" : super
+    # What is never blank, as Ruby has it: it answers to no `empty?`.
+    NEVER_BLANK = %i[int float time date ztime moment span dspan mspan irange decimal zone uri match enum].freeze
+    # Whether there is nothing in it: of a query by asking the database, of an object by its own `blank?` or `empty?`.
+    def blank(v)
+      t = v.type
+      return "cx.rt.blank(#{rich_words(held(v)).code})" if t == :rich_text
+      return "true" if t == [:arr, :nil] || t == [:opt, [:arr, :nil]] # an empty list has no place of its own
+      if opt?(t) && asked_to_know?(t[1])
+        none = tmp
+        emit "let #{none}: bool = true"
+        some(held(v)) { |x| emit "#{none} = #{blank(x)}" }
+        return none
+      end
+      return "!#{hold("#{model_fn(t[1], :there)}(mut cx, #{v.code})?", :bool).code}" if t.is_a?(Array) && t[0] == :rel
+      if inst?(t) && (own = own_blank(t))
+        r = settle(typed_call(v, Hashes::Rewritten.new(Prism.parse("x.#{own}").value.statements.body[0], [], nil, own), [], true))
+        return truth(r)
+      end
+      # (In a middleware the request and its parts are asked in their own ways.)
+      nope("whether #{show(t)} is blank") if t.is_a?(Symbol) && @fn.kind != :middleware && !static?(v) && super == "false" && !NEVER_BLANK.include?(t) && !%i[never bool].include?(t)
+      super
+    end
+    def own_blank(t) = %i[blank? empty?].find { |m| @app.find_def(klass(t), m) }
+    def asked_to_know?(t) = t == :rich_text || (t.is_a?(Array) && t[0] == :rel) || (inst?(t) && !!own_blank(t))
     def truth(v) = v.type == :rich_text ? "true" : super
   end
   class Compiler
