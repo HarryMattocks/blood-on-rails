@@ -840,6 +840,12 @@ fn Rt.same_preloads(mut r: Rt, of: u32) -> u32 {
     for i in 0..r.froms.len() { if r.froms[i].0 == of { r.froms.push((n, r.froms[i].1)) } }
     n
 }
+/// The same query, with the rows it is given to hold: who reads its rows reads these.
+pub fn Rt.rel_holding(mut r: Rt, of: u32, rows: u32) -> u32 {
+    let q = r.rels[of.to_u64()]
+    r.rels.push(Rel { rows: .Some(rows), ..q })
+    r.same_preloads(of)
+}
 /// from("(...) AS posts"): the query reads its rows from there, under the name of its own table.
 pub fn Rt.rel_from(mut r: Rt, of: u32, text: S) -> u32 {
     let q = r.rels[of.to_u64()]

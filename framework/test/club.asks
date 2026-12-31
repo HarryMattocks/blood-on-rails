@@ -137,6 +137,7 @@ for p in ["unread","unread?quiet=1","unread?quiet=1&take=1","unread?quiet=1&take
 for p in ["section","section?section=old","section?section=lent-out&word=Plain+ASCII","section?section=reading-room","section?section=nope","section?section=new&word=x","section?to=/articles/3","section?to=/nowhere/at/all","section?to=https://x.example/library/guide?a=1","section?to=/library/guide"]: go("library "+p,get("/library/"+p))
 for p in ["shelved?n=1","shelved?n=2"]: go("library "+p,get("/library/"+p))
 for p in ["pinned","pinned?n=3","pinned?n=3&swap=1","pinned?n=999","pinned?n=999&swap=1"]: go("library "+p,get("/library/"+p))
+for p in ["held","held?give=1","held?n=1&give=1","held?give=1&one=1","held?give=1&none=1","held?n=1","held?n=999&give=1"]: go("library "+p,get("/library/"+p))
 # Houses with a name of their own: gates by host, a lock only the edge opens, a shelf that keeps nothing yet. Here are
 # the requests the gates let through; what a gate answers itself is Rails' to give (a move, a 403, a 404).
 H=lambda name,m,p,**h:go(name,lambda c:c.ask(m,p,{} if m=="POST" else None,h=h))

@@ -303,7 +303,8 @@ module Bor
     def on_interpolated_string_node(n)
       V.new(nil, :str, nil, n.parts.flat_map { |p|
         next [p.unescaped] if p.is_a?(Prism::StringNode)
-        v = expr(p.statements)
+        # "one #{a} " \ "two #{b}": texts side by side are one text
+        v = p.is_a?(Prism::InterpolatedStringNode) ? expr(p) : expr(p.statements)
         v.lit.is_a?(String) ? [v.lit] : v.parts || [v]
       })
     end

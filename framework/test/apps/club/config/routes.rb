@@ -37,6 +37,7 @@ Rails.application.routes.draw do
   get "library/section" => "library#section"
   get "library/shelved" => "library#shelved"
   get "library/pinned" => "library#pinned"
+  get "library/held" => "library#held"
   post "library/streams" => "library#streams"
   get "library/streams" => "library#streams"
   get "library/stream" => "library#stream"

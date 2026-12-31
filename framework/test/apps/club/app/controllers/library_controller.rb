@@ -171,6 +171,22 @@ class LibraryController < ApplicationController
     render plain: "pinned to #{comment&.piece&.title || "nothing"}; loaded before: #{loaded.nil? ? "nobody to ask" : loaded}"
   end
 
+  # An article given the comments it holds: who reads them reads those, who asks the database still asks it.
+  def held
+    article = Article.order(:id).offset(params[:n].to_i).first
+    return render(plain: "no such article") unless article
+    mine = article.comments.order(id: :desc).to_a
+    mine = mine.first(1) if params[:one].present?
+    mine = [] if params[:none].present?
+    before = article.comments.loaded?
+    article.association(:comments).target = mine if params[:give].present?
+    first = article.comments.first
+    last = article.comments.last
+    render plain: "holds #{article.comments.size} (#{article.comments.map(&:id).join(",")}), first #{first&.id || "none"}, last #{last&.id || "none"}, " \
+                  "in the database #{article.comments.count}, newest #{article.comments.order(id: :desc).first&.id || "none"}, " \
+                  "any: #{article.comments.any?}, loaded: #{before}/#{article.comments.loaded?}"
+  end
+
   def ring = render(plain: "Ringing for #{LibraryController.network(request.remote_ip)} (#{IPAddr.new(request.remote_ip).mask(20)})")
 
   private

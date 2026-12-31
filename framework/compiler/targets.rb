@@ -7,6 +7,7 @@ module Bor
 
     # Such an association is read from what it was given, when it was given something, and from the database when not.
     def association(me, r, n)
+      return held_many(me, r, n) { super(_1, r, n) } if r.macro == :has_many && given_many?(me.type[1], r)
       return super unless given_target?(r)
       me = held(me)
       out = tmp
@@ -21,6 +22,7 @@ module Bor
     def association_of_call(me, n, args, used)
       _, owner, name = me.type
       r = owner.type.is_a?(Array) ? @app.reflection(owner.type[1], name.to_s) : nil
+      return many_given(owner, r, settle(expr(args[0])), n) if r && n.name == :target= && args.size == 1 && r.macro == :has_many
       return super unless r && n.name == :target= && args.size == 1 && given_target?(r)
       v = settle(expr(args[0]))
       nope("the target of #{name} as #{show(v.type)}", n) unless bare(v.type) == [:obj, r.klass.name]
@@ -29,6 +31,62 @@ module Bor
       emit "if #{v.code}.is_none() { fail cx.rt.elsewhere(\"an association given nothing to hold\") }" if opt?(v.type)
       emit "#{rec(held(owner))}.a_#{name} = #{coerce(v, [:opt, [:obj, r.klass.name]], n).code}"
       v
+    end
+    # A has_many that is somewhere given its records (video.association(:matches).target = list) keeps them in the
+    # record, as a query that already has its rows: what reads them reads those very records, what asks the database
+    # (where, order, count) still asks it. Not given any, it is the query it always was.
+    def given_many?(c, r) = @given_many&.dig(c.to_s)&.include?(r.name.to_s)
+    def held_many(me, r, _n)
+      me = held(me)
+      out = tmp
+      emit "let #{out}: u32 = 0"
+      emit "if #{rec(me)}.h_#{r.name} is .Some(q) { #{out} = q } else {"
+      q = yield(me)
+      emit "#{out} = #{q.code}"
+      emit "#{rec(me)}.h_#{r.name} = .Some(#{out})" # and once read, its rows stay with the record
+      emit "}"
+      f = @fk&.dig(q.code) and @fk[out] = f
+      V.new(out, q.type)
+    end
+    def many_given(owner, r, v, n)
+      c = owner.type[1].to_s
+      to = r.klass.name
+      v = hold("#{model_fn(to, :rows)}(mut cx, #{v.code})?", [:arr, [:obj, to]]) if v.type == [:rel, to]
+      nope("the records of #{r.name} as #{show(v.type)}", n) unless v.type == [:arr, [:obj, to]]
+      unless given_many?(c, r)
+        ((@given_many ||= {})[c] ||= []) << r.name.to_s
+        once_more
+      end
+      owner = held(owner)
+      v = held(v)
+      q = association(owner, r, n)
+      emit "#{rec(owner)}.h_#{r.name} = .Some(cx.rt.rel_holding(#{q.code}, #{v.code}))"
+      v
+    end
+    def struct(c)
+      names = @given_many&.dig(c.to_s) or return super
+      super.map { |l| l.sub("mask: rt.Bits = rt.Bits {}, ", "mask: rt.Bits = rt.Bits {}, #{names.map { "h_#{_1}: Option<u32> = .None, " }.join}") }
+    end
+    # The first and the last of a query that already has its rows are of those rows, as Rails has them.
+    def rel_call(me, n, args, used)
+      return super unless %i[first last].include?(n.name) && args.empty? && !n.block && me.code
+      c = me.type[1]
+      me = held(me)
+      out = tmp
+      code, v = lines { x = super(me, n, args, used); x && settle(x) }
+      unless v && v.type.is_a?(Array) && bare(v.type) == [:obj, c]
+        @fn.lines.concat(code)
+        return v
+      end
+      emit "let #{out}: Option<u32> = .None"
+      emit "if cx.rt.rels[#{me.code}.to_u64()].rows is .Some(a) {"
+      emit "let n = #{arrays([:obj, c])}[a.to_u64()].len()"
+      emit "if n > 0 { #{out} = .Some(#{arrays([:obj, c])}[a.to_u64()][#{n.name == :first ? "0" : "n - 1"}]) }"
+      emit "} else {"
+      @fn.lines.concat(code)
+      emit "#{out} = #{coerce(v, [:opt, [:obj, c]], n).code}"
+      emit "}"
+      V.new(out, [:opt, [:obj, c]])
     end
     # record&.association(:name)&.loaded?: nothing for no record, and for a record what loaded? says here (no).
     def on_call_node(n, used: true)
