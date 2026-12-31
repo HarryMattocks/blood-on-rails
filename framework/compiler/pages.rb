@@ -174,13 +174,15 @@ module Bor
     def rounded_number(n, args)
       vals, o = arguments(args)
       nope("number_to_rounded with #{(o.keys - [:precision]).join(", ")}", n) unless vals.size == 1 && (o.keys - [:precision]).empty?
-      f = I18n.t(:"number.format", locale: t_lang, default: {}).merge(I18n.t(:"number.precision.format", locale: t_lang, default: {}))
-      nope("number_to_rounded in a language that groups digits or leaves out zeros", n) unless f[:delimiter].to_s.empty? && !f[:significant] && !f[:strip_insignificant_zeros]
-      x = need(settle(vals[0]), :to_d)
+      x = held(need(settle(vals[0]), :to_d))
       nope("number_to_rounded(#{show(x.type)})", n) unless %i[int float].include?(x.type)
-      digits = o[:precision] ? need(settle(o[:precision]), :to_i) : from_ruby(f.fetch(:precision, 3))
-      nope("precision: #{show(digits.type)}", n) unless digits.type == :int
-      hold("cx.rt.rounded(#{coerce(x, :float).code}, #{digits.code}, #{text(f.fetch(:separator, ".").to_s)})?", :str)
+      by_lang do
+        f = I18n.t(:"number.format", locale: t_lang, default: {}).merge(I18n.t(:"number.precision.format", locale: t_lang, default: {}))
+        nope("number_to_rounded in a language that groups digits or leaves out zeros", n) unless f[:delimiter].to_s.empty? && !f[:significant] && !f[:strip_insignificant_zeros]
+        digits = o[:precision] ? need(settle(o[:precision]), :to_i) : from_ruby(f.fetch(:precision, 3))
+        nope("precision: #{show(digits.type)}", n) unless digits.type == :int
+        hold("cx.rt.rounded(#{coerce(x, :float).code}, #{digits.code}, #{text(f.fetch(:separator, ".").to_s)})?", :str)
+      end
     end
     def do_number_with_precision(n, args) = rounded_number(n, args)
 
@@ -607,7 +609,7 @@ module Bor
       nope("number_with_delimiter with #{(opts.keys - [:delimiter]).join(", ")}", n) unless vals.size == 1 && (opts.keys - [:delimiter]).empty?
       v = settle(vals[0])
       nope("number_with_delimiter(#{show(v.type)})", n) unless v.type == :int
-      mark = opts[:delimiter] ? settle(opts[:delimiter]) : from_ruby(I18n.t(:"number.format.delimiter", locale: t_lang, default: ","))
+      mark = opts[:delimiter] ? settle(opts[:delimiter]) : by_lang { from_ruby(I18n.t(:"number.format.delimiter", locale: t_lang, default: ",")) }
       nope("delimiter: #{show(mark.type)}", n) unless mark.type == :str
       hold("cx.rt.delimited(#{v.code}, #{mark.code})", :str)
     end

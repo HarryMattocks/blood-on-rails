@@ -1,0 +1,6 @@
+<% content_for :title, t("tongues.title") %>
+<main lang="<%= I18n.locale %>">
+  <p><%= link_to t("tongues.here"), spoken_path %> | <%= tongues_path %> | <%= tongues_path(locale: :ar) %> | <%= tongues_path(locale: nil) %> | <%= tongues_path(n: 2) %> | <%= tongues_url %></p>
+  <p><%= tongue_path("a b") %> | <%= tongue_path("d", n: 1) %> | <%= plain_tongues_path %> | <%= plain_tongues_path(n: 1) %> | <%= plain_tongue_path("x") %> | <%= plain_tongue_path("x", n: 1) %></p>
+  <p><%= articles_path %> | <%= article_path(1) %> | <%= root_path %> | <%= request.path_parameters[:locale] %></p>
+</main>

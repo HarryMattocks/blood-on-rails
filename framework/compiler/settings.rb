@@ -554,8 +554,8 @@ module Bor
         bare = ->(x) { x.nil? || (x.body.size == 1 && x.body[0].is_a?(Prism::HashNode) && x.body[0].elements.empty?) }
         if cond == "true" then yes ? within[yes] : {}
         elsif %w[false !(true)].include?(cond) then no ? within[no] : {}
-        elsif bare[yes] && no then emit "if !(#{cond}) { fail cx.rt.elsewhere(\"links with options of their own\") }"; {}
-        elsif bare[no] && yes then emit "if #{cond} { fail cx.rt.elsewhere(\"links with options of their own\") }"; {}
+        elsif bare[yes] && no then front_said("!(#{cond})", no) || emit("if !(#{cond}) { fail cx.rt.elsewhere(\"links with options of their own\") }"); {}
+        elsif bare[no] && yes then front_said(cond, yes) || emit("if #{cond} { fail cx.rt.elsewhere(\"links with options of their own\") }"); {}
         else nope("default_url_options of two kinds", n) end
       when Prism::CallNode
         return within[n.receiver].merge(within[n.arguments.arguments[0]]) if n.name == :merge && n.receiver && n.arguments&.arguments&.size == 1
@@ -570,6 +570,23 @@ module Bor
         v.lit
       when Prism::ForwardingSuperNode, Prism::SuperNode then {}
       else nope("this default_url_options", n) end
+    end
+
+    # `{ path_params: { locale: "fr" } }` on a condition: every link to a route with that part has it there, and no
+    # other link is changed by it (Rails keeps path_params out of the query). The request notes it.
+    def front_said(cond, branch)
+      h = branch.body.size == 1 && branch.body[0]
+      return false unless h.is_a?(Prism::HashNode) && h.elements.size == 1 && (e = h.elements[0]).is_a?(Prism::AssocNode) && e.key.is_a?(Prism::SymbolNode) && e.key.unescaped == "path_params"
+      inner = e.value
+      return false unless inner.is_a?(Prism::HashNode) && inner.elements.size == 1 && (i = inner.elements[0]).is_a?(Prism::AssocNode) && i.key.is_a?(Prism::SymbolNode)
+      code, v = lines { x = settle(expr(i.value)); %i[str sym].include?(x.type) ? x : nope("path_params of #{show(x.type)}", i) }
+      emit "if #{cond} {"
+      @fn.lines.concat(code)
+      emit "cx.rt.front_said(#{text(i.key.unescaped)}, #{v.code})"
+      emit "}"
+      true
+    rescue Unsupported
+      false
     end
 
     # polymorphic_path(record): the address of the route named after its class.
@@ -783,8 +800,10 @@ module Bor
       k = asked.lit or nope("a path parameter whose name is worked out", n)
       k = k.to_s
       nope("the path parameter #{k}", n) if rs.empty? || %w[controller action].include?(k) || rs.any? { |r| r.defaults.to_h.transform_keys(&:to_s).key?(k) || r.segs.any? { |s| !s.start_with?("?") && s.match?(/[:*]#{k}\b/) } || r.format.to_s == k }
-      # An optional part in front, which a compiled page never has.
-      n.name == :key? ? V.new("false", :bool, false) : NIL
+      # An optional part in front: there when the address was written with it.
+      return(n.name == :key? ? V.new("false", :bool, false) : NIL) unless rs.any? { |r| r.segs[0] == "?#{k}" }
+      got = hold("cx.rt.front_of(#{text(k)})", [:opt, :str])
+      n.name == :key? ? V.new("#{got.code}.is_some()", :bool) : got
     end
   end
 

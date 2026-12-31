@@ -375,19 +375,23 @@ module Bor
       vals, o = arguments(args)
       exact = vals.size == 1 && bare(settle(vals[0]).type) == :decimal
       return super unless vals.size == 1 && (o.keys - %i[precision delimiter separator strip_insignificant_zeros]).empty? && ((o.keys - [:precision]).any? || exact)
-      f = I18n.t(:"number.format", locale: t_lang, default: {}).merge(I18n.t(:"number.precision.format", locale: t_lang, default: {}))
-      nope("number_with_precision in a language that counts the digits that matter", n) if f[:significant]
-      said = ->(k) { o.key?(k) ? (o[k].lit.nil? && o[k].type != :nil ? nope("number_with_precision with #{k}: worked out", n) : o[k].lit) : f[k] }
-      delim, sep, strip = said.(:delimiter).to_s, said.(:separator).to_s, said.(:strip_insignificant_zeros) ? true : false
-      sep = "." if sep.empty?
-      nope("number_with_precision with one mark for both", n) if delim == sep
-      x = need(settle(vals[0]), :to_d)
-      nope("number_with_precision(#{show(x.type)})", n) unless %i[int float decimal].include?(x.type)
-      digits = o[:precision] && o[:precision].type != :nil ? need(settle(o[:precision]), :to_i) : from_ruby(f.fetch(:precision, 3))
-      nope("precision: #{show(digits.type)}", n) unless digits.type == :int
-      # An exact number is rounded as the digits it is written in.
-      plain = x.type == :decimal ? hold("rt.w_decimal_rounded(mut cx.rt, #{x.code}, #{digits.code})?", :str) : hold("cx.rt.rounded(#{coerce(x, :float).code}, #{digits.code}, #{text(".")})?", :str)
-      hold("rt.w_number_shape(mut cx.rt, #{plain.code}, #{text(sep)}, #{text(delim)}, #{strip})", :str)
+      # The marks and the digits are the language's own where they are not given. The number is worked out once.
+      vals = [held(settle(vals[0]))]
+      by_lang do
+        f = I18n.t(:"number.format", locale: t_lang, default: {}).merge(I18n.t(:"number.precision.format", locale: t_lang, default: {}))
+        nope("number_with_precision in a language that counts the digits that matter", n) if f[:significant]
+        said = ->(k) { o.key?(k) ? (o[k].lit.nil? && o[k].type != :nil ? nope("number_with_precision with #{k}: worked out", n) : o[k].lit) : f[k] }
+        delim, sep, strip = said.(:delimiter).to_s, said.(:separator).to_s, said.(:strip_insignificant_zeros) ? true : false
+        sep = "." if sep.empty?
+        nope("number_with_precision with one mark for both", n) if delim == sep
+        x = need(settle(vals[0]), :to_d)
+        nope("number_with_precision(#{show(x.type)})", n) unless %i[int float decimal].include?(x.type)
+        digits = o[:precision] && o[:precision].type != :nil ? need(settle(o[:precision]), :to_i) : from_ruby(f.fetch(:precision, 3))
+        nope("precision: #{show(digits.type)}", n) unless digits.type == :int
+        # An exact number is rounded as the digits it is written in.
+        plain = x.type == :decimal ? hold("rt.w_decimal_rounded(mut cx.rt, #{x.code}, #{digits.code})?", :str) : hold("cx.rt.rounded(#{coerce(x, :float).code}, #{digits.code}, #{text(".")})?", :str)
+        hold("rt.w_number_shape(mut cx.rt, #{plain.code}, #{text(sep)}, #{text(delim)}, #{strip})", :str)
+      end
     end
     # number_with_delimiter of a text (what number_with_precision gave, say): the digits before its point in groups.
     # Nothing given is nothing back.
@@ -408,16 +412,19 @@ module Bor
         return super(n, [it, *args.drop(1)])
       end
       return V.new(".None", :nil) if v.type == :nil
-      f = I18n.t(:"number.format", locale: t_lang, default: {})
-      mark = ->(k, d) { opts[k] ? (opts[k].lit.is_a?(String) ? opts[k].lit : nope("number_with_delimiter with #{k}: worked out", n)) : f.fetch(k, d).to_s }
-      delim, sep = mark.(:delimiter, ","), mark.(:separator, ".")
-      one = ->(x) { hold("rt.w_delimit_text(mut cx.rt, #{x.code}, #{text(delim)}, #{text(sep)})", :str) }
-      return one.(v) unless opt?(v.type)
       v = held(v)
-      r = tmp
-      emit "let #{r}: Option<rt.S> = .None"
-      some(v) { |x| emit "#{r} = .Some(#{one.(x).code})" }
-      V.new(r, [:opt, :str])
+      by_lang do
+        f = I18n.t(:"number.format", locale: t_lang, default: {})
+        mark = ->(k, d) { opts[k] ? (opts[k].lit.is_a?(String) ? opts[k].lit : nope("number_with_delimiter with #{k}: worked out", n)) : f.fetch(k, d).to_s }
+        delim, sep = mark.(:delimiter, ","), mark.(:separator, ".")
+        one = ->(x) { hold("rt.w_delimit_text(mut cx.rt, #{x.code}, #{text(delim)}, #{text(sep)})", :str) }
+        if opt?(v.type)
+          r = tmp
+          emit "let #{r}: Option<rt.S> = .None"
+          some(v) { |x| emit "#{r} = .Some(#{one.(x).code})" }
+          V.new(r, [:opt, :str])
+        else one.(v) end
+      end
     end
     # request.request_id (uuid): the one the request came with, or one made now, which the answer's header then names.
     def request_call(me, n, args, used)

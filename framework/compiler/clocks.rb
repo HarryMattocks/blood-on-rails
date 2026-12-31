@@ -65,17 +65,27 @@ module Bor
       v = held(v)
       names = { "B" => "date.month_names", "b" => "date.abbr_month_names", "A" => "date.day_names", "a" => "date.abbr_day_names" }
       plain = { "B" => Date::MONTHNAMES, "b" => Date::ABBR_MONTHNAMES, "A" => Date::DAYNAMES, "a" => Date::ABBR_DAYNAMES }
-      written = ->(f) { kind == "date" ? date_call(v, Prism.parse("x.strftime(#{f.dump})").value.statements.body[0], [Prism.parse(f.dump).value.statements.body[0]], true) : clock(v, f, n) }
+      written = ->(x, f) { kind == "date" ? date_call(x, Prism.parse("x.strftime(#{f.dump})").value.statements.body[0], [Prism.parse(f.dump).value.statements.body[0]], true) : clock(x, f, n) }
       # Each language has its own formats and its own names for the months and the days.
-      one = lambda do |asked|
+      work = lambda do |x, asked|
         by_lang do |f = asked|
           f = raw_text("#{kind}.formats.#{f}") if f.is_a?(Symbol)
           nope("a format for l that is not a text", n) unless f.is_a?(String)
           own = names.any? { |c, k| f.match?(/%[-^]?#{c}/) && raw_text(k)&.compact != plain[c].compact }
           # Morning and afternoon are texts of the language too (time.am, time.pm), for a time: English's are the clock's.
           own ||= kind == "time" && f.match?(/%\^?[pP]/) && [raw_text("time.am").to_s.upcase, raw_text("time.pm").to_s.upcase] != %w[AM PM]
-          own ? l_named(v, kind, f, n, names, &written) : written.(f)
+          own ? l_named(x, kind, f, n, names) { |g| written.(x, g) } : written.(x, f)
         end
+      end
+      one = lambda do |asked|
+        # Where the languages differ, what each writes stands once in the program, in a function of its own, and
+        # not again wherever a date is written that way.
+        said = langs.size > 1 && !@lang_now && langs.map { |l| in_lang(l) { [asked.is_a?(Symbol) ? raw_text("#{kind}.formats.#{asked}") : asked, *names.values.map { raw_text(_1) }, raw_text("time.am"), raw_text("time.pm")] } }
+        next work.(v, asked) unless said && said.uniq.size > 1
+        key = [:l_by_lang, kind, asked, v.type]
+        f = "l_lang_#{fn_id(key)}"
+        function(key, f, args: { at: v.type }, file: @fn.file, cls: @fn.cls, mod: @fn.mod, kind: @fn.kind) { settle(work.(@fn.vars[:at], asked)) }
+        hold("#{f}(mut cx, #{v.code})?", :str)
       end
       f = o[:format]
       return one.(f ? f.lit : :default) if f.nil? || !f.lit.nil?

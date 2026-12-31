@@ -37,3 +37,8 @@ fr:
       words_connector: ", "
       two_words_connector: " et "
       last_word_connector: " et "
+  number:
+    format:
+      delimiter: " "
+      separator: ","
+      precision: 2

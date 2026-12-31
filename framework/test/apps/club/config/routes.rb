@@ -53,7 +53,11 @@ Rails.application.routes.draw do
   get "library/margin" => "library#margin"
   scope "(:locale)", locale: /fr|ar/ do
     get "tongues" => "tongues#show", as: :tongues
+    get "tongues/:word" => "tongues#show", as: :tongue
+    get "spoken" => "spoken#show", as: :spoken
   end
+  get "(:locale)/tongues-plain" => "tongues#show", as: :plain_tongues
+  get "(:locale)/tongues-plain/:word" => "tongues#show", as: :plain_tongue
   get "library/pinned" => "library#pinned"
   get "library/held" => "library#held"
   get "library/spread" => "library#spread"

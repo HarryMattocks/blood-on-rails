@@ -78,6 +78,10 @@ pub struct Rt {
     kept_name: str, kept_for: i64, kept_table: str, kept_rest: str, kept_row: u8, kept_csrf: str, kept_why: str, kept_some: bool, touched: bool,
     // the language of the page: its place among the app's languages, the first being I18n.default_locale
     lang: u64,
+    // the optional part in front of the page's address (/fr/...), when it was given, and its name
+    front: S, front_key: S,
+    // what the app's default_url_options says stands there in every link (path_params), and its name
+    said: S, said_key: S,
 }
 
 pub fn Rt.new(db: u64) -> Rt {
@@ -87,7 +91,7 @@ pub fn Rt.new(db: u64) -> Rt {
         params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_read: false,
-        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, squeeze: 0, packs: 0, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, touched: false, lang: 0,
+        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, squeeze: 0, packs: 0, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, touched: false, lang: 0, front: nil, front_key: nil, said: nil, said_key: nil,
     }
 }
 
@@ -144,6 +148,10 @@ pub fn Rt.reset(mut r: Rt) {
     r.performed = false
     r.vary = false
     r.lang = 0
+    r.front = S { v: 0 }
+    r.front_key = S { v: 0 }
+    r.said = S { v: 0 }
+    r.said_key = S { v: 0 }
 }
 
 // ---------- text ----------
@@ -156,6 +164,44 @@ pub fn Rt.str(mut r: Rt, b: [u8]) -> S {
 @inline(always) pub fn Rt.view(r: Rt, s: S) -> [u8] { r.text.view_range(s.from(), s.from() + s.len()) }
 pub fn Rt.owned(r: Rt, s: S) -> str { std.text.from_utf8_lossy(r.view(s)) }
 pub fn Rt.same(r: Rt, a: S, b: S) -> bool { a.v == b.v || (a.len() == b.len() && std.bytes.eq(r.view(a), r.view(b))) }
+/// The route was found with its optional part in front given: links recall it, as Rails does.
+pub fn Rt.front_set(mut r: Rt, key: S) {
+    let n = r.param(1, key)
+    if n != 0 { r.front = r.params[n.to_u64()].val
+        r.front_key = key }
+}
+/// That part, asked for by its name; nothing when the address had none.
+pub fn Rt.front_of(r: Rt, key: S) -> Option<S> {
+    if r.front.len() > 0 && r.same(r.front_key, key) { return .Some(r.front) }
+    .None
+}
+/// "/fr" for a link to a route with the same optional part in front, "" when this page's address had none.
+pub fn Rt.front_path(mut r: Rt, key: S, slash: S) -> S {
+    if r.front.len() == 0 || !r.same(r.front_key, key) { return S { v: 0 } }
+    let at = r.begin()
+    r.add(slash)
+    r.add(r.front)
+    r.done(at)
+}
+/// The app's default_url_options names the front part of every link (`path_params: { locale: "fr" }`).
+pub fn Rt.front_said(mut r: Rt, key: S, val: S) {
+    r.said = val
+    r.said_key = key
+}
+/// The front part of a link that does not name it: what the app's default options say, or else, where Rails recalls
+/// it, what this page's own address has. "/fr" or "".
+pub fn Rt.front_link(mut r: Rt, key: S, slash: S, recalls: bool) -> S {
+    if r.said.len() > 0 && r.same(r.said_key, key) {
+        let at = r.begin()
+        r.add(slash)
+        r.add(r.said)
+        return r.done(at)
+    }
+    if recalls { return r.front_path(key, slash) }
+    S { v: 0 }
+}
+/// An address that is its front part alone: "/" when there is none.
+pub fn Rt.or_root(r: Rt, front: S, slash: S) -> S { if front.len() == 0 { slash } else { front } }
 /// Whether a key of a text has an empty part ("a..b", "a.", ".a", ""): I18n drops such parts, so it names another text.
 pub fn Rt.key_gap(r: Rt, key: S) -> bool {
     let b = r.view(key)
@@ -191,6 +237,26 @@ pub fn Rt.add(mut r: Rt, s: S) {
     r.text.reserve(n)
     r.text.resize(at + n, 0)
     r.text.copy_within(at, s.from(), n)
+}
+/// A text of one language with its values put in: where the template has the mark U+E000, the byte after it says
+/// which value stands there ('1' for the first).
+pub fn Rt.filled(mut r: Rt, template: S, vals: [S]) -> S {
+    let n = template.len()
+    let from = template.from()
+    let at = r.begin()
+    let i: u64 = 0
+    let last: u64 = 0
+    while i + 3 < n {
+        if r.text.byte(from + i) == 0xEE && r.text.byte(from + i + 1) == 0x80 && r.text.byte(from + i + 2) == 0x80 {
+            if i > last { r.add(S.at(from + last, i - last)) }
+            let k = (r.text.byte(from + i + 3) - '0').to_u64()
+            if k >= 1 && k <= vals.len() { r.add(vals[k - 1]) }
+            i += 4
+            last = i
+        } else { i += 1 }
+    }
+    if n > last { r.add(S.at(from + last, n - last)) }
+    r.done(at)
 }
 /// A text put together from others.
 pub fn Rt.of(mut r: Rt, xs: [S]) -> S {

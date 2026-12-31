@@ -106,9 +106,9 @@ module Bor
               tests << "cx.rt.named(#{i}, #{last && s.format}, #{r.needs.key?(p[0])})" if p.one?
             end
           end
-          # Where it begins with the optional part, usually a language, the page is Rails' for now.
+          # An optional part in front, usually a language, is a part like any other when it is given.
           given = s.parts.flatten.grep(Symbol)
-          ours = f && !(r.segs[0].to_s.start_with?("?") && given.include?(r.segs[0][1..].to_sym))
+          ours = f
           out << "if #{tests.join(" && ")} {"
           rules = r.needs.select { |n, re| s.parts.include?([n]) && (f || (fits("x", re) rescue false)) }
           closing = nil
@@ -131,6 +131,7 @@ module Bor
             out << "cx.rt.route_format(#{s.format && s.parts.any? ? "true" : "false"})"
             s.parts.each_with_index { |p, i| out << "cx.rt.path_param(#{text(p[0].to_s)}, #{i})?" if p.one? && p[0].is_a?(Symbol) }
             mixed.each { |i, _, names| names.each { |k, g| out << "cx.rt.path_piece(#{text(k.to_s)}, rt.S.at(cx.rt.segs[#{i}].from() + caps#{i}[#{2 * g}].to_u64(), (caps#{i}[#{2 * g + 1}] - caps#{i}[#{2 * g}]).to_u64()))?" } }
+            out << "cx.rt.front_set(#{text(r.segs[0][1..])})" if r.segs[0].to_s.start_with?("?") && given.include?(r.segs[0][1..].to_sym)
             # The ending an address gives is a parameter like the others.
             out << "if cx.rt.cut is .Some(_) { cx.rt.format_piece(#{text("format")})? }" if s.format && s.parts.any?
             r.defaults.each do |n, v|

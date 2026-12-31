@@ -50,11 +50,20 @@ module Bor
     def link_for(r, vals, opts, full: false)
       opts = opts.dup
       late = opts.delete(:"\0late")
+      bare = opts.empty? && late.nil?
       @app.filled(r, vals.size, opts.keys).each { |name, i| opts[name] = vals[i] }
       parts = full ? [V.new("cx.rt.str(cx.rt.base)", :str).then { hold(_1.code, :str) }] : []
       segs = r.segs
-      # The optional part in front is a language, left out unless it is given: a compiled page is in the first one.
-      if segs[0].to_s.start_with?("?") then segs = opts.key?(segs[0][1..].to_sym) ? [":#{segs[0][1..]}", *segs.drop(1)] : segs.drop(1) end
+      # The optional part in front, usually a language.
+      if segs[0].to_s.start_with?("?")
+        front = front_part(r, segs[0][1..].to_sym, opts, vals, bare, late)
+        opts.delete(segs[0][1..].to_sym)
+        segs = segs.drop(1)
+        # Alone it is the whole address: "/fr", or "/" without it.
+        front = hold("cx.rt.or_root(#{settle(front).code}, #{text("/")})", :str) if front && segs.empty? && !front.lit
+        parts << front if front && front.lit != ""
+        front_given = front && (front.lit.nil? || front.lit != "")
+      end
       if segs.any? { _1.include?("(") || _1.start_with?("*") || _1.match?(/.:|\A:\w+\W/) }
         parts.concat(spec_parts(r, r.journey.path.spec, opts) || nope("the address needs more"))
         parts << "/" if parts.empty? || (full && parts.size == 1)
@@ -63,7 +72,7 @@ module Bor
       # What a hash known only when the page is asked for has under a name of the address goes there.
       from_late = ->(k) { late && hash_get(late, from_ruby(late.type[1] == :str ? k : k.to_sym)) }
       segs&.each { |s| parts << "/"; parts << (s.start_with?(":") ? param_of(opts.delete(s[1..].to_sym) || from_late.(s[1..]) || nope("the address needs #{s[1..]}")) : s) }
-      parts << "/" if segs&.empty?
+      parts << "/" if segs&.empty? && !front_given
       if (f = opts.delete(:format)) then parts << "." << f.lit.to_s end
       anchor = opts.delete(:anchor)
       anchor = nil if anchor&.type == :nil
@@ -80,6 +89,40 @@ module Bor
         parts << (i.zero? ? "?" : "&") << "#{CGI.escape(k.to_s)}=" << (v.type == :int ? v : hold("form_part(mut cx, #{settle(v).code})", :str)) }
       parts << anchor if anchor
       V.new(nil, :str, nil, squeeze(parts))
+    end
+    # What stands in the optional part in front of an address, as Journey's formatter decides it: what the link gives;
+    # or, when the link does not name it, what this page's own address has there (it is recalled), if the route was
+    # drawn in a scope that names the part, or if the link gives a part that stands after it. A helper called with
+    # nothing but the parts it must have, of a route with no rules for its parts, recalls nothing (Rails writes such
+    # an address without asking the formatter). Gives "/fr" or "".
+    def front_part(r, name, opts, vals, bare, late)
+      nope("the address may need #{name}") if late
+      if opts.key?(name)
+        v = settle(opts[name])
+        return from_ruby("") if v.type == :nil
+        one = ->(x) { V.new(nil, :str, nil, ["/", param_of(x)]) }
+        return one.(v) unless opt?(v.type)
+        v = held(v)
+        out = tmp
+        emit "let #{out}: rt.S = #{zero(:str)}"
+        some(v) { |x| emit "#{out} = #{settle(one.(x)).code}" }
+        return V.new(out, :str)
+      end
+      j = r.journey
+      quick = j.path.requirements.empty? && r.segs.none? { _1.include?("*") } && bare && vals.size == j.required_parts.size
+      scoped = j.respond_to?(:scope_options) ? j.scope_options.keys : []
+      if quick
+        own = Rails.application.routes.default_url_options.any? || (@fn.raw_cls && (c = (Object.const_get(@fn.raw_cls) rescue nil)) && c.respond_to?(:instance_method) && (c.instance_method(:default_url_options).owner.name.to_s.start_with?("Action") ? false : true rescue false))
+        return from_ruby("") unless own
+        # With options of the app's own the formatter is asked after all, when they are not empty: only then would
+        # a part named by the scope be recalled.
+        nope("a link past a part in front that its scope names, with default_url_options of the app's own") if scoped.include?(name)
+        return hold("cx.rt.front_link(#{text(name.to_s)}, #{text("/")}, false)", :str)
+      end
+      after = j.parts.drop_while { _1 != name }.drop(1)
+      kept = scoped.include?(name) || after.any? { |p| (opts.key?(p) && opts[p].type != :nil) || scoped.include?(p) }
+      # default_url_options may name it for every link (path_params): that comes before what is recalled.
+      hold("cx.rt.front_link(#{text(name.to_s)}, #{text("/")}, #{kept ? true : false})", :str)
     end
     # The address of a route with parts that may be left out: each is written when all it names is given.
     def spec_parts(r, s, opts)

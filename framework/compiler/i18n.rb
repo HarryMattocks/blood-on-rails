@@ -100,11 +100,13 @@ module Bor
         end
       end
       nope("t with raise: or locale:", n) if opts.key?(:raise) || opts.key?(:locale)
+      # What a text is given is worked out once, whichever language then places it.
+      opts = opts.transform_values { |v| v.is_a?(V) && v.lit.nil? && v.type != :options && !static?(v) ? held(settle(v)) : v } if langs.size > 1 && !@lang_now
       pre = scope ? (scope.lit or nope("a computed scope:", n)).then { Array(_1).join(".") + "." } : ""
       if key.lit
         k = key.lit.to_s
         k = lazy(n) + k if k.start_with?(".")
-        return by_lang { one_text(n, pre + k, opts, fallback, html_helper) }
+        return lang_filled(n, pre + k, opts, html_helper) || by_lang { one_text(n, pre + k, opts, fallback, html_helper) }
       end
       key = V.new(nil, :str, nil, [settle(key)]) if key.parts.nil? && pre != ""
       nope("t with a key that is worked out", n) unless key.parts && (pre != "" || key.parts.any?(String))
@@ -210,6 +212,22 @@ module Bor
       emit "#{out} = #{last[1].code}"
       emit "}"
       V.new(out, type)
+    end
+
+    # A text with values, where the languages differ: one template for each, with numbered places, picked by the
+    # page's language; the values are worked out once and one call puts them in. nil where that does not fit (a text
+    # that is missing somewhere, forms for a number), and each language is then worked out by itself.
+    def lang_filled(n, key, opts, html_helper)
+      return nil if langs.size == 1 || @lang_now || opts.empty? || opts.key?(:count)
+      texts = langs.map { |l| in_lang(l) { raw_text(key) } }
+      return nil unless texts.all?(String) && texts.uniq.size > 1 && texts.none? { _1.match?(/%%|%<|\uE000/) }
+      names = texts.flat_map { _1.scan(/%\{(\w+)\}/).flatten }.uniq
+      return nil if names.empty? || names.size > 60 || !names.all? { opts.key?(_1.to_sym) }
+      html = html_helper && key.match?(/(\b|_|\.)html\z/)
+      # Each value as the text it is in such a text: escaped in HTML unless it is HTML or a number.
+      vals = names.map { |nm| settle(filled_text(n, "%{#{nm}}", opts.slice(nm.to_sym), html)) }
+      pick = by_lang { t = texts[langs.index(t_lang)].gsub(/%\{(\w+)\}/) { "\uE000#{(48 + names.index($1) + 1).chr}" }; V.new(text(t), :str, t) }
+      hold("cx.rt.filled(#{pick.code}, [#{vals.map(&:code).join(", ")}])", html ? :safe : :str)
     end
 
     # The language's own rule for the form a number takes (i18n's pluralization backend), when the app has one for it.
