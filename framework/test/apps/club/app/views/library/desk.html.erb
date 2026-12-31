@@ -41,3 +41,6 @@
 <p class="plain" <%= tag.attributes(desk_attributes(false)) %>>bare</p>
 <%# A picture by a name a method worked out, and an address that is whole already. %>
 <p data-picture="<%= image_path(Shelf.picture(params[:n])) %>"><%= image_path(params[:pic].presence || Shelf.picture(1)) %></p>
+<%# Two names given what a helper hands back: a pair, or a list with nothing in it. And groups of a match by names made here. %>
+<% at, note = waiting_note(params[:n]) %><p><%= at || "no time" %> / <%= note || "no note" %> / <%= (params[:skip].presence || at) ? "counting" : "still" %></p>
+<p><%= sides_of(params[:sides].presence || "Ann (2) v Bo") %></p>

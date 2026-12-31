@@ -198,6 +198,13 @@ module Bor
       if v.type.is_a?(Array) && v.type[0] == :tup
         return v.type[1].each_with_index.map { |t, i| t == :nil ? NIL : V.new("#{tuples(v.type[1])}[#{v.code}.to_u64()].#{i}", t) }
       end
+      # One of several kinds, a list or a pair among them (`a, b = pair_or_empty`): taken apart as what it is when the
+      # program runs. A kind that is no list goes to the first name whole, as Ruby has it.
+      if any?(v.type) && kinds_of(v.type).any? { |k| k.is_a?(Array) && %i[arr tup].include?(k[0]) }
+        nope("a value of several kinds taken apart with a rest") if all
+        v = held(v)
+        return (0...n).map { |i| settle(fan(v) { |x| spread(x, n)[i] || NIL }) }
+      end
       return [v] unless v.type.is_a?(Array) && v.type[0] == :arr
       nope("a list of unknown length taken apart with a rest") if all
       t = v.type[1]

@@ -324,6 +324,23 @@ module Bor
       hold("picture_named(mut cx, #{s.code})?", :str)
     end
 
+    # m["#{side}_name"]: a group of a match by a name put together while the program runs. It is one of the names the
+    # pattern has; any other name is an error in Ruby, so Rails'.
+    def match_call_on(me, n, args, used)
+      return super unless n.name == :[] && args.size == 1
+      names = me.type.is_a?(Array) ? me.type[1].to_h : (@last_names && @last_names[@fn]) || {}
+      k = expr(args[0])
+      return super(me, n, [given(k, args[0])], used) if names.empty? || !k.lit.nil? || !%i[str sym].include?(k.type)
+      k = held(settle(k))
+      me = held(me)
+      out = tmp
+      emit "let #{out}: Option<rt.S> = .None"
+      got = names.map { |_, i| group(me, i).code }
+      names.each_with_index { |(name, _), j| emit "#{"} else " if j.positive?}if cx.rt.reads(#{k.code}, #{q(name.to_s)}) { #{out} = #{got[j]}" }
+      emit "} else { fail cx.rt.elsewhere(\"a group of a name the pattern has not\") }"
+      V.new(out, [:opt, :str])
+    end
+
     # Pair.new(*list), for a Data or Struct with no initialize of its own and a list whose length is only known when
     # it runs: with one thing for each member it is made of them; with any other number, or with what is no list, it
     # is Rails' to say.

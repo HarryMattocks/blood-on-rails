@@ -59,4 +59,18 @@ module LibraryHelper
     return {} unless open
     { data: { desk_open: true, controller: "desk", action: "desk:ring->desk#answer desk:knock->desk#open" } }
   end
+
+  # When a wait ends and what to say of it: nothing at all for no number, and no time for the first.
+  def waiting_note(n)
+    return [] unless n.to_i.positive?
+    [ (n.to_i if n.to_i > 1), "after #{n}" ]
+  end
+
+  # The two sides of "A v B", each by the name its group has.
+  SIDES = /\A(?<first_name>[^v]+?)\s*(?:\((?<first_seed>\d+)\))?\s+v\s+(?<second_name>[^(]+?)\s*(?:\((?<second_seed>\d+)\))?\z/
+  def sides_of(line)
+    m = SIDES.match(line) or return "no sides"
+    side = ->(which) { "#{m["#{which}_name"]}#{" seeded #{m["#{which}_seed"]}" if m["#{which}_seed"]}" }
+    "#{side.("first")} against #{side.("second")}"
+  end
 end
