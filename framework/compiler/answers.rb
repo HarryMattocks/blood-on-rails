@@ -371,6 +371,28 @@ module Bor
       V.new(out, [:opt, me.type])
     end
 
+    # t(this_year ? "formats.day_month" : "formats.date"): one of two keys the source spells out, by the condition.
+    def translate(n, args, html_helper)
+      k = args[0]
+      word = ->(x) { x.is_a?(Prism::StatementsNode) && x.body.size == 1 && (x.body[0].is_a?(Prism::StringNode) || x.body[0].is_a?(Prism::SymbolNode)) ? x.body[0] : nil }
+      two = k.is_a?(Prism::IfNode) && k.subsequent.is_a?(Prism::ElseNode) && (yes = word.(k.statements)) && (no = word.(k.subsequent.statements))
+      return super unless two
+      on = truth(held(settle(expr(k.predicate))))
+      a_code, a = lines { @fn.depth += 1; x = settle(super(n, [yes, *args[1..]], html_helper)); @fn.depth -= 1; x }
+      b_code, b = lines { @fn.depth += 1; x = settle(super(n, [no, *args[1..]], html_helper)); @fn.depth -= 1; x }
+      t = join(a.type, b.type)
+      out = tmp
+      emit "let #{out}: #{blood(t)} = #{zero(t)}"
+      emit "if #{on} {"
+      @fn.lines.concat(a_code)
+      emit "#{out} = #{coerce(a, t, n).code}"
+      emit "} else {"
+      @fn.lines.concat(b_code)
+      emit "#{out} = #{coerce(b, t, n).code}"
+      emit "}"
+      V.new(out, t)
+    end
+
     # Pair.new(*list), for a Data or Struct with no initialize of its own and a list whose length is only known when
     # it runs: with one thing for each member it is made of them; with any other number, or with what is no list, it
     # is Rails' to say.

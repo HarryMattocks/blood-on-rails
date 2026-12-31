@@ -46,3 +46,4 @@
 <p><%= sides_of(params[:sides].presence || "Ann (2) v Bo") %></p>
 <p><%= score_line(params[:n], params[:pic]) %> / <%= score_line(params[:n], "3") %> / <%= shouted?(params[:sides]) ? "shouted" : "said" %></p>
 <p><%= kind_word(Article.order(:id).first.status) %> / <%= kind_word(params[:kind]) %> / <%= kind_word(nil) %> / <%= kind_word(Article.order(id: :desc).first.status) %></p>
+<p><%= t(params[:shut].present? ? "guide.kinds.draft" : "guide.kinds.published") %> / <%= l(Date.new(2026, 3, 9), format: t(params[:kind].present? ? "date.formats.short" : "date.formats.long")) %></p>
