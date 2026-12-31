@@ -170,6 +170,9 @@ for p in ["","?lang=fr","?lang=ar","?lang=en&n=1&name=Zo%C3%A9","?lang=fr&n=1&na
 # So does a number past the forms kept for a language with a rule of its own, and one below nothing.
 for p in ["?lang=fr&kind=","?kind=novel.","?lang=ar&kind=.poem","?lang=ar&n=2001","?lang=fr&n=-1"]: rails_answers("tongues "+p,get("/tongues"+p))
 for p in ["/fr/tongues","/ar/tongues?n=7&kind=poem","/en/tongues","/fr/tongues?lang=ar","/de/tongues","/fr/tongues.html","/ar/tongues/","/fr","/fr/tongues/mot","/tongues/word?lang=ar","/fr/tongues-plain","/tongues-plain?n=2","/ar/tongues-plain/w%20x","/tongues-plain/w","/zz/tongues-plain","/en/tongues-plain/w?n=3","/spoken","/fr/spoken","/spoken?lang=fr","/ar/spoken?n=3","/fr/spoken?lang=ar","/spoken?lang=en"]: go("tongues "+p,get(p))
+for p in ["circles","circles?q=Zo%C3%AB&y=2024&slug=zoe-s-table","circles?q=%C3%A9owls%20%E2%80%9Cpoets%E2%80%9D&y=2021","circles?q=Zo%CE%BB&y=2024","circles?q=night%20owl","circles?q=the%20HARBOR%20lot&y=2019&day=mon","circles?q=marginalia&y=2023&slug=poets-corner","circles?q=owls%20and%20poets&y=2022&day=sat","circles?q=zoe&y=2018&slug=nope","circles?q=owlish&y=2030&day=fri","circles?y=1990","circles?q=poets&y=2022&day=nope"]: go("library "+p,get("/library/"+p))
+# Where a word ends beside a letter of another script than Latin is Ruby's to know (\b): Rails answers.
+rails_answers("library circles, a word in Greek",get("/library/circles?q=%CE%BBowls&y=2024"))
 for p in ["stamps","stamps?n=1","stamps?n=1&mark=1","stamps?n=1&spelt=1&c=1","stamps?n=8&c=1","stamps?n=0","stamps?n=2&c=70"]: go("library "+p,get("/library/"+p))
 # Asked again, the page comes off the shelf; and one asked for the first time with its mark already right is "not modified", said by the shelf.
 go("library shelved, off the shelf",get("/library/shelved?n=3&keep=1")); go("library shelved, off the shelf and not modified",shelved_again)

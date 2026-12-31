@@ -63,6 +63,21 @@ class LibraryController < ApplicationController
 
   def topic = render(:guide)
 
+  # The club's circles, found by a pattern each holds, by the years each ran, and by what its rules say of it.
+  def circles
+    found = Circles.find(params[:q])
+    year = params[:y].presence&.to_i || 2022
+    lines = [
+      "found: #{found&.name} | #{found&.town} | #{found&.slug} | #{found&.tint}",
+      "by slug: #{Circles.find_by_slug(params[:slug])&.to_s}",
+      "in #{year}: #{Circles.in_year(year, params[:day].presence).map(&:name).join(", ")}",
+      "not in #{year}: #{Circles.not_in(year).map(&:to_s).join(", ")}",
+      "any #{Circles.any_in?(year)}, all #{Circles.all_in?(year)}, none like #{Circles.none_like?(params[:q])}, count #{Circles.count_like(params[:q])}",
+      "notes: #{found ? Circles.notes(found).join(", ") : "-"}"
+    ]
+    render plain: lines.join("\n")
+  end
+
   # A margin of the page, made once by a block of the page and kept as markup (Margin).
   def margin
   end
