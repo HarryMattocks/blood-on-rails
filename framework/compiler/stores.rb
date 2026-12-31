@@ -32,7 +32,15 @@ module Bor
       nope("a store in memory with #{odd.keys.join(", ")} of its own", n) unless odd.empty? || odd.keys == [:coder]
       id, where = mem_id(x, where)
       facts.same(["held", where], "what #{where} holds")
+      # Its size is kept: what would take it past that empties it first (Rt.own_room).
+      (@mem_limits ||= {})[id] = (o[:size] || 32.megabytes).to_i
       V.new("0", [:mem_store, id])
+    end
+    # The sizes of the stores, set at the start (they are among what each holds, which is the same there).
+    def learned
+      sizes = (@mem_limits || {}).map { |id, bytes| "cx.rt.own_limit_of(#{id}, #{bytes})" }
+      return super if sizes.empty?
+      super.sub("\ncx.facts.on = true\n") { "\n#{sizes.join("\n")}\ncx.facts.on = true\n" }
     end
     def constant(x, n)
       return V.new("0", :held_lock) if lock?(x)
