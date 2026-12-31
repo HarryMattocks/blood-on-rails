@@ -38,6 +38,8 @@ pub struct Rt {
     keep: u64,
     out: std.bytes.Bytes,
     err: Err, err_msg: str,
+    // The app's own read-only connections to its database that are open (SQLite3::Database.new(path, readonly: true)).
+    own_dbs: Vec<u64>,
     // Where a `return`, `next` or `break` written out in place is going (0: nowhere), and which class of error the
     // app's own `raise` raised (0: none).
     jump: u32, app_err: u32,
@@ -98,7 +100,7 @@ pub struct Rt {
 pub fn Rt.new(db: u64) -> Rt {
     let nil = S { v: 0 }
     Rt {
-        text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", jump: 0, app_err: 0,
+        text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", own_dbs: [], jump: 0, app_err: 0,
         params: [], slots: [], binds: [], rels: [], given: [], unsure: false, failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", cookie_for: 0, cookie_years: 0, cookie_turns: [], cookie_seen: false, jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_read: false,
@@ -695,6 +697,9 @@ pub shareable extern service Sqlite {
     fn step(s: u64) -> i32 = "bor_db_step";
     fn reset(s: u64) = "bor_db_reset";
     fn finish(s: u64) = "bor_db_finish";
+    fn open_ro(path: [u8]) -> u64 = "bor_db_open_ro";
+    fn data_version(db: u64) -> i64 = "bor_db_data_version";
+    fn close(db: u64) = "bor_db_close";
     fn is_null(s: u64, i: i32) -> i32 = "bor_db_is_null";
     fn is_text(s: u64, i: i32) -> i32 = "bor_db_is_text";
     fn cols(s: u64) -> i32 = "bor_db_cols";
@@ -723,6 +728,38 @@ pub fn Rt.db_error(mut r: Rt) -> Raise needs { Sqlite } {
     // Inside a request's one transaction an error may have ended it: Rails starts again. So it does where a query
     // read from a place of its own: every column is named here, which Rails does not do, so only this may fail.
     r.raise(if (r.whole && r.wrote) || (r.froms.len() > 0 && !r.wrote) { .Elsewhere } else { .Database }, m.into_str_lossy())
+}
+// An app's own read-only connection to its database, as it keeps one to see what others commit: what is asked of it
+// is PRAGMA data_version, which counts the commits of other connections, on that same connection. One that does
+// not open, or is asked when closed, is Rails' (where Ruby raises SQLite3::Exception).
+pub fn Rt.own_open(mut r: Rt, path: S) -> i64 needs { Sqlite } fails { Raise } {
+    let p = r.owned(path)
+    let db = Sqlite.open_ro(p)
+    if db == 0 { fail r.raise(.Elsewhere, "a read-only connection to $p that does not open") }
+    r.own_dbs.push(db)
+    db.to_i64()
+}
+fn Rt.own_at(r: Rt, db: i64) -> i64 {
+    for i in 0..r.own_dbs.len() { if r.own_dbs[i].to_i64() == db { return i.to_i64() } }
+    0 - 1
+}
+pub fn Rt.own_data_version(mut r: Rt, db: i64) -> i64 needs { Sqlite } fails { Raise } {
+    if r.own_at(db) < 0 { fail r.raise(.Elsewhere, "a read-only connection that is closed") }
+    let v = Sqlite.data_version(db.to_u64())
+    if v < 0 { fail r.raise(.Elsewhere, "PRAGMA data_version that fails") }
+    v
+}
+pub fn Rt.own_closed(r: Rt, db: i64) -> bool { r.own_at(db) < 0 }
+pub fn Rt.own_close(mut r: Rt, db: i64) needs { Sqlite } {
+    let i = r.own_at(db)
+    if i < 0 { return }
+    Sqlite.close(db.to_u64())
+    let _ = try r.own_dbs.remove(i.to_u64())
+}
+/// Around a request Rails answers what the process kept is forgotten, and the connections it held with it.
+pub fn Rt.own_forget(mut r: Rt) needs { Sqlite } {
+    for i in 0..r.own_dbs.len() { Sqlite.close(r.own_dbs[i]) }
+    r.own_dbs.truncate(0)
 }
 /// A statement for this SQL, prepared once per connection. So many are kept and no more: SQL that has its values
 /// written into it (a query's own SQL put into another) is another text each time, and would be kept for ever.

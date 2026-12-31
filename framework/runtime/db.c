@@ -39,3 +39,20 @@ int64_t bor_db_last_id(uint64_t db) { return sqlite3_last_insert_rowid(DB(db)); 
 int64_t bor_db_changes(uint64_t db) { return sqlite3_changes64(DB(db)); }
 uint64_t bor_db_error(uint64_t db, char *to, size_t n) { const char *m = sqlite3_errmsg(DB(db)); size_t k = strlen(m); if (k > n) k = n; memcpy(to, m, k); return k; }
 void bor_db_finish(uint64_t s) { sqlite3_finalize(ST(s)); }
+/* An app's own connection, read only, and the count of commits other connections made that it has seen. */
+uint64_t bor_db_open_ro(const char *path, size_t n) {
+  char name[4096]; sqlite3 *db;
+  if (n >= sizeof name) return 0;
+  memcpy(name, path, n); name[n] = 0;
+  if (sqlite3_open_v2(name, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, 0) != SQLITE_OK) { sqlite3_close(db); return 0; }
+  sqlite3_busy_timeout(db, 5000);
+  return (uintptr_t)db;
+}
+int64_t bor_db_data_version(uint64_t db) {
+  sqlite3_stmt *s = 0; int64_t v = -1;
+  if (sqlite3_prepare_v2(DB(db), "PRAGMA data_version", -1, &s, 0) != SQLITE_OK) return -1;
+  if (sqlite3_step(s) == SQLITE_ROW) v = sqlite3_column_int64(s, 0);
+  sqlite3_finalize(s);
+  return v;
+}
+void bor_db_close(uint64_t db) { sqlite3_close_v2(DB(db)); }

@@ -48,6 +48,8 @@ require_relative "quiet"
 require_relative "dbsessions"
 require_relative "squeeze"
 require_relative "stores"
+require_relative "own_db"
+require_relative "inquiry"
 require_relative "targets"
 require_relative "plain"
 require_relative "carried"
@@ -300,7 +302,7 @@ module Bor
       out.concat(dispatch(table.map { |r, f| [r, f && renamed.fetch(f, f)] }))
       hdr = "x-frame-options: SAMEORIGIN\r\nx-xss-protection: 0\r\nx-content-type-options: nosniff\r\nx-permitted-cross-domain-policies: none\r\nreferrer-policy: strict-origin-when-cross-origin\r\n"
       out << learned
-      out << "fn forget(mut cx: Cx) { #{kept_fields.map { |f, _| "cx.#{f} = .None" }.join("\n")}\ncx.rt.cache_forget() }"
+      out << "fn forget(mut cx: Cx) needs { rt.Sqlite } { #{kept_fields.map { |f, _| "cx.#{f} = .None" }.join("\n")}\ncx.rt.cache_forget()\ncx.rt.own_forget() }"
       out << main_for(MAIN).sub("%PG%", pg?.to_s).sub("%STAGED%", chained?.to_s).sub("%STATIC%", Rails.application.middleware.any? { _1.name == "ActionDispatch::Static" }.to_s).sub("%REPORTS%", (respond_to?(:reports, true) ? reports : 0).to_s).sub("%KINDS%") { "[#{Mime::EXTENSION_LOOKUP.keys.map { |k| q(k.to_s) }.join(", ")}]" }.sub("%WANTED%") { "[#{(@headers || {}).keys.map { |h| q(h) }.join(", ")}]" }.sub("%ROUTES%", table.size.to_s).sub("%HEALTH%") { health(table) }.sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%WORDS%") { words_start }.sub("%BLOB%") { q(blob) }
       indent(out.join("\n"))
     end

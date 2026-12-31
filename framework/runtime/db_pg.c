@@ -106,3 +106,7 @@ void bor_db_col_copy(uint64_t h, int32_t i, char *to, size_t n) { if (n) memcpy(
 int64_t bor_db_last_id(uint64_t h) { (void)h; return 0; }
 int64_t bor_db_changes(uint64_t h) { return DB(h)->changes; }
 uint64_t bor_db_error(uint64_t h, char *to, size_t n) { size_t k = strlen(DB(h)->error); if (k > n) k = n; memcpy(to, DB(h)->error, k); return k; }
+/* An app's own read-only SQLite connection has no place beside PostgreSQL: it never opens, and so is Rails'. */
+uint64_t bor_db_open_ro(const char *path, size_t n) { (void)path; (void)n; return 0; }
+int64_t bor_db_data_version(uint64_t db) { (void)db; return -1; }
+void bor_db_close(uint64_t db) { (void)db; }

@@ -12,7 +12,7 @@ module Bor
     # such a value is kept.
     def keep_blood(t, seen = [])
       return PLAIN[t] if PLAIN[t]
-      return "i64" if t == :held_lock
+      return "i64" if t == :held_lock || t == :own_db
       return "Option<#{keep_blood(t[1], seen)}>" if opt?(t)
       return "Vec<#{keep_blood(t[1], seen)}>" if (arr?(t) || set?(t)) && t[1] != :nil
       return "Vec<u8>" if (arr?(t) || set?(t)) && t[1] == :nil
@@ -33,6 +33,7 @@ module Bor
       return "cx.rt.owned(#{v.code})" if %i[str sym safe].include?(t)
       return v.code if PLAIN[t]
       return "0" if t == :held_lock
+      return v.code if t == :own_db
       if opt?(t)
         v = held(v)
         r, x = tmp, tmp
@@ -74,6 +75,7 @@ module Bor
       return hold("cx.rt.str(#{code})", t) if %i[str sym safe].include?(t)
       return hold(code, t) if PLAIN[t]
       return V.new("0", :held_lock) if t == :held_lock
+      return hold(code, t) if t == :own_db
       if opt?(t)
         r, x = tmp, tmp
         lines, v = lines { from_keep(x, t[1]) }

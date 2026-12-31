@@ -544,7 +544,8 @@ module Bor
     # of them does change, is left to the engine from the start (Rt.open).
     def beside_the_answer?(f)
       return %i[turbo_tracking_request_id].include?(f) if f.is_a?(Symbol)
-      f.is_a?(Proc) && f.source_location[0].match?(%r{/gems/(actiontext|activestorage|turbo-rails)-})
+      # (A gem's own directory, or Rails' taken from git, where each gem is a directory of rails-<commit>.)
+      f.is_a?(Proc) && f.source_location[0].match?(%r{/gems/(?:rails-\h+/(?:actiontext|activestorage)/|(?:actiontext|activestorage|turbo-rails)-)})
     end
     def condition(c, k)
       case c
@@ -600,6 +601,11 @@ module Bor
     # else sends the request to Rails. What compiled code puts there is text; anything else is kept as it is.
     def do_session(_n, _a) = V.new("0", :session)
     def session_call(_me, n, args, _used)
+      # A session the app's store keeps; one that is turned off (`session_store :disabled`) is not compiled.
+      if n.name == :enabled? && args.empty?
+        nope("a session store that is turned off", n) if defined?(ActionDispatch::Session::Disabled) && Rails.application.config.session_store == ActionDispatch::Session::Disabled
+        return from_ruby(true)
+      end
       k = q(expr(args[0]).lit.to_s)
       case n.name
       when :[] then hold("cx.rt.session_json(#{k})", [:opt, :json])

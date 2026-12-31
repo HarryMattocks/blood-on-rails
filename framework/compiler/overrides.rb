@@ -170,6 +170,8 @@ module Bor
       note(:forgery)
       from_ruby(Object.const_get(@fn.raw_cls).allow_forgery_protection ? true : false)
     end
+    # The setting itself, where Rails' own methods ask for it (protect_against_forgery?, under embed_authenticity_token?).
+    def do_allow_forgery_protection(n, args) = (@fn.kind == :controller && args.empty? ? allowed : nope("allow_forgery_protection", n))
     def if_guarded
       g = guarded or return yield
       return (yield if g.lit) if [true, false].include?(g.lit)

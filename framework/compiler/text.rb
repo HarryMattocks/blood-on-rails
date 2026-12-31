@@ -594,10 +594,16 @@ module Bor
     SETTINGS = %i[x force_ssl assume_ssl time_zone relative_url_root eager_load consider_all_requests_local]
     def rails_conf_call(me, n, args, _used)
       path = [*me.lit, n.name]
-      nope("Rails.configuration.#{path.join(".")}", n) unless args.empty? && SETTINGS.include?(path[0]) && path.all? { _1.match?(/\A\w+\z/) }
+      nope("Rails.configuration.#{path.join(".")}", n) unless args.empty? && (SETTINGS.include?(path[0]) || own_setting?(path)) && path.all? { _1.match?(/\A\w+\z/) }
       now = Facts::Asks.setting(@app, path.join("."))
       return V.new(nil, :rails_conf, path) if now.is_a?(ActiveSupport::OrderedOptions) || path == [:x]
       fact(["setting", path.join(".")], "config.#{path.join(".")}", n)
+    end
+    # One the app made itself (`config.app_version = ENV["APP_VERSION"] || "0"`): a plain value, not a gem's options.
+    def own_setting?(path)
+      return false unless path.size == 1 && defined?(Rails::Railtie::Configuration)
+      opts = Rails::Railtie::Configuration.class_variable_get(:@@options) rescue {}
+      opts.key?(path[0]) && !opts[path[0]].is_a?(ActiveSupport::OrderedOptions) && !opts[path[0]].is_a?(Rails::Railtie::Configuration)
     end
     def ruby_kind(t) = t == :rails_env ? [String] : t == :match || (t.is_a?(Array) && t[0] == :match) ? [MatchData] : super
   end
