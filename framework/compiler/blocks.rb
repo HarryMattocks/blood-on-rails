@@ -223,7 +223,9 @@ module Bor
       # A hash or list that is changed later on is one of the program from the start.
       v = real(v) if (v.type == :options || (v.parts && v.parts[0] == :list)) && changed_later?(n.name)
       # Given on one path and read on every one: a hash of the program, too, where its values allow it.
-      if v.type == :options && @fn.depth.positive? && read_outside?(n)
+      # Where the name stood for one before, the two are laid over each other key by key (asked.rb).
+      stood = @fn.vars[n.name]&.then { |w| w.type == :options && w.lit && @static_at&.key?(w) }
+      if v.type == :options && @fn.depth.positive? && !stood && read_outside?(n)
         begin
           v = real(v)
         rescue Unsupported

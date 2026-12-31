@@ -8,3 +8,5 @@
 <%= render "framed/more", word: "m", class: "c", data: { n: 1 } %>
 <% [ Seat.new(row: "A", name: "one", notes: []), Seat.new(row: kind || "B", name: "two", notes: %w[quiet]) ].each do |s| %><%= s.name %>/<%= Array(s.notes).join(",") %> <% end %>
 <% %w[main small attic].each do |h| %><%= Hall.named(h).seats(params[:n]&.to_i) %>,<%= Hall.named(h).sizes&.min.inspect %> <% end %>
+<%= trail(articles.first, kind) %> <%= trail(nil, kind) %>
+<%= shown("one", title: "x") %><% for_everyone do %><%= shown("two", title: "x", id: "y") %><% end %><%= ways(articles_path) %>

@@ -375,6 +375,17 @@ module Bor
       call_def(d, nil, vals, n, kind: :controller, mod: d.owner, named:)
     end
 
+    # image_tag(src, { alt: "" }.merge(more)): the options as one hash and not by name. For Rails that is the same.
+    AS_ONE = { image_tag: 1, link_to: 2, content_tag: 2, button_to: 2, mail_to: 2 }.freeze
+    BY_NAME = Prism.parse("x(**y)").value.statements.body[0].arguments.arguments[0]
+    def by_name(args, at)
+      last = args.last
+      return args if args.size != at + 1 || last.is_a?(Prism::KeywordHashNode) || last.is_a?(Prism::BlockArgumentNode) || last.is_a?(Given)
+      return args[0...-1] if last.is_a?(Prism::NilNode)
+      [*args[0...-1], (@by_name ||= {}.compare_by_identity)[last] ||= BY_NAME.copy(elements: [BY_NAME.elements[0].copy(value: last)])]
+    end
+    AS_ONE.each { |tag, at| define_method(:"write_tag_#{tag}") { |n, args, block| super(n, by_name(args, block && tag == :link_to ? at - 1 : at), block) } }
+
     NEVER_KEPT = "a fragment that compiled pages do not keep"
     def do_cache_fragment_name(n, args)
       return super if defined?(super) && !view?

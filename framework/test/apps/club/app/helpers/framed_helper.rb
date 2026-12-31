@@ -32,6 +32,24 @@ module FramedHelper
     end)
   end
 
+  def shown(name, **options)
+    options = options.merge(loading: "lazy").except(:title) if @for_everyone
+    image_tag "/icon.png", { alt: name, width: 3, srcset: nil }.merge(options)
+  end
+  def ways(to) = safe_join([ link_to("a", to, { class: "a" }.merge(title: "t")), link_to(to, { id: "b" }) { "b" }, content_tag(:i, "c", { class: "c" }), link_to("d", to, nil) ])
+
+  # Pairs whose second half may be missing further on, pairs of pairs, and hashes of lists: each starts out narrower.
+  def trail(article, more)
+    crumbs = [ [ "Club", "/" ] ]
+    crumbs << [ article.title, more.presence ] if article
+    stops = { "a" => [ "x" ] }
+    stops[more] = [ nil, "y" ] if more.present?
+    pairs = [ [ 1, [ "one" ] ] ]
+    pairs << [ 2, [ more.presence, "two" ] ]
+    safe_join([ crumbs.each_with_index.map { |(name, at), i| "#{i}:#{name}@#{at.inspect}" }.join(" "), stops.map { |k, v| "#{k}=#{v.map(&:inspect).join("+")}" }.join(" "),
+      pairs.map { |n, words| "#{n}#{words.compact.join}" }.join(" ") ], "|")
+  end
+
   def read_aloud(html) = Nokogiri::HTML5.fragment(html).text.squish
   def read_quietly(html)
     fragment = Nokogiri::HTML5.fragment(html)

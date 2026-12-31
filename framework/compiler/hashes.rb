@@ -64,6 +64,19 @@ module Bor
       end
       V.new("Any.K#{kind_id(v.type)}(#{v.code})", t)
     end
+    # Whether a value of the one kind lies here as one of the other does. A list, a hash and a tuple are numbers of
+    # places, and each kind has places of its own: a list of lists of texts is not one of lists of texts that may be
+    # nil, though both are lists of numbers.
+    def lies_as?(a, b)
+      return true if a == b
+      return false if a.nil? || b.nil?
+      return any?(b) && (kinds_of(a) - kinds_of(b)).empty? if any?(a)
+      return opt?(a) == opt?(b) && lies_as?(bare(a), bare(b)) if opt?(a) || opt?(b)
+      return a[0] == b[0] && a[1] != :nil && b[1] != :nil && lies_as?(a[1], b[1]) if arr?(a) && arr?(b)
+      return lies_as?(a[1], b[1]) && lies_as?(a[2], b[2]) if hash?(a) && hash?(b)
+      return a[1].size == b[1].size && a[1].zip(b[1]).all? { |x, y| lies_as?(x, y) } if tup?(a) && tup?(b)
+      !placed?(a) && !placed?(b) && blood(a) == blood(b)
+    end
     def coerce(v, t, node = nil)
       return v if v.type == t
       # A list, hash or tuple of narrower things that may be nil, where one of wider things that may be nil is wanted: each
@@ -107,7 +120,7 @@ module Bor
         end
         return V.new(r, t)
       end
-      return V.new(v.code, t) if tup?(t) && tup?(v.type) && t[1].map { blood(_1) } == v.type[1].map { blood(_1) }
+      return V.new(v.code, t) if tup?(t) && tup?(v.type) && lies_as?(v.type, t)
       # A pair of narrower things where a pair of wider things is wanted: a new pair, each thing made to fit.
       if tup?(t) && tup?(v.type) && t[1].size == v.type[1].size
         v = held(settle(v))
@@ -115,11 +128,11 @@ module Bor
       end
       return to_hash(v, t) if hash?(t) && v.type == :options
       return hash_new(t[1], t[2]) if hash?(t) && v.type == [:hash, :never, :never]
-      return V.new(v.code, t) if hash?(t) && hash?(v.type) && blood(t[1]) == blood(v.type[1]) && blood(t[2]) == blood(v.type[2]) && !any?(t[1]) && !any?(t[2])
+      return V.new(v.code, t) if hash?(t) && hash?(v.type) && lies_as?(v.type, t) && !any?(t[1]) && !any?(t[2])
       # A hash of narrower things where one of wider things is wanted: a new hash, each thing made to fit.
       return hash_copy(held(v), t[1], t[2]) if hash?(t) && hash?(v.type) && !void?(v.type[1])
       # An empty list of nothing known is not a list of this kind under another name: it has no place of its own yet.
-      return V.new(v.code, t) if arr?(t) && arr?(v.type) && v.type[1] != :nil && blood(t[1]) == blood(v.type[1]) && !v.parts && !any?(t[1])
+      return V.new(v.code, t) if arr?(t) && arr?(v.type) && v.type[1] != :nil && lies_as?(v.type, t) && !v.parts && !any?(t[1])
       return coerce(settle(v), t, node) if v.parts && arr?(t)
       # A list of narrower things where one of wider things is wanted: a new list, each thing made to fit.
       if arr?(t) && arr?(v.type) && t[1] != :nil && v.type[1] != :nil && v.type[1] != :mixed
