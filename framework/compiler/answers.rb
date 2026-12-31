@@ -431,6 +431,13 @@ module Bor
       hold("cx.rt.fresh_by_mark()?", :bool)
     end
 
+    # A hash with nothing in it, where one of some kind is wanted (one side of a choice is `{}` or what an empty list
+    # groups into): an empty one of that kind.
+    def coerce(v, t, node = nil)
+      return hash_new(t[1], t[2]) if hash?(t) && v.type.is_a?(Array) && v.type[0] == :hash && v.type != t && void?(v.type[1]) && !void?(t[1])
+      super
+    end
+
     # Pair.new(*list), for a Data or Struct with no initialize of its own and a list whose length is only known when
     # it runs: with one thing for each member it is made of them; with any other number, or with what is no list, it
     # is Rails' to say.

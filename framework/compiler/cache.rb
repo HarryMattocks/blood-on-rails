@@ -173,7 +173,9 @@ module Bor
 
     def cacheable?(t)
       return true if PLAIN.include?(t) || kept_whole?(t)
-      return t[1].all? { cacheable?(_1) } if any?(t) || tup?(t)
+      # One of several kinds: what is of a kind that cannot be kept is Rails' to keep when it comes (to_cached).
+      return t[1].any? { cacheable?(_1) } if any?(t)
+      return t[1].all? { cacheable?(_1) } if tup?(t)
       return t[1] == :never || cacheable?(t[1]) if opt?(t)
       return t[1] == :nil || cacheable?(t[1]) if arr?(t)
       return (void?(t[1]) || cacheable?(t[1])) && (void?(t[2]) || cacheable?(t[2])) if hash?(t)
