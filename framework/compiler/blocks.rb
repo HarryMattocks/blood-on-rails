@@ -458,7 +458,7 @@ module Bor
         elsif k.is_a?(Prism::RequiredKeywordParameterNode) then nope("missing keyword: :#{k.name}", node) end
       end
       if late then given[krest.name] = late
-      elsif krest.is_a?(Prism::KeywordRestParameterNode) then (given[krest.name] = V.new(nil, :options, named) if krest.name)
+      elsif krest.is_a?(Prism::KeywordRestParameterNode) then given[krest.name || :"**"] = V.new(nil, :options, named)
       elsif named.any? then nope("unknown keyword: :#{named.keys.first}", node) end
       given
     end

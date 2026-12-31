@@ -331,9 +331,11 @@ module Bor
     def on_super_node(n) = up(n, n.arguments&.arguments || [], n.block)
     def on_forwarding_super_node(n)
       ps = @fn.def_node.respond_to?(:parameters) ? @fn.def_node.parameters : nil
-      nope("super in a method with these parameters", n) if ps && (ps.rest || ps.keyword_rest || ps.posts.any?)
+      nope("super in a method with these parameters", n) if ps && (ps.rest || ps.posts.any? || (ps.keyword_rest && !(ps.keyword_rest.is_a?(Prism::KeywordRestParameterNode) && @fn.vars[ps.keyword_rest.name || :"**"]&.type == :options)))
       pos = ((ps&.requireds || []) + (ps&.optionals || [])).map { |p| given(@fn.vars[p.name] || NIL, n) }
       keys = (ps&.keywords || []).to_h { |p| [p.name, @fn.vars[p.name] || NIL] }
+      # What came by other names goes on as it came.
+      keys = keys.merge(@fn.vars[ps.keyword_rest.name || :"**"].lit) if ps&.keyword_rest
       up(n, pos, n.block, keys)
     end
     def up(n, args, block, keys = nil)

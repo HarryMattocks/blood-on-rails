@@ -7,6 +7,7 @@ module Bor
 
     def typed_call(me, n, args, used)
       return own_controller_call(me, n, args, used) if me.type == :own_controller
+      if (r = number_helper(me, n, args)) then return r end
       if dhash?(me.type) && args.empty? && drops_default?(n)
         now = V.new(held(me).code, [:hash, me.type[1], me.type[2]])
         # The hash is the same one under the name it was asked by.
@@ -196,6 +197,7 @@ module Bor
 
     # parameterize begins with transliterate: letters past ASCII as the language's table has them.
     def more_text(me, n, args, used)
+      return scan_each(me, n, args) if n.name == :scan && args.size == 1 && n.block && @fn.kind != :middleware
       return super unless n.name == :parameterize && me.lit.nil? && !@plain_letters && @fn.kind != :middleware
       word = held(settle(me))
       plain = class_call(V.new(nil, [:class, I18n]), Hashes::Rewritten.new(n, [given(V.new(word.code, :str), n)], nil, :transliterate), [given(V.new(word.code, :str), n)], true)
@@ -203,6 +205,29 @@ module Bor
       super(held(settle(plain)), n, args, used)
     ensure
       @plain_letters = false
+    end
+
+    # text.scan(/(a)(b)/) { |a, b| ... }: each thing found, in turn.
+    def scan_each(me, n, args)
+      looks = ->(x) { x.is_a?(Prism::NumberedReferenceReadNode) || x.is_a?(Prism::BackReferenceReadNode) || (x.is_a?(Prism::GlobalVariableReadNode) && x.name == :$~) || x.compact_child_nodes.any?(&looks) }
+      nope("scan with a block that asks for $1", n) if n.block.is_a?(Prism::BlockNode) && n.block.body && looks[n.block.body]
+      re = expr(args[0])
+      nope("scan for #{show(re.type)}", n) unless re.type == :regex
+      me = held(settle(me))
+      list_call(scanned(me, re, n), Hashes::Rewritten.new(n, [], n.block, :each), [], false)
+      me
+    end
+
+    # ActiveSupport::NumberHelper.number_to_delimited(x): what the page's own helpers do, under its other names.
+    NUMBERS = { number_to_delimited: :number_with_delimiter, number_to_rounded: :number_with_precision, number_to_currency: :number_to_currency, number_to_percentage: :number_to_percentage,
+                number_to_human_size: :number_to_human_size, number_to_human: :number_to_human }.freeze
+    def number_helper(me, n, args)
+      return unless me.type.is_a?(Array) && me.type[0] == :class && me.type[1] == ActiveSupport::NumberHelper && (name = NUMBERS[n.name]) && n.block.nil?
+      vals = args.map { |a| a.is_a?(Prism::KeywordHashNode) ? a : given(held(settle(expr(a))), a) }
+      r = with_ctx(ctx_now.merge(kind: :view, me: nil)) { send(:"do_#{name}", Hashes::Rewritten.new(n, vals, nil, name), vals) }
+      # As a text: a helper of a page gives what is safe there, NumberHelper a plain text.
+      r = settle(r)
+      r.type == :safe ? V.new(r.code, :str) : r
     end
 
     # hash.tap { |h| h.default_proc = nil }: from there on a key that is not there is nil.
@@ -262,6 +287,11 @@ module Bor
     # `found = { kinds: [], tags: [] }`, filled by methods it is given to: each empty list is a variable of its own, so
     # that what is put into it says what it is a list of.
     def on_local_variable_write_node(n)
+      # `stills = {}`, given another hash on some path further down: a hash of the program from the start.
+      if @fn.kind != :middleware && @fn.def_node && given_deep(@fn.def_node).include?(n.name) &&
+         ((n.value.is_a?(Given) && n.value.v.type == :options && n.value.v.lit == {}) || (n.value.is_a?(Prism::HashNode) && n.value.elements.empty?))
+        n = Bor::Write.new(n.name, given(hash_new(:never, :never), n), n.location)
+      end
       made = super
       return made if @fn.kind == :middleware || !n.is_a?(Prism::LocalVariableWriteNode) || !n.value.is_a?(Prism::HashNode)
       now = @fn.vars[n.name]
@@ -318,6 +348,11 @@ module Bor
         name, args = said.to_sym, args[1..]
       end
       return here(name) if Pages::HERE.key?(name) && args.empty?
+      if name == :perform_caching && args.empty?
+        note(:cattr, name)
+        base = k.perform_caching == ActionController::Base.perform_caching ? ActionController::Base : Object.const_get(@fn.cls)
+        return settled(k.perform_caching, ["call", base.name, "perform_caching", []], [], "perform_caching")
+      end
       note(:own, name, :controller)
       d = @app.find_def(@fn.raw_cls, name) or nope("`#{name}` on the controller", n)
       vals, named = arguments(args)

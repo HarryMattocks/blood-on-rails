@@ -22,6 +22,7 @@ module CardsHelper
   PAGES_HERE = { articles: "Articles", root: "Home" }.freeze
   def pages_but(except: nil) = PAGES_HERE.except(except).map { |k, w| [ k, w ] }
   def list_words(first, *more) = [ first, *more ].join("+")
+  def keeps_pages? = controller.respond_to?(:perform_caching) && controller.perform_caching
   def card_lines
     card = @card || {}
     picture = (card[:picture].respond_to?(:call) ? card[:picture].call : card[:picture]).presence

@@ -15,6 +15,14 @@ class DrawnController < ApplicationController
     when "text" then render "drawn/plain", formats: :text, layout: false
     when "words" then words
     when "walked" then walked
+    when "priced"
+      price = Phrases::Price.new(amount: params[:n].to_i, **(params[:note] ? { note: params[:note] } : {}))
+      sizes = {}
+      case params[:kind]
+      when "wide" then sizes = { "a" => 3, "b" => 1 }
+      when "own" then sizes = { params[:note].to_s => 2 }
+      end
+      render plain: "#{price.shown} #{Phrases.marks(params[:text], "{Last:one}").map { |k, v| "#{k}=#{v}" }.join(",")} #{sizes.sort_by(&:last).to_h.keys.join("+")} #{helpers.keeps_pages?}"
     when "needless"
       query = request.query_parameters
       left = { "a" => 1, "b" => 2 }.except(*(params[:drop].split(",") if params[:drop]))

@@ -238,7 +238,9 @@ pub fn Rt.rx_caps(mut r: Rt, prog: S, s: S, from: u64, slots: [S]) -> Vec<i64> f
             caps[1] = pos.to_i64()
             found = true }
         else if got == 2 { long = true }
-        else { st += 1 }
+        else { st += 1
+            // Each place to start from has a little of its own: a long text is not a slow pattern.
+            steps = if steps > 40 { steps - 40 } else { 0 } }
     }
     if long { fail r.elsewhere("a pattern that takes too long") }
     if !found { return [] }
