@@ -81,8 +81,32 @@ module Bor
       names = @given_many&.dig(c.to_s) or return super
       super.map { |l| l.sub("mask: rt.Bits = rt.Bits {}, ", "mask: rt.Bits = rt.Bits {}, #{names.map { "h_#{_1}: Option<u32> = .None, " }.join}") }
     end
+    # where(sql) with a text that is put together while the program runs and nothing to fill in: the condition as it
+    # is written, in brackets. A `?` in it would be taken for a place to fill, so such a text is Rails'.
+    def where_text(me, n, args, used)
+      a = held(settle(expr(args[0])))
+      emit "if cx.rt.include(#{a.code}, #{text("?")}) { fail cx.rt.elsewhere(\"a condition put together with a ? in it\") }"
+      me = held(me)
+      out, at = tmp, tmp
+      emit "let #{out}: u32 = #{me.code}"
+      # A blank text is no condition at all.
+      emit "if !cx.rt.blank(#{a.code}) {"
+      emit "let #{at} = cx.rt.begin()"
+      emit "cx.rt.add(#{text("(")})"
+      emit "cx.rt.add(#{a.code})"
+      emit "cx.rt.add(#{text(")")})"
+      emit "#{out} = cx.rt.rel_where(#{me.code}, cx.rt.done(#{at}), [])"
+      emit "}"
+      V.new(out, me.type)
+    end
+    def put_together?(node)
+      return false if node.is_a?(Prism::KeywordHashNode) || node.is_a?(Prism::HashNode) || node.is_a?(Prism::StringNode) || node.is_a?(Prism::SymbolNode)
+      _, v = lines { whole_text(expr(node)) }
+      v.type == :str && v.lit.nil? && !(v.parts && v.parts[0] == :list)
+    end
     # The first and the last of a query that already has its rows are of those rows, as Rails has them.
     def rel_call(me, n, args, used)
+      return where_text(me, n, args, used) if n.name == :where && args.size == 1 && !n.block && me.code && put_together?(args[0])
       return super unless %i[first last].include?(n.name) && args.empty? && !n.block && me.code
       c = me.type[1]
       me = held(me)

@@ -1235,12 +1235,23 @@ pub fn Rt.out_has(r: Rt, p: S) -> bool {
     p.len() == 0 || std.bytes.find(o, 0, o.len(), r.view(p)) < o.len()
 }
 
-/// Whether a text has nothing in it that an HTML parser would read as other than the text itself: no <, no &, no
-/// carriage return, no NUL, and no byte-order mark at its start.
+/// Whether a text has nothing in it that an HTML parser would read as other than the text itself: no carriage
+/// return, no NUL, no byte-order mark at its start, no < that could begin a tag, a comment or the like (one before a
+/// letter, /, ! or ?), and no & that could begin a character reference (one before a letter, a digit or #).
 pub fn Rt.no_markup(r: Rt, s: S) -> bool {
     let b = r.view(s)
-    if b.len() >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF { return false }
-    for i in 0..b.len() { if b[i] == 60 || b[i] == 38 || b[i] == 13 || b[i] == 0 { return false } }
+    let n = b.len()
+    if n >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF { return false }
+    for i in 0..n {
+        let c = b[i]
+        if c == 13 || c == 0 { return false }
+        if (c == 60 || c == 38) && i + 1 < n {
+            let d = b[i + 1]
+            let letter = (d >= 65 && d <= 90) || (d >= 97 && d <= 122)
+            if c == 60 && (letter || d == 47 || d == 33 || d == 63) { return false }
+            if c == 38 && (letter || (d >= 48 && d <= 57) || d == 35) { return false }
+        }
+    }
     true
 }
 
