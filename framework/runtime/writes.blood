@@ -559,6 +559,40 @@ pub fn w_pg_list(mut r: Rt, s: S, mut out: Vec<Option<S>>) {
         }
     }
 }
+/// Whether a whole number lies in a range with these ends.
+pub fn w_in_range(r: (Option<i64>, Option<i64>, bool), x: i64) -> bool {
+    if r.0 is .Some(a) { if x < a { return false } }
+    if r.1 is .Some(b) { if x > b || (r.2 && x == b) { return false } }
+    true
+}
+/// The condition for a column to lie in one of these ranges, with its values: ("c" >= ? AND "c" < ?) OR ("c" >= ?).
+pub fn w_ranges_cond(mut r: Rt, column: S, ranges: [(Option<i64>, Option<i64>, bool)], mut binds: Vec<Bind>, no: bool) -> S {
+    let mark = if r.pg { "?::bigint" } else { "?" }
+    let at = r.begin()
+    r.text.push_str(if no { "NOT (" } else { "(" })
+    if ranges.len() == 0 { r.text.push_str("1=0") }
+    for i in 0..ranges.len() {
+        if i > 0 { r.text.push_str(" OR ") }
+        let (lo, hi, open) = ranges[i]
+        let some = false
+        r.text.push_str("(")
+        if lo is .Some(a) { r.add(column)
+            r.text.push_str(" >= ")
+            r.text.push_str(mark)
+            binds.push(.Int(a))
+            some = true }
+        if hi is .Some(b) { if some { r.text.push_str(" AND ") }
+            r.add(column)
+            r.text.push_str(if open { " < " } else { " <= " })
+            r.text.push_str(mark)
+            binds.push(.Int(b))
+            some = true }
+        if !some { r.text.push_str("1=1") }
+        r.text.push_str(")")
+    }
+    r.text.push_str(")")
+    r.done(at)
+}
 /// squish of SQL: runs of white space outside quotes become one space, and none stands at the ends. Inside quotes
 /// nothing may be there that squish would change (two spaces in a row, a tab, a line's end, a wide space).
 pub fn w_sql_squish(mut r: Rt, s: S) -> S fails { Raise } {

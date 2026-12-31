@@ -356,7 +356,8 @@ module Bor
       when :none then hold("cx.rt.rel_where(#{me.code}, #{text("1=0")}, [])", me.type)
       when :distinct then hold("cx.rt.rel_distinct(#{me.code})", me.type)
       when :includes, :preload, :eager_load
-        args.each { |a| wanted(c, expr(a), n) { |name| me = hold("cx.rt.rel_preload(#{me.code}, #{text(name)})", me.type) } }
+        # includes(*names) asks for what includes(names) asks for.
+        args.each { |a| wanted(c, expr(a.is_a?(Prism::SplatNode) && a.expression ? a.expression : a), n) { |name| me = hold("cx.rt.rel_preload(#{me.code}, #{text(name)})", me.type) } }
         me
       when :order, :reorder
         me = hold("cx.rt.rel_unordered(#{me.code})", me.type) if n.name == :reorder
@@ -366,8 +367,11 @@ module Bor
         parts = words.flat_map { [", ", _1.is_a?(V) ? V.new(_1.code, :str) : _1] }.drop(1)
         hold("cx.rt.rel_order(#{me.code}, #{settle(V.new(nil, :str, nil, squeeze(parts))).code})", me.type)
       when :unscope, :except
-        nope("unscope(#{args.map(&:slice).join(", ")})", n) unless args.map { expr(_1).lit } == [:order]
-        hold("cx.rt.rel_unordered(#{me.code})", me.type)
+        # unscope(:select): a query here reads whole records whatever was selected, so there is nothing to take off;
+        # the copy is no longer the narrow query that stood for one column.
+        what = args.map { expr(_1).lit }
+        nope("unscope(#{args.map(&:slice).join(", ")})", n) unless what.any? && what.uniq.size == what.size && (what - (n.name == :unscope ? %i[order select] : %i[order])).empty?
+        hold(what.include?(:order) ? "cx.rt.rel_unordered(#{me.code})" : "cx.rt.rel_copy(#{me.code})", me.type)
       when :select
         return list_of_rows(me, n, args, used) if n.block
         names = args.any?(Prism::SplatNode) ? [column_list(c, args, n)] : args.map { expr(_1).lit }
@@ -401,7 +405,8 @@ module Bor
         return list_of_rows(n.name == :first && !me.type.nil? ? ordered_first(me, args) : me, n, args, used) if args.any?
         hold("#{model_fn(c, :first, { take: "any", first: "asc", last: "desc" }[n.name])}(mut cx, #{me.code})?", [:opt, [:obj, c]])
       when :pluck, :pick, :ids
-        names = n.name == :ids ? [:id] : args.map { |a| v = expr(a); v.type == :sql ? raw_field(c, v.lit || nope("pluck of SQL that is worked out", n), n) : v.lit }
+        # Written SQL that asks for several things at its own commas gives as many columns.
+        names = n.name == :ids ? [:id] : args.flat_map { |a| v = expr(a); v.type == :sql ? apart(v.lit || nope("pluck of SQL that is worked out", n)).map { |s| raw_field(c, s, n) } : [v.lit] }
         me = hold("cx.rt.rel_limit(#{me.code}, 1, .None)", me.type) if n.name == :pick
         v = plucked(me, names, n)
         n.name == :pick ? arr_call(v, Prism.parse("x.first").value.statements.body[0], [], true) : v
@@ -534,10 +539,49 @@ module Bor
       else
         vs = vals.map { settle(expr(_1)) }
         nope("a condition with #{sql.count("?")} places and #{vs.size} values", n) if sql.count("?") != vs.size
+        return where_sql_lists(me, sql, vs, n, no) if vs.any? { arr?(_1.type) }
         i = -1
         sql = sql.gsub("?") { sql_value(vs[i += 1], binds, n) }
       end
       hold("cx.rt.rel_where(#{me.code}, #{text(no ? "NOT (#{sql})" : "(#{sql})")}, [#{binds.join(", ")}])", me.type)
+    end
+    # where("round IN (?)", names): a list fills its place with one mark for each value, NULL for nil among them and
+    # for an empty list, as Rails writes them. How many there are is known only when the program runs, so the SQL and
+    # its values are put together then.
+    def where_sql_lists(me, sql, vs, n, no)
+      bs = tmp
+      emit "let #{bs}: Vec<rt.Bind> = []"
+      parts = [no ? "NOT (" : "("]
+      sql.split("?", -1).each_with_index do |piece, i|
+        parts << piece
+        v = vs[i] or next
+        unless arr?(v.type)
+          one = []
+          parts << sql_value(v, one, n)
+          one.each { emit "#{bs}.push(#{_1})" }
+          next
+        end
+        t = v.type[1]
+        nope("a list of #{show(t)} in written SQL", n) unless t == :nil || %i[int str sym].include?(bare(t))
+        next parts << "NULL" if t == :nil
+        v = held(v)
+        at, k, x, marks = tmp, tmp, tmp, tmp
+        mark = pg? && bare(t) == :int ? "?::bigint" : "?"
+        emit "let #{at} = cx.rt.begin()"
+        emit "for #{k} in 0..#{slot(arrays(t), v)}.len() { let #{x} = #{slot(arrays(t), v)}[#{k}]"
+        emit "if #{k} > 0 { cx.rt.add(#{text(", ")}) }"
+        if opt?(t)
+          emit "if #{x} is .Some(y) { cx.rt.add(#{text(mark)})\n#{bs}.push(#{bind(V.new("y", bare(t)))}) } else { cx.rt.add(#{text("NULL")}) }"
+        else
+          emit "cx.rt.add(#{text(mark)})\n#{bs}.push(#{bind(V.new(x, t))})"
+        end
+        emit "}"
+        emit "if #{slot(arrays(t), v)}.len() == 0 { cx.rt.add(#{text("NULL")}) }"
+        emit "let #{marks}: rt.S = cx.rt.done(#{at})"
+        parts << V.new(marks, :str)
+      end
+      parts << ")"
+      hold("cx.rt.rel_where(#{me.code}, #{settle(V.new(nil, :str, nil, squeeze(parts.reject { _1 == "" }))).code}, #{bs})", me.type)
     end
     def sql_value(v, binds, n)
       nope("a list in written SQL", n) if v.type.is_a?(Array) && !opt?(v.type) && v.type[0] != :enum

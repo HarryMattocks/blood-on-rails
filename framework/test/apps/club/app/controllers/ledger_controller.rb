@@ -583,6 +583,27 @@ class LedgerController < ApplicationController
       named = [ Stamp.where(weight: 1).select("stamps.entry_id AS id").to_sql, Entry.where(done: true).where("id < ?", 4).select(:id).to_sql ]
       narrow = Entry.from("(#{named.join(' UNION ')}) AS entries")
       out << narrow.select(:id).order(:id).pluck(:id).join("/")
+      # kept under a key with the digest of a query's SQL in it; and what to read beforehand, chosen only now
+      some = Entry.where(id: [ 3, params[:id].to_i ])
+      out << Rails.cache.fetch([ "ledger/asked/v1", Digest::SHA256.hexdigest(some.to_sql), params[:label].to_s ], expires_in: 1.minute) { some.count }.to_s
+      beside = params[:id].to_i > 3 ? [ :stamps, :remarks ] : [ :stamps ]
+      out << Entry.where(id: [ 3, 4 ]).order(:id).includes(*beside).map { |e| "#{e.stamps.size}n#{e.remarks.size}" }.join(",")
+      # a list in written SQL: one mark for each, NULL for an empty one
+      words = params[:label].to_s.split(" ").map { _1.downcase }
+      out << Entry.where("LOWER(title) IN (?) OR id = ?", words, params[:id].to_i).order(:id).pluck(:id).join("_") << Entry.where("id IN (?)", Entry.where(done: true).limit(2).order(:id).pluck(:id)).count.to_s
+      # what each of several records has, gone through as one list and asked by a method of its own
+      heavy = Entry.where(id: [ 3, 4, 8, 9 ]).order(:id).to_a.reject(&:done?).flat_map(&:stamps).select(&:heavy?)
+      out << heavy.map(&:id).sort.join("h")
+      # a narrow, ordered query made a plain one again
+      narrowed = Entry.where(done: true).order(:title).select(:id)
+      out << narrowed.unscope(:order, :select).count.to_s << narrowed.unscope(:select).limit(2).pluck(:title).join("~") << Entry.where(id: narrowed.unscope(:select).select(:id)).count.to_s
+      # ranges of whole numbers picked by what is asked: out of pairs, out of a hash, one or several or none
+      sizes = { "small" => [ "Small", 0...20 ], "middling" => [ "Middling", 20..99 ], "large" => [ "Large", 100.. ] }
+      spans = params[:label].to_s.split(" ").filter_map { sizes[_1]&.last }
+      out << Entry.where(amount: spans).order(:id).pluck(:id).join("r") << spans.count { _1.cover?(params[:id].to_i) }.to_s
+      ages = { "low" => ..3, "high" => 8..9 }
+      span = ages[params[:label].to_s.split(" ").first.to_s]
+      out << (span ? Entry.where(id: span).count.to_s : "no span") << Entry.where.not(amount: spans).count.to_s
       # a time zone is no text
       out << Time.zone.is_a?(String).to_s << Time.zone.is_a?(ActiveSupport::TimeZone).to_s
       # pairs whose key may be nil, made a hash without them
@@ -623,6 +644,9 @@ class LedgerController < ApplicationController
       narrow = Entry.from("(#{named.join(' UNION ')}) AS entries")
       out << narrow.select(:id).order(:id).pluck(:id).join("/")
       if params[:lists]
+        told = Stamp.where(entry_id: [ params[:id].to_i, 3 ]).pick(Arel.sql("COUNT(*), md5(string_agg(concat_ws(':', id, weight, label), ',' ORDER BY id))"))
+        none = Stamp.where(entry_id: 0).pick(Arel.sql("COUNT(*), md5(string_agg(label, ','))"))
+        out << "#{told[0]}/#{told[1]}/#{none[0]}/#{none[1].nil?}"
         rows = Entry.left_joins(:stamps).where(id: [ params[:id].to_i, 4, 9 ]).group(:id).order(:id).pluck(:id, Arel.sql("array_agg(DISTINCT stamps.label)"))
         out << rows.map { |id, labels| "#{id}:#{Array(labels).map { _1.nil? ? "nil" : _1 }.join("~")}:#{Array(labels).compact.size}" }.join(",")
       end

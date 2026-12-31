@@ -1277,6 +1277,8 @@ module Bor
               else add.(v) end
             when :flat_map, :collect_concat
               v = real(v)
+              # What each record has (flat_map(&:stamps)): its rows, not the query for them.
+              v = real(typed_call(v, Hashes::Rewritten.new(n, [], nil, :to_a), [], true) || nope("flat_map of #{show(v.type)}", n)) if v.type.is_a?(Array) && v.type[0] == :rel
               if arr?(v.type) then walk(v) { |y| add.(y) } elsif tup?(v.type) then spread(v, 0).each { add.(_1) }
               elsif opt?(v.type) && arr?(v.type[1]) then some(held(v), -> { emit "fail cx.rt.elsewhere(\"nil among the lists of flat_map\")" }) { |l| walk(l) { |y| add.(y) } }
               elsif any?(v.type) && kinds_of(v.type).any? { arr?(_1) } then fan(v, effect: true) { |l| arr?(l.type) ? (walk(l) { |y| add.(y) } unless l.type[1] == :nil) : add.(l); NIL }

@@ -8,13 +8,29 @@
 module Bor
   module SqlText
     def sqlq?(t) = t == :sqlq
-    def show(t) = t == :sqlq ? "SQL made of a query" : t == :sqlnum ? "a number the database worked out" : t.is_a?(Array) && t[0] == :sel1 ? "a query that asks for #{t[2] || 1}" : super
-    def blood(t) = t == :sqlq || t == :sqlnum ? "rt.S" : super
+    def unitable?(t) = t == :sqld || super
+    def show(t) = t == :sqld ? "the digest of SQL made of a query" : t == :sqlq ? "SQL made of a query" : t == :sqlnum ? "a number the database worked out" : t.is_a?(Array) && t[0] == :sel1 ? "a query that asks for #{t[2] || 1}" : super
+    def blood(t) = t == :sqlq || t == :sqlnum || t == :sqld ? "rt.S" : super
+    # Digest::SHA256.hexdigest(query.to_sql): the digest of this program's SQL, not of Rails'. It tells two queries
+    # apart as Rails' does, so it may be a part of a cache key (the entry is then this program's own, never one Rails
+    # wrote under its key); it is never shown, compared or put into a text.
+    def class_call(me, n, args, used)
+      return super unless me.type[1] == Digest::SHA256 && n.name == :hexdigest && args.size == 1 && n.block.nil? && !args[0].is_a?(Prism::SplatNode) && !args[0].is_a?(Prism::KeywordHashNode)
+      x = expr(args[0])
+      return hold("cx.rt.sha256(#{settle(x).code}, true)", :sqld) if x.type == :sqlq
+      it = given(x, n)
+      super(me, Hashes::Rewritten.new(n, [it], nil, n.name), [it], used)
+    end
+    def cache_part(v, n, inside)
+      v = settle(v)
+      v.type == :sqld ? V.new(v.code, :str) : super
+    end
     def join(a, b, at = nil) = a != b && [a, b].include?(:sqlq) && ([a, b] - %i[sqlq str safe]).empty? ? :sqlq : super
     def coerce(v, t, node = nil) = t == :sqlq && %i[str safe].include?(v.type) ? V.new(settle(v).code, :sqlq) : super
     # As a piece of a text it is its letters; the text around it is then SQL made of a query too (see below).
     def to_text(v, *more) = v.is_a?(V) && v.type == :sqlq && !v.parts ? V.new(v.code, :str) : super
     def write(v)
+      nope("the digest of SQL made of a query, shown on a page") if v.is_a?(V) && v.type == :sqld
       nope("SQL made of a query, shown on a page") if v.is_a?(V) && (v.type == :sqlq || (v.parts && v.parts[0] != :list && v.parts.any? { _1.is_a?(V) && _1.type == :sqlq }))
       super
     end
@@ -34,6 +50,8 @@ module Bor
       if (s.match?(/\AEXTRACT\s*\(\s*EPOCH\s+FROM\s.+\)\z/im) || s.match?(/\ASUM\s*\(.+\)\z/im)) && whole.(s[s.index("(")..]) && !s.include?(";")
         return Grouped::Field.new([:opt, :sqlnum], s, :sqlnum, :sqlnum)
       end
+      # md5(...) of whatever stands in it: a text, or nothing where there was nothing to digest.
+      return Grouped::Field.new([:opt, :str], s, :text_only, :str) if pg? && s.match?(/\Amd5\s*\(.+\)\z/im) && whole.(s[s.index("(")..]) && !s.include?(";")
       # array_agg(DISTINCT stamps.label): the texts of a column as one list, with nil where a row had none.
       if pg? && (m = s.match(/\Aarray_agg\s*\(\s*(?:DISTINCT\s+)?"?(\w+)"?\."?(\w+)"?\s*\)\z/i))
         table = (@aliases ||= {})[m[1]] || m[1]

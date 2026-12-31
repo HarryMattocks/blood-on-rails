@@ -7,4 +7,5 @@ class Stamp < ApplicationRecord
 
   validates :label, presence: true, uniqueness: { scope: :entry, case_sensitive: false }
   validates :weight, numericality: { only_integer: true, in: 1..9 }
+  def heavy? = weight > 2
 end
