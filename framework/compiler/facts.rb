@@ -13,7 +13,7 @@ module Bor
   # L a list of texts. A fact that `must` be as at the build (the order of the middleware, say) is kept as a digest
   # and checked by the helper; when one differs, the compiled routes stay off and one line says why.
   class Facts
-    Fact = Struct.new(:ask, :kind, :must, :name)
+    Fact = Struct.new(:ask, :kind, :must, :name, :shown)
     attr_reader :list, :id
 
     def initialize(app)
@@ -45,14 +45,15 @@ module Bor
     # Something that has to be at the start as it is now.
     def same(ask, name)
       return if @at.key?(ask)
-      @list << Fact.new(ask, "M", self.class.digest(Ask.new(@app).answer(ask)), name)
+      v = Ask.new(@app).answer(ask)
+      @list << Fact.new(ask, "M", self.class.digest(v), name, self.class.shown(ask, v))
       @at[ask] = true
     end
     def values = @list.reject { _1.kind == "M" }
     def kinds = values.map(&:kind).join
     def answer(ask) = Ask.new(@app).answer(ask)
 
-    def to_json(*) = JSON.pretty_generate({ "id" => @id, "facts" => @list.map { |f| { "ask" => f.ask, "kind" => f.kind, "must" => f.must, "name" => f.name }.compact } })
+    def to_json(*) = JSON.pretty_generate({ "id" => @id, "facts" => @list.map { |f| { "ask" => f.ask, "kind" => f.kind, "must" => f.must, "name" => f.name, "shown" => f.shown }.compact } })
 
     # What the helper writes to the pipe: every value in order, or why the compiled routes have to stay off.
     def self.reply(app, data)
@@ -63,7 +64,11 @@ module Bor
       data["facts"].each do |f|
         v = ask.answer(f["ask"])
         if f["kind"] == "M"
-          return off(id, "#{f["name"]} is not as it was when the app was built") unless digest(v) == f["must"]
+          unless digest(v) == f["must"]
+            # What it was and is, where that is the shape of something and nothing read from the credentials or ENV.
+            seen = shown(f["ask"], v)
+            return off(id, "#{f["name"]} is not as it was when the app was built#{" (built #{f["must"]} #{f["shown"]}, here #{digest(v)} #{seen})" if f["shown"] && seen}")
+          end
           next
         end
         fits = kind(v) == f["kind"] || (f["kind"] == "O" && %w[T N].include?(kind(v)))
@@ -74,6 +79,27 @@ module Bor
       "bor-facts #{id} #{n}\n".b << out
     end
     WORDS = { "O" => "a text or nothing", "T" => "a text", "N" => "nothing", "B" => "true or false", "I" => "a whole number", "F" => "a number", "L" => "a list of texts" }
+    # A short printed form of what a fact that must stay was, for the few that are shapes and names of code: where it
+    # differs at a start, the log says how. A text shows in full only where it names code; elsewhere it is its length.
+    NAMES_CODE = %w[stack guarded cookie_ways sanitizer session_rows quiet_store gid_app sgid_shape signed_shape token_shape verifier_shape verifier_kind].freeze
+    SHAPES = %w[ssl csp permissions hosts_set packages storage_shape storage_kinds stream_rule hidden file_hidden fragments_in app_zone].freeze
+    def self.shown(ask, v)
+      name = ask[0].to_s
+      return nil unless NAMES_CODE.include?(name) || SHAPES.include?(name)
+      text = NAMES_CODE.include?(name)
+      put = lambda do |x|
+        case x
+        when Hash then "{#{x.map { |k, y| "#{put.(k)}: #{put.(y)}" }.join(", ")}}"
+        # A pair whose first is the name of an option: that name in full.
+        when Array then x.size == 2 && x[0].is_a?(String) && x[0].match?(/\A[a-z_]{1,40}\z/) ? "#{x[0]}: #{put.(x[1])}" : "[#{x.map { put.(_1) }.join(", ")}]"
+        when String then text ? x.inspect : "text(#{x.bytesize})"
+        when nil, true, false, Integer, Float, Symbol then x.inspect
+        else x.class.name
+        end
+      end
+      s = put.(v)
+      s.size > 300 ? "#{s[0, 300]}..." : s
+    end
     def self.off(id, why) = "bor-facts #{id} off #{why.gsub(/\s+/, " ")}\n".b
     def self.wire(v)
       case v
