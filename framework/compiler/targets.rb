@@ -13,7 +13,7 @@ module Bor
       out = tmp
       emit "let #{out}: Option<u32> = #{rec(me)}.a_#{r.name}"
       code, v = lines { @fn.depth += 1; x = settle(super(me, r, n)); @fn.depth -= 1; x }
-      emit "if #{out}.is_none() {"
+      emit "if #{out}.is_none() && !(#{given_nothing(me, r)}) {"
       @fn.lines.concat(code)
       emit "#{out} = #{coerce(v, [:opt, [:obj, r.klass.name]], n).code}"
       emit "}"
@@ -25,12 +25,31 @@ module Bor
       return many_given(owner, r, settle(expr(args[0])), n) if r && n.name == :target= && args.size == 1 && r.macro == :has_many
       return super unless r && n.name == :target= && args.size == 1 && given_target?(r)
       v = settle(expr(args[0]))
-      nope("the target of #{name} as #{show(v.type)}", n) unless bare(v.type) == [:obj, r.klass.name]
+      owner = held(owner)
+      nope("the target of #{name} as #{show(v.type)}", n) unless bare(v.type) == [:obj, r.klass.name] || v.type == :nil
       v = held(v)
-      # Given nothing, Rails has it loaded and empty; here nothing means "ask the database", so that is Rails' to keep.
-      emit "if #{v.code}.is_none() { fail cx.rt.elsewhere(\"an association given nothing to hold\") }" if opt?(v.type)
-      emit "#{rec(held(owner))}.a_#{name} = #{coerce(v, [:opt, [:obj, r.klass.name]], n).code}"
+      emit "#{rec(owner)}.a_#{name} = #{coerce(v, [:opt, [:obj, r.klass.name]], n).code}"
+      nothing_given(owner, r, v, n)
       v
+    end
+    # An association given nothing (`.target = nil`) is loaded and empty in Rails: asked again it is nil, and the
+    # database is not asked. A record has no place for "nothing, and known to be nothing", so it notes the key it had
+    # when it was given nothing (n_NAME: the key and one; 0 when it never was): as long as the key is that one, the answer is nil.
+    # With another key Rails would find the association stale and ask again, and so is it here.
+    def nothing_noted?(r)
+      given_target?(r) && (k = cols(r.active_record.name).find { _1.name == r.foreign_key.to_s }) && k.type == :int ? true : false
+    rescue Unsupported
+      false
+    end
+    def given_nothing(me, r) = nothing_noted?(r) ? "(#{rec(me)}.n_#{r.name} > 0 && #{rec(me)}.n_#{r.name} == (#{rec(me)}.c_#{r.foreign_key} ?? 0) + 1)" : "false"
+    def nothing_given(owner, r, v, n)
+      return if !opt?(v.type) && v.type != :nil && !nothing_noted?(r)
+      unless nothing_noted?(r)
+        emit(v.type == :nil ? "if true { fail cx.rt.elsewhere(\"an association given nothing to hold (#{r.active_record.name}##{r.name})\") }" : "if #{v.code}.is_none() { fail cx.rt.elsewhere(\"an association given nothing to hold (#{r.active_record.name}##{r.name})\") }")
+        return
+      end
+      key = "((#{rec(owner)}.c_#{r.foreign_key} ?? 0) + 1)"
+      emit "#{rec(owner)}.n_#{r.name} = #{v.type == :nil ? key : opt?(v.type) ? "if #{v.code}.is_none() { #{key} } else { 0 }" : "0"}"
     end
     # A has_many that is somewhere given its records (video.association(:matches).target = list) keeps them in the
     # record, as a query that already has its rows: what reads them reads those very records, what asks the database
@@ -55,7 +74,7 @@ module Bor
       if opt?(v.type) && arr?(v.type[1])
         # no list at all is Rails' to say
         t = tmp
-        emit "let .Some(#{t}) = #{held(v).code} else { fail cx.rt.elsewhere(\"an association given nothing to hold\") }"
+        emit "let .Some(#{t}) = #{held(v).code} else { fail cx.rt.elsewhere(\"no list given to an association to hold (#{c}##{r.name})\") }"
         v = V.new(t, v.type[1])
       end
       if v.type == [:arr, [:opt, [:obj, to]]]
@@ -78,8 +97,33 @@ module Bor
       v
     end
     def struct(c)
-      names = @given_many&.dig(c.to_s) or return super
-      super.map { |l| l.sub("mask: rt.Bits = rt.Bits {}, ", "mask: rt.Bits = rt.Bits {}, #{names.map { "h_#{_1}: Option<u32> = .None, " }.join}") }
+      names = @given_many&.dig(c.to_s) || []
+      noted = belongs(c).select { nothing_noted?(_1) }.map { "n_#{_1.name}: i64 = 0, " }
+      return super if names.empty? && noted.empty?
+      super.map { |l| l.sub("mask: rt.Bits = rt.Bits {}, ", "mask: rt.Bits = rt.Bits {}, #{names.map { "h_#{_1}: Option<u32> = .None, " }.join}#{noted.join}") }
+    end
+    # pluck(Arel.sql("CASE WHEN t.starts > 0 THEN t.views ELSE t.other END")): a choice the database makes between
+    # columns. What it gives is what those columns hold, when they all hold one kind (whole numbers, numbers with a
+    # point, or texts); nothing where a column may hold nothing, where there is no ELSE, or where NULL is written.
+    # The conditions are the database's to read. A text written inside the SQL could hide a word of the CASE: Rails'.
+    def raw_field(c, sql, n)
+      super
+    rescue Blocked, Refused
+      raise
+    rescue Unsupported
+      s = sql.strip
+      m = s.match(/\ACASE\s+WHEN\s+(.+)\s+END\z/im)
+      raise unless m && !s.include?("'") && s.scan(/\bCASE\b/i).size == 1
+      body = m[1]
+      rest = body[/\s+ELSE\s+(.+)\z/im, 1]
+      arms = body.sub(/\s+ELSE\s+.+\z/im, "").split(/\s+WHEN\s+/i).map { |arm| arm.split(/\s+THEN\s+/i, 2)[1] }
+      raise if arms.any?(&:nil?)
+      gives = [*arms, *rest].map(&:strip)
+      fields = gives.reject { _1.match?(/\ANULL\z/i) }.map { |g| g.match?(/\A[\w."]+\z/) && !g.match?(/\A\d/) ? field_of(c, g.delete('"'), n) : (raise) }
+      hows = fields.map(&:how).uniq
+      raise unless hows.size == 1 && %i[int float str].include?(hows[0]) && fields.all? { bare(_1.type) == hows[0] }
+      some = rest && gives.none? { _1.match?(/\ANULL\z/i) } && fields.none? { opt?(_1.type) }
+      Grouped::Field.new(some ? hows[0] : [:opt, hows[0]], s, hows[0], hows[0])
     end
     # where(sql) with a text that is put together while the program runs and nothing to fill in: the condition as it
     # is written, in brackets. A `?` in it would be taken for a place to fill, so such a text is Rails'.

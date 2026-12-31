@@ -204,6 +204,16 @@ class LibraryController < ApplicationController
     render html: "<p>Shelved #{params[:n].to_i}</p>".html_safe
   end
 
+  # What the database picks for each comment: one column or another, as a CASE written in SQL says.
+  PICKED = "CASE WHEN comments.article_id > 1 THEN comments.article_id ELSE comments.id END"
+  def picked
+    rows = Comment.order(:id).limit(params[:n].presence&.to_i || 6)
+      .pluck(:id, Arel.sql(PICKED), Arel.sql("CASE WHEN comments.article_id = 1 THEN comments.author END"),
+             Arel.sql("CASE WHEN comments.id > 2 THEN comments.body WHEN comments.id = 1 THEN comments.author ELSE NULL END"))
+    sums = Comment.pluck(Arel.sql(PICKED)).sum
+    render plain: rows.map { |id, n, who, said| "#{id}: #{n + 1} #{who || "-"} [#{said&.first(12) || "nil"}]" }.join("\n") + "\nin all #{sums}"
+  end
+
   # The stamps of the first articles, each a digest of the moments it hangs on.
   def stamps
     articles = Article.order(:id).limit(params[:n].presence&.to_i || 3).to_a
@@ -239,7 +249,13 @@ class LibraryController < ApplicationController
     other = Article.order(id: :desc).first
     loaded = comment&.association(:piece)&.loaded?
     comment.association(:piece).target = other if comment && params[:swap].present?
-    render plain: "pinned to #{comment&.piece&.title || "nothing"}; loaded before: #{loaded.nil? ? "nobody to ask" : loaded}"
+    # Given nothing, it is nothing: the database is not asked again, until the key is another.
+    if comment && params[:drop].present?
+      comment.association(:piece).target = nil
+      comment.association(:piece).target = Article.where(id: params[:id]).first if params[:drop] == "maybe"
+      comment.article_id = other.id if params[:rekey].present?
+    end
+    render plain: "pinned to #{comment&.piece&.title || "nothing"}; article #{comment&.article&.title || "nothing"}; loaded before: #{loaded.nil? ? "nobody to ask" : loaded}"
   end
 
   # An article given the comments it holds: who reads them reads those, who asks the database still asks it.
