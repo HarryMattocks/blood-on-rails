@@ -7,6 +7,15 @@ module Bor
 
     def typed_call(me, n, args, used)
       return own_controller_call(me, n, args, used) if me.type == :own_controller
+      if dhash?(me.type) && args.empty? && drops_default?(n)
+        now = V.new(held(me).code, [:hash, me.type[1], me.type[2]])
+        # The hash is the same one under the name it was asked by.
+        if n.receiver.is_a?(Prism::LocalVariableReadNode)
+          nope("a hash that loses its default on one path only", n) if @fn.depth.positive?
+          @fn.vars[n.receiver.name] = now
+        elsif !n.receiver.is_a?(Prism::CallNode) then nope("a hash that loses its default", n) end
+        return now
+      end
       # nil.to_i is 0; a hash or a list has no number in it, and is an error of its own when it comes.
       if opt?(me.type) && placed?(me.type[1]) && %i[to_i to_f].include?(n.name) && args.empty?
         emit "if #{held(me).code}.is_some() { fail cx.rt.elsewhere(\"#{n.name} of #{show(me.type[1]).delete("\"")}\") }"
@@ -141,6 +150,25 @@ module Bor
       end
       if n.name == :class && n.receiver.is_a?(Prism::SelfNode) && args.empty? && n.block.nil? && @fn.kind == :middleware && @fn.mod.is_a?(Class) then return V.new(nil, [:class, @fn.mod]) end
       super
+    end
+
+    # parameterize begins with transliterate: letters past ASCII as the language's table has them.
+    def more_text(me, n, args, used)
+      return super unless n.name == :parameterize && me.lit.nil? && !@plain_letters && @fn.kind != :middleware
+      word = held(settle(me))
+      plain = class_call(V.new(nil, [:class, I18n]), Hashes::Rewritten.new(n, [given(V.new(word.code, :str), n)], nil, :transliterate), [given(V.new(word.code, :str), n)], true)
+      @plain_letters = true
+      super(held(settle(plain)), n, args, used)
+    ensure
+      @plain_letters = false
+    end
+
+    # hash.tap { |h| h.default_proc = nil }: from there on a key that is not there is nil.
+    def drops_default?(n)
+      b = n.block
+      return false unless n.name == :tap && b.is_a?(Prism::BlockNode) && b.body.is_a?(Prism::StatementsNode) && b.body.body.size == 1
+      c = b.body.body[0]
+      c.is_a?(Prism::CallNode) && c.name == :default_proc= && c.arguments&.arguments&.first.is_a?(Prism::NilNode) && (c.receiver.is_a?(Prism::LocalVariableReadNode) || c.receiver.is_a?(Prism::ItLocalVariableReadNode))
     end
 
     # ---------- configuration objects with code in them ----------

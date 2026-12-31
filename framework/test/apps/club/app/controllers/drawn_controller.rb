@@ -15,6 +15,7 @@ class DrawnController < ApplicationController
     when "text" then render "drawn/plain", formats: :text, layout: false
     when "words" then words
     when "walked" then walked
+    when "tallied" then tallied
     when "ruled" then ruled
     when "parsed" then parsed
     when "edition" then render plain: "#{edition} #{Edition.for(controller_path)} #{Edition.shared}"
@@ -93,6 +94,14 @@ class DrawnController < ApplicationController
     first = Article.find_by(id: params[:none])
     near = Article.where(id: [ first&.id, 2 ]).order(:id).pluck(:id)
     render plain: [ found[:words].join("+"), found[:numbers].sum, found[:ids].uniq.inspect, near.inspect, "[#{params[:text].to_s.squish}]", first&.comments&.to_a.to_a.size ].join(" ")
+  end
+  KINDS_OF = { "all" => %w[one two], "few" => %w[one] }.freeze
+  def tallied
+    index = Hash.new { |h, k| h[k] = [] }
+    params[:text].to_s.split.each { |word| index[word.parameterize] << word.size }
+    bare = index.tap { |h| h.default_proc = nil }
+    kinds = params[:kinds].to_s.split(",").flat_map { |k| KINDS_OF.fetch(k, k) }
+    render plain: [ index["none"].inspect, bare["none"].inspect, index.size, index.map { |k, v| "#{k}:#{v.sum}" }.join(","), kinds.join("+") ].join(" ")
   end
   def sort_word(word, found)
     if word.match?(/\A\d+\z/) then found[:numbers] << word.to_i
