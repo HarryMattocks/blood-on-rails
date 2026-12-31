@@ -42,6 +42,14 @@ module FramedHelper
     [ a, b, c, d, e, f, g, h, i, j ].inspect
   end
 
+  def sums(n)
+    ids = Set.new([ 1, n.to_i ])
+    [ Math.log10(1 + n.to_i.abs), Math.log(2.5), Math.log2(n.to_i.abs + 1), 0.5 * Math.log10(10.0), number_with_delimiter(n && n.to_i * 1234), number_with_delimiter(nil),
+      Article.where(id: ids).order(:id).pluck(:id), Article.where.not(id: ids).count, Article.where(id: Set.new).count, Article.where(id: few).count ].inspect
+  end
+  def few = @few ||= Set.new([ 1, 2 ])
+  def talked_of(article, comment) = (article || comment).then { |x| x ? x.to_sgid(for: "talk", expires_in: nil).to_s.size : 0 }
+
   def shown(name, **options)
     options = options.merge(loading: "lazy").except(:title) if @for_everyone
     image_tag "/icon.png", { alt: name, width: 3, srcset: nil }.merge(options)

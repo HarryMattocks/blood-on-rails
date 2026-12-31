@@ -52,4 +52,11 @@ module Recall
       Concurrent::TimerTask.execute(execution_interval: WARM_EVERY) { Rails.application.executor.wrap { refresh_warm } }
     end
   end
+
+  # The parameter has the name of the module's own store.
+  def self.both(keys, store: Rails.cache)
+    self.store.write("warm", 3) if keys.include?("warm")
+    hits = self.store.read_multi(*keys)
+    hits.values.sum.to_i * 10 + store.read_multi(*(keys - hits.keys)).size
+  end
 end

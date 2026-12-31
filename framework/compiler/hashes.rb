@@ -1790,6 +1790,7 @@ module Bor
       me = held(me)
       t = me.type[1]
       i = held(i)
+      nope("a list asked by #{show(i.type)}, which is no place in it") unless i.type == :int
       at_ = tmp
       emit "let #{at_}: i64 = if #{i.code} < 0 { #{len(me)}.to_i64() + #{i.code} } else { #{i.code} }"
       hold("(if #{at_} >= 0 && #{at_} < #{len(me)}.to_i64() { #{opt?(t) || any?(t) ? at(me, "#{at_}.to_u64()") : "Option.Some(#{at(me, "#{at_}.to_u64()")})"} } else { #{nothing(t)} })", opt(t))

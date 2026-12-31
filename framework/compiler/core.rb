@@ -998,24 +998,6 @@ module Bor
       when :year, :month, :day then time_call(at, n, args, true)
       end
     end
-    # Known formats are written out; there is nothing to read while serving.
-    def clock(t, f, n)
-      t = hold(t.code, :time)
-      c = tmp
-      emit "let #{c} = rt.civil(#{t.code})"
-      ps = []
-      f.scan(/%(-?)([a-zA-Z%])|([^%]+)/) do |flat, k, plain|
-        next ps << plain if plain
-        num = { "Y" => ["y", 4], "m" => ["m", 2], "d" => ["d", 2], "H" => ["h", 2], "M" => ["i", 2], "S" => ["s", 2], "L" => ["us / 1000", 3] }[k]
-        ps << if num then hold("cx.rt.digits_str(#{c}.#{num[0]}, #{flat == "-" ? 1 : num[1]})", :str)
-              elsif k == "e" then hold("cx.rt.digits_str(#{c}.d, 1)", :str)
-              elsif "BbAa".include?(k) then hold("cx.rt.name_of_#{"Bb".include?(k) ? "month" : "day"}(#{t.code}, #{k == k.upcase})", :str)
-              elsif k == "%" then "%"
-              elsif k == "Z" then "UTC"
-              else nope("strftime %#{k}", n) end
-      end
-      V.new(nil, :str, nil, ps.chunk_while { |a, b| a.is_a?(String) && b.is_a?(String) }.flat_map { |x| x[0].is_a?(String) ? [x.join] : x })
-    end
     def range_call(me, n, args, used)
       a, b = me.parts
       case n.name

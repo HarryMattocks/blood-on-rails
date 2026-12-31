@@ -18,6 +18,9 @@ module Bor
     def sgid?(t) = t.is_a?(Array) && t[0] == :sgid
     def show(t) = sgid?(t) ? "a signed global id" : super
     def blood(t) = sgid?(t) ? "rt.S" : super
+    # Of records of different models: all that is asked of either is its text.
+    def join(a, b, at = nil) = sgid?(a) && sgid?(b) && a != b ? [:sgid, nil] : super
+    def coerce(v, t, node = nil) = sgid?(t) && sgid?(v.type) ? V.new(v.code, t) : super
     def to_text(v, *more) = sgid?(v.type) ? V.new(v.code, :str) : super
 
     # How signed global ids are written here, and the place of their key among the facts.

@@ -280,6 +280,11 @@ module Bor
     # where(event_id: set), where(player_id: [ a&.id, b ]): a set is asked as the list it is, and a list with something
     # that may be nil as one made when the page runs.
     def test_of(c, k, v, n)
+      if opt?(v.type) && set?(v.type[1])
+        t = tmp
+        emit "let .Some(#{t}) = #{settle(v).code} else { fail cx.rt.elsewhere(\"a condition on a set that is not there\") }"
+        v = V.new(t, v.type[1])
+      end
       v = listed(real(v)) if set?(v.type)
       if v.parts && v.parts[0] == :list && v.parts[1].none? { static?(_1) }
         vs = v.parts[1].map { settle(_1) }

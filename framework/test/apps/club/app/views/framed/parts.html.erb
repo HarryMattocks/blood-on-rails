@@ -12,3 +12,6 @@
 <%= shown("one", title: "x") %><% for_everyone do %><%= shown("two", title: "x", id: "y") %><% end %><%= ways(articles_path) %>
 <% [ "/vi/x0/middle.jpg", "/vi/x1/whole.jpg?a=1", "/vi/x2/odd.jpg", "/none.jpg", nil ].each do |u| %><%= [ 240, 400, 5000 ].map { |w| Poster.new(u).for(w).to_s }.join(" ") %>;<% end %>
 <%= apart("abc") %><%= apart("ab") %><%= apart(kind) %>
+<%= sums(params[:n]) %><%= button_to "/articles", params: ({ off: "x&y" } if @join), class: "p", data: { turbo: false } do %>go<% end %><%= button_to "none", articles_path, params: nil %>
+<%= talked_of(@join ? articles.first : nil, Comment.order(:id).first) %>
+<%= Recall.both(%w[none nowhere]) %><%= Recall.both(%w[cold warm]) %>

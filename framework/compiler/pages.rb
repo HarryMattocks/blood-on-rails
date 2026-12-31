@@ -89,13 +89,19 @@ module Bor
       emit "cx.rt.raw(#{name.code})"
       page ">"
     end
+    # By the C library of the machine, as Ruby's own.
+    LOGS = %i[log10 log2 log].freeze
     # button_to(..., params: { a: 1 }): each as a hidden field after the token, as Rails puts them.
     def write_tag_button_to(n, args, block)
       o = args.last.is_a?(Prism::KeywordHashNode) ? expr(args.last).lit : {}
       params = o[:params] or return super
-      nope("button_to with params that are #{show(params.type)}", n) unless params.type == :options && params.lit.values.none? { _1.type == :options || maybe(_1) }
       rest = Given.new(V.new(nil, :options, o.except(:params)), args.last.location)
-      @button_params = params.lit
+      return super(n, [*args[0..-2], rest], block) if params.type == :nil
+      # A hash that is there or not (`params: ({ a: 1 } if x)`), or one of the running program.
+      t = bare(real_type(params))
+      late = params.type != :options && hash?(t) && %i[str sym].include?(t[1]) && %i[str sym safe int bool].include?(bare(t[2]))
+      nope("button_to with params that are #{show(params.type)}", n) unless late || (params.type == :options && params.lit.values.none? { _1.type == :options || maybe(_1) })
+      @button_params = late ? held(settle(real(params))) : params.lit
       super(n, [*args[0..-2], rest], block)
     ensure
       @button_params = nil
@@ -104,6 +110,21 @@ module Bor
     def button_extras
       bare = ActionView::Base.remove_hidden_field_autocomplete
       facts.same(["hidden"], "whether hidden fields say autocomplete")
+      if @button_params.is_a?(V)
+        field = lambda do |k, v|
+          page "<input type=\"hidden\""
+          attr("name", V.new(settle(k).code, :str))
+          attr("value", settle(v).then { |x| %i[int bool].include?(x.type) ? V.new(nil, :str, nil, [x]) : x })
+          page(bare ? " />" : " autocomplete=\"off\" />")
+        end
+        whole = @button_params
+        write = lambda do |h|
+          # Rails puts them in the order of their names.
+          emit "if #{hkeys(h)}.len() > 1 { fail cx.rt.elsewhere(\"button_to with several params that are known when the page runs\") }"
+          walk(h) { |k, v| field.(k, v) }
+        end
+        return opt?(whole.type) ? some(whole) { |h| write.(h) } : write.(whole)
+      end
       (@button_params || {}).sort_by { |k, _| k.to_s }.each do |k, v|
         page "<input type=\"hidden\" name=\"#{ERB::Util.html_escape(k.to_s)}\""
         attr("value", settle(v).then { |x| %i[int bool].include?(x.type) ? V.new(nil, :str, nil, [x]) : x })
@@ -751,6 +772,16 @@ module Bor
       end
       return dom_id_of(expr(args[0]), args[1] && expr(args[1])) if me.type[1] == ActionView::RecordIdentifier && n.name == :dom_id && [1, 2].include?(args.size)
       return rounded_number(n, args) if defined?(ActiveSupport::NumberHelper) && me.type[1] == ActiveSupport::NumberHelper && n.name == :number_to_rounded
+      if me.type[1] == ::Math && LOGS.include?(n.name) && args.size == 1
+        x = need(settle(expr(args[0])), n.name)
+        nope("Math.#{n.name}(#{show(x.type)})", n) unless %i[int float].include?(x.type)
+        # Ruby takes a whole number too large for a float apart itself.
+        x = held(x)
+        emit "if #{x.code} > 4503599627370496 { fail cx.rt.elsewhere(\"the logarithm of a very large number\") }" if x.type == :int && !x.lit
+        x = held(coerce(x, :float))
+        emit "if !(#{x.code} > 0.0) { fail cx.rt.elsewhere(\"the logarithm of a number that is not over nothing\") }"
+        return hold("rt.Sqlite.#{n.name}(#{x.code})", :float)
+      end
       if me.type[1] == ::Math && n.name == :sqrt && args.size == 1
         x = need(settle(expr(args[0])), :sqrt)
         nope("Math.sqrt(#{show(x.type)})", n) unless %i[int float].include?(x.type)

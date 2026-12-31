@@ -70,6 +70,11 @@ module Bor
       end
       super
     end
+    # `self.store`, where a local has the same name.
+    def on_call_node(n, used: true)
+      mine = n.receiver.is_a?(Prism::SelfNode) && n.arguments.nil? && n.block.nil? && @fn.mod.is_a?(Module) && %i[module object].include?(@fn.kind) && !(@fn.kind == :object && @fn.me)
+      (mine && held_value(@fn.mod, n.name, n)) || super
+    end
     def own(n, args)
       if n.receiver.nil? && args.empty? && !n.block && !@fn.vars.key?(n.name) && @fn.mod.is_a?(Module) && (v = held_value(@fn.mod, n.name, n)) then return v end
       super
@@ -120,7 +125,7 @@ module Bor
           nope("`#{n.name}` on a Concurrent::Map the process keeps", n) unless as
           n = Hashes::Rewritten.new(n, args, n.block, as)
         end
-        nope("`#{n.name}` on #{show(me.type)}", n) unless %i[read exist? write delete fetch increment decrement].include?(n.name)
+        nope("`#{n.name}` on #{show(me.type)}", n) unless %i[read read_multi exist? write delete fetch increment decrement].include?(n.name)
         was, @cache_at = @cache_at, me.type[1]
         begin
           return rails_cache_call(me, n, args, used)

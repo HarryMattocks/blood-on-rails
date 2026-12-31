@@ -265,10 +265,14 @@ module Bor
       v = vals.size == 1 ? settle(vals[0]) : nil
       unless v && (opts.keys - %i[delimiter separator]).empty? && (%i[str safe].include?(bare(v.type)) || v.type == :nil)
         return super(n, args) unless v && vals.size == 1 && args.size == 1 + (opts.empty? ? 0 : 1) && !args[0].is_a?(Prism::SplatNode)
+        if opt?(v.type) && v.type[1] == :int
+          up = method(:do_number_with_delimiter).super_method
+          return safe_block(v) { |x| up.call(n, [given(x, n), *args.drop(1)]) }
+        end
         it = given(v, n)
         return super(n, [it, *args.drop(1)])
       end
-      return NIL if v.type == :nil
+      return V.new(".None", :nil) if v.type == :nil
       f = I18n.t(:"number.format", locale: t_lang, default: {})
       mark = ->(k, d) { opts[k] ? (opts[k].lit.is_a?(String) ? opts[k].lit : nope("number_with_delimiter with #{k}: worked out", n)) : f.fetch(k, d).to_s }
       delim, sep = mark.(:delimiter, ","), mark.(:separator, ".")

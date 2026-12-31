@@ -12,6 +12,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <errno.h>
+#include <math.h>
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
@@ -103,3 +104,7 @@ int32_t bor_enter(uint64_t route, const char *path, size_t n) {
   return 0;
 }
 void bor_leave(void) { if (seen) __atomic_store_n(&seen->in, 0, __ATOMIC_RELEASE); }
+
+double bor_log10(double x) { return log10(x); }
+double bor_log2(double x) { return log2(x); }
+double bor_log(double x) { return log(x); }
