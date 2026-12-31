@@ -451,6 +451,19 @@ module Bor
       super
     end
 
+    # asset_path("landing/poster.webp"): the address the file's digest gives, known where the app is built.
+    def do_asset_path(n, args)
+      v = args.size == 1 ? expr(args[0]) : nil
+      nope("asset_path of a name that is worked out", n) unless v && v.lit.is_a?(String)
+      from_ruby(ActionController::Base.helpers.asset_path(v.lit))
+    end
+    # A link to what is one of several kinds (an address out of a hash whose values are texts and words): to the
+    # text or record it is; nothing and a word are Rails' to link to.
+    def address(v, full: false)
+      return super unless any?(v.type)
+      settle(fan(held(v)) { |x| %i[nil sym].include?(x.type) ? nope("a link to #{show(x.type)}") : address(x, full:) })
+    end
+
     # Pair.new(*list), for a Data or Struct with no initialize of its own and a list whose length is only known when
     # it runs: with one thing for each member it is made of them; with any other number, or with what is no list, it
     # is Rails' to say.

@@ -76,6 +76,9 @@ module LibraryHelper
   # The titles of what it is handed, be it pieces one by one, a query of them, or nothing.
   def titles_of(*pieces) = pieces.compact.uniq.map(&:title).join(" + ")
 
+  # Where the desk points its readers, each with a word for it.
+  WAYS = [ { path: "/library/guide", word: :guide, n: 1 }, { path: "/library/colours", word: :colours, n: 2 } ].freeze
+
   # The two sides of "A v B", each by the name its group has.
   SIDES = /\A(?<first_name>[^v]+?)\s*(?:\((?<first_seed>\d+)\))?\s+v\s+(?<second_name>[^(]+?)\s*(?:\((?<second_seed>\d+)\))?\z/
   def sides_of(line)
