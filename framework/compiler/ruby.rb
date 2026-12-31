@@ -466,7 +466,7 @@ module Bor
       @fn.lines.concat(code)
       emit "#{r} = #{coerce(v, t).code}" unless v.type == :never
       emit "} else {"
-      if !both && opt?(now.type) && now.type[1] != :bool then emit "if #{now.code} is .Some(x) { #{r} = #{coerce(V.new("x", now.type[1]), t).code} }"
+      if !both && opt?(now.type) && now.type[1] != :bool then there_as(now, t, r)
       else emit "#{r} = #{coerce(now, t).code}" end
       emit "}"
       V.new(r, t)

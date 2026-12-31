@@ -567,10 +567,18 @@ module Bor
       emit "#{r} = #{coerce(b, t).code}" unless b.type == :never
       unless a.type == :nil
         emit "} else {"
-        if ta == a.type then emit "#{r} = #{coerce(a, t).code}" else emit "if #{a.code} is .Some(x) { #{r} = #{coerce(V.new("x", ta), t).code} }" end
+        if ta == a.type then emit "#{r} = #{coerce(a, t).code}" else there_as(a, t, r) end
       end
       emit "}"
       V.new(r, t)
+    end
+
+    # What is in `a`, when there is something, made to fit and put into `r`: also where that takes lines of its own.
+    def there_as(a, t, r)
+      x = tmp
+      emit "if #{a.code} is .Some(#{x}) {"
+      emit "#{r} = #{coerce(V.new(x, a.type[1]), t).code}"
+      emit "}"
     end
 
     # Which of the errors compiled code raises a `rescue` takes. One that only other code raises is never met here.

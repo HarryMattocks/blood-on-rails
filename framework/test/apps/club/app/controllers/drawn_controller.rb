@@ -15,6 +15,7 @@ class DrawnController < ApplicationController
     when "text" then render "drawn/plain", formats: :text, layout: false
     when "words" then words
     when "walked" then walked
+    when "either" then either
     when "tallied" then tallied
     when "ruled" then ruled
     when "parsed" then parsed
@@ -102,6 +103,15 @@ class DrawnController < ApplicationController
     bare = index.tap { |h| h.default_proc = nil }
     kinds = params[:kinds].to_s.split(",").flat_map { |k| KINDS_OF.fetch(k, k) }
     render plain: [ index["none"].inspect, bare["none"].inspect, index.size, index.map { |k, v| "#{k}:#{v.sum}" }.join(","), kinds.join("+") ].join(" ")
+  end
+  # One list, or another whose things may be missing.
+  def either
+    numbers = params[:n].to_s.split(",").map(&:to_i).presence || Note.order(:id).limit(3).map(&:entry_id)
+    kept = Array(params[:n].presence&.split(",")).map(&:to_i)
+    kept = kept.presence || [ nil, 4 ]
+    chosen = nil
+    chosen ||= params[:n] ? [ 1, 2 ] : [ nil ]
+    render plain: [ numbers, kept, chosen ].map(&:inspect).join("|")
   end
   def sort_word(word, found)
     if word.match?(/\A\d+\z/) then found[:numbers] << word.to_i

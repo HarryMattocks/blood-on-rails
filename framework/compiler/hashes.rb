@@ -98,7 +98,12 @@ module Bor
         r = tmp
         emit "let #{r}: #{blood(t)} = #{zero(t)}"
         (kinds_of(v.type) & want).each_with_index do |m, i|
-          emit "#{"else " if i.positive?}if #{v.code} is #{m == :nil ? ".N" : ".K#{kind_id(m)}(x)"} { #{r} = #{m == :nil ? zero(t) : coerce(V.new("x", m), t, node).code} }"
+          x = tmp
+          code, y = lines { m == :nil ? V.new(zero(t), t) : coerce(V.new(x, m), t, node) }
+          emit "#{"else " if i.positive?}if #{v.code} is #{m == :nil ? ".N" : ".K#{kind_id(m)}(#{x})"} {"
+          @fn.lines.concat(code)
+          emit "#{r} = #{y.code}"
+          emit "}"
         end
         return V.new(r, t)
       end
