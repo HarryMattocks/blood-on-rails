@@ -18,6 +18,13 @@ require "action_cable/engine"
 # you've limited to :test, :development, or :production.
 Bundler.require(*Rails.groups)
 
+# Gems that hook into every controller, for the test of what compiled code makes of them (CLUB_GEMS=1). They are
+# required here, before the app is made, so that what they add at the start is added.
+if ENV["CLUB_GEMS"] == "1"
+  require "audited"
+  require "wicked_pdf"
+end
+
 module Club
   class Application < Rails::Application
     # Initialize configuration defaults for originally generated Rails version.

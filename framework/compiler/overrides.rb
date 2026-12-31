@@ -18,11 +18,21 @@ module Bor
     KNOWN_ABOVE = %i[read_fragment write_fragment fragment_exist? expire_fragment combined_fragment_cache_key]
     # Gems whose own versions are followed where they matter (assets.rb, streams.rb).
     FOLLOWED = %r{/gems/(propshaft|importmap-rails|turbo-rails|stimulus-rails|jbuilder)-\d}
+    # A gem's own version that only adds a case of its own and hands everything else on (`render` of wicked_pdf 2.8.2:
+    # `render_with_wicked_pdf(options)` where the first thing given is a hash with :pdf in it, else `super`), read at
+    # these digests. A render with pdf: is not compiled (names.rb), so compiled code only ever takes the `super`.
+    PASSED_ON = { "wicked_pdf/pdf_helper.rb" => [%w[8cb1ca62e3faaa6e], %i[render render_to_string]] }.freeze
+    def passed_on?(m)
+      file = m.source_location&.first.to_s
+      known = PASSED_ON.find { |end_of, _| file.end_with?("/lib/#{end_of}") } or return false
+      known[1][1].include?(m.name) && known[1][0].include?(Digest::SHA256.file(file).hexdigest[0, 16])
+    end
     def overridden(k)
       (k.instance_methods + k.private_instance_methods - Object.instance_methods - Object.private_instance_methods).uniq.select do |name|
         next false unless @app.find_def(k, name)
         m = k.instance_method(name)
         next false if FOLLOWED.match?(m.source_location&.first.to_s)
+        next false if passed_on?(m)
         while (m = m.super_method)
           file = m.source_location&.first
           break true if file && @app.framework?(file) && !file.start_with?("(eval", "<") && !file.end_with?("routing/route_set.rb", "helpers.rb") && m.owner.name

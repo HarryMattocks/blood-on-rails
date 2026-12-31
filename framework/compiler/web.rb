@@ -393,6 +393,18 @@ module Bor
             # One of Rails' own, such as no_store.
             raise Unsupported.new("the #{kind} callback #{filter}", cls) unless m || (kind != :around && %i[no_store expires_now reset_session].include?(filter) && respond_to?(:"do_#{filter}", true))
             run = -> { m ? call_def(m, nil, [], m.node, kind: :controller, mod: m.owner) : send(:"do_#{filter}", nil, []) }
+          when ->(x) { defined?(::Audited::Sweeper) && x.instance_of?(::Audited::Sweeper) }
+            # audited 5.8.0, lib/audited/sweeper.rb: around every action it keeps the controller, the request's address
+            # and id, and a way to ask who is signed in, for the audits written while the action runs, and forgets
+            # them after it. Compiled code writes no record that is audited (writes.rb), so nothing reads what is kept;
+            # what is left of it is that the request is asked for its address. That is an error in one case only: a
+            # request that names its own address (Client-Ip) beside what the proxies say (ActionDispatch::RemoteIp).
+            # A request with that header is Rails' to judge; any other has an address and nothing happens.
+            at = filter.method(:around).source_location[0]
+            raise Unsupported.new("the around callback Audited::Sweeper, in a version that has not been read", cls) unless kind == :around && conds.empty? && Digest::SHA256.file(at).hexdigest[0, 16] == "4010780d97d55c77"
+            (@headers ||= {})["client-ip"] = true
+            emit "if cx.rt.header(\"client-ip\") is .Some(_) { fail cx.rt.elsewhere(\"a request that names its own address, asked for it by the audited gem\") }"
+            next chain.(i + 1)
           when Proc
             file, line = filter.source_location
             if file.end_with?("metal/allow_browser.rb")

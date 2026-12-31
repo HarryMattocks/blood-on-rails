@@ -74,6 +74,7 @@ module Bor
           elsif all.any? { _1.name == m.locking_column.to_s } then "a lock by version"
           elsif m.respond_to?(:encrypted_attributes) && m.encrypted_attributes.to_a.any? then "encrypted attributes"
           elsif m.readonly_attributes.any? then "attributes that may not change"
+          elsif m.respond_to?(:audited_options) then "audits of every change (the audited gem), which are Rails' to write"
           elsif m.default_scopes.any? then "a default scope"
           elsif (r = m.reflect_on_all_associations.find { _1.options[:autosave] && !rails_own?(_1) }) then "the association #{r.name}, which is saved with it"
           elsif (r = m.reflect_on_all_associations(:belongs_to).find { _1.options[:counter_cache] }) then "a counter kept on #{r.name}"

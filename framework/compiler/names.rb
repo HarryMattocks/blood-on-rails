@@ -218,6 +218,11 @@ module Bor
       end
     end
     def free_call(n, args, used)
+      # render pdf: ... is wicked_pdf's to make, where the app has that gem (overrides.rb, PASSED_ON).
+      if %i[render render_to_string].include?(n.name) && n.receiver.nil? && defined?(::WickedPdf::PdfHelper) && (h = args[0]) && (h.is_a?(Prism::KeywordHashNode) || h.is_a?(Prism::HashNode)) &&
+         h.elements.any? { |x| !x.is_a?(Prism::AssocNode) || !(x.key.is_a?(Prism::SymbolNode) || x.key.is_a?(Prism::StringNode)) || x.key.unescaped == "pdf" }
+        nope("#{n.name} with pdf:, or with names that are worked out, which wicked_pdf may take", n)
+      end
       if n.receiver.nil? && args.empty? && n.block.nil? && @fn.mod.is_a?(Module) && !@fn.mod.is_a?(Class) && @fn.mod.respond_to?(n.name) && (d = @app.find_def(@fn.mod, n.name, singleton: true)) &&
          d.node.parameters.nil? && d.node.body
         says = schema_answer(d.node.body, @fn.mod)

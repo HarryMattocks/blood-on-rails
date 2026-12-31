@@ -34,6 +34,11 @@ gem "activerecord-session_store", require: false
 # Answers packed for who asks for it, where CLUB_SQUEEZE=1 says so (config/initializers/squeeze.rb).
 gem "rack-brotli", require: false
 
+# Gems that put something of their own around every action, where CLUB_GEMS=1 says so (config/application.rb): the
+# audited gem keeps who asks for the audits of a request, wicked_pdf has a render of its own for PDFs.
+gem "audited", require: false
+gem "wicked_pdf", require: false
+
 # Reduces boot times through caching; required in config/boot.rb
 gem "bootsnap", require: false
 
