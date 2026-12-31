@@ -101,6 +101,74 @@ module Bor
       end
       n.name == :ordinal ? suffix : V.new(nil, :str, nil, [me, suffix])
     end
+    # render("card", video:, **card_locals(video)), where the helper gives one of several hashes written in it
+    # ({ event: }, { event:, sub: }, ...): which of them is known when the page runs, by the names it has. The
+    # partial is called once for each shape the helper can give, with those names, and the one that fits is taken.
+    def write_tag_render(n, args, block)
+      kw = args.last
+      splats = kw.is_a?(Prism::KeywordHashNode) ? kw.elements.grep(Prism::AssocSplatNode) : []
+      return super unless splats.size == 1 && splats[0].value && view? && (shapes = hash_shapes(splats[0].value)) && shapes.size.between?(2, 12)
+      code, h = lines { settle(expr(splats[0].value)) }
+      return super unless h.type.is_a?(Array) && h.type[0] == :hash && h.type[1] == :sym
+      splice(code)
+      h = held(h)
+      at = splats[0].value
+      asked = ->(src) { expr(Prism.parse(src).value.statements.body[0].copy(receiver: given(h, at))) }
+      size = held(settle(asked.("x.size")))
+      # Which names it has is asked once, before the choice.
+      there = shapes.flatten.uniq.to_h { |k| [k, held(settle(asked.("x.key?(:#{k})"))).code] }
+      shapes.sort_by { -_1.size }.each_with_index do |keys, i|
+        emit "#{"} else " if i.positive?}if #{[ "#{size.code} == #{keys.size}", *keys.map { there[_1] } ].join(" && ")} {"
+        made = keys.empty? ? [] : Prism.parse("f(#{keys.map { "#{_1}: 0" }.join(", ")})").value.statements.body[0].arguments.arguments[0].elements
+        made = made.zip(keys).map { |e, k| e.copy(value: given(settle(asked.("x.fetch(:#{k})")), at)) }
+        rest = kw.elements - splats
+        super(n, [*args[0..-2], kw.copy(elements: rest + made)], block)
+      end
+      emit "} else { fail cx.rt.elsewhere(#{q("locals of a shape the helper is not seen to give (#{where_now})")}) }"
+      Ruby::NIL
+    end
+    # The names of each hash a helper can give, when every way out of it is a hash written with plain names, or
+    # another such helper; nil when it is not so.
+    def hash_shapes(node, depth = 0)
+      return nil unless depth < 5 && node.is_a?(Prism::CallNode) && node.receiver.nil? && node.block.nil? && @fn.raw_cls
+      c = Object.const_get(@fn.raw_cls)
+      d = (c._helper_methods.include?(node.name) && @app.find_def(c, node.name)) || @app.find_def(c._helpers, node.name) or return nil
+      outs = []
+      tails = lambda do |x|
+        case x
+        when nil then outs << nil
+        when Prism::StatementsNode then tails.(x.body.last)
+        when Prism::ParenthesesNode, Prism::BeginNode then tails.(x.is_a?(Prism::BeginNode) ? x.statements : x.body)
+        when Prism::IfNode then tails.(x.statements); tails.(x.subsequent)
+        when Prism::UnlessNode then tails.(x.statements); tails.(x.else_clause)
+        when Prism::ElseNode then tails.(x.statements)
+        when Prism::ReturnNode then outs << (x.arguments&.arguments&.size == 1 ? x.arguments.arguments[0] : nil)
+        else outs << x
+        end
+      end
+      returns = lambda do |x|
+        next if x.nil? || x.is_a?(Prism::DefNode) || x.is_a?(Prism::LambdaNode)
+        outs << (x.arguments&.arguments&.size == 1 ? x.arguments.arguments[0] : nil) if x.is_a?(Prism::ReturnNode)
+        x.compact_child_nodes.each(&returns)
+      end
+      body = d.node.body
+      tails.(body)
+      returns.(body) if body
+      shapes = outs.uniq.flat_map do |x|
+        x = x.body.body[0] while x.is_a?(Prism::ParenthesesNode) && x.body.is_a?(Prism::StatementsNode) && x.body.body.size == 1
+        if x.is_a?(Prism::HashNode) && x.elements.all? { _1.is_a?(Prism::AssocNode) && _1.key.is_a?(Prism::SymbolNode) }
+          [x.elements.map { _1.key.unescaped.to_sym }]
+        elsif x.is_a?(Prism::IfNode) && x.subsequent
+          # a choice written in one line: either side
+          inner = [x.statements, x.subsequent].map { |b| b = b.statements if b.is_a?(Prism::ElseNode); b&.body&.size == 1 ? b.body[0] : nil }
+          got = inner.map { |y| y.is_a?(Prism::HashNode) && y.elements.all? { _1.is_a?(Prism::AssocNode) && _1.key.is_a?(Prism::SymbolNode) } ? y.elements.map { _1.key.unescaped.to_sym } : (return nil) }
+          got
+        else
+          hash_shapes(x, depth + 1) || (return nil)
+        end
+      end
+      shapes.uniq(&:sort)
+    end
     # Whether objects of this class hold something no row can.
     def holds_more?(c) = (@unheld || {}).any? { |(k, _), _| k == c }
 

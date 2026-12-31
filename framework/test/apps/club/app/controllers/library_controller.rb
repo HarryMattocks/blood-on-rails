@@ -204,6 +204,10 @@ class LibraryController < ApplicationController
     render html: "<p>Shelved #{params[:n].to_i}</p>".html_safe
   end
 
+  # Slips, each given what a helper says of it: a hash of one shape or another.
+  def slips
+  end
+
   # What the database picks for each comment: one column or another, as a CASE written in SQL says.
   PICKED = "CASE WHEN comments.article_id > 1 THEN comments.article_id ELSE comments.id END"
   def picked

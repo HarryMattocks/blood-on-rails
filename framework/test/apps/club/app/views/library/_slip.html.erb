@@ -1,0 +1,2 @@
+<%# locals: (word:, tone: :plain, **more) -%>
+<li class="slip <%= tone %>"><%= word %><% if more[:shelf] %> on <%= more[:shelf] %><% end %><% if more.key?(:notes) %> (<%= more[:notes].join(", ") %>)<% end %> <%= more.keys.join("+") %><%= " late" if more[:late] %></li>

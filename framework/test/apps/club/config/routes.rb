@@ -72,6 +72,7 @@ Rails.application.routes.draw do
   get "library/lines" => "library#lines"
   get "library/stamps" => "library#stamps"
   get "library/margin" => "library#margin"
+  get "library/slips" => "library#slips"
   get "library/picked" => "library#picked"
   get "library/circles" => "library#circles"
   scope "(:locale)", locale: /fr|ar/ do

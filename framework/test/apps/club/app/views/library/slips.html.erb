@@ -1,0 +1,9 @@
+<% content_for :title, "Slips" %>
+<ul>
+  <% %w[novel poem play atlas].each_with_index do |word, i| %>
+    <%= render("library/slip", word: word, **slip_locals(word, i + params[:n].to_i)) %>
+  <% end %>
+  <%= render "library/slip", word: "last", tone: :loud, **slip_locals(params[:word].to_s, 2) %>
+</ul>
+<p><%= radio_button_tag :pick, params[:word].to_s, params[:n].to_i > 1 %> <%= radio_button_tag "pick[x]", "a b.#{params[:n]}é" %> <%= radio_button_tag :pick, params[:n].to_i %>
+<% %w[novel poem].each do |word| %><%= radio_button_tag :kind, word, word == params[:word], id: "kind_#{word}", class: "sr-only" %><% end %></p>

@@ -86,4 +86,16 @@ module LibraryHelper
     side = ->(which) { "#{m["#{which}_name"]}#{" seeded #{m["#{which}_seed"]}" if m["#{which}_seed"]}" }
     "#{side.("first")} against #{side.("second")}"
   end
+
+  # What a slip is given beside its word: one of several hashes, by what the word and its place are.
+  def slip_locals(word, at)
+    shelf = at.even? ? "top" : "low"
+    return slip_notes(word, late: at > 3) if word.start_with?("p")
+    at > 1 ? { shelf: } : { shelf:, tone: :quiet }
+  end
+
+  def slip_notes(word, late:)
+    return { notes: [ word.size.to_s, word.upcase ], late: } if word.size > 4
+    word.empty? ? {} : { notes: [] }
+  end
 end

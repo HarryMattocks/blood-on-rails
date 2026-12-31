@@ -182,6 +182,7 @@ for p in ["/fr/tongues","/ar/tongues?n=7&kind=poem","/en/tongues","/fr/tongues?l
 for p in ["circles","circles?q=Zo%C3%AB&y=2024&slug=zoe-s-table","circles?q=%C3%A9owls%20%E2%80%9Cpoets%E2%80%9D&y=2021","circles?q=Zo%CE%BB&y=2024","circles?q=night%20owl","circles?q=the%20HARBOR%20lot&y=2019&day=mon","circles?q=marginalia&y=2023&slug=poets-corner","circles?q=owls%20and%20poets&y=2022&day=sat","circles?q=zoe&y=2018&slug=nope","circles?q=owlish&y=2030&day=fri","circles?y=1990","circles?q=poets&y=2022&day=nope"]: go("library "+p,get("/library/"+p))
 # Where a word ends beside a letter of another script than Latin is Ruby's to know (\b): Rails answers.
 rails_answers("library circles, a word in Greek",get("/library/circles?q=%CE%BBowls&y=2024"))
+for p in ["slips","slips?n=1","slips?n=3&word=poetry","slips?n=4&word=pi","slips?word="]: go("library "+p,get("/library/"+p))
 for p in ["picked","picked?n=1","picked?n=0","picked?n=99"]: go("library "+p,get("/library/"+p))
 for p in ["stamps","stamps?n=1","stamps?n=1&mark=1","stamps?n=1&spelt=1&c=1","stamps?n=8&c=1","stamps?n=0","stamps?n=2&c=70"]: go("library "+p,get("/library/"+p))
 # Asked again, the page comes off the shelf; and one asked for the first time with its mark already right is "not modified", said by the shelf.

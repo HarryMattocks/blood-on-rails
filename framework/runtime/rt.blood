@@ -1909,6 +1909,11 @@ pub fn Rt.json_only(mut r: Rt, s: S, c: u8) -> S fails { Raise } {
     }
     s
 }
+/// The same for a list, saying where the code reads it.
+pub fn Rt.json_list(mut r: Rt, s: S, place: str) -> S fails { Raise } {
+    if !r.json_starts(s, '[') { fail r.elsewhere("a JSON value that is no list, where the code reads one (${place})") }
+    s
+}
 pub fn Rt.json_get(mut r: Rt, s: S, key: S) -> Option<S> fails { Raise } {
     let _ = r.json_only(s, '{')?
     let found: Option<S> = .None

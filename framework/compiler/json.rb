@@ -155,7 +155,7 @@ module Bor
       emit "#{slot(arrays(t), list)}.append_copy(#{l})"
       list
     end
-    def json_items(me) = hold(list_from("json_values", V.new(hold("cx.rt.json_only(#{me.code}, '[')?", me.type).code, me.type), [:opt, me.type]), [:arr, [:opt, me.type]])
+    def json_items(me) = hold(list_from("json_values", V.new(hold("cx.rt.json_list(#{me.code}, #{q(where_now)})?", me.type).code, me.type), [:opt, me.type]), [:arr, [:opt, me.type]])
     def json_pairs(me)
       h = hash_new(me.type == :jsonx ? :sym : :str, [:opt, me.type])
       emit "#{hkeys(h)}.append_copy(cx.rt.json_keys(#{me.code})?)"
