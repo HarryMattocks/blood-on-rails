@@ -5,6 +5,7 @@ pub shareable extern service Ssl {
     fn random(mut to: [u8]) -> i32 = "bor_c_random";
     fn equal(a: [u8], b: [u8]) -> i32 = "bor_c_equal";
     fn sha256(p: [u8], mut to: [u8]) = "bor_c_sha256";
+    fn md5(p: [u8], mut to: [u8]) -> i32 = "bor_c_md5";
     fn hmac(key: [u8], p: [u8], mut to: [u8]) -> i32 = "bor_c_hmac";
     fn pbkdf2(pass: [u8], salt: [u8], rounds: i32, mut to: [u8]) -> i32 = "bor_c_pbkdf2";
     fn seal(key: [u8], iv: [u8], p: [u8], mut to: [u8]) -> i32 = "bor_c_seal";
@@ -41,6 +42,10 @@ pub fn random(n: u64) -> Option<Vec<u8>> needs { Ssl } {
 }
 /// In a time that does not depend on where they differ.
 pub fn equal(a: [u8], b: [u8]) -> bool needs { Ssl } { Ssl.equal(a, b) != 0 }
+/// Not for anything secret: the mark an app makes of a text of its own.
+pub fn md5(p: [u8]) -> Option<Vec<u8>> needs { Ssl } { let o = room(16)
+    if Ssl.md5(p, mut o) != 0 { return .None }
+    .Some(o) }
 pub fn sha256(p: [u8]) -> Vec<u8> needs { Ssl } { let o = room(32)
     Ssl.sha256(p, mut o)
     o }

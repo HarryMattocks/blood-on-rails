@@ -1293,6 +1293,50 @@ pub fn Rt.markup_text(mut r: Rt, s: S, prune: bool, known: S) -> Option<S> {
 fn letter(c: u8) -> bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
 fn alnum(c: u8) -> bool { letter(c) || (c >= 48 && c <= 57) }
 
+/// Digest::MD5.hexdigest(text).
+pub fn Rt.md5_hex(mut r: Rt, s: S) -> S needs { crypt.Ssl } fails { Raise } {
+    if crypt.md5(r.view(s)) is .Some(d) { let t = std.enc.hex_str(d)
+        return r.str(t) }
+    fail r.elsewhere("MD5, which this machine does not give")
+}
+/// SQL asked once, for its rows as they come (connection.select_rows): not kept among the prepared statements,
+/// since its values are written into it. It is let go when its rows are through, or on the first thing that fails.
+pub fn Rt.rows_open(mut r: Rt, sql: S) -> u64 needs { Sqlite } fails { Raise } {
+    let text = r.owned(sql)
+    let s = Sqlite.prepare(r.db, text)
+    if s == 0 { fail r.db_error() }
+    s
+}
+pub fn Rt.rows_step(mut r: Rt, st: u64) -> bool needs { Sqlite } fails { Raise } {
+    let k = Sqlite.step(st)
+    if k < 0 { let e = r.db_error()
+        Sqlite.finish(st)
+        fail e }
+    if k == 0 { Sqlite.finish(st) }
+    k == 1
+}
+/// What kind of value a place of the row holds: 0 nil, 1 a whole number, 2 a Float, 3 a text, 4 a moment, 5 true or
+/// false. Any other is Rails' to read.
+pub fn Rt.rows_kind(mut r: Rt, st: u64, i: i32) -> i32 needs { Sqlite } fails { Raise } {
+    let k = Sqlite.kind(st, i)
+    if k == 9 { Sqlite.finish(st)
+        fail r.elsewhere("a value the database gave of a kind that is not read here") }
+    k
+}
+
+/// The SQL of a query that picks what it is written to pick, with what follows its conditions (GROUP BY, HAVING).
+/// One that is ordered or cut would need that after it, and is Rails' to write.
+pub fn Rt.rel_sql_tail(mut r: Rt, of: u32, head: S, tail: S) -> S fails { Raise } {
+    let q = r.rels[of.to_u64()]
+    if q.order.len() > 0 || q.limit >= 0 || q.offset > 0 { fail r.elsewhere("the SQL of a query written for its SQL that is ordered or cut") }
+    let sql = w_rel_sql(mut r, of, head)?
+    if tail.len() == 0 { return sql }
+    let at = r.begin()
+    r.add(sql)
+    r.add(tail)
+    r.done(at)
+}
+
 /// Whether everything written to the answer since `at` is blank; if so it is taken off again.
 pub fn Rt.out_blank(mut r: Rt, at: u64) -> bool {
     let n = r.out.len()

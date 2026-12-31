@@ -98,7 +98,12 @@ module Bor
       end
       return V.new("rt.modulo(#{me.code}, 1_000_000)", :int) if me.type == :time && n.name == :usec && args.empty?
       # Time.now.to_f: the seconds, with what the clock has past them.
-      return hold("(#{me.code}.to_f64() / 1000000.0)", :float) if me.type == :time && n.name == :to_f && args.empty?
+      # As Ruby works it out: the moment's nanoseconds made a Float, then divided (not its microseconds by a million,
+      # which is now and then another Float in the last place).
+      if %i[time ztime].include?(me.type) && n.name == :to_f && args.empty?
+        at = me.type == :ztime ? moment(held(me)) : me
+        return hold("((#{at.code} * 1000).to_f64() / 1000000000.0)", :float)
+      end
       if n.name == :strftime && args.size == 1 && %i[time ztime date].include?(me.type) && !n.is_a?(Hashes::Rewritten) && (f = expr(args[0])).lit.nil?
         me = held(me)
         return kinds(f) do |x|

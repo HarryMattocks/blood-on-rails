@@ -179,6 +179,13 @@ class LibraryController < ApplicationController
     render html: "<p>Shelved #{params[:n].to_i}</p>".html_safe
   end
 
+  # The stamps of the first articles, each a digest of the moments it hangs on.
+  def stamps
+    articles = Article.order(:id).limit(params[:n].presence&.to_i || 3).to_a
+    stamps = Stamps.new(articles)
+    render plain: articles.map { |a| "#{a.id}: #{stamps.for(a, params[:c].to_i) if params[:mark].present?}#{stamps.spelt(a, params[:c].to_i) if params[:spelt].present?} #{stamps.said(a)}" }.join("\n") + "\ncomments: #{stamps.any?("c")}, pictures: #{stamps.any?("z")}"
+  end
+
   # What the shelf keeps for a number.
   def shelf
     page = Rails.cache.read([ "library/shelved", params[:n].to_i ])

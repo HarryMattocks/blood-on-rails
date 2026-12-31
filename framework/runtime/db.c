@@ -28,6 +28,9 @@ int32_t bor_db_step(uint64_t s) { int r = sqlite3_step(ST(s)); return r == SQLIT
 void bor_db_reset(uint64_t s) { sqlite3_reset(ST(s)); }
 int32_t bor_db_is_null(uint64_t s, int32_t i) { return sqlite3_column_type(ST(s), i) == SQLITE_NULL; }
 int32_t bor_db_is_text(uint64_t s, int32_t i) { return sqlite3_column_type(ST(s), i) == SQLITE_TEXT; }
+/* a row asked for as it comes: how many values, and what each is (0 null, 1 integer, 2 float, 3 text, 9 other) */
+int32_t bor_db_cols(uint64_t s) { return sqlite3_column_count(ST(s)); }
+int32_t bor_db_kind(uint64_t s, int32_t i) { int t = sqlite3_column_type(ST(s), i); return t == SQLITE_NULL ? 0 : t == SQLITE_INTEGER ? 1 : t == SQLITE_FLOAT ? 2 : t == SQLITE_TEXT ? 3 : 9; }
 int64_t bor_db_col_int(uint64_t s, int32_t i) { return sqlite3_column_int64(ST(s), i); }
 double bor_db_col_real(uint64_t s, int32_t i) { return sqlite3_column_double(ST(s), i); }
 uint64_t bor_db_col_len(uint64_t s, int32_t i) { sqlite3_column_text(ST(s), i); return (uint64_t)sqlite3_column_bytes(ST(s), i); }

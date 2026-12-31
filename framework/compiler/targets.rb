@@ -124,8 +124,97 @@ module Bor
       _, v = lines { whole_text(expr(node)) }
       v.type == :str && v.lit.nil? && !(v.parts && v.parts[0] == :list)
     end
+    # ---------- a query written for its SQL ----------
+
+    # Model.where(...).group(:x).select("'d', x, NULL, MAX(updated_at)").to_sql: a query that picks what it is
+    # written to pick (no `*` among it), wanted as SQL to go into other SQL (a UNION). Its SQL is written where the
+    # select stands (sqltext.rb's kind of SQL, with its values in it); `having("...")` adds to it, `to_sql` gives
+    # it. A select that names every thing it picks (`x AS y`) in a way records can be read from stays what it was.
+    def blood(t) = t == :sqlsel ? "rt.S" : super
+    def show(t) = t == :sqlsel ? "a query written for its SQL" : super
+    def written_pick(c, args, n)
+      return unless n.name == :select && args.size == 1 && !n.block && args[0].is_a?(Prism::StringNode)
+      items = apart(args[0].unescaped).map(&:strip)
+      return if items.any? { _1 == "*" || _1.end_with?(".*") }
+      return items unless items.all? { _1.match?(/\sas\s/i) }
+      # every thing named: for its SQL only when records could not be read from it
+      fields = begin
+        lines { more_fields(c, n, args) }[1]
+      rescue Unsupported
+        nil
+      end
+      fields.nil? || fields.any? { |_, f| f.type.nil? } ? items : nil
+    end
+    def sql_of(rel, c, pick, tail) = hold("cx.rt.rel_sql_tail(#{(rel.code ? rel : rel_new(c)).code}, #{text("SELECT #{pick} FROM #{tq(c)}")}, #{text(tail)})?", :sqlsel)
+    def sqlsel_call(me, n, args, _used)
+      case n.name
+      when :to_sql then args.empty? && !n.block ? V.new(me.code, :sqlq) : nil
+      when :having
+        sql = args.size == 1 && !n.block && whole_text(expr(args[0])).lit
+        nope("having with #{args.map(&:slice).join(", ")}", n) unless sql.is_a?(String) && !sql.include?("?")
+        me = held(me)
+        at = tmp
+        emit "let #{at} = cx.rt.begin()"
+        emit "cx.rt.add(#{me.code})"
+        emit "cx.rt.add(#{text(" HAVING (#{sql})")})"
+        hold("cx.rt.done(#{at})", :sqlsel)
+      end
+    end
+    def grouped_call(me, n, args, used)
+      g = me.lit
+      items = written_pick(g.rel.type[1], args, n)
+      return super unless items && g.having.nil? && !g.more
+      sql_of(g.rel, g.rel.type[1], args[0].unescaped, " GROUP BY #{g.fields.map(&:sql).join(", ")}")
+    end
+    # connection.select_rows(sql): the rows the database gives for SQL made of queries, each a list of its values
+    # as Rails' adapter hands them over: nil, a whole number, a Float, a text, true or false, and on PostgreSQL a
+    # moment for a timestamp. A value of any other kind (an exact number, a date) is Rails' to read.
+    # A Float among the things of a list that are joined into a text: as Float#to_s writes it.
+    def add_text(p)
+      return super unless p.is_a?(V) && p.type == :float && !p.parts
+      emit "cx.rt.add_float(#{p.code})?" # straight into the text that is being built
+    end
+    ROW_KINDS = %i[nil int float str time bool].freeze
+    def class_call(me, n, args, used)
+      k = me.type[1]
+      if defined?(Digest::MD5) && k == Digest::MD5 && n.name == :hexdigest && args.size == 1 && !n.block
+        v = need(settle(expr(args[0])), :hexdigest)
+        nope("Digest::MD5.hexdigest of #{show(v.type)}", n) unless %i[str safe].include?(v.type)
+        return hold("cx.rt.md5_hex(#{v.code})?", :str)
+      end
+      return V.new(nil, :connection) if n.name == :connection && args.empty? && !n.block && k.is_a?(Class) && defined?(ActiveRecord::Base) && k <= ActiveRecord::Base && k.method(:connection).owner.name.to_s.start_with?("ActiveRecord")
+      super
+    end
+    def connection_call(me, n, args, used)
+      return super unless n.name == :select_rows && args.size.between?(1, 2) && !n.block
+      sql = settle(expr(args[0]))
+      nope("select_rows of #{show(sql.type)}", n) unless %i[sqlq str].include?(sql.type)
+      cell = ROW_KINDS.reduce { |a, b| union(a, b) }
+      rows = new_list([:arr, cell])
+      st, i, k, c = tmp, tmp, tmp, tmp
+      emit "let #{st} = cx.rt.rows_open(#{sql.code})?"
+      emit "while cx.rt.rows_step(#{st})? {"
+      row = new_list(cell)
+      emit "let #{i}: i32 = 0"
+      emit "while #{i} < rt.Sqlite.cols(#{st}) {"
+      emit "let #{k} = cx.rt.rows_kind(#{st}, #{i})?"
+      emit "let #{c}: #{blood(cell)} = #{zero(cell)}"
+      [[1, :int, "rt.Sqlite.col_int(#{st}, #{i})"], [2, :float, "rt.Sqlite.col_real(#{st}, #{i})"], [3, :str, "(cx.rt.col_str(#{st}, #{i}) ?? rt.S { v: 0 })"],
+       [4, :time, "(cx.rt.col_time(#{st}, #{i}) ?? 0)"], [5, :bool, "(rt.Sqlite.col_int(#{st}, #{i}) != 0)"]].each do |kind, t, code|
+        emit "if #{k} == #{kind} {"
+        emit "#{c} = #{coerce(hold(code, t), cell, n).code}"
+        emit "}"
+      end
+      emit "#{slot(arrays(cell), row)}.push(#{c})"
+      emit "#{i} += 1"
+      emit "}"
+      emit "#{slot(arrays([:arr, cell]), rows)}.push(#{row.code})"
+      emit "}"
+      rows
+    end
     # The first and the last of a query that already has its rows are of those rows, as Rails has them.
     def rel_call(me, n, args, used)
+      return sql_of(me, me.type[1], args[0].unescaped, "") if written_pick(me.type[1], args, n)
       return where_text(me, n, args, used) if n.name == :where && args.size == 1 && !n.block && me.code && put_together?(args[0])
       return super unless %i[first last].include?(n.name) && args.empty? && !n.block && me.code
       c = me.type[1]
@@ -149,6 +238,22 @@ module Bor
     # record&.association(:name)&.loaded?: nothing for no record, and for a record what loaded? says here (no).
     def on_call_node(n, used: true)
       r = n.receiver
+      # nil.to_f is 0.0 and nil.to_i is 0: so for what may be nil, or is one of several kinds with nil among them.
+      if %i[to_f to_i].include?(n.name) && n.arguments.nil? && !n.block && r && !n.safe_navigation? && !n.is_a?(Hashes::Rewritten)
+        _, seen = lines { settle(expr(r)) }
+        zero_of = -> { from_ruby(n.name == :to_f ? 0.0 : 0) }
+        if seen.type == :nil then expr(r); return zero_of.()
+        elsif opt?(seen.type) || (any?(seen.type) && kinds_of(seen.type).include?(:nil))
+          v = held(settle(expr(r)))
+          one = ->(x) { x.type == :nil ? zero_of.() : settle(typed_call(x, n, [], true) || nope("`#{n.name}` on #{show(x.type)}", n)) }
+          return settle(fan(v, &one)) if any?(v.type)
+          t = n.name == :to_f ? :float : :int
+          out = tmp
+          emit "let #{out}: #{blood(t)} = #{zero(t)}"
+          some(v) { |x| emit "#{out} = #{coerce(one.(x), t, n).code}" }
+          return V.new(out, t)
+        end
+      end
       # query.arel.exists, given to `where`: "EXISTS (the query)", SQL made of a query like any `to_sql` (sqltext.rb).
       if n.name == :exists && n.arguments.nil? && !n.block && r.is_a?(Prism::CallNode) && r.name == :arel && r.arguments.nil? && !r.block && r.receiver
         q = settle(expr(r.receiver))

@@ -540,6 +540,8 @@ pub shareable extern service Sqlite {
     fn finish(s: u64) = "bor_db_finish";
     fn is_null(s: u64, i: i32) -> i32 = "bor_db_is_null";
     fn is_text(s: u64, i: i32) -> i32 = "bor_db_is_text";
+    fn cols(s: u64) -> i32 = "bor_db_cols";
+    fn kind(s: u64, i: i32) -> i32 = "bor_db_kind";
     fn col_int(s: u64, i: i32) -> i64 = "bor_db_col_int";
     fn col_real(s: u64, i: i32) -> f64 = "bor_db_col_real";
     fn col_len(s: u64, i: i32) -> u64 = "bor_db_col_len";

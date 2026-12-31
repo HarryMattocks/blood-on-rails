@@ -89,6 +89,15 @@ void bor_db_finish(uint64_t h) {
 }
 int32_t bor_db_is_null(uint64_t h, int32_t i) { return PQgetisnull(ST(h)->r, ST(h)->row, i); }
 /* text, varchar, bpchar, name */
+/* a row asked for as it comes: how many values, and what each is as Rails' adapter reads it: 0 null, 1 a whole
+   number (int2, int4, int8, oid), 2 a float, 3 a text (text, varchar, bpchar, name, unknown), 4 a timestamp without
+   zone, 5 a boolean, 9 anything else */
+int32_t bor_db_cols(uint64_t h) { return ST(h)->r ? PQnfields(ST(h)->r) : 0; }
+int32_t bor_db_kind(uint64_t h, int32_t i) {
+  if (PQgetisnull(ST(h)->r, ST(h)->row, i)) return 0;
+  Oid t = PQftype(ST(h)->r, i);
+  return t == 20 || t == 21 || t == 23 || t == 26 ? 1 : t == 700 || t == 701 ? 2 : t == 25 || t == 1043 || t == 1042 || t == 19 || t == 705 ? 3 : t == 1114 ? 4 : t == 16 ? 5 : 9;
+}
 int32_t bor_db_is_text(uint64_t h, int32_t i) { Oid t = PQftype(ST(h)->r, i); return t == 25 || t == 1043 || t == 1042 || t == 19; }
 int64_t bor_db_col_int(uint64_t h, int32_t i) { const char *t = PQgetvalue(ST(h)->r, ST(h)->row, i); return *t == 't' ? 1 : *t == 'f' ? 0 : atoll(t); }
 double bor_db_col_real(uint64_t h, int32_t i) { return strtod(PQgetvalue(ST(h)->r, ST(h)->row, i), 0); }

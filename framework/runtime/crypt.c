@@ -25,6 +25,12 @@ void bor_c_sha256(const unsigned char *p, size_t n, unsigned char *to, size_t ro
   if (!c) c = EVP_MD_CTX_new();
   if (!c || EVP_DigestInit_ex2(c, md256(), 0) != 1 || EVP_DigestUpdate(c, p, n) != 1 || EVP_DigestFinal_ex(c, to, &len) != 1) SHA256(p, n, to);
 }
+/* MD5, for what an app makes its own marks with (Digest::MD5.hexdigest): never for anything secret */
+int32_t bor_c_md5(const unsigned char *p, size_t n, unsigned char *to, size_t room) {
+  unsigned len = 16;
+  if (room != 16) return 1;
+  return EVP_Digest(p, n, to, &len, EVP_md5(), 0) == 1 ? 0 : 1;
+}
 /* `to` of 20 bytes asks for SHA-1, of 32 for SHA-256 */
 int32_t bor_c_hmac(const unsigned char *k, size_t kn, const unsigned char *p, size_t n, unsigned char *to, size_t room) {
   static __thread EVP_MAC_CTX *kept[2];
