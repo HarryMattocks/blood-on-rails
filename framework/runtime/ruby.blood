@@ -1237,25 +1237,61 @@ pub fn Rt.out_has(r: Rt, p: S) -> bool {
     p.len() == 0 || std.bytes.find(o, 0, o.len(), r.view(p)) < o.len()
 }
 
-/// Whether a text has nothing in it that an HTML parser would read as other than the text itself: no carriage
-/// return, no NUL, no byte-order mark at its start, no < that could begin a tag, a comment or the like (one before a
-/// letter, /, ! or ?), and no & that could begin a character reference (one before a letter, a digit or #).
-pub fn Rt.no_markup(r: Rt, s: S) -> bool {
-    let b = r.view(s)
-    let n = b.len()
-    if n >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF { return false }
-    for i in 0..n {
-        let c = b[i]
-        if c == 13 || c == 0 { return false }
-        if (c == 60 || c == 38) && i + 1 < n {
-            let d = b[i + 1]
-            let letter = (d >= 65 && d <= 90) || (d >= 97 && d <= 122)
-            if c == 60 && (letter || d == 47 || d == 33 || d == 63) { return false }
-            if c == 38 && (letter || (d >= 48 && d <= 57) || d == 35) { return false }
+/// The text an HTML5 parser reads out of `s`, for the texts of which that is known without parsing; None for the
+/// rest. Known (each tried against Loofah and Nokogiri on tens of thousands of texts):
+/// - nothing in it that could be markup: it is the text itself. A < counts when a letter, /, ! or ? follows it; an &
+///   when # follows, or two letters or digits, or one and a semicolon.
+/// - with `prune`, such a text followed by one tag of a name that is no element (`known` holds the names that are,
+///   with spaces around each) and no < after it: the text before the tag, since everything from there on is inside
+///   an element that is taken out.
+/// Never with a carriage return or a NUL in it, or a byte-order mark at its start.
+pub fn Rt.markup_text(mut r: Rt, s: S, prune: bool, known: S) -> Option<S> {
+    let n = s.len()
+    let from = s.from()
+    if n >= 3 && r.text.byte(from) == 0xEF && r.text.byte(from + 1) == 0xBB && r.text.byte(from + 2) == 0xBF { return .None }
+    for i in 0..n { let c = r.text.byte(from + i)
+        if c == 13 || c == 0 { return .None } }
+    let i: u64 = 0
+    while i < n {
+        let c = r.text.byte(from + i)
+        if c == 38 && i + 1 < n {
+            let d = r.text.byte(from + i + 1)
+            if d == 35 { return .None }
+            if alnum(d) && i + 2 < n {
+                let e = r.text.byte(from + i + 2)
+                if alnum(e) || e == 59 { return .None }
+            }
         }
+        if c == 60 && i + 1 < n {
+            let d = r.text.byte(from + i + 1)
+            if d == 47 || d == 33 || d == 63 { return .None }
+            if letter(d) {
+                if !prune { return .None }
+                // the tag's name, in small letters, with a space on either side as the names in `known` have
+                let k = i + 1
+                let at = r.begin()
+                r.text.push_byte(32)
+                while k < n && (alnum(r.text.byte(from + k)) || r.text.byte(from + k) == 45 || r.text.byte(from + k) == 95 || r.text.byte(from + k) == 58) {
+                    let x = r.text.byte(from + k)
+                    r.text.push_byte(if x >= 65 && x <= 90 { x + 32 } else { x })
+                    k += 1
+                }
+                r.text.push_byte(32)
+                let name = r.done(at)
+                if k < n { let x = r.text.byte(from + k)
+                    if x != 32 && x != 10 && x != 9 && x != 47 && x != 62 { return .None } }
+                if r.include(known, name) { return .None }
+                while k < n { if r.text.byte(from + k) == 60 { return .None }
+                    k += 1 }
+                return .Some(S.at(from, i))
+            }
+        }
+        i += 1
     }
-    true
+    .Some(s)
 }
+fn letter(c: u8) -> bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+fn alnum(c: u8) -> bool { letter(c) || (c >= 48 && c <= 57) }
 
 /// Whether everything written to the answer since `at` is blank; if so it is taken off again.
 pub fn Rt.out_blank(mut r: Rt, at: u64) -> bool {

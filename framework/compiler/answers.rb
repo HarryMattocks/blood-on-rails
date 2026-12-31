@@ -268,26 +268,39 @@ module Bor
       V.new(out, me.type)
     end
 
-    # Loofah.html5_fragment(text).scrub!(:prune).text(encode_special_chars: false): the text of what an HTML parser
-    # reads. A text with no markup in it (no carriage return, no NUL, no byte-order mark at its start, no < before a
-    # letter, /, ! or ?, no & before a letter, a digit or #) comes back as it is, which was tried against Loofah on
-    # 23,167 such texts, 12,981 of them with a lone < or &; anything else is for the parser, so Rails'.
+    # Loofah.html5_fragment(text).scrub!(:prune).text(encode_special_chars: false): the text an HTML5 parser reads
+    # out of a text. For two kinds of text that is known without parsing (Rt.markup_text): one with nothing in it
+    # that could be markup is itself; and, pruned, one that goes on with a single tag of a name that is no element
+    # ("more & <so on>") is what stands before the tag. Tried against Loofah 2.25.3 and Nokogiri 1.19.7 on 35,772
+    # and 45,506 texts, 0 different. Anything else is for the parser, so Rails'.
+    HTML_NAMES = %w[a abbr acronym address applet area article aside audio b base basefont bdi bdo bgsound big blink blockquote body br button canvas caption center cite code col colgroup command
+                    content data datalist dd del details dfn dialog dir div dl dt element em embed fieldset figcaption figure font footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup
+                    hr html i iframe image img input ins isindex kbd keygen label legend li link listing main map mark marquee math menu menuitem meta meter multicol nav nextid nobr noembed
+                    noframes noscript object ol optgroup option output p param picture plaintext pre progress q rb rbc rp rt rtc ruby s samp script search section select selectedcontent shadow
+                    slot small source spacer span strike strong style sub summary sup svg table tbody td template textarea tfoot th thead time title tr track tt u ul var video wbr xmp].freeze
+    def element_names
+      lists = %i[ACCEPTABLE_ELEMENTS ALLOWED_ELEMENTS ALLOWED_ELEMENTS_WITH_LIBXML2].filter_map { Loofah::HTML5::SafeList.const_get(_1).to_a if Loofah::HTML5::SafeList.const_defined?(_1) }
+      " #{(HTML_NAMES + lists.flatten.map { _1.to_s.downcase }).uniq.sort.join(" ")} "
+    end
     def on_call_node(n, used: true)
       a = n.arguments&.arguments || []
       plain = n.name == :text && !n.block && a.size == 1 && a[0].is_a?(Prism::KeywordHashNode) && a[0].elements.size == 1 &&
               (e = a[0].elements[0]).is_a?(Prism::AssocNode) && e.key.is_a?(Prism::SymbolNode) && e.key.unescaped == "encode_special_chars" && e.value.is_a?(Prism::FalseNode)
       r = n.receiver
+      prune = false
       if plain && r.is_a?(Prism::CallNode) && r.name == :scrub! && !r.block && r.arguments&.arguments&.size == 1 &&
          (w = r.arguments.arguments[0]).is_a?(Prism::SymbolNode) && %w[prune strip].include?(w.unescaped)
+        prune = w.unescaped == "prune"
         r = r.receiver
       end
       from = plain && r.is_a?(Prism::CallNode) && r.name == :html5_fragment && !r.block && r.arguments&.arguments&.size == 1 &&
-             (r.receiver.is_a?(Prism::ConstantReadNode) || r.receiver.is_a?(Prism::ConstantPathNode)) && r.receiver.slice.delete_prefix("::") == "Loofah" && defined?(::Loofah)
+             (r.receiver.is_a?(Prism::ConstantReadNode) || r.receiver.is_a?(Prism::ConstantPathNode)) && r.receiver.slice.delete_prefix("::") == "Loofah" && defined?(::Loofah::HTML5::SafeList)
       return super unless from
       s = held(need(settle(expr(r.arguments.arguments[0])), :html5_fragment))
       nope("Loofah.html5_fragment(#{show(s.type)})", n) unless %i[str safe].include?(s.type)
-      emit "if !cx.rt.no_markup(#{s.code}) { fail cx.rt.elsewhere(\"markup, which an HTML parser reads\") }"
-      V.new(s.code, :str)
+      out = tmp
+      emit "let .Some(#{out}) = cx.rt.markup_text(#{s.code}, #{prune}, #{text(element_names)}) else { fail cx.rt.elsewhere(\"markup, which an HTML parser reads\") }"
+      V.new(out, :str)
     end
 
     # Pair.new(*list), for a Data or Struct with no initialize of its own and a list whose length is only known when
