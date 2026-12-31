@@ -24,6 +24,10 @@ if ENV["BOR_VALUES"]
         raise ArgumentError, name unless k.is_a?(Class) && k <= Loofah::Scrubber
         I18n.with_locale(locale) { ActionController::Base.helpers.sanitize(html, scrubber: k.new) }
       },
+      # What Action Text makes of the HTML it has stored: the HTML again, or its words. One with an attachment in it is
+      # looked up in the database, so it is no value of the text alone.
+      "rich_html" => ->(html) { BorValues.rich(html).to_html },
+      "rich_words" => ->(html) { BorValues.rich(html).to_plain_text },
       # sanitize(html), with the app's own lists of tags and attributes or without
       "sanitize" => ->(html, tags = "", attributes = "") {
         o = {}
@@ -32,6 +36,11 @@ if ENV["BOR_VALUES"]
         ActionController::Base.helpers.sanitize(html, o)
       }
     }.freeze
+
+    def self.rich(html)
+      raise ArgumentError, "an attachment" if html.include?("action-text-attachment")
+      ActionText::Content.load(html)
+    end
 
     # A question is a count and as many texts, each a length and its bytes.
     def self.texts(question)

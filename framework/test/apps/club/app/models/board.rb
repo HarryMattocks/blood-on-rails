@@ -3,6 +3,7 @@ class Board < ApplicationRecord
   scope :open_on, ->(day) { where(opened_on: ..day) }
 
   attr_accessor :seen
+  has_rich_text :notice if respond_to?(:has_rich_text)
 
   # Worked out once for each board, and nil for one without a colour.
   def shade

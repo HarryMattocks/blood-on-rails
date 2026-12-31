@@ -20,3 +20,5 @@
 <%= turbo_stream_from "club", :news %><%= turbo_stream_from articles.first, "talk" %><%= turbo_stream_from "news" %>
 <%= sorted_out(articles.first, Comment.order(:id).first, (kind if kind == "loud")) %><%= picked(nil, true) %><%= picked(nil, @join) %>
 <%= turbo_frame_tag "away", src: (articles_path if @join), loading: :lazy do %>x<% end %><%= turbo_frame_tag dom_id(articles.first, :box), src: nil, class: "b" do %>y<% end %>
+<% Board.order(:id).limit(5).each do |board| %><%= board.name %>: <%= board.notice.present? %> <%= board.notice.blank? %> <%= board.notice.body&.to_html %>|<%= board.notice.to_plain_text %>|<% if (words = board.notice.presence) %><%= sanitize(words.body.to_html, scrubber: MildScrubber.new) %> <%= words.to_plain_text.length %><% end %>
+<% end %><%= [ Board.new.notice.present?, (nil if @join || true)&.notice.present? ].inspect %>

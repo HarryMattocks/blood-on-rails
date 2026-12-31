@@ -493,12 +493,12 @@ module Bor
 
     # ---------- has_rich_text ----------
 
-    # record.about: the text a record has beside its table. Compiled is that it has none, or an empty one; one with
-    # something in it is written by Action Text.
+    # record.about: the text a record has beside its table. What Action Text makes of the HTML it keeps (the HTML again,
+    # its words) is asked of the app's Ruby, once for each text; how it is drawn on a page (to_s) is Rails'.
     def static?(v) = v.type == :own_controller || super
     # Kept as the row it stands in, or none: a record always has its rich text, be it an empty one.
-    def blood(t) = t == :rich_text ? "Option<u32>" : super
-    def show(t) = { rich_text: "rich text", own_controller: "the controller" }[t] || super
+    def blood(t) = t == :rich_text ? "Option<u32>" : t == :rich_content ? "rt.S" : super
+    def show(t) = { rich_text: "rich text", rich_content: "the body of a rich text", own_controller: "the controller" }[t] || super
     def obj_call(me, n, args, used)
       if args.empty? && !n.block && (r = rich_text_of(me.type[1], n.name)) && ((d = @app.find_def(me.type[1], n.name)).nil? || d.file.to_s.include?("action_text") || d.file.to_s.include?("actiontext"))
         row = association(held(me), r, n) || super(me, Hashes::Rewritten.new(n, [], nil, r.name), [], true) or nope("the rich text #{n.name}", n)
@@ -512,16 +512,36 @@ module Bor
       r = k.reflect_on_association(:"rich_text_#{name}")
       r if r && r.macro == :has_one && r.klass <= ActionText::RichText
     end
+    # The HTML it keeps, nil where there is none.
+    def rich_stored(me)
+      x = tmp
+      hold("(if #{held(me).code} is .Some(#{x}) { #{pool("ActionText::RichText")}[#{x}.to_u64()].c_body } else { Option<rt.S>.None })", [:opt, :str])
+    end
+    def rich_words(me)
+      out, x = tmp, tmp
+      from = rich_stored(me)
+      emit "let #{out}: rt.S = #{zero(:str)}"
+      emit "if #{from.code} is .Some(#{x}) { if #{x}.len() > 0 { #{out} = cx.rt.ask(\"rich_words\", [#{x}])? } }"
+      V.new(out, :str)
+    end
     def rich_text_call(me, n, args, _used)
       return nil unless args.empty? && n.block.nil?
+      me = held(me)
       case n.name
-      when :nil? then return from_ruby(false)
-      when :present?, :blank?, :presence
-        x = tmp
-        emit "if #{held(me).code} is .Some(#{x}) { if #{pool("ActionText::RichText")}[#{x}.to_u64()].c_body is .Some(b#{x}) { if b#{x}.len() > 0 { fail cx.rt.elsewhere(\"a rich text with something in it\") } } }"
-        return n.name == :presence ? NIL : from_ruby(n.name == :blank?)
+      when :nil? then from_ruby(false)
+      when :present? then V.new("!cx.rt.blank(#{rich_words(me).code})", :bool)
+      when :blank?, :empty? then n.name == :blank? ? V.new("cx.rt.blank(#{rich_words(me).code})", :bool) : V.new("(#{rich_words(me).code}.len() == 0)", :bool)
+      when :presence then hold("(if cx.rt.blank(#{rich_words(me).code}) { Option<Option<u32>>.None } else { Option<Option<u32>>.Some(#{me.code}) })", [:opt, :rich_text])
+      when :body then V.new(rich_stored(me).code, [:opt, :rich_content])
+      when :to_plain_text then rich_words(me)
       end
-      nil
+    end
+    def rich_content_call(me, n, args, _used)
+      return nil unless args.empty? && n.block.nil?
+      case n.name
+      when :to_html then hold("cx.rt.ask(\"rich_html\", [#{me.code}])?", :str)
+      when :to_plain_text then hold("cx.rt.ask(\"rich_words\", [#{me.code}])?", :str)
+      end
     end
     # record&.about: nothing where there is no record.
     def rich_text_maybe(me, n)
@@ -529,6 +549,7 @@ module Bor
       return unless %i[present? blank? presence].include?(n.name)
       rich_text_call(hold("(match #{me.code} { .Some(x) => x, .None => Option<u32>.None })", :rich_text), n, [], true)
     end
+    def blank(v) = v.type == :rich_text ? "cx.rt.blank(#{rich_words(held(v)).code})" : super
     def truth(v) = v.type == :rich_text ? "true" : super
   end
   class Compiler

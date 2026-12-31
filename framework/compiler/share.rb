@@ -39,7 +39,9 @@ module Bor
     def own_def(cls, name, kind)
       ((@own_defs ||= {})[[cls, name, kind]] ||= begin
         c = Object.const_get(cls)
-        found = if kind == :controller then (d = @app.find_def(c, name)) && [:controller, d]
+        # A class of the app's own that asks a page's helpers (ApplicationController.helpers.x) has none itself.
+        found = if kind != :controller && !c.respond_to?(:_helper_methods) then nil
+                elsif kind == :controller then (d = @app.find_def(c, name)) && [:controller, d]
                 elsif c._helper_methods.include?(name) && (d = @app.find_def(c, name)) then [:controller, d]
                 elsif (d = @app.find_def(c._helpers, name)) then [:view, d] end
         [found]

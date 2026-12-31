@@ -806,7 +806,15 @@ module Bor
     def ruled(q, r, n)
       node, file = @app.lambda_node(own_scope(r))
       nope("the association #{r.name}, whose rule asks its owner", n) if node.parameters
-      scope(closed_over(own_scope(r), node)) do
+      # A rule that reads names from around it (has_rich_text's `where(name: name)`) is written out here, with them.
+      outside = closed_over(own_scope(r), node)
+      if outside.any?
+        at = { vars: outside, me: q, cls: @fn.raw_cls, mod: @app.model(r.klass.name), kind: :relation, file:, prefix: "#{@fn.prefix}r#{@fn.frames += 1}_", ret: nil, blk: nil, def_node: node }
+        v = with_ctx(at) { settle(body(node.body)) }
+        nope("the association #{r.name}, whose rule gives #{show(v.type)}", n) unless v.type == q.type
+        return v
+      end
+      scope(outside) do
         call_def(Def.new(Compiler::LambdaDef.new(r.name, node), file, @app.model(r.klass.name)), q, [], n, kind: :relation, mod: @app.model(r.klass.name))
       end
     end
