@@ -459,6 +459,15 @@ fn Rt.kept_json(r: Rt, x: u32, mut o: std.bytes.Bytes, depth: u32) -> bool {
 /// nothing changed, and the cookie again. Where sessions have an end (expire_after) Rack looks at every session that
 /// came with a cookie, and one that holds anything is written in the same way, looked at or not. A session that is not
 /// there yet, could not be read whole, or was changed is Rails' to write.
+/// What kept_cookie would send to Rails at the end of the request, looked at before a call that cannot be undone.
+pub fn Rt.kept_settled(mut r: Rt) fails { Raise } {
+    if r.kept_name.is_empty() || r.no_session { return }
+    let ends = r.kept_for > 0
+    if ends && r.kept_row == 2 { fail r.elsewhere(r.kept_why.clone()) }
+    if !(r.touched || (ends && r.kept_row == 1 && r.kept_some)) { return }
+    if r.kept_row != 1 { fail r.elsewhere(if r.kept_row == 2 { r.kept_why.clone() } else { "a session that is to be made" }) }
+    if r.changed || r.csrf != r.kept_csrf || r.flash_next.len() > 0 || r.flash.len() > 0 { fail r.elsewhere("a session kept in the database that is to be written") }
+}
 fn Rt.kept_cookie(mut r: Rt, mut head: std.bytes.Bytes, conf: Config) fails { Raise } {
     let ends = r.kept_for > 0
     if ends && r.kept_row == 2 { fail r.elsewhere(r.kept_why.clone()) }
@@ -1435,6 +1444,67 @@ pub fn Rt.ask(mut r: Rt, kind: str, given: [S]) -> S needs { Sqlite, crypt.Ssl }
     let s = r.str(text)
     r.told.insert(move key, move text)
     s
+}
+/// A call on an object of a gem that a constant of the app holds, made by the app's own Ruby (bor_values.rb), once.
+/// Before it goes out, what the request wrote is kept and what would send the request to Rails at its end is looked
+/// at now, because after the call nothing can: Rails would make it a second time. What it gave comes back as JSON
+/// (nothing for nil); an error the call raised is raised here, for the app's own rescue to see by its class.
+pub fn Rt.far_call(mut r: Rt, name: str, method: str, given: S, wanted: bool) -> Option<S> needs { Sqlite, crypt.Ssl } fails { Raise } {
+    r.kept_settled()?
+    r.keep()?
+    let q = std.bytes.Bytes.new()
+    put_u32(mut q, 5)
+    put_u32(mut q, 4)
+    q.push_str("call")
+    put_u32(mut q, name.len())
+    q.push_str(name)
+    put_u32(mut q, method.len())
+    q.push_str(method)
+    put_u32(mut q, given.len())
+    q.push_bytes(r.view(given))
+    put_u32(mut q, 1)
+    q.push_str(if wanted { "1" } else { "0" })
+    let n = Sqlite.call(q.view_of())
+    if n == 0 { fail r.elsewhere("a call the app's Ruby makes, which did not answer") }
+    r.called = true
+    if n == 1 { fail r.far_error("Timeout::Error", "no answer from $name.$method in time", "Timeout::Error\nRuntimeError\nStandardError\nException") }
+    let got = std.bytes.Bytes.zeroed(n - 2).into_vec()
+    Sqlite.asked(mut got)
+    let text = std.text.from_utf8_lossy(got)
+    if text.starts_with("k") { let v = text[1..text.len()].clone()
+        if v == "null" { return .None }
+        return .Some(r.str(v)) }
+    if text.starts_with("e") {
+        // the class, its message, and the classes above it, with a zero byte between
+        let b = std.bytes.of_str(text)
+        let one: u64 = 0
+        let two: u64 = 0
+        for i in 1..b.len() { if b[i] == 0 { if one == 0 { one = i } else if two == 0 { two = i } } }
+        if one > 0 && two > one {
+            let class = text[1..one].clone()
+            let message = text[one + 1..two].clone()
+            let above = text[two + 1..text.len()].clone()
+            fail r.far_error(class, message, above)
+        }
+    }
+    // What the call gave is more than a plain value, and the page reads it: the call is made, so Rails cannot answer.
+    fail r.raise(.Error, "$name.$method gave what compiled code cannot read, after the call was made")
+}
+fn Rt.far_error(mut r: Rt, class: str, message: str, above: str) -> Raise {
+    r.far = "\n$class\n$above\n"
+    r.app_err = 4_294_967_295
+    r.raise(.Far, message)
+}
+/// Whether the error a call of the app's Ruby raised is of this class, or of one below it.
+pub fn Rt.far_is(r: Rt, class: str) -> bool { r.far.contains("\n$class\n") }
+/// The class of the error a call of the app's Ruby raised: the first of its line of classes.
+pub fn Rt.far_class(mut r: Rt) -> S {
+    let t = r.far.clone()
+    let b = std.bytes.of_str(t)
+    let end = t.len()
+    for i in 1..b.len() { if b[i] == 10 && end == t.len() { end = i } }
+    if t.len() < 2 { return r.str("") }
+    r.str(t[1..end].clone())
 }
 fn put_u32(mut b: std.bytes.Bytes, n: u64) { for i in 0..4 { b.push_byte(((n >> (i * 8)) & 255).to_u8()) } }
 /// HTML as the value of an attribute: as it is, but for its quotes.

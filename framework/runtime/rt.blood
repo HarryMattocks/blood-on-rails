@@ -14,7 +14,7 @@ namespace rt
 /// Something was raised. What, is in `Rt.err`.
 @derive(Copy) pub struct Raise {}
 
-@derive(Copy) pub enum Err { None, Elsewhere, NoRoute, Error, NotFound, NoMethod, ParameterMissing, BadRequest, InvalidToken, UnknownFormat, RecordInvalid, Database, Range, Argument, BadAddress, BadMime }
+@derive(Copy) pub enum Err { None, Elsewhere, NoRoute, Error, NotFound, NoMethod, ParameterMissing, BadRequest, InvalidToken, UnknownFormat, RecordInvalid, Database, Range, Argument, BadAddress, BadMime, Far }
 
 /// A parameter: a hash, a list, or text. Children are chained by `next`; 0 is no node.
 @derive(Copy) pub struct Param { kind: u8, key: S, val: S, first: u32, last: u32, next: u32 }
@@ -88,6 +88,9 @@ pub struct Rt {
     given: Vec<u32>,
     // something was loaded beforehand in a way this code does not follow: who then reads such an association asks Rails
     unsure: bool,
+    // a call the app's own Ruby made for this request (Rt.far_call): from then on the request cannot be Rails'; and the
+    // error such a call ended with: its class and every class above it, each on a line
+    called: bool, far: str,
     // answers packed as Rack::Deflater (1) and Rack::Brotli (2) pack them: which of the two stand in the app's stack, and what
     // this request takes (0 as it is, 1 gzip, 2 br)
     squeeze: u8, packs: u8,
@@ -108,7 +111,7 @@ pub fn Rt.new(db: u64) -> Rt {
     let nil = S { v: 0 }
     Rt {
         text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", own_dbs: [], csp_set: [], csp_off: false, vary_site: false, link_own: S { v: 0 }, jump: 0, app_err: 0,
-        params: [], slots: [], binds: [], rels: [], given: [], unsure: false, failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", cookie_for: 0, cookie_years: 0, cookie_turns: [], cookie_seen: false, jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
+        params: [], slots: [], binds: [], rels: [], given: [], unsure: false, called: false, far: "", failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", cookie_for: 0, cookie_years: 0, cookie_turns: [], cookie_seen: false, jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_read: false,
         status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, json_keep: (true, true), json_kept: false, ords: [], told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, squeeze: 0, packs: 0, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, touched: false, lang: 0, words: [], tongues: 1, front: nil, front_key: nil, said: nil, said_key: nil,
@@ -157,6 +160,8 @@ pub fn Rt.reset(mut r: Rt) {
     r.rels.truncate(0)
     r.given.truncate(0)
     r.unsure = false
+    r.called = false
+    if !r.far.is_empty() { r.far = "" }
     r.failed.truncate(0)
     r.segs.truncate(0)
     r.cut = .None
@@ -723,6 +728,7 @@ pub shareable extern service Sqlite {
     fn error(db: u64, mut to: [u8]) -> u64 = "bor_db_error";
     fn ask(question: [u8]) -> u64 = "bor_ask";
     fn asked(mut to: [u8]) = "bor_asked";
+    fn call(question: [u8]) -> u64 = "bor_call";
     fn enter(route: u64, path: [u8]) -> i32 = "bor_enter";
     fn leave() = "bor_leave";
     fn crc32(of: [u8]) -> i64 = "bor_crc32";
@@ -1137,7 +1143,7 @@ pub fn Rt.passes(r: Rt) -> bool {
     if r.whole && r.wrote { return true }
     !r.wrote && (r.rescues || r.err is .Elsewhere | .Error | .NoMethod | .Database | .Range | .Argument | .BadAddress | .BadMime)
 }
-@cold pub fn Rt.elsewhere(mut r: Rt, why: str) -> Raise { r.raise(if r.wrote && !r.whole { .Error } else { .Elsewhere }, why) }
+@cold pub fn Rt.elsewhere(mut r: Rt, why: str) -> Raise { r.raise(if (r.wrote && !r.whole) || r.called { .Error } else { .Elsewhere }, why) }
 
 /// Whether a route is worth trying: one that nearly always ends with Rails is left to it, but for a try now and then.
 pub fn Rt.worth(mut r: Rt, route: u64) needs { Sqlite } fails { Raise } {

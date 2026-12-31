@@ -163,6 +163,11 @@ did("sgid","sgid",id="3",sgid="nonsense"); did("sgid, another","sgid",id="4"); d
 go("the other side's sgid",lambda c:c.ask("POST","/ledger/do/sgid",{"id":"3","sgid":told(other(c),"sgid_of",id="4")})); go("an sgid changed",lambda c:c.ask("POST","/ledger/do/sgid",{"id":"3","sgid":told(c,"sgid_of",id="4").replace("--","--0")}))
 did("message","message",id="3",text="plain"); did("message, with marks","message",id="4",text='q"u\\o <t> \u2028')
 did("tallied","tallied",text="a bb A cc bb ddd a Ab"); did("tallied, one word","tallied",text="a"); did("tallied, nothing","tallied")
+did("counted","counted",key="k1"); did("counted again","counted",key="k1"); did("counted, another","counted")
+# Calls the app's own Ruby makes for compiled code: only where the compiled side has a Ruby of its own to ask
+# (CLUB_FAR=1; one Ruby shared by both sides would be asked twice).
+if _os.environ.get("CLUB_FAR"):
+    did("side","side",n="1",word="a"); did("side again","side",n="1",word="b"); did("side, another","side",n="2",word="c",bump="1"); did("side, a wrong call","side",n="2",word="d",wrong="1",bump="1"); did("side, after it","side",n="2",word="e")
 # Lists, which only PostgreSQL keeps as lists.
 if "pg" in sys.argv[3]:
     def pin(name,f):
@@ -173,5 +178,4 @@ if "pg" in sys.argv[3]:
     pin("drawn, not saved",P("",drawn='gr"een'))
     pin("too many",P("Many",["1","2","3","4","5"])); pin("no name",P("",["x"]))
     pin("a number that is none",P("Odd",[],["x"])) if _os.environ.get("FULL") else None
-    did("counted","counted",key="k1"); did("counted again","counted",key="k1"); did("counted, another","counted")
     did("coloured","coloured",pin="First"); did("coloured, no such name","coloured",pin="None")

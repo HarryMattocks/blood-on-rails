@@ -647,7 +647,7 @@ module Bor
         test = -> do
           errs = Compiler::RAISED.select { |_, k| kinds.any? { Object.const_get(k) <= _1 } }.keys.map { "cx.rt.err is .#{_1}" }
           apps = (@errors || {}).select { |k, _| kinds.any? { |want| k <= want } }.values.map { "cx.rt.app_err == #{_1}" }
-          apps.any? ? [*errs.map { "(#{_1} && cx.rt.app_err == 0)" }, *apps] : errs
+          (apps.any? ? [*errs.map { "(#{_1} && cx.rt.app_err == 0)" }, *apps] : errs) + far_tests(kinds, msg)
         end
         was = @fn.rescued
         @fn.rescued = { err: "e#{msg}", app: "a#{msg}", msg: }
@@ -686,6 +686,8 @@ module Bor
       emit "} }"
       r ? V.new(r, t) : t == :never ? V.new("0", :never) : NIL
     end
+    # Errors that come from outside compiled code and a rescue of these classes takes (names.rb: a call the app's Ruby makes).
+    def far_tests(_kinds, _msg) = []
     def target_name(ref) = ref.is_a?(Prism::LocalVariableTargetNode) ? ref.name : nope("rescue => #{ref.slice}", ref)
     # Whether a rescue needs what this file adds: the error by name, or errors the app raises itself.
     def rescue_mine?(n)

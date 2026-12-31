@@ -72,6 +72,29 @@ uint64_t bor_ask(const char *q, size_t n) {
   rest = clock_now() + 1;
   return 0;
 }
+/* A call the app's Ruby is to make, once. The line is tried first with a question that does nothing, and opened anew
+   when nobody answers on it; then the call goes out one time, and its answer is waited for as long as a gem may take
+   before it gives up by itself. 0: not made (nobody there). 1: sent, and no answer came: whether it was made is not
+   known, and it is not sent again. Else the length of the answer and two more. */
+uint64_t bor_call(const char *q, size_t n) {
+  static const char ping[] = "\1\0\0\0\4\0\0\0ping";
+  struct timeval most = { 3, 0 }, long_wait = { 120, 0 };
+  int there = 0, again, ok;
+  if (n > 8u << 20 || (rest && clock_now() < rest)) return 0;
+  for (again = fd >= 0; ; again = 0) {
+    if (fd >= 0 || opened()) {
+      if (asked(ping, sizeof ping - 1)) { there = 1; break; }
+      close(fd); fd = -1;
+    }
+    if (!again) break;
+  }
+  if (!there) { rest = clock_now() + 1; return 0; }
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &long_wait, sizeof long_wait);
+  ok = asked(q, n);
+  if (!ok) { close(fd); fd = -1; return 1; }
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &most, sizeof most);
+  return got_n + 2;
+}
 void bor_asked(char *to, size_t n) { if (n && got) memcpy(to, got, n < got_n ? n : got_n); }
 
 /* Compiled code that does what no Ruby does (an index out of its bounds) ends the process, and it is started again at

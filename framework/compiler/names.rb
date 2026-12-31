@@ -234,8 +234,8 @@ module Bor
     # Model.insert({ ... }): one row written past the model (no validations, no callbacks, no defaults but the
     # table's own), skipped where it would break a unique index, as Rails writes it. The times are the app's to give
     # where the table has them. What it gives back is only ever something that is there.
-    def show(t) = t == :row_written ? "what insert gives back" : far_const?(t) ? "the constant #{t[1]}, an object of a gem" : super
-    def blood(t) = t == :row_written ? "bool" : super
+    def show(t) = t == :row_written ? "what insert gives back" : t == :far_class ? "the class of an error the app's Ruby raised" : far_const?(t) ? "the constant #{t[1]}, an object of a gem" : super
+    def blood(t) = t == :row_written ? "bool" : t == :far_class ? "rt.S" : super
     def unitable?(t) = set?(t) || t == :row_written || super
     def insert_rows(me, n, args)
       c = me.type[1]
@@ -588,11 +588,74 @@ module Bor
     end
     def far_there(t) = fact([ "const_there", t[1] ], "whether the constant #{t[1]} holds anything")
     def far_present(t) = fact([ "const_present", t[1] ], "whether the constant #{t[1]} is present")
-    def far_const_call(me, n, args, _used)
-      return nil unless args.empty? && !n.block && %i[nil? present? blank?].include?(n.name)
+    def far_const_call(me, n, args, used)
+      return far_call(me, n, args, used) unless args.empty? && !n.block && %i[nil? present? blank?].include?(n.name)
       return V.new("!#{far_there(me.type).code}", :bool) if n.name == :nil?
       n.name == :present? ? far_present(me.type) : V.new("!#{far_present(me.type).code}", :bool)
     end
+    # REDIS.lpush("log", text): a call on such an object is made by the app's own Ruby, with the app's gem and its
+    # settings, each time and once (runtime: Rt.far_call, bor_values.rb). What goes over and comes back is plain:
+    # nothing, true or false, numbers, texts, lists and hashes of those under texts. After the call the request can
+    # no longer be Rails', which would make it again: so it stands inside a `rescue` that takes any error (what the
+    # call raises comes back by its class, for the app's own rescue to see), what the request wrote is kept before
+    # it, and everything in the arms of that rescue must be compiled, or the whole of it is Rails' from the start.
+    FAR_PLAIN = %i[nil bool int float str safe].freeze
+    def far_plain?(t) = FAR_PLAIN.include?(t) || json?(t) || ((arr?(t) || opt?(t)) && far_plain?(t[1])) || (hash?(t) && %i[str safe].include?(t[1]) && far_plain?(t[2]))
+    def far_call(me, n, args, used)
+      name = me.type[1]
+      nope("`#{n.name}` on #{show(me.type)}, outside a rescue that takes any error", n) unless @far_guard.to_i.positive?
+      nope("`#{n.name}` on #{show(me.type)} with a block, names or a list spread out", n) if n.block || args.any? { |a| a.is_a?(Prism::KeywordHashNode) || a.is_a?(Prism::SplatNode) || a.is_a?(Prism::BlockArgumentNode) }
+      nope("`#{n.name}` on #{show(me.type)}", n) unless n.name.to_s.match?(/\A[a-z_]\w*[?!]?\z/) && !n.safe_navigation?
+      vals = args.map { settle(expr(_1)) }
+      odd = vals.find { !far_plain?(_1.type) } and nope("#{name}.#{n.name} given #{show(odd.type)}", n)
+      to_json = Prism.parse("x.to_json").value.statements.body[0]
+      parts = ["["]
+      vals.each_with_index do |v, i|
+        parts << "," if i.positive?
+        parts << (v.type == :nil ? "null" : settle(typed_call(held(v), to_json, [], true) || nope("#{name}.#{n.name} given #{show(v.type)}", n)))
+      end
+      parts << "]"
+      given = settle(V.new(nil, :str, nil, parts.map { _1.is_a?(String) ? from_ruby(_1) : _1 }))
+      @far_calls = @far_calls.to_i + 1
+      hold("cx.rt.far_call(#{q(name)}, #{q(n.name.to_s)}, #{given.code}, #{used ? true : false})?", [:opt, :json])
+    end
+    # A rescue that takes any error, around such a call: its arms are compiled whole or not at all.
+    def on_begin_node(n)
+      return super unless n.rescue_clause && !n.ensure_clause && !n.else_clause && far_inside?(n.statements) && takes_any?(n)
+      was, @far_guard = @far_guard, @far_guard.to_i + 1
+      begin
+        super
+      ensure
+        @far_guard = was
+      end
+    end
+    def far_inside?(x)
+      return false if x.nil?
+      if x.is_a?(Prism::CallNode) && (x.receiver.is_a?(Prism::ConstantReadNode) || x.receiver.is_a?(Prism::ConstantPathNode)) && !%i[nil? present? blank?].include?(x.name)
+        k = (@app.const(x.receiver.slice.delete_prefix("::"), @fn.mod) rescue nil)
+        return true if !k.nil? && !k.is_a?(Module) && !Facts.kind(k) && far_object?(k)
+      end
+      x.compact_child_nodes.any? { far_inside?(_1) }
+    end
+    def takes_any?(n)
+      c = n.rescue_clause
+      while c
+        return true if c.exceptions.empty? || c.exceptions.flat_map { |e| rescued(e, c) }.any? { StandardError <= _1 }
+        c = c.subsequent
+      end
+      false
+    end
+    # Inside such a rescue nothing is left to Rails piece by piece: a part that cannot be compiled takes the whole.
+    def or_rails(node) = @far_guard.to_i.positive? ? yield : super
+    def far_tests(kinds, msg) = @far_guard.to_i.positive? ? ["(e#{msg} is .Far && (#{kinds.map { "cx.rt.far_is(#{q(_1.name)})" }.join(" || ")}))"] : super
+    # The error such a call raised: its message, and its class by name.
+    def caught_call(me, n, args, used)
+      return super unless n.name == :class && args.empty? && @far_guard.to_i.positive?
+      emit "if !(e#{me.code} is .Far) { fail cx.rt.elsewhere(\"the class of an error that compiled code raised\") }"
+      hold("cx.rt.far_class()", :far_class)
+    end
+    def far_class_call(me, n, args, _used) = args.empty? && %i[name to_s inspect].include?(n.name) ? V.new(me.code, :str) : nil
+    def to_text(v, *more) = v.type == :far_class ? V.new(v.code, :str) : super
     # (`nil?` and whether a thing is blank are answered before a call is looked up.)
     def nil_query(me) = far_const?(me.type) ? V.new("!#{far_there(me.type).code}", :bool) : super
   end

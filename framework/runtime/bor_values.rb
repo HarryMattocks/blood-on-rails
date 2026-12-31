@@ -37,6 +37,33 @@ if ENV["BOR_VALUES"]
       }
     }.freeze
 
+    # A call on an object of a gem that a constant of the app holds (REDIS.lpush(key, text)): made here, by the app's
+    # own gem with the app's own settings, once for each time it is asked. The answer is "k" and the JSON of what the
+    # call gave, where that is plain (nothing, true or false, a number, a text, lists and hashes of those) or is not
+    # wanted; "o" where it is wanted and is not plain; "e" and the error's class, its message and every class above
+    # it, where the call raised.
+    def self.call(name, method, given, wanted)
+      raise ArgumentError, name unless name.match?(/\A[A-Z]\w*(::[A-Z]\w*)*\z/) && method.match?(/\A[a-z_]\w*[?!]?\z/)
+      on = Object.const_get(name)
+      raise ArgumentError, name if on.is_a?(Module)
+      got = begin
+        Rails.application.executor.wrap { on.public_send(method, *JSON.parse(given)) }
+      rescue StandardError, NotImplementedError, Timeout::Error => e
+        return "e" + [ e.class.name.to_s, e.message.to_s.scrub, e.class.ancestors.filter_map(&:name).join("\n") ].join("\0")
+      end
+      return "knull" unless wanted == "1"
+      plain?(got) ? "k" + JSON.generate(got) : "o"
+    end
+    def self.plain?(x, depth = 0)
+      case x
+      when nil, true, false, Integer, String then x.is_a?(String) ? x.valid_encoding? : true
+      when Float then x.finite?
+      when Array then depth < 32 && x.all? { plain?(_1, depth + 1) }
+      when Hash then depth < 32 && x.all? { |k, v| k.is_a?(String) && plain?(v, depth + 1) }
+      else false
+      end
+    end
+
     def self.rich(html)
       raise ArgumentError, "an attachment" if html.include?("action-text-attachment")
       ActionText::Content.load(html)
@@ -54,6 +81,8 @@ if ENV["BOR_VALUES"]
 
     def self.reply(question)
       kind, *given = texts(question)
+      return "pong".b if kind == "ping"
+      return call(*given).b if kind == "call" && given.size == 4
       Rails.application.executor.wrap { KINDS.fetch(kind).call(*given) }.to_str.b
     rescue StandardError, NotImplementedError => e
       # Then the whole page is Rails'. The kind and the error, never the text.

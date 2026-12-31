@@ -386,6 +386,7 @@ class LedgerController < ApplicationController
       when "sql" then out = sql_told
       when "asked" then out = asked_told
       when "counted" then out = counted_told
+      when "side" then out = side_told
       when "inner" then out = inner_told
       when "mixed" then out = mixed_told
       when "files" then out = files_told
@@ -664,6 +665,27 @@ class LedgerController < ApplicationController
       Tally.insert_all([ { key: "#{key}-c", count: 1 }, { count: 7, key: "#{key}-d" } ])
       Tally.insert({ key: key, count: 100 }, unique_by: :index_tallies_on_key)
       Tally.where("key LIKE ?", "#{key}%").order(:key).map { |t| "#{t.key}=#{t.count} #{t.note.inspect} #{t.created_at.present?} #{t.updated_at >= t.created_at}" }
+    end
+    # Calls on an object of a gem that a constant holds: made by the app's own Ruby, each once. What one gives is
+    # read, an error one raises is the app's to rescue by its class, and what was written before stays written.
+    def side_told
+      out = []
+      key = "k#{params[:n].to_i}"
+      Tally.bump("side") if params[:bump]
+      begin
+        was = SIDE_STORE.read(key)
+        SIDE_STORE.write(key, "#{was}+#{params[:word]}")
+        out << "after #{was.inspect}: #{SIDE_STORE.read(key)}"
+        out << SIDE_STORE.exist?(key).inspect << SIDE_STORE.read_multi(key, "none").to_json
+        SIDE_STORE.delete if params[:wrong]
+        out << "done"
+      rescue ArgumentError => e
+        out << "#{e.class}: #{e.message}"
+      rescue StandardError => e
+        out << "another: #{e.class}"
+      end
+      out << Tally.where(key: "side").pick(:count).inspect
+      out
     end
     Outcome = Struct.new(:done?, :note, keyword_init: true)
     def outcome_of(n) = n > 2 ? Outcome.new(done?: true, note: "past two") : Outcome.new(done?: false)
