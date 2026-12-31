@@ -64,6 +64,8 @@ pub struct Rt {
     heads: Vec<(str, str)>, noheads: Vec<str>, cc: Vec<i64>, no_session: bool, head_only: bool, staged: bool,
     // what the app's JSON escapes beside what JSON must: <, > and &, and the two line separators (set once, at the start)
     json_html: bool, json_seps: bool,
+    // what the app's own Ruby said, for each question once (values.c)
+    told: Map<str, str>, told_size: u64,
 }
 
 pub fn Rt.new(db: u64) -> Rt {
@@ -73,7 +75,7 @@ pub fn Rt.new(db: u64) -> Rt {
         params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_read: false,
-        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true,
+        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, told: Map.new(), told_size: 0,
     }
 }
 
@@ -542,6 +544,8 @@ pub shareable extern service Sqlite {
     fn last_id(db: u64) -> i64 = "bor_db_last_id";
     fn changes(db: u64) -> i64 = "bor_db_changes";
     fn error(db: u64, mut to: [u8]) -> u64 = "bor_db_error";
+    fn ask(question: [u8]) -> u64 = "bor_ask";
+    fn asked(mut to: [u8]) = "bor_asked";
 }
 
 pub fn Rt.db_error(mut r: Rt) -> Raise needs { Sqlite } {

@@ -288,9 +288,11 @@ module Bor
               (e = a[0].elements[0]).is_a?(Prism::AssocNode) && e.key.is_a?(Prism::SymbolNode) && e.key.unescaped == "encode_special_chars" && e.value.is_a?(Prism::FalseNode)
       r = n.receiver
       prune = false
+      how = nil
       if plain && r.is_a?(Prism::CallNode) && r.name == :scrub! && !r.block && r.arguments&.arguments&.size == 1 &&
          (w = r.arguments.arguments[0]).is_a?(Prism::SymbolNode) && %w[prune strip].include?(w.unescaped)
-        prune = w.unescaped == "prune"
+        how = w.unescaped
+        prune = how == "prune"
         r = r.receiver
       end
       from = plain && r.is_a?(Prism::CallNode) && r.name == :html5_fragment && !r.block && r.arguments&.arguments&.size == 1 &&
@@ -299,7 +301,7 @@ module Bor
       s = held(need(settle(expr(r.arguments.arguments[0])), :html5_fragment))
       nope("Loofah.html5_fragment(#{show(s.type)})", n) unless %i[str safe].include?(s.type)
       out = tmp
-      emit "let .Some(#{out}) = cx.rt.markup_text(#{s.code}, #{prune}, #{text(element_names)}) else { fail cx.rt.elsewhere(\"markup, which an HTML parser reads\") }"
+      emit "let #{out}: rt.S = (if cx.rt.markup_text(#{s.code}, #{prune}, #{text(element_names)}) is .Some(x) { x } else { cx.rt.ask(\"loofah\", [#{[s.code, *(text(how) if how)].join(", ")}])? })"
       V.new(out, :str)
     end
 

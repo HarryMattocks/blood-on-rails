@@ -114,7 +114,7 @@ module Bor
         return V.new(nil, :html_found, [me, held(settle(expr(a)))])
       end
       return nil unless %i[text content inner_text].include?(n.name) && args.empty?
-      return hold("cx.rt.html_text(#{me.code}, false)?", :str) if me.lit.empty?
+      return hold("cx.rt.html_text(#{me.code})?", :str) if me.lit.empty?
       hold("cx.rt.html_text_without(#{me.code}, [#{me.lit.map(&:code).join(", ")}])?", :str)
     end
     def html_found_call(me, n, args, _used)

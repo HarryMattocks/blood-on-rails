@@ -10,6 +10,7 @@ class FramedController < ApplicationController
     when "bare" then render layout: false
     when "part" then render partial: "framed/part"
     when "library" then render :show, layout: "library"
+    when "clean" then render :clean, layout: false, locals: { html: params[:x].to_s }
     when "text" then @text = render_to_string(partial: "framed/part", formats: :html)
     end
   end

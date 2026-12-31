@@ -54,6 +54,7 @@ require_relative "assets"
 require_relative "steady"
 require_relative "rich"
 require_relative "overrides"
+require_relative "values"
 
 module Bor
   # Writes the Blood package for an app.
@@ -259,6 +260,7 @@ module Bor
       @arrays.each { |n, b| out << "fn Vec_new_#{n}(mut a: Vec<Vec<#{b}>>, xs: [#{b}]) -> u32 { a.push(xs.to_vec())" << "(a.len() - 1).to_u32() }" }
       @field_kinds = fields.to_h { _1.split(": ", 2) }
       code, renamed = merged(@fns.values.compact.map(&:flatten).reject(&:empty?))
+      texts_in_place!(code)
       code = code.gsub(/cx\.a_(\w+?)_new\(\[/) { "Vec_new_#{$1}(mut cx.a_#{$1}, [" }
       out << code
       out.concat(here_function)
@@ -270,6 +272,16 @@ module Bor
       out << "fn forget(mut cx: Cx) { #{kept_fields.map { |f, _| "cx.#{f} = .None" }.join("\n")}\ncx.rt.cache_forget() }"
       out << main_for(MAIN).sub("%PG%", pg?.to_s).sub("%STAGED%", chained?.to_s).sub("%STATIC%", Rails.application.middleware.any? { _1.name == "ActionDispatch::Static" }.to_s).sub("%REPORTS%", (respond_to?(:reports, true) ? reports : 0).to_s).sub("%KINDS%") { "[#{Mime::EXTENSION_LOOKUP.keys.map { |k| q(k.to_s) }.join(", ")}]" }.sub("%WANTED%") { "[#{(@headers || {}).keys.map { |h| q(h) }.join(", ")}]" }.sub("%ROUTES%", table.size.to_s).sub("%HEALTH%") { health(table) }.sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%BLOB%") { q(blob) }
       indent(out.join("\n"))
+    end
+    # Every literal text in the program is one that this pass put in its place. A place out of an earlier pass (code that
+    # was remembered) would show some other text: then there is no program, and Rails answers everything.
+    def texts_in_place!(code)
+      right = @literals.values.to_h { [_1, true] }
+      code.scan(/\brt\.S \{ v: (\d+) \}/) do |(v)|
+        next if v == "0" || right.key?(v.to_i)
+        at = code[0, $~.begin(0)].rindex(/^(?:pub )?fn (\w+)/) && $1
+        raise "a text that is not in its place, in #{at}: the compiler remembered code from an earlier pass"
+      end
     end
     # Whether a request is for a health page, as a test in Blood.
     def health(table)

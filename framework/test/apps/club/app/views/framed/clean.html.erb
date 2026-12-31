@@ -1,0 +1,10 @@
+<%# One text of a reader's, cleaned in each way the club knows. %>
+<div class="mild"><%= sanitize(html, scrubber: MildScrubber.new) %></div>
+<div class="usual"><%= sanitize(html) %></div>
+<div class="few"><%= sanitize(html, tags: %w[b i a], attributes: %w[class href]) %></div>
+<div class="none"><%= strip_tags(html) %></div>
+<div class="read"><%= read_aloud(html) %></div>
+<div class="quietly"><%= read_quietly(html) %></div>
+<div class="pruned"><%= Loofah.html5_fragment(html).scrub!(:prune).text(encode_special_chars: false) %></div>
+<div class="stripped"><%= Loofah.html5_fragment(html).scrub!(:strip).text(encode_special_chars: false) %></div>
+<div class="missing"><%= sanitize(params[:y]) %></div>

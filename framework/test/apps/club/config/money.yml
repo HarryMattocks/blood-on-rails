@@ -1,0 +1,6 @@
+# The signs of the currencies the club takes.
+shared:
+  signs:
+    GBP: "£"
+    EUR: "€"
+    USD: "$"

@@ -12,7 +12,7 @@ module Bor
       return unless src && File.exist?("#{src}/crypt_blowfish.c") && File.exist?("#{src}/crypt_blowfish.h")
       FileUtils.cp(["#{src}/crypt_blowfish.c", "#{src}/crypt_blowfish.h"], dir)
       File.write("#{dir}/crypt.c", "#define BOR_HAS_BCRYPT 1\n" + File.read("#{dir}/crypt.c"))
-      File.write("#{dir}/package.blood", File.read("#{dir}/package.blood").sub('"crypt.c"]', '"crypt.c", "crypt_blowfish.c"]'))
+      File.write("#{dir}/package.blood", File.read("#{dir}/package.blood").sub('"crypt.c"', '"crypt.c", "crypt_blowfish.c"'))
     end
     def bcrypt!(n)
       nope("bcrypt, which the app does not bundle as the gem with its C", n) unless Gem.loaded_specs["bcrypt"] && File.exist?("#{Gem.loaded_specs["bcrypt"].full_gem_path}/ext/mri/crypt_blowfish.c")

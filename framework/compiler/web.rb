@@ -693,6 +693,11 @@ module Bor
         return emit "}"
       end
       return some(v) { attr(name, _1, data:) } if opt?(v.type)
+      # Of several kinds: nothing is written where it is nil.
+      if any?(v.type)
+        fan(v, effect: true) { |x| attr(name, x, data:); NIL }
+        return
+      end
       page " #{name}=\""
       write(v.type == :safe ? V.new(v.code, :str, v.lit, v.parts) : v)
       page "\""

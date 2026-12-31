@@ -6,3 +6,4 @@
 <% for_everyone do %><%= button_to "All go", articles_path, method: :delete %><%= form_with url: articles_path do |f| %><%= f.submit "Send" %><% end %><% end %>
 <%= form_with url: articles_path do |f| %><%= f.submit "Send" %><% end %>
 <%= tag.svg(tag.use(href: "#mark"), class: "mark") %><%= tag.path(d: "M0 0") %><%= tag.circle(cx: 1) { "x" } %><%= tag.rect("in", x: 1) %><%= tag.animate_motion(dur: "1s") %><%= tag.br %><%= content_tag(:use, nil, href: "#a") %>
+<%= marked(@how.to_sym == :bare ? :loud : :plain, "a") %><%= marked(@how == "text" ? :wide : :loud, "b") %><%= money(@how == "open" ? :EUR : :GBP) %><%= money(:USD) %>

@@ -559,11 +559,10 @@ module Bor
       return super unless n.name == :config_for && args.size == 1 && ((name = expr(args[0]).lit).is_a?(Symbol) || name.is_a?(String))
       file = Rails.root.join("config", "#{name}.yml")
       return super if !file.file? || file.read.include?("<%")
-      (@config_files ||= {})[name.to_s] ||= begin
-        r = from_ruby(plain_config(Rails.application.config_for(name.to_sym))) or nope("config/#{name}.yml, which holds more than plain values", n)
-        facts.same(["plain", ["config_for", name.to_s], []], "config/#{name}.yml")
-        r
-      end
+      # The values are remembered and not what stands for them here: a text has another place in each pass.
+      whole = (@config_files ||= {})[name.to_s] ||= [plain_config(Rails.application.config_for(name.to_sym))]
+      facts.same(["plain", ["config_for", name.to_s], []], "config/#{name}.yml")
+      from_ruby(whole[0]) or nope("config/#{name}.yml, which holds more than plain values", n)
     end
     def plain_config(v) = v.is_a?(Hash) ? v.to_h.transform_values { plain_config(_1) } : v.is_a?(Array) ? v.map { plain_config(_1) } : v
 
