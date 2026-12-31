@@ -48,7 +48,7 @@ module Bor
       f.scan(/%([-0^_]?)(\d*)(:?[a-zA-Z%])|([^%]+)|(%)/) do |flag, width, k, plain, odd|
         next ps << (plain || odd) if plain || odd
         nope("strftime %#{flag}#{width}#{k}", n) if !width.empty? && !%w[N L].include?(k)
-        num = { "Y" => ["y", 1], "m" => ["m", 2], "d" => ["d", 2], "H" => ["h", 2], "M" => ["i", 2], "S" => ["s", 2] }[k]
+        num = { "Y" => ["y", 4], "m" => ["m", 2], "d" => ["d", 2], "H" => ["h", 2], "M" => ["i", 2], "S" => ["s", 2] }[k]
         blank = ->(code) { hold("cx.rt.digits_blank(#{code}, #{flag == "-" ? 1 : 2}, #{flag == "0"})", :str) }
         ps << if num && flag != "_" then hold("cx.rt.digits_str(#{c}.#{num[0]}, #{flag == "-" ? 1 : num[1]})", :str)
               elsif k == "e" then blank.("#{c}.d")

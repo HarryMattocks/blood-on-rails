@@ -11,3 +11,6 @@
 <%= dom_id(Article.order(:id).first, "p_#{params[:r]}") %> <%= dom_id(Article.new, "q_#{params[:r]}") %>
 <%= list_words("a", *(params[:r].split("") if params[:r])) %>
 <%= kept_page? %> <%= countdown(params[:r].to_i) %>
+<%= turbo_stream_from(*[ Article.order(:id).first, "board", :news ]) if params[:twice] %>
+<%= tag.p "late", **{ "aria-label": params[:none], role: "note", title: params[:r] }.compact %>
+<% kind = params[:r].to_i > 3 ? params[:r].to_i : params[:r] %><%= Date.new(kind, 2, 3).to_s if params[:twice] %>

@@ -670,7 +670,7 @@ module Bor
       return settle(V.new(nil, :str, nil, v.parts[1].flat_map { [":", stream_word(_1, n)] }.drop(1))) if v.parts && v.parts[0] == :list && v.parts[1].any?
       v = v.type.is_a?(Array) && v.type[0] == :splat_of ? V.new(v.code, v.type[1]) : settle(v)
       v = need(v, :to_param) if opt?(v.type) && arr?(v.type[1])
-      return fan(v) { |x| x.type == :nil ? nope("a stream named by nil", n) : stream_word(x, n) } if any?(v.type)
+      return fan(v) { |x| x.type == :nil ? nope("a stream named by nil", n) : V.new(stream_word(x, n).code, :str) } if any?(v.type)
       if v.type.is_a?(Array) && v.type[0] == :arr && v.type[1] != :nil
         words = new_list(:str)
         walk(v) { |x| w = stream_word(x, n); emit "#{slot(arrays(:str), words)}.push(#{w.code})" }

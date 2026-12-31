@@ -87,7 +87,7 @@ module Bor
         emit "cx.rt.attribute(#{k.code})?"
         flag = tmp
         emit "let #{flag} = cx.rt.one_of(#{k.code}, [#{attribute_flags.map { q(_1) }.join(", ")}])"
-        fan(v, effect: true) do |x|
+        each_kind(v) do |x|
           next NIL if x.type == :nil
           if hash?(x.type)
             nope("a hash in the attributes of a tag, where they are gathered") if first
@@ -117,6 +117,21 @@ module Bor
           NIL
         end
       end
+    end
+    # A number where only a number will do: of a value of several kinds, the one that is a number.
+    def whole_number(v, n)
+      return v if v.type == :int || v.type == :never
+      nope("#{show(v.type)} as a whole number", n) unless any?(v.type) && kinds_of(v.type).include?(:int)
+      x = tmp
+      emit "let .K#{kind_id(:int)}(#{x}) = #{held(v).code} else { fail cx.rt.elsewhere(\"what is no whole number where one is wanted\") }"
+      V.new(x, :int)
+    end
+    # Written once for each kind a value may be of; nil is passed over.
+    def each_kind(v, &one)
+      v = held(v)
+      return fan(v, effect: true, &one) if any?(v.type)
+      return some(v) { |x| one.(x) } if opt?(v.type)
+      one.(v) unless %i[nil never].include?(v.type)
     end
 
     # `self.class` in a middleware: its own class, whose methods it may call.

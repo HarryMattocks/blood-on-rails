@@ -822,7 +822,7 @@ module Bor
         return V.new(s.code, :sql, s.lit)
       end
       if k == Date && %i[new civil].include?(n.name) && args.size == 3
-        y, m, d = args.map { need(expr(_1), :to_i) }
+        y, m, d = args.map { whole_number(need(settle(expr(_1)), :to_i), n) }
         if [y, m, d].all? { _1.lit.is_a?(Integer) }
           return V.new((Date.new(y.lit, m.lit, d.lit) - Date.new(1970, 1, 1)).to_i.to_s, :date)
         end
