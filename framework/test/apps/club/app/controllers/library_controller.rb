@@ -212,6 +212,10 @@ class LibraryController < ApplicationController
     door = params[:n].to_i
     Turnstile.work(door) if params[:work].present?
     Turnstile.keep(door, "door #{door}'s page") if params[:keep].present?
+    if params[:wait].present?
+      page, waited = Turnstile.waited(door)
+      return render(plain: "door #{door}: #{page || "no page"}, #{waited ? "waited for" : "not waited for"}")
+    end
     page, working, found = Turnstile.lookup(door)
     render plain: "door #{door}: #{page || "no page"}, #{working ? "somebody at work" : "nobody at work"}, #{found} found"
   end

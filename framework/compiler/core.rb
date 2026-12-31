@@ -249,7 +249,11 @@ module Bor
         # After `return unless allowed?` the rest is a branch like any other: when it cannot be compiled, only the requests
         # that come to it are Rails'. Not for an action itself, which would then be compiled for nothing.
         if guard?(x) && !at_the_action?
-          return or_rails(node) { body_of(list[(i + 1)..]) }.then { |v| v.lit.is_a?(StandardError) ? V.new("0", :never) : v }
+          # Its lines are gathered apart, so that a rest that cannot be compiled takes only itself away and not the guard
+          # and what stands before it.
+          code, v = lines { or_rails(node) { body_of(list[(i + 1)..]) } }
+          @fn.lines.concat(code)
+          return v.lit.is_a?(StandardError) ? V.new("0", :never) : v
         end
       end
       list.any? ? expr(list.last) : NIL

@@ -26,6 +26,15 @@ module Turnstile
       [ found[key], found.key?(work_key(key)), found.size ]
     end
 
+    # The page, and whether it was waited for: nobody waits when there is a page or nobody is at work on one.
+    def waited(door)
+      page, working = lookup(door)
+      page = nil if page && page.to_s.empty?
+      return [ page, false ] if page || !working
+      sleep 0.01
+      [ lookup(door).first, true ]
+    end
+
     def keep(door, body) = Rails.cache.write(page_key(door), body, expires_in: 60.seconds)
     def work(door) = Rails.cache.write(work_key(page_key(door)), true, unless_exist: true, expires_in: 60.seconds)
 
