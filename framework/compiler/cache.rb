@@ -389,7 +389,7 @@ module Bor
     # ---------- Rails.cache.x ----------
 
     def rails_cache_call(me, n, args, used)
-      return super unless %i[read exist? write delete fetch increment decrement read_multi].include?(n.name)
+      return super unless %i[read exist? write delete fetch increment decrement read_multi write_multi].include?(n.name)
       cache_kept?(n)
       case n.name
       when :fetch
@@ -404,6 +404,14 @@ module Bor
         hold("cx.rt.cache_delete(#{cache_key(args[0], n).code})?", :bool)
       when :increment, :decrement then cache_count(n, args)
       when :read_multi then cache_read_multi(n, args)
+      # write_multi(hash, options): each of them written, with the same options.
+      when :write_multi
+        more = args[1..]
+        nope("Rails.cache.write_multi with these arguments", n) unless args.any? && !args[0].is_a?(Prism::KeywordHashNode) && more.size <= 1
+        h = real(expr(args[0]))
+        nope("write_multi of #{show(h.type)}", n) unless hash?(h.type)
+        walk(held(h)) { |k, v| cache_write(Hashes::Rewritten.new(n, [given(k, args[0]), given(v, args[0]), *more], nil, :write), [given(k, args[0]), given(v, args[0]), *more]) }
+        h
       end
     end
     def cache_args(args, n, count)

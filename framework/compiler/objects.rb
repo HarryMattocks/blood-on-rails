@@ -139,8 +139,9 @@ module Bor
       end
       super
     end
-    # `@items ||= []`: something to be filled while the page is made, not something worked out once.
-    def gathers?(n) = (n.value.is_a?(Prism::ArrayNode) && n.value.elements.empty?) || (n.value.is_a?(Prism::HashNode) && n.value.elements.empty?) || (n.value.is_a?(Prism::CallNode) && n.value.name == :new)
+    # `@items ||= []`: something to be filled while the page is made, not something worked out once. (gather.rb hands an
+    # empty hash on as what makes one.)
+    def gathers?(n) = n.value.is_a?(Thunk) || (n.value.is_a?(Prism::ArrayNode) && n.value.elements.empty?) || (n.value.is_a?(Prism::HashNode) && n.value.elements.empty?) || (n.value.is_a?(Prism::CallNode) && n.value.name == :new)
     def helper_view = (@helper_view ||= {})[@fn.raw_cls] ||= Object.const_get(@fn.raw_cls).helpers
     def helper_state(meth, ivar)
       h = helper_view

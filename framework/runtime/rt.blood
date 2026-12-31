@@ -1222,6 +1222,12 @@ pub fn Rt.sql_once(mut r: Rt, sql: S) -> u64 needs { Sqlite } fails { Raise } {
 
 // ---------- transactions ----------
 
+/// String#sum: its bytes added up, in sixteen bits.
+pub fn Rt.byte_sum(r: Rt, s: S) -> i64 {
+    let n: i64 = 0
+    for c in r.view(s) { n += c.to_i64() }
+    n % 65536
+}
 /// Regexp.escape.
 pub fn Rt.regexp_escape(mut r: Rt, s: S) -> S {
     let b = r.view(s).to_vec()

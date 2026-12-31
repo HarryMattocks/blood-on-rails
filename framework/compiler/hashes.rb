@@ -1097,6 +1097,7 @@ module Bor
       # A list reached through a method that only hands out an instance variable (`def items = (@items ||= [])`).
       if r.is_a?(Prism::CallNode) && r.receiver.nil? && r.arguments.nil? && (acc = accessor_of(r.name))
         learn([:ivar, @fn.kind == :object ? @fn.me.type[1] : asks_ivar(acc), acc], type)
+        emit "if true { fail cx.rt.elsewhere(#{q("a thing that has no room for what it is given (#{@fn.file}:#{n.respond_to?(:location) ? n.location.start_line : 0})"[0, 200])}) }"
         return true
       end
       key = case r
@@ -1105,6 +1106,8 @@ module Bor
             end
       return false unless key
       learn(key, type)
+      # The next pass has it as wide as this; where it never becomes so, what is given must not be left out unsaid.
+      emit "if true { fail cx.rt.elsewhere(#{q("a thing that has no room for what it is given (#{@fn.file}:#{n.respond_to?(:location) ? n.location.start_line : 0})"[0, 200])}) }"
       true
     end
     def copy_list(l)

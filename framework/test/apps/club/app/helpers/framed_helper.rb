@@ -356,6 +356,23 @@ module FramedHelper
     [ last, sizes.each_key.map(&:upcase).join, sizes.each_value.map { |n| n + 1 }.join, sizes.each.with_index.map { |(k, n), i| "#{k}#{n}#{i}" }.join, FramedCount.new(articles).then { |c| "#{c.words} #{c.first&.size} #{c.odd.inspect} #{c.once} #{c.once} #{c.anew} #{c.once} #{c.odd}" } ].join(" ")
   end
 
+  # What a page has looked up already, kept in a helper's own hash and filled by another helper; and many things
+  # written to the cache at once and read back.
+  def notes_on(articles)
+    look_up(articles.first(1))
+    look_up(articles)
+    Rails.cache.write_multi(articles.to_h { |a| [ "note/#{a.id}", [ { title: a.title, size: a.title.size } ] ] }, expires_in: 1.minute)
+    kept = Rails.cache.read_multi(*articles.map { |a| "note/#{a.id}" })
+    articles.map { |a| looked_up.fetch(a.id, []).join("+") }.join(" ") + " #{articles.sum { |a| a.title.sum % 6 }} #{"é~".sum} #{looked_up.size} #{Array(kept["note/#{articles.last.id}"]).size}"
+  end
+
+  def look_up(articles)
+    articles = articles.reject { |a| looked_up.key?(a.id) }
+    looked_up.merge!(articles.to_h { |a| [ a.id, [ a.title, a.title.size.to_s ] ] }) if articles.any?
+  end
+
+  def looked_up = @looked_up ||= {}
+
   # Readers named by a list of names.
   class FramedCount
     FIELDS = %i[words first odd].freeze

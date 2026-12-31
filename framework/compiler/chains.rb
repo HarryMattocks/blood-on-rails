@@ -46,6 +46,8 @@ module Bor
       if n.block.nil? && args.empty? && used && ALONE.key?(n.name) && (hash?(bare(me.type)) || (me.type.is_a?(Array) && me.type[0] == :dhash) || me.type == :options)
         return super(me, Hashes::Rewritten.new(n, args, nil, ALONE[n.name]), args, used)
       end
+      # "text".sum: the bytes of a text, added up.
+      return hold("cx.rt.byte_sum(#{me.code})", :int) if n.name == :sum && args.empty? && n.block.nil? && %i[str safe].include?(me.type)
       return super unless n.name == :tap && me.type.is_a?(Array) && me.type[0] == :association_of && args.empty? && n.block
       call_block(blk_of(n.block), [me])
       me
