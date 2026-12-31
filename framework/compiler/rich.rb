@@ -369,11 +369,7 @@ module Bor
         name, args = said.to_sym, args[1..]
       end
       return here(name) if Pages::HERE.key?(name) && args.empty?
-      if name == :perform_caching && args.empty?
-        note(:cattr, name)
-        base = k.perform_caching == ActionController::Base.perform_caching ? ActionController::Base : Object.const_get(@fn.cls)
-        return settled(k.perform_caching, ["call", base.name, "perform_caching", []], [], "perform_caching")
-      end
+      return caching_value if name == :perform_caching && args.empty?
       # The cache a page keeps its fragments in by hand (read_multi): Rails.cache (fragments.rb).
       return V.new("0", :rails_cache) if name == :cache_store && args.empty? && keeps_in_rails_cache?(k)
       note(:own, name, :controller)

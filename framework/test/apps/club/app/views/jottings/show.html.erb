@@ -1,0 +1,4 @@
+<% cache @word do %>
+  <p><%= @word %>: <%= params[:extra] %></p>
+<% end %>
+<p><%= controller.perform_caching %> <%= JottingsController::STORE.exist?("x") %></p>

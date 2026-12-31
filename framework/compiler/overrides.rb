@@ -13,9 +13,9 @@ module Bor
     end
     # Met by name where the app calls them (the app's version comes first there), or followed below and in settings.rb.
     KNOWN = %i[default_url_options _render_template protect_against_forgery? allow_browser no_store notice alert cache token_tag]
-    # Fragments: the app's own read_fragment and write_fragment are followed where a page keeps one (fragments.rb), its
-    # own combined_fragment_cache_key is refused there; the other two are never called by what is compiled.
-    KNOWN_ABOVE = %i[read_fragment write_fragment fragment_exist? expire_fragment combined_fragment_cache_key]
+    # Fragments: the app's own read_fragment, write_fragment, combined_fragment_cache_key, perform_caching and
+    # cache_store are followed where a page keeps one (fragments.rb); the other two are never called by what is compiled.
+    KNOWN_ABOVE = %i[read_fragment write_fragment fragment_exist? expire_fragment combined_fragment_cache_key perform_caching cache_store]
     # Gems whose own versions are followed where they matter (assets.rb, streams.rb).
     FOLLOWED = %r{/gems/(propshaft|importmap-rails|turbo-rails|stimulus-rails|jbuilder)-\d}
     # A gem's own version that only adds a case of its own and hands everything else on (`render` of wicked_pdf 2.8.2:

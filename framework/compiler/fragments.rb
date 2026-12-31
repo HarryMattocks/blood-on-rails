@@ -256,7 +256,23 @@ module Bor
         return held(fan(h) { |x| fragment_key(frag_replaced(name, h, x), n, depth + 1) })
       end
       k = Object.const_get(@fn.raw_cls)
-      nope("combined_fragment_cache_key of the app's own", n) if hook(k, :combined_fragment_cache_key)
+      # The app's own, whose super is Rails' with the name it is given.
+      if depth.zero? && !@in_own_key && hook(k, :combined_fragment_cache_key)
+        v = with_ctx(ctx_now.merge(kind: :controller, me: nil)) do
+          through_own(:combined_fragment_cache_key, [name], n) do |given|
+            nope("super of combined_fragment_cache_key with #{given.size} arguments", n) unless given.size == 1
+            @in_own_key, was = true, @in_own_key
+            begin
+              fragment_key(given[0], n)
+            ensure
+              @in_own_key = was
+            end
+          end
+        end
+        v = settle(v)
+        nope("combined_fragment_cache_key of the app's own that gives #{show(v.type)}", n) unless v.type == :frag_key
+        return v
+      end
       note(:cattr, :fragment_cache_keys)
       heads = k.fragment_cache_keys.map do |l|
         file = l.source_location&.first.to_s
@@ -323,14 +339,38 @@ module Bor
     def fragments_kept?(n)
       cache_kept?(n)
       k = Object.const_get(@fn.raw_cls)
-      nope("fragments kept elsewhere than in Rails.cache", n) unless keeps_in_rails_cache?(k)
+      nope("fragments kept elsewhere than in Rails.cache", n) unless frag_store_at(n) || keeps_in_rails_cache?(k)
+    end
+    # Where the controller keeps its fragments when it says so itself (its own cache_store): a store in memory of the
+    # app's own (stores.rb), which its keys are kept in; nil for Rails.cache.
+    def frag_store_at(n)
+      k = Object.const_get(@fn.raw_cls)
+      note(:own, :cache_store, :controller)
+      d = hook(k, :cache_store) or return nil
+      v = with_ctx(ctx_now.merge(kind: :controller, me: nil)) { settle(call_def(d, nil, [], d.node, kind: :controller, mod: d.owner)) }
+      nope("fragments kept in #{show(v.type)}", n) unless mem?(v.type) && v.type[2].nil?
+      v.type[1]
+    end
+    def in_frag_store(n)
+      at = frag_store_at(n) or return yield
+      was, @cache_at = @cache_at, at
+      begin
+        yield
+      ensure
+        @cache_at = was
+      end
     end
     # Whether the controller keeps fragments at all (perform_caching), as a condition.
-    def caching_on
+    def caching_on = truth(caching_value)
+    # perform_caching as the controller answers it: the app's own, whose super is Rails' setting, or the setting.
+    def caching_value
       k = Object.const_get(@fn.raw_cls)
       note(:cattr, :perform_caching)
       base = k.perform_caching == ActionController::Base.perform_caching ? ActionController::Base : Object.const_get(@fn.cls)
-      truth(settle(settled(k.perform_caching, ["call", base.name, "perform_caching", []], [], "perform_caching")))
+      rails = -> { settle(settled(k.perform_caching, ["call", base.name, "perform_caching", []], [], "perform_caching")) }
+      note(:own, :perform_caching, :controller)
+      d = hook(k, :perform_caching) or return rails.()
+      held(settle(with_ctx(ctx_now.merge(kind: :controller, me: nil)) { through_own(:perform_caching, [], d.node) { |_| rails.() } }))
     end
     # What Rails.cache would act on and this code does not. Any other option (`l1: 30.seconds`) is for the app's own
     # read_fragment and write_fragment: a store of Rails passes over an option it does not know.
@@ -340,10 +380,12 @@ module Bor
       nope("a fragment kept with #{extra.join(", ")}", n) if extra.any?
       o
     end
+    # The key in the store: Rails.cache's, or the name in one of the app's own stores in memory.
+    def frag_store_key(fk) = @cache_at ? "cx.rt.cache_named(#{@cache_at}, #{fk.code}.0)?" : "cx.rt.cache_key(#{fk.code}.0)?"
     # What is kept under the key, as read_fragment gives it: a text (html_safe), or -1 for none; nil and false are none.
     def fragment_read(fk)
       cache_ready
-      hit = hold("cx.rt.cache_read(cx.rt.cache_key(#{fk.code}.0)?, #{fk.code}.1, true, 0, 0)?", :int)
+      hit = hold("cx.rt.cache_read(#{frag_store_key(fk)}, #{fk.code}.1, true, 0, 0)?", :int)
       kind = hold("(if #{hit.code} >= 0 { cx.rt.mv_kind(#{hit.code}.to_u32()).to_i64() } else { 0 })", :int)
       emit "if #{kind.code} != 0 && #{kind.code} != 2 && #{kind.code} != 5 && #{kind.code} != 14 { fail cx.rt.mv_other() }"
       [hit, V.new("(#{kind.code} == 5 || #{kind.code} == 14)", :bool)]
@@ -352,11 +394,11 @@ module Bor
     def fragment_write(fk, content, o, n)
       cache_ready
       compress, threshold = cache_packing(o, n)
-      emit "let _ = cx.rt.cache_write(cx.rt.cache_key(#{fk.code}.0)?, cx.rt.mv_str(#{content.code}), #{cache_seconds(o[:expires_in], n)}, #{fk.code}.1, true, #{compress}, #{threshold})?"
+      emit "let _ = cx.rt.cache_write(#{frag_store_key(fk)}, cx.rt.mv_str(#{content.code}), #{cache_seconds(o[:expires_in], n)}, #{fk.code}.1, true, #{compress}, #{threshold})?"
     end
-    def read_fragment_here(name, o, n)
+    def read_fragment_here(name, o, n, own_store: true)
       fk = fragment_key(name, n)
-      hit, found = fragment_read(fk)
+      hit, found = own_store ? in_frag_store(n) { fragment_read(fk) } : fragment_read(fk)
       out = tmp
       emit "let #{out}: Option<rt.S> = .None"
       emit "if #{found.code} { #{out} = .Some(cx.rt.mv_s(#{hit.code}.to_u32())) }"
@@ -465,7 +507,7 @@ module Bor
       content = held(content)
       on = caching_on
       return content if on == "false"
-      w, = lines { fragment_write(fragment_key(vals[0], n), content, o, n) }
+      w, = lines { key = fragment_key(vals[0], n); in_frag_store(n) { fragment_write(key, content, o, n) } }
       emit "if #{on} {" unless on == "true"
       @fn.lines.concat(w)
       emit "}" unless on == "true"
@@ -563,7 +605,8 @@ module Bor
             next
           end
           fk = fragment_key(V.new(nil, :frag_name, [path, r]), n)
-          got = read_fragment_here(V.new(nil, :frag_name, [path, r]), {}, n)
+          # Rails' collection cache, whatever the controller's own cache_store says.
+          got = read_fragment_here(V.new(nil, :frag_name, [path, r]), {}, n, own_store: false)
           emit "if #{got.code} is .Some(_) { cx.rt.raw(#{got.code} ?? rt.S { v: 0 }) } else {"
           made, c = lines { held(capture { partial("#{dir}/#{base}", { local => r }) }) }
           @fn.lines.concat(made)
