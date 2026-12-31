@@ -31,8 +31,9 @@ Running jobs, sending mail, uploads, WebSockets, broadcasts, encrypted attribute
 
 ## Benchmark
 Ryzen 5 5500U, one process each.
-- Compiled, small site with logins and a dozen middleware, SQLite, Rails with YJIT behind Thruster: article list 4,425 against 291 requests a second, article 5,982 against 285, sign-in form 8,314 against 484.
-- A private app of 94,000 lines, PostgreSQL, page caches off: ten pages answered by compiled code, 2.4 to 5.0 times Rails with YJIT, mean 3.6. Of 400 of its pages crawled signed out, compiled code answered 111; 387 were the same as Rails byte for byte; 11 differ in which pictures load first (fragments that compiled code does not keep yet) and 2 in the order of two names.
+- Compiled, small site with logins and a dozen middleware, SQLite, Rails with YJIT behind Thruster: article list 3,911 against 279 requests a second, article 5,255 against 269, sign-in form 6,840 against 454.
+- A new app (rails new, two scaffolds, rails g authentication): every route it writes is compiled; 103 requests gave the same as Rails.
+- A private app of 94,000 lines, PostgreSQL, page caches off: ten pages answered by compiled code, 2.4 to 5.0 times Rails with YJIT, mean 3.6. Of 400 of its pages crawled signed out, compiled code answered 167, and all 400 were the same as Rails byte for byte.
 - A private app of 161,000 lines, nothing compiled when measured: 1.00 times the speed of Rails with YJIT with `bor server`. The Ruby engine (`--engine`) ran at 0.56 and 0.66 on earlier versions of both.
 
 ## Limits

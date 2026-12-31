@@ -7,7 +7,7 @@ It is early and experimental.
 | | Compiled | The rest |
 |---|---|---|
 | **What** | A route, its callbacks, queries and templates, turned into machine code at build time | Your Rails app as it is, with its gems |
-| **Speed** | 15 to 21 times Rails with YJIT on our test site, 2.4 to 5 times on a large app | The same as Rails with YJIT |
+| **Speed** | 14 to 20 times Rails with YJIT on our test site, 2.4 to 5 times on a large app | The same as Rails with YJIT |
 | **Runs on** | Blood | Ruby, or our own [Ruby engine](#no-ruby-at-all) written in Blood |
 
 One server holds both. `bor check` says which routes are compiled, and why the others are not. Nothing has to be rewritten to start, and each route that compiles is a step away from Ruby.
@@ -59,12 +59,14 @@ The [roadmap](docs/ROADMAP.md) has what comes next.
 
 | Page | Blood | Rails | |
 |---|---|---|---|
-| List of 10 articles | 4,425 | 291 | 15× |
-| Second page | 4,289 | 282 | 15× |
-| Article with comments | 5,982 | 285 | 21× |
-| Sign-in form | 8,314 | 484 | 17× |
+| List of 10 articles | 3,911 | 279 | 14× |
+| Second page | 3,813 | 281 | 14× |
+| Article with comments | 5,255 | 269 | 20× |
+| Sign-in form | 6,840 | 454 | 15× |
 
-Until 30 December this table said 19 to 31 times. The site now has a dozen middleware of its own and a policy with a nonce, as real apps do, and each page does more.
+This table has said 19 to 31 times. The site now has a dozen middleware of its own and a policy with a nonce, as real apps do, and each page does more.
+
+**A new app.** `rails new`, two scaffolds and `rails g authentication`: every route the app writes is compiled, none of it left to Ruby. 103 requests, signed in and out, forms with errors included, gave the same as Rails.
 
 **A large app.** A private Rails app of 94,000 lines on PostgreSQL, ten pages answered by compiled code, with the app's page caches off:
 
@@ -76,7 +78,7 @@ Until 30 December this table said 19 to 31 times. The site now has a dozen middl
 | Event, results | 89 | 37 | 2.4× |
 | Match page | 40 | 17 | 2.4× |
 
-The ten range from 2.4 to 5.0 times, with a mean of 3.6. Of 400 pages crawled signed out, all 400 were the same as Rails byte for byte; Ruby still answers most of them. Thirteen pages asked as a member and as an admin were all the same.
+The ten range from 2.4 to 5.0 times, with a mean of 3.6. Of 400 pages crawled signed out, all 400 were the same as Rails byte for byte. Compiled code answered 167 of them and Ruby the rest. Thirteen pages asked as a member and as an admin were all the same.
 
 **Nothing compiled.** An app of 161,000 lines ran at 1.00× with `bor server`, measured before any of its routes compiled.
 
