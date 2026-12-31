@@ -186,6 +186,18 @@ class LibraryController < ApplicationController
     render plain: articles.map { |a| "#{a.id}: #{stamps.for(a, params[:c].to_i) if params[:mark].present?}#{stamps.spelt(a, params[:c].to_i) if params[:spelt].present?} #{stamps.said(a)}" }.join("\n") + "\ncomments: #{stamps.any?("c")}, pictures: #{stamps.any?("z")}"
   end
 
+  # Lines kept as a list of hashes and read back one by one; and picks kept as a hash, asked of the database again.
+  def lines
+    key = "library/lines/#{params[:n].to_i}"
+    Rails.cache.write(key, [ { key: "one", text: "First & foremost", weight: 3 }, { "key" => "two", "text" => "Second", "weight" => nil } ], expires_in: 60) if params[:make].present?
+    read = Array(Rails.cache.read(key)).map { |line| line.symbolize_keys }.map { |line| "#{line[:key]}: #{line[:text]} (#{line[:weight] || "light"})" }
+    picks = Rails.cache.fetch("library/picks/#{params[:n].to_i}", expires_in: 60) do
+      { word: params[:word].presence, ids: Article.order(:id).limit(params[:n].to_i).ids, pairs: (Article.order(:id).limit(2).map { [ _1.id.to_s, _1.title ] } if params[:word].blank?) }
+    end
+    found = Article.where(id: picks[:ids]).order(:id).index_by(&:id)
+    render plain: "#{read.size} lines: #{read.join("; ")}\npicked #{picks[:ids].filter_map { found[_1]&.title }.join(", ")} for #{picks[:word] || "nobody"}"
+  end
+
   # What the shelf keeps for a number.
   def shelf
     page = Rails.cache.read([ "library/shelved", params[:n].to_i ])

@@ -227,7 +227,7 @@ module Bor
       when :sym then [6]
       when :mvl then [7]
       when :mvh then [8]
-      else arr?(t) || tup?(t) ? [7] : hash?(t) ? [8] : opt?(t) ? [0, *cached_kinds(t[1])] : nope("#{show(t)} out of the cache")
+      else arr?(t) || tup?(t) ? [7] : hash?(t) ? [8] : opt?(t) ? [0, *cached_kinds(t[1])] : any?(t) ? t[1].flat_map { cached_kinds(_1) }.uniq : nope("#{show(t)} out of the cache")
       end
     end
     # The value a node holds, as the kind `t`. A node of another kind is Rails' to read.
@@ -270,7 +270,14 @@ module Bor
         kinds_of(t).each do |m|
           ks = cached_kinds(m)
           code, v = lines { @fn.depth += 1; r = held(from_cached(x, m, n)); @fn.depth -= 1; r }
-          emit "#{"} else " unless first}if #{ks.map { "#{k} == #{_1}" }.join(" || ")} {"
+          # Two kinds of list in one value are told apart by what the first thing of the kept list is (a pair by its
+          # length); a list with nothing in it is the first kind that may be one.
+          told = if tup?(m) then " && cx.rt.mv_len(#{x}) == #{m[1].size}"
+                 elsif arr?(m) && m[1] != :nil && kinds_of(t).count { arr?(_1) || tup?(_1) } > 1
+                   inner = (cached_kinds(m[1]) rescue nil)
+                   inner ? " && (cx.rt.mv_len(#{x}) == 0 || #{inner.map { "cx.rt.mv_kind(cx.rt.mv_at(#{x}, 0)) == #{_1}" }.join(" || ")})" : ""
+                 else "" end
+          emit "#{"} else " unless first}if (#{ks.map { "#{k} == #{_1}" }.join(" || ")})#{told} {"
           first = false
           @fn.lines.concat(code)
           emit "#{out} = #{coerce(v, t).code}" unless m == :nil
@@ -326,6 +333,13 @@ module Bor
     def ruby_kind(t) = t == :mvh || t == :mvhs ? [Hash] : t == :mvl ? [Array] : super
     def show(t) = t == :mvh ? "a hash out of the cache" : t == :mvl ? "a list out of the cache" : t == :mvhs ? "a hash out of the cache, asked by words" : super
     # A hash out of the cache is asked by a key where it stands; for anything else it is made the hash or list it is.
+    # Array(cached): the list it is, made a list of the program; nothing for nil, as ever.
+    def array_of(v, n)
+      return from_cached(held(v).code, [:arr, cache_plain], n) if v.type == :mvl
+      return super unless any?(v.type) && kinds_of(v.type).any? { kept_whole?(_1) }
+      settle(fan(held(v)) { |x| x.type == :mvl ? array_of(x, n) : x.type == :nil ? from_cached_none : nope("Array() of #{show(x.type)}, out of the cache", n) })
+    end
+    def from_cached_none = hold("#{arrays(cache_plain)}_new([])", [:arr, cache_plain])
     def kept_call(me, n, args, used)
       me = held(me)
       return V.new(me.code, :mvhs) if me.type == :mvh && n.name == :symbolize_keys && args.empty? && !n.block

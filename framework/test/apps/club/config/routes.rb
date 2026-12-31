@@ -38,6 +38,7 @@ Rails.application.routes.draw do
   get "library/section" => "library#section"
   get "library/shelved" => "library#shelved"
   get "library/shelf" => "library#shelf"
+  get "library/lines" => "library#lines"
   get "library/stamps" => "library#stamps"
   get "library/pinned" => "library#pinned"
   get "library/held" => "library#held"

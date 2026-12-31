@@ -174,6 +174,17 @@ module Bor
       return super unless p.is_a?(V) && p.type == :float && !p.parts
       emit "cx.rt.add_float(#{p.code})?" # straight into the text that is being built
     end
+    # where(id: picks[:ids]) with a value that is one of several kinds (it came out of a hash of mixed things): the
+    # kind that is a list of what the column holds is the one meant; any other kind is Rails' to ask with.
+    def test_of(c, k, v, n)
+      return super if v.parts || !v.type.is_a?(Array) || v.type[0] != :any
+      col = cols(c).find { _1.name == k.to_s } or return super
+      want = kinds_of(v.type).select { |t| arr?(t) && bare(t[1]) == col.type && !opt?(t[1]) }
+      return super unless want.size == 1 && %i[int str].include?(col.type)
+      x = tmp
+      emit "let .K#{kind_id(want[0])}(#{x}) = #{held(settle(v)).code} else { fail cx.rt.elsewhere(\"a condition on what is no list of the column's kind\") }"
+      super(c, k, V.new(x, want[0]), n)
+    end
     ROW_KINDS = %i[nil int float str time bool].freeze
     def class_call(me, n, args, used)
       k = me.type[1]
