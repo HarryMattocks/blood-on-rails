@@ -317,6 +317,7 @@ module Bor
     end
     def tuple(vs)
       vs = vs.map { real(_1) }
+      (bad = vs.find { _1.code.nil? || _1.code == "" }) and nope("a pair with #{show(bad.type)} in it, used as a value")
       ts = vs.map(&:type)
       emit "#{tuples(ts)}.push((#{vs.map(&:code).join(", ")}))"
       hold("(#{tuples(ts)}.len() - 1).to_u32()", [:tup, ts])

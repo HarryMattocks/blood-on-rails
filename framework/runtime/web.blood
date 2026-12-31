@@ -880,6 +880,10 @@ pub fn Rt.file_text(mut r: Rt, path: S) -> S needs { crypt.Ssl } fails { Raise }
         r.text.push_byte(to[i]) }
     r.done(at)
 }
+/// At the start of a method that comes back to itself: Ruby ends one that never stops with an error, so Rails does.
+pub fn Rt.deeper(mut r: Rt) needs { crypt.Ssl } fails { Raise } {
+    if crypt.Ssl.stack_left() < 1_048_576 { fail r.elsewhere("a method that goes on calling itself") }
+}
 /// Whether a text is one of these words.
 pub fn Rt.one_of(r: Rt, k: S, words: [str]) -> bool {
     for w in words { if std.bytes.eq(r.view(k), std.bytes.of_str(w)) { return true } }

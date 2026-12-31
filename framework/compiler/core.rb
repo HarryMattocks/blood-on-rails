@@ -648,7 +648,7 @@ module Bor
         lets = @fn.hoisted.map { |k, ty| "let v_#{k}: #{blood(ty)} = #{zero(ty)}" }
         copies = [] # a parameter that is assigned to again needs a name of its own
         (@fn.hoisted.keys & args.keys).each { |k| lets.reject! { _1.start_with?("let v_#{k}:") }; copies << "let v_#{k}: #{blood(@types[[:var, key, k]] || args[k])} = #{(t = @types[[:var, key, k]]) && t != args[k] ? coerce(V.new("v_#{k}", args[k]), t).code : "v_#{k}"}" }
-        @fns[key] = [head, *copies, *lets, *@fn.lines, (last.type == :never ? "fail rt.Raise {}" : nil), "}"].compact
+        @fns[key] = [head, *("cx.rt.deeper()?" if @comes_back&.[](key)), *copies, *lets, *@fn.lines, (last.type == :never ? "fail rt.Raise {}" : nil), "}"].compact
         @fn, @pending = outer, held
       end
       name

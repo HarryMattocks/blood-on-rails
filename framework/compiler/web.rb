@@ -23,7 +23,7 @@ module Bor
         note(:own, n.name, :view)
         c = Object.const_get(@fn.raw_cls)
         nope("a helper called outside a page", n) unless c.respond_to?(:_helper_methods)
-        if c._helper_methods.include?(n.name) && (d = @app.find_def(c, n.name)) then kind, mod = :controller, c
+        if c._helper_methods.include?(n.name) && (d = @app.find_def(c, n.name)) then kind, mod = :controller, d.owner
         elsif (d = @app.find_def(c._helpers, n.name)) then kind, mod = :view, d.owner end
       elsif @fn.kind == :module && (d = @app.find_def(@fn.mod, n.name, singleton: true)) then kind, mod = :module, @fn.mod
       elsif @fn.kind == :current

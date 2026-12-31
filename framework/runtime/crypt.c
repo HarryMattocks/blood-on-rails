@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 /* Everything secret is done by OpenSSL, the library Ruby itself uses: sessions, tokens, signatures, keys. 0 is success. */
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
@@ -7,6 +8,7 @@
 #include <openssl/core_names.h>
 #include <openssl/params.h>
 #include <dirent.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -206,6 +208,20 @@ int64_t bor_c_float_time(int64_t ns) {
 }
 /* Whether public/ may hold a file for this path: 0 when nothing in the folder begins as the path does. The folder is
    looked at once a second at most, so that a page costs no look at the disk. */
+/* How many bytes of its stack this thread has left. */
+int64_t bor_c_stack_left(void) {
+  static __thread char *low; char here;
+  if (!low) {
+#ifdef __APPLE__
+    low = (char *)pthread_get_stackaddr_np(pthread_self()) - pthread_get_stacksize_np(pthread_self());
+#else
+    pthread_attr_t a; void *at = 0; size_t size = 0;
+    if (!pthread_getattr_np(pthread_self(), &a)) { pthread_attr_getstack(&a, &at, &size); pthread_attr_destroy(&a); }
+    low = at;
+#endif
+  }
+  return low ? (int64_t)(&here - low) : INT64_MAX;
+}
 /* How long a file is, or -1; what fits of it is written to `to`. */
 int64_t bor_c_file_read(const char *path, size_t n, uint8_t *to, size_t room) {
   char *name = strndup(path, n); if (!name) return -1;

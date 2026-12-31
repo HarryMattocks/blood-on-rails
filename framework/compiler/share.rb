@@ -134,6 +134,7 @@ module Bor
     end
     def function(key, name, args: {}, **opts, &block)
       if @fns.key?(key)
+        (@comes_back ||= {})[key] = true if @fns[key].nil?
         deps = @fn_deps[key]
         # One that is being compiled calls itself: what it asks is not known yet.
         deps ? hand_on(@fn, deps) : (@fn&.deps&.merge!({ cls: true, action: true }) if @bases_of.key?(key))
