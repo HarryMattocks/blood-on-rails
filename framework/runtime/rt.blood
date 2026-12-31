@@ -546,6 +546,8 @@ pub shareable extern service Sqlite {
     fn error(db: u64, mut to: [u8]) -> u64 = "bor_db_error";
     fn ask(question: [u8]) -> u64 = "bor_ask";
     fn asked(mut to: [u8]) = "bor_asked";
+    fn enter(route: u64, path: [u8]) -> i32 = "bor_enter";
+    fn leave() = "bor_leave";
 }
 
 pub fn Rt.db_error(mut r: Rt) -> Raise needs { Sqlite } {
@@ -829,7 +831,8 @@ pub fn Rt.passes(r: Rt) -> bool {
 @cold pub fn Rt.elsewhere(mut r: Rt, why: str) -> Raise { r.raise(if r.wrote && !r.whole { .Error } else { .Elsewhere }, why) }
 
 /// Whether a route is worth trying: one that nearly always ends with Rails is left to it, but for a try now and then.
-pub fn Rt.worth(mut r: Rt, route: u64) fails { Raise } {
+pub fn Rt.worth(mut r: Rt, route: u64) needs { Sqlite } fails { Raise } {
+    if Sqlite.enter(route, std.bytes.of_str(r.path)) == 1 { fail r.raise(.NoRoute, "a route that has ended the server before") }
     r.route = route
     while r.odds.len() <= route { r.odds.push((0, 0)) }
     let (tries, passed) = r.odds[route]

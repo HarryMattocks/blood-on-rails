@@ -165,6 +165,17 @@ static void say(const char *level, const char *msg, const char *key, const char 
   fflush(stdout);
 }
 
+/* A page of memory that outlives the front: the route it is in, and the routes that ended it (values.c). */
+static int fell = -1;
+static void remember(void) {
+  char name[] = "/tmp/bor-fell-XXXXXX";
+  fell = mkstemp(name);
+  if (fell < 0) return;
+  unlink(name);
+  if (ftruncate(fell, 8192) != 0) { close(fell); fell = -1; return; }
+  setenv("BOR_FELL_FD", "4", 1);
+}
+
 static pid_t start(char **argv, int keep_fd, int group, const sigset_t *old) {
   pid_t parent = getpid();
   pid_t pid = fork();
@@ -176,6 +187,7 @@ static pid_t start(char **argv, int keep_fd, int group, const sigset_t *old) {
   sigprocmask(SIG_SETMASK, old, 0);
   if (keep_fd >= 0 && keep_fd != 3) { dup2(keep_fd, 3); close(keep_fd); }
   if (keep_fd >= 0) { int f = fcntl(3, F_GETFD); fcntl(3, F_SETFD, f & ~FD_CLOEXEC); }
+  if (keep_fd >= 0 && fell >= 0) { if (fell != 4) dup2(fell, 4); int f = fcntl(4, F_GETFD); fcntl(4, F_SETFD, f & ~FD_CLOEXEC); }
   execvp(argv[0], argv);
   fprintf(stderr, "bor: cannot start %s: %s\n", argv[0], strerror(errno));
   _exit(127);
@@ -209,6 +221,8 @@ int32_t bor_supervise(const uint8_t *blob, size_t len, uint32_t split, int32_t l
   for (unsigned i = 0; i < sizeof watched / sizeof *watched; i++) sigaddset(&set, watched[i]);
   sigprocmask(SIG_BLOCK, &set, &old);
 
+  remember();
+  if (fell >= 0) fcntl(fell, F_SETFD, FD_CLOEXEC);
   pid_t fp = start(front, listener, 0, &old), ep = start(engine, -1, 1, &old);
   if (fp < 0 || ep < 0) { fprintf(stderr, "bor: cannot start a process: %s\n", strerror(errno)); if (fp > 0) kill(fp, SIGKILL); if (ep > 0) kill(-ep, SIGKILL); return 1; }
   int ready = 0, ever = 0, stopping = 0, result = 0, quick = 0;

@@ -391,6 +391,7 @@ module Bor
       cx.rt.passed()
       if conf.engine && cx.rt.passes() { http.Response { status: 0, content_type: "", headers: "", body: .Empty } } else { cx.rt.failed_answer(conf) }
       } }
+      rt.Sqlite.leave()
       if conf.log { std.sys.Stdio.eprintln("${cx.rt.method} ${cx.rt.path} ${done.status} ${(std.sys.Clock.now() - cx.rt.started) / 1000}us${if done.status == 0 { " to Rails: ${cx.rt.err_msg} ${cx.rt.place}" } else { "" }}") }
       done
       }

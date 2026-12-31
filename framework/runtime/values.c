@@ -3,7 +3,9 @@
    request to Rails, and nobody is asked again for a second. */
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
@@ -69,3 +71,35 @@ uint64_t bor_ask(const char *q, size_t n) {
   return 0;
 }
 void bor_asked(char *to, size_t n) { if (n && got) memcpy(to, got, n < got_n ? n : got_n); }
+
+/* Compiled code that does what no Ruby does (an index out of its bounds) ends the process, and it is started again at
+   once. What it was doing then is in memory the next process finds: a route that has ended the server is Rails' from
+   then on, for as long as the server runs. */
+typedef struct { uint32_t in; char path[252]; uint8_t fell[7936]; } fallen;
+static fallen *seen;
+static void look(void) {
+  static int once;
+  const char *n = getenv("BOR_FELL_FD");
+  if (once++ || !n || !*n) return;
+  void *at = mmap(0, sizeof *seen, PROT_READ | PROT_WRITE, MAP_SHARED, atoi(n), 0);
+  if (at == MAP_FAILED) return;
+  seen = at;
+  if (seen->in && seen->in <= sizeof seen->fell * 8) {
+    uint32_t r = seen->in - 1;
+    seen->fell[r / 8] |= (uint8_t)(1u << (r % 8));
+    seen->path[sizeof seen->path - 1] = 0;
+    fprintf(stderr, "blood on rails: %s ended the server; Rails answers this route from now on. Please report it.\n", seen->path);
+  }
+  seen->in = 0;
+}
+/* 1 when this route is not to be entered. */
+int32_t bor_enter(uint64_t route, const char *path, size_t n) {
+  look();
+  if (!seen || route >= sizeof seen->fell * 8) return 0;
+  if (seen->fell[route / 8] >> (route % 8) & 1) return 1;
+  if (n > sizeof seen->path - 1) n = sizeof seen->path - 1;
+  memcpy(seen->path, path, n); seen->path[n] = 0;
+  __atomic_store_n(&seen->in, (uint32_t)route + 1, __ATOMIC_RELEASE);
+  return 0;
+}
+void bor_leave(void) { if (seen) __atomic_store_n(&seen->in, 0, __ATOMIC_RELEASE); }
