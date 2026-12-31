@@ -258,6 +258,16 @@ module Bor
       emit "cx.rt.raw(cx.rt.strip(#{text.code}))"
     end
 
+    # hash.except(*list) with a list that may not be there: `*nil` is no key at all, and the hash is as it was.
+    def without_keys(me, l, n)
+      return super unless opt?(l.type) && (arr?(l.type[1]) || set?(l.type[1]))
+      l = held(l)
+      out = tmp
+      emit "let #{out}: #{blood(me.type)} = #{zero(me.type)}"
+      some(l, -> { emit "#{out} = #{hash_copy(me).code}" }) { |x| emit "#{out} = #{super(me, x, n).code}" }
+      V.new(out, me.type)
+    end
+
     # Pair.new(*list), for a Data or Struct with no initialize of its own and a list whose length is only known when
     # it runs: with one thing for each member it is made of them; with any other number, or with what is no list, it
     # is Rails' to say.
