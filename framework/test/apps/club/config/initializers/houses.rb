@@ -161,7 +161,11 @@ class PageShelf
     return [ status, headers, [ html ] ] if html.include?("authenticity_token")
 
     headers["etag"] ||= %(W/"#{Digest::SHA256.hexdigest(html).first(32)}")
-    Rails.cache.write(page[:key], { body: html, etag: headers["etag"] }, expires_in: page[:fresh])
+    # The headers the page asked to have kept with it, those of them the answer has.
+    kept = page[:headers].to_h { [ _1, headers[_1] ] }.compact
+    fresh_until = Time.now.to_f + page[:fresh].to_f
+    entry = { body: html, headers: kept, etag: headers["etag"], fresh_until:, stale_until: fresh_until + page[:stale].to_f, made_at: page[:made_at] }.compact
+    Rails.cache.write(page[:key], entry, expires_in: [ page[:fresh].to_f + page[:stale].to_f, 1.0 ].max)
     # Whoever has this very page already is told so here: the controller put the request's mark aside for that.
     asked = env[ASIDE] || env["HTTP_IF_NONE_MATCH"]
     return [ 304, headers.except("content-length", "content-type"), [] ] if asked.present? && asked == headers["etag"]

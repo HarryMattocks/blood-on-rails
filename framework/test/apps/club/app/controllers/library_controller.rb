@@ -7,6 +7,7 @@ class LibraryController < ApplicationController
   SHOUTED = Concurrent::Map.new
   KNOCKS = ActiveSupport::Cache::MemoryStore.new(size: 1.megabyte)
   GUARD = Mutex.new
+  SHELF_HEADERS = %w[content-type x-shelf-row x-not-there].freeze
   rate_limit to: 3, within: 1.minute, by: -> { params[:who].presence || 7 }, store: KNOCKS, only: :quiet_door, with: -> { render plain: "Too many knocks", status: :too_many_requests }
   layout "library"
   # Counted in the cache, by the address the request came from; past the limit the answer is the controller's own.
@@ -157,7 +158,10 @@ class LibraryController < ApplicationController
 
   # A page that asks the shelf to keep it: the shelf's keeping is Rails' to do for now.
   def shelved
-    request.env["club.page_shelf"] = { key: "library/shelved/#{params[:n].to_i}", fresh: 60 } if params[:keep].present?
+    if params[:keep].present?
+      response.headers["X-Shelf-Row"] = "row #{params[:n].to_i}"
+      request.env["club.page_shelf"] = { key: [ "library/shelved", params[:n].to_i ], fresh: 60.0, stale: params[:n].to_i * 2, headers: SHELF_HEADERS, made_at: Time.now.to_f }
+    end
     # The shelf says whether the reader has the page already, so the mark is put aside for it.
     if params[:keep].present? && (mark = request.env.delete("HTTP_IF_NONE_MATCH"))
       request.env["club.page_shelf.aside"] = mark
@@ -168,8 +172,10 @@ class LibraryController < ApplicationController
 
   # What the shelf keeps for a number.
   def shelf
-    page = Rails.cache.read("library/shelved/#{params[:n].to_i}")
-    render plain: page ? "#{page[:body].bytesize} bytes, #{page[:etag]}" : "nothing on the shelf"
+    page = Rails.cache.read([ "library/shelved", params[:n].to_i ])
+    return render(plain: "nothing on the shelf") unless page
+    render plain: "#{page[:body].bytesize} bytes, #{page[:etag]}, with #{page[:headers].map { |name, value| "#{name}=#{value}" }.join("; ")}, " \
+                  "fresh for #{(page[:fresh_until].to_f - page[:made_at].to_f).round}s and stale #{(page[:stale_until].to_f - page[:fresh_until].to_f).round}s more"
   end
 
   # A comment's piece as the database has it, or as the page gave it.

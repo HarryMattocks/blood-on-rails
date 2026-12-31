@@ -280,7 +280,7 @@ module Bor
     end
 
     # Lists in a middleware, beyond going through them: those made of the request's texts, sifted and changed.
-    SIFTED = %i[filter_map map select filter reject partition compact uniq]
+    SIFTED = %i[filter_map map select filter reject partition compact uniq to_h]
     def arr_call(me, n, args, used)
       if n.name == :product && args.size == 1 && !n.block && @fn.kind == :middleware
         other = settle(expr(args[0]))

@@ -155,6 +155,17 @@ module Bor
       return super unless @cache_at
       at, @cache_at = @cache_at, nil
       v = expr(node)
+      # One of several kinds, a list among them: as in the cache itself (cache.rb).
+      if !v.parts && any?(t = real_type(v)) && kinds_of(t).any? { tup?(_1) || arr?(_1) }
+        v = held(settle(v))
+        flag = tmp
+        emit "let #{flag} = false"
+        @mem_key = true
+        name = held(settle(fan(v) { |x| emit "#{flag} = true" if tup?(x.type) || arr?(x.type); settle(V.new(nil, :str, nil, [settle(cache_name(x, n))])) }))
+        @mem_key = false
+        @cache_at = at
+        return [hold("cx.rt.cache_named(#{at}, #{name.code})?", :str), name, flag]
+      end
       listed = (v.parts && v.parts[0] == :list) || tup?(real_type(v)) || arr?(real_type(v))
       @mem_key = true
       name = held(settle(cache_name(v, n)))

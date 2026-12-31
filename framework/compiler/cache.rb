@@ -107,6 +107,15 @@ module Bor
     # version is the versions of its things, which for plain things is the empty text.
     def cache_keyed(node, n)
       v = expr(node)
+      # A key that is one of several kinds, a list among them: which it is, is known when the program runs, and so is
+      # whether it has a list's version.
+      if !v.parts && any?(t = real_type(v)) && kinds_of(t).any? { tup?(_1) || arr?(_1) }
+        v = held(settle(v))
+        flag = tmp
+        emit "let #{flag} = false"
+        name = held(settle(fan(v) { |x| emit "#{flag} = true" if tup?(x.type) || arr?(x.type); settle(V.new(nil, :str, nil, [settle(cache_name(x, n))])) }))
+        return [hold("cx.rt.cache_key(#{name.code})?", :str), name, flag]
+      end
       listed = (v.parts && v.parts[0] == :list) || tup?(real_type(v)) || arr?(real_type(v))
       name = held(settle(cache_name(v, n)))
       [hold("cx.rt.cache_key(#{name.code})?", :str), name, listed]
@@ -146,6 +155,7 @@ module Bor
     def cache_version(o, n, listed = false)
       v = o[:version] && settle(o[:version])
       if v.nil? || v.type == :nil
+        return "(if #{listed} { cx.rt.cache_list_version() } else { rt.S { v: 0 } }), #{listed}" if listed.is_a?(String)
         return listed ? "#{hold("cx.rt.cache_list_version()", :str).code}, true" : "rt.S { v: 0 }, false"
       end
       nope("version: #{show(v.type)}", n) unless %i[str sym int].include?(v.type)
