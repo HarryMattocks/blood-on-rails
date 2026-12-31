@@ -177,8 +177,21 @@ module Bor
     # where(id: picks[:ids]) with a value that is one of several kinds (it came out of a hash of mixed things): the
     # kind that is a list of what the column holds is the one meant; any other kind is Rails' to ask with.
     def test_of(c, k, v, n)
+      col = cols(c).find { _1.name == k.to_s }
+      # A list whose things are of several kinds (lists of numbers and of pairs kept in one hash become one kind of
+      # list): each thing must be of the column's kind, or Rails asks.
+      if col && !v.parts && arr?(v.type) && any?(v.type[1]) && %i[int str].include?(col.type) && kinds_of(v.type[1]).include?(col.type)
+        v = held(settle(v))
+        out = new_list(col.type)
+        walk(v) do |x|
+          y = tmp
+          emit "let .K#{kind_id(col.type)}(#{y}) = #{held(x).code} else { fail cx.rt.elsewhere(\"a condition on a list with what is not of the column's kind\") }"
+          emit "#{slot(arrays(col.type), out)}.push(#{y})"
+        end
+        return super(c, k, out, n)
+      end
       return super if v.parts || !v.type.is_a?(Array) || v.type[0] != :any
-      col = cols(c).find { _1.name == k.to_s } or return super
+      return super unless col
       want = kinds_of(v.type).select { |t| arr?(t) && bare(t[1]) == col.type && !opt?(t[1]) }
       return super unless want.size == 1 && %i[int str].include?(col.type)
       x = tmp

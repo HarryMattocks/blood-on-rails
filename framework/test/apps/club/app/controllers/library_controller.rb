@@ -192,7 +192,7 @@ class LibraryController < ApplicationController
     Rails.cache.write(key, [ { key: "one", text: "First & foremost", weight: 3 }, { "key" => "two", "text" => "Second", "weight" => nil } ], expires_in: 60) if params[:make].present?
     read = Array(Rails.cache.read(key)).map { |line| line.symbolize_keys }.map { |line| "#{line[:key]}: #{line[:text]} (#{line[:weight] || "light"})" }
     picks = Rails.cache.fetch("library/picks/#{params[:n].to_i}", expires_in: 60) do
-      { word: params[:word].presence, ids: Article.order(:id).limit(params[:n].to_i).ids, pairs: (Article.order(:id).limit(2).map { [ _1.id.to_s, _1.title ] } if params[:word].blank?) }
+      { word: params[:word].presence, ids: Article.order(:id).limit(params[:n].to_i).ids, pairs: (Article.order(:id).limit(2).map { [ _1.id.to_s, _1.title ].compact } if params[:word].blank?) }
     end
     found = Article.where(id: picks[:ids]).order(:id).index_by(&:id)
     render plain: "#{read.size} lines: #{read.join("; ")}\npicked #{picks[:ids].filter_map { found[_1]&.title }.join(", ")} for #{picks[:word] || "nobody"}"

@@ -14,6 +14,19 @@ module Bor
     # `super` in a controller's method: the method of that name further up, in a parent or a concern of the app.
     def up(n, args, block, keys = nil)
       name = @fn.def_node&.respond_to?(:name) ? @fn.def_node.name : nil
+      # `super` in a record's own method of an association's name (def winner; ...; super; end): the association as
+      # it would be read were the method not there.
+      if name && args.empty? && !block && @fn.me && @fn.me.type.is_a?(Array) && @fn.me.type[0] == :obj && @app.reflection(@fn.me.type[1], name.to_s)
+        defs = @app.instance_variable_get(:@defs)
+        key = [@app.model(@fn.me.type[1]), name, false]
+        was = defs[key]
+        defs[key] = :none
+        begin
+          return obj_call(@fn.me, Prism.parse("x.#{name}").value.statements.body[0], [], true) || nope("super to the association #{name}", n)
+        ensure
+          defs[key] = was
+        end
+      end
       return super unless name && @fn.kind == :controller && @fn.me.nil? && @fn.mod.is_a?(Module) && !block
       k = Object.const_get(@fn.cls)
       above = k.ancestors.drop_while { !_1.equal?(@fn.mod) }.drop(1)
