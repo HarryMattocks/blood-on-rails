@@ -1539,7 +1539,10 @@ module Bor
         end
         return part_of(as_list(me), n, args) if (args.size == 2 || (args.size == 1 && args[0].is_a?(Prism::RangeNode))) && %i[[] slice].include?(name)
         if name == :dig && args.size >= 1
-          v = index_of(as_list(me), need(arg.(), :dig))
+          # A list is asked by a place: by anything else it is Ruby's own error.
+          i = need(arg.(), :dig)
+          nope("dig(#{show(i.type)}) of a list", n) unless i.type == :int
+          v = index_of(as_list(me), i)
           return v if args.size == 1
           return safe_on(v, Rewritten.new(n, args[1..], nil, :dig))
         end

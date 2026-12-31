@@ -177,6 +177,53 @@ module Bor
       return super if l.parts && l.parts[0] == :list
       without_keys(held(me), l, n)
     end
+    # A method of a module that only asks what the schema and the constants are (`defined?(Sport::Event) &&
+    # Tournament.column_names.include?("event_id")`) is answered here as the compiler answers everything about the
+    # schema: from the schema the app was built with. So the build knows which way such a question goes.
+    UNSURE = Object.new.freeze
+    def schema_answer(x, mod)
+      case x
+      when Prism::StatementsNode then x.body.size == 1 ? schema_answer(x.body[0], mod) : UNSURE
+      when Prism::ParenthesesNode then x.body ? schema_answer(x.body, mod) : UNSURE
+      when Prism::TrueNode then true
+      when Prism::FalseNode then false
+      when Prism::DefinedNode
+        return UNSURE unless x.value.is_a?(Prism::ConstantReadNode) || x.value.is_a?(Prism::ConstantPathNode)
+        @app.const(x.value.slice.delete_prefix("::"), mod).nil? ? nil : :defined
+      when Prism::AndNode
+        l = schema_answer(x.left, mod)
+        l.equal?(UNSURE) || !l ? l : schema_answer(x.right, mod)
+      when Prism::OrNode
+        l = schema_answer(x.left, mod)
+        l.equal?(UNSURE) || l ? l : schema_answer(x.right, mod)
+      when Prism::CallNode
+        if x.name == :! && x.receiver && x.arguments.nil?
+          v = schema_answer(x.receiver, mod)
+          return v.equal?(UNSURE) ? v : !v
+        end
+        return UNSURE unless x.name == :include? && x.block.nil? && x.arguments&.arguments&.size == 1 && x.arguments.arguments[0].is_a?(Prism::StringNode) && (r = x.receiver).is_a?(Prism::CallNode) &&
+                             r.name == :column_names && r.arguments.nil? && r.block.nil? && (r.receiver.is_a?(Prism::ConstantReadNode) || r.receiver.is_a?(Prism::ConstantPathNode))
+        k = @app.const(r.receiver.slice.delete_prefix("::"), mod)
+        return UNSURE unless k.is_a?(Class) && defined?(ActiveRecord::Base) && k < ActiveRecord::Base && !k.abstract_class?
+        names = (@app.columns(k.name).map(&:name) - k.ignored_columns.map(&:to_s) rescue nil)
+        names.nil? || names.empty? ? UNSURE : names.include?(x.arguments.arguments[0].unescaped)
+      else UNSURE
+      end
+    end
+    def free_call(n, args, used)
+      if n.receiver.nil? && args.empty? && n.block.nil? && @fn.mod.is_a?(Module) && !@fn.mod.is_a?(Class) && @fn.mod.respond_to?(n.name) && (d = @app.find_def(@fn.mod, n.name, singleton: true)) &&
+         d.node.parameters.nil? && d.node.body
+        says = schema_answer(d.node.body, @fn.mod)
+        # What defined? itself says is a word, not true: only a plain yes, no or nil is given back.
+        return from_ruby(says) if says == true || says == false || says.nil?
+      end
+      super
+    end
+    # name ||= :itself.to_proc, in a method given a block under that name: the block is there, and stays.
+    def on_local_variable_or_write_node(n)
+      v = @fn.vars[n.name]
+      v && v.type == :proc && v.code.nil? && v.lit ? v : super
+    end
     # A time zone is of its own class: neither a text nor a time.
     def ruby_kind(t) = t == :zone ? [ActiveSupport::TimeZone] : super
     # pairs.to_h { ... }.except(nil): Ruby keeps a pair under nil for a moment and drops it; a hash here has no nil
@@ -189,6 +236,35 @@ module Bor
         x = settle(expr(l.arguments.arguments[0]))
         return hold("rt.w_log2_round(mut cx.rt, #{x.code})?", :int) if x.type == :int
         nope("Math.log2(#{show(x.type)}).round", node)
+      end
+      # makers.slice(*names).transform_values(&:call), of blocks written out under names: each one asked for is run,
+      # in the order they are asked for, once.
+      if node.is_a?(Prism::CallNode) && node.name == :transform_values && node.arguments.nil? && node.block.is_a?(Prism::BlockArgumentNode) && node.block.expression.is_a?(Prism::SymbolNode) &&
+         node.block.expression.unescaped == "call" && (sl = node.receiver).is_a?(Prism::CallNode) && sl.name == :slice && sl.receiver && sl.block.nil? && !sl.safe_navigation? &&
+         sl.arguments&.arguments&.size == 1 && sl.arguments.arguments[0].is_a?(Prism::SplatNode) && sl.arguments.arguments[0].expression
+        h = expr(sl.receiver)
+        if h.type == :options && h.lit.is_a?(Hash) && h.lit.any? && h.lit.keys.all?(String) && h.lit.values.all? { |v| v.is_a?(V) && v.type == :proc && !maybe(v) }
+          names = settle(expr(sl.arguments.arguments[0].expression))
+          nope("slice(*#{show(names.type)}) of blocks under names", node) unless arr?(names.type) && %i[str safe].include?(names.type[1])
+          names = held(names)
+          call = Prism.parse("x.call").value.statements.body[0]
+          rows = h.lit.map { |k, pv| code, v = lines { real(typed_call(pv, call, [], true) || nope("a block under a name, called", node)) }; [k, code, v] }
+          t = rows.map { _3.type }.reduce { |a, b| join(a, b) }
+          out = hash_new(:str, t)
+          walk(names) do |x|
+            x = held(x)
+            emit "if #{hash_at(out, x)} < 0 {"
+            rows.each_with_index do |(k, code, v), i|
+              emit "#{"else " if i.positive?}if cx.rt.same(#{x.code}, #{text(k)}) {"
+              @fn.lines.concat(code)
+              hash_put(out, x, v)
+              emit "}"
+            end
+            emit "}"
+          end
+          return out
+        end
+        nope("slice(*names).transform_values(&:call) of #{show(h.type)}", node)
       end
       r = node.is_a?(Prism::CallNode) && node.name == :except && node.block.nil? && node.arguments&.arguments&.size == 1 && node.arguments.arguments[0].is_a?(Prism::NilNode) ? node.receiver : nil
       return super unless r.is_a?(Prism::CallNode) && r.name == :to_h && !r.safe_navigation?

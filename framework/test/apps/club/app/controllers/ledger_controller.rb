@@ -622,6 +622,18 @@ class LedgerController < ApplicationController
       end
       out << names.map { |name| "#{name}=#{tallies[name].map { |value, n| "#{value}>#{n}" }.join(",")}" }.join(";")
       out << Entry.where(id: tallies["amount"].keys).count.to_s << Entry.where.not(id: tallies["amount"].keys).count.to_s
+      # lists made by name, each by a block of its own; only those asked for, in the order they are asked for
+      low = params[:id].to_i
+      makers = {
+        "few" => -> { Entry.where("id < ?", low).order(:id).limit(2).map { |e| { value: e.id.to_s, label: e.title, count: 1 } } },
+        "done" => -> { [ { value: "done", label: "Done", count: Entry.where(done: true).count } ] },
+        "none" => -> { [] }
+      }
+      only = params[:label].to_s.split(" ").presence
+      made = makers.slice(*(only || makers.keys)).transform_values(&:call)
+      out << made.map { |name, list| "#{name}:#{list.map { |f| "#{f[:value]}=#{f[:label]}=#{f[:count]}" }.join("|")}" }.join(";")
+      # columns chosen by what the schema has
+      out << LedgerFacts.rows.join(",") << LedgerFacts.slugged?.to_s << LedgerFacts.shelved?.to_s
       # a time zone is no text
       out << Time.zone.is_a?(String).to_s << Time.zone.is_a?(ActiveSupport::TimeZone).to_s
       # pairs whose key may be nil, made a hash without them

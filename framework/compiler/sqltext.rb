@@ -99,6 +99,16 @@ module Bor
     def known_length(x)
       r = super
       return r if r
+      # *(cond ? [:a] : []), where the build knows which: the list of the side taken.
+      t = x
+      t = t.body.body[0] while t.is_a?(Prism::ParenthesesNode) && t.body.is_a?(Prism::StatementsNode) && t.body.body.size == 1
+      if t.is_a?(Prism::IfNode) && t.statements&.body&.size == 1 && t.subsequent.is_a?(Prism::ElseNode) && t.subsequent.statements&.body&.size == 1
+        sides = [t.statements.body[0], t.subsequent.statements.body[0]]
+        if sides.all? { _1.is_a?(Prism::ArrayNode) && _1.elements.none?(Prism::SplatNode) }
+          c = expr(t.predicate)
+          return sides[c.lit == true ? 0 : 1].elements.map { expr(_1) } if c.lit == true || c.lit == false
+        end
+      end
       return unless x.is_a?(Prism::CallNode) && !x.safe_navigation? && x.name == :map && x.block.is_a?(Prism::BlockNode) && x.arguments.nil? && x.receiver.is_a?(Prism::LocalVariableReadNode)
       src = given_once_of_constant(x.receiver.name) or return
       l = expr(src)
