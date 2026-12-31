@@ -104,7 +104,7 @@ module Bor
         got = items.map { frag_part(_1, n) }
         name = items.size == 1 ? got[0][0] : V.new(nil, :str, nil, squeeze(got.flat_map.with_index { |g, i| [*("/" if i.positive?), g[0]] }))
         vers = got.map { _1[1] }.compact
-        return [name, vers.flat_map.with_index { |x, i| [*("/" if i.positive?), *x] }, got.any? { _1[2] }]
+        return [name, frag_join(vers), got.any? { _1[2] }]
       end
       v = settle(v)
       # A list worked out while the program runs: its things with strokes between.
@@ -127,7 +127,33 @@ module Bor
         return [held(settle(key)), [held(settle(ver))], true]
       end
       nope("#{show(v.type)} in the name of a fragment", n) if (opt?(v.type) && v.type[1].is_a?(Array) && v.type[1][0] == :obj) || arr?(v.type) || hash?(v.type) || v.type == :options
+      # What answers to_a has the version of its to_a: a time's ten plain fields give an empty one, and so does nil.
+      return [cache_part(v, n, true), [""], false] if TIMES.include?(v.type) || (opt?(v.type) && TIMES.include?(v.type[1]))
+      if opt?(v.type)
+        v = held(v)
+        return [cache_part(v, n, true), [:when, "#{v.code} is .None"], false]
+      end
       [cache_part(v, n, true), nil, false]
+    end
+    TIMES = %i[time moment ztime].freeze
+    # The parts of a version with strokes between. A part there only when something is nil (:when) is joined while the
+    # program runs.
+    def frag_join(vers)
+      return vers.flat_map.with_index { |x, i| [*("/" if i.positive?), *x] } unless vers.any? { _1[0] == :when }
+      t, some = tmp, tmp
+      emit "let #{t}: rt.S = #{zero(:str)}"
+      emit "let #{some} = false"
+      vers.each do |x|
+        stroke = "if #{some} { #{text("/")} } else { #{text("")} }"
+        if x[0] == :when
+          emit "if #{x[1]} { #{t} = cx.rt.of([#{t}, #{stroke}])\n#{some} = true }"
+        else
+          piece = settle(V.new(nil, :str, nil, squeeze(x.empty? ? [""] : x)))
+          emit "#{t} = cx.rt.of([#{t}, #{stroke}, #{piece.code}])"
+          emit "#{some} = true"
+        end
+      end
+      [V.new(t, :str)]
     end
     # The name of a list worked out while the program runs, and its version: Rails writes one part for whatever has a
     # version or is a list (nil is an empty one), with strokes between, and here every such part is strokes alone.
@@ -155,6 +181,8 @@ module Bor
           else
             z = cache_part(x, n, true)
             said = z.is_a?(String) ? text(z) : settle(V.new(nil, :str, nil, [z])).code
+            # A time answers to_a, so it has a version, an empty one.
+            part.(text("")) if TIMES.include?(x.type)
           end
           emit "#{name} = cx.rt.of([#{name}, if #{i} > 0 { #{text("/")} } else { #{text("")} }, #{said}])"
           NIL
@@ -256,7 +284,7 @@ module Bor
       words = got.flat_map.with_index { |g, i| [g[0], *("/" unless g[3] || i == got.size - 1)] }
       name_v = held(settle(V.new(nil, :str, nil, squeeze([views_prefix, *words]))))
       vers = got.map { _1[1] }.compact
-      parts = vers.flat_map.with_index { |x, i| [*("/" if i.positive?), *x] }
+      parts = frag_join(vers)
       version = if got.any? { _1[2] }
                   held(settle(V.new(nil, :str, nil, squeeze(parts)))).code
                 else
