@@ -143,6 +143,7 @@ def shelved_again(c, n="4"):
     return c.ask("GET","/library/shelved?keep=1&n="+n,h={"If-None-Match":'W/"'+hashlib.sha256(b.encode()).hexdigest()[:32]+'"'})
 go("library shelved, kept",get("/library/shelved?n=3&keep=1")); go("library shelved, not modified",shelved_again)
 go("library shelved, another mark",lambda c:c.ask("GET","/library/shelved?n=4&keep=1",h={"If-None-Match":'W/"nope"'})); go("library shelved, held and kept",get("/library/shelved?n=5&keep=1&hold=1"))
+for n in ["3","4","5","99"]: go("library shelf "+n,get("/library/shelf?n="+n))
 for p in ["pinned","pinned?n=3","pinned?n=3&swap=1","pinned?n=999","pinned?n=999&swap=1"]: go("library "+p,get("/library/"+p))
 for p in ["held","held?give=1","held?n=1&give=1","held?give=1&one=1","held?give=1&none=1","held?n=1","held?n=999&give=1"]: go("library "+p,get("/library/"+p))
 for p in ["spread?of=left,right","spread?of=%C3%A9,2","spread?of=left,right&drop=right,none","spread?of=left,right&drop=","spread?of=a%20%3E%20b%20%22q%22%0Aline,two%3Cbr%3Ethree","spread?of=%09tab%20,%E2%80%94","spread?of=Q%20%26%20A%20%3C%203,x%26","spread?of=Q%26A%20by%20AT%26T,R%26D","spread?of=more%20%26%20%3Cso%20on%3E%20and%20on,2","spread?of=one%3CFoo-bar%2F%3Etwo%20%26amp%3B,3","spread?of=a%3C,b%26%26%20c%3C%3D","spread?of=ab,c&below=5","spread?of=ab,c&below=","spread?of=abcdefghijk,c&below=40"]: go("library "+p,get("/library/"+p))

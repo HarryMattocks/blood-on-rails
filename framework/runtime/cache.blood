@@ -69,6 +69,17 @@ pub fn Rt.mv_s(r: Rt, x: u32) -> S { r.cache.nodes[x.to_u64()].s }
 pub fn Rt.mv_len(r: Rt, x: u32) -> u64 { r.cache.lists[r.cache.nodes[x.to_u64()].at.to_u64()].len() }
 pub fn Rt.mv_at(r: Rt, x: u32, i: u64) -> u32 { r.cache.lists[r.cache.nodes[x.to_u64()].at.to_u64()][i] }
 /// A cached value that is not of the kind the code at this place makes: Rails reads it.
+/// Where the value for a key stands in a hash that was read: the key a text (kind 5) or a symbol (6); -1 for none.
+pub fn Rt.mv_find(r: Rt, x: u32, key: S, kind: u8) -> i64 {
+    let n = r.mv_len(x)
+    let i: u64 = 0
+    while i + 1 < n {
+        let k = r.cache.nodes[r.mv_at(x, i).to_u64()]
+        if (k.kind == kind || (kind == 5 && k.kind == 9)) && r.same(k.s, key) { return r.mv_at(x, i + 1).to_i64() }
+        i += 2
+    }
+    0 - 1
+}
 @cold pub fn Rt.mv_other(mut r: Rt) -> Raise { r.elsewhere("a cached value of another kind than this code keeps") }
 
 // ---------- Marshal ----------

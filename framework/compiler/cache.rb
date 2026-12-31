@@ -162,7 +162,7 @@ module Bor
     # ---------- values ----------
 
     def cacheable?(t)
-      return true if PLAIN.include?(t)
+      return true if PLAIN.include?(t) || kept_whole?(t)
       return t[1].all? { cacheable?(_1) } if any?(t) || tup?(t)
       return t[1] == :never || cacheable?(t[1]) if opt?(t)
       return t[1] == :nil || cacheable?(t[1]) if arr?(t)
@@ -176,6 +176,7 @@ module Bor
       t = v.type
       return "cx.rt.mv_nil()" if t == :nil || t == [:opt, :never]
       return "cx.rt.mv_#{t}(#{settle(v).code})" if PLAIN.include?(t)
+      return settle(v).code if kept_whole?(t) # as it was read, so as it is written
       out = tmp
       emit "let #{out}: u32 = 0"
       v = held(v)
@@ -204,6 +205,8 @@ module Bor
       when :float then [4]
       when :str then [5]
       when :sym then [6]
+      when :mvl then [7]
+      when :mvh then [8]
       else arr?(t) || tup?(t) ? [7] : hash?(t) ? [8] : opt?(t) ? [0, *cached_kinds(t[1])] : nope("#{show(t)} out of the cache")
       end
     end
@@ -228,6 +231,9 @@ module Bor
       when t == :str || t == :sym
         emit "if #{k} != #{t == :str ? 5 : 6} { #{other} }"
         hold("cx.rt.mv_s(#{x})", t)
+      when kept_whole?(t)
+        emit "if #{k} != #{t == :mvl ? 7 : 8} { #{other} }"
+        hold(x, t)
       when opt?(t)
         out = tmp
         emit "let #{out}: #{blood(t)} = #{zero(t)}"
@@ -290,8 +296,35 @@ module Bor
         out
       else nope("#{show(t)} out of the cache", n) end
     end
-    # What `read` gives when nothing says what kind was kept: one of the plain kinds.
-    def cache_plain = PLAIN.reduce { |a, b| union(a, b) }
+    # What `read` gives when nothing says what kind was kept: one of the plain kinds, or a hash or a list as it
+    # stands in what was read (`:mvh`, `:mvl`): looked into where it stands, each thing in it again one of these.
+    def cache_plain = (PLAIN + %i[mvh mvl]).reduce { |a, b| union(a, b) }
+    def kept_whole?(t) = t == :mvh || t == :mvl
+    def blood(t) = kept_whole?(t) ? "u32" : super
+    def unitable?(t) = kept_whole?(t) || super
+    def ruby_kind(t) = t == :mvh ? [Hash] : t == :mvl ? [Array] : super
+    def show(t) = t == :mvh ? "a hash out of the cache" : t == :mvl ? "a list out of the cache" : super
+    # A hash out of the cache is asked by a key where it stands; for anything else it is made the hash or list it is.
+    def kept_call(me, n, args, used)
+      me = held(me)
+      if me.type == :mvh && %i[[] dig key? has_key? include? member?].include?(n.name) && args.size == 1 && !n.block
+        k = settle(expr(args[0]))
+        nope("a hash out of the cache asked by #{show(k.type)}", n) unless %i[str sym].include?(k.type)
+        at = hold("cx.rt.mv_find(#{me.code}, #{k.code}, #{k.type == :sym ? 6 : 5})", :int)
+        return V.new("(#{at.code} >= 0)", :bool) unless %i[[] dig].include?(n.name)
+        t = cache_plain
+        out = tmp
+        emit "let #{out}: #{blood(t)} = #{zero(t)}"
+        code, v = lines { @fn.depth += 1; r = from_cached("#{at.code}.to_u32()", t, n); @fn.depth -= 1; r }
+        emit "if #{at.code} >= 0 {"
+        @fn.lines.concat(code)
+        emit "#{out} = #{v.code}"
+        emit "}"
+        return V.new(out, t)
+      end
+      as = me.type == :mvh ? [:hash, union(:str, :sym), cache_plain] : [:arr, cache_plain]
+      typed_call(held(from_cached(me.code, as, n)), n, args, used)
+    end
 
     # ---------- Rails.cache.x ----------
 
@@ -442,6 +475,7 @@ module Bor
     end
     ASKS_FOUND = %i[[] key? has_key? include? member? fetch dig].freeze
     def typed_call(me, n, args, used)
+      return kept_call(me, n, args, used) if kept_whole?(me.type)
       return super unless hash?(me.type) && found?(me) && !n.is_a?(Hashes::Rewritten)
       if ASKS_FOUND.include?(n.name) && args.size == 1 && !n.block
         name = held(settle(cache_name(expr(args[0]), n)))

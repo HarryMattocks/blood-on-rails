@@ -27,6 +27,9 @@ for first, then, key in ((R, C, "r1"), (C, R, "c1")):
 import hashlib
 s, page = ask(C, "/library/shelved?n=77&keep=1")
 want("a page shelved by compiled", ask(R, "/library/shelf?n=77"), (200, "%d bytes, W/\"%s\"" % (len(page.encode()), hashlib.sha256(page.encode()).hexdigest()[:32])))
+want("and read back by compiled", ask(C, "/library/shelf?n=77"), ask(R, "/library/shelf?n=77"))
+s, page = ask(R, "/library/shelved?n=78&keep=1")
+want("a page shelved by Rails, read by compiled", ask(C, "/library/shelf?n=78"), (200, "%d bytes, W/\"%s\"" % (len(page.encode()), hashlib.sha256(page.encode()).hexdigest()[:32])))
 # write, read, exist?, delete across the two.
 for a, b, key in ((R, C, "wr"), (C, R, "wc")):
     q = "&key=" + key
