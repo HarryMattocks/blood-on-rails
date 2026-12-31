@@ -113,7 +113,8 @@ module Bor
     # The statements that stand for these lines, the call of a new function last; nil when they have to stay.
     def cut_out_of(lines, born, later, later_own)
       name, needs, kinds = @part_of
-      text = bare_of(lines)
+      # A name may stand at the end of a range: the two points before it are not those of a field.
+      text = bare_of(lines).gsub("..", " .. ")
       return if text.match?(/\breturn\b/) || !loops_inside?(lines)
       own = text.scan(OWN).flatten.compact.uniq
       # A later statement that makes the name anew does not ask for this one.

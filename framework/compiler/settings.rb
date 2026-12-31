@@ -609,12 +609,43 @@ module Bor
           emit "}"
           next
         end
+        # A hash or a list in a query: `scope[a]=1`, `ids[]=1&ids[]=2`. One with nothing in it is not written.
+        if hash?(v.type)
+          next if void?(v.type[1])
+          walk(held(v)) do |k2, x|
+            k2 = settle(k2)
+            nope("a query with a hash named by #{show(k2.type)}") unless %i[str sym].include?(k2.type)
+            name = hold(settle(V.new(nil, :str, nil, [k, "%5B", hold("form_part(mut cx, #{k2.code})", :str), "%5D"])).code, :str)
+            none = -> { emit "#{slot(arrays(:str), list)}.push(#{settle(V.new(nil, :str, nil, [name, nil.to_query("a").delete_prefix("a")])).code})" }
+            x = settle(x)
+            if any?(x.type) then fan(x, effect: true) { |y| y.type == :nil ? none.() : put.(name, y); NIL }
+            elsif x.type == :nil then none.()
+            elsif opt?(x.type) then some(held(x), none) { |y| put.(name, y) }
+            else put.(name, x) end
+          end
+          next
+        end
+        if arr?(v.type)
+          next if v.type[1] == :nil
+          whole = tmp
+          emit "let #{whole}: rt.S = #{zero(:str)}"
+          walk(held(v)) do |x|
+            nope("a query with a list of #{show(x.type)}") unless %i[int str sym].include?(x.type)
+            s = settle(typed_call(x, Prism.parse("x.to_s").value.statements.body[0], [], true))
+            emit "#{whole} = #{settle(V.new(nil, :str, nil, [hold("(if #{whole}.len() == 0 { #{zero(:str)} } else { #{text("&")} })", :str).then { |amp| V.new(nil, :str, nil, [V.new(whole, :str), amp]) }, k, "%5B%5D=", hold("form_part(mut cx, #{s.code})", :str)])).code}"
+          end
+          emit "if #{whole}.len() > 0 { #{slot(arrays(:str), list)}.push(#{whole}) }"
+          next
+        end
         nope("a query of #{show(v.type)}") unless %i[int str sym nil bool date].include?(bare(v.type))
         s = settle(typed_call(v, Prism.parse("x.to_s").value.statements.body[0], [], true))
         emit "#{slot(arrays(:str), list)}.push(#{settle(V.new(nil, :str, nil, [k, "=", hold("form_part(mut cx, #{s.code})", :str)])).code})"
       end
       late && walk(late) do |k, v|
         k = settle(k)
+        # One of several kinds: a text or a word names it; what anything else would write is Rails' to say.
+        k = settle(fan(k) { |x| %i[str sym].include?(x.type) ? V.new(x.code, :str) : nope("a query named by #{show(x.type)}") }) if any?(k.type)
+        k = there_or_rails(k, "a query with a name that is nil") if opt?(k.type)
         nope("a query named by #{show(k.type)}") unless %i[str sym].include?(k.type)
         emit "if #{own.uniq.map { "cx.rt.reads(#{k.code}, #{q(_1)})" }.join(" || ")} { fail cx.rt.elsewhere(\"a link with an option of its own\") }"
         code, = lines { put.(hold("form_part(mut cx, #{k.code})", :str), v) }
@@ -623,10 +654,10 @@ module Bor
         emit "}"
       end
       opts.each do |k, v|
-        next put.(from_ruby(ERB::Util.url_encode(k.to_s)), v) unless opt?(v.type)
+        next put.(from_ruby(CGI.escape(k.to_s)), v) unless opt?(v.type)
         v = held(settle(v))
         x = tmp
-        code, = lines { put.(from_ruby(ERB::Util.url_encode(k.to_s)), V.new(x, v.type[1])) }
+        code, = lines { put.(from_ruby(CGI.escape(k.to_s)), V.new(x, v.type[1])) }
         emit "if #{v.code} is .Some(#{x}) {"
         @fn.lines.concat(code)
         emit "}"
@@ -736,9 +767,19 @@ module Bor
     def routes_here = @app.routes.select { _1.controller == Object.const_get(@fn.cls).controller_path && _1.action == @fn.action }
     def path_params_call(_me, n, args, _used)
       return nil unless %i[[] fetch key?].include?(n.name) && args.size == 1
-      k = expr(args[0]).lit or nope("a path parameter whose name is worked out", n)
-      k = k.to_s
+      asked = expr(args[0])
       rs = routes_here
+      if asked.lit.nil? && n.name == :key? && rs.any?
+        # Which of the names in this page's address it is, when the page runs.
+        asked = held(need(settle(asked), :key?))
+        nope("a path parameter named by #{show(asked.type)}", n) unless asked.type == :sym
+        names = rs.map { |r| (%w[controller action] + r.defaults.to_h.keys.map(&:to_s) + r.segs.reject { _1.start_with?("?") }.flat_map { |s| s.scan(/[:*](\w+)/).flatten }).uniq.sort }.uniq
+        nope("a path parameter whose name is worked out, of a page with several addresses", n) unless names.size == 1
+        emit "if cx.rt.reads(#{asked.code}, \"format\") { fail cx.rt.elsewhere(\"whether the address says a format\") }"
+        return V.new("cx.rt.one_of(#{asked.code}, [#{names[0].map { q(_1) }.join(", ")}])", :bool)
+      end
+      k = asked.lit or nope("a path parameter whose name is worked out", n)
+      k = k.to_s
       nope("the path parameter #{k}", n) if rs.empty? || %w[controller action].include?(k) || rs.any? { |r| r.defaults.to_h.transform_keys(&:to_s).key?(k) || r.segs.any? { |s| !s.start_with?("?") && s.match?(/[:*]#{k}\b/) } || r.format.to_s == k }
       # An optional part in front, which a compiled page never has.
       n.name == :key? ? V.new("false", :bool, false) : NIL

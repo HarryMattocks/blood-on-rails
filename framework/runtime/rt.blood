@@ -813,8 +813,16 @@ pub fn Rt.fixed_param(mut r: Rt, key: S, val: S) {
     else { let _ = r.child(1, Param { kind: TEXT, key, val, first: 0, last: 0, next: 0 }) }
 }
 /// A part of the address as a parameter. It wins over one of the same name from the query or the form.
-pub fn Rt.path_param(mut r: Rt, key: S, i: u64) fails { Raise } {
-    let v = r.unescaped(r.part(i))?
+pub fn Rt.path_param(mut r: Rt, key: S, i: u64) fails { Raise } { r.path_piece(key, r.part(i))? }
+/// What stands after the dot of the last part.
+pub fn Rt.format_piece(mut r: Rt, key: S) fails { Raise } {
+    let .Some(n) = r.cut else { return }
+    let s = r.segs[r.segs.len() - 1]
+    r.path_piece(key, S.at(s.from() + n + 1, s.len() - n - 1))?
+}
+/// A name that is a piece of such a part.
+pub fn Rt.path_piece(mut r: Rt, key: S, s: S) fails { Raise } {
+    let v = r.unescaped(s)?
     let n = r.param(1, key)
     if n != 0 { r.params[n.to_u64()].kind = TEXT
         r.params[n.to_u64()].val = v
@@ -1332,6 +1340,23 @@ pub fn Rt.pg_list(mut r: Rt, s: S, mut out: Vec<S>) {
         }
     }
 }
+/// A symbol as inspect writes it: plain when it is a name, else with its text in quotes.
+pub fn Rt.inspect_sym(mut r: Rt, s: S) -> S fails { Raise } {
+    let b = r.view(s).to_vec()
+    let n = b.len()
+    let name = n > 0 && !(b[0] >= '0' && b[0] <= '9')
+    let letters = false
+    for i in 0..n { let c = b[i]
+        if c >= 128 || c == '@' || c == '$' { fail r.elsewhere("a symbol of other letters, inspected") }
+        let word = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+        if word { letters = true } else if !(i + 1 == n && i > 0 && (c == '?' || c == '!' || c == '=')) { name = false } }
+    if n > 0 && !letters { fail r.elsewhere("a symbol that is a sign, inspected") }
+    let q = if name { s } else { r.inspect(s)? }
+    let at = r.begin()
+    r.text.push_byte(':')
+    r.add(q)
+    r.done(at)
+}
 /// A text as `inspect` writes it. Which letters past ASCII can be shown is Unicode's business: Rails is asked.
 pub fn Rt.inspect(mut r: Rt, s: S) -> S fails { Raise } {
     for i in 0..s.len() { if r.text.byte(s.from() + i) >= 128 { fail r.elsewhere("inspect of a text past ASCII") } }
@@ -1543,6 +1568,17 @@ fn Rt.js_parts(r: Rt, s: S) -> Vec<(S, S)> {
     }
     out
 }
+/// The id Rails makes of a field's name (sanitize_to_id).
+pub fn Rt.tag_id(mut r: Rt, s: S) -> S {
+    let b = r.view(s).to_vec()
+    let at = r.begin()
+    for c in b {
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == ':' || c == '.'
+        // One mark for a letter, however many bytes it takes.
+        if plain { r.text.push_byte(c) } else if c != ']' && !(c >= 128 && c < 192) { r.text.push_byte('_') }
+    }
+    r.done(at)
+}
 pub fn Rt.json_starts(r: Rt, s: S, c: u8) -> bool { s.len() > 0 && r.text.byte(s.from()) == c }
 pub fn Rt.json_number(r: Rt, s: S, kind: i64) -> bool {
     if s.len() == 0 { return false }
@@ -1554,7 +1590,9 @@ pub fn Rt.json_number(r: Rt, s: S, kind: i64) -> bool {
     kind == 0 || (kind == 1) == whole
 }
 pub fn Rt.json_only(mut r: Rt, s: S, c: u8) -> S fails { Raise } {
-    if !r.json_starts(s, c) { fail r.elsewhere("a JSON value of another kind than the code expects") }
+    if !r.json_starts(s, c) {
+        fail r.elsewhere(match c { '{' => "a JSON value that is no hash, where the code reads one", '[' => "a JSON value that is no list, where the code reads one", _ => "a JSON value that is no text, where the code reads one" })
+    }
     s
 }
 pub fn Rt.json_get(mut r: Rt, s: S, key: S) -> Option<S> fails { Raise } {
@@ -1592,7 +1630,7 @@ pub fn Rt.json_keys(mut r: Rt, s: S) -> Vec<S> fails { Raise } {
     out
 }
 pub fn Rt.json_values(mut r: Rt, s: S) -> Vec<Option<S>> fails { Raise } {
-    if !(r.json_starts(s, '{') || r.json_starts(s, '[')) { fail r.elsewhere("a JSON value of another kind than the code expects") }
+    if !(r.json_starts(s, '{') || r.json_starts(s, '[')) { fail r.elsewhere("the values of a JSON value that has none") }
     let out: Vec<Option<S>> = []
     for (_, v) in r.js_parts(s) { out.push(if r.js_null(v) { .None } else { .Some(v) }) }
     out
@@ -1617,6 +1655,41 @@ pub fn Rt.json_bool(mut r: Rt, s: S) -> bool fails { Raise } {
     if r.json_starts(s, 't') { return true }
     if r.json_starts(s, 'f') { return false }
     fail r.elsewhere("a JSON value that is not true or false")
+}
+/// A JSON value written out as Ruby writes it once it is read: no spaces, letters escaped as this app has them, a number
+/// with a point as Float writes it.
+pub fn Rt.json_again(mut r: Rt, s: S) fails { Raise } {
+    if s.len() == 0 { fail r.elsewhere("a JSON value that is not there") }
+    let c = r.text.byte(s.from())
+    if c == '"' { let t = r.js_plain(s)?
+        r.json(t)
+        return }
+    if c == '{' || c == '[' {
+        let l = r.js_parts(s)
+        r.out.push_byte(c)
+        let keys: Vec<S> = []
+        for i in 0..l.len() {
+            if i > 0 { r.out.push_byte(',') }
+            if c == '{' { let k = r.js_plain(l[i].0)?
+                for o in keys { if r.same(o, k) { fail r.elsewhere("a JSON hash with a name written twice") } }
+                keys.push(k)
+                r.json(k)
+                r.out.push_byte(':') }
+            r.json_again(l[i].1)?
+        }
+        r.out.push_byte(if c == '{' { '}' } else { ']' })
+        return
+    }
+    if r.json_number(s, 2) || (r.json_number(s, 1) && r.text.byte(s.from() + s.len() - 1) == '0' && c == '-') {
+        let f = r.json_float(s)?
+        let a = std.f64.abs(f)
+        if !(a < 1.0e15) || (a < 0.0001 && (a != 0.0 || c == 45)) { fail r.elsewhere("a JSON number written with an exponent") }
+        if r.json_number(s, 2) { let t = "$f"
+            r.lit(t)
+            if !t.contains(".") { r.lit(".0") }
+            return }
+    }
+    r.raw(s)
 }
 /// `to_s`
 pub fn Rt.json_text(mut r: Rt, s: S) -> S fails { Raise } {

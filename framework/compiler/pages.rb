@@ -196,6 +196,9 @@ module Bor
     end
     def picture_address(v)
       v = held(need(settle(v), :to_str))
+      # One name of several kinds: a text among them is looked up, and with anything else Rails says what is wrong.
+      return fan(v) { |x| picture_address(x) } if any?(v.type)
+      v = held(coerce(v, :str)) if json?(v.type)
       nope("a picture named by #{show(v.type)}") unless %i[str safe].include?(v.type)
       v = V.new(v.code, :str)
       out = tmp
@@ -343,6 +346,7 @@ module Bor
               emit "#{y.code} = #{coerce(x, y.type).code}"
             end
           end
+          @fn.tree = v.ast
           v.kind == :jbuilder ? jbuilder(v.ast) : body(v.ast)
           NIL
         end
@@ -405,7 +409,7 @@ module Bor
       end
       @fn.frames += 1
       vars = locals.to_h { |k, x| [k, static?(x) || x.parts || !x.lit.nil? ? x : held(settle(x))] }
-      ctx = { vars:, file: v.file, prefix: "#{@fn.prefix}p#{@fn.frames}_", ret: nil, blk: blk || :none, def_node: nil }
+      ctx = { vars:, file: v.file, prefix: "#{@fn.prefix}p#{@fn.frames}_", ret: nil, blk: blk || :none, def_node: nil, tree: v.ast }
       with_ctx(ctx) do
         was, @fn.given = @fn.given, locals.keys
         if ps && ps != :none
@@ -456,19 +460,29 @@ module Bor
 
     # `url_for(only_path: false, host: ...)`: the page's own address. Rails makes it from the route that answers and
     # from what the address gave for its parts; which route and which parts is asked of Rails while building.
-    def page_address(n, opts)
+    # More options are its query; with `late`, so is what a hash of the program holds.
+    URL_WORDS = %i[controller action format anchor trailing_slash params path_params script_name original_script_name relative_url_root use_route routing_type user password subdomain domain tld_length _recall]
+    def page_address(n, opts, late = nil)
       opts = opts.dup
       only = opts.delete(:only_path)
       nope("url_for with only_path worked out", n) unless only.nil? || [true, false].include?(only.lit)
       base = %i[host protocol port].select { opts.key?(_1) }.to_h { [_1, opts.delete(_1)] }
-      nope("url_for with #{opts.keys.join(", ")}", n) unless opts.empty?
       rs = routes_here
       nope("url_for on a page with no route", n) if rs.empty?
+      nope("url_for with #{(opts.keys & URL_WORDS).join(", ")}", n) if (opts.keys & URL_WORDS).any?
+      # A name that is part of an address of this page may lead to another route.
+      parts = @app.routes.select { |r| rs.any? { r.controller == _1.controller && r.action == _1.action } }.flat_map { _1.journey.parts.map(&:to_s) }.uniq
+      nope("url_for with #{(opts.keys.map(&:to_s) & parts).join(", ")}", n) if (opts.keys.map(&:to_s) & parts).any?
+      if late && parts.any?
+        late = held(late)
+        walk(late) { |k, _| k = settle(k); nope("url_for with a hash named by #{show(k.type)}", n) unless %i[str sym].include?(k.type); emit "if #{parts.map { "cx.rt.reads(#{k.code}, #{q(_1)})" }.join(" || ")} { fail cx.rt.elsewhere(\"url_for given a part of the address\") }" }
+      end
+      more = late ? opts.merge("\0late": late) : opts
       made = lambda do |r|
         vals = r.journey.required_parts.to_h { |k| [k, need(expr(Prism.parse("params[:#{k}]").value.statements.body[0]), :to_param)] }
-        next link_for(r, [], vals, full: false) if only.nil? || only.lit
-        next link_for(r, [], vals, full: true) if base.empty?
-        V.new(nil, :str, nil, [link_base(base), link_for(r, [], vals, full: false)])
+        next link_for(r, [], vals.merge(more), full: false) if only.nil? || only.lit
+        next link_for(r, [], vals.merge(more), full: true) if base.empty?
+        V.new(nil, :str, nil, [link_base(base), link_for(r, [], vals.merge(more), full: false)])
       end
       # Which route Rails writes the address with, for each route that may have brought the request here.
       picks = rs.map { |r| [r, page_route(r)] }
@@ -490,8 +504,14 @@ module Bor
     # The route Rails picks for a page's own address when `r` answered: the first that fits the action and the parts
     # the address gave. It is asked of Rails with marks for the parts, and must give them all back.
     def page_route(r)
-      mark = ->(k) { "bor0#{k}0bor" }
-      recall = { controller: r.controller, action: r.action }.merge(r.journey.required_parts.to_h { [_1, mark.(_1)] })
+      # A value for each name that its rule in the routes takes.
+      mark = lambda do |k|
+        re = r.needs[k] or next "bor0#{k}0bor"
+        next re.to_s unless re.is_a?(Regexp)
+        ["bor0#{k}0bor", *re.source.scan(/[\w-]+/), "7", "2024", "2024-25", "a", "ab", "a-b", "a-v-b", "abc.d"].find { |x| Regexp.new("\\A(?:#{re.source})\\z", re.options).match?(x) } || (return nil)
+      end
+      # What the route itself says of a part (`defaults: { kind: "news" }`) is as good as asked for.
+      recall = r.journey.defaults.merge(controller: r.controller, action: r.action).merge(r.journey.required_parts.to_h { [_1, mark.(_1)] })
       got = Rails.application.routes.formatter.generate(nil, recall.slice(:controller, :action, :id), recall)
       return nil unless got.is_a?(ActionDispatch::Journey::Formatter::RouteWithParams)
       j = got.instance_variable_get(:@route)
@@ -662,8 +682,8 @@ module Bor
       if n.receiver.nil? && !n.block && %i[controller view].include?(@fn.kind) && !@fn.vars.key?(n.name)
         return page_here(n, args) if n.name == :current_page?
         if n.name == :url_for && args.size == 1 && args[0].is_a?(Prism::KeywordHashNode)
-          o = arguments(args)[1]
-          return page_address(n, o) if (o.keys - %i[only_path host protocol port]).empty?
+          vals, o = arguments(args)
+          return page_address(n, o) if vals.empty?
         end
       end
       if n.receiver.nil? && view? && !(args.empty? && @fn.vars.key?(n.name))

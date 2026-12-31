@@ -34,6 +34,13 @@ module LedgerHelper
   end
 
   # An exact number (a price) in its shapes.
+  def weighed(prices, n)
+    top = prices.max
+    "#{top} #{prices.min} #{prices.sort.map(&:to_s)} #{prices.sort_by { |x| x }.first} #{prices.map { |x| x > n }} #{prices.map { |x| n >= x }} #{prices.map { |x| x == n }} #{prices.map { |x| x != 3 }} " \
+      "#{prices.map { |x| x == "3.0" }} #{prices.map(&:positive?)} #{prices.map(&:negative?)} #{prices.map(&:round)} #{prices.map { |x| (x <=> top).to_i }} " \
+      "#{prices.map { |x| (x.to_f / 7.5).clamp(0, 1).round(3) }} #{prices.map { |x| x.nonzero? ? 1 : 0 }}"
+  end
+
   def priced(price)
     [ number_with_precision(price, precision: 1, strip_insignificant_zeros: true), number_with_precision(price, precision: 0), number_with_precision(price, precision: 3, delimiter: ","),
       number_with_delimiter(number_with_precision(price, precision: 1)) ].join(" ")

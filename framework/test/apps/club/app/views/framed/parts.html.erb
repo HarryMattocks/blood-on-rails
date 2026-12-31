@@ -31,3 +31,22 @@
 <% by_day(articles, Comment.order(:id).first&.created_at&.to_date).each do |x| %><%= x %>,<% end %><% by_day(Article.includes(:comments).order(:id).to_a, nil).each do |x| %><%= x %>,<% end %>
 <% if (c = Comment.order(:id).first) %><%= same_days(c, c.created_at&.to_date) %><%= same_days(c, (c.created_at.to_date if @join)) %><% end %>
 <%= there(articles.first) %><%= there(nil) %><% early = (Comment.none if @join) %><% if early.present? %>early<% end %><% unless early.blank? %>late<% end %>
+<%= nil_keys(Article.order(:id).to_a, @join) %><%= nil_keys(Article.none.to_a, false) %>
+[<%= told_of(articles.to_a) %> <%= asked_beside %> <%= nil_query(params[:kind]) %> <%= kinds_beside(articles.first, (articles.first if @join)) %> <%= [ -1.5, 0.0, 0.25, 0.77777, 1.0, 2.0, 99.0 ].map { |x| ends_of(x) }.join %>]
+<%= articles_path(tab: params[:kind].presence, anchor: "the list") %> <%= article_path(articles.first || 1, tab: params[:kind].presence, n: params[:n].presence, anchor: :top) %> <%= articles_path(anchor: nil) %> <%= link_to "x", articles_path(n: 1, anchor: "a&b") %>
+<%= whole_in_text([ "a", "b\"<" ], { x: 1, "y" => nil }, @join) %> <%= whole_in_text([], {}, true) %> <%= merged_over(@join) %>
+<%= same_kinds('{"a": "x", "b": "x", "c": 1, "n": 2, "l": [1, 2], "l2": [1, 2]}') %><%= same_kinds('{"a": "x", "b": 5}') %><%= picture_of(@join) %><%= picture_of(!@join) %>
+<% { "a[b]" => 1, "é é[]" => "two" }.each do |name, value| %><%= hidden_field_tag name, value %><%= hidden_field_tag name, value, id: nil %><%= text_field_tag name, value, id: "own", class: "c" %><% end %>
+<%= here_with %> <%= swapped("kind", [ "a", "b" ]) %> <% %w[n z].each do |k| %><%= swapped(k, []) %> <%= here_with("q" => "x y", k => "é") %><% end %>
+<%= tallied(Article.order(:id).to_a) %>
+<%= %w[book shelf].map { |name| asset_path("#{name}.svg") }.join(" ") %> <%= asset_path(params[:kind].present? ? "https://x.test/a.png" : "/b.png") %>
+<% %w[a b].each.with_index(1) do |x, i| %><%= i %><%= x %><% end %><% articles.each.with_index do |a, i| %><%= i %>,<% end %> <%= starts_as(articles.first) %> <%= starts_as(nil) %>
+<%= kept_apart(Article.order(:id).to_a) %>
+<%= small_things(Article.order(:id).to_a) %>
+<% %w[one loud].each do |word| %><%= render "framed/tagged", word:, **tagged_with(word, @join) %><%= render "framed/tagged", word:, **tagged_with(word, !@join) %><% end %>
+<%= found_by(@join) %>
+<%= again('{ "all": [ {"a": 1.50, "b" : "x<&> y"}, {"a": 7, "b": null}, {"b": [ ], "a": { }} ], "one": {"k": [1, 2.0, -3, true], "l": "\\"q\\""} }') %>
+<%= cards_of(@join) %> <%= cards_of(!@join) %> <%= latest_of(Article.order(:id).to_a, @join) %>
+<%= last_signs("One. Two! Three? four") %>
+<%= deep_links(@join) %>
+<%= widths_of(articles.first) %> <%= handed_over(Article.order(:id).to_a) %>

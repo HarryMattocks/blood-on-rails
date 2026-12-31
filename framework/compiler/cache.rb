@@ -338,7 +338,7 @@ module Bor
     def array_of(v, n)
       return from_cached(held(v).code, [:arr, cache_plain], n) if v.type == :mvl
       return super unless any?(v.type) && kinds_of(v.type).any? { kept_whole?(_1) }
-      settle(fan(held(v)) { |x| x.type == :mvl ? array_of(x, n) : x.type == :nil ? from_cached_none : nope("Array() of #{show(x.type)}, out of the cache", n) })
+      settle(fan(held(v)) { |x| x.type == :mvl ? array_of(x, n) : x.type == :nil ? from_cached_none : arr?(x.type) ? x : nope("Array() of #{show(x.type)}, out of the cache", n) })
     end
     def from_cached_none = hold("#{arrays(cache_plain)}_new([])", [:arr, cache_plain])
     def kept_call(me, n, args, used)
@@ -515,8 +515,9 @@ module Bor
       names.each do |a|
         next ask.(a) unless a.is_a?(Prism::SplatNode) && a.expression
         list = held(settle(expr(a.expression)))
-        nope("read_multi of #{show(list.type)}", n) unless arr?(list.type)
-        walk(list) { |x| ask.(given(x, a)) }
+        nope("read_multi of #{show(list.type)}", n) unless arr?(bare(list.type))
+        # `*nil` is no key at all.
+        opt?(list.type) ? some(list) { |l| walk(l) { |x| ask.(given(x, a)) } } : walk(list) { |x| ask.(given(x, a)) }
       end
       # Asked by names that are plain texts, it is the hash Rails gives; with a key that is a list among them it is
       # only asked by its keys.

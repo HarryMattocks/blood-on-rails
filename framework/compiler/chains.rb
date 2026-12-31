@@ -1,0 +1,146 @@
+# x&.class&.name: a class is something only the compiler holds, so there is nothing to keep it in for the time the
+# rest is asked. What is asked of it is worked out at once, where x is there.
+module Bor
+  module Chains
+    def safe_call(n, used)
+      r = n.receiver
+      return super unless r.is_a?(Prism::CallNode) && r.safe_navigation? && r.name == :class && r.receiver && r.arguments.nil? && r.block.nil?
+      safe_block(settle(expr(r.receiver))) do |x|
+        k = typed_call(x, r, [], true) || nope("`class`", r)
+        settle(typed_call(k, n, n.arguments&.arguments || [], used) || nope("`#{n.name}`", n))
+      end
+    end
+    # A value, or Rails' where it is nil: what Ruby raises then is hers to say.
+    def there_or_rails(v, why)
+      v, t = held(v), tmp
+      emit "let .Some(#{t}) = #{v.code} else { fail cx.rt.elsewhere(#{q(why)}) }"
+      V.new(t, v.type[1])
+    end
+    # Time.at(0) beside a time in a zone or nothing: a value of several kinds, one of them a moment.
+    def unitable?(t) = t == :moment || super
+    TIMES = %i[time moment ztime].freeze
+    def compare(a, b, n)
+      return super if a.type == b.type || !TIMES.include?(a.type) || !TIMES.include?(b.type)
+      a, b = [a, b].map { |v| v.type == :ztime ? moment(held(v)) : v }
+      super(V.new(a.code, :time), V.new(b.code, :time), n)
+    end
+    def equal(a, b, no)
+      ks = [a, b].map { kinds_of(_1.type) }
+      return super unless ks.all? { |k| (k & TIMES).any? && (k - TIMES - [:nil]).empty? } && ks.flatten.uniq.include?(:moment)
+      # However it came to be, a time is the same as another at the same instant.
+      a, b = [a, b].map do |v|
+        next V.new(v.code, opt?(v.type) ? [:opt, :time] : :time) unless kinds_of(v.type).include?(:ztime) || any?(v.type)
+        fan(v) { |x| x.type == :nil ? x : x.type == :ztime ? moment(held(x)) : V.new(x.code, :time) }
+      end
+      super(a, b, no)
+    end
+    def moment_call(me, n, args, used)
+      return super unless n.name == :to_f && args.empty?
+      V.new("(#{held(me).code}.to_f64() / 1000000.0)", :float)
+    end
+    # record.association(:pages).tap { _1.target = list }.loaded!: given what to hold, and with that it is loaded.
+    def typed_call(me, n, args, used)
+      return super unless n.name == :tap && me.type.is_a?(Array) && me.type[0] == :association_of && args.empty? && n.block
+      call_block(blk_of(n.block), [me])
+      me
+    end
+    def association_of_call(me, n, args, used)
+      return me if n.name == :loaded! && args.empty? && n.receiver.is_a?(Prism::CallNode) && n.receiver.name == :tap && n.receiver.slice.match?(/\.target\s*=[^=]/)
+      super
+    end
+    # SIZES.to_h { |name, width| [url_of(name), width] }, of a hash whose keys are known: once for each of them, so that
+    # what is made of a key is made of one that is known.
+    def options_call(me, n, args, used)
+      if n.name == :to_h && n.block && args.empty? && me.lit && me.lit.size.between?(1, 8) && me.lit.none? { |k, v| maybe(v) || !k.is_a?(Symbol) }
+        blk = blk_of(n.block)
+        pairs = me.lit.map { |k, v| spread(call_block(blk, [list_of([from_ruby(k), v])]), 2).map { settle(real(_1)) } }
+        kt, vt = [0, 1].map { |i| pairs.map { _1[i].type }.reduce { |a, b| join(a, b) } }
+        out = hash_new(kt, vt)
+        pairs.each { |k, v| hash_put(out, k, v) }
+        return out
+      end
+      super
+    end
+    # nil || { a: 1 }, and a hash || anything: which it is, is known, and so its keys are.
+    def both(n, stop_on_false)
+      l = n.left
+      # A local of a template that is named in its first line reads as a call.
+      local = l.is_a?(Prism::LocalVariableReadNode) || (l.is_a?(Prism::CallNode) && l.receiver.nil? && l.arguments.nil? && l.block.nil? && @fn.vars.key?(l.name))
+      if !stop_on_false && (local || l.is_a?(Prism::NilNode))
+        a = expr(l)
+        return a if a.type == :options && a.lit
+        return expr(n.right) if a.type == :nil
+      end
+      super
+    end
+    def str_call(me, n, args, used)
+      return super unless n.name == :rindex && args.size == 1 && !n.block && (by = expr(args[0])).type == :regex
+      prog, = rx(by, n)
+      hold("cx.rt.rx_last(#{text(prog)}, #{held(settle(me)).code}, [#{(by.parts || []).map(&:code).join(", ")}])?", [:opt, :int])
+    end
+    # A list of what never comes to be never comes to be itself.
+    def settle(v) = v.is_a?(V) && v.code.nil? && v.parts && v.type == [:arr, :never] ? V.new("0", :never) : super
+    # A list or a hash as a text ("#{list}", list.to_s) is what inspect says of it.
+    INSPECT = Prism.parse("x.inspect").value.statements.body[0]
+    def written_whole?(t) = arr?(t) || tup?(t) || hash?(t)
+    def ready(p)
+      return super unless p.is_a?(V) && !(p.parts && p.parts[0] != :list)
+      p = real(p) if p.type == :options
+      if any?(p.type) && kinds_of(p.type).any? { written_whole?(_1) }
+        return fan(p) { |x| settle(V.new(nil, :str, nil, [x.type == :nil ? "" : ready(x)])) }
+      end
+      return super unless written_whole?(bare(p.type))
+      safe_block(p) { |x| settle(typed_call(x, INSPECT, [], true) || nope("#{show(x.type)} inside a text")) }
+    end
+    def list_call(me, n, args, used)
+      return typed_call(me, INSPECT, [], true) if n.name == :to_s && args.empty? && !n.block
+      return from_ruby(false) if n.name == :html_safe? && args.empty?
+      # Two lists that are known here are taken from each other here.
+      if n.name == :- && args.size == 1 && me.lit.is_a?(Array) && me.lit.all?(String) && (o = expr(args[0]).lit).is_a?(Array) && o.all?(String) then return from_ruby(me.lit - o) end
+      return super unless n.name == :rotate && args.size <= 1 && !n.block
+      # The same things, begun that many places further on.
+      me = held(as_list(me))
+      return me if me.type[1] == :nil
+      by = args[0] ? held(need(settle(expr(args[0])), :rotate)) : V.new("1i64", :int)
+      nope("rotate(#{show(by.type)})", n) unless by.type == :int
+      out, i = new_list(me.type[1]), tmp
+      emit "for #{i} in 0..#{len(me)} { #{slot(arrays(me.type[1]), out)}.push(#{slot(arrays(me.type[1]), me)}[((#{i}.to_i64() + rt.modulo(#{by.code}, #{len(me)}.to_i64())) % #{len(me)}.to_i64()).to_u64()]) }"
+      out
+    end
+    def hash_call(me, n, args, used) = n.name == :to_s && args.empty? && !n.block ? typed_call(me, INSPECT, [], true) : super
+    # where(id: kept[:ids]), of a hash that holds things of several kinds: asked as the kind it turns out to be. So is
+    # a condition on an association by a record of one of several models; one of another model is Rails' to judge.
+    def where(me, opts, n, wrap = nil)
+      k, v = opts.find do |k, v|
+        next unless v.is_a?(V) && any?(v.type)
+        r = @app.reflection(me.type[1], k.to_s)
+        r ? r.macro == :belongs_to && !r.polymorphic? && !cols(me.type[1]).any? { _1.name == k.to_s } : kinds_of(v.type).any? { arr?(_1) }
+      end if opts.is_a?(Hash)
+      return super unless v
+      to = @app.reflection(me.type[1], k.to_s)&.klass&.name
+      me = held(me)
+      fan(v) { |x| to && x.type != :nil && x.type != [:obj, to] ? nope("a condition on #{k} by #{show(x.type)}", n) : where(me, opts.merge(k => x), n, wrap) }
+    end
+    # url_for(hash.merge(only_path: true)): the page's own address with what the hash holds as its query.
+    def free_call(n, args, used)
+      return super unless n.receiver.nil? && n.name == :url_for && args.size == 1 && !n.block && %i[controller view].include?(@fn.kind)
+      m = args[0]
+      return super unless m.is_a?(Prism::CallNode) && m.name == :merge && m.receiver && m.block.nil? && !m.safe_navigation? && m.arguments&.arguments&.size == 1 && m.arguments.arguments[0].is_a?(Prism::KeywordHashNode)
+      vals, o = arguments(m.arguments.arguments)
+      return super unless vals.empty? && (o.keys - %i[only_path host protocol port]).empty?
+      h = real(expr(m.receiver))
+      hash?(h.type) ? page_address(n, o, h) : nope("url_for of #{show(h.type)}", n)
+    end
+    # The name a polymorphic association keeps for a model.
+    def class_call(me, n, args, used)
+      if me.type[1] == CGI && n.name == :escape && args.size == 1
+        v = need(settle(expr(args[0])), :to_str)
+        nope("CGI.escape of #{show(v.type)}", n) unless %i[str safe].include?(v.type)
+        return hold("form_part(mut cx, #{v.code})", :str)
+      end
+      return super unless n.name == :polymorphic_name && args.empty? && me.type[1].is_a?(Class) && me.type[1] < ActiveRecord::Base
+      from_ruby(me.type[1].polymorphic_name)
+    end
+  end
+  class Compiler; prepend Chains; end
+end

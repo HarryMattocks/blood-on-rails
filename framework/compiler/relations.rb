@@ -430,6 +430,9 @@ module Bor
         q = a.type == :options ? where(me, a.lit, n) : where_sql(me, a.lit || nope("find_by with worked-out SQL", n), args[1..], n)
         r = hold("#{model_fn(c, :first, "any")}(mut cx, #{q.code})?", [:opt, [:obj, c]])
         n.name == :find_by ? r : must_find(r, c)
+      when :take!, :first!, :last!
+        return super if args.any?
+        must_find(typed_call(me, Prism.parse("x.#{n.name.to_s.chomp("!")}").value.statements.body[0], [], true), c)
       when :take, :first, :last
         return list_of_rows(n.name == :first && !me.type.nil? ? ordered_first(me, args) : me, n, args, used) if args.any?
         hold("#{model_fn(c, :first, { take: "any", first: "asc", last: "desc" }[n.name])}(mut cx, #{me.code})?", [:opt, [:obj, c]])
@@ -441,11 +444,14 @@ module Bor
         n.name == :pick ? arr_call(v, Prism.parse("x.first").value.statements.body[0], [], true) : v
       when :maximum, :minimum, :sum, :average
         return list_of_rows(me, n, args, used) if n.block
-        k = cols(c).find { _1.name == expr(args[0]).lit.to_s } or nope("#{n.name}(#{args[0]&.slice})", n)
+        said = args[0] ? expr(args[0]).lit.to_s : ""
+        # "other_table.column": a column of a table that is joined, read as that table has it.
+        owner = said.match?(/\A\w+\.\w+\z/) && !(@aliases || {}).key?(said[/\A\w+/]) ? @app.model_of_table(said[/\A\w+/]) : c
+        k = (cols(owner).find { _1.name == said[/\w+\z/] } if owner) or nope("#{n.name}(#{args[0]&.slice})", n)
         fn = { maximum: "MAX", minimum: "MIN", sum: "SUM", average: "AVG" }[n.name]
         nope("#{n.name} of a #{k.type} column", n) if n.name == :average || (n.name == :sum && k.type != :int) || k.type.is_a?(Array)
-        st = open_rel(me, n.name == :sum ? "COALESCE(SUM(#{cq(c, k.name)}), 0)" : "#{fn}(#{cq(c, k.name)})")
-        r = hold("cx.rt.col_#{k.type}(#{st}, 0)", [:opt, col_type(c, k)])
+        st = open_rel(me, n.name == :sum ? "COALESCE(SUM(#{cq(owner, k.name)}), 0)" : "#{fn}(#{cq(owner, k.name)})")
+        r = hold("cx.rt.col_#{k.type}(#{st}, 0)", [:opt, col_type(owner, k)])
         emit "rt.Sqlite.reset(#{st})"
         n.name == :sum ? V.new("(#{r.code} ?? 0)", :int) : r
       when :count
@@ -880,6 +886,8 @@ module Bor
       when :nil then from_ruby("nil")
       when :int, :float, :bool then settle(V.new(nil, :str, nil, [v]))
       when :str, :safe then hold("cx.rt.inspect(#{v.code})?", :str)
+      when :sym then hold("cx.rt.inspect_sym(#{v.code})?", :str)
+      when :date then settle(typed_call(v, d = Prism.parse("x.strftime('%a, %d %b %Y')").value.statements.body[0], d.arguments.arguments, true))
       else
         nope("`inspect` on #{show(v.type)}", n) unless v.type.is_a?(Array)
         case v.type[0]
@@ -887,11 +895,12 @@ module Bor
         when :hash
           # As this app's own Ruby writes a hash: 3.4 and later put spaces around the arrow and symbols before a colon.
           new = RUBY_VERSION >= "3.4"
-          nope("`inspect` on #{show(v.type)}", n) unless void?(v.type[1]) || %i[str int].include?(v.type[1]) || (v.type[1] == :sym && !new)
+          names = opt?(v.type[1]) ? [bare(v.type[1])] : any?(v.type[1]) ? kinds_of(v.type[1]) : [v.type[1]]
+          nope("`inspect` on #{show(v.type)}", n) unless void?(v.type[1]) || names.all? { %i[str int nil].include?(_1) || (_1 == :sym && !new) }
           return from_ruby("{}") if void?(v.type[1])
           pairs = new_list(:str)
           walk(held(v)) do |k, x|
-            key = k.type == :sym ? V.new(nil, :str, nil, [":", V.new(k.code, :str)]) : inspected(k, n)
+            key = inspected(k, n)
             emit "#{slot(arrays(:str), pairs)}.push(#{settle(V.new(nil, :str, nil, [settle(key), new ? " => " : "=>", settle(inspected(x, n))])).code})"
           end
           join = Prism.parse("x.join(', ')").value.statements.body[0]
@@ -909,6 +918,8 @@ module Bor
           emit "}"
           V.new(r, :str)
         when :arr
+          # A list nothing was ever put into has no place in the program.
+          return from_ruby("[]") if v.type[1] == :nil
           out, i, x = new_list(:str), tmp, tmp
           from = slot(arrays(v.type[1]), v)
           emit "for #{i} in 0..#{from}.len() { let #{x} = #{from}[#{i}]"
@@ -921,7 +932,7 @@ module Bor
       end
     end
     def typed_call(me, n, args, used)
-      return inspected(me, n) if n.name == :inspect && args.empty? && (%i[nil int float bool str safe].include?(me.type) || (me.type.is_a?(Array) && %i[opt arr enum tup any hash].include?(me.type[0])))
+      return inspected(me, n) if n.name == :inspect && args.empty? && (%i[nil int float bool str sym safe date].include?(me.type) || (me.type.is_a?(Array) && %i[opt arr enum tup any hash].include?(me.type[0])))
       super
     end
 

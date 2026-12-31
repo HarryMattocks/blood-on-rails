@@ -13,13 +13,15 @@ module Bor
 
   class Fn
     attr_accessor :nxt, :brk, :def_node
+    # The whole template, where the function is one.
+    attr_accessor :tree
   end
 
   # Blocks, and methods that are written out where they are called: those that take a block, and those given something
   # only the compiler can hold (options, a lambda, a class). Nothing here is a closure or a call when the program runs.
   module Blocks
     NIL = V.new(".None", :nil).freeze
-    CTX = %i[vars me cls mod kind file prefix ret blk def_node]
+    CTX = %i[vars me cls mod kind file prefix ret blk def_node tree]
     # Kinds of value that exist only while compiling.
     STATIC = %i[options proc regex range bounds names tag format arel attached]
 
@@ -263,7 +265,7 @@ module Bor
                   transform_values! transform_keys! flatten! reverse! shuffle! fill slice! collect! deep_merge! reverse_merge! with_defaults! except! slice! extract! compare_by_identity default=]
     # Whether the method being compiled changes what this name holds, in place.
     def changed_later?(name)
-      root = @fn.def_node or return true
+      root = @fn.def_node || @fn.tree or return true
       ((@changers ||= {}.compare_by_identity)[root] ||= begin
         found = {}
         walk = ->(x) do
@@ -281,7 +283,7 @@ module Bor
     PATHS = [Prism::IfNode, Prism::UnlessNode, Prism::CaseNode, Prism::WhileNode, Prism::BlockNode, Prism::AndNode, Prism::OrNode, Prism::RescueNode, Prism::ElseNode, Prism::WhenNode]
     # Whether a name given inside a branch is read outside it.
     def read_outside?(n)
-      root = @fn.def_node or return false
+      root = @fn.def_node || @fn.tree or return false
       at = n.location.start_offset
       inner = nil
       reads = []
@@ -291,7 +293,7 @@ module Bor
         reads << x.location.start_offset if x.is_a?(Prism::LocalVariableReadNode) && x.name == n.name || (x.class.name.include?("LocalVariableOrWrite") && x.name == n.name && x.location.start_offset != at)
         x.compact_child_nodes.each(&walk)
       end
-      (root.respond_to?(:body) ? root.body : root)&.then(&walk)
+      (root.respond_to?(:body) && !root.body.is_a?(Array) ? root.body : root)&.then(&walk)
       inner && reads.any? { _1 < inner.location.start_offset || _1 >= inner.location.end_offset }
     end
     def on_lambda_node(n) = V.new(nil, :proc, Blk.new(n, ctx_now, nil, true, nil))
@@ -409,6 +411,10 @@ module Bor
     def call_def(d, me, args, node, kind:, mod:, cls: @fn.raw_cls, named: {}, blk: :from_call)
       ps = params_of(d)
       blk = node.is_a?(Prism::CallNode) && !node.equal?(d.node) ? blk_of(node.block) : nil if blk == :from_call
+      if args.any? && @kwsplat&.[](args.last) && (own = d.node.parameters) && own.keywords.any? && own.keyword_rest.nil? && hash?(args.last.type) && args.last.type[1] == :sym && !void?(args.last.type[2])
+        named = named_by_hash(held(args.last), own.keywords, named, d.node.respond_to?(:name) ? d.node.name : "the lambda", node)
+        args = args[0...-1]
+      end
       vals = args.map { |a| static?(a) ? a : settle(a) }
       # After something that always raises, nothing is called.
       return V.new("0", :never) if vals.any? { _1.type == :never } || named.values.any? { _1.type == :never }
@@ -475,6 +481,24 @@ module Bor
       elsif krest.is_a?(Prism::KeywordRestParameterNode) then given[krest.name || :"**"] = V.new(nil, :options, named)
       elsif named.any? then nope("unknown keyword: :#{named.keys.first}", node) end
       given
+    end
+
+    # `**hash` into a method that names what it takes: each name is looked up in it. One it has and the method does not
+    # know, or one that is wanted and is not in it, is an error of Ruby's own.
+    def named_by_hash(h, keys, named, whose, node)
+      nope("** of a hash into #{whose}, which is given names besides", node) if named.any?
+      walk(h) { |k, _| emit "if !(#{keys.map { "cx.rt.reads(#{settle(k).code}, #{q(_1.name.to_s)})" }.join(" || ")}) { fail cx.rt.elsewhere(#{q("a name in ** that #{whose} does not take")}) }" }
+      t = h.type[2]
+      keys.to_h do |k|
+        at = hold(hash_at(h, from_ruby(k.name)), :int).code
+        if k.is_a?(Prism::RequiredKeywordParameterNode)
+          emit "if #{at} < 0 { fail cx.rt.elsewhere(#{q("#{k.name}: is not given to #{whose}")}) }"
+          next [k.name, hold("#{hvals(h)}[#{at}.to_u64()]", t)]
+        end
+        v = hold("(if #{at} >= 0 { #{hvals(h)}[#{at}.to_u64()] } else { #{zero(t)} })", t)
+        (@maybe ||= {}.compare_by_identity)[v] = "#{at} >= 0"
+        [k.name, v]
+      end
     end
 
     PLAIN_DEFAULTS = [Prism::NilNode, Prism::TrueNode, Prism::FalseNode, Prism::IntegerNode, Prism::FloatNode, Prism::SymbolNode, Prism::StringNode].freeze
@@ -575,6 +599,16 @@ module Bor
       call_def(d, me || (@fn.kind == :model || @fn.kind == :object ? @fn.me : nil), vals, d.node, kind: @fn.kind, mod: d.owner, blk: nil)
     end
 
+    # `x.then { |d| [d.year, d.month] }`: the list as the block spells it out, whose length is known.
+    def written_list(e)
+      b = e.is_a?(Prism::CallNode) && %i[then yield_self].include?(e.name) && e.receiver && e.arguments.nil? && !e.safe_navigation? && e.block.is_a?(Prism::BlockNode) && e.block.body
+      return unless b.is_a?(Prism::StatementsNode) && b.body.size == 1 && b.body[0].is_a?(Prism::ArrayNode) && b.body[0].elements.none?(Prism::SplatNode)
+      me = held(settle(expr(e.receiver)))
+      return me if me.type == :never
+      vs = b.body[0].elements.map { |x| held(settle(call_block(blk_of(e.block.copy(body: b.copy(body: [x]))), [me]))) }
+      vs.find { _1.type == :never } || V.new(nil, [:arr, :mixed], nil, [:list, vs])
+    end
+
     # Positional arguments and the named ones, as values. `*list` and `**hash` of what the source spells out are taken apart.
     def arguments(args)
       vals, named = [], {}
@@ -586,6 +620,8 @@ module Bor
           else
             v = expr(a.expression)
             next if v.type == :nil || v.type == [:arr, :nil]
+            # Never come to: nor is what it is given to.
+            next vals << v if v.type == :never
             # A list of unknown length can only go to a method that takes the rest as a list (bind_args).
             if v.parts.nil? && !v.lit.is_a?(Array) && arr?(v.type) && a.equal?(args.reject { _1.is_a?(Prism::KeywordHashNode) || _1.is_a?(Prism::BlockArgumentNode) }.last)
               vals << V.new(settle(v).code, [:splat_of, v.type])
@@ -595,6 +631,10 @@ module Bor
             vals.concat(spread(v, 0, true))
           end
         when Prism::KeywordHashNode
+          # `facet => list`: names that are only known then make it a hash of the program, all of it.
+          if a.elements.all?(Prism::AssocNode) && a.elements.any? { !_1.key.is_a?(Prism::SymbolNode) && !_1.key.is_a?(Prism::StringNode) }
+            next (later ||= []) << real(expr(a))
+          end
           a.elements.each do |e|
             if e.is_a?(Prism::AssocSplatNode)
               v = e.value ? expr(e.value) : nope("** here", e)

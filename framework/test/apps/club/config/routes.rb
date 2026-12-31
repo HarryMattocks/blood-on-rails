@@ -24,6 +24,15 @@ Rails.application.routes.draw do
   get "reports/:what" => "reports#show"
   get "drawn/feed/:id.rss" => "drawn#feed", as: :drawn_feed, format: false, defaults: { format: :rss }
   get "drawn/:how" => "drawn#show", as: :drawn
+  # Addresses whose parts are made of names and texts.
+  scope "prints", format: false do
+    get ":kind-:page.xml" => "prints#show", constraints: { kind: /[a-z_]+(?:-old)?/, page: /\d+/ }, as: :print_page
+    get ":kind.xml" => "prints#show", constraints: { kind: /[a-z_-]+/ }
+    get ":token.m3u8" => "prints#show", as: :print_list
+    get "window/:token/:part.:ext" => "prints#show", constraints: { ext: /ts|m4s/, part: /\w+/ }
+    get "v:major.:minor/notes" => "prints#show"
+  end
+  get "prints/sheet-:id" => "prints#show", as: :print_sheet
   get "framed/:how" => "framed#show", as: :framed
   post "reports/:id" => "reports#touch"
   get "library/colours" => "library#colours"

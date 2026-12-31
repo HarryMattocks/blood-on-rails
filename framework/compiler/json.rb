@@ -238,13 +238,26 @@ module Bor
       return "(match #{v.code} { .Some(x) => !cx.rt.json_starts(x, 'f'), .None => false })" if opt?(v.type) && json?(v.type[1])
       super
     end
+    def json(v) = v.is_a?(V) && json?(v.type) && !v.parts && v.type != :options ? emit("cx.rt.json_again(#{settle(v).code})?") : super
     def blank(v) = json?(v.type) ? "cx.rt.json_blank(#{v.code})" : super
     def to_text(v, *more) = json?(v.type) ? hold("cx.rt.json_text(#{v.code})?", :str) : super
     def equal(a, b, no)
       a, b = b, a if json?(bare(b.type)) && !json?(bare(a.type))
       return super unless json?(bare(a.type)) && b.type != :nil
+      # A value of several kinds is compared as the kind it is.
+      if any?(b.type)
+        a = held(a)
+        r = fan(b) { |x| equal(a, x, false) }
+        return no ? V.new("!#{r.code}", :bool) : r
+      end
       if json?(bare(b.type))
-        nope("two JSON values compared, which may be nil") if opt?(a.type) || opt?(b.type)
+        if opt?(a.type) || opt?(b.type)
+          a, b = [a, b].map { |v| held(coerce(v, opt(v.type))) }
+          x, y, r = tmp, tmp, tmp
+          emit "let #{r} = #{a.code} is .None && #{b.code} is .None"
+          emit "if #{a.code} is .Some(#{x}) { if #{b.code} is .Some(#{y}) { #{r} = cx.rt.json_same(#{x}, #{y})? } }"
+          return V.new(no ? "!#{r}" : r, :bool)
+        end
         r = hold("cx.rt.json_same(#{a.code}, #{b.code})?", :bool)
         return no ? V.new("!#{r.code}", :bool) : r
       end

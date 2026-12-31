@@ -540,6 +540,17 @@ pub fn Rt.rfind_at(r: Rt, s: S, what: S) -> i64 {
     }
     found
 }
+/// text.rindex(pattern): the last place where the pattern can begin, counted in letters.
+pub fn Rt.rx_last(mut r: Rt, prog: S, s: S, slots: [S]) -> Option<i64> fails { Raise } {
+    if !r.seen_ascii(s) { fail r.elsewhere("the last place of a pattern in a text that is not ASCII") }
+    let i = s.len().to_i64()
+    while i >= 0 {
+        let c = r.rx_caps(prog, s, i.to_u64(), slots)?
+        if c.len() > 0 && c[0] == i { return .Some(i) }
+        i -= 1
+    }
+    .None
+}
 /// A text split where a pattern is found, as Ruby's split does it: a pattern found with nothing in it splits
 /// between characters, and empty pieces at the end are dropped.
 pub fn Rt.rx_split(mut r: Rt, prog: S, s: S, slots: [S], limit: i64) -> Vec<S> fails { Raise } {

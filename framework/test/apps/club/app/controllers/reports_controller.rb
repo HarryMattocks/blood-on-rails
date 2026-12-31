@@ -10,6 +10,7 @@ class ReportsController < ApplicationController
     when "joined"
       @lines.concat(Article.joins(:comments).distinct.order(:id).map(&:title))
       @lines.concat(Article.left_joins(:comments).where(comments: { id: nil }).order(:id).pluck(:title))
+      @lines << Article.joins(:comments).minimum("comments.created_at")&.year.to_s << Comment.joins(:article).maximum("articles.title").to_s << Comment.joins(:article).maximum("comments.id").to_s << Comment.joins(:article).where(id: 0).minimum("articles.id").inspect
       @lines.concat(Article.where.missing(:comments).order(:id).ids.map(&:to_s))
       @lines.concat(Comment.joins(article: :user).where(articles: { status: :published }).order(:id).map(&:author))
     when "not"

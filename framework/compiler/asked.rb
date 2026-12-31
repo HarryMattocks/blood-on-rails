@@ -196,7 +196,23 @@ module Bor
       (was.lit.keys | now.lit.keys).each do |k|
         a, b = was.lit[k], now.lit[k]
         next if a.equal?(b)
-        return nil if [a, b].compact.any? { maybe(_1) }
+        # One of them is there only sometimes: whether it is, and what it is, are carried through the path side by side.
+        if [a, b].compact.any? { maybe(_1) }
+          return nil if [a, b].compact.any? { static?(_1) }
+          ona, onb = [a, b].map { |v| v.nil? ? "false" : maybe(v) || "true" }
+          on, r = tmp, tmp
+          more, x = a ? lines { real(V.new(a.code, a.type, a.lit, a.parts)) } : [[], nil]
+          y = b && real(V.new(b.code, b.type, b.lit, b.parts))
+          t = [x&.type, y&.type].compact.reduce { |p, q| join(p, q) }
+          return nil if t == :nil || t == :never
+          first, fit = x ? lines { coerce(x, t) } : [[], nil]
+          made << "let #{on} = #{ona}"
+          made.concat(more).concat(first) << "let #{r}: #{blood(t)} = #{fit ? fit.code : zero(t)}"
+          emit "#{on} = #{onb}"
+          emit "#{r} = #{coerce(y, t).code}" if y
+          (@maybe ||= {}.compare_by_identity)[out[k] = V.new(r, t)] = on
+          next
+        end
         if b.nil?
           on = tmp
           made << "let #{on} = true"

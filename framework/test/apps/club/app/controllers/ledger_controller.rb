@@ -577,6 +577,7 @@ class LedgerController < ApplicationController
       out << helpers.shaped(params[:n].to_f)
       price = Entry.new(price: params[:n].to_s).price
       out << (price ? helpers.priced(price) : "no price")
+      out << (price == 3).to_s << helpers.weighed([ price, Entry.new(price: "3").price, Entry.new(price: "-3.25").price, Entry.new(price: "10").price, Entry.new(price: "0").price, Entry.new(price: "9.99").price, Entry.new(price: "-12").price ].compact, params[:n].to_i)
       out << request.request_id.size.to_s << (request.request_id == request.uuid).to_s << (params[:show] ? request.request_id : "-")
       out
     end

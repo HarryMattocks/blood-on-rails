@@ -98,11 +98,14 @@ pub fn Rt.negotiate(mut r: Rt, given: Option<S>) {
     }
     r.vary = true
     r.format = r.str("html")
-    // An address that ends like a file asks for that kind of file, even where the route takes no format.
+    // An address that ends like a file asks for that kind of file, even where the route takes no format: unless the
+    // request says what it takes, in a way no browser does for a page.
+    let took = r.accept.clone()
+    let open = took.is_empty() || ((took.contains(",*/*") || took.contains(", */*") || took.contains("*/*,") || took.contains("*/* ,")) && !r.by_script())
     let p: [u8] = r.path
     let dot = p.len()
     while dot > 0 && ((p[dot - 1] >= 'a' && p[dot - 1] <= 'z') || (p[dot - 1] >= 'A' && p[dot - 1] <= 'Z') || (p[dot - 1] >= '0' && p[dot - 1] <= '9') || p[dot - 1] == '_') { dot -= 1 }
-    if dot > 0 && dot < p.len() && p[dot - 1] == '.' {
+    if open && dot > 0 && dot < p.len() && p[dot - 1] == '.' {
         let ext = r.path[dot..p.len()].clone()
         for i in 0..r.kinds.len() { if r.kinds[i] == ext { r.format = r.str(ext)
             return } }

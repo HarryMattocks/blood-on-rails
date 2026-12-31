@@ -167,6 +167,12 @@ module Bor
     rescue Blocked => b
       @blockers << b
       nn
+    rescue Unsupported
+      raise
+    rescue RuntimeError => err
+      # One that cannot be read as it stands in this app: a reason like any other, and not the end of the build.
+      @blockers << Blocked.new("#{e.name}: #{err.message}", nil)
+      nn
     end
     def around_one(e, name, nn, reads, go)
       if !App::PLAIN.include?(e.name)

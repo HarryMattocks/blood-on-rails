@@ -60,7 +60,27 @@ module Bor
   class Compiler
     # Whether a route can be told apart exactly; if not, Rails tells.
     def told_apart?(r)
-      r.shapes.all? { |s| !s.open && s.parts.all? { |p| p.one? || p.all?(String) } }
+      r.shapes.all? { |s| !s.open && s.parts.each_with_index.all? { |p, i| p.one? || p.all?(String) || mixed_part(r, s, i) } }
+    end
+    # A part that is made of names and texts ("/:kind-:page.xml"): the pattern Rails has for it, and which group each
+    # name is. Nil where a rule of the app's own has groups, or takes more than one part of an address.
+    def mixed_part(r, s, i)
+      p = s.parts[i]
+      return if p.one? || p.all?(String) || p.include?(:*)
+      src, names = +"", {}
+      p.each do |x|
+        next src << Regexp.escape(x) if x.is_a?(String)
+        re = r.needs[x]
+        return if re && !re.is_a?(Regexp)
+        return if re && (re.source.match?(/(?<!\\)\((?!\?[:=!<])|\(\?<\w/) || ["a/b", "/", "a/"].any? { Regexp.new("\\A(?:#{re.source})\\z", re.options).match?(_1) })
+        src << "(#{re ? "(?#{"i" if re.options & Regexp::IGNORECASE != 0}:#{re.source})" : "[^./?]+"})"
+        names[x] = names.size + 1
+      end
+      if s.format && i == s.parts.size - 1
+        src << "(?:\\.([^/.?]+))?"
+        ends = names.size + 1
+      end
+      [Regexp.new("\\A#{src}\\z"), names, ends]
     end
 
     # Finds the route as Rails does: in order, the first that fits. A route that is not compiled ends the search as well.
@@ -78,10 +98,11 @@ module Bor
           s.parts.each_with_index do |p, i|
             last = !s.open && i == s.parts.size - 1
             if p.all?(String) then tests << (last && s.format ? "cx.rt.ends(#{i}, #{q(p.join)})" : "cx.rt.is(#{i}, #{q(p.join)})")
+            elsif mixed_part(r, s, i) then tests << "cx.rt.begins(#{i}, #{q(p[0])})" if p[0].is_a?(String)
             elsif f then tests << "cx.rt.named(#{i}, #{last && s.format}, #{r.needs.key?(p[0])})"
             else
               # Not ours: enough to know that it may be that route's.
-              tests << "cx.rt.begins(#{i}, #{q(p[0])})" if p[0].is_a?(String)
+              tests << "cx.rt.begins(#{i}, #{q(p[0])})" if p[0].is_a?(String) && !mixed_part(r, s, i)
               tests << "cx.rt.named(#{i}, #{last && s.format}, #{r.needs.key?(p[0])})" if p.one?
             end
           end
@@ -91,6 +112,12 @@ module Bor
           out << "if #{tests.join(" && ")} {"
           rules = r.needs.select { |n, re| s.parts.include?([n]) && (f || (fits("x", re) rescue false)) }
           closing = nil
+          # A part made of several: its pattern says where each name in it begins and ends.
+          mixed = s.parts.each_index.filter_map { |i| (m = mixed_part(r, s, i)) && [i, *m] }
+          mixed.each do |i, re, _, ends|
+            out << "let caps#{i} = cx.rt.rx_caps(#{text(Rx.groups(re)[0])}, cx.rt.segs[#{i}], 0, [])?" << "if caps#{i}.len() > 0 {"
+            out << "cx.rt.cut = if caps#{i}[#{2 * ends}] > 0 { .Some((caps#{i}[#{2 * ends}] - 1).to_u64()) } else { .None }" if ends
+          end
           if rules.any?
             rules.each do |n, re|
               i = s.parts.index([n])
@@ -102,10 +129,13 @@ module Bor
           end
           if ours
             out << "cx.rt.route_format(#{s.format && s.parts.any? ? "true" : "false"})"
-            s.parts.each_with_index { |p, i| out << "cx.rt.path_param(#{text(p[0].to_s)}, #{i})?" if p[0].is_a?(Symbol) }
+            s.parts.each_with_index { |p, i| out << "cx.rt.path_param(#{text(p[0].to_s)}, #{i})?" if p.one? && p[0].is_a?(Symbol) }
+            mixed.each { |i, _, names| names.each { |k, g| out << "cx.rt.path_piece(#{text(k.to_s)}, rt.S.at(cx.rt.segs[#{i}].from() + caps#{i}[#{2 * g}].to_u64(), (caps#{i}[#{2 * g + 1}] - caps#{i}[#{2 * g}]).to_u64()))?" } }
+            # The ending an address gives is a parameter like the others.
+            out << "if cx.rt.cut is .Some(_) { cx.rt.format_piece(#{text("format")})? }" if s.format && s.parts.any?
             r.defaults.each do |n, v|
               next if given.include?(n)
-              if n == :format then out << "if !cx.rt.format_given { cx.rt.format = #{text(v.to_s)}\ncx.rt.format_given = true\ncx.rt.vary = false }"
+              if n == :format then out << "if !cx.rt.format_given { cx.rt.format = #{text(v.to_s)}\ncx.rt.format_given = true\ncx.rt.vary = false\ncx.rt.fixed_param(#{text("format")}, #{text(v.to_s)}) }"
               else out << "cx.rt.fixed_param(#{text(n.to_s)}, #{text(v.to_s)})" end
             end
             out << "cx.rt.own = #{@app.routes.index { _1.equal?(r) } || 4_294_967_295}"
@@ -113,6 +143,7 @@ module Bor
             out << (f[0] ? "return #{f[0]}(mut cx)?" : "cx.rt.lit(#{q(%(<!DOCTYPE html><html><body style="background-color: green"></body></html>))})\ncx.rt.ctype = \"text/html; charset=utf-8\"\nreturn .None")
           else out << "fail cx.rt.raise(.NoRoute, \"a route that is not compiled\")" end
           out << closing if closing
+          out << "}" * mixed.size if mixed.any?
           out << "}"
         end
       end

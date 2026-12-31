@@ -120,6 +120,145 @@ module FramedHelper
       ({} if @join).blank?, ([] unless @join).blank?, ({ a: 1 } if @join).present?, 0.blank?, article&.created_at.blank?, Set.new.blank? ].inspect
   end
 
+  def nil_keys(articles, one)
+    by = one ? { nil => articles } : articles.group_by { |a| a.id.odd? ? a.id : nil }
+    kinds = articles.group_by { |a| a.title.to_s.include?("1") ? "one" : nil }
+    counts = { nil => 1, "a" => 2 }
+    counts[nil] += 5
+    [ by.map { |k, list| [ k, list.size ] }, by.keys.size, by.fetch(nil, []).size, by[nil]&.size, by.key?(nil), kinds.fetch(nil, []).map(&:id), kinds[nil].nil?, kinds.fetch("one", nil)&.size,
+      counts[nil], counts["a"], counts.key?(nil), counts.sum { |_, v| v }, { nil => "x" }[nil], { nil => 1 }.size, { "b" => 1 }[nil], counts.except(nil).size, { nil => 2 }.any? ].inspect
+  end
+
+  def nil_query(word) = ({ word.presence => "a b", "z" => word, "c" => nil }.to_query if word.present?)
+
+  def kinds_beside(a, b) = [ a&.class&.name, b&.class&.name, a&.class&.polymorphic_name, b&.class&.polymorphic_name, b&.class&.name&.downcase ].inspect
+  def ends_of(x) = [ x.clamp(0, 1), x.clamp(0, 1).round(3), x.clamp(0.5, 14).round(1), x.clamp(1, 2.5), x.clamp(..3), x.clamp(0, nil), x.clamp(0.0, 1.0), x.between?(0, 2.hours.to_i) ].inspect
+
+  def told_of(articles)
+    size = ActiveSupport::Notifications.instrument("count.club", size: articles.size) { articles.sum(&:id) }
+    ActiveSupport::Notifications.instrument("nothing.club")
+    size
+  end
+
+  def whole_in_text(list, hash, some)
+    [ "#{list}", list.to_s, "a #{hash} b", hash.to_s, "#{some}", "#{(list if some)}", "#{some ? list : "none"}" ].join("|")
+  end
+  def merged_over(some)
+    more = { c: some ? "3" : "5", a: "4" } unless params[:kind] == "never"
+    { a: "1", b: "2" }.merge(more).map { |k, v| "#{k}#{v}" }.join
+  end
+  def same_kinds(text)
+    h = JSON.parse(text)
+    alt = h["n"] ? h["b"] : "x"
+    [ h["a"] == h["b"], h["a"] == h["zz"], h["zz"] == h["yy"], h["a"] != h["c"], h["a"] == alt, h["l"] == h["l2"], 1.5.between?(1, 2), 2.5.between?(0.5, 2.0) ].inspect
+  end
+  def picture_of(some)
+    h = JSON.parse('{"p": "https://pictures.example.com/x.png"}')
+    image_tag(some ? h["p"] : "https://pictures.example.com/y.png", alt: "")
+  end
+
+  def here_with(over = {})
+    state = request.query_parameters.slice("kind", "n", "z").merge(over.stringify_keys).compact_blank
+    [ url_for(state.merge(only_path: true)), url_for(only_path: true, kind: params[:kind].presence, n: 3, "b c": "d&e"), url_for(only_path: false, z: "1") ].join(" ")
+  end
+  def swapped(name, list) = here_with(name => list.join(",").presence)
+
+  class Tallied
+    attr_reader :said
+    def initialize(count:, since:, names: nil, tone: "plain", extra: nil)
+      @said = [ count.to_i, since, Array(names), tone, extra ].inspect
+    end
+  end
+  def tallied(articles)
+    kept = Rails.cache.fetch("club/tallied/v1", expires_in: 1.hour) { { count: articles.size, since: articles.first&.created_at&.year, names: articles.first(2).map(&:title) } }
+    [ Tallied.new(**kept).said, Tallied.new(**{ count: 1, since: nil }.merge(@join ? { tone: "loud" } : {})).said, Tallied.new(**kept.merge(extra: "x")).said ].join
+  end
+
+  def starts_as(article)
+    made = article&.created_at&.to_date
+    return "never" unless made
+    [ "from", *made.then { |d| [ d.year, d.month, d.day ] } ].join("-") + Time.zone.local(*made.then { |d| [ d.year, d.month, d.day ] }).iso8601
+  end
+
+  # One hash for answers of every kind, each under its name.
+  class Kept
+    def initialize(articles, first = nil)
+      @articles = articles
+      @memo = first ? { first: first, size: 7 } : {}
+    end
+    def size = memo(:size) { count!; @articles.size }
+    def first = memo(:first) { count!; @articles.first }
+    def none = memo(:none) { count!; nil }
+    def titles = memo(:titles) { count!; @articles.map(&:title).first(size.clamp(0, 2)) }
+    def late = (@others ||= {})[:late] ||= size + 1
+    def early = (@others[:early] ||= "e") + @others.key?(:late).to_s
+    def said = [ size, size, first&.title, first&.id, none, none, titles, titles.size, late, late, early, @count ].inspect
+
+    private
+      def count! = @count = @count.to_i + 1
+      def memo(key)
+        @memo ||= {}
+        return @memo[key] if @memo.key?(key)
+        @memo[key] = yield
+      end
+  end
+  def kept_apart(articles) = [ Kept.new(articles).said, Kept.new([]).said, Kept.new([], articles.last).said ].join
+
+  def small_things(articles)
+    ends = Time.zone.local(2026, 1, 10, 7, 30) - Time.zone.local(2026, 1, 8)
+    [ (ends / 1.day).floor, (ends / 1.minute).floor, CGI.escape("a b/é&"), [ 1, 2, 3, 4 ].rotate(-1), [ 1, 2, 3 ].rotate, articles.map(&:id).rotate(7).size, [ Date.new(2026, 1, 2) ],
+      articles.group_by { |a| a.id.odd? }.sort_by.with_index { |(odd, list), i| [ odd ? 0 : 1, i ] }.map { |odd, list| [ odd, list.size ] }, Article.order(:id).first!.id ].inspect
+  end
+
+  def tagged_with(word, some) = some ? { tone: "soft" } : { tone: "hard", sub: "for #{word}" }
+
+  def found_by(some)
+    kept = { chip: ("x" if some), ids: Article.order(:id).first(2).map(&:id), names: [ [ "a", "b" ] ], one: 1 }
+    [ Article.where(id: kept[:ids]).order(:id).map(&:id), Article.where(id: kept[:one]).count, Article.where.not(id: kept[:ids]).order(:id).ids.size, Article.where(title: kept[:none]).count ].inspect
+  end
+
+  def again(text)
+    h = JSON.parse(text)
+    [ h["all"].map { |e| [ e["a"], e["b"] ] }.to_json, h["all"].to_json, { x: h["one"], y: h["none"] }.to_json, h["one"].to_json ].join(" ")
+  end
+
+  def card_loading(some)
+    return { loading: "lazy" } unless some
+    { loading: "eager", fetchpriority: ("high" if params[:n]) }.compact
+  end
+  def pictured(word, size: 3, **options) = tag.i(word, **{ width: size, alt: "" }.merge(options))
+  def hidden_card(some, off, **options)
+    options = card_loading(some).merge(options)
+    options = options.merge(loading: "none", title: "off").except(:fetchpriority) if off
+    pictured("c", **options) + options.keys.join("+") + options[:fetchpriority].inspect
+  end
+  def cards_of(some) = hidden_card(some, false) + hidden_card(some, params[:kind].present?, class: "x") + hidden_card(true, params[:n].present?, fetchpriority: "low") + pictured("a", **card_loading(some)) + pictured("b", size: 4, **card_loading(some)) + card_loading(some).size.to_s + card_loading(some).map { |k, v| "#{k}=#{v}" }.join(",") + card_loading(some).to_a.inspect + card_loading(some).transform_values(&:upcase).keys.join("+")
+  def latest_of(articles, some)
+    at = ->(a) { [ a.created_at, (a.updated_at.in_time_zone("Asia/Tokyo") if some) ].compact.max || Time.at(0) }
+    [ articles.sort_by { |a| [ -at.(a).to_f, a.id ] }.map(&:id), [ Time.at(0), articles.first&.created_at ].compact.max == articles.first&.created_at ].inspect
+  end
+
+  def last_signs(text) = [ text.rindex(/[.!?](?=\s)/), text.rindex(/z/), text[0, 9].rindex(/\w+/), [ "a" ].html_safe?, Comment.joins(:article).order(:id).limit(3).pluck("articles.title", "comments.id") ].inspect
+
+  def deep_links(some)
+    scope = { "season" => "2024 25", "none" => nil, "who" => (some ? [ "a b", "c" ] : "x") }
+    [ articles_path(q: "z", scope: scope, ids: [ 3, 1 ]), articles_path(scope: scope.except("who", "none", "season")), articles_path(scope: { b: 1, a: { c: "d" } }, scopf: 1, ids: []), framed_path("open", scope: scope) ].join(" ")
+  end
+
+  WIDTHS = { small: 100, large: 900 }.freeze
+  def widths_of(article) = WIDTHS.to_h { |name, width| [ "#{article&.id}-#{name}", width * 2 ] }.merge("x" => 1).inspect
+  def handed_over(articles)
+    a, b = articles.first(2)
+    return "none" unless b
+    said = Comment.where(article_id: a.id).order(:id).to_a
+    b.association(:comments).tap { _1.target = said }.loaded!
+    fill = { 1 => "a" }
+    fill.reverse_merge!((articles.any? ? { 2 => "b", 1 => "z" } : nil))
+    [ b.comments.map(&:id) == said.map(&:id), fill ].inspect
+  end
+
+  def asked_beside = request.query_parameters.select { |key, value| value.is_a?(String) && !request.path_parameters.key?(key.to_sym) }.keys.sort.join(",")
+
   def dots_of(*parts, as: :span, class: nil)
     parts = parts.flatten.compact_blank
     return if parts.empty?

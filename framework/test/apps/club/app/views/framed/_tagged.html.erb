@@ -1,0 +1,2 @@
+<%# locals: (word:, **options) -%>
+<%= render "framed/tagged_#{word.in?(%w[loud]) ? word : "plain"}", word:, **options %>

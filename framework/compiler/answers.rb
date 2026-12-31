@@ -483,6 +483,7 @@ module Bor
     # asset_path("landing/poster.webp"): the address the file's digest gives, known where the app is built.
     def do_asset_path(n, args)
       v = args.size == 1 ? expr(args[0]) : nil
+      return picture_address(v) if v && !v.lit.is_a?(String) && v.type != :nil
       nope("asset_path of a name that is worked out", n) unless v && v.lit.is_a?(String)
       from_ruby(ActionController::Base.helpers.asset_path(v.lit))
     end

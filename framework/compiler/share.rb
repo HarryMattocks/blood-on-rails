@@ -81,7 +81,7 @@ module Bor
 
     # A layout is one function for all the pages that have it. A partial in it that hangs on which page it is (it writes
     # the page's own address) is written once for each page, and called by way of a function that asks which page this is.
-    PerPage = Struct.new(:id, :path, :format, :locals, :made)
+    PerPage = Struct.new(:id, :path, :format, :locals, :made, :why)
     def template(path, format, locals = {}, cls = @fn.raw_cls)
       outer = @fn
       return super unless outer && outer.kind == :view && @making && locals.values.all? { |v| v.parts.nil? && !static?(v) }
@@ -108,6 +108,7 @@ module Bor
         with_ctx(ctx_now.merge(kind: :middleware)) { template(p.path, p.format, p.locals, cls) }
       rescue Unsupported => e
         raise if e.is_a?(Blocked) || e.is_a?(Refused)
+        (p.why ||= {})[k] = e.at ? "#{e.message} (#{e.at})" : e.message
         :rails
       end
       true
@@ -119,7 +120,9 @@ module Bor
         args = p.locals.map { |k, v| "p_#{k}: #{blood(v.type)}" }
         by = p.made.group_by { |_, f| f }.map do |f, ks|
           own = ks.flat_map { |(c, a), _| @app.routes.each_index.select { |i| r = @app.routes[i]; "#{r.controller.camelize}Controller" == c && r.action.to_s == a } }
-          next if own.empty? || !f.is_a?(String)
+          next if own.empty?
+          # Why it is Rails' for these pages, said where it is handed over.
+          next "if #{own.map { "cx.rt.own == #{_1}" }.join(" || ")} { fail cx.rt.elsewhere(#{q("a part of the page: #{p.why&.values_at(*ks)&.compact&.first.to_s.gsub(/\s+/, " ")[0, 160]}")}) }" unless f.is_a?(String)
           "if #{own.map { "cx.rt.own == #{_1}" }.join(" || ")} { return #{renamed.fetch(f, f)}(#{["mut cx", *p.locals.keys.map { |k| "p_#{k}" }].join(", ")})? }"
         end
         ["fn page_part_#{p.id}(#{["mut cx: Cx", *args].join(", ")}) needs { #{Compiler::NEEDS} } fails { rt.Raise } {", *by.compact, "if true { fail cx.rt.elsewhere(\"a part of the page that is Rails' here\") }", "}"]

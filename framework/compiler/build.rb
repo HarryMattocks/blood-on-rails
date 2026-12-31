@@ -58,6 +58,10 @@ require_relative "overrides"
 require_relative "values"
 require_relative "ranges"
 require_relative "openranges"
+require_relative "decimals"
+require_relative "chains"
+require_relative "events"
+require_relative "memos"
 
 module Bor
   # Writes the Blood package for an app.
@@ -146,7 +150,7 @@ module Bor
       lock.synchronize { over = true }
       watch.kill
     end
-    LONGEST = Integer(ENV["BOR_LONGEST"] || 60)
+    LONGEST = Integer(ENV["BOR_LONGEST"] || 240)
     # A share of the routes is tried by one compiler, controllers whole, so that what they have in common (the layout,
     # the helpers, the models) is compiled once for all of them. One that does not compile is left out at its place, and
     # the next pass goes on without it.
@@ -170,7 +174,10 @@ module Bor
       }.each do |pid, out|
         Marshal.load(out).each do |i, why|
           if why && why[0] == :partly then @partly[@app.routes[i]] = why[1]
-          elsif why then @skipped[@app.routes[i]] = Unsupported.new(*why) end
+          elsif why
+            @skipped[@app.routes[i]] = Unsupported.new(*why)
+            File.write(ENV["BOR_PASSES"], "  left out: #{@app.routes[i]} #{why[0].to_s[0, 200]} #{why[1]}\n", mode: "a") if ENV["BOR_PASSES"]
+          end
         end
         Process.wait(pid)
       end

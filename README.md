@@ -35,6 +35,7 @@ bor server           # needs what the app needs in production: SECRET_KEY_BASE, 
 - **Models** on SQLite and PostgreSQL: conditions, joins, `through`, `group` and `having`, `pluck`, scopes, enums, JSON columns and lists; saving with validations, callbacks, transactions and `dependent:`
 - **Views:** ERB, partials, layouts, forms and their fields, tag, link and asset helpers, your own helpers, Jbuilder, Turbo Frames and Streams
 - **Caching:** `Rails.cache` on Solid Cache or in memory, shared with Rails entry by entry
+- **Jobs and mail** put in Solid Queue. Ruby runs them
 - **Times and texts:** every time zone, translations in the app's default language
 - **Around the pages:** the app's own middleware, `config.hosts`, the content security and permissions policies. Settings and secrets are asked for when the server starts, not fixed at the build
 - **Ruby:** your own classes, `Data` and `Struct`, blocks, hashes, sets, patterns, errors
@@ -45,7 +46,7 @@ When one branch of a page cannot be compiled, the page still is: only the reques
 
 ## What Ruby serves
 
-- Starting jobs, mail, uploads, WebSockets, broadcasts
+- Running jobs, sending mail, uploads, WebSockets, broadcasts
 - Pages in a language other than the app's default
 - Encrypted attributes, counter caches, `insert_all`, tables shared by several classes
 - Every page of an app with a middleware the compiler cannot follow. `bor check` names it

@@ -101,6 +101,26 @@ module Bor
 
     # ---------- classes ----------
 
+    # `return { a: 1 } unless ready` and what follows is one hash or the other. Read as that choice, the keys of both
+    # stay known, where a method that is left early gives a hash nobody knows the keys of.
+    CHOICE = { Prism::IfNode => "if a\n1\nelse\n2\nend", Prism::UnlessNode => "unless a\n1\nelse\n2\nend" }.freeze
+    def self.either_or(d)
+      all = d.body.is_a?(Prism::StatementsNode) ? d.body.body : []
+      early = lambda do |x|
+        (x.is_a?(Prism::UnlessNode) ? x.else_clause : x.is_a?(Prism::IfNode) ? x.subsequent : true).nil? && x.statements&.body&.size == 1 && (r = x.statements.body[0]).is_a?(Prism::ReturnNode) &&
+          r.arguments&.arguments&.size == 1 && r.arguments.arguments[0].is_a?(Prism::HashNode) && r.arguments.arguments[0]
+      end
+      i = all[0...-1].to_a.index { early[_1] } or return d
+      guard, rest = all[i], all[(i + 1)..]
+      # The rest may itself be left early in the same way.
+      rest = either_or(d.copy(body: d.body.copy(body: rest))).body.body
+      shape = Prism.parse(CHOICE[guard.class]).value.statements.body[0]
+      other = guard.is_a?(Prism::IfNode) ? shape.subsequent : shape.else_clause
+      other = other.copy(statements: other.statements.copy(body: rest, location: rest[0].location), location: rest[0].location)
+      choice = shape.copy(predicate: guard.predicate, statements: shape.statements.copy(body: [early[guard]], location: guard.location), location: guard.location, **(guard.is_a?(Prism::IfNode) ? { subsequent: other } : { else_clause: other }))
+      d.copy(body: d.body.copy(body: [*all[0...i], choice]))
+    end
+
     # The name of a module, also of one with a `name` of its own.
     def self.name_of(m) = Module.instance_method(:name).bind_call(m)
     def const(name, from = nil)
@@ -175,7 +195,7 @@ module Bor
       @files[file] ||= begin
         found = {}
         walk = ->(n) {
-          found[[n.name, n.location.start_line]] = n if n.is_a?(Prism::DefNode)
+          found[[n.name, n.location.start_line]] = App.either_or(n) if n.is_a?(Prism::DefNode)
           (found[[:lambda, n.location.start_line]] ||= []) << n if n.is_a?(Prism::LambdaNode) || n.is_a?(Prism::BlockNode)
           n.compact_child_nodes.each(&walk)
         }

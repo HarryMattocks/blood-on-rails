@@ -16,9 +16,9 @@ The front and the compiled routes are one Blood program. It shares the database,
 |---|---|---|
 | Ask | `app.rb` | Starts the app once and asks Rails for its finished routes, callbacks, validations, associations, enums and constants. Concerns, macros and gems have had their say by then. Columns come from `db/schema.rb`, so a build needs no database. |
 | Compile | `core.rb` | Reads the methods with Prism and works out every type, going over the program until nothing changes. A method is compiled once for each set of argument types. Blocks are written out where they are called. |
-| Ruby | `blocks.rb`, `objects.rb`, `hashes.rb`, `defaults.rb`, `names.rb`, `sets.rb`, `ruby.rb`, `text.rb` | The Ruby an app is written in besides Rails: its own classes, blocks, hashes, lists and sets, errors, text and patterns. |
+| Ruby | `blocks.rb`, `objects.rb`, `hashes.rb`, `defaults.rb`, `memos.rb`, `names.rb`, `sets.rb`, `decimals.rb`, `ruby.rb`, `text.rb` | The Ruby an app is written in besides Rails: its own classes, blocks, hashes, lists and sets, errors, text and patterns. |
 | Cache | `cache.rb` | `Rails.cache` and `rate_limit`, kept where and as Rails keeps them. |
-| Rails | `models.rb`, `web.rb` | Queries, saving, controllers, helpers, forms and templates. The parts of a page that never change become plain text. |
+| Rails | `models.rb`, `web.rb`, `overrides.rb` | Queries, saving, controllers, helpers, forms and templates, and what an app overrides of Rails. The parts of a page that never change become plain text. |
 | Around | `middleware.rb`, `regex.rb` | The app's own middleware, `config.hosts` and its policies, compiled around every page. |
 | Facts | `facts.rb`, `start.rb` | What the compiled code took from the app that may be another value where the app is served, and how to ask for it again. |
 | Write | `build.rb` | One Blood program. A route that cannot be compiled is left out, with its reason. |
@@ -34,6 +34,9 @@ The compiler never guesses. What it does not know stops that route, with the fil
 - **What a record answers to** (`respond_to?`, `try`) counts the readers of its columns, which Active Record itself only makes once it has a database.
 - **A hash with fixed keys costs nothing**: `opts[:size]` is the value itself. Any other hash is two lists side by side, searched from the front. `[name, 3]` is a tuple. A value that may be of several types carries a mark that says which, and what is asked of it is compiled once for each.
 - **A hash with a default** (`Hash.new(0)`, `Hash.new { |h, k| h[k] = [] }`) has the default in its type, so every `h[k]` knows what a missing key gives. The block is compiled where a key is asked for, so it may use only its hash, its key and what it makes itself.
+- **A memo of many things** (`def memo(key) = (@memo ||= {}).key?(key) ? @memo[key] : (@memo[key] = yield)`) is one hash in Ruby, and would make every answer a value of every kind. Where a class only ever looks up and keeps by names the source spells out, each name is a variable of its own.
+- **`BigDecimal`** is the text it is written in, and compared by its digits, never by way of a `Float`.
+- **`ActiveSupport::Notifications.instrument`** runs its block. Whether somebody listens is asked at the start; then the request is Rails'.
 - **What a module keeps for itself** (`@config ||= ...`) is taken as it is when the app has started, or worked out by Ruby when it cannot differ between requests; the server checks at its start that it is the same there. Anything else a class or module keeps is kept in the compiled server as in any Ruby process, and forgotten before and after every request Rails answers that may have changed it.
 - **`ENV` and `Rails.env`** are asked for when the server starts, never fixed at the build.
 - **A `Set`** is a list in which nothing stands twice, in the order things were put in, as Ruby keeps it. `<<`, `add?`, `|`, `&`, `-`, `==`, `subset?` and `intersect?` mean what they mean for a set; `select` gives a set, `map` a list.
@@ -53,7 +56,17 @@ The front gives a request to Rails when no compiled route matches, or when compi
 - **An error is Rails' too.** Compiled code that would answer 500 hands the request over; Rails raises the error again and logs it.
 - **A route that nearly always ends at Rails** is tried once in 16 requests, so it costs next to nothing.
 
+- **A crash is not repeated.** If compiled code ever ends the server, it is started again at once, and the route it was in is Rails' for as long as the server runs. The log names it.
+
 With no Rails behind (the compiled program alone), such a request is an error 500.
+
+## Asked of Ruby, one value at a time
+
+Some values only a gem can give: what is left of a text after the HTML parser and a scrubber of the app have been over it, or what Action Text makes of the HTML it keeps. The page around it stays compiled. The compiled code asks the app's own Ruby for that one value, over a socket only the app's user can open, and keeps the answer for the next request that asks the same (`runtime/values.c`, `runtime/bor_values.rb`). Only values made of their arguments alone may be asked for: a scrubber that reads the time, the request or a record is refused at the build. When nobody answers, the request is Rails'.
+
+## What Rails calls by itself
+
+An app may have a version of its own of a method that Rails calls: `_render_template`, `protect_against_forgery?`, `token_tag`, `default_url_options`, `allow_browser`. Those are compiled with Rails' own work where they say `super`. A controller or a helper that has any other such method keeps its routes with Ruby, and `bor check` names the method.
 
 ## Reading
 
@@ -82,7 +95,8 @@ Every zone Rails can be asked for is in the program, with the moments its clock 
 - **`belongs_to ..., polymorphic: true`** is read as one of the models that say `has_many ..., as:` (any model of the app where none says so), with a mark that says which; what is asked of it is compiled once for each. A record is looked up once for the record that asks, `includes` brings each kind in one query, and a row that names any other kind is Rails' to read.
 - **Attached files** (Active Storage) are read, never worked on: whether one is attached, `variable?`, `content_type`, `variant(:name)` or `variant(resize_to_limit: [..])`, and the address of the file or the variant (`url_for`, `rails_blob_path`, `rails_representation_url`, `rails_storage_proxy_path`), with the signed id and the variation key as Rails makes them. A record with a file is Rails' to destroy.
 - **Signed things** are written byte for byte as Rails writes them, which a sample proves at the build and at each start: `signed_id` and `find_signed`, password reset tokens, signed global ids (`to_sgid`, `GlobalID::Locator.locate_signed` with `for:` and `only:`) and `message_verifier(:name).generate` for what JSON can hold. The keys are asked for at the start. What is signed and yet not as expected is Rails' to judge.
-- **Not done here, so Rails does it:** jobs, mail and broadcasts; a lock by version, a counter cache, encrypted attributes, classes that share a table, a default scope; `insert_all` and `upsert`; an association saved with its owner. A record built on an association and not saved keeps that association from being read here.
+- **Jobs and mail** are put in the queue as Active Job writes them where the app uses Solid Queue: `perform_later`, `set(wait:)`, `deliver_later`. A job with callbacks around enqueueing or a limit on how many run at once, and any other queue, is Rails'. So is the running of jobs.
+- **Not done here, so Rails does it:** broadcasts; a lock by version, a counter cache, encrypted attributes, classes that share a table, a default scope; `insert_all` and `upsert`; an association saved with its owner. A record built on an association and not saved keeps that association from being read here.
 
 With Rails behind, everything a request writes is one transaction that is kept when the answer is ready. So a branch that cannot be compiled may come after a write: what was written is taken back and Rails runs the request from its start. For the same reason an error that leaves a save or a transaction after a write is never given to a `rescue` of the app: the save cannot be taken back alone, so Rails meets the error.
 

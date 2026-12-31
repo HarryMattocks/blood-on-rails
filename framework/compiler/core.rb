@@ -90,6 +90,8 @@ module Bor
     def left_by(r) = (@fn_deps[[:action, "#{r.controller.camelize}Controller", r.action]] || {}).keys.filter_map { |k| k[1] if k.is_a?(Array) && k[0] == :left }
 
     def learn(key, type, at = nil)
+      # Not known yet: nothing is learned from it, and what is known stays.
+      return if type.nil?
       type = type[1] while type.is_a?(Array) && type[0] == :opt && opt?(type[1])
       new = join(@types[key], type, at)
       if new != @types[key]
@@ -163,7 +165,8 @@ module Bor
         return V.new(v.code, t) if blood(v.type) == blood(t)
       end
       return V.new(v.code, t) if [v.type, t].all? { %i[str safe].include?(_1) }
-      return V.new("#{v.lit ? "#{v.lit}i64" : v.code}.to_f64()", t) if v.type == :int && t == :float
+      # Numbers alone (`2.hours.to_i`) have no kind of their own in Blood until a name gives them one.
+      return V.new("#{v.lit ? "#{v.lit}i64" : v.code.match?(/[a-z_]/) ? v.code : hold(v.code, :int).code}.to_f64()", t) if v.type == :int && t == :float
       nope("#{show(v.type)} where #{show(t)} is expected", node)
     end
 
@@ -885,7 +888,9 @@ module Bor
       when %i[float span], %i[span float], %i[int span], %i[span int]
         # A length of time beside a number counts in seconds.
         x, y = [a, b].map { |v| v.type == :span ? "(#{hold(v.code, :span).code}.to_f64() / 1000000.0)" : coerce(v, :float).code }
-        %i[< > <= >=].include?(op) ? V.new("(#{x} #{op} #{y})", :bool) : nil
+        # So many seconds by a length of time are so many times that length: a number again.
+        next_to = op == :/ && a.type == :float
+        %i[< > <= >=].include?(op) || next_to ? V.new("(#{x} #{op} #{y})", next_to ? :float : :bool) : nil
       when %i[time time] then op == :- ? V.new("((#{a.code} - #{b.code}).to_f64() / 1000000.0)", :float) : %i[< > <= >=].include?(op) ? V.new("(#{a.code} #{op} #{b.code})", :bool) : nil
       when %i[str str], %i[safe safe], %i[str safe]
         op == :+ ? V.new(nil, a.type == b.type ? a.type : :str, nil, [a, b]) : nil
@@ -944,6 +949,8 @@ module Bor
       case n.name
       when :to_s then V.new(nil, :str, nil, [me])
       when :to_i, :to_int then me
+      # To so many places after the point, a whole number is what it is.
+      when :round, :floor, :ceil, :truncate then args.empty? || (args.size == 1 && args[0].is_a?(Prism::IntegerNode) && args[0].value >= 0) ? me : nil
       when :to_f then V.new("#{me.lit ? "#{me.lit}i64" : me.code}.to_f64()", :float)
       when :zero? then V.new("(#{me.code} == 0)", :bool)
       when :positive? then V.new("(#{me.code} > 0)", :bool)

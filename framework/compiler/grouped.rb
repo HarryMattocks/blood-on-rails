@@ -131,6 +131,11 @@ module Bor
         return Field.new([:opt, how], s, how, how)
       end
       return Field.new([:opt, :str], s, :text_only, :str) if s.match?(/\A\(\s*select\s+(?:max|min)\(.*->>.*\)\z/im) || s.match?(/\A[\w."]+\s*->>\s*'[^']*'\z/)
+      # A column of a table that is joined, where the database gives it as it is.
+      if (m = s.match(/\A(\w+)\.\w+\z/)) && @app.model_of_table((@aliases ||= {})[m[1]].then { |a| a.is_a?(String) ? a : m[1] })
+        f = field_of(c, s, n)
+        return Field.new([:opt, f.how], f.sql, f.how, f.how) if %i[int str].include?(f.how) && f.of == f.how
+      end
       nope("pluck of #{sql.squish.truncate(80).inspect}", n)
     end
     # Field `i` of the row that `st` stands at.
@@ -333,6 +338,7 @@ module Bor
       def copy(arguments:) = Args.new(arguments, node)
     end
     def known_length(x)
+      if (l = written_list(x)) then return l.type == :never ? [l] : l.parts[1] end
       if x.is_a?(Prism::LocalVariableReadNode)
         v = @fn.vars[x.name] or return
         return v.parts[1] if v.parts && v.parts[0] == :list
@@ -586,14 +592,27 @@ module Bor
       list_of([binary(me, :/, by, n), binary(me, :%, by, n)].map { |v| hold(v.code, :int) })
     end
     def float_call(me, n, args, used)
+      if n.name == :between? && args.size == 2
+        me = held(me)
+        a, b = args.map { |x| held(coerce(need(settle(expr(x)), :between?), :float)) }
+        return V.new("(#{me.code} >= #{a.code} && #{me.code} <= #{b.code})", :bool)
+      end
       return super unless n.name == :clamp && args.any?
       a, b = args.size == 1 ? expr(args[0]).then { |r| r.type == :range || (r.type == :bounds && r.lit.nil?) ? r.parts : nope("clamp to #{show(r.type)}", n) } : args.map { settle(expr(_1)) }
-      # The nearer end comes back as it was written: a whole number stays one.
-      nope("clamp of a Float between #{show(a.type)} and #{show(b.type)}", n) unless [a, b].all? { |v| %i[float nil].include?(v.type) }
+      nope("clamp of a Float between #{show(a.type)} and #{show(b.type)}", n) unless [a, b].all? { |v| %i[float int nil].include?(v.type) }
       v = hold(me.code, :float)
-      v = hold("(if #{v.code} < #{a.code} { #{a.code} } else { #{v.code} })", :float) unless a.type == :nil
-      v = hold("(if #{v.code} > #{b.code} { #{b.code} } else { #{v.code} })", :float) unless b.type == :nil
-      v
+      a, b = [a, b].map { |x| x.type == :nil || x.lit ? x : held(x) }
+      x, y = [a, b].map { |e| e.type == :nil ? nil : coerce(e, :float).code }
+      # Two ends that are written out are compared here.
+      crossed = x && y && (a.lit && b.lit ? (a.lit > b.lit ? "true" : nil) : "#{x} > #{y}")
+      emit "if #{v.code} != #{v.code}#{" || #{crossed}" if crossed} { fail cx.rt.elsewhere(\"a number held between ends that hold nothing\") }"
+      # The nearer end comes back as it was written: a whole number stays one.
+      t = [a, b].map(&:type).include?(:int) ? union(:float, :int) : :float
+      out = tmp
+      emit "let #{out}: #{blood(t)} = #{coerce(v, t).code}"
+      emit "if #{v.code} < #{x} { #{out} = #{coerce(a, t).code} }" if x
+      emit "if #{v.code} > #{y} { #{out} = #{coerce(b, t).code} }" if y
+      V.new(out, t)
     end
 
     # Cache names of a record: "players/7", and with the time of its last change "players/7-20261230080000000000".
@@ -964,7 +983,7 @@ module Bor
         return V.new(nil, [:class, k])
       end
       # rows.sort_by.with_index { |row, i| ... }
-      if %i[sort_by min_by max_by group_by].include?(n.name) && n.block.nil? && args.empty? && arr?(real_type(me)) then return V.new(nil, :enumerator, [n.name, as_list(me)]) end
+      if %i[sort_by min_by max_by group_by].include?(n.name) && n.block.nil? && args.empty? && (arr?(real_type(me)) || hash?(real_type(me))) then return V.new(nil, :enumerator, [n.name, arr?(real_type(me)) ? as_list(me) : typed_call(real(me), Prism.parse("x.to_a").value.statements.body[0], [], true)]) end
       return V.new("(#{held(me).code} is .N)", :bool) if n.name == :nil? && any?(me.type) && args.empty?
       if n.name == :squeeze && %i[str sym].include?(me.type) && args.size == 1 && (c = expr(args[0]).lit).is_a?(String) && c.size == 1 && c.ascii_only? && c !~ /[\\^-]/ && me.lit.nil?
         return hold("cx.rt.squeeze(#{me.code}, #{c.ord})", :str)

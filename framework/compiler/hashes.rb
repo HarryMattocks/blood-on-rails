@@ -144,7 +144,13 @@ module Bor
     end
     # Compiles the block once for each type the value may be of; the results join into one value.
     def fan(v, effect: false)
-      v = held(settle(v))
+      v = settle(v)
+      # Of one kind only, or that or nothing: no mark says which it is.
+      unless any?(v.type)
+        return yield(v).then { |x| effect ? NIL : x } unless opt?(v.type)
+        v = coerce(held(v), [:any, [v.type[1], :nil].sort_by(&:inspect)]) if unitable?(v.type[1])
+      end
+      v = held(v)
       outs = kinds_of(v.type).map do |m|
         name = tmp
         depth = @fn.depth
@@ -459,8 +465,11 @@ module Bor
     def hkeys(h) = "#{arrays(h.type[1])}[cx.h_all[#{h.code}.to_u64()].0.to_u64()]"
     def hvals(h) = "#{arrays(h.type[2])}[cx.h_all[#{h.code}.to_u64()].1.to_u64()]"
     def key_type(keys)
-      ts = keys.map { |k| { Symbol => :sym, String => :str, Integer => :int }[k.class] || nope("a hash key that is a #{k.class}") }.uniq
-      ts.empty? ? :never : ts.reduce { |a, b| union(a, b) }
+      ts = keys.compact.map { |k| { Symbol => :sym, String => :str, Integer => :int }[k.class] || nope("a hash key that is a #{k.class}") }.uniq
+      return keys.empty? ? :never : [:opt, :str] if ts.empty?
+      t = ts.reduce { |a, b| union(a, b) }
+      # nil is a key like any other.
+      keys.include?(nil) ? opt(t) : t
     end
     # No key or value yet (:never), or values that are all nil: then there is no list of them.
     def void?(t) = t == :nil || t == :never
@@ -500,7 +509,8 @@ module Bor
     end
     # Where a key stands, or -1.
     def hash_at(h, k)
-      return "(0i64 - 1)" if void?(h.type[1]) || k.type == :nil
+      return "(0i64 - 1)" if void?(h.type[1]) || (k.type == :nil && !opt?(h.type[1]) && !(any?(h.type[1]) && kinds_of(h.type[1]).include?(:nil)))
+      k = V.new(zero(h.type[1]), h.type[1]) if k.type == :nil
       k = settle(k)
       k = to_text(k) if k.type.is_a?(Array) && k.type[0] == :enum
       k = held(k)
@@ -567,6 +577,8 @@ module Bor
       rows = parts.map { |k, v| k == :all ? [:all, real(v)] : [settle(k), real(v)] }
       kt = rows.map { |k, v| k == :all ? v.type[1] : k.type }.reduce { |a, b| join(a, b) }
       vt = rows.map { |k, v| k == :all ? v.type[2] : v.type }.reduce { |a, b| join(a, b) }
+      # `{ nil => x }`: a key like any other, which may be a text.
+      kt = [:opt, :str] if kt == :nil
       h = hash_new(kt, vt)
       rows.each { |k, v| k == :all ? hash_merge(h, v) : hash_put(h, k, v) }
       h
@@ -780,7 +792,18 @@ module Bor
         return me if args.empty? && !n.block && %i[to_h dup freeze itself].include?(n.name)
         return V.new(nil, :options, h.transform_keys { _1.is_a?(String) ? _1.to_sym : _1 }) if %i[symbolize_keys deep_symbolize_keys].include?(n.name) && h.values.none? { _1.type == :options }
         return V.new(nil, :options, h.transform_keys { _1.is_a?(Symbol) ? _1.to_s : _1 }) if n.name == :stringify_keys
-      when :compact then return V.new(nil, :options, h.reject { |_, v| v.type == :nil }) if h.values.none? { opt?(_1.type) || any?(_1.type) }
+      when :compact
+        return V.new(nil, :options, h.reject { |_, v| v.type == :nil }) if h.values.none? { opt?(_1.type) || any?(_1.type) }
+        # What may be nil is there only where it is not.
+        if args.empty? && h.size <= 12 && h.values.none? { any?(_1.type) }
+          return V.new(nil, :options, h.reject { |_, v| v.type == :nil }.transform_values do |v|
+            next v unless opt?(v.type)
+            x = held(v)
+            x = V.new(x.code, x.type) if x.equal?(v)
+            @maybe[x] = "#{x.code}.is_some()"
+            x
+          end)
+        end
       when :transform_values
         blk = blk_of(n.block)
         return V.new(nil, :options, h.transform_values { |v| call_block(blk, [v]) }) if blk && h.size <= 24
@@ -841,7 +864,6 @@ module Bor
           end
         end
       end
-      nope("`#{n.name}` on a hash with keys that are there only sometimes", n) if h.values.any? { maybe(_1) } && !%i[to_json present? blank? presence].include?(n.name)
       hash_call(to_hash(me), n, args, used)
     end
 
@@ -854,12 +876,22 @@ module Bor
       when :[] then hash_get(me, one.())
       when :to_query, :to_param
         # Each pair as `name=value`, both written as a form writes them, in the order of the texts.
-        return nil unless args.empty? && %i[str sym].include?(kt) && (void?(vt) || %i[int str sym nil bool].include?(bare(vt)))
+        return nil unless args.empty? && %i[str sym].include?(bare(kt)) && (void?(vt) || %i[int str sym nil bool].include?(bare(vt)))
         list = new_list(:str)
         to_s = Prism.parse("x.to_s").value.statements.body[0]
         walk(me) do |k, v|
+          # A name that is nil is an error of Ruby's own.
+          if opt?(k.type)
+            name = tmp
+            emit "let .Some(#{name}) = #{k.code} else { fail cx.rt.elsewhere(\"a query with a name that is nil\") }"
+            k = V.new(name, :str)
+          end
+          # What this Rails writes for nil: the name alone, or the name and "=".
+          v = held(v)
+          none = nil.to_query("a").delete_prefix("a")
+          eq = v.type == :nil ? none : opt?(v.type) && none != "=" ? V.new("(if #{v.code} is .None { #{text(none)} } else { #{text("=")} })", :str) : "="
           s = settle(typed_call(v, to_s, [], true))
-          emit "#{slot(arrays(:str), list)}.push(#{settle(V.new(nil, :str, nil, [hold("form_part(mut cx, #{k.code})", :str), "=", hold("form_part(mut cx, #{s.code})", :str)])).code})"
+          emit "#{slot(arrays(:str), list)}.push(#{settle(V.new(nil, :str, nil, [hold("form_part(mut cx, #{k.code})", :str), eq, hold("form_part(mut cx, #{s.code})", :str)])).code})"
         end
         hold("cx.rt.after_first(cx.rt.query_of(#{slot(arrays(:str), list)}.clone()))", :str)
       when :dig
@@ -906,7 +938,7 @@ module Bor
       when :merge, :update, :merge!
         nope("merge with a block", n) if blk
         out = n.name == :merge ? hash_copy(me, *merged_types(me, args)) : me
-        args.each { |a| o = real(expr(a)); next if o.type == :nil; hash?(o.type) or nope("merge of #{show(o.type)}", n); hash_merge(out, o) if n.name == :merge || widen(out, o.type[1], o.type[2], n) }
+        args.each { |a| o = real(expr(a)); next if o.type == :nil; o = there_or_rails(o, "a hash merged with nil") if opt?(o.type); o = json_pairs(o) if json?(o.type); hash?(o.type) or nope("merge of #{show(o.type)}", n); hash_merge(out, o) if n.name == :merge || widen(out, o.type[1], o.type[2], n) }
         out
       when :slice, :except
         ks = args.map { held(settle(expr(_1))) }
@@ -1011,7 +1043,7 @@ module Bor
       emit "}"
       V.new(out, r)
     end
-    def merged_types(me, args) = args.map { real_type(expr(_1)) }.select { hash?(_1) }.reduce([me.type[1], me.type[2]]) { |(k, v), t| [join(k, t[1]), join(v, t[2])] }
+    def merged_types(me, args) = args.map { bare(real_type(expr(_1))) }.map { json?(_1) ? [:hash, :str, [:opt, _1]] : _1 }.select { hash?(_1) }.reduce([me.type[1], me.type[2]]) { |(k, v), t| [join(k, t[1]), join(v, t[2])] }
     # A hash takes what its type allows: a key or value of another kind is not turned away quietly.
     # True when it fits. When it does not, the name that holds the hash learns what it must take, and the program is
     # compiled again with a hash of that kind.
@@ -1288,6 +1320,13 @@ module Bor
         items(me, unroll: true) { |x| call_block(blk, [x]) }
         return me
       when :each_with_index then items(me, unroll: true) { |x, i| call_block(blk, [x, i]) }; return me
+      # list.each.with_index(1) { |x, i| }: numbered from there.
+      when :with_index
+        return nil unless args.size <= 1 && n.receiver.is_a?(Prism::CallNode) && n.receiver.name == :each && n.receiver.block.nil?
+        off = args[0] ? held(need(settle(expr(args[0])), :with_index)) : nil
+        return nil unless off.nil? || off.type == :int
+        items(me, unroll: true) { |x, i| call_block(blk, [x, off ? hold("(#{i.code} + #{off.code})", :int) : i]) }
+        return me
       when :each_with_object
         # Under a name of its own, so that a list or hash that is filled can learn what it holds.
         memo = set_local(:"memo_#{n.location.start_offset}", real(expr(args[0])), n)
@@ -1852,6 +1891,7 @@ module Bor
         nils = blk.nil?
         kt = rows.map { nils ? _1[0].type : bare_some(_1[0].type) }.reduce { |a, b| join(a, b) } || :nil
         vt = rows.map { _1[1].type }.reduce { |a, b| join(a, b) } || :nil
+        kt = [:opt, :str] if kt == :nil && rows.any?
         h = hash_new(kt, vt)
         code.each do |l|
           next @fn.lines << l unless l.start_with?("\u0007")
@@ -2042,7 +2082,7 @@ module Bor
         if any?(t)
           same_kind = kinds_of(t).map { |m| "(#{a.code} is #{m == :nil ? ".N" : ".K#{kind_id(m)}(_)"} && #{b.code} is #{m == :nil ? ".N" : ".K#{kind_id(m)}(_)"})" }
           nums = kinds_of(t) & %i[int float]
-          return fan(a) { |x| fan(b) { |y| x.type == y.type && x.type != :nil ? compare(x, y, n) : (nums.include?(x.type) && nums.include?(y.type) ? compare(coerce(x, :float), coerce(y, :float), n) : fail_.()) } }.then { |r| _ = same_kind; r }
+          return fan(a) { |x| fan(b) { |y| x.type == y.type && x.type != :nil ? compare(x, y, n) : (nums.include?(x.type) && nums.include?(y.type) ? compare(coerce(x, :float), coerce(y, :float), n) : %i[time moment ztime].include?(x.type) && %i[time moment ztime].include?(y.type) ? compare(x, y, n) : fail_.()) } }.then { |r| _ = same_kind; r }
         end
         if inst?(t) && (d = @app.find_def(klass(t), :<=>))
           r = call_def(d, a, [b], d.node, kind: :object, mod: d.owner, cls: t[1], blk: nil)

@@ -36,10 +36,17 @@ module Bor
       define_method(:"write_tag_#{helper}") do |n, args, _block|
         pos = plain_args(args)
         nope("`#{helper}` with #{pos.size} arguments", n) unless (1..2).cover?(pos.size)
-        name = name_of_tag(pos[0], n)
+        name = expr(pos[0])
         o = tag_options(args, pos.size)
+        # A name that is worked out: its id is made from it then, unless one is given.
+        if name.lit.is_a?(String) || name.lit.is_a?(Symbol) then name, id = name.lit.to_s, tag_id(name.lit)
+        else
+          name = held(settle(need(name, :to_s)))
+          nope("`#{n.name}` named by #{show(name.type)}", n) unless %i[str sym].include?(name.type)
+          id = o.key?(:id) ? NIL : hold("cx.rt.tag_id(#{name.code})", :str)
+        end
         nope("`#{helper}` with #{(o.keys & %i[in within]).join(", ")}", n) if (o.keys & %i[in within]).any?
-        void_tag("input", { type:, name:, id: tag_id(name), value: pos[1] ? expr(pos[1]) : NIL }, o)
+        void_tag("input", { type:, name:, id:, value: pos[1] ? expr(pos[1]) : NIL }, o)
       end
     end
     def write_tag_file_field_tag(n, args, _block)

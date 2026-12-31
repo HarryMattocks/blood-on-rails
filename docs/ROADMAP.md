@@ -18,15 +18,15 @@ Two measures, kept apart:
 
 ## Compiled
 
-Done: an app's own middleware and policies, helpers and constants, branches handed over one by one, `rescue_from`, optional route parts, `rate_limit`, `Rails.cache`, translations in the default language, time zones, joins and `through`, JSON and date columns, Turbo Streams, password sign-in.
+Done: an app's own middleware and policies, helpers and constants, branches handed over one by one, `rescue_from`, optional route parts, `rate_limit`, `Rails.cache`, translations in the default language, time zones, joins and `through`, JSON and date columns, Turbo Streams, password sign-in, jobs and mail through Solid Queue, hashes with a default, polymorphic readers, attached files and rich text as they are read.
 
 Next:
 
 1. The main pages of large apps, whole. Most of their pages still have a branch that goes to Ruby
-2. Starting jobs and mail
-3. Hashes with a default, polymorphic readers, encrypted attributes
-4. Pages in the app's other languages
-5. Uploads, WebSockets and broadcasts
+2. Middleware of gems: sessions kept in the database, compression
+3. Pages in the app's other languages
+4. Encrypted attributes, uploads, WebSockets and broadcasts
+5. Builds that need less memory
 
 ## Limits we do not expect to remove
 

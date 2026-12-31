@@ -251,7 +251,7 @@ module Bor
       when :today then V.new("rt.floor_div(#{wall(in_zone(V.new("cx.rt.now", :time), me)).code}, 86_400_000_000)", :date)
       when :local
         nope("local(#{args.map(&:slice).join(", ")})", n) unless args.size.between?(1, 6)
-        y, mo, d, h, mi, s = args.map { need(expr(_1), :to_i).then { |v| v.type == :int ? v.code : nope("local from #{show(v.type)}", n) }.then { |c| hold(c, :int).code } }
+        y, mo, d, h, mi, s = args.map { need(expr(_1), :to_i).then { |v| return v if v.type == :never; v.type == :int ? v.code : nope("local from #{show(v.type)}", n) }.then { |c| hold(c, :int).code } }
         c = tmp
         day = hold("rt.days_of(#{y}, #{mo || "1i64"}, #{d || "1i64"})", :int)
         emit "let #{c} = rt.civil(#{day.code} * 86_400_000_000)"

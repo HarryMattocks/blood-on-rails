@@ -394,9 +394,27 @@ module Bor
         dir, base = name.include?("/") ? [File.dirname(name), File.basename(name)] : [view_dir(name), name]
         v = @app.view("#{dir}/_#{base}", @fn.format || "html")
         ps = v && strict_locals(v)
+        # One whose default is worked out by the partial itself: with it on the one path, without it on the other.
+        k, x = locals.find do |k, x|
+          next unless x.is_a?(V) && maybe(x) && ps && ps != :none
+          p = ps.keywords.find { _1.name == k }
+          p.is_a?(Prism::OptionalKeywordParameterNode) && !(p.value.is_a?(Prism::NilNode) && opt?(x.type) && !static?(x)) && Blocks::PLAIN_DEFAULTS.none? { p.value.is_a?(_1) }
+        end
+        if k
+          emit "if #{maybe(x)} {"
+          [locals.merge(k => V.new(x.code, x.type, x.lit, x.parts)), locals.except(k)].each_with_index do |given, i|
+            emit "} else {" if i == 1
+            code, = lines { or_rails(ps) { partial(name, given); NIL } }
+            @fn.lines.concat(code)
+          end
+          emit "}"
+          return NIL
+        end
         locals = locals.to_h do |k, x|
           next [k, x] unless x.is_a?(V) && maybe(x)
           p = ps && ps != :none && ps.keywords.find { _1.name == k }
+          # What it hands on in its `**options` is the next one's to look at.
+          next [k, x] if p.nil? && ps && ps != :none && ps.keyword_rest.is_a?(Prism::KeywordRestParameterNode) && ps.keyword_rest.name
           nope("the local #{k} of #{name}, given on one path only", nil) unless p
           [k, given_or_default(x, p, name, nil)]
         end
@@ -484,6 +502,7 @@ module Bor
       src = need(settle(expr(args[0])), :to_str)
       # One of several kinds: the text it is when it is one; anything else is Rails' to say.
       src = settle(fan(src) { |x| %i[str safe].include?(x.type) ? V.new(x.code, :str) : json?(x.type) ? hold("cx.rt.json_str(#{x.code})?", :str) : nope("image_tag of #{show(x.type)}", n) }) if any?(src.type)
+      src = hold("cx.rt.json_str(#{src.code})?", :str) if json?(src.type)
       nope("image_tag of #{show(src.type)}", n) unless %i[str safe].include?(src.type)
       src = src.lit.is_a?(String) ? (src.lit.match?(%r{\A(/|https?:)}) ? from_ruby(src.lit) : from_ruby(asset(src.lit, ""))) : picture_address(src)
       walk(h) { |k, _| emit "if cx.rt.one_of(#{k.code}, [\"size\", \"src\", \"skip_pipeline\"]) { fail cx.rt.elsewhere(\"a picture's options that are known when the page runs\") }" }

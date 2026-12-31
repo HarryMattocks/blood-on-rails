@@ -167,6 +167,7 @@ module Bor
       # becomes that.
       if %i[reverse_merge reverse_merge! with_defaults with_defaults!].include?(n.name) && args.size == 1 && n.block.nil? && !args[0].is_a?(Prism::SplatNode)
         o = real(expr(args[0]))
+        o = there_or_rails(o, "a hash filled up from nil") if opt?(o.type) && hash?(o.type[1])
         nope("#{n.name} of #{show(o.type)}", n) unless hash?(o.type)
         me, o = held(me), held(o)
         bang = n.name.end_with?("!")
@@ -388,6 +389,10 @@ module Bor
     def do_number_with_delimiter(n, args)
       vals, opts = arguments(args)
       v = vals.size == 1 ? settle(vals[0]) : nil
+      # Of several kinds: a number or a text as it is written for that kind.
+      if v && any?(v.type) && args.none?(Prism::SplatNode)
+        return settle(fan(v) { |x| x.type == :nil ? x : settle(do_number_with_delimiter(n, [given(x, n), *args.drop(1)])) })
+      end
       unless v && (opts.keys - %i[delimiter separator]).empty? && (%i[str safe].include?(bare(v.type)) || v.type == :nil)
         return super(n, args) unless v && vals.size == 1 && args.size == 1 + (opts.empty? ? 0 : 1) && !args[0].is_a?(Prism::SplatNode)
         if opt?(v.type) && v.type[1] == :int

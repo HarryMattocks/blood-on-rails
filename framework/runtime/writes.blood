@@ -347,6 +347,42 @@ pub fn w_decimal_cast(mut r: Rt, s: S, scale: i64) -> Option<S> fails { Raise } 
     if d is .None { fail r.elsewhere("a decimal given a text that is no plain number") }
     d
 }
+/// Which of two decimals is more, by the digits they are written in: below nothing, nothing or above it.
+pub fn w_decimal_cmp(mut r: Rt, a: S, b: S) -> i64 fails { Raise } {
+    let odd = "an exact number written in a way of its own, compared"
+    let x = r.view(a).to_vec()
+    let y = r.view(b).to_vec()
+    let nx = x.len() > 0 && x[0] == '-'
+    let ny = y.len() > 0 && y[0] == '-'
+    let i: u64 = if nx { 1 } else { 0 }
+    let j: u64 = if ny { 1 } else { 0 }
+    let zero = true
+    for k in i..x.len() { if !w_digit(x[k]) && x[k] != '.' { fail r.elsewhere(odd) }
+        if w_digit(x[k]) && x[k] != '0' { zero = false } }
+    for k in j..y.len() { if !w_digit(y[k]) && y[k] != '.' { fail r.elsewhere(odd) }
+        if w_digit(y[k]) && y[k] != '0' { zero = false } }
+    if i == x.len() || j == y.len() { fail r.elsewhere(odd) }
+    if zero { return 0 }
+    while i < x.len() && x[i] == '0' { i += 1 }
+    while j < y.len() && y[j] == '0' { j += 1 }
+    let pi = i
+    while pi < x.len() && x[pi] != '.' { pi += 1 }
+    let pj = j
+    while pj < y.len() && y[pj] != '.' { pj += 1 }
+    // Without their signs: more digits before the point is more, else the first digit that differs says.
+    let c: i64 = if pi - i > pj - j { 1 } else if pi - i < pj - j { 0 - 1 } else { 0 }
+    while c == 0 && (i < x.len() || j < y.len()) {
+        let p: u8 = if i < x.len() { x[i] } else { '0' }
+        let q: u8 = if j < y.len() { y[j] } else { '0' }
+        if p == '.' { p = '0' }
+        if q == '.' { q = '0' }
+        if p > q { c = 1 } else if p < q { c = 0 - 1 }
+        i += 1
+        j += 1
+    }
+    if nx != ny { return if nx { 0 - 1 } else { 1 } }
+    if nx { 0 - c } else { c }
+}
 /// A decimal column as the database gives it.
 pub fn Rt.col_decimal(mut r: Rt, st: u64, i: i32) -> Option<S> needs { Sqlite } {
     let .Some(s) = r.col_str(st, i) else { return .None }

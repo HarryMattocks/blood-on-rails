@@ -64,16 +64,19 @@ module Bor
       parts << "/" if segs&.empty?
       if (f = opts.delete(:format)) then parts << "." << f.lit.to_s end
       anchor = opts.delete(:anchor)
+      anchor = nil if anchor&.type == :nil
+      nope("a computed anchor") if anchor && !anchor.lit
+      anchor &&= "##{ActionDispatch::Journey::Router::Utils.escape_fragment(anchor.lit.to_s)}"
       # One that is nil is left out.
       opts = opts.reject { |_, v| v.type == :nil }
-      if late || opts.any? { |_, v| opt?(v.type) }
-        nope("an anchor and options known only when the page is asked for") if anchor
-        return V.new(nil, :str, nil, squeeze([*parts, late_query(r, late, opts)]))
+      if late || opts.any? { |_, v| opt?(v.type) || any?(v.type) || hash?(v.type) || v.type == :options || arr?(v.type) }
+        opts = opts.transform_values { |v| v.type == :options || (v.parts && v.parts[0] == :list) ? real(v) : v }
+        return V.new(nil, :str, nil, squeeze([*parts, late_query(r, late, opts), *anchor]))
       end
       opts.sort_by { _1[0].to_s }.each_with_index { |(k, v), i|
         nope("a query of #{show(v.type)}") if opt?(v.type) || !%i[int str sym].include?(v.type)
-        parts << (i.zero? ? "?" : "&") << "#{k}=" << (v.type == :int ? v : hold("form_part(mut cx, #{settle(v).code})", :str)) }
-      if anchor then nope("a computed anchor") unless anchor.lit; parts << "##{anchor.lit}" end
+        parts << (i.zero? ? "?" : "&") << "#{CGI.escape(k.to_s)}=" << (v.type == :int ? v : hold("form_part(mut cx, #{settle(v).code})", :str)) }
+      parts << anchor if anchor
       V.new(nil, :str, nil, squeeze(parts))
     end
     # The address of a route with parts that may be left out: each is written when all it names is given.
@@ -289,7 +292,7 @@ module Bor
       key = [:view, path, format, cls, @fn.action, types]
       name = "v_#{path.gsub(/\W/, "_")}_#{format}_#{fn_id(key)}"
       unless @fns.key?(key)
-        function(key, name, args: types, file: v.file, cls:, format:, kind: :view, mod: Object.const_get(cls), action: @fn.action) { v.kind == :jbuilder ? jbuilder(v.ast) : body(v.ast); NIL }
+        function(key, name, args: types, file: v.file, cls:, format:, kind: :view, mod: Object.const_get(cls), action: @fn.action) { @fn.tree = v.ast; v.kind == :jbuilder ? jbuilder(v.ast) : body(v.ast); NIL }
         @fns[key] = quiet(@fns[key])
       end
       name
@@ -932,7 +935,8 @@ module Bor
     # of the app's own files would need its digest.
     def image_from(v, o)
       v = need(v, :to_str)
-      v = fan(v) { |x| %i[str safe].include?(x.type) ? V.new(x.code, :str) : nope("image_tag of #{show(x.type)}") } if any?(v.type)
+      v = fan(v) { |x| %i[str safe].include?(x.type) ? V.new(x.code, :str) : json?(x.type) ? hold("cx.rt.json_str(#{x.code})?", :str) : nope("image_tag of #{show(x.type)}") } if any?(v.type)
+      v = hold("cx.rt.json_str(#{v.code})?", :str) if json?(v.type)
       nope("image_tag of #{show(v.type)}") unless %i[str safe].include?(v.type)
       v = hold(v.code, v.type)
       emit "if !(cx.rt.begins_with(#{v.code}, \"/\") || cx.rt.begins_with(#{v.code}, \"http://\") || cx.rt.begins_with(#{v.code}, \"https://\")) { fail cx.rt.elsewhere(\"image_tag of a file named by the page\") }"
