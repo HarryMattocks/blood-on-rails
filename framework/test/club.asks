@@ -85,7 +85,7 @@ go("library guide HEAD",lambda c:c.ask("HEAD","/library/guide")); go("library gu
 # Fragments kept as Rails keeps them: a stamp that changes with every request shows which answer was kept. Each side
 # keeps its own; what one writes and the other reads is cache_shared.py's.
 def fragments(tag):
-    for k, p in enumerate(["","?fresh=1","?keep=no","?n=5","?shelf=x","?shelf=x","?n=5&keep=no","","/cards","/cards","/cards?plain=1","/house","/house?house=1","/house?house=1","/house","/hand","/hand","/hand?shelf=y","/near","/near","/near?keep=no","/near?shelf=z","/near","/near?of=a","/near?of=","/near?of=a","/near?row=2","/near","/near?row=2&of=a","/near?keep=1&n=4","/near?n=4","/near?keep=1&n=4&shelf=q","/near?shelf=q"]):
+    for k, p in enumerate(["","?fresh=1","?keep=no","?n=5","?shelf=x","?shelf=x","?n=5&keep=no","","/cards","/cards","/cards?plain=1","/house","/house?house=1","/house?house=1","/house","/hand","/hand","/hand?shelf=y","/near","/near","/near?keep=no","/near?shelf=z","/near","/near?of=a","/near?of=","/near?of=a","/near?row=2","/near","/near?row=2&of=a","/near?keep=1&n=4","/near?n=4","/near?keep=1&n=4&shelf=q","/near?shelf=q","/many?count=1","/many?count=1","/many?n=2&count=1","/many?n=2","/many"]):
         go("fragments %s %s %d" % (tag, p, k), get("/fragments" + p + ("&" if "?" in p else "?") + "stamp=%s%d" % (tag, k)))
 fragments("a")
 for k,h in enumerate(["none","title","two","same","asked","was","named","failed","touch","twice","reload","title"]):

@@ -501,27 +501,30 @@ module Bor
       names = cache_args(args, n, (1..32))
       cache_ready
       t = cache_plain
-      out = hash_new(:str, t)
+      # Asked by a list of fragments' keys, what is found is a hash by those keys (fragments.rb).
+      lists = names.to_h { |a| [a, (held(settle(expr(a.expression))) if a.is_a?(Prism::SplatNode) && a.expression)] }
+      framed = lists.values.all? { |l| l && arr?(bare(l.type)) && bare(l.type)[1] == :frag_key }
+      out = hash_new(framed ? :frag_said : :str, t)
       spelt = false
       ask = lambda do |a|
         key, name, listed = cache_keyed(a, n)
         spelt ||= listed
         hit = hold("cx.rt.cache_read(#{key.code}, #{cache_version(o, n, listed)}, 0, 0)?", :int)
-        code, = lines { @fn.depth += 1; hash_put(out, name, from_cached("#{hit.code}.to_u32()", t, n)); @fn.depth -= 1 }
+        code, = lines { @fn.depth += 1; hash_put(out, framed ? V.new(name.code, :frag_said) : name, from_cached("#{hit.code}.to_u32()", t, n)); @fn.depth -= 1 }
         emit "if #{hit.code} >= 0 {"
         @fn.lines.concat(code)
         emit "}"
       end
       names.each do |a|
         next ask.(a) unless a.is_a?(Prism::SplatNode) && a.expression
-        list = held(settle(expr(a.expression)))
+        list = lists[a]
         nope("read_multi of #{show(list.type)}", n) unless arr?(bare(list.type))
         # `*nil` is no key at all.
         opt?(list.type) ? some(list) { |l| walk(l) { |x| ask.(given(x, a)) } } : walk(list) { |x| ask.(given(x, a)) }
       end
       # Asked by names that are plain texts, it is the hash Rails gives; with a key that is a list among them it is
       # only asked by its keys.
-      found!(out, spelt ? :spelt : :plain)
+      found!(out, spelt ? :spelt : :plain) unless framed
       out
     end
     # What read_multi found is asked by the keys it was given (found[key], found.key?(["lock", *key])): here it is

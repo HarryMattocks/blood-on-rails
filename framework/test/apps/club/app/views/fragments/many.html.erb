@@ -1,0 +1,4 @@
+<% keys = @articles.map { |a| [ "many", a.id, a.updated_at, nil, params[:n].presence, params[:n].to_i == a.id ] } %>
+<% kept = near_many(keys) %>
+<% if params[:count] %><p><%= kept.size %> kept</p><% end %>
+<% @articles.each_with_index do |a, i| %><%= near_one(keys[i], kept:) do %><p><%= a.title %> <%= @stamp %></p><% end %><% end %>

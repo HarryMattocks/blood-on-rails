@@ -47,6 +47,7 @@ Rails.application.routes.draw do
   get "fragments/house" => "fragments#house"
   get "fragments/hand" => "fragments#hand"
   get "fragments/near" => "fragments#near"
+  get "fragments/many" => "fragments#many"
   post "reports/:id" => "reports#touch"
   get "library/colours" => "library#colours"
   get "library/desk" => "library#desk"

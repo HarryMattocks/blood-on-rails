@@ -16,9 +16,9 @@ module Bor
   module Fragments
     NIL = V.new(".None", :nil).freeze
     def static?(v) = v.type == :frag_name || super
-    def blood(t) = t == :frag_key ? "(rt.S, rt.S)" : super
-    def zero(t) = t == :frag_key ? "(rt.S { v: 0 }, rt.S { v: 0 })" : super
-    def show(t) = t == :frag_key ? "the key of a fragment" : t == :frag_name ? "the name of a fragment" : super
+    def blood(t) = t == :frag_key ? "(rt.S, rt.S)" : t == :frag_said ? "rt.S" : super
+    def zero(t) = t == :frag_key ? "(rt.S { v: 0 }, rt.S { v: 0 })" : t == :frag_said ? zero(:str) : super
+    def show(t) = t == :frag_said || t == :frag_key ? "the key of a fragment" : t == :frag_name ? "the name of a fragment" : super
 
     # ---------- the template in hand ----------
 
@@ -622,6 +622,10 @@ module Bor
     # A fragment's key where Rails.cache is asked: read_multi(*keys), and what it found asked by one of them.
     def cache_keyed(node, n)
       v = node.is_a?(V) ? node : expr(node)
+      if v.type == :frag_said
+        v = held(v)
+        return [hold(@cache_at ? "cx.rt.cache_named(#{@cache_at}, #{v.code})?" : "cx.rt.cache_key(#{v.code})?", :str), V.new(v.code, :str), false]
+      end
       return super unless v.type == :frag_key
       v = held(v)
       # One of the app's own stores in memory (stores.rb): the same name there, and never in Rails.cache.
@@ -629,6 +633,21 @@ module Bor
       [hold("cx.rt.cache_key(#{v.code}.0)?", :str), V.new("#{v.code}.0", :str), FragVersion.new("#{v.code}.1")]
     end
     FragVersion = Struct.new(:code)
+    # The keys of what read_multi found (:frag_said): each is told from another by its name, and is a key again where
+    # the cache is asked by it. Nothing else can be made of one here, for in Ruby it is a list.
+    def frag_said(v) = v.type == :frag_key ? V.new("#{held(v).code}.0", :frag_said) : v
+    def equal(a, b, no)
+      return super unless [a, b].any? { %i[frag_key frag_said].include?(_1.type) }
+      nope("a fragment's key compared with #{show([a, b].find { !%i[frag_key frag_said].include?(_1.type) }.type)}") unless [a, b].all? { %i[frag_key frag_said].include?(_1.type) }
+      super(*[a, b].map { |v| V.new(frag_said(v).code, :str) }, no)
+    end
+    def hash_at(h, k)
+      k = need(k, :key?) if h.type[1] == :frag_said && opt?(k.type)
+      return super unless k.type == :frag_key || h.type[1] == :frag_said
+      return super(h, frag_said(k)) if k.type == :frag_key && h.type[1] == :frag_said
+      nope("a hash by fragments' keys asked by #{show(k.type)}") unless k.type == :frag_said && h.type[1] == :frag_said
+      super
+    end
     def cache_version(o, n, listed = false)
       return "#{listed.code}, true" if listed.is_a?(FragVersion) && (o[:version].nil? || o[:version].type == :nil)
       super

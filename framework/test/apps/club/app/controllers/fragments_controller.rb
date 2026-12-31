@@ -16,11 +16,35 @@ class FragmentsController < ApplicationController
   end
   helper House
 
+  # Many fragments read at once: first what is near, then what is in the cache, which is kept near from then on.
+  module Two
+    def near_many(keys)
+      names = keys.map { |k| controller.combined_fragment_cache_key(cache_fragment_name(k)) }
+      hits = NEAR.read_multi(*names)
+      missing = names - hits.keys
+      return hits if missing.empty?
+      found = controller.cache_store.read_multi(*missing)
+      found.each { |k, v| NEAR.write(k, v, expires_in: 20.seconds) unless v.nil? }
+      hits.merge(found)
+    end
+
+    def near_one(key, kept:, &block)
+      name = cache_fragment_name(key)
+      whole = controller.combined_fragment_cache_key(name)
+      return kept[whole].html_safe if kept.key?(whole)
+      html = capture(&block)
+      controller.write_fragment(name, html, expires_in: 1.minute)
+      html
+    end
+  end
+  helper Two
+
   def page = render(:page)
   def cards = render(:cards)
   def house = render(:house)
   def hand = render(:hand)
   def near = render(:near)
+  def many = render(:many)
 
   # Kept a minute and a half where the page does not say, and read back as Rails reads it.
   # A thing of the club's own that says its key.
