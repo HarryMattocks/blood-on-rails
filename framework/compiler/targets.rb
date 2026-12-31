@@ -180,8 +180,14 @@ module Bor
       col = cols(c).find { _1.name == k.to_s }
       # A list whose things are of several kinds (lists of numbers and of pairs kept in one hash become one kind of
       # list): each thing must be of the column's kind, or Rails asks.
-      if col && !v.parts && arr?(v.type) && any?(v.type[1]) && %i[int str].include?(col.type) && kinds_of(v.type[1]).include?(col.type)
+      mixed = ->(t) { arr?(t) && (any?(t[1]) || opt?(t[1])) && kinds_of(t[1]).size > 2 && kinds_of(t[1]).include?(col.type) }
+      if col && !v.parts && %i[int str].include?(col.type) && v.type.is_a?(Array) && (mixed.(v.type) || (opt?(v.type) && mixed.(v.type[1])))
         v = held(settle(v))
+        if opt?(v.type)
+          some = tmp
+          emit "let .Some(#{some}) = #{v.code} else { fail cx.rt.elsewhere(\"a condition on a list that is nil\") }"
+          v = V.new(some, v.type[1])
+        end
         out = new_list(col.type)
         walk(v) do |x|
           y = tmp
