@@ -1040,6 +1040,15 @@ module Bor
       when :symbolize_keys, :stringify_keys, :deep_symbolize_keys
         want = n.name == :stringify_keys ? :str : :sym
         return me if kt == want
+        if any?(kt) || opt?(kt)
+          # A key of another kind than a word is Rails' where there is one. Of two that become the same, the last stands.
+          out = hash_new(want, vt)
+          walk(me) do |k, v|
+            word = fan(k) { |x| %i[str safe sym].include?(x.type) ? V.new(x.code, want) : nope("#{n.name} with a key that is #{show(x.type)}", n) }
+            hash_put(out, word, v)
+          end
+          return out
+        end
         nope("#{n.name} of #{show(me.type)}", n) unless %i[str sym].include?(kt)
         V.new(hash_copy(me).code, [:hash, want, vt])
       else list_call(me, n, args, used) end

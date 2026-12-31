@@ -537,6 +537,7 @@ module Bor
         when :escape, :quote
           v = need(settle(expr(args[0])), n.name)
           return from_ruby(Regexp.escape(v.lit)) if v.lit.is_a?(String)
+          return hold("cx.rt.regexp_escape(#{v.code})", :str) if %i[str safe sym].include?(v.type)
         when :new
           v = expr(args[0])
           return V.new(nil, :regex, Regexp.new(v.lit, *args[1..].map { expr(_1).lit })) if v.lit.is_a?(String) && args[1..].all? { !expr(_1).lit.nil? }

@@ -548,6 +548,15 @@ module Bor
       sql, *vals = l.parts[1]
       sql = whole_text(sql).lit or nope("sanitize_sql_array with worked-out SQL", n)
       vals = vals.map { settle(_1) }
+      # ["a = :x", x: v]: each name stands for its value wherever it is; `::text` is a cast and stays.
+      if vals.size == 1 && vals[0].type == :options && vals[0].lit.is_a?(Hash) && !sql.include?("?") && !sql.include?("\\")
+        named, vals = vals[0].lit.to_h { |k, v| [k.to_s, held(settle(v))] }, []
+        sql = sql.gsub(/(:?):([a-zA-Z]\w*)/) do |whole|
+          next whole if $1 == ":"
+          vals << (named[$2] || nope("sanitize_sql_array without a value for #{$2}", n))
+          "?"
+        end
+      end
       nope("sanitize_sql_array with names", n) if vals.any? { _1.type == :options } || sql.count("?") != vals.size
       parts = sql.split("?", -1).zip(vals).flat_map do |s, v|
         next [s] if v.nil?

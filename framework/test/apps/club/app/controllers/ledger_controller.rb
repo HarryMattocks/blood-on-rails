@@ -58,6 +58,16 @@ class LedgerController < ApplicationController
 
   def self.twice(n) = n * 2
 
+  # A setting of PostgreSQL for one transaction, and what it is afterwards; within another, as that has it.
+  def scoped
+    out = []
+    out << Entry.where("CAST(current_setting('statement_timeout') AS TEXT) = '7777ms'").count
+    out << with_timeout(7777) { Entry.where("CAST(current_setting('statement_timeout') AS TEXT) = '7777ms'").count }
+    # (asked in other words: Rails would give the answer it had for the same ones)
+    out << Entry.where("CAST(current_setting('statement_timeout') AS TEXT) IN ('7777ms')").count
+    Entry.transaction { out << with_timeout(6666) { Entry.where("CAST(current_setting('statement_timeout') AS TEXT) = '6666ms'").count } } if params[:within]
+    render plain: out.join(" ")
+  end
   def pins
     render plain: "pins\n" + Pin.order(:id).map { |p| "pin #{p.id} #{p.name} [#{p.words.join("|")}] [#{p.numbers.join("|")}] #{p.colour} #{p.sides} #{p.spare_words.size - p.words.size} #{p.renamed_to} #{p.updated_at == p.created_at}" }.join("\n")
   end
@@ -124,6 +134,18 @@ class LedgerController < ApplicationController
   WITH = [ :user, { note: :entry }, :stamps ].freeze
 
   private
+    def with_timeout(ms)
+      nested = Entry.connection.open_transactions.positive?
+      Entry.transaction do
+        Entry.connection.execute("SET LOCAL statement_timeout = #{Integer(ms)}")
+        begin
+          yield
+        ensure
+          Entry.connection.execute("SET LOCAL statement_timeout = 0") if nested
+        end
+      end
+    end
+
     def entry_params = params.expect(entry: [ :title, :title_confirmation, :slug, :amount, :ratio, :kind, :done, :day, :terms, :user_id, :price ])
 
     def work(what)
@@ -691,6 +713,10 @@ class LedgerController < ApplicationController
       # a written piece for each word asked, and a value for each; none asked is no condition
       parts = params[:label].to_s.split(" ").grep(/\A[a-z]+\z/)
       out << Entry.where(parts.map { "LOWER(entries.title) LIKE ?" }.join(" OR "), *parts.map { |w| "%#{Entry.sanitize_sql_like(w)}%" }).count.to_s
+      # a word made plain for a pattern, and a value by its name in written SQL, twice
+      word = params[:label].to_s
+      out << Regexp.escape(word) << Regexp.escape("\t a.b*c-#{word}~\n")
+      out << Entry.where(Entry.sanitize_sql_array([ "LOWER(title) = :w OR title = :w OR CAST(id AS TEXT) = :n", w: word, n: params[:id].to_s ])).count.to_s
       # the rows of written SQL that only reads, with a query's own SQL in it
       stamped = Entry.where("id < ?", 20).select(:id).to_sql
       counted = Stamp.connection.select_rows(<<~SQL.squish).map { |id, n| [ id.to_i, n.to_i ] }

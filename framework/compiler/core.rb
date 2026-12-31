@@ -720,12 +720,21 @@ module Bor
     # A method called with a symbol, a number or true written in the code is compiled for that value, up to eight of them:
     # what hangs on it can then be worked out here. Not for a parameter the method gives another value.
     def literals_for(d, given)
-      lits = given.filter_map { |k, v| [k, v.lit] if v.type != :nil && !opt?(v.type) && (v.lit.is_a?(Symbol) || v.lit.is_a?(Integer) || v.lit == true || v.lit == false || (v.type.is_a?(Array) && v.type[0] == :inst && !v.lit.nil? && @known&.key?(v.lit))) }.to_h
+      lits = given.filter_map { |k, v| [k, v.lit] if v.type != :nil && !opt?(v.type) && (v.lit.is_a?(Symbol) || v.lit.is_a?(Integer) || v.lit == true || v.lit == false || (v.lit.is_a?(String) && v.type == :str && rendered?(d.node, k)) || (v.type.is_a?(Array) && v.type[0] == :inst && !v.lit.nil? && @known&.key?(v.lit))) }.to_h
       return lits if lits.empty?
       # Given another value further down, it is known up to there (settings.rb); in a loop, a block or a branch, not at all.
       lits = lits.except(*given_deep(d.node))
       seen = (@literal_calls ||= {}.compare_by_identity)[d.node] ||= {}
       seen.key?(lits) || seen.size < 8 ? (seen[lits] = true; lits) : {}
+    end
+    # A parameter that names the template: `def show_or(template) = render(template)`.
+    def rendered?(node, name)
+      ((@rendered ||= {}.compare_by_identity)[node] ||= begin
+        l = []
+        w = ->(n) { l << n.arguments.arguments[0].name if n.is_a?(Prism::CallNode) && n.name == :render && n.receiver.nil? && n.arguments&.arguments&.first.is_a?(Prism::LocalVariableReadNode); n.compact_child_nodes.each(&w) }
+        w[node]
+        l
+      end).include?(name)
     end
     def given_deep(node)
       (@reassigned ||= {}.compare_by_identity)[node] ||= begin

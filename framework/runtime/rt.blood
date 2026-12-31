@@ -1132,6 +1132,19 @@ pub fn Rt.sql_once(mut r: Rt, sql: S) -> u64 needs { Sqlite } fails { Raise } {
 
 // ---------- transactions ----------
 
+/// Regexp.escape.
+pub fn Rt.regexp_escape(mut r: Rt, s: S) -> S {
+    let b = r.view(s).to_vec()
+    let at = r.begin()
+    for c in b {
+        if c == ' ' || (c >= '#' && c <= '$') || (c >= '(' && c <= '+') || c == '-' || c == '.' || c == '?' || (c >= '[' && c <= '^') || (c >= '{' && c <= '}') { r.text.push_byte(92)
+            r.text.push_byte(c) }
+        else if c >= 9 && c <= 13 { r.text.push_byte(92)
+            r.text.push_byte(if c == 9 { 't' } else if c == 10 { 'n' } else if c == 11 { 'v' } else if c == 12 { 'f' } else { 'r' }) }
+        else { r.text.push_byte(c) }
+    }
+    r.done(at)
+}
 /// True when this call opened the transaction, and so must end it.
 pub fn Rt.begin_tx(mut r: Rt) -> bool needs { Sqlite } fails { Raise } {
     if r.in_tx { return false }

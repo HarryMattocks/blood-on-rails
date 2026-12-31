@@ -167,6 +167,43 @@ module Bor
       hash?(h.type) ? page_address(n, o, h) : nope("url_for of #{show(h.type)}", n)
     end
     # The name a polymorphic association keeps for a model.
+    # Scoping a setting of PostgreSQL to one transaction: connection.open_transactions tells whether there is one
+    # already, connection.execute("SET LOCAL name = ...") sets it. The program keeps one transaction open for the
+    # whole request, so the setting is put back where the app's own ends (in_transaction).
+    LOCAL = /\ASET LOCAL ([a-z_][\w.]*) (?:=|TO) /i
+    # remove_instance_variable(:@name) in an object's own method: it is there no more, neither set nor asked.
+    def own(n, args)
+      return super unless @fn.kind == :object && n.name == :remove_instance_variable && n.receiver.nil? && args.size == 1 && (name = expr(args[0]).lit).is_a?(Symbol)
+      learn([:ivar, @fn.me.type[1], :"#{name}_set"], :bool)
+      emit "if !(#{get_field(@fn.me, :"#{name}_set").code} ?? false) { fail cx.rt.elsewhere(#{q("#{name} removed where it is not set")}) }"
+      was = held(settle(get_field(@fn.me, name)))
+      set_field(@fn.me, name, V.new(".None", :nil), n)
+      set_field(@fn.me, :"#{name}_set", V.new("false", :bool), n)
+      was
+    end
+    def connection_call(me, n, args, used)
+      if n.name == :open_transactions && args.empty?
+        emit "if cx.w.depth > 1 { fail cx.rt.elsewhere(\"how many transactions are open, within more than one\") }"
+        return hold("cx.w.depth", :int)
+      end
+      return super unless n.name == :execute && args.size == 1 && n.block.nil? && pg?
+      sql = settle(expr(args[0]))
+      head = sql.lit.is_a?(String) ? sql.lit : (raw = args[0]).is_a?(Prism::InterpolatedStringNode) && raw.parts[0].is_a?(Prism::StringNode) ? raw.parts[0].unescaped : ""
+      name = head[LOCAL, 1] or nope("execute of SQL other than SET LOCAL", n)
+      nope("SET LOCAL of #{show(sql.type)}", n) unless %i[str sql sqlq].include?(sql.type)
+      @sets_local = true
+      emit "if cx.w.depth == 0 { fail cx.rt.elsewhere(\"SET LOCAL outside a transaction\") }"
+      emit "rt.w_local(mut cx.rt, mut cx.w, #{sql.code}, #{text(name)})?"
+      # What the driver gives back is a thing nothing can be asked of here.
+      used ? V.new("0i64", :held_lock) : V.new(".None", :nil)
+    end
+    def in_transaction(n)
+      v = super
+      once_more if @sets_local && !@locals_known
+      @locals_known ||= @sets_local
+      emit "if cx.w.depth == 0 { rt.w_locals_end(mut cx.rt, mut cx.w)? }" if @sets_local
+      v
+    end
     def class_call(me, n, args, used)
       if me.type[1] == CGI && n.name == :escape && args.size == 1
         v = need(settle(expr(args[0])), :to_str)

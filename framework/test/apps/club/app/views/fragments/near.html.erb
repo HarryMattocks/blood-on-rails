@@ -5,5 +5,9 @@
 <% bits = [ "a", nil, params[:n].to_i, params[:of].presence, true, [ "x", nil, params[:row] ], @first.created_at ]; bits += [ "z", :zed ] if params[:keep] %>
 <% cache [ *bits, I18n.locale ] do %><p>bits <%= @stamp %></p><% end %>
 <% cache [ bits, [ "none" ] ], near: 5.seconds do %><p>bits in a list <%= @stamp %></p><% end %>
+<% cache [ "mixed", *@articles.to_a.flat_map { |a| [ a, params[:n].presence ] } ] do %><p>mixed <%= @stamp %></p><% end %>
+<% cache [ "a hash", { b: params[:of], a: 1 }, [ @first, nil ], {} ] do %><p>a hash <%= @stamp %></p><% end %>
+<% cache (params[:keep] ? @first : params[:n].presence || [ "n", nil ]) do %><p>one of many <%= @stamp %></p><% end %>
+<% cache [ "maybe", (@first if params[:n]), (@articles.to_a.last if params[:keep]), params[:of], { x: params[:n] } ] do %><p>maybe records <%= @stamp %></p><% end %>
 <% cache [ @shelf, "shelf" ] do %><p>shelf <%= @stamp %></p><% end %>
 <% cache "far", hint: "of no use to a store" do %><p>far <%= @stamp %></p><% end %>

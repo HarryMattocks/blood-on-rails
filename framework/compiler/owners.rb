@@ -278,7 +278,16 @@ module Bor
     end
     def association(me, r, n)
       if @unsure && @unsure[[me.type[1].to_s, r.name]]
-        emit "if cx.rt.unsure { fail cx.rt.elsewhere(#{q("the association #{r.name}, loaded beforehand in a way that is not followed here")}) }"
+        c = me.type[1].to_s
+        if plain_through?(c, r)
+          # Whether this record's were loaded beforehand is not known: with the two queries of a preloader and with the
+          # one with the JOIN, they stand in the same order or the request is Rails'.
+          through_kept(c, r)
+          me = held(me)
+          emit "if cx.rt.unsure { #{model_fn(c, :either_order, r.name.to_s)}(mut cx, #{me.code})? }"
+        else
+          emit "if cx.rt.unsure { fail cx.rt.elsewhere(#{q("the association #{r.name}, loaded beforehand in a way that is not followed here")}) }"
+        end
       end
       super
     end
@@ -316,6 +325,22 @@ module Bor
        "#{own}.h_#{assoc} = .Some(cx.rt.rel_holding(q, l))",
        "} }", "true", "}"]
     end
+    # One record's, where it is not known whether they were loaded beforehand: read both ways, which must agree.
+    def write_either_order(c, name, assoc)
+      r = @app.reflection(c, assoc)
+      t, mid, to = r.through_reflection, r.through_reflection.klass.name, r.klass.name
+      link, at = through_link(r.source_reflection)
+      own, got = "#{pool(c)}[me.to_u64()]", arrays([:obj, to])
+      [sig(name, ", me: u32", "bool"),
+       "if #{own}.h_#{assoc} is .Some(h) { if cx.rt.rels[h.to_u64()].rows is .Some(_) { return true } }",
+       "let one = #{arrays([:obj, c])}_new([me])", "let _ = #{model_fn(c, :through, assoc)}(mut cx, one)?",
+       "let .Some(h) = #{own}.h_#{assoc} else { return true }", "let .Some(a) = cx.rt.rels[h.to_u64()].rows else { return true }",
+       "let q = cx.rt.rel_where(cx.rt.rel_joins(cx.rt.rel(), #{text(" INNER JOIN #{tq(mid)} ON #{cq(mid, link)} = #{cq(to, at)}")}), #{text("#{cq(mid, t.foreign_key)} = ?")}, [rt.int_bind(#{own}.c_#{key_of_own(t)})])",
+       "let b = #{model_fn(to, :rows)}(mut cx, q)?",
+       "let same = #{got}[a.to_u64()].len() == #{got}[b.to_u64()].len()",
+       "if same { for i in 0..#{got}[a.to_u64()].len() { if #{pool(to)}[#{got}[a.to_u64()][i].to_u64()].c_id != #{pool(to)}[#{got}[b.to_u64()][i].to_u64()].c_id { same = false } } }",
+       "if !same { fail cx.rt.elsewhere(#{q("the association #{assoc}, whose order hangs on whether it was loaded beforehand")}) }", "true", "}"]
+    end
     # Where Rails answers from the records a query holds and this code would ask the database, the order may differ.
     GIVEN_READS = %i[pluck pick ids take second third fourth fifth forty_two second_to_last third_to_last].freeze
     def rel_call(me, n, args, used)
@@ -336,6 +361,15 @@ module Bor
       return super unless me.lit.is_a?(Loads) && n.name == :call && args.empty?
       recs, spec = me.lit.records, me.lit.names
       t = opt?(recs.type) ? recs.type[1] : recs.type
+      # A list that may hold nil: Ruby's preloader fails on one, so with one in it the request is Rails'.
+      if arr?(recs.type) && opt?(recs.type[1]) && recs.type[1][1].is_a?(Array) && recs.type[1][1][0] == :obj
+        out, i, x = hold("#{arrays(recs.type[1][1])}_new([])", [:arr, recs.type[1][1]]), tmp, tmp
+        emit "for #{i} in 0..#{slot(arrays(recs.type[1]), recs)}.len() {"
+        emit "let .Some(#{x}) = #{slot(arrays(recs.type[1]), recs)}[#{i}] else { fail cx.rt.elsewhere(\"a preloader given nil\") }"
+        emit "#{slot(arrays(recs.type[1][1]), out)}.push(#{x})"
+        emit "}"
+        recs, t = out, out.type
+      end
       c = t.is_a?(Array) && (t[0] == :rel ? t[1] : arr?(t) && t[1].is_a?(Array) && t[1][0] == :obj ? t[1][1] : nil)
       nope("a preloader for #{show(recs.type)}", n) unless c.is_a?(String)
       follow_included(c, spec, [], deep: false) do |name|

@@ -353,13 +353,24 @@ module FramedHelper
     by = articles.index_by(&:id)
     sizes = { "a" => 1, "b" => 2 }
     last = by.each_value.find { |a| a.id == 2 }&.title
-    [ last, sizes.each_key.map(&:upcase).join, sizes.each_value.map { |n| n + 1 }.join, sizes.each.with_index.map { |(k, n), i| "#{k}#{n}#{i}" }.join, FramedCount.new(articles).then { |c| "#{c.words} #{c.first&.size} #{c.odd.inspect}" } ].join(" ")
+    [ last, sizes.each_key.map(&:upcase).join, sizes.each_value.map { |n| n + 1 }.join, sizes.each.with_index.map { |(k, n), i| "#{k}#{n}#{i}" }.join, FramedCount.new(articles).then { |c| "#{c.words} #{c.first&.size} #{c.odd.inspect} #{c.once} #{c.once} #{c.anew} #{c.once} #{c.odd}" } ].join(" ")
   end
 
   # Readers named by a list of names.
   class FramedCount
     FIELDS = %i[words first odd].freeze
     attr_reader(*FIELDS)
+    # Worked out once, and once more after it was taken away.
+    def once
+      return "kept #{@once.inspect}" if defined?(@once)
+      @once = nil
+      "made"
+    end
+    def anew
+      remove_instance_variable(:@once) if defined?(@once)
+      @odd = 1
+      once
+    end
     def initialize(articles) = (@words, @first, @odd = articles.sum { |a| a.title.split.size }, articles.first&.title, nil)
   end
 

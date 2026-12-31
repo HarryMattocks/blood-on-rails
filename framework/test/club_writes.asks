@@ -152,9 +152,9 @@ go("ledger form, one sheet",get("/ledger/new")); go("ledger form, the sheet twic
 for _n in ["1532.50","26855","0.004","-1234567.891","12.0","999.96","0"]: did("inner "+_n,"inner",tally="1",n=_n)
 go("ledger inner, the request named",lambda c:c.ask("POST","/ledger/do/inner",{"tally":"2","n":"1","show":"1"},h={"X-Request-Id":"abc-123 !_x"}))
 # The SQL of one query inside another.
-did("sql","sql",id="3",label="Paid"); did("sql, a mark in the label","sql",id="4",label="Pa'id"); did("sql, no label","sql",id="9"); did("sql, an entry with a sum","sql",id="8",label="Sum"); did("sql, a label with one space","sql",id="8",label="Two words")
+did("sql","sql",id="3",label="Paid"); did("sql, a mark in the label","sql",id="4",label="Pa'id"); did("sql, no label","sql",id="9"); did("sql, marks of patterns","sql",id="3",label="a+b (c) [d] #1 x|y^{z}$ - e\\f"); did("sql, an entry with a sum","sql",id="8",label="Sum"); did("sql, a label with one space","sql",id="8",label="Two words")
 did("asked","asked",label="PT",id="3"); did("asked, a label with one space","asked",label="Two words",id="4"); did("asked, a label no stamp has","asked",label="none such",id="0"); did("asked, sizes","asked",label="small large",id="12"); did("asked, one size and an age","asked",label="low middling",id="30"); did("asked, an age","asked",label="high",id="150")
-if "pg" in sys.argv[3]: did("sql, the database's clock","sql",id="4",label="Clock",clock="1"); did("sql, labels as lists","sql",id="4",label='Pa"i d, {x}',lists="1"); did("sql, NULL for a label","sql",id="8",label="NULL",lists="1")
+if "pg" in sys.argv[3]: go("ledger scoped",get("/ledger/scoped")); go("ledger scoped, within",get("/ledger/scoped?within=1")); did("sql, the database's clock","sql",id="4",label="Clock",clock="1"); did("sql, labels as lists","sql",id="4",label='Pa"i d, {x}',lists="1"); did("sql, NULL for a label","sql",id="8",label="NULL",lists="1")
 # A list of several kinds of thing.
 did("mixed","mixed",id="3"); did("mixed, another","mixed",id="4")
 # Signed global ids and signed messages. A token that ends at some time differs from side to side: each side reads

@@ -95,23 +95,32 @@ module Bor
     end
 
     # What a name stands for in a key, and in the version: [text or V, version parts or nil, a record in it].
+    # A version is joined by Array#join, whose text has the encoding of its first part: a record's version is UTF-8, and
+    # that of nil, a time or a list with none in it US-ASCII, which Marshal writes otherwise.
+    def records_in(got) = got.find { _1[1] }&.[](2) || false
     def frag_part(v, n)
       # nil within a list: nothing between its strokes, and an empty version (nil.to_a is []).
       return ["", [""], false] if v.type == :nil
       v = real(v) unless v.parts && v.parts[0] == :list
       if (v.parts && v.parts[0] == :list) || tup?(v.type)
         items = v.parts && v.parts[0] == :list ? v.parts[1] : spread(held(settle(v)), 0)
+        # One that may be nil, a list or a record, by turns: the whole list is put together while the program runs.
+        if items.any? { frag_unsure?(_1) }
+          return frag_run(n) do |one|
+            items.each_with_index { |x, i| frag_unsure?(x) ? fan(x) { |y| one.(i.zero?.to_s, y) } : one.(i.zero?.to_s, x) }
+          end
+        end
         got = items.map { frag_part(_1, n) }
         name = items.size == 1 ? got[0][0] : V.new(nil, :str, nil, squeeze(got.flat_map.with_index { |g, i| [*("/" if i.positive?), g[0]] }))
         vers = got.map { _1[1] }.compact
-        return [name, frag_join(vers), got.any? { _1[2] }]
+        return [name, vers.flat_map.with_index { |x, i| [*("/" if i.positive?), *x] }, records_in(got)]
       end
       v = settle(v)
       # A list worked out while the program runs: its things with strokes between.
       if arr?(v.type)
-        name, strokes = frag_list(held(v), n)
-        return [name, [strokes], false]
+        return frag_list(held(v), n)
       end
+      return frag_hash(v, n) if hash?(v.type)
       # A thing of the app's own that says its key: that, and its version where it has one.
       if v.type.is_a?(Array) && v.type[0] == :inst
         k = klass(v.type)
@@ -127,72 +136,74 @@ module Bor
         return [held(settle(key)), [held(settle(ver))], true]
       end
       nope("#{show(v.type)} in the name of a fragment", n) if (opt?(v.type) && v.type[1].is_a?(Array) && v.type[1][0] == :obj) || arr?(v.type) || hash?(v.type) || v.type == :options
-      # What answers to_a has the version of its to_a: a time's ten plain fields give an empty one, and so does nil.
-      return [cache_part(v, n, true), [""], false] if TIMES.include?(v.type) || (opt?(v.type) && TIMES.include?(v.type[1]))
-      if opt?(v.type)
-        v = held(v)
-        return [cache_part(v, n, true), [:when, "#{v.code} is .None"], false]
-      end
-      [cache_part(v, n, true), nil, false]
+      # What answers to_a has the version of its to_a: a time's ten plain fields give an empty one, as nil does.
+      [cache_part(v, n, true), ([""] if TIMES.include?(v.type)), false]
     end
     TIMES = %i[time moment ztime].freeze
-    # The parts of a version with strokes between. A part there only when something is nil (:when) is joined while the
-    # program runs.
-    def frag_join(vers)
-      return vers.flat_map.with_index { |x, i| [*("/" if i.positive?), *x] } unless vers.any? { _1[0] == :when }
-      t, some = tmp, tmp
-      emit "let #{t}: rt.S = #{zero(:str)}"
-      emit "let #{some} = false"
-      vers.each do |x|
-        stroke = "if #{some} { #{text("/")} } else { #{text("")} }"
-        if x[0] == :when
-          emit "if #{x[1]} { #{t} = cx.rt.of([#{t}, #{stroke}])\n#{some} = true }"
-        else
-          piece = settle(V.new(nil, :str, nil, squeeze(x.empty? ? [""] : x)))
-          emit "#{t} = cx.rt.of([#{t}, #{stroke}, #{piece.code}])"
-          emit "#{some} = true"
-        end
-      end
-      [V.new(t, :str)]
-    end
-    # The name of a list worked out while the program runs, and its version: Rails writes one part for whatever has a
-    # version or is a list (nil is an empty one), with strokes between, and here every such part is strokes alone.
-    def frag_list(v, n)
-      name, strokes, some = tmp, tmp, tmp
-      i = tmp
+    # The name of a list, its version, and whether a record's stands first in it, all worked out while the program runs. Rails writes
+    # one part of a version for whatever has one or is a list (nil is an empty one), with strokes between. The block is
+    # given what adds a thing: its place in the list, as code, and the thing.
+    def frag_run(n)
+      name, vers, some, rec = tmp, tmp, tmp, tmp
       emit "let #{name}: rt.S = #{zero(:str)}"
-      emit "let #{strokes}: rt.S = #{zero(:str)}"
+      emit "let #{vers}: rt.S = #{zero(:str)}"
       emit "let #{some} = false"
+      emit "let #{rec} = false"
       part = lambda do |more|
-        emit "#{strokes} = cx.rt.of([#{strokes}, if #{some} { #{text("/")} } else { #{text("")} }, #{more}])"
+        emit "#{vers} = cx.rt.of([#{vers}, if #{some} { #{text("/")} } else { #{text("")} }, #{more}])"
         emit "#{some} = true"
       end
-      code, = lines do
-        @fn.depth += 1
-        fan(V.new("#{slot(arrays(v.type[1]), v)}[#{i}]", v.type[1])) do |x|
-          said = text("")
-          if x.type == :nil then part.(text(""))
-          elsif arr?(x.type)
-            inner, more = frag_list(held(x), n)
-            said = inner.code
-            part.(more.code)
-          elsif opt?(x.type) || tup?(x.type) || hash?(x.type) || x.type == :options || (x.type.is_a?(Array) && %i[obj inst].include?(x.type[0]))
-            nope("#{show(x.type)} within a list worked out while the program runs, in the name of a fragment", n)
-          else
-            z = cache_part(x, n, true)
-            said = z.is_a?(String) ? text(z) : settle(V.new(nil, :str, nil, [z])).code
-            # A time answers to_a, so it has a version, an empty one.
-            part.(text("")) if TIMES.include?(x.type)
-          end
-          emit "#{name} = cx.rt.of([#{name}, if #{i} > 0 { #{text("/")} } else { #{text("")} }, #{said}])"
-          NIL
+      one = lambda do |first, x|
+        got = frag_part(x, n)
+        said = got[0].is_a?(String) ? text(got[0]) : settle(V.new(nil, :str, nil, [got[0]])).code
+        if got[1]
+          emit "if !#{some} { #{rec} = #{got[2]} }" if got[2]
+          part.(settle(V.new(nil, :str, nil, squeeze(got[1]))).then { |v| v.lit.is_a?(String) ? text(v.lit) : v.code })
         end
-        @fn.depth -= 1
+        emit "#{name} = cx.rt.of([#{name}, if #{first} { #{text("")} } else { #{text("/")} }, #{said}])"
+        NIL
       end
-      emit "for #{i} in 0..#{slot(arrays(v.type[1]), v)}.len() {"
-      @fn.lines.concat(code)
-      emit "}"
-      [V.new(name, :str), V.new(strokes, :str)]
+      yield one
+      [V.new(name, :str), [V.new(vers, :str)], rec]
+    end
+    # Whether what a thing adds to the version is known only when the program runs: nil or a list among its kinds.
+    def frag_unsure?(x)
+      return false if !x.is_a?(V) || (x.parts && x.parts[0] == :list) || static?(x)
+      t = real_type(x)
+      (any?(t) || opt?(t)) && kinds_of(t).any? { |k| k == :nil || k.is_a?(Array) }
+    end
+    def frag_list(v, n)
+      i = tmp
+      frag_run(n) do |one|
+        code, = lines do
+          @fn.depth += 1
+          fan(V.new("#{slot(arrays(v.type[1]), v)}[#{i}]", v.type[1])) { |x| one.("#{i} == 0", x) }
+          @fn.depth -= 1
+        end
+        emit "for #{i} in 0..#{slot(arrays(v.type[1]), v)}.len() {"
+        @fn.lines.concat(code)
+        emit "}"
+      end
+    end
+    # A hash in a key: "name=value" for each, in the order of those texts; each pair is a list to the version.
+    def frag_hash(v, n)
+      v = held(v)
+      said = new_list(:str)
+      vers, first = tmp, tmp
+      emit "let #{vers}: rt.S = #{zero(:str)}"
+      emit "let #{first} = true"
+      walk(v) do |k, x|
+        nope("a hash of #{show(v.type[1])} in the name of a fragment", n) unless %i[str sym].include?(k.type)
+        pair = fan(x) do |y|
+          nope("a hash with #{show(y.type)} in the name of a fragment", n) unless %i[nil str safe sym int bool].include?(y.type)
+          settle(V.new(nil, :str, nil, y.type == :nil ? [k, "="] : [k, "=", y]))
+        end
+        emit "#{slot(arrays(:str), said)}.push(#{pair.code})" unless pair.type == :never
+        emit "if !#{first} { #{vers} = cx.rt.of([#{vers}, #{text("/")}]) }"
+        emit "#{first} = false"
+      end
+      sorted = held(settle(typed_call(said, Hashes::Rewritten.new(n, [], nil, :sort), [], true)))
+      [frag_list(sorted, n)[0], [V.new(vers, :str)], false]
     end
     # A list whose things are known (a tuple, as a list given on is held) as a list of them, all the way down.
     def frag_listed(x)
@@ -202,19 +213,16 @@ module Bor
       return V.new(nil, x.type, nil, [:list, spread(held(settle(x)), 0).map { frag_listed(_1) }]) if !x.parts && tup?(real_type(x))
       x
     end
-    # A record in the name that may be nil: the key is made for each, and the one that holds is taken.
-    def optional_record(x)
-      return nil unless x.is_a?(V)
-      return x.lit.lazy.filter_map { optional_record(_1) }.first if x.type == :frag_name
-      return x.parts[1].lazy.filter_map { optional_record(_1) }.first if x.parts && x.parts[0] == :list
-      t = real_type(x)
-      x if opt?(t) && t[1].is_a?(Array) && %i[obj inst].include?(t[1][0])
-    end
     # A name that may be nil itself: Rails leaves it out of the key (compact!).
     def optional_top(x)
       return nil unless x.is_a?(V) && !(x.parts && x.parts[0] == :list)
       return x.lit.lazy.filter_map { optional_top(_1) }.first if x.type == :frag_name
       x if opt?(real_type(x)) && !static?(x)
+    end
+    def unsure_top(x)
+      return nil unless x.is_a?(V) && !(x.parts && x.parts[0] == :list)
+      return x.lit.lazy.filter_map { unsure_top(_1) }.first if x.type == :frag_name
+      x if any?(real_type(x)) && frag_unsure?(x)
     end
     def frag_replaced(x, from, to)
       return to if x.equal?(from)
@@ -225,8 +233,7 @@ module Bor
     # The fragment's key, as combined_fragment_cache_key makes it: a list, so its version is that of its things.
     def fragment_key(name, n, depth = 0)
       name = frag_listed(name) if depth.zero?
-      if (o = optional_record(name) || optional_top(name))
-        nope("a fragment's name with more than three records that may be nil", n) if depth > 2
+      if (o = optional_top(name))
         h = held(settle(o))
         name = frag_replaced(name, o, h)
         out, r = tmp, tmp
@@ -241,6 +248,12 @@ module Bor
         emit "#{out} = #{b.code}"
         emit "}"
         return V.new(out, :frag_key)
+      end
+      # One of several kinds at the top, nil or a list or a record among them: the key is made for the kind it is.
+      if (o = unsure_top(name))
+        h = held(settle(o))
+        name = frag_replaced(name, o, h)
+        return held(fan(h) { |x| fragment_key(frag_replaced(name, h, x), n, depth + 1) })
       end
       k = Object.const_get(@fn.raw_cls)
       nope("combined_fragment_cache_key of the app's own", n) if hook(k, :combined_fragment_cache_key)
@@ -284,9 +297,12 @@ module Bor
       words = got.flat_map.with_index { |g, i| [g[0], *("/" unless g[3] || i == got.size - 1)] }
       name_v = held(settle(V.new(nil, :str, nil, squeeze([views_prefix, *words]))))
       vers = got.map { _1[1] }.compact
-      parts = frag_join(vers)
-      version = if got.any? { _1[2] }
+      parts = vers.flat_map.with_index { |x, i| [*("/" if i.positive?), *x] }
+      version = if (rec = records_in(got)) == true
                   held(settle(V.new(nil, :str, nil, squeeze(parts)))).code
+                elsif rec
+                  whole = held(settle(V.new(nil, :str, nil, squeeze(parts)))).code
+                  hold("(if #{rec} { #{whole} } else { cx.rt.marshal_ascii(#{whole}) })", :str).code
                 else
                   # With no record it is nothing but strokes, in US-ASCII: written as Marshal writes such a text.
                   parts.any?(V) ? hold("cx.rt.marshal_ascii(#{settle(V.new(nil, :str, nil, squeeze(parts))).code})", :str).code : text(Marshal.dump(parts.join.dup.force_encoding(Encoding::US_ASCII)))

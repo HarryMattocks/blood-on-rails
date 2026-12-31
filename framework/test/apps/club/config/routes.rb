@@ -4,6 +4,7 @@ Rails.application.routes.draw do
   get "ledger/new" => "ledger#new"
   get "ledger/fields" => "ledger#fields"
   get "ledger/pins" => "ledger#pins"
+  get "ledger/scoped" => "ledger#scoped"
   get "ledger/kept" => "ledger#kept"
   get "ledger/rounds" => "ledger#rounds"
   post "ledger/pins" => "ledger#pin"

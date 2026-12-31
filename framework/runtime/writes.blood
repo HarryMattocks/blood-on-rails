@@ -14,11 +14,12 @@ namespace rt
 @inline pub fn Bits.any(m: Bits) -> bool { m.a != 0 || m.b != 0 }
 @inline pub fn Bits.only(m: Bits, of: Bits) -> Bits { Bits { a: m.a & of.a, b: m.b & of.b } }
 
-pub struct Wr { depth: i64, wrote: u64, ran: u64, built: Vec<(u64, u64)>, tainted: Vec<u32>, commits: Vec<(u64, i64)>, jobs: Vec<QJob>, qdb: u64 }
+pub struct Wr { depth: i64, wrote: u64, ran: u64, built: Vec<(u64, u64)>, tainted: Vec<u32>, commits: Vec<(u64, i64)>, jobs: Vec<QJob>, qdb: u64, locals: Vec<S> }
 
-pub fn Wr.new() -> Wr { Wr { depth: 0, wrote: 0, ran: 0, built: [], tainted: [], commits: [], jobs: [], qdb: 0 } }
+pub fn Wr.new() -> Wr { Wr { depth: 0, wrote: 0, ran: 0, built: [], tainted: [], commits: [], jobs: [], qdb: 0, locals: [] } }
 pub fn Wr.reset(mut w: Wr) {
     w.depth = 0
+    w.locals.truncate(0)
     w.jobs.truncate(0)
     w.wrote = 0
     w.ran = 0
@@ -59,6 +60,23 @@ pub fn w_change(mut r: Rt, of: u32, head: S, values: [Bind]) -> i64 needs { Sqli
 /// Whether the database refused the last write because the row is there already.
 pub fn w_taken(r: Rt) -> bool { r.err_msg.contains("UNIQUE constraint") || r.err_msg.contains("duplicate key") }
 /// A place inside a transaction to come back to.
+/// SET LOCAL name = value, in a transaction of the app's: kept in mind, for the program's own may go on after it.
+pub fn w_local(mut r: Rt, mut w: Wr, sql: S, name: S) needs { Sqlite } fails { Raise } {
+    r.exec(sql)?
+    for i in 0..w.locals.len() { if r.same(w.locals[i], name) { return } }
+    w.locals.push(name)
+}
+/// The app's transaction is over: what was set for it is as it was before.
+pub fn w_locals_end(mut r: Rt, mut w: Wr) needs { Sqlite } fails { Raise } {
+    if r.in_tx { for i in 0..w.locals.len() {
+        let at = r.begin()
+        r.text.push_str("RESET ")
+        r.add(w.locals[i])
+        let s = r.done(at)
+        r.exec(s)?
+    } }
+    w.locals.truncate(0)
+}
 pub fn w_mark(mut r: Rt, depth: i64) needs { Sqlite } fails { Raise } { let s = r.str("SAVEPOINT bor_${depth}")
     r.exec(s)? }
 pub fn w_back(mut r: Rt, depth: i64) needs { Sqlite } fails { Raise } { let s = r.str("ROLLBACK TO SAVEPOINT bor_${depth}")
