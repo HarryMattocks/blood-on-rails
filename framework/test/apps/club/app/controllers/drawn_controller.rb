@@ -15,6 +15,10 @@ class DrawnController < ApplicationController
     when "text" then render "drawn/plain", formats: :text, layout: false
     when "words" then words
     when "walked" then walked
+    when "needless"
+      query = request.query_parameters
+      left = { "a" => 1, "b" => 2 }.except(*(params[:drop].split(",") if params[:drop]))
+      render plain: "#{query.keys.select { |key| needless?(key, query) }.join(",")} #{left.keys.join} #{left == {}} #{left.reject { true } == {}}"
     when "once" then once_each
     when "either" then either
     when "tallied" then tallied

@@ -180,6 +180,8 @@ module Bor
     def without_keys(me, l, n)
       return fan(held(l)) { |x| without_keys(me, x, n) } if any?(l.type)
       l = listed(l) if set?(l.type)
+      # *nil is nothing.
+      l = typed_call(l, Prism.parse("x.to_a").value.statements.body[0], [], true) if opt?(l.type) && arr?(l.type[1]) && l.type[1][1] != :nil
       nope("except(*#{show(l.type)})", n) unless arr?(l.type)
       return hash_copy(me) if l.type[1] == :nil || void?(me.type[1])
       l = held(l)

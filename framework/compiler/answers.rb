@@ -218,7 +218,7 @@ module Bor
         code, = lines { or_rails(n) { partial(nm, locals); NIL } }
         @fn.lines.concat(code)
       end
-      emit "} else { fail cx.rt.elsewhere(\"a partial that is not there\") }"
+      emit "} else { fail cx.rt.elsewhere(#{q("a partial that is not there (#{@fn.file})")}) }"
     end
     def partial(name, locals)
       nope("a partial with locals that are worked out") unless locals.is_a?(Hash)

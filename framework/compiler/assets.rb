@@ -7,8 +7,9 @@ module Bor
     PACKAGE = %w[name path integrity].freeze
 
     def static?(v) = %i[assembly load_path page_config].include?(v.type) || super
+    def blood(t) = t == :bytes ? "rt.S" : super
     def unitable?(t) = %i[asset map_package].include?(t) || super
-    def show(t) = { asset: "an asset", map_package: "a package of the import map", page_config: "the page's settings", assembly: "the assets", load_path: "the assets" }[t] || super
+    def show(t) = { asset: "an asset", bytes: "what is in a file", map_package: "a package of the import map", page_config: "the page's settings", assembly: "the assets", load_path: "the assets" }[t] || super
 
     def rails_app_call(me, n, args, used)
       return V.new(nil, :assembly) if n.name == :assets && args.empty? && defined?(Propshaft::Assembly) && Rails.application.assets.instance_of?(Propshaft::Assembly)
@@ -27,8 +28,23 @@ module Bor
       return nil unless args.empty?
       case n.name
       when :digest then hold("cx.facts.nth(#{fact_list("digests", "the digests of the assets")}, #{me.code})", :str)
-      when :content then hold("cx.rt.file_text(cx.facts.nth(#{fact_list("files", "the files of the assets")}, #{me.code}))?", :str)
+      when :content then hold("cx.rt.file_text(cx.facts.nth(#{fact_list("files", "the files of the assets")}, #{me.code}))?", :bytes)
       end
+    end
+
+    # What is in a file, as bytes: it may be looked through for what is plain ASCII, and that is all that is done with it here.
+    def bytes_call(me, n, args, used)
+      return me if %i[to_s itself freeze].include?(n.name) && args.empty? && n.block.nil?
+      nope("`#{n.name}` on what is in a file", n) unless n.name == :scan && n.block.nil?
+      found = held(settle(typed_call(V.new(me.code, :str), n, args, used)))
+      only_ascii(found, n)
+      found
+    end
+    def only_ascii(v, n)
+      if arr?(v.type) then walk(v) { |x| only_ascii(held(x), n) }
+      elsif opt?(v.type) then some(v) { |x| only_ascii(x, n) }
+      elsif %i[str safe].include?(v.type) then emit "cx.rt.plain_out_of_a_file(#{v.code})?"
+      elsif v.type != :nil then nope("#{show(v.type)} out of a file", n) end
     end
 
     # Rails.application.importmap.preloaded_module_packages(resolver: self): { address => package }. The import map

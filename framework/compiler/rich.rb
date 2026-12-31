@@ -158,11 +158,40 @@ module Bor
 
     # `self.class` in a middleware: its own class, whose methods it may call.
     def free_call(n, args, used)
+      return exec_here(n, args) if n.name == :instance_exec && %i[controller view].include?(@fn.kind) && (n.receiver.nil? || n.receiver.is_a?(Prism::SelfNode))
       if @fn.kind == :object && @fn.me&.type == :config_object && (n.receiver.nil? || n.receiver.is_a?(Prism::SelfNode)) && !(n.receiver.nil? && args.empty? && @fn.vars.key?(n.name)) && @fn.me.lit[2].respond_to?(n.name, true) && @fn.me.lit[2].method(n.name).owner != Kernel
         return config_object_call(@fn.me, n, args, used)
       end
       if n.name == :class && n.receiver.is_a?(Prism::SelfNode) && args.empty? && n.block.nil? && @fn.kind == :middleware && @fn.mod.is_a?(Class) then return V.new(nil, [:class, @fn.mod]) end
       super
+    end
+
+    # A hash and one with nothing in it: the same when neither has anything.
+    def equal(a, b, no)
+      empty = ->(v) { v.type == :options && v.lit == {} ? V.new("0", [:hash, :never, :never]) : v }
+      if hash?(a.type) || hash?(b.type) then a, b = empty.(a), empty.(b) end
+      if hash?(a.type) && hash?(b.type) && (void?(a.type[1]) || void?(b.type[1]))
+        some_, = [a, b].reject { void?(_1.type[1]) }
+        return V.new(some_ ? "(#{hkeys(held(some_))}.len() #{no ? "!=" : "=="} 0)" : (!no).to_s, :bool)
+      end
+      super
+    end
+
+    # instance_exec(query, &rule) in a controller: the lambda with the controller as its self.
+    def exec_here(n, args)
+      b = n.block
+      nope("instance_exec with this block", n) unless b.is_a?(Prism::BlockArgumentNode) && b.expression
+      f = held(settle(expr(b.expression))).then { |v| opt?(v.type) ? need(v, :instance_exec) : v }
+      vals = args.map { |a| v = expr(a); given(static?(v) || v.parts ? v : held(settle(v)), a) }
+      here = { me: @fn.me, cls: @fn.raw_cls, kind: @fn.kind }
+      one = lambda do |v|
+        next V.new("0", :never) if v.type == :never
+        blk = if v.type == :proc then v.lit
+              elsif late?(v.type) then late_block(v)
+              else nope("instance_exec of #{show(v.type)}", n) end
+        call_block(Blk.new(blk.node, blk.ctx.merge(here), nil, blk.lambda, nil), vals.map(&:v))
+      end
+      any?(f.type) ? fan(f) { |x| one.(x) } : one.(f)
     end
 
     # parameterize begins with transliterate: letters past ASCII as the language's table has them.

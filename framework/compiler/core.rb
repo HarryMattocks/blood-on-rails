@@ -24,7 +24,7 @@ module Bor
     end
     def show(t)
       case t
-      when Array then t[0] == :opt ? "#{show(t[1])} or nil" : t[0] == :arr ? "a list of #{show(t[1])}" : t[0] == :enum ? "#{t[1]}##{t[2]}" : t[1].to_s
+      when Array then t[0] == :opt ? "#{show(t[1])}#{"," if t[1].is_a?(Array) && %i[arr hash set].include?(t[1][0])} or nil" : t[0] == :arr ? "a list of #{show(t[1])}" : t[0] == :enum ? "#{t[1]}##{t[2]}" : t[1].to_s
       else { int: "Integer", str: "String", safe: "String", bool: "true/false", float: "Float", time: "Time", sym: "Symbol" }[t] || t.to_s end
     end
     def blood(t)

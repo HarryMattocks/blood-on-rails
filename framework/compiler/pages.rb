@@ -363,7 +363,7 @@ module Bor
         code, = lines { or_rails(n) { partial(nm, locals); NIL } }
         @fn.lines.concat(code)
       end
-      emit "} else { fail cx.rt.elsewhere(\"a partial that is not there\") }"
+      emit "} else { fail cx.rt.elsewhere(#{q("a partial that is not there (#{@fn.file})")}) }"
     end
     # A partial written out where it is rendered, so that it can yield to a block.
     def partial_here(name, locals, blk)

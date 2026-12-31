@@ -86,12 +86,17 @@ module Bor
 
     def late_call(me, n, args, used)
       l = @late_by[me.type[1]]
-      node, ctx = l.blk.node, l.blk.ctx
       case n.name
       when :lambda? then return from_ruby(!!l.blk.lambda)
       when :to_proc, :itself, :freeze then return me
       when :call, :[], :yield, :=== then nil
       else return nil end
+      proc_call(V.new(nil, :proc, late_block(me)), n, args, used)
+    end
+    # The lambda as a block of this function: its code, and what it took with it.
+    def late_block(me)
+      l = @late_by[me.type[1]]
+      node, ctx = l.blk.node, l.blk.ctx
       vars = {}
       self_ = ctx[:me]
       if l.types.any?
@@ -103,8 +108,7 @@ module Bor
       end
       @fn.frames += 1
       # It is called for the same request it was made in, so for the same controller.
-      blk = Blk.new(node, ctx.merge(vars:, me: self_, cls: @fn.raw_cls, prefix: "#{@fn.prefix}l#{@fn.frames}_", ret: nil, blk: nil), nil, l.blk.lambda, nil)
-      proc_call(V.new(nil, :proc, blk), n, args, used)
+      Blk.new(node, ctx.merge(vars:, me: self_, cls: @fn.raw_cls, prefix: "#{@fn.prefix}l#{@fn.frames}_", ret: nil, blk: nil), nil, l.blk.lambda, nil)
     end
 
     # ---------- a lambda that calls itself ----------

@@ -876,9 +876,14 @@ pub fn Rt.file_text(mut r: Rt, path: S) -> S needs { crypt.Ssl } fails { Raise }
     let got = crypt.Ssl.file_read(p, mut to)
     if got != n { fail r.elsewhere("a file that changes while it is read") }
     let at = r.begin()
-    for i in 0..n.to_u64() { if to[i] >= 0x80 { fail r.elsewhere("a file with letters past ASCII, read as bytes") }
-        r.text.push_byte(to[i]) }
-    r.done(at)
+    for i in 0..n.to_u64() { r.text.push_byte(to[i]) }
+    let s = r.done(at)
+    if !valid(r.view(s)) { fail r.elsewhere("a file that is no text") }
+    s
+}
+/// What was found in a file has only plain letters: with others it would be bytes to Ruby and not a text.
+pub fn Rt.plain_out_of_a_file(mut r: Rt, s: S) fails { Raise } {
+    for c in r.view(s) { if c >= 0x80 { fail r.elsewhere("letters past ASCII out of a file") } }
 }
 /// At the start of a method that comes back to itself: Ruby ends one that never stops with an error, so Rails does.
 pub fn Rt.deeper(mut r: Rt) needs { crypt.Ssl } fails { Raise } {
