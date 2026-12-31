@@ -525,7 +525,8 @@ module Bor
         a = row(me)
         emit "if #{a}.gone { fail cx.rt.elsewhere(\"saving a record that was destroyed\") }"
         emit "if cx.w.building(#{owner(me)}) { fail cx.rt.elsewhere(\"saving a record with new records built on it\") }"
-        emit "if v_check { if !#{w_valid(c)}(mut cx, me, v_ctx)? { return false } }"
+        # A save that fails is rolled back, and the rollback gives the record its attributes again: in their order.
+        emit "if v_check { if !#{w_valid(c)}(mut cx, me, v_ctx)? { if #{a}.saved && #{a}.ofix == 0 { #{a}.ofix = 1 }\nreturn false } }"
         in_own_tx(me) { "#{w_saving(c)}(mut cx, me)?" }
       end
     end
@@ -550,6 +551,7 @@ module Bor
       emit "if !ok {"
       emit "if outer && cx.w.wrote != n0 { if mine { cx.rt.undo_tx() } else { fail cx.rt.elsewhere(\"a change that a callback stopped after something was written\") } }"
       emit "cx.w.commits.truncate(c0)" # nothing of it is kept
+      emit "if #{row(me)}.saved && #{row(me)}.ofix == 0 { #{row(me)}.ofix = 1 }" if me.is_a?(V) && me.type.is_a?(Array) && me.type[0] == :obj
       emit "if cx.rt.in_tx { cx.rt.end_tx(mine)? }"
       emit "return false"
       emit "}"
@@ -566,6 +568,8 @@ module Bor
         own = cols(c).reject { |k| k.name == "id" || @app.model(c).ignored_columns.include?(k.name) }
         emit "if !#{before(c, :save, me)} { return false }"
         emit "if #{a}.saved {"
+        # Rails asks every attribute whether it changed here, before the callbacks of an update (orders.rb).
+        emit "if #{a}.ofix == 0 { #{a}.ord = cx.rt.ord_scan(#{a}.ord, #{w_dirty(c)}(mut cx, me)?, #{cols(c).size}, false) }"
         # Rails sets the time of change before the callbacks of an update, and only when something changed.
         if stamps(c).include?("updated_at")
           emit "let m0 = #{w_dirty(c)}(mut cx, me)?"
@@ -628,6 +632,8 @@ module Bor
       emit "#{a}.was = 0"
       emit "#{a}.mask = rt.Bits {}"
       emit "#{a}.born = #{born}"
+      # From now on the attributes stand in the order they were first touched; a new record's in that of its columns.
+      emit(born ? "#{a}.ofix = 2" : "if #{a}.ofix == 0 { #{a}.ofix = 1 }")
     end
     # A record with something to do when its transaction is kept. Twice in one transaction, Rails works out what it
     # was that happened to it; here that is left to Rails.
@@ -1100,6 +1106,7 @@ module Bor
         if (r = @app.reflection(c, s.to_s)) && r.polymorphic? then q = where(q, { r.foreign_type.to_sym => attr_raw(c, r.foreign_type, me) }, nil) end
       end
       q = hold("(if #{row(me)}.saved { cx.rt.rel_where(#{q.code}, #{text("#{cq(c, "id")} != ?")}, [rt.int_bind(#{row(me)}.c_id)]) } else { #{q.code} })", q.type)
+      unique_order(c, a2, o, me)
       if (cond = o[:conditions])
         node, file = @app.lambda_node(cond)
         raise Unsupported.new("uniqueness with conditions that use names from outside their block", "#{file}:#{node.location.start_line}") if closed_over(cond, node).any?
@@ -1987,6 +1994,8 @@ module Bor
             emit "cx.w.wrote += 1"
             names.each { |nm| emit "#{b}.c_#{nm} = .Some(cx.rt.now)"; emit "if #{b}.was != 0 { #{pool(c)}[(#{b}.was - 1).to_u64()].c_#{nm} = .Some(cx.rt.now) }" }
           end
+          # The times written first, then every other attribute asked whether it changed, and the changes applied.
+          emit "if #{b}.ofix == 0 { #{names.map { "#{b}.ord = cx.rt.ord_note(#{b}.ord, #{bit(c, _1)})" }.join("\n")}\n#{b}.ord = cx.rt.ord_scan(#{b}.ord, rt.Bits {}, #{cols(c).size}, false)\n#{b}.ofix = 1 }"
           run_hooks(c, :touch, :after, x)
           touch_parents(c, x, :touched)
           enroll(c, x, "2")

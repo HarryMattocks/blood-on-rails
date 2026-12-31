@@ -63,9 +63,11 @@ pub struct Rt {
     // headers the app sets and takes away, its cache rules (headers.rb), and whether the session is left alone
     heads: Vec<(str, str)>, noheads: Vec<str>, cc: Vec<i64>, no_session: bool, head_only: bool, staged: bool,
     // what the app's JSON escapes beside what JSON must: <, > and &, and the two line separators (set once, at the start)
-    json_html: bool, json_seps: bool,
+    json_html: bool, json_seps: bool, json_keep: (bool, bool), json_kept: bool,
     // what the app's own Ruby said, for each question once (values.c)
     told: Map<str, str>, told_size: u64,
+    /// The order in which the attributes of records read from the database were first touched (writes.blood, ord_*).
+    ords: Vec<Vec<u8>>,
     // the patterns of the program, read once each (ruby.blood), and the text one was last asked of
     rx_at: Map<u64, u64>, rxs: Vec<Pattern>, rx_text: u64, rx_plain: bool, rx_sound: bool,
     // statements made past what is kept (SQL with its values written in differs each time): finished when the next request first asks
@@ -95,12 +97,14 @@ pub fn Rt.new(db: u64) -> Rt {
         params: [], slots: [], binds: [], rels: [], given: [], unsure: false, failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_read: false,
-        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, squeeze: 0, packs: 0, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, touched: false, lang: 0, front: nil, front_key: nil, said: nil, said_key: nil,
+        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, json_keep: (true, true), json_kept: false, ords: [], told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, squeeze: 0, packs: 0, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, touched: false, lang: 0, front: nil, front_key: nil, said: nil, said_key: nil,
     }
 }
 
 /// Forgets the last request. Text of the program itself, put there at the start, stays.
 pub fn Rt.reset(mut r: Rt) {
+    r.json_escaped()
+    r.ords.clear()
     r.own = 4_294_967_295
     r.rx_text = 18_446_744_073_709_551_615
     r.text.truncate(r.keep)
@@ -363,6 +367,19 @@ pub fn Rt.slot(mut r: Rt, name: S) -> Option<S> {
     .Some(r.done(at))
 }
 
+/// JSON as render json: writes it in Rails 8.1 (escape_json_responses false): nothing escaped. The app's own way is
+/// kept and comes back after it, or when the next request starts.
+pub fn Rt.json_plain(mut r: Rt) {
+    if !r.json_kept { r.json_keep = (r.json_html, r.json_seps)
+        r.json_kept = true }
+    r.json_html = false
+    r.json_seps = false
+}
+pub fn Rt.json_escaped(mut r: Rt) {
+    if r.json_kept { r.json_html = r.json_keep.0
+        r.json_seps = r.json_keep.1
+        r.json_kept = false }
+}
 /// JSON text, escaped as Rails does: also <, >, & and the two line separators, where the app has Rails escape them
 /// (escape_html_entities_in_json, escape_js_separators_in_json).
 pub fn Rt.json(mut r: Rt, s: S) {

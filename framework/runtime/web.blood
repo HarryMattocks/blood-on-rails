@@ -268,6 +268,8 @@ pub fn Rt.verify_csrf(mut r: Rt) needs { crypt.Ssl } fails { Raise } {
 /// No cookie is no session. One that is there and cannot be read here is not taken for "no session": Rails may
 /// read it (another key in rotation, another way of sealing), so Rails answers.
 fn Rt.load_session(mut r: Rt, header: str, conf: Config) needs { crypt.Ssl } fails { Raise } {
+    // An app without cookies (session_name "") reads none.
+    if conf.session_name.is_empty() { return }
     let .Some(raw) = http.Cookie.get(header, conf.session_name) else { return }
     if raw.is_empty() { return }
     let .Some(v) = read_cookie(header, conf) else { fail r.elsewhere("a session cookie that compiled code cannot read") }

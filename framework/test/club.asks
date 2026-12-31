@@ -88,6 +88,9 @@ def fragments(tag):
     for k, p in enumerate(["","?fresh=1","?keep=no","?n=5","?shelf=x","?shelf=x","?n=5&keep=no","","/cards","/cards","/cards?plain=1","/house","/house?house=1","/house?house=1","/house","/hand","/hand","/hand?shelf=y"]):
         go("fragments %s %s %d" % (tag, p, k), get("/fragments" + p + ("&" if "?" in p else "?") + "stamp=%s%d" % (tag, k)))
 fragments("a")
+for k,h in enumerate(["none","title","two","same","asked","was","named","failed","touch","twice","reload","title"]):
+    go("order of attributes, "+h,get("/orders/%s?n=%d&id=%d" % (h,k,5+k%3)))
+go("order of a new record",get("/orders/made?n=1")); go("render json:, nothing escaped",get("/orders/text?n=%3Cb%3E%E2%80%A8")); go("a controller without cookies",get("/feeds?at=%3Ci%3E",Cookie="_club_session=x"))
 go("scripts of a rails-new head",get("/scripts")); go("scripts, HEAD",lambda c:c.ask("HEAD","/scripts"))
 for p in ["seen?tags=sand,love,sand,rain,love","seen?tags=","seen?tags=day","seen","seen?tags=a,b1,caf%C3%A9,x+y,%E2%80%93,zz,q","seen?tags=one,two","pill?text=a%3Cb&strong=1","pill?text=plain","bare?text=%3Cb%3E","bare"]: go("library "+p,get("/library/"+p))
 for f,t in [(0,0),(0,4),(0,5),(9,0),(0,19),(0,29),(0,30),(0,39),(0,59),(0,60),(0,89),(0,90),(0,2699),(0,2700),(0,5399),(0,5400),(0,86399),(0,86400),(0,151199),(0,151200),(0,2591999),(0,2592000),(0,5183999),(0,5184000),(0,31535999),(0,31536000),(1700000000,1740000000),(951782400,1109635200),(0,43000000),(0,55000000),(0,63000000),(1078099200,1456790400),(5,-200000)]: go("library ago %d %d"%(f,t),get("/library/ago?from=%d&to=%d"%(f,t)))

@@ -28,7 +28,7 @@ module Bor
     def sig(name, args, ret) = "fn #{name}(mut cx: Cx#{args}) -> #{ret} needs { #{NEEDS} } fails { rt.Raise } {"
 
     def struct(c)
-      ["@derive(Copy) pub struct R_#{flat(c)} { saved: bool = false, mask: rt.Bits = rt.Bits {}, #{belongs(c).map { |r| "a_#{r.name}: Option<u32> = .None, " }.join}#{cols(c).map { |k| "c_#{k.name}: Option<#{blood(k.type)}> = .None" }.join(", ")}#{remembered(c).map { |k, t| ", i_#{k}: #{blood(opt(t))} = #{zero(opt(t))}" }.join} }"]
+      ["@derive(Copy) pub struct R_#{flat(c)} { saved: bool = false, mask: rt.Bits = rt.Bits {}, ord: u32 = 0, ofix: u8 = 0, #{belongs(c).map { |r| "a_#{r.name}: Option<u32> = .None, " }.join}#{cols(c).map { |k| "c_#{k.name}: Option<#{blood(k.type)}> = .None" }.join(", ")}#{remembered(c).map { |k, t| ", i_#{k}: #{blood(opt(t))} = #{zero(opt(t))}" }.join} }"]
     end
     def select(c) = "SELECT #{cols(c).map { |k| "\"#{@app.table(c)}\".\"#{k.name}\"" }.join(", ")} FROM \"#{@app.table(c)}\""
 

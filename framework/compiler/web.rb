@@ -292,7 +292,14 @@ module Bor
       if (opts.key?(:json) || opts.key?(:plain)) && (more = opts.keys - %i[json plain status location layout]).any? then nope("render with #{more.join(", ")}", n) end
       if opts[:json]
         emit "cx.rt.ctype = \"application/json; charset=utf-8\""
+        # Rails 8.1's defaults (escape_json_responses false): render json: escapes neither <, >, & nor the line
+        # separators. Elsewhere, and in JSON written by templates, what the app's JSON settings say.
+        k = Object.const_get(@fn.raw_cls)
+        note(:cattr, :escape_json_responses)
+        plain = k.respond_to?(:escape_json_responses?) && !k.escape_json_responses?
+        emit "cx.rt.json_plain()" if plain
         json(expr(opts[:json]))
+        emit "cx.rt.json_escaped()" if plain
         emit "cx.rt.performed = true"
       elsif opts[:plain]
         emit "cx.rt.ctype = \"text/plain; charset=utf-8\""

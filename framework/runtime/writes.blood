@@ -1274,3 +1274,39 @@ pub fn w_jobs_keep(mut r: Rt, mut w: Wr) needs { Sqlite, crypt.Ssl, std.sys.Cloc
         }
     }
 }
+
+// ---------- the order of a record's attributes ----------
+// A record read from the database keeps its attributes lazily: they are listed in the order of its columns until a
+// save applies its changes, and from then on in the order they were first touched (written, or asked whether they
+// changed), the rest after them in the order of the columns. `at` is the record's list, 0 for none yet.
+
+/// The column `col` touched; the record's list, made where it had none.
+pub fn Rt.ord_note(mut r: Rt, at: u32, col: u8) -> u32 {
+    let i = at
+    if i == 0 { r.ords.push([])
+        i = r.ords.len().to_u32() }
+    let k = (i - 1).to_u64()
+    for x in r.ords[k] { if x == col { return i } }
+    r.ords[k].push(col)
+    i
+}
+/// Every column in order, as a scan of the changes asks each, up to the first that changed where `any`.
+pub fn Rt.ord_scan(mut r: Rt, at: u32, changed: Bits, n: u8, any: bool) -> u32 {
+    let i = at
+    for c in 0..n.to_u64() {
+        i = r.ord_note(i, c.to_u8())
+        if any && changed.has(c) { break }
+    }
+    i
+}
+/// The column at place `p` of `n` in the order of a record whose order is fixed: its list, then the others.
+pub fn Rt.ord_col(r: Rt, at: u32, n: u8, p: u8) -> u8 {
+    let seen = Bits {}
+    let m: u64 = 0
+    if at != 0 { for x in r.ords[(at - 1).to_u64()] { if m == p.to_u64() { return x }
+        seen = seen.with(x.to_u64())
+        m += 1 } }
+    for c in 0..n.to_u64() { if !seen.has(c) { if m == p.to_u64() { return c.to_u8() }
+        m += 1 } }
+    p
+}
