@@ -6,3 +6,11 @@
   <aside class="margin"><b><%= word %></b> &amp; <%= params[:key] %> <%= tag.i("made <#{params[:n].to_i}>") %></aside>
 <% end end %>
 <p>after <%= params[:n].to_i %></p>
+<%= Margin.kept("#{params[:key]}-foot", params[:n].to_i > 2,
+      expires_in: 45) do
+      words, count = params[:key].to_s.split, params[:n].to_i
+      capture do %>
+  <footer><% words.each do |w| %><u><%= w %></u><% end %> <%= count %> &copy;</footer>
+<%    end
+    end.html_safe %>
+<p><%= Margin.kept(params[:key].to_s, "none") { params[:n].to_i > 3 ? "late" : nil }.inspect %></p>

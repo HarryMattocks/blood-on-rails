@@ -295,7 +295,23 @@ module Bor
       lists = %i[ACCEPTABLE_ELEMENTS ALLOWED_ELEMENTS ALLOWED_ELEMENTS_WITH_LIBXML2].filter_map { Loofah::HTML5::SafeList.const_get(_1).to_a if Loofah::HTML5::SafeList.const_defined?(_1) }
       " #{(HTML_NAMES + lists.flatten.map { _1.to_s.downcase }).uniq.sort.join(" ")} "
     end
+    # <%= Margin.kept(key) do %> ... <% end.html_safe %>: what is called on the end of the block is called on what the
+    # method gives, and that is what the page writes, as Ruby reads Action View's own `append= Margin.kept(key) do`.
+    def written_whole(n)
+      (@written_whole ||= {}.compare_by_identity).fetch(n) do
+        root = n
+        root = root.receiver while root.receiver.is_a?(Prism::CallNode) && root.receiver.receiver
+        w = root.receiver if root.is_a?(Prism::CallNode)
+        x = w.arguments&.arguments if w.is_a?(Prism::CallNode) && w.receiver.nil? && %i[__e __r].include?(w.name) && w.block.is_a?(Prism::BlockNode)
+        @written_whole[n] = if x && x.size == 1 && x[0].is_a?(Prism::CallNode) && x[0].block.nil?
+          inner = x[0].copy(block: w.block)
+          chain = ->(c) { c.equal?(root) ? c.copy(receiver: inner) : c.copy(receiver: chain.(c.receiver)) }
+          w.copy(arguments: w.arguments.copy(arguments: [chain.(n)]), block: nil)
+        end
+      end
+    end
     def on_call_node(n, used: true)
+      if n.receiver.is_a?(Prism::CallNode) && view? && (whole = written_whole(n)) then return on_call_node(whole, used:) end
       a = n.arguments&.arguments || []
       plain = n.name == :text && !n.block && a.size == 1 && a[0].is_a?(Prism::KeywordHashNode) && a[0].elements.size == 1 &&
               (e = a[0].elements[0]).is_a?(Prism::AssocNode) && e.key.is_a?(Prism::SymbolNode) && e.key.unescaped == "encode_special_chars" && e.value.is_a?(Prism::FalseNode)
