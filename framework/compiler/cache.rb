@@ -9,7 +9,7 @@ module Bor
   # does not compile.
   module Cached
     STORES = { "solid" => 1, "memory" => 2, "null" => 3 }
-    PLAIN = %i[nil bool int float str sym]
+    PLAIN = %i[nil bool int float str sym safe]
 
     def cache_store
       @cache_store ||= begin
@@ -225,6 +225,7 @@ module Bor
       when :float then [4]
       when :str then [5]
       when :sym then [6]
+      when :safe then [14]
       when :mvl then [7]
       when :mvh then [8]
       else arr?(t) || tup?(t) ? [7] : hash?(t) ? [8] : opt?(t) ? [0, *cached_kinds(t[1])] : any?(t) ? t[1].flat_map { cached_kinds(_1) }.uniq : nope("#{show(t)} out of the cache")
@@ -248,8 +249,8 @@ module Bor
       when t == :float
         emit "if #{k} != 4 { #{other} }"
         hold("cx.rt.mv_f(#{x})", :float)
-      when t == :str || t == :sym
-        emit "if #{k} != #{t == :str ? 5 : 6} { #{other} }"
+      when t == :str || t == :sym || t == :safe
+        emit "if #{k} != #{{ str: 5, sym: 6, safe: 14 }[t]} { #{other} }"
         hold("cx.rt.mv_s(#{x})", t)
       when kept_whole?(t)
         emit "if #{k} != #{t == :mvl ? 7 : 8} { #{other} }"

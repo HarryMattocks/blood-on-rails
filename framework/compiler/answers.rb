@@ -504,6 +504,17 @@ module Bor
       end
     end
 
+    # <%= Kept.fetch(reader, :key) do %> ... <% end %>: a method of one of the app's own modules written with a block
+    # of the page. The block is the method's (it yields to it), as with a helper of the app's own.
+    def write_node(x, block = nil, raw = false)
+      if block && view? && x.is_a?(Prism::CallNode) && x.block.nil? && (x.receiver.is_a?(Prism::ConstantReadNode) || x.receiver.is_a?(Prism::ConstantPathNode)) &&
+         (k = (@app.const(x.receiver.slice.delete_prefix("::"), @fn.mod) rescue nil)).is_a?(Module) && @app.find_def(k, x.name, singleton: true)
+        x = (@with_block ||= {}.compare_by_identity)[x] ||= x.copy(block: block)
+        block = nil
+      end
+      super
+    end
+
     # Pair.new(*list), for a Data or Struct with no initialize of its own and a list whose length is only known when
     # it runs: with one thing for each member it is made of them; with any other number, or with what is no list, it
     # is Rails' to say.

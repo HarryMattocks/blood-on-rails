@@ -30,14 +30,14 @@ pub struct Cache {
     prefix: str, max_key: u64, sha_keys: bool, threshold: i64, compress: bool, expires_in: f64,
     seen: Vec<CacheSeen>, done: Vec<CacheDone>,
     keys: Map<str, u64>, vals: Vec<Vec<u8>>, own_keys: Map<str, u64>, own_vals: Vec<Vec<u8>>, own_count: Vec<(i64, i64)>,
-    nodes: Vec<Mv>, lists: Vec<Vec<u32>>, syms: Vec<S>, objs: Vec<u32>, floats: Vec<(u64, u32)>, count: u32, e: S,
+    nodes: Vec<Mv>, lists: Vec<Vec<u32>>, syms: Vec<S>, objs: Vec<u32>, floats: Vec<(u64, u32)>, count: u32, e: S, safe: S,
     // for times: the names Marshal writes with them, where "UTC" stands among what was written, and each zone's name
     words: Vec<S>, utc_at: i64, zone_at: Vec<(S, u32)>,
 }
 pub fn Cache.new() -> Cache {
     Cache { kind: 0, own_db: false, pg: false, db: 0, place: "", table: "solid_cache_entries", stmts: Map.new(),
         prefix: "", max_key: 1024, sha_keys: true, threshold: 1024, compress: true, expires_in: 0.0 - 1.0,
-        seen: [], done: [], keys: Map.new(), vals: [], own_keys: Map.new(), own_vals: [], own_count: [], nodes: [], lists: [], syms: [], objs: [], floats: [], count: 0, e: S { v: 0 }, words: [], utc_at: 0 - 1, zone_at: [] }
+        seen: [], done: [], keys: Map.new(), vals: [], own_keys: Map.new(), own_vals: [], own_count: [], nodes: [], lists: [], syms: [], objs: [], floats: [], count: 0, e: S { v: 0 }, safe: S { v: 0 }, words: [], utc_at: 0 - 1, zone_at: [] }
 }
 
 // ---------- values ----------
@@ -47,6 +47,8 @@ pub fn Rt.mv_bool(mut r: Rt, b: bool) -> u32 { r.mv(Mv { kind: if b { 1 } else {
 pub fn Rt.mv_int(mut r: Rt, n: i64) -> u32 { r.mv(Mv { kind: 3, n, f: 0.0, s: S { v: 0 }, at: 0 }) }
 pub fn Rt.mv_float(mut r: Rt, f: f64) -> u32 { r.mv(Mv { kind: 4, n: 0, f, s: S { v: 0 }, at: 0 }) }
 pub fn Rt.mv_str(mut r: Rt, s: S) -> u32 { r.mv(Mv { kind: 5, n: 0, f: 0.0, s, at: 0 }) }
+/// HTML that is safe to write as it is (ActiveSupport::SafeBuffer): kind 14.
+pub fn Rt.mv_safe(mut r: Rt, s: S) -> u32 { r.mv(Mv { kind: 14, n: 0, f: 0.0, s, at: 0 }) }
 pub fn Rt.mv_sym(mut r: Rt, s: S) -> u32 { r.mv(Mv { kind: 6, n: 0, f: 0.0, s, at: 0 }) }
 pub fn Rt.mv_time(mut r: Rt, t: i64, zone: S, ahead: i64) -> u32 { r.mv(Mv { kind: 10, n: t, f: ahead.to_f64(), s: zone, at: 0 }) }
 pub fn Rt.mv_date(mut r: Rt, days: i64) -> u32 { r.mv(Mv { kind: 12, n: days, f: 0.0, s: S { v: 0 }, at: 0 }) }
@@ -168,6 +170,18 @@ fn Rt.mar_value(mut r: Rt, x: u32) needs { crypt.Ssl } fails { Raise } {
         r.mar_sym(r.cache.e)
         r.text.push_byte('T')
     }
+    else if m.kind == 14 {
+        // As Ruby writes a SafeBuffer: a text of that class, in UTF-8.
+        r.cache.count += 1
+        r.text.push_byte('I')
+        r.text.push_byte('C')
+        r.mar_sym(r.cache.safe)
+        r.text.push_byte('"')
+        r.mar_bytes(m.s)
+        r.text.push_byte(6)
+        r.mar_sym(r.cache.e)
+        r.text.push_byte('T')
+    }
     else if m.kind == 9 { r.cache.count += 1
         r.text.push_byte('"')
         r.mar_bytes(m.s) }
@@ -278,6 +292,7 @@ pub fn Rt.marshal(mut r: Rt, x: u32) -> S needs { crypt.Ssl } fails { Raise } {
     r.cache.count = 0
     // The name of a text's encoding, made before the bytes are begun: nothing else may be written among them.
     r.cache.e = r.str("E")
+    r.cache.safe = r.str("ActiveSupport::SafeBuffer")
     let at = r.begin()
     r.text.push_byte(4)
     r.text.push_byte(8)
@@ -394,6 +409,11 @@ fn Rt.unmar_value(mut r: Rt, base: u64, b: [u8], mut pos: u64, depth: u32) -> u3
         return x }
     if c == 'I' {
         // A text with what it is written in: E true for UTF-8, false for ASCII. Any other writing is Rails' to read.
+        // A text of the class Rails keeps safe HTML in is read as that.
+        let safe = pos < b.len() && b[pos] == 'C'
+        if safe { pos += 1
+            let class = r.unmar_sym(base, b, mut pos)?
+            if !r.reads(class, "ActiveSupport::SafeBuffer") { fail r.elsewhere("a cached value of a kind compiled code does not read") } }
         if pos >= b.len() || b[pos] != '"' { fail r.elsewhere("a cached value of a kind compiled code does not read") }
         let x = r.unmar_value(base, b, mut pos, depth + 1)?
         let n = r.unmar_long(b, mut pos)?
@@ -401,7 +421,7 @@ fn Rt.unmar_value(mut r: Rt, base: u64, b: [u8], mut pos: u64, depth: u32) -> u3
             let name = r.unmar_sym(base, b, mut pos)?
             let v = r.unmar_value(base, b, mut pos, depth + 1)?
             let k = r.mv_kind(v)
-            if r.reads(name, "E") && (k == 1 || k == 2) { r.cache.nodes[x.to_u64()].kind = 5 }
+            if r.reads(name, "E") && (k == 1 || k == 2) { r.cache.nodes[x.to_u64()].kind = if safe { 14 } else { 5 } }
             else { fail r.elsewhere("a cached text that is not UTF-8") }
         }
         return x

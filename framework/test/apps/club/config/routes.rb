@@ -40,6 +40,7 @@ Rails.application.routes.draw do
   get "library/shelf" => "library#shelf"
   get "library/lines" => "library#lines"
   get "library/stamps" => "library#stamps"
+  get "library/margin" => "library#margin"
   get "library/pinned" => "library#pinned"
   get "library/held" => "library#held"
   get "library/spread" => "library#spread"

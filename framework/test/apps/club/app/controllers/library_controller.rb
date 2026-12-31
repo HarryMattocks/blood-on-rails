@@ -63,6 +63,10 @@ class LibraryController < ApplicationController
 
   def topic = render(:guide)
 
+  # A margin of the page, made once by a block of the page and kept as markup (Margin).
+  def margin
+  end
+
   def knock = render(plain: "Come in, #{request.remote_ip}")
 
   # A second limit, by the client's network rather than its address: an IPv6 line counts as its /64.
@@ -352,6 +356,7 @@ class LibraryController < ApplicationController
                 when "days" then Rails.cache.fetch("desk/days/#{key}") { made = "made"; [ Date.new(1999, 12, 31), Date.new(2026, 1, 2), Date.new(1969, 7, 20) ] }.map(&:to_s).join(" ")
                 when "set" then Rails.cache.fetch("desk/set/#{key}") { made = "made"; Shelf::ALL.map { |b| "#{b.slug}:#{key.size}" }.to_set }.then { |s| "#{s.size} #{s.include?("#{Shelf::ALL.first.slug}:#{key.size}")} #{s.to_a.join(",")}" }
                 when "noset" then Rails.cache.fetch("desk/noset/#{key}") { made = "made"; Shelf::ALL.map(&:pages).select { |p| p < 0 }.to_set }.size.to_s
+                when "html" then Rails.cache.fetch("desk/html/#{key}") { made = "made"; "<b>#{ERB::Util.html_escape(key)}</b> &amp; caf\u00e9".html_safe }.then { |h| "#{h.html_safe?} #{ERB::Util.html_escape(h)}" }
                 when "moments"
                   both = Rails.cache.fetch("desk/moments/#{key}") { made = "made"; [ Article.order(:id).first.created_at, Article.order(:id).first.created_at, Article.order(:id).first.updated_at ] }
                   both.map { |t| t.iso8601(3) }.join(" ")

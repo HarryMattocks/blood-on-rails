@@ -1,0 +1,8 @@
+<% content_for :title, "Margin" %>
+<%= Margin.kept(params[:key].to_s, I18n.locale,
+      expires_in: (params[:long].present? ? 120 : 30)) do
+      word = params[:key].to_s.upcase
+      capture do %>
+  <aside class="margin"><b><%= word %></b> &amp; <%= params[:key] %> <%= tag.i("made <#{params[:n].to_i}>") %></aside>
+<% end end %>
+<p>after <%= params[:n].to_i %></p>
