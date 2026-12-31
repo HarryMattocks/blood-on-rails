@@ -441,6 +441,8 @@ module Bor
     # A hash the compiler held, as one of the program.
     def to_hash(v, t = nil)
       return v unless v.type == :options
+      # A large one that a constant holds is made once, when the program starts (objects.rb).
+      if (x = @of_const&.[](v)) && x.size > 12 && !unkept?(v) then return kept(v, x, t) end
       t ||= real_type(v)
       h = hash_new(t[1], t[2])
       v.lit.each do |k, x|

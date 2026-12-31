@@ -558,11 +558,6 @@ module Bor
       @kept[x] = [V.new("cx.#{name}", t || own), v, name]
       @kept[x][0]
     end
-    def to_hash(v, t = nil)
-      x = v.type == :options && @of_const[v]
-      return kept(v, x, t) if x && x.size > 12 && !unkept?(v)
-      super
-    end
     def from_ruby(x)
       if x.is_a?(Hash) || x.is_a?(Array)
         v = super

@@ -37,7 +37,20 @@ module Bor
       super
     end
 
+    # What needs no working out may be looked at as often as one likes.
+    SAID = [Prism::SymbolNode, Prism::StringNode, Prism::IntegerNode, Prism::LocalVariableReadNode, Prism::NilNode, Prism::TrueNode, Prism::FalseNode, Prism::SelfNode, Prism::ConstantReadNode, Prism::ConstantPathNode,
+            Prism::SplatNode, Prism::KeywordHashNode, Prism::BlockArgumentNode, Prism::InstanceVariableReadNode].freeze
     def options_call(me, n, args, used)
+      # Each thing a held hash is asked with is worked out once, however often it is looked at to decide.
+      if @fn.kind != :middleware && args.any? { |a| a.is_a?(Prism::Node) && SAID.none? { a.is_a?(_1) } }
+        args = args.map do |a|
+          next a if !a.is_a?(Prism::Node) || SAID.any? { a.is_a?(_1) }
+          v = expr(a)
+          v = held(v) if v.code && !v.parts && v.lit.nil? && !static?(v)
+          given(v, a)
+        end
+        n = Hashes::Rewritten.new(n, args, n.block, n.name)
+      end
       return hash_call(to_hash(me), n, args, used) if n.name == :except && args.size == 1 && args[0].is_a?(Prism::SplatNode) && me.lit && !(args[0].expression && expr(args[0].expression).lit.is_a?(Array))
       super
     end

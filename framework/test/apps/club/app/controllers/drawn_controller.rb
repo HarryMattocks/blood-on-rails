@@ -15,6 +15,7 @@ class DrawnController < ApplicationController
     when "text" then render "drawn/plain", formats: :text, layout: false
     when "words" then words
     when "walked" then walked
+    when "once" then once_each
     when "either" then either
     when "tallied" then tallied
     when "ruled" then ruled
@@ -105,6 +106,11 @@ class DrawnController < ApplicationController
     render plain: [ index["none"].inspect, bare["none"].inspect, index.size, index.map { |k, v| "#{k}:#{v.sum}" }.join(","), kinds.join("+") ].join(" ")
   end
   # One list, or another whose things may be missing.
+  def once_each
+    keys = params[:keys].to_s.split(",")
+    got = [ KINDS_OF[keys.shift], KINDS_OF.key?(keys.shift), KINDS_OF.fetch(keys.shift || "all"), Places::KNOWN[keys.shift], Places::PLAIN.key?(keys.shift), { "few" => 1, "all" => 2 }[keys.shift] ]
+    render plain: "#{got.map(&:inspect).join("|")} #{keys.join("+")}"
+  end
   def either
     numbers = params[:n].to_s.split(",").map(&:to_i).presence || Note.order(:id).limit(3).map(&:entry_id)
     kept = Array(params[:n].presence&.split(",")).map(&:to_i)
