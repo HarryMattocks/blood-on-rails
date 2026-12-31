@@ -93,6 +93,7 @@ module Bor
       when :with_indifferent_access then return V.new(hold("cx.rt.json_only(#{me.code}, '{')?", me.type).code, :jsonx, :both)
       when :symbolize_keys, :deep_symbolize_keys then return V.new(hold("cx.rt.json_only(#{me.code}, '{')?", me.type).code, :jsonx)
       when :to_s then return hold("cx.rt.json_text(#{me.code})?", :str) if args.empty?
+      when :inspect then return hold("cx.rt.json_inspect(#{me.code})?", :str) if args.empty?
       when :to_i then return hold("cx.rt.json_to_i(#{me.code})?", :int) if args.empty?
       when :to_f then return hold("cx.rt.json_to_f(#{me.code})?", :float) if args.empty?
       when :slice

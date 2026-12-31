@@ -886,6 +886,7 @@ module Bor
       when :int, :float, :bool then settle(V.new(nil, :str, nil, [v]))
       when :str, :safe then hold("cx.rt.inspect(#{v.code})?", :str)
       when :sym then hold("cx.rt.inspect_sym(#{v.code})?", :str)
+      when :json, :jsonx then hold("cx.rt.json_inspect(#{v.code})?", :str)
       when :date then settle(typed_call(v, d = Prism.parse("x.strftime('%a, %d %b %Y')").value.statements.body[0], d.arguments.arguments, true))
       else
         nope("`inspect` on #{show(v.type)}", n) unless v.type.is_a?(Array)

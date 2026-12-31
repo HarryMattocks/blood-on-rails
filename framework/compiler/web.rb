@@ -595,18 +595,20 @@ module Bor
       (@headers ||= {})[name.to_s.downcase] = true
       hold("cx.rt.header(#{q(name.to_s.downcase)})", [:opt, :str])
     end
-    # The session holds text here; anything else in it is kept as it is.
+    # What stands under a name of the session is a text, a number, true or false, or more: known only while the program
+    # runs, so it is read as a JSON value is (json.rb): each use says what it needs, and a value that is something
+    # else sends the request to Rails. What compiled code puts there is text; anything else is kept as it is.
     def do_session(_n, _a) = V.new("0", :session)
     def session_call(_me, n, args, _used)
       k = q(expr(args[0]).lit.to_s)
       case n.name
-      when :[] then hold("cx.rt.session_get(#{k})?", [:opt, :str])
+      when :[] then hold("cx.rt.session_json(#{k})", [:opt, :json])
       when :[]=
         v = settle(expr(args[1]))
         nope("#{show(v.type)} in the session", n) unless bare(v.type) == :str
         emit(opt?(v.type) ? "if #{v.code} is .Some(x) { cx.rt.session_set(#{k}, x) } else { cx.rt.session_drop(#{k}) }" : "cx.rt.session_set(#{k}, #{v.code})")
         v
-      when :delete then v = hold("cx.rt.session_get(#{k})?", [:opt, :str]); emit "cx.rt.session_drop(#{k})"; v
+      when :delete then v = hold("cx.rt.session_json(#{k})", [:opt, :json]); emit "cx.rt.session_drop(#{k})"; v
       end
     end
     def do_cookies(_n, _a) = V.new("", :cookies)

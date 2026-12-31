@@ -515,6 +515,16 @@ module Bor
       end
       super
     end
+    # An address that came out of the session (redirect_to session.delete(:return_to) || root_url) is a text there, or
+    # the request is Rails'.
+    def address(v, full: false)
+      t = v.type
+      text = ->(x) { json?(x.type) ? hold("cx.rt.json_str(#{x.code})?", :str) : x }
+      return super(text.(held(v)), full:) if json?(t)
+      return super(settle(fan(held(v), &text)), full:) if any?(t) && kinds_of(t).any? { json?(_1) }
+      super
+    end
+
     # ---------- a constant that holds what the program cannot hold ----------
 
     # REDIS = Redis.new(url: ...) where there is one and nil where there is none: an object of a gem, which is another

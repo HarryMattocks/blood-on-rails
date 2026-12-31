@@ -899,6 +899,16 @@ pub fn Rt.session_get(mut r: Rt, key: str) -> Option<S> fails { Raise } {
     } }
     .None
 }
+/// What stands under a name of the session, as the JSON it is kept in; nothing for no name and for null.
+pub fn Rt.session_json(mut r: Rt, key: str) -> Option<S> {
+    r.looked()
+    for i in 0..r.more.len() { if r.more[i].0 == key {
+        let v = r.more[i].1.clone()
+        if v == "null" { return .None }
+        return .Some(r.str(v))
+    } }
+    .None
+}
 pub fn Rt.session_drop(mut r: Rt, key: str) {
     // Nothing under a name and no name at all are the same session to Ruby.
     for i in 0..r.more.len() { if r.more[i].0 == key && r.more[i].1 != "null" { r.changed = true } }

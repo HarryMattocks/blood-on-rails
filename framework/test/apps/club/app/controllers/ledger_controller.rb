@@ -20,7 +20,9 @@ class LedgerController < ApplicationController
   # with its new end and nothing is written. `plain` looks at nothing, so no cookie is set.
   def kept
     return render(plain: "not looked at") if params[:plain]
-    render plain: "#{session[:seen]} #{session[:none].inspect} #{session[:seen].to_s.size}"
+    # A number in the session: counted with, asked whether it is there, written out, and looked up by.
+    number = "#{session[:count].to_i + 1} #{session[:count].present?} #{session[:count].inspect} #{User.find_by(id: session[:count])&.name.inspect}"
+    render plain: "#{session[:seen]} #{session[:none].inspect} #{session[:seen].to_s.size} #{number}"
   end
 
   # The articles of a round, which it has through its pieces: loaded beforehand (`includes`, `preload`, under the

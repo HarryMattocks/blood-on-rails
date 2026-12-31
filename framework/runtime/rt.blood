@@ -1872,6 +1872,13 @@ pub fn Rt.json_text(mut r: Rt, s: S) -> S fails { Raise } {
     // Ruby writes a number with a point its own way, and a hash or a list too.
     fail r.elsewhere("a JSON value as a text")
 }
+/// What `inspect` writes of a JSON value that is a text, a whole number, true or false.
+pub fn Rt.json_inspect(mut r: Rt, s: S) -> S fails { Raise } {
+    if r.json_starts(s, '"') { let t = r.js_plain(s)?
+        return r.inspect(t)? }
+    if r.json_number(s, 1) || r.json_starts(s, 't') || r.json_starts(s, 'f') { return s }
+    fail r.elsewhere("inspect of a JSON value that is more than a text or a whole number")
+}
 pub fn Rt.json_to_i(mut r: Rt, s: S) -> i64 fails { Raise } {
     if r.json_number(s, 1) && s.len() <= 18 { return number_in(r.view(s), 0, s.len()) }
     if r.json_number(s, 2) { let f = r.json_float(s)?
