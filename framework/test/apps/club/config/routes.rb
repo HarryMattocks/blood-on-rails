@@ -5,6 +5,7 @@ Rails.application.routes.draw do
   get "ledger/fields" => "ledger#fields"
   get "ledger/pins" => "ledger#pins"
   get "ledger/kept" => "ledger#kept"
+  get "ledger/rounds" => "ledger#rounds"
   post "ledger/pins" => "ledger#pin"
   post "ledger" => "ledger#create"
   patch "ledger/:id" => "ledger#update"

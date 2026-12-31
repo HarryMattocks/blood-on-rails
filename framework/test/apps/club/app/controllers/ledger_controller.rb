@@ -23,6 +23,30 @@ class LedgerController < ApplicationController
     render plain: "#{session[:seen]} #{session[:none].inspect} #{session[:seen].to_s.size}"
   end
 
+  # The articles of a round, which it has through its pieces: loaded beforehand (`includes`, `preload`, under the
+  # round of each piece, by a preloader afterwards) they stand in the pieces' order; asked one round at a time they
+  # stand as the database gives them. What is asked further of them (where, order, count) asks the database again.
+  def rounds
+    rounds = case params[:how]
+    when "included" then Round.includes(:articles).order(:id).to_a
+    when "preloaded" then Round.preload(:articles).order(id: :desc).to_a
+    when "one" then Round.includes(:articles).where(name: params[:name].to_s).to_a
+    when "after"
+      found = Round.order(:id).to_a
+      found.first.articles.to_a if params[:read]
+      ActiveRecord::Associations::Preloader.new(records: found, associations: :articles).call
+      found
+    else Round.order(:id).to_a
+    end
+    out = rounds.map { |r| round_line(r) }
+    if params[:how] == "nested"
+      out = RoundPiece.includes(round: [ :articles ]).order(id: :desc).map { |piece| "#{piece.id} #{round_line(piece.round)}" }
+    end
+    # One that has many through each of its many: the comments on a user's articles.
+    out = User.includes(:received).order(id: :desc).map { |u| "#{u.name}: #{u.received.map(&:id).join(",")} (#{u.received.size})" } if params[:how] == "received"
+    render plain: out.join("\n")
+  end
+
   # Every field a form may have, and the tags that stand without one.
   def fields
     @entry = Entry.find_by(id: params[:id]) || Entry.new(kind: :expense, day: Date.new(2026, 5, 17), title: "A <new> one")
@@ -493,6 +517,11 @@ class LedgerController < ApplicationController
       out << kept_words.size.to_s
       out << marks(class: "x").keys.join("+") << marks(data: { a: "b" }, class: "y").map { |k, v| "#{k}=#{v}" }.join("+") << nil.to_a.size.to_s << nil.to_h.size.to_s
       out
+    end
+    def round_line(round)
+      all = round.articles
+      later = all.where("articles.id > 2").order(id: :desc).map(&:id)
+      "#{round.name}: #{all.map(&:id).join(",")} (#{all.size}, #{all.count}, #{all.any?}, #{all.first&.id}, #{all.last&.id}, #{all.to_a.size}) #{later.join(",")} #{round.articles.map(&:title).first}"
     end
     def kept_words
       return [] unless params[:kept]

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_31_070000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_31_080000) do
   create_table "action_text_rich_texts", force: :cascade do |t|
     t.text "body"
     t.datetime "created_at", null: false
@@ -86,6 +86,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_070000) do
     t.datetime "updated_at", null: false
     t.index ["session_id"], name: "index_kept_sessions_on_session_id", unique: true
     t.index ["updated_at"], name: "index_kept_sessions_on_updated_at"
+  end
+
+  create_table "round_pieces", force: :cascade do |t|
+    t.integer "round_id", null: false
+    t.integer "article_id"
+    t.index ["round_id", "article_id"], name: "index_round_pieces_on_round_id_and_article_id"
+  end
+
+  create_table "rounds", force: :cascade do |t|
+    t.string "name", null: false
   end
 
   create_table "sessions", force: :cascade do |t|

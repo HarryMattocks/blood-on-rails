@@ -70,6 +70,10 @@ pub struct Rt {
     rx_at: Map<u64, u64>, rxs: Vec<Pattern>, rx_text: u64, rx_plain: bool, rx_sound: bool,
     // statements made past what is kept (SQL with its values written in differs each time): finished when the next request first asks
     once: Vec<u64>, fresh: bool,
+    // queries that were given their rows (an association loaded beforehand, or handed its records)
+    given: Vec<u32>,
+    // something was loaded beforehand in a way this code does not follow: who then reads such an association asks Rails
+    unsure: bool,
     // answers packed as Rack::Deflater (1) and Rack::Brotli (2) pack them: which of the two stand in the app's stack, and what
     // this request takes (0 as it is, 1 gzip, 2 br)
     squeeze: u8, packs: u8,
@@ -88,7 +92,7 @@ pub fn Rt.new(db: u64) -> Rt {
     let nil = S { v: 0 }
     Rt {
         text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", jump: 0, app_err: 0,
-        params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
+        params: [], slots: [], binds: [], rels: [], given: [], unsure: false, failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_read: false,
         status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, squeeze: 0, packs: 0, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, touched: false, lang: 0, front: nil, front_key: nil, said: nil, said_key: nil,
@@ -129,6 +133,8 @@ pub fn Rt.reset(mut r: Rt) {
     r.slots.truncate(0)
     r.binds.truncate(0)
     r.rels.truncate(0)
+    r.given.truncate(0)
+    r.unsure = false
     r.failed.truncate(0)
     r.segs.truncate(0)
     r.cut = .None
@@ -991,7 +997,14 @@ fn Rt.same_preloads(mut r: Rt, of: u32) -> u32 {
 pub fn Rt.rel_holding(mut r: Rt, of: u32, rows: u32) -> u32 {
     let q = r.rels[of.to_u64()]
     r.rels.push(Rel { rows: .Some(rows), ..q })
-    r.same_preloads(of)
+    let n = r.same_preloads(of)
+    r.given.push(n)
+    n
+}
+/// Whether the query was given its rows: Rails then answers from them where this code would ask the database.
+pub fn Rt.given(r: Rt, q: u32) -> bool {
+    for i in 0..r.given.len() { if r.given[i] == q { return true } }
+    false
 }
 /// from("(...) AS posts"): the query reads its rows from there, under the name of its own table.
 pub fn Rt.rel_from(mut r: Rt, of: u32, text: S) -> u32 {

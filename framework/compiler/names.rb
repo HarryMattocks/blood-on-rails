@@ -443,7 +443,8 @@ module Bor
     def wanted(c, v, n, &found)
       return nil if v.type == :nil
       names = ->(t) { t == :sym || t == :nil || t == :never || (arr?(t) && (t[1] == :nil || names.(t[1]))) || (hash?(t) && names.(t[1]) && (void?(t[2]) || names.(t[2]))) || (tup?(t) && t[1].all? { names.(_1) }) || ((any?(t) || opt?(t)) && kinds_of(t).all? { names.(_1) }) }
-      return nil if v.lit.nil? && !v.parts && v.type != :options && names.(v.type)
+      # (An association through another is not the same read one by one: owners.rb marks the request, and who then reads such a one in it asks Rails.)
+      return (n.name == :eager_load ? nil : (unsure_all(c); unsure_now; nil)) if v.lit.nil? && !v.parts && v.type != :options && names.(v.type)
       super
     end
     # Date.new(2026) and Date.new(2026, 7): the first of the year, of the month.

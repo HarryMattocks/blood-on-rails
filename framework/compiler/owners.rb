@@ -180,7 +180,176 @@ module Bor
         learn([:preload, c, s.to_sym], :bool)
         found.(s.to_s)
       end
+      follow_included(c, v, [], &found) unless n.name == :eager_load
+      unsure_now
     end
+
+    # ---------- an association through another, loaded beforehand ----------
+
+    # video.players (has_many :players, through: :appearances), read one record at a time, is one query with an INNER
+    # JOIN. Named in `includes` or `preload` it is what Rails' preloader makes of it: the join rows of all the records
+    # in one query, the records they name in a second, and for each record its own in the order of its join rows, one
+    # for every join row (twice if two rows name it). The database gives the two in different orders, so what was
+    # loaded beforehand is loaded here in the same two queries and kept with the record (targets.rb keeps it). So for
+    # one that has many through each of its many (user.received, the comments on the user's articles): each join
+    # row's own, in the order the second query gives them.
+    #
+    # Loaded beforehand in a way that is not followed here (deeper down, under what is itself many, with a rule and no
+    # order, by names chosen while the program runs), the request is marked, and who then reads such an association
+    # in it asks Rails.
+    def plain_through?(c, r)
+      return false unless r.macro == :has_many && r.through_reflection? && r.scope.nil?
+      t, s = r.through_reflection, r.source_reflection
+      return false if t.scope || s.scope || s.polymorphic? || t.through_reflection? || s.through_reflection? || t.type || s.type
+      return false unless t.macro == :has_many && %i[belongs_to has_many].include?(s.macro) && @app.tables.key?(t.klass.table_name) && @app.tables.key?(r.klass.table_name)
+      whole = ->(k, name) { @app.columns(k).any? { _1.name == name.to_s && _1.type == :int } }
+      link, at = through_link(s)
+      whole.(c, key_of_own(t)) && whole.(t.klass.name, t.foreign_key) && whole.(t.klass.name, link) && whole.(r.klass.name, at)
+    end
+    # The column of a join row that says which records are its own, and the column of those records it is found in.
+    def through_link(s) = s.macro == :belongs_to ? [s.foreign_key.to_s, key_of_other(s)] : [key_of_own(s), s.foreign_key.to_s]
+    # What a value given to `includes` names: [name, what is named under it]; nil when that is not known here.
+    def included_names(v)
+      return [] if v.nil? || v.type == :nil
+      return v.lit.map { |k, x| [k.to_sym, x] } if v.type == :options && v.lit.is_a?(Hash)
+      return [[v.lit.to_sym, nil]] if v.lit.is_a?(Symbol) || v.lit.is_a?(String)
+      things = v.parts && v.parts[0] == :list ? v.parts[1] : v.lit.is_a?(Array) ? v.lit : nil
+      things&.flat_map do |x|
+        x = from_ruby(x) unless x.is_a?(V)
+        (x && included_names(x)) or return nil
+      end
+    end
+    def follow_included(c, v, path, deep: true, &found)
+      names = included_names(v) or return unsure_all(c)
+      names.each do |name, under|
+        r = @app.reflection(c, name.to_s) or next
+        if r.through_reflection? && %i[has_many has_one].include?(r.macro)
+          above = path[0]
+          plain = plain_through?(c, r) && (above.nil? || (deep && path.size == 1 && nestable?(above[1])))
+          if plain
+            through_kept(c, r)
+            if above
+              learn([:preload_in, above[0], above[1].name, name], :bool)
+              found.("#{above[1].name}.#{name}")
+            else
+              learn([:preload, c, name], :bool)
+              found.(name.to_s)
+            end
+          elsif out_of_order?(r)
+            unsure(c, r)
+          end
+        end
+        follow_included(r.klass.name, under, path + [[c, r]], deep:, &found) if under && !r.polymorphic?
+      end
+    end
+    def nestable?(r) = r.macro == :belongs_to && !r.polymorphic? && r.scope.nil? && @app.tables.key?(r.klass.table_name)
+    # Whether what the preloader gives may stand in another order than what the one query with the JOIN gives: a
+    # has_many with no order of its own; a has_one that goes through many.
+    def out_of_order?(r)
+      return [r.through_reflection, r.source_reflection].any? { _1.macro == :has_many } if r.macro == :has_one
+      sc = r.scope or return true
+      return true unless sc.arity.zero?
+      r.klass.unscoped.instance_exec(&sc).order_values.empty?
+    rescue StandardError
+      true
+    end
+    def through_kept(c, r)
+      return if given_many?(c, r)
+      ((@given_many ||= {})[c.to_s] ||= []) << r.name.to_s
+      once_more
+    end
+    def unsure(c, r)
+      @unsure_here = true
+      return if (@unsure ||= {})[[c.to_s, r.name]]
+      @unsure[[c.to_s, r.name]] = true
+      once_more
+    end
+    # Names chosen while the program runs: any association of the model that goes through another may be among them,
+    # and of what it belongs to.
+    def unsure_all(c)
+      ([c] + @app.model(c).reflect_on_all_associations(:belongs_to).reject(&:polymorphic?).map { _1.klass.name }).uniq.each do |k|
+        @app.model(k).reflect_on_all_associations.each { |r| unsure(k, r) if r.through_reflection? && %i[has_many has_one].include?(r.macro) && out_of_order?(r) }
+      end
+      nil
+    end
+    def unsure_now
+      emit "cx.rt.unsure = true" if @unsure_here
+      @unsure_here = nil
+    end
+    def association(me, r, n)
+      if @unsure && @unsure[[me.type[1].to_s, r.name]]
+        emit "if cx.rt.unsure { fail cx.rt.elsewhere(#{q("the association #{r.name}, loaded beforehand in a way that is not followed here")}) }"
+      end
+      super
+    end
+    # The two queries, for the records of a list that do not hold theirs yet.
+    def write_through(c, name, assoc)
+      r = @app.reflection(c, assoc)
+      t, s = r.through_reflection, r.source_reflection
+      mid, to = t.klass.name, r.klass.name
+      list, got = arrays([:obj, c]), arrays([:obj, to])
+      all = @app.columns(mid).map(&:name)
+      own = "#{pool(c)}[x.to_u64()]"
+      each = "for i in 0..#{list}[a.to_u64()].len() { let x = #{list}[a.to_u64()][i]"
+      holds = ["let has = false", "if #{own}.h_#{assoc} is .Some(h) { if cx.rt.rels[h.to_u64()].rows is .Some(_) { has = true } }"]
+      ask = lambda do |sql, ids|
+        ["let at = cx.rt.begin()", "cx.rt.add(#{text(sql)})", "for i in 0..#{ids}.len() { if i > 0 { cx.rt.text.push_str(\", \") }", "cx.rt.text.push_i64(#{ids}[i]) }", "cx.rt.text.push_str(\")\")",
+         "let sql = cx.rt.done(at)", "let st = cx.rt.sql_once(sql)?"]
+      end
+      link, at = through_link(s)
+      on = "#{cq(mid, link)} = #{cq(to, at)}"
+      [sig(name, ", a: u32", "bool"), "let ids: Vec<i64> = []", each, *holds,
+       "if !has { if #{own}.c_#{key_of_own(t)} is .Some(id) { if !ids.contains(id) { ids.push(id) } } } }",
+       "let whose: Vec<i64> = []", "let which: Vec<i64> = []", "let wanted: Vec<i64> = []",
+       "if ids.len() > 0 {", *ask.("SELECT #{all.map { cq(mid, _1) }.join(", ")} FROM #{tq(mid)} WHERE #{cq(mid, t.foreign_key)} IN (", "ids"),
+       "while cx.rt.step(st)? { if cx.rt.col_int(st, #{all.index(t.foreign_key.to_s)}) is .Some(w) { if cx.rt.col_int(st, #{all.index(link)}) is .Some(k) {",
+       "whose.push(w)", "which.push(k)", "if !wanted.contains(k) { wanted.push(k) } } } }", "rt.Sqlite.finish(st)", "}",
+       "let from = #{pool(to)}.len()",
+       "if wanted.len() > 0 {", *ask.("#{select(to)} WHERE #{cq(to, at)} IN (", "wanted"),
+       "while cx.rt.step(st)? { let _ = #{model_fn(to, :load)}(mut cx, st)? }", "rt.Sqlite.finish(st)", "}",
+       "let till = #{pool(to)}.len()",
+       each, *holds, "if !has {", "let l = #{got}_new([])",
+       "if #{own}.c_#{key_of_own(t)} is .Some(id) {",
+       "for m in 0..whose.len() { if whose[m] == id { for k in from..till { if #{pool(to)}[k].c_#{at} is .Some(j) { if j == which[m] { #{got}[l.to_u64()].push(k.to_u32()) } } } } }",
+       "}",
+       "let q = cx.rt.rel_where(cx.rt.rel_joins(cx.rt.rel(), #{text(" INNER JOIN #{tq(mid)} ON #{on}")}), #{text("#{cq(mid, t.foreign_key)} = ?")}, [rt.int_bind(#{own}.c_#{key_of_own(t)})])",
+       "#{own}.h_#{assoc} = .Some(cx.rt.rel_holding(q, l))",
+       "} }", "true", "}"]
+    end
+    # Where Rails answers from the records a query holds and this code would ask the database, the order may differ.
+    GIVEN_READS = %i[pluck pick ids take second third fourth fifth forty_two second_to_last third_to_last].freeze
+    def rel_call(me, n, args, used)
+      return super unless @given_many && me.code && (GIVEN_READS.include?(n.name) || (%i[first last].include?(n.name) && args.any?))
+      me = held(me)
+      emit "if cx.rt.given(#{me.code}) { fail cx.rt.elsewhere(#{q("#{n.name} of an association that holds its records")}) }"
+      super
+    end
+    # ActiveRecord::Associations::Preloader.new(records:, associations:).call loads the same for records already read.
+    def class_call(me, n, args, used)
+      k = me.type[1]
+      return super unless defined?(ActiveRecord::Associations::Preloader) && k == ActiveRecord::Associations::Preloader && n.name == :new
+      o = args.size == 1 && !n.block ? expr(args[0]) : nil
+      nope("a preloader made with #{args.map(&:slice).join(", ")}", n) unless o && o.type == :options && o.lit.is_a?(Hash) && o.lit.keys.sort == %i[associations records]
+      V.new(nil, :preloader, Loads.new(held(settle(o.lit[:records])), o.lit[:associations]))
+    end
+    def preloader_call(me, n, args, used)
+      return super unless me.lit.is_a?(Loads) && n.name == :call && args.empty?
+      recs, spec = me.lit.records, me.lit.names
+      t = opt?(recs.type) ? recs.type[1] : recs.type
+      c = t.is_a?(Array) && (t[0] == :rel ? t[1] : arr?(t) && t[1].is_a?(Array) && t[1][0] == :obj ? t[1][1] : nil)
+      nope("a preloader for #{show(recs.type)}", n) unless c.is_a?(String)
+      follow_included(c, spec, [], deep: false) do |name|
+        load = lambda do |x|
+          list = t[0] == :rel ? hold("#{model_fn(c, :rows)}(mut cx, #{x.code})?", [:arr, [:obj, c]]) : x
+          emit "let _ = #{model_fn(c, :through, name)}(mut cx, #{list.code})?"
+        end
+        # no records at all: nothing to load
+        opt?(recs.type) ? some(recs) { |x| load.(x) } : load.(recs)
+      end
+      unsure_now
+      V.new(".None", :nil)
+    end
+    Loads = Struct.new(:records, :names)
     def preloads(c, list)
       super + @app.model(c).reflect_on_all_associations(:belongs_to).select(&:polymorphic?).flat_map do |r|
         next [] unless @types[[:preload, c, r.name]]
@@ -207,6 +376,22 @@ module Bor
                       "#{o[:pool]}.push((x, kd, id, got))", "} } } }", "}"])
         end
         out << "}"
+      end + through_preloads(c, list)
+    end
+    def through_preloads(c, list)
+      own = (@given_many&.dig(c.to_s) || []).select { @types[[:preload, c, _1.to_sym]] }.map do |nm|
+        "if cx.rt.preloads(q, #{text(nm)}) { let _ = #{model_fn(c, :through, nm)}(mut cx, a)? }"
+      end
+      own + belongs(c).flat_map do |above|
+        next [] unless nestable?(above)
+        d = above.klass.name
+        (@given_many&.dig(d) || []).select { @types[[:preload_in, c, above.name, _1.to_sym]] }.flat_map do |nm|
+          l = arrays([:obj, d])
+          ["if cx.rt.preloads(q, #{text("#{above.name}.#{nm}")}) {", "let l = #{l}_new([])",
+           "for i in 0..#{list}[a.to_u64()].len() { let x = #{list}[a.to_u64()][i]",
+           "if #{pool(c)}[x.to_u64()].a_#{above.name} is .Some(k) { if !#{l}[l.to_u64()].contains(k) { #{l}[l.to_u64()].push(k) } } }",
+           "let _ = #{model_fn(d, :through, nm)}(mut cx, l)?", "}"]
+        end
       end
     end
   end
