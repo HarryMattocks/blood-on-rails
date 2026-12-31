@@ -20,6 +20,10 @@ if ENV["CLUB_SESSIONS"] == "db"
   require "active_record/session_store"
   ActiveSupport.on_load(:active_record) { ActiveRecord::SessionStore::Session.table_name = "kept_sessions" }
   Rails.application.config.session_store :active_record_store, key: "_club_session", httponly: true, expire_after: 30.days
+# CLUB_SESSION_ENDS=years or hours: Rails' own cookie store, the cookie written again on every answer and ending
+# twenty years or two hours on.
+elsif ENV["CLUB_SESSION_ENDS"].present?
+  Rails.application.config.session_store :cookie_store, key: "_club_session", expire_after: ENV["CLUB_SESSION_ENDS"] == "years" ? 20.years : 2.hours
 elsif ENV["CLUB_PLAIN_SESSIONS"] != "1"
   Rails.application.config.session_store CalmCookieStore, key: "_club_session"
 end

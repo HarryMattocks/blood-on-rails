@@ -272,7 +272,7 @@ fn Rt.load_session(mut r: Rt, header: str, conf: Config) needs { crypt.Ssl } fai
     if conf.session_name.is_empty() { return }
     let .Some(raw) = http.Cookie.get(header, conf.session_name) else { return }
     if raw.is_empty() { return }
-    let .Some(v) = read_cookie(header, conf) else { fail r.elsewhere("a session cookie that compiled code cannot read") }
+    let .Some(v) = read_cookie(header, conf, r.now) else { fail r.elsewhere("a session cookie that compiled code cannot read") }
     let .Object { keys, values } = v else { return }
     for i in 0..keys.len() {
         let k = keys[i].clone()
@@ -286,15 +286,17 @@ fn Rt.load_session(mut r: Rt, header: str, conf: Config) needs { crypt.Ssl } fai
             if std.json.encode(values[i]).contains("\"discard\":[\"") { r.flash_odd = true }
         } else { r.more.push((k, std.json.encode(values[i]))) }
     }
+    // What Rack counts as a session that is there: one whose cookie names its id.
+    r.cookie_seen = r.sid != ""
 }
-fn read_cookie(header: str, conf: Config) -> Option<std.json.Value> needs { crypt.Ssl } {
+fn read_cookie(header: str, conf: Config, now: i64) -> Option<std.json.Value> needs { crypt.Ssl } {
     let raw = http.Cookie.get(header, conf.session_name)?
     let un = ""
     if (try std.enc.push_percent_decode_form(mut un, raw)) is .Err(_) { return .None }
-    read_sealed(un, conf)
+    read_sealed(un, conf, now)
 }
 /// What a sealed cookie of the session's name holds, given as the jar holds it.
-fn read_sealed(un: str, conf: Config) -> Option<std.json.Value> needs { crypt.Ssl } {
+fn read_sealed(un: str, conf: Config, now: i64) -> Option<std.json.Value> needs { crypt.Ssl } {
     let parts = un.split("--")
     if parts.len() != 3 { return .None }
     let sealed = unb64(parts[0])?
@@ -306,6 +308,8 @@ fn read_sealed(un: str, conf: Config) -> Option<std.json.Value> needs { crypt.Ss
     let .Ok(text) = (try std.text.from_utf8(plain)) else { return .None }
     let .Ok(env) = (try std.json.decode<Envelope>(text)) else { return .None }
     if env._rails.pur != "cookie.${conf.session_name}" { return .None }
+    // A cookie with an end is good until then, written as Rails writes it (ISO 8601, milliseconds, UTC).
+    if env._rails.exp is .Some(e) { if e.len() != 24 || !e.ends_with("Z") || e <= iso_ms(now) { return .None } }
     let inner = unb64(env._rails.message)?
     let .Ok(json) = (try std.text.from_utf8(inner)) else { return .None }
     match (try std.json.Value.parse(json)) { .Ok(v) => .Some(v), .Err(_) => .None }
@@ -495,15 +499,40 @@ fn Rt.session_cookie(mut r: Rt, conf: Config) -> str needs { crypt.Ssl } fails {
         j.push_str("}}")
     }
     j.push_str("}")
-    let env = "{\"_rails\":{\"message\":\"${std.enc.base64_str(j, .Standard)}\",\"exp\":null,\"pur\":\"cookie.${conf.session_name}\"}}"
+    let ends = r.session_end()?
+    let exp = if ends == 0 { "null" } else { "\"${iso_ms(ends)}\"" }
+    let env = "{\"_rails\":{\"message\":\"${std.enc.base64_str(j, .Standard)}\",\"exp\":${exp},\"pur\":\"cookie.${conf.session_name}\"}}"
     let iv = r.rand(12)?
     let sealed = crypt.seal(conf.cookie_key, iv, env) ?? fail r.raise(.Error, "the session could not be sealed")
     let n = sealed.len() - 16
     let joined = "${std.enc.base64_str(sealed[0..n], .Standard)}--${std.enc.base64_str(iv, .Standard)}--${std.enc.base64_str(sealed[n..n + 16], .Standard)}"
     let o = "${conf.session_name}="
     std.enc.push_percent(mut o, joined, .Component)
-    o.push(if conf.https { "; path=/; secure; httponly; samesite=lax" } else { "; path=/; httponly; samesite=lax" })
+    o.push("; path=/")
+    if ends != 0 { o.push("; expires=${http_date(ends)}") }
+    o.push(if conf.https { "; secure; httponly; samesite=lax" } else { "; httponly; samesite=lax" })
     o
+}
+/// When a session cookie written now ends (0 for never): Time.now + expire_after, as Rack works it out. Years move the
+/// wall clock of the server's zone (Time#advance, Feb 29 to Feb 28), which is exact here where the zone keeps one
+/// offset; elsewhere Rails writes it.
+fn Rt.session_end(mut r: Rt) -> i64 fails { Raise } {
+    if r.cookie_for > 0 { return r.now + r.cookie_for * 1_000_000 }
+    if r.cookie_years == 0 { return 0 }
+    if r.cookie_zone == 999_999 { fail r.elsewhere("a session cookie that ends some years on, in a zone that moves its clock") }
+    let off = r.cookie_zone * 1_000_000
+    let c = civil(r.now + off)
+    let y = c.y + r.cookie_years
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+    let d = if c.m == 2 && c.d == 29 && !leap { 28 } else { c.d }
+    days_of(y, c.m, d) * 86_400_000_000 + ((c.h * 60 + c.i) * 60 + c.s) * 1_000_000 + c.us - off
+}
+/// 2046-12-31T19:00:00.123Z
+fn iso_ms(t: i64) -> str {
+    let o = std.bytes.Bytes.new()
+    stamp(mut o, t, 'T', 3)
+    o.push_str("Z")
+    o.into_str_lossy()
 }
 
 // ---------- answers packed (Rack::Deflater, Rack::Brotli) ----------
@@ -706,7 +735,8 @@ pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { crypt.Ssl, st
         head.push_str("\r\n") }
     for i in 0..r.jar.len() { if r.jar[i].1.is_some() { r.cookie_line(mut head, r.jar[i].2, conf) } }
     if !r.kept_name.is_empty() { if !r.no_session { r.kept_cookie(mut head, conf)? } }
-    else if r.live && !r.no_session && r.session_due()? { head.push_str("set-cookie: ")
+    // With an end (expire_after), Rack writes every session that came with a cookie it could read, looked at or not.
+    else if !r.no_session && ((r.live && r.session_due()?) || r.cookie_again()?) { head.push_str("set-cookie: ")
         head.push_str(r.session_cookie(conf)?)
         head.push_str("\r\n") }
     for i in 0..r.gone.len() { r.cookie_line(mut head, r.gone[i], conf) }
@@ -867,6 +897,11 @@ pub fn Rt.session_set(mut r: Rt, key: str, v: S) {
 }
 /// Whether the session cookie is written. Rails' own store writes it whenever the session was read. A store that
 /// writes only what changed (quiet) compares the session with what the cookie held: the names and what is under them.
+fn Rt.cookie_again(mut r: Rt) -> bool fails { Raise } {
+    if !r.cookie_seen || (r.cookie_for == 0 && r.cookie_years == 0) { return false }
+    if r.flash_odd { fail r.elsewhere("a flash in the cookie that holds more than texts") }
+    true
+}
 fn Rt.session_due(mut r: Rt) -> bool fails { Raise } {
     if !r.quiet { return true }
     if r.flash_odd { fail r.elsewhere("a flash in the cookie that holds more than texts") }
@@ -923,7 +958,7 @@ pub fn Rt.keys_proved(mut r: Rt, conf: Config, signed: S, sealed: S) -> str need
     if !r.signed_here(text) { return "the signature of a signed cookie the app has just made is not what the compiled code works out" }
     let .Some(v) = r.signed_value("bor_sample", text) else { return "a signed cookie the app has just made cannot be read by the compiled code" }
     if r.owned(v) != "sample" { return "a signed cookie the app has just made reads as something else in the compiled code" }
-    let .Some(s) = read_sealed(r.owned(sealed), conf) else { return "a session cookie the app has just made cannot be opened by the compiled code" }
+    let .Some(s) = read_sealed(r.owned(sealed), conf, r.now) else { return "a session cookie the app has just made cannot be opened by the compiled code" }
     let word = match (try s.get("bor_sample")) { .Ok(x) => x.as_str() ?? "", .Err(_) => "" }
     if word != "sample" { return "a session cookie the app has just made reads as something else in the compiled code" }
     ""

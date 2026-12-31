@@ -58,6 +58,9 @@ pub struct Rt {
     status: u16, location: str, links: str, ctype: str, performed: bool, vary: bool,
     pool: Vec<u8>, pool_at: u64,
     signed_key: Vec<u8>, cookie_header: str, query: str,
+    /// A session cookie that ends (expire_after): seconds or years after now, the zone's offset for years, and whether
+    /// the request came with one that could be read.
+    cookie_for: i64, cookie_years: i64, cookie_zone: i64, cookie_seen: bool,
     // cookies this answer sets (name, value, whole line) and deletes, the headers compiled code reads, the Turbo Frame asked for
     jar: Vec<(str, Option<str>, str)>, gone: Vec<str>, wanted: Vec<str>, headers: Vec<(str, str)>, frame: bool,
     // headers the app sets and takes away, its cache rules (headers.rb), and whether the session is left alone
@@ -96,7 +99,7 @@ pub fn Rt.new(db: u64) -> Rt {
     let nil = S { v: 0 }
     Rt {
         text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", jump: 0, app_err: 0,
-        params: [], slots: [], binds: [], rels: [], given: [], unsure: false, failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
+        params: [], slots: [], binds: [], rels: [], given: [], unsure: false, failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", cookie_for: 0, cookie_years: 0, cookie_zone: 999_999, cookie_seen: false, jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_read: false,
         status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, json_keep: (true, true), json_kept: false, ords: [], told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, squeeze: 0, packs: 0, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, touched: false, lang: 0, words: [], tongues: 1, front: nil, front_key: nil, said: nil, said_key: nil,
@@ -107,6 +110,7 @@ pub fn Rt.new(db: u64) -> Rt {
 pub fn Rt.reset(mut r: Rt) {
     r.json_escaped()
     r.ords.clear()
+    r.cookie_seen = false
     r.own = 4_294_967_295
     r.rx_text = 18_446_744_073_709_551_615
     r.text.truncate(r.keep)
