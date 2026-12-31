@@ -204,6 +204,17 @@ class LibraryController < ApplicationController
     render html: "<p>Shelved #{params[:n].to_i}</p>".html_safe
   end
 
+  # Articles by how much one reader said of them: a join put together with Arel, the same for every request.
+  SAID = "COUNT(*) AS n"
+  def ranked
+    said = Comment.where(author: "Reader 0").group(:article_id).select(:article_id, Arel.sql(SAID)).arel.as("said")
+    articles = Article.arel_table
+    list = Article.joins(articles.join(said, Arel::Nodes::OuterJoin).on(said[:article_id].eq(articles[:id])).join_sources)
+      .order(Arel.sql("COALESCE(said.n, 0) DESC, articles.id DESC")).limit(params[:n].presence&.to_i || 5)
+    list = list.where(user_id: params[:user]) if params[:user].present?
+    render plain: list.map { "#{_1.id} #{_1.title}" }.join("\n") + "\n#{list.size} in all"
+  end
+
   # Slips, each given what a helper says of it: a hash of one shape or another.
   def slips
   end

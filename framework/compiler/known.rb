@@ -169,6 +169,80 @@ module Bor
       end
       shapes.uniq(&:sort)
     end
+    # A piece of a query put together with Arel from nothing but what is written there (constants, names, texts):
+    #
+    #   watched = Stat.where(kind: "Video").group(:content_id).select(:content_id, Arel.sql(VIEWS)).arel.as("watched")
+    #   videos = Video.arel_table
+    #   rel.joins(videos.join(watched, Arel::Nodes::OuterJoin).on(watched[:content_id].eq(videos[:id])).join_sources)
+    #
+    # Nothing of the request is in it, so it is the same for every request: Arel itself puts it together while
+    # compiling, and the join is the SQL Arel writes for it. Only what builds a query is asked of Arel (BUILDS):
+    # nothing that would run one.
+    BUILDS = %i[where not group select order reorder distinct having from arel as arel_table join outer_join on eq not_eq gt gteq lt lteq and or [] join_sources desc asc project sql].freeze
+    NOT_BUILT = Object.new.freeze
+    def static?(v) = v.type == :arel_built || super
+    def show(t) = t == :arel_built ? "a piece of a query put together with Arel" : super
+    def arel_mentioned?(x)
+      return false if x.nil?
+      return true if x.is_a?(Prism::CallNode) && %i[arel arel_table].include?(x.name)
+      return true if x.is_a?(Prism::LocalVariableReadNode) && @fn.vars[x.name]&.type == :arel_built
+      x.compact_child_nodes.any? { arel_mentioned?(_1) }
+    end
+    def built_arel(node) = catch(:not_built) { arel_at(node) }
+    def arel_at(x)
+      no = -> { throw :not_built, NOT_BUILT }
+      case x
+      when Prism::StringNode then x.unescaped
+      when Prism::SymbolNode then x.unescaped.to_sym
+      when Prism::IntegerNode then x.value
+      when Prism::TrueNode then true
+      when Prism::FalseNode then false
+      when Prism::NilNode then nil
+      when Prism::ParenthesesNode then x.body.is_a?(Prism::StatementsNode) && x.body.body.size == 1 ? arel_at(x.body.body[0]) : no.()
+      when Prism::ArrayNode then x.elements.map { arel_at(_1) }
+      when Prism::ConstantReadNode, Prism::ConstantPathNode
+        name = x.slice.delete_prefix("::")
+        v = @app.const(name, x.slice.start_with?("::") ? nil : @fn.mod)
+        no.() if v.nil?
+        unless v.is_a?(Module)
+          owner = name.include?("::") ? @app.const(name.rpartition("::")[0], @fn.mod) : @fn.mod
+          no.() if @app.varies?(name.rpartition("::")[2], owner) || !(v.is_a?(String) || v.is_a?(Symbol) || v.is_a?(Integer))
+        end
+        v
+      when Prism::LocalVariableReadNode
+        v = @fn.vars[x.name]
+        v && v.type == :arel_built ? v.lit : no.()
+      when Prism::CallNode
+        no.() if x.block || x.safe_navigation? || x.receiver.nil? || !BUILDS.include?(x.name)
+        recv = arel_at(x.receiver)
+        builder = recv == Arel || (recv.is_a?(Class) && recv < ActiveRecord::Base) || recv.is_a?(ActiveRecord::Relation) || recv.is_a?(Arel::Nodes::Node) || recv.is_a?(Arel::Table) || recv.is_a?(Arel::TreeManager) || recv.is_a?(Arel::Attributes::Attribute)
+        no.() unless builder && (x.name != :sql || recv == Arel)
+        args = x.arguments&.arguments || []
+        named = args.grep(Prism::KeywordHashNode)
+        no.() if named.size > 1 || args.any? { _1.is_a?(Prism::SplatNode) || _1.is_a?(Prism::BlockArgumentNode) }
+        pos = (args - named).map { arel_at(_1) }
+        kw = named[0]&.elements&.to_h { |e| e.is_a?(Prism::AssocNode) && e.key.is_a?(Prism::SymbolNode) ? [e.key.unescaped.to_sym, arel_at(e.value)] : no.() }
+        begin
+          kw ? recv.public_send(x.name, *pos, **kw) : recv.public_send(x.name, *pos)
+        rescue StandardError
+          no.()
+        end
+      else no.()
+      end
+    end
+    def arel_piece?(r) = r.is_a?(Arel::Nodes::Node) || r.is_a?(Arel::Table) || r.is_a?(Arel::TreeManager) || r.is_a?(Arel::Attributes::Attribute) || (r.is_a?(Array) && r.any? && r.all?(Arel::Nodes::Node))
+    def on_call_node(n, used: true)
+      if BUILDS.include?(n.name) && n.receiver && arel_mentioned?(n) && !(r = built_arel(n)).equal?(NOT_BUILT) && arel_piece?(r)
+        return V.new(nil, :arel_built, r)
+      end
+      a = n.arguments&.arguments
+      if n.name == :joins && n.receiver && n.block.nil? && a&.size == 1 && arel_mentioned?(a[0]) && !(r = built_arel(a[0])).equal?(NOT_BUILT) && r.is_a?(Array) && r.any? && r.all?(Arel::Nodes::Join)
+        c = ActiveRecord::Base.respond_to?(:lease_connection) ? ActiveRecord::Base.lease_connection : ActiveRecord::Base.connection
+        sql = r.map { |j| c.visitor.accept(j, Arel::Collectors::SubstituteBinds.new(c, Arel::Collectors::SQLString.new)).value }.join(" ")
+        return super(n.copy(arguments: n.arguments.copy(arguments: [given(from_ruby(sql), a[0])])), used:)
+      end
+      super
+    end
     # Whether objects of this class hold something no row can.
     def holds_more?(c) = (@unheld || {}).any? { |(k, _), _| k == c }
 

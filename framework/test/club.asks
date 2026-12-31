@@ -183,6 +183,7 @@ for p in ["circles","circles?q=Zo%C3%AB&y=2024&slug=zoe-s-table","circles?q=%C3%
 # Where a word ends beside a letter of another script than Latin is Ruby's to know (\b): Rails answers.
 rails_answers("library circles, a word in Greek",get("/library/circles?q=%CE%BBowls&y=2024"))
 for p in ["slips","slips?n=1","slips?n=3&word=poetry","slips?n=4&word=pi","slips?word="]: go("library "+p,get("/library/"+p))
+for p in ["ranked","ranked?n=2","ranked?n=9&user=1","ranked?user=999"]: go("library "+p,get("/library/"+p))
 for p in ["picked","picked?n=1","picked?n=0","picked?n=99"]: go("library "+p,get("/library/"+p))
 for p in ["stamps","stamps?n=1","stamps?n=1&mark=1","stamps?n=1&spelt=1&c=1","stamps?n=8&c=1","stamps?n=0","stamps?n=2&c=70"]: go("library "+p,get("/library/"+p))
 # Asked again, the page comes off the shelf; and one asked for the first time with its mark already right is "not modified", said by the shelf.
