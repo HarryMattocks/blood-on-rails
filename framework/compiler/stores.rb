@@ -36,6 +36,20 @@ module Bor
       (@mem_limits ||= {})[id] = (o[:size] || 32.megabytes).to_i
       V.new("0", [:mem_store, id])
     end
+    # 64.megabytes where the number is worked out: Active Support's sizes in bytes.
+    BYTES = { byte: 1, bytes: 1, kilobyte: 1 << 10, kilobytes: 1 << 10, megabyte: 1 << 20, megabytes: 1 << 20, gigabyte: 1 << 30, gigabytes: 1 << 30,
+              terabyte: 1 << 40, terabytes: 1 << 40 }.freeze
+    def int_call(me, n, args, used)
+      if (k = BYTES[n.name]) && args.empty? && !n.block
+        return V.new((me.lit * k).to_s, :int, me.lit * k) if me.lit.is_a?(Integer)
+        r = tmp
+        # Past what 64 bits hold, Ruby goes on with a big number.
+        emit "if #{me.code} > #{(2**63 - 1) / k} || #{me.code} < 0 - #{(2**63 - 1) / k} { fail cx.rt.elsewhere(\"a size past 64 bits\") }" if k > 1
+        emit "let #{r}: i64 = #{me.code} * #{k}"
+        return V.new(r, :int)
+      end
+      super
+    end
     # The sizes of the stores, set at the start (they are among what each holds, which is the same there).
     def learned
       sizes = (@mem_limits || {}).map { |id, bytes| "cx.rt.own_limit_of(#{id}, #{bytes})" }

@@ -17,7 +17,8 @@ module Bor
     # cache_store are followed where a page keeps one (fragments.rb); the other two are never called by what is compiled.
     KNOWN_ABOVE = %i[read_fragment write_fragment fragment_exist? expire_fragment combined_fragment_cache_key perform_caching cache_store]
     # Gems whose own versions are followed where they matter (assets.rb, streams.rb).
-    FOLLOWED = %r{/gems/(propshaft|importmap-rails|turbo-rails|stimulus-rails|jbuilder)-\d}
+    # (Installed, propshaft-1.1.0/, or taken from git, propshaft-<commit>/.)
+    FOLLOWED = %r{/gems/(propshaft|importmap-rails|turbo-rails|stimulus-rails|jbuilder)-(\d|\h{12}/)}
     # A gem's own version that only adds a case of its own and hands everything else on (`render` of wicked_pdf 2.8.2:
     # `render_with_wicked_pdf(options)` where the first thing given is a hash with :pdf in it, else `super`), read at
     # these digests. A render with pdf: is not compiled (names.rb), so compiled code only ever takes the `super`.

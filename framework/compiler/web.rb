@@ -326,13 +326,28 @@ module Bor
       formats.each_with_index do |f, i|
         emit "#{"} else " if i.positive?}if cx.rt.wants(#{q(f)}) {" unless @fn.format
         in_each_tongue(path, f) { |at| emit call.(at, f, locals) }
-        nope("a layout of its own", node) if own.nil? && f == "html" && (cls._layout_conditions.any? || !(cls._layout.nil? || cls._layout == false || cls._layout.is_a?(String) || (cls._layout.is_a?(Proc) && beside_the_answer?(cls._layout))))
-        layout = own.is_a?(String) ? own : own == false ? nil : layout_for(cls, f)[0]
+        # `layout x, only:/except:`: for an action the conditions leave out, Rails looks for the layout as though the
+        # class named none (_implied_layout_name, then the parent's).
+        lcls = cls
+        if own.nil? && f == "html" && cls._layout_conditions.any?
+          conds = cls._layout_conditions
+          nope("a layout with conditions #{conds.keys.join(", ")}", node) unless (conds.keys - %i[only except]).empty? && @fn.action
+          act = @fn.action.to_s
+          unless conds[:only] ? conds[:only].include?(act) : !conds[:except].include?(act)
+            if @app.views.key?(["layouts/#{cls.controller_path}", f]) then own = "layouts/#{cls.controller_path}"
+            else
+              lcls = cls.superclass
+              nope("a layout with conditions in #{lcls.name} too", node) if lcls._layout_conditions.any?
+            end
+          end
+        end
+        nope("a layout of its own", node) if own.nil? && f == "html" && (!(lcls._layout.nil? || lcls._layout == false || lcls._layout.is_a?(String) || (lcls._layout.is_a?(Proc) && beside_the_answer?(lcls._layout))))
+        layout = own.is_a?(String) ? own : own == false ? nil : layout_for(lcls, f)[0]
         if f == "html" && layout
           emit "let page_#{i} = std.mem.replace(mut cx.rt.out, std.mem.take(mut cx.inner))"
           emit "cx.inner = move page_#{i}"
           # Turbo asks for a frame's page in a layout of its own, unless the controller names one.
-          framed = own.nil? && cls._layout.is_a?(Proc) && @app.view_names("layouts/turbo_rails/frame").any?
+          framed = own.nil? && lcls._layout.is_a?(Proc) && @app.view_names("layouts/turbo_rails/frame").any?
           emit "if cx.rt.frame { #{template("layouts/turbo_rails/frame", f)}(mut cx)? } else {" if framed
           in_each_tongue(layout, f) { |at| emit "#{template(at, f)}(mut cx)?" }
           emit "}" if framed
@@ -440,14 +455,20 @@ module Bor
           case filter
           when Symbol
             if filter == :verify_authenticity_token && kind == :before
+              # Rails 8.2: it only marks that it ran; the check is verify_request_for_forgery_protection's (forgery82.rb).
+              next chain.(i + 1) if forgery82?
               if_guarded { emit("cx.rt.verify_csrf()?") }
               next chain.(i + 1)
             end
-            next chain.(i + 1) if %i[verify_same_origin_request].include?(filter)
-            m = @app.find_def(k, filter)
-            # One of Rails' own, such as no_store.
-            raise Unsupported.new("the #{kind} callback #{filter}", cls) unless m || (kind != :around && %i[no_store expires_now reset_session].include?(filter) && respond_to?(:"do_#{filter}", true))
-            run = -> { m ? call_def(m, nil, [], m.node, kind: :controller, mod: m.owner) : send(:"do_#{filter}", nil, []) }
+            if forgery82? && %i[verify_request_for_forgery_protection append_sec_fetch_site_to_vary_header].include?(filter) && !@app.find_def(k, filter)
+              run = forgery82_run(filter, kind, k, list, i)
+            else
+              next chain.(i + 1) if %i[verify_same_origin_request].include?(filter)
+              m = @app.find_def(k, filter)
+              # One of Rails' own, such as no_store.
+              raise Unsupported.new("the #{kind} callback #{filter}", cls) unless m || (kind != :around && %i[no_store expires_now reset_session].include?(filter) && respond_to?(:"do_#{filter}", true))
+              run = -> { m ? call_def(m, nil, [], m.node, kind: :controller, mod: m.owner) : send(:"do_#{filter}", nil, []) }
+            end
           when ->(x) { defined?(::Audited::Sweeper) && x.instance_of?(::Audited::Sweeper) }
             # audited 5.8.0, lib/audited/sweeper.rb: around every action it keeps the controller, the request's address
             # and id, and a way to ask who is signed in, for the audits written while the action runs, and forgets
@@ -582,6 +603,8 @@ module Bor
       when :format then V.new("0", :request_format)
       when :user_agent then hold("cx.rt.str(cx.rt.agent)", :str)
       when :host_with_port then hold("cx.rt.host_with_port()", :str)
+      # A compiled app stands at the root (an app with a relative_url_root is not compiled, app.rb): SCRIPT_NAME is "".
+      when :script_name then from_ruby("")
       when :content_security_policy then request_csp(n)
       end
     end

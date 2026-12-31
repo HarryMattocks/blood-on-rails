@@ -39,6 +39,11 @@ Rails.application.routes.draw do
   get "scripts" => "scripts#show"
   get "board" => "boards#show"
   get "jottings" => "jottings#show"
+  get "ways" => "ways#show"
+  get "ways/plain" => "ways#plain"
+  direct :club_way do |options|
+    route_for :ways, word: options[:word]
+  end
   get "orders/text" => "orders#text"
   get "orders/made" => "orders#made"
   get "orders/:how" => "orders#show"

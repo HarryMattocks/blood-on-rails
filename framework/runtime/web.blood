@@ -241,6 +241,35 @@ pub fn Rt.verify_csrf(mut r: Rt) needs { crypt.Ssl } fails { Raise } {
     if r.method == "GET" { return }
     r.touched = true
     if r.origin is .Some(o) { if o != r.base { fail r.raise(.InvalidToken, "HTTP Origin header didn't match request.base_url") } }
+    if r.csrf_token_ok()? { return }
+    fail r.raise(.InvalidToken, "Can't verify CSRF token authenticity.")
+}
+/// Rails 8.2's verify_request_for_forgery_protection: what the browser says of where the request comes from
+/// (Sec-Fetch-Site), and a token only where it says nothing (:header_or_legacy_token). What Rails would refuse is
+/// Rails' to answer, as its strategy says (an error, a null session, a session reset).
+pub fn Rt.verify_forgery(mut r: Rt, header_only: bool, origin_check: bool, secure_protocol: bool, trusted: Vec<str>) needs { crypt.Ssl } fails { Raise } {
+    if r.method == "GET" { return }
+    if r.method == "QUERY" { fail r.elsewhere("a QUERY request, which Rails checks as it is") }
+    r.touched = true
+    if origin_check { if r.origin is .Some(o) { if o == "null" || o != r.base { fail r.elsewhere("a request from another origin") } } }
+    let site: str = ""
+    // `.to_s.downcase.presence`: blank is none; a letter past ASCII is Ruby's to lower.
+    if r.header("sec-fetch-site") is .Some(v) { let raw = r.owned(v)
+        for c in std.bytes.of_str(raw) { if c >= 128 { fail r.elsewhere("a Sec-Fetch-Site with a letter past ASCII") } }
+        if !std.text.trim_view(raw).to_owned().is_empty() { site = std.text.ascii_lower_str(raw) } }
+    if site == "same-origin" || site == "same-site" { return }
+    if site == "cross-site" {
+        if r.origin is .Some(o) { for t in trusted { if t == o { return } } }
+        fail r.elsewhere("a request from another site")
+    }
+    if header_only {
+        if site.is_empty() && !r.base.starts_with("https://") && !secure_protocol { return }
+        fail r.elsewhere("a request that does not say where it comes from")
+    }
+    if r.csrf_token_ok()? { return }
+    fail r.elsewhere("a request whose token does not hold")
+}
+fn Rt.csrf_token_ok(mut r: Rt) -> bool needs { crypt.Ssl } fails { Raise } {
     if !r.csrf.is_empty() {
         let real = r.secret()?
         let m = std.text.ascii_lower_str(r.method)
@@ -254,10 +283,10 @@ pub fn Rt.verify_csrf(mut r: Rt) needs { crypt.Ssl } fails { Raise } {
             if d.len() == 32 { got = d.clone() }
             if d.len() == 64 { for i in 0..32u64 { got.push(d[i] ^ d[i + 32]) } }
             if got.len() == 32 && (crypt.equal(got, real) || crypt.equal(got, crypt.hmac_sha256(real, "!real_csrf_token"))
-                || crypt.equal(got, crypt.hmac_sha256(real, "$p#$m"))) { return }
+                || crypt.equal(got, crypt.hmac_sha256(real, "$p#$m"))) { return true }
         }
     }
-    fail r.raise(.InvalidToken, "Can't verify CSRF token authenticity.")
+    false
 }
 
 // ---------- session cookie: the format of Rails 7 and 8, so both can share it ----------
@@ -731,7 +760,8 @@ pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { crypt.Ssl, st
     if r.location.len() > 0 { head.push_str("location: ")
         head.push_str(r.location)
         head.push_str("\r\n") }
-    if r.vary { head.push_str("vary: Accept, X-Requested-With\r\n") }
+    if r.vary { head.push_str(if r.vary_site { "vary: Accept, X-Requested-With, Sec-Fetch-Site\r\n" } else { "vary: Accept, X-Requested-With\r\n" }) }
+    else if r.vary_site { head.push_str("vary: Sec-Fetch-Site\r\n") }
     let status = r.status
     // An ETag the app gave the answer itself (response.headers["ETag"] = ...) stands as it is: none is worked out.
     let given = r.given_etag()
@@ -1090,6 +1120,27 @@ pub fn Rt.head_get(mut r: Rt, name: str) -> Option<S> {
         return .Some(r.str(v)) } }
     .None
 }
+/// Rails 8.2's append_sec_fetch_site_to_vary_header: on the app's own Vary, or on the one the answer writes.
+pub fn Rt.vary_sec_fetch(mut r: Rt) {
+    for i in 0..r.heads.len() { if r.heads[i].0 == "vary" {
+        let v = r.heads[i].1.clone()
+        let parts = v.split(",")
+        let seen = false
+        let o = std.bytes.Bytes.with_capacity(v.len() + 16)
+        let first = true
+        for p in parts { let t = std.text.trim_view(p).to_owned()
+            if t.is_empty() { continue }
+            if t == "Sec-Fetch-Site" { seen = true }
+            if !first { o.push_str(", ") }
+            o.push_str(t)
+            first = false }
+        if seen { return }
+        if !first { o.push_str(", ") }
+        o.push_str("Sec-Fetch-Site")
+        r.heads[i] = ("vary", o.into_str_lossy())
+        return } }
+    r.vary_site = true
+}
 pub fn Rt.head_drop(mut r: Rt, name: str) {
     r.heads.retain { h => h.0 != name }
     r.noheads.push(name.clone())
@@ -1238,6 +1289,27 @@ pub fn Rt.link_base(mut r: Rt, protocol: S, host: S, port: Option<S>) -> S fails
     let p = if p.ends_with("://") { p } else if p.ends_with(":") { "$p//" } else { "$p://" }
     let u = match port { .Some(x) => "$p$h:${r.owned(x)}", .None => "$p$h" }
     r.str(u)
+}
+/// default_url_options with what is blank left out (compact_blank): each that is none or blank is the request's own.
+pub fn Rt.link_base_or_own(mut r: Rt, protocol: Option<S>, host: Option<S>, port: Option<S>) -> S fails { Raise } {
+    let b = r.base.clone()
+    let parts = b.split("://")
+    let rest = parts[1].clone()
+    let hp = rest.split(":")
+    let p = "${parts[0]}://"
+    let h = hp[0].clone()
+    let o: Option<str> = if hp.len() > 1 { .Some(hp[1].clone()) } else { .None }
+    if protocol is .Some(v) { let t = r.owned(v)
+        if !std.text.trim_view(t).to_owned().is_empty() { p = t } }
+    if host is .Some(v) { let t = r.owned(v)
+        if !std.text.trim_view(t).to_owned().is_empty() { h = t } }
+    if port is .Some(v) { let t = r.owned(v)
+        if !std.text.trim_view(t).to_owned().is_empty() { o = .Some(t) } }
+    let ps: Option<S> = .None
+    if o is .Some(x) { ps = .Some(r.str(x)) }
+    let pp = r.str(p)
+    let hh = r.str(h)
+    r.link_base(pp, hh, ps)?
 }
 /// A parameter of the query alone, apart from the form and the address.
 pub fn Rt.query_text(mut r: Rt, name: str) -> Option<S> fails { Raise } {

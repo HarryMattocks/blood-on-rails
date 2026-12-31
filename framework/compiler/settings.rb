@@ -534,7 +534,13 @@ module Bor
       key = shared_key([:links, d.file, d.node.location.start_line], c.name, @fn.raw_action)
       f = "links_of_#{fn_id(key)}"
       function(key, f, args: {}, file: d.file, cls: c.name, mod: c, kind: :controller, action: @fn.raw_action) do
-        (@bases ||= {})[key] = url_options(d.node.body, d, c)
+        o = url_options(d.node.body, d, c)
+        # Worked out here, with what the request gives (compact_blank): the base is kept for the link.
+        if o.key?(:blank_is_request)
+          emit "cx.rt.link_own = #{link_base(o).code}"
+          o = { own_base: true }
+        end
+        (@bases ||= {})[key] = o
         NIL
       end
       emit "let _ = #{f}(mut cx)?"
@@ -544,6 +550,22 @@ module Bor
       settle(V.new(nil, :str, nil, [link_base(o), v]))
     end
     def link_base(o)
+      return hold("cx.rt.link_own", :str) if o[:own_base]
+      if o.key?(:blank_is_request)
+        o = o.except(:blank_is_request)
+        some = lambda do |k|
+          v = o[k] or next "Option<rt.S>.None"
+          v = settle(v)
+          next "Option<rt.S>.None" if v.type == :nil
+          t = bare(v.type)
+          nope("default_url_options #{k} of #{show(v.type)}") unless %i[str safe].include?(t) || (k == :port && t == :int)
+          v = held(v)
+          x = tmp
+          as = ->(c) { t == :int ? settle(V.new(nil, :str, nil, [V.new(c, :int)])).code : c }
+          opt?(v.type) ? "(match #{v.code} { .Some(#{x}) => Option<rt.S>.Some(#{as.(x)}), .None => .None })" : "Option<rt.S>.Some(#{as.(v.code)})"
+        end
+        return hold("cx.rt.link_base_or_own(#{some.(:protocol)}, #{some.(:host)}, #{some.(:port)})?", :str)
+      end
       return hold("cx.rt.str(cx.rt.base)", :str) if o.empty?
       nope("default_url_options without all of host, protocol and port") unless %i[host protocol port].all? { o.key?(_1) }
       port = o[:port].type == :nil ? "Option<rt.S>.None" : opt?(o[:port].type) ? o[:port].code : ".Some(#{settle(V.new(nil, :str, nil, [o[:port]])).code})"
@@ -573,6 +595,8 @@ module Bor
         else nope("default_url_options of two kinds", n) end
       when Prism::CallNode
         return within[n.receiver].merge(within[n.arguments.arguments[0]]) if n.name == :merge && n.receiver && n.arguments&.arguments&.size == 1
+        # `.compact_blank`: what is blank is left out, and the link takes the request's own (url_options).
+        return within[n.receiver].merge(blank_is_request: true) if n.name == :compact_blank && n.receiver && !n.arguments && !n.block
         if (n.receiver.nil? || n.receiver.is_a?(Prism::SelfNode)) && n.arguments.nil? && (o = @app.find_def(c, n.name)) && o.node.parameters.nil?
           return url_options(o.node.body, o, c)
         end
