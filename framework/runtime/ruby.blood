@@ -1235,6 +1235,15 @@ pub fn Rt.out_has(r: Rt, p: S) -> bool {
     p.len() == 0 || std.bytes.find(o, 0, o.len(), r.view(p)) < o.len()
 }
 
+/// Whether a text has nothing in it that an HTML parser would read as other than the text itself: no <, no &, no
+/// carriage return, no NUL, and no byte-order mark at its start.
+pub fn Rt.no_markup(r: Rt, s: S) -> bool {
+    let b = r.view(s)
+    if b.len() >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF { return false }
+    for i in 0..b.len() { if b[i] == 60 || b[i] == 38 || b[i] == 13 || b[i] == 0 { return false } }
+    true
+}
+
 /// Whether everything written to the answer since `at` is blank; if so it is taken off again.
 pub fn Rt.out_blank(mut r: Rt, at: u64) -> bool {
     let n = r.out.len()

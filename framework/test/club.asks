@@ -138,7 +138,8 @@ for p in ["section","section?section=old","section?section=lent-out&word=Plain+A
 for p in ["shelved?n=1","shelved?n=2"]: go("library "+p,get("/library/"+p))
 for p in ["pinned","pinned?n=3","pinned?n=3&swap=1","pinned?n=999","pinned?n=999&swap=1"]: go("library "+p,get("/library/"+p))
 for p in ["held","held?give=1","held?n=1&give=1","held?give=1&one=1","held?give=1&none=1","held?n=1","held?n=999&give=1"]: go("library "+p,get("/library/"+p))
-for p in ["spread?of=left,right","spread?of=%C3%A9,2","spread?of=left,right&drop=right,none","spread?of=left,right&drop="]: go("library "+p,get("/library/"+p))
+for p in ["spread?of=left,right","spread?of=%C3%A9,2","spread?of=left,right&drop=right,none","spread?of=left,right&drop=","spread?of=a%20%3E%20b%20%22q%22%0Aline,two%3Cbr%3Ethree","spread?of=%09tab%20,%E2%80%94"]: go("library "+p,get("/library/"+p))
+for c in (A,B): c.ask("GET","/library/spread?of=%3Cb%3Ebold%3C/b%3E,2") # markup is for the parser: Rails' to answer
 # Who is handed to Rails leaves nothing behind in what the process keeps: the door is free for the next one.
 for c in (A,B): c.ask("GET","/library/turnstile?n=7&wait=1")
 for i in range(3): go("library turnstile "+str(i),get("/library/turnstile?n=7"))

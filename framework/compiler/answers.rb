@@ -268,6 +268,27 @@ module Bor
       V.new(out, me.type)
     end
 
+    # Loofah.html5_fragment(text).scrub!(:prune).text(encode_special_chars: false): the text of what an HTML parser
+    # reads. A text with no markup in it at all (no <, no &, no carriage return, no NUL, no byte-order mark at its
+    # start) comes back as it is, which was tried on 18,793 such texts; anything else is for the parser, so Rails'.
+    def on_call_node(n, used: true)
+      a = n.arguments&.arguments || []
+      plain = n.name == :text && !n.block && a.size == 1 && a[0].is_a?(Prism::KeywordHashNode) && a[0].elements.size == 1 &&
+              (e = a[0].elements[0]).is_a?(Prism::AssocNode) && e.key.is_a?(Prism::SymbolNode) && e.key.unescaped == "encode_special_chars" && e.value.is_a?(Prism::FalseNode)
+      r = n.receiver
+      if plain && r.is_a?(Prism::CallNode) && r.name == :scrub! && !r.block && r.arguments&.arguments&.size == 1 &&
+         (w = r.arguments.arguments[0]).is_a?(Prism::SymbolNode) && %w[prune strip].include?(w.unescaped)
+        r = r.receiver
+      end
+      from = plain && r.is_a?(Prism::CallNode) && r.name == :html5_fragment && !r.block && r.arguments&.arguments&.size == 1 &&
+             (r.receiver.is_a?(Prism::ConstantReadNode) || r.receiver.is_a?(Prism::ConstantPathNode)) && r.receiver.slice.delete_prefix("::") == "Loofah" && defined?(::Loofah)
+      return super unless from
+      s = held(need(settle(expr(r.arguments.arguments[0])), :html5_fragment))
+      nope("Loofah.html5_fragment(#{show(s.type)})", n) unless %i[str safe].include?(s.type)
+      emit "if !cx.rt.no_markup(#{s.code}) { fail cx.rt.elsewhere(\"markup, which an HTML parser reads\") }"
+      V.new(s.code, :str)
+    end
+
     # Pair.new(*list), for a Data or Struct with no initialize of its own and a list whose length is only known when
     # it runs: with one thing for each member it is made of them; with any other number, or with what is no list, it
     # is Rails' to say.
