@@ -1,0 +1,8 @@
+<h1><%= full_page? ? "In the whole page" : "On its own" %></h1>
+<%= render "framed/part" %>
+<p><%= @text %></p>
+<%= protect_against_forgery? ? "guarded" : "open" %>
+<%= button_to "Go", articles_path, class: "go" %>
+<% for_everyone do %><%= button_to "All go", articles_path, method: :delete %><%= form_with url: articles_path do |f| %><%= f.submit "Send" %><% end %><% end %>
+<%= form_with url: articles_path do |f| %><%= f.submit "Send" %><% end %>
+<%= tag.svg(tag.use(href: "#mark"), class: "mark") %><%= tag.path(d: "M0 0") %><%= tag.circle(cx: 1) { "x" } %><%= tag.rect("in", x: 1) %><%= tag.animate_motion(dur: "1s") %><%= tag.br %><%= content_tag(:use, nil, href: "#a") %>

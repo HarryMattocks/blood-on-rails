@@ -27,6 +27,7 @@ module Bor
         when :cattr then class_value(cls, what[1])
         when :responds then responds_here(cls, *what[1..])
         when :links then @app.find_def(cls, :default_url_options)&.node.object_id
+        when :forgery then Object.const_get(cls).allow_forgery_protection ? true : false
         when :dir then partial_dir(cls, what[1])
         when :is_action then what[1] == action.to_s
         when :per_page then page_version(what[1], cls, action)

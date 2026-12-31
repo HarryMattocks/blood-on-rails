@@ -23,6 +23,7 @@ Rails.application.routes.draw do
   get "reports/:what" => "reports#show"
   get "drawn/feed/:id.rss" => "drawn#feed", as: :drawn_feed, format: false, defaults: { format: :rss }
   get "drawn/:how" => "drawn#show", as: :drawn
+  get "framed/:how" => "framed#show", as: :framed
   post "reports/:id" => "reports#touch"
   get "library/colours" => "library#colours"
   get "library/desk" => "library#desk"

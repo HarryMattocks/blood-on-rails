@@ -86,12 +86,17 @@ module Bor
       hash?(v.type) ? real(expr(kw)) : nil
     end
     def element(name, args, block)
-      h = late_options(args) or return super
+      how, @ends = @ends, nil
+      h = late_options(args)
+      @ends = how
+      return super unless h
+      @ends = nil
       inner = args.size > 1 ? args[0] : nil
+      how = ends(how, inner, block)
       page "<#{name}"
       late_attrs(h)
+      return page(how == :void ? ">" : " />") unless how == :pair
       page ">"
-      return if self.class::VOID.include?(name)
       if inner then write_node(inner) elsif block then block_content(block) end
       page "</#{name}>"
     end

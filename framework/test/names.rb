@@ -21,5 +21,9 @@ files.each do |file|
 end
 bad = seen.select { |_, l| l.map(&:first).max > l.map { _1[1] }.min }
 bad.each { |k, l| puts "#{k}: #{l.map { |a, b, at| "#{at} takes #{a == b ? a : "#{a}..#{b == 99 ? "any" : b}"}" }.join(", ")}" }
+# One name for the modules of two files would lay the second where the first is.
+twice = files.flat_map { |f| File.read(f).scan(/^    prepend (\w+)/).flatten.map { [_1, File.basename(f)] } }.group_by(&:first).select { _2.size > 1 }
+twice.each { |m, fs| puts "#{m}: laid over the compiler in #{fs.map(&:last).join(" and ")}" }
+bad = bad.merge(twice)
 puts "#{seen.size} names, #{bad.size} clash"
 exit bad.empty?

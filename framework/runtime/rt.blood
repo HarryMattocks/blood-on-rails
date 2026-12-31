@@ -145,6 +145,12 @@ pub fn Rt.add(mut r: Rt, s: S) {
     r.text.resize(at + n, 0)
     r.text.copy_within(at, s.from(), n)
 }
+/// A text put together from others.
+pub fn Rt.of(mut r: Rt, xs: [S]) -> S {
+  let at = r.begin()
+  for i in 0..xs.len() { r.add(xs[i]) }
+  r.done(at)
+}
 pub fn Rt.add_int(mut r: Rt, n: i64) { r.text.push_i64(n) }
 pub fn Rt.chars(r: Rt, s: S) -> i64 {
     let n: i64 = 0

@@ -1,0 +1,37 @@
+# Stands around what Rails does itself: how a page is rendered, and which forms carry a token.
+class FramedController < ApplicationController
+  allow_unauthenticated_access
+  FULL = %w[layouts/application].freeze
+  helper_method :full_page?
+
+  def show
+    @how = params[:how]
+    case @how
+    when "bare" then render layout: false
+    when "part" then render partial: "framed/part"
+    when "library" then render :show, layout: "library"
+    when "text" then @text = render_to_string(partial: "framed/part", formats: :html)
+    end
+  end
+
+  private
+    def full_page? = @full_page == true
+    def protect_against_forgery? = super && @how != "open"
+
+    def _render_template(options)
+      before = @full_page
+      @full_page = full?(options)
+      super
+    ensure
+      @full_page = before
+    end
+
+    def full?(options)
+      return false unless action_name.present? && request&.format&.html? && !turbo_frame_request?
+      return false if options[:partial] || options[:layout] == false
+      layout = options[:layout]
+      name = layout.respond_to?(:call) ? layout.call(lookup_context, [ :html ], []) : layout
+      name = name.virtual_path if name.respond_to?(:virtual_path)
+      FULL.include?(name)
+    end
+end

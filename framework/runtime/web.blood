@@ -296,9 +296,11 @@ fn read_cookie(header: str, conf: Config) -> Option<std.json.Value> needs { cryp
     match (try std.json.Value.parse(json)) { .Ok(v) => .Some(v), .Err(_) => .None }
 }
 
+/// The session was looked at. Rails loads it for that when the visitor has one, and a loaded session is written again.
+fn Rt.looked(mut r: Rt) { if r.sid != "" { r.live = true } }
 pub fn Rt.flash_get(mut r: Rt, key: str) -> Option<S> {
     // What was shown is swept from the session, which is then written again.
-    if r.flash.len() > 0 { r.live = true }
+    r.looked()
     r.flash_read = true
     for i in 0..r.flash.len() { if r.flash[i].0 == key { let t = r.flash[i].1.clone()
         return .Some(r.str(t)) } }
@@ -563,6 +565,7 @@ pub fn Rt.require_hash(mut r: Rt, of: u32, key: S) -> u32 fails { Raise } {
 // ---------- session and cookies as the app reads them ----------
 
 pub fn Rt.session_get(mut r: Rt, key: str) -> Option<S> {
+    r.looked()
     for i in 0..r.more.len() { if r.more[i].0 == key {
         let v = r.more[i].1.clone()
         let .Ok(j) = (try std.json.Value.parse(v)) else { return .None }
@@ -644,7 +647,7 @@ pub fn Rt.cookie_signed(mut r: Rt, name: S) -> Option<S> needs { crypt.Ssl } {
 }
 /// Every flash message, copied to the end of `slots`; how many there are.
 pub fn Rt.flash_all(mut r: Rt) -> u64 {
-    if r.flash.len() > 0 { r.live = true }
+    r.looked()
     r.flash_read = true
     for i in 0..r.flash.len() {
         let (k, v) = r.flash[i].clone()
@@ -804,7 +807,7 @@ pub fn Rt.host(mut r: Rt) -> S { let b = r.base.clone()
     let n = h.split(":")[0].clone()
     r.str(n) }
 pub fn Rt.flash_empty(mut r: Rt) -> bool {
-    if r.flash.len() > 0 { r.live = true }
+    r.looked()
     r.flash_read = true
     r.flash.len() == 0 && r.flash_next.len() == 0
 }

@@ -163,5 +163,9 @@ for p in ["/up","/library/colours","/library/colours/x"]: H(f"house reading, ope
 for p in ["/articles","/library/ring"]: H(f"house main, a reader's key {p}","GET",p,**{"X-Club-Reader":"shh"})
 for fwd in ["screen.club.test","blog.test , screen.club.test"]:
     for p in ["/articles","/library/colours/x","/library/ring"]: H(f"house forwarded {fwd} {p}","GET",p,**{"X-Forwarded-Host":fwd})
+for h in ["plain","bare","part","library","text","open"]:
+    go("framed "+h,get("/framed/"+h)); go("framed "+h+", for a frame",lambda c,h=h:c.ask("GET","/framed/"+h,h={"Turbo-Frame":"x"}))
+# A visitor with a session and one without, on a page that only looks at the flash.
+for h in ["open","bare"]: H("framed, nobody yet "+h,"GET","/framed/"+h)
 # The writing side has its requests in a file of its own, beside this one or in the repository.
 _w=os.path.join(os.path.dirname(os.path.abspath(sys.argv[3])),"club_writes.asks"); exec(open(_w).read())

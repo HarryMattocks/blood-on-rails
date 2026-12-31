@@ -53,6 +53,7 @@ require_relative "filled"
 require_relative "assets"
 require_relative "steady"
 require_relative "rich"
+require_relative "overrides"
 
 module Bor
   # Writes the Blood package for an app.
@@ -238,6 +239,7 @@ module Bor
       models = (@models_used || {}).keys
       arrays([:obj, "x"])
       arrays(:str)
+      arrays([:opt, :str])
       fields = ["rt: rt.Rt", "inner: std.bytes.Bytes"]
       fresh = ["rt: move r", "inner: std.bytes.Bytes.new()"]
       reset = ["cx.rt.reset()", "cx.inner.clear()"]
@@ -281,6 +283,21 @@ module Bor
     end
 
     HELPERS = <<~BLOOD
+      fn join_texts(mut cx: Cx, list: u32, by: rt.S) -> rt.S {
+      let at = cx.rt.begin()
+      for i in 0..cx.a_rt_s[list.to_u64()].len() {
+      if i > 0 { cx.rt.add(by) }
+      cx.rt.add(cx.a_rt_s[list.to_u64()][i])
+      }
+      cx.rt.done(at)
+      }
+      fn texts_there(mut cx: Cx, list: u32) -> u32 {
+      let out = Vec_new_rt_s(mut cx.a_rt_s, [])
+      for i in 0..cx.a_option_rt_s[list.to_u64()].len() {
+      if cx.a_option_rt_s[list.to_u64()][i] is .Some(x) { cx.a_rt_s[out.to_u64()].push(x) }
+      }
+      out
+      }
       fn human(mut cx: Cx, s: rt.S) {
       let at = cx.rt.begin()
       cx.rt.add(s)

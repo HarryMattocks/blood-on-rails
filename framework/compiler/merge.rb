@@ -4,6 +4,10 @@ module Bor
   # them does for all. An app's layout would otherwise be there as often as it has pages.
   module Merge
     TEMP = /\b((?:nil_|[neaplxr])?)t(\d+)\b/
+    # A local of an inlined block or helper says in its name which one (v_f12_p3_photo); a leap out of a block has a
+    # number (blocks.rb).
+    FRAME = /\bv_((?:[a-z]?\d+_)+)(?=\w)(?!\w*\()/
+    LEAP = /\bcx\.rt\.jump (=|==) ([1-9]\d*)\b/
 
     # What a controller keeps for a request (@title) has one place for all controllers, by its name and its kind: there
     # is only one controller in a request.
@@ -229,16 +233,46 @@ module Bor
       out
     end
 
+    # What the compiler writes most often, each as one call instead of a run of lines: a text put together from texts, a
+    # list of texts joined, a list without its nils. Names that are asked for later than the run are not touched by it.
+    PUT_TOGETHER = /let (t\d+) = cx\.rt\.begin\(\)\n((?:cx\.rt\.add\([^\n]*\)\n){1,16})let (t\d+): rt\.S = cx\.rt\.done\(\1\)$/
+    JOINED = /let (t\d+) = cx\.rt\.begin\(\)\nlet (t\d+) = true\nlet (t\d+): u64 = 0\nwhile \3 < cx\.a_rt_s\[(t\d+)\.to_u64\(\)\]\.len\(\) \{\nlet (t\d+) = cx\.a_rt_s\[\4\.to_u64\(\)\]\[\3\]\n\3 \+= 1\nif \2 \{ \2 = false \} else \{ cx\.rt\.add\(([^\n]*)\) \}\ncx\.rt\.add\(\5\)\n\}\nlet (t\d+): rt\.S = cx\.rt\.done\(\1\)$/
+    WITHOUT_NIL = /let (t\d+): u32 = cx\.a_rt_s_new\(\[\]\)\nlet (t\d+): u64 = 0\nwhile \2 < cx\.a_option_rt_s\[(t\d+)\.to_u64\(\)\]\.len\(\) \{\nlet (t\d+) = cx\.a_option_rt_s\[\3\.to_u64\(\)\]\[\2\]\n\2 \+= 1\nif \4 is \.Some\((t\d+)\) \{\ncx\.a_rt_s\[\1\.to_u64\(\)\]\.push\(\5\)\n\}\n\}$/
+    def shorter(text)
+      text = text.gsub(PUT_TOGETHER) { "let #{$3}: rt.S = cx.rt.of([#{$2.lines(chomp: true).map { _1[/\Acx\.rt\.add\((.*)\)\z/, 1] }.join(", ")}])" }
+      text = text.gsub(JOINED) { "let #{$7}: rt.S = join_texts(mut cx, #{$4}, #{$6})" }
+      text.gsub(WITHOUT_NIL) { "let #{$1}: u32 = texts_there(mut cx, #{$3})" }
+    end
+    # The text with what the block makes of its code: a string's own words stay, what is put into it is code.
+    def in_code(text, &change)
+      text.split(/(#{PLAIN})/).each_with_index.map do |s, i|
+        next change.(s) if i.even?
+        s.include?("$") ? s.gsub(/\\.|\$(?:\w+|\{[^}]*\})/) { |x| x.start_with?("$") ? change.(x) : x } : s
+      end.join
+    end
+    # Once as the methods and templates are, then once more as they are cut: two layouts that differ in one line have
+    # all their other parts in common.
     def merged(fns)
-      texts = fns.map { |lines| lines.join("\n") }
+      out, @merged = only_once(fns.map { |lines| shorter(lines.join("\n")) })
+      cut = out.flat_map { |t| shallow(t).split(/\n(?=(?:pub )?fn )/) }
+      out, again = only_once(cut)
+      to = @merged.transform_values { |f| again.fetch(f, f) }
+      [out.join("\n"), @merged = to]
+    end
+    # The functions with one for each that is there several times, and which name stands for which.
+    def only_once(texts)
       names = texts.map { |t| t[/\A(?:pub )?fn (\w+)/, 1] }
       known = names.compact.each_with_index.to_h
-      # Numbers from one in each function.
+      # Numbers from one in each function. A leap keeps the number it has in the function that stays: only whether two
+      # functions are the same is asked without it, and only of one that is made and caught in the same function.
+      leaps = texts.map { |t| t.scan(LEAP).group_by(&:last).transform_values { |l| l.map(&:first).uniq.size } }
+      homes = leaps.flat_map(&:keys).tally
+      mine = leaps.map { |l| l.select { |n, both| both == 2 && homes[n] == 1 }.keys.each_with_index.to_h }
       texts = texts.map do |t|
         seen = {}
-        t.gsub(TEMP) { "#{$1}t#{seen[$2] ||= seen.size + 1}" }
+        frames = {}
+        in_code(t) { |c| c.gsub(TEMP) { "#{$1}t#{seen[$2] ||= seen.size + 1}" }.gsub(FRAME) { "v_#{frames[$1] ||= frames.size + 1}_" } }
       end
-      calls = /\b(#{Regexp.union(["\0"])}|[A-Za-z_]\w*)(?=\()/
       parts = texts.map { |t| t.split(/\b([a-zA-Z_]\w*)(?=\()/) }
       # Two functions are the same when they read the same and what they call is the same. First all callees count as
       # the same, then only those of one class, until no class falls apart any more.
@@ -248,7 +282,10 @@ module Bor
         table = {}
         now = parts.map.with_index do |ps, i|
           next i + 1_000_000 if names[i].nil?
-          key = ps.each_with_index.map { |p, k| k.odd? && (j = known[p]) ? (j == i ? "\1" : "\2#{klass[j]}") : p }.join.hash
+          key = ps.each_with_index.map do |p, k|
+            next (j = known[p]) ? (j == i ? "\1" : "\2#{klass[j]}") : p if k.odd?
+            mine[i].empty? ? p : p.gsub(LEAP) { "cx.rt.jump #{$1} #{mine[i][$2]&.then { |x| "\3#{x}" } || $2}" }
+          end.join.hash
           table[key] ||= table.size
         end
         size = now.uniq.size
@@ -259,10 +296,11 @@ module Bor
       first = {}
       klass.each_with_index { |k, i| first[k] ||= i }
       to = names.each_with_index.filter_map { |n, i| [n, names[first[klass[i]]]] if n }.to_h
-      parts.each_with_index.filter_map do |ps, i|
+      out = parts.each_with_index.filter_map do |ps, i|
         next unless names[i].nil? || first[klass[i]] == i
-        shallow(ps.each_with_index.map { |p, k| k.odd? ? to.fetch(p, p) : p }.join)
-      end.then { |out| @merged = to; [out.join("\n"), to] }
+        ps.each_with_index.map { |p, k| k.odd? ? to.fetch(p, p) : p }.join
+      end
+      [out, to]
     end
   end
   class Compiler

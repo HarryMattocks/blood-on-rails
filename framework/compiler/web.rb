@@ -267,7 +267,7 @@ module Bor
         emit "#{"} else " if i.positive?}if cx.rt.wants(#{q(f)}) {" unless @fn.format
         emit call.(path, f, locals)
         nope("a layout of its own", node) if own.nil? && f == "html" && (cls._layout_conditions.any? || !(cls._layout.nil? || cls._layout.is_a?(String) || (cls._layout.is_a?(Proc) && beside_the_answer?(cls._layout))))
-        layout = own.is_a?(String) ? own : own == false ? nil : cls._layout.is_a?(String) ? "layouts/#{cls._layout}" : cls.ancestors.grep(Class).filter_map { "layouts/#{_1.controller_path}" if _1.respond_to?(:controller_path) && _1.controller_path }.find { @app.views.key?([_1, f]) }
+        layout = own.is_a?(String) ? own : own == false ? nil : layout_for(cls, f)[0]
         if f == "html" && layout
           emit "let page_#{i} = std.mem.replace(mut cx.rt.out, std.mem.take(mut cx.inner))"
           emit "cx.inner = move page_#{i}"
@@ -380,7 +380,7 @@ module Bor
           case filter
           when Symbol
             if filter == :verify_authenticity_token && kind == :before
-              emit("cx.rt.verify_csrf()?")
+              if_guarded { emit("cx.rt.verify_csrf()?") }
               next chain.(i + 1)
             end
             next chain.(i + 1) if %i[verify_same_origin_request].include?(filter)
@@ -391,6 +391,11 @@ module Bor
           when Proc
             file, line = filter.source_location
             if file.end_with?("metal/allow_browser.rb")
+              # A version of the app's own that lets every browser in.
+              if (ours = hook(k, :allow_browser))
+                next chain.(i + 1) if ours.node.body.nil? || ours.node.body.body.all?(Prism::NilNode)
+                raise Unsupported.new("allow_browser of the app's own", cls)
+              end
               # The shapes of User-Agent that browsers send are judged here as Rails judges them; any other is Rails'.
               how = tmp
               emit "let #{how} = cx.rt.browser_allowed()"
@@ -612,7 +617,8 @@ module Bor
       end
       if x.is_a?(Prism::CallNode) && !(x.receiver.nil? && @fn.vars.key?(x.name))
         if x.receiver.is_a?(Prism::CallNode) && x.receiver.name == :tag && x.receiver.receiver.nil? && x.receiver.arguments.nil?
-          return element(x.name.to_s.dasherize, x.arguments&.arguments || [], block || x.block)
+          drawn, @ends = drawn_as(x.name)
+          return element(drawn, x.arguments&.arguments || [], block || x.block)
         end
         if x.receiver.nil? && x.name == :tag && x.arguments.nil? then return end
         w = :"write_tag_#{x.name}"
@@ -770,14 +776,35 @@ module Bor
     end
     # tag.div("text", class: "x")
     def do_tag(_n, args) = args.empty? ? V.new("0", :tag) : nope("tag(...) with a name")
-    VOID = %w[area base br col embed hr img input link meta source track wbr]
-    def tag_call(_me, n, args, _used) = capture { element(n.name.to_s.dasherize, args, n.block) }
+    # What this Rails makes of `tag.path` with nothing in it: how the element is written, and how it ends (tag.br is
+    # <br>, tag.path <path />, tag.div <div></div>, tag.animate_motion <animateMotion />).
+    def drawn_as(name)
+      return ["attributes", nil] if name == :attributes # no element: answers.rb
+      (@drawn_as ||= {})[name] ||= begin
+        s = ActionController::Base.helpers.tag.public_send(name).to_s
+        m = s.match(%r{\A<([\w-]+)( />|>|></\1>)\z}) or nope("tag.#{name}")
+        [m[1], { " />" => :closed, ">" => :void }[m[2]] || :pair]
+      end
+    end
+    def tag_call(_me, n, args, _used)
+      name, @ends = drawn_as(n.name)
+      capture { element(name, args, n.block) }
+    end
+    # How the element ends that is being written; content_tag always writes both of its ends.
+    def ends(how, inner, block)
+      given = block || (inner && !inner.is_a?(Prism::NilNode))
+      how ||= :pair
+      nope("a void element with something in it") if how == :void && given
+      how == :closed && given ? :pair : how
+    end
     def element(name, args, block)
+      how, @ends = @ends, nil
       o = options_of(args)
       inner = args[0].is_a?(Prism::KeywordHashNode) ? nil : args[0]
+      how = ends(how, inner, block)
       page "<#{name}"
       attrs(o)
-      return page(VOID.include?(name) ? ">" : "></#{name}>") if VOID.include?(name)
+      return page(how == :void ? ">" : " />") unless how == :pair
       page ">"
       if inner then write_node(inner) elsif block then block_content(block) end
       page "</#{name}>"
