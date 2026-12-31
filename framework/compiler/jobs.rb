@@ -93,7 +93,9 @@ module Bor
       joined(parts).each { |x| emit "cx.rt.add(#{x.is_a?(Worked) ? x.code : text(x)})" }
       args = hold("cx.rt.done(#{at})", :str)
       place = f[:place] ? "cx.facts.opt(#{f[:place]})" : "Option<rt.S>.None"
-      emit "rt.w_job(mut cx.rt, mut cx.w, #{place}, #{text(k.name)}, #{queue}, #{pri}, #{args.code}, #{wait}, #{text(I18n.default_locale.to_s)}, cx.facts.opt(#{f[:zone]}))?"
+      # A job goes with the language it was started in.
+      tongue = settle(by_lang { from_ruby(t_lang.to_s) })
+      emit "rt.w_job(mut cx.rt, mut cx.w, #{place}, #{text(k.name)}, #{queue}, #{pri}, #{args.code}, #{wait}, #{tongue.code}, cx.facts.opt(#{f[:zone]}))?"
       V.new("true", :bool, true)
     end
     # The pieces of a list of arguments as JSON: plain texts written here, and codes of texts worked out when run.

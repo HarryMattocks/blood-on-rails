@@ -19,4 +19,5 @@
   <p><%= tongues_path({ n: params[:name], m: "1" }.compact_blank) %> | <%= tongue_path("z", { n: params[:name].presence }.compact) %> | <%= plain_tongue_path("w", { n: params[:name], k: "2" }.compact_blank) %></p>
   <p><%= plain_tongues_path %> | <%= plain_tongues_path(n: 1) %> | <%= plain_tongue_path("x") %> | <%= plain_tongue_path("x", n: 1) %> | <%= plain_tongue_path(word: "y") %> | <%= plain_tongues_path(locale: "fr") %> | <%= params[:word] %></p>
   <p><%= number_with_delimiter(1234567 + @count) %> | <%= number_with_delimiter(@count * 1000, delimiter: "'") %> | <%= number_with_precision(1234.5678 + @count) %> | <%= number_with_precision(@count / 3.0, precision: 1) %> | <%= number_with_precision(98765.4321, precision: 2, delimiter: ".", separator: ",") %> | <%= number_with_delimiter("#{@count}2345.678") %></p>
+  <p><%= Tongue.dir %> | <%= Tongue.pair %> | <%= Tongue.greeting %> | <%= Tongue.named(:fr) %> | <%= Tongue.named(I18n.locale) %> | <%= Tongue.english %> | <%= tongue_mark %> | <%= tongue_title %></p>
 </main>

@@ -11,8 +11,10 @@ module Bor
       @time_formats ||= begin
         found = {}
         look = ->(x) { x.is_a?(Hash) ? x.each_value(&look) : x.is_a?(Array) ? x.each(&look) : (found[x] = true if x.is_a?(String) && x.match?(/%[-^_0]?[a-zA-Z]/) && !x.include?("%{") && x.size <= 40) }
-        look.(I18n.t(:".", locale: t_lang, default: {})) rescue nil
-        %w[time.formats date.formats].each { |k| look.(raw_text(k)) }
+        langs.each do |l|
+          look.(I18n.t(:".", locale: l, default: {})) rescue nil
+          %w[time.formats date.formats].each { |k| look.(in_lang(l) { raw_text(k) }) }
+        end
         Dir[Rails.root.join("app/**/*.{rb,erb}").to_s].sort.each do |f|
           File.read(f).scan(/"([^"\\\n#]*%[-^_0]?[A-Za-z][^"\\\n#]*)"|'([^'\\\n]*%[-^_0]?[A-Za-z][^'\\\n]*)'/) { |a, b| found[a || b] = true if (a || b).size <= 40 }
         end
@@ -91,7 +93,7 @@ module Bor
       return one.(f ? f.lit : :default) if f.nil? || !f.lit.nil?
       kinds(f) do |x|
         case x.type
-        when :sym then one_of_few(x, (raw_text("#{kind}.formats") || {}).select { _2.is_a?(String) }.keys.sort, "l with a format by a name", &one)
+        when :sym then one_of_few(x, langs.flat_map { |l| (in_lang(l) { raw_text("#{kind}.formats") } || {}).select { _2.is_a?(String) }.keys }.uniq.sort, "l with a format by a name", &one)
         when :str, :safe then one_of_few(x, time_formats, "l with a format", &one)
         else nope("l with a format that is #{show(x.type)}", n) end
       end

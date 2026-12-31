@@ -7,7 +7,16 @@ module Bor
     # The app's languages, its first one first.
     def langs = @@langs ||= [I18n.default_locale, *(I18n.available_locales - [I18n.default_locale])]
     # The language being worked out for: one of them inside `by_lang`, the app's first otherwise.
-    def t_lang = @lang_now || I18n.default_locale
+    # Whatever asks for it outside `by_lang` works out one language only, the app's first: a page in another is
+    # Rails' from there on, so that no text of the wrong language is ever written.
+    def t_lang
+      return @lang_now if @lang_now
+      if langs.size > 1 && @fn
+        by = caller_locations(1, 6).find { !%w[t_lang raw_text].include?(_1.base_label) }
+        emit "if cx.rt.lang != 0 { fail cx.rt.elsewhere(#{q("what is compiled for the app's first language only (#{by && "#{File.basename(by.path)}:#{by.lineno}"})")}) }"
+      end
+      I18n.default_locale
+    end
     def in_lang(l)
       was, @lang_now = @lang_now, l
       yield

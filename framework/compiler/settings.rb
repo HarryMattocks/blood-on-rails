@@ -62,6 +62,9 @@ module Bor
     TREE = %i[file glob read binread file? exist? directory? children hexdigest base64digest digest].to_h { [_1, true] }
     TREE_TOOLS = { "Dir" => %i[glob [] children], "File" => %i[join read binread file? exist? directory? basename dirname extname], "Digest::SHA256" => %i[new hexdigest file], "Digest::SHA1" => %i[new hexdigest file], "Digest::MD5" => %i[new hexdigest file] }
 
+    LANGUAGE_WAYS = %i[to_sentence to_fs to_formatted_s human human_attribute_name localize].to_h { [_1, true] }
+    def many_tongues? = defined?(I18n) && I18n.available_locales.size > 1 && @tongue_named.to_i.zero?
+
     def constant(n, mod)
       name = n.slice.delete_prefix("::")
       v = @app.const(name, mod)
@@ -74,6 +77,8 @@ module Bor
 
     def call(n, mod, d)
       rest = -> { [n.arguments, n.block].compact.each { |c| r = look(c, mod, d) and return r }; nil }
+      # In an app with more than one language, what reads the page's language is not the same for every request.
+      if many_tongues? && !n.receiver.nil? && LANGUAGE_WAYS[n.name] then return "`#{n.name}`, which is in the page's language" end
       # What a method puts into a hash of its own is its own affair.
       mine = n.name == :[]= && n.receiver.is_a?(Prism::LocalVariableReadNode)
       if @tree && TREE[n.name] then @outside = true end
@@ -82,6 +87,7 @@ module Bor
       if r.nil? || r.is_a?(Prism::SelfNode)
         return "@#{n.name}" if @helpers && n.name == :output_buffer
         # A translation by its full name, in the one language compiled pages have.
+        if @helpers && %i[t translate l localize].include?(n.name) && many_tongues? then return "`#{n.name}`, which is in the page's language" end
         if @helpers && %i[t translate].include?(n.name) && (k = n.arguments&.arguments&.first).is_a?(Prism::StringNode) && !k.unescaped.start_with?(".") then return rest[] end
         return rest[] if KERNEL.include?(n.name) && (@helpers || (mod.method(n.name).owner == Kernel rescue false))
         if (o = @app.find_def(mod, n.name, singleton: !@helpers)) then return why(o, mod) || rest[] end
@@ -108,7 +114,15 @@ module Bor
         if (defined?(Concurrent::Map) && k.instance_of?(Concurrent::Map)) || (defined?(ActiveSupport::Cache::Store) && k.is_a?(ActiveSupport::Cache::Store))
           return "#{name}, which the process fills as it runs"
         end
-        return rest[] if defined?(I18n) && k == I18n && n.name == :with_locale && n.block.is_a?(Prism::BlockNode)
+        # Inside I18n.with_locale(x) { } the language is the one named, and so is a text asked for with `locale:`.
+        if defined?(I18n) && k == I18n && n.name == :with_locale && n.block.is_a?(Prism::BlockNode)
+          @tongue_named = @tongue_named.to_i + 1
+          begin return rest[] ensure @tongue_named -= 1 end
+        end
+        if defined?(I18n) && k == I18n && many_tongues? && %i[t translate exists? locale l localize].include?(n.name)
+          named = n.name != :locale && n.arguments&.arguments&.last.is_a?(Prism::KeywordHashNode) && n.arguments.arguments.last.elements.any? { _1.is_a?(Prism::AssocNode) && _1.key.is_a?(Prism::SymbolNode) && _1.key.unescaped == "locale" }
+          return "I18n.#{n.name}, which is in the page's language" unless named
+        end
         if k.is_a?(Module)
           if k == Rails then return rails(n) || rest[] end
           @outside = true if %w[YAML Psych].include?(k.name)
@@ -579,13 +593,15 @@ module Bor
       return false unless h.is_a?(Prism::HashNode) && h.elements.size == 1 && (e = h.elements[0]).is_a?(Prism::AssocNode) && e.key.is_a?(Prism::SymbolNode) && e.key.unescaped == "path_params"
       inner = e.value
       return false unless inner.is_a?(Prism::HashNode) && inner.elements.size == 1 && (i = inner.elements[0]).is_a?(Prism::AssocNode) && i.key.is_a?(Prism::SymbolNode)
-      code, v = lines { x = settle(expr(i.value)); %i[str sym].include?(x.type) ? x : nope("path_params of #{show(x.type)}", i) }
+      code, v = lines { x = held(settle(expr(i.value))); %i[str sym].include?(bare(x.type)) ? x : nope("path_params of #{show(x.type)}", i) }
       emit "if #{cond} {"
       @fn.lines.concat(code)
-      emit "cx.rt.front_said(#{text(i.key.unescaped)}, #{v.code})"
+      # One that is nil names nothing.
+      emit(opt?(v.type) ? "if #{v.code} is .Some(x) { cx.rt.front_said(#{text(i.key.unescaped)}, x) }" : "cx.rt.front_said(#{text(i.key.unescaped)}, #{v.code})")
       emit "}"
       true
-    rescue Unsupported
+    rescue Unsupported => e
+      STDERR.puts "front_said: #{e.message} #{e.at}" if ENV["NOPE_FRONT"]
       false
     end
 

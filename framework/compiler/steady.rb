@@ -12,7 +12,7 @@ module Bor
     # `PageVersion.for(controller_path)` where the path is known only when the page runs: worked out when the server
     # starts, for every controller the app has a route to.
     def for_the_controller(mod, n, args)
-      return unless mod.is_a?(Module) && mod.name && n.block.nil? && args.size == 1 && args[0].is_a?(Prism::CallNode) && args[0].name == :controller_path && !(n.respond_to?(:safe_navigation?) && n.safe_navigation?)
+      return unless mod.is_a?(Module) && Module.instance_method(:name).bind_call(mod) && mod.method(:name).arity.zero? && n.block.nil? && args.size == 1 && args[0].is_a?(Prism::CallNode) && args[0].name == :controller_path && !(n.respond_to?(:safe_navigation?) && n.safe_navigation?)
       d = @app.find_def(mod, n.name, singleton: true) or return
       ps = d.node.parameters
       return unless ps && ps.requireds.size == 1 && ps.optionals.empty? && ps.rest.nil? && ps.keywords.empty? && ps.block.nil?
@@ -32,7 +32,8 @@ module Bor
     end
     LANGUAGE = %i[locale lang language locale_code].freeze
     def in_the_language(mod, n, args)
-      return unless mod.is_a?(Module) && mod.name && n.block.nil? && args.size == 1 && !(n.respond_to?(:safe_navigation?) && n.safe_navigation?)
+      called = Module.instance_method(:name).bind_call(mod) if mod.is_a?(Module)
+      return unless called && n.block.nil? && args.size == 1 && !(n.respond_to?(:safe_navigation?) && n.safe_navigation?)
       return if [Prism::SplatNode, Prism::KeywordHashNode, Prism::BlockArgumentNode].any? { args[0].is_a?(_1) }
       d = @app.find_def(mod, n.name, singleton: true) or return
       ps = d.node.parameters
@@ -42,12 +43,28 @@ module Bor
       return unless ok
       v = held(settle(expr(args[0])))
       return v if v.type == :never
-      nope("#{mod.name}.#{n.name} of #{show(v.type)}", n) unless %i[sym str].include?(bare(v.type))
+      nope("#{called}.#{n.name} of #{show(v.type)}", n) unless %i[sym str].include?(bare(v.type))
+      if langs.size > 1
+        # What it gives for each of the app's languages is asked now; which of them is known when the page is made.
+        v = held(need(v, n.name))
+        asks = langs.map { |l| ["call", called, n.name.to_s, [Facts::Asks.pack(v.type == :str ? l.to_s : l)]] }
+        arms = asks.map { |ask| lines { real(settled(Facts::Asks.run(@app, ask), ask, [], "#{called}.#{n.name}")) } }
+        t = arms.map { _2.type }.reduce { |a, b| join(a, b) }
+        out = tmp
+        emit "let #{out}: #{blood(t)} = #{zero(t)}"
+        arms.each_with_index do |(code, x), i|
+          emit "#{"} else " if i.positive?}if cx.rt.same(#{v.code}, #{text(langs[i].to_s)}) {"
+          @fn.lines.concat(code)
+          emit "#{out} = #{coerce(x, t).code}"
+        end
+        emit "} else { fail cx.rt.elsewhere(\"a language the app does not have\") }"
+        return V.new(out, t)
+      end
       own = v.type == :str ? I18n.default_locale.to_s : I18n.default_locale
       v = held(need(v, n.name))
       emit "if !cx.rt.same(#{v.code}, #{text(own.to_s)}) { fail cx.rt.elsewhere(\"a language other than the app's own\") }"
-      ask = ["call", mod.name, n.name.to_s, [Facts::Asks.pack(own)]]
-      settled(Facts::Asks.run(@app, ask), ask, [], "#{mod.name}.#{n.name}")
+      ask = ["call", called, n.name.to_s, [Facts::Asks.pack(own)]]
+      settled(Facts::Asks.run(@app, ask), ask, [], "#{called}.#{n.name}")
     end
 
     # A lambda kept as a setting, which reads nothing of the place it was written in.
