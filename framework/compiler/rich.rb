@@ -82,7 +82,10 @@ module Bor
     def late_options(args)
       kw = args.last
       return unless kw.is_a?(Prism::KeywordHashNode) && kw.elements.any?(Prism::AssocSplatNode)
-      _, v = lines { expr(kw) }
+      # Looked at once to see what it is, and then written: what the first look did to the names here is taken back.
+      were = @fn.vars.dup
+      _, v = lines { (@arms ||= {})[@scopes.last] = true if @scopes&.any?; expr(kw) }
+      @fn.vars.replace(were)
       hash?(v.type) ? real(expr(kw)) : nil
     end
     def element(name, args, block)
@@ -358,10 +361,46 @@ module Bor
         base = k.perform_caching == ActionController::Base.perform_caching ? ActionController::Base : Object.const_get(@fn.cls)
         return settled(k.perform_caching, ["call", base.name, "perform_caching", []], [], "perform_caching")
       end
+      # A page that keeps its fragments by hand (cache_fragment_name, read_multi, write_fragment): as with `cache`,
+      # they are written anew here and never kept, so none is found under the key and none is put there.
+      return V.new("0", :rails_cache) if name == :cache_store && args.empty? && keeps_in_rails_cache?(k)
+      return from_ruby(NEVER_KEPT) if name == :combined_fragment_cache_key && args.size == 1
+      if name == :write_fragment && args.size.between?(2, 3)
+        args.each { |a| expr(a) }
+        return NIL
+      end
       note(:own, name, :controller)
       d = @app.find_def(@fn.raw_cls, name) or nope("`#{name}` on the controller", n)
       vals, named = arguments(args)
       call_def(d, nil, vals, n, kind: :controller, mod: d.owner, named:)
+    end
+
+    NEVER_KEPT = "a fragment that compiled pages do not keep"
+    def do_cache_fragment_name(n, args)
+      return super if defined?(super) && !view?
+      args.each { |a| expr(a) }
+      from_ruby(NEVER_KEPT)
+    end
+    def keeps_in_rails_cache?(k)
+      k.cache_store.equal?(Rails.cache) && facts.same(["fragments_in", k.name], "where the app keeps fragments")
+      k.cache_store.equal?(Rails.cache)
+    end
+
+    # render(cond ? "a" : "b", ...): each of the two as it stands.
+    def write_tag_render(n, args, block)
+      i = args[0]
+      return super unless i.is_a?(Prism::IfNode) && n.is_a?(Prism::CallNode) && (arms = [i.statements, i.subsequent.is_a?(Prism::ElseNode) ? i.subsequent.statements : nil]).all? { |a| a&.body&.size == 1 && a.body[0].is_a?(Prism::StringNode) }
+      split = (@split_renders ||= {}.compare_by_identity)[n] ||= begin
+        calls = arms.map { |a| a.copy(body: [n.copy(arguments: n.arguments.copy(arguments: [a.body[0], *n.arguments.arguments[1..]]))]) }
+        i.copy(statements: calls[0], subsequent: i.subsequent.copy(statements: calls[1]))
+      end
+      write_node(split)
+      NIL
+    end
+
+    # t("kinds.#{kind}") where kind may be nil or one of several kinds: what it writes into the key.
+    def choice(n, ps, *rest)
+      super(n, ps.map { |p| p.is_a?(V) && !p.parts && (opt?(p.type) || any?(p.type)) ? held(settle(V.new(nil, :str, nil, [p]))) : p }, *rest)
     end
 
     # ---------- has_rich_text ----------

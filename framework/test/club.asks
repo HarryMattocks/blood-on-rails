@@ -167,6 +167,8 @@ for h in ["plain","bare","part","library","text","open"]:
     go("framed "+h,get("/framed/"+h)); go("framed "+h+", for a frame",lambda c,h=h:c.ask("GET","/framed/"+h,h={"Turbo-Frame":"x"}))
 # A visitor with a session and one without, on a page that only looks at the flash.
 for h in ["open","bare"]: H("framed, nobody yet "+h,"GET","/framed/"+h)
+for q in ["","?join=1","?kind=loud","?kind=A&join=1"]:
+    for k in range(2): go("parts %s %d"%(q,k),get("/framed/parts"+q))
 # What needs an HTML parser is asked of the app's own Ruby, twice each: the second answer is the one that was kept.
 _dirty=["","plain words","a < b & c > d","Q&A AT&T &amp; &copy; &#8364; &nbsp;x","<b>bold</b> <i class='x y'>it</i>","<p>one<p>two<div>three<p>four</div>five","<h1>Head</h1><h2 title=t>two</h2>","<script>alert(1)</script>after","<style>p{}</style><p style='color:red' onclick=x()>styled</p>","<a href='javascript:alert(1)'>bad</a><a href=http://a.test/?q=1&b=2 title='a \"b\"'>ok</a><a href='/local'>l</a>","<ul><li>1<li>2</ul><table><tr><td>cell</table>","<span class='quiet'>hush</span> loud <em class=\"big aside\">side <b>deep</b></em>.","<img src=x onerror=alert(1)><br/><br><hr>","unclosed <b>bold <i>both</b> it</i> end","<!-- note -->seen<![CDATA[x]]><?pi?>","<svg><script>1</script><path d='M0'/></svg><math><mi>x</mi></math>","emoji \U0001F600 and \u00e9\u0300 \u2028 line","<so on and <more","&lt;b&gt;not bold&lt;/b&gt;","<B>UP</B><P ALIGN=center>x</P>","a\r\nb\tc","<template><p>in</p></template><noscript>no</noscript><textarea><b>t</textarea>","<p>"+"long "*900+"</p>"]
 for k in range(2):

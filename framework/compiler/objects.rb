@@ -364,6 +364,8 @@ module Bor
         ms.each { |m| set_field(@fn.me, :"@#{m}", named[m] || NIL, n, init: true) }
         return NIL
       end
+      # A module laid over a Data or a Struct whose method asks for the member itself.
+      return get_field(@fn.me, :"@#{name}") if (data?(k) || struct?(k)) && k.members.include?(name) && owner.is_a?(Class) && k <= owner && vals.empty? && named.empty?
       return NIL if name == :initialize && (owner.nil? || owner == BasicObject || owner == Object) && vals.empty? && named.empty?
       nope("super, which is #{owner || "nothing"}##{name} here", n)
     end

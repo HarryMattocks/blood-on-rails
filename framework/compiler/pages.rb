@@ -373,7 +373,13 @@ module Bor
       ps = strict_locals(v)
       if ps
         keys = ps == :none ? [] : ps.keywords
-        (locals.keys - keys.map(&:name)).each { nope("unknown local: :#{_1} for #{v.file}") }
+        # `**options`: whatever else it is given, by that name.
+        more = ps != :none && ps.keyword_rest.is_a?(Prism::KeywordRestParameterNode) && ps.keyword_rest.name
+        if more
+          rest = V.new(nil, :options, locals.except(*keys.map(&:name)))
+          locals = locals.slice(*keys.map(&:name)).merge(more => rest)
+        end
+        (locals.keys - keys.map(&:name) - [more]).each { nope("unknown local: :#{_1} for #{v.file}") }
         keys.grep(Prism::RequiredKeywordParameterNode).each { nope("missing local: :#{_1.name} for #{v.file}") unless locals.key?(_1.name) }
       end
       @fn.frames += 1

@@ -239,6 +239,7 @@ module Bor
   module Facts::Asks
     module_function
     def sanitizer(_app) = ActionView::Helpers::SanitizeHelper.sanitizer_vendor.name
+    def fragments_in(_app, name) = Object.const_get(name).cache_store.equal?(Rails.cache)
   end
   class Compiler
     prepend Asked

@@ -396,7 +396,7 @@ module Bor
       t = cache_plain
       out = hash_new(:str, t)
       spelt = false
-      names.each do |a|
+      ask = lambda do |a|
         key, name, listed = cache_keyed(a, n)
         spelt ||= listed
         hit = hold("cx.rt.cache_read(#{key.code}, #{cache_version(o, n, listed)}, 0, 0)?", :int)
@@ -404,6 +404,12 @@ module Bor
         emit "if #{hit.code} >= 0 {"
         @fn.lines.concat(code)
         emit "}"
+      end
+      names.each do |a|
+        next ask.(a) unless a.is_a?(Prism::SplatNode) && a.expression
+        list = held(settle(expr(a.expression)))
+        nope("read_multi of #{show(list.type)}", n) unless arr?(list.type)
+        walk(list) { |x| ask.(given(x, a)) }
       end
       # Asked by names that are plain texts, it is the hash Rails gives; with a key that is a list among them it is
       # only asked by its keys.

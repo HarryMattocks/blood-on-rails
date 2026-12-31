@@ -14,6 +14,24 @@ module FramedHelper
   end
   def money(code) = format("%s%.2f", Rails.application.config_for(:money).fetch(:signs).to_h { |k, v| [ k.to_sym, v ] }.fetch(code), 9.99)
 
+  def row_of(label, items, wide: false, **options)
+    options[:data] = { controller: "row" }.merge(options[:data] || {}) if wide
+    tag.nav(class: class_names("row", options.delete(:class), "is-wide": wide), aria: { label: label }, **options) { safe_join(items) }
+  end
+
+  def kept_by_hand(articles)
+    names = articles.map { |a| controller.combined_fragment_cache_key(cache_fragment_name(a)) }
+    found = controller.perform_caching && names.any? ? controller.cache_store.read_multi(*names) : {}
+    safe_join(articles.map do |a|
+      name = cache_fragment_name(a)
+      key = controller.combined_fragment_cache_key(name)
+      next found[key].html_safe if found.key?(key)
+      html = capture { tag.b(a.title) }
+      controller.write_fragment(name, html, { expires_in: 60 })
+      html
+    end)
+  end
+
   def read_aloud(html) = Nokogiri::HTML5.fragment(html).text.squish
   def read_quietly(html)
     fragment = Nokogiri::HTML5.fragment(html)

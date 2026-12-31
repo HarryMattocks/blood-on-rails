@@ -1,0 +1,9 @@
+<%= render layout: "framed/box", locals: { title: "x" } do %>
+  <%= render(@join ? "framed/part" : "framed/line", word: "w") %>
+<% end %>
+<%= render(@join ? "framed/line" : "framed/line", word: "z") %>
+<%= t("framed.kinds.#{kind}", default: "") if kind %>
+<p><%= kept_by_hand(articles) %></p>
+<%= row_of "One", %w[a b] %><%= row_of "Two", %w[a], class: "x", wide: @join, id: "two" %><%= row_of "Three", [], wide: true, data: { a: 1 }, class: ("late" if @join) %>
+<%= render "framed/more", word: "m", class: "c", data: { n: 1 } %>
+<% [ Seat.new(row: "A", name: "one", notes: []), Seat.new(row: kind || "B", name: "two", notes: %w[quiet]) ].each do |s| %><%= s.name %>/<%= Array(s.notes).join(",") %> <% end %>

@@ -707,7 +707,8 @@ module Bor
       ps = v && strict_locals(v)
       # `**`: whatever else it is given is not looked at.
       locals = locals.slice(*ps.keywords.map(&:name)) if ps && ps != :none && ps.keyword_rest.is_a?(Prism::KeywordRestParameterNode) && ps.keyword_rest.name.nil?
-      return super unless locals.any? { |_, v| v.type == :options } && @fn.kind != :middleware
+      more = ps && ps != :none && ps.keyword_rest.is_a?(Prism::KeywordRestParameterNode) && ps.keyword_rest.name
+      return super unless (more || locals.any? { |_, v| v.type == :options }) && @fn.kind != :middleware
       partial_here(name, locals, nil)
     end
 

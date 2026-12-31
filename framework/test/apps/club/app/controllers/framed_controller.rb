@@ -11,6 +11,8 @@ class FramedController < ApplicationController
     when "part" then render partial: "framed/part"
     when "library" then render :show, layout: "library"
     when "clean" then render :clean, layout: false, locals: { html: params[:x].to_s }
+    when "parts" then @join = params[:join].present?
+      render :parts, locals: { kind: params[:kind], articles: Article.order(:id).limit(2).to_a }
     when "text" then @text = render_to_string(partial: "framed/part", formats: :html)
     end
   end
