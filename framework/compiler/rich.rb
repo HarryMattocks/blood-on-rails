@@ -443,10 +443,9 @@ module Bor
     def url_helpers_path(n, used)
       r = n.receiver
       return unless n.name.end_with?("_path") && n.block.nil? && r.is_a?(Prism::CallNode) && r.name == :url_helpers && r.receiver && r.receiver.slice.delete_prefix("::") == "Rails.application.routes"
-      nope("#{n.name}, which the app has a helper of", n) if @app.find_def(ApplicationController._helpers, n.name)
       nope("a path of routes with options of their own", n) if (Rails.application.routes.default_url_options.keys - %i[host protocol port]).any?
-      bare = (@bare ||= {}.compare_by_identity)[n] ||= n.copy(receiver: nil, call_operator_loc: nil)
-      with_ctx(ctx_now.merge(kind: :view, cls: "ApplicationController", me: nil)) { free_call(bare, (n.arguments&.arguments || []).map { |a| a.is_a?(Prism::KeywordHashNode) ? a : given(settle(expr(a)), a) }, used) }
+      vals = (n.arguments&.arguments || []).map { |a| a.is_a?(Prism::KeywordHashNode) ? a : given(settle(expr(a)), a) }
+      with_ctx(ctx_now.merge(kind: :view, cls: "ApplicationController", me: nil)) { route_call(n.name.to_s, vals) }
     end
 
     # list.grep(Post): those of the list that are one, with what a block makes of each.

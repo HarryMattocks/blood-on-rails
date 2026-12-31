@@ -50,3 +50,8 @@
 <%= last_signs("One. Two! Three? four") %>
 <%= deep_links(@join) %>
 <%= widths_of(articles.first) %> <%= handed_over(Article.order(:id).to_a) %>
+<%= moved_names(@join) %> <%= moved_names(!@join) %>
+<% articles.each do |article| %><%= render "framed/moved", title: article.title, size: article.id %><%= render "framed/moved", title: article.title.first, size: 5 %><% end %>
+<%= answers_url("how" => "x") %> <% %w[a b].each do |k| %><%= answers_url(k => nil) %><% end %>
+<%= pairs_kept(@join) %><%= pairs_kept(!@join) %>
+<%= links_over %> <%= empty_choices([ "a", "c" ]) %>

@@ -411,6 +411,7 @@ module Bor
       vars = locals.to_h { |k, x| [k, static?(x) || x.parts || !x.lit.nil? ? x : held(settle(x))] }
       ctx = { vars:, file: v.file, prefix: "#{@fn.prefix}p#{@fn.frames}_", ret: nil, blk: blk || :none, def_node: nil, tree: v.ast }
       with_ctx(ctx) do
+        locals.each_key { bind_name(_1) } unless @fn.kind == :middleware
         was, @fn.given = @fn.given, locals.keys
         if ps && ps != :none
           ps.keywords.grep(Prism::OptionalKeywordParameterNode).each { |o| @fn.vars[o.name] = expr(o.value).then { |x| static?(x) || x.type == :nil || !x.lit.nil? ? x : held(settle(x)) } unless locals.key?(o.name) }

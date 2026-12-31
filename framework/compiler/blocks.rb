@@ -15,13 +15,15 @@ module Bor
     attr_accessor :nxt, :brk, :def_node
     # The whole template, where the function is one.
     attr_accessor :tree
+    # Names that a block or a partial bound anew, and what each is called in the program: two blocks may both have an `n`.
+    attr_accessor :renamed, :bindings
   end
 
   # Blocks, and methods that are written out where they are called: those that take a block, and those given something
   # only the compiler can hold (options, a lambda, a class). Nothing here is a closure or a call when the program runs.
   module Blocks
     NIL = V.new(".None", :nil).freeze
-    CTX = %i[vars me cls mod kind file prefix ret blk def_node tree]
+    CTX = %i[vars me cls mod kind file prefix ret blk def_node tree renamed]
     # Kinds of value that exist only while compiling.
     STATIC = %i[options proc regex range bounds names tag format arel attached]
 
@@ -645,6 +647,8 @@ module Bor
               nope("** of #{show(v.type)}", e) unless v.type == :options
               named.merge!(v.lit.transform_keys { _1.is_a?(String) ? _1.to_sym : _1 })
             elsif e.key.is_a?(Prism::SymbolNode) || e.key.is_a?(Prism::StringNode) then named[e.key.unescaped.to_sym] = expr(e.value)
+            # By a constant that is a word or a text.
+            elsif [Prism::ConstantReadNode, Prism::ConstantPathNode].any? { e.key.is_a?(_1) } && [String, Symbol].any? { |t| (@key_lit = expr(e.key).lit).is_a?(t) } then named[@key_lit.to_sym] = expr(e.value)
             else nope("a named argument whose name is worked out", e) end
           end
         when Prism::BlockArgumentNode then nil

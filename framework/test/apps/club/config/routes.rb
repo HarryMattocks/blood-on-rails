@@ -19,7 +19,7 @@ Rails.application.routes.draw do
     resource :preview, only: :show
   end
   resource :preferences, only: %i[show update destroy]
-  get "answers/:how" => "answers#show"
+  get "answers/:how" => "answers#show", as: :answers
   get "rules" => "rules#show"
   get "reports/:what" => "reports#show"
   get "drawn/feed/:id.rss" => "drawn#feed", as: :drawn_feed, format: false, defaults: { format: :rss }

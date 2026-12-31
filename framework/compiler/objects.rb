@@ -327,10 +327,31 @@ module Bor
       super
     end
 
+    # `def post_path(post, **options) = super(post, "from" => "app", **options)`: what stands above a method of a route's
+    # name is the route's own helper.
+    def route_named_like? = %i[view controller].include?(@fn.kind) && @fn.def_node.respond_to?(:name) && @fn.def_node.name.to_s.match?(/\A\w+_(?:path|url)\z/) && @app.routes.any? { _1.name == @fn.def_node.name.to_s[/\A(\w+)_/, 1] }
+    def route_above(n, args) = route_call(@fn.def_node.name.to_s, args) || nope("super here", n)
+    # All a method was given, as `super` alone hands it on.
+    def handed_on(ps, n)
+      out = ((ps&.requireds || []) + (ps&.optionals || [])).map { |p| given(@fn.vars[p.name] || NIL, n) }
+      if ps&.rest.is_a?(Prism::RestParameterNode)
+        l = ps.rest.name ? @fn.vars[ps.rest.name] : list_of(@fn_rest || [])
+        nope("super with a list of unknown length", n) unless l && ((l.parts && l.parts[0] == :list) || l.type == [:arr, :nil])
+        out.concat((l.parts ? l.parts[1] : []).map { given(_1, n) })
+      end
+      named = (ps&.keywords || []).to_h { |p| [p.name, @fn.vars[p.name] || NIL] }
+      if ps&.keyword_rest.is_a?(Prism::KeywordRestParameterNode)
+        more = @fn.vars[ps.keyword_rest.name || :"**"]
+        nope("super with names that are worked out", n) unless more&.type == :options
+        named.merge!(more.lit)
+      end
+      named.any? ? out << given(V.new(nil, :options, named), n) : out
+    end
     # `super`: the same method of the next class or module up. With no arguments of its own it hands on those it was given.
     def on_super_node(n) = up(n, n.arguments&.arguments || [], n.block)
     def on_forwarding_super_node(n)
       ps = @fn.def_node.respond_to?(:parameters) ? @fn.def_node.parameters : nil
+      return route_above(n, handed_on(ps, n)) if route_named_like?
       nope("super in a method with these parameters", n) if ps && (ps.rest || ps.posts.any? || (ps.keyword_rest && !(ps.keyword_rest.is_a?(Prism::KeywordRestParameterNode) && @fn.vars[ps.keyword_rest.name || :"**"]&.type == :options)))
       pos = ((ps&.requireds || []) + (ps&.optionals || [])).map { |p| given(@fn.vars[p.name] || NIL, n) }
       keys = (ps&.keywords || []).to_h { |p| [p.name, @fn.vars[p.name] || NIL] }
@@ -346,6 +367,7 @@ module Bor
         call_block(@fn.blk, [])
         return NIL
       end
+      return route_above(n, args) if route_named_like?
       nope("super here", n) unless @fn.kind == :object && @fn.me
       k = klass(@fn.me.type)
       above = k.ancestors.drop_while { !_1.equal?(@fn.mod) }.drop(1)

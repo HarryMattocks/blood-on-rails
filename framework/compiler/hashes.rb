@@ -587,7 +587,7 @@ module Bor
       return if void?(from.type[1])
       i = tmp
       emit "for #{i} in 0..#{hkeys(from)}.len() {"
-      hash_put(into, hold("#{hkeys(from)}[#{i}]", from.type[1]), hold("#{hvals(from)}[#{i}]", from.type[2]))
+      hash_put(into, hold("#{hkeys(from)}[#{i}]", from.type[1]), void?(from.type[2]) ? NIL : hold("#{hvals(from)}[#{i}]", from.type[2]))
       emit "}"
     end
     def hash_copy(h, kt = h.type[1], vt = h.type[2])
@@ -595,7 +595,8 @@ module Bor
       return out if void?(h.type[1])
       walk(h) do |k, v|
         emit "#{hkeys(out)}.push(#{coerce(k, kt).code})"
-        emit "#{hvals(out)}.push(#{coerce(v, vt).code})" unless void?(vt) || void?(h.type[2])
+        # One in which every value is nil keeps none; where others may join it, its nils are written out.
+        emit "#{hvals(out)}.push(#{coerce(void?(h.type[2]) ? NIL : v, vt).code})" unless void?(vt)
       end
       out
     end

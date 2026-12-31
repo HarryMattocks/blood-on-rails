@@ -257,6 +257,43 @@ module FramedHelper
     [ b.comments.map(&:id) == said.map(&:id), fill ].inspect
   end
 
+  # A block's own name that is given another value on one path only.
+  def split_some(given)
+    given.to_h do |key, v|
+      v = v.to_s.split(",").compact_blank if key != "one" && v.is_a?(String) && v.include?(",")
+      [ key, v.is_a?(Array) ? v.map(&:upcase) : v.to_s ]
+    end
+  end
+  def moved_names(some)
+    texts = [ "a", "", "ccc" ].map { |t| t = "none" if t.empty?; t + "!" }
+    sums = [ 1, 2, 3 ].map { |n| n = n * 10 if n.odd? && some; n += 1; n }
+    pairs = [ [ "k", nil ], [ "l", 2 ] ].map { |k, n| n ||= 7; k = k.upcase if n > 5; "#{k}#{n}" }
+    inner = [ "x", "y" ].map { |w| [ 1, 2 ].each { |i| w = "#{w}#{i}" if i == 2 }; w }
+    [ split_some({ "one" => "a,b", "two" => "c,d", "three" => "e", "four" => "" }), split_some({ "two" => [ "f", "g" ], "one" => "h" }), texts, sums, pairs, inner ].inspect
+  end
+
+  FROM = "from"
+  # Over a route's own helper, which super reaches.
+  def framed_path(how = nil, *args, **options)
+    return super unless how == "text"
+    super(how, *args, FROM => 1, **options)
+  end
+  def links_over = [ framed_path("open"), framed_path("text"), framed_path("text", x: 2), framed_path("open", y: "z"), Rails.application.routes.url_helpers.framed_path("text") ].join(" ")
+  def empty_choices(names) = names.map { |k| { "a" => "1", "b" => nil }.merge({ k => nil }).inspect + { k => nil }.merge("z" => 1).inspect }.join
+
+  # Of a route's own name, and not what the route's helper gives.
+  def answers_url(over = {}) = "own:#{over.map { |k, v| "#{k}=#{v}" }.join(",")}"
+
+  # A pair that comes out of the cache with nothing to say what it is, and one out of JSON.
+  def pairs_kept(some)
+    Rails.cache.write("club/pair", [ { "a" => [ { value: 1 } ] }, 2 ], expires_in: 1.hour)
+    facets, total = (Rails.cache.read(some ? "club/pair" : "club/none") || [ { "b" => 1 }, 3 ])
+    only, more = Rails.cache.read("club/pair")
+    one, two = JSON.parse('{"p": [1, "x"], "q": 5}')["p"]
+    five, none = JSON.parse('{"p": [1, "x"], "q": 5}')["q"]
+    [ facets.is_a?(Hash), total, only.is_a?(Hash), more, one, two, five, none ].map(&:to_s).join(",")
+  end
+
   def asked_beside = request.query_parameters.select { |key, value| value.is_a?(String) && !request.path_parameters.key?(key.to_sym) }.keys.sort.join(",")
 
   def dots_of(*parts, as: :span, class: nil)

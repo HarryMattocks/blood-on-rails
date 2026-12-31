@@ -62,6 +62,7 @@ require_relative "decimals"
 require_relative "chains"
 require_relative "events"
 require_relative "memos"
+require_relative "bound"
 
 module Bor
   # Writes the Blood package for an app.

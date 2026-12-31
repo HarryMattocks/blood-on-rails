@@ -78,6 +78,28 @@ module Bor
       prog, = rx(by, n)
       hold("cx.rt.rx_last(#{text(prog)}, #{held(settle(me)).code}, [#{(by.parts || []).map(&:code).join(", ")}])?", [:opt, :int])
     end
+    # a, b = value, where it is a list out of the cache or out of JSON: taken apart as the list it is.
+    def spread(v, n, all = false)
+      return super(from_cached(held(settle(v)).code, [:arr, cache_plain], nil), n, all) if v.type == :mvl
+      if json?(bare(v.type)) && !v.parts && !all
+        v = held(settle(v))
+        kind = bare(v.type)
+        return (0...n).map do |i|
+          out, x = tmp, tmp
+          emit "let #{out}: Option<rt.S> = .None"
+          emit opt?(v.type) ? "if #{v.code} is .Some(#{x}) {" : "if true { let #{x} = #{v.code}"
+          emit "if cx.rt.json_starts(#{x}, '[') { #{out} = cx.rt.json_at(#{x}, #{i})? }#{" else { #{out} = .Some(#{x}) }" if i.zero?}"
+          emit "}"
+          V.new(out, [:opt, kind])
+        end
+      end
+      if any?(v.type) && kinds_of(v.type).include?(:mvl) && kinds_of(v.type).none? { |k| k.is_a?(Array) && %i[arr tup].include?(k[0]) }
+        nope("a value of several kinds taken apart with a rest") if all
+        v = held(settle(v))
+        return (0...n).map { |i| settle(fan(v) { |x| spread(x, n)[i] || Compiler::NIL }) }
+      end
+      super
+    end
     # A list of what never comes to be never comes to be itself.
     def settle(v) = v.is_a?(V) && v.code.nil? && v.parts && v.type == [:arr, :never] ? V.new("0", :never) : super
     # A list or a hash as a text ("#{list}", list.to_s) is what inspect says of it.

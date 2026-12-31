@@ -9,6 +9,8 @@ module Bor
       return rel_call(@fn.me, n, args, used) if @fn.kind == :relation
       if @fn.me && @fn.kind == :model && (r = obj_call(@fn.me, n, args, used)) then return r end
       if %i[controller view].include?(@fn.kind)
+        # The app's own method of a route's name stands before the route's.
+        if name.end_with?("_path", "_url") && (r = own(n, args)) then return r end
         r = route_call(name, args) and return r
         return send(:"do_#{name}", n, args) if respond_to?(:"do_#{name}", true)
         return capture { send(:"write_tag_#{name}", n, args, n.block) } if @fn.kind == :view && respond_to?(:"write_tag_#{name}", true)
