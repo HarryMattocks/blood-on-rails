@@ -413,9 +413,9 @@ fn rx_place(kind: u8, b: [u8], pos: u64) -> bool {
     if kind == 1 { return pos == 0 }
     if kind == 2 { return pos == n }
     if kind == 3 { return pos == n || (pos + 1 == n && b[pos] == '\n') }
-    // As Ruby has it, no line begins or ends after a line break that ends the text.
+    // As Ruby has it, no line begins after a line break that ends the text, though one ends there.
     if kind == 4 { return pos == 0 || (pos < n && b[pos - 1] == '\n') }
-    if kind == 5 { return if pos == n { n == 0 || b[n - 1] != '\n' } else { b[pos] == '\n' } }
+    if kind == 5 { return pos == n || b[pos] == '\n' }
     let before = pos > 0 && rx_word(b[pos - 1])
     let after = pos < n && rx_word(b[pos])
     if kind == 6 { before != after } else { before == after }
@@ -445,39 +445,136 @@ fn rx_add(p: [u8], b: [u8], pos: u64, from: u64, mut list: Vec<u64>, mut mark: V
     }
     found
 }
-/// Whether the pattern (a program of regex.rb, in hexadecimal) is found anywhere in the text. Every thread of the search
+/// Whether the pattern (a program of regex.rb) is found anywhere in the text. Every thread of the search
 /// moves through the text together, so no pattern takes long.
-fn rx_found(hex: [u8], b: [u8]) -> bool {
-    let p: Vec<u8> = []
-    let i: u64 = 0
-    while i + 1 < hex.len() { p.push(hex_of(hex[i]) * 16 + hex_of(hex[i + 1]))
-        i += 2 }
+fn rx_found(q: Pattern, b: [u8]) -> bool {
+    let n = q.p.len()
     let mark: Vec<u64> = []
-    for _k in 0..p.len() { mark.push(0) }
+    for _k in 0..n { mark.push(0) }
     let now: Vec<u64> = []
     let next: Vec<u64> = []
     let todo: Vec<u64> = []
     let gen: u64 = 1
-    if rx_add(p, b, 0, 0, mut now, mut mark, gen, mut todo) { return true }
-    for pos in 0..b.len() {
+    let pos: u64 = 0
+    if q.may_start(b, 0) { if rx_add(q.p, b, 0, 0, mut now, mut mark, gen, mut todo) { return true } }
+    while pos < b.len() {
+        // With no thread under way, on to where one may start.
+        if now.len() == 0 && !q.any {
+            pos = q.next_start(b, pos + 1)
+            if pos >= b.len() { return false }
+            gen += 1
+            if rx_add(q.p, b, pos, 0, mut now, mut mark, gen, mut todo) { return true }
+            if now.len() == 0 { continue }
+        }
         gen += 1
         next.truncate(0)
         let c = b[pos]
-        for k in 0..now.len() { if rx_in(p, now[k] + 1, c) { if rx_add(p, b, pos + 1, now[k] + 17, mut next, mut mark, gen, mut todo) { return true } } }
+        for k in 0..now.len() { if rx_in(q.p, now[k] + 1, c) { if rx_add(q.p, b, pos + 1, now[k] + 17, mut next, mut mark, gen, mut todo) { return true } } }
         // The pattern may also start here.
-        if rx_add(p, b, pos + 1, 0, mut next, mut mark, gen, mut todo) { return true }
+        if q.may_start(b, pos + 1) { if rx_add(q.p, b, pos + 1, 0, mut next, mut mark, gen, mut todo) { return true } }
         let t = move now
         now = move next
         next = move t
+        pos += 1
     }
     false
 }
 /// `text.match?(pattern)`. A text that is not ASCII is matched by Rails, which knows its encoding.
 pub fn Rt.rx(mut r: Rt, prog: S, s: S) -> bool fails { Raise } {
-    let plain = true
-    for c in r.view(s) { if c >= 128 { plain = false } }
-    if !plain { fail r.elsewhere("a pattern on a text that is not ASCII") }
-    rx_found(r.view(prog), r.view(s))
+    if !r.seen_ascii(s) { fail r.elsewhere("a pattern on a text that is not ASCII") }
+    let k = r.pattern(prog, 0)
+    rx_found(r.rxs[k], r.view(s))
+}
+/// Whether a text is ASCII; remembered for the last one that was asked about, which patterns go through again and again.
+fn Rt.seen_ascii(mut r: Rt, s: S) -> bool {
+    if r.rx_text != s.v {
+        let plain = true
+        for c in r.view(s) { if c >= 128 { plain = false } }
+        r.rx_text = s.v
+        r.rx_plain = plain
+        r.rx_sound = false
+    }
+    r.rx_plain
+}
+
+/// A pattern as the matchers read it: its program, and which signs it can begin with. `any` is one that may match nothing
+/// or whose beginning cannot be told, so every place is tried.
+pub struct Pattern { p: Vec<u8>, any: bool, first: Vec<bool>, second: Vec<bool>, two: bool }
+
+/// The pattern of a program in hexadecimal, which begins at `start`. One of the program's own texts is read once.
+fn Rt.pattern(mut r: Rt, prog: S, start: u64) -> u64 {
+    let own = prog.from() + prog.len() <= r.keep
+    if own { if (try r.rx_at.get(prog.v)) is .Ok(k) { return k } }
+    let hex = r.view(prog)
+    let p: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < hex.len() { p.push(hex_of(hex[i]) * 16 + hex_of(hex[i + 1]))
+        i += 2 }
+    let q = rx_begins(move p, start)
+    // One made for this request takes the last place, which the next such one has again.
+    if !own && r.rxs.len() > 0 && r.rx_at.len() < r.rxs.len() { let last = r.rxs.len() - 1
+        r.rxs[last] = move q
+        return last }
+    if own && r.rx_at.len() < r.rxs.len() { let last = r.rxs.len() - 1
+        r.rxs[last] = move q
+        r.rx_at.insert(prog.v, last)
+        return last }
+    r.rxs.push(move q)
+    let k = r.rxs.len() - 1
+    if own { r.rx_at.insert(prog.v, k) }
+    k
+}
+fn rx_begins(move p: Vec<u8>, start: u64) -> Pattern {
+    let first: Vec<bool> = []
+    let second: Vec<bool> = []
+    for _k in 0..256 { first.push(false)
+        second.push(false) }
+    let any = false
+    let two = false
+    let seen: Vec<u64> = []
+    let todo: Vec<u64> = [start]
+    while todo.len() > 0 && !any {
+        let pc = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        let again = false
+        for k in 0..seen.len() { if seen[k] == pc { again = true } }
+        if again { continue }
+        seen.push(pc)
+        let op = p[pc]
+        if seen.len() > 300 { any = true }
+        else if op == 1 { for c in 0..128 { if rx_in(p, pc + 1, c.to_u8()) { first[c] = true } } }
+        else if op == 12 { for c in 0..128 { if rx_in(p, pc + 1, c.to_u8()) { first[c] = true } }
+            for c in 128..256 { first[c] = true } }
+        else if op == 13 && p[pc + 1] > 0 { first[p[pc + 2].to_u64()] = true }
+        else if op == 2 || op == 9 { todo.push(rx_at(p, pc + 1))
+            todo.push(rx_at(p, pc + 3)) }
+        else if op == 3 { todo.push(rx_at(p, pc + 1)) }
+        else if op == 4 || op == 6 { todo.push(pc + 2) }
+        else if op == 5 { todo.push(pc + 18) }
+        else if op == 14 { todo.push(pc + 1) }
+        else { any = true }
+    }
+    // Two signs in a row at the very beginning, as in a word that is spelled out: both are looked at.
+    let pc = start
+    while p[pc] == 14 || p[pc] == 6 { pc += if p[pc] == 14 { 1 } else { 2 } }
+    if !any && p[pc] == 1 {
+        let on = pc + 17
+        while p[on] == 6 { on += 2 }
+        if p[on] == 1 { two = true
+            for c in 0..128 { if rx_in(p, on + 1, c.to_u8()) { second[c] = true } } }
+    }
+    Pattern { p, any, first, second, two }
+}
+@inline(always) fn Pattern.may_start(q: Pattern, b: [u8], pos: u64) -> bool {
+    q.any || (pos < b.len() && q.first[b[pos].to_u64()] && (!q.two || (pos + 1 < b.len() && q.second[b[pos + 1].to_u64()])))
+}
+/// The next place at or after `pos` where the pattern may start; the end of the text when there is none.
+fn Pattern.next_start(q: Pattern, b: [u8], pos: u64) -> u64 {
+    if q.any { return pos }
+    let i = pos
+    while i < b.len() { if q.first[b[i].to_u64()] { if q.may_start(b, i) { return i } }
+        i += 1 }
+    b.len()
 }
 
 // ---------- the request as Rack and Rails read it ----------

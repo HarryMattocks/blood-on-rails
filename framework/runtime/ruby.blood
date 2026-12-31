@@ -207,19 +207,17 @@ fn rx_several(b: [u8]) -> bool {
 /// Where a pattern is first found in a text at or after `from`: the start and end of the whole and of each group, as
 /// places in the text (-1 for a group that took no part), and last the text itself. Empty when it is not found.
 pub fn Rt.rx_caps(mut r: Rt, prog: S, s: S, from: u64, slots: [S]) -> Vec<i64> fails { Raise } {
-    let hex = r.view(prog)
-    let p: Vec<u8> = []
-    let i: u64 = 0
-    while i + 1 < hex.len() { p.push(hex_of(hex[i]) * 16 + hex_of(hex[i + 1]))
-        i += 2 }
-    let plain = true
-    for c in r.view(s) { if c >= 128 { plain = false } }
+    let which = r.pattern(prog, 1)
+    let plain = r.seen_ascii(s)
     for w in slots { for c in r.view(w) { if c >= 128 { fail r.elsewhere("a pattern with a text put into it that is not ASCII") } } }
     // A pattern that asks about letters of every script reads ASCII only; any other reads UTF-8, which must be sound.
-    if !plain && p[0] >= 128 { fail r.elsewhere("a pattern on a text that is not ASCII") }
-    if !plain && !r.utf8(s) { fail r.elsewhere("a pattern on a text that is not UTF-8") }
-    let groups = (p[0] & 127).to_u64()
-    if !plain && p.len() > 1 && p[1] == 14 && rx_several(r.view(s)) { fail r.elsewhere("a pattern without regard to case on a letter that is several") }
+    let kind = r.rxs[which].p[0]
+    let several = r.rxs[which].p.len() > 1 && r.rxs[which].p[1] == 14
+    if !plain && kind >= 128 { fail r.elsewhere("a pattern on a text that is not ASCII") }
+    if !plain && !r.rx_sound { if !r.utf8(s) { fail r.elsewhere("a pattern on a text that is not UTF-8") }
+        r.rx_sound = true }
+    let groups = (kind & 127).to_u64()
+    if !plain && several && rx_several(r.view(s)) { fail r.elsewhere("a pattern without regard to case on a letter that is several") }
     let caps: Vec<i64> = []
     let b = r.view(s)
     let steps: u64 = 0
@@ -227,13 +225,16 @@ pub fn Rt.rx_caps(mut r: Rt, prog: S, s: S, from: u64, slots: [S]) -> Vec<i64> f
     let found = false
     let long = false
     while st <= b.len() && !found && !long {
+        // On to the next place where the pattern can begin; one that has to begin with something does not begin at the end.
+        if !r.rxs[which].any { st = r.rxs[which].next_start(b, st)
+            if st >= b.len() { break } }
         // Never from the middle of a character.
         if st < b.len() && b[st] >= 128 && b[st] < 192 { st += 1
             continue }
         caps.truncate(0)
         for _k in 0..(groups + 1) * 2 { caps.push(0 - 1) }
         let pos = st
-        let got = rx_try(p, 1, b, mut pos, mut caps, r.text.view_of(), slots, mut steps)
+        let got = rx_try(r.rxs[which].p, 1, b, mut pos, mut caps, r.text.view_of(), slots, mut steps)
         if got == 1 { caps[0] = st.to_i64()
             caps[1] = pos.to_i64()
             found = true }

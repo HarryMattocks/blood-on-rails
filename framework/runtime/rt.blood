@@ -66,6 +66,8 @@ pub struct Rt {
     json_html: bool, json_seps: bool,
     // what the app's own Ruby said, for each question once (values.c)
     told: Map<str, str>, told_size: u64,
+    // the patterns of the program, read once each (ruby.blood), and the text one was last asked of
+    rx_at: Map<u64, u64>, rxs: Vec<Pattern>, rx_text: u64, rx_plain: bool, rx_sound: bool,
     // statements made past what is kept (SQL with its values written in differs each time): finished when the next request first asks
     once: Vec<u64>, fresh: bool,
 }
@@ -77,13 +79,14 @@ pub fn Rt.new(db: u64) -> Rt {
         params: [], slots: [], binds: [], rels: [], failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_read: false,
-        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, told: Map.new(), told_size: 0, once: [], fresh: false,
+        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false,
     }
 }
 
 /// Forgets the last request. Text of the program itself, put there at the start, stays.
 pub fn Rt.reset(mut r: Rt) {
     r.own = 4_294_967_295
+    r.rx_text = 18_446_744_073_709_551_615
     r.text.truncate(r.keep)
     r.out.clear()
     r.err = .None
