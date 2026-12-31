@@ -190,6 +190,8 @@ class LibraryController < ApplicationController
   def shelf
     page = Rails.cache.read([ "library/shelved", params[:n].to_i ])
     return render(plain: "nothing on the shelf") unless page
+    by_words = page.symbolize_keys
+    return render(plain: "by words: #{by_words[:etag]}, #{by_words["etag"].nil?}, #{by_words.key?(:body)}, #{by_words.key?(:nothing)}, #{Digest::MD5.hexdigest(by_words[:etag])}") if params[:words].present?
     render plain: "#{page[:body].bytesize} bytes, #{page[:etag]}, with #{page[:headers].map { |name, value| "#{name}=#{value}" }.join("; ")}, " \
                   "fresh for #{(page[:fresh_until].to_f - page[:made_at].to_f).round}s and stale #{(page[:stale_until].to_f - page[:fresh_until].to_f).round}s more"
   end

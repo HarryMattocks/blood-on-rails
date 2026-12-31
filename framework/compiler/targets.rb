@@ -179,8 +179,8 @@ module Bor
       k = me.type[1]
       if defined?(Digest::MD5) && k == Digest::MD5 && n.name == :hexdigest && args.size == 1 && !n.block
         v = need(settle(expr(args[0])), :hexdigest)
-        nope("Digest::MD5.hexdigest of #{show(v.type)}", n) unless %i[str safe].include?(v.type)
-        return hold("cx.rt.md5_hex(#{v.code})?", :str)
+        one = ->(x) { %i[str safe].include?(x.type) ? hold("cx.rt.md5_hex(#{x.code})?", :str) : nope("Digest::MD5.hexdigest of #{show(x.type)}", n) }
+        return any?(v.type) ? settle(fan(held(v), &one)) : one.(v)
       end
       return V.new(nil, :connection) if n.name == :connection && args.empty? && !n.block && k.is_a?(Class) && defined?(ActiveRecord::Base) && k <= ActiveRecord::Base && k.method(:connection).owner.name.to_s.start_with?("ActiveRecord")
       super

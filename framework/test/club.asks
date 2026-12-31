@@ -143,7 +143,7 @@ def shelved_again(c, n="4"):
     return c.ask("GET","/library/shelved?keep=1&n="+n,h={"If-None-Match":'W/"'+hashlib.sha256(b.encode()).hexdigest()[:32]+'"'})
 go("library shelved, kept",get("/library/shelved?n=3&keep=1")); go("library shelved, not modified",shelved_again)
 go("library shelved, another mark",lambda c:c.ask("GET","/library/shelved?n=4&keep=1",h={"If-None-Match":'W/"nope"'})); go("library shelved, held and kept",get("/library/shelved?n=5&keep=1&hold=1"))
-for n in ["3","4","5","99"]: go("library shelf "+n,get("/library/shelf?n="+n))
+for n in ["3","4","5","99"]: go("library shelf "+n,get("/library/shelf?n="+n)); go("library shelf by words "+n,get("/library/shelf?words=1&n="+n))
 for p in ["stamps","stamps?n=1","stamps?n=1&mark=1","stamps?n=1&spelt=1&c=1","stamps?n=8&c=1","stamps?n=0","stamps?n=2&c=70"]: go("library "+p,get("/library/"+p))
 # Asked again, the page comes off the shelf; and one asked for the first time with its mark already right is "not modified", said by the shelf.
 go("library shelved, off the shelf",get("/library/shelved?n=3&keep=1")); go("library shelved, off the shelf and not modified",shelved_again)

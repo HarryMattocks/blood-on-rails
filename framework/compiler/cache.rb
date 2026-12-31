@@ -195,6 +195,7 @@ module Bor
       t = v.type
       return "cx.rt.mv_nil()" if t == :nil || t == [:opt, :never]
       return "cx.rt.mv_#{t}(#{settle(v).code})" if PLAIN.include?(t)
+      nope("#{show(t)} in the cache", n) if t == :mvhs
       return settle(v).code if kept_whole?(t) # as it was read, so as it is written
       out = tmp
       emit "let #{out}: u32 = 0"
@@ -318,14 +319,39 @@ module Bor
     # What `read` gives when nothing says what kind was kept: one of the plain kinds, or a hash or a list as it
     # stands in what was read (`:mvh`, `:mvl`): looked into where it stands, each thing in it again one of these.
     def cache_plain = (PLAIN + %i[mvh mvl]).reduce { |a, b| union(a, b) }
-    def kept_whole?(t) = t == :mvh || t == :mvl
+    # `:mvhs` is such a hash after symbolize_keys: asked by a word, it answers for the word and for the text of it.
+    def kept_whole?(t) = t == :mvh || t == :mvl || t == :mvhs
     def blood(t) = kept_whole?(t) ? "u32" : super
     def unitable?(t) = kept_whole?(t) || super
-    def ruby_kind(t) = t == :mvh ? [Hash] : t == :mvl ? [Array] : super
-    def show(t) = t == :mvh ? "a hash out of the cache" : t == :mvl ? "a list out of the cache" : super
+    def ruby_kind(t) = t == :mvh || t == :mvhs ? [Hash] : t == :mvl ? [Array] : super
+    def show(t) = t == :mvh ? "a hash out of the cache" : t == :mvl ? "a list out of the cache" : t == :mvhs ? "a hash out of the cache, asked by words" : super
     # A hash out of the cache is asked by a key where it stands; for anything else it is made the hash or list it is.
     def kept_call(me, n, args, used)
       me = held(me)
+      return V.new(me.code, :mvhs) if me.type == :mvh && n.name == :symbolize_keys && args.empty? && !n.block
+      if me.type == :mvhs
+        return me if n.name == :symbolize_keys && args.empty?
+        nope("`#{n.name}` on #{show(me.type)}", n) unless %i[[] dig key? has_key? include? member?].include?(n.name) && args.size == 1 && !n.block
+        k = settle(expr(args[0]))
+        nope("a hash out of the cache asked by #{show(k.type)}", n) unless %i[str sym].include?(k.type)
+        # a text finds nothing among words
+        return (%i[[] dig].include?(n.name) ? Compiler::NIL : V.new("false", :bool)) if k.type == :str
+        k = held(k)
+        a, b = hold("cx.rt.mv_find(#{me.code}, #{k.code}, 6)", :int), hold("cx.rt.mv_find(#{me.code}, #{k.code}, 5)", :int)
+        # Under a word and under its text at once, the later one would win: Rails' to say which.
+        emit "if #{a.code} >= 0 && #{b.code} >= 0 { fail cx.rt.elsewhere(\"a kept hash with a key as a word and as a text\") }"
+        at = hold("(if #{a.code} >= 0 { #{a.code} } else { #{b.code} })", :int)
+        return V.new("(#{at.code} >= 0)", :bool) unless %i[[] dig].include?(n.name)
+        t = cache_plain
+        out = tmp
+        emit "let #{out}: #{blood(t)} = #{zero(t)}"
+        code, v = lines { @fn.depth += 1; r = from_cached("#{at.code}.to_u32()", t, n); @fn.depth -= 1; r }
+        emit "if #{at.code} >= 0 {"
+        @fn.lines.concat(code)
+        emit "#{out} = #{v.code}"
+        emit "}"
+        return V.new(out, t)
+      end
       if me.type == :mvh && %i[[] dig key? has_key? include? member?].include?(n.name) && args.size == 1 && !n.block
         k = settle(expr(args[0]))
         nope("a hash out of the cache asked by #{show(k.type)}", n) unless %i[str sym].include?(k.type)
