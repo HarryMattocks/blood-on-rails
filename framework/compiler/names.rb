@@ -136,14 +136,21 @@ module Bor
       # select(*columns) that leaves some columns out: the records are read whole here. They answer the same for
       # every column that was asked for; one that was left out is there too, where Rails would raise.
       if n.name == :select && n.block.nil? && args.any?(Prism::SplatNode)
+        # *(names).map { arel_table[_1] }: each name as the table's own column, which says no more than the name.
+        cols_of = args
+        if args.size == 1 && (m = args[0].expression).is_a?(Prism::CallNode) && m.name == :map && m.arguments.nil? && m.receiver && m.block.is_a?(Prism::BlockNode) && m.block.body.is_a?(Prism::StatementsNode) &&
+           m.block.body.body.size == 1 && (b = m.block.body.body[0]).is_a?(Prism::CallNode) && b.name == :[] && b.receiver.is_a?(Prism::CallNode) && b.receiver.name == :arel_table && b.receiver.receiver.nil? &&
+           b.arguments&.arguments&.size == 1 && (b.arguments.arguments[0].is_a?(Prism::LocalVariableReadNode) || b.arguments.arguments[0].is_a?(Prism::ItLocalVariableReadNode))
+          cols_of = [Struct.new(:expression).new(m.receiver)]
+        end
         names = begin
-          column_list(me.type[1], args, n)
+          column_list(me.type[1], cols_of, n)
         rescue Blocked, Refused
           raise
         rescue Unsupported
           nil
         end
-        return me if names.is_a?(Array) && names.any? && names.all? { |x| (x.is_a?(String) || x.is_a?(Symbol)) && cols(me.type[1]).any? { _1.name == x.to_s } }
+        return hold("cx.rt.rel_copy(#{me.code})", me.type) if names.is_a?(Array) && names.any? && names.all? { |x| (x.is_a?(String) || x.is_a?(Symbol)) && cols(me.type[1]).any? { _1.name == x.to_s } }
       end
       return super unless n.name == :reselect && n.block.nil? && args.any? && args.none? { _1.is_a?(Prism::SplatNode) || _1.is_a?(Prism::KeywordHashNode) }
       super(me, Hashes::Rewritten.new(n, args, nil, :select), args, used)
@@ -154,7 +161,6 @@ module Bor
       v = need(v, :to_set) if opt?(v.type) && (set?(v.type[1]) || arr?(v.type[1]))
       super(v, n)
     end
-    def unitable?(t) = set?(t) || super
     # hash.except(*keys) for keys known only when the program runs (a list or a set): the hash without them.
     def hash_call(me, n, args, used)
       # reverse_merge(other), with_defaults(other): other first, and what this hash has over it. With `!` this hash
@@ -218,6 +224,39 @@ module Bor
         return from_ruby(says) if says == true || says == false || says.nil?
       end
       super
+    end
+    # Model.insert({ ... }): one row written past the model (no validations, no callbacks, no defaults but the
+    # table's own), skipped where it would break a unique index, as Rails writes it. The times are the app's to give
+    # where the table has them. What it gives back is only ever something that is there.
+    def show(t) = t == :row_written ? "what insert gives back" : super
+    def blood(t) = t == :row_written ? "bool" : super
+    def unitable?(t) = set?(t) || t == :row_written || super
+    def insert_rows(me, n, args)
+      c = me.type[1]
+      return super unless n.name == :insert && args.size == 1 && n.block.nil? && (args[0].is_a?(Prism::HashNode) || args[0].is_a?(Prism::KeywordHashNode))
+      h = expr(args[0])
+      return super unless h.type == :options && h.lit.is_a?(Hash) && h.lit.any? && h.lit.values.none? { maybe(_1) }
+      given = h.lit.map do |k, v|
+        col = cols(c).find { _1.name == k.to_s } or nope("insert of #{k}, which is no column of #{c} the compiler writes", n)
+        nope("insert of #{k}, a #{show(col_type(c, col))}", n) if col.type.is_a?(Array) || col.type == :json
+        [col, v]
+      end
+      stamps = %w[created_at updated_at created_on updated_on].select { |s| @app.columns(c).any? { _1.name == s } } - given.map { _1[0].name }
+      nope("insert without #{stamps.join(", ")}, which Rails then fills in", n) if stamps.any?
+      vals = given.map { |col, v| x = settle(v); x.type == :nil ? "rt.Bind.Null" : bind(for_column(c, col, x, n)) }
+      st = tmp
+      emit "cx.rt.writes()?"
+      emit "let #{st}: u64 = cx.rt.sql(#{text("INSERT INTO #{tq(c)} (#{given.map { "\"#{_1[0].name}\"" }.join(", ")}) VALUES (#{given.map { "?" }.join(", ")}) ON CONFLICT DO NOTHING")})?"
+      vals.each_with_index { |b, i| emit "cx.rt.bind(#{st}, #{i + 1}, #{b})" }
+      emit "cx.rt.run(#{st})?"
+      emit "cx.w.wrote += 1"
+      V.new("true", :row_written)
+    end
+    # One of several kinds where a list is wanted: the list it is when it is one (a list out of the cache too);
+    # anything else is Ruby's own error, so Rails answers.
+    def as_list(me)
+      return super unless any?(me.type)
+      fan(held(settle(me))) { |x| x.type == :mvl ? from_cached(x.code, [:arr, cache_plain], nil) : arr?(x.type) ? x : nope("#{show(x.type)}, where a list is wanted") }
     end
     # name ||= :itself.to_proc, in a method given a block under that name: the block is there, and stays.
     def on_local_variable_or_write_node(n)

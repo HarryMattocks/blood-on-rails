@@ -606,7 +606,10 @@ class LedgerController < ApplicationController
       sizes = { "small" => [ "Small", 0...20 ], "middling" => [ "Middling", 20..99 ], "large" => [ "Large", 100.. ] }
       spans = params[:label].to_s.split(" ").filter_map { sizes[_1]&.last }
       out << Entry.where(amount: spans).order(:id).pluck(:id).join("r") << spans.count { _1.cover?(params[:id].to_i) }.to_s
-      ages = { "low" => ..3, "high" => 8..9 }
+      edge = params[:id].to_i > 100 ? [ "none" ] : params[:id].to_i % 5 + 2
+      ages = { "low" => ..(edge.is_a?(Array) ? 3 : edge + 1) }.merge({ "high" => 8..9 })
+      top = [ params[:id].to_i % 5 + 3, [ "none" ] ][0]
+      out << Entry.where(id: ..top).count.to_s
       span = ages[params[:label].to_s.split(" ").first.to_s]
       out << (span ? Entry.where(id: span).count.to_s : "no span") << Entry.where.not(amount: spans).count.to_s
       # an element of a list whose elements may be nil: one that is there, one that is nil, one past the end
@@ -711,6 +714,11 @@ class LedgerController < ApplicationController
         rows = Entry.left_joins(:stamps).where(id: [ params[:id].to_i, 4, 9 ]).group(:id).order(:id).pluck(:id, Arel.sql("array_agg(DISTINCT stamps.label)"))
         out << rows.map { |id, labels| "#{id}:#{Array(labels).map { _1.nil? ? "nil" : _1 }.join("~")}:#{Array(labels).compact.size}" }.join(",")
       end
+      # a row written past the model: nothing checked, and one that would break the unique key left out
+      now = Time.current
+      2.times { |i| Tally.insert({ key: "past-#{params[:id]}", count: 7 + i, note: params[:label].presence, created_at: now, updated_at: now }) }
+      past = Tally.find_by(key: "past-#{params[:id]}")
+      out << "#{Tally.where(key: "past-#{params[:id]}").count}#{past&.count}#{past&.note}"
       made.destroy
       out << Entry.where("id IN (#{done})").count.to_s << Stamp.where("entry_id IN (#{Entry.where(done: false).select(:id).to_sql})").count.to_s
       out

@@ -71,6 +71,11 @@ module Bor
       a, b = [n.left, n.right].map do |x|
         next NIL unless x
         v = settle(expr(x))
+        # One of several kinds, a whole number among them: the number it is when the program runs. A range that ends
+        # in anything else is Rails' to make.
+        if any?(v.type) && kinds_of(v.type).include?(:int) && !kinds_of(v.type).include?(:nil)
+          v = fan(v) { |y| y.type == :int ? y : nope("a range with an end that is #{show(y.type)}", n) }
+        end
         next v unless opt?(v.type)
         # nil here would leave the range open.
         t = tmp
@@ -400,9 +405,10 @@ module Bor
         names = args.any?(Prism::SplatNode) ? [column_list(c, args, n)] : args.map { expr(_1).lit }
         if names.size == 1 && names[0].is_a?(Array) && names[0].all? { |x| x.is_a?(String) || x.is_a?(Symbol) }
           # All but what a compiled record never holds.
-          less = cols(c).map(&:name) - names[0].map(&:to_s)
-          nope("select without #{less.join(", ")}", n) if less.any?
-          return me
+          # Whole records are read whatever was left out: they answer everything the narrower ones would. (Asking
+          # one of them for what was left out is an error in Rails; here it would be answered.)
+          nope("select of #{args.map(&:slice).join(", ")}", n) unless names[0].all? { |x| cols(c).any? { _1.name == x.to_s } }
+          return (cols(c).map(&:name) - names[0].map(&:to_s)).empty? ? me : hold("cx.rt.rel_copy(#{me.code})", me.type)
         end
         nope("select of #{args.map(&:slice).join(", ")}", n) unless names.all? { |x| x.is_a?(Symbol) && cols(c).any? { _1.name == x.to_s } }
         # A narrower query of whole records gives the same answers; in a condition, its one column is what counts.
