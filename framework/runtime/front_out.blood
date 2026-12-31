@@ -29,6 +29,7 @@ pub shareable extern service Sys {
     fn accept(listener: i32, mut addr: [u8]) -> i64 = "bor_accept";
     fn gone(fd: i32) -> i32 = "bor_gone";
     fn nodelay(fd: i32) = "bor_nodelay";
+    fn connected(fd: i32) -> i32 = "bor_connected";
     fn gz_new(level: i32, comment: [u8]) -> u64 = "bor_gz_new";
     fn gz_push(z: u64, data: [u8], flush: i32) -> u64 = "bor_gz_push";
     fn gz_take(z: u64, mut to: [u8]) -> u64 = "bor_gz_take";

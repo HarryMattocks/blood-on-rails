@@ -232,13 +232,25 @@ module Bor
     end
     # Brotli's own library is linked only where the app's stack packs answers with it (squeeze.rb).
     def brotli_linked? = Rails.application.middleware.any? { _1.name == "Rack::Brotli" }
+    # On macOS the headers of the libraries not in the system's own SDK are Homebrew's, and Blood reads only a package's
+    # own files: they are copied in, and the package links from Homebrew's folder. Nothing on Linux.
+    def self.macos(dir, headers)
+      return "" unless RUBY_PLATFORM.include?("darwin")
+      FileUtils.mkdir_p("#{dir}/include")
+      headers.each do |h|
+        from = "/opt/homebrew/include/#{h}"
+        raise "#{h} is not in /opt/homebrew/include: brew install the library it is of" unless File.exist?(from)
+        FileUtils.cp_r(File.realpath(from), "#{dir}/include/#{h}", dereference_root: true)
+      end
+      %(\n        macos: Link { include_dirs: ["include"], ld_flags: ["-L/opt/homebrew/lib"] })
+    end
     def write(dir)
       FileUtils.mkdir_p(dir)
       FileUtils.cp(Dir["#{ROOT}/runtime/*.{blood,c}"], dir)
       # One of the two database layers; both have the same calls.
       FileUtils.mv("#{dir}/db_pg.c", "#{dir}/db.c") if @app.adapter == :pg
       FileUtils.rm_f("#{dir}/db_pg.c")
-      File.write("#{dir}/package.blood", format(File.read("#{ROOT}/runtime/package.blood.in"), more_c: brotli_linked? ? ', "brotli.c"' : "", more_libs: brotli_linked? ? ', "brotlienc"' : "", db: @app.adapter == :pg ? "pq" : "sqlite3", url: "https://github.com/HarryMattocks/blood-engine", rev: ENV.fetch("BOR_REV") { File.read("#{ROOT}/../ENGINE").strip }))
+      File.write("#{dir}/package.blood", format(File.read("#{ROOT}/runtime/package.blood.in"), more_c: brotli_linked? ? ', "brotli.c"' : "", more_libs: brotli_linked? ? ', "brotlienc"' : "", db: @app.adapter == :pg ? "pq" : "sqlite3", macos: Build.macos(dir, ["openssl", *(%w[libpq-fe.h postgres_ext.h pg_config_ext.h] if @app.adapter == :pg), *("brotli" if brotli_linked?)]), url: "https://github.com/HarryMattocks/blood-engine", rev: ENV.fetch("BOR_REV") { File.read("#{ROOT}/../ENGINE_REV").strip }))
       Secure.sources(dir) if defined?(Secure)
       @app.asks_at = File.expand_path("#{dir}/facts.json")
       # The program is one namespace in as many files as it takes: Blood reads none longer than 16 MiB.

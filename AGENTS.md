@@ -11,7 +11,7 @@ This repository is Blood on Rails: a compiler for Rails apps, the server that pu
 | The server in front | `framework/runtime/front.blood` |
 | How Ruby runs | `engine/README.md`, `docs/TRANSLATOR.md` |
 | C extensions | `docs/C-EXTENSIONS.md` |
-| Blood itself | `ENGINE` pins a commit of the `blood-engine` fork |
+| Blood itself | `ENGINE_REV` pins a commit of the `blood-engine` fork |
 
 Background: `docs/HOW_IT_WORKS.md`. What to do next: `docs/ROADMAP.md`.
 

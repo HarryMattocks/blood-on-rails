@@ -43,14 +43,14 @@ values() {
 # Compiles the routes that compile into .bor/front. Nothing here stops a build: what is not compiled, the engine answers.
 routes() {
   [ -f config/routes.rb ] || return 0
-  blood=${BOR_BLOOD:-$(command -v blood || { [ -x "$HOME/.blood/bin/blood" ] && echo "$HOME/.blood/bin/blood"; } || echo "$BOR_HOME/blood/bin/blood")}
+  blood=$BOR_BLOOD; [ -n "$blood" ] || blood=$(command -v blood || { [ -x "$HOME/.blood/bin/blood" ] && echo "$HOME/.blood/bin/blood"; } || echo "$BOR_HOME/blood/bin/blood")
   [ -n "$BLOOD_STD_STORE" ] || [ ! -d "$HOME/.local/share/bor/std-store/k2-std" ] || export BLOOD_STD_STORE="$HOME/.local/share/bor/std-store"
   if [ ! -x "$blood" ] || [ ! -f "$framework/compiler/build.rb" ]; then
     echo "bor: no Blood compiler here, so no route is compiled: Ruby answers every request"; return 0
   fi
   # Rails must start to be asked about the app, and needs some secret for that: not the real one.
   [ -n "$SECRET_KEY_BASE" ] || [ -n "$RAILS_MASTER_KEY" ] || export SECRET_KEY_BASE_DUMMY=1
-  rev=${BOR_REV:-$(cat "$framework/ENGINE" 2>/dev/null || cat "$framework/../ENGINE")}
+  rev=${BOR_REV:-$(cat "$framework/ENGINE_REV" 2>/dev/null || cat "$framework/../ENGINE_REV")}
   export BOR_EXT="${BOR_EXT:-$PWD/.bor/ext}" BOOTSNAP_CACHE_DIR="${BOOTSNAP_CACHE_DIR:-$PWD/.bor/cache}"
   rm -rf .bor/front-src .bor/front
   mkdir -p .bor/front-src

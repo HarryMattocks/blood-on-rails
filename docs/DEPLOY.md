@@ -7,6 +7,11 @@ This is the default. Ruby stays installed and serves what is not compiled.
 You need, where the app is built: clang, git, Blood 0.0.25 at `~/.blood/bin/blood`, the headers of the database the app uses
 (`libsqlite3-dev` or `libpq-dev`), `zlib1g-dev` and `libssl-dev`. Where it runs: the libraries themselves, which a Rails image has already.
 
+On macOS on Apple silicon, the same steps work with Ruby behind the compiled routes (the Blood engine is Linux's only):
+Blood 0.0.25's macos-arm64 release, Xcode's command line tools, and from Homebrew `openssl` (and `libpq` for PostgreSQL,
+`brotli` for Rack::Brotli), linked into `/opt/homebrew`. SQLite and zlib are the system's. Blood reads only a package's own
+files, so the headers are copied into what is built.
+
 ```sh
 git clone https://github.com/HarryMattocks/blood-on-rails
 sh blood-on-rails/framework/package.sh /opt/bor     # bor, the front server and the route compiler; under a minute
@@ -223,9 +228,9 @@ copy of it. If something differs that a build cannot leave open, such as one mor
 apt-get update && apt-get install -y clang lld llvm libclang-rt-19-dev build-essential pkg-config git rsync curl \
   libssl-dev zlib1g-dev libyaml-dev libffi-dev
 # 2. Blood 0.0.25 (https://blood-lang.org), installed so that ~/.blood/bin/blood exists.
-# 3. Our fork's standard library, at the commit the file ENGINE names, built once (about 2 minutes):
+# 3. Our fork's standard library, at the commit the file ENGINE_REV names, built once (about 2 minutes):
 git clone https://github.com/HarryMattocks/blood-engine
-(cd blood-engine && git checkout "$(cat ../blood-on-rails/ENGINE)" && ~/.blood/bin/blood build --std-store ~/.local/share/bor/std-store)
+(cd blood-engine && git checkout "$(cat ../blood-on-rails/ENGINE_REV)" && ~/.blood/bin/blood build --std-store ~/.local/share/bor/std-store)
 # 4. A release of Ruby of the same version, unpacked (a release, not the repository: it has the generated C of Ripper):
 curl -L https://cache.ruby-lang.org/pub/ruby/3.3/ruby-3.3.14.tar.gz | tar xz
 ```

@@ -3,7 +3,7 @@ Package {
     entry: "front_only.main"
     ffi: Ffi {
         symbols: ["bor_*"]
-        common: Link { c_sources: ["front.c", "crypt.c"], c_flags: ["-O2"], libs: ["z", "crypto"] }
+        common: Link { c_sources: ["front.c", "crypt.c"], c_flags: ["-O2"], libs: ["z", "crypto"] }%{macos}
     }
     deps: [
         Dep { name: "http", source: .Git { url: "%{url}", rev: "%{rev}", path: "pkg/http" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

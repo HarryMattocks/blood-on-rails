@@ -2,7 +2,7 @@
 
 Blood on Rails is MIT licensed. People and agents are held to one rule: **a compiled answer is identical to Rails', or Rails gives the answer.** Fast and slightly wrong is a bug.
 
-You need Ruby 3.3.14, Rails 8 and [Blood](https://blood-lang.org) 0.0.25 on Linux x86-64. [DEPLOY.md](docs/DEPLOY.md) has the set-up, step by step.
+You need Ruby 3.3.14, Rails 8 and [Blood](https://blood-lang.org) 0.0.25 on Linux x86-64, or on macOS on Apple silicon with Ruby behind the compiled routes. [DEPLOY.md](docs/DEPLOY.md) has the set-up, step by step.
 
 ## Teach the compiler something new
 

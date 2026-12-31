@@ -6,12 +6,17 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __linux__
 #include <sys/prctl.h>
+#else
+#include <sys/event.h>
+#endif
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -22,10 +27,30 @@
 
 // ---------- the listening socket ----------
 
+#ifndef __linux__
+// Where there is no SOCK_NONBLOCK, SOCK_CLOEXEC, accept4 or pipe2 (macOS), a descriptor is given the flags after it is made.
+static int flagged(int fd, int nonblock) {
+  if (fd < 0) return fd;
+  if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 || (nonblock && fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) < 0)) { int e = errno; close(fd); errno = e; return -1; }
+  return fd;
+}
+#endif
+// A stream socket that is closed on exec, and does not block where asked.
+static int stream(int domain, int nonblock) {
+#ifdef __linux__
+  return socket(domain, SOCK_STREAM | (nonblock ? SOCK_NONBLOCK : 0) | SOCK_CLOEXEC, 0);
+#else
+  int fd = flagged(socket(domain, SOCK_STREAM, 0), nonblock);
+  // A write to a connection the other end has closed is an error here, as with MSG_NOSIGNAL, not a SIGPIPE.
+  int one = 1; if (fd >= 0) setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+  return fd;
+#endif
+}
+
 // Every address, IPv6 and IPv4 on one socket where the system has IPv6. Negative on failure.
 int32_t bor_listen(int32_t port, int32_t loopback) {
   int one = 1, zero = 0;
-  int fd = loopback ? -1 : socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  int fd = loopback ? -1 : stream(AF_INET6, 1);
   if (fd >= 0) {
     struct sockaddr_in6 a = {0};
     a.sin6_family = AF_INET6; a.sin6_port = htons((uint16_t)port); a.sin6_addr = in6addr_any;
@@ -35,7 +60,7 @@ int32_t bor_listen(int32_t port, int32_t loopback) {
     int e = errno; close(fd);
     if (e == EADDRINUSE || e == EACCES) { errno = e; return -1; }
   }
-  fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  fd = stream(AF_INET, 1);
   if (fd < 0) return -1;
   struct sockaddr_in a = {0};
   a.sin_family = AF_INET; a.sin_port = htons((uint16_t)port); a.sin_addr.s_addr = htonl(loopback ? INADDR_LOOPBACK : INADDR_ANY);
@@ -49,8 +74,14 @@ int32_t bor_listen(int32_t port, int32_t loopback) {
 // `addr` as text, in the high half. -1 when there is none now.
 int64_t bor_accept(int32_t listener, uint8_t *addr, size_t cap) {
   struct sockaddr_storage s; socklen_t n = sizeof s;
+#ifdef __linux__
   int fd = accept4(listener, (struct sockaddr *)&s, &n, SOCK_NONBLOCK | SOCK_CLOEXEC);
   if (fd < 0) return -1;
+#else
+  int fd = flagged(accept(listener, (struct sockaddr *)&s, &n), 1);
+  if (fd < 0) return -1;
+  { int one = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); }
+#endif
   int one = 1; setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
   char text[64] = "";
   if (s.ss_family == AF_INET) inet_ntop(AF_INET, &((struct sockaddr_in *)&s)->sin_addr, text, sizeof text);
@@ -70,6 +101,18 @@ int32_t bor_gone(int32_t fd) {
   if (n == 0) return 1;
   if (n < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? 0 : 1;
   return 2;
+}
+
+// 0 while a connection is still being made, 1 once it is made or has failed. Linux's connect_finish tells by itself.
+int32_t bor_connected(int32_t fd) {
+#ifdef __linux__
+  (void)fd;
+  return 1;
+#else
+  struct pollfd p = {fd, POLLOUT, 0};
+  int n; do n = poll(&p, 1, 0); while (n < 0 && errno == EINTR);
+  return n != 0;
+#endif
 }
 
 void bor_nodelay(int32_t fd) { int one = 1; setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one); }
@@ -176,13 +219,53 @@ static void remember(void) {
   setenv("BOR_FELL_FD", "4", 1);
 }
 
+// Called in a child that was just forked: it is killed when `parent` ends, however that ends, and ends at once if that has
+// happened already. Linux does it by itself. Elsewhere a watcher does it: a process of its own (forked twice, so that
+// nobody waits for it, nor sees it as a child), which holds no descriptor, minds no signal from the terminal, and waits by
+// kqueue for either of the two to end; it kills the child when the parent goes first.
+static void bound(pid_t parent) {
+#ifdef __linux__
+  prctl(PR_SET_PDEATHSIG, SIGKILL);
+  if (getppid() != parent) _exit(1);
+#else
+  if (getppid() != parent) _exit(1);
+  pid_t child = getpid(), w = fork();
+  if (w < 0) _exit(1);
+  if (w == 0) {
+    pid_t g = fork();
+    if (g != 0) _exit(g < 0);
+    int stray[] = {SIGINT, SIGQUIT, SIGHUP, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU, SIGUSR1, SIGUSR2, SIGPIPE};
+    for (unsigned i = 0; i < sizeof stray / sizeof *stray; i++) signal(stray[i], SIG_IGN);
+    sigset_t none; sigemptyset(&none); sigprocmask(SIG_SETMASK, &none, 0);
+    for (int fd = 0; fd < 4096; fd++) close(fd);
+    int kq = kqueue();
+    if (kq < 0) { kill(child, SIGKILL); _exit(1); }
+    struct kevent ev;
+    EV_SET(&ev, child, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, 0);
+    if (kevent(kq, &ev, 1, 0, 0, 0) < 0) _exit(0);
+    EV_SET(&ev, parent, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, 0);
+    if (kevent(kq, &ev, 1, 0, 0, 0) < 0) { kill(child, SIGKILL); _exit(0); }
+    for (;;) {
+      struct kevent got[2];
+      int n = kevent(kq, 0, 0, got, 2, 0);
+      if (n < 0 && errno == EINTR) continue;
+      int child_gone = 0, parent_gone = n < 0;
+      for (int i = 0; i < n; i++) { if ((pid_t)got[i].ident == child) child_gone = 1; else parent_gone = 1; }
+      if (child_gone) _exit(0);
+      if (parent_gone) { kill(child, SIGKILL); _exit(0); }
+    }
+  }
+  int status; while (waitpid(w, &status, 0) < 0 && errno == EINTR) {}
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) _exit(1);
+#endif
+}
+
 static pid_t start(char **argv, int keep_fd, int group, const sigset_t *old) {
   pid_t parent = getpid();
   pid_t pid = fork();
   if (pid != 0) return pid;
   // Gone with the supervisor, however that ends.
-  prctl(PR_SET_PDEATHSIG, SIGKILL);
-  if (getppid() != parent) _exit(1);
+  bound(parent);
   if (group) setpgid(0, 0);
   sigprocmask(SIG_SETMASK, old, 0);
   if (keep_fd >= 0 && keep_fd != 3) { dup2(keep_fd, 3); close(keep_fd); }
@@ -194,7 +277,7 @@ static pid_t start(char **argv, int keep_fd, int group, const sigset_t *old) {
 }
 
 static int answers(int port) {
-  int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  int fd = stream(AF_INET, 0);
   if (fd < 0) return 0;
   struct sockaddr_in a = {0};
   a.sin_family = AF_INET; a.sin_port = htons((uint16_t)port); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -202,6 +285,31 @@ static int answers(int port) {
   close(fd);
   return ok;
 }
+
+#ifdef __linux__
+#define wait_signal(set, wait) sigtimedwait(set, 0, wait)
+#else
+// There is no sigtimedwait (macOS): a kqueue is told of every signal in the set, which stays blocked, and the one it
+// names is taken off the pending ones. -1 when the time is up, as sigtimedwait gives.
+static int signals = -1;
+static int watch_signals(const sigset_t *set) {
+  if ((signals = kqueue()) < 0) return -1;
+  fcntl(signals, F_SETFD, FD_CLOEXEC);
+  for (int sig = 1; sig < NSIG; sig++) if (sigismember(set, sig)) {
+    struct kevent ev; EV_SET(&ev, sig, EVFILT_SIGNAL, EV_ADD, 0, 0, 0);
+    if (kevent(signals, &ev, 1, 0, 0, 0) < 0) return -1;
+  }
+  return 0;
+}
+static int wait_signal(const sigset_t *set, const struct timespec *wait) {
+  struct kevent got;
+  int n = kevent(signals, 0, 0, &got, 1, wait);
+  if (n <= 0) { if (n == 0) errno = EAGAIN; return -1; }
+  int sig = (int)got.ident; sigset_t pending; sigpending(&pending);
+  if (sigismember(set, sig) && sigismember(&pending, sig)) { sigset_t one; sigemptyset(&one); sigaddset(&one, sig); int taken; sigwait(&one, &taken); }
+  return sig;
+}
+#endif
 
 static int code_of(int status) { return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status); }
 
@@ -219,6 +327,9 @@ int32_t bor_supervise(const uint8_t *blob, size_t len, uint32_t split, int32_t l
   sigset_t set, old; sigemptyset(&set);
   int watched[] = {SIGTERM, SIGINT, SIGQUIT, SIGHUP, SIGCHLD, SIGUSR1, SIGUSR2};
   for (unsigned i = 0; i < sizeof watched / sizeof *watched; i++) sigaddset(&set, watched[i]);
+#ifndef __linux__
+  if (watch_signals(&set) < 0) { fprintf(stderr, "bor: cannot watch for signals: %s\n", strerror(errno)); return 1; }
+#endif
   sigprocmask(SIG_BLOCK, &set, &old);
 
   remember();
@@ -229,7 +340,7 @@ int32_t bor_supervise(const uint8_t *blob, size_t len, uint32_t split, int32_t l
   time_t engine_at = time(0), front_at = engine_at, again_at = 0;
   for (;;) {
     struct timespec wait = {ready && !again_at ? 3600 : 0, ready && !again_at ? 0 : 100000000};
-    int sig = sigtimedwait(&set, 0, &wait);
+    int sig = wait_signal(&set, &wait);
     if (sig == SIGCHLD || sig < 0) {
       int status; pid_t pid;
       while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
@@ -290,13 +401,18 @@ int64_t bor_facts_poll(int32_t target, int32_t block) {
     const char *cmd = getenv("BOR_FACTS");
     if (!cmd || !*cmd) { facts_state = 3; return -2; }
     if (target > 0 && !answers(target)) return -1;
-    int p[2]; if (pipe2(p, O_CLOEXEC) < 0) { facts_state = 3; return -2; }
+    int p[2];
+#ifdef __linux__
+    if (pipe2(p, O_CLOEXEC) < 0) { facts_state = 3; return -2; }
+#else
+    if (pipe(p) < 0) { facts_state = 3; return -2; }
+    fcntl(p[0], F_SETFD, FD_CLOEXEC); fcntl(p[1], F_SETFD, FD_CLOEXEC);
+#endif
     pid_t parent = getpid();
     facts_pid = fork();
     if (facts_pid < 0) { close(p[0]); close(p[1]); facts_state = 3; return -2; }
     if (facts_pid == 0) {
-      prctl(PR_SET_PDEATHSIG, SIGKILL);
-      if (getppid() != parent) _exit(1);
+      bound(parent);
       sigset_t none; sigemptyset(&none); sigprocmask(SIG_SETMASK, &none, 0);
       dup2(p[1], 1);
       // Not the listening socket, nor any connection.

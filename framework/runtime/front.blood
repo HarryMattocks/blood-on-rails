@@ -912,6 +912,9 @@ fn Front.exchange(mut f: Front, mut c: Conn, mut up: Up, now: u64) -> u8 needs {
         if up.fd < 0 { return if now < c.r.started + f.conf.wait_ns { 0 } else { 4 } }
     }
     if !up.dialled {
+        // Not before the socket says the connection is made or has failed: elsewhere than on Linux, connect_finish
+        // takes a connection still being made for one that is.
+        if Sys.connected(up.fd) == 0 { return 0 }
         let fd = std.os.from_raw(up.fd)
         let ok = try { std.sys.Net.connect_finish(fd)?
             1u8 } catch { e => if later(e) || e.kind is .Other { code: 115 } || e.kind is .Other { code: 114 } { 0u8 } else { 2u8 } }
