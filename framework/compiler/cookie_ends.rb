@@ -28,8 +28,8 @@ module Bor
     def learned
       e = CookieEnds.ends
       return super unless e && e[1].positive?
-      i = facts.value(["process_zone", e[1]], "the offset of the server's zone through #{e[1]} years") or nope("the server's zone")
-      super.sub("\ncx.facts.on = true\n", "\ncx.rt.cookie_zone = cx.facts.int(#{i})\ncx.facts.on = true\n")
+      i = facts.value(["process_turns", e[1]], "the clock changes of the server's zone through #{e[1]} years") or nope("the server's zone")
+      super.sub("\ncx.facts.on = true\n", "\ncx.rt.cookie_zone_from(cx.facts.text(#{i}))\ncx.facts.on = true\n")
     end
   end
   class App
@@ -40,12 +40,27 @@ module Bor
   end
   module Facts::Asks
     module_function
-    # The server's offset from UTC, where its zone keeps that one through the next `years` (and the one before);
-    # 999999 where it moves its clock.
-    def process_zone(_app, years)
-      now = Time.now
-      off = now.utc_offset
-      (now.year - 1..now.year + years.to_i + 1).all? { |y| Time.local(y, 1, 1).utc_offset == off && Time.local(y, 7, 1).utc_offset == off } ? off : 999_999
+    # The clock changes of the server's own zone (what Time.now and Time.local use: TZ, or /etc/localtime), from a year
+    # ago to five years past `years` from now (a server that runs for years), found by asking Ruby's Time: "since,offset,summer;" in seconds.
+    def process_turns(_app, years)
+      from = Time.now.to_i - 366 * 86_400
+      to = Time.now.to_i + (years.to_i + 5) * 366 * 86_400
+      at = ->(t) { x = Time.at(t); [x.utc_offset, x.dst? ? 1 : 0] }
+      out = [[from, *at.(from)]]
+      t = from
+      while t < to
+        n = [t + 86_400, to].min
+        if at.(n) != at.(t)
+          lo, hi = t, n
+          while hi - lo > 1
+            mid = (lo + hi) / 2
+            at.(mid) == at.(lo) ? lo = mid : hi = mid
+          end
+          out << [hi, *at.(hi)]
+        end
+        t = n
+      end
+      out.map { _1.join(",") }.join(";")
     end
   end
   class Compiler

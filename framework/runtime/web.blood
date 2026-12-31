@@ -513,19 +513,45 @@ fn Rt.session_cookie(mut r: Rt, conf: Config) -> str needs { crypt.Ssl } fails {
     o.push(if conf.https { "; secure; httponly; samesite=lax" } else { "; httponly; samesite=lax" })
     o
 }
+/// The clock changes of the server's own zone (Ruby's Time.now) through the years a cookie may last, as Ruby gave them
+/// at the start: "since,offset,summer;" in seconds.
+pub fn Rt.cookie_zone_from(mut r: Rt, s: S) {
+    r.cookie_turns.clear()
+    let t = r.owned(s)
+    for part in t.split(";") { let f = part.split(",")
+        if f.len() == 3 { r.cookie_turns.push((std.num.parse_i64(f[0]) ?? 0, std.num.parse_i64(f[1]) ?? 0, f[2] == "1")) } }
+}
+/// The offset of the server's zone at a moment (seconds), or none outside what was given.
+fn Rt.cookie_off(r: Rt, s: i64) -> Option<(i64, bool)> {
+    if r.cookie_turns.len() == 0 || s < r.cookie_turns[0].0 { return .None }
+    let o: (i64, bool) = (r.cookie_turns[0].1, r.cookie_turns[0].2)
+    for x in r.cookie_turns { if x.0 <= s { o = (x.1, x.2) } }
+    .Some(o)
+}
 /// When a session cookie written now ends (0 for never): Time.now + expire_after, as Rack works it out. Years move the
-/// wall clock of the server's zone (Time#advance, Feb 29 to Feb 28), which is exact here where the zone keeps one
-/// offset; elsewhere Rails writes it.
+/// wall clock of the server's zone (Time#advance, Feb 29 to Feb 28), and the wall time is found again in that zone as
+/// Time.local finds it: of two, the one in summer time; of none (the clocks went forward), an hour later.
 fn Rt.session_end(mut r: Rt) -> i64 fails { Raise } {
     if r.cookie_for > 0 { return r.now + r.cookie_for * 1_000_000 }
     if r.cookie_years == 0 { return 0 }
-    if r.cookie_zone == 999_999 { fail r.elsewhere("a session cookie that ends some years on, in a zone that moves its clock") }
-    let off = r.cookie_zone * 1_000_000
-    let c = civil(r.now + off)
+    let s = floor_div(r.now, 1_000_000)
+    let .Some(now_off) = r.cookie_off(s) else { fail r.elsewhere("a session cookie that ends some years on, in a zone not known here") }
+    let c = civil(r.now + now_off.0 * 1_000_000)
     let y = c.y + r.cookie_years
     let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
     let d = if c.m == 2 && c.d == 29 && !leap { 28 } else { c.d }
-    days_of(y, c.m, d) * 86_400_000_000 + ((c.h * 60 + c.i) * 60 + c.s) * 1_000_000 + c.us - off
+    let wall = days_of(y, c.m, d) * 86_400 + (c.h * 60 + c.i) * 60 + c.s
+    let w = wall
+    for _ in 0..3 {
+        let .Some(a) = r.cookie_off(w - 86_400) else { break }
+        let .Some(b) = r.cookie_off(w + 86_400) else { break }
+        let first = (r.cookie_off(w - a.0) ?? (0 - 1, false)).0 == a.0
+        let second = (r.cookie_off(w - b.0) ?? (0 - 1, false)).0 == b.0
+        let one = if first && second && a.0 != b.0 { if a.1 && !b.1 { a.0 } else { b.0 } } else if first { a.0 } else if second { b.0 } else { 999_999 }
+        if one != 999_999 { return (w - one) * 1_000_000 + c.us }
+        w += 3600
+    }
+    fail r.elsewhere("a session cookie whose end is a local time not to be found")
 }
 /// 2046-12-31T19:00:00.123Z
 fn iso_ms(t: i64) -> str {
