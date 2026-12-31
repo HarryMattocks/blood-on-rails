@@ -481,6 +481,7 @@ module Bor
         walk(late) { |k, _| k = settle(k); nope("url_for with a hash named by #{show(k.type)}", n) unless %i[str sym].include?(k.type); emit "if #{parts.map { "cx.rt.reads(#{k.code}, #{q(_1)})" }.join(" || ")} { fail cx.rt.elsewhere(\"url_for given a part of the address\") }" }
       end
       more = late ? opts.merge("\0late": late) : opts
+      more = more.merge("\0formatter": V.new("true", :bool, true))
       made = lambda do |r|
         vals = r.journey.required_parts.to_h { |k| [k, need(expr(Prism.parse("params[:#{k}]").value.statements.body[0]), :to_param)] }
         next link_for(r, [], vals.merge(more), full: false) if only.nil? || only.lit
@@ -682,6 +683,8 @@ module Bor
           vals, o = arguments(args)
           return page_address(n, o) if vals.empty?
         end
+        # With nothing given, a page writes its own path.
+        return page_address(n, {}) if n.name == :url_for && args.empty? && view?
       end
       if n.receiver.nil? && view? && !(args.empty? && @fn.vars.key?(n.name))
         case n.name

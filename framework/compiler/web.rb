@@ -50,7 +50,9 @@ module Bor
     def link_for(r, vals, opts, full: false)
       opts = opts.dup
       late = opts.delete(:"\0late")
-      bare = opts.empty? && late.nil?
+      # url_for of the page itself always asks the formatter, which recalls.
+      asked = opts.delete(:"\0formatter")
+      bare = opts.empty? && late.nil? && !asked
       @app.filled(r, vals.size, opts.keys).each { |name, i| opts[name] = vals[i] }
       parts = full ? [V.new("cx.rt.str(cx.rt.base)", :str).then { hold(_1.code, :str) }] : []
       segs = r.segs
