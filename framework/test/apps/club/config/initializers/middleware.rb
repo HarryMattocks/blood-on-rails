@@ -28,7 +28,16 @@ class Visitor
     env["club.visitor"] = env["HTTP_X_VISITOR"].to_s.strip.downcase.presence || "guest"
     env["HTTP_USER_AGENT"] = READER if env["HTTP_USER_AGENT"].to_s.start_with?("ClubReader/")
     env.delete("HTTP_X_INTERNAL")
+    # A body that says it is packed is unpacked here: reading the body is more than compiled code does, so such a
+    # request is Rails' as a whole.
+    if env["HTTP_CONTENT_ENCODING"].to_s.downcase == "gzip" && env["PATH_INFO"].to_s.start_with?("/packed/")
+      env["rack.input"] = StringIO.new(Zlib::GzipReader.new(env["rack.input"]).read)
+      env.delete("HTTP_CONTENT_ENCODING")
+    end
     @app.call(env)
+  rescue Zlib::Error
+    # an error no page of the club raises: this answer is never given
+    [ 400, { "content-type" => "text/plain" }, [ "Not packed as it says" ] ]
   end
 end
 

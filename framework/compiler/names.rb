@@ -234,7 +234,7 @@ module Bor
     # Model.insert({ ... }): one row written past the model (no validations, no callbacks, no defaults but the
     # table's own), skipped where it would break a unique index, as Rails writes it. The times are the app's to give
     # where the table has them. What it gives back is only ever something that is there.
-    def show(t) = t == :row_written ? "what insert gives back" : super
+    def show(t) = t == :row_written ? "what insert gives back" : far_const?(t) ? "the constant #{t[1]}, an object of a gem" : super
     def blood(t) = t == :row_written ? "bool" : super
     def unitable?(t) = set?(t) || t == :row_written || super
     def insert_rows(me, n, args)
@@ -498,7 +498,7 @@ module Bor
       nil
     end
     # A hash made when the program runs is blank when nothing is in it; it, or a set, or nil where it is blank.
-    def blank(v) = hash?(v.type) ? (void?(v.type[1]) ? "true" : "(#{hkeys(v)}.len() == 0)") : super
+    def blank(v) = far_const?(v.type) ? "!#{far_present(v.type).code}" : hash?(v.type) ? (void?(v.type[1]) ? "true" : "(#{hkeys(v)}.len() == 0)") : super
     def typed_call(me, n, args, used)
       if IVAR_ASKS.key?(n.name) && (r = ivar_asked(me, n, args)) then return r end
       if (r = more_asked(me, n, args, used)) then return r end
@@ -514,6 +514,40 @@ module Bor
         return list_of([]) if n.name == :to_a
       end
       super
+    end
+    # ---------- a constant that holds what the program cannot hold ----------
+
+    # REDIS = Redis.new(url: ...) where there is one and nil where there is none: an object of a gem, which is another
+    # object each time the app starts. Whether there is anything is asked at the start (`REDIS.nil?`, `present?`,
+    # `blank?`); whatever else is asked of it is Rails' to do.
+    def static?(v) = far_const?(v.type) || super
+    def far_const?(t) = t.is_a?(Array) && t[0] == :far_const
+    def constant(x, n)
+      return super if x.nil? || x.is_a?(Module) || Facts.kind(x) || !far_object?(x)
+      name = n.slice.delete_prefix("::")
+      return super if name.include?("::") || !Object.const_defined?(name, false) || !Object.const_get(name).equal?(x) || !@app.varies?(name, @fn.mod)
+      V.new(nil, [:far_const, name])
+    end
+    def far_object?(x)
+      return false if [Numeric, String, Symbol, Array, Hash, Range, Time, Date, Regexp, Struct, Proc, Set].any? { x.is_a?(_1) } || x.equal?(true) || x.equal?(false)
+      return false if defined?(Data) && x.is_a?(Data)
+      at = x.class.name && Object.const_source_location(x.class.name)&.first
+      !at.nil? && !at.start_with?("#{Rails.root}/")
+    end
+    def far_there(t) = fact([ "const_there", t[1] ], "whether the constant #{t[1]} holds anything")
+    def far_present(t) = fact([ "const_present", t[1] ], "whether the constant #{t[1]} is present")
+    def far_const_call(me, n, args, _used)
+      return nil unless args.empty? && !n.block && %i[nil? present? blank?].include?(n.name)
+      return V.new("!#{far_there(me.type).code}", :bool) if n.name == :nil?
+      n.name == :present? ? far_present(me.type) : V.new("!#{far_present(me.type).code}", :bool)
+    end
+    # (`nil?` and whether a thing is blank are answered before a call is looked up.)
+    def nil_query(me) = far_const?(me.type) ? V.new("!#{far_there(me.type).code}", :bool) : super
+  end
+  class Facts
+    module Asks
+      def self.const_there(_app, name) = !Object.const_get(name).nil?
+      def self.const_present(_app, name) = Object.const_get(name).present?
     end
   end
   class Compiler

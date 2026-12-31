@@ -613,8 +613,16 @@ class LedgerController < ApplicationController
 
     # the SQL of one query put into another: entries that have a stamp so labelled, or a note
     # SQL made of queries and squished, a column under another's name in a UNION, and a condition on no records at all
+    Outcome = Struct.new(:done?, :note, keyword_init: true)
+    def outcome_of(n) = n > 2 ? Outcome.new(done?: true, note: "past two") : Outcome.new(done?: false)
     def asked_told
       out = []
+      # a constant that holds an object of a gem: only whether it holds anything is known here
+      out << "#{SIDE_LOG.nil?} #{SIDE_LOG.present?} #{SIDE_LOG.blank?}"
+      out << (SIDE_LOG.nil? ? "no side log" : "a side log")
+      out << "#{request.present?} #{request.blank?}"
+      # a member whose name asks a question
+      out << [ 1, 3 ].map { |n| o = outcome_of(n); "#{o.done?} #{o.note.inspect}" }.join(" ")
       labelled = Stamp.where(label: params[:label].to_s).select(:entry_id).to_sql
       out << Entry.where(<<~SQL.squish).order(:id).pluck(:id).join("+")
         entries.id   <  3

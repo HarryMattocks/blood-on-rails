@@ -644,6 +644,8 @@ module Bor
         r = settle(typed_call(v, Hashes::Rewritten.new(Prism.parse("x.#{own}").value.statements.body[0], [], nil, own), [], true))
         return truth(r)
       end
+      # The request of a controller is an object with no `empty?` of its own: never blank.
+      return "false" if t == :request && @fn.kind != :middleware && defined?(ActionDispatch::Request) && !ActionDispatch::Request.method_defined?(:empty?)
       # (In a middleware the request and its parts are asked in their own ways.)
       nope("whether #{show(t)} is blank") if t.is_a?(Symbol) && @fn.kind != :middleware && !static?(v) && super == "false" && !NEVER_BLANK.include?(t) && !%i[never bool].include?(t)
       super

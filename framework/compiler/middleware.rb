@@ -286,9 +286,9 @@ module Bor
       nope("`call` gives back nothing on one side of this", n) if tail && (yes.empty? || no.empty?)
       went = @now.went
       @fn.depth += 1
-      a, x = lines { mw_stmts(yes, tail) }
+      a, x = mw_side(yes, tail)
       wa, @now.went = @now.went, went
-      b, y = lines { mw_stmts(no, tail) }
+      b, y = mw_side(no, tail)
       wb = @now.went
       @fn.depth -= 1
       # Past this point the app has been called if a side that goes on from here called it.
@@ -300,17 +300,43 @@ module Bor
       x.type == :never && y.type == :never ? V.new("0", :never) : NIL
     end
 
+    # One side of an `if` in `call`. A side that cannot be compiled, met before the app is called, is Rails': the
+    # whole request goes there, this middleware with it (a body packed with gzip that the middleware unpacks).
+    def mw_side(list, tail)
+      went = @now.went
+      depth = @fn.depth
+      lines { mw_stmts(list, tail) }
+    rescue Unsupported => e
+      raise if went || list.empty?
+      @now.went = went
+      @fn.depth = depth
+      [["if true { fail cx.rt.elsewhere(#{q("#{@now.entry.name}: #{e.message}")}) }"], V.new("0", :never)]
+    end
     # What `call` gives back: the answer of the app as it is, or one of its own. Its own is Rails' to give.
     def mw_answer(n)
       n = n.body.body[0] while n.is_a?(Prism::ParenthesesNode) && n.body&.body&.size == 1
       return mw_branch(n, true) if n.is_a?(Prism::IfNode) || n.is_a?(Prism::UnlessNode)
       return mw_stmt(n) if n.is_a?(Prism::ReturnNode)
+      # `call` with a rescue of its own (def call(env) ... rescue Zlib::Error ... end): an error that only other code
+      # raises is never met in compiled code, so its answer is never given here; the rest is `call` as it stands.
+      return mw_stmts(list_of_stmts(n.statements), true) if n.is_a?(Prism::BeginNode) && never_met?(n)
       if app_call?(n) then go; return NIL end
       if n.is_a?(Prism::MultiWriteNode) || n.is_a?(Prism::LocalVariableWriteNode) then r = mw_stmt(n); return r if @now.went end
       same = (n.is_a?(Prism::LocalVariableReadNode) && @now.parts[n.name] == :response) ||
              (n.is_a?(Prism::ArrayNode) && n.elements.size == 3 && n.elements.each_with_index.all? { |x, i| x.is_a?(Prism::LocalVariableReadNode) && @now.parts[x.name] == %i[status headers body][i] })
       return NIL if same && @now.went
       mw_own(n)
+    end
+    def never_met?(n)
+      return false unless n.rescue_clause && !n.ensure_clause && !n.else_clause && n.statements
+      c = n.rescue_clause
+      while c
+        return false if c.exceptions.empty?
+        kinds = c.exceptions.flat_map { |e| rescued(e, c) }
+        return false if Compiler::RAISED.any? { |_, k| kinds.any? { Object.const_get(k) <= _1 } }
+        c = c.subsequent
+      end
+      true
     end
     # An answer of the middleware's own: not compiled. After the app has run this is only right if nothing was written.
     def mw_own(n)

@@ -30,7 +30,9 @@ module Bor
     def klass(t) = Object.const_get(t[1])
     def inst?(t) = t.is_a?(Array) && t[0] == :inst
     def opool(c) = (@insts[c] = true; "cx.o_#{flat(c).underscore}")
-    def field(v, name) = "#{opool(v.type[1])}[#{v.code}.to_u64()].f_#{name.to_s.delete("@")}"
+    def field(v, name) = "#{opool(v.type[1])}[#{v.code}.to_u64()].f_#{member_name(name)}"
+    # A member may end in a question mark (Struct.new(:success?, :error)): no name in Blood does.
+    def member_name(name) = name.to_s.delete("@").sub(/\?\z/, "__q")
     def fields(c) = @types.keys.select { _1[0] == :ivar && _1[1] == c && @types[_1] }.map { _1[2] }.sort
     def blood(t) = inst?(t) || (t.is_a?(Array) && %i[tup hash].include?(t[0])) ? "u32" : t == :rails_env || t == :caught ? "rt.S" : t == :caught_class ? "u32" : super
     def show(t) = inst?(t) ? t[1] : super
@@ -682,7 +684,7 @@ module Bor
       fields, fresh, reset, defs = [], [], [], []
       @insts.each_key do |c|
         fs = fields(c)
-        defs << "@derive(Copy) pub struct O_#{flat(c)} { fz: bool = false#{fs.map { |f| ", f_#{f.to_s.delete("@")}: #{blood(opt(@types[[:ivar, c, f]]))} = #{zero(opt(@types[[:ivar, c, f]]))}" }.join} }"
+        defs << "@derive(Copy) pub struct O_#{flat(c)} { fz: bool = false#{fs.map { |f| ", f_#{member_name(f)}: #{blood(opt(@types[[:ivar, c, f]]))} = #{zero(opt(@types[[:ivar, c, f]]))}" }.join} }"
         defs << "fn o_new_#{flat(c)}(mut cx: Cx) -> u32 { cx.o_#{flat(c).underscore}.push(O_#{flat(c)} {})\n(cx.o_#{flat(c).underscore}.len() - 1).to_u32() }"
         fields << "o_#{flat(c).underscore}: Vec<O_#{flat(c)}>"
         fresh << "o_#{flat(c).underscore}: []"
