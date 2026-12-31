@@ -211,6 +211,8 @@ module Bor
       samples = [
         ['{"_rails":{"data":"gid://probe/Probe/1","pur":"default"}}', v.generate("gid://probe/Probe/1", purpose: "default")],
         ['{"_rails":{"data":"gid://probe/Probe/12","pur":"default"}}', v.generate("gid://probe/Probe/12", purpose: "default")],
+        # In these is every sign in which one base64 differs from another, at each place it can have.
+        *["", "x", "xy"].map { |lead| ["{\"_rails\":{\"data\":\"gid://probe/#{lead}?~?~?~\",\"pur\":\"default\"}}", v.generate("gid://probe/#{lead}?~?~?~", purpose: "default")] },
         ['{"_rails":{"data":"gid://probe/Probe/123","exp":"2030-01-02T03:04:05.678Z","pur":"a b"}}', v.generate("gid://probe/Probe/123", purpose: "a b", expires_at: SAMPLE_AT)]
       ]
       enc = [0, 1, 2].find { |e| samples.all? { |env, real| sign.(e, env) == real } } or return "other"
@@ -240,6 +242,7 @@ module Bor
       samples = [
         ['{"a":1,"b":"x"}', v.generate({ "a" => 1, "b" => "x" })],
         ['[7,"y",null]', v.generate([7, "y", nil])],
+        *["", "x", "xy"].map { |lead| ["\"#{lead}?~?~?~\"", v.generate("#{lead}?~?~?~")] },
         ['{"_rails":{"data":[7,"y",null],"pur":"p"}}', v.generate([7, "y", nil], purpose: "p")],
         ['{"_rails":{"data":"s","exp":"2030-01-02T03:04:05.678Z"}}', v.generate("s", expires_at: SAMPLE_AT)],
         ['{"_rails":{"data":{"a":true},"exp":"2030-01-02T03:04:05.678Z","pur":"p q"}}', v.generate({ "a" => true }, expires_at: SAMPLE_AT, purpose: "p q")]

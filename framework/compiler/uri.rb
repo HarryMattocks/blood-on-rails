@@ -29,7 +29,7 @@ module Bor
     def parsed(s, n)
       s = settle(s)
       return s if s.type == :uri
-      s = need(s, :parse)
+      s = need(only_text(s, "URI.parse", n), :parse)
       nope("URI.parse of #{show(s.type)}", n) unless %i[str safe].include?(s.type)
       hold("#{uri_parse_fn}(mut cx, #{s.code})?", :uri)
     end

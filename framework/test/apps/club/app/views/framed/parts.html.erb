@@ -25,3 +25,5 @@
 <%= [ "GC", "Glass Court 3", "gc 4", "C2", "court 5", "17", "axb", "none", "z" ].map { |c| court(c) }.join(";") %>
 <% [ articles.first, nil ].each do |a| %><%= render layout: "framed/headed", locals: { title: a ? a.title : nil, aside: (tag.i("aside") if @join), sub: (a ? [ "one", "two" ] : "x · 2-3") } do %><% if a %>inside <%= a.id %><% end %><% end %><% end %>
 <% given = { word: "a", size: 7 } %><% given[:shade] = "red" if @join %><% [ 1 ].each do %><%= render "framed/shaded", **given %><% end %><% less = { word: "b" } %><% less[:size] = nil if @join %><%= render "framed/shaded", **less %>
+<%= drawn(kind) %><%= drawn(nil) %><%= stacked("a & b", kind) %><%= host_of(@join ? "https://club.test/x" : [ "http://a.test/", nil ].first) %><%= plain_of("a < b", @join) %>
+<%= simple_format("one\n\ntwo", {}, wrapper_tag: "p") %><%= Rails.application.routes.url_helpers.articles_path %><%= Rails.application.routes.url_helpers.article_path(articles.first) %>

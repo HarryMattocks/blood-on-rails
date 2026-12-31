@@ -126,6 +126,13 @@ module Bor
             hash_attrs("data", x)
             emit "} else if cx.rt.reads(#{k.code}, \"aria\") {"
             hash_attrs("aria", x)
+            if @picture && !first
+              emit "} else if cx.rt.reads(#{k.code}, \"srcset\") {"
+              page " srcset=\""
+              write(srcset_text(x))
+              page "\""
+              flush
+            end
             emit "} else { fail cx.rt.elsewhere(\"a hash as an attribute of a tag\") }"
             next NIL
           end
@@ -381,6 +388,33 @@ module Bor
       call_def(d, nil, vals, n, kind: :controller, mod: d.owner, named:)
     end
 
+    # Of a value of several kinds, the text it is when it is one; nil stays nil, and any other kind is Rails' to judge.
+    def only_text(v, what, n)
+      return v unless any?(v.type)
+      fan(v) do |x|
+        next x if x.type == :nil
+        next V.new(x.code, :str) if %i[str safe].include?(x.type)
+        json?(x.type) ? hold("cx.rt.json_str(#{x.code})?", :str) : nope("#{what} of #{show(x.type)}", n)
+      end
+    end
+
+    # concat(x) in a page's block: x is written where the block writes.
+    def do_concat(n, args)
+      nope("concat outside a page", n) unless view? && args.size == 1
+      write_node(args[0])
+      NIL
+    end
+
+    # Rails.application.routes.url_helpers.plans_path: the route's own path, past any helper of that name.
+    def url_helpers_path(n, used)
+      r = n.receiver
+      return unless n.name.end_with?("_path") && n.block.nil? && r.is_a?(Prism::CallNode) && r.name == :url_helpers && r.receiver && r.receiver.slice.delete_prefix("::") == "Rails.application.routes"
+      nope("#{n.name}, which the app has a helper of", n) if @app.find_def(ApplicationController._helpers, n.name)
+      nope("a path of routes with options of their own", n) if (Rails.application.routes.default_url_options.keys - %i[host protocol port]).any?
+      bare = (@bare ||= {}.compare_by_identity)[n] ||= n.copy(receiver: nil, call_operator_loc: nil)
+      with_ctx(ctx_now.merge(kind: :view, cls: "ApplicationController", me: nil)) { free_call(bare, (n.arguments&.arguments || []).map { |a| a.is_a?(Prism::KeywordHashNode) ? a : given(settle(expr(a)), a) }, used) }
+    end
+
     # list.grep(Post): those of the list that are one, with what a block makes of each.
     def list_call(me, n, args, used)
       return super unless n.name == :grep && args.size == 1 && @fn.kind != :middleware
@@ -436,19 +470,21 @@ module Bor
       src = settle(fan(src) { |x| %i[str safe].include?(x.type) ? V.new(x.code, :str) : json?(x.type) ? hold("cx.rt.json_str(#{x.code})?", :str) : nope("image_tag of #{show(x.type)}", n) }) if any?(src.type)
       nope("image_tag of #{show(src.type)}", n) unless %i[str safe].include?(src.type)
       src = src.lit.is_a?(String) ? (src.lit.match?(%r{\A(/|https?:)}) ? from_ruby(src.lit) : from_ruby(asset(src.lit, ""))) : picture_address(src)
-      walk(h) { |k, _| emit "if cx.rt.one_of(#{k.code}, [\"size\", \"src\", \"skip_pipeline\", \"srcset\"]) && #{settled_srcset?(h) ? "!cx.rt.reads(#{k.code}, \"srcset\")" : "true"} { fail cx.rt.elsewhere(\"a picture's options that are known when the page runs\") }" }
+      walk(h) { |k, _| emit "if cx.rt.one_of(#{k.code}, [\"size\", \"src\", \"skip_pipeline\"]) { fail cx.rt.elsewhere(\"a picture's options that are known when the page runs\") }" }
+      @picture = true
       page "<img"
       late_attrs(h)
       attr("src", src)
       page " />"
       NIL
+    ensure
+      @picture = false
     end
-    # Whether no value of the hash is a list or a hash, which Rails would write another way under srcset.
-    def settled_srcset?(h) = kinds_of(h.type[2]).all? { |t| %i[str safe sym int bool nil].include?(bare(t)) }
 
     # `@record.model_name.param_key` of a record that is one of several models: each its own.
     def on_call_node(n, used: true)
       r = n.receiver
+      if @fn.kind != :middleware && (path = url_helpers_path(n, used)) then return path end
       if r.is_a?(Prism::CallNode) && r.name == :model_name && r.receiver && r.arguments.nil? && n.arguments.nil? && n.block.nil? && !r.safe_navigation? && !n.safe_navigation? && @fn.kind != :middleware
         me = settle(expr(r.receiver))
         if any?(bare(me.type)) || (opt?(me.type) && any?(me.type[1]))

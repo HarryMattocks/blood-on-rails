@@ -782,7 +782,9 @@ module Bor
       end
     end
     def write_tag_simple_format(_n, args, _b)
-      nope("simple_format with options") if args.size > 1
+      # Said as it is anyway: no attributes, and a <p> around each piece.
+      plain = args.drop(1).all? { |a| (h = expr(a)).type == :options && h.lit.is_a?(Hash) && (h.lit.empty? || (h.lit.keys == [:wrapper_tag] && h.lit[:wrapper_tag].lit.to_s == "p" && a.is_a?(Prism::KeywordHashNode))) }
+      nope("simple_format with options") unless plain
       v = settle(expr(args[0]))
       v = opt?(v.type) ? hold("(#{v.code} ?? #{zero(:str)})", :str) : v
       emit "cx.rt.simple_format(#{v.code})?"

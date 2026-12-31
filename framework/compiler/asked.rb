@@ -82,7 +82,7 @@ module Bor
       vendor = ActionView::Helpers::SanitizeHelper.sanitizer_vendor
       nope("strip_tags by #{vendor}", n) unless defined?(Rails::HTML5::Sanitizer) && vendor == Rails::HTML5::Sanitizer
       facts.same(["sanitizer"], "which sanitizer the app's helpers use")
-      v = settle(expr(args[0]))
+      v = settle(only_text(settle(expr(args[0])), "strip_tags", n))
       return NIL if v.type == :nil
       nope("strip_tags of #{show(v.type)}", n) unless %i[str safe].include?(bare(v.type))
       return hold("cx.rt.strip_tags(#{v.code})?", :safe) unless opt?(v.type)

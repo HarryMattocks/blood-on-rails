@@ -41,7 +41,7 @@ module Bor
     end
     # A reader made by mattr_accessor or cattr_accessor, asked of the module itself.
     def held_by(mod, name)
-      return nil unless name.to_s.match?(/\A[a-z_]\w*\z/) && mod.is_a?(Module) && mod.name && mod.class_variable_defined?(:"@@#{name}") && mod.respond_to?(name)
+      return nil unless name.to_s.match?(/\A[a-z_]\w*\z/) && mod.is_a?(Module) && App.name_of(mod) && mod.class_variable_defined?(:"@@#{name}") && mod.respond_to?(name)
       # Rails says such a reader was written where the attribute is declared.
       file, line = mod.method(name).source_location
       made = file.to_s.end_with?("active_support/core_ext/module/attribute_accessors.rb") ||

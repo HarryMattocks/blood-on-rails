@@ -83,6 +83,22 @@ module FramedHelper
     end
   end
 
+  def drawn(kind)
+    base = { alt: "", srcset: (kind ? { "/a.png" => "1x", "/b.png" => "2x" } : nil), width: 4 }
+    more = kind == "loud" ? { loading: "lazy", width: 9 } : {}
+    more = more.merge(style: "x: y") if @join
+    image_tag "/c.png", base.merge(more)
+  end
+  def stacked(text, more)
+    tag.div(class: "stack") do
+      concat tag.b(text)
+      concat text
+      concat tag.i(more) if more
+    end
+  end
+  def host_of(value) = URI.parse(value).host
+  def plain_of(text, html) = strip_tags(html ? tag.b(text) : text)
+
   def shown(name, **options)
     options = options.merge(loading: "lazy").except(:title) if @for_everyone
     image_tag "/icon.png", { alt: name, width: 3, srcset: nil }.merge(options)
