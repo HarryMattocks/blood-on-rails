@@ -53,4 +53,10 @@ module LibraryHelper
       tag.h2(title) + tag.p(yield)
     end
   end
+
+  # What a tag of the desk carries while the desk is open; nothing when it is shut.
+  def desk_attributes(open)
+    return {} unless open
+    { data: { desk_open: true, controller: "desk", action: "desk:ring->desk#answer desk:knock->desk#open" } }
+  end
 end

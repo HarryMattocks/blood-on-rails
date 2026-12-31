@@ -36,3 +36,6 @@
   <% if params[:skip].blank? %><%= tag.span "last", hidden: params[:shut].present?, data: { desk: "open", seats: 4 } %><% end %>
 <% end %>
 <%= render layout: "library/side_frame", locals: { title: "Only worth a text" } do %><% "said & <done>" %><% end %>
+<%# Attributes on their own, out of a hash a helper made. %>
+<p <%= tag.attributes(desk_attributes(params[:shut].blank?)) %>>the desk</p><p <%= tag.attributes(id: "desk-two", hidden: params[:skip].present?, data: { n: 2 }) %>>its neighbour</p>
+<p class="plain" <%= tag.attributes(desk_attributes(false)) %>>bare</p>

@@ -395,15 +395,46 @@ module Bor
       cache_ready
       t = cache_plain
       out = hash_new(:str, t)
+      spelt = false
       names.each do |a|
         key, name, listed = cache_keyed(a, n)
+        spelt ||= listed
         hit = hold("cx.rt.cache_read(#{key.code}, #{cache_version(o, n, listed)}, 0, 0)?", :int)
         code, = lines { @fn.depth += 1; hash_put(out, name, from_cached("#{hit.code}.to_u32()", t, n)); @fn.depth -= 1 }
         emit "if #{hit.code} >= 0 {"
         @fn.lines.concat(code)
         emit "}"
       end
+      # Asked by names that are plain texts, it is the hash Rails gives; with a key that is a list among them it is
+      # only asked by its keys.
+      found!(out, spelt ? :spelt : :plain)
       out
+    end
+    # What read_multi found is asked by the keys it was given (found[key], found.key?(["lock", *key])): here it is
+    # kept under each key's name as the cache spells it, so a key it is asked by is spelt the same way first.
+    def found!(v, how) = ((@found ||= {}.compare_by_identity)[@fn] ||= {})[v.code] = how
+    def found?(v) = v.code && @found&.dig(@fn, v.code)
+    def on_local_variable_write_node(n)
+      v = super
+      at = @fn.vars[n.name]
+      if at&.code && @found&.key?(@fn)
+        # the name holds what a read_multi just found, or no longer does
+        from = n.value.is_a?(Given) ? n.value.v : v
+        how = from.is_a?(V) && found?(from)
+        how ? found!(at, how) : @found[@fn].delete(at.code)
+      end
+      v
+    end
+    ASKS_FOUND = %i[[] key? has_key? include? member? fetch dig].freeze
+    def typed_call(me, n, args, used)
+      return super unless hash?(me.type) && found?(me) && !n.is_a?(Hashes::Rewritten)
+      if ASKS_FOUND.include?(n.name) && args.size == 1 && !n.block
+        name = held(settle(cache_name(expr(args[0]), n)))
+        return super(me, Hashes::Rewritten.new(n, [given(name, args[0])], nil, n.name), [given(name, args[0])], used)
+      end
+      plain = found?(me) == :plain || (%i[size length count empty? any? none? blank? present? values].include?(n.name) && args.empty? && !n.block)
+      nope("`#{n.name}` on what read_multi found for keys that are lists", n) unless plain
+      super
     end
 
     # ---------- rate_limit ----------

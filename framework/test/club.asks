@@ -144,6 +144,7 @@ for c in (A,B): c.ask("GET","/library/turnstile?n=7&wait=1")
 for i in range(3): go("library turnstile "+str(i),get("/library/turnstile?n=7"))
 for c in (A,B): c.ask("GET","/library/turnstile?n=7&wait=1")
 go("library turnstile after leaving",get("/library/turnstile?n=7")); go("library turnstile 8",get("/library/turnstile?n=8"))
+for p in ["doorway?n=3","doorway?n=3&work=1","doorway?n=3","doorway?n=4&keep=1","doorway?n=4","doorway?n=3&keep=1","doorway?n=5"]: go("library "+p,get("/library/"+p))
 # Houses with a name of their own: gates by host, a lock only the edge opens, a shelf that keeps nothing yet. Here are
 # the requests the gates let through; what a gate answers itself is Rails' to give (a move, a 403, a 404).
 H=lambda name,m,p,**h:go(name,lambda c:c.ask(m,p,{} if m=="POST" else None,h=h))

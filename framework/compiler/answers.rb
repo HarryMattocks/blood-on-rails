@@ -243,6 +243,21 @@ module Bor
       NIL
     end
 
+    # tag.attributes(hash), tag.attributes(a: 1, **hash): no element of that name, but the attributes themselves as
+    # they would stand in a tag, with no space before the first.
+    def element(name, args, block)
+      return super unless name == "attributes" && args.size == 1 && !block
+      a = args[0]
+      text = capture do
+        if a.is_a?(Prism::KeywordHashNode) && a.elements.none?(Prism::AssocSplatNode) then attrs(options_of(args))
+        else
+          h = real(settle(expr(a)))
+          h.type == :options ? attrs(h.lit) : hash?(h.type) ? late_attrs(h) : nope("tag.attributes(#{show(h.type)})", a)
+        end
+      end
+      emit "cx.rt.raw(cx.rt.strip(#{text.code}))"
+    end
+
     # Pair.new(*list), for a Data or Struct with no initialize of its own and a list whose length is only known when
     # it runs: with one thing for each member it is made of them; with any other number, or with what is no list, it
     # is Rails' to say.

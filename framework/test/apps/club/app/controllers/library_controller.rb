@@ -207,6 +207,15 @@ class LibraryController < ApplicationController
     end
   end
 
+  # What the turnstile keeps for a door: nothing, somebody at work on it, a page.
+  def doorway
+    door = params[:n].to_i
+    Turnstile.work(door) if params[:work].present?
+    Turnstile.keep(door, "door #{door}'s page") if params[:keep].present?
+    page, working, found = Turnstile.lookup(door)
+    render plain: "door #{door}: #{page || "no page"}, #{working ? "somebody at work" : "nobody at work"}, #{found} found"
+  end
+
   def ring = render(plain: "Ringing for #{LibraryController.network(request.remote_ip)} (#{IPAddr.new(request.remote_ip).mask(20)})")
 
   private

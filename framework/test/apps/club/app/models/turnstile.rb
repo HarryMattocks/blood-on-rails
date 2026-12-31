@@ -19,6 +19,19 @@ module Turnstile
       TRIED.delete(lock_key(door))
     end
 
+    # What is kept for a door and whether somebody is at work on it, asked of the cache in one go.
+    def lookup(door)
+      key = page_key(door)
+      found = Rails.cache.read_multi(key, work_key(key))
+      [ found[key], found.key?(work_key(key)), found.size ]
+    end
+
+    def keep(door, body) = Rails.cache.write(page_key(door), body, expires_in: 60.seconds)
+    def work(door) = Rails.cache.write(work_key(page_key(door)), true, unless_exist: true, expires_in: 60.seconds)
+
+    def page_key(door) = [ "turnstile/page", door, I18n.locale, door.even?, Date.current ]
+    def work_key(key) = [ "turnstile/work", *key ]
+
     private
       def lock_key(door) = "turnstile/lock/#{door}"
   end
