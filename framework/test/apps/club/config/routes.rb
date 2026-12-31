@@ -34,6 +34,7 @@ Rails.application.routes.draw do
   end
   get "prints/sheet-:id" => "prints#show", as: :print_sheet
   get "framed/:how" => "framed#show", as: :framed
+  get "scripts" => "scripts#show"
   get "fragments" => "fragments#page"
   get "fragments/cards" => "fragments#cards"
   get "fragments/house" => "fragments#house"

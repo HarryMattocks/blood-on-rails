@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <%= javascript_importmap_tags %>
+    <%= javascript_importmap_tags "application" %>
+    <%= javascript_importmap_module_preload_tags Rails.application.importmap, entry_point: "application" %>
+  </head>
+  <body><p>scripts</p></body>
+</html>

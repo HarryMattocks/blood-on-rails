@@ -48,13 +48,30 @@ module Bor
     end
 
     # Rails.application.importmap.preloaded_module_packages(resolver: self): { address => package }. The import map
-    # works it out once and keeps it.
+    # works it out once for each cache_key and keeps it. importmap-rails 2.2 also takes the page's entry_point (the
+    # packages preloaded for it) and a cache_key; where every pin's preload is true or false, neither changes the answer.
     def importmap_call(me, n, args, used)
       return super unless n.name == :preloaded_module_packages
       o = args.size == 1 && args[0].is_a?(Prism::KeywordHashNode) ? args[0].elements : []
-      r = o.size == 1 && o[0].is_a?(Prism::AssocNode) && o[0].key.unescaped == "resolver" ? o[0].value : nil
+      nope("preloaded_module_packages with #{o.size} things given", n) unless o.all? { _1.is_a?(Prism::AssocNode) && _1.key.is_a?(Prism::SymbolNode) }
+      given = o.to_h { [_1.key.unescaped.to_sym, _1.value] }
+      r = given[:resolver]
+      nope("preloaded_module_packages with #{(given.keys - %i[resolver entry_point cache_key]).join(", ")}", n) if (given.keys - %i[resolver entry_point cache_key]).any?
       # The page itself, or its helpers: an address of an asset is the same for all of them while the host is a setting.
       nope("preloaded_module_packages without the page or its helpers as its resolver", n) unless r.is_a?(Prism::SelfNode) && view? || (r && expr(r).type.then { _1.is_a?(Array) && _1[0] == :helpers })
+      entry = given[:entry_point] && settle(expr(given[:entry_point]))
+      key = given[:cache_key] && settle(expr(given[:cache_key]))
+      if entry || key
+        facts.same(["packages", "plain"], "whether the import map preloads for every entry point alike")
+        # Pins that preload for some entry points only: the packages kept are those of "application", under its own key.
+        unless Facts::Asks.packages(@app, "plain")
+          [[entry, %w[application]], [key, %w[application preloaded_module_packages]]].each do |v, ok|
+            next if v.nil? || ok.include?(v.lit.to_s)
+            nope("preloaded_module_packages given #{show(v.type)}, where pins preload for some entry points only", n) unless %i[str sym].include?(v.type) && v.lit.nil?
+            emit "if !(#{ok.map { "cx.rt.same(#{v.code}, #{text(_1)})" }.join(" || ")}) { fail cx.rt.elsewhere(\"the packages of another entry point of the import map\") }"
+          end
+        end
+      end
       asset_host(n)
       i = packages("addresses")
       h = hash_new(:str, :map_package)
@@ -112,7 +129,9 @@ module Bor
     def assets_files(_app) = assets_all.map { _1.path.to_s }
     def assets_digests(_app) = assets_all.map(&:digest)
     def packages(_app, what)
-      all = Rails.application.importmap.preloaded_module_packages(resolver: ApplicationController.helpers)
+      map = Rails.application.importmap
+      return map.send(:expanded_packages_and_directories).values.all? { [true, false].include?(_1.preload) } if what == "plain"
+      all = map.preloaded_module_packages(resolver: ApplicationController.helpers)
       return all.keys.map(&:to_s) if what == "addresses"
       all.values.map { |p| what == "preload" ? (p.preload ? "yes" : "") : p.public_send(what).to_s }
     end
