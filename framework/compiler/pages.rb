@@ -383,7 +383,7 @@ module Bor
         keys.grep(Prism::RequiredKeywordParameterNode).each { nope("missing local: :#{_1.name} for #{v.file}") unless locals.key?(_1.name) }
       end
       @fn.frames += 1
-      vars = locals.to_h { |k, x| [k, static?(x) || x.parts ? x : held(settle(x))] }
+      vars = locals.to_h { |k, x| [k, static?(x) || x.parts || !x.lit.nil? ? x : held(settle(x))] }
       ctx = { vars:, file: v.file, prefix: "#{@fn.prefix}p#{@fn.frames}_", ret: nil, blk: blk || :none, def_node: nil }
       with_ctx(ctx) do
         was, @fn.given = @fn.given, locals.keys

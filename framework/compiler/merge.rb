@@ -3,10 +3,11 @@ module Bor
   # the controller and the action. Mostly it does not: then the functions are the same but for their numbers, and one of
   # them does for all. An app's layout would otherwise be there as often as it has pages.
   module Merge
-    TEMP = /\b((?:nil_|[neaplxr])?)t(\d+)\b/
+    TEMP = /\b((?:nil_|[a-z])?)t(\d+)\b/
     # A local of an inlined block or helper says in its name which one (v_f12_p3_photo); a leap out of a block has a
     # number (blocks.rb).
     FRAME = /\bv_((?:[a-z]?\d+_)+)(?=\w)(?!\w*\()/
+    LEAPS = 1_000_001
     LEAP = /\bcx\.rt\.jump (=|==) ([1-9]\d*)\b/
 
     # What a controller keeps for a request (@title) has one place for all controllers, by its name and its kind: there
@@ -255,22 +256,25 @@ module Bor
     def merged(fns)
       out, @merged = only_once(fns.map { |lines| shorter(lines.join("\n")) })
       cut = out.flat_map { |t| shallow(t).split(/\n(?=(?:pub )?fn )/) }
-      out, again = only_once(cut)
+      # (The parts keep the numbers their function gave its leaps.)
+      out, again = only_once(cut, numbered: true)
       to = @merged.transform_values { |f| again.fetch(f, f) }
       [out.join("\n"), @merged = to]
     end
     # The functions with one for each that is there several times, and which name stands for which.
-    def only_once(texts)
+    def only_once(texts, numbered: false)
       names = texts.map { |t| t[/\A(?:pub )?fn (\w+)/, 1] }
       known = names.compact.each_with_index.to_h
-      # Numbers from one in each function. A leap keeps the number it has in the function that stays: only whether two
-      # functions are the same is asked without it, and only of one that is made and caught in the same function.
+      # Numbers from one in each function, for its names and for its leaps out of a block. A leap that is made and caught
+      # in one function never goes past it, so another function may have the same number.
       leaps = texts.map { |t| t.scan(LEAP).group_by(&:last).transform_values { |l| l.map(&:first).uniq.size } }
       homes = leaps.flat_map(&:keys).tally
-      mine = leaps.map { |l| l.select { |n, both| both == 2 && homes[n] == 1 }.keys.each_with_index.to_h }
+      mine = leaps.map { |l| numbered ? {} : l.select { |n, both| both == 2 && homes[n] == 1 }.each_key.with_index.to_h }
       texts = texts.map do |t|
         seen = {}
         frames = {}
+        own = mine.shift
+        t = t.gsub(LEAP) { "cx.rt.jump #{$1} #{own[$2]&.then { |x| LEAPS + x } || $2}" } unless own.empty?
         in_code(t) { |c| c.gsub(TEMP) { "#{$1}t#{seen[$2] ||= seen.size + 1}" }.gsub(FRAME) { "v_#{frames[$1] ||= frames.size + 1}_" } }
       end
       parts = texts.map { |t| t.split(/\b([a-zA-Z_]\w*)(?=\()/) }
@@ -283,8 +287,7 @@ module Bor
         now = parts.map.with_index do |ps, i|
           next i + 1_000_000 if names[i].nil?
           key = ps.each_with_index.map do |p, k|
-            next (j = known[p]) ? (j == i ? "\1" : "\2#{klass[j]}") : p if k.odd?
-            mine[i].empty? ? p : p.gsub(LEAP) { "cx.rt.jump #{$1} #{mine[i][$2]&.then { |x| "\3#{x}" } || $2}" }
+            k.odd? && (j = known[p]) ? (j == i ? "\1" : "\2#{klass[j]}") : p
           end.join.hash
           table[key] ||= table.size
         end

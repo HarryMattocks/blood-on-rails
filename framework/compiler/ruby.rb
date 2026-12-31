@@ -215,6 +215,10 @@ module Bor
         return try_call(me, n, args, used)
       when :in?
         if args.size == 1 && !(@fn.kind == :middleware)
+          # A word that is known, among words that are: the answer is known too, and what hangs on it.
+          if !me.parts && (me.lit.is_a?(Symbol) || me.lit.is_a?(String)) && args[0].is_a?(Prism::ArrayNode) && args[0].elements.all? { |e| e.instance_of?(Prism::SymbolNode) || e.instance_of?(Prism::StringNode) }
+            return from_ruby(args[0].elements.any? { |e| e.unescaped == me.lit.to_s && e.is_a?(Prism::SymbolNode) == me.lit.is_a?(Symbol) })
+          end
           me = held(real(me))
           return typed_call(expr(args[0]), Hashes::Rewritten.new(n, [given(me, n)], nil, :include?), [given(me, n)], used)
         end
