@@ -22,3 +22,6 @@
 <%= turbo_frame_tag "away", src: (articles_path if @join), loading: :lazy do %>x<% end %><%= turbo_frame_tag dom_id(articles.first, :box), src: nil, class: "b" do %>y<% end %>
 <% Board.order(:id).limit(5).each do |board| %><%= board.name %>: <%= board.notice.present? %> <%= board.notice.blank? %> <%= board.notice.body&.to_html %>|<%= board.notice.to_plain_text %>|<% if (words = board.notice.presence) %><%= sanitize(words.body.to_html, scrubber: MildScrubber.new) %> <%= words.to_plain_text.length %><% end %>
 <% end %><%= [ Board.new.notice.present?, (nil if @join || true)&.notice.present? ].inspect %>
+<%= [ "GC", "Glass Court 3", "gc 4", "C2", "court 5", "17", "axb", "none", "z" ].map { |c| court(c) }.join(";") %>
+<% [ articles.first, nil ].each do |a| %><%= render layout: "framed/headed", locals: { title: a ? a.title : nil, aside: (tag.i("aside") if @join), sub: (a ? [ "one", "two" ] : "x · 2-3") } do %><% if a %>inside <%= a.id %><% end %><% end %><% end %>
+<% given = { word: "a", size: 7 } %><% given[:shade] = "red" if @join %><% [ 1 ].each do %><%= render "framed/shaded", **given %><% end %><% less = { word: "b" } %><% less[:size] = nil if @join %><%= render "framed/shaded", **less %>

@@ -19,6 +19,9 @@ module Bor
       said = all.select do |m|
         m.reflect_on_all_associations.any? { |x| %i[has_many has_one].include?(x.macro) && x.options[:as] == r.name && (x.klass == mine rescue false) }
       end
+      # `validates :item_type, inclusion: { in: %w[Post Page] }` says so as well.
+      named = mine.validators_on(r.foreign_type.to_sym).filter_map { |v| v.options[:in] if v.is_a?(ActiveModel::Validations::InclusionValidator) && v.options[:in].is_a?(Array) }.flatten
+      said |= all.select { |m| named.include?(m.polymorphic_name) }
       said.empty? ? all : said
     end
     def owner_plain?(m)
@@ -43,7 +46,8 @@ module Bor
         [m, code, v]
       rescue Blocked, Refused
         raise
-      rescue Unsupported
+      rescue Unsupported => e
+        STDERR.puts "#{c}##{r.name} not of a #{m}: #{e.message} #{e.at}" if ENV["BOR_WHY"]
         nil
       end
       t = found.map { _3.type }.reject { _1 == :never }.reduce { |a, b| join(a, b) }

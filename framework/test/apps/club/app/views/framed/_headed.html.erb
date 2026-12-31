@@ -1,0 +1,25 @@
+<%# locals: (aside: nil, badge: nil, sub: nil, title:) -%>
+<% body = yield %>
+<% tools = content_for(:headed_tools) %>
+<% content_for :headed_tools, "", flush: true %>
+<% bar = (tools unless aside.present?) %>
+<% tools = nil if bar %>
+<% h1 = tag.h1(title, class: "t") %>
+<% if sub.present? || badge.present? %>
+  <% parts = sub.is_a?(Array) ? sub : sub.to_s.split(/ · /).map { |part| sub.html_safe? ? part.html_safe : part.gsub(/(\d)-(\d)/, "\\1\u2011\\2") } %>
+  <% line = tag.p(safe_join([ badge, safe_join(parts, " / ") ]), class: "s") %>
+<% end %>
+<header class="h <%= "has" if tools.present? %>" <%= tag.attributes(data: { result: (true if badge), controller: "x", action: "a->b#c" }) %>>
+  <% if tools.present? %>
+    <div class="row"><%= h1 %><%= line %><%= body %><%= aside %><%= tools %></div>
+  <% else %>
+    <% if aside.present? %><div class="row"><%= h1 %><%= aside %></div><% else %><%= h1 %><% end %>
+    <% if bar.present? %>
+      <% text = safe_join([ line, body ]) %>
+      <div><% if text.present? %><b><%= text %></b><% end %><%= bar %></div>
+    <% else %>
+      <%= line %>
+      <%= body %>
+    <% end %>
+  <% end %>
+</header>

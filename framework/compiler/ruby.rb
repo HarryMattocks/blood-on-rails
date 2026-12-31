@@ -524,7 +524,23 @@ module Bor
         nope("case ... in", w) unless w.is_a?(Prism::WhenNode)
         # What is known while compiling decides here, so that a branch for another kind of value is never compiled.
         test = -> do
-          cs = w.conditions.map { |c| subject ? truth(case_test(c, subject, n)) : truth(settle(expr(c))) }
+          ask = ->(c) { subject ? truth(case_test(c, subject, n)) : truth(settle(expr(c))) }
+          first, *more = w.conditions
+          cs = [ask.(first)]
+          # The next one is asked only where those before it were not so: what a pattern matched ($1) is of the one
+          # that did.
+          more.each do |c|
+            next if cs.include?("true")
+            code, t = lines { @fn.depth += 1; x = ask.(c); @fn.depth -= 1; x }
+            next cs << t if code.empty?
+            so = tmp
+            emit "let #{so} = #{cs.reject { _1 == "false" }.map { "(#{_1})" }.join(" || ").then { _1.empty? ? "false" : _1 }}"
+            emit "if !#{so} {"
+            @fn.lines.concat(code)
+            emit "#{so} = #{t}"
+            emit "}"
+            cs = [so]
+          end
           next "true" if cs.include?("true")
           cs = cs.reject { _1 == "false" }
           cs.empty? ? "false" : cs.map { "(#{_1})" }.join(" || ")

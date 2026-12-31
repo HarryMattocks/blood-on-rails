@@ -74,6 +74,15 @@ module FramedHelper
       t(mode ? "framed.kinds.#{mode}" : "framed.kinds.soft", default: "") ].inspect
   end
 
+  def court(name)
+    case name.to_s.strip
+    when /\AGC\z/i, /\AGlass Court\z/ then "glass"
+    when /\AGC\s*(\d+)\z/i, /\AGlass Court (\d+)\z/ then "glass #{$1}"
+    when /\AC(?:ourt)?\s*(\d+)\z/i, /\A(\d+)\z/, "none", /(x)(y)?/ then "court #{$1} #{$~ && $~[0]}"
+    else "other #{$1.inspect}"
+    end
+  end
+
   def shown(name, **options)
     options = options.merge(loading: "lazy").except(:title) if @for_everyone
     image_tag "/icon.png", { alt: name, width: 3, srcset: nil }.merge(options)

@@ -692,14 +692,33 @@ module Bor
       path = name.include?("/") ? "#{File.dirname(name)}/_#{File.basename(name)}" : nope("render of #{name} without its folder", n)
       v = @app.view(path, @fn.format || "html") or nope("no partial #{name}", n)
       ps = strict_locals(v)
-      nope("a partial that does not say what it takes (#{v.file})", n) if !ps || ps == :none || ps.keywords.any?(Prism::OptionalKeywordParameterNode) || ps.keyword_rest
-      emit "if #{hkeys(h)}.len() != #{ps.keywords.size} { fail cx.rt.elsewhere(\"a partial given other names than it takes\") }"
+      nope("a partial that does not say what it takes (#{v.file})", n) if !ps || ps == :none || ps.keyword_rest
+      # Every name it is given must be one of its own.
+      names = ps.keywords.map { q(_1.name.to_s) }
+      walk(h) { |k, _| emit "if !cx.rt.one_of(#{k.code}, [#{names.join(", ")}]) { fail cx.rt.elsewhere(\"a partial given other names than it takes\") }" }
       ps.keywords.to_h do |k|
         ts = (@under || {})[k.name].to_a & kinds_of(h.type[2])
-        nope("what #{k.name} is for #{v.file}", n) unless ts.size == 1
+        # Not known by its name: whatever the hash holds.
+        ts = [bare(h.type[2])] unless ts.size == 1
+        there = hash_at(h, from_ruby(k.name))
         got = held(hash_get(h, from_ruby(k.name)))
-        got = need(got, k.name) if opt?(got.type)
-        [k.name, held(coerce(got, ts[0], n))]
+        if k.is_a?(Prism::RequiredKeywordParameterNode)
+          got = need(got, k.name) if opt?(got.type)
+          next [k.name, held(coerce(got, ts[0], n))]
+        end
+        # One it may be without: what it says it is then.
+        plain = settle(expr(k.value))
+        t = join(opt?(got.type) || any?(got.type) ? opt(ts[0]) : ts[0], plain.type)
+        out = tmp
+        emit "let #{out}: #{blood(t)} = #{zero(t)}"
+        a, = lines { emit "#{out} = #{coerce(coerce(got, opt(ts[0]), n), t, n).code}" }
+        b, = lines { emit "#{out} = #{coerce(plain, t, n).code}" }
+        emit "if #{there} >= 0 {"
+        @fn.lines.concat(a)
+        emit "} else {"
+        @fn.lines.concat(b)
+        emit "}"
+        [k.name, V.new(out, t)]
       end
     end
 

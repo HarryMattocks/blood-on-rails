@@ -410,13 +410,30 @@ module Bor
       coerce(x, fit[0])
     end
 
+    # `yield` in a template or a partial that is a layout: what the block, or the page inside, writes, as a value
+    # (`body = yield`). Only `<%= yield %>` puts it on the page, and there it is written at once.
+    def on_yield_node(n)
+      return super unless view? && @fn.def_node.nil?
+      at_once, @at_once = @at_once, nil
+      return super if at_once.equal?(n)
+      if (name = n.arguments&.arguments&.first)
+        return hold("cx.rt.slot(#{expr(name).code})", [:opt, :safe])
+      end
+      up = method(:on_yield_node).super_method
+      capture { up.call(n) }
+    end
+    def write_node(x, *more, **named)
+      @at_once = x if x.is_a?(Prism::YieldNode) && x.arguments.nil?
+      super
+    end
+
     # A picture whose attributes are a hash of the running program: as Rails writes them, its address last.
     def write_tag_image_tag(n, args, block)
       args = by_name(args, 1)
       h = args.size == 2 && args[1].is_a?(Prism::KeywordHashNode) && late_options(args) or return super(n, args, block)
       src = need(settle(expr(args[0])), :to_str)
-      # One of several kinds: the text it is when it is one (as in web.rb's image_from); anything else is Rails' to say.
-      src = fan(src) { |x| %i[str safe].include?(x.type) ? V.new(x.code, :str) : nope("image_tag of #{show(x.type)}", n) } if any?(src.type)
+      # One of several kinds: the text it is when it is one; anything else is Rails' to say.
+      src = settle(fan(src) { |x| %i[str safe].include?(x.type) ? V.new(x.code, :str) : json?(x.type) ? hold("cx.rt.json_str(#{x.code})?", :str) : nope("image_tag of #{show(x.type)}", n) }) if any?(src.type)
       nope("image_tag of #{show(src.type)}", n) unless %i[str safe].include?(src.type)
       src = src.lit.is_a?(String) ? (src.lit.match?(%r{\A(/|https?:)}) ? from_ruby(src.lit) : from_ruby(asset(src.lit, ""))) : picture_address(src)
       walk(h) { |k, _| emit "if cx.rt.one_of(#{k.code}, [\"size\", \"src\", \"skip_pipeline\", \"srcset\"]) && #{settled_srcset?(h) ? "!cx.rt.reads(#{k.code}, \"srcset\")" : "true"} { fail cx.rt.elsewhere(\"a picture's options that are known when the page runs\") }" }
