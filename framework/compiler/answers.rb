@@ -303,6 +303,27 @@ module Bor
       V.new(out, :str)
     end
 
+    # image_path(name) with a name a method worked out: one of the app's own pictures, which are all known where the
+    # app is built, each with the address its digest gives; an address that is whole already stands as it is.
+    PICTURES = %w[.jpg .jpeg .png .gif .svg .webp .avif .ico].freeze
+    def do_image_path(n, args)
+      return super unless args.size == 1 && defined?(Propshaft)
+      v = expr(args[0])
+      return super(n, [given(v, args[0])]) if v.lit.is_a?(String) || (v.parts && v.parts.any?(String))
+      s = held(need(settle(v), :image_path))
+      nope("image_path of #{show(s.type)}", n) unless %i[str safe].include?(s.type)
+      unless @fns.key?([:model, "picture_named"])
+        all = Rails.application.assets.load_path.assets.map { _1.logical_path.to_s }.select { |f| PICTURES.any? { f.end_with?(_1) } }.sort
+        nope("image_path among #{all.size} pictures", n) unless all.size.between?(1, 600)
+        @fns[[:model, "picture_named"]] = []
+        @fns[[:model, "picture_named"]] = [sig("picture_named", ", name: rt.S", "rt.S"),
+          "if cx.rt.begins_with(name, \"/\") || cx.rt.begins_with(name, \"http://\") || cx.rt.begins_with(name, \"https://\") { return name }",
+          *all.map { |f| "if cx.rt.reads(name, #{q(f)}) { return #{text(ActionController::Base.helpers.image_path(f))} }" },
+          "fail cx.rt.elsewhere(\"an image there is not\")", "}"]
+      end
+      hold("picture_named(mut cx, #{s.code})?", :str)
+    end
+
     # Pair.new(*list), for a Data or Struct with no initialize of its own and a list whose length is only known when
     # it runs: with one thing for each member it is made of them; with any other number, or with what is no list, it
     # is Rails' to say.

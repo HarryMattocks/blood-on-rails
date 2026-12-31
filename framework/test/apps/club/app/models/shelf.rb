@@ -49,6 +49,8 @@ module Shelf
 
   # Read where the app is served, not where it is built.
   def self.hours = ENV.fetch("CLUB_LIBRARY_HOURS", "9-17")
+  # The picture that stands for a shelf of a number: one of the app's own, by its name.
+  def self.picture(n) = "#{n.to_i.odd? ? "book" : "shelf"}.svg"
 
   # Worked out once: it cannot differ from one request to the next.
   def self.shelves = @shelves ||= ALL.group_by { _1.pages / 300 }.transform_values { |books| books.map(&:slug) }

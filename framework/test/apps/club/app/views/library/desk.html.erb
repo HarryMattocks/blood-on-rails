@@ -39,3 +39,5 @@
 <%# Attributes on their own, out of a hash a helper made. %>
 <p <%= tag.attributes(desk_attributes(params[:shut].blank?)) %>>the desk</p><p <%= tag.attributes(id: "desk-two", hidden: params[:skip].present?, data: { n: 2 }) %>>its neighbour</p>
 <p class="plain" <%= tag.attributes(desk_attributes(false)) %>>bare</p>
+<%# A picture by a name a method worked out, and an address that is whole already. %>
+<p data-picture="<%= image_path(Shelf.picture(params[:n])) %>"><%= image_path(params[:pic].presence || Shelf.picture(1)) %></p>

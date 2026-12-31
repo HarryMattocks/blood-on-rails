@@ -52,6 +52,13 @@ module Lab
   # Long patterns, and written with /x in parts: the two Ruby's own library has for addresses.
   V4 = Resolv::IPv4::Regex
   V6 = Resolv::IPv6::Regex
+  # Patterns joined by Regexp.union, each with options of its own: (?i-mx:...) beside (?-mix:...) and (?m-ix:...).
+  DROP = Regexp.union([ "\\Awatch live\\b", "\\Arest of the world\\s*:", "subscribe today", "club\\.test\\/(?:join|c\\/[a-z]+)" ].map { Regexp.new(_1, Regexp::IGNORECASE) })
+  MIXED = Regexp.union(/ab+c/i, /Exact\b/, /x.y/m, "a.b*", /[k-m]\d/i)
+  LINES = [ "Watch LIVE now", "watch lively", "REST OF THE WORLD : here", "the rest of the world:", "Subscribe Today!", "see CLUB.TEST/Join", "club.test/c/Abc", "club.test/d/x", "plain", "",
+            "ABBC", "exact", "Exact!", "Exactly", "x\ny", "X\nY", "a.b*", "aXb*", "K9 l0 M5 n1" ].freeze
+  def self.case_37 = LINES.map { |w| (w.match?(DROP) ? "d" : "-") + (w.match?(MIXED) ? "m" : "-") + w[MIXED].to_s }.join(" | ")
+  def self.case_38 = LINES.map { |w| w.gsub(DROP, "<>").sub(MIXED) { "[#{_1}]" } }.join(" | ")
   def self.case_36 = ADDRESSES.map { |a| (a.match?(V4) ? "4" : "-") + (a.match?(V6) ? "6" : "-") }.join(" ")
 
 end

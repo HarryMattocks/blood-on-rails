@@ -65,6 +65,7 @@ module Bor
       no("the x option") if @ext && !groups
       no("characters that are not ASCII") unless @s.ascii_only? || groups
       @fold = re.options & Regexp::IGNORECASE != 0
+      @all = all
       @dot = re.options & Regexp::MULTILINE != 0 ? all : all & ~(1 << 10)
     end
     def no(what) = raise(Unsupported.new("the pattern #{@re.inspect}: #{what}"))
@@ -77,7 +78,7 @@ module Bor
       no("more than 100 groups") if @count > 100
       # Without regard to case, a few letters past ASCII are the same as ASCII ones (the Kelvin sign and k) or as two
       # of them (ß and ss): a text with one of those is Rails' to read.
-      @out << 14 if @groups && @fold
+      @out << 14 if @groups && (@fold || @any_fold)
       emit(tree)
       @out << 0
       # The tables of ranges stand after the program: how many, then three bytes for each first and last character.
@@ -240,6 +241,23 @@ module Bor
         when @s[@i, 1] == ">" && @groups then take; atomic = true
         when (m = @s[@i..].match(/\A(<[\w-]+>|'[\w-]+')/)) then @i += m[0].size; capture = @groups; name = m[0][1..-2]
         when @s[@i, 1] == "#" then @i = (@s.index(")", @i) || no("an unmatched (")) + 1; return [:cat, []]
+        when (m = @s[@i..].match(/\A([imx]*)(?:-([imx]*))?:/))
+          # (?i-mx:...), as Regexp.union writes each pattern it joins: the options hold inside the group only.
+          @i += m[0].size
+          on, off = m[1], m[2].to_s
+          no("the x option inside a group") if on.include?("x")
+          was = [@fold, @dot, @ext]
+          @fold = true if on.include?("i")
+          @fold = false if off.include?("i")
+          @dot = @all if on.include?("m")
+          @dot = @all & ~(1 << 10) if off.include?("m")
+          @ext = false if off.include?("x")
+          @own_options = true
+          @any_fold ||= @fold
+          inner = alt
+          no("an unmatched (") unless take == ")"
+          @fold, @dot, @ext = was
+          return inner
         else no("a group that starts with (?#{@s[@i, 2]}")
         end
       end
@@ -425,7 +443,7 @@ module Bor
       when :assert then @out.push(4, n[1])
       when :look then @out.push(5, n[1] + (n[2] >> 128 == 1 ? 4 : 0), *mask(n[2]))
       when :bytes then @out.push(13, n[1].size, *n[1])
-      when :back then @out.push(17, n[1], @fold ? 1 : 0)
+      when :back then (no("a back reference beside a group with options of its own") if @own_options; @out.push(17, n[1], @fold ? 1 : 0))
       when :table
         @out << 16
         ((@tables ||= {})[n[1]] ||= [n[1], []])[1] << jump
@@ -439,7 +457,7 @@ module Bor
         @out.push(6, 2 * n[1])
         emit(n[2])
         @out.push(6, 2 * n[1] + 1)
-      when :slot then @out.push(7, n[1], @fold ? 1 : 0)
+      when :slot then (no("a back reference beside a group with options of its own") if @own_options; @out.push(7, n[1], @fold ? 1 : 0))
       when :atomic
         @out << 10
         emit(n[1])
