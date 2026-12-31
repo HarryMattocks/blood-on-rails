@@ -479,6 +479,9 @@ module Bor
                 elsif tup?(x.type) then spread(x, 0).each { add.(_1) }
                 elsif opt?(x.type) && (arr?(x.type[1]) || tup?(x.type[1]) || (x.type[1].is_a?(Array) && x.type[1][0] == :rel)) then t = tmp; emit "if #{held(x).code} is .Some(#{t}) {"; put.(real(V.new(t, x.type[1]))); emit "}"
                 elsif any?(x.type) then fan(x, effect: true) { |y| put.(y); NIL }
+                # *query: its records; *record: the record itself.
+                elsif x.type.is_a?(Array) && x.type[0] == :rel && x.code then walk(hold("#{model_fn(x.type[1], :rows)}(mut cx, #{x.code})?", [:arr, [:obj, x.type[1]]])) { |y| add.(y) }
+                elsif x.type.is_a?(Array) && x.type[0] == :obj then add.(x)
                 else nope("a splat of #{show(x.type)}", a) end
               end
               put.(real(v))

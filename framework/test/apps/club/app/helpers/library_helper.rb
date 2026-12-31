@@ -73,6 +73,9 @@ module LibraryHelper
   # The word for a kind of piece, be it given as a word, as a piece's own status, or not at all.
   def kind_word(kind) = %w[draft published archived].include?(kind.to_s) ? t("guide.kinds.#{kind.to_s == "archived" ? "lent" : kind}") : kind.to_s.humanize
 
+  # The titles of what it is handed, be it pieces one by one, a query of them, or nothing.
+  def titles_of(*pieces) = pieces.compact.uniq.map(&:title).join(" + ")
+
   # The two sides of "A v B", each by the name its group has.
   SIDES = /\A(?<first_name>[^v]+?)\s*(?:\((?<first_seed>\d+)\))?\s+v\s+(?<second_name>[^(]+?)\s*(?:\((?<second_seed>\d+)\))?\z/
   def sides_of(line)
