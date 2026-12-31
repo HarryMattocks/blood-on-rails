@@ -40,6 +40,9 @@ pub struct Rt {
     err: Err, err_msg: str,
     // The app's own read-only connections to its database that are open (SQLite3::Database.new(path, readonly: true)).
     own_dbs: Vec<u64>,
+    // This request's content security policy as a controller changed it: directives set (none: taken out), each
+    // with whether the nonce goes with it; and whether a controller turned the policy off.
+    csp_set: Vec<(str, Option<Vec<str>>, bool)>, csp_off: bool,
     // Where a `return`, `next` or `break` written out in place is going (0: nowhere), and which class of error the
     // app's own `raise` raised (0: none).
     jump: u32, app_err: u32,
@@ -100,7 +103,7 @@ pub struct Rt {
 pub fn Rt.new(db: u64) -> Rt {
     let nil = S { v: 0 }
     Rt {
-        text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", own_dbs: [], jump: 0, app_err: 0,
+        text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", own_dbs: [], csp_set: [], csp_off: false, jump: 0, app_err: 0,
         params: [], slots: [], binds: [], rels: [], given: [], unsure: false, failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", cookie_for: 0, cookie_years: 0, cookie_turns: [], cookie_seen: false, jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_read: false,
@@ -113,6 +116,8 @@ pub fn Rt.reset(mut r: Rt) {
     r.json_escaped()
     r.ords.clear()
     r.cookie_seen = false
+    r.csp_set.truncate(0)
+    r.csp_off = false
     r.own = 4_294_967_295
     r.rx_text = 18_446_744_073_709_551_615
     r.text.truncate(r.keep)
@@ -760,6 +765,86 @@ pub fn Rt.own_close(mut r: Rt, db: i64) needs { Sqlite } {
 pub fn Rt.own_forget(mut r: Rt) needs { Sqlite } {
     for i in 0..r.own_dbs.len() { Sqlite.close(r.own_dbs[i]) }
     r.own_dbs.truncate(0)
+}
+// ---------- the content security policy of a controller (content_security_policy do |policy| ... end) ----------
+
+fn Rt.csp_at(r: Rt, name: str) -> i64 {
+    for i in 0..r.csp_set.len() { if r.csp_set[i].0 == name { return i.to_i64() } }
+    0 - 1
+}
+/// The sources of a directive as the policy has them now: as a controller set them, or as the app's policy has them.
+pub fn Rt.csp_list(mut r: Rt, name: str, start: Option<Vec<S>>) -> Option<Vec<S>> {
+    let i = r.csp_at(name)
+    if i < 0 { return start.clone() }
+    let got = r.csp_set[i.to_u64()].1.clone()
+    if got is .Some(l) {
+        let out: Vec<S> = []
+        for x in l { out.push(r.str(x)) }
+        return .Some(out)
+    }
+    .None
+}
+pub fn Rt.csp_put(mut r: Rt, name: str, list: Vec<S>, nonce: bool) {
+    let own: Vec<str> = []
+    for x in list { own.push(r.owned(x)) }
+    let i = r.csp_at(name)
+    if i < 0 { r.csp_set.push((name.clone(), .Some(move own), nonce)) } else { r.csp_set[i.to_u64()] = (name.clone(), .Some(move own), nonce) }
+}
+pub fn Rt.csp_drop(mut r: Rt, name: str) {
+    let i = r.csp_at(name)
+    if i < 0 { r.csp_set.push((name.clone(), .None, false)) } else { r.csp_set[i.to_u64()] = (name.clone(), .None, false) }
+}
+/// A source given to a directive's method: a hash gets its quotes (apply_mappings).
+pub fn Rt.csp_mapped(mut r: Rt, s: S) -> S {
+    let b = r.view(s)
+    let hash = b.len() >= 7 && (std.bytes.eq(b[0..7], "sha256-") || std.bytes.eq(b[0..7], "sha384-") || std.bytes.eq(b[0..7], "sha512-"))
+    if !hash { return s }
+    let t = std.bytes.Bytes.with_capacity(b.len() + 2)
+    t.push_byte('\'')
+    t.push_bytes(b)
+    t.push_byte('\'')
+    r.str(t.view_of())
+}
+/// The header the middleware writes, with what controllers changed: each directive set stands where it stood, one
+/// that is new goes last, one taken out is gone; none at all where a controller turned the policy off.
+pub fn Rt.csp_apply(mut r: Rt, h: str, nonce: str) -> Option<str> fails { Raise } {
+    if r.csp_off { return .None }
+    if r.csp_set.len() == 0 { return .Some(h.clone()) }
+    let used: Vec<bool> = []
+    for _ in 0..r.csp_set.len() { used.push(false) }
+    let o = std.bytes.Bytes.with_capacity(h.len() + 128)
+    let first = true
+    let parts = h.split("; ")
+    for p in parts {
+        let name = p.split(" ")[0].clone()
+        let i = r.csp_at(name)
+        if i < 0 { if !first { o.push_str("; ") }
+            o.push_str(p)
+            first = false
+        } else { used[i.to_u64()] = true
+            if r.csp_segment(mut o, i.to_u64(), nonce, first)? { first = false } }
+    }
+    for i in 0..r.csp_set.len() { if !used[i] { if r.csp_segment(mut o, i, nonce, first)? { first = false } } }
+    .Some(o.into_str_lossy())
+}
+fn Rt.csp_segment(mut r: Rt, mut o: std.bytes.Bytes, i: u64, nonce: str, first: bool) -> bool fails { Raise } {
+    let e = r.csp_set[i].clone()
+    if e.1 is .Some(l) {
+        if !first { o.push_str("; ") }
+        o.push_str(e.0)
+        o.push_byte(' ')
+        for j in 0..l.len() {
+            let b: [u8] = l[j]
+            for c in b { if c >= 128 || c == ';' || c == ' ' || (c >= 9 && c <= 13) { fail r.elsewhere("a policy source with a space, a \";\" or a letter that is not ASCII") } }
+            if j > 0 { o.push_byte(' ') }
+            o.push_str(l[j])
+        }
+        if e.2 { o.push_str(" 'nonce-")
+            o.push_str(nonce)
+            o.push_byte('\'') }
+        return true
+    }
+    false
 }
 /// A statement for this SQL, prepared once per connection. So many are kept and no more: SQL that has its values
 /// written into it (a query's own SQL put into another) is another text each time, and would be kept for ever.

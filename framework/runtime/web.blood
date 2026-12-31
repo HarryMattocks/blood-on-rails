@@ -1206,6 +1206,10 @@ pub fn Rt.host(mut r: Rt) -> S { let b = r.base.clone()
     let h = b.split("://")[1].clone()
     let n = h.split(":")[0].clone()
     r.str(n) }
+/// The host and the port where it is not the scheme's own, as the base of the address has them (request.host_with_port).
+pub fn Rt.host_with_port(mut r: Rt) -> S { let b = r.base.clone()
+    let h = b.split("://")[1].clone()
+    r.str(h) }
 pub fn Rt.flash_empty(mut r: Rt) -> bool {
     r.looked()
     r.flash_read = true

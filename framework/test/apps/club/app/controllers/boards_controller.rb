@@ -2,6 +2,16 @@
 class BoardsController < ApplicationController
   allow_unauthenticated_access
 
+  # Where there is a policy: this page's own sources for styles and a worker, and none at all when asked for bare.
+  content_security_policy if: -> { request.content_security_policy } do |policy|
+    if sources = policy.directives["style-src"]
+      policy.directives["style-src"] = (sources - [ "'unsafe-inline'" ]) | [ "https://styles.example.com" ]
+    end
+    policy.worker_src "#{request.host_with_port}/board-worker.js", :self
+    policy.object_src :none if params[:strict].present?
+  end
+  content_security_policy false, if: -> { params[:bare].present? }
+
   def show
     WordBoard::INSTANCE.clear if params[:clear].present?
     WordBoard::INSTANCE.note(params[:word]) if params[:word].present?

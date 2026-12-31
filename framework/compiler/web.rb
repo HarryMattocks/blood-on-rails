@@ -476,7 +476,9 @@ module Bor
               next chain.(i + 1)
             end
             next chain.(i + 1) if file.include?("/importmap-rails-") || file.end_with?("request_forgery_protection.rb")
-            if file.end_with?("metal/rate_limiting.rb")
+            if file.end_with?("metal/content_security_policy.rb")
+              run = csp_callback(filter, k)
+            elsif file.end_with?("metal/rate_limiting.rb")
               # rate_limit: counted in the cache as Rails counts it (cache.rb).
               run = -> { rate_limited(filter, k) }
             else
@@ -485,6 +487,8 @@ module Bor
             end
           else raise Unsupported.new("the #{kind} callback #{filter.class}", cls) end
           test = conds.map { |c, want| x = condition(c, k); want ? x : "!(#{x})" }
+          # A condition that never holds (`if: -> { request.content_security_policy }` without a policy): the callback never runs.
+          next chain.(i + 1) if test.any? { %w[false !(true)].include?(_1) }
           case kind
           when :around
             raise Unsupported.new("an around callback that is a block", "#{cls}, #{filter.inspect[0, 40]}") unless m
@@ -583,6 +587,8 @@ module Bor
       when :query_string then hold("cx.rt.str(cx.rt.query)", :str)
       when :format then V.new("0", :request_format)
       when :user_agent then hold("cx.rt.str(cx.rt.agent)", :str)
+      when :host_with_port then hold("cx.rt.host_with_port()", :str)
+      when :content_security_policy then request_csp(n)
       end
     end
     def request_format_call(_me, n, _args, _used)

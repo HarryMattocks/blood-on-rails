@@ -888,10 +888,10 @@ module Bor
               # Rails joins the sources there are with one space: a source that is code and gives nothing leaves none.
               "else if c == 3 { sep = true }", "else if c == 4 { sep = false }", "else if c == ';' { o.push_byte(c)\nany = false\nsep = false }",
               "else if c == 1 && i + 1 < tb.len() { i += 1", "let k = tb[i]", *made.each_with_index.map { |code, k| "#{"else " if k.positive?}if k == #{48 + k} {\n#{code.join("\n")}\n}" }, "}",
-              "else { if sep { if any { o.push_byte(' ') }\nsep = false\nany = true }\no.push_byte(c) }", "i += 1", "}", "cx.mw.put(cx.rt.owned(cx.facts.text(#{name})), o.into_str_lossy())"]
+              "else { if sep { if any { o.push_byte(' ') }\nsep = false\nany = true }\no.push_byte(c) }", "i += 1", "}", "if cx.rt.csp_apply(o.into_str_lossy(), n)? is .Some(h) { cx.mw.put(cx.rt.owned(cx.facts.text(#{name})), h) }"]
       put "mw_csp", ["if cx.mw.status == 304 || cx.mw.has(\"content-security-policy\") || cx.mw.has(\"content-security-policy-report-only\") { return .None }",
                      *(nonce ? ["let nonce = #{nonce}(mut cx)?", "let n = cx.rt.owned(nonce)"] : ["let n = \"\""]),
-                     *(procs.empty? ? ["cx.mw.put(cx.rt.owned(cx.facts.text(#{name})), rt.csp_fill(cx.rt.view(cx.facts.text(#{text})), n))"] : walk)]
+                     *(procs.empty? ? ["if cx.rt.csp_apply(rt.csp_fill(cx.rt.view(cx.facts.text(#{text})), n), n)? is .Some(h) { cx.mw.put(cx.rt.owned(cx.facts.text(#{name})), h) }"] : walk)]
     end
     # A source of the policy that is code (`-> { ... }`). Rails runs it for every answer, on the controller or the request;
     # here it may ask neither, only what the app itself knows. Gives the lines that write its sources into `o`.

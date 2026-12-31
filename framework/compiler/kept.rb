@@ -223,7 +223,7 @@ module Bor
         f = lasting_place(c, name)
         @rows[c].size.times do |i|
           k = to_keep(V.new(field(V.new("#{i}u32", [:inst, c]), name), opt(t)))
-          emit "cx.k0_#{f}.push(#{k})"
+          emit "cx.k0_#{f}.push(#{k}.clone())"
         end
       end
     end
