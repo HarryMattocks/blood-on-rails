@@ -108,6 +108,15 @@ fn Rt.mar_long(mut r: Rt, n: i64) {
 }
 fn Rt.mar_bytes(mut r: Rt, s: S) { r.mar_long(s.len().to_i64())
     r.add(s) }
+/// A text in US-ASCII as Marshal writes it whole.
+pub fn Rt.marshal_ascii(mut r: Rt, s: S) -> S {
+    let at = r.begin()
+    r.text.push_bytes([4u8, 8, 73, 34])
+    r.mar_long(s.len().to_i64())
+    r.add(s)
+    r.text.push_bytes([6u8, 58, 6, 69, 70])
+    r.done(at)
+}
 /// A symbol: written out the first time, by its number afterwards.
 fn Rt.mar_sym(mut r: Rt, s: S) {
     for i in 0..r.cache.syms.len() { if r.same(r.cache.syms[i], s) { r.text.push_byte(';')

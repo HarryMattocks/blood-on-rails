@@ -82,7 +82,7 @@ for i, port in enumerate([C, R, C, C, R]):
 import re
 def same_page(t): return re.sub(r'(name="authenticity_token" value|name="csrf-token" content|name="csp-nonce" content| nonce)="[^"]*"', r'\1=""', t)
 for first, then, shelf in ((R, C, "r"), (C, R, "c")):
-    for p in ["/fragments", "/fragments?n=3", "/fragments/cards", "/fragments/house?house=1", "/fragments/house", "/fragments/hand"]:
+    for p in ["/fragments", "/fragments?n=3", "/fragments/cards", "/fragments/house?house=1", "/fragments/house", "/fragments/hand", "/fragments/near", "/fragments/near?keep=1&n=4&row=2&shelf=q"]:
         q = p + ("&" if "?" in p else "?") + "shelf=" + shelf
         s1, b1 = ask(first, q + "&stamp=one"); s2, b2 = ask(then, q + "&stamp=two")
         want("fragments of %s made by %s" % (p, name[first]), (s1, "one" in b1), (200, True))

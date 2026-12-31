@@ -147,6 +147,11 @@ module Bor
       # `I18n.t(key, default: nil)`: a text that is missing is nil.
       missing_is_nil = fallback && fallback.type == :nil && !html_helper
       return NIL if missing_is_nil && keys.empty?
+      if keys.empty? && fallback.nil? && opts.empty? && (subs = branch_words(re)) && ps.grep(V).size == 1
+        # Every key it can name is a whole branch with the same words in it: a hash of them, each picked by the key.
+        ps = ps.map { |p| p.is_a?(V) ? held(p) : p }
+        return V.new(nil, :options, subs.to_h { |s| [s, held(choice(n, squeeze([*ps, ".#{s}"]), {}, false))] })
+      end
       nope("a key that fits #{keys.size} texts", n) unless keys.size.between?(1, 600)
       html = html_helper && keys.any? { _1.match?(/(\b|_|\.)html\z/) }
       nope("a key that names HTML and plain texts", n) if html && !keys.all? { _1.match?(/(\b|_|\.)html\z/) }
@@ -176,6 +181,16 @@ module Bor
       emit "} else { fail cx.rt.elsewhere(\"a text that is missing\") }"
       V.new(out, html ? :safe : :str)
     end
+    # The names under every branch such a key can name, where all of them hold the same names, each a text, in every
+    # language; nil where they do not.
+    def branch_words(re)
+      at = known_texts.filter_map { |k| (head, _, last = k.rpartition(".")) && re.match?(head) && !head[re, 1].to_s.include?(".") ? [head, last.to_sym] : nil }
+      heads = at.map(&:first).uniq
+      return if heads.empty? || heads.size > 40
+      sets = heads.flat_map { |h| langs.map { |l| I18n.t(h, locale: l, default: nil) } }
+      return unless sets.all? { |s| s.is_a?(Hash) && s.any? && s.values.all?(String) && s.keys == sets[0].keys }
+      sets[0].keys
+    end
     # Every key that holds a text in one of the app's languages, or the forms of one for one and many.
     def known_texts
       @@known_texts ||= begin
@@ -189,7 +204,7 @@ module Bor
 
     # `.title` in posts/_form is posts.form.title.
     def lazy(n)
-      return @app_view_path.gsub(%r{/_?}, ".") if view? && (@app_view_path = @fn.file[%r{app/views/(.+?)\.\w+\.\w+\z}, 1])
+      return for_all_tongues(@app_view_path).gsub(%r{/_?}, ".") if view? && (@app_view_path = @fn.file[%r{app/views/(.+?)\.\w+\.\w+\z}, 1])
       return "#{Object.const_get(@fn.cls).controller_path.tr("/", ".")}.#{@fn.action}" if @fn.kind == :controller
       nope("a key that starts with a dot here", n)
     end

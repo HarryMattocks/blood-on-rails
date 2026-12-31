@@ -1,0 +1,9 @@
+<h1>Near</h1>
+<% cache [ @first, "near" ], expires_in: 1.minute, near: 30.seconds do %><p><%= @first.title %> <%= @stamp %></p><% end %>
+<% cache_if params[:keep] != "no", "near by", near: 20.seconds do %><p>near by <%= @stamp %></p><% end %>
+<% cache params[:of], near: 9.seconds do %><p>of <%= @stamp %></p><% end %>
+<% bits = [ "a", nil, params[:n].to_i, params[:of].presence, true, [ "x", nil, params[:row] ], @first.created_at ]; bits += [ "z", :zed ] if params[:keep] %>
+<% cache [ *bits, I18n.locale ] do %><p>bits <%= @stamp %></p><% end %>
+<% cache [ bits, [ "none" ] ], near: 5.seconds do %><p>bits in a list <%= @stamp %></p><% end %>
+<% cache [ @shelf, "shelf" ] do %><p>shelf <%= @stamp %></p><% end %>
+<% cache "far", hint: "of no use to a store" do %><p>far <%= @stamp %></p><% end %>

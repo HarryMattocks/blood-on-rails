@@ -85,7 +85,7 @@ go("library guide HEAD",lambda c:c.ask("HEAD","/library/guide")); go("library gu
 # Fragments kept as Rails keeps them: a stamp that changes with every request shows which answer was kept. Each side
 # keeps its own; what one writes and the other reads is cache_shared.py's.
 def fragments(tag):
-    for k, p in enumerate(["","?fresh=1","?keep=no","?n=5","?shelf=x","?shelf=x","?n=5&keep=no","","/cards","/cards","/cards?plain=1","/house","/house?house=1","/house?house=1","/house","/hand","/hand","/hand?shelf=y"]):
+    for k, p in enumerate(["","?fresh=1","?keep=no","?n=5","?shelf=x","?shelf=x","?n=5&keep=no","","/cards","/cards","/cards?plain=1","/house","/house?house=1","/house?house=1","/house","/hand","/hand","/hand?shelf=y","/near","/near","/near?keep=no","/near?shelf=z","/near","/near?of=a","/near?of=","/near?of=a","/near?row=2","/near","/near?row=2&of=a","/near?keep=1&n=4","/near?n=4","/near?keep=1&n=4&shelf=q","/near?shelf=q"]):
         go("fragments %s %s %d" % (tag, p, k), get("/fragments" + p + ("&" if "?" in p else "?") + "stamp=%s%d" % (tag, k)))
 fragments("a")
 for k,h in enumerate(["none","title","two","same","asked","was","named","failed","touch","twice","reload","title"]):
@@ -163,7 +163,7 @@ go("library shelved, another mark",lambda c:c.ask("GET","/library/shelved?n=4&ke
 for n in ["3","4","5","99"]: go("library shelf "+n,get("/library/shelf?n="+n)); go("library shelf by words "+n,get("/library/shelf?words=1&n="+n))
 for p in ["lines?n=2","lines?n=2&make=1","lines?n=2","lines?n=3&word=ann","lines?n=3","lines?n=0&make=1"]: go("library "+p,get("/library/"+p))
 for p in ["margin?key=a%20%3Cb%3E&n=1","margin?key=a%20%3Cb%3E&n=2","margin?key=c&n=3&long=1","margin?n=4"]: go("library "+p,get("/library/"+p))
-for p in ["","?lang=fr","?lang=ar","?lang=en&n=1&name=Zo%C3%A9","?lang=fr&n=1&name=Zo%C3%A9&kind=poem","?lang=ar&n=2&kind=play","?lang=fr&n=0&kind=play","?lang=ar&n=3&name=%3Cb%3E","?lang=ar&n=100&kind=novel","?lang=fr&n=5","?lang=de","?lang=","?n=1&kind=none","?lang=ar&n=1989","?lang=fr&n=1989","?lang=fr&n=4&long=1","?lang=ar&n=6&long=1","?n=9&long=1"]: go("tongues "+p,get("/tongues"+p))
+for p in ["","?lang=fr","?lang=ar","?lang=en&n=1&name=Zo%C3%A9","?lang=fr&n=1&name=Zo%C3%A9&kind=poem","?lang=ar&n=2&kind=play","?lang=fr&n=0&kind=play","?lang=ar&n=3&name=%3Cb%3E","?lang=ar&n=100&kind=novel","?lang=fr&n=5","?lang=de","?lang=","?n=1&kind=none","?lang=ar&n=1989","?lang=fr&n=1989","?lang=fr&n=4&long=1","?lang=ar&n=6&long=1","?n=9&long=1","?mood=loud","?lang=fr&mood=loud","?lang=ar&mood=loud&n=4","?lang=fr&n=8&mood=x","?lang=ar&n=9"]: go("tongues "+p,get("/tongues"+p))
 # A key with an empty part names the whole branch of texts: Rails says what that is.
 # So does a number past the forms kept for a language with a rule of its own, and one below nothing.
 for p in ["?lang=fr&kind=","?kind=novel.","?lang=ar&kind=.poem","?lang=ar&n=2001","?lang=fr&n=-1"]: rails_answers("tongues "+p,get("/tongues"+p))

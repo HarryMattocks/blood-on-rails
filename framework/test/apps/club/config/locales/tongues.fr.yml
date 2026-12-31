@@ -13,6 +13,13 @@ fr:
     kinds:
       novel: "Roman"
       poem: "Poème"
+    moods:
+      calm:
+        word: "Calme"
+        after: "après la pluie"
+      loud:
+        word: "Fort"
+        after: "avant l'orage"
     shelf:
       top: "Étagère du haut"
       low: "Étagère du bas"

@@ -253,7 +253,7 @@ module Bor
       k = @fn.me && @fn.me.type.is_a?(Array) && %i[rel class].include?(@fn.me.type[0]) ? (@fn.me.type[0] == :rel ? @app.model(@fn.me.type[1]) : @fn.me.type[1]) : @fn.mod
       nope("the constant #{n.slice}", n) unless k.is_a?(Module) && k.const_defined?(n.name)
       # The same place, by its full name.
-      name = "#{k.name}::#{n.name}"
+      name = "#{App.name_of(k)}::#{n.name}"
       constant(k.const_get(n.name), Prism.parse(name).value.statements.body[0])
     end
     # Rails.cache.fetch(key) { value }: a cache may be empty at any time, and then the block says what the value is.

@@ -39,7 +39,13 @@ module Bor
       V.new("(#{held(me).code}.to_f64() / 1000000.0)", :float)
     end
     # record.association(:pages).tap { _1.target = list }.loaded!: given what to hold, and with that it is loaded.
+    # hash.each_value.find { ... }, hash.each_key.map(&:upcase), hash.each.with_index: with no block of its own such a
+    # call stands for the values, the keys or the pairs, which whatever follows goes over.
+    ALONE = { each_value: :values, each_key: :keys, each: :to_a, each_pair: :to_a }.freeze
     def typed_call(me, n, args, used)
+      if n.block.nil? && args.empty? && used && ALONE.key?(n.name) && (hash?(bare(me.type)) || (me.type.is_a?(Array) && me.type[0] == :dhash) || me.type == :options)
+        return super(me, Hashes::Rewritten.new(n, args, nil, ALONE[n.name]), args, used)
+      end
       return super unless n.name == :tap && me.type.is_a?(Array) && me.type[0] == :association_of && args.empty? && n.block
       call_block(blk_of(n.block), [me])
       me

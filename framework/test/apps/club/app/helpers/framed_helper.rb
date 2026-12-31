@@ -348,6 +348,21 @@ module FramedHelper
     fragment.text
   end
 
+  # What a hash has, gone over by its values, its keys or its pairs with the block further on.
+  def gone_over(articles)
+    by = articles.index_by(&:id)
+    sizes = { "a" => 1, "b" => 2 }
+    last = by.each_value.find { |a| a.id == 2 }&.title
+    [ last, sizes.each_key.map(&:upcase).join, sizes.each_value.map { |n| n + 1 }.join, sizes.each.with_index.map { |(k, n), i| "#{k}#{n}#{i}" }.join, FramedCount.new(articles).then { |c| "#{c.words} #{c.first&.size} #{c.odd.inspect}" } ].join(" ")
+  end
+
+  # Readers named by a list of names.
+  class FramedCount
+    FIELDS = %i[words first odd].freeze
+    attr_reader(*FIELDS)
+    def initialize(articles) = (@words, @first, @odd = articles.sum { |a| a.title.split.size }, articles.first&.title, nil)
+  end
+
   private
     def token_tag(token = nil, form_options: {})
       @for_everyone ? "".html_safe : super

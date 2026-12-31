@@ -18,6 +18,13 @@ ar:
       novel: "رواية"
       poem: "قصيدة"
       play: "مسرحية"
+    moods:
+      calm:
+        word: "هادئ"
+        after: "بعد المطر"
+      loud:
+        word: "صاخب"
+        after: "قبل العاصفة"
     shelf:
       top: "الرف العلوي"
       low: "الرف السفلي"

@@ -201,9 +201,9 @@ module Bor
     end
     def json_is(me, k, n)
       return from_ruby(true) if [Object, BasicObject, Kernel].include?(k)
-      c = JSON_KINDS[k.name]
+      c = JSON_KINDS[App.name_of(k)]
       return V.new("cx.rt.json_starts(#{me.code}, #{c == '"' ? "'\"'" : "'#{c}'"})", :bool) if c
-      return V.new("cx.rt.json_number(#{me.code}, #{{ "Integer" => 1, "Float" => 2, "Numeric" => 0 }[k.name]})", :bool) if %w[Integer Float Numeric].include?(k.name)
+      return V.new("cx.rt.json_number(#{me.code}, #{{ "Integer" => 1, "Float" => 2, "Numeric" => 0 }[App.name_of(k)]})", :bool) if %w[Integer Float Numeric].include?(App.name_of(k))
       return from_ruby(false) if [NilClass, Symbol, Date, Time, Set].include?(k)
       nope("is_a?(#{k}) of a JSON value", n)
     end

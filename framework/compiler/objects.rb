@@ -236,7 +236,7 @@ module Bor
     def class_call(me, n, args, used)
       k = me.type[1]
       # A class of a gem, made by that gem's own code (a helper of the gem that builds an object of the gem).
-      mine = k.is_a?(Class) && (app_class?(k) || (app_class?(k, true) && (g = Object.const_source_location(k.name)&.first.to_s[%r{\A.*/gems/[^/]+/}]) && (@fn.file.to_s.start_with?("/") ? @fn.file.to_s : @app.path(@fn.file.to_s)).start_with?(g)))
+      mine = k.is_a?(Class) && (app_class?(k) || (app_class?(k, true) && (g = Object.const_source_location(App.name_of(k))&.first.to_s[%r{\A.*/gems/[^/]+/}]) && (@fn.file.to_s.start_with?("/") ? @fn.file.to_s : @app.path(@fn.file.to_s)).start_with?(g)))
       if mine
         case n.name
         when :new, :[] then return make(k, n, args) if n.name == :new || data?(k) || struct?(k)
@@ -265,7 +265,7 @@ module Bor
       end
       return list_call(expr(args[0]), Hashes::Rewritten.new(n, [], nil, :uniq), [], used) if defined?(Set) && k == Set && n.name == :new && args.size == 1 && !n.block
       case n.name
-      when :name, :to_s then return from_ruby(k.name) if args.empty? && k.name
+      when :name, :to_s then return from_ruby(App.name_of(k)) if args.empty? && App.name_of(k)
       when :=== then return kind_test(expr(args[0]), k, n) if args.size == 1
       when :==, :equal?, :eql? then (o = expr(args[0]); return from_ruby(o.type.is_a?(Array) && o.type[0] == :class && o.type[1].equal?(k))) if args.size == 1
       when :!= then (o = expr(args[0]); return from_ruby(!(o.type.is_a?(Array) && o.type[0] == :class && o.type[1].equal?(k)))) if args.size == 1
@@ -282,7 +282,7 @@ module Bor
     end
 
     def make(k, n, args)
-      c = k.name
+      c = App.name_of(k)
       vals, named = arguments(args)
       r = fresh(c)
       if (data?(k) || struct?(k)) && (d = @app.find_def(k, :initialize))
@@ -428,7 +428,9 @@ module Bor
       src = (@src_lines ||= {})[file] ||= Bor.lines_of(file)
       text = src[line - 1].to_s
       base = name.to_s.chomp("=")
-      return nil unless text.match?(/\battr(_reader|_writer|_accessor)?\b/) && text.match?(/[:"']#{Regexp.escape(base)}\b/)
+      # attr_reader(*FIELDS): the names are in a constant.
+      listed = -> { text.scan(/\*\s*([A-Z]\w*(?:::[A-Z]\w*)*)/).flatten.any? { |c| Array(m.owner.const_get(c)).any? { _1.to_s == base } rescue false } }
+      return nil unless text.match?(/\battr(_reader|_writer|_accessor)?\b/) && (text.match?(/[:"']#{Regexp.escape(base)}\b/) || listed.())
       name.end_with?("=") ? [:set, :"@#{base}"] : [:get, :"@#{base}"]
     end
 

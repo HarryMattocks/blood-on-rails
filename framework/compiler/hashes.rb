@@ -921,7 +921,18 @@ module Bor
       when :key?, :has_key?, :include?, :member? then V.new("(#{hash_at(me, one.())} >= 0)", :bool)
       when :[]=, :store
         k, v = settle(expr(args[0])), real(expr(args[1]))
-        hash_put(me, k, v) if widen(me, k.type, v.type, n)
+        put = begin
+          widen(me, k.type, v.type, n)
+        rescue Unsupported => e
+          # A hash made elsewhere, whose values cannot be made wider from here, given what is one of several kinds: those
+          # it has room for are put in it, and one of another kind is Rails'.
+          raise if e.is_a?(Blocked) || e.is_a?(Refused) || join(me.type[1], k.type) != me.type[1] || !(any?(v.type) || opt?(v.type))
+          room = ->(t) { join(me.type[2], t) == me.type[2] }
+          raise unless kinds_of(v.type).any?(&room)
+          v = held(fan(v) { |x| room.(x.type) ? x : nope("#{show(x.type)} put into a hash that has no room for it", n) })
+          true
+        end
+        hash_put(me, k, v) if put
         v
       when :delete
         at = hash_at(me, one.())

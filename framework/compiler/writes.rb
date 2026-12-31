@@ -1368,13 +1368,13 @@ module Bor
     def class_call(me, n, args, used)
       k = me.type[1]
       if k.is_a?(Class)
-        return later!("#{k.name}.#{n.name}, a job", n) if defined?(ActiveJob::Base) && k <= ActiveJob::Base && !@app.find_def(k, n.name, singleton: true)
-        return later!("#{k.name}.#{n.name}, mail", n) if defined?(ActionMailer::Base) && k <= ActionMailer::Base
+        return later!("#{App.name_of(k)}.#{n.name}, a job", n) if defined?(ActiveJob::Base) && k <= ActiveJob::Base && !@app.find_def(k, n.name, singleton: true)
+        return later!("#{App.name_of(k)}.#{n.name}, mail", n) if defined?(ActionMailer::Base) && k <= ActionMailer::Base
       end
       return V.new("0", :caster, k) if n.name == :new && args.empty? && [ActiveModel::Type::Boolean, ActiveModel::Type::Integer].include?(k)
-      return later!("#{k.name}.#{n.name}, a broadcast", n) if k.is_a?(Module) && n.name.start_with?("broadcast_") && k.name.to_s.start_with?("Turbo::")
+      return later!("#{App.name_of(k)}.#{n.name}, a broadcast", n) if k.is_a?(Module) && n.name.start_with?("broadcast_") && App.name_of(k).to_s.start_with?("Turbo::")
       if k.is_a?(Class) && k <= ActiveRecord::Base
-        secret_named!(k.name, n, args) if k.name && !k.abstract_class?
+        secret_named!(App.name_of(k), n, args) if App.name_of(k) && !k.abstract_class?
         return in_transaction(n) if n.name == :transaction
         return rel_call(hold("cx.rt.rel()", [:rel, k.name]), n, args, used) if @app.model?(k) && %i[new create create!].include?(n.name)
       end

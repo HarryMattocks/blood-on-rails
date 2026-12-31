@@ -528,6 +528,14 @@ module Bor
       end
       V.new(out, t)
     end
+    # The number a method written out in place has among this function's names: always the same for the first use of
+    # that method here, the second and so on. What is learned of a local in one pass is then never taken in the next
+    # for that of another method, which would leave it wider than it is.
+    def frame_of(d)
+      seen = ((@frames_seen ||= {}.compare_by_identity)[@fn] ||= Hash.new(0))
+      at = [@fn.prefix, d.file, d.node.location.start_offset]
+      (@frame_ids ||= {})[[@fn.key, *at, seen[at] += 1]] ||= @frame_ids.size + 1
+    end
     def inline(d, me, given, blk, node, kind:, mod:, cls:)
       (@inlining ||= []).count { _1.equal?(d.node) } > 3 and nope("a method that calls itself and is written out in place (#{d.node.respond_to?(:name) ? d.node.name : "lambda"})", node)
       @inlining << d.node
@@ -535,7 +543,7 @@ module Bor
       to = landing
       @fn.frames += 1
       me = hold(me.code, me.type) if me && !static?(me) && !me.code.to_s.match?(/\A\w+\z/)
-      ctx = { vars: {}, me:, cls:, mod:, kind:, file: d.file, prefix: "#{@fn.prefix}f#{@fn.frames}_", ret: to, blk: blk || :none, def_node: d.node }
+      ctx = { vars: {}, me:, cls:, mod:, kind:, file: d.file, prefix: "#{@fn.prefix}f#{frame_of(d)}_", ret: to, blk: blk || :none, def_node: d.node }
       depth = @fn.depth
       lent = kind == :middleware || @fn.kind == :middleware ? {} : lent_hashes(d.node, given, node)
       code, last = lines do
