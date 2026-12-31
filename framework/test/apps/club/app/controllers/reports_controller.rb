@@ -169,6 +169,8 @@ class ReportsController < ApplicationController
     @lines << (Rails.application.message_verifier(:reports).verified(params[:to].to_s, purpose: :note) || "nobody signed this").to_s
     layout = Board.order(:id).first.layout.to_h
     @lines << layout.fetch("none", {}).to_h.transform_keys(&:to_sym).slice(:a, :b).size.to_s << layout.slice("size", "shape").size.to_s << Rails.cache.fetch("odd one") { { [ "a", nil ] => layout["size"] } }.size.to_s
+    # A piece of the layout by a name that may not have been given.
+    @lines << layout[params[:to].presence].nil?.to_s << layout[params[:to].presence].is_a?(Hash).to_s
     @lines << [ 3, 4 ].dup.insert(1, nil).inspect << (Article.order(:id).ids.first(2) + [ nil ]).inspect
   end
   def titled(thing) = thing.respond_to?(:title) ? thing.title : thing

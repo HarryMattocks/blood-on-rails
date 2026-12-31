@@ -352,6 +352,23 @@ module Bor
       super(me, Hashes::Rewritten.new(n, [], blk, n.name), [], used)
     end
 
+    # json[key] with a key that may be nil: a hash read from JSON has no such key, so nil; else as by the key.
+    def json_call(me, n, args, used)
+      return super unless n.name == :[] && args.size == 1 && !n.is_a?(Hashes::Rewritten)
+      k = settle(expr(args[0]))
+      it = given(k, args[0])
+      return super(me, Hashes::Rewritten.new(n, [it], nil, :[]), [it], used) unless opt?(k.type) && %i[str sym].include?(k.type[1])
+      me, k = held(me), held(k)
+      out = tmp
+      emit "let #{out}: #{blood([:opt, me.type])} = .None"
+      some(k) do |x|
+        one = given(x, args[0])
+        v = super(me, Hashes::Rewritten.new(n, [one], nil, :[]), [one], used)
+        emit "#{out} = #{settle(v).code}" unless v.nil? || v.type == :nil
+      end
+      V.new(out, [:opt, me.type])
+    end
+
     # Pair.new(*list), for a Data or Struct with no initialize of its own and a list whose length is only known when
     # it runs: with one thing for each member it is made of them; with any other number, or with what is no list, it
     # is Rails' to say.
