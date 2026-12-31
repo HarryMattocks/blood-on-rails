@@ -78,6 +78,12 @@ module Bor
     def around(table, blocked = nil)
       @conf_at = %w[session https hsts redirect defaults].to_h { [_1, facts.value(["conf", _1], "config: #{_1}")] }
       @json_at = %w[html seps].to_h { [_1, facts.value(["json_escapes", _1], "what JSON escapes: #{_1}")] }
+      # The keys of the app's cookies are the app's to give, each start: how it comes by them (which digest its key
+      # generator had when it was made) is not for the compiled program to work out again. With them come a signed
+      # cookie and a sealed session cookie the app has just made, which the program must be able to read.
+      @key_at = %w[session signed].to_h { [_1, facts.value(["cookie_key", _1], "the key of the #{_1} cookies") || blocked("the key of the app's #{_1} cookies cannot be asked for")] }
+      @sample_at = %w[signed session].to_h { [_1, facts.value(["cookie_sample", _1], "a #{_1} cookie made by the app") || blocked("a #{_1} cookie of the app's making cannot be asked for")] }
+      facts.same(["cookie_ways"], "how the app signs and seals its cookies")
       # No route is compiled when something around them could not be: then there is nothing to put them in.
       return @chained = false if blocked
       facts.same(["guarded"], "what keeps an app with Ruby")
@@ -124,8 +130,12 @@ module Bor
     def learned
       set = { "session" => "session_name = cx.rt.owned(cx.facts.text(%d))", "https" => "https = cx.facts.flag(%d)", "hsts" => "hsts = cx.facts.flag(%d)", "redirect" => "redirect_http = cx.facts.flag(%d)",
               "defaults" => "defaults = cx.rt.owned(cx.facts.text(%d))" }
-      ["fn learn(mut cx: Cx, sent: [u8]) -> str {", "if !cx.facts.load(mut cx.rt, sent, #{q(facts.id)}, #{q(facts.kinds)}) { return cx.facts.why.clone() }",
-       *@conf_at.map { |k, i| "cx.facts.conf.#{format(set[k], i)}" }, *@json_at.map { |k, i| "cx.rt.json_#{k} = cx.facts.flag(#{i})" }, "cx.facts.on = true", "\"\"", "}"].join("\n")
+      keys = ["let .Ok(sealing) = (try std.enc.hex_decode_vec(cx.rt.owned(cx.facts.text(#{@key_at["session"]})))) else { return \"the key of the app's session cookie did not come as it should\" }",
+              "let .Ok(signing) = (try std.enc.hex_decode_vec(cx.rt.owned(cx.facts.text(#{@key_at["signed"]})))) else { return \"the key of the app's signed cookies did not come as it should\" }",
+              "cx.facts.conf.cookie_key = move sealing", "cx.rt.signed_key = move signing",
+              "let unproved = cx.rt.keys_proved(cx.facts.conf.clone(), cx.facts.text(#{@sample_at["signed"]}), cx.facts.text(#{@sample_at["session"]}))", "if !unproved.is_empty() { return unproved }"]
+      ["fn learn(mut cx: Cx, sent: [u8]) -> str needs { crypt.Ssl } {", "if !cx.facts.load(mut cx.rt, sent, #{q(facts.id)}, #{q(facts.kinds)}) { return cx.facts.why.clone() }",
+       *@conf_at.map { |k, i| "cx.facts.conf.#{format(set[k], i)}" }, *keys, *@json_at.map { |k, i| "cx.rt.json_#{k} = cx.facts.flag(#{i})" }, "cx.facts.on = true", "\"\"", "}"].join("\n")
     end
     # Build's MAIN, with the middleware around the page where the app has any.
     def main_for(main)

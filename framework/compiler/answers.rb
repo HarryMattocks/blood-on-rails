@@ -546,4 +546,31 @@ module Bor
   class Compiler
     prepend Recognized
   end
+
+  # The keys of the app's cookies and a cookie of each kind made by the app's own jar, asked at the build and at every
+  # start (facts.rb). The keys are what the app's own key generator gives for the app's own salts: an app whose
+  # generator was made before its settings were applied derives with another digest than its settings say.
+  module Facts::Asks
+    module_function
+    def cookie_key(_app, which)
+      d = Rails.application.config.action_dispatch
+      kg = Rails.application.key_generator
+      key = which == "session" ? kg.generate_key(d.authenticated_encrypted_cookie_salt, ActiveSupport::MessageEncryptor.key_len(d.encrypted_cookie_cipher || "aes-256-gcm")) : kg.generate_key(d.signed_cookie_salt)
+      key.unpack1("H*")
+    end
+    def cookie_sample(app, which)
+      jar = ActionDispatch::Request.new(Rails.application.env_config.merge("rack.url_scheme" => "https", "HTTP_HOST" => "sample.invalid", "REQUEST_METHOD" => "GET", "PATH_INFO" => "/")).cookie_jar
+      if which == "signed"
+        jar.signed[:bor_sample] = "sample"
+        jar[:bor_sample].to_s
+      else
+        jar.encrypted[app.session_name] = { value: { "bor_sample" => "sample" } }
+        jar[app.session_name].to_s
+      end
+    end
+    def cookie_ways(_app)
+      d = Rails.application.config.action_dispatch
+      [d.signed_cookie_digest.to_s, d.encrypted_cookie_cipher.to_s, d.cookies_serializer.to_s, d.use_authenticated_cookie_encryption.to_s]
+    end
+  end
 end

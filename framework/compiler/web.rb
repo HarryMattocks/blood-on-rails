@@ -544,7 +544,7 @@ module Bor
       case n.name
       when :signed then V.new("#{kind}s", :cookies)
       when :permanent then V.new("#{kind}p", :cookies)
-      when :[] then hold("cx.rt.#{kind.include?("s") ? "cookie_signed" : "cookie"}(#{expr(args[0]).code})", [:opt, :str])
+      when :[] then hold(kind.include?("s") ? "cx.rt.cookie_signed(#{expr(args[0]).code})?" : "cx.rt.cookie(#{expr(args[0]).code})", [:opt, :str])
       when :[]= then cookie_write(kind, expr(args[0]).code, expr(args[1]), n); NIL
       when :delete
         o = args[1] ? (expr(args[1]).then { |x| x.type == :options ? x.lit : nope("cookies.delete with options that are #{show(x.type)}", n) }) : {}

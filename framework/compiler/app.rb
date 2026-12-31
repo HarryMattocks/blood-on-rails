@@ -82,9 +82,10 @@ module Bor
       return "its own ssl_options" if config.force_ssl && (config.ssl_options.to_h[:secure_cookies] == false ||
         ActionDispatch::SSL.new(nil, **config.ssl_options.to_h.slice(:hsts)).instance_variable_get(:@hsts_header) != "max-age=63072000; includeSubDomains")
       d = config.action_dispatch
-      # The front makes the cookie keys itself, the way Rails has since 7.0.
-      plain = d.signed_cookie_salt == "signed cookie" && d.authenticated_encrypted_cookie_salt == "authenticated encrypted cookie" && d.signed_cookie_digest.nil? && d.use_authenticated_cookie_encryption &&
-        d.cookies_serializer.to_s == "json" && ActiveSupport::KeyGenerator.hash_digest_class == OpenSSL::Digest::SHA256 && d.cookies_rotations.then { _1.signed.empty? && _1.encrypted.empty? }
+      # The keys are asked of the app at each start (Facts::Asks.cookie_key), so its salts and how its key generator
+      # derives do not matter here; what the compiled code has only one way of is the signing (HMAC-SHA1), the
+      # sealing (AES-256-GCM) and the writing (JSON). A cookie under a rotated key is Rails' to read (Rt.cookie_signed).
+      plain = d.signed_cookie_digest.nil? && d.use_authenticated_cookie_encryption && d.cookies_serializer.to_s == "json" && [nil, "aes-256-gcm"].include?(d.encrypted_cookie_cipher)
       return "its own way of signing cookies" unless plain
       return "a time zone other than UTC (#{config.time_zone})" unless [nil, "UTC", "Etc/UTC"].include?(config.time_zone)
       return "a language other than English (#{I18n.default_locale})" unless I18n.default_locale == :en

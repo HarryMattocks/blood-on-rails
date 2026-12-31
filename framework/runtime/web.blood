@@ -79,7 +79,7 @@ pub fn Rt.open(mut r: Rt, req: http.Request, conf: Config) needs { crypt.Ssl } f
     r.query = std.text.from_utf8_lossy(req.query())
     r.cookie_header = req.header("cookie") ?? ""
     if !r.cookie_header.is_empty() { let c = r.cookie_header.clone()
-        r.load_session(c, conf) }
+        r.load_session(c, conf)? }
 }
 
 /// The format an address names, or the one the Accept header asks for.
@@ -259,9 +259,12 @@ pub fn Rt.verify_csrf(mut r: Rt) needs { crypt.Ssl } fails { Raise } {
 @derive(std.Json) struct Meta { message: str, exp: Option<str>, pur: str }
 @derive(std.Json) struct Envelope { _rails: Meta }
 
-/// A cookie that cannot be read is no session, as in Rails.
-fn Rt.load_session(mut r: Rt, header: str, conf: Config) needs { crypt.Ssl } {
-    let .Some(v) = read_cookie(header, conf) else { return }
+/// No cookie is no session. One that is there and cannot be read here is not taken for "no session": Rails may
+/// read it (another key in rotation, another way of sealing), so Rails answers.
+fn Rt.load_session(mut r: Rt, header: str, conf: Config) needs { crypt.Ssl } fails { Raise } {
+    let .Some(raw) = http.Cookie.get(header, conf.session_name) else { return }
+    if raw.is_empty() { return }
+    let .Some(v) = read_cookie(header, conf) else { fail r.elsewhere("a session cookie that compiled code cannot read") }
     let .Object { keys, values } = v else { return }
     for i in 0..keys.len() {
         let k = keys[i].clone()
@@ -280,6 +283,10 @@ fn read_cookie(header: str, conf: Config) -> Option<std.json.Value> needs { cryp
     let raw = http.Cookie.get(header, conf.session_name)?
     let un = ""
     if (try std.enc.push_percent_decode_form(mut un, raw)) is .Err(_) { return .None }
+    read_sealed(un, conf)
+}
+/// What a sealed cookie of the session's name holds, given as the jar holds it.
+fn read_sealed(un: str, conf: Config) -> Option<std.json.Value> needs { crypt.Ssl } {
     let parts = un.split("--")
     if parts.len() != 3 { return .None }
     let sealed = unb64(parts[0])?
@@ -643,15 +650,40 @@ pub fn Rt.cookie(mut r: Rt, name: S) -> Option<S> {
     .Some(r.str(un))
 }
 /// `cookies.signed[:name]`: the value as text. A bad signature, or one past its time, reads as nil.
-pub fn Rt.cookie_signed(mut r: Rt, name: S) -> Option<S> needs { crypt.Ssl } {
+/// A cookie that is there and is not signed with the key known here is not taken for "no cookie": Rails may read
+/// it (a key in rotation), so Rails answers.
+pub fn Rt.cookie_signed(mut r: Rt, name: S) -> Option<S> needs { crypt.Ssl } fails { Raise } {
     let c = r.cookie(name)?
-    let parts = r.owned(c).split("--")
+    if c.len() == 0 { return .None }
+    let text = r.owned(c)
+    if !r.signed_here(text) { fail r.elsewhere("a signed cookie that compiled code cannot read") }
+    r.signed_value(r.owned(name), text)
+}
+fn Rt.signed_here(r: Rt, text: str) -> bool needs { crypt.Ssl } {
+    let parts = text.split("--")
+    if parts.len() != 2 { return false }
+    let .Ok(sum) = (try std.enc.hex_decode_vec(parts[1])) else { return false }
+    crypt.equal(sum, crypt.hmac_sha1(r.signed_key, parts[0]))
+}
+/// At the start: a signed cookie and a sealed session cookie that the app itself has just made, each holding a known
+/// word, must be read here with the keys the app gave. Otherwise compiled code would take every reader for a stranger.
+/// Says what failed, or nothing.
+pub fn Rt.keys_proved(mut r: Rt, conf: Config, signed: S, sealed: S) -> str needs { crypt.Ssl } {
+    let text = r.owned(signed)
+    if !r.signed_here(text) { return "the signature of a signed cookie the app has just made is not what the compiled code works out" }
+    let .Some(v) = r.signed_value("bor_sample", text) else { return "a signed cookie the app has just made cannot be read by the compiled code" }
+    if r.owned(v) != "sample" { return "a signed cookie the app has just made reads as something else in the compiled code" }
+    let .Some(s) = read_sealed(r.owned(sealed), conf) else { return "a session cookie the app has just made cannot be opened by the compiled code" }
+    let word = match (try s.get("bor_sample")) { .Ok(x) => x.as_str() ?? "", .Err(_) => "" }
+    if word != "sample" { return "a session cookie the app has just made reads as something else in the compiled code" }
+    ""
+}
+fn Rt.signed_value(mut r: Rt, name: str, text: str) -> Option<S> needs { crypt.Ssl } {
+    let parts = text.split("--")
     if parts.len() != 2 { return .None }
-    let .Ok(sum) = (try std.enc.hex_decode_vec(parts[1])) else { return .None }
-    if !crypt.equal(sum, crypt.hmac_sha1(r.signed_key, parts[0])) { return .None }
     let .Ok(text) = (try std.text.from_utf8(unb64(parts[0])?)) else { return .None }
     let .Ok(env) = (try std.json.decode<Envelope>(text)) else { return .None }
-    if env._rails.pur != "cookie.${r.owned(name)}" { return .None }
+    if env._rails.pur != "cookie.$name" { return .None }
     if env._rails.exp is .Some(e) { let .Some(t) = read_time(e) else { return .None }
         if t <= r.now { return .None } }
     let .Ok(json) = (try std.text.from_utf8(unb64(env._rails.message)?)) else { return .None }

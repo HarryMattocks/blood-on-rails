@@ -40,3 +40,7 @@ module Club
     config.generators.system_tests = nil
   end
 end
+
+# As in an app whose key generator is made before its settings are applied: the keys of its cookies are then derived
+# with the digest Rails used before 7.0, whatever its settings say afterwards.
+Rails.application.key_generator if ENV["CLUB_EARLY_KEYS"].present?

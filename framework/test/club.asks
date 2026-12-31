@@ -42,7 +42,14 @@ def broken(how):
         for k in list(c.jar): c.jar[k]=how(c.jar[k])
         r=c.ask("GET","/articles"); c.jar=keep; return r
     return f
-go("cookie with a changed end",broken(lambda v:v[:-3]+("AAA" if v[-3:]!="AAA" else "BBB"))); go("cookie with a changed start",broken(lambda v:("X" if v[:1]!="X" else "Y")+v[1:])); go("half a cookie",broken(lambda v:v[:len(v)//2])); go("empty cookies",broken(lambda v:"")); go("rubbish cookies",broken(lambda v:"%00--%ff--==")); go("three empty parts",broken(lambda v:"----"))
+# A cookie that is there and that compiled code cannot read is never taken for "no cookie": Rails answers (it may be
+# under a key in rotation). With no Rails behind the compiled server here, that shows as an answer that is no page.
+def rails_answers(name,f):
+    global same,diff
+    a,b=f(A),f(B)
+    if a[0]==200 and b[0] in (404,500): same+=1
+    else: diff+=1; print("DIFFERENT",name,"\n   Rails",a[0],"and compiled code",b[0],"which should have left it to Rails")
+rails_answers("cookie with a changed end",broken(lambda v:v[:-3]+("AAA" if v[-3:]!="AAA" else "BBB"))); rails_answers("cookie with a changed start",broken(lambda v:("X" if v[:1]!="X" else "Y")+v[1:])); rails_answers("half a cookie",broken(lambda v:v[:len(v)//2])); go("empty cookies",broken(lambda v:"")); rails_answers("rubbish cookies",broken(lambda v:"%00--%ff--==")); rails_answers("three empty parts",broken(lambda v:"----"))
 go("delete",m("delete",3,"/articles/3")); go("deleted",get("/articles/3")); go("list",get("/articles")); go("delete theirs",m("delete",2,"/articles/48"))
 def twice(c):
     a=c.ask("GET","/rules"); return c.ask("GET","/rules",h={"If-None-Match":dict(a[1]).get("etag","none")})
