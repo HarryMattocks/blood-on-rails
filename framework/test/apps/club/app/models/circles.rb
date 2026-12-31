@@ -45,6 +45,7 @@ module Circles
     end
 
     ALL = [ Short, Bright, Weekend ].freeze
+    MOST = 3
   end
 
   def self.notes(circle) = Rules::ALL.flat_map { |rule| rule.call(circle) }

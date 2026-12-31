@@ -14,7 +14,22 @@
 module Bor
   module Known
     ONE_BY_ONE = %i[find detect select filter reject any? all? none? count find_index].freeze
+    PLAIN_THINGS = %i[int float str sym safe bool].freeze
     def list_call(me, n, args, used)
+      # games.none?(slot), any?(x), all?(x), one?(x) with a plain value: how many of the list are that value.
+      if %i[any? none? all? one?].include?(n.name) && n.block.nil? && args.size == 1 && !args[0].is_a?(Prism::KeywordHashNode) && !args[0].is_a?(Prism::SplatNode) &&
+         me.type.is_a?(Array) && me.type[0] == :arr && PLAIN_THINGS.include?(bare(me.type[1]))
+        code, x = lines { settle(expr(args[0])) }
+        if PLAIN_THINGS.include?(bare(x.type)) || x.type == :nil
+          splice(code)
+          x = held(x)
+          hits, all = tmp, tmp
+          emit "let #{hits}: i64 = 0"
+          emit "let #{all}: i64 = 0"
+          walk(me) { |y| emit "#{all} += 1"; emit "if #{equal(y, x, false).code} { #{hits} += 1 }" }
+          return V.new({ any?: "(#{hits} > 0)", none?: "(#{hits} == 0)", all?: "(#{hits} == #{all})", one?: "(#{hits} == 1)" }[n.name], :bool)
+        end
+      end
       vs = me.parts && me.parts[0] == :list ? me.parts[1] : nil
       mine = n.block.is_a?(Prism::BlockNode) && args.empty? && ONE_BY_ONE.include?(n.name) && vs && vs.size.between?(1, 32) &&
              vs.all? { |v| v.lit && v.type.is_a?(Array) && v.type[0] == :inst } && vs.any? { |v| holds_more?(v.type[1]) }
@@ -35,6 +50,38 @@ module Bor
       return v if v || !x.is_a?(Array) || x.empty? || x.size > 64 || x.none?(Module)
       vs = x.map { |e| e.is_a?(Module) ? V.new(nil, [:class, e]) : from_ruby(e) }
       vs.all? ? V.new(nil, [:arr, :mixed], nil, [:list, vs]) : nil
+    end
+    # Two such objects are the same when all their values are (a Data, a Struct): told by what a row holds, which
+    # nearly always differs (a name). Two that agree in all of that and are not one object would be told apart by
+    # the pattern or the range alone, which only Ruby can compare: Rails' then.
+    def eq_fn(c)
+      return super unless holds_more?(c)
+      name = "o_eq_#{flat(c)}"
+      key = [:model, name]
+      return name if @fns.key?(key)
+      t = [:inst, c]
+      function(key, name, args: { a: t, b: t }, file: @app.rel(Object.const_source_location(c)[0]), mod: klass(t), kind: :module) do
+        emit "if v_a == v_b { return true }"
+        members(klass(t)).each do |m|
+          next if @unheld.key?([c, :"@#{m}"])
+          emit "if !(#{equal(get_field(V.new("v_a", t), :"@#{m}"), get_field(V.new("v_b", t), :"@#{m}"), false).code}) { return false }"
+        end
+        emit "if true { fail cx.rt.elsewhere(#{q("two of #{c} alike in all but what only Ruby can compare")}) }"
+        learn([:ret, key], :bool)
+        V.new("true", :bool)
+      end
+      name
+    end
+    # ua = PsaNative::UserAgent; ua::MEDIA_MARKER: a constant asked of a module that a local name stands for.
+    def on_constant_path_node(n)
+      p = n.parent
+      if p.is_a?(Prism::LocalVariableReadNode) && (v = @fn.vars[p.name]) && v.type.is_a?(Array) && v.type[0] == :class && v.type[1].is_a?(Module) && v.type[1].const_defined?(n.name)
+        x = v.type[1].const_get(n.name)
+        return V.new(nil, [:class, x]) if x.is_a?(Module)
+        nope("the constant #{v.type[1]}::#{n.name}, whose value may change where the app is served", n) if @app.varies?(n.name.to_s, v.type[1])
+        return from_ruby(x) || nope("the constant #{v.type[1]}::#{n.name} (#{x.class})", n)
+      end
+      super
     end
     # Whether objects of this class hold something no row can.
     def holds_more?(c) = (@unheld || {}).any? { |(k, _), _| k == c }

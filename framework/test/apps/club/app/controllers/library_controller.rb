@@ -73,8 +73,13 @@ class LibraryController < ApplicationController
       "in #{year}: #{Circles.in_year(year, params[:day].presence).map(&:name).join(", ")}",
       "not in #{year}: #{Circles.not_in(year).map(&:to_s).join(", ")}",
       "any #{Circles.any_in?(year)}, all #{Circles.all_in?(year)}, none like #{Circles.none_like?(params[:q])}, count #{Circles.count_like(params[:q])}",
-      "notes: #{found ? Circles.notes(found).join(", ") : "-"}"
+      "notes: #{found ? Circles.notes(found).join(", ") : "-"}",
+      "once each: #{(Circles.in_year(year) + Circles::ALL.select { params[:q].to_s.match?(_1.nickname) }).uniq.map(&:name).join(", ")}",
+      "first: #{found == Circles::ALL.first}, among this year's: #{found ? Circles.in_year(year).include?(found) : "-"}",
+      "days: #{found ? [ found.days.none?(:mon), found.days.any?(params[:day].to_s.to_sym), found.days.all?(:fri), found.days.one?(:sat), found.name.chars.first(3).none?(params[:q].to_s.first.to_s) ].join(" ") : "-"}"
     ]
+    rules = Circles::Rules
+    lines << "by a name: #{rules::ALL.size} rules, #{rules::Bright.call(Circles::ALL.first).join}, #{rules::MOST}"
     render plain: lines.join("\n")
   end
 
