@@ -1274,6 +1274,12 @@ pub fn Rt.rel_preload(mut r: Rt, of: u32, name: S) -> u32 {
     r.preload.push((n, name))
     n
 }
+/// skip_preloading!: the query itself loads nothing beforehand from here on, whatever it named. Those made from it
+/// before keep what they had, as other queries.
+pub fn Rt.rel_skip_preloading(mut r: Rt, of: u32) -> u32 {
+    r.preload.retain { p => p.0 != of }
+    of
+}
 pub fn Rt.preloads(r: Rt, q: u32, name: S) -> bool {
     for i in 0..r.preload.len() { if r.preload[i].0 == q && r.same(r.preload[i].1, name) { return true } }
     false

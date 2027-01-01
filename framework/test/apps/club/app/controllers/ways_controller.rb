@@ -52,6 +52,11 @@ class WaysController < ApplicationController
     when "own" then firsts.map { _1.strict_author&.email_address }
     when "loaded" then firsts.includes(:strict_author).map { _1.strict_author&.email_address }
     when "off" then firsts.strict_loading(false).map { _1.user&.email_address }
+    when "skipped"
+      q = firsts.includes(:user)
+      kept = q.limit(1)
+      q.skip_preloading!
+      [q.map { _1.association(:user).loaded? }, kept.map { _1.association(:user).loaded? }, q.map { _1.user&.email_address }]
     else firsts.skip_preloading!.map(&:title)
     end
     render plain: names.inspect
