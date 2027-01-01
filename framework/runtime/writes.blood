@@ -704,6 +704,23 @@ pub fn w_ranges_cond(mut r: Rt, column: S, ranges: [(Option<i64>, Option<i64>, b
 }
 /// squish of SQL: runs of white space outside quotes become one space, and none stands at the ends. Inside quotes
 /// nothing may be there that squish would change (two spaces in a row, a tab, a line's end, a wide space).
+/// sanitize_sql_array([sql, *numbers]) with SQL put together while the program runs: each `?` of the text gives way to
+/// the next number (NULL for none), as Rails writes them in. As many numbers as places, or Rails says what is wrong; a
+/// text with a backslash in it, which may stand before a `?` that is to stay one, is Rails' to fill.
+pub fn w_sql_fill(mut r: Rt, sql: S, vals: [Option<i64>]) -> S fails { Raise } {
+    let b = r.view(sql)
+    let places: u64 = 0
+    for c in b { if c == '?' { places += 1 }
+        if c == 92 { fail r.elsewhere("SQL with a backslash, filled with values") } }
+    if places != vals.len() { fail r.elsewhere("SQL filled with more or fewer values than it has places for") }
+    let o = std.bytes.Bytes.new()
+    let at: u64 = 0
+    for c in r.view(sql) {
+        if c == '?' { if vals[at] is .Some(n) { o.push_i64(n) } else { o.push_str("NULL") }
+            at += 1 } else { o.push_byte(c) }
+    }
+    r.str(o.into_str_lossy())
+}
 pub fn w_sql_squish(mut r: Rt, s: S) -> S fails { Raise } {
     let odd = "SQL with a value that squish would change"
     let b = r.view(s).to_vec()

@@ -723,6 +723,14 @@ class LedgerController < ApplicationController
       out << "#{request.present?} #{request.blank?}"
       # what an engine of a gem says of itself
       out << "#{Turbo::Engine.engine_name} #{Propshaft::Railtie.railtie_name} #{Turbo::Engine.isolated?}"
+      # SQL put together on the way, and as many numbers as it has places
+      parts = [ "SELECT entry_id FROM stamps WHERE weight = ?" ]
+      nums = [ 1 ]
+      if params[:label].present?
+        parts << "SELECT id FROM entries WHERE id < ?"
+        nums << params[:label].to_s.size
+      end
+      out << Entry.where(Entry.sanitize_sql_array([ "entries.id IN (#{parts.join(" UNION ")})", *nums ])).order(:id).pluck(:id).join("+")
       # a member whose name asks a question
       out << [ 1, 3 ].map { |n| o = outcome_of(n); "#{o.done?} #{o.note.inspect}" }.join(" ")
       labelled = Stamp.where(label: params[:label].to_s).select(:entry_id).to_sql

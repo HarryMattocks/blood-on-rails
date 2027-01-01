@@ -595,6 +595,22 @@ module Bor
       nope("#{c}##{n.name}, whose words are not what the table keeps for them", n)
     end
 
+    # sanitize_sql_array([ "id IN (#{branches.join(" UNION ")})", *ids ]): SQL put together while the program runs, and
+    # as many whole numbers as it has places, in a list made on the way.
+    def sql_filled(node, n)
+      return super unless node.is_a?(Prism::ArrayNode) && node.elements.size == 2 && node.elements[1].is_a?(Prism::SplatNode) && node.elements[1].expression
+      sql = settle(expr(node.elements[0]))
+      return super if sql.lit
+      nope("sanitize_sql_array of #{show(sql.type)}", n) unless %i[str safe].include?(sql.type)
+      list = settle(expr(node.elements[1].expression))
+      nope("sanitize_sql_array with #{show(list.type)} for its values", n) unless arr?(list.type) && bare(list.type[1]) == :int
+      sql = held(sql)
+      all = tmp
+      emit "let #{all}: Vec<Option<i64>> = []"
+      walk(held(list)) { |x| emit "#{all}.push(#{opt?(x.type) ? x.code : "Option.Some(#{x.code})"})" }
+      hold("rt.w_sql_fill(mut cx.rt, #{sql.code}, #{all})?", :str)
+    end
+
     # ---------- a setting of a gem ----------
 
     # BugReportsClient.config.current_user_method, Sentry.configuration.environment: what the settings of a gem say
