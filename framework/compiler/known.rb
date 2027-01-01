@@ -47,6 +47,7 @@ module Bor
     # holds, gone through thing by thing wherever it is used (`ALL.flat_map { |rule| rule.call(x) }`).
     def from_ruby(x)
       v = super
+      return V.new(nil, :kls_hash, x) if v.nil? && x.is_a?(Hash) && x.any? && x.size <= 32 && x.values.all?(Module) && x.keys.all? { _1.is_a?(String) || _1.is_a?(Symbol) } && x.frozen?
       return v if v || !x.is_a?(Array) || x.empty? || x.size > 64 || x.none?(Module)
       vs = x.map { |e| e.is_a?(Module) ? V.new(nil, [:class, e]) : from_ruby(e) }
       vs.all? ? V.new(nil, [:arr, :mixed], nil, [:list, vs]) : nil
@@ -271,6 +272,29 @@ module Bor
         return on_call_node(made, used:)
       end
       a = n.arguments&.arguments
+      # x.is_a?(kind) where the kind is one of the classes of a hash of classes, known when the page runs: each class
+      # in turn, by the place the value has among them.
+      if %i[is_a? kind_of? instance_of?].include?(n.name) && a&.size == 1 && n.block.nil? && n.receiver && !n.safe_navigation? &&
+         !a[0].is_a?(Prism::ConstantReadNode) && !a[0].is_a?(Prism::ConstantPathNode) && !(a[0].respond_to?(:type) && a[0].type == :given_node)
+        code, k = lines { settle(expr(a[0])) }
+        if kls?(bare(k.type))
+          splice(code)
+          k = held(k)
+          me = expr(n.receiver)
+          me = held(settle(me)) unless static?(me)
+          x = opt?(k.type) ? tmp : k.code
+          emit "let .Some(#{x}) = #{k.code} else { fail cx.rt.raise(.Error, \"class or module required\") }" if opt?(k.type)
+          out = tmp
+          emit "let #{out} = false"
+          bare(k.type)[1].each do |m|
+            emit "if #{x} == #{bare(k.type)[1].index(m)} {"
+            asked = n.copy(receiver: given(me, n.receiver), arguments: n.arguments.copy(arguments: [given(V.new(nil, [:class, m]), a[0])]))
+            emit "#{out} = #{truth(settle(on_call_node(asked, used: true)))}"
+            emit "}"
+          end
+          return V.new(out, :bool)
+        end
+      end
       # (by[key] ||= []) << thing: the empty list is one of such things, so that the hash can hold lists of them.
       if n.name == :<< && a&.size == 1 && n.block.nil? && (p = n.receiver).is_a?(Prism::ParenthesesNode) && p.body.is_a?(Prism::StatementsNode) && p.body.body.size == 1 &&
          (w = p.body.body[0]).is_a?(Prism::IndexOrWriteNode) && w.value.is_a?(Prism::ArrayNode) && w.value.elements.empty? && !(@typed_empties ||= {}.compare_by_identity)[n]
@@ -292,6 +316,11 @@ module Bor
     # An empty list written out ([]) beside lists of things, where one value may be any of several kinds (the parts
     # of a cache key): it is an empty list of the first such kind, and reads the same as any empty list.
     def coerce(v, t, node = nil)
+      # A class written out, where one of a hash's classes is held: its place among them.
+      k = opt?(t) ? t[1] : t
+      if kls?(k) && v.type.is_a?(Array) && v.type[0] == :class && (i = k[1].index(v.type[1]))
+        return V.new(opt?(t) ? "Option<i64>.Some(#{i})" : i.to_s, t)
+      end
       if v.type == [:arr, :nil] && any?(t) && !kinds_of(t).include?([:arr, :nil]) && (l = kinds_of(t).find { _1.is_a?(Array) && _1[0] == :arr && _1[1] != :nil && _1[1] != :mixed })
         return super(V.new("#{arrays(l[1])}_new([])", l), t, node)
       end
@@ -314,6 +343,7 @@ module Bor
     # word.pluralize, word.singularize of a text known when the page runs: the app's own inflections say it, so its
     # own Ruby is asked (runtime/bor_values.rb "inflect"), once for each word. It is made of the word alone.
     def typed_call(me, n, args, used)
+      return kls_hash_call(me, n, args, used) || nope("`#{n.name}` on a hash of classes", n) if me.type == :kls_hash
       # range.cover?(x) where x may be one of several kinds or nothing: a number is tested, and anything that is not
       # of the range's kind is not in it (nil, a text, a list), as Ruby says.
       if %i[range bounds].include?(me.type) && %i[cover? include? === member?].include?(n.name) && args.size == 1 && n.block.nil? && me.parts.is_a?(Array)
@@ -348,6 +378,84 @@ module Bor
         return hold("cx.rt.signed_word(#{word.code}, #{fact(["stream_key"], "the key Turbo signs with", n).code})?", :str)
       end
       super
+    end
+    # KINDS = { "tournament" => Tournament, "special" => Special }.freeze: a constant hash whose values are classes.
+    # Asked by a key written out it is the class; asked by a key known when the page runs it is one of them or
+    # nothing, which is a value of its own here: the place of the class in the hash ([:kls, classes]). Such a value
+    # can stand in a pair beside a class written out, and `x.is_a?(it)` asks each class in turn.
+    def kls?(t) = t.is_a?(Array) && t[0] == :kls
+    def blood(t) = kls?(t) ? "i64" : super
+    def zero(t) = kls?(t) ? "0" : super
+    def show(t) = kls?(t) ? "one of #{t[1].map(&:name).join(", ")}" : t == :kls_hash ? "a hash of classes" : super
+    def unitable?(t) = kls?(t) || super
+    def static?(v) = v.type == :kls_hash || super
+    def join(a, b, at = nil)
+      return super if a == b
+      x, y = [a, b].map { |t| t.is_a?(Array) && t[0] == :opt ? t[1] : t }
+      k = [x, y].find { kls?(_1) }
+      o = [x, y].find { !_1.equal?(k) } if k
+      fits = k && (o == :nil || o == k || (o.is_a?(Array) && o[0] == :class && k[1].include?(o[1])))
+      return super unless fits
+      a == :nil || b == :nil || opt?(a) || opt?(b) ? [:opt, k] : k
+    end
+    def kls_hash_call(me, n, args, _used)
+      h = me.lit
+      mods = h.values.uniq
+      case n.name
+      when :[], :fetch
+        return nil unless args.size == 1 && n.block.nil?
+        k = settle(expr(args[0]))
+        if k.lit.is_a?(String) || k.lit.is_a?(Symbol)
+          m = h[k.lit] || h[k.lit.to_s]
+          return m ? V.new(nil, [:class, m]) : (n.name == :[] ? Ruby::NIL : nope("#{k.lit}, which the hash has not", n))
+        end
+        return nil unless n.name == :[] && %i[str sym].include?(bare(k.type)) && h.keys.all?(String)
+        k = held(k)
+        x = opt?(k.type) ? "x" : k.code
+        out = tmp
+        emit "let #{out}: Option<i64> = .None"
+        emit "if #{k.code} is .Some(x) {" if opt?(k.type)
+        h.each_with_index { |(name, m), i| emit "#{"} else " if i.positive?}if cx.rt.same(#{x}, #{text(name)}) { #{out} = .Some(#{mods.index(m)})" }
+        emit "}"
+        emit "}" if opt?(k.type)
+        V.new(out, [:opt, [:kls, mods]])
+      when :key
+        return nil unless args.size == 1 && n.block.nil?
+        # key(thing.class): the class is known by the thing's kind; of nothing it is NilClass.
+        if (c = args[0]).is_a?(Prism::CallNode) && c.name == :class && c.receiver && c.arguments.nil? && c.block.nil?
+          r = settle(expr(c.receiver))
+          one = ->(y) { t = y.type; m = t == :nil ? NilClass : (t.is_a?(Array) && %i[inst obj].include?(t[0]) ? klass(t) : nope("the class of #{show(t)} as a key", n)); from_ruby(h.key(m)) }
+          return fan(r) { |y| one.(y) } if any?(r.type)
+          if opt?(r.type)
+            r = held(r)
+            some, none = one.(V.new("x", r.type[1])), one.(Ruby::NIL)
+            out = tmp
+            emit "let #{out}: Option<rt.S> = #{none.type == :nil ? ".None" : ".Some(#{none.code})"}"
+            emit "if #{r.code}.is_some() { #{out} = #{some.type == :nil ? ".None" : ".Some(#{some.code})"} }"
+            return V.new(out, [:opt, :str])
+          end
+          return one.(r)
+        end
+        k = settle(expr(args[0]))
+        return from_ruby(h.key(k.type[1])) if k.type.is_a?(Array) && k.type[0] == :class
+        return nil unless kls?(bare(k.type)) && bare(k.type)[1] == mods
+        k = held(k)
+        out = tmp
+        emit "let #{out}: Option<rt.S> = .None"
+        x = opt?(k.type) ? "x" : k.code
+        emit "if #{k.code} is .Some(x) {" if opt?(k.type)
+        mods.each_with_index { |m, i| emit "if #{x} == #{i} { #{out} = .Some(#{text(h.key(m).to_s)}) }" }
+        emit "}" if opt?(k.type)
+        V.new(out, [:opt, :str])
+      when :keys then args.empty? ? from_ruby(h.keys) : nil
+      when :key?, :has_key?, :include?, :member?
+        return nil unless args.size == 1
+        k = settle(expr(args[0]))
+        return from_ruby(h.key?(k.lit) || h.key?(k.lit.to_s)) if k.lit.is_a?(String) || k.lit.is_a?(Symbol)
+        return nil unless k.type == :str
+        V.new("(#{h.keys.map { "cx.rt.same(#{held(k).code}, #{text(_1)})" }.join(" || ")})", :bool)
+      when :size, :length, :count then args.empty? && n.block.nil? ? from_ruby(h.size) : nil
+      end
     end
     # Whether objects of this class hold something no row can.
     def holds_more?(c) = (@unheld || {}).any? { |(k, _), _| k == c }

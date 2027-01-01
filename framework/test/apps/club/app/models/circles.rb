@@ -22,6 +22,12 @@ module Circles
     [ "Zoë's Table", "Hull", %i[thu], 2024..2024, "Zo[ëe]", 3 ]
   ].map { |name, town, days, years, nickname, tint| Circle.new(name:, town:, days:, years:, nickname: /\b#{nickname}\b/i, tint:) }.freeze
 
+  # What a thing of the club is called in an address, and back: "circle:poole", "note:late".
+  KINDS = { "circle" => Circle, "note" => Note }.freeze
+  def self.kind_param(thing, word) = "#{KINDS.key(thing.class)}:#{word}"
+
+  def self.of_kind?(thing, kind) = KINDS[kind] ? thing.is_a?(KINDS[kind]) : false
+
   def self.find(words) = ALL.find { words.to_s.match?(_1.nickname) }
   def self.find_by_slug(slug) = ALL.find { _1.slug == slug.to_s }
 
