@@ -91,6 +91,7 @@ require_relative "runs"
 require_relative "kept_ranges"
 require_relative "strict_loads"
 require_relative "own_lists"
+require_relative "identity_hashes"
 
 module Bor
   # Writes the Blood package for an app.

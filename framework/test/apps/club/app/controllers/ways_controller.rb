@@ -84,11 +84,24 @@ class WaysController < ApplicationController
   # The kind the request asks for first, as a text.
   def format_name = render(plain: "#{request.format.to_s} #{request.format.html?}")
 
+  # A hash by identity: two records of the same row are two keys, and each is asked by the very record.
+  def seen
+    a = Article.find(1)
+    b = Article.find(1)
+    [ a, b, a ].each { |x| seen_number(x) }
+    render plain: "#{@seen.size} #{seen_number(a)} #{seen_number(b)} #{@seen.key?(Article.find(1))} #{@seen.fetch(a)} #{@seen.compare_by_identity?} #{a == b}"
+  end
+
   # A page kept only where no nonce is made for it (a cache of whole pages, say): the settings asked at the start.
   def nonce
     cfg = Rails.application.config
     kept = request.get? && !cfg.content_security_policy_nonce_generator && !params[:n]
     render plain: "#{kept ? "kept" : "made"} #{cfg.content_security_policy_report_only.inspect}"
+  end
+
+  def seen_number(x)
+    @seen ||= {}.compare_by_identity
+    @seen[x] ||= @seen.size + 1
   end
 
   def remember_pass = cookies.signed.permanent[:pass] = { value: "p#{params[:n]}", httponly: true, same_site: :lax }

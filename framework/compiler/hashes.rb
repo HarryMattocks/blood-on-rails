@@ -1089,7 +1089,7 @@ module Bor
     def widen(h, kt, vt, n)
       k, v = join(h.type[1], kt), join(h.type[2], vt)
       return true if k == h.type[1] && v == h.type[2]
-      grow(n, [:hash, k, v]) or nope("a hash of #{show(h.type[1])} to #{show(h.type[2])} that is given #{show(kt)} and #{show(vt)}", n)
+      grow(n, [:hash, k, v, *h.type[3..]]) or nope("a hash of #{show(h.type[1])} to #{show(h.type[2])} that is given #{show(kt)} and #{show(vt)}", n)
       false
     end
     # The instance variable a method of this class or helper hands out and nothing else, or nil.
