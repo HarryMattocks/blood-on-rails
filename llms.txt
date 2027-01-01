@@ -33,7 +33,7 @@ Running jobs, sending mail, uploads, WebSockets, broadcasts, encrypted attribute
 Ryzen 5 5500U, one process each.
 - Compiled, small site with logins and a dozen middleware, SQLite, Rails with YJIT behind Thruster: article list 3,911 against 279 requests a second, article 5,255 against 269, sign-in form 6,840 against 454.
 - A new app (rails new, two scaffolds, rails g authentication): every route it writes is compiled; 103 requests gave the same as Rails.
-- A private app of 94,000 lines, PostgreSQL, page caches off: ten pages answered by compiled code, 3.1 to 4.5 times Rails with YJIT, mean 3.7; 3.3 times in a mix where Ruby answers one request in five. Compared with Rails, all the same: 400 pages signed out (362 by compiled code), 400 as a member (293), 59 of a member's forms with the rows they write (49).
+- A private app of 94,000 lines, PostgreSQL, page caches off: ten pages answered by compiled code, 3.1 to 4.5 times Rails with YJIT, mean 3.7; 3.3 times in a mix where Ruby answers one request in five. Compared with Rails, all the same: 400 pages signed out (362 by compiled code), 400 signed in with no paid plan (293), 59 of that account's forms with the rows they write (49). An account that pays is not compared yet.
 - A private app of 161,000 lines: one page compiled so far, its signed-in dashboard, 176 requests a second against 60 (3.0 times); 1.00 times with nothing compiled. The Ruby engine (`--engine`) ran at 0.56 and 0.66 on earlier versions of both apps.
 
 ## Limits
