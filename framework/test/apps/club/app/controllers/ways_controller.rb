@@ -161,6 +161,13 @@ class WaysController < ApplicationController
     render plain: [ pin&.attachable_sgid, pin&.attachable_sgid == pin&.to_sgid(expires_in: nil, for: "attachable")&.to_s ].inspect
   end
 
+  # Addresses from a direct route whose block takes a record before its options.
+  def marked
+    a = Article.order(:id).first
+    b = Article.find(2)
+    render plain: [ article_mark_path(a), article_mark_url(a), article_mark_path(b, anchor: "top"), article_mark_url(b, q: params[:q]) ].join("\n")
+  end
+
   # A page kept only where no nonce is made for it (a cache of whole pages, say): the settings asked at the start.
   def nonce
     cfg = Rails.application.config

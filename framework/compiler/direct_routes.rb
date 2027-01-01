@@ -1,6 +1,6 @@
 module Bor
-  # `direct :name do |options| ... end` in the routes: name_path and name_url run the block on the page (instance_exec,
-  # with the options given and the route's defaults), and give what it makes as a whole address, or as its path. Here
+  # `direct :name do |options| ... end` (or `do |record, options|`) in the routes: name_path and name_url run the block
+  # on the page (instance_exec, with what is given and then the options given and the route's defaults), and give what it makes as a whole address, or as its path. Here
   # the block's `route_for(other, ...)` is other's own helper of the same kind: other_path where a path is asked
   # for (the address's path is what other_path gives), other_url where an address is. Anything else it gives is Rails'.
   # Those of Rails' own (rails_blob, rails_storage_proxy) are storage.rb's.
@@ -22,14 +22,18 @@ module Bor
       nope("#{h.name} with a block", n) if n.block
       node, at = @app.lambda_node(h.block)
       ps = node.parameters&.parameters
-      nope("the direct route #{h.name} whose block takes more than its options", n) unless ps && ps.requireds.size == 1 && ps.optionals.empty? && !ps.rest && ps.keywords.empty?
+      # Rails runs it as instance_exec(*args, defaults.merge(options)): what is given first, then the options (a hash
+      # at the end of what is given). A block is loose about how many it is given: exactly as many it is here.
+      nope("the direct route #{h.name} whose block takes #{ps ? "these" : "nothing"}", n) unless ps && ps.requireds.size >= 1 && ps.optionals.empty? && !ps.rest && ps.keywords.empty? && ps.requireds.all? { _1.respond_to?(:name) }
       vals, named = arguments(args)
-      nope("#{h.name} given more than options", n) unless vals.empty?
+      nope("#{h.name} given #{vals.size} where its block takes #{ps.requireds.size - 1} before the options", n) unless vals.size == ps.requireds.size - 1
+      nope("#{h.name} given a hash worked out at the end", n) if vals.last && (vals.last.type == :options || hash?(real_type(vals.last)))
       defaults = h.defaults.to_h { |k, v| [k, from_ruby(v) || nope("the default #{k} of #{h.name}", n)] }
       options = V.new(nil, :options, defaults.merge(named))
       was, @direct_kind = @direct_kind, only_path ? "path" : "url"
       begin
-        v = with_ctx({ file: at, mod: @fn.mod }) { scope(closed_over(h.block, node).merge(ps.requireds[0].name => options)) { settle(body(node.body)) } }
+        given = ps.requireds[0...-1].map(&:name).zip(vals.map { held(settle(_1)) }).to_h
+        v = with_ctx({ file: at, mod: @fn.mod }) { scope(closed_over(h.block, node).merge(given).merge(ps.requireds[-1].name => options)) { settle(body(node.body)) } }
       ensure
         @direct_kind = was
       end

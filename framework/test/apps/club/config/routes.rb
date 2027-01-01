@@ -66,11 +66,16 @@ Rails.application.routes.draw do
   get "ways/imaged" => "ways#imaged"
   get "ways/others" => "ways#others"
   get "ways/attached" => "ways#attached"
+  get "ways/marked" => "ways#marked"
   get "runs" => "runs#show"
   get "runs/booked" => "runs#booked"
   get "runs/kept" => "runs#kept"
   get "runs/picked" => "runs#picked"
   get "sources" => "sources#show"
+  # An address made from a record and the options, as a fresh picture's is.
+  direct :article_mark do |article, options|
+    route_for :edit_article, article, v: article.updated_at.to_fs(:number), **options
+  end
   direct :club_way do |options|
     route_for :ways, word: options[:word]
   end
