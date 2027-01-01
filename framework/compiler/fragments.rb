@@ -572,7 +572,14 @@ module Bor
       name = o[:partial].lit or nope("a cached collection whose partial is worked out", n)
       extra = o.keys - %i[cached partial collection as]
       nope("a cached collection with #{extra.join(", ")}", n) if extra.any?
-      nope("cached: with a block of its own", n) if on_list.type == :proc
+      # cached: ->(thing) { key } (and in Rails 8.2 cached: { key: ->(thing) { key } }): each is kept under what the block
+      # gives for it. All of them are loaded beforehand first, then every key is worked out, before any is rendered.
+      key_fn = nil
+      if on_list.type == :proc
+        key_fn, on_list = on_list, from_ruby(true)
+      elsif on_list.type == :options && on_list.lit[:key]&.type == :proc && ActionView::CollectionCaching.private_method_defined?(:callable_cache_key)
+        key_fn, on_list = on_list.lit[:key], V.new(nil, :options, on_list.lit.except(:key))
+      end
       ttl = nil
       wanted = "true"
       if on_list.type == :options
@@ -587,8 +594,18 @@ module Bor
       note(:own, :cache_fragment_name, :view)
       nope("cache_fragment_name of the app's own", n) if own_def(@fn.raw_cls, :cache_fragment_name, :view)
       fragments_kept?(n)
+      @own_list_render = [key_fn ? :plain : :cached, n] if @own_list_render
       v = need(list, :each)
-      v = hold("#{model_fn(v.type[1], :rows)}(mut cx, #{v.code})?", [:arr, [:obj, v.type[1]]]) if v.type[0] == :rel
+      if v.type[0] == :rel
+        # Rails' renderer loads beforehand what the query names, for what it renders: with a block for the keys, all of
+        # them; else only what was not kept, and those kept are then not loaded beforehand.
+        rel = held(v)
+        if !key_fn && said_of(v.type[1]).any?
+          emit "if cx.rt.preloads_any(#{rel.code}) { fail cx.rt.elsewhere(#{q("a cached collection of a query that loads beforehand, whose records are asked whether they are loaded")}) }"
+        end
+        v = hold("#{model_fn(v.type[1], :rows)}(mut cx, #{rel.code})?", [:arr, [:obj, v.type[1]]])
+        emit "let _ = #{model_fn(rel.type[1], :preloaded)}(mut cx, #{rel.code}, #{v.code})?" if key_fn
+      end
       t = v.type[1]
       nope("a cached collection of #{show(t)}", n) unless t.is_a?(Array) && t[0] == :obj
       dir, base = name.include?("/") ? [File.dirname(name), File.basename(name)] : [view_dir(name), name]
@@ -598,15 +615,38 @@ module Bor
       v = hold(v.code, v.type) unless v.code.match?(/\A\w+\z/)
       i, x = tmp, tmp
       each = lambda do |kept|
+        keys = nil
+        if kept && key_fn
+          keys, j, y = tmp, tmp, tmp
+          code, = lines do
+            fk = fragment_key(V.new(nil, :frag_name, [path, call_block(key_fn.lit, [V.new(y, t)])]), n)
+            emit "#{keys}.push(#{fk.code})"
+          end
+          emit "let #{keys}: Vec<(rt.S, rt.S)> = []"
+          emit "for #{j} in 0..#{slot(arrays(t), v)}.len() {"
+          emit "let #{y} = #{slot(arrays(t), v)}[#{j}]"
+          @fn.lines.concat(code)
+          emit "}"
+          # Two under one key are one to Rails: the last of them is rendered, for both.
+          emit "for #{j} in 0..#{keys}.len() { for k in (#{j} + 1)..#{keys}.len() { if cx.rt.same(#{keys}[#{j}].0, #{keys}[k].0) { fail cx.rt.elsewhere(#{q("two things of a cached collection under one key")}) } } }"
+        end
         code, = lines do
           r = V.new(x, t)
           unless kept
             partial("#{dir}/#{base}", { local => r })
             next
           end
-          fk = fragment_key(V.new(nil, :frag_name, [path, r]), n)
+          fk = keys ? V.new("#{keys}[#{i}]", :frag_key) : fragment_key(V.new(nil, :frag_name, [path, r]), n)
           # Rails' collection cache, whatever the controller's own cache_store says.
-          got = read_fragment_here(V.new(nil, :frag_name, [path, r]), {}, n, own_store: false)
+          got = if keys
+            hit, found = fragment_read(fk)
+            g = tmp
+            emit "let #{g}: Option<rt.S> = .None"
+            emit "if #{found.code} { #{g} = .Some(cx.rt.mv_s(#{hit.code}.to_u32())) }"
+            V.new(g, [:opt, :safe])
+          else
+            read_fragment_here(V.new(nil, :frag_name, [path, r]), {}, n, own_store: false)
+          end
           emit "if #{got.code} is .Some(_) { cx.rt.raw(#{got.code} ?? rt.S { v: 0 }) } else {"
           made, c = lines { held(capture { partial("#{dir}/#{base}", { local => r }) }) }
           @fn.lines.concat(made)

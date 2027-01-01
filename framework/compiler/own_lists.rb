@@ -91,8 +91,15 @@ module Bor
       end
       items_of(v, n)
     end
+    # A query rendered as a collection: Rails' renderer loads beforehand, for the records it renders, what the query
+    # names, even where the query itself was told to skip that.
     def many(v, name = nil, as = nil)
       @own_list_render = [:plain, nil]
+      if v.type.is_a?(Array) && v.type[0] == :rel
+        rel = held(v)
+        v = hold("#{model_fn(v.type[1], :rows)}(mut cx, #{rel.code})?", [:arr, [:obj, v.type[1]]])
+        emit "let _ = #{model_fn(rel.type[1], :preloaded)}(mut cx, #{rel.code}, #{v.code})?"
+      end
       super
     ensure
       @own_list_render = nil

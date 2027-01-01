@@ -74,6 +74,13 @@ class WaysController < ApplicationController
     render :page, layout: false
   end
 
+  # Collections kept each under what a block gives for it: all loaded beforehand first, then every key worked out.
+  def kept
+    @page = Article::Page.load(Article.order(:id).includes(:user), 2)
+    @query = Article.order(:id).limit(3).includes(:user).skip_preloading!
+    render :kept, layout: false
+  end
+
   # A page kept only where no nonce is made for it (a cache of whole pages, say): the settings asked at the start.
   def nonce
     cfg = Rails.application.config

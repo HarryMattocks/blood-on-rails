@@ -1284,6 +1284,12 @@ pub fn Rt.rel_skip_preloading(mut r: Rt, of: u32) -> u32 {
 }
 /// Whether the rows the query reads come with what it names loaded beforehand.
 pub fn Rt.preloads(r: Rt, q: u32, name: S) -> bool { !r.unpreloaded.contains(q) && r.preload_named(q, name) }
+/// Whether the query names anything to load beforehand, and loads it.
+pub fn Rt.preloads_any(r: Rt, q: u32) -> bool {
+    if r.unpreloaded.contains(q) { return false }
+    for i in 0..r.preload.len() { if r.preload[i].0 == q { return true } }
+    false
+}
 /// Whether the query names it, loaded beforehand or not.
 pub fn Rt.preload_named(r: Rt, q: u32, name: S) -> bool {
     for i in 0..r.preload.len() { if r.preload[i].0 == q && r.same(r.preload[i].1, name) { return true } }

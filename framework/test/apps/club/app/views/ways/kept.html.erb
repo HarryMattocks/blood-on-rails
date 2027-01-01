@@ -1,0 +1,4 @@
+<%= render partial: "ways/paged", collection: @page, as: :article, cached: ->(article) { [ article, article.user&.email_address, article.association(:user).loaded? ] } %>
+<%= render partial: "ways/paged", collection: @query, as: :article, cached: ->(article) { [ article.id, article.association(:user).loaded? ] } %>
+<%= @page.map { _1.association(:user).loaded? }.inspect %> <%= @query.map { _1.association(:user).loaded? }.inspect %>
+<% if params[:same] %><%= render partial: "ways/paged", collection: @query, as: :article, cached: ->(_article) { "one" } %><% end %>
