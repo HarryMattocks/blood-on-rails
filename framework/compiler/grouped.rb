@@ -941,6 +941,29 @@ module Bor
       out = hash_new(me.type[1], me.type[2])
       return out if void?(me.type[1]) || void?(me.type[2]) || ks.type[1] == :nil
       # A name that is nil is no key of a hash whose keys are never nil; a number is no key of a hash of texts.
+      # Names that may each be of several kinds (a list read back from a store): one of the keys' kind is looked up,
+      # and what can never be a key of this hash (a text among numbers, nil) finds nothing.
+      if any?(ks.type[1])
+        key = bare(me.type[1])
+        keys = any?(key) ? kinds_of(key) : [key]
+        never = ->(t) { keys == [:int] ? t != :int : (keys - %i[str safe sym]).empty? && %i[int float bool nil].include?(t) }
+        hit = lambda do |k|
+          k = held(coerce(k, me.type[1]))
+          at = hash_at(me, k)
+          emit "if #{at} >= 0 {"
+          hash_put(out, k, V.new("#{hvals(me)}[#{at}.to_u64()]", me.type[2]))
+          emit "}"
+        end
+        walk(ks) do |k|
+          fan(held(k), effect: true) do |x|
+            # (nil is a key only of a hash whose keys may be nil)
+            if x.type == key || (x.type == :nil && opt?(me.type[1])) then hit[x]
+            elsif !never[x.type] then nope("slice of a hash of #{show(me.type[1])} by #{show(x.type)}", n) end
+            Compiler::NIL
+          end
+        end
+        return out
+      end
       maybe = ks.type[1] != me.type[1] && opt?(ks.type[1])
       kt = maybe ? ks.type[1][1] : ks.type[1]
       return out if kt == :int && (any?(me.type[1]) ? kinds_of(me.type[1]) : [me.type[1]]).all? { %i[str safe sym].include?(_1) }

@@ -260,12 +260,13 @@ class LibraryController < ApplicationController
     asked = Article.order(:id).limit(4).map { |a| a.featured ? nil : a.id }
     all = (Article.order(id: :desc).limit(2).map(&:id) + ids).uniq
     cut = sums.slice(*asked)
+    mixed = sums.slice(*all)
     held = Nooks::Hatch.take("held/#{n}") { Article.order(:id).limit(n).pluck(:id).to_set }
     words = Nooks::Hatch.take("words/#{n}") { Article.order(:id).limit(n).pluck(:id).map { |id| "Article:#{id}" }.to_set }
     first = Article.order(:id).first
     picked = "one #{sums[first.id].inspect} #{sums[asked.first].inspect} #{sums[asked.last].inspect} #{sums.key?(n)} #{sums.key?(first.id + 1)}"
     sets = "held #{held.size} #{held.include?(2)} #{held.include?(5)}; words #{words.include?("Article:#{params[:w].to_i}")}"
-    render plain: "#{sets}; #{picked}; all #{all.join(",")}; seen #{seen.nil? ? "nothing" : "some"}; cut #{cut.size}: #{cut.map { |id, sum| "#{id}=#{sum}" }.join(" ")}"
+    render plain: "#{sets}; #{picked}; all #{all.join(",")}; seen #{seen.nil? ? "nothing" : "some"}; cut #{cut.size}: #{cut.map { |id, sum| "#{id}=#{sum}" }.join(" ")}; mixed #{mixed.size}"
   end
 
   # Entries kept as their columns beside their notes', and made records again: each is given its note by hand.

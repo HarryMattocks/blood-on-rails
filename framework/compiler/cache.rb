@@ -403,7 +403,10 @@ module Bor
       # slice(*numbers) of a hash read back: it is one kept by numbers, or Rails answers.
       if me.type == :mvh && n.name == :slice && args.size == 1 && args[0].is_a?(Prism::SplatNode) && !n.block
         ks = as_list(expr(args[0].expression))
-        by = (opt?(ks.type[1]) ? ks.type[1][1] : ks.type[1]) == :int ? :int : union(:str, :sym)
+        # (names of several kinds: it is taken for a hash kept by numbers when a name may be a number; one that is
+        # kept by texts after all is Rails' to read)
+        el = opt?(ks.type[1]) ? ks.type[1][1] : ks.type[1]
+        by = (any?(el) ? kinds_of(el) : [el]).include?(:int) ? :int : union(:str, :sym)
         return slice_by(held(from_cached(me.code, [:hash, by, cache_plain], n)), ks, n)
       end
       as = me.type == :mvh ? [:hash, union(:str, :sym), cache_plain] : me.type == :mvs ? [:set, cache_plain] : [:arr, cache_plain]
