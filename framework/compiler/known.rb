@@ -288,6 +288,47 @@ module Bor
       end
       super
     end
+    # def to_h = super.merge(more: ...) in a Data or a Struct: what stands above is the hash of its members, each
+    # under its name (no reader of the app's own is asked, as Data#to_h asks none).
+    def up(n, args, block, keys = nil)
+      name = @fn.def_node&.respond_to?(:name) ? @fn.def_node.name : nil
+      if name == :to_h && args.empty? && !block && @fn.kind == :object && @fn.me && inst?(@fn.me.type) && (k = klass(@fn.me.type)) && (k < Data || k < Struct)
+        above = k.ancestors.drop_while { !_1.equal?(@fn.mod) }.drop(1)
+        owner = above.find { |a| a.instance_methods(false).include?(:to_h) }
+        ms = members(k)
+        if (owner == Data || owner == Struct) && ms.any? && ms.none? { |m| @app.find_def(k, m) }
+          return expr(Prism.parse("{ #{ms.map { "#{_1}: #{_1}" }.join(", ")} }").value.statements.body[0])
+        end
+      end
+      super
+    end
+    # word.pluralize, word.singularize of a text known when the page runs: the app's own inflections say it, so its
+    # own Ruby is asked (runtime/bor_values.rb "inflect"), once for each word. It is made of the word alone.
+    def typed_call(me, n, args, used)
+      # range.cover?(x) where x may be one of several kinds or nothing: a number is tested, and anything that is not
+      # of the range's kind is not in it (nil, a text, a list), as Ruby says.
+      if %i[range bounds].include?(me.type) && %i[cover? include? === member?].include?(n.name) && args.size == 1 && n.block.nil? && me.parts.is_a?(Array)
+        code, x = lines { settle(expr(args[0])) }
+        if any?(x.type) || opt?(x.type)
+          splice(code)
+          x = held(x)
+          ends = me.parts.compact.map(&:type).reject { _1 == :nil }.uniq
+          one = ->(y) { ends.all? { _1 == y.type } ? super(me, n, [given(y, args[0])], used) : from_ruby(false) }
+          if opt?(x.type) && !any?(x.type)
+            r = tmp
+            emit "let #{r} = false"
+            some(x) { |y| emit "#{r} = #{truth(settle(one.(y)))}" }
+            return V.new(r, :bool)
+          end
+          return fan(x) { |y| y.type == :nil ? from_ruby(false) : one.(y) }
+        end
+      end
+      if %i[pluralize singularize].include?(n.name) && args.empty? && n.block.nil? && %i[str safe].include?(me.type) && me.lit.nil?
+        me = held(settle(me))
+        return hold("cx.rt.ask(\"inflect\", [#{text(n.name.to_s)}, #{me.code}])?", :str)
+      end
+      super
+    end
     # Whether objects of this class hold something no row can.
     def holds_more?(c) = (@unheld || {}).any? { |(k, _), _| k == c }
 

@@ -9,6 +9,11 @@ module Circles
     def to_s = name
   end
 
+  # A note on a circle, with one thing more when it is written out as a hash.
+  Note = Data.define(:word, :weight) do
+    def to_h = super.merge(heavy: weight > 2)
+  end
+
   ALL = [
     [ "Harbour Readers", "Poole", %i[mon thu], 2019.., "Harbou?r", 2 ],
     [ "Night Owls", "Leeds", %i[fri], 2021..2023, "Owls?", 5 ],

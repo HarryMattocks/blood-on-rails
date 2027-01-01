@@ -73,7 +73,33 @@ module Bor
         emit "}"
         return V.new(r, t)
       when :key?, :has_key?, :member? then k = json_key(args[0], me, n); return k ? V.new("cx.rt.json_has(#{me.code}, #{k.code})?", :bool) : from_ruby(false)
-      when :include? then return typed_call(json_items(me), n, args, used)
+      when :include?
+        # A text is asked for a piece of itself, a list for one of its things: which it is, is known when it is read.
+        me = held(me)
+        out = tmp
+        emit "let #{out} = false"
+        emit "if cx.rt.json_starts(#{me.code}, '\"') {"
+        code, r = lines do
+          @fn.depth += 1
+          begin
+            truth(settle(typed_call(hold("cx.rt.json_str(#{me.code})?", :str), n, args, used) || nope("include? of a text")))
+          rescue Blocked, Refused
+            raise
+          rescue Unsupported
+            nil
+          ensure
+            @fn.depth -= 1
+          end
+        end
+        if r then @fn.lines.concat(code); emit "#{out} = #{r}"
+        else emit "fail cx.rt.elsewhere(#{q("include? of a JSON value that is a text (#{where_now})")})" end
+        emit "} else {"
+        @fn.depth += 1
+        l = truth(settle(typed_call(json_items(me), n, args, used)))
+        @fn.depth -= 1
+        emit "#{out} = #{l}"
+        emit "}"
+        return V.new(out, :bool)
       when :nil? then return from_ruby(false)
       when :blank? then return V.new("cx.rt.json_blank(#{me.code})", :bool)
       when :present? then return V.new("!cx.rt.json_blank(#{me.code})", :bool)

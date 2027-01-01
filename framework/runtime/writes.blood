@@ -579,7 +579,9 @@ fn w_sql_filled(mut r: Rt, s: S, q: Rel, mut next: u64, mut o: std.bytes.Bytes) 
             .Bool(b) => o.push_str(if r.pg { if b { "TRUE" } else { "FALSE" } } else { if b { "1" } else { "0" } })
             .Real(_) => { fail r.elsewhere("the SQL of a query with a number that has a point") }
             .Text(t) => { o.push_byte(39)
-                for x in r.view(t) { if x == 0 || x == '?' { fail r.elsewhere("the SQL of a query with a value that has a question mark") }
+                // A question mark in a value stands inside its quotes: whatever reads the SQL for places to fill passes over
+                // quoted text (this function, the database's own reader, db_pg.c), so it is written as it is.
+                for x in r.view(t) { if x == 0 { fail r.elsewhere("the SQL of a query with a value that has a byte of nothing in it") }
                     if x == 39 { o.push_byte(39) }
                     o.push_byte(x) }
                 o.push_byte(39) }

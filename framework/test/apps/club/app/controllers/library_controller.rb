@@ -79,6 +79,13 @@ class LibraryController < ApplicationController
       "days: #{found ? [ found.days.none?(:mon), found.days.any?(params[:day].to_s.to_sym), found.days.all?(:fri), found.days.one?(:sat), found.name.chars.first(3).none?(params[:q].to_s.first.to_s) ].join(" ") : "-"}"
     ]
     lines << "nth: #{[ year, year - 2010, params[:q].to_s.size, -year, 111, 112, 23 ].map { "#{_1.ordinalize} #{_1.ordinal}" }.join(", ")}"
+    note = Circles::Note.new(word: params[:q].to_s, weight: year - 2020).to_h
+    lines << "note: #{note[:word]} #{note[:weight]} #{note[:heavy]} #{note.keys.join(",")}"
+    lines << "more than one: #{params[:q].to_s.pluralize} / #{params[:day].to_s.singularize} / #{"person".pluralize}"
+    sent = JSON.parse(params[:j].presence || %({"a":"x,y","b":["p","q,"],"c":"plain"}))
+    lines << "sent: #{%w[a b c].map { |k| "#{k}=#{sent[k].include?(",")}/#{sent[k].include?("p")}" }.join(" ")}"
+    odd = params[:odd] == "list" ? [ year ] : params[:odd] == "text" ? year.to_s : params[:odd] == "none" ? nil : year
+    lines << "in a year that may be anything: #{Circles.in_year(odd).map(&:name).join(", ")} / #{(2019..2021).cover?(odd)} / #{(..2020).include?(params[:y]&.to_i)}"
     rules = Circles::Rules
     lines << "by a name: #{rules::ALL.size} rules, #{rules::Bright.call(Circles::ALL.first).join}, #{rules::MOST}"
     render plain: lines.join("\n")
@@ -248,7 +255,9 @@ class LibraryController < ApplicationController
       .pluck(:id, Arel.sql(PICKED), Arel.sql("CASE WHEN comments.article_id = 1 THEN comments.author END"),
              Arel.sql("CASE WHEN comments.id > 2 THEN comments.body WHEN comments.id = 1 THEN comments.author ELSE NULL END"))
     sums = Comment.pluck(Arel.sql(PICKED)).sum
-    render plain: rows.map { |id, n, who, said| "#{id}: #{n + 1} #{who || "-"} [#{said&.first(12) || "nil"}]" }.join("\n") + "\nin all #{sums}"
+    # Articles someone wrote under, whoever it is: the name goes into the SQL of the inner query, question mark and all.
+    by = Article.where(Comment.where(author: params[:who].to_s).where("comments.article_id = articles.id").arel.exists).order(:id).pluck(:id)
+    render plain: rows.map { |id, n, who, said| "#{id}: #{n + 1} #{who || "-"} [#{said&.first(12) || "nil"}]" }.join("\n") + "\nin all #{sums}\nby #{params[:who]}: #{by.join(",")}"
   end
 
   # The stamps of the first articles, each a digest of the moments it hangs on.

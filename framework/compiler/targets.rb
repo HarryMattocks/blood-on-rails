@@ -138,9 +138,7 @@ module Bor
     end
     def read_field(f, st, i)
       return super unless f.how.is_a?(Array) && f.how[0] == :list
-      # A place with nothing in it is nil in Ruby, which such a list here cannot hold: Rails' then.
-      emit "if cx.rt.col_str(#{st}, #{i}) is .Some(x) { if cx.rt.pg_list_gap(x) { fail cx.rt.elsewhere(\"a list in a row with nothing in one of its places\") } }"
-      got = hold("#{list_col(f.how[1])}(mut cx, #{st}, #{i})", [:opt, f.of])
+      got = hold("#{list_col(f.how[1])}(mut cx, #{st}, #{i})?", [:opt, f.of])
       opt?(f.type) ? got : V.new("(#{got.code} ?? #{arrays(f.how[1])}_new([]))", f.type)
     end
     # where(sql) with a text that is put together while the program runs and nothing to fill in: the condition as it

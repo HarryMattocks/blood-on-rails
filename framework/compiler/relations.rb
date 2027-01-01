@@ -25,7 +25,7 @@ module Bor
     def write_load(c, name)
       lists = cols(c).each_with_index.select { |k, _| k.type.is_a?(Array) }
       get = cols(c).each_with_index.map { |k, i| "c_#{k.name}: #{k.type.is_a?(Array) ? "l#{i}" : "cx.rt.col_#{k.type == :json ? :str : k.type}(st, #{i})"}" }
-      [sig(name, ", st: u64", "u32"), *lists.map { |k, i| "let l#{i} = #{list_col(k.type[1])}(mut cx, st, #{i})" },
+      [sig(name, ", st: u64", "u32"), *lists.map { |k, i| "let l#{i} = #{list_col(k.type[1])}(mut cx, st, #{i})?" },
        "let r = R_#{flat(c)} { saved: true, #{get.join(", ")} }", "#{pool(c)}.push(r)", "(#{pool(c)}.len() - 1).to_u32()", "}"]
     end
     # A PostgreSQL array column.
@@ -33,7 +33,9 @@ module Bor
       f = "list_col_#{t}"
       @fns[[:model, f]] ||= begin
         pl = arrays(t)
-        ["fn #{f}(mut cx: Cx, st: u64, i: i32) -> Option<u32> needs { rt.Sqlite } {", "let .Some(s) = cx.rt.col_str(st, i) else { return .None }", "let parts: Vec<rt.S> = []", "cx.rt.pg_list(s, mut parts)",
+        ["fn #{f}(mut cx: Cx, st: u64, i: i32) -> Option<u32> needs { rt.Sqlite } fails { rt.Raise } {", "let .Some(s) = cx.rt.col_str(st, i) else { return .None }",
+         # A place with nothing in it ({a,NULL,c}) is nil in Ruby, which a list here cannot hold: never "NULL" or 0, Rails' then.
+         "if cx.rt.pg_list_gap(s) { fail cx.rt.elsewhere(\"a list in a row with nothing in one of its places\") }", "let parts: Vec<rt.S> = []", "cx.rt.pg_list(s, mut parts)",
          "let a = #{pl}_new([])", "for k in 0..parts.len() { #{t == :str ? "#{pl}[a.to_u64()].push(parts[k])" : "#{pl}[a.to_u64()].push(cx.rt.cast_int(parts[k]) ?? 0)"} }", ".Some(a)", "}"]
       end
       f

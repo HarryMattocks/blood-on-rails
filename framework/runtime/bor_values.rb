@@ -28,6 +28,11 @@ if ENV["BOR_VALUES"]
       # looked up in the database, so it is no value of the text alone.
       "rich_html" => ->(html) { BorValues.rich(html).to_html },
       "rich_words" => ->(html) { BorValues.rich(html).to_plain_text },
+      # "person".pluralize, "people".singularize: by the app's own inflections, in English as these are without a language
+      "inflect" => ->(how, word) {
+        raise ArgumentError, how unless %w[pluralize singularize].include?(how)
+        word.public_send(how)
+      },
       # sanitize(html), with the app's own lists of tags and attributes or without
       "sanitize" => ->(html, tags = "", attributes = "") {
         o = {}

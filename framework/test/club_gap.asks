@@ -1,0 +1,14 @@
+import os
+# A list kept in a row (PostgreSQL) with nothing in one of its places, {a,NULL,c}: nil in Ruby, which a list of the
+# compiled program cannot hold. Rails answers, whether the list is plucked or read from the record; never "NULL" or 0.
+# Asked after a pin with such a list has been put into both databases:
+#   insert into pins(name, words, numbers, extra, created_at, updated_at) values ('gap', '{a,NULL,c}', '{5}', '{}', now(), now())
+CK=open(os.path.expanduser("~/.local/share/bor/fw/club.cookie")).read().strip()
+get=lambda p,**h:(lambda c:c.ask("GET",p,h={k.replace("_","-"):v for k,v in h.items()}))
+def rails_answers(name,f):
+    global same,diff
+    a,b=f(A),f(B)
+    if a[0]==200 and b[0] in (404,500): same+=1
+    else: diff+=1; print("DIFFERENT",name,"\n   Rails",a[0],"and compiled code",b[0],"which should have left it to Rails")
+for c in(A,B): c.jar={"session_id":CK}
+rails_answers("library pinned_lists, a gap in a list",get("/library/pinned_lists?n=999")); rails_answers("ledger pins, a gap in a list",get("/ledger/pins"))
