@@ -604,7 +604,7 @@ module Bor
 
     # Which of the errors compiled code raises a `rescue` takes. One that only other code raises is never met here.
     RAISED = { NotFound: "ActiveRecord::RecordNotFound", RecordInvalid: "ActiveRecord::RecordInvalid", ParameterMissing: "ActionController::ParameterMissing", BadRequest: "ActionController::BadRequest",
-               NoMethod: "NoMethodError", InvalidToken: "ActionController::InvalidAuthenticityToken", UnknownFormat: "ActionController::UnknownFormat", Database: "ActiveRecord::StatementInvalid" }
+               NoMethod: "NoMethodError", InvalidToken: "ActionController::InvalidAuthenticityToken", UnknownFormat: "ActionController::UnknownFormat", Database: "ActiveRecord::StatementInvalid", Stale: "ActiveRecord::StaleObjectError" }
     def on_begin_node(n)
       return body(n.statements) unless n.rescue_clause || n.ensure_clause || n.else_clause
       nope("ensure", n) if n.ensure_clause

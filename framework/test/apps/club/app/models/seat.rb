@@ -1,9 +1,5 @@
-# A seat in the hall. In a language of its own a module may say its name another way.
-class Seat < Data.define(:row, :name, :notes)
-  module Dressed
-    def name = dressed(:name) || super
-    def notes = (dressed(:notes) if super.any?) || super
-    private def dressed(word) = (row == "A" ? "front #{word}" : nil)
-  end
-  prepend Dressed
+# A seat in the reading room. Its row is written only by one who has read it as it stands now (a lock by version):
+# whoever comes second is told it went stale.
+class Seat < ApplicationRecord
+  validates :name, presence: true
 end

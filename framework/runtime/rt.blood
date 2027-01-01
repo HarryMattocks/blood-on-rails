@@ -14,7 +14,7 @@ namespace rt
 /// Something was raised. What, is in `Rt.err`.
 @derive(Copy) pub struct Raise {}
 
-@derive(Copy) pub enum Err { None, Elsewhere, NoRoute, Error, NotFound, NoMethod, ParameterMissing, BadRequest, InvalidToken, UnknownFormat, RecordInvalid, Database, Range, Argument, BadAddress, BadMime, Far }
+@derive(Copy) pub enum Err { None, Elsewhere, NoRoute, Error, NotFound, NoMethod, ParameterMissing, BadRequest, InvalidToken, UnknownFormat, RecordInvalid, Database, Range, Argument, BadAddress, BadMime, Far, Stale }
 
 /// A parameter: a hash, a list, or text. Children are chained by `next`; 0 is no node.
 @derive(Copy) pub struct Param { kind: u8, key: S, val: S, first: u32, last: u32, next: u32 }
@@ -1199,7 +1199,7 @@ pub fn Rt.passes(r: Rt) -> bool {
     // Where errors are reported (Sentry), one that would be is Rails' to raise again, so that it is seen there.
     if r.reports == 2 || (r.reports == 1 && !(r.err is .NotFound | .ParameterMissing | .BadRequest | .InvalidToken | .UnknownFormat)) { return true }
     if r.whole && r.wrote { return true }
-    !r.wrote && (r.rescues || r.err is .Elsewhere | .Error | .NoMethod | .Database | .Range | .Argument | .BadAddress | .BadMime)
+    !r.wrote && (r.rescues || r.err is .Elsewhere | .Error | .NoMethod | .Database | .Range | .Argument | .BadAddress | .BadMime | .Stale)
 }
 @cold pub fn Rt.elsewhere(mut r: Rt, why: str) -> Raise { r.raise(if (r.wrote && !r.whole) || r.called { .Error } else { .Elsewhere }, why) }
 

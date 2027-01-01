@@ -71,7 +71,7 @@ module Bor
           elsif (own_key = m.instance_variable_get(:@primary_key)) && (String === own_key || Symbol === own_key || Array === own_key) && own_key.to_s != "id" then "a key of its own (#{own_key.inspect})"
           elsif all.none? { _1.name == "id" && _1.type == :int } then "no id that is a whole number"
           elsif all.any? { _1.name == m.inheritance_column } then "classes that share one table"
-          elsif all.any? { _1.name == m.locking_column.to_s } then "a lock by version"
+          elsif (lk = all.find { _1.name == m.locking_column.to_s }) && m.lock_optimistically != false && !(lk.type == :int && cols(c).any? { _1.name == lk.name } && lk.default.to_s == "0" && lk.null == false) then "a lock by version that is not a whole number starting at 0, or may be nothing"
           elsif m.respond_to?(:encrypted_attributes) && m.encrypted_attributes.to_a.any? then "encrypted attributes"
           elsif m.readonly_attributes.any? then "attributes that may not change"
           elsif m.respond_to?(:audited_options) then "audits of every change (the audited gem), which are Rails' to write"
@@ -89,6 +89,11 @@ module Bor
       end
     end
     def writable!(c, node = nil) = (why = unwritable(c)) && nope("writing a #{c}: #{why}", node)
+    # The column a model locks its rows by (lock_version), when it does.
+    # (asked of the schema, not of the database: a build needs none)
+    def lock_col(c) = @app.model(c).then { |m| m.lock_optimistically != false && @app.columns(c).any? { _1.name == m.locking_column.to_s } ? m.locking_column.to_s : nil }
+    # Ways of writing that Rails gives a lock by version a part in, and that are not written here yet.
+    def unlocked!(c, what, node = nil) = lock_col(c) && nope("#{what} of a #{c}, which has a lock by version", node)
     # A record that is only made, not saved, needs less: what it starts with must be known.
     def makeable!(c, node = nil)
       m = @app.model(c)
@@ -594,17 +599,28 @@ module Bor
         emit "let m = #{w_dirty(c)}(mut cx, me)?"
         emit "if m.any() {"
         emit "if m.has(#{cols(c).index { _1.name == "id" }}) { fail cx.rt.elsewhere(\"a record given another id\") }" if cols(c).any? { _1.name == "id" }
+        # A lock by version (ActiveRecord::Locking::Optimistic): the version goes up by one with whatever else is
+        # written, and the row is written only where the version it was read with still stands.
+        if (lk = lock_col(c))
+          emit "if m.has(#{bit(c, lk)}) { fail cx.rt.elsewhere(\"a lock's version set by hand\") }"
+          emit "let lock_was = #{a}.c_#{lk} ?? 0"
+          emit "#{a}.c_#{lk} = .Some(lock_was + 1)"
+          emit "m = m.with(#{bit(c, lk)})"
+        end
         ranges(c, "m")
         emit "let sql = cx.rt.begin()"
         emit "cx.rt.add(#{text("UPDATE \"#{t}\" SET ")})"
         emit "let sep = false"
         own.each { |k| emit "if m.has(#{bit(c, k.name)}) { if sep { cx.rt.text.push_str(\", \") }\nsep = true\ncx.rt.text.push_str(#{q("\"#{k.name}\" = #{cast_of(k)}")}) }" }
-        emit "cx.rt.add(#{text(" WHERE \"#{t}\".\"id\" = ?")})"
+        emit "cx.rt.add(#{text(" WHERE \"#{t}\".\"id\" = ?#{" AND \"#{t}\".\"#{lk}\" = ?" if lk}")})"
         emit "let st = cx.rt.sql(cx.rt.done(sql))?"
         emit "let i: i32 = 1"
         own.each { |k| emit "if m.has(#{bit(c, k.name)}) { let b = #{bind_col(c, k, "#{a}.c_#{k.name}")}\ncx.rt.bind(st, i, b)\ni += 1 }" }
         emit "cx.rt.bind(st, i, rt.int_bind(#{a}.c_id))"
+        emit "cx.rt.bind(st, i + 1, rt.Bind.Int(lock_was))" if lk
         emit "cx.rt.run(st)?"
+        # No row written: somebody else wrote it since it was read. The version is what it was again, as Rails leaves it.
+        emit "if rt.w_changed(cx.rt) != 1 { #{a}.c_#{lk} = .Some(lock_was)\nfail cx.rt.raise(.Stale, #{q("Attempted to update a stale object: #{c}.")}) }" if lk
         emit "cx.w.wrote += 1"
         emit "}"
         applied(c, me, "m", false)
@@ -612,6 +628,7 @@ module Bor
         emit "} else {"
         stamps(c).each { |n| emit "if #{a}.c_#{n} is .None { #{model_fn(c, :set, n)}(mut cx, me, .Some(cx.rt.now)) }" }
         emit "if !#{before(c, :create, me)} { return false }"
+        emit "if #{a}.c_#{lk} is .None { #{a}.c_#{lk} = .Some(0) }" if lk
         ranges(c, nil)
         emit "let given = #{a}.c_id is .Some(_)"
         emit "let sql = cx.rt.begin()"
@@ -676,6 +693,7 @@ module Bor
       @app.model(c).reflect_on_all_associations(:belongs_to).select { _1.options[:touch] }.each do |r|
         to = r.klass.name
         names = [*(r.options[:touch].to_s unless r.options[:touch] == true), *("updated_at" if stamps(to).include?("updated_at"))].uniq
+        raise Unsupported.new("touch: of #{to}, which has a lock by version", c) if lock_col(to)
         names.each { |nm| cols(to).any? { _1.name == nm && _1.type == :time } or raise Unsupported.new("touch: #{nm} of #{to}", c) }
         next if names.empty?
         fk = r.foreign_key.to_s
@@ -779,9 +797,12 @@ module Bor
           emit "true } catch { rt.Raise { .. } => { if cx.rt.jump == #{ABORT} { cx.rt.jump = 0\nfalse } else { fail rt.Raise {} } } }"
           emit "if !go { return false }"
         else @fn.lines.concat(code) end
-        emit "let st = cx.rt.sql(#{text("DELETE FROM #{tq(c)} WHERE #{cq(c, "id")} = ?")})?"
+        lk = lock_col(c)
+        emit "let st = cx.rt.sql(#{text("DELETE FROM #{tq(c)} WHERE #{cq(c, "id")} = ?#{" AND #{cq(c, lk)} = ?" if lk}")})?"
         emit "cx.rt.bind(st, 1, rt.int_bind(#{a}.c_id))"
+        emit "cx.rt.bind(st, 2, rt.Bind.Int(#{a}.c_#{lk} ?? 0))" if lk
         emit "cx.rt.run(st)?"
+        emit "if rt.w_changed(cx.rt) == 0 { fail cx.rt.raise(.Stale, #{q("Attempted to destroy a stale object: #{c}.")}) }" if lk
         emit "cx.w.wrote += 1"
         emit "#{a}.gone = true"
         run_hooks(c, :destroy, :after, me)
@@ -1630,14 +1651,18 @@ module Bor
         emit "if !#{ok.code} { fail cx.rt.raise(.Error, \"Failed to save the record\") }" if name.end_with?("!")
         return ok
       when "update_column", "update_columns" then return update_columns(me, n, args)
-      when "increment!", "decrement!", "increment", "decrement" then return step(me, n, args)
+      when "increment!", "decrement!", "increment", "decrement"
+        unlocked!(c, name, n) if name.end_with?("!")
+        return step(me, n, args)
       when "toggle", "toggle!"
         k = cols(c).find { _1.name == expr(args[0]).lit.to_s && _1.type == :bool } or nope("#{name} of #{args[0]&.slice}", n)
         writable!(c, n)
         emit "#{model_fn(c, :set, k.name)}(mut cx, #{me.code}, .Some(!(#{a}.c_#{k.name} ?? false)))"
         return me if name == "toggle"
         return hold("#{w_save(c)}(mut cx, #{me.code}, false, 0)?", :bool)
-      when "touch" then return touch(me, n, args)
+      when "touch"
+        unlocked!(c, name, n)
+        return touch(me, n, args)
       when "destroy", "destroy!"
         nope("#{name} with arguments", n) if args.any?
         ok = hold("#{w_destroy(c)}(mut cx, #{me.code})?", :bool)
@@ -1647,6 +1672,7 @@ module Bor
         return me
       when "delete"
         writable!(c, n)
+        unlocked!(c, name, n)
         emit "if #{a}.saved && !#{a}.gone { cx.rt.writes()?"
         emit "let st = cx.rt.sql(#{text("DELETE FROM #{tq(c)} WHERE #{cq(c, "id")} = ?")})?"
         emit "cx.rt.bind(st, 1, rt.int_bind(#{a}.c_id))"

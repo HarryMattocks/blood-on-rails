@@ -57,6 +57,9 @@ pub fn w_change(mut r: Rt, of: u32, head: S, values: [Bind]) -> i64 needs { Sqli
     r.run(st)?
     Sqlite.changes(r.db)
 }
+/// How many rows the last write changed: a record with a lock by version is written only where its version still
+/// stands, and no row changed says somebody else wrote it first (ActiveRecord::StaleObjectError).
+pub fn w_changed(r: Rt) -> i64 needs { Sqlite } { Sqlite.changes(r.db) }
 /// Whether the database refused the last write because the row is there already.
 pub fn w_taken(r: Rt) -> bool { r.err_msg.contains("UNIQUE constraint") || r.err_msg.contains("duplicate key") }
 /// A place inside a transaction to come back to.

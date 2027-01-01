@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2027_01_01_010000) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_01_120000) do
   create_table "action_text_rich_texts", force: :cascade do |t|
     t.text "body"
     t.datetime "created_at", null: false
@@ -151,6 +151,14 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_010000) do
     t.string "words", default: [], array: true
     t.bigint "numbers", default: [], array: true
     t.jsonb "extra", default: {}
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+  end
+
+  create_table "seats", force: :cascade do |t|
+    t.string "name", null: false
+    t.integer "taken", default: 0, null: false
+    t.integer "lock_version", default: 0, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
   end
