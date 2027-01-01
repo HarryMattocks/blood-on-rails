@@ -338,13 +338,23 @@ module Bor
         when :raise then return raise_now(n, args)
         when :format, :sprintf then return formatted(expr(args[0]), args[1..], n) if args.any?
         when :Integer, :Float, :String, :Array
+          # Integer(x, exception: false): nothing where it is no number.
+          if args.size == 2 && %i[Integer Float].include?(n.name) && args[1].is_a?(Prism::KeywordHashNode) && args[1].elements.size == 1 && (q = expr(args[1]).lit).is_a?(Hash) && q[:exception]&.lit == false
+            v = settle(expr(args[0]))
+            return NIL if v.type == :nil
+            own = n.name == :Integer ? :int : :float
+            return opt?(v.type) ? v : V.new("Option.Some(#{v.code})", opt(own)) if bare(v.type) == own
+            nope("#{n.name}(#{show(v.type)}, exception: false)", n) unless %i[str safe].include?(bare(v.type))
+            read = ->(x) { "cx.rt.#{own == :int ? "whole" : "float"}_strict(#{x})?" }
+            return hold(opt?(v.type) ? "(match #{v.code} { .Some(x) => #{read.("x")}, .None => .None })" : read.(v.code), opt(own))
+          end
           v = settle(expr(args[0])) if args.size == 1
           case v && [n.name, bare(v.type)]
           when [:String, :str], [:Integer, :int], [:Float, :float] then return v unless opt?(v.type)
           when [:String, :int], [:String, :sym], [:String, :float] then return V.new(nil, :str, nil, [v]) unless opt?(v.type)
           when [:Integer, :str]
             unless opt?(v.type)
-              r = held(hold("cx.rt.cast_whole(#{v.code})", [:opt, :int]))
+              r = held(hold("cx.rt.whole_strict(#{v.code})?", [:opt, :int]))
               emit "if !#{r.code}.is_some() { fail cx.rt.raise(.Argument, \"invalid value for Integer()\") }"
               return need(r, :Integer)
             end

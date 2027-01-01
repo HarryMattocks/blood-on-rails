@@ -48,6 +48,7 @@ Rails.application.routes.draw do
   get "ways/encoding" => "ways#encoding"
   get "ways/raw" => "ways#raw"
   get "runs" => "runs#show"
+  get "runs/kept" => "runs#kept"
   get "runs/picked" => "runs#picked"
   get "sources" => "sources#show"
   direct :club_way do |options|

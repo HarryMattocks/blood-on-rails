@@ -2,6 +2,19 @@
 class RunsController < ApplicationController
   allow_unauthenticated_access
 
+  # A hash of the record's own written into by a method, and what a save changed.
+  def kept
+    board = Board.order(:id).to_a.find { _1.layout.present? }
+    return render(plain: "no board") unless board
+    was = board.name
+    told = [ board.add_minutes(Date.new(2027, 1, 2), params[:before].to_i, params[:after].to_i), board.layout.to_json, board.saved_change_to_name.inspect ]
+    board.update!(name: params[:name].presence || "again")
+    told << board.saved_change_to_name.inspect << board.name_previous_change.inspect << board.saved_change_to_opened_on.inspect
+    board.update_columns(name: was)
+    told << board.marked(1, 3, params[:steady].present?) << Board.numbers(params[:words].to_s.split(",")).inspect
+    render plain: told.join("\n")
+  end
+
   # A name that is given once or many times, and a mark read back inside the model.
   def picked
     ids = picked_ids(params[:ids])

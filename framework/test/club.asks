@@ -104,6 +104,8 @@ for k,e in enumerate(["gzip","identity","gzip;q=0","gzip;q=0, identity;q=0","br,
     go("the encoding Rack picks %d" % k, lambda c,e=e:c.ask("GET","/ways/encoding",h={"Accept-Encoding":e}))
 for k,q in enumerate(["","?words=ant,bear,cobra,bee,dingo","?words=cobra,eclair,bat&key=word&n=3&more=x&extra=p,q","?words=bb,a,ccccc,dddddd&key=size&n=0","?words=abcde&key=none&n=1&extra=z","?words=one,two,six&key=other&n=-1","?words=one,two&key=one","?at=10.1.2.3,::1","?at=,192.168.0.9","?at=nonsense","?words=0xff,0b11z,-12_3,1__2,%20%2B7up,0x_1,0o17,-Zz9,123456789,0d9"]):
     go("runs %d" % k, get("/runs" + q))
+for k,q in enumerate(["","?before=3&after=4&steady=1","?before=3&after=0&words=12,%20-7%20,abc,4.5,1e3,12yz,,%2B3,-0.5","?after=9&name=one"]):
+    go("kept %d" % k, get("/runs/kept" + q))
 for k,q in enumerate(["","?ids=4","?ids[]=4&ids[]=2&ids[]=x&ids[]=4&least=1","?ids[]=&others=7&mark=made","?ids[]=9&others[]=1&others[]=2&mark=nonsense","?ids=&mark="]):
     go("picked %d" % k, get("/runs/picked" + q))
 go("a header given nil", get("/ways/encoding")); go("a header given a text", get("/ways/encoding?way=north"))

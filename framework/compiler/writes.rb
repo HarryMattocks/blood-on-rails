@@ -1612,6 +1612,13 @@ module Bor
       # The whole record as Rails gives it has the readable values, which only Rails can make.
       nope("#{name} of #{c}, which keeps a column encrypted", n) if !own && WHOLE.include?(name) && secrets_of(c).any?
       secret_named!(c, n, args)
+      # saved_change_to_title, title_previous_change: [what it was, what it is], or nothing where it did not change.
+      if args.empty? && !own && (m = name.match(/\Asaved_change_to_(\w+)\z/) || name.match(/\A(\w+)_previous_change\z/)) && cols(c).any? { _1.name == m[1] }
+        call = ->(x) { settle(obj_call(me, call_named(x), [], true) || nope("`#{x}` of #{c}", n)) }
+        on = call.("saved_change_to_#{m[1]}?")
+        pair = tuple([held(call.("#{m[1]}_before_last_save")), held(call.(m[1]))])
+        return hold("(if #{on.code} { Option.Some(#{pair.code}) } else { .None })", opt(pair.type))
+      end
       case name
       # clear_attribute_changes([:a, :b]): what these hold now is what they are taken to have held all along.
       when "clear_attribute_changes"

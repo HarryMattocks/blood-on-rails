@@ -1528,6 +1528,7 @@ module Bor
           r = nil
           walk(me) { |x| r = real(call_block(blk, [V.new(acc, t), x])) }
           @fn.lines = held_lines
+          nope("#{name} of a list of #{show(me.type[1])}", n) if r.nil?
           nt = join(t, r.type)
           break if nt == t
           t = nt

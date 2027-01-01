@@ -472,6 +472,17 @@ module Bor
       @fn.depth -= 1
       # Two hashes the compiler holds become one whose values are chosen when the program runs (hashes.rb).
       return either_options(c, a, x, b, y) if used && x.type == :options && y.type == :options && x.lit && y.lit
+      # (on ? 1..n : n..n): a range whose two ends are chosen.
+      if used && [x, y].all? { |v| v.type == :range && v.parts && v.parts.all? { |p| p.type == :int } }
+        ends = [0, 1].map { t = tmp; emit "let #{t}: i64 = 0"; t }
+        [[a, x], [b, y]].each { |side, v| ends.each_with_index { |t, i| side << "#{t} = #{v.parts[i].code}" } }
+        emit "if #{c} {"
+        @fn.lines.concat(a)
+        emit "} else {"
+        @fn.lines.concat(b)
+        emit "}"
+        return V.new(nil, :range, nil, ends.map { V.new(_1, :int) })
+      end
       # [idle, life] on each side, not all of one kind: each place in the list is chosen by itself.
       lists = [x, y].map { |v| v.parts[1] if v.parts && v.parts[0] == :list }
       if used && lists.all? && lists[0].size == lists[1].size && lists[0].any? && x.type != y.type
@@ -847,6 +858,8 @@ module Bor
         case n.name
         when :to_s then me = V.new(nil, :str, nil, [me]); return args.empty? ? me : nil
         when :to_i then return from_ruby(0) if me.type == :nil; return(me.type[1] == :str ? hold("(match #{me.code} { .Some(x) => cx.rt.text_int(x, 10)?, .None => 0 })", :int) : V.new("(#{me.code} ?? 0)", :int)) if %i[str int].include?(me.type[1]) && args.empty?
+          return hold("(match #{me.code} { .Some(x) => cx.rt.float_whole(x)?, .None => 0 })", :int) if me.type[1] == :float && args.empty?
+
         when :presence then v = settle(me); return hold("(if #{blank(v)} { .None } else { #{v.code} })", v.type) unless v.type == :nil
         end
       end
@@ -1010,7 +1023,7 @@ module Bor
     def float_call(me, n, args, _used)
       case n.name
       when :ceil, :floor, :round then args.empty? ? V.new("std.f64.#{n.name}(#{me.code}).to_i64()", :int) : nil
-      when :to_i then V.new("#{me.code}.to_i64()", :int)
+      when :to_i then hold("cx.rt.float_whole(#{me.code})?", :int)
       when :to_f then me
       end
     end

@@ -14,4 +14,19 @@ class Board < ApplicationRecord
   def columns = Array(layout && layout["columns"])
   def colour = layout&.dig("paint", "colour") || "white"
   def age_on(day) = opened_on ? (day - opened_on).to_i : nil
+
+  # Minutes by day, kept in the layout: what is added is written into a copy of its own.
+  def add_minutes(day, before, after)
+    days = layout.dup
+    add_to(days, day - 1, before)
+    add_to(days, day, after)
+    days.to_json
+  end
+  def marked(from, to, steady) = (steady ? from..to : to..to).reduce(0) { |bits, n| bits | (1 << n) }
+  def self.numbers(words) = words.map { |w| [ Integer(w, exception: false), Float(w, exception: false), Float(w, exception: false).to_i ] }
+
+  private
+    def add_to(days, day, minutes)
+      days[day.iso8601] = days[day.iso8601].to_i + minutes if minutes.positive?
+    end
 end

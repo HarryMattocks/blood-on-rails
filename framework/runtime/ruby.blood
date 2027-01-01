@@ -308,6 +308,66 @@ pub fn Rt.cast_whole(r: Rt, s: S) -> Option<i64> {
     }
     .Some(if neg { 0 - n } else { n })
 }
+/// Integer(text): the whole number a text is, and nothing where it is none. What Ruby reads in another way than plainly
+/// (a 0 in front is octal, 0x is hexadecimal, _ between digits) is Rails'.
+pub fn Rt.whole_strict(mut r: Rt, s: S) -> Option<i64> fails { Raise } {
+    let t = r.strip(s)
+    let b = r.view(t)
+    let i: u64 = 0
+    if b.len() == 0 { return .None }
+    let neg = b[0] == '-'
+    if b[0] == '-' || b[0] == '+' { i = 1 }
+    if i == b.len() || b[i] < '0' || b[i] > '9' { return .None }
+    // 010 is octal and 0x1f hexadecimal; 0.5 is no whole number at all.
+    let odd = b[i] == '0' && b.len() > i + 1 && ((b[i + 1] >= '0' && b[i + 1] <= '9') || b[i + 1] == '_' || b[i + 1] == 'x' || b[i + 1] == 'X' || b[i + 1] == 'b' || b[i + 1] == 'B' || b[i + 1] == 'o' || b[i + 1] == 'O' || b[i + 1] == 'd' || b[i + 1] == 'D')
+    let n: i64 = 0
+    let none = false
+    while i < b.len() && !odd && !none {
+        if b[i] == '_' { odd = true }
+        else if b[i] < '0' || b[i] > '9' { none = true }
+        else if n > 200_000_000_000_000_000 { odd = true }
+        else { n = n * 10 + (b[i] - '0').to_i64() }
+        i += 1
+    }
+    if odd { fail r.elsewhere("a whole number written in a way of Ruby's own") }
+    if none { return .None }
+    .Some(if neg { 0 - n } else { n })
+}
+/// Float(text): digits, with a point and digits after it or not, and an exponent or not; nothing where it is none.
+pub fn Rt.float_strict(mut r: Rt, s: S) -> Option<f64> fails { Raise } {
+    let t = r.strip(s)
+    let b = r.view(t)
+    let i: u64 = 0
+    if b.len() > 0 && (b[0] == '-' || b[0] == '+') { i = 1 }
+    if i == b.len() || ((b[i] < '0' || b[i] > '9') && b[i] != '.') { return .None }
+    let from = i
+    while i < b.len() && b[i] >= '0' && b[i] <= '9' { i += 1 }
+    let ok = i > from
+    if i < b.len() && b[i] == '.' { let p = i + 1
+        i = p
+        while i < b.len() && b[i] >= '0' && b[i] <= '9' { i += 1 }
+        if i == p { ok = false } }
+    if ok && i < b.len() && (b[i] == 'e' || b[i] == 'E') { i += 1
+        if i < b.len() && (b[i] == '-' || b[i] == '+') { i += 1 }
+        let p = i
+        while i < b.len() && b[i] >= '0' && b[i] <= '9' { i += 1 }
+        if i == p { ok = false } }
+    if ok && i == b.len() && b.len() < 40 {
+        let own = r.owned(t)
+        let k: u64 = if b[0] == '+' { 1 } else { 0 }
+        return match (try std.num.parse_f64(own[k..own.len()])) { .Ok(f) => .Some(f), .Err(_) => fail r.elsewhere("a number with a point written in a way of Ruby's own") }
+    }
+    // A letter that no number has in it: none. Anything nearer to one is Ruby's to judge.
+    let none = false
+    for c in b { if !((c >= '0' && c <= '9') || c == '.' || c == '_' || c == '+' || c == '-' || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == 'x' || c == 'X' || c == 'p' || c == 'P') { none = true } }
+    if none { return .None }
+    fail r.elsewhere("a number with a point written in a way of Ruby's own")
+}
+/// Float#to_i, where the number fits.
+pub fn Rt.float_whole(mut r: Rt, f: f64) -> i64 fails { Raise } {
+    if !(f < 9.0e17 && f > 0.0 - 9.0e17) { fail r.elsewhere("a number with a point that is too large to be kept whole") }
+    f.to_i64()
+}
 /// A number as text of at least `width` characters, filled with zeros or spaces at the front.
 pub fn Rt.padded(mut r: Rt, n: i64, width: u64, zeros: bool) -> S {
     let d = "$n"

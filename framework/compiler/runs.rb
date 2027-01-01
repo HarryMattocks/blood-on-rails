@@ -11,6 +11,8 @@ module Bor
 
     # record.public_send(READERS[key]): each name the constant hash holds is compiled, and the one it says is asked.
     def typed_call(me, n, args, used)
+      # bits | flag, where bits may be nil: an error of Ruby's own when it is.
+      return typed_call(need(me, n.name), n, args, used) if me.type == [:opt, :int] && %i[| & ^ << >> ~ []].include?(n.name)
       return super unless %i[public_send send __send__].include?(n.name) && args.any?
       # public_send(reply ? :append : :prepend, ...): one of two, by a test.
       if (two = one_of_two(args[0]))
@@ -100,6 +102,27 @@ module Bor
       emit "#{r} = #{as_any(list, t).code}"
       emit "}"
       V.new(r, t)
+    end
+
+    # request.authorization: what the browser sent under that name.
+    def request_call(me, n, args, used)
+      return super unless n.name == :authorization && args.empty? && n.block.nil?
+      (@headers ||= {})["authorization"] = true
+      hold("cx.rt.header(\"authorization\")", [:opt, :str])
+    end
+    # bits | flag, bits & flag, bits ^ flag.
+    def int_call(me, n, args, used)
+      return super unless %i[| & ^].include?(n.name) && args.size == 1 && n.block.nil? && me.type == :int
+      b = need(settle(expr(args[0])), n.name)
+      nope("`#{n.name}` of an Integer and #{show(b.type)}", n) unless b.type == :int
+      a, b = hold(me.code, :int), hold(b.code, :int)
+      hold("(#{a.code} #{n.name} #{b.code})", :int)
+    end
+    # (1..5).reduce(bits) { |b, n| b | (1 << n) }: as its list.
+    def range_call(me, n, args, used)
+      return super unless %i[reduce inject each_with_object].include?(n.name)
+      list = typed_call(me, Hashes::Rewritten.new(n, [], nil, :to_a), [], true) or return super
+      list_call(settle(list), n, args, used)
     end
 
     def list_call(me, n, args, used)
