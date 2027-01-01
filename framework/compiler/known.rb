@@ -176,10 +176,12 @@ module Bor
     #   rel.joins(videos.join(watched, Arel::Nodes::OuterJoin).on(watched[:content_id].eq(videos[:id])).join_sources)
     #
     # Nothing of the request is in it, so it is the same for every request: Arel itself puts it together while
-    # compiling, and the join is the SQL Arel writes for it. Only what builds a query is asked of Arel (BUILDS):
-    # nothing that would run one.
+    # compiling, and the join is the SQL Arel writes for it (relations.rb arel_sql: no connection is asked). Only what
+    # builds a query is asked of Arel (BUILDS), nothing that would run one; and the model's own part (where of plain
+    # values, group, select) is made from its table as db/schema.rb has it, not by Active Record.
     BUILDS = %i[where not group select order reorder distinct having from arel as arel_table join outer_join on eq not_eq gt gteq lt lteq and or [] join_sources desc asc project sql].freeze
     NOT_BUILT = Object.new.freeze
+    Asked = Struct.new(:model, :table, :wheres, :groups, :picks)
     # A query turned into Arel (`.arel`) is where this begins; a table and its columns (arel_table[:name]) are
     # relations.rb's, and what is made here is held as those are (:arel).
     def arel_mentioned?(x, names = false)
@@ -215,13 +217,37 @@ module Bor
       when Prism::CallNode
         no.() if x.block || x.safe_navigation? || x.receiver.nil? || !BUILDS.include?(x.name)
         recv = arel_at(x.receiver)
-        builder = recv == Arel || (recv.is_a?(Class) && recv < ActiveRecord::Base) || recv.is_a?(ActiveRecord::Relation) || recv.is_a?(Arel::Nodes::Node) || recv.is_a?(Arel::Table) || recv.is_a?(Arel::TreeManager) || recv.is_a?(Arel::Attributes::Attribute)
+        model = recv.is_a?(Class) && recv < ActiveRecord::Base
+        builder = recv == Arel || model || recv.is_a?(Asked) || recv.is_a?(Arel::Nodes::Node) || recv.is_a?(Arel::Table) || recv.is_a?(Arel::TreeManager) || recv.is_a?(Arel::Attributes::Attribute)
         no.() unless builder && (x.name != :sql || recv == Arel)
         args = x.arguments&.arguments || []
         named = args.grep(Prism::KeywordHashNode)
         no.() if named.size > 1 || args.any? { _1.is_a?(Prism::SplatNode) || _1.is_a?(Prism::BlockArgumentNode) }
         pos = (args - named).map { arel_at(_1) }
         kw = named[0]&.elements&.to_h { |e| e.is_a?(Prism::AssocNode) && e.key.is_a?(Prism::SymbolNode) ? [e.key.unescaped.to_sym, arel_at(e.value)] : no.() }
+        # A model's query is put together here from its table in db/schema.rb: no database is asked, as none may be
+        # there where the app is built.
+        if model || recv.is_a?(Asked)
+          q = model ? Asked.new(recv, Arel::Table.new(@app.table(recv.name)), [], [], []) : recv.dup.tap { |d| d.wheres, d.groups, d.picks = d.wheres.dup, d.groups.dup, d.picks.dup }
+          return q.table if model && x.name == :arel_table && args.empty?
+          no.() if q.model.default_scopes.any? || (model && !%i[where group select].include?(x.name))
+          plain = ->(name) { k = cols(q.model.name).find { _1.name == name.to_s }; k && %i[int str bool].include?(k.type) && !q.model.defined_enums.key?(name.to_s) ? q.table[name.to_sym] : no.() }
+          case x.name
+          when :where
+            no.() unless pos.empty? && kw && kw.values.all? { |v| v.is_a?(String) || v.is_a?(Integer) || v == true || v == false || v.nil? }
+            kw.each { |k, v| q.wheres << plain.(k).eq(v) }
+          when :group then pos.each { |g| q.groups << (g.is_a?(Symbol) ? plain.(g) : no.()) }; no.() if kw || pos.empty?
+          when :select then pos.each { |g| q.picks << (g.is_a?(Symbol) ? plain.(g) : g.is_a?(Arel::Nodes::SqlLiteral) ? g : no.()) }; no.() if kw || pos.empty?
+          when :arel
+            no.() unless args.empty?
+            m = q.table.project(*(q.picks.empty? ? [q.table[Arel.star]] : q.picks))
+            q.wheres.each { m.where(_1) }
+            m.group(*q.groups) if q.groups.any?
+            return m
+          else no.()
+          end
+          return q
+        end
         begin
           kw ? recv.public_send(x.name, *pos, **kw) : recv.public_send(x.name, *pos)
         rescue StandardError
@@ -249,8 +275,7 @@ module Bor
         end
       end
       if n.name == :joins && n.receiver && n.block.nil? && a&.size == 1 && arel_mentioned?(a[0], true) && !(r = built_arel(a[0])).equal?(NOT_BUILT) && r.is_a?(Array) && r.any? && r.all?(Arel::Nodes::Join)
-        c = ActiveRecord::Base.respond_to?(:lease_connection) ? ActiveRecord::Base.lease_connection : ActiveRecord::Base.connection
-        sql = r.map { |j| c.visitor.accept(j, Arel::Collectors::SubstituteBinds.new(c, Arel::Collectors::SQLString.new)).value }.join(" ")
+        sql = r.map { |j| arel_sql(j) }.join(" ")
         return super(n.copy(arguments: n.arguments.copy(arguments: [given(from_ruby(sql), a[0])])), used:)
       end
       super
