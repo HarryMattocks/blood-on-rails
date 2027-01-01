@@ -126,6 +126,7 @@ for _a in [None,"text/html","application/json","text/plain","image/png","text/ht
            "*/*;q=0.1, text/html","text/xml, application/xml","application/rss+xml, application/xml","text/xml;q=0.5, text/html;q=0.6","application/xml;q=0.9, application/atom+xml;q=0.9, text/html;q=0.1","text/html;level=1, application/json"]:
     go("the format as a text, "+str(_a), lambda c,a=_a:c.ask("GET","/ways/format_name",h=({"Accept":a} if a is not None else {})))
 go("a hash by identity", get("/ways/seen"))
+for _q in ["", "?n=3", "?reload=1"]: go("what a page provides "+_q, get("/ways/provided"+_q))
 go("the format as a text, by a script", lambda c:c.ask("GET","/ways/format_name",h={"X-Requested-With":"XMLHttpRequest"}))
 go("the format as a text, by a script that says what it takes", lambda c:c.ask("GET","/ways/format_name",h={"X-Requested-With":"XMLHttpRequest","Accept":"text/html, */*"}))
 # A whole family of kinds (text/*), or only kinds Rails has no name for: Rails'.

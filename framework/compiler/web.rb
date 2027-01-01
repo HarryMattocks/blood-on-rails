@@ -948,9 +948,17 @@ module Bor
     def do_content_for(n, args)
       name = expr(args[0]).code
       return hold("cx.rt.slot(#{name})", [:opt, :safe]) if args.size == 1 && !n.block
+      # flush: true puts the content in the place of what was there.
+      nope("content_for with options", n) if args.any?(Prism::KeywordHashNode) || args.size > 2
       v = n.block ? capture { block_content(n.block) } : (x = expr(args[1]); x.type == :safe ? x : capture { write(x) })
       emit "cx.rt.slot_add(#{name}, #{v.code})"
       NIL
+    end
+    # provide(name, content) or provide(name) { ... }: added to what the page holds under the name, as content_for adds
+    # it (Turbo's turbo_exempts_page_from_preview); it gives nil. A page that streams would send it at once: Rails'.
+    def do_provide(n, args)
+      nope("provide with nothing to add", n) unless (args.size == 2 || (args.size == 1 && n.block)) && !args.any?(Prism::KeywordHashNode)
+      do_content_for(n, args)
     end
     def do_notice(_n, _a) = hold("cx.rt.flash_get(\"notice\")", [:opt, :str])
     def do_alert(_n, _a) = hold("cx.rt.flash_get(\"alert\")", [:opt, :str])

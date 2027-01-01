@@ -56,6 +56,7 @@ Rails.application.routes.draw do
   get "ways/kept" => "ways#kept"
   get "ways/format_name" => "ways#format_name"
   get "ways/seen" => "ways#seen"
+  get "ways/provided" => "ways#provided"
   get "runs" => "runs#show"
   get "runs/booked" => "runs#booked"
   get "runs/kept" => "runs#kept"

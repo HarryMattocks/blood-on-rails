@@ -92,6 +92,9 @@ class WaysController < ApplicationController
     render plain: "#{@seen.size} #{seen_number(a)} #{seen_number(b)} #{@seen.key?(Article.find(1))} #{@seen.fetch(a)} #{@seen.compare_by_identity?} #{a == b}"
   end
 
+  # What a page provides for its layout (provide, and Turbo's helpers that use it).
+  def provided = render(:provided, layout: false)
+
   # A page kept only where no nonce is made for it (a cache of whole pages, say): the settings asked at the start.
   def nonce
     cfg = Rails.application.config

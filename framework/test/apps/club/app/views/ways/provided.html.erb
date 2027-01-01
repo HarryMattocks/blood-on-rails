@@ -1,0 +1,3 @@
+<% provide :title, "Provided" %><% provide(:side) do %>aside <%= params[:n] %><% end %><%= turbo_exempts_page_from_preview %><%= turbo_exempts_page_from_cache %><% turbo_page_requires_reload if params[:reload] %>
+<p><%= content_for(:title) %> | <%= content_for(:side) %> | <%= content_for(:head) %> | <%= content_for?(:head) %></p>
+<% provide :title, "<b>again</b>" %><p><%= content_for(:title) %></p>
