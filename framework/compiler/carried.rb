@@ -22,7 +22,7 @@ module Bor
     # A lambda sees a name change after it was written; what is kept here does not. So each name must be given its
     # value once, before the lambda.
     def steady_names(node, names, from, file)
-      root = from || @app.views.values.find { !_1.is_a?(String) && _1.file == file }&.ast
+      root = from || @app.views.values.find { !_1.is_a?(String) && !_1.is_a?(Array) && _1.file == file }&.ast
       nope("a lambda that is kept, from here", node) unless root || names.empty?
       return if names.empty?
       writes = Hash.new { |h, k| h[k] = [] }

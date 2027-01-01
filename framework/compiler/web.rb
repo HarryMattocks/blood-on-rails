@@ -355,7 +355,7 @@ module Bor
         end
         emit "cx.rt.ctype = #{q({ "html" => "text/html; charset=utf-8", "json" => "application/json; charset=utf-8", "turbo_stream" => "text/vnd.turbo-stream.html; charset=utf-8" }[f] || "#{Mime[f] || nope("a template for #{f}", node)}; charset=utf-8")}"
       end
-      emit "} else { fail cx.rt.raise(.UnknownFormat, \"no template for this format\") }" unless @fn.format
+      emit "} else { fail cx.rt.no_format(\"no template for this format\") }" unless @fn.format
       emit "cx.rt.performed = true"
     end
     def template(path, format, locals = {}, cls = @fn.raw_cls)
@@ -375,7 +375,7 @@ module Bor
     def do_respond_to(n, _args)
       f = n.block.parameters.parameters.requireds[0].name
       scope({ f => V.new("0", :format) }) { body(n.block.body) }
-      emit "if !cx.rt.performed { fail cx.rt.raise(.UnknownFormat, \"no answer in this format\") }"
+      emit "if !cx.rt.performed { fail cx.rt.no_format(\"no answer in this format\") }"
       NIL
     end
     def format_call(_me, n, _args, _used)
@@ -454,16 +454,18 @@ module Bor
           m = nil
           case filter
           when Symbol
-            if filter == :verify_authenticity_token && kind == :before
+            if filter == :verify_authenticity_token && kind == :before && !@app.find_def(k, filter)
               # Rails 8.2: it only marks that it ran; the check is verify_request_for_forgery_protection's (forgery82.rb).
               next chain.(i + 1) if forgery82?
-              if_guarded { emit("cx.rt.verify_csrf()?") }
-              next chain.(i + 1)
-            end
-            if forgery82? && %i[verify_request_for_forgery_protection append_sec_fetch_site_to_vary_header].include?(filter) && !@app.find_def(k, filter)
+              # Rails 8.1: a GET is marked for the check of what it answers (below), and the request is verified, under
+              # the callback's own conditions.
+              run = -> { emit "cx.rt.origin_marked = cx.rt.method == \"GET\""; if_guarded { emit("cx.rt.verify_csrf()?") }; NIL }
+            elsif forgery82? && %i[verify_request_for_forgery_protection append_sec_fetch_site_to_vary_header].include?(filter) && !@app.find_def(k, filter)
               run = forgery82_run(filter, kind, k, list, i)
+            elsif filter == :verify_same_origin_request && kind == :after && !@app.find_def(k, filter)
+              # JavaScript answered to a GET it marked, and not asked for by a script of the page's own: Rails refuses it.
+              run = -> { emit "cx.rt.same_origin_js()?"; NIL }
             else
-              next chain.(i + 1) if %i[verify_same_origin_request].include?(filter)
               m = @app.find_def(k, filter)
               # One of Rails' own, such as no_store.
               raise Unsupported.new("the #{kind} callback #{filter}", cls) unless m || (kind != :around && %i[no_store expires_now reset_session].include?(filter) && respond_to?(:"do_#{filter}", true))
@@ -603,6 +605,8 @@ module Bor
       when :format then V.new("0", :request_format)
       when :user_agent then hold("cx.rt.str(cx.rt.agent)", :str)
       when :host_with_port then hold("cx.rt.host_with_port()", :str)
+      when :optional_port then hold("cx.rt.optional_port()", [:opt, :int])
+      when :protocol then hold("cx.rt.protocol_s()", :str)
       # A compiled app stands at the root (an app with a relative_url_root is not compiled, app.rb): SCRIPT_NAME is "".
       when :script_name then from_ruby("")
       when :content_security_policy then request_csp(n)

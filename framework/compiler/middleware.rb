@@ -188,7 +188,7 @@ module Bor
       when "ActionDispatch::ShowExceptions"
         # As in Rails: an error becomes its page here, and the middleware outside this one see that page.
         put name, ["let ok = try { #{go}", "true } catch { rt.Raise { .. } => false }", "if !ok {", "if cx.facts.conf.engine && cx.rt.passes() { fail rt.Raise {} }", "cx.rt.undo_tx()",
-                   "let page = cx.rt.failed_answer(cx.facts.conf)", "cx.mw.take(move page)", "}"]
+                   "let page = cx.rt.failed_answer(cx.facts.conf)", "cx.mw.take(move page)", "cx.mw.paged_now()", "}"]
       when "ActionDispatch::HostAuthorization" then (h = hosts).empty? ? nn : put(name, [*h, go])
       when "ActionDispatch::ContentSecurityPolicy::Middleware" then @app.config.content_security_policy ? put(name, [go, "let _ = #{csp}(mut cx)?"]) : nn
       when "ActionDispatch::PermissionsPolicy::Middleware" then @app.config.permissions_policy ? put(name, [go, *permissions]) : nn

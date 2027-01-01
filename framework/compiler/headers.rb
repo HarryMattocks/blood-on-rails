@@ -42,8 +42,9 @@ module Bor
     def header_out(name, v, n)
       nope("the header set-cookie", n) if name == "set-cookie"
       v = settle(v)
-      return (emit("cx.rt.head_drop(#{q(name)})"); NIL) if v.type == :nil
-      if opt?(v.type) then some(v, -> { emit "cx.rt.head_drop(#{q(name)})" }) { |x| header_out(name, x, n) }; return v end
+      # Rack 3 keeps a header given nil, and the server writes it empty (`response.headers["X-Rev"] = nil`).
+      return (emit("cx.rt.head_set(#{q(name)}, rt.S { v: 0 })?"); NIL) if v.type == :nil
+      if opt?(v.type) then some(v, -> { emit "cx.rt.head_set(#{q(name)}, rt.S { v: 0 })?" }) { |x| header_out(name, x, n) }; return v end
       s = settle(v.type == :int ? V.new(nil, :str, nil, [v]) : v)
       nope("the header #{name} from #{show(v.type)}", n) unless %i[str safe sym].include?(s.type)
       emit "cx.rt.head_set(#{q(name)}, #{s.code})?"

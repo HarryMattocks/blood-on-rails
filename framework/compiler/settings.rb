@@ -561,7 +561,7 @@ module Bor
           nope("default_url_options #{k} of #{show(v.type)}") unless %i[str safe].include?(t) || (k == :port && t == :int)
           v = held(v)
           x = tmp
-          as = ->(c) { t == :int ? settle(V.new(nil, :str, nil, [V.new(c, :int)])).code : c }
+          as = ->(c) { t == :int ? "cx.rt.digits_str(#{c}, 1)" : c }
           opt?(v.type) ? "(match #{v.code} { .Some(#{x}) => Option<rt.S>.Some(#{as.(x)}), .None => .None })" : "Option<rt.S>.Some(#{as.(v.code)})"
         end
         return hold("cx.rt.link_base_or_own(#{some.(:protocol)}, #{some.(:host)}, #{some.(:port)})?", :str)

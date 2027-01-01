@@ -141,7 +141,9 @@ module Bor
             end
             out << "cx.rt.own = #{@app.routes.index { _1.equal?(r) } || 4_294_967_295}"
             out << "cx.rt.worth(#{@route_no = (@route_no || -1) + 1})?" if f[0]
-            out << (f[0] ? "return #{f[0]}(mut cx)?" : "cx.rt.lit(#{q(%(<!DOCTYPE html><html><body style="background-color: green"></body></html>))})\ncx.rt.ctype = \"text/html; charset=utf-8\"\nreturn .None")
+            # The health page: its body, and what its callbacks add (Rails 8.2's forgery protection, to Vary).
+            site = !f[0] && defined?(Rails::HealthController) && Rails::HealthController._process_action_callbacks.any? { _1.kind == :after && _1.filter == :append_sec_fetch_site_to_vary_header }
+            out << (f[0] ? "return #{f[0]}(mut cx)?" : "cx.rt.lit(#{q(%(<!DOCTYPE html><html><body style="background-color: green"></body></html>))})\ncx.rt.ctype = \"text/html; charset=utf-8\"#{"\ncx.rt.vary_sec_fetch()" if site}\nreturn .None")
           else out << "fail cx.rt.raise(.NoRoute, \"a route that is not compiled\")" end
           out << closing if closing
           out << "}" * mixed.size if mixed.any?

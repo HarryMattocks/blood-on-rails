@@ -51,6 +51,12 @@ module Bor
       k.is_a?(Class) && k <= ActiveRecord::Base ? k.name : nil
     end
 
+    # Whether Rails keeps */* among the formats of a browser's request (8.2 does; 8.1 takes such a request for html).
+    def keeps_all_formats?
+      ActionDispatch::Request.new(Rack::MockRequest.env_for("/", "HTTP_ACCEPT" => "text/html,application/xhtml+xml,*/*;q=0.8")).formats.map(&:to_s).include?("*/*")
+    rescue StandardError
+      true
+    end
     # Where the program opens the database without DATABASE_PATH or DATABASE_URL: the file the app's database.yml names
     # (storage/db/production.sqlite3), as Rails opens it.
     def db_file_default

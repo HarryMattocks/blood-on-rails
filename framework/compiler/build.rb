@@ -59,6 +59,8 @@ require_relative "pathnames"
 require_relative "direct_routes"
 require_relative "encodings"
 require_relative "uri_join"
+require_relative "http_auths"
+require_relative "config_ru"
 require_relative "targets"
 require_relative "known"
 require_relative "plain"
@@ -313,7 +315,7 @@ module Bor
       hdr = "x-frame-options: SAMEORIGIN\r\nx-xss-protection: 0\r\nx-content-type-options: nosniff\r\nx-permitted-cross-domain-policies: none\r\nreferrer-policy: strict-origin-when-cross-origin\r\n"
       out << learned
       out << "fn forget(mut cx: Cx) needs { rt.Sqlite } { #{kept_fields.map { |f, _| "cx.#{f} = .None" }.join("\n")}\ncx.rt.cache_forget()\ncx.rt.own_forget() }"
-      out << main_for(MAIN).sub("%PG%", pg?.to_s).sub("%STAGED%", chained?.to_s).sub("%STATIC%", Rails.application.middleware.any? { _1.name == "ActionDispatch::Static" }.to_s).sub("%REPORTS%", (respond_to?(:reports, true) ? reports : 0).to_s).sub("%KINDS%") { "[#{Mime::EXTENSION_LOOKUP.keys.map { |k| q(k.to_s) }.join(", ")}]" }.sub("%WANTED%") { "[#{(@headers || {}).keys.map { |h| q(h) }.join(", ")}]" }.sub("%ROUTES%", table.size.to_s).sub("%HEALTH%") { health(table) }.sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%WORDS%") { words_start }.sub("%BLOB%") { q(blob) }.sub("%DB_FILE%") { q(db_file_default) }
+      out << main_for(MAIN).sub("%PG%", pg?.to_s).sub("%STAGED%", chained?.to_s).sub("%STATIC%", Rails.application.middleware.any? { _1.name == "ActionDispatch::Static" }.to_s).sub("%REPORTS%", (respond_to?(:reports, true) ? reports : 0).to_s).sub("%KINDS%") { "[#{Mime::EXTENSION_LOOKUP.keys.map { |k| q(k.to_s) }.join(", ")}]" }.sub("%WANTED%") { "[#{(@headers || {}).keys.map { |h| q(h) }.join(", ")}]" }.sub("%ROUTES%", table.size.to_s).sub("%HEALTH%") { health(table) }.sub("%FRESH%", fresh.join(", ")).sub("%RESET%", reset.join("\n    ")).sub("%SESSION%") { q(@app.session_name) }.sub("%HTTPS%", @app.https?.to_s).sub("%HSTS%", @app.hsts?.to_s).sub("%REDIRECT%", @app.redirects_http?.to_s).sub("%DEFAULTS%") { q(hdr) }.sub("%WORDS%") { words_start }.sub("%BLOB%") { q(blob) }.sub("%DB_FILE%") { q(db_file_default) }.sub("%KEEPS_ALL%") { keeps_all_formats?.to_s }
       indent(out.join("\n"))
     end
     # Every literal text in the program is one that this pass put in its place. A place out of an earlier pass (code that
@@ -482,6 +484,7 @@ module Bor
       r.whole = engine
       r.wanted = %WANTED%
       r.kinds = %KINDS%
+      r.keeps_all = %KEEPS_ALL%
       r.staged = %STAGED%
       r.reports = %REPORTS%
       if std.sys.Env.var("BOR_SIGNED_KEY") is .Some(k) { r.signed_key = std.enc.hex_decode_vec(k) ?? return fatal("BOR_SIGNED_KEY is not hex") }

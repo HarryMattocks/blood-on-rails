@@ -10,7 +10,12 @@ class WaysController < ApplicationController
 
   # The encoding Rack would answer in, of those this page knows.
   def encoding
+    response.headers["X-Way"] = params[:way].presence
     render plain: Rack::Utils.select_best_encoding(%w[ gzip identity ], Rack::Utils.q_values(request.headers["Accept-Encoding"])).inspect
+  end
+
+  # A template with no handler of its own (raw.js): its text, where the request takes JavaScript.
+  def raw
   end
 
   def plain

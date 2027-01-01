@@ -2,6 +2,8 @@ module Bor
   # `"session".inquiry`: a text that answers `session?` (ActiveSupport::StringInquirer), held as the text.
   module Inquiry
     def blood(t) = t == :inquiry ? "rt.S" : super
+    # One of several kinds (`restore_authentication || bot_authentication || ...`): it is held as the text it is.
+    def unitable?(t) = t == :inquiry || super
     def zero(t) = t == :inquiry ? zero(:str) : super
     def show(t) = t == :inquiry ? "a text that answers name?" : super
     def ruby_kind(t) = t == :inquiry ? [ActiveSupport::StringInquirer] : t == :session ? [session_class] : super

@@ -47,6 +47,10 @@ pub struct Rt {
     vary_site: bool,
     // The base of links where the app's default_url_options takes what the request gives.
     link_own: S,
+    // Rails 8.2 keeps */* among a browser's formats (keeps_all); this request's Accept has it (takes_all).
+    keeps_all: bool, takes_all: bool,
+    // A GET that forgery protection marked for the check of what it answers (verify_same_origin_request).
+    origin_marked: bool,
     // Where a `return`, `next` or `break` written out in place is going (0: nowhere), and which class of error the
     // app's own `raise` raised (0: none).
     jump: u32, app_err: u32,
@@ -110,7 +114,7 @@ pub struct Rt {
 pub fn Rt.new(db: u64) -> Rt {
     let nil = S { v: 0 }
     Rt {
-        text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", own_dbs: [], csp_set: [], csp_off: false, vary_site: false, link_own: S { v: 0 }, jump: 0, app_err: 0,
+        text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", own_dbs: [], csp_set: [], csp_off: false, vary_site: false, link_own: S { v: 0 }, keeps_all: false, takes_all: false, origin_marked: false, jump: 0, app_err: 0,
         params: [], slots: [], binds: [], rels: [], given: [], unsure: false, called: false, far: "", failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", cookie_for: 0, cookie_years: 0, cookie_turns: [], cookie_seen: false, jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_read: false,
@@ -126,6 +130,7 @@ pub fn Rt.reset(mut r: Rt) {
     r.csp_set.truncate(0)
     r.csp_off = false
     r.vary_site = false
+    r.origin_marked = false
     r.own = 4_294_967_295
     r.rx_text = 18_446_744_073_709_551_615
     r.text.truncate(r.keep)

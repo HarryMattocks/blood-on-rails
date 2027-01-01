@@ -45,6 +45,15 @@ module Bor
       @views = {}
       if defined?(Turbo::Engine) && Bor.there?(f = Turbo::Engine.root.join("app/views/layouts/turbo_rails/frame.html.erb").to_s) then @views[["layouts/turbo_rails/frame", "html"]] = f end
       Dir[path("app/views/**/*.{erb,jbuilder}")].each { |f| m = f.delete_prefix(path("app/views/")).match(/\A(.+?)\.(\w+)\.(erb|jbuilder)\z/) and @views[[m[1], m[2]]] = f }
+      # A template with no handler of its own (service_worker.js) is Rails' raw one: its text as it stands. One of
+      # another handler (haml, builder) is there too, so no page takes itself for one without a template.
+      Dir[path("app/views/**/*")].each do |f|
+        next unless File.file?(f) && !f.end_with?(".erb", ".jbuilder")
+        r = f.delete_prefix(path("app/views/"))
+        if (m = r.match(/\A(.+?)\.(\w+)\z/)) && Mime::EXTENSION_LOOKUP.key?(m[2]) then @views[[m[1], m[2]]] ||= [:raw, f]
+        elsif (m = r.match(/\A(.+?)\.(\w+)\.(\w+)\z/)) then @views[[m[1], m[2]]] ||= [:other, f]
+        end
+      end
     end
 
     def path(*p) = File.join(@dir, *p)
@@ -273,7 +282,7 @@ module Bor
 
     def view(name, format)
       f = @views[[name, format]] or return nil
-      f = @views[[name, format]] = read_view(name, format, f) if f.is_a?(String)
+      f = @views[[name, format]] = read_view(name, format, f) if f.is_a?(String) || f.is_a?(Array)
       f
     end
     def view_names(name) = @views.keys.select { _1[0] == name }.map(&:last)
@@ -281,6 +290,15 @@ module Bor
     private
 
     def read_view(path, format, file)
+      if file.is_a?(Array)
+        kind, file = file
+        raise Unsupported.new("a template of a handler this program does not read", rel(file)) unless kind == :raw
+        # Raw: the text, with nothing in it taken for ERB.
+        src = Erb.new(File.read(file).gsub("<%", "<%%"), plain: true).src
+        r = Prism.parse(src)
+        raise Unsupported.new("a raw template that cannot be read", rel(file)) if r.errors.any?
+        return View.new(path, format, :erb, r.value.statements, rel(file))
+      end
       src = File.read(file)
       src = Erb.new(src, plain: ActionView::Template::Handlers::ERB.escape_ignore_list.include?(Mime[format].to_s)).src if file.end_with?(".erb")
       r = Prism.parse(src)

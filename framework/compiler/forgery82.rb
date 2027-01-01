@@ -16,6 +16,8 @@ module Bor
       return -> { NIL } unless mark
       raise Unsupported.new("verify_authenticity_token with conditions other than its check's", k.name) unless mark[2] == list[i][2]
       lambda do
+        # A GET is marked for the check of what it answers (verify_same_origin_request).
+        emit "cx.rt.origin_marked = cx.rt.method == \"GET\""
         if_guarded do
           facts.same(["forgery82", k.name], "the forgery protection of #{k.name}")
           (@headers ||= {})["sec-fetch-site"] = true

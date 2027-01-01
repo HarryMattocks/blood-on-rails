@@ -102,6 +102,8 @@ for k,q in enumerate(["ways","ways?mb=3","ways/plain","ways/plain?mb=2","ways?ho
     go("ways to a page %d" % k, get("/" + q))
 for k,e in enumerate(["gzip","identity","gzip;q=0","gzip;q=0, identity;q=0","br, gzip;q=0.5"," gzip ; q=0.3 , identity;q=0.3","gzip, *","*;q=0.5, gzip;q=0.6","gzip;q=.5,identity;q=0.50","deflate","gzip;q=0.0.9, identity;q=0.5","gzip;Q=0","GZIP",",,gzip,,",";q=1, gzip;q=0.1","gzip;q=1.5, identity;q=1.49","a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,gzip",""]):
     go("the encoding Rack picks %d" % k, lambda c,e=e:c.ask("GET","/ways/encoding",h={"Accept-Encoding":e}))
+go("a header given nil", get("/ways/encoding")); go("a header given a text", get("/ways/encoding?way=north"))
+go("a raw template, asked as a page", get("/ways/raw")); go("a raw template, asked as JavaScript", lambda c:c.ask("GET","/ways/raw",h={"Accept":"text/javascript"}))
 for k,q in enumerate(["","to=/assets/app.js","to=/assets/app.js","to=/assets/x/y-1.js","to=https://cdn.example.com/assets/z.js","to=http://cdn.example.com:8080/lib/w.js","to=/other/path?q=1","to=/assets/app.js"]):
     go("where a source comes from %d" % k, get("/sources?" + q))
 go("scripts of a rails-new head",get("/scripts")); go("scripts, HEAD",lambda c:c.ask("HEAD","/scripts"))
