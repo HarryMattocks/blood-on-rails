@@ -353,7 +353,8 @@ module Bor
       if @fn.kind == :object && @fn.me && inst?(@fn.me.type)
         r = inst_call(@fn.me, n, args, used) and return r
       end
-      return make(@fn.mod, n, args) if @fn.kind == :module && n.name == :new && n.receiver.nil? && @fn.mod.is_a?(Class) && app_class?(@fn.mod)
+      # A bare `new` in a class's own class method: the class making one of its own, a gem's class by the gem's code too.
+      return make(@fn.mod, n, args) if @fn.kind == :module && n.name == :new && n.receiver.nil? && @fn.mod.is_a?(Class) && (app_class?(@fn.mod) || app_class?(@fn.mod, true))
       super
     end
 

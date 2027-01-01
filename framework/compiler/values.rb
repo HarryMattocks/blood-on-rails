@@ -71,6 +71,22 @@ module Bor
       emit "if #{held(v).code} is .Some(#{x}) { #{r} = .Some(#{ask.(x)}) }"
       V.new(r, [:opt, :safe])
     end
+    # number_to_human_size(bytes): asked of the app's Ruby, a value of its arguments and the page's language (Rails
+    # rounds it to three figures as BigDecimal does). With options it is Rails'.
+    def do_number_to_human_size(n, args)
+      vals, o = arguments(args)
+      nope("number_to_human_size with #{o.empty? ? "#{vals.size} things" : "options"}", n) unless vals.size == 1 && o.empty?
+      v = settle(vals[0])
+      return NIL if v.type == :nil
+      nope("number_to_human_size of #{show(v.type)}", n) unless bare(v.type) == :int
+      lang = settle(by_lang { from_ruby(t_lang.to_s) })
+      ask = ->(x) { "cx.rt.ask(\"human_size\", [rt.w_int_text(mut cx.rt, #{x}), #{lang.code}])?" }
+      return hold(ask.(v.code), :safe) unless opt?(v.type)
+      r, x = tmp, tmp
+      emit "let #{r}: Option<rt.S> = .None"
+      emit "if #{held(v).code} is .Some(#{x}) { #{r} = .Some(#{ask.(x)}) }"
+      V.new(r, [:opt, :safe])
+    end
     NIL = V.new(".None", :nil).freeze
   end
   class Compiler

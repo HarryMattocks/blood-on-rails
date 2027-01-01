@@ -153,6 +153,10 @@ module Bor
       end
     end
     def typed_call(me, n, args, used)
+      # text =~ pattern where the text may be nil: nil =~ anything is nil (NilClass#=~), and leaves the last match be.
+      if n.name == :=~ && args.size == 1 && !n.safe_navigation? && opt?(me.type) && TEXT.include?(me.type[1])
+        return safe_block(settle(me)) { |x| typed_call(x, n, args, used) }
+      end
       t = bare(me.type)
       if t == :match || (t.is_a?(Array) && t[0] == :match)
         return match_call_on(need(me, n.name), n, args, used) if !%i[nil? present? blank? presence then tap itself].include?(n.name)

@@ -1,0 +1,1 @@
+<%= render partial: "ways/paged", collection: params[:list] ? Article.order(:id).limit(3).to_a.sort_by { -_1.id } : Article.order(:id).limit(3).includes(:user), as: :article %>

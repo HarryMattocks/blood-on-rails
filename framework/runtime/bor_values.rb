@@ -28,6 +28,8 @@ if ENV["BOR_VALUES"]
       # looked up in the database, so it is no value of the text alone.
       "rich_html" => ->(html) { BorValues.rich(html).to_html },
       "rich_words" => ->(html) { BorValues.rich(html).to_plain_text },
+      # number_to_human_size(bytes): the app's own words for the units, in the page's language
+      "human_size" => ->(bytes, locale) { I18n.with_locale(locale) { ActiveSupport::NumberHelper.number_to_human_size(Integer(bytes, 10)) } },
       # "person".pluralize, "people".singularize: by the app's own inflections, in English as these are without a language
       "inflect" => ->(how, word) {
         raise ArgumentError, how unless %w[pluralize singularize].include?(how)

@@ -1117,6 +1117,20 @@ module Bor
       hold("cx.rt.truncate(#{settle(s).code}, #{o[:length]&.code || 30})", :str)
     end
     def do_raw(_n, args) = expr(args[0]).then { V.new(_1.code, :safe, _1.lit, _1.parts) }
+    # h(x), html_escape(x): a text marked safe as it is; anything else as its to_s with what HTML reads escaped; nil "".
+    def do_h(n, args) = escaped_value(n, args)
+    def do_html_escape(n, args) = escaped_value(n, args)
+    def escaped_value(n, args)
+      nope("#{n.name} of #{args.size} things", n) unless args.size == 1 && !args[0].is_a?(Prism::KeywordHashNode)
+      v = settle(expr(args[0]))
+      settle(fan(held(v)) do |x|
+        next V.new(text(""), :safe) if x.type == :nil
+        next x if x.type == :safe
+        t = settle(V.new(nil, :str, nil, [x]))
+        nope("#{n.name} of #{show(x.type)}", n) unless t.type == :str
+        hold("cx.rt.escaped(#{t.code})", :safe)
+      end)
+    end
 
     def write_tag_link_to(n, args, block)
       o = options_of(args)

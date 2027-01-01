@@ -1,0 +1,1 @@
+<% [0, 1, 2, 1023, 1024, 1536, 10_240, 1_000_000, 1_048_575, 123_456_789, 5_368_709_120].each do |b| %><%= number_to_human_size(b) %>|<% end %><%= number_to_human_size(@sent) %>|<%= number_to_human_size(nil) %>|<%= @said %>

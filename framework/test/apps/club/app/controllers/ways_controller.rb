@@ -180,6 +180,29 @@ class WaysController < ApplicationController
     render plain: [ a.errors.map { |e| [ e.attribute, e.type ] }, a.errors.map { |e| ERROR_WORDS.dig(e.attribute, e.type) }.uniq, a.errors.map(&:message) ].map(&:inspect).join("\n")
   end
 
+  # A list of the app's own filled one by one, and one of another kind made from it.
+  def stacked
+    s = Article::Stack.new
+    Article.order(:id).limit((params[:n] || "3").to_i).each { |a| s << a }
+    top = s.top
+    "before 7" =~ /(\d+)/
+    found = params[:q] =~ /(\d+)/
+    render plain: [ s.size, s.titles.inspect, top.size, top.first_title.inspect, Article::Stack.new.size, s.empty?, top.last&.id, found.inspect, $1.inspect ].join("\n")
+  end
+
+  # A collection that is a list or a query, whichever the page is asked for.
+  def either = render(:either, layout: false)
+
+  # What h (html_escape) gives for each kind of thing.
+  def escaped = render(:escaped, layout: false)
+
+  # Sizes in bytes as people read them, in the page's language.
+  def sized
+    @sent = params[:b].presence&.to_i
+    @said = ActiveSupport::NumberHelper.number_to_human_size(2_500_000)
+    render :sized, layout: false
+  end
+
   # A page kept only where no nonce is made for it (a cache of whole pages, say): the settings asked at the start.
   def nonce
     cfg = Rails.application.config

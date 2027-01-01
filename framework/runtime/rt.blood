@@ -2070,6 +2070,36 @@ pub fn Rt.tag_id(mut r: Rt, s: S) -> S {
     r.done(at)
 }
 pub fn Rt.json_starts(r: Rt, s: S, c: u8) -> bool { s.len() > 0 && r.text.byte(s.from()) == c }
+/// has_json's `key?` (Rails 8.2): whether the value under the key is present?, the schema's default where the JSON
+/// has no such key, or the whole JSON is null. JSON that is no hash, or a text Ruby would judge by spaces beyond ASCII,
+/// is Rails'.
+pub fn Rt.json_key_present(mut r: Rt, doc: Option<S>, key: str, dflt: bool) -> bool fails { Raise } {
+    let .Some(d) = doc else { return dflt }
+    if d.len() == 0 || r.owned(d) == "null" { return dflt }
+    if !r.json_starts(d, '{') { fail r.elsewhere("the data of a JSON schema that is no hash") }
+    let found: Option<S> = .None
+    // The last of a name written twice, as a Hash parsed from it keeps.
+    for p in r.js_parts(d) { if r.owned(r.js_plain(p.0)?) == key { found = .Some(p.1) } }
+    let .Some(v) = found else { return dflt }
+    r.json_present(v)?
+}
+/// Ruby's present? of a JSON value.
+pub fn Rt.json_present(mut r: Rt, v: S) -> bool fails { Raise } {
+    if v.len() == 0 { fail r.elsewhere("a JSON value that is not there") }
+    let c = r.text.byte(v.from())
+    if c == 'n' || c == 'f' { return false }
+    if c == 't' || r.json_number(v, 0) { return true }
+    if c == '[' || c == '{' { return r.js_parts(v).len() > 0 }
+    if c == '"' {
+        let t = r.owned(r.js_plain(v)?)
+        for b in std.bytes.of_str(t) {
+            if b >= 128 { fail r.elsewhere("a text whose blankness Ruby judges by spaces beyond ASCII") }
+            if !(b == ' ' || b == '\t' || b == '\n' || b == 11 || b == 12 || b == '\r') { return true }
+        }
+        return false
+    }
+    fail r.elsewhere("a JSON value of a kind not read here")
+}
 pub fn Rt.json_number(r: Rt, s: S, kind: i64) -> bool {
     if s.len() == 0 { return false }
     let c = r.text.byte(s.from())

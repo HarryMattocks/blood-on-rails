@@ -43,6 +43,42 @@ module Bor
       super
     end
 
+    # Klass.new or Klass.new(list) where the class has no initialize of its own: Array's makes it empty, or with the
+    # items of the list given (a list of its own).
+    def make(k, n, args)
+      return super unless k.is_a?(Class) && k < Array && own_list?([:inst, App.name_of(k).to_s]) && !@app.find_def(k, :initialize)
+      vals, named = arguments(args)
+      nope("#{k.name}.new with #{named.any? ? "keywords" : "#{vals.size} arguments"}", n) if named.any? || vals.size > 1 || n.block
+      c = App.name_of(k).to_s
+      r = fresh(c)
+      items = if vals.empty?
+        t = @types[[:ivar, c, ITEMS]]
+        t && arr?(t) && t[1] != :nil ? new_list(t[1]) : list_of([])
+      else
+        l = settle(vals[0])
+        l = items_of(l, n) if own_list?(l.type)
+        nope("#{k.name}.new of #{show(l.type)}", n) unless arr?(l.type)
+        copy_list(l)
+      end
+      set_field(r, ITEMS, items, n, init: true)
+      r
+    end
+    # list << item where the list is one of these objects: what it holds learns the item's kind (the next pass has it).
+    def grow(n, type)
+      r = n.receiver
+      v = case r
+          when Prism::LocalVariableReadNode then @fn.vars[r.name]
+          when Prism::InstanceVariableReadNode then (@fn.kind == :object && @fn.me ? get_field(@fn.me, r.name) : nil)
+          end
+      t = v && bare(v.type)
+      if t && own_list?(t) && arr?(type)
+        learn([:ivar, t[1], ITEMS], type)
+        emit "if true { fail cx.rt.elsewhere(#{q("a list of #{t[1]} that has no room yet for what it is given")}) }"
+        return true
+      end
+      super
+    end
+
     # Inside its own methods, a bare name it does not define itself is the list's (`def titles = map(&:title)`).
     def free_call(n, args, used)
       if @fn.kind == :object && @fn.me && own_list?(@fn.me.type) && n.receiver.nil? && !@fn.vars.key?(n.name) && !@app.find_def(klass(@fn.me.type), n.name)
@@ -94,6 +130,17 @@ module Bor
     # A query rendered as a collection: Rails' renderer loads beforehand, for the records it renders, what the query
     # names, even where the query itself was told to skip that.
     def many(v, name = nil, as = nil)
+      # A list or a query, whichever it is when the page runs (`loaded? ? sort_by(...) : ordered`): each as its records.
+      if v.is_a?(V) && any?(v.type) && kinds_of(v.type).all? { |k| k.is_a?(Array) && %i[arr rel].include?(k[0]) }
+        v = settle(fan(held(settle(v))) do |x|
+          next x if arr?(x.type)
+          rel = held(x)
+          rows = hold("#{model_fn(rel.type[1], :rows)}(mut cx, #{rel.code})?", [:arr, [:obj, rel.type[1]]])
+          emit "let _ = #{model_fn(rel.type[1], :preloaded)}(mut cx, #{rel.code}, #{rows.code})?"
+          rows
+        end)
+        nope("a collection of several kinds of thing", nil) if any?(v.type)
+      end
       @own_list_render = [:plain, nil]
       if v.type.is_a?(Array) && v.type[0] == :rel
         rel = held(v)

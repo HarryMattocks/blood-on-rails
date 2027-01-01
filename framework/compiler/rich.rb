@@ -239,6 +239,7 @@ module Bor
                 number_to_human_size: :number_to_human_size, number_to_human: :number_to_human }.freeze
     def number_helper(me, n, args)
       return unless me.type.is_a?(Array) && me.type[0] == :class && me.type[1] == ActiveSupport::NumberHelper && (name = NUMBERS[n.name]) && n.block.nil?
+      nope("ActiveSupport::NumberHelper.#{n.name}", n) unless respond_to?(:"do_#{name}", true)
       vals = args.map { |a| a.is_a?(Prism::KeywordHashNode) ? a : given(held(settle(expr(a))), a) }
       r = with_ctx(ctx_now.merge(kind: :view, me: nil)) { send(:"do_#{name}", Hashes::Rewritten.new(n, vals, nil, name), vals) }
       # As a text: a helper of a page gives what is safe there, NumberHelper a plain text.
