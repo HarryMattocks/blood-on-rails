@@ -197,6 +197,19 @@ module Bor
       return yield(args) unless o.is_a?(V) && o.type == :options && o.lit.is_a?(Hash) && (m = o.lit[:method])
       with = ->(h) { [*args[0...at], given(V.new(nil, :options, h), n), *args[at + 1..]] }
       m = from_ruby(@there_said[m]).tap { |w| @maybe[w] = maybe(m) } if maybe(m) && @there_said&.key?(m)
+      # method: (set ? :delete : :post): one of two words the source spells out, by a name that is only read: two forms.
+      if m.lit.nil? && m.type != :nil && (pick = either_word(args[at]))
+        test, one, other = pick
+        c = hold(truth(settle(expr(test))), :bool).code
+        yes, = lines { @fn.depth += 1; yield(with.(o.lit.merge(method: from_ruby(one)))); @fn.depth -= 1 }
+        no, = lines { @fn.depth += 1; yield(with.(o.lit.merge(method: from_ruby(other)))); @fn.depth -= 1 }
+        emit "if #{c} {"
+        @fn.lines.concat(yes)
+        emit "} else {"
+        @fn.lines.concat(no)
+        emit "}"
+        return
+      end
       nope("a form whose method is worked out", n) unless m.type == :nil || m.lit.is_a?(Symbol) || m.lit.is_a?(String)
       there = maybe(m) or return yield(args)
       there = hold(there, :bool).code
@@ -207,6 +220,20 @@ module Bor
       emit "} else {"
       @fn.lines.concat(no)
       emit "}"
+    end
+    # The `method:` of a hash of options where it is `name ? :one : :other`: the name's node and the two words.
+    def either_word(hash)
+      return nil unless hash.is_a?(Prism::KeywordHashNode)
+      pair = hash.elements.find { _1.is_a?(Prism::AssocNode) && _1.key.is_a?(Prism::SymbolNode) && _1.key.unescaped == "method" } or return nil
+      v = pair.value
+      v = v.body.body[0] while v.is_a?(Prism::ParenthesesNode) && v.body.is_a?(Prism::StatementsNode) && v.body.body.size == 1
+      return nil unless v.is_a?(Prism::IfNode)
+      other = v.respond_to?(:subsequent) ? v.subsequent : v.consequent
+      test = v.predicate
+      plain = test.is_a?(Prism::LocalVariableReadNode) || test.is_a?(Prism::InstanceVariableReadNode) || (test.is_a?(Prism::CallNode) && test.variable_call? && @fn.vars.key?(test.name))
+      return nil unless plain && other.is_a?(Prism::ElseNode)
+      words = [v.statements, other.statements].map { |st| st && st.body.size == 1 && st.body[0].is_a?(Prism::SymbolNode) ? st.body[0].unescaped.to_sym : (return nil) }
+      [test, *words]
     end
     # remove_instance_variable(:@name) in an object's own method: it is there no more, neither set nor asked.
     def own(n, args)

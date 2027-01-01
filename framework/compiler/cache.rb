@@ -370,6 +370,23 @@ module Bor
       end
       if me.type == :mvh && %i[[] dig key? has_key? include? member?].include?(n.name) && args.size == 1 && !n.block
         k = settle(expr(args[0]))
+        # Asked by a number: it is a hash kept by numbers, or Rails answers. A number that is nil finds nothing there.
+        if (opt?(k.type) ? k.type[1] : k.type) == :int
+          h = held(from_cached(me.code, [:hash, :int, cache_plain], n))
+          ask = ->(x) { held(settle(typed_call(h, Hashes::Rewritten.new(n, [given(x, args[0])], nil, n.name), [given(x, args[0])], true))) }
+          return ask[k] unless opt?(k.type)
+          k = held(k)
+          x = tmp
+          body, r = lines { @fn.depth += 1; v = ask[V.new(x, :int)]; @fn.depth -= 1; v }
+          t = %i[[] dig].include?(n.name) ? join(r.type, :nil) : :bool
+          out = tmp
+          emit "let #{out}: #{blood(t)} = #{zero(t)}"
+          emit "if #{k.code} is .Some(#{x}) {"
+          @fn.lines.concat(body)
+          emit "#{out} = #{coerce(r, t).code}"
+          emit "}"
+          return V.new(out, t)
+        end
         nope("a hash out of the cache asked by #{show(k.type)}", n) unless %i[str sym].include?(k.type)
         at = hold("cx.rt.mv_find(#{me.code}, #{k.code}, #{k.type == :sym ? 6 : 5})", :int)
         return V.new("(#{at.code} >= 0)", :bool) unless %i[[] dig].include?(n.name)

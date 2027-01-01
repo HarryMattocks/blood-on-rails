@@ -27,6 +27,7 @@
   <p><%= mood[:word] %> <%= mood[:after] %> | <%= Tongue::Plate.motto %> | <%= Tongue::Plate.name("club") %></p>
   <%= form_with model: Article.order(:id).first, url: "/articles/1" do |f| %><%= render "tongues/choice", f: %><% end %>
   <p><%= [ *%w[spam nothing].excluding("nothing"), "other" ].map { t("tongues.reasons.#{_1}") }.join(", ") %> | <%= t("tongues.reasons.#{params[:kind] == "play" ? "other" : "spam"}") %></p>
+  <% odd = @count.odd? %><%= button_to t("tongues.here"), "/tongues", method: (odd ? :delete : :post), class: (odd ? "on" : "off") %>
   <p><%= tongue_age(@count * 1000) %> | <%= tongue_age(@count * 40) %> | <%= tongue_age(@count * 999_999) %></p>
   <%= render "tongues/motto" %>
   <% cache [ "motto", I18n.locale ] do %><%= render "tongues/motto" %><p><%= @count %></p><% end %>
