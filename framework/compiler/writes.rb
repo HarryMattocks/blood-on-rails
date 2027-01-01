@@ -420,8 +420,10 @@ module Bor
     # Runs one thing the app hung on a model: a method by name, or a block.
     def run_filter(c, f, me, what)
       if f.is_a?(SecureToken)
-        # Its random token is made by Rails: a record that is new here is Rails' to make.
-        emit "if !#{pool(c)}[#{me.code}.to_u64()].saved { fail cx.rt.elsewhere(\"a new record with a secure token (#{f.attribute})\") }"
+        # Its random token is made by Rails: a record that is new here without one of its own is Rails' to make.
+        k = cols(c).find { _1.name == f.attribute.to_s }
+        bare = k && %i[str].include?(k.type) ? " && (match #{pool(c)}[#{me.code}.to_u64()].c_#{k.name} { .Some(x) => cx.rt.blank(x), .None => true })" : ""
+        emit "if !#{pool(c)}[#{me.code}.to_u64()].saved#{bare} { fail cx.rt.elsewhere(\"a new record with a secure token (#{f.attribute})\") }"
         return NIL
       end
       if f.is_a?(Symbol)
