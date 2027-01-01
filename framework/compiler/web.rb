@@ -736,6 +736,8 @@ module Bor
         nope("a session store that is turned off", n) if defined?(ActionDispatch::Session::Disabled) && Rails.application.config.session_store == ActionDispatch::Session::Disabled
         return from_ruby(true)
       end
+      # All it holds, as a JSON text in the order Ruby's hash has it (Rt.session_hash).
+      return hold("cx.rt.session_hash()?", :json) if %i[to_hash to_h].include?(n.name) && args.empty? && !n.block
       k = q(args[0] ? spelled(expr(args[0])) || nope("the session asked by a name that is worked out", n) : "")
       case n.name
       when :[] then hold("cx.rt.session_json(#{k})", [:opt, :json])

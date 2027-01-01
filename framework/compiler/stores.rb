@@ -289,11 +289,11 @@ module Bor
     def class_call(me, n, args, used)
       if me.type[1].equal?(ActiveSupport::JSON) && %i[encode dump].include?(n.name) && args.size == 1 && !n.block
         code, v = lines { settle(expr(args[0])) }
-        if snapshot_of_rows?(v)
-          splice(code)
-          return V.new("0", :row_json)
-        end
-        nope("ActiveSupport::JSON.#{n.name} of #{show(v.type)}", n)
+        splice(code)
+        return V.new("0", :row_json) if snapshot_of_rows?(v)
+        # Anything else as to_json writes it (a record or a query as a whole is Rails').
+        nope("ActiveSupport::JSON.#{n.name} of #{show(v.type)}", n) if v.type.is_a?(Array) && %i[obj rel class].include?(v.type[0])
+        return V.new(capture { json(v.type == :options ? v : real(v)) }.code, :str)
       end
       if (made = instantiated(me, n, args)) then return made end
       return expanded_cache_key(args[0], n) if me.type[1].equal?(ActiveSupport::Cache) && n.name == :expand_cache_key && args.size == 1 && !n.block

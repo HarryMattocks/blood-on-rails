@@ -61,7 +61,7 @@ pub struct Rt {
     failed: Vec<Failed>,
     db: u64, stmts: Map<str, u64>, in_tx: bool, wrote: bool, whole: bool, lost: bool, reports: u8, cache: Cache, place: str, asked: u32, route: u64, own: u32, odds: Vec<(u32, u32)>, zones: Zones, pg: bool, rescues: bool, preload: Vec<(u32, S)>, unders: Vec<(u32, S, u32)>, unpreloaded: Vec<u32>, froms: Vec<(u32, S)>, typed: Vec<(u64, S, S)>,
     // the request
-    method: str, path: str, base: str, format: S, format_given: bool, format_sure: bool, format_odd: bool, format_every: bool, format_none: bool, strict_accept: bool, use_accept: bool,
+    method: str, path: str, base: str, format: S, format_given: bool, format_sure: bool, format_odd: bool, format_every: bool, format_none: bool, sess_keys: Vec<str>, flash_raw: str, sess_reset: bool, strict_accept: bool, use_accept: bool,
     agent: str, origin: Option<str>, token: Option<str>, none_match: Option<str>, req_id: Option<str>,
     segs: Vec<S>, cut: Option<u64>, accept: str, kinds: Vec<str>, mimes: Vec<(str, str)>, also: Vec<S>, shown: Option<S>,
     started: u64, now: i64,
@@ -118,7 +118,7 @@ pub fn Rt.new(db: u64) -> Rt {
     Rt {
         text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", own_dbs: [], csp_set: [], csp_off: false, vary_site: false, link_own: S { v: 0 }, keeps_all: false, takes_all: false, origin_marked: false, jump: 0, app_err: 0,
         params: [], slots: [], binds: [], rels: [], given: [], unsure: false, called: false, far: "", failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], unders: [], unpreloaded: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", cookie_for: 0, cookie_years: 0, cookie_turns: [], cookie_seen: false, jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
-        method: "", path: "", base: "", format: nil, format_given: false, format_sure: false, format_odd: false, format_every: false, format_none: false, strict_accept: false, use_accept: true, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
+        method: "", path: "", base: "", format: nil, format_given: false, format_sure: false, format_odd: false, format_every: false, format_none: false, sess_keys: [], flash_raw: "", sess_reset: false, strict_accept: false, use_accept: true, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_now: [], flash_order: [], flash_read: false,
         status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, json_keep: (true, true), json_kept: false, ords: [], told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, squeeze: 0, packs: 0, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, touched: false, lang: 0, words: [], tongues: 1, seen: [], seen_cut: .None, front: nil, front_key: nil, said: nil, said_key: nil,
     }
@@ -178,6 +178,9 @@ pub fn Rt.reset(mut r: Rt) {
     r.csrf = ""
     r.live = false
     r.more = []
+    r.sess_keys = []
+    r.flash_raw = ""
+    r.sess_reset = false
     r.changed = false
     r.flash_odd = false
     r.flash = []
@@ -2285,15 +2288,48 @@ pub fn Rt.tokens(mut r: Rt, s: S) -> S fails { Raise } {
 pub fn Rt.json_same(mut r: Rt, a: S, b: S) -> bool fails { Raise } {
     if r.same(a, b) { return true }
     if a.len() == 0 || b.len() == 0 { return false }
-    if r.text.byte(a.from()) != r.text.byte(b.from()) && !(r.json_number(a, 0) && r.json_number(b, 0)) { return false }
-    if r.json_number(a, 1) && r.json_number(b, 1) { return false }
-    if (r.json_starts(a, '{') || r.json_starts(a, '[')) && r.js_parts(a).len() != r.js_parts(b).len() { return false }
-    // Two texts are the same when they say the same, however each was written (\u003c for <).
-    if r.json_starts(a, '"') && r.json_starts(b, '"') {
-        let x = r.owned(a)
-        let y = r.owned(b)
-        if (try std.json.Value.parse(x)) is .Ok(p) { if (try std.json.Value.parse(y)) is .Ok(q) {
-            if p.as_str() is .Some(s) { if q.as_str() is .Some(t) { return s == t } } } }
+    let na = r.json_number(a, 0)
+    let nb = r.json_number(b, 0)
+    if na || nb {
+        if !(na && nb) { return false }
+        // Whole numbers are written one way only, but for -0; a number with a point is Ruby's to weigh.
+        let z = r.owned(a) == "-0" || r.owned(b) == "-0"
+        if r.json_number(a, 1) && r.json_number(b, 1) && !z { return false }
+        fail r.elsewhere("two JSON numbers that are written differently")
     }
-    fail r.elsewhere("two JSON values that are written differently")
+    let c = r.text.byte(a.from())
+    if c != r.text.byte(b.from()) { return false }
+    // Two texts are the same when they say the same, however each was written (\u003c for <).
+    if c == '"' {
+        let x = r.js_plain(a)?
+        let y = r.js_plain(b)?
+        return r.same(x, y)
+    }
+    if c == '[' {
+        let pa = r.js_parts(a)
+        let pb = r.js_parts(b)
+        if pa.len() != pb.len() { return false }
+        for i in 0..pa.len() { if !r.json_same(pa[i].1, pb[i].1)? { return false } }
+        return true
+    }
+    if c == '{' {
+        // A hash is the same whatever order its names stand in, as Ruby's == has it.
+        let pa = r.js_parts(a)
+        let pb = r.js_parts(b)
+        if pa.len() != pb.len() { return false }
+        let ka: Vec<S> = []
+        let kb: Vec<S> = []
+        for i in 0..pa.len() { ka.push(r.js_plain(pa[i].0)?)
+            kb.push(r.js_plain(pb[i].0)?) }
+        for i in 0..ka.len() { for j in (i + 1)..ka.len() { if r.same(ka[i], ka[j]) || r.same(kb[i], kb[j]) { fail r.elsewhere("a JSON hash with a name written twice") } } }
+        for i in 0..ka.len() {
+            let at: u64 = kb.len()
+            for j in 0..kb.len() { if at == kb.len() && r.same(ka[i], kb[j]) { at = j } }
+            if at == kb.len() { return false }
+            if !r.json_same(pa[i].1, pb[at].1)? { return false }
+        }
+        return true
+    }
+    // true, false and null are written one way each.
+    false
 }

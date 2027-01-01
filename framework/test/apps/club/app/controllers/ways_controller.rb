@@ -95,6 +95,17 @@ class WaysController < ApplicationController
   # What a page provides for its layout (provide, and Turbo's helpers that use it).
   def provided = render(:provided, layout: false)
 
+  # The whole session as a hash, in the order Ruby has it, before and after the page puts things there.
+  def sessioned
+    before = session.to_hash.deep_dup
+    session[:seen_at] = params[:n] if params[:n]
+    session.delete(:seen_at) if params[:drop]
+    session[:seen_at] = "again" if params[:again]
+    after = session.to_hash
+    id = after["session_id"].to_s
+    render plain: [ ActiveSupport::JSON.encode(after.except("_csrf_token")).sub(id, "ID"), id.size, after == before, ActiveSupport::JSON.encode([ "key", after.except("_csrf_token") ]).bytesize, after.except("session_id", "_csrf_token").keys.join(",") ].join("\n")
+  end
+
   # A page kept only where no nonce is made for it (a cache of whole pages, say): the settings asked at the start.
   def nonce
     cfg = Rails.application.config

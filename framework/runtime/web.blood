@@ -481,9 +481,11 @@ fn Rt.load_session(mut r: Rt, header: str, conf: Config) needs { crypt.Ssl } fai
     let .Object { keys, values } = v else { return }
     for i in 0..keys.len() {
         let k = keys[i].clone()
+        r.sess_keys.push(k.clone())
         if k == "session_id" { r.sid = values[i].as_str() ?? "" }
         else if k == "_csrf_token" { r.csrf = values[i].as_str() ?? "" }
         else if k == "flash" {
+            r.flash_raw = std.json.encode(values[i])
             if (try values[i].get("flashes")) is .Ok(f) { if f is .Object { keys: names, values: texts } {
                 for j in 0..names.len() { if texts[j].as_str() is .Some(t) { r.flash.push((names[j].clone(), t)) } else { r.flash_odd = true } } } else { r.flash_odd = true } }
             else { r.flash_odd = true }
@@ -1162,6 +1164,8 @@ pub fn Rt.session_drop(mut r: Rt, key: str) {
     // Nothing under a name and no name at all are the same session to Ruby.
     for i in 0..r.more.len() { if r.more[i].0 == key && r.more[i].1 != "null" { r.changed = true } }
     r.more.retain { p => p.0 != key }
+    // Put there again, it stands last, as in a Hash.
+    r.sess_keys.retain { k => k != key }
     r.live = true
     r.touched = true }
 pub fn Rt.session_set(mut r: Rt, key: str, v: S) {
@@ -1195,10 +1199,59 @@ pub fn Rt.session_set_json(mut r: Rt, key: str, json: S) fails { Raise } {
     r.changed = true
     r.more.push((key.clone(), move text))
 }
+/// session.to_hash: what the session holds, nil left out, in the order Ruby's hash has it: the cookie's names as the
+/// cookie gave them (session_id after them where the cookie had none), then what was put there since, in that order.
+/// A JSON text, each value as the cookie or the page gave it. Rails' where that order or what stands there is not
+/// known here: a session begun again, one kept in the database, and a CSRF token made in this request beside other
+/// names put there.
+pub fn Rt.session_hash(mut r: Rt) -> S needs { crypt.Ssl } fails { Raise } {
+    r.looked()
+    if !r.kept_name.is_empty() { fail r.elsewhere("the whole of a session kept in the database") }
+    if r.sess_reset { fail r.elsewhere("the whole of a session begun again") }
+    // A session with no id is given one as it is read, as Rack does (SecureRandom.hex(16)), and keeps it.
+    if r.sid.is_empty() { r.sid = std.enc.hex_str(r.rand(16)?) }
+    let o = std.bytes.Bytes.new()
+    o.push_byte('{')
+    let first = true
+    for k in r.sess_keys.clone() {
+        let v: Option<str> = if k == "session_id" { .Some(sess_json_str(r.sid.clone())) }
+            else if k == "_csrf_token" { if r.csrf.is_empty() { .None } else { .Some(sess_json_str(r.csrf.clone())) } }
+            else if k == "flash" { if r.flash_raw.is_empty() || r.flash_raw == "null" { .None } else { .Some(r.flash_raw.clone()) } }
+            else { let got: Option<str> = .None
+                for i in 0..r.more.len() { if r.more[i].0 == k && r.more[i].1 != "null" { got = .Some(r.more[i].1.clone()) } }
+                got }
+        if v is .Some(j) { if !first { o.push_byte(',') }
+            first = false
+            o.push_str(sess_json_str(k.clone()))
+            o.push_byte(':')
+            o.push_str(j) }
+    }
+    if !r.sess_keys.contains("session_id") { if !first { o.push_byte(',') }
+        first = false
+        o.push_str("\"session_id\":${sess_json_str(r.sid.clone())}") }
+    let added = false
+    for i in 0..r.more.len() { if !r.sess_keys.contains(r.more[i].0) {
+        added = true
+        if r.more[i].1 != "null" { if !first { o.push_byte(',') }
+            first = false
+            o.push_str(sess_json_str(r.more[i].0.clone()))
+            o.push_byte(':')
+            o.push_str(r.more[i].1.clone()) } } }
+    if !r.csrf.is_empty() && !r.sess_keys.contains("_csrf_token") {
+        if added { fail r.elsewhere("a CSRF token made beside other names put in the session") }
+        if !first { o.push_byte(',') }
+        o.push_str("\"_csrf_token\":${sess_json_str(r.csrf.clone())}") }
+    o.push_byte('}')
+    r.str(o.into_str_lossy())
+}
+fn sess_json_str(s: str) -> str { let o = std.bytes.Bytes.new()
+    std.json.push_str_with(mut o, s, std.json.PutStrOptions {})
+    o.into_str_lossy() }
 /// reset_session: the session begins again under a name of its own with nothing in it. Its CSRF token goes with it,
 /// and so does what the flash held; what is said or put there afterwards is in the new one. It is written with the
 /// answer, as Rails writes a session it has begun.
 pub fn Rt.session_reset(mut r: Rt) needs { crypt.Ssl } fails { Raise } {
+    r.sess_reset = true
     r.sid = std.enc.hex_str(r.rand(16)?)
     r.csrf = ""
     r.more.truncate(0)
