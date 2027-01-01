@@ -127,6 +127,9 @@ for _a in [None,"text/html","application/json","text/plain","image/png","text/ht
     go("the format as a text, "+str(_a), lambda c,a=_a:c.ask("GET","/ways/format_name",h=({"Accept":a} if a is not None else {})))
 go("a hash by identity", get("/ways/seen"))
 go("times in formats of the app's own", get("/ways/stamped"))
+go("links to lists", get("/ways/linked"))
+go("links to lists, one there", get("/ways/linked?maybe=2"))
+go("links to lists, one nil, which is an error in Rails", get("/ways/linked?maybe=999999"))
 for _n in ["1","1","2","1","2","3"]: go("a page the process keeps "+_n, get("/ways/desk?n="+_n))
 for _q in ["", "?n=1", "?n=2&drop=1", "?n=3&drop=1&again=1", "?again=1"]: go("the whole session "+_q, get("/ways/sessioned"+_q))
 _jar = "plain=a%20b; other=x+y; plain=second;noeq;  bad=%zz; sp=1 ; uni=%C3%A9;;last=%3Cb%3E"

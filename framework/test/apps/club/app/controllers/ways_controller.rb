@@ -131,6 +131,13 @@ class WaysController < ApplicationController
     render plain: [ t.to_fs(:club_stamp), t.to_formatted_s(:club_day), t.to_fs(:short), t.to_fs(:db), a.updated_at.to_fs(:club_stamp) ].join("\n")
   end
 
+  # Links to lists: a word and a record, a record and a word, and nil left out.
+  def linked
+    @article = Article.order(:id).first
+    @maybe = Article.find_by(id: params[:maybe])
+    render :linked, layout: false
+  end
+
   # A page kept only where no nonce is made for it (a cache of whole pages, say): the settings asked at the start.
   def nonce
     cfg = Rails.application.config

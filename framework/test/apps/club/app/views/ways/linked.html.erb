@@ -1,0 +1,1 @@
+<%= link_to "edit", [:edit, @article] %> <%= link_to [:edit, @article], class: "b" do %>x<% end %> <%= link_to "comments", [@article, :comments] %> <%= link_to "past nil", [:edit, @missing, @article] %> <%= link_to "with more", [:edit, @article, { anchor: "top", q: 1 }] %> <%= link_to "maybe", [:edit, @maybe] if params[:maybe] %>

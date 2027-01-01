@@ -61,6 +61,7 @@ Rails.application.routes.draw do
   get "ways/jarred" => "ways#jarred"
   get "ways/desk" => "ways#desk"
   get "ways/stamped" => "ways#stamped"
+  get "ways/linked" => "ways#linked"
   get "runs" => "runs#show"
   get "runs/booked" => "runs#booked"
   get "runs/kept" => "runs#kept"
