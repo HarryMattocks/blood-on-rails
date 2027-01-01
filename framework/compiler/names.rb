@@ -34,6 +34,7 @@ module Bor
     end
 
     def obj_call(me, n, args, used)
+      text_enum_read(me.type[1], n, args)
       c = me.type[1]
       return super unless %i[[] read_attribute].include?(n.name) && args.size == 1 && n.block.nil? && c.is_a?(String) && !@app.find_def(c, n.name)
       names = cols(c).map(&:name)
@@ -569,6 +570,77 @@ module Bor
       fact(["engine_says", k.name, n.name.to_s], "what #{k.name} says of #{n.name}", n)
     end
 
+    # What never comes to be (the name of the class of a record that is always nil) is null where JSON is written.
+    def json(v) = v.is_a?(V) && v.type == :never ? page("null") : super
+
+    # ---------- an enum whose words the table keeps as texts ----------
+
+    # enum :status, { pending: "pending", confirmed: "confirmed" } on a column of texts: the column holds the word
+    # itself, so it is read and asked as the text it is. Only a word the enum has may be asked for, written out
+    # (Rails asks for NULL when given any other); giving the column a value is Rails' (it refuses a word it does not
+    # have), and so are the methods the enum adds (confirmed?, the scopes), and an enum whose words differ from what
+    # the table keeps for them.
+    def for_column(c, k, v, node)
+      e = @app.text_enum(c, k.name) or return super
+      word = v.lit.is_a?(Symbol) || v.lit.is_a?(String) ? v.lit.to_s : nil
+      nope("#{c}##{k.name}, whose words the table keeps as texts, given #{word ? "a word it does not have" : show(v.type)}", node) unless word && e[word] == word
+      super
+    end
+    def column_set(me, k, v, node)
+      return super unless me.type.is_a?(Array) && me.type[1].is_a?(String) && @app.text_enum(me.type[1], k.name)
+      nope("#{me.type[1]}##{k.name}, whose words the table keeps as texts, given a value", node)
+    end
+    def text_enum_read(c, n, args)
+      return unless c.is_a?(String) && args.empty? && (e = @app.text_enum(c, n.name.to_s)) && e.any? { |word, kept| word != kept }
+      nope("#{c}##{n.name}, whose words are not what the table keeps for them", n)
+    end
+
+    # ---------- a setting of a gem ----------
+
+    # BugReportsClient.config.current_user_method, Sentry.configuration.environment: what the settings of a gem say
+    # under a name, read by the gem's own reader where the app is built, and the same where it is served or the
+    # compiled routes stay off. A word, a text, a whole number, true, false or nothing.
+    GEM_SETTINGS = %i[config configuration].freeze
+    def gem_setting(n)
+      r = n.receiver
+      return nil unless n.arguments.nil? && n.block.nil? && !n.safe_navigation? && r.is_a?(Prism::CallNode) && GEM_SETTINGS.include?(r.name) && r.arguments.nil? && r.block.nil? &&
+                        (r.receiver.is_a?(Prism::ConstantReadNode) || r.receiver.is_a?(Prism::ConstantPathNode)) && n.name.to_s.match?(/\A[a-z_]\w*\??\z/)
+      mod = (@app.const(r.receiver.slice.delete_prefix("::"), @fn.mod) rescue nil)
+      return nil unless mod.is_a?(Module) && mod.name && mod.respond_to?(r.name)
+      home = Object.const_source_location(mod.name)&.first.to_s
+      return nil if home.empty? || home.start_with?("#{Rails.root}/") || @app.framework?(home)
+      settings = mod.public_send(r.name)
+      return nil unless settings.respond_to?(n.name) && settings.method(n.name).arity.zero?
+      said = settings.public_send(n.name)
+      return nil unless [ Symbol, String, Integer, TrueClass, FalseClass, NilClass ].any? { said.is_a?(_1) }
+      facts.same([ "gem_setting", mod.name, r.name.to_s, n.name.to_s ], "#{mod.name}.#{r.name}.#{n.name}")
+      from_ruby(said)
+    end
+    def on_call_node(n, used: true) = gem_setting(n) || super
+    # method = Gem.config.current_user_method ... controller.respond_to?(method): a name given such a setting once,
+    # and nothing else anywhere in its method, still says it where it is read.
+    def on_local_variable_write_node(n)
+      r = super
+      said = n.value.is_a?(Prism::CallNode) ? gem_setting(n.value) : nil
+      ((@said_locals ||= {}.compare_by_identity)[@fn] ||= {})[n.name] = said.lit if said && (said.lit.is_a?(Symbol) || said.lit.is_a?(String)) && written_once?(n.name)
+      r
+    end
+    def on_local_variable_read_node(n)
+      v = super
+      said = @said_locals && @said_locals[@fn] && @said_locals[@fn][n.name]
+      said && v.lit.nil? && !v.parts ? V.new(v.code, v.type, said) : v
+    end
+    def written_once?(name)
+      d = @fn.def_node or return false
+      count = 0
+      walk = lambda do |x|
+        count += 1 if x.respond_to?(:name) && x.name == name && x.class.name.to_s.match?(/LocalVariable(Write|OrWrite|AndWrite|OperatorWrite|Target)Node\z/)
+        x.compact_child_nodes.each(&walk)
+      end
+      walk.(d)
+      count == 1
+    end
+
     # ---------- what a gem says of this one request ----------
 
     # Sentry.get_trace_propagation_meta in a page: the tags that name the request's trace, which the gem makes anew
@@ -682,9 +754,18 @@ module Bor
     # (`nil?` and whether a thing is blank are answered before a call is looked up.)
     def nil_query(me) = far_const?(me.type) ? V.new("!#{far_there(me.type).code}", :bool) : super
   end
+  # (The enums the compiler writes as numbers are those kept as numbers.)
+  module TextEnums
+    def enum(c, col) = super.then { |e| e && e.values.all?(Integer) ? e : nil }
+    def text_enum(c, col) = model(c).defined_enums[col.to_s].then { |e| e && !e.values.all?(Integer) ? e : nil }
+  end
+  class App
+    prepend TextEnums
+  end
   class Facts
     module Asks
       def self.const_there(_app, name) = !Object.const_get(name).nil?
+      def self.gem_setting(_app, mod, via, name) = Object.const_get(mod).public_send(via).public_send(name).then { _1.is_a?(Symbol) ? ":#{_1}" : _1 }
       # Sentry as compiled code can stand in for it: version 6.2, and no tracing of its own (with tracing each request
       # is a transaction that Sentry's middleware starts, ends and sends, which is more than the tags of a page).
       def self.sentry_traces(_app)

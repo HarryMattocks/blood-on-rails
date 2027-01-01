@@ -44,6 +44,11 @@ class LedgerController < ApplicationController
     if params[:how] == "nested"
       out = RoundPiece.includes(round: [ :articles ]).order(id: :desc).map { |piece| "#{piece.id} #{round_line(piece.round)}" }
     end
+    # A round's state is a word the table keeps as it is: read, and asked for by a word the enum has.
+    if params[:how] == "states"
+      out = Round.where(id: 1..4).order(:id).map { |r| "#{r.name} is #{r.state}" }
+      out << "#{Round.where(state: "open", id: 1..4).count} open, #{Round.where.not(state: :open).where(id: 1..4).pluck(:name).sort.join("+")} not"
+    end
     # One that has many through each of its many: the comments on a user's articles.
     out = User.includes(:received).order(id: :desc).map { |u| "#{u.name}: #{u.received.map(&:id).join(",")} (#{u.received.size})" } if params[:how] == "received"
     render plain: out.join("\n")
@@ -53,7 +58,9 @@ class LedgerController < ApplicationController
   # request, and a trace that came in with the request is gone on with.
   def traced
     tags = defined?(Sentry) ? Sentry.get_trace_propagation_meta : "no tracing here"
-    render html: helpers.safe_join([ helpers.tag.p(params[:n].to_s), tags.html_safe ], "\n")
+    # (and what the gem's settings say under a name: the same for as long as the server runs)
+    where = defined?(Sentry) ? "#{Sentry.configuration.environment} #{Sentry.configuration.release} #{Sentry.configuration.send_default_pii}" : "nowhere"
+    render html: helpers.safe_join([ helpers.tag.p("#{params[:n]} #{where}"), tags.html_safe ], "\n")
   end
 
   # Every field a form may have, and the tags that stand without one.

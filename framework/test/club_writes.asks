@@ -6,7 +6,7 @@ def did(name,what,**f):
 def post(name,path,f,m="POST"):
     go("ledger "+name,lambda c:c.ask("POST",path,dict(f,_method=m.lower()) if m!="POST" else f)); go("ledger rows after "+name,get("/ledger"))
 # The articles of a round, through its pieces: loaded beforehand they stand in the pieces' order, asked one round at a time as the database gives them.
-for _h in ["","included","preloaded","one&name=first","one&name=odd","one&name=empty","one&name=none","after","after&read=1","nested","received"]: go("ledger rounds "+_h,get("/ledger/rounds?how="+_h))
+for _h in ["","included","preloaded","one&name=first","one&name=odd","one&name=empty","one&name=none","after","after&read=1","nested","received","states"]: go("ledger rounds "+_h,get("/ledger/rounds?how="+_h))
 go("ledger form, whole addresses",get("/ledger/new?pic=book&far=1")); go("ledger empty",get("/ledger")); go("ledger form",get("/ledger/new"))
 E=lambda **k:{f"entry[{a}]":v for a,v in k.items()}
 post("book","/ledger",E(title="First entry",amount="12",terms="1",day="2026-12-30")); go("ledger booked, told once",get("/ledger/new")); go("ledger told no more",get("/ledger/new"))

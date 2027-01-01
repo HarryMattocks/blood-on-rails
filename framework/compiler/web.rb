@@ -1052,7 +1052,7 @@ module Bor
     def write_tag_image_tag(_n, args, _b)
       o = options_of(args)
       s = expr(args[0])
-      return image_from(settle(s), o) if s.lit.nil?
+      return image_from(settle(s), o) unless s.lit.is_a?(String)
       s = s.lit
       page "<img"
       attrs(o)
