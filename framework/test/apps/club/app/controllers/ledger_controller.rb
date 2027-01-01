@@ -634,10 +634,11 @@ class LedgerController < ApplicationController
       out << e.receipt.attached?.to_s << e.receipt.variable?.inspect << e.receipt.content_type.to_s << e.receipt.byte_size.to_s
       if e.receipt.attached?
         out << url_for(e.receipt) << rails_blob_path(e.receipt) << rails_storage_proxy_path(e.receipt) << rails_storage_redirect_url(e.receipt) << polymorphic_path(e.receipt)
+        out << rails_storage_redirect_path(e.receipt, only_path: true) << rails_storage_proxy_path(e.receipt, only_path: false)
       end
       if e.receipt.attached? && e.receipt.variable?
         small = e.receipt.variant(:thumb)
-        out << url_for(small) << rails_representation_path(small) << rails_storage_proxy_url(small) << polymorphic_url(small)
+        out << url_for(small) << rails_representation_path(small) << rails_storage_proxy_url(small) << polymorphic_url(small) << rails_storage_redirect_path(small, only_path: true)
         out << rails_representation_url(e.receipt.variant(resize_to_fill: [ 40, 40 ], format: :webp)) << rails_storage_redirect_path(e.receipt.variant(rotate: 90))
       end
       picture = e.receipt.attached? && e.receipt.variable? ? e.receipt.variant(:thumb) : nil
