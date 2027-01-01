@@ -1782,8 +1782,45 @@ module Bor
       back_or(n, to.value, args, skip: "fallback_location")
     end
     def back_or(n, to, rest, skip: nil)
-      o = rest.last.is_a?(Prism::KeywordHashNode) ? rest.last.elements.reject { _1.is_a?(Prism::AssocNode) && _1.key.respond_to?(:unescaped) && _1.key.unescaped == skip }.to_h { |e| e.is_a?(Prism::AssocNode) && e.key.is_a?(Prism::SymbolNode) ? [e.key.unescaped.to_sym, expr(e.value)] : nope("redirect back with these options", n) } : {}
+      els = rest.last.is_a?(Prism::KeywordHashNode) ? rest.last.elements.reject { _1.is_a?(Prism::AssocNode) && _1.key.respond_to?(:unescaped) && _1.key.unescaped == skip } : []
+      # `(ok ? :notice : :alert) => text`: one of two words by a name that is only read, each in its own arm.
+      two = nil
+      o = els.to_h do |e|
+        if e.is_a?(Prism::AssocNode) && e.key.is_a?(Prism::SymbolNode) then [e.key.unescaped.to_sym, expr(e.value)]
+        elsif e.is_a?(Prism::AssocNode) && two.nil? && (words = two_words(e.key))
+          two = [*words, held(settle(expr(e.value)))]
+          [:"\0two", nil]
+        else nope("redirect back with these options", n) end
+      end
+      o.delete(:"\0two")
       nope("redirect back with #{(o.keys - %i[notice alert status]).join(", ")}", n) if (o.keys - %i[notice alert status]).any? || rest.size > (rest.last.is_a?(Prism::KeywordHashNode) ? 1 : 0)
+      if two
+        test, a, b, v = two
+        nope("redirect back with #{([a, b] - %i[notice alert]).join(", ")}", n) unless ([a, b] - %i[notice alert]).empty?
+        c = hold(truth(settle(expr(test))), :bool).code
+        yes, = lines { @fn.depth += 1; back_with(n, to, o.merge(a => v)); @fn.depth -= 1 }
+        no, = lines { @fn.depth += 1; back_with(n, to, o.merge(b => v)); @fn.depth -= 1 }
+        emit "if #{c} {"
+        @fn.lines.concat(yes)
+        emit "} else {"
+        @fn.lines.concat(no)
+        emit "}"
+        return V.new("true", :bool)
+      end
+      back_with(n, to, o)
+    end
+    # The test and the two words of `(test ? :one : :other)`, where the test is a name that is only read.
+    def two_words(x)
+      x = x.body.body[0] while x.is_a?(Prism::ParenthesesNode) && x.body.is_a?(Prism::StatementsNode) && x.body.body.size == 1
+      return nil unless x.is_a?(Prism::IfNode)
+      other = x.respond_to?(:subsequent) ? x.subsequent : x.consequent
+      t = x.predicate
+      plain = t.is_a?(Prism::LocalVariableReadNode) || t.is_a?(Prism::InstanceVariableReadNode) || (t.is_a?(Prism::CallNode) && t.variable_call? && @fn.vars.key?(t.name))
+      return nil unless plain && other.is_a?(Prism::ElseNode)
+      words = [x.statements, other.statements].map { |st| st && st.body.size == 1 && st.body[0].is_a?(Prism::SymbolNode) ? st.body[0].unescaped.to_sym : (return nil) }
+      [t, *words]
+    end
+    def back_with(n, to, o)
       notices(o)
       (@headers ||= {})["referer"] = true
       from = hold("cx.rt.header(\"referer\")", [:opt, :str])

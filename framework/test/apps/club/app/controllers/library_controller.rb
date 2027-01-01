@@ -269,6 +269,12 @@ class LibraryController < ApplicationController
     redirect_to "/library/said"
   end
 
+  # Back where the request came from, with a word said as a notice or as an alert.
+  def way_back
+    ok = params[:ok].present?
+    redirect_back fallback_location: "/library/said", (ok ? :notice : :alert) => "went back #{params[:ok]}"
+  end
+
   # A list in the session that grows by what is asked for, each thing once.
   def word_list
     session[:words] = Array(session[:words]) | [ params[:w].to_s ] if params[:w]

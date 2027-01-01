@@ -183,6 +183,12 @@ module Bor
       return nil unless v.parts && %i[str sym].include?(v.type)
       v.parts.map { |p| p.is_a?(String) ? p : p.is_a?(V) && !p.parts && (p.lit.is_a?(String) || p.lit.is_a?(Symbol) || p.lit.is_a?(Integer)) ? p.lit.to_s : (return nil) }.join
     end
+    # What an option says when the source spells it out; nil when it is not given. One that is only known when the
+    # page runs is never taken for "not given": Rails writes that page.
+    def said_or_none(v, what, n)
+      return nil if v.nil? || v.type == :nil
+      v.lit.nil? ? nope("#{what} that is worked out", n) : v.lit
+    end
     def squeeze(parts) = parts.chunk_while { |a, b| a.is_a?(String) && b.is_a?(String) }.flat_map { |c| c[0].is_a?(String) ? [c.join] : c }
     def param_of(v)
       v = need(v, :to_param)
@@ -1070,9 +1076,14 @@ module Bor
     end
     def write_tag_button_to(_n, args, block)
       o = options_of(args)
-      method = (o.delete(:method)&.lit || :post).to_s
+      method = o.delete(:method)
+      nope("button_to with a method that is worked out", n) if method && method.lit.nil? && method.type != :nil
+      method = (method&.lit || :post).to_s
       to = settle(address(expr(args[block ? 0 : 1])))
-      form = o.delete(:form)&.lit || {}
+      # (a form: that is only known when the page runs is not taken for none: Rails writes that page)
+      form = o.delete(:form)
+      nope("button_to with form: that is worked out", n) if form && !form.lit.is_a?(Hash) && form.type != :nil
+      form = form&.lit || {}
       page "<form"
       css = o.delete(:form_class)
       attrs({ **form, class: form[:class] || css || "button_to" })
@@ -1178,7 +1189,7 @@ module Bor
       elsif o[:partial]
         name = o[:partial].lit
         if (c = o[:collection])
-          many(c, name, o[:as]&.lit)
+          many(c, name, said_or_none(o[:as], "as:", n))
         else partial(name, o[:locals] ? o[:locals].lit : o.except(:partial)) end
       else nope("this render", n) end
     end
@@ -1216,8 +1227,8 @@ module Bor
       o = expr(args[0]).lit
       m = o.delete(:model)
       url = o.delete(:url)
-      scope_name = o.delete(:scope)&.lit&.to_s
-      method = o.delete(:method)&.lit&.to_s
+      scope_name = said_or_none(o.delete(:scope), "scope:", n)&.to_s
+      method = said_or_none(o.delete(:method), "method:", n)&.to_s
       cls = nil
       if m
         if m.type.is_a?(Array) && m.type[0] == :arr && m.parts
