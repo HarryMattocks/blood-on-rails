@@ -1306,6 +1306,58 @@ pub fn Rt.cookie(mut r: Rt, name: S) -> Option<S> {
     if (try std.enc.push_percent_decode_form(mut un, raw)) is .Err(_) { return .None }
     .Some(r.str(un))
 }
+/// cookies.to_h: the request's cookies as Rack reads the header (pairs parted by "; ", the first of a name kept, the
+/// value form-decoded, or as it came where it cannot be; nil where there is no "="), then what this request set and
+/// deleted, in that order, as the jar's hash has it: a name set again keeps its place, one deleted and set stands last.
+/// A JSON text.
+pub fn Rt.cookies_hash(mut r: Rt) -> S fails { Raise } {
+    let names: Vec<str> = []
+    let vals: Vec<Option<str>> = []
+    let h = r.cookie_header.clone()
+    for part0 in h.split(";") {
+        let b = std.bytes.of_str(part0)
+        let i: u64 = 0
+        while i < b.len() && b[i] == ' ' { i += 1 }
+        let part = part0[i..b.len()].clone()
+        if part.is_empty() { continue }
+        let pb = std.bytes.of_str(part)
+        let eq = std.bytes.find_byte(pb, 0, pb.len(), '=')
+        let k = if eq < pb.len() { part[0..eq].clone() } else { part.clone() }
+        if names.contains(k) { continue }
+        let v: Option<str> = .None
+        if eq < pb.len() { let raw = part[eq + 1..pb.len()].clone()
+            let un = ""
+            v = .Some(if (try std.enc.push_percent_decode_form(mut un, raw)) is .Ok(_) { un } else { raw }) }
+        names.push(k)
+        vals.push(v)
+    }
+    for e in r.jar_log.clone() {
+        let at: u64 = names.len()
+        for j in 0..names.len() { if at == names.len() && names[j] == e.0 { at = j } }
+        match e.1 {
+            .Some(v0) => { let v = v0.clone()
+                if at < names.len() { vals[at] = .Some(v) } else { names.push(e.0.clone())
+                vals.push(.Some(v)) } }
+            .None => { if at < names.len() { let _ = names.remove(at) ?? fail r.elsewhere("a cookie gone twice")
+                let _ = vals.remove(at) ?? fail r.elsewhere("a cookie gone twice") } }
+        }
+    }
+    let o = std.bytes.Bytes.new()
+    o.push_byte('{')
+    for j in 0..names.len() {
+        if j > 0 { o.push_byte(',') }
+        if (try std.text.from_utf8(std.bytes.of_str(names[j]))) is .Err(_) { fail r.elsewhere("a cookie whose name is not UTF-8") }
+        o.push_str(sess_json_str(names[j].clone()))
+        o.push_byte(':')
+        match vals[j].clone() {
+            .Some(v) => { if (try std.text.from_utf8(std.bytes.of_str(v))) is .Err(_) { fail r.elsewhere("a cookie whose value is not UTF-8") }
+                o.push_str(sess_json_str(v.clone())) }
+            .None => o.push_str("null")
+        }
+    }
+    o.push_byte('}')
+    r.str(o.into_str_lossy())
+}
 /// `cookies.signed[:name]`: the value as text. A bad signature, or one past its time, reads as nil.
 /// A cookie that is there and is not signed with the key known here is not taken for "no cookie": Rails may read
 /// it (a key in rotation), so Rails answers.
@@ -1394,6 +1446,8 @@ fn Rt.cookie_line(r: Rt, mut head: std.bytes.Bytes, line: str, conf: Config) {
 pub fn Rt.cookie_set(mut r: Rt, name: S, value: S, expires: Option<i64>, rest: str) {
     let n = r.owned(name)
     let v = r.owned(value)
+    // The jar sets nothing where the cookie already has that value and no end is given (CookieJar#[]=).
+    if expires is .None { if r.cookie(name) is .Some(cur) { if r.owned(cur) == v { return } } }
     let coded = ""
     std.enc.push_percent(mut coded, v, .Component)
     let line = "$n=${coded.replace("%20", "+")}; path=/"
@@ -1402,6 +1456,7 @@ pub fn Rt.cookie_set(mut r: Rt, name: S, value: S, expires: Option<i64>, rest: s
     line.push(rest)
     r.jar.retain { c => c.0 != n }
     r.gone.retain { c => !c.starts_with("$n=") }
+    r.jar_log.push((n.clone(), .Some(v.clone())))
     r.jar.push((n, .Some(v), line))
 }
 /// `cookies.signed[...] = `: the value and, with it, until when it counts.
@@ -1424,6 +1479,7 @@ pub fn Rt.cookie_delete(mut r: Rt, name: S, rest: str) {
     if r.cookie(name) is .None { return }
     let n = r.owned(name)
     r.jar.retain { c => c.0 != n }
+    r.jar_log.push((n.clone(), .None))
     r.jar.push((n.clone(), .None, ""))
     r.gone.push("$n=; path=/; max-age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT$rest")
 }

@@ -761,6 +761,8 @@ module Bor
     # `code` says which jar: s for signed, p for permanent.
     def cookies_call(me, n, args, _used)
       kind = me.code
+      # The whole jar as a hash (Rt.cookies_hash): of the plain jar only.
+      return hold("cx.rt.cookies_hash()?", :json) if %i[to_h to_hash].include?(n.name) && args.empty? && !n.block && kind.empty?
       case n.name
       when :signed then V.new("#{kind}s", :cookies)
       when :permanent then V.new("#{kind}p", :cookies)

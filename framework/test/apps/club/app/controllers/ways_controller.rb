@@ -106,6 +106,15 @@ class WaysController < ApplicationController
     render plain: [ ActiveSupport::JSON.encode(after.except("_csrf_token")).sub(id, "ID"), id.size, after == before, ActiveSupport::JSON.encode([ "key", after.except("_csrf_token") ]).bytesize, after.except("session_id", "_csrf_token").keys.join(",") ].join("\n")
   end
 
+  # The whole cookie jar as a hash: as the request's header gave it, then what the page set and deleted, in order.
+  def jarred
+    cookies[:fresh] = "new one" if params[:set]
+    cookies[:plain] = "changed" if params[:change]
+    cookies.delete(:plain) if params[:drop]
+    cookies[:plain] = "back" if params[:back]
+    render plain: ActiveSupport::JSON.encode(cookies.to_h.except("_club_session", "session_id"))
+  end
+
   # A page kept only where no nonce is made for it (a cache of whole pages, say): the settings asked at the start.
   def nonce
     cfg = Rails.application.config

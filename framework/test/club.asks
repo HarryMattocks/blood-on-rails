@@ -127,6 +127,19 @@ for _a in [None,"text/html","application/json","text/plain","image/png","text/ht
     go("the format as a text, "+str(_a), lambda c,a=_a:c.ask("GET","/ways/format_name",h=({"Accept":a} if a is not None else {})))
 go("a hash by identity", get("/ways/seen"))
 for _q in ["", "?n=1", "?n=2&drop=1", "?n=3&drop=1&again=1", "?again=1"]: go("the whole session "+_q, get("/ways/sessioned"+_q))
+_jar = "plain=a%20b; other=x+y; plain=second;noeq;  bad=%zz; sp=1 ; uni=%C3%A9;;last=%3Cb%3E"
+def jarred(q, ck):
+    # The client's own cookies set aside: the request has only those given.
+    def f(c):
+        kept = dict(c.jar); c.jar.clear()
+        try: return c.ask("GET","/ways/jarred"+q,h={"Cookie":ck})
+        finally: c.jar.clear(); c.jar.update(kept)
+    return f
+for _q in ["", "?set=1", "?change=1", "?drop=1", "?drop=1&back=1", "?change=1&drop=1&back=1&set=1"]:
+    go("the whole cookie jar "+_q, jarred(_q, _jar))
+go("the whole cookie jar, none sent", jarred("?set=1", ""))
+go("a cookie set again to what it has", jarred("?set=1", "fresh=new+one"))
+go("a cookie set again to what it has, written otherwise", jarred("?set=1", "fresh=new%20one; plain=b"))
 # The second request reads what the first put in the cookie.
 for _a, _b in [("?n=1", ""), ("?n=1", "?n=2"), ("?n=1", "?n=2&drop=1&again=1"), ("?again=1", "?n=4")]:
     go("the whole session, from the cookie "+_a+" "+_b, lambda c,a=_a,b=_b:(c.ask("GET","/ways/sessioned"+a), c.ask("GET","/ways/sessioned"+b))[1])
