@@ -806,12 +806,12 @@ module Bor
         end
       end
     end
-    ONLY = %w[autofocus required disabled checked readonly multiple selected hidden autoplay controls async defer novalidate formnovalidate open]
     def attr(name, v, data: false)
       return page(" #{name}=\"#{ERB::Util.html_escape(v)}\"") if v.is_a?(String)
       return if v.type == :nil
       return page(" #{name}=\"#{ERB::Util.html_escape(v.lit.to_s)}\"") if v.type == :sym && v.lit
-      if ONLY.include?(name)
+      # Those Rails writes by their name alone (allowfullscreen="allowfullscreen"), as the app's own Rails lists them.
+      if attribute_flags.include?(name)
         return v.lit ? page(" #{name}=\"#{name}\"") : nil unless v.lit.nil?
         emit "if #{truth(v)} {"
         page " #{name}=\"#{name}\""
