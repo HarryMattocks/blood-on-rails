@@ -562,45 +562,131 @@ module Bor
   class Compiler
     prepend Answers
   end
-  # Which controller a path would go to.
+  # Rails.application.routes.recognize_path(path): which route a path would go to, and what its parts would be.
+  #
+  # The routes are tried on the path in their order, as the compiled router tries them on a request: the same tests,
+  # written once in a function of their own (recognize_path), with the path's parts standing where the request's do.
+  # What comes out is a number for the route and the way it was written (-1: no route, an error as in Rails; -2: a
+  # route this cannot be sure of: one with a condition on the request, a mounted app, a part that takes several
+  # parts, a rule that cannot be written here). [:controller], [:action] and a part by its name are read by that
+  # number. Only routes that answer GET are tried, as recognize_path does when no method is named.
   module Recognized
-    # Rails.application.routes.recognize_path(path)[:controller] == "name": which controller a path would go to. It
-    # can only be that controller's if it begins as one of that controller's routes begins; for any other path the
-    # answer is no. A path that does begin so is Rails' to recognize.
     def rails_app_call(me, n, args, used)
       return V.new(nil, :route_set) if n.name == :routes && args.empty? && !n.block
       super
     end
+    def blood(t) = t == :recognized ? "i64" : super
+    def show(t) = { route_set: "the app's routes", recognized: "a recognized path" }[t] || super
+    def static?(v) = v.type == :route_set || super
     def typed_call(me, n, args, used)
       if me.type == :route_set
-        nope("`#{n.name}` on the app's routes", n) unless n.name == :recognize_path && args.size == 1
-        path = held(need(settle(expr(args[0])), :recognize_path))
+        ok = n.name == :recognize_path && args.size.between?(1, 2) && !n.block
+        more = ok && args[1] ? (args[1].is_a?(Prism::KeywordHashNode) && expr(args[1]).lit) : {}
+        nope("`#{n.name}` on the app's routes", n) unless ok && more && (more.keys - [:method]).empty? && (more[:method].nil? || more[:method].lit.to_s.downcase == "get")
+        # No path at all is the root, as Rails takes it.
+        path = settle(expr(args[0]))
+        path = from_ruby("") if path.type == :nil
+        path = V.new("(#{path.code} ?? #{text("")})", :str) if path.type == [:opt, :str] || path.type == [:opt, :safe]
+        path = held(path)
         nope("recognize_path(#{show(path.type)})", n) unless %i[str safe].include?(path.type)
-        return V.new(path.code, :recognized)
+        got = hold("#{recognizer}(mut cx, #{path.code})?", :int)
+        # No route takes it: the error Rails raises, which the app may catch.
+        emit "if #{got.code} == 0 - 1 { cx.rt.app_err = #{error_id(ActionController::RoutingError)}\nfail cx.rt.raise(.Error, \"No route matches the path\") }"
+        emit "if #{got.code} < 0 { fail cx.rt.elsewhere(\"recognize_path of a path that may be a route's with a condition of its own\") }"
+        return V.new(got.code, :recognized)
       end
       if me.type == :recognized
-        k = args.size == 1 && n.name == :[] ? expr(args[0]).lit : nil
-        nope("`#{n.name}` on a recognized path: only its controller can be asked here", n) unless k == :controller
-        return V.new(me.code, :recognized_controller)
+        k = args.size == 1 && n.name == :[] && !n.block ? expr(args[0]).lit : nil
+        nope("`#{n.name}` on a recognized path", n) unless k.is_a?(Symbol)
+        return recognized_part(me, k, n)
       end
       super
     end
-    def static?(v) = %i[route_set recognized recognized_controller].include?(v.type) || super
-    def show(t) = { route_set: "the app's routes", recognized: "a recognized path", recognized_controller: "the controller of a recognized path" }[t] || super
-    def equal(a, b, no)
-      a, b = b, a if b.type == :recognized_controller
-      return super unless a.type == :recognized_controller
-      name = b.lit.is_a?(String) ? b.lit : nope("the controller of a recognized path compared with #{show(b.type)}")
-      path = V.new(a.code, :str)
-      starts = @app.routes.select { _1.controller == name }.map do |r|
-        # After a part that may be left out (a language in front), the parts that are written stand somewhere in the path.
-        segs = r.segs.drop_while { |s| s.is_a?(String) && s.start_with?("?") }
-        fixed = segs.take_while { |s| s.is_a?(String) && !s.start_with?("?", ":", "*", "(") && !s.include?(":") && !s.include?("(") }
-        nope("recognize_path for #{name}, a route of which begins with a part that is worked out") if fixed.empty?
-        "/#{fixed.join("/")}"
-      end.uniq
-      emit "if #{starts.map { "cx.rt.include(#{path.code}, #{text(_1)})" }.join(" || ")} { fail cx.rt.elsewhere(#{q("a path that may be one of #{name}'s")}) }" if starts.any?
-      V.new(no ? "true" : "false", :bool)
+    SHAPES = 8
+    def recognized_routes = @app.in_order.each_with_index.select { |r, _| r.verb.empty? || r.verb.split("|").include?("GET") }
+    # The function that tries the routes: the place of the route in their order, times SHAPES, and which of its ways.
+    def recognizer
+      key = [:recognize_path]
+      return "recognize_path" if @fns.key?(key)
+      function(key, "recognize_path", args: { path: :str }, file: "config/routes.rb", kind: :module, mod: Object) do
+        emit "let old: Vec<rt.S> = []"
+        emit "let cut = cx.rt.cut"
+        emit "cx.rt.path_aside(v_path, mut old)"
+        emit "let n = cx.rt.segs.len()"
+        emit "let got: i64 = 0 - 1"
+        recognized_routes.each do |r, at|
+          app = r.journey.app
+          conds = app.respond_to?(:constraints) ? app.constraints : (app.instance_variable_get(:@constraints) || [])
+          plain = r.controller && r.action && app.respond_to?(:dispatcher?) && app.dispatcher? && conds.empty?
+          # A redirect is passed over; anything else that is no plain route may take the path or not.
+          next if !plain && conds.empty? && app.respond_to?(:engine?) && !app.engine? && !app.dispatcher?
+          nope("recognize_path with a route written in more than #{SHAPES} ways") if r.shapes.size > SHAPES
+          r.shapes.each_with_index do |s, k|
+            sure = plain && !s.open
+            tests = ["got == 0 - 1", s.open ? "n >= #{s.parts.size}" : "n == #{s.parts.size}"]
+            s.parts.each_with_index do |p, i|
+              last = !s.open && i == s.parts.size - 1
+              if p.all?(String) then tests << (last && s.format ? "cx.rt.ends(#{i}, #{q(p.join)})" : "cx.rt.is(#{i}, #{q(p.join)})")
+              elsif p.one? && p[0].is_a?(Symbol) then tests << "cx.rt.named(#{i}, #{last && s.format}, #{r.needs.key?(p[0])})"
+              else
+                sure = false
+                tests << "cx.rt.begins(#{i}, #{q(p[0])})" if p[0].is_a?(String)
+              end
+            end
+            emit "if #{tests.join(" && ")} {"
+            closing = 0
+            r.needs.each do |name, re|
+              i = s.parts.index([name]) or next
+              test = (re.is_a?(Regexp) && fits("cx.rt.part(#{i})", re) rescue nil)
+              unless test then sure = false; next end
+              emit "if #{fits("cx.rt.segs[#{i}]", re)} { cx.rt.cut = .None }" if s.format && i == s.parts.size - 1
+              emit "if #{test} {"
+              closing += 1
+            end
+            emit "got = #{sure ? at * SHAPES + k : "0 - 2"}"
+            # Only a way that has a format may have found one: what an earlier try left is put away.
+            emit "cx.rt.cut = .None" unless s.format && s.parts.any?
+            emit "}" * (closing + 1)
+          end
+        end
+        emit "cx.rt.path_back(old, cut)"
+        V.new("got", :int)
+      end
+      "recognize_path"
+    end
+    # One thing of what was recognized, by the number of the route and its way.
+    def recognized_part(me, k, n)
+      routes = recognized_routes
+      if %i[controller action].include?(k)
+        names = Array.new(@app.in_order.size, "")
+        routes.each { |r, at| names[at] = (k == :controller ? r.controller : r.action).to_s }
+        return hold("cx.rt.line_of(#{text(names.join("\n"))}, #{me.code} / #{SHAPES})", :str)
+      end
+      # Where the part of that name stands in each route's ways: a letter for each, 'a' where it has none, 'z' where
+      # the route says the value itself (defaults: { format: :json }).
+      table = +"a" * (@app.in_order.size * SHAPES)
+      said = Array.new(@app.in_order.size, "")
+      routes.each do |r, at|
+        said[at] = r.defaults[k].to_s if r.defaults.key?(k)
+        r.shapes.each_with_index do |s, j|
+          i = s.parts.index([k])
+          table[at * SHAPES + j] = i && i < 24 ? (98 + i).chr : (i ? (nope("recognize_path's #{k}, far along a route", n)) : r.defaults.key?(k) ? "z" : "a")
+        end
+      end
+      out = tmp
+      emit "let #{out}: Option<rt.S> = .None"
+      if k == :format
+        # What stands after the dot of the last part, or what the route says.
+        emit "#{out} = cx.rt.seen_format()"
+        emit "if #{out}.is_none() && cx.rt.plural_form(#{text(table)}, #{me.code}) == 25 { #{out} = .Some(cx.rt.line_of(#{text(said.join("\n"))}, #{me.code} / #{SHAPES})) }" if table.include?("z")
+        return V.new(out, [:opt, :str])
+      end
+      return Ruby::NIL unless table.match?(/[^a]/)
+      at = tmp
+      emit "let #{at}: i64 = cx.rt.plural_form(#{text(table)}, #{me.code})"
+      emit "if #{at} == 25 { #{out} = .Some(cx.rt.line_of(#{text(said.join("\n"))}, #{me.code} / #{SHAPES})) }" if table.include?("z")
+      emit "if #{at} > 0 && #{at} < 25 { #{out} = .Some(cx.rt.seen_part((#{at} - 1).to_u64())?) }"
+      V.new(out, [:opt, :str])
     end
   end
   class Compiler

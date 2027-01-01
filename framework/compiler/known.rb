@@ -329,6 +329,17 @@ module Bor
       end
       super
     end
+    # Turbo::StreamsChannel.signed_stream_name(parts), asked by the app itself (a name for its own cable channel):
+    # the name turbo_stream_from makes of the same parts, signed with the same key (settings.rb).
+    def class_call(me, n, args, used)
+      k = me.type[1]
+      if defined?(Turbo::StreamsChannel) && k.equal?(Turbo::StreamsChannel) && n.name == :signed_stream_name && args.size == 1 && n.block.nil? &&
+         k.method(:signed_stream_name).source_location.to_a[0].to_s.match?(%r{/gems/turbo-rails-})
+        word = named_stream(settle(stream_word(expr(args[0]), n)), n)
+        return hold("cx.rt.signed_word(#{word.code}, #{fact(["stream_key"], "the key Turbo signs with", n).code})?", :str)
+      end
+      super
+    end
     # Whether objects of this class hold something no row can.
     def holds_more?(c) = (@unheld || {}).any? { |(k, _), _| k == c }
 

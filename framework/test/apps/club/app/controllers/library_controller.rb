@@ -86,6 +86,7 @@ class LibraryController < ApplicationController
     lines << "sent: #{%w[a b c].map { |k| "#{k}=#{sent[k].include?(",")}/#{sent[k].include?("p")}" }.join(" ")}"
     odd = params[:odd] == "list" ? [ year ] : params[:odd] == "text" ? year.to_s : params[:odd] == "none" ? nil : year
     lines << "in a year that may be anything: #{Circles.in_year(odd).map(&:name).join(", ")} / #{(2019..2021).cover?(odd)} / #{(..2020).include?(params[:y]&.to_i)}"
+    lines << "listens to: #{Turbo::StreamsChannel.signed_stream_name([ "circles", params[:day].to_s, year ])} #{found ? Turbo::StreamsChannel.signed_stream_name(found.slug) : "-"}"
     rules = Circles::Rules
     lines << "by a name: #{rules::ALL.size} rules, #{rules::Bright.call(Circles::ALL.first).join}, #{rules::MOST}"
     render plain: lines.join("\n")
@@ -185,7 +186,7 @@ class LibraryController < ApplicationController
     plain = I18n.transliterate(params[:word].presence || "plain words") + " / " + I18n.transliterate(params[:word].to_s, locale: :en)
     count = Article.uncached { Article.count }
     from = params.respond_to?(:to_unsafe_h) ? params.to_unsafe_h : params.to_h
-    render plain: "#{@section}: #{@loaded || "nothing loaded"}; #{plain}; #{count} articles; asked #{from[:section] || "nothing"}; a ledger page: #{ledger_page?(params[:to].to_s)}"
+    render plain: "#{@section}: #{@loaded || "nothing loaded"}; #{plain}; #{count} articles; asked #{from[:section] || "nothing"}; a ledger page: #{ledger_page?(params[:to].to_s)}; goes to #{route_of(params[:to])}"
   end
 
   # A page that asks the shelf to keep it: the shelf's keeping is Rails' to do for now.
@@ -365,6 +366,14 @@ class LibraryController < ApplicationController
   def ring = render(plain: "Ringing for #{LibraryController.network(request.remote_ip)} (#{IPAddr.new(request.remote_ip).mask(20)})")
 
   private
+    # Where a path would go: the controller, the action and the parts of the address the routes find in it.
+    def route_of(path)
+      route = Rails.application.routes.recognize_path(path.to_s.split(/[?#]/).first)
+      "#{route[:controller]}##{route[:action]} id #{route[:id] || "-"} locale #{route[:locale] || "-"} word #{route[:word] || "-"} format #{route[:format] || "-"}"
+    rescue ActionController::RoutingError
+      "nowhere"
+    end
+
     def ledger_page?(path)
       Rails.application.routes.recognize_path(URI.parse(path).path)[:controller] == "ledger"
     rescue URI::InvalidURIError, ActionController::RoutingError

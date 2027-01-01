@@ -105,6 +105,8 @@ pub struct Rt {
     lang: u64,
     // the program's texts that differ between languages: for each a row, with a place for each language (filled at the start)
     words: Vec<S>, tongues: u64,
+    // the parts of a path last asked of recognize_path, and where its format begins
+    seen: Vec<S>, seen_cut: Option<u64>,
     // the optional part in front of the page's address (/fr/...), when it was given, and its name
     front: S, front_key: S,
     // what the app's default_url_options says stands there in every link (path_params), and its name
@@ -118,7 +120,7 @@ pub fn Rt.new(db: u64) -> Rt {
         params: [], slots: [], binds: [], rels: [], given: [], unsure: false, called: false, far: "", failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", cookie_for: 0, cookie_years: 0, cookie_turns: [], cookie_seen: false, jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_read: false,
-        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, json_keep: (true, true), json_kept: false, ords: [], told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, squeeze: 0, packs: 0, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, touched: false, lang: 0, words: [], tongues: 1, front: nil, front_key: nil, said: nil, said_key: nil,
+        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, json_keep: (true, true), json_kept: false, ords: [], told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, squeeze: 0, packs: 0, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, touched: false, lang: 0, words: [], tongues: 1, seen: [], seen_cut: .None, front: nil, front_key: nil, said: nil, said_key: nil,
     }
 }
 
@@ -202,6 +204,55 @@ pub fn Rt.str(mut r: Rt, b: [u8]) -> S {
 @inline(always) pub fn Rt.view(r: Rt, s: S) -> [u8] { r.text.view_range(s.from(), s.from() + s.len()) }
 pub fn Rt.owned(r: Rt, s: S) -> str { std.text.from_utf8_lossy(r.view(s)) }
 pub fn Rt.same(r: Rt, a: S, b: S) -> bool { a.v == b.v || (a.len() == b.len() && std.bytes.eq(r.view(a), r.view(b))) }
+/// recognize_path(path): the request's own parts are put aside (`old`) and the path's stand in their place while the
+/// routes are tried on it, then come back; what the path's were is kept for its parameters (`seen`).
+pub fn Rt.path_aside(mut r: Rt, path: S, mut old: Vec<S>) {
+    for i in 0..r.segs.len() { old.push(r.segs[i]) }
+    r.segs.truncate(0)
+    let from = path.from()
+    let end = path.len()
+    while end > 1 && r.text.byte(from + end - 1) == '/' { end -= 1 }
+    let at: u64 = 0
+    // A whole address (https://host/path): its path is what the routes see.
+    let k: u64 = 0
+    while k + 2 < end {
+        if r.text.byte(from + k) == ':' && r.text.byte(from + k + 1) == '/' && r.text.byte(from + k + 2) == '/' {
+            at = k + 3
+            while at < end && r.text.byte(from + at) != '/' { at += 1 }
+            break
+        }
+        k += 1
+    }
+    while at < end {
+        if r.text.byte(from + at) == '/' { at += 1
+            continue }
+        let stop = at
+        while stop < end && r.text.byte(from + stop) != '/' { stop += 1 }
+        r.segs.push(S.at(from + at, stop - at))
+        at = stop
+    }
+}
+pub fn Rt.path_back(mut r: Rt, old: Vec<S>, cut: Option<u64>) {
+    r.seen.truncate(0)
+    for i in 0..r.segs.len() { r.seen.push(r.segs[i]) }
+    r.seen_cut = r.cut
+    r.segs.truncate(0)
+    for i in 0..old.len() { r.segs.push(old[i]) }
+    r.cut = cut
+}
+/// Part `i` of the path last recognized, as a parameter: without the format found on the last part, and unescaped.
+pub fn Rt.seen_part(mut r: Rt, i: u64) -> S fails { Raise } {
+    let s = r.seen[i]
+    if i + 1 == r.seen.len() { if r.seen_cut is .Some(n) { return r.unescaped(S.at(s.from(), n))? } }
+    r.unescaped(s)?
+}
+/// What stands after the dot of its last part, if a format was found there.
+pub fn Rt.seen_format(r: Rt) -> Option<S> {
+    if r.seen.len() == 0 { return .None }
+    let s = r.seen[r.seen.len() - 1]
+    if r.seen_cut is .Some(n) { return .Some(S.at(s.from() + n + 1, s.len() - n - 1)) }
+    .None
+}
 /// The route was found with its optional part in front given: links recall it, as Rails does.
 pub fn Rt.front_set(mut r: Rt, key: S) {
     let n = r.param(1, key)
