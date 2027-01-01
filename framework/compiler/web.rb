@@ -183,6 +183,9 @@ module Bor
       return nil unless v.parts && %i[str sym].include?(v.type)
       v.parts.map { |p| p.is_a?(String) ? p : p.is_a?(V) && !p.parts && (p.lit.is_a?(String) || p.lit.is_a?(Symbol) || p.lit.is_a?(Integer)) ? p.lit.to_s : (return nil) }.join
     end
+    # The locals a render names, when the source spells the hash out. A hash that is only known when the page runs is
+    # not taken for no locals (a partial with defaults of its own would be drawn with those): Rails draws it.
+    def spelt_locals(v, n) = v.lit.is_a?(Hash) ? v.lit : nope("render with locals: that are worked out", n)
     # What an option says when the source spells it out; nil when it is not given. One that is only known when the
     # page runs is never taken for "not given": Rails writes that page.
     def said_or_none(v, what, n)
@@ -1074,19 +1077,30 @@ module Bor
       block ? block_content(block) : write_node(label)
       page "</a>"
     end
-    def write_tag_button_to(_n, args, block)
+    def write_tag_button_to(n, args, block)
       o = options_of(args)
       method = o.delete(:method)
       nope("button_to with a method that is worked out", n) if method && method.lit.nil? && method.type != :nil
       method = (method&.lit || :post).to_s
       to = settle(address(expr(args[block ? 0 : 1])))
-      # (a form: that is only known when the page runs is not taken for none: Rails writes that page)
       form = o.delete(:form)
-      nope("button_to with form: that is worked out", n) if form && !form.lit.is_a?(Hash) && form.type != :nil
-      form = form&.lit || {}
-      page "<form"
       css = o.delete(:form_class)
-      attrs({ **form, class: form[:class] || css || "button_to" })
+      open = ->(f) { page "<form"; attrs({ **f, class: f[:class] || css || "button_to" }) }
+      if form && !form.lit.is_a?(Hash) && form.type != :nil
+        # A form: that is only known when the page runs is never taken for none. One that is a hash the source spells
+        # out, there or not by a test (`look = { data: ... } if ok`, then `form: look`), is written in the arm where
+        # it is there; any other is Rails' page.
+        said = opt?(form.type) && once_said(n, :form)
+        nope("button_to with form: that is worked out (#{show(form.type)})", n) unless said
+        there = held(settle(form))
+        emit "if #{there.code}.is_some() {"
+        open.(said)
+        emit "} else {"
+        open.({})
+        emit "}"
+      else
+        open.(form&.lit || {})
+      end
       page " method=\"#{method == "get" ? "get" : "post"}\" action=\""
       write(to)
       page "\">"
@@ -1101,6 +1115,22 @@ module Bor
       page "</form>"
     end
     def button_extras = nil
+    # The hash a local holds when it holds one: for `key: name` among a call's options, where `name` is written once
+    # in its method, as `name = { ...spelled out... } if test`. nil when it is anything else.
+    def once_said(n, key)
+      d = @fn.def_node or return nil
+      pair = n.arguments&.arguments&.last.then { |h| h.is_a?(Prism::KeywordHashNode) ? h.elements.find { _1.is_a?(Prism::AssocNode) && _1.key.is_a?(Prism::SymbolNode) && _1.key.unescaped == key.to_s } : nil }
+      name = pair && pair.value.is_a?(Prism::LocalVariableReadNode) ? pair.value.name : (return nil)
+      writes = []
+      look = lambda do |x, under|
+        writes << [x, under] if x.class.name.match?(/LocalVariable(\w*Write|Target)Node\z/) && x.name == name
+        x.compact_child_nodes.each { look[_1, x.is_a?(Prism::IfNode) || x.is_a?(Prism::UnlessNode) ? x : under] }
+      end
+      look[d, nil]
+      return nil unless writes.size == 1 && writes[0][0].is_a?(Prism::LocalVariableWriteNode) && writes[0][0].value.is_a?(Prism::HashNode)
+      code, v = lines { expr(writes[0][0].value) }
+      code.empty? && v.type == :options && v.lit.is_a?(Hash) && v.lit.values.none? { maybe(_1) } ? v.lit : nil
+    end
     # A field's own name and id, after what the page gave: a name or an id the page gives stands where it was given.
     def own_name_id(o, nm, id) = "#{" name=\"#{nm}\"" unless o.key?(:name)}#{" id=\"#{id}\"" unless o.key?(:id)}"
     # How a hidden field Rails writes for a form ends: with autocomplete="off" where the app has Rails say so.
@@ -1187,10 +1217,10 @@ module Bor
         v = hold("#{model_fn(v.type[1], :rows)}(mut cx, #{v.code})?", [:arr, [:obj, v.type[1]]]) if v.type[0] == :rel
         if v.type[0] == :arr then each(arrays(v.type[1]), v, v.type[1], nil_block) { |_| } if false; many(v) else one_record(v) end
       elsif o[:partial]
-        name = o[:partial].lit
+        name = o[:partial].lit or nope("render partial: with a name that is worked out", n)
         if (c = o[:collection])
           many(c, name, said_or_none(o[:as], "as:", n))
-        else partial(name, o[:locals] ? o[:locals].lit : o.except(:partial)) end
+        else partial(name, o[:locals] ? spelt_locals(o[:locals], n) : o.except(:partial)) end
       else nope("this render", n) end
     end
     def one_record(v) = partial("#{@app.model(v.type[1]).model_name.collection}/#{key_of(v.type[1])}", { key_of(v.type[1]).to_sym => v })
@@ -1439,7 +1469,7 @@ module Bor
       when :array!
         o = args.last.is_a?(Prism::KeywordHashNode) ? expr(args.last).lit : {}
         json_list(settle(expr(args[0]))) do |x|
-          if o[:partial] then json_object { json_partial(o[:partial].lit, { o[:as].lit.to_sym => x }) }
+          if o[:partial] then json_object { json_partial(o[:partial].lit || nope("a partial for JSON with a name that is worked out", s), { (said_or_none(o[:as], "as:", s) || nope("a partial for JSON without as:", s)).to_sym => x }) }
           else name = s.block.parameters.parameters.requireds[0].name; json_object { scope({ name => x }) { json_stmts(s.block.body) } } end
         end
       when :partial!

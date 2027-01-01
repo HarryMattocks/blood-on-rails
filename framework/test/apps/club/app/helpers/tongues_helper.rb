@@ -17,6 +17,12 @@ module TonguesHelper
     tag.button(word, **options, aria: { **options.fetch(:aria, {}), pressed: label.to_s })
   end
 
+  # A button in a form of its own; the form says more of itself when the word is the page's own.
+  def tongue_press(word, own:)
+    look = { data: { club_mark: "own" }, class: "own-form" } if own
+    button_to word, "/tongues", form: look, class: "press"
+  end
+
   # How long ago, in whole minutes, hours or days.
   def tongue_age(seconds)
     if seconds < 1.minute then t("tongues.here")

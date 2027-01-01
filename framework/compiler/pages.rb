@@ -377,13 +377,13 @@ module Bor
       o = (args.last.is_a?(Prism::KeywordHashNode) && expr(args.last).lit) || {}
       if o[:layout] && block && args.size == 1
         name = o[:layout].lit or nope("render layout: with a name that is worked out", n)
-        return partial_here(name.to_s, o[:locals] ? o[:locals].lit : {}, blk_of(block))
+        return partial_here(name.to_s, o[:locals] ? spelt_locals(o[:locals], n) : {}, blk_of(block))
       end
       first = args[0].is_a?(Prism::KeywordHashNode) ? nil : expr(args[0])
       return super unless first && first.type == :str && first.lit.nil?
       names = partials_like(first, n)
       s = held(settle(first))
-      locals = o[:locals] ? o[:locals].lit : o.except(:partial)
+      locals = o[:locals] ? spelt_locals(o[:locals], n) : o.except(:partial)
       names.each_with_index do |nm, i|
         emit "#{"} else " if i.positive?}if cx.rt.same(#{s.code}, #{text(nm)}) {"
         # One that takes other locals, or cannot be compiled, is Rails' when it is the one asked for.
