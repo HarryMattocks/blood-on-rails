@@ -85,10 +85,10 @@ What it answers was compared with Rails, page by page and form by form, at commi
 | | Compared | The same | Answered by compiled code |
 |---|---|---|---|
 | Pages, signed out | 400 | 400 | 362 |
-| Pages, signed in as a member | 400 | 400 | 293 |
-| A member's forms | 59 | 59 | 49 |
+| Pages, signed in, with no paid plan | 400 | 400 | 293 |
+| That account's forms | 59 | 59 | 49 |
 
-Ruby answers the rest. For the forms the rows were compared too: the member's in all 52 tables that have them, the count of all 161 tables, and the jobs queued. One account was used, on test data. The member's pages were built in two halves, so 76 of those Ruby answered are routes left out of that half.
+Ruby answers the rest. For the forms the rows were compared too: the account's in all 52 tables that have them, the count of all 161 tables, and the jobs queued. One account was used, on test data, so what a plan unlocks was seen locked; an account that pays is being compared now. The signed-in pages were built in two halves, so 76 of those Ruby answered are routes left out of that half.
 
 **A second large app,** of 161,000 lines, has one page answered by compiled code so far, its signed-in dashboard: 176 requests a second against 60, 3.0×. Before any of its routes compiled it ran at 1.00× with `bor server`.
 
