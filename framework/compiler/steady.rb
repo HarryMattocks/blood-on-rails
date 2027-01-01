@@ -141,6 +141,14 @@ module Bor
     module_function
     def root(_app) = Rails.root.to_s
     def listed(_app, words) = words
+    # What a route's own conditions say of a request made up from a path, as recognize_path makes one.
+    def route_takes(_app, place, path)
+      r = Rails.application.routes.routes.to_a[place]
+      req = ActionDispatch::Request.new(Rack::MockRequest.env_for(path, method: "GET"))
+      r.app.matches?(req) && r.app.dispatcher? ? true : false
+    rescue StandardError
+      "other"
+    end
     def for_controllers(_app, mod, name, paths) = paths.map { |x| Object.const_get(mod).public_send(name, x) }
   end
 end

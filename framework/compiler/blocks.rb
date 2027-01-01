@@ -211,6 +211,11 @@ module Bor
         return (0...n).map { |i| settle(fan(v) { |x| spread(x, n)[i] || NIL }) }
       end
       return [v] unless v.type.is_a?(Array) && v.type[0] == :arr
+      # A list nothing was ever put into: no name gets a thing, and there is no rest. (One of nils alone is Rails'.)
+      if all && v.type[1] == :nil
+        emit "if #{slot(arrays(:nil), v)}.len() > 0 { fail cx.rt.elsewhere(\"a list of nils taken apart with a rest\") }" unless v.code == "0u32"
+        return Array.new(n) { NIL }
+      end
       nope("a list of unknown length taken apart with a rest") if all
       t = v.type[1]
       v = hold(v.code, v.type) unless v.code.match?(/\A\w+\z/)

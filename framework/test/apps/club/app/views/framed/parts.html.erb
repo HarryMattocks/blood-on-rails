@@ -63,3 +63,4 @@
 <% ways = @join ? { url: "/articles" } : { url: "/search", method: :get } %><%= form_with(**ways, class: "way") do %><i>in</i><% end %>
 <%= button_to "Go", "/articles", **(@join ? { method: :patch } : { class: "go" }) %>
 <% articles.each do |a| %><%= [ a.picked_comments(2), a.picked_comments(2, newest: true), a.picked_comments(2) ].map { |l| l.map(&:id).join(",") }.join(" / ") %>;<% end %>
+<%= told(articles) %>

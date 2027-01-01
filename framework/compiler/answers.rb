@@ -618,6 +618,19 @@ module Bor
           app = r.journey.app
           conds = app.respond_to?(:constraints) ? app.constraints : (app.instance_variable_get(:@constraints) || [])
           plain = r.controller && r.action && app.respond_to?(:dispatcher?) && app.dispatcher? && conds.empty?
+          # A route with a condition on the request, at a path that is written out (a root for one host): Rails asks the
+          # condition of a request it makes up from the path alone, so what it says is the same each time. It is asked
+          # now, and again at the start.
+          if !plain && conds.any? && r.controller && r.action && r.shapes.size == 1 && !r.shapes[0].open && r.shapes[0].parts.all? { |p| p.all?(String) }
+            place = Rails.application.routes.routes.to_a.index { _1.equal?(r.journey) }
+            if place
+              ask = ["route_takes", place, "/" + r.shapes[0].parts.map(&:join).join("/")]
+              says = facts.answer(ask)
+              facts.same(ask, "whether a route with a condition takes the path #{ask[2]}")
+              next if says == false
+              plain = says == true
+            end
+          end
           # A redirect is passed over; anything else that is no plain route may take the path or not.
           next if !plain && conds.empty? && app.respond_to?(:engine?) && !app.engine? && !app.dispatcher?
           nope("recognize_path with a route written in more than #{SHAPES} ways") if r.shapes.size > SHAPES

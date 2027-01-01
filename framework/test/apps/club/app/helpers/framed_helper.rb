@@ -356,6 +356,14 @@ module FramedHelper
     [ last, sizes.each_key.map(&:upcase).join, sizes.each_value.map { |n| n + 1 }.join, sizes.each.with_index.map { |(k, n), i| "#{k}#{n}#{i}" }.join, FramedCount.new(articles).then { |c| "#{c.words} #{c.first&.size} #{c.odd.inspect} #{c.once} #{c.once} #{c.anew} #{c.once} #{c.odd}" } ].join(" ")
   end
 
+  # Markup as a text to be read, not drawn; and nothing, a list and a hash as lists.
+  def told(articles)
+    shown = tag.b("a", title: "b").to_str
+    kept = { "a" => 1 } if articles.size > 1
+    none = { "a" => 1 } if articles.size > 99
+    safe_join([ shown, tag.i("x").to_s, text_area_tag(:code, tag.b("y").to_str), kept.to_a.inspect, none.to_a.inspect, (articles if articles.size > 99).to_a.size, [ *none.to_a, *kept.to_a ].size ], " ")
+  end
+
   # A drawing by its name or as it is given: the name stands for the drawing from its second line on.
   DRAWINGS = { dot: '<circle r="2"/>', line: '<path d="M0 0h4"/>' }.freeze
   def drawn(paths, label: nil)

@@ -46,6 +46,20 @@ module Bor
       if n.block.nil? && args.empty? && used && ALONE.key?(n.name) && (hash?(bare(me.type)) || (me.type.is_a?(Array) && me.type[0] == :dhash) || me.type == :options)
         return super(me, Hashes::Rewritten.new(n, args, nil, ALONE[n.name]), args, used)
       end
+      # nil.to_a is an empty list: of a list or a hash that may be nil, one of the same kind of things.
+      if n.name == :to_a && args.empty? && n.block.nil? && opt?(me.type) && (arr?(me.type[1]) || hash?(me.type[1])) && !void?(me.type[1][1])
+        me = held(me)
+        x = tmp
+        code, v = lines { @fn.depth += 1; r = held(settle(real(typed_call(V.new(x, me.type[1]), n, args, true)))); @fn.depth -= 1; r }
+        if arr?(v.type)
+          out = new_list(v.type[1])
+          emit "if #{me.code} is .Some(#{x}) {"
+          @fn.lines.concat(code)
+          emit "#{out.code} = #{v.code}"
+          emit "}"
+          return out
+        end
+      end
       # "text".sum: the bytes of a text, added up.
       return hold("cx.rt.byte_sum(#{held(settle(me)).code})", :int) if n.name == :sum && args.empty? && n.block.nil? && %i[str safe].include?(me.type)
       return super unless n.name == :tap && me.type.is_a?(Array) && me.type[0] == :association_of && args.empty? && n.block

@@ -105,6 +105,10 @@ Rails.application.routes.draw do
   get "library/topics/:id" => "library#topic", as: :library_topic
   get "library/manual/:part" => "library#guide"
   get "library/handbook" => "library#guide"
+  # One address for two: the first only for the desk's own host, as a screen on the wall asks for it.
+  constraints(->(request) { request.host == "desk.example" }) { get "desk" => "library#index", as: :wall_desk }
+  constraints(->(request) { request.host.end_with?(".org") }) { get "counter" => "library#guide", as: :counter }
+  get "desk" => "articles#index", as: :desk
   get "library/:what" => "library#show"
   scope "(:lang)", lang: /en|fr|zh\-hans/ do
     get "about" => "pages#show", as: :about, defaults: { page: "about" }
