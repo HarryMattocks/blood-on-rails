@@ -35,6 +35,7 @@ module Bor
 
     def obj_call(me, n, args, used)
       text_enum_read(me.type[1], n, args)
+      asked = text_enum_asked(me, n, args) and return asked
       c = me.type[1]
       return super unless %i[[] read_attribute].include?(n.name) && args.size == 1 && n.block.nil? && c.is_a?(String) && !@app.find_def(c, n.name)
       names = cols(c).map(&:name)
@@ -134,6 +135,7 @@ module Bor
     end
     # reselect(:column): what is asked of the rows anew; here, as with select, the one column a condition looks at.
     def rel_call(me, n, args, used)
+      scoped = text_enum_scope(me, n, args) and return scoped
       # select(*columns) that leaves some columns out: the records are read whole here. They answer the same for
       # every column that was asked for; one that was left out is there too, where Rails would raise.
       if n.name == :select && n.block.nil? && args.any?(Prism::SplatNode)
@@ -590,6 +592,19 @@ module Bor
       return super unless me.type.is_a?(Array) && me.type[1].is_a?(String) && @app.text_enum(me.type[1], k.name)
       nope("#{me.type[1]}##{k.name}, whose words the table keeps as texts, given a value", node)
     end
+    # Its scopes (Report.closed) and its questions (report.closed?): the column is, or is asked for, that text.
+    def text_enum_scope(me, n, args)
+      c = me.type[1]
+      w = args.empty? && n.block.nil? && c.is_a?(String) && !@app.find_def(c, n.name, singleton: true) ? @app.text_enum_word(c, n.name) : nil
+      return nil unless w
+      hold("cx.rt.rel_where(#{(me.code ? me : rel_new(c)).code}, #{text("#{cq(c, w[0])} = ?")}, [rt.Bind.Text(#{text(w[1])})])", [:rel, c])
+    end
+    def text_enum_asked(me, n, args)
+      c = me.type[1]
+      return nil unless c.is_a?(String) && args.empty? && n.name.to_s.end_with?("?") && !@app.find_def(c, n.name) && (w = @app.text_enum_word(c, n.name.to_s.chomp("?")))
+      me = held(me)
+      V.new("(match #{rec(me)}.c_#{w[0]} { .Some(x) => cx.rt.same(x, #{text(w[1])}), .None => false })", :bool)
+    end
     def text_enum_read(c, n, args)
       return unless c.is_a?(String) && args.empty? && (e = @app.text_enum(c, n.name.to_s)) && e.any? { |word, kept| word != kept }
       nope("#{c}##{n.name}, whose words are not what the table keeps for them", n)
@@ -774,6 +789,11 @@ module Bor
   module TextEnums
     def enum(c, col) = super.then { |e| e && e.values.all?(Integer) ? e : nil }
     def text_enum(c, col) = model(c).defined_enums[col.to_s].then { |e| e && !e.values.all?(Integer) ? e : nil }
+    # (A word of such an enum names no number: its scope and its question are written by names.rb.)
+    def enum_word(c, name) = super.then { |r| r && r[1].is_a?(Integer) ? r : nil }
+    def text_enum_word(c, name)
+      (@enum_words && @enum_words[c.to_s] || (enum_word(c, name); @enum_words[c.to_s]))[name.to_s].then { |r| r && r[1].is_a?(String) ? r : nil }
+    end
   end
   class App
     prepend TextEnums

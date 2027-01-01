@@ -514,7 +514,7 @@ module Bor
       nm = sc ? "#{sc}[#{attr_name}]" : attr_name
       id = sc ? "#{sc}_#{attr_name}" : attr_name
       wrap(obj, attr_name) do
-        page "<input name=\"#{nm}\" type=\"hidden\" value=\"#{ERB::Util.html_escape(no || "0")}\" /><input"
+        page "<input name=\"#{nm}\" type=\"hidden\" value=\"#{ERB::Util.html_escape(no || "0")}\"#{hidden_end}<input"
         attrs(o)
         page " type=\"checkbox\" value=\"#{ERB::Util.html_escape(yes || "1")}\""
         on = settle(checked)
@@ -522,7 +522,7 @@ module Bor
         emit "if #{truth(on)} {"
         page " checked=\"checked\""
         emit "}"
-        page " name=\"#{nm}\" id=\"#{id}\" />"
+        page "#{own_name_id(o, nm, id)} />"
       end
     end
 

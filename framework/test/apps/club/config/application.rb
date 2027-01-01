@@ -34,6 +34,8 @@ module Club
   class Application < Rails::Application
     # Initialize configuration defaults for originally generated Rails version.
     config.load_defaults 8.1
+    # A house that began before 8.1 still has its hidden fields say autocomplete="off" (CLUB_HIDDEN=said).
+    config.action_view.remove_hidden_field_autocomplete = false if ENV["CLUB_HIDDEN"] == "said"
 
     # Please, add to the `ignore` list any other `lib` subdirectories that do
     # not contain `.rb` files, or that should not be reloaded or eager loaded.

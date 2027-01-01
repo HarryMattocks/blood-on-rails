@@ -75,7 +75,10 @@ module Bor
       from_late = ->(k) { late && hash_get(late, from_ruby(late.type[1] == :str ? k : k.to_sym)) }
       segs&.each { |s| parts << "/"; parts << (s.start_with?(":") ? param_of(opts.delete(s[1..].to_sym) || from_late.(s[1..]) || nope("the address needs #{s[1..]}")) : s) }
       parts << "/" if segs&.empty? && !front_given
-      if (f = opts.delete(:format)) then parts << "." << f.lit.to_s end
+      if (f = opts.delete(:format))
+        # A route with no place for a format (get "manifest.json", format: false) leaves a format it is given out.
+        parts << "." << f.lit.to_s if r.format
+      end
       anchor = opts.delete(:anchor)
       anchor = nil if anchor&.type == :nil
       nope("a computed anchor") if anchor && !anchor.lit
@@ -981,7 +984,7 @@ module Bor
       page " method=\"#{method == "get" ? "get" : "post"}\" action=\""
       write(to)
       page "\">"
-      page "<input type=\"hidden\" name=\"_method\" value=\"#{method}\" />" unless %w[get post].include?(method)
+      page "<input type=\"hidden\" name=\"_method\" value=\"#{method}\"#{hidden_end}" unless %w[get post].include?(method)
       page "<button"
       attrs(o)
       page " type=\"submit\">"
@@ -992,10 +995,17 @@ module Bor
       page "</form>"
     end
     def button_extras = nil
+    # A field's own name and id, after what the page gave: a name or an id the page gives stands where it was given.
+    def own_name_id(o, nm, id) = "#{" name=\"#{nm}\"" unless o.key?(:name)}#{" id=\"#{id}\"" unless o.key?(:id)}"
+    # How a hidden field Rails writes for a form ends: with autocomplete="off" where the app has Rails say so.
+    def hidden_end
+      facts.same(["hidden"], "whether hidden fields say autocomplete")
+      ActionView::Base.remove_hidden_field_autocomplete ? " />" : " autocomplete=\"off\" />"
+    end
     def token(to, method)
       page "<input type=\"hidden\" name=\"authenticity_token\" value=\""
       emit "cx.rt.csrf_form(#{to.code}, #{method.is_a?(String) ? q(method) : method.code})?"
-      page "\" />"
+      page "\"#{hidden_end}"
     end
     def write_tag_csrf_meta_tags(*) = (page("<meta name=\"csrf-param\" content=\"authenticity_token\" />\n<meta name=\"csrf-token\" content=\""); emit("cx.rt.csrf_page()?"); page("\" />"))
     def write_tag_csp_meta_tag(*) = (nope("a content security policy") if @app.config.content_security_policy)
@@ -1156,11 +1166,11 @@ module Bor
       page "\" accept-charset=\"UTF-8\" method=\"#{method == "get" ? "get" : "post"}\">"
       if method.nil? && m
         emit "if #{saved} {"
-        page "<input type=\"hidden\" name=\"_method\" value=\"patch\" />"
+        page "<input type=\"hidden\" name=\"_method\" value=\"patch\"#{hidden_end}"
         emit "}"
         token(url, V.new("(if #{saved} { \"patch\" } else { \"post\" })", :raw)) unless tok&.lit == false
       elsif method != "get"
-        page "<input type=\"hidden\" name=\"_method\" value=\"#{method}\" />" unless [nil, "post"].include?(method)
+        page "<input type=\"hidden\" name=\"_method\" value=\"#{method}\"#{hidden_end}" unless [nil, "post"].include?(method)
         token(url, method || "post") unless tok&.lit == false
       end
       f = V.new(obj&.code, [:form, cls, scope_name, obj&.type])
@@ -1194,19 +1204,21 @@ module Bor
           page "<input"
           o[:size] ||= o[:maxlength] if o[:maxlength] && !o.key?(:size)
           attrs(o)
+          # (form.hidden_field: Rails says autocomplete="off" after what the page gave, where the app has it say so)
+          page " autocomplete=\"off\"" if name == :hidden_field && hidden_end.include?("autocomplete") && !o.key?(:autocomplete)
           page " type=\"#{INPUTS[name]}\""
           v = name == :password_field ? nil : val
           as_typed(obj, attr_name, v) { attr("value", _1) } if v && !given
-          page " name=\"#{nm}\" id=\"#{id}\" />"
+          page "#{own_name_id(o, nm, id)} />"
           page "" if name == :hidden_field
         when %i[textarea text_area].include?(name)
           page "<textarea"
           attrs(o)
-          page " name=\"#{nm}\" id=\"#{id}\">\n"
+          page "#{own_name_id(o, nm, id)}>\n"
           as_typed(obj, attr_name, val) { write(_1) } if val
           page "</textarea>"
         when %i[checkbox check_box].include?(name)
-          page "<input name=\"#{nm}\" type=\"hidden\" value=\"0\" /><input"
+          page "<input name=\"#{nm}\" type=\"hidden\" value=\"0\"#{hidden_end}<input"
           attrs(o)
           page " type=\"checkbox\" value=\"1\""
           if val
@@ -1214,7 +1226,7 @@ module Bor
             page " checked=\"checked\""
             emit "}"
           end
-          page " name=\"#{nm}\" id=\"#{id}\" />"
+          page "#{own_name_id(o, nm, id)} />"
         else nope("form.#{name}", n) end
       end
     end

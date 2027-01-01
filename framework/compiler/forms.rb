@@ -46,6 +46,8 @@ module Bor
           id = o.key?(:id) ? NIL : hold("cx.rt.tag_id(#{name.code})", :str)
         end
         nope("`#{helper}` with #{(o.keys & %i[in within]).join(", ")}", n) if (o.keys & %i[in within]).any?
+        # hidden_field_tag: Rails adds autocomplete="off" after what the page gave, where the app has it say so.
+        o = o.merge(autocomplete: from_ruby("off")) if type == "hidden" && hidden_end.include?("autocomplete") && !o.key?(:autocomplete)
         void_tag("input", { type:, name:, id:, value: pos[1] ? expr(pos[1]) : NIL }, o)
       end
     end
@@ -321,7 +323,8 @@ module Bor
       prompt = prompt_text(o.delete(:prompt), n)
       wrap(record_of(form), name) do
         page "<select"
-        attrs(html.merge(name: sc ? "#{sc}[#{name}]" : name, id: field_id(sc, name)))
+        # (a name or an id the page gives stands where it was given, in place of the field's own)
+        attrs(html.merge({ name: sc ? "#{sc}[#{name}]" : name, id: field_id(sc, name) }.reject { |k, _| html.key?(k) }))
         page ">"
         if prompt
           # A prompt stands only where nothing is chosen yet.

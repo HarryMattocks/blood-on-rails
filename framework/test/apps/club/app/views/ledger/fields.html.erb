@@ -3,6 +3,8 @@
   <p><%= form.label :kind %> <%= form.select :kind, [ [ "Income", "income" ], [ "Expense & more", "expense" ], [ "Transfer", "transfer" ] ], { include_blank: "None" }, class: "pick" %></p>
   <p><%= form.select :kind, %w[income expense transfer] %> <%= form.select :code, @words, prompt: true %> <%= form.select :slug, @words, { prompt: "Which?", include_blank: true }, data: { ledger_target: "slug" } %></p>
   <p><%= form.select :user_id, @users, include_blank: true %> <%= form.select :amount, { "Three" => 3, "Twelve" => 12 }, selected: 12 %></p>
+  <p><%= form.select :kind, %w[income expense], { include_blank: "Pick", prompt: nil }, id: "kind_#{params[:n].to_i}", name: "k", class: "wide" %> <%= form.hidden_field :slug %> <%= hidden_field_tag :trail, "t", class: "h" %></p>
+  <p><%= form.text_area :title, name: "t", rows: 2 %> <%= form.text_field :code, id: "code_#{params[:n].to_i}", class: "c" %> <%= form.text_area :slug, id: "s", name: "s2" %></p>
   <p><%= form.label :day %> <%= form.date_field :day, class: "day", min: "2026-01-01" %> <%= form.date_field :seen_at %> <%= form.datetime_field :seen_at, step: 60 %> <%= form.datetime_local_field :created_at %> <%= form.datetime_field :seen_at, include_seconds: false %> <%= form.select :code, @words.map { [ _1.upcase, _1 ] } %></p>
   <p><%= form.radio_button :kind, "income" %> <%= form.radio_button :kind, "expense", class: "r" %> <%= form.radio_button :kind, "in come" %> <%= form.radio_button :done, true %></p>
   <p><%= form.file_field :title, accept: "image/*" %> <%= form.file_field :slug, multiple: true %></p>

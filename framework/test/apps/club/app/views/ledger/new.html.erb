@@ -23,3 +23,4 @@
 <p><%= javascript_path("https://x.test/a") %> <%= javascript_path("/plain") %> <%= javascript_path("application") %></p>
 <%# Seals: what only the app's own Ruby can make of a file of the app's, asked of it and kept. %>
 <p><%= seal("book", class: "big") %> <%= seal(params[:seal].presence || "shelf", title: "A <seal>") %> <%= seal("none-such") %>|<%= SealHelper.shapes("book") %>, <%= SealHelper.length(params[:seal].presence || "shelf") %></p>
+<p><%= ledger_sheet_path %> <%= ledger_sheet_path(format: :text) %> <%= ledger_sheet_path(format: :csv, n: 1) %> <%= ledger_sheet_url(format: "text") %></p>

@@ -48,6 +48,8 @@ class LedgerController < ApplicationController
     if params[:how] == "states"
       out = Round.where(id: 1..4).order(:id).map { |r| "#{r.name} is #{r.state}" }
       out << "#{Round.where(state: "open", id: 1..4).count} open, #{Round.where.not(state: :open).where(id: 1..4).pluck(:name).sort.join("+")} not"
+      # and the enum's own scopes and questions
+      out << "#{Round.shut.where(id: 1..4).order(:id).pluck(:name).join("+")} shut, #{Round.where(id: 1..4).open.count} open; #{Round.find(1).open?} #{Round.find(2).open?} #{Round.find(2).shut?}"
     end
     # One that has many through each of its many: the comments on a user's articles.
     out = User.includes(:received).order(id: :desc).map { |u| "#{u.name}: #{u.received.map(&:id).join(",")} (#{u.received.size})" } if params[:how] == "received"
