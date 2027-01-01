@@ -592,7 +592,7 @@ module Bor
       super
     end
     # A setting of the app, asked for at the start: `config.x.anything`, and the plain settings of Rails.
-    SETTINGS = %i[x force_ssl assume_ssl time_zone relative_url_root eager_load consider_all_requests_local]
+    SETTINGS = %i[x force_ssl assume_ssl time_zone relative_url_root eager_load consider_all_requests_local assets]
     def rails_conf_call(me, n, args, _used)
       path = [*me.lit, n.name]
       nope("Rails.configuration.#{path.join(".")}", n) unless args.empty? && (SETTINGS.include?(path[0]) || own_setting?(path)) && path.all? { _1.match?(/\A\w+\z/) }

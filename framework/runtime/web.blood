@@ -1834,3 +1834,53 @@ pub fn Rt.best_encoding(mut r: Rt, available: Vec<str>, header: Option<S>) -> Op
     for c in cands { if c is .Some(n) { for a in available { if a == n { return .Some(r.str(n)) } } } }
     .None
 }
+
+/// File.join of texts: where one ends in "/" the next loses the strokes it begins with; where neither has one, a "/"
+/// stands between.
+pub fn Rt.file_join(mut r: Rt, parts: Vec<S>) -> S {
+    let o = std.bytes.Bytes.new()
+    for i in 0..parts.len() {
+        let b = r.view(parts[i]).to_vec()
+        if i == 0 { o.push_bytes(b)
+            continue }
+        let ends = o.len() > 0 && o.view_of()[o.len() - 1] == '/'
+        let from: u64 = 0
+        if ends { while from < b.len() && b[from] == '/' { from += 1 } }
+        else if b.len() == 0 || b[0] != '/' { o.push_byte('/') }
+        o.push_bytes(b[from..b.len()])
+    }
+    r.str(o.view_of())
+}
+
+/// A path with a "." or ".." among its segments, which URI#merge takes out as it merges.
+pub fn Rt.dot_segment(r: Rt, s: S) -> bool {
+    let b = r.view(s)
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '/' { let j = i + 1
+            let k = j
+            while k < b.len() && b[k] != '/' { k += 1 }
+            let seg = b[j..k]
+            if std.bytes.eq(seg, ".") || std.bytes.eq(seg, "..") { return true }
+            i = k } else { i += 1 }
+    }
+    false
+}
+
+/// String#rindex(text): where the last one begins, in letters as Ruby counts them; none where there is none.
+pub fn Rt.rindex_text(r: Rt, s: S, sub: S) -> Option<i64> {
+    let b = r.view(s)
+    let p = r.view(sub)
+    if p.len() > b.len() { return .None }
+    let at = b.len() - p.len()
+    loop {
+        if std.bytes.eq(b[at..at + p.len()], p) {
+            let n: i64 = 0
+            for i in 0..at { if (b[i] & 192) != 128 { n += 1 } }
+            return .Some(n)
+        }
+        if at == 0 { return .None }
+        at -= 1
+    }
+    .None
+}

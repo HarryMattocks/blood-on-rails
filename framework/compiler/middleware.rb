@@ -957,6 +957,7 @@ module Bor
       when ["IPAddr", :new] then return hold("cx.rt.ip(#{one.(:s).code})?", :ip)
       when ["Digest::SHA256", :digest] then return hold("cx.rt.sha256(#{one.(:s).code}, false)", :str)
       when ["Digest::SHA256", :hexdigest] then return hold("cx.rt.sha256(#{one.(:s).code}, true)", :str)
+      when ["Digest::SHA256", :base64digest] then return hold("cx.rt.base64(cx.rt.sha256(#{one.(:s).code}, false))", :str)
       when ["Base64", :strict_encode64] then return hold("cx.rt.base64(#{one.(:s).code})", :str)
       when ["Rails", :application] then return V.new("0", :rails_app) if args.empty?
       end

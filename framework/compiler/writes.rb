@@ -363,6 +363,7 @@ module Bor
     # ---------- callbacks ----------
 
     Hook = Struct.new(:kind, :filter, :conds, :on)
+    SecureToken = Struct.new(:attribute)
     # The callbacks of a chain that the app wrote, each with its conditions. Rails' own are done by the code here, or
     # refused by name.
     def app_callbacks(c, chain)
@@ -374,6 +375,10 @@ module Bor
           file = f.source_location[0]
           # dependent: is done where a record is destroyed, touch: where it is saved; a counter is refused before this.
           next if QUIET.match?(file) || file.end_with?("associations/builder/association.rb", "associations/builder/belongs_to.rb")
+          # has_secure_token: a token for a record that is new and has none; nothing for one that was read.
+          if file.end_with?("active_record/secure_token.rb")
+            next Hook.new(k.kind, SecureToken.new(f.binding.local_variable_get(:attribute)), [], nil)
+          end
           raise Unsupported.new("a callback of Rails' own that is not done here (#{file[%r{[^/]+/[^/]+\z}]})", c)
         end
         raise Unsupported.new("a #{k.kind}_#{chain} callback that is #{f.class}", c) unless f.is_a?(Symbol) || f.is_a?(Proc)
@@ -414,6 +419,11 @@ module Bor
 
     # Runs one thing the app hung on a model: a method by name, or a block.
     def run_filter(c, f, me, what)
+      if f.is_a?(SecureToken)
+        # Its random token is made by Rails: a record that is new here is Rails' to make.
+        emit "if !#{pool(c)}[#{me.code}.to_u64()].saved { fail cx.rt.elsewhere(\"a new record with a secure token (#{f.attribute})\") }"
+        return NIL
+      end
       if f.is_a?(Symbol)
         d = @app.find_def(c, f)
         return call_def(d, me, [], d.node, kind: :model, mod: @app.model(c), cls: nil, blk: nil) if d

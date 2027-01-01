@@ -1,0 +1,31 @@
+# Campfire (github.com/basecamp/once-campfire), with its test fixtures loaded: compare.py RAILS BLOOD campfire.asks.
+# Every page signed out, then signed in as David of the fixtures; each page twice (the second is replayed from its
+# response cache where it keeps one) and once more in gzip.
+SAME = {"Sec-Fetch-Site": "same-origin"}
+# A digest of the session's id and the time it began (push_subscription_session_marker): each side signs in at its own.
+# A page with it is new for each session, so of it in gzip only what is unpacked is compared. So is the token that
+# moves a session to another device (transfer_id), signed with the time it ends, to the millisecond.
+NEW = re.compile(NEW.pattern + r'|data-push-subscription-sync-session-value|eyJfcmFpbHMi')
+_clean = clean
+def clean(t):
+    t = re.sub(r'(data-push-subscription-sync-session-value)="[0-9a-f]{64}"', r'\1=""', _clean(t))
+    return re.sub(r'eyJfcmFpbHMi[A-Za-z0-9+/=%_-]*--[0-9a-f]{40}', 'SIGNED', t)
+def get(p, **h): return lambda c, p=p, h=h: c.ask("GET", p, h=h)
+PAGES = ["/", "/rooms", "/rooms/104393281", "/rooms/201306877", "/rooms/486777696", "/rooms/486777696/messages",
+         "/rooms/104393281/messages", "/rooms/486777696/@136976342", "/rooms/opens", "/rooms/closeds", "/rooms/directs",
+         "/rooms/opens/104393281", "/rooms/closeds/486777696", "/rooms/directs/186869642", "/rooms/directs/186869642/edit",
+         "/searches", "/searches?q=hello", "/messages", "/users/127326141/sidebar", "/users/127326141/profile",
+         "/users/149087659/profile", "/account/custom_emojis", "/autocompletable/custom_emojis", "/up", "/service-worker",
+         "/webmanifest"]
+for p in PAGES: go("signed out " + p, get(p))
+go("sign-in page", get("/session/new"))
+import os, ast
+if os.environ.get("CF_COOKIES"):
+    # Signed in already, in the database both sides start from (campfire-alone): the same cookies for both.
+    for c in (A, B): c.jar.update(ast.literal_eval(open(os.environ["CF_COOKIES"]).read()))
+else:
+    go("sign in", lambda c: c.ask("POST", "/session", form={"authenticity_token": c.token("/session"), "email_address": "david@37signals.com", "password": "secret123456"}, h=SAME))
+for p in PAGES:
+    go("signed in " + p, get(p))
+    go("again " + p, get(p))
+    go("in gzip " + p, get(p, **{"Accept-Encoding": "gzip"}))

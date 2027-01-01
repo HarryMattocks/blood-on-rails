@@ -15,6 +15,14 @@ module Bor
       end
       super
     end
+    def class_call(me, n, args, used)
+      if me.type[1] == File && n.name == :join && !n.block
+        vals = args.map { |a| v = need(settle(expr(a)), :join); %i[str safe].include?(v.type) ? v : nope("File.join of #{show(v.type)}", a) }
+        return from_ruby(File.join(*vals.map(&:lit))) if vals.all? { _1.lit.is_a?(String) }
+        return hold("cx.rt.file_join([#{vals.map { held(_1).code }.join(", ")}])", :str)
+      end
+      super
+    end
     def on_call_node(n, *rest, **kw)
       if n.name == :mount_path && !n.arguments && n.receiver&.slice == "ActionCable.server.config" && defined?(ActionCable)
         facts.same(["cable"], "where Action Cable is")

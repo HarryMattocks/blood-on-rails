@@ -10,6 +10,13 @@ module Bor
     def from_ruby(x) = x.instance_of?(ActiveSupport::StringInquirer) ? V.new(text(x.to_s), :inquiry, x.to_s) : super
     def str_call(me, n, args, used)
       return V.new(held(me).code, :inquiry) if n.name == :inquiry && args.empty? && !n.block && me.type == :str
+      # rindex(text): where the last one begins, in letters (Rt.rindex_text).
+      if n.name == :rindex && args.size == 1 && !n.block && !me.lit
+        sub = need(settle(expr(args[0])), :rindex)
+        if %i[str safe].include?(sub.type)
+          return hold("cx.rt.rindex_text(#{held(me).code}, #{held(sub).code})", [:opt, :int])
+        end
+      end
       super
     end
     def inquiry_call(me, n, args, used)

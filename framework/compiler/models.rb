@@ -22,7 +22,13 @@ module Bor
       (@models_used ||= {})[c] = true
       return name if @fns.key?([:model, name])
       @fns[[:model, name]] = []
-      @fns[[:model, name]] = send(:"write_#{what}", c, name, *more)
+      begin
+        @fns[[:model, name]] = send(:"write_#{what}", c, name, *more)
+      rescue StandardError
+        # One that could not be written is not there: those who asked for it are refused, not left calling nothing.
+        @fns.delete([:model, name])
+        raise
+      end
       name
     end
     def sig(name, args, ret) = "fn #{name}(mut cx: Cx#{args}) -> #{ret} needs { #{NEEDS} } fails { rt.Raise } {"

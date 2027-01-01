@@ -213,6 +213,8 @@ module Bor
     end
     def lasting_set(me, name)
       c = me.type[1]
+      # Set where nothing read it first in this pass: it lasts all the same.
+      (t = @types[[:ivar, c, name]]) && (@lasting[[c, name]] ||= t)
       f = lasting_place(c, name)
       i = tmp; emit "let #{i}: u64 = #{me.code}.to_u64()"
       emit "if #{i} < #{@rows[c].size} { cx.u_#{f} = cx.u_#{f} | (1u64 << #{i}) }"
@@ -312,6 +314,32 @@ module Bor
       @fn.lines.concat(code)
       emit "}"
       on_instance_variable_read_node(n)
+    end
+    # A module's attribute (mattr_accessor, cattr_accessor) that the app sets while serving: kept between requests as
+    # the module's own @x is, from nil at the start (one set when the app started and changed later is refused).
+    def mattr_place(mod, name) = "k_#{flat(mod.name)}__#{name}"
+    def mattr_start(mod, name, n)
+      x = mod.class_variable_get(:"@@#{name}")
+      nope("#{mod.name}.#{name}, set when the app started and changed later: a #{x.class}", n) unless x.nil?
+    end
+    def mattr_read(mod, name, n)
+      mattr_start(mod, name, n)
+      t = @types[[:kept, mod.name, :"@@#{name}"]] or return NIL
+      nope("#{mod.name}.#{name}, which holds #{show(t)}", n) unless keepable_kind?(t)
+      slot_of(mattr_place(mod, name), t)
+    end
+    def mattr_write(mod, name, arg, n)
+      mattr_start(mod, name, n)
+      v = keepable(expr(arg))
+      key = [:kept, mod.name, :"@@#{name}"]
+      learn(key, bare(v.type)) unless v.type == :nil
+      t = @types[key] or return v
+      nope("#{mod.name}.#{name}= of #{show(t)}", n) unless keepable_kind?(t)
+      f = mattr_place(mod, name)
+      slot_of(f, t)
+      emit "cx.s_#{f} = #{coerce(v, opt(t), n).code}"
+      emit "cx.l_#{f} = true"
+      v
     end
     # `@memo ||= {}`: a list, hash or set made empty, to be filled in place, is kept as it is filled.
     def container?(v)

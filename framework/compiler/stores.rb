@@ -81,12 +81,44 @@ module Bor
       facts.same(["held", where], "what #{where} holds")
       from_ruby(x)
     end
+    # An attribute the app sets while serving is kept (kept.rb), not taken as it was at the start.
+    def mattr_kept(mod, name, args, n)
+      return nil unless mod.is_a?(Module) && !n.block
+      base = name.to_s.delete_suffix("=")
+      return nil unless held_by(mod, base) && @app.sets?(base.to_sym)
+      return mattr_write(mod, base, args[0], n) if name.end_with?("=") && args.size == 1
+      return mattr_read(mod, base, n) if args.empty?
+      nil
+    end
+    # One of the app's own stores in memory (@cache_at) needs nothing of Rails.cache: whatever keeps that, its keys are
+    # told apart from Rails.cache's (Rt.cache_own).
+    def cache_kept?(n = nil) = @cache_at ? true : super
+    def cache_ready
+      return super unless @cache_at
+      return super if Cached::STORES.key?(cache_store["kind"])
+    end
+    # ActiveSupport::Cache.expand_cache_key(key): the key's name as a store names it (cache_name), with RAILS_CACHE_ID
+    # or RAILS_APP_VERSION and a stroke in front where the server has one.
+    def expanded_cache_key(arg, n)
+      v = settle(expr(arg))
+      name = v.type == :nil ? from_ruby("") : held(settle(cache_name(v, n)))
+      a, b = env("RAILS_CACHE_ID", nil), env("RAILS_APP_VERSION", nil)
+      id, t, at = tmp, tmp, tmp
+      emit "let #{id}: Option<rt.S> = match #{a.code} { .Some(x) => .Some(x), .None => #{b.code} }"
+      emit "let #{t} = { let #{at} = cx.rt.begin()\nif #{id} is .Some(x) { cx.rt.add(x)\ncx.rt.add(#{text("/")}) }\ncx.rt.add(#{name.code})\ncx.rt.done(#{at}) }"
+      V.new(t, :str)
+    end
     def class_call(me, n, args, used)
+      return expanded_cache_key(args[0], n) if me.type[1].equal?(ActiveSupport::Cache) && n.name == :expand_cache_key && args.size == 1 && !n.block
+      if (v = mattr_kept(me.type[1], n.name, args, n)) then return v end
       return V.new("0", :held_lock) if n.name == :new && args.empty? && !n.block && [Thread::Mutex, (Monitor if defined?(Monitor))].compact.include?(me.type[1])
       if args.empty? && !n.block && me.type[1].is_a?(Module) && (v = held_value(me.type[1], n.name, n)) then return v end
       super
     end
     def free_call(n, args, used)
+      if n.receiver.nil? && !@fn.vars.key?(n.name) && %i[module object].include?(@fn.kind) && (v = mattr_kept(@fn.mod, n.name, args, n))
+        return v
+      end
       if n.receiver.nil? && args.empty? && !n.block && !@fn.vars.key?(n.name) && @fn.mod.is_a?(Module) && %i[module object].include?(@fn.kind) && (v = held_value(@fn.mod, n.name, n))
         return v
       end

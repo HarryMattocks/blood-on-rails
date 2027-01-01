@@ -102,6 +102,8 @@ for k,q in enumerate(["ways","ways?mb=3","ways/plain","ways/plain?mb=2","ways?ho
     go("ways to a page %d" % k, get("/" + q))
 for k,e in enumerate(["gzip","identity","gzip;q=0","gzip;q=0, identity;q=0","br, gzip;q=0.5"," gzip ; q=0.3 , identity;q=0.3","gzip, *","*;q=0.5, gzip;q=0.6","gzip;q=.5,identity;q=0.50","deflate","gzip;q=0.0.9, identity;q=0.5","gzip;Q=0","GZIP",",,gzip,,",";q=1, gzip;q=0.1","gzip;q=1.5, identity;q=1.49","a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,gzip",""]):
     go("the encoding Rack picks %d" % k, lambda c,e=e:c.ask("GET","/ways/encoding",h={"Accept-Encoding":e}))
+for k,q in enumerate(["","to=/assets/app.js","to=/assets/app.js","to=/assets/x/y-1.js","to=https://cdn.example.com/assets/z.js","to=http://cdn.example.com:8080/lib/w.js","to=/other/path?q=1","to=/assets/app.js"]):
+    go("where a source comes from %d" % k, get("/sources?" + q))
 go("scripts of a rails-new head",get("/scripts")); go("scripts, HEAD",lambda c:c.ask("HEAD","/scripts"))
 for p in ["seen?tags=sand,love,sand,rain,love","seen?tags=","seen?tags=day","seen","seen?tags=a,b1,caf%C3%A9,x+y,%E2%80%93,zz,q","seen?tags=one,two","pill?text=a%3Cb&strong=1","pill?text=plain","bare?text=%3Cb%3E","bare"]: go("library "+p,get("/library/"+p))
 for f,t in [(0,0),(0,4),(0,5),(9,0),(0,19),(0,29),(0,30),(0,39),(0,59),(0,60),(0,89),(0,90),(0,2699),(0,2700),(0,5399),(0,5400),(0,86399),(0,86400),(0,151199),(0,151200),(0,2591999),(0,2592000),(0,5183999),(0,5184000),(0,31535999),(0,31536000),(1700000000,1740000000),(951782400,1109635200),(0,43000000),(0,55000000),(0,63000000),(1078099200,1456790400),(5,-200000)]: go("library ago %d %d"%(f,t),get("/library/ago?from=%d&to=%d"%(f,t)))

@@ -685,7 +685,7 @@ module Bor
       if kind.include?("s")
         json = case x.type when :str then "cx.rt.json_of(#{x.code})" when :int, :bool then x.lit.nil? ? "\"${#{x.code}}\"" : q(x.lit.to_s) else nope("#{show(x.type)} in a signed cookie", n) end
         x = hold("cx.rt.cookie_seal(#{name}, #{json}, #{at})", :str)
-      else x = settle(x.type == :int ? V.new(nil, :str, nil, [x]) : x) end
+      else x = settle(%i[str safe].include?(x.type) ? x : V.new(nil, :str, nil, [x])) end
       emit "cx.rt.cookie_set(#{name}, #{x.code}, #{at}, #{cookie_rest(o, n)})"
       v
     end

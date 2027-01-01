@@ -8,12 +8,24 @@ module Bor
   module OwnDb
     NIL = V.new(".None", :nil).freeze
     DATA_VERSION = /\A\s*PRAGMA\s+data_version\s*;?\s*\z/i
-    def show(t) = t == :own_db ? "a read-only connection to the database" : super
-    def blood(t) = t == :own_db ? "i64" : super
+    def show(t) = t == :own_db ? "a read-only connection to the database" : %i[ar_pool ar_conn].include?(t) ? "the database's connection" : super
+    def blood(t) = t == :own_db || t == :ar_pool || t == :ar_conn ? "i64" : super
     def zero(t) = t == :own_db ? zero(:int) : super
 
+    # Whether a transaction of the app's own is open (connection_pool.with_connection(&:transaction_open?),
+    # connection.transaction_open?): where the code stands inside transaction do ... end, which the program counts.
+    def open_tx = V.new("(cx.w.depth > 0)", :bool)
+    def ar_pool_call(_me, n, args, _used)
+      b = n.block
+      ok = n.name == :with_connection && args.empty? && b.is_a?(Prism::BlockArgumentNode) && b.expression.is_a?(Prism::SymbolNode) && b.expression.unescaped == "transaction_open?"
+      ok ? open_tx : nope("`#{n.name}` on the connection pool", n)
+    end
+    def ar_conn_call(_me, n, args, _used) = (n.name == :transaction_open? && args.empty? && !n.block ? open_tx : nope("`#{n.name}` on the connection", n))
     def class_call(me, n, args, used)
       k = me.type[1]
+      if k.is_a?(Class) && k <= ActiveRecord::Base && args.empty? && !n.block && %i[connection_pool connection lease_connection].include?(n.name)
+        return V.new("0", n.name == :connection_pool ? :ar_pool : :ar_conn)
+      end
       if defined?(SQLite3::Database) && k == SQLite3::Database && n.name == :new
         nope("SQLite3::Database.new other than of a path, read only", n) unless args.size == 2 && read_only?(args[1])
         path = need(settle(expr(args[0])), :new)
@@ -39,6 +51,12 @@ module Bor
       k.is_a?(Class) && k <= ActiveRecord::Base ? k.name : nil
     end
 
+    # Where the program opens the database without DATABASE_PATH or DATABASE_URL: the file the app's database.yml names
+    # (storage/db/production.sqlite3), as Rails opens it.
+    def db_file_default
+      cf = ActiveRecord::Base.connection_db_config
+      cf.adapter.to_s.start_with?("sqlite") && cf.database.present? ? cf.database.to_s : "storage/production.sqlite3"
+    end
     def typed_call(me, n, args, used)
       return super unless me.type == :own_db
       case n.name
