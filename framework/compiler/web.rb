@@ -432,7 +432,7 @@ module Bor
       return V.new("!cx.rt.flash_empty()", :bool) if %i[any? present?].include?(n.name)
       if n.name == :each
         i = tmp
-        emit "let n#{i} = cx.rt.flash_all()?"
+        emit "let n#{i} = cx.rt.flash_all()"
         emit "for #{i} in 0..n#{i} {"
         @fn.depth += 1
         call_block(blk_of(n.block), [hold("cx.rt.slots[cx.rt.slots.len() - n#{i} + #{i}].0", :str), hold("cx.rt.slots[cx.rt.slots.len() - n#{i} + #{i}].1", :str)])

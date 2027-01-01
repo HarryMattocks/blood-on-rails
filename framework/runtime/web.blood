@@ -501,7 +501,22 @@ pub fn Rt.flash_get(mut r: Rt, key: str) -> Option<S> {
         return .Some(r.str(t)) } }
     .None
 }
+/// The names this request has said something under, in the order it first said each: Rails keeps a flash in that
+/// order, after what came in.
+fn Rt.flash_named(mut r: Rt, key: str) {
+    for i in 0..r.flash_order.len() { if r.flash_order[i] == key { return } }
+    r.flash_order.push(key.clone())
+}
+/// What this request last said under a name, for now or for the next request.
+fn Rt.flash_said(r: Rt, key: str) -> Option<str> {
+    let n = r.flash_now.len()
+    for i in 0..n { if r.flash_now[n - 1 - i].0 == key { return .Some(r.flash_now[n - 1 - i].1.clone()) } }
+    let m = r.flash_next.len()
+    for i in 0..m { if r.flash_next[m - 1 - i].0 == key { return .Some(r.flash_next[m - 1 - i].1.clone()) } }
+    .None
+}
 pub fn Rt.flash_set(mut r: Rt, key: str, v: S) { let t = r.owned(v)
+    r.flash_named(key)
     r.flash_now.retain { p => p.0 != key }
     r.flash_next.push((key.clone(), t))
     r.live = true
@@ -509,6 +524,7 @@ pub fn Rt.flash_set(mut r: Rt, key: str, v: S) { let t = r.owned(v)
 /// flash.now[key] = v: said for this request only. It is there to be read, and is not kept for the next; what was
 /// said under the name for the next goes too. Looking at the flash sweeps what came in, as any look does.
 pub fn Rt.flash_set_now(mut r: Rt, key: str, v: S) { let t = r.owned(v)
+    r.flash_named(key)
     r.looked()
     r.flash_read = true
     r.flash_next.retain { p => p.0 != key }
@@ -1013,6 +1029,7 @@ pub fn Rt.session_reset(mut r: Rt) needs { crypt.Ssl } fails { Raise } {
     r.flash.truncate(0)
     r.flash_next.truncate(0)
     r.flash_now.truncate(0)
+    r.flash_order.truncate(0)
     r.flash_odd = false
     r.flash_read = true
     r.live = true
@@ -1103,18 +1120,33 @@ fn Rt.signed_value(mut r: Rt, name: str, text: str) -> Option<S> needs { crypt.S
     .Some(r.str(out))
 }
 /// Every flash message, copied to the end of `slots`; how many there are.
-pub fn Rt.flash_all(mut r: Rt) -> u64 fails { Raise } {
+pub fn Rt.flash_all(mut r: Rt) -> u64 {
     r.looked()
     r.flash_read = true
-    // Gone through as Rails keeps it needs the order in which this request said things: Rails' to do.
-    if r.flash_now.len() > 0 || r.flash_next.len() > 0 { fail r.elsewhere("a flash gone through after this request said something") }
+    // As Rails keeps it: what came in, in its order, each with what this request last said under its name; then
+    // what this request said under names of its own, in the order it first said them.
+    let n: u64 = 0
     for i in 0..r.flash.len() {
-        let (k, v) = r.flash[i].clone()
+        let (k, was) = r.flash[i].clone()
+        let v = r.flash_said(k) ?? was
         let a = r.str(k)
         let b = r.str(v)
         r.slots.push((a, b))
+        n += 1
     }
-    r.flash.len()
+    for i in 0..r.flash_order.len() {
+        let k = r.flash_order[i].clone()
+        let came = false
+        for j in 0..r.flash.len() { if r.flash[j].0 == k { came = true } }
+        if came { continue }
+        if r.flash_said(k) is .Some(v) {
+            let a = r.str(k)
+            let b = r.str(v)
+            r.slots.push((a, b))
+            n += 1
+        }
+    }
+    n
 }
 
 pub fn Rt.header(mut r: Rt, name: str) -> Option<S> {

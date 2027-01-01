@@ -299,7 +299,10 @@ class LibraryController < ApplicationController
     flash.now[ok ? :notice : :alert] = "for now #{params[:ok]}" if params[:now]
     flash.now[:word] = params[:word] if params[:word]
     flash[:word] = "kept after all" if params[:keep]
-    render plain: "#{flash[:notice].inspect} #{flash[:alert].inspect} #{flash[:word].inspect} #{flash.empty?}"
+    flash[:last] = "last of all" if params[:last]
+    all = []
+    flash.each { |name, text| all << "#{name}=#{text}" }
+    render plain: "#{flash[:notice].inspect} #{flash[:alert].inspect} #{flash[:word].inspect} #{flash.empty?} | #{all.join(", ")}"
   end
 
   def said = render(plain: "#{session[:word].inspect} #{session[:late].inspect} #{flash[:notice].inspect} #{flash[:alert].inspect} #{flash[:word].inspect}")

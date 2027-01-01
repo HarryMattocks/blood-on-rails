@@ -66,7 +66,7 @@ pub struct Rt {
     segs: Vec<S>, cut: Option<u64>, accept: str, kinds: Vec<str>, mimes: Vec<(str, str)>, also: Vec<S>, shown: Option<S>,
     started: u64, now: i64,
     // the session
-    sid: str, csrf: str, live: bool, quiet: bool, changed: bool, flash_odd: bool, more: Vec<(str, str)>, flash: Vec<(str, str)>, flash_next: Vec<(str, str)>, flash_now: Vec<(str, str)>, flash_read: bool,
+    sid: str, csrf: str, live: bool, quiet: bool, changed: bool, flash_odd: bool, more: Vec<(str, str)>, flash: Vec<(str, str)>, flash_next: Vec<(str, str)>, flash_now: Vec<(str, str)>, flash_order: Vec<str>, flash_read: bool,
     // the answer
     status: u16, location: str, links: str, ctype: str, performed: bool, vary: bool,
     pool: Vec<u8>, pool_at: u64,
@@ -119,7 +119,7 @@ pub fn Rt.new(db: u64) -> Rt {
         text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", own_dbs: [], csp_set: [], csp_off: false, vary_site: false, link_own: S { v: 0 }, keeps_all: false, takes_all: false, origin_marked: false, jump: 0, app_err: 0,
         params: [], slots: [], binds: [], rels: [], given: [], unsure: false, called: false, far: "", failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], unders: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", cookie_for: 0, cookie_years: 0, cookie_turns: [], cookie_seen: false, jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
-        segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_now: [], flash_read: false,
+        segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_now: [], flash_order: [], flash_read: false,
         status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, json_keep: (true, true), json_kept: false, ords: [], told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, squeeze: 0, packs: 0, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, touched: false, lang: 0, words: [], tongues: 1, seen: [], seen_cut: .None, front: nil, front_key: nil, said: nil, said_key: nil,
     }
 }
@@ -182,6 +182,7 @@ pub fn Rt.reset(mut r: Rt) {
     r.flash = []
     r.flash_next = []
     r.flash_now = []
+    r.flash_order = []
     r.flash_read = false
     r.status = 200
     r.location = ""
