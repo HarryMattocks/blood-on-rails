@@ -67,6 +67,45 @@ class SeatsController < ApplicationController
     render plain: "stale"
   end
 
+  # One more, come what may: whoever finds the seat stale reads it again and goes once more, three times at most.
+  def press
+    seat = Seat.find_by!(name: params[:name].to_s)
+    other = Seat.find_by!(name: params[:name].to_s)
+    other.update!(taken: other.taken + 100) if params[:other]
+    tries = 0
+    begin
+      seat.taken += 1
+      seat.save!
+    rescue ActiveRecord::StaleObjectError
+      seat.reload
+      retry if (tries += 1) < 3
+      raise
+    end
+    render plain: "#{tries}: #{line(seat)}"
+  end
+
+  # The same through a method that is given what to do; here the seat is written by another before every go, so that
+  # it is stale each time, and after the last go the error is handed on.
+  def press_hard
+    seat = Seat.find_by!(name: params[:name].to_s)
+    again_fresh(seat) do
+      Seat.where(id: seat.id).update_all("lock_version = lock_version + 1") unless params[:calm]
+      seat.update!(taken: seat.taken + 1)
+    end
+    render plain: line(seat)
+  end
+
   private
+    def again_fresh(seat)
+      tries = 0
+      begin
+        yield
+      rescue ActiveRecord::StaleObjectError
+        seat.reload
+        retry if (tries += 1) < 2
+        raise
+      end
+    end
+
     def line(seat) = "#{seat.name} #{seat.taken} v#{seat.lock_version}"
 end

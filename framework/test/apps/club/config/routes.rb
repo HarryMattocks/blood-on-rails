@@ -89,6 +89,8 @@ Rails.application.routes.draw do
   get "seats/same" => "seats#same"
   get "seats/leave" => "seats#leave"
   get "seats/bump" => "seats#bump"
+  get "seats/press" => "seats#press"
+  get "seats/press_hard" => "seats#press_hard"
   get "library/hatch" => "library#hatch"
   get "library/spelled" => "library#spelled"
   get "library/pins" => "library#pins"

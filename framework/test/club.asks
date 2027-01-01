@@ -213,6 +213,8 @@ get("/library/said")(A)
 # Seats with a lock by version: a seat is written once from one reading; whoever comes second is told, and nothing
 # of theirs is written. With nobody there to be told, Rails answers that the two are at odds (409).
 for p in ["take?name=a","take?name=a&by=4","show?name=a","same?name=a","clash?name=a","show?name=a","clash?name=a","same?name=a","take?name=b","leave?name=b&late=1","show?name=b","leave?name=b","show?name=b","leave?name=a","show?name=zz","take?name="]: go("seats "+p,get("/seats/"+p))
+# Stale, read again, and gone once more (retry in a rescue); and stale every time, so that the error is handed on.
+for p in ["take?name=p","press?name=p","press?name=p&other=1","show?name=p","press?name=p","press_hard?name=p&calm=1","show?name=p","take?name=h","press_hard?name=h"]: go("seats "+p,get("/seats/"+p))
 # (What the first of the two wrote stays with Rails and is taken back here, where no Rails stands behind: the seat is not asked after.)
 go("seats take c",get("/seats/take?name=c")); go("seats clash_loud",get("/seats/clash_loud?name=c"))
 # Sixteen readers of one seat at once, on each server by itself: every one is told "ok" or "stale", and the seat was

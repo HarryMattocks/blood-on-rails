@@ -634,7 +634,8 @@ module Bor
     def on_begin_node(n)
       return super unless n.rescue_clause || n.ensure_clause || n.else_clause
       return ensured(n) if n.ensure_clause
-      return super unless rescue_mine?(n)
+      tries = retries(n)
+      return super unless rescue_mine?(n) || tries.any?
       nope("else after rescue", n) if n.else_clause
       @fn.depth += 1
       a, x = lines { real(body(n.statements)) }
@@ -656,9 +657,11 @@ module Bor
         end
         was = @fn.rescued
         @fn.rescued = { err: "e#{msg}", app: "a#{msg}", msg: }
+        again_was, @again = @again, (tries.any? ? [again ||= tmp, tries] : nil)
         code, y = lines do
           scope(c.reference ? { target_name(c.reference) => V.new(msg, :caught, kinds) } : {}) { or_rails(c.statements) { real(body(c.statements)) } }
         end
+        @again = again_was
         @fn.rescued = was
         arms << [test.(), code, y]
         c = c.subsequent
@@ -669,6 +672,12 @@ module Bor
       unless t.nil? || %i[nil never].include?(t)
         r = tmp
         emit "let #{r}: #{blood(t)} = #{zero(t)}"
+      end
+      # `retry` in a rescue: what stands between begin and rescue is gone through again, for as long as a rescue says so.
+      if again
+        emit "let #{again} = true"
+        emit "while #{again} {"
+        emit "#{again} = false"
       end
       emit "try {"
       @fn.lines.concat(a)
@@ -689,7 +698,30 @@ module Bor
       end
       emit(first ? "if true { fail rt.Raise {} }" : "} else { fail rt.Raise {} }")
       emit "} }"
+      emit "}" if again
       r ? V.new(r, t) : t == :never ? V.new("0", :never) : NIL
+    end
+    # The `retry`s of a begin's own rescues: those that stand in no block or loop of their own, which would be what a
+    # jump back here goes round instead.
+    def retries(n)
+      found = []
+      look = lambda do |x|
+        next if x.nil? || x.is_a?(Prism::BlockNode) || x.is_a?(Prism::LambdaNode) || x.is_a?(Prism::DefNode) || x.is_a?(Prism::WhileNode) || x.is_a?(Prism::UntilNode) || x.is_a?(Prism::ForNode) || (x.is_a?(Prism::BeginNode) && x.rescue_clause)
+        found << x if x.is_a?(Prism::RetryNode)
+        x.compact_child_nodes.each(&look)
+      end
+      c = n.rescue_clause
+      while c
+        look[c.statements]
+        c = c.subsequent
+      end
+      found
+    end
+    def on_retry_node(n)
+      flag, mine = @again
+      nope("`retry` inside a block or a loop of the rescue", n) unless flag && mine.any? { _1.equal?(n) }
+      emit "if true { #{flag} = true\ncontinue }"
+      V.new("0", :never)
     end
     # Errors that come from outside compiled code and a rescue of these classes takes (names.rb: a call the app's Ruby makes).
     def far_tests(_kinds, _msg) = []
