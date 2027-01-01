@@ -11,7 +11,6 @@ module Bor
                   send public_send __send__ method instance_variable_get instance_variable_set now today current yesterday tomorrow ago from_now since until open gets require load].to_h { [_1, true] }.freeze
     # What reads a file, and what reads what is in one.
     FILES = %i[read binread readlines file? exist? mtime children glob each_line].to_h { [_1, true] }.freeze
-    WHOLE = %i[read binread readlines each_line].to_h { [_1, true] }.freeze
     KEEPS = %i[compute_if_absent fetch_or_store fetch].to_h { [_1, true] }.freeze
     BARE = %i[raise format sprintf Integer Float String Array block_given? lambda proc].to_h { [_1, true] }.freeze
     IN_A_PAGE = %i[content_tag tag safe_join html_escape h raw class_names token_list].to_h { [_1, true] }.freeze
@@ -20,8 +19,8 @@ module Bor
     attr_reader :kept
     def initialize(app, helper:) = (@app, @helper, @seen, @outside, @keeping = app, helper, [], 0, 0)
 
-    # nil when the method may be asked, else why not. After it, `kept` says whether its answer may be kept: nothing
-    # of a file is read but where the method keeps what it makes of it.
+    # nil when the method may be asked, else why not. After it, `kept` says whether its answer may be kept: no file
+    # is asked anything (what is in it, or whether it is there) but where the method keeps what it makes of it.
     def why(d, mod)
       return if @seen.include?(d.node)
       @seen << d.node
@@ -100,7 +99,8 @@ module Bor
       # A file is read only by a path, and a path is made only from Rails.root (File, IO, Dir, Pathname and `open`
       # are not to be named): `read` or `children` of anything else is of a text, a hash or what a gem parsed.
       if FILES[n.name] && r && path?(r, mod)
-        @outside += 1 if WHOLE[n.name] && @keeping.zero?
+        # (asked of a file outside where the method keeps its answer, whether it is there too: a file that goes is seen)
+        @outside += 1 if @keeping.zero?
         return args(n, mod)
       end
       if r.nil? || r.is_a?(Prism::SelfNode)

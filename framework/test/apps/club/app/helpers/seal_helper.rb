@@ -15,6 +15,7 @@ module SealHelper
     content_tag(:span, drawn[:body].html_safe, given)
   end
 
+  # (Whether the file is there is asked each time, so this is asked each time: a seal that goes is seen.)
   def self.drawn(name)
     raise ArgumentError, "no seal is called #{name.inspect}" unless name.match?(/\A[\w-]+\z/)
 
