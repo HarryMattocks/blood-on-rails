@@ -934,6 +934,16 @@ pub fn Rt.asks(r: Rt, format: str) -> bool { !r.format_every && !r.format_none &
 /// request.format read by the app: Rails', where it is worked out otherwise than here.
 pub fn Rt.format_read(mut r: Rt) fails { Raise } { if !r.format_sure { fail r.elsewhere("request.format, which Rails works out otherwise here") } }
 /// Of the formats the request asks for in order, the first that is among those the action answers.
+/// With */* among the request's formats (Rails 8.2 keeps it), the template Rails finds: the first of those named that
+/// the action has a template for, else the first of the default formats (ActionView::Base.default_formats) that it has.
+pub fn Rt.pick_any(mut r: Rt, names: [str], defaults: [str]) {
+    if !r.takes_all || r.shown.is_some() { return }
+    for i in 0..(r.also.len() + 1) { let f = if i == 0 { r.format } else { r.also[i - 1] }
+        for j in 0..names.len() { if std.bytes.eq(r.view(f), names[j]) { r.shown = .Some(f)
+            return } } }
+    for d in defaults { for j in 0..names.len() { if d == names[j] { r.shown = .Some(r.str(d))
+        return } } }
+}
 pub fn Rt.pick(mut r: Rt, names: [str]) {
     if r.also.len() == 0 || r.shown.is_some() { return }
     for i in 0..(r.also.len() + 1) { let f = if i == 0 { r.format } else { r.also[i - 1] }

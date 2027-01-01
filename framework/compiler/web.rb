@@ -1,5 +1,10 @@
 module Bor
   # Controllers, templates and the helpers they call. Helpers write to the page where they stand; nothing is built and copied.
+  class Facts
+    module Asks
+      def self.view_formats(_app) = (ActionView::Base.default_formats || %i[html text js css xml json]).map(&:to_s)
+    end
+  end
   class Compiler
     # ---------- calls without a receiver ----------
 
@@ -366,6 +371,10 @@ module Bor
       formats = @app.view_names(path)
       formats &= [@fn.format] if @fn.format
       nope("no template #{path}#{" for #{@fn.format}" if @fn.format}", node) if formats.empty?
+      unless @fn.format
+        facts.same(["view_formats"], "the formats Action View looks in for */*")
+        emit "cx.rt.pick_any([#{formats.map { q(_1) }.join(", ")}], [#{Facts::Asks.view_formats(@app).map { q(_1) }.join(", ")}])"
+      end
       formats.each_with_index do |f, i|
         emit "#{"} else " if i.positive?}if cx.rt.wants(#{q(f)}) {" unless @fn.format
         in_each_tongue(path, f) { |at| emit call.(at, f, locals) }
