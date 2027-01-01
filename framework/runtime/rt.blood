@@ -1035,6 +1035,18 @@ pub fn Rt.rel_limit(mut r: Rt, of: u32, n: i64, skip: Option<i64>) -> u32 {
     r.same_preloads(of)
 }
 /// The statement for `head` (SELECT ... FROM ...) and this relation, with its values bound.
+/// LIMIT and OFFSET of a query. SQLite prepares a statement again at every run where they are parameters (their
+/// values steer its plan), so there they are written as the whole numbers they are; PostgreSQL takes parameters.
+/// Whether they are to be bound.
+fn Rt.limit_sql(mut r: Rt, limit: i64, offset: i64) -> bool {
+    if r.pg { r.text.push_str(" LIMIT ? OFFSET ?")
+        return true }
+    r.text.push_str(" LIMIT ")
+    r.text.push_i64(limit)
+    r.text.push_str(" OFFSET ")
+    r.text.push_i64(offset)
+    false
+}
 pub fn Rt.rel_open(mut r: Rt, of: u32, head0: S) -> u64 needs { Sqlite } fails { Raise } {
     let q = r.rels[of.to_u64()]
     let head = r.rel_head(of, head0)
@@ -1046,11 +1058,11 @@ pub fn Rt.rel_open(mut r: Rt, of: u32, head0: S) -> u64 needs { Sqlite } fails {
         r.add(q.cond) }
     if q.order.len() > 0 { r.text.push_str(" ORDER BY ")
         r.add(q.order) }
-    if q.limit >= 0 || q.offset > 0 { r.text.push_str(" LIMIT ? OFFSET ?") }
+    let bound = (q.limit >= 0 || q.offset > 0) && r.limit_sql(q.limit, q.offset)
     let st = r.sql(r.done(at))?
     r.text.truncate(at)
     for i in 0..q.count.to_u64() { r.bind(st, (i + 1).to_i32(), r.binds[q.from.to_u64() + i]) }
-    if q.limit >= 0 || q.offset > 0 { r.bind(st, (q.count + 1).to_i32(), if q.limit < 0 && r.pg { .Null } else { .Int(q.limit) })
+    if bound { r.bind(st, (q.count + 1).to_i32(), if q.limit < 0 && r.pg { .Null } else { .Int(q.limit) })
         r.bind(st, (q.count + 2).to_i32(), .Int(q.offset)) }
     st
 }
@@ -1071,8 +1083,7 @@ pub fn Rt.rel_grouped(mut r: Rt, of: u32, head: S, group: S, having: S, more: [B
         r.add(having) }
     if q.order.len() > 0 { r.text.push_str(" ORDER BY ")
         r.add(q.order) }
-    let cut = q.limit >= 0 || q.offset > 0
-    if cut { r.text.push_str(" LIMIT ? OFFSET ?") }
+    let cut = (q.limit >= 0 || q.offset > 0) && r.limit_sql(q.limit, q.offset)
     let st = r.sql(r.done(at))?
     r.text.truncate(at)
     let i: i32 = 0
@@ -1738,11 +1749,12 @@ pub fn Rt.rel_count(mut r: Rt, of: u32, column: S, given: bool, table: S) -> u64
         r.add(q.joins)
         if q.cond.len() > 0 { r.text.push_str(" WHERE ")
             r.add(q.cond) }
-        r.text.push_str(" LIMIT ? OFFSET ?) subquery_for_count")
+        let bound = r.limit_sql(q.limit, q.offset)
+        r.text.push_str(") subquery_for_count")
         let st = r.sql(r.done(at))?
         for i in 0..q.count.to_u64() { r.bind(st, (i + 1).to_i32(), r.binds[q.from.to_u64() + i]) }
-        r.bind(st, (q.count + 1).to_i32(), if q.limit < 0 && r.pg { .Null } else { .Int(q.limit) })
-        r.bind(st, (q.count + 2).to_i32(), .Int(q.offset))
+        if bound { r.bind(st, (q.count + 1).to_i32(), if q.limit < 0 && r.pg { .Null } else { .Int(q.limit) })
+            r.bind(st, (q.count + 2).to_i32(), .Int(q.offset)) }
         return st
     }
     r.text.push_str("SELECT COUNT(")

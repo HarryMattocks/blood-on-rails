@@ -1777,7 +1777,9 @@ pub fn Rt.deeper(mut r: Rt) needs { crypt.Ssl } fails { Raise } {
 }
 /// Whether a text is one of these words.
 pub fn Rt.one_of(r: Rt, k: S, words: [str]) -> bool {
-    for w in words { if std.bytes.eq(r.view(k), std.bytes.of_str(w)) { return true } }
+    // (Compared where they stand: no copy of either, and none of another length at all.)
+    let b = r.view(k)
+    for w in words { if w.len() == b.len() && std.bytes.eq(b, w) { return true } }
     false
 }
 /// A name for an attribute, as they are written. One with other signs in it Rails changes by rules of its own.
