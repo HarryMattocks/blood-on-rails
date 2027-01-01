@@ -681,7 +681,13 @@ class LedgerController < ApplicationController
       Tally.upsert({ key: "#{key}-b", count: 5, note: "b" }, unique_by: :key, on_duplicate: :skip)
       Tally.insert_all([ { key: "#{key}-c", count: 1 }, { count: 7, key: "#{key}-d" } ])
       Tally.insert({ key: key, count: 100 }, unique_by: :index_tallies_on_key)
-      Tally.where("key LIKE ?", "#{key}%").order(:key).map { |t| "#{t.key}=#{t.count} #{t.note.inspect} #{t.created_at.present?} #{t.updated_at >= t.created_at}" }
+      # The same question asked again is answered from what was said before, until something is written.
+      before = [ Tally.where(key: key).pick(:count), Tally.where(key: key).pick(:count), Tally.where(key: key).count ]
+      Tally.where(key: key).update_all("count = count + 1")
+      after = [ Tally.where(key: key).pick(:count), Tally.where(key: key).count, Tally.find_by(key: key)&.count, Tally.find_by(key: key)&.count ]
+      Tally.upsert({ key: key, count: 1 }, unique_by: :key, on_duplicate: Arel.sql(ADD_UP))
+      asked = "#{before.join(",")} #{after.join(",")} #{Tally.where(key: key).pick(:count)}"
+      Tally.where("key LIKE ?", "#{key}%").order(:key).map { |t| "#{t.key}=#{t.count} #{t.note.inspect} #{t.created_at.present?} #{t.updated_at >= t.created_at}" } << asked
     end
     # Calls on an object of a gem that a constant holds: made by the app's own Ruby, each once. What one gives is
     # read, an error one raises is the app's to rescue by its class, and what was written before stays written.

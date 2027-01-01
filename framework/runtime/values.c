@@ -120,8 +120,10 @@ static void look(void) {
   seen->in = 0;
 }
 /* 1 when this route is not to be entered. */
+void bor_db_request(int on);
 int32_t bor_enter(uint64_t route, const char *path, size_t n) {
   look();
+  bor_db_request(1);
   if (!seen || route >= sizeof seen->fell * 8) return 0;
   if (seen->fell[route / 8] >> (route % 8) & 1) return 1;
   if (n > sizeof seen->path - 1) n = sizeof seen->path - 1;
@@ -129,7 +131,7 @@ int32_t bor_enter(uint64_t route, const char *path, size_t n) {
   __atomic_store_n(&seen->in, (uint32_t)route + 1, __ATOMIC_RELEASE);
   return 0;
 }
-void bor_leave(void) { if (seen) __atomic_store_n(&seen->in, 0, __ATOMIC_RELEASE); }
+void bor_leave(void) { bor_db_request(0); if (seen) __atomic_store_n(&seen->in, 0, __ATOMIC_RELEASE); }
 
 double bor_log10(double x) { return log10(x); }
 double bor_log2(double x) { return log2(x); }

@@ -56,3 +56,5 @@ int64_t bor_db_data_version(uint64_t db) {
   return v;
 }
 void bor_db_close(uint64_t db) { sqlite3_close_v2(DB(db)); }
+/* (Answers are kept for a request only where the database is a server that is asked over a line: db_pg.c.) */
+void bor_db_request(int on) { (void)on; }
