@@ -73,7 +73,7 @@ module Bor
       end
       name
     end
-    # ua = PsaNative::UserAgent; ua::MEDIA_MARKER: a constant asked of a module that a local name stands for.
+    # kit = Tools::Kit; kit::MARK: a constant asked of a module that a local name stands for.
     def on_constant_path_node(n)
       p = n.parent
       if p.is_a?(Prism::LocalVariableReadNode) && (v = @fn.vars[p.name]) && v.type.is_a?(Array) && v.type[0] == :class && v.type[1].is_a?(Module) && v.type[1].const_defined?(n.name)
