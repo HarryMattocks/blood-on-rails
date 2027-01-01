@@ -1,0 +1,3 @@
+<%= form_with url: "/ways/tokenless" do |f| %><%= f.text_field :q %><% end %>
+<%= form_with url: "/ways/other" do |f| %><%= f.text_field :q %><% end %>
+<%= button_to "go", "/ways/tokenless" %> <%= button_to "other", "/ways/other" %>

@@ -410,4 +410,9 @@ module FramedHelper
     def token_tag(token = nil, form_options: {})
       @for_everyone ? "".html_safe : super
     end
+
+    # CLUB_TOKENLESS=1: forms carry no token at all (a club whose forgery protection would read only a header).
+    if ENV["CLUB_TOKENLESS"] == "1"
+      def token_tag(*) = ""
+    end
 end

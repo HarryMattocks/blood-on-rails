@@ -4,4 +4,10 @@ module ApplicationHelper
   MOTTO = ENV["CLUB_MOTTO"]
 
   def house_line = "#{HOUSE}: #{Article::TOPICS.join(", ")}"
+
+  private
+    # Forms to one address carry no token; FramedHelper's token_tag comes first and hands on here with super.
+    def token_tag(token = nil, form_options: {})
+      form_options[:action] == "/ways/tokenless" ? "".html_safe : super
+    end
 end

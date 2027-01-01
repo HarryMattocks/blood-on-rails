@@ -186,14 +186,33 @@ module Bor
     end
     def write_tag_csrf_meta_tags(*) = if_guarded { super }
     # Every form and button writes its token through token_tag.
+    def def_text(d)
+      b = d.node.body
+      b = b.body[0] if b.is_a?(Prism::StatementsNode) && b.body.size == 1
+      b.is_a?(Prism::StringNode) ? b.unescaped : nil
+    end
     def token(to, method)
       k = Object.const_get(@fn.raw_cls)
       note(:own, :token_tag, :view)
       d = @fn.kind == :view && k.respond_to?(:_helpers) && hook(k._helpers, :token_tag)
       return if_guarded { super } unless d
       o = V.new(nil, :options, { action: to, method: method.is_a?(String) ? from_ruby(method) : method })
-      v = standing_around(d, -> { capture { if_guarded { super(to, method) } } }) { call_def(d, nil, [NIL], d.node, kind: :view, mod: d.owner, named: { form_options: o }) }
+      # Each of the app's own, nearest first: `super` in one is the next of them, and in the last Rails' own.
+      owners = k._helpers.ancestors.select { |m| m.instance_methods(false).include?(:token_tag) || m.private_instance_methods(false).include?(:token_tag) }
+      chain = owners.filter_map { |m| (x = @app.find_def(m, :token_tag)) && x.owner.equal?(m) ? x : nil }
+      rails = -> { capture { if_guarded { super(to, method) } } }
+      run = lambda do |i|
+        next rails.() if i >= chain.size
+        standing_around(chain[i], -> { run.(i + 1) }) { call_def(chain[i], nil, [NIL], chain[i].node, kind: :view, mod: chain[i].owner, named: { form_options: o }) }
+      end
+      v = chain.first&.node.equal?(d.node) ? run.(0) : standing_around(d, rails) { call_def(d, nil, [NIL], d.node, kind: :view, mod: d.owner, named: { form_options: o }) }
       v = settle(v)
+      # A text that is not marked safe is escaped by form_tag (+) and not by button_to (safe_concat): one the method
+      # writes out whole, that escaping leaves as it is ("", Campfire's, where forgery protection reads only a header),
+      # is the same either way.
+      if v.type == :str && (said = def_text(chain.first || d))
+        return emit("cx.rt.raw(#{text(said)})") if ERB::Util.html_escape(said) == said
+      end
       nope("token_tag that gives #{show(v.type)}", d.node) unless v.type == :safe
       emit "cx.rt.raw(#{v.code})"
     end

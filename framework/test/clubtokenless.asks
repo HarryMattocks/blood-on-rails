@@ -1,0 +1,5 @@
+# The club whose forms carry no token (CLUB_TOKENLESS=1: its token_tag gives ""): forms, form_with and button_to, as
+# Rails writes them then.
+def get(p,h={}): return lambda c:c.ask("GET",p,h=h)
+for p in ["/session/new","/passwords/new","/articles","/articles/1","/articles/2","/ledger/new","/library/desk","/preferences"]:
+    go("tokenless "+p, get(p))

@@ -138,6 +138,9 @@ class WaysController < ApplicationController
     render :linked, layout: false
   end
 
+  # Forms whose token the app's own token_tag says, through two helpers.
+  def forms = render(:forms, layout: false)
+
   # A page kept only where no nonce is made for it (a cache of whole pages, say): the settings asked at the start.
   def nonce
     cfg = Rails.application.config

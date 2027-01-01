@@ -128,6 +128,7 @@ for _a in [None,"text/html","application/json","text/plain","image/png","text/ht
 go("a hash by identity", get("/ways/seen"))
 go("times in formats of the app's own", get("/ways/stamped"))
 go("links to lists", get("/ways/linked"))
+go("forms whose token the app says", get("/ways/forms"))
 go("links to lists, one there", get("/ways/linked?maybe=2"))
 go("links to lists, one nil, which is an error in Rails", get("/ways/linked?maybe=999999"))
 for _n in ["1","1","2","1","2","3"]: go("a page the process keeps "+_n, get("/ways/desk?n="+_n))
