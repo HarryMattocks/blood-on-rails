@@ -628,7 +628,7 @@ module Bor
 
     # ---------- a setting of a gem ----------
 
-    # BugReportsClient.config.current_user_method, Sentry.configuration.environment: what the settings of a gem say
+    # Reporting.config.current_user_method, Sentry.configuration.environment: what the settings of a gem say
     # under a name, read by the gem's own reader where the app is built, and the same where it is served or the
     # compiled routes stay off. A word, a text, a whole number, true, false or nothing.
     GEM_SETTINGS = %i[config configuration].freeze
