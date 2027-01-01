@@ -21,3 +21,5 @@
 <%# The whole address of a file of the app: named outright, by a name put together, and one that is an address already. %>
 <p data-whole="<%= asset_url("book.svg") %>"><%= asset_url("#{params[:pic].presence || "shelf"}.svg") %> <%= asset_url(params[:far].present? ? "https://x.test/a.png" : "/b.png") %></p>
 <p><%= javascript_path("https://x.test/a") %> <%= javascript_path("/plain") %> <%= javascript_path("application") %></p>
+<%# Seals: what only the app's own Ruby can make of a file of the app's, asked of it and kept. %>
+<p><%= seal("book", class: "big") %> <%= seal(params[:seal].presence || "shelf", title: "A <seal>") %> <%= seal("none-such") %>|<%= SealHelper.shapes("book") %>, <%= SealHelper.length(params[:seal].presence || "shelf") %></p>

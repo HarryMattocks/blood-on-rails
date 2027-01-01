@@ -1447,6 +1447,31 @@ pub fn Rt.ask(mut r: Rt, kind: str, given: [S]) -> S needs { Sqlite, crypt.Ssl }
     r.told.insert(move key, move text)
     s
 }
+/// As Rt.ask, and asked each time: the answer is not remembered.
+pub fn Rt.ask_each(mut r: Rt, kind: str, given: [S]) -> S needs { Sqlite, crypt.Ssl } fails { Raise } {
+    let q = std.bytes.Bytes.new()
+    put_u32(mut q, given.len() + 1)
+    put_u32(mut q, kind.len())
+    q.push_str(kind)
+    for i in 0..given.len() { put_u32(mut q, given[i].len())
+        q.push_bytes(r.view(given[i])) }
+    let n = Sqlite.ask(q.view_of())
+    if n == 0 { fail r.elsewhere("a value that the app's Ruby gives, which did not answer") }
+    let got = std.bytes.Bytes.zeroed(n - 1).into_vec()
+    Sqlite.asked(mut got)
+    r.str(std.text.from_utf8_lossy(got))
+}
+/// What a method of the app's own said (bor_values.rb, `own`): 0 for nil, 1 for a text, 2 for one that is html_safe.
+pub fn Rt.said_kind(r: Rt, said: S) -> u8 {
+    let b = r.view(said)
+    if b.len() == 0 { return 0 }
+    if b[0] == 's' { 2 } else if b[0] == 't' { 1 } else { 0 }
+}
+pub fn Rt.said_text(mut r: Rt, said: S) -> S {
+    let t = std.text.from_utf8_lossy(r.view(said).to_vec())
+    if t.len() < 1 { return r.str("") }
+    r.str(t[1..t.len()].clone())
+}
 /// What a gem says of this one request, asked of the app's own Ruby (bor_values.rb, WITH_HEADERS) with the headers of
 /// the request that the gem reads: each time anew, never remembered. Where nobody answers, the request is Rails'.
 pub fn Rt.ask_now(mut r: Rt, name: str, heads: [str], values: [Option<S>]) -> S needs { Sqlite, crypt.Ssl } fails { Raise } {

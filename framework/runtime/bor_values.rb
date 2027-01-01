@@ -37,6 +37,20 @@ if ENV["BOR_VALUES"]
       }
     }.freeze
 
+    # What a method of the app's own gives for plain arguments, where the compiler has judged that it reads nothing
+    # but them, constants and the app's own files (compiler/recalled.rb): a singleton method of a module, or a helper
+    # asked of a controller's helpers. "n" for nil, "t" and the text, "s" and the text where it is html_safe; what is
+    # no text makes the page Rails', and so does an error (Rails then raises it where the app can see it).
+    def self.own(how, on, method, given, named)
+      args = JSON.parse(given)
+      words = JSON.parse(named).transform_keys(&:to_sym)
+      who = how == "helper" ? Object.const_get(on).helpers : Object.const_get(on)
+      said = who.public_send(method, *args, **words)
+      return "n" if said.nil?
+      raise TypeError, said.class.name unless said.is_a?(String)
+      (said.html_safe? ? "s" : "t") + said.to_str
+    end
+
     # What a gem says of this one request: asked with the headers of the request that the gem reads, each time anew,
     # and never kept. Each is the gem's own public way of saying it, in the surroundings its Rack middleware would
     # have made before the app ran; nothing of the gem is written out here. A name, the headers it may be given,
@@ -112,6 +126,7 @@ if ENV["BOR_VALUES"]
       return "pong".b if kind == "ping"
       return call(*given).b if kind == "call" && given.size == 4
       return with_headers(*given).b if kind == "with_headers" && given.size.odd?
+      return Rails.application.executor.wrap { own(*given) }.b if kind == "own" && given.size == 5
       Rails.application.executor.wrap { KINDS.fetch(kind).call(*given) }.to_str.b
     rescue StandardError, NotImplementedError => e
       # Then the whole page is Rails'. The kind and the error, never the text.
