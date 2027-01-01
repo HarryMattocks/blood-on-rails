@@ -141,6 +141,12 @@ class WaysController < ApplicationController
   # Forms whose token the app's own token_tag says, through two helpers.
   def forms = render(:forms, layout: false)
 
+  # Images with a size, and preload links past what one header holds.
+  def imaged
+    @pic = params[:pic].presence || "shelf.svg"
+    render :imaged, layout: false
+  end
+
   # A page kept only where no nonce is made for it (a cache of whole pages, say): the settings asked at the start.
   def nonce
     cfg = Rails.application.config

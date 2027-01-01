@@ -1200,6 +1200,7 @@ module Bor
         x = expr(a).lit
         x == :app || x == :all ? ActionController::Base.helpers.then { |h| x == :app ? h.app_stylesheets_paths : h.all_stylesheets_paths }.map(&:to_s) : [x.to_s]
       }
+      emit "cx.rt.links_begin()"
       names.each_with_index do |s, i|
         page "\n" if i.positive?
         href = asset(s, ".css")
@@ -1239,16 +1240,43 @@ module Bor
       page "<img"
       attrs(o)
       attr("src", v)
+      img_end
+    end
+    # What image_tag's size gave (width and height, after the address), and the tag's end.
+    def img_end
+      page " width=\"#{@img_dims[0]}\" height=\"#{@img_dims[1]}\"" if @img_dims&.any?
       page " />"
     end
-    def write_tag_image_tag(_n, args, _b)
+    def write_tag_image_tag(n, args, _b)
       o = options_of(args)
+      # What the app says of every image (image_loading, image_decoding) is added by Rails; not here.
+      h = ActionView::Helpers::AssetTagHelper
+      nope("image_tag where the app gives every image a loading or decoding") if (h.respond_to?(:image_loading) && h.image_loading) || (h.respond_to?(:image_decoding) && h.image_decoding)
       s = expr(args[0])
-      return image_from(settle(s), o) unless s.lit.is_a?(String)
+      # size: "30x45" or 300 is width and height, after the address; anything else is neither.
+      dims = nil
+      if o.key?(:size)
+        sz = o[:size].lit
+        nope("image_tag with a size worked out, or beside a width or height", n) unless (sz.is_a?(String) || sz.is_a?(Integer)) && !o.key?(:width) && !o.key?(:height)
+        t = sz.to_s
+        dims = t.match?(/\A(\d+|\d+\.\d+)x(\d+|\d+\.\d+)\z/) ? t.split("x") : t.match?(/\A(\d+|\d+\.\d+)\z/) ? [t, t] : []
+        o = o.except(:size)
+      end
+      if !s.lit.is_a?(String)
+        was, @img_dims = @img_dims, dims
+        begin
+          return image_from(settle(s), o)
+        ensure
+          @img_dims = was
+        end
+      end
       s = s.lit
       page "<img"
       attrs(o)
-      page " src=\"#{s.match?(%r{\A(/|https?:)}) ? s : asset(s, "")}\" />"
+      page " src=\"#{s.match?(%r{\A(/|https?:)}) ? s : asset(s, "")}\""
+      was, @img_dims = @img_dims, dims
+      img_end
+      @img_dims = was
     end
 
     # ---------- partials ----------

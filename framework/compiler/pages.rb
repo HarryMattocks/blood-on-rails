@@ -241,7 +241,7 @@ module Bor
       page "<img"
       attrs(o)
       attr("src", src)
-      page " />"
+      img_end
     ensure
       @picture = false
     end
@@ -855,6 +855,7 @@ module Bor
       link += "; crossorigin=#{cross}" if cross
       link += "; fetchpriority=#{prio}" if prio
       link += "; nopush" if nopush
+      emit "cx.rt.links_begin()"
       emit "cx.rt.link(#{q(link)})"
       from_ruby(ActionController::Base.helpers.tag.link(rel:, href:, as:, type: mime, crossorigin: cross, fetchpriority: prio, **fixed))
     end
@@ -875,6 +876,7 @@ module Bor
       o = options_of(args)
       table = sheet_table
       first = tmp
+      emit "cx.rt.links_begin()"
       emit "let #{first} = true"
       one = ->(name) do
         name = held(need(settle(name), :stylesheet_link_tag))

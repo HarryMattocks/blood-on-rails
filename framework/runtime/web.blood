@@ -926,7 +926,14 @@ pub fn Rt.redirect(mut r: Rt, to: S, status: u16) {
     // Rails names what an answer varies by where it renders: a redirect renders nothing.
     r.vary = false
 }
-pub fn Rt.link(mut r: Rt, l: str) { if r.links.len() > 0 { r.links.push(",") }
+/// A helper's preload links go into the Link header as Rails sends them (send_preload_links_header): one after the
+/// other while the header stays within 1000 bytes; the first that would not fit ends that helper's links.
+pub fn Rt.links_begin(mut r: Rt) { r.links_full = false }
+pub fn Rt.link(mut r: Rt, l: str) {
+    if r.links_full { return }
+    if r.links.len() + l.len() > 1000 { r.links_full = true
+        return }
+    if r.links.len() > 0 { r.links.push(",") }
     r.links.push(l) }
 pub fn Rt.wants(r: Rt, format: str) -> bool { std.bytes.eq(r.view(r.shown ?? r.format), format) }
 /// The first format the request asks for, whichever the answer is then written in (request.format).
