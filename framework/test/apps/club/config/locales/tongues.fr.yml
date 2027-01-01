@@ -10,6 +10,10 @@ fr:
     books:
       one: "%{count} livre"
       other: "%{count} livres"
+    choose: "Choisir un genre"
+    reasons:
+      spam: "Pourriel"
+      other: "Autre chose"
     kinds:
       novel: "Roman"
       poem: "Poème"

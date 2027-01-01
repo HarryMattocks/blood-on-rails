@@ -251,8 +251,15 @@ module Bor
     def blank_option(o, n, newline)
       b = o.delete(:include_blank)
       if b && !(b.type == :bool && b.lit == false)
-        nope("include_blank that is worked out", n) unless b.lit == true || b.lit.is_a?(String)
-        page(b.lit == true ? "<option value=\"\" label=\" \"></option>" : "<option value=\"\">#{ERB::Util.html_escape(b.lit)}</option>")
+        if b.lit == true || b.lit.is_a?(String)
+          page(b.lit == true ? "<option value=\"\" label=\" \"></option>" : "<option value=\"\">#{ERB::Util.html_escape(b.lit)}</option>")
+        else
+          # A text the program works out (one of each language): written as the page writes any text.
+          nope("include_blank that is #{show(b.type)}", n) unless %i[str safe].include?(b.type)
+          page "<option value=\"\">"
+          write(b)
+          page "</option>"
+        end
         page "\n" if newline
       end
     end

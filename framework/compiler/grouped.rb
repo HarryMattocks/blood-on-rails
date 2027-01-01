@@ -871,6 +871,10 @@ module Bor
       if op == :+ && a.type == :safe && b.type == :str && @fn.kind != :middleware then return settle(V.new(nil, :safe, nil, [a, hold("cx.rt.escaped(#{settle(b).code})", :safe)])) end
       b = V.new("0", :nil) if kinds_of(b.type) - %i[nil never] == []
       b = need(b, :coerce) if b.type == :nil && %i[+ - * / % < > <= >=].include?(op) && %i[int float].include?(bare(a.type))
+      # A whole number by a length of whole seconds the source spells out: a whole number, as Ruby divides two of them.
+      if op == :/ && a.type == :int && b.type == :span && b.lit.is_a?(ActiveSupport::Duration) && b.lit.value.is_a?(Integer) && b.lit.value != 0
+        return V.new("rt.floor_div(#{held(a).code}, #{b.lit.value})", :int)
+      end
       if op == :* && [a, b].map(&:type).sort_by(&:to_s) == %i[int span]
         x, y = a.type == :span ? [a, b] : [b, a]
         return from_ruby(x.lit * y.lit) if x.lit.is_a?(ActiveSupport::Duration) && y.lit.is_a?(Integer)
@@ -926,22 +930,30 @@ module Bor
       end
       # slice(*names), for names known only when the program runs, in the order they are named.
       if n.name == :slice && args.size == 1 && args[0].is_a?(Prism::SplatNode) && n.block.nil?
-        ks = as_list(expr(args[0].expression))
-        out = hash_new(me.type[1], me.type[2])
-        return out if void?(me.type[1]) || void?(me.type[2]) || ks.type[1] == :nil
-        nope("slice of a hash of #{show(me.type[1])} by #{show(ks.type[1])}", n) unless ks.type[1] == me.type[1]
-        walk(ks) do |k|
-          k = held(k)
-          at = hash_at(me, k)
-          emit "if #{at} >= 0 {"
-          hash_put(out, k, V.new("#{hvals(me)}[#{at}.to_u64()]", me.type[2]))
-          emit "}"
-        end
-        return out
+        return slice_by(me, as_list(expr(args[0].expression)), n)
       end
       return me if void?(me.type[1]) && args.empty? && %i[stringify_keys symbolize_keys deep_stringify_keys deep_symbolize_keys].include?(n.name)
       nope("`#{n.name}` of a hash with a default of its own", n) if %i[default default_proc].include?(n.name)
       super
+    end
+    # The hash cut down to the names of a list, in the order they are named.
+    def slice_by(me, ks, n)
+      out = hash_new(me.type[1], me.type[2])
+      return out if void?(me.type[1]) || void?(me.type[2]) || ks.type[1] == :nil
+      # A name that is nil is no key of a hash whose keys are never nil; a number is no key of a hash of texts.
+      maybe = ks.type[1] != me.type[1] && opt?(ks.type[1])
+      kt = maybe ? ks.type[1][1] : ks.type[1]
+      return out if kt == :int && (any?(me.type[1]) ? kinds_of(me.type[1]) : [me.type[1]]).all? { %i[str safe sym].include?(_1) }
+      nope("slice of a hash of #{show(me.type[1])} by #{show(ks.type[1])}", n) unless kt == me.type[1]
+      one = lambda do |k|
+        k = held(k)
+        at = hash_at(me, k)
+        emit "if #{at} >= 0 {"
+        hash_put(out, k, V.new("#{hvals(me)}[#{at}.to_u64()]", me.type[2]))
+        emit "}"
+      end
+      walk(ks) { |k| maybe ? some(held(k), &one) : one[k] }
+      return out
     end
     def hash_get(h, k)
       r = super

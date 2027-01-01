@@ -80,6 +80,7 @@ Rails.application.routes.draw do
   get "library/margin" => "library#margin"
   get "library/kept_rows" => "library#kept_rows"
   get "library/nooks" => "library#nooks"
+  get "library/hatch" => "library#hatch"
   get "library/pinned_lists" => "library#pinned_lists"
   get "library/ranked" => "library#ranked"
   get "library/slips" => "library#slips"

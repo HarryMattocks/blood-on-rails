@@ -31,6 +31,11 @@ module Bor
       V.new(l.code, [:set, l.type[1]], l.lit, l.parts)
     end
     def to_text(v) = set?(v.type) ? nope("a set inside a text") : super
+    # A set is never the same as what is no set: `cached == :nothing_kept`.
+    def equal(a, b, no)
+      return super unless set?(a.type) != set?(b.type) && [a, b].none? { _1.type.is_a?(Array) && %i[any opt].include?(_1.type[0]) }
+      V.new(no ? "true" : "false", :bool)
+    end
     def blank(v) = set?(v.type) ? (v.type[1] == :nil ? "true" : "(#{len(listed(v))} == 0)") : super
 
     def asked(l, n, name, *vals) = list_call(l, Hashes::Rewritten.new(n, vals.map { given(_1, n) }, nil, name), vals.map { given(_1, n) }, true)

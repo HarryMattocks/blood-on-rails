@@ -250,6 +250,19 @@ class LibraryController < ApplicationController
     render plain: "#{a} #{nook}, #{b} #{cranny}, #{c} #{ledge}, before: #{Nooks::Nook.kept?("nook/#{params[:other]}")}"
   end
 
+  # What a store gives back is of the kind that was put there: a set beside the word for nothing, a list of ids
+  # joined to another, a hash cut down to the ids asked for, of which some are nil.
+  def hatch
+    n = params[:n].to_i
+    ids = Nooks::Hatch.take("ids/#{n}") { Article.order(:id).limit(n).pluck(:id) }
+    seen = Nooks::Hatch.take("seen/#{n}/#{params[:t]}") { n.zero? ? nil : Article.order(:id).limit(n).pluck(:id).to_set }
+    sums = Nooks::Hatch.take("sums/#{n}") { Article.order(:id).limit(n).pluck(:id, :views).to_h { |id, views| [ id, views.to_i * 2 ] } }
+    asked = Article.order(:id).limit(4).map { |a| a.featured ? nil : a.id }
+    all = (Article.order(id: :desc).limit(2).map(&:id) + ids).uniq
+    cut = sums.slice(*asked)
+    render plain: "all #{all.join(",")}; seen #{seen.nil? ? "nothing" : "some"}; cut #{cut.size}: #{cut.map { |id, sum| "#{id}=#{sum}" }.join(" ")}"
+  end
+
   # Entries kept as their columns beside their notes', and made records again: each is given its note by hand.
   def kept_rows
     rows = Nooks::Ledge.fetch("rows/#{params[:n].to_i}") do

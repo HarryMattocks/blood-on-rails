@@ -14,6 +14,10 @@ ar:
       few: "%{count} كتب"
       many: "%{count} كتابا"
       other: "%{count} كتاب"
+    choose: "اختر نوعًا"
+    reasons:
+      spam: "مزعج"
+      other: "شيء آخر"
     kinds:
       novel: "رواية"
       poem: "قصيدة"

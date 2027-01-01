@@ -197,7 +197,9 @@ module Bor
       @@known_texts ||= begin
         I18n.backend.send(:init_translations) if I18n.backend.respond_to?(:init_translations, true)
         out = []
-        walk = ->(h, at) { h.each { |k, v| v.is_a?(Hash) ? (v.key?(:other) ? out << "#{at}#{k}" : walk[v, "#{at}#{k}."]) : out << "#{at}#{k}" } }
+        # Counted forms are one text; a branch that only has a text named `other` among others is a branch.
+        counted = ->(v) { v.key?(:other) && (v.keys - %i[zero one two few many other]).empty? }
+        walk = ->(h, at) { h.each { |k, v| v.is_a?(Hash) ? (counted[v] ? out << "#{at}#{k}" : walk[v, "#{at}#{k}."]) : out << "#{at}#{k}" } }
         langs.each { |l| walk[I18n.backend.send(:translations)[l] || {}, ""] }
         out.uniq
       end

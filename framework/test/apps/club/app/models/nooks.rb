@@ -22,4 +22,28 @@ module Nooks
     def self.fetch(key, &) = store.fetch(key, expires_in: 60, &)
     def self.start_again! = self.store = ActiveSupport::Cache::MemoryStore.new
   end
+
+  # Read first and filled after: what comes back is what the block gave, or whatever was kept the time before. That
+  # nothing was found is kept as a word, so that it is not looked for again.
+  module Hatch
+    NOTHING = :__nothing_in_the_hatch__
+    @store = ActiveSupport::Cache::MemoryStore.new
+
+    def self.fetch(key)
+      kept = @store.read(key)
+      return kept unless kept.nil?
+
+      made = yield
+      @store.write(key, made, expires_in: 60)
+      made
+    end
+
+    def self.take(key)
+      raw = fetch(key) do
+        made = yield
+        made.nil? ? NOTHING : made
+      end
+      raw == NOTHING ? nil : raw
+    end
+  end
 end

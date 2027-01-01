@@ -12,6 +12,10 @@ en:
       zero: "No books"
       one: "One book"
       other: "%{count} books"
+    choose: "Choose a kind"
+    reasons:
+      spam: "Spam"
+      other: "Something else"
     kinds:
       novel: "Novel"
       poem: "Poem"

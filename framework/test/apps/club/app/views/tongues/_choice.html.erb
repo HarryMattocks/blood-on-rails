@@ -1,0 +1,4 @@
+<%# A form's field in a part of its own: the form comes in by name. The line that offers nothing is in the page's language. %>
+<%# locals: (f:) -%>
+<label><%= f.select :title, %w[novel poem play].map { [ t("tongues.kinds.#{_1}"), _1 ] }, { include_blank: t("tongues.choose") }, class: "pick" %></label>
+<label><%= f.select :body, %w[a b], { include_blank: "None" } %> <%= f.check_box :featured %></label>

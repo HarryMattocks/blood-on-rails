@@ -160,7 +160,9 @@ module Bor
           # What cannot be done with one of its kinds is only wrong when a value of that kind comes: then Rails answers.
           raise if e.is_a?(Blocked) || e.is_a?(Refused)
           @fn.depth = depth
-          [["if true { fail cx.rt.elsewhere(#{q("a value of a kind this was not compiled for: #{e.message.gsub(/\s+/, " ")[0, 80]}")}) }"], V.new("0", :never)]
+          said = e.message.gsub(/\s+/, " ")[0, 80]
+          said += " (#{where_now})" unless said.match?(/\(\S+:\d+\)/)
+          [["if true { fail cx.rt.elsewhere(#{q("a value of a kind this was not compiled for: #{said}")}) }"], V.new("0", :never)]
         end
         [m, code, r, name]
       end
@@ -324,6 +326,8 @@ module Bor
     # In place of middleware.rb's: a pair too.
     def plus_lists(a, b, n)
       a, b = real(a), real(b)
+      # What may be of several kinds is the list it is (one read back from the cache too); any other kind is Ruby's error.
+      b = real(as_list(b)) if any?(b.type)
       nope("`+` between #{show(a.type)} and #{show(b.type)}", n) unless arr?(b.type) || tup?(b.type)
       list, code = gather { |add| walk(a) { |x| add.(x) } unless a.type[1] == :nil; walk(b) { |x| add.(x) } unless b.type[1] == :nil }
       splice(code)

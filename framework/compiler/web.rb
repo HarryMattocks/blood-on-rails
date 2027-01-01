@@ -748,7 +748,9 @@ module Bor
         if x.receiver.nil? && x.name == :tag && x.arguments.nil? then return end
         w = :"write_tag_#{x.name}"
         return send(w, x, x.arguments&.arguments || [], block || x.block) if x.receiver.nil? && respond_to?(w, true)
-        if x.receiver.is_a?(Prism::LocalVariableReadNode) && @fn.vars[x.receiver.name]&.type.then { _1.is_a?(Array) && _1[0] == :form }
+        # (in a partial the form it was given reads as a call of that name: it is the local all the same)
+        named = x.receiver.is_a?(Prism::LocalVariableReadNode) || (x.receiver.is_a?(Prism::CallNode) && x.receiver.variable_call?)
+        if named && @fn.vars[x.receiver.name]&.type.then { _1.is_a?(Array) && _1[0] == :form }
           return form_field(@fn.vars[x.receiver.name], x, x.arguments&.arguments || [], block || x.block)
         end
       end
