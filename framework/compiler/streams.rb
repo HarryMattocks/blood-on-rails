@@ -147,11 +147,33 @@ module Bor
         return V.new("(#{names.map { "cx.rt.asks(#{q(_1)})" }.join(" || ")})", :bool)
       end
       return V.new("cx.rt.asks(#{q(m.chomp("?"))})", :bool) if m.end_with?("?") && Mime::EXTENSION_LOOKUP.key?(m.chomp("?"))
+      # request.format.to_s: the kind it names ("text/html"), of the kinds the app has at the start as at the build.
+      if %w[to_s to_str].include?(m)
+        facts.same(["format_kinds"], "the kinds of answer the app knows")
+        out = tmp
+        emit "let #{out}: rt.S = rt.S { v: 0 }"
+        emit "if cx.rt.asks_all() { #{out} = #{text("*/*")}"
+        emit "} else if cx.rt.format_none { #{out} = #{text("")}"
+        Facts::Asks.format_kinds(@app).each { |(sym, str)| emit "} else if cx.rt.asks(#{q(sym)}) { #{out} = #{text(str)}" }
+        emit "} else { fail cx.rt.elsewhere(#{q("a format of the request that is no kind the app has")}) }"
+        return V.new(out, :str)
+      end
       super
     end
     def main_for(main)
       mimes = Mime::LOOKUP.select { |_, t| t.symbol }.map { |s, t| "(#{q(s)}, #{q(t.symbol.to_s)})" }
-      super.sub("r.kinds = %KINDS%") { "r.kinds = %KINDS%\nr.mimes = [#{mimes.join(", ")}]" }
+      rules = Facts::Asks.accept_rules(@app)
+      facts.same(["accept_rules"], "how Rails reads the Accept header (strict_accept_header, ignore_accept_header)")
+      super.sub("r.kinds = %KINDS%") { "r.kinds = %KINDS%\nr.mimes = [#{mimes.join(", ")}]\nr.strict_accept = #{rules[0]}\nr.use_accept = #{!rules[1]}" }
+    end
+  end
+  class Facts
+    module Asks
+      def self.accept_rules(_app)
+        m = ActionDispatch::Http::MimeNegotiation
+        [m.respond_to?(:strict_accept_header) ? !!m.strict_accept_header : false, !!ActionDispatch::Request.ignore_accept_header]
+      end
+      def self.format_kinds(_app) = Mime::SET.select(&:symbol).map { [_1.symbol.to_s, _1.to_s] }.uniq { _1[0] }
     end
   end
   class Compiler

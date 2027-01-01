@@ -698,7 +698,7 @@ module Bor
       when :host then hold("cx.rt.host()", :str)
       when :referer, :referrer then (@headers ||= {})["referer"] = true; hold("cx.rt.header(\"referer\")", [:opt, :str])
       when :query_string then hold("cx.rt.str(cx.rt.query)", :str)
-      when :format then V.new("0", :request_format)
+      when :format then emit("cx.rt.format_read()?"); V.new("0", :request_format)
       when :user_agent then hold("cx.rt.str(cx.rt.agent)", :str)
       when :host_with_port then hold("cx.rt.host_with_port()", :str)
       when :optional_port then hold("cx.rt.optional_port()", [:opt, :int])

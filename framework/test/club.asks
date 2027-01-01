@@ -117,6 +117,17 @@ for _n in ["3","1","0","50"]: go("a page of its own, "+_n, get("/ways/page?n="+_
 go("a page of its own as JSON", get("/ways/page?n=2&json=1"))
 for _k in ["first","again"]: go("kept each under what a block gives, "+_k, get("/ways/kept"))
 rails_answers("kept, two under one key", get("/ways/kept?same=1"))
+# request.formats as Rails works them out: weighed, in order, xml kinds put right, kinds it has no name for left out.
+for _a in [None,"text/html","application/json","text/plain","image/png","text/html, application/json","text/vnd.turbo-stream.html, text/html","text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+           "application/json;q=0.5, text/html","text/html;q=0.5, application/json","application/json, text/html;q=0.9","text/html;q=0.29, application/json;q=0.3","application/x-unknown, text/html","*/*","*/*;q=0.5",
+           "*/*;q=0.1, text/html","text/xml, application/xml","application/rss+xml, application/xml","text/xml;q=0.5, text/html;q=0.6","application/xml;q=0.9, application/atom+xml;q=0.9, text/html;q=0.1","text/html;level=1, application/json"]:
+    go("the format as a text, "+str(_a), lambda c,a=_a:c.ask("GET","/ways/format_name",h=({"Accept":a} if a is not None else {})))
+go("the format as a text, by a script", lambda c:c.ask("GET","/ways/format_name",h={"X-Requested-With":"XMLHttpRequest"}))
+go("the format as a text, by a script that says what it takes", lambda c:c.ask("GET","/ways/format_name",h={"X-Requested-With":"XMLHttpRequest","Accept":"text/html, */*"}))
+# A whole family of kinds (text/*), or only kinds Rails has no name for: Rails'.
+for _a in ["text/*","application/x-unknown"]:
+    rails_answers("the format as a text, "+_a, lambda c,a=_a:c.ask("GET","/ways/format_name",h={"Accept":a}))
+go("the format as a text, by its name", get("/ways/format_name.json"))
 for _h in ["off","skip","skipped"]: go("strict loading "+_h, get("/ways/strict?how="+_h))
 go("a raw template, asked as a page", get("/ways/raw")); go("a raw template, asked as JavaScript", lambda c:c.ask("GET","/ways/raw",h={"Accept":"text/javascript"}))
 for k,q in enumerate(["","to=/assets/app.js","to=/assets/app.js","to=/assets/x/y-1.js","to=https://cdn.example.com/assets/z.js","to=http://cdn.example.com:8080/lib/w.js","to=/other/path?q=1","to=/assets/app.js"]):

@@ -81,6 +81,9 @@ class WaysController < ApplicationController
     render :kept, layout: false
   end
 
+  # The kind the request asks for first, as a text.
+  def format_name = render(plain: "#{request.format.to_s} #{request.format.html?}")
+
   # A page kept only where no nonce is made for it (a cache of whole pages, say): the settings asked at the start.
   def nonce
     cfg = Rails.application.config

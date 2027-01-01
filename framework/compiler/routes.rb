@@ -129,6 +129,7 @@ module Bor
           end
           if ours
             out << "cx.rt.route_format(#{s.format && s.parts.any? ? "true" : "false"})"
+            out << "cx.rt.format_ok()?"
             s.parts.each_with_index { |p, i| out << "cx.rt.path_param(#{text(p[0].to_s)}, #{i})?" if p.one? && p[0].is_a?(Symbol) }
             mixed.each { |i, _, names| names.each { |k, g| out << "cx.rt.path_piece(#{text(k.to_s)}, rt.S.at(cx.rt.segs[#{i}].from() + caps#{i}[#{2 * g}].to_u64(), (caps#{i}[#{2 * g + 1}] - caps#{i}[#{2 * g}]).to_u64()))?" } }
             out << "cx.rt.front_set(#{text(r.segs[0][1..])})" if r.segs[0].to_s.start_with?("?") && given.include?(r.segs[0][1..].to_sym)
@@ -136,14 +137,17 @@ module Bor
             out << "if cx.rt.cut is .Some(_) { cx.rt.format_piece(#{text("format")})? }" if s.format && s.parts.any?
             r.defaults.each do |n, v|
               next if given.include?(n)
-              if n == :format then out << "if !cx.rt.format_given { cx.rt.format = #{text(v.to_s)}\ncx.rt.format_given = true\ncx.rt.vary = false\ncx.rt.fixed_param(#{text("format")}, #{text(v.to_s)}) }"
+              if n == :format then out << "if !cx.rt.format_given { cx.rt.format = #{text(v.to_s)}\ncx.rt.format_given = true\ncx.rt.format_sure = #{Mime[v.to_s] ? "true" : "false"}\ncx.rt.format_odd = false\ncx.rt.format_every = false\ncx.rt.format_none = false\ncx.rt.vary = false\ncx.rt.fixed_param(#{text("format")}, #{text(v.to_s)}) }"
               else out << "cx.rt.fixed_param(#{text(n.to_s)}, #{text(v.to_s)})" end
             end
             out << "cx.rt.own = #{@app.routes.index { _1.equal?(r) } || 4_294_967_295}"
             out << "cx.rt.worth(#{@route_no = (@route_no || -1) + 1})?" if f[0]
             # The health page: its body, and what its callbacks add (Rails 8.2's forgery protection, to Vary).
             site = !f[0] && defined?(Rails::HealthController) && Rails::HealthController._process_action_callbacks.any? { _1.kind == :after && _1.filter == :append_sec_fetch_site_to_vary_header }
-            out << (f[0] ? "return #{f[0]}(mut cx)?" : "cx.rt.lit(#{q(%(<!DOCTYPE html><html><body style="background-color: green"></body></html>))})\ncx.rt.ctype = \"text/html; charset=utf-8\"#{"\ncx.rt.vary_sec_fetch()" if site}\nreturn .None")
+            # Rails' render_up answers in html or json, the first of the request's formats it has (respond_to): json,
+            # with the time of the app's zone, is Rails' to give.
+            up = "cx.rt.pick([\"html\", \"json\"])\nif cx.rt.wants(\"json\") { fail cx.rt.elsewhere(\"the health page in JSON\") }\nif !cx.rt.wants(\"html\") { fail cx.rt.no_format(\"the health page answers in html or json\") }\n"
+            out << (f[0] ? "return #{f[0]}(mut cx)?" : "#{up}cx.rt.lit(#{q(%(<!DOCTYPE html><html><body style="background-color: green"></body></html>))})\ncx.rt.ctype = \"text/html; charset=utf-8\"#{"\ncx.rt.vary_sec_fetch()" if site}\nreturn .None")
           else out << "fail cx.rt.raise(.NoRoute, \"a route that is not compiled\")" end
           out << closing if closing
           out << "}" * mixed.size if mixed.any?

@@ -90,56 +90,230 @@ pub fn Rt.negotiate(mut r: Rt, given: Option<S>) {
     r.also = []
     r.shown = .None
     r.format_given = given.is_some()
+    // Whether request.format is known here as Rails works it out; where it is not, what the app reads of it is Rails'.
+    r.format_sure = false
+    r.format_every = false
+    r.format_none = false
+    r.format_odd = false
     if given is .Some(f) {
-        // An ending Rails has no name for counts as none given.
+        // An ending Rails has no name for counts as none given; request.format is then Mime::NullType.
         let known = false
         for i in 0..r.kinds.len() { if std.bytes.eq(r.view(f), r.kinds[i]) { known = true } }
         r.format = if known { f } else { r.str("html") }
+        r.format_none = !known
+        r.format_sure = true
         return
     }
     r.vary = true
     r.format = r.str("html")
-    // An address that ends like a file asks for that kind of file, even where the route takes no format: unless the
-    // request says what it takes, in a way no browser does for a page.
-    let took = r.accept.clone()
-    let open = took.is_empty() || ((took.contains(",*/*") || took.contains(", */*") || took.contains("*/*,") || took.contains("*/* ,")) && !r.by_script())
-    r.takes_all = r.keeps_all && !took.is_empty() && took.contains("*/*")
-    let p: [u8] = r.path
-    let dot = p.len()
-    while dot > 0 && ((p[dot - 1] >= 'a' && p[dot - 1] <= 'z') || (p[dot - 1] >= 'A' && p[dot - 1] <= 'Z') || (p[dot - 1] >= '0' && p[dot - 1] <= '9') || p[dot - 1] == '_') { dot -= 1 }
-    if open && dot > 0 && dot < p.len() && p[dot - 1] == '.' {
-        let ext = r.path[dot..p.len()].clone()
-        for i in 0..r.kinds.len() { if r.kinds[i] == ext { r.format = r.str(ext)
-            return } }
-    }
-    let a = r.accept.clone()
-    if a.is_empty() { return }
-    // Several kinds in order, none of them open and none weighed: each that Rails has a name for, in that order.
-    if a.contains(",") && !a.contains("*") && !a.contains(";") && !a.contains("/xml") && !a.contains("\"") {
-        let names: Vec<S> = []
-        let parts = a.split(",")
-        for i in 0..parts.len() { let m = std.text.trim_view(parts[i]).to_owned()
-            let at: u64 = r.mimes.len()
-            for j in 0..r.mimes.len() { if at == r.mimes.len() && r.mimes[j].0 == m { at = j } }
-            if at < r.mimes.len() { let name = r.mimes[at].1.clone()
-                let n = r.str(name)
-                let seen = false
-                for k in 0..names.len() { if r.same(names[k], n) { seen = true } }
-                if !seen { names.push(n) } } }
-        if names.len() > 0 { r.format = names[0]
-            for i in 1..names.len() { r.also.push(names[i]) }
+    // As Rails: an Accept header it reads (valid_accept_header), else the ending of the address, else html (js for a
+    // script). A script's request with no Accept is read by its Content-Type, which is Rails' to do.
+    let a = std.text.trim_view(r.accept).to_owned()
+    let script = r.by_script()
+    let valid = r.use_accept && (if script { !a.is_empty() } else { !a.is_empty() && (r.strict_accept || !browser_like(a)) })
+    if !valid {
+        if r.use_accept && script && a.is_empty() && r.header("content-type").is_some() { r.format_odd = true
             return }
+        let p: [u8] = r.path
+        let dot = p.len()
+        while dot > 0 && ((p[dot - 1] >= 'a' && p[dot - 1] <= 'z') || (p[dot - 1] >= 'A' && p[dot - 1] <= 'Z') || (p[dot - 1] >= '0' && p[dot - 1] <= '9') || p[dot - 1] == '_') { dot -= 1 }
+        if dot > 0 && dot < p.len() && p[dot - 1] == '.' {
+            let ext = r.path[dot..p.len()].clone()
+            for i in 0..r.kinds.len() { if r.kinds[i] == ext { r.format = r.str(ext)
+                r.format_sure = true
+                return } }
+        }
+        if script { r.format = r.str("js") }
+        r.format_sure = true
+        return
     }
-    let first = std.text.trim_view(a.split(",")[0]).to_owned()
-    let kind = first.split(";")[0].clone()
-    let wild = a.contains(",") && a.contains("*/*")
-    if !wild && kind == "application/json" { r.format = r.str("json") }
-    else if !wild && kind != "text/html" && kind != "*/*" && kind != "application/xhtml+xml" && kind != "text/*" && !a.contains("text/html") && !a.contains("*/*") {
-        // By the name Rails has for the kind, where it has one.
-        let name = kind.clone()
-        for j in 0..r.mimes.len() { if r.mimes[j].0 == kind { name = r.mimes[j].1.clone() } }
-        r.format = r.str(name) }
+    let .Some(l) = r.accept_list(a) else { r.format_odd = true
+        return }
+    let names: Vec<S> = []
+    let every = false
+    for i in 0..l.len() { if l[i] == "*/*" { every = true } else { names.push(r.str(l[i].clone())) } }
+    if names.len() == 0 {
+        // Every kind alone (*/*): the page in html, as Rails finds its template; request.format itself is Rails'.
+        if !every { r.format_odd = true }
+        r.takes_all = every && r.keeps_all
+        // request.format is then Mime::ALL: no kind by name, "*/*" as a text.
+        r.format_every = every
+        r.format_sure = every
+        return
+    }
+    // A kind weighed after */* would be Rails' to choose among those the action has.
+    if every && l[0] == "*/*" { r.format_odd = true
+        return }
+    r.format = names[0]
+    for i in 1..names.len() { r.also.push(names[i]) }
+    r.takes_all = every
+    r.format_sure = true
 }
+
+/// Rails' BROWSER_LIKE_ACCEPTS, /,\s*\*\/\*|\*\/\*\s*,/: */* with a comma before or after it.
+fn browser_like(a: str) -> bool {
+    let b = std.bytes.of_str(a)
+    let i: u64 = 0
+    while i + 3 <= b.len() {
+        if b[i] == '*' && b[i + 1] == '/' && b[i + 2] == '*' {
+            let j = i
+            while j > 0 && accept_space(b[j - 1]) { j -= 1 }
+            if j > 0 && b[j - 1] == ',' { return true }
+            let k = i + 3
+            while k < b.len() && accept_space(b[k]) { k += 1 }
+            if k < b.len() && b[k] == ',' { return true }
+        }
+        i += 1
+    }
+    false
+}
+fn lstrip(s: str) -> str { let b = std.bytes.of_str(s)
+    let i: u64 = 0
+    while i < b.len() && accept_space(b[i]) { i += 1 }
+    s[i..b.len()].clone() }
+fn rstrip(s: str) -> str { let b = std.bytes.of_str(s)
+    let j = b.len()
+    while j > 0 && accept_space(b[j - 1]) { j -= 1 }
+    s[0..j].clone() }
+fn accept_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 11 || c == 12 }
+
+/// Of "type;q=0.5": where /;\s*q="?/ begins and where the q after it begins.
+fn q_at(b: [u8], from: u64) -> Option<(u64, u64)> {
+    let i = from
+    while i < b.len() {
+        if b[i] == ';' {
+            let j = i + 1
+            while j < b.len() && accept_space(b[j]) { j += 1 }
+            if j + 1 < b.len() && b[j] == 'q' && b[j + 1] == '=' {
+                let k = j + 2
+                if k < b.len() && b[k] == '"' { k += 1 }
+                return .Some((i, k))
+            }
+        }
+        i += 1
+    }
+    .None
+}
+/// A kind by the name Rails has for it (Mime::Type.lookup): "*/*" for every kind, None for one it has no name for.
+fn Rt.mime_name(r: Rt, t: str) -> Option<str> {
+    for j in 0..r.mimes.len() { if r.mimes[j].0 == t { return .Some(r.mimes[j].1.clone()) } }
+    if t == "*/*" { return .Some("*/*") }
+    let cut = rstrip(t.split(";")[0].clone())
+    for j in 0..r.mimes.len() { if r.mimes[j].0 == cut { return .Some(r.mimes[j].1.clone()) } }
+    if cut == "*/*" { return .Some("*/*") }
+    .None
+}
+/// The q of an Accept item as Rails keeps it, ((q || 1.0).to_f * 100).to_i; None where Ruby's to_f would read more
+/// than this does.
+fn q_hundredths(b: [u8]) -> Option<i64> {
+    let i: u64 = 0
+    while i < b.len() && accept_space(b[i]) { i += 1 }
+    let whole: u64 = 0
+    let frac: u64 = 0
+    let scale: f64 = 1.0
+    let digits: u64 = 0
+    let dot = false
+    while i < b.len() {
+        let c = b[i]
+        if c == '.' && !dot { dot = true }
+        else if c >= '0' && c <= '9' { digits += 1
+            if digits > 6 { return .None }
+            if dot { frac = frac * 10 + (c - '0').to_u64()
+                scale = scale * 10.0 } else { whole = whole * 10 + (c - '0').to_u64() } }
+        else if c == 'e' || c == 'E' || c == '_' || c == '-' || c == '+' { return .None }
+        else { break }
+        i += 1
+    }
+    // A whole and a part at once may round otherwise than Ruby reads them.
+    if whole != 0 && frac != 0 { return .None }
+    let f = whole.to_f64() + frac.to_f64() / scale
+    .Some((f * 100.0).to_i64())
+}
+/// request.formats from a valid Accept header, as Rails works them out (Mime::Type.parse, AcceptList.sort!, lookup,
+/// uniq, and only kinds it has a name for or */*), by their names. None where the header is written in a way this
+/// program does not follow: quotes, or a whole family (text/*, application/*).
+fn Rt.accept_list(mut r: Rt, a: str) -> Option<Vec<str>> {
+    if a.contains("\"") || a.contains("text/*") || a.contains("application/*") { return .None }
+    let b = std.bytes.of_str(a)
+    let out: Vec<str> = []
+    if !a.contains(",") {
+        let t = match q_at(b, 0) { .Some((at, _)) => std.text.trim_view(a[0..at]).to_owned(), .None => a.clone() }
+        if t.is_empty() { return .Some(out) }
+        if r.mime_name(t) is .Some(n) { out.push(n) }
+        return .Some(out)
+    }
+    // Each item: (q, place, name).
+    let items: Vec<(i64, u64, str)> = []
+    let parts = a.split(",")
+    for pi in 0..parts.len() {
+        let h = lstrip(parts[pi].clone())
+        if h.is_empty() { continue }
+        let hb = std.bytes.of_str(h)
+        let params = h.clone()
+        let q: Option<i64> = .None
+        if q_at(hb, 0) is .Some((at, from)) {
+            params = h[0..at].clone()
+            // What stands to the next such separator is the q; nothing there is none.
+            let to = match q_at(hb, from) { .Some((next, _)) => next, .None => hb.len() }
+            if to > from { q = .Some(q_hundredths(hb[from..to]) ?? return .None) }
+        }
+        let name = std.text.trim_view(params).to_owned()
+        if name.is_empty() { continue }
+        let qv = match q { .Some(v) => v, .None => if name == "*/*" { 0 } else { 100 } }
+        items.push((qv, items.len(), move name))
+    }
+    // list.sort!: by q, the higher first, then by place.
+    for i in 1..items.len() {
+        let j = i
+        while j > 0 && (items[j - 1].0 < items[j].0 || (items[j - 1].0 == items[j].0 && items[j - 1].1 > items[j].1)) {
+            let x = items[j - 1].clone()
+            items[j - 1] = items[j].clone()
+            items[j] = x
+            j -= 1
+        }
+    }
+    // The broken text/xml, and kinds that end in +xml ahead of application/xml.
+    let text_at: Option<u64> = .None
+    let app_at: Option<u64> = .None
+    for i in 0..items.len() {
+        if text_at is .None && items[i].2 == "text/xml" { text_at = .Some(i) }
+        if app_at is .None && items[i].2 == "application/xml" { app_at = .Some(i) } }
+    if text_at is .Some(ti0) && app_at is .Some(ai0) {
+        let ti = ti0
+        let ai = ai0
+        let hq = if items[ti].0 > items[ai].0 { items[ti].0 } else { items[ai].0 }
+        items[ai].0 = hq
+        if ai > ti { let x = items[ai].clone()
+            items[ai] = items[ti].clone()
+            items[ti] = x
+            let y = ai
+            ai = ti
+            ti = y }
+        let _ = items.remove(ti) ?? return .None
+        app_at = .Some(ai)
+    } else if text_at is .Some(ti) { items[ti].2 = "application/xml" }
+    if app_at is .Some(ai0) {
+        let ai = ai0
+        let app = items[ai].clone()
+        let idx = ai
+        while idx < items.len() {
+            if items[idx].0 < app.0 { break }
+            if items[idx].2.ends_with("+xml") {
+                items[ai] = items[idx].clone()
+                items[idx] = app.clone()
+                ai = idx }
+            idx += 1
+        }
+    }
+    for i in 0..items.len() {
+        if r.mime_name(items[i].2.clone()) is .Some(n) {
+            let seen = false
+            for k in 0..out.len() { if out[k] == n { seen = true } }
+            if !seen { out.push(n) } } }
+    .Some(out)
+}
+/// The route's format is one Rails works out otherwise: the request is Rails'.
+pub fn Rt.format_ok(mut r: Rt) fails { Raise } { if r.format_odd { fail r.elsewhere("an Accept header read in a way this program does not follow") } }
 
 pub fn Rt.unescaped(mut r: Rt, s: S) -> S fails { Raise } {
     let b = r.view(s).to_vec()
@@ -754,7 +928,9 @@ pub fn Rt.link(mut r: Rt, l: str) { if r.links.len() > 0 { r.links.push(",") }
     r.links.push(l) }
 pub fn Rt.wants(r: Rt, format: str) -> bool { std.bytes.eq(r.view(r.shown ?? r.format), format) }
 /// The first format the request asks for, whichever the answer is then written in (request.format).
-pub fn Rt.asks(r: Rt, format: str) -> bool { std.bytes.eq(r.view(r.format), format) }
+pub fn Rt.asks(r: Rt, format: str) -> bool { !r.format_every && !r.format_none && std.bytes.eq(r.view(r.format), format) }
+/// request.format read by the app: Rails', where it is worked out otherwise than here.
+pub fn Rt.format_read(mut r: Rt) fails { Raise } { if !r.format_sure { fail r.elsewhere("request.format, which Rails works out otherwise here") } }
 /// Of the formats the request asks for in order, the first that is among those the action answers.
 pub fn Rt.pick(mut r: Rt, names: [str]) {
     if r.also.len() == 0 || r.shown.is_some() { return }
@@ -1852,7 +2028,7 @@ pub fn Rt.shaped(mut r: Rt, shape: S, names: [str], values: [S]) -> S fails { Ra
 /// request.xhr?
 pub fn Rt.by_script(mut r: Rt) -> bool { match r.header("x-requested-with") { .Some(h) => std.text.ascii_lower_str(r.owned(h)).contains("xmlhttprequest"), .None => false } }
 /// Whether the kind asked for is every kind: `Accept: */*` and nothing in the address that says otherwise.
-pub fn Rt.asks_all(r: Rt) -> bool { r.vary && std.text.trim_view(r.accept) == "*/*" }
+pub fn Rt.asks_all(r: Rt) -> bool { r.format_every }
 pub fn Rt.hmac_hex(mut r: Rt, key: S, data: S, sha1: bool) -> S needs { crypt.Ssl } {
     let k = r.view(key).to_vec()
     let d = r.view(data).to_vec()
