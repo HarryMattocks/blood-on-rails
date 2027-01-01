@@ -54,5 +54,14 @@ class Runs
   end
   # A block that is compiled once for each thing of a written hash, with names given on one path only, in it and in a block inside.
   def unrolled = { "a" => :size, "b" => :upcase, "c" => :reverse }.flat_map { |k, m| x = k if k == "a"; @words.map { |w| y = w if w.size > 3; "#{x.inspect}#{y.inspect}#{w.public_send(m)}" } }
+  def self.place(env = ENV) = env["CLUB_PLACE"].to_s.strip.presence || "hall"
+  def self.places = [ place, place({ "CLUB_PLACE" => " attic " }) ].join(",")
+  # A name that held a text and then a number, written into a column of numbers.
+  def self.counted(said)
+    word, times = said.split
+    times = Integer(times.to_s, exception: false).to_i
+    Tally.upsert_all([ { key: word, count: times, note: "run" } ], unique_by: :index_tallies_on_key, on_duplicate: Arel.sql("count = tallies.count + EXCLUDED.count")) if times.positive?
+    Tally.where(key: word).pick(:count)
+  end
   def newest(times) = (times.compact.max || Time.at(0)).to_i
 end

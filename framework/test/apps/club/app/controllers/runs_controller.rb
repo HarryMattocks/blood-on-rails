@@ -11,6 +11,8 @@ class RunsController < ApplicationController
     board.update!(name: params[:name].presence || "again")
     told << board.saved_change_to_name.inspect << board.name_previous_change.inspect << board.saved_change_to_opened_on.inspect
     board.update_columns(name: was)
+    told << Runs.places << Runs.counted("runs #{params[:after]}").inspect << Runs.counted("runs 2").inspect
+    Tally.where(key: "runs").delete_all
     told << board.marked(1, 3, params[:steady].present?) << Board.numbers(params[:words].to_s.split(",")).inspect
     render plain: told.join("\n")
   end

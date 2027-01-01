@@ -48,7 +48,7 @@ module Bor
       end
       stamps = @app.model(c).record_timestamps ? %w[created_at created_on updated_at updated_on].select { |s| @app.columns(c).any? { _1.name == s } } - names : []
       tail = conflict_sql(c, n, o)
-      vals = rows.flat_map { |r| given.map { |col| x = settle(r[col.name.to_sym] || r[col.name]); x.type == :nil ? "rt.Bind.Null" : bind(for_column(c, col, x, n)) } }
+      vals = rows.flat_map { |r| given.map { |col| x = settle(r[col.name.to_sym] || r[col.name]); x = of_column_kind(col, col_type(c, col), x, n) if any?(x.type); x.type == :nil ? "rt.Bind.Null" : bind(for_column(c, col, x, n)) } }
       sql = lambda do |pg|
         tuple = "(#{(given.map { "?" } + stamps.map { NOW[pg] }).join(", ")})"
         "INSERT INTO #{tq(c)} (#{(names + stamps).map { "\"#{_1}\"" }.join(", ")}) VALUES #{([tuple] * rows.size).join(", ")} #{tail}"
@@ -60,6 +60,13 @@ module Bor
       emit "cx.rt.run(#{st})?"
       emit "cx.w.wrote += 1"
       V.new("true", :row_written)
+    end
+    # One of several kinds: nil, or what the column holds; anything else Rails casts.
+    def of_column_kind(col, t, x, n)
+      fan(held(x)) do |y|
+        next Compiler::NIL if y.type == :nil
+        y.type == t || (t == :str && %i[safe sym].include?(y.type)) ? V.new(y.code, t) : nope("#{n.name} of #{col.name} given #{show(y.type)}", n)
+      end
     end
     # Asked of the model itself (Tally.insert_all, or insert_all in a method of the model's own): asked of a query,
     # Rails writes what the query says into each row as well.

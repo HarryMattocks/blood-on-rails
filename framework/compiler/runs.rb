@@ -104,6 +104,15 @@ module Bor
       V.new(r, t)
     end
 
+    # def host(env = ENV), called with nothing: the environment is handed on as it is, since it is no value of the program.
+    def call_def(d, me, args, node, named: {}, **rest)
+      ps = d.node.respond_to?(:parameters) ? d.node.parameters : nil
+      if ps.is_a?(Prism::ParametersNode) && ps.rest.nil? && ps.posts.empty? && (left = ps.optionals[[args.size - ps.requireds.size, 0].max..]).is_a?(Array) && left.any? &&
+         args.size >= ps.requireds.size && left.all? { |o| (o.value.is_a?(Prism::ConstantReadNode) || o.value.is_a?(Prism::ConstantPathNode)) && o.value.slice.delete_prefix("::") == "ENV" }
+        args += left.map { V.new(nil, [:class, ENV]) }
+      end
+      super(d, me, args, node, named:, **rest)
+    end
     # request.authorization: what the browser sent under that name.
     def request_call(me, n, args, used)
       return super unless n.name == :authorization && args.empty? && n.block.nil?
