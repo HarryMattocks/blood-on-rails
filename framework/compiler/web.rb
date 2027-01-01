@@ -263,21 +263,21 @@ module Bor
     end
     def notices(o) = %i[notice alert].each { |k| flash_put(k, o[k], false) if o[k] }
     # A message that may be nil: given with a redirect it is then no message; stored by the app itself, Rails keeps the nil.
-    def flash_put(k, v, kept)
+    def flash_put(k, v, kept, now: false)
       v = settle(v)
       return (emit("if true { fail cx.rt.elsewhere(\"a flash message that is nil\") }") if kept) if v.type == :nil
       v = fan(v) { |x| x.type == :nil ? NIL : settle(V.new(nil, :str, nil, [x])) } if any?(v.type)
       if opt?(v.type)
         v = held(v)
         x = tmp
-        code, = lines { flash_put(k, V.new(x, v.type[1]), kept) }
+        code, = lines { flash_put(k, V.new(x, v.type[1]), kept, now:) }
         emit "if #{v.code} is .Some(#{x}) {"
         @fn.lines.concat(code)
         emit kept ? "} else { fail cx.rt.elsewhere(\"a flash message that is nil\") }" : "}"
         return
       end
       nope("#{show(v.type)} as a flash message") unless %i[str safe sym].include?(v.type)
-      emit "cx.rt.flash_set(#{q(k.to_s)}, #{v.code})"
+      emit "cx.rt.flash_set#{"_now" if now}(#{q(k.to_s)}, #{v.code})"
     end
     def do_head(_n, args)
       nope("head with headers") if args.size > 1
@@ -411,7 +411,7 @@ module Bor
       return V.new("!cx.rt.flash_empty()", :bool) if %i[any? present?].include?(n.name)
       if n.name == :each
         i = tmp
-        emit "let n#{i} = cx.rt.flash_all()"
+        emit "let n#{i} = cx.rt.flash_all()?"
         emit "for #{i} in 0..n#{i} {"
         @fn.depth += 1
         call_block(blk_of(n.block), [hold("cx.rt.slots[cx.rt.slots.len() - n#{i} + #{i}].0", :str), hold("cx.rt.slots[cx.rt.slots.len() - n#{i} + #{i}].1", :str)])
@@ -420,13 +420,42 @@ module Bor
         emit "cx.rt.slots.truncate(cx.rt.slots.len() - n#{i})"
         return NIL
       end
-      # flash.now keeps a message for this request only, which the flash kept here does not know yet.
-      nope("flash.#{n.name}", n) unless %i[[] []=].include?(n.name) && args[0]
-      k = spelled(expr(args[0])) or nope("a flash under a name that is worked out", n)
-      case n.name
-      when :[] then hold("cx.rt.flash_get(#{q(k.to_s)})", [:opt, :str])
-      when :[]= then flash_put(k, expr(args[1]), true); NIL
+      # flash.now: what is said there is for this request only (Rt.flash_set_now).
+      return V.new("0", :flash_now) if n.name == :now && args.empty? && !n.block
+      flash_at(n, args, false)
+    end
+    def flash_now_call(_me, n, args, _used) = flash_at(n, args, true)
+    def flash_at(n, args, now)
+      nope("flash#{".now" if now}.#{n.name}", n) unless %i[[] []=].include?(n.name) && args[0]
+      if n.name == :[]=
+        v = held(settle(expr(args[1])))
+        flash_under(args[0], n) { |k| flash_put(k, v, true, now:) }
+        return NIL
       end
+      k = spelled(expr(args[0])) or nope("a flash under a name that is worked out", n)
+      hold("cx.rt.flash_get(#{q(k.to_s)})", [:opt, :str])
+    end
+    # The name a flash is said under: one the source spells out, or one of two words by a name that is only read
+    # (`flash.now[ok ? :notice : :alert] = text`): then each in its own arm.
+    def flash_under(node, n)
+      x = node
+      x = x.body.body[0] while x.is_a?(Prism::ParenthesesNode) && x.body.is_a?(Prism::StatementsNode) && x.body.body.size == 1
+      other = x.is_a?(Prism::IfNode) ? (x.respond_to?(:subsequent) ? x.subsequent : x.consequent) : nil
+      word = ->(st) { st && st.body.size == 1 && (st.body[0].is_a?(Prism::SymbolNode) || st.body[0].is_a?(Prism::StringNode)) ? st.body[0].unescaped : nil }
+      t = x.is_a?(Prism::IfNode) ? x.predicate : nil
+      plain = t.is_a?(Prism::LocalVariableReadNode) || t.is_a?(Prism::InstanceVariableReadNode) || (t.is_a?(Prism::CallNode) && t.variable_call? && @fn.vars.key?(t.name))
+      if plain && other.is_a?(Prism::ElseNode) && (a = word[x.statements]) && (b = word[other.statements])
+        c = hold(truth(settle(expr(t))), :bool).code
+        yes, = lines { @fn.depth += 1; yield(a); @fn.depth -= 1 }
+        no, = lines { @fn.depth += 1; yield(b); @fn.depth -= 1 }
+        emit "if #{c} {"
+        @fn.lines.concat(yes)
+        emit "} else {"
+        @fn.lines.concat(no)
+        emit "}"
+        return
+      end
+      yield(spelled(expr(node)) || nope("a flash under a name that is worked out", n))
     end
 
     # One route: what comes before the action, the action, and its template if it answered nothing itself.
@@ -668,6 +697,12 @@ module Bor
     # runs, so it is read as a JSON value is (json.rb): each use says what it needs, and a value that is something
     # else sends the request to Rails. What compiled code puts there is text; anything else is kept as it is.
     def do_session(_n, _a) = V.new("0", :session)
+    # reset_session: a new session with nothing in it (Rt.session_reset), where the session is a cookie.
+    def do_reset_session(n, _a)
+      nope("reset_session where the session is not kept in a cookie", n) unless @app.cookie_sessions?
+      emit "cx.rt.session_reset()?"
+      NIL
+    end
     def session_call(_me, n, args, _used)
       # A session the app's store keeps; one that is turned off (`session_store :disabled`) is not compiled.
       if n.name == :enabled? && args.empty?

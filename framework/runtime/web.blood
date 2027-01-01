@@ -490,14 +490,30 @@ pub fn Rt.flash_get(mut r: Rt, key: str) -> Option<S> {
     // What was shown is swept from the session, which is then written again.
     r.looked()
     r.flash_read = true
+    // What this request said itself under the name comes first, the last of it: for now, or for the next request.
+    let n = r.flash_now.len()
+    for i in 0..n { if r.flash_now[n - 1 - i].0 == key { let t = r.flash_now[n - 1 - i].1.clone()
+        return .Some(r.str(t)) } }
+    let m = r.flash_next.len()
+    for i in 0..m { if r.flash_next[m - 1 - i].0 == key { let t = r.flash_next[m - 1 - i].1.clone()
+        return .Some(r.str(t)) } }
     for i in 0..r.flash.len() { if r.flash[i].0 == key { let t = r.flash[i].1.clone()
         return .Some(r.str(t)) } }
     .None
 }
 pub fn Rt.flash_set(mut r: Rt, key: str, v: S) { let t = r.owned(v)
+    r.flash_now.retain { p => p.0 != key }
     r.flash_next.push((key.clone(), t))
     r.live = true
     r.touched = true }
+/// flash.now[key] = v: said for this request only. It is there to be read, and is not kept for the next; what was
+/// said under the name for the next goes too. Looking at the flash sweeps what came in, as any look does.
+pub fn Rt.flash_set_now(mut r: Rt, key: str, v: S) { let t = r.owned(v)
+    r.looked()
+    r.flash_read = true
+    r.flash_next.retain { p => p.0 != key }
+    r.flash_now.retain { p => p.0 != key }
+    r.flash_now.push((key.clone(), t)) }
 
 /// A text as the cookie's JSON has it: Rails writes cookies and the session with the app's own JSON, which escapes
 /// <, > and & and the two line separators where the app says so.
@@ -972,6 +988,24 @@ pub fn Rt.session_set(mut r: Rt, key: str, v: S) {
     r.changed = true
     r.more.push((key.clone(), move text))
 }
+/// reset_session: the session begins again under a name of its own with nothing in it. Its CSRF token goes with it,
+/// and so does what the flash held; what is said or put there afterwards is in the new one. It is written with the
+/// answer, as Rails writes a session it has begun.
+pub fn Rt.session_reset(mut r: Rt) needs { crypt.Ssl } fails { Raise } {
+    r.sid = std.enc.hex_str(r.rand(16)?)
+    r.csrf = ""
+    r.more.truncate(0)
+    r.flash.truncate(0)
+    r.flash_next.truncate(0)
+    r.flash_now.truncate(0)
+    r.flash_odd = false
+    r.flash_read = true
+    r.live = true
+    r.touched = true
+    // A store that writes only what changed looks at the session again as it begins: what it holds from here on
+    // is what counts as changed, so one that nothing more is put into is not written.
+    r.changed = !r.quiet
+}
 /// Whether the session cookie is written. Rails' own store writes it whenever the session was read. A store that
 /// writes only what changed (quiet) compares the session with what the cookie held: the names and what is under them.
 fn Rt.cookie_again(mut r: Rt) -> bool fails { Raise } {
@@ -1054,9 +1088,11 @@ fn Rt.signed_value(mut r: Rt, name: str, text: str) -> Option<S> needs { crypt.S
     .Some(r.str(out))
 }
 /// Every flash message, copied to the end of `slots`; how many there are.
-pub fn Rt.flash_all(mut r: Rt) -> u64 {
+pub fn Rt.flash_all(mut r: Rt) -> u64 fails { Raise } {
     r.looked()
     r.flash_read = true
+    // Gone through as Rails keeps it needs the order in which this request said things: Rails' to do.
+    if r.flash_now.len() > 0 || r.flash_next.len() > 0 { fail r.elsewhere("a flash gone through after this request said something") }
     for i in 0..r.flash.len() {
         let (k, v) = r.flash[i].clone()
         let a = r.str(k)
@@ -1275,7 +1311,7 @@ pub fn Rt.host_with_port(mut r: Rt) -> S { let b = r.base.clone()
 pub fn Rt.flash_empty(mut r: Rt) -> bool {
     r.looked()
     r.flash_read = true
-    r.flash.len() == 0 && r.flash_next.len() == 0
+    r.flash.len() == 0 && r.flash_next.len() == 0 && r.flash_now.len() == 0
 }
 /// The same day `n` months on, or the month's last day where it is shorter.
 pub fn months_on(t: i64, n: i64) -> i64 {

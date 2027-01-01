@@ -258,6 +258,29 @@ class LibraryController < ApplicationController
     render plain: JSON.generate(parsed.merge("imports" => kept))
   end
 
+  # The session begun again: what it held is gone, and what the flash was told before goes with it; what is put
+  # there or said afterwards is in the new one.
+  def afresh
+    session[:word] = params[:word] if params[:word]
+    flash[:notice] = "said before" if params[:early]
+    reset_session if params[:again]
+    session[:late] = params[:late] if params[:late]
+    flash[:alert] = "said after #{params[:again]}" if params[:after]
+    redirect_to "/library/said"
+  end
+
+  # Said for this request only, said for the next one, and read back in the request that said it.
+  def told
+    ok = params[:ok].present?
+    flash[:notice] = "for the next" if params[:next]
+    flash.now[ok ? :notice : :alert] = "for now #{params[:ok]}" if params[:now]
+    flash.now[:word] = params[:word] if params[:word]
+    flash[:word] = "kept after all" if params[:keep]
+    render plain: "#{flash[:notice].inspect} #{flash[:alert].inspect} #{flash[:word].inspect} #{flash.empty?}"
+  end
+
+  def said = render(plain: "#{session[:word].inspect} #{session[:late].inspect} #{flash[:notice].inspect} #{flash[:alert].inspect} #{flash[:word].inspect}")
+
   # A change that is taken back as if it had never been made, and whether two names stand for one record object.
   def unchanged
     a = Article.order(:id).first

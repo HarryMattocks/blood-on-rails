@@ -198,6 +198,8 @@ if os.environ.get("BOR_CLUB_PG"):
 for p in ["nooks?key=a","nooks?key=a&other=a","nooks?key=b%20c&other=a","nooks?key=a&other=b%20c","nooks?key=&other=zz"]: go("library "+p,get("/library/"+p))
 # Twice each: the first time the block gives it, the second time it is read back.
 for p in ["hatch?n=3&t=1","hatch?n=3&t=2","hatch?n=0","hatch?n=0","hatch?n=6&t=1&w=4","hatch?n=6&t=2&w=9","hatch?t=1","hatch?t=2&w=1"]: go("library "+p,get("/library/"+p))
+for p in ["afresh?word=a","said","afresh?again=1&after=1&late=l","said","said","afresh?word=b&early=1&again=1","said","afresh?word=c&early=1","said","afresh?again=2","said","afresh","said"]: go("library "+p,get("/library/"+p))
+for p in ["told","told?next=1","said","said","told?now=1","said","told?now=1&ok=y&next=1","said","told?word=w","told","said","told?next=1&now=1","told?word=w&keep=1","said","afresh?early=1","told?now=1&word=x","said"]: go("library "+p,get("/library/"+p))
 for p in ["pins","pins?without=lib","pins?without=a","pins?without=n","pins?without=l","pins?without=zz"]: go("library "+p,get("/library/"+p))
 for u in ["Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:100.0) Gecko/20100101 Firefox/100.0","Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"]:
     go("tongues as "+u[-14:],get("/tongues?n=1",User_Agent=u)); go("tongues, the club's reader, as "+u[-14:],get("/tongues?n=1",User_Agent=u,X_Club_Reader="1")); go("tongues, another reader, as "+u[-14:],get("/tongues?n=1",User_Agent=u,X_Club_Reader="2"))
