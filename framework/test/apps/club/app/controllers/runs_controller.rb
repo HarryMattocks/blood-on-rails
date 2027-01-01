@@ -18,6 +18,19 @@ class RunsController < ApplicationController
       Article.preload(:comments).order(:id).first&.association(:user)&.loaded?.inspect, Entry.order(:id).includes(:user).first&.association(:user)&.loaded?.inspect ]
     fresh.user = fresh.user if fresh && params[:n]
     @told << fresh&.association(:user)&.loaded?.inspect
+    # Named under another's: told of what is read through it, and of nothing else.
+    asked = ->(a) { [ a.association(:user).loaded?, a.comments.loaded? ] }
+    @deep = [ User.includes(articles: :comments).order(:id).limit(3).flat_map { |u| u.articles.sort_by(&:id).map { |a| asked.(a) } }.inspect,
+      User.order(:id).limit(3).flat_map { |u| u.articles.where.not(title: nil).sort_by(&:id).map { |a| asked.(a) } }.inspect,
+      Comment.includes(article: [ :user, :comments ]).order(:id).limit(3).map { |c| asked.(c.article) }.inspect,
+      Comment.order(:id).limit(3).map { |c| [ c.association(:article).loaded?, asked.(c.article), c.association(:article).loaded? ] }.inspect ]
+    talked = Comment.order(:id).limit(2).to_a
+    ActiveRecord::Associations::Preloader.new(records: talked, associations: { article: :user }).call
+    @deep << talked.map { |c| [ c.association(:article).loaded?, asked.(c.article) ] }.inspect
+    if fresh
+      said = [ fresh.comments.loaded?, fresh.comments.where.not(body: nil).to_a.size, fresh.comments.loaded?, fresh.comments.map(&:id).size, fresh.comments.loaded? ]
+      @deep << said.inspect << fresh.comments.map { |c| c.association(:article).loaded? }.inspect
+    end
     both = [ first, Entry.order(:id).first ].compact
     ActiveRecord::Associations::Preloader.new(records: both, associations: :user).call
     @after = both.map { |r| [ r.association(:user).loaded?, r.user&.id ] }

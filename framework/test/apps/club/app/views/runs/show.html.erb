@@ -1,6 +1,6 @@
 <% @lines.each do |line| %><p><%= line %></p>
 <% end %>
-<p><%= @loaded.inspect %> <%= @told.inspect %> <%= @after.inspect %> <%= @stamp.inspect %> <%= @lists %> <%= @joined %></p>
+<p><%= @loaded.inspect %> <%= @told.inspect %> <%= @deep.inspect %> <%= @after.inspect %> <%= @stamp.inspect %> <%= @lists %> <%= @joined %></p>
 <% { "one" => "a b", "two" => 2 }.each do |name, value| %>
   <%= radio_button_tag "pick[#{name}]", value, name == @key %><%= check_box_tag "tick[#{name}][]", value, false %>
 <% end %>
