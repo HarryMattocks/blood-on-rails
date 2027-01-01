@@ -356,6 +356,8 @@ module Bor
       when :loaded? then V.new("(cx.rt.rels[#{me.code}.to_u64()].rows is .Some(_))", :bool)
       when :transaction then in_transaction(n)
       when /\Awith_attached_\w+\z/ then return me # what is loaded beforehand changes nothing of the answer
+      # has_rich_text's own scopes, includes of the rich text (and of its embeds): loaded beforehand, the same answer.
+      when ->(name) { args.empty? && !n.block && rich_scope?(c, name) } then return me
       when ->(name) { args.empty? && n.receiver.nil? && class_attr(n, args) } then return class_attr(n, args)
       when :arel_table then return V.new(nil, :arel, Arel::Table.new(@app.table(c)))
       when :sanitize_sql_array then return settle(sql_filled(args[0], n)) if args.size == 1
@@ -689,6 +691,11 @@ module Bor
       r ? V.new(r, v.type) : v.type == :never ? v : NIL
     end
     def own_columns(c) = V.new(nil, [:arr, :str], @app.columns(c).map(&:name), [:list, @app.columns(c).map { from_ruby(_1.name) }])
+    def rich_scope?(c, name)
+      m = name.to_s.match(/\Awith_rich_text_(\w+?)(_and_embeds)?\z/) or return false
+      d = @app.find_def(c, name)
+      !!rich_text_of(c, m[1]) && (d.nil? || d.file.to_s.include?("action_text") || d.file.to_s.include?("actiontext"))
+    end
     def wanted(c, v, n, &found)
       list = v.type == :options ? v.lit.map { |k, _| k } : v.type.is_a?(Array) && v.type[0] == :arr ? v.parts[1].flat_map { _1.type == :options ? _1.lit.keys : _1.lit } : [v.lit]
       list.each do |s|

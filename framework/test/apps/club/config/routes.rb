@@ -50,6 +50,7 @@ Rails.application.routes.draw do
   get "ways/jar" => "ways#jar"
   get "ways/snap" => "ways#snap"
   get "ways/nonce" => "ways#nonce"
+  get "ways/notices" => "ways#notices"
   get "runs" => "runs#show"
   get "runs/kept" => "runs#kept"
   get "runs/picked" => "runs#picked"

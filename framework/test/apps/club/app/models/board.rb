@@ -1,6 +1,7 @@
 # A notice board of the club. Its layout is whatever was drawn: a hash, with lists and hashes in it.
 class Board < ApplicationRecord
   scope :open_on, ->(day) { where(opened_on: ..day) }
+  scope :with_notices, -> { with_rich_text_notice_and_embeds.order(:id) }
 
   attr_accessor :seen
   has_rich_text :notice if respond_to?(:has_rich_text)

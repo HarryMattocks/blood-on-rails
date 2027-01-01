@@ -40,6 +40,9 @@ class WaysController < ApplicationController
     render :show
   end
 
+  # Boards with their notices loaded beforehand (has_rich_text's own scopes): the same page as without.
+  def notices = render(:notices, layout: false)
+
   # A page kept only where no nonce is made for it (a cache of whole pages, say): the settings asked at the start.
   def nonce
     cfg = Rails.application.config

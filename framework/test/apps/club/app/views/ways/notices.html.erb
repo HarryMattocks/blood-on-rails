@@ -1,0 +1,1 @@
+<% Board.with_notices.each do |board| %><%= board.name %> <%= board.notice.to_plain_text %>|<% end %><%= Board.with_rich_text_notice.where(id: 2).map { _1.notice.present? }.inspect %>
