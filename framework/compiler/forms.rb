@@ -321,7 +321,7 @@ module Bor
       obj = V.new(form.code, [:obj, cls])
       (k = cols(cls).find { _1.name == name }) && !@app.find_def(cls, name.to_sym) ? V.new("#{rec(obj)}.c_#{name}", [:opt, col_type(cls, k)]) : obj_call(obj, call_named(name), [], true)
     end
-    def field_name(n, args) = (x = expr(args[0]).lit; x.is_a?(String) || x.is_a?(Symbol) ? x.to_s : nope("form.#{n.name} of a name that is worked out", n))
+    def field_name(n, args) = spelled(expr(args[0])) || nope("form.#{n.name} of a name that is worked out", n)
     def record_of(form) = form.type[1] && V.new(form.code, [:obj, form.type[1]])
 
     # form.select(:kind, choices, { include_blank: true }, class: "x")

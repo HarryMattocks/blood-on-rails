@@ -505,7 +505,8 @@ module Bor
       return super unless %i[checkbox check_box].include?(n.name) && args.size >= 2 && (args[1].is_a?(Prism::HashNode) || args.size > 2)
       _, cls, sc, = form.type
       obj = cls && V.new(form.code, [:obj, cls])
-      attr_name = expr(args[0]).lit.to_s
+      # A field's name that is worked out is no name the compiler can write: Rails writes that page.
+      attr_name = spelled(expr(args[0])) or nope("form.#{n.name} of a name that is worked out", n)
       opts = expr(args[1])
       nope("form.check_box with options that are #{show(opts.type)}", n) unless opts.type == :options && args.size <= 4
       o = opts.lit.dup

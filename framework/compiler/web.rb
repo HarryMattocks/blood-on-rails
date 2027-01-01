@@ -163,6 +163,13 @@ module Bor
       when :LITERAL then [s.left.to_s]
       else nope("this address") end
     end
+    # A name the source spells out, whole or in pieces the compiler knows (`:"hide_#{what}"` for each of a constant
+    # list): nil when it is worked out as the program runs.
+    def spelled(v)
+      return v.lit.to_s if v.lit.is_a?(String) || v.lit.is_a?(Symbol)
+      return nil unless v.parts && %i[str sym].include?(v.type)
+      v.parts.map { |p| p.is_a?(String) ? p : p.is_a?(V) && !p.parts && (p.lit.is_a?(String) || p.lit.is_a?(Symbol) || p.lit.is_a?(Integer)) ? p.lit.to_s : (return nil) }.join
+    end
     def squeeze(parts) = parts.chunk_while { |a, b| a.is_a?(String) && b.is_a?(String) }.flat_map { |c| c[0].is_a?(String) ? [c.join] : c }
     def param_of(v)
       v = need(v, :to_param)
@@ -651,7 +658,7 @@ module Bor
         nope("a session store that is turned off", n) if defined?(ActionDispatch::Session::Disabled) && Rails.application.config.session_store == ActionDispatch::Session::Disabled
         return from_ruby(true)
       end
-      k = q(expr(args[0]).lit.to_s)
+      k = q(args[0] ? spelled(expr(args[0])) || nope("the session asked by a name that is worked out", n) : "")
       case n.name
       when :[] then hold("cx.rt.session_json(#{k})", [:opt, :json])
       when :[]=
@@ -1203,7 +1210,8 @@ module Bor
       obj = cls && V.new(form.code, [:obj, cls])
       name = n.name
       return submit(form, args, sc, obj) if name == :submit
-      attr_name = expr(args[0]).lit.to_s
+      # A field's name that is worked out is no name the compiler can write: Rails writes that page.
+      attr_name = args[0].nil? || args[0].is_a?(Prism::KeywordHashNode) ? expr(args[0]).lit.to_s : (spelled(expr(args[0])) or nope("form.#{n.name} of a name that is worked out", n))
       o = options_of(args)
       nm = sc ? "#{sc}[#{attr_name}]" : attr_name
       id = sc ? "#{sc}_#{attr_name}" : attr_name

@@ -2,3 +2,4 @@
 <%# locals: (f:) -%>
 <label><%= f.select :title, %w[novel poem play].map { [ t("tongues.kinds.#{_1}"), _1 ] }, { include_blank: t("tongues.choose") }, class: "pick" %></label>
 <label><%= f.select :body, %w[a b], { include_blank: "None" } %> <%= f.check_box :featured %></label>
+<% %w[ured].each do |what| %><label><%= f.check_box :"feat#{what}", class: "switch", role: "switch" %> <%= f.text_field :"tit#{what[1, 0]}le" %></label><% end %>
