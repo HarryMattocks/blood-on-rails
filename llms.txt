@@ -33,8 +33,8 @@ Running jobs, sending mail, uploads, WebSockets, broadcasts, encrypted attribute
 Ryzen 5 5500U, one process each.
 - Compiled, small site with logins and a dozen middleware, SQLite, Rails with YJIT behind Thruster: article list 3,911 against 279 requests a second, article 5,255 against 269, sign-in form 6,840 against 454.
 - A new app (rails new, two scaffolds, rails g authentication): every route it writes is compiled; 103 requests gave the same as Rails.
-- A private app of 94,000 lines, PostgreSQL, page caches off: ten pages answered by compiled code, 2.4 to 4.5 times Rails with YJIT, mean 3.6. Of 400 of its pages crawled signed out, compiled code answered 325, and all 400 were the same as Rails byte for byte.
-- A private app of 161,000 lines: one page compiled so far, its signed-in dashboard, 68 requests a second against 58 (1.2 times), most of it waiting for PostgreSQL; 1.00 times with nothing compiled. The Ruby engine (`--engine`) ran at 0.56 and 0.66 on earlier versions of both apps.
+- A private app of 94,000 lines, PostgreSQL, page caches off: ten pages answered by compiled code, 3.2 to 4.5 times Rails with YJIT, mean 3.8. Of 400 of its pages crawled signed out, compiled code answered 368, and all 400 were the same as Rails byte for byte.
+- A private app of 161,000 lines: one page compiled so far, its signed-in dashboard, 176 requests a second against 60 (3.0 times); 1.00 times with nothing compiled. The Ruby engine (`--engine`) ran at 0.56 and 0.66 on earlier versions of both apps.
 
 ## Limits
 Blood is pre-alpha. Sessions, tokens and signatures are made by OpenSSL. Tested with Ruby 3.3 and Rails 8.1 only. Not tested on Linux arm64 or Intel Macs.
