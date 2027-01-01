@@ -579,9 +579,29 @@ module Bor
       super
     end
     def blood(t) = t == :recognized ? "i64" : super
-    def show(t) = { route_set: "the app's routes", recognized: "a recognized path" }[t] || super
-    def static?(v) = v.type == :route_set || super
+    def show(t) = { route_set: "the app's routes", recognized: "a recognized path", url_helpers: "the routes' own helpers" }[t] || super
+    def static?(v) = v.type == :route_set || v.type == :url_helpers || super
+    # Rails.application.routes.url_helpers: a path asked of it by its name, or by public_send with a name the source
+    # spells out, or one of the names the file spells (`routes.public_send(step.route)`).
+    def url_helpers_call(_me, n, args, used)
+      name = n.name.to_s
+      no = -> { nope("`#{name}` on the routes' own helpers", n) }
+      return offline_route_call(name, args, n) || no[] if name.match?(/_(path|url)\z/)
+      no[] unless %i[public_send send].include?(n.name) && args[0] && !n.block
+      which = expr(args[0])
+      return offline_route_call(which.lit.to_s, args[1..], n) || no[] if which.lit.is_a?(Symbol) || which.lit.is_a?(String)
+      which = need(settle(which), :public_send) if opt?(which.type)
+      names = File.read(File.join(@app.dir, @fn.file)).scan(/:(\w+_path)\b/).flatten.uniq.select { |x| @app.routes.any? { _1.name == x.delete_suffix("_path") } }
+      nope("public_send on the routes' own helpers with #{names.any? ? show(which.type) : "a name its file does not spell"}", n) unless names.any? && %i[sym str].include?(which.type)
+      x = held(settle(which))
+      arm = lambda do |i|
+        next Thunk.new(-> { emit "if true { fail cx.rt.elsewhere(\"a path asked of the routes by a name its file does not spell\") }"; V.new("0", :never) }, n.location) if i == names.size
+        Thunk.new(-> { branch(-> { "cx.rt.same(#{x.code}, #{text(names[i])})" }, Thunk.new(-> { settle(offline_route_call(names[i], args[1..], n) || no[]) }, n.location), arm[i + 1], used) }, n.location)
+      end
+      expr(arm[0], used:)
+    end
     def typed_call(me, n, args, used)
+      return V.new(nil, :url_helpers) if me.type == :route_set && n.name == :url_helpers && args.empty? && !n.block
       if me.type == :route_set
         ok = n.name == :recognize_path && args.size.between?(1, 2) && !n.block
         more = ok && args[1] ? (args[1].is_a?(Prism::KeywordHashNode) && expr(args[1]).lit) : {}

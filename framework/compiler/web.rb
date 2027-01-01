@@ -47,6 +47,16 @@ module Bor
       opts = vals.pop.lit.merge(opts) if vals.any? && vals.last.type == :options && vals.last.lit
       link_for(r, vals, late ? opts.merge("\0late": late) : opts.dup, full: m[2] == "url")
     end
+    # A helper of the routes' own (Rails.application.routes.url_helpers.x_path): the address is made with no request
+    # behind it, so nothing of the page's own address is recalled and no controller's default_url_options are asked.
+    def offline_route_call(name, args, n)
+      nope("#{name} of the routes' own helpers, which needs a host", n) if name.end_with?("_url")
+      nope("#{name} of the routes' own helpers, where the routes have default_url_options", n) if Rails.application.routes.default_url_options.any?
+      was, @offline = @offline, true
+      route_call(name, args)
+    ensure
+      @offline = was
+    end
     def link_for(r, vals, opts, full: false)
       opts = opts.dup
       late = opts.delete(:"\0late")
@@ -117,6 +127,8 @@ module Bor
         some(v) { |x| emit "#{out} = #{settle(one.(x)).code}" }
         return V.new(out, :str)
       end
+      # (the routes' own helpers have no page to recall from, and nobody's default_url_options)
+      return from_ruby("") if @offline
       j = r.journey
       quick = j.path.requirements.empty? && r.segs.none? { _1.include?("*") } && bare && vals.size == j.required_parts.size
       scoped = j.respond_to?(:scope_options) ? j.scope_options.keys : []

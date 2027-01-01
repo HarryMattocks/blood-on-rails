@@ -369,6 +369,8 @@ module Bor
     # word.pluralize, word.singularize of a text known when the page runs: the app's own inflections say it, so its
     # own Ruby is asked (runtime/bor_values.rb "inflect"), once for each word. It is made of the word alone.
     def typed_call(me, n, args, used)
+      # (the routes' own helpers answer to public_send with a name of their file's themselves: answers.rb)
+      return url_helpers_call(me, n, args, used) if me.type == :url_helpers
       # record.object_id: a number that says which record object it is, the same for the same object as long as the
       # request runs. Nothing but another one can be held beside it (`a.object_id != b.object_id`): it is never shown.
       if n.name == :object_id && args.empty? && !n.block

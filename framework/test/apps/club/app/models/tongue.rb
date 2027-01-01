@@ -15,4 +15,14 @@ module Tongue
   # A whole branch of the texts, picked by a key that is worked out: a hash of the words in it.
   def self.mood(name) = I18n.t("tongues.moods.#{name == "loud" ? :loud : :calm}")
   def self.english = I18n.with_locale(:en) { I18n.t("tongues.here") }
+
+  # Ways through the club, each with the name of its path: asked of the routes themselves, with no page behind the
+  # asking, so the language of the page that asks is not in what comes back.
+  Way = Data.define(:key, :route)
+  WAYS = [ Way.new(key: "plain", route: :plain_tongues_path), Way.new(key: "words", route: :tongues_path) ].freeze
+
+  def self.way(key, back: nil) = (way = WAYS.find { _1.key == key }) ? routes.public_send(way.route, back:) : routes.plain_tongue_path("none")
+  def self.ways = WAYS.map { |way| routes.public_send(way.route) }
+  def self.routes = Rails.application.routes.url_helpers
+  private_class_method :routes
 end
