@@ -93,7 +93,9 @@ module Bor
       end
       # What a hash known only when the page is asked for has under a name of the address goes there.
       from_late = ->(k) { late && hash_get(late, from_ruby(late.type[1] == :str ? k : k.to_sym)) }
-      segs&.each { |s| parts << "/"; parts << (s.start_with?(":") ? param_of(opts.delete(s[1..].to_sym) || from_late.(s[1..]) || nope("the address needs #{s[1..]}")) : s) }
+      # A part not given is the route's default for it (the named route's helper merges its defaults in), if it has one.
+      from_default = ->(k) { (d = r.defaults[k.to_sym]).is_a?(String) || d.is_a?(Symbol) || d.is_a?(Integer) ? from_ruby(d.to_s) : nil }
+      segs&.each { |s| parts << "/"; parts << (s.start_with?(":") ? param_of(opts.delete(s[1..].to_sym) || from_late.(s[1..]) || from_default.(s[1..]) || nope("the address needs #{s[1..]}")) : s) }
       parts << "/" if segs&.empty? && !front_given
       if (f = opts.delete(:format))
         # A route with no place for a format (get "manifest.json", format: false) leaves a format it is given out.

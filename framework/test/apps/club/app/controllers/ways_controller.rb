@@ -165,7 +165,8 @@ class WaysController < ApplicationController
   def marked
     a = Article.order(:id).first
     b = Article.find(2)
-    render plain: [ article_mark_path(a), article_mark_url(a), article_mark_path(b, anchor: "top"), article_mark_url(b, q: params[:q]) ].join("\n")
+    render plain: [ article_mark_path(a), article_mark_url(a), article_mark_path(b, anchor: "top"), article_mark_url(b, q: params[:q]),
+      member_marks_path, member_marks_path(member_id: 7), member_marks_url(q: 1) ].join("\n")
   end
 
   # A page kept only where no nonce is made for it (a cache of whole pages, say): the settings asked at the start.

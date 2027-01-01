@@ -67,6 +67,8 @@ Rails.application.routes.draw do
   get "ways/others" => "ways#others"
   get "ways/attached" => "ways#attached"
   get "ways/marked" => "ways#marked"
+  # A part of the address with a default: one that is not given is the default.
+  get "members/:member_id/marks" => "ways#marked", as: :member_marks, defaults: { member_id: "me" }
   get "runs" => "runs#show"
   get "runs/booked" => "runs#booked"
   get "runs/kept" => "runs#kept"
