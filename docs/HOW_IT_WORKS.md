@@ -168,27 +168,29 @@ We also compiled ordinary Ruby ahead of time inside the engine. Small loops beca
 
 Large apps are checked in sealed copies, with no network, on two databases made alike: every page a crawler finds from the first one, signed out, as a member and as an admin, and the forms on them. The last such run: 3,600 pages in all and 287 forms sent. One list whose order the app leaves open came in another order; nothing else differed but clocks and random tokens, in the pages or in the 161 tables afterwards. Such a run first proves that it is signed in: once it was not, and a member and an admin got the same pages.
 
-**Campfire** ([once-campfire](https://github.com/basecamp/once-campfire), Rails 8.2, its own test data) is compared page by page as `test/public/campfire.asks` says, signed out and signed in: 105 answers, 53 of them the same as Rails' and given by compiled code, 52 left to Rails, none different. Five of the 53, in requests a second (median of five rounds, lowest and highest in brackets):
+**Campfire** ([once-campfire](https://github.com/basecamp/once-campfire), Rails 8.2, its own test data) is compared page by page as `test/public/campfire.asks` says, signed out and signed in: 105 answers, 57 of them the same as Rails' and given by compiled code, 48 left to Rails, none different. Five of them, in requests a second (median of five rounds, lowest and highest in brackets):
 
 | Page | | Rails, YJIT | Compiled | |
 |---|---|---|---|---|
-| `/session/new` | signed out | 478 (444–484) | 962 (935–972) | 2.0× |
-| `/service-worker` | signed out | 2,313 (2,195–2,322) | 17,584 (17,350–17,627) | 7.6× |
-| `/up` | signed out | 3,502 (3,473–3,517) | 35,853 (35,257–35,963) | 10.2× |
-| `/rooms` (to the last room) | signed in | 1,087 (1,046–1,129) | 8,060 (7,697–8,166) | 7.4× |
-| `/rooms/opens/104393281` | signed in | 1,096 (1,087–1,106) | 8,712 (7,791–8,734) | 8.0× |
+| `/session/new` | signed out | 433 (425–441) | 2,199 (2,169–2,220) | 5.1× |
+| `/service-worker` | signed out | 1,971 (1,816–2,060) | 17,492 (17,253–17,538) | 8.9× |
+| `/up` | signed out | 3,118 (2,896–3,150) | 33,390 (30,918–33,691) | 10.7× |
+| `/rooms` (to the last room) | signed in | 991 (985–1,017) | 12,524 (12,394–12,544) | 12.6× |
+| `/rooms/opens/104393281` | signed in | 970 (932–970) | 13,960 (13,024–14,078) | 14.4× |
 
-With its cache of whole pages on (`CAMPFIRE_RESPONSE_CACHE_MB=64`; the table above has it off), which none of these five pages goes through:
+With its cache of whole pages on (`CAMPFIRE_RESPONSE_CACHE_MB=64`; the table above has it off), which none of these five pages goes through. Something else on the machine was busy during one round or two of this run, as the lowest figures show:
 
 | Page | | Rails, YJIT | Compiled | |
 |---|---|---|---|---|
-| `/session/new` | signed out | 458 (435–462) | 972 (965–976) | 2.1× |
-| `/service-worker` | signed out | 2,147 (2,107–2,156) | 17,416 (17,102–17,620) | 8.1× |
-| `/up` | signed out | 3,224 (3,069–3,258) | 35,683 (35,146–35,805) | 11.1× |
-| `/rooms` (to the last room) | signed in | 1,065 (983–1,098) | 7,915 (7,683–7,954) | 7.4× |
-| `/rooms/opens/104393281` | signed in | 1,117 (1,103–1,140) | 7,049 (6,936–7,054) | 6.3× |
+| `/session/new` | signed out | 432 (141–445) | 2,193 (1,848–2,213) | 5.1× |
+| `/service-worker` | signed out | 2,042 (1,927–2,084) | 16,965 (16,019–17,501) | 8.3× |
+| `/up` | signed out | 3,066 (2,816–3,139) | 32,834 (30,828–33,928) | 10.7× |
+| `/rooms` (to the last room) | signed in | 984 (914–1,046) | 11,671 (3,086–11,958) | 11.9× |
+| `/rooms/opens/104393281` | signed in | 1,042 (522–1,075) | 9,654 (1,911–10,113) | 9.3× |
 
-Apple M4 (Mac16,1, 10 cores, 16 GB), commit b0f3595: Rails on Ruby 4.0.10 with YJIT, one Puma process with its five threads; the compiled program's release build, one process. `oha` 1.17 as a current Chrome (its Accept, Accept-Encoding and Sec-Fetch-Site), 4 connections, two-second rounds, the two taken in turns page by page, each side on its own copy of the database. Other work ran on the machine. Every answer in every round had the same status on both sides, and the compare run before each table gave the same 53.
+The sign-in page was 2.0 times as fast at commit b0f3595; a profile of it (macOS `sample` of the release build, built with its symbols) showed two costs that every page paid, gone at 3c25396: LIMIT and OFFSET as parameters, with which SQLite prepares a statement again at every run, and a copy of every word where a tag's attributes are checked against Rails' list of boolean ones. More than half of what is left of that page is packing it in gzip, as Rack::Deflater packs it for Rails too. Rails itself measured a little slower in these rounds than in those at b0f3595 (478 requests a second for the sign-in page then, 433 now), so part of the rise of the other four is Rails'.
+
+Apple M4 (Mac16,1, 10 cores, 16 GB), commit 3c25396: Rails on Ruby 4.0.10 with YJIT, one Puma process with its five threads; the compiled program's release build, one process. `oha` 1.17 as a current Chrome (its Accept, Accept-Encoding and Sec-Fetch-Site), 4 connections, two-second rounds, the two taken in turns page by page, each side on its own copy of the database. Other work ran on the machine. Every answer in every round had the same status on both sides, and the compare run before each table gave the same 57.
 
 `framework/test/lab.sh` runs plain Ruby methods compiled and on CRuby and compares what they give: four written files (311 cases) and cases made by chance by `lab_gen.rb`, 400 to a seed. The generated cases found some fifteen faults, four of them wrong answers and three a bad index that stopped the program; five seeds after the last fix give 2,000 of 2,000.
 
