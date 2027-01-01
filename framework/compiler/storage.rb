@@ -19,7 +19,7 @@ module Bor
                       rails_storage_proxy_path: ["proxy", false], rails_storage_proxy_url: ["proxy", true],
                       rails_storage_redirect_path: ["redirect", false], rails_storage_redirect_url: ["redirect", true] }.freeze
 
-    def show(t) = t == :variant ? "a variant of a file" : super
+    def show(t) = t == :variant ? "a variant of a file" : t == :attached_blob ? "the blob of a file" : super
     # A picture may be a variant of a file, an address written out, or nothing.
     def unitable?(t) = t == :variant || super
     def ruby_kind(t) = t == :variant && defined?(ActiveStorage::VariantWithRecord) ? [ActiveStorage.track_variants ? ActiveStorage::VariantWithRecord : ActiveStorage::Variant] : super
@@ -92,7 +92,6 @@ module Bor
     # record.photo.blob, and the key the file is kept under: photo.blob&.key, photo.key. Nothing where no file is
     # attached, or where the record itself may be nothing (board&.image&.blob&.key).
     def static?(v) = v.type == :attached_blob || super
-    def show(t) = t == :attached_blob ? "the blob of a file" : super
     # A blob is nil where no file is attached.
     def nil_query(me) = me.type == :attached_blob ? V.new("#{blob_key(me, nil).code}.is_none()", :bool) : super
     def blob_key(me, n)

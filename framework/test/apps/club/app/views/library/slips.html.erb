@@ -7,4 +7,7 @@
 </ul>
 <p><%= radio_button_tag :pick, params[:word].to_s, params[:n].to_i > 1 %> <%= radio_button_tag "pick[x]", "a b.#{params[:n]}é" %> <%= radio_button_tag :pick, params[:n].to_i %>
 <%= text_area_tag "note_#{params[:word]}", "a <b> #{params[:n]}", rows: 2 %> <%= text_area_tag params[:word].to_s + "[x]", nil, id: "own" %>
+<%= image_tag JSON.parse(%({"p":"#{params[:n].to_i > 1 ? "shelf" : "book"}.svg","q":"/icon.png"}))[params[:word] == "poem" ? "q" : "p"], alt: "" %>
+<% words = %w[one two three] %>
+<%= form_with model: Entry.new(day: Date.new(2026, 5, 17), title: "A <new> one"), url: "/ledger" do |form| %><%= form.date_field :day, min: Date.new(2026, 1, 1) + params[:n].to_i, max: Date.current %> <%= form.select :slug, words.to_h { |w| [ "#{w.upcase} <#{params[:word]}>", w ] } %> <%= form.select :code, words.index_by(&:size).invert, include_blank: "None" %><% end %>
 <% %w[novel poem].each do |word| %><%= radio_button_tag :kind, word, word == params[:word], id: "kind_#{word}", class: "sr-only" %><% end %></p>

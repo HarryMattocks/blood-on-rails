@@ -6,7 +6,28 @@ module Bor
     def given_target?(r) = r.macro == :belongs_to && !r.polymorphic? && (r.scope || key_of_other(r) != "id")
 
     # Such an association is read from what it was given, when it was given something, and from the database when not.
+    # A has_one the app somewhere gives its record by hand (record.association(:profile).target = x): the record notes
+    # what it was given (g_NAME: 0 nothing given, 1 given nothing, else the record's place and 2), and is asked that
+    # before the database. Which names are given so is read from the app's source once.
+    def given_ones
+      @given_ones ||= Dir[Rails.root.join("app/**/*.rb").to_s, Rails.root.join("lib/**/*.rb").to_s].flat_map do |f|
+        File.read(f).scan(/association\(:(\w+)\)(?:\.tap\s*(?:\{|do)[^\n]*?|\s*)\.?target\s*=/).flatten
+      end.uniq
+    end
+    def given_one?(r) = r.macro == :has_one && !r.through_reflection? && given_ones.include?(r.name.to_s)
     def association(me, r, n)
+      if given_one?(r) && me.type.is_a?(Array) && me.type[0] == :obj
+        me = held(me)
+        out = tmp
+        emit "let #{out}: Option<u32> = .None"
+        emit "if #{rec(me)}.g_#{r.name} == 0 {"
+        @fn.depth += 1
+        v = settle(super(me, r, n))
+        @fn.depth -= 1
+        emit "#{out} = #{coerce(v, [:opt, [:obj, r.klass.name]], n).code}"
+        emit "} else if #{rec(me)}.g_#{r.name} > 1 { #{out} = .Some((#{rec(me)}.g_#{r.name} - 2).to_u32()) }"
+        return V.new(out, [:opt, [:obj, r.klass.name]])
+      end
       return held_many(me, r, n) { super(_1, r, n) } if r.macro == :has_many && given_many?(me.type[1], r)
       return super unless given_target?(r)
       me = held(me)
@@ -22,6 +43,21 @@ module Bor
     def association_of_call(me, n, args, used)
       _, owner, name = me.type
       r = owner.type.is_a?(Array) ? @app.reflection(owner.type[1], name.to_s) : nil
+      # association(:x).tap { |a| a.target = ... }.loaded!: the block is given the association, which is given back;
+      # loaded! says what giving it a target has said already.
+      if n.name == :tap && args.empty? && n.block.is_a?(Prism::BlockNode)
+        call_block(blk_of(n.block), [me])
+        return me
+      end
+      return me if n.name == :loaded! && args.empty? && !n.block && r && (given_one?(r) || r.macro == :has_many || given_target?(r))
+      if r && n.name == :target= && args.size == 1 && given_one?(r) && !opt?(owner.type)
+        v = settle(expr(args[0]))
+        nope("the target of #{name} as #{show(v.type)}", n) unless bare(v.type) == [:obj, r.klass.name] || v.type == :nil
+        owner = held(owner)
+        v = held(v)
+        emit "#{rec(owner)}.g_#{name} = #{v.type == :nil ? "1" : opt?(v.type) ? "(match #{v.code} { .Some(x) => x.to_i64() + 2, .None => 1 })" : "#{v.code}.to_i64() + 2"}"
+        return v
+      end
       return many_given(owner, r, settle(expr(args[0])), n) if r && n.name == :target= && args.size == 1 && r.macro == :has_many
       return super unless r && n.name == :target= && args.size == 1 && given_target?(r)
       v = settle(expr(args[0]))
@@ -99,6 +135,7 @@ module Bor
     def struct(c)
       names = @given_many&.dig(c.to_s) || []
       noted = belongs(c).select { nothing_noted?(_1) }.map { "n_#{_1.name}: i64 = 0, " }
+      noted += @app.model(c).reflect_on_all_associations(:has_one).select { given_one?(_1) }.map { "g_#{_1.name}: i64 = 0, " }
       return super if names.empty? && noted.empty?
       super.map { |l| l.sub("mask: rt.Bits = rt.Bits {}, ", "mask: rt.Bits = rt.Bits {}, #{names.map { "h_#{_1}: Option<u32> = .None, " }.join}#{noted.join}") }
     end

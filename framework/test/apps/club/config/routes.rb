@@ -77,6 +77,7 @@ Rails.application.routes.draw do
   get "library/lines" => "library#lines"
   get "library/stamps" => "library#stamps"
   get "library/margin" => "library#margin"
+  get "library/kept_rows" => "library#kept_rows"
   get "library/nooks" => "library#nooks"
   get "library/pinned_lists" => "library#pinned_lists"
   get "library/ranked" => "library#ranked"

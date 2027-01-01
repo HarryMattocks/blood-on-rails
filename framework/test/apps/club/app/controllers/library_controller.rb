@@ -247,6 +247,19 @@ class LibraryController < ApplicationController
     render plain: "#{a} #{nook}, #{b} #{cranny}, #{c} #{ledge}, before: #{Nooks::Nook.kept?("nook/#{params[:other]}")}"
   end
 
+  # Entries kept as their columns beside their notes', and made records again: each is given its note by hand.
+  def kept_rows
+    rows = Nooks::Ledge.fetch("rows/#{params[:n].to_i}") do
+      Entry.order(:id).limit(params[:n].presence&.to_i || 3).includes(:note).map { |e| [ e.attributes_before_type_cast, e.note&.attributes_before_type_cast ] }
+    end
+    entries = rows.map do |e_attrs, n_attrs|
+      Entry.instantiate(e_attrs).tap do |entry|
+        entry.association(:note).tap { |assoc| assoc.target = n_attrs && Note.instantiate(n_attrs) }.loaded!
+      end
+    end
+    render plain: entries.map { |e| "#{e.id} #{e.title}: #{e.note&.body || "no note"}" }.join("\n") + "\n#{entries.size} entries"
+  end
+
   # Slips, each given what a helper says of it: a hash of one shape or another.
   def slips
   end

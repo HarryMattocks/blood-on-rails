@@ -162,6 +162,8 @@ module Bor
       v = settle(v)
       # No list at all offers nothing.
       v = hold("(match #{v.code} { .Some(l) => l, .None => #{new_list(v.type[1][1]).code} })", v.type[1]) if opt?(v.type) && v.type[1].is_a?(Array) && v.type[1][0] == :arr
+      # A hash made while the page is (types.invert): each pair is a choice, its key the text and its value the value.
+      v = settle(expr(Prism.parse("x.to_a").value.statements.body[0].copy(receiver: given(v, node)))) if v.type.is_a?(Array) && v.type[0] == :hash
       nope("the choices of a select as #{show(v.type)}", n) unless v.type.is_a?(Array) && v.type[0] == :arr
       t = v.type[1]
       ok = ->(x) { x = bare(x); %i[str safe sym int].include?(x) || (x.is_a?(Array) && x[0] == :enum) }
@@ -359,8 +361,14 @@ module Bor
       end
       %i[min max].each do |k|
         next unless o[k]
-        o[k].lit.is_a?(String) or nope("form.#{n.name} with #{k}: that is worked out", n)
-        o[k] = from_ruby((DateTime.parse(o[k].lit).strftime(format) rescue nope("form.#{n.name} with #{k}: #{o[k].lit}", n)))
+        if o[k].lit.is_a?(String)
+          o[k] = from_ruby((DateTime.parse(o[k].lit).strftime(format) rescue nope("form.#{n.name} with #{k}: #{o[k].lit}", n)))
+        else
+          # A day or a moment worked out by the page (min: Date.current): written as the field's own value is.
+          given = settle(o[k])
+          nope("form.#{n.name} with #{k}: #{show(given.type)}", n) unless %i[date time ztime].include?(bare(given.type))
+          o[k] = moment_text(given, format, n) || nope("form.#{n.name} with #{k}: that is worked out", n)
+        end
       end
       value = o.key?(:value) ? o.delete(:value) : field_value(form, name)
       shown = moment_text(value, format, n)

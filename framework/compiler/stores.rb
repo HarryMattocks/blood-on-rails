@@ -8,7 +8,7 @@ module Bor
   module Stores
     NIL = V.new(".None", :nil).freeze
     def mem?(t) = t.is_a?(Array) && t[0] == :mem_store
-    def show(t) = mem?(t) ? "a store in memory of the app's own" : t == :held_lock ? "a lock" : super
+    def show(t) = mem?(t) ? "a store in memory of the app's own" : t == :held_lock ? "a lock" : row?(t) ? "the columns of a #{t[1]}" : rows?(t) ? "the columns of #{t[1]} records" : super
     # (The cookie jar handed to a method of the app is the jar there too: nothing of the program stands for it.)
     def static?(v) = mem?(v.type) || v.type == :cookies || super
     # A lock is a thing with nothing in it: an object may keep one under a name (@lock = Mutex.new).
@@ -173,6 +173,7 @@ module Bor
       V.new(t, :str)
     end
     def class_call(me, n, args, used)
+      if (made = instantiated(me, n, args)) then return made end
       return expanded_cache_key(args[0], n) if me.type[1].equal?(ActiveSupport::Cache) && n.name == :expand_cache_key && args.size == 1 && !n.block
       if (v = mattr_kept(me.type[1], n.name, args, n)) then return v end
       return V.new("0", :held_lock) if n.name == :new && args.empty? && !n.block && [Thread::Mutex, (Monitor if defined?(Monitor))].compact.include?(me.type[1])
@@ -202,8 +203,32 @@ module Bor
     # read each time and stand for themselves: a store may be empty at any read, and a record made again from its own
     # columns is the record.
     def rows?(t) = t.is_a?(Array) && t[0] == :attr_rows
-    def blood(t) = rows?(t) ? blood([:arr, [:obj, t[1]]]) : t == :held_lock ? "i64" : super
-    def zero(t) = rows?(t) ? zero([:arr, [:obj, t[1]]]) : t == :held_lock ? zero(:int) : super
+    # One record's columns (record.attributes_before_type_cast), for a pair or a list of one's own making:
+    #   [ t.attributes_before_type_cast, t.profile&.attributes_before_type_cast ]  ...  Model.instantiate(t_attrs)
+    # As with the list form, the record stands for its columns, and made a record again it is that record.
+    def row?(t) = t.is_a?(Array) && t[0] == :attr_row
+    def blood(t) = rows?(t) ? blood([:arr, [:obj, t[1]]]) : row?(t) ? blood([:obj, t[1]]) : t == :held_lock ? "i64" : super
+    def zero(t) = rows?(t) ? zero([:arr, [:obj, t[1]]]) : row?(t) ? zero([:obj, t[1]]) : t == :held_lock ? zero(:int) : super
+    def unitable?(t) = row?(t) || super
+    def instantiated(me, n, args)
+      k = me.type[1]
+      if n.name == :instantiate && args.size == 1 && n.block.nil? && k.is_a?(Class) && defined?(ActiveRecord::Base) && k < ActiveRecord::Base
+        code, x = lines { settle(expr(args[0])) }
+        if row?(x.type) && x.type[1].to_s == k.name
+          splice(code)
+          return V.new(x.code, [:obj, x.type[1]])
+        end
+        # Columns that may be nothing (attrs && Model.instantiate(attrs)): with nothing Ruby raises, and so it is here.
+        if opt?(x.type) && row?(x.type[1]) && x.type[1][1].to_s == k.name
+          splice(code)
+          x = held(x)
+          got = tmp
+          emit "let .Some(#{got}) = #{x.code} else { fail cx.rt.nil_at(\"instantiate\", #{q(where_now)}) }"
+          return V.new(got, [:obj, x.type[1][1]])
+        end
+      end
+      nil
+    end
     def as_rows(me, n, args)
       t = real_type(me)
       if arr?(t) && t[1].is_a?(Array) && t[1][0] == :obj && n.name == :map && args.empty? && n.block.is_a?(Prism::BlockArgumentNode) &&
@@ -225,6 +250,10 @@ module Bor
     end
     def typed_call(me, n, args, used)
       return lock_call(me, n, args) if me.type == :held_lock
+      if n.name == :attributes_before_type_cast && args.empty? && n.block.nil? && me.type.is_a?(Array) && me.type[0] == :obj
+        me = held(settle(me))
+        return V.new(me.code, [:attr_row, me.type[1]])
+      end
       if (n.name == :map && (r = as_rows(me, n, args))) then return r end
       if mem?(me.type)
         if n.name == :is_a? && args.size == 1

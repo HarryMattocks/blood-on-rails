@@ -1046,14 +1046,15 @@ module Bor
       V.new(r, :str)
     end
     # A picture whose address is known only when the page is asked for: a whole address stands as it is; the name of one
-    # of the app's own files would need its digest.
+    # of the app's own files is looked up for its address.
     def image_from(v, o)
       v = need(v, :to_str)
       v = fan(v) { |x| %i[str safe].include?(x.type) ? V.new(x.code, :str) : json?(x.type) ? hold("cx.rt.json_str(#{x.code})?", :str) : nope("image_tag of #{show(x.type)}") } if any?(v.type)
       v = hold("cx.rt.json_str(#{v.code})?", :str) if json?(v.type)
       nope("image_tag of #{show(v.type)}") unless %i[str safe].include?(v.type)
-      v = hold(v.code, v.type)
-      emit "if !(cx.rt.begins_with(#{v.code}, \"/\") || cx.rt.begins_with(#{v.code}, \"http://\") || cx.rt.begins_with(#{v.code}, \"https://\")) { fail cx.rt.elsewhere(\"image_tag of a file named by the page\") }"
+      # One of the app's own files is written with its digest (pages.rb picture_address: the files are all known);
+      # a name that is none of them is Rails' to refuse.
+      v = picture_address(hold(v.code, v.type))
       page "<img"
       attrs(o)
       attr("src", v)
