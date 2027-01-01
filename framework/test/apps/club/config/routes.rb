@@ -84,6 +84,7 @@ Rails.application.routes.draw do
   get "library/hatch" => "library#hatch"
   get "library/spelled" => "library#spelled"
   get "library/pins" => "library#pins"
+  get "library/thing" => "library#thing"
   get "library/afresh" => "library#afresh"
   get "library/said" => "library#said"
   get "library/told" => "library#told"

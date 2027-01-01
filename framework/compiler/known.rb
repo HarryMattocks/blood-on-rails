@@ -257,10 +257,34 @@ module Bor
       else no.()
       end
     end
+    # The test and the two sides of a receiver written `(test ? a : b)`, when a and b are of kinds that do not join.
+    def two_sided(n)
+      r = n.receiver
+      r = r.body.body[0] while r.is_a?(Prism::ParenthesesNode) && r.body.is_a?(Prism::StatementsNode) && r.body.body.size == 1
+      return nil unless r.is_a?(Prism::IfNode) && !n.safe_navigation? && r.statements&.body&.size == 1
+      other = r.respond_to?(:subsequent) ? r.subsequent : r.consequent
+      return nil unless other.is_a?(Prism::ElseNode) && other.statements&.body&.size == 1
+      sides = [r.statements.body[0], other.statements.body[0]]
+      kinds = sides.map { |x| (lines { expr(x) }[1].type rescue (return nil)) }
+      begin
+        join(*kinds)
+        nil
+      rescue Unsupported
+        [r.predicate, *sides]
+      end
+    end
     def arel_piece?(r) = r.is_a?(Arel::Nodes::Node) || r.is_a?(Arel::Table) || r.is_a?(Arel::TreeManager) || r.is_a?(Arel::Attributes::Attribute) || (r.is_a?(Array) && r.any? && r.all?(Arel::Nodes::Node))
     def on_call_node(n, used: true)
       if BUILDS.include?(n.name) && n.receiver && arel_mentioned?(n) && !(r = built_arel(n)).equal?(NOT_BUILT) && arel_piece?(r)
         return V.new(nil, :arel, r)
+      end
+      # (test ? some.scope : SomeClass).find(x): where the two sides cannot be one value (a relation and a class), the
+      # call is made of each in its own arm, and what they give is joined.
+      if (two = two_sided(n))
+        test, yes, no = two
+        args = n.arguments&.arguments || []
+        of = ->(side) { Thunk.new(-> { me = expr(side); typed_call(me, n, args, used) || nope("`#{n.name}` on #{show(me.type)}", n) }, n.location) }
+        return branch(-> { truth(expr(test)) }, of[yes], of[no], used)
       end
       # list.sort_by.with_index { |x, i| ... } (and select, reject, min_by, max_by so): each thing with its place, asked
       # as each_with_index asks, and the things alone given back.
@@ -351,6 +375,31 @@ module Bor
         t = me.type
         return V.new("#{held(me).code}.to_i64()", :oid) if t.is_a?(Array) && t[0] == :obj
         return hold("(match #{held(me).code} { .Some(x) => x.to_i64(), .None => 0 - 1 })", :oid) if opt?(t) && t[1].is_a?(Array) && t[1][0] == :obj
+        # (a whole number is one object for each number, and never a record's: numbers below nil's)
+        num = ->(x) { "(if #{x} >= 0 { 0 - 2 - 2 * #{x} } else { 2 * #{x} - 1 })" }
+        return hold(num[held(me).code], :oid) if t == :int
+        return hold("(match #{held(me).code} { .Some(x) => #{num["x"]}, .None => 0 - 1 })", :oid) if t == [:opt, :int]
+        return V.new("(0 - 1)", :oid) if t == :nil
+      end
+      # name.constantize, where the method asks whether the name is one of a list of the source's (LIST.include?(name)):
+      # the class of that name when it is one of those; any other name is Rails' to answer for.
+      if n.name == :constantize && args.empty? && !n.block && %i[str sym].include?(me.type) && (among = named_classes(n)).any?
+        x = held(settle(me))
+        out = tmp
+        emit "let #{out}: i64 = 0"
+        among.each_with_index { |(name, m), i| emit "#{"} else " if i.positive?}if cx.rt.same(#{x.code}, #{text(name)}) { #{out} = #{kls_id(m)}" }
+        emit "} else { fail cx.rt.elsewhere(\"constantize of a name the source does not list\") }"
+        return V.new(out, :kls)
+      end
+      # A method asked of a class that is known only when the page runs: asked of each class it may be, in its own arm.
+      if kls?(me.type) && (@kls_ids || {}).any? && !%i[== != eql? equal? === name to_s inspect hash is_a? kind_of? instance_of? nil? <= < >= >].include?(n.name)
+        x = held(me)
+        mods = @kls_ids.keys
+        arm = lambda do |i|
+          next Thunk.new(-> { emit "if true { fail cx.rt.elsewhere(\"a class met here that was not known of at the build\") }"; V.new("0", :never) }, n.location) if i == mods.size
+          Thunk.new(-> { branch(-> { "#{x.code} == #{kls_id(mods[i])}" }, Thunk.new(-> { k = V.new(nil, [:class, mods[i]]); typed_call(k, n, args, used) || nope("`#{n.name}` on #{mods[i]}", n) }, n.location), arm[i + 1], used) }, n.location)
+        end
+        return expr(arm[0], used:)
       end
       return kls_hash_call(me, n, args, used) || nope("`#{n.name}` on a hash of classes", n) if me.type == :kls_hash
       # range.cover?(x) where x may be one of several kinds or nothing: a number is tested, and anything that is not
@@ -393,6 +442,23 @@ module Bor
     # nothing, which is a value of its own here: a number for the class (:kls). Such a value
     # can stand in a pair beside a class written out, and `x.is_a?(it)` asks each class in turn.
     def kls?(t) = t == :kls
+    # The classes a name may stand for where it is made a class: the texts of every list of the source's own that the
+    # method asks `LIST.include?(name)` of, each with the class it names.
+    def named_classes(n)
+      d = @fn.def_node or return {}
+      who = n.receiver&.slice or return {}
+      found = {}
+      look = lambda do |x|
+        if x.is_a?(Prism::CallNode) && x.name == :include? && x.arguments&.arguments&.size == 1 && x.arguments.arguments[0].slice == who && (x.receiver.is_a?(Prism::ConstantReadNode) || x.receiver.is_a?(Prism::ConstantPathNode))
+          list = (lines { expr(x.receiver) }[1] rescue nil)
+          names = list && (list.lit.is_a?(Array) ? list.lit : list.parts && list.parts[0] == :list ? list.parts[1].map(&:lit) : nil)
+          (names || []).each { |s| m = s.is_a?(String) ? (s.constantize rescue nil) : nil; found[s] = m if m.is_a?(Class) }
+        end
+        x.compact_child_nodes.each(&look)
+      end
+      look[d]
+      found
+    end
     # Each class that is ever such a value has a number, the same wherever it is met.
     def kls_id(m) = (@kls_ids ||= {})[m] ||= @kls_ids.size
     def blood(t) = kls?(t) || t == :oid ? "i64" : super

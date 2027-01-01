@@ -289,8 +289,18 @@ class LibraryController < ApplicationController
     before = "#{a.changed?} #{a.views_was.inspect}"
     a.clear_attribute_changes([ :views ])
     a.title = "#{a.title}!" if params[:n].to_i > 1
-    same = [ a.object_id == b.object_id, a.object_id == itself_of(a).object_id, a.object_id != b.object_id ]
+    n = params[:n]&.to_i
+    same = [ a.object_id == b.object_id, a.object_id == itself_of(a).object_id, a.object_id != b.object_id, a.object_id != n.object_id, n.object_id == params[:n]&.to_i.object_id, n.object_id == 5.object_id ]
     render plain: "#{before}; #{a.changed?} #{a.views_changed?} #{a.views_was.inspect} #{a.views} #{a.title_changed?}; #{same.join(" ")}; #{Array.wrap(params[:n]).grep(String).map(&:to_i).select(&:positive?).uniq.join(",")}."
+  end
+
+  THINGS = %w[Article Comment User].freeze
+  # A thing of one of several kinds, found under a name the request gives: only the names the club lists.
+  def thing
+    kind = params[:kind].to_s
+    raise ActiveRecord::RecordNotFound unless THINGS.include?(kind)
+    thing = (kind == "Article" ? Article.where(featured: [ true, false ]) : kind.constantize).find(params[:id])
+    render plain: "#{thing.class.name} #{thing.id} #{kind.constantize.count > 0}"
   end
 
   # A word spelled out is kept for the next time, and how many are kept is said.
