@@ -20,10 +20,10 @@ module Bor
     # One store is one thing however it is named where it is used (TRIED in its module, Turnstile::TRIED outside):
     # it has one number, and is told of by the name it was first met under.
     def mem_id(x, where) = (@mem_stores ||= {}.compare_by_identity)[x] ||= [@mem_stores.size + 1, where]
-    def mem_store(x, where, n = nil)
+    def mem_store(x, where, n = nil, there: true)
       if held_map?(x)
         id, where = mem_id(x, where)
-        facts.same(["held", where], "what #{where} holds")
+        held_fact(where, there)
         return V.new("0", [:mem_store, id, :map])
       end
       return nil unless x.instance_of?(ActiveSupport::Cache::MemoryStore)
@@ -31,10 +31,18 @@ module Bor
       odd = o.select { |k, v| !v.nil? && !%i[size compress compress_threshold cache_version].include?(k) && !(k == :coder && v.nil?) }
       nope("a store in memory with #{odd.keys.join(", ")} of its own", n) unless odd.empty? || odd.keys == [:coder]
       id, where = mem_id(x, where)
-      facts.same(["held", where], "what #{where} holds")
+      held_fact(where, there)
       # Its size is kept: what would take it past that empties it first (Rt.own_room).
       (@mem_limits ||= {})[id] = (o[:size] || 32.megabytes).to_i
       V.new("0", [:mem_store, id])
+    end
+    # What the place holds is checked at each start: the same as at the build (`there` true); or, for a module's own
+    # @x, the same or nothing yet (:maybe), since a module may make its store when first asked and the build may
+    # have asked already.
+    def held_fact(where, there)
+      return unless there
+      return facts.same(["held", where], "what #{where} holds") unless there == :maybe
+      facts.same(["held_if_there", where, Facts::Asks.held(@app, where).inspect], "what #{where} holds, once it holds anything")
     end
     # 64.megabytes where the number is worked out: Active Support's sizes in bytes.
     BYTES = { byte: 1, bytes: 1, kilobyte: 1 << 10, kilobytes: 1 << 10, megabyte: 1 << 20, megabytes: 1 << 20, gigabyte: 1 << 30, gigabytes: 1 << 30,
@@ -61,6 +69,58 @@ module Bor
       return super unless x.instance_of?(ActiveSupport::Cache::MemoryStore) || held_map?(x)
       mem_store(x, "constant #{n.slice.delete_prefix("::")}", n) || super
     end
+    # A module's own @store: a store in memory, a map or a lock that is there when the app starts (`@store = ...` as
+    # the file is read), or that the module makes the first time it is asked (`@store ||= MemoryStore.new(...)`,
+    # nothing yet at the start). Either way it is one store for the life of the process, only ever filled.
+    def module_store(mod, name, n)
+      x = mod.instance_variable_get(name)
+      where = "#{mod.name}#{name}"
+      # One the module makes when first asked may or may not be there yet, here as at any start (the build may have
+      # asked already): nothing of it is checked at the start, the line itself makes it.
+      made = store_made_in(mod, name)
+      return mem_store(x, where, n, there: made.nil? && :maybe) if x.instance_of?(ActiveSupport::Cache::MemoryStore) || held_map?(x)
+      return V.new("0", :held_lock) if lock?(x)
+      return nil unless x.nil? && made
+      mem_store(made, where, n, there: false)
+    end
+    # The store `@name ||= ...` makes in the module's own file, made here once to know its size: only where the file
+    # has one such line for the name, and what it is given is numbers and names written out.
+    def store_made_in(mod, name)
+      (@stores_made ||= {}).fetch([mod, name]) do
+        @stores_made[[mod, name]] = begin
+          file = mod.name && Object.const_source_location(mod.name)&.first
+          found = []
+          plain = lambda do |x|
+            case x
+            when Prism::IntegerNode, Prism::SymbolNode, Prism::TrueNode, Prism::FalseNode, Prism::NilNode then true
+            when Prism::KeywordHashNode then x.elements.all? { _1.is_a?(Prism::AssocNode) && _1.key.is_a?(Prism::SymbolNode) && plain.(_1.value) }
+            when Prism::CallNode then x.receiver.is_a?(Prism::IntegerNode) && x.arguments.nil? && x.block.nil? && (BYTES.key?(x.name) || %i[second seconds minute minutes hour hours day days].include?(x.name))
+            else false
+            end
+          end
+          walk = lambda do |x|
+            if x.is_a?(Prism::InstanceVariableOrWriteNode) && x.name == name && (v = x.value).is_a?(Prism::CallNode) && v.name == :new && v.block.nil? &&
+               %w[ActiveSupport::Cache::MemoryStore Concurrent::Map].include?(v.receiver&.slice.to_s.delete_prefix("::")) && (v.arguments&.arguments || []).all?(&plain)
+              found << v
+            end
+            x.compact_child_nodes.each(&walk)
+          end
+          walk.(Prism.parse_file(file).value) if file && Bor.there?(file)
+          found.size == 1 ? eval(found[0].slice, TOPLEVEL_BINDING.dup) : nil
+        rescue StandardError, SyntaxError
+          nil
+        end
+      end
+    end
+    def on_instance_variable_read_node(n)
+      if @fn.kind == :module && @fn.mod.is_a?(Module) && @fn.mod.name && (v = module_store(@fn.mod, n.name, n)) then return v end
+      super
+    end
+    def on_instance_variable_or_write_node(n)
+      # `||=` never gives it another: the store that is there, or the one this line makes, is the one.
+      if @fn.kind == :module && @fn.mod.is_a?(Module) && @fn.mod.name && (v = module_store(@fn.mod, n.name, n)) then return v end
+      super
+    end
     # A reader made by mattr_accessor or cattr_accessor, asked of the module itself.
     def held_by(mod, name)
       return nil unless name.to_s.match?(/\A[a-z_]\w*\z/) && mod.is_a?(Module) && App.name_of(mod) && mod.class_variable_defined?(:"@@#{name}") && mod.respond_to?(name)
@@ -85,7 +145,11 @@ module Bor
     def mattr_kept(mod, name, args, n)
       return nil unless mod.is_a?(Module) && !n.block
       base = name.to_s.delete_suffix("=")
-      return nil unless held_by(mod, base) && @app.sets?(base.to_sym)
+      return nil unless (got = held_by(mod, base)) && @app.sets?(base.to_sym)
+      # A store in memory, a map or a lock it holds from the start is read as the process's own, whoever sets the
+      # attribute elsewhere (a test, a console): only giving it another while serving is refused.
+      x = got[0]
+      return nil if args.empty? && (x.instance_of?(ActiveSupport::Cache::MemoryStore) || held_map?(x) || lock?(x))
       return mattr_write(mod, base, args[0], n) if name.end_with?("=") && args.size == 1
       return mattr_read(mod, base, n) if args.empty?
       nil
@@ -269,12 +333,18 @@ module Bor
       # What a module's attribute or a constant holds: its class and, for a store, its options; a plain value as it is.
       def self.held(_app, where)
         x = if where.start_with?("constant ") then Object.const_get(where.delete_prefix("constant "))
+            elsif where.include?("@") then m, _, name = where.rpartition("@"); Object.const_get(m).instance_variable_get(:"@#{name}")
             else m, _, name = where.rpartition("."); Object.const_get(m).class_variable_get(:"@@#{name}") end
         next_is_map = defined?(Concurrent::Map) && x.instance_of?(Concurrent::Map)
         return "Concurrent::Map" if next_is_map
         x.is_a?(ActiveSupport::Cache::Store) ? [x.class.name, x.options.to_h.transform_values { _1.is_a?(Numeric) || _1.is_a?(String) || _1 == true || _1 == false || _1.nil? ? _1 : _1.class.name }.sort_by { _1.to_s }.map { |k, v| [k.to_s, v] }] : x.inspect
       rescue NameError
         nil
+      end
+      # True while the place holds nothing yet, or what it held at the build.
+      def self.held_if_there(app, where, was)
+        now = held(app, where)
+        now.nil? || now == "nil" || now.inspect == was
       end
     end
   end

@@ -220,6 +220,23 @@ class LibraryController < ApplicationController
                   "\n" + Rails.cache.fetch([ "ranked-parts", words.keys, [], list.size, params[:user].present? ], expires_in: 60) { "kept #{list.size}" }
   end
 
+  # The lists a pin keeps in its row (PostgreSQL), plucked beside its name.
+  def pinned_lists
+    rows = Pin.order(:id).limit(params[:n].presence&.to_i || 5).pluck(:id, :name, :numbers, :words)
+    render plain: rows.map { |id, name, numbers, words| "#{name}: #{numbers.sum} of #{numbers.size} [#{words.join("|")}]" }.join("\n") +
+                  "\n#{Pin.pluck(:numbers).sum(&:size)} numbers in all"
+  end
+
+  # Three stores in memory, each the process's own: what is made once is kept for the next request.
+  def nooks
+    key = params[:key].to_s
+    nook = cranny = ledge = "kept"
+    a = Nooks::Nook.fetch("nook/#{key}") { nook = "made"; "N#{key}" }
+    b = Nooks::Cranny.fetch("cranny/#{key}") { cranny = "made"; key.upcase }
+    c = Nooks::Ledge.fetch("ledge/#{key}") { ledge = "made"; key.size }
+    render plain: "#{a} #{nook}, #{b} #{cranny}, #{c} #{ledge}, before: #{Nooks::Nook.kept?("nook/#{params[:other]}")}"
+  end
+
   # Slips, each given what a helper says of it: a hash of one shape or another.
   def slips
   end

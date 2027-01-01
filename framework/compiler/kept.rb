@@ -131,6 +131,11 @@ module Bor
     def keeps?(name)
       m = keeper or return false
       v = m.instance_variable_get(name)
+      # A store in memory, a map or a lock that is there when the app starts is the process's own (stores.rb): it is
+      # never another, only filled. Anything else that is there already and may be changed is refused.
+      return false if v.instance_of?(ActiveSupport::Cache::MemoryStore) || held_map?(v) || lock?(v)
+      # So is one the module makes the first time it is asked (`@store ||= MemoryStore.new`).
+      return false if v.nil? && store_made_in(m, name)
       nope("#{name} of #{m}, set when the app started and changed later: a #{v.class}") unless v.nil?
       true
     end
