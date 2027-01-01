@@ -28,6 +28,12 @@ module Circles
 
   def self.of_kind?(thing, kind) = KINDS[kind] ? thing.is_a?(KINDS[kind]) : false
 
+  def self.key_of(text, fallback)
+    kind, rest = text.split(":", 2)
+    return [ KINDS[kind], rest ] if KINDS[kind] && rest.present?
+    [ Circle, fallback ] if fallback.present?
+  end
+
   def self.find(words) = ALL.find { words.to_s.match?(_1.nickname) }
   def self.find_by_slug(slug) = ALL.find { _1.slug == slug.to_s }
 

@@ -286,12 +286,13 @@ module Bor
           emit "let .Some(#{x}) = #{k.code} else { fail cx.rt.raise(.Error, \"class or module required\") }" if opt?(k.type)
           out = tmp
           emit "let #{out} = false"
-          bare(k.type)[1].each do |m|
-            emit "if #{x} == #{bare(k.type)[1].index(m)} {"
+          (@kls_ids || {}).keys.each_with_index do |m, i|
+            emit "#{"} else " if i.positive?}if #{x} == #{kls_id(m)} {"
             asked = n.copy(receiver: given(me, n.receiver), arguments: n.arguments.copy(arguments: [given(V.new(nil, [:class, m]), a[0])]))
             emit "#{out} = #{truth(settle(on_call_node(asked, used: true)))}"
-            emit "}"
           end
+          # A class that became such a value after this line was written.
+          emit "} else { fail cx.rt.elsewhere(\"is_a? of a class this line does not know\") }"
           return V.new(out, :bool)
         end
       end
@@ -318,7 +319,8 @@ module Bor
     def coerce(v, t, node = nil)
       # A class written out, where one of a hash's classes is held: its place among them.
       k = opt?(t) ? t[1] : t
-      if kls?(k) && v.type.is_a?(Array) && v.type[0] == :class && (i = k[1].index(v.type[1]))
+      if kls?(k) && v.type.is_a?(Array) && v.type[0] == :class && v.type[1].is_a?(Module)
+        i = kls_id(v.type[1])
         return V.new(opt?(t) ? "Option<i64>.Some(#{i})" : i.to_s, t)
       end
       if v.type == [:arr, :nil] && any?(t) && !kinds_of(t).include?([:arr, :nil]) && (l = kinds_of(t).find { _1.is_a?(Array) && _1[0] == :arr && _1[1] != :nil && _1[1] != :mixed })
@@ -381,22 +383,30 @@ module Bor
     end
     # KINDS = { "tournament" => Tournament, "special" => Special }.freeze: a constant hash whose values are classes.
     # Asked by a key written out it is the class; asked by a key known when the page runs it is one of them or
-    # nothing, which is a value of its own here: the place of the class in the hash ([:kls, classes]). Such a value
+    # nothing, which is a value of its own here: a number for the class (:kls). Such a value
     # can stand in a pair beside a class written out, and `x.is_a?(it)` asks each class in turn.
-    def kls?(t) = t.is_a?(Array) && t[0] == :kls
+    def kls?(t) = t == :kls
+    # Each class that is ever such a value has a number, the same wherever it is met.
+    def kls_id(m) = (@kls_ids ||= {})[m] ||= @kls_ids.size
     def blood(t) = kls?(t) ? "i64" : super
     def zero(t) = kls?(t) ? "0" : super
-    def show(t) = kls?(t) ? "one of #{t[1].map(&:name).join(", ")}" : t == :kls_hash ? "a hash of classes" : super
+    def show(t) = kls?(t) ? "a class known when the page runs" : t == :kls_hash ? "a hash of classes" : super
     def unitable?(t) = kls?(t) || super
     def static?(v) = v.type == :kls_hash || super
     def join(a, b, at = nil)
       return super if a == b
       x, y = [a, b].map { |t| t.is_a?(Array) && t[0] == :opt ? t[1] : t }
-      k = [x, y].find { kls?(_1) }
-      o = [x, y].find { !_1.equal?(k) } if k
-      fits = k && (o == :nil || o == k || (o.is_a?(Array) && o[0] == :class && k[1].include?(o[1])))
+      o = x == :kls ? y : y == :kls ? x : nil
+      fits = o && (o == :nil || o == :kls || (o.is_a?(Array) && o[0] == :class && o[1].is_a?(Module)))
       return super unless fits
-      a == :nil || b == :nil || opt?(a) || opt?(b) ? [:opt, k] : k
+      a == :nil || b == :nil || opt?(a) || opt?(b) ? [:opt, :kls] : :kls
+    end
+    # [ Tournament, slug ]: a class written out in a list that is used as a value is such a value, by its number.
+    def settle(v)
+      if v.parts && v.parts[0] == :list && v.parts[1].any? { |x| x.type.is_a?(Array) && x.type[0] == :class && x.type[1].is_a?(Module) && !x.parts } && @kls_ids
+        return super(list_of(v.parts[1].map { |x| x.type.is_a?(Array) && x.type[0] == :class && x.type[1].is_a?(Module) && !x.parts ? V.new(kls_id(x.type[1]).to_s, :kls) : x }))
+      end
+      super
     end
     def kls_hash_call(me, n, args, _used)
       h = me.lit
@@ -415,10 +425,10 @@ module Bor
         out = tmp
         emit "let #{out}: Option<i64> = .None"
         emit "if #{k.code} is .Some(x) {" if opt?(k.type)
-        h.each_with_index { |(name, m), i| emit "#{"} else " if i.positive?}if cx.rt.same(#{x}, #{text(name)}) { #{out} = .Some(#{mods.index(m)})" }
+        h.each_with_index { |(name, m), i| emit "#{"} else " if i.positive?}if cx.rt.same(#{x}, #{text(name)}) { #{out} = .Some(#{kls_id(m)})" }
         emit "}"
         emit "}" if opt?(k.type)
-        V.new(out, [:opt, [:kls, mods]])
+        V.new(out, [:opt, :kls])
       when :key
         return nil unless args.size == 1 && n.block.nil?
         # key(thing.class): the class is known by the thing's kind; of nothing it is NilClass.
@@ -438,13 +448,13 @@ module Bor
         end
         k = settle(expr(args[0]))
         return from_ruby(h.key(k.type[1])) if k.type.is_a?(Array) && k.type[0] == :class
-        return nil unless kls?(bare(k.type)) && bare(k.type)[1] == mods
+        return nil unless kls?(bare(k.type))
         k = held(k)
         out = tmp
         emit "let #{out}: Option<rt.S> = .None"
         x = opt?(k.type) ? "x" : k.code
         emit "if #{k.code} is .Some(x) {" if opt?(k.type)
-        mods.each_with_index { |m, i| emit "if #{x} == #{i} { #{out} = .Some(#{text(h.key(m).to_s)}) }" }
+        mods.each { |m| emit "if #{x} == #{kls_id(m)} { #{out} = .Some(#{text(h.key(m).to_s)}) }" }
         emit "}" if opt?(k.type)
         V.new(out, [:opt, :str])
       when :keys then args.empty? ? from_ruby(h.keys) : nil

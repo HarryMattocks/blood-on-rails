@@ -89,6 +89,8 @@ class LibraryController < ApplicationController
     lines << "listens to: #{Turbo::StreamsChannel.signed_stream_name([ "circles", params[:day].to_s, year ])} #{found ? Turbo::StreamsChannel.signed_stream_name(found.slug) : "-"}"
     fruit = %w[pear apple plum fig] + [ params[:q].to_s ]
     lines << "in order: #{fruit.sort_by.with_index { |w, i| [ w.size, -i ] }.join(",")} / #{fruit.select.with_index { |_w, i| i.even? }.join(",")} / #{fruit.reject.with_index { |w, i| w.size > i + 2 }.join(",")} / #{fruit.max_by.with_index { |w, i| w.size * 10 + i }}"
+    key = Circles.key_of(params[:kind].to_s, params[:town].to_s)
+    lines << "by key: #{key ? Circles::ALL.select { _1.is_a?(key.first) && _1.town.downcase.include?(key.last.to_s.downcase) }.map(&:name).join(",") : "no key"}"
     lines << "by kind: #{found ? Circles.of_kind?(found, params[:kind].to_s) : "-"} / #{found ? Circles.kind_param(found, found.town.downcase) : "-"} / #{Circles::KINDS.keys.join(",")} #{Circles::KINDS.key?(params[:kind].to_s)} #{Circles::KINDS["note"] == Circles::Note}"
     rules = Circles::Rules
     lines << "by a name: #{rules::ALL.size} rules, #{rules::Bright.call(Circles::ALL.first).join}, #{rules::MOST}"
