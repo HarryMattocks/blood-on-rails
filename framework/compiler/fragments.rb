@@ -590,7 +590,7 @@ module Bor
         nope("cached: #{show(on_list.type)}", n) if static?(on_list)
         wanted = truth(settle(on_list))
       end
-      nope("a collection cache other than Rails.cache", n) unless ActionView::PartialRenderer.collection_cache.equal?(Rails.cache)
+      coll_at = collection_store(n)
       note(:own, :cache_fragment_name, :view)
       nope("cache_fragment_name of the app's own", n) if own_def(@fn.raw_cls, :cache_fragment_name, :view)
       fragments_kept?(n)
@@ -639,18 +639,18 @@ module Bor
           fk = keys ? V.new("#{keys}[#{i}]", :frag_key) : fragment_key(V.new(nil, :frag_name, [path, r]), n)
           # Rails' collection cache, whatever the controller's own cache_store says.
           got = if keys
-            hit, found = fragment_read(fk)
+            hit, found = in_collection_store(coll_at) { fragment_read(fk) }
             g = tmp
             emit "let #{g}: Option<rt.S> = .None"
             emit "if #{found.code} { #{g} = .Some(cx.rt.mv_s(#{hit.code}.to_u32())) }"
             V.new(g, [:opt, :safe])
           else
-            read_fragment_here(V.new(nil, :frag_name, [path, r]), {}, n, own_store: false)
+            in_collection_store(coll_at) { read_fragment_here(V.new(nil, :frag_name, [path, r]), {}, n, own_store: false) }
           end
           emit "if #{got.code} is .Some(_) { cx.rt.raw(#{got.code} ?? rt.S { v: 0 }) } else {"
           made, c = lines { held(capture { partial("#{dir}/#{base}", { local => r }) }) }
           @fn.lines.concat(made)
-          fragment_write(fk, c, { expires_in: ttl }.compact, n)
+          in_collection_store(coll_at) { fragment_write(fk, c, { expires_in: ttl }.compact, n) }
           emit "cx.rt.raw(#{c.code})"
           emit "}"
         end
@@ -668,6 +668,40 @@ module Bor
       each.(false)
       emit "}"
       NIL
+    end
+
+    # Where Rails' collection cache is: Rails.cache (nil), or a store in memory of the app's own that a constant holds
+    # (ActionView::PartialRenderer.collection_cache = FragmentCache.store), which must be that very store at each start.
+    def collection_store(n)
+      cc = ActionView::PartialRenderer.collection_cache
+      return nil if cc.equal?(Rails.cache)
+      path = cc.instance_of?(ActiveSupport::Cache::MemoryStore) && constant_holding(cc)
+      nope("a collection cache other than Rails.cache", n) unless path
+      v = mem_store(cc, "constant #{path}", n) or nope("a collection cache other than Rails.cache", n)
+      facts.same(["collection_cache_is", path], "the collection cache, which is #{path}")
+      v.type[1]
+    end
+    def in_collection_store(at)
+      was, @cache_at = @cache_at, at
+      yield
+    ensure
+      @cache_at = was
+    end
+    # The one constant of the app's own, written in its source, that holds x.
+    def constant_holding(x)
+      (@constant_holding ||= {}.compare_by_identity).fetch(x) do
+        found = []
+        walk = lambda do |node, nest|
+          nest += [node.constant_path.slice] if node.is_a?(Prism::ModuleNode) || node.is_a?(Prism::ClassNode)
+          if node.is_a?(Prism::ConstantWriteNode)
+            full = [*nest, node.name].join("::")
+            found << full if (Object.const_get(full) rescue nil).equal?(x)
+          end
+          node.compact_child_nodes.each { walk[_1, nest] }
+        end
+        Dir[File.join(@app.dir, "{app,lib,config}/**/*.rb")].each { |f| walk[Prism.parse_file(f).value, []] if File.read(f).include?("MemoryStore") }
+        @constant_holding[x] = found.uniq.size == 1 ? found[0] : nil
+      end
     end
 
     # ---------- by hand ----------
@@ -736,6 +770,11 @@ module Bor
       super
     end
     def cache_name(v, n) = v.type == :frag_key ? V.new("#{held(v).code}.0", :str) : super
+  end
+  class Facts
+    module Asks
+      def self.collection_cache_is(_app, path) = ActionView::PartialRenderer.collection_cache.equal?(Object.const_get(path))
+    end
   end
   class Compiler
     prepend Fragments

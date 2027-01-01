@@ -1,0 +1,6 @@
+# The club whose collection cache is a store in memory of its own (CLUB_COLLECTIONS=own): what a collection keeps is
+# kept there, not in Rails.cache, each under its key, whether the key is the record's or what a block gives.
+def get(p,h={}): return lambda c:c.ask("GET",p,h=h)
+for _k in ["first","again"]:
+    go("kept each under what a block gives, "+_k, get("/ways/kept"))
+    for p in ["/fragments/cards","/fragments/cards?plain=1"]: go(p+" "+_k, get(p))
