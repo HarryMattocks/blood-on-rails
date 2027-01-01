@@ -29,7 +29,9 @@ pub const NULL: u8 = 4
 @derive(Copy) pub struct Rel { joins: S, distinct: bool, cond: S, order: S, limit: i64, offset: i64, from: u32, count: u32, rows: Option<u32>, pick: S }
 
 /// One failed validation of the record `owner`.
-@derive(Copy) pub struct Failed { owner: u64, attr: S, msg: S }
+/// A failed check: whose, of which attribute, its message, and its type where it is known here (kind 1 a symbol's name,
+/// 2 a text given as the message, 0 not known).
+@derive(Copy) pub struct Failed { owner: u64, attr: S, msg: S, kind: u8 = 0, type_name: S = S { v: 0 } }
 
 pub struct Config { cookie_key: Vec<u8>, session_name: str, https: bool, hsts: bool, redirect_http: bool, defaults: str, public_dir: str, log: bool, engine: bool }
 
@@ -1084,6 +1086,12 @@ pub fn Rt.rel_grouped(mut r: Rt, of: u32, head: S, group: S, having: S, more: [B
 }
 
 pub fn Rt.fail_on(mut r: Rt, owner: u64, attr: S, msg: S) { r.failed.push(Failed { owner, attr, msg }) }
+pub fn Rt.fail_typed(mut r: Rt, owner: u64, attr: S, msg: S, kind: u8, type_name: S) { r.failed.push(Failed { owner, attr, msg, kind, type_name }) }
+/// error.type: a symbol's name; Rails' where it is a text or not known here.
+pub fn Rt.failure_type(mut r: Rt, f: Failed) -> S fails { Raise } {
+    if f.kind == 1 { return f.type_name }
+    fail r.elsewhere(if f.kind == 2 { "the type of an error that is a text" } else { "the type of an error made by a check" })
+}
 pub fn Rt.failures(r: Rt, owner: u64) -> i64 { let n: i64 = 0
     for i in 0..r.failed.len() { if r.failed[i].owner == owner { n += 1 } }
     n }

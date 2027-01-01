@@ -179,6 +179,14 @@ module Bor
     end
     def free_call(n, args, used)
       how = n.receiver.nil? && n.block.nil? ? STORAGE_LINKS[n.name] : nil
+      # only_path: given to a _path helper changes nothing (Rails keeps the path of what the route gives either way).
+      if how && args.size == 2 && args[1].is_a?(Prism::KeywordHashNode) && n.name.to_s.end_with?("_path")
+        o = expr(args[1])
+        if o.type == :options && o.lit.keys == [:only_path] && [true, false].include?(o.lit[:only_path].lit)
+          args = args[0, 1]
+          n = Hashes::Rewritten.new(n, args, nil, n.name)
+        end
+      end
       return super unless how && args.size == 1 && !args[0].is_a?(Prism::KeywordHashNode) && !args[0].is_a?(Prism::SplatNode)
       v = expr(args[0])
       v = need(settle(v), n.name) if v.type == [:opt, :variant]

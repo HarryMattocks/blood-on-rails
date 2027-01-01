@@ -169,6 +169,17 @@ class WaysController < ApplicationController
       member_marks_path, member_marks_path(member_id: 7), member_marks_url(q: 1) ].join("\n")
   end
 
+  # What each of a record's errors says, gone through with map.
+  ERROR_WORDS = { title: { taken: :title_taken, blank: :title_missing }, base: { invalid: :whole } }.freeze
+  def failing
+    a = Article.new(title: params[:t].to_s, body: "short")
+    a.valid? if params[:check]
+    a.errors.add(:title, :taken) if params[:taken]
+    a.errors.add(:base, :invalid) if params[:whole]
+    a.errors.add(:title, "a word of its own") if params[:text]
+    render plain: [ a.errors.map { |e| [ e.attribute, e.type ] }, a.errors.map { |e| ERROR_WORDS.dig(e.attribute, e.type) }.uniq, a.errors.map(&:message) ].map(&:inspect).join("\n")
+  end
+
   # A page kept only where no nonce is made for it (a cache of whole pages, say): the settings asked at the start.
   def nonce
     cfg = Rails.application.config

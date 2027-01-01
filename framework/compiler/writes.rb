@@ -932,7 +932,7 @@ module Bor
               nope("a message that shows a value that is #{show(v.type)}") unless %i[str safe sym int nil].include?(bare(v.type))
               settle(V.new(nil, :str, nil, s.split(SENT, -1).flat_map { [_1, v] }[0..-2].reject { _1 == "" }))
             else V.new(text(s), :str) end
-      emit "cx.rt.fail_on(#{owner(me)}, #{text(attr.to_s)}, #{msg.code})"
+      emit "cx.rt.fail_typed(#{owner(me)}, #{text(attr.to_s)}, #{msg.code}, 1, #{text(type.to_s)})"
     end
 
     def w_valid(c)
@@ -1282,7 +1282,7 @@ module Bor
           nope("errors.add with options and a text", n) if opts.any?
           msg = settle(to_text(need(type, :add)))
           nope("errors.add of #{show(msg.type)}", n) unless %i[str safe].include?(msg.type)
-          emit "cx.rt.fail_on(#{o}, #{text(attr.to_s)}, #{msg.code})"
+          emit "cx.rt.fail_typed(#{o}, #{text(attr.to_s)}, #{msg.code}, 2, #{msg.code})"
         end
         NIL
       when :[], :messages_for

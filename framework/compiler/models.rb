@@ -543,6 +543,19 @@ module Bor
         emit "#{slot(arrays(:str), list)}.push(#{m.code})"
         emit "}"
         list
+      when :map, :collect
+        # What the block gives for each of the record's errors, in order.
+        return nil unless (n.block.is_a?(Prism::BlockNode) || n.block.is_a?(Prism::BlockArgumentNode)) && args.empty?
+        i, x = tmp, tmp
+        inner, got = lines { @fn.depth += 1; v = settle(call_block(blk_of(n.block), [V.new(x, :error)])); @fn.depth -= 1; v }
+        list = new_list(got.type)
+        emit "for #{i} in 0..cx.rt.failed.len() {"
+        emit "if cx.rt.failed[#{i}].owner != #{o} { continue }"
+        emit "let #{x} = cx.rt.failed[#{i}]"
+        @fn.lines.concat(inner)
+        emit "#{slot(arrays(got.type), list)}.push(#{got.code})"
+        emit "}"
+        list
       when :each
         i = tmp
         inner, = lines {
@@ -563,6 +576,7 @@ module Bor
       case n.name
       when :message then V.new("#{me.code}.msg", :str)
       when :attribute then V.new("#{me.code}.attr", :sym)
+      when :type then hold("cx.rt.failure_type(#{me.code})?", :sym)
       when :full_message
         at = tmp
         emit "let #{at} = cx.rt.begin()"
