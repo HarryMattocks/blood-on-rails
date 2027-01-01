@@ -6,4 +6,5 @@
   <%= render "library/slip", word: "last", tone: :loud, **slip_locals(params[:word].to_s, 2) %>
 </ul>
 <p><%= radio_button_tag :pick, params[:word].to_s, params[:n].to_i > 1 %> <%= radio_button_tag "pick[x]", "a b.#{params[:n]}é" %> <%= radio_button_tag :pick, params[:n].to_i %>
+<%= text_area_tag "note_#{params[:word]}", "a <b> #{params[:n]}", rows: 2 %> <%= text_area_tag params[:word].to_s + "[x]", nil, id: "own" %>
 <% %w[novel poem].each do |word| %><%= radio_button_tag :kind, word, word == params[:word], id: "kind_#{word}", class: "sr-only" %><% end %></p>

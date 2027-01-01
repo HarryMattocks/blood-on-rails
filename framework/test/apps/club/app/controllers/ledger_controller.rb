@@ -640,6 +640,9 @@ class LedgerController < ApplicationController
       end
       picture = e.receipt.attached? && e.receipt.variable? ? e.receipt.variant(:thumb) : nil
       out << (picture.nil? ? "none" : rails_representation_path(picture)) << helpers.receipt_src(e).to_s << helpers.picture_src(e).to_s
+      # The key a file is kept under is made anew for each file: whether it is there, and how long it is.
+      nobody = Entry.where(id: params[:nobody]).first
+      out << e.receipt.blob&.key.to_s.size.to_s << e.receipt.key.nil?.to_s << e.receipt.blob.nil?.to_s << nobody&.receipt&.blob&.key.nil?.to_s
       out
     end
 

@@ -87,6 +87,8 @@ class LibraryController < ApplicationController
     odd = params[:odd] == "list" ? [ year ] : params[:odd] == "text" ? year.to_s : params[:odd] == "none" ? nil : year
     lines << "in a year that may be anything: #{Circles.in_year(odd).map(&:name).join(", ")} / #{(2019..2021).cover?(odd)} / #{(..2020).include?(params[:y]&.to_i)}"
     lines << "listens to: #{Turbo::StreamsChannel.signed_stream_name([ "circles", params[:day].to_s, year ])} #{found ? Turbo::StreamsChannel.signed_stream_name(found.slug) : "-"}"
+    fruit = %w[pear apple plum fig] + [ params[:q].to_s ]
+    lines << "in order: #{fruit.sort_by.with_index { |w, i| [ w.size, -i ] }.join(",")} / #{fruit.select.with_index { |_w, i| i.even? }.join(",")} / #{fruit.reject.with_index { |w, i| w.size > i + 2 }.join(",")} / #{fruit.max_by.with_index { |w, i| w.size * 10 + i }}"
     rules = Circles::Rules
     lines << "by a name: #{rules::ALL.size} rules, #{rules::Bright.call(Circles::ALL.first).join}, #{rules::MOST}"
     render plain: lines.join("\n")

@@ -89,7 +89,42 @@ module Bor
       return nil if v.type == :nil
       nope("a variant asked for with what is worked out when the program runs", n)
     end
+    # record.photo.blob, and the key the file is kept under: photo.blob&.key, photo.key. Nothing where no file is
+    # attached, or where the record itself may be nothing (board&.image&.blob&.key).
+    def static?(v) = v.type == :attached_blob || super
+    def show(t) = t == :attached_blob ? "the blob of a file" : super
+    # A blob is nil where no file is attached.
+    def nil_query(me) = me.type == :attached_blob ? V.new("#{blob_key(me, nil).code}.is_none()", :bool) : super
+    def blob_key(me, n)
+      owner, name = me.lit
+      c = bare(owner.type)[1]
+      out, st = tmp, tmp
+      emit "let #{out}: Option<rt.S> = .None"
+      x = opt?(owner.type) ? tmp : nil
+      emit "if #{owner.code} is .Some(#{x}) {" if x
+      o = x ? V.new(x, owner.type[1]) : owner
+      sql = "SELECT b.\"key\" FROM \"active_storage_blobs\" b INNER JOIN \"active_storage_attachments\" a ON a.\"blob_id\" = b.\"id\" " \
+            "WHERE a.\"record_id\" = ? AND a.\"record_type\" = '#{@app.model(c).polymorphic_name}' AND a.\"name\" = '#{name}' LIMIT 1"
+      emit "let #{st}: u64 = cx.rt.sql(#{text(sql)})?"
+      emit "cx.rt.bind(#{st}, 1, rt.int_bind(#{rec(o)}.c_id))"
+      emit "if #{rec(o)}.c_id.is_some() && cx.rt.step(#{st})? { #{out} = cx.rt.col_str(#{st}, 0) }"
+      emit "rt.Sqlite.reset(#{st})"
+      emit "}" if x
+      V.new(out, [:opt, :str])
+    end
+    def attached_blob_call(me, n, args, used)
+      return nil unless args.empty? && n.block.nil?
+      case n.name
+      when :key then blob_key(me, n)
+      when :nil?, :blank? then V.new("#{blob_key(me, n).code}.is_none()", :bool)
+      when :present? then V.new("#{blob_key(me, n).code}.is_some()", :bool)
+      end
+    end
     def attached_call(me, n, args, used)
+      if args.empty? && n.block.nil?
+        return V.new(nil, :attached_blob, me.lit) if n.name == :blob
+        return blob_key(me, n) if n.name == :key
+      end
       return super unless STORAGE_ASKS.include?(n.name) && n.block.nil?
       owner, name = me.lit
       nope("`#{n.name}` on a file of a record that may be nil", n) if opt?(owner.type)

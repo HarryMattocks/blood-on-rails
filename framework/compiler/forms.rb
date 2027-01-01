@@ -60,11 +60,18 @@ module Bor
     end
     def write_tag_text_area_tag(n, args, _block)
       pos = plain_args(args)
-      name = name_of_tag(pos[0], n)
       o = tag_options(args, pos.size)
       nope("text_area_tag with size: or escape:", n) if (o.keys & %i[size escape]).any?
+      name = expr(pos[0])
+      # A name that is worked out: its id is made from it when the page runs, unless one is given.
+      if name.lit.is_a?(String) || name.lit.is_a?(Symbol) then name, id = name.lit.to_s, tag_id(name.lit)
+      else
+        name = held(settle(need(name, :to_s)))
+        nope("text_area_tag named by #{show(name.type)}", n) unless %i[str sym].include?(name.type)
+        id = o.key?(:id) ? NIL : hold("cx.rt.tag_id(#{name.code})", :str)
+      end
       page "<textarea"
-      attrs({ name:, id: tag_id(name) }.merge(o))
+      attrs({ name:, id: }.merge(o))
       page ">\n"
       write(expr(pos[1])) if pos[1]
       page "</textarea>"

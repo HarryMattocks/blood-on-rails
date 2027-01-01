@@ -261,6 +261,15 @@ module Bor
       if BUILDS.include?(n.name) && n.receiver && arel_mentioned?(n) && !(r = built_arel(n)).equal?(NOT_BUILT) && arel_piece?(r)
         return V.new(nil, :arel, r)
       end
+      # list.sort_by.with_index { |x, i| ... } (and select, reject, min_by, max_by so): each thing with its place, asked
+      # as each_with_index asks, and the things alone given back.
+      if n.name == :with_index && n.block.is_a?(Prism::BlockNode) && n.arguments.nil? && (by = n.receiver).is_a?(Prism::CallNode) && by.block.nil? && by.arguments.nil? && by.receiver &&
+         (tail = { sort_by: ".map(&:first)", select: ".map(&:first)", filter: ".map(&:first)", reject: ".map(&:first)", min_by: "&.first", max_by: "&.first" }[by.name]) && !by.safe_navigation?
+        shape = Prism.parse("x.each_with_index.#{by.name}#{tail}").value.statements.body[0]
+        inner = shape.receiver
+        made = shape.copy(receiver: inner.copy(block: n.block, receiver: inner.receiver.copy(receiver: by.receiver)))
+        return on_call_node(made, used:)
+      end
       a = n.arguments&.arguments
       # (by[key] ||= []) << thing: the empty list is one of such things, so that the hash can hold lists of them.
       if n.name == :<< && a&.size == 1 && n.block.nil? && (p = n.receiver).is_a?(Prism::ParenthesesNode) && p.body.is_a?(Prism::StatementsNode) && p.body.body.size == 1 &&
