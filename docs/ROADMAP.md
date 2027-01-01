@@ -13,7 +13,7 @@ Two measures, kept apart:
 |---|---|
 | Rails 8 apps, SQLite and PostgreSQL, C gems, jobs, WebSockets | Works |
 | A new app: `rails new`, two scaffolds, `rails g authentication` | Every route the app writes is compiled. 103 requests, signed in and out, gave the same as Rails |
-| Two large private apps (94,000 and 161,000 lines of Ruby) | Work, the first with its compiled routes in front. The last crawl of 400 pages had all of them the same as Rails, 167 answered by compiled code |
+| Two large private apps (94,000 and 161,000 lines of Ruby) | Work, the first with its compiled routes in front. The last crawl of 400 pages had all of them the same as Rails, 325 answered by compiled code |
 | [Campfire](https://github.com/basecamp/once-campfire), on Ruby 4.0 and Rails 8.2 alpha | Works under `bor server`: sign-in, rooms, messages, uploads, search, WebSockets. Ruby serves nearly all of it so far |
 | Ruby 3.4 and 4.0 | Little tested with the compiler. The Blood engine is Ruby 3.3 |
 | macOS on Apple silicon | The test site and a new app give the same as Rails; no large app tried |
@@ -25,8 +25,8 @@ Done: an app's own middleware and policies, helpers and constants, branches hand
 
 Next:
 
-1. The main pages of large apps, whole. Most of their pages still have a branch that goes to Ruby
-2. The second large app: 85 of its routes compile, none compared with Rails yet
+1. The last pages of the first large app that go to Ruby
+2. The second large app: its dashboard is compiled and the same as Rails; the rest of its pages
 3. Encrypted attributes, uploads, WebSockets and broadcasts
 4. Builds that need less memory
 

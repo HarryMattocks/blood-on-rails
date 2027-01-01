@@ -117,7 +117,7 @@ cx.rt.lit(<span class="s">"&lt;/div&gt;\n\n&lt;a href=\"/posts/new\"&gt;New post
           <tr><th scope="row">match page</th><td class="bar"><span style="width:10.6%"></span><span class="r" style="width:4.4%"></span></td><td class="x">2.4× faster</td><td>47</td><td>20</td></tr>
         </tbody>
       </table>
-      <p class="note">Ryzen 5 5500U, one process each, medians of five rounds, page caches off for the large app. An app with nothing compiled runs at Ruby’s speed: 1.00× for one of 161,000 lines.</p>
+      <p class="note">Ryzen 5 5500U, one process each, medians of five rounds, page caches off for the large app. A second app, of 161,000 lines, has one page compiled so far, its signed-in dashboard: 1.2×, as it mostly waits for the database.</p>
     </div>
   </section>
 
@@ -141,7 +141,7 @@ cx.rt.lit(<span class="s">"&lt;/div&gt;\n\n&lt;a href=\"/posts/new\"&gt;New post
         <li><b>Hand over.</b> A route it can’t match exactly goes to your Rails app, with its gems and jobs. What it wrote is taken back first.</li>
         <li><b>Prove.</b> The same requests go to Rails and to Blood, and every answer is compared.</li>
       </ol>
-      <figure class="out"><figcaption>compare.py club.asks: pages, forms, bad input, signed in and out</figcaption><pre><mark>2,273 the same, 0 different</mark></pre></figure>
+      <figure class="out"><figcaption>compare.py club.asks: pages, forms, bad input, signed in and out</figcaption><pre><mark>2,351 the same, 0 different</mark></pre></figure>
     </div>
   </section>
 
@@ -152,7 +152,7 @@ cx.rt.lit(<span class="s">"&lt;/div&gt;\n\n&lt;a href=\"/posts/new\"&gt;New post
         <div><h3>Compiled</h3><ul><li>Routes, callbacks, concerns, rate limits</li><li>Views, forms, Turbo Frames and Streams</li><li>Queries, validations, saving</li><li>Password sign-in, sessions</li><li>Caching, time zones, languages</li><li>Jobs and mail into Solid Queue</li><li>Your own middleware</li></ul></div>
         <div><h3>Served by Ruby</h3><ul><li>Running jobs, sending mail</li><li>Uploads, WebSockets</li><li>Encrypted attributes</li></ul></div>
       </div>
-      <p class="note">One branch that can’t compile sends only its own requests to Ruby. A new Rails app compiles whole. In a large one, 167 of 400 pages came from compiled code, and all 400 matched Rails. Sessions and tokens are made by OpenSSL. Blood itself is pre-alpha, so don’t trust it with data you can’t lose.</p>
+      <p class="note">One branch that can’t compile sends only its own requests to Ruby. A new Rails app compiles whole. In a large one, 325 of 400 pages came from compiled code, and all 400 matched Rails. Sessions and tokens are made by OpenSSL. Blood itself is pre-alpha, so don’t trust it with data you can’t lose.</p>
     </div>
   </section>
 

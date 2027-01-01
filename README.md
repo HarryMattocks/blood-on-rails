@@ -78,9 +78,9 @@ This table has said 19 to 31 times. The site now has a dozen middleware of its o
 | Event, results | 118 | 39 | 3.0× |
 | Match page | 47 | 20 | 2.4× |
 
-The ten range from 2.4 to 4.5 times, with a mean of 3.6. Of 400 pages crawled signed out, all 400 were the same as Rails byte for byte. Compiled code answered 167 of them and Ruby the rest. Thirteen pages asked as a member and as an admin were all the same.
+The ten range from 2.4 to 4.5 times, with a mean of 3.6. Of 400 pages crawled signed out, all 400 were the same as Rails byte for byte. Compiled code answered 325 of them and Ruby the rest. Thirteen pages asked as a member and as an admin were all the same.
 
-**Nothing compiled.** An app of 161,000 lines ran at 1.00× with `bor server`, measured before any of its routes compiled.
+**A second large app,** of 161,000 lines, has one page answered by compiled code so far, its signed-in dashboard: 68 requests a second against 58, 1.2×. Most of that page's time goes to PostgreSQL and to Brotli, which are the same on both sides. Before any of its routes compiled it ran at 1.00× with `bor server`.
 
 Ryzen 5 5500U, one process each, medians of five rounds taken in turns: `oha` as a current Chrome, 8 connections and one-second rounds for the first table, 4 connections and two-second rounds for the others. Other work ran on the machine during those. The club site is `framework/test/apps/club`.
 
