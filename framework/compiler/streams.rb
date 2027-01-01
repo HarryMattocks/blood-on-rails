@@ -141,6 +141,11 @@ module Bor
     # request.format.html?: of the first format asked for, whichever the action then answers in.
     def request_format_call(_me, n, _args, _used)
       m = n.name.to_s
+      if m == "html?"
+        # Mime::Type#html? is true of every kind with "html" in its name: a Turbo Stream is one.
+        names = Mime::SET.select { |t| t.symbol && (t.symbol == :html || t.to_s.include?("html")) }.map { _1.symbol.to_s }.uniq
+        return V.new("(#{names.map { "cx.rt.asks(#{q(_1)})" }.join(" || ")})", :bool)
+      end
       return V.new("cx.rt.asks(#{q(m.chomp("?"))})", :bool) if m.end_with?("?") && Mime::EXTENSION_LOOKUP.key?(m.chomp("?"))
       super
     end

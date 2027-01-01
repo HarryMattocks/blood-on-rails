@@ -2,3 +2,4 @@
 <%= turbo_stream.replace "panel" do %><p>Now <%= @n %> &amp; <%= params[:n] %></p><% end %>
 <%= turbo_stream.append "list", partial: "library/panel", locals: { title: "From a template", foot: "<#{@n}>" } %>
 <% if @n > 2 %><%= turbo_stream.remove "old" %><% end %>
+<%= turbo_stream.update "asked", "#{request.format.html?} #{request.format.turbo_stream?} #{request.format.json?}" %>
