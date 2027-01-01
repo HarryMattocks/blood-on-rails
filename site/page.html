@@ -106,15 +106,15 @@ cx.rt.lit(<span class="s">"&lt;/div&gt;\n\n&lt;a href=\"/posts/new\"&gt;New post
           <tr><th scope="row">sign-in form</th><td class="bar"><span style="width:100.0%"></span><span class="r" style="width:6.6%"></span></td><td class="x">15× faster</td><td>6,840</td><td>454</td></tr>
         </tbody>
       </table>
-      <h3 class="sub">A large real app: 3.0 to 4.5 times faster</h3>
+      <h3 class="sub">A large real app: 3.1 to 4.5 times faster</h3>
       <p class="after">Four of ten pages measured in a private app with 94,000 lines, on PostgreSQL. The mean of the ten is 3.7×. With Ruby answering one request in five, 3.3×.</p>
       <table class="bench">
         <thead><tr><th scope="col">page</th><th class="bar"></th><th scope="col"></th><th scope="col">Blood</th><th scope="col">Rails</th></tr></thead>
         <tbody>
-          <tr><th scope="row">sign-in form</th><td class="bar"><span style="width:100.0%"></span><span class="r" style="width:22.2%"></span></td><td class="x">4.5× faster</td><td>430</td><td>95</td></tr>
-          <tr><th scope="row">schedule</th><td class="bar"><span style="width:55.1%"></span><span class="r" style="width:14.2%"></span></td><td class="x">3.9× faster</td><td>237</td><td>61</td></tr>
-          <tr><th scope="row">event draw</th><td class="bar"><span style="width:46.3%"></span><span class="r" style="width:11.9%"></span></td><td class="x">3.9× faster</td><td>199</td><td>51</td></tr>
-          <tr><th scope="row">match page</th><td class="bar"><span style="width:15.4%"></span><span class="r" style="width:4.7%"></span></td><td class="x">3.3× faster</td><td>66</td><td>20</td></tr>
+          <tr><th scope="row">sign-in form</th><td class="bar"><span style="width:100.0%"></span><span class="r" style="width:22.5%"></span></td><td class="x">4.5× faster</td><td>438</td><td>98</td></tr>
+          <tr><th scope="row">schedule</th><td class="bar"><span style="width:52.4%"></span><span class="r" style="width:13.9%"></span></td><td class="x">3.8× faster</td><td>229</td><td>61</td></tr>
+          <tr><th scope="row">event draw</th><td class="bar"><span style="width:45.8%"></span><span class="r" style="width:12.0%"></span></td><td class="x">3.8× faster</td><td>201</td><td>52</td></tr>
+          <tr><th scope="row">match page</th><td class="bar"><span style="width:16.5%"></span><span class="r" style="width:4.9%"></span></td><td class="x">3.4× faster</td><td>72</td><td>22</td></tr>
         </tbody>
       </table>
       <p class="note">Ryzen 5 5500U, one process each, medians of five rounds, page caches off for the large app. A second app, of 161,000 lines, has one page compiled so far, its signed-in dashboard: 3.0×.</p>
@@ -141,7 +141,7 @@ cx.rt.lit(<span class="s">"&lt;/div&gt;\n\n&lt;a href=\"/posts/new\"&gt;New post
         <li><b>Hand over.</b> A route it can’t match exactly goes to your Rails app, with its gems and jobs. What it wrote is taken back first.</li>
         <li><b>Prove.</b> The same requests go to Rails and to Blood, and every answer is compared.</li>
       </ol>
-      <figure class="out"><figcaption>compare.py club.asks: pages, forms, bad input, signed in and out</figcaption><pre><mark>2,464 the same, 0 different</mark></pre></figure>
+      <figure class="out"><figcaption>compare.py club.asks: pages, forms, bad input, signed in and out</figcaption><pre><mark>2,658 the same, 0 different</mark></pre></figure>
     </div>
   </section>
 
@@ -152,7 +152,7 @@ cx.rt.lit(<span class="s">"&lt;/div&gt;\n\n&lt;a href=\"/posts/new\"&gt;New post
         <div><h3>Compiled</h3><ul><li>Routes, callbacks, concerns, rate limits</li><li>Views, forms, Turbo Frames and Streams</li><li>Queries, validations, saving</li><li>Password sign-in, sessions</li><li>Caching, time zones, languages</li><li>Jobs and mail into Solid Queue</li><li>Your own middleware</li></ul></div>
         <div><h3>Served by Ruby</h3><ul><li>Running jobs, sending mail</li><li>Uploads, WebSockets</li><li>Encrypted attributes</li></ul></div>
       </div>
-      <p class="note">One branch that can’t compile sends only its own requests to Ruby. A new Rails app compiles whole. In a large one, 361 of 400 public pages and 265 of 400 member pages came from compiled code, and all of them matched Rails but for a clock. Sessions and tokens are made by OpenSSL. Blood itself is pre-alpha, so don’t trust it with data you can’t lose.</p>
+      <p class="note">One branch that can’t compile sends only its own requests to Ruby. A new Rails app compiles whole. In a large one, 362 of 400 public pages, 293 of 400 member pages and 49 of 59 forms were answered by compiled code, and all of them matched Rails. Sessions and tokens are made by OpenSSL. Blood itself is pre-alpha, so don’t trust it with data you can’t lose.</p>
     </div>
   </section>
 

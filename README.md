@@ -7,7 +7,7 @@ It is early and experimental.
 | | Compiled | The rest |
 |---|---|---|
 | **What** | A route, its callbacks, queries and templates, turned into machine code at build time | Your Rails app as it is, with its gems |
-| **Speed** | 14 to 20 times Rails with YJIT on our test site, 3.0 to 4.5 times on a large app | The same as Rails with YJIT |
+| **Speed** | 14 to 20 times Rails with YJIT on our test site, 3.1 to 4.5 times on a large app | The same as Rails with YJIT |
 | **Runs on** | Blood | Ruby, or our own [Ruby engine](#no-ruby-at-all) written in Blood |
 
 One server holds both. `bor check` says which routes are compiled, and why the others are not. Nothing has to be rewritten to start, and each route that compiles is a step away from Ruby.
@@ -72,23 +72,23 @@ This table has said 19 to 31 times. The site now has a dozen middleware of its o
 
 | Page | Blood | Rails | |
 |---|---|---|---|
-| Sign-in form | 430 | 95 | 4.5× |
-| Schedule | 237 | 61 | 3.9× |
-| Event, draw | 199 | 51 | 3.9× |
-| Event, results | 135 | 44 | 3.1× |
-| Match page | 66 | 20 | 3.3× |
+| Sign-in form | 438 | 98 | 4.5× |
+| Schedule | 229 | 61 | 3.8× |
+| Event, draw | 201 | 52 | 3.8× |
+| Event, results | 138 | 45 | 3.1× |
+| Match page | 72 | 22 | 3.4× |
 
-The ten range from 3.0 to 4.5 times, with a mean of 3.7. In a mix of nine of them where Ruby answers one request in five it is 3.3 times.
+The ten range from 3.1 to 4.5 times, with a mean of 3.7. In a mix of nine of them where Ruby answers one request in five it is 3.3 times.
 
-What it answers was compared with Rails, page by page:
+What it answers was compared with Rails, page by page and form by form, at commit 6e46747:
 
 | | Compared | The same | Answered by compiled code |
 |---|---|---|---|
-| Pages, signed out | 400 | 400 | 361 |
-| Pages, signed in as a member | 400 | 399 | 265 |
-| A member's forms | 50 | 48 | 29 |
+| Pages, signed out | 400 | 400 | 362 |
+| Pages, signed in as a member | 400 | 400 | 293 |
+| A member's forms | 59 | 59 | 49 |
 
-Ruby answers the rest. The one page differs by a second in the time it prints. The two forms gave the same answer and the same rows but for an id: one is skipped when a request is handed to Rails after an insert. The member's pages were built in two halves, so 76 of those Ruby answered are routes left out of that half.
+Ruby answers the rest. For the forms the rows were compared too: the member's in all 52 tables that have them, the count of all 161 tables, and the jobs queued. One account was used, on test data. The member's pages were built in two halves, so 76 of those Ruby answered are routes left out of that half.
 
 **A second large app,** of 161,000 lines, has one page answered by compiled code so far, its signed-in dashboard: 176 requests a second against 60, 3.0×. Before any of its routes compiled it ran at 1.00× with `bor server`.
 
