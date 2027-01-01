@@ -5,7 +5,7 @@ Rails.application.configure do
   html = -> { try(:response)&.media_type == "text/html" }
   players = -> { "https://players.example.com" if instance_exec(&html) }
   kind_of = ->(kind) { -> { instance_exec(&html) ? [ "https://#{kind}.example.com", "https://#{kind}-2.example.com" ] : [] } }
-  # CLUB_CSP=off: a club without a policy of its own.
+  # CLUB_CSP=off: a club without a policy of its own, and no nonce.
   config.content_security_policy do |policy|
     policy.default_src :self
     policy.img_src :self, :data, ENV.fetch("CLUB_PICTURES", "https://pictures.example.com"), kind_of.(:img)
@@ -14,8 +14,10 @@ Rails.application.configure do
     policy.style_src :self, :unsafe_inline
     policy.report_uri ENV["CLUB_REPORTS"] if ENV["CLUB_REPORTS"].present?
   end unless ENV["CLUB_CSP"] == "off"
-  config.content_security_policy_nonce_generator = ->(_request) { SecureRandom.base64(16) }
-  config.content_security_policy_nonce_directives = %w[script-src]
+  unless ENV["CLUB_CSP"] == "off"
+    config.content_security_policy_nonce_generator = ->(_request) { SecureRandom.base64(16) }
+    config.content_security_policy_nonce_directives = %w[script-src]
+  end
   config.content_security_policy_report_only = ENV["CLUB_REPORT_ONLY"] == "1"
 
   config.permissions_policy do |policy|

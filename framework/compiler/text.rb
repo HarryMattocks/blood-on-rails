@@ -597,8 +597,11 @@ module Bor
       return V.new(nil, :rails_conf, []) if %i[config configuration].include?(n.name) && args.empty?
       super
     end
-    # A setting of the app, asked for at the start: `config.x.anything`, and the plain settings of Rails.
-    SETTINGS = %i[x force_ssl assume_ssl time_zone relative_url_root eager_load consider_all_requests_local assets]
+    # A setting of the app, asked for at the start: `config.x.anything`, and the plain settings of Rails. A setting
+    # that is code (a nonce generator, say) is no value the program can take and is refused; one that is nothing at
+    # the build and code where the app is served keeps the compiled routes off.
+    SETTINGS = %i[x force_ssl assume_ssl time_zone relative_url_root eager_load consider_all_requests_local assets
+                  content_security_policy_nonce_generator content_security_policy_report_only]
     def rails_conf_call(me, n, args, _used)
       path = [*me.lit, n.name]
       nope("Rails.configuration.#{path.join(".")}", n) unless args.empty? && (SETTINGS.include?(path[0]) || own_setting?(path)) && path.all? { _1.match?(/\A\w+\z/) }

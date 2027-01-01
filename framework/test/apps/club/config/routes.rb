@@ -49,6 +49,7 @@ Rails.application.routes.draw do
   get "ways/raw" => "ways#raw"
   get "ways/jar" => "ways#jar"
   get "ways/snap" => "ways#snap"
+  get "ways/nonce" => "ways#nonce"
   get "runs" => "runs#show"
   get "runs/kept" => "runs#kept"
   get "runs/picked" => "runs#picked"

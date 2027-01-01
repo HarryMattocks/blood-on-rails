@@ -1,0 +1,9 @@
+# The club with no policy of its own and no nonce (CLUB_CSP=off): the settings of the policy, asked for at the start,
+# are nothing, so a page that is kept only where no nonce is made says so; and the pages are as they are without one.
+# In the club itself the nonce generator is code, which no compiled page takes: /ways/nonce stays with Rails there.
+def get(p,h={}): return lambda c:c.ask("GET",p,h=h)
+go("no nonce made, a page kept", get("/ways/nonce"))
+go("no nonce made, a page made for an n", get("/ways/nonce?n=1"))
+go("a HEAD of it", lambda c:c.ask("HEAD","/ways/nonce"))
+for p in ["/articles","/articles/1","/ledger","/ledger/new","/library/colours","/up","/ways/jar?n=1"]:
+    go("without a policy "+p, get(p))

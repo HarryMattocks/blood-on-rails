@@ -40,6 +40,13 @@ class WaysController < ApplicationController
     render :show
   end
 
+  # A page kept only where no nonce is made for it (a cache of whole pages, say): the settings asked at the start.
+  def nonce
+    cfg = Rails.application.config
+    kept = request.get? && !cfg.content_security_policy_nonce_generator && !params[:n]
+    render plain: "#{kept ? "kept" : "made"} #{cfg.content_security_policy_report_only.inspect}"
+  end
+
   def remember_pass = cookies.signed.permanent[:pass] = { value: "p#{params[:n]}", httponly: true, same_site: :lax }
 
   def default_url_options
