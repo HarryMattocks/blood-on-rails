@@ -7,7 +7,7 @@ It is early and experimental.
 | | Compiled | The rest |
 |---|---|---|
 | **What** | A route, its callbacks, queries and templates, turned into machine code at build time | Your Rails app as it is, with its gems |
-| **Speed** | 14 to 20 times Rails with YJIT on our test site, 2.4 to 4.5 times on a large app | The same as Rails with YJIT |
+| **Speed** | 14 to 20 times Rails with YJIT on our test site, 3.2 to 4.5 times on a large app | The same as Rails with YJIT |
 | **Runs on** | Blood | Ruby, or our own [Ruby engine](#no-ruby-at-all) written in Blood |
 
 One server holds both. `bor check` says which routes are compiled, and why the others are not. Nothing has to be rewritten to start, and each route that compiles is a step away from Ruby.
@@ -72,15 +72,15 @@ This table has said 19 to 31 times. The site now has a dozen middleware of its o
 
 | Page | Blood | Rails | |
 |---|---|---|---|
-| Sign-in form | 441 | 97 | 4.5× |
-| Schedule | 230 | 61 | 3.8× |
-| Event, draw | 193 | 43 | 4.5× |
-| Event, results | 118 | 39 | 3.0× |
-| Match page | 47 | 20 | 2.4× |
+| Sign-in form | 436 | 96 | 4.5× |
+| Schedule | 197 | 49 | 4.1× |
+| Event, draw | 190 | 47 | 4.1× |
+| Event, results | 138 | 44 | 3.2× |
+| Match page | 73 | 21 | 3.5× |
 
-The ten range from 2.4 to 4.5 times, with a mean of 3.6. Of 400 pages crawled signed out, all 400 were the same as Rails byte for byte. Compiled code answered 325 of them and Ruby the rest. Thirteen pages asked as a member and as an admin were all the same.
+The ten range from 3.2 to 4.5 times, with a mean of 3.8. Of 400 pages crawled signed out, all 400 were the same as Rails byte for byte. Compiled code answered 368 of them and Ruby the rest. Of 400 asked as a signed-in member, 399 were the same and 207 compiled; the other differs only in a token that is new each time. Thirteen pages asked as a member and as an admin were all the same.
 
-**A second large app,** of 161,000 lines, has one page answered by compiled code so far, its signed-in dashboard: 68 requests a second against 58, 1.2×. Most of that page's time goes to PostgreSQL and to Brotli, which are the same on both sides. Before any of its routes compiled it ran at 1.00× with `bor server`.
+**A second large app,** of 161,000 lines, has one page answered by compiled code so far, its signed-in dashboard: 176 requests a second against 60, 3.0×. Before any of its routes compiled it ran at 1.00× with `bor server`.
 
 Ryzen 5 5500U, one process each, medians of five rounds taken in turns: `oha` as a current Chrome, 8 connections and one-second rounds for the first table, 4 connections and two-second rounds for the others. Other work ran on the machine during those. The club site is `framework/test/apps/club`.
 
