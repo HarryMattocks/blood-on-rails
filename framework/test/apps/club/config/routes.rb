@@ -88,6 +88,7 @@ Rails.application.routes.draw do
   get "library/afresh" => "library#afresh"
   get "library/said" => "library#said"
   get "library/told" => "library#told"
+  get "library/word_list" => "library#word_list"
   get "library/unchanged" => "library#unchanged"
   get "library/pinned_lists" => "library#pinned_lists"
   get "library/ranked" => "library#ranked"

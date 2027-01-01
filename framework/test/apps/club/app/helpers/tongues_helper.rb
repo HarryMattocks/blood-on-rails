@@ -11,6 +11,12 @@ module TonguesHelper
     tag.button(match[0], type: "button", data: { seconds: seconds + more.to_i })
   end
 
+  # A control whose looks are handed in; more of its own is added to what came, and what came under aria is kept.
+  def tongue_control(word, label: false, **options)
+    options.merge!(title: word, aria: { label: word }) unless label
+    tag.button(word, **options, aria: { **options.fetch(:aria, {}), pressed: label.to_s })
+  end
+
   # How long ago, in whole minutes, hours or days.
   def tongue_age(seconds)
     if seconds < 1.minute then t("tongues.here")

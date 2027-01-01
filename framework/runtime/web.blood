@@ -988,6 +988,21 @@ pub fn Rt.session_set(mut r: Rt, key: str, v: S) {
     r.changed = true
     r.more.push((key.clone(), move text))
 }
+/// session[key] = a list: kept as the JSON that says it. The same list again is no change, however the cookie had
+/// written it.
+pub fn Rt.session_set_json(mut r: Rt, key: str, json: S) fails { Raise } {
+    let .Ok(v) = (try std.json.Value.parse(r.owned(json))) else { fail r.elsewhere("a list for the session that JSON does not say") }
+    let text = std.json.encode(v)
+    r.live = true
+    r.touched = true
+    for i in 0..r.more.len() { if r.more[i].0 == key {
+        let same = r.more[i].1 == text
+        if !same { r.changed = true }
+        r.more[i].1 = move text
+        return } }
+    r.changed = true
+    r.more.push((key.clone(), move text))
+}
 /// reset_session: the session begins again under a name of its own with nothing in it. Its CSRF token goes with it,
 /// and so does what the flash held; what is said or put there afterwards is in the new one. It is written with the
 /// answer, as Rails writes a session it has begun.

@@ -30,6 +30,7 @@
   <% odd = @count.odd? %><%= button_to t("tongues.here"), "/tongues", method: (odd ? :delete : :post), class: (odd ? "on" : "off") %>
   <p><%= tongue_stamps("from 1:02:03 to 4:05, #{params[:name]} at #{@count}:59 <i>") %></p>
   <p><%= Tongue.way("plain") %> | <%= Tongue.way("words", back: "/a b?c=#{@count}") %> | <%= Tongue.way(params[:kind].to_s) %> | <%= Tongue.ways.join(" ") %> | <%= plain_tongues_path %></p>
+  <p><%= tongue_control(t("tongues.here"), class: "a") %> <%= tongue_control("stay", label: true, class: "b", aria: { live: "off" }) %> <%= tongue_control("x", label: @count.odd?) %></p>
   <p><%= tongue_age(@count * 1000) %> | <%= tongue_age(@count * 40) %> | <%= tongue_age(@count * 999_999) %></p>
   <%= render "tongues/motto" %>
   <% cache [ "motto", I18n.locale ] do %><%= render "tongues/motto" %><p><%= @count %></p><% end %>

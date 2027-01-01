@@ -269,6 +269,12 @@ class LibraryController < ApplicationController
     redirect_to "/library/said"
   end
 
+  # A list in the session that grows by what is asked for, each thing once.
+  def word_list
+    session[:words] = Array(session[:words]) | [ params[:w].to_s ] if params[:w]
+    render plain: "#{Array(session[:words]).size}: #{Array(session[:words]).join(",")}"
+  end
+
   # Said for this request only, said for the next one, and read back in the request that said it.
   def told
     ok = params[:ok].present?

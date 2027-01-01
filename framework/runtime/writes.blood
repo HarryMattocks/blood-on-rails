@@ -981,6 +981,17 @@ pub fn w_json_object(mut r: Rt, keys: Vec<S>, vals: Vec<Option<S>>) -> S {
     r.text.push_byte('}')
     r.done(at)
 }
+/// A list as JSON: each thing as JSON says it, nothing as null.
+pub fn w_json_list(mut r: Rt, vals: Vec<Option<S>>) -> S {
+    let at = r.begin()
+    r.text.push_byte('[')
+    for i in 0..vals.len() {
+        if i > 0 { r.text.push_byte(',') }
+        if vals[i] is .Some(x) { r.add(x) } else { r.text.push_str("null") }
+    }
+    r.text.push_byte(']')
+    r.done(at)
+}
 /// h[key] = value on a hash read from JSON: the hash with that key set, as a new text.
 pub fn w_json_put(mut r: Rt, a: S, key: S, val: Option<S>) -> S fails { Raise } {
     let name = r.owned(key)

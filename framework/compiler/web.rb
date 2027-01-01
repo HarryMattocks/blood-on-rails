@@ -726,6 +726,14 @@ module Bor
       when :[] then hold("cx.rt.session_json(#{k})", [:opt, :json])
       when :[]=
         v = settle(expr(args[1]))
+        # A list of texts, numbers and what the session held before: kept as the JSON that says it.
+        if arr?(v.type)
+          v = held(v)
+          vs = new_list([:opt, :str])
+          walk(v) { |x| emit "#{slot(arrays([:opt, :str]), vs)}.push(#{json_piece(x, n)})" } unless v.type[1] == :nil
+          emit "cx.rt.session_set_json(#{k}, rt.w_json_list(mut cx.rt, #{slot(arrays([:opt, :str]), vs)}.clone()))?"
+          return v
+        end
         nope("#{show(v.type)} in the session", n) unless bare(v.type) == :str
         emit(opt?(v.type) ? "if #{v.code} is .Some(x) { cx.rt.session_set(#{k}, x) } else { cx.rt.session_drop(#{k}) }" : "cx.rt.session_set(#{k}, #{v.code})")
         v

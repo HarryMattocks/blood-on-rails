@@ -571,6 +571,8 @@ module Bor
           v = expr(e.value)
           next nil if v.type == :nil
           v = need(v, :to_hash) if opt?(v.type) && hash?(v.type[1])
+          # What may be of several kinds is the hash it is; any other kind is Ruby's own error, so Rails answers.
+          v = fan(held(settle(v))) { |x| hash?(x.type) ? x : nope("** of #{show(x.type)}", e) } if any?(v.type) && kinds_of(v.type).any? { hash?(_1) }
           next [:all, v] if v.type == :options || hash?(v.type)
           nope("** of #{show(v.type)}", e)
         else
@@ -1701,9 +1703,23 @@ module Bor
         sep = sep.type == :nil ? from_ruby("") : opt?(sep.type) ? hold("(#{sep.code} ?? #{text("")})", :str) : sep
         at_ = tmp
         first = tmp
+        me = list_call(me, Rewritten.new(n, [], Blk.new(nil, nil, ->(x, *) { worded(real(x)) }), :map), [], used) if wordy?(elem(real_type(me) == me.type ? me : real(me).then { |m| me = m }))
+        # A JSON value's text may have to be made (a text written with \" in it): that cannot be done inside the text
+        # being built, so the texts are made first and joined after.
+        kinds = ->(t) { any?(t) ? kinds_of(t).flat_map { kinds[_1] } : opt?(t) ? kinds[t[1]] : arr?(t) ? kinds[t[1]] : tup?(t) ? t[1].flat_map { kinds[_1] } : [t] }
+        if real_type(me).is_a?(Array) && kinds[real_type(me)].include?(:json)
+          texts = new_list(:str)
+          gather_text = ->(x) do
+            x = real(x)
+            if arr?(x.type) then walk(x) { |y| gather_text.(y) }
+            elsif tup?(x.type) then spread(x, 0).each { gather_text.(_1) }
+            else emit "#{slot(arrays(:str), texts)}.push(#{settle(V.new(nil, :str, nil, [as_text(x)])).code})" end
+          end
+          items(me) { |x| gather_text.(x) }
+          me = texts
+        end
         emit "let #{at_} = cx.rt.begin()"
         emit "let #{first} = true"
-        me = list_call(me, Rewritten.new(n, [], Blk.new(nil, nil, ->(x, *) { worded(real(x)) }), :map), [], used) if wordy?(elem(real_type(me) == me.type ? me : real(me).then { |m| me = m }))
         joiner = ->(x) do
           x = real(x)
           if arr?(x.type) then walk(x) { |y| joiner.(y) }
