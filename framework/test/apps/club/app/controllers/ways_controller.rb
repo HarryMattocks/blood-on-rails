@@ -155,6 +155,12 @@ class WaysController < ApplicationController
       User.order(:id).without(one.user).map(&:id), firsts.without(Article.new).map(&:id), firsts.without(one).without(one).count ].map(&:inspect).join("\n")
   end
 
+  # The signed global id a record that can stand in rich text gives.
+  def attached
+    pin = Round.order(:id).first
+    render plain: [ pin&.attachable_sgid, pin&.attachable_sgid == pin&.to_sgid(expires_in: nil, for: "attachable")&.to_s ].inspect
+  end
+
   # A page kept only where no nonce is made for it (a cache of whole pages, say): the settings asked at the start.
   def nonce
     cfg = Rails.application.config

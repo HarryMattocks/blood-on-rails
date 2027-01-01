@@ -58,7 +58,17 @@ module Bor
       else nope("#{what} until #{show(at.type)}", n) end
     end
 
+    # ActionText::Attachable#attachable_sgid, where it is Action Text's own: to_sgid(expires_in: nil, for: "attachable").to_s.
+    def attachable_sgid?(me, n, args)
+      return false unless n.name == :attachable_sgid && args.empty? && !n.block && me.type.is_a?(Array) && me.type[0] == :obj && defined?(ActionText::Attachable)
+      k = @app.model(me.type[1])
+      k < ActionText::Attachable && k.instance_method(:attachable_sgid).owner == ActionText::Attachable
+    end
     def typed_call(me, n, args, used)
+      if attachable_sgid?(me, n, args)
+        sg = expr(Prism.parse("x.to_sgid(expires_in: nil, for: #{ActionText::Attachable::LOCATOR_NAME.to_s.inspect})").value.statements.body[0].copy(receiver: given(held(me), n)))
+        return settle(to_text(settle(sg)))
+      end
       return super unless SGID_NAMES.include?(n.name) || n.name == :to_gid_param
       me = need(me, n.name) if opt?(me.type) && me.type[1].is_a?(Array) && me.type[1][0] == :obj
       c = me.type.is_a?(Array) && me.type[0] == :obj ? me.type[1] : nil

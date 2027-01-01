@@ -65,6 +65,7 @@ Rails.application.routes.draw do
   get "ways/forms" => "ways#forms"
   get "ways/imaged" => "ways#imaged"
   get "ways/others" => "ways#others"
+  get "ways/attached" => "ways#attached"
   get "runs" => "runs#show"
   get "runs/booked" => "runs#booked"
   get "runs/kept" => "runs#kept"

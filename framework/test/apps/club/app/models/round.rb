@@ -1,4 +1,6 @@
 class Round < ApplicationRecord
+  # A round may stand in rich text (Action Text's attachable).
+  include ActionText::Attachable
   has_many :round_pieces
   has_many :articles, through: :round_pieces
   # Its state is kept as the word itself.
