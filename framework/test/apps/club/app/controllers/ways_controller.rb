@@ -147,6 +147,14 @@ class WaysController < ApplicationController
     render :imaged, layout: false
   end
 
+  # A query without some of its records (without, excluding).
+  def others
+    firsts = Article.order(:id).limit(5)
+    one = Article.find(1)
+    render plain: [ firsts.without(one).map(&:id), firsts.without(nil).map(&:id), firsts.excluding(Article.find(2), Article.find(3)).map(&:id),
+      User.order(:id).without(one.user).map(&:id), firsts.without(Article.new).map(&:id), firsts.without(one).without(one).count ].map(&:inspect).join("\n")
+  end
+
   # A page kept only where no nonce is made for it (a cache of whole pages, say): the settings asked at the start.
   def nonce
     cfg = Rails.application.config

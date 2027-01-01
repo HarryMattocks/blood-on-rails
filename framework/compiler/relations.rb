@@ -388,6 +388,24 @@ module Bor
         end
         me
       when :none then hold("cx.rt.rel_where(#{me.code}, #{text("1=0")}, [])", me.type)
+      when :without, :excluding
+        # Rails: NOT (id IN (ids)) of the records given, nil left out; a record not saved leaves every row (IS NOT NULL).
+        # Each record on its own (id != each) keeps the same rows, ids being never null.
+        nope("#{n.name} with a block", n) if n.block
+        recs = args.map { settle(expr(_1)) }
+        nope("#{n.name} of #{recs.map { show(_1.type) }.uniq.join(", ")}, not #{c} records", n) unless recs.all? { |r| r.type == :nil || r.type == [:obj, c] || r.type == [:opt, [:obj, c]] }
+        q = tmp
+        emit "let #{q}: u32 = #{me.code}"
+        recs.each do |r|
+          next if r.type == :nil
+          x = tmp
+          r = held(r)
+          emit(opt?(r.type) ? "if #{r.code} is .Some(#{x}) {" : "{ let #{x} = #{r.code}")
+          one = V.new(x, [:obj, c])
+          emit "if #{rec(one)}.c_id is .Some(_) { #{q} = cx.rt.rel_where(#{q}, #{text("NOT (#{cq(c, "id")} = ?)")}, [#{key_bind(one, "id")}]) }"
+          emit "}"
+        end
+        V.new(q, me.type)
       when :distinct then hold("cx.rt.rel_distinct(#{me.code})", me.type)
       when :includes, :preload, :eager_load
         # includes(*names) asks for what includes(names) asks for.
