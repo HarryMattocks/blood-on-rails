@@ -206,6 +206,9 @@ module Bor
       [frag_list(sorted, n)[0], [V.new(vers, :str)], false]
     end
     # A list whose things are known (a tuple, as a list given on is held) as a list of them, all the way down.
+    # Array(name) in the app's own combined_fragment_cache_key: the list Rails hands it ([digest path, name]), as parts
+    # the compiler knows.
+    def array_of(v, n) = v.is_a?(V) && v.type == :frag_name ? list_of(v.lit.map { frag_listed(_1) }) : super
     def frag_listed(x)
       return x unless x.is_a?(V)
       return V.new(nil, :frag_name, x.lit.map { frag_listed(_1) }) if x.type == :frag_name
@@ -593,7 +596,8 @@ module Bor
       coll_at = collection_store(n)
       note(:own, :cache_fragment_name, :view)
       nope("cache_fragment_name of the app's own", n) if own_def(@fn.raw_cls, :cache_fragment_name, :view)
-      fragments_kept?(n)
+      # Rails reads and writes a collection in the collection cache alone.
+      fragments_kept?(n) unless coll_at
       @own_list_render = [key_fn ? :plain : :cached, n] if @own_list_render
       v = need(list, :each)
       if v.type[0] == :rel
