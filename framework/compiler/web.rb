@@ -703,6 +703,7 @@ module Bor
       when :host_with_port then hold("cx.rt.host_with_port()", :str)
       when :optional_port then hold("cx.rt.optional_port()", [:opt, :int])
       when :protocol then hold("cx.rt.protocol_s()", :str)
+      when :ssl? then args.empty? ? V.new("cx.rt.same(#{hold("cx.rt.protocol_s()", :str).code}, #{text("https://")})", :bool) : nil
       # A compiled app stands at the root (an app with a relative_url_root is not compiled, app.rb): SCRIPT_NAME is "".
       when :script_name then from_ruby("")
       when :content_security_policy then request_csp(n)
@@ -766,10 +767,11 @@ module Bor
       when :[]= then cookie_write(kind, expr(args[0]).code, expr(args[1]), n)
       when :delete
         o = args[1] ? (expr(args[1]).then { |x| x.type == :options ? x.lit : nope("cookies.delete with options that are #{show(x.type)}", n) }) : {}
-        nope("cookies.delete with #{(o.keys - %i[same_site httponly secure path]).join(", ")}", n) if (o.keys - %i[same_site httponly secure path]).any? || !root_path?(o[:path])
+        nope("cookies.delete with #{(o.keys - %i[same_site httponly secure path]).join(", ")}", n) if (o.keys - %i[same_site httponly secure path]).any? || !plain_path?(o[:path])
         # What it gives back is the cookie that was there, as it came (a signed one unread), or nil.
         was = hold("cx.rt.cookie(#{expr(args[0]).code})", [:opt, :str])
         emit "cx.rt.cookie_delete(#{expr(args[0]).code}, #{cookie_rest(o, n)})"
+        emit "cx.rt.cookie_path(#{expr(args[0]).code}, #{q(o[:path].lit)})" unless root_path?(o[:path])
         was
       end
     end
@@ -790,10 +792,11 @@ module Bor
       "\"#{flag.(:secure, "; secure")}#{flag.(:httponly, "; httponly")}#{"; samesite=#{site == true ? "strict" : site.to_s.downcase}" if site}\""
     end
     # A cookie's path is / unless it is given another.
+    def plain_path?(v) = root_path?(v) || (v.lit.is_a?(String) && v.lit.match?(%r{\A/[\w/.-]*\z}))
     def root_path?(v) = v.nil? || v.type == :nil || v.lit == "/"
     def cookie_write(kind, name, v, n)
       o = v.type == :options ? v.lit : { value: v }
-      nope("a cookie with #{(o.keys - %i[value expires httponly same_site secure path]).join(", ")}", n) if (o.keys - %i[value expires httponly same_site secure path]).any? || !root_path?(o[:path])
+      nope("a cookie with #{(o.keys - %i[value expires httponly same_site secure path]).join(", ")}", n) if (o.keys - %i[value expires httponly same_site secure path]).any? || !plain_path?(o[:path])
       x = need(settle(o[:value]), :value)
       till = o[:expires] && settle(o[:expires])
       at = if till then %i[span dspan].include?(till.type) ? "Option.Some(cx.rt.now + #{till.code})" : till.type == :mspan ? "Option.Some(rt.months_on(cx.rt.now, #{till.code}))" : till.type == :time ? "Option.Some(#{till.code})" : nope("this expires:", n)
@@ -804,6 +807,7 @@ module Bor
         x = hold("cx.rt.cookie_seal(#{name}, #{json}, #{at})", :str)
       else x = settle(%i[str safe].include?(x.type) ? x : V.new(nil, :str, nil, [x])) end
       emit "cx.rt.cookie_set(#{name}, #{x.code}, #{at}, #{cookie_rest(o, n)})"
+      emit "cx.rt.cookie_path(#{name}, #{q(o[:path].lit)})" unless root_path?(o[:path])
       v
     end
 

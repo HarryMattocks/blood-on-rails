@@ -49,7 +49,7 @@ module Bor
         call_block(blk_of(n.block), [me])
         return me
       end
-      return me if n.name == :loaded! && args.empty? && !n.block && r && (given_one?(r) || r.macro == :has_many || given_target?(r))
+      return r&.macro == :belongs_to ? me : Compiler::NIL if n.name == :loaded! && args.empty? && !n.block && r && (given_one?(r) || r.macro == :has_many || given_target?(r))
       if r && n.name == :target= && args.size == 1 && given_one?(r) && !opt?(owner.type)
         v = settle(expr(args[0]))
         nope("the target of #{name} as #{show(v.type)}", n) unless bare(v.type) == [:obj, r.klass.name] || v.type == :nil

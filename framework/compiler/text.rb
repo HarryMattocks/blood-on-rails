@@ -604,7 +604,7 @@ module Bor
                   content_security_policy_nonce_generator content_security_policy_report_only]
     def rails_conf_call(me, n, args, _used)
       path = [*me.lit, n.name]
-      nope("Rails.configuration.#{path.join(".")}", n) unless args.empty? && (SETTINGS.include?(path[0]) || own_setting?(path)) && path.all? { _1.match?(/\A\w+\z/) }
+      nope("Rails.configuration.#{path.join(".")}", n) unless args.empty? && (SETTINGS.include?(path[0]) || path == %i[action_cable] || path == %i[action_cable url] || own_setting?(path)) && path.all? { _1.match?(/\A\w+\z/) }
       now = Facts::Asks.setting(@app, path.join("."))
       return V.new(nil, :rails_conf, path) if now.is_a?(ActiveSupport::OrderedOptions) || path == [:x]
       fact(["setting", path.join(".")], "config.#{path.join(".")}", n)

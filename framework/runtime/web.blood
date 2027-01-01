@@ -1374,6 +1374,17 @@ pub fn Rt.cookie_delete(mut r: Rt, name: S, rest: str) {
     r.jar.push((n.clone(), .None, ""))
     r.gone.push("$n=; path=/; max-age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT$rest")
 }
+fn at_path(line: str, path: str) -> str {
+    let .Ok(i) = (try std.text.find(line, "; path=/")) else { return line.clone() }
+    "${line[0..i]}; path=$path${line[i + 8..line.len()]}"
+}
+/// `path: "/club"`: where the cookie that was just set (or told to go) counts, in place of everywhere.
+pub fn Rt.cookie_path(mut r: Rt, name: S, path: str) {
+    let n = "${r.owned(name)}="
+    for i in 0..r.jar.len() { let (k, v, line) = r.jar[i].clone()
+        if "$k=" == n && line.len() > 0 { r.jar[i] = (k, v, at_path(line, path)) } }
+    for i in 0..r.gone.len() { if r.gone[i].starts_with(n) { r.gone[i] = at_path(r.gone[i], path) } }
+}
 /// The same day and time `n` years on; the 29th of February becomes the 28th.
 pub fn years_on(t: i64, n: i64) -> i64 {
     let c = civil(t)

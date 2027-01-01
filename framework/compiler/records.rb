@@ -91,7 +91,9 @@ module Bor
     def by_delegate(me, c, n, args, used)
       to, name, maybe = delegated(c, n.name)
       return unless to && to != "class"
-      it = typed_call(me, Hashes::Rewritten.new(n, [], nil, to.to_sym), [], true) or return
+      # delegate :user, to: :@order: what the object holds under that name.
+      it = if to.start_with?("@") then me.type[0] == :inst ? get_field(me, to.to_sym) : nope("delegate to #{to}", n)
+      else typed_call(me, Hashes::Rewritten.new(n, [], nil, to.to_sym), [], true) or return end
       it = settle(it)
       call = Hashes::Rewritten.new(n, args, n.block, name.to_sym)
       return typed_call(need(it, name), call, args, used) unless maybe && (opt?(it.type) || it.type == :nil)

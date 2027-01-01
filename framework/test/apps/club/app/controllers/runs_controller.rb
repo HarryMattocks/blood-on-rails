@@ -2,6 +2,19 @@
 class RunsController < ApplicationController
   allow_unauthenticated_access
 
+  # A span kept or not, a lambda handed on, a cookie that counts in one place only, and where the request came from.
+  def booked
+    @hours = params[:from].to_i..params[:till].to_i if params[:from].present?
+    fee = params[:fee].to_i
+    booking = Booking.new(Booking::Order.new(hall: "north", span: @hours, rate: -> { params[:fee].present? ? "#{fee * 2} for #{params[:who]}" : "free" }))
+    other = Booking.new(Booking::Order.new(hall: "south", span: 9..12))
+    cookies[:hall] = { value: "n h", path: "/runs", httponly: true, same_site: :lax } if params[:keep]
+    cookies.delete(:hall, path: "/runs") if params[:drop]
+    mark = SecureRandom.uuid
+    named = params[:words].to_s.split(",").lazy.map(&:strip).find { _1.size > 3 }
+    render plain: [ booking.told, other.told, booking.same?(other), mark.match?(/\A\h{8}-\h{4}-4\h{3}-[89ab]\h{3}-\h{12}\z/), request.ssl?, named.inspect, cookies[:hall].inspect ].join("\n")
+  end
+
   # A hash of the record's own written into by a method, and what a save changed.
   def kept
     board = Board.order(:id).to_a.find { _1.layout.present? }

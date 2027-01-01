@@ -10,7 +10,7 @@ module Bor
     def blood(t) = t == :irange ? "i64" : super
     def show(t) = t == :irange ? "a range of whole numbers" : super
     def typed_call(me, n, args, used)
-      return super unless me.type == [:opt, :irange] && !self.class::WHOLE.include?(n.name) && !%i[present? blank? presence try].include?(n.name)
+      return super unless me.type == [:opt, :irange] && !self.class::WHOLE.include?(n.name) && !%i[present? blank? presence try == != nil? ===].include?(n.name)
       super(need(me, n.name), n, args, used)
     end
     def irange_call(me, n, args, used)
@@ -18,9 +18,13 @@ module Bor
       a, b = V.new("(#{v.code} >> 32)", :int), V.new("((#{v.code} << 32) >> 32)", :int)
       if args.empty? && !n.block
         case n.name
-        when :min, :begin, :first then return a
-        when :max, :end, :last then return b
-        when :size, :count, :length then return n.name == :length ? nil : V.new("(#{b.code} - #{a.code} + 1)", :int)
+        when :begin, :first then return a
+        when :end, :last then return b
+        # A range that ends before it begins has nothing in it: its min is nil.
+        when :min, :max
+          emit "if #{a.code} > #{b.code} { fail cx.rt.elsewhere(\"the #{n.name} of a range with nothing in it\") }"
+          return n.name == :min ? a : b
+        when :size, :count, :length then return n.name == :length ? nil : hold("(if #{b.code} < #{a.code} { 0 } else { #{b.code} - #{a.code} + 1 })", :int)
         when :exclude_end? then return from_ruby(false)
         end
       end

@@ -1250,7 +1250,7 @@ pub fn w_job_record(mut r: Rt, head: S, id: Option<i64>) -> S fails { Raise } {
     let n = id ?? fail r.elsewhere("a job given a record not yet saved")
     r.str("{\"_aj_globalid\":\"${r.owned(head)}$n\"}")
 }
-fn w_uuid(mut r: Rt) -> str needs { crypt.Ssl } fails { Raise } {
+pub fn w_uuid(mut r: Rt) -> str needs { crypt.Ssl } fails { Raise } {
     let b = crypt.random(16) ?? fail r.elsewhere("no randomness for the id of a job")
     b[6] = (b[6] & 0x0F) | 0x40
     b[8] = (b[8] & 0x3F) | 0x80

@@ -196,8 +196,10 @@ module Bor
 
     # list.lazy.filter_map { ... }.first: no more of the list is asked than it takes to find one.
     def lazy_first(n)
-      return unless n.name == :first && n.arguments.nil? && n.block.nil? && !n.safe_navigation?
-      steps = []
+      # list.lazy.map { ... }.find { ... }: the same, with what the block says yes to.
+      seek = %i[find detect].include?(n.name) && n.block
+      return unless (n.name == :first || seek) && n.arguments.nil? && (n.block.nil? || seek) && !n.safe_navigation?
+      steps = seek ? [Hashes::Rewritten.new(n, [], n.block, :select)] : []
       r = n.receiver
       while r.is_a?(Prism::CallNode) && LAZY.include?(r.name) && r.arguments.nil? && r.block && !r.safe_navigation?
         steps.unshift(r)
