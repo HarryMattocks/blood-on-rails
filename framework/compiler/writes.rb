@@ -830,6 +830,27 @@ module Bor
       id = "#{row(me)}.c_id"
       q = hold("cx.rt.rel_where(#{rel_new(to).code}, #{text("#{cq(to, r.foreign_key)} = ?")}, [rt.int_bind(#{id})])", [:rel, to])
       q = hold("cx.rt.rel_where(#{q.code}, #{text("#{cq(to, r.type)} = ?")}, [rt.Bind.Text(#{text(r.active_record.polymorphic_name)})])", q.type) if r.type
+      # has_one: the one record the association reads (LIMIT 1, as its reader asks), and only that one; Rails'
+      # has_one_association#delete. Several rows that point at the owner are left but for that one.
+      if r.macro == :has_one && %i[destroy delete nullify].include?(how)
+        one = held(hold("#{model_fn(to, :first, "any")}(mut cx, #{q.code})?", [:opt, [:obj, to]]))
+        x = tmp
+        emit "if #{one.code} is .Some(#{x}) {"
+        by_id = hold("cx.rt.rel_where(#{rel_new(to).code}, #{text("#{cq(to, "id")} = ?")}, [rt.int_bind(#{pool(to)}[#{x}.to_u64()].c_id)])", [:rel, to])
+        case how
+        when :destroy
+          # throw(:abort) unless target.destroyed?
+          emit "if !#{w_destroy(to)}(mut cx, #{x})? { cx.rt.jump = #{ABORT}\nfail rt.Raise {} }"
+        when :delete then delete_rows(by_id)
+        when :nullify
+          sets = ["\"#{r.foreign_key}\" = NULL", *("\"#{r.type}\" = NULL" if r.type)]
+          update_rows(by_id, sets.join(", "), [])
+          emit "#{pool(to)}[#{x}.to_u64()].c_#{r.foreign_key} = .None"
+          emit "#{pool(to)}[#{x}.to_u64()].c_#{r.type} = .None" if r.type
+        end
+        emit "}"
+        return
+      end
       case how
       when :destroy
         rows = rows_of(q)
