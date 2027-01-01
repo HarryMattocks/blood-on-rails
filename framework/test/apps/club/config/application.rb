@@ -24,6 +24,11 @@ if ENV["CLUB_GEMS"] == "1"
   require "audited"
   require "wicked_pdf"
 end
+# Sentry, with its own middleware around every request (CLUB_SENTRY=1).
+if ENV["CLUB_SENTRY"] == "1"
+  require "sentry-ruby"
+  require "sentry-rails"
+end
 
 module Club
   class Application < Rails::Application

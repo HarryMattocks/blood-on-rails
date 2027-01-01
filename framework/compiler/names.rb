@@ -451,6 +451,7 @@ module Bor
     # Date.new(2026) and Date.new(2026, 7): the first of the year, of the month.
     def class_call(me, n, args, used)
       said = engine_says(me.type[1], n, args) and return said
+      now = asked_now(me.type[1], n, args) and return now
       return super unless me.type[1] == Date && %i[new civil].include?(n.name) && [1, 2].include?(args.size) && n.block.nil? && args.none? { _1.is_a?(Prism::KeywordHashNode) || _1.is_a?(Prism::SplatNode) }
       one = Prism.parse("1").value.statements.body[0]
       full = [*args, *[one] * (3 - args.size)]
@@ -568,6 +569,27 @@ module Bor
       fact(["engine_says", k.name, n.name.to_s], "what #{k.name} says of #{n.name}", n)
     end
 
+    # ---------- what a gem says of this one request ----------
+
+    # Sentry.get_trace_propagation_meta in a page: the tags that name the request's trace, which the gem makes anew
+    # for each request and carries on from a trace that came in. Asked of the app's own Ruby each time, with the
+    # headers of the request that the gem reads and no others (runtime: Rt.ask_now, bor_values.rb WITH_HEADERS, where
+    # the gem's own public way of asking is written). Here only: which call it is, which headers go over, and when
+    # the answer would not be the whole of what the gem does for a request (then Rails answers).
+    ASKED_NOW = {
+      [ "Sentry", :get_trace_propagation_meta ] => [ "sentry_meta", %w[sentry-trace baggage], :sentry_traces ]
+    }.freeze
+    def asked_now(k, n, args)
+      return nil unless k.is_a?(Module) && args.empty? && n.block.nil?
+      name, heads, how = ASKED_NOW[[ Module.instance_method(:name).bind_call(k), n.name ]]
+      return nil unless name
+      said = Facts::Asks.public_send(how, nil)
+      nope("#{k.name}.#{n.name}: #{said.delete_prefix("no: ")}", n) if said.start_with?("no: ")
+      facts.same([ how.to_s ], "how #{k.name} follows a request")
+      heads.each { (@headers ||= {})[_1] = true }
+      hold("cx.rt.ask_now(#{q(name)}, [#{heads.map { q(_1) }.join(", ")}], [#{heads.map { "cx.rt.header(#{q(_1)})" }.join(", ")}])?", :str)
+    end
+
     # ---------- a constant that holds what the program cannot hold ----------
 
     # REDIS = Redis.new(url: ...) where there is one and nil where there is none: an object of a gem, which is another
@@ -663,6 +685,16 @@ module Bor
   class Facts
     module Asks
       def self.const_there(_app, name) = !Object.const_get(name).nil?
+      # Sentry as compiled code can stand in for it: version 6.2, and no tracing of its own (with tracing each request
+      # is a transaction that Sentry's middleware starts, ends and sends, which is more than the tags of a page).
+      def self.sentry_traces(_app)
+        return "none" unless defined?(::Sentry) && ::Sentry.respond_to?(:initialized?)
+        v = Gem.loaded_specs["sentry-ruby"]&.version
+        return "no: Sentry #{v}, whose way with a request is not known here" unless v && Gem::Requirement.new("~> 6.2.0").satisfied_by?(v)
+        return "off" unless Sentry.initialized?
+        return "no: Sentry traces each request as a transaction" if Sentry.configuration.tracing_enabled?
+        "tags/#{v}"
+      end
       def self.engine_says(_app, klass, name) = Object.const_get(klass).public_send(name)
       def self.const_present(_app, name) = Object.const_get(name).present?
     end

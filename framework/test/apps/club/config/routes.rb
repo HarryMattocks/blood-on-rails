@@ -7,6 +7,7 @@ Rails.application.routes.draw do
   get "ledger/scoped" => "ledger#scoped"
   get "ledger/kept" => "ledger#kept"
   get "ledger/rounds" => "ledger#rounds"
+  get "ledger/traced" => "ledger#traced"
   post "ledger/pins" => "ledger#pin"
   post "ledger" => "ledger#create"
   patch "ledger/:id" => "ledger#update"

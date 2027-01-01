@@ -49,6 +49,13 @@ class LedgerController < ApplicationController
     render plain: out.join("\n")
   end
 
+  # The tags that name this request's trace, where the house reports to Sentry: the gem makes them, anew for each
+  # request, and a trace that came in with the request is gone on with.
+  def traced
+    tags = defined?(Sentry) ? Sentry.get_trace_propagation_meta : "no tracing here"
+    render html: helpers.safe_join([ helpers.tag.p(params[:n].to_s), tags.html_safe ], "\n")
+  end
+
   # Every field a form may have, and the tags that stand without one.
   def fields
     @entry = Entry.find_by(id: params[:id]) || Entry.new(kind: :expense, day: Date.new(2026, 5, 17), title: "A <new> one")

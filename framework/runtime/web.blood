@@ -1447,6 +1447,28 @@ pub fn Rt.ask(mut r: Rt, kind: str, given: [S]) -> S needs { Sqlite, crypt.Ssl }
     r.told.insert(move key, move text)
     s
 }
+/// What a gem says of this one request, asked of the app's own Ruby (bor_values.rb, WITH_HEADERS) with the headers of
+/// the request that the gem reads: each time anew, never remembered. Where nobody answers, the request is Rails'.
+pub fn Rt.ask_now(mut r: Rt, name: str, heads: [str], values: [Option<S>]) -> S needs { Sqlite, crypt.Ssl } fails { Raise } {
+    let q = std.bytes.Bytes.new()
+    let n: u64 = 2
+    for i in 0..values.len() { if values[i] is .Some(_) { n += 2 } }
+    put_u32(mut q, n)
+    put_u32(mut q, 12)
+    q.push_str("with_headers")
+    put_u32(mut q, name.len())
+    q.push_str(name)
+    for i in 0..values.len() { if values[i] is .Some(v) {
+        put_u32(mut q, heads[i].len())
+        q.push_str(heads[i])
+        put_u32(mut q, v.len())
+        q.push_bytes(r.view(v)) } }
+    let got_n = Sqlite.ask(q.view_of())
+    if got_n == 0 { fail r.elsewhere("what the app's Ruby says of this request, which did not answer") }
+    let got = std.bytes.Bytes.zeroed(got_n - 1).into_vec()
+    Sqlite.asked(mut got)
+    r.str(std.text.from_utf8_lossy(got))
+}
 /// A call on an object of a gem that a constant of the app holds, made by the app's own Ruby (bor_values.rb), once.
 /// Before it goes out, what the request wrote is kept and what would send the request to Rails at its end is looked
 /// at now, because after the call nothing can: Rails would make it a second time. What it gave comes back as JSON

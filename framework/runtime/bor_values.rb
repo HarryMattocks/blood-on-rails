@@ -37,6 +37,34 @@ if ENV["BOR_VALUES"]
       }
     }.freeze
 
+    # What a gem says of this one request: asked with the headers of the request that the gem reads, each time anew,
+    # and never kept. Each is the gem's own public way of saying it, in the surroundings its Rack middleware would
+    # have made before the app ran; nothing of the gem is written out here. A name, the headers it may be given,
+    # and what is asked.
+    WITH_HEADERS = {
+      # Sentry.get_trace_propagation_meta: the tags of a page that name the request's trace. Sentry's middleware
+      # gives each request a hub of its own and a new scope, and goes on with a trace that came in (sentry-trace,
+      # baggage); so here, for the one question, and the scope is dropped after it.
+      "sentry_meta" => [ %w[sentry-trace baggage], ->(env) {
+        next "" unless Sentry.initialized?
+        Sentry.clone_hub_to_current_thread
+        Sentry.with_scope do |scope|
+          scope.clear_breadcrumbs
+          scope.set_rack_env(env)
+          Sentry.continue_trace(env)
+          Sentry.get_trace_propagation_meta
+        end
+      } ]
+    }.freeze
+    def self.with_headers(name, *pairs)
+      may, ask = WITH_HEADERS.fetch(name)
+      env = pairs.each_slice(2).to_h do |header, value|
+        raise ArgumentError, header unless may.include?(header)
+        [ "HTTP_#{header.upcase.tr("-", "_")}", value ]
+      end
+      Rails.application.executor.wrap { ask.call(env) }.to_str
+    end
+
     # A call on an object of a gem that a constant of the app holds (REDIS.lpush(key, text)): made here, by the app's
     # own gem with the app's own settings, once for each time it is asked. The answer is "k" and the JSON of what the
     # call gave, where that is plain (nothing, true or false, a number, a text, lists and hashes of those) or is not
@@ -83,6 +111,7 @@ if ENV["BOR_VALUES"]
       kind, *given = texts(question)
       return "pong".b if kind == "ping"
       return call(*given).b if kind == "call" && given.size == 4
+      return with_headers(*given).b if kind == "with_headers" && given.size.odd?
       Rails.application.executor.wrap { KINDS.fetch(kind).call(*given) }.to_str.b
     rescue StandardError, NotImplementedError => e
       # Then the whole page is Rails'. The kind and the error, never the text.

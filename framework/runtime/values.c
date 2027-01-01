@@ -80,6 +80,8 @@ uint64_t bor_call(const char *q, size_t n) {
   static const char ping[] = "\1\0\0\0\4\0\0\0ping";
   struct timeval most = { 3, 0 }, long_wait = { 120, 0 };
   int there = 0, again, ok;
+  /* (BOR_CALL_WAIT: another number of seconds to wait for a call's answer; the tests wait less.) */
+  { const char *w = getenv("BOR_CALL_WAIT"); if (w && atoi(w) > 0) long_wait.tv_sec = atoi(w); }
   if (n > 8u << 20 || (rest && clock_now() < rest)) return 0;
   for (again = fd >= 0; ; again = 0) {
     if (fd >= 0 || opened()) {
