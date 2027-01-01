@@ -52,6 +52,7 @@ Rails.application.routes.draw do
   get "ways/nonce" => "ways#nonce"
   get "ways/notices" => "ways#notices"
   get "ways/strict" => "ways#strict"
+  get "ways/page" => "ways#page"
   get "runs" => "runs#show"
   get "runs/kept" => "runs#kept"
   get "runs/picked" => "runs#picked"

@@ -113,6 +113,8 @@ go("a cookie written, and one taken away", lambda c:c.ask("GET","/ways/jar?n=1",
 for _k in ["1","1","2","1"]: go("records kept as their columns, article "+_k, get("/ways/snap?id="+_k))
 go("boards with their notices loaded beforehand", get("/ways/notices"))
 for _h in ["rel","own","loaded"]: rails_answers("strict loading "+_h, get("/ways/strict?how="+_h))
+for _n in ["3","1","0","50"]: go("a page of its own, "+_n, get("/ways/page?n="+_n))
+go("a page of its own as JSON", get("/ways/page?n=2&json=1"))
 for _h in ["off","skip","skipped"]: go("strict loading "+_h, get("/ways/strict?how="+_h))
 go("a raw template, asked as a page", get("/ways/raw")); go("a raw template, asked as JavaScript", lambda c:c.ask("GET","/ways/raw",h={"Accept":"text/javascript"}))
 for k,q in enumerate(["","to=/assets/app.js","to=/assets/app.js","to=/assets/x/y-1.js","to=https://cdn.example.com/assets/z.js","to=http://cdn.example.com:8080/lib/w.js","to=/other/path?q=1","to=/assets/app.js"]):

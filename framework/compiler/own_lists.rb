@@ -1,0 +1,134 @@
+# frozen_string_literal: true
+module Bor
+  # A class of the app's own that is an Array (class Page < Array): its object holds its items, given to Array's
+  # initialize by `super(list)`, beside instance variables of its own. What it does not define itself is the list's
+  # (each, map, size, +, ...); what would tell it from a list (class, is_a?, equal?, dup) is Rails'.
+  #
+  # Rails' renderer asks a collection that has preload_associations for it: a Page whose relation names what to load
+  # beforehand loads it when it is rendered (after asking loaded?, which must say true, or the renderer would ask the
+  # Page to skip_preloading!). relation.preload_associations(records) loads for those records what the query names,
+  # whether or not its own preloading was skipped.
+  module OwnLists
+    NIL = V.new(".None", :nil).freeze
+    ITEMS = :@__items
+    NOT_THE_LIST = %i[class is_a? kind_of? instance_of? equal? eql? hash dup clone freeze frozen? object_id
+                      instance_variable_get instance_variable_set instance_variables respond_to? method send public_send
+                      __send__ singleton_class extend tap then yield_self itself].freeze
+
+    def own_list?(t) = inst?(t) && (k = (Object.const_get(t[1]) rescue nil)).is_a?(Class) && k < Array
+    def items_of(me, n = nil)
+      me = held(me)
+      v = get_field(me, ITEMS)
+      nope("#{me.type[1]} whose items were never given to Array's initialize", n) if v.type == :nil
+      hold("(#{v.code} ?? fail cx.rt.elsewhere(#{q("a #{me.type[1]} without its items")}))", v.type[1])
+    end
+
+    def up(n, args, block, keys = nil)
+      name = @fn.def_node&.respond_to?(:name) ? @fn.def_node.name : nil
+      if name == :initialize && @fn.kind == :object && @fn.me && own_list?(@fn.me.type)
+        k = klass(@fn.me.type)
+        above = k.ancestors.drop_while { !_1.equal?(@fn.mod) }.drop(1)
+        owner = above.find { |a| a.instance_methods(false).include?(name) || a.private_instance_methods(false).include?(name) }
+        if owner == Array
+          vals, named = arguments(args)
+          nope("Array's initialize with #{vals.size} arguments#{" and keywords" if named.any?}", n) unless vals.size == 1 && named.empty? && !block
+          l = settle(vals[0])
+          l = hold("#{model_fn(l.type[1], :rows)}(mut cx, #{l.code})?", [:arr, [:obj, l.type[1]]]) if l.type.is_a?(Array) && l.type[0] == :rel
+          nope("Array's initialize with #{show(l.type)}", n) unless l.type.is_a?(Array) && l.type[0] == :arr
+          # Array.new(list) holds a list of its own, with the same items.
+          set_field(@fn.me, ITEMS, copy_list(l), n, init: true)
+          return NIL
+        end
+      end
+      super
+    end
+
+    # Inside its own methods, a bare name it does not define itself is the list's (`def titles = map(&:title)`).
+    def free_call(n, args, used)
+      if @fn.kind == :object && @fn.me && own_list?(@fn.me.type) && n.receiver.nil? && !@fn.vars.key?(n.name) && !@app.find_def(klass(@fn.me.type), n.name)
+        nope("`#{n.name}` of #{@fn.me.type[1]}, which tells it from a list", n) if NOT_THE_LIST.include?(n.name)
+        return typed_call(items_of(@fn.me, n), n, args, used)
+      end
+      super
+    end
+
+    def typed_call(me, n, args, used)
+      t = me.type
+      if own_list?(t)
+        k = klass(t)
+        return super if @app.find_def(k, n.name)
+        nope("`#{n.name}` of #{t[1]}, which tells it from a list", n) if NOT_THE_LIST.include?(n.name)
+        return typed_call(items_of(me, n), n, args, used)
+      end
+      if t.is_a?(Array) && t[0] == :rel && n.name == :preload_associations && args.size == 1 && !n.block
+        l = settle(expr(args[0]))
+        l = items_of(l, n) if own_list?(l.type)
+        nope("preload_associations of #{show(l.type)}", n) unless l.type == [:arr, [:obj, t[1]]]
+        emit "let _ = #{model_fn(t[1], :preloaded)}(mut cx, #{me.code}, #{l.code})?"
+        return NIL
+      end
+      super
+    end
+
+    # Each of a collection, as Rails' renderer goes through it: a list of the app's own with preload_associations loads
+    # beforehand what it says first.
+    def need(v, name)
+      return super unless %i[each to_partial_path].include?(name) && @own_list_render
+      v = super(v, name) if opt?(v.type) && own_list?(v.type[1])
+      return super unless own_list?(v.type)
+      how, n = @own_list_render
+      @own_list_render = nil
+      k = klass(v.type)
+      if (pre = @app.find_def(k, :preload_associations))
+        nope("a cached collection of #{v.type[1]}, of which only what is not kept is loaded beforehand", n) if how == :cached
+        l = @app.find_def(k, :loaded?) or nope("#{v.type[1]} to render, which has preload_associations and no loaded?", n)
+        body = l.node.body
+        body = body.body[0] if body.is_a?(Prism::StatementsNode) && body.body.size == 1
+        nope("#{v.type[1]} to render, whose loaded? is not just true", n) unless l.node.parameters.nil? && body.is_a?(Prism::TrueNode)
+        items = items_of(v, n)
+        call_def(pre, held(v), [items], n, kind: :object, mod: pre.owner, cls: v.type[1], named: {})
+        return items
+      end
+      items_of(v, n)
+    end
+    def many(v, name = nil, as = nil)
+      @own_list_render = [:plain, nil]
+      super
+    ensure
+      @own_list_render = nil
+    end
+    def write_tag_render(n, args, block)
+      o = args.size == 1 && args[0].is_a?(Prism::KeywordHashNode) ? args[0].elements.filter_map { _1.key.unescaped.to_sym if _1.respond_to?(:key) && _1.key.respond_to?(:unescaped) } : []
+      @own_list_render = [o.include?(:cached) ? :cached : :plain, n]
+      super
+    ensure
+      @own_list_render = nil
+    end
+
+    # As JSON it is its items, as Array says them, unless it says itself.
+    def json(v)
+      if v.is_a?(V) && (own_list?(v.type) || (opt?(v.type) && own_list?(v.type[1])))
+        k = klass(own_list?(v.type) ? v.type : v.type[1])
+        nope("#{k.name} as JSON, which says it itself") if @app.find_def(k, :as_json) || @app.find_def(k, :to_json)
+        return super(items_of(v)) if own_list?(v.type)
+        v, x = held(v), tmp
+        emit "if #{v.code} is .Some(#{x}) {"
+        super(items_of(V.new(x, v.type[1])))
+        emit "} else {"
+        page "null"
+        emit "}"
+        return NIL
+      end
+      super
+    end
+
+    def write_preloaded(c, name)
+      list = arrays([:obj, c])
+      body = preloads(c, list).map { _1.gsub("cx.rt.preloads(q, ", "cx.rt.preload_named(q, ").gsub("cx.rt.rel_nests(q)", "cx.rt.nests_named(q)") }
+      [sig(name, ", q: u32, a: u32", "u32"), *body, "a", "}"]
+    end
+  end
+  class Compiler
+    prepend OwnLists
+  end
+end

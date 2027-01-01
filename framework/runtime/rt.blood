@@ -59,7 +59,7 @@ pub struct Rt {
     binds: Vec<Bind>,
     rels: Vec<Rel>,
     failed: Vec<Failed>,
-    db: u64, stmts: Map<str, u64>, in_tx: bool, wrote: bool, whole: bool, lost: bool, reports: u8, cache: Cache, place: str, asked: u32, route: u64, own: u32, odds: Vec<(u32, u32)>, zones: Zones, pg: bool, rescues: bool, preload: Vec<(u32, S)>, unders: Vec<(u32, S, u32)>, froms: Vec<(u32, S)>, typed: Vec<(u64, S, S)>,
+    db: u64, stmts: Map<str, u64>, in_tx: bool, wrote: bool, whole: bool, lost: bool, reports: u8, cache: Cache, place: str, asked: u32, route: u64, own: u32, odds: Vec<(u32, u32)>, zones: Zones, pg: bool, rescues: bool, preload: Vec<(u32, S)>, unders: Vec<(u32, S, u32)>, unpreloaded: Vec<u32>, froms: Vec<(u32, S)>, typed: Vec<(u64, S, S)>,
     // the request
     method: str, path: str, base: str, format: S, format_given: bool,
     agent: str, origin: Option<str>, token: Option<str>, none_match: Option<str>, req_id: Option<str>,
@@ -117,7 +117,7 @@ pub fn Rt.new(db: u64) -> Rt {
     let nil = S { v: 0 }
     Rt {
         text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", own_dbs: [], csp_set: [], csp_off: false, vary_site: false, link_own: S { v: 0 }, keeps_all: false, takes_all: false, origin_marked: false, jump: 0, app_err: 0,
-        params: [], slots: [], binds: [], rels: [], given: [], unsure: false, called: false, far: "", failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], unders: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", cookie_for: 0, cookie_years: 0, cookie_turns: [], cookie_seen: false, jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
+        params: [], slots: [], binds: [], rels: [], given: [], unsure: false, called: false, far: "", failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], unders: [], unpreloaded: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", cookie_for: 0, cookie_years: 0, cookie_turns: [], cookie_seen: false, jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_now: [], flash_order: [], flash_read: false,
         status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, json_keep: (true, true), json_kept: false, ords: [], told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, squeeze: 0, packs: 0, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, touched: false, lang: 0, words: [], tongues: 1, seen: [], seen_cut: .None, front: nil, front_key: nil, said: nil, said_key: nil,
@@ -148,6 +148,7 @@ pub fn Rt.reset(mut r: Rt) {
     r.preload.truncate(0)
     r.unders.truncate(0)
     r.froms.truncate(0)
+    r.unpreloaded.truncate(0)
     r.fresh = true
     r.packs = 0
     r.kept_row = 0
@@ -1226,6 +1227,7 @@ fn Rt.same_preloads(mut r: Rt, of: u32) -> u32 {
     let n = (r.rels.len() - 1).to_u32()
     for i in 0..r.preload.len() { if r.preload[i].0 == of { r.preload.push((n, r.preload[i].1)) } }
     for i in 0..r.froms.len() { if r.froms[i].0 == of { r.froms.push((n, r.froms[i].1)) } }
+    if r.unpreloaded.contains(of) { r.unpreloaded.push(n) }
     n
 }
 /// The same query, with the rows it is given to hold: who reads its rows reads these.
@@ -1274,18 +1276,22 @@ pub fn Rt.rel_preload(mut r: Rt, of: u32, name: S) -> u32 {
     r.preload.push((n, name))
     n
 }
-/// skip_preloading!: the query itself loads nothing beforehand from here on, whatever it named. Those made from it
-/// before keep what they had, as other queries.
+/// skip_preloading!: the query itself, and those made from it afterwards, load nothing beforehand, whatever they
+/// name; the names stay, for preload_associations. Those made from it before keep loading theirs.
 pub fn Rt.rel_skip_preloading(mut r: Rt, of: u32) -> u32 {
-    r.preload.retain { p => p.0 != of }
+    if !r.unpreloaded.contains(of) { r.unpreloaded.push(of) }
     of
 }
-pub fn Rt.preloads(r: Rt, q: u32, name: S) -> bool {
+/// Whether the rows the query reads come with what it names loaded beforehand.
+pub fn Rt.preloads(r: Rt, q: u32, name: S) -> bool { !r.unpreloaded.contains(q) && r.preload_named(q, name) }
+/// Whether the query names it, loaded beforehand or not.
+pub fn Rt.preload_named(r: Rt, q: u32, name: S) -> bool {
     for i in 0..r.preload.len() { if r.preload[i].0 == q && r.same(r.preload[i].1, name) { return true } }
     false
 }
 /// Whether a query included names under other names that the app asks about.
-pub fn Rt.rel_nests(r: Rt, q: u32) -> bool {
+pub fn Rt.rel_nests(r: Rt, q: u32) -> bool { !r.unpreloaded.contains(q) && r.nests_named(q) }
+pub fn Rt.nests_named(r: Rt, q: u32) -> bool {
     for i in 0..r.preload.len() { let (of, name) = r.preload[i]
         if of == q { let b = r.view(name)
             for k in 0..b.len() { if b[k] == '.' { return true } } } }

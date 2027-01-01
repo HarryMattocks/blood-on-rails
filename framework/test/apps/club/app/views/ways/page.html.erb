@@ -1,0 +1,5 @@
+<%= @before.inspect %> <%= @page.size %> <%= @page.titles.inspect %> <%= @page.empty? %> <%= @page.first&.title %> <%= @page.any? %>
+<%= render partial: "ways/paged", collection: @page, as: :article %>
+<%= @page.map { _1.association(:user).loaded? }.inspect %>
+<%= render partial: "ways/paged", collection: @joined, as: :article %>
+<%= (@joined + [1]).size %> <%= @joined.map { _1.association(:user).loaded? }.inspect %> <%= @plain.map { _1.association(:user).loaded? }.inspect %>

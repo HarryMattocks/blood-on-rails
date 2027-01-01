@@ -64,6 +64,16 @@ class WaysController < ApplicationController
     render plain: "strict"
   end
 
+  # A page of articles, a list of the app's own (Article::Page < Array); the one put together from two is a page too.
+  def page
+    @page = Article::Page.load(Article.order(:id).includes(:user), (params[:n] || "3").to_i)
+    return render(json: @page) if params[:json]
+    @before = @page.map { _1.association(:user).loaded? }
+    @joined = Article::Page.new(@page.first(1) + [Article.find(2)], Article.includes(:user))
+    @plain = Article.order(:id).includes(:user).skip_preloading!.last(2)
+    render :page, layout: false
+  end
+
   # A page kept only where no nonce is made for it (a cache of whole pages, say): the settings asked at the start.
   def nonce
     cfg = Rails.application.config
