@@ -316,6 +316,12 @@ module Bor
     end
     def folder = Object.const_get(@fn.cls).controller_path
 
+    def renders_itself?(node)
+      found = false
+      w = ->(x) { found ||= x.is_a?(Prism::CallNode) && x.name == :render && x.receiver.nil? && x.arguments; x.compact_child_nodes.each(&w) unless found }
+      w[node]
+      !!found
+    end
     # The template in the format asked for, inside its layout.
     # `own`: a layout named or refused by the render itself; `locals`: what it hands to the template.
     def show_template(path, node = nil, own: nil, locals: {})
@@ -448,7 +454,16 @@ module Bor
             shown = @app.view_names("#{k.controller_path}/#{r.action}").any?
             if shown || !d
               emit "if !cx.rt.performed {" if d
-              show_template("#{k.controller_path}/#{r.action}")
+              # An action that renders it with locals leaves nothing to do here: the template alone, which may not
+              # compile without them, is only for a request that comes to this line.
+              code, = begin
+                lines { show_template("#{k.controller_path}/#{r.action}") }
+              rescue Unsupported => e
+                raise if !d || e.is_a?(Blocked) || e.is_a?(Refused)
+                raise unless renders_itself?(d.node)
+                [["fail cx.rt.elsewhere(#{q("the action's own template, without what it is given: #{e.message}"[0, 160])})"]]
+              end
+              @fn.lines.concat(code)
               emit "}" if d
             else emit "if !cx.rt.performed { cx.rt.status = 204\ncx.rt.performed = true\ncx.rt.vary = false }" end
             next

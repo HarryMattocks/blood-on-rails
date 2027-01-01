@@ -47,4 +47,11 @@ class Article < ApplicationRecord
     def stamp_publication
       self.published_at ||= Time.current if published?
     end
+
+  # Comments by how many are wanted and whether the newest come first: each asked of the database once.
+  def picked_comments(limit, newest: false)
+    @picked_comments ||= {}
+    @picked_comments[[ limit, newest ]] ||= (newest ? comments.order(id: :desc) : comments.order(:id)).limit(limit).to_a
+  end
+
 end

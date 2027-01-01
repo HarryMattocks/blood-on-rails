@@ -1099,13 +1099,13 @@ module Bor
       r = r.body.body[0] while r.is_a?(Prism::ParenthesesNode) && r.body.is_a?(Prism::StatementsNode) && r.body.body.size == 1
       # A list reached through a method that only hands out an instance variable (`def items = (@items ||= [])`).
       if r.is_a?(Prism::CallNode) && r.receiver.nil? && r.arguments.nil? && (acc = accessor_of(r.name))
-        learn([:ivar, @fn.kind == :object ? @fn.me.type[1] : asks_ivar(acc), acc], type)
+        learn([:ivar, @fn.kind == :object ? @fn.me.type[1] : record_here ? record_here.type[1] : asks_ivar(acc), acc], type)
         emit "if true { fail cx.rt.elsewhere(#{q("a thing that has no room for what it is given (#{@fn.file}:#{n.respond_to?(:location) ? n.location.start_line : 0})"[0, 200])}) }"
         return true
       end
       key = case r
             when Prism::LocalVariableReadNode then [:var, @fn.key, @fn.vars[r.name].code.delete_prefix("v_").to_sym] if @fn.vars[r.name]&.code.to_s.start_with?("v_")
-            when Prism::InstanceVariableReadNode, Prism::InstanceVariableOrWriteNode then [:ivar, @fn.kind == :object ? @fn.me.type[1] : asks_ivar(r.name), r.name]
+            when Prism::InstanceVariableReadNode, Prism::InstanceVariableOrWriteNode then [:ivar, @fn.kind == :object ? @fn.me.type[1] : record_here ? record_here.type[1] : asks_ivar(r.name), r.name]
             end
       return false unless key
       learn(key, type)

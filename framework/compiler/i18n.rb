@@ -169,6 +169,7 @@ module Bor
       # A text to fall back on, worked out by the page: what is found takes its place.
       if fallback && fallback.type != :nil && !html
         d = settle(fallback)
+        nope("t with a default that has places for values", n) if opts.any? && d.lit.to_s.include?("%")
         nope("t with a default of #{show(d.type)}", n) unless %i[str sym].include?(bare(d.type))
         d = coerce(V.new(d.code, opt?(d.type) ? [:opt, :str] : :str), [:opt, :str])
         emit "let #{out}: Option<rt.S> = #{d.code}"
@@ -214,7 +215,16 @@ module Bor
     def one_text(n, key, opts, fallback, html_helper)
       v = raw_text(key)
       if v.nil?
-        return fallback if fallback && !fallback.type.is_a?(Array) && fallback.type != :sym
+        # The text given in its place has its places filled with the values as they are, and is plain text, under an _html
+        # key too: a page escapes it whole.
+        if fallback && !fallback.type.is_a?(Array) && fallback.type != :sym
+          return filled_text(n, fallback.lit, opts, false) if fallback.lit.is_a?(String) && fallback.type == :str && opts.any?
+          if opts.any? && fallback.type != :nil
+            fallback = held(settle(fallback))
+            emit "if cx.rt.include(#{fallback.code}, #{text("%")}) { fail cx.rt.elsewhere(\"a default with places for values, worked out by the page\") }"
+          end
+          return fallback
+        end
         nope("the text #{key}, which is missing", n)
       end
       html = html_helper && key.match?(/(\b|_|\.)html\z/)

@@ -1,0 +1,3 @@
+<p><%= words.join(" ") %> <%= t("framed.lent", default: "%{how}!", how: how) %></p>
+<p><%= t("framed.lent_html", default: "<b>%{how}</b>", how: "<#{how}>") %> <%= t("framed.none_html", default: "<i>none</i>") %> <%= t("framed.none", default: "50% off") %> <%= t("framed.many", default: "%{count} of them", count: words.size) %></p>
+<% words.each do |w| %><i><%= w %></i><% end %>

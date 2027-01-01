@@ -231,6 +231,7 @@ for fwd in ["screen.club.test","blog.test , screen.club.test"]:
 for h in ["plain","bare","part","library","text","open"]:
     go("framed "+h,get("/framed/"+h)); go("framed "+h+", for a frame",lambda c,h=h:c.ask("GET","/framed/"+h,h={"Turbo-Frame":"x"}))
 # A visitor with a session and one without, on a page that only looks at the flash.
+for p in ["","?how=well","?how=away"]: go("lent "+p,get("/lent"+p))
 for h in ["open","bare"]: H("framed, nobody yet "+h,"GET","/framed/"+h)
 for q in ["","?join=1","?kind=loud","?kind=A&join=1","?n=1","?how=x&controller=y&z=1","?n=-9","?n=99"]:
     for k in range(2): go("parts %s %d"%(q,k),get("/framed/parts"+q))

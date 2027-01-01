@@ -17,6 +17,12 @@ class FramedController < ApplicationController
     end
   end
 
+  # Its own template, which needs what the action gives it.
+  def lent
+    return redirect_to(articles_path) if params[:how] == "away"
+    render locals: { words: %w[lent here], how: params[:how].to_s }
+  end
+
   private
     def full_page? = @full_page == true
     def protect_against_forgery? = super && @how != "open"
