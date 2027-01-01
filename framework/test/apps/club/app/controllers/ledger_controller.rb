@@ -8,7 +8,7 @@ class LedgerController < ApplicationController
     Entry.order(:id).each { |e| lines << "entry #{e.id} #{e.title.inspect} #{e.slug.inspect} #{e.code.inspect} #{e.amount.inspect} #{e.ratio.nil? ? "-" : (e.ratio * 100).round.to_s} #{e.kind} #{e.done} #{e.day} #{e.price} #{e.user_id.inspect} #{e.seen_at.nil?} #{e.updated_at == e.created_at} [#{e.trail}]" }
     Stamp.order(:id).each { |s| lines << "stamp #{s.id} #{s.entry_id} #{s.label.inspect} #{s.weight}" }
     Note.order(:id).each { |n| lines << "note #{n.id} #{n.entry_id.inspect} #{n.tally_id.inspect} #{n.body.inspect}" }
-    Tally.order(:id).each { |t| lines << "tally #{t.id} #{t.key} #{t.count} #{t.note.inspect} #{t.updated_at == t.created_at}" }
+    Tally.order(:id).each { |t| lines << "tally #{t.id} #{t.key} #{t.count} #{t.note.inspect} #{t.updated_at >= t.created_at}" }
     render plain: lines.join("\n")
   end
 

@@ -84,6 +84,7 @@ require_relative "cookieless"
 require_relative "orders"
 require_relative "cookie_ends"
 require_relative "tongues"
+require_relative "batches"
 
 module Bor
   # Writes the Blood package for an app.
