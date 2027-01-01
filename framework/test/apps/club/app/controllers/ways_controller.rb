@@ -115,6 +115,15 @@ class WaysController < ApplicationController
     render plain: ActiveSupport::JSON.encode(cookies.to_h.except("_club_session", "session_id"))
   end
 
+  # A page the process keeps, rendered once under a lock of its own.
+  def desk
+    key = "desk/#{params[:n].to_i}"
+    body = DeskCache.instance.read(key)
+    hit = !body.nil?
+    body ||= DeskCache.instance.synchronize_render(key) { DeskCache.instance.read(key) || DeskCache.instance.write(key, "page #{params[:n].to_i}") }
+    render plain: "#{body} #{hit} #{DeskCache.instance.size}"
+  end
+
   # A page kept only where no nonce is made for it (a cache of whole pages, say): the settings asked at the start.
   def nonce
     cfg = Rails.application.config

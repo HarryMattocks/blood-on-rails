@@ -10,7 +10,7 @@ module Bor
     def mem?(t) = t.is_a?(Array) && t[0] == :mem_store
     def show(t) = mem?(t) ? "a store in memory of the app's own" : t == :held_lock ? "a lock" : row?(t) ? "the columns of a #{t[1]}" : rows?(t) ? "the columns of #{t[1]} records" : t == :row_json ? "records' columns as JSON, which this program does not keep" : super
     # (The cookie jar handed to a method of the app is the jar there too: nothing of the program stands for it.)
-    def static?(v) = mem?(v.type) || v.type == :cookies || super
+    def static?(v) = mem?(v.type) || v.type == :cookies || v.type == :lock_list || super
     # A lock is a thing with nothing in it: an object may keep one under a name (@lock = Mutex.new).
     # (blood and zero for it are with those of the rows, below.)
 
@@ -371,6 +371,7 @@ module Bor
       V.new(me.code, [:arr, [:obj, me.type[1]]])
     end
     def typed_call(me, n, args, used)
+      return lock_list_call(me, n, args) if me.type == :lock_list
       return lock_call(me, n, args) if me.type == :held_lock
       if n.name == :attributes_before_type_cast && args.empty? && n.block.nil? && me.type.is_a?(Array) && me.type[0] == :obj
         me = held(settle(me))
@@ -454,6 +455,24 @@ module Bor
     # time (the program's own lock is around every answer), so `synchronize` is its block. Whether a lock is taken
     # just now (try_lock, locked?) is Rails' to say.
     def lock?(x) = x.instance_of?(Thread::Mutex) || (defined?(Monitor) && x.instance_of?(Monitor))
+    # A list of locks: which is taken, by a number worked out without side effects, does not matter where one request
+    # runs at a time; its size is what it was.
+    LOCK_PICKS = %i[[] at fetch sample first last].freeze
+    PURE_PICK = %i[hash % length size + - * abs to_i].freeze
+    def pure_pick?(x)
+      case x
+      when Prism::LocalVariableReadNode, Prism::InstanceVariableReadNode, Prism::IntegerNode, Prism::StringNode, Prism::SymbolNode, Prism::NilNode, Prism::SelfNode then true
+      when Prism::ArrayNode then x.elements.all? { pure_pick?(_1) }
+      when Prism::ParenthesesNode then x.body.is_a?(Prism::StatementsNode) && x.body.body.size == 1 && pure_pick?(x.body.body[0])
+      when Prism::CallNode then PURE_PICK.include?(x.name) && !x.block && (x.receiver.nil? ? false : pure_pick?(x.receiver)) && (x.arguments&.arguments || []).all? { pure_pick?(_1) }
+      else false
+      end
+    end
+    def lock_list_call(me, n, args)
+      return from_ruby(me.lit) if %i[length size count].include?(n.name) && args.empty? && !n.block
+      return V.new("0", :held_lock) if LOCK_PICKS.include?(n.name) && !n.block && args.all? { pure_pick?(_1) }
+      nope("`#{n.name}` on a list of locks", n)
+    end
     def lock_call(me, n, args)
       nope("`#{n.name}` on a lock", n) unless n.name == :synchronize && args.empty? && n.block
       call_block(blk_of(n.block), [])

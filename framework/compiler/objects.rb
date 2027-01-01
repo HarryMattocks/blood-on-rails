@@ -52,6 +52,8 @@ module Bor
         val = members(x.class).any? ? (x.to_h[name.to_s.delete("@").to_sym]) : x.instance_variable_get(name)
         v = from_ruby(val)
         return v if v && (static?(v) || !v.lit.nil? || v.type == :nil || v.parts)
+        # A list of locks (one taken by a number worked out from a key): any of them is the same here.
+        return V.new(nil, :lock_list, val.size) if v.nil? && val.is_a?(Array) && !val.empty? && val.all? { lock?(_1) }
         nope("#{name} of #{me.type[1]}, which is a #{val.class}") if v.nil?
       end
       t = @types[[:ivar, me.type[1], name]] or return NIL
