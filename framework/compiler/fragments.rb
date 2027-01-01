@@ -209,11 +209,14 @@ module Bor
     # Array(name) in the app's own combined_fragment_cache_key: the list Rails hands it ([digest path, name]), as parts
     # the compiler knows.
     def array_of(v, n) = v.is_a?(V) && v.type == :frag_name ? list_of(v.lit.map { frag_listed(_1) }) : super
-    def frag_listed(x)
+    # A name of a fragment inside a list (the app's own combined_fragment_cache_key hands [..., key] to Rails') is a
+    # list within the list, as Rails' flatten!(1) leaves it: its key and its version are made of its parts.
+    def frag_listed(x, inner = false)
       return x unless x.is_a?(V)
-      return V.new(nil, :frag_name, x.lit.map { frag_listed(_1) }) if x.type == :frag_name
-      return V.new(x.code, x.type, x.lit, [:list, x.parts[1].map { frag_listed(_1) }], x.root) if x.parts && x.parts[0] == :list
-      return V.new(nil, x.type, nil, [:list, spread(held(settle(x)), 0).map { frag_listed(_1) }]) if !x.parts && tup?(real_type(x))
+      return list_of(x.lit.map { frag_listed(_1, true) }) if x.type == :frag_name && inner
+      return V.new(nil, :frag_name, x.lit.map { frag_listed(_1, true) }) if x.type == :frag_name
+      return V.new(x.code, x.type, x.lit, [:list, x.parts[1].map { frag_listed(_1, true) }], x.root) if x.parts && x.parts[0] == :list
+      return V.new(nil, x.type, nil, [:list, spread(held(settle(x)), 0).map { frag_listed(_1, true) }]) if !x.parts && tup?(real_type(x))
       x
     end
     # A name that may be nil itself: Rails leaves it out of the key (compact!).
@@ -339,10 +342,12 @@ module Bor
 
     # ---------- reading and writing ----------
 
+    # Where the controller keeps fragments in a store of its own, what Rails.cache is kept by does not matter to them.
     def fragments_kept?(n)
-      cache_kept?(n)
+      at = frag_store_at(n)
+      cache_kept?(n) unless at
       k = Object.const_get(@fn.raw_cls)
-      nope("fragments kept elsewhere than in Rails.cache", n) unless frag_store_at(n) || keeps_in_rails_cache?(k)
+      nope("fragments kept elsewhere than in Rails.cache", n) unless at || keeps_in_rails_cache?(k)
     end
     # Where the controller keeps its fragments when it says so itself (its own cache_store): a store in memory of the
     # app's own (stores.rb), which its keys are kept in; nil for Rails.cache.

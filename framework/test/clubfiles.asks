@@ -1,0 +1,6 @@
+# The club whose Rails.cache is files (CLUB_CACHE=file), which compiled code does not keep things in: a controller
+# that keeps its fragments in a store of its own (jottings) is compiled all the same, with its keys as before.
+def get(p,h={}): return lambda c:c.ask("GET",p,h=h)
+for k, q in enumerate(["word=a", "word=a", "word=b&extra=1", "word=a&fresh=1", "word=a"]):
+    go("fragments the controller keeps its own way %d" % k, get("/jottings?" + q))
+    go("the same, asked for JSON first %d" % k, get("/jottings?" + q, {"Accept": "application/json;q=0.5, text/html"}))
