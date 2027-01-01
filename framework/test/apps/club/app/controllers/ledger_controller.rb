@@ -386,6 +386,7 @@ class LedgerController < ApplicationController
       when "sql" then out = sql_told
       when "asked" then out = asked_told
       when "counted" then out = counted_told
+      when "marked" then out = marked_told
       when "side" then out = side_told
       when "inner" then out = inner_told
       when "mixed" then out = mixed_told
@@ -685,6 +686,17 @@ class LedgerController < ApplicationController
         out << "another: #{e.class}"
       end
       out << Tally.where(key: "side").pick(:count).inspect
+      out
+    end
+    # A column that keeps JSON as the text it was given (PostgreSQL's json): the text as Rails writes it, read back
+    # letter for letter.
+    def marked_told
+      word = params[:word].to_s
+      made = Round.create!(name: "marked #{word}", marks: { "word" => word, "size" => word.size, "more" => [ true, nil, "<b> & \"q\" é" ], "none" => {} })
+      bare = Round.create!(name: "bare #{word}", marks: {})
+      none = Round.create!(name: "none #{word}")
+      out = [ "#{made.name} #{bare.name} #{none.name}" ]
+      Round.connection.select_rows("SELECT name, marks::text FROM rounds WHERE id > 4 ORDER BY id").each { |name, text| out << "#{name}: #{text.nil? ? "no text" : text}" }
       out
     end
     Outcome = Struct.new(:done?, :note, keyword_init: true)

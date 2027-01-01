@@ -343,6 +343,8 @@ module Bor
         return v if bare(v.type) == t || v.type == :nil
         i = @app.enum(c, k.name)[v.lit.to_s] if v.lit
         nope("#{k.name} from #{show(v.type)}", node) unless i
+        # (an enum whose words are kept as texts, not as numbers, is not written here)
+        nope("#{c}##{k.name}, whose words the table keeps as texts", node) unless i.is_a?(Integer)
         return V.new(i.to_s, t)
       end
       return V.new("(#{v.type == :str ? "cx.rt.cast_#{k.type}(#{v.code})" : "cx.rt.cast_#{k.type}_opt(#{v.code})"})", [:opt, k.type]) if bare(v.type) == :str && %i[int bool float time].include?(k.type)

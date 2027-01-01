@@ -294,6 +294,7 @@ module Bor
       if k.type == :time && b == :date then return V.new("(#{need(v, :to_time).code} * 86_400_000_000)", :time) end
       if k.type == :date && b == :str then return V.new("cx.rt.cast_date(#{need(v, :to_date).code})", [:opt, :date]) end
       if %i[str sym].include?(b) && v.lit.nil? && (e = col_type(c, k)).is_a?(Array) && e[0] == :enum
+        nope("#{c}##{k.name}, whose words the table keeps as texts", node) unless @app.enum(c, k.name).values.all?(Integer)
         v = held(v)
         r = tmp
         emit "let #{r}: Option<i64> = .None"

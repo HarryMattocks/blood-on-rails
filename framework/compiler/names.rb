@@ -280,7 +280,8 @@ module Bor
       r
     end
     # A time zone is of its own class: neither a text nor a time.
-    def ruby_kind(t) = t == :zone ? [ActiveSupport::TimeZone] : super
+    # (What is always nil is of nil's class; so is what never comes to be.)
+    def ruby_kind(t) = t == :zone ? [ActiveSupport::TimeZone] : %i[nil never].include?(t) ? [NilClass] : super
     # pairs.to_h { ... }.except(nil): Ruby keeps a pair under nil for a moment and drops it; a hash here has no nil
     # for a key, so the pair is never put in.
     def expr(node, used: true)

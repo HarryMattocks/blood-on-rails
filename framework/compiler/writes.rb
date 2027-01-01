@@ -2076,15 +2076,23 @@ module Bor
     # value is not read again here before the record is read anew.
     def json_given(me, k, v, node)
       c = me.type[1]
-      nope("the JSON of #{k.name} given a value: only PostgreSQL's jsonb is written by compiled code", node) unless pg? && jsonb?(c, k.name)
+      nope("the JSON of #{k.name} given a value: only PostgreSQL's json and jsonb are written by compiled code", node) unless pg?
+      # A json column keeps the text it is given, so the text is Rails' to the letter (what to_json writes here);
+      # a jsonb column keeps the value.
+      exact = !jsonb?(c, k.name)
       v = settle(v) unless static?(v)
       x = if v.type == :nil then V.new("Option<rt.S>.None", [:opt, :str])
-          elsif json?(bare(v.type)) then V.new(v.code, opt?(v.type) ? [:opt, :str] : :str)
+          elsif json?(bare(v.type))
+            # (a JSON value read from elsewhere is the text it was read as: Rails would write it out anew)
+            nope("a JSON value given to #{k.name}, a column that keeps the text", node) if exact
+            V.new(v.code, opt?(v.type) ? [:opt, :str] : :str)
           else
             nope("the JSON of #{k.name} given #{show(v.type)}", node) unless v.type == :options || hash?(v.type) || (v.type.is_a?(Array) && v.type[0] == :arr)
-            was, @json_for_db = @json_for_db, true
+            was, @json_for_db = @json_for_db, !exact
             begin
-              settle(typed_call(v, call_named("to_json"), [], true) || nope("the JSON of #{k.name} given #{show(v.type)}", node))
+              # (Rails writes what goes into a column with nothing escaped for HTML.)
+              emit "cx.rt.json_plain()" if exact
+              settle(typed_call(v, call_named("to_json"), [], true) || nope("the JSON of #{k.name} given #{show(v.type)}", node)).tap { emit "cx.rt.json_escaped()" if exact }
             ensure
               @json_for_db = was
             end
