@@ -356,6 +356,13 @@ module FramedHelper
     [ last, sizes.each_key.map(&:upcase).join, sizes.each_value.map { |n| n + 1 }.join, sizes.each.with_index.map { |(k, n), i| "#{k}#{n}#{i}" }.join, FramedCount.new(articles).then { |c| "#{c.words} #{c.first&.size} #{c.odd.inspect} #{c.once} #{c.once} #{c.anew} #{c.once} #{c.odd}" } ].join(" ")
   end
 
+  # A drawing by its name or as it is given: the name stands for the drawing from its second line on.
+  DRAWINGS = { dot: '<circle r="2"/>', line: '<path d="M0 0h4"/>' }.freeze
+  def drawn(paths, label: nil)
+    paths = DRAWINGS.fetch(paths) if paths.is_a?(Symbol)
+    tag.svg(paths.html_safe, viewBox: "0 0 4 4", role: (label ? "img" : nil))
+  end
+
   # What a page has looked up already, kept in a helper's own hash and filled by another helper; and many things
   # written to the cache at once and read back.
   def notes_on(articles)

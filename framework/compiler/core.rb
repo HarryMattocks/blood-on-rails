@@ -1159,7 +1159,7 @@ module Bor
       emit "}"
     end
     # Names a block brings are its own.
-    def scope(names)
+    def scope(names, anew: true)
       old = names.keys.to_h { [_1, @fn.vars[_1]] }
       @fn.vars.merge!(names)
       yield

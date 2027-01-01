@@ -661,6 +661,7 @@ module Bor
         if static?(v)
           v = v.type == :options ? outward(side, v) : V.new(v.code, v.type, v.lit, v.parts)
         else
+          word = v.lit
           v = real_in(side, v)
           r = tmp
           emit "let #{r}: #{blood(opt(v.type))} = #{zero(opt(v.type))}"
@@ -668,6 +669,8 @@ module Bor
           side.concat(more)
           side << "#{r} = #{fit.code}"
           v = V.new(r, opt(v.type))
+          # Where it is there at all, it is this word, number or text.
+          (@there_said ||= {}.compare_by_identity)[v] = word unless word.nil? || word.is_a?(Hash) || word.is_a?(Array)
         end
         @maybe[v] = on
         out[k] = v

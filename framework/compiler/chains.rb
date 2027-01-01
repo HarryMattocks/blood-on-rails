@@ -173,6 +173,27 @@ module Bor
     # already, connection.execute("SET LOCAL name = ...") sets it. The program keeps one transaction open for the
     # whole request, so the setting is put back where the app's own ends (in_transaction).
     LOCAL = /\ASET LOCAL ([a-z_][\w.]*) (?:=|TO) /i
+    # form_with(**(ours ? { url: a } : { url: b, method: :get })), button_to with the same: a method that is there on one
+    # path only makes two forms. One that is a word worked out is not known here, and is never taken for none.
+    def write_tag_form_with(n, args, block) = by_method(n, args, 0) { |given| super(n, given, block) }
+    def write_tag_button_to(n, args, block) = by_method(n, args, args.size - 1) { |given| super(n, given, block) }
+    def by_method(n, args, at)
+      return yield(args) unless args[at].is_a?(Prism::KeywordHashNode) || args[at].is_a?(Given)
+      o = expr(args[at])
+      return yield(args) unless o.is_a?(V) && o.type == :options && o.lit.is_a?(Hash) && (m = o.lit[:method])
+      with = ->(h) { [*args[0...at], given(V.new(nil, :options, h), n), *args[at + 1..]] }
+      m = from_ruby(@there_said[m]).tap { |w| @maybe[w] = maybe(m) } if maybe(m) && @there_said&.key?(m)
+      nope("a form whose method is worked out", n) unless m.type == :nil || m.lit.is_a?(Symbol) || m.lit.is_a?(String)
+      there = maybe(m) or return yield(args)
+      there = hold(there, :bool).code
+      yes, = lines { @fn.depth += 1; yield(with.(o.lit.merge(method: V.new(m.code, m.type, m.lit)))); @fn.depth -= 1 }
+      no, = lines { @fn.depth += 1; yield(with.(o.lit.except(:method))); @fn.depth -= 1 }
+      emit "if #{there} {"
+      @fn.lines.concat(yes)
+      emit "} else {"
+      @fn.lines.concat(no)
+      emit "}"
+    end
     # remove_instance_variable(:@name) in an object's own method: it is there no more, neither set nor asked.
     def own(n, args)
       return super unless @fn.kind == :object && n.name == :remove_instance_variable && n.receiver.nil? && args.size == 1 && (name = expr(args[0]).lit).is_a?(Symbol)

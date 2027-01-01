@@ -564,7 +564,7 @@ module Bor
             emit "let .Some(#{y}) = #{v.code} else { fail cx.rt.elsewhere(\"a value that is nil after all\") }"
             V.new(y, t)
           else hold(coerce(v, t, n).code, t) end
-      scope({ name => x }) { yield }
+      scope({ name => x }, anew: false) { yield }
     end
     def on_if_node(n, used: true)
       c = n.predicate

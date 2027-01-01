@@ -20,10 +20,12 @@ module Bor
       learn(moved_key(name), :bool) if old && !static?(old) && !old.code.to_s.start_with?("v_") && (at = @bound_at&.[](moved_key(name))) && @fn.depth > at
       super
     end
-    def scope(names)
+    # `anew: false`: the same name, of which more is known here (`if paths.is_a?(Symbol)`): what it is given in there it
+    # is given for good.
+    def scope(names, anew: true)
       was = @fn.renamed
       super do
-        names.each_key { bind_name(_1) } unless @fn.kind == :middleware
+        names.each_key { bind_name(_1) } if anew && @fn.kind != :middleware
         yield
       end
     ensure

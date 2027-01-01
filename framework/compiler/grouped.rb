@@ -81,8 +81,8 @@ module Bor
       return super unless [there, "!#{there}"].include?(test.code)
       inner = tmp
       some, none = [[n.statements, true], [n.subsequent.statements, false]].partition { |_, yes| yes == (test.code == there) }.map { _1[0][0] }
-      yes = Thunk.new(-> { emit "let #{inner}: #{blood(v.type[1])} = #{v.code} ?? #{zero(v.type[1])}"; scope({ r.name => V.new(inner, v.type[1]) }) { body(some) } }, n.location)
-      no = Thunk.new(-> { scope({ r.name => NIL }) { body(none) } }, n.location)
+      yes = Thunk.new(-> { emit "let #{inner}: #{blood(v.type[1])} = #{v.code} ?? #{zero(v.type[1])}"; scope({ r.name => V.new(inner, v.type[1]) }, anew: false) { body(some) } }, n.location)
+      no = Thunk.new(-> { scope({ r.name => NIL }, anew: false) { body(none) } }, n.location)
       branch(-> { there }, yes, no, used)
     end
 
