@@ -227,6 +227,7 @@ module Bor
       when :sym then [6]
       when :safe then [14]
       when :mvl then [7]
+      when :mvs then [13]
       when :mvh then [8]
       else arr?(t) || tup?(t) ? [7] : hash?(t) ? [8] : opt?(t) ? [0, *cached_kinds(t[1])] : any?(t) ? t[1].flat_map { cached_kinds(_1) }.uniq : nope("#{show(t)} out of the cache")
       end
@@ -253,7 +254,7 @@ module Bor
         emit "if #{k} != #{{ str: 5, sym: 6, safe: 14 }[t]} { #{other} }"
         hold("cx.rt.mv_s(#{x})", t)
       when kept_whole?(t)
-        emit "if #{k} != #{t == :mvl ? 7 : 8} { #{other} }"
+        emit "if #{k} != #{t == :mvl ? 7 : t == :mvs ? 13 : 8} { #{other} }"
         hold(x, t)
       when opt?(t)
         out = tmp
@@ -326,13 +327,13 @@ module Bor
     end
     # What `read` gives when nothing says what kind was kept: one of the plain kinds, or a hash or a list as it
     # stands in what was read (`:mvh`, `:mvl`): looked into where it stands, each thing in it again one of these.
-    def cache_plain = (PLAIN + %i[mvh mvl]).reduce { |a, b| union(a, b) }
+    def cache_plain = (PLAIN + %i[mvh mvl mvs]).reduce { |a, b| union(a, b) }
     # `:mvhs` is such a hash after symbolize_keys: asked by a word, it answers for the word and for the text of it.
-    def kept_whole?(t) = t == :mvh || t == :mvl || t == :mvhs
+    def kept_whole?(t) = t == :mvh || t == :mvl || t == :mvhs || t == :mvs
     def blood(t) = kept_whole?(t) ? "u32" : super
     def unitable?(t) = kept_whole?(t) || super
-    def ruby_kind(t) = t == :mvh || t == :mvhs ? [Hash] : t == :mvl ? [Array] : super
-    def show(t) = t == :mvh ? "a hash out of the cache" : t == :mvl ? "a list out of the cache" : t == :mvhs ? "a hash out of the cache, asked by words" : super
+    def ruby_kind(t) = t == :mvh || t == :mvhs ? [Hash] : t == :mvl ? [Array] : t == :mvs ? [Set] : super
+    def show(t) = t == :mvh ? "a hash out of the cache" : t == :mvl ? "a list out of the cache" : t == :mvs ? "a set out of the cache" : t == :mvhs ? "a hash out of the cache, asked by words" : super
     # A hash out of the cache is asked by a key where it stands; for anything else it is made the hash or list it is.
     # Array(cached): the list it is, made a list of the program; nothing for nil, as ever.
     def array_of(v, n)
@@ -388,7 +389,7 @@ module Bor
         by = (opt?(ks.type[1]) ? ks.type[1][1] : ks.type[1]) == :int ? :int : union(:str, :sym)
         return slice_by(held(from_cached(me.code, [:hash, by, cache_plain], n)), ks, n)
       end
-      as = me.type == :mvh ? [:hash, union(:str, :sym), cache_plain] : [:arr, cache_plain]
+      as = me.type == :mvh ? [:hash, union(:str, :sym), cache_plain] : me.type == :mvs ? [:set, cache_plain] : [:arr, cache_plain]
       typed_call(held(from_cached(me.code, as, n)), n, args, used)
     end
 

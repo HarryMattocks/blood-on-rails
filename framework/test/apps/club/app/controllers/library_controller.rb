@@ -251,7 +251,7 @@ class LibraryController < ApplicationController
   end
 
   # What a store gives back is of the kind that was put there: a set beside the word for nothing, a list of ids
-  # joined to another, a hash cut down to the ids asked for, of which some are nil.
+  # joined to another, a hash cut down to the ids asked for, of which some are nil, a set asked what is in it.
   def hatch
     n = params[:n].to_i
     ids = Nooks::Hatch.take("ids/#{n}") { Article.order(:id).limit(n).pluck(:id) }
@@ -260,7 +260,10 @@ class LibraryController < ApplicationController
     asked = Article.order(:id).limit(4).map { |a| a.featured ? nil : a.id }
     all = (Article.order(id: :desc).limit(2).map(&:id) + ids).uniq
     cut = sums.slice(*asked)
-    render plain: "all #{all.join(",")}; seen #{seen.nil? ? "nothing" : "some"}; cut #{cut.size}: #{cut.map { |id, sum| "#{id}=#{sum}" }.join(" ")}"
+    held = Nooks::Hatch.take("held/#{n}") { Article.order(:id).limit(n).pluck(:id).to_set }
+    words = Nooks::Hatch.take("words/#{n}") { Article.order(:id).limit(n).pluck(:id).map { |id| "Article:#{id}" }.to_set }
+    sets = "held #{held.size} #{held.include?(2)} #{held.include?(5)}; words #{words.include?("Article:#{params[:w].to_i}")}"
+    render plain: "#{sets}; all #{all.join(",")}; seen #{seen.nil? ? "nothing" : "some"}; cut #{cut.size}: #{cut.map { |id, sum| "#{id}=#{sum}" }.join(" ")}"
   end
 
   # Entries kept as their columns beside their notes', and made records again: each is given its note by hand.
