@@ -275,6 +275,17 @@ class LibraryController < ApplicationController
     redirect_back fallback_location: "/library/said", (ok ? :notice : :alert) => "went back #{params[:ok]}"
   end
 
+  # A name given a value only now and then, in what is gone through again and again: each time round it starts with
+  # nothing, whatever it held the time before.
+  def each_time
+    out = []
+    %w[a b c a].each do |w|
+      mark = "!" if w == params[:w].to_s
+      out << "#{w}#{mark}"
+    end
+    render plain: "#{out.join(" ")} | #{%w[up down up].map { |d| pressed_word(d, params[:w].to_s) }.join(" ")}"
+  end
+
   # A list in the session that grows by what is asked for, each thing once.
   def word_list
     session[:words] = Array(session[:words]) | [ params[:w].to_s ] if params[:w]
@@ -471,6 +482,11 @@ class LibraryController < ApplicationController
   def ring = render(plain: "Ringing for #{LibraryController.network(request.remote_ip)} (#{IPAddr.new(request.remote_ip).mask(20)})")
 
   private
+    def pressed_word(direction, pressed)
+      look = "hot" if direction == "up" && pressed != "up"
+      "#{direction}:#{look.inspect}"
+    end
+
     def itself_of(record) = record
 
     # Where a path would go: the controller, the action and the parts of the address the routes find in it.

@@ -665,6 +665,34 @@ module Bor
           apps = (@errors || {}).select { |k, _| kinds.any? { |want| k <= want } }.values.map { "cx.rt.app_err == #{_1}" }
           (apps.any? ? [*errs.map { "(#{_1} && cx.rt.app_err == 0)" }, *apps] : errs) + far_tests(kinds, msg)
         end
+        # The error a rescue names is still there after the rescue in Ruby; here the name only lives inside it, so a
+        # read of it further on would find nothing: that is Rails' to run.
+        if c.reference && @fn.def_node
+          named = target_name(c.reference)
+          later = false
+          # (a block or a lambda with a name of its own spelled the same, and another rescue that names its error so,
+          # have their own; and what is read after the name was given something else in the same run of statements
+          # is that something else)
+          look = lambda do |x, again|
+            next if (x.is_a?(Prism::BlockNode) || x.is_a?(Prism::LambdaNode)) && x.locals.include?(named) && !(x.location.start_offset <= c.location.start_offset && c.location.end_offset <= x.location.end_offset)
+            next if x.is_a?(Prism::DefNode) && !x.equal?(@fn.def_node)
+            if x.is_a?(Prism::RescueNode) && !x.equal?(c) && x.reference.is_a?(Prism::LocalVariableTargetNode) && x.reference.name == named
+              look[x.subsequent, again] if x.subsequent
+              next
+            end
+            later = true if !again && x.is_a?(Prism::LocalVariableReadNode) && x.name == named && x.location.start_offset > c.location.end_offset
+            if x.is_a?(Prism::StatementsNode)
+              x.body.each do |st|
+                look[st, again]
+                again = true if st.is_a?(Prism::LocalVariableWriteNode) && st.name == named && st.location.start_offset > c.location.end_offset
+              end
+            else
+              x.compact_child_nodes.each { look[_1, again] }
+            end
+          end
+          look[@fn.def_node, false]
+          nope("the error a rescue names (#{named}), read outside the rescue", c) if later
+        end
         was = @fn.rescued
         @fn.rescued = { err: "e#{msg}", app: "a#{msg}", msg: }
         again_was, @again = @again, (tries.any? ? [again ||= tmp, tries] : nil)

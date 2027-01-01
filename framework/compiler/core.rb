@@ -364,7 +364,11 @@ module Bor
       if (old = @fn.vars[name]) && old.type && !@fn.hoisted.key?(full) && old.code == "v_#{full}" then learn(key, old.type) end
       # A parameter is of the kind it came as, too.
       if (own = @fn.params&.[](name)) && @fn.vars[name]&.code == "v_#{full}" then learn(key, own) end
-      learn(key, @fn.depth.positive? && !@fn.vars.key?(name) ? opt(type) : type)
+      late = @fn.depth.positive? && !@fn.vars.key?(name)
+      learn(key, late ? opt(type) : type)
+      # Such a name holds nothing until it is given something, each time its block or method is gone into again: it
+      # is emptied where that begins (blocks.rb with_ctx), or what it held the time before would still be there.
+      (@fresh ||= {}.compare_by_identity)[@fn]&.last&.push(full) if late
       # A name that stood for something only the compiler held is a variable of the program from here on.
       @fn.vars.delete(name) if @fn.vars[name] && @fn.vars[name].code.nil?
       # A value that stood for the name so far (nil, or one only the compiler holds) may stand for others too.
@@ -688,7 +692,9 @@ module Bor
         lets = @fn.hoisted.map { |k, ty| "let v_#{k}: #{blood(ty)} = #{zero(ty)}" }
         copies = [] # a parameter that is assigned to again needs a name of its own
         (@fn.hoisted.keys & args.keys).each { |k| lets.reject! { _1.start_with?("let v_#{k}:") }; copies << "let v_#{k}: #{blood(@types[[:var, key, k]] || args[k])} = #{(t = @types[[:var, key, k]]) && t != args[k] ? coerce(V.new("v_#{k}", args[k]), t).code : "v_#{k}"}" }
-        @fns[key] = [head, *("cx.rt.deeper()?" if @comes_back&.[](key)), *copies, *lets, *@fn.lines, (last.type == :never ? "fail rt.Raise {}" : nil), "}"].compact
+        # (a name emptied where its block or method begins: with the kind it has in the end, if it is still a name here)
+        body = @fn.lines.filter_map { |l| l.is_a?(String) && l.start_with?("\0empty ") ? ((ty = @fn.hoisted[l[7..].to_sym]) && !args.key?(l[7..].to_sym) ? "v_#{l[7..]} = #{zero(ty)}" : nil) : l }
+        @fns[key] = [head, *("cx.rt.deeper()?" if @comes_back&.[](key)), *copies, *lets, *body, (last.type == :never ? "fail rt.Raise {}" : nil), "}"].compact
         @fn, @pending = outer, held
       end
       name

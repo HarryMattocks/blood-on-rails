@@ -1,0 +1,187 @@
+# Names and where they live. A name a block or a method gives a value only on some paths holds nothing each time the
+# block or the method is gone into again; a name that was there before the block is the one outside, and keeps what it
+# holds; `while` and `retry` are no new place for names at all. One way in for each case, so that each stands alone.
+class ScopesController < ApplicationController
+  before_action { @w = params[:w].to_s; @n = params[:n].to_i }
+
+  def each_block
+    out = []
+    %w[a b c a].each do |w|
+      mark = "!" if w == @w
+      out << "#{w}#{mark}"
+    end
+    render plain: out.join(" ")
+  end
+
+  def map_block = render(plain: %w[a b c a].map { |w| up = w.upcase if w == @w; "#{w}#{up.inspect}" }.join(" "))
+
+  def times_block
+    out = []
+    4.times do |i|
+      hit = i * 10 if i == @n
+      out << hit.inspect
+    end
+    render plain: out.join(" ")
+  end
+
+  def nested
+    out = []
+    [ 1, 2 ].each do |i|
+      [ 1, 2, 3 ].each do |j|
+        inner = "x" if i == 1 && j == @n
+        out << "#{i}#{j}#{inner}"
+      end
+    end
+    render plain: out.join(" ")
+  end
+
+  # A name of the outer block, written in the inner one: it is the outer block's, new each time the outer goes round.
+  def nested_outer
+    out = []
+    [ 1, 2, 3 ].each do |i|
+      seen = nil
+      [ 1, 2, 3 ].each { |j| seen = j if j == @n && i == 2 }
+      first = i if i == @n
+      out << "#{seen.inspect}/#{first.inspect}"
+    end
+    render plain: out.join(" ")
+  end
+
+  def helper_in_loop = render(plain: %w[up down up down].map { |d| word_for(d, @w, sep: ":") }.join(" "))
+
+  def helper_twice = render(plain: "#{word_for("up", @w, sep: "=")}#{word_for("down", @w, sep: "=")}#{word_for("up", "up", sep: "=")}")
+
+  def partial_in_loop
+    @words = %w[a b c a]
+  end
+
+  def memo = render(plain: %w[a bb a ccc bb].map { |w| kept_word(w) }.join(" "))
+
+  def lambda_twice
+    say = ->(w) { mark = "!" if w == @w; "#{w}#{mark}" }
+    render plain: [ say.("a"), say.("b"), say.("a"), say.call("c") ].join(" ")
+  end
+
+  def or_and_plus
+    out = []
+    [ 1, 2, 3, 4 ].each do |i|
+      total = 10 if i == @n
+      total ||= 0
+      total += i
+      out << total
+    end
+    render plain: out.join(" ")
+  end
+
+  def if_assign
+    out = []
+    [ 1, 2, 3 ].each do |i|
+      if (hit = (i * 2 if i == @n))
+        out << "hit #{hit}"
+      else
+        out << "none #{hit.inspect}"
+      end
+    end
+    render plain: out.join(", ")
+  end
+
+  def rescued_name
+    out = []
+    [ 1, 2, 3 ].each do |i|
+      begin
+        raise ArgumentError, "bad #{i}" if i == @n
+      rescue ArgumentError => err
+      end
+      out << (err ? err.message : "fine")
+    end
+    render plain: out.join(", ")
+  end
+
+  def case_arm
+    out = []
+    [ 1, 2, 3 ].each do |i|
+      case i
+      when @n then word = "hit"
+      end
+      out << word.inspect
+    end
+    render plain: out.join(" ")
+  end
+
+  # The same begin gone through again is no new place: what was written before the retry is still there.
+  def retried
+    tries = 0
+    said = begin
+      kept = "first" if tries == 0
+      tries += 1
+      raise ArgumentError, "again" if tries <= @n
+      "#{kept.inspect} #{tries}"
+    rescue ArgumentError
+      retry
+    end
+    render plain: said
+  end
+
+  # `while` is no place of its own: a name given a value in one round holds it in the next.
+  def while_loop
+    out = []
+    i = 0
+    while i < 4
+      held = "set#{i}" if i == @n
+      out << held.inspect
+      i += 1
+    end
+    render plain: out.join(" ")
+  end
+
+  def until_loop
+    out = []
+    i = 0
+    until i > 3
+      held = i if i == @n
+      out << held.inspect
+      i += 1
+    end
+    render plain: out.join(" ")
+  end
+
+  # `loop do` is a block: each round begins with nothing.
+  def loop_block
+    out = []
+    i = 0
+    loop do
+      held = "set#{i}" if i == @n
+      out << held.inspect
+      i += 1
+      break if i > 3
+    end
+    render plain: out.join(" ")
+  end
+
+  # A name that was there before the block is the one outside: the block writes it, and it keeps what it was given.
+  def outer_name
+    last = nil
+    kept = "before"
+    [ 1, 2, 3, 4 ].each do |i|
+      last = i if i == @n
+      kept = "round #{i}" if i == @n + 1
+    end
+    count = 0
+    [ 1, 2, 3 ].each { |i| count += i if i >= @n }
+    render plain: "#{last.inspect} #{kept} #{count}"
+  end
+
+  private
+    # (given more than it names, so that it is written out where it is called)
+    def word_for(direction, pressed, **more)
+      look = "hot" if direction == "up" && pressed != "up"
+      "#{direction}#{more[:sep]}#{look.inspect}"
+    end
+
+    def kept_word(word)
+      (@kept_words ||= {})[word] ||= begin
+        long = word.upcase if word.size > 1
+        "#{word}:#{long.inspect}"
+      end
+    end
+end

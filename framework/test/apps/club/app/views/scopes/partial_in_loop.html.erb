@@ -1,0 +1,2 @@
+<p><% @words.each do |w| %><%= render "scopes/row", word: w, hot: (w == @w) %><% end %></p>
+<p><% @words.each_with_index do |w, i| %><%= render "scopes/row", word: w, hot: i == @n, also: ("more" if i.even?) %> <% end %></p>

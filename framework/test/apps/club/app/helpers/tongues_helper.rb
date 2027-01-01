@@ -18,9 +18,9 @@ module TonguesHelper
   end
 
   # A button in a form of its own; the form says more of itself when the word is the page's own.
-  def tongue_press(word, own:)
+  def tongue_press(word, own:, **options)
     look = { data: { club_mark: "own" }, class: "own-form" } if own
-    button_to word, "/tongues", form: look, class: "press"
+    button_to word, "/tongues", form: look, **options
   end
 
   # How long ago, in whole minutes, hours or days.

@@ -31,8 +31,17 @@ module Bor
     def with_ctx(c)
       old = ctx_now
       c.each { |k, v| @fn.send(:"#{k}=", v) }
-      yield
+      return yield unless c.key?(:vars)
+      # A block or a method written out here has names of its own: those it gives a value only on some paths are
+      # emptied each time it is gone into (core.rb var), since the code may be gone through more than once.
+      fn, buf, at = @fn, @fn.lines, @fn.lines.size
+      ((@fresh ||= {}.compare_by_identity)[fn] ||= []) << []
+      r = yield
+      mine = @fresh[fn].pop.uniq
+      buf.insert(at, *mine.map { "\0empty #{_1}" }) if mine.any? && buf.equal?(fn.lines)
+      r
     ensure
+      @fresh[fn].pop if fn && $! && @fresh&.[](fn)&.any?
       old.each { |k, v| @fn.send(:"#{k}=", v) }
     end
     def function(key, name, args: {}, **opts, &block)
