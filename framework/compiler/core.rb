@@ -846,7 +846,7 @@ module Bor
       if opt?(me.type) || me.type == :nil
         case n.name
         when :to_s then me = V.new(nil, :str, nil, [me]); return args.empty? ? me : nil
-        when :to_i then return from_ruby(0) if me.type == :nil; return V.new("(#{me.type[1] == :str ? "cx.rt.cast_int_opt(#{me.code})" : me.code} ?? 0)", :int) if %i[str int].include?(me.type[1])
+        when :to_i then return from_ruby(0) if me.type == :nil; return(me.type[1] == :str ? hold("(match #{me.code} { .Some(x) => cx.rt.text_int(x, 10)?, .None => 0 })", :int) : V.new("(#{me.code} ?? 0)", :int)) if %i[str int].include?(me.type[1]) && args.empty?
         when :presence then v = settle(me); return hold("(if #{blank(v)} { .None } else { #{v.code} })", v.type) unless v.type == :nil
         end
       end
@@ -935,7 +935,10 @@ module Bor
 
     # ---------- built-in types ----------
 
+    # What these are given changes what they answer: with more than is read here they are refused, not half done.
+    ALONE = %i[length size empty? to_f strip downcase upcase capitalize humanize html_safe to_sym zero? positive? negative? even? odd?].freeze
     def str_call(me, n, args, _used)
+      nope("`#{n.name}` with what it is given", n) if args.any? && ALONE.include?(n.name) || args.size > 1 && n.name == :split
       # What comes after something that always raises is never reached, but it still has to be a text.
       arg = ->(i) { v = need(expr(args[i]), n.name); next V.new(zero(:str), :str) if v.type == :never; nope("#{n.name}(#{show(v.type)}) on a text", n) if %i[start_with? end_with? include?].include?(n.name) && !%i[str safe sym].include?(v.type); v }
       case n.name
@@ -949,7 +952,10 @@ module Bor
       case n.name
       when :length, :size then V.new("cx.rt.chars(#{me.code})", :int)
       when :empty? then V.new("(#{me.code}.len() == 0)", :bool)
-      when :to_i then V.new("(cx.rt.cast_int(#{me.code}) ?? 0)", :int)
+      when :to_i
+        base = args[0] ? expr(args[0]).lit : 10
+        nope("to_i with a base that is worked out", n) unless base.is_a?(Integer) && base.between?(2, 36)
+        hold("cx.rt.text_int(#{me.code}, #{base})?", :int)
       when :to_f then V.new("(cx.rt.cast_float(#{me.code}) ?? 0.0)", :float)
       when :strip then hold("cx.rt.strip(#{me.code})", :str)
       when :downcase, :upcase, :capitalize then hold("cx.rt.#{n.name}(#{me.code})?", :str)
@@ -969,7 +975,11 @@ module Bor
     alias sym_call str_call
     def int_call(me, n, args, _used)
       case n.name
-      when :to_s then V.new(nil, :str, nil, [me])
+      when :to_s
+        return V.new(nil, :str, nil, [me]) if args.empty?
+        base = expr(args[0]).lit
+        nope("to_s with a base that is worked out", n) unless base.is_a?(Integer) && base.between?(2, 36)
+        hold("cx.rt.int_text(#{me.code}, #{base})", :str)
       when :to_i, :to_int then me
       # To so many places after the point, a whole number is what it is.
       when :round, :floor, :ceil, :truncate then args.empty? || (args.size == 1 && args[0].is_a?(Prism::IntegerNode) && args[0].value >= 0) ? me : nil
@@ -1010,7 +1020,7 @@ module Bor
         f = expr(args[0]).lit or nope("strftime with a computed format", n)
         clock(me, f, n)
       when :iso8601 then args.empty? ? clock(me, "%Y-%m-%dT%H:%M:%SZ", n) : nil
-      when :to_fs then clock(me, { short: "%d %b %H:%M", long: "%B %d, %Y %H:%M", db: "%Y-%m-%d %H:%M:%S" }[expr(args[0]).lit&.to_sym] || nope("to_fs(#{args[0].slice})", n), n)
+      when :to_fs then clock(me, { short: "%d %b %H:%M", long: "%B %d, %Y %H:%M", db: "%Y-%m-%d %H:%M:%S", number: "%Y%m%d%H%M%S" }[expr(args[0]).lit&.to_sym] || nope("to_fs(#{args[0].slice})", n), n)
       when :to_date then V.new("rt.floor_div(#{me.code}, 86_400_000_000)", :date)
       when :year, :month, :day, :hour then V.new("rt.civil(#{me.code}).#{{ year: "y", month: "m", day: "d", hour: "h" }[n.name]}", :int)
       when :past? then V.new("(#{me.code} < cx.rt.now)", :bool)
@@ -1023,7 +1033,7 @@ module Bor
       at = V.new("(#{me.code} * 86_400_000_000)", :time)
       case n.name
       when :strftime then clock(at, expr(args[0]).lit || nope("strftime with a computed format", n), n)
-      when :to_fs then clock(at, { short: "%d %b", long: "%B %d, %Y", db: "%Y-%m-%d" }[expr(args[0]).lit&.to_sym] || nope("to_fs(#{args[0].slice})", n), n)
+      when :to_fs then clock(at, { short: "%d %b", long: "%B %d, %Y", db: "%Y-%m-%d", number: "%Y%m%d" }[expr(args[0]).lit&.to_sym] || nope("to_fs(#{args[0].slice})", n), n)
       when :iso8601, :to_s then clock(at, "%Y-%m-%d", n)
       when :year, :month, :day then time_call(at, n, args, true)
       end

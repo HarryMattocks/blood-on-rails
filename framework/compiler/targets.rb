@@ -394,8 +394,13 @@ module Bor
       return super unless asked
       whose = settle(expr(r.receiver))
       return NIL if whose.type == :nil
-      return V.new("false", :bool, false) unless opt?(whose.type)
-      hold("(match #{whose.code} { .Some(_) => Option.Some(false), .None => Option<bool>.None })", [:opt, :bool])
+      said = ->(x) { typed_call(typed_call(x, r, r.arguments.arguments, true) || nope("`association` on #{show(x.type)}", n), n, [], true) || nope("whether #{r.arguments.slice} is loaded", n) }
+      return said.(whose) unless opt?(whose.type)
+      whose = held(whose)
+      out = tmp
+      emit "let #{out}: Option<bool> = .None"
+      some(whose) { |x| emit "#{out} = Option.Some(#{said.(x).code})" }
+      V.new(out, [:opt, :bool])
     end
     NIL = V.new(".None", :nil).freeze
   end

@@ -16,6 +16,14 @@ module Bor
     def coerce(v, t, node = nil)
       return V.new(v.code, t) if [v.type, t] == %i[time moment] || [v.type, t] == [[:opt, :time], [:opt, :moment]]
       return super(V.new(v.code, :moment), t, node) if v.type == :time && t == [:opt, :moment]
+      # A list among several kinds, one of which is a list of what this one's things can be made: made that list first.
+      if any?(t) && arr?(v.type) && v.code && !kinds_of(t).include?(v.type) && (lists = kinds_of(t).select { arr?(_1) }).size == 1 && v.type[1] != :nil
+        return super(coerce(v, lists[0], node), t, node)
+      end
+      # Among several kinds of time, one of which is a moment: [published_at, finish].compact.max || Time.at(0).
+      if bare(v.type) == :time && any?(t) && !kinds_of(t).include?(:time) && kinds_of(t).include?(:moment)
+        return super(V.new(v.code, opt?(v.type) ? [:opt, :moment] : :moment), t, node)
+      end
       # So many nils, as a list of things that may be nil.
       if arr?(v.type) && v.type[1] == [:opt, :never] && arr?(t) && (opt?(t[1]) || any?(t[1])) && t != v.type
         v = settle(v)
@@ -438,6 +446,16 @@ module Bor
     def class_call(me, n, args, used)
       k = me.type[1]
       # What is fetched beforehand changes nothing of the answer.
+      # Array.new(buckets, 0): so many of a thing that is never changed in place.
+      if k == Array && n.name == :new && args.size == 2 && !n.block
+        many, v = need(settle(expr(args[0])), :to_int), settle(expr(args[1]))
+        nope("Array.new of #{show(many.type)} things that are #{show(v.type)}", n) unless many.type == :int && %i[int float bool sym].include?(v.type)
+        many, v = hold(many.code, :int), hold(v.code, v.type)
+        emit "if #{many.code} < 0 { fail cx.rt.raise(.Argument, \"negative array size\") }"
+        out = new_list(v.type)
+        emit "for _ in 0..#{many.code} { #{slot(arrays(v.type), out)}.push(#{v.code}) }"
+        return out
+      end
       if k == Array && n.name == :new && args.size == 1 && !n.block && (size = expr(args[0]).lit).is_a?(Integer) && size.between?(1, 12) then return list_of([NIL] * size) end
       return V.new(nil, :preloader) if defined?(ActiveRecord::Associations::Preloader) && k == ActiveRecord::Associations::Preloader && n.name == :new
       super
@@ -867,7 +885,7 @@ module Bor
       end
       # Ruby has no number and nil together: the error is Rails' to answer.
       a = need(a, :+) if op == :+ && opt?(a.type) && (arr?(a.type[1]) || tup?(a.type[1]))
-      if op == :+ && arr?(real_type(a)) && [b, V.new("0", bare(b.type))].any? { arr?(real_type(_1)) || tup?(real_type(_1)) } then return plus_lists(a, b, n) end
+      if op == :+ && arr?(real_type(a)) && [b, V.new("0", bare(b.type))].any? { arr?(real_type(_1)) || tup?(real_type(_1)) || (_1.type.is_a?(Array) && _1.type[0] == :rel) } then return plus_lists(a, b, n) end
       if op == :+ && a.type == :safe && b.type == :str && @fn.kind != :middleware then return settle(V.new(nil, :safe, nil, [a, hold("cx.rt.escaped(#{settle(b).code})", :safe)])) end
       b = V.new("0", :nil) if kinds_of(b.type) - %i[nil never] == []
       b = need(b, :coerce) if b.type == :nil && %i[+ - * / % < > <= >=].include?(op) && %i[int float].include?(bare(a.type))
@@ -882,7 +900,10 @@ module Bor
       super
     end
     # A list and one that may be nil: nil is an error in Ruby.
-    def plus_lists(a, b, n) = super(a, opt?(b.type) && (arr?(b.type[1]) || tup?(b.type[1])) ? need(b, :+) : b, n)
+    def plus_lists(a, b, n)
+      b = typed_call(b, Hashes::Rewritten.new(n, [], nil, :to_a), [], true) if b.type.is_a?(Array) && b.type[0] == :rel
+      super(a, opt?(b.type) && (arr?(b.type[1]) || tup?(b.type[1])) ? need(b, :+) : b, n)
+    end
 
     # An enum's own map (Article.statuses) answers to symbols and to texts.
     def enum_words(v) = v.tap { (@either_key ||= {}.compare_by_identity)[v.lit] = true if v.type == :options }

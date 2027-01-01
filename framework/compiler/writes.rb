@@ -487,7 +487,9 @@ module Bor
         end
         next if tests.include?("false") || tests.include?("!(true)")
         @fn.lines.concat(code)
-        body, = lines { @fn.depth += 1; run_filter(c, h.filter, me, "a #{kind}_#{chain} callback"); @fn.depth -= 1 }
+        run = -> { run_filter(c, h.filter, me, "a #{kind}_#{chain} callback") }
+        # One that hangs on whether an association is loaded: what cannot be compiled of it is Rails' where it is run.
+        body, = lines { @fn.depth += 1; h.conds.any? && said_of(c).any? ? or_rails(h) { run.() } : run.(); @fn.depth -= 1 }
         next if body.empty?
         emit "if #{tests.join(" && ")} {" if tests.any?
         @fn.lines.concat(body)
@@ -1424,6 +1426,7 @@ module Bor
       nope("#{n.name} of several records at once", n) if args[0].is_a?(Prism::ArrayNode)
       nope("#{n.name} with #{args.size} arguments", n) if args.size > 1
       r = hold("#{model_fn(c, :blank)}(mut cx)", [:obj, c])
+      told_maker(k&.assoc, r)
       if k.nil?
         emit "if cx.rt.rels[#{me.code}.to_u64()].cond.len() > 0 || cx.rt.rels[#{me.code}.to_u64()].joins.len() > 0 { fail cx.rt.elsewhere(\"a record made from a query whose conditions are not known here\") }"
       elsif k.assoc
@@ -1915,6 +1918,7 @@ module Bor
       emit "if #{truth(now)} { fail cx.rt.elsewhere(#{q("#{n.name} where there is one already")}) }"
       emit "if !#{row(me)}.saved { fail cx.rt.elsewhere(\"a record built on one that is not saved\") }"
       x = hold("#{model_fn(to, :blank)}(mut cx)", [:obj, to])
+      told_maker(r, x)
       assign(x, args[0]) if args[0]
       set_attr(x, r.foreign_key, V.new("#{row(me)}.c_id", [:opt, :int]), n)
       set_attr(x, r.type, from_ruby(r.active_record.polymorphic_name), n) if r.type

@@ -82,17 +82,27 @@ module Bor
     def write_tag_radio_button_tag(n, args, _block) = tick_tag("radio", n, args)
     def tick_tag(type, n, args)
       pos = plain_args(args)
-      name = name_of_tag(pos[0], n)
+      name = expr(pos[0])
+      # A name that is worked out: the id is made from it when the page runs.
+      plain = ->(x) { hold("cx.rt.tag_id(#{settle(V.new(nil, :str, nil, [x])).code})", :str) }
+      if name.lit.is_a?(String) || name.lit.is_a?(Symbol) then name = name.lit.to_s
+      else
+        name = held(settle(need(name, :to_s)))
+        nope("`#{n.name}` named by #{show(name.type)}", n) unless %i[str sym].include?(name.type)
+      end
       o = tag_options(args, pos.size)
       value = pos[1] ? expr(pos[1]) : (type == "radio" ? nope("radio_button_tag without a value", n) : from_ruby("1"))
-      id = if type != "radio" then tag_id(name)
+      id = if type != "radio" then name.is_a?(String) ? tag_id(name) : plain.(name)
       # An id that is given takes the place of the one made of the name and the value.
       elsif o.key?(:id) then ""
-      elsif value.lit.nil? && name.is_a?(String)
+      elsif !name.is_a?(String)
+        value = held(settle(value)) if value.lit.nil?
+        V.new(nil, :str, nil, [plain.(name), "_", value.lit.nil? ? plain.(value) : tag_id(value.lit)])
+      elsif value.lit.nil?
         # The value is known when the page runs: its part of the id is made plain then, as the name's is here.
         value = held(settle(value))
         V.new(nil, :str, nil, ["#{tag_id(name)}_", hold("cx.rt.tag_id(#{settle(V.new(nil, :str, nil, [value])).code})", :str)])
-      else "#{tag_id(name)}_#{tag_id(value.lit.nil? ? nope("radio_button_tag with a value that is worked out", n) : value.lit)}" end
+      else "#{tag_id(name)}_#{tag_id(value.lit)}" end
       on = pos[2] ? expr(pos[2]) : o.delete(:checked)
       h = { type:, name:, id:, value: }.merge(o)
       page "<input"

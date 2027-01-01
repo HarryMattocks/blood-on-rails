@@ -182,7 +182,7 @@ module Bor
       when :utc, :getutc, :gmtime, :to_time then moment(me) if args.empty? && n.name != :to_time
       when :to_i, :past?, :future? then at.(moment(me))
       when :to_date, :year, :month, :day, :hour, :min, :sec, :wday, :strftime then n.name == :strftime ? clock(me, expr(args[0]).lit || nope("strftime with a computed format", n), n) : at.(wall(me))
-      when :to_fs, :to_formatted_s then clock(me, { short: "%d %b %H:%M", long: "%B %d, %Y %H:%M", db: "%Y-%m-%d %H:%M:%S" }[expr(args[0]).lit&.to_sym] || nope("to_fs(#{args[0]&.slice})", n), n).then { |v| expr(args[0]).lit.to_sym == :db ? nope("to_fs(:db) of a time in a zone", n) : v }
+      when :to_fs, :to_formatted_s then clock(me, { short: "%d %b %H:%M", long: "%B %d, %Y %H:%M", db: "%Y-%m-%d %H:%M:%S", number: "%Y%m%d%H%M%S" }[expr(args[0]).lit&.to_sym] || nope("to_fs(#{args[0]&.slice})", n), n).then { |v| expr(args[0]).lit.to_sym == :db ? nope("to_fs(:db) of a time in a zone", n) : v }
       when :iso8601, :xmlschema then zoned(me, ->(utc) { "%Y-%m-%dT%H:%M:%S#{digits_of(args, n)}#{utc ? "Z" : "%:z"}" }, n)
       when :to_s then zoned(me, ->(utc) { "%Y-%m-%d %H:%M:%S #{utc ? "UTC" : "%z"}" }, n)
       when :utc_offset, :gmt_offset then V.new("cx.rt.zone_offset(#{me.code})?", :int)

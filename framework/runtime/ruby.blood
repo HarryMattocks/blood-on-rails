@@ -661,6 +661,52 @@ pub fn Rt.split_limit(mut r: Rt, s: S, by: S, limit: i64) -> Vec<S> fails { Rais
     if limit == 0 { while out.len() > 0 && out[out.len() - 1].len() == 0 { out.truncate(out.len() - 1) } }
     out
 }
+/// String#to_i(base): the number a text begins with, 0 where it begins with none. "0x" before one in base 16 (0b, 0o,
+/// 0d in theirs) is part of it, and one _ may stand between two digits. Past what is kept here it is Rails'.
+pub fn Rt.text_int(mut r: Rt, s: S, base: i64) -> i64 fails { Raise } {
+    let b = r.view(s)
+    let i: u64 = 0
+    while i < b.len() && (b[i] == ' ' || (b[i] >= 9 && b[i] <= 13)) { i += 1 }
+    if i == b.len() { return 0 }
+    let neg = b[i] == '-'
+    if b[i] == '-' || b[i] == '+' { i += 1 }
+    let mark: u8 = if base == 16 { 'x' } else if base == 2 { 'b' } else if base == 8 { 'o' } else if base == 10 { 'd' } else { 0 }
+    if mark != 0 && i + 1 < b.len() && b[i] == '0' && rx_lower(b[i + 1]) == mark { i += 2 }
+    let n: i64 = 0
+    let long = false
+    let last: u8 = '_'
+    while i < b.len() {
+        let c = rx_lower(b[i])
+        if c == '_' { if last == '_' { break } }
+        else {
+            let d: i64 = if c >= '0' && c <= '9' { (c - '0').to_i64() } else if c >= 'a' && c <= 'z' { (c - 'a').to_i64() + 10 } else { 99 }
+            if d >= base { break }
+            if n > 200_000_000_000_000_000 { long = true
+                break }
+            n = n * base + d
+        }
+        last = c
+        i += 1
+    }
+    if long { fail r.elsewhere("a number too long to be kept here") }
+    if neg { 0 - n } else { n }
+}
+/// Integer#to_s(base), 2 to 36.
+pub fn Rt.int_text(mut r: Rt, n: i64, base: i64) -> S {
+    if n == 0 { return r.str("0") }
+    let buf: Vec<u8> = []
+    let x = n
+    while x != 0 { let d = x % base
+        let v = (if d < 0 { 0 - d } else { d }).to_u8()
+        buf.push(if v < 10 { '0' + v } else { 'a' + (v - 10) })
+        x = x / base }
+    let at = r.begin()
+    if n < 0 { r.text.push_byte('-') }
+    let i = buf.len()
+    while i > 0 { i -= 1
+        r.text.push_byte(buf[i]) }
+    r.done(at)
+}
 /// Integer#bit_length.
 pub fn bit_length(n: i64) -> i64 {
     let x = if n < 0 { 0 - n - 1 } else { n }

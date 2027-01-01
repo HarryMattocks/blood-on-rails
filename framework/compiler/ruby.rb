@@ -90,7 +90,7 @@ module Bor
       when :between? then (a, b = args.map { need(settle(expr(_1)), :between?) }; return V.new("(#{me.code} >= #{a.code} && #{me.code} <= #{b.code})", :bool) if [a, b].all? { _1.type == :int }) if args.size == 2
       when :<=> then (o = settle(expr(args[0])); return o.type == :int ? V.new("(if #{me.code} < #{o.code} { 0 - 1 } else if #{me.code} > #{o.code} { 1 } else { 0 })", :int) : nil) if args.size == 1
       when :min, :max then nil
-      when :to_s then return nil if args.any?
+      when :to_s then return super if args.any?
       when :chr, :ord, :digits, :pow, :divmod, :fdiv, :gcd, :lcm then return nil
       end
       super
@@ -260,14 +260,19 @@ module Bor
 
     def kind_test(me, k, n)
       me = settle(me)
-      return fan(me) { |x| kind_test(x, k, n) } if any?(me.type)
+      if any?(me.type)
+        # Where every kind it may be answers alike, the answer is known, and the other branch is not one of the program.
+        said = kinds_of(me.type).map { |m| (lines { kind_test(m == :nil ? V.new(".None", :nil) : V.new("x", m), k, n) }[1].lit rescue (break [nil])) }.uniq
+        return from_ruby(said[0]) if said.size == 1 && [true, false].include?(said[0])
+        return fan(me) { |x| kind_test(x, k, n) }
+      end
       if opt?(me.type)
         inner = kind_test(V.new("x", me.type[1]), k, n)
         on_nil = k == NilClass || k == Object || k == BasicObject || k == Kernel || k == Comparable && false
         return from_ruby(on_nil) if inner.lit == on_nil
         return V.new(inner.lit ? "#{held(me).code}.is_some()" : "!#{held(me).code}.is_some()", :bool)
       end
-      return from_ruby(NilClass <= k) if me.type == :nil
+      return from_ruby(!!(NilClass <= k)) if me.type == :nil
       return from_ruby(k == TrueClass || k == FalseClass ? nil : (TrueClass <= k)) .then { |r| r.type == :nil ? V.new(k == TrueClass ? me.code : "!#{me.code}", :bool) : r } if me.type == :bool
       ks = ruby_kind(me.type) or nope("is_a?(#{k}) of #{show(me.type)}", n)
       from_ruby(ks.all? { _1 <= k })

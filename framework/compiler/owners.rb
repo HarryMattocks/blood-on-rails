@@ -370,6 +370,22 @@ module Bor
         emit "}"
         recs, t = out, out.type
       end
+      # Records of several models: each model's are loaded, as Rails does; a thing that is no record is its error.
+      if arr?(recs.type) && any?(recs.type[1])
+        ms = kinds_of(recs.type[1]).select { |k| k.is_a?(Array) && k[0] == :obj }
+        nope("a preloader for #{show(recs.type)}", n) if ms.empty?
+        recs = held(recs)
+        ms.each do |m|
+          own, i = hold("#{arrays(m)}_new([])", [:arr, m]), tmp
+          emit "for #{i} in 0..#{len(recs)} {"
+          x = V.new(at(recs, i), recs.type[1])
+          no_record = "fail cx.rt.elsewhere(\"a preloader given what is no record\")"
+          emit "if #{x.code} is .K#{kind_id(m)}(one) { #{slot(arrays(m), own)}.push(one) } else { #{"if !(#{ms.map { |o| "#{x.code} is .K#{kind_id(o)}(_)" }.join(" || ")}) { #{no_record} }" if m == ms[0]} }"
+          emit "}"
+          preloader_call(V.new(nil, me.type, Loads.new(own, spec)), n, args, used)
+        end
+        return V.new(".None", :nil)
+      end
       c = t.is_a?(Array) && (t[0] == :rel ? t[1] : arr?(t) && t[1].is_a?(Array) && t[1][0] == :obj ? t[1][1] : nil)
       nope("a preloader for #{show(recs.type)}", n) unless c.is_a?(String)
       follow_included(c, spec, [], deep: false) do |name|

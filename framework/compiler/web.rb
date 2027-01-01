@@ -77,6 +77,7 @@ module Bor
       parts << "/" if segs&.empty? && !front_given
       if (f = opts.delete(:format))
         # A route with no place for a format (get "manifest.json", format: false) leaves a format it is given out.
+        nope("an address whose format is worked out") unless f.type == :nil || [String, Symbol, FalseClass, TrueClass].any? { f.lit.is_a?(_1) }
         parts << "." << f.lit.to_s if r.format
       end
       anchor = opts.delete(:anchor)
@@ -227,7 +228,7 @@ module Bor
       when :require
         k = expr(args[0])
         V.new(hold("cx.rt.require_any(#{me.code}, #{k.code})?", :str).code, [:required, me.code, k.code])
-      when :permit then V.new(me.code, [:attrs, args.map { expr(_1).lit.to_s }])
+      when :permit then V.new(me.code, [:attrs, args.map { |x| (w = expr(x).lit).is_a?(String) || w.is_a?(Symbol) ? w.to_s : nope("permit with a name that is worked out", x) }])
       end
     end
     # What params.require found: a hash when it is asked for its keys, else text.

@@ -109,6 +109,11 @@ module Bor
         end
         v = expr(x)
         return nil if v.type == :nil
+        # &values, where it is known which word that is.
+        if v.type == :sym && v.lit.is_a?(Symbol)
+          call = Prism.parse("x.#{v.lit}").value.statements.body[0]
+          return Blk.new(nil, nil, ->(*a) { typed_call(a[0] || NIL, call, [], true) || nope("`#{v.lit}` on #{show(a[0].type)}", b) })
+        end
         nope("&#{x.slice} as a block", b) unless v.type == :proc
         v.lit
       else nope("this block", b) end

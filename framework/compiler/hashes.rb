@@ -439,12 +439,15 @@ module Bor
       t = begin; vs.map { _1.type == :options ? real_type(_1) : _1.type }.reduce { |a, b| a == b ? a : (plain_join(a, b) or raise Unsupported.new("mixed")) }; rescue Unsupported; :mixed; end
       # A list of nils is not an empty list: its things are nil, or whatever it is given later.
       t = [:opt, :never] if t == :nil
+      # [members, nil]: a list and no name for it is a pair, as [members, name] is.
+      t = :mixed if vs.size == 2 && vs[0].type.is_a?(Array) && arr?(vs[0].type) && vs[0].type[1] != :nil && vs[1].type == :nil
       V.new(nil, [:arr, t], lit, [:list, vs])
     end
     # Joins without making a value of several types: a list of those is a tuple instead.
     def plain_join(a, b)
       r = join(a, b)
-      mixed?(r) && !mixed?(a) && !mixed?(b) ? nil : r
+      # One of several kinds beside one of another kind keeps its own place too: [entry, 1] is a pair, and its first an entry.
+      mixed?(r) && r != a && r != b ? nil : r
     end
     def mixed?(t) = any?(t) || (t.is_a?(Array) && t.drop(1).flatten(1).any? { _1.is_a?(Array) && mixed?(_1) })
     def real_type(v)
@@ -801,6 +804,7 @@ module Bor
         return me if args.empty? && !n.block && %i[to_h dup freeze itself].include?(n.name)
         return V.new(nil, :options, h.transform_keys { _1.is_a?(String) ? _1.to_sym : _1 }) if %i[symbolize_keys deep_symbolize_keys].include?(n.name) && h.values.none? { _1.type == :options }
         return V.new(nil, :options, h.transform_keys { _1.is_a?(Symbol) ? _1.to_s : _1 }) if n.name == :stringify_keys
+        return list_call(me, n, args, used) if n.name == :to_h && n.block && args.empty? && written_out(me)
       when :compact
         return V.new(nil, :options, h.reject { |_, v| v.type == :nil }) if h.values.none? { opt?(_1.type) || any?(_1.type) }
         # What may be nil is there only where it is not.
@@ -1140,7 +1144,7 @@ module Bor
       list_of(vs, vs.all? { !_1.lit.nil? } ? vs.map(&:lit) : nil)
     end
     def spread(v, n, all = false) = @shapes&.key?(v) ? @shapes[v].dup : super
-    UNROLLED = %i[each each_with_index map collect flat_map filter_map]
+    UNROLLED = %i[each each_with_index map collect flat_map filter_map to_h]
     def written_out(me)
       vs = me.type == :options && me.lit.is_a?(Hash) ? me.lit.map { |k, v| maybe(v) ? (return nil) : list_of([from_ruby(k) || (return nil), v]) } : me.parts && me.parts[0] == :list ? me.parts[1] : nil
       vs && vs.size.between?(1, 16) ? vs : nil
@@ -1916,7 +1920,7 @@ module Bor
       when :to_h
         rows = []
         code, = lines do
-          items(me) do |x|
+          items(me, unroll: true) do |x|
             pair = blk ? call_block(blk, [x]) : x
             k, v = spread(pair, 2)
             k, v = settle(k || NIL), real(v || NIL)

@@ -62,6 +62,8 @@ module Bor
       o = args[1] ? (args[1].is_a?(Prism::KeywordHashNode) && expr(args[1]).lit) : {}
       nope("I18n.transliterate with these options", n) unless o && (o.keys - [:locale]).empty? && (o[:locale].nil? || o[:locale].lit)
       v = held(need(settle(expr(args[0])), :transliterate))
+      # What may be of several kinds: the text it is. Anything else is Ruby's error.
+      v = held(fan(v) { |x| %i[str safe sym].include?(x.type) ? V.new(x.code, :str) : nope("I18n.transliterate(#{show(x.type)})", n) }) if any?(v.type)
       nope("I18n.transliterate(#{show(v.type)})", n) unless %i[str safe sym].include?(v.type)
       # The table is the one of the language named, or of the page's: each language's is written out.
       one = lambda do

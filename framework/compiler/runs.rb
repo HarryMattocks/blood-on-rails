@@ -1,0 +1,145 @@
+# frozen_string_literal: true
+module Bor
+  # Lists taken apart and put together in ways of their own: list.push(*maybe), list.slice_before { ... },
+  # list.lazy.filter_map { ... }.first, and whether an association of a record of one of several models is loaded.
+  module Runs
+    LAZY = %i[map collect filter_map select filter reject].freeze
+
+    def on_call_node(n, used: true)
+      lazy_first(n) || loaded_of_several(n) || super
+    end
+
+    # record.public_send(READERS[key]): each name the constant hash holds is compiled, and the one it says is asked.
+    def typed_call(me, n, args, used)
+      return super unless %i[public_send send __send__].include?(n.name) && args.any? && (words = words_of(args[0]))
+      v = held(settle(expr(args[0])))
+      return super unless %i[sym str].include?(bare(v.type)) && v.lit.nil?
+      me = held(settle(me))
+      pick = lambda do |at|
+        next nope("#{n.name} with a name that is not in #{args[0].slice}", n) if at == words.size
+        name = words[at].to_sym
+        mine = -> { typed_call(me, Hashes::Rewritten.new(n, args[1..], n.block, name), args[1..], used) || nope("`#{name}` on #{show(me.type)}", n) }
+        said = opt?(v.type) ? "(match #{v.code} { .Some(x) => cx.rt.same(x, #{text(name.to_s)}), .None => false })" : "cx.rt.same(#{v.code}, #{text(name.to_s)})"
+        branch(-> { said }, mine, -> { pick.(at + 1) }, used)
+      end
+      pick.(0)
+    end
+    def words_of(a)
+      return unless a.is_a?(Prism::CallNode) && %i[[] fetch].include?(a.name) && a.block.nil? && a.arguments&.arguments&.size == 1 && (a.receiver.is_a?(Prism::ConstantReadNode) || a.receiver.is_a?(Prism::ConstantPathNode))
+      h = expr(a.receiver)
+      ws = h.type == :options && h.lit.is_a?(Hash) ? h.lit.values.map(&:lit).uniq : []
+      ws if ws.size.between?(1, 12) && ws.all? { _1.is_a?(Symbol) || _1.is_a?(String) }
+    end
+
+    def list_call(me, n, args, used)
+      case n.name
+      when :push, :append
+        return pushed(me, n, args) if n.block.nil? && args.any? { _1.is_a?(Prism::SplatNode) && _1.expression }
+      when :slice_before, :slice_after
+        return sliced(me, n) if args.empty? && n.block
+      end
+      super
+    end
+
+    private
+
+    # push(*x): each of a list, the one thing that is no list, and nothing for nil. All are worked out before any is put in.
+    def pushed(me, n, args)
+      vals = args.map { |a| a.is_a?(Prism::SplatNode) ? [true, held(settle(expr(a.expression)))] : [false, held(real(expr(a)))] }
+      vals.each do |all, v|
+        one = ->(x) { list_call(me, Hashes::Rewritten.new(n, [given(x, n)], nil, :push), [given(x, n)], true) }
+        next one.(v) unless all
+        next if v.type == :nil
+        nope("push(*#{show(v.type)})", n) if any?(v.type) || hash?(bare(v.type))
+        many = ->(x) { arr?(x.type) || tup?(x.type) ? walk(as_list(x)) { |y| one.(held(y)) } : one.(x) }
+        opt?(v.type) ? some(v) { |x| many.(x) } : many.(v)
+      end
+      me
+    end
+
+    # A list of the runs of the list: a run ends before (or after) what the block says yes to.
+    def sliced(me, n)
+      blk = blk_of(n.block)
+      me = as_list(me)
+      return list_of([]) if me.type[1] == :nil
+      t = me.type[1]
+      run = hold(new_list(t).code, [:arr, t])
+      runs = new_list([:arr, t])
+      close = lambda do
+        emit "if #{len(run)} > 0 {"
+        emit "#{slot(arrays([:arr, t]), runs)}.push(#{run.code})"
+        emit "#{run.code} = #{arrays(t)}_new([])"
+        emit "}"
+      end
+      walk(me) do |x|
+        x = held(x)
+        c = truth(settle(call_block(blk, [x])))
+        emit "let ends = #{c}"
+        if n.name == :slice_before
+          emit "if ends {"
+          close.()
+          emit "}"
+        end
+        emit "#{slot(arrays(t), run)}.push(#{coerce(x, t, n).code})"
+        if n.name == :slice_after
+          emit "if ends {"
+          close.()
+          emit "}"
+        end
+      end
+      close.()
+      runs
+    end
+
+    # list.lazy.filter_map { ... }.first: no more of the list is asked than it takes to find one.
+    def lazy_first(n)
+      return unless n.name == :first && n.arguments.nil? && n.block.nil? && !n.safe_navigation?
+      steps = []
+      r = n.receiver
+      while r.is_a?(Prism::CallNode) && LAZY.include?(r.name) && r.arguments.nil? && r.block && !r.safe_navigation?
+        steps.unshift(r)
+        r = r.receiver
+      end
+      return unless steps.any? && r.is_a?(Prism::CallNode) && r.name == :lazy && r.arguments.nil? && r.block.nil? && r.receiver && !r.safe_navigation?
+      me = settle(expr(r.receiver))
+      return unless arr?(bare(me.type)) || tup?(bare(me.type))
+      me = need(me, :lazy) if opt?(me.type)
+      done = tmp
+      emit "let #{done} = false"
+      found, code = gather do |add|
+        on = lambda do |v, left|
+          step = left[0]
+          next (add.(v); emit("#{done} = true")) if step.nil?
+          out = list_call(list_of([held(v)]), Hashes::Rewritten.new(step, [], step.block, step.name), [], true)
+          walk(out) { |y| on.(y, left.drop(1)) }
+        end
+        walk(as_list(me)) do |x|
+          emit "if !#{done} {"
+          @fn.depth += 1
+          on.(x, steps)
+          @fn.depth -= 1
+          emit "}"
+        end
+      end
+      splice(code)
+      list_call(found, Hashes::Rewritten.new(n, [], nil, :first), [], true)
+    end
+
+    # record.association(:profile).loaded? where the record is of one of several models.
+    def loaded_of_several(n)
+      r = n.receiver
+      return unless n.name == :loaded? && n.arguments.nil? && n.block.nil? && r.is_a?(Prism::CallNode) && r.name == :association && r.receiver && r.block.nil? &&
+                    !r.safe_navigation? && r.arguments&.arguments&.size == 1 && r.arguments.arguments[0].is_a?(Prism::SymbolNode)
+      return unless r.receiver.is_a?(Prism::LocalVariableReadNode) || r.receiver.is_a?(Prism::InstanceVariableReadNode)
+      me = settle(expr(r.receiver))
+      return unless any?(me.type)
+      fan(held(me)) do |x|
+        whose = typed_call(x, r, r.arguments.arguments, true) || nope("`association` on #{show(x.type)}", n)
+        typed_call(whose, n, [], true) || nope("whether the association #{r.arguments.slice} of #{show(x.type)} is loaded", n)
+      end
+    end
+  end
+  class Compiler
+    prepend Runs
+  end
+end
