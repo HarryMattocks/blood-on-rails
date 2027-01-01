@@ -52,5 +52,7 @@ class Runs
   rescue IPAddr::Error
     "no address"
   end
+  # A block that is compiled once for each thing of a written hash, with names given on one path only, in it and in a block inside.
+  def unrolled = { "a" => :size, "b" => :upcase, "c" => :reverse }.flat_map { |k, m| x = k if k == "a"; @words.map { |w| y = w if w.size > 3; "#{x.inspect}#{y.inspect}#{w.public_send(m)}" } }
   def newest(times) = (times.compact.max || Time.at(0)).to_i
 end

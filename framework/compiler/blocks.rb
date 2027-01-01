@@ -36,12 +36,17 @@ module Bor
       # emptied each time it is gone into (core.rb var), since the code may be gone through more than once.
       fn, buf, at = @fn, @fn.lines, @fn.lines.size
       ((@fresh ||= {}.compare_by_identity)[fn] ||= []) << []
+      deep = @fresh[fn].size
       r = yield
       mine = @fresh[fn].pop.uniq
-      buf.insert(at, *mine.map { "\0empty #{_1}" }) if mine.any? && buf.equal?(fn.lines)
+      deep = nil
+      nope("names of a block whose code stands somewhere else than where it began") if mine.any? && !buf.equal?(fn.lines)
+      buf.insert(at, *mine.map { "\0empty #{_1}" }) if mine.any?
       r
     ensure
-      @fresh[fn].pop if fn && $! && @fresh&.[](fn)&.any?
+      # Left by a refusal: what was noted for this body, and for any inside it, goes with it. ($! would also be there
+      # where the whole of this runs inside a rescue, as a block that is compiled a second way does.)
+      @fresh[fn].pop(@fresh[fn].size - deep + 1) if deep && @fresh[fn].size >= deep
       old.each { |k, v| @fn.send(:"#{k}=", v) }
     end
     def function(key, name, args: {}, **opts, &block)
