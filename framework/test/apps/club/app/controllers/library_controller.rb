@@ -250,6 +250,29 @@ class LibraryController < ApplicationController
     render plain: "#{a} #{nook}, #{b} #{cranny}, #{c} #{ledge}, before: #{Nooks::Nook.kept?("nook/#{params[:other]}")}"
   end
 
+  PINS = { "imports" => { "app" => "/a.js", "lib/one" => "/1.js", "lib/two" => "/2.js", "née" => "/n \"q\".js", "last" => nil }, "scopes" => {}, "n" => 3 }.to_json.freeze
+  # A JSON document read, some of its pairs left out, and written again.
+  def pins
+    parsed = JSON.parse(PINS)
+    kept = (parsed["imports"] || {}).reject { |name, _| name.start_with?(params[:without].presence || "-") }
+    render plain: JSON.generate(parsed.merge("imports" => kept))
+  end
+
+  # A change that is taken back as if it had never been made, and whether two names stand for one record object.
+  def unchanged
+    a = Article.order(:id).first
+    b = Article.order(:id).first
+    a.views = a.views.to_i + params[:n].to_i + 1
+    before = "#{a.changed?} #{a.views_was.inspect}"
+    a.clear_attribute_changes([ :views ])
+    a.title = "#{a.title}!" if params[:n].to_i > 1
+    same = [ a.object_id == b.object_id, a.object_id == itself_of(a).object_id, a.object_id != b.object_id ]
+    render plain: "#{before}; #{a.changed?} #{a.views_changed?} #{a.views_was.inspect} #{a.views} #{a.title_changed?}; #{same.join(" ")}; #{Array.wrap(params[:n]).grep(String).map(&:to_i).select(&:positive?).uniq.join(",")}."
+  end
+
+  # A word spelled out is kept for the next time, and how many are kept is said.
+  def spelled = render(plain: "#{Nooks::Spelled.out(params[:w].to_s, by: helpers)} #{Nooks::Spelled.out(params[:w].to_s, 3, by: helpers)} #{Nooks::Spelled.kept}")
+
   # What a store gives back is of the kind that was put there: a set beside the word for nothing, a list of ids
   # joined to another, a hash cut down to the ids asked for, of which some are nil, a set asked what is in it.
   def hatch
@@ -403,6 +426,8 @@ class LibraryController < ApplicationController
   def ring = render(plain: "Ringing for #{LibraryController.network(request.remote_ip)} (#{IPAddr.new(request.remote_ip).mask(20)})")
 
   private
+    def itself_of(record) = record
+
     # Where a path would go: the controller, the action and the parts of the address the routes find in it.
     def route_of(path)
       route = Rails.application.routes.recognize_path(path.to_s.split(/[?#]/).first)

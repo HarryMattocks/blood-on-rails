@@ -31,7 +31,7 @@ pub struct Cache {
     seen: Vec<CacheSeen>, done: Vec<CacheDone>,
     keys: Map<str, u64>, vals: Vec<Vec<u8>>, own_keys: Map<str, u64>, own_vals: Vec<Vec<u8>>, own_count: Vec<(i64, i64)>,
     // Each thing's store, the bytes each store holds, and the most each may hold (MemoryStore's size:).
-    own_by: Vec<i64>, own_bytes: Vec<(i64, i64)>, own_limit: Vec<(i64, i64)>,
+    own_by: Vec<i64>, own_bytes: Vec<(i64, i64)>, own_limit: Vec<(i64, i64)>, own_steady: Vec<i64>,
     nodes: Vec<Mv>, lists: Vec<Vec<u32>>, syms: Vec<S>, objs: Vec<u32>, floats: Vec<(u64, u32)>, count: u32, e: S, safe: S,
     // for times: the names Marshal writes with them, where "UTC" stands among what was written, and each zone's name
     words: Vec<S>, utc_at: i64, zone_at: Vec<(S, u32)>,
@@ -39,7 +39,7 @@ pub struct Cache {
 pub fn Cache.new() -> Cache {
     Cache { kind: 0, own_db: false, pg: false, db: 0, place: "", table: "solid_cache_entries", stmts: Map.new(),
         prefix: "", max_key: 1024, sha_keys: true, threshold: 1024, compress: true, expires_in: 0.0 - 1.0,
-        seen: [], done: [], keys: Map.new(), vals: [], own_keys: Map.new(), own_vals: [], own_count: [], own_by: [], own_bytes: [], own_limit: [], nodes: [], lists: [], syms: [], objs: [], floats: [], count: 0, e: S { v: 0 }, safe: S { v: 0 }, words: [], utc_at: 0 - 1, zone_at: [] }
+        seen: [], done: [], keys: Map.new(), vals: [], own_keys: Map.new(), own_vals: [], own_count: [], own_by: [], own_bytes: [], own_limit: [], own_steady: [], nodes: [], lists: [], syms: [], objs: [], floats: [], count: 0, e: S { v: 0 }, safe: S { v: 0 }, words: [], utc_at: 0 - 1, zone_at: [] }
 }
 
 // ---------- values ----------
@@ -1043,9 +1043,26 @@ pub fn Rt.cache_undo(mut r: Rt) needs { Sqlite, crypt.Ssl } {
     r.cache.done.truncate(0)
     r.cache.seen.truncate(0)
 }
-/// Rails answered a request that may have changed what the program keeps: a store in memory starts empty again.
+/// A map that only ever holds what its key alone works out, told at the start: whoever fills it, Rails or this
+/// program, puts the same under the same key, so a request Rails answered changes nothing in it.
+pub fn Rt.own_steady_of(mut r: Rt, store: i64) { r.cache.own_steady.push(store) }
+fn Rt.own_steady(r: Rt, store: i64) -> bool {
+    for x in r.cache.own_steady { if x == store { return true } }
+    false
+}
+/// Rails answered a request that may have changed what the program keeps: a store in memory starts empty again,
+/// but for those that are steady.
 pub fn Rt.cache_forget(mut r: Rt) {
-    r.own_empty()
+    if r.cache.own_steady.len() == 0 { r.own_empty() } else {
+        for i in 0..r.cache.own_vals.len() { let keep = r.own_steady(r.cache.own_by[i])
+            if !keep { r.cache.own_vals[i] = [] } }
+        for i in 0..r.cache.own_count.len() { let store = r.cache.own_count[i].0
+            let keep = r.own_steady(store)
+            if !keep { r.cache.own_count[i] = (store, 0) } }
+        for i in 0..r.cache.own_bytes.len() { let store = r.cache.own_bytes[i].0
+            let keep = r.own_steady(store)
+            if !keep { r.cache.own_bytes[i] = (store, 0) } }
+    }
     if r.cache.kind != 2 { return }
     r.cache.keys = Map.new()
     r.cache.vals.truncate(0)

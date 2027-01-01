@@ -198,6 +198,12 @@ if os.environ.get("BOR_CLUB_PG"):
 for p in ["nooks?key=a","nooks?key=a&other=a","nooks?key=b%20c&other=a","nooks?key=a&other=b%20c","nooks?key=&other=zz"]: go("library "+p,get("/library/"+p))
 # Twice each: the first time the block gives it, the second time it is read back.
 for p in ["hatch?n=3&t=1","hatch?n=3&t=2","hatch?n=0","hatch?n=0","hatch?n=6&t=1&w=4","hatch?n=6&t=2&w=9","hatch?t=1","hatch?t=2&w=1"]: go("library "+p,get("/library/"+p))
+for p in ["pins","pins?without=lib","pins?without=a","pins?without=n","pins?without=l","pins?without=zz"]: go("library "+p,get("/library/"+p))
+for u in ["Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:100.0) Gecko/20100101 Firefox/100.0","Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"]:
+    go("tongues as "+u[-14:],get("/tongues?n=1",User_Agent=u)); go("tongues, the club's reader, as "+u[-14:],get("/tongues?n=1",User_Agent=u,X_Club_Reader="1")); go("tongues, another reader, as "+u[-14:],get("/tongues?n=1",User_Agent=u,X_Club_Reader="2"))
+for p in ["unchanged","unchanged?n=1","unchanged?n=5"]: go("library "+p,get("/library/"+p))
+# What a map keeps that only its key works out is still there after a request that was Rails' to answer.
+go("library spelled ab",get("/library/spelled?w=ab")); rails_answers("tongues between",get("/tongues?lang=fr&kind=")); go("library spelled cd",get("/library/spelled?w=cd")); go("library spelled ab again",get("/library/spelled?w=ab"))
 for p in ["kept_rows","kept_rows?n=1","kept_rows?n=9","kept_rows?n=0"]: go("library "+p,get("/library/"+p))
 for p in ["picked","picked?n=1","picked?n=0","picked?n=99","picked?n=1&who=Reader%200","picked?n=1&who=what%3F","picked?n=1&who=o%27clock%3F%20%22x%22%20%3F%3F","picked?n=1&who=%5C%3F"]: go("library "+p,get("/library/"+p))
 for p in ["stamps","stamps?n=1","stamps?n=1&mark=1","stamps?n=1&spelt=1&c=1","stamps?n=8&c=1","stamps?n=0","stamps?n=2&c=70"]: go("library "+p,get("/library/"+p))

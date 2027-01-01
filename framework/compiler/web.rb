@@ -420,7 +420,9 @@ module Bor
         emit "cx.rt.slots.truncate(cx.rt.slots.len() - n#{i})"
         return NIL
       end
-      k = expr(args[0]).lit
+      # flash.now keeps a message for this request only, which the flash kept here does not know yet.
+      nope("flash.#{n.name}", n) unless %i[[] []=].include?(n.name) && args[0]
+      k = spelled(expr(args[0])) or nope("a flash under a name that is worked out", n)
       case n.name
       when :[] then hold("cx.rt.flash_get(#{q(k.to_s)})", [:opt, :str])
       when :[]= then flash_put(k, expr(args[1]), true); NIL
@@ -512,13 +514,16 @@ module Bor
           when Proc
             file, line = filter.source_location
             # A version of the app's own that lets every browser in.
+            let_by = nil
             if file.end_with?("metal/allow_browser.rb") && (ours = hook(k, :allow_browser))
               next chain.(i + 1) if ours.node.body.nil? || ours.node.body.body.all?(Prism::NilNode)
-              raise Unsupported.new("allow_browser of the app's own", cls)
+              # `def allow_browser(**) = ours? ? nil : super`: Rails' own check, but for the requests the app lets by.
+              let_by = lets_by(ours.node) or raise Unsupported.new("allow_browser of the app's own", cls)
             end
             next chain.(i + 1) if file.include?("/importmap-rails-") || file.end_with?("request_forgery_protection.rb")
             if file.end_with?("metal/allow_browser.rb")
-              run = browser_gate(filter, k)
+              gate = browser_gate(filter, k)
+              run = let_by ? -> { emit "if !(#{condition(let_by, k)}) {"; gate.(); emit "}" } : gate
             elsif file.end_with?("metal/content_security_policy.rb")
               run = csp_callback(filter, k)
             elsif file.end_with?("metal/rate_limiting.rb")
@@ -593,6 +598,16 @@ module Bor
       return %i[turbo_tracking_request_id].include?(f) if f.is_a?(Symbol)
       # (A gem's own directory, or Rails' taken from git, where each gem is a directory of rails-<commit>.)
       f.is_a?(Proc) && f.source_location[0].match?(%r{/gems/(?:rails-\h+/(?:actiontext|activestorage)/|(?:actiontext|activestorage|turbo-rails)-)})
+    end
+    # The one test of `def allow_browser(**) = test? ? nil : super`, a method of the controller asked with nothing.
+    def lets_by(d)
+      body = d.body.is_a?(Prism::StatementsNode) ? d.body.body : [d.body]
+      x = body.size == 1 ? body[0] : nil
+      return nil unless x.is_a?(Prism::IfNode) && x.statements&.body&.size == 1 && x.statements.body[0].is_a?(Prism::NilNode)
+      other = x.respond_to?(:subsequent) ? x.subsequent : x.consequent
+      return nil unless other.is_a?(Prism::ElseNode) && other.statements&.body&.size == 1 && (other.statements.body[0].is_a?(Prism::ForwardingSuperNode) || other.statements.body[0].is_a?(Prism::SuperNode))
+      t = x.predicate
+      t.is_a?(Prism::CallNode) && t.receiver.nil? && t.arguments.nil? && t.block.nil? ? t.name : nil
     end
     def condition(c, k)
       case c

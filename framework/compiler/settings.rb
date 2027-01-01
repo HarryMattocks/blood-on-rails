@@ -106,7 +106,13 @@ module Bor
         # that it hangs on.
         if defined?(Concurrent::Map) && k.instance_of?(Concurrent::Map) && %i[compute_if_absent fetch_or_store].include?(n.name) && n.block.is_a?(Prism::BlockNode)
           reads = ->(x) { x.nil? ? [] : (x.is_a?(Prism::LocalVariableReadNode) ? [x.name] : []) + x.compact_child_nodes.flat_map(&reads) }
-          more = reads[n.block.body] - n.block.locals - reads[n.arguments]
+          # (a name a block inside declares is that block's own: `reject { |k, _| ... }`)
+          free = lambda do |x, bound|
+            next [] if x.nil?
+            next x.compact_child_nodes.flat_map { free[_1, bound + x.locals] } if x.is_a?(Prism::BlockNode) || x.is_a?(Prism::LambdaNode)
+            (x.is_a?(Prism::LocalVariableReadNode) && !bound.include?(x.name) ? [x.name] : []) + x.compact_child_nodes.flat_map { free[_1, bound] }
+          end
+          more = free[n.block.body, n.block.locals] - reads[n.arguments]
           return "#{name} keeps what hangs on #{more[0]}, which its key does not say" if more.any?
           return for_good { rest[] }
         end

@@ -1592,6 +1592,18 @@ module Bor
       nope("#{name} of #{c}, which keeps a column encrypted", n) if !own && WHOLE.include?(name) && secrets_of(c).any?
       secret_named!(c, n, args)
       case name
+      # clear_attribute_changes([:a, :b]): what these hold now is what they are taken to have held all along.
+      when "clear_attribute_changes"
+        names = args.size == 1 && !n.block ? expr(args[0]) : nil
+        list = names && names.parts && names.parts[0] == :list ? names.parts[1].map(&:lit) : names&.lit
+        nope("clear_attribute_changes of names that are worked out", n) unless list.is_a?(Array) && list.all? { _1.is_a?(Symbol) || _1.is_a?(String) }
+        list.each do |k|
+          col = cols(c).find { _1.name == k.to_s } or nope("clear_attribute_changes of #{k}, which the compiler holds no column for", n)
+          nope("clear_attribute_changes of #{k}, a list", n) if list_cols(c).include?(col)
+          emit "if #{a}.was != 0 { #{pool(c)}[(#{a}.was - 1).to_u64()].c_#{col.name} = #{a}.c_#{col.name} }"
+          emit "#{a}.mask = #{a}.mask.without(#{bit(c, col.name)})"
+        end
+        return NIL
       when "save", "save!"
         o = args[0] ? expr(args[0]).lit : {}
         nope("#{name} with #{(o.keys - %i[validate context]).join(", ")}", n) if !o.is_a?(Hash) || (o.keys - %i[validate context]).any? || args.size > 1

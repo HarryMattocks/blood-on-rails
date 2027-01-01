@@ -267,6 +267,12 @@ module Bor
         v = settle(expr(args[0]))
         return list_of([]) if v.type == :nil
         return v if v.type.is_a?(Array) && v.type[0] == :arr
+        # One that may be nil: the thing in a list, or a list of nothing.
+        if opt?(v.type) && !any?(v.type[1]) && !(v.type[1].is_a?(Array) && %i[arr tup hash set].include?(v.type[1][0]))
+          out = new_list(v.type[1])
+          some(held(v)) { |x| emit "#{slot(arrays(v.type[1]), out)}.push(#{x.code})" }
+          return out
+        end
         nope("Array.wrap of #{show(v.type)}", n) if opt?(v.type) || any?(v.type)
         return list_of([v])
       end

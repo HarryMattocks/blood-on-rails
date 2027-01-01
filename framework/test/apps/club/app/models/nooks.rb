@@ -23,6 +23,15 @@ module Nooks
     def self.start_again! = self.store = ActiveSupport::Cache::MemoryStore.new
   end
 
+  # Worked out once for a key and kept by the process. Nothing but the key goes into it, so whoever works it out puts
+  # the same there: it is still there after a request somebody else answered.
+  module Spelled
+    MADE = Concurrent::Map.new
+
+    def self.out(word, times = 2, by: nil) = MADE.compute_if_absent([ word, times ]) { (1..times).map { word.upcase }.join("-").freeze }
+    def self.kept = MADE.size
+  end
+
   # Read first and filled after: what comes back is what the block gave, or whatever was kept the time before. That
   # nothing was found is kept as a word, so that it is not looked for again.
   module Hatch

@@ -345,6 +345,13 @@ module Bor
     # word.pluralize, word.singularize of a text known when the page runs: the app's own inflections say it, so its
     # own Ruby is asked (runtime/bor_values.rb "inflect"), once for each word. It is made of the word alone.
     def typed_call(me, n, args, used)
+      # record.object_id: a number that says which record object it is, the same for the same object as long as the
+      # request runs. Nothing but another one can be held beside it (`a.object_id != b.object_id`): it is never shown.
+      if n.name == :object_id && args.empty? && !n.block
+        t = me.type
+        return V.new("#{held(me).code}.to_i64()", :oid) if t.is_a?(Array) && t[0] == :obj
+        return hold("(match #{held(me).code} { .Some(x) => x.to_i64(), .None => 0 - 1 })", :oid) if opt?(t) && t[1].is_a?(Array) && t[1][0] == :obj
+      end
       return kls_hash_call(me, n, args, used) || nope("`#{n.name}` on a hash of classes", n) if me.type == :kls_hash
       # range.cover?(x) where x may be one of several kinds or nothing: a number is tested, and anything that is not
       # of the range's kind is not in it (nil, a text, a list), as Ruby says.
@@ -388,9 +395,15 @@ module Bor
     def kls?(t) = t == :kls
     # Each class that is ever such a value has a number, the same wherever it is met.
     def kls_id(m) = (@kls_ids ||= {})[m] ||= @kls_ids.size
-    def blood(t) = kls?(t) ? "i64" : super
+    def blood(t) = kls?(t) || t == :oid ? "i64" : super
+    def equal(a, b, no)
+      return super unless a.type == :oid || b.type == :oid
+      nope("an object_id beside #{show(a.type == :oid ? b.type : a.type)}") unless a.type == b.type
+      V.new("(#{a.code} #{no ? "!=" : "=="} #{b.code})", :bool)
+    end
+    def to_text(v, *more) = v.is_a?(V) && v.type == :oid ? nope("an object_id that is shown") : super
     def zero(t) = kls?(t) ? "0" : super
-    def show(t) = kls?(t) ? "a class known when the page runs" : t == :kls_hash ? "a hash of classes" : super
+    def show(t) = kls?(t) ? "a class known when the page runs" : t == :kls_hash ? "a hash of classes" : t == :oid ? "an object_id" : super
     def unitable?(t) = kls?(t) || super
     def static?(v) = v.type == :kls_hash || super
     def join(a, b, at = nil)

@@ -965,6 +965,22 @@ pub fn w_json_generate(mut r: Rt, s: Option<S>) -> S fails { Raise } {
     r.text.push_bytes(o.view_of())
     r.done(at)
 }
+/// A hash as JSON: its names in their order, each with what stands under it (nothing is null). Written in one go;
+/// the names of a hash are each there once.
+pub fn w_json_object(mut r: Rt, keys: Vec<S>, vals: Vec<Option<S>>) -> S {
+    let names: Vec<str> = []
+    for i in 0..keys.len() { names.push(r.owned(keys[i])) }
+    let at = r.begin()
+    r.text.push_byte('{')
+    for i in 0..names.len() {
+        if i > 0 { r.text.push_byte(',') }
+        std.json.push_str_with(mut r.text, names[i], std.json.PutStrOptions {})
+        r.text.push_byte(':')
+        if vals[i] is .Some(x) { r.add(x) } else { r.text.push_str("null") }
+    }
+    r.text.push_byte('}')
+    r.done(at)
+}
 /// h[key] = value on a hash read from JSON: the hash with that key set, as a new text.
 pub fn w_json_put(mut r: Rt, a: S, key: S, val: Option<S>) -> S fails { Raise } {
     let name = r.owned(key)

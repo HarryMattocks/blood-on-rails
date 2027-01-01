@@ -80,13 +80,14 @@ module Bor
       if hash?(t)
         return "Option.Some(#{text("{}")})" if void?(t[1])
         nope("a JSON value given #{show(t)}", n) unless %i[str sym].include?(t[1])
-        acc = tmp
-        emit "let #{acc}: rt.S = #{text("{}")}"
+        # Its names and what stands under them are gathered, and written once at the end: a hash has each name once.
+        ks, vs = new_list(:str), new_list([:opt, :str])
         walk(held(v)) do |k, x|
           piece = x.type == :nil || void?(t[2]) ? "Option<rt.S>.None" : json_piece(x, n)
-          emit "#{acc} = rt.w_json_put(mut cx.rt, #{acc}, #{k.code}, #{piece})?"
+          emit "#{slot(arrays(:str), ks)}.push(#{k.code})"
+          emit "#{slot(arrays([:opt, :str]), vs)}.push(#{piece})"
         end
-        return "Option.Some(#{acc})"
+        return hold("Option.Some(rt.w_json_object(mut cx.rt, #{slot(arrays(:str), ks)}.clone(), #{slot(arrays([:opt, :str]), vs)}.clone()))", [:opt, :str]).code
       end
       # A date is its day, whoever writes the JSON afterwards. A time is not given a text here: to_json writes it one
       # way (the moment to the millisecond) and JSON.generate another (to_s), and which is to come is not known yet.

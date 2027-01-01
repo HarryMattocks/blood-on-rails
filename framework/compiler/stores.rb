@@ -17,6 +17,67 @@ module Bor
     # A Concurrent::Map a constant or a module holds is the same thing to a page: what the process has worked out
     # and keeps under a key. It lets nothing go by itself; a process that starts again has it empty, and so may this.
     def held_map?(x) = defined?(Concurrent::Map) && x.instance_of?(Concurrent::Map)
+    # A map that only ever holds what its key alone works out is kept over a request Rails answered (Rt.own_steady_of);
+    # every other store is forgotten then, since Rails may have changed its own. It is such a map when every place
+    # in the app's source that names it either only asks what is there, or is compute_if_absent or fetch_or_store
+    # with a block, in a method of a module, where the filling is steady given its key (settings.rb: the key says all
+    # that the block hangs on, and the block reads nothing else but the code). One that is written by hand, deleted
+    # from, cleared, gone through or handed on is not.
+    MAP_ASKS = %i[[] get key? size length empty? any?].to_h { [_1, true] }.freeze
+    MAP_FILLS = %i[compute_if_absent fetch_or_store].to_h { [_1, true] }.freeze
+    def steady_map?(x)
+      (@steady_maps ||= {}.compare_by_identity).fetch(x) { @steady_maps[x] = steady_map_in_source?(x) }
+    end
+    def steady_map_in_source?(x)
+      files = Dir[File.join(@app.dir, "{app,lib,config}/**/*.rb")]
+      # (where the source names it: the one constant of the app's own that is this map)
+      names = []
+      named = lambda do |node, nest|
+        nest += [node.constant_path.slice] if node.is_a?(Prism::ModuleNode) || node.is_a?(Prism::ClassNode)
+        names << [(Object.const_get(nest.join("::")) rescue nil), node.name] if node.is_a?(Prism::ConstantWriteNode) && ((Object.const_get([*nest, node.name].join("::")) rescue nil)).equal?(x)
+        node.compact_child_nodes.each { named[_1, nest] }
+      end
+      files.each { |f| named[Prism.parse_file(f).value, []] if File.read(f).include?("Concurrent::Map") }
+      return false unless names.size == 1 && names[0][0].is_a?(Module)
+      short = names[0][1].to_s
+      found = 0
+      ok = true
+      walk = lambda do |node, nest, meth, parent|
+        return unless ok && node
+        case node
+        when Prism::ModuleNode, Prism::ClassNode
+          inner = nest + [node.constant_path.slice]
+          return node.body&.compact_child_nodes&.each { walk[_1, inner, nil, node] }
+        when Prism::DefNode
+          return node.compact_child_nodes.each { walk[_1, nest, node, node] }
+        when Prism::ConstantWriteNode
+          # (another module's constant of the same name is another thing)
+          found += 1 if node.name.to_s == short && (nest.join("::").then { (Object.const_get(_1) rescue nil) }).equal?(names[0][0])
+        when Prism::ConstantReadNode, Prism::ConstantPathNode
+          if node.slice.split("::").last == short
+            mine = nest.size.downto(0).filter_map { |i| (Object.const_get([*nest[0, i], node.slice.delete_prefix("::")].join("::")) rescue nil) }.first
+            if mine.equal?(x)
+              found += 1
+              use = parent.is_a?(Prism::CallNode) && parent.receiver.equal?(node) ? parent : nil
+              if use && MAP_ASKS[use.name] && !use.block then nil
+              elsif use && MAP_FILLS[use.name] && use.block.is_a?(Prism::BlockNode) && meth && meth.receiver.is_a?(Prism::SelfNode)
+                mod = (Object.const_get(nest.join("::")) rescue nil)
+                # (the filling itself is judged, not the method around it: what the method works out before is in the key)
+                d = mod.is_a?(Module) ? @app.find_def(mod, meth.name, singleton: true) : nil
+                ok = false unless d && Steady.new(@app).send(:look, use, mod, d).nil?
+              else ok = false end
+            elsif mine.nil? then ok = false end
+          end
+          return if node.is_a?(Prism::ConstantReadNode)
+        end
+        node.compact_child_nodes.each { walk[_1, nest, meth, node] }
+      end
+      files.each do |f|
+        next unless File.read(f).include?(short)
+        walk[Prism.parse_file(f).value, [], nil, nil]
+      end
+      ok && found > 1
+    end
     # One store is one thing however it is named where it is used (TRIED in its module, Turnstile::TRIED outside):
     # it has one number, and is told of by the name it was first met under.
     def mem_id(x, where) = (@mem_stores ||= {}.compare_by_identity)[x] ||= [@mem_stores.size + 1, where]
@@ -24,6 +85,7 @@ module Bor
       if held_map?(x)
         id, where = mem_id(x, where)
         held_fact(where, there)
+        (@mem_steady ||= {})[id] = true if steady_map?(x)
         return V.new("0", [:mem_store, id, :map])
       end
       return nil unless x.instance_of?(ActiveSupport::Cache::MemoryStore)
@@ -60,7 +122,7 @@ module Bor
     end
     # The sizes of the stores, set at the start (they are among what each holds, which is the same there).
     def learned
-      sizes = (@mem_limits || {}).map { |id, bytes| "cx.rt.own_limit_of(#{id}, #{bytes})" }
+      sizes = (@mem_limits || {}).map { |id, bytes| "cx.rt.own_limit_of(#{id}, #{bytes})" } + (@mem_steady || {}).keys.map { "cx.rt.own_steady_of(#{_1})" }
       return super if sizes.empty?
       super.sub("\ncx.facts.on = true\n") { "\n#{sizes.join("\n")}\ncx.facts.on = true\n" }
     end
