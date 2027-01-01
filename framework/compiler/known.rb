@@ -180,13 +180,13 @@ module Bor
     # nothing that would run one.
     BUILDS = %i[where not group select order reorder distinct having from arel as arel_table join outer_join on eq not_eq gt gteq lt lteq and or [] join_sources desc asc project sql].freeze
     NOT_BUILT = Object.new.freeze
-    def static?(v) = v.type == :arel_built || super
-    def show(t) = t == :arel_built ? "a piece of a query put together with Arel" : super
-    def arel_mentioned?(x)
+    # A query turned into Arel (`.arel`) is where this begins; a table and its columns (arel_table[:name]) are
+    # relations.rb's, and what is made here is held as those are (:arel).
+    def arel_mentioned?(x, names = false)
       return false if x.nil?
-      return true if x.is_a?(Prism::CallNode) && %i[arel arel_table].include?(x.name)
-      return true if x.is_a?(Prism::LocalVariableReadNode) && @fn.vars[x.name]&.type == :arel_built
-      x.compact_child_nodes.any? { arel_mentioned?(_1) }
+      return true if x.is_a?(Prism::CallNode) && x.name == :arel && x.receiver
+      return true if names && x.is_a?(Prism::LocalVariableReadNode) && @fn.vars[x.name]&.type == :arel
+      x.compact_child_nodes.any? { arel_mentioned?(_1, names) }
     end
     def built_arel(node) = catch(:not_built) { arel_at(node) }
     def arel_at(x)
@@ -211,7 +211,7 @@ module Bor
         v
       when Prism::LocalVariableReadNode
         v = @fn.vars[x.name]
-        v && v.type == :arel_built ? v.lit : no.()
+        v && v.type == :arel && !v.lit.nil? ? v.lit : no.()
       when Prism::CallNode
         no.() if x.block || x.safe_navigation? || x.receiver.nil? || !BUILDS.include?(x.name)
         recv = arel_at(x.receiver)
@@ -233,13 +233,33 @@ module Bor
     def arel_piece?(r) = r.is_a?(Arel::Nodes::Node) || r.is_a?(Arel::Table) || r.is_a?(Arel::TreeManager) || r.is_a?(Arel::Attributes::Attribute) || (r.is_a?(Array) && r.any? && r.all?(Arel::Nodes::Node))
     def on_call_node(n, used: true)
       if BUILDS.include?(n.name) && n.receiver && arel_mentioned?(n) && !(r = built_arel(n)).equal?(NOT_BUILT) && arel_piece?(r)
-        return V.new(nil, :arel_built, r)
+        return V.new(nil, :arel, r)
       end
       a = n.arguments&.arguments
-      if n.name == :joins && n.receiver && n.block.nil? && a&.size == 1 && arel_mentioned?(a[0]) && !(r = built_arel(a[0])).equal?(NOT_BUILT) && r.is_a?(Array) && r.any? && r.all?(Arel::Nodes::Join)
+      # (by[key] ||= []) << thing: the empty list is one of such things, so that the hash can hold lists of them.
+      if n.name == :<< && a&.size == 1 && n.block.nil? && (p = n.receiver).is_a?(Prism::ParenthesesNode) && p.body.is_a?(Prism::StatementsNode) && p.body.body.size == 1 &&
+         (w = p.body.body[0]).is_a?(Prism::IndexOrWriteNode) && w.value.is_a?(Prism::ArrayNode) && w.value.elements.empty? && !(@typed_empties ||= {}.compare_by_identity)[n]
+        _, v = lines { settle(expr(a[0])) }
+        t = v.type
+        if !static?(v) && !%i[nil never options].include?(t) && !(t.is_a?(Array) && t[0] == :arr && t[1] == :nil)
+          empty = given(V.new("#{arrays(t)}_new([])", [:arr, t]), w.value)
+          made = n.copy(receiver: p.copy(body: p.body.copy(body: [w.copy(value: empty)])))
+          @typed_empties[made] = true
+          return on_call_node(made, used:)
+        end
+      end
+      if n.name == :joins && n.receiver && n.block.nil? && a&.size == 1 && arel_mentioned?(a[0], true) && !(r = built_arel(a[0])).equal?(NOT_BUILT) && r.is_a?(Array) && r.any? && r.all?(Arel::Nodes::Join)
         c = ActiveRecord::Base.respond_to?(:lease_connection) ? ActiveRecord::Base.lease_connection : ActiveRecord::Base.connection
         sql = r.map { |j| c.visitor.accept(j, Arel::Collectors::SubstituteBinds.new(c, Arel::Collectors::SQLString.new)).value }.join(" ")
         return super(n.copy(arguments: n.arguments.copy(arguments: [given(from_ruby(sql), a[0])])), used:)
+      end
+      super
+    end
+    # An empty list written out ([]) beside lists of things, where one value may be any of several kinds (the parts
+    # of a cache key): it is an empty list of the first such kind, and reads the same as any empty list.
+    def coerce(v, t, node = nil)
+      if v.type == [:arr, :nil] && any?(t) && !kinds_of(t).include?([:arr, :nil]) && (l = kinds_of(t).find { _1.is_a?(Array) && _1[0] == :arr && _1[1] != :nil && _1[1] != :mixed })
+        return super(V.new("#{arrays(l[1])}_new([])", l), t, node)
       end
       super
     end

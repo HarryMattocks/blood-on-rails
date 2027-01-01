@@ -212,7 +212,12 @@ class LibraryController < ApplicationController
     list = Article.joins(articles.join(said, Arel::Nodes::OuterJoin).on(said[:article_id].eq(articles[:id])).join_sources)
       .order(Arel.sql("COALESCE(said.n, 0) DESC, articles.id DESC")).limit(params[:n].presence&.to_i || 5)
     list = list.where(user_id: params[:user]) if params[:user].present?
-    render plain: list.map { "#{_1.id} #{_1.title}" }.join("\n") + "\n#{list.size} in all"
+    # Comments by the article they are on: each list begins empty and is filled as they come.
+    by = Comment.order(:id).limit(8).each_with_object({}) { |c, found| (found[c.article_id] ||= []) << c }
+    words = %w[pear apple plum avocado peach].each_with_object({}) { |w, found| (found[w[0]] ||= []) << w.upcase }
+    render plain: list.map { "#{_1.id} #{_1.title}" }.join("\n") + "\n#{list.size} in all\n" +
+                  by.map { |id, cs| "#{id}: #{cs.map(&:id).join(",")}" }.join("; ") + "\n" + words.map { |l, ws| "#{l}=#{ws.join("+")}" }.join(" ") +
+                  "\n" + Rails.cache.fetch([ "ranked-parts", words.keys, [], list.size, params[:user].present? ], expires_in: 60) { "kept #{list.size}" }
   end
 
   # Slips, each given what a helper says of it: a hash of one shape or another.
