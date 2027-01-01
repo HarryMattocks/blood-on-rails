@@ -43,6 +43,16 @@ module Bor
       till = till && till.type == :span ? "Option.Some(cx.rt.now + #{till.code})" : "Option<i64>.None"
       hold("rt.w_signed_id(mut cx.rt, cx.facts.text(#{key}), #{id.code}, #{signed_purpose(c, o[:purpose], n)}, #{till})?", :str)
     end
+    # In a method of the model itself: find_signed(token, purpose:).
+    def free_call(n, args, used)
+      k = @fn.mod
+      return super unless %i[find_signed find_signed!].include?(n.name) && n.receiver.nil? && %i[module relation].include?(@fn.kind) && k.is_a?(Class) && k < ActiveRecord::Base && !@app.find_def(k, n.name, singleton: true)
+      # Asked of a query (Model.recent.by_token), it looks among what that query finds.
+      was, @signed_in = @signed_in, (@fn.me if @fn.kind == :relation && @fn.me&.type == [:rel, k.name])
+      class_call(V.new(nil, [:class, k]), n, args, used)
+    ensure
+      @signed_in = was if %i[find_signed find_signed!].include?(n.name)
+    end
     def class_call(me, n, args, used)
       k = me.type[1]
       return super unless %i[find_signed find_signed!].include?(n.name) && k.is_a?(Class) && k < ActiveRecord::Base && !@app.find_def(k, n.name, singleton: true)
@@ -63,7 +73,7 @@ module Bor
       was = @fn.vars[:bor_signed]
       @fn.vars[:bor_signed] = V.new(x, :int)
       node = Prism.parse(bang ? "x.find(bor_signed)" : "x.find_by(id: bor_signed)").value.statements.body[0]
-      code, v = lines { settle(typed_call(me, node, node.arguments.arguments, true) || nope("#{n.name} of #{k.name}", n)) }
+      code, v = lines { settle(typed_call(@signed_in || me, node, node.arguments.arguments, true) || nope("#{n.name} of #{k.name}", n)) }
       was ? @fn.vars[:bor_signed] = was : @fn.vars.delete(:bor_signed)
       if bang
         emit "let .Some(#{x}) = #{id.code} else { fail cx.rt.elsewhere(\"a signed id that Rails refuses\") }"

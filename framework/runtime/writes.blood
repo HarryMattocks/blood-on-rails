@@ -237,6 +237,19 @@ pub fn w_num(mut r: Rt, of: u32, key: S) -> Option<i64> fails { Raise } {
     if r.params[n.to_u64()].kind != NUM || w_number(r, r.params[n.to_u64()].val) != 1 { fail r.elsewhere("what a request sent, read where the app puts a number") }
     r.cast_int(r.params[n.to_u64()].val)
 }
+/// What stands under a name, where the app takes one text or a list of them: 0 nothing, 1 a text, 2 a list of texts.
+pub fn w_shape(mut r: Rt, of: u32, key: S) -> i64 fails { Raise } {
+    let n = r.param(of, key)
+    if n == 0 || r.params[n.to_u64()].kind == NULL { return 0 }
+    if r.params[n.to_u64()].kind == TEXT { return 1 }
+    if r.params[n.to_u64()].kind != LIST { fail r.elsewhere("a parameter that is a hash, where a list is taken") }
+    let k = r.params[n.to_u64()].first
+    while k != 0 {
+        if r.params[k.to_u64()].kind != TEXT { fail r.elsewhere("a list of parameters with something in it that is no text") }
+        k = r.params[k.to_u64()].next
+    }
+    2
+}
 /// `params[:name]`: text, or nothing. A hash or a list is neither, and Rails' to read.
 pub fn w_plain(mut r: Rt, of: u32, key: S) -> Option<S> fails { Raise } {
     let n = r.param(of, key)

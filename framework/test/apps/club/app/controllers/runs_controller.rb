@@ -2,6 +2,15 @@
 class RunsController < ApplicationController
   allow_unauthenticated_access
 
+  # A name that is given once or many times, and a mark read back inside the model.
+  def picked
+    ids = picked_ids(params[:ids])
+    article = Article.order(:id).first
+    found = Article.by_mark(article.signed_id(purpose: :run)) if article && params[:mark] == "made"
+    kind = ids.public_send(params[:least] ? :min : :max)
+    render plain: "#{ids.inspect} #{picked_ids(params[:others]).size} #{kind.inspect} #{found&.id.inspect}"
+  end
+
   def show
     runs = Runs.new(params[:words].to_s.split(","))
     @key = params[:key]
@@ -39,4 +48,7 @@ class RunsController < ApplicationController
     @lists = (Article.order(:id).limit(2).map(&:title) + Article.order(:id).limit(1).map(&:title)).inspect
     @joined = ([ first ].compact + Article.order(:id).limit(2)).map(&:id).size
   end
+
+  private
+    def picked_ids(value) = Array.wrap(value).grep(String).map(&:to_i).select(&:positive?).uniq
 end

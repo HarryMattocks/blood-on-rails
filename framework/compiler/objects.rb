@@ -273,7 +273,16 @@ module Bor
           some(held(v)) { |x| emit "#{slot(arrays(v.type[1]), out)}.push(#{x.code})" }
           return out
         end
-        nope("Array.wrap of #{show(v.type)}", n) if opt?(v.type) || any?(v.type)
+        # One of several kinds: a list is itself, nil is none, anything else a list of it.
+        if any?(v.type)
+          return fan(held(v)) do |x|
+            next list_of([]) if x.type == :nil
+            next x if arr?(x.type)
+            nope("Array.wrap of #{show(x.type)}", n) if x.type.is_a?(Array) && %i[hash tup set].include?(x.type[0])
+            list_of([x])
+          end
+        end
+        nope("Array.wrap of #{show(v.type)}", n) if opt?(v.type)
         return list_of([v])
       end
       # The empty ones of Ruby's own classes.

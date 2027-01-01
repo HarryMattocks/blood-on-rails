@@ -11,7 +11,14 @@ module Bor
 
     # record.public_send(READERS[key]): each name the constant hash holds is compiled, and the one it says is asked.
     def typed_call(me, n, args, used)
-      return super unless %i[public_send send __send__].include?(n.name) && args.any? && (words = words_of(args[0]))
+      return super unless %i[public_send send __send__].include?(n.name) && args.any?
+      # public_send(reply ? :append : :prepend, ...): one of two, by a test.
+      if (two = one_of_two(args[0]))
+        me = held(me) if me.code && !static?(me)
+        ways = two[1].map { |w| -> { typed_call(me, Hashes::Rewritten.new(n, args[1..], n.block, w), args[1..], used) || nope("`#{w}` on #{show(me.type)}", n) } }
+        return branch(-> { truth(settle(expr(two[0]))) }, *ways, used)
+      end
+      return super unless (words = words_of(args[0]))
       v = held(settle(expr(args[0])))
       return super unless %i[sym str].include?(bare(v.type)) && v.lit.nil?
       me = held(settle(me))
@@ -23,6 +30,12 @@ module Bor
         branch(-> { said }, mine, -> { pick.(at + 1) }, used)
       end
       pick.(0)
+    end
+    def one_of_two(a)
+      a = a.body.body[0] if a.is_a?(Prism::ParenthesesNode) && a.body.is_a?(Prism::StatementsNode) && a.body.body.size == 1
+      return unless a.is_a?(Prism::IfNode) && a.statements&.body&.size == 1 && a.subsequent.is_a?(Prism::ElseNode) && a.subsequent.statements&.body&.size == 1
+      ws = [a.statements.body[0], a.subsequent.statements.body[0]]
+      [a.predicate, ws.map { _1.unescaped.to_sym }] if ws.all? { _1.instance_of?(Prism::SymbolNode) }
     end
     def words_of(a)
       return unless a.is_a?(Prism::CallNode) && %i[[] fetch].include?(a.name) && a.block.nil? && a.arguments&.arguments&.size == 1 && (a.receiver.is_a?(Prism::ConstantReadNode) || a.receiver.is_a?(Prism::ConstantPathNode))
@@ -51,6 +64,42 @@ module Bor
       emit "#{out} = .Some(#{w.code})"
       emit "}"
       V.new(out, [:opt, :str])
+    end
+
+    # picked(params[:ids]), where `picked` is the app's own and begins with Array.wrap(value) or Array(value): what is
+    # handed on is whatever the request sent under the name, nothing, a text or a list of texts.
+    def free_call(n, args, used)
+      return super unless n.receiver.nil? && @fn.kind == :controller && args.any? { param_by_name(_1) } && (d = def_of_page(n.name))
+      names = d.node.parameters&.requireds.to_a
+      given_ = args.each_with_index.map { |a, i| (k = param_by_name(a)) && names[i].is_a?(Prism::RequiredParameterNode) && wraps?(d.node.body, names[i].name) ? given(param_thing(k), a) : a }
+      given_ == args ? super : super(Hashes::Rewritten.new(n, given_, n.block, n.name), given_, used)
+    end
+    def def_of_page(name) = (@app.find_def(Object.const_get(@fn.raw_cls), name) if @fn.raw_cls)
+    def param_by_name(a)
+      return unless a.is_a?(Prism::CallNode) && a.name == :[] && a.arguments&.arguments&.size == 1 && a.arguments.arguments[0].is_a?(Prism::SymbolNode)
+      a.arguments.arguments[0].unescaped if (r = a.receiver).is_a?(Prism::CallNode) && r.name == :params && r.receiver.nil? && r.arguments.nil? && !@fn.vars.key?(:params)
+    end
+    def wraps?(node, name)
+      return false if node.nil?
+      if node.is_a?(Prism::CallNode) && node.arguments&.arguments&.size == 1 && (x = node.arguments.arguments[0]).is_a?(Prism::LocalVariableReadNode) && x.name == name
+        return true if node.name == :Array && node.receiver.nil? || node.name == :wrap && node.receiver.is_a?(Prism::ConstantReadNode) && node.receiver.name == :Array
+      end
+      node.compact_child_nodes.any? { wraps?(_1, name) }
+    end
+    def param_thing(key)
+      me = expr(Prism.parse("params").value.statements.body[0])
+      t = union(union(:str, [:arr, :str]), :nil)
+      k = text(key)
+      r, s = tmp, hold("rt.w_shape(mut cx.rt, #{me.code}, #{k})?", :int)
+      list = new_list(:str)
+      emit "let #{r}: #{blood(t)} = #{zero(t)}"
+      emit "if #{s.code} == 1 { if rt.w_plain(mut cx.rt, #{me.code}, #{k})? is .Some(x) { #{r} = #{as_any(V.new("x", :str), t).code} } }"
+      emit "if #{s.code} == 2 {"
+      emit "let k = cx.rt.params[cx.rt.param(#{me.code}, #{k}).to_u64()].first"
+      emit "while k != 0 { #{slot(arrays(:str), list)}.push(cx.rt.params[k.to_u64()].val)\nk = cx.rt.params[k.to_u64()].next }"
+      emit "#{r} = #{as_any(list, t).code}"
+      emit "}"
+      V.new(r, t)
     end
 
     def list_call(me, n, args, used)
