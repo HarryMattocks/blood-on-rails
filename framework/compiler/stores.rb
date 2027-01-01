@@ -8,7 +8,7 @@ module Bor
   module Stores
     NIL = V.new(".None", :nil).freeze
     def mem?(t) = t.is_a?(Array) && t[0] == :mem_store
-    def show(t) = mem?(t) ? "a store in memory of the app's own" : t == :held_lock ? "a lock" : row?(t) ? "the columns of a #{t[1]}" : rows?(t) ? "the columns of #{t[1]} records" : super
+    def show(t) = mem?(t) ? "a store in memory of the app's own" : t == :held_lock ? "a lock" : row?(t) ? "the columns of a #{t[1]}" : rows?(t) ? "the columns of #{t[1]} records" : t == :row_json ? "records' columns as JSON, which this program does not keep" : super
     # (The cookie jar handed to a method of the app is the jar there too: nothing of the program stands for it.)
     def static?(v) = mem?(v.type) || v.type == :cookies || super
     # A lock is a thing with nothing in it: an object may keep one under a name (@lock = Mutex.new).
@@ -234,7 +234,67 @@ module Bor
       emit "let #{t} = { let #{at} = cx.rt.begin()\nif #{id} is .Some(x) { cx.rt.add(x)\ncx.rt.add(#{text("/")}) }\ncx.rt.add(#{name.code})\ncx.rt.done(#{at}) }"
       V.new(t, :str)
     end
+    # ActiveSupport::JSON.encode of records' columns, [[record.class.name, record.attributes_before_type_cast], ...]:
+    # a snapshot that the app keeps in a store of its own (as Campfire's RecordCache does). A store may lose anything
+    # at any time, and a record read again from the database is what the snapshot would make of it, so here it is
+    # never kept: the value is held as nothing to read, and its write into such a store is left out (snapshot_dropped?).
+    # Anything else asked of it is refused.
+    def snapshot_of_rows?(v)
+      t = v.parts && v.parts[0] == :list ? nil : real_type(v)
+      return false unless arr?(t) && tup?(t[1]) && t[1][1].size == 2
+      name, cols = t[1][1]
+      (kinds_of(name) - %i[str nil]).empty? && kinds_of(cols).all? { row?(_1) || _1 == :nil } && kinds_of(cols).any? { row?(_1) }
+    end
+    # `store.write(key, snapshot) if snapshot.bytesize <= MAX`: the write of such a snapshot into one of the app's own
+    # stores, under a condition that does nothing of itself, is left out whole.
+    PURE = %i[bytesize size length <= < >= > == != ! nil? present? blank?].freeze
+    def pure_test?(x)
+      case x
+      when Prism::LocalVariableReadNode, Prism::ConstantReadNode, Prism::ConstantPathNode, Prism::IntegerNode, Prism::NilNode, Prism::TrueNode, Prism::FalseNode then true
+      when Prism::AndNode, Prism::OrNode then pure_test?(x.left) && pure_test?(x.right)
+      when Prism::ParenthesesNode then x.body.is_a?(Prism::StatementsNode) && x.body.body.all? { pure_test?(_1) }
+      when Prism::CallNode then PURE.include?(x.name) && !x.block && (x.receiver.nil? || pure_test?(x.receiver)) && (x.arguments&.arguments || []).all? { pure_test?(_1) }
+      else false
+      end
+    end
+    def snapshot_dropped?(n)
+      return false unless n.is_a?(Prism::IfNode) && n.subsequent.nil? && n.statements&.body&.size == 1 && pure_test?(n.predicate)
+      w = n.statements.body[0]
+      return false unless w.is_a?(Prism::CallNode) && w.name == :write && w.receiver && w.arguments&.arguments&.size == 2 && !w.block
+      val = w.arguments.arguments[1]
+      return false unless val.is_a?(Prism::LocalVariableReadNode) && (t = @fn.vars[val.name]&.type) && kinds_of(t).include?(:row_json)
+      # The statement before it gave the name the snapshot: there the name holds nothing else.
+      return false unless just_encoded?(n, val.name)
+      _, store = lines { settle(expr(w.receiver)) }
+      mem?(store.type) && store.type[2].nil?
+    end
+    def just_encoded?(n, name)
+      found = nil
+      walk = lambda do |x|
+        return if found || !x.respond_to?(:compact_child_nodes)
+        if x.is_a?(Prism::StatementsNode) && (i = x.body.index { _1.equal?(n) })
+          found = i.positive? ? x.body[i - 1] : false
+          return
+        end
+        x.compact_child_nodes.each(&walk)
+      end
+      walk.(@fn.def_node)
+      found.is_a?(Prism::LocalVariableWriteNode) && found.name == name && found.value.is_a?(Prism::CallNode) &&
+        %i[encode dump].include?(found.value.name) && found.value.receiver&.slice&.delete_prefix("::") == "ActiveSupport::JSON"
+    end
+    def on_if_node(n, used: true)
+      return NIL if snapshot_dropped?(n)
+      super
+    end
     def class_call(me, n, args, used)
+      if me.type[1].equal?(ActiveSupport::JSON) && %i[encode dump].include?(n.name) && args.size == 1 && !n.block
+        code, v = lines { settle(expr(args[0])) }
+        if snapshot_of_rows?(v)
+          splice(code)
+          return V.new("0", :row_json)
+        end
+        nope("ActiveSupport::JSON.#{n.name} of #{show(v.type)}", n)
+      end
       if (made = instantiated(me, n, args)) then return made end
       return expanded_cache_key(args[0], n) if me.type[1].equal?(ActiveSupport::Cache) && n.name == :expand_cache_key && args.size == 1 && !n.block
       if (v = mattr_kept(me.type[1], n.name, args, n)) then return v end
@@ -269,9 +329,9 @@ module Bor
     #   [ t.attributes_before_type_cast, t.profile&.attributes_before_type_cast ]  ...  Model.instantiate(t_attrs)
     # As with the list form, the record stands for its columns, and made a record again it is that record.
     def row?(t) = t.is_a?(Array) && t[0] == :attr_row
-    def blood(t) = rows?(t) ? blood([:arr, [:obj, t[1]]]) : row?(t) ? blood([:obj, t[1]]) : t == :held_lock ? "i64" : super
-    def zero(t) = rows?(t) ? zero([:arr, [:obj, t[1]]]) : row?(t) ? zero([:obj, t[1]]) : t == :held_lock ? zero(:int) : super
-    def unitable?(t) = row?(t) || super
+    def blood(t) = rows?(t) ? blood([:arr, [:obj, t[1]]]) : row?(t) ? blood([:obj, t[1]]) : t == :held_lock || t == :row_json ? "i64" : super
+    def zero(t) = rows?(t) ? zero([:arr, [:obj, t[1]]]) : row?(t) ? zero([:obj, t[1]]) : t == :held_lock || t == :row_json ? zero(:int) : super
+    def unitable?(t) = row?(t) || t == :row_json || super
     def instantiated(me, n, args)
       k = me.type[1]
       if n.name == :instantiate && args.size == 1 && n.block.nil? && k.is_a?(Class) && defined?(ActiveRecord::Base) && k < ActiveRecord::Base

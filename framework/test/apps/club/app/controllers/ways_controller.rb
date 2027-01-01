@@ -18,10 +18,29 @@ class WaysController < ApplicationController
   def raw
   end
 
+  # What a cookie written is worth: the hash it was given (true), where a method gives it back (as Campfire's
+  # restore_authentication does); and what cookies.delete gives back, the cookie that was there.
+  def jar
+    kept = remember_pass || false
+    gone = cookies.delete(:other)
+    render plain: "#{kept ? "kept" : "lost"} #{gone.inspect} #{cookies[:pass].present?} #{Current.visitor.inspect}"
+  end
+
+  # An article and its writer, as a store of the process's own may keep them (RecordSnap).
+  def snap
+    article, writer = RecordSnap.fetch([ "article", params[:id].to_i ]) do
+      found = Article.find(params[:id])
+      [ found, found.user ]
+    end
+    render plain: "#{article.title} by #{writer.email_address} #{article.created_at.to_i}"
+  end
+
   def plain
     @size = params[:mb].to_i.megabytes
     render :show
   end
+
+  def remember_pass = cookies.signed.permanent[:pass] = { value: "p#{params[:n]}", httponly: true, same_site: :lax }
 
   def default_url_options
     { host: params[:host].presence, port: params[:port].presence, protocol: nil }.compact_blank

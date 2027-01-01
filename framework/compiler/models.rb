@@ -323,7 +323,10 @@ module Bor
       @fn.depth += 1
       code, = lines {
         v = settle(expr(n.value))
-        if me.type[0] == :class then current_set(me.type[1], n.read_name, v, n)
+        # Ruby calls the writer: the app's own where it has one (def session=(value); super(value); ...; end).
+        if me.type[0] == :class && (d = @app.find_def(me.type[1], :"#{n.read_name}="))
+          call_def(d, nil, [v], n, kind: :current, mod: me.type[1], cls: App.name_of(me.type[1]))
+        elsif me.type[0] == :class then current_set(me.type[1], n.read_name, v, n)
         else
           k = cols(me.type[1]).find { _1.name == n.read_name.to_s } or nope("`#{n.slice}`", n)
           emit "#{model_fn(me.type[1], :set, k.name)}(mut cx, #{me.code}, #{coerce(v, [:opt, col_type(me.type[1], k)], n).code})#{set_fails(me.type[1], k)}"

@@ -29,7 +29,12 @@ module Bor
         elsif (d = @app.find_def(c._helpers, n.name)) then kind, mod = :view, d.owner end
       elsif @fn.kind == :module && (d = @app.find_def(@fn.mod, n.name, singleton: true)) then kind, mod = :module, @fn.mod
       elsif @fn.kind == :current
-        return current_get(@fn.mod, n.name, n) unless (d = @app.find_def(@fn.mod, n.name))
+        unless (d = @app.find_def(@fn.mod, n.name))
+          # self.user = x: the attribute set; before, this read an attribute named "user=", which was nil.
+          return current_set(@fn.mod, n.name.to_s.chomp("=").to_sym, expr(args[0]), n) if n.name.end_with?("=") && args.size == 1
+          nope("`#{n.name}` in #{@fn.mod.name}, which is no attribute of it", n) unless args.empty? && current_attr?(@fn.mod, n.name)
+          return current_get(@fn.mod, n.name, n)
+        end
         kind, mod = :current, @fn.mod
       elsif @fn.kind == :controller && (note(:own, n.name, :controller); d = @app.find_def(@fn.raw_cls, n.name)) then kind, mod = :controller, d.owner end
       return nil unless d
@@ -757,12 +762,15 @@ module Bor
       when :signed then V.new("#{kind}s", :cookies)
       when :permanent then V.new("#{kind}p", :cookies)
       when :[] then hold(kind.include?("s") ? "cx.rt.cookie_signed(#{expr(args[0]).code})?" : "cx.rt.cookie(#{expr(args[0]).code})", [:opt, :str])
-      when :[]= then cookie_write(kind, expr(args[0]).code, expr(args[1]), n); NIL
+      # An assignment is worth what it was given (`cookies[:a] = { value: ... }` is that hash, which is true), never nil.
+      when :[]= then cookie_write(kind, expr(args[0]).code, expr(args[1]), n)
       when :delete
         o = args[1] ? (expr(args[1]).then { |x| x.type == :options ? x.lit : nope("cookies.delete with options that are #{show(x.type)}", n) }) : {}
         nope("cookies.delete with #{(o.keys - %i[same_site httponly secure path]).join(", ")}", n) if (o.keys - %i[same_site httponly secure path]).any? || !root_path?(o[:path])
+        # What it gives back is the cookie that was there, as it came (a signed one unread), or nil.
+        was = hold("cx.rt.cookie(#{expr(args[0]).code})", [:opt, :str])
         emit "cx.rt.cookie_delete(#{expr(args[0]).code}, #{cookie_rest(o, n)})"
-        NIL
+        was
       end
     end
     # The end of a Set-Cookie line, as a text of the program. `secure` and `httponly` may be known only when it runs.

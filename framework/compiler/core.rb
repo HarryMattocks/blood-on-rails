@@ -666,6 +666,8 @@ module Bor
       V.new("0", :never)
     end
     def give(v)
+      # A hash the source spells out, given back: as one the program holds (or refused), never as nothing.
+      v = real(v) if v.type == :options
       return leave(@fn.ret, v) if @fn.ret
       learn([:ret, @fn.key], v.type)
       t = @types[[:ret, @fn.key]]
