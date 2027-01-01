@@ -461,7 +461,10 @@ module Bor
       nope("** of a hash into #{name}, which names what it takes", node) if @kwsplat&.[](vals.last) && (keys.any? || krest || named.any? || opts.any?)
       # Without names for them, what was given by name is one hash, the last argument.
       if keys.empty? && !krest.is_a?(Prism::KeywordRestParameterNode) && named.any?
-        vals << V.new(nil, :options, named)
+        # A name written as a text ("era" => 1) is a text in it.
+        words = node.respond_to?(:arguments) && node.arguments.respond_to?(:arguments) ? node.arguments.arguments.last : nil
+        texts = words.is_a?(Prism::KeywordHashNode) ? words.elements.filter_map { |e| e.key.unescaped.to_sym if e.is_a?(Prism::AssocNode) && e.key.is_a?(Prism::StringNode) } : []
+        vals << V.new(nil, :options, named.to_h { |k, v| [texts.include?(k) ? k.to_s : k, v] })
         named = {}
       end
       least = req.size + posts.size

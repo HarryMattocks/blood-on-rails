@@ -62,6 +62,7 @@ module Bor
     # The same for one record, and for the rows a query has already.
     def told_by(c)
       f = "told_#{flat(c)}"
+      (@models_used ||= {})[c.to_s] = true
       @fns[[:model, f]] = [sig(f, ", me: u32, q: u32", "bool"), "let x = me.to_u64()", *told_rows(c), "true", "}"]
       f
     end

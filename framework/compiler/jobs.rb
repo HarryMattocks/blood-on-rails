@@ -196,6 +196,29 @@ module Bor
         call = Prism.parse('x.join(",")').value.statements.body[0]
         return ["[", Worked.new(settle(typed_call(all, call, call.arguments.arguments, true)).code), "]"]
       end
+      return job_value(real(v), n) if t == :options
+      # A hash made while the program runs: its pairs in their order, and after them which of the keys are symbols.
+      if hash?(t)
+        nope("a job given a hash with keys that are #{show(t[1])}", n) unless (kinds_of(t[1]) & %i[sym str]).any?
+        pairs, syms = new_list(:str), new_list(:str)
+        put = ->(l, x) { emit "#{slot(arrays(:str), l)}.push(#{x.code})" }
+        items(held(v)) do |pair|
+          k, x = spread(pair, 2)
+          one = lambda do |w|
+            next emit("if true { fail cx.rt.elsewhere(\"a job given a hash with a key that is no word\") }") unless %i[sym str].include?(w.type)
+            w = held(w)
+            emit "if cx.rt.start_with(#{w.code}, #{text("_aj_")}) { fail cx.rt.elsewhere(\"a job given a hash with a key of ActiveJob's own\") }"
+            name = hold("rt.w_json_strict(mut cx.rt, #{w.code})?", :str)
+            put.(pairs, settle(V.new(nil, :str, nil, [name, ":", V.new(job_text(settle(x), n).code, :str)])))
+            put.(syms, name) if w.type == :sym
+          end
+          k = held(settle(k))
+          any?(k.type) || opt?(k.type) ? fan(k, effect: true) { |w| one.(w); from_ruby(nil) } : one.(k)
+        end
+        call = Prism.parse('x.join(",")').value.statements.body[0]
+        all, own = [pairs, syms].map { |l| settle(typed_call(l, call, call.arguments.arguments, true)) }
+        return ["{", Worked.new(hold("(if #{len(pairs)} > 0 { cx.rt.of([#{all.code}, #{text(",")}]) } else { #{text("")} })", :str).code), "\"_aj_symbol_keys\":[", Worked.new(own.code), "]}"]
+      end
       case t
       when :bool then [v.lit.nil? ? Worked.new(hold("(if #{v.code} { #{text("true")} } else { #{text("false")} })", :str).code) : v.lit.to_s]
       when :int
