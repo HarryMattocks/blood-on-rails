@@ -1,3 +1,7 @@
 <% provide :title, "Provided" %><% provide(:side) do %>aside <%= params[:n] %><% end %><%= turbo_exempts_page_from_preview %><%= turbo_exempts_page_from_cache %><% turbo_page_requires_reload if params[:reload] %>
 <p><%= content_for(:title) %> | <%= content_for(:side) %> | <%= content_for(:head) %> | <%= content_for?(:head) %></p>
 <% provide :title, "<b>again</b>" %><p><%= content_for(:title) %></p>
+<% content_for :tools, "<i>one</i>".html_safe %><% content_for :tools, "<i>two</i>" %><% kept = content_for(:tools) %><% content_for :tools, "", flush: true %>
+<p><%= kept %> | <%= content_for(:tools).inspect %> | <%= content_for?(:tools) %></p>
+<% content_for :tools, "<u>#{params[:n]}</u>", flush: true %><p><%= content_for(:tools) %></p>
+<% content_for(:tools, flush: true) do %><b>block <%= params[:n] %></b><% end %><% content_for :tools, " more", flush: false %><p><%= content_for(:tools) %></p>

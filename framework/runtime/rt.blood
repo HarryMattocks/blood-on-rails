@@ -462,16 +462,23 @@ pub fn Rt.cut(mut r: Rt, at: u64) -> S {
     S.at(from, r.text.len() - from)
 }
 pub fn Rt.slot_add(mut r: Rt, name: S, s: S) { r.slots.push((name, s)) }
+/// In the place of what the page held under the name.
+pub fn Rt.slot_put(mut r: Rt, name: S, s: S) {
+    r.slots.retain { x => x.0 != name }
+    r.slots.push((name, s))
+}
 pub fn Rt.slot(mut r: Rt, name: S) -> Option<S> {
     let n: u64 = 0
     let one = S { v: 0 }
     for i in 0..r.slots.len() { if r.slots[i].0 == name { n += 1
         one = r.slots[i].1 } }
-    if n == 0 { return .None }
+    // Nothing in it is nothing: content_for(name) gives nil then.
+    if n == 0 || (n == 1 && one.len() == 0) { return .None }
     if n == 1 { return .Some(one) }
     let at = r.begin()
     for i in 0..r.slots.len() { if r.slots[i].0 == name { r.add(r.slots[i].1) } }
-    .Some(r.done(at))
+    let all = r.done(at)
+    if all.len() == 0 { .None } else { .Some(all) }
 }
 
 /// JSON as render json: writes it in Rails 8.1 (escape_json_responses false): nothing escaped. The app's own way is

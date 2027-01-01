@@ -952,7 +952,19 @@ module Bor
     def do_content_for(n, args)
       name = expr(args[0]).code
       return hold("cx.rt.slot(#{name})", [:opt, :safe]) if args.size == 1 && !n.block
-      # flush: true puts the content in the place of what was there.
+      # flush: true puts the content in the place of what was there, as it is: Rails does not escape it then.
+      if (h = args.last).is_a?(Prism::KeywordHashNode)
+        o = expr(h)
+        nope("content_for with options", n) unless o.type == :options && o.lit.is_a?(Hash) && o.lit.keys == [:flush] && [true, false].include?(o.lit[:flush].lit)
+        args = args[0..-2]
+        nope("content_for with options and nothing to put there", n) unless args.size == 2 || (args.size == 1 && n.block)
+        if o.lit[:flush].lit
+          v = n.block ? capture { block_content(n.block) } : settle(expr(args[1]))
+          nope("content_for with #{show(v.type)}, flush: true", n) unless %i[str safe].include?(v.type)
+          emit "cx.rt.slot_put(#{name}, #{v.code})"
+          return NIL
+        end
+      end
       nope("content_for with options", n) if args.any?(Prism::KeywordHashNode) || args.size > 2
       v = n.block ? capture { block_content(n.block) } : (x = expr(args[1]); x.type == :safe ? x : capture { write(x) })
       emit "cx.rt.slot_add(#{name}, #{v.code})"
