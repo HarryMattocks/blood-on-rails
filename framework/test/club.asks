@@ -112,6 +112,8 @@ go("a header given nil", get("/ways/encoding")); go("a header given a text", get
 go("a cookie written, and one taken away", lambda c:c.ask("GET","/ways/jar?n=1",h={"Cookie":"other=gone%20now"})); go("a cookie written, none to take away", get("/ways/jar?n=2"))
 for _k in ["1","1","2","1"]: go("records kept as their columns, article "+_k, get("/ways/snap?id="+_k))
 go("boards with their notices loaded beforehand", get("/ways/notices"))
+for _h in ["rel","own","loaded"]: rails_answers("strict loading "+_h, get("/ways/strict?how="+_h))
+for _h in ["off","skip"]: go("strict loading "+_h, get("/ways/strict?how="+_h))
 go("a raw template, asked as a page", get("/ways/raw")); go("a raw template, asked as JavaScript", lambda c:c.ask("GET","/ways/raw",h={"Accept":"text/javascript"}))
 for k,q in enumerate(["","to=/assets/app.js","to=/assets/app.js","to=/assets/x/y-1.js","to=https://cdn.example.com/assets/z.js","to=http://cdn.example.com:8080/lib/w.js","to=/other/path?q=1","to=/assets/app.js"]):
     go("where a source comes from %d" % k, get("/sources?" + q))

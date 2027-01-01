@@ -7,6 +7,8 @@ class Article < ApplicationRecord
   KEPT = 3.minutes
 
   belongs_to :user
+  # The same user, who must be loaded beforehand.
+  belongs_to :strict_author, class_name: "User", foreign_key: :user_id, strict_loading: true
   has_many :comments, dependent: :destroy
 
   enum :status, %i[draft published archived], default: :draft

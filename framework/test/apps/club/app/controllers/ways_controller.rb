@@ -43,6 +43,22 @@ class WaysController < ApplicationController
   # Boards with their notices loaded beforehand (has_rich_text's own scopes): the same page as without.
   def notices = render(:notices, layout: false)
 
+  # Strict loading: what is not loaded beforehand is an error in Rails (here said by the page); what only loads
+  # beforehand, or not, changes nothing.
+  def strict
+    firsts = Article.order(:id).limit(2)
+    names = case params[:how]
+    when "rel" then firsts.strict_loading.map { _1.user&.email_address }
+    when "own" then firsts.map { _1.strict_author&.email_address }
+    when "loaded" then firsts.includes(:strict_author).map { _1.strict_author&.email_address }
+    when "off" then firsts.strict_loading(false).map { _1.user&.email_address }
+    else firsts.skip_preloading!.map(&:title)
+    end
+    render plain: names.inspect
+  rescue ActiveRecord::StrictLoadingViolationError
+    render plain: "strict"
+  end
+
   # A page kept only where no nonce is made for it (a cache of whole pages, say): the settings asked at the start.
   def nonce
     cfg = Rails.application.config

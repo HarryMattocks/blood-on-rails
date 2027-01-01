@@ -88,6 +88,7 @@ require_relative "tongues"
 require_relative "batches"
 require_relative "told_loaded"
 require_relative "runs"
+require_relative "strict_loads"
 
 module Bor
   # Writes the Blood package for an app.
