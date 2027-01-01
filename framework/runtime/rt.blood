@@ -1646,6 +1646,28 @@ pub fn Rt.date_bind(mut r: Rt, d: Option<i64>) -> Bind {
     digits(mut r.text, c.d, 2)
     .Text(r.done(at))
 }
+/// Whether such a list has a place with nothing in it (NULL, not in quotes).
+pub fn Rt.pg_list_gap(r: Rt, s: S) -> bool {
+    let i = s.from() + 1
+    let end = s.from() + s.len() - 1
+    while i < end {
+        if r.text.byte(i) == ',' { i += 1
+            continue }
+        if r.text.byte(i) == '"' {
+            i += 1
+            while i < end && r.text.byte(i) != '"' {
+                if r.text.byte(i) == '\\' { i += 1 }
+                i += 1
+            }
+            i += 1
+        } else {
+            let from = i
+            while i < end && r.text.byte(i) != ',' { i += 1 }
+            if i - from == 4 && r.text.byte(from) == 'N' && r.text.byte(from + 1) == 'U' && r.text.byte(from + 2) == 'L' && r.text.byte(from + 3) == 'L' { return true }
+        }
+    }
+    false
+}
 /// PostgreSQL's way of writing a list: {a,"b c",NULL}.
 pub fn Rt.pg_list(mut r: Rt, s: S, mut out: Vec<S>) {
     let i = s.from() + 1
