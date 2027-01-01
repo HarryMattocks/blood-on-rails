@@ -105,6 +105,14 @@ module Bor
 
     def typed_call(me, n, args, used)
       return super unless bare(me.type) == :uri && !%i[nil? present? blank? presence then tap itself].include?(n.name)
+      # respond_to?(:request_uri): only an http or https address has one (nil has none, and says so without failing).
+      if n.name == :respond_to?
+        return super unless args.size == 1 && expr(args[0]).lit == :request_uri
+        me = held(settle(me))
+        return V.new("(#{upart(me, :kind)} >= 1)", :bool) unless opt?(me.type)
+        x = tmp
+        return hold("(match #{me.code} { .Some(#{x}) => #{upart(V.new(x, :uri), :kind)} >= 1, .None => false })", :bool)
+      end
       me = held(need(me, n.name))
       kind = upart(me, :kind)
       case n.name

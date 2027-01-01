@@ -280,9 +280,14 @@ module Bor
       V.new(nil, :options, { a.key.unescaped => V.new(nil, :names, a.value.elements.map(&:unescaped)) })
     end
 
+    # A status: a number, or a name the compiler can read. One that may be nil is asked for what it holds (nil is
+    # Rails' to answer); a name that is worked out is not guessed at. (Taken as it came, such a status was 0.)
     def status_of(v)
+      v = need(settle(v), :status) if v.lit.nil? && opt?(v.type)
       return v.lit ? v.lit.to_s : v.code + ".to_u16()" if v.type == :int
-      (Rack::Utils.status_code(v.lit)).to_s
+      code = [Symbol, String, Integer].any? { v.lit.is_a?(_1) } ? Rack::Utils.status_code(v.lit) : 0
+      nope("a status that is worked out (#{show(v.type)})") unless code.positive?
+      code.to_s
     end
     def do_redirect_to(_n, args)
       to = expr(args[0])

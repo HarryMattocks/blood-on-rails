@@ -431,6 +431,10 @@ module Bor
       cx.rt.lit(page)
       }
       let a = cx.rt.finish(conf)?
+      // 0 is how the front is told "Rails'": an action never means to answer with it. One that does has worked out
+      // a status this program took for none; Rails answers, and the log says which action it was.
+      if a.status == 0 { cx.rt.err_msg = "an answer with no status"
+      cx.rt.place = "(${cx.rt.action})" }
       cx.rt.keep()?
       // The request is this program's to answer: what it wrote to the cache is written now.
       cx.rt.cache_keep()

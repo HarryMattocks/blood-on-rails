@@ -29,6 +29,9 @@ module Bor
         (@headers ||= {})[name] = true
         return hold("cx.rt.header(#{q(name)})", [:opt, :str])
       end
+      # What ShowExceptions notes of the request that failed, before it asks the app's error pages for an answer: that
+      # second asking goes through Rails' own stack, never through a compiled action, so here there is none.
+      return NIL if %w[action_dispatch.original_path action_dispatch.original_request_method].include?(k)
       env_mark!(k, n)
       t = env_type(k) or return NIL
       V.new(env_field(k), opt(t))

@@ -527,6 +527,11 @@ module Bor
         end
         x, y = real_in(a, x), real_in(b, y)
       end
+      # A range is two ends the compiler holds, not a value of the program: chosen by a test, with ends that are not
+      # both whole numbers on both sides (that case is above), there is nothing to put in the one place.
+      if used && x.type != :never && y.type != :never && [x, y].any? { |v| %i[range bounds].include?(v.type) && v.code.nil? }
+        nope("a range chosen by a test (#{[x, y].map { |v| v.parts ? v.parts.map { show(_1.type) }.join("..") : show(v.type) }.join(" or ")})")
+      end
       if used
         x, y = blend(x, y)
         t = join(x.type, y.type)

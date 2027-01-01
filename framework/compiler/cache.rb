@@ -519,9 +519,17 @@ module Bor
       compress, threshold = cache_packing(o, n)
       fresh = o[:unless_exist] ? settle(o[:unless_exist]) : from_ruby(false)
       nope("unless_exist: that is worked out", n) unless [true, false].include?(fresh.lit)
+      in_process!("write(unless_exist: true)", n) if fresh.lit
       hold("cx.rt.cache_write#{"_new" if fresh.lit}(#{key.code}, #{node}, #{cache_seconds(o[:expires_in], n)}, #{version}, #{compress}, #{threshold})?", :bool)
     end
+    # A count, or a mark set once, in a store that lives in this process is one Rails has not seen: whatever the app
+    # refuses on the strength of it would be refused by one process and let through by the other. Such a request is
+    # Rails', which then counts every one of them itself.
+    def in_process!(what, n)
+      nope("#{what} on a store in the process's own memory: a count or a mark Rails would not see", n) if @cache_at || cache_store["kind"] == "memory"
+    end
     def cache_count(n, args)
+      in_process!(n.name.to_s, n)
       o = cache_options(args, n, %i[expires_in raw])
       name, amount = cache_args(args, n, [1, 2])
       cache_ready
@@ -617,7 +625,7 @@ module Bor
       unless store.equal?(Rails.cache)
         held = respond_to?(:mem_store, true) && store.instance_of?(ActiveSupport::Cache::MemoryStore) ? k.ancestors.lazy.select { _1.name }.flat_map { |m| m.constants(false).lazy.map { |c| [m, c] } }.find { |m, c| !m.autoload?(c) && m.const_get(c).equal?(store) } : nil
         nope("rate_limit with a store of its own") unless held
-        at = mem_store(store, "constant #{held[0].name}::#{held[1]}").type[1]
+        at = mem_store(store, "constant #{held[0].name}::#{held[1]}", counting: true).type[1]
       end
       nope("rate_limit with to: #{to.class} and within: #{within.class}") unless to.is_a?(Integer) && (within.is_a?(Numeric) || within.is_a?(ActiveSupport::Duration))
       cache_kept?
@@ -638,13 +646,26 @@ module Bor
             end
       count = hold("cx.rt.cache_add(#{at ? "cx.rt.cache_named(#{at}, #{key.code})?" : "cx.rt.cache_key(#{key.code})?"}, 1, #{within.to_f})?", [:opt, :int])
       n = tmp
+      # A count kept in this process's memory is one Rails has not seen. Were the "no" past the limit Rails' to write,
+      # the request would go to a process that counts from its own beginning and lets it through: a limit that never
+      # bites. So the "no" is written here, all of it, or the action is Rails' altogether and Rails counts every request.
+      inside = !at.nil? || cache_store["kind"] == "memory"
+      seen = nil
+      outer = @fn.deps.dup
+      @fn.deps.clear
       code, = lines do
         @fn.depth += 1
         if with.is_a?(Proc) && with.source_location[0].end_with?("metal/rate_limiting.rb")
+          nope("rate_limit counted in the process's own memory, with Rails' own answer past the limit") if inside
           emit "if true { fail cx.rt.elsewhere(\"over a rate limit that Rails answers itself\") }"
         else own.(with, "with") end
         @fn.depth -= 1
+      ensure
+        seen = @fn.deps.dup
+        @fn.deps.replace(outer.merge(seen))
       end
+      left = seen.keys.filter_map { |d| d[1] if d.is_a?(Array) && d[0] == :left }
+      nope("rate_limit counted in the process's own memory, with an answer past the limit that is Rails' (#{left.first})") if inside && left.any?
       emit "if #{count.code} is .Some(#{n}) {"
       emit "if #{n} > #{to} {"
       @fn.lines.concat(code)

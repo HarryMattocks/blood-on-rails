@@ -81,7 +81,8 @@ module Bor
     # One store is one thing however it is named where it is used (TRIED in its module, Turnstile::TRIED outside):
     # it has one number, and is told of by the name it was first met under.
     def mem_id(x, where) = (@mem_stores ||= {}.compare_by_identity)[x] ||= [@mem_stores.size + 1, where]
-    def mem_store(x, where, n = nil, there: true)
+    # `counting`: asked for by a rate limit, which only ever adds to a count of its own in it.
+    def mem_store(x, where, n = nil, there: true, counting: false)
       if held_map?(x)
         id, where = mem_id(x, where)
         held_fact(where, there)
@@ -96,6 +97,7 @@ module Bor
       held_fact(where, there)
       # Its size is kept: what would take it past that empties it first (Rt.own_room).
       (@mem_limits ||= {})[id] = (o[:size] || 32.megabytes).to_i
+      (counting ? (@mem_counts ||= {}) : (@mem_plain ||= {}))[id] = true
       V.new("0", [:mem_store, id])
     end
     # What the place holds is checked at each start: the same as at the build (`there` true); or, for a module's own
@@ -121,8 +123,12 @@ module Bor
       super
     end
     # The sizes of the stores, set at the start (they are among what each holds, which is the same there).
+    # A store that nothing but rate limits use holds counts of the requests this process answered, as a Rails
+    # process holds its own: a request Rails answered has counted in Rails' memory and changed nothing here, so the
+    # counts are kept over it. (Emptied, a limit would start again at every request handed over.)
+    def counted_only = (@mem_counts || {}).keys - (@mem_plain || {}).keys
     def learned
-      sizes = (@mem_limits || {}).map { |id, bytes| "cx.rt.own_limit_of(#{id}, #{bytes})" } + (@mem_steady || {}).keys.map { "cx.rt.own_steady_of(#{_1})" }
+      sizes = (@mem_limits || {}).map { |id, bytes| "cx.rt.own_limit_of(#{id}, #{bytes})" } + ((@mem_steady || {}).keys | counted_only).map { "cx.rt.own_steady_of(#{_1})" }
       return super if sizes.empty?
       super.sub("\ncx.facts.on = true\n") { "\n#{sizes.join("\n")}\ncx.facts.on = true\n" }
     end

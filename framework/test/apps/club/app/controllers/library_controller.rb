@@ -11,6 +11,17 @@ class LibraryController < ApplicationController
   rate_limit to: 3, within: 1.minute, by: -> { params[:who].presence || 7 }, store: KNOCKS, only: :quiet_door, with: -> { render plain: "Too many knocks", status: :too_many_requests }
   layout "library"
   # Counted in the cache, by the address the request came from; past the limit the answer is the controller's own.
+  # Counted in the process's own memory, with a "no" that compiled code cannot write whole (one branch of it is
+  # Rails'), or that is Rails' own: such a door is Rails' altogether, since Rails would not know the count.
+  rate_limit to: 2, within: 1.minute, store: KNOCKS, name: "side", only: :side_door, with: -> {
+    if params[:loud]
+      w = params[:wide] ? (Time.current - 1.day)..Time.current : Time.current.all_day
+      render plain: "Too loud, #{Seat.where(created_at: w).count}", status: :too_many_requests
+    else
+      render plain: "Too many at the side", status: :too_many_requests
+    end
+  }
+  rate_limit to: 2, within: 1.minute, store: KNOCKS, name: "back", only: :back_door
   rate_limit to: 3, within: 1.minute, only: :knock, with: -> { render plain: "Too many knocks from #{request.remote_ip}", status: :too_many_requests }
 
   def show
@@ -101,6 +112,11 @@ class LibraryController < ApplicationController
   def margin
   end
 
+  # A count and a once-only mark in a store of the process: Rails would not see them, so these are Rails' to answer.
+  def tally = render(plain: "tally #{KNOCKS.increment("tally", 1, expires_in: 1.minute)}")
+  def once = render(plain: KNOCKS.write("once", true, unless_exist: true) ? "first" : "again")
+  def side_door = render(plain: "in by the side")
+  def back_door = render(plain: "in by the back")
   def knock = render(plain: "Come in, #{request.remote_ip}")
 
   # A second limit, by the client's network rather than its address: an IPv6 line counts as its /64.

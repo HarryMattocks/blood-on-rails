@@ -226,6 +226,8 @@ for ua in ["Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.h
 for p in ["ring?stamp=1","ring","colours?stamp=x","guide?stamp=2&page=3","marks?stamp=1&known=1","export?as=csv&stamp=1","nowhere?stamp=1"]: go("library stamped "+p,get("/library/"+p))
 for p in ["recalled","recalled?n=1","recalled?n=1","recalled?forget=1","recalled"]: go("library "+p,get("/library/"+p))
 for i,p in enumerate(["quiet_door?who=ann"]*5+["quiet_door"]*4+["quiet_door?who=bo"]): go(f"library {p} {i}",get("/library/"+p))
+# A limit counted in the process's memory whose "no" is Rails' to write, in part or wholly: the door is Rails' altogether.
+for p in ["side_door","back_door","tally","once"]: rails_answers("library "+p+", counted here and refused by Rails",get("/library/"+p))
 # If-None-Match taken out of the request by the page, and put back: asked a second time with the first answer's etag.
 again=lambda p:(lambda c:c.ask("GET",p,h={"If-None-Match":dict(c.ask("GET",p)[1]).get("etag","none")}))
 for p in ["unread","unread?quiet=1","unread?quiet=1&take=1","unread?quiet=1&take=1&back=1","unread?take=1","unread?take=1&back=1","unread?back=1&quiet=1"]: go("library again "+p,again("/library/"+p)); go("library once "+p,get("/library/"+p))
@@ -300,7 +302,7 @@ def scoped(name):
         elif a[0]==b[0] and clean(a[2])==clean(b[2]): same+=1
         else: diff+=1; print("DIFFERENT scopes",name+q,"\n   rails",a[0],repr(clean(a[2])[:160]),"\n   blood",b[0],repr(clean(b[2])[:160]))
 LEFT=set()
-for _n in "each_block map_block times_block nested nested_outer helper_in_loop helper_twice partial_in_loop memo lambda_twice or_and_plus if_assign rescued_name case_arm retried while_loop until_loop loop_block outer_name".split(): scoped(_n)
+for _n in "each_block map_block times_block nested nested_outer helper_in_loop helper_twice partial_in_loop memo lambda_twice or_and_plus if_assign rescued_name case_arm retried while_loop until_loop loop_block outer_name chosen_range worked_status".split(): scoped(_n)
 if LEFT: print("scopes left to Rails:"," ".join(sorted(LEFT)))
 for p in ["pins","pins?without=lib","pins?without=a","pins?without=n","pins?without=l","pins?without=zz"]: go("library "+p,get("/library/"+p))
 for u in ["Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:100.0) Gecko/20100101 Firefox/100.0","Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"]:

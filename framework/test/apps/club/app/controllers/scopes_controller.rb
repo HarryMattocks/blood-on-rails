@@ -85,6 +85,18 @@ class ScopesController < ApplicationController
     render plain: out.join(", ")
   end
 
+  # A range chosen by a test, its ends times: the compiler holds a range as two ends, so this is Rails' to answer.
+  def chosen_range
+    window = @n.positive? ? (Time.current - @n.days)..(Time.current + @n.days) : Time.current.all_day
+    render plain: Seat.where(created_at: window).count.to_s
+  end
+
+  # A status that is worked out and may be nil (`status:` alone is the local of that name).
+  def worked_status
+    status = @n.positive? ? 400 + @n : nil
+    render plain: "said #{status.inspect}", status:
+  end
+
   def rescued_name
     out = []
     [ 1, 2, 3 ].each do |i|

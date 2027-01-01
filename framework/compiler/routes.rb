@@ -142,6 +142,8 @@ module Bor
             end
             out << "cx.rt.own = #{@app.routes.index { _1.equal?(r) } || 4_294_967_295}"
             out << "cx.rt.worth(#{@route_no = (@route_no || -1) + 1})?" if f[0]
+            # Which action this is, for the log: an answer that comes back with no status names it (build.rb).
+            out << "cx.rt.action = #{q("#{r.controller}##{r.action}")}" if f[0]
             # The health page: its body, and what its callbacks add (Rails 8.2's forgery protection, to Vary).
             site = !f[0] && defined?(Rails::HealthController) && Rails::HealthController._process_action_callbacks.any? { _1.kind == :after && _1.filter == :append_sec_fetch_site_to_vary_header }
             # Rails' render_up answers in html or json, the first of the request's formats it has (respond_to): json,
