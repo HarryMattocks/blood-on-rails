@@ -347,7 +347,7 @@ class LedgerController < ApplicationController
         TidyJob.perform_later(params[:id].to_i)
         TidyJob.set(wait: 5.minutes, queue: :slow, priority: 3).perform_later(7)
         NoteJob.perform_later(Entry.find(params[:id]), params[:text].to_s, :sym, nil, true, [ 1, "two" ], { a: 1, "b" => "x" }, note: params[:note], at: 2)
-        ops = params[:text].to_s.split.map { |w| { op: w, size: w.size, far: (w.size > 3 ? 1.5 : nil) } }
+        ops = params[:text].to_s.split.map { |w| { op: w, size: w.size, far: (w.size > 3 ? w.size * 2 : nil) } }
         NoteJob.perform_later(Entry.find(params[:id]), "made", ops, ops.to_h { |o| [ o[:op], o[:size] ] }, ops.first || {})
         NoteJob.set(wait: 0).perform_later(Entry.find(params[:id]), "at once")
         PasswordsMailer.reset(User.find(1)).deliver_later
