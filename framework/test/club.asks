@@ -126,6 +126,7 @@ for _a in [None,"text/html","application/json","text/plain","image/png","text/ht
            "*/*;q=0.1, text/html","text/xml, application/xml","application/rss+xml, application/xml","text/xml;q=0.5, text/html;q=0.6","application/xml;q=0.9, application/atom+xml;q=0.9, text/html;q=0.1","text/html;level=1, application/json"]:
     go("the format as a text, "+str(_a), lambda c,a=_a:c.ask("GET","/ways/format_name",h=({"Accept":a} if a is not None else {})))
 go("a hash by identity", get("/ways/seen"))
+go("times in formats of the app's own", get("/ways/stamped"))
 for _n in ["1","1","2","1","2","3"]: go("a page the process keeps "+_n, get("/ways/desk?n="+_n))
 for _q in ["", "?n=1", "?n=2&drop=1", "?n=3&drop=1&again=1", "?again=1"]: go("the whole session "+_q, get("/ways/sessioned"+_q))
 _jar = "plain=a%20b; other=x+y; plain=second;noeq;  bad=%zz; sp=1 ; uni=%C3%A9;;last=%3Cb%3E"
