@@ -31,6 +31,28 @@ module Bor
       ws if ws.size.between?(1, 12) && ws.all? { _1.is_a?(Symbol) || _1.is_a?(String) }
     end
 
+    # What is put into a text that is being built as it lies. Anything else has its words made before that text is
+    # begun: made in the middle, they would be written into it as well, and stand there twice.
+    AS_IT_LIES = %i[str safe sym int nil bool float never].freeze
+    def lies_plain?(t) = any?(t) ? kinds_of(t).all? { lies_plain?(_1) } : AS_IT_LIES.include?(bare(t))
+    def ready(p)
+      r = super
+      return r if !r.is_a?(V) || r.parts || r.code.nil? || lies_plain?(r.type)
+      return fan(held(r)) { |x| x.type == :nil ? from_ruby("") : settle(V.new(nil, :str, nil, [ready(x)])) } if any?(r.type)
+      said = ->(x) { w = to_text(x); w.type == x.type && !w.parts ? nil : settle(w) }
+      return said.(r) || r unless opt?(r.type)
+      r = held(r)
+      x, out = tmp, tmp
+      code, w = lines { @fn.depth += 1; z = said.(V.new(x, r.type[1])); @fn.depth -= 1; z }
+      return r if w.nil?
+      emit "let #{out}: Option<rt.S> = .None"
+      emit "if #{r.code} is .Some(#{x}) {"
+      @fn.lines.concat(code)
+      emit "#{out} = .Some(#{w.code})"
+      emit "}"
+      V.new(out, [:opt, :str])
+    end
+
     def list_call(me, n, args, used)
       case n.name
       when :push, :append

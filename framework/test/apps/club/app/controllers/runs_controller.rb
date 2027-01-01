@@ -8,6 +8,7 @@ class RunsController < ApplicationController
     @lines = [ runs.placed, runs.turned, runs.groups.map { [ _1.name, _1.members ] }, runs.by_name, runs.sums, runs.flags(params[:n].to_i), runs.told.map { |k, h| [ k, h.to_a ] },
       runs.pushed(params[:more], params[:extra].to_s.split(",")), runs.runs, runs.ends, runs.found, runs.later, runs.based, runs.given_words ].map(&:inspect)
     @lines << runs.asked(@key).inspect if Runs::READERS.key?(@key)
+    @lines << Runs.told_of(params[:at].to_s.split(",", -1))
     first = Article.order(:id).first
     @lines << runs.newest([ first&.created_at, (first.updated_at if first && params[:n]) ]).positive?.to_s
     @loaded = [ first, Entry.order(:id).first ].compact.map { |r| [ r.association(:user).loaded?, r.user&.id, r.association(:user).loaded? ] }

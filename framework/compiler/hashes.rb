@@ -1704,10 +1704,10 @@ module Bor
         at_ = tmp
         first = tmp
         me = list_call(me, Rewritten.new(n, [], Blk.new(nil, nil, ->(x, *) { worded(real(x)) }), :map), [], used) if wordy?(elem(real_type(me) == me.type ? me : real(me).then { |m| me = m }))
-        # A JSON value's text may have to be made (a text written with \" in it): that cannot be done inside the text
+        # A JSON value's text may have to be made (a text written with \" in it), an address's always is: that cannot be done inside the text
         # being built, so the texts are made first and joined after.
         kinds = ->(t) { any?(t) ? kinds_of(t).flat_map { kinds[_1] } : opt?(t) ? kinds[t[1]] : arr?(t) ? kinds[t[1]] : tup?(t) ? t[1].flat_map { kinds[_1] } : [t] }
-        if real_type(me).is_a?(Array) && kinds[real_type(me)].include?(:json)
+        if real_type(me).is_a?(Array) && kinds[real_type(me)].any? { |t| !Runs::AS_IT_LIES.include?(t) }
           texts = new_list(:str)
           gather_text = ->(x) do
             x = real(x)

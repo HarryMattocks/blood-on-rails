@@ -43,5 +43,14 @@ class Runs
   def based = @words.map { |w| [ w.to_i, w.to_i(16), w.to_i(2), w.to_i(36), w.length.to_s(2), (w.to_i(36) - 99).to_s(16) ] }
   def kinds_of(given) = given.map { |k, v| "#{k.inspect}=#{v}#{"!" if k == "era"}" }.join(" ")
   def given_words = [ kinds_of("era" => @words.size), kinds_of("era" => 1, old: 2), kinds_of(era: 1), kinds_of({ "era" => 3 }) ]
+  # An address inside a text, one there may not be, and several joined.
+  def self.address(said) = (IPAddr.new(said) if said.present?)
+  def self.told_of(words)
+    at = address(words.first)
+    kept = words.compact_blank.map { |w| address(w) }
+    "from #{at} (#{kept.first}) by #{kept.join(", ")}"
+  rescue IPAddr::Error
+    "no address"
+  end
   def newest(times) = (times.compact.max || Time.at(0)).to_i
 end
