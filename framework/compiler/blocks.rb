@@ -273,6 +273,9 @@ module Bor
       V.new(t.code, t.type)
     end
     # What the compiler holds under a name is only there on the path that gave it.
+    # `it` in a block that names nothing: what it was given first, from Ruby 3.4 (the app's Ruby is the compiler's);
+    # before, it is a call of a method named it.
+    def on_it_local_variable_read_node(n) = Gem::Version.new(RUBY_VERSION) >= Gem::Version.new("3.4") && @fn.vars.key?(:it) ? @fn.vars[:it] : nope("`it` here", n)
     def on_local_variable_read_node(n)
       v = @fn.vars[n.name]
       at = v && @static_at && @static_at[v]
