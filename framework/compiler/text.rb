@@ -542,6 +542,12 @@ module Bor
           v = expr(args[0])
           return V.new(nil, :regex, Regexp.new(v.lit, *args[1..].map { expr(_1).lit })) if v.lit.is_a?(String) && args[1..].all? { !expr(_1).lit.nil? }
           return v if v.type == :regex && args.size == 1
+        # Regexp.last_match is `$~`: what the pattern last matched in this method; with a number, that part of it.
+        when :last_match
+          m = @fn.vars[:__match] || NIL
+          return m if args.empty?
+          i = args.size == 1 ? expr(args[0]).lit : nil
+          return m.equal?(NIL) ? NIL : safe_block(settle(m)) { |x| group(x, i) } if i.is_a?(Integer)
         when :union
           vs = args.size == 1 ? expr(args[0]).lit : args.map { expr(_1).lit }
           return V.new(nil, :regex, Regexp.union(*vs)) if vs.is_a?(Array) && vs.all? { _1.is_a?(String) || _1.is_a?(Regexp) }
