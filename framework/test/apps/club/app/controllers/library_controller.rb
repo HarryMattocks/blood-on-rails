@@ -115,6 +115,12 @@ class LibraryController < ApplicationController
   # A count and a once-only mark in a store of the process: Rails would not see them, so these are Rails' to answer.
   def tally = render(plain: "tally #{KNOCKS.increment("tally", 1, expires_in: 1.minute)}")
   def once = render(plain: KNOCKS.write("once", true, unless_exist: true) ? "first" : "again")
+  # A hash read from JSON, merged with one written here whose keys are made texts: a text and a list of texts under them.
+  def json_merged
+    was = JSON.parse('{"a":1,"source":"old","kept":[true,null]}')
+    details = { source: "blocked_terms", terms: params[:w].to_s.split(","), n: params[:w].to_s.size }
+    render plain: JSON.generate(was.merge(details.stringify_keys))
+  end
   def side_door = render(plain: "in by the side")
   def back_door = render(plain: "in by the back")
   def knock = render(plain: "Come in, #{request.remote_ip}")

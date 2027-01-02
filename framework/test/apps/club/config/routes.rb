@@ -149,6 +149,7 @@ Rails.application.routes.draw do
   get "scopes/squeezed" => "scopes#squeezed"
   get "library/tally" => "library#tally"
   get "library/once" => "library#once"
+  get "library/json_merged" => "library#json_merged"
   get "library/side_door" => "library#side_door"
   get "library/back_door" => "library#back_door"
   get "seats/take" => "seats#take"

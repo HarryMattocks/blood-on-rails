@@ -92,7 +92,15 @@ module Bor
         end
         return V.new(acc, :json)
       end
-      v = settle(expr(arg))
+      v = expr(arg)
+      # A hash the compiler holds, its keys written texts (`{ source: "x", terms: }.stringify_keys`): pair by pair.
+      if v.type == :options && v.lit.is_a?(Hash)
+        nope("merge of a JSON value with keys that are not written texts", n) unless v.lit.keys.all?(String) && v.lit.values.all? { _1.is_a?(V) }
+        acc = text("{}")
+        v.lit.each { |k, x| acc = hold("rt.w_json_put(mut cx.rt, #{acc}, #{text(k)}, #{json_piece(settle(x), n)})?", :json).code }
+        return V.new(acc, :json)
+      end
+      v = settle(v)
       # Ruby has its own error for a hash merged with nil: Rails raises it.
       v = hold("(#{v.code} ?? fail cx.rt.elsewhere(\"a hash merged with nil\"))", :json) if v.type == [:opt, :json]
       nope("merge of a JSON value with #{show(v.type)}", n) unless v.type == :json
@@ -114,6 +122,13 @@ module Bor
       end
       # One of several kinds: each as JSON says it.
       return fan(held(v)) { |x| V.new(json_piece(x, n), [:opt, :str]) }.code if any?(t)
+      # A list: each of its things as JSON says it, in their order.
+      if arr?(t)
+        return "Option.Some(#{text("[]")})" if void?(t[1])
+        vs = new_list([:opt, :str])
+        walk(held(v)) { |x| emit "#{slot(arrays([:opt, :str]), vs)}.push(#{x.type == :nil ? "Option<rt.S>.None" : json_piece(x, n)})" }
+        return hold("Option.Some(rt.w_json_list(mut cx.rt, #{slot(arrays([:opt, :str]), vs)}.clone()))", [:opt, :str]).code
+      end
       # A hash with texts or symbols for keys: its pairs, in their order.
       if hash?(t)
         return "Option.Some(#{text("{}")})" if void?(t[1])
