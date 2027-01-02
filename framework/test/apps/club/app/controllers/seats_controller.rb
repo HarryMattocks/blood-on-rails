@@ -34,6 +34,19 @@ class SeatsController < ApplicationController
     render plain: "#{done} #{JSON.generate(Round.find(round.id).marks)} #{Round.find(round.id).name}"
   end
 
+  # A counter kept on the seat: a cheer made counts up, one taken back counts down, and the seat gone takes its cheers.
+  def cheer
+    seat = Seat.find_by!(name: params[:name].to_s)
+    on = seat.cheer!(params[:who].to_s)
+    render plain: "#{on} #{seat.cheers_count} #{seat.cheers.count} v#{seat.lock_version}"
+  end
+
+  def gone
+    seat = Seat.find_by!(name: params[:name].to_s)
+    seat.destroy!
+    render plain: "gone, #{Cheer.where(seat_id: seat.id).count} cheers left"
+  end
+
   def show
     render plain: line(Seat.find_by!(name: params[:name].to_s))
   end

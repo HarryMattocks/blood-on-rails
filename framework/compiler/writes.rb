@@ -77,7 +77,7 @@ module Bor
           elsif m.respond_to?(:audited_options) then "audits of every change (the audited gem), which are Rails' to write"
           elsif m.default_scopes.any? then "a default scope"
           elsif (r = m.reflect_on_all_associations.find { _1.options[:autosave] && !rails_own?(_1) }) then "the association #{r.name}, which is saved with it"
-          elsif (r = m.reflect_on_all_associations(:belongs_to).find { _1.options[:counter_cache] }) then "a counter kept on #{r.name}"
+          elsif (r = m.reflect_on_all_associations(:belongs_to).find { _1.options[:counter_cache] && uncountable(_1) }) then "a counter kept on #{r.name}: #{uncountable(r)}"
           elsif (r = m.reflect_on_all_associations(:belongs_to).find { _1.options[:touch] && untouchable(_1) }) then "belongs_to #{r.name}, touch: true: #{untouchable(r)}"
           elsif (k = all.find { |x| !x.default.nil? && ![String, Integer, Float, TrueClass, FalseClass, Array, Hash].any? { |t| x.default.is_a?(t) } }) then "the column #{k.name}, whose default the database works out"
           elsif (k = cols(c).find { !_1.default.nil? && !_1.type.is_a?(Array) && !%i[str bool int float json decimal].include?(_1.type) }) then "the column #{k.name}, a #{k.type} with a default"
@@ -155,6 +155,53 @@ module Bor
                  else nil end
           [k.name, plain && code ? code : nil]
         end.to_h
+      end
+    end
+    # Why the counter a belongs_to keeps on its parent (counter_cache:) cannot be kept here, or nil.
+    def uncountable(r)
+      o = r.options[:counter_cache]
+      return "it is not counted yet (active: false)" if o.is_a?(Hash) && o[:active] == false
+      return "it may be of several kinds" if r.polymorphic?
+      return "it is touched as well" if r.options[:touch]
+      return "a key of its own" if r.options[:primary_key]
+      to = r.klass.name
+      return "its table is not known" unless @app.tables.key?(r.klass.table_name)
+      col = r.counter_cache_column.to_s
+      return "#{col} is no whole number of #{to}" unless cols(to).any? { _1.name == col && _1.type == :int }
+      # Destroyed with its parent, a record does not count down: which way a record goes is not told apart here.
+      back = r.klass.reflect_on_all_associations.find { |x| %i[has_many has_one].include?(x.macro) && x.klass == r.active_record && %i[destroy destroy_async].include?(x.options[:dependent]) rescue false }
+      return "#{to} destroys these with itself (#{back.name})" if back
+      nil
+    rescue Unsupported, NameError => e
+      e.message
+    end
+    # belongs_to ..., counter_cache: the parent's count goes up by one when a record is made and down by one when a row
+    # was deleted, by a statement of its own that only adds to the number (COALESCE(count, 0) + 1: no callbacks, no
+    # time of change; a lock's version goes up with it). A parent the record holds in memory counts along. A record that changes
+    # parent moves the count from one to the other in Rails: that is Rails' to do.
+    def count_parents(c, me, how)
+      a = row(me)
+      @app.model(c).reflect_on_all_associations(:belongs_to).select { _1.options[:counter_cache] }.each do |r|
+        to, col, fk = r.klass.name, r.counter_cache_column.to_s, r.foreign_key.to_s
+        if how == :changed
+          emit "if m.has(#{bit(c, fk)}) { fail cx.rt.elsewhere(#{q("a counter kept on #{r.name}, given another #{r.name}")}) }"
+          next
+        end
+        by = how == :made ? 1 : -1
+        emit "if #{a}.c_#{fk} is .Some(_)#{" && gone_rows > 0" if how == :gone} {"
+        st = tmp
+        # (a parent with a lock by version has its version raised by one with the count, as update_counters does;
+        # the parent held in memory keeps the version it was read with, as in Rails)
+        lk = lock_col(to)
+        emit "let #{st}: u64 = cx.rt.sql(#{text(%(UPDATE #{tq(to)} SET "#{col}" = COALESCE("#{col}", 0) + ?#{%(, "#{lk}" = COALESCE("#{lk}", 0) + 1) if lk} WHERE #{cq(to, "id")} = ?))})?"
+        emit "cx.rt.bind(#{st}, 1, rt.Bind.Int(#{by < 0 ? "0 - 1" : "1"}))"
+        emit "cx.rt.bind(#{st}, 2, rt.int_bind(#{a}.c_#{fk}))"
+        emit "cx.rt.run(#{st})?"
+        emit "cx.w.wrote += 1"
+        if belongs(c).any? { _1.name == r.name }
+          emit "if #{a}.a_#{r.name} is .Some(p) { #{pool(to)}[p.to_u64()].c_#{col} = .Some((#{pool(to)}[p.to_u64()].c_#{col} ?? 0) + #{by < 0 ? "(0 - 1)" : "1"}) }"
+        end
+        emit "}"
       end
     end
     # Why the parent of a belongs_to with touch: true cannot be touched here, or nil.
@@ -599,6 +646,7 @@ module Bor
         emit "let m = #{w_dirty(c)}(mut cx, me)?"
         emit "if m.any() {"
         emit "if m.has(#{cols(c).index { _1.name == "id" }}) { fail cx.rt.elsewhere(\"a record given another id\") }" if cols(c).any? { _1.name == "id" }
+        count_parents(c, me, :changed)
         # A lock by version (ActiveRecord::Locking::Optimistic): the version goes up by one with whatever else is
         # written, and the row is written only where the version it was read with still stands.
         if (lk = lock_col(c))
@@ -648,6 +696,7 @@ module Bor
         emit "cx.w.built_now(#{owner(me)})"
         applied(c, me, "m", true)
         run_hooks(c, :create, :after, me)
+        count_parents(c, me, :made)
         emit "}"
         run_hooks(c, :save, :after, me)
         touch_parents(c, me, :saved)
@@ -803,8 +852,10 @@ module Bor
         emit "cx.rt.bind(st, 2, rt.Bind.Int(#{a}.c_#{lk} ?? 0))" if lk
         emit "cx.rt.run(st)?"
         emit "if rt.w_changed(cx.rt) == 0 { fail cx.rt.raise(.Stale, #{q("Attempted to destroy a stale object: #{c}.")}) }" if lk
+        emit "let gone_rows = rt.w_changed(cx.rt)"
         emit "cx.w.wrote += 1"
         emit "#{a}.gone = true"
+        count_parents(c, me, :gone)
         run_hooks(c, :destroy, :after, me)
         touch_parents(c, me, :gone)
         enroll(c, me, "3")

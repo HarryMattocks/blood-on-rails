@@ -334,12 +334,25 @@ def scoped(name):
         elif a[0]==b[0] and clean(a[2])==clean(b[2]): same+=1
         else: diff+=1; print("DIFFERENT scopes",name+q,"\n   rails",a[0],repr(clean(a[2])[:160]),"\n   blood",b[0],repr(clean(b[2])[:160]))
 LEFT=set()
-for _n in "each_block map_block times_block nested nested_outer helper_in_loop helper_twice partial_in_loop memo lambda_twice or_and_plus if_assign rescued_name case_arm retried while_loop until_loop loop_block outer_name chosen_range worked_status packed names_and_rest keyed loaded_either random_word".split(): scoped(_n)
+for _n in "each_block map_block times_block nested nested_outer helper_in_loop helper_twice partial_in_loop memo lambda_twice or_and_plus if_assign rescued_name case_arm retried while_loop until_loop loop_block outer_name chosen_range worked_status packed names_and_rest keyed loaded_either random_word digest_either".split(): scoped(_n)
 for p in ["take?name=mv","move?name=mv&to=7","move?name=mv&to=9&rename=1","move?name=mv&to=3","move?name=mv-moved&to=4","move?name=nobody&to=1&rename=1"]: go("seats "+p,get("/seats/"+p))
 for p in ["shelve?id=1&to=archived","shelve?id=1&to=published&rename=1","shelve?id=1&to=draft","shelve?id=99999&to=draft&rename=1"]: go("seats "+p,get("/seats/"+p))
 # (a JSON column is written by compiled code on PostgreSQL only)
 if os.environ.get("BOR_CLUB_PG"):
     for p in ["remark?by=one","remark?by=two&rename=1","remark?by="]: go("seats "+p,get("/seats/"+p))
+# A counter kept on the parent (belongs_to, counter_cache): a cheer counts up, taken back it counts down; four who
+# cheer at once are four; the seat gone takes its cheers with it.
+for p in ["take?name=ch","cheer?name=ch&who=ann","cheer?name=ch&who=bo","cheer?name=ch&who=ann","cheer?name=ch&who=ann","show?name=ch","cheer?name=nobody&who=x","cheer?name=ch&who="]: go("seats "+p,get("/seats/"+p))
+def _cheers(c):
+    import threading
+    def one(w):
+        k=C(c.p); k.jar=dict(c.jar); k.ask("GET","/seats/cheer?name=ch&who="+w)
+    ts=[threading.Thread(target=one,args=(w,)) for w in ("cy","di","ed","flo")]; [t.start() for t in ts]; [t.join() for t in ts]
+    return c.ask("GET","/seats/cheer?name=ch&who=last")[2]
+_a,_b=_cheers(A),_cheers(B)
+if _a==_b and _a.startswith("true 7 7"): same+=1
+else: diff+=1; print("DIFFERENT seats, four cheers at once\n   rails",repr(_a[:60]),"\n   blood",repr(_b[:60]))
+for p in ["gone?name=ch","show?name=ch"]: go("seats "+p,get("/seats/"+p))
 for _w in ["","plonker","dozy+git,pl%22onk,%C3%A9"]: go("a JSON hash merged with a written one "+_w,get("/library/json_merged?w="+_w))
 for _q in ["?w=12&n=-7","?w=+12+&n=%2B3","?w=12abc&n=","?w=1.5&n=x","?w=&n=99999999999"]: go("Integer in base ten "+_q,get("/scopes/base_ten"+_q))
 for _q in ["?w=010&n=1","?w=1_000&n=1","?w=0x1f&n=1"]: rails_answers("Integer in base ten, written in a way of Ruby "+_q,get("/scopes/base_ten"+_q))

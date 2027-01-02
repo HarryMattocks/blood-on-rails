@@ -145,6 +145,12 @@ class ScopesController < ApplicationController
   # demodulize: the last name of a text written like a constant's path.
   def last_name = render(plain: [ @w.demodulize, "#{@w}::Inner::Leaf".demodulize, "A::#{@w}".demodulize, ":#{@w}:".demodulize ].join("|"))
 
+  # A digest of a text that is a plain text on one path and one made safe for a page on the other.
+  def digest_either
+    id = @n.odd? ? @w : ERB::Util.html_escape(@w)
+    render plain: Digest::SHA256.hexdigest(id.to_s).first(16)
+  end
+
   def rescued_name
     out = []
     [ 1, 2, 3 ].each do |i|

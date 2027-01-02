@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2027_01_01_120000) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_02_120000) do
   create_table "action_text_rich_texts", force: :cascade do |t|
     t.text "body"
     t.datetime "created_at", null: false
@@ -68,6 +68,15 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_120000) do
     t.date "opened_on"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+  end
+
+  create_table "cheers", force: :cascade do |t|
+    t.integer "seat_id", null: false
+    t.string "who", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["seat_id", "who"], name: "index_cheers_on_seat_id_and_who", unique: true
+    t.index ["seat_id"], name: "index_cheers_on_seat_id"
   end
 
   create_table "comments", force: :cascade do |t|
@@ -161,6 +170,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_120000) do
     t.integer "lock_version", default: 0, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.integer "cheers_count", default: 0, null: false
   end
 
   create_table "stamps", force: :cascade do |t|
