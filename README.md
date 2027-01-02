@@ -7,7 +7,7 @@ It is early and experimental.
 | | Compiled | The rest |
 |---|---|---|
 | **What** | A route, its callbacks, queries and templates, turned into machine code at build time | Your Rails app as it is, with its gems |
-| **Speed** | 14 to 20 times Rails with YJIT on our test site, 3.0 to 4.5 times on a large app | The same as Rails with YJIT |
+| **Speed** | 14 to 20 times Rails with YJIT on our test site, 3.2 to 5.1 times on a large app | The same as Rails with YJIT |
 | **Runs on** | Blood | Ruby, or our own [Ruby engine](#no-ruby-at-all) written in Blood |
 
 One server holds both. `bor check` says which routes are compiled, and why the others are not. Nothing has to be rewritten to start, and each route that compiles is a step away from Ruby.
@@ -72,28 +72,28 @@ This table has said 19 to 31 times. The site now has a dozen middleware of its o
 
 | Page | Blood | Rails | |
 |---|---|---|---|
-| Sign-in form | 443 | 99 | 4.5× |
-| Schedule | 233 | 61 | 3.8× |
-| Event, draw | 204 | 53 | 3.9× |
-| Event, results | 137 | 45 | 3.1× |
-| Match page | 73 | 22 | 3.4× |
+| Sign-in form | 500 | 98 | 5.1× |
+| Schedule | 238 | 61 | 3.9× |
+| Event, draw | 213 | 53 | 4.0× |
+| Event, results | 143 | 45 | 3.2× |
+| Match page | 75 | 22 | 3.5× |
 
-The ten range from 3.0 to 4.5 times, with a mean of 3.7. In a mix of nine of them where Ruby answers one request in ten it is 3.4 times, and one in five, 3.0.
+The ten range from 3.2 to 5.1 times, with a mean of 4.0. In a mix of nine of them where Ruby answers one request in ten it is 3.5 times, and one in five, 3.3.
 
-What it answers was compared with Rails at one commit, 09613d3: status, headers and body, and for forms the rows they write.
+What it answers was compared with Rails at one commit, 66632fb: status, headers and body, and for forms the rows they write.
 
 | | Compared | The same | Answered by compiled code |
 |---|---|---|---|
 | Pages, signed out | 400 | 400 | 365 |
 | Pages, signed in, no paid plan | 400 | 400 | 295 |
-| Pages, a paying member | 392 | 392 | 266 |
+| Pages, a paying member | 392 | 392 | 267 |
 | Pages in six languages | 180 | 180 | 52 |
-| Pages of five accounts: paying, on trial, lapsed, no plan, new | 750 | 743 | about a third |
-| Their forms, video starts and beats | 438 | 426 | part |
+| Pages of five accounts: paying, on trial, lapsed, no plan, new | 750 | 746 | about a third |
+| Their forms, video starts and beats | 438 | 438 | part |
 | Admin pages | 300 | 295 | 0 |
 | Admin forms | 162 | 162 | 7 |
 
-Ruby answers the rest. Of the 24 that differ, 22 show an id one higher, skipped when a request was handed to Ruby after an insert, and 2 a clock read a second apart. The signed-in pages were built in halves, so many of those Ruby answered are routes left out of a half.
+Ruby answers the rest. Of the 9 that differ, 4 show a clock read a second apart, and the 5 admin pages an id one higher, skipped when a request was handed to Ruby after an insert. The signed-in pages were built in halves, so many of those Ruby answered are routes left out of a half.
 
 Not shown: 15 kinds of admin form that send, call out or end a session, a trial cut off in the middle of a live, and real traffic. The app was a sealed copy with test data.
 

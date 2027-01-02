@@ -13,7 +13,7 @@ Two measures, kept apart:
 |---|---|
 | Rails 8 apps, SQLite and PostgreSQL, C gems, jobs, WebSockets | Works |
 | A new app: `rails new`, two scaffolds, `rails g authentication` | Every route the app writes is compiled. 103 requests, signed in and out, gave the same as Rails |
-| Two large private apps (94,000 and 161,000 lines of Ruby) | Work, the first with its compiled routes in front. The last round on the first, at one commit: 1,372 pages signed out, as a paying member and without a plan and in six languages, all the same as Rails; five accounts, admin pages and forms the same but for a skipped id and a clock ([the table](../README.md)) |
+| Two large private apps (94,000 and 161,000 lines of Ruby) | Work, the first with its compiled routes in front. The last round on the first, at one commit: 1,372 pages signed out, as a paying member and without a plan and in six languages, all the same as Rails; 600 forms and writes the same; pages of five accounts and of the admin the same but for a skipped id and a clock ([the table](../README.md)) |
 | [Campfire](https://github.com/basecamp/once-campfire), on Ruby 4.0 and Rails 8.2 alpha | Works under `bor server`: sign-in, rooms, messages, uploads, search, WebSockets. Of 105 requests compared, compiled code answers 63, the same as Rails, and Ruby the rest |
 | Ruby 3.4 and 4.0 | Little tested with the compiler. The Blood engine is Ruby 3.3 |
 | macOS on Apple silicon | The test site, a new app and Campfire's compiled pages give the same as Rails |

@@ -164,7 +164,7 @@ We also compiled ordinary Ruby ahead of time inside the engine. Small loops beca
 
 ## Proof
 
-`framework/test/compare.py` sends the same requests to Rails and to the compiled app, each with its own copy of the database, and compares status, headers and body: pages, forms, wrong tokens, bad input, signed in and signed out. Times, tokens and ids are the only differences allowed. The club site gives 2,753 answers of 2,753 on SQLite and 2,813 of 2,813 on PostgreSQL (at 09613d3), with middleware of its own in the stack, a policy with a nonce, `config.hosts` and constants made from `ENV`.
+`framework/test/compare.py` sends the same requests to Rails and to the compiled app, each with its own copy of the database, and compares status, headers and body: pages, forms, wrong tokens, bad input, signed in and signed out. Times, tokens and ids are the only differences allowed. The club site gives 2,828 answers of 2,828 on SQLite and 2,877 of 2,877 on PostgreSQL (at 6170220), with middleware of its own in the stack, a policy with a nonce, `config.hosts` and constants made from `ENV`.
 
 Large apps are checked in sealed copies, with no network, on two databases made alike: every page a crawler finds from the first one, signed out, as a member and as an admin, and the forms on them. The last such run: 3,600 pages in all and 287 forms sent. One list whose order the app leaves open came in another order; nothing else differed but clocks and random tokens, in the pages or in the 161 tables afterwards. Such a run first proves that it is signed in: once it was not, and a member and an admin got the same pages.
 
