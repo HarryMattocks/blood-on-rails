@@ -598,6 +598,14 @@ module Bor
       b = V.new("0", :never) if b.lit.is_a?(StandardError)
       @fn.depth -= 1
       a, b = blend(a, b)
+      # `found || {}`: the empty hash written out stands for an empty one of the kind the left side is, made in
+      # its own arm. (Taken as a hash only the compiler holds, it asked the left side to be one too.)
+      if !stop_on_false && b.type == :options && b.lit.is_a?(Hash) && b.lit.empty? && respond_to?(:hash_new, true) && (ht = opt?(a.type) ? a.type[1] : a.type).is_a?(Array) && ht[0] == :hash
+        @fn.depth += 1
+        more, b = lines { hash_new(ht[1], ht[2]) }
+        @fn.depth -= 1
+        code.concat(more)
+      end
       ta = !stop_on_false && opt?(a.type) && a.type[1] != :bool ? a.type[1] : a.type
       return b if a.type == :nil && !stop_on_false && code.empty?
       t = join(a.type == :nil ? nil : ta, b.type)

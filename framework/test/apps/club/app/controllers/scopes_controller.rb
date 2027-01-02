@@ -160,6 +160,9 @@ class ScopesController < ApplicationController
     render plain: "#{first} #{@names.fetch(key) { "not kept" }} #{Rails.cache.object_id == Rails.cache.object_id}"
   end
 
+  # `found || {}` where what is found is a hash with a hash in it, or nothing: merged into an answer.
+  def found_or_empty = render(json: { status: "ok", n: @n }.merge(pushed(@n) || {}))
+
   def rescued_name
     out = []
     [ 1, 2, 3 ].each do |i|
@@ -247,6 +250,7 @@ class ScopesController < ApplicationController
   end
 
   private
+    def pushed(n) = n.odd? ? { push: { url: "u#{n}", key: nil } } : nil
     # (given more than it names, so that it is written out where it is called)
     def word_for(direction, pressed, **more)
       look = "hot" if direction == "up" && pressed != "up"
