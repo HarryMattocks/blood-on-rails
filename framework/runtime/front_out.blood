@@ -6,6 +6,8 @@ namespace front
 pub struct Config {
     target: u16, port: u16,
     cache_size: u64, max_item: u64, sendfile: bool, gzip: bool, guard: bool, jitter: u64, max_body: u64,
+    // The Thruster the app bundles, as major * 10000 + minor * 100 + patch (its Gemfile.lock); the newest where none.
+    thruster: u64,
     bad_gateway: Option<Vec<u8>>,
     idle_ns: u64, read_ns: u64, write_ns: u64, wait_ns: u64,
     forward: bool, log: bool, debug: bool,
@@ -55,7 +57,7 @@ pub struct Out {
     h: Headers, wrote: bool, code: u16, sent: Headers, length: i64, pre: std.bytes.Bytes, head_sent: bool, chunking: bool,
     close: bool, head_only: bool, minor: u8, keep10: bool, wants_close: bool, done: bool, body_out: u64, hijacked: bool,
     // compression
-    enc: u8, z_code: u16, z_wrote: bool, z_buf: std.bytes.Bytes, z_ignore: bool, z_on: bool, z: u64, z_started: bool, pad: str, jitter: u64, z_hold: bool, z_all: std.bytes.Bytes, hold_max: u64, lasting: bool, guard: bool,
+    enc: u8, z_code: u16, z_wrote: bool, z_buf: std.bytes.Bytes, z_ignore: bool, z_on: bool, z: u64, z_started: bool, pad: str, jitter: u64, z_hold: bool, z_all: std.bytes.Bytes, hold_max: u64, lasting: bool, guard: bool, vary_again: bool,
     // X-Sendfile
     sendfile: bool, sf_wrote: bool, sending: bool, file: Option<Sending>,
     // the cache
@@ -73,7 +75,7 @@ pub fn Out.new() -> Out {
         tx: std.bytes.Bytes.new(), status: 200, written: 0,
         h: Headers.new(), wrote: false, code: 0, sent: Headers.new(), length: 0 - 1, pre: std.bytes.Bytes.new(), head_sent: false, chunking: false,
         close: false, head_only: false, minor: 1, keep10: false, wants_close: false, done: false, body_out: 0, hijacked: false,
-        enc: ENC_NONE, z_code: 0, z_wrote: false, z_buf: std.bytes.Bytes.new(), z_ignore: false, z_on: false, z: 0, z_started: false, pad: "", jitter: 0, z_hold: false, z_all: std.bytes.Bytes.new(), hold_max: 0, lasting: false, guard: false,
+        enc: ENC_NONE, z_code: 0, z_wrote: false, z_buf: std.bytes.Bytes.new(), z_ignore: false, z_on: false, z: 0, z_started: false, pad: "", jitter: 0, z_hold: false, z_all: std.bytes.Bytes.new(), hold_max: 0, lasting: false, guard: false, vary_again: false,
         sendfile: false, sf_wrote: false, sending: false, file: .None,
         stashing: false, c_code: 200, c_h: Headers.new(), c_wrote: false, stash: std.bytes.Bytes.new(), overflowed: false, max_item: 0,
     }
@@ -95,6 +97,8 @@ pub fn Out.begin(mut o: Out, r: Req, conf: Config) needs { Sys } {
     o.jitter = conf.jitter
     o.hold_max = conf.hold_max
     o.guard = conf.gzip && conf.guard
+    // gzhttp 1.21 (Thruster 0.1.29 on) names Accept-Encoding again as it packs, where the Vary no longer does.
+    o.vary_again = conf.thruster >= 129
 }
 
 fn body_allowed(code: u16) -> bool { !((code >= 100 && code <= 199) || code == 204 || code == 304) }
@@ -348,6 +352,9 @@ fn Out.start_plain(mut o: Out) needs { std.sys.Clock } {
 
 fn Out.start_compression(mut o: Out, remain: [u8]) needs { std.sys.Clock, Sys } {
     o.h.set("Content-Encoding", if o.enc == ENC_GZIP { "gzip" } else { "zstd" })
+    // gzhttp 1.21 names what it packs by in the answer's Vary as it begins, where no Vary lists it or "*": so it is
+    // there also after the cache has put the app's own Vary in place of the one given at the start.
+    if o.vary_again && !vary_lists_encoding(o.h) { o.h.add("Vary", "Accept-Encoding") }
     o.h.del("Content-Length")
     o.h.del("Accept-Ranges")
     if o.z_code != 0 { o.write_header(o.z_code)
@@ -764,6 +771,14 @@ fn type_by_extension(path: str) -> str {
 
 // ---------- the cache's writer: Thruster's CacheableResponse ----------
 
+/// gzhttp's varyListsAcceptEncoding: a field of a Vary that is "*" or Accept-Encoding, in any case.
+fn vary_lists_encoding(h: Headers) -> bool {
+    for line in h.values("Vary") { for part in line.split(",") {
+        let n = lower(trim(part))
+        if n == "*" || n == "accept-encoding" { return true }
+    } }
+    false
+}
 pub fn vary_names(h: Headers) -> Vec<str> {
     let o: Vec<str> = []
     for line in h.values("Vary") { for part in line.split(",") {

@@ -1,0 +1,10 @@
+# The front in Thruster's place: club.sh thrust runs Rails behind its real Thruster against bor server. What Thruster
+# does to an answer on its way (packing, the Vary that says so, its cache) the front must do the same, for answers the
+# compiled code gives and for those Rails gives behind it.
+def get(p, **h): return lambda c, p=p, h=h: c.ask("GET", p, h=h)
+GZ = {"Accept-Encoding": "gzip"}
+# Pages with a Vary of their own (Accept, X-Requested-With), large enough to pack; one with none; a file of public/.
+for p in ["/", "/articles", "/library/guide", "/varied?before=1", "/varied", "/up", "/board", "/robots.txt"]:
+    go("the front " + p, get(p))
+    go("the front, packed " + p, get(p, **GZ))
+    go("the front, packed again " + p, get(p, **GZ))

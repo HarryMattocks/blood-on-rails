@@ -1334,6 +1334,26 @@ fn env_bool(name: str, or: bool) -> bool needs { std.sys.Env } {
 }
 fn seconds(name: str, or: i64) -> u64 needs { std.sys.Env } { std.num.clamp(env_int(name, or), 0, 1_000_000_000).to_u64() * 1_000_000_000 }
 
+/// The version of Thruster in the app's Gemfile.lock (`    thruster (0.1.30)`), as 130; the newest there is where the app
+/// bundles none, or the lock is not there to read.
+const NEWEST_THRUSTER: u64 = 130
+fn bundled_thruster() -> u64 needs { std.sys.Env, std.sys.Fs } {
+    let lock = match std.sys.Env.var("BUNDLE_GEMFILE") { .Some(g) => "$g.lock", .None => "Gemfile.lock" }
+    let text = std.sys.Fs.read_text(lock) ?? return NEWEST_THRUSTER
+    for line in text.split("\n") {
+        if !line.starts_with("    thruster (") { continue }
+        let v = line[14..line.len()].clone()
+        let parts = v.split(".")
+        if parts.len() < 3 { continue }
+        let a = std.num.parse_u64(trim(parts[0])) ?? continue
+        let b = std.num.parse_u64(trim(parts[1])) ?? continue
+        let digits = std.bytes.Bytes.new()
+        for c in std.bytes.of_str(parts[2]) { if c >= '0' && c <= '9' { digits.push_byte(c) } else { break } }
+        let c = std.num.parse_u64(digits.into_str_lossy()) ?? continue
+        return a * 10000 + b * 100 + c
+    }
+    NEWEST_THRUSTER
+}
 /// Thruster's settings, under its own names, with or without `THRUSTER_` in front.
 pub fn settings() -> Config needs { std.sys.Env, std.sys.Fs } {
     let page = env("BAD_GATEWAY_PAGE") ?? "./public/502.html"
@@ -1347,6 +1367,7 @@ pub fn settings() -> Config needs { std.sys.Env, std.sys.Fs } {
         bad_gateway: if found { .Some(data.into_vec()) } else { .None },
         idle_ns: seconds("HTTP_IDLE_TIMEOUT", 60), read_ns: seconds("HTTP_READ_TIMEOUT", 30), write_ns: seconds("HTTP_WRITE_TIMEOUT", 30), wait_ns: seconds("BOR_ENGINE_WAIT", 30),
         forward: env_bool("FORWARD_HEADERS", true), log: env_bool("LOG_REQUESTS", true), debug: env_bool("DEBUG", false),
+        thruster: bundled_thruster(),
         hold_max: if env_int("BOR_COMPRESSED_CACHE", 33_554_432) > 0 { 2_097_152 } else { 0 }, memo_size: std.num.max(env_int("BOR_COMPRESSED_CACHE", 33_554_432), 0).to_u64(),
     }
 }
