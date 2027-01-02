@@ -348,6 +348,7 @@ def _own(c,spoil=False):
     t=c.ask("GET","/scopes/own_token")[2].strip()
     return c.ask("POST","/articles/2/comments",{"comment[author]":"Tok","comment[body]":"sent with a token the action gave","authenticity_token":("x"+t[1:-2]+"zz") if spoil else t})
 go("a form sent with the action's own token",_own); go("a form sent with that token spoilt",lambda c:_own(c,True))
+for _w in ["Plain","A::B","A::B::","::","","x::%C3%A9"]: go("demodulize "+_w,get("/scopes/last_name?w="+_w))
 for _w in ["aaabbb++ccc","%C3%A9%C3%A9%C3%A9e+%E2%98%83%E2%98%83","abc","","shiiit+++nooo"]: go("squeeze "+_w,get("/scopes/squeezed?w="+_w))
 for _w in ["h3ll0+w0r1d!%407","n0+5+here","plain","","%40%40!!15"]: go("gsub with a hash "+_w,get("/scopes/leet?w="+_w))
 if LEFT: print("scopes left to Rails:"," ".join(sorted(LEFT)))

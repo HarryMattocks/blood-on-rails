@@ -2392,6 +2392,16 @@ pub fn Rt.squeeze_all(mut r: Rt, s: S) -> S {
     }
     r.done(at)
 }
+/// `demodulize`: what stands after the last "::", or the whole text where there is none.
+pub fn Rt.demodulize(r: Rt, s: S) -> S {
+    let n = s.len()
+    let i = n
+    while i >= 2 {
+        if r.text.byte(s.from() + i - 1) == ':' && r.text.byte(s.from() + i - 2) == ':' { return S.at(s.from() + i, n - i) }
+        i -= 1
+    }
+    s
+}
 /// A text in SQL: its quotes doubled.
 pub fn Rt.sql_quote(mut r: Rt, s: S) -> S {
     let at = r.begin()

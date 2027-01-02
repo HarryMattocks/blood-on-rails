@@ -345,6 +345,8 @@ class LedgerController < ApplicationController
         out << Tally.find_signed(sid)&.key.to_s << Tally.find_signed(sid, purpose: :share).nil?.to_s
         out << Tally.find_signed(t.signed_id(purpose: :share, expires_in: 5.minutes), purpose: :share)&.key.to_s
         out << Tally.find_signed(params[:sid]).nil?.to_s << Tally.find_signed!(sid).key << Entry.find_signed(sid).nil?.to_s
+        # A lifetime in whole days (the club's zone never moves its clock).
+        out << t.signed_id(purpose: "share", expires_in: 1.day).size.to_s << Tally.find_signed(t.signed_id(purpose: :share, expires_in: 2.days), purpose: :share)&.key.to_s
       when "password" # a password set by code, with what Rails checks of it
         u = User.find(params[:id])
         u.password_challenge = params[:old] if params[:old]

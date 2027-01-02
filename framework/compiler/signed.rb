@@ -39,9 +39,20 @@ module Bor
       me = held(me)
       id = hold("(#{row(me)}.c_id ?? fail cx.rt.elsewhere(\"a signed id of a record not yet saved\"))", :int)
       till = settle(o[:expires_in]) if o[:expires_in]
-      nope("signed_id that lasts #{show(till.type)}", n) if till && !%i[span nil].include?(till.type)
-      till = till && till.type == :span ? "Option.Some(cx.rt.now + #{till.code})" : "Option<i64>.None"
+      # A lifetime in whole days ends that many calendar days on, in the app's zone: the same as so many times
+      # 24 hours only where that zone never moves its clock.
+      days = till && till.type == :dspan
+      nope("signed_id that lasts a number of days, in a zone that moves its clock", n) if days && !steady_zone?
+      nope("signed_id that lasts #{show(till.type)}", n) if till && !%i[span dspan nil].include?(till.type)
+      till = till && %i[span dspan].include?(till.type) ? "Option.Some(cx.rt.now + #{till.code})" : "Option<i64>.None"
       hold("rt.w_signed_id(mut cx.rt, cx.facts.text(#{key}), #{id.code}, #{signed_purpose(c, o[:purpose], n)}, #{till})?", :str)
+    end
+    # Whether the app's zone keeps one offset for good (UTC does; a zone with summer time does not).
+    def steady_zone?
+      tz = Time.zone.tzinfo
+      tz.transitions_up_to(Time.utc(2100), Time.utc(2000)).empty?
+    rescue StandardError
+      false
     end
     # In a method of the model itself: find_signed(token, purpose:).
     def free_call(n, args, used)

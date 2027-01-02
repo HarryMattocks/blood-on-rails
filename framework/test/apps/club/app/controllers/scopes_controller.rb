@@ -107,7 +107,7 @@ class ScopesController < ApplicationController
   def leet = render(plain: "#{@w.gsub(/[0135@!]/, LEET)} #{@w.sub(/[0-9]/, LEET)}")
 
   # squeeze with nothing named: each run of one character becomes one, letters past ASCII too.
-  def squeezed = render(plain: [ @w.squeeze, @w.squeeze(" "), @w.split.map(&:squeeze).join("+") ].join("|"))
+  def squeezed = render(plain: [ @w.squeeze, @w.squeeze(" "), @w.split.map(&:squeeze).join("+"), "#{@w}#{@w}".squeeze ].join("|"))
 
   # Names given to a method together with ** of a hash: the names are themselves, the hash gives the rest, and what
   # it leaves out is what the method says it is without. A name given both ways is Rails' to answer.
@@ -141,6 +141,9 @@ class ScopesController < ApplicationController
     a, b = SecureRandom.alphanumeric(8), SecureRandom.alphanumeric(@n)
     render plain: "#{a.match?(/\A[A-Za-z0-9]{8}\z/)} #{b.size} #{b.match?(/\A[A-Za-z0-9]*\z/)} #{SecureRandom.alphanumeric.size} #{a == SecureRandom.alphanumeric(8)}"
   end
+
+  # demodulize: the last name of a text written like a constant's path.
+  def last_name = render(plain: [ @w.demodulize, "#{@w}::Inner::Leaf".demodulize, "A::#{@w}".demodulize, ":#{@w}:".demodulize ].join("|"))
 
   def rescued_name
     out = []
