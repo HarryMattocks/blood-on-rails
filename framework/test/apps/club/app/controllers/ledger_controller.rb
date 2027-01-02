@@ -782,6 +782,8 @@ class LedgerController < ApplicationController
       last = (25..31).find { |d| Date.new(day.year, 3, d).sunday? }
       start = Time.new(day.year, 3, last, 1, 0, 0, "+00:00")
       out << "#{day.sunday?} #{day.monday?} #{day.saturday?} #{last} #{Time.current >= start} #{Time.current.utc < Time.new(2030, 1, day.day, 12, 30, 5, "-05:30")} #{Time.new(2026, 12, day.day, 0, 0, 0, "+02:00").to_i} #{Time.new(2026, 2, nil, nil, 7, nil, "UTC").to_i} #{(Time.current.utc >= start && Time.current.utc < Time.new(day.year + 9, 10, last, 1, 0, 0, "+00:00") ? 1.hour : 0.hours).to_i} #{Time.zone.local(2026, 3, 1) - Time.new(2026, 2, 28, 23, 0, 0, "-01:00")}"
+      # OpenSSL's digest of a text
+      out << "#{OpenSSL::Digest::SHA256.hexdigest("a #{params[:label]}")} #{OpenSSL::Digest::SHA256.base64digest(params[:label].to_s)}"
       # a variable asked for by a name that is put together from what is known here
       @asked = "so #{params[:label].to_s.size}"
       out << "#{instance_variable_get("@asked")} #{instance_variable_get("@#{controller_name.singularize}").inspect} #{instance_variable_get("@#{action_name}ed").inspect}"

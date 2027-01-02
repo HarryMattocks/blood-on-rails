@@ -536,6 +536,10 @@ module Bor
       super
     end
     def class_call(me, n, args, used)
+      # OpenSSL::Digest::SHA256.hexdigest(text): the same digest as Digest::SHA256's.
+      if defined?(OpenSSL::Digest::SHA256) && me.type[1] == OpenSSL::Digest::SHA256 && %i[digest hexdigest base64digest].include?(n.name) && args.size == 1 && n.block.nil?
+        return super(V.new(me.code, [me.type[0], Digest::SHA256], me.lit, me.parts), n, args, used)
+      end
       return time_new(n, args) if me.type[1] == Time && n.name == :new && args.size == 7 && n.block.nil? && args.none? { _1.is_a?(Prism::KeywordHashNode) || _1.is_a?(Prism::SplatNode) }
       said = engine_says(me.type[1], n, args) and return said
       now = asked_now(me.type[1], n, args) and return now
