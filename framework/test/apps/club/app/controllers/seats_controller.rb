@@ -9,6 +9,14 @@ class SeatsController < ApplicationController
     render plain: line(seat)
   end
 
+  # update_all with a hash of which one column is set on one path only: where it is not set, the column is left alone.
+  def move
+    changes = { taken: params[:to].to_i, updated_at: Time.current }
+    changes[:name] = "#{params[:name]}-moved" if params[:rename]
+    moved = Seat.where(name: params[:name].to_s).update_all(changes)
+    render plain: "#{moved} #{Seat.where("name like ?", "#{params[:name]}%").order(:id).map { "#{_1.name}=#{_1.taken}" }.join(",")}"
+  end
+
   def show
     render plain: line(Seat.find_by!(name: params[:name].to_s))
   end

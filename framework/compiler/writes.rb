@@ -883,6 +883,36 @@ module Bor
       emit "cx.w.wrote += 1"
       n
     end
+    # The words a local's hash can have for keys: those it is written out with, and those it is given afterwards by
+    # `name[:word] = ...`. nil where the name is used in any other way (then nothing is known of what it holds).
+    def words_of_local_hash(name)
+      root = @fn.def_node or return nil
+      first, later, reads, writes = nil, [], 0, 0
+      ok = true
+      walk = lambda do |x|
+        case x
+        when Prism::LocalVariableWriteNode
+          if x.name == name
+            writes += 1
+            v = x.value
+            ok &&= v.is_a?(Prism::HashNode) && v.elements.all? { _1.is_a?(Prism::AssocNode) && _1.key.is_a?(Prism::SymbolNode) }
+            first = v.elements.map { _1.key.unescaped.to_sym } if ok
+          end
+        when Prism::LocalVariableReadNode then reads += 1 if x.name == name
+        when Prism::CallNode
+          if x.name == :[]= && x.receiver.is_a?(Prism::LocalVariableReadNode) && x.receiver.name == name
+            k = x.arguments&.arguments&.first
+            k.is_a?(Prism::SymbolNode) && x.arguments.arguments.size == 2 ? later << k.unescaped.to_sym : ok = false
+          end
+        when Prism::LocalVariableOperatorWriteNode, Prism::LocalVariableOrWriteNode, Prism::LocalVariableAndWriteNode, Prism::LocalVariableTargetNode
+          ok = false if x.name == name
+        end
+        x.compact_child_nodes.each(&walk)
+      end
+      walk[root]
+      # (read only where it is given a word, and once more: where it is used)
+      ok && first && writes == 1 && reads == later.size + 1 ? [first, later.uniq] : nil
+    end
     def update_rows(q, sets, binds)
       emit "cx.rt.writes()?"
       n = hold("rt.w_change(mut cx.rt, #{q.code}, #{text("UPDATE #{tq(q.type[1])} SET #{sets}")}, [#{binds.join(", ")}])?", :int)
@@ -1546,19 +1576,73 @@ module Bor
       nope("update_all #{args.map(&:slice).join(", ")}", n) unless args.size == 1
       a = expr(args[0])
       if a.type == :options
-        sets, binds = [], []
-        a.lit.each do |name, v|
-          nope("update_all of #{name}, which is worked out by the database", n) if v.type == :sql
-          k = cols(c).find { _1.name == name.to_s && !_1.type.is_a?(Array) } or nope("update_all of #{name}, which is not a plain column of #{c}", n)
-          x = for_column(c, k, settle(v), n)
-          x = held(coerce(x, [:opt, col_type(c, k)], n))
-          nope("update_all of #{name}, which is tidied first", n) if set_fails(c, k) == "?"
-          sets << "\"#{k.name}\" = #{cast_of(k)}"
-          binds << bind(x)
+        write = lambda do |pairs|
+          sets, binds = [], []
+          pairs.each do |name, v|
+            nope("update_all of #{name}, which is worked out by the database", n) if v.type == :sql
+            k = cols(c).find { _1.name == name.to_s && !_1.type.is_a?(Array) } or nope("update_all of #{name}, which is not a plain column of #{c}", n)
+            x = for_column(c, k, settle(v), n)
+            x = held(coerce(x, [:opt, col_type(c, k)], n))
+            nope("update_all of #{name}, which is tidied first", n) if set_fails(c, k) == "?"
+            sets << "\"#{k.name}\" = #{cast_of(k)}"
+            binds << bind(x)
+          end
+          update_rows(me, sets.join(", "), binds)
         end
-        return update_rows(me, sets.join(", "), binds)
+        # A column set on one path only (`changes[:strike] = true if strike`): the statement with it where it is
+        # set and without it where it is not, so that the column is left alone there.
+        sometimes = a.lit.select { |_, v| v.is_a?(V) && maybe(v) }
+        return write.(a.lit) if sometimes.empty?
+        nope("update_all of #{sometimes.size} columns that are each set on one path only", n) if sometimes.size > 2
+        me = held(me)
+        count = tmp
+        emit "let #{count}: i64 = 0"
+        [true, false].repeated_permutation(sometimes.size).each do |with|
+          on = sometimes.keys.zip(with).to_h
+          pairs = a.lit.reject { |k, _| on[k] == false }.transform_values { |v| maybe(v) ? V.new(v.code, v.type, v.lit, v.parts) : v }
+          code, done = lines { @fn.depth += 1; r = write.(pairs); @fn.depth -= 1; r }
+          emit "if #{sometimes.map { |k, v| on[k] ? "(#{maybe(v)})" : "!(#{maybe(v)})" }.join(" && ")} {"
+          @fn.lines.concat(code)
+          emit "#{count} = #{done.code}"
+          emit "}"
+        end
+        return V.new(count, :int)
       end
-      nope("update_all with SQL that is worked out", n) unless a.lit.is_a?(String)
+      # A hash of the program under a local name, written out once with words for keys and given more words since
+      # (`changes[:strike] = true if strike`), and used for nothing else: every column it can name is known, and
+      # which of the later ones it holds is asked when the program runs. Each gets the statement of its own.
+      if hash?(a.type) && a.type[1] == :sym && args[0].is_a?(Prism::LocalVariableReadNode) && (names = words_of_local_hash(args[0].name))
+        first, later = names
+        later -= first
+        nope("update_all of #{later.size} columns that are each set on one path only", n) if later.size > 2
+        h, me = held(settle(a)), held(me)
+        at = (first + later).to_h { |name| [name, hold(hash_at(h, from_ruby(name)), :int)] }
+        write = lambda do |some|
+          sets, binds = [], []
+          some.each do |name|
+            k = cols(c).find { _1.name == name.to_s && !_1.type.is_a?(Array) } or nope("update_all of #{name}, which is not a plain column of #{c}", n)
+            nope("update_all of #{name}, which is tidied first", n) if set_fails(c, k) == "?"
+            emit "if #{at[name].code} < 0 { fail cx.rt.elsewhere(#{q("update_all of a hash that has lost #{name}")}) }"
+            x = fan(V.new("#{hvals(h)}[#{at[name].code}.to_u64()]", h.type[2])) { |one| coerce(for_column(c, k, one, n), [:opt, col_type(c, k)], n) }
+            sets << "\"#{k.name}\" = #{cast_of(k)}"
+            binds << bind(held(coerce(x, [:opt, col_type(c, k)], n)))
+          end
+          update_rows(me, sets.join(", "), binds)
+        end
+        return write.(first) if later.empty?
+        count = tmp
+        emit "let #{count}: i64 = 0"
+        [true, false].repeated_permutation(later.size).each do |with|
+          on = later.zip(with).to_h
+          code, done = lines { @fn.depth += 1; r = write.(first + later.select { on[_1] }); @fn.depth -= 1; r }
+          emit "if #{later.map { |name| "#{at[name].code} #{on[name] ? ">=" : "<"} 0" }.join(" && ")} {"
+          @fn.lines.concat(code)
+          emit "#{count} = #{done.code}"
+          emit "}"
+        end
+        return V.new(count, :int)
+      end
+      nope("update_all with #{a.lit.is_a?(String) ? "SQL" : show(a.type)} that is worked out", n) unless a.lit.is_a?(String)
       update_rows(me, a.lit, [])
     end
     def insert_rows(me, n, args) = nope("`#{n.name}`: rows written past the model", n)

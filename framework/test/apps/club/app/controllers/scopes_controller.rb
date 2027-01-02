@@ -109,6 +109,16 @@ class ScopesController < ApplicationController
   # squeeze with nothing named: each run of one character becomes one, letters past ASCII too.
   def squeezed = render(plain: [ @w.squeeze, @w.squeeze(" "), @w.split.map(&:squeeze).join("+") ].join("|"))
 
+  # Names given to a method together with ** of a hash: the names are themselves, the hash gives the rest, and what
+  # it leaves out is what the method says it is without. A name given both ways is Rails' to answer.
+  def names_and_rest
+    rest = {}
+    rest[:b] = "from the hash" if @n > 0
+    rest[:d] = @n * 2 if @n > 1
+    rest[:a] = "twice" if @n == 9
+    render plain: Nooks.kw_take(a: @w, c: @n, **rest)
+  end
+
   def rescued_name
     out = []
     [ 1, 2, 3 ].each do |i|

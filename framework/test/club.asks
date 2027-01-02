@@ -334,7 +334,8 @@ def scoped(name):
         elif a[0]==b[0] and clean(a[2])==clean(b[2]): same+=1
         else: diff+=1; print("DIFFERENT scopes",name+q,"\n   rails",a[0],repr(clean(a[2])[:160]),"\n   blood",b[0],repr(clean(b[2])[:160]))
 LEFT=set()
-for _n in "each_block map_block times_block nested nested_outer helper_in_loop helper_twice partial_in_loop memo lambda_twice or_and_plus if_assign rescued_name case_arm retried while_loop until_loop loop_block outer_name chosen_range worked_status packed".split(): scoped(_n)
+for _n in "each_block map_block times_block nested nested_outer helper_in_loop helper_twice partial_in_loop memo lambda_twice or_and_plus if_assign rescued_name case_arm retried while_loop until_loop loop_block outer_name chosen_range worked_status packed names_and_rest".split(): scoped(_n)
+for p in ["take?name=mv","move?name=mv&to=7","move?name=mv&to=9&rename=1","move?name=mv&to=3","move?name=mv-moved&to=4","move?name=nobody&to=1&rename=1"]: go("seats "+p,get("/seats/"+p))
 for _w in ["","plonker","dozy+git,pl%22onk,%C3%A9"]: go("a JSON hash merged with a written one "+_w,get("/library/json_merged?w="+_w))
 for _w in ["aaabbb++ccc","%C3%A9%C3%A9%C3%A9e+%E2%98%83%E2%98%83","abc","","shiiit+++nooo"]: go("squeeze "+_w,get("/scopes/squeezed?w="+_w))
 for _w in ["h3ll0+w0r1d!%407","n0+5+here","plain","","%40%40!!15"]: go("gsub with a hash "+_w,get("/scopes/leet?w="+_w))

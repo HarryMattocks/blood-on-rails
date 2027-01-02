@@ -440,9 +440,13 @@ module Bor
     def call_def(d, me, args, node, kind:, mod:, cls: @fn.raw_cls, named: {}, blk: :from_call)
       ps = params_of(d)
       blk = node.is_a?(Prism::CallNode) && !node.equal?(d.node) ? blk_of(node.block) : nil if blk == :from_call
-      if args.any? && @kwsplat&.[](args.last) && (own = d.node.parameters) && own.keywords.any? && own.keyword_rest.nil? && hash?(args.last.type) && args.last.type[1] == :sym && !void?(args.last.type[2])
-        named = named_by_hash(held(args.last), own.keywords, named, d.node.respond_to?(:name) ? d.node.name : "the lambda", node)
-        args = args[0...-1]
+      if args.any? && @kwsplat&.[](args.last) && (own = d.node.parameters) && own.keywords.any? && own.keyword_rest.nil? && hash?(args.last.type)
+        # A hash nothing has been put into (as far as is known in this pass) gives no names.
+        if void?(args.last.type[1]) || void?(args.last.type[2]) then args = args[0...-1]
+        elsif args.last.type[1] == :sym
+          named = named_by_hash(held(args.last), own.keywords, named, d.node.respond_to?(:name) ? d.node.name : "the lambda", node)
+          args = args[0...-1]
+        end
       end
       vals = args.map { |a| static?(a) ? a : settle(a) }
       # After something that always raises, nothing is called.
@@ -517,12 +521,18 @@ module Bor
 
     # `**hash` into a method that names what it takes: each name is looked up in it. One it has and the method does not
     # know, or one that is wanted and is not in it, is an error of Ruby's own.
+    # Names given besides (`start!(content: on, user:, **rest)`) are those names; one that the hash holds as well is
+    # given twice, and which of the two Ruby takes hangs on their order: Rails answers that.
     def named_by_hash(h, keys, named, whose, node)
-      nope("** of a hash into #{whose}, which is given names besides", node) if named.any?
       walk(h) { |k, _| emit "if !(#{keys.map { "cx.rt.reads(#{settle(k).code}, #{q(_1.name.to_s)})" }.join(" || ")}) { fail cx.rt.elsewhere(#{q("a name in ** that #{whose} does not take")}) }" }
       t = h.type[2]
-      keys.to_h do |k|
+      # (a name given besides that the method does not know stays among the names, and is refused as always)
+      named.reject { |k, _| keys.any? { _1.name == k } }.merge(keys.to_h do |k|
         at = hold(hash_at(h, from_ruby(k.name)), :int).code
+        if named.key?(k.name)
+          emit "if #{at} >= 0 { fail cx.rt.elsewhere(#{q("#{k.name}: given to #{whose} by name and in ** as well")}) }"
+          next [k.name, named[k.name]]
+        end
         if k.is_a?(Prism::RequiredKeywordParameterNode)
           emit "if #{at} < 0 { fail cx.rt.elsewhere(#{q("#{k.name}: is not given to #{whose}")}) }"
           next [k.name, hold("#{hvals(h)}[#{at}.to_u64()]", t)]
@@ -530,7 +540,7 @@ module Bor
         v = hold("(if #{at} >= 0 { #{hvals(h)}[#{at}.to_u64()] } else { #{zero(t)} })", t)
         (@maybe ||= {}.compare_by_identity)[v] = "#{at} >= 0"
         [k.name, v]
-      end
+      end)
     end
 
     PLAIN_DEFAULTS = [Prism::NilNode, Prism::TrueNode, Prism::FalseNode, Prism::IntegerNode, Prism::FloatNode, Prism::SymbolNode, Prism::StringNode].freeze
