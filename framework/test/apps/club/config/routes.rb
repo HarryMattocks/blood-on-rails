@@ -72,6 +72,8 @@ Rails.application.routes.draw do
   get "ways/either" => "ways#either"
   get "ways/escaped" => "ways#escaped"
   get "ways/sized" => "ways#sized"
+  get "listed" => "listed#index"
+  get "ways/any_at_all" => "ways#any_at_all"
   # A part of the address with a default: one that is not given is the default.
   get "members/:member_id/marks" => "ways#marked", as: :member_marks, defaults: { member_id: "me" }
   get "runs" => "runs#show"

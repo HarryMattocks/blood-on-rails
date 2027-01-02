@@ -147,6 +147,13 @@ class WaysController < ApplicationController
     render :imaged, layout: false
   end
 
+  # Whether a query has records, where it is limited to none or to some past an offset.
+  def any_at_all
+    q = Article.order(:id)
+    render plain: [ q.limit(0).any?, q.limit(0).exists?, q.limit(0).empty?, q.limit(0).none?, q.limit(0).present?, q.limit(0).blank?,
+      q.limit(2).any?, q.offset(1_000_000).any?, q.limit(1).offset(1).exists?, q.limit(0).count ].inspect
+  end
+
   # A query without some of its records (without, excluding).
   def others
     firsts = Article.order(:id).limit(5)

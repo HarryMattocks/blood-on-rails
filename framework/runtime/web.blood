@@ -1580,6 +1580,20 @@ pub fn Rt.head_named(mut r: Rt, name: S, v: Option<S>) fails { Raise } {
 }
 /// request.fresh?(response), by the ETag the app gave the answer: whether one of the marks the request names is it.
 /// A request that names a date as well is only fresh by a date the answer does not have here.
+/// response.content_type = kind (ActionDispatch::Response#content_type=): with the charset the answer had, or the
+/// default one where it had no kind yet.
+pub fn Rt.content_type_set(mut r: Rt, kind: str, dflt: str) {
+    if r.ctype.is_empty() { r.ctype = "$kind; charset=$dflt"
+        return }
+    let had = r.ctype.clone()
+    let b = std.bytes.of_str(had)
+    let i = std.bytes.find(b, 0, b.len(), "charset=")
+    if i >= b.len() { r.ctype = kind.clone()
+        return }
+    let rest = had[i + 8..b.len()].clone()
+    let cs = rest.split(";")[0].clone()
+    r.ctype = "$kind; charset=${std.text.trim_view(cs).to_owned()}"
+}
 pub fn Rt.fresh_by_mark(mut r: Rt) -> bool fails { Raise } {
     if r.head_get("last-modified") is .Some(_) { fail r.elsewhere("an answer with a date of its own, asked whether it is fresh") }
     if r.header("if-modified-since") is .Some(_) { return false }
