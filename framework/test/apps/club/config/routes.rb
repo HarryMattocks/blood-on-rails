@@ -166,6 +166,7 @@ Rails.application.routes.draw do
   get "seats/take" => "seats#take"
   get "seats/show" => "seats#show"
   get "seats/move" => "seats#move"
+  get "seats/listen" => "seats#listen"
   get "seats/cheer" => "seats#cheer"
   get "seats/gone" => "seats#gone"
   get "seats/remark" => "seats#remark"

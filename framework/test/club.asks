@@ -352,6 +352,7 @@ def _cheers(c):
 _a,_b=_cheers(A),_cheers(B)
 if _a==_b and _a.startswith("true 7 7"): same+=1
 else: diff+=1; print("DIFFERENT seats, four cheers at once\n   rails",repr(_a[:60]),"\n   blood",repr(_b[:60]))
+for p in ["listen?name=ch&n=1","listen?name=ch&n=2","listen?name=ch&n=3","listen?name=nobody&n=1"]: go("seats "+p,get("/seats/"+p))
 for p in ["gone?name=ch","show?name=ch"]: go("seats "+p,get("/seats/"+p))
 for _w in ["","plonker","dozy+git,pl%22onk,%C3%A9"]: go("a JSON hash merged with a written one "+_w,get("/library/json_merged?w="+_w))
 for _q in ["?w=12&n=-7","?w=+12+&n=%2B3","?w=12abc&n=","?w=1.5&n=x","?w=&n=99999999999"]: go("Integer in base ten "+_q,get("/scopes/base_ten"+_q))

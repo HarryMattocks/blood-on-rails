@@ -47,6 +47,9 @@ class SeatsController < ApplicationController
     render plain: "gone, #{Cheer.where(seat_id: seat.id).count} cheers left"
   end
 
+  # `seat&.pushes(n) || {}` merged into an answer: the seat may not be there, and what it gives may be empty.
+  def listen = render(json: { status: "ok" }.merge(Seat.find_by(name: params[:name].to_s)&.pushes(params[:n].to_i) || {}))
+
   def show
     render plain: line(Seat.find_by!(name: params[:name].to_s))
   end

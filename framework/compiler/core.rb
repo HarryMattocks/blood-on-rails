@@ -860,6 +860,12 @@ module Bor
       return typed_call(me, n, n.arguments&.arguments || [], used) || nope("`#{n.name}`", n) unless opt?(me.type)
       t = tmp
       code, v = lines { or_rails(n) { settle(typed_call(V.new(t, me.type[1]), n, n.arguments&.arguments || [], used) || nope("`#{n.name}`", n)) } }
+      # `x&.m` where m gives a hash the source spells out: it has to be a value of the program here, since it is
+      # there only where x is. (Left as a hash only the compiler holds, it could not be put in its place.)
+      if v.type == :options && respond_to?(:real, true)
+        more, v = lines { real(v) }
+        code.concat(more)
+      end
       if v.type == :never
         emit "if #{me.code} is .Some(#{t}) {"
         @fn.lines.concat(code)
