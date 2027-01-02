@@ -154,6 +154,17 @@ class WaysController < ApplicationController
       q.limit(2).any?, q.offset(1_000_000).any?, q.limit(1).offset(1).exists?, q.limit(0).count ].inspect
   end
 
+  # Whether each of a list of names is loaded, asked in turn: all?, any? and none? stop at the first that settles it.
+  def all_loaded
+    seen = []
+    found = [ Article.order(:id).first, Article.includes(:user).order(:id).first, Article.includes(:user, :comments).order(:id).first ]
+    told = found.map do |a|
+      [ %i[user comments].all? { |n| a.association(n).loaded? }, %i[user comments].any? { |n| a.association(n).loaded? },
+        %i[comments user].none? { |n| seen << n; a.association(n).loaded? } ]
+    end
+    render plain: [ told, seen ].inspect
+  end
+
   # A query without some of its records (without, excluding).
   def others
     firsts = Article.order(:id).limit(5)

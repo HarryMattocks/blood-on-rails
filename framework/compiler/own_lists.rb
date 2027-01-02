@@ -88,7 +88,31 @@ module Bor
       super
     end
 
+    # list.all? { ... } (any?, none?) of a list written in the source: the block for each thing in turn, each behind the
+    # test of those before it, as Ruby stops at the first that decides; each thing is what it is (`%i[room creator]
+    # .all? { |name| message.association(name).loaded? }`).
+    def tested_in_turn(me, n)
+      vs = written_out(me) or return nil
+      blk = blk_of(n.block)
+      r = tmp
+      emit "let #{r}: bool = #{n.name == :any? ? "false" : "true"}"
+      opened = 0
+      vs.each_with_index do |x, i|
+        if i.positive?
+          emit "if #{n.name == :any? ? "!#{r}" : r} {"
+          opened += 1
+        end
+        got = truth(settle(call_block(blk, [x])))
+        emit "#{r} = #{n.name == :none? ? "!(#{got})" : got}"
+      end
+      emit "}" * opened if opened.positive?
+      V.new(r, :bool)
+    end
     def typed_call(me, n, args, used)
+      if %i[all? any? none?].include?(n.name) && args.empty? && n.block.is_a?(Prism::BlockNode) && me.parts && me.parts[0] == :list
+        got = tested_in_turn(me, n)
+        return got if got
+      end
       t = me.type
       if own_list?(t)
         k = klass(t)

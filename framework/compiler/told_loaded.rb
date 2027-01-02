@@ -12,7 +12,11 @@ module Bor
     def said_names
       @said_names ||= Dir[Rails.root.join("app/**/*.{rb,erb}").to_s, Rails.root.join("lib/**/*.rb").to_s].flat_map { |f|
         t = File.read(f)
-        t.include?("loaded?") ? t.scan(/association\(:(\w+)\)\s*&?\.\s*loaded\?|(\w+)&?\.loaded\?/).map { _1 || _2 } : []
+        next [] unless t.include?("loaded?")
+        # Each name of a list written out whose block asks about the association it names
+        # (`%i[room creator].all? { |name| message.association(name).loaded? }`).
+        listed = t.scan(/%i\[([^\]]*)\]\s*\.\s*(?:all\?|any\?|none\?|each|select|filter|reject|map)\s*(?:\{|do)\s*\|(\w+)\|[^}]*?association\(\2\)\s*&?\.\s*loaded\?/m).flat_map { _1[0].split }
+        t.scan(/association\(:(\w+)\)\s*&?\.\s*loaded\?|(\w+)&?\.loaded\?/).map { _1 || _2 } + listed
       }.to_h { [_1, true] }
     end
     def said?(c, name) = said_names.key?(name.to_s) && (r = @app.reflection(c.to_s, name.to_s)) && !r.polymorphic? ? r : nil
