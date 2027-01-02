@@ -122,6 +122,11 @@ for k,q in enumerate(["w:a:700,w:b:700,w:c:700,r:a,w:d:700", "w:a:700,w:b:700,w:
                       "w:a:700,w:b:700,d:a,w:a:700,w:c:700,w:d:700", "w:a:4000", "w:a:700,w:b:2500", "w:a:300,w:b:300,w:c:300,w:d:300,r:a,w:e:900,w:f:900",
                       "w:b:700,w:c:700,t:a:700"]):
     go("a small store in memory %d" % k, get("/shelves?clear=1&do=" + q))
+for q in ["", "before=1", "read=1", "before=1&read=1", "add=1", "before=1&add=1", "format=text"]:
+    go("the Vary of an answer " + q, get("/varied?" + q))
+go("the Vary of an answer by its ending", get("/varied.text"))
+go("the Vary of an answer to a script that says nothing of what it takes", lambda c:c.ask("GET","/varied?read=1",h={"X-Requested-With":"XMLHttpRequest","Accept":""}))
+go("the Vary of an answer with an empty format", get("/varied?format="))
 go("a small store in memory, one expired", lambda c: (time.sleep(1.5), c.ask("GET", "/shelves?do=w:d:700"))[1])
 go("a small store in memory, kept over requests", get("/shelves?do=r:c,w:e:700,w:f:700"))
 for k,w in enumerate(["HELLO","Hi","%C3%89COLE%20!","","%F0%9F%98%80","ABC%E3%80%80D"]):

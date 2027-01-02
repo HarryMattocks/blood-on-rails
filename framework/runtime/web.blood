@@ -984,6 +984,7 @@ fn Rt.tail(mut r: Rt, mut head: std.bytes.Bytes, conf: Config) needs { crypt.Ssl
 }
 
 pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { crypt.Ssl, std.sys.Clock } fails { Raise } {
+    r.vary_put()
     let head = std.bytes.Bytes.with_capacity(1024)
     if r.heads.len() == 0 && r.noheads.len() == 0 { head.push_str(conf.defaults) } else { r.defaults_left(mut head, conf.defaults) }
     for i in 0..r.heads.len() { if r.heads[i].0 != "cache-control" && r.heads[i].0 != "etag" {
@@ -998,8 +999,6 @@ pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { crypt.Ssl, st
     if r.location.len() > 0 { head.push_str("location: ")
         head.push_str(r.location)
         head.push_str("\r\n") }
-    if r.vary { head.push_str(if r.vary_site { "vary: Accept, X-Requested-With, Sec-Fetch-Site\r\n" } else { "vary: Accept, X-Requested-With\r\n" }) }
-    else if r.vary_site { head.push_str("vary: Sec-Fetch-Site\r\n") }
     let status = r.status
     // An ETag the app gave the answer itself (response.headers["ETag"] = ...) stands as it is: none is worked out.
     let given = r.given_etag()
@@ -1523,12 +1522,14 @@ pub fn years_on(t: i64, n: i64) -> i64 {
 // ---------- what the app says about its answer ----------
 
 pub fn Rt.head_get(mut r: Rt, name: str) -> Option<S> {
+    if name == "vary" { r.vary_now() }
     for i in 0..r.heads.len() { if r.heads[i].0 == name { let v = r.heads[i].1.clone()
         return .Some(r.str(v)) } }
     .None
 }
 /// Rails 8.2's append_sec_fetch_site_to_vary_header: on the app's own Vary, or on the one the answer writes.
 pub fn Rt.vary_sec_fetch(mut r: Rt) {
+    r.vary_now()
     for i in 0..r.heads.len() { if r.heads[i].0 == "vary" {
         let v = r.heads[i].1.clone()
         let parts = v.split(",")
@@ -1546,13 +1547,47 @@ pub fn Rt.vary_sec_fetch(mut r: Rt) {
         o.push_str("Sec-Fetch-Site")
         r.heads[i] = ("vary", o.into_str_lossy())
         return } }
-    r.vary_site = true
+    r.heads.push(("vary", "Sec-Fetch-Site"))
+}
+/// The Vary Rails puts among the answer's headers when it renders (_set_vary_header), where the request's format is
+/// not in its parameters: the app's own first, then the request's (Accept and X-Requested-With, Content-Type between
+/// them for an XHR with no Accept; X-Requested-With alone where the Accept header is not read), none where it says
+/// "*". It is put there as soon as anything asks for the Vary after the page is rendered, and at the end.
+pub fn Rt.vary_now(mut r: Rt) { if r.performed { r.vary_put() } }
+/// At the end: whatever wrote the page, a render is what left the answer varying.
+fn Rt.vary_put(mut r: Rt) {
+    if !r.vary { return }
+    r.vary = false
+    if r.format_given { return }
+    let f = r.param(1, r.str("format"))
+    if f != 0 && r.params[f.to_u64()].kind != NULL { return }
+    let have: Vec<str> = []
+    let at: i64 = 0 - 1
+    for i in 0..r.heads.len() { if r.heads[i].0 == "vary" { at = i.to_i64()
+        for p in r.heads[i].1.split(",") { let t = std.text.trim_view(p).to_owned()
+            if !t.is_empty() { have.push(t) } } } }
+    for h in have { if h == "*" { return } }
+    let xhr = r.by_script()
+    let accept_blank = std.text.trim_view(r.accept).to_owned().is_empty()
+    let wanted: Vec<str> = if !r.use_accept { ["X-Requested-With"] } else if xhr && accept_blank { ["Accept", "Content-Type", "X-Requested-With"] } else { ["Accept", "X-Requested-With"] }
+    for w in wanted {
+        let lw = std.text.ascii_lower_str(w.clone())
+        let there = false
+        for h in have { if std.text.ascii_lower_str(h.clone()) == lw { there = true } }
+        if !there { have.push(w.clone()) }
+    }
+    let o = std.bytes.Bytes.with_capacity(64)
+    for k in 0..have.len() { if k > 0 { o.push_str(", ") }
+        o.push_str(have[k]) }
+    if at >= 0 { r.heads[at.to_u64()] = ("vary", o.into_str_lossy()) } else { r.heads.push(("vary", o.into_str_lossy())) }
 }
 pub fn Rt.head_drop(mut r: Rt, name: str) {
+    if name == "vary" { r.vary_now() }
     r.heads.retain { h => h.0 != name }
     r.noheads.push(name.clone())
 }
 pub fn Rt.head_set(mut r: Rt, name: str, v: S) fails { Raise } {
+    if name == "vary" { r.vary_now() }
     let t = r.owned(v)
     for c in std.bytes.of_str(t) { if c == '\r' || c == '\n' || c == 0 { fail r.elsewhere("a header with a line break") } }
     r.heads.retain { h => h.0 != name }

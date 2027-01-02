@@ -149,7 +149,7 @@ module Bor
             # Rails' render_up answers in html or json, the first of the request's formats it has (respond_to): json,
             # with the time of the app's zone, is Rails' to give.
             up = "cx.rt.pick([\"html\", \"json\"])\nif cx.rt.wants(\"json\") { fail cx.rt.elsewhere(\"the health page in JSON\") }\nif !cx.rt.wants(\"html\") { fail cx.rt.no_format(\"the health page answers in html or json\") }\n"
-            out << (f[0] ? "return #{f[0]}(mut cx)?" : "#{up}cx.rt.lit(#{q(%(<!DOCTYPE html><html><body style="background-color: green"></body></html>))})\ncx.rt.ctype = \"text/html; charset=utf-8\"#{"\ncx.rt.vary_sec_fetch()" if site}\nreturn .None")
+            out << (f[0] ? "return #{f[0]}(mut cx)?" : "#{up}cx.rt.lit(#{q(%(<!DOCTYPE html><html><body style="background-color: green"></body></html>))})\ncx.rt.ctype = \"text/html; charset=utf-8\"\ncx.rt.performed = true#{"\ncx.rt.vary_sec_fetch()" if site}\nreturn .None")
           else out << "fail cx.rt.raise(.NoRoute, \"a route that is not compiled\")" end
           out << closing if closing
           out << "}" * mixed.size if mixed.any?

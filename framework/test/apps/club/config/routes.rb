@@ -57,6 +57,7 @@ Rails.application.routes.draw do
   get "ways/notice_words" => "ways#notice_words"
   get "ways/shouty" => "ways#shouty"
   get "shelves" => "shelves#show"
+  get "varied" => "varied#show"
   get "ways/kept" => "ways#kept"
   get "ways/format_name" => "ways#format_name"
   get "ways/seen" => "ways#seen"
