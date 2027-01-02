@@ -99,6 +99,8 @@ pub struct Rt {
     called: bool, far: str,
     /// The form of this request as it was read here: its bytes and its `&`s; -1 where it was not read as one.
     form_len: i64, form_amps: i64,
+    /// How many parameters the form and the query sent, before the route gave its own.
+    sent: i64,
     // answers packed as Rack::Deflater (1) and Rack::Brotli (2) pack them: which of the two stand in the app's stack, and what
     // this request takes (0 as it is, 1 gzip, 2 br)
     squeeze: u8, packs: u8,
@@ -123,7 +125,7 @@ pub fn Rt.new(db: u64) -> Rt {
     let nil = S { v: 0 }
     Rt {
         text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", own_dbs: [], csp_set: [], csp_off: false, vary_site: false, link_own: S { v: 0 }, keeps_all: false, takes_all: false, origin_marked: false, jump: 0, app_err: 0,
-        params: [], slots: [], binds: [], rels: [], given: [], unsure: false, called: false, far: "", form_len: 0 - 1, form_amps: 0, failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", action: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], unders: [], unpreloaded: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", cookie_for: 0, cookie_years: 0, cookie_turns: [], cookie_seen: false, jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
+        params: [], slots: [], binds: [], rels: [], given: [], unsure: false, called: false, far: "", form_len: 0 - 1, form_amps: 0, sent: 0, failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", action: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], unders: [], unpreloaded: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", cookie_for: 0, cookie_years: 0, cookie_turns: [], cookie_seen: false, jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, format_sure: false, format_odd: false, format_every: false, format_none: false, sess_keys: [], flash_raw: "", sess_reset: false, jar_log: [], links_full: false, strict_accept: false, use_accept: true, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_now: [], flash_order: [], flash_read: false,
         status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, json_keep: (true, true), json_kept: false, ords: [], told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, in_stmts: Map.new(), in_order: [], max_vars: 0, squeeze: 0, packs: 0, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, kept_id: 0, kept_text: "", kept_tree: 0, touched: false, lang: 0, words: [], tongues: 1, seen: [], seen_cut: .None, front: nil, front_key: nil, said: nil, said_key: nil,
@@ -691,6 +693,87 @@ fn nibble(c: u8) -> Option<u8> {
     if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
     if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
     .None
+}
+/// A text as JSON has it, for the app's own Ruby to read.
+fn Rt.json_word(mut r: Rt, s: S) {
+    r.text.push_byte('"')
+    for i in 0..s.len() {
+        let c = r.text.byte(s.from() + i)
+        if c == '"' { r.text.push_str("\\\"") }
+        else if c == '\\' { r.text.push_str("\\\\") }
+        else if c < 32 { r.text.push_str("\\u00")
+            r.text.push_byte(hex_low(c / 16))
+            r.text.push_byte(hex_low(c % 16)) }
+        else { r.text.push_byte(c) }
+    }
+    r.text.push_byte('"')
+}
+fn hex_low(n: u8) -> u8 { if n < 10 { '0' + n } else { 'a' + (n - 10) } }
+fn Rt.param_json(mut r: Rt, n: u32) fails { Raise } {
+    let p = r.params[n.to_u64()]
+    if p.kind == TEXT { r.json_word(p.val) }
+    else if p.kind == NULL { r.text.push_str("null") }
+    else if p.kind == HASH || p.kind == LIST {
+        r.text.push_byte(if p.kind == HASH { '{' } else { '[' })
+        let at = p.first
+        let more = false
+        while at != 0 {
+            if more { r.text.push_byte(',') }
+            more = true
+            if p.kind == HASH { r.json_word(r.params[at.to_u64()].key)
+                r.text.push_byte(':') }
+            r.param_json(at)?
+            at = r.params[at.to_u64()].next
+        }
+        r.text.push_byte(if p.kind == HASH { '}' } else { ']' })
+    }
+    else { fail r.elsewhere("a parameter that is no text, list or hash, handed to the app's Ruby") }
+}
+/// The parameters of the request as Rails holds them, as JSON for the app's own Ruby: what the form sent, what the
+/// query added to it, then what the route gives in the route's own order (its defaults, the controller and the action
+/// among them, then the parts of the address). A name that was sent keeps its place and takes the route's value.
+/// Only for a request without a body or with a form read here; any other is Rails'.
+pub fn Rt.params_as_json(mut r: Rt, names: [S], ctrl: S, action: S) -> S fails { Raise } {
+    if r.form_len < 0 { fail r.elsewhere("the parameters of a request whose body was not read here as a form") }
+    let at = r.begin()
+    r.text.push_byte('{')
+    let more = false
+    let n = r.params[1].first
+    let j: i64 = 0
+    while n != 0 && j < r.sent {
+        let key = r.params[n.to_u64()].key
+        if more { r.text.push_byte(',') }
+        more = true
+        r.json_word(key)
+        r.text.push_byte(':')
+        if std.bytes.eq(r.view(key), "controller") { r.json_word(ctrl) }
+        else if std.bytes.eq(r.view(key), "action") { r.json_word(action) }
+        else { r.param_json(n)? }
+        n = r.params[n.to_u64()].next
+        j += 1
+    }
+    for i in 0..names.len() {
+        let name = names[i]
+        let was = false
+        let m = r.params[1].first
+        let k: i64 = 0
+        while m != 0 && k < r.sent { if r.same(r.params[m.to_u64()].key, name) { was = true }
+            m = r.params[m.to_u64()].next
+            k += 1 }
+        if was { continue }
+        let fixed = std.bytes.eq(r.view(name), "controller") || std.bytes.eq(r.view(name), "action")
+        let node = r.param(1, name)
+        if !fixed && node == 0 { continue }
+        if more { r.text.push_byte(',') }
+        more = true
+        r.json_word(name)
+        r.text.push_byte(':')
+        if std.bytes.eq(r.view(name), "controller") { r.json_word(ctrl) }
+        else if fixed { r.json_word(action) }
+        else { r.param_json(node)? }
+    }
+    r.text.push_byte('}')
+    r.done(at)
 }
 /// `request.POST` asked only for what it may raise (a guard before Rack::MethodOverride): the form was read here
 /// without a fault, and is within what Rack's own reader takes; any other body is Rails' to read.

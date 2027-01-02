@@ -53,13 +53,28 @@ if ENV["BOR_VALUES"]
     # no text makes the page Rails', and so does an error (Rails then raises it where the app can see it).
     def self.own(how, on, method, given, named)
       args = JSON.parse(given)
-      words = JSON.parse(named).transform_keys(&:to_sym)
+      words = how == "params" ? {} : JSON.parse(named).transform_keys(&:to_sym)
       if how == "text"
         # A question the app adds to String, asked of the text itself: true or false.
         raise ArgumentError, method unless method.end_with?("?") && String.instance_method(method).owner == String
         said = args.shift.public_send(method, *args, **words)
         raise TypeError, said.class.name unless said == true || said == false
         return said ? "y" : "f"
+      end
+      if how == "params"
+        # A method of a controller that reads nothing but what it is given (recalled.rb), given the request's
+        # parameters: as Rails holds them, filtered as the request filters them, less the names the app leaves out.
+        k = Object.const_get(on)
+        raise ArgumentError, on unless k.is_a?(Class) && k <= ActionController::Metal
+        spec = JSON.parse(named)
+        held = ActiveSupport::HashWithIndifferentAccess.new(args)
+        held = ActiveSupport::ParameterFilter.new(Rails.application.env_config["action_dispatch.parameter_filter"] || []).filter(held) if spec["filtered"]
+        held = held.except(*spec["except"]) if spec["except"]&.any?
+        said = k.instance_method(method).bind_call(k.allocate, held)
+        return "n" if said.nil?
+        raise TypeError, said.class.name unless said.is_a?(Hash)
+        # (as plain JSON: what is written of it later is escaped there, as Rails escapes it)
+        return "j" + JSON.generate(said.as_json)
       end
       who = how == "helper" ? Object.const_get(on).helpers : Object.const_get(on)
       said = who.public_send(method, *args, **words)

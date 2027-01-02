@@ -425,6 +425,11 @@ class LedgerController < ApplicationController
       when "counted" then out = counted_told
       when "marked" then out = marked_told
       when "stated" then out = stated_told
+      when "changed" then out = changed_told
+      when "changed_twice" then out = changed_twice_told
+      when "logged" then out = logged_told
+      when "logged_user" then out = logged_user_told
+      when "narrowed" then out = narrowed_told
       when "side" then out = side_told
       when "inner" then out = inner_told
       when "mixed" then out = mixed_told
@@ -748,6 +753,73 @@ class LedgerController < ApplicationController
       chosen.save!
       [ "#{came.state} #{chosen.state.inspect}", *Round.where("name LIKE ?", "%ed #{word}").order(:id).map { |r| "#{r.name}: #{r.state.inspect}" } ]
     end
+    # A record's changes come in the order of its columns, whatever was touched first: read whole and changed,
+    # saved, saved a second time, and a new one.
+    def changed_told
+      r = Round.find(params[:id])
+      r.state = r.open? ? "shut" : "open"
+      r.name = "changed #{params[:label]}"
+      out = [ r.changes.keys.join(","), r.changes.to_json ]
+      r.save!
+      out << r.saved_changes.keys.join(",") << r.saved_changes.to_json
+      made = Round.create!(name: "made #{params[:label]}", state: "shut")
+      out << made.saved_changes.keys.join(",") << made.saved_changes.to_json
+    end
+
+    # Saved a second time in one request, Rails' clock has moved on and updated_at is among the changes: Rails' to write.
+    def changed_twice_told
+      e = Entry.find(params[:id])
+      e.update!(amount: 11, title: "Once #{params[:label]}")
+      e.update!(amount: 10, title: "Twice #{params[:label]}")
+      [ e.saved_changes.keys.join(","), e.saved_changes.to_json ]
+    end
+
+    # Read by a narrower select, the changes come in the select's own order: Rails' to write.
+    def narrowed_told
+      r = Round.select(:state, :name, :id).find(params[:id])
+      r.name = "narrowed"
+      r.state = "shut"
+      [ r.changes.keys.join(","), r.changes.to_json ]
+    end
+
+    # What an app logs of a request after it: the parameters as the request filters them, passed through a method of
+    # the controller's own that copies them and replaces what cannot be written out, and the record's changes through
+    # the same filter.
+    def logged_told
+      r = Round.find(params[:id])
+      r.update!(name: "logged #{params[:label]}", state: r.open? ? "shut" : "open")
+      kept = request.get? ? {} : kept_params(request.filtered_parameters.except("controller", "action"))
+      data = { at: "#{controller_name}##{action_name}", params: kept, changes_made: request.parameter_filter.filter(r.saved_changes).presence }
+      none = Round.find(params[:id])
+      [ data.to_json, request.parameter_filter.filter(none.saved_changes).presence.to_json, { changes_made: request.parameter_filter.filter(none.saved_changes).presence }.to_json ]
+    end
+
+    # A column the filter masks: the word, not the values.
+    def logged_user_told
+      u = User.find(params[:id])
+      was = u.email_address
+      u.update!(email_address: "logged-#{params[:label]}@club.test")
+      said = request.parameter_filter.filter(u.saved_changes).to_json
+      u.update!(email_address: was)
+      [ said, kept_params(request.filtered_parameters).to_json ]
+    end
+
+    def kept_params(given)
+      return nil if given.nil?
+
+      kept = given.deep_dup
+      kept.each do |key, value|
+        if value.is_a?(ActionDispatch::Http::UploadedFile) || value.is_a?(ActiveStorage::Attached)
+          kept[key] = "#{value.class.name} (left out)"
+        elsif value.is_a?(Hash)
+          kept[key] = kept_params(value)
+        elsif value.is_a?(Array)
+          kept[key] = value.map { |v| v.is_a?(Hash) ? kept_params(v) : v }
+        end
+      end
+      kept
+    end
+
     def marked_told
       word = params[:word].to_s
       made = Round.create!(name: "marked #{word}", marks: { "word" => word, "size" => word.size, "more" => [ true, nil, "<b> & \"q\" é" ], "none" => {} })

@@ -36,7 +36,7 @@ module Bor
     # A record keeps what it was when it was read (`was`), and what the last save changed (`prev`, `smask`).
     def struct(c)
       extra = virtuals(c).map { |a| "x_#{a}: Option<rt.S> = .None, " }.join + list_cols(c).map { |k| "o_#{k.name}: Option<rt.S> = .None, " }.join
-      super.map { |l| l.include?("mask: rt.Bits = rt.Bits {}, ") ? l.sub("mask: rt.Bits = rt.Bits {}, ", "mask: rt.Bits = rt.Bits {}, was: u32 = 0, prev: u32 = 0, smask: rt.Bits = rt.Bits {}, jset: rt.Bits = rt.Bits {}, born: bool = false, gone: bool = false, #{extra}") : raise(Unsupported.new("the record of #{c} is not laid out as writes.rb expects")) }
+      super.map { |l| l.include?("mask: rt.Bits = rt.Bits {}, ") ? l.sub("mask: rt.Bits = rt.Bits {}, ", "mask: rt.Bits = rt.Bits {}, was: u32 = 0, prev: u32 = 0, smask: rt.Bits = rt.Bits {}, jset: rt.Bits = rt.Bits {}, born: bool = false, gone: bool = false, narrow: bool = false, saves: u32 = 0, rewrote: rt.Bits = rt.Bits {}, #{extra}") : raise(Unsupported.new("the record of #{c} is not laid out as writes.rb expects")) }
     end
     def row(me) = rec(me)
     # Which columns changed is kept as a bit for each (rt.Bits): two words, so up to 128 columns.
@@ -709,6 +709,8 @@ module Bor
       a = row(me)
       list_cols(c).each { |k| emit "#{a}.o_#{k.name} = match #{a}.c_#{k.name} { .Some(l) => .Some(#{list_text(k.type[1])}(mut cx, l)), .None => .None }" }
       emit "#{a}.smask = #{mask}"
+      emit "#{a}.saves = #{a}.saves + 1"
+      emit "#{a}.rewrote = rt.Bits {}"
       emit "#{a}.prev = #{a}.was"
       emit "#{a}.was = 0"
       emit "#{a}.mask = rt.Bits {}"
@@ -2052,6 +2054,37 @@ module Bor
     def changes_of(me, mask, snap)
       hold("(#{mask}, #{me.code})", [:changes, me.type[1], snap, cols(me.type[1]).map(&:name), false])
     end
+    # Rails keeps a record's changes in the order of its attributes: the columns as they were read, then the attributes
+    # the model declares (LazyAttributeSet#keys), whatever was touched first; a new record's in the columns' order
+    # too. So the order is known here for a model whose attributes are all columns; one that declares others is
+    # Rails' where more than one change is written out, and so is a record read by a narrower select.
+    def changes_in_order?(c)
+      ((@changes_in_order ||= {})[c] ||= [begin
+        m = @app.model(c)
+        declared = m.ancestors.grep(Class).take_while { _1 != ActiveRecord::Base }.flat_map { |k| k.respond_to?(:pending_attribute_modifications, true) ? k.send(:pending_attribute_modifications).flat_map { |x| x.respond_to?(:name) ? [x.name.to_s] : x.respond_to?(:names) ? x.names.map(&:to_s) : [nil] } : [nil] }
+        declared.none?(&:nil?) && (declared - @app.columns(c).map(&:name)).empty?
+      end])[0]
+    end
+    # What the last save changed is also Rails' where the record was saved before in this request (Rails' clock has
+    # moved on between the two, so updated_at is among the changes there), and where a column it changed has been
+    # given another value since (Rails keeps what was written; here only what the record holds now is known).
+    def own_starts?(c)
+      @app.model(c).ancestors.grep(Class).take_while { _1 != ActiveRecord::Base }.any? { |k| !k.respond_to?(:pending_attribute_modifications, true) || k.send(:pending_attribute_modifications).any? { _1.class.name.to_s.end_with?("PendingDefault") } }
+    end
+    def several_changes(c, mask, names, a, what, saved: nil)
+      emit "{ let n: u64 = 0"
+      names.each { |name| emit "if #{mask}.has(#{bit(c, name)}) { n += 1 }" }
+      emit "if n > 1#{" && #{a}.narrow" if changes_in_order?(c)} { fail cx.rt.elsewhere(#{q(what)}) }"
+      if saved
+        emit "if n > 0 && #{a}.saves > 1 { fail cx.rt.elsewhere(\"the changes of a record saved twice in one request\") }"
+        emit "if n > 0 && #{mask}.only(#{w_dirty(c)}(mut cx, #{saved})?).any() { fail cx.rt.elsewhere(\"the changes of a record that was changed again after it was saved\") }"
+        emit "if n > 0 && #{mask}.only(#{bits_of(names.map { bit(c, _1) })}).only(#{a}.rewrote).any() { fail cx.rt.elsewhere(\"the changes of a record that was changed again after it was saved\") }"
+        # A new record whose model gives an attribute a start of its own (enum ..., default:; attribute ..., default:):
+        # Rails counts that among what the first save changed.
+        emit "if n > 0 && #{a}.born { fail cx.rt.elsewhere(\"the changes of a new record whose model gives attributes a start of its own\") }" if own_starts?(c)
+      end
+      emit "}"
+    end
     def changes_kind?(t) = t.is_a?(Array) && t[0] == :changes
     def changes_bits(t) = bits_of(t[3].map { bit(t[1], _1) })
     def changes_call(me, n, args, _used)
@@ -2062,20 +2095,20 @@ module Bor
       case n.name
       when :slice, :except
         ks = args.map(&word)
-        V.new(me.code.delete_suffix(".0"), [*t[0..2], names.select { ks.include?(_1) == (n.name == :slice) }, t[4]])
+        V.new(me.code.delete_suffix(".0"), [*t[0..2], names.select { ks.include?(_1) == (n.name == :slice) }, t[4], *t[5..]])
       when :transform_values
         b = n.block
         return nil unless b.is_a?(Prism::BlockArgumentNode) && b.expression.is_a?(Prism::SymbolNode) && b.expression.unescaped == "last"
-        V.new(me.code.delete_suffix(".0"), [*t[0..3], true])
+        nope("the last of each change, of changes a filter has masked", n) if t[5]&.any?
+        V.new(me.code.delete_suffix(".0"), [*t[0..3], true, *t[5..]])
       when :any?, :present? then n.block || args.any? ? nil : V.new("#{set}.any()", :bool)
+      when :presence then n.block || args.any? ? nil : hold("(if #{set}.any() { Option.Some(#{me.code.delete_suffix(".0")}) } else { Option<(rt.Bits, u32)>.None })", [:opt, t])
       when :empty?, :blank?, :none? then n.block || args.any? ? nil : V.new("!#{set}.any()", :bool)
       when :key?, :has_key?, :include?, :member? then args.size == 1 ? (k = word.(args[0]); names.include?(k) ? V.new("(#{me.code}.has(#{bit(c, k)}))", :bool) : V.new("false", :bool, false)) : nil
       when :size, :count, :length then n.block || args.any? ? nil : hold("(#{names.map { "(if #{me.code}.has(#{bit(c, _1)}) { 1i64 } else { 0i64 })" }.join(" + ").then { |x| x.empty? ? "0i64" : x }})", :int)
       when :keys
         list = new_list(:str)
-        emit "{ let n: u64 = 0"
-        names.each { |k| emit "if #{me.code}.has(#{bit(c, k)}) { n += 1 }" }
-        emit "if n > 1 { fail cx.rt.elsewhere(\"the changes of a record listed, in the order Rails keeps them in\") } }"
+        several_changes(c, me.code, names, "#{pool(c)}[#{me.code.delete_suffix(".0")}.1.to_u64()]", "the changes of a record listed, in the order Rails keeps them in", saved: (t[2] == "prev" ? "#{me.code.delete_suffix(".0")}.1" : nil))
         names.each { |k| emit "if #{me.code}.has(#{bit(c, k)}) { #{slot(arrays(:str), list)}.push(#{text(k)}) }" }
         list
       when :to_json then args.empty? ? capture_json { write_changes(V.new(me.code.delete_suffix(".0"), t)) }.then { V.new(_1.code, :str) } : nil
@@ -2083,18 +2116,14 @@ module Bor
       end
     end
     def write_changes(v)
-      _, c, snap, names, last = v.type
+      _, c, snap, names, last, masked = v.type
       v = held(v)
       a = "#{pool(c)}[#{v.code}.1.to_u64()]"
       v = V.new("#{v.code}.0", v.type)
       first = tmp
       # Rails keeps the changes in the order the attributes were first touched in, which is not known here: where
       # the order can be seen (in a text, not in a jsonb column) more than one change is Rails' to write.
-      unless @json_for_db
-        emit "{ let n: u64 = 0"
-        names.each { |name| emit "if #{v.code}.has(#{bit(c, name)}) { n += 1 }" }
-        emit "if n > 1 { fail cx.rt.elsewhere(\"the changes of a record written out, in the order Rails keeps them in\") } }"
-      end
+      several_changes(c, v.code, names, a, "the changes of a record written out, in the order Rails keeps them in", saved: (snap == "prev" ? v.code.delete_suffix(".0") + ".1" : nil)) unless @json_for_db
       emit "let #{first} = true"
       emit "cx.rt.lit(\"{\")"
       names.each do |name|
@@ -2104,12 +2133,23 @@ module Bor
           x = V.new(code, t)
           x = held(worded_value(x)) if t[1].is_a?(Array) && t[1][0] == :enum
           x = V.new(x.code, [:opt, :str]) if k.type == :decimal
-          x = hold("(match #{x.code} { .Some(d) => Option<rt.S>.Some(#{settle(date_call(V.new("d", :date), call_named("to_s"), [], true)).code}), .None => Option<rt.S>.None })", [:opt, :str]) if k.type == :date
+          if k.type == :date
+            # (what the day's text takes to make stands where the day is there)
+            x, day, out = held(x), tmp, tmp
+            made, said = lines { settle(date_call(V.new(day, :date), call_named("to_s"), [], true)) }
+            emit "let #{out}: Option<rt.S> = Option<rt.S>.None"
+            emit "if #{x.code} is .Some(#{day}) {"
+            @fn.lines.concat(made)
+            emit "#{out} = Option.Some(#{said.code}) }"
+            x = V.new(out, [:opt, :str])
+          end
           json(x)
         end
         code, = lines do
           emit "if !#{first} { cx.rt.lit(\",\") }"
           emit "#{first} = false"
+          # (a column the request's filter masks: the word Rails puts in its place)
+          next emit("cx.rt.lit(#{q("#{JSON.generate(name)}:#{JSON.generate(ActiveSupport::ParameterFilter::FILTERED)}")})") if masked&.include?(name)
           emit "cx.rt.lit(#{q("#{JSON.generate(name)}:#{"[" unless last}")})"
           unless last
             one.("(if #{a}.#{snap} != 0 { #{pool(c)}[(#{a}.#{snap} - 1).to_u64()].c_#{name} } else { #{a}.c_#{name} })")
@@ -2183,6 +2223,10 @@ module Bor
     end
     def write_rows(c, name)
       out = super
+      # A record read by a narrower select (Model.select(:a, :b)) keeps its changes in the select's order, which is
+      # not followed here: it is marked, and its changes written out are Rails'.
+      i = out.index { _1.include?("let r = #{model_fn(c, :load)}(mut cx, st)?") } or raise Unsupported.new("the reading of #{c} rows is not laid out as writes.rb expects", c)
+      out[i] = "#{out[i]}\nif cx.rt.rels[q.to_u64()].pick.len() > 0 { #{pool(c)}[r.to_u64()].narrow = true }"
       @taints ? out.insert(1, "if cx.w.tainted.contains(q) { fail cx.rt.elsewhere(\"an association read with new records built on it\") }") : out
     end
     def write_there(c, name)
@@ -2208,6 +2252,8 @@ module Bor
       emit "cx.rt.bind(#{st}, #{vs.size + 1}, rt.int_bind(#{a}.c_id))"
       emit "cx.rt.run(#{st})?"
       emit "cx.w.wrote += 1"
+      # (written past the record's memory of its changes: what the last save wrote there is no longer what it holds)
+      ks.each { |k| emit "#{a}.rewrote = #{a}.rewrote.with(#{bit(c, k.name)})" }
       ks.each_with_index { |k, i| emit "#{a}.c_#{k.name} = #{vs[i].code}"; emit "if #{a}.was != 0 { #{pool(c)}[(#{a}.was - 1).to_u64()].c_#{k.name} = #{vs[i].code} }" }
       V.new("true", :bool)
     end

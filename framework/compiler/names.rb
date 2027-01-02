@@ -296,8 +296,8 @@ module Bor
     # Model.insert({ ... }): one row written past the model (no validations, no callbacks, no defaults but the
     # table's own), skipped where it would break a unique index, as Rails writes it. The times are the app's to give
     # where the table has them. What it gives back is only ever something that is there.
-    def show(t) = t == :row_written ? "what insert gives back" : t == :far_class ? "the class of an error the app's Ruby raised" : far_const?(t) ? "the constant #{t[1]}, an object of a gem" : super
-    def blood(t) = t == :row_written ? "bool" : t == :far_class ? "rt.S" : super
+    def show(t) = t == :fparams ? "the request's filtered parameters" : t == :pfilter ? "the request's filter" : t == :row_written ? "what insert gives back" : t == :far_class ? "the class of an error the app's Ruby raised" : far_const?(t) ? "the constant #{t[1]}, an object of a gem" : super
+    def blood(t) = t == :fparams || t == :pfilter ? "i64" : t == :row_written ? "bool" : t == :far_class ? "rt.S" : super
     def unitable?(t) = set?(t) || t == :row_written || super
     def insert_rows(me, n, args)
       c = me.type[1]
@@ -491,8 +491,68 @@ module Bor
     end
     # request.request_id (uuid): the one the request came with, or one made now, which the answer's header then names.
     def request_call(me, n, args, used)
+      # request.filtered_parameters: every parameter, with the words of those the app's filter masks. It is not made
+      # here: only what the app's own Ruby is asked with it (below). request.parameter_filter: that filter.
+      return V.new("0", :fparams, []) if n.name == :filtered_parameters && args.empty? && n.block.nil?
+      return V.new("0", :pfilter) if n.name == :parameter_filter && args.empty? && n.block.nil?
       return super unless %i[request_id uuid].include?(n.name) && args.empty? && n.block.nil?
       hold("cx.rt.request_id()?", :str)
+    end
+    def fparams_call(me, n, args, _used)
+      return nil unless n.name == :except && n.block.nil?
+      names = args.map { |a| w = expr(a).lit; w.is_a?(String) ? w : nope("the request's filtered parameters without a name that is worked out or is no text", n) }
+      V.new("0", :fparams, me.lit + names)
+    end
+    # request.parameter_filter.filter(record.saved_changes): the changes, with the word Rails puts for a column the
+    # filter masks. Which columns those are is asked of Rails' own filter at the build, with the app's settings,
+    # which have to be the same at the start.
+    def pfilter_call(_me, n, args, _used)
+      return nil unless n.name == :filter && args.size == 1 && n.block.nil?
+      v = settle(expr(args[0]))
+      nope("the request's filter over #{show(v.type)}", n) unless changes_kind?(v.type)
+      nope("the request's filter over the last of each change", n) if v.type[4]
+      facts.same(["param_filter"], "what the app filters out of what is logged")
+      said = facts.answer(["param_filter"])
+      nope("the request's filter, which is made of more than names (#{said})", n) if said.start_with?("no:")
+      filter = ActiveSupport::ParameterFilter.new(Rails.application.env_config["action_dispatch.parameter_filter"] || [])
+      masked = v.type[3].select { |name| filter.filter(name => [1, 2])[name] == ActiveSupport::ParameterFilter::FILTERED }
+      V.new(v.code, [*v.type[0..4], masked])
+    end
+    # A method of the controller's own given the request's filtered parameters: asked of the app's own Ruby each
+    # time, where the method reads nothing but what it is given (recalled.rb). The parameters go there as Rails
+    # holds them, in their order; it gives a hash or nil, which is a JSON value here.
+    def fparams_given?(a)
+      return @fn.vars[a.name]&.type == :fparams if a.is_a?(Prism::LocalVariableReadNode)
+      a = a.receiver while a.is_a?(Prism::CallNode) && a.receiver && !(a.name == :filtered_parameters && a.arguments.nil?)
+      a.is_a?(Prism::CallNode) && a.name == :filtered_parameters && a.receiver.is_a?(Prism::CallNode) && a.receiver.name == :request && a.receiver.receiver.nil?
+    end
+    def own(n, args)
+      return super unless @fn.kind == :controller && n.receiver.nil? && n.block.nil? && args.size == 1 && @fn.raw_cls && fparams_given?(args[0])
+      note(:own, n.name, :controller)
+      d = @app.find_def(@fn.raw_cls, n.name) or return super
+      v = expr(args[0])
+      nope("#{n.name} given what is made of the request's filtered parameters (#{show(v.type)})", n) unless v.type == :fparams
+      ok, why = recall(d, d.owner, :controller)
+      nope("#{n.name} given the request's filtered parameters, which the app's own Ruby cannot be asked for: #{why}", n) unless ok
+      @asks_params = true
+      given = hold("params_here(mut cx)?", :str)
+      got = hold("cx.rt.ask_each(\"own\", [#{text("params")}, #{text(App.name_of(d.owner) || @fn.raw_cls)}, #{text(n.name.to_s)}, #{given.code}, #{text(JSON.generate("filtered" => true, "except" => v.lit))}])?", :str)
+      out = tmp
+      emit "let #{out}: Option<rt.S> = Option<rt.S>.None"
+      emit "if cx.rt.said_kind(#{got.code}) == 3 { #{out} = Option.Some(cx.rt.said_text(#{got.code})) } else if cx.rt.said_kind(#{got.code}) != 0 { fail cx.rt.elsewhere(\"what the app's Ruby gave for the request's parameters, which is no hash\") }"
+      V.new(out, [:opt, :json])
+    end
+    # The request's parameters for this route, as Rails holds them (rt.blood, params_as_json): the route's own names
+    # in the route's order, its defaults first, then the parts of the address.
+    def here_function
+      return super unless @asks_params
+      rows = @app.routes.each_with_index.filter_map do |r, i|
+        d = r.journey.defaults
+        names = (d.keys.map(&:to_s) + r.journey.path.names.map(&:to_s)).uniq
+        plain = d[:controller].is_a?(String) && d[:action].is_a?(String) && d.all? { |_, x| x.is_a?(String) }
+        "#{i} => { #{plain ? "cx.rt.params_as_json([#{names.map { text(_1) }.join(", ")}], #{text(d[:controller])}, #{text(d[:action])})?" : "fail cx.rt.elsewhere(\"the parameters of a route that gives something other than texts\")"} }"
+      end
+      super + ["fn params_here(mut cx: Cx) -> rt.S fails { rt.Raise } {", "match cx.rt.own {", *rows.map { "#{_1}," }, "_ => { fail cx.rt.elsewhere(\"a page whose route is not known\") }", "}", "}"]
     end
     # yield where no block was given is Ruby's LocalJumpError: Rails raises it.
     def call_block(blk, args)
@@ -598,6 +658,17 @@ module Bor
     def typed_call(me, n, args, used)
       if IVAR_ASKS.key?(n.name) && (r = ivar_asked(me, n, args)) then return r end
       if (r = more_asked(me, n, args, used)) then return r end
+      # changes.presence: nil where nothing changed (asked of the changes themselves, before any other rule).
+      if n.name == :presence && args.empty? && n.block.nil? && changes_kind?(me.type) && (r = changes_call(me, n, args, used)) then return r end
+      if n.name == :to_json && args.empty? && n.block.nil? && opt?(me.type) && changes_kind?(me.type[1])
+        me, x, out = held(settle(me)), tmp, tmp
+        emit "let #{out}: rt.S = #{text("null")}"
+        code, said = lines { settle(changes_call(V.new(x, me.type[1]), n, args, used)) }
+        emit "if #{me.code} is .Some(#{x}) {"
+        @fn.lines.concat(code)
+        emit "#{out} = #{said.code} }"
+        return V.new(out, :str)
+      end
       return presence(held(settle(me))) if n.name == :presence && args.empty? && n.block.nil? && (set?(me.type) || hash?(me.type) || dhash?(me.type))
       # nil.to_a is the empty list also where what is asked is a list or nothing.
       if n.name == :to_a && args.empty? && n.block.nil? && opt?(me.type) && arr?(me.type[1]) && me.type[1][1] != :nil
@@ -663,7 +734,19 @@ module Bor
     end
 
     # What never comes to be (the name of the class of a record that is always nil) is null where JSON is written.
-    def json(v) = v.is_a?(V) && v.type == :never ? page("null") : super
+    def json(v)
+      return page("null") if v.is_a?(V) && v.type == :never
+      # The changes of a record, or nil where there were none (saved_changes.presence).
+      if v.is_a?(V) && opt?(v.type) && changes_kind?(v.type[1])
+        v, x = held(settle(v)), tmp
+        code, = lines { super(V.new(x, v.type[1])) }
+        emit "if #{v.code} is .Some(#{x}) {"
+        @fn.lines.concat(code)
+        emit "} else { cx.rt.lit(\"null\") }"
+        return
+      end
+      super
+    end
 
     # ---------- an enum whose words the table keeps as texts ----------
 
@@ -955,6 +1038,11 @@ module Bor
       def self.rack_form_limits(_app)
         q = Rack::Utils.default_query_parser
         "#{[q.respond_to?(:bytesize_limit) && q.bytesize_limit, 4_194_304].select { _1.is_a?(Integer) }.min} #{[q.instance_variable_get(:@params_limit), 4096].select { _1.is_a?(Integer) }.min}"
+      end
+      # The filter of what is logged, where it is names and patterns only (a block may do anything).
+      def self.param_filter(_app)
+        list = Array(Rails.application.env_config["action_dispatch.parameter_filter"])
+        list.all? { _1.is_a?(String) || _1.is_a?(Symbol) || _1.is_a?(Regexp) } ? list.map(&:inspect).join(" ") : "no: #{list.reject { _1.is_a?(String) || _1.is_a?(Symbol) || _1.is_a?(Regexp) }.map(&:class).uniq.join(", ")}"
       end
       def self.form_ways(_app)
         f, t = ActionView::Helpers::FormHelper, ActionView::Helpers::FormTagHelper

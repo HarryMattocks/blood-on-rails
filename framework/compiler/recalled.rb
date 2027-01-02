@@ -15,6 +15,7 @@ module Bor
     BARE = %i[raise format sprintf Integer Float String Array block_given? lambda proc].to_h { [_1, true] }.freeze
     IN_A_PAGE = %i[content_tag tag safe_join html_escape h raw class_names token_list].to_h { [_1, true] }.freeze
     OF_RAILS = %i[root env logger application].to_h { [_1, true] }.freeze
+    KINDS_ASKED = %i[is_a? kind_of? instance_of?].to_h { [_1, true] }.freeze
 
     attr_reader :kept
     def initialize(app, helper:, text: false) = (@app, @helper, @text, @seen, @outside, @keeping = app, helper, text, [], 0, 0)
@@ -99,6 +100,10 @@ module Bor
     def call(n, mod)
       return "it asks for `#{n.name}`" if NO_CALLS[n.name]
       r = n.receiver
+      # value.is_a?(SomeClass): the class is only named as a kind, whatever it is a class of.
+      if KINDS_ASKED[n.name] && r && n.block.nil? && n.arguments&.arguments&.all? { _1.is_a?(Prism::ConstantReadNode) || _1.is_a?(Prism::ConstantPathNode) }
+        return look(r, mod)
+      end
       # A file is read only by a path, and a path is made only from Rails.root (File, IO, Dir, Pathname and `open`
       # are not to be named): `read` or `children` of anything else is of a text, a hash or what a gem parsed.
       if FILES[n.name] && r && path?(r, mod)
@@ -107,7 +112,7 @@ module Bor
         return args(n, mod)
       end
       if r.nil? || r.is_a?(Prism::SelfNode)
-        return args(n, mod) if BARE[n.name] || (@helper && IN_A_PAGE[n.name])
+        return args(n, mod) if BARE[n.name] || (@helper == true && IN_A_PAGE[n.name])
         if @text && !@app.find_def(String, n.name) && String.method_defined?(n.name)
           return CHANGES[n.name] || n.name.end_with?("!") ? "it changes the text (`#{n.name}`)" : (args(n, mod) || (n.block && look(n.block, mod)))
         end
