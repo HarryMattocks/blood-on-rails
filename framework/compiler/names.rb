@@ -948,6 +948,10 @@ module Bor
         return "no: Sentry traces each request as a transaction" if Sentry.configuration.tracing_enabled?
         "tags/#{v}"
       end
+      def self.rack_form_limits(_app)
+        q = Rack::Utils.default_query_parser
+        "#{[q.respond_to?(:bytesize_limit) && q.bytesize_limit, 4_194_304].select { _1.is_a?(Integer) }.min} #{[q.instance_variable_get(:@params_limit), 4096].select { _1.is_a?(Integer) }.min}"
+      end
       def self.form_ways(_app)
         f, t = ActionView::Helpers::FormHelper, ActionView::Helpers::FormTagHelper
         "ids=#{f.form_with_generates_ids.inspect} utf8=#{t.default_enforce_utf8.inspect} remote=#{f.form_with_generates_remote_forms.inspect} embed=#{t.embed_authenticity_token_in_remote_forms.inspect}"

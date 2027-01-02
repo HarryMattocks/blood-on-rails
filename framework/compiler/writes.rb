@@ -1131,13 +1131,16 @@ module Bor
       emit "let #{there} = false"
       emit "if #{a}.c_#{key} is .Some(id) { if #{a}.c_#{kind} is .Some(kind) {"
       kinds = ActiveRecord::Base.descendants.reject(&:abstract_class?).select { |m| m.name && @app.tables.key?(m.table_name) && @app.tables[m.table_name].any? { _1.name == "id" } && (pk = m.instance_variable_get(:@primary_key); !(String === pk) || pk == "id") }
-      kinds.group_by(&:polymorphic_name).each_with_index do |(word, ms), i|
-        emit "#{"else " if i.positive?}if cx.rt.reads(kind, #{q(word)}) { let st = cx.rt.sql(#{text("SELECT 1 FROM \"#{ms[0].table_name}\" WHERE \"id\" = ? LIMIT 1")})?"
+      # (One test after another, not a chain of else: an app of two hundred models nests deeper than Blood reads.)
+      known = tmp
+      emit "let #{known} = false"
+      kinds.group_by(&:polymorphic_name).each do |word, ms|
+        emit "if !#{known} && cx.rt.reads(kind, #{q(word)}) { #{known} = true\nlet st = cx.rt.sql(#{text("SELECT 1 FROM \"#{ms[0].table_name}\" WHERE \"id\" = ? LIMIT 1")})?"
         emit "rt.Sqlite.bind_int(st, 1, id)"
         emit "#{there} = cx.rt.step(st)?"
         emit "rt.Sqlite.reset(st) }"
       end
-      emit "#{"else " if kinds.any?}{ fail cx.rt.elsewhere(#{q("#{r.name} of a kind that is no model with an id here")}) }"
+      emit "if !#{known} { fail cx.rt.elsewhere(#{q("#{r.name} of a kind that is no model with an id here")}) }"
       emit "} }"
       emit "if !#{there} {"
       fail_with(me, r.name.to_s, :blank, v.options, nil)
@@ -1206,7 +1209,10 @@ module Bor
                  x = worded_value(val)
                  if %i[int float].include?(bare(x.type))
                    y = opt?(x.type) ? tmp : x.code
-                   tests = [("#{y} >= #{list.begin}" if list.begin), ("#{y} #{list.exclude_end? ? "<" : "<="} #{list.end}" if list.end)].compact
+                   # (an end of the range is written as the column's own kind of number)
+                   raise Unsupported.new("a range with a fraction in a validation of #{a}, a whole number", c) if bare(x.type) == :int && [list.begin, list.end].compact.any? { !_1.is_a?(Integer) }
+                   edge = ->(e) { bare(x.type) == :float ? from_ruby(e.to_f).code : e.to_s }
+                   tests = [("#{y} >= #{edge.(list.begin)}" if list.begin), ("#{y} #{list.exclude_end? ? "<" : "<="} #{edge.(list.end)}" if list.end)].compact
                    tests = ["true"] if tests.empty?
                    opt?(x.type) ? "(match #{x.code} { .Some(#{y}) => #{tests.join(" && ")}, .None => false })" : "(#{tests.join(" && ")})"
                  else "false" end

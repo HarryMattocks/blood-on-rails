@@ -64,3 +64,5 @@
 <%= button_to "Go", "/articles", **(@join ? { method: :patch } : { class: "go" }) %>
 <% articles.each do |a| %><%= [ a.picked_comments(2), a.picked_comments(2, newest: true), a.picked_comments(2) ].map { |l| l.map(&:id).join(",") }.join(" / ") %>;<% end %>
 <%= told(articles) %>
+<%# a partial rendered by its name with a block: it yields to the block, as a layout does %>
+<%= render "framed/box", title: "by name" do %>inner <%= 1 + 1 %> <b>&amp;</b><% end %><%= render "box", title: "bare" do %>bare<% end %><%= render partial: "framed/box", locals: { title: "as partial" } do %><%= render "framed/box", title: "within" do %>deep<% end %><% end %>

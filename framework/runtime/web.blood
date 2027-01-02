@@ -54,9 +54,17 @@ pub fn Rt.open(mut r: Rt, req: http.Request, conf: Config) needs { crypt.Ssl } f
         if r.dot(s) is .Some(n) { f = .Some(S.at(s.from() + n + 1, s.len() - n - 1)) } }
     r.negotiate(f)
     let body = req.body_bytes()
+    r.form_len = if body.len() == 0 { 0 } else { 0 - 1 }
+    r.form_amps = 0
     if body.len() > 0 && r.method != "GET" {
         let kind = std.text.ascii_lower_str(req.header("content-type") ?? "")
-        if kind.starts_with("application/x-www-form-urlencoded") { r.read_form(1, body)? }
+        if kind.starts_with("application/x-www-form-urlencoded") { r.read_form(1, body)?
+            // (the media type and nothing more, as Rack reads it)
+            if kind == "application/x-www-form-urlencoded" || kind.starts_with("application/x-www-form-urlencoded;") || kind.starts_with("application/x-www-form-urlencoded,") {
+                r.form_len = body.len().to_i64()
+                for i in 0..body.len() { if body[i] == '&' { r.form_amps += 1 } }
+            }
+        }
         else if kind.starts_with("application/json") {
             // Rails reads the body as JSON only when the parameters are asked for: a body that is none is Rails' to answer.
             let v = std.json.Value.parse(std.bytes.to_str(body) ?? fail r.elsewhere("a body that is no JSON")) ?? fail r.elsewhere("a body that is no JSON")

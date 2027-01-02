@@ -33,6 +33,8 @@ class Entry < ApplicationRecord
   validates :amount, numericality: { only_integer: true, greater_than_or_equal_to: 0, less_than: 1_000_000 }, allow_nil: true
   validates :price, numericality: { greater_than_or_equal_to: 0, less_than: 1000 }, allow_nil: true
   validates :ratio, numericality: { greater_than: 0, less_than_or_equal_to: 1 }, allow_nil: true
+  # (a range of whole numbers asked of a column of fractions)
+  validates :ratio, inclusion: { in: 0..1 }, allow_nil: true
   validates :amount, presence: true, if: :expense?
   validates :kind, inclusion: { in: %w[income expense], message: "%{value} is not booked here" }, unless: :done?
   validates :terms, acceptance: true, on: :create

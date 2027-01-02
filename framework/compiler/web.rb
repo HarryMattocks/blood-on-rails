@@ -1342,9 +1342,18 @@ module Bor
 
     # ---------- partials ----------
 
-    def write_tag_render(n, args, _block)
+    def write_tag_render(n, args, block)
       o = args.last.is_a?(Prism::KeywordHashNode) ? expr(args.last).lit : {}
       first = args[0].is_a?(Prism::KeywordHashNode) ? nil : expr(args[0])
+      # render "shared/notice" do ... end: the partial yields to the block, as a layout does. A block given to any
+      # other render is not passed by: that is Rails'.
+      if block
+        nope("render with a block", n) unless respond_to?(:partial_here, true)
+        return partial_here(first.lit, o, blk_of(block)) if first && first.lit.is_a?(String) && args.size <= 2
+        named = first.nil? && args.size == 1 && o[:partial]&.lit.is_a?(String) && (o.keys - %i[partial locals]).empty?
+        return partial_here(o[:partial].lit, o[:locals] ? spelt_locals(o[:locals], n) : {}, blk_of(block)) if named
+        nope("render with a block", n)
+      end
       if first && first.lit.is_a?(String) then partial(first.lit, o)
       elsif first
         v = need(first, :to_partial_path)

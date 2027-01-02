@@ -699,7 +699,16 @@ module Bor
         args.each { |k, ty| t = @types[[:var, key, k]]; @fn.hoisted[k] ||= t if k != :self && t && t != ty }
         lets = @fn.hoisted.map { |k, ty| "let v_#{k}: #{blood(ty)} = #{zero(ty)}" }
         copies = [] # a parameter that is assigned to again needs a name of its own
-        (@fn.hoisted.keys & args.keys).each { |k| lets.reject! { _1.start_with?("let v_#{k}:") }; copies << "let v_#{k}: #{blood(@types[[:var, key, k]] || args[k])} = #{(t = @types[[:var, key, k]]) && t != args[k] ? coerce(V.new("v_#{k}", args[k]), t).code : "v_#{k}"}" }
+        (@fn.hoisted.keys & args.keys).each do |k|
+          lets.reject! { _1.start_with?("let v_#{k}:") }
+          code = "v_#{k}"
+          # (what the wider kind takes to make, a list copied into one of more kinds, stands before the new name)
+          if (t = @types[[:var, key, k]]) && t != args[k]
+            made, = lines { code = coerce(V.new("v_#{k}", args[k]), t).code }
+            copies.concat(made)
+          end
+          copies << "let v_#{k}: #{blood(@types[[:var, key, k]] || args[k])} = #{code}"
+        end
         # (a name emptied where its block or method begins: with the kind it has in the end, if it is still a name here)
         body = @fn.lines.filter_map { |l| l.is_a?(String) && l.start_with?("\0empty ") ? ((ty = @fn.hoisted[l[7..].to_sym]) && !args.key?(l[7..].to_sym) ? "v_#{l[7..]} = #{zero(ty)}" : nil) : l }
         @fns[key] = [head, *("cx.rt.deeper()?" if @comes_back&.[](key)), *copies, *lets, *body, (last.type == :never ? "fail rt.Raise {}" : nil), "}"].compact

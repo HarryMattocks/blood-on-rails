@@ -522,7 +522,7 @@ module Bor
 
     # ---------- the request as Rack and Rails read it ----------
 
-    def rack_request_call(_me, n, args, _used)
+    def rack_request_call(_me, n, args, used)
       head = ->(k) { hold("cx.mw.env(mut cx.rt, #{env_at(k)})?", [:opt, :str]) }
       case n.name
       when :env then V.new("0", :env)
@@ -534,6 +534,14 @@ module Bor
       when :POST
         # The whole form as Rack reads it, with every error it may raise on the way: Rails reads it, and answers.
         return nil unless args.empty? && n.block.nil?
+        # Asked for what it may raise only, its value dropped: a form that was read here without a fault and is
+        # within the limits of Rack's reader raises nothing there either (the limits are the build's, names.rb).
+        if used == false
+          facts.same(["rack_form_limits"], "how large a form Rack reads")
+          bytes, pairs = facts.answer(["rack_form_limits"]).split.map(&:to_i)
+          emit "cx.rt.form_whole(#{bytes}, #{pairs})?"
+          return NIL
+        end
         emit "if true { fail cx.rt.elsewhere(\"a form that Rack reads whole\") }"
         NIL
       when :host

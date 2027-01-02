@@ -97,6 +97,8 @@ pub struct Rt {
     // a call the app's own Ruby made for this request (Rt.far_call): from then on the request cannot be Rails'; and the
     // error such a call ended with: its class and every class above it, each on a line
     called: bool, far: str,
+    /// The form of this request as it was read here: its bytes and its `&`s; -1 where it was not read as one.
+    form_len: i64, form_amps: i64,
     // answers packed as Rack::Deflater (1) and Rack::Brotli (2) pack them: which of the two stand in the app's stack, and what
     // this request takes (0 as it is, 1 gzip, 2 br)
     squeeze: u8, packs: u8,
@@ -121,7 +123,7 @@ pub fn Rt.new(db: u64) -> Rt {
     let nil = S { v: 0 }
     Rt {
         text: std.bytes.Bytes.with_capacity(65536), keep: 0, out: std.bytes.Bytes.with_capacity(16384), err: .None, err_msg: "", own_dbs: [], csp_set: [], csp_off: false, vary_site: false, link_own: S { v: 0 }, keeps_all: false, takes_all: false, origin_marked: false, jump: 0, app_err: 0,
-        params: [], slots: [], binds: [], rels: [], given: [], unsure: false, called: false, far: "", failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", action: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], unders: [], unpreloaded: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", cookie_for: 0, cookie_years: 0, cookie_turns: [], cookie_seen: false, jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
+        params: [], slots: [], binds: [], rels: [], given: [], unsure: false, called: false, far: "", form_len: 0 - 1, form_amps: 0, failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", action: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], unders: [], unpreloaded: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", cookie_for: 0, cookie_years: 0, cookie_turns: [], cookie_seen: false, jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, format_sure: false, format_odd: false, format_every: false, format_none: false, sess_keys: [], flash_raw: "", sess_reset: false, jar_log: [], links_full: false, strict_accept: false, use_accept: true, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_now: [], flash_order: [], flash_read: false,
         status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, json_keep: (true, true), json_kept: false, ords: [], told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, in_stmts: Map.new(), in_order: [], max_vars: 0, squeeze: 0, packs: 0, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, kept_id: 0, kept_text: "", kept_tree: 0, touched: false, lang: 0, words: [], tongues: 1, seen: [], seen_cut: .None, front: nil, front_key: nil, said: nil, said_key: nil,
@@ -689,6 +691,11 @@ fn nibble(c: u8) -> Option<u8> {
     if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
     if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
     .None
+}
+/// `request.POST` asked only for what it may raise (a guard before Rack::MethodOverride): the form was read here
+/// without a fault, and is within what Rack's own reader takes; any other body is Rails' to read.
+pub fn Rt.form_whole(mut r: Rt, bytes: i64, pairs: i64) fails { Raise } {
+    if r.form_len < 0 || r.form_len > bytes || r.form_amps + 1 > pairs { fail r.elsewhere("a form that Rack reads whole") }
 }
 /// `a=1&post[title]=x&tags[]=y`, nested as Rack does it.
 pub fn Rt.read_form(mut r: Rt, root: u32, b: [u8]) fails { Raise } {

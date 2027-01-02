@@ -212,3 +212,34 @@ Rails.application.config.middleware.insert_before ActionDispatch::Cookies, Seen,
 Rails.application.config.middleware.use Seen, "inside"
 # A house that wants to see more adds one more: the stack is then not the one the app was built with.
 Rails.application.config.middleware.use Seen, "extra" if ENV["CLUB_EXTRA"] == "1"
+
+# A guard before anyone else reads the form: it reads the whole form only to see whether that can be done, and
+# refuses one that cannot. What Rails answers by itself is left to Rails.
+class FormGuard
+  LEFT_TO_RAILS = [ Rack::Utils::InvalidParameterError, Rack::Utils::ParameterTypeError, Rack::QueryParser::ParamsTooDeepError, EOFError ].freeze
+
+  def initialize(app)
+    @app = app
+  end
+
+  def call(env)
+    return [ 400, { "content-type" => "text/plain" }, [ "A form that cannot be read.\n" ] ] unless reads?(env)
+
+    @app.call(env)
+  end
+
+  private
+
+  def reads?(env)
+    request = Rack::Request.new(env)
+    return true unless request.post? && (request.form_data? || request.parseable_data?)
+
+    request.POST
+    true
+  rescue *LEFT_TO_RAILS
+    true
+  rescue StandardError
+    false
+  end
+end
+Rails.application.config.middleware.insert_before Rack::MethodOverride, FormGuard
