@@ -1893,9 +1893,29 @@ pub fn Rt.inspect_sym(mut r: Rt, s: S) -> S fails { Raise } {
     r.add(q)
     r.done(at)
 }
-/// A text as `inspect` writes it. Which letters past ASCII can be shown is Unicode's business: Rails is asked.
+/// Letters past ASCII that Ruby's `inspect` shows as they are, every one in each of these rows: Latin, Cyrillic, the
+/// dashes, quotes and other marks of print, the euro, kana, Chinese characters and hangul.
+fn shown_as_is(c: u32) -> bool {
+    (c >= 0xA1 && c <= 0x24F && c != 0xAD) || (c >= 0x400 && c <= 0x52F) || (c >= 0x2010 && c <= 0x2027) || (c >= 0x2030 && c <= 0x205E) || c == 0x20AC
+        || (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30FA) || (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7A3)
+}
+/// A text as `inspect` writes it. Of other letters past ASCII it is Unicode's business which can be shown: Rails is asked.
 pub fn Rt.inspect(mut r: Rt, s: S) -> S fails { Raise } {
-    for i in 0..s.len() { if r.text.byte(s.from() + i) >= 128 { fail r.elsewhere("inspect of a text past ASCII") } }
+    let k: u64 = 0
+    while k < s.len() {
+        let c = r.text.byte(s.from() + k)
+        if c < 128 { k += 1
+            continue }
+        // Two bytes or three, well made; anything else is not one of those letters.
+        let size: u64 = if c >= 0xC2 && c < 0xE0 { 2 } else if c >= 0xE0 && c < 0xF0 { 3 } else { 0 }
+        let point: u32 = if size == 2 { (c & 0x1F).to_u32() } else { (c & 0x0F).to_u32() }
+        let good = size > 0 && k + size <= s.len()
+        if good { for j in 1..size { let m = r.text.byte(s.from() + k + j)
+            if (m & 0xC0) != 0x80 { good = false }
+            point = (point << 6) | (m & 0x3F).to_u32() } }
+        if !good || (size == 3 && point < 0x800) || !shown_as_is(point) { fail r.elsewhere("inspect of a text past ASCII") }
+        k += size
+    }
     let at = r.begin()
     r.text.push_byte('"')
     for i in 0..s.len() {

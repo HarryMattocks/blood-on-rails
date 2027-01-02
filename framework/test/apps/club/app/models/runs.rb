@@ -63,5 +63,6 @@ class Runs
     Tally.upsert_all([ { key: word, count: times, note: "run" } ], unique_by: :index_tallies_on_key, on_duplicate: Arel.sql("count = tallies.count + EXCLUDED.count")) if times.positive?
     Tally.where(key: word).pick(:count)
   end
+  def self.letters = [ "éclair ÿ ŀ", "Ёлка", "a – b “c” …", "€5", "かな カナ 漢字 한글", "tab\té\"#{"{"}" ]
   def newest(times) = (times.compact.max || Time.at(0)).to_i
 end
