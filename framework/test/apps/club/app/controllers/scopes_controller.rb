@@ -151,6 +151,15 @@ class ScopesController < ApplicationController
     render plain: Digest::SHA256.hexdigest(id.to_s).first(16)
   end
 
+  # A thing kept for the request under its class and its number, the thing being of one class or another.
+  def kept_by_class
+    thing = @n.odd? ? Article.order(:id).first : User.order(:id).first
+    @names ||= {}
+    key = [ thing.class, thing.id ]
+    first = @names.fetch(key) { @names[key] = "#{thing.class.name} #{thing.id}" }
+    render plain: "#{first} #{@names.fetch(key) { "not kept" }} #{Rails.cache.object_id == Rails.cache.object_id}"
+  end
+
   def rescued_name
     out = []
     [ 1, 2, 3 ].each do |i|

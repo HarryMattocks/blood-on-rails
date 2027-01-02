@@ -164,6 +164,12 @@ module Bor
     def equal(a, b, no)
       a, b = b, a if class_of?(b.type) && !class_of?(a.type)
       return super unless class_of?(a.type)
+      # The class of one value with the class of another (`[content.class, content.id]` as a key): each kind of the
+      # one with each kind of the other, which the compiler knows to be one class or two.
+      if class_of?(b.type)
+        r = fan(V.new(a.code, a.type[1])) { |x| fan(V.new(b.code, b.type[1])) { |y| V.new((class_now(x, nil) == class_now(y, nil)).to_s, :bool) } }
+        return V.new(no ? "!#{r.code}" : r.code, :bool)
+      end
       nope("the class of #{show(a.type[1])} compared with #{show(b.type)}", nil) unless b.type.is_a?(Array) && b.type[0] == :class && b.type[1].is_a?(Module)
       r = fan(V.new(a.code, a.type[1])) { |x| V.new((class_now(x, nil) == b.type[1]).to_s, :bool) }
       V.new(no ? "!#{r.code}" : r.code, :bool)

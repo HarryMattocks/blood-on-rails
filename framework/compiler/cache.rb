@@ -422,6 +422,9 @@ module Bor
     # ---------- Rails.cache.x ----------
 
     def rails_cache_call(me, n, args, used)
+      # Rails.cache.object_id: which store this process has, as a number. It differs from process to process in
+      # Rails too, so it can only be part of a key the process keeps for itself: here it is always the same one.
+      return from_ruby(8) if n.name == :object_id && args.empty? && !n.block
       return super unless %i[read exist? write delete fetch increment decrement read_multi write_multi].include?(n.name)
       cache_kept?(n)
       case n.name

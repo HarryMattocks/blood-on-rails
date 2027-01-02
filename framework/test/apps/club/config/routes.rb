@@ -147,6 +147,7 @@ Rails.application.routes.draw do
   get "scopes/worked_status" => "scopes#worked_status"
   get "scopes/packed" => "scopes#packed"
   get "scopes/leet" => "scopes#leet"
+  get "scopes/kept_by_class" => "scopes#kept_by_class"
   get "scopes/digest_either" => "scopes#digest_either"
   get "scopes/last_name" => "scopes#last_name"
   get "scopes/random_word" => "scopes#random_word"
