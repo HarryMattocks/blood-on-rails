@@ -17,7 +17,10 @@ module Bor
     OF_RAILS = %i[root env logger application].to_h { [_1, true] }.freeze
 
     attr_reader :kept
-    def initialize(app, helper:) = (@app, @helper, @seen, @outside, @keeping = app, helper, [], 0, 0)
+    def initialize(app, helper:, text: false) = (@app, @helper, @text, @seen, @outside, @keeping = app, helper, text, [], 0, 0)
+    # What a method the app adds to String may ask of itself: String's own methods, none that changes it.
+    CHANGES = %i[replace << concat insert prepend clear []= force_encoding setbyte encode! unicode_normalize! squish! gsub! sub! strip! chomp! chop! tr! delete!
+                 squeeze! upcase! downcase! capitalize! swapcase! lstrip! rstrip! succ! next! reverse! slice! scrub! tr_s! replace! dedup freeze].to_h { [_1, true] }.freeze
 
     # nil when the method may be asked, else why not. After it, `kept` says whether its answer may be kept: no file
     # is asked anything (what is in it, or whether it is there) but where the method keeps what it makes of it.
@@ -105,6 +108,9 @@ module Bor
       end
       if r.nil? || r.is_a?(Prism::SelfNode)
         return args(n, mod) if BARE[n.name] || (@helper && IN_A_PAGE[n.name])
+        if @text && !@app.find_def(String, n.name) && String.method_defined?(n.name)
+          return CHANGES[n.name] || n.name.end_with?("!") ? "it changes the text (`#{n.name}`)" : (args(n, mod) || (n.block && look(n.block, mod)))
+        end
         d = @app.find_def(mod, n.name, singleton: !@helper)
         return "it calls `#{n.name}`" unless d
         return why_of(d, mod) || args(n, mod)
@@ -163,9 +169,9 @@ module Bor
     ensure
       @all_or_none = was
     end
-    def recall(d, mod, helper)
+    def recall(d, mod, helper, text: false)
       (@recalls ||= {})[[d.node, helper]] ||= begin
-        j = Recall.new(@app, helper:)
+        j = Recall.new(@app, helper:, text:)
         why = j.why(d, mod)
         why ? [false, why] : [true, j.kept]
       end
@@ -188,8 +194,18 @@ module Bor
       return super unless ok
       whole { super } || recalled("singleton", App.name_of(k), n, args, kept) || super
     end
+    # A question the app adds to String (lib/.../string.rb: def all_emoji?), asked of the text: true or false, and
+    # anything else makes the page Rails'.
+    def typed_call(me, n, args, used)
+      if me.type == :str && n.name.end_with?("?") && n.block.nil? && @all_or_none.to_i.zero? && (d = @app.find_def(String, n.name)) && d.owner == String && !d.file.start_with?("/", "vendor/")
+        ok, kept = recall(d, String, false, text: true)
+        got = ok && recalled("text", "String", n, args, kept, me: held(settle(me)), yes_no: true)
+        return got if got
+      end
+      super
+    end
     # The question, and its answer as what it is: nothing, a text, or a text that is html_safe.
-    def recalled(how, on, n, args, kept)
+    def recalled(how, on, n, args, kept, me: nil, yes_no: false)
       plain, named = args.partition { !_1.is_a?(Prism::KeywordHashNode) }
       return nil if plain.any? { _1.is_a?(Prism::SplatNode) || _1.is_a?(Prism::BlockArgumentNode) } || named.size > 1
       pairs = named[0] ? named[0].elements : []
@@ -201,7 +217,8 @@ module Bor
         v.type == :nil ? from_ruby("null") : settle(typed_call(held(v), to_json, [], true) || (return nil))
       end
       given = ["["]
-      plain.each_with_index { |a, i| given << "," if i.positive?; given << (said.(a) || (return nil)) }
+      if me then given << settle(typed_call(me, to_json, [], true) || (return nil)) end
+      plain.each_with_index { |a, i| given << "," if i.positive? || me; given << (said.(a) || (return nil)) }
       given << "]"
       words = ["{"]
       pairs.each_with_index { |a, i| words << "#{"," if i.positive?}#{JSON.generate(a.key.unescaped)}:"; words << (said.(a.value) || (return nil)) }
@@ -209,6 +226,7 @@ module Bor
       text_of = ->(parts) { settle(V.new(nil, :str, nil, parts.map { _1.is_a?(String) ? from_ruby(_1) : _1 })) }
       a, b = text_of.(given), text_of.(words)
       got = hold("cx.rt.#{kept ? "ask" : "ask_each"}(\"own\", [#{text(how)}, #{text(on)}, #{text(n.name.to_s)}, #{a.code}, #{b.code}])?", :str)
+      return hold("cx.rt.said_yes(#{got.code})?", :bool) if yes_no
       t = [:nil, :str, :safe].reduce { |x, y| union(x, y) }
       out = tmp
       emit "let #{out}: #{blood(t)} = #{coerce(V.new(".None", :nil), t, n).code}"

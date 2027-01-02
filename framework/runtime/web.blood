@@ -1899,6 +1899,13 @@ pub fn Rt.said_kind(r: Rt, said: S) -> u8 {
     if b.len() == 0 { return 0 }
     if b[0] == 's' { 2 } else if b[0] == 't' { 1 } else { 0 }
 }
+/// The answer to a question the app adds to String: true or false, anything else is Rails' to answer.
+pub fn Rt.said_yes(mut r: Rt, said: S) -> bool fails { Raise } {
+    let b = r.view(said)
+    if b.len() == 1 && b[0] == 'y' { return true }
+    if b.len() == 1 && b[0] == 'f' { return false }
+    fail r.elsewhere("a question of the app's own of a text, which gave no true or false")
+}
 pub fn Rt.said_text(mut r: Rt, said: S) -> S {
     let t = std.text.from_utf8_lossy(r.view(said).to_vec())
     if t.len() < 1 { return r.str("") }

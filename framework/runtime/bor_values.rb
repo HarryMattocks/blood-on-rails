@@ -54,6 +54,13 @@ if ENV["BOR_VALUES"]
     def self.own(how, on, method, given, named)
       args = JSON.parse(given)
       words = JSON.parse(named).transform_keys(&:to_sym)
+      if how == "text"
+        # A question the app adds to String, asked of the text itself: true or false.
+        raise ArgumentError, method unless method.end_with?("?") && String.instance_method(method).owner == String
+        said = args.shift.public_send(method, *args, **words)
+        raise TypeError, said.class.name unless said == true || said == false
+        return said ? "y" : "f"
+      end
       who = how == "helper" ? Object.const_get(on).helpers : Object.const_get(on)
       said = who.public_send(method, *args, **words)
       return "n" if said.nil?

@@ -116,6 +116,8 @@ go("a cookie written, and one taken away", lambda c:c.ask("GET","/ways/jar?n=1",
 for _k in ["1","1","2","1"]: go("records kept as their columns, article "+_k, get("/ways/snap?id="+_k))
 go("boards with their notices loaded beforehand", get("/ways/notices"))
 go("the words of notices by their fragments", get("/ways/notice_words"))
+for k,w in enumerate(["HELLO","Hi","%C3%89COLE%20!","","%F0%9F%98%80","ABC%E3%80%80D"]):
+    go("a question the app adds to texts %d" % k, get("/ways/shouty?w=" + w))
 for _h in ["rel","own","loaded"]: rails_answers("strict loading "+_h, get("/ways/strict?how="+_h))
 for _n in ["3","1","0","50"]: go("a page of its own, "+_n, get("/ways/page?n="+_n))
 go("a page of its own as JSON", get("/ways/page?n=2&json=1"))
