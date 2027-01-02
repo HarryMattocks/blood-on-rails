@@ -1,0 +1,12 @@
+# The club where records are found by their slugs (CLUB_FRIENDLY=1, the friendly_id gem): a leaf of the ledger by
+# its slug, by a whole number in a text (the slug first, then the key), by its key, and not at all.
+def get(p): return lambda c:c.ask("GET",p)
+def book(title,slug=None):
+    f={"entry[title]":title,"entry[terms]":"1"}
+    if slug is not None: f["entry[slug]"]=slug
+    return lambda c:c.ask("POST","/ledger",f)
+go("book one",book("First entry")); go("book a number for a title",book("123")); go("book three",book("Third & last")); go("book one with a slug that is a key",book("Keyed","1")); go("book one with no slug",book("No slug"," "))
+for p in ["first-entry","123","1","2","3","4","third-&-last","third-%26-last","first-entry?near=123","123?near=2","3?near=first-entry","first-entry?near=4","no-such","12abc","First-entry","5","99",""]:
+    go("a leaf "+p,get("/ledger/leaf/"+p))
+go("a leaf saved with its slug",get("/ledger/leaf/first-entry?amount=7")); go("a leaf saved, found by its key",get("/ledger/leaf/3?amount=8"))
+go("the ledger after",get("/ledger"))

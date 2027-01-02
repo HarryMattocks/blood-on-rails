@@ -8,6 +8,7 @@ Rails.application.routes.draw do
   get "ledger/kept" => "ledger#kept"
   get "ledger/rounds" => "ledger#rounds"
   get "ledger/traced" => "ledger#traced"
+  get "ledger/leaf/:id" => "ledger#leaf", as: :ledger_leaf
   # An address that ends like a file and has no place for a format.
   get "ledger/sheet.txt" => "ledger#kept", as: :ledger_sheet, format: false, defaults: { format: :text }
   post "ledger/pins" => "ledger#pin"

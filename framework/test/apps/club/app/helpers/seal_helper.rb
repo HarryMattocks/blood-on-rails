@@ -31,6 +31,11 @@ module SealHelper
   # How many shapes a seal has: a text, kept by the name.
   def self.shapes(name) = WORDS[name] ||= "#{name} has #{Nokogiri::XML(SEALS.join("#{name}.svg").read).remove_namespaces!.xpath("//svg//*").size} shapes"
 
+  # What was given, by its kind: the class named says something of the value only, so this may be asked of the app's
+  # own Ruby. Whose seal it is, by who is signed in: that is of this request, and may not.
+  def self.kind(given) = given.is_a?(String) ? "a word" : given.is_a?(Time) ? "a time" : given.is_a?(Numeric) ? "a number" : "something else"
+  def self.owner(name) = Current.user.is_a?(User) ? "#{name}, a member's" : "#{name}, nobody's"
+
   # How long its file is: read each time it is asked, so asked each time.
   def self.length(name) = "#{SEALS.join("#{name}.svg").read.bytesize} bytes"
 end

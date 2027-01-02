@@ -41,6 +41,8 @@ gem "wicked_pdf", require: false
 # Sentry, where a house reports its errors there (CLUB_SENTRY=1): its Rack middleware, and the trace tags of a page.
 gem "sentry-ruby", "~> 6.2.0", require: false
 gem "sentry-rails", "~> 6.2.0", require: false
+# Records found by their slugs where a house uses this gem (CLUB_FRIENDLY=1).
+gem "friendly_id", "~> 5.6.0", require: false
 
 # Reduces boot times through caching; required in config/boot.rb
 gem "bootsnap", require: false

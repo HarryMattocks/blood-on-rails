@@ -100,8 +100,11 @@ module Bor
     def call(n, mod)
       return "it asks for `#{n.name}`" if NO_CALLS[n.name]
       r = n.receiver
-      # value.is_a?(SomeClass): the class is only named as a kind, whatever it is a class of.
-      if KINDS_ASKED[n.name] && r && n.block.nil? && n.arguments&.arguments&.all? { _1.is_a?(Prism::ConstantReadNode) || _1.is_a?(Prism::ConstantPathNode) }
+      # value.is_a?(SomeClass): the class says something of the value and nothing of the clock, the request or the
+      # machine (`x.is_a?(Time)` is no reading of Time), where it is a class or module at the build. What is asked
+      # is judged as anything else is: `Current.user.is_a?(Admin)` is a reading, by its receiver.
+      if KINDS_ASKED[n.name] && r && n.block.nil? && (named = n.arguments&.arguments) && named.size == 1 &&
+         named.all? { |k| (k.is_a?(Prism::ConstantReadNode) || k.is_a?(Prism::ConstantPathNode)) && (@app.const(k.slice.delete_prefix("::"), mod) rescue nil).is_a?(Module) }
         return look(r, mod)
       end
       # A file is read only by a path, and a path is made only from Rails.root (File, IO, Dir, Pathname and `open`

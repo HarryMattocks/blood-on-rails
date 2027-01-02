@@ -26,7 +26,7 @@ pub const NULL: u8 = 4
 @derive(Copy) pub enum Bind { Null, Int(i64), Bool(bool), Real(f64), Text(S) }
 
 /// `Post.where(...).order(...)`, not run yet.
-@derive(Copy) pub struct Rel { joins: S, distinct: bool, cond: S, order: S, limit: i64, offset: i64, from: u32, count: u32, rows: Option<u32>, pick: S }
+@derive(Copy) pub struct Rel { joins: S, distinct: bool, cond: S, order: S, limit: i64, offset: i64, from: u32, count: u32, rows: Option<u32>, pick: S, friendly: bool = false }
 
 /// One failed validation of the record `owner`.
 /// A failed check: whose, of which attribute, its message, and its type where it is known here (kind 1 a symbol's name,
@@ -1791,6 +1791,30 @@ pub fn Rt.rel_distinct(mut r: Rt, of: u32) -> u32 { let q = r.rels[of.to_u64()]
     r.rel_put(of, Rel { distinct: true, ..q }) }
 pub fn Rt.rel_unordered(mut r: Rt, of: u32) -> u32 { let q = r.rels[of.to_u64()]
     r.rel_put(of, Rel { order: S { v: 0 }, ..q }) }
+/// `Model.friendly`: the query, found by a friendly id from here on (friendly_id's finders; names.rb).
+pub fn Rt.rel_friendly(mut r: Rt, of: u32) -> u32 { let q = r.rels[of.to_u64()]
+    r.rel_put(of, Rel { friendly: true, ..q }) }
+/// A text that is a whole number as Ruby writes one (`to_i.to_s` gives it back): 0, 12, -7.
+pub fn Rt.plain_int(r: Rt, s: S) -> bool {
+    let n = s.len()
+    if n == 0 || n > 18 { return false }
+    let at: u64 = 0
+    if r.text.byte(s.from()) == '-' { at = 1 }
+    if at == n { return false }
+    let first = r.text.byte(s.from() + at)
+    if first == '0' { return n == 1 }
+    for i in at..n { let c = r.text.byte(s.from() + i)
+        if c < '0' || c > '9' { return false } }
+    true
+}
+/// A text that is no such number but that Ruby's Integer() may still read as one: only digits, signs, underscores
+/// and blanks.
+pub fn Rt.int_like(r: Rt, s: S) -> bool {
+    if s.len() == 0 { return false }
+    for i in 0..s.len() { let c = r.text.byte(s.from() + i)
+        if !((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '_' || c == ' ' || (c >= 9 && c <= 13)) { return false } }
+    true
+}
 /// In the order given, unless the query has one.
 pub fn Rt.rel_ordered(mut r: Rt, of: u32, order: S) -> u32 { if r.rels[of.to_u64()].order.len() > 0 { of } else { r.rel_order(of, order) } }
 pub fn Rt.rel_joins(mut r: Rt, of: u32, sql: S) -> u32 {

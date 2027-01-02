@@ -93,7 +93,7 @@ did("password too long","password",id="2",password="x"*73,again="x"*73); did("pa
 did("password with the old one","password",id="1",password="second secret",again="second secret",old="first secret"); did("password with a wrong old one","password",id="1",password="third",again="third",old="nope")
 did("knows","knows",id="1",password="second secret"); did("knows not","knows",id="1",password="first secret"); did("knows the first 72 bytes","knows",id="2",password="y"*80); did("knows nothing","knows",id="1")
 enter("wrongly",email_address="ada@example.com",password="first secret"); enter("as nobody",email_address="nobody@example.com",password="second secret"); enter("with no password",email_address="ada@example.com",password="")
-enter("rightly",email_address="  ADA@example.com ",password="second secret"); go("signed in, the front page",lambda c:me(c).ask("GET","/")); go("signed in, the ledger",lambda c:me(c).ask("GET","/ledger"))
+enter("rightly",email_address="  ADA@example.com ",password="second secret"); go("signed in, the front page",lambda c:me(c).ask("GET","/")); go("signed in, whose seal",lambda c:me(c).ask("GET","/ledger/new?seal=book")); go("signed in, the ledger",lambda c:me(c).ask("GET","/ledger"))
 # A reset: the token each side makes for itself, read back, used once, and worthless after the password changed.
 def reset(name,use):
     def f(c):

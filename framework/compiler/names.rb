@@ -34,6 +34,10 @@ module Bor
     end
 
     def obj_call(me, n, args, used)
+      if args.empty? && n.block.nil? && %i[to_param friendly_id].include?(n.name) && me.type.is_a?(Array) && me.type[0] == :obj && (f = friendly_of(me.type[1]))
+        return friendly_param(held(me), f) if n.name == :to_param && friendly_param?(me.type[1])
+        return V.new("#{rec(held(me))}.c_#{f[:field]}", [:opt, :str]) if n.name == :friendly_id && ((d = @app.find_def(me.type[1], :friendly_id)).nil? || d.file.to_s.include?("/friendly_id"))
+      end
       # promoter.tournament_ids: the ids of what it has many of, asked of the database as Rails asks (pluck of the key).
       if args.empty? && n.block.nil? && n.name.to_s.end_with?("_ids") && me.type[1].is_a?(String) && !@app.find_def(me.type[1], n.name) && cols(me.type[1]).none? { _1.name == n.name.to_s } &&
          (r = @app.reflection(me.type[1], n.name.to_s.delete_suffix("_ids").pluralize)) && r.macro == :has_many
@@ -156,7 +160,116 @@ module Bor
       super
     end
     # reselect(:column): what is asked of the rows anew; here, as with select, the one column a condition looks at.
+    # ---------- friendly_id ----------
+
+    # A model with `friendly_id :title, use: :slugged`: what the gem was told, read off the class. The gem's own code
+    # is not followed (it reads what the class holds, which only the class knows): what it does for a slug is written
+    # here, from friendly_id 5.x's finder_methods.rb and base.rb.
+    def friendly_of(c)
+      return nil unless c.is_a?(String)
+      ((@friendly ||= {})[c] ||= [begin
+        k = @app.model(c)
+        cfg = defined?(FriendlyId) && k.respond_to?(:friendly_id_config) && k.singleton_class.include?(FriendlyId) ? k.friendly_id_config : nil
+        if cfg
+          more = %i[history scoped finders simple_i18n].select { |m| (cfg.uses?(m) rescue true) }
+          field = cfg.query_field.to_s
+          why = more.any? ? "with #{more.join(", ")}" : !cols(c).any? { _1.name == field && _1.type == :str } ? "whose #{field} is no text held here" :
+                !cols(c).any? { _1.name == "id" && _1.type == :int } ? "whose key is no whole number" :
+                @app.find_def(c, :parse_friendly_id, singleton: true) ? "with a parse_friendly_id of its own" : !Gem::Requirement.new("~> 5.5").satisfied_by?(Gem.loaded_specs["friendly_id"]&.version || Gem::Version.new("0")) ? "of a version not read here" : nil
+          { field:, why:, routes: cfg.routes == :friendly, base: cfg.base, column: (cfg.slug_column.to_s rescue field) }
+        end
+      end])[0]
+    end
+    # relation.friendly.find(id), as the gem finds: an id that is a whole number in a text ("12") by the slug first
+    # and then by the key; any other text by the slug, and no record is RecordNotFound; a whole number by the key.
+    # A text that Ruby's Integer() may read although it is not written as Ruby writes a number is Rails'.
+    def friendly_find(me, n, id, f)
+      c = me.type[1]
+      return nil unless me.code && %i[str safe].include?(bare(id.type))
+      q = held(me)
+      id = held(id)
+      out, s = tmp, tmp
+      emit "let #{out}: Option<u32> = Option<u32>.None"
+      emit "if cx.rt.rels[#{q.code}.to_u64()].friendly {"
+      emit(opt?(id.type) ? "let .Some(#{s}) = #{id.code} else { fail cx.rt.elsewhere(\"friendly.find of nil\") }" : "let #{s} = #{id.code}")
+      emit "#{out} = #{model_fn(c, :first, "any")}(mut cx, cx.rt.rel_where(#{q.code}, #{text("#{cq(c, f[:field])} = ?")}, [rt.Bind.Text(#{s})]))?"
+      emit "if #{out} is .None {"
+      emit "if cx.rt.plain_int(#{s}) { #{out} = #{model_fn(c, :first, "any")}(mut cx, cx.rt.rel_where(#{q.code}, #{text("#{cq(c, "id")} = ?")}, [rt.int_bind(cx.rt.cast_int(#{s}))]))? }"
+      emit "else if cx.rt.int_like(#{s}) { fail cx.rt.elsewhere(\"friendly.find of a text Ruby may read as a number\") }"
+      emit "else { fail cx.rt.raise(.NotFound, #{q("can't find record with friendly id")}) }"
+      emit "}"
+      emit "} else {"
+      emit "#{out} = #{model_fn(c, :first, "any")}(mut cx, cx.rt.rel_where(#{q.code}, #{text("#{cq(c, "id")} = ?")}, [rt.int_bind(#{as_id(V.new(id.code, id.type == :safe ? :str : id.type == [:opt, :safe] ? [:opt, :str] : id.type))})]))?"
+      emit "}"
+      must_find(V.new(out, [:opt, [:obj, c]]), c)
+    end
+    # record.to_param where friendly_id's own stands: the slug where there is one, else the key.
+    def friendly_param?(c) = (f = friendly_of(c)) && f[:routes] && (d = @app.find_def(c, :to_param)) && d.file.to_s.include?("/friendly_id") ? f : nil
+    def friendly_param(me, f)
+      out = tmp
+      emit "let #{out}: rt.S = #{zero(:str)}"
+      emit "if #{rec(me)}.c_#{f[:field]} is .Some(w) && !cx.rt.blank(w) { #{out} = w } else {"
+      code, key = lines { settle(V.new(nil, :str, nil, [need(V.new("#{rec(me)}.c_id", [:opt, :int]), :to_param)])) }
+      @fn.lines.concat(code)
+      emit "#{out} = #{key.code} }"
+      V.new(out, :str)
+    end
+    # What friendly_id runs around a save (slugged.rb). A slug is made where the model says one is due (its own
+    # should_generate_new_friendly_id?, or the gem's: no slug yet and something to make it from): making it asks the
+    # database for the slugs taken and may add a code of chance, so that save is Rails'. A record that keeps its
+    # slug is saved here. After a validation the gem puts a changed slug back where it has an error: a slug that
+    # was changed and is to be looked at again is Rails' too.
+    def call_def(d, me, args, node, **rest)
+      who = me || @fn.me
+      f = d.respond_to?(:file) && d.file.to_s.include?("/friendly_id") && d.node.respond_to?(:name) && who && who.type.is_a?(Array) && who.type[0] == :obj ? friendly_of(who.type[1]) : nil
+      return super unless f && !f[:why] && f[:column] == f[:field]
+      # The words no slug may be (reserved.rb: an exclusion whose list is asked of the class): the list as it is.
+      if d.file.to_s.end_with?("friendly_id/reserved.rb") && args.size <= 1
+        words = Array(@app.model(who.type[1]).friendly_id_config.reserved_words)
+        nope("reserved words that are not texts", node) unless words.all?(String)
+        return list_of(words.map { from_ruby(_1) })
+      end
+      case d.node.name
+      when :should_generate_new_friendly_id?
+        return super unless args.empty? && f[:base]
+        who = held(who)
+        base = settle(obj_call(who, call_named(f[:base].to_s), [], true) || nope("#{f[:base]}, which friendly_id makes a slug from", node))
+        base = held(base) unless base.type == :nil
+        none = base.type == :nil ? "true" : opt?(base.type) ? "(#{base.code} is .None)" : any?(base.type) ? nope("whether #{f[:base]} is nil, a value of several kinds", node) : "false"
+        V.new("(#{rec(who)}.c_#{f[:field]} is .None && !(#{none}))", :bool)
+      when :set_slug
+        return super unless args.empty?
+        who = held(who)
+        due = settle(obj_call(who, call_named("should_generate_new_friendly_id?"), [], true) || nope("should_generate_new_friendly_id?", node))
+        emit "if #{truth(due)} { fail cx.rt.elsewhere(\"a slug that friendly_id makes\") }"
+        Overrides::NIL
+      when :unset_slug_if_invalid
+        return super unless args.empty?
+        emit "if #{changed?(held(who), f[:field]).code} { fail cx.rt.elsewhere(\"a slug that was changed, which friendly_id looks at again after a validation\") }"
+        Overrides::NIL
+      else super
+      end
+    end
+    def param_of(v)
+      v = need(v, :to_param)
+      if v.type.is_a?(Array) && v.type[0] == :obj && (f = friendly_param?(v.type[1]))
+        return hold("url_part(mut cx, #{friendly_param(held(v), f).code})", :str)
+      end
+      super
+    end
+
     def rel_call(me, n, args, used)
+      if (f = friendly_of(me.type[1]))
+        if n.name == :friendly && args.empty? && n.block.nil?
+          nope("friendly of #{me.type[1]}, a friendly_id #{f[:why]}", n) if f[:why]
+          return hold("cx.rt.rel_friendly(#{(me.code ? me : rel_new(me.type[1])).code})", [:rel, me.type[1]])
+        end
+        if n.name == :find && args.size == 1 && n.block.nil? && me.code && !f[:why]
+          id = settle(expr(args[0]))
+          found = friendly_find(me, n, id, f) and return found
+          return super(me, Hashes::Rewritten.new(n, [given(id, n)], nil, :find), [given(id, n)], used)
+        end
+      end
       scoped = text_enum_scope(me, n, args) and return scoped
       # select(*columns) that leaves some columns out: the records are read whole here. They answer the same for
       # every column that was asked for; one that was left out is there too, where Rails would raise.

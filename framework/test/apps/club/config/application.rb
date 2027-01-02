@@ -24,6 +24,8 @@ if ENV["CLUB_GEMS"] == "1"
   require "audited"
   require "wicked_pdf"
 end
+# Records found by their slugs (CLUB_FRIENDLY=1).
+require "friendly_id" if ENV["CLUB_FRIENDLY"] == "1"
 # Sentry, with its own middleware around every request (CLUB_SENTRY=1).
 if ENV["CLUB_SENTRY"] == "1"
   require "sentry-ruby"

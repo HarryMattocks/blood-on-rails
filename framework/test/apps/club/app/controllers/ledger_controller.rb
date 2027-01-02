@@ -4,6 +4,18 @@ class LedgerController < ApplicationController
   allow_unauthenticated_access
   skip_forgery_protection
 
+  # A leaf found by a friendly id (CLUB_FRIENDLY=1): by its slug, by a whole number in a text (the slug first, then
+  # the key), by its key; within a narrower query too; and how it names itself in an address.
+  def leaf
+    found = Leaf.friendly.find(params[:id])
+    # (saved with the slug it has: the gem makes none)
+    found.update!(amount: params[:amount]) if params[:amount].present?
+    near = Leaf.where(id: 1..3).friendly.order(:id).find(params[:near].presence || "1")
+    keyed = Leaf.where(id: 1..9).find(found.id)
+    again = Leaf.friendly.find(found.id)
+    render plain: "#{found.id} #{found.title} #{found.to_param} #{found.friendly_id.inspect} #{ledger_leaf_path(found)} #{ledger_leaf_url(near)} #{near.to_param} #{keyed.to_param} #{again.id} #{again.amount.inspect}\n"
+  end
+
   def index
     lines = [ "ledger" ]
     Entry.order(:id).each { |e| lines << "entry #{e.id} #{e.title.inspect} #{e.slug.inspect} #{e.code.inspect} #{e.amount.inspect} #{e.ratio.nil? ? "-" : (e.ratio * 100).round.to_s} #{e.kind} #{e.done} #{e.day} #{e.price} #{e.user_id.inspect} #{e.seen_at.nil?} #{e.updated_at == e.created_at} [#{e.trail}]" }
