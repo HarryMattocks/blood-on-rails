@@ -89,7 +89,7 @@ pub struct Rt {
     // the patterns of the program, read once each (ruby.blood), and the text one was last asked of
     rx_at: Map<u64, u64>, rxs: Vec<Pattern>, rx_text: u64, rx_plain: bool, rx_sound: bool,
     // statements made past what is kept (SQL with its values written in differs each time): finished when the next request first asks
-    once: Vec<u64>, fresh: bool,
+    once: Vec<u64>, fresh: bool, in_stmts: Map<str, u64>, in_order: Vec<(str, u64)>, max_vars: i64,
     // queries that were given their rows (an association loaded beforehand, or handed its records)
     given: Vec<u32>,
     // something was loaded beforehand in a way this code does not follow: who then reads such an association asks Rails
@@ -122,7 +122,7 @@ pub fn Rt.new(db: u64) -> Rt {
         params: [], slots: [], binds: [], rels: [], given: [], unsure: false, called: false, far: "", failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", action: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], unders: [], unpreloaded: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", cookie_for: 0, cookie_years: 0, cookie_turns: [], cookie_seen: false, jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, format_sure: false, format_odd: false, format_every: false, format_none: false, sess_keys: [], flash_raw: "", sess_reset: false, jar_log: [], links_full: false, strict_accept: false, use_accept: true, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_now: [], flash_order: [], flash_read: false,
-        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, json_keep: (true, true), json_kept: false, ords: [], told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, squeeze: 0, packs: 0, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, touched: false, lang: 0, words: [], tongues: 1, seen: [], seen_cut: .None, front: nil, front_key: nil, said: nil, said_key: nil,
+        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, json_keep: (true, true), json_kept: false, ords: [], told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, in_stmts: Map.new(), in_order: [], max_vars: 0, squeeze: 0, packs: 0, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, touched: false, lang: 0, words: [], tongues: 1, seen: [], seen_cut: .None, front: nil, front_key: nil, said: nil, said_key: nil,
     }
 }
 
@@ -785,6 +785,7 @@ pub shareable extern service Sqlite {
     fn step(s: u64) -> i32 = "bor_db_step";
     fn reset(s: u64) = "bor_db_reset";
     fn finish(s: u64) = "bor_db_finish";
+    fn max_vars(db: u64) -> i64 = "bor_db_max_vars";
     fn open_ro(path: [u8]) -> u64 = "bor_db_open_ro";
     fn data_version(db: u64) -> i64 = "bor_db_data_version";
     fn close(db: u64) = "bor_db_close";
@@ -945,6 +946,51 @@ pub fn Rt.sql(mut r: Rt, sql: S) -> u64 needs { Sqlite } fails { Raise } {
         return s }
     r.stmts.insert(move key, s)
     s
+}
+/// `... IN (ids)`: on SQLite one statement for each SQL and number of ids, the ids given to it as values, so that it
+/// is prepared once; KEPT_IN of them are kept, the oldest let go. Past SQLite's limit of values, and on PostgreSQL,
+/// the ids are written into the SQL and the statement is prepared for this once.
+const KEPT_IN: u64 = 256
+pub fn Rt.ids_in(mut r: Rt, head: S, ids: Vec<i64>) -> u64 needs { Sqlite } fails { Raise } {
+    if r.fresh { r.fresh = false
+        for i in 0..r.once.len() { Sqlite.finish(r.once[i]) }
+        r.once.truncate(0) }
+    if r.max_vars == 0 && !r.pg { r.max_vars = Sqlite.max_vars(r.db) }
+    let n = ids.len()
+    if r.pg || n.to_i64() > r.max_vars {
+        let at = r.begin()
+        r.add(head)
+        for i in 0..n { if i > 0 { r.text.push_str(", ") }
+            r.text.push_i64(ids[i]) }
+        r.text.push_str(")")
+        return r.sql_once(r.done(at))?
+    }
+    let key = "${r.owned(head)}${n}"
+    let st: u64 = 0
+    if (try r.in_stmts.get(key)) is .Ok(s) { st = s } else {
+        let at = r.begin()
+        r.add(head)
+        for i in 0..n { r.text.push_str(if i > 0 { ", ?" } else { "?" }) }
+        r.text.push_str(")")
+        st = Sqlite.prepare(r.db, r.owned(r.done(at)))
+        if st == 0 { fail r.db_error() }
+        if r.in_order.len() >= KEPT_IN {
+            let old = r.in_order.remove(0) ?? fail r.raise(.Elsewhere, "a statement kept that is not there")
+            if r.in_stmts.remove(old.0) is .Some(_) {}
+            // Let go at the start of the next request, as any other statement prepared for once.
+            r.once.push(old.1)
+        }
+        r.in_stmts.insert(key.clone(), st)
+        r.in_order.push((key, st))
+    }
+    for i in 0..n { Sqlite.bind_int(st, (i + 1).to_i32(), ids[i]) }
+    st
+}
+/// After its rows are read: a statement prepared for once is let go; one that is kept stays.
+pub fn Rt.ids_done(mut r: Rt, st: u64) needs { Sqlite } {
+    for x in r.in_order { if x.1 == st { return } }
+    for x in r.once { if x == st { return } }
+    Sqlite.finish(st)
 }
 pub fn Rt.bind(r: Rt, st: u64, i: i32, b: Bind) needs { Sqlite } {
     match b {

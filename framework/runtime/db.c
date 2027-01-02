@@ -39,6 +39,7 @@ int64_t bor_db_last_id(uint64_t db) { return sqlite3_last_insert_rowid(DB(db)); 
 int64_t bor_db_changes(uint64_t db) { return sqlite3_changes64(DB(db)); }
 uint64_t bor_db_error(uint64_t db, char *to, size_t n) { const char *m = sqlite3_errmsg(DB(db)); size_t k = strlen(m); if (k > n) k = n; memcpy(to, m, k); return k; }
 void bor_db_finish(uint64_t s) { sqlite3_finalize(ST(s)); }
+int64_t bor_db_max_vars(uint64_t db) { return sqlite3_limit(DB(db), SQLITE_LIMIT_VARIABLE_NUMBER, -1); }
 /* An app's own connection, read only, and the count of commits other connections made that it has seen. */
 uint64_t bor_db_open_ro(const char *path, size_t n) {
   char name[4096]; sqlite3 *db;

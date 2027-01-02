@@ -302,8 +302,7 @@ module Bor
       each = "for i in 0..#{list}[a.to_u64()].len() { let x = #{list}[a.to_u64()][i]"
       holds = ["let has = false", "if #{own}.h_#{assoc} is .Some(h) { if cx.rt.rels[h.to_u64()].rows is .Some(_) { has = true } }"]
       ask = lambda do |sql, ids|
-        ["let at = cx.rt.begin()", "cx.rt.add(#{text(sql)})", "for i in 0..#{ids}.len() { if i > 0 { cx.rt.text.push_str(\", \") }", "cx.rt.text.push_i64(#{ids}[i]) }", "cx.rt.text.push_str(\")\")",
-         "let sql = cx.rt.done(at)", "let st = cx.rt.sql_once(sql)?"]
+        ["let st = cx.rt.ids_in(#{text(sql)}, #{ids})?"]
       end
       link, at = through_link(s)
       on = "#{cq(mid, link)} = #{cq(to, at)}"
@@ -312,10 +311,10 @@ module Bor
        "let whose: Vec<i64> = []", "let which: Vec<i64> = []", "let wanted: Vec<i64> = []",
        "if ids.len() > 0 {", *ask.("SELECT #{all.map { cq(mid, _1) }.join(", ")} FROM #{tq(mid)} WHERE #{cq(mid, t.foreign_key)} IN (", "ids"),
        "while cx.rt.step(st)? { if cx.rt.col_int(st, #{all.index(t.foreign_key.to_s)}) is .Some(w) { if cx.rt.col_int(st, #{all.index(link)}) is .Some(k) {",
-       "whose.push(w)", "which.push(k)", "if !wanted.contains(k) { wanted.push(k) } } } }", "rt.Sqlite.finish(st)", "}",
+       "whose.push(w)", "which.push(k)", "if !wanted.contains(k) { wanted.push(k) } } } }", "cx.rt.ids_done(st)", "}",
        "let from = #{pool(to)}.len()",
        "if wanted.len() > 0 {", *ask.("#{select(to)} WHERE #{cq(to, at)} IN (", "wanted"),
-       "while cx.rt.step(st)? { let _ = #{model_fn(to, :load)}(mut cx, st)? }", "rt.Sqlite.finish(st)", "}",
+       "while cx.rt.step(st)? { let _ = #{model_fn(to, :load)}(mut cx, st)? }", "cx.rt.ids_done(st)", "}",
        "let till = #{pool(to)}.len()",
        each, *holds, "if !has {", "let l = #{got}_new([])",
        "if #{own}.c_#{key_of_own(t)} is .Some(id) {",
@@ -418,8 +417,7 @@ module Bor
           out.concat(["if true {", "let ids: Vec<i64> = []", each,
                       "if #{row}.#{kind} is .Some(kd) { if cx.rt.same(kd, #{text(word)}) { if #{row}.#{key} is .Some(id) { if !ids.contains(id) { ids.push(id) } } } } }",
                       "let from = #{pool(to)}.len()",
-                      "if ids.len() > 0 {", "let at = cx.rt.begin()", "cx.rt.add(#{text("#{select(to)} WHERE \"id\" IN (")})", "for i in 0..ids.len() { if i > 0 { cx.rt.text.push_str(\", \") }", "cx.rt.text.push_i64(ids[i]) }", "cx.rt.text.push_str(\")\")",
-                      "let sql = cx.rt.done(at)", "let st = cx.rt.sql_once(sql)?", "while cx.rt.step(st)? { let _ = #{model_fn(to, :load)}(mut cx, st)? }", "rt.Sqlite.finish(st)", "}",
+                      "if ids.len() > 0 {", "let st = cx.rt.ids_in(#{text("#{select(to)} WHERE \"id\" IN (")}, ids)?", "while cx.rt.step(st)? { let _ = #{model_fn(to, :load)}(mut cx, st)? }", "cx.rt.ids_done(st)", "}",
                       each, "if #{row}.#{kind} is .Some(kd) { if cx.rt.same(kd, #{text(word)}) { if #{row}.#{key} is .Some(id) {",
                       "let got: #{blood(o[:t])} = #{zero(o[:t])}",
                       "for k in from..#{pool(to)}.len() { if #{pool(to)}[k].c_id == #{row}.#{key} { got = #{got} } }",

@@ -72,6 +72,8 @@ static int prepare(St *s) {
   PQclear(r); return ok;
 }
 /* ? becomes $1, $2, ... outside quotes */
+/* The ids of a list are written into the SQL on PostgreSQL (Rt.ids_in): no limit is asked. */
+int64_t bor_db_max_vars(uint64_t db) { (void)db; return 0; }
 uint64_t bor_db_prepare(uint64_t h, const char *sql, size_t n) {
   St *s = calloc(1, sizeof *s); s->db = DB(h); s->row = -1; s->sql = malloc(n * 6 + 1); s->reads = 2;
   char *o = s->sql, q = 0;

@@ -119,8 +119,7 @@ module Bor
         key = "c_#{r.foreign_key}"
         ["if cx.rt.preloads(q, #{text(r.name.to_s)}) {", "let ids: Vec<i64> = []", "for i in 0..#{list}[a.to_u64()].len() { let x = #{list}[a.to_u64()][i]",
          "if #{pool(c)}[x.to_u64()].#{key} is .Some(id) { if !ids.contains(id) { ids.push(id) } } }", "let from = #{pool(to)}.len()",
-         "let at = cx.rt.begin()", "cx.rt.add(#{text("#{select(to)} WHERE \"id\" IN (")})", "for i in 0..ids.len() { if i > 0 { cx.rt.text.push_str(\", \") }", "cx.rt.text.push_i64(ids[i]) }", "cx.rt.text.push_str(\")\")",
-         "if ids.len() > 0 {", "let sql = cx.rt.done(at)", "let st = cx.rt.sql_once(sql)?", "while cx.rt.step(st)? { let _ = #{model_fn(to, :load)}(mut cx, st)? }", "rt.Sqlite.finish(st)", "}",
+         "if ids.len() > 0 {", "let st = cx.rt.ids_in(#{text("#{select(to)} WHERE \"id\" IN (")}, ids)?", "while cx.rt.step(st)? { let _ = #{model_fn(to, :load)}(mut cx, st)? }", "cx.rt.ids_done(st)", "}",
          "for i in 0..#{list}[a.to_u64()].len() { let x = #{list}[a.to_u64()][i]", "for k in from..#{pool(to)}.len() { if #{pool(to)}[k].c_id == #{pool(c)}[x.to_u64()].#{key} { #{pool(c)}[x.to_u64()].a_#{r.name} = .Some(k.to_u32()) } } }", "}"]
       end
     end
