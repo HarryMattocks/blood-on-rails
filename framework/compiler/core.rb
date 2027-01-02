@@ -350,6 +350,7 @@ module Bor
     def arrays(t)
       b = blood(t)
       name = b.gsub(/\W+/, "_").delete_suffix("_").downcase
+      name = short_name(name) if respond_to?(:short_name, true)
       @arrays[name] = b
       "cx.a_#{name}"
     end

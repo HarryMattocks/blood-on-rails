@@ -339,8 +339,10 @@ module Bor
 
     # ---------- tuples ----------
 
+    # A name made of kinds may be longer than Blood takes (128 letters): then its beginning and a digest of the whole.
+    def short_name(name) = name.bytesize > 100 ? "#{name[0, 80]}_#{Digest::SHA256.hexdigest(name)[0, 12]}" : name
     def tuples(ts)
-      name = "t_#{ts.map { blood(_1).gsub(/\W+/, "_").downcase }.join("__")}"
+      name = short_name("t_#{ts.map { blood(_1).gsub(/\W+/, "_").downcase }.join("__")}")
       @pools[name] = "(#{ts.map { blood(_1) }.join(", ")})"
       "cx.#{name}"
     end
