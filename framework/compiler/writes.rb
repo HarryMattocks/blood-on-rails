@@ -1629,7 +1629,8 @@ module Bor
               coerce(t.is_a?(Array) && one.type == :int ? V.new(one.code, t) : for_column(c, k, one, n), [:opt, t], n)
             end
             sets << "\"#{k.name}\" = #{cast_of(k)}"
-            binds << bind(held(coerce(x, [:opt, col_type(c, k)], n)))
+            # (as a save binds the column: a JSON value, a decimal or a list goes in as its text)
+            binds << bind_col(c, k, held(coerce(x, [:opt, col_type(c, k)], n)).code)
           end
           update_rows(me, sets.join(", "), binds)
         end

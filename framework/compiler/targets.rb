@@ -390,11 +390,18 @@ module Bor
         return settle(V.new(nil, :sqlq, nil, ["EXISTS (", sub, ")"]))
       end
       asked = n.name == :loaded? && n.arguments.nil? && !n.block && r.is_a?(Prism::CallNode) && r.name == :association && !r.block &&
-              r.arguments&.arguments&.size == 1 && r.arguments.arguments[0].is_a?(Prism::SymbolNode) && r.receiver && r.safe_navigation?
+              r.arguments&.arguments&.size == 1 && r.arguments.arguments[0].is_a?(Prism::SymbolNode) && r.receiver
       return super unless asked
+      said = ->(x) { typed_call(typed_call(x, r, r.arguments.arguments, true) || nope("`association` on #{show(x.type)}", n), n, [], true) || nope("whether #{r.arguments.slice} is loaded", n) }
+      unless r.safe_navigation?
+        # Of a value that may be a record of one class or of another: the associations themselves are of two kinds
+        # and cannot be one value, but whether each is loaded is one answer. Asked of each kind in its own arm.
+        kind = begin lines { expr(r.receiver) }[1].type rescue nil end
+        return super unless kind.is_a?(Array) && kind[0] == :any
+        return fan(expr(r.receiver)) { |x| x.type == :nil ? nope("`association` on nil", n) : said.(x) }
+      end
       whose = settle(expr(r.receiver))
       return NIL if whose.type == :nil
-      said = ->(x) { typed_call(typed_call(x, r, r.arguments.arguments, true) || nope("`association` on #{show(x.type)}", n), n, [], true) || nope("whether #{r.arguments.slice} is loaded", n) }
       return said.(whose) unless opt?(whose.type)
       whose = held(whose)
       out = tmp

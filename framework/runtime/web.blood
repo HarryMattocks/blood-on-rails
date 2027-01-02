@@ -398,6 +398,13 @@ fn Rt.mask(mut r: Rt, what: str) needs { crypt.Ssl } fails { Raise } {
     for i in 0..32u64 { both.push(both[i] ^ raw[i]) }
     r.out.push_str(std.enc.base64_str(both, .UrlNoPad))
 }
+/// The same token as a value (form_authenticity_token in an action): masked anew each time it is asked for.
+pub fn Rt.csrf_token(mut r: Rt) -> S needs { crypt.Ssl } fails { Raise } {
+    let raw = crypt.hmac_sha256(r.secret()?, "!real_csrf_token")
+    let both = r.rand(32)?
+    for i in 0..32u64 { both.push(both[i] ^ raw[i]) }
+    r.str(std.enc.base64_str(both, .UrlNoPad))
+}
 /// The page's own token, written to the page.
 pub fn Rt.csrf_page(mut r: Rt) needs { crypt.Ssl } fails { Raise } { r.mask("!real_csrf_token")? }
 /// The token of one form: good for its address and method only.

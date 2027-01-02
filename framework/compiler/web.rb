@@ -743,6 +743,11 @@ module Bor
     # else sends the request to Rails. What compiled code puts there is text; anything else is kept as it is.
     def do_session(_n, _a) = V.new("0", :session)
     # reset_session: a new session with nothing in it (Rt.session_reset), where the session is a cookie.
+    # form_authenticity_token in an action: the session's token, masked, as the page's csrf-token meta tag holds it.
+    def do_form_authenticity_token(n, args)
+      nope("form_authenticity_token for one form", n) unless args.empty?
+      hold("cx.rt.csrf_token()?", :str)
+    end
     def do_reset_session(n, _a)
       nope("reset_session where the session is not kept in a cookie", n) unless @app.cookie_sessions?
       emit "cx.rt.session_reset()?"

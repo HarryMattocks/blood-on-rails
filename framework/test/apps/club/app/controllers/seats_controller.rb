@@ -25,6 +25,15 @@ class SeatsController < ApplicationController
     render plain: "#{moved} #{Article.where(id: params[:id].to_i).map { "#{_1.title}=#{_1.status}" }.join(",")}"
   end
 
+  # And with a JSON column among them: what was read is merged with a word and written back.
+  def remark
+    round = Round.find_by(name: "remarkable") || Round.create!(name: "remarkable", marks: { "a" => 1 })
+    changes = { marks: round.marks.merge({ source: params[:by].to_s }.stringify_keys) }
+    changes[:name] = "remarkable" if params[:rename]
+    done = Round.where(id: round.id).update_all(changes)
+    render plain: "#{done} #{JSON.generate(Round.find(round.id).marks)} #{Round.find(round.id).name}"
+  end
+
   def show
     render plain: line(Seat.find_by!(name: params[:name].to_s))
   end

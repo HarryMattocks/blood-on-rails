@@ -125,6 +125,17 @@ class ScopesController < ApplicationController
   # A digest keyed with a key the app's own generator makes of its secret.
   def keyed = render(plain: OpenSSL::HMAC.hexdigest("SHA256", Rails.application.key_generator.generate_key("club/viewer", 32), @w).first(32))
 
+  # The session's token as the action itself gives it (a player sends it with what it posts later).
+  def own_token = render(plain: form_authenticity_token)
+
+  # Whether an association is loaded, asked of a record that is of one class or of another.
+  def loaded_either
+    thing = @n.odd? ? Article.order(:id).first : Entry.order(:id).first
+    before = thing.association(:user).loaded?
+    thing.user
+    render plain: "#{before} #{thing.association(:user).loaded?}"
+  end
+
   def rescued_name
     out = []
     [ 1, 2, 3 ].each do |i|

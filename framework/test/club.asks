@@ -334,12 +334,20 @@ def scoped(name):
         elif a[0]==b[0] and clean(a[2])==clean(b[2]): same+=1
         else: diff+=1; print("DIFFERENT scopes",name+q,"\n   rails",a[0],repr(clean(a[2])[:160]),"\n   blood",b[0],repr(clean(b[2])[:160]))
 LEFT=set()
-for _n in "each_block map_block times_block nested nested_outer helper_in_loop helper_twice partial_in_loop memo lambda_twice or_and_plus if_assign rescued_name case_arm retried while_loop until_loop loop_block outer_name chosen_range worked_status packed names_and_rest keyed".split(): scoped(_n)
+for _n in "each_block map_block times_block nested nested_outer helper_in_loop helper_twice partial_in_loop memo lambda_twice or_and_plus if_assign rescued_name case_arm retried while_loop until_loop loop_block outer_name chosen_range worked_status packed names_and_rest keyed loaded_either".split(): scoped(_n)
 for p in ["take?name=mv","move?name=mv&to=7","move?name=mv&to=9&rename=1","move?name=mv&to=3","move?name=mv-moved&to=4","move?name=nobody&to=1&rename=1"]: go("seats "+p,get("/seats/"+p))
 for p in ["shelve?id=1&to=archived","shelve?id=1&to=published&rename=1","shelve?id=1&to=draft","shelve?id=99999&to=draft&rename=1"]: go("seats "+p,get("/seats/"+p))
+# (a JSON column is written by compiled code on PostgreSQL only)
+if os.environ.get("BOR_CLUB_PG"):
+    for p in ["remark?by=one","remark?by=two&rename=1","remark?by="]: go("seats "+p,get("/seats/"+p))
 for _w in ["","plonker","dozy+git,pl%22onk,%C3%A9"]: go("a JSON hash merged with a written one "+_w,get("/library/json_merged?w="+_w))
 for _q in ["?w=12&n=-7","?w=+12+&n=%2B3","?w=12abc&n=","?w=1.5&n=x","?w=&n=99999999999"]: go("Integer in base ten "+_q,get("/scopes/base_ten"+_q))
 for _q in ["?w=010&n=1","?w=1_000&n=1","?w=0x1f&n=1"]: rails_answers("Integer in base ten, written in a way of Ruby "+_q,get("/scopes/base_ten"+_q))
+# A token the action gives: new each time, so what is compared is that a form sent with it is taken, and with a spoilt one is not.
+def _own(c,spoil=False):
+    t=c.ask("GET","/scopes/own_token")[2].strip()
+    return c.ask("POST","/articles/2/comments",{"comment[author]":"Tok","comment[body]":"sent with a token the action gave","authenticity_token":("x"+t[1:-2]+"zz") if spoil else t})
+go("a form sent with the action's own token",_own); go("a form sent with that token spoilt",lambda c:_own(c,True))
 for _w in ["aaabbb++ccc","%C3%A9%C3%A9%C3%A9e+%E2%98%83%E2%98%83","abc","","shiiit+++nooo"]: go("squeeze "+_w,get("/scopes/squeezed?w="+_w))
 for _w in ["h3ll0+w0r1d!%407","n0+5+here","plain","","%40%40!!15"]: go("gsub with a hash "+_w,get("/scopes/leet?w="+_w))
 if LEFT: print("scopes left to Rails:"," ".join(sorted(LEFT)))
