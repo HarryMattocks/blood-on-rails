@@ -104,6 +104,7 @@ Rails.application.routes.draw do
   get "fragments/many" => "fragments#many"
   post "reports/:id" => "reports#touch"
   get "library/colours" => "library#colours"
+  get "library/hush" => "library#hush"
   get "library/desk" => "library#desk"
   get "library/knock" => "library#knock"
   get "library/ring" => "library#ring"

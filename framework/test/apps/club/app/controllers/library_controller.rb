@@ -498,6 +498,13 @@ class LibraryController < ApplicationController
     render plain: "door #{door}: #{page || "no page"}, #{working ? "somebody at work" : "nobody at work"}, #{found} found"
   end
 
+  # head: with no content, no kind; with content, the kind said before it without its charset, or the format's.
+  def hush
+    response.content_type = "text/plain" if params[:kind].present?
+    return head(:ok) if params[:ok].present?
+    head :no_content
+  end
+
   def ring = render(plain: "Ringing for #{LibraryController.network(request.remote_ip)} (#{IPAddr.new(request.remote_ip).mask(20)})")
 
   private
@@ -531,7 +538,7 @@ class LibraryController < ApplicationController
     def stamped
       response.headers["X-Stamp"] = "asked"
       yield
-      response.headers["X-Stamp-After"] = "#{response.status} #{params[:stamp]} #{response.media_type} #{response.body.include?("Ringing")} #{response.body.include?(params[:stamp])} #{Time.now.to_f > 1.5}"
+      response.headers["X-Stamp-After"] = "#{response.status} #{params[:stamp]} #{response.media_type} #{response.body.include?("Ringing")} #{response.body.include?(params[:stamp])} #{response.body.empty?} #{response.body.bytesize} #{Time.now.to_f > 1.5}"
     end
 
     def house(of) = "#{super}'s library#{" (#{of})" if of.present?}"

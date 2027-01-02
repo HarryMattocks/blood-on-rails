@@ -321,8 +321,10 @@ module Bor
       nope("head with headers") if args.size > 1
       code = status_of(expr(args[0]))
       emit "cx.rt.status = #{code}"
-      # An answer without a body still says in which format it would have been.
-      emit "cx.rt.ctype = cx.rt.bare_type()?"
+      # An answer without a body still says in which format it would have been, where none is said yet; one of a
+      # status that has no content (1xx, 204, 205, 304) says none (Rails' include_content?).
+      # A kind said before keeps its name and loses its charset (response.charset = false).
+      emit "if !(cx.rt.status < 200 || cx.rt.status == 204 || cx.rt.status == 205 || cx.rt.status == 304) { if cx.rt.ctype.is_empty() { cx.rt.ctype = cx.rt.bare_type()? } else { cx.rt.ctype = cx.rt.without_charset(cx.rt.ctype) } }"
       emit "cx.rt.performed = true"
       emit "cx.rt.vary = false" # only a render says what the answer varies by, even one of nothing
       V.new("true", :bool) # `head :x and return` goes on past the `and`

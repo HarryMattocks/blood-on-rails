@@ -1390,6 +1390,13 @@ pub fn Rt.own_kind(mut r: Rt) -> Option<S> fails { Raise } {
     if kind.is_empty() || kind.contains(" ") { fail r.elsewhere("an answer of an unusual kind") }
     .Some(r.str(kind))
 }
+/// A kind of answer with its charset taken off: "text/plain; charset=utf-8" is "text/plain".
+pub fn Rt.without_charset(r: Rt, c: str) -> str {
+    let b: [u8] = c
+    let n = std.bytes.find_byte(b, 0, b.len(), ';')
+    if n >= b.len() { return c.clone() }
+    std.text.trim_view(c[0..n].clone()).to_owned()
+}
 /// `response.body.include?(text)`: whether what the page wrote has the text in it.
 pub fn Rt.out_has(r: Rt, p: S) -> bool {
     let o = r.out.view_of()

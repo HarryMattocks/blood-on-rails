@@ -155,6 +155,9 @@ module Bor
         return V.new("false", :bool, false) if hash?(real_type(me)) || me.type == :options
       end
       return super unless me.type == :answer_text
+      # Whether the text is empty, and its size in bytes: what the page has written so far, as response.body is.
+      return hold("(cx.rt.out.len() == 0)", :bool) if n.name == :empty? && args.empty?
+      return hold("cx.rt.out.len().to_i64()", :int) if n.name == :bytesize && args.empty?
       nope("`#{n.name}` on #{show(me.type)}", n) unless n.name == :include? && args.size == 1
       x = need(settle(expr(args[0])), :include?)
       nope("include?(#{show(x.type)}) of #{show(me.type)}", n) unless %i[str safe].include?(x.type)

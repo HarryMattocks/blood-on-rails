@@ -250,7 +250,7 @@ for acc in ["text/vnd.turbo-stream.html, text/html, application/xhtml+xml","text
 # Agents that are no browser the rule names: search bots, tools and monitors come in as the gem lets them.
 for ua in ["Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)","Googlebot/2.1 (+http://www.google.com/bot.html)","Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)","GPTBot/1.1","facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)","Twitterbot/1.0","Mozilla/5.0 (compatible; UptimeRobot/2.0; http://www.uptimerobot.com/)","curl/8.4.0","python-requests/2.31.0"," ","Edge/12"]:
     go("agent "+ua,get("/articles",User_Agent=ua))
-for p in ["ring?stamp=1","ring","colours?stamp=x","guide?stamp=2&page=3","marks?stamp=1&known=1","export?as=csv&stamp=1","nowhere?stamp=1"]: go("library stamped "+p,get("/library/"+p))
+for p in ["ring?stamp=1","ring","colours?stamp=x","guide?stamp=2&page=3","marks?stamp=1&known=1","export?as=csv&stamp=1","nowhere?stamp=1","hush?stamp=1","hush","hush?kind=1&stamp=1","hush?ok=1&stamp=1","hush?ok=1&kind=1&stamp=1","hush?ok=1&kind=1"]: go("library stamped "+p,get("/library/"+p))
 for p in ["recalled","recalled?n=1","recalled?n=1","recalled?forget=1","recalled"]: go("library "+p,get("/library/"+p))
 for i,p in enumerate(["quiet_door?who=ann"]*5+["quiet_door"]*4+["quiet_door?who=bo"]): go(f"library {p} {i}",get("/library/"+p))
 # A limit counted in the process's memory whose "no" is Rails' to write, in part or wholly: the door is Rails' altogether.
