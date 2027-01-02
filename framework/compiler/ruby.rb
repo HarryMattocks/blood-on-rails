@@ -575,8 +575,11 @@ module Bor
       ks = v && any?(v.type) ? kinds_of(v.type) : v && opt?(v.type) ? [v.type[1], :nil] : []
       fit = ks.select { |t| classes.any? { |c| kind_test(V.new("x", t), c, n).lit == true } }
       return yield if fit.empty? || fit.size == ks.size || fit == [:nil]
-      t = fit.size == 1 ? fit[0] : fit.reduce { |a, b| join(a, b) }
-      x = if opt?(v.type)
+      # Several kinds of hash, of list or of number that all are one class: each stays what it is, and is the very thing
+      # and no copy of it, so that what is put into it here is in it afterwards.
+      t = fit.size == 1 ? fit[0] : (fit - %i[str safe]).empty? ? :str : any?(v.type) ? [:any, fit.sort_by(&:inspect)] : fit.reduce { |a, b| join(a, b) }
+      x = if any?(v.type) && any?(t) then hold(v.code, t)
+          elsif opt?(v.type)
             y = tmp
             emit "let .Some(#{y}) = #{v.code} else { fail cx.rt.elsewhere(\"a value that is nil after all\") }"
             V.new(y, t)

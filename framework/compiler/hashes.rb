@@ -110,6 +110,12 @@ module Bor
         v = held(v)
         r = tmp
         emit "let #{r}: #{blood(t)} = #{zero(t)}"
+        other = "fail cx.rt.elsewhere(#{q("#{show(v.type)[0, 120]} where #{show(t)[0, 80]} is expected")})"
+        # None of them: never go on with an empty one in its place.
+        if (kinds_of(v.type) & want).empty?
+          emit "if true { #{other} }"
+          return V.new(r, t)
+        end
         (kinds_of(v.type) & want).each_with_index do |m, i|
           x = tmp
           code, y = lines { m == :nil ? V.new(zero(t), t) : coerce(V.new(x, m), t, node) }
@@ -118,6 +124,7 @@ module Bor
           emit "#{r} = #{y.code}"
           emit "}"
         end
+        emit "else { #{other} }" if (kinds_of(v.type) - want).any?
         return V.new(r, t)
       end
       return V.new(v.code, t) if tup?(t) && tup?(v.type) && lies_as?(v.type, t)

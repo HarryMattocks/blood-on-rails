@@ -64,5 +64,38 @@ class Runs
     Tally.where(key: word).pick(:count)
   end
   def self.letters = [ "éclair ÿ ŀ", "Ёлка", "a – b “c” …", "€5", "かな カナ 漢字 한글", "tab\té\"#{"{"}" ]
+  # A hash and a list handed to a method that changes them in place, into something wider than they held.
+  def self.put_more(h, v) = (h["more"] = v; h.size)
+  def self.put_last(l, v) = (l << v; l.size)
+  def self.fill(h) = h.merge!("x" => nil)
+  # Changed in place first, and the name given something else after on some paths: the caller sees what was put in
+  # before, and what comes after only where the name still is its list.
+  def self.leave_then_put(l, v)
+    l << v if v
+    l = l.map(&:to_s) if l.size > 2
+    l << "gone"
+    l.size
+  end
+  def self.changed_inside(n)
+    a = { "one" => 1 }; b = { "one" => 1 }; c = [ 1, 2 ]; d = {}
+    sizes = [ put_more(a, "text"), put_more(b, n.positive? ? 2 : nil), put_last(c, "three"), put_more(d, [ n ]) ]
+    e = { "x" => "y" }
+    fill(e)
+    g = [ 1, 2 ]
+    sizes << leave_then_put(g, n.positive? ? 3 : nil)
+    [ a, b, c, d, e, g, sizes ].map { |x| x.is_a?(Hash) ? x.to_a : x }
+  end
+  # One of several things, asked what it is.
+  def self.told_apart
+    things = [ { "a" => 1 }, { "b" => "two" }, [ 1 ], [ "x", nil ], 3, 2.5, nil, "t", {} ]
+    said = things.map do |x|
+      if x.is_a?(Hash) then x.to_a.inspect
+      elsif x.is_a?(Array) then "#{x.size} #{x.first.inspect}"
+      elsif x.is_a?(Numeric) then "number #{x}"
+      else x.inspect
+      end
+    end
+    [ said, things.map { |x| case x when Hash then x.keys.join("+") when Array, String then x.size else x.inspect end } ]
+  end
   def newest(times) = (times.compact.max || Time.at(0)).to_i
 end
