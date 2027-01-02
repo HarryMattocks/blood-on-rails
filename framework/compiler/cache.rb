@@ -21,6 +21,8 @@ module Bor
     def cache_kept?(n = nil)
       how = cache_store
       nope("Rails.cache kept by #{how["class"]}#{": #{how["why"]}" if how["why"]}", n) unless STORES.key?(how["kind"])
+      # Rails.cache in memory is kept as MemoryStore keeps it: its size, pruned as it prunes, uncompressed.
+      nope("Rails.cache in memory that compresses what it keeps", n) if how["kind"] == "memory" && how["compress"]
       true
     end
     # Sets the store up once, where a request first asks for it.
@@ -37,6 +39,10 @@ module Bor
       lines << "cx.rt.cache.prefix = #{q(how["namespace"].to_s)}"
       lines << "cx.rt.cache.compress = #{how["compress"] ? "true" : "false"}" << "cx.rt.cache.threshold = #{how["threshold"].to_i}"
       lines << "cx.rt.cache.expires_in = #{how["expires_in"] ? how["expires_in"].to_f : "0.0 - 1.0"}"
+      if how["kind"] == "memory"
+        # Rails.cache in memory is kept as MemoryStore keeps it: its size, pruned as it prunes, uncompressed.
+        lines << "cx.rt.own_limit_of(0 - 1, #{how["size"].to_i})" << "cx.rt.own_prune_time_of(0 - 1, #{how["prune"].to_f})"
+      end
       if how["kind"] == "solid"
         lines << "cx.rt.cache.max_key = #{how["max_key"].to_i}" << "cx.rt.cache.sha_keys = #{how["sha_keys"] ? "true" : "false"}"
         lines << "cx.rt.cache.table = #{q(how["table"])}" << "cx.rt.cache.pg = #{how["adapter"] == "pg" ? "true" : "false"}"
@@ -754,7 +760,9 @@ module Bor
         why ||= "a version for every key" if o[:version]
         kind = case c.class.name
                when "ActiveSupport::Cache::NullStore" then "null"
-               when "ActiveSupport::Cache::MemoryStore" then "memory"
+               when "ActiveSupport::Cache::MemoryStore"
+                 out.merge!("size" => c.instance_variable_get(:@max_size).to_i, "prune" => c.instance_variable_get(:@max_prune_time).to_f)
+                 "memory"
                when "SolidCache::Store"
                  serial = coder.instance_variable_get(:@serializer)
                  why ||= "entries that are not in the format of Rails 7.1 with Marshal" unless coder.instance_of?(ActiveSupport::Cache::Coder) && !coder.instance_variable_get(:@legacy_serializer) &&

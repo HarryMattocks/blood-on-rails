@@ -29,9 +29,12 @@ pub struct Cache {
     kind: u8, own_db: bool, pg: bool, db: u64, place: str, table: str, stmts: Map<str, u64>,
     prefix: str, max_key: u64, sha_keys: bool, threshold: i64, compress: bool, expires_in: f64,
     seen: Vec<CacheSeen>, done: Vec<CacheDone>,
-    keys: Map<str, u64>, vals: Vec<Vec<u8>>, own_keys: Map<str, u64>, own_vals: Vec<Vec<u8>>, own_count: Vec<(i64, i64)>,
+    own_keys: Map<str, u64>, own_vals: Vec<Vec<u8>>, own_count: Vec<(i64, i64)>,
     // Each thing's store, the bytes each store holds, and the most each may hold (MemoryStore's size:).
     own_by: Vec<i64>, own_bytes: Vec<(i64, i64)>, own_limit: Vec<(i64, i64)>, own_steady: Vec<i64>,
+    // As MemoryStore has them: each thing's place in the store's order (the least used first), the size Rails counts
+    // for its value and its key, the store's max_prune_time, and the count the places are taken from.
+    own_tick: Vec<u64>, own_pay: Vec<i64>, own_kb: Vec<i64>, own_name: Vec<str>, own_ptime: Vec<(i64, f64)>, clock: u64,
     nodes: Vec<Mv>, lists: Vec<Vec<u32>>, syms: Vec<S>, objs: Vec<u32>, floats: Vec<(u64, u32)>, count: u32, e: S, safe: S,
     // for times: the names Marshal writes with them, where "UTC" stands among what was written, and each zone's name
     words: Vec<S>, utc_at: i64, zone_at: Vec<(S, u32)>,
@@ -39,7 +42,7 @@ pub struct Cache {
 pub fn Cache.new() -> Cache {
     Cache { kind: 0, own_db: false, pg: false, db: 0, place: "", table: "solid_cache_entries", stmts: Map.new(),
         prefix: "", max_key: 1024, sha_keys: true, threshold: 1024, compress: true, expires_in: 0.0 - 1.0,
-        seen: [], done: [], keys: Map.new(), vals: [], own_keys: Map.new(), own_vals: [], own_count: [], own_by: [], own_bytes: [], own_limit: [], own_steady: [], nodes: [], lists: [], syms: [], objs: [], floats: [], count: 0, e: S { v: 0 }, safe: S { v: 0 }, words: [], utc_at: 0 - 1, zone_at: [] }
+        seen: [], done: [], own_keys: Map.new(), own_vals: [], own_count: [], own_by: [], own_bytes: [], own_limit: [], own_steady: [], own_tick: [], own_pay: [], own_kb: [], own_name: [], own_ptime: [], clock: 0, nodes: [], lists: [], syms: [], objs: [], floats: [], count: 0, e: S { v: 0 }, safe: S { v: 0 }, words: [], utc_at: 0 - 1, zone_at: [] }
 }
 
 // ---------- values ----------
@@ -707,6 +710,11 @@ fn Rt.own_empty(mut r: Rt) {
     r.cache.own_count.truncate(0)
     r.cache.own_by.truncate(0)
     r.cache.own_bytes.truncate(0)
+    r.cache.own_tick.truncate(0)
+    r.cache.own_pay.truncate(0)
+    r.cache.own_kb.truncate(0)
+    r.cache.own_name.truncate(0)
+    r.cache.clock = 0
 }
 /// The most a store may hold, from MemoryStore's size:, set at the start.
 pub fn Rt.own_limit_of(mut r: Rt, store: i64, bytes: i64) {
@@ -719,20 +727,168 @@ fn Rt.own_add(mut r: Rt, store: i64, by: i64) {
         return } }
     r.cache.own_bytes.push((store, by))
 }
-/// Room for `more` bytes in a store: where they would take it past its size, all it holds goes first (a store may
-/// lose anything at any time; Rails drops the least used, which is no other answer). True when it was kept.
-fn Rt.own_room(mut r: Rt, store: i64, more: i64) -> bool {
-    let limit: i64 = 0 - 1
-    for x in r.cache.own_limit { if x.0 == store { limit = x.1 } }
+/// A store's max_prune_time, set at the start.
+pub fn Rt.own_prune_time_of(mut r: Rt, store: i64, seconds: f64) { r.cache.own_ptime.push((store, seconds)) }
+fn Rt.own_bytes_of(r: Rt, store: i64) -> i64 {
     let now: i64 = 0
     for x in r.cache.own_bytes { if x.0 == store { now = x.1 } }
-    if limit < 0 || now + more <= limit { r.own_add(store, more)
-        return true }
-    for i in 0..r.cache.own_vals.len() { if r.cache.own_by[i] == store { r.cache.own_vals[i] = [] } }
-    for i in 0..r.cache.own_count.len() { if r.cache.own_count[i].0 == store { r.cache.own_count[i] = (store, 0) } }
-    for i in 0..r.cache.own_bytes.len() { if r.cache.own_bytes[i].0 == store { r.cache.own_bytes[i] = (store, 0) } }
-    r.own_add(store, if more > 0 { more } else { 0 })
-    false
+    now
+}
+/// A store in memory as MemoryStore keeps it: the app's own stores, and Rails.cache when it is one (store -1).
+fn Rt.mem_key(r: Rt, key: S) -> bool { r.cache_own(key) || r.cache.kind == 2 }
+fn Rt.mem_store(r: Rt, key: S) -> i64 { if r.cache_own(key) { r.own_store(key) } else { 0 - 1 } }
+/// Whether what is kept under the key is compressed: never in a store in memory (MemoryStore's compress: false).
+fn Rt.packs(r: Rt, key: S, compress: bool) -> bool { compress && !r.mem_key(key) }
+/// The key's bytes as MemoryStore counts them (key.to_s.bytesize): the name after the store's number, or the whole
+/// key, namespace and all, of Rails.cache.
+fn Rt.mem_key_size(r: Rt, key: S) -> i64 {
+    if !r.cache_own(key) { return key.len().to_i64() }
+    let b = r.view(key)
+    let i: u64 = 1
+    while i < b.len() && b[i] != 0 { i += 1 }
+    if i >= b.len() { 0 } else { (b.len() - i - 1).to_i64() }
+}
+/// The size MemoryStore counts for the value of an entry (Entry#bytesize of what DupCoder makes of it): a text's
+/// bytes, nothing for nil, else the bytes Marshal writes.
+fn Rt.mem_pay(mut r: Rt, e: S) -> i64 needs { crypt.Ssl } fails { Raise } {
+    let v = r.cache_version(e)?
+    let type = r.text.byte(e.from() + 2)
+    let from = 15 + v.len()
+    let n = e.len() - from
+    let b = r.view(e)
+    if type >= 128 { fail r.elsewhere("a store in memory whose entry is compressed") }
+    if type == 1 {
+        if n == 3 && b[from] == 4 && b[from + 1] == 8 && b[from + 2] == '0' { return 0 }
+        return n.to_i64()
+    }
+    if n >= 2 && b[from] == 4 && b[from + 1] == 8 { fail r.elsewhere("a text kept in a store in memory that begins as Marshal's bytes do") }
+    n.to_i64()
+}
+/// read_entry: what is under the key, and it becomes the most recently used (MemoryStore takes it out and puts it
+/// back last). `touch` false for looking without Rails' having looked.
+fn Rt.mem_get(mut r: Rt, key: S, touch: bool) -> Option<S> {
+    let name = r.owned(key)
+    if (try r.cache.own_keys.get(name)) is .Ok(i) { if r.cache.own_vals[i].len() > 0 {
+        if touch { r.cache.clock += 1
+            r.cache.own_tick[i] = r.cache.clock }
+        return .Some(r.str(r.cache.own_vals[i])) } }
+    .None
+}
+/// write_entry: a new key goes last and counts its key, its value and 240 bytes; one that is there keeps its place
+/// and counts the change in its value. Past the store's size it is pruned to three quarters of it.
+fn Rt.mem_put(mut r: Rt, key: S, value: S) needs { crypt.Ssl, std.sys.Clock } fails { Raise } {
+    let store = r.mem_store(key)
+    let pay = r.mem_pay(value)?
+    let name = r.owned(key)
+    if (try r.cache.own_keys.get(name)) is .Ok(i) {
+        if r.cache.own_vals[i].len() > 0 { r.own_add(store, 0 - (r.cache.own_pay[i] - pay)) }
+        else { let kb = r.mem_key_size(key)
+            r.own_add(store, kb + pay + 240)
+            r.own_bump(store, 1)
+            r.cache.clock += 1
+            r.cache.own_tick[i] = r.cache.clock
+            r.cache.own_kb[i] = kb }
+        r.cache.own_pay[i] = pay
+        r.cache.own_vals[i] = r.view(value).to_vec()
+    } else {
+        let kb = r.mem_key_size(key)
+        r.own_add(store, kb + pay + 240)
+        r.own_bump(store, 1)
+        r.cache.clock += 1
+        r.cache.own_vals.push(r.view(value).to_vec())
+        r.cache.own_by.push(store)
+        r.cache.own_tick.push(r.cache.clock)
+        r.cache.own_pay.push(pay)
+        r.cache.own_kb.push(kb)
+        r.cache.own_name.push(name.clone())
+        r.cache.own_keys.insert(move name, r.cache.own_vals.len() - 1)
+        if r.cache.own_vals.len() >= 16777215 { r.mem_compact()
+            if r.cache.own_vals.len() >= 16777215 { r.own_empty() } }
+    }
+    r.mem_prune(store)?
+}
+/// delete_entry.
+fn Rt.mem_del_at(mut r: Rt, i: u64) {
+    if r.cache.own_vals[i].len() == 0 { return }
+    let store = r.cache.own_by[i]
+    r.own_add(store, 0 - (r.cache.own_kb[i] + r.cache.own_pay[i] + 240))
+    r.own_bump(store, 0 - 1)
+    r.cache.own_vals[i] = []
+}
+fn Rt.mem_del(mut r: Rt, key: S) {
+    let name = r.owned(key)
+    if (try r.cache.own_keys.get(name)) is .Ok(i) { r.mem_del_at(i) }
+}
+/// What a store holds, the least recently used first.
+fn Rt.mem_order(mut r: Rt, store: i64) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for i in 0..r.cache.own_vals.len() { if r.cache.own_vals[i].len() > 0 && r.cache.own_by[i] == store { all.push((r.cache.own_tick[i] << 24) | i) } }
+    all.sort()
+    let out: Vec<u64> = []
+    for x in all { out.push(x & 16777215) }
+    out
+}
+/// The places of what was taken out are given up, once they are more than half: each thing keeps its store, its
+/// order and its sizes.
+fn Rt.mem_compact(mut r: Rt) {
+    let live: u64 = 0
+    for v in r.cache.own_vals { if v.len() > 0 { live += 1 } }
+    if r.cache.own_vals.len() < 1024 || live * 2 > r.cache.own_vals.len() { return }
+    let keys: Map<str, u64> = Map.new()
+    let vals: Vec<Vec<u8>> = []
+    let by: Vec<i64> = []
+    let tick: Vec<u64> = []
+    let pay: Vec<i64> = []
+    let kb: Vec<i64> = []
+    let names: Vec<str> = []
+    for i in 0..r.cache.own_vals.len() {
+        if r.cache.own_vals[i].len() == 0 { continue }
+        keys.insert(r.cache.own_name[i].clone(), vals.len())
+        vals.push(r.cache.own_vals[i].clone())
+        by.push(r.cache.own_by[i])
+        tick.push(r.cache.own_tick[i])
+        pay.push(r.cache.own_pay[i])
+        kb.push(r.cache.own_kb[i])
+        names.push(r.cache.own_name[i].clone())
+    }
+    r.cache.own_keys = keys
+    r.cache.own_vals = vals
+    r.cache.own_by = by
+    r.cache.own_tick = tick
+    r.cache.own_pay = pay
+    r.cache.own_kb = kb
+    r.cache.own_name = names
+}
+/// prune(max_size * 0.75, max_prune_time), as MemoryStore does it past its size: what has expired goes first
+/// (cleanup), then the least recently used, one at a time, until the store is down to three quarters of its size or
+/// it has taken longer than max_prune_time.
+fn Rt.mem_prune(mut r: Rt, store: i64) needs { crypt.Ssl, std.sys.Clock } fails { Raise } {
+    let limit: i64 = 0 - 1
+    for x in r.cache.own_limit { if x.0 == store { limit = x.1 } }
+    if limit < 0 || r.own_bytes_of(store) <= limit { return }
+    let most: f64 = 2.0
+    for x in r.cache.own_ptime { if x.0 == store { most = x.1 } }
+    let target = limit.to_f64() * 0.75
+    let start = std.sys.Clock.now()
+    for i in r.mem_order(store) { if r.cache_expired(r.str(r.cache.own_vals[i]))? { r.mem_del_at(i) } }
+    for i in r.mem_order(store) {
+        r.mem_del_at(i)
+        if r.own_bytes_of(store).to_f64() <= target || (std.sys.Clock.now() - start).to_f64() / 1000000000.0 > most { break }
+    }
+    // The places numbered afresh, in the same order, so that the count stays small.
+    r.mem_compact()
+    let kept = r.mem_order_all()
+    for k in 0..kept.len() { r.cache.own_tick[kept[k]] = k + 1 }
+    r.cache.clock = kept.len()
+}
+/// Every store's things in their order: their places, numbered afresh, keep the order of each store.
+fn Rt.mem_order_all(mut r: Rt) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for i in 0..r.cache.own_vals.len() { if r.cache.own_vals[i].len() > 0 { all.push((r.cache.own_tick[i] << 24) | i) } }
+    all.sort()
+    let out: Vec<u64> = []
+    for x in all { out.push(x & 16777215) }
+    out
 }
 /// How many things each of those stores holds is counted as they come and go (a map is asked its size).
 fn Rt.own_bump(mut r: Rt, store: i64, by: i64) {
@@ -758,18 +914,9 @@ pub fn Rt.cache_count(r: Rt, store: i64) -> i64 {
     }
     n
 }
-fn Rt.cache_row(mut r: Rt, key: S, lock: bool) -> Option<S> needs { Sqlite, crypt.Ssl } fails { Raise } {
-    if r.cache_own(key) {
-        let name = r.owned(key)
-        if (try r.cache.own_keys.get(name)) is .Ok(i) { if r.cache.own_vals[i].len() > 0 { return .Some(r.str(r.cache.own_vals[i])) } }
-        return .None
-    }
+fn Rt.cache_row(mut r: Rt, key: S, lock: bool) -> Option<S> needs { Sqlite, crypt.Ssl, std.sys.Clock } fails { Raise } {
+    if r.mem_key(key) { return r.mem_get(key, true) }
     if r.cache.kind == 3 { return .None }
-    if r.cache.kind == 2 {
-        let name = r.owned(key)
-        if (try r.cache.keys.get(name)) is .Ok(i) { if r.cache.vals[i].len() > 0 { return .Some(r.str(r.cache.vals[i])) } }
-        return .None
-    }
     let t = r.cache.table.clone()
     let sql = "SELECT \"$t\".\"key\", \"$t\".\"value\" FROM \"$t\" WHERE \"$t\".\"key_hash\" = ?${if lock && r.cache.pg { " LIMIT 1 FOR UPDATE" } else { " LIMIT 1" }}"
     let st = r.cache_stmt(sql)?
@@ -782,37 +929,9 @@ fn Rt.cache_row(mut r: Rt, key: S, lock: bool) -> Option<S> needs { Sqlite, cryp
     if !r.same(k, key) { return .None }
     .Some(v)
 }
-fn Rt.cache_store(mut r: Rt, key: S, value: S) needs { Sqlite, crypt.Ssl } fails { Raise } {
-    if r.cache_own(key) {
-        let name = r.owned(key)
-        let store = r.own_store(key)
-        let size = (key.len() + value.len()).to_i64()
-        if (try r.cache.own_keys.get(name)) is .Ok(i) { let was = r.cache.own_vals[i].len()
-            if was > 0 { r.own_add(store, 0 - (key.len() + was).to_i64()) } else { r.own_bump(store, 1) }
-            // Emptied to make room: this one is the one thing it holds.
-            if !r.own_room(store, size) { r.own_bump(store, 1) }
-            r.cache.own_vals[i] = r.view(value).to_vec()
-            return }
-        if r.cache.own_vals.len() >= 50000 { r.own_empty() }
-        let _ = r.own_room(store, size)
-        r.own_bump(store, 1)
-        r.cache.own_vals.push(r.view(value).to_vec())
-        r.cache.own_by.push(store)
-        r.cache.own_keys.insert(move name, r.cache.own_vals.len() - 1)
-        return
-    }
+fn Rt.cache_store(mut r: Rt, key: S, value: S) needs { Sqlite, crypt.Ssl, std.sys.Clock } fails { Raise } {
+    if r.mem_key(key) { return r.mem_put(key, value)? }
     if r.cache.kind == 3 { return }
-    if r.cache.kind == 2 {
-        let name = r.owned(key)
-        if (try r.cache.keys.get(name)) is .Ok(i) { r.cache.vals[i] = r.view(value).to_vec()
-            return }
-        // A store in memory has its limit: past it, everything goes, as anything may at any time.
-        if r.cache.vals.len() >= 50000 { r.cache.keys = Map.new()
-            r.cache.vals.truncate(0) }
-        r.cache.vals.push(r.view(value).to_vec())
-        r.cache.keys.insert(move name, r.cache.vals.len() - 1)
-        return
-    }
     let t = r.cache.table.clone()
     let now = if r.cache.pg { "CURRENT_TIMESTAMP" } else { "STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW')" }
     let sql = "INSERT INTO \"$t\" (\"key\",\"value\",\"key_hash\",\"byte_size\",\"created_at\") VALUES (?, ?, ?, ?, $now) ON CONFLICT (\"key_hash\") DO UPDATE SET \"key\"=excluded.\"key\",\"value\"=excluded.\"value\",\"byte_size\"=excluded.\"byte_size\""
@@ -823,21 +942,9 @@ fn Rt.cache_store(mut r: Rt, key: S, value: S) needs { Sqlite, crypt.Ssl } fails
     Sqlite.bind_int(st, 4, (key.len() + value.len() + 140).to_i64())
     while r.cache_step(st)? {}
 }
-fn Rt.cache_drop(mut r: Rt, key: S) needs { Sqlite, crypt.Ssl } fails { Raise } {
-    if r.cache_own(key) {
-        let name = r.owned(key)
-        if (try r.cache.own_keys.get(name)) is .Ok(i) { let was = r.cache.own_vals[i].len()
-            if was > 0 { r.own_bump(r.own_store(key), 0 - 1)
-                r.own_add(r.own_store(key), 0 - (key.len() + was).to_i64()) }
-            r.cache.own_vals[i] = [] }
-        return
-    }
+fn Rt.cache_drop(mut r: Rt, key: S) needs { Sqlite, crypt.Ssl, std.sys.Clock } fails { Raise } {
+    if r.mem_key(key) { return r.mem_del(key) }
     if r.cache.kind == 3 { return }
-    if r.cache.kind == 2 {
-        let name = r.owned(key)
-        if (try r.cache.keys.get(name)) is .Ok(i) { r.cache.vals[i] = [] }
-        return
-    }
     let t = r.cache.table.clone()
     let st = r.cache_stmt("DELETE FROM \"$t\" WHERE \"$t\".\"key_hash\" IN (?)")?
     Sqlite.bind_int(st, 1, r.cache_hash(key))
@@ -851,17 +958,20 @@ fn Rt.cache_run(mut r: Rt, sql: str) needs { Sqlite } fails { Raise } {
 // ---------- what a request knows ----------
 
 fn Rt.cache_seen(r: Rt, key: S) -> i64 {
+    // A store in memory is asked each time, as Rails asks it: each read is a use.
+    if r.mem_key(key) { return 0 - 1 }
     for i in 0..r.cache.seen.len() { if r.same(r.cache.seen[i].key, key) { return i.to_i64() } }
     0 - 1
 }
 fn Rt.cache_note(mut r: Rt, key: S, value: S, state: u8, due: u8) {
+    if r.mem_key(key) { return }
     let i = r.cache_seen(key)
     if i >= 0 { let was = r.cache.seen[i.to_u64()].due
         r.cache.seen[i.to_u64()] = CacheSeen { key, value, state, due: if due == 0 { was } else { due } } }
     else { r.cache.seen.push(CacheSeen { key, value, state, due }) }
 }
 /// The entry for a key as this request sees it: asked of the store once.
-fn Rt.cache_peek(mut r: Rt, key: S) -> Option<S> needs { Sqlite, crypt.Ssl } fails { Raise } {
+fn Rt.cache_peek(mut r: Rt, key: S) -> Option<S> needs { Sqlite, crypt.Ssl, std.sys.Clock } fails { Raise } {
     let i = r.cache_seen(key)
     if i >= 0 { let e = r.cache.seen[i.to_u64()]
         return if e.state == 1 { .Some(e.value) } else { .None } }
@@ -872,7 +982,7 @@ fn Rt.cache_peek(mut r: Rt, key: S) -> Option<S> needs { Sqlite, crypt.Ssl } fai
 /// `read`, `exist?` and the reading half of `fetch`: the value for a key, or -1. An entry that has expired is
 /// deleted, as Rails deletes it on reading (not by `exist?`). With `race` seconds, `fetch` keeps an entry that has
 /// just expired a little longer for the others, while this request makes the new one.
-pub fn Rt.cache_read(mut r: Rt, key: S, version: S, versioned: bool, race: i64, mode: u8) -> i64 needs { Sqlite, crypt.Ssl } fails { Raise } {
+pub fn Rt.cache_read(mut r: Rt, key: S, version: S, versioned: bool, race: i64, mode: u8) -> i64 needs { Sqlite, crypt.Ssl, std.sys.Clock } fails { Raise } {
     let e = r.cache_peek(key)? ?? return 0 - 1
     if r.cache_expired(e)? {
         if mode == 1 { return 0 - 1 }
@@ -886,10 +996,12 @@ pub fn Rt.cache_read(mut r: Rt, key: S, version: S, versioned: bool, race: i64, 
             r.text.push_bytes(eight)
             r.add(S.at(e.from() + 11, e.len() - 11))
             let later = r.done(from)
+            if r.mem_key(key) { r.mem_put(key, later)? }
             r.cache_note(key, later, 1, 1)
             // For this request it is not there: it makes the new value.
             return 0 - 1
         }
+        if r.mem_key(key) { r.mem_del(key) }
         r.cache_note(key, S { v: 0 }, 0, 2)
         return 0 - 1
     }
@@ -905,20 +1017,27 @@ fn Rt.cache_until_for(r: Rt, key: S, expires_in: f64) -> f64 {
 }
 /// `write`: kept for the end of the request. `compress` 0 no, 1 yes, 2 as the store is set; `threshold` under 0 the
 /// same.
-pub fn Rt.cache_write(mut r: Rt, key: S, x: u32, expires_in: f64, version: S, versioned: bool, compress: u8, threshold: i64) -> bool needs { crypt.Ssl } fails { Raise } {
+pub fn Rt.cache_write(mut r: Rt, key: S, x: u32, expires_in: f64, version: S, versioned: bool, compress: u8, threshold: i64) -> bool needs { crypt.Ssl, std.sys.Clock } fails { Raise } {
     if expires_in >= 0.0 && expires_in <= 0.0 { fail r.elsewhere("a cache entry that expires at once") }
-    let e = r.cache_entry(x, r.cache_until_for(key, expires_in), version, versioned, if compress == 2 { r.cache.compress } else { compress == 1 }, if threshold < 0 { r.cache.threshold } else { threshold })?
+    let e = r.cache_entry(x, r.cache_until_for(key, expires_in), version, versioned, r.packs(key, if compress == 2 { r.cache.compress } else { compress == 1 }), if threshold < 0 { r.cache.threshold } else { threshold })?
+    // In memory it is written now: what it pushes out is gone for the rest of the request too.
+    if r.mem_key(key) { r.mem_put(key, e)?
+        return true }
     r.cache_note(key, e, 1, 1)
     true
 }
 /// `delete`: whether there was something, and the deleting kept for the end of the request.
-pub fn Rt.cache_delete(mut r: Rt, key: S) -> bool needs { Sqlite, crypt.Ssl } fails { Raise } {
+pub fn Rt.cache_delete(mut r: Rt, key: S) -> bool needs { Sqlite, crypt.Ssl, std.sys.Clock } fails { Raise } {
+    // MemoryStore's delete_entry does not count as a use.
+    if r.mem_key(key) { let was = r.mem_get(key, false) is .Some(_)
+        r.mem_del(key)
+        return was }
     let was = r.cache_peek(key)? is .Some(_)
     r.cache_note(key, S { v: 0 }, 0, 2)
     was
 }
 /// What is due for a key is done now, before something is asked of the store that depends on it.
-fn Rt.cache_settle(mut r: Rt, key: S) needs { Sqlite, crypt.Ssl } fails { Raise } {
+fn Rt.cache_settle(mut r: Rt, key: S) needs { Sqlite, crypt.Ssl, std.sys.Clock } fails { Raise } {
     let i = r.cache_seen(key)
     if i < 0 { return }
     let e = r.cache.seen[i.to_u64()]
@@ -936,9 +1055,9 @@ fn Rt.cache_end(mut r: Rt, mine: bool, ok: bool) needs { Sqlite } fails { Raise 
 }
 /// `write(..., unless_exist: true)`: written now, and only when nothing that still holds is there. NullStore says
 /// yes and keeps nothing.
-pub fn Rt.cache_write_new(mut r: Rt, key: S, x: u32, expires_in: f64, version: S, versioned: bool, compress: u8, threshold: i64) -> bool needs { Sqlite, crypt.Ssl } fails { Raise } {
+pub fn Rt.cache_write_new(mut r: Rt, key: S, x: u32, expires_in: f64, version: S, versioned: bool, compress: u8, threshold: i64) -> bool needs { Sqlite, crypt.Ssl, std.sys.Clock } fails { Raise } {
     let own = r.cache_own(key)
-    let e = r.cache_entry(x, r.cache_until_for(key, expires_in), version, versioned, if compress == 2 { r.cache.compress } else { compress == 1 }, if threshold < 0 { r.cache.threshold } else { threshold })?
+    let e = r.cache_entry(x, r.cache_until_for(key, expires_in), version, versioned, r.packs(key, if compress == 2 { r.cache.compress } else { compress == 1 }), if threshold < 0 { r.cache.threshold } else { threshold })?
     if r.cache.kind == 3 && !own { r.cache_note(key, S { v: 0 }, 0, 0)
         return true }
     r.cache_settle(key)?
@@ -966,7 +1085,7 @@ fn Rt.cache_number(mut r: Rt, x: u32) -> i64 fails { Raise } {
     fail r.elsewhere("a count kept as something that is not a number")
 }
 /// `increment` and `decrement`: done now, under the store's lock for the key. Nothing for NullStore.
-pub fn Rt.cache_add(mut r: Rt, key: S, amount: i64, expires_in: f64) -> Option<i64> needs { Sqlite, crypt.Ssl } fails { Raise } {
+pub fn Rt.cache_add(mut r: Rt, key: S, amount: i64, expires_in: f64) -> Option<i64> needs { Sqlite, crypt.Ssl, std.sys.Clock } fails { Raise } {
     let own = r.cache_own(key)
     if r.cache.kind == 3 && !own { return .None }
     r.cache_settle(key)?
@@ -985,7 +1104,7 @@ pub fn Rt.cache_add(mut r: Rt, key: S, amount: i64, expires_in: f64) -> Option<i
             }
         }
         let n = r.mv_int(sum)
-        e = r.cache_entry(n, until, S { v: 0 }, false, r.cache.compress, r.cache.threshold)?
+        e = r.cache_entry(n, until, S { v: 0 }, false, r.packs(key, r.cache.compress), r.cache.threshold)?
         r.cache_store(key, e)?
         sum
     } catch { Raise { .. } => { r.cache_end(mine, false) ?? ()
@@ -1006,7 +1125,7 @@ pub fn Rt.cache_fresh(mut r: Rt) {
     r.cache.lists.truncate(0)
 }
 /// The request is kept: what it wrote is written. A store that fails now fails as a cache may: the entry is not there.
-pub fn Rt.cache_keep(mut r: Rt) needs { Sqlite, crypt.Ssl } {
+pub fn Rt.cache_keep(mut r: Rt) needs { Sqlite, crypt.Ssl, std.sys.Clock } {
     for i in 0..r.cache.seen.len() {
         let e = r.cache.seen[i]
         if e.due == 1 { r.cache_store(e.key, e.value) ?? () } else if e.due == 2 { r.cache_drop(e.key) ?? () }
@@ -1015,7 +1134,7 @@ pub fn Rt.cache_keep(mut r: Rt) needs { Sqlite, crypt.Ssl } {
     r.cache.done.truncate(0)
 }
 /// The request goes to Rails, which does everything again: what was done at once is undone first, last thing first.
-pub fn Rt.cache_undo(mut r: Rt) needs { Sqlite, crypt.Ssl } {
+pub fn Rt.cache_undo(mut r: Rt) needs { Sqlite, crypt.Ssl, std.sys.Clock } {
     let n = r.cache.done.len()
     for k in 0..n {
         let d = r.cache.done[n - 1 - k]
@@ -1025,13 +1144,13 @@ pub fn Rt.cache_undo(mut r: Rt) needs { Sqlite, crypt.Ssl } {
             // The count as it is now, less what this request added; what it expires by stays.
             let ok = try {
                 let mine = if r.cache_own(d.key) { false } else { r.cache_begin()? }
-                let row = r.cache_row(d.key, true)?
+                let row = if r.mem_key(d.key) { r.mem_get(d.key, false) } else { r.cache_row(d.key, true)? }
                 if row is .Some(v) {
                     let x = r.cache_value(v)?
                     let left = r.cache_number(x)? - d.n
                     let m = r.mv_int(left)
                     let until = r.cache_expiry(v)?
-                    let e = r.cache_entry(m, until, S { v: 0 }, false, r.cache.compress, r.cache.threshold)?
+                    let e = r.cache_entry(m, until, S { v: 0 }, false, r.packs(d.key, r.cache.compress), r.cache.threshold)?
                     r.cache_store(d.key, e)?
                 }
                 r.cache_end(mine, true)?
@@ -1063,9 +1182,6 @@ pub fn Rt.cache_forget(mut r: Rt) {
             let keep = r.own_steady(store)
             if !keep { r.cache.own_bytes[i] = (store, 0) } }
     }
-    if r.cache.kind != 2 { return }
-    r.cache.keys = Map.new()
-    r.cache.vals.truncate(0)
 }
 
 // ---------- whose request it is ----------

@@ -91,12 +91,15 @@ module Bor
       end
       return nil unless x.instance_of?(ActiveSupport::Cache::MemoryStore)
       o = x.options.to_h
-      odd = o.select { |k, v| !v.nil? && !%i[size compress compress_threshold cache_version].include?(k) && !(k == :coder && v.nil?) }
+      odd = o.select { |k, v| !v.nil? && !%i[size compress compress_threshold cache_version max_prune_time].include?(k) && !(k == :coder && v.nil?) }
       nope("a store in memory with #{odd.keys.join(", ")} of its own", n) unless odd.empty? || odd.keys == [:coder]
+      # What it keeps, and so what it counts and what it lets go, is as MemoryStore keeps it: uncompressed.
+      nope("a store in memory that compresses what it keeps", n) if o[:compress]
       id, where = mem_id(x, where)
       held_fact(where, there)
       # Its size is kept: what would take it past that empties it first (Rt.own_room).
-      (@mem_limits ||= {})[id] = (o[:size] || 32.megabytes).to_i
+      (@mem_limits ||= {})[id] = x.instance_variable_get(:@max_size).to_i
+      (@mem_prune ||= {})[id] = x.instance_variable_get(:@max_prune_time).to_f
       (counting ? (@mem_counts ||= {}) : (@mem_plain ||= {}))[id] = true
       V.new("0", [:mem_store, id])
     end
@@ -128,7 +131,7 @@ module Bor
     # counts are kept over it. (Emptied, a limit would start again at every request handed over.)
     def counted_only = (@mem_counts || {}).keys - (@mem_plain || {}).keys
     def learned
-      sizes = (@mem_limits || {}).map { |id, bytes| "cx.rt.own_limit_of(#{id}, #{bytes})" } + ((@mem_steady || {}).keys | counted_only).map { "cx.rt.own_steady_of(#{_1})" }
+      sizes = (@mem_limits || {}).map { |id, bytes| "cx.rt.own_limit_of(#{id}, #{bytes})" } + (@mem_prune || {}).map { |id, t| "cx.rt.own_prune_time_of(#{id}, #{t})" } + ((@mem_steady || {}).keys | counted_only).map { "cx.rt.own_steady_of(#{_1})" }
       return super if sizes.empty?
       super.sub("\ncx.facts.on = true\n") { "\n#{sizes.join("\n")}\ncx.facts.on = true\n" }
     end
