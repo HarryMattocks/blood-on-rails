@@ -2368,6 +2368,26 @@ pub fn Rt.squeeze(mut r: Rt, s: S, c: u8) -> S {
         before = b }
     r.done(at)
 }
+/// `squeeze` with nothing named: every run of one character is one of it. A character is its whole UTF-8 sequence.
+pub fn Rt.squeeze_all(mut r: Rt, s: S) -> S {
+    let at = r.begin()
+    let i: u64 = 0
+    let pf: u64 = 0
+    let pn: u64 = 0
+    while i < s.len() {
+        let b = r.text.byte(s.from() + i)
+        let n: u64 = if b < 192 { 1 } else if b < 224 { 2 } else if b < 240 { 3 } else { 4 }
+        if i + n > s.len() { n = s.len() - i }
+        let same = pn == n
+        if same { for k in 0..n { if r.text.byte(s.from() + pf + k) != r.text.byte(s.from() + i + k) { same = false } } }
+        if !same { for k in 0..n { let c = r.text.byte(s.from() + i + k)
+            r.text.push_byte(c) } }
+        pf = i
+        pn = n
+        i += n
+    }
+    r.done(at)
+}
 /// A text in SQL: its quotes doubled.
 pub fn Rt.sql_quote(mut r: Rt, s: S) -> S {
     let at = r.begin()

@@ -145,6 +145,8 @@ Rails.application.routes.draw do
   get "scopes/chosen_range" => "scopes#chosen_range"
   get "scopes/worked_status" => "scopes#worked_status"
   get "scopes/packed" => "scopes#packed"
+  get "scopes/leet" => "scopes#leet"
+  get "scopes/squeezed" => "scopes#squeezed"
   get "library/tally" => "library#tally"
   get "library/once" => "library#once"
   get "library/side_door" => "library#side_door"

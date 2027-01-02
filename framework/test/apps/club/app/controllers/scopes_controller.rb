@@ -102,6 +102,13 @@ class ScopesController < ApplicationController
     render plain: [ 65 + @n, 233, 9731, 128079 ].pack("U*")
   end
 
+  # gsub and sub with a hash: each thing found is looked up, and what the hash does not name is taken out.
+  LEET = { "0" => "o", "1" => "i", "3" => "e", "@" => "a", "!" => "" }.freeze
+  def leet = render(plain: "#{@w.gsub(/[0135@!]/, LEET)} #{@w.sub(/[0-9]/, LEET)}")
+
+  # squeeze with nothing named: each run of one character becomes one, letters past ASCII too.
+  def squeezed = render(plain: [ @w.squeeze, @w.squeeze(" "), @w.split.map(&:squeeze).join("+") ].join("|"))
+
   def rescued_name
     out = []
     [ 1, 2, 3 ].each do |i|

@@ -1044,6 +1044,7 @@ module Bor
       if n.name == :squeeze && %i[str sym].include?(me.type) && args.size == 1 && (c = expr(args[0]).lit).is_a?(String) && c.size == 1 && c.ascii_only? && c !~ /[\\^-]/ && me.lit.nil?
         return hold("cx.rt.squeeze(#{me.code}, #{c.ord})", :str)
       end
+      return hold("cx.rt.squeeze_all(#{me.code})", :str) if n.name == :squeeze && %i[str sym].include?(me.type) && args.empty? && me.lit.nil? && !n.block
       return V.new(me.code, :str, me.lit&.to_s) if me.type == :sym && args.empty? && %i[to_s name id2name].include?(n.name)
       # Its keys are texts already.
       if json?(me.type) && n.name == :transform_keys && args.empty? && n.block.is_a?(Prism::BlockArgumentNode) && n.block.expression.is_a?(Prism::SymbolNode)

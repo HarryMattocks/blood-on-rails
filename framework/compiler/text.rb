@@ -409,11 +409,16 @@ module Bor
         else emit "if cx.rt.include(#{with.code}, #{text("\\")}) { fail cx.rt.elsewhere(\"a new text with a backslash in it\") }" end
         return hold("cx.rt.replace(#{me.code}, #{held(what).code}, #{held(with).code}, #{all})", :str)
       end
-      pieces = nil
+      pieces = table = nil
       unless blk
         with = expr(args[1])
-        nope("#{n.name} with a hash", n) if with.type == :options
-        if with.lit.is_a?(String)
+        if with.type == :options
+          # gsub(/[013]/, "0" => "o", ...): what was found is looked up, and what the hash does not name is taken out.
+          # Only a hash that is written out, texts to texts: nothing in it is worked out.
+          h = with.lit
+          nope("#{n.name} with a hash that is not written out as texts", n) unless h.is_a?(Hash) && h.any? && h.keys.all?(String) && h.values.all? { _1.is_a?(V) && _1.lit.is_a?(String) }
+          table = h.transform_values(&:lit)
+        elsif with.lit.is_a?(String)
           pieces = with.lit.split(/(\\(?:\d|k<\w+>|\\|&|0))/).reject(&:empty?).map do |p|
             next p unless p.start_with?("\\")
             next "\\" if p == "\\\\"
@@ -441,7 +446,12 @@ module Bor
         whole = "cx.a_i64[m#{at}.to_u64()]"
         emit "let s#{at} = #{whole}[0].to_u64()"
         emit "let e#{at} = #{whole}[1].to_u64()"
-        new = if blk then need(settle(call_block(blk, [need(group(mm, 0), :sub)])), n.name)
+        new = if table
+                found, r = held(need(group(mm, 0), :sub)), tmp
+                emit "let #{r}: rt.S = #{text("")}"
+                emit table.map { |k, v| "if cx.rt.same(#{found.code}, #{text(k)}) { #{r} = #{text(v)} }" }.join(" else ")
+                V.new(r, :str)
+              elsif blk then need(settle(call_block(blk, [need(group(mm, 0), :sub)])), n.name)
               else V.new(nil, :str, nil, pieces.map { |p| p.is_a?(Integer) ? group(mm, p) : p }) end
         new = settle(new)
         # What is written is put together elsewhere first, so that it does not land in the middle of the answer.
