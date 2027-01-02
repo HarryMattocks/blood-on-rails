@@ -110,8 +110,23 @@ module Bor
       p.posts.each_with_index { |r, j| take(out, r, index_of(v, V.new("(#{from} + #{j}u64).to_i64()", :int))) }
       out
     end
+    # {} beside a hash the app's own Ruby gave (request.get? ? {} : kept(request.filtered_parameters)): the empty
+    # hash as JSON has it. (Not beside a column's value: `self.settings ||= {}` is a write, with rules of its own.)
+    EMPTY_HASH = [:hash, :never, :never].freeze
+    def join(a, b, at = nil)
+      # The changes of a record of one class, all of its columns (none cut away by slice or except): which columns
+      # the compiler holds may grow from one pass to the next, and the kind with them.
+      if changes_kind?(a) && changes_kind?(b) && a != b && a[1] == b[1] && a[2] == b[2] && a[4] == b[4] && a[6].nil? && b[6].nil? && (a[5].nil? == b[5].nil?)
+        names = cols(a[1]).map(&:name)
+        return [*a[0..2], names, a[4], *(a[5] ? [names & (a[5] | b[5])] : [])] if (a[3] - names).empty? && (b[3] - names).empty?
+      end
+      return a if bare(a) == :jsonx && b == EMPTY_HASH
+      return b if bare(b) == :jsonx && a == EMPTY_HASH
+      super
+    end
     # [] where one of several kinds is expected, one of them a list: the empty list of that kind.
     def coerce(v, t, node = nil)
+      return V.new(opt?(t) ? "Option.Some(#{text("{}")})" : text("{}"), t) if v.type == EMPTY_HASH && bare(t) == :jsonx
       if any?(t) && arr?(v.type) && v.type[1] == :nil && (ls = kinds_of(t).select { arr?(_1) }).size == 1
         return as_any(hold("#{arrays(ls[0][1])}_new([])", ls[0]), t)
       end
@@ -516,7 +531,7 @@ module Bor
       nope("the request's filter, which is made of more than names (#{said})", n) if said.start_with?("no:")
       filter = ActiveSupport::ParameterFilter.new(Rails.application.env_config["action_dispatch.parameter_filter"] || [])
       masked = v.type[3].select { |name| filter.filter(name => [1, 2])[name] == ActiveSupport::ParameterFilter::FILTERED }
-      V.new(v.code, [*v.type[0..4], masked])
+      V.new(v.code, [*v.type[0..4], masked, *v.type[6..]])
     end
     # A method of the controller's own given the request's filtered parameters: asked of the app's own Ruby each
     # time, where the method reads nothing but what it is given (recalled.rb). The parameters go there as Rails
@@ -540,7 +555,8 @@ module Bor
       out = tmp
       emit "let #{out}: Option<rt.S> = Option<rt.S>.None"
       emit "if cx.rt.said_kind(#{got.code}) == 3 { #{out} = Option.Some(cx.rt.said_text(#{got.code})) } else if cx.rt.said_kind(#{got.code}) != 0 { fail cx.rt.elsewhere(\"what the app's Ruby gave for the request's parameters, which is no hash\") }"
-      V.new(out, [:opt, :json])
+      # (a hash that is asked by texts and by symbols alike, as the request's own is)
+      V.new(out, [:opt, :jsonx])
     end
     # The request's parameters for this route, as Rails holds them (rt.blood, params_as_json): the route's own names
     # in the route's order, its defaults first, then the parts of the address.

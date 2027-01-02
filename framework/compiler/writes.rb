@@ -2095,7 +2095,7 @@ module Bor
       case n.name
       when :slice, :except
         ks = args.map(&word)
-        V.new(me.code.delete_suffix(".0"), [*t[0..2], names.select { ks.include?(_1) == (n.name == :slice) }, t[4], *t[5..]])
+        V.new(me.code.delete_suffix(".0"), [*t[0..2], names.select { ks.include?(_1) == (n.name == :slice) }, t[4], t[5] || [], :cut])
       when :transform_values
         b = n.block
         return nil unless b.is_a?(Prism::BlockArgumentNode) && b.expression.is_a?(Prism::SymbolNode) && b.expression.unescaped == "last"
@@ -2385,10 +2385,28 @@ module Bor
       x = if v.type == :nil then V.new("Option<rt.S>.None", [:opt, :str])
           elsif json?(bare(v.type))
             # (a JSON value read from elsewhere is the text it was read as: Rails would write it out anew)
-            nope("a JSON value given to #{k.name}, a column that keeps the text", node) if exact
+            # (Rails' at this very place, when the program comes by it: what stands around it is compiled.)
+            emit "if true { fail cx.rt.elsewhere(#{q("a JSON value given to #{k.name}, a column that keeps the text")}) }" if exact
             V.new(v.code, opt?(v.type) ? [:opt, :str] : :str)
+          elsif opt?(v.type) && changes_kind?(v.type[1])
+            # A record's changes, or nil where there were none (saved_changes.presence): the hash, or no value.
+            v, one, out = held(v), tmp, tmp
+            was, @json_for_db = @json_for_db, !exact
+            begin
+              emit "let #{out}: Option<rt.S> = Option<rt.S>.None"
+              made, said = lines do
+                emit "cx.rt.json_plain()" if exact
+                settle(changes_call(V.new(one, v.type[1]), call_named("to_json"), [], true)).tap { emit "cx.rt.json_escaped()" if exact }
+              end
+              emit "if #{v.code} is .Some(#{one}) {"
+              @fn.lines.concat(made)
+              emit "#{out} = Option.Some(#{said.code}) }"
+            ensure
+              @json_for_db = was
+            end
+            V.new(out, [:opt, :str])
           else
-            nope("the JSON of #{k.name} given #{show(v.type)}", node) unless v.type == :options || hash?(v.type) || (v.type.is_a?(Array) && v.type[0] == :arr)
+            nope("the JSON of #{k.name} given #{show(v.type)}", node) unless v.type == :options || hash?(v.type) || (v.type.is_a?(Array) && v.type[0] == :arr) || changes_kind?(v.type)
             was, @json_for_db = @json_for_db, !exact
             begin
               # (Rails writes what goes into a column with nothing escaped for HTML.)
