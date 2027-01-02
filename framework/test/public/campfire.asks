@@ -9,7 +9,9 @@ NEW = re.compile(NEW.pattern + r'|data-push-subscription-sync-session-value|eyJf
 _clean = clean
 def clean(t):
     t = re.sub(r'(data-push-subscription-sync-session-value)="[0-9a-f]{64}"', r'\1=""', _clean(t))
-    return re.sub(r'eyJfcmFpbHMi[A-Za-z0-9+/=%_-]*--[0-9a-f]{40}', 'SIGNED', t)
+    t = re.sub(r'eyJfcmFpbHMi[A-Za-z0-9+/=%_-]*--[0-9a-f]{40}', 'SIGNED', t)
+    # The same token inside the address of its QR code, in URL-safe Base64 (qr_code_path(Base64.urlsafe_encode64(url))).
+    return re.sub(r'/qr_code/[A-Za-z0-9_=-]{40,}', '/qr_code/SIGNED', t)
 def get(p, **h): return lambda c, p=p, h=h: c.ask("GET", p, h=h)
 PAGES = ["/", "/rooms", "/rooms/104393281", "/rooms/201306877", "/rooms/486777696", "/rooms/486777696/messages",
          "/rooms/104393281/messages", "/rooms/486777696/@136976342", "/rooms/opens", "/rooms/closeds", "/rooms/directs",
