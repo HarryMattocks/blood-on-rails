@@ -748,7 +748,9 @@ module Bor
 
     # ---------- functions of a model ----------
 
-    def write_there(c, name) = [sig(name, ", q: u32", "bool"), "if cx.rt.rels[q.to_u64()].rows is .Some(a) { return #{arrays([:obj, c])}[a.to_u64()].len() > 0 }", "let one = cx.rt.rel_limit(q, 1, .None)", "let st = cx.rt.rel_open(one, #{text("SELECT 1 AS one FROM #{tq(c)}")})?", "let there = cx.rt.step(st)?", "rt.Sqlite.reset(st)", "there", "}"]
+    # Whether the query has a row (exists?): none where it is limited to none, as Rails answers before it asks
+    # (`return false if limit_value == 0`); else its first row, the limit it had taken for one.
+    def write_there(c, name) = [sig(name, ", q: u32", "bool"), "if cx.rt.rels[q.to_u64()].rows is .Some(a) { return #{arrays([:obj, c])}[a.to_u64()].len() > 0 }", "if cx.rt.rels[q.to_u64()].limit == 0 { return false }", "let one = cx.rt.rel_limit(q, 1, .None)", "let st = cx.rt.rel_open(one, #{text("SELECT 1 AS one FROM #{tq(c)}")})?", "let there = cx.rt.step(st)?", "rt.Sqlite.reset(st)", "there", "}"]
     def write_count(c, name, col = nil)
       what = col ? cq(c, col) : nil
       [sig(name, ", q: u32", "i64"), "if cx.rt.rels[q.to_u64()].rows is .Some(a) { #{"return #{arrays([:obj, c])}[a.to_u64()].len().to_i64()" unless col} }",
