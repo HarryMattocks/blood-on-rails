@@ -172,14 +172,14 @@ Large apps are checked in sealed copies, with no network, on two databases made 
 
 | Page | | Rails, YJIT | Compiled | |
 |---|---|---|---|---|
-| `/session/new` | signed out | 431 (419–437) | 2,200 (2,187–2,222) | 5.1× |
-| `/service-worker` | signed out | 2,052 (2,020–2,065) | 17,520 (16,399–17,589) | 8.5× |
-| `/up` | signed out | 3,073 (2,978–3,101) | 33,695 (33,000–34,291) | 11.0× |
-| `/rooms` (to the last room) | signed in | 979 (962–1,001) | 12,661 (12,271–12,727) | 12.9× |
-| `/rooms/opens/104393281` | signed in | 948 (825–966) | 14,191 (13,859–14,273) | 15.0× |
-| `/rooms/486777696/messages` (a room's messages) | signed in | 179 (166–180) | 2,590 (2,564–2,597) | 14.4× |
+| `/session/new` | signed out | 424 (408–440) | 2,202 (2,162–2,219) | 5.2× |
+| `/service-worker` | signed out | 2,026 (2,022–2,072) | 17,644 (17,466–17,713) | 8.7× |
+| `/up` | signed out | 3,107 (3,075–3,119) | 33,831 (31,906–34,116) | 10.9× |
+| `/rooms` (to the last room) | signed in | 979 (966–1,010) | 12,620 (12,240–12,649) | 12.9× |
+| `/rooms/opens/104393281` | signed in | 966 (935–970) | 14,120 (13,907–14,220) | 14.6× |
+| `/rooms/486777696/messages` (a room's messages) | signed in | 180 (178–183) | 2,798 (2,770–2,816) | 15.6× |
 
-The last is the first page of a list: ten messages with their authors, bodies and boosts, each in its fragment of the cache, 38 KB of HTML. What it has that Rails' page has, it pays for in the same way: almost half of its time is gzip, a sixth reading its fragments, and most of its SQLite time goes to preparing the queries that load what belongs to the messages, whose ids are written into the SQL, so that each is a statement of its own.
+The last is the first page of a list: ten messages with their authors, bodies and boosts, each in its fragment of the cache, 38 KB of HTML. What it has that Rails' page has, it pays for in the same way: almost half of its time is gzip. Its fragments are kept as Rails' MemoryStore keeps them, uncompressed; the queries that load what belongs to the messages give SQLite their ids as values, one statement kept for each number of ids, where they were written into the SQL and prepared for each page (2,590 requests a second at 67a31ec, 2,798 now). What is left of SQLite is mostly the read lock each statement takes.
 
 With its cache of whole pages on (`CAMPFIRE_RESPONSE_CACHE_MB=64`), which none of these five pages goes through, at commit 3c25396 and without the list page. Something else on the machine was busy during one round or two of this run, as the lowest figures show:
 
@@ -193,7 +193,7 @@ With its cache of whole pages on (`CAMPFIRE_RESPONSE_CACHE_MB=64`), which none o
 
 The sign-in page was 2.0 times as fast at commit b0f3595; a profile of it (macOS `sample` of the release build, built with its symbols) showed two costs that every page paid, gone at 3c25396: LIMIT and OFFSET as parameters, with which SQLite prepares a statement again at every run, and a copy of every word where a tag's attributes are checked against Rails' list of boolean ones. More than half of what is left of that page is packing it in gzip, as Rack::Deflater packs it for Rails too. Rails itself measured a little slower in these rounds than in those at b0f3595 (478 requests a second for the sign-in page then, 433 now), so part of the rise of the other four is Rails'.
 
-Apple M4 (Mac16,1, 10 cores, 16 GB), commit 67a31ec for the first table, 3c25396 for the second: Rails on Ruby 4.0.10 with YJIT, one Puma process with its five threads; the compiled program's release build, one process. `oha` 1.17 as a current Chrome (its Accept, Accept-Encoding and Sec-Fetch-Site), 4 connections, two-second rounds, the two taken in turns page by page, each side on its own copy of the database. Other work ran on the machine. For the first table both sides have the app's Ruby answer what the compiled code asks of it, as `bor server` does. Every answer in every round had the same status on both sides, and the compare run before each table gave the same answers as then counted (63 before the first, 57 before the second).
+Apple M4 (Mac16,1, 10 cores, 16 GB), commit bbefecf for the first table, 3c25396 for the second: Rails on Ruby 4.0.10 with YJIT, one Puma process with its five threads; the compiled program's release build, one process. `oha` 1.17 as a current Chrome (its Accept, Accept-Encoding and Sec-Fetch-Site), 4 connections, two-second rounds, the two taken in turns page by page, each side on its own copy of the database. Other work ran on the machine. For the first table both sides have the app's Ruby answer what the compiled code asks of it, as `bor server` does. Every answer in every round had the same status on both sides, and the compare run before each table gave the same answers as then counted (63 before the first, 57 before the second).
 
 `framework/test/lab.sh` runs plain Ruby methods compiled and on CRuby and compares what they give: four written files (311 cases) and cases made by chance by `lab_gen.rb`, 400 to a seed. The generated cases found some fifteen faults, four of them wrong answers and three a bad index that stopped the program; five seeds after the last fix give 2,000 of 2,000.
 
