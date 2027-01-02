@@ -1577,6 +1577,14 @@ module Bor
           cols(v.type[1]).each_with_index { |k, i| page "#{"," if i.positive?}\"#{k.name}\":"; json(V.new("#{rec(v)}.c_#{k.name}", [:opt, k.type])) }
           page "}"
         when :arr, :rel then json_list(v) { json(_1) }
+        when :enum
+          # An enum's value outside its record: its word, and null for a number that has none.
+          e = @app.enum(v.type[1], v.type[2])
+          nope("#{show(v.type)}, kept as text, as JSON") unless e.values.all?(Integer)
+          emit "match #{v.code} {"
+          e.each { |w, val| emit "#{val} => cx.rt.json(#{text(w)})," }
+          emit "_ => cx.rt.lit(\"null\")"
+          emit "}"
         else nope "#{show(v.type)} as JSON" end
       else nope "#{show(v.type)} as JSON" end
     end

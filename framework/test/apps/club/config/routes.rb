@@ -148,6 +148,7 @@ Rails.application.routes.draw do
   get "scopes/packed" => "scopes#packed"
   get "scopes/leet" => "scopes#leet"
   get "scopes/asked_later" => "scopes#asked_later"
+  get "scopes/enum_word" => "scopes#enum_word"
   get "scopes/call_or_value" => "scopes#call_or_value"
   get "scopes/matched" => "scopes#matched"
   get "scopes/found_or_empty" => "scopes#found_or_empty"

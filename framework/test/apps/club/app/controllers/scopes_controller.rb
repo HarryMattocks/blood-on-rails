@@ -186,6 +186,13 @@ class ScopesController < ApplicationController
     render plain: [ Nooks::Asker.new(ask: -> { shouted(@w) }).answer, Nooks::Asker.new(ask: "plain #{@n}").answer, Nooks::Asker.new(ask: nil).answer.inspect ].join("|")
   end
 
+  # An enum's word in a hash given as JSON: of a record, of one that may not be there, and of several.
+  def enum_word
+    first = Article.order(:id).first
+    none = Article.where(id: -@n).first
+    render json: { status: first.status, none: none&.status, kind: Entry.order(:id).first&.kind, all: Article.order(:id).limit(3).map(&:status), n: @n }
+  end
+
   def rescued_name
     out = []
     [ 1, 2, 3 ].each do |i|

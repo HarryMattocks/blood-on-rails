@@ -10,6 +10,8 @@ module Bor
     MOST = 200
     def batched?(c, key, to, at) = [[c, key], [to, at]].all? { |m, k| cols(m).find { _1.name == k.to_s }&.type == :int }
     def batch_place(c, r) = "b_#{flat(c)}_#{r.name}"
+    # The places are a pass's own, as the pools are: one only an earlier pass used has no field to empty.
+    def run = super { @batches = {}; yield }
     # What is kept is from before the last write: it is let go.
     def batch_fresh(place)
       @pools["b_wrote"] = "u64"
