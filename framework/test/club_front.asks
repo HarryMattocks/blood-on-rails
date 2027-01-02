@@ -1,4 +1,5 @@
-# The front in Thruster's place: club.sh thrust runs Rails behind its real Thruster against bor server. What Thruster
+# The front in Thruster's place: compare.py RAILS BLOOD club_front.asks, with RAILS the club behind its own Thruster
+# (HTTP_PORT=RAILS TARGET_PORT=... bin/thrust bin/rails server) and BLOOD `bor server` in the club. What Thruster
 # does to an answer on its way (packing, the Vary that says so, its cache) the front must do the same, for answers the
 # compiled code gives and for those Rails gives behind it.
 def get(p, **h): return lambda c, p=p, h=h: c.ask("GET", p, h=h)
