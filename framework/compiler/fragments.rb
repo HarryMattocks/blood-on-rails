@@ -262,8 +262,8 @@ module Bor
         return held(fan(h) { |x| fragment_key(frag_replaced(name, h, x), n, depth + 1) })
       end
       k = Object.const_get(@fn.raw_cls)
-      # The app's own, whose super is Rails' with the name it is given.
-      if depth.zero? && !@in_own_key && hook(k, :combined_fragment_cache_key)
+      # The app's own, whose super is Rails' with the name it is given: for every name, nil or of any kind, as Rails calls it.
+      if !@in_own_key && hook(k, :combined_fragment_cache_key)
         v = with_ctx(ctx_now.merge(kind: :controller, me: nil)) do
           through_own(:combined_fragment_cache_key, [name], n) do |given|
             nope("super of combined_fragment_cache_key with #{given.size} arguments", n) unless given.size == 1
@@ -278,6 +278,24 @@ module Bor
         v = settle(v)
         nope("combined_fragment_cache_key of the app's own that gives #{show(v.type)}", n) unless v.type == :frag_key
         return v
+      end
+      # A list that may be nil among the things at the top (the app's own hands Rails [version, ...] where the version
+      # may be nil): there it is a list within the list, with a version of its own; nil, it is not there at all (compact!).
+      listed = name.type == :frag_name ? name.lit : (name.parts && name.parts[0] == :list) ? name.parts[1] : []
+      if (o = listed.find { _1.is_a?(V) && !(_1.parts && _1.parts[0] == :list) && opt?(real_type(_1)) && !static?(_1) && real_type(_1)[1].is_a?(Array) })
+        h = held(settle(o))
+        out, r = tmp, tmp
+        emit "let #{out}: (rt.S, rt.S) = (rt.S { v: 0 }, rt.S { v: 0 })"
+        yes, a = lines { fragment_key(frag_replaced(name, o, V.new(r, h.type[1])), n, depth + 1) }
+        no, b = lines { fragment_key(frag_replaced(name, o, NIL), n, depth + 1) }
+        emit "if #{h.code} is .Some(#{r}) {"
+        @fn.lines.concat(yes)
+        emit "#{out} = #{a.code}"
+        emit "} else {"
+        @fn.lines.concat(no)
+        emit "#{out} = #{b.code}"
+        emit "}"
+        return V.new(out, :frag_key)
       end
       note(:cattr, :fragment_cache_keys)
       heads = k.fragment_cache_keys.map do |l|
