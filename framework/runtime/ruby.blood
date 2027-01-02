@@ -485,6 +485,21 @@ pub fn Rt.reversed(mut r: Rt, s: S) -> S {
     }
     S.at(at, r.text.len() - at)
 }
+/// One code point as UTF-8, as Array#pack("U") writes it, onto the text being made. A number that is no character (below
+/// 0, a surrogate, past U+10FFFF) is Rails' to answer: Ruby writes bytes for some of those that are no UTF-8.
+pub fn Rt.push_point(mut r: Rt, x: i64) fails { Raise } {
+    if x < 0 || x > 1114111 || (x >= 55296 && x <= 57343) { fail r.elsewhere("pack(\"U\") of a number that is no character") }
+    if x < 128 { r.text.push_byte(x.to_u8()) }
+    else if x < 2048 { r.text.push_byte((192 + x / 64).to_u8())
+        r.text.push_byte((128 + x % 64).to_u8()) }
+    else if x < 65536 { r.text.push_byte((224 + x / 4096).to_u8())
+        r.text.push_byte((128 + (x / 64) % 64).to_u8())
+        r.text.push_byte((128 + x % 64).to_u8()) }
+    else { r.text.push_byte((240 + x / 262144).to_u8())
+        r.text.push_byte((128 + (x / 4096) % 64).to_u8())
+        r.text.push_byte((128 + (x / 64) % 64).to_u8())
+        r.text.push_byte((128 + x % 64).to_u8()) }
+}
 /// `underscore`, for ASCII and without acronyms: "::" is "/", a capital after a small letter or digit, or before a
 /// small letter when capitals stand before it, gets "_" before it, "-" is "_", and all is made small.
 pub fn Rt.underscore(mut r: Rt, s: S) -> S fails { Raise } {

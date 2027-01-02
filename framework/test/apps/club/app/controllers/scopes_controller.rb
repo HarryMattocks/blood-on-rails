@@ -97,6 +97,11 @@ class ScopesController < ApplicationController
     render plain: "said #{status.inspect}", status:
   end
 
+  # Code points made into a text: one, two, three and four bytes each, and one that is worked out.
+  def packed
+    render plain: [ 65 + @n, 233, 9731, 128079 ].pack("U*")
+  end
+
   def rescued_name
     out = []
     [ 1, 2, 3 ].each do |i|

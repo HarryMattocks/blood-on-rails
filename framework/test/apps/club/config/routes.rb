@@ -144,6 +144,7 @@ Rails.application.routes.draw do
   get "scopes/outer_name" => "scopes#outer_name"
   get "scopes/chosen_range" => "scopes#chosen_range"
   get "scopes/worked_status" => "scopes#worked_status"
+  get "scopes/packed" => "scopes#packed"
   get "library/tally" => "library#tally"
   get "library/once" => "library#once"
   get "library/side_door" => "library#side_door"

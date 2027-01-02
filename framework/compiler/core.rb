@@ -1110,6 +1110,13 @@ module Bor
       return rows_block(pool, me, t, n, used) if n.block && %i[select filter reject any? all? none? find detect count sum].include?(n.name)
       case n.name
       when :length, :size, :count then args.empty? && !n.block ? V.new("#{len}.to_i64()", :int) : nil
+      when :pack
+        # [9731, 233].pack("U*"): the text of those code points. Only that way of packing, and only whole numbers.
+        return nil unless args.size == 1 && expr(args[0]).lit == "U*" && t == :int && !n.block
+        at, i = tmp, tmp
+        emit "let #{at} = cx.rt.begin()"
+        emit "for #{i} in 0..#{len} { cx.rt.push_point(#{slot(pool, me)}[#{i}])? }"
+        return hold("cx.rt.done(#{at})", :str)
       when :empty?, :none? then V.new("(#{len} == 0)", :bool)
       when :any? then n.block ? nil : V.new("(#{len} > 0)", :bool)
       when :first then V.new("(if #{len} > 0 { Option<#{blood(t)}>.Some(#{slot(pool, me)}[0]) } else { Option<#{blood(t)}>.None })", opt(t))
