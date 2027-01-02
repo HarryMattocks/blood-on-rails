@@ -472,6 +472,20 @@ pub fn Rt.random_text(mut r: Rt, n: i64, how: u8) -> S needs { crypt.Ssl } fails
     let t = if how == 0 { std.enc.base64_str(b, .Standard) } else if how == 1 { std.enc.base64_str(b, .UrlNoPad) } else { std.enc.hex_str(b) }
     r.str(t)
 }
+/// SecureRandom.alphanumeric(n): n letters and digits, each of the 62 as likely as any other (a byte past 247 is
+/// thrown away, so that none is favoured).
+pub fn Rt.random_word(mut r: Rt, n: i64) -> S needs { crypt.Ssl } fails { Raise } {
+    if n < 0 || n > 4096 { fail r.elsewhere("a random text of that length") }
+    let abc = std.bytes.of_str("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+    let at = r.begin()
+    let got: i64 = 0
+    while got < n {
+        let b = r.rand(((n - got) * 2 + 8).to_u64())?
+        for x in b { if got < n && x < 248 { r.text.push_byte(abc[(x % 62).to_u64()])
+            got += 1 } }
+    }
+    r.done(at)
+}
 /// ActiveSupport::SecurityUtils.secure_compare
 pub fn Rt.secure_same(r: Rt, a: S, b: S) -> bool needs { crypt.Ssl } { a.len() == b.len() && crypt.equal(r.view(a), r.view(b)) }
 

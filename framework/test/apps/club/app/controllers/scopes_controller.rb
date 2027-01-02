@@ -136,6 +136,12 @@ class ScopesController < ApplicationController
     render plain: "#{before} #{thing.association(:user).loaded?}"
   end
 
+  # Random letters and digits: what is said of them is only what is the same each time.
+  def random_word
+    a, b = SecureRandom.alphanumeric(8), SecureRandom.alphanumeric(@n)
+    render plain: "#{a.match?(/\A[A-Za-z0-9]{8}\z/)} #{b.size} #{b.match?(/\A[A-Za-z0-9]*\z/)} #{SecureRandom.alphanumeric.size} #{a == SecureRandom.alphanumeric(8)}"
+  end
+
   def rescued_name
     out = []
     [ 1, 2, 3 ].each do |i|

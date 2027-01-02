@@ -943,6 +943,7 @@ module Bor
         when :base64 then return hold("cx.rt.random_text(#{size.(16)}, 0)?", :str)
         when :urlsafe_base64 then return args.size <= 1 ? hold("cx.rt.random_text(#{size.(16)}, 1)?", :str) : nil
         when :hex then return hold("cx.rt.random_text(#{size.(16)}, 2)?", :str)
+        when :alphanumeric then return args.size <= 1 ? hold("cx.rt.random_word(#{size.(16)})?", :str) : nil
         when :uuid
           if args.empty?
             u = tmp
