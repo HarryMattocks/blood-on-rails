@@ -88,6 +88,7 @@ module Bor
       l = @late_by[me.type[1]]
       case n.name
       when :lambda? then return from_ruby(!!l.blk.lambda)
+      when :respond_to? then (w = args.size.between?(1, 2) ? expr(args[0]).lit : nil; return w.is_a?(Symbol) ? from_ruby(Proc.method_defined?(w)) : nil)
       when :to_proc, :itself, :freeze then return me
       when :call, :[], :yield, :=== then nil
       else return nil end
@@ -108,7 +109,11 @@ module Bor
       end
       @fn.frames += 1
       # It is called for the same request it was made in, so for the same controller.
-      Blk.new(node, ctx.merge(vars:, me: self_, cls: @fn.raw_cls, prefix: "#{@fn.prefix}l#{@fn.frames}_", ret: nil, blk: nil), nil, l.blk.lambda, nil)
+      # (called from inside an object's method, "here" is that object's class, not a controller: the lambda keeps the
+      # controller it was written in, whose methods it calls)
+      here = @fn.raw_cls
+      here = ctx[:cls] if ctx[:kind] == :controller && ctx[:cls] && !(Object.const_get(here.to_s) <= ActionController::Metal rescue false)
+      Blk.new(node, ctx.merge(vars:, me: self_, cls: here, prefix: "#{@fn.prefix}l#{@fn.frames}_", ret: nil, blk: nil), nil, l.blk.lambda, nil)
     end
 
     # ---------- a lambda that calls itself ----------

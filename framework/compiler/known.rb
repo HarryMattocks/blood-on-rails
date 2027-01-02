@@ -369,6 +369,14 @@ module Bor
     # word.pluralize, word.singularize of a text known when the page runs: the app's own inflections say it, so its
     # own Ruby is asked (runtime/bor_values.rb "inflect"), once for each word. It is made of the word alone.
     def typed_call(me, n, args, used)
+      # respond_to?(:call) of what is a lambda or nil (`x.respond_to?(:call) ? x.call : x`): a lambda answers what a
+      # Proc answers and nil what nil answers, so where the two differ it is whether there is one.
+      if n.name == :respond_to? && opt?(me.type) && (me.type[1] == :proc || (me.type[1].is_a?(Array) && me.type[1][0] == :late)) && args.size.between?(1, 2) && (w = expr(args[0]).lit).is_a?(Symbol) && !n.block
+        some, none = Proc.method_defined?(w), NilClass.method_defined?(w)
+        return from_ruby(some) if some == none
+        there = "#{held(settle(me)).code}.is_some()"
+        return V.new(some ? there : "!#{there}", :bool)
+      end
       # (the routes' own helpers answer to public_send with a name of their file's themselves: answers.rb)
       return url_helpers_call(me, n, args, used) if me.type == :url_helpers
       # record.object_id: a number that says which record object it is, the same for the same object as long as the

@@ -1,6 +1,11 @@
 # Three places the club keeps small things in memory, each with a store of its own that is there from the start or
 # from the first time it is asked for. None of them is ever another store: they are only filled.
 module Nooks
+  # Holds an answer, or a lambda that gives it when asked: written where the asker is, called from in here.
+  Asker = Data.define(:ask) do
+    def answer = ask.respond_to?(:call) ? ask.call : ask
+  end
+
   # Takes its things by name; what is not given is what it says here.
   def self.kw_take(a:, b: "bee", c: nil, d: 4) = "#{a}|#{b}|#{c.inspect}|#{d}"
 

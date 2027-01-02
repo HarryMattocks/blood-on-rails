@@ -569,6 +569,60 @@ module Bor
       end
       chain.(0)
     end
+    # `case hash in { kind: "hls", provider: "dam", provider_id: String => id } then … else … end`: a hash of the
+    # program with words for keys, matched against patterns that name keys with a text written out, one of several
+    # such texts, or `String => name`. A pattern holds where the hash has every key it names and each fits; the hash
+    # may have more. Any other shape of pattern is Rails'; so is a match with no else (Ruby raises there).
+    def on_case_match_node(n, used: true)
+      h = held(real(expr(n.predicate)))
+      # (nil fits no pattern of a hash: the else is taken)
+      there = "true"
+      if opt?(h.type) && hash?(h.type[1])
+        inner, has = tmp, tmp
+        emit "let #{inner}: #{blood(h.type[1])} = #{zero(h.type[1])}"
+        emit "let #{has} = false"
+        emit "if #{h.code} is .Some(x) { #{inner} = x\n#{has} = true }"
+        h, there = V.new(inner, h.type[1]), has
+      end
+      nope("`case … in` of #{show(h.type)[0, 60]}", n) unless hash?(h.type) && h.type[1] == :sym && !void?(h.type[2])
+      words = ->(p) { p.is_a?(Prism::StringNode) ? [p.unescaped] : p.is_a?(Prism::AlternationPatternNode) ? (a, b = words.(p.left), words.(p.right); a && b ? a + b : nil) : nil }
+      named = ->(p) { p.is_a?(Prism::CapturePatternNode) && p.value.is_a?(Prism::ConstantReadNode) && p.value.name == :String && p.target.is_a?(Prism::LocalVariableTargetNode) }
+      n.conditions.each do |c|
+        pt = c.pattern
+        fits = pt.is_a?(Prism::HashPatternNode) && pt.constant.nil? && pt.rest.nil? && pt.elements.any? &&
+               pt.elements.all? { |e| e.is_a?(Prism::AssocNode) && e.key.is_a?(Prism::SymbolNode) && (words.(e.value) || named.(e.value)) }
+        nope("`in #{pt.slice[0, 60]}`: a pattern of this shape", c) unless fits
+      end
+      nope("`case … in` with no else", n) unless n.else_clause
+      chain = lambda do |i|
+        c = n.conditions[i] or next body(n.else_clause.statements)
+        test = lambda do
+          ok = tmp
+          emit "let #{ok} = #{there}"
+          c.pattern.elements.each do |e|
+            at = hold(hash_at(h, from_ruby(e.key.unescaped.to_sym)), :int)
+            emit "if #{ok} {"
+            emit "if #{at.code} < 0 { #{ok} = false } else {"
+            val = V.new("#{hvals(h)}[#{at.code}.to_u64()]", h.type[2])
+            if (ws = words.(e.value))
+              emit "if !(#{ws.map { |w| equal(val, from_ruby(w), false).code }.join(" || ")}) { #{ok} = false }"
+            else
+              is = kind_test(val, String, n)
+              emit "if !(#{is.lit.nil? ? is.code : is.lit}) { #{ok} = false } else {"
+              text = coerce(held(val), :str, n)
+              to = var(e.value.target.name, :str)
+              emit "#{to.code} = #{text.code}"
+              emit "}"
+            end
+            emit "}"
+            emit "}"
+          end
+          ok
+        end
+        branch(test, c.statements, Thunk.new(-> { chain.(i + 1) }, n.location), used)
+      end
+      chain.(0)
+    end
     # Where a variable is known to be of these classes, it is of a narrower kind.
     def narrowed(name, classes, n)
       v = @fn.vars[name]

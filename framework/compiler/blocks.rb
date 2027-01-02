@@ -334,6 +334,8 @@ module Bor
         call_block(me.lit, vals)
       when :to_proc, :itself, :freeze then me
       when :lambda? then from_ruby(!!me.lit.lambda)
+      # respond_to?(:call): a lambda answers what a Proc answers.
+      when :respond_to? then (w = args.size.between?(1, 2) ? expr(args[0]).lit : nil; w.is_a?(Symbol) ? from_ruby(Proc.method_defined?(w)) : nil)
       when :arity then me.lit.node ? from_ruby((me.lit.node.parameters&.parameters&.requireds || []).size) : nil
       end
     end

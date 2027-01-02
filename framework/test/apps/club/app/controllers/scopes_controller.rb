@@ -163,6 +163,29 @@ class ScopesController < ApplicationController
   # `found || {}` where what is found is a hash with a hash in it, or nothing: merged into an answer.
   def found_or_empty = render(json: { status: "ok", n: @n }.merge(pushed(@n) || {}))
 
+  # A hash matched against patterns: a text written out, one of two, and a text taken by name.
+  def matched
+    grant = { kind: @w, provider: (@n.odd? ? "dam" : "mux"), provider_id: (@n > 2 ? @n : "id#{@n}"), policy: "signed" }
+    found = case grant
+            in { kind: "hls", provider: "mux", provider_id: String => id } then id
+            in { kind: "mux", policy: "signed", provider_id: String => id } then "signed #{id}"
+            in { kind: "hls" | "mp4", provider: "dam", provider_id: String => id } then "dam #{id}"
+            else nil
+            end
+    render plain: found.inspect
+  end
+
+  # A thing that is a lambda to be called, or the answer itself: asked which it is.
+  def call_or_value
+    late = -> { "#{@w} late" }
+    render plain: [ resolved(late), resolved(@w), late.respond_to?(:call), late.respond_to?(:upcase) ].join("|")
+  end
+
+  # A lambda written here and called from inside an object: it calls a method of this controller.
+  def asked_later
+    render plain: [ Nooks::Asker.new(ask: -> { shouted(@w) }).answer, Nooks::Asker.new(ask: "plain #{@n}").answer, Nooks::Asker.new(ask: nil).answer.inspect ].join("|")
+  end
+
   def rescued_name
     out = []
     [ 1, 2, 3 ].each do |i|
@@ -250,6 +273,8 @@ class ScopesController < ApplicationController
   end
 
   private
+    def shouted(w) = "#{w.upcase}! (#{action_name})"
+    def resolved(x) = x.respond_to?(:call) ? x.call : x
     def pushed(n) = n.odd? ? { push: { url: "u#{n}", key: nil } } : nil
     # (given more than it names, so that it is written out where it is called)
     def word_for(direction, pressed, **more)
