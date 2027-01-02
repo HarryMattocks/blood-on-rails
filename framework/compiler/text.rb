@@ -664,6 +664,7 @@ module Bor
         Rails.application.assets.load_path.assets.map { |a| [a.logical_path.to_s, h.path_to_image(a.logical_path.to_s)] }.sort
       end
       def self.hidden(_app) = ActionView::Base.remove_hidden_field_autocomplete
+      def self.exfiltration(_app) = defined?(ActionView::Helpers::ContentExfiltrationPreventionHelper) && ActionView::Helpers::ContentExfiltrationPreventionHelper.respond_to?(:prepend_content_exfiltration_prevention) ? !!ActionView::Helpers::ContentExfiltrationPreventionHelper.prepend_content_exfiltration_prevention : false
       def self.file(_app, what, path)
         f = Rails.root.join(path)
         what == "there" ? f.exist? : (f.file? ? f.read : nil)

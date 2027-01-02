@@ -1167,19 +1167,41 @@ module Bor
       else
         open.(form&.lit || {})
       end
+      button = lambda do
+        page "<button"
+        attrs(o)
+        page " type=\"submit\">"
+        block ? block_content(block) : write_node(args[0])
+        page "</button>"
+      end
+      if form_tag_button?
+        # Rails 8.2: the form is form_tag's, its method last and its hidden fields before the button.
+        nope("button_to remote:", n) if o.key?(:remote)
+        facts.same(["exfiltration"], "whether forms are written after markup that closes what is open")
+        nope("forms written after markup that closes what is open", n) if Facts::Asks.exfiltration(nil)
+        method = method.downcase
+        page " action=\""
+        write(to)
+        page "\" accept-charset=\"UTF-8\" method=\"#{method == "get" ? "get" : "post"}\">"
+        unless method == "get"
+          page "<input type=\"hidden\" name=\"_method\" value=\"#{ERB::Util.html_escape(method)}\"#{hidden_end}" unless ["post", ""].include?(method)
+          token(to, method)
+        end
+        button.()
+        button_extras
+        return page("</form>")
+      end
       page " method=\"#{method == "get" ? "get" : "post"}\" action=\""
       write(to)
       page "\">"
       page "<input type=\"hidden\" name=\"_method\" value=\"#{method}\"#{hidden_end}" unless %w[get post].include?(method)
-      page "<button"
-      attrs(o)
-      page " type=\"submit\">"
-      block ? block_content(block) : write_node(args[0])
-      page "</button>"
+      button.()
       token(to, method) unless method == "get"
       button_extras
       page "</form>"
     end
+    # Whether button_to is Rails 8.2's, which writes its form with form_tag (navigation_helper.rb), or the one before.
+    def form_tag_button? = ActionView::Base.instance_method(:button_to).source_location&.first.to_s.end_with?("/navigation_helper.rb")
     def button_extras = nil
     # The hash a local holds when it holds one: for `key: name` among a call's options, where `name` is written once
     # in its method, as `name = { ...spelled out... } if test`. nil when it is anything else.
