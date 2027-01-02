@@ -339,7 +339,9 @@ module Bor
         when :format, :sprintf then return formatted(expr(args[0]), args[1..], n) if args.any?
         when :Integer, :Float, :String, :Array
           # Integer(x, exception: false): nothing where it is no number.
-          if args.size == 2 && %i[Integer Float].include?(n.name) && args[1].is_a?(Prism::KeywordHashNode) && args[1].elements.size == 1 && (q = expr(args[1]).lit).is_a?(Hash) && q[:exception]&.lit == false
+          # (Integer(x, 10, exception: false) as well: in base ten a plain number reads the same, and what Ruby reads
+          # in a way of its own, a 0 in front among them, is Rails' in either form.)
+          if (args.size == 2 || (args.size == 3 && n.name == :Integer && args[1].is_a?(Prism::IntegerNode) && args[1].value == 10)) && %i[Integer Float].include?(n.name) && args[-1].is_a?(Prism::KeywordHashNode) && args[-1].elements.size == 1 && (q = expr(args[-1]).lit).is_a?(Hash) && q[:exception]&.lit == false
             v = settle(expr(args[0]))
             return NIL if v.type == :nil
             own = n.name == :Integer ? :int : :float

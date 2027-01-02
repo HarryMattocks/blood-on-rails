@@ -1623,7 +1623,11 @@ module Bor
             k = cols(c).find { _1.name == name.to_s && !_1.type.is_a?(Array) } or nope("update_all of #{name}, which is not a plain column of #{c}", n)
             nope("update_all of #{name}, which is tidied first", n) if set_fails(c, k) == "?"
             emit "if #{at[name].code} < 0 { fail cx.rt.elsewhere(#{q("update_all of a hash that has lost #{name}")}) }"
-            x = fan(V.new("#{hvals(h)}[#{at[name].code}.to_u64()]", h.type[2])) { |one| coerce(for_column(c, k, one, n), [:opt, col_type(c, k)], n) }
+            # (update_all writes a number into an enum's column as it is: `status: statuses.fetch(:hidden)`)
+            x = fan(V.new("#{hvals(h)}[#{at[name].code}.to_u64()]", h.type[2])) do |one|
+              t = col_type(c, k)
+              coerce(t.is_a?(Array) && one.type == :int ? V.new(one.code, t) : for_column(c, k, one, n), [:opt, t], n)
+            end
             sets << "\"#{k.name}\" = #{cast_of(k)}"
             binds << bind(held(coerce(x, [:opt, col_type(c, k)], n)))
           end

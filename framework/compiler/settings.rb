@@ -235,7 +235,14 @@ module Bor
       if defined?(OpenSSL::HMAC) && k == OpenSSL::HMAC && n.name == :hexdigest && args.size == 3
         kind = expr(args[0]).lit.to_s.upcase.delete("-")
         nope("HMAC with #{kind}", n) unless %w[SHA256 SHA1].include?(kind)
-        key, data = args[1..].map { |a| v = need(settle(expr(a)), :to_str); %i[str safe].include?(v.type) ? v : nope("HMAC of #{show(v.type)}", n) }
+        key = expr(args[1])
+        # With a key made from the app's secret (key_generator.generate_key), which is held as it was asked for.
+        if key.type == :hex_key
+          data = need(settle(expr(args[2])), :to_str)
+          nope("HMAC of #{show(data.type)}", n) unless %i[str safe].include?(data.type)
+          return hold("cx.rt.hmac_hex_of(#{key.code}, #{data.code}, #{kind == "SHA1"})?", :str)
+        end
+        key, data = [key, expr(args[2])].map { |x| v = need(settle(x), :to_str); %i[str safe].include?(v.type) ? v : nope("HMAC of #{show(v.type)}", n) }
         return hold("cx.rt.hmac_hex(#{key.code}, #{data.code}, #{kind == "SHA1"})", :str)
       end
       return enum_words(from_ruby(k.public_send(n.name).to_h)) if enum_map?(k, n, args)
@@ -245,6 +252,7 @@ module Bor
     end
     def rails_app_call(me, n, args, used)
       return fact(["secret_base"], "the app's secret", n) if n.name == :secret_key_base && args.empty?
+      return V.new("0", :key_generator) if n.name == :key_generator && args.empty? && !n.block
       # config_for(:plans): a settings file of the app, read where it is served like any other setting.
       if n.name == :config_for && args.size == 1 && (name = expr(args[0]).lit) && (name.is_a?(Symbol) || name.is_a?(String))
         ask = ["call", "Bor::Facts::Asks", "config_file", [name.to_s]]
@@ -253,6 +261,18 @@ module Bor
       end
       super
     end
+    # Rails.application.key_generator.generate_key("salt", 32): the key the app's own generator gives, asked of the app at
+    # every start like the keys of its cookies, and never written where the app is built. Only a salt and a length
+    # that are written out; the key is good for an HMAC and nothing else here.
+    def key_generator_call(_me, n, args, _used)
+      return nil unless n.name == :generate_key && args.size == 2 && !n.block
+      salt, size = args.map { expr(_1).lit }
+      nope("generate_key with a salt or a length that is worked out", n) unless salt.is_a?(String) && size.is_a?(Integer)
+      i = facts.value(["derived_key", salt, size.to_s], "a key made from the app's secret") or nope("a key made from the app's secret", n)
+      V.new("cx.facts.text(#{i})", :hex_key)
+    end
+    def blood(t) = t == :hex_key ? "rt.S" : super
+    def show(t) = { hex_key: "a key made from the app's secret", key_generator: "the app's key generator" }[t] || super
     # self::LIMIT: the constant of whoever self is.
     def on_constant_path_node(n)
       return super unless n.parent.is_a?(Prism::SelfNode)

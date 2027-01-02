@@ -113,5 +113,7 @@ module Bor
       "other"
     end
     def signed_key(_app, name) = Object.const_get(name).signed_id_verifier.instance_variable_get(:@secret).unpack1("H*")
+    # A key the app's own generator makes of its secret for a salt (settings.rb), in hex.
+    def derived_key(_app, salt, size) = Rails.application.key_generator.generate_key(salt, size.to_i).unpack1("H*")
   end
 end

@@ -2415,6 +2415,12 @@ pub fn Rt.hmac_hex(mut r: Rt, key: S, data: S, sha1: bool) -> S needs { crypt.Ss
     let d = r.view(data).to_vec()
     r.str(std.enc.hex_str(if sha1 { crypt.hmac_sha1(k, d) } else { crypt.hmac_sha256(k, d) }))
 }
+/// As hmac_hex, with a key that is held in hex (one the app's key generator made of its secret).
+pub fn Rt.hmac_hex_of(mut r: Rt, key_hex: S, data: S, sha1: bool) -> S needs { crypt.Ssl } fails { Raise } {
+    let .Ok(k) = (try std.enc.hex_decode_vec(r.owned(key_hex))) else { fail r.elsewhere("a key made from the app's secret that cannot be read") }
+    let d = r.view(data).to_vec()
+    r.str(std.enc.hex_str(if sha1 { crypt.hmac_sha1(k, d) } else { crypt.hmac_sha256(k, d) }))
+}
 /// What ActiveSupport::MessageVerifier makes of a text with JSON as its serializer and SHA256: the text, and its sum.
 pub fn Rt.signed_word(mut r: Rt, word: S, key: S) -> S needs { crypt.Ssl } fails { Raise } {
     let w = r.owned(word)

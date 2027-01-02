@@ -119,6 +119,12 @@ class ScopesController < ApplicationController
     render plain: Nooks.kw_take(a: @w, c: @n, **rest)
   end
 
+  # Integer(text, 10, exception: false): the number a text is in base ten, or nothing.
+  def base_ten = render(plain: [ Integer(@w, 10, exception: false), Integer(params[:n].to_s, 10, exception: false) ].inspect)
+
+  # A digest keyed with a key the app's own generator makes of its secret.
+  def keyed = render(plain: OpenSSL::HMAC.hexdigest("SHA256", Rails.application.key_generator.generate_key("club/viewer", 32), @w).first(32))
+
   def rescued_name
     out = []
     [ 1, 2, 3 ].each do |i|

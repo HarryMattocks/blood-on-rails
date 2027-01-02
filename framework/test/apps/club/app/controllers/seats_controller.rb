@@ -17,6 +17,14 @@ class SeatsController < ApplicationController
     render plain: "#{moved} #{Seat.where("name like ?", "#{params[:name]}%").order(:id).map { "#{_1.name}=#{_1.taken}" }.join(",")}"
   end
 
+  # The same with an enum's column given its number, as update_all writes it.
+  def shelve
+    changes = { status: Article.statuses.fetch(params[:to].to_s), views: params[:to].to_s.size }
+    changes[:title] = "shelved #{params[:to]}" if params[:rename]
+    moved = Article.where(id: params[:id].to_i).update_all(changes)
+    render plain: "#{moved} #{Article.where(id: params[:id].to_i).map { "#{_1.title}=#{_1.status}" }.join(",")}"
+  end
+
   def show
     render plain: line(Seat.find_by!(name: params[:name].to_s))
   end
