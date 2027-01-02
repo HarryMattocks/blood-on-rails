@@ -13,3 +13,19 @@ go("kept, read again",kept("/ledger/kept"))
 go("kept, beside other cookies",kept("/ledger/kept",{"other":"1","zz":"2"}))
 go("kept, the ledger",kept("/ledger"))
 go("kept, a form with its token",kept("/ledger/new"))
+# A page that says something for the next page (a flash): the session's row is written with it, as Rack writes it;
+# the next page shows it and the row is written without it; the page after shows nothing and writes nothing. After
+# each, the rows of the table are read letter for letter.
+def kept_post(p,form):
+    def f(c):
+        c.jar.clear(); c.jar["_club_session"]="a"*32
+        return c.ask("POST",p,form)
+    return f
+rows=lambda name: go("kept, the rows after "+name,kept("/ledger/kept?rows=1"))
+rows("reading")
+go("kept, booked, with a word for the next page",kept_post("/ledger",{"entry[title]":"Kept entry","entry[amount]":"12","entry[terms]":"1","entry[day]":"2026-12-30"})); rows("the word was said")
+go("kept, told once",kept("/ledger/new")); rows("it was shown")
+go("kept, told no more",kept("/ledger/new")); rows("nothing was said")
+go("kept, a form that does not pass, and its word",kept_post("/ledger",{"entry[title]":"","entry[terms]":"1"})); rows("a form that did not pass")
+go("kept, the ledger again",kept("/ledger")); rows("the ledger")
+

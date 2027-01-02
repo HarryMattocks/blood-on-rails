@@ -52,6 +52,8 @@ pub fn Rt.mv_bool(mut r: Rt, b: bool) -> u32 { r.mv(Mv { kind: if b { 1 } else {
 pub fn Rt.mv_int(mut r: Rt, n: i64) -> u32 { r.mv(Mv { kind: 3, n, f: 0.0, s: S { v: 0 }, at: 0 }) }
 pub fn Rt.mv_float(mut r: Rt, f: f64) -> u32 { r.mv(Mv { kind: 4, n: 0, f, s: S { v: 0 }, at: 0 }) }
 pub fn Rt.mv_str(mut r: Rt, s: S) -> u32 { r.mv(Mv { kind: 5, n: 0, f: 0.0, s, at: 0 }) }
+/// A text that Ruby keeps in US-ASCII (a word of the code, a token): Marshal says so.
+pub fn Rt.mv_ascii(mut r: Rt, s: S) -> u32 { r.mv(Mv { kind: 5, n: 1, f: 0.0, s, at: 0 }) }
 /// HTML that is safe to write as it is (ActiveSupport::SafeBuffer): kind 14.
 pub fn Rt.mv_safe(mut r: Rt, s: S) -> u32 { r.mv(Mv { kind: 14, n: 0, f: 0.0, s, at: 0 }) }
 pub fn Rt.mv_sym(mut r: Rt, s: S) -> u32 { r.mv(Mv { kind: 6, n: 0, f: 0.0, s, at: 0 }) }

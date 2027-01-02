@@ -103,6 +103,8 @@ pub struct Rt {
     // a session kept in the database: the cookie's name (empty where sessions are in the cookie), how long it lasts, how its
     // cookie ends; what was found for this request (0 no cookie, 1 a row read whole, 2 Rails' to read and why, 3 no row) and whether the page looked
     kept_name: str, kept_for: i64, kept_table: str, kept_rest: str, kept_row: u8, kept_csrf: str, kept_why: str, kept_some: bool, touched: bool,
+    // the stored session as it was read: the row, its text, and what Marshal read out of it (for writing it anew)
+    kept_id: i64, kept_text: str, kept_tree: u32,
     // the language of the page: its place among the app's languages, the first being I18n.default_locale
     lang: u64,
     // the program's texts that differ between languages: for each a row, with a place for each language (filled at the start)
@@ -122,7 +124,7 @@ pub fn Rt.new(db: u64) -> Rt {
         params: [], slots: [], binds: [], rels: [], given: [], unsure: false, called: false, far: "", failed: [], db, stmts: Map.new(), in_tx: false, wrote: false, whole: false, lost: false, reports: 0, cache: Cache.new(), place: "", action: "", asked: 0, route: 0, own: 4_294_967_295, odds: [], zones: Zones { at: Map.new(), list: [], data: [] }, pg: false, rescues: false, preload: [], unders: [], unpreloaded: [], froms: [], typed: [], signed_key: [], cookie_header: "", query: "", cookie_for: 0, cookie_years: 0, cookie_turns: [], cookie_seen: false, jar: [], gone: [], wanted: [], headers: [], frame: false, heads: [], noheads: [], cc: [0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2, 0 - 2], no_session: false, head_only: false, staged: false,
         method: "", path: "", base: "", format: nil, format_given: false, format_sure: false, format_odd: false, format_every: false, format_none: false, sess_keys: [], flash_raw: "", sess_reset: false, jar_log: [], links_full: false, strict_accept: false, use_accept: true, agent: "", origin: .None, token: .None, none_match: .None, req_id: .None,
         segs: [], cut: .None, accept: "", kinds: [], mimes: [], also: [], shown: .None, started: 0, now: 0, sid: "", csrf: "", live: false, quiet: false, changed: false, flash_odd: false, more: [], flash: [], flash_next: [], flash_now: [], flash_order: [], flash_read: false,
-        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, json_keep: (true, true), json_kept: false, ords: [], told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, in_stmts: Map.new(), in_order: [], max_vars: 0, squeeze: 0, packs: 0, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, touched: false, lang: 0, words: [], tongues: 1, seen: [], seen_cut: .None, front: nil, front_key: nil, said: nil, said_key: nil,
+        status: 200, location: "", links: "", ctype: "", performed: false, vary: false, pool: [], pool_at: 0, json_html: true, json_seps: true, json_keep: (true, true), json_kept: false, ords: [], told: Map.new(), told_size: 0, rx_at: Map.new(), rxs: [], rx_text: 18_446_744_073_709_551_615, rx_plain: false, rx_sound: false, once: [], fresh: false, in_stmts: Map.new(), in_order: [], max_vars: 0, squeeze: 0, packs: 0, kept_name: "", kept_for: 0, kept_table: "", kept_rest: "", kept_row: 0, kept_csrf: "", kept_why: "", kept_some: false, kept_id: 0, kept_text: "", kept_tree: 0, touched: false, lang: 0, words: [], tongues: 1, seen: [], seen_cut: .None, front: nil, front_key: nil, said: nil, said_key: nil,
     }
 }
 
@@ -154,6 +156,8 @@ pub fn Rt.reset(mut r: Rt) {
     r.fresh = true
     r.packs = 0
     r.kept_row = 0
+    r.kept_id = 0
+    if !r.kept_text.is_empty() { r.kept_text = "" }
     r.touched = false
     if !r.kept_csrf.is_empty() { r.kept_csrf = "" }
     r.typed.truncate(0)

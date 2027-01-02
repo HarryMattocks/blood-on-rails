@@ -34,6 +34,13 @@ module Bor
     end
 
     def obj_call(me, n, args, used)
+      # promoter.tournament_ids: the ids of what it has many of, asked of the database as Rails asks (pluck of the key).
+      if args.empty? && n.block.nil? && n.name.to_s.end_with?("_ids") && me.type[1].is_a?(String) && !@app.find_def(me.type[1], n.name) && cols(me.type[1]).none? { _1.name == n.name.to_s } &&
+         (r = @app.reflection(me.type[1], n.name.to_s.delete_suffix("_ids").pluralize)) && r.macro == :has_many
+        many = obj_call(held(me), Relations::CallLike.new(n, r.name), [], true) or nope("`#{n.name}` on #{show(me.type)}", n)
+        pluck = Prism.parse("x.pluck(:#{r.klass.primary_key rescue "id"})").value.statements.body[0]
+        return typed_call(settle(many), pluck, pluck.arguments.arguments, true) || nope("`#{n.name}` on #{show(me.type)}", n)
+      end
       text_enum_read(me.type[1], n, args)
       asked = text_enum_asked(me, n, args) and return asked
       c = me.type[1]
@@ -624,6 +631,21 @@ module Bor
       emit "let #{all}: Vec<Option<i64>> = []"
       walk(held(list)) { |x| emit "#{all}.push(#{opt?(x.type) ? x.code : "Option.Some(#{x.code})"})" }
       hold("rt.w_sql_fill(mut cx.rt, #{sql.code}, #{all})?", :str)
+    end
+
+    # date.next_occurring(:monday), date.prev_occurring(:friday): the next such day after this one (a week on, when
+    # this is one), the last before it.
+    WEEKDAYS = %i[sunday monday tuesday wednesday thursday friday saturday].freeze
+    def date_call(me, n, args, used)
+      return super unless %i[next_occurring prev_occurring].include?(n.name) && args.size == 1 && n.block.nil?
+      day = expr(args[0]).lit
+      at = day.is_a?(Symbol) || day.is_a?(String) ? WEEKDAYS.index(day.to_sym) : nil
+      nope("#{n.name} of a day that is worked out or is none", n) unless at
+      me = held(me)
+      wday = "rt.modulo(#{me.code} + 4, 7)"
+      # from 1 to 7 days on, or back
+      gap = n.name == :next_occurring ? "(rt.modulo(#{at} - #{wday} + 6, 7) + 1)" : "(0 - (rt.modulo(#{wday} - #{at} + 6, 7) + 1))"
+      hold("(#{me.code} + #{gap})", :date)
     end
 
     # ---------- a setting of a gem ----------

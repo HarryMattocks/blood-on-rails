@@ -20,6 +20,8 @@ class LedgerController < ApplicationController
   # with its new end and nothing is written. `plain` looks at nothing, so no cookie is set.
   def kept
     return render(plain: "not looked at") if params[:plain]
+    # (what stands in the table of sessions, letter for letter: whoever writes a session writes what Rack writes)
+    return render(plain: ActiveRecord::Base.connection.select_rows("SELECT session_id, data FROM kept_sessions ORDER BY id").map { |id, data| "#{id}: #{data}" }.join("\n")) if params[:rows]
     # A number in the session: counted with, asked whether it is there, written out, and looked up by.
     number = "#{session[:count].to_i + 1} #{session[:count].present?} #{session[:count].inspect} #{User.find_by(id: session[:count])&.name.inspect}"
     render plain: "#{session[:seen]} #{session[:none].inspect} #{session[:seen].to_s.size} #{number}"
@@ -48,6 +50,8 @@ class LedgerController < ApplicationController
     if params[:how] == "states"
       out = Round.where(id: 1..4).order(:id).map { |r| "#{r.name} is #{r.state}" }
       out << "#{Round.where(state: "open", id: 1..4).count} open, #{Round.where.not(state: :open).where(id: 1..4).pluck(:name).sort.join("+")} not"
+      # the ids of what a round has many of, and each of a column's values once
+      out << "#{Round.find(1).article_ids.sort.join(",")} #{Round.find(3).article_ids.size} #{Round.find(2).round_piece_ids.size} #{Round.where(id: 1..4).pluck(Arel.sql("DISTINCT rounds.state")).sort.join("+")}"
       # and the enum's own scopes and questions
       out << "#{Round.shut.where(id: 1..4).order(:id).pluck(:name).join("+")} shut, #{Round.where(id: 1..4).open.count} open; #{Round.find(1).open?} #{Round.find(2).open?} #{Round.find(2).shut?}"
     end
@@ -745,6 +749,9 @@ class LedgerController < ApplicationController
         nums << params[:label].to_s.size
       end
       out << Entry.where(Entry.sanitize_sql_array([ "entries.id IN (#{parts.join(" UNION ")})", *nums ])).order(:id).pluck(:id).join("+")
+      # the next such day of the week after a day, and the last before it
+      day = Date.new(2026, 12, 28) + params[:label].to_s.size
+      out << "#{day} #{day.next_occurring(:monday)} #{day.next_occurring(:sunday)} #{day.prev_occurring(:monday)} #{day.prev_occurring(:saturday)} #{(day.next_occurring(:friday) - day).to_i}"
       # a member whose name asks a question
       out << [ 1, 3 ].map { |n| o = outcome_of(n); "#{o.done?} #{o.note.inspect}" }.join(" ")
       labelled = Stamp.where(label: params[:label].to_s).select(:entry_id).to_sql

@@ -996,9 +996,20 @@ module Bor
     end
     def do_notice(_n, _a) = hold("cx.rt.flash_get(\"notice\")", [:opt, :str])
     def do_alert(_n, _a) = hold("cx.rt.flash_get(\"alert\")", [:opt, :str])
-    def do_pluralize(_n, args)
-      c, w = need(expr(args[0]), :pluralize), expr(args[1]).lit
-      many = args[2] && !args[2].is_a?(Prism::KeywordHashNode) ? expr(args[2]).lit : w.pluralize
+    def do_pluralize(n, args)
+      c, w = settle(expr(args[0])), expr(args[1]).lit
+      nope("pluralize of a word that is worked out", n) unless w.is_a?(String)
+      many = args[2] && !args[2].is_a?(Prism::KeywordHashNode) ? (expr(args[2]).lit || nope("pluralize with a plural that is worked out", n)) : w.pluralize
+      # A count that is a whole number, or nothing (Rails then writes 0 and the plural): any other kind is not written here.
+      one = lambda do |x|
+        next from_ruby("0 #{many}") if x.type == :nil
+        nope("pluralize of #{show(x.type)}", n) unless x.type == :int
+        x = held(x)
+        settle(V.new(nil, :str, nil, [x, " ", hold("(if #{x.code} == 1 { #{text(w)} } else { #{text(many)} })", :str)]))
+      end
+      return settle(fan(held(c), &one)) if any?(c.type)
+      return one.(c) unless opt?(c.type)
+      c = need(c, :pluralize)
       word = hold("(if #{c.code} == 1 { #{text(w)} } else { #{text(many)} })", :str)
       V.new(nil, :str, nil, [c, " ", word])
     end

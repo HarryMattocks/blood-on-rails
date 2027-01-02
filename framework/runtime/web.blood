@@ -539,7 +539,7 @@ pub fn Rt.kept_session(mut r: Rt) needs { Sqlite, crypt.Ssl } fails { Raise } {
         if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return } }
     let hidden = "2::${std.enc.hex_str(crypt.sha256(id))}"
     let t = r.kept_table.clone()
-    let st = r.sql(r.str("SELECT \"$t\".\"data\" FROM \"$t\" WHERE \"$t\".\"session_id\" = ? ORDER BY \"$t\".\"id\" ASC LIMIT 1"))?
+    let st = r.sql(r.str("SELECT \"$t\".\"data\", \"$t\".\"id\" FROM \"$t\" WHERE \"$t\".\"session_id\" = ? ORDER BY \"$t\".\"id\" ASC LIMIT 1"))?
     r.bind(st, 1, .Text(r.str(hidden)))
     if !r.step(st)? {
         // Not under the id's digest. One kept under the plain id (from before the gem hid them) is Rails' to find and
@@ -552,6 +552,7 @@ pub fn Rt.kept_session(mut r: Rt) needs { Sqlite, crypt.Ssl } fails { Raise } {
         if !there { r.kept_row = 3 }
         return }
     let got = r.col_str(st, 0)
+    let row = Sqlite.col_int(st, 1)
     Sqlite.reset(st)
     r.kept_why = "a session with no data"
     let .Some(data) = got else { return }
@@ -570,8 +571,9 @@ pub fn Rt.kept_session(mut r: Rt) needs { Sqlite, crypt.Ssl } fails { Raise } {
             return } }
     r.kept_why = "a session that would not be written back as it stands"
     if !std.bytes.eq(r.view(again), bytes) || base64_lines(bytes) != text { return }
-    r.kept_why = "a session with a flash, or more than plain things under texts"
+    r.kept_why = "a session with more than plain things under texts"
     let csrf = ""
+    let flash: Vec<(str, str)> = []
     let more: Vec<(str, str)> = []
     let n = r.mv_len(tree)
     let i: u64 = 0
@@ -580,7 +582,33 @@ pub fn Rt.kept_session(mut r: Rt) needs { Sqlite, crypt.Ssl } fails { Raise } {
         let v = r.mv_at(tree, i + 1)
         if r.mv_kind(k) != 5 { return }
         let name = r.owned(r.mv_s(k))
-        if name == "flash" || name == "session_id" { return }
+        if name == "session_id" { return }
+        if name == "flash" {
+            // What was said for this request: texts under names, and nothing marked to go (Rails marks none when it
+            // writes). Anything else in it is more than is kept here.
+            r.kept_why = "a flash in the session that holds more than texts"
+            if r.mv_kind(v) != 8 || r.mv_len(v) != 4 { return }
+            for j in 0..2 {
+                let fk = r.mv_at(v, j * 2)
+                let fv = r.mv_at(v, j * 2 + 1)
+                if r.mv_kind(fk) != 5 { return }
+                let word = r.owned(r.mv_s(fk))
+                if word == "discard" { if r.mv_kind(fv) != 7 || r.mv_len(fv) != 0 { return } }
+                else if word == "flashes" {
+                    if r.mv_kind(fv) != 8 { return }
+                    let m: u64 = 0
+                    while m + 1 < r.mv_len(fv) {
+                        let a = r.mv_at(fv, m)
+                        let b = r.mv_at(fv, m + 1)
+                        if r.mv_kind(a) != 5 || r.mv_kind(b) != 5 { return }
+                        flash.push((r.owned(r.mv_s(a)), r.owned(r.mv_s(b))))
+                        m += 2 }
+                } else { return }
+            }
+            r.kept_why = "a session with more than plain things under texts"
+            i += 2
+            continue
+        }
         if name == "_csrf_token" { if r.mv_kind(v) != 5 { return }
             csrf = r.owned(r.mv_s(v)) }
         else { let o = std.bytes.Bytes.new()
@@ -589,6 +617,10 @@ pub fn Rt.kept_session(mut r: Rt) needs { Sqlite, crypt.Ssl } fails { Raise } {
         i += 2
     }
     r.sid = move id
+    r.kept_id = row
+    r.kept_text = move text
+    r.kept_tree = tree
+    r.flash = move flash
     r.kept_csrf = csrf.clone()
     r.csrf = move csrf
     r.more = move more
@@ -638,20 +670,154 @@ fn Rt.kept_json(r: Rt, x: u32, mut o: std.bytes.Bytes, depth: u32) -> bool {
 /// came with a cookie, and one that holds anything is written in the same way, looked at or not. A session that is not
 /// there yet, could not be read whole, or was changed is Rails' to write.
 /// What kept_cookie would send to Rails at the end of the request, looked at before a call that cannot be undone.
-pub fn Rt.kept_settled(mut r: Rt) fails { Raise } {
+/// The stored session as Rack would write it after this request: what was read, in its order, with what the request
+/// changed. Nothing under a name goes (Rack leaves out what is nil); a text the page gave stands where the name
+/// stood, or after the rest where the name is new; a token made in this request comes after the rest; the flash is
+/// what was said in this request for the next (where the old one stood, or last), gone when nothing was said and the
+/// old one was read, and left as it was when nobody read it.
+fn Rt.kept_data(mut r: Rt) -> str needs { crypt.Ssl } fails { Raise } {
+    let tree = r.kept_tree
+    let h = r.mv_hash()
+    let names: Vec<str> = []
+    let had_flash = false
+    let untouched = !r.flash_read && r.flash_next.len() == 0
+    let n = r.mv_len(tree)
+    let i: u64 = 0
+    while i + 1 < n {
+        let k = r.mv_at(tree, i)
+        let v = r.mv_at(tree, i + 1)
+        i += 2
+        let name = r.owned(r.mv_s(k))
+        if name == "flash" {
+            had_flash = true
+            if untouched { r.mv_push(h, k)
+                r.mv_push(h, v) }
+            else if r.flash_next.len() > 0 { r.mv_push(h, k)
+                let f = r.kept_flash()
+                r.mv_push(h, f) }
+            continue
+        }
+        if name == "_csrf_token" {
+            r.mv_push(h, k)
+            if r.csrf == r.kept_csrf { r.mv_push(h, v) } else { let t = r.str(r.csrf.clone())
+                let x = r.mv_ascii(t)
+                r.mv_push(h, x) }
+            continue
+        }
+        names.push(name.clone())
+        let at: i64 = 0 - 1
+        for j in 0..r.more.len() { if r.more[j].0 == name { at = j.to_i64() } }
+        if at < 0 || r.mv_kind(v) == 0 { continue }
+        let was = std.bytes.Bytes.new()
+        let _ = r.kept_json(v, mut was, 0)
+        let now = r.more[at.to_u64()].1.clone()
+        r.mv_push(h, k)
+        if was.into_str_lossy() == now { r.mv_push(h, v) } else { let x = r.kept_text_of(now)?
+            r.mv_push(h, x) }
+    }
+    let added = false
+    for j in 0..r.more.len() {
+        let name = r.more[j].0.clone()
+        let known = false
+        for m in 0..names.len() { if names[m] == name { known = true } }
+        if known || r.more[j].1 == "null" { continue }
+        added = true
+        let key = r.str(name)
+        let kx = r.mv_str(key)
+        r.mv_push(h, kx)
+        let x = r.kept_text_of(r.more[j].1.clone())?
+        r.mv_push(h, x)
+    }
+    if r.kept_csrf.is_empty() && !r.csrf.is_empty() {
+        // Which came first in the request, the token or the new name, is not known here.
+        if added { fail r.elsewhere("a session given a new name and a new token in one request") }
+        let key = r.str("_csrf_token")
+        let kx = r.mv_str(key)
+        r.mv_push(h, kx)
+        let t = r.str(r.csrf.clone())
+        let x = r.mv_ascii(t)
+        r.mv_push(h, x)
+    }
+    if !had_flash && r.flash_next.len() > 0 {
+        let key = r.str("flash")
+        let kx = r.mv_str(key)
+        r.mv_push(h, kx)
+        let f = r.kept_flash()
+        r.mv_push(h, f)
+    }
+    let packed = r.marshal(h)?
+    base64_lines(r.view(packed))
+}
+/// A text the page gave to the session, as the session keeps it.
+fn Rt.kept_text_of(mut r: Rt, json: str) -> u32 fails { Raise } {
+    let .Ok(j) = (try std.json.Value.parse(json)) else { fail r.elsewhere("a session given more than a text") }
+    let t = j.as_str() ?? fail r.elsewhere("a session given more than a text")
+    let s = r.str(t)
+    r.mv_str(s)
+}
+/// The flash for the next request, as Rails keeps it: nothing to go, and what was said under its names (a name is a
+/// word of the code, which Ruby keeps in US-ASCII; what is said is a text like any other).
+fn Rt.kept_flash(mut r: Rt) -> u32 {
+    let f = r.mv_hash()
+    let a = r.str("discard")
+    let ax = r.mv_str(a)
+    r.mv_push(f, ax)
+    let none = r.mv_list()
+    r.mv_push(f, none)
+    let b = r.str("flashes")
+    let bx = r.mv_str(b)
+    r.mv_push(f, bx)
+    let all = r.mv_hash()
+    let said: Vec<str> = []
+    for i in 0..r.flash_next.len() {
+        let name = r.flash_next[i].0.clone()
+        let again = false
+        for j in 0..said.len() { if said[j] == name { again = true } }
+        if again { continue }
+        said.push(name.clone())
+        // said twice under a name, the last counts
+        let text = ""
+        for j in 0..r.flash_next.len() { if r.flash_next[j].0 == name { text = r.flash_next[j].1.clone() } }
+        let k = r.str(name)
+        let kx = r.mv_ascii(k)
+        r.mv_push(all, kx)
+        let v = r.str(text)
+        let vx = r.mv_str(v)
+        r.mv_push(all, vx)
+    }
+    r.mv_push(f, all)
+    f
+}
+/// The stored session written where the request changed it: the row's data and the moment, as the gem's own record
+/// writes them. Where what would be written is what stands there, nothing is sent.
+fn Rt.kept_write(mut r: Rt) needs { Sqlite, crypt.Ssl } fails { Raise } {
+    if r.flash_odd { fail r.elsewhere("a flash that holds more than texts") }
+    let data = r.kept_data()?
+    if data == r.kept_text { return }
+    let t = r.kept_table.clone()
+    r.writes()?
+    let st = r.sql(r.str("UPDATE \"$t\" SET \"data\" = ?, \"updated_at\" = ? WHERE \"$t\".\"id\" = ?"))?
+    r.bind(st, 1, .Text(r.str(data.clone())))
+    let now = r.time_bind(.Some(r.now))
+    r.bind(st, 2, now)
+    r.bind(st, 3, .Int(r.kept_id))
+    r.run(st)?
+    r.kept_text = move data
+}
+pub fn Rt.kept_settled(mut r: Rt) needs { Sqlite, crypt.Ssl } fails { Raise } {
     if r.kept_name.is_empty() || r.no_session { return }
     let ends = r.kept_for > 0
     if ends && r.kept_row == 2 { fail r.elsewhere(r.kept_why.clone()) }
     if !(r.touched || (ends && r.kept_row == 1 && r.kept_some)) { return }
     if r.kept_row != 1 { fail r.elsewhere(if r.kept_row == 2 { r.kept_why.clone() } else { "a session that is to be made" }) }
-    if r.changed || r.csrf != r.kept_csrf || r.flash_next.len() > 0 || r.flash.len() > 0 { fail r.elsewhere("a session kept in the database that is to be written") }
+    r.kept_write()?
 }
-fn Rt.kept_cookie(mut r: Rt, mut head: std.bytes.Bytes, conf: Config) fails { Raise } {
+fn Rt.kept_cookie(mut r: Rt, mut head: std.bytes.Bytes, conf: Config) needs { Sqlite, crypt.Ssl } fails { Raise } {
     let ends = r.kept_for > 0
     if ends && r.kept_row == 2 { fail r.elsewhere(r.kept_why.clone()) }
     if !(r.touched || (ends && r.kept_row == 1 && r.kept_some)) { return }
     if r.kept_row != 1 { fail r.elsewhere(if r.kept_row == 2 { r.kept_why.clone() } else { "a session that is to be made" }) }
-    if r.changed || r.csrf != r.kept_csrf || r.flash_next.len() > 0 || r.flash.len() > 0 { fail r.elsewhere("a session kept in the database that is to be written") }
+    r.kept_write()?
     // Without an end the cookie the visitor sent says the same: Rails sets none. One for HTTPS only is not sent over HTTP.
     if !ends { return }
     if r.kept_rest.contains("; secure") && !r.base.starts_with("https://") { return }
@@ -983,7 +1149,7 @@ fn Rt.tail(mut r: Rt, mut head: std.bytes.Bytes, conf: Config) needs { crypt.Ssl
     if conf.hsts { head.push_str("strict-transport-security: max-age=63072000; includeSubDomains\r\n") }
 }
 
-pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { crypt.Ssl, std.sys.Clock } fails { Raise } {
+pub fn Rt.finish(mut r: Rt, conf: Config) -> http.Response needs { Sqlite, crypt.Ssl, std.sys.Clock } fails { Raise } {
     r.vary_put()
     let head = std.bytes.Bytes.with_capacity(1024)
     if r.heads.len() == 0 && r.noheads.len() == 0 { head.push_str(conf.defaults) } else { r.defaults_left(mut head, conf.defaults) }

@@ -56,6 +56,11 @@ module Bor
         f = field_of(c, m[2], n)
         return @in_sets && !opt?(f.type) ? Grouped::Field.new([:opt, f.type], f.sql, f.how, f.of) : f
       end
+      # pluck("DISTINCT tournaments.id"): the model's own column, each of its values once.
+      if (m = s.match(/\ADISTINCT\s+"?(\w+)"?\."?(\w+)"?\z/i)) && m[1] == @app.table(c) && cols(c).any? { _1.name == m[2] }
+        f = field_of(c, m[2], n)
+        return Grouped::Field.new(f.type, "DISTINCT #{f.sql}", f.how, f.of)
+      end
       # What the database names a column it worked out is the function's name: a model with an attribute of that name
       # would read it as that attribute.
       named = s[/\A\(?\s*(\w+)/, 1].to_s.downcase
