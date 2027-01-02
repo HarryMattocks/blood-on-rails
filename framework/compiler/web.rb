@@ -1424,7 +1424,11 @@ module Bor
       html = o[:html]
       nope("form_with with html: that is worked out", n) if html && !(html.type == :options && html.lit.is_a?(Hash))
       html = html ? html.lit.transform_keys(&:to_sym) : {}
-      odd = (o.keys & %i[local namespace builder skip_default_ids enforce_utf8 skip_enforcing_utf8 fields_model allow_method_names_outside_object]) + (html.keys & %i[method action remote authenticity_token enforce_utf8 multipart enctype])
+      # local: false (or nil) is a form the page's script sends: data-remote="true", after what Rails always writes.
+      # Without local: the app's setting says which; that, and the ids and no utf8 field written here, are the
+      # settings as they are at the build (names.rb).
+      remote = form_remote?(o, html, n)
+      odd = (o.keys & %i[namespace builder skip_default_ids enforce_utf8 skip_enforcing_utf8 fields_model allow_method_names_outside_object]) + (html.keys & %i[method action remote authenticity_token enforce_utf8 multipart enctype])
       nope("form_with with #{odd.join(", ")}", n) if odd.any?
       unless (tok = o[:authenticity_token]).nil? || tok.lit == false || tok.lit == true || tok.type == :nil then nope("form_with with an authenticity_token of its own", n) end
       sends = o[:multipart]&.then { |x| [true, false].include?(x.lit) || x.type == :nil ? x.lit : nope("form_with with multipart: worked out", n) } || o[:enctype]
@@ -1434,7 +1438,7 @@ module Bor
       attrs(o)
       page " action=\""
       write(url)
-      page "\" accept-charset=\"UTF-8\" method=\"#{method == "get" ? "get" : "post"}\">"
+      page "\" accept-charset=\"UTF-8\"#{" data-remote=\"true\"" if remote} method=\"#{method == "get" ? "get" : "post"}\">"
       if method.nil? && m
         emit "if #{saved} {"
         page "<input type=\"hidden\" name=\"_method\" value=\"patch\"#{hidden_end}"
@@ -1447,6 +1451,11 @@ module Bor
       f = V.new(obj&.code, [:form, cls, scope_name, obj&.type])
       block_content(block, [f])
       page "</form>"
+    end
+
+    def form_remote?(o, _html, n)
+      nope("form_with with local", n) if o.key?(:local)
+      false
     end
 
     def human_attr(cls, a) = cls ? @app.model(cls).human_attribute_name(a) : a.humanize

@@ -12,7 +12,7 @@ module Bor
       ((@own_versions ||= {})[[k, name]] ||= [@app.find_def(k, name)])[0]
     end
     # Met by name where the app calls them (the app's version comes first there), or followed below and in settings.rb.
-    KNOWN = %i[default_url_options _render_template protect_against_forgery? allow_browser no_store notice alert cache token_tag]
+    KNOWN = %i[default_url_options _render_template protect_against_forgery? allow_browser no_store notice alert cache token_tag cookies]
     # Fragments: the app's own read_fragment, write_fragment, combined_fragment_cache_key, perform_caching and
     # cache_store are followed where a page keeps one (fragments.rb); the other two are never called by what is compiled.
     KNOWN_ABOVE = %i[read_fragment write_fragment fragment_exist? expire_fragment combined_fragment_cache_key perform_caching cache_store]

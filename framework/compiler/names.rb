@@ -227,7 +227,59 @@ module Bor
       else UNSURE
       end
     end
+    # An app's action by the name of `cookies` stands in Rails' way: Rails itself never calls the controller's
+    # `cookies` (it reads the request's jar), so such a controller is compiled; whoever does call it there, the app
+    # or a page through the helper, would be given the action, which is Rails' to run (`controller.cookies` in a page
+    # is the action as any other method of the controller: rich.rb).
+    def own_cookies?(cls) = !!(cls && (k = Object.const_get(cls) rescue nil) && k.is_a?(Class) && hook(k, :cookies))
+    def do_cookies(n, a)
+      # (What is compiled once for several controllers is shared only among those with the same answer here.)
+      note(:own, :cookies, :controller)
+      nope("cookies, which the app has an action of that name for", n) if own_cookies?(@fn.raw_cls || @fn.cls)
+      super
+    end
+    # form_with(local: false): whether the form is one the page's script sends. Rails takes anything but nil and
+    # false for local; with none given its setting says (form_with_generates_remote_forms). A form so sent carries
+    # its token like any other unless the app says otherwise (embed_authenticity_token_in_remote_forms = false),
+    # which is Rails' then.
+    def form_remote?(o, html, n)
+      facts.same(["form_ways"], "how the app has Rails write its forms")
+      ways = facts.answer(["form_ways"])
+      nope("form_with in an app whose forms are written with other settings (#{ways})", n) unless ways.start_with?("ids=true utf8=false ")
+      local = o[:local]
+      remote =
+        if !o.key?(:local) then ways.include?(" remote=true ")
+        elsif local.type == :nil || local.lit == false then true
+        elsif !local.lit.nil? then false
+        else nope("form_with with local: that is worked out", n)
+        end
+      return false unless remote
+      nope("form_with of a form the page's script sends, in an app that leaves its token out", n) if ways.end_with?(" embed=false")
+      nope("form_with with local: false and a data-remote of its own", n) if html.key?(:"data-remote") || html.key?(:remote)
+      true
+    end
+    # The controller's and the action's names as the words they are for this page, where a name is made of them: the
+    # code of a concern, which otherwise asks them of the page while it runs, is then this controller's (this action's)
+    # alone.
+    def known_here
+      was, @here_known = @here_known, true
+      yield
+    ensure
+      @here_known = was
+    end
+    def here(what)
+      return super unless @here_known && %i[controller view].include?(@fn.kind) && Pages::HERE.key?(what)
+      k = Object.const_get(@fn.cls)
+      from_ruby(what == :action_name ? @fn.action.to_s : k.public_send(what))
+    end
     def free_call(n, args, used)
+      # instance_variable_get("@#{controller_name.singularize}") in a controller or a page: the variable of that name,
+      # where the name is known here; nothing where nobody gave it a value.
+      if n.name == :instance_variable_get && n.receiver.nil? && n.block.nil? && args.size == 1 && %i[controller view].include?(@fn.kind)
+        name = known_here { known_text(expr(args[0])) } or nope("instance_variable_get of a name that is worked out", n)
+        nope("instance_variable_get of #{name.inspect}", n) unless name.match?(/\A@[a-z_]\w*\z/)
+        return expr(Prism.parse(name).value.statements.body[0])
+      end
       # render pdf: ... is wicked_pdf's to make, where the app has that gem (overrides.rb, PASSED_ON).
       if %i[render render_to_string].include?(n.name) && n.receiver.nil? && defined?(::WickedPdf::PdfHelper) && (h = args[0]) && (h.is_a?(Prism::KeywordHashNode) || h.is_a?(Prism::HashNode)) &&
          h.elements.any? { |x| !x.is_a?(Prism::AssocNode) || !(x.key.is_a?(Prism::SymbolNode) || x.key.is_a?(Prism::StringNode)) || x.key.unescaped == "pdf" }
@@ -459,7 +511,32 @@ module Bor
       super
     end
     # Date.new(2026) and Date.new(2026, 7): the first of the year, of the month.
+    # Time.new(year, 3, day, 1, 0, 0, "+00:00"): Ruby's own time, at a distance from UTC that is written out. It is
+    # the moment only (its hours are never asked here, as with Time.at); a day the month does not have, which Ruby
+    # counts on into the next month, and an hour 24 or a second 60 are Rails' to work out.
+    def time_new(n, args)
+      off = expr(args[6]).lit
+      m = off.is_a?(String) && off.match(/\A([+-])([01]\d|2[0-3]):([0-5]\d)\z/)
+      far = off == "UTC" || off == "Z" ? 0 : m ? (m[1] == "-" ? -1 : 1) * (m[2].to_i * 3600 + m[3].to_i * 60) : nope("Time.new with #{args[6].slice} for its zone", n)
+      # (nil for the month or the day is the first, for an hour, minute or second none.)
+      y, mo, d, h, mi, sec = args[0, 6].each_with_index.map do |a, i|
+        v = settle(expr(a))
+        nope("Time.new from #{show(v.type)}", n) unless v.type == :int || ((v.type == [:opt, :int] || v.type == :nil) && i > 0)
+        hold(v.type == :int ? v.code : v.type == :nil ? "#{i < 3 ? 1 : 0}i64" : "(match #{held(v).code} { .Some(x) => x, .None => #{i < 3 ? 1 : 0} })", :int).code
+      end
+      day = hold("rt.days_of(#{y}, #{mo}, #{d})", :int)
+      c = tmp
+      emit "let #{c} = rt.civil(#{day.code} * 86_400_000_000)"
+      emit "if #{c}.m != #{mo} || #{c}.d != #{d} || #{h} < 0 || #{h} > 23 || #{mi} < 0 || #{mi} > 59 || #{sec} < 0 || #{sec} > 59 { fail cx.rt.elsewhere(\"a time Ruby counts on from\") }"
+      hold("((#{day.code} * 86_400 + #{h} * 3600 + #{mi} * 60 + #{sec} - (#{far})) * 1_000_000)", :moment)
+    end
+    # time.utc where the app's zone is UTC: the same time (as a moment's is, timezones.rb).
+    def time_call(me, n, args, used)
+      return me if %i[utc getutc].include?(n.name) && args.empty? && n.block.nil?
+      super
+    end
     def class_call(me, n, args, used)
+      return time_new(n, args) if me.type[1] == Time && n.name == :new && args.size == 7 && n.block.nil? && args.none? { _1.is_a?(Prism::KeywordHashNode) || _1.is_a?(Prism::SplatNode) }
       said = engine_says(me.type[1], n, args) and return said
       now = asked_now(me.type[1], n, args) and return now
       return super unless me.type[1] == Date && %i[new civil].include?(n.name) && [1, 2].include?(args.size) && n.block.nil? && args.none? { _1.is_a?(Prism::KeywordHashNode) || _1.is_a?(Prism::SplatNode) }
@@ -468,9 +545,11 @@ module Bor
       super(me, Hashes::Rewritten.new(n, full, nil, n.name), full, used)
     end
     # A date and hours, minutes or seconds: the time that long after the day began, in the app's zone (UTC here).
+    # (And a moment beside a time: which is the earlier, and the seconds between them.)
     def binary(a, op, b, n)
-      return super unless %i[+ -].include?(op)
       x, y = settle(a), settle(b)
+      return super(V.new(x.code, :time), op, V.new(y.code, :time), n) if %i[< > <= >= -].include?(op) && [x, y].any? { _1.type == :moment } && [x, y].all? { %i[time moment].include?(_1.type) }
+      return super unless %i[+ -].include?(op)
       # A number of days that may be nil, taken from a date: nil is Ruby's own error; days stay days.
       y = need(y, op) if x.type == :date && y.type == [:opt, :dspan]
       d = y.lit
@@ -591,13 +670,44 @@ module Bor
     # the table keeps for them.
     def for_column(c, k, v, node)
       e = @app.text_enum(c, k.name) or return super
+      return super if @enum_given
       word = v.lit.is_a?(Symbol) || v.lit.is_a?(String) ? v.lit.to_s : nil
       nope("#{c}##{k.name}, whose words the table keeps as texts, given #{word ? "a word it does not have" : show(v.type)}", node) unless word && e[word] == word
       super
     end
+    # record.state = "shut", Round.new(state: params[:word]): a word the enum has is that text in the column, nil and
+    # a blank text are nil (Rails makes nothing of a blank), and any other word is Rails' own error: written out it
+    # is Rails' route, come by on the way the request goes to Rails there. An enum that keeps any word for its
+    # validation to refuse (validate:) is Rails'.
     def column_set(me, k, v, node)
-      return super unless me.type.is_a?(Array) && me.type[1].is_a?(String) && @app.text_enum(me.type[1], k.name)
-      nope("#{me.type[1]}##{k.name}, whose words the table keeps as texts, given a value", node)
+      return super unless me.type.is_a?(Array) && me.type[1].is_a?(String) && (e = @app.text_enum(me.type[1], k.name))
+      c = me.type[1]
+      nope("#{c}##{k.name}, whose words are not what the table keeps for them, given a value", node) unless e.all? { |word, kept| word == kept }
+      # (enum ..., validate: true is a validation that the word is one of the enum's; told by that, with no look at the table.)
+      refuses = @app.model(c).validators_on(k.name.to_sym).none?(ActiveModel::Validations::InclusionValidator)
+      nope("#{c}##{k.name}, an enum that keeps a word it does not have, given a value", node) unless refuses
+      v = settle(v)
+      word = v.lit.is_a?(Symbol) || v.lit.is_a?(String) ? v.lit.to_s : nil
+      given =
+        if v.type == :nil || v.lit == "" then Overrides::NIL
+        elsif word
+          nope("#{c}##{k.name}, whose words the table keeps as texts, given a word it does not have", node) unless e.key?(word)
+          from_ruby(word)
+        elsif bare(v.type) == :str
+          v = held(v)
+          x = tmp
+          emit "let #{x}: Option<rt.S> = Option<rt.S>.None"
+          test = "if #{e.keys.map { "cx.rt.same(w, #{text(_1)})" }.join(" || ")} { #{x} = Option.Some(w) } else if !#{blank(V.new("w", :str))} { fail cx.rt.elsewhere(\"a word the enum does not have\") }"
+          emit(opt?(v.type) ? "if #{v.code} is .Some(w) { #{test} }" : "{ let w = #{v.code}\n#{test} }")
+          V.new(x, [:opt, :str])
+        else nope("#{c}##{k.name}, whose words the table keeps as texts, given #{show(v.type)}", node)
+        end
+      begin
+        @enum_given = true
+        super(me, k, given, node)
+      ensure
+        @enum_given = false
+      end
     end
     # Its scopes (Report.closed) and its questions (report.closed?): the column is, or is asked for, that text.
     def text_enum_scope(me, n, args)
@@ -637,6 +747,10 @@ module Bor
     # this is one), the last before it.
     WEEKDAYS = %i[sunday monday tuesday wednesday thursday friday saturday].freeze
     def date_call(me, n, args, used)
+      # date.sunday?, date.monday? and the others
+      if args.empty? && n.block.nil? && n.name.end_with?("?") && (at = WEEKDAYS.index(n.name.to_s.chomp("?").to_sym))
+        return V.new("(rt.modulo(#{held(me).code} + 4, 7) == #{at})", :bool)
+      end
       return super unless %i[next_occurring prev_occurring].include?(n.name) && args.size == 1 && n.block.nil?
       day = expr(args[0]).lit
       at = day.is_a?(Symbol) || day.is_a?(String) ? WEEKDAYS.index(day.to_sym) : nil
@@ -833,6 +947,10 @@ module Bor
         return "off" unless Sentry.initialized?
         return "no: Sentry traces each request as a transaction" if Sentry.configuration.tracing_enabled?
         "tags/#{v}"
+      end
+      def self.form_ways(_app)
+        f, t = ActionView::Helpers::FormHelper, ActionView::Helpers::FormTagHelper
+        "ids=#{f.form_with_generates_ids.inspect} utf8=#{t.default_enforce_utf8.inspect} remote=#{f.form_with_generates_remote_forms.inspect} embed=#{t.embed_authenticity_token_in_remote_forms.inspect}"
       end
       def self.engine_says(_app, klass, name) = Object.const_get(klass).public_send(name)
       def self.const_present(_app, name) = Object.const_get(name).present?

@@ -1,5 +1,6 @@
 # Every way of writing a ledger entry. Each answer says what the call gave back; GET /ledger reads the rows.
 class LedgerController < ApplicationController
+  include Named
   allow_unauthenticated_access
   skip_forgery_protection
 
@@ -54,6 +55,18 @@ class LedgerController < ApplicationController
       out << "#{Round.find(1).article_ids.sort.join(",")} #{Round.find(3).article_ids.size} #{Round.find(2).round_piece_ids.size} #{Round.where(id: 1..4).pluck(Arel.sql("DISTINCT rounds.state")).sort.join("+")}"
       # and the enum's own scopes and questions
       out << "#{Round.shut.where(id: 1..4).order(:id).pluck(:name).join("+")} shut, #{Round.where(id: 1..4).open.count} open; #{Round.find(1).open?} #{Round.find(2).open?} #{Round.find(2).shut?}"
+    end
+    # A round's state given: a word the enum has, written out or come by on the way; nothing for a blank; any other
+    # word is an error of Rails' own.
+    if params[:how] == "given"
+      shut, open, asked, chosen = Round.where(id: 1..4).order(:id).to_a
+      none = Round.find(1)
+      shut.state = "shut"
+      open.state = :open
+      asked.state = params[:word]
+      chosen.assign_attributes(state: params[:word].presence_in(%w[open shut]))
+      none.state = ""
+      out = [ "#{shut.state} #{open.state} #{asked.state.inspect} #{chosen.state.inspect} #{none.state.inspect} #{asked.shut?} #{shut.shut?}" ]
     end
     # One that has many through each of its many: the comments on a user's articles.
     out = User.includes(:received).order(id: :desc).map { |u| "#{u.name}: #{u.received.map(&:id).join(",")} (#{u.received.size})" } if params[:how] == "received"
@@ -409,6 +422,7 @@ class LedgerController < ApplicationController
       when "asked" then out = asked_told
       when "counted" then out = counted_told
       when "marked" then out = marked_told
+      when "stated" then out = stated_told
       when "side" then out = side_told
       when "inner" then out = inner_told
       when "mixed" then out = mixed_told
@@ -722,6 +736,16 @@ class LedgerController < ApplicationController
     end
     # A column that keeps JSON as the text it was given (PostgreSQL's json): the text as Rails writes it, read back
     # letter for letter.
+    # Rounds written with a state: the word as it came, a word chosen, and none.
+    def stated_told
+      word = params[:word]
+      came = Round.create!(name: "stated #{word}", state: word)
+      chosen = Round.create!(name: "chosen #{word}", state: word.presence_in(%w[open shut]))
+      came.update!(state: :shut)
+      chosen.state = word
+      chosen.save!
+      [ "#{came.state} #{chosen.state.inspect}", *Round.where("name LIKE ?", "%ed #{word}").order(:id).map { |r| "#{r.name}: #{r.state.inspect}" } ]
+    end
     def marked_told
       word = params[:word].to_s
       made = Round.create!(name: "marked #{word}", marks: { "word" => word, "size" => word.size, "more" => [ true, nil, "<b> & \"q\" é" ], "none" => {} })
@@ -752,7 +776,16 @@ class LedgerController < ApplicationController
       # the next such day of the week after a day, and the last before it
       day = Date.new(2026, 12, 28) + params[:label].to_s.size
       out << "#{day} #{day.next_occurring(:monday)} #{day.next_occurring(:sunday)} #{day.prev_occurring(:monday)} #{day.prev_occurring(:saturday)} #{(day.next_occurring(:friday) - day).to_i}"
-      # a member whose name asks a question
+      # the day of the week asked of a date, and Ruby's own time at a distance from UTC that is written out: a moment
+      last = (25..31).find { |d| Date.new(day.year, 3, d).sunday? }
+      start = Time.new(day.year, 3, last, 1, 0, 0, "+00:00")
+      out << "#{day.sunday?} #{day.monday?} #{day.saturday?} #{last} #{Time.current >= start} #{Time.current.utc < Time.new(2030, 1, day.day, 12, 30, 5, "-05:30")} #{Time.new(2026, 12, day.day, 0, 0, 0, "+02:00").to_i} #{Time.new(2026, 2, nil, nil, 7, nil, "UTC").to_i} #{(Time.current.utc >= start && Time.current.utc < Time.new(day.year + 9, 10, last, 1, 0, 0, "+00:00") ? 1.hour : 0.hours).to_i} #{Time.zone.local(2026, 3, 1) - Time.new(2026, 2, 28, 23, 0, 0, "-01:00")}"
+      # a variable asked for by a name that is put together from what is known here
+      @asked = "so #{params[:label].to_s.size}"
+      out << "#{instance_variable_get("@asked")} #{instance_variable_get("@#{controller_name.singularize}").inspect} #{instance_variable_get("@#{action_name}ed").inspect}"
+      # the same asked by a concern that other controllers have too
+      @ledger, @act_of_ledger = "the book", 7
+      out << "#{named_record.inspect} #{named_by_action.inspect}"
       out << [ 1, 3 ].map { |n| o = outcome_of(n); "#{o.done?} #{o.note.inspect}" }.join(" ")
       labelled = Stamp.where(label: params[:label].to_s).select(:entry_id).to_sql
       out << Entry.where(<<~SQL.squish).order(:id).pluck(:id).join("+")

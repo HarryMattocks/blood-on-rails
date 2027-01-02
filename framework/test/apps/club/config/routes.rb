@@ -26,6 +26,7 @@ Rails.application.routes.draw do
   resource :preferences, only: %i[show update destroy]
   get "answers/:how" => "answers#show", as: :answers
   get "rules" => "rules#show"
+  %w[cookies jar hours members].each { |leaflet| get "leaflets/#{leaflet}" => "leaflets##{leaflet}" }
   get "reports/:what" => "reports#show"
   get "drawn/feed/:id.rss" => "drawn#feed", as: :drawn_feed, format: false, defaults: { format: :rss }
   get "drawn/:how" => "drawn#show", as: :drawn

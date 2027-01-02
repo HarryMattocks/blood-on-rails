@@ -22,3 +22,6 @@
 <%= select_tag "word", options_for_select(@words, "two"), prompt: "Pick" %> <%= select_tag "who", options_for_select(@users, params[:who]) %> <%= select_tag "many", options_for_select({ "A" => 1, "B" => 2 }, 2), multiple: true %>
 <%= submit_tag "Go", class: "b" %> <%= submit_tag %> <%= submit_tag "Quiet", name: nil, data: { turbo: false } %> <%= button_tag "Press", class: "b" %> <%= button_tag(type: "button") { "X" } %>
 <%= fields_for :opts do |opts| %><%= opts.text_field :a, value: params[:q] %><%= opts.label :a %><% end %>
+<%# local: says whether the page's script sends the form %>
+<%= form_with url: "/ledger", local: false do |f| %><%= f.text_field :a %><% end %><%= form_with url: "/ledger", local: true do %>t<% end %><%= form_with url: "/ledger", local: nil, method: :get do %>n<% end %>
+<%= form_with url: "/ledger", local: false, method: :patch, id: "sent", class: "b", data: { x: 1, remote: false }, html: { title: "t" }, multipart: true do %>all<% end %><%= form_with model: @entry, url: "/ledger", local: false do |f| %><%= f.text_field :title %><% end %>

@@ -7,6 +7,9 @@ def post(name,path,f,m="POST"):
     go("ledger "+name,lambda c:c.ask("POST",path,dict(f,_method=m.lower()) if m!="POST" else f)); go("ledger rows after "+name,get("/ledger"))
 # The articles of a round, through its pieces: loaded beforehand they stand in the pieces' order, asked one round at a time as the database gives them.
 for _h in ["","included","preloaded","one&name=first","one&name=odd","one&name=empty","one&name=none","after","after&read=1","nested","received","states"]: go("ledger rounds "+_h,get("/ledger/rounds?how="+_h))
+for _l in ["cookies","hours"]: go("leaflets, where cookies is an action: "+_l,get("/leaflets/"+_l))
+go("the rules beside them",get("/rules"))
+for _w in ["","&word=open","&word=shut","&word=","&word=%20","&word=ajar","&word=Open"]: go("the state of a round given "+_w,get("/ledger/rounds?how=given"+_w))
 go("ledger form, whole addresses",get("/ledger/new?pic=book&far=1")); go("ledger form, seals",get("/ledger/new?seal=book")); go("ledger form, seals again",get("/ledger/new?seal=book")); go("ledger empty",get("/ledger")); go("ledger form",get("/ledger/new"))
 E=lambda **k:{f"entry[{a}]":v for a,v in k.items()}
 post("book","/ledger",E(title="First entry",amount="12",terms="1",day="2026-12-30")); go("ledger booked, told once",get("/ledger/new")); go("ledger told no more",get("/ledger/new"))
@@ -41,7 +44,7 @@ did("changes","changes",id="2",title="Renamed",kind="expense",amount="77"); did(
 did("about an entry","about",kind="Entry",about="2"); did("about no entry","about",kind="Entry",about="999"); did("about a tally","about",kind="Tally",about="1"); did("about nothing","about"); did("about with no key","about",kind="Tally")
 for p in ["/ledger/fields","/ledger/fields?id=2","/ledger/fields?q=a%22b%3C&kind=expense&who=2","/ledger/fields?id=1&who=x"]: go("ledger "+p,get(p))
 did("seen","seen",title="T"); did("seen, with a kind","seen",title="T",kind="k"); did("parsed","parsed",json=' {"name": "N", "more": [1, 2]} '); did("parsed nothing","parsed",json="null"); did("parsed, no JSON","parsed",json="{name}"); did("parsed, empty","parsed")
-did("told","told"); did("groups","groups"); did("a loud note","note!",id="4",body="Listen!!"); did("a calm note","note!",id="4",body="Listen!")
+did("rounds stated open","stated",word="open"); did("rounds stated blank","stated",word=" "); did("rounds stated by no word of the enum","stated",word="ajar"); did("told","told"); did("groups","groups"); did("a loud note","note!",id="4",body="Listen!!"); did("a calm note","note!",id="4",body="Listen!")
 go("ledger book, and back",lambda c:c.ask("POST","/ledger",E(title="Booked from the form",terms="1"),h={"Referer":"https://blog.test/ledger/new?x=1"})); go("ledger rows after book, and back",get("/ledger"))
 go("ledger book, and back to the root",lambda c:c.ask("POST","/ledger",E(title="Booked from the root",terms="1"),h={"Referer":"https://blog.test"}))
 did("both","both",title="Both written"); did("both, the second refused","both",title=""); did("back","back"); did("back, stopped","back",stop="1")
