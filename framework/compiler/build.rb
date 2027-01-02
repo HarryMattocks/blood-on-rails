@@ -95,6 +95,7 @@ require_relative "identity_hashes"
 require_relative "time_formats"
 require_relative "schema_json"
 require_relative "rendered_strings"
+require_relative "posted"
 
 module Bor
   # Writes the Blood package for an app.

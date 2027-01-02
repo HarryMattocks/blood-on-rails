@@ -10,6 +10,30 @@ class Seat < ApplicationRecord
     { push: { url: "wss://club.test/#{name}", channel: "seat", key: (n > 2 ? "k#{n}" : nil) } }
   end
 
+  # Work for later, posted from a class method with what it took along: the seat's number set to what was given.
+  def self.taken_later(name, by)
+    return unless by.positive?
+    Nooks::Later.later { where(name:).update_all(taken: by) }
+  end
+
+  # Work for later that fails after it has written: what it wrote stays, and nobody hears of the error.
+  def self.spoilt_later(name)
+    Nooks::Later.later do
+      where(name:).update_all(taken: 999)
+      raise ArgumentError, "spoilt on purpose"
+    end
+  end
+
+  # Work for later that asks Current, of which a thread of the pool has nothing: it finds no session there.
+  def self.current_later(name)
+    Nooks::Later.later { where(name:).update_all(taken: (Current.session ? 1 : 7) + (Current.mood == "calm" ? 0 : 100)) }
+  end
+
+  # Work for later that sets something on Current: the next work on that thread would see it. Rails' to do.
+  def self.marking_later(name)
+    Nooks::Later.later { Current.session = nil; where(name:).update_all(taken: 0) }
+  end
+
   # One cheer for each who cheers: a second press takes it back.
   def cheer!(who)
     was = cheers.find_by(who:)

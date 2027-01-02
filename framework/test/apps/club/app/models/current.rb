@@ -1,5 +1,7 @@
 class Current < ActiveSupport::CurrentAttributes
   attribute :session, :lengths, :visitor
+  # What a request is in: calm until it says otherwise (a default, which a new thread has too).
+  attribute :mood, default: "calm"
   delegate :user, to: :session, allow_nil: true
 
   # Who came in, worked out where the session is given (the writer Rails makes, and then more of the app's own).

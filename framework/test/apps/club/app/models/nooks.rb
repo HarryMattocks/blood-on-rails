@@ -1,6 +1,25 @@
 # Three places the club keeps small things in memory, each with a store of its own that is there from the start or
 # from the first time it is asked for. None of them is ever another store: they are only filled.
 module Nooks
+  # Work for later on a thread of a pool the club keeps: made the first time it is asked for. One thread, so that two
+  # works posted in one request have an order in Rails too.
+  module Later
+    def self.pool = @pool ||= Concurrent::FixedThreadPool.new(1)
+
+    # As the large app does it: the pool's own kind is asked, and the work is wrapped.
+    def self.later(&work)
+      pool.is_a?(Concurrent::ThreadPoolExecutor) ? pool.post { wrapped(&work) } : pool.post(&work)
+    rescue Concurrent::RejectedExecutionError
+      nil
+    end
+
+    def self.wrapped
+      yield
+    ensure
+      ActiveRecord::Base.connection_handler.clear_active_connections!(:all)
+    end
+  end
+
   # Holds an answer, or a lambda that gives it when asked: written where the asker is, called from in here.
   Asker = Data.define(:ask) do
     def answer = ask.respond_to?(:call) ? ask.call : ask

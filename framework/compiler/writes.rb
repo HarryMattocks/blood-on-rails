@@ -936,6 +936,13 @@ module Bor
       emit "cx.w.wrote += 1"
       n
     end
+    # update_all with a hash, of a model with a lock by version: Rails raises the version by one with whatever else is
+    # set, unless the hash names the version itself. (With SQL written out it does not.)
+    def locked_too(c, names, sets)
+      lk = lock_col(c) or return sets
+      return sets if names.any? { _1.to_s == lk }
+      sets + [%("#{lk}" = COALESCE("#{lk}", 0) + 1)]
+    end
     # The words a local's hash can have for keys: those it is written out with, and those it is given afterwards by
     # `name[:word] = ...`. nil where the name is used in any other way (then nothing is known of what it holds).
     def words_of_local_hash(name)
@@ -1646,7 +1653,7 @@ module Bor
             sets << "\"#{k.name}\" = #{cast_of(k)}"
             binds << bind(x)
           end
-          update_rows(me, sets.join(", "), binds)
+          update_rows(me, locked_too(c, pairs.keys, sets).join(", "), binds)
         end
         # A column set on one path only (`changes[:strike] = true if strike`): the statement with it where it is
         # set and without it where it is not, so that the column is left alone there.
@@ -1691,7 +1698,7 @@ module Bor
             # (as a save binds the column: a JSON value, a decimal or a list goes in as its text)
             binds << bind_col(c, k, held(coerce(x, [:opt, col_type(c, k)], n)).code)
           end
-          update_rows(me, sets.join(", "), binds)
+          update_rows(me, locked_too(c, some, sets).join(", "), binds)
         end
         return write.(first) if later.empty?
         count = tmp

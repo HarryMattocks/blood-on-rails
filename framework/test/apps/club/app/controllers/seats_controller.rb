@@ -50,6 +50,38 @@ class SeatsController < ApplicationController
   # `seat&.pushes(n) || {}` merged into an answer: the seat may not be there, and what it gives may be empty.
   def listen = render(json: { status: "ok" }.merge(Seat.find_by(name: params[:name].to_s)&.pushes(params[:n].to_i) || {}))
 
+  # Work posted to a pool of threads. Rails answers before it is done; here it is done before the answer. So each
+  # of these only says what the request itself did, and the next request (seats/show) shows the work.
+  def later
+    seat = Seat.find_by!(name: params[:name].to_s)
+    seat.update!(taken: seat.taken + 1)
+    Seat.taken_later(seat.name, params[:by].to_i)
+    Seat.taken_later(seat.name, params[:then].to_i) if params[:then]
+    raise ActiveRecord::RecordNotFound if params[:fail]
+    render plain: "posted for #{seat.name}"
+  end
+
+  def spoilt
+    seat = Seat.find_by!(name: params[:name].to_s)
+    seat.update!(taken: seat.taken + 1)
+    Seat.spoilt_later(seat.name)
+    render plain: "posted for #{seat.name}, to be spoilt"
+  end
+
+  # The work finds no session; the request has its own, before it posts and after (also after work that failed).
+  def current_later
+    before = Current.session.present?
+    Current.mood = "keen"
+    Seat.spoilt_later(params[:name].to_s) if params[:spoil]
+    Seat.current_later(params[:name].to_s)
+    render plain: "posted, signed in #{before} and still #{Current.session.present?}, #{Current.mood}"
+  end
+
+  def marking_later
+    Seat.marking_later(params[:name].to_s)
+    render plain: "posted"
+  end
+
   def show
     render plain: line(Seat.find_by!(name: params[:name].to_s))
   end
