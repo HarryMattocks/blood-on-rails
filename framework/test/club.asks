@@ -115,6 +115,7 @@ go("a header given nil", get("/ways/encoding")); go("a header given a text", get
 go("a cookie written, and one taken away", lambda c:c.ask("GET","/ways/jar?n=1",h={"Cookie":"other=gone%20now"})); go("a cookie written, none to take away", get("/ways/jar?n=2"))
 for _k in ["1","1","2","1"]: go("records kept as their columns, article "+_k, get("/ways/snap?id="+_k))
 go("boards with their notices loaded beforehand", get("/ways/notices"))
+go("the words of notices by their fragments", get("/ways/notice_words"))
 for _h in ["rel","own","loaded"]: rails_answers("strict loading "+_h, get("/ways/strict?how="+_h))
 for _n in ["3","1","0","50"]: go("a page of its own, "+_n, get("/ways/page?n="+_n))
 go("a page of its own as JSON", get("/ways/page?n=2&json=1"))

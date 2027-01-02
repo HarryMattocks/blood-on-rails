@@ -1859,6 +1859,26 @@ pub fn Rt.ask(mut r: Rt, kind: str, given: [S]) -> S needs { Sqlite, crypt.Ssl }
     r.told.insert(move key, move text)
     s
 }
+/// Whether a rich text's HTML has an element of a name (find_all(name) of its fragment): not where `<name` is nowhere
+/// in it, in any case; else asked of Action Text.
+pub fn Rt.rich_has(mut r: Rt, html: S, tag: S) -> bool needs { Sqlite, crypt.Ssl } fails { Raise } {
+    let h = r.view(html)
+    let t = r.view(tag)
+    let n = t.len()
+    let i: u64 = 0
+    while i + n < h.len() {
+        if h[i] == '<' {
+            let j: u64 = 0
+            while j < n && (if h[i + 1 + j] >= 'A' && h[i + 1 + j] <= 'Z' { h[i + 1 + j] + 32 } else { h[i + 1 + j] }) == t[j] { j += 1 }
+            if j == n {
+                let got = r.ask("rich_found", [html, tag])?
+                return got.len() > 0 && r.text.byte(got.from()) != '0'
+            }
+        }
+        i += 1
+    }
+    false
+}
 /// As Rt.ask, and asked each time: the answer is not remembered.
 pub fn Rt.ask_each(mut r: Rt, kind: str, given: [S]) -> S needs { Sqlite, crypt.Ssl } fails { Raise } {
     let q = std.bytes.Bytes.new()

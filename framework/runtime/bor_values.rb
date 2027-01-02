@@ -28,6 +28,9 @@ if ENV["BOR_VALUES"]
       # looked up in the database, so it is no value of the text alone.
       "rich_html" => ->(html) { BorValues.rich(html).to_html },
       "rich_words" => ->(html) { BorValues.rich(html).to_plain_text },
+      # Its fragment's words, attachments as they stand; and how many elements of a name (find_all) it has
+      "rich_fragment_words" => ->(html) { BorValues.rich(html).fragment.to_plain_text },
+      "rich_found" => ->(html, tag) { BorValues.rich(html).fragment.find_all(tag).size.to_s },
       # number_to_human_size(bytes): the app's own words for the units, in the page's language
       "human_size" => ->(bytes, locale) { I18n.with_locale(locale) { ActiveSupport::NumberHelper.number_to_human_size(Integer(bytes, 10)) } },
       # "person".pluralize, "people".singularize: by the app's own inflections, in English as these are without a language

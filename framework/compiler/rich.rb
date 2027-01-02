@@ -571,8 +571,8 @@ module Bor
     # its words) is asked of the app's Ruby, once for each text; how it is drawn on a page (to_s) is Rails'.
     def static?(v) = v.type == :own_controller || super
     # Kept as the row it stands in, or none: a record always has its rich text, be it an empty one.
-    def blood(t) = t == :rich_text ? "Option<u32>" : t == :rich_content ? "rt.S" : super
-    def show(t) = { rich_text: "rich text", rich_content: "the body of a rich text", own_controller: "the controller" }[t] || super
+    def blood(t) = t == :rich_text ? "Option<u32>" : t == :rich_content || t == :rich_fragment || (t.is_a?(Array) && t[0] == :rich_found) ? "rt.S" : super
+    def show(t) = t.is_a?(Array) && t[0] == :rich_found ? "the elements #{t[1]} of a rich text" : { rich_text: "rich text", rich_content: "the body of a rich text", rich_fragment: "the fragment of a rich text", own_controller: "the controller" }[t] || super
     def obj_call(me, n, args, used)
       if args.empty? && !n.block && (r = rich_text_of(me.type[1], n.name)) && ((d = @app.find_def(me.type[1], n.name)).nil? || d.file.to_s.include?("action_text") || d.file.to_s.include?("actiontext"))
         row = association(held(me), r, n) || super(me, Hashes::Rewritten.new(n, [], nil, r.name), [], true) or nope("the rich text #{n.name}", n)
@@ -615,7 +615,25 @@ module Bor
       case n.name
       when :to_html then hold("cx.rt.ask(\"rich_html\", [#{me.code}])?", :str)
       when :to_plain_text then hold("cx.rt.ask(\"rich_words\", [#{me.code}])?", :str)
+      when :fragment then V.new(me.code, :rich_fragment)
       end
+    end
+    # content.fragment: the HTML as Action Text parses it, asked of Action Text itself. find_all(tag) by a name known
+    # here, and whether that found any; its words as the fragment gives them (attachments as they stand in the HTML).
+    def rich_fragment_call(me, n, args, _used)
+      return nil unless n.block.nil?
+      case n.name
+      when :to_plain_text then args.empty? ? hold("cx.rt.ask(\"rich_fragment_words\", [#{me.code}])?", :str) : nil
+      when :find_all
+        tag = args.size == 1 && settle(expr(args[0]))
+        nope("find_all on the fragment of a rich text by #{tag ? show(tag.type) : "more than one name"}", n) unless tag && tag.type == :str && tag.lit.is_a?(String) && tag.lit.match?(/\A[a-z][a-z0-9-]*\z/)
+        V.new(me.code, [:rich_found, tag.lit])
+      end
+    end
+    def rich_found_call(me, n, args, _used)
+      return nil unless args.empty? && n.block.nil? && %i[empty? any? present? blank? none?].include?(n.name)
+      has = hold("cx.rt.rich_has(#{me.code}, #{text(me.type[1])})?", :bool)
+      %i[any? present?].include?(n.name) ? has : V.new("!#{has.code}", :bool)
     end
     # record&.about: nothing where there is no record.
     def rich_text_maybe(me, n)

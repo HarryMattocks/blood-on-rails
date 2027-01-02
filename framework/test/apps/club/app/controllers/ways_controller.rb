@@ -42,6 +42,7 @@ class WaysController < ApplicationController
 
   # Boards with their notices loaded beforehand (has_rich_text's own scopes): the same page as without.
   def notices = render(:notices, layout: false)
+  def notice_words = render(plain: Board.order(:id).map { [ _1.notice_words, _1.notice.body&.fragment&.find_all("li")&.any? ] }.inspect)
 
   # Strict loading: what is not loaded beforehand is an error in Rails (here said by the page); what only loads
   # beforehand, or not, changes nothing.

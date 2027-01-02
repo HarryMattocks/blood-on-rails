@@ -12,6 +12,16 @@ class Board < ApplicationRecord
     @shade = layout&.dig("paint", "colour")&.upcase
   end
   def initial = @initial ||= name.first
+  # The notice's words: by its fragment where it has no attachment, else as the rich text gives them.
+  def notice_words
+    content = notice.body
+    text = if content && content.fragment.find_all(ActionText::Attachment.tag_name).empty?
+      content.fragment.to_plain_text.dup
+    else
+      notice.to_plain_text
+    end
+    text.presence || name
+  end
   def columns = Array(layout && layout["columns"])
   def colour = layout&.dig("paint", "colour") || "white"
   def age_on(day) = opened_on ? (day - opened_on).to_i : nil
